@@ -4,23 +4,63 @@
  * blocks and inline code are ignored. An anchor into a Markdown file must match a heading slug (GitHub style, with -1,
  * -2 suffixes for repeats) or an explicit <a id="..."> / <a name="..."> in that file.
  */
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from './spawn-sync';
 import { shellArg } from './run-evidence';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 export interface BrokenLink { file: string; line: number; target: string; reason: string }
 
-export function githubSlug(heading: string): string {
-  return heading.trim().toLowerCase().replace(/<[^>]+>/g, '').replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
+/** Strip a trailing source-line number or range (`:42`, `:10-20`) from a non-Markdown link path. */
+export function stripDocLinkLineSuffix(rel: string): string {
+  return /\.md$/i.test(rel) ? rel : rel.replace(/:\d+(?:-\d+)?$/, '');
 }
 
+const HTML_ENTITIES: Record<string, string> = {
+  '&lt;': '<',
+  '&gt;': '>',
+  '&amp;': '&',
+  '&quot;': '"',
+  '&#39;': "'",
+  '&apos;': "'",
+};
+
+/**
+ * GitHub-style heading anchor slug: render the heading through CommonMark/GFM (keeping link text, dropping image
+ * nodes, keeping inline code literal, and stripping HTML tags), then retain Unicode letters, numbers, combining marks,
+ * ASCII spaces, underscores, and hyphens.
+ */
+export function githubSlug(heading: string): string {
+  const trimmed = heading.trim();
+  if (!trimmed) return '';
+  const html = Bun.markdown
+    .html(`# ${trimmed.replace(/[\r\n]+/g, ' ')}`, { strikethrough: true, tagFilter: true })
+    .replace(/\n$/, '');
+  let text = '';
+  new HTMLRewriter().onDocument({ text(chunk) { text += chunk.text; } }).transform(html);
+  return text
+    .replace(/&(?:lt|gt|amp|quot|#39|apos);/g, m => HTML_ENTITIES[m]!)
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\p{M} _-]/gu, '')
+    .replace(/ /g, '-');
+}
+
+/**
+ * Lines outside fenced code blocks, as CommonMark reads fences: a backtick fence's info string has no backtick (so a
+ * line opening with an inline code span such as ````x```` is text), and only a bare run of the same character, at
+ * least as long as the opening one, closes the block.
+ */
 function unfenced(text: string): string[] {
   let fence: string | null = null;
   return text.split('\n').map(line => {
-    const m = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
-    if (m) { if (!fence) { fence = m[1]![0]!; return ''; } if (m[1]![0] === fence) { fence = null; return ''; } }
-    return fence ? '' : line;
+    const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (!fence) {
+      if (!m || (m[1]![0] === '`' && m[2]!.includes('`'))) return line;
+      fence = m[1]!;
+      return '';
+    }
+    if (m && m[1]![0] === fence[0] && m[1]!.length >= fence.length && !m[2]!.trim()) fence = null;
+    return '';
   });
 }
 
@@ -55,7 +95,7 @@ export function brokenLinks(root: string, files: readonly string[], added?: Read
         const target = m[1]!;
         if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith('//')) continue;
         const [withLine, anchor] = target.split('#', 2) as [string, string | undefined];
-        const rel = /\.md$/i.test(withLine) ? withLine : withLine.replace(/:\d+(?:-\d+)?$/, '');
+        const rel = stripDocLinkLineSuffix(withLine);
         let dest: string;
         try { dest = rel ? (rel.startsWith('/') ? path.join(root, decodeURIComponent(rel)) : path.resolve(path.dirname(abs), decodeURIComponent(rel))) : abs; }
         catch { broken.push({ file, line: i + 1, target, reason: 'undecodable path' }); continue; }

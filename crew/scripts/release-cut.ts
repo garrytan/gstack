@@ -1,15 +1,15 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null
 /**
  * release-cut: tag the newest green commit on main as v<VERSION>, publish a
- * GitHub Release whose notes are that span's CHANGELOG headlines, and
- * fast-forward refs/heads/stable to it (docs/releases.md). Run by
+ * GitHub Release whose notes list that span's CHANGELOG changes (release-notes.ts), and
+ * fast-forward refs/heads/stable to it (crew/docs/release-cut.md). Run by
  * .github/workflows/weekly-release.yml ("Stable release") every day at 14:00
  * UTC with --daily (the daily check, crew/scripts/release-cadence.ts: an important
  * change after 24 h, a forced cut at 7 days, the regular cut on Monday and
  * Thursday) and by hand (--ref <sha on main> for a hotfix). Dry runs print the
  * plan and change nothing.
  *
- *   bun crew/scripts/release-cut.ts --repo owner/name [--ref <sha>] [--security <reason> | --regression <reason>] [--daily [--fragments-dir <dir>]] [--dry-run]
+ *   bun crew/scripts/release-cut.ts --repo owner/name [--ref <sha>] [--security <reason> | --regression <reason>] [--benchmark-waiver <why the HOLD is accepted>] [--daily [--fragments-dir <dir>]] [--dry-run]
  *     [--summary <file>] [--required-check <name>] [--backstop-check <name>] [--notes-ref <ref>]
  *
  * The checkout needs origin's full history (fetch-depth 0). Green, for a
@@ -19,7 +19,17 @@
  * failed, and the trains notes ref (--notes-ref, default
  * refs/notes/gstack-trains) holds no active freeze. The newest such commit in
  * the window (7 days, 200 first-parent commits) is the candidate; a commit
- * with a check run still going is skipped, not waited for.
+ * with a check run still going is skipped, not waited for. Check runs this
+ * workflow produced itself (CUT_WORKFLOW: the jobs of a workflow run whose path
+ * is that file; a job's id is its check run's id) are set aside, running or
+ * finished: a cut lands its own job on main's head, the commit it may cut.
+ * Check runs from NEVER_GATING_WORKFLOWS (workflows whose own header says they
+ * never block: the nightly Windows free suite, the weekly mutation report,
+ * the marathon evals and the eval sweep) are set aside
+ * the same way.
+ * Matching by job, not check suite, keeps check runs other workflows create
+ * through the API, which GitHub files under any github-actions suite on the
+ * commit. When the workflow runs cannot be read, nothing is set aside.
  *
  * Gated means one of three kinds of evidence. Either the backstop check run
  * (--backstop-check, default main-backstop) succeeded: evals-main-backstop.yml
@@ -59,10 +69,15 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { FLOOR_HOURS, IMPORTANT_FLOOR_HOURS, SCHEDULED_GRACE_HOURS, decideDaily, importantChanges, type DailyDecision } from './release-cadence';
+import { spawnSync } from '../../lib/spawn-sync';
+import { FLOOR_HOURS, IMPORTANT_FLOOR_HOURS, SCHEDULED_GRACE_HOURS, decideDaily, importantChanges, type DailyDecision, type ImportantChange, type Trigger } from './release-cadence';
+import { KIND_LABEL, NOTES_CAP, changeSources, changelogEntries, compareVersions, releaseKind, releaseName, releaseNotes, resolveRepoName } from './release-notes';
+import { bucketClass } from '../../lib/ci-gate';
+import { headCheckRows, type AsideRuns } from '../../lib/ci-head-checks';
+import { BENCHMARK, benchmarkGate, benchmarkStatus, readRecords, waiverFromTag, type BenchmarkStatus, type Records } from '../lib/release-benchmark';
 
 export { FLOOR_HOURS, SCHEDULED_GRACE_HOURS };
+export { NOTES_CAP, changelogEntries, compareVersions, releaseKind, releaseName, releaseNotes };
 
 export type Gh = (args: string[]) => { status: number | null; stdout: string; stderr: string };
 export type Git = (args: string[]) => { ok: boolean; out: string };
@@ -70,11 +85,28 @@ export type Git = (args: string[]) => { ok: boolean; out: string };
 export const REQUIRED_CHECK = 'free-tests';
 export const BACKSTOP_CHECK = 'main-backstop';
 export const NOTES_REF = 'refs/notes/gstack-trains';
+export const CUT_WORKFLOW = '.github/workflows/weekly-release.yml';
+/**
+ * Workflows documented as never gating, each in its own header: their check runs are set aside like the cut's own, matched the same way.
+ * crew/test/release-cut.test.ts checks every entry exists, never runs on pull requests or pushes, and says so in its header.
+ */
+export const NEVER_GATING_WORKFLOWS: readonly string[] = [
+  '.github/workflows/windows-free-tests.yml', // nightly Windows suite; minimal support never blocks (docs/support-tiers.md)
+  '.github/workflows/mutation-report.yml', // weekly report-only mutation trial; not a required check
+  '.github/workflows/evals-marathon.yml', // non-blocking marathon lane; a red run reports through its own issue
+  '.github/workflows/eval-sweep.yml', // weekly diagnostic sweep: no verdict, no pass-rate history
+];
+/**
+ * Retired non-blocking workflows whose files were deleted, kept here so historical check runs on recent commits
+ * in the 7-day scan window or hotfix pins stay set aside. crew/test/release-cut.test.ts checks none exist on disk.
+ */
+export const RETIRED_NEVER_GATING_WORKFLOWS: readonly string[] = [
+  '.github/workflows/trunk-flaky-tests.yml', // retired detection-only Trunk JUnit uploader; historical runs never gated a release
+];
 const NOTES_LOCAL = 'refs/notes/gstack-trains-release';
 const RED = new Set(['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'stale']);
 export const WINDOW_DAYS = 7;
 export const WINDOW_COMMITS = 200;
-export const NOTES_CAP = 60_000;
 const HOUR = 3_600_000;
 
 export const runGh: Gh = (args) => {
@@ -91,32 +123,41 @@ function parseJson<T>(r: { status: number | null; stdout: string }): T | null {
   try { return JSON.parse(r.stdout) as T; } catch { return null; }
 }
 
-/** Four-part versions compare numerically, part by part. */
-export function compareVersions(a: string, b: string): number {
-  const pa = a.split('.').map(Number), pb = b.split('.').map(Number);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
-    if (d !== 0) return d;
-  }
-  return 0;
-}
-
 /** Green names what gated the commit: the backstop check's name, or `train <nonce>`. Pending means a check run on it is still going. */
 export type Verdict = { green: true; via: string } | { green: false; why: string; pending: boolean };
-interface CheckRun { name: string; status: string; conclusion: string | null }
+interface CheckRun { id?: number; name: string; status: string; conclusion: string | null }
 
 /** Main commits a green, merging or merged train record lists in merged[], by sha and by tree, each naming the train; `release` maps a commit a green release gate passed to its run (crew/lib/release-gate.ts). */
 export interface TrainEvidence { bySha: Map<string, string>; byTree: Map<string, string>; release?: Map<string, string> }
 export interface GateOptions { requiredCheck?: string; backstopCheck?: string; evidence?: TrainEvidence; treeOf?: (sha: string) => string | null }
 
-/** Why a commit is not releasable, or green and through which evidence. */
+/**
+ * Why a commit is not releasable, or green and through which evidence. Red and running checks also come from CI at the commit as the
+ * merge queue reads it (lib/ci-head-checks.ts), so a failed check whose rerun attempt created no jobs, or a workflow run that failed
+ * before any job, is red here too (GST-2252).
+ */
 export function gateVerdict(gh: Gh, repo: string, sha: string, o: GateOptions = {}): Verdict {
   const required = o.requiredCheck ?? REQUIRED_CHECK;
   const backstop = o.backstopCheck ?? BACKSTOP_CHECK;
   const paged = parseJson<unknown>(gh(['api', '--paginate', '--slurp', `repos/${repo}/commits/${sha}/check-runs?per_page=100`]));
   if (!paged) return { green: false, why: 'cannot read its check runs', pending: false };
   const pages = (Array.isArray(paged) ? paged : [paged]) as Array<{ check_runs?: CheckRun[] }>;
-  const runs = pages.flatMap(p => p.check_runs ?? []);
+  let runs = pages.flatMap(p => p.check_runs ?? []);
+  const setAside = (): AsideRuns => {
+    const wf = parseJson<unknown>(gh(['api', '--paginate', '--slurp', `repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`]));
+    const wfRuns = (Array.isArray(wf) ? wf : wf ? [wf] : []) as Array<{ workflow_runs?: Array<{ id?: number; path?: string }> }>;
+    const asideWorkflows = new Set([CUT_WORKFLOW, ...NEVER_GATING_WORKFLOWS, ...RETIRED_NEVER_GATING_WORKFLOWS]);
+    const checkRunIds = new Set<number>();
+    const workflowRunIds = new Set<number>();
+    for (const w of wfRuns.flatMap(p => p.workflow_runs ?? []).filter(w => asideWorkflows.has(w.path ?? '') && typeof w.id === 'number')) {
+      workflowRunIds.add(w.id!);
+      const jobs = parseJson<unknown>(gh(['api', '--paginate', '--slurp', `repos/${repo}/actions/runs/${w.id}/jobs?filter=all&per_page=100`]));
+      for (const p of (Array.isArray(jobs) ? jobs : jobs ? [jobs] : []) as Array<{ jobs?: Array<{ id?: number }> }>) for (const j of p.jobs ?? []) if (typeof j.id === 'number') checkRunIds.add(j.id);
+    }
+    return { checkRunIds, workflowRunIds };
+  };
+  let aside = runs.some(c => c.status !== 'completed' || RED.has(c.conclusion ?? '')) ? setAside() : undefined;
+  if (aside) runs = runs.filter(c => !(typeof c.id === 'number' && aside!.checkRunIds.has(c.id)));
   let via = backstop;
   for (const name of [required, backstop]) {
     const named = runs.filter(c => c.name === name);
@@ -129,10 +170,13 @@ export function gateVerdict(gh: Gh, repo: string, sha: string, o: GateOptions = 
     if (named.length === 0) return { green: false, why: `no ${name} check run`, pending: false };
     return { green: false, why: `${name} concluded ${named.map(c => c.conclusion).join(',')}`, pending: false };
   }
-  const red = runs.filter(c => c.status === 'completed' && RED.has(c.conclusion ?? ''));
-  if (red.length > 0) return { green: false, why: `red check runs: ${[...new Set(red.map(c => c.name))].join(', ')}`, pending: false };
-  const running = runs.filter(c => c.status !== 'completed');
-  if (running.length > 0) return { green: false, why: `check runs still going: ${[...new Set(running.map(c => c.name))].join(', ')}`, pending: true };
+  let head = headCheckRows(gh, repo, sha, aside);
+  if (!aside && 'rows' in head && head.rows.some(r => bucketClass(r.bucket) !== 'pass')) head = headCheckRows(gh, repo, sha, aside = setAside());
+  if ('error' in head) return { green: false, why: 'cannot read its check runs', pending: false };
+  const red = [...runs.filter(c => c.status === 'completed' && RED.has(c.conclusion ?? '')).map(c => c.name), ...head.rows.filter(r => bucketClass(r.bucket) === 'fail').map(r => r.name)];
+  if (red.length > 0) return { green: false, why: `red check runs: ${[...new Set(red)].join(', ')}`, pending: false };
+  const running = [...runs.filter(c => c.status !== 'completed').map(c => c.name), ...head.rows.filter(r => r.bucket === 'pending').map(r => r.name)];
+  if (running.length > 0) return { green: false, why: `check runs still going: ${[...new Set(running)].join(', ')}`, pending: true };
   return { green: true, via };
 }
 
@@ -196,67 +240,8 @@ export function readTrainNotes(git: Git, notesRef = NOTES_REF): TrainNotes {
   return notes;
 }
 
-export interface ChangelogEntry { version: string; date: string; headline: string }
-
-/** Every "## [X.Y.Z.W] - date" entry of a CHANGELOG with its first prose line, markdown stripped. */
-export function changelogEntries(text: string): ChangelogEntry[] {
-  const out: ChangelogEntry[] = [];
-  const lines = text.split('\n');
-  for (let i = 0; i < lines.length; i++) {
-    const m = /^## \[(\d+(?:\.\d+)+)\](?: - (\S+))?/.exec(lines[i]!);
-    if (!m) continue;
-    let headline = '';
-    for (let j = i + 1; j < lines.length && !lines[j]!.startsWith('## '); j++) {
-      const l = lines[j]!.trim();
-      if (!l || l.startsWith('#') || l.startsWith('|') || l.startsWith('-') || l.startsWith('```')) continue;
-      const bold = /^\*\*(.+?)\*\*/.exec(l);
-      headline = (bold ? bold[1]! : l.replace(/\*\*/g, '')).replace(/\s+/g, ' ');
-      break;
-    }
-    out.push({ version: m[1]!, date: m[2] ?? '', headline });
-  }
-  return out;
-}
-
-export interface NotesInput { repo: string; version: string; date: string; prevVersion: string | null; prevTag: string | null; entries: ChangelogEntry[]; hotfix: boolean; first?: boolean; exception?: Exception | null }
-
 /** A verified floor exception (a security or a regression cut): the sanitized reason and what tied it to the released commits. */
 export interface Exception { kind: 'security' | 'regression'; reason: string; evidence: string }
-
-const KIND_LABEL = { security: 'Security', regression: 'Regression' } as const;
-
-export function releaseKind(hotfix: boolean, exception: Exception | null | undefined): 'security' | 'regression' | 'hotfix' | 'regular' {
-  return exception ? exception.kind : hotfix ? 'hotfix' : 'regular';
-}
-
-/** Release notes: one headline per version in (prev, version], capped at NOTES_CAP. */
-export function releaseNotes(n: NotesInput): string {
-  const span = n.entries.filter(e => compareVersions(e.version, n.version) <= 0 && (!n.prevVersion || compareVersions(e.version, n.prevVersion) > 0))
-    .sort((a, b) => compareVersions(b.version, a.version));
-  const plural = span.length === 1 ? '' : 's';
-  const changelogUrl = 'https://github.com/' + n.repo + '/blob/v' + n.version + '/CHANGELOG.md';
-  const compare = n.prevTag ? '[Compare](https://github.com/' + n.repo + '/compare/' + n.prevTag + '...v' + n.version + ') or read ' : 'Read ';
-  const head = [
-    '## gstack v' + n.version + ' (' + releaseKind(n.hotfix, n.exception) + ' release)',
-    '',
-    ...(n.exception ? ['**' + KIND_LABEL[n.exception.kind] + ' release:** `' + n.exception.reason + '` (verified: ' + n.exception.evidence + '). Every version since the previous release ships with it.', ''] : []),
-    n.first || !n.prevVersion
-      ? 'First tagged release: the ' + span.length + ' version' + plural + (n.prevVersion ? ' since v' + n.prevVersion + ' (the week before it)' : '') + ', one line each; the [full changelog](' + changelogUrl + ') has every earlier one.'
-      : span.length + ' version' + plural + ' since v' + n.prevVersion + ', one line each. ' + compare + 'the [full changelog](' + changelogUrl + ').',
-    '',
-    'New installs and team-mode installs follow the stable branch, which now points here; gstack-config set update_channel main follows every merge instead ([docs/releases.md](https://github.com/' + n.repo + '/blob/v' + n.version + '/docs/releases.md)).',
-    '',
-  ].join('\n');
-  const bullets = span.map(e => '- **' + e.version + '**' + (e.date ? ' (' + e.date + ')' : '') + ': ' + (e.headline || 'see CHANGELOG.md'));
-  let body = head + bullets.join('\n') + '\n';
-  if (body.length > NOTES_CAP) {
-    const kept: string[] = [];
-    let size = head.length;
-    for (const b of bullets) { if (size + b.length + 1 > NOTES_CAP - 200) break; kept.push(b); size += b.length + 1; }
-    body = head + kept.join('\n') + '\n- ...and ' + (bullets.length - kept.length) + ' more versions; see CHANGELOG.md\n';
-  }
-  return body;
-}
 
 const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
 
@@ -412,9 +397,10 @@ export interface Plan {
   prevStable: string | null; prevVersion: string | null; prevTag: string | null;
   tagExists: 'no' | 'same' | 'other'; stableAt: boolean; notes: string; skipped: string[];
   exception: Exception | null; floor: Floor; ridingAlong: number;
+  name?: string;
 }
-export type RefusalCode = 'NOTHING_NEW' | 'NO_GREEN_COMMIT' | 'NO_RELEASE_PR' | 'REFUSED' | 'REFUSED_FLOOR' | 'FLOOR_UNKNOWN' | 'REFUSED_SECURITY' | 'REFUSED_REGRESSION';
-/** `sha` names the candidate on NO_RELEASE_PR, which comes after the candidate was picked but before a plan exists. */
+export type RefusalCode = 'NOTHING_NEW' | 'NO_GREEN_COMMIT' | 'NO_RELEASE_PR' | 'NOTES_MISSING' | 'REFUSED' | 'REFUSED_FLOOR' | 'FLOOR_UNKNOWN' | 'REFUSED_SECURITY' | 'REFUSED_REGRESSION';
+/** `sha` names the candidate on NO_RELEASE_PR and NOTES_MISSING, which come after the candidate was picked but before a plan exists. */
 export type PlanResult = { ok: true; plan: Plan } | { ok: false; code: RefusalCode; message: string; skipped?: string[]; next?: string; plan?: Plan; sha?: string };
 
 export interface PlanOptions {
@@ -530,12 +516,15 @@ export function planRelease(o: PlanOptions): PlanResult {
     if (!verified.ok) return { ok: false, code: refusalFor(asked), message: verified.why };
     exception = { kind: asked, reason, evidence: verified.evidence };
   }
+  const name = releaseName(repo, git);
   const changelog = git(['show', sha + ':CHANGELOG.md']);
   const date = git(['show', '-s', '--format=%cs', sha]).out;
-  const notes = releaseNotes({ repo, version, date, prevVersion, prevTag, entries: changelog.ok ? changelogEntries(changelog.out) : [], hotfix: Boolean(o.ref), first: !before, exception });
+  const written = releaseNotes({ repo, name, version, date, prevVersion, prevTag, entries: changelog.ok ? changelogEntries(changelog.out) : [], hotfix: Boolean(o.ref), first: !before, exception, sources: changeSources(git, before, sha) });
+  if (!written.ok) return { ok: false, code: 'NOTES_MISSING', sha, message: written.why };
+  const notes = written.body;
   const floor = floorStatus({ git, gh, repo, prevStable, sha, exception: exception?.kind ?? null, scheduled: Boolean(o.scheduled), now: o.now?.() ?? Date.now(), floorHours: o.floorHours });
-  const ridingAlong = Math.max(0, notes.split('\n').filter(l => l.startsWith('- **')).length - 1);
-  const plan: Plan = { sha, version, tag, date, hotfix: Boolean(o.ref), via, prevStable, prevVersion, prevTag, tagExists, stableAt: prevStable === sha, notes, skipped, exception, floor, ridingAlong };
+  const ridingAlong = written.versions - 1;
+  const plan: Plan = { sha, version, tag, date, hotfix: Boolean(o.ref), via, prevStable, prevVersion, prevTag, tagExists, stableAt: prevStable === sha, notes, skipped, exception, floor, ridingAlong, name };
   if (floor.verdict === 'refused' || floor.verdict === 'unknown') return { ok: false, code: floor.verdict === 'refused' ? 'REFUSED_FLOOR' : 'FLOOR_UNKNOWN', message: floor.message!, next: floor.next, plan };
   return { ok: true, plan };
 }
@@ -543,13 +532,14 @@ export function planRelease(o: PlanOptions): PlanResult {
 export interface CutResult { ok: boolean; lines: string[] }
 
 /** Tag, push stable and create the release for a plan; each step is skipped when already done. */
-export function cutRelease(p: Plan, o: { repo: string; git: Git; gh: Gh; notesDir?: string }): CutResult {
+export function cutRelease(p: Plan, o: { repo: string; git: Git; gh: Gh; notesDir?: string; waiver?: string | null }): CutResult {
   const { git, gh } = o;
+  const name = resolveRepoName(o.repo, git) ?? p.name ?? 'gstack';
   const lines: string[] = [];
   const existing = git(['rev-parse', '--verify', '-q', 'refs/tags/' + p.tag + '^{commit}']);
   if (existing.ok && existing.out !== p.sha) return { ok: false, lines: ['TAG: ' + p.tag + ' already names ' + existing.out.slice(0, 12) + ', not ' + p.sha.slice(0, 12)] };
   if (!existing.ok) {
-    const message = 'gstack ' + p.tag + ' (' + releaseKind(p.hotfix, p.exception) + ' release)' + (p.exception ? '\n\n' + KIND_LABEL[p.exception.kind] + ': ' + p.exception.reason + '\nVerified: ' + p.exception.evidence : '');
+    const message = name + ' ' + p.tag + ' (' + releaseKind(p.hotfix, p.exception) + ' release)' + (p.exception ? '\n\n' + KIND_LABEL[p.exception.kind] + ': ' + p.exception.reason + '\nVerified: ' + p.exception.evidence : '') + (o.waiver ? '\n\nBenchmark-waiver: ' + o.waiver : '');
     const t = git(['tag', '-a', p.tag, p.sha, '-m', message]);
     if (!t.ok) return { ok: false, lines: [...lines, 'TAG: failed: ' + t.out] };
     const push = git(['push', 'origin', 'refs/tags/' + p.tag]);
@@ -574,19 +564,20 @@ export function cutRelease(p: Plan, o: { repo: string; git: Git; gh: Gh; notesDi
     const dir = o.notesDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-release-'));
     const file = path.join(dir, p.tag + '.md');
     fs.writeFileSync(file, p.notes);
-    const created = gh(['release', 'create', p.tag, '--repo', o.repo, '--verify-tag', '--title', 'gstack ' + p.tag, '--notes-file', file]);
+    const created = gh(['release', 'create', p.tag, '--repo', o.repo, '--verify-tag', '--title', name + ' ' + p.tag, '--notes-file', file]);
     if (created.status !== 0) return { ok: false, lines: [...lines, 'RELEASE: create failed: ' + created.stderr.trim().slice(0, 300)] };
     lines.push(('RELEASE: ' + p.tag + ' published ' + created.stdout.trim()).trim());
   }
   return { ok: true, lines };
 }
 
-export function describePlan(p: Plan, dryRun: boolean): string[] {
+export function describePlan(p: Plan, dryRun: boolean, repo?: string): string[] {
+  const name = (repo ? resolveRepoName(repo) : null) ?? p.name ?? 'gstack';
   const lines = [
     'CANDIDATE: ' + p.sha + ' (' + p.date + ')' + (p.hotfix ? ' [hotfix: --ref]' : '') + ' gated by ' + p.via,
     'VERSION: ' + p.version + ' -> tag ' + p.tag + (p.tagExists === 'same' ? ' (exists at this commit)' : ''),
     'STABLE: ' + (p.stableAt ? 'already at ' + p.sha.slice(0, 12) + ' (finishing an earlier cut)' : (p.prevStable ? p.prevStable.slice(0, 12) + ' (v' + (p.prevVersion ?? '?') + ')' : 'none yet') + ' -> ' + p.sha.slice(0, 12)),
-    'NOTES: ' + p.notes.split('\n').filter(l => l.startsWith('- ')).length + ' version lines, ' + p.notes.length + ' chars',
+    'NOTES: ' + p.notes.split('\n').filter(l => l.startsWith('- ')).length + ' change lines, ' + p.notes.length + ' chars',
     p.floor.line,
   ];
   if (p.exception) lines.push(p.exception.kind.toUpperCase() + ': `' + p.exception.reason + '` (verified: ' + p.exception.evidence + ')', 'RIDING_ALONG: ' + p.ridingAlong + ' other version' + (p.ridingAlong === 1 ? '' : 's') + ' ship with the fix');
@@ -595,7 +586,7 @@ export function describePlan(p: Plan, dryRun: boolean): string[] {
     lines.push('DRY_RUN: nothing pushed, nothing created. The cut would run:',
       '  git tag -a ' + p.tag + ' ' + p.sha + ' && git push origin refs/tags/' + p.tag,
       '  git push --force-with-lease=refs/heads/stable:' + (p.prevStable ?? '') + ' origin ' + p.sha + ':refs/heads/stable',
-      '  gh release create ' + p.tag + ' --verify-tag --title "gstack ' + p.tag + '" --notes-file <notes>');
+      '  gh release create ' + p.tag + ' --verify-tag --title "' + name + ' ' + p.tag + '" --notes-file <notes>');
   }
   return lines;
 }
@@ -603,12 +594,12 @@ export function describePlan(p: Plan, dryRun: boolean): string[] {
 /**
  * The daily check (--daily, crew/scripts/release-cadence.ts): plan at the 24-hour important floor, then let
  * decideDaily pick the trigger, if any; NO_RELEASE_PR becomes a blocked decision only when a trigger
- * is due. decision is null when the plan's refusal stands on its own (a freeze, nothing green,
+ * is due, and NOTES_MISSING stops only a cut decision (no version to cut today needs no notes). decision is null when the plan's refusal stands on its own (a freeze, nothing green,
  * FLOOR_UNKNOWN, a non-fast-forward, a version stamped on an unrelated commit); lines then say which
  * important changes are still waiting on the gate. A plan that cleared while the daily check itself
  * cannot date stable is held as FLOOR_UNKNOWN, so a null decision never reaches a cut.
  */
-export function planDaily(o: PlanOptions & { fragmentsDir?: string }): { planned: PlanResult; decision: DailyDecision | null; lines: string[] } {
+export function planDaily(o: PlanOptions & { fragmentsDir?: string }): { planned: PlanResult; decision: DailyDecision | null; lines: string[]; important: ImportantChange[] } {
   const { git, gh, repo } = o;
   const planned = planRelease({ ...o, floorHours: IMPORTANT_FLOOR_HOURS });
   const stable = git(['rev-parse', '--verify', '-q', 'refs/remotes/origin/stable^{commit}']);
@@ -617,7 +608,7 @@ export function planDaily(o: PlanOptions & { fragmentsDir?: string }): { planned
   const noReleasePr = !planned.ok && planned.code === 'NO_RELEASE_PR';
   const sha = planned.ok ? planned.plan.sha
     : planned.code === 'REFUSED_FLOOR' ? planned.plan?.sha
-    : noReleasePr ? planned.sha
+    : noReleasePr || (!planned.ok && planned.code === 'NOTES_MISSING') ? planned.sha
     : planned.code === 'NOTHING_NEW' ? prev ?? undefined
     : undefined;
   const moved = prev ? stableMovedAt(git, gh, repo, prev) : null;
@@ -625,14 +616,15 @@ export function planDaily(o: PlanOptions & { fragmentsDir?: string }): { planned
     const waiting = main.ok ? importantChanges(git, prev, main.out, o.fragmentsDir) : [];
     const why = moved && moved.at === null ? moved.why : 'origin/main does not resolve';
     const held: PlanResult = planned.ok ? { ok: false, code: 'FLOOR_UNKNOWN', message: why + '; the daily check cannot pick a trigger, so nothing is cut', next: 'none until the next daily run can date stable', plan: planned.plan } : planned;
-    return { planned: held, decision: null, lines: waiting.length ? ['IMPORTANT_UNGATED: ' + waiting.map(c => c.kind + ' in ' + (c.pr ? '#' + c.pr : c.commit.slice(0, 12))).join(', ') + ' is on main but no cut can run (below)'] : [] };
+    return { planned: held, decision: null, lines: waiting.length ? ['IMPORTANT_UNGATED: ' + waiting.map(c => c.kind + ' in ' + (c.pr ? '#' + c.pr : c.commit.slice(0, 12))).join(', ') + ' is on main but no cut can run (below)'] : [], important: [] };
   }
-  if (planned.ok && planned.plan.stableAt) return { planned, decision: { action: 'cut', trigger: null, lines: ['DAILY: cut (finishing the cut that already moved stable)'] }, lines: [] };
+  if (planned.ok && planned.plan.stableAt) return { planned, decision: { action: 'cut', trigger: null, lines: ['DAILY: cut (finishing the cut that already moved stable)'] }, lines: [], important: [] };
+  const important = importantChanges(git, prev, sha, o.fragmentsDir);
   const decision = decideDaily({
     now: o.now?.() ?? Date.now(), scheduled: Boolean(o.scheduled), candidate: sha, stableMovedAt: moved?.at ?? null, gatedChanges: sha !== prev, mainAhead: main.out !== prev,
-    important: importantChanges(git, prev, sha, o.fragmentsDir), ungated: importantChanges(git, sha, main.out, o.fragmentsDir), releasePr: !noReleasePr,
+    important, ungated: importantChanges(git, sha, main.out, o.fragmentsDir), releasePr: !noReleasePr,
   });
-  return { planned, decision, lines: [] };
+  return { planned, decision, lines: [], important };
 }
 
 function arg(name: string): string | undefined {
@@ -646,15 +638,16 @@ if (import.meta.main) {
   const summary = arg('--summary');
   const security = arg('--security');
   const regression = arg('--regression');
+  const waiverArg = arg('--benchmark-waiver');
   const empty = (flag: string, value: string | undefined) => process.argv.includes(flag) && (!value || value.startsWith('--'));
-  if (!repo || empty('--security', security) || empty('--regression', regression)) {
-    console.error('usage: release-cut.ts --repo owner/name [--ref <sha>] [--security <reason naming GHSA-…|CVE-…|#n> | --regression <reason naming #n and the v<X> it worked in>] [--daily [--fragments-dir <dir>]] [--dry-run] [--summary <file>] [--required-check <name>] [--backstop-check <name>] [--notes-ref <ref>]');
+  if (!repo || empty('--security', security) || empty('--regression', regression) || empty('--benchmark-waiver', waiverArg)) {
+    console.error('usage: release-cut.ts --repo owner/name [--ref <sha>] [--security <reason naming GHSA-…|CVE-…|#n> | --regression <reason naming #n and the v<X> it worked in>] [--benchmark-waiver <why the HOLD is accepted>] [--daily [--fragments-dir <dir>]] [--dry-run] [--summary <file>] [--required-check <name>] [--backstop-check <name>] [--notes-ref <ref>]');
     process.exit(2);
   }
   const scheduled = process.env.GITHUB_EVENT_NAME === 'schedule';
   const daily = process.argv.includes('--daily');
-  if (daily && (arg('--ref') || security !== undefined || regression !== undefined)) {
-    console.error('release-cut.ts: --daily picks its own candidate and trigger; run --ref, --security or --regression without it');
+  if (daily && (arg('--ref') || security !== undefined || regression !== undefined || waiverArg !== undefined)) {
+    console.error('release-cut.ts: --daily picks its own candidate and trigger; run --ref, --security, --regression or --benchmark-waiver without it');
     process.exit(2);
   }
   const git = gitIn(process.cwd());
@@ -667,9 +660,13 @@ if (import.meta.main) {
   };
   const options = { repo, ref: arg('--ref'), git, gh: runGh, requiredCheck: arg('--required-check'), backstopCheck: arg('--backstop-check'), notesRef: arg('--notes-ref'), scheduled, security, regression };
   let planned: PlanResult;
+  let trigger: Trigger | 'hand' | null = 'hand';
+  let important: ImportantChange[] = [];
   if (daily) {
     const day = planDaily({ ...options, fragmentsDir: arg('--fragments-dir') });
     planned = day.planned;
+    trigger = day.decision?.trigger ?? null;
+    important = day.important;
     emit([...(day.decision?.lines ?? []), ...day.lines]);
     // A day with no trigger or a trigger still under its floor is the policy working: exit 0 with a
     // notice. A due cut that cannot run (NO_RELEASE_PR, STABLE_STALE) goes red so someone acts; a dry
@@ -684,7 +681,7 @@ if (import.meta.main) {
     planned = planRelease(options);
   }
   if (!planned.ok) {
-    emit([planned.code + ': ' + planned.message, ...(planned.next ? ['NEXT_ALLOWED: ' + planned.next] : []), ...(planned.skipped ?? []).map(s => 'SKIPPED: ' + s), ...(planned.plan ? describePlan(planned.plan, false) : [])]);
+    emit([planned.code + ': ' + planned.message, ...(planned.next ? ['NEXT_ALLOWED: ' + planned.next] : []), ...(planned.skipped ?? []).map(s => 'SKIPPED: ' + s), ...(planned.plan ? describePlan(planned.plan, false, repo) : [])]);
     // A dry run that finds nothing green or no release PR has done its job,
     // and so has a floor hold on a dry run or on the schedule: the policy
     // working, not a fault. Every other refusal goes red so someone looks.
@@ -692,11 +689,23 @@ if (import.meta.main) {
     if (planned.code !== 'NOTHING_NEW' && planned.code !== 'NO_GREEN_COMMIT') annotate(hold ? (planned.code === 'NO_RELEASE_PR' ? 'warning' : 'notice') : 'error', planned.code, planned.code + ': ' + planned.message + (planned.next ? ' NEXT_ALLOWED: ' + planned.next : ''));
     process.exit(planned.code === 'NOTHING_NEW' || (dryRun && planned.code === 'NO_GREEN_COMMIT') || hold ? 0 : 1);
   }
-  emit(describePlan(planned.plan, dryRun));
+  // The weekly benchmark (crew/lib/release-benchmark.ts): every cut plan prints its BENCHMARK: line; with
+  // BENCHMARK.hold on, a standing HOLD waits, goes red or refuses the cut as benchmarkGate says.
+  const p = planned.plan;
+  const waiver = waiverArg !== undefined ? sanitizeReason(waiverArg) : p.tagExists === 'same' ? waiverFromTag(git, p.tag) : null;
+  const benchOf = (read: Records) => benchmarkStatus({ read, git, candidate: p.sha, stable: p.prevStable, now: Date.now() });
+  let bench: BenchmarkStatus;
+  try { bench = benchOf(readRecords(runGh)); } catch (e) { bench = benchOf({ ok: false, why: 'the records could not be judged: ' + String(e).replace(/\s+/g, ' ').slice(0, 200) }); }
+  const gate = benchmarkGate(bench, { trigger: p.stableAt ? null : trigger, important: trigger === 'hand' ? importantChanges(git, p.prevStable, p.sha) : important, exception: p.exception?.kind ?? null, waiver });
+  const described = describePlan(p, dryRun && gate.action === 'pass', repo), at = described.findIndex(l => l.startsWith('DRY_RUN:'));
+  described.splice(at < 0 ? described.length : at, 0, bench.line, ...(gate.line ? [gate.line] : []));
+  emit(described);
+  if (gate.level && gate.line) annotate(gate.action === 'refuse' && dryRun ? 'warning' : gate.level, gate.code ?? 'BENCHMARK', gate.line);
+  if (gate.action !== 'pass') process.exit(gate.action === 'refuse' && !dryRun ? 1 : 0);
   if (summary) fs.appendFileSync(summary, '\n<details><summary>Release notes</summary>\n\n' + planned.plan.notes + '\n</details>\n');
   else console.log('--- notes ---\n' + planned.plan.notes);
   if (dryRun) process.exit(0);
-  const cut = cutRelease(planned.plan, { repo, git, gh: runGh });
+  const cut = cutRelease(planned.plan, { repo, git, gh: runGh, waiver: BENCHMARK.hold && bench.state === 'hold' ? waiver : null });
   emit(cut.lines);
   process.exit(cut.ok ? 0 : 1);
 }

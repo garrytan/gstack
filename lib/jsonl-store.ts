@@ -19,7 +19,7 @@
  * write-atomicity fix lands in all at once.
  */
 
-import { appendFileSync, readFileSync, existsSync } from "fs";
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, statSync, writeSync, type Stats } from "fs";
 
 /**
  * Prompt-injection patterns. If any matches a free-text field (insight, rationale,
@@ -53,30 +53,104 @@ export function firstInjectionMatch(text: string): RegExp | null {
   return INJECTION_PATTERNS.find((p) => p.test(text)) ?? null;
 }
 
+function isKnownNonRegular(path: string): boolean {
+  try {
+    return !statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function needsLeadingNewline(fd: number, stat: Stats, canReadTail: boolean): boolean {
+  if (!stat.isFile() || stat.size <= 0) return false;
+  if (!canReadTail) return true;
+  const last = Buffer.allocUnsafe(1);
+  if (readSync(fd, last, 0, 1, stat.size - 1) === 1) {
+    return last[0] !== 0x0a;
+  }
+  const retryStat = fstatSync(fd);
+  if (!retryStat.isFile() || retryStat.size <= 0) return false;
+  return readSync(fd, last, 0, 1, retryStat.size - 1) === 1 && last[0] !== 0x0a;
+}
+
+function writeAllSync(fd: number, payload: Buffer): void {
+  let offset = 0;
+  while (offset < payload.length) {
+    const written = writeSync(fd, payload, offset, payload.length - offset);
+    if (written <= 0) {
+      throw new Error("jsonl-store: short write (0 bytes written)");
+    }
+    offset += written;
+  }
+}
+
 /**
  * Atomic single-line append of `obj` as one JSON line.
  *
- * Concurrency: opens with `a` (O_APPEND); a single write under PIPE_BUF (>=512,
- * 4096+ on macOS/Linux) is atomic across processes, so concurrent agents appending
- * never interleave. Records MUST serialize to a single line (no embedded newline) —
- * we throw rather than risk a multi-line record breaking the one-record-per-line
- * invariant the tolerant reader relies on.
+ * Concurrency: opens with `a+` (O_RDWR | O_CREAT | O_APPEND) so tail inspection
+ * and append happen on the same inode without an ENOENT/stat race; a single write
+ * under PIPE_BUF (>=512, 4096+ on macOS/Linux) is atomic across processes, so
+ * concurrent agents appending never interleave. If an existing non-empty file's
+ * last byte is not `\n` (torn write, hand edit, lone `\r`), a leading `\n` is
+ * prepended to the same write so neither the previous line nor the new record is
+ * swallowed into an unparseable merged line. Records MUST serialize to a single
+ * line (no embedded newline) — we throw rather than risk a multi-line record
+ * breaking the one-record-per-line invariant the tolerant reader relies on.
  *
  * Caveat: a record larger than PIPE_BUF loses the cross-process atomicity guarantee.
  * Keep records line-bounded; very large free-text should be truncated by the caller.
  */
 export function appendJsonl(path: string, obj: unknown, opts: { mode?: number } = {}): void {
   const line = JSON.stringify(obj);
+  if (typeof line !== "string") {
+    throw new Error("jsonl-store: record is not JSON-serializable");
+  }
   if (line.includes("\n")) {
     throw new Error("jsonl-store: record serialized to multiple lines (embedded newline)");
   }
   // `mode` applies only when the append CREATES the file (POSIX open(2)
   // semantics) — pass 0o600 for stores holding sensitive content so the
   // file never exists world-readable.
-  if (opts.mode !== undefined) {
-    appendFileSync(path, line + "\n", { encoding: "utf-8", mode: opts.mode });
+  let fd: number;
+  let canReadTail: boolean;
+  let stat: Stats | null = null;
+  if (isKnownNonRegular(path)) {
+    // Preserve write-only open semantics for FIFOs and devices: on Linux,
+    // opening a FIFO with `a+` (O_RDWR) makes the writer its own reader so
+    // an append could return success and discard bytes on close without a reader.
+    fd = opts.mode !== undefined ? openSync(path, "a", opts.mode) : openSync(path, "a");
+    canReadTail = false;
   } else {
-    appendFileSync(path, line + "\n", { encoding: "utf-8" });
+    try {
+      fd = opts.mode !== undefined ? openSync(path, "a+", opts.mode) : openSync(path, "a+");
+      canReadTail = true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "EACCES" && code !== "EPERM") throw err;
+      fd = opts.mode !== undefined ? openSync(path, "a", opts.mode) : openSync(path, "a");
+      canReadTail = false;
+    }
+    if (canReadTail) {
+      try {
+        stat = fstatSync(fd);
+      } catch (err) {
+        closeSync(fd);
+        throw err;
+      }
+      if (stat.isFIFO()) {
+        closeSync(fd);
+        fd = opts.mode !== undefined ? openSync(path, "a", opts.mode) : openSync(path, "a");
+        canReadTail = false;
+        stat = null;
+      }
+    }
+  }
+  try {
+    const fdStat = stat ?? fstatSync(fd);
+    const lead = needsLeadingNewline(fd, fdStat, canReadTail) ? "\n" : "";
+    writeAllSync(fd, Buffer.from(lead + line + "\n", "utf-8"));
+  } finally {
+    closeSync(fd);
   }
 }
 

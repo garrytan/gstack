@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "note": "Counted public head-to-head eval deltas vs plain Claude Opus only (exploratory and uncounted runs are excluded). Every unlisted active skill renders as 'pending counted run'.",
+  "baseline_model": "claude-opus-5-5",
+  "skills": {
+    "review": {
+      "status": "counted",
+      "delta": "+33.33pp [+16.67, +50.00] Recall@minP>=0.5 (33.33% [10/30] vs 0.00% [0/30] two-pass plain Opus none-2x, sign-flip p=0.00199, McNemar p=0.00195), F1 +31.33pp [+16.67, +46.89] (31.33% vs 0.00%, p=0.00097; $2.95 vs $1.17/PR metered API cost, $1.26/PR ledger-committed); vs intact #5002 (n=29): 34.48% vs 13.79% (+20.69pp [-3.45, +41.38], NI p=0.00236), F1 32.41% vs 13.79% (+18.62pp [-1.84, +38.62], NI p=0.00140), -19.5% API cost/PR ($2.92 vs $3.63, p=0.00178), -70.7% $/grader-matched blocker ($7.70 vs $26.30), -36.0% specialists (110 vs 172)",
+      "model": "claude-opus-5-5",
+      "suite": "sealed held-out confirmation on 30 fresh garrytan/gstack PRs (review-units-r2-heldout, 30 blockers, 15 <=300L / 15 >300L, deterministic review-units-grader-v2 +/-25L; tested gstack@679b8829215f [#5069+#5088], preregistered verdict: Row 1 KEEP AND PUBLISH CONTEXT-BILL)",
+      "source_label": "gstack-evals#535 @ fe84a7ba84aa",
+      "source_url": "https://github.com/garrytan/gstack-evals/blob/fe84a7ba84aa23536609fe30ac16c8a4c0ba2889/wiki/board/2026-12-05-review-5088-heldout-confirmation-results/README.md",
+      "caveat": "(1) Automated false blockers/PR rose to 0.63/PR (19 unmatched of 30 emitted blockers; Kuhn micro precision 36.7%, FBR 63.3%) vs 0.20/PR (#5002, 6/10, 40.0% precision; 0.21/PR scored, paired n=29 +0.41/PR p=0.0467) and 0.03/PR (none-2x, 1 unmatched of 1 emitted, 0 true hits), with 30/30 (100.0%) pointing to real files/lines on disk (0 invalid-anchor speculative FPs; 3 duplicates within +/-25L of a matched blocker, 6 in the GT file outside +/-25L, 10 valid-anchor findings in other files; deterministic severity, file-path, and +/-25L grading rather than semantic human verification). (2) Structural self-host bundle overlap on garrytan/gstack PRs (24/30 touched paths, 19/30 blocker files, 11/30 zero blocker-file overlap, 1/19 differential post-fix only in candidate); 100% parent+subagent transcript audit across all 4,815 tool calls in all 120 counted sessions found 0 unauthorized reads and 0 repo instruction loads; candidate scored higher on the 11/30 zero-overlap subset (36.36% vs 31.58% ITT Recall@minP>=0.5), and excluding the 1/19 differential PR changes zero decision-table rows."
+    },
+    "plan-ceo-review": {
+      "status": "counted",
+      "delta": "+0.0pp [-7.3, +7.2] (34.3% vs 34.3%)",
+      "secondary": "GPT-6.1 Sol +0.0pp [-6.0, +6.0]",
+      "model": "claude-opus-5-5",
+      "suite": "CEO plan review counted head-to-head",
+      "source_label": "gstack-evals#273",
+      "source_url": "https://github.com/garrytan/gstack-evals/pull/273",
+      "caveat": "Checked against model labels only (not human labels)."
+    },
+    "plan-eng-review": {
+      "status": "pending",
+      "reason": "plain Opus hit 100% ceiling on gstack-evals#364 (FIX-METHOD).",
+      "source_label": "gstack-evals#364",
+      "source_url": "https://github.com/garrytan/gstack-evals/pull/364"
+    },
+    "autoplan": {
+      "status": "pending",
+      "reason": "plain Opus hit 100% ceiling on gstack-evals#364 (FIX-METHOD).",
+      "source_label": "gstack-evals#364",
+      "source_url": "https://github.com/garrytan/gstack-evals/pull/364"
+    }
+  },
+  "footnotes": [
+    {
+      "label": "Skill-pack head-to-head (pack-level only)",
+      "summary": "58/100 vs 61/99 fixes, with 0/150 bug/security skill invocations — pack-level result only; not attributed to any individual active skill.",
+      "source_label": "gstack-evals#352",
+      "source_url": "https://github.com/garrytan/gstack-evals/pull/352"
+    },
+    {
+      "label": "Removed /cso",
+      "summary": "Claude Opus 5.5 -7.8pp [-19.6, +2.0] against a plain security audit prompt; skill removed in gstack#4833 (see [cut-skills.md](cut-skills.md)).",
+      "source_label": "gstack-evals#462",
+      "source_url": "https://github.com/garrytan/gstack-evals/pull/462"
+    },
+    {
+      "label": "Removed test-first B2",
+      "summary": "-1.5pp [-3.8, +0.9] pass-rate delta; removed in gstack#4707. Earlier retired/renamed names (/investigate removed; /verify renamed to /build-check) are excluded from the active-skill rows above.",
+      "source_label": "gstack-evals#426",
+      "source_url": "https://github.com/garrytan/gstack-evals/pull/426"
+    }
+  ]
+}

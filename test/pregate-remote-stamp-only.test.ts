@@ -35,7 +35,7 @@ const STAMP_FILES = [
   { path: 'CHANGELOG.md', rule: 'changelog-heading' }, { path: 'README.md', rule: 'stamp_files' }, { path: 'VERSION', rule: 'version-file' },
   { path: 'package.json', rule: 'manifest-version' }, { path: 'plugin.json', rule: 'stamp_files' },
 ];
-const ANCHOR = '(PREGATE_RECEIPT_INVALID; https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#pregate-receipt-invalid)';
+const ANCHOR = '(PREGATE_RECEIPT_INVALID; https://github.com/garrytan/gstack/blob/main/crew/docs/troubleshooting.md#pregate-receipt-invalid)';
 
 /** A gated repo with a stamp rule on main: the feature branch's real change is committed as the gated head G. */
 function gatedRepo(): { repo: FixtureRepo; gated: string; gatedTree: string } {

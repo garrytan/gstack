@@ -2,31 +2,37 @@
   "$schema": "https://gstack.dev/schemas/section-manifest.json",
   "skill": "review",
   "version": 1,
-  "note": "PASSIVE registry (v2 plan T9 / CM2). Fields are IDs, file paths, human titles, and human-readable trigger text ONLY. The skeleton's decision-tree prose is the ONLY place that decides WHEN to read a section; required section reads are checked by test/carve-section-loading-review.test.ts. No machine predicate here — see docs/designs/v2_PLAN.md:663.",
+  "note": "PASSIVE registry (v2 plan T9 / CM2). Fields are IDs, file paths, human titles, and human-readable trigger text ONLY. The skeleton's decision-tree prose is the ONLY place that decides WHEN to read a section; required section reads are checked by test/carve-section-loading.test.ts (case carve-section-loading-review). No machine predicate here — see docs/designs/v2_PLAN.md:663.",
   "sections": [
     {
       "id": "plan-completion",
       "file": "plan-completion.md",
-      "title": "Plan completion audit (deep pass of scope drift)",
+      "title": "Plan completion audit",
       "trigger": "leaving Step 1.5"
+    },
+    {
+      "id": "full-workflow",
+      "file": "full-workflow.md",
+      "title": "Interactive workflow",
+      "trigger": "full workflow"
     },
     {
       "id": "review-army",
       "file": "review-army.md",
-      "title": "Review Army — specialist dispatch and findings merge",
-      "trigger": "dispatching the Review Army specialists and merging their findings after the critical pass (Step 4.5)"
+      "title": "Review Army",
+      "trigger": "4.5 Review Army"
     },
     {
-      "id": "adversarial",
-      "file": "adversarial.md",
-      "title": "Adversarial review (always-on)",
-      "trigger": "running the always-on native adversarial review before fixes (Step 4.8)"
+      "id": "edge-case-audit",
+      "file": "edge-case-audit.md",
+      "title": "Edge-case audit",
+      "trigger": "4.8 edge-case"
     },
     {
       "id": "shared-code-reuse",
       "file": "shared-code-reuse.md",
-      "title": "Verified reuse of skipped shared-code advice",
-      "trigger": "reusing explicitly skipped shared-code advice (Step 5.0)"
+      "title": "Shared-code skip reuse",
+      "trigger": "5.0 skip reuse"
     }
   ]
 }

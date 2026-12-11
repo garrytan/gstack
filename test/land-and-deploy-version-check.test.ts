@@ -42,9 +42,11 @@ function git(...args: string[]): string {
 
 const changelog = (...versions: string[]) => `# Changelog\n\n${versions.map(v => `## [${v}] - 2026-10-24\n\n- entry\n`).join('\n')}`;
 
-interface Tree { version?: string; changelog?: string; policy?: string }
+interface Tree { version?: string; changelog?: string; policy?: string; pkg?: string }
 function commit(tree: Tree, message: string): string {
-  for (const [file, body] of [['VERSION', tree.version], ['CHANGELOG.md', tree.changelog], ['.gstack/ship-policy.json', tree.policy]] as const) {
+  const manifest = tree.pkg === undefined ? undefined : JSON.stringify({ name: 'app', version: tree.pkg });
+  const pin = tree.pkg === undefined ? undefined : 'package.json';
+  for (const [file, body] of [['VERSION', tree.version], ['CHANGELOG.md', tree.changelog], ['.gstack/ship-policy.json', tree.policy], ['package.json', manifest], ['.gstack/version-path', pin]] as const) {
     if (body === undefined) continue;
     mkdirSync(join(repo, file, '..'), { recursive: true });
     writeFileSync(join(repo, file), body.endsWith('\n') ? body : `${body}\n`);
@@ -79,6 +81,7 @@ function verdict(c: Case): string {
   const queue = c.queue ?? { offline: false, claimed: [], complete: true };
   const block = step34()
     .replaceAll('~/.claude/skills/gstack/bin/gstack-ship-policy', join(ROOT, 'bin', 'gstack-ship-policy'))
+    .replaceAll('~/.claude/skills/gstack/bin/gstack-version-bump', join(ROOT, 'bin', 'gstack-version-bump'))
     .replaceAll('~/.claude/skills/gstack/bin/gstack-next-version', join(root, 'next-version.ts'));
   const r = spawnSync(c.shell ?? 'bash', ['-c', block], {
     cwd: repo,
@@ -176,6 +179,27 @@ describe('either mode', () => {
     expect(verdict({ shell: 'zsh', mode: 'stamp-at-merge', base: BASE, head: stamped('1.91.187.0'), queue: { offline: false, claimed: [claim(8, '1.91.187.0')], complete: true } })).toStartWith('VERSION_CHECK: ok (stamp-at-merge:');
     expect(verdict({ shell: 'zsh', mode: 'stamp-at-merge', base: stamped('1.91.186.1'), head: stamped('1.91.187.0') })).toStartWith('VERSION_CHECK: STOP stamp stale');
     expect(verdict({ shell: 'zsh', mode: 'claim-at-open', base: BASE, head: stamped('1.91.187.0'), queue: { offline: false, claimed: [claim(8, '1.91.187.0')], complete: true } })).toStartWith('VERSION_CHECK: STOP also claimed by #8');
+  });
+
+  test('a repo pinned to package.json through .gstack/version-path is checked, not unavailable', () => {
+    expect(verdict({ mode: 'claim-at-open', base: { pkg: '0.4.9' }, head: { pkg: '0.5.0' } }))
+      .toBe('VERSION_CHECK: ok (claim-at-open: 0.5.0, base 0.4.9)');
+    expect(verdict({ mode: 'claim-at-open', base: { pkg: '0.5.0' }, head: { pkg: '0.5.0' } })).toStartWith('VERSION_CHECK: STOP base is at or above it');
+    expect(verdict({ mode: 'claim-at-open', base: { pkg: '0.4.9' }, head: { pkg: '0.5.0' }, queue: { offline: false, claimed: [claim(8, '0.5.0')], complete: true } }))
+      .toStartWith('VERSION_CHECK: STOP also claimed by #8');
+    expect(verdict({ mode: 'stamp-at-merge', base: { pkg: '0.4.9', changelog: changelog('0.4.9') }, head: { pkg: '0.4.10', changelog: changelog('0.4.10', '0.4.9') } }))
+      .toBe('VERSION_CHECK: ok (stamp-at-merge: 0.4.10, base 0.4.9)');
+  });
+
+  test('a version-source migration under claim-at-open reports unavailable instead of false ok', () => {
+    expect(verdict({ mode: 'claim-at-open', base: { version: '0.4.9' }, head: { pkg: '0.5.0' } }))
+      .toBe('VERSION_CHECK: unavailable: version source moved (claim-at-open: 0.5.0, base 0.4.9)');
+    expect(verdict({ mode: 'claim-at-open', base: { version: '0.5.0' }, head: { pkg: '0.5.0' } }))
+      .toStartWith('VERSION_CHECK: STOP base is at or above it');
+    expect(verdict({ mode: 'claim-at-open', base: { version: '0.4.9' }, head: { pkg: '0.5.0' }, queue: { offline: false, claimed: [claim(8, '0.5.0')], complete: true } }))
+      .toStartWith('VERSION_CHECK: STOP also claimed by #8');
+    expect(verdict({ mode: 'stamp-at-merge', base: { version: '0.4.9', changelog: changelog('0.4.9') }, head: { pkg: '0.5.0', changelog: changelog('0.5.0', '0.4.9') } }))
+      .toBe('VERSION_CHECK: ok (stamp-at-merge: 0.5.0, base 0.4.9)');
   });
 
   test('no configured version source is not applicable', () => {

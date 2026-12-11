@@ -46,7 +46,7 @@ export const POLL_SECONDS = MIN_POLL_MS / 1000;
 const CALL_BUDGET_SECONDS = 90;
 const COMMENT_WINDOW_DAYS = 90;
 const TRIGGER = "@greptileai";
-export const EARLY_BODY = "/ship opened this pull request early so Greptile can review it while /ship runs its own checks. /ship will replace this title and description, and marks it ready for review unless a draft was requested.\n";
+export const EARLY_BODY = "/gstack-ship opened this pull request early so Greptile can review it while /gstack-ship runs its own checks. /gstack-ship will replace this title and description, and marks it ready for review unless a draft was requested.\n";
 
 const isGreptile = (login: unknown) => typeof login === "string" && /greptile/i.test(login);
 
@@ -149,7 +149,7 @@ function detect(env: EarlyEnv): number {
   line("GREPTILE_CONSENT", consent);
   if (consent === "declined") return off("you declined early pushes for this public repo");
   line("GREPTILE_EARLY", consent === "ask" ? "ask" : "on");
-  env.out(`Greptile: found ${SIGNAL_TEXT[signal]}. /ship will push this branch and open a draft PR now so Greptile reviews while /ship runs, then wait up to ${WAIT_CAP_SECONDS / 60} minutes for that review at Step 10. Turn this off: ${config(env)} set ship_greptile_early false\n`);
+  env.out(`Greptile: found ${SIGNAL_TEXT[signal]}. /gstack-ship will push this branch and open a draft PR now so Greptile reviews while /gstack-ship runs, then wait up to ${WAIT_CAP_SECONDS / 60} minutes for that review at Step 10. Turn this off: ${config(env)} set ship_greptile_early false\n`);
   return 0;
 }
 
@@ -199,6 +199,7 @@ function open(env: EarlyEnv, args: string[]): number {
     env.out(created.stdout);
     if (created.status !== 0) { env.err(created.stderr); return created.status; }
     const url = /^https?:\/\/\S+\/pull\/(\d+)\s*$/m.exec(created.stdout);
+    if (!url && /^HOST_PUBLISH: /m.test(created.stdout)) { env.err("gstack-post handed the draft to the host's PR tool (HOST_PUBLISH above), so there is no PR to trigger yet; open it there or continue without early review.\n"); return 3; }
     if (!url) { env.err("gstack-post did not print the new PR URL.\n"); return 3; }
     env.out(`EARLY_PR: ${url[1]}\nEARLY_PR_URL: ${url[0].trim()}\nEARLY_PR_OPENED_AT: ${Math.floor(env.now() / 1000)}\n`);
     if (ready) { env.out("GREPTILE_TRIGGER: not needed (ready PR; Greptile reviews it when opened)\n"); return 0; }

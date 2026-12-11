@@ -54,7 +54,7 @@ jobs:
           BASE_REF="${{ github.event.pull_request.base.ref }}"
           for try in 1 2 3; do
             git fetch origin "$BASE_REF" --quiet && break
-            if [ "$try" = 3 ]; then echo "::error::git fetch origin $BASE_REF failed 3 times ($(git --version)). Fix: see docs/troubleshooting.md#history-read-failed (HISTORY_READ_FAILED)"; exit 1; fi
+            if [ "$try" = 3 ]; then echo "::error::git fetch origin $BASE_REF failed 3 times ($(git --version)). Fix: see crew/docs/troubleshooting.md#history-read-failed (HISTORY_READ_FAILED)"; exit 1; fi
             sleep $((try * 2))
           done
           BASE_VERSION=$(bash .version-gate/.github/scripts/history-read.sh "origin/$BASE_REF" VERSION --absent 0.0.0.0 | tr -d '[:space:]')

@@ -12,7 +12,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { runGeneration } from './gen-skill-docs';
-import { ModuleError, type ModuleSelection } from './modules';
+import { DEFAULT_LOADOUT, ModuleError, type ModuleSelection } from './modules';
 import type { Host } from './resolvers/types';
 import { getHostConfig } from '../hosts/index';
 import type { Model } from './models';
@@ -148,8 +148,8 @@ export async function renderLoadout(request: RenderRequest): Promise<LoadoutLock
     });
     const lock: LoadoutLock = {
       schema_version: 1,
-      loadout: request.selection?.name ?? 'full',
-      spec: request.selection?.spec ?? 'full',
+      loadout: request.selection?.name ?? DEFAULT_LOADOUT,
+      spec: request.selection?.spec ?? DEFAULT_LOADOUT,
       spec_sha256: request.selection?.specSha256 ?? null,
       host: request.host,
       model: request.model ?? getHostConfig(request.host).defaultModel ?? null,

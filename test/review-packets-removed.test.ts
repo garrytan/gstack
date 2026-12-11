@@ -108,7 +108,7 @@ const MUST_PIN = [
   'review/checklist.md',
   'review/design-checklist.md',
   'review/gate-integrity.md',
-  'review/sections/adversarial.md',
+  'review/sections/edge-case-audit.md',
   'review/sections/review-army.md',
   'scripts/resolvers/fix-check.ts',
   'ship/sections/adversarial.md',

@@ -1,0 +1,6 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+// gstack-prose-bill — measure any repository's agent instruction prose footprint,
+// detect static bloat, and ratchet always-on context budgets. Logic: lib/agent-prose-bill.ts.
+import { proseBillMain } from "../lib/agent-prose-bill";
+
+process.exitCode = proseBillMain(process.argv.slice(2));

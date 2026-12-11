@@ -61,7 +61,7 @@ function ordered(text: string, anchors: string[]) {
 }
 
 describe('autoplan phase order (Eng always last)', () => {
-  const tmpl = read('autoplan/SKILL.md.tmpl');
+  const tmpl = read('autoplan/SKILL.md.tmpl') + '\n' + read('autoplan/sections/intake-and-preflight.md.tmpl') + '\n' + read('autoplan/sections/gate-and-completion.md.tmpl');
 
   test('Sequential Execution block names Eng as the terminal phase', () => {
     const block = tmpl.split('## Sequential Execution')[1]?.split('---')[0] ?? '';
@@ -117,8 +117,10 @@ describe('autoplan phase order (Eng always last)', () => {
   });
 
   test('generated workflow loads each complete skill at its own phase boundary', () => {
+    const intake = read('autoplan/sections/intake-and-preflight.md');
     const skill = read('autoplan/SKILL.md');
-    const phase0 = skill.slice(skill.indexOf('### Step 3:'), skill.indexOf('## Phase 1:'));
+    const phase0 = intake.slice(intake.indexOf('### Step 3:'), intake.indexOf('## Phase 0.5:'));
+    expect(phase0.indexOf('**Section skip list')).toBeGreaterThanOrEqual(0);
     const setup = flat(phase0.split('**Section skip list')[0]!);
     expect(setup).toMatch(/never prefetch future phases/i);
     // Locating paths at intake does not load or execute their future phases.
@@ -128,7 +130,7 @@ describe('autoplan phase order (Eng always last)', () => {
       { id: '1', name: 'ceo', next: '## Phase 2:' },
       { id: '2', name: 'design', next: '## Phase 2.5:' },
       { id: '2.5', name: 'devex', next: '## Phase 3:' },
-      { id: '3', name: 'eng', next: '## Decision Audit Trail' },
+      { id: '3', name: 'eng', next: '## Phase 4:' },
     ];
     for (const { id, name, next } of owners) {
       const start = skill.indexOf(`## Phase ${id}:`);
@@ -148,18 +150,21 @@ describe('autoplan phase order (Eng always last)', () => {
       expect(phase).toContain('per `readRanges`');
       expect(load).toBeLessThan(phase.indexOf(`create ${child} `));
       if (id === '2' || id === '2.5') {
-        expect(block.indexOf('**Skip condition:**')).toBeLessThan(block.indexOf('> **STOP.**'));
+        const skipIdx = block.indexOf('**Skip condition:**');
+        expect(skipIdx).toBeGreaterThanOrEqual(0);
+        expect(skipIdx).toBeLessThan(block.indexOf('> **STOP.**'));
       }
     }
-    const gate = skill.indexOf('## Phase 4: Final Approval Gate');
+    const gateSec = read('autoplan/sections/gate-and-completion.md');
+    const gate = gateSec.indexOf('## Phase 4: Final Approval Gate');
     expect(gate).toBeGreaterThan(-1);
-    expect(skill.indexOf('Read `~/.claude/skills/gstack/autoplan/sections/tasks-aggregator.md`'))
+    expect(gateSec.indexOf('Read `~/.claude/skills/gstack/autoplan/sections/tasks-aggregator.md`'))
       .toBeGreaterThan(gate);
   });
 });
 
 describe('autoplan phase execution checkpoints', () => {
-  const tmpl = read('autoplan/SKILL.md.tmpl');
+  const tmpl = read('autoplan/SKILL.md.tmpl') + '\n' + read('autoplan/sections/intake-and-preflight.md.tmpl') + '\n' + read('autoplan/sections/gate-and-completion.md.tmpl');
   const phases = ['ceo', 'design', 'dx', 'eng'];
 
   test('loads full review skills at phase entry instead of prefetching future phases', () => {
@@ -208,7 +213,7 @@ describe('autoplan phase execution checkpoints', () => {
   }
 
   test('the parent completes only the current phase and cannot waive native work for context pressure', () => {
-    const contract = flat(tmpl.split('## Sequential Execution')[1]?.split('---')[0] ?? '');
+    const contract = flat(read('autoplan/SKILL.md.tmpl').split('## Sequential Execution')[1]!.split('## Phase 0')[0]! + ' ' + read('autoplan/sections/intake-and-preflight.md.tmpl').split('## Sequential Execution')[1]!.split('## What "Auto-Decide" Means')[0]!);
     expect(contract).toMatch(/keep one phase active/i);
     expectMentions(contract, [['never', 'future-phase', 'reviews']], 'contract');
     ordered(contract, ['Load its phase instructions', 'create the fresh snapshot', 'nativeDispatchPrompt',
@@ -327,7 +332,7 @@ describe('autoplan phase execution checkpoints', () => {
 
 describe('autoplan current implementation-plan identity', () => {
   test('pins the assigned active plan and keeps accepted amendments separate from review analyses', () => {
-    const intake = flat(read('autoplan/SKILL.md.tmpl').split('## Phase 0: Intake')[1]?.split('### Step 2:')[0] ?? '');
+    const intake = flat(read('autoplan/sections/intake-and-preflight.md.tmpl').split('## Phase 0: Intake')[1]?.split('### Step 2:')[0] ?? '');
     expect(intake).toContain('ACTIVE_PLAN (harness-assigned plan, else SOURCE_PLAN)');
     expect(intake).toMatch(/save plan amendments and review artifacts to ACTIVE_PLAN/i);
     expectMentions(intake, [['approval', 'conversation', 'request']], 'intake');
@@ -340,7 +345,7 @@ describe('autoplan current implementation-plan identity', () => {
   });
 
   test('DX scope consumes the deterministic full-input result and permits only enabling overrides', () => {
-    const intake = flat(read('autoplan/SKILL.md.tmpl').split('### Step 2: Read context')[1]?.split('### Step 3:')[0] ?? '');
+    const intake = flat(read('autoplan/sections/intake-and-preflight.md.tmpl').split('### Step 2: Read context')[1]?.split('### Step 3:')[0] ?? '');
     expect(intake).toContain('scope "<ACTIVE_PLAN>"');
     expect(intake).toContain('`dxRequired`');
     expect(intake).toMatch(/threshold is 2\+ term matches/);
@@ -387,12 +392,13 @@ describe('phase-close control ownership across installed hosts', () => {
       expect(rendered).toContain(`${ctx.paths.skillRoot}/autoplan/sections/phase-close.md`);
       expect(rendered).toContain('and execute it');
     } else {
-      expect(rendered).toBe(template);
-      ordered(rendered, ['4. **Read the complete current packet.**', '5. **Verify the current implementation.**',
+      expect(rendered).toContain('sections/phase-close.md');
+      expect(rendered).toContain('and execute it');
+      ordered(template, ['4. **Read the complete current packet.**', '5. **Verify the current implementation.**',
         '6. **Publish the parent report.**', '7. **Return to the driver.**']);
-      expect(rendered).toMatch(/in the same turn/i);
-      expectMentions(rendered, [['do not', 'continue', 'reply']], 'rendered');
-      expect(rendered).not.toContain('The packet owns the close continuation');
+      expect(template).toMatch(/in the same turn/i);
+      expectMentions(template, [['do not', 'continue', 'reply']], 'template');
+      expect(template).not.toContain('The packet owns the close continuation');
     }
   });
 });

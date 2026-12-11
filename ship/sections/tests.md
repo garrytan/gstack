@@ -4,7 +4,7 @@
 
 ## Test Framework Bootstrap
 
-**Read the project's CLAUDE.md (and TESTING.md if present) FIRST.** If it documents a test command, the project already told you: no detection, no bootstrap. Skip the rest of bootstrap and use that command in Step 5.
+**Read the project's CLAUDE.md (and TESTING.md if present) FIRST.** If it documents a test command, the project already told you: no detection, no bootstrap. Unless `.gstack/no-legacy-test-upgrade` exists, check whether either file still carries the exact legacy B6/B7 lines (`"100% test coverage is the key to great vibe coding"`, `"100% test coverage is the goal"`, or `"When writing new functions, write a corresponding test"`): if so, offer the B6/B7 replacement once. Only auto-edit a target if it is a clean, tracked regular file (`[ -f "$f" ] && [ ! -L "$f" ] && git ls-files --error-unmatch -- "$f" >/dev/null 2>&1 && [ -z "$(git status --porcelain -- "$f")" ]`); if it is dirty, a symlink, or untracked/ignored, show the replacement as a suggestion only without editing or committing. On accept of an eligible file, commit only the updated doc files per B8; on decline, resolve the exclude path with `git rev-parse --git-path info/exclude` (never literal `.git/info/exclude`, which fails in linked worktrees/submodules); if that succeeds, create its parent dir, append `/.gstack/no-legacy-test-upgrade` if absent, and only then write `.gstack/no-legacy-test-upgrade`. Skip the rest of bootstrap and use that command in Step 5.
 
 **Otherwise gather markers. Every marker below is EVIDENCE for the question you ask — never a command to run blind.** A marker names the ecosystem and the command to OFFER; it does not prove the command works. Never execute a candidate to "check" it: probing a runner the project never had fails loudly and teaches nothing.
 
@@ -90,7 +90,7 @@ Write the text into each printed file with your file-write tool (Claude Code's W
 _EG="$HOME/.claude/skills/gstack/bin/gstack-egress-lib.sh"; [ -r "$_EG" ] && . "$_EG"; _aside_exec() { if command -v _gstack_egress_run >/dev/null 2>&1; then _gstack_egress_run open aside-agent aside.com aside-exec "user invoked this skill" --no-payload aside exec "$@"; else aside exec "$@"; fi; }
 PROMPT_FILE="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/<prompt-file-name>"
 [ -s "$PROMPT_FILE" ] || { echo "Not sent: $PROMPT_FILE is missing or empty. Write the prompt, then rerun this block." >&2; exit 1; }
-_aside_exec "Search the web for $(cat "$PROMPT_FILE") Read-only: do not sign in, submit, or change anything. Then stop." && rm -f "$PROMPT_FILE"
+_aside_exec "Search the web for $(cat "$PROMPT_FILE") Read-only: do not sign in, submit, or change anything. Then stop." && rm "$PROMPT_FILE"
 ```
 
 If Aside is not installed or not running (`command -v aside` prints nothing, or the request fails), run the same lookup with the WebSearch tool when the host provides it: `"[runtime] best test framework {current year}"` and `"[framework A] vs [framework B] comparison"`. If neither is available, use this built-in knowledge table:
@@ -172,27 +172,29 @@ If non-GitHub CI detected → skip CI generation with note: "Detected {provider}
 ### B6. Create TESTING.md
 
 First check: If TESTING.md already exists → read it and update/append rather than overwriting. Never destroy existing content.
+Upgrade check: If TESTING.md still carries the legacy `"100% test coverage is the key to great vibe coding"` line and `.gstack/no-legacy-test-upgrade` does not exist, offer to replace it with the behavior-first philosophy below. Only auto-edit TESTING.md if it is a clean, tracked regular file (`[ -f TESTING.md ] && [ ! -L TESTING.md ] && git ls-files --error-unmatch -- TESTING.md >/dev/null 2>&1 && [ -z "$(git status --porcelain -- TESTING.md)" ]`); if dirty, a symlink, or untracked/ignored, show the replacement as a suggestion only without editing. On accept of an eligible file, commit only the updated doc files per B8; on decline, resolve the exclude path with `git rev-parse --git-path info/exclude` (never literal `.git/info/exclude`); if that succeeds, create its parent dir, append `/.gstack/no-legacy-test-upgrade` if absent, and only then write the decline marker.
 
 Write TESTING.md with:
-- Philosophy: "100% test coverage is the key to great vibe coding. Tests let you move fast, trust your instincts, and ship with confidence — without them, vibe coding is just yolo coding. With tests, it's a superpower."
+- Philosophy: Test observable behavior, invariants, and contracts — not internal implementation. Keep fast behavior/invariant/security unit tests (parsers, auth/privacy boundaries, concurrency/races, state machines, storage invariants) and observable external-boundary assertions (e.g., "at-most-once Stripe debit", "zero messages sent without consent"). Ban post-hoc internal white-box mock choreography (asserting private helper call sequences or counts that break on harmless refactors).
 - Framework name and version
 - How to run tests (the verified command from B5)
-- Test layers: Unit tests (what, where, when), Integration tests, Smoke tests, E2E tests
+- Test layers: Unit (behavior/invariants/security), Headless E2E & integration (API/webhook/CLI/worker with contract-backed local twins), Smoke, Browser E2E (UI only)
 - Conventions: file naming, assertion style, setup/teardown patterns
 
 ### B7. Update CLAUDE.md
 
-First check: If CLAUDE.md already has a `## Testing` section → skip. Don't duplicate.
+First check: If CLAUDE.md already has a `## Testing` section → skip without duplicating, unless it contains the legacy `"100% test coverage is the goal"` or `"When writing new functions, write a corresponding test"` lines and `.gstack/no-legacy-test-upgrade` does not exist. In that case, offer to replace that legacy expectations list with the expectations below; only auto-edit CLAUDE.md if it is a clean, tracked regular file (`[ -f CLAUDE.md ] && [ ! -L CLAUDE.md ] && git ls-files --error-unmatch -- CLAUDE.md >/dev/null 2>&1 && [ -z "$(git status --porcelain -- CLAUDE.md)" ]`); if dirty, a symlink, or untracked/ignored, show the replacement as a suggestion only without editing. On accept of an eligible file, commit only the updated doc files per B8; on decline, resolve the exclude path with `git rev-parse --git-path info/exclude` (never literal `.git/info/exclude`); if that succeeds, create its parent dir, append `/.gstack/no-legacy-test-upgrade` if absent, and only then write the decline marker.
 
 Append a `## Testing` section:
 - Run command and test directory
 - Reference to TESTING.md
 - Test expectations:
-  - 100% test coverage is the goal — tests make vibe coding safe
-  - When writing new functions, write a corresponding test
-  - When fixing a bug, write a regression test
-  - When adding error handling, write a test that triggers the error
-  - When adding a conditional (if/else, switch), write tests for BOTH paths
+  - Test observable behavior, invariants, and contracts — test count is not a goal
+  - Keep fast unit tests for parsers, auth/privacy boundaries, concurrency/races, state machines, and storage invariants, plus observable external-boundary assertions (e.g., "at-most-once Stripe debit", "zero messages sent without consent")
+  - Ban post-hoc internal white-box mock choreography (no asserting private helper call sequences or counts that break on harmless refactors)
+  - Route multi-service API/webhook/CLI/worker flows to headless programmatic E2E with contract-backed local twins
+  - When fixing a bug, write a regression test that fails before the fix
+  - When adding error handling or behavior branches, cover each user-visible outcome and failure mode
   - Never commit code that makes existing tests fail
 
 ### B8. Commit
@@ -202,7 +204,7 @@ git status --porcelain
 ```
 
 Only commit if there are changes. Stage the bootstrap's own files by name (config, test directory, TESTING.md, CLAUDE.md, .github/workflows/test.yml if created); if unrelated edits are already staged, stop and ask before committing:
-`git commit -m "chore: bootstrap test framework ({framework name})"`
+`git commit -m "chore: bootstrap test framework ({framework name})"` (or `"chore: update test guidance"` for a B6/B7 legacy-line upgrade)
 
 ---
 
@@ -216,12 +218,17 @@ remote gate (`gstack-pregate --allow-repo-commands`: stage 1 regen, secrets, str
 stage 2 the selected lanes under pipefail), then the lanes inside the evidence ledger, and prints `PREGATE:`, `LANES:` and
 one `LANE: <label> <state> exit= tests_ran= log=` line each.
 `fail` or `incomplete` blocks: fix, rerun. **No-stop** (docs/review-policy.md#no-stop): a pregate flake rerun (one per branch), a
-timeout-only fix and three other routine stops go through `gstack-no-stop record` (`--help`); `recorded` goes on,
+timeout-only fix and two other routine stops go through `gstack-no-stop record` (`--help`); `recorded` goes on,
 `refused` stops. `requires-remote` (other platforms; the remote gate under 8 cores) needs
 `gstack-pregate clear` or, under a user cap, `--remote --spend-cap <usd>`. Rerun
 after the final stamp (`gstack-ship-release finish` does); Step 18 refuses a stale one.
 
 Use the project's test commands discovered in Step 4 or documented in CLAUDE.md/AGENTS.md. Run every applicable suite; do not assume Rails or Vitest. Pass each as `--lane <label>=<command>`; use the same lane labels and exact commands again in Step 16.
+
+**Optional `.gstack/e2e.json` headless E2E digital-twin suites:** If the repo commits `.gstack/e2e.json` (and `enforce` is not `"off"`), run each declared suite through `~/.claude/skills/gstack/bin/gstack-e2e-receipt`:
+- `enforce: "fail-closed"`: pass each suite as a blocking Step 5 `--lane` running `~/.claude/skills/gstack/bin/gstack-e2e-receipt run --suite <suite>` (map that exact command in `origin/<base>`'s `.gstack/pregate.json` `ship_lanes_from` for CI carry across clean machines; a missing run reports `E2E_MISSING_RUN`, exit 4).
+- `enforce: "advisory"` (default when `.gstack/e2e.json` exists): run `~/.claude/skills/gstack/bin/gstack-e2e-receipt run --suite <suite> --advisory` outside the blocking `--lane` list and save its printed `RECEIPT_PATH` and `sha=<sha12>` for Step 19.
+- **Unattended recovery:** On `E2E_STALE_RECEIPT` or `E2E_TREE_DIRTY`, rerun at most once on a clean tree. On `E2E_SCENARIO_FAILED`, `E2E_CONTRACT_VIOLATION`, or `E2E_TWIN_UNUSED`, fix the root cause and rerun once; park if a second run still fails. Never delete or hand-edit a receipt to pass. Repos without `.gstack/e2e.json` skip this block completely.
 
 <a id="ci-carry"></a>
 **CI is the one full test run.** When `origin/<base>`'s `.gstack/pregate.json` maps a lane's exact
@@ -234,7 +241,8 @@ merge-check code: `lib/ship-*`, `lib/pregate/*`, the ship and pregate bins,
 (`gstack-post pr-create --base <base> --draft --title-file <f> --body-file <f>`), then `gstack-ci-carry wait` in
 the background; once it prints `CI_WAIT: green`, rerun `--tests-only` and the mapped lane is carried. A red
 run is a failed lane: triage it below. Batch review fixes into one commit and one push. `CI_CARRY: none
-label=<l> (<reason>)` names why a mapped lane ran here. A docs-only change ([docs/pregate.md#docs-only](../../docs/pregate.md#docs-only)) owes no test lane: pregate runs
+label=<l> (<reason>)` names why a mapped lane did not carry; any preflight then stops with `STOP: SHIP_LANE_NOT_CARRIED` before
+any lane runs: dispatch CI and wait as its `NEXT:` lines say, or rerun with `--run-uncarried-here` to run the lane here. A docs-only change ([docs/pregate.md#docs-only](../../docs/pregate.md#docs-only)) owes no test lane: pregate runs
 the docs lane, and a mapped lane prints `LANE: <label> not owed: docs-only change …` from CI's skipped run. Any other lane that already passed at this
 tree, command and runtime is reused (`reused=<time>`). In Step 16, `finish` defers a mapped
 lane it cannot carry (`EVIDENCE: DEFERRED`); after Step 17's push, `gstack-ship-release accept --base <base>
@@ -364,7 +372,7 @@ Failing on <current branch>; pre-existing.
 ~~~
 
 **Last modified by:** <author>
-**Noticed by:** gstack /ship on <date>
+**Noticed by:** gstack /gstack-ship on <date>
 ```
 
 Then post with your platform from Step 0 (`github` or `gitlab`). Substitute the two printed names, and an assignee only when it is a valid login for that platform (GitHub: letters, digits and single hyphens, at most 39 characters); otherwise drop the assignee flag and name the person in the body.
@@ -373,11 +381,12 @@ Then post with your platform from Step 0 (`github` or `gitlab`). Substitute the 
 TITLE_FILE="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/<title-file-name>"
 BODY_FILE="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/<body-file-name>"
 [ -s "$TITLE_FILE" ] && [ -s "$BODY_FILE" ] || { echo "Not sent: $TITLE_FILE or $BODY_FILE is missing or empty, so the text was never written. Write it, then send by hand: gh issue create --title \"\$(cat $TITLE_FILE)\" --body-file $BODY_FILE" >&2; exit 1; }
+[ "${GSTACK_CAPY:-}" = 1 ] && { echo "Not sent: on Capy, gh signs in as the owner's own GitHub account. Hand $TITLE_FILE and $BODY_FILE to whoever owns the work instead (docs/troubleshooting.md#host-publish)." >&2; exit 0; }
 case "<platform>" in
   github) gh issue create --title "$(cat "$TITLE_FILE")" --body-file "$BODY_FILE" --assignee "<github-username>" ;;
   gitlab) glab issue create -t "$(cat "$TITLE_FILE")" -d "$(cat "$BODY_FILE")" -a "<gitlab-username>" ;;
   *) echo "Not sent: no GitHub or GitLab remote. Files: $TITLE_FILE $BODY_FILE" >&2; false ;;
-esac && rm -f "$TITLE_FILE" "$BODY_FILE"
+esac && rm "$TITLE_FILE" "$BODY_FILE"
 ```
 
 - If neither CLI is available or `--assignee`/`-a` fails (user not in org, etc.), create the issue without assignee and note who should look at it in the body.
@@ -408,10 +417,10 @@ as written.
 
 **Resume a red-base pause.** A parent waits with `gstack-base-red wait --pause
 <file>` (a background operation; `BASE_GREEN:` once a new base head passes the
-cases), then runs `/ship --resume <record>`: if HEAD is still the paused head,
+cases), then runs `/gstack-ship --resume <record>`: if HEAD is still the paused head,
 rerun this Step 5 on HEAD merged with the new base in a scratch worktree (never a
 pushed base merge); all green rewrites the receipt without `--base-red` and runs
-Step 22. Any failure is triaged here as new; a moved HEAD starts /ship fresh.
+Step 22. Any failure is triaged here as new; a moved HEAD starts /gstack-ship fresh.
 
 **After triage:** If any in-branch failures remain unfixed, **STOP**. Do not proceed. If all failures were pre-existing and handled (fixed, TODOed, assigned, skipped, or base-red and paused), continue to Step 6.
 

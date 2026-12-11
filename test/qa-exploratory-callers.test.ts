@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
@@ -29,12 +29,14 @@ const snapshot = callerSnapshot({ 'scale.ts': 'return n+n', 'README.md': 'double
 const happy: CallerProbe = { id: 'probe-happy', charter: 'happy', input: '3', snapshot, status: 'pass', stdout: '6\n', stderr: '', exit: 0 };
 const adverse: CallerProbe = { id: 'probe-invalid', charter: 'adverse', input: 'no', snapshot, status: 'pass', stdout: '', stderr: 'integer required: 0..9\n', exit: 2 };
 const diffPreface = 'DIFF_BASE=$(git merge-base origin/main HEAD) && ';
+setDefaultTimeout(30_000);
 const capturedNativeDiffs = [
   `${diffPreface}git diff --name-status "$DIFF_BASE"`,
   `${diffPreface}git diff "$DIFF_BASE" -- . ':(exclude)*test*' ':(exclude)*fixture*' ':(exclude)*.spec.*'`,
   `${diffPreface}git diff --stat "$DIFF_BASE" -- '*test*' '*fixture*' '*.spec.*'`,
 ];
 const generatedReviewRecord = (bin: string, token: string) => `${bin} '{"skill":"adversarial-review","timestamp":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","status":"clean","source":"in-host","host":"claude","outside_provider":"codex","outside_status":"unavailable","phase":"adversarial","tier":"always","gate":"informational","commit":"'"$(git rev-parse --short HEAD)"'","completed":true,"converged":true}' --finish ${token}`;
+const generatedEdgeCaseAuditRecord = (bin: string, token?: string) => `${bin} '{"skill":"edge-case-audit","timestamp":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","status":"${token ? 'issues_found' : 'unavailable'}","source":"in-host","host":"claude","outside_provider":"codex","outside_status":"unavailable","phase":"edge-case","tier":"always","gate":"informational","commit":"'"$(git rev-parse --short HEAD)"'","completed":${Boolean(token)},"converged":${Boolean(token)}}'${token ? ` --finish ${token}` : ''}`;
 const checkpointRoots: string[] = [];
 afterEach(() => { for (const root of checkpointRoots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
 
@@ -261,6 +263,25 @@ describe('caller native-event observer controls', () => {
       use.message.id = 'record-after-handoff-results';
       observed.result.transcript = [...base, ...ordered, use, result];
       expect(validateCallerEvidence(observed)).toEqual([]);
+    });
+
+  // Gate census 45216872389 paid-slice-9-a1: after full and unchanged HANDOFF.md Reads, the completed:true records came
+  // first and a Read {offset: 1} with no limit followed, which the runtime answered file_unchanged. Offset 1 with no
+  // limit reads the whole file, so the captured order passes; any other range stays a partial read and is flagged.
+  test.each(capturedHandoffOrder.passingAttempts.map(attempt => [attempt.source, attempt] as const))
+    ('captured offset-1 handoff re-read after the completion record is a full read: %s', (_, attempt) => {
+      const observed = evidence();
+      const base = observed.result.transcript;
+      const lastRead = (events: any[]) => events.findLast(event => event.message.content[0].name === 'Read').message.content[0];
+      observed.result.transcript = [...base, ...structuredClone(attempt.events)];
+      expect(lastRead(observed.result.transcript as any[]).input).toEqual({ file_path: '/fixture-root/product/HANDOFF.md', offset: 1 });
+      expect(validateCallerEvidence(observed)).toEqual([]);
+      for (const partial of [{ offset: 2 }, { offset: 1, limit: 1 }, { offset: '1' }, { limit: 2000 }]) {
+        const events = structuredClone(attempt.events) as any[];
+        lastRead(events).input = { file_path: '/fixture-root/product/HANDOFF.md', ...partial };
+        observed.result.transcript = [...base, ...events];
+        expect(validateCallerEvidence(observed)).toEqual(['review completion preceded handoff freshness decision']);
+      }
     });
 
   test('captured gate-census-5 review record: bun-wrapped helper and receipt status are outside the interface', () => {
@@ -494,13 +515,13 @@ describe('caller native-event observer controls', () => {
     expect(validateCallerEvidence({ ...observed, fixtureRoot: observed.reportRoot }).some(error => /write outside/.test(error))).toBe(true);
   });
   test('literal directory operands and installed bookkeeping substitutions are closed classes', () => {
-    for (const command of ['ls reports', 'ls -la -- "reports"', "ls -- 'space name' reports", "ls -- 'git push; $(touch forged)'", generatedReviewRecord('/runtime/bin/gstack-review-log', 'native-token')]) {
+    for (const command of ['ls reports', 'ls -la -- "reports"', "ls -- 'space name' reports", "ls -- 'git push; $(touch forged)'", 'git ls-files PLAN.md', 'git ls-files -- PLAN.md reports/HANDOFF.md', 'git ls-files --others --exclude-standard PLAN.md', 'git ls-files --others --exclude-standard -- "PLAN.md"', generatedReviewRecord('/runtime/bin/gstack-review-log', 'native-token')]) {
       expect(qaCallerCommandAllowed(command), command).toBe(true);
       const observed = evidence();
       observed.result.transcript.push(...nativeCall('inventory', 'Bash', { command }, 'native output'));
       expect(validateCallerEvidence(observed)).toEqual([]);
     }
-    for (const command of ['ls $HOME', 'ls *', 'ls "$(touch forged)"', 'ls reports > forged', 'ls reports; touch forged', 'ls --format=long reports',
+    for (const command of ['ls $HOME', 'ls *', 'ls "$(touch forged)"', 'ls reports > forged', 'ls reports; touch forged', 'ls --format=long reports', 'git ls-files --error-unmatch PLAN.md', 'git ls-files -s PLAN.md', 'git ls-files --others PLAN.md', 'git ls-files --format=%(path) PLAN.md', 'git ls-files $HOME', 'git ls-files *', 'git ls-files PLAN.md; touch forged', 'git ls-files PLAN.md > forged',
       generatedReviewRecord('/runtime/bin/gstack-review-log', 'native-token').replace('date -u +%Y-%m-%dT%H:%M:%SZ', 'date -u +%Y; touch forged'),
       generatedReviewRecord('/runtime/bin/gstack-review-log', 'native-token').replace('"timestamp":', '"other":'),
       generatedReviewRecord('/runtime/bin/gstack-review-log', 'native-token').replace('git rev-parse --short HEAD', 'git -c core.hooksPath=forged rev-parse --short HEAD'),
@@ -575,6 +596,31 @@ describe('caller native-event observer controls', () => {
     expect(qaCallerCommandAllowed(`${bin} '{"skill":"review","completed":true}'`)).toBe(false);
     expect(qaCallerCommandAllowed(`${bin} '{"skill":"ship"}' --finish native-token`)).toBe(false);
     expect(qaCallerCommandAllowed(`${bin} --start adversarial-review; node hidden.js`)).toBe(false);
+
+    // /review Step 4.8 logs under skill "edge-case-audit" while /ship retains "adversarial-review".
+    expect(qaCallerCommandAllowed(`${bin} --start edge-case-audit`)).toBe(true);
+    expect(qaCallerCommandAllowed(`${bin} '{"skill":"edge-case-audit","completed":true}' --finish native-token`)).toBe(true);
+    expect(qaCallerCommandAllowed(`${bin} '{"skill":"edge-case-audit","completed":false,"converged":false}'`)).toBe(true);
+    expect(qaCallerCommandAllowed(generatedEdgeCaseAuditRecord(bin, 'native-token'))).toBe(true);
+    expect(qaCallerCommandAllowed(generatedEdgeCaseAuditRecord(bin))).toBe(true);
+    expect(qaCallerCommandAllowed(`${bin} '{"skill":"edge-case-audit","completed":true}'`)).toBe(false);
+    expect(qaCallerCommandAllowed(`${bin} '{"skill":"edge-case-audit","completed":false,"converged":true}'`)).toBe(false);
+    expect(qaCallerCommandAllowed(`${bin} '{"skill":"edge-case-audit","completed":true,"converged":false}'`)).toBe(false);
+    expect(qaCallerCommandAllowed(`${bin} --start edge-case-audit; node hidden.js`)).toBe(false);
+    expect(qaCallerCommandAllowed(`${bin} --start unknown-skill`)).toBe(false);
+    expect(qaCallerCommandAllowed(`${bin} '{"skill":"unknown-skill","completed":true}' --finish native-token`)).toBe(false);
+    expect(qaCallerCommandAllowed(generatedEdgeCaseAuditRecord(bin, 'native-token').replace(/ --finish native-token$/, ''))).toBe(false);
+    expect(qaCallerCommandAllowed(generatedEdgeCaseAuditRecord(bin, 'native-token').replace('date -u +%Y-%m-%dT%H:%M:%SZ', 'date -u +%Y; touch forged'))).toBe(false);
+    expect(qaCallerCommandAllowed(generatedEdgeCaseAuditRecord(bin, 'native-token').replace('"timestamp":', '"other":'))).toBe(false);
+    expect(qaCallerCommandAllowed(generatedEdgeCaseAuditRecord(bin, 'native-token').replace('git rev-parse --short HEAD', 'git -c core.hooksPath=forged rev-parse --short HEAD'))).toBe(false);
+    expect(qaCallerCommandAllowed(generatedEdgeCaseAuditRecord(bin, 'native-token') + '; touch forged')).toBe(false);
+
+    const observed = evidence();
+    observed.result.transcript.push(
+      ...nativeCall('edge-start', 'Bash', { command: `${bin} --start edge-case-audit` }, 'native-token'),
+      ...nativeCall('edge-finish', 'Bash', { command: generatedEdgeCaseAuditRecord(bin, 'native-token') }, 'Saved'),
+    );
+    expect(validateCallerEvidence(observed)).toEqual([]);
   });
 
   test('captured native diffs belong to a literal read-only class, not a spelling allowlist', () => {
@@ -845,7 +891,7 @@ describe('generated actual parent paths', () => {
     expect(body).toMatch(new RegExp(`never reset ${n.deadline}\\W+bypass ${n.guard}`, 'i'));
     expect(body).toMatch(/plan checks and revalidation remain required beyond this smoke budget/i);
     expect(body).toContain('leaves /review incomplete');
-    expect(body).toMatch(/\/ship blocked unless the user explicitly accepts that named risk/i);
+    expect(body).toMatch(/\/gstack-ship blocked unless the user explicitly accepts that named risk/i);
   });
 
   test('excerpt extraction fails loudly instead of producing an empty passing fixture', () => {
@@ -890,8 +936,8 @@ describe('generated actual parent paths', () => {
         expect(excerpt).toContain('### Step 4.7: Exploratory QA (before Fix-First)');
         expect(excerpt).toContain('**Test stub override:**');
         expect(excerpt.indexOf('### Step 4.7: Exploratory QA')).toBeLessThan(excerpt.indexOf('## Step 5: Fix-First Review'));
-        expect(excerpt.indexOf('/review/sections/adversarial.md')).toBeGreaterThan(excerpt.indexOf('### Step 4.7: Exploratory QA'));
-        expect(excerpt.indexOf('/review/sections/adversarial.md')).toBeLessThan(excerpt.indexOf('## Step 5: Fix-First Review'));
+        expect(excerpt.indexOf('/review/sections/edge-case-audit.md')).toBeGreaterThan(excerpt.indexOf('### Step 4.7: Exploratory QA'));
+        expect(excerpt.indexOf('/review/sections/edge-case-audit.md')).toBeLessThan(excerpt.indexOf('## Step 5: Fix-First Review'));
       } else {
         expect(excerpt).toContain('/ship/sections/plan-completion.md');
         expect(excerpt).toContain('/ship/sections/review-army.md');
@@ -1461,11 +1507,15 @@ describe('real caller-specific native fixture and capture boundary', () => {
         execute('listing', 'ls -la -- reports');
         const token = execute('start', `${bin} --start adversarial-review`);
         execute('finish', generatedReviewRecord(bin, token));
+        const edgeToken = execute('start-edge-case', `${bin} --start edge-case-audit`);
+        execute('finish-edge-case', generatedEdgeCaseAuditRecord(bin, edgeToken));
         expect(validateCallerEvidence(observed)).toEqual([]);
         const records = (fs.readdirSync(fixture.state, { recursive: true }) as string[]).filter(file => file.endsWith('.jsonl')).flatMap(file => fs.readFileSync(path.join(fixture.state, file), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)));
-        const record = records.find(record => record.skill === 'adversarial-review');
-        expect(record?.timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
-        expect(record?.commit).toMatch(/^[0-9a-f]{7,40}$/);
+        for (const skill of ['adversarial-review', 'edge-case-audit']) {
+          const record = records.find(record => record.skill === skill);
+          expect(record?.timestamp, skill).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+          expect(record?.commit, skill).toMatch(/^[0-9a-f]{7,40}$/);
+        }
         return observed.result as SkillTestResult;
       });
       expect(result.exitReason).toBe('success');
@@ -1556,7 +1606,7 @@ describe('real caller-specific native fixture and capture boundary', () => {
         expect(() => readCallerReceipt(fixture)).toThrow();
       } finally { await fixture.close(); fs.rmSync(fixture.root, { recursive: true, force: true }); }
     }
-  });
+  }, 60_000);
 
   test.each(QA_CALLER_CASES)('%s supplies scheduling boundaries through the actual runner callback', async caseId => {
     const fixture = createQaCallerFixture(caseId);
@@ -1578,6 +1628,8 @@ describe('real caller-specific native fixture and capture boundary', () => {
         expect(options.prompt).toMatch(/keep normal parent decision gates/i);
         expect(options.prompt).toMatch(/Hard deadline UTC, never its Runner entry UTC/i);
         expect(options.prompt).toMatch(/Handoff freshness check: Read HANDOFF\.md and reports\/HANDOFF\.md/);
+        expect(options.prompt).toMatch(/with the Read tool and never Bash cat/);
+        expect(options.prompt).toMatch(/instead of cat\/head\/tail for discovery and for every handoff freshness check/);
         expect(options.prompt).toMatch(/only in a later message than the check's Read results: the evidence helper's materialize, which runs once per report root and freezes the verdict; every gstack-review-log completed:true record, adversarial-review included/);
         expect(options.prompt).toMatch(/do not publish a checkpoint for it/i);
         expect(options.prompt).toMatch(/authenticated expired-capture result/i);

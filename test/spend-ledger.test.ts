@@ -4,12 +4,12 @@
  * settlements count at their reservation; concurrent writers never admit past
  * the cap. Pins the wire contract (file shape, codes, counts), not prose.
  */
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { SpendCapExceeded, readLedger, release, renderSpend, reserve, settle, summarize } from '../lib/spend-ledger';
+import { SpendCapExceeded, readLedger, release, renderSpend, reserve, settle, summarize, withFileLock } from '../lib/spend-ledger';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'spend-ledger-'));
@@ -83,6 +83,111 @@ describe('spend ledger admission', () => {
     reserve(file, 'after-stale', 0.1, { cap: 1 });
     expect(readLedger(file).reserved).toHaveLength(1);
     expect(fs.existsSync(`${file}.lock`)).toBe(false);
+    expect(fs.existsSync(`${file}.lock.guard`)).toBe(false);
+  });
+
+  test('stale-owner check never unlinks a live successor lock after a holder exits', () => {
+    const file = ledgerFile();
+    const lock = `${file}.lock`;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const livePayload = JSON.stringify({ pid: process.pid, host: os.hostname(), at: new Date().toISOString(), token: 'live-successor' });
+    const deadPayload = JSON.stringify({ pid: 999999, host: os.hostname(), at: new Date().toISOString(), token: 'dead-predecessor' });
+    fs.writeFileSync(lock, livePayload);
+
+    const realRead = fs.readFileSync;
+    let lockReads = 0;
+    const readSpy = spyOn(fs, 'readFileSync').mockImplementation(((p: any, ...rest: any[]) => {
+      if (String(p) === lock && ++lockReads <= 2) return deadPayload;
+      return (realRead as any).call(fs, p, ...rest);
+    }) as typeof fs.readFileSync);
+    try {
+      expect(() => withFileLock(file, () => 'stolen', { timeoutMs: 80 })).toThrow('timed out waiting for');
+      expect(fs.existsSync(lock)).toBe(true);
+      expect(realRead(lock, 'utf8')).toBe(livePayload);
+      expect(fs.existsSync(`${lock}.guard`)).toBe(false);
+    } finally {
+      readSpy.mockRestore();
+      fs.rmSync(lock, { force: true });
+    }
+  });
+
+  test('confirmed-live local owner is not prematurely evicted at staleMs while a reused PID recovers', () => {
+    const file = ledgerFile();
+    const lock = `${file}.lock`;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    // Live owner older than staleMs (2x) without foreign-token PID reuse stays held.
+    const agedAt = new Date(Date.now() - 120_000).toISOString();
+    const livePayload = JSON.stringify({ pid: process.pid, host: os.hostname(), at: agedAt });
+    fs.writeFileSync(lock, livePayload);
+    try {
+      expect(() => withFileLock(file, () => 'stolen', { timeoutMs: 60, staleMs: 60_000 })).toThrow('timed out waiting for');
+      expect(fs.readFileSync(lock, 'utf8')).toBe(livePayload);
+    } finally {
+      fs.rmSync(lock, { force: true });
+    }
+
+    // Reused PID (foreign token owned by an exited earlier incarnation) recovers cleanly.
+    const reusedPayload = JSON.stringify({ pid: process.pid, host: os.hostname(), at: agedAt, token: 'crashed-reused-pid', incarnation: 'prior-boot:1' });
+    fs.writeFileSync(lock, reusedPayload);
+    try {
+      expect(withFileLock(file, () => 'recovered', { timeoutMs: 200, staleMs: 10 })).toBe('recovered');
+      expect(fs.existsSync(lock)).toBe(false);
+    } finally {
+      fs.rmSync(lock, { force: true });
+    }
+  });
+
+  test.skipIf(process.platform === 'win32')('dangling symlink lock fails closed at timeout without spinning or following link', () => {
+    const file = ledgerFile();
+    const lock = `${file}.lock`;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.symlinkSync(path.join(path.dirname(file), 'nonexistent-target'), lock);
+    try {
+      expect(() => withFileLock(file, () => 'acquired', { timeoutMs: 60, staleMs: 60_000 })).toThrow('timed out waiting for');
+      expect(fs.lstatSync(lock).isSymbolicLink()).toBe(true);
+    } finally {
+      fs.rmSync(lock, { force: true });
+    }
+  });
+
+  test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('unreadable lock fails closed at timeout without deleting a private lock', () => {
+    const file = ledgerFile();
+    const lock = `${file}.lock`;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(lock, 'private-lock');
+    const old = new Date(Date.now() - 120_000);
+    fs.utimesSync(lock, old, old);
+    fs.chmodSync(lock, 0o000);
+    try {
+      expect(() => withFileLock(file, () => 'stolen', { timeoutMs: 60, staleMs: 1000 })).toThrow('timed out waiting for');
+      expect(fs.existsSync(lock)).toBe(true);
+    } finally {
+      try { fs.chmodSync(lock, 0o600); } catch {}
+      fs.rmSync(lock, { force: true });
+    }
+  });
+
+  test('failed stale-lock unlink respects timeout instead of looping forever', () => {
+    const file = ledgerFile();
+    const lock = `${file}.lock`;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(lock, JSON.stringify({ pid: 999999, host: os.hostname(), at: new Date().toISOString(), token: 'dead-held' }));
+    const realUnlink = fs.unlinkSync;
+    const unlinkSpy = spyOn(fs, 'unlinkSync').mockImplementation(((p: any) => {
+      if (String(p) === lock) {
+        const err: any = new Error('EBUSY');
+        err.code = 'EBUSY';
+        throw err;
+      }
+      return (realUnlink as any).call(fs, p);
+    }) as typeof fs.unlinkSync);
+    try {
+      expect(() => withFileLock(file, () => 'stolen', { timeoutMs: 60 })).toThrow('timed out waiting for');
+      expect(fs.existsSync(lock)).toBe(true);
+    } finally {
+      unlinkSpy.mockRestore();
+      fs.rmSync(lock, { force: true });
+    }
   });
 
   test('eight concurrent writers never admit past the cap', () => {

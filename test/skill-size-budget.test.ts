@@ -160,7 +160,7 @@ describe('SKILL.md size budget regression (gate, free)', () => {
    * a tiny noise floor. A skill that was 100 KB at v1.47.0.0 and shrinks to
    * 250 bytes passes that check despite losing 99.75% of content. The
    * parity-suite content invariants cover this for 10 hand-picked skills
-   * (cso, ship, plan-ceo, etc.); the remaining 41 skills had no per-skill
+   * (ship, plan-ceo, etc.); the remaining 41 skills had no per-skill
    * shrinkage floor.
    *
    * Floor: 80% of the v1.47.0.0 baseline. v1.46 actual shrinkage is <1% per
@@ -206,6 +206,28 @@ describe('SKILL.md size budget regression (gate, free)', () => {
       'landing-report', 'pair-agent', 'skillify',
       'browse',
     ]);
+    // GST-4723 / B1.2a: pulling sections/preamble.md off the hot path (23.3 KB -> 1.3 KB)
+    // deliberately shrank non-carved skills that load the preamble below 80% of v1.81.0.0.
+    // Keep a tight 85% floor against their lean-preamble startup bytes so accidental body
+    // strips are still caught on every one of these skills.
+    const LEAN_PREAMBLE_FLOOR_BYTES: Record<string, number> = {
+      'benchmark-models': 9_100,
+      'canary': 23_400,
+      'context-save': 4_200, // Minimal housekeeping tier (preamble-tier: 0, no shared preamble; measured startup 5,037 B)
+      'devex-review': 46_900,
+      'document-generate': 17_800,
+      'health': 16_200,
+      'ios-clean': 6_100,
+      'ios-design-review': 6_700,
+      'ios-fix': 5_700,
+      'ios-qa': 15_800,
+      'ios-sync': 6_200,
+      'make-pdf': 13_200,
+      'plan-tune': 28_400,
+      'setup-browser-cookies': 6_800,
+      'setup-deploy': 17_000,
+      'sync-gbrain': 31_600,
+    };
 
     const undershoots: Array<{
       skill: string; beforeBytes: number; afterBytes: number; ratio: number;
@@ -218,6 +240,15 @@ describe('SKILL.md size budget regression (gate, free)', () => {
       // A tier 2+ skill's shared preamble moved to sections/preamble.md, which
       // its SKILL.md requires at startup: measure what it loads, not the move.
       const afterBytes = startupBytes(skill);
+      const leanFloor = LEAN_PREAMBLE_FLOOR_BYTES[skill];
+      if (leanFloor !== undefined) {
+        if (afterBytes < leanFloor) {
+          undershoots.push({
+            skill, beforeBytes: leanFloor, afterBytes, ratio: afterBytes / leanFloor,
+          });
+        }
+        continue;
+      }
       const ratio = afterBytes / before.skillMdBytes;
       if (ratio < MIN_RATIO) {
         undershoots.push({

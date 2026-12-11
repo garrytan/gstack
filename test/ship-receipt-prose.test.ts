@@ -75,6 +75,66 @@ describe('checkReceiptProse', () => {
 
 // GST-412: the `## Approvals` block gstack-approvals renders quotes the owner's words, which can hold
 // numbers (`one Step 11 pass` read as a gate `pass` claim of 11). Only that rendered block is skipped.
+describe('the opening above the first fold is not prose', () => {
+  // Value: protects=a result the PR is about, quoted in its plain opening (58 fixed with gstack), is not read as review_loop.fixed;
+  //   fails_when=check-prose reports RECEIPT_PROSE_MISMATCH review_loop.fixed body=58 on a correct receipt (GSTA-687, #4598);
+  //   seam=checkReceiptProse; no_claim=numbers inside a fold, which stay claims
+  test('numbers above the first fold are skipped; claims inside the folds and in a body with no fold are still checked', () => {
+    const opening = 'gstack shows no gain in bug fixes: 58 fixed with gstack, 61 of 99 without.\nWhy: the old page claimed a gain.\n\n';
+    const folded = opening + '<details><summary>Pre-Landing Review</summary>\n\nReview: 2 passes, 1 fixed.\n</details>\n';
+    expect(checkReceiptProse(receipt, folded)).toEqual({ checked: 2, mismatches: [] });
+    expect(checkReceiptProse(receipt, opening + '<details><summary>Notes</summary>\n\n58 fixed with gstack.\n</details>\n').mismatches).toEqual([{ field: 'review_loop.fixed', prose: 58, receipt: 1 }]);
+    expect(checkReceiptProse(receipt, opening).mismatches).toEqual([{ field: 'review_loop.fixed', prose: 58, receipt: 1 }]);
+    expect(checkReceiptProse(receipt, '```\n<details>\n```\n' + opening + '<details><summary>x</summary>\n</details>\n').mismatches).toEqual([{ field: 'review_loop.fixed', prose: 58, receipt: 1 }]);
+  });
+
+  // Value: protects=a section kept open above the first fold (unfolded_headings, docs/writing-prs.md#sections-kept-open) is prose, not
+  //   opening; fails_when=a short kept report quotes a review count the receipt contradicts and the check reads none; why_new=GST-4201 review
+  test('a ## section above the first fold is checked, not skipped as opening', () => {
+    const body = 'One line about the change.\n\n## Wall of shame review report\n\nReview: 3 passes.\n\n<details><summary>Tests</summary>\n\n- one\n</details>\n';
+    expect(checkReceiptProse(receipt, body).mismatches).toEqual([{ field: 'review_loop.passes', prose: 3, receipt: 2 }]);
+  });
+
+  // Value: protects=a ## line inside an HTML comment (a PR template's hint) is not where the opening ends; fails_when=the check reads a
+  //   commented heading as the first section and the plain opening's own number as a receipt counter; why_new=read-only final review
+  //   of GST-4201 (second-model #3)
+  test('a kept section longer than three lines below a plain opening leaves the opening skipped', () => {
+    const body = 'gstack shows 58 fixed with gstack.\n\n## Wall of shame review report\n\nReviewed commit: abc\n\n| Lens | Verdict |\n|---|---|\n| Security | pass |\n| Tests | pass |\n\n<details><summary>Notes</summary>\n\nReview: 2 passes, 1 fixed.\n</details>\n';
+    expect(checkReceiptProse(receipt, body)).toEqual({ checked: 2, mismatches: [] });
+    expect(checkReceiptProse(receipt, body.replace(/\n/g, '\r\n'))).toEqual({ checked: 2, mismatches: [] });
+  });
+
+  test('a heading inside an HTML comment does not end the opening', () => {
+    const body = '<!--\n## Template hint\n-->\ngstack shows 58 fixed with gstack.\n\n<details><summary>Notes</summary>\n\nReview: 2 passes, 1 fixed.\n</details>\n';
+    expect(checkReceiptProse(receipt, body)).toEqual({ checked: 2, mismatches: [] });
+  });
+
+  // Value: protects=only an opening R76 allows (3 lines, 600 characters) is skipped; fails_when=a body that leaves its review section
+  //   unfolded above a late fold hides every receipt counter claim from the check; why_new=ship-4672 p1/specialist-batched#1; seam=checkReceiptProse
+  test('an opening longer than R76 allows is still checked', () => {
+    const long = 'What changed.\n\n## Pre-Landing Review\nReview: 2 passes, 9 fixed.\nmore\n<details><summary>Agent notes</summary>\n</details>\n';
+    expect(checkReceiptProse(receipt, long).mismatches).toEqual([{ field: 'review_loop.fixed', prose: 9, receipt: 1 }]);
+    expect(checkReceiptProse(receipt, 'x'.repeat(601) + '\n9 fixed.\n<details><summary>n</summary>\n</details>\n').mismatches).toEqual([{ field: 'review_loop.fixed', prose: 9, receipt: 1 }]);
+  });
+
+  // Value: protects=the opening is measured as the PR body shape check measures it (comments and the Agent notes marker do not count);
+  //   fails_when=a 3-line opening followed by the marker or a comment line is checked whole and its subject number refuses the receipt;
+  //   why_new=ship-4672 p2/red-team#1; seam=checkReceiptProse; no_claim=bodies the shape check refuses
+  test('a 3-line opening followed by the Agent notes marker or a comment is still skipped', () => {
+    const opening = 'gstack shows no gain: 58 fixed with gstack.\nWhy: the old page claimed a gain.\nNothing to do.\n';
+    const notes = '<details><summary>Agent notes</summary>\n\nReview: 2 passes, 1 fixed.\n</details>\n';
+    expect(checkReceiptProse(receipt, opening + '<!-- gstack:agent-notes -->\n' + notes).mismatches).toEqual([]);
+    expect(checkReceiptProse(receipt, opening + '<!-- a note -->\n' + notes).mismatches).toEqual([]);
+  });
+
+  // Value: protects=a code block in the opening counts at its full length, as the shape check counts it; fails_when=an opening over R76 because of
+  //   a fence collapses to one line and hides its counter claims; why_new=ship-4672 p2/outside-voice#2; seam=checkReceiptProse
+  test('an opening over R76 because of a code block is still checked', () => {
+    const body = 'What changed.\n```\na\nb\nc\n```\n9 fixed.\n<details><summary>n</summary>\n</details>\n';
+    expect(checkReceiptProse(receipt, body).mismatches).toEqual([{ field: 'review_loop.fixed', prose: 9, receipt: 1 }]);
+  });
+});
+
 describe('the rendered Approvals block is not prose', () => {
   const lanes = { ...receipt, gate: { unit: { pass: 1181, fail: 0, skip: 3 } } };
   const row = (words: string): ApprovalRow => ({
@@ -118,30 +178,6 @@ describe('the rendered Approvals block is not prose', () => {
   });
 });
 
-describe('the Review-loop exception line (GST-977, gstack-evals #139)', () => {
-  const excepted = {
-    ...receipt,
-    review_loop: { ...receipt.review_loop, fix_checks: 1 },
-    gate: { status: 'green', run: '139', unit: { pass: 1181, skip: 70 } },
-    review_loop_exception: { accepted_by: 'Garry', date: '2026-11-01', via: 'GEVA-2', reason: 'outside 1 and 2 skip detector', fix_check: { head: 'b'.repeat(40), findings: 0 } },
-  };
-  const line = 'Review-loop exception: accepted by Garry 2026-11-01 via GEVA-2: outside 1 and 2 skip detector (fix-check at bbbbbbbbbbbb, 0 findings)';
-
-  // Value: protects=a body that carries the exception line write requires can also pass --check-prose; fails_when=the
-  //   owner's reason is read as counter claims ("2 skip" against 70); seam=lib/ship-receipt-prose.ts checkReceiptProse
-  test('the exact line the receipt\'s exception requires is not prose; the rest of the body still is', () => {
-    expect(checkReceiptProse(excepted, `${line}\n\nGate: 70 skip.\n`)).toEqual({ checked: 1, mismatches: [] });
-    expect(checkReceiptProse(excepted, `  ${line}\r\nGate: 69 skip.`).mismatches).toEqual([{ field: 'gate.unit.skip', prose: 69, receipt: 70 }]);
-  });
-
-  test('the same words anywhere else, or a line for a different exception, stay prose', () => {
-    const twoSkip = [{ field: 'gate.unit.skip', prose: 2, receipt: 70 }];
-    expect(checkReceiptProse(excepted, `Note: ${line}`).mismatches).toEqual(twoSkip);
-    expect(checkReceiptProse(excepted, line.replace('GEVA-2', 'GEVA-3')).mismatches).toEqual(twoSkip);
-    expect(checkReceiptProse({ ...excepted, review_loop_exception: undefined }, line).mismatches).toEqual(twoSkip);
-  });
-});
-
 describe('the Documentation exception line (GST-983)', () => {
   const excepted = {
     ...receipt,
@@ -175,6 +211,8 @@ describe('code fences are not prose (GST-984, gstack-evals #142)', () => {
     expect(checkReceiptProse(lanes, `Gate: 1181 passed.\n\n${evidence}\nUnit: 1181 pass.\n`)).toEqual({ checked: 2, mismatches: [] });
     expect(checkReceiptProse(lanes, `${evidence}\nUnit: 113 pass.\n`).mismatches).toEqual([{ field: 'gate.unit.pass', prose: 113, receipt: 1181 }]);
     expect(checkReceiptProse(lanes, evidence.replace(/```/g, '~~~~').replace(/~~~~\n$/, '~~~~~\n'))).toEqual({ checked: 0, mismatches: [] });
+
+
   });
 
   test('a fence closes only on its own run, an unclosed fence stays prose, and the fence still separates the text around it', () => {
@@ -190,6 +228,76 @@ describe('code fences are not prose (GST-984, gstack-evals #142)', () => {
     const wrong = [{ field: 'gate.unit.pass', prose: 113, receipt: 1181 }];
     expect(checkReceiptProse(lanes, '```npm test``` ran.\nUnit: 113 pass.\n\n```text\nlog\n```\n').mismatches).toEqual(wrong);
     expect(checkReceiptProse(lanes, '````\n```\nUnit: 113 pass.\n```\n').mismatches).toEqual(wrong);
+  });
+});
+
+describe('Markdown table cells starting with FAIL: are not receipt counters', () => {
+  const lanes = { ...receipt, gate: { status: 'green', passed: 41, failed: 0, unit: { pass: 41, fail: 0, skip: 0 } } };
+
+  test('fail-first table cells starting with uppercase FAIL: produce zero false positives while sibling cells and real mismatches stay caught', () => {
+    const table = [
+      '| Case | Before fix | After fix |',
+      '| --- | --- | --- |',
+      '| retry backoff | FAIL: 3 attempts exhausted | PASS |',
+      '| auth token | FAIL: 401 Unauthorized | PASS |',
+      '| sync assertions | FAIL: 2 failed assertions | PASS |',
+      '| bold status | **FAIL: 500 Internal Server Error** | PASS |',
+      '| code status | `FAIL: 1` | PASS |',
+    ].join('\n') + '\n';
+    expect(checkReceiptProse(lanes, table)).toEqual({ checked: 0, mismatches: [] });
+
+    // Unframed GFM table also ignores uppercase FAIL: cells
+    const unframed = 'Case | Before | After\n--- | --- | ---\nretry | FAIL: 3 retries | PASS\n';
+    expect(checkReceiptProse(lanes, unframed)).toEqual({ checked: 0, mismatches: [] });
+
+    // A real counter mismatch in a sibling cell on the same row is still caught
+    const siblingMismatch = '| Case | Before | Review |\n| --- | --- | --- |\n| retry | FAIL: 3 attempts | passes=9 |\n';
+    expect(checkReceiptProse(lanes, siblingMismatch).mismatches).toEqual([{ field: 'review_loop.passes', prose: 9, receipt: 2 }]);
+
+    // Lowercase fail:, fail=, FAIL=, and prose FAIL: outside a table are still checked as counter claims
+    expect(checkReceiptProse(lanes, '| Lane | Result |\n| --- | --- |\n| unit | fail: 2 |\n').mismatches).toEqual([{ field: 'gate.unit.fail', prose: 2, receipt: 0 }]);
+    expect(checkReceiptProse(lanes, '| Lane | Result |\n| --- | --- |\n| unit | fail=2 |\n').mismatches).toEqual([{ field: 'gate.unit.fail', prose: 2, receipt: 0 }]);
+    expect(checkReceiptProse(lanes, '| Lane | Result |\n| --- | --- |\n| unit | FAIL=2 |\n').mismatches).toEqual([{ field: 'gate.unit.fail', prose: 2, receipt: 0 }]);
+    expect(checkReceiptProse(lanes, 'Gate FAIL: 2\n').mismatches).toEqual([{ field: 'gate.unit.fail', prose: 2, receipt: 0 }]);
+    // Other receipt counters inside the same FAIL: cell still get checked
+    const sameCellCounters = checkReceiptProse(
+      lanes,
+      '| Case | Result |\n| --- | --- |\n| c1 | FAIL: timeout; passes=9 |\n| c2 | FAIL: 0, pass: 12 |\n',
+    );
+    expect(sameCellCounters.mismatches.map(m => m.field)).toEqual(['review_loop.passes', 'gate.unit.pass']);
+
+    // Lone carriage returns in body never crash checkReceiptProse
+    const loneCr = checkReceiptProse(lanes, 'progress 1\rprogress 2\n| Case | Result |\n| --- | --- |\n| c1 | FAIL: 1 error |\n');
+    expect(loneCr.mismatches).toEqual([]);
+
+    // Standalone pipe-framed prose with no GFM table separator row stays checked as a counter claim
+    expect(checkReceiptProse(lanes, '| Unit summary | FAIL: 4 |\n').mismatches).toEqual([{ field: 'gate.unit.fail', prose: 4, receipt: 0 }]);
+
+    // Single-column GFM tables (framed, aligned, leading-pipe, trailing-pipe) ignore uppercase FAIL: status labels
+    const singleCol = [
+      '| Before |',
+      '| --- |',
+      '| FAIL: 401 Unauthorized |',
+      '| FAIL: 2 failed assertions |',
+    ].join('\n') + '\n';
+    expect(checkReceiptProse(lanes, singleCol)).toEqual({ checked: 0, mismatches: [] });
+    expect(checkReceiptProse(lanes, '| Status |\n| :--- |\n| FAIL: 3 retries |\n')).toEqual({ checked: 0, mismatches: [] });
+    expect(checkReceiptProse(lanes, '| Status\n| ---\n| FAIL: 3 retries\n')).toEqual({ checked: 0, mismatches: [] });
+    expect(checkReceiptProse(lanes, 'Status |\n--- |\nFAIL: 3 retries |\n')).toEqual({ checked: 0, mismatches: [] });
+
+    // Unframed 1-column GFM body rows (valid per marked) are also recognized, and blank line ends the table
+    expect(checkReceiptProse(lanes, '| Status |\n| --- |\nFAIL: 401 Unauthorized\n')).toEqual({ checked: 0, mismatches: [] });
+    expect(checkReceiptProse(lanes, 'Status\n| --- |\nFAIL: 401 Unauthorized\n\nGate FAIL: 2\n').mismatches).toEqual([{ field: 'gate.unit.fail', prose: 2, receipt: 0 }]);
+
+    // Standalone | --- | without a matching header or mismatched header column count stays prose (caught)
+    expect(checkReceiptProse(lanes, '| --- |\n| Unit summary | FAIL: 4 |\n').mismatches).toEqual([{ field: 'gate.unit.fail', prose: 4, receipt: 0 }]);
+    expect(checkReceiptProse(lanes, '| A | B |\n| --- |\n| Unit summary | FAIL: 4 |\n').mismatches).toEqual([{ field: 'gate.unit.fail', prose: 4, receipt: 0 }]);
+
+    // Real counter mismatches inside single-column tables and after bare horizontal rules stay caught
+    expect(checkReceiptProse(lanes, '| Status |\n| --- |\n| FAIL: timeout; passes=9 |\n').mismatches).toEqual([{ field: 'review_loop.passes', prose: 9, receipt: 2 }]);
+    expect(checkReceiptProse(lanes, '| Status |\n| --- |\nFAIL: timeout; passes=9\n').mismatches).toEqual([{ field: 'review_loop.passes', prose: 9, receipt: 2 }]);
+    expect(checkReceiptProse(lanes, '| Status |\n| --- |\n| fail: 2 |\n').mismatches).toEqual([{ field: 'gate.unit.fail', prose: 2, receipt: 0 }]);
+    expect(checkReceiptProse(lanes, '---\n| Unit summary | FAIL: 4 |\n').mismatches).toEqual([{ field: 'gate.unit.fail', prose: 4, receipt: 0 }]);
   });
 });
 

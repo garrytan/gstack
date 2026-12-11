@@ -35,7 +35,7 @@ describe('/ship review fix loop (#2391)', () => {
   });
 
   test('rendered section instructs the bounded in-invocation loop', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'ship/SKILL.md'), 'utf-8').replace(/\s+/g, ' ');
+    const content = fs.readFileSync(path.join(ROOT, 'ship/sections/preflight.md'), 'utf-8').replace(/\s+/g, ' ');
     const review = fs.readFileSync(path.join(ROOT, 'ship/sections/review-army.md'), 'utf-8').replace(/\s+/g, ' ');
     expect(review).toContain('**Fixes applied below the cap:** Insert Step 5');
     expectMentions(content, [['without', 'invocation', 'restarting']], 'content');

@@ -23,10 +23,12 @@
 #   render       render directory, or 'committed'
 #
 # Callers must set GSTACK_STATE_ROOT first (bin/gstack-state-root.sh). Bash 3.2
-# clean; no flock (macOS lacks it), so the lock is an atomic mkdir.
+# clean; no flock (macOS lacks it), so the lock is gstack_lock_take
+# (bin/gstack-lock.sh).
 
 # Same-path and containment checks (bin/gstack-path-spelling.sh).
 . "$(dirname "${BASH_SOURCE[0]}")/gstack-path-spelling.sh" 2>/dev/null || true
+. "$(dirname "${BASH_SOURCE[0]}")/gstack-lock.sh" 2>/dev/null || gstack_lock_take() { echo "gstack: $(dirname "${BASH_SOURCE[0]}")/gstack-lock.sh is missing; reinstall with ./setup" >&2; return 2; }
 
 # gstack_install_move_hint SRC HOST — when HOST's runtime root ROOT is SRC (the
 # checkout) or contains it, `./setup --host HOST` would replace the checkout
@@ -53,15 +55,17 @@ gstack_install_registry_file() {
   printf '%s/installs.tsv\n' "${GSTACK_STATE_ROOT:?gstack-install-registry: GSTACK_STATE_ROOT is not set}"
 }
 
-# _gstack_registry_lock — take the registry lock (mkdir is atomic). A lock whose
-# owner pid is gone is stale and is broken. Gives up after ~10 s.
+# _gstack_registry_lock — take the registry lock (gstack_lock_take, which
+# creates the pid file with O_EXCL; mkdir's exit status is not a lock on Ubuntu
+# 26.04's uutils mkdir). A lock whose owner pid is gone is stale and is broken.
+# Gives up after ~10 s.
 _gstack_registry_lock() {
   local file lock tries owner
   file="$(gstack_install_registry_file)" || return 1
   lock="$file.lock"
   mkdir -p "$(dirname "$file")" || return 1
   tries=0
-  while ! mkdir "$lock" 2>/dev/null; do
+  while ! gstack_lock_take "$lock" pid "$$"; do
     owner="$(cat "$lock/pid" 2>/dev/null || true)"
     if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then
       rm -rf "$lock"
@@ -74,7 +78,6 @@ _gstack_registry_lock() {
     fi
     sleep 0.1
   done
-  echo "$$" > "$lock/pid"
 }
 
 _gstack_registry_unlock() {
@@ -183,8 +186,8 @@ gstack_install_render_for() {
 # test/host-config.test.ts keeps this table equal to hosts/index.ts.
 gstack_host_tier() {
   case "$1" in
-    claude) echo full ;;
-    codex|kiro|factory|opencode|cursor|copilot|agy|gemini|openclaw|hermes) echo experimental ;;
+    claude|codex) echo full ;;
+    kiro|factory|opencode|cursor|copilot|agy|gemini|openclaw|hermes) echo experimental ;;
     slate|gbrain) echo instruction-only ;;
     *) echo unknown ;;
   esac
@@ -241,6 +244,8 @@ _gstack_vendored_source() {
 # gstack_install_known_roots — "host<TAB>scope<TAB>destination<TAB>install_root"
 # for every location setup can install into, global and (inside a git repo)
 # project-local. Used to discover installs made before the registry existed.
+# Inside a gstack checkout, its own .agents/skills/gstack is its Codex render,
+# not a project install, so that root is left out (#4835).
 gstack_install_known_roots() {
   local claude_dir codex_dir proj
   claude_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills"
@@ -260,7 +265,9 @@ gstack_install_known_roots() {
   proj="$(git rev-parse --show-toplevel 2>/dev/null || true)"
   if [ -n "$proj" ] && [ "$proj" != "$HOME" ]; then
     printf 'claude\tproject\t%s\t%s\n' "$proj/.claude/skills" "$proj/.claude/skills/gstack"
-    printf 'codex\tproject\t%s\t%s\n' "$proj/.agents/skills" "$proj/.agents/skills/gstack"
+    if [ "$(_gstack_install_source "$proj/.agents/skills/gstack")" != "$(cd "$proj" 2>/dev/null && pwd -P)" ]; then
+      printf 'codex\tproject\t%s\t%s\n' "$proj/.agents/skills" "$proj/.agents/skills/gstack"
+    fi
   fi
 }
 
@@ -274,7 +281,7 @@ _gstack_status_rows() {
     cur="$(cat "$src/VERSION" 2>/dev/null || true)"
     note=""
     if [ ! -e "$root" ] && [ ! -L "$root" ]; then
-      result=missing; note="install root $root is gone; the next setup or upgrade drops this row"
+      result=missing; note="install root $root is gone; ./setup --refresh-registered (which /gstack-upgrade runs) drops this row"
     elif [ -z "$cur" ]; then
       result=missing; cur="-"; note="source checkout $src is gone; reinstall from a fresh clone with ./setup --host $host"
     elif [ "$cur" = "$ver" ]; then
@@ -342,11 +349,36 @@ gstack_disabled_normalize() {
 
 # GSTACK_RETIRED_SKILLS — skills gstack keeps off every host whatever
 # disabled_skills says; an existing gstack-owned entry is removed like a
-# disabled one. plan-eng-review's source stays as /autoplan's eng-phase
-# methodology (GST-1698); investigate's source is gone (GST-1717), and its old
-# entries are still removed. Same list as RETIRED_SKILLS in
-# scripts/discover-skills.ts (test/retired-skills.test.ts).
-GSTACK_RETIRED_SKILLS="plan-eng-review investigate"
+# disabled one. investigate's source is gone (GST-1717), and its old entries
+# are still removed. verify is now build-check (#4593): its old gstack-owned
+# entry would hide Claude Code's built-in /verify. cso's source is gone
+# (GST-3920), and its old entries are still removed. Same list as
+# RETIRED_SKILLS in scripts/discover-skills.ts (test/retired-skills.test.ts).
+GSTACK_RETIRED_SKILLS="investigate verify cso"
+
+# GSTACK_RENAMED_SKILLS — old:new skill names. A user's disabled_skills entry
+# under an old name still turns off the skill's new name (#4593). Same map as
+# RENAMED_SKILLS in scripts/discover-skills.ts.
+GSTACK_RENAMED_SKILLS="verify:build-check"
+
+# GSTACK_PREFIXED_SKILLS — skills that install as gstack-<folder> in both
+# prefix modes, because a host keeps the plain name for a built-in: Claude
+# Code's own /ship hides a user skill named ship (#4775). The folder, the
+# internal id and disabled_skills keep the plain name. Same list as
+# PREFIXED_SKILLS in scripts/discover-skills.ts.
+GSTACK_PREFIXED_SKILLS="ship"
+
+# gstack_disabled_config VALUE — gstack_disabled_normalize for the user's own
+# disabled_skills value, with each renamed skill mapped to its new name. Only
+# the config value is mapped: the retired list keeps its old names.
+gstack_disabled_config() {
+  local out=" " n r
+  for n in $(gstack_disabled_normalize "$1"); do
+    for r in $GSTACK_RENAMED_SKILLS; do [ "$n" = "${r%%:*}" ] && n="${r#*:}"; done
+    case "$out" in *" $n "*) ;; *) out="$out$n " ;; esac
+  done
+  printf '%s' "$out"
+}
 
 # GSTACK_CREW_SKILLS — the gstack-on-Capy skills (crew/README.md). Only a Capy
 # machine registers them; anywhere else they get no entry on any host and an

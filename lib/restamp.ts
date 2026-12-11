@@ -20,7 +20,7 @@
  * commands run only with allowRepoCommands (the /ship flag).
  */
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from './spawn-sync';
 import { shellArg } from './run-evidence';
 import { correctedOrder } from './restamp-order';
 import * as fs from 'node:fs';
@@ -28,6 +28,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from './bun-isolation';
 import { checkChangelog, mergeChangelogs, parseChangelog, reheadChangelog } from './changelog-check';
+import { addWorktree, removeWorktree } from './git-worktree-lock';
 import { effectiveBump, foldIntoUnreleased, readFragments, type FragmentSet } from './changelog-fragments';
 import { releaseRefusal } from '../crew/lib/restamp-release';
 import { type ResultCodeName } from './result-codes';
@@ -89,14 +90,17 @@ export function ensureTmpExcluded(repoRoot: string): void {
 
 /** The configured version source at a committed revision: `.gstack/version-path` there, else VERSION. */
 export function versionAtRef(repoRoot: string, ref: string): { rel: string; version: string } | { error: string } {
-  const pin = git(repoRoot, ['show', `${ref}:.gstack/version-path`]);
-  const rel = pin.ok && pin.out.split('\n')[0]?.trim() ? pin.out.split('\n')[0]!.trim() : 'VERSION';
-  if (rel.includes('..') || path.isAbsolute(rel)) return { error: `.gstack/version-path at ${ref} escapes the repository (${rel})` };
-  const show = git(repoRoot, ['show', `${ref}:${rel}`]);
+  if (!ref || ref.startsWith('-') || /[\s:\0]/.test(ref)) return { error: `invalid ref (${ref})` };
+  const tree = git(repoRoot, ['rev-parse', '--verify', '--quiet', `${ref}^{tree}`]);
+  if (!tree.ok || !tree.out) return { error: `unknown ref (${ref})` };
+  const pin = git(repoRoot, ['show', `${tree.out}:.gstack/version-path`]);
+  const raw = pin.ok ? (pin.out.split('\n')[0]?.trim() ?? '') : '';
+  const rel = raw ? path.posix.normalize(raw) : 'VERSION';
+  if (raw && (!rel || rel === '.' || rel === './' || raw.includes('..') || raw.includes('\0') || path.posix.isAbsolute(raw) || path.win32.isAbsolute(raw) || path.posix.isAbsolute(rel) || path.win32.isAbsolute(rel))) return { error: `.gstack/version-path at ${ref} escapes the repository (${raw})` };
+  const show = git(repoRoot, ['show', `${tree.out}:${rel}`]);
   if (!show.ok) return { error: `${rel} does not exist at ${ref}` };
   const v = extractVersion(show.out + '\n', rel);
-  if (!v || !parseVersion(v)) return { error: `${rel} at ${ref} holds no parsable version` };
-  return { rel, version: v };
+  return v && parseVersion(v) ? { rel, version: v } : { error: `${rel} at ${ref} holds no parsable version` };
 }
 
 function bumped(version: string, level: Bump): string {
@@ -468,46 +472,47 @@ function runStages(o: RestampOptions, plan: Plan, staging: string, since: string
   injected('version');
 
   const rt = stage('release_tool');
-  if (plan.policy.release_tool) {
-    const r = spawnSync('sh', ['-c', plan.policy.release_tool], { cwd: staging, encoding: 'utf8', timeout: 600_000, env });
-    if (r.status !== 0) { rt.status = 'failed'; rt.detail = (r.stderr ?? r.stdout ?? '').trim().slice(0, 300); throw new Refusal('RESTAMP_RELEASE_TOOL_FAILED', `release_tool exited ${r.status}: ${rt.detail}; nothing written to the branch`); }
-    const outside = changedPaths(staging).filter(p => !before.has(p) && !allowedOutput(plan, staging, p));
-    if (outside.length) { rt.status = 'failed'; rt.detail = outside.join(', '); throw new Refusal('RESTAMP_OUTPUT_OUTSIDE_ALLOWED', `release_tool wrote outside the allowed set: ${outside.join(', ')}; nothing written to the branch`); }
-    rt.status = 'done'; rt.detail = plan.policy.release_tool;
-  } else { rt.status = 'skipped'; rt.detail = 'no release_tool in policy'; }
-  injected('release_tool');
-
   const cl = stage('changelog');
-  const clRel = plan.policy.changelog;
-  const clPath = clRel ? path.join(staging, clRel) : null;
+  const clRel = plan.policy.changelog, clPath = clRel ? path.join(staging, clRel) : null;
+  let clBaseTexts: string[] = [], clBaseNote = '', clFolded: string | null = null;
   if (clPath && fs.existsSync(clPath)) {
-    const date = (o.now ?? new Date()).toISOString().slice(0, 10);
-    const from = o.was ?? plan.branchStamp;
-    const dir = plan.policy.changelog_fragments?.dir;
+    const date = (o.now ?? new Date()).toISOString().slice(0, 10), from = o.was ?? plan.branchStamp, dir = plan.policy.changelog_fragments?.dir;
     const frags = dir ? readFragments(staging, null, dir, o.release ? null : plan.baseSha, clRel) : null;
     if (frags?.errors.length) { cl.status = 'failed'; cl.detail = `${frags.errors[0]!.path}: ${frags.errors[0]!.message}`; throw new Refusal('CHANGELOG_FRAGMENT_INVALID', `${cl.detail}; nothing written to the branch`); }
     for (const f of frags?.fragments ?? []) fs.rmSync(path.join(staging, f.path));
     const r = reheadChangelog(foldIntoUnreleased(fs.readFileSync(clPath, 'utf8'), frags?.fragments ?? []), { from, to: plan.newVersion, date, file: clRel! });
     if (r.error) { cl.status = 'failed'; cl.detail = r.error.message; throw new Refusal(r.error.code, `${clRel}: ${r.error.message}; nothing written to the branch`); }
-    if (r.moved) fs.writeFileSync(clPath, r.text);
-    // Inherited duplicates are allowed at the larger count of two base readings: the base tip and
-    // `since`, the commit the branch's own lines are counted from (its fork point, or the predecessor's
-    // head in a gate-ahead stamp), so neither a duplicate main collapsed after the fork nor one it
-    // gained since refuses the PR. A reading the base cannot show (the PR adds the file) is named.
+    if (r.moved) fs.writeFileSync(clPath, r.text); if (frags?.fragments.length) clFolded = fs.readFileSync(clPath, 'utf8').replace(/\r\n/g, '\n').match(/^## \[[^\n]+\][\s\S]*?(?=\n## \[|$)/m)?.[0]?.trim() ?? null;
     const readings = [...new Set([plan.baseSha, since])].map(sha => ({ sha, cl: git(o.repoRoot, ['show', `${sha}:${clRel}`]) }));
     const readable = readings.filter(x => x.cl.ok);
     const unreadable = readings.filter(x => !x.cl.ok).map(x => `${x.sha.slice(0, 12)}:${clRel}`);
-    const baseNote = unreadable.length === 0 ? '' : readable.length === 0
+    clBaseTexts = readable.map(x => x.cl.out + '\n');
+    clBaseNote = unreadable.length === 0 ? '' : readable.length === 0
       ? `; base ${clRel} unreadable at ${unreadable.join(', ')}, so every duplicate heading counts`
       : `; base ${clRel} unreadable at ${unreadable.join(', ')}, inherited headings counted at ${readable.map(x => x.sha.slice(0, 12)).join(', ')} only`;
-    const check = checkChangelog(fs.readFileSync(clPath, 'utf8'), plan.newVersion, clRel!, readable.map(x => x.cl.out + '\n'));
-    if (check.length) { cl.status = 'failed'; cl.detail = check[0]!.message + baseNote; throw new Refusal(check[0]!.code, `${check[0]!.path}: ${check[0]!.message}${baseNote}; nothing written to the branch`); }
-    cl.status = 'done'; cl.detail = (r.moved ? `${r.from} -> ${r.to}` : `already headed ${plan.newVersion}`) + (frags?.fragments.length ? `; folded ${frags.fragments.map(f => f.path).join(', ')}` : '') + baseNote;
+    const check = checkChangelog(fs.readFileSync(clPath, 'utf8'), plan.newVersion, clRel!, clBaseTexts);
+    if (check.length) { cl.status = 'failed'; cl.detail = check[0]!.message + clBaseNote; throw new Refusal(check[0]!.code, `${check[0]!.path}: ${check[0]!.message}${clBaseNote}; nothing written to the branch`); }
+    cl.status = 'done'; cl.detail = (r.moved ? `${r.from} -> ${r.to}` : `already headed ${plan.newVersion}`) + (frags?.fragments.length ? `; folded ${frags.fragments.map(f => f.path).join(', ')}` : '') + clBaseNote;
   } else { cl.status = 'skipped'; cl.detail = clRel ? `${clRel} absent` : 'changelog: null'; }
   injected('changelog');
 
-  rewriteStampPaths(o, plan, staging, since, stage('stamp_paths'));
+  const sp = stage('stamp_paths');
+  rewriteStampPaths(o, plan, staging, since, sp);
   injected('stamp_paths');
+
+  if (plan.policy.release_tool) {
+    const hashOf = (p: string): string | null => { try { const f = path.join(staging, p), st = fs.lstatSync(f); return st.isSymbolicLink() ? `link:${fs.readlinkSync(f)}` : st.isDirectory() ? 'dir' : createHash('sha256').update(fs.readFileSync(f)).digest('hex'); } catch (e: any) { return e?.code === 'ENOENT' ? null : `err:${e?.code ?? 'read'}`; } };
+    const preTool = changedPaths(staging), preSet = new Set(preTool), guard = new Map(preTool.filter(p => !allowedOutput(plan, staging, p)).map(p => [p, hashOf(p)] as const));
+    const clBefore = clRel && clPath && fs.existsSync(clPath) ? hashOf(clRel) : null;
+    const r = spawnSync('sh', ['-c', plan.policy.release_tool], { cwd: staging, encoding: 'utf8', timeout: 600_000, env });
+    if (r.status !== 0) { rt.status = 'failed'; rt.detail = (r.stderr ?? r.stdout ?? '').trim().slice(0, 300); throw new Refusal('RESTAMP_RELEASE_TOOL_FAILED', `release_tool exited ${r.status}: ${rt.detail}; nothing written to the branch`); }
+    const outside = changedPaths(staging).filter(p => !preSet.has(p) && !allowedOutput(plan, staging, p));
+    for (const [p, was] of guard) if (hashOf(p) !== was && !outside.includes(p)) outside.push(p);
+    if (outside.length) { rt.status = 'failed'; rt.detail = outside.join(', '); throw new Refusal('RESTAMP_OUTPUT_OUTSIDE_ALLOWED', `release_tool wrote outside the allowed set: ${outside.join(', ')}; nothing written to the branch`); }
+    if (clRel && clPath && clBefore !== null && hashOf(clRel) !== clBefore) { const afterCl = fs.existsSync(clPath) ? fs.readFileSync(clPath, 'utf8') : null; const err: [ConstructorParameters<typeof Refusal>[0], string] | null = afterCl === null ? ['CHANGELOG_SECTION_MISSING', `release_tool removed ${clRel}`] : (c => c.length ? [c[0]!.code, c[0]!.message + clBaseNote] : clFolded && !afterCl.replace(/\r\n/g, '\n').includes(clFolded) ? ['CHANGELOG_SECTION_MISSING', `release_tool dropped folded entries from ${clRel}`] : null)(checkChangelog(afterCl, plan.newVersion, clRel, clBaseTexts)); if (err) { rt.status = 'failed'; rt.detail = err[1]; throw new Refusal(err[0], `${clRel}: ${err[1]}; nothing written to the branch`); } }
+    rt.status = 'done'; rt.detail = plan.policy.release_tool;
+  } else { rt.status = 'skipped'; rt.detail = 'no release_tool in policy'; }
+  injected('release_tool');
 
   const mi = stage('mirror');
   mi.status = 'skipped'; mi.detail = plan.policy.mirror ? `tier 2: declared ${plan.policy.mirror}, not run` : 'no mirror in policy';
@@ -525,13 +530,14 @@ function runStages(o: RestampOptions, plan: Plan, staging: string, since: string
  * lost its slot and merged the base). Then a stamp-form mention of the base
  * version on a line the branch added is its own tentative stamp, stale now,
  * and moves; the same version on a line the base already carries is the
- * base's release and stays. The detail names both counts per file.
+ * base's release and stays. The detail names both counts per file. Under changelog_fragments the CHANGELOG is never
+ * rewritten here, even as a stamp file: the changelog stage heads the new section, and folded prose stays as written (GBRA-784).
  */
 function rewriteStampPaths(o: RestampOptions, plan: Plan, staging: string, since: string, sp: StageRecord): void {
   const stampGlobs = [...plan.policy.stamp_paths, ...plan.policy.stamp_files];
   const templates = plan.policy.stamp_patterns;
   if (stampGlobs.length === 0) { sp.status = 'skipped'; sp.detail = 'no stamp_paths in policy'; return; }
-  const files = git(staging, ['ls-files', '-z']).out.split('\0').filter(f => f && matchesAny(stampGlobs, f));
+  const files = git(staging, ['ls-files', '-z']).out.split('\0').filter(f => f && matchesAny(stampGlobs, f) && !(plan.policy.changelog_fragments && f === plan.policy.changelog));
   for (const rel of files) {
     const why = assertInsideRoot(staging, rel);
     if (why) throw new Refusal('POLICY_CONTAINMENT', `${why}; nothing written`);
@@ -656,12 +662,6 @@ function fragmentsOf(o: RestampOptions, dir: string, changelog: string | null): 
   return set;
 }
 
-function removeWorktree(repoRoot: string, dir: string): void {
-  git(repoRoot, ['worktree', 'remove', '--force', dir]);
-  fs.rmSync(dir, { recursive: true, force: true });
-  git(repoRoot, ['worktree', 'prune']);
-}
-
 export function restamp(o: RestampOptions): RestampResult {
   const stages: StageRecord[] = [];
   let staging: string | null = null;
@@ -705,7 +705,7 @@ export function restamp(o: RestampOptions): RestampResult {
     const wtree = fp.tree;
     staging = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-restamp-staging-'));
     fs.rmSync(staging, { recursive: true, force: true });
-    const add = git(o.repoRoot, ['worktree', 'add', '--detach', '-q', staging, 'HEAD']);
+    const add = addWorktree(o.repoRoot, staging, 'HEAD');
     if (!add.ok) throw new Refusal('RESTAMP_CONFLICT', `cannot create the staging worktree: ${add.err}; nothing written`);
     const seed = git(staging, ['read-tree', '--reset', '-u', wtree]);
     if (!seed.ok) throw new Refusal('RESTAMP_CONFLICT', `cannot seed the staging worktree: ${seed.err}; nothing written`);
@@ -746,7 +746,7 @@ function gateAhead(o: RestampOptions, plan: Plan, stages: StageRecord[], common:
   const dir = o.gateWorktree ?? path.join(o.repoRoot, '.gstack', 'tmp', 'gate-ahead-worktree');
   if (fs.existsSync(dir)) removeWorktree(o.repoRoot, dir);
   fs.mkdirSync(path.dirname(dir), { recursive: true });
-  const add = git(o.repoRoot, ['worktree', 'add', '--detach', '-q', dir, branchHead]);
+  const add = addWorktree(o.repoRoot, dir, branchHead);
   if (!add.ok) throw new Refusal('RESTAMP_CONFLICT', `cannot create the gate-ahead worktree: ${add.err}; nothing written`);
   const env = { ...(o.env ?? process.env), GIT_AUTHOR_NAME: 'gstack-restamp', GIT_AUTHOR_EMAIL: 'restamp@gstack.local', GIT_COMMITTER_NAME: 'gstack-restamp', GIT_COMMITTER_EMAIL: 'restamp@gstack.local' };
   const merge = git(dir, ['-c', 'commit.gpgsign=false', 'merge', '--no-ff', '--no-edit', '-q', pred.head], env);

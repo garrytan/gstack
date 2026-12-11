@@ -86,7 +86,7 @@ Write the text into each printed file with your file-write tool (Claude Code's W
 _EG="$HOME/.claude/skills/gstack/bin/gstack-egress-lib.sh"; [ -r "$_EG" ] && . "$_EG"; _aside_exec() { if command -v _gstack_egress_run >/dev/null 2>&1; then _gstack_egress_run open aside-agent aside.com aside-exec "user invoked this skill" --no-payload aside exec "$@"; else aside exec "$@"; fi; }
 PROMPT_FILE="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/<prompt-file-name>"
 [ -s "$PROMPT_FILE" ] || { echo "Not sent: $PROMPT_FILE is missing or empty. Write the prompt, then rerun this block." >&2; exit 1; }
-_aside_exec "Search the web for $(cat "$PROMPT_FILE") Read-only: do not sign in, submit, or change anything. Then stop." && rm -f "$PROMPT_FILE"
+_aside_exec "Search the web for $(cat "$PROMPT_FILE") Read-only: do not sign in, submit, or change anything. Then stop." && rm "$PROMPT_FILE"
 ```
 
 If Aside is not installed or not running (`command -v aside` prints nothing, or the request fails), run the same lookup with the WebSearch tool when the host provides it: `"[runtime] best test framework {current year}"` and `"[framework A] vs [framework B] comparison"`. If neither is available, use this built-in knowledge table:
@@ -168,27 +168,29 @@ If non-GitHub CI detected → skip CI generation with note: "Detected {provider}
 ### B6. Create TESTING.md
 
 First check: If TESTING.md already exists → read it and update/append rather than overwriting. Never destroy existing content.
+Upgrade check: If TESTING.md still carries the legacy `"100% test coverage is the key to great vibe coding"` line and `.gstack/no-legacy-test-upgrade` does not exist, offer to replace it with the behavior-first philosophy below. Only auto-edit TESTING.md if it is a clean, tracked regular file (`[ -f TESTING.md ] && [ ! -L TESTING.md ] && git ls-files --error-unmatch -- TESTING.md >/dev/null 2>&1 && [ -z "$(git status --porcelain -- TESTING.md)" ]`); if dirty, a symlink, or untracked/ignored, show the replacement as a suggestion only without editing. On accept of an eligible file, commit only the updated doc files per B8; on decline, resolve the exclude path with `git rev-parse --git-path info/exclude` (never literal `.git/info/exclude`); if that succeeds, create its parent dir, append `/.gstack/no-legacy-test-upgrade` if absent, and only then write the decline marker.
 
 Write TESTING.md with:
-- Philosophy: "100% test coverage is the key to great vibe coding. Tests let you move fast, trust your instincts, and ship with confidence — without them, vibe coding is just yolo coding. With tests, it's a superpower."
+- Philosophy: Test observable behavior, invariants, and contracts — not internal implementation. Keep fast behavior/invariant/security unit tests (parsers, auth/privacy boundaries, concurrency/races, state machines, storage invariants) and observable external-boundary assertions (e.g., "at-most-once Stripe debit", "zero messages sent without consent"). Ban post-hoc internal white-box mock choreography (asserting private helper call sequences or counts that break on harmless refactors).
 - Framework name and version
 - How to run tests (the verified command from B5)
-- Test layers: Unit tests (what, where, when), Integration tests, Smoke tests, E2E tests
+- Test layers: Unit (behavior/invariants/security), Headless E2E & integration (API/webhook/CLI/worker with contract-backed local twins), Smoke, Browser E2E (UI only)
 - Conventions: file naming, assertion style, setup/teardown patterns
 
 ### B7. Update CLAUDE.md
 
-First check: If CLAUDE.md already has a `## Testing` section → skip. Don't duplicate.
+First check: If CLAUDE.md already has a `## Testing` section → skip without duplicating, unless it contains the legacy `"100% test coverage is the goal"` or `"When writing new functions, write a corresponding test"` lines and `.gstack/no-legacy-test-upgrade` does not exist. In that case, offer to replace that legacy expectations list with the expectations below; only auto-edit CLAUDE.md if it is a clean, tracked regular file (`[ -f CLAUDE.md ] && [ ! -L CLAUDE.md ] && git ls-files --error-unmatch -- CLAUDE.md >/dev/null 2>&1 && [ -z "$(git status --porcelain -- CLAUDE.md)" ]`); if dirty, a symlink, or untracked/ignored, show the replacement as a suggestion only without editing. On accept of an eligible file, commit only the updated doc files per B8; on decline, resolve the exclude path with `git rev-parse --git-path info/exclude` (never literal `.git/info/exclude`); if that succeeds, create its parent dir, append `/.gstack/no-legacy-test-upgrade` if absent, and only then write the decline marker.
 
 Append a `## Testing` section:
 - Run command and test directory
 - Reference to TESTING.md
 - Test expectations:
-  - 100% test coverage is the goal — tests make vibe coding safe
-  - When writing new functions, write a corresponding test
-  - When fixing a bug, write a regression test
-  - When adding error handling, write a test that triggers the error
-  - When adding a conditional (if/else, switch), write tests for BOTH paths
+  - Test observable behavior, invariants, and contracts — test count is not a goal
+  - Keep fast unit tests for parsers, auth/privacy boundaries, concurrency/races, state machines, and storage invariants, plus observable external-boundary assertions (e.g., "at-most-once Stripe debit", "zero messages sent without consent")
+  - Ban post-hoc internal white-box mock choreography (no asserting private helper call sequences or counts that break on harmless refactors)
+  - Route multi-service API/webhook/CLI/worker flows to headless programmatic E2E with contract-backed local twins
+  - When fixing a bug, write a regression test that fails before the fix
+  - When adding error handling or behavior branches, cover each user-visible outcome and failure mode
   - Never commit code that makes existing tests fail
 
 ### B8. Commit
@@ -198,6 +200,6 @@ git status --porcelain
 ```
 
 Only commit if there are changes. Stage the bootstrap's own files by name (config, test directory, TESTING.md, CLAUDE.md, .github/workflows/test.yml if created); if unrelated edits are already staged, stop and ask before committing:
-`git commit -m "chore: bootstrap test framework ({framework name})"`
+`git commit -m "chore: bootstrap test framework ({framework name})"` (or `"chore: update test guidance"` for a B6/B7 legacy-line upgrade)
 
 ---

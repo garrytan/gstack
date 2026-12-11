@@ -1,0 +1,174 @@
+name: Weekly CI Audit
+
+# Monday 11:00 UTC automated CI runner-minute alarm (CI-00) and 9-mode runtime
+# diagnosis on free ubuntu-24.04. Upserts one public-safe tracking issue with a
+# compact rolling weekly snapshot so consecutive fresh-runner cold starts track
+# 4-week medians without external storage.
+on:
+  schedule:
+    - cron: '0 11 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+  issues: write
+
+concurrency:
+  group: ci-audit-weekly-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.2
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Load prior weekly snapshot
+        id: prior
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if ISSUE_JSON=$(gh issue list --repo "$GITHUB_REPOSITORY" --state all --search '"<!-- gstack-ci-audit:weekly -->" in:body author:app/github-actions' --limit 10 --json number,state,body,author); then
+            lookup_ok=true
+          else
+            lookup_ok=false
+            ISSUE_JSON='[]'
+          fi
+          BOT_ISSUE=$(printf '%s' "$ISSUE_JSON" | jq -c '[.[] | select((.author.login // "") == "app/github-actions" or (.author.login // "") == "github-actions[bot]")] | sort_by(.number) | .[0] // empty')
+          ISSUE_NUM=$(printf '%s' "$BOT_ISSUE" | jq -r '.number // empty')
+          ISSUE_STATE=$(printf '%s' "$BOT_ISSUE" | jq -r '.state // empty')
+          printf '%s' "$BOT_ISSUE" | jq -r '.body // empty' > "$RUNNER_TEMP/prior-issue.md"
+          {
+            echo "lookup_ok=$lookup_ok"
+            echo "issue_number=$ISSUE_NUM"
+            echo "issue_state=$ISSUE_STATE"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Run weekly CI audit
+        id: audit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +e
+          bun --no-env-file --config=/dev/null bin/gstack-ci-audit run \
+            --repo "$GITHUB_REPOSITORY" \
+            --root "$GITHUB_WORKSPACE" \
+            --days 7 \
+            --max-list-calls 300 \
+            --max-job-calls 250 \
+            --deadline-s 600 \
+            --public-safe \
+            --fail-on none \
+            --allow-partial \
+            --prior-snapshots "$RUNNER_TEMP/prior-issue.md" \
+            --snapshot-out "$RUNNER_TEMP/next-snapshots.json" \
+            --markdown-out "$RUNNER_TEMP/ci-audit.md" \
+            --json > "$RUNNER_TEMP/ci-audit.json" 2> "$RUNNER_TEMP/ci-audit.err"
+          status=$?
+          set -e
+          if [ -s "$RUNNER_TEMP/ci-audit.md" ]; then
+            cat "$RUNNER_TEMP/ci-audit.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            {
+              echo "# Weekly CI Audit"
+              echo ""
+              echo "Audit exited with code $status before rendering a Markdown summary."
+              echo ""
+              tail -n 30 "$RUNNER_TEMP/ci-audit.err" 2>/dev/null || true
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          valid_report=false
+          if [ -s "$RUNNER_TEMP/ci-audit.json" ] && jq -e '.schema_version != null' "$RUNNER_TEMP/ci-audit.json" >/dev/null 2>&1; then
+            valid_report=true
+          fi
+          ci00_crit=$(jq -r '[.findings[]? | select(.id == "CI-00" and .severity == "critical")] | length' "$RUNNER_TEMP/ci-audit.json" 2>/dev/null || echo 0)
+          {
+            echo "exit=$status"
+            echo "valid_report=$valid_report"
+            echo "ci00_critical=$ci00_crit"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upsert weekly tracking issue
+        if: always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LOOKUP_OK: ${{ steps.prior.outputs.lookup_ok }}
+          ISSUE_NUM: ${{ steps.prior.outputs.issue_number }}
+          ISSUE_STATE: ${{ steps.prior.outputs.issue_state }}
+          AUDIT_EXIT: ${{ steps.audit.outputs.exit }}
+          CI00_CRIT: ${{ steps.audit.outputs.ci00_critical }}
+        run: |
+          set -euo pipefail
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          BODY_FILE="$RUNNER_TEMP/issue-body.md"
+          SNAPSHOT_LINE=""
+          if [ -s "$RUNNER_TEMP/next-snapshots.json" ]; then
+            COMPACT=$(jq -c '.' "$RUNNER_TEMP/next-snapshots.json" 2>/dev/null || true)
+            if [ -n "$COMPACT" ]; then
+              SNAPSHOT_LINE="<!-- gstack-ci-audit:snapshot ${COMPACT} -->"
+            fi
+          fi
+          if [ -z "$SNAPSHOT_LINE" ] && [ -s "$RUNNER_TEMP/prior-issue.md" ]; then
+            SNAPSHOT_LINE=$(grep -o '<!-- gstack-ci-audit:snapshot .* -->' "$RUNNER_TEMP/prior-issue.md" | head -n 1 || true)
+          fi
+          {
+            echo "<!-- gstack-ci-audit:weekly -->"
+            echo "Latest run: $RUN_URL (exit: ${AUDIT_EXIT:-timeout})"
+            echo ""
+            if [ -s "$RUNNER_TEMP/ci-audit.md" ]; then
+              if [ "$(wc -c < "$RUNNER_TEMP/ci-audit.md")" -gt 55000 ]; then
+                head -c 55000 "$RUNNER_TEMP/ci-audit.md"
+                echo ""
+                echo ""
+                echo "_(Report truncated for GitHub issue size limit; full report is in the workflow run step summary.)_"
+              else
+                cat "$RUNNER_TEMP/ci-audit.md"
+              fi
+            else
+              echo "Weekly CI audit did not produce a report (exit: ${AUDIT_EXIT:-timeout}). Previous weekly snapshots were preserved."
+            fi
+            if [ -n "$SNAPSHOT_LINE" ]; then
+              echo ""
+              echo "$SNAPSHOT_LINE"
+            fi
+          } > "$BODY_FILE"
+
+          if [ -n "$ISSUE_NUM" ]; then
+            if [ "$ISSUE_STATE" = "CLOSED" ] && [ "${CI00_CRIT:-0}" != "0" ]; then
+              gh issue reopen "$ISSUE_NUM" --repo "$GITHUB_REPOSITORY" || true
+            fi
+            gh issue edit "$ISSUE_NUM" --repo "$GITHUB_REPOSITORY" --body-file "$BODY_FILE"
+            if [ "${CI00_CRIT:-0}" != "0" ]; then
+              gh issue comment "$ISSUE_NUM" --repo "$GITHUB_REPOSITORY" --body "Critical CI-00 weekly spend/minutes alarm triggered in $RUN_URL."
+            fi
+          elif [ "${LOOKUP_OK:-false}" = "true" ]; then
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "Weekly CI & Actions cost audit" --body-file "$BODY_FILE"
+          else
+            echo "Skipping tracking issue creation because prior-issue lookup failed (preserving idempotency)." >&2
+          fi
+
+      - name: Upload redacted internal error trace
+        if: always() && steps.audit.outputs.exit == '70'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ci-audit-redacted-trace
+          path: ${{ runner.temp }}/ci-audit.err
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Fail on audit error or Critical CI-00 alarm
+        if: always() && (steps.prior.outputs.lookup_ok != 'true' || steps.audit.outputs.exit != '0' || steps.audit.outputs.valid_report != 'true' || (steps.audit.outputs.ci00_critical != '' && steps.audit.outputs.ci00_critical != '0'))
+        run: exit 1

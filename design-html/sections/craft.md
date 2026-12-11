@@ -42,20 +42,35 @@
 - No buzzwords: elevate, seamless, effortless, supercharge, streamline, revolutionize, unlock, empower, unleash, next-gen, game-changer, delve, tapestry, "in the world of".
 - Sentence-case headings. Errors say what happened and what to do, never "Oops!". No exclamation marks in success messages.
 
-**Ship floor.** Head tags apply to a full HTML document, not a component or fragment. Every full document has `<title>`, a meta description, a favicon (an inline SVG data URI from the brand mark when no file is supplied), and on a page meant for sharing `og:title` and `og:description`; `og:image` only from a supplied URL. A "Skip to content" link is the first focusable element, hidden until focused, targeting the `id` of `<main>`. Landmarks (`<header>`, `<nav>`, `<main>`, `<footer>`); alt text on meaningful images, `alt=""` on decorative ones. A marketing footer links privacy and terms at supplied URLs. Required fields and email format validate inline, wired with `aria-invalid` and `aria-describedby`. Every link goes somewhere real: no `href="#"`, no made-up path; a control with no target renders disabled. Navigation to other pages marks the current one `aria-current="page"`; in-page section links do not.
+**Ship floor.** Head tags apply to a full HTML document, not a component or fragment. Every full document has `<title>`, a meta description, a favicon (an inline SVG data URI from the brand mark when no file is supplied), and on a page meant for sharing `og:title` and `og:description`; `og:image` only from a supplied URL. Keep `og:image` and `twitter:image` absolute (`https://…`) and match `og:url` to `link[rel="canonical"]`. A "Skip to content" link is the first focusable element, hidden until focused, targeting the `id` of `<main>`. Landmarks (`<header>`, `<nav>`, `<main>`, `<footer>`); alt text on meaningful images, `alt=""` on decorative ones. A marketing footer links privacy and terms at supplied URLs. Required fields and email format validate inline, wired with `aria-invalid` and `aria-describedby`. Never block paste in `<input>` or `<textarea>`. Every link goes somewhere real: no `href="#"`, no made-up path; a control with no target renders disabled. Navigation to other pages marks the current one `aria-current="page"`; in-page section links do not.
 
 **Values come from the scale.** Every font size, space and radius is a step of the system's scale (DESIGN.md, else the spec), chosen by role. An off-scale value snaps to the nearest step that keeps its role, usually the one below, with that step's line height; never below 16px body text or a 44px touch target, and an approved mockup's measured values stand. A shape nested in another with a gap under 32px gets inner radius = outer − gap when that exceeds 2px.
 
 **Line breaks.** Browser-wrapped headings get `text-wrap: balance`, body `text-wrap: pretty`. Break display lines where the thought breaks; never one word alone on the last line.
 
-**Motion.** These govern the one authored motion moment and state transitions; they license no more motion.
+**Motion.** The motion table sets the rules and numbers; these add the page rules for the one authored moment and state transitions, and license no more motion.
 - Content is visible by default; script adds the hidden start state only after the observer is set up (`.motion-ready` on `<html>`), so a script failure or a crawler sees everything and the CTA never waits on an animation.
 - Reveal with `IntersectionObserver` (`threshold: 0`, bottom `rootMargin` about −20%, once). Never an unthrottled `window.addEventListener('scroll')`; scroll-linked effects read scroll inside `requestAnimationFrame`.
-- Animate `transform`, `opacity`, `filter`, `clip-path` only; blur 14px or less.
-- No object grows from `scale(0)` (start at 0.85 or more); only lines and bars grow from zero. A data bar fills as a left-to-right `clip-path` wipe, 0.7–1.1s.
-- Stagger in reading order inside one section (30–80ms), never across the page.
-- Curves are named tokens: DESIGN.md's, else `cubic-bezier(0.16, 1, 0.3, 1)` for entrances and `cubic-bezier(0.65, 0, 0.35, 1)` for wipes; `linear` only for constant motion.
-- Loops pause off-screen. `prefers-reduced-motion: reduce` shows the final state. Full-height sections use `min-height: 100dvh`, not `100vh`.
+- A data bar fills as a left-to-right `clip-path` wipe, 0.7–1.1s. Stagger in reading order inside one section (30–80ms), never across the page.
+- Loops pause off-screen. Full-height sections use `min-height: 100dvh`, not `100vh`.
+
+**Motion table**, gstack's one source of motion rules and numbers (`[id]` is the catalog tell a break files under):
+
+| Row | Rule |
+|---|---|
+| Gate | Used 100+ times a day or opened by a keyboard shortcut (command palette, list navigation): none [motion-on-high-frequency]. Tens a day: 150ms or none. Rare (modal, onboarding): full. |
+| Purpose | One word (orient, confirm, connect, focus, delight), else no motion. |
+| Tool | CSS transition; keyframes for one-shot motion, never on rapid triggers [keyframes-rapid-trigger]; Web Animations API; the project's spring library. |
+| Properties | `transform`, `opacity`, `filter`, `clip-path` only; no `transition: all`; blur 14px at most. |
+| Origin | Popovers, menus, tooltips grow from their trigger [popover-center-origin]; modals stay centered. UI enters from `scale(0.95)` plus opacity, page reveals from 0.85 up, never `scale(0)` [scale-zero-entrance]; only lines and bars grow from zero. |
+| Curve | ease-out `cubic-bezier(0.16, 1, 0.3, 1)` to enter and exit, ease-in-out `cubic-bezier(0.65, 0, 0.35, 1)` to move, `linear` if constant; never ease-in on UI [ease-in-ui]; DESIGN.md's tokens win; only a spring passes 1. |
+| Duration | UI 100-150ms press and hover, 150-250ms controls and popovers, 300ms max; 250-400ms dialogs, drawers, sheets, toasts; website sections 50-700ms; showcase slower [slow-ui-duration]. |
+| Spring | Drag, swipe, throw: keep the gesture's velocity, barely overshoot. |
+| Interrupt | A retrigger retargets from the current value, never restarts. |
+| Asymmetry | Exit at about 75% of enter; hover-out faster than hover-in. |
+| Reduced motion | `prefers-reduced-motion: reduce`: no movement or scale; opacity and color stay. |
+| Pointer | Hover motion only in `@media (hover: hover) and (pointer: fine)` [ungated-hover-motion]. |
+| Feel check | Play it at 10% speed, retrigger it five times fast, then try keyboard and reduced motion. |
 
 ### Design lint
 

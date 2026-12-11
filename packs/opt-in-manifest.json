@@ -1,0 +1,568 @@
+{
+  "schema_version": 1,
+  "source": "garrytan/gstack",
+  "routing": "explicit-opt-in",
+  "default_pack": "core",
+  "core_skills": [
+    "office-hours",
+    "autoplan",
+    "plan-ceo-review",
+    "plan-eng-review",
+    "review",
+    "qa",
+    "ship",
+    "careful",
+    "freeze",
+    "unfreeze"
+  ],
+  "packs": {
+    "design": {
+      "description": "Design systems, visual mockups, HTML/motion craft, and design reviews.",
+      "count": 7,
+      "skills": [
+        "design-consultation",
+        "design-html",
+        "design-motion",
+        "design-review",
+        "design-shotgun",
+        "design-taste",
+        "plan-design-review"
+      ]
+    },
+    "ios": {
+      "description": "iOS QA, fixes, Apple HIG design audits, and DebugBridge maintenance.",
+      "count": 5,
+      "skills": [
+        "ios-clean",
+        "ios-design-review",
+        "ios-fix",
+        "ios-qa",
+        "ios-sync"
+      ]
+    },
+    "browser": {
+      "description": "Browser automation, scraping, cookie setup, agent pairing, and skill capture.",
+      "count": 6,
+      "skills": [
+        "browse",
+        "open-gstack-browser",
+        "pair-agent",
+        "scrape",
+        "setup-browser-cookies",
+        "skillify"
+      ]
+    },
+    "release": {
+      "description": "Deployments, post-ship canary monitoring, release docs, upgrades, and modernization.",
+      "count": 8,
+      "skills": [
+        "build-check",
+        "canary",
+        "document-release",
+        "gstack-upgrade",
+        "land-and-deploy",
+        "landing-report",
+        "modernize",
+        "setup-deploy"
+      ]
+    },
+    "ops": {
+      "description": "Operational telemetry, retros, benchmarks, context save/restore, crew coordination, and cloud runners.",
+      "count": 12,
+      "skills": [
+        "benchmark",
+        "benchmark-models",
+        "captain",
+        "ci-audit",
+        "context-restore",
+        "context-save",
+        "eval-plan",
+        "health",
+        "learn",
+        "retro",
+        "runaway-stopper",
+        "ubicloud"
+      ]
+    },
+    "dev-tools": {
+      "description": "Second-opinion models, devex/spec reviews, diagrams, PDFs, skill authoring, and test audits.",
+      "count": 16,
+      "skills": [
+        "claude-code",
+        "codex",
+        "deslop-shared-libs",
+        "devex-review",
+        "diagram",
+        "digital-twin",
+        "document-generate",
+        "guard",
+        "make-pdf",
+        "plan-devex-review",
+        "plan-tune",
+        "port",
+        "qa-only",
+        "spec",
+        "test-audit",
+        "write-skill"
+      ]
+    },
+    "gbrain": {
+      "description": "Explicit GBrain setup and sync skills (opt-in only; never routes other opt-in skills through gbrain).",
+      "count": 2,
+      "skills": [
+        "setup-gbrain",
+        "sync-gbrain"
+      ]
+    }
+  },
+  "skills": [
+    {
+      "name": "benchmark",
+      "dir": "benchmark",
+      "pack": "ops",
+      "description": "Web performance regression detection. Use for: web performance benchmark, check page speed. (gstack)",
+      "path": "benchmark/SKILL.md",
+      "template_path": "benchmark/SKILL.md.tmpl"
+    },
+    {
+      "name": "benchmark-models",
+      "dir": "benchmark-models",
+      "pack": "ops",
+      "description": "Cross-model benchmark for gstack skills. Use for: cross model benchmark, compare claude gpt gemini. (gstack)",
+      "path": "benchmark-models/SKILL.md",
+      "template_path": "benchmark-models/SKILL.md.tmpl"
+    },
+    {
+      "name": "browse",
+      "dir": "browse",
+      "pack": "browser",
+      "description": "Drive a real browser via Aside: open pages, click flows, take screenshots, check console. Use for: browse a page, open this url, take page screenshot. (gstack)",
+      "path": "browse/SKILL.md",
+      "template_path": "browse/SKILL.md.tmpl"
+    },
+    {
+      "name": "build-check",
+      "dir": "build-check",
+      "pack": "release",
+      "description": "Use when coding: run the checks and tests /gstack-ship picks until green. Use for: run the checks, make the tests pass, make it green. (gstack)",
+      "path": "build-check/SKILL.md",
+      "template_path": "build-check/SKILL.md.tmpl"
+    },
+    {
+      "name": "canary",
+      "dir": "canary",
+      "pack": "release",
+      "description": "Post-deploy canary monitoring. Use for: monitor after deploy, canary check. (gstack)",
+      "path": "canary/SKILL.md",
+      "template_path": "canary/SKILL.md.tmpl"
+    },
+    {
+      "name": "captain",
+      "dir": "captain",
+      "pack": "ops",
+      "description": "Control a crew of coding agents (/crew): lanes send READY; controller merges trains, keeps the digest, and fixes flakes. Use for: captain, crew. (gstack)",
+      "path": "captain/SKILL.md",
+      "template_path": "captain/SKILL.md.tmpl"
+    },
+    {
+      "name": "ci-audit",
+      "dir": "ci-audit",
+      "pack": "ops",
+      "description": "Audit GitHub Actions speed, critical path, runner spend, cache, concurrency, and VM defaults. Use for: ci audit, ci speed, why is ci slow. (gstack)",
+      "path": "ci-audit/SKILL.md",
+      "template_path": "ci-audit/SKILL.md.tmpl"
+    },
+    {
+      "name": "claude-code",
+      "dir": "claude-code",
+      "pack": "dev-tools",
+      "description": "Claude Code CLI second opinion for non-Claude Code hosts. Review a diff, challenge a change for failure modes, or consult Claude with read-only repo access and session continuity. Use for \"claude review\", \"claude challenge\", \"ask claude\", or an explicit Claude Code second opinion. (gstack)",
+      "path": "claude-code/SKILL.md.tmpl",
+      "template_path": "claude-code/SKILL.md.tmpl"
+    },
+    {
+      "name": "codex",
+      "dir": "codex",
+      "pack": "dev-tools",
+      "description": "OpenAI Codex CLI wrapper — three modes. Use for: codex review, second opinion, outside voice challenge. (gstack)",
+      "path": "codex/SKILL.md",
+      "template_path": "codex/SKILL.md.tmpl"
+    },
+    {
+      "name": "context-restore",
+      "dir": "context-restore",
+      "pack": "ops",
+      "description": "Restore working context from /context-save. Use for: resume where i left off, restore context, where was i. (gstack)",
+      "path": "context-restore/SKILL.md",
+      "template_path": "context-restore/SKILL.md.tmpl"
+    },
+    {
+      "name": "context-save",
+      "dir": "context-save",
+      "pack": "ops",
+      "description": "Save working context. Use for: save progress, save state, save my work, context save. (gstack)",
+      "path": "context-save/SKILL.md",
+      "template_path": "context-save/SKILL.md.tmpl"
+    },
+    {
+      "name": "design-consultation",
+      "dir": "design-consultation",
+      "pack": "design",
+      "description": "Design consultation: researches your space, proposes a complete design system, and previews fonts and colors. Use for: design system, create a brand. (gstack)",
+      "path": "design-consultation/SKILL.md",
+      "template_path": "design-consultation/SKILL.md.tmpl"
+    },
+    {
+      "name": "design-html",
+      "dir": "design-html",
+      "pack": "design",
+      "description": "Design finalization: generates production-quality Pretext-native HTML/CSS. Use for: build the design, code the mockup, make design real. (gstack)",
+      "path": "design-html/SKILL.md",
+      "template_path": "design-html/SKILL.md.tmpl"
+    },
+    {
+      "name": "design-motion",
+      "dir": "design-motion",
+      "pack": "design",
+      "description": "Design motion: animate UI in code, or loop an approved design as MP4/GIF. Use for: animate this component, animate this design. (gstack)",
+      "path": "design-motion/SKILL.md",
+      "template_path": "design-motion/SKILL.md.tmpl"
+    },
+    {
+      "name": "design-review",
+      "dir": "design-review",
+      "pack": "design",
+      "description": "Designer's eye QA: finds and fixes visual, spacing, hierarchy issues; --build checks UI while you build it. Use for: visual design audit, design qa. (gstack)",
+      "path": "design-review/SKILL.md",
+      "template_path": "design-review/SKILL.md.tmpl"
+    },
+    {
+      "name": "design-shotgun",
+      "dir": "design-shotgun",
+      "pack": "design",
+      "description": "Design shotgun: generate AI design variants, open a comparison board, get feedback, iterate. Use for: explore design variants, build working versions. (gstack)",
+      "path": "design-shotgun/SKILL.md",
+      "template_path": "design-shotgun/SKILL.md.tmpl"
+    },
+    {
+      "name": "design-taste",
+      "dir": "design-taste",
+      "pack": "design",
+      "description": "Measure a URL or image into a taste specimen canvas with verified tokens and DESIGN.md. (gstack)",
+      "path": "design-taste/SKILL.md",
+      "template_path": "design-taste/SKILL.md.tmpl"
+    },
+    {
+      "name": "deslop-shared-libs",
+      "dir": "deslop-shared-libs",
+      "pack": "dev-tools",
+      "description": "Find worthwhile shared-code extractions in recent work. Use for: find code worth sharing. (gstack)",
+      "path": "deslop-shared-libs/SKILL.md",
+      "template_path": "deslop-shared-libs/SKILL.md.tmpl"
+    },
+    {
+      "name": "devex-review",
+      "dir": "devex-review",
+      "pack": "dev-tools",
+      "description": "Live developer experience audit. Use for: live dx audit, test developer experience. (gstack)",
+      "path": "devex-review/SKILL.md",
+      "template_path": "devex-review/SKILL.md.tmpl"
+    },
+    {
+      "name": "diagram",
+      "dir": "diagram",
+      "pack": "dev-tools",
+      "description": "Turn English or mermaid into a diagram triplet: source, editable .excalidraw file, and rendered SVG + PNG. Use for: make a diagram, draw a diagram. (gstack)",
+      "path": "diagram/SKILL.md",
+      "template_path": "diagram/SKILL.md.tmpl"
+    },
+    {
+      "name": "digital-twin",
+      "dir": "digital-twin",
+      "pack": "dev-tools",
+      "description": "Use when testing or verifying external APIs, webhooks, OAuth, billing, email, multi-service workers without live keys or mocks. Use for: digital twin. (gstack)",
+      "path": "digital-twin/SKILL.md",
+      "template_path": "digital-twin/SKILL.md.tmpl"
+    },
+    {
+      "name": "document-generate",
+      "dir": "document-generate",
+      "pack": "dev-tools",
+      "description": "Generate missing documentation from scratch for a feature, module, or entire project. Use for: write docs for this, generate documentation. (gstack)",
+      "path": "document-generate/SKILL.md",
+      "template_path": "document-generate/SKILL.md.tmpl"
+    },
+    {
+      "name": "document-release",
+      "dir": "document-release",
+      "pack": "release",
+      "description": "Release documentation audit. Use for: update docs after ship, document what changed. (gstack)",
+      "path": "document-release/SKILL.md",
+      "template_path": "document-release/SKILL.md.tmpl"
+    },
+    {
+      "name": "eval-plan",
+      "dir": "eval-plan",
+      "pack": "ops",
+      "description": "Preregister a paid eval (bars, arms, decoys, stop rules), dry-run it at zero cost, then run a three-item priced pilot whose spend table gates approval. (gstack)",
+      "path": "eval-plan/SKILL.md",
+      "template_path": "eval-plan/SKILL.md.tmpl"
+    },
+    {
+      "name": "gstack-upgrade",
+      "dir": "gstack-upgrade",
+      "pack": "release",
+      "description": "Upgrade gstack to the latest version. Use for: upgrade gstack, update gstack version.",
+      "path": "gstack-upgrade/SKILL.md",
+      "template_path": "gstack-upgrade/SKILL.md.tmpl"
+    },
+    {
+      "name": "guard",
+      "dir": "guard",
+      "pack": "dev-tools",
+      "description": "Full safety mode: destructive command warnings + directory-scoped edits. Use for: full safety mode, guard against mistakes. (gstack)",
+      "path": "guard/SKILL.md",
+      "template_path": "guard/SKILL.md.tmpl"
+    },
+    {
+      "name": "health",
+      "dir": "health",
+      "pack": "ops",
+      "description": "Code quality dashboard. Use for: code health check, quality dashboard. (gstack)",
+      "path": "health/SKILL.md",
+      "template_path": "health/SKILL.md.tmpl"
+    },
+    {
+      "name": "ios-clean",
+      "dir": "ios-clean",
+      "pack": "ios",
+      "description": "Remove the DebugBridge SPM package and all #if DEBUG wiring from an iOS app. Use for: clean the ios debug bridge, remove debugbridge. (gstack)",
+      "path": "ios-clean/SKILL.md",
+      "template_path": "ios-clean/SKILL.md.tmpl"
+    },
+    {
+      "name": "ios-design-review",
+      "dir": "ios-design-review",
+      "pack": "ios",
+      "description": "Visual design audit for iOS apps on real hardware. Use for: review the ios design, audit the iphone app visuals. (gstack)",
+      "path": "ios-design-review/SKILL.md",
+      "template_path": "ios-design-review/SKILL.md.tmpl"
+    },
+    {
+      "name": "ios-fix",
+      "dir": "ios-fix",
+      "pack": "ios",
+      "description": "Autonomous iOS bug fixer. Use for: fix this ios bug, patch the iphone app. (gstack)",
+      "path": "ios-fix/SKILL.md",
+      "template_path": "ios-fix/SKILL.md.tmpl"
+    },
+    {
+      "name": "ios-qa",
+      "dir": "ios-qa",
+      "pack": "ios",
+      "description": "Live-device iOS QA for SwiftUI apps. Use for: ios qa, test the iphone app, test the ipad app. (gstack)",
+      "path": "ios-qa/SKILL.md",
+      "template_path": "ios-qa/SKILL.md.tmpl"
+    },
+    {
+      "name": "ios-sync",
+      "dir": "ios-sync",
+      "pack": "ios",
+      "description": "Regenerate the iOS debug bridge against the latest upstream gstack templates. Use for: resync the ios debug bridge, regenerate ios accessors. (gstack)",
+      "path": "ios-sync/SKILL.md",
+      "template_path": "ios-sync/SKILL.md.tmpl"
+    },
+    {
+      "name": "land-and-deploy",
+      "dir": "land-and-deploy",
+      "pack": "release",
+      "description": "Land and deploy workflow. Use for: merge and deploy, land the pr, ship to production. (gstack)",
+      "path": "land-and-deploy/SKILL.md",
+      "template_path": "land-and-deploy/SKILL.md.tmpl"
+    },
+    {
+      "name": "landing-report",
+      "dir": "landing-report",
+      "pack": "release",
+      "description": "Read-only queue dashboard for workspace-aware ship. Use for: landing report, version queue, ship queue. (gstack)",
+      "path": "landing-report/SKILL.md",
+      "template_path": "landing-report/SKILL.md.tmpl"
+    },
+    {
+      "name": "learn",
+      "dir": "learn",
+      "pack": "ops",
+      "description": "Manage project learnings. Use for: show learnings, learn my taste.",
+      "path": "learn/SKILL.md",
+      "template_path": "learn/SKILL.md.tmpl"
+    },
+    {
+      "name": "make-pdf",
+      "dir": "make-pdf",
+      "pack": "dev-tools",
+      "description": "Read first before any PDF — skip ReportLab, WeasyPrint or fpdf: one command turns markdown into a PDF. Use for: create pdf, write pdf, export pdf. (gstack)",
+      "path": "make-pdf/SKILL.md",
+      "template_path": "make-pdf/SKILL.md.tmpl"
+    },
+    {
+      "name": "modernize",
+      "dir": "modernize",
+      "pack": "release",
+      "description": "Bring an aging PR onto its current base and decide: MODERNIZE, REWORK or CLOSE. Use for: modernize this pr, rebase this old pr. (gstack)",
+      "path": "modernize/SKILL.md",
+      "template_path": "modernize/SKILL.md.tmpl"
+    },
+    {
+      "name": "open-gstack-browser",
+      "dir": "open-gstack-browser",
+      "pack": "browser",
+      "description": "Launch GStack Browser — AI-controlled Chromium with the sidebar extension baked in. Use for: open gstack browser, launch chromium.",
+      "path": "open-gstack-browser/SKILL.md",
+      "template_path": "open-gstack-browser/SKILL.md.tmpl"
+    },
+    {
+      "name": "pair-agent",
+      "dir": "pair-agent",
+      "pack": "browser",
+      "description": "Pair a remote AI agent with your browser. Use for: pair with agent, connect remote agent. (gstack)",
+      "path": "pair-agent/SKILL.md",
+      "template_path": "pair-agent/SKILL.md.tmpl"
+    },
+    {
+      "name": "plan-design-review",
+      "dir": "plan-design-review",
+      "pack": "design",
+      "description": "Designer's eye plan review — interactive, like CEO and Eng review. Use for: design plan review, review ux plan. (gstack)",
+      "path": "plan-design-review/SKILL.md",
+      "template_path": "plan-design-review/SKILL.md.tmpl"
+    },
+    {
+      "name": "plan-devex-review",
+      "dir": "plan-devex-review",
+      "pack": "dev-tools",
+      "description": "Interactive developer experience plan review. Use for: developer experience review, dx plan review. (gstack)",
+      "path": "plan-devex-review/SKILL.md",
+      "template_path": "plan-devex-review/SKILL.md.tmpl"
+    },
+    {
+      "name": "plan-tune",
+      "dir": "plan-tune",
+      "pack": "dev-tools",
+      "description": "Self-tuning question sensitivity + developer psychographic for gstack (v1: observational). Use for: tune questions, stop asking me that. (gstack)",
+      "path": "plan-tune/SKILL.md",
+      "template_path": "plan-tune/SKILL.md.tmpl"
+    },
+    {
+      "name": "port",
+      "dir": "port",
+      "pack": "dev-tools",
+      "description": "Plan capped migration slices, track trunk drift, verify base syncs, and run isolated mutation audits for large rewrites. Use for /port. (gstack)",
+      "path": "port/SKILL.md",
+      "template_path": "port/SKILL.md.tmpl"
+    },
+    {
+      "name": "qa-only",
+      "dir": "qa-only",
+      "pack": "dev-tools",
+      "description": "Report browser/API/CLI/job/worker/webhook bugs. Use for: qa report only, just report bugs, test but dont fix. (gstack)",
+      "path": "qa-only/SKILL.md",
+      "template_path": "qa-only/SKILL.md.tmpl"
+    },
+    {
+      "name": "retro",
+      "dir": "retro",
+      "pack": "ops",
+      "description": "Weekly engineering retrospective. Use for: weekly retro, what did we ship. (gstack)",
+      "path": "retro/SKILL.md",
+      "template_path": "retro/SKILL.md.tmpl"
+    },
+    {
+      "name": "runaway-stopper",
+      "dir": "runaway-stopper",
+      "pack": "ops",
+      "description": "Find runaway Capy threads and subagents, stop or rotate them safely, and prevent repeats. Use for: find runaway threads, stop runaway jobs. (gstack)",
+      "path": "runaway-stopper/SKILL.md",
+      "template_path": "runaway-stopper/SKILL.md.tmpl"
+    },
+    {
+      "name": "scrape",
+      "dir": "scrape",
+      "pack": "browser",
+      "description": "Pull data from a web page through the Aside browser — your real, already signed-in sessions. Use for: scrape this page, get data from, pull from. (gstack)",
+      "path": "scrape/SKILL.md",
+      "template_path": "scrape/SKILL.md.tmpl"
+    },
+    {
+      "name": "setup-browser-cookies",
+      "dir": "setup-browser-cookies",
+      "pack": "browser",
+      "description": "Import cookies from your real Chromium browser into the headless browse session. Use for: import browser cookies, login to test site. (gstack)",
+      "path": "setup-browser-cookies/SKILL.md",
+      "template_path": "setup-browser-cookies/SKILL.md.tmpl"
+    },
+    {
+      "name": "setup-deploy",
+      "dir": "setup-deploy",
+      "pack": "release",
+      "description": "Configure deployment settings for /land-and-deploy. Use for: configure deploy, setup deployment.",
+      "path": "setup-deploy/SKILL.md",
+      "template_path": "setup-deploy/SKILL.md.tmpl"
+    },
+    {
+      "name": "setup-gbrain",
+      "dir": "setup-gbrain",
+      "pack": "gbrain",
+      "description": "Set up gbrain: install the CLI, initialize a PGLite or Supabase brain, register MCP and trust. Use for: setup gbrain, install gbrain, connect gbrain. (gstack)",
+      "path": "setup-gbrain/SKILL.md",
+      "template_path": "setup-gbrain/SKILL.md.tmpl"
+    },
+    {
+      "name": "skillify",
+      "dir": "skillify",
+      "pack": "browser",
+      "description": "Codify the most recent successful /scrape flow into a permanent browser-skill on disk. Use for: skillify, codify this scrape, save this scrape. (gstack)",
+      "path": "skillify/SKILL.md",
+      "template_path": "skillify/SKILL.md.tmpl"
+    },
+    {
+      "name": "spec",
+      "dir": "spec",
+      "pack": "dev-tools",
+      "description": "Turn vague intent into a precise, executable spec in five phases. Use for: spec this out, file an issue, write up a ticket. (gstack)",
+      "path": "spec/SKILL.md",
+      "template_path": "spec/SKILL.md.tmpl"
+    },
+    {
+      "name": "sync-gbrain",
+      "dir": "sync-gbrain",
+      "pack": "gbrain",
+      "description": "Keep gbrain current with this repo and refresh agent search guidance in CLAUDE.md and AGENTS.md. Use for: sync gbrain, refresh gbrain, reindex repo. (gstack)",
+      "path": "sync-gbrain/SKILL.md",
+      "template_path": "sync-gbrain/SKILL.md.tmpl"
+    },
+    {
+      "name": "test-audit",
+      "dir": "test-audit",
+      "pack": "dev-tools",
+      "description": "Find low-value or duplicate tests and the test-only code they keep alive. Use for: audit the test suite, find low-value tests. (gstack)",
+      "path": "test-audit/SKILL.md",
+      "template_path": "test-audit/SKILL.md.tmpl"
+    },
+    {
+      "name": "ubicloud",
+      "dir": "ubicloud",
+      "pack": "ops",
+      "description": "Run a suite, build or eval on an ephemeral 4-vCPU Ubicloud VM with reaper and watchdog. Use for: run on ubicloud, ubicloud vm, remote test run. (gstack)",
+      "path": "ubicloud/SKILL.md",
+      "template_path": "ubicloud/SKILL.md.tmpl"
+    },
+    {
+      "name": "write-skill",
+      "dir": "write-skill",
+      "pack": "dev-tools",
+      "description": "Write or slim an agent skill without bloat: edit ladder, levels, drift and size checks, full diets. Use for: write a skill, improve this skill. (gstack)",
+      "path": "write-skill/SKILL.md",
+      "template_path": "write-skill/SKILL.md.tmpl"
+    }
+  ]
+}

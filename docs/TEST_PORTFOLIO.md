@@ -31,7 +31,7 @@ These are distinct scenario dimensions, not repeated work to delete.
 
 A captured paid failure becomes one row (a `describe` block or table entry) in its detector's owner test,
 never a new per-incident file; `test/test-of-test-ratchet.test.ts` enforces this. Owners after the
-2026-09 audit ([evidence](test-audit-2026-09.md)):
+2026-09 audit ([evidence](archive/test-audit-2026-09.md)):
 
 | Detector | Owner test |
 | --- | --- |
@@ -62,7 +62,7 @@ depends on measured duration or an explicit `QUICK_CORE` entry, not this table.
 | Repair reproduces the defect, adds a failing regression and rechecks adjacent behavior | `qa-fix-loop-fixture`, `qa-functional-evidence` | `skill-e2e-qa-functional-fix`: CLI and webhook repair sessions | Free controls plus selected PR gate |
 | Review and Ship actually explore | `qa-exploratory-callers`, `qa-caller-report-observer`, `qa-caller-review-plan`, `qa-checkpoint-evidence` | `skill-e2e-qa-callers`: actual Review/Ship callers | Free captures plus selected PR gate |
 | Smoke expiry preserves required plan checks | `qa-deadline`, `qa-deadline-selection`, `qa-browser-deadline-evidence` | `ship-exploratory-plan-checks` | Free deadline/dispatch controls plus selected PR gate |
-| Late changes invalidate affected results | `qa-caller-freshness-order`, `qa-deadline-publication-observer`, `shared-libs-revalidation-prompt` | `ship-exploratory-late-input` and the existing late-input documentation handoff | Free stale-input controls plus selected PR gate |
+| Late changes invalidate affected results | `qa-deadline-publication-observer`, `shared-libs-revalidation-prompt` | `ship-exploratory-late-input` and the existing late-input documentation handoff | Free stale-input controls plus selected PR gate |
 | Documentation completes before publication and respects protected files | `docsync-authority`, `docsync-atomic-writes`, `docsync-report-interface`, `docsync-lifecycle-interface` | `skill-e2e-ship-docsync`, `skill-e2e-docsync-spawned` | Free state/permission controls; registered gate/periodic scenarios retain their tiers |
 | Cancellation drains owned work before another attempt | `shared-libs-cancellation`, `session-runner-stream-lifecycle`, `agent-sdk-runner`, `paid-shard-settlement` | Existing actual shared-library/SDK caller scenarios | Free real-callback/process controls; registered live gate/periodic trials remain independent |
 | Missing tools or incomplete results never become verified coverage | `qa-probe-gates`, `qa-supervision-selection`, `test-free-shards`, `test-free-shards-capture`, `paid-shards` | `ship-exploratory-unavailable` and existing reporting-boundary sessions | Free negative controls plus selected PR gate; unsupported hosts remain unexecuted |
@@ -225,8 +225,8 @@ test/eng-test-plan-edit-approval.test.ts
 
 The quoted-frame selector was folded into `test/plan-count-file-permission.test.ts` in the 2026-09 audit.
 
-The publication/watchdog pair is `test/autoplan-publication-guard.test.ts` and
-`test/cso-watchdog.test.ts`. The live pair is
+The publication/watchdog pair was `test/autoplan-publication-guard.test.ts` and
+a watchdog test since deleted with the skill it covered. The live pair is
 `test/skill-e2e-auq-consistency.test.ts` and
 `test/skill-e2e-auq-verbose-vs-carved-ab.test.ts`, using the default three
 consistency samples plus the two A/B captures.
@@ -300,14 +300,16 @@ cases are not flaky, their entry point is gone.
 | `plan-eng-review` (SDK) | kept | Runs the methodology source over a plan, the bytes Phase 3 loads. |
 | `plan-eng-coverage-audit` (gate) | kept | Phase 3 must produce the codepath-to-test diagram; the case reads the same methodology and sections. |
 | `plan-eng-review-artifact` (PTY checkpoint) | kept | Phase 3 must leave a test plan on disk; the case's Test review writes it from the same section. |
-| `journey-plan-eng` | kept, retargeted | Architecture-review requests now route to /autoplan (#4108). |
-| `plan-eng-multi-finding-batching` | retired, excluded | Checks one interactive question per finding; Phase 3 auto-decides findings. `PERIODIC_CI_EXCLUDE` stops its weekly run; deleting it with its counter helpers is a TODOS.md item. |
+| `journey-plan-eng` | kept, retargeted back | #4108 routed architecture-review requests to /autoplan; GST-2726 routes them to /plan-eng-review again. |
+| `plan-eng-multi-finding-batching` | retired, excluded | Checks one interactive question per finding; Phase 3 auto-decides findings. `PERIODIC_CI_EXCLUDE` stops its weekly run; with the standalone skill back, whether it runs weekly again is a TODOS.md item for GST-1966. |
 | `plan-eng-review-plan-mode` | retired, deleted | Standalone plan-mode handshake; the ceo, design and devex plan-mode cases and `plan-mode-no-op` keep the shared contract. |
 | `plan-eng-finding-floor` | retired, deleted | Interactive first-finding question; the ceo, design and devex floors keep the shared floor. |
 | `plan-eng-review-artifact-full` | retired, deleted | Fresh standalone marathon run; the checkpoint case keeps the artifact requirement. |
 | `plan-eng-review-format-coverage`, `plan-eng-review-format-kind` | retired, deleted | Format of standalone questions; the ceo format cases keep the shared question format. |
 | `carve-section-loading-plan-eng-review` | retired, deleted | Model-driven section loading on standalone entry; Phase 3 gets the methodology through the snapshot instead. |
 | `auq-matrix-plan-eng-review`, the eng rows of `plan-mode-no-op` | retired rows | Standalone entry; the other skills' rows keep both files' contracts. |
+
+The standalone `/plan-eng-review` came back on 2026-11-15 (GST-2726) because people rely on it. The kept cases cover it again. The retired and deleted cases above were not restored with it; whether any return is the measurement plan's call (GST-1966).
 
 ## Remaining work, not claimed savings
 

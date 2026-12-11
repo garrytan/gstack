@@ -255,7 +255,7 @@ describe('the /autoplan Phase 4 gate as documented (#4181)', () => {
   // Value: protects=the gate /autoplan tells the agent to write renders, and the documented plan-approval replies parse, through bin/gstack-gate;
   //   fails_when=the template names a gate item id or reply token outside the gate grammar; why_new=the grammar cases build their own lists; seam=none
   test('the template\'s plan-approval item renders and each documented reply for it parses to its option', () => {
-    const tmpl = fs.readFileSync(path.join(ROOT, 'autoplan', 'SKILL.md.tmpl'), 'utf8').replace(/\s+/g, ' ');
+    const tmpl = fs.readFileSync(path.join(ROOT, 'autoplan', 'sections', 'gate-and-completion.md.tmpl'), 'utf8').replace(/\s+/g, ' ');
     const write_ = /Write `\$_AP\/gate\.json`.*?gstack-gate render/.exec(tmpl)?.[0] ?? '';
     const item = /and `([^`]+)` \(approval: (a\) .*? e\) \w+)\)/.exec(write_);
     expect(item).not.toBeNull();
@@ -283,7 +283,7 @@ describe('the /autoplan Phase 4 gate as documented (#4181)', () => {
 describe('the /autoplan Phase 4 reply table agrees with gstack-gate (GST-2139)', () => {
   // Value: protects=the reply-to-option table /autoplan acts on matches what bin/gstack-gate parse resolves for `all`, `rec` and `p1a`;
   //   fails_when=`all`/`rec` send the run to approve-as-written while the gate took every recommended plan change, `p1a` approves while a uc item is pending, or an override of an unflagged option approves (answerGate counts it as a plan change); why_new=the #4181 case proves the replies parse, not what the skill does with them; seam=none
-  const tmpl = fs.readFileSync(path.join(ROOT, 'autoplan', 'SKILL.md.tmpl'), 'utf8').replace(/\s+/g, ' ');
+  const tmpl = fs.readFileSync(path.join(ROOT, 'autoplan', 'sections', 'gate-and-completion.md.tmpl'), 'utf8').replace(/\s+/g, ' ');
   const ticks = (s: string) => [...s.matchAll(/`([^`]+)`/g)].map(m => m[1]!);
   const topLevel = (text: string): string[] => {
     const out: string[] = []; let depth = 0; let code = false; let start = 0;

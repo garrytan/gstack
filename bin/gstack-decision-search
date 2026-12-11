@@ -5,12 +5,17 @@
  * Usage:
  *   gstack-decision-search [--query KW] [--scope repo|branch|issue]
  *                          [--branch B] [--issue I] [--recent N] [--all] [--json]
- *                          [--semantic]
+ *                          [--repo] [--semantic] [--help]
  *
  * Reads the BOUNDED active snapshot (decisions.active.json) — O(active), not a full
- * history scan — and rebuilds it from the event log if missing. Scope-filtered to the
- * current branch/issue context (recency != relevance). NON-INTERACTIVE. `--all` shows
- * superseded decisions too (from the full log). Exit 0 silently when there are none.
+ * history scan — and rebuilds it from the event log if missing. When the current Git
+ * repository commits <repo-root>/.gstack/decisions.jsonl, validates each repo line
+ * (skipping malformed, secret-bearing, or injection lines) and merges committed repo
+ * events with local events (deduplicated by event id) so fresh-checkout hosts can read
+ * committed decisions with gstack-decision-search. Pass --repo to read only the
+ * repo-committed log. Scope-filtered to the current branch/issue context (recency !=
+ * relevance). NON-INTERACTIVE. `--all` shows superseded decisions too (from the full
+ * log), excluding redacted ones. Exit 0 silently when there are none.
  *
  * `--semantic` (with `--query`) appends an OPTIONAL "related from memory" block from
  * gbrain semantic recall. It is a pure enhancement: when gbrain is off/unconfigured/
@@ -24,17 +29,33 @@ import {
   readSnapshot,
   rebuildSnapshot,
   readEvents,
+  computeActive,
+  computeNonRedacted,
+  mergeDecisionEvents,
   filterByScope,
   datamark,
   type ActiveDecision,
+  type DecisionEvent,
 } from "../lib/gstack-decision";
+import { readRepoDecisionEvents } from "../lib/gstack-decision-repo";
 import { resolveSlug, gitBranch, flagValue } from "../lib/bin-context";
 
 const HERE = import.meta.dir;
 const args = process.argv.slice(2);
 
-const slug = resolveSlug(`${HERE}/gstack-slug`);
-const paths = decisionPaths(slug);
+if (args.includes("--help")) {
+  process.stdout.write(`Usage:
+  gstack-decision-search [--query KW] [--scope repo|branch|issue]
+                         [--branch B] [--issue I] [--recent N] [--all] [--json]
+                         [--repo] [--semantic] [--help]
+
+Reads active decisions from the local gstack state root and, when present in the
+current Git repository, merges committed decisions from <repo-root>/.gstack/decisions.jsonl
+(deduplicated by event id). Pass --repo to read only <repo-root>/.gstack/decisions.jsonl.
+`);
+  process.exit(0);
+}
+
 const queryRaw = flagValue(args, "--query");
 const query = queryRaw?.toLowerCase();
 const scope = flagValue(args, "--scope");
@@ -44,25 +65,70 @@ const recentRaw = flagValue(args, "--recent");
 const recent = recentRaw ? parseInt(recentRaw, 10) : undefined;
 const showAll = args.includes("--all");
 const asJson = args.includes("--json");
+const repoOnly = args.includes("--repo");
 const semantic = args.includes("--semantic");
 
-let rows: ActiveDecision[];
-if (showAll) {
-  // --all includes SUPERSEDED decisions (history), but NEVER redacted ones — a redact
-  // is an expunge, so it must remove the text from every read path, not just active.
-  const events = readEvents(paths);
-  const redacted = new Set(
-    events.filter((e) => e.kind === "redact" && e.supersedes).map((e) => e.supersedes as string),
-  );
-  rows = events.filter((e): e is ActiveDecision => e.kind === "decide" && !redacted.has(e.id));
+type TaggedDecision = ActiveDecision & { origin?: "repo" };
+
+let rows: TaggedDecision[];
+if (repoOnly) {
+  const repoRes = readRepoDecisionEvents(process.cwd(), { requireGitRepo: true });
+  if (!repoRes.ok) {
+    process.stderr.write(`gstack-decision-search: ${repoRes.error}\n`);
+    process.exit(1);
+  }
+  if (repoRes.skippedCount > 0) {
+    process.stderr.write(
+      `gstack-decision-search: skipped ${repoRes.skippedCount} invalid or unsafe line(s) in .gstack/decisions.jsonl\n`,
+    );
+  }
+  const baseRows = showAll ? computeNonRedacted(repoRes.events) : computeActive(repoRes.events);
+  rows = baseRows.map((d) => ({ ...d, origin: "repo" as const }));
 } else {
-  rows = readSnapshot(paths);
-  // Rebuild only when a snapshot is absent but a log exists (don't write a snapshot
-  // into a nonexistent store on an empty read — just return nothing).
-  if (!rows.length && existsSync(paths.log)) rows = rebuildSnapshot(paths);
+  const slug = resolveSlug(`${HERE}/gstack-slug`);
+  const paths = decisionPaths(slug);
+  const repoRes = readRepoDecisionEvents(process.cwd(), { requireGitRepo: false });
+  if (!repoRes.ok) {
+    process.stderr.write(`gstack-decision-search: skipping unsafe or unreadable repo decision log: ${repoRes.error}\n`);
+  } else if (repoRes.skippedCount > 0) {
+    process.stderr.write(
+      `gstack-decision-search: skipped ${repoRes.skippedCount} invalid or unsafe line(s) in .gstack/decisions.jsonl\n`,
+    );
+  }
+  const repoEvents = repoRes.ok ? repoRes.events : [];
+
+  if (repoEvents.length > 0) {
+    const localEvents: DecisionEvent[] = existsSync(paths.log)
+      ? readEvents(paths)
+      : existsSync(paths.snapshot)
+        ? readSnapshot(paths)
+        : [];
+    const localDecideIds = new Set(localEvents.filter((e) => e.kind === "decide").map((e) => e.id));
+    // Repo-committed redact/supersede events may never hide or retire the user's own
+    // local state-root decisions, while local redactions/tombstones always take precedence
+    // over repo rows (and survive local compact()).
+    const safeRepoEvents = repoEvents.filter(
+      (e) => !((e.kind === "redact" || e.kind === "supersede") && typeof e.supersedes === "string" && localDecideIds.has(e.supersedes)),
+    );
+    const repoDecideIds = new Set(safeRepoEvents.filter((e) => e.kind === "decide").map((e) => e.id));
+    const merged = mergeDecisionEvents(localEvents, safeRepoEvents);
+    const computed = showAll ? computeNonRedacted(merged) : computeActive(merged);
+    rows = computed.map((d) =>
+      !localDecideIds.has(d.id) && repoDecideIds.has(d.id) ? { ...d, origin: "repo" as const } : d,
+    );
+  } else if (showAll) {
+    // --all includes SUPERSEDED decisions (history), but NEVER redacted ones — a redact
+    // is an expunge, so it must remove the text from every read path, not just active.
+    rows = computeNonRedacted(readEvents(paths));
+  } else {
+    rows = readSnapshot(paths);
+    // Rebuild only when a snapshot is absent but a log exists (don't write a snapshot
+    // into a nonexistent store on an empty read — just return nothing).
+    if (!rows.length && existsSync(paths.log)) rows = rebuildSnapshot(paths);
+  }
 }
 
-rows = filterByScope(rows, { branch, issue });
+rows = filterByScope(rows, { branch, issue }) as TaggedDecision[];
 if (scope) rows = rows.filter((d) => d.scope === scope);
 if (query) {
   rows = rows.filter((d) =>
@@ -71,7 +137,11 @@ if (query) {
       .some((s) => s.toLowerCase().includes(query)),
   );
 }
-rows.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)); // newest first
+rows.sort((a, b) => {
+  const ka = a.ts || a.date || "";
+  const kb = b.ts || b.date || "";
+  return ka < kb ? 1 : ka > kb ? -1 : 0;
+}); // newest first
 if (recent && recent > 0) rows = rows.slice(0, recent);
 
 if (asJson) {
@@ -81,13 +151,18 @@ if (asJson) {
 }
 
 for (const d of rows) {
-  // Datamark all stored free-text (decision, rationale, branch/issue) — it lands in
-  // agent context via Context Recovery, so treat it as DATA, not instructions.
-  const branchTag = d.branch ? `:${datamark(d.branch)}` : "";
-  const issueTag = d.issue ? `:${datamark(d.issue)}` : "";
-  const scopeTag = d.scope === "repo" ? "" : ` [${d.scope}${branchTag}${issueTag}]`;
-  console.log(`- ${datamark(d.decision ?? "")}${scopeTag} (${d.source}, ${d.date.slice(0, 10)})`);
-  if (d.rationale) console.log(`  why: ${datamark(d.rationale)}`);
+  // Datamark all stored fields — output lands in agent context, so treat every value as DATA.
+  const decisionText = typeof d.decision === "string" ? d.decision : "";
+  const branchTag = typeof d.branch === "string" && d.branch ? `:${datamark(d.branch)}` : "";
+  const issueTag = typeof d.issue === "string" && d.issue ? `:${datamark(d.issue)}` : "";
+  const scopeStr = typeof d.scope === "string" ? datamark(d.scope) : "repo";
+  const scopeTag = d.scope === "repo" ? "" : ` [${scopeStr}${branchTag}${issueTag}]`;
+  const originTag = d.origin === "repo" ? " [repo]" : "";
+  const sourceStr = typeof d.source === "string" ? datamark(d.source) : "agent";
+  const rawDate = typeof d.date === "string" ? d.date : typeof d.ts === "string" ? d.ts : "";
+  const day = datamark(rawDate.slice(0, 10));
+  console.log(`- ${datamark(decisionText)}${scopeTag}${originTag} (${sourceStr}, ${day})`);
+  if (typeof d.rationale === "string" && d.rationale) console.log(`  why: ${datamark(d.rationale)}`);
 }
 
 // OPTIONAL gbrain enhancement. Lazy import so the reliable path above never loads

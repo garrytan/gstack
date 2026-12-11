@@ -12,9 +12,11 @@
  * is incomplete and actual cost reconciles at settle time, which is why the
  * summary shows `worst_case` (spent + reserved + unknown) beside `spent`.
  */
+import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { dlopen, FFIType, ptr } from 'bun:ffi';
 
 export interface Reservation { attempt: string; estimate_usd: number; at: string; label?: string }
 export interface Settlement { attempt: string; usd: number | 'unknown'; reserved_usd: number; at: string; label?: string }
@@ -58,46 +60,249 @@ function writeLedger(file: string, ledger: SpendLedger): void {
   fs.renameSync(tmp, file);
 }
 
-/** Exclusive-create lock with a stale-owner check; the lock holds for one mutation only. */
+interface LockOwner { pid?: number; host?: string; at?: string; token?: string; incarnation?: string }
+type LockSnapshot =
+  | { kind: 'readable'; dev: bigint; ino: bigint; mtimeMs: number; raw: string; owner: LockOwner | null }
+  | { kind: 'blocked'; dev: bigint; ino: bigint; mtimeMs: number };
+
+const activeLockTokens = new Set<string>();
+let cachedBootId: string | null | undefined;
+let posixFlockFn: ((fd: number, op: number) => number) | null | undefined;
+let winGuardLib: {
+  symbols: {
+    CreateFileW: (name: ReturnType<typeof ptr>, access: number, share: number, sec: null, disp: number, flags: number, tmpl: number) => bigint | number;
+    GetFileInformationByHandle: (handle: bigint | number, info: ReturnType<typeof ptr>) => number;
+    SetFileInformationByHandle: (handle: bigint | number, infoClass: number, info: ReturnType<typeof ptr>, size: number) => number;
+    CloseHandle: (handle: bigint | number) => number;
+  };
+} | null | undefined;
+
+function readLinuxIncarnation(pid: number): string | undefined {
+  if (process.platform !== 'linux') return undefined;
+  try {
+    if (cachedBootId === undefined) {
+      try { cachedBootId = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(); } catch { cachedBootId = null; }
+    }
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const closeParen = stat.lastIndexOf(')');
+    if (closeParen < 0) return undefined;
+    const fields = stat.slice(closeParen + 2).split(' ');
+    const startTime = fields[19];
+    if (!startTime) return undefined;
+    return `${cachedBootId ?? 'linux'}:${startTime}`;
+  } catch {
+    return undefined;
+  }
+}
+
+function getPosixFlock(): ((fd: number, op: number) => number) | null {
+  if (posixFlockFn !== undefined) return posixFlockFn;
+  const candidates = process.platform === 'darwin'
+    ? ['libSystem.B.dylib']
+    : ['libc.so.6', 'libc.musl-x86_64.so.1', 'libc.musl-aarch64.so.1', 'libc.so'];
+  for (const libName of candidates) {
+    try {
+      const lib = dlopen(libName, { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } });
+      posixFlockFn = lib.symbols.flock;
+      return posixFlockFn;
+    } catch {}
+  }
+  posixFlockFn = null;
+  return null;
+}
+
+function getWinGuard() {
+  if (winGuardLib !== undefined) return winGuardLib?.symbols ?? null;
+  try {
+    winGuardLib = dlopen('kernel32.dll', {
+      CreateFileW: { args: [FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.u64], returns: FFIType.u64 },
+      GetFileInformationByHandle: { args: [FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
+      SetFileInformationByHandle: { args: [FFIType.u64, FFIType.i32, FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
+      CloseHandle: { args: [FFIType.u64], returns: FFIType.i32 },
+    });
+  } catch {
+    winGuardLib = null;
+  }
+  return winGuardLib?.symbols ?? null;
+}
+
+function withReclaimGuard(lock: string, fn: () => boolean): boolean {
+  const guard = `${lock}.guard`;
+  if (process.platform === 'win32') {
+    const win = getWinGuard();
+    if (!win) return false;
+    const name = Buffer.from(path.toNamespacedPath(guard) + '\0', 'utf16le');
+    // Open with FILE_FLAG_OPEN_REPARSE_POINT (never FILE_FLAG_DELETE_ON_CLOSE on open)
+    // so a pre-existing symlink is inspected and rejected before any deletion is requested.
+    const handle = win.CreateFileW(ptr(name), 0xc0010000, 0, null, 4, 0x00200080, 0);
+    if (BigInt(handle) === 0xffffffffffffffffn || BigInt(handle) === 0n) return false;
+    let regularFile = false;
+    try {
+      const info = Buffer.alloc(52);
+      if (!win.GetFileInformationByHandle(handle, ptr(info))) return false;
+      const attrs = info.readUInt32LE(0);
+      if ((attrs & (0x10 | 0x400)) !== 0) return false;
+      regularFile = true;
+      return fn();
+    } finally {
+      if (regularFile) {
+        const exFlags = Buffer.alloc(4);
+        exFlags.writeUInt32LE(3);
+        if (!win.SetFileInformationByHandle(handle, 21, ptr(exFlags), 4)) {
+          const basic = Buffer.from([1]);
+          win.SetFileInformationByHandle(handle, 4, ptr(basic), 1);
+        }
+      }
+      win.CloseHandle(handle);
+    }
+  }
+  const flock = getPosixFlock();
+  if (!flock) return false;
+  let fd: number;
+  try {
+    const openFlags = fs.constants.O_CREAT | fs.constants.O_RDWR | (fs.constants.O_NOFOLLOW ?? 0);
+    fd = fs.openSync(guard, openFlags, 0o600);
+  } catch {
+    return false;
+  }
+  if (flock(fd, 6 /* LOCK_EX | LOCK_NB */) !== 0) {
+    try { fs.closeSync(fd); } catch {}
+    return false;
+  }
+  let liveInode = false;
+  try {
+    const fst = fs.fstatSync(fd, { bigint: true });
+    const lst = fs.lstatSync(guard, { bigint: true });
+    liveInode = fst.isFile() && lst.isFile() && fst.dev === lst.dev && fst.ino === lst.ino;
+  } catch {
+    liveInode = false;
+  }
+  if (!liveInode) {
+    try { fs.closeSync(fd); } catch {}
+    return false;
+  }
+  try {
+    return fn();
+  } finally {
+    try { fs.unlinkSync(guard); } catch {}
+    try { fs.closeSync(fd); } catch {}
+  }
+}
+
+function tryAcquireLink(lockPath: string, payload: string): boolean {
+  const tmp = `${lockPath}.${process.pid}.${Date.now()}.${randomBytes(4).toString('hex')}`;
+  try {
+    fs.writeFileSync(tmp, payload);
+    fs.linkSync(tmp, lockPath);
+    return true;
+  } catch (e: any) {
+    if (e.code === 'EEXIST') return false;
+    throw e;
+  } finally {
+    try { fs.unlinkSync(tmp); } catch {}
+  }
+}
+
+function inspectLock(lockPath: string): LockSnapshot | null {
+  let st: fs.BigIntStats;
+  try {
+    st = fs.lstatSync(lockPath, { bigint: true });
+  } catch (e: any) {
+    if (e.code === 'ENOENT') return null;
+    throw e;
+  }
+  const mtimeMs = Number(st.mtimeNs / 1_000_000n);
+  if (!st.isFile()) return { kind: 'blocked', dev: st.dev, ino: st.ino, mtimeMs };
+  try {
+    const raw = fs.readFileSync(lockPath, 'utf8');
+    let owner: LockOwner | null = null;
+    try { owner = JSON.parse(raw) as LockOwner; } catch {}
+    return { kind: 'readable', dev: st.dev, ino: st.ino, mtimeMs, raw, owner };
+  } catch (e: any) {
+    if (e.code === 'ENOENT') return null;
+    // Unreadable lock (e.g. another user's private lock): fail closed, never evict by mtime.
+    return { kind: 'blocked', dev: st.dev, ino: st.ino, mtimeMs };
+  }
+}
+
+function isLockStale(snap: LockSnapshot, staleMs: number): boolean {
+  if (snap.kind !== 'readable') return false;
+  if (snap.owner) {
+    const age = Date.now() - Date.parse(snap.owner.at ?? '');
+    const sameHost = snap.owner.host === os.hostname();
+    if (sameHost && typeof snap.owner.pid === 'number') {
+      let alive = false;
+      try {
+        process.kill(snap.owner.pid, 0);
+        alive = true;
+      } catch (k: any) {
+        alive = k.code === 'EPERM';
+      }
+      if (!alive) return true;
+      if (snap.owner.incarnation) {
+        const current = readLinuxIncarnation(snap.owner.pid);
+        if (current) return current !== snap.owner.incarnation;
+      }
+      if (snap.owner.pid === process.pid && snap.owner.token && !activeLockTokens.has(snap.owner.token)) {
+        return Number.isFinite(age) && age > staleMs;
+      }
+      // Confirmed-live local owner without incarnation proof: resist premature age
+      // eviction, with a 10x ceiling so a reused PID after reboot cannot wedge forever.
+      return Number.isFinite(age) && age > staleMs * 10;
+    }
+    return Number.isFinite(age) && age > staleMs;
+  }
+  return Date.now() - snap.mtimeMs > staleMs;
+}
+
+function sameLockSnapshot(a: LockSnapshot, b: LockSnapshot): boolean {
+  return a.kind === 'readable' && b.kind === 'readable' && a.dev === b.dev && a.ino === b.ino && a.raw === b.raw;
+}
+
+function reclaimStaleLock(lock: string, staleMs: number): boolean {
+  return withReclaimGuard(lock, () => {
+    const first = inspectLock(lock);
+    if (!first) return true;
+    if (!isLockStale(first, staleMs)) return false;
+    const second = inspectLock(lock);
+    if (!second || !sameLockSnapshot(first, second)) return false;
+    try {
+      fs.unlinkSync(lock);
+      return true;
+    } catch (e: any) {
+      return e.code === 'ENOENT';
+    }
+  });
+}
+
+/** Exclusive-create lock with OS-serialized stale-owner reclamation; holds for one mutation only. */
 export function withFileLock<T>(file: string, fn: () => T, opts: { timeoutMs?: number; staleMs?: number } = {}): T {
   const lock = `${file}.lock`;
   const timeoutMs = opts.timeoutMs ?? 10_000;
   const staleMs = opts.staleMs ?? 60_000;
   const deadline = Date.now() + timeoutMs;
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  // The lock appears with its owner record already written (link of a complete
-  // temp file), so a contender never reads a half-written lock and mistakes a
-  // live owner for a stale one.
-  const tmp = `${lock}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}`;
+  const token = randomBytes(16).toString('hex');
+  const incarnation = readLinuxIncarnation(process.pid);
   for (;;) {
-    try {
-      fs.writeFileSync(tmp, JSON.stringify({ pid: process.pid, host: os.hostname(), at: new Date().toISOString() }));
-      fs.linkSync(tmp, lock);
-      fs.unlinkSync(tmp);
-      break;
-    } catch (e: any) {
-      try { fs.unlinkSync(tmp); } catch {}
-      if (e.code !== 'EEXIST') throw e;
-      let stale = false;
-      try {
-        const owner = JSON.parse(fs.readFileSync(lock, 'utf8')) as { pid?: number; host?: string; at?: string };
-        const age = Date.now() - Date.parse(owner.at ?? '');
-        const sameHost = owner.host === os.hostname();
-        let alive = true;
-        if (sameHost && typeof owner.pid === 'number') {
-          try { process.kill(owner.pid, 0); } catch (k: any) { alive = k.code === 'EPERM'; }
-        }
-        stale = (sameHost && !alive) || (Number.isFinite(age) && age > staleMs);
-      } catch (read: any) {
-        // Unreadable lock: only its age can justify breaking it; a vanished lock means retry.
-        if (read.code !== 'ENOENT') { try { stale = Date.now() - fs.statSync(lock).mtimeMs > staleMs; } catch {} }
-      }
-      if (stale) { try { fs.unlinkSync(lock); } catch {} continue; }
-      if (Date.now() > deadline) throw new Error(`timed out waiting for ${lock}`);
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 + Math.floor(Math.random() * 20));
-    }
+    const payload = JSON.stringify({ pid: process.pid, host: os.hostname(), at: new Date().toISOString(), token, ...(incarnation ? { incarnation } : {}) });
+    if (tryAcquireLink(lock, payload)) break;
+    const observed = inspectLock(lock);
+    const reclaimed = observed !== null && isLockStale(observed, staleMs) && reclaimStaleLock(lock, staleMs);
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${lock}`);
+    if (reclaimed) continue;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 + Math.floor(Math.random() * 20));
   }
-  try { return fn(); } finally { try { fs.unlinkSync(lock); } catch {} }
+  activeLockTokens.add(token);
+  try {
+    return fn();
+  } finally {
+    activeLockTokens.delete(token);
+    try {
+      const current = inspectLock(lock);
+      if (current?.kind === 'readable' && current.owner?.token === token) fs.unlinkSync(lock);
+    } catch {}
+  }
 }
 
 export function summarize(ledger: SpendLedger): SpendSummary {

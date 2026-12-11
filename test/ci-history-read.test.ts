@@ -35,8 +35,6 @@ afterAll(() => {
 /** Workflows that keep full clones, by file name, each with its reason. */
 const FULL_CLONE_WORKFLOWS: Record<string, string> = {
   'weekly-release.yml': 'release: cuts and tags from main; off the PR and train path and not yet dispatched once blobless',
-  'cso-runtime-promote.yml': 'CSO image promotion; off the PR and train path and not yet dispatched once blobless',
-  'cso-runtime-qualification.yml': 'CSO runtime qualification; off the PR and train path and not yet dispatched once blobless',
   'evals-periodic.yml': 'periodic evals; off the PR and train path and not yet dispatched once blobless',
   'evals-marathon.yml': 'marathon evals; off the PR and train path and not yet dispatched once blobless',
   'eval-sweep.yml': 'eval sweep; off the PR and train path and not yet dispatched once blobless',
@@ -129,13 +127,13 @@ describe('history-read.sh and lib/history-read.ts on a blobless clone', () => {
     const r = helper(fx.clone, fx.two, POLICY, '--absent', 'null');
     expect(r.status).toBe(1);
     expect(r.stdout).toBe('');
-    for (const part of [`::error::cannot read ${POLICY} at ${fx.two}.`, 'git show failed 3 time(s)', '(git version ', 'docs/troubleshooting.md#history-read-failed', '(HISTORY_READ_FAILED)']) expect(r.stderr).toContain(part);
+    for (const part of [`::error::cannot read ${POLICY} at ${fx.two}.`, 'git show failed 3 time(s)', '(git version ', 'crew/docs/troubleshooting.md#history-read-failed', '(HISTORY_READ_FAILED)']) expect(r.stderr).toContain(part);
     let thrown: unknown;
     try { readHistoryFile(fx.clone, fx.two, POLICY); } catch (e) { thrown = e; }
     expect(thrown).toBeInstanceOf(HistoryReadError);
     expect((thrown as HistoryReadError).code).toBe('HISTORY_READ_FAILED');
     for (const part of [`cannot read ${POLICY} at ${fx.two}.`, 'git show failed 3 times', '(git version ', '#history-read-failed', '(HISTORY_READ_FAILED)']) expect((thrown as Error).message).toContain(part);
-    expect(fs.readFileSync(path.join(ROOT, 'docs', 'troubleshooting.md'), 'utf8')).toContain('<a id="history-read-failed"></a>');
+    expect(fs.readFileSync(path.join(ROOT, 'crew', 'docs', 'troubleshooting.md'), 'utf8')).toContain('<a id="history-read-failed"></a>');
   });
 
   test('a ref that does not resolve fails instead of reading as absent', () => {

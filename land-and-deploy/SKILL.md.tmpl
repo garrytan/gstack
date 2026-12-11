@@ -4,10 +4,10 @@ preamble-tier: 4
 version: 1.0.0
 description: |
   Land and deploy workflow. Merges the PR, waits for CI and deploy,
-  verifies production health via canary checks. Takes over after /ship
+  verifies production health via canary checks. Takes over after /gstack-ship
   creates the PR. Use when: "merge", "land", "deploy", "merge and verify",
   "land it", "ship it to production". (gstack)
-codex_default_prompt: "Use $gstack-land-and-deploy to merge this pull request once its checks pass, wait for CI and the deploy, and verify production health before calling it landed."
+codex_default_prompt: "Use $land-and-deploy to merge this pull request once its checks pass, wait for CI and the deploy, and verify production health before calling it landed."
 allowed-tools:
   - Bash
   - Read
@@ -26,11 +26,11 @@ triggers:
 
 {{BASE_BRANCH_DETECT}}
 
-**If the platform detected above is GitLab or unknown:** STOP with: "GitLab support for /land-and-deploy is not yet implemented. Run `/ship` to create the MR, then merge manually via the GitLab web UI." Do not proceed.
+**If the platform detected above is GitLab or unknown:** STOP with: "GitLab support for /land-and-deploy is not yet implemented. Run `/gstack-ship` to create the MR, then merge manually via the GitLab web UI." Do not proceed.
 
 # /land-and-deploy — Merge, Deploy, Verify
 
-As **Release Engineer**, pick up the PR created by `/ship`: check readiness, merge
+As **Release Engineer**, pick up the PR created by `/gstack-ship`: check readiness, merge
 with approval, monitor deployment, verify production, and report evidence.
 
 ## User-invocable
@@ -88,7 +88,7 @@ Carry these values across fresh shells. Every later command targets this reposit
 and PR, never implicit current-branch detection. A failed query is unknown, not an
 empty PR. Tell the user the selected number, title, head → base and head SHA.
 
-3. No PR: **STOP**, suggest `/ship`. CLOSED: **STOP**, ask to reopen it. MERGED:
+3. No PR: **STOP**, suggest `/gstack-ship`. CLOSED: **STOP**, ask to reopen it. MERGED:
 **STOP**, suggest `/canary <url>`; do not merge again or claim a deploy happened.
 Only OPEN continues. Before any HEAD-based evidence, require the matching clean checkout:
 ```bash
@@ -189,8 +189,8 @@ only a red `required=n` check can pass Step 3.5. Exit 2 (`PR_WAIT_REFUSED`): sho
 ## Step 3.4: VERSION drift detection (workspace-aware ship)
 
 ```bash
-BRANCH_VERSION=$(git show "$PR_HEAD:VERSION" 2>/dev/null | tr -d '\r\n[:space:]')
-BASE_VERSION=$(git show "$BASE_SHA:VERSION" 2>/dev/null | tr -d '\r\n[:space:]')
+IFS=$'\t' read -r BRANCH_VERSION BRANCH_VPATH < <(~/.claude/skills/gstack/bin/gstack-version-bump at --with-path "$PR_HEAD" 2>/dev/null)
+IFS=$'\t' read -r BASE_VERSION BASE_VPATH < <(~/.claude/skills/gstack/bin/gstack-version-bump at --with-path "$BASE_SHA" 2>/dev/null)
 git fetch -q origin "$BASE_BRANCH"
 read -r MODE CL < <(~/.claude/skills/gstack/bin/gstack-ship-policy show-effective --base "$BASE_BRANCH" --json |
   jq -r 'select(.valid).policy | "\(.queue_mode) \(.changelog)"')
@@ -211,6 +211,7 @@ elif [ "$MODE" = stamp-at-merge ]; then
   [ "$V" = one ] && { [ -z "$H" ] || [ "$H" = "$(echo $BRANCH_VERSION ${B%% *})" ]; } && R=ok || R="STOP stamp stale"
 elif [ "$V" = low ]; then R="STOP base is at or above it"
 elif [ -z "$MODE" ]; then R="unavailable: no policy"
+elif [ "$Q" = ok ] && [ "$BRANCH_VPATH" != "$BASE_VPATH" ]; then R="unavailable: version source moved"
 else R=$Q; fi
 echo "VERSION_CHECK: $R ($MODE: $BRANCH_VERSION, base $BASE_VERSION)"
 ```
@@ -223,7 +224,7 @@ echo "VERSION_CHECK: $R ($MODE: $BRANCH_VERSION, base $BASE_VERSION)"
   are not it then the base's): **STOP**; on the PR branch run `gstack-restamp --next --base
   <base> --pr <n> --expect-base <BASE_SHA> --allow-repo-commands`, push the stamp diff,
   wait for CI, rerun.
-- Other `STOP`: **STOP** with "VERSION drift detected", the verdict and: rerun `/ship`
+- Other `STOP`: **STOP** with "VERSION drift detected", the verdict and: rerun `/gstack-ship`
   from the feature branch (its ALREADY_BUMPED path reconciles VERSION, package.json,
   CHANGELOG header and PR title). Never auto-bump or merge here: duplicate versions can
   overwrite another branch's release notes.
@@ -444,4 +445,4 @@ Recheck read-only evidence; never redo a merge/deploy because a section was miss
 - Step 3 is one `gstack-pr-wait` call; elsewhere poll at the stated interval (60 s for merge readback and deploy) with progress lines.
 - After merge failures, offer approved rollback when appropriate; never revert a rollback automatically.
 - Verify once; `/canary` does extended monitoring; rechecks need the user's choice.
-- Use `--delete-branch`; reconcile failed cleanup non-destructively with confirmation.
+- Merge directly; delete branches only via Step 4's guard; confirm any cleanup.

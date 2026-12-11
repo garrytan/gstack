@@ -52,7 +52,7 @@ const collector = { addTest(entry) {
   if (recordThrows) throw recordingError;
 } };
 mock.module('fs', () => ({ ...fs, readFileSync(file, ...args) {
-  if ((mode === 'fixture' && String(file) === path.join(root, 'ship/SKILL.md')) ||
+  if ((mode === 'fixture' && (String(file) === path.join(root, 'ship/SKILL.md') || String(file) === path.join(root, 'ship/sections/preflight.md'))) ||
       (mode === 'apple-doc' && String(file) === path.join(root, 'ship/sections/apple-release.md'))) throw fixtureError;
   return readFile(file, ...args);
 }, rmSync(file, ...args) {

@@ -9,14 +9,19 @@ export const MODEL_POLICY_VERSION = 1 as const;
 export type ModelRole = 'plan-review' | 'implementation';
 export type PlanReviewTier = ModelTier | 'host';
 export type ModelHost = 'claude-code' | 'codex' | 'unknown';
+export type AutoEscalateSetting = 'on' | 'off';
 
 export const MODEL_ROLES: readonly ModelRole[] = Object.freeze(['plan-review', 'implementation'] as const);
 export const PLAN_REVIEW_TIERS: readonly PlanReviewTier[] = Object.freeze(['frontier', 'smart', 'host'] as const);
 export const IMPLEMENTATION_TIERS: readonly ModelTier[] = Object.freeze(['frontier', 'smart'] as const);
+export const AUTO_ESCALATE_VALUES: readonly AutoEscalateSetting[] = Object.freeze(['on', 'off'] as const);
+export const AUTO_ESCALATE_KEY = 'auto_escalate' as const;
+export const AUTO_ESCALATE_ENV = 'GSTACK_AUTO_ESCALATE' as const;
 
 export type PolicyConfigKey =
   | 'plan_review_tier'
   | 'implementation_tier'
+  | 'auto_escalate'
   | 'model_frontier_claude'
   | 'model_frontier_openai'
   | 'model_smart_claude'
@@ -25,6 +30,7 @@ export type PolicyConfigKey =
 export const POLICY_CONFIG_KEYS: readonly PolicyConfigKey[] = Object.freeze([
   'plan_review_tier',
   'implementation_tier',
+  'auto_escalate',
   'model_frontier_claude',
   'model_frontier_openai',
   'model_smart_claude',
@@ -43,7 +49,7 @@ export const ANTHROPIC_MODEL_ID_PATTERN = /^[A-Za-z0-9._:/@+[\]-]{1,512}$/;
 
 const DOCS = 'https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md';
 const DOCS_CONFIG = `${DOCS}#model-policy-config`;
-const DOCS_PROVIDER = `${DOCS}#model-policy-provider`;
+export const DOCS_PROVIDER = `${DOCS}#model-policy-provider`;
 const DOCS_SELECTION = `${DOCS}#model-policy-selection`;
 
 const PROVIDER_LABEL: Record<ModelProvider, string> = { anthropic: 'Anthropic (Claude Code)', openai: 'OpenAI (Codex)' };
@@ -54,8 +60,10 @@ export type ModelPolicyReason =
   | 'empty_value'
   | 'invalid_plan_review_tier'
   | 'invalid_implementation_tier'
+  | 'invalid_auto_escalate'
   | 'invalid_model_id'
   | 'custom_provider_requires_model'
+  | 'custom_provider_model_not_tier'
   | 'native_provider_unresolved'
   | 'provider_required';
 
@@ -64,6 +72,7 @@ export type SelectionSource =
   | { kind: 'env'; name: (typeof PROVIDER_ENV_OVERRIDES)[ModelProvider]; label: string }
   | { kind: 'config'; key: PolicyConfigKey; path: string; label: string }
   | { kind: 'catalog'; catalogVersion: typeof MODEL_CATALOG_VERSION; verifiedAt: string; sourceUrl: string; label: string }
+  | { kind: 'native'; label: string }
   | { kind: 'host'; reason: 'host-mode'; key: 'plan_review_tier'; label: string };
 
 export interface ModelPolicyErrorJson {
@@ -109,11 +118,26 @@ export interface TierChoice<T extends PlanReviewTier> {
   path: string;
 }
 
+export interface AutoEscalateChoice {
+  value: AutoEscalateSetting;
+  key: typeof AUTO_ESCALATE_KEY;
+  origin: 'config' | 'default';
+  path: string;
+}
+
+export interface AutoEscalateResolution {
+  value: AutoEscalateSetting;
+  source: 'env' | 'config' | 'default';
+  key: typeof AUTO_ESCALATE_ENV | typeof AUTO_ESCALATE_KEY;
+  path: string | null;
+}
+
 export interface ModelPolicyConfig {
   path: string;
   exists: boolean;
   planReviewTier: TierChoice<PlanReviewTier>;
   implementationTier: TierChoice<ModelTier>;
+  autoEscalate: AutoEscalateChoice;
   overrides: Record<ModelProvider, Record<ModelTier, string | null>>;
 }
 
@@ -195,6 +219,17 @@ export function validatePolicyValue(key: PolicyConfigKey, rawValue: string, conf
       docs: DOCS_CONFIG,
     });
   }
+  if (key === 'auto_escalate' && !(AUTO_ESCALATE_VALUES as readonly string[]).includes(value)) {
+    return new ModelPolicyError({
+      reason: 'invalid_auto_escalate',
+      problem: `auto_escalate '${sanitize(value)}' in ${configPath} is not recognized`,
+      cause: 'valid values are on and off',
+      key,
+      source: 'config',
+      repair: ['gstack-config unset auto_escalate'],
+      docs: DOCS_CONFIG,
+    });
+  }
   const provider = providerOfKey(key);
   if (provider && !isValidModelId(provider, value)) {
     return new ModelPolicyError({
@@ -238,11 +273,13 @@ export function parseModelPolicyConfig(text: string, configPath: string): ModelP
   };
   const planReviewTier = configValue('plan_review_tier') as PlanReviewTier | null;
   const implementationTier = configValue('implementation_tier') as ModelTier | null;
+  const autoEscalate = configValue('auto_escalate') as AutoEscalateSetting | null;
   return {
     path: configPath,
     exists: true,
     planReviewTier: { value: planReviewTier ?? 'frontier', key: 'plan_review_tier', origin: planReviewTier ? 'config' : 'default', path: configPath },
     implementationTier: { value: implementationTier ?? 'smart', key: 'implementation_tier', origin: implementationTier ? 'config' : 'default', path: configPath },
+    autoEscalate: { value: autoEscalate ?? 'off', key: AUTO_ESCALATE_KEY, origin: autoEscalate ? 'config' : 'default', path: configPath },
     overrides: {
       anthropic: { frontier: configValue('model_frontier_claude'), smart: configValue('model_smart_claude') },
       openai: { frontier: configValue('model_frontier_openai'), smart: configValue('model_smart_openai') },
@@ -528,6 +565,8 @@ export function resolvePlanReviewModel(opts: {
   claudeManagedDir?: string;
   codexSystemConfig?: string | null;
   config?: ModelPolicyConfig;
+  /** The model the provider's own settings name (Codex config.toml), read only once custom routing is detected. */
+  nativeModel?: () => { model: string; label: string } | null;
 }): ModelSelection {
   const env = opts.env ?? process.env;
   const platform = opts.platform ?? process.platform;
@@ -562,6 +601,21 @@ export function resolvePlanReviewModel(opts: {
   const entry = catalogEntry(provider, tier);
   const custom = detectCustomProvider(provider, { ...opts, env, platform });
   if (custom.custom) {
+    const native = opts.nativeModel?.() ?? null;
+    if (native?.model === entry.model) {
+      return { ...base, status: 'selected', requestedModel: native.model, source: { kind: 'native', label: native.label } };
+    }
+    if (native) {
+      throw new ModelPolicyError({
+        reason: 'custom_provider_model_not_tier',
+        problem: `your custom ${PROVIDER_LABEL[provider]} endpoint is set to '${sanitize(native.model)}' (${sanitize(native.label)}), which is not gstack's ${tier} plan-review model ${entry.model}`,
+        cause: `custom routing is active (${custom.signals.join(', ')}); gstack takes the endpoint's own model for plan review only when it is the ${tier} catalog ID, because any other name could be any model`,
+        key: native.label,
+        source: 'native',
+        repair: [`gstack-config set ${overrideKey} <model-id-your-endpoint-serves>`, `export ${envName}=<model-id-your-endpoint-serves>`, 'gstack-config set plan_review_tier host'],
+        docs: DOCS_PROVIDER,
+      });
+    }
     throw new ModelPolicyError({
       reason: 'custom_provider_requires_model',
       problem: `no ${tier} plan-review model is set for your custom ${PROVIDER_LABEL[provider]} endpoint`,
@@ -654,6 +708,7 @@ export function selectionRepair(selection: ModelSelection): string[] {
   if (source.kind === 'request') return ['name a different model for this request, or omit it to use the configured policy'];
   if (source.kind === 'env') return [`unset ${source.name}`, `export ${source.name}=<model-id>`];
   if (source.kind === 'config') return [`gstack-config set ${source.key} <model-id>`, `gstack-config unset ${source.key}`];
+  if (source.kind === 'native') return [`change ${source.label}`, `gstack-config set ${MODEL_OVERRIDE_KEYS[provider][selection.tier as ModelTier]} <model-id>`, 'gstack-config set plan_review_tier host'];
   const tierKey = selection.role === 'plan-review' ? 'plan_review_tier' : 'implementation_tier';
   if (source.kind === 'host') {
     const native = provider === 'anthropic' ? 'choose the model in Claude Code settings' : 'set model in ${CODEX_HOME:-~/.codex}/config.toml';
@@ -668,10 +723,109 @@ export function selectionRepair(selection: ModelSelection): string[] {
   ];
 }
 
+export function resolveAutoEscalate(opts: {
+  env?: StateRootEnv;
+  platform?: NodeJS.Platform;
+  config?: ModelPolicyConfig;
+} = {}): AutoEscalateResolution {
+  const env = opts.env ?? process.env;
+  const platform = opts.platform ?? process.platform;
+  const rawEnv = env[AUTO_ESCALATE_ENV];
+  if (rawEnv !== undefined && rawEnv.trim() !== '') {
+    const normalized = rawEnv.trim().toLowerCase();
+    if (normalized === 'on' || normalized === '1' || normalized === 'true' || normalized === 'yes') {
+      return { value: 'on', source: 'env', key: AUTO_ESCALATE_ENV, path: null };
+    }
+    if (normalized === 'off' || normalized === '0' || normalized === 'false' || normalized === 'no') {
+      return { value: 'off', source: 'env', key: AUTO_ESCALATE_ENV, path: null };
+    }
+    throw new ModelPolicyError({
+      reason: 'invalid_auto_escalate',
+      problem: `${AUTO_ESCALATE_ENV}='${sanitize(rawEnv)}' is not recognized`,
+      cause: 'valid values are on and off',
+      key: AUTO_ESCALATE_ENV,
+      source: 'env',
+      repair: [`unset ${AUTO_ESCALATE_ENV}`, `export ${AUTO_ESCALATE_ENV}=off`],
+      docs: DOCS_CONFIG,
+    });
+  }
+  const config = opts.config ?? readModelPolicyConfig({ env, platform });
+  return {
+    value: config.autoEscalate.value,
+    source: config.autoEscalate.origin,
+    key: AUTO_ESCALATE_KEY,
+    path: config.autoEscalate.origin === 'config' ? config.path : null,
+  };
+}
+
 export function modelPolicyCommands() {
   return {
     useSmart: 'gstack-config set plan_review_tier smart',
     useHost: 'gstack-config set plan_review_tier host',
     restoreDefault: 'gstack-config unset plan_review_tier',
+  };
+}
+
+export const CODEX_MODEL_REPAIR = 'Choose a model your Codex account can use: name it for this request, set GSTACK_CODEX_MODEL=<model>, or set model in the Codex config.toml.';
+
+const stripControlChars = (value: string): string => value.replace(/[\x00-\x1f\x7f]/g, ' ');
+
+/**
+ * The model Codex's own config.toml names for this invocation kind
+ * (`review_model` first for native review, then the legacy active profile's
+ * model, then `model`). `value` is null when it names none, and `source`
+ * then says what was missing. Shared by the runtime and plan-review records.
+ */
+export function codexConfigModel(opts: {
+  kind: 'exec' | 'review';
+  env: Record<string, string | undefined>;
+  codexHome?: string;
+  home?: string;
+}): { value: string | null; source: string } {
+  const home = opts.home ?? opts.env.HOME ?? os.homedir();
+  const codexHome = opts.codexHome ?? opts.env.CODEX_HOME ?? path.join(home, '.codex');
+  if (!path.isAbsolute(codexHome)) {
+    throw new Error(`CODEX_HOME '${sanitize(codexHome)}' is not an absolute path, so its config.toml model cannot be read. ${CODEX_MODEL_REPAIR}`);
+  }
+  const configPath = path.join(codexHome, 'config.toml');
+  let raw: string;
+  try {
+    raw = fs.readFileSync(configPath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { value: null, source: `no ${stripControlChars(configPath)}` };
+    throw new Error(`Could not read ${sanitize(configPath)}. ${CODEX_MODEL_REPAIR}`);
+  }
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = Bun.TOML.parse(raw) as Record<string, unknown>;
+  } catch {
+    throw new Error(`Could not parse ${sanitize(configPath)}. ${CODEX_MODEL_REPAIR}`);
+  }
+  const profileName = typeof parsed.profile === 'string' ? parsed.profile : undefined;
+  const profiles = parsed.profiles as Record<string, Record<string, unknown> | undefined> | undefined;
+  const profile = profileName && typeof profiles === 'object' ? profiles?.[profileName] : undefined;
+  const candidates: Array<[string, unknown]> = [
+    ...(opts.kind === 'review' ? [[`${configPath} review_model`, parsed.review_model] as [string, unknown]] : []),
+    [`${configPath} [profiles.${profileName}].model`, profile?.model],
+    [`${configPath} model`, parsed.model],
+  ];
+  for (const [source, value] of candidates) {
+    if (value === undefined) continue;
+    if (typeof value !== 'string') throw new Error(`${sanitize(source)} is not a string. ${CODEX_MODEL_REPAIR}`);
+    return { value, source };
+  }
+  return { value: null, source: `no model in ${stripControlChars(configPath)}` };
+}
+
+/** The model Codex's config.toml names, in the shape resolvePlanReviewModel's nativeModel reads, so every plan-review caller sees the same custom-provider model. */
+export function codexNativeModel(opts: {
+  kind: 'exec' | 'review';
+  env: Record<string, string | undefined>;
+  codexHome?: string;
+  home?: string;
+}): () => { model: string; label: string } | null {
+  return () => {
+    const named = codexConfigModel(opts);
+    return named.value === null ? null : { model: named.value.trim(), label: stripControlChars(named.source) };
   };
 }

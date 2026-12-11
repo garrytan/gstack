@@ -21,7 +21,7 @@
  * scripts/test-impact.ts loads this module from the base ref, so a branch cannot change the
  * rules that decide what it skips.
  */
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from '../spawn-sync';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -29,7 +29,7 @@ import * as path from 'node:path';
 import { matchesAny } from '../ship-policy';
 import { PREGATE_CONFIG_PATH } from '../pregate/config';
 import { buildGraph, type Graph } from '../pregate/import-graph';
-import { ALWAYS_RUN_PATH, parseAlwaysRun } from '../pregate/lane-selection';
+import { ALWAYS_RUN_PATH, parseAlwaysRun } from '../pregate/always-run';
 import { ENV_ALLOWLIST, envDigests, readTrace } from './trace';
 
 export { ENV_ALLOWLIST };
@@ -43,7 +43,7 @@ export const KEY_CODE_FILES = [
   'lib/test-impact/trace.ts', 'lib/test-impact/key.ts', 'scripts/test-impact.ts',
   'scripts/test-free-shards.ts', 'scripts/lib/shard-engine.ts', 'scripts/lib/free-home-guard.ts', 'scripts/lib/free-ci-health.ts',
   'scripts/lib/windows-curation.ts', 'test/helpers/paid-test-set.ts', 'test/helpers/touchfiles.ts', 'test/helpers/test-selection.ts', 'lib/state-root.ts',
-  'lib/pregate/import-graph.ts', 'lib/pregate/lane-selection.ts',
+  'lib/pregate/import-graph.ts', 'lib/pregate/always-run.ts', 'lib/pregate/lane-selection.ts',
 ];
 const TSCONFIG = /(?:^|\/)tsconfig[^/]*\.json$/;
 

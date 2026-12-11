@@ -177,6 +177,22 @@ describe('ready under a train policy: the screen choice', () => {
     expect(JSON.parse(fs.readFileSync(receipt, 'utf8')).plan).toMatchObject({ line: 'Plan: exempt: bug fix', state: 'exempt', reason: 'bug fix' });
   }, 120_000);
 
+
+  // Value: protects=train ready (gstack's own route) uses the Plan line /ship finish recorded for this branch and head when the
+  //   body has none, as plain ready does; fails_when=trainPlan drops finishLine and warns or refuses PLAN_RECORD_MISSING after
+  //   finish recorded Plan: exempt: bug fix (GSTA-649); seam=bin/gstack-ship-queue ready under a train policy
+  test('under GSTACK_PLAN_RECORD=require train ready takes the Plan line finish recorded when the body has none', () => {
+    const { fx, head, pregate } = readyFixture();
+    const file = path.resolve(fx.repo.work, fx.repo.git('rev-parse', '--git-path', 'gstack-finish-plan.json'));
+    fs.writeFileSync(file, JSON.stringify({ schema_version: 2, branch: fx.repo.git('branch', '--show-current'), head, line: 'Plan: exempt: bug fix' }) + '\n');
+    const ok = queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen'], { GSTACK_PLAN_RECORD: 'require' });
+    expect([ok.status, ok.err]).toEqual([EXIT.ok, '']);
+    expect(ok.out.split('\n').filter(l => l.startsWith('PLAN:'))).toEqual(["PLAN: exempt bug fix (from /ship finish's plan record; the PR body has no Plan: line)"]);
+    const receipt = path.join(fx.state, 'ship-queue', 'ready', repoKey(fx), `1-${head}.json`);
+    expect(JSON.parse(fs.readFileSync(receipt, 'utf8')).plan).toMatchObject({ line: 'Plan: exempt: bug fix', from: 'finish' });
+  }, 120_000);
+
+
   test("GSTA-67: a lane whose origin is another URL form of the repository (#3331's git.capy.ai) writes its receipt under the owner/repo key", () => {
     const { fx, head, pregate } = readyFixture();
     githubOrigin(fx, 'https://git.capy.ai/fixture/repo.git');
@@ -207,14 +223,14 @@ describe('ready under a train policy: the screen choice', () => {
     const none = queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen']);
     expect(none.status).toBe(EXIT.refused);
     expect(none.out).toContain('SHIP_RECEIPT: none in the PR body');
-    expect(none.err).toMatch(/PR #1's body carries no ship receipt; fix: run \/ship on the branch .*there is no flag to skip this \(QUEUE_RECEIPT_MISSING\)/);
+    expect(none.err).toMatch(/PR #1's body carries no ship receipt; fix: run \/gstack-ship on the branch .*there is no flag to skip this \(QUEUE_RECEIPT_MISSING\)/);
     expect(next(none.out)).toBe('NEXT: fix the refusal, then gstack-ship-queue ready --pr 1 --screen|--no-screen');
     const other = 'd'.repeat(40);
     setPrBody(fx, '1', shippedBody('1', other));
     const stale = queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen']);
     expect(stale.status).toBe(EXIT.refused);
     expect(stale.out).toContain(`SHIP_RECEIPT: pr=1 head=dddddddddddd version=- base=main`);
-    expect(stale.err).toMatch(new RegExp(`PR #1's ship receipt is for dddddddddddd, not the head ${head.slice(0, 12)} being merged; fix: rerun /ship .*\\(QUEUE_RECEIPT_STALE\\)`));
+    expect(stale.err).toMatch(new RegExp(`PR #1's ship receipt is for dddddddddddd, not the head ${head.slice(0, 12)} being merged; fix: rerun /gstack-ship .*\\(QUEUE_RECEIPT_STALE\\)`));
     setPrBody(fx, '1', shippedBody('2', head));
     expect(queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen']).err).toMatch(/PR #1's ship receipt names pr=2, not this PR.*\(QUEUE_RECEIPT_STALE\)/);
     expect(fs.existsSync(path.join(fx.state, 'ship-queue', 'ready'))).toBe(false);
@@ -557,9 +573,9 @@ describe('train build', () => {
     for (const args of [['--dry-run'], []]) {
       const r = queue(fx, ['train', 'build', '--prs', `1@${h1},2@${h2}`, ...args]);
       expect(r.status).toBe(EXIT.refused);
-      expect(r.err).toMatch(/PR #2's body carries no ship receipt; fix: run \/ship on the branch .*\(QUEUE_RECEIPT_MISSING\)/);
+      expect(r.err).toMatch(/PR #2's body carries no ship receipt; fix: run \/gstack-ship on the branch .*\(QUEUE_RECEIPT_MISSING\)/);
       expect(r.out).toContain('SHIP_RECEIPT: none in the PR body');
-      expect(next(r.out)).toBe("NEXT: #2's lane runs /ship, then gstack-ship-queue ready --pr 2 --screen|--no-screen; then gstack-ship-queue train build --prs <pins>");
+      expect(next(r.out)).toBe("NEXT: #2's lane runs /gstack-ship, then gstack-ship-queue ready --pr 2 --screen|--no-screen; then gstack-ship-queue train build --prs <pins>");
       expect(result(r.out)).toBe('GSTACK_RESULT: skill=ship-queue status=refused run=none');
     }
     setPrBody(fx, '2', shippedBody('2', 'a'.repeat(40)));

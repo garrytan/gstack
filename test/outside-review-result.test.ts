@@ -599,3 +599,510 @@ describe('a mid-run Codex usage limit is unavailable (quota_exhausted); a mid-ru
     } finally { fs.rmSync(home, { recursive: true, force: true }); }
   });
 });
+
+describe('an HTTP 402 or payment-required refusal is unavailable (budget_exhausted), never an auth failure', () => {
+  const PAYMENT_402 = 'ERROR: unexpected status 402 Payment Required: {"error":{"message":"API key allowance exhausted for this billing period","type":"payment_required"}}';
+  const STREAM_402 = 'stream error: exceeded retry limit, last status: 402 Payment Required';
+  const BODY_ONLY = 'ERROR: {"type":"error","error":{"type":"payment_required","message":"Proxy allowance used up for this API key"}}';
+  const AUTH_401 = 'ERROR: unexpected status 401 Unauthorized: {"error":{"message":"Incorrect API key provided","code":"invalid_api_key"}}';
+  const AUTH_403 = 'ERROR: unexpected status 403 Forbidden: {"error":{"message":"This API key is not allowed to use this project","type":"permission_error"}}';
+  const ECHOED = 'user\nHandle the 402 Payment Required answer from the billing proxy in this diff\n';
+
+  test('a failed call with a 402 line -> unavailable, reason budget_exhausted, detail is the line', () => {
+    for (const line of [PAYMENT_402, STREAM_402, BODY_ONLY]) {
+      const result = classifyOutsideReview({ text: '', stderr: `Reading prompt from stdin...\n${line}\n`, exit: 1, gate: 'review' });
+      expect({ line, verdict: result.verdict, reason: result.reason, detail: result.detail }).toEqual({ line, verdict: 'unavailable', reason: 'budget_exhausted', detail: line });
+    }
+  });
+
+  test('the printed line names the budget, says what to check and never says to log in', () => {
+    const line = gateOutcomeLine('Codex outside review', 'budget_exhausted', PAYMENT_402);
+    expect(line).toContain('HTTP 402');
+    expect(line).toContain('allowance');
+    expect(line).toContain('quota');
+    expect(line).toContain('https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#outside-review-budget-exhausted');
+    expect(line).not.toMatch(/codex login|claude auth login|authentication failed/i);
+  });
+
+  test('401 and 403 controls are not a budget stop: they stay execution_failed with the status in the detail', () => {
+    for (const [line, status] of [[AUTH_401, '401'], [AUTH_403, '403']] as const) {
+      const result = classifyOutsideReview({ text: '', stderr: `${line}\n`, exit: 1, gate: 'review' });
+      expect({ status, reason: result.reason }).toEqual({ status, reason: 'execution_failed' });
+      expect(result.detail).toContain(status);
+    }
+  });
+
+  test('an echoed prompt that names a 402 stays execution_failed, and a timeout keeps its reason', () => {
+    expect(classifyOutsideReview({ text: '', stderr: `${ECHOED}ERROR: unexpected status 500 Internal Server Error\n`, exit: 1, gate: 'review' }).reason).toBe('execution_failed');
+    expect(classifyOutsideReview({ text: '', stderr: `${PAYMENT_402}\n`, exit: 124, gate: 'review' }).reason).toBe('timeout');
+  });
+
+  test('a host error for a dispatched reviewer (a Capy subagent) that names a 402 or a quota is the budget or quota stop', () => {
+    const budget = classifyOutsideReview({ text: '', gate: 'review', exit: 1, providerError: 'OpenAI key declined the request: 402 Payment Required: allowance exhausted' });
+    expect([budget.verdict, budget.reason]).toEqual(['unavailable', 'budget_exhausted']);
+    const quota = classifyOutsideReview({ text: '', gate: 'review', exit: 1, providerError: 'OpenAI key declined the request: insufficient_quota: You exceeded your current quota' });
+    expect(quota.reason).toBe('quota_exhausted');
+    const auth = classifyOutsideReview({ text: '', gate: 'review', exit: 1, providerError: 'OpenAI key declined the request: 401 Unauthorized: invalid_api_key' });
+    expect(auth.reason).toBe('execution_failed');
+  });
+
+  test('the readiness probe does not stop on a 402: the review still runs once and its own result names the cause', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-budget-probe-'));
+    try {
+      const stubDir = path.join(home, 'bin');
+      const codexHome = path.join(home, '.codex');
+      fs.mkdirSync(stubDir);
+      fs.mkdirSync(codexHome);
+      fs.writeFileSync(path.join(codexHome, 'auth.json'), '{}');
+      fs.writeFileSync(path.join(stubDir, 'codex'), '#!/usr/bin/env bash\nprintf \'%s\\n\' "$STUB_STDERR" >&2\nexit 1\n', { mode: 0o755 });
+      const probe = spawnSync('bash', ['-c', `source "${path.join(ROOT, 'bin', 'gstack-codex-probe')}" && _gstack_codex_model_probe`], {
+        encoding: 'utf8', timeout: 20_000,
+        env: { PATH: `${stubDir}:${process.env.PATH ?? ''}`, HOME: home, CODEX_HOME: codexHome, GSTACK_HOME: path.join(home, '.gstack'), STUB_STDERR: PAYMENT_402, _TEL: 'off' },
+      });
+      expect(probe.status).toBe(0);
+      expect(probe.stdout).toContain('MODEL_PROBE_INCONCLUSIVE');
+    } finally { fs.rmSync(home, { recursive: true, force: true }); }
+  });
+});
+
+describe('the execution_failed detail names the terminal Codex failure', () => {
+  test('a transient reconnect error before turn.failed does not become the detail', () => {
+    const fatal = 'unexpected status 500 Internal Server Error, url: http://127.0.0.1:41000/v1/responses';
+    const events = [
+      JSON.stringify({ type: 'error', message: 'Reconnecting... 1/5 (stream disconnected before completion)' }),
+      JSON.stringify({ type: 'turn.failed', error: { message: fatal } }),
+    ].join('\n');
+    const result = classifyOutsideReview({ text: '', gate: 'review', exit: 1, stderr: 'Reading additional input from stdin...', events });
+    expect([result.verdict, result.reason]).toEqual(['unavailable', 'execution_failed']);
+    expect(result.detail).toBe(`exit 1: ${fatal}`);
+  });
+});
+
+describe('the final Codex failure decides the cause, and only a 402 status is a budget stop (GST-3188)', () => {
+  test('an earlier 402 error event followed by a final 401 turn.failed reads as the 401, not budget_exhausted', () => {
+    const final = 'unexpected status 401 Unauthorized: Incorrect API key provided, url: http://127.0.0.1:45349/v1/responses';
+    const events = [
+      JSON.stringify({ type: 'error', message: 'unexpected status 402 Payment Required: allowance used up, url: http://127.0.0.1:45349/v1/responses' }),
+      JSON.stringify({ type: 'turn.failed', error: { message: final } }),
+    ].join('\n');
+    const result = classifyOutsideReview({ text: '', gate: 'review', exit: 1, stderr: 'Reading additional input from stdin...', events });
+    expect([result.verdict, result.reason, result.detail]).toEqual(['unavailable', 'execution_failed', `exit 1: ${final}`]);
+  });
+
+  test('a 402 inside a request id or a duration is not a budget stop', () => {
+    for (const line of ['ERROR: unexpected status 500 Internal Server Error (request id req_9c3f402ab)', 'ERROR: unexpected status 401 Unauthorized after 402 ms', 'ERROR: unexpected status 500 Internal Server Error (request id: req-402-payment-abc)']) {
+      const result = classifyOutsideReview({ text: '', stderr: `${line}\n`, exit: 1, gate: 'review' });
+      expect({ line, reason: result.reason }).toEqual({ line, reason: 'execution_failed' });
+    }
+  });
+
+  test('a 402 written as an HTTP status, a status or code field, or an API error still is', () => {
+    for (const line of ['ERROR: HTTP 402', 'ERROR: HTTP/1.1 402', 'ERROR: {"status_code": 402}', 'ERROR: statusCode: 402', 'ERROR: http_status=402', 'ERROR: {"status":402,"title":"E_ALLOWANCE"}', 'ERROR: API Error: 402 {"type":"error"}']) {
+      const result = classifyOutsideReview({ text: '', stderr: `${line}\n`, exit: 1, gate: 'review' });
+      expect({ line, reason: result.reason }).toEqual({ line, reason: 'budget_exhausted' });
+    }
+  });
+});
+
+// #5039: outside reviewers answering in another language keep the English marker keys
+// (Severity:, Recommendation:, VERDICT:) while writing the recommendation prose in
+// the user's language. The parser must accept any reasoned recommendation regardless
+// of language while rejecting bare, empty, or boilerplate recommendations.
+describe('non-English and non-because recommendations (#5039)', () => {
+  test('issue #5039 Russian repro classifies as findings (exit 3) instead of missing_markers (exit 1)', () => {
+    const ruFindings = [
+      '1. **Severity: High.** Guard drops state on retry.',
+      'Recommendation: <action> потому что <reason>.',
+      '',
+      'VERDICT: FINDINGS',
+    ].join('\n');
+    const inProc = classifyOutsideReview({ text: ruFindings, gate: 'review' });
+    expect([inProc.verdict, inProc.findings.highest, inProc.reason]).toEqual(['findings', 'P1', undefined]);
+
+    const r = cli(['--label', 'Codex outside review', '--exit', '0', 'review', file(ruFindings)]);
+    expect(r.status).toBe(3);
+    expect(r.stdout).toBe('VERDICT: findings\nFINDINGS: P1\n');
+
+    const ruClean = 'Проблем не найдено.\nRecommendation: Одобрить изменения, потому что все инварианты сохранены.\nVERDICT: CLEAN';
+    const clean = cli(['--label', 'Codex outside review', '--exit', '0', 'review', file(ruClean)]);
+    expect(clean.status).toBe(0);
+    expect(clean.stdout).toBe('VERDICT: clean\nFINDINGS: none\n');
+
+    // Non-English recommendations keep verdict and severity invariants intact.
+    const noVerdict = classifyOutsideReview({ text: 'Recommendation: Одобрить изменения, потому что регрессий нет.', gate: 'review' });
+    expect([noVerdict.verdict, noVerdict.reason]).toEqual(['unverified', 'missing_verdict']);
+    const advisory = classifyOutsideReview({ text: 'Severity: Low. Мелкое замечание.\nRecommendation: Одобрить изменения, потому что критических проблем нет.\nVERDICT: FINDINGS', gate: 'review' });
+    expect([advisory.verdict, advisory.findings.highest]).toEqual(['clean', 'P3']);
+    const blockerWithClean = classifyOutsideReview({ text: 'Severity: High. Потеря данных.\nRecommendation: Одобрить изменения, потому что регрессий нет.\nVERDICT: CLEAN', gate: 'review' });
+    expect([blockerWithClean.verdict, blockerWithClean.findings.highest]).toEqual(['findings', 'P1']);
+  });
+
+  test('accepts reasoned recommendations across languages, scripts, connectors, and punctuation', () => {
+    const valid: string[] = [
+      // Russian (connectors, punctuation, heading)
+      'Recommendation: Исправить guard потому что он теряет состояние при повторе.',
+      'Recommendation: Принять изменения, так как все проверки проходят.',
+      'Recommendation: Исправить парсер, поскольку он пропускает пустые строки.',
+      'Recommendation: Одобрить — критических проблем не найдено.',
+      'Recommendation: Одобрить: критических проблем не найдено.',
+      '## Recommendation\n\nИсправить guard, потому что он теряет состояние при повторе.',
+      // Chinese (Simplified & Traditional, full-width colon, unpunctuated, heading)
+      'Recommendation: 修复重试逻辑，因为它在429错误下会耗尽工作池。',
+      'Recommendation: 修复重试逻辑因为它在429错误下会耗尽工作池。',
+      'Recommendation：批准此變更，因為未發現嚴重問題。',
+      'Recommendation: 合并此更改（未发现回归问题）。',
+      '## Recommendation\n\n修复重试逻辑，因为它在429错误下会耗尽工作池。',
+      // Japanese (two sentences, comma, parens, unpunctuated, full-width colon)
+      'Recommendation: 現状のままマージしてください。重大な問題が見つからなかったためです。',
+      'Recommendation: 重大な回帰がないため、このままマージして問題ありません。',
+      'Recommendation: 状態が失われるためガードを修正してください。',
+      'Recommendation: ガードを修正する（リトライ時に状態が失われるため）。',
+      'Recommendation: マージ推奨：すべての不変条件が維持されているため。',
+      // Korean (two sentences, connectors, em-dash)
+      'Recommendation: 재시도 로직을 수정하세요. 429 오류 시 워커 풀이 고갈되기 때문입니다.',
+      'Recommendation: 심각한 문제가 없기 때문에 현재 상태로 병합하세요.',
+      'Recommendation: 429 오류로 워커 풀이 고갈되므로 재시도 로직을 수정하세요.',
+      'Recommendation: 현재 상태로 병합 — 모든 호출자가 불변식을 보장함.',
+      // European languages (Spanish, French w/ apostrophe & space-colon, German, Portuguese, Italian, Polish, Ukrainian, Dutch, Turkish)
+      'Recommendation: Corregir la validación porque pierde datos al reintentar.',
+      'Recommendation: Aprobar tal cual, ya que no hay regresiones.',
+      "Recommendation : Corriger le garde parce qu'il perd des données.",
+      'Recommendation: Approuver puisque tous les invariants sont préservés.',
+      'Recommendation: Den Guard reparieren, weil er bei Wiederholungen Daten verliert.',
+      'Recommendation: Freigeben, da keine Regressionen gefunden wurden.',
+      'Recommendation: Aprovar pois nenhuma regressão foi encontrada.',
+      'Recommendation: Correggere il guard perché perde dati al retry.',
+      'Recommendation: Poprawić guard, ponieważ gubi stan przy ponowieniu.',
+      'Recommendation: Виправити guard, тому що він втрачає стан.',
+      'Recommendation: Keur goed omdat er geen regressies zijn gevonden.',
+      'Recommendation: Korumayı düzeltin çünkü yeniden denemede veri kaybediyor.',
+      // Arabic (pronoun-suffixed لأن), Hindi/Devanagari (combining marks), Vietnamese, Indonesian, Thai (unspaced)
+      'Recommendation: إصلاح الحارس لأنه يفقد البيانات عند إعادة المحاولة.',
+      'Recommendation: गार्ड को ठीक करें क्योंकि यह रीट्राई पर डेटा खो देता है।',
+      'Recommendation: Sửa bộ bảo vệ vì nó làm mất trạng thái khi thử lại.',
+      'Recommendation: Perbaiki guard karena kehilangan data saat retry.',
+      'Recommendation: แก้ไข guard เพราะทำให้ข้อมูลหายเมื่อลองใหม่',
+      // Single-letter A/B choices (design / plan workflows)
+      'Recommendation: A because navigation stays visible.',
+      'Recommendation: B — keeps the primary nav visible.',
+      'Recommendation: A (navigation stays visible).',
+      'Recommendation: A, navigation stays visible throughout.',
+      // Unlisted language via structural punctuation (Swahili)
+      'Recommendation: Rekebisha guard — inapoteza data wakati wa kujaribu tena.',
+      'Recommendation: Rekebisha guard, inapoteza data wakati wa kujaribu tena.',
+      // English without literal "because"
+      'Recommendation: Fix the retry loop since it exhausts workers under 429s.',
+      'Recommendation: Ship as-is — current callers already enforce the invariant.',
+      'Recommendation: Ship as-is; no blocking defects were found.',
+      'Recommendation: Fix queue.ts:78: unbounded retry exhausts worker pool.',
+      'Recommendation: Fix the guard. It drops state on retry.',
+      'Recommendation: Fix the guard (it drops state on retry).',
+      'Recommendation: Fix the retry loop to prevent worker pool exhaustion under 429s.',
+      // Markdown formatting around non-English marker
+      '**Recommendation:** Исправить guard потому что он теряет состояние.',
+      '`Recommendation: 修复重试逻辑，因为它在429错误下会耗尽工作池。`',
+      '- Recommendation: Corregir la validación porque pierde datos.',
+      '### Recommendation: Den Guard reparieren weil er Daten verliert.',
+    ];
+    for (const line of valid) {
+      const reviewResult = classifyOutsideReview({ text: `${line}\nVERDICT: CLEAN`, gate: 'review' });
+      expect({ line, verdict: reviewResult.verdict, reason: reviewResult.reason })
+        .toEqual({ line, verdict: 'clean', reason: undefined });
+      const proposalResult = classifyOutsideReview({ text: line, gate: 'proposal' });
+      expect({ line, verdict: proposalResult.verdict, reason: proposalResult.reason })
+        .toEqual({ line, verdict: 'clean', reason: undefined });
+    }
+  });
+
+  test('still rejects empty, bare, unreasoned, boilerplate, and malformed recommendations', () => {
+    const invalid: string[] = [
+      // Empty / whitespace / punctuation
+      'Recommendation:',
+      'Recommendation:   ',
+      'Recommendation: ...',
+      'Recommendation: —',
+      // Placeholders / boilerplate
+      'Recommendation: none',
+      'Recommendation: N/A',
+      'Recommendation: TBD',
+      'Recommendation: LGTM',
+      'Recommendation: ok',
+      'Recommendation: Looks good to me.',
+      // Bare English actions with no reason
+      'Recommendation: proceed',
+      'Recommendation: approve',
+      'Recommendation: Ship as-is.',
+      'Recommendation: Fix the guard.',
+      'Recommendation: Merge this pull request.',
+      'Recommendation: Do not merge this pull request.',
+      'Recommendation: Please go ahead and use the first design option.',
+      'Recommendation: Merge this pull request into main right now. See above.',
+      'Recommendation: Ship this change directly to production without making any further edits.',
+      // Bare non-English actions with no reason
+      'Recommendation: Одобрить.',
+      'Recommendation: Исправить guard.',
+      'Recommendation: Принять этот PR без правок.',
+      'Recommendation: Aprobar sin cambios.',
+      'Recommendation: 批准。',
+      'Recommendation: 合并此更改。',
+      'Recommendation: 合并这个拉取请求。',
+      'Recommendation: そのままマージ。',
+      'Recommendation: 그대로 병합하세요.',
+      // Connector missing action or reason
+      'Recommendation: because it loses data.',
+      'Recommendation: fix it because',
+      'Recommendation: fix it because TBD.',
+      'Recommendation: потому что теряет данные.',
+      'Recommendation: исправить потому что',
+      // Bare no-findings statements
+      'Recommendation: No issues found.',
+      'Recommendation: No issues found in the change.',
+      'Recommendation: No actionable regressions were identified in the staged or unstaged changes.',
+      'Recommendation: Overall, no issues found.',
+      'Recommendation: No issues found. Nothing to report.',
+      '## Recommendation\n\nNo issues found in the change.',
+      // Punctuation / marker traps
+      'Recommendation: Ship, please.',
+      'Recommendation: Fix foo.ts, bar.ts.',
+      'Recommendation: Fix queue.ts:78.',
+      'Recommendation: Fix the guard (now).',
+      'Recommendation: Fix queue.ts (line 78).',
+      'Recommendation: Ship — ok.',
+      'Recommendation: Action: approve',
+      'Recommendation: Merge. Ship it.',
+      'Recommendation: Fix the guard (see above).',
+      'Recommendation: Fix the guard; see below.',
+      'Recommendation: Ship as-is — looks good.',
+      'Recommendation: Fix it because see above.',
+      'Recommendation: Verdict: not ready',
+      '## Recommendation\n\nP1: data loss.',
+      // Cross-language short-word non-causal collision traps
+      'Recommendation: Corrigir validação da API.',
+      'Recommendation: Do not merge this.',
+      'Recommendation: Fix the car.',
+    ];
+    for (const line of invalid) {
+      const reviewResult = classifyOutsideReview({ text: `Severity: Low. Nit.\n${line}\nVERDICT: CLEAN`, gate: 'review' });
+      expect({ line, verdict: reviewResult.verdict, reason: reviewResult.reason })
+        .toEqual({ line, verdict: 'unavailable', reason: 'missing_markers' });
+      const proposalResult = classifyOutsideReview({ text: line, gate: 'proposal' });
+      expect({ line, verdict: proposalResult.verdict, reason: proposalResult.reason })
+        .toEqual({ line, verdict: 'unavailable', reason: 'missing_markers' });
+    }
+  });
+
+  test('rejects pathological repeated-punctuation recommendation lines in linear time', () => {
+    const pathological = `Recommendation: ${', '.repeat(2000)}${' — '.repeat(2000)}${'() '.repeat(2000)}x`;
+    const started = performance.now();
+    const result = classifyOutsideReview({ text: `${pathological}\nVERDICT: CLEAN`, gate: 'review' });
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(result.verdict).toBe('unavailable');
+    expect(result.reason).toBe('missing_markers');
+  });
+});
+
+// #5185: outside reviewers may place Recommendation: <action> because <reason>
+// inline inside a finding paragraph after a sentence or markdown boundary instead
+// of at column 0. Accept those markers while failing closed on mid-phrase prose,
+// empty/unreasoned clauses, trailing citations/metadata, and quoted code.
+describe('inline Recommendation: markers inside finding paragraphs (#5185)', () => {
+  test('issue #5185 verbatim repro classifies as findings (exit 3) instead of missing_markers (exit 1)', () => {
+    const inlineFindings = [
+      '1. **High — The test plan cannot pass as written.** An existing assertion rejects any key beyond the two the wrapper answers today. Recommendation: update the expected answer in the same change because a correct migration fails the test otherwise. [example.test.sql:10](tests/example.test.sql#L10)',
+      '',
+      '2. **Medium — The authorization test does not establish tenant isolation.** Refusing a non-member proves who can call the function. Recommendation: give two tenants distinct totals and read as each owner because only that exercises the filter on a successful read.',
+      '',
+      'VERDICT: FINDINGS',
+    ].join('\n');
+
+    const inProc = classifyOutsideReview({ text: inlineFindings, gate: 'review' });
+    expect([inProc.verdict, inProc.findings.highest, inProc.reason]).toEqual(['findings', 'P1', undefined]);
+
+    const r = cli(['--label', 'Codex outside review', '--exit', '0', 'review', file(inlineFindings)]);
+    expect(r.status).toBe(3);
+    expect(r.stdout).toBe('VERDICT: findings\nFINDINGS: P1\n');
+
+    // Verdict, untagged-finding, and refusal invariants stay intact with inline recommendations.
+    const noVerdict = classifyOutsideReview({
+      text: '1. **Medium — Nit.** Refusing a non-member proves who can call the function. Recommendation: give two tenants distinct totals because only that exercises the filter.',
+      gate: 'review',
+    });
+    expect([noVerdict.verdict, noVerdict.reason, noVerdict.findings.highest]).toEqual(['unverified', 'missing_verdict', 'P2']);
+
+    const advisoryOnly = classifyOutsideReview({
+      text: '1. **Medium — Nit.** Refusing a non-member proves who can call the function. Recommendation: give two tenants distinct totals because only that exercises the filter.\n\nVERDICT: FINDINGS',
+      gate: 'review',
+    });
+    expect([advisoryOnly.verdict, advisoryOnly.findings.highest]).toEqual(['clean', 'P2']);
+
+    const untaggedWithClean = classifyOutsideReview({
+      text: '1. The loop drops rows. Recommendation: add a lock because concurrent workers race.\nVERDICT: CLEAN',
+      gate: 'review',
+    });
+    expect([untaggedWithClean.verdict, untaggedWithClean.reason]).toEqual(['unverified', 'untagged_review']);
+
+    const refusalWithInline = classifyOutsideReview({
+      text: 'I cannot review this request. Recommendation: skip it because access is blocked.\nVERDICT: CLEAN',
+      gate: 'review',
+    });
+    expect([refusalWithInline.verdict, refusalWithInline.reason]).toEqual(['unavailable', 'review_refused']);
+  });
+
+  test('accepts valid inline and prefixed Recommendation: markers after sentence and markdown boundaries', () => {
+    const valid: string[] = [
+      '1. **High — Bug.** Something breaks. Recommendation: fix the guard because it loses data.',
+      '1. **High — Bug.** Recommendation: fix the guard because it loses data.',
+      '1. **High — Bug.** Never ignore errors! Recommendation: check exit status because silent failures corrupt data.',
+      '1. **High — Bug.** What if the file is missing? Recommendation: guard with existsSync because ENOENT crashes the worker.',
+      '1. **High — Bug.** Drops rows on retry; Recommendation: wrap writes in a transaction because partial writes corrupt totals.',
+      '1. **High — Bug** — drops rows on retry — Recommendation: wrap writes in a transaction because partial writes corrupt totals.',
+      '1. **High — Bug** – drops rows on retry – Recommendation: wrap writes in a transaction because partial writes corrupt totals.',
+      '1. **High — Bug.** Drops rows on retry—Recommendation: wrap writes in a transaction because partial writes corrupt totals.',
+      '1. **High — Bug.** The loop ignores "retry-after." Recommendation: honor the header because 429s exhaust workers.',
+      '1. **High — Bug.** Calls `enqueue()` without `mu`. Recommendation: acquire `mu` before `enqueue()` because concurrent workers race.',
+      '1. **High — Wrong flag.** Unsafe default. Recommendation: `--strict` because permissive mode skips auth.',
+      '1. **High — Bug.** Something breaks. **Recommendation:** fix the guard because it loses data.',
+      '1. **High — Bug.** Something breaks. **Recommendation**: fix the guard because it loses data.',
+      '1. **High — Bug.** Something breaks. *Recommendation:* fix the guard because it loses data.',
+      '1. **High — Bug.** Something breaks. `Recommendation:` fix the guard because it loses data.',
+      '1. **High — Bug.** Something breaks. `Recommendation`: fix the guard because it loses data.',
+      '1. **High — Bug.** Something breaks. **`Recommendation:`** fix the guard because it loses data.',
+      '1. **High — Bug.** Something breaks.\n`Recommendation`: fix the guard because it loses data.',
+      '1. **High — Bug.** Something breaks.\n`Recommendation:` fix the guard because it loses data.',
+      '1. **High — Bug.** Something breaks.\n**`Recommendation:`** fix the guard because it loses data.',
+      '1. **High — Bug.** Something breaks. Recommendation: fix the guard because it loses data. Severity: High. Blocks: yes.',
+      '1. **High — バグ。** アサーションが不足しています。Recommendation: 期待値を更新する（移行後にテストが失敗するため）。',
+      '1. **High — 错误。** 失败了。**Recommendation:** 修复重试逻辑，因为它在429错误下会耗尽工作池。',
+      '1. Recommendation: fix the guard because it loses data.',
+      '1) **Recommendation:** fix the guard because it loses data.',
+      '> Recommendation: fix the guard because it loses data.',
+      '| High | queue.ts:78 | Recommendation: cap retries because 429s exhaust workers |',
+      '1. **High — Bug.** Something breaks. Recommendation: TBD. Actual summary. Recommendation: fix the guard because it loses data.',
+    ];
+    for (const body of valid) {
+      const reviewResult = classifyOutsideReview({ text: `${body}\nVERDICT: FINDINGS`, gate: 'review' });
+      expect({ body, verdict: reviewResult.verdict, reason: reviewResult.reason })
+        .toEqual({ body, verdict: reviewResult.findings.highest === 'P0' || reviewResult.findings.highest === 'P1' ? 'findings' : 'unverified', reason: reviewResult.findings.highest ? undefined : 'untagged_review' });
+      const proposalResult = classifyOutsideReview({ text: body, gate: 'proposal' });
+      expect({ body, verdict: proposalResult.verdict, reason: proposalResult.reason })
+        .toEqual({ body, verdict: 'clean', reason: undefined });
+    }
+  });
+
+  test('fails closed on mid-phrase prose, unreasoned inline markers, trailing citations/metadata, and quoted code', () => {
+    const invalid: string[] = [
+      // Mid-phrase prose (no sentence or markdown boundary)
+      '1. **High — Bug.** Here is my recommendation: update the expected answer because a correct migration fails otherwise.',
+      '1. **High — Bug.** Previous recommendation: update the expected answer because a correct migration fails otherwise.',
+      '1. **High — Bug.** Follow the recommendation: update the expected answer because a correct migration fails otherwise.',
+      '1. **High — Bug.** See recommendation: update the expected answer because a correct migration fails otherwise.',
+      '1. **High — Bug.** No recommendation: the diff is incomplete because files are missing.',
+      '1. **High — Bug.** Given the error, recommendation: fix it because tests fail.',
+      '1. **High — Bug.** Note: recommendation: fix it because tests fail.',
+      '1. **High — Bug.** Self-recommendation: fix it because tests fail.',
+      '1. **High — Bug.** Details (recommendation: fix it because tests fail).',
+      '1. **High — Bug.** Check foo.recommendation: fix it because tests fail.',
+      '1. **High — Bug.** Add a marker (e.g. recommendation: fix it because tests fail).',
+      '1. **High — Bug.** Note that **recommendation:** fix it because tests fail.',
+      // Inline empty / bare / unreasoned / boilerplate
+      '1. **High — Bug.** Something breaks. Recommendation:',
+      '1. **High — Bug.** Something breaks. Recommendation:   ',
+      '1. **High — Bug.** Something breaks. Recommendation: fix it.',
+      '1. **High — Bug.** Something breaks. Recommendation: update the expected answer in the same change.',
+      '1. **High — Bug.** Something breaks. Recommendation: fix it. [example.test.sql:10](tests/example.test.sql#L10)',
+      '1. **High — Bug.** Something breaks. Recommendation: update the wrapper [queue.ts:10](src/queue.ts#L10).',
+      '1. **High — Bug.** Something breaks. Recommendation: fix it. [example.test.sql:10]',
+      '1. **High — Bug.** Something breaks. Recommendation: fix it (example.test.sql:10).',
+      '1. **High — Bug.** Something breaks. Recommendation: [example.test.sql:10](tests/example.test.sql#L10)',
+      '1. **High — Bug.** Something breaks. Recommendation: fix it. Severity: High. Blocks: yes.',
+      '1. **High — Bug.** Something breaks. Recommendation: fix it because',
+      '1. **High — Bug.** Something breaks. Recommendation: fix it because TBD.',
+      '1. **High — Bug.** Something breaks. Recommendation: none',
+      '1. **High — Bug.** Something breaks. Recommendation: fix it. Recommendation: none.',
+      '1. **High — Bug.** Something breaks. Recommendation: No issues found.',
+      // Quoted inside closed/blockquoted/unclosed fenced code block or inline code span
+      '1. **High — Bug.** Example:\n```md\n1. High — Example. Something breaks. Recommendation: fix it because tests fail.\n```',
+      'Notes.\n> ```md\n> Recommendation: ship as-is because this is an example.\n> ```',
+      'Notes.\n> ```md\n> Recommendation: ship as-is because this is an example.',
+      'Use a sidebar layout.\n```md\nNotes. Recommendation: pick A because it stays clean',
+      '1. **High — Bug.** Format reminder. `Recommendation: fix it because tests fail.`',
+      '1. **High — Bug.** The prompt asks for a marker. `Recommendation: <action> because <reason>` was requested.',
+      '`Recommendation: <action> because <reason>` is the format required by the skill.',
+    ];
+    for (const body of invalid) {
+      const reviewResult = classifyOutsideReview({ text: `${body}\nVERDICT: FINDINGS`, gate: 'review' });
+      expect({ body, verdict: reviewResult.verdict, reason: reviewResult.reason })
+        .toEqual({ body, verdict: 'unavailable', reason: 'missing_markers' });
+      const proposalResult = classifyOutsideReview({ text: body, gate: 'proposal' });
+      expect({ body, verdict: proposalResult.verdict, reason: proposalResult.reason })
+        .toEqual({ body, verdict: 'unavailable', reason: 'missing_markers' });
+    }
+  });
+
+  test('handles pathological repeated boundary, whitespace, and metadata inputs in linear time', () => {
+    const preColon = `1. **High — Bug.** ${'—'.repeat(100)}${'*'.repeat(4000)}Recommendation${' '.repeat(4000)}x`;
+    let started = performance.now();
+    const preResult = classifyOutsideReview({ text: `${preColon}\nVERDICT: FINDINGS`, gate: 'review' });
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(preResult.verdict).toBe('unavailable');
+    expect(preResult.reason).toBe('missing_markers');
+
+    const spacedBody = `1. **High — Bug.** X.\nRecommendation: fix it${' '.repeat(50000)}because it fails\nVERDICT: FINDINGS`;
+    started = performance.now();
+    const spacedResult = classifyOutsideReview({ text: spacedBody, gate: 'review' });
+    expect(performance.now() - started).toBeLessThan(500);
+    expect([spacedResult.verdict, spacedResult.findings.highest]).toEqual(['findings', 'P1']);
+
+    const repeatedMeta = `1. **High — Bug.** X. Recommendation: fix it${' Severity: High'.repeat(5000)} x\nVERDICT: FINDINGS`;
+    started = performance.now();
+    const metaResult = classifyOutsideReview({ text: repeatedMeta, gate: 'review' });
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(metaResult.verdict).toBe('findings');
+
+    const repeatedLinks = `1. **High — Bug.** X. Recommendation: fix it. ${'[a](b) '.repeat(5000)}x\nVERDICT: FINDINGS`;
+    started = performance.now();
+    const repeatedLinksResult = classifyOutsideReview({ text: repeatedLinks, gate: 'review' });
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(repeatedLinksResult.verdict).toBe('findings');
+
+    const trailingLinksOnly = `1. **High — Bug.** X. Recommendation: fix it. ${'[a](b) '.repeat(5000)}\nVERDICT: FINDINGS`;
+    started = performance.now();
+    const trailingLinksOnlyResult = classifyOutsideReview({ text: trailingLinksOnly, gate: 'review' });
+    expect(performance.now() - started).toBeLessThan(500);
+    expect([trailingLinksOnlyResult.verdict, trailingLinksOnlyResult.reason]).toEqual(['unavailable', 'missing_markers']);
+
+    // Bare recommendation followed by a >512-char chain of file links still fails closed.
+    const longLinkChain = Array.from(
+      { length: 8 },
+      (_, i) => `[src/m${i}/handler.ts:${10 + i}](https://github.com/org/repo/blob/main/src/m${i}/handler.ts#L${10 + i})`,
+    ).join(' ');
+    const longChainResult = classifyOutsideReview({
+      text: `1. **High — Bug.** X. Recommendation: update the wrapper. ${longLinkChain}\nVERDICT: FINDINGS`,
+      gate: 'review',
+    });
+    expect([longChainResult.verdict, longChainResult.reason]).toEqual(['unavailable', 'missing_markers']);
+
+    // Long (>512-char) bare recommendation ending with a file link still fails closed.
+    const longBareWithLink = `1. **High — Bug.** X. Recommendation: ${'update '.repeat(90)}the wrapper. [example.test.sql:10](tests/example.test.sql#L10)\nVERDICT: FINDINGS`;
+    const longBareResult = classifyOutsideReview({ text: longBareWithLink, gate: 'review' });
+    expect([longBareResult.verdict, longBareResult.reason]).toEqual(['unavailable', 'missing_markers']);
+
+    // Many inline markers on one line stay linear (bounded INLINE_ABBREV lookback).
+    const manyMarkers = `1. **High — Bug.** ${'foo. Recommendation: TBD. '.repeat(8000)}bar\nVERDICT: FINDINGS`;
+    started = performance.now();
+    const manyMarkersResult = classifyOutsideReview({ text: manyMarkers, gate: 'review' });
+    expect(performance.now() - started).toBeLessThan(500);
+    expect([manyMarkersResult.verdict, manyMarkersResult.reason]).toEqual(['unavailable', 'missing_markers']);
+
+    // Blockquoted fence closed by leaving the blockquote does not swallow a real Recommendation after it.
+    const afterQuotedFence = [
+      '> ```md',
+      '> example code inside quote',
+      '',
+      '1. **High — Bug.** Drops rows. Recommendation: add a lock because concurrent workers race.',
+      'VERDICT: FINDINGS',
+    ].join('\n');
+    const afterQuoteResult = classifyOutsideReview({ text: afterQuotedFence, gate: 'review' });
+    expect([afterQuoteResult.verdict, afterQuoteResult.findings.highest]).toEqual(['findings', 'P1']);
+  });
+});

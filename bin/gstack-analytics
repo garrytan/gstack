@@ -40,7 +40,8 @@ if [ "$TOTAL_LINES" = "0" ]; then
   exit 0
 fi
 
-# ─── Filter by time window ───────────────────────────────────
+# ─── Filter by time window & deduplicate multi-row runs ──────
+CUTOFF=""
 if [ "$DAYS" -gt 0 ] 2>/dev/null; then
   # Calculate cutoff date
   if date -v-1d +%Y-%m-%d >/dev/null 2>&1; then
@@ -50,27 +51,101 @@ if [ "$DAYS" -gt 0 ] 2>/dev/null; then
     # GNU date
     CUTOFF="$(date -u -d "$DAYS days ago" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "2000-01-01T00:00:00Z")"
   fi
-  # Filter: skill_run events (new format) OR basic skill events (old format, no event_type)
-  # Old format: {"skill":"X","ts":"Y","repo":"Z"} (no event_type field)
-  # New format: {"event_type":"skill_run","skill":"X","ts":"Y",...}
-  FILTERED="$(awk -F'"' -v cutoff="$CUTOFF" '
-    /"ts":"/ {
-      # Skip hook_fire events
-      if (/"event":"hook_fire"/) next
-      # Skip non-skill_run new-format events
-      if (/"event_type":"/ && !/"event_type":"skill_run"/) next
-      for (i=1; i<=NF; i++) {
-        if ($i == "ts" && $(i+1) ~ /^:/) {
-          ts = $(i+2)
-          if (ts >= cutoff) { print; break }
-        }
+fi
+
+# Keep one canonical row per skill run across start, skill-end, and telemetry rows:
+#   - Skip auxiliary "event" rows (hook_fire, codex_timeout, resources_shown, etc.)
+#   - Skip non-skill_run "event_type" rows (upgrade_*, onboarding, attack_attempt, etc.)
+#   - Skip rows with missing/empty/non-string skill or synthetic _pending_finalize
+#   - Deduplicate skill-end rows against telemetry skill_run rows sharing (skill, session_id)
+#   - Deduplicate skill-start rows against completed runs for the same skill while keeping
+#     unmatched legacy single-row or aborted start rows
+FILTERED="$(awk -F'"' -v cutoff="$CUTOFF" '
+  /"ts":"/ && /"skill":"/ {
+    if (/"event":"/) next
+    if (/"event_type":"/ && !/"event_type":"skill_run"/) next
+    ts = ""; skill = ""; sid_tel = ""; sid_end = ""
+    for (i = 1; i <= NF - 2; i++) {
+      if ($(i+1) ~ /^:[[:space:]]*$/) {
+        if (ts == "" && $i == "ts") ts = $(i+2)
+        else if (skill == "" && $i == "skill") skill = $(i+2)
+        else if (sid_tel == "" && $i == "session_id") sid_tel = $(i+2)
+        else if (sid_end == "" && $i == "session") sid_end = $(i+2)
       }
     }
-  ' "$JSONL_FILE")"
-else
-  # All time: include skill_run events + old-format basic events, exclude hook_fire
-  FILTERED="$(awk '/"ts":"/ && !/"event":"hook_fire"/' "$JSONL_FILE" | grep -v '"event_type":"upgrade_' 2>/dev/null || true)"
-fi
+    if (ts == "" || skill == "" || skill == "_pending_finalize") next
+    if (cutoff != "" && ts < cutoff) next
+
+    if (/"event_type":"skill_run"/) {
+      if (sid_tel != "") {
+        key = skill SUBSEP sid_tel
+        if (key in has_a) next
+        has_a[key] = 1
+      } else {
+        has_a_ts[skill SUBSEP ts] = 1
+      }
+      a_n++
+      a_line[a_n] = $0
+      a_skill[a_n] = skill
+      a_ts[a_n] = ts
+    } else if (/"outcome":/ || /"duration_s":/ || /"session":/) {
+      if (sid_end != "") {
+        key = skill SUBSEP sid_end
+        if (key in has_b) next
+        has_b[key] = 1
+      }
+      b_n++
+      b_line[b_n] = $0
+      b_skill[b_n] = skill
+      b_sid[b_n] = sid_end
+      b_ts[b_n] = ts
+    } else {
+      c_n++
+      c_line[c_n] = $0
+      c_skill[c_n] = skill
+      c_ts[c_n] = ts
+    }
+  }
+  END {
+    m = 0
+    for (i = 1; i <= a_n; i++) {
+      print a_line[i]
+      m++
+      comp_skill[m] = a_skill[i]
+      comp_ts[m] = a_ts[i]
+    }
+    for (i = 1; i <= b_n; i++) {
+      if (b_sid[i] != "" && ((b_skill[i] SUBSEP b_sid[i]) in has_a)) continue
+      if (b_sid[i] == "" && ((b_skill[i] SUBSEP b_ts[i]) in has_a_ts)) continue
+      print b_line[i]
+      m++
+      comp_skill[m] = b_skill[i]
+      comp_ts[m] = b_ts[i]
+    }
+    for (i = 2; i <= m; i++) {
+      ks = comp_skill[i]; kt = comp_ts[i]; j = i - 1
+      while (j >= 1 && comp_ts[j] > kt) {
+        comp_skill[j + 1] = comp_skill[j]
+        comp_ts[j + 1] = comp_ts[j]
+        j--
+      }
+      comp_skill[j + 1] = ks
+      comp_ts[j + 1] = kt
+    }
+    for (i = 1; i <= m; i++) {
+      best = 0
+      for (k = 1; k <= c_n; k++) {
+        if (!c_used[k] && c_skill[k] == comp_skill[i] && c_ts[k] <= comp_ts[i]) {
+          if (best == 0 || c_ts[k] >= c_ts[best]) best = k
+        }
+      }
+      if (best > 0) c_used[best] = 1
+    }
+    for (k = 1; k <= c_n; k++) {
+      if (!c_used[k]) print c_line[k]
+    }
+  }
+' "$JSONL_FILE")"
 
 if [ -z "$FILTERED" ]; then
   echo "gstack usage ($LABEL) — no skill runs found"
@@ -81,10 +156,10 @@ fi
 # Extract skill names and count
 SKILL_COUNTS="$(echo "$FILTERED" | awk -F'"' '
   /"skill":"/ {
-    for (i=1; i<=NF; i++) {
-      if ($i == "skill" && $(i+1) ~ /^:/) {
+    for (i=1; i<=NF-2; i++) {
+      if ($i == "skill" && $(i+1) ~ /^:[[:space:]]*$/) {
         skill = $(i+2)
-        counts[skill]++
+        if (skill != "") counts[skill]++
         break
       }
     }

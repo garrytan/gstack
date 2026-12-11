@@ -46,6 +46,7 @@ cause, the held files and the fix.
 | stale-push | No push for 24 hours while the drain's `drainable` count is above zero | `stale-push. Files are ready to sync but nothing has been pushed for over 24 hours. See why: <bin> --status` | The waiting reason `--status` names (a coupled group waiting for a consistent generation, a `git add` failure) |
 | case-collision | `case_names` is set: artifact paths differ only by letter case, so the drain holds queued files under them | `case-collision held=<N> names=<names>. Artifact paths differ only by letter case, which a Mac or Windows disk stores as one file; sync holds <N> queued file(s) under them and syncs everything else. Repair: https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#artifact-case-collision. See the paths: <bin> --status` | Keep one spelling: the manual repair in [troubleshooting](troubleshooting.md#artifact-case-collision) |
 | stale-drain | `last_drain_at` older than 24 hours while the queue holds records | `stale-drain. The sync has not run for over 24 hours while files wait in the queue. See why: <bin> --status` | If no gstack process is running, remove `~/.gstack/.brain-sync.lock.d`, then run `<bin> --once` |
+| `pull_failed` | The daily artifacts pull could not complete its fetch or fast-forward merge | `pull_failed. The daily artifacts pull could not complete; it retries at skill start. See the cause: <bin> --status (retry: <bin> --pull)` | Run `<bin> --status` for the cause, fix remote access or branch divergence, then retry with `<bin> --pull` |
 
 `<bin>` is the absolute path, for example
 `~/.claude/skills/gstack/bin/gstack-brain-sync`. The source of truth is the
@@ -462,6 +463,39 @@ gbrain sync --source <id>
 /sync-gbrain
 ```
 If it stays at zero, re-register the source with `gstack-gbrain-source-wireup`.
+
+---
+
+## `artifacts not pushed (push_failed: ...; details: gstack-brain-sync --status)`
+
+**Problem.** `/sync-gbrain`'s brain-sync stage is `ERR`.
+
+**Cause.** The artifacts push failed, was blocked, or stopped before
+committing (`push_failed`, `blocked` or `error`). The commits and queue are
+kept and retried. A failed push stays `push_failed` until a push succeeds,
+even when later runs have nothing new to commit. Before this release the
+stage read only the exit code and said "curated artifacts pushed".
+
+**Fix.** Run `gstack-brain-sync --status` and follow the fix its message
+names (usually `gh auth status`, or a merge conflict to resolve in
+`~/.gstack`).
+
+---
+
+## `BRAIN_SYNC: dropped <N> queued record(s) with a malformed path`
+
+**Problem.** A queued sync record named an absolute path, or a path with an
+empty, `.` or `..` component, such as `projects//timeline.jsonl` from a
+skill started where the project slug was empty (the working directory `/`).
+
+**Cause.** Git stages such a path under another spelling, so the drain used
+to refuse the whole batch and every later record waited behind it. The drain
+now drops the record, syncs the rest, and lists the dropped paths in
+`~/.gstack/.brain-sync-drops.json`. `gstack-brain-enqueue` refuses these
+paths, so new ones are not queued.
+
+**Fix.** Nothing to do. A stray `~/.gstack/projects/timeline.jsonl` left by
+such a run is local only and can be deleted.
 
 ---
 

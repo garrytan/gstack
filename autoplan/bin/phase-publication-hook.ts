@@ -59,7 +59,7 @@ export const SCHEMA_STRIPPED: Record<string, readonly string[]> = { Agent: ['run
 /** The reviewer dispatch input the guard accepts; snapshot manifests are unchanged by it. */
 export const AGENT_KEYS: readonly string[] = ['prompt', 'description', 'subagent_type', 'run_in_background'];
 /** The newest Claude Code release the pinned PTY runs and the schema canary have checked. */
-export const CHECKED_CLAUDE_CODE = '2.1.292';
+export const CHECKED_CLAUDE_CODE = '2.1.326';
 /**
  * Claude records the model's raw input in the journal but hands PreToolUse its
  * schema-parsed form: file_path resolved (C:\x/y becomes C:\x\y) and keys the
@@ -127,15 +127,19 @@ function driver(file: unknown, cwd: string, root: string): Phase | undefined {
   const phase = phaseName(file, cwd);
   if (!phase) return;
   const requested = requestedPath(cwd, file as string), base = path.basename(requested);
-  const canonical = path.join(root, 'autoplan', 'sections', base), actual = fs.realpathSync(requested);
-  if (samePath(fs.realpathSync(canonical), canonical)) {
-    if (samePath(actual, canonical)) return phase;
+  const canonical = path.join(root, 'autoplan', 'sections', base);
+  const real = (p: string): { path?: string; code?: string } => { try { return { path: fs.realpathSync(p) }; } catch (e) { return { code: (e as NodeJS.ErrnoException)?.code }; } };
+  const canonicalReal = real(canonical), actual = real(requested);
+  if (canonicalReal.path && samePath(canonicalReal.path, canonical)) {
+    if (actual.path && samePath(actual.path, canonical)) return phase;
     // setup serves the gbrain :user render (#2569) from exactly one render root,
     // whose section links point back into it. That render is this installation
     // only at its exact path and only with the install's bytes after that rewrite.
     const render = userRenderRoot();
-    if (render && samePath(actual, path.join(render, 'autoplan', 'sections', base)) &&
-        read(actual) === renderSectionBase(read(canonical), render)) return phase;
+    if (actual.path && render && samePath(actual.path, path.join(render, 'autoplan', 'sections', base)) &&
+        read(actual.path) === renderSectionBase(read(canonical), render)) return phase;
+    if (actual.code === 'ENOENT' || actual.code === 'ENOTDIR')
+      return fail('foreign_install', { cause: `the requested path ${requested} does not exist; read this installation's section file at ${canonical}` });
   }
   return fail('foreign_install');
 }
@@ -471,7 +475,15 @@ function requirePublication(phase: Phase, entryOrder: number, entered: Event[], 
   if (current) verifyCloseEdits(entered, closeOrder, init, cwd);
   const reports = entered.filter((e): e is Event & { kind: 'message' } => e.kind === 'message' && e.order > closeOrder &&
     autoplanPhaseCompletions({ status: 'ready', calls: [], assistantMessages: [e] }, 0).some(hit => hit.phase === number[phase]));
-  if (!reports.length) fail('publication_missing', { phase: number[phase] });
+  if (!reports.length) {
+    // A no-op publish whose message carries no visible text published nothing:
+    // its report went into reasoning, which the journal never shows (GST-3062).
+    const noops = entered.filter(e => e.kind === 'use' && e.order > closeOrder && e.name === 'Bash' &&
+      typeof e.input?.command === 'string' && /^\s*true\s+autoplan-published\b/.test(e.input.command));
+    if (noops.length && !noops.some(use => entered.some(e => e.kind === 'message' && sameMessage(e, use))))
+      fail('publication_not_visible', { phase: number[phase] });
+    fail('publication_missing', { phase: number[phase] });
+  }
   if (!flush) return;
   // Text in the same assistant message as a guarded call can be invisible to
   // PreToolUse. A report counts only when it is outside the journaled current

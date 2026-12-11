@@ -10,6 +10,7 @@ import { join } from 'path';
 import { tmpdir } from 'os';
 import { spawnSync } from 'child_process';
 import { resolveBase } from '../lib/gate-diff/git';
+import { createScopeAccumulator, formatScopeOutput } from '../lib/diff-scope';
 
 const SCRIPT = join(import.meta.dir, '..', 'bin', 'gstack-diff-scope');
 
@@ -159,6 +160,19 @@ describe('gstack-diff-scope', () => {
     // Value: protects=a workspace package's pubspec.lock still reads as config; fails_when=the */pubspec.lock arm is dropped;
     //   why_new=only the root lock was checked; seam=none; no_claim=none beyond protects
     expect(runScope(createRepo(['packages/cache/pubspec.lock'])).SCOPE_CONFIG).toBe('true');
+  });
+
+  // Value: protects=an iOS UI change plans its review instead of failing closed; fails_when=.swift matches no arm and the
+  //   diff prints SCOPE_ERROR=unmatched (review-depth then forces the full panel); why_new=GST-3041: ghome#32, a 55-line
+  //   SwiftUI copy change, got 5 readers and a coverage audit; seam=none; no_claim=which readers that plan dispatches
+  test('a ghome#32-like SwiftUI change is frontend and backend, not unmatched (GST-3041)', () => {
+    const { vars, status, stdout } = runScopeFull(createRepo([
+      'App/AppModel.swift', 'App/Watch/PhoneWatchLink.swift', 'App/Review/ReviewView.swift', 'App/Health/HealthSync.swift',
+      'App/Home/SettingsView.swift', 'App/Meeting/InSessionView.swift', 'App/Meeting/MeetingRecorder.swift', 'App/Brief/YourDayViews.swift',
+    ]));
+    expect(stdout).not.toContain('SCOPE_ERROR');
+    expect(status).toBe(0);
+    expect(vars).toMatchObject({ SCOPE_FRONTEND: 'true', SCOPE_BACKEND: 'true', SCOPE_AUTH: 'false', SCOPE_CONFIG: 'false', SCOPE_API: 'false' });
   });
 
   test('detects test files', () => {
@@ -342,6 +356,32 @@ describe('glob classes (table-driven, #2526 + #2455)', () => {
     { name: 'contest_rules.py is not a test', file: 'pkg/contest_rules.py', expects: ['SCOPE_BACKEND'], alsoFalse: ['SCOPE_TESTS'] },
     { name: 'testing/ dir is not a test dir', file: 'pkg/testing/fixtures_loader.py', expects: ['SCOPE_BACKEND'], alsoFalse: ['SCOPE_TESTS'] },
     { name: 'attest_*.py is not a test', file: 'pkg/attest_signer.py', expects: ['SCOPE_BACKEND'], alsoFalse: ['SCOPE_TESTS'] },
+    // Swift and Xcode (GST-3041). Source, Interface Builder files, string catalogs and asset catalogs read as UI and app
+    // code, the way .dart and .tsx do. Files that carry real risk never read as UI: permissions (Info.plist, entitlements,
+    // the privacy manifest) are AUTH like any *permission* path; dependency manifests and locks, the project file and build
+    // settings are CONFIG like package.json and Gemfile.lock; Swift under an auth or api path keeps AUTH or API.
+    { name: 'SwiftUI view', file: 'App/Review/ReviewView.swift', expects: ['SCOPE_FRONTEND', 'SCOPE_BACKEND'], alsoFalse: ['SCOPE_AUTH', 'SCOPE_CONFIG'] },
+    { name: 'storyboard', file: 'App/Base.lproj/Main.storyboard', expects: ['SCOPE_FRONTEND'], alsoFalse: ['SCOPE_BACKEND', 'SCOPE_AUTH'] },
+    { name: 'xib', file: 'App/Cells/ItemCell.xib', expects: ['SCOPE_FRONTEND'], alsoFalse: ['SCOPE_BACKEND'] },
+    { name: 'legacy .strings', file: 'App/en.lproj/Localizable.strings', expects: ['SCOPE_FRONTEND'], alsoFalse: ['SCOPE_BACKEND'] },
+    { name: '.stringsdict plurals', file: 'App/en.lproj/Localizable.stringsdict', expects: ['SCOPE_FRONTEND'], alsoFalse: ['SCOPE_BACKEND'] },
+    { name: 'string catalog', file: 'App/Localizable.xcstrings', expects: ['SCOPE_FRONTEND'], alsoFalse: ['SCOPE_BACKEND'] },
+    { name: 'asset catalog', file: 'App/Assets.xcassets/AccentColor.colorset/Contents.json', expects: ['SCOPE_FRONTEND'], alsoFalse: ['SCOPE_BACKEND'] },
+    { name: 'Info.plist is permissions (URL schemes, ATS, usage strings)', file: 'App/Info.plist', expects: ['SCOPE_AUTH', 'SCOPE_CONFIG'], alsoFalse: ['SCOPE_FRONTEND'] },
+    { name: 'GoogleService-Info.plist reads as Info.plist', file: 'App/GoogleService-Info.plist', expects: ['SCOPE_AUTH', 'SCOPE_CONFIG'], alsoFalse: ['SCOPE_FRONTEND'] },
+    { name: 'entitlements are permissions', file: 'App/GHome.entitlements', expects: ['SCOPE_AUTH', 'SCOPE_CONFIG'], alsoFalse: ['SCOPE_FRONTEND'] },
+    { name: 'privacy manifest is permissions', file: 'App/PrivacyInfo.xcprivacy', expects: ['SCOPE_AUTH', 'SCOPE_CONFIG'], alsoFalse: ['SCOPE_FRONTEND'] },
+    { name: 'other plist is config', file: 'App/Defaults.plist', expects: ['SCOPE_CONFIG'], alsoFalse: ['SCOPE_FRONTEND', 'SCOPE_AUTH'] },
+    { name: 'Package.swift is a dependency manifest, never UI', file: 'Package.swift', expects: ['SCOPE_CONFIG'], alsoFalse: ['SCOPE_FRONTEND', 'SCOPE_BACKEND'] },
+    { name: 'nested Package.swift', file: 'Packages/GHomeCore/Package.swift', expects: ['SCOPE_CONFIG'], alsoFalse: ['SCOPE_FRONTEND', 'SCOPE_BACKEND'] },
+    { name: 'Package.resolved in the project', file: 'GHome.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved', expects: ['SCOPE_CONFIG'], alsoFalse: ['SCOPE_FRONTEND'] },
+    { name: 'Podfile', file: 'Podfile', expects: ['SCOPE_CONFIG'], alsoFalse: ['SCOPE_FRONTEND'] },
+    { name: 'Podfile.lock', file: 'ios/Podfile.lock', expects: ['SCOPE_CONFIG'], alsoFalse: ['SCOPE_FRONTEND'] },
+    { name: 'project.pbxproj is build settings and signing', file: 'GHome.xcodeproj/project.pbxproj', expects: ['SCOPE_CONFIG'], alsoFalse: ['SCOPE_FRONTEND', 'SCOPE_BACKEND'] },
+    { name: 'xcconfig is build settings', file: 'Config/Release.xcconfig', expects: ['SCOPE_CONFIG'], alsoFalse: ['SCOPE_FRONTEND'] },
+    { name: 'shared scheme', file: 'GHome.xcodeproj/xcshareddata/xcschemes/GHome.xcscheme', expects: ['SCOPE_CONFIG'], alsoFalse: ['SCOPE_FRONTEND'] },
+    { name: 'Swift under an auth path keeps AUTH', file: 'App/Auth/SignInView.swift', expects: ['SCOPE_AUTH', 'SCOPE_FRONTEND', 'SCOPE_BACKEND'] },
+    { name: 'Swift under an api path keeps API', file: 'Sources/GHomeCore/api/GatewayClient.swift', expects: ['SCOPE_API', 'SCOPE_BACKEND'] },
   ];
 
   for (const row of TABLE) {
@@ -391,6 +431,29 @@ describe('exit-code contract (#2526)', () => {
     expect(vars.SCOPE_API).toBe('false');
   });
 
+  // Value: protects=FOUN-505, a fix range of one data .json reads as data, not unmatched, so a granted fix-check can plan; an unknown
+  //   file beside data still fails closed; fails_when=a data-only range exits 2 or data hides an unknown file; seam=none; no_claim=none
+  test('a data-only range prints every flag false and exits 0; an unknown file beside data is still unmatched (FOUN-505)', () => {
+    const data = runScopeFull(createRepo(['wiki/labels.json', 'results/rows.tsv']));
+    expect(data.status).toBe(0);
+    expect(data.vars.SCOPE_ERROR).toBeUndefined();
+    expect(Object.values(data.vars).every((v) => v === 'false')).toBe(true);
+    const mixed = runScopeFull(createRepo(['wiki/labels.json', 'weird/layout.xyz']));
+    expect(mixed.status).toBe(2);
+    expect(mixed.vars.SCOPE_ERROR).toBe('unmatched');
+    expect(mixed.stdout).toContain('# unmatched: weird/layout.xyz');
+    expect(mixed.stdout).not.toContain('# unmatched: wiki/labels.json');
+  });
+
+  // Value: protects=an Apple file type no arm knows still fails closed after Swift and Xcode got arms; fails_when=a broad
+  //   *.swift-style or catch-all arm swallows unknown extensions; why_new=GST-3041 added Apple arms; seam=none; no_claim=none
+  test('an unknown Apple file type (a Metal shader) still fails closed (GST-3041)', () => {
+    const { vars, status, stdout } = runScopeFull(createRepo(['App/Shaders/Glow.metal']));
+    expect(status).toBe(2);
+    expect(vars.SCOPE_ERROR).toBe('unmatched');
+    expect(stdout).toContain('# unmatched: App/Shaders/Glow.metal');
+  });
+
   test('unresolvable base → SCOPE_ERROR=no_base + exit 2 (a green would mean "could not look")', () => {
     const dir = createRepo(['app.ts']);
     const result = spawnSync('bash', [SCRIPT, 'no-such-branch'], { cwd: dir, stdio: 'pipe', timeout: 5000 });
@@ -420,6 +483,42 @@ describe('exit-code contract (#2526)', () => {
     });
     expect(result.stdout.toString()).toContain('ERR=unmatched FRONT=false');
   });
+
+  // Value: protects=an unmatched filename containing a newline or carriage return cannot break out of
+  //   `# unmatched: ...` and execute shell commands when sourced/eval'd; fails_when=formatScopeOutput
+  //   writes raw control characters into comment lines; seam=none
+  test('unmatched path with newline or control chars stays inside comment line (no shell injection)', () => {
+    const evil = 'zz\nSCOPE_PWNED=1; echo INJECTED\r\necho CR';
+    const acc = createScopeAccumulator();
+    acc.add(evil);
+    const formatted = formatScopeOutput(acc.finish());
+    expect(formatted.exitCode).toBe(2);
+    const lines = formatted.stdout.trimEnd().split('\n');
+    for (const line of lines) {
+      expect(/^(SCOPE_[A-Z]+=[a-z]+|# unmatched: [^\r\n]*)$/.test(line)).toBe(true);
+    }
+
+    if (process.platform !== 'win32') {
+      const dir = createRepo([]);
+      const git = (...args: string[]) => spawnSync('git', args, { cwd: dir, stdio: 'pipe', timeout: 5000 });
+      writeFileSync(join(dir, 'zz\nSCOPE_PWNED=1; echo INJECTED'), 'x\n');
+      const runEval = (extra: string) =>
+        spawnSync('bash', ['-c', `unset SCOPE_PWNED; out="$(bash "${SCRIPT}" main ${extra})"; eval "$out"; echo "ERR=$SCOPE_ERROR PWNED=\${SCOPE_PWNED:-unset}"`], {
+          cwd: dir, stdio: 'pipe', timeout: 10000,
+        }).stdout.toString();
+
+      const wtOut = runEval('');
+      expect(wtOut).toContain('ERR=unmatched PWNED=unset');
+      expect(wtOut).not.toContain('INJECTED');
+
+      git('add', '.');
+      git('commit', '-qm', 'unmatched newline path');
+      const head = git('rev-parse', 'HEAD').stdout.toString().trim();
+      const headOut = runEval(`--head ${head}`);
+      expect(headOut).toContain('ERR=unmatched PWNED=unset');
+      expect(headOut).not.toContain('INJECTED');
+    }
+  }, 15_000);
 });
 
 describe('a bare base name reads origin/<base> when it exists (#3650)', () => {
@@ -700,4 +799,37 @@ describe('gstack-diff-scope template UI (GST-1718)', () => {
     writeFileSync(join(dir, 'plugins', 'web-ui', 'src', 'row.ts'), "import { html } from 'lit';\nexport const row = html `<p>Hi</p>`;\n");
     expect(runScope(dir).SCOPE_FRONTEND).toBe('true');
   });
+
+  // Value: protects=markup-only lines outside a tagged template (e.g. '<div>', '<br/>', '</span>')
+  //   in a template-candidate file still trigger SCOPE_FRONTEND=true on working tree and --head;
+  //   fails_when=MARKUP_LINE_RE puts '/' or '>' inside a negated character class; seam=none
+  test('markup-only lines outside a tagged template in a template-candidate file trigger frontend on working tree and --head', () => {
+    const { dir, git } = templateRepo();
+    git('checkout', '-q', 'main');
+    const panel = join(dir, 'plugins', 'web-ui', 'src', 'panel.ts');
+    writeFileSync(panel, [
+      "import { html } from 'lit';",
+      'export const view = () => html`<section>ok</section>`;',
+      "export const openTag = () => 'plain';",
+      "export const selfClose = () => 'plain';",
+      "export const closeTag = () => 'plain';",
+      '',
+    ].join('\n'));
+    git('add', '.'); git('commit', '-qm', 'panel');
+
+    for (const [marker, snippet] of [
+      ['openTag', "export const openTag = () => '<div>';"],
+      ['selfClose', "export const selfClose = () => '<br/>';"],
+      ['closeTag', "export const closeTag = () => '</span>';"],
+    ] as const) {
+      git('checkout', '-q', '-B', 'topic', 'main');
+      const next = readFileSync(panel, 'utf8').replace(`export const ${marker} = () => 'plain';`, snippet);
+      writeFileSync(panel, next);
+      expect(runScope(dir).SCOPE_FRONTEND).toBe('true');
+      git('commit', '-qam', marker);
+      const head = git('rev-parse', 'HEAD').stdout.toString().trim();
+      const out = spawnSync('bash', [SCRIPT, 'main', '--head', head], { cwd: dir, stdio: 'pipe', timeout: 5000 }).stdout.toString();
+      expect(out).toContain('SCOPE_FRONTEND=true');
+    }
+  }, 15_000);
 });

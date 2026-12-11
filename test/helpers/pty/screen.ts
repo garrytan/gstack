@@ -431,24 +431,52 @@ export function screenPanelEnd(visible: string): { end: 'refusal' | 'api_error';
 }
 
 /** The CLI's end-of-turn line, e.g. "✻ Cooked for 24s · done 12:46 AM" (spaces may collapse in the PTY text). */
-const TURN_DONE_RE = /✻[ \t]*\p{L}[\p{L}'’-]*[ \t]*for[ \t]*(?=\d)(?:\d+h[ \t]*)?(?:\d+m[ \t]*)?(?:\d+s)?[ \t]*·[ \t]*done[^\n]*/gu;
+export const TURN_DONE_RE = /✻[ \t]*\p{L}[\p{L}'’-]*[ \t]*for[ \t]*(?=\d)(?:\d+h[ \t]*)?(?:\d+m[ \t]*)?(?:\d+s)?[ \t]*·[ \t]*done[^\n]*/gu;
 /** An empty input prompt and its known idle footers, nothing else. The plan-mode footer is idle only
  *  without its running "esc to interrupt" segment (run 40851840940, plan-devex-finding-floor). */
 const IDLE_PROMPT_RE = /^[\s─]*❯[\s─]*(?:(?:(?:⏸[ \t]*plan[ \t]*mode[ \t]*on[ \t]*\(shift\+tab[ \t]*to[ \t]*cycle\)[ \t]*·[ \t]*)?←[ \t]*for[ \t]*agents|\?[ \t]*for[ \t]*shortcuts)[\s─]*)*$/;
+
+const INK_CHROME_LINE_RE =
+  /^(?:[❯─\s]+|\?[ \t]*for[ \t]*shortcuts|←[ \t]*for[ \t]*agents|⏸[ \t]*plan[ \t]*mode[ \t]*on[^\n]*|esc[ \t]*to[ \t]*interrupt(?:[ \t]*·[ \t]*←[ \t]*for[ \t]*agents)?|[◐◑●○][ \t]*(?:low|medium|high)[ \t]*·[ \t]*\/effort|⎿[ \t]*Tip:[^\n]*|[✻✶✳✢✽*·][^\n]*(?:…|thinking|thought|tokens)[^\n]*)$/iu;
+
+/** Return the turn-terminating public API Error line, ignoring explicit Retrying lines or earlier errors superseded by a non-chrome assistant turn. */
+function terminalTurnApiError(turn: string): string | undefined {
+  const matches = [...turn.matchAll(new RegExp(`${API_ERROR_PANEL.source}[^\\n]*`, 'gi'))];
+  const last = matches.at(-1);
+  if (!last || last.index === undefined) return undefined;
+  const line = last[0].trim();
+  if (/\bRetrying[ \t]+in[ \t]+\d+[ \t]+seconds?\b/i.test(line)) return undefined;
+  const after = turn.slice(last.index + last[0].length);
+  const trailing = after
+    .split('\n')
+    .map(l => l.trim())
+    .filter(l => l && !INK_CHROME_LINE_RE.test(l));
+  const recovered = trailing.some(l => {
+    if (/\bRetrying[ \t]+in[ \t]+\d+[ \t]+seconds?\b/i.test(l)) return true;
+    if (/^[●⏺]/.test(l) && !API_ERROR_PANEL.test(l)) return true;
+    const withoutUrls = l.replace(/https?:\/\/\S+/gi, '');
+    return /(?:^|[\s:;.,])(?:[-*•][ \t]*)?[A-D]\)/.test(withoutUrls);
+  });
+  return recovered ? undefined : line;
+}
 
 /**
  * The CLI ended its turn and sits at an empty prompt: the last end-of-turn
  * line is followed only by the prompt and an idle footer. A spinner, menu,
  * background task or any other text after it means the turn is not idle.
- * Returns that line and the last public API Error panel line of the same turn.
+ * Returns that line and the turn-terminating public API Error panel line, if any.
  */
 export function idleTurnEnd(visible: string): { done: string; apiError?: string } | null {
-  const text = visible.replace(/\x1b?\[\?25[lh]/g, '').replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ');
-  const turns = [...text.matchAll(TURN_DONE_RE)];
+  const text = stripAnsi(visible)
+    .replace(/\x1b?\[\?[\d;]*[a-zA-Z]/g, '')
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/\u00a0/g, ' ');
+  const turns = [...text.matchAll(new RegExp(TURN_DONE_RE.source, TURN_DONE_RE.flags))];
   const done = turns.at(-1);
   if (!done || !IDLE_PROMPT_RE.test(text.slice(done.index + done[0].length))) return null;
   const previous = turns.at(-2);
   const turn = text.slice(previous ? previous.index + previous[0].length : 0, done.index);
-  const apiError = [...turn.matchAll(new RegExp(`${API_ERROR_PANEL.source}[^\\n]*`, 'gi'))].at(-1)?.[0].trim();
+  const apiError = terminalTurnApiError(turn);
   return { done: done[0].trim(), ...(apiError ? { apiError: apiError.slice(0, 300) } : {}) };
 }

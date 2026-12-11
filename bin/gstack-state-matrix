@@ -20,7 +20,7 @@
  * (lib/review-scope.ts mapStateMatrixOutput) and `STATE_MATRIX_FINDINGS:` on
  * stderr. Logic: lib/state-matrix.ts.
  */
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from '../lib/spawn-sync';
 import { shellArg } from '../lib/run-evidence';
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -60,7 +60,7 @@ function detect(rest: string[]): number {
   const base = resolveBaseBranch(repoRoot, flag(rest, '--base'));
   const diffBase = flag(rest, '--diff-base');
   if ((rest.includes('--diff-base') && diffBase === undefined) || diffBase === '' || (diffBase !== undefined && (diffBase.startsWith('-') || /[\s\u0000-\u001f\u007f-\u009f]/.test(diffBase)))) { process.stderr.write(`gstack-state-matrix: --diff-base ${JSON.stringify(diffBase ?? '')} is not a usable ref\n`); return EXIT.usage; }
-  const mb = diffBase ?? git(['merge-base', `origin/${base}`, 'HEAD'], repoRoot).out.trim();
+  const mb = diffBase ?? (git(['merge-base', `origin/${base}`, 'HEAD'], repoRoot).out.trim() || git(['merge-base', base, 'HEAD'], repoRoot).out.trim());
   const diff = mb ? git(['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-textconv', '--unified=0', '--no-color', mb], repoRoot) : { ok: false, out: '' };
   if (!diff.ok) { process.stdout.write(`SCOPE_STATE_MACHINE=false\n# no merge base with origin/${base}; run: git fetch origin ${shellArg(base)}\n`); return EXIT.usage; }
   const { detected, hits } = detectStateMachine(addedLines(diff.out));

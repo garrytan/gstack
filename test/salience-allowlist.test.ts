@@ -9,6 +9,12 @@
  */
 
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { bunIsolationArgs } from '../lib/bun-isolation';
 import { SALIENCE_DEFAULT_ALLOWLIST } from '../scripts/brain-cache-spec';
 
 const ORIGINAL_ENV = process.env.GSTACK_SALIENCE_ALLOWLIST;
@@ -84,6 +90,60 @@ describe('salience allowlist gate', () => {
     const list = mod.getSalienceAllowlist();
     expect(list.length).toBeGreaterThan(0);
   });
+
+  function runGetSalienceInChild(tmpHome: string): ReadonlyArray<string> {
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (v !== undefined) env[k] = v;
+    }
+    env.HOME = tmpHome;
+    env.USERPROFILE = tmpHome;
+    delete env.GSTACK_SALIENCE_ALLOWLIST;
+    const cacheUrl = pathToFileURL(join(import.meta.dir, '..', 'bin', 'gstack-brain-cache')).href;
+    const res = spawnSync(
+      process.execPath,
+      [
+        ...bunIsolationArgs(),
+        '-e',
+        `const mod = await import(${JSON.stringify(cacheUrl)}); console.log(JSON.stringify(mod.getSalienceAllowlist()));`,
+      ],
+      { env, encoding: 'utf-8', timeout: 15_000 },
+    );
+    expect(res.status, res.stderr || res.error?.message || '').toBe(0);
+    return JSON.parse(res.stdout.trim());
+  }
+
+  test('getSalienceAllowlist reads comma-separated override from gstack-config via runScriptSync', () => {
+    const tmpHome = mkdtempSync(join(tmpdir(), 'gstack-salience-home-'));
+    try {
+      const binDir = join(tmpHome, '.claude', 'skills', 'gstack', 'bin');
+      mkdirSync(binDir, { recursive: true });
+      writeFileSync(
+        join(binDir, 'gstack-config'),
+        '#!/usr/bin/env bash\nif [ "$1" = "get" ] && [ "$2" = "salience_allowlist" ]; then\n  printf "work/, team/ , docs/\\n"\nfi\n',
+        { mode: 0o755 },
+      );
+      expect(runGetSalienceInChild(tmpHome)).toEqual(['work/', 'team/', 'docs/']);
+    } finally {
+      rmSync(tmpHome, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  test('getSalienceAllowlist falls back to defaults when gstack-config exits non-zero', () => {
+    const tmpHome = mkdtempSync(join(tmpdir(), 'gstack-salience-home-'));
+    try {
+      const binDir = join(tmpHome, '.claude', 'skills', 'gstack', 'bin');
+      mkdirSync(binDir, { recursive: true });
+      writeFileSync(
+        join(binDir, 'gstack-config'),
+        '#!/usr/bin/env bash\nexit 1\n',
+        { mode: 0o755 },
+      );
+      expect(runGetSalienceInChild(tmpHome)).toEqual(SALIENCE_DEFAULT_ALLOWLIST);
+    } finally {
+      rmSync(tmpHome, { recursive: true, force: true });
+    }
+  }, 15_000);
 
   test('default allowlist contains nothing sensitive', async () => {
     const sensitivePrefixes = ['personal', 'family', 'therapy', 'reflection', 'private', 'medical', 'health'];

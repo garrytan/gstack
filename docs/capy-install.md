@@ -30,7 +30,9 @@ the root they checked.
 ## Reviewer machines: `--for review-voice`
 
 A dispatched reviewer (an /autoplan voice, a second opinion) reads a plan and
-reports; it runs no workflow. `--for review-voice` gives its machine a real
+reports; it runs no workflow (`--for first-use` and `--for gstack-first-use`
+are aliases for this profile in the bootstrapper, `bin/gstack-capy-install`
+and `bin/gstack-capy-session`). `--for review-voice` gives its machine a real
 trailer in seconds: a clone when absent (an existing checkout is used as it
 is, unless it is below the supported minimum), Bun at gstack's own supported
 minimum (the project's pins are not applied, since no repo tests run there; the
@@ -157,7 +159,7 @@ there is refused with the usual `--for <skill>` fix.
    workflow lease of the
    current run or a live eval run (gstack-detach's
    `~/.gstack/locks/gstack-evals.lock`, probed with `flock`, else python3 or
-   perl) defers every self-upgrade (`UPGRADE_BUSY`). So does a /ship or review
+   perl) defers every self-upgrade (`UPGRADE_BUSY`). So does a /gstack-ship or review
    run open on the state root, whatever the lease's age (GST-1677): a
    ship-budget ledger (`<state root>/ship-runs/<run>/budget.json`) with no
    `closed_at` that was written in the last 6 hours, or a review start
@@ -226,11 +228,11 @@ self-upgrade, refuses with [UPGRADE_BUSY](troubleshooting.md#upgrade-busy)
 while a lease held by a live process outside its own chain exists, naming each
 holder as `pid <p> (<age>m <command>)`. The install-mode self-upgrade also
 defers while its own chain holds a live lease under 120 minutes old. An install
-run from inside a workflow (/ship's docs step running `install.sh --for
+run from inside a workflow (/gstack-ship's docs step running `install.sh --for
 document-release`, #3571) prints `SELF_UPGRADE: skipped (a gstack run in this
 session holds a workflow lease on this installation: ... (UPGRADE_BUSY))`,
 leaves the checkout where the run started and stays ok with `behind=`. Each
-`gstack-skill-start` renews the lease and records its `SESSION_ID` as an open run; `gstack-skill-end` closes that run, and a lease whose runs are all closed is idle and blocks nothing, so a finished /ship no longer holds the upgrade back (GST-1205). Each run counts for 120 minutes from its own start, whatever other sessions renew. A lease with no recorded run (written without `--run`, or by an older gstack) counts as before. On Capy the leased pid is the machine's
+`gstack-skill-start` renews the lease and records its `SESSION_ID` as an open run; `gstack-skill-end` closes that run, and a lease whose runs are all closed is idle and blocks nothing, so a finished /gstack-ship no longer holds the upgrade back (GST-1205). Each run counts for 120 minutes from its own start, whatever other sessions renew. A lease with no recorded run (written without `--run`, or by an older gstack) counts as before. On Capy the leased pid is the machine's
 long-lived `capy-server`, so the deferral ends when the lease turns 120
 minutes old, not when the process exits. Every session on the machine runs
 under that same `capy-server`, so `bin/gstack-upgrade` run by hand also
@@ -254,9 +256,11 @@ by rename, prune) and reclaim (reread, then delete only the record judged
 stale) run under one lock in the lease directory, a `.lock` directory whose
 `owner` file names its holder's pid and start identity, so a renewal is never
 deleted and a live lease never disappears from a concurrent scan. The lock is a
-directory because `mkdir` is atomic on every host, while Git Bash on Windows
-cannot `ln -s` to a target that does not exist (#3330). A taker publishes a
-claim before its `mkdir` and renames it in as the owner after, so an ownerless
+directory taken with `gstack_lock_take` (`bin/gstack-lock.sh`), which creates
+the `owner` file with O_EXCL, because `mkdir`'s exit status is no lock on
+Ubuntu 26.04's uutils `mkdir` and Git Bash on Windows cannot `ln -s` to a
+target that does not exist (#3330). A taker publishes a claim before its
+`mkdir` and removes it only after its owner file is written, so an ownerless
 lock is broken only once no claimant lives and the lock is at least 2 s old
 and unchanged while checked, which keeps a taker between its two steps safe.
 A claim that records no start identity is abandoned after 2 minutes, so a
@@ -277,7 +281,7 @@ holds the lock, or it cannot be taken at all, `touch` exits 3 without writing
 keeps the lease. `bin/gstack-lease list` shows `alive|idle|dead|stale`, and
 `GSTACK_UPGRADE_FORCE=1` overrides. `bin/gstack-lease open --run <id> [--pid <p> | --from <pid>]`
 answers for one run (exit 0 while it is open on a live holder);
-`gstack-ship-preflight` opens /ship runs on the project checkout's own lease and
+`gstack-ship-preflight` opens /gstack-ship runs on the project checkout's own lease and
 uses it to refuse a base merge under an open run
 ([troubleshooting](troubleshooting.md#ship-preflight-run-open)).
 
@@ -353,7 +357,12 @@ uses it to refuse a base merge under an open run
    whatever node the launch PATH gives, and a Node mismatch names the node it
    read and the installer command that fixes it.
 3. `./setup --host claude --no-prefix`, then `./setup --host codex --model
-   gpt-6-astra`, both with `--no-browser`. Skipped when this exact HEAD was set
+   <astra>`, both with `--no-browser`, where `<astra>` is the astra row of
+   `lib/model-families.ts`. A checkout without that file (an older revision)
+   runs `./setup --host codex` without `--model`, so setup keeps its own
+   default; when the file exists but its astra row cannot be read, the
+   installer stops with `gstack: fail setup` before either setup runs.
+   Skipped when this exact HEAD was set
    up with the same hosts, model and browser flag (recorded in the git dir
    after a successful setup) and `gstack-doctor --check` passes; a warm rerun
    takes about a second. Each setup ends with its own `gstack ready (<host>)`;
@@ -372,7 +381,7 @@ uses it to refuse a base merge under an open run
    project pins one (`node_path`, `node_version`, `node_rule`), the trailer, the remote
    minimum, the launch PATH and the time. An ok run (install or `--check`) at
    the same checkout, project, HEAD and Bun as an earlier ok verdict keeps what
-   that verdict certified, so one machine stays admitted for /ship and its
+   that verdict certified, so one machine stays admitted for /gstack-ship and its
    `--for document-release` docs step (#3561): `required` becomes the union,
    pins count as planning-only only when both runs skipped them, and the
    verdict's `for` lists every workflow, comma-separated (`for=ship,document-release`;
@@ -384,8 +393,11 @@ uses it to refuse a base merge under an open run
    `<verdict>.for/<workflow>.json`, with only this run's result. When the shared
    verdict does not admit a workflow, admission and the pregate try the
    workflow's own record with the same checks, so a later install for another
-   workflow on a shared machine (a /ship docs child resolving another Bun, or a
-   failed child install) never drops /ship's admission (GST-1233). A new HEAD
+   workflow on a shared machine (a /gstack-ship docs child resolving another Bun, or a
+   failed child install) never drops /gstack-ship's admission (GST-1233). When a
+   reviewer's review-voice install wrote the shared verdict, admission then tries
+   /gstack-ship's own record with the same checks, so the docs audit
+   /gstack-ship launches still starts (CAPY-1). A new HEAD
    still invalidates both, and a failed `./setup` (`gstack: fail setup`)
    invalidates every workflow's record. `--check --for <workflow>` keeps the
    Bun that workflow's own record holds. The launch file and launch directory
@@ -504,7 +516,9 @@ records. `UBI_OWNER` and lane ownership records take the same full id.
 
 ## Browser
 
-The default install prints `SKIP browser (lazy; gstack-browser-ensure
+`bin/gstack-capy-install` passes `--pack full` to `./setup` on Capy cloud machines so opt-in skills such as `/browse` (`browser`), `/design-review` (`design`), and the Capy-only `/captain` (`ops`) are available automatically; on a standalone non-Capy install, bare `./setup` installs Core-10 only, so add opt-in skills with `./setup --add-include browse,design-review` (or set your active pack list with `./setup --pack browser,design`; `/captain` is only registered on Capy machines).
+
+The default Capy install prints `SKIP browser (lazy; gstack-browser-ensure
 installs on first use)` and downloads nothing. The first browser skill run
 (`/browse`, `/qa`, `/design-review`, ...) calls `bin/gstack-browser-ensure`
 from its preflight, which installs Chromium (~115 MiB, about 86 s on a Capy
@@ -527,7 +541,7 @@ GSTACK_LAUNCH_FILE: <verdict file without .json>.env
 0600, beside the verdict under the state root; the PATH prepend is idempotent).
 The file also appends the checkout's `bin/` directory to PATH, after everything
 already there and only once, so a shell that sourced only this file runs a bare
-`gstack-ship-budget` (GSTA-167: a /ship child got `command not found`, exit 127).
+`gstack-ship-budget` (GSTA-167: a /gstack-ship child got `command not found`, exit 127).
 Then it appends `crew/bin/` the same way, so the crew commands that live there
 (`gstack-release-gate`, `gstack-coauthor-trailers`; see crew/README.md) keep
 their bare names on Capy. Nothing outside this launch file puts `crew/bin/` on
@@ -535,8 +549,9 @@ PATH, so a non-Capy install never sees them.
 When the session starts from the Drive skill (a bootstrapper outside the
 checkout), the file also exports `GSTACK_PREFERENCES_FILE`, the path of
 `preferences.yaml` beside that skill's SKILL.md, which the `GSTACK_LAUNCH` line
-leaves out; `gstack-models resolve --role agent` reads it
-([your model preference](model-policy.md#your-model-preference)).
+leaves out; `gstack-models resolve --role agent` and `--role ux_design` read it
+([your model preference](model-policy.md#your-model-preference)), and
+`gstack-telemetry-tier` reads its Capy telemetry opt-in ([privacy](privacy.md)).
 The file is part of the ok verdict: a passing run that cannot write it exits 1
 with `gstack: fail launch-file — could not write the launch file <path>; fix:
 make <dir> writable, or set GSTACK_STATE_ROOT to a writable directory
@@ -554,7 +569,7 @@ verdict and its own launch file do not change, and any failure prints
 `. <that file>` at the start of a shell applies them without ever printing them,
 which is the only way to hand them to a child agent: pass the path, never the
 values. None of the assignments is a secret, but during GSTA-96's unattended
-/ship a docs-audit child re-typed them as `export $(...)`; the substitution came
+/gstack-ship a docs-audit child re-typed them as `export $(...)`; the substitution came
 back empty, the bare `export` printed the whole environment, and three API key
 values landed in its tool output. Never `export $(...)`, `env`, `printenv`, a
 bare `set` or a bare `export` in a tool fence (`test/launch-env-echo-ratchet.test.ts`
@@ -631,10 +646,11 @@ prints `CAPY: on` and a `capy-asks` block: decisions go through Capy (a crew
 thread asks its Captain, otherwise the person), plan approvals are rendered
 with `gstack-owner-brief render --captain`, answers are recorded with
 `gstack-approvals` (mirrored to the Captain's drive `approvals/` directory when the
-Captain created one, so the crew can read every lane's record), and /ship's PR body opens
+Captain created one, so the crew can read every lane's record), and /gstack-ship's PR body opens
 with before/after images (`gstack-pr-shots`), Why, Blast radius and Approvals. Every autoplan gate
 prints its cost (`GATE_SPEND:`, `GATE_REC_COST:`; `autoplan/DRIVER.md` says how to relay
-them). The guide is
+them) and `GATE_WILL_REOPEN_REVIEW:`; on `yes` the brief refuses (`CAPTAIN_BRIEF_WILL_REOPEN`)
+until a `revise` runs the next round, or `--allow-reopen` relays a real product fork. The guide is
 [`capy/skill/gstack/captain.md`](../capy/skill/gstack/captain.md);
 `GSTACK_CAPY_ASKS=0` drops the block for one session. The controller's side (the
 READY contract, merge trains, the digest, the daily flaky pass, with templates for the

@@ -19,9 +19,11 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { unregisteredSkills } from '../scripts/discover-skills';
+import { RENAMED_SKILLS, unregisteredSkills } from '../scripts/discover-skills';
+import { loadSkillPacks, resolveSkillPacks } from './skill-packs';
 import { bunIsolationArgs } from './bun-isolation';
 import { runBashSync } from './script-invocation';
+import { readConfigKey } from './state-root';
 import { frontmatterList, routerLine } from './skill-triggers';
 import { activateHook, assertHookRoot, foreignOpenclawConfig, hookChoice, hookConfig, hookFiles, hookProfile, hookRoot, inspectHook, isHookTarget, profileSkills, type HookResult } from './harness-start-hook';
 
@@ -36,9 +38,9 @@ export const BLOCK_BEGIN = '<!-- gstack:begin harness-routing -->';
 export const BLOCK_END = '<!-- gstack:end harness-routing -->';
 /** Where a Dot keeps its own skills (feder-cr/dots nanobot/dots/skills.py DOT_SKILLS_DIR). */
 export const DOT_SKILLS_DIR = '/home/dot/skills';
-export const ROUTER_DESCRIPTION = 'Use to review a diff or PR, debug a bug or failing test, QA test a site, plan or review architecture, ship a PR, audit security or write release docs. Load first for any coding task: lists every gstack skill and where to read it.';
+export const ROUTER_DESCRIPTION = 'Use to review a diff or PR, QA test a site, plan or review architecture, ship a PR, audit security or write release docs. Load first for any coding task: lists every gstack skill and where to read it.';
 /** OpenClaw hybrid mode: these task skills are listed as skills of their own; the router carries the rest. */
-export const HYBRID_SKILLS = ['review', 'qa', 'ship'];
+export const HYBRID_SKILLS = ['review', 'qa', 'ship', 'plan-eng-review'];
 /**
  * OpenClaw serves a registered skill's SKILL.md whole or refuses it ("Skill instructions cannot be partially
  * served"), with maxBytes from resolveAdaptiveReadMaxBytes: 32,768 (DEFAULT_READ_PAGE_MAX_BYTES) when the model's
@@ -233,9 +235,37 @@ function skillDirs(root: string, triggersByName = new Map<string, string[]>()): 
 }
 
 /** The skills a target's payload carries: the host render (made for this checkout as the install root) or the checkout's committed Claude render. */
-export function sourceSkills(target: Target, checkout: string, scratch: string): SkillEntry[] {
-  const off = unregisteredSkills();
-  const registered = (s: SkillEntry) => !off.includes(s.name.replace(/^gstack-/, ''));
+export function sourceSkills(target: Target, checkout: string, scratch: string, env: Env = process.env): SkillEntry[] {
+  const disabled = (readConfigKey('disabled_skills', env) ?? '').replace(/["']/g, '').split(/[\s,]+/)
+    .map(n => n.replace(/^\//, '')).filter(n => n && n !== 'gstack' && n !== 'gstack-upgrade').map(n => n.replace(/^gstack-/, '')).map(n => RENAMED_SKILLS[n] ?? n);
+  const off = [...unregisteredSkills(), ...disabled];
+  const packsRaw = env.GSTACK_SKILL_PACKS !== undefined ? env.GSTACK_SKILL_PACKS : readConfigKey('skill_packs', env);
+  const includesRaw = env.GSTACK_SKILL_INCLUDES !== undefined ? env.GSTACK_SKILL_INCLUDES : readConfigKey('skill_includes', env);
+  let allowedPackSkills: Set<string> | null = null;
+  const registryPath = path.join(checkout, 'packs', 'skill-packs.json');
+  if (fs.existsSync(registryPath)) {
+    const packs = (packsRaw ?? '').replace(/["']/g, '').split(/[\s,]+/).filter(Boolean);
+    const includes = (includesRaw ?? '').replace(/["']/g, '').split(/[\s,]+/).filter(Boolean);
+    try {
+      const registry = loadSkillPacks(checkout);
+      try {
+        const resolved = resolveSkillPacks({ registry, packs: packs.length ? packs : undefined, includes });
+        allowedPackSkills = resolved.enabledSkills;
+      } catch (err) {
+        process.stderr.write(`gstack-harness: invalid skill_packs/skill_includes (${(err as Error).message}); falling back to Core-10.\n`);
+        allowedPackSkills = resolveSkillPacks({ registry }).enabledSkills;
+      }
+    } catch (err) {
+      process.stderr.write(`gstack-harness: unreadable packs/skill-packs.json (${(err as Error).message}); falling back to Core-10.\n`);
+      allowedPackSkills = new Set(['office-hours', 'autoplan', 'plan-ceo-review', 'plan-eng-review', 'review', 'qa', 'ship', 'careful', 'freeze', 'unfreeze']);
+    }
+  }
+  const registered = (s: SkillEntry) => {
+    const canonical = s.name === 'gstack-upgrade' ? 'gstack-upgrade' : s.name.replace(/^gstack-/, '');
+    if (off.includes(s.name.replace(/^gstack-/, ''))) return false;
+    if (allowedPackSkills && canonical !== 'gstack' && canonical !== 'gstack-upgrade' && !allowedPackSkills.has(canonical)) return false;
+    return true;
+  };
   if (target.render === 'claude') return skillDirs(checkout).filter(s => s.name !== 'gstack' && registered(s));
   const out = path.join(scratch, 'render');
   fs.rmSync(out, { recursive: true, force: true });
@@ -394,7 +424,7 @@ function resolveDest(opts: RegisterOptions, id?: string): string | null {
 /** Desired files (absolute path -> bytes), the router path, the skill names the harness lists, the skills listed directly beside a router, and the skill count. */
 export function planPayload(opts: RegisterOptions, dest: string, mode: SkillsMode, scratch: string): { files: Map<string, Buffer>; router: string | null; visible: string[]; direct: string[]; skills: number } {
   const t = opts.target;
-  const skills = sourceSkills(t, opts.checkout, scratch);
+  const skills = sourceSkills(t, opts.checkout, scratch, { ...process.env, ...opts.env, GSTACK_STATE_ROOT: opts.stateRoot });
   const files = new Map<string, Buffer>();
   const copyDir = (from: string, to: string) => { for (const f of walkFiles(from)) files.set(path.join(to, path.relative(from, f)), fs.readFileSync(f)); };
   const claudeFiles = (s: SkillEntry, to: string) => {
@@ -528,7 +558,7 @@ function shellRegistry(opts: RegisterOptions, fn: string, args: string[]): boole
   return sourcedBash(opts.checkout, 'gstack-install-registry.sh', fn, args, opts.stateRoot, opts.env).status === 0;
 }
 
-interface HookPlan { on: boolean; prevOn: boolean; explicit: boolean; retry: boolean; profile: string; root: string; files: Map<string, Buffer>; note?: string; fix?: string; requested?: boolean }
+interface HookPlan { on: boolean; prevOn: boolean; explicit: boolean; byDefault: boolean; by?: string; retry: boolean; profile: string; root: string; files: Map<string, Buffer>; note?: string; fix?: string; requested?: boolean }
 
 /** The start hook for this run: whether it is on, where it goes, and its files (null for targets without a hook). */
 function hookPlan(opts: RegisterOptions, dest: string, prev: Ledger | null): HookPlan | null {
@@ -537,29 +567,32 @@ function hookPlan(opts: RegisterOptions, dest: string, prev: Ledger | null): Hoo
     if (opts.startHook) throw new HarnessError('HARNESS_HOOK_UNSUPPORTED', t.displayName + ' has no start hook');
     return null;
   }
-  const choice = hookChoice(opts.startHook, opts.env, opts.stateRoot, prev?.meta.start_hook);
+  const choice = hookChoice(opts.startHook, opts.env, opts.stateRoot, prev ? prev.meta.start_hook ?? 'off' : undefined, prev?.meta.start_hook_by);
   if ('invalid' in choice) throw new HarnessError('HARNESS_HOOK_CHOICE_INVALID', choice.invalid + ' is not on or off');
   const prevOn = prev?.meta.start_hook === 'on' && !!prev.meta.hook_root && !!prev.meta.hook_profile;
   const profile = prevOn ? prev!.meta.hook_profile : hookProfile(t.name, opts.env, opts.home);
   const root = hookRoot(t.name, profile);
-  const plan = { on: choice.on, prevOn, explicit: choice.source === 'flag', retry: prevOn && prev!.meta.hook_active === 'no', profile, root, files: new Map<string, Buffer>() };
+  const keptOld = choice.source === 'ledger' && !choice.on && !prev?.meta.start_hook_by;
+  const by = choice.on || choice.source === 'default' ? undefined : choice.source === 'ledger' ? prev?.meta.start_hook_by ?? 'before-default' : choice.source;
+  const note = keptOld ? 'off, as before: gstack now turns it on only for new registrations; turn it on: gstack-harness register ' + t.name + ' --start-hook' : undefined;
+  const plan = { on: choice.on, prevOn, explicit: choice.source === 'flag', byDefault: choice.source === 'default', by, note, retry: prevOn && prev!.meta.hook_active === 'no', profile, root, files: new Map<string, Buffer>() };
   const saved = prev?.meta.hook_root && prev.meta.hook_profile ? { profile: prev.meta.hook_profile, root: prev.meta.hook_root } : null;
   const name = t.name;
   const off = (p: HookPlan) => { if (saved) assertHookRoot(name, saved.profile, saved.root, saved.root, (code, msg) => { throw new HarnessError(code, msg); }); return p; };
   if (!choice.on) return off(plan);
-  const requested = !opts.inherit;
+  const requested = !opts.inherit && choice.source !== 'default';
   const foreign = t.name === 'openclaw' ? foreignOpenclawConfig(opts.env, profile) : '';
   const [why, fix] = dest !== profileSkills(t.name, profile) ? ['this registration uses another skills folder (' + dest + ')', 'register without --skills-dir to get the hook, or pass --no-start-hook to keep this registration without it']
     : foreign ? ['OPENCLAW_CONFIG_PATH points OpenClaw at ' + foreign + ', outside that profile', 'unset OPENCLAW_CONFIG_PATH or set it to ' + hookConfig('openclaw', profile) + ', then register again'] : ['', ''];
   if (why && (plan.explicit || !prevOn)) {
     if (plan.explicit) throw new HarnessError('HARNESS_HOOK_UNSUPPORTED', 'the start hook goes into the ' + t.displayName + ' profile ' + profile + ', and ' + why);
-    return off({ ...plan, on: false, requested, fix, note: 'off: ' + why + ' (' + choice.source + ' asked for the hook)' });
+    return off({ ...plan, on: false, by: 'refused', requested, fix, note: 'off: ' + why + ' (' + choice.source + ' asked for the hook)' });
   }
   try {
     assertHookRoot(t.name, profile, root, prevOn ? prev!.meta.hook_root : undefined, (code, msg) => { throw new HarnessError(code, msg); });
   } catch (e) {
     if (plan.explicit || prevOn || !(e instanceof HarnessError)) throw e;
-    return off({ ...plan, on: false, requested, fix: HARNESS_CODES[e.code].fix, note: 'off: ' + e.message + ' (' + choice.source + ' asked for the hook)' });
+    return off({ ...plan, on: false, by: 'refused', requested, fix: HARNESS_CODES[e.code].fix, note: 'off: ' + e.message + ' (' + choice.source + ' asked for the hook)' });
   }
   return { ...plan, files: hookFiles(t.name, root) };
 }
@@ -577,7 +610,10 @@ function finishHook(opts: RegisterOptions, hook: HookPlan | null, released: stri
   }
   const failed = activateHook(t, hook.profile, opts.env, opts.home);
   const r = inspectHook(t, hook.profile, opts.env, opts.home);
-  return { ...r, ...(failed && r.state !== 'active' && !r.detail?.startsWith(failed) ? { detail: failed + (r.detail ? '; ' + r.detail : '') } : {}), profile: hook.profile, root: hook.root, required, retried: !required };
+  const fatal = required && !hook.byDefault;
+  const detail = [hook.byDefault && !hook.prevOn ? 'on by default; turn it off: gstack-harness register ' + t + ' --no-start-hook, or gstack-config set harness_start_hook off' : '',
+    failed && r.state !== 'active' && !r.detail?.startsWith(failed) ? failed : '', r.detail ?? ''].filter(Boolean).join('; ');
+  return { ...r, ...(detail ? { detail } : {}), profile: hook.profile, root: hook.root, required: fatal, retried: !fatal };
 }
 
 export function register(opts: RegisterOptions): RegisterResult {
@@ -641,7 +677,7 @@ export function register(opts: RegisterOptions): RegisterResult {
       && (prev.meta.context ?? '') === context && prev.blocks.length === blocks.length
       && blocks.every(b => prev.blocks.some(p => p.path === b.path && p.sha === b.sha && p.pad === b.pad))
       && want.every(w => prevFiles.get(w.path) === w.sha && onDiskSha(w.path) === w.sha)
-      && (!hook || (prev.meta.start_hook ?? 'off') === (hook.on ? 'on' : 'off'));
+      && (!hook || ((prev.meta.start_hook ?? 'off') === (hook.on ? 'on' : 'off') && (prev.meta.start_hook_by ?? '') === (hook.by ?? '')));
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const kept: string[] = [];
     let written = 0;
@@ -651,7 +687,7 @@ export function register(opts: RegisterOptions): RegisterResult {
       for (const p of files.keys()) for (let d = path.dirname(p); !fs.existsSync(d) && path.dirname(d) !== d; d = path.dirname(d)) dirs.add(d);
       const record = (recorded: typeof want, final: boolean) => writeLedger(lfile, {
         meta: { id, target: t.name, dest, mode, checkout: opts.checkout, version: opts.version, names: visible.join(','), ...(router ? { router } : {}), ...(context ? { context } : {}),
-          ...(hook ? { start_hook: hook.on ? 'on' : 'off' } : {}), ...(hook?.on ? { hook_profile: hook.profile, hook_root: hook.root, ...(!hook.prevOn || hook.explicit ? { hook_active: 'no' } : prev?.meta.hook_active ? { hook_active: prev.meta.hook_active } : {}) } : !final && prev?.meta.hook_root ? { hook_profile: prev.meta.hook_profile, hook_root: prev.meta.hook_root } : {}) },
+          ...(hook ? { start_hook: hook.on ? 'on' : 'off', ...(hook.by ? { start_hook_by: hook.by } : {}) } : {}), ...(hook?.on ? { hook_profile: hook.profile, hook_root: hook.root, ...(!hook.prevOn || hook.explicit ? { hook_active: 'no' } : prev?.meta.hook_active ? { hook_active: prev.meta.hook_active } : {}) } : !final && prev?.meta.hook_root ? { hook_profile: prev.meta.hook_profile, hook_root: prev.meta.hook_root } : {}) },
         files: recorded, dirs: [...dirs].sort((a, b) => b.length - a.length), blocks,
       });
       record([...want, ...(prev?.files ?? []).filter(f => !files.has(f.path))], false);
@@ -722,17 +758,19 @@ export function refresh(base: Omit<RegisterOptions, 'target'>, skip: Set<string>
     }));
 }
 
-export interface StatusRow { id: string; target: string; dest: string; mode: string; files: number; version: string; stale: boolean; visible: 'yes' | 'no' | 'unknown'; checked?: string; missing?: string[]; hook?: HookResult }
+export interface StatusRow { id: string; target: string; dest: string; mode: string; files: number; version: string; stale: boolean; visible: 'yes' | 'no' | 'unknown'; checked?: string; error?: string; missing?: string[]; hook?: HookResult }
 
-/** Runs the harness's own skill list: 'yes' when every name shows (or, with any, at least one). */
-export function harnessSees(t: Target, dest: string, env: Env, names: string[], any = false): { visible: 'yes' | 'no' | 'unknown'; checked?: string; missing?: string[] } {
+/** Runs the harness's own skill list: 'yes' when every name shows (or, with any, at least one); 'unknown' with its first error line when the list command fails (#4412). */
+export function harnessSees(t: Target, dest: string, env: Env, names: string[], any = false): { visible: 'yes' | 'no' | 'unknown'; checked?: string; error?: string; missing?: string[] } {
   const lc = t.listCommand?.(dest);
   if (!lc || !names.length || !onPath(lc.argv[0], env)) return { visible: 'unknown' };
   const r = spawnSync(lc.argv[0], lc.argv.slice(1), { env: { ...process.env, ...env, ...lc.env }, encoding: 'utf8', timeout: 120_000 });
+  const checked = lc.argv.join(' ');
+  if (r.error || r.status !== 0) return { visible: 'unknown', checked, error: (r.stderr ?? '').split('\n').map(l => l.trim()).find(Boolean) || r.error?.message || 'exit ' + (r.status ?? r.signal) };
   const text = (r.stdout ?? '') + (r.stderr ?? '');
   const missing = names.filter(n => !lc.listed(n).test(text));
   const ok = any ? missing.length < names.length : missing.length === 0;
-  return { visible: ok ? 'yes' : 'no', checked: lc.argv.join(' '), ...(ok || any ? {} : { missing }) };
+  return { visible: ok ? 'yes' : 'no', checked, ...(ok || any ? {} : { missing }) };
 }
 
 export function status(stateRoot: string, version: string, env: Env, check = true): StatusRow[] {

@@ -276,7 +276,7 @@ describe('ready', () => {
     const unshipped = queue(repo, ['ready', '--pr', '1', '--pregate', pregate], shim(head, green, 'no receipt'));
     expect(unshipped.status).toBe(EXIT.refused);
     expect(unshipped.out).toContain('SHIP_RECEIPT: none in the PR body');
-    expect(unshipped.err).toMatch(/PR #1's body carries no ship receipt; fix: run \/ship on the branch .*\(QUEUE_RECEIPT_MISSING\)/);
+    expect(unshipped.err).toMatch(/PR #1's body carries no ship receipt; fix: run \/gstack-ship on the branch .*\(QUEUE_RECEIPT_MISSING\)/);
     const broken = queue(repo, ['ready', '--pr', '1', '--pregate', pregate], shim(head, green, '```gstack-ship-receipt\n{"schema_version":1}\n```\n'));
     expect(broken.status).toBe(EXIT.refused);
     expect(broken.out).toContain('SHIP_RECEIPT: invalid in the PR body');
@@ -791,3 +791,44 @@ describe('printed gate-ahead command (review #3235 P2-1)', () => {
     expect(line(r.stdout, 'GATE_RECORD:')).toMatch(new RegExp(`^GATE_RECORD: pr=2 attempt=${p.attempt} exit=0 `));
   }, 180_000);
 });
+
+describe('the READY tail ready fills in: TRIAL_MERGES and the risk class (GST-3200)', () => {
+  // Value: protects=READY carries a computed trial-merge line per open PR sharing a file, or MISSING, and its Attention section
+  //   opens with the receipt's risk class, never a template line a lane can cut; fails_when=ready prints the TRIAL_MERGES
+  //   placeholder or an Attention section with no risk class; seam=bin/gstack-ship-queue ready with a gh shim
+  test('one line per sibling from git merge-tree, else MISSING, and Attention opens with the risk class', () => {
+    const repo = fixture();
+    const sibling = (branch: string, files: Record<string, string>, pr: string) => {
+      repo.git('checkout', '-q', 'origin/main', '-b', branch);
+      for (const [f, text] of Object.entries(files)) fs.writeFileSync(path.join(repo.work, f), text);
+      repo.git('add', '-A'); repo.git('commit', '-q', '-m', branch);
+      publish(repo, pr);
+      return repo.git('rev-parse', 'HEAD');
+    };
+    const conflict = sibling('pr-b', { 'pr-a.txt': 'other\n' }, '2');
+    const clean = sibling('pr-c', { 'pr-a.txt': 'pr-a\n', 'c.txt': 'c\n' }, '3');
+    const apart = sibling('pr-d', { 'd.txt': 'd\n' }, '4');
+    const head = makePr(repo, 'pr-a', { changelog: false });
+    const tree = runBin(repo, 'gstack-wtree', []).out.trim();
+    const pregate = path.join(repo.root, 'pregate.json');
+    fs.writeFileSync(pregate, JSON.stringify({ schema_version: 1, tree, head, verdict: 'pass', checks: FULL_CHECKS }));
+    const files = (...p: string[]) => p.map(f => ({ path: f }));
+    const list = [{ number: 1, headRefOid: head, files: files('pr-a.txt') }, { number: 2, headRefOid: conflict, files: files('pr-a.txt') }, { number: 3, headRefOid: clean, files: files('pr-a.txt', 'c.txt') }, { number: 4, headRefOid: apart, files: files('d.txt') }];
+    const green = { check_runs: [{ status: 'completed', conclusion: 'success' }] };
+    const prs = { '1': { headRefOid: head, body: shippedBody('1', head), headRefName: 'pr-a' } };
+    const r = queue(repo, ['ready', '--pr', '1', '--pregate', pregate], ghQueueShim(repo, { prs, checks: { [head]: green }, list }));
+    expect(r.status, r.err).toBe(EXIT.ok);
+    const cleanTree = repo.git('merge-tree', '--write-tree', head, clean);
+    expect(r.out.split('\n').filter(l => l.startsWith('TRIAL_MERGES: '))).toEqual([
+      `TRIAL_MERGES: #2 ${conflict.slice(0, 12)} shares pr-a.txt: CONFLICT in pr-a.txt; the lane states the resolution`,
+      `TRIAL_MERGES: #3 ${clean.slice(0, 12)} shares pr-a.txt: merge-tree clean (tree ${cleanTree.slice(0, 12)})`,
+    ]);
+    expect(r.out).toContain('\nAttention:\nrisk class unknown: the receipt records no review_depth\n');
+    expect(r.out).not.toContain('trail');
+    const bare = queue(repo, ['ready', '--pr', '1', '--pregate', pregate], ghQueueShim(repo, { prs, checks: { [head]: green } }));
+    expect(line(bare.out, 'TRIAL_MERGES: ')).toStartWith('TRIAL_MERGES: MISSING: cannot list the open PRs into main through gh');
+    const alone = queue(repo, ['ready', '--pr', '1', '--pregate', pregate], ghQueueShim(repo, { prs, checks: { [head]: green }, list: [list[0], list[3]] }));
+    expect(line(alone.out, 'TRIAL_MERGES: ')).toBe('TRIAL_MERGES: none share a file (1 open PRs checked)');
+  }, 240_000);
+});
+

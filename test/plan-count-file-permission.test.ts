@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {bunIsolationArgs} from '../lib/bun-isolation';
 import {createFilePermissionRecorder,recordFilePermission,currentFilePermissionEpoch} from './helpers/plan-count-file-permission';
 import {createPlanCountPermissionGuard,classifyPlanCountFrame} from './helpers/claude-pty-runner';
 import {readPlanCountTranscript} from './helpers/plan-count-transcript';
@@ -100,6 +101,156 @@ test('large report crop verifies only a complete bounded source line and the cur
  }finally{f.close();}
 });
 
+// Generous headroom for macOS runner startup stalls (Free Tests 48160136226): keep a 20 s gap
+// between the worker's bounded internal deadline and Bun's test timeout so teardown always completes
+// inside the test without dangling processes or post-timeout "# Unhandled error between tests".
+const PLAN_COUNT_PTY_TIMEOUT_MS = 60_000;
+const PLAN_COUNT_WORKER_TIMEOUT_MS = 70_000;
+const PLAN_COUNT_TEST_TIMEOUT_MS = 90_000;
+
+// A PTY transports bytes, not command-sized stdin events. Share the framing
+// code with every fake CLI so fragmented or coalesced grants exercise the same receiver.
+function commandBuffer() {
+  let pending = '';
+  return (chunk: string) => {
+    pending += chunk;
+    const commands: string[] = [];
+    let end: number;
+    while ((end = pending.indexOf('\r')) !== -1) {
+      commands.push(pending.slice(0, end + 1));
+      pending = pending.slice(end + 1);
+    }
+    return commands;
+  };
+}
+
+async function raceWithTimeout(promise: Promise<unknown>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([promise, new Promise<void>(resolve => { timer = setTimeout(resolve, ms); })]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+function readFirstEventPid(eventsPath: string): number | null {
+  try {
+    if (!fs.existsSync(eventsPath)) return null;
+    const firstLine = fs.readFileSync(eventsPath, 'utf8').split('\n')[0]?.trim();
+    if (!firstLine) return null;
+    const parsed = JSON.parse(firstLine) as { pid?: unknown };
+    return typeof parsed.pid === 'number' && Number.isInteger(parsed.pid) && parsed.pid > 1 ? parsed.pid : null;
+  } catch {
+    return null;
+  }
+}
+
+function killVerifiedFakeProcess(pid: number, fake: string): void {
+  try {
+    const owned = process.platform === 'linux'
+      ? fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').includes(fake)
+      : Bun.spawnSync(['ps', '-p', String(pid), '-o', 'command='], { timeout: 2_000 }).stdout.toString().includes(fake);
+    if (owned) process.kill(pid, 'SIGKILL');
+  } catch {
+    // Process already exited or unreadable.
+  }
+}
+
+function cleanupFakeCliArtifacts(dir: string, events: string, fake: string): void {
+  const pid = readFirstEventPid(events);
+  if (pid !== null) killVerifiedFakeProcess(pid, fake);
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+}
+
+function capturePipe(stream: ReadableStream<Uint8Array> | number | null | undefined) {
+  if (!stream || typeof stream === 'number') {
+    return { done: Promise.resolve(), text: () => '', cancel: () => Promise.resolve() };
+  }
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let output = '';
+  let cancelled = false;
+  const done = (async () => {
+    try {
+      while (true) {
+        const { value, done: eof } = await reader.read();
+        if (eof) break;
+        if (value) output += decoder.decode(value, { stream: true });
+      }
+      output += decoder.decode();
+    } catch {
+      // Pipe cancelled during bounded teardown or closed abruptly.
+    } finally {
+      try { reader.releaseLock(); } catch {}
+    }
+  })();
+  return {
+    done,
+    text: () => output,
+    cancel: async () => {
+      if (cancelled) return;
+      cancelled = true;
+      try { await reader.cancel(); } catch {}
+      await raceWithTimeout(done, 250);
+    },
+  };
+}
+
+async function runFakeCliWorker(opts: {
+  worker: string;
+  fake: string;
+  events: string;
+  workerTimeoutMs?: number;
+  drainGraceMs?: number;
+}): Promise<{ code: number | null; out: string; err: string; timedOut: boolean; elapsedMs: number }> {
+  const workerTimeoutMs = opts.workerTimeoutMs ?? PLAN_COUNT_WORKER_TIMEOUT_MS;
+  const drainGraceMs = opts.drainGraceMs ?? 2_000;
+  const startedAt = performance.now();
+  const child = Bun.spawn([process.execPath, ...bunIsolationArgs(), opts.worker], {
+    env: { ...process.env, BROWSE_TERMINAL_BINARY: opts.fake, EVALS_HERMETIC: '1' },
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  const stdout = capturePipe(child.stdout);
+  const stderr = capturePipe(child.stderr);
+  let timedOut = false;
+  let exitCode: number | null = null;
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  const exited = child.exited.then(code => {
+    exitCode = code;
+    return 'exited' as const;
+  });
+  const deadline = new Promise<'timeout'>(resolve => {
+    timeoutId = setTimeout(() => {
+      timedOut = true;
+      resolve('timeout');
+    }, workerTimeoutMs);
+  });
+  try {
+    const outcome = await Promise.race([exited, deadline]);
+    if (outcome === 'timeout') {
+      try { child.kill('SIGKILL'); } catch {}
+      const fakePid = readFirstEventPid(opts.events);
+      if (fakePid !== null) killVerifiedFakeProcess(fakePid, opts.fake);
+      await raceWithTimeout(exited, drainGraceMs);
+      await Promise.all([stdout.cancel(), stderr.cancel()]);
+    } else {
+      await raceWithTimeout(Promise.all([stdout.done, stderr.done]), drainGraceMs);
+      await Promise.all([stdout.cancel(), stderr.cancel()]);
+    }
+    return { code: exitCode, out: stdout.text(), err: stderr.text(), timedOut, elapsedMs: Math.round(performance.now() - startedAt) };
+  } finally {
+    if (timeoutId !== undefined) clearTimeout(timeoutId);
+    if (exitCode === null) {
+      try { child.kill('SIGKILL'); } catch {}
+      const fakePid = readFirstEventPid(opts.events);
+      if (fakePid !== null) killVerifiedFakeProcess(fakePid, opts.fake);
+      await raceWithTimeout(exited, drainGraceMs);
+    }
+    await Promise.all([stdout.cancel(), stderr.cancel()]);
+  }
+}
+
 for (const variant of ['basic', 'intervening', 'cropped', 'same-basename', 'path-cropped']) test.skipIf(process.platform==='win32')(`real fake CLI grants each current request once: ${variant}`,async()=>{
  const intervening = variant === 'intervening';
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ce-'));const fake=path.join(dir,'fake-claude');const worker=path.join(dir,'worker.ts');const events=path.join(dir,'events.jsonl');const output=path.join(dir,'output.json');const expected=path.join(dir,variant==='same-basename'?'PLAN.md':'report.md');fs.writeFileSync(expected,'original');
@@ -109,7 +260,7 @@ for (const variant of ['basic', 'intervening', 'cropped', 'same-basename', 'path
   : captured.screen.replaceAll(captured.expectedPath,expected).replace('../gstack-e2e-plan-ceo-paired-2Rv5Bi/gstack-test-plan-ceo-paired.md',expected).replaceAll('gstack-test-plan-ceo-paired.md','report.md');
  if(variant==='same-basename')screen=screen.replaceAll(expected,'__ACTIVE_PLAN_PATH__').replaceAll('report.md','PLAN.md');
  screen=screen.split('\n').map(row=>{const cut=row.length>120?row.lastIndexOf(' ',120):-1;return cut>0?row.slice(0,cut)+'\n'+row.match(/^ */)![0]+row.slice(cut+1):row;}).join('\n');
- fs.writeFileSync(fake,`#!${process.execPath}\n`+String.raw`
+ fs.writeFileSync(fake,`#!${process.execPath}\nconst receive=(${commandBuffer.toString()})();\n`+String.raw`
 import * as fs from 'node:fs';import * as path from 'node:path';
 const item=JSON.parse(process.env.FILE_EPOCH_CASE);const log=e=>fs.appendFileSync(item.events,JSON.stringify(e)+'\n');
 const sid='epoch-main';const nativePath=path.join(process.env.CLAUDE_CONFIG_DIR,'projects','epoch',sid+'.jsonl');fs.mkdirSync(path.dirname(nativePath),{recursive:true});
@@ -125,28 +276,37 @@ const hook=async(name,id)=>{
  const [code,out,err]=await Promise.all([p.exited,new Response(p.stdout).text(),new Response(p.stderr).text()]);if(code||out||err)throw Error('hook was not silent');log({type:'hook',name,id});
  }
 };
-let stage='startup';const paint=()=>process.stdout.write('\x1b[2J\x1b[H'+item.screen.replaceAll('__ACTIVE_PLAN_PATH__',path.join(process.cwd(),'PLAN.md')).replaceAll('\n','\r\n'));
-process.stdin.setRawMode?.(true);process.stdin.on('data',async data=>{
- const input=data.toString();log({type:'input',stage,input});
+let stage='startup';let secondTimer=null;
+const paint=()=>process.stdout.write('\x1b[2J\x1b[H'+item.screen.replaceAll('__ACTIVE_PLAN_PATH__',path.join(process.cwd(),'PLAN.md')).replaceAll('\n','\r\n'));
+const fail=err=>{process.stderr.write(String(err)+'\n');process.exit(1);};
+const shutdown=()=>{if(secondTimer)clearTimeout(secondTimer);process.exit(0);};
+const dispatch=async input=>{
+ log({type:'input',stage,input});
  if(stage==='startup'){stage='first';await hook('PreToolUse','first');paint();return;}
  if(stage==='old-pane'||stage==='done'){log({type:'unexpected'});return;}
  if(input!=='1\r')throw Error('default permission input changed');
- if(stage==='first'){stage='old-pane';await hook('PostToolUse','first');if(item.intervening){await hook('PreToolUse','automatic');await hook('PostToolUse','automatic');}paint();setTimeout(async()=>{await hook('PreToolUse','second');stage='second';paint();},3200);return;}
+ if(stage==='first'){stage='old-pane';await hook('PostToolUse','first');if(item.intervening){await hook('PreToolUse','automatic');await hook('PostToolUse','automatic');}paint();secondTimer=setTimeout(()=>{(async()=>{await hook('PreToolUse','second');stage='second';paint();})().catch(fail);},3200);return;}
  stage='done';await hook('PostToolUse','second');
  const q={header:'Finding',question:'Apply this repair?',options:[{label:'Fix'},{label:'Keep'}]};
  native('assistant',[{type:'tool_use',name:'AskUserQuestion',id:'finding',input:{questions:[q]}}]);native('user',[{type:'tool_result',tool_use_id:'finding',content:'Answered'}],{toolUseResult:{answers:{[q.question]:'Fix'}}});
  process.stdout.write('\x1b[2J\x1b[HDone.\r\n');
-});process.on('SIGINT',()=>process.exit(0));process.stdin.resume();
+};
+let queue=Promise.resolve();
+process.stdin.setRawMode?.(true);
+process.stdin.on('data',data=>{for(const input of receive(data.toString()))queue=queue.then(()=>dispatch(input)).catch(fail);});
+process.stdin.on('end',shutdown);process.stdin.on('close',shutdown);
+process.on('SIGINT',shutdown);process.on('SIGTERM',shutdown);process.on('SIGHUP',shutdown);process.stdin.resume();
 process.stdout.write('PTY_READY:'+item.events+'\x1b[2J\x1b[H');
 `);fs.chmodSync(fake,0o755);
- fs.writeFileSync(worker,`import {runPlanSkillCounting} from ${JSON.stringify(pathToFileURL(path.join(import.meta.dir,'helpers/claude-pty-runner.ts')).href)};const o=await runPlanSkillCounting({skillName:'plan-ceo-review',slashCommand:'/plan-ceo-review',followUpPrompt:'Review the disposable fixture.',expectedPlanPath:${JSON.stringify(expected)},isLastStep0AUQ:()=>false,isReviewAUQ:()=>true,reviewCountCeiling:1,timeoutMs:28000,startupReadyMarker:${JSON.stringify('PTY_READY:'+events)},env:{FILE_EPOCH_CASE:${JSON.stringify(JSON.stringify({events,expected,screen,intervening,activePlan:variant==='same-basename'}))}}});await Bun.write(${JSON.stringify(output)},JSON.stringify(o));`);
- const child=Bun.spawn([process.execPath,worker],{env:{...process.env,BROWSE_TERMINAL_BINARY:fake,EVALS_HERMETIC:'1'},stdout:'pipe',stderr:'pipe'});const killer=setTimeout(()=>child.kill('SIGKILL'),33000);
- try{const [code,out,err]=await Promise.all([child.exited,new Response(child.stdout).text(),new Response(child.stderr).text()]);expect(code,out+err).toBe(0);
+ fs.writeFileSync(worker,`import {runPlanSkillCounting} from ${JSON.stringify(pathToFileURL(path.join(import.meta.dir,'helpers/claude-pty-runner.ts')).href)};const o=await runPlanSkillCounting({skillName:'plan-ceo-review',slashCommand:'/plan-ceo-review',followUpPrompt:'Review the disposable fixture.',expectedPlanPath:${JSON.stringify(expected)},isLastStep0AUQ:()=>false,isReviewAUQ:()=>true,reviewCountCeiling:1,timeoutMs:${PLAN_COUNT_PTY_TIMEOUT_MS},startupReadyMarker:${JSON.stringify('PTY_READY:'+events)},env:{FILE_EPOCH_CASE:${JSON.stringify(JSON.stringify({events,expected,screen,intervening,activePlan:variant==='same-basename'}))}}});await Bun.write(${JSON.stringify(output)},JSON.stringify(o));`);
+ try{const run=await runFakeCliWorker({worker,fake,events});
+  const diag=`timedOut=${run.timedOut} elapsedMs=${run.elapsedMs} code=${run.code}\n${run.out}${run.err}`;
+  expect(run.timedOut,diag).toBe(false);expect(run.code,diag).toBe(0);
   const o=JSON.parse(fs.readFileSync(output,'utf8'));expect(o.outcome,JSON.stringify(o)).toBe('ceiling_reached');expect(o.reviewCount).toBe(1);
   const rows=fs.readFileSync(events,'utf8').trim().split('\n').map(l=>JSON.parse(l));expect(rows.filter(e=>e.type==='input').map(e=>e.input)).toEqual(['/plan-ceo-review\r','1\r','1\r']);expect(rows.some(e=>e.type==='unexpected')).toBe(false);
   expect(()=>process.kill(rows[0].pid,0)).toThrow();expect(fs.existsSync(rows[0].cwd)).toBe(false);
- }finally{clearTimeout(killer);child.kill('SIGKILL');if(fs.existsSync(events)){const first=JSON.parse(fs.readFileSync(events,'utf8').split('\n')[0]!);try{process.kill(first.pid,'SIGKILL');}catch{}}fs.rmSync(dir,{recursive:true,force:true});}
-},35000);
+ }finally{cleanupFakeCliArtifacts(dir,events,fake);}
+},PLAN_COUNT_TEST_TIMEOUT_MS);
 
 import capturedPath from './fixtures/plan-count-permission-target-ad-v2.json';
 function pathCroppedFixture(){
@@ -293,7 +453,7 @@ for(const reason of ['failed','no-result','foreign-session','foreign-path','othe
 test.skipIf(process.platform==='win32')('real fake CLI observes two file epochs without imposing terminal report validation',async()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'batch-permission-pty-')),fake=path.join(dir,'fake-claude'),worker=path.join(dir,'worker.ts'),events=path.join(dir,'events.jsonl'),output=path.join(dir,'output.json'),expected=path.join(dir,'report.md');fs.writeFileSync(expected,'original');
  const screen=renderPermissionScreen(expected);
- fs.writeFileSync(fake,`#!${process.execPath}\n`+String.raw`
+ fs.writeFileSync(fake,`#!${process.execPath}\nconst receive=(${commandBuffer.toString()})();\n`+String.raw`
 import * as fs from 'node:fs';import * as path from 'node:path';
 const item=JSON.parse(process.env.FILE_EPOCH_CASE);const log=e=>fs.appendFileSync(item.events,JSON.stringify(e)+'\n');
 const sid='epoch-main';const nativePath=path.join(process.env.CLAUDE_CONFIG_DIR,'projects','epoch',sid+'.jsonl');fs.mkdirSync(path.dirname(nativePath),{recursive:true});
@@ -310,27 +470,36 @@ const hook=async(name,id)=>{
  const [code,out,err]=await Promise.all([p.exited,new Response(p.stdout).text(),new Response(p.stderr).text()]);if(code||out||err)throw Error('hook was not silent');log({type:'hook',name,id});
  }
 };
-let stage='startup';const paint=()=>process.stdout.write('\x1b[2J\x1b[H'+item.screen.replaceAll('__ACTIVE_PLAN_PATH__',path.join(process.cwd(),'PLAN.md')).replaceAll('\n','\r\n'));
-process.stdin.setRawMode?.(true);process.stdin.on('data',async data=>{
- const input=data.toString();log({type:'input',stage,input});
+let stage='startup';let secondTimer=null;
+const paint=()=>process.stdout.write('\x1b[2J\x1b[H'+item.screen.replaceAll('__ACTIVE_PLAN_PATH__',path.join(process.cwd(),'PLAN.md')).replaceAll('\n','\r\n'));
+const fail=err=>{process.stderr.write(String(err)+'\n');process.exit(1);};
+const shutdown=()=>{if(secondTimer)clearTimeout(secondTimer);process.exit(0);};
+const dispatch=async input=>{
+ log({type:'input',stage,input});
  if(stage==='startup'){stage='first';await hook('PreToolUse','first');paint();return;}
  if(stage==='old-pane'||stage==='done'){log({type:'unexpected'});return;}
  if(input!=='1\r')throw Error('default permission input changed');
- if(stage==='first'){stage='old-pane';await hook('PostToolUse','first');if(item.intervening){await hook('PreToolUse','automatic');await hook('PostToolUse','automatic');}paint();setTimeout(async()=>{await hook('PreToolUse','second');stage='second';paint();},3200);return;}
+ if(stage==='first'){stage='old-pane';await hook('PostToolUse','first');if(item.intervening){await hook('PreToolUse','automatic');await hook('PostToolUse','automatic');}paint();secondTimer=setTimeout(()=>{(async()=>{await hook('PreToolUse','second');stage='second';paint();})().catch(fail);},3200);return;}
  stage='done';await hook('PostToolUse','second');
  const q={header:'Finding',question:'Apply this repair?',options:[{label:'Fix'},{label:'Keep'}]};
  native('assistant',[{type:'tool_use',name:'AskUserQuestion',id:'finding',input:{questions:[q]}}]);native('user',[{type:'tool_result',tool_use_id:'finding',content:'Answered'}],{toolUseResult:{answers:{[q.question]:'Fix'}}});
  process.stdout.write('\x1b[2J\x1b[HCompletion summary\r\n');
-});process.on('SIGINT',()=>process.exit(0));process.stdin.resume();process.stdout.write('FILE_EPOCH_READY\r\n');
+};
+let queue=Promise.resolve();
+process.stdin.setRawMode?.(true);
+process.stdin.on('data',data=>{for(const input of receive(data.toString()))queue=queue.then(()=>dispatch(input)).catch(fail);});
+process.stdin.on('end',shutdown);process.stdin.on('close',shutdown);
+process.on('SIGINT',shutdown);process.on('SIGTERM',shutdown);process.on('SIGHUP',shutdown);process.stdin.resume();process.stdout.write('FILE_EPOCH_READY\r\n');
 `);fs.chmodSync(fake,0o755);
- fs.writeFileSync(worker,`import {runPlanSkillCounting} from ${JSON.stringify(pathToFileURL(path.join(import.meta.dir,'helpers/claude-pty-runner.ts')).href)};const o=await runPlanSkillCounting({skillName:'plan-eng-review',slashCommand:'/plan-eng-review',followUpPrompt:'Review this disposable batching fixture.',permissionPlanPath:${JSON.stringify(expected)},startupReadyMarker:'FILE_EPOCH_READY',isLastStep0AUQ:()=>false,isReviewAUQ:()=>true,reviewCountCeiling:2,timeoutMs:28000,env:{FILE_EPOCH_CASE:${JSON.stringify(JSON.stringify({events,expected,screen}))}}});await Bun.write(${JSON.stringify(output)},JSON.stringify(o));`);
- const child=Bun.spawn([process.execPath,worker],{env:{...process.env,BROWSE_TERMINAL_BINARY:fake,EVALS_HERMETIC:'1'},stdout:'pipe',stderr:'pipe'});const killer=setTimeout(()=>child.kill('SIGKILL'),33000);
- try{const[code,out,err]=await Promise.all([child.exited,new Response(child.stdout).text(),new Response(child.stderr).text()]);expect(code,out+err).toBe(0);
+ fs.writeFileSync(worker,`import {runPlanSkillCounting} from ${JSON.stringify(pathToFileURL(path.join(import.meta.dir,'helpers/claude-pty-runner.ts')).href)};const o=await runPlanSkillCounting({skillName:'plan-eng-review',slashCommand:'/plan-eng-review',followUpPrompt:'Review this disposable batching fixture.',permissionPlanPath:${JSON.stringify(expected)},startupReadyMarker:'FILE_EPOCH_READY',isLastStep0AUQ:()=>false,isReviewAUQ:()=>true,reviewCountCeiling:2,timeoutMs:${PLAN_COUNT_PTY_TIMEOUT_MS},env:{FILE_EPOCH_CASE:${JSON.stringify(JSON.stringify({events,expected,screen}))}}});await Bun.write(${JSON.stringify(output)},JSON.stringify(o));`);
+ try{const run=await runFakeCliWorker({worker,fake,events});
+  const diag=`timedOut=${run.timedOut} elapsedMs=${run.elapsedMs} code=${run.code}\n${run.out}${run.err}`;
+  expect(run.timedOut,diag).toBe(false);expect(run.code,diag).toBe(0);
   const o=JSON.parse(fs.readFileSync(output,'utf8'));expect(o.outcome,JSON.stringify(o)).toBe('completion_summary');expect(o.reviewCount).toBe(1);expect(fs.readFileSync(expected,'utf8')).toBe('original');
   const rows=fs.readFileSync(events,'utf8').trim().split('\n').map(l=>JSON.parse(l));expect(rows.filter(e=>e.type==='input').map(e=>e.input)).toEqual(['/plan-eng-review\r','1\r','1\r']);expect(rows.some(e=>e.type==='unexpected')).toBe(false);
   expect(()=>process.kill(rows[0].pid,0)).toThrow();expect(fs.existsSync(rows[0].cwd)).toBe(false);
- }finally{clearTimeout(killer);child.kill('SIGKILL');if(fs.existsSync(events)){const first=JSON.parse(fs.readFileSync(events,'utf8').split('\n')[0]!);try{process.kill(first.pid,'SIGKILL');}catch{}}fs.rmSync(dir,{recursive:true,force:true});}
-},35000);
+ }finally{cleanupFakeCliArtifacts(dir,events,fake);}
+},PLAN_COUNT_TEST_TIMEOUT_MS);
 });
 
 describe('design-crop-gutter-ap', () => {
@@ -776,16 +945,6 @@ const native = capturedAc;
 const owned = owned_plan_count_quoted_frame_ak;
 const quote=(s:string)=>s.split('\n').map(row=>'> '+row).join('\n');
 
-// A PTY transports bytes, not command-sized stdin events. Share the framing
-// code with the fake CLI so fragmented grants exercise the same receiver.
-function commandBuffer(){
- let pending='';
- return (chunk:string)=>{
-  pending+=chunk;const commands:string[]=[];let end:number;
-  while((end=pending.indexOf('\r'))!==-1){commands.push(pending.slice(0,end+1));pending=pending.slice(end+1);}
-  return commands;
- };
-}
 test('fake CLI preserves command bytes across fragmented and coalesced PTY input',()=>{
  const expected=['/plan-ceo-review\r','1\r'];
  for(const chunks of [expected,['/plan-ceo-review\r','1','\r'],[...expected.join('')],[expected.join('')]]){
@@ -837,23 +996,32 @@ const hook=async name=>{for(const entry of settings.hooks[name]??[]){if(entry.ma
  const p=Bun.spawn(['bash','-c',entry.hooks[0].command],{stdin:new Blob([JSON.stringify(event)]),stdout:'pipe',stderr:'pipe'});
  const [code,out,err]=await Promise.all([p.exited,new Response(p.stdout).text(),new Response(p.stderr).text()]);if(code||out||err)throw Error('Hook failed');}};
 const pane=item.screen.replaceAll('PLAN.md',item.report),paint=s=>process.stdout.write('\x1b[2J\x1b[H'+s.replaceAll('\n','\r\n'));
-let stage='startup';process.stdin.setRawMode?.(true);const dispatch=async input=>{
+let stage='startup';let currentTimer=null;
+const fail=err=>{process.stderr.write(String(err)+'\n');process.exit(1);};
+const shutdown=()=>{if(currentTimer)clearTimeout(currentTimer);process.exit(0);};
+const dispatch=async input=>{
  log({type:'input',stage,input});
- if(stage==='startup'){stage='quoted';paint(item.quotedScreen);setTimeout(async()=>{await hook('PreToolUse');stage='current';paint(pane);},4200);return;}
+ if(stage==='startup'){stage='quoted';paint(item.quotedScreen);currentTimer=setTimeout(()=>{(async()=>{await hook('PreToolUse');stage='current';paint(pane);})().catch(fail);},4200);return;}
  if(stage!=='current'){log({type:'unexpected'});return;}
  if(input!=='1\r')throw Error('One-time grant changed');stage='done';await hook('PostToolUse');
  const q={header:'Finding',question:'Apply the reviewed fix?',options:[{label:'Fix'},{label:'Keep'}]};
  native('assistant',[{type:'tool_use',name:'AskUserQuestion',id:'finding',input:{questions:[q]}}]);native('user',[{type:'tool_result',tool_use_id:'finding',content:'Answered'}],{toolUseResult:{answers:{[q.question]:'Fix'}}});paint('Done.\n');
-};process.stdin.on('data',async data=>{const chunk=data.toString();log({type:'chunk',stage,input:chunk});for(const input of receive(chunk))await dispatch(input);});process.on('SIGINT',()=>process.exit(0));process.stdin.resume();
+};
+let queue=Promise.resolve();
+process.stdin.setRawMode?.(true);
+process.stdin.on('data',data=>{const chunk=data.toString();log({type:'chunk',stage,input:chunk});for(const input of receive(chunk))queue=queue.then(()=>dispatch(input)).catch(fail);});
+process.stdin.on('end',shutdown);process.stdin.on('close',shutdown);
+process.on('SIGINT',shutdown);process.on('SIGTERM',shutdown);process.on('SIGHUP',shutdown);process.stdin.resume();
 process.stdout.write('PTY_READY:'+item.events+'\x1b[2J\x1b[H');
 `);fs.chmodSync(fake,0o755);
  // Keep every physical terminal row inside the quote; adding a prefix to an
  // already120-column capture would otherwise wrap an unquoted continuation.
  const quotedScreen=exact.screen.split('\n').flatMap(row=>row.trimEnd().match(/.{1,116}/gu)??['']).map(row=>'> '+row).join('\n');
- const args={skillName:'plan-ceo-review',slashCommand:'/plan-ceo-review',followUpPrompt:'Review the disposable fixture.',expectedPlanPath:report,reviewCountCeiling:1,timeoutMs:25000,startupReadyMarker:'PTY_READY:'+events,env:{QUOTED_FRAME_CASE:JSON.stringify({events,report,screen:owned.screen,quotedScreen})}};
+ const args={skillName:'plan-ceo-review',slashCommand:'/plan-ceo-review',followUpPrompt:'Review the disposable fixture.',expectedPlanPath:report,reviewCountCeiling:1,timeoutMs:PLAN_COUNT_PTY_TIMEOUT_MS,startupReadyMarker:'PTY_READY:'+events,env:{QUOTED_FRAME_CASE:JSON.stringify({events,report,screen:owned.screen,quotedScreen})}};
  fs.writeFileSync(worker,`import {runPlanSkillCounting} from ${JSON.stringify(pathToFileURL(path.join(import.meta.dir,'helpers/claude-pty-runner.ts')).href)};const result=await runPlanSkillCounting({...${JSON.stringify(args)},isLastStep0AUQ:()=>false,isReviewAUQ:()=>true});await Bun.write(${JSON.stringify(output)},JSON.stringify(result));`);
- const child=Bun.spawn([process.execPath,worker],{env:{...process.env,BROWSE_TERMINAL_BINARY:fake,EVALS_HERMETIC:'1'},stdout:'pipe',stderr:'pipe'}),timer=setTimeout(()=>child.kill('SIGKILL'),30000);
- try{const [code,out,err]=await Promise.all([child.exited,new Response(child.stdout).text(),new Response(child.stderr).text()]);expect(code,out+err).toBe(0);
+ try{const run=await runFakeCliWorker({worker,fake,events});
+  const diag=`timedOut=${run.timedOut} elapsedMs=${run.elapsedMs} code=${run.code}\n${run.out}${run.err}`;
+  expect(run.timedOut,diag).toBe(false);expect(run.code,diag).toBe(0);
   const result=JSON.parse(fs.readFileSync(output,'utf8')),rows=fs.readFileSync(events,'utf8').trim().split('\n').map(s=>JSON.parse(s));
   expect(result.outcome,JSON.stringify({result,rows})).toBe('ceiling_reached');expect(result.reviewCount).toBe(1);
   const chunks=rows.filter(r=>r.type==='chunk');
@@ -861,10 +1029,8 @@ process.stdout.write('PTY_READY:'+item.events+'\x1b[2J\x1b[H');
   expect(chunks.map(r=>r.input).join('')).toBe('/plan-ceo-review\r1\r');
   expect(rows.filter(r=>r.type==='input').map(r=>[r.stage,r.input])).toEqual([['startup','/plan-ceo-review\r'],['current','1\r']]);expect(rows.some(r=>r.type==='unexpected')).toBe(false);
   expect(()=>process.kill(rows[0].pid,0)).toThrow();expect(fs.existsSync(rows[0].cwd)).toBe(false);
- }finally{clearTimeout(timer);child.kill('SIGKILL');await child.exited;
-  if(fs.existsSync(events)){const first=JSON.parse(fs.readFileSync(events,'utf8').split('\n')[0]!);try{if(fs.readFileSync('/proc/'+first.pid+'/cmdline','utf8').split('\0').includes(fake))process.kill(first.pid,'SIGKILL');}catch{}}
-  fs.rmSync(dir,{recursive:true,force:true});}
-},32000);
+ }finally{cleanupFakeCliArtifacts(dir,events,fake);}
+},PLAN_COUNT_TEST_TIMEOUT_MS);
 });
 
 /**
@@ -1005,5 +1171,47 @@ describe('cropped overwrite of the owned working plan', () => {
       fs.symlinkSync(target, f.expected);
       expect(f.read()).toBeNull();
     } finally { f.close(); }
+  });
+});
+
+describe('fake CLI worker supervision and teardown', () => {
+  test.skipIf(process.platform === 'win32')('bounded deadline reaps a hung worker and its pipe-holding fake CLI without leaking', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-count-supervise-'));
+    const fake = path.join(dir, 'fake-claude');
+    const worker = path.join(dir, 'worker.ts');
+    const events = path.join(dir, 'events.jsonl');
+    fs.writeFileSync(fake, `#!${process.execPath}\nimport * as fs from 'node:fs';\nfs.appendFileSync(${JSON.stringify(events)}, JSON.stringify({type:'start',pid:process.pid}) + '\\n');\nconsole.log('FAKE_STARTED');\nawait Bun.sleep(30_000);\n`);
+    fs.chmodSync(fake, 0o755);
+    fs.writeFileSync(worker, `import * as fs from 'node:fs';\nBun.spawn([${JSON.stringify(fake)}], {stdout:'inherit',stderr:'inherit'});\nwhile (!fs.existsSync(${JSON.stringify(events)}) || !fs.readFileSync(${JSON.stringify(events)}, 'utf8').includes('\\n')) await Bun.sleep(10);\nawait Bun.sleep(30_000);\n`);
+    let fakePid: number | null = null;
+    try {
+      const run = await runFakeCliWorker({ worker, fake, events, workerTimeoutMs: 600, drainGraceMs: 500 });
+      expect(run.timedOut).toBe(true);
+      expect(run.elapsedMs).toBeLessThan(5_000);
+      expect(run.out).toContain('FAKE_STARTED');
+      fakePid = readFirstEventPid(events);
+      expect(fakePid).not.toBeNull();
+      // Give the kernel a brief window to reap the reparented grandchild after SIGKILL.
+      let alive = true;
+      for (let i = 0; i < 50; i++) {
+        try { process.kill(fakePid!, 0); } catch { alive = false; break; }
+        await Bun.sleep(20);
+      }
+      expect(alive).toBe(false);
+    } finally {
+      cleanupFakeCliArtifacts(dir, events, fake);
+    }
+    expect(fs.existsSync(dir)).toBe(false);
+  }, 15_000);
+
+  test.skipIf(process.platform === 'win32')('teardown handles empty or truncated events files and refuses unverified PIDs', () => {
+    for (const content of ['', '{"type":"start","pid":', JSON.stringify({ type: 'start', pid: process.pid }) + '\n']) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-count-cleanup-'));
+      const fake = path.join(dir, 'fake-claude');
+      const events = path.join(dir, 'events.jsonl');
+      fs.writeFileSync(events, content);
+      expect(() => cleanupFakeCliArtifacts(dir, events, fake)).not.toThrow();
+      expect(fs.existsSync(dir)).toBe(false);
+    }
   });
 });

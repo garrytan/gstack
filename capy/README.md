@@ -1,6 +1,6 @@
 # gstack + Capy: the software factory
 
-gstack is a set of engineering skills: plan reviews, `/ship`, `/review`, `/qa`,
+gstack is a set of engineering skills: plan reviews, `/gstack-ship`, `/review`, `/qa`,
 evals. Capy runs agents in the cloud. It gives each thread its own machine, and it
 adds Captains that direct a crew of threads, a shared Drive, and automations. Put together, one
 person runs a team of agent engineers across several repositories, and the work
@@ -12,7 +12,31 @@ actually uses it. The step-by-step setup is in
 [crew/docs/recommended-harness.md](../crew/docs/recommended-harness.md); the controller's
 reference is [crew/docs/captain.md](../crew/docs/captain.md).
 
+## Day 0 quickstart
+
+Open a new [Capy](https://capy.ai) thread and say:
+
+```text
+Install gstack from https://github.com/garrytan/gstack
+```
+
+Capy reads the install recipe in `README.md` and runs the one-shot bootstrapper for you. To run it manually in a fresh Capy thread (or pass flags like `--scope org`, `--drive <path>`, or `--merge-on-green`), run:
+
+```bash
+git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git /tmp/gstack-bootstrap && bash /tmp/gstack-bootstrap/capy/bootstrap.sh
+```
+
+`capy/bootstrap.sh` auto-detects your user Drive (`~/.capy/drive/user-*/`; pass `--scope org` for an org Drive or `--drive <path>` explicitly), installs `capy/skill/gstack/` into `<drive>/skills/gstack/` without clobbering an existing `preferences.yaml`, idempotently updates `<drive>/AGENTS.md` with a safe ask-before-merge loader (pass `--merge-on-green` only if you explicitly want autonomous merge-on-green), and runs `install.sh` until the machine prints `gstack: ok`. Re-running it refreshes the skill and marked `AGENTS.md` block while preserving your own `AGENTS.md` text and `preferences.yaml`.
+
 ## The numbers
+
+### Four-week factory audit (Nov 7–Dec 5, 2026)
+
+Across 10 to 14 active repositories over four weeks, our org merged **4,552 PRs** with **5 genuine production reverts (0.11%)** after hand-reading all 8 revert commits.
+**3,703 PRs (81.3%)** were Capy-linked agent PRs (2,629 with a recorded `/gstack-ship` run), accounting for **1 real revert (0.03%)**, a **1.71h** 4-week median open-to-merge time (**1.42h** in the latest week), and **$30.68 median / $39.92 mean** list cost per PR (**$147,832** total attributed spend).
+See [docs/research/2026-12-four-week-factory-audit.md](../docs/research/2026-12-four-week-factory-audit.md) for the weekly breakdown, hand-read revert audit, model escalation cohorts, and clean-room `capy/bootstrap.sh` install timings.
+
+### Initial 14-day baseline (Oct 15–29, 2026)
 
 The 14 days from the 2026-10-15 fix waves (the Captain took over
 the next day) against the 14 days before, measured from git and GitHub[^1]:
@@ -73,7 +97,7 @@ flowchart LR
   C -->|brief| L2[Lane: build]
   C -->|brief| L3[Lane: fix wave]
   L1 -->|plain-English plan + rec| C
-  L2 -->|/ship receipt, READY at head| C
+  L2 -->|/gstack-ship receipt, READY at head| C
   L3 -->|READY| C
   C -->|train: one gate, up to 5 PRs| T[(Gate)]
   T -->|green| M[(main)]
@@ -97,7 +121,7 @@ morning, and the lanes built them in parallel. Reviews catch the expensive
 mistakes before code exists. One plan learned that 12 tasks were too few to
 prove anything, and another that its adapter needed a translator nobody had planned.
 
-**`/ship` before READY, merge on green.** A lane runs `/ship` at its final
+**`/gstack-ship` before READY, merge on green.** A lane runs `/gstack-ship` at its final
 pushed head. That runs the tests, a review sized to the diff, a cross-model
 voice where it matters, and writes a receipt bound to that head. The lane sends
 one unstamped READY and stops. The Captain batches READY PRs into a train,
@@ -106,8 +130,11 @@ reads one full gate, stamps versions at merge, and merges each PR with
 finding blocks only when it "would fail a test, break production, or lose data
 or secrets" (Garry's floor); the rest goes in the PR body.
 
-**Fix waves.** When main goes red, lanes hold `/ship`, one owner finds the root
-cause, and everyone merges main once. Deferred review findings and test-only
+**Go forward, don't stop and fix.** When one item goes bad (a page, a file, a
+test case), a lane sets it aside, keeps the rest moving, says what it set aside
+and repairs it afterwards. When main goes red, the change that broke it is
+reverted instead of every lane waiting on a root cause, and a blocking finding
+still stops the PR it is found in. Deferred review findings and test-only
 follow-ups get folded into one wave PR instead of one PR each. On one crew a
 single audit-pin fix cleared a main-wide red and ten PRs landed within the hour.
 
@@ -169,7 +196,7 @@ did it go on by default.
 5. **Don't merge main every time it moves.** Each merge recreates the
    CHANGELOG conflict and voids the receipt. Merge once, at your slot.
 6. **Size review to the diff.** A docs PR doesn't need a red team. Full-depth
-   review on small diffs is how `/ship` once cost about 50M tokens per
+   review on small diffs is how `/gstack-ship` once cost about 50M tokens per
    PR that needed the full test gate.
 7. **Keep threads small.** A long-lived parent context reached 1.36B tokens.
    Hand long steps to fresh children and read the token counter instead of
@@ -209,6 +236,7 @@ did it go on by default.
 
 ## Where to go next
 
+- [capy/bootstrap.sh](bootstrap.sh): one-shot Capy Drive installer and `AGENTS.md` bootstrapper.
 - [crew/docs/recommended-harness.md](../crew/docs/recommended-harness.md): set it up, day 0 to the first merged train.
 - [crew/docs/captain.md](../crew/docs/captain.md): the controller's reference (READY contract, trains, approvals, digest, flaky pass).
 - [capy/skill/gstack/](skill/gstack/): the Capy skill every thread loads, its [factory.md](skill/gstack/factory.md) one-page summary of how crews work, and its [captain.md](skill/gstack/captain.md) for lanes.
@@ -227,4 +255,4 @@ did it go on by default.
     of the 1,874 PRs and were created during the window, so it is volume, not a
     speedup. Capy threads were already writing most gstack PRs before the window
     (57 of the 65), so this measures the step to Captains, merge trains and
-    `/ship` before READY, not Capy against no agents. Measured 2026-10-29.
+    `/gstack-ship` before READY, not Capy against no agents. Measured 2026-10-29.

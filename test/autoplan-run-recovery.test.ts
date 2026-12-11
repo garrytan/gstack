@@ -106,7 +106,7 @@ describe('next/submit loop', () => {
     expect(v.status, v.stdout + v.stderr).toBe(0);
     expect(JSON.parse(v.stdout)).toMatchObject({ valid: true, status: 'gate_pending' });
     const gate = JSON.parse(fs.readFileSync(path.join(out, 'gate.json'), 'utf8'));
-    expect(gate.items.map((i: any) => i.id)).toEqual(['uc1', 'd1', 'd2', 'uc2', 'd3', 'd4', 'p1']);
+    expect(gate.items.map((i: any) => i.id)).toEqual(['uc1', 'd1', 'd2', 'uc2', 'd3', 'd4', 'd5', 'p1']);
     expect(gate.items.filter((i: any) => i.finding).map((i: any) => i.title.split(':')[0])).toEqual(['Critical', 'High', 'Critical', 'High']);
     const decisions = fs.readFileSync(path.join(out, 'decisions.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
     expect(decisions.every((d: any) => d.status === 'pending' && d.gate_rev === 1)).toBe(true);
@@ -249,7 +249,7 @@ describe('recovery', () => {
 });
 
 describe('the wave plan through the loop', () => {
-  test('docs/designs/MULTI_AGENT_WAVE_2026_10_10.md runs ceo → dx → eng with the fixture reviewer and validates', () => {
+  test('docs/archive/MULTI_AGENT_WAVE_2026_10_10.md runs ceo → dx → eng with the fixture reviewer and validates', () => {
     const dir = path.join(TMP, 'wave');
     fs.mkdirSync(dir, { recursive: true });
     const out = path.join(dir, 'run');

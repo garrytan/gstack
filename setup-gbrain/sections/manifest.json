@@ -17,6 +17,12 @@
       "trigger": "initializing the brain in Step 4 — run ONLY the procedure for the path picked in Step 2 (Paths 1/2a/2b/3/4 or Switch; also holds the PAT scope disclosure that `--cleanup-orphans` re-uses)"
     },
     {
+      "id": "local-mcp",
+      "file": "local-mcp.md",
+      "title": "Step 5a: register local-stdio gbrain for Claude Code and Codex through gbrain setup (Paths 1, 2a, 2b, 3)",
+      "trigger": "registering the local-stdio MCP server in Step 5a on Paths 1, 2a, 2b, or 3 (Path 4 registers remote HTTP in the skeleton and skips this section)"
+    },
+    {
       "id": "transcript-gate",
       "file": "transcript-gate.md",
       "title": "Step 7.5: transcript ingest consent (has-check, probe, recent/all/off AskUserQuestion)",
@@ -25,8 +31,8 @@
     {
       "id": "claude-md-persist",
       "file": "claude-md-persist.md",
-      "title": "Step 8: persist the GBrain Configuration block in CLAUDE.md",
-      "trigger": "persisting the Step 8 `## GBrain Configuration` block to CLAUDE.md"
+      "title": "Step 8: persist the GBrain Configuration block in CLAUDE.md and AGENTS.md",
+      "trigger": "persisting the Step 8 `## GBrain Configuration` block to CLAUDE.md and AGENTS.md"
     }
   ]
 }

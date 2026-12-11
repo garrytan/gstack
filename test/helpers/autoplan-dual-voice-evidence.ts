@@ -33,7 +33,7 @@ function block(source: string, needle: string): string {
   return found[0]!;
 }
 export function loadAutoplanDualCommandContract(root: string) {
-  return { probe: block(readFileSync(join(root, 'autoplan/SKILL.md'), 'utf8'), 'echo "CODEX_MODE: $_CODEX_MODE"'),
+  return { probe: block(readFileSync(join(root, 'autoplan/sections/intake-and-preflight.md'), 'utf8'), 'echo "CODEX_MODE: $_CODEX_MODE"'),
     outside: block(readFileSync(join(root, 'autoplan/sections/ceo-phase.md'), 'utf8'), 'run-with-timeout --effort high 540 codex exec') };
 }
 export interface AutoplanDualEvidenceOptions {

@@ -87,12 +87,13 @@ function printUsage(): void {
   }
   console.log(`\n${OUTPUT_CONTRACT}`);
   console.log("\nAuth: OpenAI (~/.gstack/openai.json, then OPENAI_API_KEY) when set, else Gemini (~/.gstack/gemini.json, then GEMINI_API_KEY).");
-  console.log("GSTACK_DESIGN_PROVIDER=openai|gemini picks one explicitly. Free Gemini key: https://aistudio.google.com/apikey");
+  console.log("GSTACK_DESIGN_PROVIDER=openai|gemini picks one explicitly. Gemini key: https://aistudio.google.com/apikey (image models need billing; there is no free tier).");
   console.log("If a key matches a current-directory .env file, the source is reported before billing.");
   console.log("Setup: $D setup [--provider openai|gemini] [--key-stdin]");
 }
 
-const KEY_PREFIX: Record<ProviderName, string> = { openai: "sk-", gemini: "AIza" };
+const KEY_PREFIXES: Record<ProviderName, string[]> = { openai: ["sk-"], gemini: ["AIza", "AQ."] };
+const hasKeyPrefix = (key: string, provider: ProviderName) => KEY_PREFIXES[provider].some((prefix) => key.startsWith(prefix));
 const KEY_PAGE: Record<ProviderName, string> = { openai: "https://platform.openai.com/api-keys", gemini: "https://aistudio.google.com/apikey" };
 
 async function readStdinKey(): Promise<string> {
@@ -126,15 +127,17 @@ async function runSetup(flags: Record<string, string | boolean>): Promise<void> 
       process.exit(1);
     }
     if (!flags["key-stdin"]) {
-      console.log(provider
-        ? `Enter your ${provider === "gemini" ? "Gemini" : "OpenAI"} API key (get one at ${KEY_PAGE[provider]}).`
-        : `No API key found. Enter an OpenAI key (sk-…, ${KEY_PAGE.openai}) or a free Gemini key (AIza…, ${KEY_PAGE.gemini}).`);
+      console.log(provider === "gemini"
+        ? `Enter your Gemini API key (create one at ${KEY_PAGE.gemini} and enable billing for its project; Gemini image models have no free tier).`
+        : provider === "openai"
+          ? `Enter your OpenAI API key (get one at ${KEY_PAGE.openai}).`
+          : `No API key found. Enter an OpenAI key (sk-…, ${KEY_PAGE.openai}) or a Gemini key with billing turned on (AIza… or AQ.…, ${KEY_PAGE.gemini}).`);
       process.stdout.write("API key: ");
     }
     const key = await readStdinKey();
-    provider ??= key.startsWith(KEY_PREFIX.gemini) ? "gemini" : "openai";
-    if (!key || !key.startsWith(KEY_PREFIX[provider])) {
-      console.error(`Invalid key. A${provider === "openai" ? "n OpenAI" : " Gemini"} key starts with '${KEY_PREFIX[provider]}'.`);
+    provider ??= hasKeyPrefix(key, "gemini") ? "gemini" : "openai";
+    if (!key || !hasKeyPrefix(key, provider)) {
+      console.error(`Invalid key. A${provider === "openai" ? "n OpenAI" : " Gemini"} key starts with ${KEY_PREFIXES[provider].map((p) => `'${p}'`).join(" or ")}.`);
       process.exit(1);
     }
     saveApiKey(key, provider);
@@ -325,7 +328,7 @@ async function main(): Promise<void> {
       if (flags["no-daemon"]) {
         await serve({
           html: flags.html as string,
-          timeout: flags.timeout ? parseInt(flags.timeout as string) : 600,
+          timeout: normalizeIntFlag(flags.timeout, { name: "timeout", def: 600, min: 1 }),
         });
       } else {
         await publishToDaemon({

@@ -35,7 +35,12 @@ _dc_host_rows=""   # cached _gstack_status_rows
 _dc_has() { case " $1 " in *" $2 "*) return 0 ;; *) return 1 ;; esac; }
 
 # _dc_url CODE — the (CODE; docs anchor) suffix for a FAIL row.
-_dc_url() { printf '(%s; %s#%s)' "$1" "$DOCS" "$(gstack_result_anchor "$1")"; }
+_dc_url() {
+  local _doc _base
+  _doc=$(gstack_result_doc "$1" 2>/dev/null || echo "docs/troubleshooting.md")
+  _base="${DOCS%/docs/troubleshooting.md}"
+  printf '(%s; %s/%s#%s)' "$1" "$_base" "$_doc" "$(gstack_result_anchor "$1")"
+}
 
 # _dc_row STATUS ID DETAIL [FIX] [CODE] — record and (in text mode) print one
 # row. WARN never fails the run: its FIX is printed as given, so a row whose
@@ -120,17 +125,33 @@ ROWS
 _dc_check_host() {
   local id="$1" fix="cd $(printf %q "$SRC") && ./setup --host $(printf %q "$1")"
   [ "$1" = claude ] && fix="$fix --no-prefix"
-  [ "$1" = codex ] && fix="$fix --model <model id, e.g. gpt-6-astra>"
+  [ "$1" = codex ] && fix="$fix --model <model id, e.g. gpt-6.2-astra>"
   _dc_host_status "$id"
   case "$_dc_hs_result" in
-    current) _dc_row PASS "$id" "$_dc_hs_scope current ($_dc_hs_ver) at $_dc_hs_dest" ;;
+    current)
+      if [ -n "$CHECK_FOR" ] && [ "$CHECK_FOR" != "review-voice" ] && [ "$CHECK_FOR" != "none" ]; then
+        _dc_skip_skill=0
+        case "$id:$CHECK_FOR" in
+          codex:codex|claude:claude-code|codex:connect-chrome) _dc_skip_skill=1 ;;
+        esac
+        _dc_inc="$CHECK_FOR"
+        [ "$CHECK_FOR" = "connect-chrome" ] && _dc_inc="open-gstack-browser"
+        if [ "$_dc_skip_skill" -eq 0 ] \
+          && [ ! -f "$_dc_hs_dest/$CHECK_FOR/SKILL.md" ] && [ ! -f "$_dc_hs_dest/gstack-$CHECK_FOR/SKILL.md" ] \
+          && [ ! -f "$_dc_hs_dest/$_dc_inc/SKILL.md" ] && [ ! -f "$_dc_hs_dest/gstack-$_dc_inc/SKILL.md" ] \
+          && { [ "$CHECK_FOR" != "claude-code" ] || [ ! -f "$_dc_hs_dest/gstack-claude/SKILL.md" ]; }; then
+          _dc_fail_or_skip "$id" "$(gstack_doctor_component_title "$id") missing skill '$CHECK_FOR' at $_dc_hs_dest (not enabled in current skill_packs)" "$fix --include $_dc_inc (or --pack full)" COMPONENT_MISSING "not needed; skill '$CHECK_FOR' not installed"
+          return
+        fi
+      fi
+      _dc_row PASS "$id" "$_dc_hs_scope current ($_dc_hs_ver) at $_dc_hs_dest" ;;
     none) _dc_fail_or_skip "$id" "$(gstack_doctor_component_title "$id") not installed from $ROOT" "$fix" COMPONENT_MISSING "not needed; $(gstack_doctor_component_title "$id") not installed" ;;
     *) _dc_fail_or_skip "$id" "$(gstack_doctor_component_title "$id") $_dc_hs_result at $_dc_hs_dest${_dc_hs_note:+ ($_dc_hs_note)}" "$fix" COMPONENT_MISSING "not needed; $(gstack_doctor_component_title "$id") $_dc_hs_result" ;;
   esac
 }
 
 _dc_check_patch() {
-  local file="" model fix="cd $(printf %q "$SRC") && ./setup --host codex --model <model id, e.g. gpt-6-astra>"
+  local file="" model fix="cd $(printf %q "$SRC") && ./setup --host codex --model <model id, e.g. gpt-6.2-astra>"
   _dc_host_status codex
   if [ "$_dc_hs_result" = none ]; then
     _dc_fail_or_skip patch "Codex skills are not installed, so the Codex render carries no behavioral patch" "$fix" COMPONENT_MISSING "not needed; Codex skills not installed"
@@ -146,8 +167,18 @@ _dc_check_patch() {
     model=$(grep -F 'Model-Specific Behavioral Patch (' "$f" 2>/dev/null | sed 's/.*Model-Specific Behavioral Patch (\([^)]*\)).*/\1/' | clamp 'A-Za-z0-9._:/-' 60)
     [ -n "$model" ] && { file="$f"; break; }
   done
+  _dc_preamble="${file%/SKILL.md}/sections/preamble.md"
+  _dc_codex_cfg="${CODEX_HOME:-$HOME/.codex}/config.toml"
+  _dc_has_codex_pin=0
+  if [ -n "${GSTACK_CODEX_MODEL:-}" ]; then
+    _dc_has_codex_pin=1
+  elif [ -f "$_dc_codex_cfg" ] && awk '/^[[:space:]]*\[/{exit} /^[[:space:]]*model[[:space:]]*=/{found=1; exit} END{exit !found}' "$_dc_codex_cfg" 2>/dev/null; then
+    _dc_has_codex_pin=1
+  fi
   if [ -n "$model" ]; then
     _dc_row PASS patch "$model (${file#"$_dc_hs_dest"/})"
+  elif [ "$_dc_has_codex_pin" -eq 0 ] && [ -f "$_dc_preamble" ] && grep -Fq 'references/preamble-full.md' "$_dc_preamble" 2>/dev/null; then
+    _dc_row PASS patch "lean default (${_dc_preamble#"$_dc_hs_dest"/})"
   else
     _dc_fail_or_skip patch "no 'Model-Specific Behavioral Patch' heading in $file (rendered without --model)" "$fix" COMPONENT_MISSING "not needed; no model patch in the Codex render"
   fi
@@ -231,16 +262,6 @@ _dc_check_browser() {
   else
     _dc_row FAIL browser "Chromium did not launch and render via $engine (exit $rc: $(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | clamp ' -~' 160))" "$fix" BROWSER_UNAVAILABLE
   fi
-}
-
-_dc_check_cso() {
-  local file="$SRC/bin/.gstack-cso-build-result" reason=""
-  if [ -x "$SRC/bin/gstack-cso-launcher$EXE" ] && [ -x "$SRC/bin/gstack-cso-core$EXE" ]; then
-    _dc_row PASS cso "native helper built"
-    return
-  fi
-  [ -f "$file" ] && reason=$(sed -n 's/^reason=//p' "$file" 2>/dev/null | clamp ' -~' 100)
-  _dc_fail_or_skip cso "native helper not built${reason:+ ($reason)}" "cd $(printf %q "$SRC") && ./setup (it names any missing build prerequisite)" COMPONENT_MISSING "optional; toolchain absent or helper not built${reason:+: $reason}"
 }
 
 # _dc_check_helpers — the read-only helpers `--for review-voice` certifies
@@ -675,7 +696,6 @@ gstack_doctor_check() {
       codex-cli) _dc_check_codex_cli ;;
       browse-bundle) _dc_check_browse_bundle ;;
       browser) _dc_check_browser ;;
-      cso) _dc_check_cso ;;
       helpers) _dc_check_helpers ;;
       runtime) _dc_check_runtime ;;
       pins) _dc_check_pins ;;

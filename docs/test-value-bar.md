@@ -2,7 +2,7 @@
 
 gstack's test workflows share one rule: a test earns its place by protecting
 behavior that a real regression would break. Test count is not a goal. The bar is
-embedded in `/autoplan`'s eng phase, `/review`, `/qa`, `/qa-only` and `/ship`, so every
+embedded in `/plan-eng-review`, `/review`, `/qa`, `/qa-only` and `/gstack-ship`, so every
 new or changed test in a diff meets it without a separate step. `/test-audit`
 applies the same bar to tests that already exist.
 
@@ -19,7 +19,10 @@ OpenClaw's `test-audit` skill (openclaw/openclaw@a214e76,
   drop the proposal.
 - **Value bar**: the authoring gate plus the rule that a test which breaks under a
   behavior-preserving refactor asserts implementation, unless its exact output is the
-  declared contract (goldens, prompt bytes, wire formats).
+  declared contract (goldens, prompt bytes, wire formats). Post-hoc internal
+  white-box mock choreography (asserting private helper call sequences or counts)
+  fails the bar, while observable external-boundary assertions (such as
+  "at-most-once Stripe debit" or "zero messages sent without consent") pass.
 - **Prompt-byte contract**: the machine-read tokens inside a prompt, nothing wider.
   A token qualifies when software consumes its exact bytes: a marker or sentinel
   line a parser, hook or grader matches; a field name or JSON shape a script reads;
@@ -39,7 +42,10 @@ OpenClaw's `test-audit` skill (openclaw/openclaw@a214e76,
 - **Retention bar**: keep a test that independently enforces a public API, protocol,
   config, migration, storage, security, platform, default, prompt-byte (as defined
   above), generated-output (SKILL.md golden), package, release or architecture
-  contract; call order when order is observable; source inspection when it is the
+  contract; fast behavior, invariant, and security unit tests (parsers,
+  auth/privacy boundaries, concurrency/races, state machines, storage invariants);
+  observable external-boundary call counts and order (e.g., at-most-once billing
+  debit, zero messages sent without consent); and source inspection when it is the
   cheapest independent guard. Static or slow is not a reason to delete. Anything
   reachable from the package entrypoint is never retired.
 - **Value card**: the gate's four answers as one line,
@@ -51,16 +57,42 @@ OpenClaw's `test-audit` skill (openclaw/openclaw@a214e76,
   `history`, `unlocks`, `validation`.
 - **Weak path**: a changed path whose only tests are weak: a ★ test (smoke,
   existence, trivial assertion), a new test that fails the gate, or a test written in
-  this `/ship` run that the rating pass has not rated. Reasons:
+  this `/gstack-ship` run that the rating pass has not rated. Reasons:
   `star_one | gate_failed | unrated`.
 - **X and Y**: X = paths with a ★★ or ★★★ test / total paths (value-weighted; the
-  `/ship` gate uses X). Y = paths with any test / total paths. Total paths is the
+  `/gstack-ship` gate uses X). Y = paths with any test / total paths. Total paths is the
   diff's codepath trace, capped at 30; zero paths skips the gate.
 - **Base control**: running a new regression test against the base branch in a
   temporary worktree to prove the behavior existed and the test is valid.
 - **Grep-only**: caller evidence from a text search. It cannot see re-exports,
   dynamic dispatch or generated code, so production code is never removed on grep
   evidence alone.
+
+## Behavior-first rules, fast unit tests, and E2E routing
+
+Test bootstrap and coverage audits follow the same behavior-first boundary across
+all test layers:
+
+- **Preserve fast behavior, invariant, and security unit tests.** Keep fast unit
+  tests for parsers, auth and privacy boundaries, concurrency and race conditions,
+  state machines, storage invariants, and observable external-boundary guarantees
+  ("at-most-once Stripe debit", "zero messages sent without consent").
+- **Ban post-hoc internal white-box mock choreography.** Do not write tests after
+  the code that mock internal collaborators and assert private helper call counts
+  or call sequences — they break on harmless refactors without protecting user
+  behavior.
+- **Route multi-service flows to headless programmatic E2E (`[→E2E] (headless)`).**
+  For API, webhook, CLI, RPC, and worker integrations where mocking hides real
+  failures, drive the app programmatically against contract-backed local twins
+  (official local simulators like `stripe-mock`, spec-backed stubs like
+  Prism/WireMock/Pact, or ephemeral-port `127.0.0.1:0` twins; keep remote sandbox
+  tools like Stripe CLI for separate, explicitly authorized integration checks).
+  If the optional `/digital-twin` skill is installed in your gstack setup, use it
+  (Core-only installs can opt in with `--add-include digital-twin` when supported
+  by gstack's installer); otherwise stand up the local twin directly.
+- **Reserve browser E2E (`[→E2E] (browser)`) for UI behavior.** Use Playwright,
+  Cypress, or Capybara when browser rendering, DOM interaction, or navigation is
+  the contract being verified — not as the default for non-UI backend flows.
 
 ## Worked X/Y example
 
@@ -90,12 +122,12 @@ Rejected (covered_elsewhere): "checkout renders"; checkout.e2e.ts:15 covers it, 
 Rejection codes: `duplicate_protects`, `needs_seam`, `incomplete_card`,
 `no_credible_regression`, `covered_elsewhere`, `implementation_coupled`.
 
-## Header comments written by `/ship`
+## Header comments written by `/gstack-ship`
 
 TypeScript:
 
 ```ts
-// Generated by /ship coverage audit
+// Generated by /gstack-ship coverage audit
 // Value: protects=refundPayment rejects an empty reason;
 //   fails_when=the reason guard is removed or inverted;
 //   why_new=billing.test.ts covers processPayment only; seam=none
@@ -107,7 +139,7 @@ test('refundPayment rejects an empty reason', () => {
 Python:
 
 ```python
-# Generated by /ship coverage audit
+# Generated by /gstack-ship coverage audit
 # Value: protects=refund rejects an empty reason;
 #   fails_when=the reason guard is removed or inverted;
 #   why_new=test_billing.py covers process_payment only; seam=none
@@ -151,7 +183,7 @@ Suppressed: test/legacy-api.test.ts (reason="public API snapshot for v1 clients"
 
 ## Overrides
 
-Projects tune `/ship` in their CLAUDE.md `## Test Coverage` section. Every key is
+Projects tune `/gstack-ship` in their CLAUDE.md `## Test Coverage` section. Every key is
 optional; absent keys use the defaults.
 
 ```markdown
@@ -184,7 +216,7 @@ Each degraded-mode message names the problem, its consequence and the fix.
 ### rating-unavailable
 
 `rating unavailable`: the read-only rating dispatch failed or timed out, so the
-coverage gate is skipped for this run. Re-run Step 7 of `/ship` to re-rate the tests.
+coverage gate is skipped for this run. Re-run Step 7 of `/gstack-ship` to re-rate the tests.
 
 ### value-weighted-coverage-unavailable
 

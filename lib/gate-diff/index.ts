@@ -111,18 +111,21 @@ function chooseRead(entries: ListedHunk[], cap: { hunks: number; bytes: number }
   return inspected;
 }
 
-export function scanCandidate(input: ScanInput): ScanResult {
+export interface StreamScanInput extends Omit<ScanInput, 'files'> {
+  /** Pre-collected changed paths (for RH-3 snapshot-owner lookups before every file streams past). */
+  allPaths?: Iterable<string>;
+}
+
+export function createCandidateScanner(input: StreamScanInput): { addFile: (file: FileDiff) => void; finish: () => ScanResult } {
   const cap = input.readCap ?? { hunks: READ_CAP_HUNKS, bytes: READ_CAP_BYTES };
-  const allPaths = new Set<string>();
-  for (const f of input.files) {
-    allPaths.add(f.newPath);
-    allPaths.add(f.oldPath);
-  }
+  const allPaths = new Set<string>(input.allPaths ?? []);
   const entries: ListedHunk[] = [];
   const unmatchedPaths: string[] = [];
   const unsupportedPaths: ScanResult['unsupportedPaths'] = [];
 
-  for (const file of input.files) {
+  const addFile = (file: FileDiff) => {
+    allPaths.add(file.newPath);
+    allPaths.add(file.oldPath);
     const path = file.status === 'deleted' ? file.oldPath : file.newPath;
     if (file.unsupported) {
       unsupportedPaths.push({ path, reason: file.unsupported });
@@ -133,7 +136,7 @@ export function scanCandidate(input: ScanInput): ScanResult {
           citation: null, notes: [], header: `@@ ${file.unsupported} @@`, floor, unsupported: file.unsupported, bytes: 0,
         });
       }
-      continue;
+      return;
     }
     if (file.hunks.length === 0 && (file.status === 'renamed' || file.status === 'copied')) {
       const floor = floorFor(file, null, input.project, input.specIsTestPath);
@@ -143,7 +146,7 @@ export function scanCandidate(input: ScanInput): ScanResult {
           citation: null, notes: [`${file.status} from ${file.oldPath}`], header: `@@ ${file.status} @@`, floor, bytes: 0,
         });
       }
-      continue;
+      return;
     }
     let admittedAny = false;
     for (const h of file.hunks) {
@@ -154,29 +157,42 @@ export function scanCandidate(input: ScanInput): ScanResult {
       entries.push(entry);
     }
     if (!admittedAny && file.hunks.length > 0) unmatchedPaths.push(path);
-  }
-  entries.push(...commitEntries(input.commits));
-
-  const commitCitation = findCitation(input.commits.flatMap((c) => c.message.split(/\r?\n/)));
-  if (commitCitation) {
-    for (const e of entries) {
-      if (e.citation === null && e.tags.some((t) => t.startsWith('RH-15'))) e.citation = `commit: ${commitCitation}`;
-    }
-  }
-
-  suffixDuplicateIds(entries);
-  const inspected = chooseRead(entries, cap);
-  const eligible = entries.filter((e) => e.tags.length > 0 || e.old.length > 0).length;
-  const tagged: Record<string, number> = {};
-  for (const e of entries) for (const t of e.tags) tagged[t] = (tagged[t] ?? 0) + 1;
-
-  return {
-    summary: {
-      listed: entries.length, eligible, inspected, unread: eligible - inspected, tagged, unmatched: unmatchedPaths.length,
-      coverage: [...COVERAGE_TAGS], languagesUnlisted: languagesUnlisted(allPaths), candidate: input.candidate, artifact: input.artifact,
-    },
-    hunks: entries,
-    unmatchedPaths,
-    unsupportedPaths,
   };
+
+  const finish = (): ScanResult => {
+    entries.push(...commitEntries(input.commits));
+    const commitCitation = findCitation(input.commits.flatMap((c) => c.message.split(/\r?\n/)));
+    if (commitCitation) {
+      for (const e of entries) {
+        if (e.citation === null && e.tags.some((t) => t.startsWith('RH-15'))) e.citation = `commit: ${commitCitation}`;
+      }
+    }
+    suffixDuplicateIds(entries);
+    const inspected = chooseRead(entries, cap);
+    const eligible = entries.filter((e) => e.tags.length > 0 || e.old.length > 0).length;
+    const tagged: Record<string, number> = {};
+    for (const e of entries) for (const t of e.tags) tagged[t] = (tagged[t] ?? 0) + 1;
+    return {
+      summary: {
+        listed: entries.length, eligible, inspected, unread: eligible - inspected, tagged, unmatched: unmatchedPaths.length,
+        coverage: [...COVERAGE_TAGS], languagesUnlisted: languagesUnlisted(allPaths), candidate: input.candidate, artifact: input.artifact,
+      },
+      hunks: entries,
+      unmatchedPaths,
+      unsupportedPaths,
+    };
+  };
+
+  return { addFile, finish };
+}
+
+export function scanCandidate(input: ScanInput): ScanResult {
+  const allPaths = new Set<string>();
+  for (const f of input.files) {
+    allPaths.add(f.newPath);
+    allPaths.add(f.oldPath);
+  }
+  const scanner = createCandidateScanner({ ...input, allPaths });
+  for (const file of input.files) scanner.addFile(file);
+  return scanner.finish();
 }

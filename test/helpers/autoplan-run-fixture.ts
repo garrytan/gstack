@@ -10,7 +10,7 @@ import * as path from 'node:path';
 export const ROOT = path.resolve(import.meta.dir, '..', '..');
 export const AUTOPLAN = path.join(ROOT, 'bin', 'gstack-autoplan');
 export const REVIEWER = path.join(ROOT, 'test', 'fixtures', 'multi-agent-wave', 'fixture-reviewer.ts');
-export const WAVE_PLAN = path.join(ROOT, 'docs', 'designs', 'MULTI_AGENT_WAVE_2026_10_10.md');
+export const WAVE_PLAN = path.join(ROOT, 'docs', 'archive', 'MULTI_AGENT_WAVE_2026_10_10.md');
 
 export const SMALL_PLAN = `# Retry backoff for the webhook worker
 
@@ -29,6 +29,8 @@ export function env(extra: Record<string, string> = {}): Record<string, string> 
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined) out[k] = v;
   out.GSTACK_EPHEMERAL = '1';
+  // The run record's guard line follows the host (lib/autoplan-guard-status.ts); keep it the CI host's.
+  delete out.CLAUDECODE; delete out.GSTACK_ACTIVE_HOST;
   // The runner's default kind; spelled through the bin's own flag table so the
   // free-suite environment scan (test/gstack-session-kind.test.ts) stays clean.
   out[SESSION_KIND_VAR] = RUNNER_KIND;

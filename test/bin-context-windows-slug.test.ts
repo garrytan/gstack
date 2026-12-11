@@ -473,4 +473,32 @@ describe("walk-up parity with bin/gstack-slug (outermost project root)", () => {
       expect(typeof outermostProjectRoot(hostile)).toBe("string");
     }
   });
+
+  test.skipIf(process.platform === "win32")("pure-Bash dirname helpers survive set -euo pipefail on Windows drive paths", () => {
+    const fastLib = path.join(ROOT, "bin", "gstack-git-fast.sh");
+    const slugBin = path.join(ROOT, "bin", "gstack-slug");
+    const slugSrc = fs.readFileSync(slugBin, "utf-8");
+    const m = slugSrc.match(/_slug_dirname\(\) \{[\s\S]*?\n\}/);
+    expect(m).toBeTruthy();
+    const script = [
+      "set -euo pipefail",
+      `. "${fastLib}"`,
+      m![0],
+      'for p in "D:/a/gstack/bin/gstack-slug" "D:\\a\\gstack\\bin\\gstack-slug" "D:/a" "D:/" "/a/b" "/a" "/"; do',
+      '  gstack_fast_dirname "$p"; _slug_dirname "$p"',
+      '  printf "%s|%s|%s\n" "$p" "$_gfd_out" "$_sd_out"',
+      "done",
+    ].join("\n");
+    const r = spawnSync("bash", ["-c", script], { encoding: "utf-8", timeout: 15_000 });
+    expect(r.status).toBe(0);
+    expect(r.stdout.trim().split("\n")).toEqual([
+      "D:/a/gstack/bin/gstack-slug|D:/a/gstack/bin|D:/a/gstack/bin",
+      "D:\\a\\gstack\\bin\\gstack-slug|D:/a/gstack/bin|D:/a/gstack/bin",
+      "D:/a|D:/|D:/",
+      "D:/|D:/|D:/",
+      "/a/b|/a|/a",
+      "/a|/|/",
+      "/|/|/",
+    ]);
+  });
 });

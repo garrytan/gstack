@@ -2,37 +2,75 @@
   "$schema": "https://gstack.dev/schemas/section-manifest.json",
   "skill": "office-hours",
   "version": 1,
-  "note": "PASSIVE registry (v2 plan T9 / CM2). Fields are IDs, file paths, human titles, and human-readable trigger text ONLY. The skeleton's decision-tree prose is the ONLY place that decides WHEN to read a section. No machine predicate here — see docs/designs/v2_PLAN.md.",
+  "note": "PASSIVE registry (v2 plan T9 / CM2). id/file/title/trigger text ONLY. The skeleton's decision-tree prose decides WHEN to read. No machine predicate here — see docs/designs/v2_PLAN.md.",
   "sections": [
+    {
+      "id": "preflight",
+      "file": "preflight.md",
+      "title": "Phase 1 — brain preflight & prior learnings",
+      "trigger": "Phase 1 preflight"
+    },
     {
       "id": "phase-2a-startup-diagnostic",
       "file": "phase-2a-startup-diagnostic.md",
-      "title": "Phase 2A startup-mode diagnostic",
-      "trigger": "running the startup-mode diagnostic (Phase 2A: operating principles, pushback patterns, and the six forcing questions)"
+      "title": "Phase 2A — Startup mode",
+      "trigger": "Phase 2A (Startup mode)"
+    },
+    {
+      "id": "phase-2c-pivot-discovery",
+      "file": "phase-2c-pivot-discovery.md",
+      "title": "Phase 2C — Pivot / memo",
+      "trigger": "Phase 2C (Pivot & memo)"
     },
     {
       "id": "phase-2b-builder-brainstorm",
       "file": "phase-2b-builder-brainstorm.md",
-      "title": "Phase 2B builder-mode brainstorm",
-      "trigger": "giving any builder-mode response (Phase 2B: brainstorm questions and every suggestion, adjacent unlock or riff; holds the operating principles, the wild exemplar, the response posture and the generative questions)"
+      "title": "Phase 2B — Builder mode",
+      "trigger": "Phase 2B (Builder mode)"
+    },
+    {
+      "id": "landscape",
+      "file": "landscape.md",
+      "title": "Phase 2.75 — Landscape search (after search privacy gate)",
+      "trigger": "Phase 2.75 search (after privacy gate)"
+    },
+    {
+      "id": "third-party-actions",
+      "file": "third-party-actions.md",
+      "title": "Third-party web actions & vendor dashboards",
+      "trigger": "third-party web actions"
+    },
+    {
+      "id": "premises",
+      "file": "premises.md",
+      "title": "Phase 3 — Premise challenge",
+      "trigger": "Phase 3 Premise Challenge"
     },
     {
       "id": "second-opinion",
       "file": "second-opinion.md",
-      "title": "Phase 3.5 cross-model second opinion",
-      "trigger": "running the Phase 3.5 second opinion the user just accepted (provider preflight, cold-read prompt, dispatch and synthesis)"
+      "module": "second-opinion",
+      "title": "Phase 3.5 — Optional cross-model second opinion",
+      "trigger": "running the Phase 3.5 second opinion"
+    },
+    {
+      "id": "alternatives",
+      "file": "alternatives.md",
+      "title": "Phase 4 — Alternatives generation & approval STOP",
+      "trigger": "Phase 4 Alternatives & approval"
     },
     {
       "id": "visual-design",
       "file": "visual-design.md",
-      "title": "Phase 4.25 visual mockups and sketch",
-      "trigger": "Phase 4.25 visual design for an approved approach with user-facing UI (designer mockups, or the HTML sketch when the designer is unavailable)"
+      "module": "visual-design",
+      "title": "Phase 4.25 — Visual sketch (UI only)",
+      "trigger": "Phase 4.25 visual design (UI only)"
     },
     {
       "id": "design-and-handoff",
       "file": "design-and-handoff.md",
-      "title": "Phase 5 design doc + Phase 6 relationship handoff",
-      "trigger": "writing the design doc and running the tiered relationship handoff (Phases 5-6, after the conversation and alternatives are done)"
+      "title": "Phases 4.5–6 — Design doc & handoff",
+      "trigger": "Phases 4.5–6 (Design Doc & Closing)"
     }
   ]
 }

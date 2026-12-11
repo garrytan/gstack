@@ -31,7 +31,7 @@ function fixture(copy: boolean) {
   put(path.join(root, 'VERSION'), '2.0.0.0\n');
   put(path.join(root, 'ETHOS.md'), 'Fixture ethos\n');
   put(path.join(root, 'package.json'), JSON.stringify({ type: 'module', scripts: { 'gen:skill-docs': 'bun run scripts/gen-skill-docs.ts' } }));
-  for (const bin of ['gstack-config', 'gstack-patch-names', 'gstack-relink', 'gstack-migrate-claude-code', 'gstack-claude-code', 'gstack-models', 'gstack-state-root.sh', 'gstack-bun-version.sh', 'gstack-path-spelling.sh', 'gstack-skill-name.sh', 'gstack-claude-root.sh', 'gstack-install-registry.sh', 'gstack-render-claude.sh', 'gstack-host-renders.sh']) {
+  for (const bin of ['gstack-config', 'gstack-lock.sh', 'gstack-patch-names', 'gstack-relink', 'gstack-migrate-claude-code', 'gstack-claude-code', 'gstack-models', 'gstack-state-root.sh', 'gstack-bun-version.sh', 'gstack-path-spelling.sh', 'gstack-skill-name.sh', 'gstack-claude-root.sh', 'gstack-install-registry.sh', 'gstack-render-claude.sh', 'gstack-host-renders.sh']) {
     const target = path.join(root, 'bin', bin);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.copyFileSync(path.join(ROOT, 'bin', bin), target);
@@ -74,12 +74,11 @@ esac
 if [ "$1" = run ] && [ "$2" = build ]; then
   printf 'build\\n' >> "$FIXTURE_EVENTS"
   "$FIXTURE_REAL_BUN" run scripts/gen-skill-docs.ts --host all
-  for target in browse/dist/browse design/dist/design make-pdf/dist/pdf bin/gstack-cso-core bin/gstack-cso-launcher bin/gstack-cso-watchdog; do
+  for target in browse/dist/browse design/dist/design make-pdf/dist/pdf; do
     mkdir -p "$(dirname "$target")"
     printf '#!/usr/bin/env bash\\nexit 0\\n' > "$target"
     chmod +x "$target"
   done
-  printf '%064d\\n' 0 > bin/.gstack-cso-generation
   printf 'complete\\n' > browse/dist/.build-complete
   exit 0
 fi
@@ -125,7 +124,7 @@ describe.skipIf(process.platform === 'win32')('full setup repairs the installed 
         expect(fs.readFileSync(next, 'utf8')).toContain('name: claude-code');
         expect(fs.existsSync(path.join(f.skills, 'gstack-claude/SKILL.md'))).toBe(false);
         expect(fs.existsSync(f.oldRender)).toBe(false);
-        expect(fs.readFileSync(path.join(f.skills, 'gstack-review/SKILL.md'), 'utf8')).toContain('gstack-claude-code');
+        expect(fs.readFileSync(path.join(f.skills, 'gstack-review/sections/edge-case-audit.md'), 'utf8')).toContain('gstack-claude-code');
         expect(fs.readFileSync(path.join(f.skills, 'gstack-review/notes.md'), 'utf8')).toBe('user notes\n');
         expect(readSkillStartup(path.join(f.root, '.agents/skills/gstack-review/SKILL.md'))).toContain('Model-Specific Behavioral Patch (gpt-5.6-sol)');
         expect(fs.existsSync(path.join(f.skills, 'gstack/bin/gstack-claude-code'))).toBe(true);

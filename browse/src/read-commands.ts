@@ -20,7 +20,7 @@ export { validateReadPath } from './path-security';
 
 // Redaction patterns for sensitive cookie/storage values — exported for test coverage
 export const SENSITIVE_COOKIE_NAME = /(^|[_.-])(token|secret|key|password|credential|auth|jwt|session|csrf|sid)($|[_.-])|api.?key/i;
-export const SENSITIVE_COOKIE_VALUE = /^(eyJ|sk-|sk_live_|sk_test_|pk_live_|pk_test_|rk_live_|sk-ant-|ghp_|gho_|github_pat_|xox[bpsa]-|AKIA[A-Z0-9]{16}|AIza|SG\.|Bearer\s|sbp_)/;
+export const SENSITIVE_COOKIE_VALUE = /^(eyJ|sk-|sk_live_|sk_test_|pk_live_|pk_test_|rk_live_|sk-ant-|ghp_|gho_|github_pat_|xox[bpsa]-|AKIA[A-Z0-9]{16}|AIza|AQ\.|SG\.|Bearer\s|sbp_)/;
 
 /** Detect await keyword, ignoring comments. Accepted risk: await in string literals triggers wrapping (harmless). */
 export function hasAwait(code: string): boolean {
@@ -114,15 +114,27 @@ export function isSingleParenOrIifeExpression(code: string): boolean {
   return true;
 }
 
-/** Detect whether code needs a block wrapper {…} vs expression wrapper (…) inside an async IIFE. */
+function canParseJs(source: string): boolean {
+  try {
+    // Compile without invoking: parses JS identically in Bun and the Windows Node server-node.mjs bundle.
+    new Function('return ' + source);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Detect whether code needs a block wrapper {…} vs expression wrapper (…) inside an async IIFE.
+ * Parses the candidate inside both `(…)` and `[…]` so unbalanced `)` or `]` cannot break out
+ * of the wrapper and masquerade as a single expression.
+ */
 export function needsBlockWrapper(code: string): boolean {
-  const trimmed = code.trim();
-  if (isSingleParenOrIifeExpression(trimmed)) return false;
-  const clean = trimmed.replace(/;+\s*$/, '');
-  if (clean.split('\n').length > 1) return true;
-  if (/\b(const|let|var|function|class|return|throw|if|for|while|switch|try)\b/.test(clean)) return true;
-  if (clean.includes(';')) return true;
-  return false;
+  const clean = code.trim().replace(/;+\s*$/, '');
+  return !(
+    canParseJs(`(async()=>(\n${clean}\n))()`) &&
+    canParseJs(`(async()=>[\n${clean}\n])()`)
+  );
 }
 
 /** Wrap code for page.evaluate(), using async IIFE with block or expression body as needed. */
@@ -130,9 +142,11 @@ export function wrapForEvaluate(code: string): string {
   if (!hasAwait(code)) return code;
   const trimmed = code.trim();
   const cleanExpr = trimmed.replace(/;+\s*$/, '');
-  return needsBlockWrapper(trimmed)
-    ? `(async()=>{\n${code}\n})()`
-    : `(async()=>(${cleanExpr}))()`;
+  if (needsBlockWrapper(trimmed)) {
+    return `(async()=>{\n${code}\n})()`;
+  }
+  const oneLine = `(async()=>(${cleanExpr}))()`;
+  return canParseJs(oneLine) ? oneLine : `(async()=>(${cleanExpr}\n))()`;
 }
 
 /** Flags split out of `js`/`eval` args by parseOutArgs. */
@@ -595,7 +609,7 @@ export async function handleReadCommand(
       }));
       // Redact values that look like secrets (tokens, keys, passwords, JWTs)
       const SENSITIVE_KEY = /(^|[_.-])(token|secret|key|password|credential|auth|jwt|session|csrf)($|[_.-])|api.?key/i;
-      const SENSITIVE_VALUE = /^(eyJ|sk-|sk_live_|sk_test_|pk_live_|pk_test_|rk_live_|sk-ant-|ghp_|gho_|github_pat_|xox[bpsa]-|AKIA[A-Z0-9]{16}|AIza|SG\.|Bearer\s|sbp_)/;
+      const SENSITIVE_VALUE = /^(eyJ|sk-|sk_live_|sk_test_|pk_live_|pk_test_|rk_live_|sk-ant-|ghp_|gho_|github_pat_|xox[bpsa]-|AKIA[A-Z0-9]{16}|AIza|AQ\.|SG\.|Bearer\s|sbp_)/;
       const redacted = JSON.parse(JSON.stringify(storage));
       for (const storeType of ['localStorage', 'sessionStorage'] as const) {
         const store = redacted[storeType];

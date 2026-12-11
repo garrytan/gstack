@@ -368,3 +368,159 @@ describe('v1.27.0.0 migration — CLAUDE.md block field rewrite', () => {
     expect(updated).not.toContain('- Memory sync:');
   });
 });
+
+describe('v1.27.0.0 migration — custom brain repo names', () => {
+  const migrations = () => path.join(tmpHome, '.gstack/.migrations');
+  const ghCalls = () => {
+    const log = path.join(fakeBinDir, 'gh-calls.log');
+    return fs.existsSync(log) ? fs.readFileSync(log, 'utf-8') : '';
+  };
+
+  beforeEach(() => {
+    makeFakeGh({ renameSucceeds: false });
+  });
+
+  for (const url of [
+    'https://github.com/testuser/gstack-brain',
+    'https://github.com/testuser/gstack-brain/',
+    'https://github.com/testuser/my-notes.git',
+    'https://github.com/testuser/my-notes.git/',
+    'git@github.com:testuser/my-notes.git',
+    'ssh://git@github.com:22/testuser/my-notes.git',
+    'ssh://git@ssh.github.com:443/testuser/my-notes.git',
+    'https://github.com/testuser/gstack-brain-testuser-v2',
+  ]) {
+    test(`${url}: skips impossible rename, completes migration, keeps remote URL`, () => {
+      fs.writeFileSync(path.join(tmpHome, '.gstack-brain-remote.txt'), `${url}\n`);
+      const r = run();
+      expect(r.code).toBe(0);
+      expect(r.stderr).toContain('nothing to rename');
+      expect(ghCalls()).toBe('');
+      expect(fs.readFileSync(path.join(tmpHome, '.gstack-artifacts-remote.txt'), 'utf-8').trim()).toBe(url);
+      expect(fs.existsSync(path.join(migrations(), 'v1.27.0.0.done'))).toBe(true);
+      expect(fs.existsSync(path.join(migrations(), 'v1.27.0.0.journal'))).toBe(false);
+    });
+  }
+
+  test('custom repo URL with CRLF completes without renaming', () => {
+    const url = 'https://github.com/testuser/custom-brain.git';
+    fs.writeFileSync(path.join(tmpHome, '.gstack-brain-remote.txt'), `${url}\r\n`);
+    const r = run();
+    expect(r.code).toBe(0);
+    expect(r.stderr).toContain('nothing to rename');
+    expect(ghCalls()).toBe('');
+    expect(fs.existsSync(path.join(migrations(), 'v1.27.0.0.done'))).toBe(true);
+  });
+
+  test('install left pending by an earlier failed run completes unattended without ASSUME_YES', () => {
+    fs.mkdirSync(migrations(), { recursive: true });
+    fs.writeFileSync(
+      path.join(migrations(), 'v1.27.0.0.journal'),
+      'remote_txt_renamed\nconfig_key_renamed\nclaude_md_block_rewritten\nsources_swapped\n'
+    );
+    fs.writeFileSync(
+      path.join(tmpHome, '.gstack-artifacts-remote.txt'),
+      'https://github.com/testuser/gstack-brain\n'
+    );
+    const r = run({ GSTACK_MIGRATE_ASSUME_YES: '0' });
+    expect(r.code).toBe(0);
+    expect(r.stderr).toContain('nothing to rename');
+    expect(ghCalls()).toBe('');
+    expect(fs.existsSync(path.join(migrations(), 'v1.27.0.0.done'))).toBe(true);
+    expect(fs.existsSync(path.join(migrations(), 'v1.27.0.0.journal'))).toBe(false);
+  });
+
+  test('empty legacy remote file falls back to migrated remote file for custom name check', () => {
+    fs.mkdirSync(migrations(), { recursive: true });
+    fs.writeFileSync(
+      path.join(migrations(), 'v1.27.0.0.journal'),
+      'remote_txt_renamed\nconfig_key_renamed\nclaude_md_block_rewritten\nsources_swapped\n'
+    );
+    fs.writeFileSync(path.join(tmpHome, '.gstack-brain-remote.txt'), '');
+    fs.writeFileSync(
+      path.join(tmpHome, '.gstack-artifacts-remote.txt'),
+      'https://github.com/testuser/custom-brain\n'
+    );
+    const r = run({ GSTACK_MIGRATE_ASSUME_YES: '0' });
+    expect(r.code).toBe(0);
+    expect(r.stderr).toContain('nothing to rename');
+    expect(ghCalls()).toBe('');
+  });
+
+  for (const [url, expected] of [
+    [
+      'https://github.com/testuser/gstack-brain-testuser.git',
+      'https://github.com/testuser/gstack-artifacts-testuser.git',
+    ],
+    [
+      'https://github.com/testuser/GStack-Brain-TestUser.git',
+      'https://github.com/testuser/gstack-artifacts-testuser.git',
+    ],
+    [
+      'ssh://git@github.com:22/testuser/gstack-brain-testuser.git',
+      'ssh://git@github.com:22/testuser/gstack-artifacts-testuser.git',
+    ],
+    [
+      'ssh://git@ssh.github.com:443/testuser/gstack-brain-testuser.git',
+      'ssh://git@ssh.github.com:443/testuser/gstack-artifacts-testuser.git',
+    ],
+  ] as const) {
+    test(`default repo name (${url}) still renames and rewrites remote URL`, () => {
+      makeFakeGh({});
+      fs.writeFileSync(path.join(tmpHome, '.gstack-brain-remote.txt'), `${url}\n`);
+      const r = run();
+      expect(r.code).toBe(0);
+      expect(ghCalls()).toMatch(/gh repo rename gstack-artifacts-testuser --repo testuser\/gstack-brain-testuser --yes/);
+      expect(r.stderr).not.toContain('nothing to rename');
+      expect(fs.readFileSync(path.join(tmpHome, '.gstack-artifacts-remote.txt'), 'utf-8').trim()).toBe(expected);
+    });
+  }
+
+  for (const url of [
+    'https://github.com.enterprise.example/testuser/gstack-brain-testuser',
+    'https://evil.example/github.com/testuser/gstack-brain-testuser',
+    'https://mirror.example?upstream=git@github.com:testuser/gstack-brain-testuser',
+    'https://mirror.example#git@github.com:testuser/gstack-brain-testuser',
+    'git@github.com-work:testuser/gstack-brain-testuser.git',
+    'git@github.com-work:testuser/my-notes.git',
+  ]) {
+    test(`non-github.com host or unverified alias (${url}) never invokes gh and keeps remote URL`, () => {
+      makeFakeGh({});
+      fs.writeFileSync(path.join(tmpHome, '.gstack-brain-remote.txt'), `${url}\n`);
+      const r = run();
+      expect(r.code).toBe(0);
+      expect(r.stderr).toContain('unknown host');
+      expect(ghCalls()).toBe('');
+      expect(fs.readFileSync(path.join(tmpHome, '.gstack-artifacts-remote.txt'), 'utf-8').trim()).toBe(url);
+      expect(fs.existsSync(path.join(migrations(), 'v1.27.0.0.done'))).toBe(true);
+    });
+  }
+
+  test('malformed github.com URL without repo segment skips rename and never invokes gh', () => {
+    makeFakeGh({});
+    fs.writeFileSync(path.join(tmpHome, '.gstack-brain-remote.txt'), 'https://github.com/testuser\n');
+    const r = run();
+    expect(r.code).toBe(0);
+    expect(r.stderr).toContain('could not determine repo name');
+    expect(ghCalls()).toBe('');
+    expect(fs.existsSync(path.join(migrations(), 'v1.27.0.0.done'))).toBe(true);
+  });
+
+  test('interrupted run between step 1 and step 2 still rewrites mixed-case default remote URL', () => {
+    fs.mkdirSync(migrations(), { recursive: true });
+    fs.writeFileSync(
+      path.join(migrations(), 'v1.27.0.0.journal'),
+      'gh_repo_renamed\ngh_repo_rename_verified\n'
+    );
+    fs.writeFileSync(
+      path.join(tmpHome, '.gstack-brain-remote.txt'),
+      'https://github.com/testuser/GStack-Brain-TestUser.git\n'
+    );
+    const r = run({ GSTACK_MIGRATE_ASSUME_YES: '0' });
+    expect(r.code).toBe(0);
+    expect(ghCalls()).toBe('');
+    expect(fs.readFileSync(path.join(tmpHome, '.gstack-artifacts-remote.txt'), 'utf-8').trim()).toBe(
+      'https://github.com/testuser/gstack-artifacts-testuser.git'
+    );
+  });
+});

@@ -1,7 +1,7 @@
 # Prereg draft: does /runaway-stopper cut runaway spend? (GST-1279)
 
-Status: draft plan, not yet locked. Lock it with `/eval-plan` before any paid call. Owner: GStack Minder (GSTA-36).
-Measure by 2026-11-24.
+Status: draft plan, not yet locked. Lock it with `/eval-plan` before any paid call. Owner: gstack maintainers.
+Measure by 2026-12-16 (extended from 2026-11-24; paid evaluation not yet run).
 
 ## Question
 Does a Captain that runs `/runaway-stopper` on its crew take the right action on each runaway (stop, rotate,

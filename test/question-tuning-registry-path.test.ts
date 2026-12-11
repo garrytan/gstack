@@ -64,9 +64,11 @@ describe('question-tuning registry path is absolute (#2489)', () => {
     expect(fs.existsSync(path.join(ROOT, 'scripts', 'question-registry.ts'))).toBe(true);
   });
 
-  test('rendered SKILL.md carries the absolute path', () => {
+  test('rendered full preamble reference carries the absolute path and SKILL.md never emits a relative one', () => {
     const rendered = fs.readFileSync(path.join(ROOT, 'plan-eng-review', 'SKILL.md'), 'utf-8');
-    expect(rendered).toContain('~/.claude/skills/gstack/scripts/question-registry.ts');
     expect(rendered).not.toContain('`scripts/question-registry.ts`');
+    const fullRef = fs.readFileSync(path.join(ROOT, 'references', 'preamble-full.md'), 'utf-8');
+    expect(fullRef).toContain('~/.claude/skills/gstack/scripts/question-registry.ts');
+    expect(fullRef).not.toContain('`scripts/question-registry.ts`');
   });
 });

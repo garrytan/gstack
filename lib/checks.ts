@@ -1,32 +1,57 @@
 /**
- * gstack-checks: the inner build-and-verify loop behind /verify (GST-116).
+ * gstack-checks: the inner build-and-verify loop behind /build-check (GST-116).
  *
  * detect: the repo's non-test checks (a CLAUDE.md gstack:verify: line, else its
  * Health Stack section, else manifests). Read-only.
  * run: those checks plus the tests pregate's own selector picks, run locally
  * under pregate's supervision. Tests come from lib/pregate only: there is no
- * second selector, so a /verify selection is the pregate selection. It never
+ * second selector, so a /build-check selection is the pregate selection. It never
  * writes .gstack/tmp/pregate.json or clears an obligation.
  * Consent: run executes nothing until the exact command set (checks, the pregate
  * runner and every selection manifest command) is trusted for this repo, or the
  * caller passes --allow-repo-commands.
  * status: reads the last run's ledger; READY_FOR_SHIP only when every check
  * passed at the current tree and command set. It runs nothing.
+ * quick: the pass `/build-check quick` runs, for example right before a commit
+ * (GST-3150). Same checks and selection as run, but it never asks for consent:
+ * an untrusted command set or a missing policy source ends it with one `VERIFY skipped: <reason>` line, and a not-run result
+ * (ENV, UNMAPPED, TOO_BROAD) is named, never a red. A TIMEOUT is a red: a check
+ * that never finished proved nothing. The checks share one deadline, and the
+ * test stage starts with what is left (its runner can still run past it).
  */
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { slugFromEnvironment } from './bin-context';
+import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
+import { gbrainConfigDir } from './gbrain-exec';
 import { wtreeFingerprint } from './script-invocation';
-import type { PregateConfig } from './pregate/config';
-import { buildContext, defaultUserConfigPath, describeRefusal, withFingerprint } from './pregate/context';
+import { DEFAULT_CONFIG, PREGATE_CONFIG_PATH, type PregateConfig } from './pregate/config';
+import { DEFAULT_STALL_TIMEOUT_S, buildContext, defaultScratchRoot, defaultUserConfigPath, describeRefusal, touchedFiles, withFingerprint, wtreeRefusal, type ContextRefusal } from './pregate/context';
+import { createScratch, scratchRunId } from './pregate/run-scratch';
 import { selectLanes } from './pregate/lane-selection';
 import { lanesCheck } from './pregate/checks/lanes';
 import { classifyCommandEnvironment } from './pregate/environment';
-import { readRange, supervise } from './pregate/supervise';
+import { boundFailureLines, readFailureExcerpt, readRange, supervise } from './pregate/supervise';
 import type { CheckResult, PregateContext } from './pregate/types';
-import { resolveBaseBranch } from './ship-policy';
+import { defaultBaseBranch, isOfflineEnv, noDefaultBaseLine } from './default-base';
+import {
+  findMakefile,
+  formatLocalRunner,
+  invokesMake,
+  isMakefileSource,
+  makefileDigests,
+  makefileTargets,
+  mergeTestOutcomes,
+  planLocalFallbackTests,
+  runLocalFallbackTests,
+  type LocalFallback,
+  type LocalTestRunner,
+} from './checks-fallback';
+export { isOfflineEnv } from './default-base';
+export { formatLocalRunner, makefileTargets, type LocalFallback, type LocalTestRunner, type LocalTestStep } from './checks-fallback';
 
 /** body: the package.json script behind a '<pm> run x' command, shown by detect; trust hashes the whole scripts map. */
 export interface Check { name: string; command: string; source: string; body?: string }
@@ -38,13 +63,14 @@ export interface Ledger { tree: string; set: string; basis: string; at: string; 
 export const TESTS = 'tests';
 export const MAX_LOCAL_TESTS = 300;
 export const MAX_FAIL_LINES = 40;
+export const QUICK_RED_LINES = 10;
 
 const read = (file: string): string | null => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } };
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 
 /** The gstack:verify: declaration, parsed as bin/gstack-verify-gate's sed does (first line, -->, backticks and trailing space dropped). */
 export function declaredVerify(claudeMd: string): string | null {
-  for (const line of claudeMd.split('\n')) {
+  for (const line of claudeMd.split(/\r?\n/)) {
     const m = /^[ \t\r\f\v]*(?:<!--[ \t\r\f\v]*)?gstack:verify:[ \t\r\f\v]*(.*)$/.exec(line);
     if (!m) continue;
     const cmd = m[1].split('-->')[0].replace(/`/g, '').replace(/\s+$/, '');
@@ -109,8 +135,58 @@ export function manifestChecks(root: string): Check[] {
   if (cargo !== null) checks.push({ name: 'build', command: 'cargo check --all-targets', source: 'Cargo.toml' });
   if (cargo !== null && (/^\[(workspace\.)?lints\.clippy\]/m.test(cargo) || ['clippy.toml', '.clippy.toml'].some(f => fs.existsSync(path.join(root, f))))) checks.push({ name: 'lint', command: 'cargo clippy --all-targets', source: 'Cargo.toml' });
   if (fs.existsSync(path.join(root, 'go.mod'))) checks.push({ name: 'vet', command: 'go vet ./...', source: 'go.mod' }, { name: 'build', command: `go build -o ${process.platform === 'win32' ? 'NUL' : '/dev/null'} ./...`, source: 'go.mod' });
+  const mk = findMakefile(root);
+  if (mk !== null) {
+    const targets = makefileTargets(mk.text);
+    if (targets.has('typecheck')) checks.push({ name: 'typecheck', command: `make -f ${mk.name} typecheck`, source: mk.name });
+    if (targets.has('lint')) checks.push({ name: 'lint', command: `make -f ${mk.name} lint`, source: mk.name });
+    if (targets.has('build')) checks.push({ name: 'build', command: `make -f ${mk.name} build`, source: mk.name });
+  }
   const seen = new Set<string>();
   return checks.filter(c => (seen.has(c.name) ? false : (seen.add(c.name), true)));
+}
+
+/** Local test runner declared in CLAUDE.md Health Stack or repository manifests, without inventing commands. */
+export function detectLocalTestRunner(root: string): LocalTestRunner | null {
+  const claude = read(path.join(root, 'CLAUDE.md')) ?? '';
+  let scripts: Record<string, string> = {};
+  const pkgText = read(path.join(root, 'package.json'));
+  if (pkgText) {
+    try { scripts = JSON.parse(pkgText).scripts ?? {}; } catch { /* unreadable package.json declares nothing */ }
+  }
+  const withBody = (runner: LocalTestRunner): LocalTestRunner => {
+    if (runner.body !== undefined) return runner;
+    const script = /^(?:npm|pnpm|yarn|bun)\s+run\s+([\w:.-]+)/.exec(runner.command)?.[1];
+    return script && typeof scripts[script] === 'string' ? { ...runner, body: scripts[script] } : runner;
+  };
+  if (!declaredVerify(claude)) {
+    const stackTests = healthStack(claude, true).filter(c => /^(?:test|tests)(?:-\d+)?$/.test(c.name));
+    if (stackTests.length === 1) return withBody({ command: stackTests[0]!.command, source: stackTests[0]!.source, kind: 'manifest-script' });
+    if (stackTests.length > 1) {
+      const steps = stackTests.map(c => withBody({ command: c.command, source: c.source, kind: 'manifest-script' }));
+      return {
+        command: steps.map(s => s.command).join(' && '),
+        source: steps[0]!.source,
+        kind: 'manifest-script',
+        steps: steps.map(s => ({ command: s.command, ...(s.body !== undefined ? { body: s.body } : {}) })),
+      };
+    }
+  }
+  const testScript = scripts.test;
+  if (typeof testScript === 'string' && testScript.trim() && !/[\r\n]/.test(testScript) && !/no test specified/i.test(testScript)) {
+    return { command: `${packageManager(root).run} test`, source: 'package.json', body: testScript, kind: 'manifest-script' };
+  }
+  const pyproject = read(path.join(root, 'pyproject.toml'));
+  if (pyproject && /\bpytest\b/.test(pyproject)) return { command: 'python3 -m pytest', source: 'pyproject.toml', kind: 'ecosystem-default' };
+  if (read(path.join(root, 'Cargo.toml')) !== null) return { command: 'cargo test', source: 'Cargo.toml', kind: 'ecosystem-default' };
+  if (fs.existsSync(path.join(root, 'go.mod'))) return { command: 'go test ./...', source: 'go.mod', kind: 'ecosystem-default' };
+  const mk = findMakefile(root);
+  if (mk !== null) {
+    const targets = makefileTargets(mk.text);
+    if (targets.has('test')) return { command: `make -f ${mk.name} test`, source: mk.name, kind: 'manifest-script' };
+    if (targets.has('check')) return { command: `make -f ${mk.name} check`, source: mk.name, kind: 'manifest-script' };
+  }
+  return null;
 }
 
 /** The non-test checks, in order of authority: a gstack:verify: declaration, a Health Stack section, the manifests. */
@@ -133,7 +209,7 @@ export interface HealthDimensions { checks: Array<{ dimension: string; command: 
 /**
  * /health Step 1, in the directory /health runs from: a Health Stack section row for row (test rows kept; a section with no
  * rows still turns auto-detection off), else /health's own presence rules,
- * which may use a tool found on PATH (unlike /verify's declared-only manifestChecks). Reads files and PATH; runs nothing.
+ * which may use a tool found on PATH (unlike /build-check's declared-only manifestChecks). Reads files and PATH; runs nothing.
  * test/health-detect-no-loss.test.ts holds these rules to the shell block they replaced.
  */
 export function healthDimensions(root: string, env: NodeJS.ProcessEnv = process.env): HealthDimensions {
@@ -151,6 +227,8 @@ export function healthDimensions(root: string, env: NodeJS.ProcessEnv = process.
   try { testScript = pkgText?.includes('"test"') ? JSON.parse(pkgText).scripts?.test : undefined; } catch { /* an unreadable package.json declares nothing */ }
   const listDir = (dir: string) => { try { return fs.readdirSync(dir); } catch { return []; } };
   const shellFiles = ['.', 'scripts', 'bin'].some(dir => listDir(path.join(root, dir)).some(f => f.endsWith('.sh')));
+  const gbrainDir = gbrainConfigDir(env);
+  const gbrainConfigLabel = env.GBRAIN_HOME?.trim() ? '$GBRAIN_HOME/.gbrain/config.json' : '~/.gbrain/config.json';
   const found: Array<[string, string, string] | false> = [
     has('tsconfig.json') && ['typecheck', 'tsc --noEmit', 'tsconfig.json'],
     (has('biome.json') || has('biome.jsonc')) && ['lint', 'biome check .', 'biome.json'],
@@ -163,7 +241,7 @@ export function healthDimensions(root: string, env: NodeJS.ProcessEnv = process.
     which('knip') && ['deadcode', 'knip', 'PATH'],
     !!pkgText?.includes('"knip"') && ['deadcode', 'npx knip', 'package.json'],
     which('shellcheck') && shellFiles && ['shell', 'shellcheck', 'PATH, *.sh in the root, scripts/ or bin/'],
-    which('gbrain') && !!env.HOME && fs.existsSync(path.join(env.HOME, '.gbrain', 'config.json')) && ['gbrain', 'timeout 5s gbrain doctor --json', 'PATH, ~/.gbrain/config.json'],
+    which('gbrain') && !!env.HOME && !!gbrainDir && fs.existsSync(path.join(gbrainDir, 'config.json')) && ['gbrain', 'timeout 5s gbrain doctor --json', `PATH, ${gbrainConfigLabel}`],
   ];
   const checks = found.filter((c): c is [string, string, string] => !!c).map(([dimension, command, source]) => ({ dimension, command, source }));
   const reasons: Record<string, string> = {
@@ -172,14 +250,26 @@ export function healthDimensions(root: string, env: NodeJS.ProcessEnv = process.
     test: typeof testScript === 'string' && /[\r\n]/.test(testScript) ? 'the package.json test script spans lines; list it in a CLAUDE.md Health Stack section' : 'no package.json test script, pytest in pyproject.toml, Cargo.toml or go.mod',
     deadcode: 'knip is not on PATH or in package.json',
     shell: which('shellcheck') ? 'no *.sh file in the root, scripts/ or bin/' : 'shellcheck is not on PATH',
-    gbrain: 'gbrain is not on PATH or ~/.gbrain/config.json is absent',
+    gbrain: gbrainDir ? `gbrain is not on PATH or ${gbrainConfigLabel} is absent` : 'GBRAIN_HOME is relative or has a ".." segment, which gbrain refuses',
   };
   return { checks, missing: HEALTH_DIMENSIONS.filter(d => !checks.some(c => c.dimension === d)).map(dimension => ({ dimension, reason: reasons[dimension] })) };
 }
 
 /** Every command a run could execute, read without executing any: the checks, the pregate runner and each selection manifest command. */
-export function commandSet(root: string, checks: readonly Check[], config: Pick<PregateConfig, 'runner' | 'selection'>): string {
-  return sha256(JSON.stringify({ checks: checks.map(c => [c.name, c.command, c.body ?? '']), scripts: packageScripts(root), runner: config.runner ?? detectedRunnerInputs(root), selection: Object.entries(config.selection ?? {}).sort(([a], [b]) => a.localeCompare(b)) }));
+export function commandSet(root: string, checks: readonly Check[], config: Pick<PregateConfig, 'runner' | 'selection'>, localTestRunner?: LocalTestRunner | null, extraRunners?: readonly string[]): string {
+  const usesMakefile = checks.some(c => isMakefileSource(c.source) || invokesMake(c.body ?? c.command))
+    || isMakefileSource(localTestRunner?.source)
+    || invokesMake(localTestRunner?.body ?? localTestRunner?.command)
+    || (localTestRunner?.steps?.some(s => invokesMake(s.body ?? s.command)) ?? false);
+  return sha256(JSON.stringify({
+    checks: checks.map(c => [c.name, c.command, c.body ?? '']),
+    scripts: packageScripts(root),
+    runner: config.runner ?? detectedRunnerInputs(root),
+    selection: Object.entries(config.selection ?? {}).sort(([a], [b]) => a.localeCompare(b)),
+    ...(localTestRunner ? { localTestRunner: [localTestRunner.command, localTestRunner.body ?? '', localTestRunner.source, ...(localTestRunner.steps?.map(s => [s.command, s.body ?? '']) ?? [])] } : {}),
+    ...(extraRunners?.length ? { extraRunners: [...extraRunners].sort() } : {}),
+    ...(usesMakefile ? { makefiles: makefileDigests(root) } : {}),
+  }));
 }
 
 /** Every package.json script: a check or script can call any of them (npm run a && npm run b, yarn a, nested runs), so trust covers the whole map. */
@@ -203,23 +293,40 @@ function trustRows(store: string): Array<[string, string]> {
   return (read(store) ?? '').split('\n').filter(Boolean).map(l => l.split('\t') as [string, string]).filter(r => r.length === 2);
 }
 
+/** Trust belongs to the repository, so every registered worktree of it shares one row (#4407); any other folder, and rows from before that, are keyed by the checkout folder. */
+function trustKeys(root: string): string[] {
+  const folder = realRoot(root);
+  const env = { ...process.env };
+  for (const name of ['GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE']) delete env[name];
+  const git = (args: string[]) => spawnSync('git', args, { cwd: root, env, encoding: 'utf8', timeout: 10_000 });
+  const common = git(['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  const dir = common.status === 0 ? common.stdout.trim() : '';
+  if (!path.isAbsolute(dir) || dir.includes('\n')) return [folder];
+  const list = git(['--git-dir', dir, 'worktree', 'list', '--porcelain']);
+  const registered = list.status === 0 && list.stdout.split('\n').some(l => l.startsWith('worktree ') && realRoot(l.slice('worktree '.length)) === folder);
+  return registered ? [realRoot(dir), folder] : [folder];
+}
+
 export function isTrusted(root: string, set: string, env: NodeJS.ProcessEnv = process.env): boolean {
-  const key = realRoot(root);
-  return trustRows(trustStore(env)).some(([p, h]) => p === key && h === set);
+  const keys = trustKeys(root);
+  return trustRows(trustStore(env)).some(([p, h]) => keys.includes(p) && h === set);
 }
 
 /** Record root -> command-set hash (0600, atomic, one row per repo) and log the grant beside the verify-gate grants. */
-export function recordTrust(root: string, set: string, checks: readonly Check[], config: Pick<PregateConfig, 'runner' | 'selection'>, env: NodeJS.ProcessEnv = process.env): void {
+export function recordTrust(root: string, set: string, checks: readonly Check[], config: Pick<PregateConfig, 'runner' | 'selection'>, env: NodeJS.ProcessEnv = process.env, localTestRunner?: LocalTestRunner | null, extraRunners?: readonly string[]): void {
   const store = trustStore(env);
-  const key = realRoot(root);
+  const keys = trustKeys(root);
+  const key = keys[0];
   fs.mkdirSync(path.dirname(store), { recursive: true });
-  const rows = trustRows(store).filter(([p]) => p !== key).concat([[key, set]]);
+  const rows = trustRows(store).filter(([p]) => !keys.includes(p)).concat([[key, set]]);
   const tmp = `${store}.tmp.${process.pid}`;
   fs.writeFileSync(tmp, rows.map(r => r.join('\t')).join('\n') + '\n', { mode: 0o600 });
   fs.renameSync(tmp, store);
   const sec = path.join(resolveStateRoot(env), 'security');
   fs.mkdirSync(sec, { recursive: true });
-  const grant = { ts: new Date().toISOString(), root: key, set_sha256: set, checks: checks.map(c => c.command), runner: config.runner ?? 'detected', selection: config.selection ?? {}, tty: !!process.stdin.isTTY };
+  const baseRunner = localTestRunner?.command ?? config.runner ?? 'detected';
+  const runnerLabel = extraRunners?.length ? `${baseRunner} + ${extraRunners.join(' | ')}` : baseRunner;
+  const grant = { ts: new Date().toISOString(), root: key, set_sha256: set, checks: checks.map(c => c.command), runner: runnerLabel, selection: config.selection ?? {}, tty: !!process.stdin.isTTY };
   fs.appendFileSync(path.join(sec, 'checks-trust-grants.jsonl'), JSON.stringify(grant) + '\n', { mode: 0o600 });
 }
 
@@ -234,7 +341,7 @@ export function readLedger(file: string): Ledger | null {
   try { return JSON.parse(text) as Ledger; } catch { return null; }
 }
 
-/** A pregate lanes result as a /verify verdict. Only a pass (or a pass whose platform lanes are owed remotely) is green. */
+/** A pregate lanes result as a /build-check verdict. Only a pass (or a pass whose platform lanes are owed remotely) is green. */
 export function testVerdict(r: CheckResult): Pick<Outcome, 'verdict' | 'detail' | 'notCovered'> {
   const detail = r.detail ?? '';
   const notCovered = (r.remote ?? []).filter(o => !o.receipt).map(o => o.lane).sort();
@@ -247,44 +354,315 @@ export function testVerdict(r: CheckResult): Pick<Outcome, 'verdict' | 'detail' 
   return { verdict: 'INCOMPLETE', detail };
 }
 
-export interface RunOptions { root: string; only?: string[]; timeoutMs: number; env?: NodeJS.ProcessEnv }
-export interface Loaded { ctx: PregateContext; checks: Check[]; set: string }
+/** deadline (epoch ms) bounds the whole run: each check gets the time left, and one that cannot start before it is a TIMEOUT. */
+export interface RunOptions { root: string; only?: string[]; timeoutMs: number; deadline?: number; maxFailLines?: number; env?: NodeJS.ProcessEnv }
+export interface Loaded { ctx: PregateContext; checks: Check[]; set: string; localFallback?: LocalFallback }
 const basisOf = (ctx: PregateContext) => sha256(JSON.stringify([ctx.baseRef, ctx.baseSha, ctx.configLabel, ctx.configDigest ?? '']));
 
-/** The pregate context /verify runs under: the base policy, tests local whatever the core count, no remote gate, quiet progress. */
+function hasOriginRemote(root: string, gitEnv: NodeJS.ProcessEnv): boolean {
+  const r = spawnSync('git', ['remote', 'get-url', 'origin'], { cwd: root, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 });
+  return r.status === 0 && (r.stdout ?? '').trim().length > 0;
+}
+
+function offlinePolicyFix(root: string, base: string, message: string, env: NodeJS.ProcessEnv, gitEnv: NodeJS.ProcessEnv): string | undefined {
+  const missingRef = message.includes('is not a resolvable commit');
+  if (isOfflineEnv(env)) {
+    return missingRef
+      ? `GSTACK_OFFLINE is set, so remote sync is skipped and origin/${base} is unavailable locally; pass an existing origin/* branch with --base or run the repository's local build and test commands directly (the working-tree copy is never used silently)`
+      : `GSTACK_OFFLINE is set, so remote sync is skipped; inspect the pin files committed on origin/${base} or run the repository's local build and test commands directly (the working-tree copy is never used silently)`;
+  }
+  if (!hasOriginRemote(root, gitEnv)) {
+    return missingRef
+      ? `no origin remote is configured, so origin/${base} is unavailable; run the repository's local build and test commands directly, or configure an origin remote (the working-tree copy is never used silently)`
+      : `no origin remote is configured; inspect the pin files committed on origin/${base} or run the repository's local build and test commands directly (the working-tree copy is never used silently)`;
+  }
+  return undefined;
+}
+
+function refuseChecks(root: string, base: string, refused: ContextRefusal, env: NodeJS.ProcessEnv, gitEnv: NodeJS.ProcessEnv): { refused: string } {
+  const needsOfflineFix = refused.code === 'POLICY_SOURCE_UNAVAILABLE' && (!refused.fix || /\bgit\s+fetch\b/i.test(refused.fix));
+  const fix = needsOfflineFix ? (offlinePolicyFix(root, base, refused.message, env, gitEnv) ?? refused.fix) : refused.fix;
+  const effective: ContextRefusal = fix !== undefined ? { ...refused, fix } : refused;
+  return { refused: describeRefusal(effective, base, 'gstack-checks').line };
+}
+
+/**
+ * Resolve the base branch for gstack-checks: explicit --base, else origin/HEAD, PR base,
+ * origin/main, or origin/master via defaultBaseBranch (local-only when GSTACK_OFFLINE is set),
+ * falling back to local main/master when no remote base exists so master-only checkouts do
+ * not default to origin/main.
+ */
+export function resolveChecksBase(root: string, explicit?: string, env: NodeJS.ProcessEnv = process.env): string {
+  if (explicit && explicit.trim()) return explicit.trim().replace(/^origin\//, '');
+  const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
+  const found = defaultBaseBranch(root, undefined, env);
+  if (found.branch) return found.branch;
+  if (found.skipped) {
+    process.stderr.write(`gstack: ${noDefaultBaseLine(found.skipped)}\n`);
+    return 'main';
+  }
+  for (const name of ['main', 'master']) {
+    if (spawnSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/heads/${name}^{commit}`], { cwd: root, env: gitEnv, stdio: 'ignore', timeout: 10_000 }).status === 0) {
+      return name;
+    }
+  }
+  const sym = spawnSync('git', ['symbolic-ref', '--quiet', 'HEAD'], { cwd: root, env: gitEnv, encoding: 'utf8', timeout: 10_000 });
+  if (sym.status === 0) {
+    const headBranch = (sym.stdout ?? '').trim().replace(/^refs\/heads\//, '');
+    if (headBranch === 'main' || headBranch === 'master') return headBranch;
+  }
+  return 'main';
+}
+
+function openLocalScratch(root: string, env: NodeJS.ProcessEnv, explain: string[]): string {
+  const runId = scratchRunId();
+  try { return createScratch(defaultScratchRoot(root, env), runId); }
+  catch (e: any) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), `gstack-checks-${runId}-`));
+    explain.push(`scratch: state root not writable (${e?.message ?? e}); using ${dir}`);
+    return dir;
+  }
+}
+
+/**
+ * Local-only fallback context for gstack-checks when origin/<base> is unavailable (offline or no remote).
+ * Never reads an unreviewed working-tree .gstack/pregate.json and marks configLabel as 'local-fallback'
+ * so status never claims remote base policy parity. Returns null when HEAD has no commits yet.
+ */
+function buildLocalFallback(
+  root: string,
+  base: string,
+  timeoutMs: number,
+  env: NodeJS.ProcessEnv,
+  gitEnv: NodeJS.ProcessEnv,
+  reason: string,
+): Loaded | { refused: string } | null {
+  const gitOut = (args: string[]): string => {
+    const r = spawnSync('git', args, { cwd: root, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 });
+    return r.status === 0 ? (r.stdout ?? '').trim() : '';
+  };
+  const head = gitOut(['rev-parse', '--verify', '--quiet', '--end-of-options', 'HEAD^{commit}']);
+  if (!head) return null;
+  const fp = wtreeFingerprint({ cwd: root, env });
+  if ('error' in fp) return { refused: describeRefusal(wtreeRefusal(fp), base, 'gstack-checks').line };
+  const currentBranch = gitOut(['symbolic-ref', '--quiet', 'HEAD']).replace(/^refs\/heads\//, '');
+  const localBaseSha = currentBranch !== base
+    ? gitOut(['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/heads/${base}^{commit}`])
+    : '';
+  const mergeBase = localBaseSha ? (gitOut(['merge-base', localBaseSha, head]) || head) : head;
+  const baseRef = localBaseSha && mergeBase !== head ? base : 'HEAD';
+  const baseSha = baseRef === base ? localBaseSha : head;
+  const explain = [`policy: local-fallback (${reason})`];
+  const scratch = openLocalScratch(root, env, explain);
+  const ctx: PregateContext = {
+    repoRoot: root,
+    base,
+    baseRef,
+    baseSha,
+    mergeBase,
+    head,
+    wtree: fp.tree,
+    touched: touchedFiles(root, mergeBase),
+    config: DEFAULT_CONFIG,
+    configLabel: 'local-fallback',
+    configKind: 'none',
+    policyDeclaresLanes: false,
+    scratch,
+    configFile: PREGATE_CONFIG_PATH,
+    registry: { entries: [] },
+    registryLabel: 'local-fallback (no .gstack/generated.json)',
+    lanes: [],
+    platform: process.platform,
+    allowRepoCommands: true,
+    timeoutMs,
+    timeoutSource: '--timeout',
+    stallTimeoutMs: DEFAULT_STALL_TIMEOUT_S * 1000,
+    progress: () => {},
+    cores: Number.MAX_SAFE_INTEGER,
+    testBackend: 'local',
+    policyFrom: 'base',
+    remote: null,
+    env,
+    explain,
+  };
+  const checks = detectChecks(root);
+  const testRunner = detectLocalTestRunner(root);
+  const plan = planLocalFallbackTests(ctx, testRunner, false);
+  return {
+    ctx,
+    checks,
+    set: commandSet(root, checks, ctx.config, testRunner, plan.extraRunners),
+    localFallback: { reason, testRunner, extraRunners: plan.extraRunners },
+  };
+}
+
+/** The pregate context /build-check runs under: the base policy, tests local whatever the core count, no remote gate, quiet progress. */
 export function load(root: string, base: string | undefined, timeoutMs: number, env: NodeJS.ProcessEnv = process.env): Loaded | { refused: string } {
-  const b = resolveBaseBranch(root, base);
+  const b = resolveChecksBase(root, base, env);
+  const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
+  const hasRef = (ref: string) => spawnSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', ref], { cwd: root, env: gitEnv, stdio: 'ignore', timeout: 10_000 }).status === 0;
+  const hasRemoteBase = hasRef(`refs/remotes/origin/${b}^{commit}`);
+  const hasSpoofedOrigin = hasRef(`refs/tags/origin/${b}^{commit}`) || hasRef(`refs/heads/origin/${b}^{commit}`);
+  if (hasSpoofedOrigin) {
+    return refuseChecks(root, b, hasRemoteBase
+      ? {
+          code: 'POLICY_SOURCE_UNAVAILABLE',
+          message: `origin/${b} is ambiguous with a local tag or branch`,
+          fix: `remove or rename the conflicting local tag or branch named origin/${b} so it resolves unambiguously to refs/remotes/origin/${b}`,
+        }
+      : {
+          code: 'POLICY_SOURCE_UNAVAILABLE',
+          message: `origin/${b} is not a resolvable commit`,
+        }, env, gitEnv);
+  }
+  if (!hasRemoteBase) {
+    const anyOrigin = !isOfflineEnv(env) && Boolean(base) && (spawnSync('git', ['for-each-ref', '--count=1', 'refs/remotes/origin'], { cwd: root, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 }).stdout ?? '').trim().length > 0;
+    if (!anyOrigin) {
+      const fallback = buildLocalFallback(root, b, timeoutMs, env, gitEnv, `origin/${b} is not a resolvable commit`);
+      if (fallback) return fallback;
+    }
+    if (!base) return refuseChecks(root, b, { code: 'POLICY_SOURCE_UNAVAILABLE', message: `origin/${b} is not a resolvable commit` }, env, gitEnv);
+  }
   const loaded = buildContext({ repoRoot: root, base: b, policyFrom: 'base', allowRepoCommands: true, timeoutMs, cores: Number.MAX_SAFE_INTEGER, testBackend: 'local', remote: null, userConfigPath: defaultUserConfigPath(root), env, progress: () => {} });
-  if ('refused' in loaded) return { refused: describeRefusal(loaded.refused, b, 'gstack-checks').line };
+  if ('refused' in loaded) return refuseChecks(root, b, loaded.refused, env, gitEnv);
   const checks = detectChecks(root);
   return { ctx: loaded.ctx, checks, set: commandSet(root, checks, loaded.ctx.config) };
 }
 
-async function runCommand(ctx: PregateContext, check: Check, dir: string, timeoutMs: number): Promise<Outcome> {
+
+
+async function runCommand(ctx: PregateContext, check: Check, dir: string, timeoutMs: number, maxFailLines: number): Promise<Outcome> {
   const log = path.join(dir, `${check.name}.log`);
   fs.writeFileSync(log, '', { mode: 0o600 });
   const r = await supervise({ command: check.command, cwd: ctx.repoRoot, env: { ...ctx.env, CI: ctx.env.CI ?? '1' }, log, deadline: Date.now() + timeoutMs, stallMs: ctx.stallTimeoutMs, label: check.name, progress: () => {} });
-  const output = readRange(log, r.start, r.end);
-  const base = { name: check.name, ms: r.ms, log, lines: output.trim().split('\n').filter(Boolean).slice(-MAX_FAIL_LINES) };
+  if (r.outcome === 'exited' && r.exit === 0) return { name: check.name, ms: r.ms, log, verdict: 'PASS', detail: 'exit 0', lines: [] };
+  const base = { name: check.name, ms: r.ms, log, lines: readFailureExcerpt(log, r.start, r.end, maxFailLines) };
   if (r.outcome === 'timeout' || r.outcome === 'stalled') return { ...base, verdict: 'TIMEOUT', detail: r.outcome === 'stalled' ? `no output for ${ctx.stallTimeoutMs / 1000} s` : `over ${timeoutMs / 1000} s` };
   if (r.outcome === 'spawn-failed') return { ...base, verdict: 'ENV', detail: r.error ?? 'could not start' };
-  if (r.exit === 0) return { ...base, verdict: 'PASS', detail: 'exit 0', lines: [] };
-  const env = classifyCommandEnvironment(check.command, output, r.exit, ctx.env);
-  return env ? { ...base, verdict: 'ENV', detail: `${env.kind}: ${env.evidence}` } : { ...base, verdict: 'FAIL', detail: `exit ${r.exit}` };
+  const env = classifyCommandEnvironment(check.command, readRange(log, r.start, r.end), r.exit, ctx.env);
+  const detail = r.exit === null ? `killed by ${r.signal ?? 'a signal'}` : `exit ${r.exit}`;
+  return env ? { ...base, verdict: 'ENV', detail: `${env.kind}: ${env.evidence}` } : { ...base, verdict: 'FAIL', detail };
 }
 
-async function runTests(ctx: PregateContext): Promise<Outcome> {
+const MAX_CONTEXT_LINE_CHARS = 400;
+
+function boundContextLine(line: string): string {
+  return line.length > MAX_CONTEXT_LINE_CHARS ? `${line.slice(0, MAX_CONTEXT_LINE_CHARS)}… (+${line.length - MAX_CONTEXT_LINE_CHARS} chars)` : line;
+}
+
+function budgetTodos(todos: readonly string[], budget: number): string[] {
+  if (!todos.length || budget <= 0) return [];
+  if (todos.length <= budget) return [...todos];
+  const shown = budget > 1 ? todos.slice(0, budget - 1) : [];
+  const omitted = todos.length - shown.length;
+  return [...shown, `... ${omitted}${shown.length ? ' more' : ''} TODO line(s) omitted ...`];
+}
+
+function extractLanesContext(lines: string[] | undefined, maxLines = Infinity): string[] {
+  if (!lines?.length || maxLines <= 0) return [];
+  const preHeaders: string[] = [];
+  const starter: string[] = [];
+  const todos: string[] = [];
+  const postHeaders: string[] = [];
+  let inStarter = false;
+  let afterStarter = false;
+  let sawStarter = false;
+  for (const line of lines) {
+    if (line.startsWith('PREGATE_STARTER: begin ')) {
+      inStarter = true;
+      afterStarter = false;
+      sawStarter = true;
+    }
+    if (inStarter) {
+      starter.push(boundContextLine(line));
+      if (line === 'PREGATE_STARTER: end') {
+        inStarter = false;
+        afterStarter = true;
+      }
+      continue;
+    }
+    if (afterStarter && line.startsWith('TODO ')) {
+      todos.push(boundContextLine(line));
+      continue;
+    }
+    afterStarter = false;
+    if (
+      line.startsWith('no policy:') ||
+      line.startsWith('no lane policy:') ||
+      line.startsWith('not run:') ||
+      line.startsWith('requires-remote ') ||
+      line.startsWith('environment: ')
+    ) {
+      (sawStarter ? postHeaders : preHeaders).push(boundContextLine(line));
+    }
+  }
+  const total = preHeaders.length + starter.length + todos.length + postHeaders.length;
+  if (total <= maxLines) return [...preHeaders, ...starter, ...todos, ...postHeaders];
+  const keptPre = preHeaders.slice(0, maxLines);
+  const keptPost = postHeaders.slice(0, Math.max(0, maxLines - keptPre.length));
+  const rem = Math.max(0, maxLines - keptPre.length - keptPost.length);
+  if (rem === 0) return [...keptPre, ...keptPost];
+  const minTodoSlot = todos.length > 0 ? 1 : 0;
+  if (starter.length + minTodoSlot <= rem) {
+    return [...keptPre, ...starter, ...budgetTodos(todos, rem - starter.length), ...keptPost];
+  }
+  if (rem === 1 && starter.length > 0 && todos.length > 0) {
+    return [...keptPre, `PREGATE_STARTER: omitted (${starter.length} lines, ${todos.length} TODO line(s); run gstack-pregate init to generate .gstack/pregate.json)`, ...keptPost];
+  }
+  const starterSummary = starter.length > 0 ? [`PREGATE_STARTER: omitted (${starter.length} lines; run gstack-pregate init to generate .gstack/pregate.json)`] : [];
+  return [...keptPre, ...starterSummary, ...budgetTodos(todos, rem - starterSummary.length), ...keptPost];
+}
+
+async function runTests(ctx: PregateContext, maxFailLines: number): Promise<Outcome> {
   const started = Date.now();
   const sel = selectLanes(ctx);
   if (sel.localTests.length > MAX_LOCAL_TESTS) return { name: TESTS, verdict: 'TOO_BROAD', ms: Date.now() - started, detail: `pregate selected ${sel.localTests.length} test files (over ${MAX_LOCAL_TESTS}); too broad for the inner loop, so /ship's pregate runs them`, lines: [] };
   const r = await withFingerprint(ctx, 'lanes', 'tests', () => lanesCheck.run(ctx));
   const v = testVerdict(r);
-  return { name: TESTS, ms: Date.now() - started, ...v, lines: v.verdict === 'PASS' ? [] : (r.lines ?? []).slice(-MAX_FAIL_LINES) };
+  const hasRawLog = v.verdict !== 'PASS' && Boolean(r.log && r.logRange);
+  const context = hasRawLog && maxFailLines > QUICK_RED_LINES ? extractLanesContext(r.lines, Math.max(0, maxFailLines - QUICK_RED_LINES)) : [];
+  const excerptBudget = context.length ? Math.max(QUICK_RED_LINES, maxFailLines - context.length) : maxFailLines;
+  const excerpt = hasRawLog ? readFailureExcerpt(r.log!, r.logRange!.start, r.logRange!.end, excerptBudget) : [];
+  const lines = v.verdict === 'PASS' ? [] : excerpt.length ? [...excerpt, ...context] : boundFailureLines(r.lines ?? [], maxFailLines);
+  return { name: TESTS, ms: Date.now() - started, ...v, ...(r.log ? { log: r.log } : {}), lines };
+}
+
+async function runTestsForLoaded(l: Loaded, dir: string, timeoutMs: number, maxFailLines: number): Promise<Outcome> {
+  const scopedCtx = { ...l.ctx, timeoutMs: Math.min(l.ctx.timeoutMs, timeoutMs) };
+  if (!l.localFallback) return runTests(scopedCtx, maxFailLines);
+  const runner = l.localFallback.testRunner;
+  const plan = planLocalFallbackTests(scopedCtx, runner, true);
+  if (plan.mode === 'unmapped-no-base') {
+    return {
+      name: TESTS,
+      verdict: 'UNMAPPED',
+      ms: 0,
+      detail: `no local base branch or manifest test runner to select committed tests on ${l.ctx.base}; declare a test command or work on a branch off ${l.ctx.base}`,
+      lines: [],
+    };
+  }
+  if (plan.mode === 'too-broad') {
+    return { name: TESTS, verdict: 'TOO_BROAD', ms: 0, detail: `pregate selected ${plan.count} test files (over ${MAX_LOCAL_TESTS}); too broad for the inner loop, so /ship's pregate runs them`, lines: [] };
+  }
+  if (plan.mode === 'pregate-only') {
+    const pregateCtx = plan.otherTouched ? { ...scopedCtx, touched: plan.otherTouched } : scopedCtx;
+    return runTests(pregateCtx, maxFailLines);
+  }
+  if (plan.mode === 'both' && runner) {
+    const deadline = Date.now() + timeoutMs;
+    const eco = await runLocalFallbackTests(scopedCtx, runner, dir, timeoutMs, maxFailLines);
+    const remaining = deadline - Date.now();
+    const other: Outcome = remaining <= 0
+      ? { name: TESTS, verdict: 'TIMEOUT', ms: 0, detail: "not started: the run's time budget ran out", lines: [] }
+      : await runTests({ ...scopedCtx, touched: plan.otherTouched, timeoutMs: Math.min(scopedCtx.timeoutMs, remaining) }, maxFailLines);
+    return mergeTestOutcomes(eco, other, maxFailLines);
+  }
+  return runLocalFallbackTests(scopedCtx, runner!, dir, timeoutMs, maxFailLines);
 }
 
 /** No declared check, no pregate policy and no test the no-policy selection finds: there is nothing to run, and nothing executes to find that out. */
 export function nothingToRun(l: Loaded): boolean {
-  return !l.checks.length && l.ctx.configKind === 'none' && !Object.keys(l.ctx.config.selection ?? {}).length && selectLanes(l.ctx).localTests.length === 0;
+  return !l.checks.length && !l.localFallback?.testRunner && l.ctx.configKind === 'none' && !Object.keys(l.ctx.config.selection ?? {}).length && selectLanes(l.ctx).localTests.length === 0;
 }
 
 /** Run the checks (filtered by only) and the pregate-selected tests, then write the ledger. The caller has already checked consent. */
@@ -294,8 +672,11 @@ export async function runChecks(l: Loaded, o: RunOptions): Promise<{ outcomes: O
   const dir = path.join(path.dirname(file), 'logs');
   fs.mkdirSync(dir, { recursive: true });
   const outcomes: Outcome[] = [];
-  for (const check of l.checks) if (want(check.name)) outcomes.push(await runCommand(l.ctx, check, dir, o.timeoutMs));
-  if (want(TESTS)) outcomes.push(await runTests(l.ctx));
+  const left = () => Math.min(o.timeoutMs, (o.deadline ?? Infinity) - Date.now());
+  const maxFailLines = o.maxFailLines ?? MAX_FAIL_LINES;
+  const spent = (name: string): Outcome => ({ name, verdict: 'TIMEOUT', ms: 0, detail: 'not started: the run\'s time budget ran out', lines: [] });
+  for (const check of l.checks) if (want(check.name)) outcomes.push(left() > 0 ? await runCommand(l.ctx, check, dir, left(), maxFailLines) : spent(check.name));
+  if (want(TESTS)) outcomes.push(left() > 0 ? await runTestsForLoaded(l, dir, left(), maxFailLines) : spent(TESTS));
   const after = wtreeFingerprint({ cwd: o.root, env: o.env });
   const moved = 'error' in after || after.tree !== l.ctx.wtree;
   const final = moved ? outcomes.map(x => (x.verdict === 'PASS' ? { ...x, verdict: 'INCOMPLETE' as Verdict, detail: 'the working tree changed during the run; rerun' } : x)) : outcomes;
@@ -311,6 +692,17 @@ export async function runChecks(l: Loaded, o: RunOptions): Promise<{ outcomes: O
   return { outcomes: final, ledger };
 }
 
+/** The quick pass's last line: FAIL on a red, PASS when something passed and nothing is red, else skipped. */
+export function quickLine(outcomes: readonly Outcome[]): { line: string; red: Outcome[] } {
+  const red = outcomes.filter(o => o.verdict === 'FAIL' || o.verdict === 'ZERO_RUN' || o.verdict === 'INCOMPLETE' || o.verdict === 'TIMEOUT');
+  const passed = outcomes.filter(o => o.verdict === 'PASS');
+  const notRun = outcomes.filter(o => o.verdict !== 'PASS' && !red.includes(o)).map(o => `${o.name} ${o.verdict}`);
+  const secs = (outcomes.reduce((sum, o) => sum + o.ms, 0) / 1000).toFixed(1);
+  if (red.length) return { red, line: `VERIFY FAIL: ${red.map(o => `${o.name} ${o.verdict === 'FAIL' ? o.detail : o.verdict}`).join(', ')}${red[0].log ? `; log ${red[0].log}` : ''}` };
+  if (!passed.length) return { red, line: `VERIFY skipped: nothing ran to a result (${notRun.join(', ') || 'no checks'})` };
+  return { red, line: `VERIFY PASS: ${passed.map(o => o.name).join(', ')} in ${secs}s${notRun.length ? ` (not run: ${notRun.join(', ')})` : ''}` };
+}
+
 /** READY_FOR_SHIP only when the ledger is for this tree and command set and every check and the tests passed. */
 export function status(l: Loaded, ledger: Ledger | null): { ready: boolean; line: string } {
   const tree = l.ctx.wtree.slice(0, 12);
@@ -322,5 +714,8 @@ export function status(l: Loaded, ledger: Ledger | null): { ready: boolean; line
   const needed = [...l.checks.map(c => c.name), TESTS];
   const gaps = needed.map(n => [n, ledger.results.filter(r => r.name === n).map(r => r.verdict).find(v => v !== 'PASS') ?? (ledger.results.some(r => r.name === n) ? 'PASS' : 'not run')] as const).filter(([, v]) => v !== 'PASS');
   if (gaps.length) return notReady(gaps.map(([n, v]) => `${n}=${v}`).join(' '));
+  if (l.localFallback) {
+    return { ready: true, line: `READY_LOCAL tree=${tree} checks=${needed.join(',')} policy=${l.ctx.configLabel} not_covered=remote-base-policy` };
+  }
   return { ready: true, line: `READY_FOR_SHIP tree=${tree} checks=${needed.join(',')} not_covered=${ledger.notCovered.join(',') || 'none'}` };
 }

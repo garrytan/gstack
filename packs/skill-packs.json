@@ -1,0 +1,127 @@
+{
+  "schema_version": 1,
+  "default_pack": "core",
+  "routing": "explicit-opt-in",
+  "packs": {
+    "core": {
+      "description": "Default 10 core engineering workflow skills (planning, code review, QA, shipping, safety guards).",
+      "default": true,
+      "skills": [
+        "office-hours",
+        "autoplan",
+        "plan-ceo-review",
+        "plan-eng-review",
+        "review",
+        "qa",
+        "ship",
+        "careful",
+        "freeze",
+        "unfreeze"
+      ]
+    },
+    "design": {
+      "description": "Design systems, visual mockups, HTML/motion craft, and design reviews.",
+      "skills": [
+        "design-consultation",
+        "design-html",
+        "design-motion",
+        "design-review",
+        "design-shotgun",
+        "design-taste",
+        "plan-design-review"
+      ]
+    },
+    "ios": {
+      "description": "iOS QA, fixes, Apple HIG design audits, and DebugBridge maintenance.",
+      "skills": [
+        "ios-clean",
+        "ios-design-review",
+        "ios-fix",
+        "ios-qa",
+        "ios-sync"
+      ]
+    },
+    "browser": {
+      "description": "Browser automation, scraping, cookie setup, agent pairing, and skill capture.",
+      "skills": [
+        "browse",
+        "open-gstack-browser",
+        "pair-agent",
+        "scrape",
+        "setup-browser-cookies",
+        "skillify"
+      ]
+    },
+    "release": {
+      "description": "Deployments, post-ship canary monitoring, release docs, upgrades, and modernization.",
+      "skills": [
+        "build-check",
+        "canary",
+        "document-release",
+        "gstack-upgrade",
+        "land-and-deploy",
+        "landing-report",
+        "modernize",
+        "setup-deploy"
+      ]
+    },
+    "ops": {
+      "description": "Operational telemetry, retros, benchmarks, context save/restore, crew coordination, and cloud runners.",
+      "skills": [
+        "benchmark",
+        "benchmark-models",
+        "captain",
+        "ci-audit",
+        "context-restore",
+        "context-save",
+        "eval-plan",
+        "health",
+        "learn",
+        "retro",
+        "runaway-stopper",
+        "ubicloud"
+      ]
+    },
+    "dev-tools": {
+      "description": "Second-opinion models, devex/spec reviews, diagrams, PDFs, skill authoring, and test audits.",
+      "skills": [
+        "claude-code",
+        "codex",
+        "deslop-shared-libs",
+        "devex-review",
+        "diagram",
+        "digital-twin",
+        "document-generate",
+        "guard",
+        "make-pdf",
+        "plan-devex-review",
+        "plan-tune",
+        "port",
+        "qa-only",
+        "spec",
+        "test-audit",
+        "write-skill"
+      ]
+    },
+    "gbrain": {
+      "description": "Explicit GBrain setup and sync skills (opt-in only; never routes other opt-in skills through gbrain).",
+      "skills": [
+        "setup-gbrain",
+        "sync-gbrain"
+      ]
+    },
+    "full": {
+      "description": "All gstack skills (core plus every opt-in pack).",
+      "includes_packs": [
+        "core",
+        "design",
+        "ios",
+        "browser",
+        "release",
+        "ops",
+        "dev-tools",
+        "gbrain"
+      ]
+    }
+  }
+}

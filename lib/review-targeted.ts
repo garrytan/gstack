@@ -17,12 +17,13 @@
  * loosened check), not GATE_PATH: over the last 100 non-release commits on main, GATE_PATH
  * alone hit 43 (the precision gate allows 25), and those paths already get full depth.
  */
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from './spawn-sync';
+import { gitDiffPatchId } from './diff-parts';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { classifyPath, unconsumedData, type ClassInput } from './review-depth';
-import { AUTH_PATH_PREFIXES, AUTH_PATH_TOKENS, KEY_NAME, MONEY_LINE, MONEY_LINE_TOKENS, MONEY_PAIRS, MONEY_PATH_TOKENS, MONEY_USD_WORDS, PROSE_PATH, REPORTED_COST_WORDS, RESULTS_TREE, SECRET_LINE, SECRET_PATH, SECRET_SCAN, SPEND_PAIRS, TOKEN_PATH, TOKEN_SOURCE, USD_COMPARE, matchRisk } from './review-risk';
+import { AUTH_PATH_PREFIXES, AUTH_PATH_TOKENS, HTML_SVG_PATH, KEY_NAME, MONEY_LINE, MONEY_LINE_TOKENS, MONEY_PAIRS, MONEY_PATH_TOKENS, MONEY_USD_WORDS, PROSE_PATH, REPORTED_COST_WORDS, RESULTS_TREE, SECRET_LINE, SECRET_PATH, SECRET_SCAN, SPEND_PAIRS, SVG_ACTIVE, TOKEN_PATH, TOKEN_SECRET_LINE, TOKEN_SOURCE, USD_COMPARE, matchRisk } from './review-risk';
 
 export const TARGETED_CLASSES = ['money', 'gate', 'auth', 'secret'] as const;
 export type TargetedClass = (typeof TARGETED_CLASSES)[number];
@@ -30,7 +31,7 @@ export type TargetedClass = (typeof TARGETED_CLASSES)[number];
 /** A hash of the patterns that decide the classes, not of this file's bytes: a comment edit keeps it, a pattern edit changes it. */
 export const TARGETED_RULES = createHash('sha256').update(JSON.stringify({
   TARGETED_CLASSES, MONEY_PATH_TOKENS, MONEY_LINE_TOKENS, MONEY_PAIRS, SPEND_PAIRS, REPORTED_COST_WORDS, MONEY_USD_WORDS, AUTH_PATH_TOKENS, AUTH_PATH_PREFIXES, KEY_NAME, SECRET_SCAN,
-  patterns: Object.entries({ MONEY_LINE, USD_COMPARE, RESULTS_TREE: [RESULTS_TREE], SECRET_LINE, SECRET_PATH: [SECRET_PATH], TOKEN_PATH: [TOKEN_PATH], TOKEN_SOURCE: [TOKEN_SOURCE], PROSE_PATH: [PROSE_PATH] }).map(([k, v]) => [k, v.map(r => `/${r.source}/${r.flags}`)]),
+  patterns: Object.entries({ MONEY_LINE, USD_COMPARE, RESULTS_TREE: [RESULTS_TREE], SECRET_LINE, SECRET_PATH: [SECRET_PATH], TOKEN_PATH: [TOKEN_PATH], TOKEN_SOURCE: [TOKEN_SOURCE], HTML_SVG_PATH: [HTML_SVG_PATH], SVG_ACTIVE, TOKEN_SECRET_LINE, PROSE_PATH: [PROSE_PATH] }).map(([k, v]) => [k, v.map(r => `/${r.source}/${r.flags}`)]),
 })).digest('hex').slice(0, 16);
 
 export interface TargetedInput {
@@ -48,6 +49,7 @@ export interface TargetedInput {
   /** The collector's consumer scan and drawings (ClassInput): a data file no code reads names no money. */
   consumed?: ClassInput['consumed'];
   drawings?: ClassInput['drawings'];
+  executables?: ClassInput['executables'];
   /** Paths an active review_exclude_paths selection leaves out (lib/review-exclude.ts): no reader reads them, so they name no class (GST-1900). */
   excluded?: ReadonlySet<string>;
 }
@@ -62,12 +64,12 @@ export function targetedClasses(input: TargetedInput): TargetedResult {
   const s = i.scope;
   if (!s) errors.push('scope unavailable (gstack-diff-scope did not run)');
   else if (s.SCOPE_ERROR) errors.push(`scope error: ${s.SCOPE_ERROR}`);
-  const code = i.paths.filter(p => classifyPath(p, i.root) === 'code');
+  const code = i.paths.filter(p => i.executables?.includes(p) || classifyPath(p, i.root) === 'code');
   if (code.length && i.gateTagged === null) errors.push('gate scan unavailable');
   if (errors.length) return { classes: [...TARGETED_CLASSES], reasons: errors.map(e => `fail-closed: ${e}`), errors, rules: TARGETED_RULES };
   const why = new Map<TargetedClass, string>();
   if ((i.gateTagged ?? 0) > 0) why.set('gate', `gate scan tagged ${i.gateTagged} hunk(s)`);
-  for (const [c, reason] of matchRisk({ codePaths: code, dataPaths: code.filter(p => unconsumedData(i, p)), added: i.added, removed: i.removed, scopeAuth: s!.SCOPE_AUTH === 'true' })) if ((TARGETED_CLASSES as readonly string[]).includes(c)) why.set(c as TargetedClass, reason);
+  for (const [c, reason] of matchRisk({ codePaths: code, executables: i.executables, dataPaths: code.filter(p => unconsumedData(i, p)), added: i.added, removed: i.removed, scopeAuth: s!.SCOPE_AUTH === 'true' })) if ((TARGETED_CLASSES as readonly string[]).includes(c)) why.set(c as TargetedClass, reason);
   const classes = TARGETED_CLASSES.filter(c => why.has(c));
   return { classes, reasons: classes.map(c => why.get(c)!), errors: [], rules: TARGETED_RULES };
 }
@@ -84,11 +86,10 @@ export function targetedBriefSha(file = TARGETED_BRIEF_FILE): string {
  * or unreadable diff; neither proves what a reader read. Not the receipt's product_patch_id (that leaves tests out).
  */
 export function targetedPatchId(root: string, mergeBase: string): string {
-  const git = (args: string[], input?: string) => spawnSync('git', args, { cwd: root, input, encoding: 'utf8', timeout: 60_000, maxBuffer: 256 * 1024 * 1024 });
+  const git = (args: string[]) => spawnSync('git', ['-c', 'core.quotePath=false', ...args], { cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
   if (git(['diff', '--quiet', 'HEAD', '--']).status !== 0 || git(['ls-files', '--others', '--exclude-standard']).stdout?.trim()) return 'uncommitted';
-  const diff = git(['diff', '--no-color', '--no-ext-diff', mergeBase, 'HEAD']);
-  if (diff.status !== 0 || !diff.stdout.trim()) return 'none';
-  return git(['patch-id', '--verbatim'], diff.stdout).stdout?.trim().split(/\s+/)[0] || 'none';
+  const res = gitDiffPatchId(['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', mergeBase, 'HEAD'], { cwd: root, timeout: 60_000 });
+  return res.ok && res.patchId ? res.patchId : 'none';
 }
 
 /** What a targeted render records: the patch the reader reads and the commit it sits on, which receipt write binds to its product patch. */

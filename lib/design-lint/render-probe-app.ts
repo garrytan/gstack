@@ -21,7 +21,7 @@ export interface AppProbeFinding { rule: string; sentence: string; locator: stri
 
 export interface AppProbeResult {
   status: 'measured' | 'incomplete';
-  /** Set when incomplete: NOT_READY, STATE_MISMATCH, WITHIN_NO_MATCH or CLOSED_SHADOW. */
+  /** Set when incomplete: NOT_READY, STATE_MISMATCH, WITHIN_NO_MATCH, CLOSED_SHADOW or TOO_MUCH_TEXT. */
   code?: string;
   detail?: string;
   /** Elements the --within selector matched in the composed tree. */
@@ -34,7 +34,7 @@ export interface AppProbeResult {
 
 export interface AppSetupReport { lostSheets: string[]; lostFonts: string[] }
 
-export interface AppMeasureArgs { within: string; expect: string | null; explicitWait: boolean; readyMs: number }
+export interface AppMeasureArgs { within: string; expect: string | null; explicitWait: boolean; readyMs: number; fullHouse?: boolean; waitFor?: string | null }
 
 interface Run { node: Text; el: Element; block: Element; rects: DOMRect[]; top: number; bottom: number; left: number; lineTop: number; lineBottom: number }
 
@@ -334,14 +334,216 @@ export function glAppOverflow(P: AppProbes, root: Element, vw: number): AppProbe
   return inner.slice(0, 3).map((h) => ({ rule: 'section-overflow', sentence: h.sentence + ' (over 1px)', locator: locOf(h.el), measured: h.m, threshold: 1 }));
 }
 
-/** One state at one viewport: wait for the section and a list (or the caller's --wait-for), check the state's expect selector, then every app rule. */
+/** The visible text inside root, controls included: each text node with its host element and line boxes. */
+export function glAppText(P: AppProbes, root: Element): Array<{ host: Element; text: string; rects: DOMRect[] }> {
+  const { kids, cparent, shown } = P.H;
+  const out: Array<{ host: Element; text: string; rects: DOMRect[] }> = [];
+  const go = (n: Node): void => {
+    for (const c of kids(n)) {
+      if (c.nodeType === 3) {
+        const text = (c.textContent || '').replace(/\s+/g, ' ').trim();
+        const host = cparent(c);
+        if (!text || !host) continue;
+        const rg = document.createRange(); rg.selectNodeContents(c);
+        const rects = Array.from(rg.getClientRects()).filter((q) => q.width > 0 && q.height > 0);
+        if (rects.length) out.push({ host, text, rects });
+      } else if (c.nodeType === 1) {
+        const e = c as Element;
+        if (/^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT)$/.test(e.tagName) || e.tagName === 'svg' || !shown(e)) continue;
+        go(e);
+      }
+    }
+  };
+  go(root);
+  return out;
+}
+
+/** text-clipped (--full-house only): inside root, an element that clips horizontally (overflow-x hidden or clip) and paints part of its own text past its edge without an accessible disclosure control (<details>/<summary>, aria-controls, or a non-menu disclosure control with aria-expanded or an explicit Show/Read/View more / Expand label); a visually hidden box (under 4px, or a clip or clip-path) is screen-reader text, never a cut. Text inside a box already reported as cutting counts only toward that box, so an outer box reports the rest of the text it cuts. The first 50, so waivers applied later can't hide an unwaived cut behind three waived ones. */
+export function glAppClipped(P: AppProbes, root: Element): AppProbeFinding[] {
+  const { desc, vis, locOf, px, inside, cparent, ekids } = P.H;
+  const allNodes = desc(root);
+  const isAccessibleControl = (n: Element): boolean => {
+    const tag = n.tagName;
+    if (tag === 'BUTTON') return !(n as HTMLButtonElement).disabled && n.getAttribute('aria-disabled') !== 'true';
+    if (tag === 'SUMMARY') return true;
+    if (tag === 'A' && n.hasAttribute('href')) return n.getAttribute('aria-disabled') !== 'true';
+    if ((n.getAttribute('role') || '').trim().toLowerCase() === 'button') {
+      const ti = n.getAttribute('tabindex');
+      return ti !== null && !/^-\d+$/.test(ti.trim()) && n.getAttribute('aria-disabled') !== 'true';
+    }
+    return false;
+  };
+  const isMenuTrigger = (n: Element): boolean => {
+    const pop = (n.getAttribute('aria-haspopup') || '').trim().toLowerCase();
+    return pop === 'menu' || pop === 'listbox' || pop === 'true';
+  };
+  const controlledIds = new Set<string>();
+  for (const n of allNodes) {
+    if (!vis(n) || !isAccessibleControl(n) || isMenuTrigger(n)) continue;
+    const ctrl = (n.getAttribute('aria-controls') || '').trim();
+    if (ctrl) for (const id of ctrl.split(/\s+/)) if (id) controlledIds.add(id);
+  }
+  const hasDisclosureBtn = (box: Element, target: Element): boolean => {
+    const kids = ekids(box).filter((k) => vis(k));
+    if (kids.length > 4) return false;
+    for (const k of kids) {
+      const cands = isAccessibleControl(k) ? [k] : ekids(k).filter((c) => vis(c) && isAccessibleControl(c));
+      for (const btn of cands) {
+        if (btn === target || inside(target, btn) || isMenuTrigger(btn)) continue;
+        const exp = (btn.getAttribute('aria-expanded') || '').trim().toLowerCase();
+        if (exp === 'true' || exp === 'false') return true;
+        const lbl = ((btn.getAttribute('aria-label') || btn.textContent || '')).replace(/\s+/g, ' ').trim();
+        if (/^(?:show|read|see|view)\s+(?:more|full|all|details)|^expand\b/i.test(lbl)) return true;
+      }
+    }
+    return false;
+  };
+  const hasAccessibleDisclosure = (el: Element): boolean => {
+    const sum = el.closest('summary');
+    const det = sum ? sum.closest('details') : null;
+    if (det && det.children.length > 1) return true;
+    for (let cur: Element | null = el, hops = 0; cur && hops < 3; cur = cparent(cur), hops++) {
+      if (cur.id && controlledIds.has(cur.id)) return true;
+      if (isAccessibleControl(cur) && !isMenuTrigger(cur)) {
+        const exp = (cur.getAttribute('aria-expanded') || '').trim().toLowerCase();
+        const pop = (cur.getAttribute('aria-haspopup') || '').trim().toLowerCase();
+        if (exp === 'true' || exp === 'false' || pop === 'dialog') return true;
+      }
+      if (cur === root) break;
+    }
+    const p1 = cparent(el);
+    if (p1 && inside(p1, root)) {
+      if (hasDisclosureBtn(p1, el)) return true;
+      const p2 = cparent(p1);
+      if (p2 && p2 !== root && inside(p2, root) && ekids(p1).filter((k) => vis(k)).length <= 2 && hasDisclosureBtn(p2, el)) return true;
+    }
+    return false;
+  };
+  const hits: Array<{ el: Element; sentence: string; m: number }> = [];
+  for (const el of allNodes.reverse()) {
+    if (!vis(el)) continue;
+    const cs = getComputedStyle(el);
+    if (!/hidden|clip/.test(cs.overflowX) || el.scrollWidth <= el.clientWidth + 1) continue;
+    if (el.clientWidth < 4 || el.clientHeight < 4 || cs.clip !== 'auto' || cs.clipPath !== 'none') continue;
+    if (hasAccessibleDisclosure(el)) continue;
+    const b = el.getBoundingClientRect();
+    const left = b.left + el.clientLeft, right = left + el.clientWidth;
+    let total = 0, hidden = 0;
+    const words: string[] = [];
+    for (const t of P.text(P, el)) {
+      if (hits.some((h) => inside(t.host, h.el))) continue;
+      words.push(t.text);
+      for (const q of t.rects) { total += q.width; hidden += Math.min(q.width, Math.max(0, q.right - right) + Math.max(0, left - q.left)); }
+    }
+    if (!total) continue;
+    const cut = Math.max(hidden, cs.textOverflow === 'ellipsis' ? el.scrollWidth - el.clientWidth : 0);
+    if (cut <= 1) continue;
+    const shownPct = Math.max(0, Math.round(100 * (1 - cut / Math.max(total, el.scrollWidth))));
+    hits.push({ el, sentence: el.tagName.toLowerCase() + ' cuts off its text: ' + shownPct + '% of "' + words.join(' ').slice(0, 40) + '" shows, ' + px(cut) + 'px hidden', m: px(cut) });
+  }
+  return hits.reverse().slice(0, 50).map((h) => ({ rule: 'text-clipped', sentence: h.sentence + ' (over 1px)', locator: locOf(h.el), measured: h.m, threshold: 1 }));
+}
+
+/** text-overlap (--full-house only): inside root, the line boxes (a glyph box trimmed to its line-height) of two elements, neither inside the other, intersecting by over 2px both ways, where no opaque surface between them hides one. Clipped-away text never counts. A positioned child painted over its parent's own text counts. A point below the fold is scrolled into view before the hit test. First 50 pairs, so waivers applied later can't hide an unwaived one. Null when the section holds over 2000 line boxes, too many to check. */
+export function glAppOverlap(P: AppProbes, root: Element): AppProbeFinding[] | null {
+  const { cparent, inside, locOf, px, rgb } = P.H;
+  const clipBox = (el: Element): { l: number; t: number; r: number; b: number } => {
+    let l = -Infinity, t = -Infinity, r = Infinity, b = Infinity;
+    for (let e: Element | null = el; e && e !== document.documentElement; e = cparent(e)) {
+      const cs = getComputedStyle(e);
+      if (cs.overflowX === 'visible' && cs.overflowY === 'visible') continue;
+      const q = e.getBoundingClientRect();
+      const x0 = q.left + e.clientLeft, y0 = q.top + e.clientTop;
+      if (cs.overflowX !== 'visible') { l = Math.max(l, x0); r = Math.min(r, x0 + e.clientWidth); }
+      if (cs.overflowY !== 'visible') { t = Math.max(t, y0); b = Math.min(b, y0 + e.clientHeight); }
+    }
+    return { l, t, r, b };
+  };
+  const boxes: Array<{ host: Element; text: string; l: number; t: number; r: number; b: number }> = [];
+  for (const tb of P.text(P, root)) {
+    const c = clipBox(tb.host);
+    const lh = parseFloat(getComputedStyle(tb.host).lineHeight);
+    for (const q of tb.rects) {
+      const pad = Number.isFinite(lh) && lh < q.height ? (q.height - lh) / 2 : 0;
+      const box = { host: tb.host, text: tb.text, l: Math.max(q.left, c.l), t: Math.max(q.top + pad, c.t), r: Math.min(q.right, c.r), b: Math.min(q.bottom - pad, c.b) };
+      if (box.r - box.l > 1 && box.b - box.t > 1) boxes.push(box);
+    }
+    if (boxes.length > 2000) return null;
+  }
+  boxes.sort((a, b) => a.l - b.l);
+  const covers = (top: Element, stop: Element, o: { l: number; t: number; r: number; b: number }, x: number, y: number): boolean => {
+    for (let e: Element | null = top; e && e !== stop; e = cparent(e)) {
+      const cs = getComputedStyle(e);
+      if (rgb(cs.backgroundColor)[3] < 0.9 && cs.backgroundImage === 'none') continue;
+      const q = e.getBoundingClientRect();
+      if (q.left > o.r || q.right < o.l || q.top > o.b || q.bottom < o.t) continue;
+      const overlay = !!fixedFrom(e, stop);
+      if (!overlay && q.width * q.height < 4 * (o.r - o.l) * (o.b - o.t)) continue;
+      const whole = q.left <= o.l + 1 && q.right >= o.r - 1 && q.top <= o.t + 1 && q.bottom >= o.b - 1;
+      if (!whole && !overlay && cs.position !== 'sticky') continue;
+      if (!layered(e, stop)) continue;
+      const hit = pointHit(x, y);
+      if (hit && (hit === e || inside(hit, e))) return true;
+    }
+    return false;
+  };
+  const pointHit = (x: number, y: number): Element | null => {
+    if (x >= 0 && x < innerWidth && y >= 0 && y < innerHeight) return document.elementFromPoint(x, y);
+    const sx = scrollX, sy = scrollY;
+    scrollTo({ left: sx + x - innerWidth / 2, top: sy + y - innerHeight / 2, behavior: 'instant' });
+    const hit = document.elementFromPoint(x - (scrollX - sx), y - (scrollY - sy));
+    scrollTo({ left: sx, top: sy, behavior: 'instant' });
+    return hit;
+  };
+  const fixedFrom = (e: Element, stop: Element): Element | null => {
+    for (let n: Element | null = e; n && n !== stop; n = cparent(n)) if (getComputedStyle(n).position === 'fixed') return n;
+    return null;
+  };
+  const layered = (e: Element, stop: Element): boolean => {
+    for (let n: Element | null = e; n && n !== stop; n = cparent(n)) {
+      const cs = getComputedStyle(n);
+      if (cs.position !== 'static' || cs.transform !== 'none' || cs.filter !== 'none' || cs.isolation === 'isolate' || parseFloat(cs.opacity) < 1) return true;
+    }
+    return false;
+  };
+  const positionedBetween = (inner: Element, outer: Element): boolean => {
+    for (let e: Element | null = inner; e && e !== outer; e = cparent(e)) if (/^(absolute|fixed)$/.test(getComputedStyle(e).position)) return true;
+    return false;
+  };
+  const lca = (a: Element, b: Element): Element => { for (let e: Element | null = a; e; e = cparent(e)) if (inside(b, e)) return e; return root; };
+  const out: AppProbeFinding[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < boxes.length && out.length < 50; i++) {
+    const a = boxes[i];
+    for (let j = i + 1; j < boxes.length && boxes[j].l < a.r && out.length < 50; j++) {
+      const b = boxes[j];
+      if (a.host === b.host) continue;
+      if (inside(a.host, b.host) && !positionedBetween(a.host, b.host)) continue;
+      if (inside(b.host, a.host) && !positionedBetween(b.host, a.host)) continue;
+      const w = Math.min(a.r, b.r) - Math.max(a.l, b.l), h = Math.min(a.b, b.b) - Math.max(a.t, b.t);
+      if (w <= 2 || h <= 2) continue;
+      const x = Math.max(a.l, b.l) + w / 2, y = Math.max(a.t, b.t) + h / 2;
+      const common = lca(a.host, b.host);
+      if (covers(a.host, common, b, x, y) || covers(b.host, common, a, x, y)) continue;
+      const key = locOf(a.host) + '|' + locOf(b.host);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ rule: 'text-overlap', sentence: '"' + a.text.slice(0, 24) + '" and "' + b.text.slice(0, 24) + '" are painted on top of each other (' + px(w) + 'x' + px(h) + 'px, over 2px)', locator: locOf(a.host), measured: px(Math.min(w, h)), threshold: 2 });
+    }
+  }
+  return out;
+}
+
+/** One state at one viewport: let the page render a frame at this size (its resize and media-query handlers run first), wait for the section and a list (or the caller's --wait-for), check the state's expect selector, then every app rule. */
 export async function glAppMeasure(P: AppProbes, a: AppMeasureArgs): Promise<AppProbeResult> {
   const { qAll, inside, roots, desc } = P.H;
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   const t0 = Date.now();
   const outermost = (els: Element[]) => els.filter((e) => !els.some((o) => o !== e && inside(e, o)));
   let matches: Element[] = [];
   let lists: AppList[] = [];
   let expectOk = true;
+  let waitOk = true;
   let host: Element | undefined;
   const closed = (scope: Element[]): Element | undefined =>
     scope.flatMap((s) => desc(s)).find((e) => e.tagName.includes('-') && !e.shadowRoot && !e.children.length && !(e.textContent || '').trim() && e.getBoundingClientRect().height >= 40);
@@ -349,8 +551,9 @@ export async function glAppMeasure(P: AppProbes, a: AppMeasureArgs): Promise<App
     matches = outermost(qAll(a.within));
     lists = matches.flatMap((m) => P.lists(P, m));
     expectOk = !a.expect || qAll(a.expect).length > 0;
+    waitOk = !a.waitFor || qAll(a.waitFor).length > 0;
     host = matches.length && !lists.length ? closed(matches) : undefined;
-    if (host || (matches.length && (lists.length || a.explicitWait) && expectOk) || Date.now() - t0 > a.readyMs) break;
+    if (host || (matches.length && (lists.length || a.explicitWait) && expectOk && waitOk) || Date.now() - t0 > a.readyMs) break;
     await new Promise((r) => setTimeout(r, 150));
   }
   const matched = qAll(a.within).length;
@@ -363,15 +566,22 @@ export async function glAppMeasure(P: AppProbes, a: AppMeasureArgs): Promise<App
   }
   if (host) return { ...base, status: 'incomplete', code: 'CLOSED_SHADOW', detail: '<' + host.tagName.toLowerCase() + '> inside ' + a.within + ' renders a closed shadow root the lint cannot read' };
   if (!lists.length && !a.explicitWait) return { ...base, status: 'incomplete', code: 'NOT_READY', detail: 'no list of two or more rows appeared inside ' + a.within + ' within ' + Math.round(a.readyMs / 1000) + 's' };
+  if (!waitOk) return { ...base, status: 'incomplete', code: 'NOT_READY', detail: 'the --wait-for selector ' + a.waitFor + ' stopped matching at this viewport' };
   if (!expectOk) return { ...base, status: 'incomplete', code: 'STATE_MISMATCH', detail: 'the state\'s expect selector ' + a.expect + ' matched nothing after readiness' };
   const vw = innerWidth;
   const findings: AppProbeFinding[] = [];
   for (const l of lists) findings.push(...P.rows(P, l, vw), ...P.after(P, l, matches.find((m) => inside(l.container, m)) || l.container));
-  for (const m of matches) findings.push(...P.overflow(P, m, vw));
+  for (const m of matches) {
+    findings.push(...P.overflow(P, m, vw));
+    if (!a.fullHouse) continue;
+    const overlap = P.overlap(P, m);
+    if (!overlap) return { ...base, status: 'incomplete', code: 'TOO_MUCH_TEXT', detail: a.within + ' holds over 2000 lines of text, more than text-overlap can check' };
+    findings.push(...P.clipped(P, m), ...overlap);
+  }
   return { ...base, status: 'measured', findings };
 }
 
-const APP_FNS = { setup: glAppSetup, lists: glAppLists, rows: glAppRows, after: glAppAfter, overflow: glAppOverflow, measure: glAppMeasure };
+const APP_FNS = { setup: glAppSetup, lists: glAppLists, rows: glAppRows, after: glAppAfter, overflow: glAppOverflow, text: glAppText, clipped: glAppClipped, overlap: glAppOverlap, measure: glAppMeasure };
 
 export interface AppProbes extends AppFns { H: AppHelpers }
 type AppFns = typeof APP_FNS;

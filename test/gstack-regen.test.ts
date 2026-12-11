@@ -236,7 +236,7 @@ describe("gstack's own registry", () => {
     expect(errors).toEqual([]);
     const skill = registry.entries.find(e => e.id === 'skill-docs')!;
     expect(skill.command).toBe('bun run gen:skill-docs --host all');
-    for (const out of ['bin/gstack-doctor-components.sh', 'agents-digest/gstack-AGENTS.md', 'gstack/llms.txt', '*/SKILL.md']) expect(skill.outputs).toContain(out);
+    for (const out of ['bin/gstack-doctor-components.sh', 'agents-digest/gstack-AGENTS.md', 'gstack/llms.txt', 'docs/context-bill.md', '*/SKILL.md']) expect(skill.outputs).toContain(out);
     expect(registry.entries.find(e => e.id === 'ship-goldens')!.outputs).toEqual(['test/fixtures/golden/*-ship-SKILL.md']);
   });
 });

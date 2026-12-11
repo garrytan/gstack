@@ -3,7 +3,7 @@
  * gstack-gate-diff — list the gate edits in a candidate so a human can
  * disposition each one (W1 of docs/designs/HONEST_WORK_GATE_INTEGRITY.md).
  *
- *   gstack-gate-diff [base-ref] [--format table|jsonl] [--commit <sha>] [--help]
+ *   gstack-gate-diff [base-ref] [--format table|jsonl] [--commit <sha> | --head <sha>] [--verbose] [--help]
  *
  * The tool produces the inventory and the tags; it never judges and never
  * suppresses. stdout, first line always:
@@ -33,48 +33,55 @@ const token = (s: string) => clean(s).replace(/\s+/g, '_');
 import { shellArg } from '../lib/run-evidence';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { scanCandidate, parseGateIntegrityBlock, specDirectoryHoldsSpecs, type FileDiff, type CommitInfo } from '../lib/gate-diff/index';
+import { createCandidateScanner, parseGateIntegrityBlock, specDirectoryHoldsSpecs, type FileDiff, type CommitInfo } from '../lib/gate-diff/index';
 import {
-  baseNote, commitInfo, commitsInRange, defaultBase, diffCommit, diffWorkingTree, firstParent, headSha, mergeBase, noBaseFix, readClaudeMd, repoRoot,
-  resolveBase, resolvesToCommit, treePaths, untrackedAsAdded,
+  baseNote, commitInfo, commitsInRange, defaultBase, diffCommitPaths, diffCommitStream, diffRangePaths, diffRangeStream, diffWorkingTreePaths, diffWorkingTreeStream, firstParent, headSha, mergeBase, noBaseFix, readClaudeMd, repoRoot,
+  resolveBase, resolvesToCommit, treePaths, untrackedAsAdded, untrackedPaths,
 } from '../lib/gate-diff/git';
 import { baseContainsHead, noDefaultBaseLine } from '../lib/default-base';
 import { resultLine } from '../lib/result-codes';
-import { renderDiagnostics, renderJsonl, renderJsonlBody, renderTable } from '../lib/gate-diff/render';
+import { renderDiagnostics, renderSummaryJsonl, renderSummaryLine, renderTable, toJsonRecord } from '../lib/gate-diff/render';
 import { resolveStateRoot } from '../lib/state-root';
 import { runScriptSync, wtreeFingerprint } from '../lib/script-invocation';
 
 const BIN_DIR = path.dirname(Bun.fileURLToPath(import.meta.url));
-const USAGE = `usage: gstack-gate-diff [base-ref] [--format table|jsonl] [--commit <sha>] [--help]
+const USAGE = `usage: gstack-gate-diff [base-ref] [--format table|jsonl] [--commit <sha> | --head <sha>] [--verbose] [--help]
 
 Lists every hunk in a test, CI, runner/lint-config, snapshot or golden path of the
 candidate (merge-base of <base-ref> and HEAD -> working tree + untracked files;
 a branch name resolves to origin/<base-ref>, the local ref only when no remote has it),
 tags the gate edits it recognises (RH-1 RH-3 RH-4 RH-12 RH-13 RH-14 RH-15 RH-16),
 and prints the read-level listing after one GATE_SUMMARY: line. --commit <sha>
-scans that commit's first-parent delta instead of the working tree.
+scans that commit's first-parent delta instead of the working tree. --head <sha>
+scans merge-base(<base-ref>, <sha>) -> <sha> from commit objects alone, never the
+working tree, so a fetched pull request is read as data; CLAUDE.md still comes from
+the checkout. --verbose (or GSTACK_GATE_DIFF_VERBOSE=1) lists unmatched non-gate
+paths on stderr; by default unmatched paths are counted in GATE_SUMMARY only.
 Exit 0 with or without hunks; 2 only for an unresolvable base (GATE_ERROR=no_base)
 or a tool failure (GATE_ERROR=internal). Full jsonl artifact path is in the summary.`;
 
 interface Args {
   base?: string;
-  format: 'table' | 'jsonl';
+  format: 'table' | 'jsonl' | 'summary';
   commit?: string;
+  head?: string;
+  verbose: boolean;
   help: boolean;
 }
 
 function parseArgs(argv: string[]): Args | string {
-  const args: Args = { format: 'table', help: false };
+  const args: Args = { format: 'table', verbose: false, help: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--help' || a === '-h') args.help = true;
+    else if (a === '--verbose') args.verbose = true;
     else if (a === '--format') {
       const v = argv[++i];
-      if (v !== 'table' && v !== 'jsonl') return `--format must be table or jsonl, got ${JSON.stringify(v ?? '')}`;
+      if (v !== 'table' && v !== 'jsonl' && v !== 'summary') return `--format must be table, jsonl or summary, got ${JSON.stringify(v ?? '')}`;
       args.format = v;
     } else if (a.startsWith('--format=')) {
       const v = a.slice(9);
-      if (v !== 'table' && v !== 'jsonl') return `--format must be table or jsonl, got ${JSON.stringify(v)}`;
+      if (v !== 'table' && v !== 'jsonl' && v !== 'summary') return `--format must be table, jsonl or summary, got ${JSON.stringify(v)}`;
       args.format = v;
     } else if (a.startsWith('--commit=')) {
       const v = a.slice(9);
@@ -84,11 +91,16 @@ function parseArgs(argv: string[]): Args | string {
       const v = argv[++i];
       if (!v || v.startsWith('-')) return '--commit requires a <sha>';
       args.commit = v;
+    } else if (a === '--head') {
+      const v = argv[++i];
+      if (!v || v.startsWith('-')) return '--head requires a <sha>';
+      args.head = v;
     } else if (a.startsWith('-')) return `unknown option ${a}`;
     else if (a === '') return 'empty base argument';
     else if (args.base !== undefined) return `unexpected extra argument ${a}`;
     else args.base = a;
   }
+  if (args.commit && args.head) return '--commit and --head cannot be combined';
   return args;
 }
 
@@ -112,9 +124,14 @@ function artifactDir(cwd: string): string {
   return path.join(base, 'projects', projectSlug(cwd), 'gate-diff');
 }
 
-function writeArtifact(file: string, body: string): void {
+function writeArtifact(file: string, hunks: readonly import('../lib/gate-diff/types').ListedHunk[]): void {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(file, body, { mode: 0o600 });
+  const fd = fs.openSync(file, 'w', 0o600);
+  try {
+    for (const h of hunks) fs.writeSync(fd, JSON.stringify(toJsonRecord(h)) + '\n');
+  } finally {
+    fs.closeSync(fd);
+  }
   fs.chmodSync(file, 0o600);
 }
 
@@ -136,7 +153,8 @@ function main(argv: string[]): number {
     return 2;
   }
 
-  let files: FileDiff[];
+  let allPaths: string[];
+  let streamFiles: (addFile: (file: FileDiff) => void) => void;
   let commits: CommitInfo[];
   let candidate: string;
   let specIsTestPath: boolean;
@@ -150,13 +168,14 @@ function main(argv: string[]): number {
       process.stdout.write(`GATE_ERROR=no_base ref=${sha.slice(0, 12)}^ fix=${clean(noBaseFix(`${sha}^`, root))}\n`);
       return 2;
     }
-    files = diffCommit(sha, root);
+    allPaths = diffCommitPaths(sha, root);
+    streamFiles = (addFile) => diffCommitStream(sha, root, addFile);
     const info = commitInfo(sha, root);
     commits = info ? [info] : [];
     candidate = sha.slice(0, 12);
     specIsTestPath = specDirectoryHoldsSpecs(treePaths(root, sha));
   } else {
-    const found = parsed.base !== undefined ? { ref: parsed.base } : defaultBase(root);
+    const found = parsed.base ? { ref: parsed.base } : defaultBase(root);
     if ('skipped' in found) {
       const { remote, branch } = found.skipped;
       console.error(`gstack-gate-diff: ${noDefaultBaseLine(found.skipped)}`);
@@ -164,7 +183,11 @@ function main(argv: string[]): number {
       return 2;
     }
     const baseRef = found.ref;
-    const head = headSha(root);
+    const head = parsed.head ? resolvesToCommit(parsed.head, root) : headSha(root);
+    if (parsed.head && !head) {
+      process.stdout.write(`GATE_ERROR=internal reason=head_unresolvable ref=${JSON.stringify(parsed.head)}\n`);
+      return 2;
+    }
     const base = resolveBase(baseRef, root, head ?? undefined);
     if (!base || !head) {
       process.stdout.write(`GATE_ERROR=no_base ref=${token(baseRef)} fix=${clean(noBaseFix(baseRef, root))}\n`);
@@ -177,28 +200,48 @@ function main(argv: string[]): number {
       process.stdout.write(`GATE_ERROR=no_base ref=${token(baseRef)} fix=${clean(noBaseFix(baseRef, root))}\n`);
       return 2;
     }
-    const self = mb === head ? baseContainsHead(root, base.ref) : null;
+    const self = mb === head && !parsed.head ? baseContainsHead(root, base.ref) : null;
     if (self) {
       console.error(resultLine('gstack-gate-diff', 'BASE_CONTAINS_HEAD', self));
       process.stdout.write(`GATE_ERROR=base_contains_head ref=${token(baseRef)}\n`);
       return 2;
     }
-    files = [...diffWorkingTree(mb, root), ...untrackedAsAdded(root, root)];
-    commits = commitsInRange(mb, head, root);
-    const fp = wtreeFingerprint({ cwd: root });
-    if ('error' in fp) console.error(`gstack-gate-diff: working-tree fingerprint unavailable (${fp.error}); candidate recorded without it`);
-    candidate = `${mb.slice(0, 12)}+${'tree' in fp ? fp.tree.slice(0, 12) : 'nowtree'}`;
-    specIsTestPath = specDirectoryHoldsSpecs(treePaths(root));
+    if (parsed.head) {
+      allPaths = diffRangePaths(mb, head, root);
+      streamFiles = (addFile) => diffRangeStream(mb, head, root, addFile);
+      commits = commitsInRange(mb, head, root, true);
+      candidate = `${mb.slice(0, 12)}..${head.slice(0, 12)}`;
+      specIsTestPath = specDirectoryHoldsSpecs(treePaths(root, head));
+    } else {
+      allPaths = [...diffWorkingTreePaths(mb, root), ...untrackedPaths(root)];
+      streamFiles = (addFile) => {
+        diffWorkingTreeStream(mb, root, addFile);
+        for (const f of untrackedAsAdded(root, root)) addFile(f);
+      };
+      commits = commitsInRange(mb, head, root);
+      const fp = wtreeFingerprint({ cwd: root });
+      if ('error' in fp) console.error(`gstack-gate-diff: working-tree fingerprint unavailable (${fp.error}); candidate recorded without it`);
+      candidate = `${mb.slice(0, 12)}+${'tree' in fp ? fp.tree.slice(0, 12) : 'nowtree'}`;
+      specIsTestPath = specDirectoryHoldsSpecs(treePaths(root));
+    }
   }
 
   const artifact = path.join(artifactDir(root), `${candidate}.jsonl`);
-  const result = scanCandidate({
-    files, commits, candidate, artifact, specIsTestPath,
+  const scanner = createCandidateScanner({
+    allPaths, commits, candidate, artifact, specIsTestPath,
     project: parseGateIntegrityBlock(readClaudeMd(root)),
   });
-  writeArtifact(artifact, renderJsonlBody(result));
-  for (const line of renderDiagnostics(result)) console.error(line);
-  process.stdout.write(parsed.format === 'jsonl' ? renderJsonl(result) : renderTable(result));
+  streamFiles(scanner.addFile);
+  const result = scanner.finish();
+  writeArtifact(artifact, result.hunks);
+  const verbose = parsed.verbose || process.env.GSTACK_GATE_DIFF_VERBOSE === '1';
+  for (const line of renderDiagnostics(result, { verbose })) console.error(line);
+  if (parsed.format === 'jsonl') {
+    process.stdout.write(renderSummaryLine(result.summary) + '\n');
+    for (const h of result.hunks) process.stdout.write(JSON.stringify(toJsonRecord(h)) + '\n');
+  } else {
+    process.stdout.write(parsed.format === 'summary' ? renderSummaryJsonl(result) : renderTable(result));
+  }
   return 0;
 }
 

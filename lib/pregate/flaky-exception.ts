@@ -18,8 +18,8 @@
  * base_red is not used: it proves a failure by reproducing it on the base, and a timing flake passes there.
  */
 import { createHash } from 'node:crypto';
+import { spawnSync } from '../spawn-sync';
 const clean = (s: unknown) => String(s ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ');
-import { spawnSync } from 'node:child_process';
 import * as path from 'node:path';
 import { locate, readRecord } from '../approval-record';
 import type { PregateException, PregateFile } from '../headless-artifacts';

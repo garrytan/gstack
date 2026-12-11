@@ -911,6 +911,9 @@ describe('scan', () => {
     //   fails_when=the .dart exclusion in resolveTargets is dropped; why_new=no --changed case had a Dart file; seam=none;
     //   no_claim=the real impeccable engine (fake engine logs argv)
     fs.writeFileSync(path.join(REPO, 'drawer.dart'), 'class Drawer {}\n'); // untracked Dart: frontend scope, not a scan target
+    // Value: protects=a SwiftUI file (frontend scope since GST-3041) never reaches the web-source engine either; fails_when=the
+    //   native-UI exclusion covers .dart only; why_new=GST-3041 made .swift frontend; seam=none; no_claim=the real engine
+    fs.writeFileSync(path.join(REPO, 'ReviewView.swift'), 'struct ReviewView {}\n');
     const log = path.join(SANDBOX, 'argv4.log');
     fs.rmSync(log, { force: true });
     try {
@@ -923,6 +926,7 @@ describe('scan', () => {
       fs.rmSync(path.join(REPO, 'styles'), { recursive: true, force: true });
       fs.rmSync(path.join(REPO, 'notes.md'), { force: true });
       fs.rmSync(path.join(REPO, 'drawer.dart'), { force: true });
+      fs.rmSync(path.join(REPO, 'ReviewView.swift'), { force: true });
       git(REPO, 'checkout', '-q', 'main');
       git(REPO, 'branch', '-q', '-D', 'feature');
     }
@@ -1176,7 +1180,7 @@ describe('coverage: scan edges', () => {
 
   test.skipIf(!POSIX)('the rendered persist block refuses a dump with a HIGH redaction finding (DOM_DUMP_REDACTION_BLOCKED) and keeps a clean one', () => {
     const skill = fs.readFileSync(path.join(ROOT, 'design-review', 'SKILL.md'), 'utf-8');
-    const start = skill.indexOf('_D="<ASIDE_DIR or $_TMP>/{page}.dom.html"; _REPORT="<REPORT_DIR from Setup>"');
+    const start = skill.indexOf('_D="<SAVED= or DUMP= path>"; _REPORT="<REPORT_DIR from Setup>"');
     const end = skill.indexOf('```', start);
     expect(start).toBeGreaterThan(0);
     const block = skill.slice(start, end);
@@ -1192,7 +1196,7 @@ describe('coverage: scan edges', () => {
       fs.writeFileSync(clean, '<html><body>hello</body></html>');
       const runBlock = (file: string, page: string) => {
         const script = block
-          .replace('_D="<ASIDE_DIR or $_TMP>/{page}.dom.html"; _REPORT="<REPORT_DIR from Setup>"; _RUN="<RUN_ID from Setup>"', `_D="${file}"; _REPORT="${report}"; _RUN="run1"`)
+          .replace('_D="<SAVED= or DUMP= path>"; _REPORT="<REPORT_DIR from Setup>"; _RUN="<RUN_ID from Setup>"', `_D="${file}"; _REPORT="${report}"; _RUN="run1"`)
           .replaceAll('{page}', page)
           .replaceAll('$HOME/.claude/skills/gstack/bin', path.join(ROOT, 'bin'))
           .replaceAll('~/.claude/skills/gstack/bin', path.join(ROOT, 'bin'));

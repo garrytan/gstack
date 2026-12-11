@@ -139,24 +139,8 @@ describe('/spec quality gate fallback (carved: gate-and-file section)', () => {
 });
 
 describe('/spec fail-closed redaction (shared engine)', () => {
-  test('the full taxonomy (with secret prefixes) lives in the generated /cso doc', () => {
-    // cso is carved — the Secrets Archaeology prose + prefixes moved into
-    // sections/audit-phases.md; read the skeleton+sections union.
-    const csoDir = path.join(ROOT, 'cso');
-    let cso = fs.readFileSync(path.join(csoDir, 'SKILL.md'), 'utf-8');
-    const secDir = path.join(csoDir, 'sections');
-    if (fs.existsSync(secDir)) {
-      for (const f of fs.readdirSync(secDir).sort()) {
-        if (f.endsWith('.md') && !f.endsWith('.md.tmpl')) cso += '\n' + fs.readFileSync(path.join(secDir, f), 'utf-8');
-      }
-    }
-    expect(cso).toContain('AKIA');
-    expect(cso).toMatch(/ghp_|gho_|ghs_/);
-    expect(cso).toContain('sk-ant-');
-    expect(cso).toContain('BEGIN');
-  });
   test('/spec points to the full taxonomy without inlining the catalog', () => {
-    expect(SEC_GEN).toMatch(/Full taxonomy.*lib\/redact-patterns\.ts|\/cso/);
+    expect(SEC_GEN).toMatch(/Full taxonomy.*lib\/redact-patterns\.ts/);
     expect(SEC_GEN).toMatch(/~30 secret\/PII\/legal patterns/);
   });
   test('redaction routes through the shared gstack-redact bin, not inline regex', () => {
@@ -198,6 +182,26 @@ describe('/spec redaction at every sink (scan-at-sink, carved: gate-and-file sec
   });
   test('D2: sanitized body lands in the archive', () => {
     expect(SEC_GEN).toMatch(/sanitized body[\s\S]{0,200}\$REDACT_FILE/i);
+  });
+  test('documents cross-repository filing via GH_REPO, exit 3 fallback, and Capy HOST_PUBLISH hand-off', () => {
+    for (const content of [SEC_TMPL, SEC_GEN]) {
+      const flat = content.replace(/\s+/g, ' ');
+      expect(flat).toContain('GH_REPO=<owner>/<repo>');
+      expect(flat).toContain('gh repo set-default');
+      expect(flat).toContain('--repo-visibility public');
+      expect(flat).toContain('exit `3`');
+      expect(flat).toContain('HOST_PUBLISH:');
+      expect(flat).toContain('GSTACK_CAPY=1');
+      expect(flat).toContain('without calling `gh` to write');
+      expect(flat).toContain('gh repo view');
+      expect(flat).toContain('GitLab-origin checkout');
+      expect(flat).toContain('Closes <owner>/<repo>#<number>');
+      expect(flat).toContain('*HOST_PUBLISH:*)');
+      expect(flat).toContain('ISSUE_URL="<url>"');
+      expect(flat).toContain('[ "$ISSUE_REPO" = "$ORIGIN_REPO" ]');
+      expect(flat).toContain('public-repo exposure');
+      expect(flat).toContain('keep the same `GH_REPO=<owner>/<repo>` on any `--confirm <token>` rerun');
+    }
   });
 });
 
@@ -396,5 +400,37 @@ describe('/spec carve shape (skeleton routes to gate-and-file; heavy body moved)
     expectMentions(TMPL, [['before', 'self-check', 'section']], 'TMPL');
     const selfCheckIdx = TMPL.indexOf('## Section self-check');
     expect(TMPL.indexOf('## Handoff')).toBeLessThan(selfCheckIdx);
+  });
+});
+
+describe('/spec converse-requirement check (How to Ask Questions)', () => {
+  const CONVERSE_BULLET =
+    '- **Check the converse on one-way rules:** On "only when X" / "if X then Y" rules, ask if the reverse holds: when X is true, must Y happen, or would doing nothing vacuously satisfy the rule? Raise a question + vacuous counterexample if underspecified; skip and never rewrite to iff when other gates or one-way discretion are explicit.';
+
+  function howToAskSection(doc: string): string {
+    const start = doc.indexOf('## How to Ask Questions');
+    expect(start).toBeGreaterThan(-1);
+    const end = doc.indexOf('\n## ', start + 1);
+    return end === -1 ? doc.slice(start) : doc.slice(start, end);
+  }
+
+  test('skeleton template and generated SKILL.md place the converse-check bullet right after Call out assumptions explicitly', () => {
+    for (const doc of [TMPL, GEN]) {
+      const section = howToAskSection(doc);
+      expect(section).toContain(CONVERSE_BULLET);
+      const assumptionsIdx = section.indexOf('- **Call out assumptions explicitly.**');
+      const converseIdx = section.indexOf(CONVERSE_BULLET);
+      const referenceIdx = section.indexOf('- **Reference specific code when you can.**');
+      expect(assumptionsIdx).toBeGreaterThan(-1);
+      expect(converseIdx).toBeGreaterThan(assumptionsIdx);
+      expect(referenceIdx).toBeGreaterThan(converseIdx);
+    }
+  });
+
+  test('/spec stays outside the default core pack (zero Core-10 context overhead)', () => {
+    const packs = JSON.parse(
+      fs.readFileSync(path.join(ROOT, 'packs', 'skill-packs.json'), 'utf-8'),
+    ) as { packs: { core: { skills: string[] } } };
+    expect(packs.packs.core.skills).not.toContain('spec');
   });
 });

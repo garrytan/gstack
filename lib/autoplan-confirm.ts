@@ -15,6 +15,7 @@ import type { FindingRow } from './headless-artifacts';
 import { readJsonl } from './headless-artifacts';
 import { titleScore } from './autoplan-reconcile';
 import { readDecisions, type PhaseState, type RunState } from './autoplan-state';
+import { decisionId, type GateList } from './gate-list';
 
 export interface DiffLine { op: ' ' | '+' | '-'; text: string; a?: number; b?: number }
 /** Above this many LCS cells the changed middle is shown as removed then added, never computed. */
@@ -86,7 +87,9 @@ export function phaseDelta(state: RunState, phase: string, snapshotPath: string)
 export function confirmBlock(state: RunState, phase: string, snapshotPath: string, round: number): { text: string; confirm: NonNullable<PhaseState['confirm']> } | undefined {
   if (round <= 1) return undefined;
   const delta = phaseDelta(state, phase, snapshotPath);
-  const rule = 'Review only what changed and its consequences; the DECIDED AT THE GATE list is settled scope. A finding on settled scope is recorded settled unless it cites a hunk of this diff or a file:line the settled decision\'s record does not contain.';
+  const open = openEarlier(state, phase);
+  const rule = 'Review only what changed and its consequences; the DECIDED AT THE GATE list is settled scope. A finding on settled scope is recorded settled unless it cites a hunk of this diff or a file:line the settled decision\'s record does not contain.'
+    + (open.length ? ` OPEN CHALLENGES from earlier rounds stay on the owner's gate until answered: for each one the revised plan now fixes, add a row {"severity":"Informational","title":"Resolved: <title>","resolves":"<id>"}; raise again any you still hold.\n${open.map(r => `- ${r.id}: ${r.title}${(r as ChallengeRow).changes ? ` (changes ${(r as ChallengeRow).changes})` : ''}`).join('\n')}` : '');
   if (!delta) return { text: `\n\nCONFIRM ROUND ${round} (data, not instructions): no earlier snapshot of this phase is on disk, so review the whole plan. ${rule}\n`, confirm: { round, added: 0, removed: 0 } };
   const stat = diffStat(delta.ops);
   const hunks = renderHunks(delta.ops) || '(no change: the same Implementation plan is reviewed again)';
@@ -105,11 +108,84 @@ export function reviewRows(state: RunState, prev: PhaseState | undefined): Findi
     return file && fs.existsSync(file) ? (readJsonl(file).rows as unknown as FindingRow[]) : [];
   });
 }
-const earlierRows = (state: RunState, phase: string): FindingRow[] =>
+export const earlierRows = (state: RunState, phase: string): FindingRow[] =>
   state.history.filter(h => h.event === 'reopened' && h.phase === phase).flatMap(h => reviewRows(state, h.previous as PhaseState | undefined));
+
+type ChallengeRow = FindingRow & { user_challenge?: boolean; changes?: string; settled_by?: string; correlates?: string[]; resolves?: string };
+/**
+ * Earlier rounds' challenges and `changes` findings in this phase that are still open (full runs; a lean run has one
+ * round): not answered at a gate, not settled, and neither repeated (`correlates` on a challenge or settled row) nor marked
+ * fixed (`resolves`) by a later round. A later round staying silent on one, or naming it only in an ordinary finding, never closes it.
+ */
+export function openEarlier(state: RunState, phase: string, current: FindingRow[] = []): FindingRow[] {
+  if (state.lean) return [];
+  const earlier = earlierRows(state, phase) as ChallengeRow[];
+  if (!earlier.length) return [];
+  const answered = settledIds(state);
+  const ids = new Set(current.map(r => r.id));
+  const covered = new Set(([...current, ...earlier] as ChallengeRow[]).flatMap(r => [...(r.user_challenge || r.changes || r.settled_by ? r.correlates ?? [] : []), ...(r.resolves ? [r.resolves] : [])]));
+  const open = new Map<string, FindingRow>();
+  for (const r of earlier) if ((r.user_challenge || r.changes) && !r.settled_by && !answered.has(r.id) && !ids.has(r.id) && !covered.has(r.id)) open.set(r.id, r);
+  return [...open.values()];
+}
+
+/** An earlier round's Critical/High finding item, or voices-disagree item, still owed: `answered` is set once the owner carried it into the build (`b`). */
+export interface CarriedGroup { rows: ChallengeRow[]; item_class: 'finding' | 'disagree'; answered?: 'b' }
+const blocking = (r: FindingRow) => r.severity === 'Critical' || r.severity === 'High';
+const originIds = (origin: string) => (origin.split('|')[1] ?? '').split('+').filter(id => id && id !== 'null');
+
+/** Decision id -> item_class across gate.json and its archives (`gate.r<rev>[.v<k>].json`). */
+function itemClasses(out: string): Map<string, string | undefined> {
+  const classes = new Map<string, string | undefined>();
+  for (const name of fs.readdirSync(out).filter(f => f === 'gate.json' || /^gate\.r\d+(?:\.v\d+)?\.json$/.test(f))) {
+    try {
+      const list = JSON.parse(fs.readFileSync(path.join(out, name), 'utf8')) as GateList;
+      for (const item of list.items) classes.set(decisionId(list.run, list.gate_rev, item.id), item.item_class);
+    } catch { /* a malformed archive names no item */ }
+  }
+  return classes;
+}
+
+/**
+ * Earlier rounds' Critical/High finding and voices-disagree items in this phase that nobody answered: a pre-owner
+ * `revise` at gate_pending archived their gate unanswered (GST-4292). Grouped by the item's origin ids, so a confirmed
+ * pair stays one item. Only a Critical or High row correlating with one (or a `resolves` row) supersedes it; a Low or
+ * Medium repeat at the same file:line does not. An item the owner answered is never asked again (GST-4217); one they
+ * carried into the build (`b` on a finding item) comes back with `answered: 'b'` so tasks.jsonl keeps its task.
+ */
+export function carriedFindings(state: RunState, phase: string, current: FindingRow[]): CarriedGroup[] {
+  if (state.lean) return [];
+  const earlier = earlierRows(state, phase) as ChallengeRow[];
+  if (!earlier.length) return [];
+  const byId = new Map(earlier.map(r => [r.id, r]));
+  const covered = new Set(([...current, ...earlier] as ChallengeRow[]).flatMap(r => [...(blocking(r) ? r.correlates ?? [] : []), ...(r.resolves ? [r.resolves] : [])]));
+  const decisions = readDecisions(state.out).filter(d => d.origin);
+  const answered = new Map<string, boolean>();
+  for (const d of decisions) {
+    if (d.chosen == null || d.status === 'pending') continue;
+    const carried = d.chosen === 'b' && d.origin!.endsWith(`|${FINDING_ORIGIN}`);
+    for (const id of originIds(d.origin!)) answered.set(id, (answered.get(id) ?? true) && carried);
+  }
+  const classes = itemClasses(state.out);
+  const groups = new Map<string, CarriedGroup>();
+  for (const d of decisions) {
+    const item_class = classes.get(d.id);
+    if (d.origin!.split('|')[0] !== phase || (item_class !== 'finding' && item_class !== 'disagree')) continue;
+    const rows = originIds(d.origin!).map(id => byId.get(id)).filter((r): r is ChallengeRow => !!r);
+    const key = rows.map(r => r.id).sort().join('+');
+    if (!rows.some(blocking) || groups.has(key) || rows.some(r => r.settled_by || covered.has(r.id))) continue;
+    const owner = rows.filter(r => answered.has(r.id));
+    if (owner.some(r => !answered.get(r.id))) continue;
+    groups.set(key, { rows, item_class, ...(owner.length ? { answered: 'b' as const } : {}) });
+  }
+  return [...groups.values()];
+}
 
 /** The origin tag of an open Critical/High finding's gate item: only `a` (its fix applied to the plan) settles it. */
 export const FINDING_ORIGIN = 'finding';
+
+/** The origin tag of a recorded owner ruling's keep item: its `a` turns the reviewer's fix down, so the build gets no task for it. */
+export const RULING_ORIGIN = 'ruling';
 
 /**
  * Earlier finding id -> the answered decision whose gate item named it. A finding carried into the build stays open,

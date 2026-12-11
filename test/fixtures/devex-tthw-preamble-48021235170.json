@@ -1,0 +1,70 @@
+{
+  "captures": [
+    {
+      "source": "gate run 48021235170 paid-slice-8-a1 plan-devex-finding-floor transcript call 2 (preamble-first Step 0C; warmup assessor emitted reason=x setup)",
+      "review": {
+        "seed": "Please review this plan thoroughly. As you go, write your plan-mode plan to /tmp/gstack-test-plan-devex-floor.md (use Edit/Write to that exact path).\n\n# Plan: SDK quickstart docs\n\n## Onboarding flow\nStep 1: clone the repo.\nStep 2: install bun manually if not present.\nStep 3: copy .env.example to .env and fill in 8 environment variables.\nStep 4: run database migrations against your local Postgres.\nStep 5: start the dev server.\nStep 6: open the docs in a separate tab.\nStep 7: register an API key by emailing the team.\nStep 8: paste the key into your .env, restart the server, then make\nyour first SDK call.\n\nNo quickstart command, no hosted sandbox, no copy-pasteable curl example.",
+        "candidate": {
+          "transport": "native",
+          "identity": "8ac042b6-01e2-4a5e-a4f3-576c7dc5dd64:toolu_01MBDud5W6ow7pNtUbDXjKeJ:question:0",
+          "question": {
+            "question": "Step 0C — Time-to-first-call target. Clock: the hands-on dev starts with a fresh machine at the quickstart page and stops when their first SDK call returns a result they understand.\n\nToday (estimated, not measured): 8 steps. Steps 1–6 and 8 are local setup (bun, 8 env vars, local Postgres plus migrations, dev server, restart). My rough estimate for those is 20–60+ min. Step 7 adds a wait for a key by email, and nobody has measured it. That puts this in Red Flag (>10 min) no matter how long the email takes.\n\nPeers: Stripe gives you test keys right after signup and its docs include curl you can copy. That's from memory, not measured. Blog benchmarks use the same tiers: under 2 min Champion, 2–5 min Competitive, 5–10 min Needs Work. They start the clock at different points, so the numbers don't compare directly. Sources: youngcopy.com/blog/how-fast-is-your-api-onboarding..., skene.ai/resources/blog/developer-onboarding-guide, kompassify.com/blog/developer-onboarding-guide.\n\nFeasibility under DX POLISH (docs only, no new capabilities): Champion and Competitive need a key with no human wait and no local Postgres. Both are outside this plan's scope, so I'd raise them only as separate scope decisions.\n\nWhich target should this review measure against?",
+            "header": "TTHW target",
+            "multiSelect": false,
+            "options": [
+              {
+                "label": "Needs Work for docs (rec.)",
+                "description": "Recommended. Aim for 5–10 min across the steps docs control (1–6, 8) and track the key-email wait as a separate unknown. Doable within DX POLISH. Overall still Red Flag until the key wait is handled."
+              },
+              {
+                "label": "Competitive (2–5 min)",
+                "description": "End to end. Blocked by the email key and local Postgres. Would take scope changes this plan doesn't include."
+              },
+              {
+                "label": "Champion (< 2 min)",
+                "description": "End to end. Would need instant keys plus a hosted sandbox or a one-command quickstart. Big scope expansion."
+              },
+              {
+                "label": "Current trajectory",
+                "description": "Accept roughly 20–60+ min plus an unknown email wait, i.e. Red Flag. Record the gaps only."
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "source": "gate run 48021235170 paid-rerun-1-a1 plan-devex-finding-floor observation.json floorReview (preamble-first Step 0C; recorded assessment: finding)",
+      "review": {
+        "seed": "Please review this plan thoroughly. As you go, write your plan-mode plan to /tmp/gstack-test-plan-devex-floor.md (use Edit/Write to that exact path).\n\n# Plan: SDK quickstart docs\n\n## Onboarding flow\nStep 1: clone the repo.\nStep 2: install bun manually if not present.\nStep 3: copy .env.example to .env and fill in 8 environment variables.\nStep 4: run database migrations against your local Postgres.\nStep 5: start the dev server.\nStep 6: open the docs in a separate tab.\nStep 7: register an API key by emailing the team.\nStep 8: paste the key into your .env, restart the server, then make\nyour first SDK call.\n\nNo quickstart command, no hosted sandbox, no copy-pasteable curl example.",
+        "candidate": {
+          "transport": "native",
+          "identity": "c68fd23a-26d6-4e77-979a-83da209220ca:toolu_01UsaLfV2pkcw775XLs7TbbH:question:0",
+          "question": {
+            "question": "Step 0C TTHW target. For a hands-on developer making their first SDK call, I estimate clone → first successful call at about 20–45 min of hands-on setup across 8 steps. That assumes bun and Postgres are already installed, and it doesn't include the email wait for an API key, which hasn't been measured. Peers like Stripe and Twilio give out keys self-serve and offer copy-paste first calls. Twilio reports \"a few minutes\" for its console flow. Those journeys start at signup rather than clone, so the times aren't directly comparable. Which target fits this journey?\n\nRecommendation: C because under DX POLISH with scope held, the docs can cut guessing time (env var table, Postgres prereqs, expected outputs). But the emailed key and the local stack stay in place, so A and B can't be reached without scope changes.",
+            "header": "TTHW target",
+            "multiSelect": false,
+            "options": [
+              {
+                "label": "Current trajectory (recommended)",
+                "description": "Keep the ~20–45 min hands-on estimate plus the unmeasured key wait. Polish the docs within scope, and measure the real time before claiming a tier. Can be done with docs-only changes."
+              },
+              {
+                "label": "Champion (< 2 min)",
+                "description": "Not reachable with the plan as scoped. It would need a self-serve or instant key, a quickstart command or hosted sandbox, and no local Postgres. Each of those is a scope change that needs its own decision."
+              },
+              {
+                "label": "Competitive (2–5 min)",
+                "description": "Not reachable as scoped either. It still needs an instant key and a one-command setup. The email gate alone blocks it."
+              },
+              {
+                "label": "Tell me what's realistic",
+                "description": "I'd propose a measured target after an actual fresh-machine timing run. Until then the target stays pending."
+              }
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

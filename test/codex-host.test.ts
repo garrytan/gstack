@@ -128,13 +128,13 @@ describe('per-case host metadata', () => {
     for (const id of Object.keys(E2E_HOSTS)) expect(Object.hasOwn(E2E_TOUCHFILES, id), id).toBe(true);
   });
 
-  test('classifies 52 adapter-only, 29 Claude-specific, 26 rework and 1 host-neutral case', () => {
+  test('classifies 51 adapter-only, 27 Claude-specific, 26 rework and 1 host-neutral case', () => {
     const counts: Record<string, number> = {};
     for (const support of Object.values(E2E_HOSTS)) counts[support] = (counts[support] ?? 0) + 1;
-    expect(counts.both).toBe(52);
+    expect(counts.both).toBe(51);
     expect(counts.rework).toBe(26);
     expect(counts['host-neutral']).toBe(1);
-    expect(['pty', 'sdk', 'subagents', 'skill-tool', 'hermetic', 'self-host'].reduce((sum, reason) => sum + (counts[reason] ?? 0), 0)).toBe(29);
+    expect(['pty', 'sdk', 'subagents', 'skill-tool', 'hermetic', 'self-host'].reduce((sum, reason) => sum + (counts[reason] ?? 0), 0)).toBe(27);
   });
 });
 
@@ -234,7 +234,7 @@ describe('Codex runner parity', () => {
     expect(() => codexHostExecArgs('m', 'go', { GSTACK_CODEX_EFFORT: 'high" -c x="y' })).toThrow('GSTACK_CODEX_EFFORT');
     expect(codexHostModel('claude-opus-4-7', { GSTACK_CODEX_MODEL: 'gpt-6.1-sol' })).toBe('gpt-6.1-sol');
     expect(codexHostModel('gpt-6-astra', { GSTACK_CODEX_MODEL: 'gpt-6.1-sol' })).toBe('gpt-6-astra');
-    expect(codexHostModel(undefined, {})).toBe('gpt-6-astra');
+    expect(codexHostModel(undefined, {})).toBe('gpt-6.2-astra');
   });
 
   test('every shard on the Codex host gets the CI Codex install', () => {

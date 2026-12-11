@@ -67,7 +67,7 @@ describe('the build-loop section (T7, T8, T17, T18, T29, T37)', () => {
       expect(b).not.toMatch(/\$(_DB|RUN|SLUG|GSTACK_STATE_ROOT)\b/);
       expect(b).toContain('{{BIN_DIR}}/gstack-design-build');
     }
-    expect(SECTION).toContain("Save it where the driver can write (Aside's\n   session directory; /tmp for $B), then cp it to the `SHOT:` path.");
+    expect(SECTION).toContain("Aside: `gstack-aside-repl --out` the\n   `SHOT:` path's folder (rule 8); $B: /tmp, then cp it to the `SHOT:` path.");
   });
 
   test('the seven items are single-sourced in this section', () => {
@@ -75,7 +75,7 @@ describe('the build-loop section (T7, T8, T17, T18, T29, T37)', () => {
     for (const item of items) expect(SECTION).toContain(item);
     const others = fs.readdirSync(ROOT, { recursive: true, withFileTypes: true })
       .filter((d) => d.isFile() && /\.(md|tmpl)$/.test(d.name) && !d.parentPath.includes('node_modules') && !d.parentPath.includes('.git'))
-      .map((d) => path.relative(ROOT, path.join(d.parentPath, d.name)))
+      .map((d) => path.relative(ROOT, path.join(d.parentPath, d.name)).split(path.sep).join('/'))
       .filter((f) => !/^design-review\/sections\/build-loop\.md(\.tmpl)?$/.test(f) && !/^\.[\w-]+\/skills\//.test(f) && !f.startsWith('test/'));
     const carriers = others.filter((f) => items.some((i) => fs.readFileSync(path.join(ROOT, f), 'utf8').includes(i)));
     expect(carriers).toEqual([]);
@@ -83,12 +83,11 @@ describe('the build-loop section (T7, T8, T17, T18, T29, T37)', () => {
 });
 
 describe('adoption surfaces recommend the loop, never require it (T5, T31)', () => {
-  test('lane card, routing block, docs/skills.md and /design-html', () => {
+  test('lane card, docs/skills.md and /design-html', () => {
     const lane = read('capy/skill/gstack/lane-card.md');
     expect(lane).toContain('UI work (recommended, never a READY prerequisite)');
     expect(lane).toContain('`install.sh --check --for design-review` and `gstack-browser-ensure`');
     expect(lane).toContain('A start that prints `GSTACK_RESULT: skill=design-review status=refused` is `DESIGN_BUILD: unrendered code=INSTALL`');
-    expect(read('bin/gstack-skill-start')).toContain('- Building UI → once it renders, invoke /design-review --build <preview url> (opt-in)');
     expect(read('docs/skills.md')).toContain('**`--build` (opt-in, for UI you are building).**');
     expect(read('design-html/SKILL.md.tmpl')).toContain('recommend (opt-in, never required) `/design-review --build <preview url>`');
     expect(read('design-html/SKILL.md')).toContain('/design-review --build <preview url>');

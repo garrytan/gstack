@@ -20,7 +20,7 @@ cuts to the coverage audit, review army, or voice directive have real quality co
 
 A second, harder ceiling guards the DISCOVERY surface: `test/catalog-budget.test.ts`
 caps the aggregate frontmatter `name` + `description` across all skills at
-`CATALOG_BUDGET_TOKEN_EQUIVALENTS` (1,452 today; each new skill ratchets it)
+`CATALOG_BUDGET_TOKEN_EQUIVALENTS` (2,290 today; each new skill ratchets it)
 token-equivalents (260-byte per-skill sub-cap), counted through the shared census
 in `test/helpers/skill-census.ts`. This one is enforced, not a warning — every
 host loads the full catalog every session, so growth here taxes every
@@ -48,14 +48,17 @@ send off the machine MUST write a hash-chained receipt to
 `writeReceipt` from `lib/egress-receipt.ts`; shell scripts source
 `bin/gstack-egress-lib.sh` and use `_receipted_curl` / `_receipted_git`. Failure
 polarity is per-class: fail-closed for sensitive sinks (brain-sync, memory-ingest,
-gbrain-sync, telemetry, ngrok tunnels, mcp-verify, supabase-provision, and the
-Memorable bridge's per-prompt memorable-recall hand-off), fail-open
+gbrain-sync, telemetry, ngrok tunnels, mcp-verify, supabase-provision, the
+/plan-tune dream-cycle distiller (distill-free-text), and the Memorable bridge's per-prompt memorable-recall hand-off), fail-open
 + stderr warning for user-facing ones (design OpenAI and Gemini calls, update-check,
 dashboards, git-class ops). The new-sink scanner in
 `test/egress-receipt-wiring.test.ts` fails CI on an unreceipted `curl` /
-`git push` / `fetch` to a non-loopback host unless the file carries a reasoned
+`git push` / `fetch` to a non-loopback host, or on a model-provider SDK request
+or a file that loads a provider SDK or calls a provider API host with no
+receipt, unless the file carries a reasoned
 entry in its `SCANNER_EXEMPT` list (user-directed page fetches, reachability
-probes, instruction strings, skill prose) — if you add a new off-machine sink,
+probes, instruction strings, skill prose, developer-invoked test and eval
+tooling) — if you add a new off-machine sink,
 wire it through the helpers and add it to the enumerated sink list. `aside exec`
 (a gstack-composed prompt sent to Aside's agent) is a fail-open user-facing
 sink: skills call it through the `_aside_exec` wrapper that
@@ -95,9 +98,17 @@ consulted): it scans the render tree and every host skills dir,
 deletes a real render directory, removes a host symlink only when it resolves
 into gstack, cleans a bannered real directory through `_cleanup_weak_dir`,
 never follows a symlink inside the render tree, and recognizes a skill renamed
-through its frontmatter `name:`. Pinned by `test/setup-link-ownership.test.ts`,
+through its frontmatter `name:`. A real directory with neither a SKILL.md nor
+the marker (one an earlier upgrade left holding only `sections/`) is also passed
+to `_cleanup_weak_dir` with no source, so only gstack's links leave it. That
+cleanup, and relink's `_remove_our_assets`, remove gstack's links (dangling ones
+included) and, when the skill's source is known, real files byte-identical to it
+(Windows copies), at the top level and one level into each real subdirectory
+such as `sections/`, never through a linked one; they remove only a
+subdirectory they emptied, so the user's files, links and directories stay.
+Pinned by `test/setup-link-ownership.test.ts`,
 `test/setup-cleanup-orphans.test.ts`, `test/setup-prune-stale-generated.test.ts`,
-and `test/relink.test.ts`.
+`test/retired-skill-sections-cleanup.test.ts` and `test/relink.test.ts`.
 
 ## Redaction guard
 
@@ -122,7 +133,7 @@ determined leaker (a CHANGELOG line that does would fail a hostile screenshotter
   is the opt-in git hook.
 - **Skill docs are generated** from `scripts/resolvers/redact-doc.ts`
   (`{{REDACT_INVOCATION_BLOCK:<sink>}}`) so /spec,
-  /cso, /ship, /document-release, /document-generate never drift from the engine.
+  /gstack-ship, /document-release, /document-generate never drift from the engine.
 - **Scan-at-sink:** always scan the EXACT bytes that will be sent — write to a
   temp file, scan that file, pass the SAME file to `gh`/`git`. Never scan a string
   then re-render (that reopens a scan-vs-send gap).

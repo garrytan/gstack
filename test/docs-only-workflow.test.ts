@@ -20,7 +20,7 @@ describe('docs-scope', () => {
       expect(s.if).toBe("github.event_name == 'pull_request'");
       expect(s.permissions).toBeUndefined();
       expect(s.steps[0].with['fetch-depth']).toBe(2);
-      expect(s.steps.at(-1).uses).toBe('./.github/actions/docs-scope');
+      expect(s.steps.filter((st: any) => st.uses === './.github/actions/docs-scope')).toHaveLength(1);
     }
   });
   test('the action runs the base branch classifier and treats a missing classifier or an error as not docs-only', () => {
@@ -35,7 +35,7 @@ describe('docs-scope', () => {
 });
 
 describe('free-tests', () => {
-  const suites = ['free-plan', 'typecheck', 'quick-bun-default', 'cso-macos-launcher', 'macos-named-regressions', 'cso-windows-launcher', 'cso-docker-integration'];
+  const suites = ['free-suite', 'typecheck', 'quick-bun-default', 'macos-named-regressions'];
   test('every suite job skips only when docs-scope succeeded and said docs-only', () => {
     for (const name of suites) {
       expect([name, needs(free[name])]).toEqual([name, expect.arrayContaining(['reuse', 'docs-scope'])]);

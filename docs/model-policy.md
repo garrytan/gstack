@@ -7,8 +7,11 @@ session or edits the host's native configuration.
 
 | Tier | Default job | Anthropic | OpenAI |
 | --- | --- | --- | --- |
-| `frontier` | Independent plan review | `claude-fable-5-1` | `gpt-6-astra` |
-| `smart` | Implementation recommendation | `claude-opus-5-5` | `gpt-6.1-sol` |
+| `frontier` | Independent plan review | `claude-fable-5-2` | `gpt-6.2-astra` |
+| `smart` | Implementation recommendation | `claude-opus-5-5` | `gpt-6.2-sol` |
+
+Each entry is the newest model of its family, read from `lib/model-families.ts`,
+so a new generation moves every default at once.
 
 ## Inspect and change your policy
 
@@ -46,8 +49,8 @@ Choose the less expensive review tier, then inspect the effective result:
 Pin a provider's model within a tier, or reset a pin to the shipped default:
 
 ```bash
-"$GSTACK_ROOT/bin/gstack-config" set model_frontier_openai gpt-6-astra
-"$GSTACK_ROOT/bin/gstack-config" set model_frontier_claude claude-fable-5-1
+"$GSTACK_ROOT/bin/gstack-config" set model_frontier_openai gpt-6.2-astra
+"$GSTACK_ROOT/bin/gstack-config" set model_frontier_claude claude-fable-5-2
 "$GSTACK_ROOT/bin/gstack-config" unset model_frontier_openai
 "$GSTACK_ROOT/bin/gstack-config" unset plan_review_tier
 ```
@@ -85,6 +88,7 @@ coverage, not a completed review.
 | `model_smart_claude` | Catalog's Anthropic smart model | Explicit Anthropic model identifier |
 | `model_smart_openai` | Catalog's OpenAI smart model | Explicit OpenAI model identifier |
 | `agent_model` | unset (`host`) | `host`, a family or `<provider>/<model>`; see [your model preference](#your-model-preference) |
+| `ux_design_model` | unset (falls back to `agent_model`, then `host`) | `host`, a family or `<provider>/<model>`; see [optional UX/design model preference](#optional-uxdesign-model-preference) |
 
 For plan reviews, a model named for that invocation wins over
 `GSTACK_CLAUDE_MODEL` or `GSTACK_CODEX_MODEL`. That environment override wins over
@@ -106,7 +110,17 @@ an unknown or multi-provider host can show both choices.
 
 Custom endpoints and partner platforms need an explicitly compatible model or
 `host` mode. Gstack does not guess that public API IDs work with Bedrock, Vertex,
-Foundry or a custom Codex provider. A model identifier passing syntax validation
+Foundry or a custom Codex provider. One case counts as explicit: when a custom
+Codex provider's own `config.toml` sets `model` to exactly the selected tier's
+catalog ID (the catalog's OpenAI frontier model, by default), plan reviews use it,
+because you already route that ID to your endpoint. Any other name there, such
+as a smart-tier model or a deployment alias, is refused
+(`custom_provider_model_not_tier`): it could be any model, so name it with the
+tier setting or the environment override if you want it as your plan reviewer.
+`gstack-codex-probe role-ready`, `gstack-outside-voice run --runner codex-cli`
+(for the `autoplan` and `spec` gates), and `gstack-models resolve` and `list`
+share this selection, so the readiness check, the review and the listing never
+pick different models. A model identifier passing syntax validation
 is not proof of account availability. See [provider recovery](troubleshooting.md#model-policy-provider).
 
 Detection is conservative, not a replacement for the CLI's settings engine.
@@ -135,7 +149,7 @@ a subagent or a reviewer. When it is unset, every agent keeps its own model.
 | Value | Meaning |
 | --- | --- |
 | `host` (the default) | keep the running agent's own model and leave the model field out |
-| a family: `opus`, `fable`, `sonnet`, `haiku`, `astra`, `sol`, `luna`, `terra` | today's model in that family (`opus` is `anthropic/claude-opus-5-5`); it moves when gstack's family table moves |
+| a family: `opus`, `fable`, `sonnet`, `haiku`, `astra`, `sol`, `luna`, `terra`, `neon`, `particle` | today's model in that family (`opus` is `anthropic/claude-opus-5-5`); it moves when gstack's family table moves (`carbon` is read-only audit only and refused here) |
 | `<provider>/<model>` | that exact model, for example `anthropic/claude-opus-5-5` |
 
 The first match wins: a request for one job (`resolve --role agent --request sol`,
@@ -148,7 +162,7 @@ Two cases ignore the preference on purpose: a cross-family outside voice (the
 `plan-review` role picks the other provider) and a model under test in an eval
 (`eval-arms` and `/eval-plan` arms).
 
-/ship's audit readers (Steps 7, 8 and the Step 14.5 docs audit) run on the
+/gstack-ship's audit readers (Steps 7, 8 and the Step 14.5 docs audit) run on the
 preference at low effort when their extras name no model; unset or unusable,
 they run on `anthropic/claude-sonnet-5-5` at low effort, and `host` runs them on
 the lane's own model. The pass prints the pick as `AUDIT_MODEL:`.
@@ -157,23 +171,222 @@ A value gstack can't use stops only the agent role, naming the file and the fix.
 `plan-review`, `implementation` and `eval-arms` keep resolving, and
 `gstack-models list` shows the problem in its agent block.
 
+### Optional UX/design model preference
+
+To route UX, UI, and design views/components to a dedicated design-strong model
+while keeping all non-UI engineering on `agent_model`, set `ux_design_model`
+and resolve it with `--role ux_design` (alias `--role design`):
+
+```bash
+"$GSTACK_ROOT/bin/gstack-config" set ux_design_model fable
+"$GSTACK_ROOT/bin/gstack-models" resolve --role ux_design
+"$GSTACK_ROOT/bin/gstack-models" resolve --role design --json
+```
+
+`ux_design_model` accepts the same values as `agent_model` (`host`, a coding
+family, or `<provider>/<model>`; read-only audit-only models such as `carbon`
+and `google/gemini-4-carbon` are refused). Precedence is `--request <model>`
+(one job, never saved), then `ux_design_model` in this machine's `config.yaml`,
+then `ux_design_model` in `GSTACK_PREFERENCES_FILE` (`preferences.yaml`), then
+graceful fallback to `agent_model` (or `host` when both are unset). Existing
+installs with no `ux_design_model` line continue resolving unchanged through
+`agent_model` or `host`. An explicit `ux_design_model: host` keeps the running
+agent's own model rather than falling back to `agent_model`.
+
+**Strict UI-only vs backend model split.** `ux_design_model` (for example
+`anthropic/claude-fable-5-2`) is **strictly for UX, UI, and design
+views/components** — design specs, visual mockups, SwiftUI/React/HTML views,
+layout/styling, and design polish — plus bounded hard/security escalation legs
+triggered under `gstack-models classify`. Backend services, infrastructure,
+OAuth and auth flows, stream proxies, VPNs, computer vision and data pipelines,
+push notifications, test suites, and general plumbing **must stay on the default
+builder model** (`agent_model`, for example `google/gemini-4-neon` at
+`xhigh` reasoning). Do not route non-UI implementation slices onto
+`ux_design_model`.
+
+**Cross-family review invariant.** Cross-family reviewers must always belong to
+a different provider family than the model that authored the work — never the
+same family reviewing itself. When an Anthropic model authors UX/UI work (for
+example `ux_design_model: fable` resolving to `anthropic/claude-fable-5-2`),
+cross-family reviewers must resolve to a non-Anthropic family (OpenAI or Google,
+such as `openai/gpt-6.2-astra` or `google/gemini-4-neon`), never Anthropic.
+Likewise, a Google authoring model pairs with Anthropic or OpenAI reviewers, and
+an OpenAI authoring model pairs with Anthropic or Google reviewers.
+`gstack-models resolve --role ux_design` (and `--role design`) prints both
+this cross-family constraint and the UI-only vs backend `scope` alongside its
+`crossFamilyReview` JSON block (`excludedFamily`, `allowedFamilies`,
+`primary`, and `recommended`). For pre-handoff UI visual checks
+(`gstack-first-use visual-gate`), Anthropic-authored UI requires at least two
+distinct recognized non-Anthropic visual judge families — recommended
+`google/gemini-4-carbon` + `openai/gpt-6.2-astra` — with every judge bound to
+`build_fingerprint` and captured `screenshot_sha256s`, failing closed if any
+judge shares the UI builder's provider family or uses an unrecognized model
+family.
+
 **On Capy.** Each cloud machine starts fresh, so config.yaml does not carry
-over. Keep the preference in `preferences.yaml` next to the gstack skill's
-SKILL.md in your Drive: one `agent_model: <value>` line, with `#` comments
-allowed (any other key is ignored with a warning). The session start puts the
-file's path in the launch file as `GSTACK_PREFERENCES_FILE` and gstack reads it
-where it is: nothing is copied, and `--check` never writes the skill folder. Agents write that
-file only when you ask them to remember a preference. To change or clear it for
-good, edit or delete that line; `gstack-config unset agent_model` clears this
-machine only. Copying a newer `capy/skill/gstack/` over the skill folder leaves
-`preferences.yaml` alone, because the shipped folder has no such file.
+over. Keep your preferences in `preferences.yaml` next to the gstack skill's
+SKILL.md in your Drive: one `agent_model: <value>` line and an optional
+`ux_design_model: <value>` line, with `#` comments allowed. The file may also
+hold `telemetry_capy: anonymous`, which opts gstack's own Capy sessions in to
+anonymous telemetry, and `telemetry_capy_source: gt`, which labels those rows
+`gt` ([privacy](privacy.md)); any other key is ignored with a warning. The
+session start puts the file's path in the launch file as `GSTACK_PREFERENCES_FILE`
+and gstack reads it where it is: nothing is copied, and `--check` never writes
+the skill folder. Agents write that file only when you ask them to remember a
+preference. To change or clear a preference for good, edit or delete its line;
+`gstack-config unset agent_model` and `gstack-config unset ux_design_model` clear
+this machine only. Copying a newer `capy/skill/gstack/` over the skill folder
+leaves `preferences.yaml` alone, because the shipped folder has no such file.
 
 A Capy session with no gstack checkout (a Captain or coordinator that runs
 `install.sh --check --for none`) can't run the resolver, so the skill tells it
-to read the `agent_model` line itself. There a family means the newest model of
-that family the host lists, while the resolver maps each family to the id in
-its table (today they agree: `opus` is `anthropic/claude-opus-5-5`). Anything
-it can't use means the session keeps its own model and says so.
+to read the `agent_model` (and optional `ux_design_model`) lines itself. There a
+family means the newest model of that family the host lists, while the resolver
+maps each family to the id in its table (today they agree: `opus` is
+`anthropic/claude-opus-5-5` and `fable` is `anthropic/claude-fable-5-2`).
+Anything it can't use means the session keeps its own model (or falls back to
+`agent_model` for UX/design) and says so.
+
+### When to pay for the frontier tier
+
+Coordinators and builders run the `smart` tier, as the table at the top recommends; the
+`frontier` tier's default job is independent plan review. A model that costs 2x or more per
+solved task earns a building job only when one extra solved task is worth at least what it
+costs to buy:
+
+```text
+cost of one extra solve = (frontier cost per task - smart cost per task)
+                          / (frontier solve rate - smart solve rate)
+```
+
+The formula needs a positive solve-rate gain: when the frontier tier solves the same share of
+tasks or fewer, stay on the smart tier. Otherwise pay for the frontier tier when that figure is
+at or below what one more solved task is worth to you. A worked example with made-up numbers and a $25 bar: the smart model costs
+$2.00 a task and solves 60%; the frontier model costs $5.00 a task and solves 68%. The
+extra $3.00 a task buys 0.08 extra solves, so each extra solve costs $3.00 / 0.08 = $37.50.
+That is above the $25 bar, so these tasks stay on the smart tier, and the frontier tier is
+kept for tasks where one more solve is worth $37.50 or more, such as a release blocker or a
+task the smart tier has already failed. Measure both rates on your own task set, count
+retries in the cost per task, and price at list rates, never a billed figure.
+
+## Auto-escalation
+
+Opt-in auto-escalation routes hard, mission-critical, or stuck tasks using a zero-LLM-token
+deterministic classifier, `bin/gstack-models classify`. It reads no network, makes no
+model calls, writes nothing to disk, and prints deterministic JSON on stdout.
+
+### Configuration and opt-in
+
+Auto-escalation defaults to `off` until paid solve-rate and cost-per-extra-solve
+measurements verify that escalated runs earn their extra spend under the formula above.
+Enable it permanently or for one shell run:
+
+```bash
+gstack-config set auto_escalate on
+GSTACK_AUTO_ESCALATE=on "$GSTACK_ROOT/bin/gstack-models" classify --git-diff --base main
+```
+
+Disable it again with `gstack-config set auto_escalate off`, `gstack-config unset auto_escalate`,
+or `GSTACK_AUTO_ESCALATE=off`.
+
+Invalid values for `auto_escalate` or `GSTACK_AUTO_ESCALATE` fail closed and preserve the
+stored setting.
+
+### Triggers
+
+- **Tier 1 (preflight — `tier1_preflight`):** changes to auth/security paths (including
+  containment, contamination, and crypto modules), storage/migrations/WAL/OCC/sync/merge
+  gates (including leases, S3/archive modules, `ship-preflight`, and tracked
+  `.gstack/ship-policy.json` / `.gstack/pregate.json`), money/billing/spend/budget/pricing
+  paths, production/P0/red-`main` surfaces, `>10`-file cross-system refactors across two or
+  more subsystems, or explicit `hard` / `p0` / `mission-critical` / `security` / `auth` /
+  `billing` / `money` / `storage` / `migration` / `critical` tags. Pure human documentation
+  and test-only diffs do not trigger Tier 1 risk surfaces; agent-loaded skill, driver, and
+  prompt Markdown (`SKILL.md`, `DRIVER.md`, `AGENTS.md`, `CREW.md`, `captain/templates/*.md`,
+  `capy/skill/**/*.md`, `prompts/*.md`, `sections/*.md`) counts as code.
+- **Tier 2 (mid-flight — `tier2_midflight`):** `>=2` consecutive CI/test fix failures,
+  `>=2` blocking `/review` bounces, `>=2` failed `gstack-first-use` checks, or a stall at
+  `>=150M` own session tokens or `>2h` working without a green reproduction.
+
+### Provider-aware fallback
+
+Google families `neon` (`gemini-4-neon`) and `carbon` (`gemini-4-carbon`) live alongside
+Anthropic (`opus`, `fable`) and OpenAI (`astra`, `sol`) in `lib/model-families.ts`.
+`gstack-models classify` adapts to available providers (`--providers` or environment
+detection) and keeps `gemini-4-carbon` strictly in read-only audits, never in
+`build_model` or coding loops:
+
+| Available providers | Blind read-only audit (`<$5`) | Core build / coding | Parallel slices | Review |
+| --- | --- | --- | --- | --- |
+| Multi-provider (Anthropic + OpenAI + Google) | `claude-fable-5-2`, `gpt-6.2-astra`, `gemini-4-carbon` | `claude-fable-5-2` | `gemini-4-neon` (`xhigh`) | `gpt-6.2-astra` |
+| Claude + Codex (Anthropic + OpenAI) | `claude-fable-5-2`, `gpt-6.2-astra` | `claude-fable-5-2` | none | `gpt-6.2-astra` |
+| Claude-only (Anthropic) | `claude-fable-5-2` | `claude-fable-5-2` (from `claude-opus-5-5`, strict scope cap) | none | `claude-fable-5-2` |
+| Codex-only (OpenAI) | `gpt-6.2-astra` | `gpt-6.2-astra` (from `gpt-6.2-sol`) | none | `gpt-6.2-astra` |
+
+### CLI and JSON output
+
+```bash
+"$GSTACK_ROOT/bin/gstack-models" classify --model particle/particle-1
+"$GSTACK_ROOT/bin/gstack-models" classify --git-diff --base main
+"$GSTACK_ROOT/bin/gstack-models" classify --paths src/auth/jwt.ts --providers anthropic,openai,google
+"$GSTACK_ROOT/bin/gstack-models" classify --model particle/particle-1 --tag review
+"$GSTACK_ROOT/bin/gstack-models" classify --ci-failures 2 --hops 1
+"$GSTACK_ROOT/bin/gstack-models" resolve --role escalation --json
+```
+
+Pass `--model <id>` alone (such as `--model particle-1` or
+`--model particle/particle-1`) to inspect a model's deterministic family, overlay
+(`model-overlays/particle.md`), loadout rung (`light`), and split-routing
+profile: `particle-1` stays on bounded bug fixes with local repro/tests,
+structural refactors, and structured spec/RFC ambiguity checks, while deep
+multi-file code reviews (`/review`) route to frontier models (when combined
+with `--tag review` / `--tag code-review` and `auto_escalate: on`, `classify`
+triggers `split_routing:multi_file_code_review`).
+
+`classify` emits deterministic JSON containing `tier` (`none | tier1_preflight | tier2_midflight`),
+`trigger`, `escalate`, `audit_models`, `audit_model_ids`, `build_model`, `build_model_id`,
+`review_model`, `review_model_id`, `review_cross_family`, `cap_usd`, `max_hops`, `next_hops`,
+`tag` (`null | "escalated:hard" | "escalated:broken" | "escalated:mission-critical"`), and `reason`
+(`auto_escalate_disabled` when `auto_escalate` is `off` (the default); `no_inputs` when invoked with no paths, tags, or mid-flight signals; `custom_provider_endpoint`
+when only a custom Anthropic Bedrock/Vertex/Foundry/base-URL or OpenAI `OPENAI_BASE_URL` /
+custom Codex `model_provider` endpoint is detected without `--providers`).
+Pass `--builder-provider <anthropic|openai|google|particle|deepseek>` when classifying an already-built diff so
+`review_model_id` is selected from a provider family different from both `build_model_id` and,
+when a third provider is available, the original builder (e.g. `google/gemini-4-carbon` in
+multi-provider mode for an OpenAI builder). Google never reviews a Google builder: in
+2-provider `anthropic,google` or `openai,google` mode with `--builder-provider google`,
+review routes to the non-Google frontier model (`claude-fable-5-2` or `gpt-6.2-astra`) with
+`review_cross_family: false`.
+
+### Guardrails
+
+- **Per-leg budget cap and outside opt-out:** `cap_usd` stays strictly in `[$25, $100]` per escalated leg (never rounded up; `<$5` for the read-only preflight audit). Callers bind escalated legs against `autoplan`'s `spend_cap_usd` or `gstack-ship-budget`, and preflight audits skip outside providers when `--no-outside` or `codex_reviews: disabled` is active.
+- **Maximum hops:** `classify` is stateless and writes nothing to disk; callers pass incremented `--hops <n>` (using `next_hops`) on repeat invocations. `max_hops` is `2`, and `--hops >= 2` refuses escalation with `escalate: false` and `reason: "max_hops_reached"`.
+- **Eval-subject immunity:** When `--eval-subject`, `GSTACK_EVAL_SUBJECT=1`, `EVALS_RUN_ID`, or `GSTACK_EVAL_DIR` is set, `classify` always returns `escalate: false` with `reason: "eval_subject_immune"` so models under test are never swapped.
+
+## Cross-modal evaluation judges
+
+Cross-modal evaluations of plans, specs, designs, docs, and writing keep all
+three frontier provider families seated together on the judge panel:
+
+- **Anthropic:** `anthropic/claude-opus-5-5` (or `anthropic/claude-fable-5-2`)
+- **OpenAI:** `openai/gpt-6.2-astra`
+- **Google (read-only judge):** `google/gemini-4-carbon`
+
+Keep `google/gemini-4-carbon` seated alongside the Anthropic and OpenAI frontier
+judges for plan, spec, design, doc, and writing evaluations — do **not** drop
+the Google judge or swap it out for a weaker fallback (such as
+`deepseek/deepseek-v4-pro`), even when the draft being evaluated was authored on
+`google/gemini-4-neon`. `google/gemini-4-carbon` remains strictly read-only /
+judge-only and never runs inside coding or authoring loops.
+
+Restrict the strict provider-off-own-rows judge firewall to **publishable
+model-vs-model benchmarks** where that provider's model is a scored subject
+under test (for example, keeping Google judges off Google's own scored rows when
+benchmarking `gemini-4-neon` or `gemini-4-carbon` as subjects). When excluding a
+scored provider's family leaves fewer than three independent judge families on
+those benchmark rows, prefer a strong independent fourth provider family such as
+`xai/grok-4.7` or `meta/muse-spark-1.3` over `deepseek/deepseek-v4-pro`.
 
 ## Reasoning effort
 
@@ -213,8 +426,8 @@ set, because a higher effort would spend the time the gate is sized for.
 
 The core checklist, the Red Team, the native adversarial pass and the
 fix-check run at `full` effort, the lane's reasoning. Specialists run at
-`medium`, reasoning medium on the same model (GSTA-167 part 3: the no-loss
-controls C and C2 ran them there); light's batched specialist carries the Red
+`medium`, reasoning medium on the same model (verified in no-loss evaluation
+controls); light's batched specialist carries the Red
 Team prompt and stays `full`. `gstack-review-plan` names each dispatch's effort, and `host` for the outside voice (its provider and
 `codex_effort` above). Only work that cannot block runs `light`, the same
 model at a medium or low setting and never a cheaper model family: the coverage,
@@ -248,10 +461,44 @@ independent frontier default and the winning source, with `smart` and `host`
 alternatives. Inspection does not mark that notice as seen. Disabled outside
 reviews stay disabled; an unavailable model is reported, never silently replaced.
 
+### Setup-time behavioral overlays
+
+The prompt overlays in `model-overlays/` are intentionally separate from the
+recommended tier catalog above (enforced by `test/model-catalog-isolation.test.ts`).
+The catalog decides which model gstack recommends for roles; `model-overlays/`
+holds optional setup-time behavioral nudges matched to whichever model a user
+already runs (through `./setup --claude-model` or `~/.codex/config.toml`).
+
+Five overlays for models no longer in the recommended tier table stay in
+`model-overlays/` for backwards compatibility and active contracts:
+
+- **`model-overlays/opus-4-7.md`** — kept for existing installs with
+  `claude_overlay_model` pinned to Opus 4.7 and for the retained overlay
+  behavior benchmark contract (`docs/OVERLAY_BENCHMARK_CONTRACT.md`).
+- **`model-overlays/opus-4-8.md`** — kept for existing installs with
+  `claude_overlay_model` pinned to Opus 4.8 and module-loadout compatibility.
+- **`model-overlays/sonnet-5.md`** — kept for existing installs with
+  `claude_overlay_model` pinned to `claude-sonnet-5` (`CLAUDE_OVERLAY_MODELS`
+  in `scripts/models.ts`).
+- **`model-overlays/gpt-5.4.md`** — kept for Codex users whose `config.toml`
+  sets `gpt-5.4`, `gpt-5.4-mini`, or `gpt-5.4-turbo`, and as the
+  `{{INHERIT:gpt}}` overlay inheritance fixture.
+- **`model-overlays/gpt-5.6-sol.md`** — kept for exact-match Codex installs on
+  `gpt-5.6-sol`, which carry a dedicated bounded-scope patch in
+  `scripts/resolvers/model-overlay.ts` and
+  `scripts/resolvers/preamble/generate-completeness-section.ts` measured on 5.6
+  Sol (see [hosts.md](hosts.md#codex-the-behavioral-profile-and-model-selection)).
+
+Current catalog models without a dedicated model-pinned overlay — including
+`claude-opus-5-5`, `claude-sonnet-5-5`, and `gpt-6.2-sol` — deliberately resolve
+to the generic `claude` or `gpt` overlay so newer generations never inherit
+behavioral nudges written for an older release. `gpt-6.2-astra` maps to
+`gpt-6-astra` and `claude-fable-5-2` maps to `fable-5`.
+
 ## First completed outside review
 
 Policy setup and a completed review are different milestones. Install and
-authenticate the opposing CLI using the [host setup instructions](../README.md#install--about-30-seconds)
+authenticate the opposing CLI using the [host setup instructions](hosts.md#install-on-another-agent)
 before invoking a paid review. From Claude Code, use `/codex consult --role
 plan-review`. From Codex, use `/claude-code consult --role plan-review` (or its
 installed namespaced name). Ask it to challenge the plan and supply the full plan
@@ -269,9 +516,11 @@ an environment pin. See [selection recovery](troubleshooting.md#model-policy-sel
 `gstack-models` with no arguments is `list`. Both `list` and `resolve` accept
 `--json`. Plan-review resolution requires `--provider anthropic|openai`;
 implementation resolution can omit the provider to return both recommendations.
-Agent resolution (`--role agent`) takes no `--provider`; its JSON carries an
-`agent` object instead of `selections`, and `list --json` adds the same
-top-level `agent` key.
+Agent resolution (`--role agent`) and UX/design resolution (`--role ux_design`,
+alias `--role design`) take no `--provider` and accept `--request <model>`;
+their JSON carries a top-level `agent` or `ux_design` object (including
+`crossFamilyReview` for `ux_design`) instead of `selections`, and `list --json`
+adds both top-level `agent` and `ux_design` keys.
 
 ```bash
 "$GSTACK_ROOT/bin/gstack-models" resolve --role plan-review --provider anthropic --json

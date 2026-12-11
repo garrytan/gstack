@@ -2,7 +2,11 @@
 
 Use the same commands for browser and non-browser software. Start in a repository
 with its documented native command and an isolated local fixture; name the target
-and the behavior you want checked. For example:
+and the behavior you want checked.
+
+> **Prerequisite:** `/qa` is included in the default Core-10 install; report-only `/qa-only` lives in the opt-in `dev-tools` pack — add it without replacing saved packs using `~/.claude/skills/gstack/setup --add-include qa-only` (or set your active pack list with `--pack dev-tools`).
+
+For example:
 
 ```text
 /qa-only Test this repo's CLI using its documented local fixture. Check valid and invalid input, exit codes, stdout/stderr, and cancellation. Report only; do not change code or tests. For each finding, include the exact command, expected and actual results, and which checks remain untested. Keep requests inside the fixture; ask before contacting an external service.
@@ -25,7 +29,7 @@ must fail for the bug before the repair and pass afterward. Unit tests protect l
 integration and end-to-end tests protect real boundaries that mocks would hide.
 `/qa-only` proposes those tests without writing them.
 
-Normal `/review` and `/ship` run a bounded version on changed behavior and nearby
+Normal `/review` and `/gstack-ship` run a bounded version on changed behavior and nearby
 risks automatically, including small diffs without a plan or web server. Existing
 fix/test approval rules still apply. Missing dependencies, denied actions and time
 limits remain visible coverage gaps; a short smoke pass never means exhaustive QA.

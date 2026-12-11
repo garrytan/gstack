@@ -9,7 +9,7 @@
  * can point them at a local server.
  */
 import { sha256Hex, writeReceipt } from './egress-receipt';
-import { modelFamily, type ModelFamily } from './outside-voice-runner';
+import { expandModelAlias, modelFamily, type ModelFamily } from './outside-voice-runner';
 
 /** Who sends and on whose consent: replaces the outside-voice receipt for a caller with its own sink (lib/autoplan-shadow.ts). */
 export interface ApiReceipt { sink: string; consent: string; payloadClass?: string }
@@ -61,10 +61,11 @@ async function post(url: string, headers: Record<string, string>, body: string, 
 /** One call; throws with the provider's error text on a non-2xx status. */
 export async function callModel(req: ApiCallRequest): Promise<ApiCallResult> {
   const env = req.env ?? process.env;
-  const family = modelFamily(req.model);
+  const expanded = expandModelAlias(req.model);
+  const family = modelFamily(expanded);
   const auth = apiKeyFor(family, env);
   if (!auth) throw new Error(`no API key for model family ${family} (set ${family === 'anthropic' ? 'ANTHROPIC_API_KEY' : family === 'openai' ? 'OPENAI_API_KEY' : 'OPENAI_API_KEY or ANTHROPIC_API_KEY and name a model from that family'})`);
-  const model = req.model.includes('/') ? req.model.slice(req.model.indexOf('/') + 1) : req.model;
+  const model = expanded.includes('/') ? expanded.slice(expanded.indexOf('/') + 1) : expanded;
   if (auth.provider === 'anthropic') {
     const base = (env.ANTHROPIC_BASE_URL ?? 'https://api.anthropic.com').replace(/\/$/, '');
     const body = JSON.stringify({ model, max_tokens: req.maxTokens ?? DEFAULT_MAX_TOKENS, messages: [{ role: 'user', content: req.prompt }] });

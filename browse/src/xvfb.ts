@@ -231,7 +231,7 @@ async function awaitXvfbReady(proc: ReturnType<typeof Bun.spawn>, displayNum: nu
         throw new XvfbDisplayTakenError(`X display ${display} was reserved by another X server during startup`);
       }
       const fatal = stderr.split('\n').map(line => line.replace(/^\(EE\)\s*/, '').trim()).filter(Boolean).slice(-3).join(' ');
-      throw new Error(`Xvfb on ${display} exited during startup (code ${proc.exitCode})${fatal ? `: ${fatal}` : ''}. Hint: install xvfb (apt-get install xvfb / yum install xorg-x11-server-Xvfb).`);
+      throw new Error(`Xvfb on ${display} exited during startup (code ${proc.exitCode})${fatal ? `: ${fatal}` : ''}. Hint: install xvfb (apt-get install xvfb / yum install xorg-x11-server-Xvfb / zypper install xorg-x11-server-Xvfb).`);
     }
     let ownsLock = false;
     try { ownsLock = Number(fs.readFileSync(`/tmp/.X${displayNum}-lock`, 'utf8').trim()) === proc.pid; } catch {}
@@ -309,5 +309,5 @@ export function cleanupXvfb(state: { pid: number; startTime: string; display: st
  * Used by server.ts when Xvfb isn't installed.
  */
 export function xvfbInstallHint(): string {
-  return 'Xvfb not installed. apt-get install xvfb (Debian/Ubuntu) or yum install xorg-x11-server-Xvfb (RHEL/CentOS). Note: minimal containers (alpine, distroless) may also need fonts, dbus, gtk libs for headed Chromium to render.';
+  return 'Xvfb not installed. apt-get install xvfb (Debian/Ubuntu), yum install xorg-x11-server-Xvfb (RHEL/CentOS), or zypper install xorg-x11-server-Xvfb (SLES/openSUSE). Note: minimal containers (alpine, distroless) may also need fonts, dbus, gtk libs for headed Chromium to render.';
 }

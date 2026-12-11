@@ -5,11 +5,13 @@
  *   gstack-pregate [run] [--stage preflight|tests|guards|all] [--only <check,..>] [--base <branch>]
  *                  [--allow-repo-commands] [--policy-from base|head] [--out <pregate.json>]
  *                  [--timeout <s>] [--stall-timeout <s>] [--remote --spend-cap <usd>] [--run <id>] [--from-run <id|url>] [--no-ci-carry] [--explain] [--json]
- *   gstack-pregate verify [--out <pregate.json>] [--json]      publication check: current tree, every registered check, no fail/incomplete, obligations cleared
- *   gstack-pregate clear --remote <workflow.yml/job> --run-url <url> | --run <id|url> [--run …] [--allow-repo-commands] | --bundle-lane <label> | --receipt <file> [--out <pregate.json>]
+ *   gstack-pregate verify [--base <branch>] [--out <pregate.json>] [--json]   publication check: current tree, every registered check, no fail/incomplete, obligations cleared
+ *   gstack-pregate clear --remote <workflow.yml/job> --run-url <url> | --run <id|url> [--run …] [--allow-repo-commands] | --bundle-lane <label> | --receipt <file> [--base <branch>] [--out <pregate.json>]
  *                  [--flaky-exception "<test file>::<case>" … --pr <n> [--grant <approval id>]]   a run with failures, under the owner's grant
  *   gstack-pregate lanes [--explain]                             the lane list and platform tiers read from .github/workflows
  *   gstack-pregate validate | init [--explain] [--force]         the working-tree .gstack/pregate.json
+ *   gstack-pregate pin <path>... --source <text> --reason <text> [--accept <id>]... [--into <index>] [--json]
+ *                                                                the allowlist pin entry for tracked files (lib/pregate/pin-command.ts)
  *   gstack-pregate sealed [--range <a..b>] [--remote <name>] [--base <branch>] [--no-skip] [--json]
  *   gstack-pregate regate --against <gated-head> --bundle <evidence-bundle.json> [--require <lanes>] [--pr <n>]
  *                  [--from <gate-ahead.json>] [--predecessor-pr <n> | --predecessor-ref <ref>] [--base <branch>] [--json]
@@ -24,13 +26,15 @@
  * origin/<base>; their commands and the test runner run only with
  * --allow-repo-commands (what /ship passes). Logic: lib/pregate/*.
  */
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from '../lib/spawn-sync';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { baseContainsHead, usableBase } from '../lib/default-base';
 import { EXIT, exitTableHelp, formatResult, type PregateFile } from '../lib/headless-artifacts';
 import { PREGATE_CONFIG_PATH, explainConfig, loadConfigFromHead } from '../lib/pregate/config';
 import { describeDraft, draftConfig } from '../lib/pregate/init-draft';
+import { cmdPin } from '../lib/pregate/pin-command';
+import { entryPatterns, patternRisk } from '../lib/pregate/config';
 import { buildRunCheck } from '../lib/pregate/run-check';
 import { buildContext, defaultUserConfigPath, describeRefusal, loadedDotenvFiles } from '../lib/pregate/context';
 import { CHECKS, CHECK_IDS, PREGATE_GUARDS_OUT_REL, PREGATE_OUT_REL, PREGATE_TIER2, PREPUSH_CHECK_IDS, clearDecision, clearObligation, keepSameTreeClears, mergeSameTreeChecks, readPregateFile, renderTable, runPregate, verifyPregate, writePregateFile } from '../lib/pregate/index';
@@ -41,7 +45,7 @@ import { approvalGrants, describeExceptions, type FlakyInput } from '../lib/preg
 import { ensureTmpExcluded } from '../lib/restamp';
 import { RESULT_CODES, resultCodeSuffix, resultLine } from '../lib/result-codes';
 import { DEFAULT_STALL_TIMEOUT_S } from '../lib/pregate/context';
-import { cancelActive } from '../lib/pregate/supervise';
+import { cancelActive, cancelActiveGraceful } from '../lib/pregate/supervise';
 import { defaultGh, evaluateRegate, renderRegate } from '../lib/pregate/regate';
 import { GATE_AHEAD_REL } from '../lib/restamp';
 import { evaluateSealed, publishedCommits, rangeCommits, renderSealed, sealedErrorReport } from '../lib/sealed-guard';
@@ -52,13 +56,15 @@ const HELP = `gstack-pregate — cheap checks before anything paid or remote (do
 
   run (default)   stage 1 mechanical preflight (${CHECKS.filter(c => c.stage === 'preflight').map(c => c.id).join(', ')}), then stage 2 test execution (${CHECKS.filter(c => c.stage === 'tests').map(c => c.id).join(', ')})
   verify          publication check against ${PREGATE_OUT_REL}: current tree, every registered check present (checks=N of M;
-                  a --only or --stage record is PREGATE_INCOMPLETE), no fail or incomplete, every requires-remote obligation cleared
+                  a --only or --stage record is PREGATE_INCOMPLETE), no fail or incomplete, every requires-remote obligation cleared;
+                  --base <branch> also refuses a record taken against another base (PREGATE_STALE)
   clear           record the receipt that clears one requires-remote obligation: pregate.json/remote_gate needs
                   --receipt <file> (the gate's PREGATE_REMOTE: line, checked against the tested tree; a tree that
                   differs from pregate.json's only in the base branch's stamp rule is accepted and recorded as a
                   substitution, docs/pregate.md#remote-gate-stamp-only); a
                   test_backend/<backend> run URL is recorded as attested, not validated. --run <id|url> (repeatable)
-                  verifies GitHub Actions runs against the base branch's run_profiles instead (docs/pregate.md#run-evidence):
+                  verifies GitHub Actions runs against run_profiles instead (docs/pregate.md#run-evidence), read from the base
+                  pregate.json was recorded against (a --base naming another branch refuses, base_mismatch):
                   one run of the profile named after the lane, or for pregate.json/remote_gate one run per
                   remote_gate_runs profile covering the gate's inventory (needs --allow-repo-commands); where a lane has a
                   profile, --run-url is verified the same way. --flaky-exception "<test file>::<case>" (at most 3) --pr <n>
@@ -66,7 +72,14 @@ const HELP = `gstack-pregate — cheap checks before anything paid or remote (do
                   results and logs, outside the PR's diff and import closure, and an owner's gstack-approvals row binds
                   them; without --grant it prints the row to record (pregate only; docs/pregate.md#flaky-exception)
   lanes           print every CI lane with its platform tier (from .github/workflows/*.yml)
-  validate | init the working-tree ${PREGATE_CONFIG_PATH}
+  validate | init the working-tree ${PREGATE_CONFIG_PATH}; validate also warns (PREGATE_PATTERN_WARN, never a failure) on an allowlist
+                  pattern that can backtrack heavily (a nested or doubled unbounded quantifier, a backreference)
+  pin <path>... --source "<upstream repository@commit and the command that built it>" --reason "<why>" [--accept <id>]... [--into <index>]
+                  print the allowlist pin entry for tracked files: each file's SHA-256 and the finding ids the secrets scan
+                  reports in it, with PIN_EVIDENCE lines (count per id, masked previews) for the policy PR; a provider-format
+                  key or private key needs --accept <id>, env.value and engine.* are refused (PREGATE_PIN_REFUSED); --into
+                  merges into an existing pin entry; read-only, and the entry counts only once it lands on the base branch
+                  (docs/pregate.md#allowlist-pins)
   sealed [--range <a..b>] [--remote <name>] [--base <branch>] [--no-skip]
                   the sealed-output guard (docs/pregate.md#sealed) over the commits <remote> lacks, or the range,
                   minus commits <remote> already holds as a squashed PR's refs/pull/<n>/head or whose patch landed (--no-skip scans all):
@@ -90,6 +103,8 @@ const HELP = `gstack-pregate — cheap checks before anything paid or remote (do
   --timeout <s>                 timeout for each runner process (default timeout_s from the base .gstack/pregate.json, else 600):
                                 the unit-file group, each serial file, each guard without timeout_s, the remote gate; the stall
                                 timeout catches a silent one sooner
+  --step-timeout <s>            step-level timeout budget in whole seconds (1 to 86400); when --timeout is omitted, applies
+                                as the per-runner timeout instead of the 600 s default
   --stall-timeout <s>           kill a test command's process group after this long with no output and record the check
                                 incomplete (PREGATE_STALLED); default stall_timeout_s from the base .gstack/pregate.json,
                                 else ${DEFAULT_STALL_TIMEOUT_S}; 0 disables; the --remote gate is exempt (only --timeout bounds it)
@@ -103,6 +118,7 @@ const HELP = `gstack-pregate — cheap checks before anything paid or remote (do
   --from-run <id|url>           a Free Tests run on this exact tree, verified against the base branch's run profile for this OS
                                 whose workflow holds a local lane (docs/pregate.md#from-run): the selected test files its tree.json lists count as passed and
                                 are recorded with its receipt; the rest still run. A refused run prints REUSE: refused and runs everything
+  --no-mirror                   do not mirror pregate.json under the shared state root
   --no-ci-carry                 without --from-run, the tests stage looks up the newest verified CI run at HEAD's clean tree under
                                 those profiles itself and uses it (CI_CARRY: accepted <receipt> or CI_CARRY: none (<reason>);
                                 docs/pregate.md#ci-carry); this flag skips that lookup
@@ -124,11 +140,12 @@ function flag(args: string[], name: string): string | undefined { const i = args
 
 /** Flags each verb accepts: `[flags that take a value, bare flags]`. Anything else is usage (exit 2), never a silent default run. */
 const VERB_FLAGS: Record<string, [string[], string[]]> = {
-  run: [['--stage', '--only', '--base', '--policy-from', '--out', '--timeout', '--stall-timeout', '--spend-cap', '--run', '--from-run'], ['--allow-repo-commands', '--explain', '--json', '--remote', '--no-ci-carry']],
-  verify: [['--out'], ['--json']],
-  clear: [['--remote', '--run-url', '--run', '--bundle-lane', '--receipt', '--out', '--flaky-exception', '--pr', '--grant'], ['--allow-repo-commands']],
+  run: [['--stage', '--only', '--base', '--policy-from', '--out', '--timeout', '--step-timeout', '--stall-timeout', '--spend-cap', '--run', '--from-run'], ['--allow-repo-commands', '--explain', '--json', '--remote', '--no-ci-carry', '--no-mirror']],
+  verify: [['--out', '--base'], ['--json']],
+  clear: [['--remote', '--run-url', '--run', '--bundle-lane', '--receipt', '--out', '--flaky-exception', '--pr', '--grant', '--base'], ['--allow-repo-commands']],
   lanes: [[], ['--explain', '--json']],
   validate: [[], ['--json']],
+  pin: [['--source', '--reason', '--accept', '--into'], ['--json']],
   init: [[], ['--explain', '--force']],
   sealed: [['--range', '--base', '--remote'], ['--json', '--no-skip']],
   regate: [['--against', '--bundle', '--require', '--pr', '--from', '--predecessor', '--predecessor-pr', '--predecessor-ref', '--base', '--current'], ['--json']],
@@ -143,6 +160,7 @@ function flagError(cmd: string, rest: string[]): string | null {
     const a = rest[i]!;
     if (valued.includes(a)) { if (rest[i + 1] === undefined || rest[i + 1]!.startsWith('--')) return `${a} needs a value`; i += 1; continue; }
     if (bare.includes(a)) continue;
+    if (cmd === 'pin' && !a.startsWith('-')) continue;
     if (a.startsWith('-')) return `unknown flag ${a} for \`${cmd}\`${HINTS[a] ? ` (${HINTS[a]})` : ''}`;
     return `unexpected argument ${JSON.stringify(a)} for \`${cmd}\``;
   }
@@ -154,7 +172,7 @@ function repoRoot(): string | null {
 }
 function outPath(root: string, rest: string[]): string { const o = flag(rest, '--out'); return o ? path.resolve(o) : path.join(root, PREGATE_OUT_REL); }
 
-async function cmdRun(root: string, rest: string[], json: boolean): Promise<number> {
+async function cmdRun(root: string, rest: string[], json: boolean, parentGuard: boolean): Promise<number> {
   const stage = (flag(rest, '--stage') ?? 'all') as 'preflight' | 'tests' | 'guards' | 'all';
   if (!['preflight', 'tests', 'guards', 'all'].includes(stage)) { process.stderr.write('gstack-pregate: --stage needs preflight, tests, guards or all\n'); return EXIT.usage; }
   if (stage === 'guards' && (flag(rest, '--only') !== undefined || rest.includes('--remote'))) { process.stderr.write(`gstack-pregate: --stage guards runs only ${PREPUSH_CHECK_IDS.join(' and ')}; drop --only and --remote\n`); return EXIT.usage; }
@@ -170,6 +188,9 @@ async function cmdRun(root: string, rest: string[], json: boolean): Promise<numb
   const timeoutFlag = flag(rest, '--timeout');
   const timeoutMs = timeoutFlag === undefined ? undefined : Number(timeoutFlag) * 1000;
   if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) { process.stderr.write('gstack-pregate: --timeout needs a positive number of seconds\n'); return EXIT.usage; }
+  const stepTimeoutFlag = flag(rest, '--step-timeout');
+  if (stepTimeoutFlag !== undefined && !(/^[1-9]\d*$/.test(stepTimeoutFlag) && Number(stepTimeoutFlag) <= 86_400)) { process.stderr.write('gstack-pregate: --step-timeout needs whole seconds from 1 to 86400\n'); return EXIT.usage; }
+  const stepTimeoutMs = stepTimeoutFlag === undefined ? undefined : Number(stepTimeoutFlag) * 1000;
   const stallFlag = flag(rest, '--stall-timeout');
   const stallTimeoutMs = stallFlag === undefined ? undefined : Number(stallFlag) * 1000;
   if (stallTimeoutMs !== undefined && (!Number.isFinite(stallTimeoutMs) || stallTimeoutMs < 0)) { process.stderr.write('gstack-pregate: --stall-timeout needs a number of seconds (0 disables)\n'); return EXIT.usage; }
@@ -189,7 +210,7 @@ async function cmdRun(root: string, rest: string[], json: boolean): Promise<numb
   const base = recordedBase ?? resolveBaseBranch(root, flag(rest, '--base'));
   if (recordedBase) { const fallback = resolveBaseBranch(root); if (fallback !== recordedBase) process.stderr.write(`gstack-pregate: no --base; using ${recordedBase}, the base of the record at this head (${path.relative(root, out)}), not ${fallback}; pass --base to change it\n`); }
   const userConfigPath = defaultUserConfigPath(root);
-  const loaded = buildContext({ repoRoot: root, base, policyFrom, allowRepoCommands: allow, timeoutMs, stallTimeoutMs, remote, knownChecks: [...CHECK_IDS, ...PREGATE_TIER2], userConfigPath, runId: flag(rest, '--run') });
+  const loaded = buildContext({ repoRoot: root, base, policyFrom, allowRepoCommands: allow, timeoutMs, stepTimeoutMs, stallTimeoutMs, remote, knownChecks: [...CHECK_IDS, ...PREGATE_TIER2], userConfigPath, runId: flag(rest, '--run') });
   if ('refused' in loaded) {
     const refusal = describeRefusal(loaded.refused, base);
     process.stderr.write(refusal.line + '\n');
@@ -201,19 +222,69 @@ async function cmdRun(root: string, rest: string[], json: boolean): Promise<numb
   if (fromRun !== undefined) ctx.fromRun = { ref: fromRun, check: buildRunCheck(root, null, allow, base) };
   if (rest.includes('--no-ci-carry')) ctx.ciCarry = false;
   ensureTmpExcluded(root);
-  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-    process.once(signal, () => {
-      const killed = cancelActive();
-      process.stderr.write(`gstack-pregate: cancelled by ${signal}; killed ${killed} test process group(s); no pregate.json written\n`);
-      process.exit(signal === 'SIGINT' ? 130 : 143);
+  let shuttingDown = false;
+  const shutdown = (reason: 'SIGINT' | 'SIGTERM' | 'SIGHUP' | 'parent-exit' | 'pipe-close', exitCode: number) => {
+    if (shuttingDown) {
+      cancelActive();
+      process.exit(exitCode);
+    }
+    shuttingDown = true;
+    void cancelActiveGraceful(1000, { keepShutdown: true }).then(killed => {
+      try {
+        process.stderr.write(`gstack-pregate: cancelled by ${reason}; killed ${killed} test process group(s); no pregate.json written\n`);
+      } catch { /* stderr pipe already closed */ }
+      process.exit(exitCode);
     });
+  };
+  const onSignal = (signal: 'SIGINT' | 'SIGTERM' | 'SIGHUP', code: number) => () => shutdown(signal, code);
+  const sigHandlers: Array<['SIGINT' | 'SIGTERM' | 'SIGHUP', () => void]> = [
+    ['SIGINT', onSignal('SIGINT', 130)],
+    ['SIGTERM', onSignal('SIGTERM', 143)],
+    ['SIGHUP', onSignal('SIGHUP', 129)],
+  ];
+  for (const [signal, fn] of sigHandlers) process.on(signal, fn);
+  const onPipeError = (err: NodeJS.ErrnoException) => { if (err?.code === 'EPIPE' || err?.code === 'ERR_STREAM_DESTROYED') shutdown('pipe-close', 143); };
+  process.stdout.on('error', onPipeError);
+  process.stderr.on('error', onPipeError);
+  const onExit = () => { cancelActive(); };
+  process.on('exit', onExit);
+  let stopParentGuard: (() => void) | undefined;
+  if (parentGuard) {
+    let parentGoneHandled = false;
+    const onParentGone = () => {
+      if (parentGoneHandled) return;
+      parentGoneHandled = true;
+      process.stdin.off('end', onParentGone);
+      process.stdin.off('close', onParentGone);
+      shutdown('parent-exit', 143);
+    };
+    process.stdin.resume();
+    process.stdin.once('end', onParentGone);
+    process.stdin.once('close', onParentGone);
+    if (process.stdin.readableEnded) onParentGone();
+    stopParentGuard = () => {
+      process.stdin.off('end', onParentGone);
+      process.stdin.off('close', onParentGone);
+      process.stdin.pause();
+      (process.stdin as { unref?: () => void }).unref?.();
+    };
   }
-  const file = await runPregate(ctx, { stage, only, run: flag(rest, '--run') });
+  let file: PregateFile;
+  try {
+    file = await runPregate(ctx, { stage, only, run: flag(rest, '--run') });
+  } finally {
+    stopParentGuard?.();
+    for (const [signal, fn] of sigHandlers) process.off(signal, fn);
+    process.stdout.off('error', onPipeError);
+    process.stderr.off('error', onPipeError);
+    process.off('exit', onExit);
+  }
+  if (shuttingDown) return EXIT.fail;
   const before = fs.existsSync(out) ? readPregateFile(out).file : null;
   const merged = stage === 'guards' ? null : mergeSameTreeChecks(before, file);
   const kept = [...(merged ? [merged] : []), ...keepSameTreeClears(before, file)];
   let written: string;
-  try { written = writePregateFile(root, out, file); }
+  try { written = writePregateFile(root, out, file, { mirror: !rest.includes('--no-mirror') }); }
   catch (e: any) { process.stderr.write(resultLine('gstack-pregate', 'ARTIFACT_SCHEMA', e.message) + '\n'); return EXIT.fail; }
   for (const line of kept) (json ? process.stderr : process.stdout).write(`${line}\n`);
   const blocking = file.checks.some(c => c.status === 'fail' || c.status === 'incomplete' || c.status === 'not_installed');
@@ -241,7 +312,7 @@ function cmdVerify(root: string, rest: string[], json: boolean): number {
   if (!fs.existsSync(out)) { process.stderr.write(resultLine('gstack-pregate verify', 'PREGATE_STALE', `${out} does not exist; run gstack-pregate first`) + '\n'); return EXIT.fail; }
   const read = readPregateFile(out);
   if (!read.file) { for (const e of read.errors) process.stderr.write(resultLine('gstack-pregate verify', e.code, `${e.message} at ${e.path}`) + '\n'); return EXIT.fail; }
-  const v = verifyPregate(root, read.file);
+  const v = verifyPregate(root, read.file, undefined, flag(rest, '--base'));
   if (json) { process.stdout.write(JSON.stringify({ ...v, verdict: read.file.verdict, tree: read.file.tree, head: read.file.head, out }) + '\n'); return v.ok ? EXIT.ok : EXIT.fail; }
   if (v.ok) {
     const excepted = describeExceptions(read.file);
@@ -270,12 +341,18 @@ function cmdClear(root: string, rest: string[]): number {
   const read = fs.existsSync(out) ? readPregateFile(out) : { file: null, errors: [] };
   if (!read.file) { process.stderr.write(resultLine('gstack-pregate clear', 'PREGATE_STALE', `${out} is missing or invalid; run gstack-pregate first`) + '\n'); return EXIT.fail; }
   const runs = rest.flatMap((a, i) => a === '--run' ? [rest[i + 1]!] : []);
-  const runUrl = flag(rest, '--run-url');
+  const runUrls = rest.flatMap((a, i) => a === '--run-url' ? [rest[i + 1]!] : []);
+  if (runUrls.some(u => !u || u.startsWith('--'))) { process.stderr.write('gstack-pregate clear: --run-url requires a run URL or id\n'); return EXIT.usage; }
   const bundleLane = flag(rest, '--bundle-lane');
-  const checked = runs.length || runUrl || bundleLane ? buildRunCheck(root, lane, rest.includes('--allow-repo-commands')) : undefined;
+  const recordedBase = baseBranchOf(read.file.base);
+  const base = resolveBaseBranch(root, flag(rest, '--base') ?? recordedBase ?? undefined);
+  if (flag(rest, '--base') !== undefined && recordedBase && base !== recordedBase) { process.stderr.write(`gstack-pregate clear: receipt refused — REUSE: refused reason=base_mismatch — pregate.json was recorded against origin/${recordedBase}, but run profiles come from origin/${base}; ${lane} stays uncleared; fix: clear without --base, which reads the record's own base origin/${recordedBase}; or rerun gstack-pregate --base ${base}, then clear again ${resultCodeSuffix('PREGATE_RECEIPT_INVALID')}\n`); return EXIT.fail; }
+  const self = baseContainsHead(root, `origin/${base}`, read.file.head ?? 'HEAD');
+  if (self) { process.stderr.write(`${resultLine('gstack-pregate clear', 'BASE_CONTAINS_HEAD', self)}; its policy would be the branch's own, so ${lane} stays uncleared\n`); return EXIT.refused; }
+  const checked = runs.length || runUrls.length || bundleLane ? buildRunCheck(root, lane, rest.includes('--allow-repo-commands'), base) : undefined;
   if (checked && 'error' in checked && (runs.length || checked.profiled)) { process.stderr.write(`gstack-pregate clear: ${checked.error}${checked.profiled ? `; ${lane} may have a run profile on the base branch, so it clears only with a verified --run` : ''}\n`); return EXIT.fail; }
   const evidence = checked && !('error' in checked) ? checked : undefined;
-  const decision = clearDecision(read.file, lane, { runUrl, runs, bundleLane, receiptPath: flag(rest, '--receipt'), evidence, flaky }, root);
+  const decision = clearDecision(read.file, lane, { runUrls: runUrls.length ? runUrls : undefined, runs, bundleLane, receiptPath: flag(rest, '--receipt'), evidence, flaky, allowRepoCommands: rest.includes('--allow-repo-commands'), base }, root);
   if ('refused' in decision) {
     if (decision.refused === 'usage') { process.stderr.write(`gstack-pregate clear: ${decision.message}\n`); return EXIT.usage; }
     process.stderr.write(`gstack-pregate clear: receipt refused — ${decision.message}; fix: ${decision.fix ?? RESULT_CODES.PREGATE_RECEIPT_INVALID.fix} ${resultCodeSuffix('PREGATE_RECEIPT_INVALID')}\n`);
@@ -349,7 +426,23 @@ function cmdRegate(root: string, rest: string[], json: boolean): number {
   return report.verdict === 'not-needed' ? EXIT.ok : EXIT.fail;
 }
 
+function pidMissing(pid: number): boolean {
+  try { process.kill(pid, 0); return false; } catch (e: any) { return e?.code === 'ESRCH'; }
+}
+
 async function main(argv: string[]): Promise<number> {
+  const rawParentGuard = process.env.GSTACK_PARENT_GUARD;
+  delete process.env.GSTACK_PARENT_GUARD;
+  let parentGuard = false;
+  if (rawParentGuard && /^[1-9]\d*$/.test(rawParentGuard)) {
+    const guardPid = Number(rawParentGuard);
+    if (process.ppid === guardPid) {
+      parentGuard = true;
+    } else if (process.platform !== 'win32' || pidMissing(guardPid)) {
+      process.stderr.write('gstack-pregate: cancelled by parent-exit; killed 0 test process group(s); no pregate.json written\n');
+      return 143;
+    }
+  }
   const cmd = argv[0] && !argv[0].startsWith('--') ? argv[0] : argv.includes('--against') ? 'regate' : 'run';
   const rest = argv[0] && !argv[0].startsWith('--') ? argv.slice(1) : argv;
   const json = rest.includes('--json');
@@ -360,9 +453,10 @@ async function main(argv: string[]): Promise<number> {
   if (!root) { process.stderr.write('gstack-pregate: not inside a git repository\n'); return EXIT.usage; }
   const dotenv = loadedDotenvFiles(process.cwd(), process.execArgv);
   if (dotenv.length) { process.stderr.write(resultLine('gstack-pregate', 'POLICY_SOURCE_UNAVAILABLE', `bun loaded ${dotenv.join(', ')} from the working directory, and a checkout's .env must not choose the state root or slug behind the policy; run gstack-pregate directly (its shebang passes --no-env-file) or as bun --no-env-file`) + '\n'); return EXIT.refused; }
-  if (cmd === 'run') return await cmdRun(root, rest, json);
+  if (cmd === 'run') return await cmdRun(root, rest, json, parentGuard);
   if (cmd === 'verify') return cmdVerify(root, rest, json);
   if (cmd === 'clear') return cmdClear(root, rest);
+  if (cmd === 'pin') return cmdPin(root, rest);
   if (cmd === 'sealed') return cmdSealed(root, rest, json);
   if (cmd === 'regate') return cmdRegate(root, rest, json);
   if (cmd === 'lanes') {
@@ -376,6 +470,7 @@ async function main(argv: string[]): Promise<number> {
     const loaded = loadConfigFromHead(root, [...CHECK_IDS, ...PREGATE_TIER2]);
     if ('unavailable' in loaded) return EXIT.refused;
     for (const e of loaded.errors) process.stderr.write(resultLine('gstack-pregate validate', e.code, `${e.message} at ${e.path || PREGATE_CONFIG_PATH}`) + '\n');
+    if (!loaded.errors.length) loaded.config.allowlist.forEach((entry, i) => entryPatterns(entry).forEach((p, j) => { const why = patternRisk(p); if (why) process.stderr.write(`PREGATE_PATTERN_WARN: allowlist[${i}].${'patterns' in entry ? `patterns[${j}]` : 'pattern'} ${why}; the check tests it on at most 4096 characters from the finding, but a pattern like this can still take seconds on a long line (a warning, not a failure)\n`); }));
     process.stdout.write(loaded.errors.length ? `PREGATE_CONFIG_INVALID: ${loaded.errors.length} error(s)\n` : `PREGATE_CONFIG_VALID: ${loaded.present ? PREGATE_CONFIG_PATH : `no ${PREGATE_CONFIG_PATH} (defaults apply)`}\n`);
     return loaded.errors.length ? EXIT.fail : EXIT.ok;
   }

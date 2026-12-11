@@ -5,13 +5,16 @@
 # went before, and sets nothing in the caller's shell.
 #
 # Subcommands (each wraps one function below):
-#   select-model <exec|review> [--model <id>]  CODEX_SEL:, CODEX_SEL_KIND:, CODEX_SANDBOX:
+#   select-model <exec|review> [--model <id>] [--role plan-review]
+#                                              CODEX_SEL:, CODEX_SEL_KIND:, CODEX_SANDBOX:
+#                                              (--role: role-ready's selection, without its checks)
 #   check-effort <default-effort> [--request <level>]
 #                                              CODEX_EFFORT:; exit 0, or 1 on an invalid setting
 #   check-auth                                 exit 0 authed, 1 not
 #   show-sandbox                               CODEX_SANDBOX:
 #   check-sandbox                              exit 0, or 3 with the reason on stderr
 #   probe-model <exec|review> [--model <id>]   CODEX_PROBE_STATE:; exit 0, 1, 2 or 4
+#   preflight [--native-review]                full Codex preflight; prints CODEX_MODE: <mode>; exit 0
 #   role-ready <exec|review> [--model <id>] [--cwd <dir>]
 #                                              plan-review select, auth, sandbox and probe once:
 #                                              CODEX_SEL:, CODEX_SEL_KIND:, CODEX_SANDBOX:,
@@ -86,6 +89,12 @@ elif [ -n "${ZSH_VERSION:-}" ]; then
 fi
 case "$_gstack_helper_dir" in
   /*) _gstack_helper_dir="${_gstack_helper_dir%/*}" ;;
+  [A-Za-z]:/*)
+    case "${OSTYPE:-}:${OS:-}" in
+      msys*|cygwin*|*:Windows_NT) _gstack_helper_dir="${_gstack_helper_dir%/*}" ;;
+      *) _gstack_helper_dir="$PWD/${_gstack_helper_dir%/*}" ;;
+    esac
+    ;;
   */*) _gstack_helper_dir="$PWD/${_gstack_helper_dir%/*}" ;;
   ?*) _gstack_helper_dir="$PWD" ;;
 esac
@@ -103,6 +112,7 @@ fi
 # === end gstack self-locate ===
 _GSTACK_CODEX_BIN="$_gstack_helper_dir"
 unset _gstack_helper _gstack_helper_dir _gstack_helper_shell
+. "$_GSTACK_CODEX_BIN/gstack-lock.sh" 2>/dev/null || gstack_lock_take() { return 2; }
 
 # --- Auth probe -------------------------------------------------------------
 
@@ -203,7 +213,7 @@ _gstack_codex_select_model() {
 }
 
 _gstack_codex_role_ready() {
-  # $1 exec|review, $2 target repository, $3 a model named for this request.
+  # $1 exec|review, $2 target repository, $3 a model named for this request, $4 user-invoked (0|1).
   # Resolves the plan-review model once and checks auth, the sandbox and that
   # model; the caller dispatches the same record. Under _CODEX_DEADLINE these
   # checks get the first half of the time left, so the dispatch keeps the rest.
@@ -212,12 +222,28 @@ _gstack_codex_role_ready() {
     ''|*[!0-9]*) local _CODEX_DEADLINE="" ;;
     *) _now=$(date +%s 2>/dev/null || echo 0); local _CODEX_DEADLINE=$(( _now + (_end - _now) / 2 )) ;;
   esac
+  _gstack_codex_consent "${4:-0}" || return 3
   _gstack_codex_select_model "$1" "${3:-}" plan-review "${2:-}" || return 1
   _gstack_codex_auth_probe || return 1
   _gstack_codex_sandbox_preflight || return $?
   _gstack_codex_version_check
   _gstack_codex_model_probe "$1" || return $?
   [ -z "${_GSTACK_CODEX_SEL_REPAIR:-}" ] || echo "HINT: If the review rejects the selected model, repair its winning source: $_GSTACK_CODEX_SEL_REPAIR."
+  return 0
+}
+
+_gstack_codex_exclude_scratch() {
+  # Plan reviews write their Codex prompt in the working directory's .gstack/tmp/
+  # (#4851). Keep that folder out of git through git's own exclude path, which a
+  # linked worktree shares with its main checkout. Idempotent; a no-op outside
+  # git, without the folder, or when .gstack or .gstack/tmp is a symlink.
+  local _ex _ig
+  [ -d .gstack/tmp ] && [ ! -L .gstack ] && [ ! -L .gstack/tmp ] || return 0
+  _ex=$(git rev-parse --git-path info/exclude 2>/dev/null) && [ -n "$_ex" ] || return 0
+  _ig="/$(git rev-parse --show-prefix 2>/dev/null | sed 's/[][*?\\]/\\&/g').gstack/tmp/"
+  grep -qsxF "$_ig" "$_ex" && return 0
+  mkdir -p "${_ex%/*}" 2>/dev/null || return 0
+  { [ ! -s "$_ex" ] || [ -z "$(tail -c1 "$_ex")" ] || echo; printf '%s\n' "$_ig"; } >>"$_ex" 2>/dev/null
   return 0
 }
 
@@ -294,7 +320,25 @@ _gstack_codex_consent() {
   # Same read as `gstack-config get --stored codex_reviews`, in a subshell
   # with the state-root helper's builtins only, so no caller state changes.
   [ "${1:-0}" = 1 ] && return 0
-  local _out _detail
+  local _env_no_voice _env_codex_mode _env_var="" _out _detail=""
+  _env_no_voice="${GSTACK_NO_VOICE:-}"
+  while case "$_env_no_voice" in [[:space:]]*) true ;; *) false ;; esac; do _env_no_voice="${_env_no_voice#?}"; done
+  while case "$_env_no_voice" in *[[:space:]]) true ;; *) false ;; esac; do _env_no_voice="${_env_no_voice%?}"; done
+  _env_no_voice=$(printf '%s' "$_env_no_voice" | tr '[:upper:]' '[:lower:]')
+  _env_codex_mode="${CODEX_MODE:-}"
+  while case "$_env_codex_mode" in [[:space:]]*) true ;; *) false ;; esac; do _env_codex_mode="${_env_codex_mode#?}"; done
+  while case "$_env_codex_mode" in *[[:space:]]) true ;; *) false ;; esac; do _env_codex_mode="${_env_codex_mode%?}"; done
+  _env_codex_mode=$(printf '%s' "$_env_codex_mode" | tr '[:upper:]' '[:lower:]')
+  if [ "$_env_no_voice" = "1" ] || [ "$_env_no_voice" = "true" ]; then
+    _detail="--no-voice"; _env_var="GSTACK_NO_VOICE"
+  elif [ "$_env_codex_mode" = "disabled" ]; then
+    _detail="CODEX_MODE=disabled"; _env_var="CODEX_MODE"
+  fi
+  if [ -n "$_detail" ]; then
+    echo "outside review: not run (outside reviews are turned off by environment variable ($_detail), so no repository content was sent). Fix: unset $_env_var, then re-run; /codex and /claude-code still run when you ask for them (https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#outside-review-consent-missing)." >&2
+    echo "OUTSIDE_CONSENT: consent_missing" >&2
+    return 3
+  fi
   _out=$(
     . "$_GSTACK_CODEX_BIN/gstack-state-root.sh" 2>/dev/null || { printf 'unreadable:the gstack state-root helper could not be loaded'; exit 0; }
     gstack_state_root_select; gstack_legacy_root_select
@@ -631,19 +675,16 @@ _gstack_codex_probe_cache_store() {
 
 _gstack_codex_lock_acquire() {
   # $1 lock directory, $2 seconds to wait, $3 seconds after which even a live
-  # owner is abandoned. mkdir is atomic on every platform bash runs on. A dead
-  # owner on this host is recovered at once; a missing owner file is the
+  # owner is abandoned. gstack_lock_take (bin/gstack-lock.sh) creates the owner
+  # file with O_EXCL, since mkdir's exit status is not a lock on Ubuntu 26.04's
+  # uutils mkdir. A dead owner on this host is recovered at once; a missing owner file is the
   # creation window and becomes stale after 5 seconds. 0 = held, 1 = timed
   # out, 2 = the lock or its owner record cannot be created.
   local _dir="$1" _tries=$(( ${2:-45} * 10 )) _stale="${3:-90}" _host _owner _pid _ohost _ts _now _i=0 _dead
   _host=$(uname -n 2>/dev/null || echo unknown)
   while :; do
-    if mkdir "$_dir" 2>/dev/null; then
-      printf '%s %s %s\n' "$$" "$_host" "$(date +%s 2>/dev/null || echo 0)" > "$_dir/owner" 2>/dev/null && return 0
-      rm -f "$_dir/owner" 2>/dev/null
-      rmdir "$_dir" 2>/dev/null
-      return 2
-    fi
+    gstack_lock_take "$_dir" owner "$$ $_host $(date +%s 2>/dev/null || echo 0)"
+    case $? in 0) return 0 ;; 3) return 2 ;; esac
     if [ ! -d "$_dir" ]; then
       { [ -e "$_dir" ] || [ -L "$_dir" ]; } && return 2
       { [ -d "${_dir%/*}" ] && [ -w "${_dir%/*}" ] && [ -x "${_dir%/*}" ]; } || return 2
@@ -677,15 +718,15 @@ _gstack_codex_lock_break() {
   # Breakers serialize on $1.break and remove the lock only if it still has the
   # owner they judged abandoned, so a lock re-taken meanwhile survives.
   local _dir="$1" _seen="$2" _bt _now
-  if mkdir "$_dir.break" 2>/dev/null; then
+  if gstack_lock_take "$_dir.break" pid "$$"; then
     [ "$(cat "$_dir/owner" 2>/dev/null)" = "$_seen" ] && rm -rf "$_dir" 2>/dev/null
-    rmdir "$_dir.break" 2>/dev/null
+    rm -rf "$_dir.break" 2>/dev/null
     return 0
   fi
   _now=$(date +%s 2>/dev/null || echo 0)
   _bt=$(stat -c %Y "$_dir.break" 2>/dev/null || stat -f %m "$_dir.break" 2>/dev/null || echo "$_now")
   case "$_bt" in ''|*[!0-9]*) _bt="$_now" ;; esac
-  [ $((_now - _bt)) -ge 10 ] && rmdir "$_dir.break" 2>/dev/null
+  [ $((_now - _bt)) -ge 10 ] && rm -rf "$_dir.break" 2>/dev/null
   return 0
 }
 
@@ -842,7 +883,15 @@ _gstack_codex_log_hang() {
   local _mode="${1:-unknown}"
   local _prompt_size="${2:-0}"
   local _log_bin="$HOME/.claude/skills/gstack/bin/gstack-learnings-log"
+  local _cfg_bin="$HOME/.claude/skills/gstack/bin/gstack-config"
   [ -x "$_log_bin" ] || return 0
+  if [ -f "$_cfg_bin" ]; then
+    local _op_stored
+    _op_stored=$(bash "$_cfg_bin" get --stored operational_learnings 2>/dev/null) || return 0
+    case "$_op_stored" in unset|on) ;; *) return 0 ;; esac
+  else
+    return 0
+  fi
   local _key="codex-hang-$(date +%s 2>/dev/null || echo unknown)"
   "$_log_bin" "$(printf '{"skill":"codex","type":"operational","key":"%s","insight":"Codex hit its timeout wrapper during [%s] invocation. Prompt size: %s. Consider splitting prompt or checking network.","confidence":8,"source":"observed","files":["codex/SKILL.md.tmpl","autoplan/SKILL.md.tmpl"]}' "$_key" "$_mode" "$_prompt_size")" \
     >/dev/null 2>&1 || true
@@ -894,7 +943,9 @@ _gstack_codex_effort_check() {
 _gstack_codex_usage() {
   printf '%s\n' \
     'Usage: gstack-codex-probe <subcommand> [args]' \
-    '  select-model <exec|review> [--model <id>]  print CODEX_SEL:, CODEX_SEL_KIND: and CODEX_SANDBOX:; exit 0 or 1' \
+    '  select-model <exec|review> [--model <id>] [--role plan-review]' \
+    '                                             print CODEX_SEL:, CODEX_SEL_KIND: and CODEX_SANDBOX:; exit 0 or 1;' \
+    '                                             --role selects as role-ready does, without its checks' \
     '  check-effort <default-effort> [--request <level>]' \
     '                                             the request level, else GSTACK_CODEX_EFFORT, else codex_effort,' \
     '                                             else the default; print CODEX_EFFORT:; exit 0, 1 on an invalid setting' \
@@ -902,7 +953,8 @@ _gstack_codex_usage() {
     '  show-sandbox                               print CODEX_SANDBOX: read-only (or danger-full-access)' \
     '  check-sandbox                              free sandbox check; exit 0, or 3 with the reason on stderr' \
     '  probe-model <exec|review> [--model <id>]   paid round trip; print CODEX_PROBE_STATE:; exit 0, 1, 2 or 4' \
-    '  role-ready <exec|review> [--model <id>] [--cwd <dir>]' \
+    '  preflight [--native-review]                full Codex preflight; print CODEX_MODE: <mode>; exit 0' \
+    '  role-ready [--user-invoked] <exec|review> [--model <id>] [--cwd <dir>]' \
     '                                             plan-review selection, auth, sandbox and probe once; print' \
     '                                             CODEX_SEL:, CODEX_SEL_KIND:, CODEX_SANDBOX:, CODEX_PROBE_STATE:' \
     '  check-version                              warn on stderr about known-bad Codex CLI versions; exit 0' \
@@ -932,36 +984,173 @@ _gstack_codex_kind_args() {
   fi
 }
 
-# Parses "<exec|review> [--model <id>] [--cwd <dir>]" for role-ready.
+# Parses "<exec|review> [--model <id>] [--cwd <dir>]" for role-ready, and
+# "<exec|review> [--model <id>] [--role plan-review]" for select-model ($1 = select).
 _gstack_codex_role_args() {
+  local _for="$1"
+  shift
+  _GSTACK_CODEX_USER_INVOKED=0
+  if [ "$_for" = ready ] && [ "${1:-}" = "--user-invoked" ]; then
+    _GSTACK_CODEX_USER_INVOKED=1
+    shift
+  fi
   _GSTACK_CODEX_ARG_KIND="${1:-}"
   _GSTACK_CODEX_ARG_MODEL=""
   _GSTACK_CODEX_ARG_CWD=""
+  _GSTACK_CODEX_ARG_ROLE=""
   case "$_GSTACK_CODEX_ARG_KIND" in exec|review) shift ;; *) return 64 ;; esac
   while [ "$#" -gt 0 ]; do
+    if [ "$_for" = ready ] && [ "$1" = "--user-invoked" ]; then
+      _GSTACK_CODEX_USER_INVOKED=1
+      shift
+      continue
+    fi
     { [ "$#" -ge 2 ] && [ -n "$2" ]; } || return 64
-    case "$1" in
-      --model) _GSTACK_CODEX_ARG_MODEL="$2" ;;
-      --cwd) _GSTACK_CODEX_ARG_CWD="$2" ;;
+    case "$_for:$1" in
+      *:--model) _GSTACK_CODEX_ARG_MODEL="$2" ;;
+      ready:--cwd) _GSTACK_CODEX_ARG_CWD="$2" ;;
+      select:--role) [ "$2" = plan-review ] || return 64; _GSTACK_CODEX_ARG_ROLE="$2" ;;
       *) return 64 ;;
     esac
     shift 2
   done
 }
 
+_gstack_codex_preflight() {
+  local _native_review=0 _respect_deadline=0 _cfg="" _cfg_rc=0 _mode="" _mp=0 _ps=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --native-review) _native_review=1; shift ;;
+      --respect-deadline) _respect_deadline=1; shift ;;
+      *) return 64 ;;
+    esac
+  done
+  local _env_no_voice _env_codex_mode _env_offline
+  _env_no_voice="${GSTACK_NO_VOICE:-}"
+  while case "$_env_no_voice" in [[:space:]]*) true ;; *) false ;; esac; do _env_no_voice="${_env_no_voice#?}"; done
+  while case "$_env_no_voice" in *[[:space:]]) true ;; *) false ;; esac; do _env_no_voice="${_env_no_voice%?}"; done
+  _env_no_voice=$(printf '%s' "$_env_no_voice" | tr '[:upper:]' '[:lower:]')
+  _env_codex_mode="${CODEX_MODE:-}"
+  while case "$_env_codex_mode" in [[:space:]]*) true ;; *) false ;; esac; do _env_codex_mode="${_env_codex_mode#?}"; done
+  while case "$_env_codex_mode" in *[[:space:]]) true ;; *) false ;; esac; do _env_codex_mode="${_env_codex_mode%?}"; done
+  _env_codex_mode=$(printf '%s' "$_env_codex_mode" | tr '[:upper:]' '[:lower:]')
+  _env_offline="${GSTACK_OFFLINE:-}"
+  while case "$_env_offline" in [[:space:]]*) true ;; *) false ;; esac; do _env_offline="${_env_offline#?}"; done
+  while case "$_env_offline" in *[[:space:]]) true ;; *) false ;; esac; do _env_offline="${_env_offline%?}"; done
+  _env_offline=$(printf '%s' "$_env_offline" | tr '[:upper:]' '[:lower:]')
+  if [ "$_env_no_voice" = "1" ] || [ "$_env_no_voice" = "true" ] || [ "$_env_codex_mode" = "disabled" ]; then
+    _mode="disabled"
+  else
+    _cfg_rc=0
+    _cfg=$("$_GSTACK_CODEX_BIN/gstack-config" get --stored codex_reviews) || _cfg_rc=$?
+    case "$_cfg_rc:$_cfg" in
+      0:enabled|0:unset) ;;
+      0:disabled|2:unreadable) _mode="disabled" ;;
+      *)
+        printf 'gstack-codex-probe: codex_reviews config check failed (exit %s); refusing to probe Codex\n' "$_cfg_rc" >&2
+        _mode="disabled" ;;
+    esac
+  fi
+  if [ -n "$_mode" ]; then
+    :
+  elif { [ -n "${CODEX_THREAD_ID:-}" ] || [ -n "${CODEX_SANDBOX:-}" ] || [ "${GSTACK_ACTIVE_HOST:-}" = codex ]; }; then
+    _mode="under_codex"
+  elif case "$_env_offline" in ""|0|false|off|no) false ;; *) true ;; esac; then
+    _mode="offline"
+  elif ! command -v codex >/dev/null 2>&1; then
+    _mode="not_installed"; _gstack_codex_log_event codex_cli_missing >/dev/null 2>&1 || true
+  elif ! _gstack_codex_auth_probe >/dev/null 2>&1; then
+    _mode="not_authed"; _gstack_codex_log_event codex_auth_failed >/dev/null 2>&1 || true
+  else
+    # Standalone /review (--native-review) or explicit --respect-deadline: enforce GSTACK_DEADLINE_EPOCH
+    # (180s wrap-up reserve + 60s minimum call = 240s floor) before each probe and via _CODEX_DEADLINE.
+    local _tb_active=0 _tb_cutoff=0 _tb_now=0
+    if [ "$_native_review" -eq 1 ] || [ "$_respect_deadline" -eq 1 ]; then
+      case "${GSTACK_TIME_BUDGET:-}" in
+        [oO][fF][fF]) ;;
+        *)
+          case "${GSTACK_DEADLINE_EPOCH:-}" in
+            ''|0*|*[!0-9]*) ;;
+            *)
+              if [ "${#GSTACK_DEADLINE_EPOCH}" -ge 9 ] && [ "${#GSTACK_DEADLINE_EPOCH}" -le 11 ]; then
+                _tb_active=1
+                _tb_cutoff=$(( GSTACK_DEADLINE_EPOCH - 180 ))
+                case "${_CODEX_DEADLINE:-}" in
+                  ''|0*|*[!0-9]*) local _CODEX_DEADLINE="$_tb_cutoff" ;;
+                  *) if [ "$_tb_cutoff" -lt "$_CODEX_DEADLINE" ]; then local _CODEX_DEADLINE="$_tb_cutoff"; fi ;;
+                esac
+                _tb_now=$(date +%s)
+                if [ $(( GSTACK_DEADLINE_EPOCH - _tb_now )) -lt 240 ]; then
+                  _mode="time_budget"
+                fi
+              fi ;;
+          esac ;;
+      esac
+    fi
+    if [ -z "$_mode" ]; then
+    _gstack_codex_sandbox_preflight >&2 || _mp=3
+    if [ "$_mp" -eq 0 ] && [ "$_tb_active" -eq 1 ]; then
+      _tb_now=$(date +%s)
+      [ $(( GSTACK_DEADLINE_EPOCH - _tb_now )) -lt 240 ] && _mode="time_budget"
+    fi
+    if [ -z "$_mode" ] && [ "$_mp" -eq 0 ]; then
+      _GSTACK_CODEX_PROBE_STATE=""
+      _gstack_codex_model_probe exec
+      _mp=$?
+      case "${_GSTACK_CODEX_PROBE_STATE:-}" in
+        inconclusive) _ps=inconclusive ;;
+        rate_limited) _ps=rate_limited ;;
+      esac
+      if [ "$_mp" -eq 0 ] && [ "$_native_review" -eq 1 ] && [ "$_tb_active" -eq 1 ]; then
+        _tb_now=$(date +%s)
+        [ $(( GSTACK_DEADLINE_EPOCH - _tb_now )) -lt 240 ] && _mode="time_budget"
+      fi
+      if [ -z "$_mode" ] && [ "$_mp" -eq 0 ] && [ "$_native_review" -eq 1 ]; then
+        _GSTACK_CODEX_PROBE_STATE=""
+        _gstack_codex_model_probe review
+        _mp=$?
+        case "${_GSTACK_CODEX_PROBE_STATE:-}" in
+          inconclusive) _ps=inconclusive ;;
+          rate_limited) _ps=rate_limited ;;
+        esac
+      fi
+    fi
+    if [ -n "$_mode" ]; then
+      :
+    elif [ "$_mp" -eq 3 ]; then
+      _mode="sandbox_unavailable"
+    elif [ "$_mp" -eq 2 ]; then
+      _mode="broken_install"
+    elif [ "$_mp" -eq 4 ]; then
+      _mode="quota_exhausted"
+    elif [ "$_mp" -ne 0 ]; then
+      _mode="model_unusable"
+    elif [ "$_ps" = "inconclusive" ]; then
+      _mode="unverified"
+    elif [ "$_ps" = "rate_limited" ]; then
+      _mode="unverified (rate_limited)"
+    else
+      _mode="ready"; _gstack_codex_version_check >&2 || true
+    fi
+    fi
+  fi
+  printf 'CODEX_MODE: %s\n' "$_mode"
+  return 0
+}
+
 _gstack_codex_main() {
   local _cmd="${1:-}" _rc
   [ "$#" -gt 0 ] && shift
   case "$_cmd" in
-    log-event|probe-model|role-ready|check-sandbox|check-version)
+    log-event|probe-model|preflight|role-ready|check-sandbox|check-version)
       # Telemetry is the caller's choice when it exports _TEL, else gstack-config's.
       [ -n "${_TEL+set}" ] || _TEL=$("$_GSTACK_CODEX_BIN/gstack-config" get telemetry 2>/dev/null || echo off) ;;
   esac
   case "$_cmd" in
     help|-h|--help) _gstack_codex_usage ;;
     select-model)
-      _gstack_codex_kind_args "$@" || { _gstack_codex_usage >&2; return 64; }
-      _gstack_codex_select_model "$_GSTACK_CODEX_ARG_KIND" "$_GSTACK_CODEX_ARG_MODEL" || return 1
+      _gstack_codex_role_args select "$@" || { _gstack_codex_usage >&2; return 64; }
+      _gstack_codex_select_model "$_GSTACK_CODEX_ARG_KIND" "$_GSTACK_CODEX_ARG_MODEL" "$_GSTACK_CODEX_ARG_ROLE" || return 1
       printf 'CODEX_SEL: %s\nCODEX_SEL_KIND: %s\nCODEX_SANDBOX: %s\n' "$_GSTACK_CODEX_SEL" "$_GSTACK_CODEX_SEL_KIND" "$_GSTACK_CODEX_SANDBOX" ;;
     check-effort)
       { [ "$#" -eq 1 ] || { [ "$#" -eq 3 ] && [ "$2" = "--request" ]; }; } || { _gstack_codex_usage >&2; return 64; }
@@ -993,9 +1182,15 @@ _gstack_codex_main() {
         *) echo "CODEX_PROBE_STATE: error" ;;
       esac
       return "$_rc" ;;
+    preflight)
+      _gstack_codex_preflight "$@"
+      _rc=$?
+      [ "$_rc" -eq 64 ] && { _gstack_codex_usage >&2; return 64; }
+      return "$_rc" ;;
     role-ready)
-      _gstack_codex_role_args "$@" || { _gstack_codex_usage >&2; return 64; }
-      _gstack_codex_role_ready "$_GSTACK_CODEX_ARG_KIND" "$_GSTACK_CODEX_ARG_CWD" "$_GSTACK_CODEX_ARG_MODEL" >&2
+      _gstack_codex_role_args ready "$@" || { _gstack_codex_usage >&2; return 64; }
+      _gstack_codex_exclude_scratch
+      _gstack_codex_role_ready "$_GSTACK_CODEX_ARG_KIND" "$_GSTACK_CODEX_ARG_CWD" "$_GSTACK_CODEX_ARG_MODEL" "$_GSTACK_CODEX_USER_INVOKED" >&2
       _rc=$?
       [ "$_rc" -eq 0 ] || return "$_rc"
       printf 'CODEX_SEL: %s\nCODEX_SEL_KIND: %s\nCODEX_SANDBOX: %s\nCODEX_PROBE_STATE: %s\n' "$_GSTACK_CODEX_SEL" "$_GSTACK_CODEX_SEL_KIND" "$_GSTACK_CODEX_SANDBOX" "${_GSTACK_CODEX_PROBE_STATE:-ok}" ;;

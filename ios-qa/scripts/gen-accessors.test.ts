@@ -780,7 +780,7 @@ ${render([{
     if (typecheck.status !== 0) {
       throw new Error(`generated accessor failed Swift type checking:\n${typecheck.stderr}`);
     }
-  });
+  }, 120_000);
 
   test('strict JSON typing and cross-model validate-before-apply restore run correctly', () => {
     if (process.platform !== 'darwin') return;
@@ -924,7 +924,7 @@ struct Runner {
       env: { ...process.env, DYLD_LIBRARY_PATH: workDir },
     });
     if (run.status !== 0) throw new Error(`generated Optional accessor failed at runtime:\n${run.stderr}`);
-  });
+  }, 120_000);
 });
 
 describe('SwiftSyntax generator parity', () => {

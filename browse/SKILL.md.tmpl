@@ -3,9 +3,9 @@ name: browse
 preamble-tier: 1
 version: 2.0.0
 description: |
-  Drive a real browser through Aside: open a page, read it, click through a flow, take
-  screenshots, check console errors. Use when asked to open a site, test a page, take a
-  screenshot, or dogfood a flow. (gstack)
+  Drive a real browser via Aside: open pages, click flows, take screenshots,
+  check console. Reads page state and verifies console errors. Use when asked to
+  open a site, test a page, take a screenshot, or dogfood a flow. (gstack)
 voice-triggers:
   - "open the browser"
   - "look at this page"
@@ -60,8 +60,8 @@ advantage, and never for anything that mutates.
 
 ## Run it
 
-The loop is always the same: one script → labelled evidence lines → artifacts copied out
-of `ASIDE_DIR` → Read the screenshots → report.
+The loop is always the same: one script → labelled evidence lines → artifacts saved
+with `saveArtifact` → Read the screenshots → report.
 
 1. Run the setup check above. On `READY`, drive Aside. On any non-READY
    result, run the Browser fallback check and drive `$B` instead —
@@ -69,17 +69,15 @@ of `ASIDE_DIR` → Read the screenshots → report.
 2. Write ONE `aside repl` script per flow, following the cookbook skeleton exactly:
    console hook installed before `goto`, evidence printed as labelled lines
    (`CONSOLE_ERRORS=`, `DIFF_START`/`DIFF_END`, `URL=`, `LINK`, `NAV=`), screenshots
-   saved with a relative path, `ASIDE_DIR=` printed, `closeTab(pg)` last,
+   saved with `saveArtifact("name.jpg", ...)`, `closeTab(pg)` last,
    `GSTACK_STEP_OK` as the final line.
-3. Copy the artifacts out in bash right after the script, using the `ASIDE_DIR` it
-   printed. The report directory is `.gstack/browse-reports/<stamp>/` in the repo, or
-   whatever directory the calling skill told you to use. Remember the `REPORT_DIR` this
-   prints — every later step writes there.
+3. Before the first script, make the report directory: `.gstack/browse-reports/<stamp>/`
+   in the repo, or whatever directory the calling skill told you to use. Remember the
+   `REPORT_DIR` this prints; saving scripts use `--out "<REPORT_DIR>/screenshots"` (rule 8).
    ```bash
-   R=".gstack/browse-reports/$(date +%Y-%m-%d-%H%M)"; mkdir -p "$R/screenshots"
-   cp "<ASIDE_DIR>/initial.jpg" "$R/screenshots/initial.jpg"; echo "REPORT_DIR=$R"
+   R=".gstack/browse-reports/$(date +%Y-%m-%d-%H%M)"; mkdir -p "$R/screenshots"; echo "REPORT_DIR=$R"
    ```
-4. Read every copied screenshot with the Read tool so the user sees it inline. A
+4. Read every `SAVED=` screenshot with the Read tool so the user sees it inline. A
    screenshot nobody sees is not evidence.
 5. A missing `GSTACK_STEP_OK` or a line starting with `[error` is a failure. Quote the
    error verbatim, fix the script or the target, and re-run the whole flow — there is no
@@ -120,9 +118,10 @@ publish cookie values, passwords, profile/account text, or session details.
 
 ## Fallback command reference
 
-The table in the Browser fallback section covers what the cookbook covers. Everything
-else `$B` can do — extraction, tabs, dialogs, uploads, meta/server commands, and the
-full snapshot-flag reference — lives in the generated section below. Read it before
-reaching for a `$B` command that is not in the table.
+Read the section below before using a `$B` command the table lacks.
+
+- `$B eval <file>` reads only files under the temp dir or the daemon's working dir.
+- Each git root gets its own daemon: after a `cd` into another repo (nested too), `$B`
+  starts a new one without your session. Run `$B` from the project dir.
 
 {{SECTION:command-list}}

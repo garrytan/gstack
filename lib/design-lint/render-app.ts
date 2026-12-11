@@ -21,7 +21,7 @@ import type { Runner } from './render';
 import { finalize, oneLine, summarize, type Finding, type Summary } from './report';
 import { ruleMeta } from './rules/ids';
 
-export const APP_CODES = ['NO_BROWSER', 'UNREACHABLE', 'TIMEOUT', 'NOT_READY', 'STATE_MISMATCH', 'WITHIN_NO_MATCH', 'CLOSED_SHADOW', 'PROBE_ERROR', 'ASSET_MISSING'] as const;
+export const APP_CODES = ['NO_BROWSER', 'UNREACHABLE', 'TIMEOUT', 'NOT_READY', 'STATE_MISMATCH', 'WITHIN_NO_MATCH', 'CLOSED_SHADOW', 'TOO_MUCH_TEXT', 'PROBE_ERROR', 'ASSET_MISSING'] as const;
 export type AppCode = typeof APP_CODES[number];
 
 /** One line each: what to do about a state that was not measured. Anchors: docs/design-lint.md#app-code-<code in lower case>. */
@@ -33,6 +33,7 @@ export const APP_CODE_FIX: Record<AppCode, string> = {
   STATE_MISMATCH: "make the URL load the state it names, or fix the state's expect selector",
   WITHIN_NO_MATCH: "pass the custom element's tag or a selector inside the light DOM",
   CLOSED_SHADOW: 'attach the shadow root with mode "open" in development, or pass a --within outside it',
+  TOO_MUCH_TEXT: 'pass a --within that holds only the crowded part of the screen, then rerun',
   PROBE_ERROR: 'read the trace file; a page script that redefines DOM APIs breaks the probes',
   ASSET_MISSING: 'fix the stylesheet path or wait for the server to serve it, then rerun',
 };
@@ -57,6 +58,8 @@ export interface AppOptions {
   readyMs?: number;
   /** How long the engine waits for the section (or --wait-for) to match; 15000 by default. */
   sectionWaitMs?: number;
+  /** --full-house: the states are crowded to the app's declared limits, so text-clipped and text-overlap run too. */
+  fullHouse?: boolean;
 }
 
 export interface AppCoverage { name: string; url: string; viewport: string; status: 'measured' | 'incomplete'; code: AppCode | 'OK'; matched: number; detail?: string; trace?: string }
@@ -102,7 +105,7 @@ async function reachable(url: string): Promise<string | null> {
 
 const codeOfRunError = (e: string): AppCode => (/^no browser available/i.test(e) ? 'NO_BROWSER' : /waitFor/.test(e) ? 'NOT_READY' : /timed? ?out|timeout/i.test(e) ? 'TIMEOUT' : 'UNREACHABLE');
 
-const INCOMPLETE_FROM_PROBE = new Set<string>(['NOT_READY', 'STATE_MISMATCH', 'WITHIN_NO_MATCH', 'CLOSED_SHADOW']);
+const INCOMPLETE_FROM_PROBE = new Set<string>(['NOT_READY', 'STATE_MISMATCH', 'WITHIN_NO_MATCH', 'CLOSED_SHADOW', 'TOO_MUCH_TEXT']);
 
 type Parsed = { value: unknown } | { error: string; stack?: string };
 
@@ -165,7 +168,7 @@ async function lintState(state: AppState, opts: AppOptions, run: Runner, viewpor
   }
   const first = viewports[0];
   const sized = (expression: string, v: Viewport, maxInline = 400_000): RenderStep => ({ kind: 'eval', expression, width: v.width, height: v.height, deviceScaleFactor: 1, mobile: false, maxInline });
-  const args = (v: Viewport) => JSON.stringify({ within, expect: state.expect ?? null, explicitWait: !!opts.waitFor, readyMs: opts.readyMs ?? READY_MS });
+  const args = (v: Viewport) => JSON.stringify({ within, expect: state.expect ?? null, explicitWait: !!opts.waitFor, readyMs: opts.readyMs ?? READY_MS, fullHouse: !!opts.fullHouse, waitFor: opts.fullHouse ? opts.waitFor ?? null : null });
   const steps: RenderStep[] = [sized(appInstallScript(), first, 10), sized(appProbeScript('P.setup(P)'), first), ...viewports.map((v) => sized(appProbeScript(`P.measure(P, ${args(v)})`), v))];
   const sectionWait = opts.sectionWaitMs ?? SECTION_WAIT_MS;
   const waitFor = { expression: composedWaitExpression(opts.waitFor ?? within, opts.waitFor ? null : sectionWait), timeoutMs: sectionWait + (opts.waitFor ? 0 : 1_000) };

@@ -26,9 +26,11 @@
  *                        that failed once and passed its one rerun) and flake-ledger-* artifacts
  *                        of <free workflow> runs on <base> (free-suite serial retries); the same
  *                        two sources the daily flaky pass reads; a main push that reused its PR's
- *                        run (no artifacts, `reuse` job green; reuseChecker) is left out
+ *                        run (no shard artifacts, `reuse` job green; reuseChecker) is left out
  *   issues               search/issues created / closed inside the window
  *   releases             releases published inside the window (drafts excluded)
+ *   self-plumbing PRs    only with --plumbing-paths: pulls/<n>/files of each merged PR; the PR
+ *                        counts when every changed path (and a rename's old path) matches a glob
  *
  * Reads are injectable (ScorecardSource) so the tests replay recorded gh
  * responses from a fixture file and never touch the network.
@@ -36,6 +38,9 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { prReviewHistory } from './pr-review-history';
+import { globToRegExp } from './ship-policy';
+import { extractReceipt } from './ship-receipt';
 import {
   GH_CLIENT, createdFilter, downloadRunArtifacts, filesUnder, historyFetcher, listWorkflowRuns, readFlakeLedgerDir, reuseChecker, unavailableReason,
   type GhClient,
@@ -65,6 +70,8 @@ export interface ScorecardOptions {
   passCap: number;
   /** Newest runs whose artifacts are read; the rest count without cost or flake data. */
   maxArtifactRuns: number;
+  /** Globs for the repository's own tooling (--plumbing-paths, parsePlumbingPaths); unset or empty leaves the self-plumbing row "not configured". */
+  plumbingPaths?: string[] | null;
 }
 
 export const DEFAULTS = {
@@ -85,9 +92,18 @@ export interface MergedPr {
 }
 export type GateKind = 'train' | 'screen' | 'backstop' | 'other';
 export type GateOutcome = 'green' | 'red' | 'cancelled';
+export type BisectCostStatus = 'none' | 'known' | 'partial' | 'unknown';
+export interface BisectCostSummary {
+  status: BisectCostStatus;
+  costUsd: number | null;
+  knownUsd: number;
+  expectedPrefixes: number | null;
+  observedPrefixes: number;
+}
 export interface GateRun {
   id: number; kind: GateKind; outcome: GateOutcome; createdAt: string; branch: string; title: string; pr: number | null;
   costUsd: number | null; costSource: 'artifact' | 'comment' | null; flakes: number; flakeRerunUsd: number;
+  bisectCostStatus?: 'partial' | 'unknown'; bisectKnownUsd?: number;
 }
 /** retries is null when the run's artifacts could not be read. */
 export interface FreeRetryRun { id: number; conclusion: string | null; retries: number | null }
@@ -99,6 +115,8 @@ export interface Scorecard {
   /** Gate runs whose artifacts could not be read; they count without cost or flake data. */
   artifactErrors: number;
   issuesOpened: number | null; issuesClosed: number | null; releases: Array<{ tag: string; publishedAt: string }>;
+  /** null when --plumbing-paths is unset; prs are the merged PRs counted as self-plumbing. */
+  plumbing: { globs: string[]; prs: number[] } | null;
   unavailable: string[];
 }
 export interface ScorecardRow { id: string; metric: string; value: string; benchmark: string; rule: string }
@@ -181,7 +199,7 @@ export function readMergedPrs(source: ScorecardSource, o: ScorecardOptions, w: S
       const author = String(pr.user?.login ?? '');
       const association = String(pr.author_association ?? 'NONE');
       const comments = readComments(source, o.repo, Number(pr.number), { readyMarker: o.readyMarker, passMarker: o.passMarker, mergedAt });
-      const bodyPasses = passCount(String(pr.body ?? ''), o.passMarker);
+      const bodyPasses = receiptRounds(String(pr.body ?? '')) ?? passCount(String(pr.body ?? ''), o.passMarker);
       out.push({ number: Number(pr.number), author, association, title: String(pr.title ?? ''),
         crew: crewLogins ? crewLogins.has(author.toLowerCase()) : CREW_ASSOCIATIONS.has(association),
         createdAt: String(pr.created_at), mergedAt, readyAt: comments.readyAt, commentCostUsd: comments.costUsd,
@@ -191,6 +209,60 @@ export function readMergedPrs(source: ScorecardSource, o: ScorecardOptions, w: S
     if (pulls.length < PAGE || (typeof oldest === 'string' && oldest < w.start)) break;
   }
   return out.sort((a, b) => a.mergedAt.localeCompare(b.mergedAt));
+}
+
+/** --plumbing-paths: comma-separated globs relative to the repository root (blanks and a leading ./ or / dropped, a trailing / means the whole folder); throws when none is left or a glob cannot compile. */
+export function parsePlumbingPaths(text: string): string[] {
+  const globs = text.split(',').map(s => s.trim().replace(/^\.?\/+/, '').replace(/\/$/, '/**')).filter(Boolean);
+  if (globs.length === 0) throw new Error('needs at least one glob, comma-separated');
+  for (const g of globs) try { globToRegExp(g); } catch (e: any) { throw new Error(`${g}: ${e.message}`); }
+  return globs;
+}
+
+/** Neutral release-bookkeeping and documentation paths ignored when a PR also changes non-neutral paths. */
+export const NEUTRAL_PLUMBING_PATHS = ['changelog.d/**', 'docs/**'] as const;
+
+/** Canonical plumbing globs for gstack's own tooling (opt-in via --plumbing-paths). */
+export const DEFAULT_PLUMBING_PATHS = [
+  'bin/gstack-pregate*',
+  'bin/gstack-review-*',
+  'bin/gstack-ship-*',
+  'bin/gstack-restamp',
+  'bin/gstack-ci-carry',
+  'scripts/**',
+  '.github/**',
+  'crew/**',
+] as const;
+
+/**
+ * Merged PRs whose every non-neutral changed path (and a rename's old path) matches a glob.
+ * Neutral release-bookkeeping paths (changelog.d/**, docs/**) are ignored when non-neutral paths exist;
+ * a PR that lists no files or touches only neutral paths is not counted as self-plumbing.
+ */
+export function selfPlumbingPrs(source: ScorecardSource, repo: string, prs: MergedPr[], globs: string[]): number[] {
+  const patterns = globs.map(globToRegExp);
+  const neutral = NEUTRAL_PLUMBING_PATHS.map(globToRegExp);
+  return prs.filter(pr => {
+    const files: string[] = [];
+    for (let page = 1; ; page++) {
+      if (page > MAX_PAGES) throw pageCap(`changed files of PR #${pr.number}`);
+      const body = source.getJson(`repos/${repo}/pulls/${pr.number}/files?per_page=${PAGE}&page=${page}`);
+      if (!Array.isArray(body) || body.some(f => typeof f?.filename !== 'string')) throw new Error(`changed files of PR #${pr.number}: unexpected response`);
+      const list = body as Array<{ filename: string; previous_filename?: unknown }>;
+      for (const f of list) files.push(f.filename, ...(typeof f.previous_filename === 'string' ? [f.previous_filename] : []));
+      if (list.length < PAGE) break;
+    }
+    if (files.length === 0) return false;
+    const substantive = files.filter(file => !neutral.some(n => n.test(file)));
+    return substantive.length > 0 && substantive.every(file => patterns.some(p => p.test(file)));
+  }).map(pr => pr.number);
+}
+
+/** R51 rounds summed across a PR body's receipt and its runs block (GST-2673), null when no receipt records a review run. */
+export function receiptRounds(body: string): number | null {
+  if (!extractReceipt(body).found) return null;
+  const h = prReviewHistory(body);
+  return h.runs + h.stubs > 0 ? h.rounds : null;
 }
 
 /** The largest pass count the marker captures in a text, null when it never matches. */
@@ -251,6 +323,131 @@ export function verdictCost(dirs: string[]): number | null {
   return null;
 }
 
+/** Reconcile surviving bisect-prefix.json artifacts against train-bisect-plan (bisect.json), distinguishing complete, partial, and unknown bisect spend. */
+export function bisectCostAccounting(dirs: string[], planDirs: string[] = [], opts: { requirePlan?: boolean } = {}): BisectCostSummary {
+  let expectedPrefixShas: Set<string> | null = null;
+  let planUnreadable = false;
+  if (planDirs.length > 0) {
+    const planFiles = planDirs.flatMap(dir => filesUnder(dir, base => base === 'bisect.json'));
+    if (planFiles.length === 0) {
+      planUnreadable = true;
+    } else {
+      const shas = new Set<string>();
+      for (const file of planFiles) {
+        try {
+          const plan = JSON.parse(fs.readFileSync(file, 'utf8'));
+          if (Array.isArray(plan?.prefixes) && plan.prefixes.length > 0 && plan.prefixes.every((p: unknown) => typeof p === 'string' && p.trim().length > 0)) {
+            for (const sha of plan.prefixes as string[]) shas.add(sha.trim().toLowerCase());
+          } else {
+            planUnreadable = true;
+          }
+        } catch {
+          planUnreadable = true;
+        }
+      }
+      if (shas.size > 0) expectedPrefixShas = shas;
+    }
+  } else if (opts.requirePlan && dirs.length > 0) {
+    planUnreadable = true;
+  }
+  let total = 0;
+  let sawKnown = false;
+  let sawUnknown = false;
+  let observedFiles = 0;
+  const seenPlanned = new Set<string>();
+  const coveredPlanned = new Set<string>();
+  const seenIdentities = new Set<string>();
+  const matchPlannedSha = (recSha: string | null, dirShort: string | null): string | null => {
+    if (!expectedPrefixShas) return null;
+    if (recSha) {
+      if (expectedPrefixShas.has(recSha)) return recSha;
+      const byPrefix = [...expectedPrefixShas].filter(sha => sha.startsWith(recSha));
+      return byPrefix.length === 1 ? byPrefix[0]! : null;
+    }
+    if (dirShort) {
+      const byDir = [...expectedPrefixShas].filter(sha => sha.startsWith(dirShort));
+      return byDir.length === 1 ? byDir[0]! : null;
+    }
+    return null;
+  };
+  for (const dir of dirs) {
+    const files = filesUnder(dir, base => base === 'bisect-prefix.json');
+    if (files.length === 0) { sawUnknown = true; continue; }
+    const dirMatch = /-bisect-([0-9a-f]{12})$/i.exec(path.basename(dir));
+    const dirShort = dirMatch ? dirMatch[1]!.toLowerCase() : null;
+    for (const file of files) {
+      observedFiles++;
+      try {
+        const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
+        const recSha = typeof rec?.prefix_sha === 'string' && rec.prefix_sha.trim() ? rec.prefix_sha.trim().toLowerCase() : null;
+        if (recSha && dirShort && !recSha.startsWith(dirShort)) { sawUnknown = true; continue; }
+        let matchedPlanned: string | null = null;
+        if (expectedPrefixShas) {
+          matchedPlanned = matchPlannedSha(recSha, dirShort);
+          if (!matchedPlanned || seenPlanned.has(matchedPlanned)) { sawUnknown = true; continue; }
+          seenPlanned.add(matchedPlanned);
+        } else {
+          const identity = recSha ?? dirShort;
+          if (identity) {
+            if (seenIdentities.has(identity)) { sawUnknown = true; continue; }
+            seenIdentities.add(identity);
+          }
+        }
+        if (typeof rec?.cost_usd === 'number' && Number.isFinite(rec.cost_usd)) {
+          total += rec.cost_usd;
+          sawKnown = true;
+          if (matchedPlanned) coveredPlanned.add(matchedPlanned);
+        } else if (rec && Object.prototype.hasOwnProperty.call(rec, 'cost_usd')) {
+          sawUnknown = true;
+          if (Array.isArray(rec?.panels)) {
+            for (const panel of rec.panels) {
+              if (typeof panel?.cost_usd === 'number' && Number.isFinite(panel.cost_usd)) {
+                total += panel.cost_usd;
+                sawKnown = true;
+              }
+            }
+          }
+        } else if (Array.isArray(rec?.panels) && rec.panels.length > 0) {
+          let panelUnknown = false;
+          for (const panel of rec.panels) {
+            if (typeof panel?.cost_usd === 'number' && Number.isFinite(panel.cost_usd)) {
+              total += panel.cost_usd;
+              sawKnown = true;
+            } else {
+              sawUnknown = true;
+              panelUnknown = true;
+            }
+          }
+          if (!panelUnknown && matchedPlanned) coveredPlanned.add(matchedPlanned);
+        } else {
+          sawUnknown = true;
+        }
+      } catch {
+        sawUnknown = true;
+      }
+    }
+  }
+  if (planUnreadable) sawUnknown = true;
+  if (expectedPrefixShas && coveredPlanned.size !== expectedPrefixShas.size) sawUnknown = true;
+  const rounded = Math.round(total * 100) / 100;
+  const expectedPrefixes = expectedPrefixShas ? expectedPrefixShas.size : null;
+  if (expectedPrefixes === null && !planUnreadable && dirs.length === 0 && observedFiles === 0) {
+    return { status: 'none', costUsd: null, knownUsd: 0, expectedPrefixes: null, observedPrefixes: 0 };
+  }
+  if (sawKnown && !sawUnknown) {
+    return { status: 'known', costUsd: rounded, knownUsd: rounded, expectedPrefixes, observedPrefixes: observedFiles };
+  }
+  if (sawKnown) {
+    return { status: 'partial', costUsd: null, knownUsd: rounded, expectedPrefixes, observedPrefixes: observedFiles };
+  }
+  return { status: 'unknown', costUsd: null, knownUsd: 0, expectedPrefixes, observedPrefixes: observedFiles };
+}
+
+/** Cost summed across bisect prefix artifacts (bisect-prefix.json .cost_usd, or legacy panel .cost_usd when .cost_usd is omitted); null when absent or any prefix/panel cost is unknown. */
+export function bisectCost(dirs: string[], planDirs: string[] = []): number | null {
+  return bisectCostAccounting(dirs, planDirs).costUsd;
+}
+
 /** gate-flake records (one per case that failed once and passed its rerun) and their known rerun spend. */
 export function flakeRecords(dirs: string[]): { flakes: number; rerunUsd: number } {
   let flakes = 0;
@@ -295,16 +492,30 @@ export function readGateRuns(source: ScorecardSource, o: ScorecardOptions, w: Sc
   gates.forEach((gate, index) => {
     if (index < artifactRunsRead) {
       try {
-        const dirs = source.artifactDirs(gate.id, name => /^(report-verdict|flake-records)-a\d+$/.test(name));
+        const dirs = source.artifactDirs(gate.id, name => /^(report-verdict|flake-records)-a\d+$/.test(name) || /-bisect-[0-9a-f]{12}$/.test(name) || name === 'train-bisect-plan');
         const named = (prefix: string) => [...dirs].filter(([name]) => name.startsWith(prefix)).map(([, dir]) => dir);
-        gate.costUsd = verdictCost(named('report-verdict-'));
-        if (gate.costUsd !== null) gate.costSource = 'artifact';
+        const bisectDirs = [...dirs].filter(([name]) => /-bisect-[0-9a-f]{12}$/.test(name)).map(([, dir]) => dir);
+        const bisectPlanDirs = dirs.has('train-bisect-plan') ? [dirs.get('train-bisect-plan')!] : [];
+        const vCost = verdictCost(named('report-verdict-'));
+        const bisect = bisectCostAccounting(bisectDirs, bisectPlanDirs, { requirePlan: true });
+        if (bisect.status === 'partial' || bisect.status === 'unknown') {
+          gate.costUsd = null;
+          gate.costSource = null;
+          gate.bisectCostStatus = bisect.status;
+          if (bisect.status === 'partial') gate.bisectKnownUsd = bisect.knownUsd;
+        } else if (bisect.status === 'known') {
+          gate.costUsd = vCost !== null ? Math.round((vCost + bisect.costUsd!) * 100) / 100 : bisect.costUsd;
+          if (gate.costUsd !== null) gate.costSource = 'artifact';
+        } else {
+          gate.costUsd = vCost;
+          if (gate.costUsd !== null) gate.costSource = 'artifact';
+        }
         const flakes = flakeRecords(named('flake-records-'));
         gate.flakes = flakes.flakes;
         gate.flakeRerunUsd = flakes.rerunUsd;
       } catch { artifactErrors++; }
     }
-    if (gate.costUsd === null && gate.pr !== null && prCost.has(gate.pr) && !commentCostUsed.has(gate.pr)) {
+    if (gate.costUsd === null && !gate.bisectCostStatus && gate.pr !== null && prCost.has(gate.pr) && !commentCostUsed.has(gate.pr)) {
       gate.costUsd = prCost.get(gate.pr)!; gate.costSource = 'comment'; commentCostUsed.add(gate.pr);
     }
   });
@@ -358,9 +569,14 @@ export function readReleases(source: ScorecardSource, repo: string, w: ScoreWind
 export function collectScorecard(source: ScorecardSource, o: ScorecardOptions): Scorecard {
   const w = scoreWindow(o);
   const card: Scorecard = { repo: o.repo, base: o.base, windowStart: w.start, windowEnd: w.end,
-    prs: [], gates: [], freeRuns: [], freeRunsSkipped: 0, freeRunsNote: null, artifactRunsRead: 0, passCap: o.passCap, artifactErrors: 0, issuesOpened: null, issuesClosed: null, releases: [], unavailable: [] };
+    prs: [], gates: [], freeRuns: [], freeRunsSkipped: 0, freeRunsNote: null, artifactRunsRead: 0, passCap: o.passCap, artifactErrors: 0, issuesOpened: null, issuesClosed: null, releases: [], plumbing: null, unavailable: [] };
   const guard = (what: string, fn: () => void) => { try { fn(); } catch (e) { card.unavailable.push(`${what}: ${unavailableReason(e)}`); } };
   guard('merged PRs', () => { card.prs = readMergedPrs(source, o, w); });
+  const globs = o.plumbingPaths?.length ? o.plumbingPaths : null;
+  if (globs) {
+    card.plumbing = { globs, prs: [] };
+    guard('self-plumbing PRs', () => { card.plumbing!.prs = selfPlumbingPrs(source, o.repo, card.prs, globs); });
+  }
   guard('gate runs', () => {
     const prCost = new Map(card.prs.filter(p => p.commentCostUsd !== null).map(p => [p.number, p.commentCostUsd!] as const));
     Object.assign(card, readGateRuns(source, o, w, prCost));
@@ -406,6 +622,7 @@ export const BENCHMARKS: Record<string, string> = {
   flaky: '0 repeat cases; under 1 flaky case per 10 gates; free retries under 1% of runs',
   issues: 'closed >= opened over the window; nothing severe older than a week',
   releases: 'at least one tagged release a week, on schedule',
+  plumbing: 'a small share that falls over time: most merges change the product, not the tooling that builds it',
 };
 
 export function scorecardRows(card: Scorecard): ScorecardRow[] {
@@ -416,7 +633,17 @@ export function scorecardRows(card: Scorecard): ScorecardRow[] {
   const by = (outcome: GateOutcome, kind?: GateKind) => gates.filter(g => g.outcome === outcome && (!kind || g.kind === kind)).length;
   const known = gates.filter(g => g.costUsd !== null);
   const knownUsd = known.reduce((s, g) => s + g.costUsd!, 0);
-  const trains = gates.filter(g => g.kind === 'train' && g.outcome !== 'cancelled');
+  const partialBisect = gates.filter(g => g.bisectCostStatus === 'partial');
+  const unknownBisect = gates.filter(g => g.bisectCostStatus === 'unknown');
+  const partialBisectUsd = partialBisect.reduce((s, g) => s + (g.bisectKnownUsd ?? 0), 0);
+  const bisectParts = [
+    ...(partialBisect.length ? [`${partialBisect.length} partial (${usd(partialBisectUsd)} observed)`] : []),
+    ...(unknownBisect.length ? [`${unknownBisect.length} unknown`] : []),
+  ];
+  const bisectNote = bisectParts.length ? `; bisect cost incomplete: ${bisectParts.join(', ')}` : '';
+  const trainRed = new Map<string, boolean>();
+  for (const g of gates) if (g.kind === 'train' && g.outcome !== 'cancelled') trainRed.set(g.branch, trainRed.get(g.branch) || g.outcome === 'red');
+  const redTrains = [...trainRed.values()].filter(Boolean).length;
   const flakes = gates.reduce((s, g) => s + g.flakes, 0);
   const flakeUsd = gates.reduce((s, g) => s + g.flakeRerunUsd, 0);
   const retries = card.freeRuns.reduce((s, r) => s + (r.retries ?? 0), 0);
@@ -429,6 +656,8 @@ export function scorecardRows(card: Scorecard): ScorecardRow[] {
     const failed = (Array.isArray(what) ? what : [what]).find(w => unavailable(w));
     return { id, metric, value: failed ? unavailableText(failed) : value(), benchmark: BENCHMARKS[id]!, rule };
   };
+  const plumbing = card.plumbing;
+  const plumbingShare = () => (card.prs.length ? `${pct(plumbing!.prs.length, card.prs.length)} (${plumbing!.prs.length} of ${card.prs.length} merged PRs)` : 'n/a (no merges)');
   const paidFlakes = () => `${flakes} paid case(s) passed on their one rerun (rerun spend ${usd(flakeUsd)})${card.artifactErrors ? `; artifacts unreadable on ${card.artifactErrors} run(s)` : ''}`;
   const freeRetries = () => `${retries} free-suite retr${retries === 1 ? 'y' : 'ies'} in ${retryRuns} of ${card.freeRuns.length} runs${unreadableFree ? ` (${unreadableFree} unreadable)` : ''}${card.freeRunsSkipped ? `; ${card.freeRunsSkipped} reused main push(es) left out` : ''}${card.freeRunsNote ? `; ${card.freeRunsNote}` : ''}`;
   return [
@@ -440,16 +669,20 @@ export function scorecardRows(card: Scorecard): ScorecardRow[] {
       'first PR comment matching the READY marker, at or before merged_at; PRs without one are left out'),
     row('review_passes', 'Review passes per PR', 'merged PRs', () => `median ${percentile(passes, 0.5) ?? 'n/a'}, p90 ${percentile(passes, 0.9) ?? 'n/a'} (${passes.length} of ${card.prs.length} PRs report a pass count; ${passes.filter(n => n >= card.passCap).length} at the cap of ${card.passCap})`,
       'largest count matching the pass marker in the PR body (the ship receipt\'s "passes") or a PR comment; PRs without one are left out'),
-    row('gates', 'Gate runs green / red / cancelled', 'gate runs', () => `${by('green')} / ${by('red')} / ${by('cancelled')}; known cost ${usd(knownUsd)} on ${known.length} of ${gates.length} runs${unavailable('merged PRs') ? ' (comment costs unavailable: merged PRs unreadable)' : ''}`,
+    row('gates', 'Gate runs green / red / cancelled', 'gate runs', () => `${by('green')} / ${by('red')} / ${by('cancelled')}; known cost ${usd(knownUsd)} on ${known.length} of ${gates.length} runs${bisectNote}${unavailable('merged PRs') ? ' (comment costs unavailable: merged PRs unreadable)' : ''}`,
       'completed runs of the gate workflow in the window; cost from the verdict artifact, else the PR verdict comment (one run per PR)'),
-    row('cost_per_merge', 'Known gate cost per merged PR', ['gate runs', 'merged PRs'], () => (card.prs.length ? `${usd(knownUsd / card.prs.length)} (${gates.length - known.length} runs without a known cost)` : 'n/a (no merges)'),
+    row('cost_per_merge', 'Known gate cost per merged PR', ['gate runs', 'merged PRs'], () => (card.prs.length ? `${usd(knownUsd / card.prs.length)} (${gates.length - known.length} runs without a known cost${bisectNote})` : 'n/a (no merges)'),
       'known gate cost divided by merged PRs; unknown-cost runs make this a floor'),
-    row('red_train', 'Red-train rate', 'gate runs', () => `${pct(trains.filter(t => t.outcome === 'red').length, trains.length)} (${trains.filter(t => t.outcome === 'red').length} red of ${trains.length} trains; ${by('red', 'backstop')} red backstop, ${by('red', 'screen')} red screens)`,
-      `runs whose head branch starts with the train prefix, cancelled runs excluded; red means the run's conclusion was not success`),
+    row('red_train', 'Red-train rate', 'gate runs', () => `${pct(redTrains, trainRed.size)} (${redTrains} red of ${trainRed.size} trains; ${by('red', 'backstop')} red backstop, ${by('red', 'screen')} red screens)`,
+      'distinct head branches starting with the train prefix, each counted once; cancelled runs excluded, and a branch with only cancelled runs left out; a train is red when any of its non-cancelled runs did not succeed, even if a later rebuild did'),
     row('flaky', 'Flaky events', [], () => `${unavailable('gate runs') ? unavailableText('gate runs') : paidFlakes()}; ${unavailable('free retries') ? unavailableText('free retries') : freeRetries()}`,
       `flake-records artifacts of the newest ${card.artifactRunsRead} gate runs and flake-ledger artifacts of free runs on the base branch, reused main pushes left out`),
     row('issues', 'Issues opened / closed', 'issues', () => `${card.issuesOpened ?? 'n/a'} / ${card.issuesClosed ?? 'n/a'}`, 'GitHub search: created, closed inside the window'),
     row('releases', 'Releases cut', 'releases', () => `${card.releases.length}${card.releases.length ? ` (${card.releases.map(r => r.tag).join(', ')})` : ''}`, 'releases published inside the window, drafts excluded'),
+    plumbing
+      ? row('plumbing', 'Self-plumbing PR share', ['merged PRs', 'self-plumbing PRs'], plumbingShare,
+        `merged PRs whose every non-neutral changed path (and a rename's old path; ignoring ${NEUTRAL_PLUMBING_PATHS.map(g => `\`${g}\``).join(', ')} when other paths exist) matches one of: ${plumbing.globs.map(g => `\`${g}\``).join(', ')}; a PR with any other path or only neutral paths counts as product`)
+      : row('plumbing', 'Self-plumbing PR share', [], () => 'not configured (pass --plumbing-paths)', 'off by default; --plumbing-paths <glob,glob> counts a merged PR whose every non-neutral changed path matches a glob'),
   ];
 }
 

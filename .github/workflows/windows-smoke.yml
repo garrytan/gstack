@@ -30,6 +30,11 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # oven-sh/bun#49261 / #30376: cover both Install dependencies and ./setup's
+  # production install on windows-latest.
+  BUN_CONFIG_HTTP_IDLE_TIMEOUT: '30'
+
 jobs:
   # Trunk Dynamic CI, LEARNING ONLY (GST-1847; free-tests.yml has the full
   # rationale). Trunk records whether it would have run or skipped windows-smoke
@@ -53,7 +58,7 @@ jobs:
         if: env.TRUNK_API_TOKEN != ''
         timeout-minutes: 3
         continue-on-error: true
-        uses: trunk-io/dynamic-ci@5bcddbf3615c2b032c21eed1b514c91164bda4a8 # v0.1.7
+        uses: trunk-io/dynamic-ci@4b18b7fc95c1ebbdb6474c7268a62030538be8ef # v0.1.13
         env:
           TRUNK_DISABLE_TELEMETRY: 'true'
         with:

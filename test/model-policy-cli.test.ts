@@ -60,7 +60,7 @@ describe('gstack-models inspector', () => {
     const { env, state } = fixture();
     const human = models([], env);
     expect(human.code).toBe(0);
-    expect(human.stdout).toContain('plan-review via openai: gpt-6-astra');
+    expect(human.stdout).toContain('plan-review via openai: gpt-6.2-astra');
     expect(human.stdout).toContain('implementation via anthropic: claude-opus-5-5');
     expect(human.stdout).toContain('gstack-config set plan_review_tier smart');
     expect(human.stderr).toBe('');
@@ -73,7 +73,7 @@ describe('gstack-models inspector', () => {
     expect(doc.selections.map((s: { role: string; provider: string }) => `${s.role}/${s.provider}`)).toEqual(['plan-review/anthropic', 'plan-review/openai', 'implementation/anthropic', 'implementation/openai']);
     expect(doc.tiers).toHaveLength(4);
     expect(doc.settings.plan_review_tier).toEqual({ value: null, effective: 'frontier', origin: 'default' });
-    expect(doc.settings.model_smart_openai).toEqual({ value: null, effective: 'gpt-6.1-sol', origin: 'default' });
+    expect(doc.settings.model_smart_openai).toEqual({ value: null, effective: 'gpt-6.2-sol', origin: 'default' });
   });
 
   test('resolve plan-review returns one tagged selection with its source', () => {
@@ -117,10 +117,41 @@ describe('gstack-models inspector', () => {
     const { env } = fixture('implementation_tier: frontier\n');
     const both = json(['resolve', '--role', 'implementation'], env);
     expect(both.code).toBe(0);
-    expect(both.doc.selections.map((s: { provider: string; requestedModel: string }) => [s.provider, s.requestedModel])).toEqual([['anthropic', 'claude-fable-5-1'], ['openai', 'gpt-6-astra']]);
+    expect(both.doc.selections.map((s: { provider: string; requestedModel: string }) => [s.provider, s.requestedModel])).toEqual([['anthropic', 'claude-fable-5-2'], ['openai', 'gpt-6.2-astra']]);
     const one = json(['resolve', '--role', 'implementation', '--provider', 'openai'], env);
     expect(one.doc.selections).toHaveLength(1);
     expect(one.doc.selections[0].provider).toBe('openai');
+  });
+
+  test('resolve eval-arms supports --provider google with honest non-catalog provenance and rejects unknown providers', () => {
+    const { env } = fixture();
+    const google = json(['resolve', '--role', 'eval-arms', '--provider', 'google'], env);
+    expect(google.code).toBe(0);
+    expect(google.doc.selections).toHaveLength(1);
+    expect(google.doc.selections[0]).toMatchObject({
+      role: 'eval-arms',
+      provider: 'google',
+      status: 'selected',
+      requestedModel: 'gemini-4-neon',
+      catalog: null,
+      source: { kind: 'eval-default', verifiedAt: '2026-12-06' },
+    });
+    expect(google.doc.catalog.entries.some((e: { provider: string }) => e.provider === 'google')).toBe(false);
+    const human = models(['resolve', '--role', 'eval-arms', '--provider', 'google'], env);
+    expect(human.code).toBe(0);
+    expect(human.stdout).toContain('google: gemini-4-neon');
+    const both = json(['resolve', '--role', 'eval-arms'], env);
+    expect(both.code).toBe(0);
+    expect(both.doc.selections.map((s: { provider: string; requestedModel: string; source: { kind: string } }) => [s.provider, s.requestedModel, s.source.kind])).toEqual([
+      ['anthropic', 'claude-opus-5-5', 'catalog'],
+      ['google', 'gemini-4-neon', 'eval-default'],
+    ]);
+    const badEval = json(['resolve', '--role', 'eval-arms', '--provider', 'xai'], env);
+    expect(badEval.code).toBe(2);
+    expect(badEval.doc.errors[0].problem).toContain("unknown provider 'xai': use anthropic, google or openai");
+    const badImpl = json(['resolve', '--role', 'implementation', '--provider', 'google'], env);
+    expect(badImpl.code).toBe(2);
+    expect(badImpl.doc.errors[0].problem).toContain("unknown provider 'google': use anthropic or openai");
   });
 
   test('host mode is a valid delegated resolution with a null model', () => {
@@ -185,6 +216,31 @@ describe('gstack-models inspector', () => {
     expect(code).toBe(1);
     expect(doc.selections.map((s: { role: string; provider: string }) => `${s.role}/${s.provider}`)).toEqual(['plan-review/openai', 'implementation/openai']);
     expect(doc.errors.map((e: { reason: string; role: string }) => `${e.reason}/${e.role}`)).toEqual(['custom_provider_requires_model/plan-review', 'custom_provider_requires_model/implementation']);
+  });
+
+  // #4491 follow-up: resolve and list read the custom provider's config.toml model the way gstack-codex-probe role-ready does.
+  test('a custom Codex provider naming the frontier catalog ID in config.toml resolves; any other name is not the tier', () => {
+    const { env, home } = fixture();
+    fs.mkdirSync(path.join(home, '.codex'));
+    const toml = (model: string) => fs.writeFileSync(path.join(home, '.codex', 'config.toml'), `model = "${model}"\nmodel_provider = "proxy"\n`);
+    toml('gpt-6.2-astra');
+    const ok = json(['resolve', '--role', 'plan-review', '--provider', 'openai'], env);
+    expect(ok.code).toBe(0);
+    expect(ok.doc.selections[0]).toMatchObject({ role: 'plan-review', provider: 'openai', requestedModel: 'gpt-6.2-astra' });
+    expect(json([], env).doc.errors.filter((e: { role: string }) => e.role === 'plan-review')).toEqual([]);
+    toml('my-alias');
+    const alias = json(['resolve', '--role', 'plan-review', '--provider', 'openai'], env);
+    expect(alias.code).toBe(1);
+    expect(alias.doc.errors[0]).toMatchObject({ reason: 'custom_provider_model_not_tier', provider: 'openai' });
+  });
+
+  test('a custom provider whose config.toml model is not a string reports a structured error', () => {
+    const { env, home } = fixture();
+    fs.mkdirSync(path.join(home, '.codex'));
+    fs.writeFileSync(path.join(home, '.codex', 'config.toml'), 'model = 5\nmodel_provider = "proxy"\n');
+    const r = json(['resolve', '--role', 'plan-review', '--provider', 'openai'], env);
+    expect(r.code).toBe(1);
+    expect(r.doc.errors[0]).toMatchObject({ reason: 'native_provider_unresolved', provider: 'openai', role: 'plan-review' });
   });
 
   test('project settings in the working directory are custom routing; detection limits are published', () => {
@@ -259,7 +315,7 @@ process.exit(result.status ?? 1);
 `, { mode: 0o755 });
     const portable = { ...env, PATH: `${bin}${path.delimiter}${env.PATH}` };
     for (const key of ['model_frontier_claude', 'model_smart_claude']) {
-      for (const value of ['claude-fable-5-1', 'a'.repeat(512)]) {
+      for (const value of ['claude-fable-5-2', 'a'.repeat(512)]) {
         expect(config(['set', key, value], portable).code).toBe(0);
         expect(config(['get', key], portable).stdout).toBe(value);
       }
@@ -284,7 +340,7 @@ process.exit(result.status ?? 1);
 
     expect(config(['unset', 'plan_review_tier'], env).code).toBe(0);
     expect(config(['unset', 'model_smart_openai'], env).code).toBe(0);
-    expect(json(['resolve', '--role', 'plan-review', '--provider', 'openai'], env).doc.selections[0]).toMatchObject({ tier: 'frontier', requestedModel: 'gpt-6-astra', source: { kind: 'catalog' } });
+    expect(json(['resolve', '--role', 'plan-review', '--provider', 'openai'], env).doc.selections[0]).toMatchObject({ tier: 'frontier', requestedModel: 'gpt-6.2-astra', source: { kind: 'catalog' } });
   });
 
   test.each([
@@ -312,7 +368,7 @@ process.exit(result.status ?? 1);
       ['implementation_tier', 'frontier'], ['implementation_tier', 'smart'], ['implementation_tier', 'host'],
       ['model_frontier_claude', 'claude-opus-4-6[1m]'], ['model_frontier_claude', 'vendor+claude@2026'], ['model_frontier_claude', 'a'.repeat(512)],
       ['model_frontier_claude', 'a'.repeat(513)], ['model_smart_claude', 'claude;x'], ['model_smart_claude', 'claude x'], ['model_smart_claude', '$(id)'],
-      ['model_frontier_openai', 'gpt-6.1-sol'], ['model_frontier_openai', 'org/model:v1'], ['model_frontier_openai', 'a'.repeat(100)],
+      ['model_frontier_openai', 'gpt-6.2-sol'], ['model_frontier_openai', 'org/model:v1'], ['model_frontier_openai', 'a'.repeat(100)],
       ['model_frontier_openai', 'a'.repeat(101)], ['model_smart_openai', 'gpt+6'], ['model_smart_openai', 'gpt@6'],
     ];
     const { env } = fixture();

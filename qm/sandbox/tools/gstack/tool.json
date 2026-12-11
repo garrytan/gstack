@@ -1,0 +1,16 @@
+{
+  "id": "gstack",
+  "hints": [
+    "Any review of a diff, branch or pull request starts by reading the gstack-review skill with skills action read, before any other tool call, even when the request names the git commands to run."
+  ],
+  "install": {
+    "binary": "gstack-diff-base",
+    "files": [
+      {
+        "from": "gstack-diff-base",
+        "to": "/usr/local/bin/gstack-diff-base",
+        "mode": "0755"
+      }
+    ]
+  }
+}

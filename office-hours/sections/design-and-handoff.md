@@ -1,5 +1,61 @@
 <!-- AUTO-GENERATED from design-and-handoff.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->
+## Phase 4.5: Founder Signal Synthesis
+
+Before writing the design doc, synthesize the founder signals you observed during the session. These will appear in the design doc ("What I noticed") and in the closing conversation (Phase 6).
+
+Track which of these signals appeared during the session:
+- Articulated a **real problem** someone actually has (not hypothetical)
+- Named **specific users** (people, not categories — "Sarah at Acme Corp" not "enterprises")
+- **Pushed back** on premises (conviction, not compliance)
+- Their project solves a problem **other people need**
+- Has **domain expertise** — knows this space from the inside
+- Showed **taste** — cared about getting the details right
+- Showed **agency** — actually building, not just planning
+- **Defended premise with reasoning** against cross-model challenge (kept original premise when Codex disagreed AND articulated specific reasoning for why — dismissal without reasoning does not count)
+
+Count the signals; Phase 6 uses the count to pick the closing tier.
+
+### Builder Profile Read (before this session is logged)
+
+Read the profile before the append below: a read after it counts this session as history, so a
+first-timer gets the welcome-back closing about an assignment they haven't been given yet.
+
+```bash
+~/.claude/skills/gstack/bin/gstack-builder-profile 2>/dev/null || echo "PROFILE_READ: failed"
+```
+
+Write this line in your reply (it must survive context compaction until Phase 6):
+`Builder profile before this session: PROFILE_READ=ok SESSION_TIER=<TIER> PRIOR_SESSION_COUNT=<SESSION_COUNT> LAST_PROJECT=<LAST_PROJECT> LAST_ASSIGNMENT=<LAST_ASSIGNMENT> CROSS_PROJECT=<true|false>`
+CROSS_PROJECT is true only when LAST_PROJECT is non-empty and differs from this session's SLUG
+(the output's own CROSS_PROJECT compares the two previous sessions). If the output says
+`PROFILE_READ: failed` or has no `TIER:` line, write `PROFILE_READ=failed SESSION_TIER=introduction
+PRIOR_SESSION_COUNT=0` with the rest empty or false.
+
+### Builder Profile Append
+
+After the read above, append a session entry to the builder profile. This is the single
+source of truth for all closing state (tier, resource dedup, journey tracking).
+
+Append one JSON line with these fields (substitute actual values from this session):
+- `date`: current ISO 8601 timestamp
+- `mode`: "startup" or "builder" (from Phase 1 mode selection)
+- `project_slug`: the SLUG value from the preamble
+- `signal_count`: number of signals counted above
+- `signals`: array of signal names observed (e.g., `["named_users", "pushback", "taste"]`)
+- `design_doc`: path to the design doc that will be written in Phase 5 (construct it now); in a memo session leave it empty and put the memo path in `memo`
+- `assignment`: the assignment you will give in the design doc's "The Assignment" section
+- `resources_shown`: empty array `[]` for now (populated after resource selection in Phase 6)
+- `topics`: array of 2-3 topic keywords that describe what this session was about
+
+```bash
+~/.claude/skills/gstack/bin/gstack-developer-profile --log-session '{"date":"TIMESTAMP","mode":"MODE","project_slug":"SLUG","signal_count":N,"signals":SIGNALS_ARRAY,"design_doc":"DOC_PATH","assignment":"ASSIGNMENT_TEXT","resources_shown":[],"topics":TOPICS_ARRAY}' 2>/dev/null || true
+```
+
+Phase 6 (Founder Resources) appends a second `mode: "resources"` entry.
+
+---
+
 ## Phase 5: Design Doc
 
 Write the design document to the project directory.
@@ -7,19 +63,19 @@ Write the design document to the project directory.
 ```bash
 GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
 SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null) && mkdir -p "$GSTACK_STATE_ROOT/projects/$SLUG" && echo "PROJECT_DIR: $GSTACK_STATE_ROOT/projects/$SLUG"
+BRANCH=$(~/.claude/skills/gstack/bin/gstack-slug --get BRANCH 2>/dev/null)
 USER=$(whoami)
 DATETIME=$(date +%Y%m%d-%H%M%S)
+setopt +o nomatch 2>/dev/null || true  # zsh compat
+PRIOR=$(ls -t "$GSTACK_STATE_ROOT/projects/$SLUG/$USER-$BRANCH-design-"[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9].md 2>/dev/null | head -1)
+if [ -n "$PRIOR" ]; then echo "PRIOR=$PRIOR"; fi
 ```
 
-**Design lineage:** Before writing, check for existing design docs on this branch:
-```bash
-GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
-setopt +o nomatch 2>/dev/null || true  # zsh compat
-PRIOR=$(ls -t "$GSTACK_STATE_ROOT"/projects/$SLUG/*-$BRANCH-design-*.md 2>/dev/null | head -1)
-```
-If `$PRIOR` exists, the new doc gets a `Supersedes:` field referencing it. This creates a revision chain — you can trace how a design evolved across office hours sessions.
+**Design lineage:** If `$PRIOR` was printed above, add a `Supersedes:` field referencing it so design revisions chain across office hours sessions.
 
 Write to `<PROJECT_DIR>/{user}-{branch}-design-{datetime}.md` (`PROJECT_DIR` printed by the setup block above).
+
+**Memo session:** write `<PROJECT_DIR>/{user}-{branch}-memo-{datetime}.md` from the decision memo template below instead; its repo copy goes to `docs/memos/{topic-slug}.md`, never `docs/designs/`, so plan reviews never read it as a design. `Supersedes:` links design docs only.
 
 **Repo copy (dual-write).** When the session runs inside a git
 repository, ALSO write the doc to `docs/designs/{topic-slug}.md` in the repo —
@@ -37,6 +93,9 @@ what teammates and plan reviews read. Rules:
    in one line why the repo copy was skipped. The handoff continues either way.
 3. **Name the repo path** in the handoff line and any approval questions when
    the repo copy exists — that's the copy the user can open and commit.
+4. **Customer privacy.** Every repo write and rewrite names customers by role or
+   initials and leaves out deal amounts unless the founder says they can be
+   shared; the scan in rule 1 still runs on the exact bytes.
 
 **Decision-record concision.** The doc is a decision record, not a
 transcript: one bullet per decision with its why; an approach the user ruled
@@ -45,8 +104,23 @@ resurrected full section that re-argues the case; omit template sections that
 are empty or that restate what's already settled. No page cap — extra length
 must come from genuinely open questions, not template completeness.
 
+**Theory of Mind (cold-consumer check).** Before drafting, model the next
+consumer who will open this design doc cold — `/plan-eng-review`, a teammate,
+or a fresh agent session with zero chat history:
+1. Who is this for, and when will they see it?
+2. What context ships with the doc, and what stayed trapped in this conversation?
+3. How do we make sure the doc makes complete sense on its own?
+
+**Write for the target system's current state, not session chronology:** put
+the settled design, invariants, and concrete decisions up front; do not narrate
+how the conversation wandered, earlier pivots, or why deleted draft ideas used
+to exist. **After drafting (before spec review):** re-read the finished doc as
+a cold consumer and cut anything that only makes sense to someone who watched
+the chat — dangling references ("as we discussed", "the earlier option"),
+unexplained shorthand or acronyms, or chat-history artifacts.
+
 After writing, tell the user:
-**"Design doc saved to: {repo path if written, else ~/.gstack path}{when both: ' (cross-session copy in ~/.gstack)'}. Other skills (/plan-ceo-review, /autoplan) will find it automatically."**
+**"Design doc saved to: {repo path if written, else ~/.gstack path}{when both: ' (cross-session copy in ~/.gstack)'}. Other skills (/plan-ceo-review, /plan-eng-review) will find it automatically."**
 
 ### Startup mode design doc template:
 
@@ -105,7 +179,10 @@ Supersedes: {prior filename — omit this line if first design on this branch}
 {blockers, prerequisites, related work}
 
 ## The Assignment
-{one concrete real-world action the founder should take next — not "go build it"}
+{one concrete real-world action with a date and a number — not "go build it"}
+
+## Kill or Success Line
+{KILL/CONTINUE line if nobody has paid yet; SUCCESS line with a date if they have}
 
 ## What I noticed about how you think
 {observational, mentor-like reflections referencing specific things the user said during the session. Quote their words back to them — don't characterize their behavior. 2-4 bullets.}
@@ -165,6 +242,43 @@ Supersedes: {prior filename — omit this line if first design on this branch}
 ```
 
 ---
+
+### Decision memo template (memo sessions):
+
+```markdown
+# Decision memo: {title}
+
+Generated by /office-hours on {date}
+Branch: {branch}
+Repo: {owner/repo}
+Status: DRAFT
+Mode: Discovery | Pivot
+
+## What we learned
+{the reality check's answer and the diagnostic evidence, 3-5 bullets}
+
+## The decision
+{continue, narrow or change direction, and why; for a pivot, love vs. size and the ceiling check}
+
+## The one action
+{one action with a date and a number}
+
+## KILL/CONTINUE
+By {date}, if {behavior or dollar test} is not true, change direction.
+
+## First week
+{3-5 concrete steps}
+
+## Wedge spec
+{only when the action is a build: one user, one workflow, what ships, what is flagged for later}
+
+## What I noticed about how you think
+{2-4 bullets quoting their words}
+```
+
+---
+
+Memo session: skip the spec review below and go straight to showing the memo.
 
 ## Spec Review Loop
 
@@ -307,6 +421,9 @@ Present the reviewed design doc to the user via AskUserQuestion:
 - B) Revise — specify which sections need changes (loop back to revise those sections)
 - C) Start over — return to Phase 2
 
+**After APPROVED, with a KILL/CONTINUE or SUCCESS line:** record the approved line, never a draft:
+`~/.claude/skills/gstack/bin/gstack-developer-profile --log-session '{"date":"TIMESTAMP","mode":"commitment","project_slug":"SLUG","kill_date":"YYYY-MM-DD","kill_test":"THE_TEST"}' 2>/dev/null || true` (JSON-escape THE_TEST; `'` → `'\''`)
+
 
 
 ## Brain Calibration Write-Back (gated)
@@ -354,7 +471,7 @@ SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null) || true
 
 ## Phase 6: Handoff — The Relationship Closing
 
-Once the design doc is APPROVED, deliver the closing sequence. The closing adapts based
+Once the design doc is APPROVED, deliver the closing sequence. After a memo, restate the one action and its KILL/CONTINUE date ("Come back on <date> and we'll check it together") and skip the next-skill recommendations. The closing adapts based
 on how many times this user has done office hours, creating a relationship that deepens
 over time.
 
@@ -407,7 +524,7 @@ One more thing.
 
 **Beat 3: Garry's Personal Plea**
 
-Use the founder signal count from Phase 4.5 to select the right sub-tier. First, name the signals you counted and when each showed up.
+Use the founder signal count from Phase 4.5 to select the right sub-tier. First, name the signals you counted and when each showed up. Stick strictly to facts and quotes stated in the session: do not add unstated details (such as whether interest was unsolicited or how someone heard about it) or count signals that did not occur.
 
 - **Top tier** (3+ signals AND named a specific user, revenue, or demand evidence):
 
@@ -550,13 +667,19 @@ VERIFY the write (`gstack-config get founder_resources` must read back
 this session only. On success confirm in one line with the re-enable command
 and continue the handoff.
 
-**Dedup check:** Read `RESOURCES_SHOWN` from the builder profile output above.
-If `RESOURCES_SHOWN_COUNT` is 34 or more, skip this section entirely (all resources exhausted).
-Otherwise, avoid selecting any URL that appears in the RESOURCES_SHOWN list.
+**Resource pool and dedup check:** Print the resources this user hasn't been shown yet (it
+reads `RESOURCES_SHOWN` from the builder profile itself), grouped by category, each as
+`N. "Title" (length) — blurb. URL`:
+
+```bash
+~/.claude/skills/gstack/bin/gstack-founder-resources
+```
+
+If it prints `RESOURCES: exhausted`, skip this section entirely (all resources shown).
 
 **Selection rules:**
 - Pick 2-3 resources. Mix categories — never 3 of the same type.
-- Never pick a resource whose URL appears in the dedup log above.
+- Pick only from the list above; it already leaves out everything shown before.
 - Match to session context (what came up matters more than random variety):
   - Hesitant about leaving their job → "My $200M Startup Mistake" or "Should You Quit Your Job At A Unicorn?"
   - Building an AI product → "The New Way To Build A Startup" or "Vertical AI Agents Could Be 10X Bigger Than SaaS"
@@ -574,52 +697,6 @@ Otherwise, avoid selecting any URL that appears in the RESOURCES_SHOWN list.
 > **{Title}** ({duration or "essay"})
 > {1-2 sentence blurb — direct, specific, encouraging. Match Garry's voice: tell them WHY this one matters for THEIR situation.}
 > {url}
-
-**Resource Pool:**
-
-GARRY TAN VIDEOS:
-1. "My $200 million startup mistake: Peter Thiel asked and I said no" (5 min) — The single best "why you should take the leap" video. Peter Thiel writes him a check at dinner, he says no because he might get promoted to Level 60. That 1% stake would be worth $350-500M today. https://www.youtube.com/watch?v=dtnG0ELjvcM
-2. "Unconventional Advice for Founders" (48 min, Stanford) — The magnum opus. Covers everything a pre-launch founder needs: get therapy before your psychology kills your company, good ideas look like bad ideas, the Katamari Damacy metaphor for growth. No filler. https://www.youtube.com/watch?v=Y4yMc99fpfY
-3. "The New Way To Build A Startup" (8 min) — The 2026 playbook. Introduces the "20x company" — tiny teams beating incumbents through AI automation. Three real case studies. If you're starting something now and aren't thinking this way, you're already behind. https://www.youtube.com/watch?v=rWUWfj_PqmM
-4. "How To Build The Future: Sam Altman" (30 min) — Sam talks about what it takes to go from an idea to something real — picking what's important, finding your tribe, and why conviction matters more than credentials. https://www.youtube.com/watch?v=xXCBz_8hM9w
-5. "What Founders Can Do To Improve Their Design Game" (15 min) — Garry was a designer before he was an investor. Taste and craft are the real competitive advantage, not MBA skills or fundraising tricks. https://www.youtube.com/watch?v=ksGNfd-wQY4
-
-YC BACKSTORY / HOW TO BUILD THE FUTURE:
-6. "Tom Blomfield: How I Created Two Billion-Dollar Fintech Startups" (20 min) — Tom built Monzo from nothing into a bank used by 10% of the UK. The actual human journey — fear, mess, persistence. Makes founding feel like something a real person does. https://www.youtube.com/watch?v=QKPgBAnbc10
-7. "DoorDash CEO: Customer Obsession, Surviving Startup Death & Creating A New Market" (30 min) — Tony started DoorDash by literally driving food deliveries himself. If you've ever thought "I'm not the startup type," this will change your mind. https://www.youtube.com/watch?v=3N3TnaViyjk
-
-LIGHTCONE PODCAST:
-8. "How to Spend Your 20s in the AI Era" (40 min) — The old playbook (good job, climb the ladder) may not be the best path anymore. How to position yourself to build things that matter in an AI-first world. https://www.youtube.com/watch?v=ShYKkPPhOoc
-9. "How Do Billion Dollar Startups Start?" (25 min) — They start tiny, scrappy, and embarrassing. Demystifies the origin stories and shows that the beginning always looks like a side project, not a corporation. https://www.youtube.com/watch?v=HB3l1BPi7zo
-10. "Billion-Dollar Unpopular Startup Ideas" (25 min) — Uber, Coinbase, DoorDash — they all sounded terrible at first. The best opportunities are the ones most people dismiss. Liberating if your idea feels "weird." https://www.youtube.com/watch?v=Hm-ZIiwiN1o
-11. "Vertical AI Agents Could Be 10X Bigger Than SaaS" (40 min) — The most-watched Lightcone episode. If you're building in AI, this is the landscape map — where the biggest opportunities are and why vertical agents win. https://www.youtube.com/watch?v=ASABxNenD_U
-12. "The Truth About Building AI Startups Today" (35 min) — Cuts through the hype. What's actually working, what's not, and where the real defensibility comes from in AI startups right now. https://www.youtube.com/watch?v=TwDJhUJL-5o
-13. "Startup Ideas You Can Now Build With AI" (30 min) — Concrete, actionable ideas for things that weren't possible 12 months ago. If you're looking for what to build, start here. https://www.youtube.com/watch?v=K4s6Cgicw_A
-14. "Vibe Coding Is The Future" (30 min) — Building software just changed forever. If you can describe what you want, you can build it. The barrier to being a technical founder has never been lower. https://www.youtube.com/watch?v=IACHfKmZMr8
-15. "How To Get AI Startup Ideas" (30 min) — Not theoretical. Walks through specific AI startup ideas that are working right now and explains why the window is open. https://www.youtube.com/watch?v=TANaRNMbYgk
-16. "10 People + AI = Billion Dollar Company?" (25 min) — The thesis behind the 20x company. Small teams with AI leverage are outperforming 100-person incumbents. If you're a solo builder or small team, this is your permission slip to think big. https://www.youtube.com/watch?v=CKvo_kQbakU
-
-YC STARTUP SCHOOL:
-17. "Should You Start A Startup?" (17 min, Harj Taggar) — Directly addresses the question most people are too afraid to ask out loud. Breaks down the real tradeoffs honestly, without hype. https://www.youtube.com/watch?v=BUE-icVYRFU
-18. "How to Get and Evaluate Startup Ideas" (30 min, Jared Friedman) — YC's most-watched Startup School video. How founders actually stumbled into their ideas by paying attention to problems in their own lives. https://www.youtube.com/watch?v=Th8JoIan4dg
-19. "How David Lieb Turned a Failing Startup Into Google Photos" (20 min) — His company Bump was dying. He noticed a photo-sharing behavior in his own data, and it became Google Photos (1B+ users). A masterclass in seeing opportunity where others see failure. https://www.youtube.com/watch?v=CcnwFJqEnxU
-20. "Tips For Technical Startup Founders" (15 min, Diana Hu) — How to leverage your engineering skills as a founder rather than thinking you need to become a different person. https://www.youtube.com/watch?v=rP7bpYsfa6Q
-21. "Why Startup Founders Should Launch Companies Sooner Than They Think" (12 min, Tyler Bosmeny) — Most builders over-prepare and under-ship. If your instinct is "it's not ready yet," this will push you to put it in front of people now. https://www.youtube.com/watch?v=Nsx5RDVKZSk
-22. "How To Talk To Users" (20 min, Gustaf Alströmer) — You don't need sales skills. You need genuine conversations about problems. The most approachable tactical talk for someone who's never done it. https://www.youtube.com/watch?v=z1iF1c8w5Lg
-23. "How To Find A Co-Founder" (15 min, Harj Taggar) — The practical mechanics of finding someone to build with. If "I don't want to do this alone" is stopping you, this removes that blocker. https://www.youtube.com/watch?v=Fk9BCr5pLTU
-24. "Should You Quit Your Job At A Unicorn?" (12 min, Tom Blomfield) — Directly speaks to people at big tech companies who feel the pull to build something of their own. If that's your situation, this is the permission slip. https://www.youtube.com/watch?v=chAoH_AeGAg
-
-PAUL GRAHAM ESSAYS:
-25. "How to Do Great Work" — Not about startups. About finding the most meaningful work of your life. The roadmap that often leads to founding without ever saying "startup." https://paulgraham.com/greatwork.html
-26. "How to Do What You Love" — Most people keep their real interests separate from their career. Makes the case for collapsing that gap — which is usually how companies get born. https://paulgraham.com/love.html
-27. "The Bus Ticket Theory of Genius" — The thing you're obsessively into that other people find boring? PG argues it's the actual mechanism behind every breakthrough. https://paulgraham.com/genius.html
-28. "Why to Not Not Start a Startup" — Takes apart every quiet reason you have for not starting — too young, no idea, don't know business — and shows why none hold up. https://paulgraham.com/notnot.html
-29. "Before the Startup" — Written specifically for people who haven't started anything yet. What to focus on now, what to ignore, and how to tell if this path is for you. https://paulgraham.com/before.html
-30. "Superlinear Returns" — Some efforts compound exponentially; most don't. Why channeling your builder skills into the right project has a payoff structure a normal career can't match. https://paulgraham.com/superlinear.html
-31. "How to Get Startup Ideas" — The best ideas aren't brainstormed. They're noticed. Teaches you to look at your own frustrations and recognize which ones could be companies. https://paulgraham.com/startupideas.html
-32. "Schlep Blindness" — The best opportunities hide inside boring, tedious problems everyone avoids. If you're willing to tackle the unsexy thing you see up close, you might already be standing on a company. https://paulgraham.com/schlep.html
-33. "You Weren't Meant to Have a Boss" — If working inside a big organization has always felt slightly wrong, this explains why. Small groups on self-chosen problems is the natural state for builders. https://paulgraham.com/boss.html
-34. "Relentlessly Resourceful" — PG's two-word description of the ideal founder. Not "brilliant." Not "visionary." Just someone who keeps figuring things out. If that's you, you're already qualified. https://paulgraham.com/relres.html
 
 **After presenting resources — log to builder profile and offer to open:**
 
@@ -656,13 +733,13 @@ If E: proceed to next-skill recommendations.
 
 Don't just list options. Offer to launch the next review NOW so the design doc flows
 straight into a structured review. Map the design-doc mode to the recommended option
-(default `/autoplan` when ambiguous — it runs the CEO, design, DX and eng reviews in one
-pass).
+(default `/plan-eng-review` when ambiguous — it has the broadest real-world use and the
+strongest retention).
 
 **If `PROACTIVE` is `false` or `off`, OR `CONDUCTOR_SESSION: true`:** do NOT auto-launch.
 Recommend in one line and stop; the user invokes:
 - EXPANSION / ambitious → "Next: `/plan-ceo-review` to pressure-test scope and find the 10-star product."
-- well-scoped → "Next: `/autoplan` to lock architecture, tests, and edge cases."
+- well-scoped → "Next: `/plan-eng-review` to lock architecture, tests, and edge cases."
 - visual/UX-heavy → "Next: `/plan-design-review` for a visual/UX pass."
 
 **Otherwise**, offer via AskUserQuestion (D<N> format from the preamble):
@@ -673,11 +750,11 @@ ELI10: You just wrote a design doc. The natural next step is a structured review
 catches scope and architecture problems before you build. I can launch it right now, or
 you can run it later yourself.
 Stakes if we pick wrong: skipping review means problems surface mid-build, costing rework.
-Recommendation: the mode-mapped option (`/autoplan` if unsure) because it locks the
+Recommendation: the mode-mapped option (`/plan-eng-review` if unsure) because it locks the
 plan before any code is written.
 Completeness: A=10/10, B=9/10, C=8/10, D=3/10
 Pros / cons:
-A) Run /autoplan now (recommended)
+A) Run /plan-eng-review now (recommended)
   ✅ Locks architecture, tests, and edge cases before a line of code is written
   ❌ Adds ~15 min CC now (human: 1-2 hrs of review compressed)
 B) Run /plan-ceo-review now
@@ -704,3 +781,51 @@ On D, log declined and stop:
 
 The design doc at `~/.gstack/projects/` is automatically discoverable by downstream skills — they will read it during their pre-review system audit.
 
+---
+
+## Before telemetry: confirm this run's design doc
+
+Check the `~/.gstack` copy this run wrote in Phase 5, by its exact path (never the newest file in
+the folder; another session may have written it):
+
+```bash
+GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
+DOC="DESIGN_DOC_PATH"
+case "$DOC" in "$GSTACK_STATE_ROOT"/projects/*-design-*.md|"$GSTACK_STATE_ROOT"/projects/*-memo-*.md) [ -s "$DOC" ] && echo "DESIGN_DOC: ok" || echo "DESIGN_DOC: missing" ;; *) echo "DESIGN_DOC: missing" ;; esac
+P="HOST_PLAN_PATH"
+if [ -s "$DOC" ] && [ -f "$P" ]; then
+  [ "$P" -nt "$DOC" ] && ! cmp -s "$P" "$DOC" && cp "$P" "$DOC" && echo "PLAN_COPY: written through"
+  echo "$P" > "$DOC.plan-copy"
+fi
+```
+
+Replace DESIGN_DOC_PATH with that path, or with nothing if no doc was written. In host plan mode, set HOST_PLAN_PATH to the absolute path of the plan file holding this doc, else nothing; its edits are written through to the doc, the source of truth. After `PLAN_COPY: written through`, rewrite any repo copy from the doc (Phase 5 scan rule). OUTCOME is `success`
+only after `DESIGN_DOC: ok`; otherwise use `abort` if the user ended the session, else `error`
+with FAILED_STEP `design_doc`.
+
+---
+
+## Capture Learnings
+
+If you discovered a non-obvious pattern, pitfall, or architectural insight during
+this session, log it for future sessions:
+
+```bash
+~/.claude/skills/gstack/bin/gstack-learnings-log '{"skill":"office-hours","type":"TYPE","key":"SHORT_KEY","insight":"DESCRIPTION","confidence":N,"source":"SOURCE","files":["path/to/relevant/file"]}'
+```
+
+**Types:** `pattern` (reusable approach), `pitfall` (what NOT to do), `preference`
+(user stated), `architecture` (structural decision), `tool` (library/framework insight),
+`operational` (project environment/CLI/workflow knowledge).
+
+**Sources:** `observed` (you found this in the code), `user-stated` (user told you),
+`inferred` (AI deduction), `cross-model` (both Claude and Codex agree).
+
+**Confidence:** 1-10. Be honest. An observed pattern you verified in the code is 8-9.
+An inference you're not sure about is 4-5. A user preference they explicitly stated is 10.
+
+**files:** Include the specific file paths this learning references. This enables
+staleness detection: if those files are later deleted, the learning can be flagged.
+
+**Only log genuine discoveries.** Don't log obvious things. Don't log things the user
+already knows. A good test: would this insight save time in a future session? If yes, log it.

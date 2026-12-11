@@ -94,6 +94,36 @@ describe('what review_exclude_paths excludes and keeps', () => {
     for (const f of KEPT) expect(read.has(f)).toBe(true);
   }, 120_000);
 
+  // Value: protects=a results manifest the base policy names by file name leaves the reviewers' diff, and stops keeping the
+  //   receipts it lists, while config files under a broader pattern stay; fails_when=a pattern whose last segment is
+  //   manifest.json keeps the manifest as config, the manifest's full-path list keeps the receipts as named-by-code, or a
+  //   package.json or manifest.json matched only by data/** is excluded; why_new=a large eval results PR stopped at
+  //   REVIEW_DIFF_TOO_LARGE on a 1.42 MB manifest its base policy named; seam=bin/gstack-review-plan and git running the printed commands
+  test('a config-named data file is excluded when a pattern names its file name, and kept under a broader pattern', () => {
+    const named = 'docs/bench/run1/results-a/x/manifest.json';
+    const repo = makeFixtureRepo({ prefix: 'gstack-exclude-', baseFiles: { '.gstack/ship-policy.json': policyText(['data/**', 'docs/bench/*/results*/**/manifest.json']) } });
+    repos.push(repo);
+    commit(repo, {
+      [named]: JSON.stringify({ trials: ['data/r1.json', 'data/r2.json'] }) + '\n',
+      'data/r1.json': '{"ok": true}\n',
+      'data/r2.json': '{"ok": false}\n',
+      'data/manifest.json': '{"name": "data"}\n',
+      'data/package.json': '{"scripts": {"postinstall": "node x.js"}}\n',
+      'docs/bench/run1/package.json': '{"name": "bench"}\n',
+    });
+    const p = JSON.parse(plan(repo, ['--json']).out);
+    expect(p.review_exclude.kept_files).toEqual([
+      { path: 'data/manifest.json', reason: 'config' },
+      { path: 'data/package.json', reason: 'config' },
+    ]);
+    expect(p.review_exclude).toMatchObject({ state: 'active', excluded: 3, content: { binary: 0, data: 3, docs: 0, log: 0 } });
+    const mb = mergeBase(repo);
+    const cmds = plan(repo).out.split('\n').filter(l => /^DIFF_(CMD|KEEP): /.test(l)).map(l => l.replace(/^DIFF_(CMD|KEEP): \S+ /, ''));
+    const read = new Set(cmds.flatMap(c => pathsRead(repo, c, mb)));
+    for (const f of [named, 'data/r1.json', 'data/r2.json']) expect(read.has(f)).toBe(false);
+    for (const f of ['data/manifest.json', 'data/package.json', 'docs/bench/run1/package.json']) expect(read.has(f)).toBe(true);
+  }, 120_000);
+
   // Value: protects=the Red Team, the security specialist, the adversarial pass and the outside voice read the same selection
   //   as the plan, including through the fixture-handling command; fails_when=any brief's git diff command (or the embedded
   //   outside-voice diff) shows an excluded file, or a kept file is unreachable from a brief; why_new=task 8 (the fixture
@@ -185,6 +215,7 @@ describe('the base policy read', () => {
     expect(r.err).toContain('POLICY_SOURCE_UNAVAILABLE');
 
     const bad = census([':(icase)receipts/**']);
+    onBase(bad, { '.gstack/ship-policy.json': JSON.stringify({ review_exclude_paths: [':(icase)receipts/**'], review: { panel: 'some' }, min_gstack_version: REVIEW_EXCLUDE_KEY_VERSION }) + '\n' });
     const b = plan(bad);
     expect(b.status).toBe(EXIT.refused);
     expect(b.err).toContain('review_exclude_paths[0]');
@@ -195,9 +226,9 @@ describe('the base policy read', () => {
 
 describe('the kept-file command is bounded by argument bytes', () => {
   // Value: protects=the DIFF_KEEP command stays under the Windows command line however many kept files a pattern has, and a
-  //   disjoint small pattern still applies; fails_when=a pattern whose kept files pass KEEP_ARG_MAX_BYTES is applied, or the plan
-  //   does not say why it was not; why_new=task 10; seam=bin/gstack-review-plan; no_claim=a real Windows launch
-  test('a pattern whose kept files pass the bound is not applied and the plan says why; a disjoint small pattern applies', () => {
+  //   pattern past the bound is never dropped quietly; fails_when=a pattern whose kept files pass KEEP_ARG_MAX_BYTES is applied,
+  //   or skipped while the plan goes on; why_new=task 10, GST-3158; seam=bin/gstack-review-plan; no_claim=a real Windows launch
+  test('a pattern whose kept files pass the bound stops the plan with REVIEW_EXCLUDE_KEEP_TOO_LARGE; without it the small pattern applies', () => {
     const repo = makeFixtureRepo({ prefix: 'gstack-exclude-', baseFiles: { '.gstack/ship-policy.json': policyText(['big/**', 'small/**']) } }); repos.push(repo);
     const long = 'x'.repeat(180);
     for (let k = 0; k < 140; k++) {
@@ -205,8 +236,13 @@ describe('the kept-file command is bounded by argument bytes', () => {
       fs.chmodSync(path.join(repo.work, `big/${long}-${k}.sh`), 0o755);
     }
     commit(repo, { 'big/data.json': '{}\n', 'small/data.json': '{}\n', 'lib/a.js': 'exports.a = 1;\n' });
+    const refused = plan(repo);
+    expect(refused.status).toBe(EXIT.refused);
+    expect(refused.out).not.toContain('REVIEW_EXCLUDE:');
+    expect(refused.err).toMatch(new RegExp(`pattern big/\\*\\* on origin/main@[0-9a-f]{12} keeps 140 matched files in review \\(executable:140\\).*\\(more than ${KEEP_ARG_MAX_BYTES}\\).*\\(REVIEW_EXCLUDE_KEEP_TOO_LARGE\\)`));
+    onBase(repo, { '.gstack/ship-policy.json': policyText(['small/**']) });
     const text = plan(repo).out;
-    expect(text).toMatch(new RegExp(`REVIEW_EXCLUDE: patterns=1/2 .* skipped=big/\\*\\*:kept=140:bytes=\\d+ \\(kept files over ${KEEP_ARG_MAX_BYTES} argument bytes: pattern not applied\\)`));
+    expect(text).toMatch(/REVIEW_EXCLUDE: patterns=1\/1 /);
     const cmd = text.split('\n').find(l => l.startsWith('DIFF_CMD: '))!;
     expect(cmd).toContain("':(top,exclude,glob)small/**'");
     expect(cmd).not.toContain('big/**');
@@ -218,19 +254,37 @@ describe('the review ceiling lines', () => {
   const d = { bytes: 3_500_000, byDir: [['results', 3_000_000], ['src', 500_000]] as Array<[string, number]> };
   // Value: protects=a REVIEW_DIFF_TOO_LARGE stop names the one fix that applies, with JSON a person can paste; fails_when=the
   //   fix ignores where the policy stands or prints a placeholder version; why_new=task 4; seam=tooLargeLine; no_claim=the bytes git reports
-  test('the fix branches on no key, head-only, a skipped pattern and still over, with pasteable JSON at the key version', () => {
+  test('the fix branches on no key, head-only and still over, with pasteable JSON at the key version', () => {
     const json = (line: string) => JSON.parse(line.match(/land (\{.*?\}) in /)![1]!);
     const none = tooLargeLine('ctx', 'batched', d, { state: 'none', base: 'main', source: 'origin/main@abc' }).line;
     expect(json(none)).toEqual({ review_exclude_paths: ['results/**'], min_gstack_version: REVIEW_EXCLUDE_KEY_VERSION });
     expect(none).toContain('then bring main into this branch and rerun once; if it is still over, split the PR');
     const head = tooLargeLine('ctx', 'batched', d, { state: 'head-only', base: 'main', source: 'origin/main@abc', headPatterns: ['results/**'] }).line;
     expect(head).toContain('this branch declares review_exclude_paths, but only the copy on main applies');
-    const skipped = tooLargeLine('ctx', 'batched', d, { state: 'active', base: 'main', source: 'origin/main@abc', record: { patterns: ['results/**'], skipped: [{ pattern: 'results/**', kept: 900, bytes: 40_000 }], excluded: 0 } }).line;
-    expect(skipped).toContain('pattern results/** was not applied: its 900 kept files need 40000 argument bytes');
-    const over = tooLargeLine('ctx', 'batched', d, { state: 'active', base: 'main', source: 'origin/main@abc', floor: '1.300.0.0', record: { patterns: ['receipts/**'], skipped: [], excluded: 12 } }).line;
+    const over = tooLargeLine('ctx', 'batched', d, { state: 'active', base: 'main', source: 'origin/main@abc', floor: '1.300.0.0', record: { patterns: ['receipts/**'], excluded: 12 } }).line;
     expect(over).toContain('still over after excluding 12 files');
     expect(json(over)).toEqual({ review_exclude_paths: ['receipts/**', 'results/**'], min_gstack_version: '1.300.0.0' });
     expect(over).toEndWith('nothing was written (REVIEW_DIFF_TOO_LARGE)');
+  });
+
+  // Value: protects=the printed policy names only folders whose files the policy can exclude (content, never code or
+  //   tests), says split the PR when excludable bytes cannot reach the ceiling, and never asks again for a policy that is
+  //   already landed; fails_when=a code-only folder is suggested, or the active line repeats the landed patterns (#4369);
+  //   why_new=every ceiling case had a content-only top folder; seam=tooLargeLine; no_claim=the policy's consumer checks
+  test('the fix suggests only excludable folders, and says split when the policy cannot get under the ceiling', () => {
+    const json = (line: string) => JSON.parse(line.match(/land (\{.*?\}) in /)![1]!);
+    const codeHeavy = { bytes: 2_378_104, byDir: [['src', 2_029_068], ['docs', 349_036]] as Array<[string, number]>,
+      byFile: [['src/mod0.ts', 676_380], ['src/mod1.ts', 676_357], ['src/mod2.ts', 676_331], ['docs/guide.md', 349_036]] as Array<[string, number]> };
+    const none = tooLargeLine('ctx', 'batched', codeHeavy, { state: 'none', base: 'main', source: 'origin/main@abc' }).line;
+    expect(none).not.toContain('review_exclude_paths');
+    expect(none).toContain('fix: split the PR (largest files: src/mod0.ts');
+    const landed = tooLargeLine('ctx', 'batched', codeHeavy, { state: 'active', base: 'main', source: 'origin/main@abc', record: { patterns: ['src/**'], excluded: 0 } }).line;
+    expect(landed).toContain('still over after excluding 0 files; split the PR');
+    const mixed = { bytes: 3_000_000, byDir: [['src', 1_600_000], ['results', 1_400_000]] as Array<[string, number]>,
+      byFile: [['src/a.ts', 1_600_000], ['results/run.jsonl', 1_400_000]] as Array<[string, number]> };
+    expect(json(tooLargeLine('ctx', 'batched', mixed, { state: 'none', base: 'main', source: 'origin/main@abc' }).line).review_exclude_paths).toEqual(['results/**']);
+    const again = tooLargeLine('ctx', 'batched', mixed, { state: 'active', base: 'main', source: 'origin/main@abc', record: { patterns: ['results/**'], excluded: 0 } }).line;
+    expect(again).toContain('still over after excluding 0 files; split the PR');
   });
 
   // Value: protects=a REVIEW_DIFF_UNREADABLE stop says timeout or git exit, the timeout, and keeps full stderr in a file with
@@ -335,7 +389,7 @@ describe('the receipt binds the selection the reviewers read', () => {
     const doc = (rel: string) => fs.readFileSync(path.join(import.meta.dir, '..', rel), 'utf8').replace(/\s+/g, ' ');
     const claims = {
       help: runBin(repo, 'gstack-ship-receipt', ['--help']).out.replace(/\s+/g, ' '),
-      troubleshooting: doc('docs/troubleshooting.md'),
+      troubleshooting: doc('crew/docs/troubleshooting.md'),
       shipPolicy: doc('docs/ship-policy.md'),
       queue: excludeMismatch({ state: 'none' }, { review_exclude: { digest: expected } } as any, repo.git('rev-parse', 'HEAD'), 'origin/main')!,
     };
@@ -439,7 +493,7 @@ describe('the receipt binds the selection the reviewers read', () => {
     test('an unreadable base policy still refuses a receipt with no digest or an older one', () => {
       for (const basePolicy of [null, ['receipts/**']]) {
         const { repo, body } = shipped(CODE, basePolicy);
-        policyOnBaseOnly(repo, '{ "review_exclude_paths": "receipts/**" }\n');
+        policyOnBaseOnly(repo, '{ "review_exclude_paths": "receipts/**", "review": { "panel": "some" } }\n');
         const b = bind(repo, body);
         expect({ basePolicy, ok: b.ok, code: b.ok ? '' : b.code }).toEqual({ basePolicy, ok: false, code: 'POLICY_INVALID' });
       }
@@ -508,7 +562,7 @@ describe('the receipt binds the selection the reviewers read', () => {
     }, 240_000);
 
     test('an unreadable or malformed base policy still refuses carry', () => {
-      for (const text of [JSON.stringify({ review_exclude_paths: 'receipts/**', min_gstack_version: REVIEW_EXCLUDE_KEY_VERSION }) + '\n', '{ not json\n']) {
+      for (const text of [JSON.stringify({ review_exclude_paths: 'receipts/**', review: { panel: 'some' }, min_gstack_version: REVIEW_EXCLUDE_KEY_VERSION }) + '\n', '{ not json\n']) {
         const { repo, body } = shipped(CODE, null);
         onBase(repo, { '.gstack/ship-policy.json': text });
         const refused = carry(repo, body);
@@ -567,6 +621,23 @@ describe('the receipt binds the selection the reviewers read', () => {
       expect(receiptIn(body).review_exclude!.digest).toBe(now);
     }, 240_000);
 
+    // Value: protects=a base whose list no longer validates writes the fallback record and never carries a receipt whose review
+    //   left a PR file out; fails_when=write drops review_exclude_fallback or carry accepts the narrower review (GST-3399);
+    //   seam=gstack-ship-receipt write and carry; no_claim=the queue's reading of the field
+    test('a base list that is set aside writes the fallback record and refuses carry of the narrower review', () => {
+      const { repo, body } = reviewed();
+      policyOnBaseOnly(repo, policyText(Array.from({ length: 257 }, (_, i) => `data/p${i}/**`)));
+      const w = writeWith(repo, []);
+      expect({ status: w.status, err: w.status === EXIT.ok ? '' : w.err }).toEqual({ status: EXIT.ok, err: '' });
+      const written = receiptIn(path.join(repo.root, 'body-w.md'));
+      expect(written.review_exclude).toBeUndefined();
+      expect(written.review_exclude_fallback!.errors).toEqual(['review_exclude_paths: more than 256 patterns']);
+      repo.git('merge', '-q', '--no-edit', 'origin/main');
+      const refused = carry(repo, body);
+      expect(refused.status).toBe(EXIT.refused);
+      expect(refused.err).toContain('review_exclude changed: recorded=');
+    }, 240_000);
+
     test('a policy edit that changes the selection over the PR files still refuses write, ready and carry', () => {
       const changes: Array<{ name: string; after: string[] }> = [
         { name: 'a new pattern keeps a PR file', after: ['receipts/**', 'lib/**'] },
@@ -597,7 +668,7 @@ describe('the receipt binds the selection the reviewers read', () => {
         expect({ extra, status: w.status }).toEqual({ extra, status: EXIT.fail });
         expect(w.err).toContain('field=review_exclude expected=');
       }
-      policyOnBaseOnly(repo, '{ "review_exclude_paths": "receipts/**" }\n');
+      policyOnBaseOnly(repo, '{ "review_exclude_paths": "receipts/**", "review": { "panel": "some" } }\n');
       const unreadable = writeWith(repo, ['--review-exclude', digest]);
       expect(unreadable.status).toBe(EXIT.refused);
       expect(unreadable.err).toContain('so its review_exclude_paths cannot be read');
@@ -853,6 +924,55 @@ describe('the receipt binds the selection the reviewers read', () => {
       refusedWith(writeWith(again), again, "docs/guide.md at this audit's Prepare snapshot is not the content audit a1 recorded");
       binds(twoAudits({ a1: { 'docs/x.md': '# x\n' }, rereview: true }), 'docs/new.md', '');
     }, 480_000);
+
+    // Value: protects=a re-audit that edits nothing at a base-merge head binds the reviewed digest through the audit it carries,
+    //   while a docs file the PR itself changes after that re-audit still refuses (GST-3260: gbrain #9975 refused RECEIPT_INVALID
+    //   field=review_exclude after audit a1, a base merge that added docs files and moved the policy from 5 to 6 patterns, and a
+    //   no-edit re-audit carrying a1, with no documented way out); fails_when=write stops at the empty re-audit without trying the
+    //   carried audit, reads a docs file only the base merge changed as an unnamed audit file, compares the rebuilt selection only
+    //   against the moved policy's digest, or drops a docs file the PR changed after the last audit; why_new=the GST-1616 rows
+    //   merge a base that adds no file under a pattern, keep the policy, and end on a re-audit with edits; seam=gstack-docs-candidate
+    //   snapshot --run --pre --carry, then gstack-ship-receipt write --review-exclude --docs-post --docs-pre; no_claim=a live /ship run
+    test('the #9975 shape: a no-edit re-audit after a base merge that adds docs files and a pattern binds through the carried audit', () => {
+      const FIVE = ['docs/**', 'test/fixtures/goldens/**', 'receipts/**', 'data/**', 'vendor/**'];
+      const merged = (after: Record<string, string>, reaudit = true) => {
+        const repo = makeFixtureRepo({ prefix: 'gstack-exclude-merged-', baseFiles: { '.gstack/ship-policy.json': policyText(FIVE), 'docs/guides/setup.md': '# setup\n', 'lib/index.js': "exports.k = 'docs/key-files.md';\n" } });
+        repos.push(repo);
+        commit(repo, BRANCH);
+        const reviewed = JSON.parse(plan(repo, ['--json']).out).review_exclude.digest as string;
+        const snapshot = (id: string, out: string, extra: string[] = []) => {
+          const file = path.join(repo.root, out);
+          const s = runBin(repo, 'gstack-docs-candidate', ['snapshot', '--out', file, '--audit-id', id, '--mode', 'edit', '--base', repo.git('rev-parse', 'origin/main'), '--docs', 'docs', '--run', RUN, ...extra]);
+          expect({ status: s.status, err: s.err }).toMatchObject({ status: 0 });
+          return file;
+        };
+        const pre1 = snapshot('a1', 'a1.json');
+        write(repo.work, 'docs/guides/setup.md', '# setup\n\nUpdated by the docs audit.\n');
+        const post1 = snapshot('a1', 'a1-post.json', ['--pre', pre1]);
+        commit(repo, {}, 'docs audit a1');
+        onBase(repo, { '.gstack/ship-policy.json': policyText([...FIVE, 'assets/**']), 'docs/architecture/key-files/commands-2-continued.md': '# commands, continued\n' });
+        const pre = reaudit ? snapshot('a2', 'a2.json') : pre1;
+        const post = reaudit ? snapshot('a2', 'a2-post.json', ['--pre', pre, '--carry', post1]) : post1;
+        if (Object.keys(after).length) commit(repo, after, 'docs edit after the re-audit');
+        return { repo, reviewed, pre, post, body: path.join(repo.root, 'body.md') };
+      };
+      const writeWith = (a: ReturnType<typeof merged>) => writeReceipt(a.repo, a.body, ['--review-exclude', a.reviewed, '--docs-post', a.post, '--docs-pre', a.pre, ...targetedAtHead(a.repo)]);
+      const a = merged({});
+      const w = writeWith(a);
+      expect({ status: w.status, err: w.status === EXIT.ok ? '' : w.err }).toEqual({ status: EXIT.ok, err: '' });
+      expect(w.err + w.out).toContain(`REVIEW_EXCLUDE_DOCS_AUDIT: reviewed=${a.reviewed.slice(0, 12)} `);
+      expect(w.err + w.out).toContain('files=docs/guides/setup.md audits=a1,a2 (');
+      expect(receiptIn(a.body).review_exclude!.digest).not.toBe(a.reviewed);
+      const late = merged({ 'docs/parity.md': '# parity\nedited after the re-audit\n' });
+      const refused = writeWith(late);
+      expect({ status: refused.status, written: fs.existsSync(late.body) }).toEqual({ status: EXIT.fail, written: false });
+      expect(refused.err).toContain(`recorded=${late.reviewed} `);
+      expect(refused.err).toContain("docs/parity.md changed after the snapshot's HEAD");
+      const both = merged({ 'docs/architecture/key-files/commands-2-continued.md': '# commands, continued\nedited by the PR after the base merge\n' }, false);
+      const refusedBoth = writeWith(both);
+      expect({ status: refusedBoth.status, written: fs.existsSync(both.body) }).toEqual({ status: EXIT.fail, written: false });
+      expect(refusedBoth.err).toContain("docs/architecture/key-files/commands-2-continued.md changed after the snapshot's HEAD");
+    }, 360_000);
   });
 });
 

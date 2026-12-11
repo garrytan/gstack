@@ -32,7 +32,7 @@ const scope = section.split('## Scope Challenge\n')[1]?.split('## Review Section
 const assessment = scope.split('### A. Assess the target')[1]?.split('### B. Resolve complexity selectors')[0] ?? '';
 const complexity = scope.split('### B. Resolve complexity selectors')[1]?.split('### C. Resolve findings')[0] ?? '';
 const findings = scope.split('### C. Resolve findings')[1] ?? '';
-const recovery = entry.split('## Recovery routing')[1]?.split('{{EXIT_PLAN_MODE_GATE}}')[0] ?? '';
+const recovery = section.split('## Recovery routing')[1]?.split('{{EXIT_PLAN_MODE_GATE}}')[0] ?? '';
 
 describe('engineering review routing contracts', () => {
   test('the bounded engineering excerpt includes the recovery rules it references', () => {
@@ -158,7 +158,7 @@ describe('engineering review routing contracts', () => {
   test('#3106: an unpersisted review gets no saved credit; /ship names the PERSIST: line or a rerun', () => {
     const ctx = (skillName: string) => ({ skillName, tmplPath: `${skillName}/SKILL.md.tmpl`, host: 'claude', paths: HOST_PATHS.claude } as TemplateContext);
     const ship = compact(generateReviewDashboard(ctx('ship')));
-    expect(ship).toContain('With no Eng Review record, say "no saved Eng Review: run the `PERSIST:` line a read-only eng review printed, or rerun /autoplan"');
+    expect(ship).toContain('With no Eng Review record, say "no saved Eng Review: run the `PERSIST:` line a read-only /plan-eng-review printed, or rerun it"');
     expect(ship).toContain('docs/troubleshooting.md#plan-eng-review-not-persisted');
     expect(generateReviewDashboard(ctx('plan-eng-review'))).not.toContain('PERSIST:');
     const gate = compact(generateExitPlanModeGate(ctx('plan-eng-review')));

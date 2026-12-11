@@ -415,6 +415,14 @@ function check67(ctx: LintContext, r: Reporter): void {
         { fix: 'controls follow the display voice: sentence case here, or tracking 0.04em at most where the display itself is uppercase' });
       continue;
     }
+    if (!displayish(rule) && em != null && em > BODY_TRACK_MAX_EM && (px == null || px < 24) && subject.some((s) => BODY_PROSE_SEL.test(s))) {
+      seen.add(key);
+      r.report('wide-tracking', rule.file, rule.line, `${rule.selector}: body prose tracked ${em3(em)}em${at}`,
+        { fix: 'leave body prose untracked (letter-spacing under 0.05em)' });
+      continue;
+    }
+    const ruleFam = valueOf(ctx, rule.decls, 'font-family') ?? valueOf(ctx, rule.decls, 'font') ?? '';
+    if (!tracked && !smallCaps && isMonoFontValue(ruleFam) && subject.length > 0 && subject.every((s) => ID_CODE_SEL.test(s))) continue;
     const isCaps = upper || smallCaps;
     if ((isCaps && (labelish || smallCaps || tracked || small)) || (tracked && (labelish || small))) {
       seen.add(key);
@@ -422,6 +430,27 @@ function check67(ctx: LintContext, r: Reporter): void {
       r.report('wide-tracking', rule.file, rule.line, `${rule.selector}: ${what}${tracking}${at} in a label role`);
     }
   }
+}
+
+const BODY_PROSE_SEL = /^(?:body|p|dd|blockquote|article|main)$|(?:^|[\s>+~,])\.(?:prose|copy|body|body-text|paragraph|article-body|content)(?=$|[\s>+~,:.[#])/i;
+const ID_CODE_SEL = /(?:^|[-_.])(?:sku|code|serial|identifier|datum|vhf|part[-_]?no|asset[-_]?id)(?:[-_]|$)/i;
+const BODY_TRACK_MAX_EM = 0.05;
+const EXTRA_MONO_FACE = /\b(?:inconsolata|hack|menlo|consolas|monaco|cascadia)\b/i;
+const isMonoFontValue = (fam: string): boolean => MONO_FACE.test(fam) || EXTRA_MONO_FACE.test(fam);
+
+function isAuthenticIdentifierOrShortMono(raw: string, isMono: boolean): boolean {
+  const t = raw.trim();
+  if (!t || t.length > 28) return false;
+  if (!/\s/.test(t) && /\d/.test(t) && /^[A-Z0-9]{1,8}(?:[-_./:][A-Z0-9]{1,8})+$/.test(t)) return true;
+  if (!/\s/.test(t) && t.length <= 16 && /^[A-Z]{2,6}\d[A-Z0-9-]*$/.test(t)) return true;
+  const words = t.split(/[\s/|\u00b7\u2022]+/).filter(Boolean);
+  if (words.length <= 4 && /[:/]/.test(t)) {
+    const hasDigit = /\d/.test(t);
+    const hasShortCode = words.some((w) => /^[A-Z]{2,5}:?$/.test(w) || /^[A-Z0-9]+-[A-Z0-9]+$/.test(w));
+    if (hasDigit || (isMono && words.length <= 3) || (/:\s*[A-Z0-9-]{2,8}$/.test(t) && hasShortCode)) return true;
+  }
+  if (isMono && t.length <= 24 && words.length <= 3) return true;
+  return false;
 }
 
 const CAPS_TAGS = /^(p|span|small|a|li|div|figcaption|td|th|dt|dd|label|time|cite|strong|b|em|button|summary)$/;
@@ -441,11 +470,21 @@ function check67Html(ctx: LintContext, r: Reporter): void {
       const text = textOf(doc, i);
       const letters = text.replace(/[^A-Za-z]/g, '');
       if (letters.length < 5 || capsRatio(text) < 0.95 || /^[A-Z]{2,5}$/.test(text) || /^\(?\s*(CC0|CC BY(-SA|-NC|-ND)*( [0-9.]+)?|PD|GFDL)\b/.test(text)) continue;
-      const decls = styleFor(ctx, cls, t.name);
+      const inlineStyle = getAttr(t.attrs, 'style') || '';
+      const inlineDecls: CssDecl[] = [];
+      if (inlineStyle) {
+        for (const m of inlineStyle.matchAll(/(?:^|;)\s*([a-z-]+)\s*:\s*([^;]+)/gi)) {
+          inlineDecls.push({ prop: m[1].toLowerCase(), value: m[2].trim(), line: t.line });
+        }
+      }
+      const decls = inlineDecls.length ? [...styleFor(ctx, cls, t.name), ...inlineDecls] : styleFor(ctx, cls, t.name);
       const px = fontPx(ctx, decls);
       const em = trackingEm(ctx, decls, px || 16);
       const tracked = em != null && em > TRACKED_EM;
       if (!((px != null && px <= LABEL_PX) || tracked)) continue;
+      const fam = valueOf(ctx, decls, 'font-family') ?? valueOf(ctx, decls, 'font') ?? '';
+      const isMono = isMonoFontValue(fam) || /\bfont-mono\b/.test(cls);
+      if (!tracked && isAuthenticIdentifierOrShortMono(text, isMono)) continue;
       const key = cls || t.name;
       if (seen.has(key)) continue;
       seen.add(key);

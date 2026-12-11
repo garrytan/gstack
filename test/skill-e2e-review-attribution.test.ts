@@ -107,7 +107,7 @@ Write your findings to ${dir}/review-output.md`,
 
     // Extract only Step 0 (base branch detection) from ship/SKILL.md
     // (copying the full 1900-line file causes agent context bloat and flaky timeouts)
-    const fullShipSkill = fs.readFileSync(path.join(ROOT, 'ship', 'SKILL.md'), 'utf-8');
+    const fullShipSkill = fs.readFileSync(path.join(ROOT, 'ship', 'sections', 'preflight.md'), 'utf-8');
     const step0Start = fullShipSkill.indexOf('## Step 0: Detect platform and base branch');
     const step0End = fullShipSkill.indexOf('## Step 1: Pre-flight');
     const shipSection = fullShipSkill.slice(step0Start, step0End > step0Start ? step0End : undefined);
@@ -212,7 +212,7 @@ describeIfSelected('Review Dashboard Via Attribution', ['review-dashboard-via'],
 
     // Extract only the Review Readiness Dashboard section from ship/SKILL.md
     // (copying the full 1900-line file causes agent context bloat and timeouts)
-    const fullSkill = fs.readFileSync(path.join(ROOT, 'ship', 'SKILL.md'), 'utf-8');
+    const fullSkill = fs.readFileSync(path.join(ROOT, 'ship', 'sections', 'preflight.md'), 'utf-8');
     const dashStart = fullSkill.indexOf('## Review Readiness Dashboard');
     const dashEnd = fullSkill.indexOf('\n---\n', dashStart);
     const dashSection = fullSkill.slice(dashStart, dashEnd > dashStart ? dashEnd : undefined);

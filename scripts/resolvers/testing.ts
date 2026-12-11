@@ -6,7 +6,7 @@ import { generateTestValueBar, degradedMessage, REASON_CODES, SWEEP_POINTER, typ
 export function generateTestBootstrap(ctx: TemplateContext): string {
   return `## Test Framework Bootstrap
 
-**Read the project's CLAUDE.md (and TESTING.md if present) FIRST.** If it documents a test command, the project already told you: no detection, no bootstrap. Skip the rest of bootstrap and use that command in Step 5.
+**Read the project's CLAUDE.md (and TESTING.md if present) FIRST.** If it documents a test command, the project already told you: no detection, no bootstrap.${ctx.skillName === 'ship' ? ' Unless \`.gstack/no-legacy-test-upgrade\` exists, check whether either file still carries the exact legacy B6/B7 lines (\`"100% test coverage is the key to great vibe coding"\`, \`"100% test coverage is the goal"\`, or \`"When writing new functions, write a corresponding test"\`): if so, offer the B6/B7 replacement once. Only auto-edit a target if it is a clean, tracked regular file (\`[ -f "$f" ] && [ ! -L "$f" ] && git ls-files --error-unmatch -- "$f" >/dev/null 2>&1 && [ -z "$(git status --porcelain -- "$f")" ]\`); if it is dirty, a symlink, or untracked/ignored, show the replacement as a suggestion only without editing or committing. On accept of an eligible file, commit only the updated doc files per B8; on decline, resolve the exclude path with \`git rev-parse --git-path info/exclude\` (never literal \`.git/info/exclude\`, which fails in linked worktrees/submodules); if that succeeds, create its parent dir, append \`/.gstack/no-legacy-test-upgrade\` if absent, and only then write \`.gstack/no-legacy-test-upgrade\`.' : ''} Skip the rest of bootstrap and use that command in Step 5.
 
 **Otherwise gather markers. Every marker below is EVIDENCE for the question you ask — never a command to run blind.** A marker names the ecosystem and the command to OFFER; it does not prove the command works. Never execute a candidate to "check" it: probing a runner the project never had fails loudly and teaches nothing.
 
@@ -168,27 +168,29 @@ If non-GitHub CI detected → skip CI generation with note: "Detected {provider}
 ### B6. Create TESTING.md
 
 First check: If TESTING.md already exists → read it and update/append rather than overwriting. Never destroy existing content.
+Upgrade check: If TESTING.md still carries the legacy \`"100% test coverage is the key to great vibe coding"\` line and \`.gstack/no-legacy-test-upgrade\` does not exist, offer to replace it with the behavior-first philosophy below. Only auto-edit TESTING.md if it is a clean, tracked regular file (\`[ -f TESTING.md ] && [ ! -L TESTING.md ] && git ls-files --error-unmatch -- TESTING.md >/dev/null 2>&1 && [ -z "$(git status --porcelain -- TESTING.md)" ]\`); if dirty, a symlink, or untracked/ignored, show the replacement as a suggestion only without editing. On accept of an eligible file, commit only the updated doc files per B8; on decline, resolve the exclude path with \`git rev-parse --git-path info/exclude\` (never literal \`.git/info/exclude\`); if that succeeds, create its parent dir, append \`/.gstack/no-legacy-test-upgrade\` if absent, and only then write the decline marker.
 
 Write TESTING.md with:
-- Philosophy: "100% test coverage is the key to great vibe coding. Tests let you move fast, trust your instincts, and ship with confidence — without them, vibe coding is just yolo coding. With tests, it's a superpower."
+- Philosophy: Test observable behavior, invariants, and contracts — not internal implementation. Keep fast behavior/invariant/security unit tests (parsers, auth/privacy boundaries, concurrency/races, state machines, storage invariants) and observable external-boundary assertions (e.g., "at-most-once Stripe debit", "zero messages sent without consent"). Ban post-hoc internal white-box mock choreography (asserting private helper call sequences or counts that break on harmless refactors).
 - Framework name and version
 - How to run tests (the verified command from B5)
-- Test layers: Unit tests (what, where, when), Integration tests, Smoke tests, E2E tests
+- Test layers: Unit (behavior/invariants/security), Headless E2E & integration (API/webhook/CLI/worker with contract-backed local twins), Smoke, Browser E2E (UI only)
 - Conventions: file naming, assertion style, setup/teardown patterns
 
 ### B7. Update CLAUDE.md
 
-First check: If CLAUDE.md already has a \`## Testing\` section → skip. Don't duplicate.
+First check: If CLAUDE.md already has a \`## Testing\` section → skip without duplicating, unless it contains the legacy \`"100% test coverage is the goal"\` or \`"When writing new functions, write a corresponding test"\` lines and \`.gstack/no-legacy-test-upgrade\` does not exist. In that case, offer to replace that legacy expectations list with the expectations below; only auto-edit CLAUDE.md if it is a clean, tracked regular file (\`[ -f CLAUDE.md ] && [ ! -L CLAUDE.md ] && git ls-files --error-unmatch -- CLAUDE.md >/dev/null 2>&1 && [ -z "$(git status --porcelain -- CLAUDE.md)" ]\`); if dirty, a symlink, or untracked/ignored, show the replacement as a suggestion only without editing. On accept of an eligible file, commit only the updated doc files per B8; on decline, resolve the exclude path with \`git rev-parse --git-path info/exclude\` (never literal \`.git/info/exclude\`); if that succeeds, create its parent dir, append \`/.gstack/no-legacy-test-upgrade\` if absent, and only then write the decline marker.
 
 Append a \`## Testing\` section:
 - Run command and test directory
 - Reference to TESTING.md
 - Test expectations:
-  - 100% test coverage is the goal — tests make vibe coding safe
-  - When writing new functions, write a corresponding test
-  - When fixing a bug, write a regression test
-  - When adding error handling, write a test that triggers the error
-  - When adding a conditional (if/else, switch), write tests for BOTH paths
+  - Test observable behavior, invariants, and contracts — test count is not a goal
+  - Keep fast unit tests for parsers, auth/privacy boundaries, concurrency/races, state machines, and storage invariants, plus observable external-boundary assertions (e.g., "at-most-once Stripe debit", "zero messages sent without consent")
+  - Ban post-hoc internal white-box mock choreography (no asserting private helper call sequences or counts that break on harmless refactors)
+  - Route multi-service API/webhook/CLI/worker flows to headless programmatic E2E with contract-backed local twins
+  - When fixing a bug, write a regression test that fails before the fix
+  - When adding error handling or behavior branches, cover each user-visible outcome and failure mode
   - Never commit code that makes existing tests fail
 
 ### B8. Commit
@@ -198,7 +200,7 @@ git status --porcelain
 \`\`\`
 
 Only commit if there are changes. Stage the bootstrap's own files by name (config, test directory, TESTING.md, CLAUDE.md, .github/workflows/test.yml if created); if unrelated edits are already staged, stop and ask before committing:
-\`git commit -m "chore: bootstrap test framework ({framework name})"\`
+\`git commit -m "chore: bootstrap test framework ({framework name})"\` (or \`"chore: update test guidance"\` for a B6/B7 legacy-line upgrade)
 
 ---`;
 }
@@ -217,15 +219,15 @@ Only commit if there are changes. Stage the bootstrap's own files by name (confi
 export type CoverageAuditMode = Extract<TestValueBarMode, 'plan' | 'ship'>;
 
 function generateBaseControl(ctx: TemplateContext): string {
-  return `**Red-first proof.** Apply the value bar's Regression proof to every regression test: the diff at HEAD is the pre-fix code, so run the new test at HEAD before any repair. Then, unless the parent says \`Base control: off\`, run this base control once per regression test in diff order, within a 3-minute total per /ship run (\`Base control budget:\` seconds per test, default 90). Past the total, record "base control unavailable: budget" and report "N of M regression tests got base control". The block is one shell invocation; it installs nothing and runs no build or postinstall.
+  return `**Red-first proof.** Apply the value bar's Regression proof to every regression test: the diff at HEAD is the pre-fix code, so run the new test at HEAD before any repair. Then, unless the parent says \`Base control: off\`, run this base control once per regression test in diff order, within a 3-minute total per /gstack-ship run (\`Base control budget:\` seconds per test, default 90). Past the total, record "base control unavailable: budget" and report "N of M regression tests got base control". The block is one shell invocation; it installs nothing and runs no build or postinstall.
 
 \`\`\`bash
-# Set: BASE = the base branch this /ship run resolved; TEST = the test file; FIXTURES = new
+# Set: BASE = the base branch this /gstack-ship run resolved; TEST = the test file; FIXTURES = new
 # test-only fixtures it imports (repo-relative, may be empty); RUN = the detected
 # runner for one file (e.g. "bun test $TEST"); BUDGET = seconds for this run (default 90).
 ROOT=$(git rev-parse --show-toplevel)
 CTL_TMP=$(mktemp -d "\${TMPDIR:-/tmp}/gstack-base-control.XXXXXX")
-cleanup() { git -C "$ROOT" worktree remove --force "$CTL_TMP/wt" >/dev/null 2>&1; rm -rf "$CTL_TMP"; [ -e "$CTL_TMP" ] && echo "BASE_CONTROL_LEFTOVER: $CTL_TMP (run: git worktree prune)"; }
+cleanup() { git -C "$ROOT" worktree remove --force "$CTL_TMP/wt" >/dev/null 2>&1; rm -r -- "$CTL_TMP" </dev/null; [ -e "$CTL_TMP" ] && echo "BASE_CONTROL_LEFTOVER: $CTL_TMP (run: git worktree prune)"; }
 trap cleanup EXIT INT TERM
 (
   [ -f "$ROOT/package.json" ] || { echo "BASE_CONTROL: unavailable (ecosystem)"; exit 0; }
@@ -399,20 +401,22 @@ ${subheading} E2E Test Decision Matrix
 
 When checking each branch, also determine whether a unit test or E2E/integration test is the right tool:
 
-**RECOMMEND E2E (mark as [→E2E] in the diagram):**
-- Common user flow spanning 3+ components/services (e.g., signup → verify email → first login)
-- Integration point where mocking hides real failures (e.g., API → queue → worker → DB)
-- Auth/payment/data-destruction flows — too important to trust unit tests alone
+**RECOMMEND HEADLESS E2E (mark as [→E2E] (headless) on the diagram branch row):**
+- Multi-service API, webhook, CLI, RPC, or worker flows where mocking hides real failures (e.g., API → webhook → queue → worker → DB, or Stripe/Slack/GitHub/OAuth boundaries)
+- Auth, payment, or data-destruction contracts with observable external-boundary guarantees (e.g., "at-most-once Stripe debit", "zero messages sent without consent")
+- Drive the app programmatically against contract-backed local twins (official local simulators like \`stripe-mock\`, OpenAPI/Pact/WireMock stubs, or ephemeral-port \`127.0.0.1:0\` twins; if the optional \`/digital-twin\` skill is installed in your gstack setup, follow it — Core-only installs can opt in with \`--add-include digital-twin\` when supported by gstack's installer — otherwise stand up the local twin directly without running project-local setup scripts)
+
+**RECOMMEND BROWSER E2E (mark as [→E2E] (browser) on the diagram branch row):**
+- Multi-step UI flows where browser rendering, DOM interaction, or navigation is the contract (e.g., signup → verify → checkout UI, double-click submit); reserve Playwright/Cypress/Capybara for UI journeys
 
 **RECOMMEND EVAL (mark as [→EVAL] in the diagram):**
 - Critical LLM call that needs a quality eval (e.g., prompt change → test output still meets quality bar)
 - Changes to prompt templates, system instructions, or tool definitions
 
-**STICK WITH UNIT TESTS:**
-- Pure function with clear inputs/outputs
-- Internal helper with no side effects
-- Edge case of a single function (null input, empty array)
-- Obscure/rare flow that isn't customer-facing`);
+**STICK WITH FAST BEHAVIOR / INVARIANT UNIT TESTS:**
+- Parsers, serializers, and pure functions with clear inputs/outputs
+- Auth/privacy boundaries, security guards, state machines, concurrency/races, storage invariants, and observable external-boundary assertions
+- Single-function edge cases (null input, empty array) — never post-hoc internal white-box mock choreography asserting private helper call counts or sequences`);
 
   // ── Regression requirement; plan contracts need the review's approval gate ──
   sections.push(mode === 'plan' ? `
@@ -448,17 +452,17 @@ Include BOTH code paths and user flows in the same diagram. Mark E2E-worthy and 
 CODE PATHS                                            USER FLOWS
 [+] src/services/billing.ts                           [+] Payment checkout
   ├── processPayment()                                  ├── [★★★ TESTED] Complete purchase — checkout.e2e.ts:15
-  │   ├── [★★★ TESTED] happy + declined + timeout      ├── [GAP] [→E2E] Double-click submit
-  │   ├── [GAP]         Network timeout                 └── [GAP]        Navigate away mid-payment
-  │   └── [GAP]         Invalid currency
+  │   ├── [★★★ TESTED] happy + declined + timeout      ├── [GAP] [→E2E] (browser) Double-click submit
+  │   ├── [GAP]         Network timeout                 ├── [GAP] [→E2E] (headless) Webhook retry → order sync
+  │   └── [GAP]         Invalid currency                └── [GAP]        Navigate away mid-payment
   └── refundPayment()                                 [+] Error states
       ├── [★★  TESTED] Full refund — :89                ├── [★★  TESTED] Card declined message
       └── [★   TESTED] Partial (non-throw only) — :101  └── [GAP]        Network timeout UX
 
 LLM integration: [GAP] [→EVAL] Prompt template change — needs eval test
 
-COVERAGE: 5/13 paths tested (38%)  |  Code paths: 3/5 (60%)  |  User flows: 2/8 (25%)
-QUALITY: ★★★:2 ★★:2 ★:1  |  GAPS: 8 (2 E2E, 1 eval)
+COVERAGE: 5/12 paths tested (42%)  |  Code paths: 3/5 (60%)  |  User flows: 2/6 (33%)
+QUALITY: ★★★:2 ★★:2 ★:1  |  GAPS: 7 (2 E2E, 1 eval)
 \`\`\`
 
 Legend: ★★★ behavior + edge + error  |  ★★ happy path  |  ★ smoke check
@@ -466,7 +470,9 @@ Legend: ★★★ behavior + edge + error  |  ★★ happy path  |  ★ smoke ch
 
 Avoid bare \`[ ]\` or \`[x]\` in diagrams unless the block includes
 \`Legend: [x] tested | [ ] no test\`. Prefer \`[GAP]\`, \`[★★ TESTED]\`,
-\`[→E2E]\`, \`[→EVAL]\`; keep user-flow markers off code-path rows.
+\`[→E2E]\`, \`[→EVAL]\`; keep user-flow markers off code-path rows and keep
+\`(headless)\` / \`(browser)\` qualifiers on diagram branch rows only (leave the
+Legend line unchanged).
 
 **Fast path:** All paths covered → "${mode === 'ship' ? 'Step 7' : 'Test review'}: All new code paths have test coverage ✓" ${mode === 'plan' ? 'Still check LLM/eval scope and produce the Test Plan Artifact below.' : 'Continue.'}`);
 
@@ -482,7 +488,7 @@ For LLM/prompt changes: check the "Prompt/LLM changes" file patterns listed in C
 Collect the requirements for each GAP and the LLM/eval scope above. Carry forward required proof of approved behavior. Mark new contracts and optional depth choices pending until the decision gate below resolves them. For every proposed test, specify:
 - What test file to create (match existing naming conventions)
 - What the test should assert (specific inputs → expected outputs/behavior)
-- Whether it's a unit test, E2E test, or eval (use the decision matrix)
+- Whether it's a fast behavior/invariant unit test, headless programmatic E2E test (with contract-backed local twin), browser E2E test, or eval (use the decision matrix)
 - Its value card (test value bar above)
 - For regression risks: flag as **CRITICAL** and name the behavior to protect
 
@@ -549,8 +555,8 @@ If test framework detected (or bootstrapped in Step 4):
 - Write the value card as a header comment in each generated or extended test.
 - Prioritize error handlers and edge cases first (happy paths are more likely already tested)
 - Read 2-3 existing test files to match conventions exactly
-- Generate the smallest native test for each path: unit tests for logic, mocking only services unrelated to the behavior under test (integration points where mocking hides real failures go to [→E2E]).
-- For paths marked [→E2E]: generate integration/E2E tests using the project's E2E framework (Playwright, Cypress, Capybara, etc.)
+- Generate the smallest native test for each path: fast behavior/invariant/security unit tests for logic (no post-hoc internal white-box mock choreography), mocking only unrelated services; integration points where mocking hides real failures go to [→E2E].
+- For paths marked [→E2E]: route API/webhook/CLI/RPC/worker flows (\`[→E2E] (headless)\`) to headless programmatic E2E with contract-backed local twins (use \`/digital-twin\` if installed in your gstack setup — Core-only installs can opt in with \`--add-include digital-twin\` when supported by gstack's installer — otherwise stand up the local twin directly without running project-local setup scripts), and use browser frameworks (Playwright, Cypress, Capybara) only for UI journeys (\`[→E2E] (browser)\`).
 - For paths marked [→EVAL]: generate eval tests using the project's eval framework, or flag for manual eval if none exists
 - Write tests that exercise the specific uncovered path with real assertions
 - Run each test. Passes → keep the change and report its path; the parent commits in Step 15.
@@ -636,7 +642,7 @@ Write to \`<PROJECT_DIR>/{user}-{branch}-ship-test-plan-{datetime}.md\` (\`PROJE
 
 \`\`\`markdown
 # Test Plan
-Generated by /ship on {date}
+Generated by /gstack-ship on {date}
 Branch: {branch}
 Repo: {owner/repo}
 

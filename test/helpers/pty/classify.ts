@@ -43,7 +43,7 @@ import { TAIL_SCAN_BYTES, isAutoDecidedVisible, isNativeEditPermissionVisible, i
  * isPermissionDialogVisible callers in classifyVisible).
  */
 export function isProseAUQVisible(visible: string): boolean {
-  const tail = visible.length > 4096 ? visible.slice(-4096) : visible;
+  const tail = (visible.length > 4096 ? visible.slice(-4096) : visible).replace(/\r\n?/g, '\n');
 
   // Pattern 1: 2+ distinct lettered options at line starts. Allow leading
   // whitespace or `❯` cursor before the marker. PTY may collapse multiple
@@ -94,6 +94,34 @@ export function isProseAUQVisible(visible: string): boolean {
     if (boldBulletHits >= 3) return true;
   }
 
+  // Pattern 3b: bulleted sequential lettered options (`-A)`, `-B)`, `-C)`
+  // or `- A)`, `- B)`, `- C)`) preceded by a real question mark in the stem.
+  // Strip PTY private-mode residue (`[?25l`/`[?25h`), Claude Code's idle
+  // footer (`? for shortcuts`), and URL query strings so non-question summaries
+  // at an idle prompt do not satisfy the '?' gate.
+  const stemClean = stripPtyResidue(tail)
+    .replace(/\x1b?\[\?[\d;]*[a-zA-Z]/g, '')
+    .replace(/\?[ \t]*for[ \t]*shortcuts/gi, '')
+    .replace(/https?:\/\/\S+/gi, '');
+  if (/\?/.test(stemClean)) {
+    const bulletedLetterRe = /(?:^|[\n\s:;.,?)])[-*•][ \t]*([A-Z])\)/g;
+    let expected = 0;
+    let firstIdx = -1;
+    let bm: RegExpExecArray | null;
+    while ((bm = bulletedLetterRe.exec(stemClean)) !== null) {
+      const code = bm[1]!.charCodeAt(0) - 65;
+      if (code === 0) {
+        expected = 1;
+        firstIdx = bm.index;
+      } else if (code === expected) {
+        expected++;
+        if (expected >= 3 && firstIdx >= 0 && /\?/.test(stemClean.slice(0, firstIdx + 1))) {
+          return true;
+        }
+      }
+    }
+  }
+
   // Pattern 4/5: collapsed-form prose AUQ. stripAnsi removes the
   // cursor-positioning escapes that render option newlines + inter-word
   // spaces, so "Reply with A, B, or C" arrives as "ReplywithA,B,orC" and
@@ -102,18 +130,22 @@ export function isProseAUQVisible(visible: string): boolean {
   // plan-design smoke + floor timeout bytes). Detect via two INDEPENDENT
   // signals that must BOTH hold — the corroboration is what separates a real
   // AUQ from incidental report prose that happens to mention a recommendation:
-  //   (1) a reply-instruction matched space-insensitively OR a recommendation
-  //       marker, AND
+  //   (1) a reply/pick/waiting-for-answer instruction matched space-insensitively
+  //       OR a recommendation marker, AND
   //   (2) 2+ distinct A-D letter markers each punctuated by ) : or ( anywhere
   //       in the tail.
   // A single 'B)' + the word "recommendation", or a comma-only collapsed
   // "ReplywithA,B,orC" with no )/:/( punctuation on the letters, both stay
   // false — the two-signal contract is pinned by unit tests.
+  const squished = tail.replace(/\s+/g, '');
   const replyOrRec =
     /reply\s*(?:with)?\s*[A-D]/i.test(tail) ||
-    /reply(?:with)?[A-D]/i.test(tail.replace(/\s+/g, '')) ||
+    /reply(?:with)?[A-D]/i.test(squished) ||
     /\bRecommendation\s*:/i.test(tail) ||
-    /\(recommended\)/i.test(tail);
+    /\(recommended\)/i.test(tail) ||
+    /\b(?:[Pp]ick|[Cc]hoose)\s+[A-D]\b/.test(tail) ||
+    /(?:^|[^a-zA-Z])(?:[Pp]ick|[Cc]hoose)[A-D](?=[.,;:)\s]|or[A-D]|$)/.test(squished) ||
+    /wait(?:ing)?foryour(?:answer|reply|response|choice)/i.test(squished);
   if (replyOrRec) {
     const collapsedLetterRe = /\b([A-D])[):(]/g;
     const collapsedHits = new Set<string>();

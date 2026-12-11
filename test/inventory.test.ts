@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { discoverTemplates } from '../scripts/discover-skills';
-import { DISPATCHES, LEDGER_PATH, ROOT_KEY, SHARED_KEYS, SHARED_PARTS, evidenceRef, installReason, inventoryKeys, keyOf, validateEntry, validateLedger } from '../lib/inventory';
+import { DISPATCHES, LEDGER_PATH, ROOT_KEY, SHARED_KEYS, SHARED_PARTS, docsProblems, evidenceRef, installReason, inventoryKeys, keyOf, renderSkillsEvidence, validateEntry, validateLedger } from '../lib/inventory';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin', 'gstack-inventory');
@@ -19,7 +19,7 @@ afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 const codes = (key: string, entry: unknown) => validateEntry(key, entry).map(p => p.code);
 const run = (args: string[]) => spawnSync(BIN, args, { cwd: ROOT, encoding: 'utf8', timeout: 120_000 });
 
-const VERDICT = { sources: ['gstack-evals run r9 results.json'], models: ['claude-opus-5-5', 'gpt-6.1-sol'], prompt: 'preset', scope: 'the full procedure, told', masked: true };
+const VERDICT = { sources: ['gstack-evals run r9 results.json'], models: ['claude-opus-5-5', 'gemini-4-neon'], prompt: 'preset', scope: 'the full procedure, told', masked: true };
 const NEW_UNTESTED = { status: 'untested', reason: 'catches missed migrations', plan: 'test/fixtures/skill-evals/demo/tasks.json', owner: 'GSTA-168', measure_by: '2026-12-01' };
 
 describe('the key list', () => {
@@ -55,7 +55,7 @@ describe('the ledger covers every key and validates', () => {
     const backlog: string[] = JSON.parse(fs.readFileSync(path.join(ROOT, 'test', 'fixtures', 'inventory-grandfathered.json'), 'utf8')).keys;
     for (const key of backlog) expect([key, ledger.parts[key]?.grandfathered]).toEqual([key, true]);
     for (const [key, row] of Object.entries<any>(ledger.parts)) if (row.grandfathered) expect(backlog).toContain(key);
-    for (const key of ['careful', 'freeze', 'guard', 'unfreeze', 'cso']) expect(ledger.parts[key].status).toBe('safety');
+    for (const key of ['careful', 'freeze', 'guard', 'unfreeze']) expect(ledger.parts[key].status).toBe('safety');
     for (const key of ['capy-skill', 'capy-factory']) expect(ledger.parts[key]).toMatchObject({ status: 'untested', plan: 'none' });
   });
 
@@ -99,8 +99,33 @@ describe('the per-status schema', () => {
     const { sources, ...noSources } = VERDICT;
     expect(codes('a', { status: 'helps', ...noSources })).toEqual(['LEDGER_SOURCES_MISSING']);
     expect(codes('a', { status: 'helps', ...VERDICT, sources: [] })).toEqual(['LEDGER_SOURCES_MISSING']);
+    expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-opus-5-5', 'gemini-4-neon'] })).toEqual([]);
+    expect(codes('a', { status: 'helps', ...VERDICT, models: ['google/gemini-4-neon', 'particle-1'] })).toEqual([]);
+    expect(codes('a', { status: 'helps', ...VERDICT, models: ['gpt-6.2-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
+    expect(codes('a', { status: 'helps', ...VERDICT, models: ['gpt-6.1-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
+    expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-opus-5-5', 'gpt-6.1-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
+    expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-opus-5-5', 'gpt-6.2-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
+    // Grandfathered backlog flag alone cannot admit new Sol measurements; only pre-cutoff dated evidence passes.
+    expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, models: ['gpt-6.2-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
+    expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, sources: ['wiki/board/2026-12-06-new-results'], models: ['gpt-6.2-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
+    expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, sources: ['wiki/board/2026-11-08-frozen-results'], models: ['gpt-6.2-sol'] })).toEqual([]);
+    expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, sources: ['wiki/board/2026-11-08-frozen-results', 'gstack-evals run r9 results.json'], models: ['gpt-6.2-sol'] })).toEqual([]);
+    expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, sources: ['docs/evals/ship-panel-plain-reads-results.md'], models: ['gpt-6.2-sol'] })).toEqual([]);
+    expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, sources: ['docs/evals/ship-panel-plain-reads-results.md', 'gstack-evals run r42'], models: ['claude-opus-5-5', 'gpt-6.1-sol'] })).toEqual([]);
+    expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, sources: ['wiki/board/2026-11-08-frozen-results', 'wiki/board/2026-12-06-new-results'], models: ['gpt-6.2-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
+    expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, sources: ['docs/evals/new-undated-results.md'], models: ['gpt-6.2-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
+    expect(codes('a', { status: 'helps', ...VERDICT, sources: ['docs/evals/ship-panel-plain-reads-results.md'], models: ['gpt-6.2-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
+    expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, sources: ['wiki/board/2026-11-08-frozen-results'], models: ['claude-opus-5-5', 'gpt-6.1-sol', 'particle-1'] })).toEqual([]);
+    // Colon- and slash-prefixed model IDs normalize consistently so Sol and Haiku/Sonnet cannot slip into the low-cost slot.
+    expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-opus-5-5', 'openai:gpt-6.2-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
+    expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-opus-5-5', 'openrouter:openai/gpt-6.2-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
+    expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-opus-5-5', 'openai:gpt-6.2-sol:custom'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
+    expect(codes('a', { status: 'helps', ...VERDICT, models: ['google:gemini-4-neon', 'particle-1'] })).toEqual([]);
+    expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-opus-5-5', 'claude-haiku-5-5:free'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
     expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-haiku-5-5'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
+    expect(validateEntry('a', { status: 'helps', ...VERDICT, models: ['claude-haiku-5-5'] })[0]!.message).toContain('claude-opus-5-5 or gemini-4-neon');
     expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-opus-5-5', 'claude-sonnet-5-5'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
+    expect(codes('a', { status: 'helps', ...VERDICT, models: ['gemini-4-neon', 'claude-haiku-5-5'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
     expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-opus-5-5', 'particle-1', 'deepseek-v4.1-flash'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
     expect(codes('a', { status: 'helps', ...VERDICT, prompt: 'sdk-stub' })).toEqual(['LEDGER_PROMPT_NOT_PRESET']);
     expect(codes('a', { status: 'hurts', ...VERDICT, scope: '', r48: { verdict: 'KEEP', ref: 'x' } })).toEqual(['LEDGER_SCOPE_MISSING']);
@@ -226,5 +251,75 @@ describe('bin/gstack-inventory', () => {
   test('the real ledger passes --check', () => {
     const r = run(['--check']);
     expect(r.status, r.stderr).toBe(0);
+  });
+});
+
+describe('docs/inventory.md and docs/skills.md follow the ledger', () => {
+  const TABLE = ['# Skills', '', '| Skill | Your specialist | What they do |', '|-------|----------------|--------------|',
+    '| [`/alpha`](#alpha) | **A** | Does `a\\|b` things. |', '| [`/gstack-beta`](#beta) | **B** | Guards. |', '| [`/gone`](#gone) | **G** | Deleted. |',
+    '| | | |', '| **Group** | | |', '', '## `/alpha`', '| not | the | table |'].join('\n');
+
+  test('the Evidence column: plain-word status after Skill, "no row" for an unknown key, empty on spacer and group rows, idempotent', () => {
+    const parts: any = { alpha: { status: 'no-effect' }, beta: { status: 'safety' } };
+    const out = renderSkillsEvidence(TABLE, parts);
+    expect(out.split('\n').slice(2, 9)).toEqual([
+      '| Skill | Evidence | Your specialist | What they do |', '|-------|----------|----------------|--------------|',
+      '| [`/alpha`](#alpha) | no difference | **A** | Does `a\\|b` things. |', '| [`/gstack-beta`](#beta) | safety | **B** | Guards. |',
+      '| [`/gone`](#gone) | no row | **G** | Deleted. |', '| | | | |', '| **Group** | | | |']);
+    expect(out).toContain('## `/alpha`\n| not | the | table |');
+    expect(renderSkillsEvidence(out, parts)).toBe(out);
+    expect(renderSkillsEvidence(out, { ...parts, alpha: { status: 'helps' } })).toContain('| [`/alpha`](#alpha) | helps | **A** |');
+    expect(renderSkillsEvidence('no table here\n', parts)).toBe('no table here\n');
+    const added = out.replace('| [`/gstack-beta`](#beta) | safety | **B** | Guards. |', '| [`/gstack-beta`](#beta) | **B** | Guards. |');
+    expect(renderSkillsEvidence(added, parts)).toBe(out);
+  });
+
+  test('a ledger change the docs do not show fails --check until bin/gstack-inventory rewrites both', () => {
+    const dir = fixtureTree(path.join(tmp, 'docs-stale'), grandfathered);
+    fs.writeFileSync(path.join(dir, 'docs/skills.md'), TABLE.replace('/gone', '/alpha').replace('(#gone)', '(#alpha)'));
+    expect(run(['--root', dir]).status).toBe(0);
+    expect(fs.readFileSync(path.join(dir, 'docs/skills.md'), 'utf8')).toContain('| [`/gstack-beta`](#beta) | safety | **B** |');
+    const fresh = run(['--root', dir, '--check']);
+    expect(fresh.status, fresh.stderr).toBe(0);
+    const ledgerFile = path.join(dir, LEDGER_PATH);
+    const ledger = JSON.parse(fs.readFileSync(ledgerFile, 'utf8'));
+    ledger.parts.beta = { status: 'untested', grandfathered: true, plan: 'none' };
+    fs.writeFileSync(ledgerFile, JSON.stringify(ledger, null, 2));
+    const stale = run(['--root', dir, '--check']);
+    expect(stale.status).toBe(1);
+    expect(stale.stderr).toContain('beta: docs/inventory.md shows safety where docs/inventory/evidence.json says untested');
+    expect(stale.stderr).toContain('(INVENTORY_DOC_STALE)');
+    expect(stale.stderr).toContain('(SKILLS_DOC_STALE)');
+    expect(run(['--root', dir]).status).toBe(0);
+    const again = run(['--root', dir, '--check']);
+    expect(again.status, again.stderr).toBe(0);
+  });
+
+  test('a skill edit alone does not stale docs/inventory.md: token counts and ranks are not compared', () => {
+    const dir = fixtureTree(path.join(tmp, 'docs-tokens'), grandfathered);
+    expect(run(['--root', dir]).status).toBe(0);
+    fs.appendFileSync(path.join(dir, 'alpha/SKILL.md'), 'more text\n'.repeat(200));
+    const ledger = JSON.parse(fs.readFileSync(path.join(dir, LEDGER_PATH), 'utf8'));
+    expect(docsProblems(dir, ledger, inventoryKeys(dir))).toEqual([]);
+  });
+});
+
+describe('docs/cut-skills.md', () => {
+  const page = fs.readFileSync(path.join(ROOT, 'docs/cut-skills.md'), 'utf8');
+  const rows = page.split('\n').filter(l => /^\| `\/[a-z-]+`/.test(l));
+  const ledger = JSON.parse(fs.readFileSync(path.join(ROOT, LEDGER_PATH), 'utf8'));
+
+  test('every deleted skill is really gone, has no ledger row, and links its gstack-evals result', () => {
+    expect(rows.map(r => /`\/([a-z-]+)`/.exec(r)![1])).toEqual(['cso', 'investigate']);
+    for (const row of rows) {
+      const name = /`\/([a-z-]+)`/.exec(row)![1]!;
+      expect(fs.existsSync(path.join(ROOT, name)), name).toBe(false);
+      expect(ledger.parts[name], name).toBeUndefined();
+      expect(row, name).toContain('https://github.com/garrytan/gstack-evals/blob/');
+    }
+  });
+
+  test('docs/skills.md links the page from its Evidence legend', () => {
+    expect(fs.readFileSync(path.join(ROOT, 'docs/skills.md'), 'utf8')).toContain('](cut-skills.md)');
   });
 });

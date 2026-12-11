@@ -22,6 +22,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { withFileLock } from './spend-ledger';
+import type { RunOwner } from './ship-run-record';
 import { resolveStateRoot } from './state-root';
 import { resultLine, type ResultCodeName } from './result-codes';
 import { capyDriveFolder } from './autoplan-checkpoint';
@@ -46,12 +47,13 @@ export const MAX_CHAIN_DEPTH = 3;
 export const SEGMENTS: Record<string, string> = { '1': '22', '9': '11.5', '12': '22' };
 export const DEFAULT_TAIL = 2_000_000;
 /**
- * The cap an observe-mode /ship subagent metering its own task row (--reading-from task) gets when it names none:
- * R70's 100M stop-and-look line. Single-run /ship subagent rows on 2026-11-03 (GSTA crew and FOUN-4/14/71, n=9):
- * p50 64M, p90 92M; the one past 100M (485M) was a subagent reused for five runs.
+ * The cap an observe-mode /ship run metering its own counter (its thread's own jam, --reading-from own, or a task row) gets when it names none:
+ * R70's stop-and-look line, 50M since Capy's token counts read about half from 2026-11-15 (it was 100M). Single-run /gstack-ship
+ * subagent rows on 2026-11-03, on the old count (GSTA crew and FOUN-4/14/71, n=9): p50 64M, p90 92M; the one past 100M
+ * (485M) was a subagent reused for five runs.
  */
-export const SUBAGENT_DEFAULT_CAP = 100_000_000;
-const DIFF_REVIEW_STEP: Record<string, string> = { review: '9', 'review-fix-check': '9', 'design-review-lite': '9', 'adversarial-review': '11', 'codex-review': '11' };
+export const SUBAGENT_DEFAULT_CAP = 50_000_000;
+const DIFF_REVIEW_STEP: Record<string, string> = { review: '9', 'review-fix-check': '9', 'design-review-lite': '9', 'adversarial-review': '11', 'edge-case-audit': '11', 'codex-review': '11' };
 
 export type MeterKind = 'capy' | 'claude' | 'estimate';
 export interface MeterContract { version: 1; meter: MeterKind; unit: string; host_field: string; scope: 'thread' | 'session' | 'run'; descendants: boolean }
@@ -70,7 +72,7 @@ export interface Reservation {
   starts?: Array<{ token: string; at: string }>;
 }
 /** One observation: the run's totals at a program's end, and the readers it dispatched when it measured them. */
-export interface Note { step: string; label?: string; at: string; used: number; credits?: number; readers?: { n: number; tokens: number; credits?: number } }
+export interface Note { step: string; label?: string; at: string; used: number; credits?: number; readers?: { n: number; tokens: number; credits?: number }; calls?: number }
 export interface Sample { id: string; kind: 'step' | 'dispatch'; epoch: number; prior: number; projected: number; actual: number }
 export interface Handoff {
   n: number; sha: string; file: string; from: string; to: string; sub_cap: number; reservation: string; reading_at: number | null;
@@ -102,6 +104,14 @@ export interface Ledger {
   /** tree: the reading is the root thread's counter (a subagent cannot read its own jam id), so every cost line carries TREE_METER. */
   meter_scope?: 'tree';
   stopped?: { at: string; reason: string; step: string; next: string }; closed_at?: string;
+  /** The checkout the run ships and the harness it runs under (GST-3546): lib/ship-run-live.ts stops counting an ended or dead run as open. */
+  checkout?: string; owner?: RunOwner;
+  /** Where the 100-minute clock starts (lib/ship-clock.ts): created_at, or the resume after a time stop. */
+  clock_from?: string;
+  /** The run a later start on the same record opened instead of re-attaching this one (GST-4109); resume clears it. */
+  superseded_by?: string;
+  /** The /ship run id whose preflight opened the checkout's run record right after this ledger's start (GST-4132, lib/ship-run-live.ts bindPreflightLedger). */
+  ship_run?: string;
 }
 
 /** A refusal: exit 2 for usage and validation (stderr), exit 3 for a stop. */
@@ -123,13 +133,18 @@ export function parseStep(raw: string | undefined, flag = '--step'): string {
   throw usageError(`${flag} '${raw ?? ''}' is not a ship step id; valid: ${SHIP_STEPS.join(', ')}; fix: use a step number from ship/SKILL.md.tmpl`);
 }
 
-export type Next = { kind: 'step'; step: string } | { kind: 'dispatch'; roles: string[] };
+export type Next = { kind: 'step'; step: string } | { kind: 'dispatch'; roles: string[]; entries?: string[] };
+/**
+ * `--next <step>` or `dispatch:<roles>`; `role*k` stands for the k slice readers of one sliced reader (lib/review-slices.ts), each
+ * priced and reserved as one reader. `entries` keeps the listed items when one is sliced, so admission never splits a slice set.
+ */
 export function parseNext(raw: string | undefined): Next {
   if (raw?.startsWith('dispatch:')) {
-    const roles = raw.slice('dispatch:'.length).split(',').filter(Boolean);
+    const entries = raw.slice('dispatch:'.length).split(',').filter(Boolean);
+    const roles = entries.flatMap(r => { const m = /^(.+)\*([1-8])$/.exec(r); return m ? Array<string>(Number(m[2])).fill(m[1]!) : [r]; });
     const bad = roles.filter(r => !(DISPATCH_ROLES as readonly string[]).includes(r));
-    if (roles.length === 0 || bad.length) throw usageError(`--next '${raw}' names unknown roles (${bad.join(', ') || 'none given'}); valid: ${DISPATCH_ROLES.join(', ')}; fix: list the plan's roles, e.g. dispatch:specialist,red-team`);
-    return { kind: 'dispatch', roles };
+    if (roles.length === 0 || bad.length) throw usageError(`--next '${raw}' names unknown roles (${bad.join(', ') || 'none given'}); valid: ${DISPATCH_ROLES.join(', ')}, each optionally *<slices 1-8> for a reader gstack-review-dispatch pass sliced into that many slice readers; fix: list the plan's roles, e.g. dispatch:specialist,red-team or dispatch:specialist,adversarial-native*3`);
+    return { kind: 'dispatch', roles, ...(roles.length !== entries.length ? { entries } : {}) };
   }
   return { kind: 'step', step: parseStep(raw, '--next') };
 }
@@ -359,7 +374,7 @@ function writePrivate(file: string, text: string): void {
 
 export function writeLedger(ledger: Ledger, env: NodeJS.ProcessEnv = process.env): void {
   writePrivate(ledger.file, JSON.stringify(ledger, null, 2) + '\n');
-  if (ledger.record) writeRecordBlock(ledger.record, ledger);
+  if (ledger.record && !ledger.superseded_by) writeRecordBlock(ledger.record, ledger);
   mirrorRun(ledger, env);
 }
 

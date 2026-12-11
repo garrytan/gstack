@@ -43,9 +43,9 @@ function tmpPage(html: string, name = 'index.html'): string {
   return file;
 }
 
-/** A temporary tree: each key is a relative path (parent directories are created), each value the file's text. */
+/** A temporary tree: each key is a relative path (parent directories are created), each value the file's text. Its root is the real path, as the lint walks real paths. */
 function tmpTree(files: Record<string, string>): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'design-lint-tree-'));
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'design-lint-tree-')));
   tmpDirs.push(dir);
   for (const [rel, text] of Object.entries(files)) {
     fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
@@ -272,7 +272,7 @@ describe('design-lint: the copy tier', () => {
 <script>window.addEventListener('scroll', () => {}); alert('hi'); showAlert(1);</script></body></html>`;
 
   const CLEAN = `<!doctype html><html lang="en"><head><title>Ledgerline: close the books in 2 days</title>
-<meta name="description" content="Close faster."><meta property="og:image" content="/og.png"><link rel="icon" href="/favicon.svg">
+<meta name="description" content="Close faster."><meta property="og:image" content="https://ledgerline.example/og.png"><link rel="icon" href="/favicon.svg">
 <style>.hero{min-height:100vh;min-height:100dvh;transition: transform .4s var(--ease-out)} .w{width:100%}</style></head>
 <body><a href="#main">Skip to content</a><a href="#pricing">Pricing</a><nav><a href="/" aria-current="page">Home</a><a href="/pricing">Pricing</a></nav>
 <main id="main"><h1>Close the books in 2 days, not 9</h1><p>Teams at Halvorsen Freight cut month-end by 47.2%. Save 20% yearly. 100% open source. 30-day refund.</p><img src="x.png" alt=""></main>
@@ -314,6 +314,8 @@ describe('design-lint: the copy tier', () => {
     expect(copy(CLEAN)).toEqual([]);
     const pretext = fs.readFileSync(path.join(ROOT, 'design-html', 'vendor', 'pretext.js'), 'utf-8');
     expect(copy(CLEAN.replace('</body>', `<script type="module">${pretext}</script></body>`))).toEqual([]);
+    const embed = fs.readFileSync(path.join(ROOT, 'design-html', 'vendor', 'pretext-embed.html'), 'utf-8').replace('PRETEXT_BUNDLE', () => pretext);
+    expect(copy(CLEAN.replace('</body>', `${embed}</body>`))).toEqual([]);
   });
 
   test('every copy-tier id is a lint rule; each but the shell check is a grep-detectable catalog entry whose fix the lint prints', () => {

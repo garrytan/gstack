@@ -96,7 +96,7 @@ describe('/health does NOT surface ptyToken', () => {
     const ctx = stubRouteContext({
       browserManager: {
         isHealthy: () => true, probeActiveTab: async () => ({ id: 1, responsive: true }),
-        getConnectionMode: () => 'launched', getTabCount: () => 1,
+        getConnectionMode: () => 'launched', getTabCount: () => 1, isPublicOnly: () => false,
       } as any,
       terminal: { readPort: () => 4242, grantToken: async () => true, restartSession: async () => true },
     });

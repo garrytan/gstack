@@ -1,3 +1,15 @@
+## Preflight: Brain Context, Aside Research & Prerequisite Skill Offer
+
+Run these startup context steps (after target selection and Preamble) before **Review preparation** below.
+
+{{BRAIN_PREFLIGHT}}
+
+{{ASIDE_RESEARCH}}
+
+{{BENEFITS_FROM}}
+
+---
+
 ## Review preparation
 
 Follow the blocks below in order after startup. Confidence Calibration and
@@ -155,7 +167,7 @@ Put the problem and file:line in the native fields. Offer 2–3 options, includi
 do-nothing when reasonable; Outside Voice retains its four-option menu.
 Each option must explain human/CC effort, risk and maintenance. Tie the
 recommendation to the engineering preferences; prefer complete coverage when
-extra CC effort is marginal. Make the header and every label final before saving:
+extra CC effort is marginal. If an option narrows requested scope, drops data sources, or adds an unrequested restriction, state its cost in results/coverage and never mark it `(recommended)` unless a concrete named harm sits beside that pick. Make the header and every label final before saving:
 within the host's stated length limits, or under 5 words each when none are stated.
 Put details in descriptions.
 
@@ -308,7 +320,7 @@ changes or write findings into the plan yet.
 - **Search check:** For each new architectural pattern, infrastructure component
    or concurrency approach, research built-ins, current practice and pitfalls
    through Aside (entrypoint readiness), one read-only request per pattern.
-   Prompt file text (create, write and send it with the Web research runs in Aside blocks in SKILL.md):
+   Prompt file text (create, write and send it with the "Web research runs in Aside" blocks above):
    `{framework} {pattern} built-in, {pattern} best practice {current year}, and {framework} {pattern} pitfalls. Reply with up to 8 bullets, each with its source URL.`
 
    If Aside is unavailable, use host WebSearch for these queries. With neither,
@@ -398,7 +410,7 @@ deferred or pending, with D-number or answer) for each finding.
 Evaluate:
 * System/component boundaries, dependencies and coupling.
 * Data flow, bottlenecks, scaling and single points of failure.
-* Security: auth, data access and API boundaries.
+* Security: auth, data access, API boundaries, and concrete harms (public exposure, unauthorized external sends, secret leaks, destructive actions, account risk); never invent holds on vague caution or treat sending the user's own/internal records to configured AI model endpoints for analysis as public exposure (still flag product code exposing private data publicly, leaking secrets, or sending end-user data to unauthorized third parties).
 * Key flows needing ASCII diagrams in plans/code.
 * One realistic production failure per new path/integration; does the plan handle it?
 * **Distribution architecture:** New artifacts' build, publish and update paths; included or deferred CI/CD.
@@ -511,7 +523,7 @@ Option C records accepted implementation scope; still do not edit product code.
 After Approval readiness passes, follow this finish sequence using the reference
 sections below; those references are not another review cycle.
 
-For recovery or changed outputs, use the entrypoint's **Recovery routing**.
+For recovery or changed outputs, use the entrypoint's **Recovery routing** (full details below in this section).
 Reuse a successful Review Log only for unchanged saved outputs; changed outputs
 must pass steps 1–4 again.
 
@@ -533,8 +545,8 @@ must pass steps 1–4 again.
    A substantive change follows
    **Recovery routing → Late change or missing work** before navigation resumes.
 6. **Finish.** Run Learning hooks, including gated Brain Calibration Write-Back;
-   then return to the entrypoint's Section self-check and read-only EXIT PLAN MODE GATE in
-   every host mode. Only after both pass, run success telemetry and cache refresh;
+   then complete Section self-check and this section's read-only EXIT PLAN MODE GATE in
+   every host mode below. Only after both pass, run success telemetry and cache refresh below;
    call ExitPlanMode only in host plan mode.
 
 ### Output reference — review body
@@ -633,11 +645,11 @@ In finish step 5, offer applicable routes from the published dashboard:
   interactions in the diagram/findings).
 - **B) Run /plan-ceo-review:** optionally, an unreviewed significant product change
   (new user-facing features, changed direction or substantial scope expansion).
-- **C) Ready to implement — run /ship when done**
+- **C) Ready to implement — run /gstack-ship when done**
 
 Flag stale CEO/design reviews from contradictory assumptions or significant commit
 drift. If no further review is needed or `skip_eng_review: true`, state
-"All relevant reviews complete. Run /ship when ready."
+"All relevant reviews complete. Run /gstack-ship when ready."
 
 AskUserQuestion with only the applicable options. This is **navigation only**:
 copy the working plan's task prerequisites, dependencies and execution order
@@ -659,3 +671,37 @@ per preamble; use Capture Learnings below for other discoveries. Never log twice
 **Calibration gate status:** No supported preamble/config produces `BRAIN_CALIBRATION_WRITEBACK`. Skip unless that source explicitly enables it. Personal trust/MCP availability cannot enable it; never set it yourself.
 
 {{BRAIN_WRITE_BACK}}
+
+---
+
+## Recovery routing
+
+At every STOP or failed check, use this route; do not restart.
+
+**Paused question:** Wait for its actual answer without completion telemetry or ExitPlanMode.
+Handle a remedy answer under **Record the answer**; handle a selector answer at
+its menu. A call with no result that the user may have seen is still pending; do not resend it.
+
+**Repairable write/read failure:** Stop before the dependent question or output.
+Use that step's stated recovery, then repeat its full Read-back verification.
+If no recovery is specified or it fails, follow **Blocked outcome**. Never turn
+a failed permitted save into a chat-only success.
+
+**Late change or missing work:** Return to the affected review stage; new or
+reopened choices use Decision procedure. Refresh affected tests, tasks,
+dependencies and parallelization. Repeat Approval readiness, then Required
+outputs steps 1–4 for changed outputs before choosing navigation again. Unchanged saved outputs
+may reuse their successful Review Log. If a final gate discovers stale evidence,
+follow **Blocked outcome** first; then resume here.
+
+**Blocked outcome:** Stop the review and report `BLOCKED`, the missing path/work, actual attempts and what is needed to resume. Label complete chat-only output **not persisted**; it supplies no saved-review or completion credit. If startup values and a permitted telemetry command are available, run **Telemetry (run last)** once with `OUTCOME=error` and the actual `ERROR_MESSAGE`/`FAILED_STEP`. Do not call ExitPlanMode. Resume at the failed step using Recovery routing.
+
+**Report-back outcome:** The caller forbids the report file or required Review Log. Present Required outputs steps 1 and 4 as **not persisted**; skip navigation, Read-back, the EXIT PLAN MODE GATE and ExitPlanMode. Run permitted **Telemetry (run last)** with `OUTCOME=success`. Report `DONE` and `PERSISTED: no`; the last line is `PERSIST: ` plus the filled `gstack-review-log` command for the caller to run. No saved-review credit until then.
+
+{{EXIT_PLAN_MODE_GATE}}
+
+After the gate passes: **Telemetry (run last)** once with `OUTCOME=success`, then cache refresh. Make no further working-plan or approval changes between verification and exit.
+
+{{BRAIN_CACHE_REFRESH}}
+
+After success telemetry and cache dispatch, call ExitPlanMode for the selected next step only when the host is in plan mode. Outside plan mode, finish the review in the current conversation; do not call ExitPlanMode.

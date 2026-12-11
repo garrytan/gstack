@@ -18,7 +18,7 @@ function generateSpecialistSelection(ctx: TemplateContext): string {
   const isShip = ctx.skillName === 'ship';
   const stepSel = isShip ? '9.1' : '4.5';
   const stepMerge = isShip ? '9.2' : '4.6';
-  const nextStep = isShip ? 'Step 9.3 (cross-review dedup)' : 'Step 4.8 (adversarial review), then Step 5';
+  const nextStep = isShip ? 'Step 9.3 (cross-review dedup)' : 'Step 4.8 (edge-case audit), then Step 5';
   return `## Step ${stepSel}: Review Army — Specialist Dispatch
 
 ### Detect stack and scope
@@ -35,9 +35,7 @@ STACK=""
 [ -f Cargo.toml ] && STACK="\${STACK}rust "
 [ -f pubspec.yaml ] && STACK="\${STACK}dart "
 echo "STACK: \${STACK:-unknown}"
-DIFF_BASE=$(git merge-base origin/<base> HEAD)
-DIFF_LINES=$(git diff "$DIFF_BASE" --numstat | awk '{n+=$1+$2} END {print n+0}')
-echo "DIFF_LINES: $DIFF_LINES"
+${isShip ? 'DIFF_BASE=$(git merge-base origin/<base> HEAD)\nDIFF_LINES=$(git diff "$DIFF_BASE" --numstat | awk \'{n+=$1+$2} END {print n+0}\')\necho "DIFF_LINES: $DIFF_LINES"' : 'DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD 2>/dev/null || true)\nif [ -n "$DIFF_BASE" ] && _TOP=$(git rev-parse --show-toplevel 2>/dev/null) && _DIFF_NAMES=$(git -C "$_TOP" -c core.quotePath=false diff "$DIFF_BASE" --name-only) && _DIFF_STAT=$(git -C "$_TOP" diff "$DIFF_BASE" --numstat); then\n  _UNTRACKED=$(git -C "$_TOP" -c core.quotePath=false ls-files --others --exclude-standard)\n  CHANGED_PATHS=$(printf \'%s\\n%s\\n\' "$_DIFF_NAMES" "$_UNTRACKED" | awk \'NF && !seen[$0]++\' | paste -sd, -)\n  _TRACKED_LINES=$(printf \'%s\\n\' "$_DIFF_STAT" | awk \'{if ($1=="-"||$2=="-") n+=1; else n+=$1+$2} END {print n+0}\')\n  _UNTRACKED_LINES=0; while IFS= read -r -d "" f; do _FP="$_TOP/$f"; if [ -L "$_FP" ]; then _UNTRACKED_LINES=$((_UNTRACKED_LINES + 1)); elif [ -f "$_FP" ]; then _L=$(awk \'END{print NR}\' "$_FP" 2>/dev/null || echo 0); _UNTRACKED_LINES=$((_UNTRACKED_LINES + _L)); fi; done < <(git -C "$_TOP" ls-files -z --others --exclude-standard)\n  DIFF_LINES=$((_TRACKED_LINES + _UNTRACKED_LINES))\n  echo "DIFF_LINES: $DIFF_LINES"\n  echo "CHANGED_PATHS: $CHANGED_PATHS"\n  if [ -x ' + ctx.paths.binDir + '/gstack-review-precision ] && _SEL=$(' + ctx.paths.binDir + '/gstack-review-precision select --diff-base "$DIFF_BASE" --scope "SCOPE_AUTH=${SCOPE_AUTH:-false}" --scope "SCOPE_BACKEND=${SCOPE_BACKEND:-false}" --scope "SCOPE_FRONTEND=${SCOPE_FRONTEND:-false}" --scope "SCOPE_MIGRATIONS=${SCOPE_MIGRATIONS:-false}" --scope "SCOPE_API=${SCOPE_API:-false}" --scope "SCOPE_STATE_MACHINE=${SCOPE_STATE_MACHINE:-unknown}"); then\n    _PROD_L=$(printf \'%s\' "$_SEL" | sed -n \'s/.*"prodDiffLines":\\([0-9][0-9]*\\).*/\\1/p\')\n    _TEST_L=$(printf \'%s\' "$_SEL" | sed -n \'s/.*"testDiffLines":\\([0-9][0-9]*\\).*/\\1/p\')\n    [ -n "$_PROD_L" ] && echo "PROD_DIFF_LINES: $_PROD_L"\n    [ -n "$_TEST_L" ] && echo "TEST_DIFF_LINES: $_TEST_L"\n    printf \'%s\\n\' "$_SEL"\n  else\n    echo "PROD_DIFF_LINES: $DIFF_LINES"\n    echo "TEST_DIFF_LINES: 0"\n  fi\nelse\n  echo "DIFF_BASE: unavailable"\nfi'}
 # Detect test framework
 TEST_FW=""
 { [ -f jest.config.ts ] || [ -f jest.config.js ]; } && TEST_FW="jest"
@@ -55,7 +53,7 @@ echo "TEST_FW: \${TEST_FW:-unknown}"
 ${ctx.paths.binDir}/gstack-specialist-stats 2>/dev/null || true
 \`\`\`
 
-### Select specialists
+${isShip ? `### Select specialists
 
 Select specialists from the scope signals above.
 
@@ -63,7 +61,7 @@ Select specialists from the scope signals above.
 1. **Testing** — read \`${ctx.paths.skillRoot}/review/specialists/testing.md\`
 2. **Maintainability** — read \`${ctx.paths.skillRoot}/review/specialists/maintainability.md\`
 
-**If DIFF_LINES < 50:** Skip all specialists except State Machines (item 9 decides it). Print: "Small diff ($DIFF_LINES lines) — specialists skipped." Continue to Step ${stepMerge} with the ${isShip ? 'core/design-lite' : 'core'} findings and an empty or State Machines-only specialist list, then the parent's Exploratory QA step and ${nextStep}. Small diffs skip fan-out, never the parent-owned smoke probes or core shared-code checks.
+**If DIFF_LINES < 50:** Skip all specialists except State Machines (item 9 decides it). Print: "Small diff ($DIFF_LINES lines) — specialists skipped." Continue to Step ${stepMerge} with the core/design-lite findings and an empty or State Machines-only specialist list, then the parent's Exploratory QA step and ${nextStep}. Small diffs skip fan-out, never the parent-owned smoke probes or core shared-code checks.
 
 **Conditional (dispatch when its scope signal is true):**
 3. **Security** — if SCOPE_AUTH=true, OR if SCOPE_BACKEND=true AND DIFF_LINES > 100. Read \`${ctx.paths.skillRoot}/review/specialists/security.md\`
@@ -72,7 +70,25 @@ Select specialists from the scope signals above.
 6. **API Contract** — if SCOPE_API=true. Read \`${ctx.paths.skillRoot}/review/specialists/api-contract.md\`
 7. **Design** — if SCOPE_FRONTEND=true. Use the existing design review checklist at \`${ctx.paths.skillRoot}/review/design-checklist.md\` and run the mechanical pass at the top of that checklist (the user-installed design detector, when present) before the LLM items
 8. **Simplification** — if DIFF_LINES > 100. Read \`${ctx.paths.skillRoot}/review/specialists/simplification.md\`. Advisory-only lens: hunts unrequested structure (hand-rolled stdlib, one-implementation abstractions, dependencies duplicating platform features), never coverage.
-9. **State Machines** — if SCOPE_STATE_MACHINE is true or unknown: read \`${ctx.paths.skillRoot}/review/specialists/state-machines.md\`, run \`${ctx.paths.binDir}/gstack-state-matrix outfile\`, Read the file it prints, write the full output there, then run \`${ctx.paths.binDir}/gstack-state-matrix check <file>\` on it.
+9. **State Machines** — if SCOPE_STATE_MACHINE is true or unknown: read \`${ctx.paths.skillRoot}/review/specialists/state-machines.md\`, run \`${ctx.paths.binDir}/gstack-state-matrix outfile\`, Read the file it prints, write the full output there, then run \`${ctx.paths.binDir}/gstack-state-matrix check <file>\` on it.` : `### Select specialists
+
+Right-size dispatch to concrete risk triggers on the changed files. Use the \`gstack-review-precision select\` output printed in the scope step above (or rerun it with those printed \`DIFF_LINES\`, \`CHANGED_PATHS\`, and \`SCOPE_*\` values); if the helper is absent, apply these rules directly:
+
+**Lean default (single-pass inline — 0 subagents):** Standalone \`/review\` runs single-pass inline by default at every diff size (no automatic \`PROD_DIFF_LINES >= 100\`, \`DIFF_LINES > 200\` \`cross-cutting\`, or \`DIFF_LINES > 300\` fanout). Without an explicit opt-in flag (\`--army\`, \`--deep\`, \`--all-specialists\`, \`--<specialist>\`, \`"full review"\`, \`"structured review"\`, or \`"P1 gate"\`), \`gstack-review-precision select\` returns \`reviewMode: "single-pass-inline"\` and \`edgeCaseAuditMode: "inline"\`. Dispatch \`0\` specialists (\`Dispatching 0 specialists: none.\`), apply any printed \`focus hints\` inline during Step 4, and run Step 4.8 edge-case audit inline in the main thread (0 subagent spawns).
+
+**Opt-in Review Army (\`--army\` / \`--deep\` / \`--all-specialists\` / \`--<specialist>\` / \`"full review"\` / \`"structured review"\` / \`"P1 gate"\`):** Pass the matching flag (\`--army\` is an exact alias of \`--deep\`; \`--all-specialists\`; or \`--force <name>\`, which exits 2 naming valid specialists on unknown input) to \`gstack-review-precision select\`. Pure docs diffs \`<= 200\` lines still dispatch \`0\` specialists unless forced; otherwise dispatch the matched specialists below in parallel.
+
+**If DIFF_LINES < 50:** Skip all specialists except State Machines (item 9 decides it). Print: "Small diff ($DIFF_LINES lines) — specialists skipped." Continue to Step ${stepMerge} with the core findings and an empty or State Machines-only specialist list, then the parent's Exploratory QA step and ${nextStep}. Small diffs skip fan-out, never the parent-owned smoke probes or core shared-code checks.
+
+1. **Testing** — non-doc code diff \`>= 50\` lines under \`--army\`/\`--deep\` (or \`--testing\`). Read \`${ctx.paths.skillRoot}/review/specialists/testing.md\`
+2. **Maintainability** — opt-in advisory only (\`--maintainability\` or \`--all-specialists\`; \`blocking: no\`). Read \`${ctx.paths.skillRoot}/review/specialists/maintainability.md\`
+3. **Security** — if SCOPE_AUTH=true or auth/token/session/secret/permission/shell/guard/policy/webhook paths changed (on \`DIFF_LINES > 300\`, also if SCOPE_BACKEND=true). Read \`${ctx.paths.skillRoot}/review/specialists/security.md\`
+4. **Performance** — only if query/cache/pool/worker/queue/stream/database/repository/store/loader/search/perf hot-path files changed (not generic SCOPE_BACKEND or SCOPE_FRONTEND). Read \`${ctx.paths.skillRoot}/review/specialists/performance.md\`
+5. **Data Migration** — if SCOPE_MIGRATIONS=true or migration/schema/SQL paths changed. Read \`${ctx.paths.skillRoot}/review/specialists/data-migration.md\`
+6. **API Contract** — if SCOPE_API=true or route/controller/handler/schema/OpenAPI/GraphQL/RPC paths changed. Read \`${ctx.paths.skillRoot}/review/specialists/api-contract.md\`
+7. **Design** — if SCOPE_FRONTEND=true or UI/component/CSS/HTML paths changed under \`--army\`/\`--deep\` (or \`--design\`). Use the existing design review checklist at \`${ctx.paths.skillRoot}/review/design-checklist.md\` and run the mechanical pass at the top of that checklist (the user-installed design detector, when present) before the LLM items
+8. **Simplification** — advisory-only (\`blocking: no\`): only if non-doc code \`DIFF_LINES > 300\` (or \`--simplification\`). Read \`${ctx.paths.skillRoot}/review/specialists/simplification.md\`. Advisory-only lens: hunts unrequested structure (hand-rolled stdlib, one-implementation abstractions, dependencies duplicating platform features), never coverage.
+9. **State Machines** — if \`SCOPE_STATE_MACHINE=true\` or state-machine/transition/workflow paths changed (on \`DIFF_LINES > 300\`, also if \`SCOPE_STATE_MACHINE=unknown\`; on \`DIFF_LINES <= 300\`, \`unknown\` alone does NOT dispatch State Machines unless \`--state-machines\` or \`--all-specialists\` is passed): read \`${ctx.paths.skillRoot}/review/specialists/state-machines.md\`, run \`${ctx.paths.binDir}/gstack-state-matrix outfile\`, Read the file it prints, write the full output there, then run \`${ctx.paths.binDir}/gstack-state-matrix check <file>\` on it.`}
 
 ### Adaptive gating
 
@@ -85,7 +101,8 @@ For each conditional specialist that passed scope gating, read the \`gstack-spec
 **Force flags:** \`--<specialist>\` (e.g. \`--simplification\`) or \`--all-specialists\` in the prompt force-includes it.
 
 Print the selection:
-"Dispatching N specialists: [names]. Skipped: [names] (scope not detected). Gated: [names] (0 findings in N+ reviews)."`;
+"Dispatching N specialists: [names]. Skipped: [names] (scope not detected). Gated: [names] (0 findings in N+ reviews)."${isShip ? '' : `
+Only names go on that line. In opt-in multi-agent mode (\`--army\`/\`--deep\`/\`--all-specialists\`) when DIFF_LINES > 200, name \`cross-cutting\` there too (it counts in N) and dispatch it after the others return, as Cross-Cutting Defensive Review dispatch below says.`}`;
 }
 
 /**
@@ -95,7 +112,9 @@ Print the selection:
  * `$RANGE_BASE` reference there would silently fall back to the whole branch.
  */
 function diffBase(ctx: TemplateContext): string {
-  return ctx.skillName === 'ship' ? 'DIFF_BASE=<diff-base>' : 'DIFF_BASE=$(git merge-base origin/<base> HEAD)';
+  return ctx.skillName === 'ship'
+    ? 'DIFF_BASE=<diff-base>'
+    : 'DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD)';
 }
 
 function generateSpecialistDispatch(ctx: TemplateContext): string {
@@ -131,7 +150,7 @@ ${LEARNINGS_VERDICT}
 
 If learnings are found, include them: "Past learnings for this domain: {learnings}"
 
-4. **Defensive framing (Security specialist and the Red Team below only).** Begin the prompt with:
+4. **Defensive framing (Security specialist and the ${ctx.skillName === 'ship' ? 'Red Team' : 'Cross-Cutting Defensive Review'} below only).** Begin the prompt with:
 "${DEFENSIVE_REVIEW_FRAMING}"
 and replace its full-diff command with: "${fixtureSummaryMode(ctx.skillName === 'ship')}"
 Every other specialist, including Testing, reads the full diff with fixtures.${ctx.skillName === 'ship' ? ' In that command `<exclude>` is the `:(top,exclude,glob)` items on the reader\'s `DIFF_CMD:` line (the base policy\'s review_exclude_paths), empty when it has none; gstack-review-dispatch fills it.' : ''}
@@ -287,11 +306,11 @@ Core shared-code savings never enter this footer; explain any overlap once in th
 #### 7. Save specialist activity
 
 Compile a \`specialists\` object for ${persistRef}.
-${isShip ? 'For each specialist' : 'For DIFF_LINES < 50, keep `specialists: {}` (or `state-machines` alone when it dispatched); do not manufacture per-specialist scope records. Otherwise record each considered specialist'} (testing, maintainability, security, performance, data-migration, api-contract, design, simplification, state-machines, red-team):
+${isShip ? 'For each specialist' : 'For DIFF_LINES < 50, keep `specialists: {}` (or `state-machines` alone when it dispatched); do not manufacture per-specialist scope records. For single-pass-inline small low-risk diffs (< 100 prod lines, < 500 total), keep `specialists: {}`. Otherwise record each considered specialist'} (testing, maintainability, security, performance, data-migration, api-contract, design, simplification, state-machines, ${isShip ? 'red-team' : 'cross-cutting'}):
 - If dispatched: \`{"dispatched": true, "findings": N, "critical": N, "informational": N}\`
 - If skipped by scope: \`{"dispatched": false, "reason": "scope"}\`
 - If skipped by gating: \`{"dispatched": false, "reason": "gated"}\`
-- If not applicable (e.g., red-team not activated): omit from the object
+- If not applicable (e.g., ${isShip ? 'red-team' : 'cross-cutting'} not activated): omit from the object
 
 Count only findings that specialist actually returned, before deduplication.
 Advisory findings COUNT in the stats \`findings\` field, not its defect counts.
@@ -312,30 +331,30 @@ function generateRedTeam(ctx: TemplateContext): string {
   const isShip = ctx.skillName === 'ship';
   const stepMerge = isShip ? '9.2' : '4.6';
   const fixFirstRef = isShip ? 'Step 9.3 dedup, then Step 9.4 Fix-First' : 'Step 5 Fix-First';
-  return `### Red Team dispatch (conditional)
+  return `### ${isShip ? 'Red Team' : 'Cross-Cutting Defensive Review'} dispatch (conditional)
 
-**Activation:** Only if DIFF_LINES > 200 OR any specialist produced a CRITICAL finding.
+**Activation:** Only if ${isShip ? 'DIFF_LINES > 200' : 'in opt-in multi-agent mode (`--army`/`--deep`/`--all-specialists`/`--cross-cutting`) with DIFF_LINES > 200'} OR any specialist produced a CRITICAL finding.
 
 If activated, dispatch one more subagent via the Agent tool (pass ${FOREGROUND_IF_AVAILABLE} — foreground; subagents default to background since ${CC_BACKGROUND_DEFAULT_SINCE}; ${BACKGROUND_RECOVERY})
 
-The Red Team subagent receives:
-1. The red-team checklist path \`${ctx.paths.skillRoot}/review/specialists/red-team.md\` (it reads the file)
+The ${isShip ? 'Red Team' : 'cross-cutting defensive'} subagent receives:
+1. The ${isShip ? 'red-team' : 'cross-cutting'} checklist path \`${ctx.paths.skillRoot}/review/specialists/cross-cutting.md\` (it reads the file)
 2. The merged specialist findings from Step ${stepMerge}, one line each (so it knows what was already caught)
 3. The git diff command
 
-Prompt, after the defensive framing and fixture handling from item 4 of the specialist dispatch: "You are a red team reviewer. The code has already been reviewed by N specialists
+Prompt, after the defensive framing and fixture handling from item 4 of the specialist dispatch: "You are an independent cross-cutting defensive code reviewer. The code has already been reviewed by N specialists
 who found the following issues: {merged findings summary}. Your job is to find what they
-MISSED. Read the checklist at {red-team checklist path}, list changed files with \`${diffBase(ctx)} && git diff --name-status "$DIFF_BASE"${ctx.skillName === 'ship' ? '<list-exclude>' : ''}\`, read them as that fixture handling says, and look for gaps.
+MISSED. Read the checklist at ${isShip ? '{red-team checklist path}' : '{cross-cutting checklist path}'}, list changed files with \`${diffBase(ctx)} && git diff --name-status "$DIFF_BASE"${ctx.skillName === 'ship' ? '<list-exclude>' : ''}\`, read them as that fixture handling says, and look for gaps.
 Output findings as JSON objects (same schema as the specialists), or \`NO FINDINGS\` alone, the expected result when they missed nothing. Focus on cross-cutting
 concerns, integration boundary issues, and failure modes that specialist checklists
 don't cover."
 
-Tag Red Team findings \`"specialist":"red-team"\`.
+Tag ${isShip ? 'Red Team' : 'cross-cutting'} findings \`"specialist":"${isShip ? 'red-team' : 'cross-cutting'}"\`.
 Add them to the original specialist outputs and rerun stages 1–8 of Step ${stepMerge}
 before ${fixFirstRef}; do not boost or count the earlier findings twice.
 
-If the Red Team returns NO FINDINGS, note: "Red Team review: no additional issues found."
-If the Red Team fails or times out, confirm it stopped and record its review as incomplete, just as for other specialists. ${isShip ? "Return to the parent's Exploratory QA step, then dedup and persistence; Step 9.4 cannot certify missing dispatched coverage as completed or clean." : 'Continue independent Step 4.7 QA and Step 4.8 adversarial review; Step 5.8 cannot certify missing dispatched coverage as completed or clean.'}`;
+If the ${isShip ? 'Red Team' : 'cross-cutting subagent'} returns NO FINDINGS, note: "${isShip ? 'Red Team' : 'Cross-cutting defensive'} review: no additional issues found."
+If the ${isShip ? 'Red Team' : 'cross-cutting subagent'} fails or times out, confirm it stopped and record its review as incomplete, just as for other specialists. ${isShip ? "Return to the parent's Exploratory QA step, then dedup and persistence; Step 9.4 cannot certify missing dispatched coverage as completed or clean." : 'Continue independent Step 4.7 QA and Step 4.8 edge-case audit; Step 5.8 cannot certify missing dispatched coverage as completed or clean.'}`;
 }
 
 export function generateReviewArmy(ctx: TemplateContext): string {

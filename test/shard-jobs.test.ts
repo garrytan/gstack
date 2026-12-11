@@ -442,7 +442,7 @@ describe('per-file test and expect() counts from bun JUnit', () => {
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   }, 60_000);
 
-  // Value: protects=the Trunk Flaky Tests feed (GST-1859): --junit-dir keeps every child's bun JUnit report, failures included, without touching verdicts, counts or the stream; fails_when=the report is dropped with the sandbox, a child overwrites another's file, a retry-style child (no testCounts) gains counts, a failing write changes the outcome, or --junit-dir is accepted outside --ci-run; seam=scripts/test-free-shards.ts runFreeShard; no_claim=what Trunk does with the files
+  // Value: protects=the opt-in --junit-dir output contract: --junit-dir keeps every child's bun JUnit report, failures included, without touching verdicts, counts or the stream; fails_when=the report is dropped with the sandbox, a child overwrites another's file, a retry-style child (no testCounts) gains counts, a failing write changes the outcome, or --junit-dir is accepted outside --ci-run; seam=scripts/test-free-shards.ts runFreeShard; no_claim=downstream JUnit consumers
   test('--junit-dir keeps each real child\'s JUnit report, failures included, and changes no verdict', async () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-shard-junit-')));
     const errors = spyOn(console, 'error').mockImplementation(() => {});
@@ -480,7 +480,8 @@ describe('per-file test and expect() counts from bun JUnit', () => {
       const base = ['--ci-run', 'plan.json', '--shard', '1', '--result', 'r.json'];
       expect(parseCliOptions([...base, '--junit-dir', 'junit']).junitDir).toBe('junit');
       expect('junitDir' in parseCliOptions(base)).toBe(false);
-      expect(() => parseCliOptions(['--junit-dir', 'junit'])).toThrow('--junit-dir applies only to --ci-run');
+      expect(() => parseCliOptions(['--junit-dir', 'junit'])).toThrow('--junit-dir applies only to --ci-run or --quick');
+      expect(parseCliOptions(['--quick', '--junit-dir', 'junit']).junitDir).toBe('junit');
       expect(() => parseCliOptions([...base, '--junit-dir'])).toThrow('Missing path for --junit-dir');
     } finally { errors.mockRestore(); fs.rmSync(root, { recursive: true, force: true }); }
   }, 60_000);

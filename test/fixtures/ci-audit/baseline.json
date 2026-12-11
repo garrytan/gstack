@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "recorded_at": "2026-12-04",
+  "description": "Committed baseline of existing High/Critical static ci-audit findings on main. New High/Critical findings not listed here fail test/ci-audit-self.test.ts.",
+  "entries": {
+    "CI-03c:.github/workflows/evals.yml:jobs.slices-report:name-save-this-pr-s-verified-judge-and-e2e-results": {
+      "check": "CI-03c",
+      "severity": "high",
+      "reason": "Existing cross-attempt eval receipt handoff cache key; tracked for future artifact migration."
+    }
+  }
+}

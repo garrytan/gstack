@@ -1,0 +1,21 @@
+{
+  "name": "gstack",
+  "version": "1.0.1",
+  "description": "Installer plugin for gstack: detects when ./setup has not been run yet at session start and provides /gstack:gstack-setup.",
+  "author": {
+    "name": "gstack",
+    "url": "https://github.com/garrytan/gstack"
+  },
+  "homepage": "https://github.com/garrytan/gstack",
+  "repository": "https://github.com/garrytan/gstack",
+  "license": "MIT",
+  "keywords": [
+    "gstack",
+    "workflow",
+    "code-review",
+    "qa",
+    "browser",
+    "shipping",
+    "devtools"
+  ]
+}

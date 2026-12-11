@@ -1,5 +1,5 @@
 /**
- * release-cadence: when stable moves, and the daily check's decision (docs/releases.md#the-daily-check).
+ * release-cadence: when stable moves, and the daily check's decision (crew/docs/release-cut.md#the-daily-check).
  * Garry, 2026-11-06 (R74): "make sure anything important makes it to stable as frequently as once a day
  * and as infrequently as once a week".
  *

@@ -63,7 +63,10 @@ describe('empty find must not fall through to cwd (#2483)', () => {
     expect(rendered).toContain('gstack-context-recovery');
     const script = fs.readFileSync(path.join(ROOT, 'bin', 'gstack-context-recovery'), 'utf-8');
     expect(script.split('xargs ls -t').length - 1).toBe(0);
-    expect(script.split('xargs -r ls -t').length - 1).toBe(2);
+    expect(script.split('xargs -0 -r ls -t --').length - 1).toBe(2);
+    const codexScript = fs.readFileSync(path.join(ROOT, 'bin', 'gstack-codex-session-import'), 'utf-8');
+    expect(codexScript.split('xargs ls -t').length - 1).toBe(0);
+    expect(codexScript.split('xargs -0 -r ls -t --').length - 1).toBe(1);
   });
 
   test('live helper: empty checkpoints dir yields NO checkpoint, not a cwd file', () => {

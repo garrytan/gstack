@@ -52,6 +52,45 @@ describe('gstack-review-plan', () => {
     expect(plan.status).toBe(0);
     expect(plan.stdout).toContain('REVIEW_PLAN: class=docs pass=1 next=full dispatches=0 numbers=no');
   });
+  // Value: protects=R51's one reviewer on a tests-only diff at the CLI /ship runs; fails_when=it prints dispatches=0 or any reader but the batched Testing one;
+  //   why_new=HARN-1 (harness-evals#425, GST-2547): a test getting a scripted clock planned zero readers; seam=gstack-review-plan on a real repo; no_claim=what the reader finds
+  test('a tests-only diff plans one batched Testing reader (R51)', () => {
+    const r = run(repo({ 'test/clock.test.ts': "import { test, expect, setSystemTime } from 'bun:test';\ntest('clock', () => { setSystemTime(new Date(0)); expect(Date.now()).toBe(0); setSystemTime(); });\n" }), []);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('REVIEW_PLAN: class=tests pass=1 next=full dispatches=1 numbers=no');
+    expect(r.stdout.split('\n').filter(l => l.startsWith('DISPATCH: '))).toEqual(['DISPATCH: specialist batched effort=medium checklists=testing']);
+  });
+  // Value: protects=an iOS UI change plans by risk instead of failing closed to the full panel, while Apple permissions still plan
+  //   full; fails_when=gstack-diff-scope prints SCOPE_ERROR=unmatched for .swift, or Info.plist reads as plain UI; why_new=GST-3041:
+  //   ghome#32, a 55-line SwiftUI copy change, got 5 readers and a coverage audit; seam=gstack-review-plan on a real repo;
+  //   no_claim=what the readers find
+  test('a SwiftUI change plans light, not the fail-closed panel; an Info.plist edit plans gate (GST-3041)', () => {
+    const view = 'import SwiftUI\nstruct ReviewView: View {\n  var body: some View { Text("Saved") }\n}\n';
+    const ui = { 'App/Review/ReviewView.swift': view, 'App/Home/SettingsView.swift': view, 'App/AppModel.swift': 'final class AppModel {}\n', 'Tests/GHomeTests/HealthSyncTests.swift': 'import XCTest\n' };
+    const light = run(repo(ui), []);
+    expect(light.stdout).not.toContain('DEPTH_ERROR');
+    expect(light.stdout).toMatch(/^REVIEW_DEPTH: light /m);
+    expect(light.stdout).toMatch(/^REVIEW_PLAN: class=code /m);
+    const plist = run(repo({ ...ui, 'App/Info.plist': '<plist><dict><key>NSAllowsArbitraryLoads</key><true/></dict></plist>\n' }), []);
+    expect(plist.stdout).toMatch(/^REVIEW_CLASS: gate .*auth paths/m);
+    expect(plist.stdout).toMatch(/^REVIEW_DEPTH: full /m);
+    const client = run(repo({ ...ui, 'App/Client.swift': 'final class Client {\n  func load(_ r: URLRequest) async throws -> Data { try await URLSession.shared.data(for: r).0 }\n}\n' }), []);
+    expect(client.stdout).toMatch(/^REVIEW_DEPTH: full .*risk:security/m);
+  });
+  // Value: protects=an iOS PR that writes or deletes users' files on the device, or reads their calendars, plans full even when it
+  //   also touches Markdown and tests, while a SwiftUI view that reads a UserDefaults setting stays light; fails_when=the Swift
+  //   user-data rules stop reaching gstack-review-plan; why_new=GST-3052: ghome#10 (spill files written and deleted) and ghome#31
+  //   (calendar choices, read through EventKit) planned light (GSTA-601); seam=gstack-review-plan on a real repo; no_claim=what the readers find
+  test('a Swift diff that writes and deletes spill files, or reads calendars, plans full; a SwiftUI settings view stays light (GST-3052)', () => {
+    const view = 'import SwiftUI\nstruct SettingsView: View {\n  @AppStorage("speaksAnswers") private var speaksAnswers = true\n  var body: some View { Toggle("Speak answers", isOn: $speaksAnswers) }\n}\n';
+    const shared = { 'DESIGN.md': '# Design\n', 'App/Home/SettingsView.swift': view, 'Tests/AppTests/SettingsTests.swift': 'import XCTest\n' };
+    const control = run(repo({ ...shared, 'App/Home/PickerModel.swift': 'final class PickerModel {\n  let defaults: UserDefaults\n  init(defaults: UserDefaults = .standard) { self.defaults = defaults }\n  var chosen: Data? { defaults.data(forKey: "picker.chosen") }\n  func save(_ blob: Data) { defaults.set(blob, forKey: "picker.chosen") }\n}\n' }), []);
+    expect(control.stdout).toMatch(/^REVIEW_DEPTH: light /m);
+    const spill = 'import Foundation\npublic struct DraftSpill {\n  public let file: URL\n  public func reserve(_ size: Int) throws {\n    guard FileManager.default.createFile(atPath: file.path, contents: Data(count: size)) else { throw CocoaError(.fileWriteUnknown) }\n  }\n  public func discard() { try? FileManager.default.removeItem(at: file) }\n}\n';
+    expect(run(repo({ ...shared, 'Packages/Core/Sources/Core/Capture/DraftSpill.swift': spill }), []).stdout).toMatch(/^REVIEW_DEPTH: full .*risk:data/m);
+    const agenda = 'import EventKit\nfinal class AgendaSource {\n  private let events = EKEventStore()\n  func calendarNames() -> [String] { events.calendars(for: .event).map(\\.title) }\n}\n';
+    expect(run(repo({ ...shared, 'App/Meeting/AgendaSource.swift': agenda }), []).stdout).toMatch(/^REVIEW_DEPTH: full .*risk:data/m);
+  });
   test('a docs diff that publishes numbers keeps the outside voice', () => {
     const r = run(repo({ 'docs/bench.md': 'Median latency fell 42% to 180 ms.\n' }), []);
     expect(r.stdout).toContain('DISPATCH: outside-voice outside-voice effort=host');
@@ -71,182 +110,12 @@ describe('gstack-review-plan', () => {
     expect(host.dispatches.find((d: any) => d.role === 'adversarial-native').effort).toBe('full');
     expect(run(r, ['--no-tiers', '--depth-floor', 'standard']).stdout).toContain('DISPATCH: specialist batched effort=host checklists=testing,security,state-machines');
   });
-  test('a below-floor fix after pass 1 plans one fix-check', () => {
+  test('a below-floor fix after pass 1 plans the full pass on the range as round 2, never a fix-check (GST-3562 A)', () => {
     const r = run(repo({ 'src/a.ts': 'export const a = 1;\n' }), ['--pass', '1', '--last', 'full', '--fixed-below']);
-    expect(r.stdout).toContain('next=fix-check dispatches=1');
-    expect(r.stdout).toContain('DISPATCH: fix-check fix-check effort=full');
-  });
-  // Value: protects=the CLI the ship loop calls after a fix-check prints NEXT: done when the fix-check was clean and only below-floor fixes came before it; fails_when=`--last fix-check --fixed-below` prints NEXT: stop with a blocking-finding reason (GSTA-167 replay 8G on #34);
-  //   why_new=no CLI case covered --last fix-check; seam=bin/gstack-review-plan (lib/review-depth.ts stays at its no-loss pin); no_claim=the fix-check reviewer's verdict
-  test('a clean fix-check after below-floor fixes prints NEXT: done', () => {
-    const r = run(repo({ 'src/a.ts': 'export const a = 1;\n' }), ['--pass', '1', '--last', 'fix-check', '--fixed-below']);
-    expect(r.status).toBe(0);
-    expect(r.stdout).toContain('NEXT: done');
-    expect(r.stdout).not.toContain('NEXT: stop');
-    expect(run(repo({ 'src/a.ts': 'export const a = 1;\n' }), ['--pass', '1', '--last', 'fix-check', '--fixed-below', '--blocking-open']).stdout).toContain('NEXT: stop');
-  });
-  // Value: protects=a grant the owner recorded with gstack-approvals is something the plan can use, once, in the invocation it answers: --grant <id> plans the one scoped fix-check after a round-2 full pass when the row names review_loop_grant and the stop head (at or after --range-base, at or before HEAD); the fix-check never earns another; an unrecorded id, an unrelated approval, a review_loop_exception acceptance row, or a grant for an earlier head is refused; fails_when=the CLI ignores the grant and prints NEXT: stop (C6-36 after-opus-grant), accepts any of those rows, or grants a second fix-check;
-  //   why_new=GST-967 (round-2 red team: a grant from an earlier /ship on the branch could be reused); seam=bin/gstack-review-plan; no_claim=who may grant (the owner's words are the approval record's)
-  test('GST-967: --grant <id> plans the one scoped fix-check for the stop head it names; any other row, or a grant for an earlier head, is refused', () => {
-    const r = repo({ 'src/a.ts': 'export const a = 1;\n' });
-    const env: NodeJS.ProcessEnv = { ...process.env, GSTACK_STATE_ROOT: r.state, GSTACK_APPROVALS_MIRROR: '0' };
-    delete env.GSTACK_APPROVALS_DIR;
-    const git = (...a: string[]) => spawnSync('git', a, { cwd: r.dir, encoding: 'utf8', timeout: 10_000 }).stdout.trim();
-    const commit = (n: number) => { fs.appendFileSync(path.join(r.dir, 'src/a.ts'), `export const v${n} = ${n};\n`); git('commit', '-qam', `c${n}`); return git('rev-parse', 'HEAD'); };
-    const stale = git('rev-parse', 'HEAD');
-    const passHead = commit(1);
-    const stopHead = commit(2);
-    const add = (ask: string) => {
-      const a = spawnSync(path.join(path.dirname(BIN), 'gstack-approvals'), ['add', '--ask', ask, '--words', 'do it', '--by', 'GStack Minder', '--scope', 'this /ship invocation', '--json'], { cwd: r.dir, encoding: 'utf8', timeout: 60_000, env });
-      expect(a.status, a.stderr).toBe(0);
-      return JSON.parse(a.stdout).added[0] as string;
-    };
-    const id = add(`Owner grant: one scoped fix-check after round 2 (review_loop_grant ${stopHead.slice(0, 12)})`);
-    const refusedIds = [add(`Owner grant from an earlier run (review_loop_grant ${stale.slice(0, 12)})`), add('Owner grant: one scoped fix-check (review_loop_grant)'),
-      add(`Owner accepts the stop after the fix-check (review_loop_exception ${stopHead.slice(0, 12)})`), add('Approve the plan for the README rewrite'), 'a-000000000000'];
-    const plan = (a: string[]) => spawnSync(BIN, ['--base', 'main', '--gate-tagged', '0', ...a], { cwd: r.dir, encoding: 'utf8', timeout: 60_000, env });
-    const capStop = ['--pass', '2', '--last', 'full', '--fixed-blocking', '--range-base', passHead];
-    expect(plan(capStop).stdout).toContain('NEXT: stop');
-    const granted = plan([...capStop, '--grant', id]);
-    expect(granted.status, granted.stderr).toBe(0);
-    expect(granted.stdout).toContain(`NEXT: fix-check (the owner's grant ${id}`);
-    expect(granted.stdout).toContain('DISPATCH: fix-check fix-check effort=full');
-    commit(3);
-    expect(plan([...capStop, '--grant', id]).stdout).toContain(`NEXT: fix-check (the owner's grant ${id}`);
-    expect(plan(['--pass', '2', '--last', 'fix-check', '--fixed-blocking', '--range-base', passHead, '--grant', id]).stdout).toContain('NEXT: stop');
-    for (const other of refusedIds) {
-      const refused = plan([...capStop, '--grant', other]);
-      expect([other, refused.status, refused.stdout]).toEqual([other, 3, '']);
-      expect(refused.stderr).toContain(`--grant ${other}`);
-    }
-    expect(plan([...capStop.slice(0, -2), '--grant', id]).status).toBe(2);
-    expect(plan([...capStop, '--grant', '--json']).status).toBe(2);
-  }, 30_000);
-  // Value: protects=a granted fix-check chain after the review bound is planned, not hand-rendered: once a fix-check ran and /ship
-  //   Step 16 finds later edits, --post-review --last fix-check with a new grant at a stop head after --range-base (the last
-  //   fix-check's commit) plans one more fix-check; the last link's grant (naming its own commit, the new range_base) is refused,
-  //   no grant or an open blocker stops, and outside --post-review a fix-check still never earns another;
-  //   fails_when=the planner prints stop despite the new grant (GST-1676, founderstar#634) or lets the previous link's grant buy
-  //   the next link; seam=bin/gstack-review-plan, nextStep; no_claim=finish's chain count (test/ship-finish-ruled-notes.test.ts)
-  test('GST-1676: --post-review after a fix-check plans the next chained fix-check for a new grant, never for the last link\'s', () => {
-    const r = repo({ 'src/a.ts': 'export const a = 1;\n' });
-    const env: NodeJS.ProcessEnv = { ...process.env, GSTACK_STATE_ROOT: r.state, GSTACK_APPROVALS_MIRROR: '0' };
-    delete env.GSTACK_APPROVALS_DIR;
-    const git = (...a: string[]) => spawnSync('git', a, { cwd: r.dir, encoding: 'utf8', timeout: 10_000 }).stdout.trim();
-    const commit = (n: number) => { fs.appendFileSync(path.join(r.dir, 'src/a.ts'), `export const v${n} = ${n};\n`); git('commit', '-qam', `c${n}`); return git('rev-parse', 'HEAD'); };
-    const add = (stop: string, n: string) => {
-      const a = spawnSync(path.join(path.dirname(BIN), 'gstack-approvals'), ['add', '--ask', `Owner grant: scoped fix-check ${n} (review_loop_grant ${stop.slice(0, 12)})`, '--words', 'do it', '--by', 'GStack Minder', '--scope', 'this /ship invocation', '--json'], { cwd: r.dir, encoding: 'utf8', timeout: 60_000, env });
-      expect(a.status, a.stderr).toBe(0);
-      return JSON.parse(a.stdout).added[0] as string;
-    };
-    commit(1);
-    const link1 = commit(2);
-    const g1 = add(link1, 'fc1');
-    const link2 = commit(3);
-    const g2 = add(link2, 'fc2');
-    const plan = (a: string[]) => spawnSync(BIN, ['--base', 'main', '--gate-tagged', '0', '--pass', '2', '--last', 'fix-check', '--fix-checks', '2', '--range-base', link1, ...a], { cwd: r.dir, encoding: 'utf8', timeout: 60_000, env });
-    const chained = plan(['--post-review', '--grant', g2]);
-    expect(chained.status, chained.stderr).toBe(0);
-    expect(chained.stdout).toContain(`NEXT: fix-check (edits after the review bound (Step 16 stage 2.1) plan as a fix to a gate-class path, never a note: the owner's grant ${g2} adds one scoped fix-check for the edits after the last fix-check, a new link of the fix-check chain`);
-    expect(chained.stdout).toContain('DISPATCH: fix-check fix-check effort=full');
-    expect(plan(['--post-review']).stdout).toContain('NEXT: stop');
-    expect(plan(['--post-review', '--grant', g2, '--blocking-open']).stdout).toContain('NEXT: stop');
-    expect(plan(['--fixed-blocking', '--grant', g2]).stdout).toContain('NEXT: stop');
-    const reused = plan(['--post-review', '--grant', g1]);
-    expect([reused.status, reused.stdout]).toEqual([3, '']);
-    expect(reused.stderr).toContain(`--grant ${g1}: no approved row ${g1} naming review_loop_grant and this invocation's stop head (a commit after --range-base ${link1}, the last fix-check's commit`);
-  }, 30_000);
-  // Value: protects=a Captain's grant for a third fix round past a fix-check is planned, not hand-rendered: GEVA-363 (gstack-evals#254)
-  //   ran pass 1 full, fc1 (round 2), fc2 under a grant at fc1's stop, then the owner granted a third round at fc2's stop head (its
-  //   commit, the new --range-base); the in-loop Step 9 plans that one fix-check; the previous link's grant, a grant at another
-  //   commit, no grant or an open blocker do not; GBRA-336's --post-review --last fix-check --fix-checks 2 --grant invocation plans
-  //   with a grant after --range-base (GST-1676); fails_when=the planner prints stop despite the new grant (GEVA-363: the lane
-  //   hand-ran fc3 on a fix-range token finish could not count) or lets fc2's grant buy fc3; seam=bin/gstack-review-plan, nextStep;
-  //   no_claim=finish's chain count (test/ship-finish-ruled-notes.test.ts)
-  test('GST-1681: in the loop, a new grant at the last fix-check\'s stop head plans one more fix-check, never for the previous grant', () => {
-    const r = repo({ 'src/a.ts': 'export const a = 1;\n' });
-    const env: NodeJS.ProcessEnv = { ...process.env, GSTACK_STATE_ROOT: r.state, GSTACK_APPROVALS_MIRROR: '0' };
-    delete env.GSTACK_APPROVALS_DIR;
-    const git = (...a: string[]) => spawnSync('git', a, { cwd: r.dir, encoding: 'utf8', timeout: 10_000 }).stdout.trim();
-    const commit = (n: number) => { fs.appendFileSync(path.join(r.dir, 'src/a.ts'), `export const v${n} = ${n};\n`); git('commit', '-qam', `c${n}`); return git('rev-parse', 'HEAD'); };
-    const add = (stop: string, n: string) => {
-      const a = spawnSync(path.join(path.dirname(BIN), 'gstack-approvals'), ['add', '--ask', `Owner grant: scoped fix-check ${n} (review_loop_grant ${stop.slice(0, 12)})`, '--words', 'do it', '--by', 'GStack Minder', '--scope', 'this /ship invocation', '--json'], { cwd: r.dir, encoding: 'utf8', timeout: 60_000, env });
-      expect(a.status, a.stderr).toBe(0);
-      return JSON.parse(a.stdout).added[0] as string;
-    };
-    const fc1 = commit(1);
-    const g1 = add(fc1, 'fc2');
-    const fc2 = commit(2);
-    const g2 = add(fc2, 'fc3');
-    const later = commit(3);
-    const g3 = add(later, 'at the fix');
-    const plan = (a: string[]) => spawnSync(BIN, ['--base', 'main', '--gate-tagged', '0', '--pass', '1', '--last', 'fix-check', '--fix-checks', '2', '--range-base', fc2, ...a], { cwd: r.dir, encoding: 'utf8', timeout: 60_000, env });
-    const third = plan(['--fixed-blocking', '--grant', g2]);
-    expect(third.status, third.stderr).toBe(0);
-    expect(third.stdout).toContain(`NEXT: fix-check (the owner's grant ${g2} adds one scoped fix-check at the last fix-check's stop, a new link of the fix-check chain`);
-    expect(third.stdout).toContain('DISPATCH: fix-check fix-check effort=full');
-    expect(plan(['--fixed-blocking']).stdout).toContain('NEXT: stop');
-    expect(plan(['--fixed-blocking', '--grant', g2, '--blocking-open']).stdout).toContain('NEXT: stop');
-    expect(plan(['--fixed-blocking', '--grant', g3]).stdout).toContain('NEXT: stop');
-    const reused = plan(['--fixed-blocking', '--grant', g1]);
-    expect([reused.status, reused.stdout]).toEqual([3, '']);
-    expect(reused.stderr).toContain(`--grant ${g1}: no approved row ${g1} naming review_loop_grant and this invocation's stop head (a commit at or after --range-base ${fc2}`);
-    const gbra336 = plan(['--post-review', '--grant', g3]);
-    expect(gbra336.status, gbra336.stderr).toBe(0);
-    expect(gbra336.stdout).toContain(`NEXT: fix-check (edits after the review bound (Step 16 stage 2.1) plan as a fix to a gate-class path, never a note: the owner's grant ${g3} adds one scoped fix-check for the edits after the last fix-check`);
-    expect(plan(['--post-review', '--grant', g2]).status).toBe(3);
-  }, 30_000);
-  // Value: protects=one grant buys one link in the loop too: a grant recorded before a later logged fix-check already bought that
-  //   fix-check (a post-review link's grant names the commit its fix-check read; a stale --range-base names an earlier link), so the
-  //   in-loop replan refuses it, while a grant recorded after the newest fix-check plans; fails_when=a spent grant plans another
-  //   paid fix-check that finish cannot count (the GST-1681 /ship review: red-team#1, specialist#1); seam=bin/gstack-review-plan;
-  //   no_claim=finish's chain count (test/ship-finish-ruled-notes.test.ts)
-  test('GST-1681: in the loop, a grant recorded before a later logged fix-check is spent and refused', () => {
-    const r = repo({ 'src/a.ts': 'export const a = 1;\n' });
-    const env: NodeJS.ProcessEnv = { ...process.env, GSTACK_STATE_ROOT: r.state, GSTACK_APPROVALS_MIRROR: '0' };
-    delete env.GSTACK_APPROVALS_DIR;
-    const git = (...a: string[]) => spawnSync('git', a, { cwd: r.dir, encoding: 'utf8', timeout: 10_000 }).stdout.trim();
-    const commit = (n: number) => { fs.appendFileSync(path.join(r.dir, 'src/a.ts'), `export const v${n} = ${n};\n`); git('commit', '-qam', `c${n}`); return git('rev-parse', 'HEAD'); };
-    const add = (stop: string, n: string) => {
-      const a = spawnSync(path.join(path.dirname(BIN), 'gstack-approvals'), ['add', '--ask', `Owner grant: scoped fix-check ${n} (review_loop_grant ${stop.slice(0, 12)})`, '--words', 'do it', '--by', 'GStack Minder', '--scope', 'this /ship invocation', '--json'], { cwd: r.dir, encoding: 'utf8', timeout: 60_000, env });
-      expect(a.status, a.stderr).toBe(0);
-      return JSON.parse(a.stdout).added[0] as string;
-    };
-    const logFixCheck = () => {
-      const l = spawnSync(path.join(path.dirname(BIN), 'gstack-review-log'), [JSON.stringify({ skill: 'review-fix-check', timestamp: new Date().toISOString(), status: 'clean', via: 'ship', completed: true, converged: true })], { cwd: r.dir, encoding: 'utf8', timeout: 60_000, env });
-      expect(l.status, l.stderr).toBe(0);
-    };
-    const fc1 = commit(1);
-    logFixCheck();
-    const g1 = add(fc1, 'fc2');
-    commit(2);
-    logFixCheck();
-    const c = commit(3);
-    const gc = add(c, 'post-review link at c');
-    logFixCheck();
-    commit(4);
-    const plan = (rangeBase: string, grant: string) => spawnSync(BIN, ['--base', 'main', '--gate-tagged', '0', '--pass', '1', '--last', 'fix-check', '--fix-checks', '3', '--fixed-blocking', '--range-base', rangeBase, '--grant', grant], { cwd: r.dir, encoding: 'utf8', timeout: 60_000, env });
-    for (const [rangeBase, grant] of [[c, gc], [fc1, g1]] as const) {
-      const spent = plan(rangeBase, grant);
-      expect([spent.status, spent.stdout]).toEqual([3, '']);
-      expect(spent.stderr).toContain(`--grant ${grant}: a fix-check was logged after this grant was recorded, so the grant already bought a link of the fix-check chain`);
-    }
-    const fresh = add(c, 'fc5');
-    const next = plan(c, fresh);
-    expect(next.status, next.stderr).toBe(0);
-    expect(next.stdout).toContain(`NEXT: fix-check (the owner's grant ${fresh} adds one scoped fix-check at the last fix-check's stop`);
-  }, 30_000);
-  test('--fix-check-prompt renders the fix-check reviewer prompt from the parent\'s files and refuses a missing one', () => {
-    const r = repo({ 'docs/howto.md': '# x\n' });
-    const w = (n: string, t: string) => { const f = path.join(r.state, n); fs.writeFileSync(f, t); return f; };
-    const files = ['--fix-list', w('fix.txt', 'lib/a.ts:3 guard now refuses unknown'), '--hunks', w('hunks.diff', '+if (s !== "MERGED") return false;'), '--tests', w('tests.txt', '12 pass 0 fail')];
-    const ok = spawnSync(BIN, ['--fix-check-prompt', ...files], { cwd: r.dir, encoding: 'utf8', timeout: 60_000 });
-    expect(ok.status).toBe(0);
-    expect(ok.stdout).toContain('You are the fix-check reviewer');
-    expect(ok.stdout).toContain('lib/a.ts:3 guard now refuses unknown');
-    expect(ok.stdout).toContain('(none found)');
-    const missing = spawnSync(BIN, ['--fix-check-prompt', '--fix-list', path.join(r.state, 'nope.txt'), '--hunks', files[3]!, '--tests', files[5]!], { cwd: r.dir, encoding: 'utf8', timeout: 60_000 });
-    expect(missing.status).toBe(2);
+    expect(r.stdout).toMatch(/^REVIEW_PLAN: class=code pass=2 next=full dispatches=2 .*reason="below-floor fixes changed code after round 1: round 2 is a full pass on the range, never a fix-check \(R51, GST-3562 A\)"$/m);
+    expect(r.stdout).toContain('DISPATCH: specialist batched effort=full checklists=testing,security,state-machines,red-team');
+    expect(r.stdout).toContain('DISPATCH: adversarial-native adversarial effort=full');
+    expect(r.stdout).not.toContain('DISPATCH: fix-check');
   });
   test('untracked files count, a version-only package.json bump stays docs, and review_effort_tiers off renders audits at host effort', () => {
     const r = repo({ 'docs/a.md': '# a\n' });
@@ -282,7 +151,7 @@ describe('gstack-review-plan', () => {
     expect(spawnSync(BIN, [], { encoding: 'utf8', timeout: 10_000 }).status).toBe(2);
     expect(run(repo({ 'a.md': 'x' }), ['--last', 'later']).status).toBe(2);
   });
-  test('scratch under .gstack/tmp/ is ignored, a subdirectory run plans the whole repository, and --adversarial-ran drops the repeat adversarial pass', () => {
+  test('scratch under .gstack/tmp/ is ignored, a subdirectory run plans the whole repository, and --adversarial-ran drops the repeat adversarial pass but keeps the outside voice on code (GST-4140)', () => {
     const r = repo({ 'docs/a.md': '# a\n' });
     fs.mkdirSync(path.join(r.dir, '.gstack', 'tmp'), { recursive: true });
     fs.writeFileSync(path.join(r.dir, '.gstack', 'tmp', 'fix-check-list.ts'), 'export const x = 1;\n');
@@ -296,7 +165,8 @@ describe('gstack-review-plan', () => {
     expect(run(code, repeat).stdout).toContain('DISPATCH: adversarial-native adversarial effort=full');
     const ran = run(code, [...repeat, '--adversarial-ran']).stdout;
     expect(ran).not.toContain('DISPATCH: adversarial-native');
-    expect(ran).toContain('SKIP: adversarial-native and outside-voice (run once per invocation)');
+    expect(ran).toContain('SKIP: adversarial-native (run once per invocation)');
+    expect(ran).toContain('DISPATCH: outside-voice outside-voice effort=host');
   });
 });
 
@@ -347,7 +217,7 @@ describe('gstack-review-plan: review depth', () => {
   });
 });
 
-describe('gstack-review-plan: the scoped second pass (GSTA-152 D6)', () => {
+describe('gstack-review-plan: the full round 2 on a small fix range (GSTA-152 D6, GST-3562 part 3)', () => {
   const code = (n: number, tag = 'v') => Array.from({ length: n }, (_, i) => `export const ${tag}${i} = ${i};`).join('\n') + '\n';
   function fixed(lines: number): { r: { dir: string; state: string }; rangeBase: string } {
     const r = repo({ 'src/a.ts': code(80) });
@@ -359,17 +229,18 @@ describe('gstack-review-plan: the scoped second pass (GSTA-152 D6)', () => {
   }
   const pass2 = ['--pass', '1', '--last', 'full', '--fixed-blocking', '--adversarial-ran', '--pass1-depth', 'standard'];
   const full1 = ['--pass', '1', '--last', 'full', '--fixed-blocking', '--adversarial-ran', '--pass1-depth', 'full'];
-  test('--range-base with a small fix range plans NEXT: scoped with a fix-check and the Red Team, and counts it as pass 2', () => {
+  test('--range-base with a small fix range plans a full pass 2 with the batched specialist, the Red Team, the native adversarial and the outside voice, and no fix-check', () => {
     const { r, rangeBase } = fixed(24);
     const out = run(r, [...pass2, '--range-base', rangeBase]).stdout;
-    expect(out).toMatch(/^REVIEW_PLAN: class=code pass=2 next=scoped dispatches=3 /m);
+    expect(out).toMatch(/^REVIEW_PLAN: class=code pass=2 next=full dispatches=4 /m);
+    expect(out).toContain('DISPATCH: outside-voice outside-voice effort=host');
     expect(out).toContain(`FIX_RANGE: runtime_lines=24 base=${rangeBase}`);
-    expect(out).toMatch(/^NEXT: scoped \(a blocking finding was fixed on a light diff with 24 runtime lines in the fix range/m);
-    expect(out).toContain('DISPATCH: fix-check fix-check effort=full');
+    expect(out).toMatch(/^NEXT: full \(a blocking finding was fixed on a light diff with 24 runtime lines in the fix range: full pass on the range, never a scoped pass, so every reader is in the pass record \(GST-3562\)\)$/m);
+    expect(out).not.toContain('DISPATCH: fix-check');
+    expect(out).toMatch(/^DISPATCH: specialist batched effort=\S+ checklists=/m);
     expect(out).toContain('DISPATCH: red-team red-team effort=full');
     expect(out).toContain('DISPATCH: adversarial-native adversarial effort=full');
-    expect(out).not.toContain('DISPATCH: specialist');
-    expect(JSON.parse(run(r, [...pass2, '--range-base', rangeBase, '--json']).stdout)).toMatchObject({ next: { step: 'scoped' }, fix_range: { base: rangeBase, runtime_lines: 24 } });
+    expect(JSON.parse(run(r, [...pass2, '--range-base', rangeBase, '--json']).stdout)).toMatchObject({ next: { step: 'full', keepReader: true, rangeReaders: true }, fix_range: { base: rangeBase, runtime_lines: 24 } });
   });
   test('a 151-line range, no --range-base, an unknown range base and uncommitted fixes keep the full pass 2', () => {
     const big = fixed(151);
@@ -430,5 +301,143 @@ describe('gstack-review-plan: the scoped second pass (GSTA-152 D6)', () => {
   test('--depth-floor full opts out of the scoped pass', () => {
     const { r, rangeBase } = fixed(10);
     expect(run(r, [...pass2, '--range-base', rangeBase, '--depth-floor', 'full']).stdout).toMatch(/^NEXT: full \(a blocking finding was fixed and the diff is at full depth/m);
+  });
+});
+
+// Value: protects=the stop after an edit that followed the read-only final review names the exact command that records the
+//   owner's ship-with-the-note ruling, with the edited paths and the stop head (GST-3775, GBRA-795); fails_when=the stop
+//   says "ship with it as a ruled note" and names no command finish reads; seam=bin/gstack-review-plan --post-review
+describe('gstack-review-plan --post-review stop names the edit ruling (GST-3775)', () => {
+  test('a fix after the read-only final review prints gstack-approvals rule --finding edit:<path> at the stop head', () => {
+    const r = repo({ 'src/a.ts': 'export const a = 1;\n', 'src/gone.ts': 'export const g = 0;\n', 'src/old b.ts': 'export const s = 0;\n' });
+    const git = (...a: string[]) => spawnSync('git', a, { cwd: r.dir, encoding: 'utf8', timeout: 10_000 }).stdout.trim();
+    const passHead = git('rev-parse', 'HEAD');
+    fs.rmSync(path.join(r.dir, 'src/gone.ts')); fs.rmSync(path.join(r.dir, 'src/old b.ts'));
+    const odd = "src/q'$(id)`;x|y.ts";
+    fs.appendFileSync(path.join(r.dir, 'src/a.ts'), 'export const b = 2;\n'); fs.writeFileSync(path.join(r.dir, 'src/a b.ts'), 'export const c = 3;\n');
+    fs.writeFileSync(path.join(r.dir, odd), 'export const d = 4;\n');
+    git('add', '.'); git('commit', '-qm', 'edit after the final review');
+    const head = git('rev-parse', 'HEAD');
+    const p = run(r, ['--pass', '3', '--last', 'full', '--range-base', passHead, '--post-review']);
+    expect(p.status, p.stderr).toBe(0);
+    expect(p.stdout).toContain("a fix followed the read-only final review: the lane's Captain decides (R51)");
+    expect(p.stdout).toContain(`record that ruling once per changed path, a deleted path too and both paths of a rename (each path shell-quoted; the owner-ref is the relay this open /gstack-ship run needs): gstack-approvals rule --finding 'edit:src/a.ts' --head ${head} --reason '<why`);
+    expect(p.stdout).toContain("'src/a b.ts', 'src/old b.ts' cannot be ruled (a finding holds no whitespace), so a change there keeps the fix and runs /gstack-ship again");
+    expect(p.stdout).not.toContain('a deletion (');
+    const findings = [...p.stdout.split('\n').find(l => l.startsWith('NEXT: '))!.matchAll(/gstack-approvals rule --finding ('(?:[^']|'\\'')*') --head /g)].map(m => m[1]!);
+    expect(findings).toHaveLength(3);
+    const parsed = spawnSync('sh', ['-c', `printf '%s\\n' ${findings.join(' ')}`], { cwd: r.dir, encoding: 'utf8', timeout: 10_000 });
+    expect(parsed.stdout).toBe(`edit:src/a.ts\nedit:src/gone.ts\nedit:${odd}\n`);
+    expect(run(r, ['--pass', '3', '--last', 'full', '--range-base', passHead, '--fixed-below']).stdout).not.toContain('--finding edit:');
+  }, 30_000);
+});
+
+// Value: protects=an owner's edit:<path> ruling on an edit after the read-only final review is honoured by the plan as finish
+//   honours it, so the ruled edit ships as a note and only the targeted reader receipt write asks for, or nothing, follows;
+//   fails_when=the plan still counts the ruled range as a fix (FIX_RANGE runtime_lines>0, NEXT: stop or voices, GST-3814 on
+//   #4819), or a ruling clears a path it does not name or bytes edited after it; seam=bin/gstack-review-plan --range-base reading
+//   the approval record
+describe('gstack-review-plan honours edit rulings in the fix range (GST-3814)', () => {
+  const env = (r: { state: string }) => { const e: NodeJS.ProcessEnv = { ...process.env, GSTACK_STATE_ROOT: r.state, GSTACK_APPROVALS_MIRROR: '0' }; delete e.GSTACK_APPROVALS_DIR; return e; };
+  const plan = (r: { dir: string; state: string }, args: string[]) => spawnSync(BIN, ['--base', 'main', '--gate-tagged', '0', ...args], { cwd: r.dir, encoding: 'utf8', timeout: 60_000, env: env(r) });
+  const rule = (r: { dir: string; state: string }, file: string, head: string) => spawnSync(path.join(path.dirname(BIN), 'gstack-approvals'), ['rule', '--finding', `edit:${file}`, '--head', head, '--reason', 'the docs-audit rename after the final review ships as a disclosed note', '--words', 'ship it with the note', '--by', 'GStack Minder (GSTA-36)'], { cwd: r.dir, encoding: 'utf8', timeout: 60_000, env: env(r) });
+  const after = ['--pass', '3', '--last', 'full', '--fixed-below'];
+  function edited(files: Record<string, string>, message = 'docs audit edit after the final review') {
+    const r = repo({ 'src/a.ts': 'export const a = 1;\n', 'src/b.ts': 'export const b = 1;\n' });
+    const git = (...a: string[]) => spawnSync('git', a, { cwd: r.dir, encoding: 'utf8', timeout: 10_000 }).stdout.trim();
+    const passHead = git('rev-parse', 'HEAD');
+    for (const [p, text] of Object.entries(files)) fs.appendFileSync(path.join(r.dir, p), text);
+    git('add', '.'); git('commit', '-qm', message);
+    return { r, git, passHead, head: git('rev-parse', 'HEAD') };
+  }
+  test('every path ruled at the head: the range plans as no fix and the stop is gone', () => {
+    const { r, passHead, head } = edited({ 'src/a.ts': 'export const c = 3;\n' });
+    expect(plan(r, [...after, '--range-base', passHead]).stdout).toMatch(/^NEXT: stop \(a fix followed the read-only final review/m);
+    expect(rule(r, 'src/a.ts', head).status).toBe(0);
+    const p = plan(r, [...after, '--range-base', passHead]);
+    expect(p.status, p.stderr).toBe(0);
+    expect(p.stdout).toMatch(new RegExp(`^RULED_EDIT: src/a\\.ts \\(ruled at ${head.slice(0, 12)} by GStack Minder \\(GSTA-36\\), approval a-[0-9a-f]{12}\\)$`, 'm'));
+    expect(p.stdout).toContain(`FIX_RANGE: runtime_lines=0 base=${passHead} ruled=1`);
+    expect(p.stdout).toMatch(/^NEXT: done \(every edit since --range-base is ruled a note \(RULED_EDIT\)/m);
+    expect(p.stdout).not.toContain("Captain decides");
+    expect(JSON.parse(plan(r, [...after, '--range-base', passHead, '--json']).stdout).fix_range).toMatchObject({ runtime_lines: 0, ruled: ['src/a.ts'] });
+  }, 60_000);
+  test('every path ruled on a targeted-class diff: the one targeted reader reads HEAD, since no record covers the ruled bytes', () => {
+    const { r, passHead, head } = edited({ 'src/a.ts': 'export const c = 3;\n' });
+    expect(rule(r, 'src/a.ts', head).status).toBe(0);
+    const before = spawnSync(BIN, ['--base', 'main', '--gate-tagged', '1', ...after, '--range-base', passHead], { cwd: r.dir, encoding: 'utf8', timeout: 60_000, env: env(r) });
+    expect(before.stdout).toMatch(/^NEXT: voices \(every edit since --range-base is ruled a note .*Step 11's voices \(adversarial, outside, targeted\) run before the loop is done/m);
+    expect(before.stdout).toMatch(/^DISPATCH: targeted targeted /m);
+    const p = spawnSync(BIN, ['--base', 'main', '--gate-tagged', '1', ...after, '--adversarial-ran', '--range-base', passHead], { cwd: r.dir, encoding: 'utf8', timeout: 60_000, env: env(r) });
+    expect(p.stdout).toContain('TARGETED: classes=gate');
+    expect(p.stdout).toMatch(/^NEXT: targeted \(the loop is done and every edit since --range-base is ruled a note, but no targeted record covers the ruled bytes: one targeted reader reads HEAD/m);
+    expect(p.stdout).toMatch(/^DISPATCH: targeted targeted /m);
+  }, 60_000);
+  test('a gate finding no file ruling covers (a CI skip marker in the commit message) keeps the stop', () => {
+    const { r, passHead, head } = edited({ 'src/a.ts': 'export const c = 3;\n' }, 'docs audit edit [skip ci]');
+    expect(rule(r, 'src/a.ts', head).status).toBe(0);
+    const p = plan(r, [...after, '--range-base', passHead]);
+    expect(p.stdout).toContain('RULED_EDIT: src/a.ts');
+    expect(p.stdout).toMatch(/^NEXT: stop \(a fix followed the read-only final review/m);
+  }, 60_000);
+  test('a path with no ruling, or edited again after its ruling, still stops', () => {
+    const partial = edited({ 'src/a.ts': 'export const c = 3;\n', 'src/b.ts': 'export const d = 4;\n' });
+    expect(rule(partial.r, 'src/a.ts', partial.head).status).toBe(0);
+    const p = plan(partial.r, [...after, '--range-base', partial.passHead]);
+    expect(p.stdout).toMatch(/^NEXT: stop \(a fix followed the read-only final review/m);
+    expect(p.stdout).toContain('RULED_EDIT: src/a.ts');
+    const later = edited({ 'src/a.ts': 'export const c = 3;\n' });
+    expect(rule(later.r, 'src/a.ts', later.head).status).toBe(0);
+    fs.appendFileSync(path.join(later.r.dir, 'src/a.ts'), 'export const e = 5;\n'); later.git('commit', '-qam', 'edit it again');
+    const q = plan(later.r, [...after, '--range-base', later.passHead]);
+    expect(q.stdout).toMatch(/^NEXT: stop \(a fix followed the read-only final review/m);
+    expect(q.stdout).toContain('RULED_EDIT_REFUSED: src/a.ts (');
+    expect(q.stdout).not.toMatch(/^RULED_EDIT: /m);
+  }, 60_000);
+});
+
+// Value: protects=--pass counts the full passes this /ship run already finished, and a value the run's own review log contradicts is refused
+//   before it plans; fails_when=--pass 2 after one logged pass plans the read-only final review and spends round 2 (GSTA-891);
+//   seam=gstack-review-plan with an open run record and this branch's review log in the state root; no_claim=runs with no open record
+describe('gstack-review-plan: --pass is the finished pass count', () => {
+  const code = Array.from({ length: 80 }, (_, i) => `export const v${i} = ${i};`).join('\n') + '\n';
+  const open = (r: { dir: string; state: string }, passes: number[]) => {
+    const git = (...a: string[]) => spawnSync('git', a, { cwd: r.dir, encoding: 'utf8', timeout: 10_000 }).stdout.trim();
+    const started = new Date(Date.now() - 60_000).toISOString();
+    fs.writeFileSync(path.resolve(r.dir, git('rev-parse', '--git-path', 'gstack-ship-run')), JSON.stringify({ v: 1, run: 'ship-test', state: 'open', head: git('rev-parse', 'HEAD'), started_at: started, beat_at: started }));
+    const slug = spawnSync(path.join(import.meta.dir, '..', 'bin', 'gstack-slug'), ['--get', 'REPO_SLUG'], { cwd: r.dir, encoding: 'utf8', timeout: 10_000, env: { ...process.env, GSTACK_STATE_ROOT: r.state } }).stdout.trim();
+    const dir = path.join(r.state, 'projects', slug);
+    fs.mkdirSync(dir, { recursive: true });
+    const old = { skill: 'review', via: 'ship', pass: 1, timestamp: new Date(Date.now() - 3_600_000).toISOString() };
+    fs.writeFileSync(path.join(dir, 'feat-reviews.jsonl'), [old, ...passes.map(pass => ({ skill: 'review', via: 'ship', pass, commit_full: `head${pass}`, timestamp: new Date().toISOString() }))].map(row => JSON.stringify(row) + '\n').join(''));
+  };
+
+  test('the help says --pass is the passes already finished, not the next pass number', () => {
+    const help = spawnSync(BIN, ['--help'], { encoding: 'utf8', timeout: 10_000 }).stdout;
+    expect(help).toMatch(/--pass <n>\s+full review passes this \/ship run already finished/);
+    expect(help).toContain('not the number of the pass about to run');
+  });
+
+  test('the plan prints the finished count and the --pass to give after the next pass', () => {
+    const r = repo({ 'src/a.ts': code });
+    expect(run(r, []).stdout).toContain('PASS_COUNT: finished=0 next_pass=1 (after pass 1 finishes, plan again with --pass 1 --last full)');
+    expect(run(r, ['--pass', '1', '--last', 'full', '--fixed-blocking']).stdout).toContain('PASS_COUNT: finished=1 next_pass=2 (after pass 2 finishes, plan again with --pass 2 --last full)');
+  });
+
+  test('inside an open /ship run, --pass must match the passes its review log holds', () => {
+    const r = repo({ 'src/a.ts': code });
+    open(r, [1]);
+    const wrong = run(r, ['--pass', '2', '--last', 'full', '--fixed-blocking']);
+    expect(wrong.status).toBe(2);
+    expect(wrong.stderr).toContain('--pass 2 says 2 full passes finished, but the review log holds 1 for /ship run ship-test');
+    expect(wrong.stderr).toContain('rerun with --pass 1');
+    expect(wrong.stdout).toBe('');
+    const right = run(r, ['--pass', '1', '--last', 'full', '--fixed-blocking']);
+    expect(right.status).toBe(0);
+    expect(right.stdout).toMatch(/^NEXT: full /m);
+    expect(run(r, []).status).toBe(0);
+    open(r, [1, 2, 2]);
+    expect(run(r, ['--pass', '2', '--last', 'full']).status).toBe(0);
+    expect(run(r, ['--pass', '1', '--last', 'full', '--fixed-blocking']).stderr).toContain('the review log holds 2');
   });
 });

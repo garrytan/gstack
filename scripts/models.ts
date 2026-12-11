@@ -15,6 +15,8 @@
  * --model.
  */
 
+import { newestModel, PARTICLE_MODEL_RE } from '../lib/model-families';
+
 export const ALL_MODEL_NAMES = [
   'claude',
   'opus-4-7',
@@ -27,6 +29,7 @@ export const ALL_MODEL_NAMES = [
   'gpt-6-astra',
   'gemini',
   'o-series',
+  'particle',
 ] as const;
 
 export type Model = (typeof ALL_MODEL_NAMES)[number];
@@ -43,6 +46,9 @@ export type Model = (typeof ALL_MODEL_NAMES)[number];
  *    It is also how to force a model-pinned profile: `--model opus-4-7`,
  *    `--model sonnet-5`, and so on.
  * 2. Family heuristics for common variants:
+ *    - `gpt-6.2-astra` and every other GPT-6 Astra point release or snapshot
+ *      → `gpt-6-astra`, the overlay for gstack's default Codex model
+ *      (lib/model-families.ts)
  *    - `gpt-5.4-mini`, `gpt-5.4-turbo`, `gpt-5.4-*` → `gpt-5.4`
  *    - `gpt-*` (anything else GPT, including other 5.6 variants) → `gpt`
  *    - `o3`, `o4`, `o4-mini`, `o1`, `o1-mini`, `o1-pro` → `o-series`
@@ -59,6 +65,8 @@ export type Model = (typeof ALL_MODEL_NAMES)[number];
  *      ends when CLAUDE_JUDGE_EVAL_MODEL leaves Fable 5.
  *    - Any other `claude-*` (including `claude-opus-5-5`) → `claude`
  *    - `gemini-*` (2.5-pro, flash, etc.) → `gemini`
+ *    - `particle`, `particle-1`, `particle/particle-1`, `particle-ai/particle-1`
+ *      (including `openrouter/` prefixes and dated/`-latest` suffixes) → `particle`
  * 3. Unknown input → returns null (caller decides: error, or fall back).
  *
  * The resolver file in model-overlays/{model}.md applies further fallback
@@ -79,7 +87,7 @@ export function resolveModel(input: string): Model | null {
   // not add a Sol family pattern: Terra, Luna, future 5.6 variants, and
   // suffixed model IDs must NOT inherit Sol's behavioral profile; they fall
   // through to the generic `gpt` family below.
-  if (/^gpt-6-astra(-|$)/.test(s)) return 'gpt-6-astra';
+  if (/^gpt-6(\.\d+)?-astra(-|$)/.test(s)) return 'gpt-6-astra';
   if (/^gpt-5\.4(-|$)/.test(s)) return 'gpt-5.4';
   if (/^gpt(-|$)/.test(s)) return 'gpt';
   if (/^o[0-9]+(-|$)/.test(s)) return 'o-series';
@@ -88,6 +96,7 @@ export function resolveModel(input: string): Model | null {
   if (/^claude-fable-5(-|$)/.test(s)) return 'fable-5';
   if (/^claude(-|$)/.test(s)) return 'claude';
   if (/^gemini(-|$)/.test(s)) return 'gemini';
+  if (PARTICLE_MODEL_RE.test(s)) return 'particle';
 
   return null;
 }
@@ -131,6 +140,9 @@ const CLAUDE_CODE_ALIASES = ['opus', 'sonnet', 'haiku', 'default'];
  * `generic` is true when a specific model ID has no overlay of its own and
  * uses the generic `claude` overlay (for example `claude-opus-5-5`).
  */
+const EXAMPLE_CLAUDE_OPUS = newestModel('opus');
+const EXAMPLE_CLAUDE_SONNET = newestModel('sonnet');
+
 export function resolveClaudeOverlay(id: string): ClaudeOverlayResult {
   const s = id.trim().toLowerCase().replace(/\[[^\]]*\]$/, '').trim();
   const problem = `${JSON.stringify(id)} is not a Claude model ID that gstack can map to a skill overlay.`;
@@ -139,7 +151,7 @@ export function resolveClaudeOverlay(id: string): ClaudeOverlayResult {
       kind: 'alias',
       problem,
       cause: `"${s}" is a Claude Code alias whose model changes over time, so it names no fixed overlay.`,
-      fix: 'Pass a full model ID, for example ./setup --claude-model claude-opus-4-8, or ./setup --claude-model claude for the generic overlay.',
+      fix: `Pass a full model ID, for example ./setup --claude-model ${EXAMPLE_CLAUDE_OPUS}, or ./setup --claude-model claude for the generic overlay.`,
     } };
   }
   const family = resolveModel(s);
@@ -148,7 +160,7 @@ export function resolveClaudeOverlay(id: string): ClaudeOverlayResult {
       kind: 'unknown',
       problem,
       cause: 'It does not match any model family gstack knows.',
-      fix: 'Pass a Claude model ID such as claude-opus-4-8 or claude-sonnet-5, or claude for the generic overlay.',
+      fix: `Pass a Claude model ID such as ${EXAMPLE_CLAUDE_OPUS} or ${EXAMPLE_CLAUDE_SONNET}, or claude for the generic overlay.`,
     } };
   }
   if (!(CLAUDE_OVERLAY_MODELS as readonly string[]).includes(family)) {
@@ -156,7 +168,7 @@ export function resolveClaudeOverlay(id: string): ClaudeOverlayResult {
       kind: 'non-claude',
       problem,
       cause: `It belongs to the ${family} family, and --claude-model selects Claude overlays only.`,
-      fix: `For Codex skills use ./setup --host codex --model ${id}. For Claude, pass a Claude model ID such as claude-opus-4-8.`,
+      fix: `For Codex skills use ./setup --host codex --model ${id}. For Claude, pass a Claude model ID such as ${EXAMPLE_CLAUDE_OPUS}.`,
     } };
   }
   return { overlay: family as ClaudeOverlay, generic: family === 'claude' && s !== 'claude' };

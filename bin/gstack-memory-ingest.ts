@@ -15,8 +15,9 @@
  *   gstack-memory-ingest --include-unattributed  # also ingest sessions with no git remote
  *
  * Sources walked:
- *   ~/.claude/projects/<encoded-cwd>/<uuid>.jsonl   — Claude Code sessions
- *   ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl    — Codex CLI sessions
+ *   ${CLAUDE_CONFIG_DIR:-~/.claude}/projects/<encoded-cwd>/<uuid>.jsonl — Claude Code sessions
+ *   ${CODEX_HOME:-~/.codex}/sessions/YYYY/MM/DD/rollout-*.jsonl         — Codex CLI sessions
+ *   ${GEMINI_CONFIG_DIR:-${GEMINI_CLI_HOME:-~}/.gemini}/tmp/<proj>/chats/session-*.{jsonl,json} — Gemini CLI sessions
  *   ~/Library/Application Support/Cursor/User/*.vscdb — Cursor (V1.0.1 follow-up)
  *   ~/.gstack/projects/<slug>/learnings.jsonl       — typed: learning
  *   ~/.gstack/projects/<slug>/timeline.jsonl        — typed: timeline
@@ -57,7 +58,8 @@ import {
   realpathSync,
 } from "fs";
 import { join, basename, dirname, delimiter, relative } from "path";
-import { execFileSync, spawnSync, spawn, type ChildProcess } from "child_process";
+import { execFileSync, spawn, type ChildProcess } from "child_process";
+import { spawnSync } from "../lib/spawn-sync";
 import { homedir } from "os";
 import { createHash } from "crypto";
 
@@ -95,6 +97,7 @@ import {
   type StateEntry,
 } from "../lib/memory-ingest-landing";
 import { writeReceipt } from "../lib/egress-receipt";
+import { artifactBody } from "../lib/memory-artifact-body";
 import { checkOwnedStagingDir, STAGING_MARKER } from "../lib/staging-guard";
 import { hasRepoPolicyStore, repoPolicyTierBatch } from "../lib/gbrain-repo-policy-client";
 import { resolveStateRoot, mergedStateRoots, type StateRootEnv } from "../lib/state-root";
@@ -106,6 +109,16 @@ import {
   type TranscriptConsent,
   type TranscriptPolicy,
 } from "../lib/transcript-consent";
+import {
+  geminiConfigRoot,
+  geminiJsonlPrefixFromLines,
+  geminiTranscriptPrefix,
+  isGeminiChatPath,
+  isGeminiMetadataRecord,
+  parseGeminiTranscript,
+  readContainedGeminiFile,
+  walkGeminiSessionFiles,
+} from "../lib/memory-ingest-gemini";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -147,7 +160,7 @@ interface PageRecord {
   slug: string;
   title: string;
   type: MemoryType;
-  agent?: "claude-code" | "codex" | "cursor";
+  agent?: "claude-code" | "codex" | "gemini-cli" | "cursor";
   body: string;
   tags: string[];
   source_path: string;
@@ -183,6 +196,8 @@ interface ProbeReport {
 
 interface BulkResult {
   written: number;
+  /** Pages gbrain actually imported or updated in this run (excludes unchanged skips). */
+  imported?: number;
   skipped_secret: number;
   skipped_dedup: number;
   skipped_unattributed: number;
@@ -195,6 +210,8 @@ interface BulkResult {
   /** #2392: transcripts skipped because their remote's trust tier is `deny`. */
   skipped_policy_deny: number;
   failed: number;
+  /** Source files that could not be parsed, counted in failed; not import failures. */
+  parse_failed?: number;
   duration_ms: number;
   partial_pages: number;
   /** A1: pages gbrain refused or that were not found after import (retried next run). */
@@ -502,8 +519,20 @@ function sessionRepoAllowed(ctx: WalkContext, remote: string | undefined): boole
   return false;
 }
 
+/** Claude Code's config root: a non-blank CLAUDE_CONFIG_DIR, else ~/.claude. */
+export function claudeConfigRoot(env: NodeJS.ProcessEnv = process.env): string {
+  return env.CLAUDE_CONFIG_DIR?.trim() || join(HOME, ".claude");
+}
+
+/** Codex CLI's home: a non-blank CODEX_HOME, else ~/.codex. */
+export function codexHomeRoot(env: NodeJS.ProcessEnv = process.env): string {
+  return env.CODEX_HOME?.trim() || join(HOME, ".codex");
+}
+
+export { geminiConfigRoot };
+
 function* walkClaudeCodeProjects(ctx: WalkContext): Generator<{ path: string; type: MemoryType }> {
-  const root = join(HOME, ".claude", "projects");
+  const root = join(claudeConfigRoot(), "projects");
   if (!existsSync(root)) return;
   let projectDirs: string[];
   try {
@@ -535,7 +564,7 @@ function* walkClaudeCodeProjects(ctx: WalkContext): Generator<{ path: string; ty
 }
 
 function* walkCodexSessions(ctx: WalkContext): Generator<{ path: string; type: MemoryType }> {
-  const root = join(HOME, ".codex", "sessions");
+  const root = join(codexHomeRoot(), "sessions");
   if (!existsSync(root)) return;
   // Date-bucketed: YYYY/MM/DD/rollout-*.jsonl. Walk up to 4 levels deep.
   function* recurse(dir: string, depth: number): Generator<string> {
@@ -664,10 +693,18 @@ function* walkGstackArtifacts(ctx: WalkContext): Generator<{ path: string; type:
   }
 }
 
+function* walkGeminiSessions(ctx: WalkContext): Generator<{ path: string; type: MemoryType }> {
+  for (const path of walkGeminiSessionFiles(ctx.windowStartMs)) {
+    if (!sessionPassesCutoff(ctx, path)) continue;
+    yield { path, type: "transcript" };
+  }
+}
+
 function* walkAllSources(ctx: WalkContext): Generator<{ path: string; type: MemoryType }> {
   if (ctx.args.sources.has("transcript")) {
     yield* walkClaudeCodeProjects(ctx);
     yield* walkCodexSessions(ctx);
+    yield* walkGeminiSessions(ctx);
   }
   yield* walkGstackArtifacts(ctx);
 }
@@ -675,7 +712,7 @@ function* walkAllSources(ctx: WalkContext): Generator<{ path: string; type: Memo
 // ── Renderers ──────────────────────────────────────────────────────────────
 
 interface ParsedSession {
-  agent: "claude-code" | "codex";
+  agent: "claude-code" | "codex" | "gemini-cli";
   session_id: string;
   cwd: string;
   start_time?: string;
@@ -692,6 +729,9 @@ export function parseTranscriptJsonl(path: string, raw?: string): ParsedSession 
     raw ??= readFileSync(path, "utf-8");
   } catch {
     return null;
+  }
+  if (path.endsWith(".json") || isGeminiChatPath(path)) {
+    return parseGeminiTranscript(path, raw);
   }
   const lines = raw.split("\n").filter((l) => l.trim().length > 0);
   if (lines.length === 0) return null;
@@ -710,9 +750,12 @@ export function parseTranscriptJsonl(path: string, raw?: string): ParsedSession 
   }
   if (parsedLines.length === 0) return null;
 
-  // Detect format: Codex `session_meta` or Claude Code `type: user|assistant|tool`
+  // Detect format: Codex `session_meta`, Gemini CLI metadata/records, or Claude Code `type: user|assistant|tool`
   const first = parsedLines[0];
   const isCodex = first?.type === "session_meta" || first?.payload?.id != null;
+  if (!isCodex && isGeminiMetadataRecord(first)) {
+    return parseGeminiTranscript(path, raw);
+  }
   const agent: "claude-code" | "codex" = isCodex ? "codex" : "claude-code";
 
   let session_id = "";
@@ -975,8 +1018,7 @@ function buildArtifactPage(path: string, type: MemoryType, raw?: string): PageRe
 
   const tags = [type, `repo:${slug_repo}`, `date:${date}`];
 
-  // Truncate body to 200KB
-  const body = raw.slice(0, 200000);
+  const body = artifactBody(path, raw);
 
   return {
     slug,
@@ -1289,6 +1331,9 @@ const TRANSCRIPT_PROBE_MAX_BYTES = 256 * 1024;
  * preparePages only applies to transcripts (#2394).
  */
 export function transcriptPrefix(path: string): { cwd: string; startedAt: string } {
+  if (path.endsWith(".json") || isGeminiChatPath(path)) {
+    return geminiTranscriptPrefix(path);
+  }
   // Chunked read until the prefix contains at least one COMPLETE record
   // (newline), up to the hard cap — a first record larger than one chunk
   // (giant pasted prompt) must not truncate mid-JSON and mis-classify a
@@ -1336,6 +1381,9 @@ export function transcriptPrefix(path: string): { cwd: string; startedAt: string
         cwd = rec.payload?.cwd || rec.cwd || "";
         startedAt = rec.timestamp || rec.payload?.timestamp || "";
         break;
+      }
+      if (isGeminiMetadataRecord(rec)) {
+        return geminiJsonlPrefixFromLines(path, lines);
       }
     }
     // Claude Code: the first record with a cwd and the first with a timestamp.
@@ -1598,14 +1646,34 @@ function preparePages(
     try {
       // A1: fingerprint the exact bytes that are parsed, so a transcript that
       // grows during the run is never stamped as its newer self.
-      const mtime_ns = Math.floor(statSync(path).mtimeMs * 1e6);
-      const bytes = readFileSync(path);
+      let mtime_ns: number;
+      let bytes: Buffer;
+      if (type === "transcript" && isGeminiChatPath(path)) {
+        const contained = readContainedGeminiFile(path);
+        if (!contained) {
+          parseFailed++;
+          continue;
+        }
+        mtime_ns = contained.mtime_ns;
+        bytes = contained.bytes;
+      } else {
+        mtime_ns = Math.floor(statSync(path).mtimeMs * 1e6);
+        bytes = readFileSync(path);
+      }
       sourceFingerprint = { mtime_ns, sha256: createHash("sha256").update(bytes).digest("hex") };
       const raw = bytes.toString("utf-8");
       if (type === "transcript") {
         const session = parseTranscriptJsonl(path, raw);
         if (!session) {
           parseFailed++;
+          continue;
+        }
+        // Re-verify the new@ cutoff against the exact parsed bytes so a prefix
+        // mismatch or concurrent file swap can never stage pre-cutoff data.
+        const parsedCutoff = cutoffExclusion(ctx.consent, session.start_time);
+        if (parsedCutoff !== null) {
+          if (parsedCutoff === "pre-cutoff") ctx.scope.pre_cutoff++;
+          else ctx.scope.missing_start++;
           continue;
         }
         // The SAME gate probeMode uses (#2394) — routing both through
@@ -2134,6 +2202,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
       skipped_policy_readonly: prep.skippedPolicyReadonly,
       skipped_policy_deny: prep.skippedPolicyDeny,
       failed: prep.parseFailed + prep.prepared.length,
+      parse_failed: prep.parseFailed,
       duration_ms: Date.now() - t0,
       partial_pages: prep.partialPages,
       system_error: prep.policyError,
@@ -2159,6 +2228,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
       skipped_policy_readonly: prep.skippedPolicyReadonly,
       skipped_policy_deny: prep.skippedPolicyDeny,
       failed: prep.parseFailed,
+      parse_failed: prep.parseFailed,
       duration_ms: Date.now() - t0,
       partial_pages: prep.partialPages,
     };
@@ -2180,6 +2250,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
       skipped_policy_readonly: prep.skippedPolicyReadonly,
       skipped_policy_deny: prep.skippedPolicyDeny,
       failed: prep.parseFailed,
+      parse_failed: prep.parseFailed,
       duration_ms: Date.now() - t0,
       partial_pages: prep.partialPages,
     };
@@ -2198,6 +2269,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
       skipped_policy_readonly: prep.skippedPolicyReadonly,
       skipped_policy_deny: prep.skippedPolicyDeny,
       failed: prep.parseFailed + prep.prepared.length,
+      parse_failed: prep.parseFailed,
       duration_ms: Date.now() - t0,
       partial_pages: prep.partialPages,
       system_error: msg,
@@ -2262,6 +2334,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
         written: 0,
         skipped_secret: prep.skippedSecret + (r.scannerFailed ? 1 : 0),
         failed: prep.parseFailed + prep.prepared.length,
+        parse_failed: prep.parseFailed,
         duration_ms: Date.now() - t0,
         system_error: r.error,
       };
@@ -2287,7 +2360,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
     const msg = `EGRESS_RECEIPT_FAILED: ${(err as Error).message} — ingest refused`;
     console.error(`[memory-ingest] ERR: ${msg}`);
     if (resumed && !args.scanSecrets) cleanupStagingDir(resumed.stagingDir);
-    return { ...base, state_untouched: true, written: 0, failed: prep.parseFailed + prep.prepared.length, duration_ms: Date.now() - t0, system_error: msg };
+    return { ...base, state_untouched: true, written: 0, failed: prep.parseFailed + prep.prepared.length, parse_failed: prep.parseFailed, duration_ms: Date.now() - t0, system_error: msg };
   }
 
   const run: RunContext = {
@@ -2295,10 +2368,12 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
     state,
     nowIso: new Date().toISOString(),
     written: 0,
+    imported: 0,
     failed: 0,
     refused: 0,
     quarantined: 0,
     importedThisRun: new Set(),
+    importBatches: [],
   };
   // D6: one batch import per gbrain source, sequentially (PGLite is a single
   // writer). `--no-embed` matches the prior per-file behavior; `--json` gives
@@ -2334,6 +2409,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
   // its recorded source before stamping it ingested. Bounded per run.
   const check = verifyImported(state, run.importedThisRun);
   run.written -= check.requeuedThisRun;
+  const netImported = computeNetImported(run.importBatches, check.requeuedPaths);
   run.refused += check.requeued;
   run.failed += check.requeued;
 
@@ -2342,7 +2418,9 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
   return {
     ...base,
     written: run.written,
+    imported: netImported,
     failed: run.failed + prep.parseFailed,
+    parse_failed: prep.parseFailed,
     refused: run.refused,
     unverified: check.unverified,
     quarantined: run.quarantined,
@@ -2362,15 +2440,39 @@ interface PreStaged {
   expected?: number;
 }
 
+export interface ImportBatchRecord {
+  imported: number;
+  paths: ReadonlySet<string>;
+}
+
+export function computeNetImported(
+  batches: ReadonlyArray<ImportBatchRecord>,
+  requeuedPaths: ReadonlySet<string>,
+): number {
+  let total = 0;
+  for (const batch of batches) {
+    if (!Number.isFinite(batch.imported) || batch.imported <= 0) continue;
+    let requeuedInBatch = 0;
+    for (const p of batch.paths) {
+      if (requeuedPaths.has(p)) requeuedInBatch++;
+    }
+    const surviving = Math.max(0, batch.paths.size - requeuedInBatch);
+    total += Math.min(Math.floor(batch.imported), surviving);
+  }
+  return total;
+}
+
 interface RunContext {
   args: CliArgs;
   state: IngestState;
   nowIso: string;
   written: number;
+  imported: number;
   failed: number;
   refused: number;
   quarantined: number;
   importedThisRun: Set<string>;
+  importBatches: ImportBatchRecord[];
   systemError?: string;
   /** A timed-out import may have left a gbrain checkpoint; no later import may overwrite it. */
   stopImports?: boolean;
@@ -2406,8 +2508,10 @@ export function transcriptSourceId(remote: string): string {
  */
 function brainIsRemote(remoteHttpMode: boolean): boolean {
   if (remoteHttpMode) return true;
+  const configDir = gbrainConfigDir();
+  if (!configDir) return false;
   try {
-    const cfg = JSON.parse(readFileSync(join(gbrainConfigDir(), "config.json"), "utf-8"));
+    const cfg = JSON.parse(readFileSync(join(configDir, "config.json"), "utf-8"));
     return (typeof cfg?.database_url === "string" && cfg.database_url.trim() !== "" && cfg.engine !== "pglite") || !!cfg?.remote_mcp;
   } catch {
     return false;
@@ -2781,13 +2885,20 @@ async function importAndApply(run: RunContext, pages: PreparedPage[], sourceId: 
     reportPage(`FAILED ${rel}: ${error.slice(0, 300)} (left un-stamped; retried next run)`);
   }
   let stamped = 0;
+  const batchPaths = new Set<string>();
   for (const [rel, p] of r.staged) {
     if (verdict.named.has(rel)) continue;
     if (!stampEntry(run, p, { status: "imported_unverified", source_id: recordedSource, ingested_at: run.nowIso, reason: undefined })) continue;
     run.written++;
     stamped++;
     run.importedThisRun.add(p.source_path);
+    batchPaths.add(p.source_path);
     if (!args.quiet) console.log(`[${run.written}] ${p.page_slug}${p.partial ? " [partial]" : ""}`);
+  }
+  if (typeof report.imported === "number" && Number.isFinite(report.imported) && report.imported > 0) {
+    const batchImported = Math.floor(report.imported);
+    run.imported += batchImported;
+    run.importBatches.push({ imported: batchImported, paths: batchPaths });
   }
   // A scanned or policy-checked resume keeps its saved stage until every
   // saved page landed and was stamped.
@@ -3037,8 +3148,8 @@ function verifyResumeDir(
  * is gone becomes unrecoverable. Lookup errors leave the entry unverified.
  * Returns how many entries remain unverified and how many were re-queued.
  */
-function verifyImported(state: IngestState, importedThisRun: Set<string>): { unverified: number; requeued: number; requeuedThisRun: number } {
-  const out = { unverified: 0, requeued: 0, requeuedThisRun: 0 };
+function verifyImported(state: IngestState, importedThisRun: Set<string>): { unverified: number; requeued: number; requeuedThisRun: number; requeuedPaths: Set<string> } {
+  const out = { unverified: 0, requeued: 0, requeuedThisRun: 0, requeuedPaths: new Set<string>() };
   const nowIso = new Date().toISOString();
   const paths = Object.keys(state.sessions)
     .filter((p) => state.sessions[p].status === "imported_unverified")
@@ -3070,7 +3181,10 @@ function verifyImported(state: IngestState, importedThisRun: Set<string>): { unv
     }
     setEntry(state, path, { ...entry, status: "refused", reason: why });
     out.requeued++;
-    if (importedThisRun.has(path)) out.requeuedThisRun++;
+    if (importedThisRun.has(path)) {
+      out.requeuedThisRun++;
+      out.requeuedPaths.add(path);
+    }
     reportPage(`re-queued ${entry.page_slug}: ${why} (retried next run)`);
   }
   return out;
@@ -3234,6 +3348,12 @@ async function runLocked(args: CliArgs): Promise<number> {
 
   const t0 = Date.now();
   const result = await ingestPass(args, state);
+  // /sync-gbrain reads the counts here: per-page failures exit 0 (#4417).
+  if (process.env.GSTACK_INGEST_RESULT_FILE) {
+    try {
+      writeFileSync(process.env.GSTACK_INGEST_RESULT_FILE, JSON.stringify({ written: result.written, imported: result.imported ?? 0, failed: result.failed, parse_failed: result.parse_failed ?? 0 }));
+    } catch {}
+  }
   if (!result.state_untouched) {
     // A pending reconcile (set by the upgrade migration or a schema migration)
     // gets one bounded pass per ingest run until it completes.

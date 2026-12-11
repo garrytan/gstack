@@ -1,0 +1,17 @@
+diff --git a/lib/coreBundle.js b/lib/coreBundle.js
+index c09d4f45f03b4cb41bbec4c42c30ed092272b6a9..9fbd4f6f6786ec0c2cff9e430b3b96b11e15f87c 100644
+--- a/lib/coreBundle.js
++++ b/lib/coreBundle.js
+@@ -10332,7 +10332,11 @@ async function launchProcess(options) {
+     env: options.env,
+     cwd: options.cwd,
+     shell: options.shell,
+-    windowsHide: options.windowsHide,
++    // gstack patch (#2160/#1989): Node defaults windowsHide to false for
++    // child_process.spawn, so browser children could flash a console window
++    // on Windows. Playwright never needs the child's window shown. Upstream
++    // 1.65 forwards options.windowsHide, which only the ffmpeg recorder sets.
++    windowsHide: true,
+     stdio
+   };
+   const spawnedProcess = childProcess.spawn(options.command, options.args || [], spawnOptions);

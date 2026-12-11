@@ -5,13 +5,16 @@
  * does next). The bins chain existing commands and never make a decision the /ship prose
  * assigns to the agent.
  */
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { spawnSync } from './spawn-sync';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fragmentSlug } from './changelog-fragments';
 import { laneMapping, recordCiResult, type ShipLaneMapping } from './ci-carry';
-import { isConfigUnavailable, loadConfigFromBase } from './pregate/config';
+import { isConfigUnavailable, loadConfigFromBase, loadConfigFromUser } from './pregate/config';
+import { defaultUserConfigPath, userConfigRejection } from './pregate/context';
+import { groupAlive, killGroup, killPidTree, killTree, waitWhileAlive } from './pregate/supervise';
 import { parseUnifiedDiff, versionAtRef } from './restamp';
 import { branchSides, stampOnlyLine } from './stamp-only';
 import { DEFAULT_POLICY, matchesAny } from './ship-policy';
@@ -19,17 +22,13 @@ import { ghSpawnSync } from './gh-poll';
 import { extractVersion } from './version-source';
 import { BIN_DIR, runBashSync, runScriptSync, scriptInvocation } from './script-invocation';
 
-export interface Run { status: number | null; stdout: string; stderr: string }
+/** `timedOut`: the call's own time limit stopped the process (spawnSync's ETIMEDOUT), whatever exit status it then gave. */
+export interface Run { status: number | null; stdout: string; stderr: string; timedOut?: boolean }
 const done = (r: { status: number | null; stdout?: string | Buffer | null; stderr?: string | Buffer | null; error?: Error }): Run =>
-  ({ status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? '') + (r.error ? r.error.message : '') });
+  ({ status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? '') + (r.error ? r.error.message : ''), ...((r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' ? { timedOut: true } : {}) });
 
 export function git(cwd: string, args: string[], timeout = 120_000): Run {
   return done(spawnSync('git', args, { cwd, encoding: 'utf8', timeout, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }));
-}
-/** GST-1204: the /ship run that passed Steps 1-3 on this checkout, recorded in its own git dir (per worktree) until finish clears it; empty outside a checkout. */
-export function shipRunMarker(cwd: string): string {
-  const p = git(cwd, ['rev-parse', '--git-path', 'gstack-ship-run']);
-  return p.status === 0 && p.stdout.trim() ? path.resolve(cwd, p.stdout.trim()) : '';
 }
 export function bin(cwd: string, name: string, args: string[], timeout = 600_000): Run {
   return done(runScriptSync(path.join(BIN_DIR, name), args, { cwd, encoding: 'utf8', timeout, maxBuffer: 64 * 1024 * 1024 }));
@@ -46,17 +45,195 @@ export function gh(cwd: string, args: string[], timeout = 60_000): Run {
 export function sh(cwd: string, command: string, timeout = 1_800_000): Run {
   return done(runBashSync(command, { cwd, encoding: 'utf8', timeout, maxBuffer: 64 * 1024 * 1024 }));
 }
-/** A sibling bin run without blocking, so independent test lanes run in parallel. */
-export function binAsync(cwd: string, name: string, args: string[], timeout = 3_600_000): Promise<Run> {
+/** Active async children: pid -> whether it runs in its own detached process group. */
+const ACTIVE_SHIP_PIDS = new Map<number, boolean>();
+const PENDING_SHIP_PIDS = new Set<number>();
+const PENDING_SHIP_GROUPS = new Set<number>();
+let SHIP_SHUTTING_DOWN = false;
+let SHIP_HANDLERS_ATTACHED = false;
+let SHIP_SIGNAL_SHUTTING = false;
+
+interface KilledTargets { pids: Set<number>; groups: Set<number> }
+
+function pidAlive(pid: number): boolean {
+  if (process.platform === 'win32' || pid <= 1 || pid === process.pid) return false;
+  try { process.kill(pid, 0); return true; } catch (e: any) { return e?.code === 'EPERM'; }
+}
+
+function signalShipChild(pid: number, detached: boolean, signal: NodeJS.Signals, known?: KilledTargets): KilledTargets {
+  if (process.platform === 'win32') {
+    killTree(pid, signal);
+    return { pids: new Set([pid]), groups: new Set() };
+  }
+  if (detached) return { pids: new Set(), groups: killTree(pid, signal, known?.groups) };
+  return killPidTree(pid, signal, known?.pids, known?.groups);
+}
+
+function reapSurviving(detached: boolean, targets: KilledTargets, excludePid?: number): void {
+  if (process.platform === 'win32') return;
+  for (const g of targets.groups) if (g > 1 && groupAlive(g)) killGroup(g, 'SIGKILL');
+  if (!detached) {
+    for (const p of targets.pids) {
+      if (p > 1 && p !== process.pid && p !== excludePid && pidAlive(p)) killPidTree(p, 'SIGKILL');
+    }
+  }
+}
+
+function targetsAlive(detached: boolean, targets: KilledTargets): boolean {
+  if (process.platform === 'win32') return false;
+  if ([...targets.groups].some(g => g > 1 && groupAlive(g))) return true;
+  if (detached) return false;
+  let any = false;
+  for (const p of [...targets.pids]) {
+    if (pidAlive(p)) any = true;
+    else { targets.pids.delete(p); PENDING_SHIP_PIDS.delete(p); }
+  }
+  return any;
+}
+
+export function cancelActiveShipChildren(): number {
+  const entries = [...ACTIVE_SHIP_PIDS.entries()];
+  for (const [pid, detached] of entries) signalShipChild(pid, detached, 'SIGKILL');
+  for (const g of PENDING_SHIP_GROUPS) if (g > 1 && groupAlive(g)) killGroup(g, 'SIGKILL');
+  for (const p of PENDING_SHIP_PIDS) if (pidAlive(p)) { try { process.kill(p, 'SIGKILL'); } catch { /* gone */ } }
+  ACTIVE_SHIP_PIDS.clear();
+  PENDING_SHIP_PIDS.clear();
+  PENDING_SHIP_GROUPS.clear();
+  return entries.length;
+}
+
+export async function cancelActiveShipChildrenGraceful(graceMs = 2500): Promise<number> {
+  SHIP_SHUTTING_DOWN = true;
+  const entries = [...ACTIVE_SHIP_PIDS.entries()];
+  if (!entries.length) return 0;
+  if (process.platform === 'win32') return cancelActiveShipChildren();
+  const targets = entries.map(([pid, detached]) => {
+    const killed = signalShipChild(pid, detached, 'SIGTERM');
+    for (const g of killed.groups) if (g > 1) PENDING_SHIP_GROUPS.add(g);
+    for (const p of killed.pids) if (p > 1 && p !== process.pid) PENDING_SHIP_PIDS.add(p);
+    return { pid, detached, killed };
+  });
+  await waitWhileAlive(graceMs, () => targets.some(t => targetsAlive(t.detached, t.killed)));
+  for (const t of targets) {
+    if (ACTIVE_SHIP_PIDS.has(t.pid)) signalShipChild(t.pid, t.detached, 'SIGKILL', t.killed);
+    else reapSurviving(t.detached, t.killed, t.pid);
+    ACTIVE_SHIP_PIDS.delete(t.pid);
+    for (const g of t.killed.groups) PENDING_SHIP_GROUPS.delete(g);
+    for (const p of t.killed.pids) PENDING_SHIP_PIDS.delete(p);
+  }
+  return entries.length;
+}
+
+const onShipSignal = (code: number) => () => {
+  if (SHIP_SIGNAL_SHUTTING) {
+    cancelActiveShipChildren();
+    process.exit(code);
+  }
+  SHIP_SIGNAL_SHUTTING = true;
+  void cancelActiveShipChildrenGraceful(2500).then(() => process.exit(code));
+};
+const SHIP_SIG_HANDLERS: Array<['SIGINT' | 'SIGTERM' | 'SIGHUP', () => void]> = [
+  ['SIGINT', onShipSignal(130)],
+  ['SIGTERM', onShipSignal(143)],
+  ['SIGHUP', onShipSignal(129)],
+];
+const onShipExit = () => { cancelActiveShipChildren(); };
+
+/** Attach signal cleanup handlers ONLY while async children are live, so synchronous git/push steps keep default OS termination. */
+function trackShipChild(pid: number, detached: boolean): void {
+  ACTIVE_SHIP_PIDS.set(pid, detached);
+  if (!SHIP_HANDLERS_ATTACHED) {
+    SHIP_HANDLERS_ATTACHED = true;
+    for (const [sig, fn] of SHIP_SIG_HANDLERS) process.on(sig, fn);
+    process.on('exit', onShipExit);
+  }
+}
+
+function untrackShipChild(pid: number): void {
+  ACTIVE_SHIP_PIDS.delete(pid);
+  PENDING_SHIP_PIDS.delete(pid);
+  if (ACTIVE_SHIP_PIDS.size === 0 && SHIP_HANDLERS_ATTACHED && !SHIP_SHUTTING_DOWN) {
+    SHIP_HANDLERS_ATTACHED = false;
+    for (const [sig, fn] of SHIP_SIG_HANDLERS) process.off(sig, fn);
+    process.off('exit', onShipExit);
+  }
+}
+
+function tailBuffer(maxBytes: number) {
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  return {
+    push(chunk: Buffer | string) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      chunks.push(buf);
+      bytes += buf.length;
+      while (bytes > maxBytes && chunks.length > 1) {
+        bytes -= chunks.shift()!.length;
+      }
+      if (bytes > maxBytes && chunks.length === 1) {
+        chunks[0] = chunks[0]!.subarray(chunks[0]!.length - maxBytes);
+        bytes = chunks[0]!.length;
+      }
+    },
+    text() { return Buffer.concat(chunks).toString('utf8'); },
+  };
+}
+
+export interface BinAsyncOptions {
+  /** Hold stdin open and pass GSTACK_PARENT_GUARD=<pid> so the child reaps its tree even if this process is SIGKILLed. */
+  parentGuard?: boolean;
+  maxBytes?: number;
+  graceMs?: number;
+}
+
+/** A sibling bin run without blocking, detached under parentGuard and PID-tree reaped otherwise so timeouts and cancellation leave no orphans. */
+export function binAsync(cwd: string, name: string, args: string[], timeout = 3_600_000, opts: BinAsyncOptions = {}): Promise<Run> {
   const inv = scriptInvocation(path.join(BIN_DIR, name), args);
   if (!inv.ok) return Promise.resolve({ status: null, stdout: '', stderr: inv.error });
+  if (SHIP_SHUTTING_DOWN) return new Promise(() => {});
+  const maxBytes = opts.maxBytes ?? 200_000;
+  const graceMs = opts.graceMs ?? 2500;
+  const detached = !!opts.parentGuard && process.platform !== 'win32';
   return new Promise(resolve => {
-    const child = spawn(inv.cmd, inv.argv, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '', stderr = '';
-    child.stdout.on('data', d => { stdout = (stdout + d).slice(-200_000); });
-    child.stderr.on('data', d => { stderr = (stderr + d).slice(-200_000); });
-    const timer = setTimeout(() => child.kill('SIGKILL'), timeout);
-    child.on('close', status => { clearTimeout(timer); resolve({ status, stdout, stderr }); });
+    const child = spawn(inv.cmd, inv.argv, {
+      cwd,
+      env: opts.parentGuard ? { ...process.env, GSTACK_PARENT_GUARD: String(process.pid) } : process.env,
+      stdio: [opts.parentGuard ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+      detached,
+      windowsHide: true,
+    });
+    child.stdin?.on('error', () => {});
+    if (child.pid) trackShipChild(child.pid, detached);
+    const out = tailBuffer(maxBytes);
+    const err = tailBuffer(maxBytes);
+    child.stdout?.on('data', d => out.push(d));
+    child.stderr?.on('data', d => err.push(d));
+    let settled = false;
+    let timedOut = false;
+    let killed: KilledTargets = { pids: new Set(), groups: new Set() };
+    let escalate: ReturnType<typeof setTimeout> | null = null;
+    const finish = (status: number | null, errorMsg?: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (escalate) clearTimeout(escalate);
+      child.stdin?.destroy();
+      if (child.pid) untrackShipChild(child.pid);
+      if (SHIP_SHUTTING_DOWN) return;
+      if (child.pid && timedOut) reapSurviving(detached, killed, child.pid);
+      const stderrText = errorMsg ? [errorMsg, err.text()].filter(Boolean).join('\n') : err.text();
+      resolve({ status, stdout: out.text(), stderr: stderrText, ...(timedOut ? { timedOut: true } : {}) });
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      if (!child.pid) return;
+      killed = signalShipChild(child.pid, detached, 'SIGTERM');
+      escalate = setTimeout(() => {
+        if (child.pid) killed = signalShipChild(child.pid, detached, 'SIGKILL', killed);
+      }, graceMs);
+    }, timeout);
+    child.on('error', e => finish(null, e.message));
+    child.on('close', status => finish(status));
   });
 }
 
@@ -183,7 +360,7 @@ export function laneConcurrency(mode: string | undefined, cpus = os.availablePar
   return cpus <= 4 ? 1 : Infinity;
 }
 
-export interface LaneResult { label: string; exit: number | null; testsRan: string; log: string; carried?: string; reused?: string; carryNone?: string; diagnosis?: string[]; notOwed?: string; here?: string; exception?: string; remoteGate?: string; standIn?: string }
+export interface LaneResult { label: string; exit: number | null; testsRan: string; log: string; carried?: string; treeSource?: string; from?: string; held?: true; reused?: string; carryNone?: string; diagnosis?: string[]; notOwed?: string; here?: string; exception?: string; remoteGate?: string; standIn?: string }
 
 /** The base branch's `ship_lanes_from` entry for each lane whose command is a key or a declared alias, byte for byte (the ledger binds its sha256). */
 export function mappedLanes(cwd: string, base: string, list: { label: string; command: string }[]): Map<string, ShipLaneMapping> {
@@ -200,15 +377,53 @@ export function mappedLanes(cwd: string, base: string, list: { label: string; co
  * and records the CI-sourced ledger row; or, when the lane's inventory refuses this tree, the cleared remote gate for this exact
  * tree stands in (`remoteGate`, lib/remote-gate-stand-in.ts, GST-1688); or why neither held (`carryNone`), so the caller runs it.
  */
-export function carryLane(cwd: string, base: string, l: { label: string; command: string }, timeoutS = DEFAULT_POLICY.ci_record_timeout_s): LaneResult {
-  const rec = bin(cwd, 'gstack-evidence', ['record-ci', '--label', l.label, '--base', base, '--remote-gate-stands-in', '--', l.command], timeoutS * 1000);
+export async function carryLane(cwd: string, base: string, l: { label: string; command: string }, timeoutS = recordCiTimeout(shipPolicy(cwd, base), base).seconds): Promise<LaneResult> {
+  const inv = scriptInvocation(path.join(BIN_DIR, 'gstack-evidence'), ['record-ci', '--label', l.label, '--base', base, '--remote-gate-stands-in', '--', l.command]);
+  if (!inv.ok) return { label: l.label, exit: null, testsRan: 'unknown', log: '-', carryNone: `record_failed: ${inv.error}` };
+  const rec = await new Promise<{ status: number | null; stderr: string; bound: boolean }>(resolve => {
+    const child = spawn(inv.cmd, inv.argv, { cwd, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+    if (child.pid) trackShipChild(child.pid, false);
+    let stderr = '', local = false, bound = false, stopped = false, settled = false;
+    let killed: KilledTargets = { pids: new Set(), groups: new Set() };
+    let escalate: ReturnType<typeof setTimeout> | null = null;
+    const stopChild = () => {
+      stopped = true;
+      if (!child.pid) return;
+      killed = signalShipChild(child.pid, false, 'SIGTERM');
+      escalate = setTimeout(() => { if (child.pid) killed = signalShipChild(child.pid, false, 'SIGKILL', killed); }, 2500);
+    };
+    const finish = (status: number | null, errMsg?: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (escalate) clearTimeout(escalate);
+      if (child.pid) untrackShipChild(child.pid);
+      if (SHIP_SHUTTING_DOWN) return;
+      if (child.pid && stopped) reapSurviving(false, killed, child.pid);
+      resolve({ status, stderr: errMsg ? [errMsg, stderr].filter(Boolean).join('\n') : stderr, bound });
+    };
+    let timer = setTimeout(() => { bound = true; stopChild(); }, timeoutS * 1000);
+    child.stderr.on('data', d => {
+      stderr = (stderr + d).slice(-200_000);
+      if (local || !/^CI_RECORD_PHASE: local /m.test(stderr)) return;
+      local = true;
+      clearTimeout(timer);
+      timer = setTimeout(() => stopChild(), LOCAL_RUNS_ALLOWANCE_S * 1000);
+    });
+    child.on('error', e => finish(null, e.message));
+    child.on('close', status => finish(status));
+  });
+  if (rec.bound) return { label: l.label, exit: null, testsRan: 'unknown', log: '-', carryNone: `ci_record_timeout: finding and verifying the CI run took over the ${timeoutS} s bound (ci_record_timeout_s); nothing was recorded` };
   const got = recordCiResult(rec.stderr);
   if (rec.status === 0 && got.remoteGate) return { label: l.label, exit: 0, testsRan: got.tests!, log: '-', remoteGate: got.remoteGate, standIn: got.standIn ?? 'not carried' };
-  if (rec.status === 0 && got.runs) return { label: l.label, exit: 0, testsRan: got.files ? `${got.tests} (files)` : got.tests!, log: '-', carried: got.runs, ...(got.notOwed ? { notOwed: got.notOwed } : {}), ...(got.here ? { here: got.here } : {}), ...(got.exception ? { exception: got.exception } : {}), ...(got.reused ? { reused: got.reused } : {}) };
+  if (rec.status === 0 && got.runs) return { label: l.label, exit: 0, testsRan: got.files ? `${got.tests} (files)` : got.tests!, log: '-', carried: got.runs, ...(got.treeSource ? { treeSource: got.treeSource } : {}), ...(got.notOwed ? { notOwed: got.notOwed } : {}), ...(got.here ? { here: got.here } : {}), ...(got.exception ? { exception: got.exception } : {}), ...(got.reused ? { reused: got.reused } : {}), ...(got.from ? { from: got.from } : {}) };
   return { label: l.label, exit: null, testsRan: 'unknown', log: '-', carryNone: got.none ?? `record_failed: ${firstLine(rec.stderr)}`, ...(got.diagnosis ? { diagnosis: got.diagnosis } : {}) };
 }
 
-/** accept's bound on one record-ci (GST-1606): the base policy's `ci_record_timeout_s`, 600 s by default, clamped to 3600 s. */
+/** How long a record-ci may run once it prints CI_RECORD_PHASE: local, for the local runs of its per_file remainder or exception preflight, which the bound does not count (GST-3560). */
+const LOCAL_RUNS_ALLOWANCE_S = 3600;
+
+/** The bound on one record-ci's finding and verifying of the CI run, in accept, finish and preflight alike (GST-1606, GST-3360, GST-3560): the base policy's `ci_record_timeout_s`, 600 s by default, clamped to 3600 s. */
 export function recordCiTimeout(policy: Record<string, any> | null, base: string): { seconds: number; line: string } {
   const set = policy?.ci_record_timeout_s;
   if (typeof set !== 'number' || set === DEFAULT_POLICY.ci_record_timeout_s) return { seconds: DEFAULT_POLICY.ci_record_timeout_s, line: `CI_RECORD_TIMEOUT: ${DEFAULT_POLICY.ci_record_timeout_s}s (default)` };
@@ -216,23 +431,79 @@ export function recordCiTimeout(policy: Record<string, any> | null, base: string
   return { seconds: set, line: `CI_RECORD_TIMEOUT: ${set}s (origin/${base} ci_record_timeout_s)` };
 }
 
+export const STEP_TIMEOUT_USAGE = '--step-timeout needs whole seconds from 1 to 86400';
+export const stepTimeoutValid = (v: string | undefined): boolean => !!v && /^[1-9]\d*$/.test(v) && Number(v) <= 86_400;
+export interface StepBudget { seconds: number; source: string }
+
+/**
+ * The whole pregate's budget under one /ship step (#4429, GST-4192): --step-timeout, else step_timeout_s from the base
+ * branch's .gstack/pregate.json (a branch's own value counts once it lands), else 3600 s.
+ */
+export function stepBudget(cwd: string, base: string | undefined, flagValue: string | undefined): StepBudget {
+  if (flagValue) return { seconds: Number(flagValue), source: '--step-timeout' };
+  const loaded = base ? loadConfigFromBase(cwd, base) : null;
+  if (loaded && (isConfigUnavailable(loaded) || loaded.errors.length)) return { seconds: 3600, source: `the default, because origin/${base!.replace(/^origin\//, '')}'s .gstack/pregate.json is unreadable or invalid` };
+  if (loaded?.config.step_timeout_s) return { seconds: loaded.config.step_timeout_s, source: `step_timeout_s from ${loaded.label}` };
+  return { seconds: 3600, source: 'the default; set --step-timeout or step_timeout_s' };
+}
+
+/** Forward --timeout or a larger explicit --step-timeout to gstack-pregate so runners are not cut off by a shorter base or user-policy timeout. */
+export function pregateStepTimeoutArgs(cwd: string, base: string | undefined, step: StepBudget, explicitStepTimeout: string | undefined, explicitTimeout?: string): string[] {
+  if (explicitTimeout) return ['--timeout', explicitTimeout];
+  if (explicitStepTimeout === undefined) return [];
+  const loaded = base ? loadConfigFromBase(cwd, base) : null;
+  let configuredRunnerS: number | null = loaded && !isConfigUnavailable(loaded) && !loaded.errors.length && loaded.present
+    ? loaded.config.timeout_s
+    : null;
+  if (configuredRunnerS === null && (!loaded || (!isConfigUnavailable(loaded) && !loaded.present))) {
+    const userPath = defaultUserConfigPath(cwd);
+    const userLoaded = userPath && !userConfigRejection(cwd, userPath) ? loadConfigFromUser(userPath) : null;
+    if (userLoaded && !isConfigUnavailable(userLoaded) && !userLoaded.errors.length && userLoaded.present) {
+      configuredRunnerS = userLoaded.config.timeout_s;
+    }
+  }
+  const effectiveRunnerS = configuredRunnerS ?? 600;
+  return step.seconds > effectiveRunnerS ? ['--step-timeout', explicitStepTimeout] : [];
+}
+
+/** A pregate the step budget stopped: a verdict-free line and the way out, never `unreadable (exit 143)`. */
+export function pregateTimeLimit(what: string, step: StepBudget, pg: Run, base: string, rerun: string, carry = true): { line: string; stop: string } {
+  const way = carry ? `carry the long lanes from CI instead (map them in origin/${base}'s .gstack/pregate.json ship_lanes_from, push, gstack-ci-carry wait --base ${base}), or ` : '';
+  return {
+    line: `PREGATE: time limit hit (${what} ran past its ${step.seconds} s budget, ${step.source}, and was stopped with exit ${pg.status ?? 'none'}; no verdict)`,
+    stop: `the pregate is longer than this step's ${step.seconds} s budget on this machine: ${way}${rerun} with --step-timeout <s> above ${step.seconds} (a repo sets its default with step_timeout_s; docs/pregate.md#step-timeout)`,
+  };
+}
+
 /**
  * Run each lane, at most `concurrency` at a time; results keep the lanes' order. With `base`, a lane the base branch maps in
- * `ship_lanes_from` is carried from a verified CI run at this exact tree when one exists. Every other lane runs through
- * gstack-evidence run --reuse (a pass at this tree, command and runtime is reused; `reuse: false` forces a run).
+ * `ship_lanes_from` is carried from a verified CI run at this exact tree when one exists; every mapped lane's carry is
+ * decided before any lane runs. With `hold`, a mapped lane that does not carry stops the call: nothing runs, and every
+ * lane that did not carry comes back `held` (GST-3019: --tests-only never starts a long lane on its own). Under `hold`,
+ * gstack-ci-carry find checks every mapped lane read-only first, so a refusal stops before any lane's record-ci runs its
+ * per_file remainder or exception preflight here; only the refused lanes go to record-ci, for a cleared remote gate. Every other
+ * lane runs through gstack-evidence run --reuse (a pass at this tree, command and runtime is reused; `reuse: false` forces a run).
  */
-export async function runLanes(cwd: string, list: { label: string; command: string }[], concurrency = Infinity, opts: { base?: string; reuse?: boolean } = {}): Promise<LaneResult[]> {
+export async function runLanes(cwd: string, list: { label: string; command: string }[], concurrency = Infinity, opts: { base?: string; reuse?: boolean; hold?: boolean; recordCiTimeoutS?: number; timeoutMs?: number } = {}): Promise<LaneResult[]> {
   const out: LaneResult[] = [];
   const mapped = opts.base ? mappedLanes(cwd, opts.base, list) : new Map<string, ShipLaneMapping>();
+  const bound = mapped.size ? opts.recordCiTimeoutS ?? recordCiTimeout(shipPolicy(cwd, opts.base!), opts.base!).seconds : 0;
+  const refused = list.map(l => !!opts.hold && mapped.has(l.label) && bin(cwd, 'gstack-ci-carry', ['find', '--base', opts.base!, '--command', l.command, '--allow-repo-commands']).status !== 0);
+  const carries: (LaneResult | null)[] = [];
+  for (const [i, l] of list.entries()) carries.push(refused[i] ? await carryLane(cwd, opts.base!, l, bound) : null);
+  const done = (c: LaneResult | null) => !!(c?.carried || c?.remoteGate);
+  const held = () => list.map((l, i) => { const c = carries[i]; return c && done(c) ? c : { ...(c ?? { label: l.label, exit: null, testsRan: 'unknown', log: '-' }), held: true as const }; });
+  if (opts.hold && carries.some(c => c && !done(c))) return held();
+  for (const [i, l] of list.entries()) if (!carries[i] && mapped.has(l.label)) carries[i] = await carryLane(cwd, opts.base!, l, bound);
+  if (opts.hold && carries.some(c => c && !done(c))) return held();
   let next = 0;
   const worker = async () => {
     while (next < list.length) {
       const i = next++;
       const l = list[i]!;
-      const m = mapped.get(l.label);
-      const carry = m ? carryLane(cwd, opts.base!, l) : null;
-      if (carry?.carried || carry?.remoteGate) { out[i] = carry; continue; }
-      const r = await binAsync(cwd, 'gstack-evidence', ['run', ...(opts.reuse === false ? [] : ['--reuse']), '--label', l.label, '--', l.command]);
+      const carry = carries[i];
+      if (carry && done(carry)) { out[i] = carry; continue; }
+      const r = await binAsync(cwd, 'gstack-evidence', ['run', ...(opts.reuse === false ? [] : ['--reuse']), '--label', l.label, '--', l.command], opts.timeoutMs);
       const rec = /gstack-evidence: recorded label=\S+ exit=(\S+) tests_ran=(\S+) log=(\S+)/.exec(r.stderr);
       const reused = /gstack-evidence: reused label=\S+ tree=\S+ from=(\S+)/.exec(r.stderr)?.[1];
       out[i] = { label: l.label, exit: r.status, testsRan: rec?.[2] ?? 'unknown', log: rec?.[3] ?? '-', ...(reused ? { reused } : {}), ...(carry?.carryNone ? { carryNone: carry.carryNone } : {}) };
@@ -245,8 +516,9 @@ export async function runLanes(cwd: string, list: { label: string; command: stri
 /** Step 5's lane verdict: a lane passes on its runner count, never exit 0 alone; a carried lane names its CI runs. */
 export function laneLine(l: LaneResult): { line: string; ok: boolean } {
   if (l.notOwed) return { line: `LANE: ${l.label} not owed: ${l.notOwed} run=${l.carried}`, ok: true };
-  if (l.carried) return { line: `LANE: ${l.label} carried run=${l.carried} tests_ran=${l.testsRan}${l.here ? ` ${l.here}` : ''}${l.reused ? ` (reused the CI record at tree ${l.reused})` : ''}`, ok: true };
+  if (l.carried) return { line: `LANE: ${l.label} carried run=${l.carried} tests_ran=${l.testsRan}${l.treeSource ? ` tree_source=${l.treeSource}` : ''}${l.here ? ` ${l.here}` : ''}${l.from ? ` from=${l.from} (same tree as HEAD)` : ''}${l.reused ? ` (reused the CI record at tree ${l.reused})` : ''}`, ok: true };
   if (l.remoteGate) return { line: `LANE: ${l.label} satisfied by remote_gate receipt=${l.remoteGate}`, ok: true };
+  if (l.held) return { line: `LANE: ${l.label} held: not run`, ok: false };
   const zero = l.exit === 0 && l.testsRan === '0';
   const state = l.exit !== 0 ? 'FAIL' : zero ? 'ZERO-RUN' : l.testsRan === 'unknown' ? 'pass (count unavailable)' : 'pass';
   return { line: `LANE: ${l.label} ${state} exit=${l.exit} tests_ran=${l.testsRan} log=${l.log}${l.reused ? ` reused=${l.reused}` : ''}`, ok: l.exit === 0 && !zero };

@@ -5,9 +5,13 @@
  * reviewer reads top to bottom after the run. Append-only: a wrong call gets a
  * new row that supersedes it, never an edit.
  *
+ * Also supports reading a repository's committed append-only decision log
+ * (<repo-root>/.gstack/decisions.jsonl) in chronological order via `--repo`.
+ *
  * Usage:
  *   gstack-decision-trail [--run <id>] <file> <phase> <decision> <why> <evidence> <result>
  *   gstack-decision-trail start <file> <run-id>
+ *   gstack-decision-trail --repo [--all] [--json]
  *   gstack-decision-trail --help
  *
  * The write rules are a port of pstack's show-me-your-work/scripts/log.sh
@@ -28,10 +32,13 @@
  * newest start row in the file (DECISION_TRAIL_START_REQUIRED, exit 3).
  */
 import { appendTrailRow as appendRow, readTrailRows as readRows, type TrailRow as Row } from "../lib/decision-trail";
+import { computeActive, computeNonRedacted, datamark } from "../lib/gstack-decision";
+import { readRepoDecisionEvents } from "../lib/gstack-decision-repo";
 
 const USAGE = `Usage:
   gstack-decision-trail [--run <id>] <file> <phase> <decision> <why> <evidence> <result>
   gstack-decision-trail start <file> <run-id>
+  gstack-decision-trail --repo [--all] [--json]
   gstack-decision-trail --help
 
 Appends one tab-separated row (ts is stamped in UTC) to <file>, writing the
@@ -52,6 +59,10 @@ letters, digits and . _ : @ / - (a Capy jam_ id, a session id, a PR number).
 
 --run <id> on an append refuses with DECISION_TRAIL_START_REQUIRED (exit 3)
 when the trail has rows and the newest start row is another run's.
+
+--repo [--all] [--json] reads the current repository's committed
+<repo-root>/.gstack/decisions.jsonl in chronological order (active decisions
+by default; --all includes superseded decisions while excluding redacted ones).
 `;
 
 const RUN_ID = /^[A-Za-z0-9._:@/-]+$/;
@@ -95,6 +106,9 @@ if (argv[0] === "start") {
 }
 
 let runId: string | undefined;
+let repoMode = false;
+let showAll = false;
+let asJson = false;
 const positional = [...argv];
 while (positional[0]?.startsWith("--")) {
   const flag = positional.shift()!;
@@ -102,8 +116,54 @@ while (positional[0]?.startsWith("--")) {
     runId = positional.shift();
     if (!runId) fail("--run needs an id", 2);
     checkRunId(runId);
+  } else if (flag === "--repo") {
+    repoMode = true;
+  } else if (flag === "--all") {
+    showAll = true;
+  } else if (flag === "--json") {
+    asJson = true;
   } else fail(`unknown option ${flag}\n${USAGE}`, 2);
 }
+
+if (repoMode) {
+  if (runId || positional.length > 0) {
+    fail(`--repo reads committed decisions and takes only [--all] [--json]\n${USAGE}`, 2);
+  }
+  const repoRes = readRepoDecisionEvents(process.cwd(), { requireGitRepo: true });
+  if (!repoRes.ok) fail(repoRes.error, 1);
+  if (repoRes.skippedCount > 0) {
+    process.stderr.write(
+      `gstack-decision-trail: skipped ${repoRes.skippedCount} invalid or unsafe line(s) in .gstack/decisions.jsonl\n`,
+    );
+  }
+  const active = computeActive(repoRes.events);
+  const activeIds = new Set(active.map((d) => d.id));
+  const rows = (showAll ? computeNonRedacted(repoRes.events) : active).map((d) => ({ ...d, origin: "repo" as const }));
+  if (asJson) {
+    console.log(JSON.stringify(rows));
+    process.exit(0);
+  }
+  for (const d of rows) {
+    const rawTs = typeof d.ts === "string" ? d.ts : typeof d.date === "string" ? d.date : "";
+    const ts = datamark(rawTs.slice(0, 19));
+    const decisionText = typeof d.decision === "string" ? d.decision : "";
+    const branchTag = typeof d.branch === "string" && d.branch ? `:${datamark(d.branch)}` : "";
+    const issueTag = typeof d.issue === "string" && d.issue ? `:${datamark(d.issue)}` : "";
+    const scopeStr = typeof d.scope === "string" ? datamark(d.scope) : "repo";
+    const scopeTag = d.scope === "repo" ? "" : ` [${scopeStr}${branchTag}${issueTag}]`;
+    const sourceStr = typeof d.source === "string" ? datamark(d.source) : "agent";
+    const idStr = typeof d.id === "string" ? datamark(d.id) : "";
+    const statusTag = showAll ? ` [${activeIds.has(d.id) ? "active" : "superseded"}]` : "";
+    console.log(`${ts}${statusTag} ${datamark(decisionText)}${scopeTag} [repo] (${sourceStr}, ${idStr})`);
+    if (typeof d.rationale === "string" && d.rationale) console.log(`  why: ${datamark(d.rationale)}`);
+  }
+  process.exit(0);
+}
+
+if (showAll || asJson) {
+  fail(`--all and --json require --repo\n${USAGE}`, 2);
+}
+
 if (positional.length !== 6) fail(`expected <file> and five cells, got ${positional.length} argument${positional.length === 1 ? "" : "s"}\n${USAGE}`, 2);
 const [file, ...cells] = positional as [string, string, string, string, string, string];
 if (cells[0] === "start") fail("phase 'start' is reserved; use: gstack-decision-trail start <file> <run-id>", 2);

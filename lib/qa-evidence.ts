@@ -5,6 +5,14 @@ import { spawnSync } from 'node:child_process';
 import { atomicWriteSync } from './fs-atomic';
 import { qaDeadlineStatus, readQaDeadline, runQaDeadlineCommand, runQaWindowsWorker, startQaDeadline, withQaReceiptOutput } from './qa-deadline';
 import { scan } from './redact-engine';
+import {
+  SafeReportRootError,
+  assertOwnedPath,
+  assertSafeReportRoot,
+  ensureGitExcludedTmpSubdir,
+  ensurePrivateDirectory,
+  readOwnedRegularFile,
+} from './safe-report-root';
 
 const object = (value: unknown): value is Record<string, any> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
@@ -20,41 +28,23 @@ function id(value: string): string {
   return value;
 }
 
-export function qaEvidenceRoot(value: string): string {
-  const root = path.resolve(value);
-  if (!value || value.includes('\0') || value.split(/[\\/]/).includes('..') || root === path.parse(root).root
-    || fs.realpathSync(root) !== root || !fs.lstatSync(root).isDirectory()
-    || (process.getuid && fs.lstatSync(root).uid !== process.getuid())) throw new QaEvidenceError('Invalid report root');
-  let current = root;
-  while (current !== path.parse(current).root) {
-    if (fs.lstatSync(current).isSymbolicLink()) throw new QaEvidenceError('Linked report root');
-    current = path.dirname(current);
+function wrapRootError<T>(fn: () => T): T {
+  try { return fn(); } catch (error) {
+    if (error instanceof SafeReportRootError) throw new QaEvidenceError(error.message);
+    throw error;
   }
-  return root;
+}
+
+export function qaEvidenceRoot(value: string): string {
+  return wrapRootError(() => assertSafeReportRoot(value));
 }
 
 function owned(root: string, value: string): string {
-  const target = path.resolve(root, value);
-  if (!value || value.includes('\0') || value.split(/[\\/]/).includes('..') || !target.startsWith(root + path.sep)) throw new QaEvidenceError('Source must be inside the report root');
-  let current = root;
-  for (const part of path.relative(root, target).split(path.sep)) {
-    current = path.join(current, part);
-    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
-    if (stat && (stat.isSymbolicLink() || (!stat.isDirectory() && (!stat.isFile() || stat.nlink !== 1)))) throw new QaEvidenceError('Linked or nonregular evidence path');
-    if (stat && process.getuid && stat.uid !== process.getuid()) throw new QaEvidenceError('Evidence path has a different owner');
-  }
-  return target;
+  return wrapRootError(() => assertOwnedPath(root, value));
 }
 
 function read(root: string, name: string): Buffer {
-  const target = owned(root, name);
-  const fd = fs.openSync(target, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
-  try {
-    const stat = fs.fstatSync(fd);
-    const current = fs.lstatSync(target);
-    if (!stat.isFile() || stat.nlink !== 1 || stat.ino !== current.ino || stat.dev !== current.dev) throw new QaEvidenceError('Changed evidence source');
-    return fs.readFileSync(fd);
-  } finally { fs.closeSync(fd); }
+  return wrapRootError(() => readOwnedRegularFile(root, name));
 }
 
 function decode(bytes: Buffer): string {
@@ -62,12 +52,7 @@ function decode(bytes: Buffer): string {
 }
 
 function privateDirectory(root: string, name: string, exclusive = false): string {
-  const target = owned(root, name);
-  try { fs.mkdirSync(target, { mode: 0o700 }); }
-  catch (error) { if (exclusive || (error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-  const stat = fs.lstatSync(target);
-  if (!stat.isDirectory() || (process.platform !== 'win32' && (stat.mode & 0o777) !== 0o700)) throw new QaEvidenceError('Evidence directory must be private');
-  return target;
+  return wrapRootError(() => ensurePrivateDirectory(root, name, exclusive));
 }
 
 function publish(root: string, name: string, value: unknown): string {
@@ -388,28 +373,9 @@ function materialize(root: string, source: string) {
     next: `Include every reportLinks entry in the Markdown report, and report the overall status as ${verdict.status}${verdict.open.length ? ` (open: ${verdict.open.join('; ')})` : ''}; this verdict is final. Next, write the Markdown report beside evidence.json.` };
 }
 
-/** A fresh report root for caller QA (/review and /ship) under the repository's git-excluded .gstack/tmp, so probes never change the reviewed tree. */
+/** A fresh report root for caller QA (/review and /ship) under the repository's git-excluded .gstack/tmp/qa-reports, so probes never change the reviewed tree. */
 function reportDir(): Record<string, any> {
-  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', timeout: 5000 });
-  if (top.status !== 0 || !top.stdout.trim()) throw new QaEvidenceError('report-dir needs a git work tree');
-  const repoRoot = fs.realpathSync(top.stdout.trim());
-  const exclude = spawnSync('git', ['rev-parse', '--git-path', 'info/exclude'], { encoding: 'utf8', timeout: 5000 });
-  if (exclude.status !== 0 || !exclude.stdout.trim()) throw new QaEvidenceError('report-dir cannot locate the git exclude file');
-  const excludeFile = path.resolve(exclude.stdout.trim());
-  fs.mkdirSync(path.dirname(excludeFile), { recursive: true });
-  const excluded = fs.existsSync(excludeFile) ? fs.readFileSync(excludeFile, 'utf8') : '';
-  if (!excluded.split(/\r?\n/).includes('/.gstack/tmp/')) fs.appendFileSync(excludeFile, `${excluded && !excluded.endsWith('\n') ? '\n' : ''}/.gstack/tmp/\n`);
-  const parent = path.join(repoRoot, '.gstack', 'tmp', 'qa-reports');
-  for (const dir of [path.join(repoRoot, '.gstack'), path.dirname(parent), parent]) {
-    try {
-      if (fs.lstatSync(dir).isSymbolicLink()) throw new QaEvidenceError(`report-dir refuses the linked ${path.relative(repoRoot, dir)}`);
-    } catch (error: any) {
-      if (error?.code !== 'ENOENT') throw error;
-      fs.mkdirSync(dir, { mode: 0o700 });
-    }
-  }
-  const ignored = spawnSync('git', ['check-ignore', '-q', path.join(parent, 'report.md')], { cwd: repoRoot, encoding: 'utf8', timeout: 5000 });
-  if (ignored.status !== 0) throw new QaEvidenceError('report-dir: .gstack/tmp is not git-ignored here (a .gitignore rule overrides info/exclude)');
+  const { parent } = wrapRootError(() => ensureGitExcludedTmpSubdir('qa-reports'));
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
   for (let n = 1; ; n++) {
     const dir = path.join(parent, `run-${stamp}${n > 1 ? `-${n}` : ''}`);

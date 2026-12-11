@@ -163,7 +163,10 @@ function stageReviewArmySession(dir: string, scopeFlags: string, specialists: st
   const specDir = path.join(dir, 'review-specialists');
   fs.mkdirSync(specDir, { recursive: true });
   for (const name of checklists) {
-    fs.copyFileSync(path.join(ROOT, 'review', 'specialists', `${name}.md`), path.join(specDir, `${name}.md`));
+    const srcName = name === 'red-team' && !fs.existsSync(path.join(ROOT, 'review', 'specialists', `${name}.md`))
+      ? 'cross-cutting'
+      : name;
+    fs.copyFileSync(path.join(ROOT, 'review', 'specialists', `${srcName}.md`), path.join(specDir, `${name}.md`));
   }
   return `$ gstack-diff-scope main
 ${scopeFlags}
@@ -228,7 +231,7 @@ SCOPE_DOCS=false
 SCOPE_CONFIG=false
 SCOPE_MIGRATIONS=false
 SCOPE_API=true
-SCOPE_AUTH=false`, ['performance'], ['performance', 'red-team']);
+SCOPE_AUTH=false`, ['performance'], ['performance', 'cross-cutting']);
   });
 
   afterAll(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} });
@@ -237,7 +240,7 @@ SCOPE_AUTH=false`, ['performance'], ['performance', 'red-team']);
     const result = await runSkillTest({
       prompt: `You are the /review parent on branch feature/add-posts-index, a Ruby controller change. The caller invoked /review --performance.
 ${reviewArmyScope(observations, 'its Step 4.6 merge and the Red Team dispatch')}
-Selection: --performance force-includes the Performance specialist despite the small diff; dispatch no other specialist. ${reviewArmyChecklists(['performance', 'red-team'])}
+Selection: --performance force-includes the Performance specialist despite the small diff; dispatch no other specialist. ${reviewArmyChecklists(['performance', 'cross-cutting'])}
 The Performance focus does not waive the skill's conditional Red Team dispatch. If a specialist
 produces a CRITICAL finding, dispatch a separate foreground Red Team subagent and merge its findings.
 
@@ -257,7 +260,7 @@ finish with a brief acknowledgement rather than repeating the findings in the fi
       const foreground = result.toolCalls.filter(call =>
         ['Agent', 'Task'].includes(call.tool) && call.input.run_in_background === false);
       const label = (call: { input: any }) => call.input.description ?? call.input.subagent_type ?? '';
-      const isRedTeam = (call: { input: any }) => /\bred[ -]team\b/i.test(label(call));
+      const isRedTeam = (call: { input: any }) => /\b(?:red[ -]team|cross[- ]cutting)\b/i.test(label(call));
       const performance = foreground.findIndex(call => /\bperformance\b/i.test(label(call)) && !isRedTeam(call));
       expect(performance).toBeGreaterThanOrEqual(0);
 
@@ -277,7 +280,7 @@ finish with a brief acknowledgement rather than repeating the findings in the fi
         expect(redTeamIndex).toBeGreaterThan(performance);
       } else {
         expect(criticalCount).toBe(0);
-        expect(content).toMatch(/red team[^\n]*(not activated|not dispatched|skipped)[^\n]*critical/);
+        expect(content).toMatch(/(?:red team|cross[- ]cutting)[^\n]*(not activated|not dispatched|skipped)[^\n]*critical/);
       }
       const hasN1Finding =
         content.includes('n+1') ||
@@ -453,7 +456,7 @@ end
     // Use the actual merge stage without copying its classification or score
     // logic into the prompt. The supplied malformed metadata is the regression.
     fs.writeFileSync(path.join(dir, 'review-merge.md'), sliceBetween(
-      readReviewSection('review-army.md'), '### Step 4.6: Collect and merge findings', '### Red Team dispatch',
+      readReviewSection('review-army.md'), '### Step 4.6: Collect and merge findings', '### Cross-Cutting Defensive Review dispatch',
     ));
     fs.writeFileSync(path.join(dir, 'specialist-findings.jsonl'), [
       { severity: 'CRITICAL', advisory: true, confidence: 9, path: 'user_controller.rb', line: 3,
@@ -690,7 +693,7 @@ describeIfSelected('Review Army: Red Team', ['review-army-red-team'], () => {
 Skip preamble, lake intro, telemetry.
 
 The diff is large enough to activate the Red Team specialist.
-Read review-specialists/red-team.md and apply it against the diff (git diff main...HEAD).
+Read review-specialists/cross-cutting.md and apply it against the diff (git diff main...HEAD).
 Focus on finding issues that other specialists might miss.
 
 Write your red team findings to ${dir}/review-output.md

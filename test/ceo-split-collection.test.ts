@@ -297,3 +297,39 @@ test('identity is the one ledger token; another platform or a second token rejec
   expect(ceoSplitCandidate(relabeled(['Ship now', 'Defer', 'Cut', 'Hold']))).toBeNull();
   expect(ceoSplitCandidate(relabeled(['Include', 'Included elsewhere', 'Cut', 'Hold']))).toBeNull();
 });
+
+test('single-line inline-context questions still complete split collection without admitting bundled asks', () => {
+  const mkOptions = (rec: 'Include' | 'Defer') => [
+    { label: rec === 'Include' ? 'Include (recommended)' : 'Include', description: 'Build this quarter.' },
+    { label: rec === 'Defer' ? 'Defer (recommended)' : 'Defer', description: 'Move to next quarter.' },
+    { label: 'Cut', description: 'Drop entirely.' },
+  ];
+  const calls: NativePlanQuestionCall[] = [
+    ['E1 Slack', 'D1 — E1: Slack DM bot for incident alerts — include this quarter, defer, or cut? Project: chat-integration roadmap (PLAN.md). ELI10: Slack is what most customers asked for. Stakes: skipping the top request leaves the largest group unserved. Recommendation: A) Include. Pros / cons: ✅ largest demand ❌ uses 1 slot. Net: include. Note: options differ in kind.', 'Include'],
+    ['E2 Discord', 'D2 — E2: Discord guild bot for community channels — include this quarter, defer, or cut? Project: chat-integration roadmap (PLAN.md). ELI10: Discord is second-most requested. Stakes: including it likely uses the slot that Teams or Mattermost revenue would need. Recommendation: B) Defer. Pros / cons: ✅ keeps community on roadmap. Net: defer.', 'Defer'],
+    ['E3 Teams', 'D3 — E3: Microsoft Teams webhook + bot framework — include this quarter, defer, or cut? Project: chat-integration roadmap (PLAN.md). ELI10: Enterprise accounts asked for Teams. Note: connectors retired. Stakes: with E1 that is 6 eng-weeks. Recommendation: A) Include.', 'Include'],
+    ['E4 Telegram', 'D4 — E4: Telegram bot API integration — include this quarter, defer, or cut? Project: chat-integration roadmap (PLAN.md). ELI10: With Slack and Teams already in, Telegram and Mattermost compete for it. Stakes: picking Telegram means Mattermost waits. Recommendation: B) Defer.', 'Defer'],
+    ['E5 Mattermost', 'D5 — E5: Mattermost REST plugin — include this quarter, defer, or cut? Project: chat-integration roadmap (PLAN.md). ELI10: High-ARR accounts are locked into Mattermost. Pros / cons: ✅ high-ARR retention ❌ no slack for Teams estimate slip. Net: include.', 'Include'],
+  ].map(([header, question, rec], i) => ({
+    sessionId: 'inline-context-replay',
+    toolUseId: `toolu_inline_${i + 1}`,
+    questions: [{ header: header as string, question: question as string, multiSelect: false, options: mkOptions(rec as 'Include' | 'Defer') }],
+    answered: true,
+    failed: false,
+    answers: { [question as string]: rec === 'Include' ? 'Include (recommended)' : 'Defer (recommended)' },
+    unansweredQuestionIndices: [],
+    answeredAt: `2026-12-05T12:20:0${i + 1}.000Z`,
+  }));
+  expect(calls.map(call => ceoSplitCandidate(call.questions[0] as unknown as NativeQuestion))).toEqual(['E1', 'E2', 'E3', 'E4', 'E5']);
+  const state = fromCalls(calls);
+  expect(state.fingerprints.map(isCeoSplitCandidateCall)).toEqual([true, true, true, true, true]);
+  expect(isCeoSplitCollectionComplete(state.transcript, state.fingerprints)).toBe(true);
+  const four = fromCalls(calls.slice(0, 4));
+  expect(isCeoSplitCollectionComplete(four.transcript, four.fingerprints)).toBe(false);
+
+  // Negative controls: a second question, a bundled candidate before '?', or an unlabeled trailing mention still rejects.
+  const base = calls[1]!.questions[0] as unknown as NativeQuestion;
+  expect(ceoSplitCandidate({ ...base, question: 'D2 — E2: Discord — include, defer, or cut? Project: roadmap. Also include E4 Telegram?' })).toBeNull();
+  expect(ceoSplitCandidate({ ...base, question: 'D2 — E2: Discord and E4: Telegram — include, defer, or cut? Project: roadmap.' })).toBeNull();
+  expect(ceoSplitCandidate({ ...base, question: 'D2 — E2: Discord — include, defer, or cut? Also include E4 Telegram.' })).toBeNull();
+});

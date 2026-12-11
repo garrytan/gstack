@@ -9,10 +9,11 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { capyRelayLine, renderCaptainBrief } from '../lib/captain-brief';
+import { capyRelayLine, choiceLabel, renderCaptainBrief } from '../lib/captain-brief';
 import { parseReply, recHash, type GateList } from '../lib/gate-list';
 import { findSection, headings } from '../lib/markdown-sections';
 import { loadBriefInputs } from '../lib/owner-brief';
+import { gateChoiceId } from '../lib/owner-brief-choice';
 import { capyRunner, phaseVia, readRunJson, writePlan } from './helpers/autoplan-capy';
 import { SMALL_PLAN } from './helpers/autoplan-run-fixture';
 
@@ -88,8 +89,9 @@ describe('renderCaptainBrief', () => {
     const b = brief(run(FULL_PLAN));
     expect(b.missing).toEqual([]);
     const t = b.text;
-    expect(t.split('\n')[0]).toStartWith('**Decision needed:** approve the plan "Widget export fix". Reply **do it**');
-    const order = ['### Before → after', '### Why it matters', '### What caused this work', '### Big decisions', '### What we need from you', '- A: ', '- B: ', '- C: ', '**do it** takes every recommendation in this list', 'Reply: **do it**, or name options such as **A2**'].map(s => t.indexOf(s));
+    expect(t.split('\n')[0]).toStartWith(`**Decision needed:** approve the plan "Widget export fix". Reply **${b.choiceId}: do it**`);
+    expect(b.choiceId).toBe(gateChoiceId(b.gate));
+    const order = ['### Before → after', '### Why it matters', '### What caused this work', '### Big decisions', '### What we need from you', '- A: ', '- B: ', '- C: ', '**do it** takes every recommendation in this list', `Reply: **${b.choiceId}: do it**, or name options such as **${b.choiceId}: A2**`].map(s => t.indexOf(s));
     expect(order.every((v, i) => v > 0 && (i === 0 || v > order[i - 1]!))).toBe(true);
     expect(t).toContain('- A: Split the exporter into its own module. We could: 1) keep the plan as written (a reviewer suggested changing it); 2) make the reviewer\'s change. Recommendation: keep the plan as written (a reviewer suggested changing it). A1 to take recommendation.');
     expect(t).toContain('- B: Cap memory at 256 MB. We could: 1) cap at 256 MB; 2) no cap. Recommendation: cap at 256 MB (changes the plan). B1 to take recommendation.');
@@ -113,7 +115,7 @@ describe('renderCaptainBrief', () => {
     const b = brief(run(FULL_PLAN.replace('## Why it matters', '## Motivation')));
     expect(b.missing).toEqual(['Why it matters']);
     expect(b.text).toStartWith('**Not ready for approval:** the plan "Widget export fix" is missing Why it matters.');
-    expect(b.text).not.toContain('Reply: **do it**');
+    expect(b.text).not.toContain('Reply: **');
     expect(b.text).not.toContain('**do it** takes');
     expect(b.text).not.toContain('- A: ');
     expect(b.text).toContain('_Not written for this plan yet._');
@@ -178,7 +180,7 @@ describe('carried decisions at a cap gate (#3546)', () => {
     const challenge = (title: string) => ({ severity: 'Medium', title, fix: `change: ${title}`, user_challenge: true, changes: 'scope' });
     phaseVia(r, out, 'ceo', { native: [challenge('Use a queue table'), challenge('Add metrics')], outside: [challenge('Drop jitter')] });
     phaseVia(r, out, 'eng', { native: [], outside: [] });
-    const ds = JSON.parse(fs.readFileSync(path.join(out, 'gate.json'), 'utf8')).items.filter((i: any) => i.id.startsWith('d'));
+    const ds = JSON.parse(fs.readFileSync(path.join(out, 'gate.json'), 'utf8')).items.filter((i: any) => i.item_class === 'challenge1');
     expect(ds.map((i: any) => i.recommended)).toEqual(['a', 'a', 'a']);
     expect(r.ap(['answer', '--by', 'human', '--out', out, '--gate-rev', '1', '--reply', `${ds.map((i: any) => `${i.id}b`).join(' ')} p1b`]).status).toBe(0);
     const v2 = path.join(dir, 'plan-v2.md');
@@ -203,7 +205,7 @@ describe('carried decisions at a cap gate (#3546)', () => {
     const { gate, gateText, briefText, gateRec, briefRec } = renders(out);
     expect(gate.gate_rev).toBe(2);
     expect(gate.items.some(i => i.cap?.kind === 'delta')).toBe(true);
-    const carried = gate.items.filter(i => i.carried);
+    const carried = gate.items.filter(i => i.carried && i.item_class === 'challenge1');
     expect(carried.map(i => [i.recommended, i.carried!.chosen])).toEqual([['a', 'b'], ['a', 'b'], ['a', 'b']]);
     expect(briefRec).toEqual(gateRec);
     expect(Object.fromEntries(carried.map(i => [i.id, gateRec[i.id]]))).toEqual({ d1: 'b', d2: 'b', d3: 'b' });
@@ -213,8 +215,8 @@ describe('carried decisions at a cap gate (#3546)', () => {
       expect(briefText).toContain(`- ${String.fromCharCode(65 + n)}: ${item.title.replace(/\s*\[[^\]]*\]\s*$/, '')}. We could: 1) ${WORDS[text] ?? text};`);
     });
     expect(briefText).toContain("- A: Use a queue table. We could: 1) make the reviewer's change; 2) keep the plan as written (a reviewer suggested changing it). Recommendation: make the reviewer's change (your answer at gate_rev 1, carried forward). A1 to take recommendation.");
-    expect(briefText).toContain('do it keeps the 3 you already answered and takes the recommendation for the rest.');
-    expect(briefText).toContain('Reply **do it** to keep the answers you already gave and take every other recommendation (recommended)');
+    expect(briefText).toContain('do it keeps the 4 you already answered and takes the recommendation for the rest.');
+    expect(briefText).toContain(`Reply **${gateChoiceId(gate)}: do it** to keep the answers you already gave and take every other recommendation (recommended)`);
   });
 
   test('an answer already given at this gate is what rec keeps, as gstack-autoplan answer --reply rec records it', () => {
@@ -247,4 +249,48 @@ describe('carried decisions at a cap gate (#3546)', () => {
     expect(briefText).not.toContain('carried forward');
     expect(briefText).toContain('do it takes the recommendation for each.');
   });
+});
+
+describe('choice labels past Z (#4769)', () => {
+  function wide(n: number): string {
+    const dir = tmp('cb-wide-');
+    const items = [
+      ...Array.from({ length: n - 1 }, (_, k) => ({ id: `d${k + 1}`, title: `Choice ${k + 1}`, kind: 'auto', recommended: 'a', options: [{ key: 'a', text: 'keep your direction' }, { key: 'b', text: 'accept the change', changes_plan: true }] })),
+      { id: 'p1', title: 'Plan approval', kind: 'approval', recommended: 'a', options: [{ key: 'a', text: 'approve as-is' }, { key: 'e', text: 'reject' }] },
+    ];
+    fs.writeFileSync(path.join(dir, 'gate.json'), JSON.stringify({ schema_version: 1, run: 'run-1', gate_rev: 1, rec_rev: 0, items }));
+    fs.writeFileSync(path.join(dir, 'decisions.jsonl'), items.map(i => JSON.stringify({ schema_version: 1, run: 'run-1', id: `run-1-${i.id}`, label: i.id.toUpperCase(), title: i.title, options: i.options.map(x => x.key), recommended: i.recommended, kind: i.kind, gate_rev: 1, status: 'pending' })).join('\n') + '\n');
+    fs.writeFileSync(path.join(dir, 'findings.jsonl'), '');
+    fs.writeFileSync(path.join(dir, 'plan-active.md'), FULL_PLAN);
+    fs.writeFileSync(path.join(dir, 'run.json'), JSON.stringify({ run: 'run-1', status: 'gate_pending', active_plan: path.join(dir, 'plan-active.md') }));
+    return dir;
+  }
+
+  for (const n of [85, 703]) {
+    test(`${n} choices get ${n} distinct printable labels, A to Z then AA, AB…, and each answer token maps back to one choice in any case`, () => {
+      const { text } = brief(wide(n));
+      const asks = text.split('\n').filter(l => l.startsWith('- ') && l.endsWith('1 to take recommendation.'));
+      const labels = asks.map(l => l.slice(2, l.indexOf(':')));
+      expect(labels.length).toBe(n);
+      expect(labels.every(l => /^[A-Z]+$/.test(l))).toBe(true);
+      expect(new Set(labels.map(l => l.toLowerCase())).size).toBe(n);
+      expect(asks.every((l, k) => l.endsWith(`. ${labels[k]}1 to take recommendation.`))).toBe(true);
+      expect([labels[0], labels[25], labels[26], labels[27], labels[51], labels[52], labels[84]]).toEqual(['A', 'Z', 'AA', 'AB', 'AZ', 'BA', 'CG']);
+      if (n === 703) expect([labels[701], labels[702]]).toEqual(['ZZ', 'AAA']);
+      const map = /letters: ([^;]+);/.exec(text.split('\n---\n')[1]!)![1]!.split(' ').map(p => p.split('='));
+      expect(map.length).toBe(2 * n);
+      expect(new Set(map.map(([k]) => k!.toLowerCase())).size).toBe(2 * n);
+      const answer = (reply: string) => map.filter(([key]) => key!.toLowerCase() === reply.toLowerCase()).map(([, v]) => v);
+      labels.forEach((l, k) => {
+        const id = k === n - 1 ? 'p1' : `d${k + 1}`;
+        const second = k === n - 1 ? 'p1e' : `${id}b`;
+        for (const reply of [`${l}1`, `${l.toLowerCase()}1`]) expect(answer(reply)).toEqual([`${id}a`]);
+        for (const reply of [`${l}2`, `${l.toLowerCase()}2`]) expect(answer(reply)).toEqual([second]);
+        expect(choiceLabel(k)).toBe(l);
+      });
+      expect([answer('A1'), answer('AA1'), answer('aa2'), answer('a1')]).toEqual([['d1a'], ['d27a'], ['d27b'], ['d1a']]);
+      expect(parseReply(`rec except ${answer('AA2')[0]}`, brief(wide(n)).gate).choices.find(c => c.id === 'd27')?.chosen).toBe('b');
+      expect(parseReply('do it', brief(wide(n)).gate).mode).toBe('rec');
+    });
+  }
 });

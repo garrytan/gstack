@@ -44,9 +44,16 @@ describe('the handoff brief names only the segment\'s sections', () => {
   });
 
   test('a grandchild segment names only the sections of its own steps', () => {
-    expect(segmentSections('9', '11.5')).toEqual(['review-army', 'adversarial']);
-    expect(segmentSections('19', '22')).toEqual(['pr-body', 'capy-pr']);
-    expect(segmentSections('1', '22')).toEqual(['tests', 'greptile-early', 'test-coverage', 'plan-completion', 'review-army', 'adversarial', 'changelog', 'documentation', 'pr-body', 'capy-pr']);
+    expect(segmentSections('0.9', '0.9')).toEqual(['preflight']);
+    expect(segmentSections('9', '11.5')).toEqual(['review-army', 'adversarial', 'release-prep']);
+    expect(segmentSections('19', '22')).toEqual(['pr-body', 'capy-pr', 'verify-and-push']);
+    expect(segmentSections('0.9', '22')).toEqual(['preflight', 'tests', 'greptile-early', 'test-coverage', 'plan-completion', 'review-army', 'adversarial', 'release-prep', 'changelog', 'documentation', 'verify-and-push', 'pr-body', 'capy-pr']);
+  });
+
+  test('a Step 0.9-only handoff includes ship/sections/preflight.md and Steps 0-3 skeleton lines', () => {
+    const seg = briefFor('0.9', '0.9');
+    expect(seg).toContain('READ: ship/sections/preflight.md:1-');
+    expect(readSection(seg)).toContain('preflight.md');
   });
 
   // Value: protects=a handoff child reads exact line ranges: never ship/SKILL.md's preamble, the section index or another segment's steps, and every review section whole, so its reviewer briefs are the section's own text; fails_when=the brief names files without ranges, a range starts at line 1 of SKILL.md, a review section is cut, or a gate heading falls outside the ranges;
@@ -61,14 +68,30 @@ describe('the handoff brief names only the segment\'s sections', () => {
     const r = ranges(seg);
     const skill = r['ship/SKILL.md']!;
     expect(skill[0]![0]).toBe(lineOf('ship/SKILL.md', '# Ship:'));
-    for (const h of ['## Step 11.5:', '## Important Rules', '### Ship control flow']) expect(inside(skill, lineOf('ship/SKILL.md', h)), h).toBe(true);
-    for (const h of ['## Preamble (run first)', '## Section index', '## Step 3:', '## Step 7:', '## Step 8:', '## Step 12:']) expect(inside(skill, lineOf('ship/SKILL.md', h)), h).toBe(false);
+    for (const h of ['# Ship:', '## Section self-check', '## Important Rules']) expect(inside(skill, lineOf('ship/SKILL.md', h)), h).toBe(true);
+    for (const h of ['## Preamble (run first)', '## Section index']) expect(inside(skill, lineOf('ship/SKILL.md', h)), h).toBe(false);
     for (const s of ['review-army', 'adversarial', 'budget-handoff']) expect(r[`ship/sections/${s}.md`]).toEqual([[1, total(`ship/sections/${s}.md`)]]);
-    for (const s of ['test-coverage', 'plan-completion']) expect(r[`ship/sections/${s}.md`]).toBeUndefined();
+    expect(inside(r['ship/sections/preflight.md']!, lineOf('ship/sections/preflight.md', '### Keep state between steps'))).toBe(true);
+    expect(inside(r['ship/sections/preflight.md']!, lineOf('ship/sections/preflight.md', '### Ship control flow'))).toBe(true);
+    for (const h of ['## Third-Party Web Actions', '## Step 0:', '## Step 0.9:', '## Step 1:', '## Step 2:', '## Step 3:']) expect(inside(r['ship/sections/preflight.md']!, lineOf('ship/sections/preflight.md', h)), h).toBe(false);
+    expect(inside(r['ship/sections/release-prep.md']!, lineOf('ship/sections/release-prep.md', '## Step 11.5:'))).toBe(true);
+    for (const h of ['## Step 12:', '## Step 14:', '## Step 14.5:', '## Step 15:']) expect(inside(r['ship/sections/release-prep.md']!, lineOf('ship/sections/release-prep.md', h)), h).toBe(false);
+    for (const s of ['test-coverage', 'plan-completion', 'verify-and-push']) expect(r[`ship/sections/${s}.md`]).toBeUndefined();
     expect(Object.keys(r).filter(k => k.includes('audit-') || k.includes('changelog'))).toEqual([]);
-    const late = ranges(briefFor('12', '22'))['ship/SKILL.md']!;
-    for (const h of ['## Step 12:', '## Step 14.5:', '## Step 17:', '## Step 22:', '## Important Rules']) expect(inside(late, lineOf('ship/SKILL.md', h)), h).toBe(true);
-    for (const h of ['## Step 3:', '## Step 11.5:']) expect(inside(late, lineOf('ship/SKILL.md', h)), h).toBe(false);
+    const lateAll = ranges(briefFor('12', '22'));
+    expect(inside(lateAll['ship/SKILL.md']!, lineOf('ship/SKILL.md', '## Important Rules'))).toBe(true);
+    expect(inside(lateAll['ship/sections/preflight.md']!, lineOf('ship/sections/preflight.md', '### Keep state between steps'))).toBe(true);
+    expect(inside(lateAll['ship/sections/preflight.md']!, lineOf('ship/sections/preflight.md', '### Ship control flow'))).toBe(true);
+    expect(inside(lateAll['ship/sections/preflight.md']!, lineOf('ship/sections/preflight.md', '## Step 3:'))).toBe(false);
+    for (const h of ['## Step 12:', '## Step 14:', '## Step 14.5:', '## Step 15:']) expect(inside(lateAll['ship/sections/release-prep.md']!, lineOf('ship/sections/release-prep.md', h)), h).toBe(true);
+    expect(inside(lateAll['ship/sections/release-prep.md']!, lineOf('ship/sections/release-prep.md', '## Step 11.5:'))).toBe(false);
+    for (const h of ['## Step 16:', '## Step 17:', '## Step 18:', '## Step 20:', '## Step 21:', '## Step 22:']) expect(inside(lateAll['ship/sections/verify-and-push.md']!, lineOf('ship/sections/verify-and-push.md', h)), h).toBe(true);
+    for (const s of ['changelog', 'documentation', 'pr-body', 'capy-pr']) expect(lateAll[`ship/sections/${s}.md`]).toEqual([[1, total(`ship/sections/${s}.md`)]]);
+    const tailOnly = ranges(briefFor('19', '22'));
+    expect(inside(tailOnly['ship/sections/preflight.md']!, lineOf('ship/sections/preflight.md', '### Keep state between steps'))).toBe(true);
+    expect(inside(tailOnly['ship/sections/preflight.md']!, lineOf('ship/sections/preflight.md', '### Ship control flow'))).toBe(true);
+    for (const h of ['## Step 20:', '## Step 21:', '## Step 22:']) expect(inside(tailOnly['ship/sections/verify-and-push.md']!, lineOf('ship/sections/verify-and-push.md', h)), h).toBe(true);
+    for (const h of ['## Step 16:', '## Step 17:', '## Step 18:']) expect(inside(tailOnly['ship/sections/verify-and-push.md']!, lineOf('ship/sections/verify-and-push.md', h)), h).toBe(false);
   });
 
   // Value: protects=a segment ending at Step 22 is returned at Step 22, so the parent's reconcile reads it complete; fails_when=the brief leaves the return step to the child's reading of "Steps 1-21" (GSTA-167: --to 21 on a 12-22 handoff reconciled child=incomplete and stopped the parent);
@@ -120,7 +143,7 @@ describe('the handoff brief names only the segment\'s sections', () => {
     const ok = handoff(record(RECORD_HEADINGS));
     expect(ok.code, ok.out + ok.err).toBe(0);
     const read = readSection(fs.readFileSync(ok.out.match(/^HANDOFF: (\S+) /m)![1]!, 'utf8'));
-    expect(read).toContain('review-army.md, adversarial.md, budget-handoff.md');
+    expect(read).toContain('review-army.md, adversarial.md, release-prep.md, budget-handoff.md');
     const refused = handoff(record(RECORD_HEADINGS.filter(x => x !== 'Next steps')));
     expect(refused.code).toBe(2);
     expect(refused.err).toContain('lacks headings: Next steps');

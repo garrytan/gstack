@@ -2,19 +2,25 @@
   "$schema": "https://gstack.dev/schemas/section-manifest.json",
   "skill": "ship",
   "version": 1,
-  "note": "PASSIVE registry (v2 plan T9 / CM2). Fields are IDs, file paths, human titles, and human-readable trigger text ONLY. The skeleton's decision-tree prose is the ONLY place that decides WHEN to read a section; required section reads are checked by test/skill-e2e-ship-section-loading.test.ts. No machine predicate here \u2014 see docs/designs/v2_PLAN.md:663.",
+  "note": "PASSIVE registry (v2 plan T9 / CM2). Fields are IDs, file paths, human titles, and human-readable trigger text ONLY. The skeleton's decision-tree prose decides WHEN to read a section.",
   "sections": [
+    {
+      "id": "preflight",
+      "file": "preflight.md",
+      "title": "Steps 0–3: third-party actions, pre-flight, dashboard, distribution & base merge",
+      "trigger": "starting Steps 0–3 (pre-flight, dashboard, distribution, base merge)"
+    },
     {
       "id": "apple-release",
       "file": "apple-release.md",
       "title": "Apple App Store / TestFlight release adapter",
-      "trigger": "App Store/TestFlight distribution is requested for an Apple app (.xcodeproj, .xcworkspace, or an app-product Swift package) \u2014 read at Step 0.9 before the branch gate; an Apple repository-landing request follows the normal pipeline"
+      "trigger": "App Store/TestFlight distribution for an Apple app (Step 0.9)"
     },
     {
       "id": "tests",
       "file": "tests.md",
       "title": "Test bootstrap, run, triage + eval suites",
-      "trigger": "running the test suites and (if prompt files changed) the eval suites (Steps 4-6)"
+      "trigger": "running test and eval suites (Steps 4–6)"
     },
     {
       "id": "greptile-early",
@@ -26,7 +32,7 @@
       "id": "measure",
       "file": "measure.md",
       "title": "Measure-then-fix loop for a red eval or free shard",
-      "trigger": "a paid eval case is red or a free-suite shard failed (Steps 5-6) \u2014 read from the tests section; diagnostic reruns, then the gate once"
+      "trigger": "a paid eval case or free shard failed (Steps 5–6)"
     },
     {
       "id": "test-coverage",
@@ -44,7 +50,7 @@
       "id": "review-army",
       "file": "review-army.md",
       "title": "Pre-landing review + specialist army",
-      "trigger": "the pre-landing review and specialist dispatch (Step 9)"
+      "trigger": "pre-landing review and specialist dispatch (Step 9)"
     },
     {
       "id": "shared-code-reuse",
@@ -56,13 +62,19 @@
       "id": "greptile",
       "file": "greptile.md",
       "title": "Address review bot comments",
-      "trigger": "addressing review bot comments when a PR exists (Step 10)"
+      "trigger": "addressing review bot comments on an open PR (Step 10)"
     },
     {
       "id": "adversarial",
       "file": "adversarial.md",
       "title": "Adversarial review + learnings refresh",
-      "trigger": "the adversarial review and learnings capture (Step 11)"
+      "trigger": "adversarial review and learnings capture (Step 11)"
+    },
+    {
+      "id": "release-prep",
+      "file": "release-prep.md",
+      "title": "Steps 11.5–15: bind reviews, version bump, TODOS, docs & commits",
+      "trigger": "binding reviews and preparing release (Steps 11.5, 12, 14, 14.5, 15)"
     },
     {
       "id": "changelog",
@@ -74,25 +86,31 @@
       "id": "documentation",
       "file": "documentation.md",
       "title": "Pre-publication documentation audit and completion gate",
-      "trigger": "auditing docs before final commit/verification (Step 14.5), on every ship"
+      "trigger": "auditing docs on every ship (Step 14.5)"
+    },
+    {
+      "id": "verify-and-push",
+      "file": "verify-and-push.md",
+      "title": "Steps 16–18 & 20–22: verification gate, push, PR lookup, metrics & result",
+      "trigger": "Step 16 Verification Gate, Step 17 Push, Step 18 lookup, Steps 20–22"
     },
     {
       "id": "pr-body",
       "file": "pr-body.md",
       "title": "PR/MR creation and documentation outcome",
-      "trigger": "preparing the title and creating or updating the PR/MR with the verified documentation outcome (Steps 18-19)"
+      "trigger": "preparing title and creating/updating PR/MR (Steps 18–19)"
     },
     {
       "id": "capy-pr",
       "file": "capy-pr.md",
-      "title": "Capy PR body: What changed (before/after images), Why, Approvals",
-      "trigger": "Step 19 printed CAPY_PR: on (a Capy session, GSTACK_CAPY=1) — read before composing the PR body"
+      "title": "Capy PR body: What changed, Why, Approvals",
+      "trigger": "Step 19 printed CAPY_PR: on (Capy session)"
     },
     {
       "id": "handoff",
       "file": "handoff.md",
       "title": "Handoff without a PR (automation lanes)",
-      "trigger": "handing the branch to a coordinator instead of opening a PR (--no-pr or an automation lane; Step 18)"
+      "trigger": "handoff without a PR (--no-pr or automation lane; Step 18)"
     },
     {
       "id": "budget-handoff",

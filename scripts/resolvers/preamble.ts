@@ -49,6 +49,7 @@ import { generateCompletenessSection } from './preamble/generate-completeness-se
 import { generateConfusionProtocol } from './preamble/generate-confusion-protocol';
 import { generateEvidenceDirective } from './preamble/generate-evidence-directive';
 import { generateContextHealth } from './preamble/generate-context-health';
+import { generateGroundRules } from './preamble/generate-ground-rules';
 
 // Tier 3+ repo mode + search
 import { generateRepoModeSection } from './preamble/generate-repo-mode-section';
@@ -108,6 +109,7 @@ export const PREAMBLE_PIECES: readonly PreamblePiece[] = [
   { id: 'question-tuning', minTier: 2, render: generateQuestionTuning },
   { id: 'repo-mode', minTier: 3, render: () => generateRepoModeSection() },
   { id: 'search-before-building', minTier: 3, render: generateSearchBeforeBuildingSection },
+  { id: 'ground-rules', minTier: 1, render: generateGroundRules },
   { id: 'completion-status', minTier: 1, render: generateCompletionStatus },
 ];
 
@@ -119,12 +121,13 @@ export function preambleSections(ctx: TemplateContext): string[] {
   if (tier === undefined) {
     throw new Error(
       `Missing preamble-tier frontmatter in ${ctx.tmplPath}: every template that ` +
-      `resolves {{PREAMBLE}} must declare 'preamble-tier: N' (1-4).`
+      `resolves {{PREAMBLE}} must declare 'preamble-tier: N' (0-4).`
     );
   }
-  if (tier < 1 || tier > 4) {
-    throw new Error(`Invalid preamble-tier: ${tier} in ${ctx.tmplPath}. Must be 1-4.`);
+  if (tier < 0 || tier > 4) {
+    throw new Error(`Invalid preamble-tier: ${tier} in ${ctx.tmplPath}. Must be 0-4.`);
   }
+  if (tier === 0) return [];
   const filter = ctx.modules;
   const pieceTier = (piece: PreamblePiece): number => {
     if (!filter || piece.id === null || filter.pinned.has(`preamble:${piece.id}`)) return tier;

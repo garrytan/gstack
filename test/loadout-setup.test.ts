@@ -19,48 +19,48 @@ afterAll(cleanupSeed);
 const VOICE = '## Voice';
 
 describe.skipIf(process.platform === 'win32')('./setup --loadout', () => {
-  test('lite renders the default install without the coaching pieces and keeps the checkout full; full serves the committed files; an unknown name changes nothing', () => {
+  test('default is lean (<= 1,400-byte preamble, no render dir); --loadout full renders the full preamble into the render dir; --loadout lean returns to committed files; unknown changes nothing', () => {
     const f = makeFixture();
     failableBun(f);
     const src = makeSource(f, join(f.home, '.claude/skills/gstack'));
     fakeDetect(src);
     const skills = join(f.home, '.claude/skills');
     const committed = readSkillStartup(join(ROOT, 'autoplan/SKILL.md'));
-    expect(committed).toContain(VOICE);
+    expect(committed).not.toContain(VOICE);
 
-    const lite = setup(f, src, ['--loadout', 'lite']);
-    expect(lite.status, lite.out).toBe(0);
-    expect(lite.out).toContain('and the lite loadout');
-    expect(config(f, src, 'get', 'claude_loadout').stdout.trim()).toBe('lite');
-    expect(record(defaultRender(f))).toMatchObject({ overlay: 'claude', render: 'user', loadout: 'lite' });
-    const startup = served(skills);
-    expect(startup).not.toContain(VOICE);
-    expect(startup).toContain('--skill "autoplan" --model "claude"\n');
-    expect(startup).not.toContain('--loadout');
+    const full = setup(f, src, ['--loadout', 'full']);
+    expect(full.status, full.out).toBe(0);
+    expect(full.out).toContain('and the full loadout');
+    expect(config(f, src, 'get', 'claude_loadout').stdout.trim()).toBe('full');
+    expect(record(defaultRender(f))).toMatchObject({ overlay: 'claude', render: 'user', loadout: 'full' });
+    const fullStartup = served(skills);
+    expect(fullStartup).toContain(VOICE);
+    expect(fullStartup).toContain('--skill "autoplan" --model "claude"\n');
+    expect(fullStartup).not.toContain('--loadout');
     expect(readSkillStartup(join(src, 'autoplan/SKILL.md'))).toBe(committed);
 
     const again = setup(f, src);
     expect(again.status, again.out).toBe(0);
-    expect(served(skills)).not.toContain(VOICE);
+    expect(served(skills)).toContain(VOICE);
 
     const unknown = setup(f, src, ['--loadout', 'nope']);
     expect(unknown.status).toBe(1);
     expect(unknown.out).toContain('Nothing was installed or changed');
-    expect(config(f, src, 'get', 'claude_loadout').stdout.trim()).toBe('lite');
-
-    const full = setup(f, src, ['--loadout', 'full']);
-    expect(full.status, full.out).toBe(0);
     expect(config(f, src, 'get', 'claude_loadout').stdout.trim()).toBe('full');
+
+    const lean = setup(f, src, ['--loadout', 'lean']);
+    expect(lean.status, lean.out).toBe(0);
+    expect(config(f, src, 'get', 'claude_loadout').stdout.trim()).toBe('lean');
     expect(existsSync(defaultRender(f))).toBe(false);
     expect(served(skills)).toBe(committed);
     expect(readFileSync(join(src, 'SKILL.md'), 'utf8')).toBe(readFileSync(join(ROOT, 'SKILL.md'), 'utf8'));
   }, 300_000);
 
-  test('gstack-config refuses a claude_loadout that is not a loadout name and stores full', () => {
+  test('gstack-config refuses a claude_loadout that is not a loadout name and defaults to lean', () => {
     const f = makeFixture();
     const src = makeSource(f, join(f.home, '.claude/skills/gstack'));
     const bad = config(f, src, 'set', 'claude_loadout', 'Bad Name');
     expect(bad.stderr).toContain('claude_loadout must be a loadout name');
-    expect(config(f, src, 'get', 'claude_loadout').stdout.trim()).toBe('full');
+    expect(config(f, src, 'get', 'claude_loadout').stdout.trim()).toBe('lean');
   });
 });

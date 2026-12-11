@@ -37,7 +37,7 @@ test('an unverified item answered not done enters the existing decision before c
   expect(exits).toMatch(/any N: stop and report that item as NOT DONE/i);
   expectMentions(exits, [['only', 'required', 'verified']], 'exits');
   expect(exits).toMatch(/no second deferral choice/i);
-  expect(exits).not.toContain('re-running /ship');
+  expect(exits).not.toMatch(/re-running \/(gstack-)?ship\b/);
   expect(gate).toMatch(/per-item confirmation/i);
 });
 
@@ -51,7 +51,7 @@ test('docs reentry distinguishes the initial audit from same-invocation accepted
 });
 
 test('late behavioral repairs rebuild before the docs decision and commit only remaining changes', () => {
-  const entry = compact(read('ship/SKILL.md.tmpl'));
+  const entry = compact(read('ship/sections/preflight.md.tmpl') + ' ' + read('ship/sections/verify-and-push.md.tmpl'));
   expectMentions(entry, [['does not', 'ending', 'range']], 'entry');
   expectMentions(entry, [['before', 'rebuild', 'compare']], 'entry');
   const commit = entry.slice(entry.indexOf('### 5. Report, then push'), entry.indexOf('## Step 17:'));

@@ -30,38 +30,45 @@ function between(text: string, start: string, end: string): string {
 }
 
 describe('Remaining Work provenance contract', () => {
-  test('context-save marks every item Open. and defines all five markers, writing steps first', () => {
+  test('context-save marks every item Open., defines all five markers (writing steps first), and enforces reversal hygiene', () => {
     const save = read('context-save/SKILL.md');
-    const table = between(save, '**Remaining Work provenance.**', 'If the user provided a title');
-    for (const marker of MARKERS) expect(table).toContain(`\`${marker}\``);
-    expect(table).toContain('`Open.`');
-    expect(table).toContain('`[done]`');
-    expect(table.indexOf('a writing step')).toBeLessThan(table.indexOf('names a concrete path'));
-    expect(table).toContain('**Markers stay English literals.**');
-    expect(table).toContain('**Decisions Made and file claims.**');
-    const format = between(save, '### Remaining Work', '### Notes');
-    expect(format).toContain('`Open.`');
+    const rules = between(save, '**Reversal hygiene:**', '### Step 2: Save and stamp in one call');
+    for (const marker of MARKERS) expect(rules).toContain(`\`${marker}\``);
+    expect(rules).toContain('`Open.`');
+    expect(rules).toContain('`[done]`');
+    expect(rules.indexOf('Writing step')).toBeLessThan(rules.indexOf('Concrete path'));
+    expect(rules).toContain('**Markers stay English literals**');
+    expect(rules).toContain('**Decisions & file claims:**');
+    expect(rules).toContain('**Active Decisions**');
+    expect(rules).toContain('**Reversals / Do-Not-Repeat**');
+    const format = between(save, '### Active Decisions', '### Workspace');
+    expect(format).toContain('REPLACE the old entry');
+    expect(format).toContain('### Reversals / Do-Not-Repeat');
+    expect(format).toContain('### Open Promises / Next Step');
+    expect(format).toContain('Open.');
   });
 
-  test('context-restore sorts into Next steps and Verify first and option A walks saved order', () => {
+  test('context-restore sorts into Next steps and Verify first, preserves reversal hygiene, and walks saved order', () => {
     const restore = read('context-restore/SKILL.md');
     expect(restore).not.toContain('{remaining work items}');
-    const rules = between(restore, '**Sort Remaining Work by provenance.**', 'Read the chosen file');
-    const verifyFirst = between(rules, 'Put an item under **Verify first**', 'Every other item');
+    expect(restore).toContain('**Backward compatible:**');
+    expect(restore).toContain('**Reversal hygiene:**');
+    expect(restore).toContain('no-branch-discriminator');
+    const rules = between(restore, '**Sort Remaining Work by provenance**', 'Present compactly');
+    const verifyFirst = between(rules, '**Verify first:**', '**Next steps:**');
     for (const marker of ['(path assumed)', '(code read)']) expect(verifyFirst).toContain(`\`${marker}\``);
-    expect(verifyFirst).toContain('reports a failure');
-    expect(verifyFirst).toContain('has no marker');
-    expect(verifyFirst).toContain('translated or unknown marker');
-    expect(restore).toContain('**No useful branch discriminator.**');
-    const nextSteps = between(rules, 'Every other item goes under **Next steps**', 'Verifying means');
+    expect(verifyFirst).toContain('failed `(path run)`');
+    expect(verifyFirst).toContain('unmarked write/concrete path');
+    expect(verifyFirst).toContain('unknown/translated marker');
+    const nextSteps = between(rules, '**Next steps:**', 'Pre-provenance file');
     for (const marker of ['(path run)', '(path read)', '(target state checked)']) expect(nextSteps).toContain(`\`${marker}\``);
     expect(rules).toContain(
       '`This checkpoint predates provenance markers; items naming commands, paths or writes are listed under Verify first.`',
     );
-    const summary = between(restore, '### Remaining Work', '### Notes');
+    const summary = between(restore, '### Remaining Work', '### Step 3: Resume or offer next step');
     expect(summary.indexOf('Next steps')).toBeLessThan(summary.indexOf('Verify first'));
-    const optionA = between(restore, 'If A,', '## If no saved contexts exist');
-    expect(optionA).toContain('first Remaining Work item in saved order');
-    expect(optionA).toContain('under Verify first, suggest verifying it');
+    const step3 = between(restore, '### Step 3: Resume or offer next step', '## If no saved contexts exist');
+    expect(step3).toContain('first Remaining Work item in saved order');
+    expect(step3).toContain('inspect read-only before executing it or any later item');
   });
 });

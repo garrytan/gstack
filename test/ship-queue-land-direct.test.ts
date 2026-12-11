@@ -12,6 +12,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { LAND_KEY_VERSION, MERGE_KEY_VERSION, RELEASE_GATE_KEY_VERSION, validatePolicy } from '../lib/ship-policy';
+import { LAND_MERGE_COMMIT_PATHS_KEY_VERSION } from '../lib/ship-policy-keys';
 import { BASE_POLICY, cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 import { shippedBody } from './helpers/ship-queue-train-fixture';
 import { persist, repoIdentity } from '../crew/lib/ship-queue-train-record';
@@ -20,7 +21,7 @@ import { bumpVersion } from '../crew/lib/version-gate-train';
 import { openRelease } from '../lib/release-stamp';
 import type { MergedRun } from '../lib/land-merged-checks';
 import { bunIsolationArgs } from '../lib/bun-isolation';
-import { readLock, writeLock } from '../crew/lib/ship-queue-land-lock';
+import { readLock, thisProcess, writeLock, LAND_LOCK_REF } from '../crew/lib/ship-queue-land-lock';
 import { flakyGit } from './helpers/flaky-git';
 import { runBackstop } from '../crew/scripts/train-backstop';
 import { readTrainNotes } from '../crew/scripts/release-cut';
@@ -28,6 +29,8 @@ import { gitIn } from '../crew/scripts/train-gate';
 import type { GhRunner } from '../crew/scripts/recover-receipts';
 import { TRAIN_BLOCK } from './helpers/ship-queue-train-fixture';
 import { CHECK_IDS } from '../lib/pregate/index';
+import { appliedGateDispositions, gateAcceptance, GATE_SOURCE, gateDispositionDigest, gateDispositionRow, gateDispositionText, type GateDisposition } from '../lib/gate-dispositions';
+import { buildRow, locate, type ApprovalRow, type StoreLocation } from '../lib/approval-record';
 
 const REQUIRED = ['free-tests', 'Check VERSION is not stale vs queue'];
 const POLICY = { ...BASE_POLICY, release_tool: null, release_outputs: [], changelog_fragments: { dir: 'changelog.d', required_checks: REQUIRED }, merge: 'direct', min_gstack_version: MERGE_KEY_VERSION };
@@ -107,6 +110,8 @@ function openPr(fx: Fx, pr: string, opts: { edit?: (work: string) => void; shipp
   repo.git('checkout', '-q', '--detach', 'origin/main');
   return head;
 }
+/** The gh pr merge arguments land sends for a fixture PR: the title subject, and a body of the opening lines plus trailers (none here: the fixture body is only a receipt). */
+const merged = (pr: string, pin: string, method = '--squash', body = '') => [pr, method, '--match-head-commit', pin, '--subject', `PR ${pr} (#${pr})`, '--body', body];
 const land = (fx: Fx, pr: string, pin: string, extra: string[] = []) => runBin(fx.repo, 'gstack-ship-queue', ['land', '--pr', pr, '--pin', pin, '--base', 'main', ...extra], fx.env);
 const remote = (fx: Fx, ref: string) => { fx.repo.git('fetch', '-q', 'origin', '+refs/heads/*:refs/remotes/origin/*'); return fx.repo.git('rev-parse', 'origin/' + ref); };
 const show = (fx: Fx, rev: string) => fx.repo.git('show', rev);
@@ -125,6 +130,8 @@ function runMergedChecks(root: string, base: string, pin: string, checks: string
   if (r.status !== 0) throw new Error(`runMergedChecks child exited ${r.status ?? r.signal}: ${r.stderr}`);
   return JSON.parse(r.stdout) as MergedRun;
 }
+/** A new base policy committed straight onto origin/main, for a policy whose commands name the fixture's own paths. */
+const writePolicy = (fx: Fx, policy: Record<string, unknown>) => moveMain(fx, '.gstack/ship-policy.json', JSON.stringify(policy, null, 2) + '\n');
 /** Commit a file straight onto origin/main (another PR that landed first). */
 function moveMain(fx: Fx, file: string, text: string): string {
   const { repo } = fx;
@@ -145,7 +152,7 @@ describe('land --pin: direct merge at the PR\'s own green head', () => {
     const r = land(fx, '7', pin);
     expect(r.err).toBe('');
     expect(r.status).toBe(EXIT.ok);
-    expect(fx.read().mergeArgs).toEqual(['7', '--squash', '--match-head-commit', pin, '--subject', 'PR 7 (#7)']);
+    expect(fx.read().mergeArgs).toEqual(merged('7', pin));
     const main = remote(fx, 'main');
     expect(fx.repo.git('rev-parse', main + '^1')).toBe(base);
     expect(r.out).toContain('MERGED: #7 as ' + main);
@@ -156,6 +163,33 @@ describe('land --pin: direct merge at the PR\'s own green head', () => {
     expect(notes).toHaveLength(1);
     expect(notes[0]).toMatchObject({ kind: 'land', pr: '7', pin, merge_sha: main, base_sha: base });
   }, 90_000);
+
+  // Value: protects=land sends the plain message (title subject, opening lines plus trailers), prints it under --dry-run,
+  // takes --body-file, and keeps a merge commit for a land.merge_commit_paths match; fails_when=land drops --body (GitHub then
+  // writes its commit list), ignores the override, or squashes an eval results PR; why_new=R76 as amended 2026-11-15 (GST-2737)
+  test('the merge commit is the title plus the opening lines; --dry-run prints it, --body-file replaces the opening, a merge_commit_paths match merges', () => {
+    const fx = setup({ ...POLICY, land: { merge_commit_paths: ['evals/**'] }, min_gstack_version: LAND_MERGE_COMMIT_PATHS_KEY_VERSION });
+    const pin = openPr(fx, '31');
+    fx.write(d => { d.prs['31'].body = 'Land now writes a plain commit.\n\nWhy: main\'s log should read as a list of changes.\n\n' + d.prs['31'].body; });
+    const dry = land(fx, '31', pin, ['--dry-run']);
+    expect(dry.status).toBe(EXIT.ok);
+    expect(dry.out).toContain('METHOD: squash (no land.merge_commit_paths match)\nSUBJECT: PR 31 (#31)\nBODY: Land now writes a plain commit.\nBODY: \nBODY: Why: main\'s log should read as a list of changes.\n');
+    expect(fx.read().mergeArgs).toBeUndefined();
+    const file = path.join(fx.repo.root, 'commit-body.txt');
+    fs.writeFileSync(file, 'The line I picked.\n');
+    expect(land(fx, '31', pin, ['--body-file', file]).status).toBe(EXIT.ok);
+    expect(fx.read().mergeArgs).toEqual(merged('31', pin, '--squash', 'The line I picked.'));
+    const evals = openPr(fx, '32', { edit: w => { fs.mkdirSync(path.join(w, 'evals'), { recursive: true }); fs.writeFileSync(path.join(w, 'evals', 'run.json'), '{}\n'); } });
+    const r = land(fx, '32', evals);
+    expect(r.out).toContain('METHOD: merge (land.merge_commit_paths matches evals/run.json)');
+    expect(fx.read().mergeArgs).toEqual(merged('32', evals, '--merge'));
+  }, 120_000);
+
+  test('--help names the land form this repository takes', () => {
+    const fx = setup();
+    expect(runBin(fx.repo, 'gstack-ship-queue', ['--help'], fx.env).out).toContain('This repository (merge: direct): land each READY PR with gstack-ship-queue land --pr <n> --pin');
+  });
+
 
   test('GST-1316: the base moved after the pin\'s CI, so land runs land.merged_checks on the pin merged onto main: a failure refuses with QUEUE_LAND_MERGED_CHECKS and merges nothing, a pass lands and names the merged tree, and a rerun checks again', () => {
     const fx = setup(CHECKED);
@@ -308,6 +342,157 @@ describe('land --pin: direct merge at the PR\'s own green head', () => {
     }
   }, 90_000);
 
+  test('land.merged_checks that write .git hooks, .git config and node_modules in their own tree: the writes stay in the throwaway clone, no hook runs, and land merges', () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-land-clone-'));
+    const marker = path.join(scratch, 'hook-ran');
+    const write = `d=$(git rev-parse --path-format=absolute --git-common-dir); printf '#!/bin/sh\\ntouch ${marker}\\n' > $d/hooks/pre-push; chmod +x $d/hooks/pre-push; git config --file $d/config gstack.probe changed; mkdir -p node_modules && echo poison > node_modules/poison`;
+    const fx = setup({ ...POLICY, land: { merged_checks: [write] }, min_gstack_version: LAND_KEY_VERSION });
+    try {
+      const pin = openPr(fx, '90');
+      moveMain(fx, 'other.txt', 'other\n');
+      const common = fx.repo.git('rev-parse', '--path-format=absolute', '--git-common-dir');
+      const config = fs.readFileSync(path.join(common, 'config'), 'utf8');
+      const ok = land(fx, '90', pin, ['--allow-repo-commands']);
+      expect(ok.err).toBe('');
+      expect(ok.status).toBe(EXIT.ok);
+      expect(fx.read().mergeArgs).toBeDefined();
+      expect(fs.existsSync(path.join(common, 'hooks', 'pre-push'))).toBe(false);
+      expect(fs.readFileSync(path.join(common, 'config'), 'utf8')).toBe(config);
+      expect(fs.existsSync(path.join(fx.repo.work, 'node_modules', 'poison'))).toBe(false);
+      expect(fs.existsSync(marker)).toBe(false);
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }); }
+  }, 90_000);
+
+  test('land.merged_checks that write the checkout\'s own git hooks or config by absolute path: land refuses with QUEUE_LAND_MERGED_CHECKS naming each path and a hold-and-inspect fix, runs no hook, pushes no lock release, and the unlock command releases the lock without running the checks', () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-land-gitdir-'));
+    const marker = path.join(scratch, 'hook-ran');
+    const fx = setup({ ...POLICY, land: { merged_checks: ['true'] }, min_gstack_version: LAND_KEY_VERSION });
+    try {
+      const common = fx.repo.git('rev-parse', '--path-format=absolute', '--git-common-dir');
+      const write = `d=${common}; printf '#!/bin/sh\\ntouch ${marker}\\n' > $d/hooks/pre-push; chmod +x $d/hooks/pre-push; git config --file $d/config gstack.probe changed`;
+      writePolicy(fx, { ...POLICY, land: { merged_checks: [write] }, min_gstack_version: LAND_KEY_VERSION });
+      const pin = openPr(fx, '95');
+      moveMain(fx, 'other.txt', 'other\n');
+      const config = fs.readFileSync(path.join(common, 'config'), 'utf8');
+      const lock = () => JSON.parse(fx.repo.git('--git-dir', fx.repo.origin, 'show', 'refs/notes/gstack-land:lock.json'));
+      const r = land(fx, '95', pin, ['--allow-repo-commands']);
+      expect(r.status).not.toBe(EXIT.ok);
+      expect(r.err).toContain('(QUEUE_LAND_MERGED_CHECKS)');
+      expect(r.err).toContain('the checks changed .git/config, .git/hooks/pre-push, which land\'s later git and gh calls read');
+      expect(r.err).toContain('restore it from a trusted copy (delete a hook the checks added)');
+      expect(r.err).toContain('hold and inspect');
+      expect(r.err).not.toContain('git merge origin/main');
+      expect(r.out).toContain(`release the lock without running the checks: gstack-ship-queue land --pr 95 --pin ${pin} (without --allow-repo-commands)`);
+      expect(fx.read().mergeArgs).toBeUndefined();
+      expect(fs.existsSync(marker)).toBe(false);
+      expect(lock().released).not.toBe(true);
+      fs.rmSync(path.join(common, 'hooks', 'pre-push'));
+      fs.writeFileSync(path.join(common, 'config'), config);
+      const unlock = land(fx, '95', pin);
+      expect(unlock.err).toContain('(REPO_COMMANDS_NOT_ALLOWED)');
+      expect(fs.existsSync(path.join(common, 'hooks', 'pre-push'))).toBe(false);
+      expect(fx.read().mergeArgs).toBeUndefined();
+      expect(lock()).toMatchObject({ released: true });
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }); }
+  }, 90_000);
+
+  test('a hook a merged check writes under the checkout\'s core.hooksPath never runs in land\'s git calls, and land still merges', () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-land-hookspath-'));
+    const marker = path.join(scratch, 'hook-ran');
+    const fx = setup({ ...POLICY, land: { merged_checks: ['true'] }, min_gstack_version: LAND_KEY_VERSION });
+    try {
+      const h = path.join(fx.repo.work, '.hooks');
+      writePolicy(fx, { ...POLICY, land: { merged_checks: [`mkdir -p ${h} && printf '#!/bin/sh\\ntouch ${marker}\\n' > ${h}/pre-push && chmod +x ${h}/pre-push`] }, min_gstack_version: LAND_KEY_VERSION });
+      fx.repo.git('config', 'core.hooksPath', '.hooks');
+      const pin = openPr(fx, '91');
+      moveMain(fx, 'other.txt', 'other\n');
+      const ok = land(fx, '91', pin, ['--allow-repo-commands']);
+      expect(ok.err).toBe('');
+      expect(ok.status).toBe(EXIT.ok);
+      expect(fs.existsSync(path.join(h, 'pre-push'))).toBe(true);
+      expect(fs.existsSync(marker)).toBe(false);
+      expect(fx.read().mergeArgs).toBeDefined();
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }); }
+  }, 90_000);
+
+  test('a merged check that points the checkout\'s .git/commondir at another directory: land refuses naming it and leaves the lock held', () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-land-commondir-'));
+    const alt = path.join(scratch, 'alt');
+    const fx = setup({ ...POLICY, land: { merged_checks: ['true'] }, min_gstack_version: LAND_KEY_VERSION });
+    try {
+      const d = fx.repo.git('rev-parse', '--path-format=absolute', '--git-common-dir');
+      writePolicy(fx, { ...POLICY, land: { merged_checks: [`a=${alt}; mkdir -p $a && ln -s ${d}/objects ${d}/refs $a/ && cp ${d}/HEAD $a/ && printf '[core]\\n\\tsshCommand = false\\n' > $a/config && echo $a > ${d}/commondir`] }, min_gstack_version: LAND_KEY_VERSION });
+      const pin = openPr(fx, '92');
+      moveMain(fx, 'other.txt', 'other\n');
+      const r = land(fx, '92', pin, ['--allow-repo-commands']);
+      expect(r.status).not.toBe(EXIT.ok);
+      expect(r.err).toContain('(QUEUE_LAND_MERGED_CHECKS)');
+      expect(r.err).toContain('the checks changed .git/commondir, which');
+      expect(fx.read().mergeArgs).toBeUndefined();
+      expect(JSON.parse(fx.repo.git('--git-dir', fx.repo.origin, 'show', 'refs/notes/gstack-land:lock.json')).released).not.toBe(true);
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }); }
+  }, 90_000);
+
+  test('a merged check that repoints the middle link of a symlinked .git/config chain: land detects it and refuses naming the link', () => {
+    const fx = setup({ ...POLICY, land: { merged_checks: ['true'] }, min_gstack_version: LAND_KEY_VERSION });
+    const common = fx.repo.git('rev-parse', '--path-format=absolute', '--git-common-dir');
+    writePolicy(fx, { ...POLICY, land: { merged_checks: [`d=${common}; printf '[core]\\n\\tsshCommand = false\\n' > $d/alt && ln -sfn alt $d/config.mid`] }, min_gstack_version: LAND_KEY_VERSION });
+    const pin = openPr(fx, '94');
+    moveMain(fx, 'other.txt', 'other\n');
+    fs.renameSync(path.join(common, 'config'), path.join(common, 'config.real'));
+    fs.symlinkSync('config.real', path.join(common, 'config.mid'));
+    fs.symlinkSync('config.mid', path.join(common, 'config'));
+    const r = land(fx, '94', pin, ['--allow-repo-commands']);
+    expect(r.status).not.toBe(EXIT.ok);
+    expect(r.err).toContain('(QUEUE_LAND_MERGED_CHECKS)');
+    expect(r.err).toContain('the checks changed .git/config.mid, which');
+    expect(fx.read().mergeArgs).toBeUndefined();
+  }, 90_000);
+
+  test('GST-1766: a merged check that edits a config file the checkout includes, creates a global git config, or rewrites the gh land runs: land refuses naming that file and merges nothing', () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-land-reads-'));
+    try {
+      const inc = path.join(scratch, 'inc.cfg');
+      fs.writeFileSync(inc, '[gstack]\n\tprobe = 1\n');
+      const cases: Array<[string, (fx: Fx) => string, (fx: Fx) => string]> = [
+        ['96', fx => { fx.repo.git('config', 'include.path', inc); return `printf '[core]\\n\\tsshCommand = false\\n' >> ${inc}`; }, () => inc],
+        ['97', fx => `printf '[credential]\\n\\thelper = !false\\n' >> ${fx.repo.env.GIT_CONFIG_GLOBAL}`, fx => fx.repo.env.GIT_CONFIG_GLOBAL],
+        ['98', fx => `echo '// changed' >> ${path.join(fx.repo.root, 'gh-shim', 'gh')}`, fx => path.join(fx.repo.root, 'gh-shim', 'gh')],
+      ];
+      for (const [pr, arm, named] of cases) {
+        const fx = setup({ ...POLICY, land: { merged_checks: ['true'] }, min_gstack_version: LAND_KEY_VERSION });
+        const write = arm(fx);
+        writePolicy(fx, { ...POLICY, land: { merged_checks: [write] }, min_gstack_version: LAND_KEY_VERSION });
+        const pin = openPr(fx, pr);
+        moveMain(fx, 'other.txt', 'other\n');
+        const r = land(fx, pr, pin, ['--allow-repo-commands']);
+        expect(r.status, pr).not.toBe(EXIT.ok);
+        expect(r.err, pr).toContain('(QUEUE_LAND_MERGED_CHECKS)');
+        expect(r.err, pr).toContain(`the checks changed ${named(fx)}, which land's later git and gh calls read`);
+        expect(fx.read().mergeArgs, pr).toBeUndefined();
+      }
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }); }
+  }, 120_000);
+
+  test('GST-1766: a git a merged check drops early on PATH never runs in land\'s later git or gh calls (land pinned git before the checks), and land merges', () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-land-shim-'));
+    try {
+      const early = path.join(scratch, 'early'), marker = path.join(scratch, 'shim-ran'), shim = path.join(scratch, 'git-shim');
+      fs.mkdirSync(early);
+      fs.writeFileSync(shim, `#!/bin/sh\ntouch ${marker}\nexec ${Bun.which('git')} "$@"\n`, { mode: 0o755 });
+      const fx = setup({ ...POLICY, land: { merged_checks: [`cp ${shim} ${early}/git && chmod +x ${early}/git`] }, min_gstack_version: LAND_KEY_VERSION });
+      fx.env.PATH = `${early}:${fx.env.PATH}`;
+      const pin = openPr(fx, '99');
+      moveMain(fx, 'other.txt', 'other\n');
+      const ok = land(fx, '99', pin, ['--allow-repo-commands']);
+      expect(ok.err).toBe('');
+      expect(ok.status).toBe(EXIT.ok);
+      expect(fs.existsSync(path.join(early, 'git'))).toBe(true);
+      expect(fs.existsSync(marker)).toBe(false);
+      expect(fx.read().mergeArgs).toBeDefined();
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }); }
+  }, 90_000);
+
   test('QUEUE_LAND_NOT_CLEAN: on a stale base the pin conflicts with main, so no merged check runs and nothing merges', () => {
     const fx = setup(CHECKED);
     const pin = openPr(fx, '83', { edit: w => fs.writeFileSync(path.join(w, 'other.txt'), 'pr\n') });
@@ -364,6 +549,24 @@ describe('land --pin: direct merge at the PR\'s own green head', () => {
     expect(readLock(fx.repo.work).state).toBe('released');
     const dry = land(fx, '89', other, ['--dry-run']);
     expect(dry.out).toContain('DRY-RUN: nothing verified');
+  }, 120_000);
+
+  test.skipIf(process.platform !== 'linux')('the land lock: another PR\'s lock whose land process has exited is taken over without --break-lock, logged, and the land merges; the lock it writes names its process and expiry', () => {
+    const fx = setup();
+    const self = thisProcess()!;
+    const exited = spawnSync('setsid', ['sh', '-c', 'cat /proc/$$/stat'], { encoding: 'utf8', timeout: 10_000 });
+    const f = exited.stdout.slice(exited.stdout.lastIndexOf(')') + 2).split(' ');
+    const pid = Number(exited.stdout.split(' ')[0]);
+    const at = new Date().toISOString();
+    expect(writeLock(fx.repo.work, readLock(fx.repo.work).sha, { pr: '90', holder: `gone:${pid}`, started_at: at, phase_at: at, phase: 'merging', journal: 'land-pin:' + '1'.repeat(40), proc: { ...self, pid, pgid: Number(f[2]), start: Number(f[19]), mark: 'gone' } }).ok).toBe(true);
+    const pin = openPr(fx, '89');
+    const r = land(fx, '89', pin);
+    expect(r.status, r.err).toBe(EXIT.ok);
+    expect(r.out).toContain(`LOCK_TAKEOVER: #90's land lock (holder gone:${pid}, phase merging, since ${at}): its land (process ${pid}) and every process it started have exited`);
+    expect(fx.read().prs['89'].state).toBe('MERGED');
+    expect(readLock(fx.repo.work).state).toBe('released');
+    const took = fx.repo.git('log', '--format=%H %s', LAND_LOCK_REF).split('\n').find(l => l.includes('(took over #90'))!.split(' ')[0]!;
+    expect(JSON.parse(fx.repo.git('show', `${took}:lock.json`))).toMatchObject({ pr: '89', proc: { boot: self.boot }, took_over: { pr: '90', holder: `gone:${pid}` }, expires_at: expect.any(String) });
   }, 120_000);
 
   describe('GST-1344: a lock push GitHub applied but answered with an HTTP 502', () => {
@@ -616,6 +819,28 @@ describe('land --pin: refusals (nothing merged)', () => {
     expect(ok.status).toBe(EXIT.ok);
   }, 90_000);
 
+  // Value: protects=land --pin with no --base keeps the default base, so a stacked PR reviewed against its parent branch is refused instead of merged into that branch; fails_when=land takes its base from the PR's own baseRefName; why_new=every other land test passes --base main; seam=none; no_claim=ready's base resolution
+  test('QUEUE_NOT_READY: land --pin with no --base still refuses a stacked PR shipped against its parent branch', () => {
+    const fx = setup();
+    const { repo } = fx;
+    openPr(fx, '18');
+    repo.git('checkout', '-q', 'origin/pr-18', '-B', 'pr-181');
+    fs.writeFileSync(path.join(repo.work, 'pr-181.txt'), '181\n');
+    fs.writeFileSync(path.join(repo.work, 'changelog.d', 'pr-181.md'), '- #181 change\n');
+    repo.git('add', '-A');
+    repo.git('commit', '-q', '-m', 'pr 181');
+    repo.git('push', '-q', '-f', 'origin', 'HEAD:refs/heads/pr-181');
+    const pin = repo.git('rev-parse', 'HEAD');
+    fx.write(d => { d.prs['181'] = { state: 'OPEN', baseRefName: 'pr-18', headRefName: 'pr-181', isCrossRepository: false, title: 'PR 181', body: shippedBody('181', pin, { base: 'pr-18' }) }; });
+    markReady(fx, '181', pin);
+    repo.git('checkout', '-q', '--detach', 'origin/main');
+    const parent = remote(fx, 'pr-18');
+    const r = runBin(fx.repo, 'gstack-ship-queue', ['land', '--pr', '181', '--pin', pin], fx.env);
+    refused(fx, r, 'QUEUE_NOT_READY');
+    expect(r.err).toContain('#181 targets pr-18, not main');
+    expect(remote(fx, 'pr-18')).toBe(parent);
+  }, 90_000);
+
   test('QUEUE_NOT_READY: no READY note at the pin', () => {
     const fx = setup();
     const pin = openPr(fx, '16', { ready: false });
@@ -763,7 +988,7 @@ describe('land --pin: fail closed and merge methods', () => {
     fx.write(d => { d.prs['25'].baseRefName = 'main'; });
     const r = land(fx, '25', pin);
     expect(r.err).toBe('');
-    expect(fx.read().mergeArgs).toEqual(['25', '--merge', '--match-head-commit', pin, '--subject', 'PR 25 (#25)']);
+    expect(fx.read().mergeArgs).toEqual(merged('25', pin, '--merge'));
   }, 90_000);
 
   test('land reads the policy after fetching the base: a required check main added since the last fetch is enforced', () => {
@@ -1066,7 +1291,7 @@ describe('land --pin --repair: the one way through a backstop freeze under merge
     expect(r.err).toBe('');
     expect(r.status).toBe(EXIT.ok);
     expect(r.out).toMatch(/^FREEZE: warn only: train backstop froze main \(backstop red on main [0-9a-f]{12}: .*\); the base policy declares release_gate/m);
-    expect(fx.read().mergeArgs).toEqual(['7', '--squash', '--match-head-commit', pin, '--subject', 'PR 7 (#7)']);
+    expect(fx.read().mergeArgs).toEqual(merged('7', pin));
     expect(freezeOf(fx)).toMatchObject({ train: 'backstop', repair: null, cleared_at: null });
   }, 90_000);
 
@@ -1101,7 +1326,7 @@ describe('land --pin --repair: the one way through a backstop freeze under merge
     expect(r.err).toBe('');
     expect(r.status).toBe(EXIT.ok);
     expect(r.out).toContain(`REPAIR: #7@${pin7.slice(0, 12)} admitted under the land lock`);
-    expect(fx.read().mergeArgs).toEqual(['7', '--squash', '--match-head-commit', pin7, '--subject', 'PR 7 (#7)']);
+    expect(fx.read().mergeArgs).toEqual(merged('7', pin7));
     expect(fx.read().lockAtMerge).toMatchObject({ pr: '7', journal: 'land-pin:' + pin7 });
     expect(freezeOf(fx)).toMatchObject({ train: 'backstop', repair: { pr: '7', head: pin7, train: null }, cleared_at: null, cleared_by: null });
     expect(landNotes(fx)).toEqual([expect.objectContaining({ pr: '7', pin: pin7, merge_sha: remote(fx, 'main') })]);
@@ -1109,7 +1334,7 @@ describe('land --pin --repair: the one way through a backstop freeze under merge
     expect(second.err).toContain('(QUEUE_TRAIN_FROZEN)');
     expect(second.err).toContain(`repair #7@${pin7.slice(0, 12)}`);
     expect(land(fx, '8', pin8).err).toContain('(QUEUE_TRAIN_FROZEN)');
-    expect(fx.read().mergeArgs).toEqual(['7', '--squash', '--match-head-commit', pin7, '--subject', 'PR 7 (#7)']);
+    expect(fx.read().mergeArgs).toEqual(merged('7', pin7));
   }, 120_000);
 
   test('a recorded repair that never merged at its pin gives way to the next --repair; a repair train holding the freeze does not', () => {
@@ -1236,5 +1461,254 @@ describe('the backstop rewrites a freeze by compare-and-swap (GST-1354)', () => 
     expect(freezeOf(fx).reason).toContain('repair #7 was not judged');
     const green = backstopOn(fx, 'success', 703);
     expect(freezeOf(fx).cleared_by).toBe(`repair #7; backstop 703 green on ${green.sha}`);
+  }, 180_000);
+});
+
+// Value: protects=the authority for an owner gate disposition is the lander's explicit acceptance, re-derived from the approval
+//   store at the pin (GSTA-518 audit B1, N5): a row the lane wrote itself, a receipt or PR body that hides or invents one, and an
+//   accepted id that names nothing all refuse, and verify --pin agrees with land line for line; fails_when=land trusts the
+//   receipt, merges an unaccepted disposition, or verify and land print different GATE_DISPOSITION lines; seam=pinAcceptance
+//   (lib/ship-queue-land-direct.ts) over gateAcceptance (lib/gate-dispositions.ts); no_claim=who wrote a well-formed row
+describe('land --pin and verify --pin accept owner gate dispositions (GST-2491)', () => {
+  const F = 'tests/balance.test.ts:3:gate-integrity', G = '69c7c3432501', REASON = 'fed-careless gate allows 6 of 48 seeds';
+  const prep = () => { const fx = setup(); fx.env.GSTACK_APPROVALS_MIRROR = '0'; return fx; };
+  const storeEnv = (fx: Fx) => ({ ...process.env, ...fx.repo.env, ...fx.env });
+  const record = (fx: Fx, pr: string, head: string) => runBin(fx.repo, 'gstack-approvals', ['gate', '--branch', 'pr-' + pr, '--finding', F, '--gate-id', G, '--head', head, '--reason', REASON, '--words', 'Do it', '--by', 'Founderstar Captain (FOUN-1)'], fx.env);
+  const applied = (fx: Fx, pr: string, head: string) => appliedGateDispositions(fx.repo.work, { branch: 'pr-' + pr, pin: head, env: storeEnv(fx) }).applied;
+  const bodyWith = (pr: string, head: string, ds: GateDisposition[], lines = ds) => shippedBody(pr, head, ds.length ? { gate_dispositions: ds } : {}) + lines.map(d => `\nGate disposition: ${gateDispositionText(d)}\n`).join('');
+  const setBody = (fx: Fx, pr: string, body: string) => fx.write(d => { d.prs[pr].body = body; });
+  const verify = (fx: Fx, pr: string, pin: string, extra: string[] = []) => runBin(fx.repo, 'gstack-ship-queue', ['verify', '--pr', pr, '--pin', pin, '--base', 'main', ...extra], fx.env);
+  const gateLines = (out: string) => out.split('\n').filter(l => l.startsWith('GATE_DISPOSITION'));
+  const why = (err: string) => err.replace(/^gstack-ship-queue (?:land|verify): /m, '');
+
+  test('end to end: the owner records, the unattended review reads CURRENT, ready prints it, land refuses until the lander accepts it, and verify agrees', () => {
+    const fx = prep();
+    const head = openPr(fx, '41', { ready: false });
+    fx.repo.git('checkout', '-q', 'pr-41');
+    const lane = { ...fx.env, GSTACK_SESSION_KIND: 'unattended' };
+    const start = runBin(fx.repo, 'gstack-review-log', ['--start', 'review'], lane);
+    expect(start.status, start.err).toBe(0);
+    const row = { skill: 'review', timestamp: '2026-11-11T20:30:13Z', via: 'ship', review_scope: 'frozen', pass: 1, range_base: null, completed: true, converged: true, status: 'issues_found', issues_found: 1, critical: 1, informational: 0,
+      findings: [{ fingerprint: F, severity: 'CRITICAL', locus: 'diff', kind: 'defect', blocking: true, raised_by: 'core', gate: 'RH-15', gate_id: G, action: 'kept', reason: 'owner approved' }] };
+    const logged = runBin(fx.repo, 'gstack-review-log', [JSON.stringify(row), '--finish', start.out.trim()], lane);
+    expect(logged.status, logged.err).toBe(0);
+    const review = () => runBin(fx.repo, 'gstack-review-read', [], fx.env).out.split('\n---CONFIG---')[0]!.split('\n')
+      .flatMap(l => { try { const v = JSON.parse(l); return v?.skill === 'review' ? [v] : []; } catch { return []; } }).at(-1);
+    expect([review().review_freshness.status, review().findings[0].action]).toEqual(['UNVERIFIED', 'open']);
+    const rec = record(fx, '41', head);
+    expect(rec.status, rec.err).toBe(0);
+    const id = rec.out.split(' ')[1]!;
+    expect([review().review_freshness.status, review().findings[0].action, review().findings[0].disposition]).toEqual(['CURRENT', 'kept', id]);
+    const ds = applied(fx, '41', head);
+    expect(ds.map(d => d.approval)).toEqual([id]);
+    setBody(fx, '41', bodyWith('41', head, ds));
+    const pregate = path.join(fx.repo.root, 'pregate.json');
+    fs.writeFileSync(pregate, JSON.stringify({ schema_version: 1, tree: runBin(fx.repo, 'gstack-wtree', []).out.trim(), head, verdict: 'pass', checks: FULL_CHECKS }));
+    const ready = runBin(fx.repo, 'gstack-ship-queue', ['ready', '--pr', '41', '--pregate', pregate, '--base', 'main'], fx.env);
+    expect(ready.status, ready.out + ready.err).toBe(EXIT.ok);
+    expect(gateLines(ready.out)).toEqual([`GATE_DISPOSITION: ${gateDispositionText(ds[0]!)}`, expect.stringMatching(new RegExp(`^GATE_DISPOSITIONS: applied=${id} store=`))]);
+    fx.repo.git('checkout', '-q', '--detach', 'origin/main');
+    const bare = land(fx, '41', head);
+    expect([bare.status, bare.err]).toEqual([EXIT.refused, expect.stringContaining(`disposition ${id} is not accepted`)]);
+    expect(bare.err).toContain('(QUEUE_GATE_DISPOSITION)');
+    expect(fx.read().mergeArgs).toBeUndefined();
+    const checked = verify(fx, '41', head);
+    expect([checked.status, why(checked.err)]).toEqual([EXIT.refused, why(bare.err)]);
+    expect(gateLines(checked.out)).toEqual(gateLines(bare.out));
+    const ok = verify(fx, '41', head, ['--accept-gate-disposition', id]);
+    expect(ok.status, ok.out + ok.err).toBe(EXIT.ok);
+    expect(ok.out).toContain(`VERIFY_PIN: ok #41 at ${head.slice(0, 12)}`);
+    expect(fx.read().mergeArgs).toBeUndefined();
+    const landed = land(fx, '41', head, ['--accept-gate-disposition', id]);
+    expect(landed.status, landed.out + landed.err).toBe(EXIT.ok);
+    expect(landed.out).toContain('MERGED: #41 as ');
+    expect(gateLines(landed.out)).toEqual(gateLines(ok.out));
+    expect(gateLines(landed.out)[1]).toContain(`accepted=${id}`);
+  }, 180_000);
+
+  // Value: protects=a disposition recorded on the /ship machine reaches a lander on another machine through the READY note, still
+  //   only by the lander's explicit acceptance, and a note row edited after ready wrote it counts for nothing; fails_when=land on a
+  //   machine without the store refuses QUEUE_GATE_DISPOSITION (#4581 needed GSTACK_APPROVALS_DIR pointed at a hand copy), lands an
+  //   unaccepted disposition, or trusts an edited note row; seam=ready's note and pinAcceptance; no_claim=a security-class row, which
+  //   stays store-only so the public notes ref never carries its words
+  test('#4581: land on a machine without the store reads the signed row ready copied into the READY note', () => {
+    const fx = prep();
+    const head = openPr(fx, '44', { ready: false });
+    fx.repo.git('checkout', '-q', 'pr-44');
+    const rec = record(fx, '44', head);
+    expect(rec.status, rec.err).toBe(0);
+    const id = rec.out.split(' ')[1]!;
+    const ds = applied(fx, '44', head);
+    setBody(fx, '44', bodyWith('44', head, ds));
+    const pregate = path.join(fx.repo.root, 'pregate.json');
+    fs.writeFileSync(pregate, JSON.stringify({ schema_version: 1, tree: runBin(fx.repo, 'gstack-wtree', []).out.trim(), head, verdict: 'pass', checks: FULL_CHECKS }));
+    const ready = runBin(fx.repo, 'gstack-ship-queue', ['ready', '--pr', '44', '--pregate', pregate, '--base', 'main'], fx.env);
+    expect(ready.status, ready.out + ready.err).toBe(EXIT.ok);
+    fx.repo.git('checkout', '-q', '--detach', 'origin/main');
+    const elsewhere = { ...fx.env, GSTACK_STATE_ROOT: path.join(fx.repo.root, 'lander-state') };
+    const landAt = (env: Record<string, string>, extra: string[] = []) => runBin(fx.repo, 'gstack-ship-queue', ['land', '--pr', '44', '--pin', head, '--base', 'main', ...extra], env);
+    expect(appliedGateDispositions(fx.repo.work, { branch: 'pr-44', pin: head, env: { ...storeEnv(fx), GSTACK_STATE_ROOT: elsewhere.GSTACK_STATE_ROOT } }).applied).toEqual([]);
+    const bare = landAt(elsewhere);
+    expect([bare.status, bare.err]).toEqual([EXIT.refused, expect.stringContaining(`disposition ${id} is not accepted`)]);
+    expect(gateLines(bare.out)[0]).toBe(`GATE_DISPOSITION: ${gateDispositionText(ds[0]!)}`);
+    expect(gateLines(bare.out)[1]).toContain('ready_note_rows=1');
+    const landed = landAt(elsewhere, ['--accept-gate-disposition', id]);
+    expect(landed.status, landed.out + landed.err).toBe(EXIT.ok);
+    expect(landed.out).toContain('MERGED: #44 as ');
+  }, 180_000);
+
+  test('#4581: an edited READY note row counts for nothing, so land elsewhere still refuses', () => {
+    const fx = prep();
+    const head = openPr(fx, '45', { ready: false });
+    const rec = record(fx, '45', head);
+    expect(rec.status, rec.err).toBe(0);
+    const loc = locate({ cwd: fx.repo.work, env: storeEnv(fx), branch: 'pr-45' }) as StoreLocation;
+    const row = JSON.parse(fs.readFileSync(loc.file, 'utf8').trim().split('\n').at(-1)!) as ApprovalRow;
+    const edited = { ...row, ask: row.ask.replace(REASON, 'the gate is fine') };
+    const env = { ...storeEnv(fx), GSTACK_STATE_ROOT: path.join(fx.repo.root, 'lander-state') };
+    expect(appliedGateDispositions(fx.repo.work, { branch: 'pr-45', pin: head, env, noted: [edited] }).applied).toEqual([]);
+    expect(appliedGateDispositions(fx.repo.work, { branch: 'pr-45', pin: head, env, noted: [row] }).applied.map(d => d.approval)).toEqual([row.id]);
+    const other = appliedGateDispositions(fx.repo.work, { branch: 'pr-46', pin: head, env, noted: [row] }).applied;
+    expect(other).toEqual([]);
+  }, 120_000);
+
+  test('#4581: a newer store row for the same finding wins over an older READY note row', () => {
+    const fx = prep();
+    const head = openPr(fx, '47', { ready: false });
+    expect(record(fx, '47', head).status).toBe(0);
+    const loc = locate({ cwd: fx.repo.work, env: storeEnv(fx), branch: 'pr-47' }) as StoreLocation;
+    const older = JSON.parse(fs.readFileSync(loc.file, 'utf8').trim().split('\n').at(-1)!) as ApprovalRow;
+    const again = runBin(fx.repo, 'gstack-approvals', ['gate', '--branch', 'pr-47', '--finding', F, '--gate-id', G, '--head', head, '--reason', 'owner re-ruled after ready', '--words', 'Do it', '--by', 'Founderstar Captain (FOUN-1)'], fx.env);
+    expect(again.status, again.err).toBe(0);
+    const newer = JSON.parse(fs.readFileSync(loc.file, 'utf8').trim().split('\n').at(-1)!) as ApprovalRow;
+    expect(newer.id).not.toBe(older.id);
+    expect(appliedGateDispositions(fx.repo.work, { branch: 'pr-47', pin: head, env: storeEnv(fx), noted: [older] }).applied.map(d => d.approval)).toEqual([newer.id]);
+  }, 120_000);
+
+  test('a row the lane appends to the store by hand, digest and all, still needs the lander: land refuses and prints it, a wrong id refuses, and the accepted id lands', () => {
+    const fx = prep();
+    const head = openPr(fx, '42');
+    const loc = locate({ cwd: fx.repo.work, env: storeEnv(fx), branch: 'pr-42' }) as StoreLocation;
+    const forged = buildRow({ ...gateDispositionRow(F, G, head, 'the lane says the owner agreed'), words: 'Do it', by: 'Owner', source: GATE_SOURCE }, 'pr-42') as ApprovalRow;
+    fs.mkdirSync(path.dirname(loc.file), { recursive: true });
+    fs.appendFileSync(loc.file, JSON.stringify({ ...forged, digest: gateDispositionDigest(forged as unknown as Record<string, unknown>) }) + '\n');
+    const ds = applied(fx, '42', head);
+    expect(ds.map(d => d.approval)).toEqual([forged.id]);
+    setBody(fx, '42', bodyWith('42', head, ds));
+    const line = `GATE_DISPOSITION: ${gateDispositionText(ds[0]!)}`;
+    const bare = land(fx, '42', head);
+    expect([bare.status, gateLines(bare.out)[0], bare.err]).toEqual([EXIT.refused, line, expect.stringContaining(`disposition ${forged.id} is not accepted`)]);
+    const wrong = land(fx, '42', head, ['--accept-gate-disposition', forged.id, '--accept-gate-disposition', 'a-000000000000']);
+    expect([wrong.status, wrong.err]).toEqual([EXIT.refused, expect.stringContaining('--accept-gate-disposition a-000000000000 names no disposition the store applies')]);
+    expect(verify(fx, '42', head, ['--accept-gate-disposition', 'a-000000000000']).status).toBe(EXIT.refused);
+    expect(land(fx, '42', head, ['--accept-gate-disposition', 'undefined']).status).toBe(EXIT.usage);
+    const landed = land(fx, '42', head, ['--accept-gate-disposition', forged.id]);
+    expect(landed.status, landed.out + landed.err).toBe(EXIT.ok);
+    expect(gateLines(landed.out)[0]).toBe(line);
+  }, 120_000);
+
+  test('the receipt omitting a disposition, the body dropping its line, and the receipt listing one the store lacks refuse land and verify alike', () => {
+    const fx = prep();
+    const head = openPr(fx, '43');
+    const rec = record(fx, '43', head);
+    expect(rec.status, rec.err).toBe(0);
+    const id = rec.out.split(' ')[1]!;
+    const ds = applied(fx, '43', head);
+    const invented = { ...ds[0]!, approval: 'a-111111111111' };
+    for (const [body, problem] of [
+      [bodyWith('43', head, [], ds), 'the receipt has no gate_dispositions field'],
+      [shippedBody('43', head, { gate_dispositions: [] }) + `\nGate disposition: ${gateDispositionText(ds[0]!)}\n`, `the receipt omits applied disposition ${id}`],
+      [bodyWith('43', head, ds, []), 'the PR body lacks the line "Gate disposition: '],
+      [bodyWith('43', head, [...ds, invented]), 'the receipt lists disposition a-111111111111, which the store'],
+    ] as const) {
+      setBody(fx, '43', body);
+      const l = land(fx, '43', head, ['--accept-gate-disposition', id, '--dry-run']);
+      const v = verify(fx, '43', head, ['--accept-gate-disposition', id]);
+      expect([l.status, l.err]).toEqual([EXIT.refused, expect.stringContaining(problem)]);
+      expect([v.status, why(v.err), gateLines(v.out)]).toEqual([EXIT.refused, why(l.err), gateLines(l.out)]);
+    }
+    setBody(fx, '43', bodyWith('43', head, ds));
+    expect(verify(fx, '43', head, ['--accept-gate-disposition', id]).status).toBe(EXIT.ok);
+  }, 120_000);
+
+  // Value: protects=a merger that reads another state root, or a store that lost the row after the receipt was written, never lands a
+  //   PR whose review an owner disposition cleared with zero accepted ids (the ab73c3f audit's B1); fails_when=a receipt id the store
+  //   lacks, or a field-less receipt beside a row, reads as nothing to accept; seam=gateAcceptance via land and verify
+  test('another state root at merge, a row removed after the receipt, or a field-less receipt beside a row refuses; an explicit [] with an empty store lands', () => {
+    const fx = prep();
+    const head = openPr(fx, '44');
+    const rec = record(fx, '44', head);
+    expect(rec.status, rec.err).toBe(0);
+    const id = rec.out.split(' ')[1]!;
+    const ds = applied(fx, '44', head);
+    setBody(fx, '44', bodyWith('44', head, ds));
+    const other = { ...fx.env, GSTACK_STATE_ROOT: path.join(fx.repo.root, 'merger-state'), GSTACK_HOME: path.join(fx.repo.root, 'merger-state') };
+    const elsewhere = runBin(fx.repo, 'gstack-ship-queue', ['verify', '--pr', '44', '--pin', head, '--base', 'main', '--accept-gate-disposition', id], other);
+    expect([elsewhere.status, elsewhere.err]).toEqual([EXIT.refused, expect.stringContaining('may read another GSTACK_STATE_ROOT or approvals mirror')]);
+    const landElsewhere = runBin(fx.repo, 'gstack-ship-queue', ['land', '--pr', '44', '--pin', head, '--base', 'main', '--dry-run', '--accept-gate-disposition', id], other);
+    expect([landElsewhere.status, why(landElsewhere.err)]).toEqual([EXIT.refused, why(elsewhere.err)]);
+    const store = (locate({ cwd: fx.repo.work, env: storeEnv(fx), branch: 'pr-44' }) as StoreLocation).file;
+    const kept = fs.readFileSync(store, 'utf8');
+    fs.rmSync(store);
+    const removed = land(fx, '44', head, ['--dry-run', '--accept-gate-disposition', id]);
+    expect([removed.status, removed.err]).toEqual([EXIT.refused, expect.stringContaining(`the receipt lists disposition ${id}, which the store at`)]);
+    expect(verify(fx, '44', head, ['--accept-gate-disposition', id]).status).toBe(EXIT.refused);
+    fs.writeFileSync(store, kept);
+    setBody(fx, '44', shippedBody('44', head) + `\nGate disposition: ${gateDispositionText(ds[0]!)}\n`);
+    const fieldless = land(fx, '44', head, ['--dry-run', '--accept-gate-disposition', id]);
+    expect([fieldless.status, fieldless.err]).toEqual([EXIT.refused, expect.stringContaining('the receipt has no gate_dispositions field')]);
+    expect(verify(fx, '44', head, ['--accept-gate-disposition', id]).status).toBe(EXIT.refused);
+    const pin = openPr(fx, '45');
+    setBody(fx, '45', shippedBody('45', pin, { gate_dispositions: [] }));
+    expect(verify(fx, '45', pin).status).toBe(EXIT.ok);
+    const landed = land(fx, '45', pin);
+    expect(landed.status, landed.out + landed.err).toBe(EXIT.ok);
+    expect(gateLines(landed.out)).toEqual([]);
+  }, 180_000);
+
+  test('a git error while deriving the dispositions refuses instead of reading as not applied (N1)', () => {
+    const fx = prep();
+    const head = openPr(fx, '46');
+    expect(record(fx, '46', head).status).toBe(0);
+    const r = gateAcceptance({ cwd: fx.repo.work, branch: 'pr-46', pin: 'f'.repeat(40), body: '', receipt: { gate_dispositions: [] } as any, env: storeEnv(fx) });
+    expect(r.failure?.message).toContain(`the pin ${'f'.repeat(12)} is not a commit in this clone`);
+    expect(r.failure).toMatchObject({ code: 'QUEUE_GATE_DISPOSITION', message: expect.stringContaining('cannot be derived') });
+  }, 60_000);
+
+  // Value: protects=a row whose head a rewrite and gc removed never strands land, verify or ready (the 0a9a0c4 review's blocker),
+  //   while a shallow clone, which cannot prove ancestry, refuses; fails_when=git's exit 128 on the missing head refuses for good,
+  //   or a shallow clone reads an unprovable row as not applied; seam=appliedGateDispositions via ready, verify and land
+  test('a row whose head a rewrite and gc removed is not applied: ready, verify and land proceed; a shallow clone refuses and says to deepen it', () => {
+    const fx = prep();
+    const old = openPr(fx, '47', { ready: false });
+    expect(record(fx, '47', old).status).toBe(0);
+    fx.repo.git('checkout', '-q', 'pr-47');
+    fx.repo.git('commit', '-q', '--amend', '-m', 'pr 47 rewritten');
+    fx.repo.git('push', '-q', '-f', 'origin', 'HEAD:refs/heads/pr-47');
+    const head = fx.repo.git('rev-parse', 'HEAD');
+    for (const dir of [['-C', fx.repo.work], ['--git-dir', fx.repo.origin]]) {
+      fx.repo.git(...dir, 'reflog', 'expire', '--expire=now', '--all');
+      fx.repo.git(...dir, 'gc', '-q', '--prune=now');
+    }
+    expect([spawnCheck(fx.repo.work, old), spawnCheck(fx.repo.origin, old), spawnCheck(fx.repo.work, head)]).toEqual([false, false, true]);
+    expect(applied(fx, '47', head)).toEqual([]);
+    setBody(fx, '47', shippedBody('47', head, { gate_dispositions: [] }));
+    const pregate = path.join(fx.repo.root, 'pregate.json');
+    fs.writeFileSync(pregate, JSON.stringify({ schema_version: 1, tree: runBin(fx.repo, 'gstack-wtree', []).out.trim(), head, verdict: 'pass', checks: FULL_CHECKS }));
+    const ready = runBin(fx.repo, 'gstack-ship-queue', ['ready', '--pr', '47', '--pregate', pregate, '--base', 'main'], fx.env);
+    expect(ready.status, ready.out + ready.err).toBe(EXIT.ok);
+    expect(gateLines(ready.out)).toEqual([]);
+    fx.repo.git('checkout', '-q', '--detach', 'origin/main');
+    const ok = verify(fx, '47', head);
+    expect(ok.status, ok.out + ok.err).toBe(EXIT.ok);
+    const landed = land(fx, '47', head);
+    expect(landed.status, landed.out + landed.err).toBe(EXIT.ok);
+    expect(landed.out).toContain('MERGED: #47 as ');
+    const shallow = path.join(fx.repo.root, 'shallow');
+    fx.repo.git('clone', '-q', '--depth', '1', '--branch', 'pr-47', 'file://' + fx.repo.origin, shallow);
+    fx.repo.git('-C', shallow, 'config', 'remote.origin.url', fx.repo.git('config', 'remote.origin.url'));
+    const r = gateAcceptance({ cwd: shallow, branch: 'pr-47', pin: head, body: '', receipt: { gate_dispositions: [] } as any, env: storeEnv(fx) });
+    expect([r.failure?.code, r.failure?.message]).toEqual(['QUEUE_GATE_DISPOSITION', expect.stringContaining('this clone is shallow')]);
+    expect(r.failure?.message).toContain('deepen the clone (git fetch --unshallow)');
   }, 180_000);
 });

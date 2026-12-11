@@ -20,7 +20,7 @@ describe("/ship Step 6.5 early Greptile PR", () => {
     const at = (m: string) => skeleton.indexOf(m);
     expect(at("{{SECTION:tests}}")).toBeLessThan(at("{{SECTION:greptile-early}}"));
     expect(at("{{SECTION:greptile-early}}")).toBeLessThan(at("{{SECTION:test-coverage}}"));
-    expect(skeleton).toContain("including 6.5, 11.5 and 14.5");
+    expect(read("ship/sections/preflight.md.tmpl")).toContain("including 6.5, 11.5 and 14.5");
     expect(read("ship/SKILL.md")).toContain("| opening the PR early for a parallel Greptile review after the free tests pass (Step 6.5) | `sections/greptile-early.md` |");
   });
 
@@ -43,7 +43,7 @@ describe("/ship Step 6.5 early Greptile PR", () => {
 
   test("a stopped /ship leaves the draft open with one comment through gstack-post (ENG-20)", () => {
     const s = flat(early);
-    expect(s).toContain("leave the draft open (never close or force-push it) and post one comment saying /ship stopped and why");
+    expect(s).toContain("leave the draft open (never close or force-push it) and post one comment saying /gstack-ship stopped and why");
     expect(early).toContain("gstack-post pr-comment <pr-number> --body-file <that file>");
     expect(flat(skeleton)).toContain("**An early Greptile PR stays up.** A stop after Step 6.5 opened it leaves the draft open with one comment saying why");
   });

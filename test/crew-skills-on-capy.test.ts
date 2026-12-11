@@ -108,7 +108,7 @@ describe('gstack-relink registers /captain only on Capy', () => {
     const r = relink();
     expect(r.status, r.stderr).toBe(0);
     expect(fs.lstatSync(path.join(skills, 'captain'), { throwIfNoEntry: false })).toBeUndefined();
-    expect(fs.existsSync(path.join(skills, 'ship', 'SKILL.md'))).toBe(true);
+    expect(fs.existsSync(path.join(skills, 'gstack-ship', 'SKILL.md'))).toBe(true);
     expect(r.stdout).not.toContain('Disabled (gstack-config disabled_skills');
   });
 
@@ -117,7 +117,7 @@ describe('gstack-relink registers /captain only on Capy', () => {
     const r = relink();
     expect(r.status, r.stderr).toBe(0);
     expect(fs.existsSync(path.join(skills, 'captain', 'SKILL.md'))).toBe(true);
-    expect(fs.existsSync(path.join(skills, 'ship', 'SKILL.md'))).toBe(true);
+    expect(fs.existsSync(path.join(skills, 'gstack-ship', 'SKILL.md'))).toBe(true);
   });
 
   test('an install that leaves Capy loses the gstack-owned captain entry and keeps a user\'s own', () => {
@@ -148,16 +148,19 @@ describe('the harness registrar registers /captain only on Capy', () => {
     return Object.fromEntries(r.stdout.trim().split('\n').map(l => [l.slice(0, l.indexOf(':')), l.slice(l.indexOf(':') + 1).split(' ')]));
   };
 
-  test('off Capy neither the Claude render nor a host render carries captain', () => {
-    const { dots, hermes } = sourceNames();
-    expect(dots).toContain('ship');
+  test('off Capy neither the Claude render nor a host render carries captain even under --pack full', () => {
+    const { dots, hermes } = sourceNames({ GSTACK_SKILL_PACKS: 'full' });
+    expect(dots).toContain('gstack-ship');
     expect(dots).not.toContain('captain');
     expect(hermes).toContain('gstack-ship');
     expect(hermes).not.toContain('gstack-captain');
   }, 120_000);
 
-  test('on Capy both renders carry captain', () => {
-    const { dots, hermes } = sourceNames({ CAPY_MACHINE_CONFIG: '/etc/capy/machine.json' });
+  test('on Capy both renders carry captain under --pack full and exclude it under default Core-10', () => {
+    const core = sourceNames({ CAPY_MACHINE_CONFIG: '/etc/capy/machine.json' });
+    expect(core.dots).not.toContain('captain');
+    expect(core.hermes).not.toContain('gstack-captain');
+    const { dots, hermes } = sourceNames({ CAPY_MACHINE_CONFIG: '/etc/capy/machine.json', GSTACK_SKILL_PACKS: 'full' });
     expect(dots).toContain('captain');
     expect(hermes).toContain('gstack-captain');
   }, 120_000);

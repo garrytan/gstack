@@ -12,7 +12,7 @@
  * effort ({ "specialist": { "full": n, "light": n }, ... }); without it the script uses the shipped
  * defaults below and says so. Counts are exact for the modelled scenarios; tokens are estimates.
  */
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from '../../lib/spawn-sync';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -40,7 +40,7 @@ interface Call { role: string; name?: string; effort: 'full' | 'medium' | 'light
 const fileBytes = (rel: string) => { try { return fs.statSync(path.join(ROOT, rel)).size; } catch { return 0; } };
 function promptBytes(role: string, name: string): number {
   if (role === 'specialist') return fileBytes(`review/specialists/${name}.md`) + fileBytes('review/checklist.md') / 4;
-  if (role === 'red-team') return fileBytes('review/specialists/red-team.md');
+  if (role === 'red-team') return fileBytes('review/specialists/cross-cutting.md') || fileBytes('review/specialists/red-team.md');
   if (role === 'adversarial-native' || role === 'outside-voice') return fileBytes('ship/sections/adversarial.md') / 2;
   if (role === 'fix-check') return fileBytes('review/checklist.md') / 2;
   return 20_000;
@@ -87,7 +87,7 @@ function newShip(f: Fixture, sc: Scenario): { calls: Call[]; ending: string } {
     adversarialRan ||= plan.dispatches.some(d => d.role === 'adversarial-native');
     if (plan.next.step === 'voices') continue;
     const o = outcomes[sc][Math.min(i, outcomes[sc].length - 1)] ?? {};
-    const last = plan.next.step === 'scoped' ? 'full' : plan.next.step;
+    const last = plan.next.step === 'scoped' || plan.next.step === 'fix-check' ? 'full' : plan.next.step;
     h = { fullPasses: h.fullPasses + (last === 'full' ? 1 : 0), last, ...o };
   }
   for (const a of FIXED_AUDITS) calls.push({ role: 'audit', effort: 'light', diffBytes: f.diff_bytes / 2 });

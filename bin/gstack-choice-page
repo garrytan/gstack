@@ -1,0 +1,90 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+/**
+ * gstack-choice-page — one self-contained page a person picks from, and the reader for the line they paste back.
+ *
+ *   gstack-choice-page build --spec <spec.json> --html <out.html> [--choice-id <id>] [--blind --key <key.json>] [--json]
+ *   gstack-choice-page read  --reply <text> (--spec <spec.json> [--choice-id <id>] | --key <key.json>) [--json]
+ *
+ * `build` writes the page (lib/choice-page.ts): labelled options in the spec's order, or with --blind each
+ * decision's options shuffled, their names hidden and the answer key written to --key (mode 0600, never in the
+ * page); a blind page that still shows an option's source or label, or a leak_terms entry, is not written
+ * (CHOICE_PAGE_LEAK). The page's sticky bar copies `<choice id>: A1 B2`, or `<choice id>: do it` when every
+ * pick is the recommendation. `read` reads only a line carrying this ask's choice id (CHOICE_ID_MISMATCH for
+ * another ask's id or none) and refuses one that names no pick; it prints each pick with its option name (and
+ * source, from a blind key); when every choice has a recommendation, an unpicked choice reads as its
+ * recommendation, as the page says. Format: docs/choice-pages.md#choice-pages.
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { choiceMismatch, extractChoiceReply, labelledKey, readPicks, renderChoicePage, type ChoiceKey, type ChoiceSpec } from '../lib/choice-page';
+import { EXIT } from '../lib/headless-artifacts';
+import { resultLine } from '../lib/result-codes';
+
+const HELP = `gstack-choice-page — a single-page picker with a Copy choices bar, and the reader for its pasted line (docs/choice-pages.md#choice-pages)
+
+  build --spec <spec.json> --html <out.html> [--choice-id <id>] [--blind --key <key.json>] [--json]
+  read  --reply <text> (--spec <spec.json> [--choice-id <id>] | --key <key.json>) [--json]`;
+
+function flag(args: string[], name: string): string | undefined {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
+}
+
+function loadSpec(file: string, choiceId: string | undefined): ChoiceSpec {
+  const spec = JSON.parse(fs.readFileSync(file, 'utf8')) as ChoiceSpec;
+  return choiceId !== undefined ? { ...spec, choice_id: choiceId } : spec;
+}
+
+function main(argv: string[]): number {
+  const [cmd, ...rest] = argv;
+  if (!cmd || cmd === '--help' || cmd === '-h') { process.stdout.write(HELP + '\n'); return cmd ? EXIT.ok : EXIT.usage; }
+  const json = rest.includes('--json');
+  const specFile = flag(rest, '--spec'); const keyFile = flag(rest, '--key'); const choiceId = flag(rest, '--choice-id');
+  const fail = (message: string) => { process.stderr.write(`gstack-choice-page: ${message}\n`); return EXIT.usage; };
+
+  if (cmd === 'build') {
+    const html = flag(rest, '--html');
+    const blind = rest.includes('--blind');
+    if (!specFile || !html) return fail(`build needs --spec <file> and --html <file>\n${HELP}`);
+    if (blind && !keyFile) return fail('--blind needs --key <file> for the answer key');
+    const real = (f: string) => { const p = path.resolve(f); try { return fs.realpathSync(p); } catch { try { return path.join(fs.realpathSync(path.dirname(p)), path.basename(p)); } catch { return p; } } };
+    if (blind && real(html) === real(keyFile!)) return fail('--html and --key name the same file, so the answer key would replace the page; give the key its own path');
+    let page: ReturnType<typeof renderChoicePage>;
+    try { page = renderChoicePage(loadSpec(specFile, choiceId), { blind, baseDir: path.dirname(path.resolve(specFile)) }); } catch (e: any) { return fail(e.message); }
+    if (page.leaks.length) { process.stderr.write(resultLine('gstack-choice-page build', 'CHOICE_PAGE_LEAK', `shows: ${page.leaks.join(', ')}`) + '\n'); return EXIT.fail; }
+    fs.writeFileSync(path.resolve(html), page.html);
+    if (blind) { fs.writeFileSync(path.resolve(keyFile!), JSON.stringify(page.key, null, 2) + '\n', { mode: 0o600 }); fs.chmodSync(path.resolve(keyFile!), 0o600); }
+    if (json) process.stdout.write(JSON.stringify({ choice_id: page.choiceId, decisions: page.key.decisions.length, blind, html: path.resolve(html), ...(blind ? { key: path.resolve(keyFile!) } : {}) }) + '\n');
+    else process.stdout.write(`CHOICE_PAGE: choice_id=${page.choiceId} decisions=${page.key.decisions.length} blind=${blind ? 'yes' : 'no'} html=${path.resolve(html)}${blind ? ` key=${path.resolve(keyFile!)}` : ''}\n`);
+    return EXIT.ok;
+  }
+  if (cmd === 'read') {
+    const reply = flag(rest, '--reply');
+    if (reply === undefined || (!specFile === !keyFile)) return fail(`read needs --reply <text> and one of --spec <file> or --key <file>\n${HELP}`);
+    let key: ChoiceKey & { recommended?: Record<string, number> };
+    try { key = keyFile ? JSON.parse(fs.readFileSync(keyFile, 'utf8')) : labelledKey(loadSpec(specFile!, choiceId)); } catch (e: any) { return fail(e.message); }
+    const part = extractChoiceReply(reply, key.choice_id);
+    if (!part.ok || !part.choiceId) { process.stderr.write(resultLine('gstack-choice-page read', 'CHOICE_ID_MISMATCH', part.ok ? `the reply has no choice id; only a line starting "${key.choice_id}:" is read, so a bare pick meant for another ask is never applied` : choiceMismatch(part)) + '\n'); return EXIT.fail; }
+    const read = readPicks(part.reply, key);
+    if (read.unparsed.length) return fail(`unparsed: ${read.unparsed.join(', ')} (expected "do it" or one <letter><number> per choice, such as A1 B2)`);
+    if (!read.doIt && !read.picks.length) return fail(`empty reply: "${key.choice_id}:" names no pick, so nothing was applied; reply "${key.choice_id}: do it" or one <letter><number> per choice`);
+    const recs = key.recommended ?? {};
+    const allRec = key.decisions.every(d => recs[d.letter]);
+    if (read.doIt && !allRec) return fail('"do it" takes every recommendation, and not every choice on this page has one');
+    const unpicked = allRec ? key.decisions.filter(d => !read.picks.some(p => p.letter === d.letter)).map(d => ({ letter: d.letter, n: recs[d.letter]!, defaulted: true })) : [];
+    const picks = [...read.picks, ...unpicked].map(p => {
+      const d = key.decisions.find(x => x.letter === p.letter)!;
+      const o = d.order[p.n - 1]!;
+      return { letter: p.letter, n: p.n, title: d.title, option: o.n, ...('defaulted' in p ? { defaulted: true } : {}), ...(o.label ? { label: o.label } : {}), ...(o.source ? { source: o.source } : {}) };
+    }).sort((a, b) => key.decisions.findIndex(d => d.letter === a.letter) - key.decisions.findIndex(d => d.letter === b.letter));
+    if (json) process.stdout.write(JSON.stringify({ choice_id: key.choice_id, do_it: read.doIt, picks }) + '\n');
+    else {
+      process.stdout.write(`CHOICE_REPLY: choice_id=${key.choice_id} ${read.doIt ? 'do_it ' : ''}picks=${picks.map(p => `${p.letter}${p.n}`).join(' ') || 'none'}\n`);
+      for (const p of picks) process.stdout.write(`  ${p.letter}${p.n}: ${p.title} -> ${p.label ?? `option ${p.option}`}${p.source ? ` (${p.source})` : ''}${'defaulted' in p ? ' (not picked: the recommendation)' : ''}\n`);
+    }
+    return EXIT.ok;
+  }
+  return fail(`unknown command ${cmd}\n${HELP}`);
+}
+
+process.exitCode = main(process.argv.slice(2));

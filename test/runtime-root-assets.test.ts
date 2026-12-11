@@ -107,7 +107,7 @@ function makeSource(): void {
 function buildRoot(host: string, windows = false): { root: string; stderr: string; status: number | null } {
   const root = path.join(tmp, windows ? 'home-windows' : 'home', host, 'skills', 'gstack');
   fs.mkdirSync(path.dirname(root), { recursive: true });
-  const functions = ['_link_or_copy', '_link_runtime_dists', '_copy_runtime_skill_refs', '_copy_skill_md',
+  const functions = ['_link_or_copy', '_link_runtime_dists', '_copy_runtime_skill_refs', '_link_codex_skill_refs', '_copy_skill_md',
     '_sidecar_root_user_owned', '_gstack_generated_header', ROOT_BUILDERS[host]!]
     .filter(name => SETUP_SRC.includes(`\n${name}() {`)).map(extractFunction).join('\n');
   const r = spawnSync('bash', ['-c', `set -e\nIS_WINDOWS=${windows ? 1 : 0}\n${functions}\n${ROOT_BUILDERS[host]} "${windows ? ROOT : src}" "${root}"`],
@@ -156,8 +156,14 @@ afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 describe.skipIf(process.platform === 'win32')('runtime roots carry every $GSTACK_ROOT file their skills read', () => {
   test('the extractor finds the known read-on-demand files in the Codex render', () => {
     const paths = referencedPaths('codex');
-    for (const rel of ['scripts/jargon-list.json', 'scripts/question-registry.ts', 'docs/askuserquestion-split.md', 'plan-devex-review/dx-hall-of-fame.md']) {
+    // Lean hot-path preamble points to references/preamble-full.md (which holds the
+    // on-demand jargon/question-registry/AUQ-split refs); skill-level refs stay in SKILL.md.
+    for (const rel of ['references/preamble-full.md', 'plan-devex-review/dx-hall-of-fame.md']) {
       expect(paths.has(rel), rel).toBe(true);
+    }
+    const fullRef = fs.readFileSync(path.join(ROOT, 'references', 'preamble-full.md'), 'utf-8');
+    for (const rel of ['scripts/jargon-list.json', 'scripts/question-registry.ts', 'docs/askuserquestion-split.md']) {
+      expect(fullRef, rel).toContain(rel);
     }
   });
 
@@ -194,14 +200,38 @@ describe.skipIf(process.platform === 'win32')('runtime roots carry every $GSTACK
       { cwd: tmp, encoding: 'utf8', timeout: 30_000, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: path.join(tmp, 'home-windows') } });
     expect(r.stderr).not.toContain('Cannot find module');
     expect(r.status).toBe(0);
-    expect(r.stdout).toContain('--fix-check-prompt');
+    expect(r.stdout).toContain('--post-review');
   });
+
+  // Value: protects=the question helper's --check and --signal-keys start from a
+  //   runtime root, linked or copied; fails_when=setup's asset list drops
+  //   scripts/one-way-doors.ts or scripts/psychographic-signals.ts;
+  //   why_new=the helper imports them inside a bash-quoted bun -e, which the
+  //   static import walk above cannot see; seam=none; no_claim=native Windows.
+  for (const windows of [false, true]) {
+    test(`the question helper's checks start from a ${windows ? 'copied (Windows)' : 'linked'} runtime root`, () => {
+      const { root, stderr, status } = buildRoot('codex', windows);
+      expect(stderr).toBe('');
+      expect(status).toBe(0);
+      const home = path.join(tmp, windows ? 'home-windows' : 'home');
+      for (const [args, expected] of [[['--check', 'land-and-deploy-merge'], 'ASK_NORMALLY'], [['--signal-keys'], 'scope-appetite']] as const) {
+        const r = spawnSync('bash', [path.join(root, 'bin', 'gstack-question-preference'), ...args], {
+          cwd: tmp, encoding: 'utf8', timeout: 30_000,
+          env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, GSTACK_STATE_ROOT: path.join(home, 'question-state') },
+        });
+        expect(r.stderr).not.toContain('Cannot find module');
+        expect(r.status, r.stdout + r.stderr).toBe(0);
+        expect(r.stdout).toContain(expected);
+      }
+    });
+  }
 
   test('a runtime root never gains a whole skill directory beside the rendered copies', () => {
     const { root } = buildRoot('codex');
-    for (const dir of ['plan-design-review', 'office-hours']) {
+    for (const dir of ['plan-design-review', 'office-hours', 'document-release']) {
       expect(fs.readdirSync(path.join(root, dir))).toEqual(['SKILL.md']);
-      expect(fs.lstatSync(path.join(root, dir, 'SKILL.md')).isSymbolicLink()).toBe(false);
+      // A link on Codex, which skips a symlinked SKILL.md: a real copy would list the skill twice (GST-3161).
+      expect(fs.lstatSync(path.join(root, dir, 'SKILL.md')).isSymbolicLink()).toBe(true);
       expect(fs.readFileSync(path.join(root, dir, 'SKILL.md'), 'utf8')).toContain('$GSTACK_ROOT');
     }
     expect(fs.existsSync(path.join(root, 'design-html', 'SKILL.md'))).toBe(false);

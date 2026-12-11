@@ -66,7 +66,7 @@ const sectionSource = () => fs.readFileSync(`${SECTION}.tmpl`, 'utf8');
 
 // Source-order and meaning guards; the selected judge remains the clarity proof.
 test('CEO decision cycle returns to its caller with two complete persistence checkpoints', () => {
-  const cycle = compactProse(between(skeletonSource(), '### 0D.', '### 0E.'));
+  const cycle = compactProse(between(sectionSource(), '### 0D.', '### 0E.'));
   ordered(cycle, ['**1. Check sources and prior answers.**', '**2. Record the pending choice.**',
     "**3. Compare and save that row's options.**", 'Commitment | Source/approval or pending | Current | A | B | C',
     '**Pre-question checkpoint:**', '**4. Ask, record the answer, and amend.**', '**Post-answer checkpoint:**']);
@@ -76,7 +76,7 @@ test('CEO decision cycle returns to its caller with two complete persistence che
 });
 
 test('CEO mode provenance separates an explicit instruction from asked and automatic question logs', () => {
-  const mode = between(skeletonSource(), '### 0E.', '### 0F.');
+  const mode = between(sectionSource(), '### 0E.', '### 0F.');
   const rows = mode.split('\n').filter(line => /^- \*\*(Explicit user choice|Successful preference check|Actual question answer):\*\*/.test(line));
   expect(rows).toHaveLength(3);
   expect(rows[0]).toMatch(/no question log/i);
@@ -86,7 +86,7 @@ test('CEO mode provenance separates an explicit instruction from asked and autom
 });
 
 test('CEO scope destinations preserve deferrals without asking their already answered TODO again', () => {
-  const scope = compactProse(between(skeletonSource(), '### 0G.', '### 0H.'));
+  const scope = compactProse(between(sectionSource(), '### 0G.', '### 0H.'));
   ordered(scope, ['**Defer:**', '**Skip / Cut:**']);
   const defer = between(scope, '**Defer:**', '**Skip / Cut:**');
   expect(defer).toContain('TODOS.md');
@@ -109,7 +109,7 @@ test('CEO completion facts precede summary and report while publication follows 
 
 // These source scenarios guard instruction branches, not native execution.
 test('CEO handoff allows no pending choice without inventing an approval', () => {
-  const source = skeletonSource();
+  const source = sectionSource();
   const initial = compactProse(between(source, '### 0C.', '### 0D.'));
   const approach = compactProse(between(source, '### 0D.', '### 0E.'));
   const handoff = compactProse(between(source, '**Mode handoff:**', '### 0F.'));
@@ -124,7 +124,7 @@ test('CEO handoff allows no pending choice without inventing an approval', () =>
 });
 
 test('CEO handoff carries all answered rows instead of one synthetic approach', () => {
-  const handoff = between(skeletonSource(), '**Mode handoff:**', '### 0F.');
+  const handoff = between(sectionSource(), '**Mode handoff:**', '### 0F.');
   expect(handoff).toContain('Auto-decided review mode → <selected mode> (your preference)');
   expect(handoff).toContain('Mode: <selected mode>; approved decisions: <rows or none>');
   expect(handoff).not.toContain('<approved 0D approach>');
@@ -134,7 +134,7 @@ test('CEO handoff carries all answered rows instead of one synthetic approach', 
 // ci-37198445662 paid-slice-3 HOLD SCOPE ran it, then wrote the plan, loaded sections and probed Codex
 // for 114 s before the posture chat. Both spent the case's 240 s post-selection window.
 test('CEO mode handoff chat follows the helper before any other tool call', () => {
-  const selection = between(skeletonSource(), '### 0E. Mode Selection', '### 0F.');
+  const selection = between(sectionSource(), '### 0E. Mode Selection', '### 0F.');
   const instruction = selection.slice(selection.indexOf('4. **Mode handoff:**')).split('\n')[0]!;
   expect(instruction).toContain('before any other tool call, plan write or section load, and never skip the helper');
 });
@@ -144,14 +144,14 @@ test('CEO mode handoff chat follows the helper before any other tool call', () =
 // paraphrased it ("HOLD SCOPE was auto-selected…", "Mode decision done…", "I'm defaulting to HOLD SCOPE…");
 // every passing capture's chat starts with "Auto-decided review mode →".
 test('CEO mode handoff chat repeats the printed line verbatim because tool output is collapsed', () => {
-  const selection = between(skeletonSource(), '### 0E. Mode Selection', '### 0F.');
+  const selection = between(sectionSource(), '### 0E. Mode Selection', '### 0F.');
   const instruction = selection.slice(selection.indexOf('4. **Mode handoff:**')).split('\n')[0]!;
   expect(instruction).toContain('Then send brief chat beginning with that line, copied verbatim (the terminal collapses tool output, so the user sees it only in your chat; never a paraphrase');
 });
 
 // Guards the public handoff instruction, not model compliance or posture detection.
 test('CEO mode handoff applies the selected mode before the next question', () => {
-  const selection = between(skeletonSource(), '### 0E. Mode Selection', '### 0F.');
+  const selection = between(sectionSource(), '### 0E. Mode Selection', '### 0F.');
   const handoffStart = selection.indexOf('4. **Mode handoff:**');
   const routeStart = selection.indexOf("Follow the selected mode's route:");
   expect(handoffStart).toBeGreaterThan(0);
@@ -175,7 +175,7 @@ test('CEO mode handoff applies the selected mode before the next question', () =
 });
 
 test('SELECTIVE baseline cuts preserve prior answers until their own scope decision', () => {
-  const modeWork = between(skeletonSource(), '### 0G.', '### 0H.');
+  const modeWork = between(sectionSource(), '### 0G.', '### 0H.');
   const holdChecks = between(modeWork, '**For HOLD SCOPE**', '**For SCOPE REDUCTION:**');
   expect([...holdChecks.matchAll(/^\d+\. /gm)]).toHaveLength(3);
   const cuts = compactProse(modeWork.split('**Deferring current scope**')[1]!);
@@ -185,7 +185,7 @@ test('SELECTIVE baseline cuts preserve prior answers until their own scope decis
 
 // These check the storage branches and their order, not model compliance.
 test('CEO defines pending choices and storage before its first decision procedure', () => {
-  const source = skeletonSource();
+  const source = sectionSource();
   const step0 = compactProse(source.split('## Step 0:')[1]!);
   ordered(step0, ['**Required choice:**', '**Storage policy: choose before writing.**', '### 0D.']);
   expect(step0).toMatch(/retain all current content/i);
@@ -234,7 +234,7 @@ test('CEO chat storage still supplies both spec inputs and the full report witho
 // The original 660 judge found competing routes. These guards verify the
 // instruction branches and ordering; only the selected judge proves clarity.
 test('CEO routes administrative menus separately while scope and TODO retain the full decision protocol', () => {
-  const main = compactProse(skeletonSource());
+  const main = compactProse(sectionSource());
   const decisions = between(main, '### 0D.', '### 0E.');
   ordered(decisions, ['- **Admin question:**', '- **Plan decision:**', '**1. Check sources']);
   expect(decisions).toMatch(/one column per option/i);
@@ -259,7 +259,7 @@ test('CEO output stages prepare body before report and publish only after verifi
   const chat = compactProse(raw.slice(chatStart, chatEnd));
   expect(chat).toContain('**Gate outcome: Blocked**');
   expect(chat).toMatch(/without claiming saved completion/i);
-  const main = compactProse(skeletonSource());
+  const main = compactProse(sectionSource());
   const blocked = between(main, '- **Blocked:**', '- **Passed with');
   expect(blocked).toContain('**not persisted**');
   expect(blocked).toContain('**completion blocked**');
@@ -289,7 +289,7 @@ test('CEO prior unresolved count remains a final report bullet for prior-only an
 });
 
 test('CEO saves compared proposals before recording an actual answer in its separate field', () => {
-  const procedure = compactProse(between(skeletonSource(), '### 0D.', '### 0E. Mode Selection'));
+  const procedure = compactProse(between(sectionSource(), '### 0D.', '### 0E. Mode Selection'));
   ordered(procedure, [/record pending rows before comparisons; never prewrite approval or tasks/i,
     '**3. Compare and save', /in Proposed, compare every commitment/i, '**4. Ask, record',
     /save the answer reference and scope/i, /amend only authorized work/i, /before taking another row/i]);
@@ -298,7 +298,7 @@ test('CEO saves compared proposals before recording an actual answer in its sepa
 // A topic row alone did not expose the independently selectable test additions.
 // This guards the executable representation/order, not the model's compliance.
 test('CEO value comparisons and decline-all outcomes stay explicit before approval', () => {
-  const procedure = compactProse(between(skeletonSource(), '### 0D.', '### 0E.'));
+  const procedure = compactProse(between(sectionSource(), '### 0D.', '### 0E.'));
   ordered(procedure, [/record pending rows before comparisons/i, 'Commitment | Source/approval or pending | Current | A | B | C',
     /save\/present the complete current plan, pending rows and comparisons/i, '**4. Ask, record']);
   const comparison = between(procedure, 'Commitment | Source/approval or pending', '**4. Ask, record');
@@ -314,11 +314,11 @@ test('CEO Step 0 drafts provisional contracts before menus and saves their compl
   try {
     const generated = await runGeneration({ host: 'all', outputRoot, contentLinkRoot: null, log: () => {} });
     expect(generated.exitCode, JSON.stringify(generated.diagnostics)).toBe(0);
-    const carriers = generated.artifacts.filter(artifact => artifact.kind === 'skill'
-      && (artifact.relativePath === 'plan-ceo-review/SKILL.md'
-        || artifact.relativePath.endsWith('/gstack-plan-ceo-review/SKILL.md')));
+    const carriers = generated.artifacts.filter(artifact => artifact.kind === 'section'
+      && (artifact.relativePath === 'plan-ceo-review/sections/review-sections.md'
+        || artifact.relativePath.endsWith('/gstack-plan-ceo-review/sections/review-sections.md')));
     expect(carriers).toHaveLength(ALL_HOST_CONFIGS.length);
-    for (const file of [`${SKELETON}.tmpl`, ...carriers.map(carrier => path.join(outputRoot, carrier.relativePath))]) {
+    for (const file of [`${SECTION}.tmpl`, ...carriers.map(carrier => path.join(outputRoot, carrier.relativePath))]) {
       const source = fs.readFileSync(file, 'utf8');
       const approach = compactProse(source.split('### 0D.')[1]?.split('### 0E. Mode Selection')[0] ?? '');
       ordered(approach, ['**1. Check sources and prior answers.**', '**2. Record the pending choice.**',
@@ -377,8 +377,11 @@ test('CEO integrates completed native findings before its external-only comparis
       anchors.map(anchor => typeof anchor === 'string' ? review.indexOf(anchor) : review.search(anchor));
     expect(review.slice(externalStart, nativeStart)).toContain('**Integrate reviewer findings**');
     const bounded = review.slice(boundedStart, unavailableStart);
-    expect(bounded).toContain('**Integrate reviewer findings**');
-    expect(bounded).toMatch(/follow step 4/i);
+    if (host.name === 'codex') expect(bounded).toContain('take the unavailable path without launching');
+    else {
+      expect(bounded).toContain('**Integrate reviewer findings**');
+      expect(bounded).toMatch(/follow step 4/i);
+    }
     expect(bounded).not.toContain('continue to Cross-model tension');
     const unavailable = review.slice(unavailableStart, findingsStart);
     expect(unavailable).toContain('STATUS = "unavailable", SOURCE = "none", OUTSIDE_STATUS = "unavailable"');
@@ -401,7 +404,7 @@ test('CEO integrates completed native findings before its external-only comparis
 });
 
 test('CEO expansion preparation feeds one pending list into the scope decisions', () => {
-  const source = compactProse(skeletonSource());
+  const source = compactProse(sectionSource());
   const framing = between(source, '### 0F.', '### 0G.');
   const decisions = between(source, '### 0G.', '### 0H.');
   expect(framing).toMatch(/prepare 0G candidates/i);
@@ -414,7 +417,7 @@ test('CEO expansion preparation feeds one pending list into the scope decisions'
 // Repeated public quality feedback identified these missing execution instructions.
 // This guard checks the source contract; native clarity still requires paid evidence.
 test('CEO Step 0 defines the decision record, execution order, and mode approval precedence', () => {
-  const source = skeletonSource();
+  const source = sectionSource();
   const step0 = compactProse(source.split('## Step 0:')[1]?.split('### 0F.')[0] ?? '');
   ordered(step0, [/1\. choose the review depth/i, /2\. record 0A–0C evidence/i, /3\. select the mode in 0E/i,
     /4\. complete review sections/i]);
@@ -435,11 +438,12 @@ test('CEO Step 0 defines the decision record, execution order, and mode approval
 // Verify the source contract reaches the actual evaluated generated carrier;
 // the live AUQ gate still proves model compliance with this instruction.
 test('CEO mode recommendation explains a plan-specific consequence without changing routing', () => {
-  for (const file of [`${SKELETON}.tmpl`, SKELETON]) {
+  for (const file of [`${SECTION}.tmpl`, SECTION]) {
     const source = fs.readFileSync(file, 'utf8');
     const mode = between(source, '### 0E. Mode Selection', '### 0F.');
     const recommendation = compactProse(between(mode, '2. Recommend without selecting.', '3. Resolve that recommendation.'));
-    expect(recommendation).toMatch(/not just its count\/category/i);
+    expect(recommendation).toMatch(/what this mode does with it that the nearest other mode would not/i);
+    expect(recommendation).toMatch(/never a count or category alone/i);
     expectMentions(recommendation, [['>15', 'scope reduction']], 'recommendation');
     expect(recommendation).toContain('(greenfield) → SCOPE EXPANSION');
     expect(recommendation).toContain('added capability → SELECTIVE EXPANSION');
@@ -454,7 +458,7 @@ test('CEO mode recommendation explains a plan-specific consequence without chang
 // Boundary checks stay on source templates: generated carriers remain the
 // integration owner's responsibility, and these do not prove model behavior.
 describe('CEO review decision boundaries contract', () => {
-  const skeleton = skeletonSource();
+  const skeleton = sectionSource();
   const section = sectionSource();
   const alternatives = compactProse(skeleton.split('### 0D.')[1]?.split('### 0F.')[0] ?? '');
   const temporal = compactProse(skeleton.split('### 0I.')[1]?.split('### 0E.')[0] ?? '');
@@ -488,8 +492,10 @@ describe('CEO review decision boundaries contract', () => {
     expectMentions(compactProse(section), [['before','amending','resolve']], 'compactProse(section)');
     expectMentions(section, [['obvious fix', 'approval']], 'section');
     const generated = readSkillStartup(SKELETON);
-    expect(generated).toContain('### Tool resolution (read first)');
-    expect(generated).toContain('SESSION_KIND: spawned');
+    expect(generated).toContain('references/preamble-full.md');
+    const fullRef = fs.readFileSync(path.join(ROOT, 'references', 'preamble-full.md'), 'utf-8');
+    expect(fullRef).toContain('### Tool resolution (read first)');
+    expect(fullRef).toContain('SESSION_KIND: spawned');
     const afterAnswer = approach.split('**Post-answer checkpoint:**')[1]!;
     expect(afterAnswer).toContain('"No issues, moving on."');
   });
@@ -498,12 +504,14 @@ describe('CEO review decision boundaries contract', () => {
     ordered(alternatives, [/record owner, behavior, limits, test method and coverage/i, /score this row's coverage differences/i]);
     expect(alternatives).toContain('10 = all edge cases');
     expectMentions(alternatives, [['not','completeness','coverage']], 'alternatives');
-    // Scoring and recommendation details are reused from the existing preamble.
+    // Scoring and recommendation details live in the full preamble reference reached from startup.
     const generated = readSkillStartup(SKELETON);
-    expect(generated).toContain('10 = complete, 7 = happy path, 3 = shortcut');
-    expect(generated).toContain('(recommended)');
-    expect(generated).toContain('AUTO_DECIDE depends on it');
-    expectMentions(generated, [['not','completeness','coverage']], 'generated');
+    expect(generated).toContain('references/preamble-full.md');
+    const fullRef = fs.readFileSync(path.join(ROOT, 'references', 'preamble-full.md'), 'utf-8');
+    expect(fullRef).toContain('10 = complete, 7 = happy path, 3 = shortcut');
+    expect(fullRef).toContain('(recommended)');
+    expect(fullRef).toContain('AUTO_DECIDE depends on it');
+    expectMentions(fullRef, [['not','completeness','coverage']], 'fullRef');
   });
 
   test('an unresolved section decision is answered before its scoped plan amendment', () => {
@@ -556,7 +564,7 @@ describe('CEO review decision continuity contract', () => {
   });
 
   test('the ledger carries exact approvals and declared contracts without claiming implementation', () => {
-    const skeleton = skeletonSource();
+    const skeleton = sectionSource();
     const start = skeleton.search(/keep one decision ledger/i);
     expect(start).toBeGreaterThan(skeleton.indexOf('## Step 0:'));
     expect(start).toBeLessThan(skeleton.indexOf('### 0D.'));
@@ -622,14 +630,15 @@ test('CEO closing route checks approvals before outputs and verifies artifacts b
     '### TODOS.md updates', '{{PLAN_REVIEW_APPROVAL_CHECK}}', '## Required Outputs',
     '{{PLAN_FILE_REVIEW_REPORT}}', '## Review Log', '{{REVIEW_DASHBOARD}}', '## Next Steps — Review Chaining',
     '## docs/designs Promotion', '{{LEARNINGS_LOG}}', '{{GBRAIN_SAVE_RESULTS}}', '{{BRAIN_WRITE_BACK}}',
-    "Return to this skill's main `SKILL.md`: Section self-check → EXIT PLAN MODE GATE."]);
-  expect(section).not.toContain('{{EXIT_PLAN_MODE_GATE}}');
-  expect(section).not.toContain('{{BRAIN_CACHE_REFRESH}}');
-  expect(section).not.toContain('Run the preamble\'s **Telemetry');
+    '{{EXIT_PLAN_MODE_GATE}}']);
+  expect(section).not.toContain("Return to this skill's main");
+  expect(skeleton).not.toContain('{{EXIT_PLAN_MODE_GATE}}');
+  expect(skeleton).not.toContain('{{BRAIN_CACHE_REFRESH}}');
+  expect(skeleton).toContain('## Section self-check');
 
-  const actualGate = skeleton.indexOf('{{EXIT_PLAN_MODE_GATE}}');
-  expect(actualGate).toBeGreaterThan(skeleton.indexOf('## Section self-check'));
-  const terminal = skeleton.slice(actualGate);
+  const actualGate = section.indexOf('{{EXIT_PLAN_MODE_GATE}}');
+  expect(actualGate).toBeGreaterThan(section.indexOf('## Learnings and brain write-back'));
+  const terminal = section.slice(actualGate);
   const success = compactProse(terminal.split('**Passed with a verified persisted report:**')[1]!);
   ordered(success, [/finish the cache refresh below/i, '{{BRAIN_CACHE_REFRESH}}',
     '**Telemetry (run last)** once', /the review is now finished/i, 'Call ExitPlanMode',
@@ -665,19 +674,19 @@ describe('plan-ceo-review carve — static ordering', () => {
   const STOP = 'sections/review-sections.md'; // appears in the index row + STOP directive
   const GATE = 'GSTACK REVIEW REPORT';
 
-  test('the interactive anti-shortcut contract is available before audit or lazy section loading', () => {
+  test('the interactive anti-shortcut contract is available before audit in the loaded review section', () => {
     const contract = '**Anti-shortcut clause:**';
-    const audit = skeleton.indexOf('## PRE-REVIEW SYSTEM AUDIT');
-    expect(skeleton.indexOf(contract)).toBeGreaterThan(-1);
-    expect(skeleton.indexOf(contract)).toBeLessThan(audit);
-    expect(skeleton.split(contract)).toHaveLength(2);
-    expect(section).not.toContain(contract);
+    const audit = section.indexOf('## PRE-REVIEW SYSTEM AUDIT');
+    expect(section.indexOf(contract)).toBeGreaterThan(-1);
+    expect(section.indexOf(contract)).toBeLessThan(audit);
+    expect(section.split(contract)).toHaveLength(2);
+    expect(skeleton).not.toContain(contract);
     // CEO's shared contract distinguishes unanswered choices from exact prior
     // approvals; the generic fallback's any-finding rule is not its contract.
-    expect(skeleton).toContain(generateAntiShortcutClause({ skillName: 'plan-ceo-review' } as TemplateContext));
-    expectMentions(skeleton, [['wait','unresolved','reopened']], 'skeleton');
-    expectMentions(skeleton, [['never','cross-referencing','decisions']], 'skeleton');
-    expectMentions(skeleton, [['never','question','because']], 'skeleton');
+    expect(section).toContain(generateAntiShortcutClause({ skillName: 'plan-ceo-review' } as TemplateContext));
+    expectMentions(section, [['wait','unresolved','reopened']], 'section');
+    expectMentions(section, [['never','cross-referencing','decisions']], 'section');
+    expectMentions(section, [['never','question','because']], 'section');
   });
 
   test('skeleton emits a STOP-Read directive pointing at the section', () => {
@@ -694,22 +703,23 @@ describe('plan-ceo-review carve — static ordering', () => {
   });
 
   test('mode selection precedes mode-specific analysis after approach approval', () => {
-    const approach = at('### 0D.');
-    const mode = at('### 0E. Mode Selection');
-    const analysis = at('### 0G. Mode-Specific Analysis');
+    const secAt = (needle: string): number => section.indexOf(needle);
+    const approach = secAt('### 0D.');
+    const mode = secAt('### 0E. Mode Selection');
+    const analysis = secAt('### 0G. Mode-Specific Analysis');
     expect(approach).toBeGreaterThan(-1);
     expect(mode).toBeGreaterThan(approach);
     expect(analysis).toBeGreaterThan(mode);
-    expectMentions(skeleton, [['only','evidence','required']], 'skeleton');
-    expect(skeleton).toContain('| SCOPE EXPANSION / SELECTIVE EXPANSION | 0F → 0G → 0H (including its spec review loop) → 0I |');
-    expect(skeleton).toContain('| HOLD SCOPE | 0G → 0I |');
-    expect(skeleton).toContain('| SCOPE REDUCTION | 0G |');
-    expect(skeleton.indexOf('## Continue after Step 0 (all modes)')).toBeGreaterThan(skeleton.indexOf('### 0I.'));
-    expect(skeleton.indexOf('## Continue after Step 0 (all modes)')).toBeLessThan(skeleton.indexOf('> **STOP.**'));
-    expect(compactProse(skeleton)).toContain('ask separately per item');
-    expectMentions(skeleton, [['>15', 'scope reduction']], 'skeleton');
-    expect(skeleton).toContain('a new product/system (greenfield) → SCOPE EXPANSION');
-    const persist = skeleton.split('### 0H. Persist CEO Plan (EXPANSION and SELECTIVE EXPANSION only)')[1]?.split('### 0I.')[0] ?? '';
+    expectMentions(section, [['only','evidence','required']], 'section');
+    expect(section).toContain('| SCOPE EXPANSION / SELECTIVE EXPANSION | 0F → 0G → 0H (including its spec review loop) → 0I |');
+    expect(section).toContain('| HOLD SCOPE | 0G → 0I |');
+    expect(section).toContain('| SCOPE REDUCTION | 0G |');
+    expect(section.indexOf('## Continue after Step 0 (all modes)')).toBeGreaterThan(section.indexOf('### 0I.'));
+    expect(section.indexOf('## Continue after Step 0 (all modes)')).toBeLessThan(section.indexOf('## Review Sections'));
+    expect(compactProse(section)).toContain('ask separately per item');
+    expectMentions(section, [['>15', 'scope reduction']], 'section');
+    expect(section).toContain('a new product/system (greenfield) → SCOPE EXPANSION');
+    const persist = section.split('### 0H. Persist CEO Plan (EXPANSION and SELECTIVE EXPANSION only)')[1]?.split('### 0I.')[0] ?? '';
     expect(persist).toMatch(/^#### Spec Review Loop$/m);
     const handoff = compactProse(persist.slice(persist.indexOf('After the loop completes or reports unavailable')));
     const approval = ['for final scope-document approval', 'Ask with the preamble question transport:',
@@ -762,13 +772,12 @@ describe('plan-ceo-review carve — static ordering', () => {
     expect(section).toContain('## Mode Quick Reference');
   });
 
-  test('review report writer lives in the section; the EXIT PLAN MODE GATE stays in the skeleton AFTER the STOP', () => {
-    // The report itself is produced inside the section work...
+  test('review report writer and EXIT PLAN MODE GATE live in the section; self-check stays in the skeleton AFTER the STOP', () => {
     expect(section).toContain(GATE);
-    // ...and the blocking gate that verifies it is the last thing the skeleton runs.
+    expect(section.lastIndexOf('## EXIT PLAN MODE GATE (BLOCKING)')).toBeGreaterThan(section.indexOf('## Required Outputs'));
     const stop = skeleton.indexOf('> **STOP.**');
-    const gate = skeleton.lastIndexOf(GATE);
-    expect(gate).toBeGreaterThan(stop);
+    const selfCheckGate = skeleton.lastIndexOf('EXIT PLAN MODE GATE');
+    expect(selfCheckGate).toBeGreaterThan(stop);
   });
 
   test('the loaded test-review section preserves mandatory behaviors and individual assertion decisions', () => {
@@ -1005,7 +1014,7 @@ describe('CEO review completion evidence', () => {
 // Both b176 paid attempts saved a comparison without their complete native choices.
 // These guard source ordering and branches; captured controls retain those failures.
 describe('CEO complete question persistence before dispatch', () => {
-  const source = skeletonSource();
+  const source = sectionSource();
   const cycle = compactProse(between(source, '### 0D.', '### 0E.'));
   const built = between(cycle, 'Build one `currentDecision`', '**Pre-question checkpoint:**');
   const checkpoint = between(cycle, '**Pre-question checkpoint:**', '**4. Ask');

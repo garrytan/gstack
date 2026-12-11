@@ -4,7 +4,8 @@ import type { AnalyticsEvent } from '../scripts/analytics';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { execSync } from 'child_process';
+import { spawnSync } from 'child_process';
+import { bunIsolationArgs } from '../lib/bun-isolation';
 
 const TMP_DIR = path.join(os.tmpdir(), 'analytics-test');
 const SCRIPT = path.resolve(import.meta.dir, '../scripts/analytics.ts');
@@ -88,6 +89,23 @@ describe('parseJSONL', () => {
     const content = '{"skill":"ship","repo":"my-app"}\n';
     const events = parseJSONL(content);
     expect(events).toHaveLength(0);
+  });
+
+  test('skips objects with missing, empty, or non-string skill (except hook_fire)', () => {
+    const content = [
+      '{"ts":"2026-03-18T15:30:00Z","repo":"my-app"}',
+      '{"skill":"","ts":"2026-03-18T15:31:00Z","repo":"my-app"}',
+      '{"skill":"   ","ts":"2026-03-18T15:32:00Z","repo":"my-app"}',
+      '{"skill":123,"ts":"2026-03-18T15:33:00Z","repo":"my-app"}',
+      '{"skill":null,"ts":"2026-03-18T15:34:00Z","repo":"my-app"}',
+      '{"v":1,"ts":"2026-03-18T15:35:00Z","event_type":"upgrade_prompted","skill":""}',
+      '{"event":"hook_fire","pattern":"rm_recursive","ts":"2026-03-18T15:36:00Z","repo":"my-app"}',
+      '{"skill":"ship","ts":"2026-03-18T15:37:00Z","repo":"my-app"}',
+    ].join('\n');
+    const events = parseJSONL(content);
+    expect(events).toHaveLength(2);
+    expect(events[0].event).toBe('hook_fire');
+    expect(events[1].skill).toBe('ship');
   });
 });
 
@@ -195,6 +213,76 @@ describe('formatReport', () => {
     expect(report).toContain('Safety Hook Events');
     expect(report).toContain('By Repo');
   });
+
+  test('counts each skill run once across mixed start, skill-end, and telemetry rows without crashing', () => {
+    const content = [
+      // Run 1: full interactive lifecycle (start + skill-end + telemetry)
+      '{"skill":"ship","ts":"2026-03-18T15:30:00Z","repo":"app-b"}',
+      '{"skill":"ship","duration_s":"142","outcome":"success","browse":"false","session":"s-1","ts":"2026-03-18T15:32:22Z"}',
+      '{"v":1,"ts":"2026-03-18T15:32:22Z","event_type":"skill_run","skill":"ship","session_id":"s-1","duration_s":142,"outcome":"success","_repo_slug":"app-b"}',
+      // Run 2: second repo full interactive lifecycle
+      '{"skill":"qa","ts":"2026-03-18T16:00:00Z","repo":"app-a"}',
+      '{"skill":"qa","duration_s":"60","outcome":"error","browse":"true","session":"s-2","ts":"2026-03-18T16:01:00Z"}',
+      '{"v":1,"ts":"2026-03-18T16:01:00Z","event_type":"skill_run","skill":"qa","session_id":"s-2","duration_s":60,"outcome":"error","_repo_slug":"app-a"}',
+      // Auxiliary non-start events & non-skill telemetry
+      '{"skill":"codex","event":"codex_timeout","duration_s":"30","ts":"2026-03-18T16:05:00Z"}',
+      '{"skill":"office-hours","event":"resources_shown","count":3,"ts":"2026-03-18T16:06:00Z"}',
+      '{"v":1,"ts":"2026-03-18T16:07:00Z","event_type":"onboarding","skill":"setup","outcome":"success"}',
+      // Missing skill row
+      '{"ts":"2026-03-18T16:08:00Z","repo":"app-a"}',
+      // Safety hook fire
+      '{"event":"hook_fire","skill":"careful","pattern":"rm_recursive","ts":"2026-03-18T16:09:00Z","repo":"app-a"}',
+    ].join('\n');
+
+    const report = formatReport(parseJSONL(content));
+    expect(report).toContain('/ship');
+    expect(report).toContain('1 invocation');
+    expect(report).not.toContain('3 invocations');
+    expect(report).toContain('app-a: qa(1)');
+    expect(report).toContain('app-b: ship(1)');
+    expect(report).not.toContain('/codex');
+    expect(report).not.toContain('/office-hours');
+    expect(report).not.toContain('/setup');
+    expect(report).toContain('rm_recursive');
+    expect(report).toContain('Total: 2 skill invocations, 1 hook fire');
+  });
+
+  test('handles legacy rows missing repo without crashing localeCompare and ignores missing skill passed directly', () => {
+    const events = [
+      { skill: 'ship', ts: '2026-03-18T15:30:00Z', repo: 'app-a' },
+      { skill: 'qa', ts: '2026-03-18T15:35:00Z' },
+      { ts: '2026-03-18T15:40:00Z', repo: 'app-a' } as unknown as AnalyticsEvent,
+    ];
+    const report = formatReport(events);
+    expect(report).toContain('app-a: ship(1)');
+    expect(report).toContain('unknown: qa(1)');
+    expect(report).toContain('Total: 2 skill invocations, 0 hook fires');
+  });
+
+  test('counts telemetry-only runs, preserves later unmatched starts, and deduplicates retried completions and empty sessions', () => {
+    const content = [
+      // Unattended telemetry-only run at 10:00 (no start row)
+      '{"v":1,"ts":"2026-03-18T10:00:00Z","event_type":"skill_run","skill":"qa","session_id":"u-1","duration_s":30,"outcome":"success","_repo_slug":"app-a"}',
+      // Later unmatched start at 12:00 must NOT be consumed by the 10:00 completion
+      '{"skill":"qa","ts":"2026-03-18T12:00:00Z","repo":"app-b"}',
+      // Retried completion for same (skill, session_id) counts once
+      '{"skill":"ship","ts":"2026-03-18T13:00:00Z","repo":"app-a"}',
+      '{"skill":"ship","duration_s":"60","outcome":"success","session":"r-1","ts":"2026-03-18T13:01:00Z"}',
+      '{"v":1,"ts":"2026-03-18T13:01:00Z","event_type":"skill_run","skill":"ship","session_id":"r-1","duration_s":60,"outcome":"success"}',
+      '{"v":1,"ts":"2026-03-18T13:02:00Z","event_type":"skill_run","skill":"ship","session_id":"r-1","duration_s":60,"outcome":"success"}',
+      // Empty session id run counts once
+      '{"skill":"review","ts":"2026-03-18T14:00:00Z","repo":"app-a"}',
+      '{"skill":"review","duration_s":"45","outcome":"success","session":"","ts":"2026-03-18T14:01:00Z"}',
+      '{"v":1,"ts":"2026-03-18T14:01:00Z","event_type":"skill_run","skill":"review","session_id":"","duration_s":45,"outcome":"success"}',
+    ].join('\n');
+
+    const report = formatReport(parseJSONL(content));
+    expect(report).toContain('/qa');
+    expect(report).toContain('2 invocations');
+    expect(report).toContain('app-a: qa(1) ship(1) review(1)');
+    expect(report).toContain('app-b: qa(1)');
+    expect(report).toContain('Total: 4 skill invocations, 0 hook fires');
+  });
 });
 
 describe('integration via runScript helper', () => {
@@ -273,5 +361,51 @@ describe('integration via runScript helper', () => {
     expect(output).toContain('git_force_push');
     expect(output).toContain('1 fire');
     expect(output).toContain('Total: 1 skill invocation, 3 hook fires');
+  });
+});
+
+describe('CLI integration (scripts/analytics.ts)', () => {
+  test('exits 0 without crashing and avoids 3x overcount on mixed start, end, telemetry, missing-skill, and legacy rows', () => {
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'analytics-cli-test-'));
+    try {
+      const analyticsDir = path.join(stateDir, 'analytics');
+      fs.mkdirSync(analyticsDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(analyticsDir, 'skill-usage.jsonl'),
+        [
+          // Legacy single-row entry
+          '{"skill":"review","ts":"2026-03-18T14:00:00Z","repo":"alpha"}',
+          // Interactive run (start + end + telemetry)
+          '{"skill":"ship","ts":"2026-03-18T15:00:00Z","repo":"beta"}',
+          '{"skill":"ship","duration_s":"120","outcome":"success","browse":"false","session":"s-10","ts":"2026-03-18T15:02:00Z"}',
+          '{"v":1,"ts":"2026-03-18T15:02:00Z","event_type":"skill_run","skill":"ship","session_id":"s-10","duration_s":120,"outcome":"success","_repo_slug":"beta"}',
+          // Rows without valid skill string
+          '{"ts":"2026-03-18T15:03:00Z","repo":"beta"}',
+          '{"skill":42,"ts":"2026-03-18T15:04:00Z","repo":"beta"}',
+          // Non-skill telemetry and hook_fire
+          '{"v":1,"ts":"2026-03-18T15:05:00Z","event_type":"upgrade_prompted","skill":""}',
+          '{"event":"hook_fire","skill":"careful","pattern":"rm_recursive","ts":"2026-03-18T15:06:00Z","repo":"beta"}',
+        ].join('\n') + '\n',
+      );
+
+      const { GSTACK_STATE_ROOT: _r, GSTACK_HOME: _h, GSTACK_STATE_DIR: _d, ...ambient } = process.env;
+      const result = spawnSync(process.execPath, [...bunIsolationArgs(), SCRIPT, '--period', 'all'], {
+        env: { ...ambient, GSTACK_HOME: stateDir },
+        encoding: 'utf-8',
+        timeout: 30_000,
+      });
+
+      expect(result.status).toBe(0);
+      expect(result.stderr).toBe('');
+      expect(result.stdout).toContain('/review');
+      expect(result.stdout).toContain('/ship');
+      expect(result.stdout).not.toContain('3 invocations');
+      expect(result.stdout).toContain('alpha: review(1)');
+      expect(result.stdout).toContain('beta: ship(1)');
+      expect(result.stdout).toContain('rm_recursive');
+      expect(result.stdout).toContain('Total: 2 skill invocations, 1 hook fire');
+    } finally {
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
   });
 });

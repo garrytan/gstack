@@ -21,6 +21,12 @@
       "file": "figma.md",
       "title": "Figma source (optional, needs a token)",
       "trigger": "the source is a Figma link and Step 0 printed FIGMA_TOKEN: set — the REST reference render and the layer export table"
+    },
+    {
+      "id": "product-motion",
+      "file": "product-motion.md",
+      "title": "Product motion: animate a component in a codebase",
+      "trigger": "product mode"
     }
   ]
 }

@@ -192,6 +192,22 @@ describe('paid CI coordination stays off the eval image', () => {
     expect(jobs['recover-receipts'].permissions).toEqual({ contents: 'read', actions: 'read' });
     expect(jobs['plan-slices'].permissions).toEqual({ contents: 'read' });
   });
+
+  test('lightweight coordinator, image, canary, report and comment jobs use ubuntu-24.04 across paid workflows', () => {
+    const expected: Record<string, string[]> = {
+      'evals.yml': ['build-image', 'route', 'readiness', 'readiness-comment', 'recover-receipts', 'screen-summary', 'plan-slices', 'rerun-plan', 'slices-report', 'train-check', 'slices-comment'],
+      'evals-periodic.yml': ['build-image', 'plan-slices', 'schema-canary', 'report', 'redispatch'],
+      'evals-marathon.yml': ['build-image', 'plan-slices', 'report'],
+    };
+    for (const [file, jobNames] of Object.entries(expected)) {
+      const jobs = (Bun.YAML.parse(fs.readFileSync(path.join(ROOT, '.github/workflows', file), 'utf8')) as {
+        jobs: Record<string, { 'runs-on'?: string }>;
+      }).jobs;
+      for (const id of jobNames) {
+        expect(jobs[id]?.['runs-on'], `${file}:${id}`).toBe('ubuntu-24.04');
+      }
+    }
+  });
 });
 
 describe('dependency-free CI planner and report execution', () => {

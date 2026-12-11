@@ -89,7 +89,7 @@ in [docs/test-value-bar.md](docs/test-value-bar.md) ("Prompt-byte contract",
 `expectTokens`, `expectAbsent`, `expectOrdered`, `expectMentions`) for
 template/SKILL.md checks: tokens and order exactly, safety rules as
 case-insensitive keyword co-occurrence in one sentence.
-Projects tune `/ship`'s coverage gate with optional CLAUDE.md `## Test Coverage`
+Projects tune `/gstack-ship`'s coverage gate with optional CLAUDE.md `## Test Coverage`
 keys, all absent by default: `Minimum:`, `Target:`, `Generation cap:` (default 5),
 `Base control:` (`auto` or `off`), `Base control budget:` (seconds, default 90) and
 `Star rating:` (`auto` or `off`).
@@ -120,12 +120,14 @@ SKILL.md files are **generated** from `.tmpl` templates. To update docs:
    `sections/preamble.md` (the shared preamble, rendered by
    `scripts/resolvers/preamble-hoist.ts`; change the preamble resolvers, never that file)
 
-The same `gen:skill-docs` run writes two more generated files from `lib/`:
+The same `gen:skill-docs` run also writes generated files from `lib/`, including
 `review/design-checklist.md` (from `lib/design-catalog.ts`, through
-`scripts/resolvers/design-checklist.ts`) and `lib/dom-dump.js` (from
-`lib/dom-dump-script.ts`). Edit the catalog or the script source, regenerate,
-and commit both; never edit the generated file
-(`test/design-checklist-sync.test.ts` fails on drift).
+`scripts/resolvers/design-checklist.ts`), `lib/dom-dump.js` (from
+`lib/dom-dump-script.ts`) and `docs/context-bill.md` (rendered by
+`lib/context-bill.ts` from the skill tree and `docs/context-bill-measured.json`).
+Edit the catalog, the script or the ledger source, regenerate, and commit both;
+never edit the generated file (`test/design-checklist-sync.test.ts` and
+`test/context-bill-doc.test.ts` fail on drift).
 
 Generation uses each host's `defaultModel` (`claude` for most hosts, `gpt`
 for Codex, `gemini` for Antigravity's `agy` and Gemini CLI) unless `--model` is explicit. Codex installs additionally read the
@@ -147,7 +149,7 @@ a skill's own bash.
 
 **Size budgets:** generated SKILL.md files warn above 160KB (~40K tokens);
 `test/catalog-budget.test.ts` caps the always-loaded skill catalog at
-`CATALOG_BUDGET_TOKEN_EQUIVALENTS` (1,452 today; each new skill ratchets it); and
+`CATALOG_BUDGET_TOKEN_EQUIVALENTS` (2,286 today; each new skill ratchets it); and
 `test/context-budget-ratchet.test.ts` pins per-skill token ceilings against
 `test/fixtures/context-budget.json` (for legitimate growth or a landed
 reduction, re-run `bun test/helpers/capture-context-budget.ts` and commit the
@@ -364,7 +366,7 @@ PR, push the branch to `garrytan/gstack` and re-target the PR from there:
 **Choose versions autonomously; default to PATCH.** Garry delegates release
 version decisions to the agent. Do not ask him to choose or approve a version,
 including when an already-approved version collides with another PR. This policy
-overrides generic version-approval prompts in `/ship` and `/document-release`.
+overrides generic version-approval prompts in `/gstack-ship` and `/document-release`.
 
 Prefer **PATCH (X.Y.Z+1.0)** for ordinary releases, including fixes, additions,
 refactors, test infrastructure and coordinated multi-file work. Diff size alone
@@ -382,7 +384,7 @@ the merge train; autonomous version decisions do not authorize merging,
 deploying or skipping required validation.
 
 **The CHANGELOG entry is a branch fragment.** Each shipping branch writes one
-entry at `/ship` time as `changelog.d/<branch-slug>.md` (entry text only, no
+entry at `/gstack-ship` time as `changelog.d/<branch-slug>.md` (entry text only, no
 `## [x]` heading) that describes what THIS branch adds versus main, for users,
 with no branch-internal versions or development narrative. A branch never edits
 VERSION, package.json or a released CHANGELOG.md section: the merge stamp folds
@@ -434,7 +436,7 @@ that may be ready to promote to TODOs or implement.
 
 ## E2E eval failure blame protocol
 
-When an E2E eval fails during `/ship` or any other workflow, **never claim "not
+When an E2E eval fails during `/gstack-ship` or any other workflow, **never claim "not
 related to our changes" without proving it.** These systems have invisible couplings —
 a preamble text change affects agent behavior, a new helper changes timing, a
 regenerated SKILL.md shifts prompt context.
@@ -495,7 +497,7 @@ Instead, extract only the section the test actually needs:
 fs.copyFileSync(path.join(ROOT, 'ship', 'SKILL.md'), path.join(dir, 'ship-SKILL.md'));
 
 // GOOD — agent reads ~60 lines, finishes in 38s instead of timing out
-const full = fs.readFileSync(path.join(ROOT, 'ship', 'SKILL.md'), 'utf-8');
+const full = fs.readFileSync(path.join(ROOT, 'ship', 'sections', 'preflight.md'), 'utf-8');
 const start = full.indexOf('## Review Readiness Dashboard');
 const end = full.indexOf('\n---\n', start);
 fs.writeFileSync(path.join(dir, 'ship-SKILL.md'), full.slice(start, end > start ? end : undefined));
@@ -505,13 +507,6 @@ Also when running targeted E2E tests to debug failures:
 - Run in **foreground** (`bun test ...`), not background with `&` and `tee`
 - Never `pkill` running eval processes and restart — you lose results and waste money
 - One clean run beats three killed-and-restarted runs
-
-## Publishing native OpenClaw skills to ClawHub
-
-Native OpenClaw skills live in `openclaw/skills/gstack-openclaw-*/SKILL.md`.
-The command is `clawhub publish` (NOT `clawhub skill publish`) — full
-workflow, auth, and verification:
-[docs/OPENCLAW_PUBLISHING.md](docs/OPENCLAW_PUBLISHING.md).
 
 ## Deploying to the active skill
 
@@ -546,14 +541,14 @@ When the user's request matches an available skill, invoke it via the Skill tool
 Key routing rules:
 - Product ideas/brainstorming → invoke /office-hours
 - Strategy/scope → invoke /plan-ceo-review
-- Architecture → invoke /autoplan
+- Architecture → invoke /plan-eng-review
 - Design system/plan review → invoke /design-consultation or /plan-design-review
 - Full review pipeline → invoke /autoplan
-- Bugs/errors → fix them directly: one read-only check of the cause, or a focused failing test first when the cause is unclear; then fix it and run that test
+- Bugs/errors → fix them directly: one read-only check of the cause, then fix it
 - QA/testing site behavior → invoke /qa or /qa-only
 - Code review/diff check → invoke /review
 - Visual polish → invoke /design-review
-- Ship/deploy/PR → invoke /ship (merge + deploy: the user types /land-and-deploy)
+- Ship/deploy/PR → invoke /gstack-ship (merge + deploy: the user types /land-and-deploy)
 - Save progress → invoke /context-save
 - Resume context → invoke /context-restore
 
@@ -614,9 +609,13 @@ Prefer gbrain when:
     `gbrain search "<terms>" --source gstack-artifacts-<user>`
 
 Grep is still right for known exact strings, regex, multiline patterns, and
-file globs. Run `/sync-gbrain` after meaningful code changes; for ongoing
-auto-sync across all worktrees, run `gbrain autopilot --install` once per
-machine — gbrain's daemon handles incremental refresh on a schedule.
+file globs. Run `/sync-gbrain` after meaningful code changes. For ongoing
+auto-sync across all worktrees, gbrain can add a background job once per
+machine. Before you add it, tell the user this one line: "Adding a background
+job called com.gbrain.autopilot that keeps gbrain's index of your repos fresh
+on a schedule. You'll see it under System Settings → General → Login Items on
+a Mac, or as gbrain-autopilot.service in `systemctl --user` on Linux. Remove it
+with: gbrain autopilot --uninstall". Then run `gbrain autopilot --install`.
 
 Safety: don't run `/sync-gbrain` while `gbrain autopilot` is active — the
 orchestrator refuses destructive source ops when it detects a running autopilot

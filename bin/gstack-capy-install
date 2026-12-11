@@ -15,7 +15,9 @@
 # release archive, SHA-256 verified, is published in the runtime store
 # <state root>/runtimes/bun/<version>/bun, GSTACK_BUN_INSTALL_VERSION
 # overriding the default); ./setup
-# --host claude --no-prefix; ./setup --host codex --model gpt-6-astra (both
+# --host claude --no-prefix; ./setup --host codex --model <the astra model in
+# lib/model-families.ts; a revision without that file keeps setup's own
+# default> (both
 # skipped when this HEAD was already set up and the check passes);
 # gstack-doctor --check with the launch PATH; the install verdict
 # (bin/gstack-install-verdict.sh), keyed by checkout and project and holding
@@ -63,7 +65,7 @@ usage() { sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; }
 need() { [ -n "${2:-}" ] || { echo "gstack-capy-install: $1 needs a value" >&2; usage >&2; exit 2; }; }
 while [ $# -gt 0 ]; do
   case "$1" in
-    --for|--only) need "$1" "${2:-}"; FOR="$2"; shift ;;
+    --for|--only) need "$1" "${2:-}"; FOR="$2"; case "$FOR" in gstack-ship) FOR=ship ;; first-use|gstack-first-use) FOR=review-voice ;; esac; shift ;;
     --require) need "$1" "${2:-}"; REQUIRE="$2"; shift ;;
     --with-browser) WITH_BROWSER=1 ;;
     --revision) need "$1" "${2:-}"; REVISION="$2"; shift ;;
@@ -84,12 +86,18 @@ MODEL_SOURCE=model-flag
 [ -z "$PROJECT" ] || { _given=$PROJECT; PROJECT=$(CDPATH= cd -- "$_given" 2>/dev/null && { git rev-parse --show-toplevel 2>/dev/null || pwd -P; }) || { echo "gstack-capy-install: --project takes a directory path; '$_given' is not a directory (pass the project checkout's path, not a repo slug)" >&2; exit 2; }; }
 
 say() { echo "gstack-capy-install: $*"; }
+_ci_doc_url() {
+  local _doc _base
+  _doc=$(gstack_result_doc "$1" 2>/dev/null || echo "docs/troubleshooting.md")
+  _base="${DOCS%/docs/troubleshooting.md}"
+  printf '%s/%s#%s' "$_base" "$_doc" "$(gstack_result_anchor "$1" 2>/dev/null || echo "$2")"
+}
 stop() { # CODE MESSAGE FIX — print and exit 3 before ./setup
-  echo "gstack-capy-install: $2; fix: $3 ($1; $DOCS#$(gstack_result_anchor "$1" 2>/dev/null || echo capy-install-preflight-failed))" >&2
+  echo "gstack-capy-install: $2; fix: $3 ($1; $(_ci_doc_url "$1" capy-install-preflight-failed))" >&2
   exit 3
 }
 # Result-code anchors come from the generated table (lib/result-codes.ts).
-. "$SELF/bin/gstack-doctor-components.sh" 2>/dev/null || { gstack_result_anchor() { return 1; }; gstack_doctor_install_profile() { return 1; }; }
+. "$SELF/bin/gstack-doctor-components.sh" 2>/dev/null || { gstack_result_anchor() { return 1; }; gstack_result_doc() { echo "docs/troubleshooting.md"; }; gstack_doctor_install_profile() { return 1; }; }
 PROFILE=0; [ -n "$FOR" ] && gstack_doctor_install_profile "$FOR" && PROFILE=1
 now() { date +%s; }
 T0=$(now); ORIG_PWD=$(pwd)
@@ -272,9 +280,10 @@ install_bun() { # VERSION REASON — download, verify and publish Bun VERSION at
     # Publish without a window: a new version directory is renamed into
     # place; in an existing one each file is renamed over its predecessor.
     if [ -d "$STORE/$WANT" ] && [ ! -L "$STORE/$WANT" ]; then
-      mv -fT "$TMP/pub/bun" "$STORE/$WANT/bun" && mv -fT "$TMP/pub/bunx" "$STORE/$WANT/bunx"
+      gstack_mv_file "$TMP/pub/bun" "$STORE/$WANT/bun" && gstack_mv_file "$TMP/pub/bunx" "$STORE/$WANT/bunx"
     else
-      rm -f "$STORE/$WANT" && mv -T "$TMP/pub" "$STORE/$WANT"
+      gstack_publish_dir "$TMP/pub" "$STORE/$WANT" \
+        || { [ -d "$STORE/$WANT" ] && [ ! -L "$STORE/$WANT" ] && [ -x "$STORE/$WANT/bun" ] && [ "$("$STORE/$WANT/bun" --version 2>/dev/null | head -1)" = "$WANT" ]; }
     fi || { rm -rf "$TMP"; stop INSTALL_PREFLIGHT_FAILED "could not publish $STORE/$WANT" "check $STORE, then re-run"; }
     rm -rf "$TMP"
   fi
@@ -420,7 +429,8 @@ export GSTACK_SKIP_COREUTILS="${GSTACK_SKIP_COREUTILS:-1}" GSTACK_SKIP_ASIDE="${
 BROWSER_FLAG="--no-browser"; [ "$WITH_BROWSER" -eq 1 ] && BROWSER_FLAG=""
 HEAD_SHA=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)
 SETUP_STATE="$(git -C "$ROOT" rev-parse --absolute-git-dir 2>/dev/null || echo "$ROOT/.git")/gstack-capy-install.state"
-SETUP_RECORD="head=$HEAD_SHA hosts=claude,codex model=gpt-6-astra browser=$WITH_BROWSER"
+CODEX_MODEL=""; [ -f lib/model-families.ts ] && CODEX_MODEL=$(sed -n "s/^ *{ family: 'astra', provider: '[a-z]*', model: '\([A-Za-z0-9._-]*\)' },\{0,1\}$/\1/p" lib/model-families.ts | head -1)
+SETUP_RECORD="head=$HEAD_SHA hosts=claude,codex model=$CODEX_MODEL browser=$WITH_BROWSER"
 if [ -n "$FOR" ]; then set -- --for "$FOR"; else set -- --require "$REQUIRE"; fi
 [ "$WITH_BROWSER" -eq 1 ] && [ -z "$FOR" ] && set -- --require "$REQUIRE,browse-bundle,browser"
 certify() { OUT=$(cd "$ORIG_PWD" && GSTACK_EPHEMERAL="${GSTACK_EPHEMERAL:-1}" "$ROOT/bin/gstack-doctor" --check "$@" ${PROJECT:+--project "$PROJECT"} ${MIN_REVISION:+--min-revision "$MIN_REVISION"} 2>&1); RC=$?; }
@@ -476,8 +486,11 @@ if [ "$CHECK_ONLY" -eq 0 ] && [ "$PROFILE" -eq 0 ] && [ -z "${GSTACK_CAPY_UPGRAD
 fi
 if [ "$CHECK_ONLY" -eq 0 ] && [ "$SKIPPED" -eq 0 ] && [ "$PROFILE" -eq 0 ]; then
   T1=$(now)
-  ./setup --host claude --no-prefix $BROWSER_FLAG </dev/null || setup_failed "./setup --host claude failed (exit $?)"
-  ./setup --host codex --model gpt-6-astra $BROWSER_FLAG </dev/null || setup_failed "./setup --host codex failed (exit $?)"
+  [ -n "$CODEX_MODEL" ] || [ ! -f lib/model-families.ts ] || setup_failed "could not read the astra model from $ROOT/lib/model-families.ts"
+  _PACK_FLAG=""
+  grep -q -- '--pack' ./setup 2>/dev/null && _PACK_FLAG="--pack full"
+  ./setup --host claude --no-prefix $_PACK_FLAG $BROWSER_FLAG </dev/null || setup_failed "./setup --host claude failed (exit $?)"
+  ./setup --host codex $_PACK_FLAG ${CODEX_MODEL:+--model "$CODEX_MODEL"} $BROWSER_FLAG </dev/null || setup_failed "./setup --host codex failed (exit $?)"
   echo "gstack ready (claude, codex)"
   T2=$(now)
   [ -n "$HEAD_SHA" ] && printf '%s\n' "$SETUP_RECORD" > "$SETUP_STATE" 2>/dev/null
@@ -695,7 +708,7 @@ fi
 case "$TRAILER" in "gstack: ok "*)
   if [ -n "$BLOCKED" ]; then
     OUT="$OUT
-WARN behind — installed $INSTALLED is ${GSTACK_CAPY_BEHIND:-?} commits behind origin (latest ${GSTACK_CAPY_BEHIND_TO:-unknown}) and the session-start upgrade was skipped: $BLOCKED_REASON; fix: $BLOCKED_FIX ($BLOCKED_CODE; $DOCS#$(gstack_result_anchor "$BLOCKED_CODE" 2>/dev/null || echo upgrade-skipped))"
+WARN behind — installed $INSTALLED is ${GSTACK_CAPY_BEHIND:-?} commits behind origin (latest ${GSTACK_CAPY_BEHIND_TO:-unknown}) and the session-start upgrade was skipped: $BLOCKED_REASON; fix: $BLOCKED_FIX ($BLOCKED_CODE; $(_ci_doc_url "$BLOCKED_CODE" upgrade-skipped))"
   fi
   [ -n "$NOTES" ] && TRAILER="$TRAILER ($NOTES)" ;;
 esac
@@ -758,7 +771,7 @@ if [ "$RC" -eq 0 ] && [ -z "$MODEL" ] && [ -n "${GSTACK_PREFERENCES_FILE:-}" ] &
     *", this machine") MODEL_SOURCE=config ;;
     *", the preferences file") MODEL_SOURCE=preferences ;;
   esac
-  [ "$_ag_rc" -eq 0 ] || LOADOUT_LINES="LOADOUT_FALLBACK: agent_model unreadable: $(printf '%s' "$_ag_first" | tr -d '\000-\037' | cut -c1-200); serving full (docs/troubleshooting.md#loadout-fallback)"
+  [ "$_ag_rc" -eq 0 ] || LOADOUT_LINES="LOADOUT_FALLBACK: agent_model unreadable: $(printf '%s' "$_ag_first" | tr -d '\000-\037' | cut -c1-200); serving lean (docs/troubleshooting.md#loadout-fallback)"
   [ "$MODEL_SOURCE" = GSTACK_MODEL ] || MODEL=$(printf '%s' "$_ag_first" | sed -n 's|^agent: [a-z0-9-]*/\([A-Za-z0-9._-]*\) .*|\1|p')
 fi
 if [ "$RC" -eq 0 ] && [ -n "$MODEL" ] && [ "$PROFILE" -eq 0 ] && [ -n "$LAUNCH_FILE" ]; then
@@ -776,19 +789,19 @@ if [ "$RC" -eq 0 ] && [ -n "$MODEL" ] && [ "$PROFILE" -eq 0 ] && [ -n "$LAUNCH_F
 }LOADOUT_ASSUMED: model=$MODEL is the owner's agent_model ($MODEL_SOURCE), not read from the session; a session on another model sets GSTACK_MODEL=<its id>" ;; esac
   _lo_name=$(printf '%s' "$_lo_line" | sed -n 's/^LOADOUT: \([a-z0-9-]*\) .*/\1/p')
   _lo_digest=$(printf '%s' "$_lo_line" | sed -n 's/.* digest=\([0-9a-f]\{12\}\) .*/\1/p')
-  if [ -n "$_lo_name" ] && [ "$_lo_name" != full ]; then
+  if [ -n "$_lo_name" ] && [ "$_lo_name" != lean ]; then
     _lo_file="${VERDICT%.json}.loadout-$_lo_name-$_lo_digest.env"
     [ -n "$_lo_digest" ] && [ -d "$_lo_root" ] \
       && _lo_tmp=$(umask 077 && mktemp "$_lo_file.tmp.XXXXXX") \
       && { cat "$LAUNCH_FILE" && echo "export GSTACK_LOADOUT_SKILL_ROOT=$(shq "$_lo_root")"; } > "$_lo_tmp" \
       && chmod 0600 "$_lo_tmp" && mv -f "$_lo_tmp" "$_lo_file" && LAUNCH_FILE=$_lo_file \
       || { rm -f "${_lo_tmp:-}" 2>/dev/null; _lo_notes="${_lo_notes:+$_lo_notes
-}LOADOUT_FALLBACK: could not publish the $_lo_name launch file; serving full (docs/troubleshooting.md#loadout-fallback)"; _lo_name=""; }
+}LOADOUT_FALLBACK: could not publish the $_lo_name launch file; serving lean (docs/troubleshooting.md#loadout-fallback)"; _lo_name=""; }
   fi
   if [ -z "$_lo_name" ] || [ -z "$_lo_root" ]; then
     [ -n "$_lo_line" ] || _lo_notes="${_lo_notes:+$_lo_notes
-}LOADOUT_FALLBACK: $(printf '%s\n' "$_lo_out" | tail -1 | tr -d '\000-\037' | cut -c1-200); serving full (docs/troubleshooting.md#loadout-fallback)"
-    _lo_line="LOADOUT: full model=none source=$MODEL_SOURCE reason=render-failed" _lo_root=$_lo_full
+}LOADOUT_FALLBACK: $(printf '%s\n' "$_lo_out" | tail -1 | tr -d '\000-\037' | cut -c1-200); serving lean (docs/troubleshooting.md#loadout-fallback)"
+    _lo_line="LOADOUT: lean model=none source=$MODEL_SOURCE reason=render-failed" _lo_root=$_lo_full
   fi
   LOADOUT_LINES="${_lo_notes:+$_lo_notes
 }$_lo_line

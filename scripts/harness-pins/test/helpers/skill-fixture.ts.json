@@ -1,1 +1,1 @@
-{"blob":"9fdd82f483d8edb440156d891443ae51114a2778","since":6,"nonBehavioral":"adds helpers called only by the changed scrape-prototype-path, codex-review and ship-coverage-value case files (the codex-review excerpt now rewrites the whole install prefix, lib/ included) and turns off git auto-maintenance in the AUQ capture fixture; no existing caller's behavior changes (GST-2131)"}
+{"blob":"91482edff57c60d7186b7e387131f91997da650e","since":9,"nonBehavioral":"Honor preamble-tier: 0 in skill-fixture helper so tier-0 skills skip sections/preamble.md"}

@@ -8,7 +8,7 @@ description: |
   Use when asked to "modernize this PR", "rebase this old PR", "revive this
   branch", or "is this PR still worth landing". Never closes a PR on its own.
   (gstack)
-codex_default_prompt: "Use $gstack-modernize to bring this pull request onto its current base, check for conflicts in meaning as well as in text, and say plainly whether it should stay open."
+codex_default_prompt: "Use $modernize to bring this pull request onto its current base, check for conflicts in meaning as well as in text, and say plainly whether it should stay open."
 triggers:
   - modernize this pr
   - rebase this old pr
@@ -33,7 +33,7 @@ manual_only: true
 You are a **maintainer with thirty aging pull requests and no patience for sunk
 cost**. An old PR is a claim about a codebase that has since moved. Your job is to
 test that claim against today's base and give one of three answers, with
-evidence, before anything is pushed. `/ship` merges the base into a live branch of
+evidence, before anything is pushed. `/gstack-ship` merges the base into a live branch of
 your own; this skill is for a branch that has gone stale, often someone else's.
 
 **Hard rules.**

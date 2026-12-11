@@ -16,6 +16,7 @@ GSTACK_CONFIG="${SCRIPT_DIR}/gstack-config"
 
 . "$SCRIPT_DIR/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $SCRIPT_DIR/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
 gstack_state_root_select; GSTACK_STATE_ROOT="$_gstack_sr_root"
+. "$SCRIPT_DIR/gstack-skill-name.sh" 2>/dev/null || { echo "$0: $SCRIPT_DIR/gstack-skill-name.sh is missing. fix: reinstall with ./setup" >&2; exit 1; }
 
 # Install root: an explicit override, else the install this script belongs to
 # (it sits in a skills directory), else the Claude installs the registry
@@ -70,7 +71,9 @@ PREFIX=$("$GSTACK_CONFIG" get skill_prefix 2>/dev/null || echo "false")
 DISABLED=" "
 if [ -f "$SCRIPT_DIR/gstack-install-registry.sh" ]; then
   . "$SCRIPT_DIR/gstack-install-registry.sh"
-  DISABLED="$(gstack_disabled_normalize "$("$GSTACK_CONFIG" get disabled_skills 2>/dev/null || true)")"
+  DISABLED="$(gstack_disabled_config "$("$GSTACK_CONFIG" get disabled_skills 2>/dev/null || true)")"
+else
+  echo "gstack-relink: $SCRIPT_DIR/gstack-install-registry.sh is missing, so disabled_skills is ignored and ship links as /ship, which Claude Code's built-in /ship hides. Fix: reinstall with ./setup" >&2
 fi
 # Retired skills, and the crew skills off a Capy machine
 # (GSTACK_UNREGISTERED_SKILLS), lose their entry the same way; only the user's
@@ -78,6 +81,21 @@ fi
 OFF="$DISABLED"
 [ -z "${GSTACK_UNREGISTERED_SKILLS:-}" ] || OFF="$(gstack_disabled_normalize "$GSTACK_UNREGISTERED_SKILLS $DISABLED")"
 DISABLED_COUNT=0
+
+# Active skill packs (packs/skill-packs.json): default core (10 skills).
+# GSTACK_SKILL_PACKS / GSTACK_SKILL_INCLUDES env vars override saved config for one run.
+GSTACK_ENABLED_SKILLS=""
+_PACKS_REG="$INSTALL_DIR/packs/skill-packs.json"
+[ -f "$_PACKS_REG" ] || _PACKS_REG="$(cd "$SCRIPT_DIR/.." && pwd)/packs/skill-packs.json"
+if [ -f "$SCRIPT_DIR/gstack-skill-packs.sh" ] && [ -f "$_PACKS_REG" ]; then
+  . "$SCRIPT_DIR/gstack-skill-packs.sh"
+  _RELINK_PACKS="${GSTACK_SKILL_PACKS:-$("$GSTACK_CONFIG" get skill_packs 2>/dev/null || echo core)}"
+  _RELINK_INCLUDES="${GSTACK_SKILL_INCLUDES:-$("$GSTACK_CONFIG" get skill_includes 2>/dev/null || true)}"
+  gstack_packs_resolve "$_PACKS_REG" "$_RELINK_PACKS" "$_RELINK_INCLUDES" || {
+    echo "gstack-relink: invalid skill_packs/skill_includes; keeping Core-10 default." >&2
+    gstack_packs_resolve "$_PACKS_REG" "core" "" || GSTACK_ENABLED_SKILLS=" office-hours autoplan plan-ceo-review plan-eng-review review qa ship careful freeze unfreeze "
+  }
+fi
 
 # #2569: rendered :user variants (brain-aware blocks) live in an UNTRACKED
 # out-dir instead of the tracked install checkout. When a render exists for a
@@ -88,6 +106,7 @@ RENDER_DIR="${GSTACK_USER_RENDER_DIR:-}"
 # recorded for it in the registry (render contract, #1882).
 if [ -z "$RENDER_DIR" ] && command -v gstack_install_render_for >/dev/null 2>&1; then
   RENDER_DIR="$(gstack_install_render_for claude "$SKILLS_DIR")"
+  [ -z "$RENDER_DIR" ] || GSTACK_USER_RENDER_PER_INSTALL=1
 fi
 RENDER_DIR="${RENDER_DIR:-$GSTACK_STATE_ROOT/render/claude}"
 
@@ -107,7 +126,7 @@ RENDER_DIR="${RENDER_DIR:-$GSTACK_STATE_ROOT/render/claude}"
 # refreshed in place. WEAK (byte-identity with our source, or gen-skill-docs'
 # two-line banner on a real file) proves only that the SKILL.md came from us:
 # it authorizes touching that one file, never deleting the directory, and a
-# differing file is moved to $GSTACK_STATE_ROOT/backups/skills/<ts>/
+# differing file is moved to $GSTACK_STATE_ROOT/backups/skills/<ts>.<random>/
 # before we link over it (a user who started their own skill from a gstack
 # SKILL.md looks exactly like a pre-marker legacy copy).
 #
@@ -231,25 +250,35 @@ _report_foreign() {
 }
 
 # Weakly-proven real files we would otherwise overwrite go here, one summary
-# line at the end. mv, not cp: the link that follows needs the path free.
-BACKUP_ROOT="$GSTACK_STATE_ROOT/backups/skills/$(date +%Y%m%dT%H%M%S)"
+# line at the end. mv, not cp: the link that follows needs the path free. The
+# folder is made on first use with mktemp, so two runs in the same second never
+# share it and one run's backup can't overwrite another's.
+BACKUP_ROOT=""
 BACKED_UP=()
+OLD_BACKED_UP=()
 _backup_skill_md() {
   # Non-zero when the file could NOT be moved: the caller leaves the entry alone.
   local file="$1" name="$2"
+  if [ -z "$BACKUP_ROOT" ]; then
+    mkdir -p "$GSTACK_STATE_ROOT/backups/skills" 2>/dev/null || return 1
+    BACKUP_ROOT="$(mktemp -d "$GSTACK_STATE_ROOT/backups/skills/$(date +%Y%m%dT%H%M%S).XXXXXX" 2>/dev/null)" || return 1
+  fi
   mkdir -p "$BACKUP_ROOT/$name" 2>/dev/null || return 1
   mv -f "$file" "$BACKUP_ROOT/$name/SKILL.md" 2>/dev/null || return 1
-  BACKED_UP+=("$name")
+  if [ "${3:-}" = old ]; then OLD_BACKED_UP+=("$name"); else BACKED_UP+=("$name"); fi
   return 0
 }
 
 # Helper: remove an OLD skill entry from the opposite prefix mode. Only entries
 # we can prove are ours are removed; anything else is reported and kept.
 _cleanup_skill_entry() {
-  local entry="$1" skill="${2:-}" e dest src
+  local entry="$1" skill="${2:-}" whole="${3:-whole}" e dest src
   [ -e "$entry" ] || [ -L "$entry" ] || return 0
-  # Unclaimed dir (no SKILL.md, no marker): nothing of ours to clean.
+  # Unclaimed dir (no SKILL.md, no marker): only our links can be left in it,
+  # such as the sections/ an older cleanup stranded (1.104.0.0, GST-3999).
+  # Those go, and the directory with them when nothing else is left.
   if [ -d "$entry" ] && [ ! -L "$entry" ] && [ ! -e "$entry/SKILL.md" ] && [ ! -L "$entry/SKILL.md" ] && [ ! -f "$entry/.gstack-owned" ]; then
+    if _remove_our_assets "$entry"; then rmdir "$entry" 2>/dev/null || true; fi
     return 0
   fi
   if ! _entry_is_ours "$entry" "$skill"; then
@@ -266,8 +295,9 @@ _cleanup_skill_entry() {
     # the marker (we created the dir) while the skill's source still exists, or
     # a directory holding nothing but links. A retired skill's marked entry
     # takes the path below, so a real SKILL.md is backed up and the user's
-    # files stay.
-    if { [ -f "$entry/.gstack-owned" ] && { [ -z "$skill" ] || [ -f "$src" ]; }; } || { [ -L "$entry/SKILL.md" ] && _dir_only_links "$entry"; }; then
+    # files stay. A third argument other than "whole" (an alias entry, whose
+    # marked directory may still hold the user's files) always takes that path.
+    if { [ "$whole" = whole ] && [ -f "$entry/.gstack-owned" ] && { [ -z "$skill" ] || [ -f "$src" ]; }; } || { [ -L "$entry/SKILL.md" ] && _dir_only_links "$entry"; }; then
       rm -rf "$entry"
     else
       # Otherwise only what is ours goes: the SKILL.md, the marker, and our
@@ -279,21 +309,45 @@ _cleanup_skill_entry() {
       if [ -f "$entry/SKILL.md" ] && [ ! -L "$entry/SKILL.md" ] && [ -n "$skill" ]; then
         if [ ! -f "$src" ] || { ! cmp -s "$entry/SKILL.md" "$src" \
            && ! sed "1,/^---\$/ s/^name:[[:space:]].*/name: ${entry##*/}/" "$src" | cmp -s - "$entry/SKILL.md"; }; then
-          if ! _backup_skill_md "$entry/SKILL.md" "${entry##*/}"; then
+          if ! _backup_skill_md "$entry/SKILL.md" "${entry##*/}" old; then
             echo "  kept ${entry##*/}/SKILL.md: could not back up the customized file — left untouched" >&2
             return 0
           fi
         fi
       fi
       rm -f "$entry/SKILL.md" "$entry/.gstack-owned"
-      for e in "$entry"/* "$entry"/.[!.]* "$entry"/..?*; do
-        [ -L "$e" ] || continue
-        dest="$(_link_target_abs "$e")" || continue
-        if _target_is_ours "$dest"; then rm -f "$e"; fi
-      done
+      if [ -n "$skill" ]; then _remove_our_assets "$entry" "$INSTALL_DIR/$skill" "$RENDER_DIR/$skill" || true; else _remove_our_assets "$entry" || true; fi
       rmdir "$entry" 2>/dev/null || echo "  cleaned ${entry##*/}/SKILL.md (other files in that directory were left in place)"
     fi
   fi
+}
+# _remove_our_assets DIR [SRC_DIR...] — remove the runtime assets gstack put
+# beside a SKILL.md: links resolving into gstack, dangling ones from a removed
+# skill included, and real files byte-identical to the same path under a
+# SRC_DIR (Windows copies). It also looks one level into each real
+# subdirectory such as sections/, never through a linked one, and removes a
+# subdirectory it empties. The user's own files, links and directories stay,
+# an empty one included. Returns 0 only when it removed something.
+_remove_our_assets() {
+  local d="$1" e dest s ours removed=1
+  shift
+  for e in "$d"/* "$d"/.[!.]* "$d"/..?* "$d"/*/* "$d"/*/.[!.]* "$d"/*/..?*; do
+    [ -L "${e%/*}" ] && continue
+    ours=0
+    if [ -L "$e" ]; then
+      dest="$(_link_target_abs "$e")" || continue
+      if _target_is_ours "$dest"; then ours=1; fi
+    elif [ -f "$e" ]; then
+      for s in "$@"; do
+        if cmp -s "$e" "$s/${e#"$d"/}"; then ours=1; break; fi
+      done
+    fi
+    [ "$ours" -eq 1 ] || continue
+    rm -f "$e"
+    removed=0
+    [ "${e%/*}" = "$d" ] || rmdir "${e%/*}" 2>/dev/null || true
+  done
+  return "$removed"
 }
 # _dir_only_links DIR — deleting DIR whole loses no real data: every entry is
 # a symlink or our marker.
@@ -318,7 +372,8 @@ _dir_only_links() {
 # checkout. Only entries that are our links, or directories of nothing but our
 # links, are touched; anything else is the user's and stays.
 _serve_rendered_assets() {
-  local skill="$1" target="$2" asset name t child
+  local skill="$1" target="$2" render="$RENDER_DIR" asset name t child
+  gstack_render_serves "$RENDER_DIR" "$skill" || render=""
   for asset in "$INSTALL_DIR/$skill"/*; do
     [ -e "$asset" ] || continue
     name="${asset##*/}"
@@ -328,24 +383,24 @@ _serve_rendered_assets() {
       _target_is_ours "$(_link_target_abs "$t")" || continue
     elif [ -d "$t" ]; then
       _dir_only_links "$t" || continue
-    else
+    elif [ -e "$t" ]; then
       continue
     fi
-    if [ -d "$asset" ] && [ -d "$RENDER_DIR/$skill/$name" ]; then
+    if [ -n "$render" ] && [ -d "$asset" ] && [ -d "$render/$skill/$name" ]; then
       rm -rf "$t"
       mkdir -p "$t"
       for child in "$asset"/*; do
         [ -e "$child" ] || continue
-        if [ -f "$RENDER_DIR/$skill/$name/${child##*/}" ]; then
-          ln -snf "$RENDER_DIR/$skill/$name/${child##*/}" "$t/${child##*/}"
+        if [ -f "$render/$skill/$name/${child##*/}" ]; then
+          ln -snf "$render/$skill/$name/${child##*/}" "$t/${child##*/}"
         else
           ln -snf "$child" "$t/${child##*/}"
         fi
       done
-    elif [ -f "$asset" ] && [ -f "$RENDER_DIR/$skill/$name" ]; then
+    elif [ -n "$render" ] && [ -f "$asset" ] && [ -f "$render/$skill/$name" ]; then
       rm -rf "$t"
-      ln -snf "$RENDER_DIR/$skill/$name" "$t"
-    elif [ -d "$t" ] && [ ! -L "$t" ] || [ "$(_link_target_abs "$t")" != "$asset" ]; then
+      ln -snf "$render/$skill/$name" "$t"
+    elif { [ ! -e "$t" ] && [ ! -L "$t" ]; } || { [ -d "$t" ] && [ ! -L "$t" ]; } || [ "$(_link_target_abs "$t")" != "$asset" ]; then
       rm -rf "$t"
       ln -snf "$asset" "$t"
     fi
@@ -396,22 +451,47 @@ for skill_dir in "$INSTALL_DIR"/*/; do
   # A directory is a skill iff it carries a SKILL.md (#2263): a name list
   # dropped the real browse skill. Support dirs have no SKILL.md.
   [ -f "$skill_dir/SKILL.md" ] || continue
+  _skip_skill=0
   case "$OFF" in
-    *" ${skill#gstack-} "*)
-      _cleanup_skill_entry "$SKILLS_DIR/$skill" "$skill"
-      case "$skill" in gstack-*) ;; *) _cleanup_skill_entry "$SKILLS_DIR/gstack-$skill" "$skill" ;; esac
-      case "$DISABLED" in *" ${skill#gstack-} "*) DISABLED_COUNT=$((DISABLED_COUNT + 1)) ;; esac
-      continue ;;
+    *" ${skill#gstack-} "*) _skip_skill=1 ;;
   esac
+  if [ "$_skip_skill" -eq 0 ] && [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$skill"; then
+    _skip_skill=1
+  fi
+  if [ "$_skip_skill" -eq 1 ]; then
+    _cleanup_skill_entry "$SKILLS_DIR/$skill" "$skill" files
+    case "$skill" in gstack-*) ;; *) _cleanup_skill_entry "$SKILLS_DIR/gstack-$skill" "$skill" files ;; esac
+    # setup's rewritten-copy alias of this skill goes with it (#4308); the loop
+    # above skips the alias's symlinked source dir, and a checkout made without
+    # symlinks has none. The next ./setup writes it back once the skill is on.
+    # Only the generated SKILL.md goes: an edited one is backed up, and the
+    # user's other files stay.
+    if [ "$skill" = open-gstack-browser ]; then
+      _cleanup_skill_entry "$SKILLS_DIR/connect-chrome" "$skill" files
+      _cleanup_skill_entry "$SKILLS_DIR/gstack-connect-chrome" "$skill" files
+    fi
+    case "$DISABLED" in *" ${skill#gstack-} "*) DISABLED_COUNT=$((DISABLED_COUNT + 1)) ;; esac
+    continue
+  fi
 
-  if [ "$PREFIX" = "true" ]; then
+  # An always-prefixed skill (ship, #4775) takes the prefixed name in both
+  # modes, and its old plain entry goes like any prefixed skill's.
+  if [ "$PREFIX" = "true" ] || case " ${GSTACK_PREFIXED_SKILLS:-} " in *" $skill "*) true ;; *) false ;; esac; then
     # Don't double-prefix directories already named gstack-*
     case "$skill" in
       gstack-*) link_name="$skill" ;;
       *)        link_name="gstack-$skill" ;;
     esac
-    # Remove old flat entry if it exists (and isn't the same as the new link)
-    [ "$link_name" != "$skill" ] && _cleanup_skill_entry "$SKILLS_DIR/$skill" "$skill"
+    # Remove old flat entry if it exists (and isn't the same as the new link).
+    # An always-prefixed skill's migration runs on every short-name upgrade,
+    # so it removes only what is ours and keeps any file the user added.
+    # In short-name mode a plain entry that is not ours is the user's own
+    # skill of that name, not one of ours skipped, so it is left unreported.
+    if [ "$PREFIX" = "true" ]; then
+      [ "$link_name" != "$skill" ] && _cleanup_skill_entry "$SKILLS_DIR/$skill" "$skill"
+    elif _entry_is_ours "$SKILLS_DIR/$skill" "$skill"; then
+      _cleanup_skill_entry "$SKILLS_DIR/$skill" "$skill" files
+    fi
   else
     link_name="$skill"
     # Don't remove gstack-* dirs that are their real name (e.g., gstack-upgrade)
@@ -440,7 +520,7 @@ for skill_dir in "$INSTALL_DIR"/*/; do
   # Create real directory with symlinked SKILL.md (absolute path)
   mkdir -p "$target"
   skill_md_src="$INSTALL_DIR/$skill/SKILL.md"
-  [ -f "$RENDER_DIR/$skill/SKILL.md" ] && skill_md_src="$RENDER_DIR/$skill/SKILL.md"
+  ! gstack_render_serves "$RENDER_DIR" "$skill" || skill_md_src="$RENDER_DIR/$skill/SKILL.md"
   # A real-file SKILL.md we can only WEAKLY prove ours and whose content
   # differs from what we are about to serve is moved aside, not overwritten.
   if [ -f "$target/SKILL.md" ] && [ ! -L "$target/SKILL.md" ] && ! _entry_owned_strongly "$target" \
@@ -461,11 +541,13 @@ for skill_dir in "$INSTALL_DIR"/*/; do
   fi
   SKILL_COUNT=$((SKILL_COUNT + 1))
 done
-# A retired skill whose source is gone (investigate, GST-1717) never reaches
-# the loop above, so its old gstack-owned entries go here, plain and prefixed.
+# A retired skill whose source is gone (investigate, GST-1717; verify, #4593)
+# never reaches the loop above, so its old gstack-owned entries go here, plain
+# and prefixed. "files": a stale render of the retired skill must not pass for
+# live source and let a marked directory be deleted with the user's files in it.
 for skill in ${GSTACK_RETIRED_SKILLS:-}; do
-  _cleanup_skill_entry "$SKILLS_DIR/$skill" "$skill"
-  _cleanup_skill_entry "$SKILLS_DIR/gstack-$skill" "$skill"
+  _cleanup_skill_entry "$SKILLS_DIR/$skill" "$skill" files
+  _cleanup_skill_entry "$SKILLS_DIR/gstack-$skill" "$skill" files
 done
 
 # Patch SKILL.md name: fields to match prefix setting. When a gbrain render
@@ -485,6 +567,8 @@ _ROUTER="$INSTALL_DIR/SKILL.md"
 _GEN_SRC="$(cd "$SCRIPT_DIR/.." && pwd)"
 _PLAN_MODE_ARG=""
 [ "$("$GSTACK_CONFIG" get plan_mode_preamble 2>/dev/null || true)" != off ] || _PLAN_MODE_ARG="--plan-mode=off"
+_OP_LEARN_ARG=""
+[ "$("$GSTACK_CONFIG" get operational_learnings 2>/dev/null || true)" != off ] || _OP_LEARN_ARG="--operational-learnings=off"
 if { [ "$DISABLED" != " " ] || grep -q '^Disabled on this install' "$_ROUTER" 2>/dev/null \
     || [ -n "$_PLAN_MODE_ARG" ] \
     || { grep -q 'PLAN MODE EXCEPTION' "$_ROUTER" 2>/dev/null && ! grep -q '^## Plan Mode Safe Operations' "$_ROUTER" 2>/dev/null; }; } \
@@ -492,7 +576,7 @@ if { [ "$DISABLED" != " " ] || grep -q '^Disabled on this install' "$_ROUTER" 2>
   _ROUTER_TMP="$(mktemp -d "${TMPDIR:-/tmp}/gstack-router.XXXXXX")" || _ROUTER_TMP=""
   _DISABLED_CSV="$(printf '%s' "$DISABLED" | xargs | tr ' ' ',')"
   if [ -n "$_ROUTER_TMP" ] && command -v bun >/dev/null 2>&1 \
-    && (cd "$_GEN_SRC" && bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" run scripts/gen-skill-docs.ts --host claude --out-dir "$_ROUTER_TMP" ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} >/dev/null 2>&1) \
+    && (cd "$_GEN_SRC" && bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" run scripts/gen-skill-docs.ts --host claude --out-dir "$_ROUTER_TMP" ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} >/dev/null 2>&1) \
     && [ -s "$_ROUTER_TMP/SKILL.md" ] && cp "$_ROUTER_TMP/SKILL.md" "$_ROUTER.tmp.$$" && mv "$_ROUTER.tmp.$$" "$_ROUTER"; then
     _link_root_skill_alias
     [ -n "$_DISABLED_CSV" ] && echo "Router: disabled skills left out of $_ROUTER"
@@ -516,6 +600,9 @@ if [ "$DISABLED_COUNT" -gt 0 ]; then
 fi
 if [ ${#BACKED_UP[@]} -gt 0 ]; then
   echo "Moved ${#BACKED_UP[@]} pre-existing SKILL.md file(s) to $BACKUP_ROOT before linking gstack's: ${BACKED_UP[*]}"
+fi
+if [ ${#OLD_BACKED_UP[@]} -gt 0 ]; then
+  echo "Moved ${#OLD_BACKED_UP[@]} SKILL.md file(s) from gstack's old entries to $BACKUP_ROOT, kept because they differ from this version's: ${OLD_BACKED_UP[*]}"
 fi
 if [ ${#FOREIGN_SKIPPED[@]} -gt 0 ]; then
   echo "Skipped ${#FOREIGN_SKIPPED[@]} foreign entr$( [ ${#FOREIGN_SKIPPED[@]} -eq 1 ] && echo y || echo ies) (not gstack-managed, left untouched): ${FOREIGN_SKIPPED[*]}"

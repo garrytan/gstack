@@ -1,0 +1,31 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+/**
+ * gstack-macos-scope — does this change need the macOS named regressions? (GST-4288; docs/pregate.md#macos-scope; logic: lib/macos-scope.ts)
+ *
+ *   gstack-macos-scope --base <ref> [--head <ref>] [--repo <dir>] [--json] [--github-output <file>]
+ *
+ * Compares two commits (CI: --base HEAD^1 --head HEAD on the pull request merge commit); --head defaults to HEAD and must
+ * be the checked-out commit. Prints MACOS_SCOPE: run (...) and exits 0, or MACOS_SCOPE: skip (...) and exits 1.
+ * --github-output appends run_macos=true|false to that file, once; it writes false only for a pull_request event
+ * (GITHUB_EVENT_NAME) the classifier skips, so a push or dispatch run always runs the job.
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { classifyMacosScope } from '../lib/macos-scope';
+
+const args = process.argv.slice(2);
+const flag = (n: string) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
+const base = flag('--base');
+const ghOut = flag('--github-output');
+if (!base || args.includes('--help')) {
+  console.log('usage: gstack-macos-scope --base <ref> [--head <ref>] [--repo <dir>] [--json] [--github-output <file>]');
+  process.exit(base ? 0 : 2);
+}
+const event = process.env.GITHUB_EVENT_NAME;
+const r = ghOut && event !== 'pull_request'
+  ? { run: true, reason: `event ${event || 'unset'}: only a pull_request run may skip the macOS job`, files: 0, tests: [] }
+  : classifyMacosScope({ root: path.resolve(flag('--repo') ?? process.cwd()), base, head: flag('--head') ?? 'HEAD' });
+if (ghOut) fs.appendFileSync(ghOut, `run_macos=${r.run}\n`);
+if (args.includes('--json')) console.log(JSON.stringify(r));
+console.log(`MACOS_SCOPE: ${r.run ? 'run' : 'skip'} (${r.files} file(s); ${r.reason})`);
+process.exit(r.run ? 0 : 1);

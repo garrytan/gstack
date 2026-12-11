@@ -69,6 +69,43 @@ describe.skipIf(process.platform === 'win32')('CI carry clears the remote gate o
     expect(file.verdict).toBe('requires-remote cleared');
   }, 120_000);
 
+  // Value: protects=clear --run (clearByRuns) takes the base-moved rule from its RunCheck, as the lane carry does (GST-3567);
+  //   fails_when=clearByRuns stops forwarding onlyBaseMoved, so pregate refuses a run accept counted; seam=RunCheck.onlyBaseMoved stub
+  test('clear --run counts a pull_request run whose base moved only through the check\'s onlyBaseMoved', async () => {
+    const repo = fixture();
+    const check = runCheck(repo, FREE);
+    const { file } = await carried(repo, check);
+    const head = repo.git('rev-parse', 'HEAD');
+    const tested = repo.git('rev-parse', 'HEAD~1^{tree}');
+    const merge = repo.git('commit-tree', tested, '-p', 'HEAD', '-m', 'test merge');
+    const pr = { ...check, deps: { ...check.deps, run: () => ({ ...check.deps.run(100), event: 'pull_request' }), artifact: () => ({ ...check.deps.artifact(100, 'tested-tree', 1), event: 'pull_request', sha: merge, head_sha: head, tree: tested }) } } as RunCheck;
+    const reopened = { ...file, requires_remote: [{ ...gate(file)!, receipt: null }] };
+    expect(clearDecision(reopened, LANE, { runs: ['100'], evidence: pr }, repo.work)).toMatchObject({ refused: 'PREGATE_RECEIPT_INVALID', message: expect.stringContaining('reason=tree_mismatch') });
+    const calls: string[][] = [];
+    const moved = { ...pr, onlyBaseMoved: (m: string, h: string) => { calls.push([m, h]); return { ok: true as const, base: head }; } } as RunCheck;
+    const d = clearDecision(reopened, LANE, { runs: ['100'], evidence: moved }, repo.work);
+    expect(calls).toEqual([[merge, head]]);
+    expect(d).toMatchObject({ refused: 'PREGATE_RECEIPT_INVALID', message: expect.stringContaining('reason=paid_only') });
+  }, 120_000);
+
+  // Value: protects=a pull_request run whose path-scoped macOS job docs-scope skipped (GST-4288) clears the gate as it carries the lane,
+  //   while the gate inputs match the base; fails_when=clearByRuns or verifyFromRun drops the check's unchanged comparison, so the
+  //   gate stays uncleared (job_skipped) and every path-skipped PR stalls; seam=RunCheck.unchanged stub
+  test('a pull_request run whose skippable job its gate skipped clears the gate only while the gate inputs match the base', async () => {
+    const repo = fixture();
+    const base = runCheck(repo, FREE);
+    const scoped = (unchanged: () => string | null) => ({
+      ...base, unchanged,
+      profiles: { 'ci-reuse/free-tests': { ...PROFILE, jobs: ['unit', 'mac'], skippable: { jobs: ['mac'], gate: 'scope', scripts: [] } } },
+      deps: { ...base.deps, run: () => ({ ...base.deps.run(100), event: 'pull_request' }), artifact: () => ({ ...base.deps.artifact(100, 'tested-tree', 1), event: 'pull_request' }), jobs: () => [{ name: 'unit', conclusion: 'success' }, { name: 'mac', conclusion: 'skipped' }, { name: 'scope', conclusion: 'success' }] },
+    }) as RunCheck;
+    const same = await carried(repo, scoped(() => null));
+    expect([gate(same.file)?.receipt, gate(same.file)?.cleared_by]).toEqual([expect.stringMatching(/^remote-gate tree=.* runs=100\/1 /), 'ci-carry']);
+    const changed = await carried(repo, scoped(() => '.github/workflows/free-tests.yml differs from the base'));
+    expect(gate(changed.file)?.receipt ?? null).toBeNull();
+    expect(changed.progress.join('\n')).toContain('free-tests.yml differs from the base');
+  }, 120_000);
+
   // Value: protects=the carry clears the gate only under clear --run's own checks; fails_when=a run that misses an inventory file clears it
   test('a run that misses a gate inventory file leaves the gate uncleared and says why', async () => {
     const repo = fixture();

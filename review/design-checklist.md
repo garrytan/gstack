@@ -85,7 +85,7 @@ If no frontend files changed: skip silently, no output.
 
 ## Categories
 
-### 1. AI Slop Detection (27 items) — highest priority
+### 1. AI Slop Detection (34 items) — highest priority
 
 These are the telltale signs of AI-generated UI that no designer at a respected studio would ship.
 
@@ -96,6 +96,10 @@ These are the telltale signs of AI-generated UI that no designer at a respected 
 - **[HIGH]** [gradient-text] Emphasis is weight or size. Gradient text is emphasis in a costume. Grep for `background-clip: text` next to a gradient background.
 
 - **[HIGH]** [bounce-easing] Overshoot and bounce curves on UI motion. Exponential ease-out from an already-visible default. Grep transitions and keyframes for cubic-bezier curves with a control point past 1, or `bounce` in animation names.
+
+- **[HIGH]** Ease-in on a menu, button or dialog: it starts slow, so the moment the user is watching lags. Ease-out (a strong curve) to enter and exit, ease-in-out to move on screen. Grep transition and animation values on interactive selectors for the `ease-in` keyword (not `ease-in-out`).
+
+- **[HIGH]** An element that grows out of nothing. Enter from about 95% size with opacity 0; only lines and bars grow from zero. Grep keyframe `from`/`0%` steps and closed or entering states for `scale(0)` or `scale: 0`.
 
 - **[HIGH]** [dark-glow] Glowing edges on dark surfaces: look number two. Depth has an offset; a zero-offset colored halo is decoration. Grep `box-shadow` for a zero x/y offset with a large blur and a saturated color.
 
@@ -116,6 +120,14 @@ These are the telltale signs of AI-generated UI that no designer at a respected 
 - **[MEDIUM]** [overused-font] A training-data default as the display voice means you stopped looking. As body or UI on an Operate or Read surface, several of these are fine. Say which and why. Grep `font-family` for a listed face as the first face on display selectors (h1, h2, .hero, .display). Faces: Inter, Roboto, Arial, Helvetica, Open Sans, Lato, Montserrat, Poppins, Space Grotesk, Space Mono, Fraunces, Playfair Display, Cormorant, Lora, Crimson, Newsreader, Syne, IBM Plex Sans, IBM Plex Serif, DM Sans, DM Serif, Outfit, Plus Jakarta Sans, Instrument Sans, Geist.
 
 - **[MEDIUM]** [pulsing-dot] A small circle pulsing forever next to "Live" or "Online". Motion that says nothing new after the first loop. Grep for infinite keyframe animations on small round elements.
+
+- **[MEDIUM]** A popover, menu, dropdown or tooltip that scales from its own center instead of the control that opened it. Set transform-origin at the trigger; modals stay centered. Grep popover, menu, dropdown and tooltip rules that animate scale for a missing or `center` transform-origin.
+
+- **[MEDIUM]** Keyframe animations on toasts, toggles or anything a user can fire twice in a second: a second trigger restarts from zero. Use transitions (or a spring) so motion retargets from where it is. Grep `animation` declarations on toast, toggle, switch, checkbox and counter selectors.
+
+- **[MEDIUM]** Hover rules that move an element outside `@media (hover: hover) and (pointer: fine)`: a tap on a touch screen fires them and they stick. Grep `:hover` rules that set transform, translate, scale or rotate and sit under no hover or pointer media query.
+
+- **[MEDIUM]** A button, menu, tab or tooltip transition longer than 300ms. Controls answer in 150 to 250ms; dialogs, drawers, sheets and toasts may take longer. Grep transition and animation durations above 300ms on button, menu, dropdown, tab, tooltip and :hover selectors.
 
 - **[MEDIUM]** [kicker-above-heading] A kicker above a heading is the strongest default there is: the heading carries its own weight, so delete the label. If the user wants it anyway, comply and say the tradeoff once. Look for a short uppercase, tracked element immediately before an h1 or h2.
 
@@ -142,6 +154,8 @@ These are the telltale signs of AI-generated UI that no designer at a respected 
 - **[LOW]** Decorative blobs, floating circles, wavy SVG dividers (if a section feels empty, it needs better content, not decoration).
 
 - **[LOW]** Cookie-cutter section rhythm (hero → 3 features → testimonials → pricing → CTA, every section same height).
+
+- **[LOW]** An open or close animation on something used many times a day or opened from the keyboard (a command palette, a shortcut menu, list navigation). Make it instant. Grep command-palette, shortcut and keydown-opened components for enter or exit animations.
 
 ### 2. Typography (4 items)
 

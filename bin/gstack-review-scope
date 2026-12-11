@@ -16,7 +16,7 @@
  * passes and prints the REVIEW_LOOP line the ship receipt carries.
  * Logic: lib/review-scope.ts.
  */
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from '../lib/spawn-sync';
 const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ');
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -27,8 +27,8 @@ import { resultLineWithDocs } from '../lib/result-codes';
 import { runScriptSync } from '../lib/script-invocation';
 import { isUnavailable, loadPolicyFromBase, policyUnavailableLine, resolveBaseBranch } from '../lib/ship-policy';
 import {
-  deferredRecord, ledgerPass, parseFixTrailers, parseHunks, renderDeferredSection, reviewLoopLine, scopeFindings, scopeLine, summarizeReviewLoop,
-  REVIEW_SCOPE_POLICIES, type DeferredRecord, type ReviewScopePolicy, type ScopeFinding, type ScopedFinding,
+  deferredRecord, intersectHunks, ledgerPass, parseFixTrailers, parseHunks, renderDeferredSection, reviewLoopLine, rowTime, scopeFindings, scopeLine, summarizeReviewLoop,
+  FIX_CHECK_SKILL, REVIEW_SCOPE_POLICIES, type DeferredRecord, type ReviewScopePolicy, type ScopeFinding, type ScopedFinding,
 } from '../lib/review-scope';
 import { ledgerBlockers, type LedgerBlocker } from '../lib/review-ledger';
 
@@ -146,7 +146,11 @@ function cmdClassify(rest: string[], json: boolean): number {
     if (!ancestor.ok) return refuse('classify', 'REVIEW_SCOPE_RANGE', `--range-base ${rangeBase.slice(0, 12)} is not an ancestor of HEAD (rewritten history? start a full pass)`);
     const range = diffHunkLines(rangeBase, repoRoot);
     if (!range.ok) return refuse('classify', 'REVIEW_SCOPE_RANGE', `git diff ${rangeBase.slice(0, 12)} failed: ${range.err}`);
-    rangeHunks = parseHunks(range.out, untracked);
+    const baseMerged = spawnSync('git', ['merge-base', '--is-ancestor', mergeBase.out.trim(), rangeBase], { cwd: repoRoot, encoding: 'utf8', timeout: 60_000 }).status === 1;
+    if (baseMerged) process.stderr.write(`RANGE_BASE_MOVED: ${rangeBase.slice(0, 12)} predates a merge of ${baseRef} (merge base now ${mergeBase.out.trim().slice(0, 12)}), so in the files that merge changed the fix range keeps only lines the PR itself changed\n`);
+    const before = baseMerged ? git(['merge-base', baseRef, rangeBase], repoRoot) : undefined;
+    const brought = before?.ok ? git(['-c', 'core.quotePath=false', 'diff', '--name-only', '--no-renames', before.out.trim(), mergeBase.out.trim()], repoRoot) : undefined;
+    rangeHunks = baseMerged ? intersectHunks(parseHunks(range.out, untracked), diffHunks, brought?.ok ? new Set(brought.out.split('\n').filter(Boolean)) : undefined) : parseHunks(range.out, untracked);
   }
   const scoped = scopeFindings(findings, { policy, pass, diffHunks, rangeHunks });
   const line = scopeLine(policy, pass, scoped);
@@ -217,12 +221,23 @@ function cmdSummary(rest: string[], json: boolean): number {
   const log = spawnSync('git', ['log', '--first-parent', '--no-merges', `--since=${since}`, '--format=%H%x00%(trailers:key=Review-Finding,valueonly,separator=%x1f)%x1e', 'HEAD'], { encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
   if (log.status !== 0) return refuse('summary', 'REVIEW_SCOPE_INPUT', `git log for Review-Finding trailers failed: ${(log.stderr ?? '').trim().split('\n')[0] ?? ''}`);
   const trailers = log.stdout.split('\x1e').flatMap(rec => { const [sha, values] = rec.trim().split('\0'); return sha && values ? parseFixTrailers(sha, values.split('\x1f').map(v => v.trim()).filter(Boolean)) : []; });
-  const summary = summarizeReviewLoop(rows, since, ledgers, files.map(f => ledgerPass(f, keyOf(f))), trailers);
+  const ledgerPasses = files.map(f => ledgerPass(f, keyOf(f)));
+  const summary = summarizeReviewLoop(rows, since, ledgers, ledgerPasses, trailers);
   for (const u of summary.unbound ?? []) process.stderr.write(`REVIEW_SCOPE_UNBOUND: ${clean(String(u))}\n`);
+  // HARN-109: readers that ran with no row of this run behind them leave gstack-review-read at NO_REVIEWS, so a stop, a grant or finish cannot bind them.
+  const sinceMs = Date.parse(since);
+  const logged = rows.filter(r => r?.via === 'ship' && rowTime(r) >= sinceMs);
+  const passRows = logged.filter(r => r.skill === 'review');
+  const fixCheckRows = new Set(logged.filter(r => r.skill === FIX_CHECK_SKILL).map(r => JSON.stringify([r.pass ?? null, r.commit_full ?? r.commit ?? '', r.review_binding?.started_at ?? r.timestamp ?? '', (Array.isArray(r.findings) ? r.findings : []).map((f: any) => f?.ledger_id ?? f?.fingerprint ?? '').sort()])));
+  const ran = ledgerPasses.filter(p => !(p.started < sinceMs));
+  const fixCheckLedgers = ran.filter(p => p.fixCheck);
+  const unloggedPasses = !logged.length ? ran.filter(p => !p.fixCheck) : ran.filter(p => !p.fixCheck && !p.targetedOnly && /^p\d+$/.test(p.name ?? '') && !passRows.some(r => `p${r.pass}` === p.name));
+  const unlogged = [...unloggedPasses, ...(fixCheckLedgers.length > fixCheckRows.size ? fixCheckLedgers : [])];
+  if (unlogged.length) process.stderr.write(`REVIEW_ROWS_MISSING: ${unloggedPasses.length ? 'readers ran' : 'a fix-check reader ran'} (ledger ${unlogged.map(p => p.name).join(', ')}) with no ${!logged.length ? 'review-log' : unloggedPasses.length ? 'review' : 'review-fix-check'} row from this run since ${since}: Step 9.4's persistence never ran for ${unlogged.length === 1 ? 'it' : 'them'}, so a stop, a fix-check grant or finish cannot bind ${unlogged.length === 1 ? 'it' : 'them'}; log each pass and fix-check with gstack-review-log --start/--finish, and never hand-run a reader\n`);
   for (const v of summary.voided ?? []) process.stderr.write(`REVIEW_SCOPE_VOIDED: ${clean(String(v))}\n`);
   const line = reviewLoopLine(summary);
-  // A /ship invocation always runs Step 9 once; zero matching rows means the wrong --since or a review log written elsewhere, never a loop to record.
-  if (summary.passes === 0) return refuse('summary', 'REVIEW_SCOPE_INPUT', `no review-log row of this branch is a via:ship review at or after ${since}; check REVIEW_SINCE (${line})`);
+  // A /ship invocation always runs Step 9 once, or, answering a stop with a fix-check grant, only that fix-check (GST-2968); no row at all means the wrong --since or a review log written elsewhere, never a loop to record.
+  if (summary.passes === 0 && !summary.fix_checks) return refuse('summary', 'REVIEW_SCOPE_INPUT', `no review-log row of this branch is a via:ship review at or after ${since}; check REVIEW_SINCE (${line})`);
   process.stderr.write(line + '\n');
   const out = flag(rest, '--out');
   if (out) fs.writeFileSync(out, JSON.stringify(summary) + '\n');

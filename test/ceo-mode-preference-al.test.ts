@@ -8,19 +8,27 @@ import {CARVE_GUARDS} from './helpers/carve-guards';
 const root=path.resolve(import.meta.dir,'..');
 const temp=fs.mkdtempSync(path.join(os.tmpdir(),'gstack-ceo-mode-preference-'));
 function section(s:string){
- const match=s.match(/^### 0[A-Z]\. Mode Selection\n([\s\S]*?)(?=^### |$(?![\s\S]))/m);
+ const matches=[...s.matchAll(/^### 0[A-Z]\. Mode Selection\n([\s\S]*?)(?=^### |$(?![\s\S]))/gm)];
+ const match=matches.at(-1);
  if(!match)throw new Error('CEO Mode Selection section missing');
  return match[1]!;
 }
 const rendered=new Map<string,string>();
+let renderedDefaultClaude='';
 const env=(state:string)=>({...process.env,GSTACK_HOME:state,GSTACK_STATE_ROOT:state});
 beforeAll(()=>{
+ const state=path.join(temp,'render-state');
  for(const host of ['claude','codex']){
-  const out=path.join(temp,host),state=path.join(temp,'render-state');
-  const result=spawnSync(process.execPath,['run','scripts/gen-skill-docs.ts','--host',host,'--out-dir',out],{cwd:root,env:env(state),encoding:'utf8',timeout:120_000});
+  const out=path.join(temp,host);
+  const result=spawnSync(process.execPath,['run','scripts/gen-skill-docs.ts','--host',host,'--loadout','full','--out-dir',out],{cwd:root,env:env(state),encoding:'utf8',timeout:120_000});
   if(result.status!==0)throw new Error(result.stderr||result.stdout);
-  rendered.set(host,fs.readFileSync(path.join(out,host==='claude'?'plan-ceo-review':'.agents/skills/gstack-plan-ceo-review','SKILL.md'),'utf8'));
+  const dir=path.join(out,host==='claude'?'plan-ceo-review':'.agents/skills/gstack-plan-ceo-review');
+  rendered.set(host,fs.readFileSync(path.join(dir,'SKILL.md'),'utf8')+'\n'+fs.readFileSync(path.join(dir,'sections/review-sections.md'),'utf8'));
  }
+ const defOut=path.join(temp,'claude-default');
+ const defRes=spawnSync(process.execPath,['run','scripts/gen-skill-docs.ts','--host','claude','--out-dir',defOut],{cwd:root,env:env(state),encoding:'utf8',timeout:120_000});
+ if(defRes.status!==0)throw new Error(defRes.stderr||defRes.stdout);
+ renderedDefaultClaude=fs.readFileSync(path.join(defOut,'plan-ceo-review','SKILL.md'),'utf8');
 },120_000);
 afterAll(()=>fs.rmSync(temp,{recursive:true,force:true}));
 function modeId(document:string){
@@ -51,7 +59,7 @@ function checkWithPreference(host:string,preference?:string,writeId?:string){
  expect(result.status).toBe(0);return {id,result,run};
 }
 test('source and both isolated host renders bind the shared check, marker and log to the registered mode identity',()=>{
- const source=fs.readFileSync(path.join(root,'plan-ceo-review/SKILL.md.tmpl'),'utf8');
+ const source=fs.readFileSync(path.join(root,'plan-ceo-review/sections/review-sections.md.tmpl'),'utf8');
  for(const document of [source,...rendered.values()]){
   const id=modeId(document),s=section(document);
   expect(getQuestion(id)).toMatchObject({id:'plan-ceo-review-mode',skill:'plan-ceo-review',category:'routing',door_type:'two-way'});
@@ -132,8 +140,8 @@ test('only an explicit user selection or enabled successful mode check bypasses 
 test('rendered mode contract stays within the existing canonical skeleton cap',()=>{
  // --out-dir changes section-link roots only. Undo that output-location
  // substitution before measuring the same canonical bytes as parity-suite.
- const out=path.join(temp,'claude').replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
- const canonical=rendered.get('claude')!.replace(new RegExp(out+'/([^\\s)`"\'*]+/sections/)','g'),(_m,p1)=>'~/.claude/skills/gstack/'+p1);
+ const out=path.join(temp,'claude-default').replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+ const canonical=renderedDefaultClaude.replace(new RegExp(out+'/([^\\s)`"\'*]+/sections/)','g'),(_m,p1)=>'~/.claude/skills/gstack/'+p1);
  const cap=Object.values(CARVE_GUARDS).find(g=>g.skill==='plan-ceo-review')!.maxSkeletonBytes;
  expect(Buffer.byteLength(canonical)).toBeLessThanOrEqual(cap);
 });

@@ -251,9 +251,11 @@ export async function runPlanSkillCounting(opts: PlanSkillCountingOptions): Prom
       permissionMode: 'plan',
       cwd: fixture.cwd,
       // Stop new output at the work cutoff so screen drain cannot consume
-      // the reserve while the CLI continues streaming.
+      // the reserve while the CLI continues streaming; preserve the full
+      // budget deadline for close()'s SIGINT/SIGKILL exit waits.
       timeoutMs: Math.max(1, remainingWork(run)),
       screenDeadlineAt: workDeadline,
+      cleanupDeadlineAt: budgetStarted + timeoutMs,
       env: { ...opts.env, ...fixture.env,
         // The renderer may cd into its artifact directory before starting the daemon.
         ...(opts.bindDesignBoardState ? { DESIGN_DAEMON_STATE_FILE: path.join(fixture.cwd, '.gstack', 'design.json') } : {}),

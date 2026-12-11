@@ -28,6 +28,7 @@ import { ensureProjectProfile } from './chromium-profiles';
 import { launchWithXProtectHeal } from './xprotect-heal';
 import { explainSandboxFailure, sandboxBlockedByHost, shouldEnableChromiumSandbox } from './chromium-sandbox';
 import { DIRECT_PROXY_ARG, forcesDirect } from './proxy-config';
+import { assertPublicOnlyLaunch, WEBRTC_PROXIED_ONLY_ARG } from './public-only';
 import { readPidStartTime, shouldSpawnXvfb, spawnFreeXvfb, xvfbInstallHint, type XvfbHandle } from './xvfb';
 import { withCdpSession } from './cdp-bridge';
 import { applyDevice } from './device-emulation';
@@ -56,6 +57,24 @@ export function headlessGpuArgs(platform: string, env: NodeJS.ProcessEnv): strin
     '--disable-gpu-compositing',
     '--disable-gpu-watchdog',
   ];
+}
+
+/**
+ * Silent-by-default audio for automated headless browser runs: Chromium can
+ * still open host audio streams in headless mode unless `--mute-audio` is
+ * passed, causing unattended QA and visual checks to play sound on host
+ * speakers. Set `GSTACK_BROWSE_AUDIO=1` (or `true`/`on`) to opt out when
+ * explicitly testing audio playback. Deliberately NOT in
+ * `buildGStackLaunchArgs`: interactive headed / GStack Browser sessions keep
+ * audio enabled.
+ */
+export function headlessAudioEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const v = (env.GSTACK_BROWSE_AUDIO || '').trim().toLowerCase();
+  return v === '1' || v === 'true' || v === 'on';
+}
+
+export function headlessAudioArgs(env: NodeJS.ProcessEnv = process.env): string[] {
+  return headlessAudioEnabled(env) ? [] : ['--mute-audio'];
 }
 
 /**
@@ -345,6 +364,10 @@ export class BrowserManager {
   // points this at the local bridge (socks5://127.0.0.1:<bridgePort>); for
   // HTTP/HTTPS or unauth SOCKS5, it's the upstream URL directly.
   private proxyConfig: { server: string; bypass?: string; username?: string; password?: string } | null = null;
+  /** Public-only mode (#4812): the guard's (or trusted upstream's) proxy server, or null when off. */
+  private publicOnlyServer: string | null = null;
+  /** Public-only with the guard as Chromium's proxy (a SOCKS5 server there is always the guard), not a trusted HTTP(S) upstream. */
+  private publicOnlyGuarded = false;
   private pages: Map<number, Page> = new Map();
   private tabSessions: Map<number, TabSession> = new Map();
   private activeTabId: number = 0;
@@ -575,8 +598,11 @@ export class BrowserManager {
       path.resolve(__dirname, '..', '..', 'extension'),
       // Global gstack install
       path.join(process.env.HOME || '', '.claude', 'skills', 'gstack', 'extension'),
-      // Git repo root (detected via BROWSE_STATE_FILE location)
+      // Git repo root (detected via BROWSE_PROJECT_DIR or BROWSE_STATE_FILE location)
       (() => {
+        if (process.env.BROWSE_PROJECT_DIR) {
+          return path.join(process.env.BROWSE_PROJECT_DIR, '.claude', 'skills', 'gstack', 'extension');
+        }
         const stateFile = process.env.BROWSE_STATE_FILE || '';
         if (stateFile) {
           const repoRoot = path.resolve(path.dirname(stateFile), '..');
@@ -608,6 +634,19 @@ export class BrowserManager {
   }
 
   /**
+   * Public-only mode (#4812): pin the proxy server.ts just set as the only
+   * one every later launch may use (proxyLaunchArgs checks it).
+   */
+  setPublicOnly(): void {
+    this.publicOnlyServer = this.proxyConfig?.server ?? null;
+    this.publicOnlyGuarded = this.publicOnlyServer?.startsWith('socks5://') ?? false;
+  }
+
+  isPublicOnly(): boolean {
+    return this.publicOnlyServer !== null;
+  }
+
+  /**
    * Playwright passes a configured proxy explicitly as --proxy-server, so only
    * a session browse resolved to direct was exposed: `BROWSE_PROXY_URL=direct`
    * on a machine with HTTPS_PROXY set still routed every `goto` through that
@@ -616,6 +655,10 @@ export class BrowserManager {
    * would otherwise pick a proxy browse did not resolve (forcesDirect).
    */
   private proxyLaunchArgs(): string[] {
+    if (this.publicOnlyServer !== null) {
+      assertPublicOnlyLaunch(this.proxyConfig, this.publicOnlyServer);
+      return [WEBRTC_PROXIED_ONLY_ARG];
+    }
     return !this.proxyConfig && forcesDirect(process.env) ? [DIRECT_PROXY_ARG] : [];
   }
 
@@ -674,6 +717,9 @@ export class BrowserManager {
 
     // #2709: headless-only GPU flags; headed/GBrowser sessions keep the GPU.
     launchArgs.push(...headlessGpuArgs(process.platform, process.env));
+    // Keep automated headless runs silent by default (GSTACK_BROWSE_AUDIO=1 opts out).
+    const audioEnabled = headlessAudioEnabled(process.env);
+    launchArgs.push(...headlessAudioArgs(process.env));
 
     const contextOptions: BrowserContextOptions = {
       viewport: { width: this.currentViewport.width, height: this.currentViewport.height },
@@ -738,6 +784,9 @@ export class BrowserManager {
       // namespaces that aren't available.
       chromiumSandbox: shouldEnableChromiumSandbox(),
       ...(launchArgs.length > 0 ? { args: launchArgs } : {}),
+      // Playwright injects --mute-audio into its headless defaults, so opt-in
+      // playback must filter it out in addition to omitting gstack's own flag.
+      ...(audioEnabled ? { ignoreDefaultArgs: ['--mute-audio'] } : {}),
       ...(executablePath ? { executablePath } : {}),
       ...(this.proxyConfig ? { proxy: this.proxyConfig } : {}),
     }), { usesCustomExecutable: Boolean(executablePath) }).catch(nameCustomChromium).catch(explainSandboxFailure);
@@ -1918,6 +1967,7 @@ export class BrowserManager {
    */
   async restoreState(state: BrowserState): Promise<void> {
     if (!this.context) throw new Error('Browser not launched');
+    const startup = new Set(this.context.pages());
 
     // Restore cookies
     if (state.cookies.length > 0) {
@@ -1995,6 +2045,13 @@ export class BrowserManager {
 
     // If no pages were saved, create a blank one
     if (this.pages.size === 0) await this.newTab();
+
+    // A new persistent context (the headed handoff window) opens a blank tab of
+    // its own that no saved page maps to; close it, and only it (#4323).
+    const tracked = new Set(this.pages.values());
+    for (const stray of startup) {
+      if (!tracked.has(stray) && stray.url() === 'about:blank') await stray.close().catch(() => {});
+    }
     this.activeTabId = activeId ?? [...this.pages.keys()][0];
     const scope = this.tabScope.getStore();
     if (scope && !this.pages.has(this.resolveScopeTab(scope))) scope.tabId = scope.picked = this.activeTabId;
@@ -2153,6 +2210,7 @@ export class BrowserManager {
    *   If step 2 fails → return error, headless browser untouched
    */
   async handoff(message: string): Promise<string> {
+    if (this.publicOnlyServer !== null) throw new Error("public-only mode cannot hand off to the headed browser yet. fix: run 'browse disconnect' and start browse without --public-only or BROWSE_PUBLIC_ONLY to hand off");
     if (this.handoffPending) return this.handoffPending;
     this.handoffPending = this.promoteToHeaded(message);
     try { return await this.handoffPending; }
@@ -2364,7 +2422,7 @@ export class BrowserManager {
   }
 
   getFailureHint(): string | null {
-    if (this.consecutiveFailures >= 3 && !this.isHeaded) {
+    if (this.consecutiveFailures >= 3 && !this.isHeaded && this.publicOnlyServer === null) {
       return `HINT: ${this.consecutiveFailures} consecutive failures. Consider using 'handoff' to let the user help.`;
     }
     return null;
@@ -2398,6 +2456,7 @@ export class BrowserManager {
     this.navigationGuards.set(page, guard);
     page.on('request', (req) => {
       if (!req.isNavigationRequest()) return;
+      if (this.publicOnlyGuarded && req.frame() !== page.mainFrame()) return; // #4812: the guard refuses a frame's connection; blanking the tab would let any page hide itself
       const check: Promise<void> = blockedNavigationReason(req.url()).then(async (reason) => {
         if (!reason || page.isClosed()) return;
         guard.blocked = reason;

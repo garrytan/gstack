@@ -14,8 +14,8 @@ const readShip = () => readWorkflowExcerpt('ship/SKILL.md', '# Ship:', '## Impor
 const readTemplate = (name: string) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
 const reviewTemplate = readTemplate('ship/sections/review-army.md.tmpl');
 const coverageTemplate = readTemplate('ship/sections/test-coverage.md.tmpl');
-const entryTemplate = readTemplate('ship/SKILL.md.tmpl');
-const controlTemplate = between(entryTemplate, '### Ship control flow', '{{SECTION_INDEX:ship}}');
+const entryTemplate = readTemplate('ship/SKILL.md.tmpl') + '\n' + readTemplate('ship/sections/preflight.md.tmpl') + '\n' + readTemplate('ship/sections/release-prep.md.tmpl') + '\n' + readTemplate('ship/sections/verify-and-push.md.tmpl');
+const controlTemplate = between(readTemplate('ship/sections/preflight.md.tmpl'), '### Ship control flow', '{{BASE_BRANCH_DETECT}}');
 const entry = compact(entryTemplate);
 const reviewFlow = compact(reviewTemplate);
 const finalGate = compact(controlTemplate + between(entryTemplate, '## Step 16:', '## Step 17:'));
@@ -39,7 +39,7 @@ test('ship reports QA in the PR template headings, not a second combined report'
 
 test('the invocation record keeps state tokens and scoped start markers', () => {
   expectTokens(entry, ['**invocation record**', '`BUMP_LEVEL`', 'Steps 1–21', '11.5', '14.5'], 'ship entry');
-  const state = compact(between(entryTemplate, '### Keep state', '{{SECTION_INDEX:ship}}'));
+  const state = compact(between(entryTemplate, '### Keep state', '{{BASE_BRANCH_DETECT}}'));
   expectTokens(state, ['`gstack-review-log --start`', '`REVIEW_START`', '`PASS_START`', '`DESIGN_START`', '`gstack-wtree`'], 'ship state');
   expectMentions(entry, [['never', 'token']], 'ship entry');
 });
@@ -98,7 +98,7 @@ test.each(ALL_HOST_CONFIGS.map(({ name }) => name))('%s: ship adversarial approv
 test('outside challenge availability keeps the review gates and fix limit', () => {
   const adversarial = compact(readTemplate('ship/sections/adversarial.md'));
   expectTokens(adversarial, ['P0/P1', "Step 9's three-cycle fix limit"], 'ship adversarial section');
-  const standaloneReview = readTemplate('review/sections/adversarial.md');
+  const standaloneReview = readTemplate('review/sections/edge-case-audit.md');
   expectTokens(standaloneReview, ['Step 5 Fix-First'], 'review adversarial section');
   expectAbsent(standaloneReview, ['Step 11'], 'review adversarial section');
 });
@@ -124,7 +124,7 @@ test('distribution setup detects new targets and never invents credentials', () 
 test('ambiguous Apple targets and merge conflicts stop for AskUserQuestion', () => {
   const apple = compact(between(entryTemplate, '## Step 0.9:', '## Step 1:'));
   expectTokens(apple, ['`Package.swift`', 'AskUserQuestion'], 'ship Step 0.9');
-  const merge = compact(between(entryTemplate, '## Step 3:', '{{SECTION:tests}}'));
+  const merge = compact(readTemplate('ship/sections/preflight.md.tmpl').split('## Step 3:')[1]!);
   expectTokens(merge, ['AskUserQuestion'], 'ship Step 3');
   expectMentions(merge, [['conflict', 'stop']], 'ship Step 3');
 });
@@ -166,7 +166,7 @@ test('late verified outputs are committed before push, without tags', () => {
   expectOrdered(compact(between(entryTemplate, '### 5. Report, then push', '## Step 17:')), [/commit/i, 'continue to Step 17'], 'ship Step 16.5');
   expectMentions(entry, [['not', 'git tag']], 'ship entry');
   expectOrdered(pushFlow, ['**Non-fast-forward push:**', '**Authentication, hook or network failure:**'], 'ship Step 17');
-  expectTokens(pushFlow, ['`ALREADY_PUSHED`'], 'ship Step 17');
+  expectTokens(pushFlow, ['`already_pushed`', '`PUSH: pushed|already_pushed|failed …`'], 'ship Step 17');
 });
 
 test('Step 18 resolves open PR state before preparing the title file Step 19 posts', () => {
@@ -218,12 +218,12 @@ test('a repository without a version source or CHANGELOG ships with one skipped 
 
 test('Step 14.5 runs the doc caps before the verification gate and records the audit for the receipt, with the owner exception shape (E11)', () => {
   // The caps come from origin/<base>'s policy (a branch cannot raise its own cap), and the per-invocation record is cleared before the first launch.
-  expectOrdered(docsTemplate, ['rm -f .gstack/tmp/docs-audit.json', '### Continue or recover', 'gstack-ship-receipt docs-caps --base <base>', 'never the\nbranch\'s copy', '`DOCS_CAP: <path> <bytes>/<max> ok|over`', 'write the receipt\'s record to `.gstack/tmp/docs-audit.json`', '## Blocked recovery'], 'ship documentation section');
+  expectOrdered(docsTemplate, ['rm .gstack/tmp/docs-audit.json 2>/dev/null || true', '### Continue or recover', 'gstack-ship-receipt docs-caps --base <base>', 'never the\nbranch\'s copy', '`DOCS_CAP: <path> <bytes>/<max> ok|over`', 'write the receipt\'s record to `.gstack/tmp/docs-audit.json`', '## Blocked recovery'], 'ship documentation section');
   expectAbsent(docsTemplate, ['docs-caps --policy .gstack/ship-policy.json'], 'ship documentation section cap source');
   expectTokens(docs, ['`DOCS_CAP: none declared`', '"status":"updated|current"', '"status":"blocked"', '"exception":{"accepted_by"', '`DOCS_AUDIT_BLOCKED`', 'An unattended run has no owner to accept: it stops here.'], 'ship documentation section');
   const compose = between(prTemplate, 'Handoff record first', '**Existing open PR/MR**');
   expectTokens(compose, ['--docs @.gstack/tmp/docs-audit.json', '`DOCS_AUDIT_BLOCKED`'], 'ship pr-body receipt write');
-  expectTokens(compact(between(prTemplate, '## Documentation', '## Test plan')), ['`Documentation exception: accepted by <accepted_by> <date> via <via>: <reason>`'], 'ship pr-body Documentation');
+  expectTokens(compact(between(prTemplate, '## Documentation', '## Tests')), ['`Documentation exception: accepted by <accepted_by> <date> via <via>: <reason>`'], 'ship pr-body Documentation');
 });
 
 test('Step 9.4 applies the cap before any edit, names its scratch files under .gstack/tmp/, logs Step 11 late defers, and hands reviewers the range from pass 2 (PR 1 review notes)', () => {

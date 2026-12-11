@@ -91,7 +91,7 @@ jobs:
         if: env.TRUNK_API_TOKEN != ''
         timeout-minutes: 3
         continue-on-error: true
-        uses: trunk-io/dynamic-ci@5bcddbf3615c2b032c21eed1b514c91164bda4a8 # v0.1.7
+        uses: trunk-io/dynamic-ci@4b18b7fc95c1ebbdb6474c7268a62030538be8ef # v0.1.13
         env:
           TRUNK_DISABLE_TELEMETRY: 'true'
         with:
@@ -114,8 +114,8 @@ jobs:
     # superseded screen, whose slices plan nothing.
     needs: [route]
     if: github.actor != 'dependabot[bot]' && needs.route.outputs.superseded != 'true'
-    runs-on: ubicloud-standard-8
-    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     permissions:
       contents: read
       packages: write
@@ -136,7 +136,7 @@ jobs:
         # overwrites /workspace and node_modules comes from the lockfile.
         run: echo "tag=${{ env.IMAGE }}:${{ hashFiles('.github/docker/Dockerfile.ci', 'bun.lock', 'patches/**') }}" >> "$GITHUB_OUTPUT"
 
-      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -236,7 +236,7 @@ jobs:
         run: |
           base="${BASE_SHA:-origin/${DEFAULT_BRANCH}}"
           ref="$base" file=.gstack/ship-policy.json policy=null
-          read_failed() { echo "::error::cannot read ${file} at ${ref}. $1 ($(git --version)). Fix: see docs/troubleshooting.md#history-read-failed (HISTORY_READ_FAILED)" >&2; exit 1; }
+          read_failed() { echo "::error::cannot read ${file} at ${ref}. $1 ($(git --version)). Fix: see crew/docs/troubleshooting.md#history-read-failed (HISTORY_READ_FAILED)" >&2; exit 1; }
           listed=$(git ls-tree --full-tree "$ref" -- "$file") || read_failed "git ls-tree failed"
           if [ -n "$listed" ]; then
             for try in 1 2 3; do
@@ -569,7 +569,7 @@ jobs:
   # deterministically; fork work gets real coverage via a trusted base-repo
   # branch (see CLAUDE.md's garrytan-agents workflow).
   plan-slices:
-    runs-on: ubicloud-standard-8
+    runs-on: ubuntu-24.04
     needs: [readiness, recover-receipts, route]
     # !cancelled(): plans even when readiness or recovery was skipped (dispatch, evals-fresh) or recovery failed (reuse is then off); a superseded run, or a head whose readiness failed (Free Tests red), plans nothing.
     # The route job must have named a planned mode: pr-summary (a PR push under a train policy) and bisect plan nothing here, and neither does a refused dispatch.
@@ -1475,7 +1475,7 @@ jobs:
   # checkout, no bun install — only downloaded artifacts, jq, and gh. See the
   # trust-boundary note on slices-report.
   slices-comment:
-    runs-on: ubicloud-standard-2
+    runs-on: ubuntu-24.04
     needs: slices-report
     # A dispatched screen comments on its PR too (screen_pr was validated by the route job, or nothing ran).
     if: ${{ !cancelled() && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || inputs.screen_pr != '') && needs.slices-report.result != 'skipped' }}

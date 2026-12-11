@@ -9,8 +9,9 @@ answer does.
 
 | Source | Type | Where | Sensitivity |
 |---|---|---|---|
-| Claude Code session JSONL | `transcript` | `~/.claude/projects/*/` | High — full conversations including tool I/O |
-| Codex CLI session JSONL | `transcript` | `~/.codex/sessions/YYYY/MM/DD/` | High |
+| Claude Code session JSONL | `transcript` | `${CLAUDE_CONFIG_DIR:-~/.claude}/projects/*/` | High — full conversations including tool I/O |
+| Codex CLI session JSONL | `transcript` | `${CODEX_HOME:-~/.codex}/sessions/YYYY/MM/DD/` | High |
+| Gemini CLI session JSONL / JSON | `transcript` | `${GEMINI_CONFIG_DIR:-${GEMINI_CLI_HOME:-~}/.gemini}/tmp/*/chats/` | High |
 | Cursor session SQLite (V1.0.1) | `transcript` | `~/Library/Application Support/Cursor/` | Same — deferred V1.0.1 |
 | Eureka log | `eureka` | `~/.gstack/analytics/eureka.jsonl` | Medium — your insights, often non-secret |
 | Project learnings | `learning` | `~/.gstack/projects/<slug>/learnings.jsonl` | Medium |
@@ -35,8 +36,11 @@ key, optionally narrowed by the `transcript_repos` allowlist:
 | `off` | No transcripts; other memory still syncs |
 | `recent+repos`, `all+repos`, `new@…+repos` | The same window, only for the repos in `transcript_repos`. gstack adds and removes `+repos` itself. |
 
-Both sources are covered: Claude Code sessions (`~/.claude/projects/`) and
-Codex sessions (`~/.codex/sessions/`), from every project on this machine
+All three sources are covered: Claude Code sessions (`~/.claude/projects/`, or
+`$CLAUDE_CONFIG_DIR/projects/` when that is set), Codex sessions
+(`~/.codex/sessions/`, or `$CODEX_HOME/sessions/` when that is set), and Gemini CLI
+sessions (`~/.gemini/tmp/*/chats/`, or under `$GEMINI_CONFIG_DIR` / `$GEMINI_CLI_HOME/.gemini`
+when set), from every project on this machine
 that your per-remote trust policy allows, not only the current repo. Pages go
 to your brain: the local engine (PGLite or Supabase) in local-stdio mode, or
 the artifacts repo the remote brain pulls from in remote-http mode.
@@ -261,8 +265,10 @@ replaceable from disk on each Mac.
 
 ## How the agent uses it
 
-At every gstack skill start, the preamble runs
-`gstack-brain-context-load` which:
+When a skill that declares `gbrain.context_queries` starts (`/office-hours`,
+`/plan-ceo-review`, `/design-shotgun`, `/design-consultation`, `/retro`) in a
+repo whose gbrain policy is not `deny`, the preamble runs
+`gstack-brain-context-load`, which:
 
 1. Reads the active skill's `gbrain.context_queries:` frontmatter
 2. Dispatches each query to gbrain (vector / list / filesystem)

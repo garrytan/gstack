@@ -71,7 +71,7 @@ describe('agent-ready error contract reaches every DX reviewer', () => {
       expect(text.includes('"dimension_scores":{"getting_started":N'), path).toBe(true);
       expect(text.includes('rubric changed, not comparable'), path).toBe(true);
     }
-    expect(read('autoplan/SKILL.md').includes(`"unresolved":N,"dx_rubric":"${DX_ERROR_RUBRIC}","via":"autoplan"`)).toBe(true);
+    expect(read('autoplan/sections/gate-and-completion.md').includes(`"unresolved":N,"dx_rubric":"${DX_ERROR_RUBRIC}","via":"autoplan"`)).toBe(true);
   });
 
   test('no DX consumer keeps the old error formula', () => {

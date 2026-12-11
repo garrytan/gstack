@@ -13,6 +13,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { runGeneration } from '../scripts/gen-skill-docs';
+import { selectModules } from '../scripts/modules';
 import { readSkillEffective } from './helpers/skill-startup';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -24,9 +25,14 @@ let skills: string[];
 
 beforeAll(async () => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-plan-mode-gen-'));
+  const fullMod = selectModules({ loadout: 'full' });
   const on = await runGeneration({ host: 'claude', outputRoot: path.join(tmp, 'on'), contentLinkRoot: null });
+  const fullOn = await runGeneration({ host: 'claude', outputRoot: path.join(tmp, 'full-on'), contentLinkRoot: null, modules: fullMod });
+  const fullOff = await runGeneration({ host: 'claude', outputRoot: path.join(tmp, 'full-off'), contentLinkRoot: null, modules: fullMod, planMode: false });
   const off = await runGeneration({ host: 'claude', outputRoot: path.join(tmp, 'off'), contentLinkRoot: null, planMode: false });
   expect(on.exitCode).toBe(0);
+  expect(fullOn.exitCode).toBe(0);
+  expect(fullOff.exitCode).toBe(0);
   expect(off.exitCode).toBe(0);
   skills = on.artifacts.filter(a => a.kind === 'skill').map(a => a.relativePath);
 });
@@ -60,22 +66,24 @@ describe('gen-skill-docs --plan-mode=off (claude host)', () => {
     for (const rel of skills) expect(read(path.join(tmp, 'on'), rel), rel).toBe(read(ROOT, rel));
   });
 
-  test('off drops exactly the two plan-mode sections and leaves other skills untouched', () => {
+  test('off drops exactly the two plan-mode sections on --loadout full, and default lean already omits them', () => {
     let stripped = 0;
     for (const rel of skills) {
       const committed = effective(ROOT, rel);
-      const off = effective(path.join(tmp, 'off'), rel);
-      expect(off, rel).not.toContain(SAFE);
-      expect(off, rel).not.toContain('## Skill Invocation During Plan Mode');
-      if (!committed.includes(SAFE)) {
-        expect(off, rel).toBe(committed);
+      expect(committed, rel).not.toContain(SAFE);
+      const fullOn = effective(path.join(tmp, 'full-on'), rel);
+      const fullOff = effective(path.join(tmp, 'full-off'), rel);
+      expect(fullOff, rel).not.toContain(SAFE);
+      expect(fullOff, rel).not.toContain('## Skill Invocation During Plan Mode');
+      if (!fullOn.includes(SAFE)) {
+        expect(fullOff, rel).toBe(fullOn);
         continue;
       }
-      expect(apart(off), rel).toEqual(apart(withoutPlanMode(committed)));
+      expect(apart(fullOff), rel).toEqual(apart(withoutPlanMode(fullOn)));
       stripped++;
     }
     expect(stripped).toBeGreaterThan(40);
-    expect(read(path.join(tmp, 'off'), 'SKILL.md')).toContain('PLAN MODE EXCEPTION');
+    expect(read(path.join(tmp, 'full-off'), 'SKILL.md')).toContain('PLAN MODE EXCEPTION');
   });
 
   test('the CLI flag parses: --plan-mode=off renders without the sections, an unknown value is refused', () => {

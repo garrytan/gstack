@@ -15,6 +15,9 @@
 #   - ~/.gstack/.git doesn't exist (feature not initialized)
 #   - <file-path> matches a line in ~/.gstack/.brain-skip.txt
 #
+# Refuses (exit 1, nothing queued) a <file-path> with an empty, "." or ".."
+# component, such as projects//timeline.jsonl from an empty project slug.
+#
 # Env:
 #   GSTACK_HOME — override ~/.gstack state directory (aligns with writers).
 #                 Tests use GSTACK_HOME=/tmp/test-$$ for isolation.
@@ -32,12 +35,29 @@ set -uo pipefail
 FILE="${1:-}"
 [ -z "$FILE" ] && exit 0
 
+# A path with an empty, "." or ".." component (projects//timeline.jsonl from an
+# empty project slug, #4445) names a file git stages under another spelling,
+# and the drain refuses that batch. Refuse it here instead of spooling it.
+case "/$FILE/" in
+  *//*|*/./*|*/../*)
+    echo "gstack-brain-enqueue: refusing malformed path '$FILE' (empty, '.' or '..' component; an empty project slug?); nothing queued" >&2
+    exit 1
+    ;;
+esac
+
 # Plan B1: an unattended session never spools for cross-machine sync, whatever
 # the inherited mode; every writer (timeline, decision, learnings, review log)
 # is covered here, at the one entrypoint, instead of per caller.
 [ "${GSTACK_SESSION_KIND:-}" = "unattended" ] && exit 0
 
-. "$(dirname "$0")/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $(dirname "$0")/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
+_be_self="$0"
+case "${OSTYPE:-}" in msys*|cygwin*) _be_self="${_be_self//\\//}" ;; esac
+case "$_be_self" in [A-Za-z]:\\*) _be_self="${_be_self//\\//}" ;; esac
+case "$_be_self" in
+  */*) _BE_BIN_REL="${_be_self%/*}"; [ -n "$_BE_BIN_REL" ] || _BE_BIN_REL="/" ;;
+  *)   _BE_BIN_REL="." ;;
+esac
+. "$_BE_BIN_REL/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $_BE_BIN_REL/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
 gstack_state_root_select
 GSTACK_HOME="$_gstack_sr_root"
 SPOOL="$GSTACK_HOME/.brain-queue.d"
@@ -46,9 +66,9 @@ SKIP_FILE="$GSTACK_HOME/.brain-skip.txt"
 # Fast exits: no git repo, no sync.
 [ ! -d "$GSTACK_HOME/.git" ] && exit 0
 
-# Check sync mode. off → silent no-op.
-SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
-MODE=$("$SCRIPT_DIR/gstack-config" get artifacts_sync_mode 2>/dev/null || echo off)
+# Check sync mode. off → silent no-op (zero subprocesses via state-root.sh).
+gstack_config_select artifacts_sync_mode
+MODE="${_gstack_cfg_value:-off}"
 [ "$MODE" = "off" ] && exit 0
 
 # User-maintained skip list (for secret-scan false positives).

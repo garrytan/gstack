@@ -33,7 +33,7 @@ describe.skipIf(process.platform === 'win32')('./setup with plan_mode_preamble',
     const skills = join(f.home, '.claude/skills');
     const committedSkill = readSkillStartup(join(ROOT, 'autoplan/SKILL.md'));
     const committedRouter = readFileSync(join(ROOT, 'SKILL.md'), 'utf8');
-    expect(committedSkill).toContain(SAFE);
+    expect(committedSkill).not.toContain(SAFE);
 
     expect(config(f, src, 'set', 'plan_mode_preamble', 'off').status).toBe(0);
     const off = setup(f, src);

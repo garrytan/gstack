@@ -4,47 +4,14 @@
   "version": 1,
   "note": "PASSIVE registry (v2 plan T9 / CM2). Fields are IDs, file paths, human titles, and human-readable trigger text ONLY. The skeleton's decision-tree prose is the ONLY place that decides WHEN to read a section; required section reads are checked by test/carve-section-loading-qa.test.ts. No machine predicate here — see docs/designs/v2_PLAN.md:663.",
   "sections": [
-    {
-      "id": "scope",
-      "file": "scope.md",
-      "title": "Surface selection and safe probe authority",
-      "trigger": "setting up or probing a target, unless this invocation already established its surfaces and isolation"
-    },
-    {
-      "id": "browser-setup",
-      "file": "browser-setup.md",
-      "title": "Browser-only setup",
-      "trigger": "setting up an explicitly selected browser surface; never for functional-only targets"
-    },
-    {
-      "id": "exploratory",
-      "file": "exploratory.md",
-      "title": "Shared exploratory QA",
-      "trigger": "running the selected target's QA baseline and exploratory probes, with caller-owned authority"
-    },
-    {
-      "id": "system-functional",
-      "file": "system-functional.md",
-      "title": "Native functional contracts and evidence",
-      "trigger": "probing a selected API, CLI, job, worker or webhook surface with repository-supported tools"
-    },
-    {
-      "id": "browser-verify",
-      "file": "browser-verify.md",
-      "title": "Browser-only repair verification",
-      "trigger": "rechecking a reproduced browser defect after repair; never for a functional-only repair"
-    },
-    {
-      "id": "test-bootstrap",
-      "file": "test-bootstrap.md",
-      "title": "Test Framework Bootstrap",
-      "trigger": "checking the browser target's test framework during Setup; never for functional-only targets — ecosystem detection, authorized bootstrap, CI pipeline and first tests"
-    },
-    {
-      "id": "qa-patterns",
-      "file": "qa-patterns.md",
-      "title": "Core QA patterns — modes, Phases 1-6 workflow, health rubric, framework guidance, testing rules",
-      "trigger": "running the QA baseline (Phases 1-6) — mode selection (Diff-aware/Full/Quick/Regression), the phase-by-phase browser workflow, the Health Score Rubric, framework-specific guidance, and the browser-testing Important Rules"
-    }
+    { "id": "scope", "file": "scope.md", "title": "Scope", "trigger": "scope" },
+    { "id": "browser-setup", "file": "browser-setup.md", "title": "Browser setup", "trigger": "setup" },
+    { "id": "exploratory", "file": "exploratory.md", "title": "Exploratory QA", "trigger": "probes" },
+    { "id": "system-functional", "file": "system-functional.md", "title": "Functional QA", "trigger": "functional" },
+    { "id": "browser-verify", "file": "browser-verify.md", "title": "Browser verify", "trigger": "recheck" },
+    { "id": "test-bootstrap", "file": "test-bootstrap.md", "title": "Test bootstrap", "trigger": "bootstrap" },
+    { "id": "qa-patterns", "file": "qa-patterns.md", "title": "Browser patterns", "trigger": "browser" },
+    { "id": "worst-case", "file": "worst-case.md", "title": "Worst-case pass", "trigger": "running a worst-case data pass" },
+    { "id": "fix-loop-and-report", "file": "fix-loop-and-report.md", "title": "Fix & report", "trigger": "test plan, fix/report" }
   ]
 }

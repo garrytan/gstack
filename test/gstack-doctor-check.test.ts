@@ -30,6 +30,9 @@ describe('gstack-doctor --check', () => {
       ['codex', 'global', '-', dest, path.join(dest, 'gstack'), f.root, VERSION, 'true', 'committed', '2026-10-07T00:00:00Z'].join('\t') + '\n');
     fs.mkdirSync(path.join(dest, 'gstack'), { recursive: true });
     write(path.join(dest, 'gstack-review/SKILL.md'), `---\nname: gstack-review\n---\n# Review\n${patch ? '\n## Model-Specific Behavioral Patch (gpt-6-astra)\n' : ''}`);
+    for (const skill of ['gstack-office-hours', 'gstack-autoplan', 'gstack-qa', 'gstack-browse', 'gstack-health', 'gstack-ship']) {
+      write(path.join(dest, skill, 'SKILL.md'), `---\nname: ${skill}\n---\n# ${skill}\n`);
+    }
     return dest;
   };
   const installPlaywrightStub = (f: Fixture, launches: boolean) => write(path.join(f.root, 'node_modules/playwright/index.js'),
@@ -52,7 +55,6 @@ describe('gstack-doctor --check', () => {
     expect(r.rows.patch.status).toBe('PASS');
     expect(r.rows['codex-cli'].status).toBe('PASS');
     expect(r.rows.browser).toEqual({ status: 'SKIP', rest: '(lazy; gstack-browser-ensure installs on first use)' });
-    expect(r.rows.cso.status).toBe('SKIP');
     expect(r.trailer).toBe(`gstack: ok ${VERSION} for=installed-hosts:claude,codex`);
     expect(r.trailers).toBe(1);
     expect(r.rows.runtime.rest).toContain('floor 1.3.3, supported minimum 1.4.2');
@@ -103,6 +105,23 @@ describe('gstack-doctor --check', () => {
     write(path.join(dest, 'gstack-review/sections/preamble.md'), '# gstack shared preamble 0123456789ab\n\n## Model-Specific Behavioral Patch (gpt-6-astra)\n');
     const r = row(f, ['--for', 'autoplan']);
     expect(r.rows.patch, r.out).toEqual({ status: 'PASS', rest: 'gpt-6-astra (gstack-review/sections/preamble.md)' });
+  });
+
+  test('--for review: unpinned lean Codex default PASSes patch, while an explicit model pin without patch FAILs', () => {
+    const f = makeFixture();
+    const dest = installCodex(f, false);
+    write(path.join(dest, 'gstack-review/sections/preamble.md'), '# gstack shared preamble 0123456789ab\n\nFull: $GSTACK_ROOT/references/preamble-full.md\n');
+    const unpinned = row(f, ['--for', 'review'], { GSTACK_CODEX_MODEL: '', CODEX_HOME: path.join(f.home, '.codex-empty') });
+    expect(unpinned.status, unpinned.out).toBe(0);
+    expect(unpinned.rows.patch).toEqual({ status: 'PASS', rest: 'lean default (gstack-review/sections/preamble.md)' });
+    const envPinned = row(f, ['--for', 'review'], { GSTACK_CODEX_MODEL: 'gpt-6.2-astra' });
+    expect(envPinned.status).toBe(1);
+    expect(envPinned.rows.patch.status).toBe('FAIL');
+    const cfgHome = path.join(f.home, '.codex-pinned');
+    write(path.join(cfgHome, 'config.toml'), 'model = "gpt-6.2-sol"\n');
+    const tomlPinned = row(f, ['--for', 'review'], { GSTACK_CODEX_MODEL: '', CODEX_HOME: cfgHome });
+    expect(tomlPinned.status).toBe(1);
+    expect(tomlPinned.rows.patch.status).toBe('FAIL');
   });
 
   test('an empty installed-host set is never ok: claude is required and FAILs', () => {
@@ -323,16 +342,6 @@ describe('gstack-doctor --check', () => {
     expect(row(f, ['--for', 'autoplan']).rows.browser.status).toBe('SKIP');
   });
 
-  test('cso: optional by default (SKIP, never silent), required by --for cso', () => {
-    const f = makeFixture();
-    expect(row(f, []).rows.cso).toEqual({ status: 'SKIP', rest: '(optional; toolchain absent or helper not built)' });
-    const r = row(f, ['--for', 'cso']);
-    expect(r.rows.cso.status).toBe('FAIL');
-    expect(r.trailer).toBe('gstack: fail cso');
-    for (const name of ['gstack-cso-launcher', 'gstack-cso-core']) write(path.join(f.root, 'bin', name + EXE), '#!/bin/sh\necho cso\n', 0o755);
-    expect(row(f, ['--for', 'cso']).rows.cso.status).toBe('PASS');
-  });
-
   test('state root: GSTACK_EPHEMERAL=1 reports durable=no in --check (PASS) and warns in the dashboard', () => {
     const f = makeFixture();
     const r = row(f, [], { GSTACK_EPHEMERAL: '1' });
@@ -359,7 +368,7 @@ describe('gstack-doctor --check', () => {
     expect(json.ok).toBe(false);
     expect(json.failed).toEqual(['runtime']);
     expect(json.required).toEqual(['claude', 'codex', 'patch', 'runtime', 'pins', 'state-root', 'privacy', 'cores', 'revision', 'floor', 'wrapper']);
-    expect(json.rows.map((x: { id: string }) => x.id)).toEqual(['claude', 'codex', 'patch', 'codex-cli', 'browse-bundle', 'browser', 'cso', 'helpers', 'runtime', 'pins', 'state-root', 'privacy', 'cores', 'revision', 'floor', 'wrapper']);
+    expect(json.rows.map((x: { id: string }) => x.id)).toEqual(['claude', 'codex', 'patch', 'codex-cli', 'browse-bundle', 'browser', 'helpers', 'runtime', 'pins', 'state-root', 'privacy', 'cores', 'revision', 'floor', 'wrapper']);
     const runtime = json.rows.find((x: { id: string }) => x.id === 'runtime');
     expect(runtime.status).toBe('FAIL');
     expect(runtime.code).toBe('RUNTIME_BELOW_MINIMUM');
@@ -370,6 +379,37 @@ describe('gstack-doctor --check', () => {
     const ok = JSON.parse(doctor(f, ['--json']).out.trim());
     expect(ok.ok).toBe(true);
     expect(ok.trailer).toBe(`gstack: ok ${VERSION} for=installed-hosts:claude,codex`);
+  });
+
+  test('--for <niche-skill> fails when the host lacks the requested skill even if office-hours is disabled', () => {
+    const f = makeFixture();
+    const claudeDest = path.join(f.home, '.claude/skills');
+    // Simulate a current Core install with office-hours disabled and retro/document-release absent.
+    fs.rmSync(path.join(claudeDest, 'office-hours'), { recursive: true, force: true });
+    const missingRetro = row(f, ['--for', 'retro']);
+    expect(missingRetro.status).toBe(1);
+    expect(missingRetro.rows.claude.status).toBe('FAIL');
+    expect(missingRetro.rows.claude.rest).toContain("missing skill 'retro'");
+    expect(missingRetro.rows.claude.rest).toContain('--include retro');
+
+    const missingDoc = row(f, ['--for', 'document-release']);
+    expect(missingDoc.status).toBe(1);
+    expect(missingDoc.rows.claude.status).toBe('FAIL');
+    expect(missingDoc.rows.claude.rest).toContain("missing skill 'document-release'");
+    expect(missingDoc.rows.claude.rest).toContain('--include document-release');
+    write(path.join(claudeDest, 'document-release/SKILL.md'), '---\nname: document-release\n---\n');
+    const present = row(f, ['--for', 'document-release']);
+    expect(present.status, present.out).toBe(0);
+    expect(present.rows.claude.status).toBe('PASS');
+    // Host-skipped skills (codex on Codex, claude-code on Claude) and connect-chrome alias pass on full installs.
+    installCodex(f);
+    write(path.join(claudeDest, 'codex/SKILL.md'), '---\nname: codex\n---\n');
+    const codexCheck = row(f, ['--for', 'codex']);
+    expect(codexCheck.rows.codex.status, codexCheck.out).toBe('PASS');
+    write(path.join(claudeDest, 'open-gstack-browser/SKILL.md'), '---\nname: open-gstack-browser\n---\n');
+    const chromeCheck = row(f, ['--for', 'connect-chrome']);
+    expect(chromeCheck.rows.claude.status, chromeCheck.out).toBe('PASS');
+    expect(chromeCheck.rows.codex.status, chromeCheck.out).toBe('PASS');
   });
 
   test('usage: --for with --require, an unknown skill or component, and a flag without a value exit 2', () => {

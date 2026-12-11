@@ -103,12 +103,56 @@ import { skillCensus } from './helpers/skill-census';
  * New-skill ratchet: previous ceiling 1,423 + ceil(115 / 4) = 1,452
  * token-equivalents (5,808 bytes), leaving 11 bytes. Existing descriptions
  * are unchanged.
+ *   ref     GST-2774 when-to-use clause on base 0326b14 (2026-11-14)
+ *   result  every trimmed Claude description keeps a when-to-use clause of at
+ *           most 64 chars (its triggers list, else its "Use when" sentence;
+ *           scripts/gen-skill-docs.ts buildTrimmedDescription), and /review,
+ *           /plan-eng-review and the root router reworded their leads;
+ *           measured 9,173 bytes = 2,294 token-equivalents, then 9,160
+ *           bytes = 2,290 after /ship's list dropped "deploy this" (it
+ *           belongs to /land-and-deploy). Deliberate
+ *           growth, not a new skill: in GSTA-558's trials Opus 5.5 skipped
+ *           /review on "review my changes" (0 of 3, 3 of 3 with the full
+ *           text) and loaded no planning skill on "plan this feature" (0 of 9).
+ * GST-3654 (2026-11-24, Garry "Do it" on B1): /ship is listed as /gstack-ship,
+ *           because Claude Code keeps the name ship for its own built-in
+ *           (#4775); measured 2,292 (9,165 bytes), was 2,290.
+ * digital-twin (2026-12-02): new opt-in /digital-twin skill in dev-tools pack
+ *           adds 169 bytes (name 12 + trimmed description 157); measured
+ *           9,240 bytes = 2,310 token-equivalents across 62 authored skills.
+ * digital-twin trigger sharpening (2026-12-03): rewrote opt-in /digital-twin
+ *           catalog lead to an action-oriented "Use when..." trigger (+48 B on
+ *           digital-twin only; +0 B on Core-10 default installs); measured
+ *           9,288 bytes = 2,322 token-equivalents across 62 authored skills.
+ * 160-char description cap (#5041, 2026-12-03): tightened all 15 shipped skill
+ *           descriptions over 160 chars to <=160 chars (collapsed whitespace),
+ *           lowered CATALOG_DESCRIPTION_MAX to 160, and switched frontmatter
+ *           parsing to Bun.YAML.parse (fixing block-scalar | measurement for
+ *           eval-plan); measured 8,702 bytes = 2,176 token-equivalents across
+ *           62 authored skills + root router (Core-10 + upgrade: 1,534 -> 1,469 B).
+ * ci-audit (2026-12-04): new opt-in /ci-audit skill in ops pack adds 161 bytes
+ *           (name 8 + trimmed description 153; +0 B on Core-10 default installs);
+ *           measured 8,857 bytes = 2,215 token-equivalents across 63 authored
+ *           skills + root router.
+ * port (2026-12-05): new opt-in /port skill in dev-tools pack adds 136 bytes
+ *           (name 4 + collapsed description 132; +0 B on Core-10 default installs);
+ *           measured 8,993 bytes = 2,249 token-equivalents across 64 authored
+ *           skills + root router.
+ * design-taste (2026-12-06): new opt-in /design-taste skill in design pack adds
+ *           149 bytes (name 12 + collapsed description 137; +0 B on Core-10
+ *           default installs); measured 9,142 bytes = 2,286 token-equivalents
+ *           across 65 authored skills + root router.
+ * New ceiling: 2,286 token-equivalents (9,144 bytes), leaving 2 bytes.
  */
-const CATALOG_BUDGET_TOKEN_EQUIVALENTS = 1_452;
+const CATALOG_BUDGET_TOKEN_EQUIVALENTS = 2_286;
 
-// Largest today: design-consultation at 229 bytes. A description that needs
-// more than 260 bytes is a body paragraph, not a catalog entry.
+// Largest today: design-consultation at 177 bytes (name + description). A
+// description that needs more than 260 bytes is a body paragraph, not a catalog entry.
 const PER_SKILL_BYTE_CAP = 260;
+
+// Claude Code truncates skill descriptions over 160 characters (collapsed
+// whitespace) in its skill listing when the listing budget is tight (#5041).
+const PER_SKILL_DESCRIPTION_CHAR_CAP = 160;
 
 const RATCHET_PROTOCOL =
   'Adding a skill? Re-measure with: bun test test/catalog-budget.test.ts ' +
@@ -120,13 +164,13 @@ const RATCHET_PROTOCOL =
 const ROOT = join(import.meta.dir, '..');
 
 function parseFrontmatter(body: string): { name: string; description: string } {
-  const name = body.match(/^name:\s*(.+)$/m)?.[1]?.trim() ?? '';
-  // Folded block scalar (description: >-) with two-space-indented continuation
-  // lines, falling back to a single-line description.
-  const folded = body.match(/^description:\s*>-?\r?\n((?:  .*\r?\n)+)/m)?.[1];
-  const description = folded
-    ? folded.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).join(' ')
-    : body.match(/^description:\s*(?!>-?\s*$)(.+)$/m)?.[1]?.trim() ?? '';
+  const match = body.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (!match) return { name: '', description: '' };
+  const parsed = Bun.YAML.parse(match[1]) as Record<string, unknown> | null;
+  const name = typeof parsed?.name === 'string' ? parsed.name.trim() : '';
+  const description = typeof parsed?.description === 'string'
+    ? parsed.description.replace(/\s+/g, ' ').trim()
+    : '';
   return { name, description };
 }
 
@@ -186,6 +230,16 @@ describe('catalog discovery-surface budget', () => {
           `per-skill cap. ${RATCHET_PROTOCOL}`
       ).toBeLessThanOrEqual(PER_SKILL_BYTE_CAP);
     }
+  });
+
+  test(`every shipped skill description stays within ${PER_SKILL_DESCRIPTION_CHAR_CAP} characters`, () => {
+    const offenders = catalogEntries()
+      .filter((entry) => entry.description.length > PER_SKILL_DESCRIPTION_CHAR_CAP)
+      .map((entry) => `${entry.skill}: ${entry.description.length} chars (+${entry.description.length - PER_SKILL_DESCRIPTION_CHAR_CAP})`);
+    expect(
+      offenders,
+      `Skill descriptions over ${PER_SKILL_DESCRIPTION_CHAR_CAP} chars (collapsed whitespace) truncate in Claude Code's skill listing:\n  ${offenders.join('\n  ')}\nEdit the skill's SKILL.md.tmpl and run bun run gen:skill-docs.`,
+    ).toEqual([]);
   });
 
   test('every skill has a non-empty description', () => {

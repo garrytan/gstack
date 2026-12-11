@@ -8,12 +8,12 @@ import { ALL_HOST_CONFIGS } from '../hosts';
 import { generateAutoplanReviewFile } from '../scripts/resolvers/composition';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 import { E2E_TOUCHFILES } from './helpers/touchfiles';
-import { RETIRED_SKILLS } from '../scripts/discover-skills';
+import { AUTOPLAN_SIBLING_METHODOLOGIES } from '../scripts/discover-skills';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const REVIEWS = ['plan-ceo-review', 'plan-design-review', 'plan-devex-review', 'plan-eng-review'];
-/** External hosts: a retired review ships beside gstack-autoplan/SKILL.md as <review>.md (GST-1698). */
-const externalRef = (review: string) => RETIRED_SKILLS.includes(review) ? `${review}.md` : `../gstack-${review}/SKILL.md`;
+/** External hosts: /autoplan reads a sibling methodology beside gstack-autoplan/SKILL.md as <review>.md (GST-1698). */
+const externalRef = (review: string) => AUTOPLAN_SIBLING_METHODOLOGIES.includes(review) ? `${review}.md` : `../gstack-${review}/SKILL.md`;
 let owned: string;
 let rendered: string;
 
@@ -71,15 +71,15 @@ describe('autoplan reads installed host methodology', () => {
       const generatedRoot = host.name === 'claude' ? rendered : path.join(rendered, host.hostSubdir, 'skills');
       const entryName = host.name === 'claude' ? 'autoplan' : 'gstack-autoplan';
       const generatedEntry = path.join(generatedRoot, entryName, 'SKILL.md');
-      const body = fs.readFileSync(generatedEntry, 'utf8');
+      const body = fs.readFileSync(generatedEntry, 'utf8') + '\n' + fs.readFileSync(path.join(generatedRoot, entryName, 'sections', 'intake-and-preflight.md'), 'utf8');
       if (host.name === 'claude') {
         for (const review of REVIEWS) expect(body).toContain(`~/.claude/skills/gstack/${review}/SKILL.md`);
       } else {
         // Read the path actually emitted in the entrypoint. Resolving it from
         // the installed entrypoint works for copied installs and symlinked ones.
         const refs = [...body.matchAll(/`(\.\.\/gstack-plan-[a-z-]+\/SKILL\.md)`/g)].map(match => match[1]!);
-        expect([...new Set(refs)].sort()).toEqual(REVIEWS.filter(name => !RETIRED_SKILLS.includes(name)).map(externalRef).sort());
-        for (const name of REVIEWS.filter(review => RETIRED_SKILLS.includes(review))) {
+        expect([...new Set(refs)].sort()).toEqual(REVIEWS.filter(name => !AUTOPLAN_SIBLING_METHODOLOGIES.includes(name)).map(externalRef).sort());
+        for (const name of REVIEWS.filter(review => AUTOPLAN_SIBLING_METHODOLOGIES.includes(review))) {
           expect(body).toContain(`the file \`${name}.md\` in the installed \`/autoplan\` SKILL.md directory`);
           expect(body).not.toContain(`gstack-${name}/SKILL.md`);
         }
@@ -107,13 +107,11 @@ describe('autoplan reads installed host methodology', () => {
           expect(loaded).toBe(fs.readFileSync(generatedReview, 'utf8'));
           expect(loaded).not.toContain('STALE FOREIGN HARNESS SKILL');
           // C4: a carved review (every host's plan-ceo-review; Claude's four) keeps its body in sections/.
-          const sectionSource = path.join(generatedRoot, reviewName, 'sections/review-sections.md');
+          const sectionSource = path.join(path.dirname(generatedReview), 'sections/review-sections.md');
           const carved = fs.existsSync(sectionSource);
           if (host.name === 'codex') expect(loaded + (carved ? fs.readFileSync(sectionSource, 'utf8') : '')).toContain('"outside_provider":"claude-code"');
           const phase = review === 'plan-devex-review' ? 'dx' : review.split('-')[1]!;
-          const phaseBody = host.name === 'claude'
-            ? fs.readFileSync(path.join(generatedRoot, 'autoplan', 'sections', `${phase}-phase.md`), 'utf8')
-            : body;
+          const phaseBody = fs.readFileSync(path.join(generatedRoot, entryName, 'sections', `${phase}-phase.md`), 'utf8');
           const directive = phaseBody.split('\n').find(line => line.startsWith('Before dispatch, Read ')
             && (line.includes(`methodology ${phase} `) || line.includes(`/${review}/SKILL.md`) || line.includes(`/gstack-${review}/SKILL.md`)));
           expect(directive).toBeDefined();

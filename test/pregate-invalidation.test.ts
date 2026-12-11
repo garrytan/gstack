@@ -9,6 +9,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
+import { CHECK_IDS } from '../lib/pregate/index';
 import { cleanup, commit, makeFixtureRepo, runBin, write, type FixtureRepo } from './helpers/pregate-fixture';
 
 const repos: FixtureRepo[] = [];
@@ -29,7 +30,7 @@ describe('pregate invalidation', () => {
     const ok = receipt(repo);
     expect(ok.status).toBe(EXIT.ok);
     const parsed = JSON.parse(ok.out);
-    expect(parsed.pregate).toMatch(/^pass @[0-9a-f]{12} \(8 checks, current for [0-9a-f]{12}\)$/);
+    expect(parsed.pregate).toMatch(new RegExp(`^pass @[0-9a-f]{12} \\(${CHECK_IDS.length} checks, current for [0-9a-f]{12}\\)$`));
     expect(parsed.requires_remote).toBeUndefined();
     expect(Object.keys(parsed).indexOf('pregate')).toBeGreaterThan(Object.keys(parsed).indexOf('history') < 0 ? Object.keys(parsed).indexOf('session_kind') : Object.keys(parsed).indexOf('history'));
     // The stamp (or any edit) after the run moves the tree: the record is no longer evidence.
@@ -120,5 +121,11 @@ describe('pregate invalidation', () => {
     expect(JSON.parse(fs.readFileSync(outFile(repo), 'utf8')).tree).toBe(tree);
     expect(fs.existsSync(path.join(blocked, 'root'))).toBe(false);
     expect(fs.readFileSync(mirror, 'utf8')).toBe(cleared);
+
+    // --no-mirror writes pregate.json locally without touching the shared by-tree mirror
+    fs.rmSync(mirror, { force: true });
+    const noMirror = runBin(repo, 'gstack-pregate', ['run', '--base', 'main', '--allow-repo-commands', '--no-mirror']);
+    expect(noMirror.status, noMirror.out + noMirror.err).toBe(EXIT.ok);
+    expect(fs.existsSync(mirror)).toBe(false);
   }, 120_000);
 });

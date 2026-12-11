@@ -1,11 +1,11 @@
 # The pre-gate: generated files, cheap checks, issue links
 
-`/ship` Step 5 opens with `gstack-pregate`: the free checks that catch what the
+`/gstack-ship` Step 5 opens with `gstack-pregate`: the free checks that catch what the
 multi-agent wave kept paying remote gates to find (stale generated files, a
 scratch script at the repo root, a nightly-only test still asserting an old
 constant, a Windows-only change merged with its lane unrun, a `| tail`-hidden
-failure). Plan: `docs/designs/MULTI_AGENT_WAVE_2026_10_10.md` C4, C6, C8.
-Result codes: [docs/troubleshooting.md](troubleshooting.md#pre-gate-generated-file-registry-gstack-pregate-issue-links).
+failure). Plan: `docs/archive/MULTI_AGENT_WAVE_2026_10_10.md` C4, C6, C8.
+Result codes: [docs/troubleshooting.md](../crew/docs/troubleshooting.md#pre-gate-generated-file-registry-gstack-pregate-issue-links).
 
 Three bins, all over `lib/`:
 
@@ -20,7 +20,7 @@ Three bins, all over `lib/`:
 A pin file names commands. Its presence never authorizes execution: both tools
 read the committed copy on `origin/<base>` (a PR cannot smuggle a command into
 its own gate; `gstack-pregate run` alone also reads a user-owned file outside
-the repository when the base has none, see [pregate v1](#pregate-v1)) and run commands only with `--allow-repo-commands`, which `/ship`
+the repository when the base has none, see [pregate v1](#pregate-v1)) and run commands only with `--allow-repo-commands`, which `/gstack-ship`
 passes. Standalone, `gstack-regen check` lists the commands and exits 3
 (`REPO_COMMANDS_NOT_ALLOWED`); `gstack-pregate` marks `regen` and `lanes`
 `incomplete`, never `pass`. `--policy-from head` (a PR that introduces or
@@ -31,7 +31,7 @@ when the base has none): a new `dependencies` glob with at least one test, or
 more tests on a glob the trusted policy already maps. A removed or shrunk glob,
 a new `[]` declaration, or any other key that differs (runner, guards, warn,
 allowlist, timeouts, the remote gate, ...) refuses the run with
-[`PREGATE_HEAD_POLICY_LOOSENS`](troubleshooting.md#pregate-head-policy-loosens).
+[`PREGATE_HEAD_POLICY_LOOSENS`](../crew/docs/troubleshooting.md#pregate-head-policy-loosens).
 A branch behind its base is measured from the copy at its merge base and runs
 the base tip's policy plus its additions. With no trusted policy at all, the
 head file is a bootstrap and runs as written. `.gstack/generated.json` is still
@@ -39,8 +39,8 @@ read from the branch under `--policy-from head`. So an allowlist entry or a
 `[]` declaration a branch adds counts only once it is on the base, and a lane it
 adds counts on the base policy only once it lands; `PREGATE_NO_LANE`'s fix line
 says so when the branch edits the file
-([troubleshooting](troubleshooting.md#pregate-no-lane-own-policy)).
-<a id="accept-head-policy"></a>/ship's reruns on the final tree (`gstack-ship-release accept`, and `finish`
+([troubleshooting](../crew/docs/troubleshooting.md#pregate-no-lane-own-policy)).
+<a id="accept-head-policy"></a>/gstack-ship's reruns on the final tree (`gstack-ship-release accept`, and `finish`
 when it reruns the whole pregate on the stamped tree) choose the policy themselves
 (GST-1595). When the branch's `pregate.json` differs from the copy it forked from
 (the base tip's when the fork has none) in nothing but added test lanes, and
@@ -84,30 +84,33 @@ paths, at most 64 per list); commands are one line under 512 bytes.
 
 gstack's entries: `skill-docs` (every host render, the agents digest, llms.txt,
 the doctor component table) and `ship-goldens` (`bun scripts/gen-ship-goldens.ts`,
-the byte-pinned `/ship` renders in `test/fixtures/golden/`).
+the byte-pinned `/gstack-ship` renders in `test/fixtures/golden/`).
 
 <a id="pregate-v1"></a>
 ## `.gstack/pregate.json` (pregate-v1)
 
 | Key | Meaning |
 |---|---|
-| `runner` | the local test command with `{files}` (gstack: `bun test --timeout=30000 {files}`, the 30 s per-test timeout CI uses); set, the local lane gives it only the selected files its tool runs, judged by extension (JS/TS files for `bun test`, `node --test`, `deno test`, vitest, jest, mocha, ava or playwright; `.py` files for pytest; each matched as a whole word, so `npx vitest run` counts and `tests/node/run.sh` does not; every file for any other command, such as a `node scripts/run-tests.js` dispatcher, or one naming both), and the lanes detail names each file it cannot run as not run and not counted as covered, so a `*_test.py` never reaches a local `bun test` (no Python lane runs beside a declared runner; the remote gate and `test_backend` commands still receive the whole selection); unset, it is detected (bun, vitest or jest for JS/TS files, pytest when python3 can import it (else `pytest` or `python3` is named missing), `node --test`, and `flutter test`/`dart test` per Dart package root, through fvm when that package or an ancestor pins it with `.fvmrc` or `.fvm/fvm_config.json` and fvm is on PATH; `cargo test -p <name>` per Rust crate, run from the root of the workspace the crate is a member of (Cargo's `members` globs, `exclude` and `package.workspace`), else the crate directory; a JS/TS test whose nearest package.json is a nested package declaring vitest or jest (a dependency or its `test` script) runs from that package, with package-relative paths, through the package manager its `packageManager` field or the nearest lockfile up to the repo root names: `pnpm exec`, `yarn`, `bun x`, else `npx`; a JS/TS test file that imports `@playwright/test` at the start of a line runs as `playwright test --reporter=list` from its nearest package through that same package manager, whatever the unit runner is, a type-only import (`import type …`, or one whose every specifier is `type X`) does not count, file arguments are passed as escaped regexes anchored to the path (Playwright reads them as regexes), and a run where every test fails and Playwright says its browser is not installed is `PREGATE_ENVIRONMENT` (a partial install, where some tests pass, stays the diff's failure); every other test keeps the root detection, split by language when no one runner fits them all, so `.mjs` and `.py` root tests each get their own runner); nothing detected, a Dart SDK, cargo or package manager missing from PATH, a `.dart` file with no `pubspec.yaml` above it, a `.rs` file outside any crate, or one in a crate whose name Cargo would reject (anything but letters, digits, `_` and `-`), is `incomplete` (the runnable groups still run, so a real failure still fails) |
-| `dependencies` | glob → test files for subprocess targets, runtime reads and generated inputs the import graph cannot see; `[]` declares "no lane needed" (docs, licences). A `[]` that matches a deleted test does not skip it: the deleted test still runs its owning suite, and a file naming it that `[]` covers (a durations list) counts as covered. With this key present, even empty, the policy [declares lanes](#lane-requirements) |
+| `runner` | the local test command with `{files}` (gstack: `bun test --timeout=30000 {files}`, the 30 s per-test timeout CI uses); set, the local lane gives it only the selected files its tool runs, judged by extension (JS/TS files for `bun test`, `node --test`, `deno test`, vitest, jest, mocha, ava or playwright; `.py` files for pytest; each matched as a whole word, so `npx vitest run` counts and `tests/node/run.sh` does not; every file for any other command, such as a `node scripts/run-tests.js` dispatcher, or one naming both), and the lanes detail names each file it cannot run as not run and not counted as covered, so a `*_test.py` never reaches a local `bun test` (no Python lane runs beside a declared runner; the remote gate and `test_backend` commands still receive the whole selection, a declared test tree's tests included, since that exclusion is local-only); unset, it is detected (bun, vitest or jest for JS/TS files, pytest when python3 can import it (else `pytest` or `python3` is named missing), `node --test`, and `flutter test`/`dart test` per Dart package root, through fvm when that package or an ancestor pins it with `.fvmrc` or `.fvm/fvm_config.json` and fvm is on PATH; `cargo test -p <name>` per Rust crate, run from the root of the workspace the crate is a member of (Cargo's `members` globs, `exclude` and `package.workspace`), else the crate directory; a JS/TS test whose nearest package.json is a nested package declaring vitest or jest (a dependency or its `test` script) runs from that package, with package-relative paths, through the package manager its `packageManager` field or the nearest lockfile up to the repo root names: `pnpm exec`, `yarn`, `bun x`, else `npx`; a JS/TS test file that imports `@playwright/test` at the start of a line, or takes `test` from a repo module that takes `test` from it (Playwright's fixtures pattern, followed through named and `export *` re-exports and `index` modules up to 8 deep, never outside the repo; only the module `test` comes from), runs as `playwright test --reporter=list` from its nearest package through that same package manager, whatever the unit runner is, a type-only import (`import type …`, or one whose every specifier is `type X`) does not count, file arguments are passed as escaped regexes anchored to the path (Playwright reads them as regexes), and a run where every test fails and Playwright says its browser is not installed is `PREGATE_ENVIRONMENT` (a partial install, where some tests pass, stays the diff's failure); a `.js`, `.mjs` or `.cjs` test that loads `node:test` in a statement starting a line, and loads neither vitest nor `@jest/globals`, runs through `node --test` from the repo root even when the repo or its package declares vitest or jest (which find no suite in such a file), while a bun repo keeps `bun test` for it; every other test keeps the root detection, split by language when no one runner fits them all, so `.mjs` and `.py` root tests each get their own runner); nothing detected, a Dart SDK, cargo or package manager missing from PATH, a `.dart` file with no `pubspec.yaml` above it, a `.rs` file outside any crate, or one in a crate whose name Cargo would reject (anything but letters, digits, `_` and `-`), is `incomplete` (the runnable groups still run, so a real failure still fails) |
+| `dependencies` | glob → test files for subprocess targets, runtime reads and generated inputs the import graph cannot see; `[]` declares "no lane needed" (docs, licences). A `[]` on a folder inside a test directory (`test/`, `tests/`, `spec/` or `__tests__/`, as in `"tests/live/**": []`; never the whole directory, so `"test/**": []` changes nothing) is the repo's statement that the tests under it run in their own tier, not in /gstack-ship's local lane: pregate keeps every selected test under that glob out of the local lane, whether touched or picked through an import (a test `.gstack/always-run.json` names still runs; the remote side is unchanged: the remote gate, `test_backend` and any remote platform lane that selects the test still owe it; and only a base-branch or user-owned policy's `[]` counts, never a bootstrap head file read under `--policy-from` head when neither exists), and prints `declared test tree <glob>: N test file(s) not run in the local lane` in the `lanes` lines it records; tests outside the glob still run, and a `[]` on any other glob never skips a test. A `[]` that matches a deleted test does not skip it: the deleted test still runs its owning suite, and a file naming it that `[]` covers (a durations list) counts as covered. With this key present, even empty, the policy [declares lanes](#lane-requirements). For a test tree outside those four folders, such as a Playwright suite that needs servers, see `local_skip` |
+| `local_skip` | folder globs whose Playwright specs stay out of the local lane, for an end-to-end tree outside `test/`, `tests/`, `spec/` and `__tests__/` that needs servers only CI starts (as in `"local_skip": ["apps/web/e2e/**"]`; #4709). Each entry ends in `/**` and names at least one literal folder, so `**`, `*/**` and a file glob such as `apps/web/e2e/*.spec.ts` are refused. Only a file Playwright plainly owns is left out: a JS/TS file under a `package.json` whose own `test` comes from `@playwright/test` (an `import`, or a repo fixture module that takes it from there) and that loads no unit runner (vitest, `@jest/globals`, `bun:test`, `node:test`); an import written inside a template string or a comment does not count. Every other test under the glob keeps its runner and is named on a `local_skip <glob>: N selected test file(s) under it are not Playwright specs, so local_skip keeps them in the local lane` line, so an over-wide glob such as `apps/web/**`, or a unit test that borrows a Playwright helper such as `expect`, never skips a unit test, and the key stays Playwright-only (a wider skip would be a new key). A spec that takes `test` through `require` or a tsconfig path alias is not recognised and still runs. Skipped specs print `declared test tree <glob>: N test file(s) not run in the local lane (listed in local_skip in <policy>; …)`; a test `.gstack/always-run.json` names still runs, a glob that is also a `[]` test tree keeps that wording, and `--explain` names a glob matching no test file. The remote side is unchanged: the remote gate, `test_backend` and any remote platform lane that selects the spec still owe it, and with none of those the repo's own CI is what runs it. The key does not [declare lanes](#lane-requirements), and only a base-branch or user-owned policy's `local_skip` counts: under `--policy-from head` a branch that adds or changes it is refused as loosening, and a bootstrap head file's drops nothing. Older gstack refuses the unknown key, so a repo adopting it should set `min_gstack_version` in `.gstack/ship-policy.json` (an older install then says to upgrade) |
 | `empty_lanes` | extra globs for the docs/no-tests empty lane. Any Markdown file already qualifies with no pin file when no test depends on it (the same import graph as other files: a quoted path, a `join()` of path segments, an import, or a `dependencies` entry). reStructuredText and AsciiDoc count as Markdown here. README, CHANGELOG, CONTRIBUTING, LICENSE, AGENTS and CLAUDE qualify even without `.md`, and so does licence text under any vendored name (`roboto-LICENSE.txt`, `LICENSE-MIT`, `licenses/*.txt`). Source code and files under a test directory never qualify. A test that reads the file still selects that test |
 | `selection` | `workflow.yml/job` → a command printing the lane's file list, for matrices a planner computes (gstack: `scripts/test-free-shards.ts --list`) |
 | `warn` | check ids downgraded to warn; `secrets` and required lanes never. `"lanes"` downgrades only a touched file with no lane: the selected tests still run, a red lane stays `fail` (`PREGATE_LANE_FAILED`) and an unfinished one `incomplete`; a green run is `warn` `PREGATE_NO_LANE` naming the unmapped files |
 | `strays.allow` | intentional root files or new top-level directories |
+| `diff_guard` | `{ allow?: [globs], guardrail_globs?: [globs], guardrail_mode?: "warn" \| "fail" }`: base-branch path allowlist, extra guardrail globs beyond the built-ins, and whether unwaived guardrail edits warn (default) or fail without a `Guardrail-Change-Reason` commit trailer (see [diff-guard](#diff-guard)) |
 | `local` | `workflow.yml/job` lanes a local run satisfies: a platform-agnostic toolchain (an `ubuntu-latest` suite that runs the same on a Mac), or a repo whose CI is off. Their tests run here instead of becoming `requires-remote`, except that on a machine under 8 cores with a `remote_gate` or a remote `test_backend` the small-machine rule still records the test tier as a `requires-remote` obligation. `--explain` notes an id that matches no workflow lane |
 | `guards` | `[{ id, when: [globs], command, fix?, timeout_s? }]`: repo commands a lane must pass when a touched file matches `when` (manifest checks, subprocess goldens the import graph cannot see); see [guards](#guards) |
 | `serial_patterns` | test-file globs the `lanes` check runs one process per file, apart from the unit files (default `**/*.serial.test.*`) |
 | `sealed` | sealed or eval output that must never reach a public destination; read by the pre-push hook and `gstack-pregate sealed` (see [sealed output](#sealed)) |
 | `price_file` | repo-relative path of the paid gate's call-plan data file (`GSTACK_EVAL_CALLS v1`); `gstack-eval-plan price-gate` prices from it and never executes anything ([docs/eval-calls.md](eval-calls.md)) |
 | `stall_timeout_s` | seconds a test command may print nothing while using under a tenth of one CPU before its process group is killed and the check is `incomplete` (`PREGATE_STALLED`); default 300, `0` disables; `--stall-timeout` overrides; the `--remote` gate is exempt (see [supervision](#supervision)) |
-| `timeout_s` | seconds each runner process may take (the unit-file group, each serial file, each guard without its own `timeout_s`, and the remote gate's deadline) when `--timeout` is not passed; 1 to 3600, default 600. `gstack-ship-preflight` forwards its own `--timeout`; without it, and in the `finish` fallback, this is how a repo with long lanes sets theirs |
+| `timeout_s` | seconds each runner process may take (the unit-file group, each serial file, each guard without its own `timeout_s`, and the remote gate's deadline) when `--timeout` is not passed; 1 to 3600, default 600 (`--step-timeout`, or a trusted base `step_timeout_s` above it, replaces the default; see [supervision](#supervision)). `gstack-ship-preflight` forwards its own `--timeout`; without it, and in the `finish` fallback, this is how a repo with long lanes sets theirs. The whole pregate run under a /gstack-ship step has a separate budget, `step_timeout_s` below |
+| `step_timeout_s` | seconds the whole pregate run under one /gstack-ship step may take, every check and lane together (`gstack-ship-preflight` Step 5; `gstack-ship-release` `finish`, `accept` and `push`), when that command's `--step-timeout` is not passed; 1 to 86400, default 3600. Read from the base branch only; pregate itself uses it only as the per-runner timeout of a local run when the base policy sets no `timeout_s`, `--timeout` and `--step-timeout` are not passed, and it exceeds 600 s. A run stopped at it prints `PREGATE: time limit hit` (see [the step budget](#step-timeout)) |
 | `remote_gate` | the repo's remote test gate command; under 8 cores the local test tier becomes a `requires-remote` obligation naming it, and `--remote` runs it (see [remote gate](#remote-gate)) |
-| `run_profiles` | a map from each profile name to `{ workflow, events, jobs, artifact, max_age_hours?, os?, skippable? }`: the GitHub Actions runs `clear --run` verifies as evidence on the identical tree; a profile named after a lane (`free-tests.yml/macos-named-regressions`) clears that lane (see [run evidence](#run-evidence)). `--from-run` and the reuse job verify runs against them too ([from-run](#from-run), [CI reuse](#ci-reuse)) |
+| `run_profiles` | a map from each profile name to `{ workflow, events, jobs, artifact, max_age_hours?, os?, skippable?, tree_log_step? }`: the GitHub Actions runs `clear --run` verifies as evidence on the identical tree; a profile named after a lane (`free-tests.yml/macos-named-regressions`) clears that lane (see [run evidence](#run-evidence)). `--from-run` and the reuse job verify runs against them too ([from-run](#from-run), [CI reuse](#ci-reuse)) |
 | `remote_gate_runs` | `{ profiles, inventory, skipped? }`: the run profiles that together clear `pregate.json/remote_gate`, the command that prints the remote gate's test files, one per line, which their runs must cover, and an optional command that prints which selected files the gate itself never runs (see [run evidence](#run-evidence)) |
-| `ship_lanes_from` | maps each exact /ship lane command to `{ profiles, inventory }` or `{ profiles, jobs }`, with optional `aliases` (and, on an inventory entry, an optional `per_file` runner for files CI skipped entirely, see [skipped files](#skipped-files)): the run profiles whose verified runs at HEAD's clean tree carry that lane instead of running it, and either the command listing its test files, which their runs must cover, or the CI jobs that must have succeeded (see [CI carry](#ci-carry)); read from the base branch only |
+| `ship_lanes_from` | maps each exact /gstack-ship lane command to `{ profiles, inventory }` or `{ profiles, jobs }`, with optional `aliases` (and, on an inventory entry, an optional `per_file` runner for files CI skipped entirely, see [skipped files](#skipped-files)): the run profiles whose verified runs at HEAD's clean tree carry that lane instead of running it, and either the command listing its test files, which their runs must cover, or the CI jobs that must have succeeded (see [CI carry](#ci-carry)); read from the base branch only |
 | `allowlist` | `[{ finding, paths?, pattern?, reason }]`: benign findings the `secrets` check accepts and names as allowlisted, by gstack-redact finding id or non-secret category, path globs and a pattern anchored at the finding; never `env.value` (see [allowlist](#allowlist)) |
 
 Only the `origin/<base>` copy or the user-owned file below is honoured, so a
@@ -155,7 +158,7 @@ directories, the CI lanes, then the JSON between `begin` and `end`, with a
 or sharing its stem, never `[]`, and a `TODO` line for each file nothing
 covers). `run` writes nothing; `gstack-pregate init` is the explicit write.
 Once any policy exists (committed on the base, or the user-owned file), an
-unmapped file is `PREGATE_NO_LANE` again: the warning is for the first /ship
+unmapped file is `PREGATE_NO_LANE` again: the warning is for the first /gstack-ship
 in a new repository (three Captains lost their first pass to it), never a way
 to hide missing coverage. `--policy-from head` with a head policy is strict too.
 
@@ -193,7 +196,7 @@ The list lives in its own file, not in `pregate.json`, because older pregate rea
 
 ```
 gstack-pregate [--stage preflight|tests|guards|all] [--only <check,..>] [--allow-repo-commands] [--policy-from base|head]
-               [--timeout <s>] [--stall-timeout <s>] [--remote --spend-cap <usd>] [--run <id>] [--from-run <id|url>] [--no-ci-carry] [--explain] [--json]
+               [--timeout <s>] [--step-timeout <s>] [--stall-timeout <s>] [--remote --spend-cap <usd>] [--run <id>] [--from-run <id|url>] [--no-ci-carry] [--explain] [--json]
 gstack-pregate verify | clear --remote <workflow.yml/job> --run-url <url> | lanes | validate | init
 ```
 
@@ -228,7 +231,10 @@ Two stages with separate clocks, both printed:
   under its YAML key) are caught in UTF-16 text as in plain text. Only
   credential findings count in such a file, so image bytes that look like a
   phone number are not reported. A file whose scanned text is over the
-  scanner's 16 MiB limit fails the check, and the pre-push hook blocks a push
+  scanner's 16 MiB limit is scanned in parts cut at line ends, each repeating
+  at least 64K characters of the text before it, with findings reported at
+  their line in the file; a single line too long to scan whole, or to share a
+  part with that context, fails the check and names the line. The pre-push hook blocks a push
   whose diff is over 64 MiB. The hook leaves deleted files out of that diff,
   so removing a large binary does not count toward the limit, but a replaced
   binary's old bytes still do. Keep large binaries in Git LFS, whose small
@@ -240,12 +246,15 @@ Two stages with separate clocks, both printed:
   numbered: `tmp.js`, `tmp2.js`, `tmp_1.txt`, `scratch.md`, but not
   `tmp-watch.js`, `tmpfs-mount.js`, `scratchpad.ts` or `tmp-repro.ts`) or editor leftover (`*.orig`,
   `*.rej`, `*.swp`, `*.swo`, `*.bak`, `*.tmp`, `*~`, `.DS_Store`, `Thumbs.db`)
-  anywhere.
+  anywhere, or a cache artifact (a file under `__pycache__/`, `.pytest_cache/`,
+  `.mypy_cache/`, `.ruff_cache/` or a root `.bun/`, or any `*.pyc`/`*.pyo`)
+  anywhere. Delete, move or ignore it (`.gitignore` or `.git/info/exclude`).
 - `literals`: for every changed exported constant or named timeout/retry
   literal (a named literal the branch only adds, such as `limit: 300` in a new
   object, is not a change), the whole test tree (nightly- and Heavy-only files included) is
   searched for the old value in files that name the constant or, when the old
-  value is longer than one character, its module (the module's file name not
+  value is longer than one character, its module (for a one- or two-digit
+  integer, only on a line that uses a name taken from the module, below; the module's file name not
   followed by another extension, or a path ending
   in its stem followed by its own extension, for a JS/TS module also any JS/TS
   extension or `.d.ts`, a sentence-ending `.`, or anything but a word
@@ -266,9 +275,47 @@ Two stages with separate clocks, both printed:
   line before ends with `(`, `[`, `{`, `,`, `.`, `=` or another operator, or the
   line starts with `.`, `)`, `]`, `}` or an operator), never on a comment line, plus the history rows
   above. A `$2` in a shell stub, a comment, or `export default 2` in a fixture
-  elsewhere in the file is not a consumer. A call-site name such as `attempts`
+  elsewhere in the file is not a consumer.
+  A one- or two-digit integer (`12`, `-10`) found through the module counts only
+  in a statement that names the constant or a binding the file takes from the
+  module: a JS/TS import of it (type-only imports excluded) or a variable that a
+  statement naming the module or another such binding declares or assigns, its
+  continuation lines included (`const out = run('scripts/arms.ts')`,
+  `const items = listItems()`). So `expect(shards()).toBe(12)` after importing
+  `shards` still fails, while a comment naming the module beside an unrelated
+  `10` does not (#4312). A local helper function that wraps an imported name is
+  not followed, so its assertions need the constant's name to count. A call-site name such as `attempts`
   or `limit` is an ordinary word, so for it the file must also name the changed
-  module.
+  module, whatever the old value's length: a test that only uses the word is not
+  a consumer, and a test that imports the module still is.
+  When another file in the repository has the module's name (two `config.ts`
+  files), a path fragment or file name alone is ambiguous, so a file counts
+  through the module only when one of its references resolves to the changed
+  file: a relative import, a tsconfig/jsconfig `paths` alias or `baseUrl`
+  import, a quoted repository path or a `join()` of segments, the same
+  resolution lane selection uses. A test importing the other `config.ts` is not
+  a consumer (gbrain#10078: 17 false hits). An alias import counts even when the
+  name is unique. A test that reaches the module only through another module
+  (a barrel or a caller) is not found this way; it needs the constant's name.
+  A JSON file has no comments, so it can't carry a waiver; instead, an old value
+  in it counts only where the JSON ties it to the constant: the value of a key
+  named after the constant, or anything inside a record whose string value is
+  the constant's name (`{ "name": "LIMIT_MS", "signature": ["2000"] }`). An equal
+  value under another name in a golden is not a consumer; a golden that pins the
+  changed constant still is. A JSON file that doesn't parse counts only on lines
+  that name the constant.
+  A quoted one-item list that keeps its item and gains more
+  (`"investigate"` → `"investigate verify"`, every item a bare word) leaves its
+  member valid, so a line holding the old item counts only when it asserts the
+  whole old value: as the whole argument of `toBe`, `toEqual`, `toStrictEqual`
+  or an `equal`/`strictEqual`/`deepEqual` style assert (alone or as a one-item
+  array), beside `==`/`===`/`!=`/`!==`, or as an assignment's value; or in a
+  statement that names the constant or a binding taken from the module or the
+  constant (an alias such as `modes`), unless that line only checks membership
+  (`toContain`, `includes`, `indexOf`, `has`, `in`). Words inside strings
+  don't make a binding. A list that had several items, or a value that is prose
+  (`"file not found"`), keeps the ordinary rule, because its quoted old value is
+  the whole value wherever it appears.
   A test that keeps the old value on purpose, such as the refused input after a
   minimum version goes up, marks that one line with a comment on it or on the
   comment line directly above it:
@@ -294,6 +341,12 @@ Two stages with separate clocks, both printed:
   `TIMING_ASSERTION: <file>:<line> <pattern>` and a
   `TIMING_ASSERTIONS: found=<n> escaped=<n> files=<n>` summary. It warns
   (`PREGATE_TIMING_ASSERTION`); it does not block. See [timing](#timing).
+- `diff-guard`: inspects the branch diff from merge-base to the working tree
+  for test hollowing or unconditional skipping, weakened lint/type suppression
+  directives, and unwaived edits to guardrail files (`PREGATE_DIFF_GUARD`).
+  Test hollowing and lint/type disables fail closed by default; guardrail edits
+  warn by default or fail when the base policy sets
+  `diff_guard.guardrail_mode: "fail"`. See [diff-guard](#diff-guard).
 
 - `guards`: each guard in the active policy (`.gstack/pregate.json`, or the
   user-owned file) whose `when` globs match a
@@ -313,7 +366,9 @@ Two stages with separate clocks, both printed:
 
 - `lanes`: touched files map to tests through `lib/pregate/import-graph.ts`
   (static imports ∪ repo-path string literals ∪ the `bin/<name>` →
-  `test/<name>*.test.ts` convention ∪ `dependencies`; Dart `import`/`export`/`part`
+  `test/<name>*.test.ts` convention ∪ RSpec's `[<root>/]spec/<path>_spec.rb` →
+  `[<root>/]app/<path>.rb` or `[<root>/]<path>.rb` convention, for whichever exists
+  (request and system specs name no single source file and map to none) ∪ `dependencies`; Dart `import`/`export`/`part`
   directives resolve `package:<name>/x` through every tracked `pubspec.yaml`, and
   `*_test.dart` files under a `test/` directory are tests, except under `integration_test/` and
   `test_driver/`: they need a device, so pregate never runs them, and a touched
@@ -333,11 +388,37 @@ Two stages with separate clocks, both printed:
   test selects owes no lane, and prints `removed (no lane owed): <path> —
   <why>` (the `lanes` detail adds `N removed path(s)`), when it is a JS, TS,
   Python, Dart or bats test and no remaining file imports it (directly or
-  through a directory it reads; otherwise `still imported by …`). It runs
+  through a directory it reads; otherwise `still imported by …`) and no
+  symlink the branch keeps, tracked or untracked, still resolves to it
+  (otherwise `a symlink still points at it: …`, since the link would
+  dangle once the test is gone). It runs
   the tests of each remaining non-Markdown file that mentions its name
   without the final extension anywhere (`alpha.test`, `test_alpha`:
   a path with or without the extension, or a dotted module), such as a curation list (`files naming it run: …`), and fails closed when
-  such a file has no test (`still named by …, which no test covers`). A test
+  such a file has no test (`still named by …, which no test covers`). A
+  runner config that invokes the removed test directly — a `package.json`
+  `scripts` string value (including JSON Unicode escapes, or an
+  unreadable/malformed `package.json`), executable lines of a Makefile
+  (`Makefile`, `makefile`, `GNUmakefile`, or `*.mk`), or non-comment,
+  non-`on:` sections of a GitHub Actions workflow under `.github/workflows/`
+  (`.yml`/`.yaml`) — always fails closed (`still named by …, a runner config`)
+  even when a test or generator covers that config file, because version,
+  format, wiring, or regen checks do not run that script, target, or workflow
+  step; remove the stale reference, or declare `[]` in `dependencies` covering
+  the removed test path when no remaining test maps it (`package.json` mentions
+  only in non-script fields such as `files`, `exports`, or `description`,
+  Makefile comments, and workflow comments or `on:` trigger filters keep the
+  ordinary namer rule; #3537). A
+  Markdown file counts only when a rendered link points to the test (`[alpha](../test/alpha.test.js)`,
+  a `[label]: …` definition, or an HTML `href`/`src`, ignoring code spans and fences), resolved against
+  its own directory (or the repository root for a leading `/`, stripping trailing `:line` ranges and
+  rejecting paths that escape the repository): the tests that read that doc, such as a link checker,
+  run too, while bare mentions, external URLs, and linking docs no test reads neither run nor refuse (#3538). A removed
+  test that a remaining test already selects (through a `dependencies` entry, or a
+  test that names its path) runs those files' tests too and fails closed the
+  same way. A `dependencies` key in `.gstack/pregate.json`, or a listed test
+  beside another test that still exists, is not a file naming it, and neither is
+  a mention under another directory's path (#3536). A test
   renamed to another test path then defers to its new name (`old name of
   <new>`). A deleted test, or one renamed to a non-test path, also runs its
   owning suite, the remaining tests that directly exercise the files its
@@ -353,10 +434,23 @@ Two stages with separate clocks, both printed:
   modified file whose only test the branch deleted still has no lane, and a
   remaining test that reads a deleted file or directory is selected. /review
   lists a deleted test as a gate edit (RH-1) either way.
+  A JS/TS file's `paths` aliases and `baseUrl` come from the nearest
+  tsconfig.json (else jsconfig.json) above it that declares `paths` or
+  `baseUrl`, itself or through a relative `extends` chain inside the
+  repository (up to four hops), joined relative to the config that declares
+  them. A nested config that declares neither defers to the next one up, and
+  the repository root's config governs the rest, so `@/x` in
+  `apps/mobile/src/a.test.ts` resolves through `apps/mobile/tsconfig.json`.
+  A package-name `extends` or one that leaves the repository is not followed
+  and is named in the no-lane explanation.
   An extensionless JS/TS import (relative, a tsconfig/jsconfig `paths` alias or
   `baseUrl`) tries the exact path, then `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`,
   `.cjs`, `.mts`, `.cts`, then `index.ts`, `index.tsx`, `index.js`, `index.jsx`
   and `index.mjs` inside the directory; the first file that exists wins.
+  An import written with the emitted extension (NodeNext: `./x.js` for `x.ts`
+  or `x.tsx`, `.jsx` → `.tsx`, `.mjs` → `.mts`, `.cjs` → `.cts`) resolves to
+  its TypeScript source first, as tsc does, even when a compiled `.js` sits
+  beside it, then as written; a path string literal always names the file as written.
   A touched source file with no lane is `FAIL lanes — <file> has no test lane`
   once a policy that [declares lanes](#lane-requirements) exists (the base copy,
   the user-owned file or `--policy-from head`); with no policy anywhere, or one
@@ -428,14 +522,19 @@ Two stages with separate clocks, both printed:
   `workflow.yml/job`, unless `local` names that lane. `--explain` prints each test's provenance and every
   uncertain mapping (a planner-computed matrix without a `selection` manifest
   selects conservatively). Test files matching `serial_patterns` (default
-  `**/*.serial.test.*`) run one process per file after the unit files. The
+  `**/*.serial.test.*`) run one process per file after the unit files. A unit
+  group whose quoted file list would pass the system's argument limits (Linux
+  caps one argument at 128 KiB) runs as several runner processes in sequence,
+  each under about 96 KB of file arguments (on Windows, under the 8,186 characters
+  Git Bash keeps of one argument, #4773), read back as one run: counts add up,
+  any failing chunk fails the lane, and they share the group's one `--timeout`. The
   runner and every guard run with the verified launch Bun first on PATH: the
   first of `$BUN_INSTALL/bin` and `~/.bun/bin` whose Bun satisfies gstack's and
   the project's `engines.bun` (the row prints `runtime: bun <v> from <dir>`),
   so a Capy host's older image Bun cannot flip the verdict.
 - Every test-tier command (the lanes runner, each guard, the `--remote` gate)
-  runs supervised: see [supervision](#supervision). `--timeout` (else the
-  policy's `timeout_s`, else 600 s) bounds each runner process (the unit-file
+  runs supervised: see [supervision](#supervision). `--timeout` (else `--step-timeout`, else the
+  policy's `timeout_s`, else a larger trusted base `step_timeout_s` on a local run, else 600 s) bounds each runner process (the unit-file
   group, each serial file, each guard without its own `timeout_s`), not their total; the stall timeout catches a hung or
   silent one sooner.
 - Under 8 cores, a `remote_gate` in the active policy or a remote `test_backend`
@@ -456,10 +555,11 @@ the machine's), every `requires-remote` obligation carries a receipt
 `gstack-pregate clear --remote <workflow.yml/job> --run-url <url>`), and it holds
 every registered check. The `PREGATE:` line prints `checks=N of M`. A record
 from a `--only` or `--stage preflight|tests` run that is missing checks is
-`PREGATE_INCOMPLETE` ("pregate.json holds checks=1 of 8 (missing: …)"): run
+`PREGATE_INCOMPLETE` ("pregate.json holds checks=1 of 9 (missing: …)"): run
 `gstack-pregate --allow-repo-commands` with neither flag at that tree. The ship
 receipt then carries `pregate` and `requires_remote`. `gstack-pregate verify`
-runs the same check standalone.
+runs the same check standalone; with `--base <branch>` it also refuses a record
+taken against another base branch (`PREGATE_STALE`).
 
 <a id="same-tree-checks"></a>
 **A staged rerun keeps the rest.** A `--only` or `--stage preflight|tests` run
@@ -526,29 +626,72 @@ test-tier command:
   a one-file run (each serial file) reports its file from the launch for any
   runner. Other runners (node --test, vitest, jest, pytest, playwright test, flutter test, dart test, cargo test) get heartbeats
   only. A heartbeat follows each 60 s with no progress line;
-- is killed as **stalled** when its log does not grow and its process group
+- is killed as **stalled** when its log does not grow and its process tree
   stays under a tenth of one CPU for the stall timeout (`--stall-timeout <s>`, else
   `stall_timeout_s`, else 300; `0` disables): the check is `incomplete` with
   `PREGATE_STALLED` and names the last file started; the next serial file
-  still runs. The group counts as busy when its CPU time, sampled each second,
+  still runs. The process tree is the command's process group plus every
+  descendant reached by parent links, whatever session it moved to, so a
+  worker a launcher starts in its own session (pnpm 11's `pnpm exec` running
+  Vitest) counts. The tree counts as busy when its CPU time, sampled each second,
   grew by at least a tenth of the wall time, so a quiet suite that is working
   (FOUN-63: a parallel `check.sh` silent for 9 minutes) is not killed, while
-  a hang that waits on nothing is. A hang that keeps burning CPU is left to
+  a hang that waits on nothing is. A descendant reparented away from the tree
+  (a double-forked daemon) no longer counts. A hang that keeps burning CPU is left to
   the timeout. Linux reads `/proc` (exited children's time included once
   reaped); macOS and other BSDs read `ps -S`; a failed read skips that
   sample. Windows reads no CPU time here and uses log growth alone. The `--remote` gate is exempt: a
   gate that waits on CI is quiet by design, so only its timeout bounds it, and
   its heartbeats add `; last output: <the gate's last line>`;
 - is killed as **timed out** when that runner process reaches its timeout
-  (`--timeout <s>`, else `timeout_s`, else 600; per runner process, so many
+  (`--timeout <s>`, else `--step-timeout <s>`, else `timeout_s`, else a trusted base `step_timeout_s` above 600 on a local run, else 600; per runner process, so many
   serial files that each fit still pass): the check is `incomplete`, its detail
-  names which of the three set the timeout, and the next serial file still runs.
+  names which of these set the timeout, and the next serial file still runs.
 
-A kill is SIGTERM to the group, then SIGKILL after 5 s (a group that ignores
-SIGTERM still dies). SIGINT or SIGTERM to `gstack-pregate` itself SIGKILLs every
-running group, writes no `pregate.json` and exits 130 or 143. Windows has no
+A stall or timeout kill is SIGTERM to the process group of every tree member,
+then SIGKILL to the same groups after 5 s (a group that ignores SIGTERM still
+dies, and a worker in its own session is not left running). After a normal exit
+only the command's own group is killed. SIGINT, SIGTERM or SIGHUP to `gstack-pregate`
+itself (or a closed output pipe, or the exit of a parent that launched it with the parent-lifetime guard, as `gstack-ship-preflight` and `gstack-ship-release` do) sends SIGTERM to every running tree, SIGKILLs survivors after 1 s, writes no `pregate.json` and exits 130, 143 or 129. Windows has no
 process groups here: the kill is `taskkill /T /F` on the shell's tree, which
 misses a descendant that was reparented or started detached.
+
+<a id="step-timeout"></a>
+### The whole step's budget: `--step-timeout` and `step_timeout_s`
+
+The deadlines above bound each runner process. The /gstack-ship commands also
+bound the whole `gstack-pregate` run they start, every check and lane together:
+`gstack-ship-preflight` (Step 5) and `gstack-ship-release` `finish` (the rerun
+on the stamped tree, or its preflight stage), `accept` (the rerun on the final
+tree) and `push` (the pre-push guards). The budget is, in order:
+
+1. `--step-timeout <s>` on that command (whole seconds, 1 to 86400);
+2. `step_timeout_s` in the base branch's `.gstack/pregate.json`;
+3. 3600 s.
+
+Only the base branch's copy counts, so a branch that changes the default waits
+until that change lands: `gstack-ship-preflight --policy-from head` ignores the
+branch's value, and `finish` and `accept` keep the base policy for a branch whose
+copy changes anything but its lanes. pregate never reads the key itself; a value that is not
+a whole number from 1 to 86400 refuses the policy with `PREGATE_CONFIG_INVALID`.
+An older gstack refuses the unknown key, so a repo adopting it should raise
+`min_gstack_version` in `.gstack/ship-policy.json` to the release that ships it.
+
+When the budget runs out, the command stops `gstack-pregate` (which kills its
+running tests and exits 143) and prints a line that says so, instead of
+`PREGATE: unreadable (exit 143)`:
+
+```
+PREGATE: time limit hit (finish's pregate on the stamped tree ran past its 3600 s budget, the default; set --step-timeout or step_timeout_s, and was stopped with exit 143; no verdict)
+```
+
+The STOP after it names two ways out. Let CI's full run at the pushed tree
+carry the long lanes instead: map them in `ship_lanes_from`, push, and
+`gstack-ci-carry wait --base <base>` ([CI carry](#ci-carry)). Or give the step
+more time: `--step-timeout <s>` for one run, or `step_timeout_s` for every run
+in the repo (a repo whose local suite runs past an hour on its machines sets,
+say, `"step_timeout_s": 7200`). `push`, and `finish`'s preflight stage when a lane
+waits for CI, name only the second, because those checks are never carried from CI.
 
 <a id="remote-gate"></a>
 ## Small machines and the remote gate
@@ -559,7 +702,11 @@ test_backend` is not `local`, the lanes check runs nothing locally: it records
 the selected local files as a `requires-remote` obligation with the command to
 run, `pregate.json/remote_gate` (the declared command) or
 `test_backend/<backend>` (gstack's `scripts/ubicloud/ubi-runner.sh run --src
-<repo> -- '<runner> <files>'`). Without either, the tier runs locally under
+<repo> --setup <file> -- '<runner>'`, where the setup script, kept under
+`<state root>/projects/<slug>/pregate/remote-files/` and named by its content,
+writes the selected files to `~/.pregate-files.txt` on the VM and the runner
+reads them from there; the list never goes on the command line, which reaches
+the VM as one argument, see [arg-limit](../crew/docs/troubleshooting.md#arg-limit)). Without either, the tier runs locally under
 the supervision above. Close the obligation one of four ways:
 
 - by default, when the base declares `remote_gate_runs`, let CI clear it: the
@@ -606,7 +753,7 @@ the supervision above. Close the obligation one of four ways:
 
 The receipt `clear --receipt` validates names the tree the gate tested, and
 pregate.json names the tree being published. A repo whose full gate runs before
-its turn in the queue ("gate ahead": the gate tests commit G, then /ship's
+its turn in the queue ("gate ahead": the gate tests commit G, then /gstack-ship's
 restamp moves the version files, so the head H it publishes is G plus the
 stamp) could never clear the obligation with that run, and paid a second full
 gate on H for a diff that was nothing but stamps. `clear` now accepts that
@@ -645,7 +792,7 @@ receipt for H when the two trees differ only as a stamp does:
   `version-manifest`, `manifest-version`, `lockfile-root-version`,
   `changelog-heading`, `changelog-fragments` for the CHANGELOG under the fold,
   `changelog_fragments` for a folded fragment's deletion, `stamp_files`,
-  `stamp_paths`, `release_outputs`). `clear` prints the same
+  `stamp_paths`, `release_outputs`, `release_tool`). `clear` prints the same
   as `PREGATE_RECEIPT_SUBSTITUTED: …`, `verify` repeats it on its ok line, and
   the ship receipt carries the receipt string. The receipt's own tests and
   failed checks apply as before (its exit status is checked only when
@@ -669,7 +816,14 @@ receipt for H when the two trees differ only as a stamp does:
   `*_KEY_VERSION` written as the next minor, #3512) (so two trees
   at the same version refuse such a hunk as `other`), while the built-in
   version-file, manifest, lockfile and CHANGELOG rules compare content and do
-  not check the direction of the version move. The obligation stays uncleared; rerun
+  not check the direction of the version move. A `release_outputs` file that is
+  more than those rewrites, such as a generated file a merged release commit
+  added rows to, is a stamp, rule `release_tool`, when the policy's
+  `release_tool`, rerun on pregate.json's head, writes it byte for byte (the
+  tree receipt's rule, GST-1176, GST-3067). The tool is repo code, so `clear`
+  reruns it only with `--allow-repo-commands`; without the flag the file is
+  refused and the refusal says to pass it. A `release_outputs` path is judged
+  by this rule even when `stamp_files` does not list it. The obligation stays uncleared; rerun
   the gate on the head, or make the extra change a stamp under the repo's
   rule.
 
@@ -697,7 +851,7 @@ gstack's own example: `.gstack/pregate.json` declares
 `UBICLOUD_API_KEY` and `UBI_OWNER` set the script runs the selected files on one Ubicloud VM
 with `bun run test:ubicloud`'s environment, refuses before creating the VM when
 the cap cannot buy a 20-minute run at the size's list price (`UBI_SIZE`,
-default `standard-16`), checks the tree and the planned file set on the VM
+default `standard-4`), checks the tree and the planned file set on the VM
 before any test runs, and reports `spent=` from billed minutes. Without a key
 it runs the same files locally in parallel shards
 (`test-free-shards.ts --files-from`) and reports `spent=0`, after a
@@ -792,11 +946,12 @@ accepts, every job that must have passed (each exactly once), and the artifact
 holding the run's `tree.json`. `max_age_hours` (1–168, default 24) bounds how
 old the run may be, and `os` (`Linux`, `macOS`, `Windows`) requires
 `tree.json` to record that runner OS. <a id="skippable"></a>`skippable`
-(`{ jobs, gate, scripts }`, GST-1190) lets named jobs be skipped by a path
-filter: a skipped job counts only in a `pull_request` run (whose gate diffs
+(`{ jobs, gate, scripts, dispatch? }`, GST-1190) lets named jobs be skipped by a
+path filter: a skipped job counts only in a `pull_request` run (whose gate diffs
 against the pull request's base; a push or dispatch gate diffs against the last
-push, which the branch's push history controls), when the `gate` job (the one
-whose output decides the skip) succeeded in the same attempt, and the workflow
+push, which the branch's push history controls), or in a `workflow_dispatch` run
+of a profile that opts in with [`dispatch: true`](#skippable-dispatch), when
+the `gate` job (the one whose output decides the skip) succeeded in the same attempt, and the workflow
 file plus the gate's inputs are byte-identical to `origin/<base>`. Those inputs
 are the declared `scripts`, which must list every repo file the gate reads,
 plus every path the gate job's steps name in the base copy of the workflow
@@ -812,6 +967,101 @@ its own job: `run_id`, `run_attempt`, `event`, `sha` (or `head_sha`),
 run executed), `tests` (the count) and, with `os`, the runner OS or a list of
 every OS the run's test jobs ran on (the profile's `os` must be one of them).
 
+<a id="skippable-dispatch"></a>**Path-skipped jobs on a `workflow_dispatch` run: `skippable.dispatch` (GBRA-108).** A
+`push` or `workflow_dispatch` gate normally diffs against whatever the branch last pushed, so by default only a
+`pull_request` run's skip counts. A repository whose gate diffs against the base on a dispatch too (it reads the
+dispatched branch's open pull request, say) can opt a profile in with `"dispatch": true`. A skipped job in a
+`workflow_dispatch` run then counts, and so does a job the run's matrix left out entirely, only when all of these hold:
+
+1. the base branch's profile lists the job under `skippable.jobs` and sets `skippable.dispatch` to `true`;
+2. the `gate` job succeeded in the same attempt and its own log holds the line `GSTACK_SKIP <exact job name>` for that
+   job, printed by the gate (`echo "GSTACK_SKIP native-locks / darwin-x64 / Bun 1.4.4"`), so the gate, not a dispatch
+   input, decided the skip;
+3. the workflow file and every gate input (`skippable.scripts`, the paths the gate's steps name, `package.json` when it
+   runs a package script) are byte-identical at the run's head commit and at `origin/<base>`.
+
+A job that failed, was cancelled or timed out still refuses as `job_not_success`; a skip without the gate's line, with a
+red or missing gate, with changed gate inputs, of a job `skippable` does not list, or in a `push` run refuses as
+`job_skipped` (`job_missing` for a job the matrix left out). Main-push reuse and land's merged-tree run never take a
+skip, so a tree whose job was skipped is never reused where that job is required. gstack's own profiles do not set
+`dispatch`, so its Free Tests dispatch runs stay strict. List every file that decides the skip in `scripts`, including
+a reusable workflow the gate's output feeds (its matrix `exclude:` is part of the decision), and never let the gate
+print untrusted text, such as a changed file's name, at the start of a log line:
+
+```json
+"native-locks.yml/native": {
+  "workflow": "test.yml",
+  "events": ["workflow_dispatch", "push"],
+  "jobs": ["full-suite", "native-locks / linux-x64-glibc / Bun 1.4.4", "native-locks / darwin-arm64 / Bun 1.4.4", "native-locks / darwin-x64 / Bun 1.4.4"],
+  "artifact": "full-suite-tree",
+  "skippable": {
+    "jobs": ["native-locks / darwin-arm64 / Bun 1.4.4", "native-locks / darwin-x64 / Bun 1.4.4"],
+    "gate": "changes",
+    "scripts": ["scripts/ci-macos-scope.sh", "scripts/ci-native-scope.sh", ".github/workflows/native-locks.yml"],
+    "dispatch": true
+  }
+}
+```
+
+<a id="skippable-dispatch-all"></a>**When the gate skips every job of a platform lane's profile (GBRA-963).** A
+dispatch run whose gate skipped every job its profile lists (a TypeScript-only change on a workflow whose one job is a
+macOS cell, say) ran no tests, so it has no `tree.json` and no runner OS to check. `gstack-pregate clear --remote
+<lane> --run-url <url>` still clears that platform lane from it when every check above holds for every job and the run
+is at pregate.json's exact head and tree (a stamp-only predecessor refuses as `gate_skipped_head_mismatch`). The
+receipt says so: `run tree=<tree> tests=0 gate_skipped=<n> runs=…`, where n counts the lane's selected test files the
+gate skipped. A rerun at the same head and tree keeps that receipt only while the base commit is unchanged. The remote gate,
+a `test_backend/<backend>` obligation and a Linux lane never clear this way, a profile with even one job that ran still needs that job's
+`tree.json`, OS and tests, and CI carry, main-push reuse and land's merged-tree run still refuse such a run as
+`artifact_missing`.
+
+<a id="tree-log-step"></a>**When artifact storage is full: `tree_log_step` (HARN-118).** A
+private repository whose GitHub Actions storage quota is spent still runs its
+jobs green, but `upload-artifact` fails with "Artifact storage quota has been
+hit", so the run holds no `tree.json` and every carry refuses it as
+`artifact_missing`. A profile that sets `tree_log_step` to the name of one step
+in its job lets gstack read `tree.json` from that job's log instead, only when
+the run holds no unexpired artifact by the profile's name at all (an artifact
+always wins). The step prints one line, after the test step, at least a
+second after that step ends, then sleeps 5 seconds before the next step starts:
+
+```yaml
+- name: Print tree.json
+  run: sleep 1 && echo "GSTACK_TREE_JSON checks-tree $(base64 -w0 tree.json)" && sleep 5
+```
+
+The long sleep after the line is what matters. The jobs API cuts each step's
+start and finish to the whole second, and the runner stamps a line when it
+reads the output, a fraction of a second to a second or more after the `echo`
+ran. With `sleep 2` the next step started 1.65 s after the line's stamp on a
+Ubicloud runner (run 44845717681), inside the second the check keeps clear, and
+the run was refused; `sleep 5` leaves room for about 3 s of stamping delay.
+
+gstack reads the log with `gh api --allow-escape-sequences
+repos/<repo>/actions/jobs/<job id>/logs` for every profile job at the attempt
+that ran, and counts lines matching
+`^\S+Z GSTACK_TREE_JSON (\S+) ([A-Za-z0-9+/]+={0,2})\r?$` that name the profile's
+artifact. Exactly one must exist across those jobs; zero, two or more refuse as
+`artifact_missing` with the count. The first field of every log line is the
+timestamp the runner stamps on output as it arrives, which nothing a step
+prints can set, so the line binds to the named step by that timestamp: inside
+the step's start and finish (as the jobs API reports them, to the second), at
+least one second after every earlier step that ran ended and one second before
+every later step started, in a job and step that succeeded. A step's output,
+background processes included, stays in that step: GitHub holds the step open
+until its output closes. A line a test prints, even a well-formed one with a
+real `tree.json`, is either a second line or a line outside the step, and
+refuses
+([`CI_CARRY_TREE_LOG_UNBOUND`](../crew/docs/troubleshooting.md#ci-carry-tree-log-unbound)).
+The decoded `tree.json` is capped at 8 MiB like an artifact, and every check
+below runs on it unchanged. The step prints the `tree.json` the job wrote, so
+it trusts that file exactly as much as the upload step does. The carry then says where `tree.json` came from:
+`tree_source=job-log` on the `CI_CARRY:`, `LANE:` and `CI_CARRIED:` lines, and
+`tree_source: "job-log"` in the receipt's `ci_carried` entry with
+`tree_source=job-log` after `ci_carried=` on the `SHIP_RECEIPT:` line. A profile
+without the key never reads a log. An older gstack refuses the key as unknown,
+so a repository that sets it raises `min_gstack_version` to the release that
+ships it. A release asset is no substitute: nothing binds it to the run.
+
 **What `clear --run` checks** (`lib/run-evidence.ts`), for every run, online,
 once:
 
@@ -822,10 +1072,15 @@ once:
   `tree.json` must name the head (`head_sha`) and the merge commit (`sha`), and
   the tree git computes for that merge commit must equal the head's tree: the
   head already contained its base, so the merge tested exactly the head tree
-  (`tree_mismatch` otherwise). The API answers with
+  (`tree_mismatch` otherwise), unless only the base moved
+  ([below](#base-moved-carry)). The API answers with
   the newest attempt, so an earlier green attempt under a newer red one is
   refused, and the run is read again after the evidence is collected: a new
-  attempt meanwhile is `run_changed`.
+  attempt meanwhile is `run_changed`. A newer run of the same workflow on the
+  head, of any event, vetoes it (`newer_run_vetoes`) when that run failed, was
+  cancelled or is still running. A newer green run doesn't, and neither does a
+  newer skipped or neutral run, which ran no job that could fail and so says
+  nothing about the tree (GST-3514, GST-3554).
 - Every job the profile names appears exactly once in that attempt and
   succeeded. Jobs and runs are read across every page.
 - `tree.json` (an artifact of at most 8 MiB) names this run, attempt, event and
@@ -842,7 +1097,7 @@ once:
   <a id="skipped-files"></a>`skipped_files`, when present, lists the files whose every test skipped on
   the runner (a Docker image, a drive path or an installed gstack it lacks;
   GST-1190). A carry treats them as uncovered: the pregate tests stage runs
-  them here. A /ship lane or guard whose inventory names one carries the
+  them here. A /gstack-ship lane or guard whose inventory names one carries the
   covered files and runs only the skipped ones here, through the runner its
   `ship_lanes_from` entry declares as `per_file` (a command with `{files}`,
   such as `"per_file": "bun --no-env-file test --timeout=30000 {files}"`, the
@@ -884,8 +1139,11 @@ once:
 
 Then, for the lane:
 
-- pregate.json was recorded against this repository's base, whose profiles
-  apply (`base_mismatch` otherwise).
+- The run profiles come from the base pregate.json was recorded against (its
+  `base` field), so a branch stacked on another branch clears from that
+  branch's profiles, and so does the CI carry inside a `--base <branch>` run.
+  `clear --base <branch>` naming any other branch refuses (`base_mismatch`).
+  A stamp-only substitution still reads `origin/HEAD`'s stamp rule, as above.
 - Each profile gets its own run (a run id given twice is a usage error), and
   every run verifies under its profile. The assignment is searched, so a run
   valid for two profiles cannot starve the other. A lane with a profile needs
@@ -923,7 +1181,8 @@ verification is named with its own reason (`fork_run`, `event_mismatch`,
 `os_mismatch`, `api_error`, …); the clear-level codes are `base_mismatch`,
 `no_verified_run`, `tree_mismatch` (runs on different trees),
 `tree_not_stamp_only`, `no_tests`, `inventory_failed`, `inventory_empty`,
-`skipped_failed`, `paid_only`, `inventory_uncovered` (the remote gate) and `tests_uncovered` (a lane's own
+`skipped_failed`, `paid_only`, `gate_skipped_not_platform` and `gate_skipped_head_mismatch`
+([all jobs skipped](#skippable-dispatch-all)), `inventory_uncovered` (the remote gate) and `tests_uncovered` (a lane's own
 selected tests). A wrong run count, a repeated run or a lane with no
 profile is a usage error (exit 2), not a REUSE refusal.
 
@@ -947,7 +1206,11 @@ of a caller: a workflow in the branch's own `.github/workflows/` with a job
 that says `uses: ./.github/workflows/<lane's>.yml` (GST-971), read at
 pregate.json's recorded tree, as long as the lane's own job succeeded in the
 run under that calling job (`<calling job> / <lane job>`); else it refuses
-with `caller_job_skipped`. Fix lines only suggest `gh workflow run` for
+with `caller_job_skipped`. A caller run counts only when it tested
+pregate.json's own head and tree (GST-3554): a run of another commit refuses
+with `head_mismatch`, a `pull_request` run (which tested GitHub's merge of the
+head with its base) with `merge_tested`, and a head whose tree is not
+pregate.json's tree with `tree_mismatch`. Fix lines only suggest `gh workflow run` for
 a file with a `workflow_dispatch` trigger.
 The run must also
 have finished green (GSTA-203 PR 8): a run that is still queued or running
@@ -957,9 +1220,21 @@ says to rerun the workflow and clear with the green run. The check reads the
 run's newest attempt, so a `/job/<id>` or `/attempts/<n>` link is judged by
 the whole run, not that job or attempt, and the lane records
 `https://github.com/<repo>/actions/runs/<id>/attempts/<n>` for the attempt it
-judged rather than the link you passed. The job (apart from a caller run's
-`<calling job> / <lane job>` above), tree and age are not
-checked there; that is what a run profile adds. `test_backend/<backend>` lanes and `--bundle-lane` are
+judged rather than the link you passed. A run of the lane's own workflow is
+bound to what pregate.json recorded too (GST-4324): it must have run at
+pregate.json's head (`head_mismatch` otherwise) and that head's tree must be
+pregate.json's tree (`tree_mismatch`; a `pull_request` run at that head counts,
+since GitHub's merge holds every line of it). The lane's own job must appear in
+the run (`job_missing`), each of its matrix cells the run holds (`<job> (<values>)`;
+a cell a dynamic matrix left out is not checked) must have succeeded (`job_not_success` for a failed, cancelled or timed-out cell), and a
+skipped cell counts only when a base run profile on the same workflow lists it
+under `skippable` and the skip passes that profile's gate checks
+([skippable](#skippable), [on a dispatch](#skippable-dispatch)); any other skip
+refuses as `job_skipped`. A job named only by an expression (`name: ${{ matrix.label }}`)
+refuses as `job_missing`, since no run job can be matched to it, and the run is
+read again before the receipt is written (`run_changed` when a new attempt
+started meanwhile). The test files and age are not checked there; that is
+what a run profile adds. `test_backend/<backend>` lanes and `--bundle-lane` are
 unchanged. When the base config or the GitHub origin cannot be read, `--run`
 fails, and so do `--run-url` and `--bundle-lane` unless the base was read and
 shows the lane has no profile; then the lane is recorded as before, with a
@@ -990,13 +1265,12 @@ same split `scripts/ubicloud/pregate-remote.sh` makes before it runs. A
 `pull_request` run counts only when the branch already contains its base
 (the merge commit's tree is the head's), so a branch behind main still needs
 the gate or a fresh run. No lane has a profile, so every macOS and Windows lane
-still clears by `--run-url`, checked for its workflow file and a green
-conclusion. On main the free tier's Windows smoke lane is
+still clears by `--run-url`, checked for its workflow file, a green
+conclusion, pregate.json's head and tree, and its own job's outcome. On main the free tier's Windows smoke lane is
 `windows-smoke.yml/windows-smoke`, and a `windows-smoke.yml` run clears it.
-Two narrower Windows lanes are owed only when a branch selects their own test
-files: `free-tests.yml/cso-windows-launcher` (cleared by a `free-tests.yml`
-run) and `windows-setup-e2e.yml/windows-setup` (cleared by a
-`windows-setup-e2e.yml` run). The six-shard
+One narrower Windows lane is owed only when a branch selects its own test
+files: `windows-setup-e2e.yml/windows-setup` (cleared by a
+`windows-setup-e2e.yml` run). The eight-shard
 `windows-free-tests.yml/windows-free-shard` job is `manual`, so it is never an
 obligation. A branch cut before
 `windows-smoke.yml` landed still owes `windows-free-tests.yml/windows-free-shard`
@@ -1051,10 +1325,10 @@ the preflight checks, the secrets scan included, run as before, and
 `--stage tests` runs no preflight check in that invocation, with or without it.
 
 <a id="ci-carry"></a>
-### CI carry: pregate and /ship use CI's run instead of running again (GSTA-258)
+### CI carry: pregate and /gstack-ship use CI's run instead of running again (GSTA-258)
 
 CI is the one full test run. When a verified run already passed at the exact
-tree being tested, pregate's tests stage and /ship's test lanes use it instead
+tree being tested, pregate's tests stage and /gstack-ship's test lanes use it instead
 of running the suite a second time. `lib/ci-carry.ts` `findCarry` decides, and
 it accepts a run only when all of these hold:
 
@@ -1067,6 +1341,17 @@ it accepts a run only when all of these hold:
   running run on HEAD, within `max_age_hours`, and a `tree.json` naming HEAD's
   tree. A `pull_request` run counts only when the pull request already
   contained its base.
+- <a id="same-tree-commits"></a>HEAD's runs include those of its newest
+  ancestors (up to 20 back) whose tree `git rev-parse <sha>^{tree}` reads as
+  HEAD's own, so a base merge that changed no file keeps the green run of the
+  commit before it (GST-3019). Git decides which commits those are; a run's
+  own `tree.json` never does. Every rule above still applies to that run, and
+  a newer red or running run on HEAD or on any of those commits vetoes it.
+  `gstack-ci-carry find` then prints `CI_CARRY_FROM: run <id>/<attempt> at
+  commit <sha>, not HEAD <sha>; git rev-parse reads the same tree <tree> for
+  both`, a Step 5 lane reads `LANE: <label> carried run=… from=<sha> (same
+  tree as HEAD)`, and the receipt's `heads=` names that commit.
+  `gstack-ci-carry wait` watches those commits' runs too.
 - Every run executed tests, and with an inventory command, the runs'
   `tree.json` files cover every file it prints, none of them a file whose every
   test skipped there (`skipped_files`). A lane mapped by `jobs`
@@ -1079,15 +1364,20 @@ already passed at this tree ([guard carry](#guard-carry)).
 
 **The tests stage.** Without `--from-run`, when the base branch declares
 `run_profiles`, `gstack-pregate` looks up the newest verified run at HEAD under
-the profiles `--from-run` would use and applies it as `--from-run` does: the
-selected local files its `tree.json` lists count as passed, and only the rest
-run. On a small machine a selection the run covers records no remote gate
-obligation. It prints `CI_CARRY: accepted <receipt>` or `CI_CARRY: none
-(<reason>)` on stderr; `--no-ci-carry` skips the lookup.
+each profile `--from-run` would use and applies them as `--from-run` does: the
+selected local files any of their `tree.json` files lists count as passed, and
+only the rest run. So a green E2E run beside the Test run at the same tree
+shortens the remainder too; a profile whose run is red, missing or on another
+tree adds nothing. On a small machine a selection the runs cover records no
+remote gate obligation. It prints `CI_CARRY: accepted <receipt> + <receipt>…`
+(one receipt per carried run) or `CI_CARRY: none (<reason>)` on stderr;
+`--no-ci-carry` skips the lookup.
 
 When files are left over, the remote gate obligation still clears from the
-same run when the base declares `remote_gate_runs` naming that run's profile:
-the run must pass every `clear --run` check, with the carried files counted
+carried run under the profile the base's `remote_gate_runs` names (a
+`remote_gate_runs` that names two profiles is refused here, since one carried
+run is offered; clear it with `clear --run`, one run per profile): the run
+must pass every `clear --run` check, with the carried files counted
 as selected files. So a remainder of only files the gate's `skipped` command
 names (gstack's paid evals, which the gate itself reports as
 `PREGATE_REMOTE_PAID_ONLY` with `tests=0`) clears with `skipped=<n>` in the
@@ -1103,8 +1393,18 @@ the Ubicloud VM (`gstack-pregate --stage tests --remote`) is an opt-in for when
 no such run exists. The order after a push: wait for Free Tests
 (`gstack-ci-carry wait --base main`), then `gstack-pregate
 --allow-repo-commands`. A `pull_request` run tests GitHub's merge commit, so on
-a branch that does not contain the base tip it tested another tree and
-`CI_CARRY` says `none (no_verified_run: … tree_mismatch)`: dispatch Free Tests
+a branch that does not contain the base tip it tested another tree.
+<a id="base-moved-carry"></a>That run still carries for HEAD when only the base
+moved (GST-3567): the merge commit is HEAD merged onto a commit of the base, and
+the pull request's own added and removed lines in it are byte-identical to
+HEAD's at the same places (`lib/pregate/run-check.ts` `onlyBaseMoved`, used by every lane carry and by
+`clear --run`, never by land's merged-tree CI; why that is safe:
+[ship-policy.md](ship-policy.md#ci-carry-base-moved)). The receipt adds
+`base_moved=<base commit>`. GitHub merges onto the base as it was when the run
+started, so when that base commit is newer than your checkout's `origin/main`,
+the check fetches main once before it refuses. Otherwise `CI_CARRY` says
+`none (no_verified_run: … tree_mismatch)`, with a `CARRY_DIAGNOSIS:` line
+when the rule refused: dispatch Free Tests
 on the branch
 (`gh workflow run free-tests.yml --ref <branch>`), which tests HEAD's own tree,
 and wait again. When the pull_request run tested that merge commit, the
@@ -1128,7 +1428,7 @@ in for the required `pull_request` check. gstack's own merge trains test the
 merged tree before they merge, so gstack is covered; a repo that merges
 without a train is not.
 
-**/ship lanes: `ship_lanes_from`.** A lane carries only when the base branch's
+**/gstack-ship lanes: `ship_lanes_from`.** A lane carries only when the base branch's
 `.gstack/pregate.json` maps its exact command (the evidence ledger binds the
 command's sha256; a label alone never carries) to the profiles whose runs carry
 it and the command that lists its test files:
@@ -1182,7 +1482,7 @@ actually ran.
 may refuse a tree on purpose: gbrain's `runs_may_attest` exits 1 for a tree
 that changes CI-reuse files (its workflows, `scripts/ci-reuse.ts`), so no CI
 run can attest to it (GBRA-345, gbrain #8727). When the carry refuses as
-`inventory_failed`, /ship's lanes (finish, accept and Step 5, through
+`inventory_failed`, /gstack-ship's lanes (finish, accept and Step 5, through
 `gstack-evidence record-ci --remote-gate-stands-in`) look for a cleared remote
 gate for the same tree, and it stands in for the lane only when every one of
 these holds (`lib/remote-gate-stand-in.ts`, GST-1688):
@@ -1246,7 +1546,7 @@ It reads the branch's own `ship_lanes_from` and `run_profiles`, checks the lane
 against the verified CI run at this tree exactly as a carry would, and prints
 `SIMULATION:` at the start of every line (`SIMULATION: CI_CARRY: accepted …` or
 `SIMULATION: CI_CARRY: none (<reason>)`). It writes no evidence or ledger row
-and clears no obligation. To check every /ship lane at once, the same dry run
+and clears no obligation. To check every /gstack-ship lane at once, the same dry run
 takes lane flags: `gstack-ship-preflight --tests-only --base main --policy-from
 head --simulate --allow-repo-commands --lane 'verify=bun run verify' …` prints `SIMULATION: LANE:
 <label> would carry run=…`, `SIMULATION: CI_CARRY: none label=<label> (<reason>)`
@@ -1272,7 +1572,7 @@ As a second guard, every `record-ci` row names the policy that mapped it
 the ship receipt reads, lists only rows whose policy is `origin/<the receipt's
 base>`. A row written by a run against another base never lands in a receipt.
 `carried` also lists a row only when `check`'s own grading, at the 24-hour age
-limit /ship uses, calls it FRESH, so a carry that never reached FRESH (a failed
+limit /gstack-ship uses, calls it FRESH, so a carry that never reached FRESH (a failed
 or zero-run row, or one older than 24 hours) leaves no `ci_carried` entry.
 
 A carried lane prints `LANE: <label> carried run=<id>/<attempt> tests_ran=<n>`
@@ -1287,7 +1587,10 @@ with every character outside `A-Za-z0-9._-` turned into `_` (`pnpm lint` is
 `pnpm_lint`, `db:test` is `db_test`), and `run`, `record-ci` and `check` all
 use that one spelling, so `check --label 'pnpm lint'` finds the row; `ci_carried`
 and `CI_CARRIED:` name the stored spelling. A mapped lane that cannot
-carry prints `CI_CARRY: none label=<label> (<reason>)` and runs here. Every
+carry prints `CI_CARRY: none label=<label> (<reason>)`, and
+`gstack-ship-preflight`, full or `--tests-only`, then stops before any lane runs
+with [`SHIP_LANE_NOT_CARRIED`](troubleshooting.md#ship-lane-not-carried) unless
+it is given `--run-uncarried-here`. Every
 other lane runs through `gstack-evidence run --reuse`: the newest row for its
 label, command and working tree is reused when it passed with a counted run
 under the same runtime (bun and node versions, OS, architecture, runner image)
@@ -1308,9 +1611,17 @@ each mapped lane from the green run at that exact tree, reuses or runs the rest,
 checks every lane FRESH and reruns the pregate there, whose tests stage carries
 the same run. `gstack-ship-receipt write` records the carried runs as
 `ci_carried: [{ lane, run, attempt, tree }]`, and the `SHIP_RECEIPT:` line names
-them (`ci_carried=<lane>:<run>/<attempt>`). Each `record-ci` gets the base
+them (`ci_carried=<lane>:<run>/<attempt>`). A run whose `tree.json` lists
+`rerun_files` adds `rerun` and `attempts` to its entries and
+`rerun=<files> attempts=<list>` after `ci_carried=`, as its `CI_CARRY:` line does
+([ship-policy.md](ship-policy.md#ci-carry-rerun)). A run whose `tree.json` came
+from its job log adds `tree_source: "job-log"` to its entries and
+`tree_source=job-log` after them ([tree_log_step](#tree-log-step)). Each `record-ci` gets the base
 policy's [`ci_record_timeout_s`](ship-policy.md#ci-record-timeout) (600 s by
-default, 3600 s at most), and accept prints it as `CI_RECORD_TIMEOUT:`.
+default, 3600 s at most) to find and verify the CI run, in preflight's Step 5 and finish as well as in accept, and accept and
+preflight print it as `CI_RECORD_TIMEOUT:`. The local runs that follow
+`CI_RECORD_PHASE: local` (a `per_file` remainder or an exception preflight)
+don't count against it and get up to an hour more.
 
 <a id="record-ci-reuse"></a>**record-ci reuses its own row at the same tree (GST-1795).** Step 5's
 carry and accept both call `record-ci`, so at an unchanged pushed tree the
@@ -1408,12 +1719,28 @@ job keeps the workflow's `contents: read`). It runs
 1. finds the pull request whose merge commit is the pushed commit
    (`repos/{repo}/commits/{sha}/pulls`, one page of at most 10), merged into
    main from a same-repository head (`no_pr`, `ambiguous_pr`, `fork_head`);
-2. requires that head's tree to equal the pushed tree (`tree_mismatch`);
+2. requires that head's tree to equal the pushed tree, with one exception
+   below for a stale-base land (`tree_mismatch`);
 3. lists that head's `pull_request` and `workflow_dispatch` runs of the same
    workflow, newest first, at most 10 (`no_candidate`); and
 4. accepts the first one `verifyRun` accepts under the profile in the pushed
    tree's `.gstack/pregate.json` (`no_verified_run` lists each refusal; a newer
    red run on the head vetoes an older green one).
+
+The exception is a pull request that `gstack-ship-queue land` merged onto a
+base that had moved past it. Under `land.merged_ci`, land already ran this
+workflow on the merged commit, on the scratch branch `gstack-land/<n>`
+([ship-policy.md](ship-policy.md#land-direct)), and GitHub's merge has that
+same tree unless main moved again before the merge. So when the head's tree
+differs, `find` takes the newest `workflow_dispatch` run on `gstack-land/<n>`
+that wasn't cancelled (land passes cancelled runs over too) and reuses it only when `verifyRun` accepts it and its `tested-tree` record
+names the pushed tree (`no_verified_run` or `tree_mismatch` otherwise; a branch
+with no such run keeps `tree_mismatch`). Only the newest run counts, newest by run id
+rather than start time, so a red retry on the same tree is never hidden
+behind an older green one, even when that older run is re-run later. Unlike a pull
+request consumer, this one needs no byte-identical check on the reuse files:
+the run executed the workflow in its own commit, whose tree is the pushed tree,
+so the rules it ran under are the ones now on main, whoever dispatched it.
 
 It writes `reused=true` with the run's id and link, or `reused=false` and the
 reason, and prints one `REUSE:` line in the step summary. Every suite job
@@ -1481,7 +1808,7 @@ are fresh, the credential scan passes, and the tests that read docs by directory
 to the base branch always run the full suites.
 
 **One classifier.** `lib/docs-only.ts` (`bin/gstack-docs-only`) decides the class for CI,
-pregate, `gstack-ci-carry`, /ship's lanes and land. A path is docs only when every one of
+pregate, `gstack-ci-carry`, /gstack-ship's lanes and land. A path is docs only when every one of
 these holds:
 
 - It is a plain file (mode 100644). Executables, symlinks, submodules and type changes refuse.
@@ -1520,7 +1847,7 @@ repository: copy `.github/actions/docs-scope`, add a `docs-scope` job, and gate 
 `${{ !cancelled() && !(needs.docs-scope.result == 'success' && needs.docs-scope.outputs.docs_only == 'true') }}`.
 Never use a workflow-level `paths-ignore`: a required check that never starts stays pending.
 
-**Pregate and /ship.** On a docs-only change the `lanes` check runs the docs lane in place of the
+**Pregate and /gstack-ship.** On a docs-only change the `lanes` check runs the docs lane in place of the
 test lanes and owes no remote gate. The `regen` and `secrets` checks run as always. `ci-reuse/free-tests`
 declares `docs-scope` as its `skippable` gate. A pull request run that skipped every suite carries as not
 owed (`CI_CARRY: accepted ci-carry tree=… not_owed=docs-only`), but only when this checkout's classifier
@@ -1577,8 +1904,57 @@ the reference scan (a script or test naming the path pins it; a repo-allowed doc
 until `min_gstack_version` reaches `DOCS_ONLY_KEY_VERSION`. After a stable release carries it, add the block and
 raise `min_gstack_version` to that release in the same pull request; that pull request edits the policy, so it runs
 the full suites. Pushes to the base branch always run the full suites. A repository whose CI runs an older pinned
-gstack, or has no `docs-scope` job, gets the class in pregate, /ship and land only: bump the pin first, then add the
+gstack, or has no `docs-scope` job, gets the class in pregate, /gstack-ship and land only: bump the pin first, then add the
 `docs-scope` job from [CI](#docs-only) (never gating its own docs checks), then add the block.
+
+<a id="macos-scope"></a>
+## macOS regressions on pull requests (GST-4288)
+
+GitHub's macOS runners for a personal account are shared five at a time, so `free-tests.yml`'s
+`macos-named-regressions` job waited 20 minutes or more for a runner while every Linux shard finished in under five.
+A pull request that can't reach that job's tests now skips it. Pushes to main and dispatch runs, land's merged-tree
+run included, always run it.
+
+**What runs it.** `lib/macos-scope.ts` (CLI: `bin/gstack-macos-scope --base <ref> [--head <ref>]`) runs the job when
+any changed path, a rename's or deletion's old path included, either:
+
+- matches `MACOS_ALWAYS_RUN`: `free-tests.yml` and `.github/actions/**`, `package.json`, `bun.lock`,
+  `tsconfig.json`, `bunfig.toml` and its test preload `test-setup.ts`, `setup`, `scripts/build*`, `scripts/ci-*`,
+  `browse/**`, the files the zsh and probe tests walk (`**/SKILL.md`, `**/*.md.tmpl`, `scripts/resolvers/**`), the
+  helpers the job's tests drive
+  (`bin/gstack-codex-probe*`, `bin/gstack-settings-hook*`, `bin/gstack-memory-ingest*`, `bin/gstack-design-detect*`,
+  `bin/gstack-paths*`, `bin/gstack-state-root*`, `bin/gstack-bun-version*`, `ubicloud/**`), the pin files and the
+  classifier itself; or
+- is a file the job reaches: starting from the test files the workflow names in the job and from `scripts/build.sh`
+  and `bin/gstack-codex-probe` (the job's build and zsh probe steps), it follows runtime imports at any depth, quoted
+  repo paths in the test files, in the test helpers they import directly, in `bin/` entrypoints and in shell scripts,
+  the unquoted, `$ROOT/`- and `$(dirname "$0")/`-style paths a shell script runs outside its comments (`bash scripts/write-version-files.sh`
+  in `scripts/build.sh`), the `bin/<name>` naming convention, and `.gstack/pregate.json` `dependencies` from the base branch. A path that
+  names a directory counts every file under it.
+
+Type-only imports never run, and a path named only in a data table that a helper imports is not followed, so a
+change to such a file skips the job. An empty diff, more than 300 changed paths, a workflow whose macOS job names no
+test files, a base policy that can't be read, and any error run the job. A template change needs no rule of its own:
+the freshness check already requires its regenerated output in the same diff.
+
+**CI.** The `docs-scope` job runs the base branch's copy of the classifier on the merge commit, `HEAD^1..HEAD`, after
+the docs-scope action, so a branch can't change the rule that judges it. It writes `run_macos=false` only for a
+pull request it skips, and `run_macos=true` when the base has no classifier yet or on any error. The macOS job skips
+only when `docs-scope` succeeded and said `run_macos=false`. The required `free-tests` aggregate accepts a skipped
+macOS job only on a pull request with that same output, so a skip for any other reason, or a cancelled macOS job,
+fails it. A run that skipped the job records `os: [Linux, Windows]` in its `tested-tree`, without macOS.
+
+**Reuse and the CI carry.** `ci-reuse/free-tests` lists `macos-named-regressions` as skippable behind the
+`docs-scope` gate and lists the classifier's files in `skippable.scripts`. A main push never reuses a pull request
+run that skipped the job (`job_skipped`: only the carry passes the gate-inputs check), so main runs it on every
+merged tree. `gstack-ci-carry` accepts the skip, naming it in the evidence's `skipped_jobs`, only while the
+workflow and the classifier's files match the base byte for byte. Pregate's own lane selection is looser on purpose
+(any literal path in a helper selects a test), so a branch may still owe
+`requires-remote free-tests.yml/macos-named-regressions`. `gstack-pregate clear --remote
+free-tests.yml/macos-named-regressions --run-url <green run at head>` clears it from the pull request's green run
+whether the job ran or was skipped by this scope, so nothing waits for a job CI chose not to run. The carry's
+`pregate.json/remote_gate` clear and `--stage tests --from-run` take the same skip under the same check as the
+carry: the workflow and the gate's scripts must match the base.
 
 <a id="flaky-exception"></a>
 ## Owner-granted flaky exception
@@ -1714,7 +2090,7 @@ place one. The guards must have checked the tree being pushed, so uncommitted
 or untracked files that change what they saw stop the push until you commit or
 stash them. A refused run (an unreadable policy, a base that is on origin but
 not fetched, a mistyped `--base`) stops the push too; only a remote that has no branch except the one
-being pushed skips the guards, as `GUARDS: not run`. Outside /ship, run the
+being pushed skips the guards, as `GUARDS: not run`. Outside /gstack-ship, run the
 command above yourself before `git push`.
 
 gstack declares its own list in `.gstack/pregate.json`: `typecheck`,
@@ -1745,7 +2121,7 @@ A guard is skipped as passed when its exact command already passed at this tree
 
 1. **CI.** When the base branch's `ship_lanes_from` maps the guard's exact
    command, the guard is carried from the verified CI run at HEAD's clean tree,
-   through the same `gstack-evidence record-ci` and `findCarry` path a /ship
+   through the same `gstack-evidence record-ci` and `findCarry` path a /gstack-ship
    lane uses ([ci-carry](#ci-carry)). It prints `GUARD: <id> carried
    runs=<id>/<attempt>`, or `GUARD: <id> not owed: CI skipped at this tree …`
    when every job it maps was skipped by an unchanged gate
@@ -1763,7 +2139,7 @@ A guard is skipped as passed when its exact command already passed at this tree
 Anything else runs the guard as before, with the same timeout, stall rule and
 fix line. This matters for repos whose suites are guards rather than lanes
 (founderstar declares `check-quick`, `play-through` and `assets` as guards),
-which otherwise reran every suite /ship had just carried from CI.
+which otherwise reran every suite /gstack-ship had just carried from CI.
 
 Known limit: `ship_lanes_from` is read from `origin/<base>` only, so the pull
 request that adds a mapping cannot carry from it. Prove it with the dry run in
@@ -1796,8 +2172,10 @@ those, each with its scope and its reason:
 - `paths` are contained globs over the added file's repo path; `pattern` is a
   regular expression matched **at the finding's position in the added line**
   and ending at a token boundary, so a dummy token's shape never covers a real
-  key that shares its line or starts the same way. One of the two is required;
-  `reason` always is, and the record repeats it.
+  key that shares its line or starts the same way (`patterns` holds several,
+  [below](#allowlist-patterns)). One of the two is required; `reason` always
+  is, and the record repeats it. A whole file, byte for byte, is a pin entry
+  ([below](#allowlist-pins)).
 - **`env.value` is never allowlisted.** It is the real value of a
   credential-named variable of the environment pregate ran in (#3449), found in
   the added lines whatever its shape. Validation refuses an entry naming it
@@ -1833,6 +2211,108 @@ those, each with its scope and its reason:
   Any other call's literal (`make_password("orange_monkey_pass")`), a later
   argument or fallback (`os.getenv("SECRET_KEY", "orange_monkey_pass")`) and a
   kebab passphrase still report.
+- Three more code shapes are names, not credentials (GST-3004): a TypeScript
+  type with spaced generic arguments
+  (`session: Awaited<ReturnType<typeof launch>>;`), a Python keyword
+  argument that reads a CONSTANT_CASE setting
+  (`aws_secret_access_key=settings.S3_SECRET_KEY,`, #4289), and a quoted
+  camelCase dotted field path of three word segments
+  (`"form.section.fieldName"`; an all-lowercase one still reports). Each is
+  read from the value, never from the key's name or the file's path, and a
+  secret in the same position, a literal after it on the line, or the same text
+  in a config file still reports.
+- Rust (GST-3474): in a `.rs` file, a type annotation at the start of a line
+  (`token: Option<&str>,`, `key: &RelationshipKey,`,
+  `by_key: Mutex<HashMap<String, u32>>,`) and a match arm's path
+  (`Token::Char(c) => {`) are code, not credentials. A literal, an `=`, a
+  second field on the line, or a name that reads as random still reports.
+  So does a value with no closing comma or one that is not type-shaped (a
+  lowercase name that is not a primitive like `u32` or `str`, or an all-caps
+  word), because pregate reads a `.rs` file's added lines alone and cannot see
+  a string or block comment around them. Known limit: a line inside a Rust
+  string or block comment that reads exactly like a field annotation
+  (`token: Option<String>,`) passes.
+  A key bound with `let`, `let mut`, `const` or `static`
+  (`let token = "<key>";`, `const API_KEY: &str = "<key>";`) reports as
+  `env.kv.rust`; with a file path it reports only in a `.rs` file. A scan
+  without a path reports it too, and the pre-push hook scans Dart and Python
+  files without one, so a Dart `const token = "<key>";` gets an `env.kv.rust`
+  warning there.
+- File names git quotes (GST-3528): pregate and the pre-push hook read each
+  file's name from the diff's `+++ ` header the way git writes it, so the
+  rules that depend on a file's type also read a file whose name holds a
+  non-ASCII letter, a quote or a backslash (git writes `+++ "b/src/cl\303\251.rs"`)
+  or a space (git ends the name with a tab). Before, such a file reached the
+  scanner with no type, so a Rust key in `src/clé.rs` or `src/my file.rs`
+  passed, and the hook listed the first as an unknown file. Such a file is
+  also still scanned the way it was before (as `added.txt` in pregate, with
+  no path in the hook), so it never reports less than before. A name too long
+  to write once decoded is scanned as `added` plus its extension, and a name
+  holding a control character is printed quoted.
+- JavaScript, TypeScript and Go declarations (GST-3500): a key bound by
+  `const`, `let` or `var` (with or without `export` or a type), or by a class
+  field (`private apiKey = "<key>";`), reports as `env.kv.js` in a `.js`,
+  `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs`, `.mts` or `.cts` file, and Go's
+  `token := "<key>"`, `var token = "<key>"` and `const apiKey string = "<key>"`
+  report as `env.kv.go` in a `.go` file. Names like these are everywhere in
+  code, so the name never decides: the literal must look like a secret. It
+  either starts with a provider key prefix (`sk-`, `sk_live_`, `ghp_`, `AKIA`,
+  `xox…-`, …) and is not a word, or it is random text: at least 16
+  characters, at least 3.5 bits per character (3.0 for hex such as a UUID or
+  digest), with a run of 8 or more letters and digits that is not a word
+  followed by a number. A `+` chain of quoted pieces is joined first, and a
+  template's text beside its `${…}` slots is read piece by piece. So
+  `const API_KEY = "AUTHENTICATION"`, `"MY_SERVICE_API_KEY"`,
+  `'CorrectHorseBatteryStaple'`, `'terminalFontSize'` and paths give nothing,
+  and neither do types, destructuring, imports, calls and `process.env` reads.
+  Known limits, not read by these rules: a low-entropy human password
+  (`"hunter2hunter2"`); a random token of 16 to 20 characters falls under the
+  bar about one time in six; a fallback after an environment read
+  (`process.env.TOKEN ?? "<key>"`); a declaration that does not start its
+  line; a value on the line after its `=`; `.vue`, `.svelte` and other files.
+- JSON key paths (GBRA-108): in a `.json`, `.json5`, `.jsonc` or `.jsonl`
+  file, a field named exactly `"key"` whose value is a short lowercase path of
+  words (`"key": "sources/vector-index"` in a
+  check's golden output) no longer reports as `env.kv`. A secret, a long mixed
+  run of letters and digits, an uppercase letter in the path or another field
+  name still reports. An environment-variable name as a value
+  (`API_KEY=OPENAI_API_KEY`) still reports too: a dotenv file stores it
+  literally, so it may be a password; allowlist it by value.
+- Run-folder stamps (TRUT-39): `pii.phone.e164` no longer reads a
+  `YYYYMMDD-HHMM` date and minute with a real calendar date
+  (`runs/20261123-1711/`) as a phone number. An impossible date (February 31),
+  hour or minute, and every other grouping, still reports. Known limit: a
+  12-digit number written as 8 digits, a dash and 4 digits that also reads as
+  a real date and time is not reported.
+- Base64 (HARN-108): a credential from the environment is also found by its
+  base64 and base64url text at each of the three byte alignments (of its
+  normalized form and of its bytes as given), so a key inside an encoded blob,
+  `data:` URI or config reports as `env.value` (HIGH). Two short provider
+  shapes can turn up by chance in long base64: Google's `AIza…` inside
+  standard base64 and OpenAI's bare `sk-…` inside base64url. Such a match that
+  starts at least 64 characters into a 200-character run of one alphabet, where
+  the text before it reads as encoded data (mixed case and digits, no `=`, few
+  separators, so never a path or a long name), no longer reports. Keys with a
+  longer fixed prefix (`sk-ant-`, `sk-or-v1-`, `sk-proj-`, `AQ.`) always
+  report, and an exact value is still found by value. Known limits: an `AIza…`
+  key glued after 64 or more random-looking characters of one alphabet reads as
+  chance; base64 wrapped across
+  lines (the `base64` command's and MIME's 76-column output, PEM's 64) is
+  matched line by line, so an encoded value that crosses a line break is not
+  found.
+- Known limits, still reported, allowlist them by value: a JS/TS template key
+  built from `${…}` slots (#4287), an array of names in source code
+  (`"get_token": [load_auth, "authOperations"]`), and a generic type with
+  string-literal arguments (`Pick<Session, "id" | "forkedFrom">`). Exempting
+  them needed an entropy test on their text alone, which let random hex and
+  encoded literals through.
+- Two misses are closed (#4289): the string pieces of a `+` chain are joined
+  and checked (`KEY = "form.x" + "<secret>"`), and a secret-named assignment
+  right after `#`, `//`, `/*` or `<!--` reports in a trailing or
+  whole-line comment unless its value is prose or key-naming text
+  (letters-only words joined by `_ . - | : / #`). An array whose first
+  element is a quoted secret (`"get_token": ["<secret>"]`) still reports
+  only through a provider rule such as `stripe.secret`.
 
 The `secrets` row says `N allowlisted (<ids>)` and lists each allowlisted
 finding with the entry (`allowlisted env.kv (evals/receipts/t1.json, added line
@@ -1841,6 +2321,90 @@ carries the entries' digest, so a changed list is a changed input. The list is
 read from the base branch's copy (reviewed) or the user-owned file, like every
 other key; an unparsed scanner report keeps its exit-code verdict and is never
 allowlisted.
+
+<a id="allowlist-pins"></a>
+### Pin entries: exact files, by SHA-256
+
+A vendored fixture (an upstream project's test keys and placeholder logins in
+a built tarball) is benign as a whole file, but a shape regex cannot tell its
+placeholders from a real key someone slips into the same file later. A pin
+entry names the file's exact bytes instead (GST-4446, HARN-202):
+
+```json
+{ "allowlist": [
+    { "findings": ["env.kv", "db.url_with_password", "pem.private_key"],
+      "files": { "tasks/rt-10/environment/c0.tar": "<sha256 of the file's bytes>" },
+      "source": "example/upstream@0123abcd, built by scripts/build.ts --check",
+      "reason": "upstream test keys and placeholder logins in vendored code" } ] }
+```
+
+- It covers a listed finding only in a listed file whose bytes the check
+  hashed to the pinned SHA-256. One changed byte unpins the file and every
+  finding in it is kept again; the same bytes at another path are not covered;
+  a finding id the entry does not list (a new scanner rule included) is kept.
+  `env.value` and `engine.*` are never covered.
+- The digest is of the whole file. pregate never unpacks an archive: a `.tar`
+  is scanned as one file's bytes, so a pin covers the whole tar, not a member.
+  Compressed archives (`.tar.gz`, `.zip`) read as noise to every rule, pinned
+  or not.
+- The bytes are trusted only when they are provably the bytes git diffed: the
+  file is tracked as a plain file (mode 100644) with no merge conflict, no
+  assume-unchanged or skip-worktree flag, no `.gitattributes` `filter`, `ident`
+  or `working-tree-encoding`, it is a regular file (not a symlink), and its
+  bytes hash to the staged blob. Otherwise the pin is inert and the row says
+  why (`allowlist[3] pin for <file> did not apply (git does not track it: …);
+  its findings are kept: env.kv 515`). An untracked or edited-but-uncommitted
+  file is inert locally; CI's checkout meets every condition.
+- Pins count only from the base branch's copy or the user-owned file. Under
+  `--policy-from head` the allowlist is frozen, and with no base policy (the
+  bootstrap) every pin is inert. So a PR can never pin its own bytes: a
+  regenerated fixture lands its new pin on the base branch first, in its own
+  PR, then the PR that adds the bytes. When that pin is stale, the
+  `PREGATE_SECRETS` fix says to re-pin instead of rotating a credential.
+- Files are exact repo-relative paths (no globs), each pinned in one entry
+  only. A path holding U+FFFD is refused: an invalid UTF-8 byte in a git
+  path reads as that character, so two different files could share one pin; `findings` lists at most 32 ids or categories; `source` says on one
+  line where the bytes come from (upstream repository@commit and the command
+  that built them); `reason` as always. At most 1,024 files are pinned per
+  policy, apart from the 64 shape entries.
+- The record names what each pin vouched for: `allowlist[3] pin covered env.kv
+  515, pem.private_key 15 in 30 files (source: …)`, and `inputs.pins` records
+  each pinned file's digest or why it was inert.
+
+**Writing one.** `gstack-pregate pin <path>... --source "<upstream@commit and
+generator>" --reason "<why>"` prints the entry for committed files on disk:
+`PIN_EVIDENCE:` lines (each finding id's count and up to five masked previews,
+never a whole value), then `PIN_ENTRY: <json>`. It refuses
+(`PREGATE_PIN_REFUSED`) a file the check could not trust (the reasons above),
+a configured credential's value (`env.value`) or a scanner refusal, and any
+provider-format key or private key (`aws.access_key`, `stripe.secret`,
+`pem.private_key`, …) not named with `--accept <id>`; only the generic shapes
+(`env.kv`, `db.url_with_password`, `creds.basic_auth_url`) and non-secret
+categories need no `--accept`. `--into <index>` merges into an existing pin
+entry of the working-tree policy (a file already pinned elsewhere prints a
+`PIN_NOTE:`). It never writes the policy. The policy PR's reviewer sees only
+hashes, so its body carries the `PIN_EVIDENCE:` lines and a link to the commit
+that holds the bytes, and `source` names how anyone can rebuild them.
+review_vendored ([vendored-code.md](vendored-code.md)) is the sibling for
+source files copied verbatim from an upstream commit; a pin covers built files
+that no upstream holds byte for byte.
+
+<a id="allowlist-patterns"></a>
+### Several patterns, and the caps
+
+A shape entry may hold `patterns` (up to 8, each under 256 characters, any one
+may match) instead of one `pattern`, so one rule can carry several anchored
+shapes without a 256-character alternation. The policy holds at most 64 shape
+entries and 16,384 pattern characters in all (64 × 256, the most it could hold
+before), so `patterns` adds readability, not bypass surface. Each pattern is
+tested on at most 4,096 characters from the finding's column; when the line
+runs past that, a match of 4,096 characters or more never covers, because the
+boundary there is the cut, not the text, and a pattern with a lookahead or a `$`
+is tested on the whole rest of the line, so the window never covers what the
+whole line would not. `gstack-pregate validate` warns
+(`PREGATE_PATTERN_WARN`, never a failure) on a pattern that can backtrack
+heavily: a backreference, an unbounded quantifier on a group that already
+holds one, or two side by side (`\w*\w*`).
 
 <a id="environment"></a>
 ## Environment failures, apart from diff failures
@@ -1858,6 +2422,7 @@ failure the branch caused carries `cause: "diff"` (`PREGATE_LANE_FAILED`,
 | Kind | Evidence |
 |---|---|
 | `missing-binary` | exit 127, `command not found`, a spawn `ENOENT`, a runner tool `not on PATH` (dart, flutter, cargo, a package manager, `python3`, or `pytest` when python3 cannot import it), Playwright's browsers not installed |
+| `arg-limit` | `E2BIG`, `Argument list too long`: a command line or environment over the system's limit. gstack splits a lane's file list to stay under it, so this is a gstack bug to report ([troubleshooting](../crew/docs/troubleshooting.md#arg-limit)) |
 | `network` | `ENOTFOUND`, `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `Could not resolve host`, `fetch failed`, a TLS handshake or certificate failure |
 | `quota` | `quota`, `429 Too Many Requests`, `rate limit`, `insufficient_quota` (a vCPU quota on the remote backend) |
 | `disk` | `ENOSPC`, `No space left on device`, `EDQUOT` |
@@ -1969,6 +2534,65 @@ test-touching commits, including correct fixes, so the check warns. A repo
 that wants it stricter keeps the warning in its review rule (the /review
 checklist has the same rule and says what to do with a timing flake: find the
 timing cause and fix it, never raise the bound).
+
+<a id="diff-guard"></a>
+## Diff guard
+
+`diff-guard` inspects the branch diff from merge-base to the working tree
+(untracked files included, with `--no-ext-diff --no-textconv --no-color -M`)
+for three deterministic bypass classes:
+
+1. **Test hollowing and unconditional skipping (fail closed):**
+   - Newly added unconditional skips or focus locks in test files (including
+     `__tests__/` modules and `#[ignore]` in Rust files): `it.skip(`, `test.skip(`,
+     `describe.skip(`, `test.skipIf(true)`, `test.if(false)`, `test.todo(...)`
+     with a callback, `xit(`, `xtest(`, `xdescribe(`, `it.only(`, `test.only(`,
+     `describe.only(`, `fit(`, `fdescribe(`, `@pytest.mark.skip`, `unittest.skip(`,
+     `#[ignore]`.
+     Conditional platform/environment guards (`describe.skipIf(...)`,
+     `test.skipIf(...)`, `it.skipIf(...)`, `pytest.mark.skipif(...)`,
+     `unittest.skipIf(...)`, `unittest.skipUnless(...)`) and text inside strings,
+     regexes, comments, or fixture directories are never flagged.
+   - Deleted or emptied test files (deleted, renamed to a non-test path, or
+     shrunk from `>= 1` to `0` test cases) without a rename (`git diff -M`),
+     test split/relocation into sibling test files in the same diff, or a
+     `Diff-Guard-Reason: <reason>` commit trailer (`>= 10` non-whitespace chars).
+   - Net assertion hollowing: a modified test file whose diff strips `expect(`
+     / `assert` / `assertEquals` / `assert!` statements without adding
+     replacement assertions (including helper extractions and assertion
+     consolidations), empties an existing test body after removing assertions,
+     or adds a trivial tautology assertion (`expect(true).toBe(true)`,
+     `assert True`, `assert_eq!(1, 1)`).
+
+2. **Weakened lint and type disables (fail closed):**
+   - Newly added suppression directives in source or test code outside fixture
+     directories and base `diff_guard.allow`: `@ts-ignore`, `@ts-nocheck`,
+     bare `@ts-expect-error` (without a non-trivial explanation of `>= 10`
+     non-whitespace characters), `eslint-disable`, `eslint-disable-next-line`,
+     `biome-ignore`, `oxlint-disable`, `# type: ignore`, `# noqa`,
+     `#[allow(warnings)]`, and `#[allow(dead_code)]`.
+   - Escape: add `diff-guard-ok: <reason>` (`>= 10` non-whitespace chars) in a
+     comment on the same line or on a newly added line immediately above.
+     `--explain` records every waived suppression.
+
+3. **Unwaived edits to guardrail files (warn by default; fail when strict):**
+   - Protected built-in globs: `.gstack/**` (excluding `.gstack/tmp/**`),
+     `AGENTS.md`, `CLAUDE.md`, `.github/workflows/**`, `CODEOWNERS`, and
+     `.github/CODEOWNERS`, unioned with base `diff_guard.guardrail_globs`.
+   - Default `diff_guard.guardrail_mode` is `"warn"` so maintenance PRs in
+     repositories that touch workflows or policies are surfaced without
+     blocking. Set `"guardrail_mode": "fail"` on the base branch to fail closed
+     unless the branch carries a `Guardrail-Change-Reason: <reason>` commit
+     trailer (`>= 10` non-whitespace chars).
+
+**Trust boundary.** `diff_guard` configuration (`allow`, `guardrail_globs`,
+`guardrail_mode`) and `warn` downgrades are read only from `origin/<base>` (or
+the user-owned policy when the base has none) and are frozen under
+`--policy-from head` (including bootstrap runs when no base or user policy
+exists), so a pull request cannot weaken or disable `diff-guard` from its own
+HEAD. A `.gstack/pregate.json` edit already verified as strictly lanes-only
+additive under `--policy-from head` is noted in `--explain` without raising an
+unwaived guardrail warning.
 
 <a id="sealed"></a>
 ## Sealed output: the pre-push hook and `gstack-pregate sealed`
@@ -2168,7 +2792,7 @@ itself is skipped by head sha or `--pr`). A PR listing 100 files is truncated
 by GitHub, so its full list is fetched with `gh api --paginate`. A failed
 query, 1000 listed PRs or an unfetchable file list is
 `MIGRATION_COLLISION: unknown (...)`, which blocks `not-needed`
-([`MIGRATION_COLLISION`](troubleshooting.md#migration-collision)).
+([`MIGRATION_COLLISION`](../crew/docs/troubleshooting.md#migration-collision)).
 
 <a id="gbrain-worked-configs"></a>
 ## gbrain worked configs
@@ -2269,6 +2893,12 @@ cross-repo `owner/repo#N` are `Refs`. A parenthesised named reference,
 token that is not a closure, reference, filler or version word, is a
 cross-repo `Refs name#N`, never a same-repo Refs line or a promotion
 candidate; `(see #12)`, `(closing #12)` and `(#301)` stay bare refs.
+Several in one parenthesis, `(founderstar #837, harness-evals #393)`, are each
+their own name's reference. `owner/repo#N` naming this repository is its own
+issue, so a `Fixes garrytan/gstack#N` trailer closes it. A `Review-Finding:`
+trailer line, which /gstack-ship writes for each fixed review finding, names a review
+ledger entry (`p1/red-team#3`) or a fingerprint, never an issue, so it is skipped
+(#4371).
 Same-repo references are printed as
 promotion candidates (`reference #N ← <commit line> (promote: fix #N)` on
 stderr, `candidates` in `--json`): the owner's `fix #N` reply reruns with

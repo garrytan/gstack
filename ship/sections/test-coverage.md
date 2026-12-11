@@ -31,7 +31,7 @@ permission is not approval. Preserve the 30-path/5-tests-per-pass/2-minute per-t
 
 ```bash
 git worktree prune
-find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'gstack-base-control.*' -mmin +10 2>/dev/null | while IFS= read -r d; do git worktree remove --force "$d/wt" >/dev/null 2>&1; rm -rf "$d"; done
+find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'gstack-base-control.*' -mmin +10 2>/dev/null | while IFS= read -r d; do git worktree remove --force "$d/wt" >/dev/null 2>&1; rm -r -- "$d" </dev/null; done
 ```
 
 ````text
@@ -164,20 +164,22 @@ Regression proof: a regression test must fail at HEAD before any repair, in its 
 
 When checking each branch, also determine whether a unit test or E2E/integration test is the right tool:
 
-**RECOMMEND E2E (mark as [→E2E] in the diagram):**
-- Common user flow spanning 3+ components/services (e.g., signup → verify email → first login)
-- Integration point where mocking hides real failures (e.g., API → queue → worker → DB)
-- Auth/payment/data-destruction flows — too important to trust unit tests alone
+**RECOMMEND HEADLESS E2E (mark as [→E2E] (headless) on the diagram branch row):**
+- Multi-service API, webhook, CLI, RPC, or worker flows where mocking hides real failures (e.g., API → webhook → queue → worker → DB, or Stripe/Slack/GitHub/OAuth boundaries)
+- Auth, payment, or data-destruction contracts with observable external-boundary guarantees (e.g., "at-most-once Stripe debit", "zero messages sent without consent")
+- Drive the app programmatically against contract-backed local twins (official local simulators like `stripe-mock`, OpenAPI/Pact/WireMock stubs, or ephemeral-port `127.0.0.1:0` twins; if the optional `/digital-twin` skill is installed in your gstack setup, follow it — Core-only installs can opt in with `--add-include digital-twin` when supported by gstack's installer — otherwise stand up the local twin directly without running project-local setup scripts)
+
+**RECOMMEND BROWSER E2E (mark as [→E2E] (browser) on the diagram branch row):**
+- Multi-step UI flows where browser rendering, DOM interaction, or navigation is the contract (e.g., signup → verify → checkout UI, double-click submit); reserve Playwright/Cypress/Capybara for UI journeys
 
 **RECOMMEND EVAL (mark as [→EVAL] in the diagram):**
 - Critical LLM call that needs a quality eval (e.g., prompt change → test output still meets quality bar)
 - Changes to prompt templates, system instructions, or tool definitions
 
-**STICK WITH UNIT TESTS:**
-- Pure function with clear inputs/outputs
-- Internal helper with no side effects
-- Edge case of a single function (null input, empty array)
-- Obscure/rare flow that isn't customer-facing
+**STICK WITH FAST BEHAVIOR / INVARIANT UNIT TESTS:**
+- Parsers, serializers, and pure functions with clear inputs/outputs
+- Auth/privacy boundaries, security guards, state machines, concurrency/races, storage invariants, and observable external-boundary assertions
+- Single-function edge cases (null input, empty array) — never post-hoc internal white-box mock choreography asserting private helper call counts or sequences
 
 ### REGRESSION RULE (mandatory)
 
@@ -190,15 +192,15 @@ A regression is when:
 
 When uncertain whether a change is a regression, err on the side of writing the test.
 
-**Red-first proof.** Apply the value bar's Regression proof to every regression test: the diff at HEAD is the pre-fix code, so run the new test at HEAD before any repair. Then, unless the parent says `Base control: off`, run this base control once per regression test in diff order, within a 3-minute total per /ship run (`Base control budget:` seconds per test, default 90). Past the total, record "base control unavailable: budget" and report "N of M regression tests got base control". The block is one shell invocation; it installs nothing and runs no build or postinstall.
+**Red-first proof.** Apply the value bar's Regression proof to every regression test: the diff at HEAD is the pre-fix code, so run the new test at HEAD before any repair. Then, unless the parent says `Base control: off`, run this base control once per regression test in diff order, within a 3-minute total per /gstack-ship run (`Base control budget:` seconds per test, default 90). Past the total, record "base control unavailable: budget" and report "N of M regression tests got base control". The block is one shell invocation; it installs nothing and runs no build or postinstall.
 
 ```bash
-# Set: BASE = the base branch this /ship run resolved; TEST = the test file; FIXTURES = new
+# Set: BASE = the base branch this /gstack-ship run resolved; TEST = the test file; FIXTURES = new
 # test-only fixtures it imports (repo-relative, may be empty); RUN = the detected
 # runner for one file (e.g. "bun test $TEST"); BUDGET = seconds for this run (default 90).
 ROOT=$(git rev-parse --show-toplevel)
 CTL_TMP=$(mktemp -d "${TMPDIR:-/tmp}/gstack-base-control.XXXXXX")
-cleanup() { git -C "$ROOT" worktree remove --force "$CTL_TMP/wt" >/dev/null 2>&1; rm -rf "$CTL_TMP"; [ -e "$CTL_TMP" ] && echo "BASE_CONTROL_LEFTOVER: $CTL_TMP (run: git worktree prune)"; }
+cleanup() { git -C "$ROOT" worktree remove --force "$CTL_TMP/wt" >/dev/null 2>&1; rm -r -- "$CTL_TMP" </dev/null; [ -e "$CTL_TMP" ] && echo "BASE_CONTROL_LEFTOVER: $CTL_TMP (run: git worktree prune)"; }
 trap cleanup EXIT INT TERM
 (
   [ -f "$ROOT/package.json" ] || { echo "BASE_CONTROL: unavailable (ecosystem)"; exit 0; }
@@ -231,17 +233,17 @@ Include BOTH code paths and user flows in the same diagram. Mark E2E-worthy and 
 CODE PATHS                                            USER FLOWS
 [+] src/services/billing.ts                           [+] Payment checkout
   ├── processPayment()                                  ├── [★★★ TESTED] Complete purchase — checkout.e2e.ts:15
-  │   ├── [★★★ TESTED] happy + declined + timeout      ├── [GAP] [→E2E] Double-click submit
-  │   ├── [GAP]         Network timeout                 └── [GAP]        Navigate away mid-payment
-  │   └── [GAP]         Invalid currency
+  │   ├── [★★★ TESTED] happy + declined + timeout      ├── [GAP] [→E2E] (browser) Double-click submit
+  │   ├── [GAP]         Network timeout                 ├── [GAP] [→E2E] (headless) Webhook retry → order sync
+  │   └── [GAP]         Invalid currency                └── [GAP]        Navigate away mid-payment
   └── refundPayment()                                 [+] Error states
       ├── [★★  TESTED] Full refund — :89                ├── [★★  TESTED] Card declined message
       └── [★   TESTED] Partial (non-throw only) — :101  └── [GAP]        Network timeout UX
 
 LLM integration: [GAP] [→EVAL] Prompt template change — needs eval test
 
-COVERAGE: 5/13 paths tested (38%)  |  Code paths: 3/5 (60%)  |  User flows: 2/8 (25%)
-QUALITY: ★★★:2 ★★:2 ★:1  |  GAPS: 8 (2 E2E, 1 eval)
+COVERAGE: 5/12 paths tested (42%)  |  Code paths: 3/5 (60%)  |  User flows: 2/6 (33%)
+QUALITY: ★★★:2 ★★:2 ★:1  |  GAPS: 7 (2 E2E, 1 eval)
 ```
 
 Legend: ★★★ behavior + edge + error  |  ★★ happy path  |  ★ smoke check
@@ -249,7 +251,9 @@ Legend: ★★★ behavior + edge + error  |  ★★ happy path  |  ★ smoke ch
 
 Avoid bare `[ ]` or `[x]` in diagrams unless the block includes
 `Legend: [x] tested | [ ] no test`. Prefer `[GAP]`, `[★★ TESTED]`,
-`[→E2E]`, `[→EVAL]`; keep user-flow markers off code-path rows.
+`[→E2E]`, `[→EVAL]`; keep user-flow markers off code-path rows and keep
+`(headless)` / `(browser)` qualifiers on diagram branch rows only (leave the
+Legend line unchanged).
 
 **Fast path:** All paths covered → "Step 7: All new code paths have test coverage ✓" Continue.
 
@@ -261,8 +265,8 @@ If test framework detected (or bootstrapped in Step 4):
 - Write the value card as a header comment in each generated or extended test.
 - Prioritize error handlers and edge cases first (happy paths are more likely already tested)
 - Read 2-3 existing test files to match conventions exactly
-- Generate the smallest native test for each path: unit tests for logic, mocking only services unrelated to the behavior under test (integration points where mocking hides real failures go to [→E2E]).
-- For paths marked [→E2E]: generate integration/E2E tests using the project's E2E framework (Playwright, Cypress, Capybara, etc.)
+- Generate the smallest native test for each path: fast behavior/invariant/security unit tests for logic (no post-hoc internal white-box mock choreography), mocking only unrelated services; integration points where mocking hides real failures go to [→E2E].
+- For paths marked [→E2E]: route API/webhook/CLI/RPC/worker flows (`[→E2E] (headless)`) to headless programmatic E2E with contract-backed local twins (use `/digital-twin` if installed in your gstack setup — Core-only installs can opt in with `--add-include digital-twin` when supported by gstack's installer — otherwise stand up the local twin directly without running project-local setup scripts), and use browser frameworks (Playwright, Cypress, Capybara) only for UI journeys (`[→E2E] (browser)`).
 - For paths marked [→EVAL]: generate eval tests using the project's eval framework, or flag for manual eval if none exists
 - Write tests that exercise the specific uncovered path with real assertions
 - Run each test. Passes → keep the change and report its path; the parent commits in Step 15.
@@ -301,7 +305,7 @@ Write to `<PROJECT_DIR>/{user}-{branch}-ship-test-plan-{datetime}.md` (`PROJECT_
 
 ```markdown
 # Test Plan
-Generated by /ship on {date}
+Generated by /gstack-ship on {date}
 Branch: {branch}
 Repo: {owner/repo}
 
@@ -368,9 +372,9 @@ Write the text into each printed file with your file-write tool (Claude Code's W
    while IFS= read -r f; do
      [ -n "$f" ] || continue
      case "$f" in /*|..|../*|*/..|*/../*) echo "SKIPPED (outside repo): $f"; continue ;; esac
-     if git ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then echo "REVERT_HUNK: $f"; else rm -f -- "$f" && echo "REMOVED: $f"; fi
+     if git ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then echo "REVERT_HUNK: $f"; else { [ ! -e "$f" ] && [ ! -L "$f" ] || rm -- "$f"; } && echo "REMOVED: $f"; fi
    done < "$REJECTED_FILE"
-   rm -f "$REJECTED_FILE"
+   rm -- "$REJECTED_FILE"
    ```
 
    No `tests_rejected` path may remain on disk as a new file. If every test written in

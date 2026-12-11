@@ -7,10 +7,11 @@
  */
 import { APPROVALS_FOOTER_END, APPROVALS_TABLE_HEADER } from './approval-record';
 import { RECEIPT_FENCE } from './ship-receipt';
-import { parseReviewLoopException, reviewLoopExceptionLine } from './ship-receipt-depth';
 import { docsExceptionLine, parseReceiptDocs } from './ship-receipt-docs';
-import { ruledNoteText, type RuledNote } from './ruled-notes';
+import { bodyLineText, ruledNoteText, type RuledNote } from './ruled-notes';
+import { gateDispositionText, type GateDisposition } from './gate-dispositions';
 import { laneExceptionBodyLines } from './test-lane-exception';
+import { sectionStart, VISIBLE_CHARS, VISIBLE_LINES, visibleOpening } from './pr-body-shape';
 
 export interface ProseClaim { field: string; prose: number; receipt: number }
 export interface ProseCheck { checked: number; mismatches: ProseClaim[] }
@@ -60,6 +61,22 @@ function withoutFences(body: string): string {
 }
 
 /**
+ * The body without its opening, the lines above its first `<details>` fold or `## ` section, such as one a repository keeps open
+ * (after closed fences are gone; one inside an HTML comment does not count): R76 keeps that
+ * part to what changed for a user, why and what to do, so a number there is the subject of the PR (`58 fixed with gstack`,
+ * a published result), never one of its receipt counters. A body with no fold, or an opening longer than R76 allows
+ * (VISIBLE_LINES lines, VISIBLE_CHARS characters, measured on the body before its fences collapse, as the PR body shape check measures it), is checked whole.
+ */
+function withoutOpening(raw: string, rawUnfenced: string): string {
+  const [body, unfenced] = [raw, rawUnfenced].map(t => t.replace(/\r\n?/g, '\n')) as [string, string];
+  const lines = body.split(/(?<=\n)/);
+  const fold = sectionStart(body);
+  if (fold <= 0 || !lines.some(l => /^ {0,3}<details\b/i.test(l))) return body;
+  const opening = visibleOpening(unfenced.split(/(?<=\n)/).slice(0, Math.max(0, sectionStart(unfenced))).join(''));
+  return opening.length > VISIBLE_LINES || [...opening.join('\n')].length > VISIBLE_CHARS ? body : '(opening)\n' + lines.slice(fold).join('');
+}
+
+/**
  * The body without the `## Approvals` blocks gstack-approvals renders (lib/approval-record.ts renderRecord): the
  * heading, the Date | Asked | Exact words table and its `Source: gstack-approvals record for …` footer. Those rows
  * quote the owner's words (`one Step 11 pass`), not this PR's counters (GST-412). A heading inside a code fence is
@@ -96,29 +113,28 @@ function withoutApprovalsBlocks(body: string): string {
 }
 
 /**
- * The body without the exception lines the receipt's own exceptions require: the `Review-loop exception: …` line
- * (GST-977), the `Documentation exception: …` line (GST-983) and each `Ruled note: …`, `Mechanical retake: …` and `Test-lane exception: …` line (GST-1537, GST-1560, GST-1595). write and the receipt check want each word for word,
+ * The body without the exception lines the receipt's own exceptions require: the `Documentation exception: …` line (GST-983) and each `Ruled note: …`, `Gate disposition: …`, `Mechanical retake: …` and `Test-lane exception: …` line (GST-1537, GST-2491, GST-1560, GST-1595). write and the receipt check want each word for word,
  * and each quotes the owner's reason (`outside 1 and 2 skip detector`), not this PR's counters. Only a line whose
- * trimmed text is a rendered line, the test write applies, is left out; the same words inside a longer line stay
+ * trimmed text is a rendered line (a ruled note also as a `- ` or `* ` list item, bodyLineText), the test write applies, is left out; the same words inside a longer line stay
  * prose. A marker line takes its place so the text on either side never joins into a claim.
  */
 function withoutExceptionLines(body: string, receipt: Record<string, unknown>): string {
   const lines = new Set<string>();
-  const loop = receipt.review_loop_exception === undefined ? undefined : parseReviewLoopException(receipt.review_loop_exception);
-  if (loop?.ok) lines.add(reviewLoopExceptionLine(loop.exception));
+  const ruled = new Set<string>();
   const docs = receipt.docs === undefined ? undefined : parseReceiptDocs(receipt.docs);
   const docsLine = docs?.ok ? docsExceptionLine(docs.docs) : null;
   if (docsLine) lines.add(docsLine);
-  if (Array.isArray(receipt.ruled_notes)) for (const n of receipt.ruled_notes) lines.add(`Ruled note: ${ruledNoteText(n as RuledNote)}`);
+  if (Array.isArray(receipt.ruled_notes)) for (const n of receipt.ruled_notes) ruled.add(`Ruled note: ${ruledNoteText(n as RuledNote)}`);
+  if (Array.isArray(receipt.gate_dispositions)) for (const d of receipt.gate_dispositions) lines.add(`Gate disposition: ${gateDispositionText(d as GateDisposition)}`);
   if (Array.isArray(receipt.mechanical)) for (const l of receipt.mechanical) if (typeof l === 'string') lines.add(l);
   for (const l of laneExceptionBodyLines(receipt.ci_carried)) lines.add(l);
-  if (!lines.size) return body;
-  return body.split(/(?<=\n)/).map(l => (lines.has(l.trim()) ? '(exception line)\n' : l)).join('');
+  if (!lines.size && !ruled.size) return body;
+  return body.split(/(?<=\n)/).map(l => (lines.has(l.trim()) || ruled.has(bodyLineText(l)) ? '(exception line)\n' : l)).join('');
 }
 
 /**
  * Every `<name>=<n>`, `<name>: <n>` and `<n> <name>` in the prose (the body
- * without its receipt block, its code fences, its rendered Approvals block and its exception lines), where `<name>` is a counter's leaf key with `_`
+ * without its receipt block, its opening above the first fold, its code fences, its rendered Approvals block and its exception lines), where `<name>` is a counter's leaf key with `_`
  * matched as `_`, space or `-` and not part of a longer word (`3 pass-through`
  * is not a `pass` claim), compared with the receipt. A leaf key shared by
  * several counters (`pass` under every gate lane, `passed` under gate and ci)
@@ -127,8 +143,73 @@ function withoutExceptionLines(body: string, receipt: Record<string, unknown>): 
  * of a `key=` or `key:` pair is that key's claim alone, never the start of a
  * `<n> <name>` claim about the next key (#3513).
  */
+const TABLE_SEP_RE = /^\s*(?:\|\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?|:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?|:?-{3,}:?\s*\|)\s*$/;
+const TABLE_INTERRUPT_RE = /^\s{0,3}(?:#{1,6}(?:\s|$)|>|(?:[-*+]|\d+[.)])\s|(?:[-*_]\s*){3,}$|<\/?[a-zA-Z])/;
+const FAIL_STATUS_CELL_RE = /^(\s*(?:\*\*|__|\*|_|`)?)FAIL(?:\*\*|__|\*|_|`)?\s*:(?:\s*\d+\s+fail(?:ed|ing|ures?)?\b)?/;
+
+function tableCellCount(line: string): number {
+  const trimmed = line.trim();
+  if (!trimmed) return 0;
+  const cells = trimmed.split(/(?<!\\)\|/g);
+  if (cells[0] === '') cells.shift();
+  if (cells.length > 0 && cells[cells.length - 1] === '') cells.pop();
+  return cells.length;
+}
+
+function tableHeaderCols(headerLine: string, sepLine: string): number {
+  if (!TABLE_SEP_RE.test(sepLine)) return 0;
+  if (!headerLine.trim() || TABLE_SEP_RE.test(headerLine) || TABLE_INTERRUPT_RE.test(headerLine)) return 0;
+  const sepCols = tableCellCount(sepLine);
+  if (sepCols < 1) return 0;
+  if (sepCols > 1 && !headerLine.includes('|')) return 0;
+  return tableCellCount(headerLine) === sepCols ? sepCols : 0;
+}
+
+/**
+ * Neutralize only the leading uppercase `FAIL:` status label inside Markdown table cells
+ * (such as fail-first test tables) so `FAIL: <id/code>` is not misread as a `fail: <n>`
+ * receipt counter, while keeping other counter claims in the same cell (e.g. `passes=9`,
+ * `pass: 12`), sibling cells, lowercase `fail:`, `fail=`, and non-table prose checked.
+ */
+function withoutFailTableCells(body: string): string {
+  const parts = body.split(/(?<=\r\n|\n|\r)/).map(raw => {
+    const m = /^([\s\S]*?)(\r\n|\n|\r)?$/.exec(raw)!;
+    return { raw, line: m[1]!, eol: m[2] ?? '' };
+  });
+  let tableCols = 0;
+  return parts.map(({ raw, line, eol }, idx) => {
+    const sepCols = idx > 0 ? tableHeaderCols(parts[idx - 1]!.line, line) : 0;
+    if (sepCols > 0) { tableCols = sepCols; return raw; }
+    const headerCols = idx + 1 < parts.length ? tableHeaderCols(line, parts[idx + 1]!.line) : 0;
+    if (headerCols === 0 && (tableCols === 0 || !line.trim() || TABLE_INTERRUPT_RE.test(line) || (tableCols > 1 && !line.includes('|')))) {
+      tableCols = 0;
+      return raw;
+    }
+    const activeCols = headerCols || tableCols;
+    if (!line.includes('|')) {
+      if (activeCols === 1 && FAIL_STATUS_CELL_RE.test(line)) {
+        return line.replace(FAIL_STATUS_CELL_RE, '$1(fail-label)') + eol;
+      }
+      return raw;
+    }
+    const cells = line.split(/(?<!\\)\|/g);
+    const start = /^\s*\|/.test(line) ? 1 : 0;
+    const end = /(?<!\\)\|\s*$/.test(line) ? cells.length - 1 : cells.length;
+    const limit = Math.min(end, start + activeCols);
+    let touched = false;
+    for (let i = start; i < limit; i++) {
+      if (FAIL_STATUS_CELL_RE.test(cells[i]!)) {
+        cells[i] = cells[i]!.replace(FAIL_STATUS_CELL_RE, '$1(fail-label)');
+        touched = true;
+      }
+    }
+    return touched ? cells.join('|') + eol : raw;
+  }).join('');
+}
+
 export function checkReceiptProse(receipt: Record<string, unknown>, body: string): ProseCheck {
-  const prose = withoutExceptionLines(withoutApprovalsBlocks(withoutFences(body.replace(BLOCK_RE, ''))), receipt);
+  const raw = body.replace(BLOCK_RE, '');
+  const prose = withoutFailTableCells(withoutExceptionLines(withoutApprovalsBlocks(withoutOpening(withoutFences(raw), raw)), receipt));
   const byLeaf = new Map<string, Array<{ field: string; value: number }>>();
   for (const [field, value] of receiptCounters(receipt)) {
     const leaf = field.split('.').at(-1)!;

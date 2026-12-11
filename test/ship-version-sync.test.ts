@@ -7,11 +7,11 @@
 // bun-only images if/when we add them.
 
 import { test, expect, beforeEach, afterEach } from "bun:test";
-import { execSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
+import { execSync, spawnSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { expectMentions } from './helpers/prompt-structure';
+import { join, resolve } from "node:path";
+import { between, expectAbsent, expectMentions, expectTokens } from './helpers/prompt-structure';
 
 let dir: string;
 beforeEach(() => {
@@ -116,7 +116,7 @@ const pkgVersion = () =>
   JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).version;
 
 test("rendered drift repair rejoins the existing-version queue check", () => {
-  const ship = readFileSync(join(import.meta.dir, '../ship/SKILL.md'), 'utf8');
+  const ship = readFileSync(join(import.meta.dir, '../ship/sections/release-prep.md'), 'utf8');
   const version = ship.slice(ship.indexOf('## Step 12:'), ship.indexOf('## Step 14:')).replace(/\s+/g, ' ');
   expect(version).toMatch(/DRIFT_STALE_PKG[^\n]+repair[^\n]+reclassify[^\n]+ALREADY_BUMPED[^\n]+queue/);
   expect(version).toContain('--current-version "$BASE_VERSION"');
@@ -125,7 +125,7 @@ test("rendered drift repair rejoins the existing-version queue check", () => {
 });
 
 test("rendered queue dispatch preserves offline git candidates without empty fallback fallthrough", () => {
-  const ship = readFileSync(join(import.meta.dir, '../ship/SKILL.md'), 'utf8');
+  const ship = readFileSync(join(import.meta.dir, '../ship/sections/release-prep.md'), 'utf8');
   const qualifyAt = ship.indexOf('**Qualify first:**');
   const usableAt = ship.indexOf('**Usable candidate:**');
   const missingAt = ship.indexOf('**No usable candidate:**');
@@ -259,7 +259,7 @@ test("DRIFT REPAIR: sync path syncs pkg to VERSION without re-bumping", () => {
 // broken pin. Every state the CLI emits must have a dispatch arm, and the
 // NO_VERSION arm must carry through to the CHANGELOG and title steps.
 test("rendered /ship handles every version-source outcome the classifier emits", () => {
-  const ship = readFileSync(join(import.meta.dir, "../ship/SKILL.md"), "utf8");
+  const ship = readFileSync(join(import.meta.dir, "../ship/sections/release-prep.md"), "utf8");
   const changelog = readFileSync(join(import.meta.dir, "../ship/sections/changelog.md"), "utf8");
   const step12 = ship.slice(ship.indexOf("## Step 12:"), ship.indexOf("## Step 14:")).replace(/\s+/g, " ");
   const prBody = readFileSync(join(import.meta.dir, "../ship/sections/pr-body.md"), "utf8");
@@ -313,7 +313,7 @@ test("rendered /ship handles every version-source outcome the classifier emits",
 // open PRs' VERSION claims could not be read. Step 12 used to print the
 // warning and write the pick as if it were a verified slot.
 test("rendered Step 12 reruns, then asks, on an incomplete queue instead of treating it as verified", () => {
-  const ship = readFileSync(join(import.meta.dir, "../ship/SKILL.md"), "utf8");
+  const ship = readFileSync(join(import.meta.dir, "../ship/sections/release-prep.md"), "utf8");
   const nextVersion = readFileSync(join(import.meta.dir, "../bin/gstack-next-version"), "utf8");
   expect(nextVersion).toMatch(/unknown_claims: unknownClaims,\s+complete,/);
   const qualifyAt = ship.indexOf("**Qualify first:**");
@@ -331,7 +331,7 @@ test("rendered Step 12 reruns, then asks, on an incomplete queue instead of trea
 // GSTA-70: the rendered Step 12 write command, run verbatim against the real
 // CLI, re-heads the branch's [Unreleased] entry under NEW_VERSION.
 test("rendered Step 12 write re-heads an existing [Unreleased] entry and leaves released entries alone", () => {
-  const ship = readFileSync(join(import.meta.dir, "../ship/SKILL.md"), "utf8");
+  const ship = readFileSync(join(import.meta.dir, "../ship/sections/release-prep.md"), "utf8");
   const step12 = ship.slice(ship.indexOf("## Step 12:"), ship.indexOf("## Step 14:"));
   const cmd = step12.match(/bun --no-env-file --config=\/dev\/null run \S+\/bin\/gstack-version-bump write [^\n]+/)?.[0];
   expect(cmd).toContain("--changelog CHANGELOG.md");
@@ -348,4 +348,322 @@ test("rendered Step 12 write re-heads an existing [Unreleased] entry and leaves 
   execSync(runnable, { cwd: dir, shell: "/bin/bash", env: { ...process.env, NEW_VERSION: "1.0.2.0" }, stdio: "pipe", timeout: 30_000 });
   expect(readFileSync(join(dir, "CHANGELOG.md"), "utf8")).toBe(`# Changelog\n\n${released}`);
 });
+
+// --- Queue-status blocks run without jq (Git for Windows default install) ---
+
+const REPO_ROOT = resolve(import.meta.dir, "..");
+const REVIEW_QUEUE_HEADING = "## Step 3.4: Workspace-aware queue status";
+const SHIP_QUEUE_HEADING = "**Queue-aware pick:**";
+
+function extractQueueFence(relPath: string, heading: string): string {
+  const doc = readFileSync(join(REPO_ROOT, relPath), "utf8");
+  const at = doc.indexOf(heading);
+  expect(at, `${relPath} missing heading ${heading}`).toBeGreaterThanOrEqual(0);
+  const match = doc.slice(at).match(/```bash\n([\s\S]*?)\n[ \t]*```/);
+  expect(match, `${relPath} missing bash fence after ${heading}`).not.toBeNull();
+  return match![1];
+}
+
+function resolveRealGit(): string {
+  const execPath = spawnSync("git", ["--exec-path"], {
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+  if (execPath.status === 0) {
+    const candidate = join(execPath.stdout.trim(), "git");
+    if (existsSync(candidate)) return candidate;
+  }
+  const resolved = Bun.which("git");
+  if (!resolved) throw new Error("required test binary not found on PATH: git");
+  return resolved;
+}
+
+function buildNoJqBinDir(root: string): string {
+  const binDir = join(root, "no-jq-bin");
+  mkdirSync(binDir, { recursive: true });
+  symlinkSync(process.execPath, join(binDir, "bun"));
+  symlinkSync(resolveRealGit(), join(binDir, "git"));
+  for (const cmd of ["sh", "bash", "tr"]) {
+    const resolved = Bun.which(cmd);
+    if (!resolved) throw new Error(`required test binary not found on PATH: ${cmd}`);
+    symlinkSync(resolved, join(binDir, cmd));
+  }
+  return binDir;
+}
+
+function seedQueueRepo(repoDir: string, headVersion: string | null): void {
+  mkdirSync(repoDir, { recursive: true });
+  const git = (...args: string[]) => {
+    const r = spawnSync("git", args, { cwd: repoDir, encoding: "utf8", timeout: 30_000 });
+    if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr}`);
+  };
+  git("init", "-q", "-b", "main");
+  git("config", "user.name", "Test User");
+  git("config", "user.email", "test@example.com");
+  writeFileSync(join(repoDir, "VERSION"), "1.0.0.0\n");
+  git("add", "VERSION");
+  git("commit", "-q", "-m", "base");
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  if (headVersion === null) {
+    rmSync(join(repoDir, "VERSION"));
+    git("add", "-A");
+    git("commit", "-q", "-m", "drop version");
+  } else {
+    writeFileSync(join(repoDir, "VERSION"), `${headVersion}\n`);
+    git("add", "VERSION");
+    git("commit", "-q", "-m", "bump");
+  }
+}
+
+function runQueueFenceWithoutJq(
+  block: string,
+  queueOutput: string | null,
+  headVersion: string | null = "1.2.3.4",
+): { status: number | null; stdout: string; stderr: string; args: string[] } {
+  const work = mkdtempSync(join(tmpdir(), "ship-no-jq-"));
+  try {
+    const binDir = buildNoJqBinDir(work);
+    const homeDir = join(work, "home");
+    const repoDir = join(work, "repo");
+    const argsFile = join(work, "next-version-args.json");
+    const stubPath = join(work, "next-version-stub.ts");
+    mkdirSync(homeDir, { recursive: true });
+    seedQueueRepo(repoDir, headVersion);
+    writeFileSync(
+      stubPath,
+      [
+        'import { writeFileSync } from "node:fs";',
+        'writeFileSync(process.env.ARGS_FILE!, JSON.stringify(process.argv.slice(2)));',
+        'if (process.env.FAKE_QUEUE_FAIL === "1") process.exit(1);',
+        'process.stdout.write((process.env.FAKE_QUEUE_JSON ?? "") + "\\n");',
+      ].join("\n") + "\n",
+    );
+    const script = block
+      .replaceAll("<base>", "main")
+      .replace(/\S+\/bin\/gstack-next-version/g, stubPath);
+    const env: Record<string, string> = {
+      PATH: binDir,
+      HOME: homeDir,
+      ARGS_FILE: argsFile,
+      ...(queueOutput === null ? { FAKE_QUEUE_FAIL: "1" } : { FAKE_QUEUE_JSON: queueOutput }),
+    };
+    const jqProbe = spawnSync(join(binDir, "bash"), ["-c", "command -v jq"], {
+      cwd: repoDir,
+      env,
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    expect(jqProbe.status).not.toBe(0);
+    const gitProbe = spawnSync(join(binDir, "bash"), ["-c", "git --version"], {
+      cwd: repoDir,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    expect(gitProbe.status, `git failed under restricted PATH: ${gitProbe.stderr}`).toBe(0);
+    const res = spawnSync(join(binDir, "bash"), ["-c", script], {
+      cwd: repoDir,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    const args = existsSync(argsFile) ? (JSON.parse(readFileSync(argsFile, "utf8")) as string[]) : [];
+    return {
+      status: res.status,
+      stdout: res.stdout.trimEnd(),
+      stderr: res.stderr,
+      args,
+    };
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+const QUEUE_CASES: Array<[string, string | null, string]> = [
+  [
+    "an online queue reply",
+    '{"branch_version":"1.2.3.4","version":"1.2.4.0","claimed_count":2,"offline":false}',
+    '{"branch_version":"1.2.3.4","version":"1.2.4.0","claimed_count":2,"offline":false}',
+  ],
+  ["the offline fallback when gstack-next-version fails", null, '{"offline":true}'],
+  ["malformed non-JSON output", "not json", "not json"],
+];
+
+for (const [label, queueOutput, expectedJson] of QUEUE_CASES) {
+  test(`/review Step 3.4 runs cleanly without jq for ${label}`, () => {
+    const block = extractQueueFence("review/sections/full-workflow.md", REVIEW_QUEUE_HEADING);
+    const res = runQueueFenceWithoutJq(block, queueOutput, "1.2.3.4");
+    expect(res.status).toBe(0);
+    expect(res.stderr).toBe("");
+    expect(res.stdout).toBe(expectedJson);
+    expect(res.args).toEqual(["--base", "main", "--bump", "patch", "--summary"]);
+  });
+
+  test(`/gstack-ship queue-aware pick runs cleanly without jq for ${label}`, () => {
+    const block = `BUMP_LEVEL=patch\nBASE_VERSION=1.0.0.0\n${extractQueueFence("ship/sections/release-prep.md", SHIP_QUEUE_HEADING)}`;
+    const res = runQueueFenceWithoutJq(block, queueOutput);
+    expect(res.status).toBe(0);
+    expect(res.stderr).toBe("");
+    expect(res.stdout).toBe(expectedJson);
+    expect(res.args).toEqual(["--base", "main", "--bump", "patch", "--current-version", "1.0.0.0", "--ship-summary"]);
+  });
+}
+
+test("/review Step 3.4 and /gstack-ship Step 12.3 run end-to-end with real gstack-next-version without jq and redact sensitive fields", () => {
+  const work = mkdtempSync(join(tmpdir(), "review-summary-e2e-"));
+  try {
+    const binDir = buildNoJqBinDir(work);
+    const homeDir = join(work, "home");
+    const repoDir = join(work, "repo");
+    mkdirSync(homeDir, { recursive: true });
+    seedQueueRepo(repoDir, "1.0.1.0");
+    const git = (...args: string[]) => {
+      const r = spawnSync("git", args, { cwd: repoDir, encoding: "utf8", timeout: 30_000 });
+      if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr}`);
+    };
+    git("remote", "add", "origin", "https://github.com/example/demo.git");
+    const siblingDir = join(work, "secret-sibling-dir-4410", "wt");
+    git("worktree", "add", "-q", "-b", "secret-sibling-branch-4410", siblingDir);
+    writeFileSync(join(siblingDir, "VERSION"), "1.0.2.0\n");
+    const sibCommit = spawnSync(
+      "git",
+      ["-c", "user.name=Test User", "-c", "user.email=test@example.com", "commit", "-qam", "sib"],
+      { cwd: siblingDir, encoding: "utf8", timeout: 30_000 },
+    );
+    if (sibCommit.status !== 0) throw new Error(`sibling commit failed: ${sibCommit.stderr}`);
+
+    const goodB64 = Buffer.from("1.0.1.0\n").toString("base64");
+    const badB64 = Buffer.from("CANARY_OTHER_PR_MALFORMED_4410\n").toString("base64");
+    writeFileSync(
+      join(binDir, "gh"),
+      `#!/bin/sh
+case "$1 $2" in
+  "pr list")
+    printf '%s\n' '[{"number":50,"headRefName":"feat-good","headRepositoryOwner":{"login":"example"},"url":"https://github.com/example/demo/pull/50","isDraft":false},{"number":51,"headRefName":"feat-bad","headRepositoryOwner":{"login":"example"},"url":"https://github.com/example/demo/pull/51","isDraft":false}]'
+    exit 0
+    ;;
+  "auth status")
+    exit 0
+    ;;
+  "repo view")
+    printf '%s\n' 'example'
+    exit 0
+    ;;
+  "api "*)
+    case "$*" in
+      *ref=feat-good*) printf '%s\n' "${goodB64}"; exit 0 ;;
+      *ref=feat-bad*) printf '%s\n' "${badB64}"; exit 0 ;;
+    esac
+    exit 1
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+
+    const block = extractQueueFence("review/sections/full-workflow.md", REVIEW_QUEUE_HEADING);
+    const realNextVer = join(REPO_ROOT, "bin", "gstack-next-version");
+    const script = block
+      .replaceAll("<base>", "main")
+      .replace(/\S+\/bin\/gstack-next-version/g, realNextVer);
+    const res = spawnSync(join(binDir, "bash"), ["-c", script], {
+      cwd: repoDir,
+      env: { PATH: binDir, HOME: homeDir },
+      stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stderr).toBe("");
+    const parsed = JSON.parse(res.stdout);
+    expect(Object.keys(parsed).sort()).toEqual(["branch_version", "claimed_count", "offline", "version"]);
+    expect(parsed).toEqual({
+      branch_version: "1.0.1.0",
+      version: "1.0.3.0",
+      claimed_count: 1,
+      offline: false,
+    });
+    expect(res.stdout).not.toContain("secret-sibling-dir-4410");
+    expect(res.stdout).not.toContain("secret-sibling-branch-4410");
+    expect(res.stdout).not.toContain("CANARY_OTHER_PR_MALFORMED_4410");
+
+    const shipBlock = `BUMP_LEVEL=patch\nBASE_VERSION=1.0.0.0\n${extractQueueFence("ship/sections/release-prep.md", SHIP_QUEUE_HEADING)}`;
+    const shipScript = shipBlock
+      .replaceAll("<base>", "main")
+      .replace(/\S+\/bin\/gstack-next-version/g, realNextVer);
+    const shipRes = spawnSync(join(binDir, "bash"), ["-c", shipScript], {
+      cwd: repoDir,
+      env: { PATH: binDir, HOME: homeDir },
+      stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    expect(shipRes.status, shipRes.stderr).toBe(0);
+    expect(shipRes.stderr).toBe("");
+    const shipParsed = JSON.parse(shipRes.stdout);
+    expect(shipParsed).toEqual({
+      version: "1.0.3.0",
+      offline: false,
+      fallback: null,
+      complete: true,
+      unknown_claims: [],
+      claimed: [{ pr: 50, version: "1.0.1.0" }],
+      active_siblings: [{ version: "1.0.2.0" }],
+      warnings: ["PR #51: VERSION is malformed"],
+    });
+    expect(shipRes.stdout).not.toContain("secret-sibling-dir-4410");
+    expect(shipRes.stdout).not.toContain("secret-sibling-branch-4410");
+    expect(shipRes.stdout).not.toContain("feat-good");
+    expect(shipRes.stdout).not.toContain("feat-bad");
+    expect(shipRes.stdout).not.toContain("CANARY_OTHER_PR_MALFORMED_4410");
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("/review Step 3.4 documents the summary JSON fields and skip rule", () => {
+  const rules = between(
+    readFileSync(join(REPO_ROOT, "review/sections/full-workflow.md"), "utf8"),
+    REVIEW_QUEUE_HEADING,
+    "Compare versions numerically",
+  ).replace(/\s+/g, " ");
+  expectTokens(
+    rules,
+    ["BRANCH_VERSION", "`branch_version`", "NEXT_SLOT", "`version`", "CLAIMED_COUNT", "`claimed_count`"],
+    "review Step 3.4",
+  );
+  expectMentions(
+    rules,
+    [["skip", "offline", "false", "branch_version", "version", "dotted-number"]],
+    "review Step 3.4 skip rule",
+  );
+  expectAbsent(extractQueueFence("review/sections/full-workflow.md", REVIEW_QUEUE_HEADING), [/BRANCH_VERSION=/], "review Step 3.4 fence");
+});
+
+test("/gstack-ship Qualify first names CANDIDATE_VERSION from the printed JSON", () => {
+  const ship = readFileSync(join(REPO_ROOT, "ship/sections/release-prep.md"), "utf8");
+  const qualify = between(ship, "**Qualify first:**", "**Incomplete**").replace(/\s+/g, " ");
+  expectTokens(qualify, ["CANDIDATE_VERSION", "`version`"], "ship Qualify first");
+});
+
+test("no /review or /gstack-ship queue block calls jq across generated docs and host goldens", () => {
+  expectAbsent(extractQueueFence("review/sections/full-workflow.md", REVIEW_QUEUE_HEADING), [/\bjq\b/], "review/sections/full-workflow.md Step 3.4");
+  expectAbsent(extractQueueFence("ship/sections/release-prep.md", SHIP_QUEUE_HEADING), [/\bjq\b/], "ship/sections/release-prep.md Step 12");
+  for (const host of ["claude", "agy", "codex", "factory"]) {
+    const golden = `test/fixtures/golden/${host}-ship-SKILL.md`;
+    const body = readFileSync(join(REPO_ROOT, golden), "utf8");
+    if (body.includes(SHIP_QUEUE_HEADING)) {
+      expectAbsent(extractQueueFence(golden, SHIP_QUEUE_HEADING), [/\bjq\b/], golden);
+    } else {
+      expect(body).toContain("sections/release-prep.md");
+      expectAbsent(body, [/\bjq\b/], golden);
+    }
+  }
+});
+
 

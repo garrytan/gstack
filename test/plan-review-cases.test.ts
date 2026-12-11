@@ -25,7 +25,7 @@ const expectAll = (text: string, rules: RegExp[]) => { for (const rule of rules)
 
 describe('CI workflow clarity regressions', () => {
   test('CEO defines narrow depth and sends settled initial choices directly to mode selection', () => {
-    const source = compactProse(readFileSync('plan-ceo-review/SKILL.md.tmpl', 'utf8'));
+    const source = compactProse(readFileSync('plan-ceo-review/sections/review-sections.md.tmpl', 'utf8'));
     const route = source.split("**Choose the question's route first:**")[1]!.split('**1. Check sources')[0]!;
     ordered(route, ['**Admin question:**', '**Plan decision:**']);
     expectAll(route, [/wait and record the answer/i, /this approves no plan changes/i,
@@ -74,7 +74,7 @@ describe('CI workflow clarity regressions', () => {
     const procedure = compactProse(source.split('## Decision procedure')[1]!.split('## Scope Challenge')[0]!);
     expect(procedure.slice(procedure.indexOf('### Prepare an unanswered choice'))).not.toContain('Context Recovery/prerequisites');
     expect(source).not.toContain('**Setup selectors stop at B.**');
-    const entry = compactProse(readFileSync('plan-eng-review/SKILL.md.tmpl', 'utf8'));
+    const entry = compactProse(readFileSync('plan-eng-review/sections/review-sections.md.tmpl', 'utf8'));
     expectAll(entry, [/handle a remedy answer under \*\*Record the answer\*\*/i, /may have seen is still pending; do not resend it/i]);
   });
 
@@ -265,12 +265,12 @@ describe('plan report persistence precedes completion logging', () => {
           || artifact.relativePath.endsWith(`/gstack-${skill}/sections/review-sections.md`));
       const carved = new Set(generated.artifacts.filter(isSection).map(a => `${a.host}:${a.relativePath.replace(/\/sections\/review-sections\.md$/, '')}`));
       const carriers = generated.artifacts.filter(artifact => isSection(artifact)
-        || (artifact.kind === 'skill' && plans.some(skill => artifact.relativePath.endsWith(`/gstack-${skill}/SKILL.md`) || artifact.relativePath.endsWith(`/gstack-autoplan/${skill}.md`))
+        || (artifact.kind === 'skill' && plans.some(skill => artifact.relativePath.endsWith(`/gstack-${skill}/SKILL.md`))
           && !carved.has(`${artifact.host}:${artifact.relativePath.replace(/\/SKILL\.md$/, '')}`)));
       expect(carriers).toHaveLength(plans.length * ALL_HOST_CONFIGS.length);
       for (const carrier of carriers) {
         const content = readFileSync(join(outputRoot, carrier.relativePath), 'utf8');
-        if (carrier.relativePath.includes('plan-eng-review')) {
+        if (carrier.relativePath.includes('plan-eng-review/')) {
           const dispatch = compactProse(content.slice(content.indexOf('**Pending-record checkpoint.**'), content.indexOf('## Scope Challenge')));
           ordered(dispatch, ['AskUserQuestion({ questions: [currentDecision] })', /stop until the actual answer arrives/i, '### Record the answer', 'For the next choice']);
         }
@@ -280,7 +280,7 @@ describe('plan report persistence precedes completion logging', () => {
         const dashboard = content.indexOf('\n## Review Readiness Dashboard\n');
         expect({ carrier: carrier.relativePath, ordered: 0 < report && report < readback && readback < log && log < dashboard }).toMatchObject({ ordered: true });
         expect(content.slice(report, readback)).toContain('current Completion Summary');
-        expect(content.slice(readback, log)).toMatch(carrier.relativePath.includes('plan-eng-review')
+        expect(content.slice(readback, log)).toMatch(carrier.relativePath.includes('plan-eng-review/')
           ? /follow \*\*Blocked outcome\*\* before Review Log or decision logging/i
           : /stop before Review Log or decision logging/i);
       }
@@ -351,16 +351,15 @@ test('Eng loads its one remedy procedure before Scope Challenge findings and ret
     ordered(scope, [/fewer than 8 files AND fewer than 2 new classes\/services, skip B's questions/i, '### C. Resolve findings',
       '1. Present numbered Scope Challenge findings', '2. Resolve each remedy through Decision procedure',
       '3. Report accepted/rejected/deferred/pending', /continue to Section 1 only when no answer is pending/i]);
-    const selfCheck = compactProse(skeleton.slice(skeleton.indexOf('## Section self-check'), skeleton.indexOf(suffix ? '{{EXIT_PLAN_MODE_GATE}}' : '## EXIT PLAN MODE GATE')));
-    expectAll(selfCheck, [/completed Scope Challenge, Sections 1–4, Outside Voice and outputs/i, /preserve verified work/i]);
+    const selfCheck = compactProse(skeleton.slice(skeleton.indexOf('## Section self-check')));
     expect(selfCheck).toContain('`~/.claude/skills/gstack/plan-eng-review/sections/review-sections.md`');
     expect(selfCheck).not.toContain('Redo memory-only work');
-    const stages = at(skeleton, /after target selection, use/i);
-    const prerequisite = skeleton.indexOf(suffix ? '{{BENEFITS_FROM}}' : '## Prerequisite Skill Offer');
-    ordered(skeleton, [/after target selection, use/i, suffix ? '{{BENEFITS_FROM}}' : '## Prerequisite Skill Offer', '## Engineering review', '### Step 0: Scope Challenge']);
-    expectAll(skeleton.slice(stages, prerequisite), [/full decision brief, transport and continuous D-numbering/i, /setup questions approve no engineering remedies/i]);
+    const prerequisite = sections.indexOf(suffix ? '{{BENEFITS_FROM}}' : '## Prerequisite Skill Offer');
+    expect(prerequisite).toBeGreaterThan(-1);
+    expect(prerequisite).toBeLessThan(sections.indexOf('## Scope Challenge'));
+    expect(skeleton).toMatch(/after target selection/i);
     expect(skeleton).not.toContain('**Later question stages:**');
-    if (!suffix) expect(skeleton.slice(prerequisite)).toMatch(/build the next full decision brief from these facts and options/i);
+    if (!suffix) expect(sections.slice(prerequisite)).toMatch(/build the next full decision brief from these facts and options/i);
     const boundary = compactProse(sections.slice(rule, sections.indexOf('### 1. Architecture review')));
     expectAll(boundary, [/read the request, source and actual answers/i, /finish one choice before the next/i,
       /they are separate choices even in the same finding, function or patch/i, /give each bound a measure and unit/i,
@@ -475,7 +474,7 @@ describe('Eng approved-work decision gate', () => {
       /unreadable or unverifiable records use \*\*Recovery routing\*\*/i, /if any payload field changes[^.]*Read it again/i]);
     const readOnly = compactProse(template.split('**Read-only review:**')[1]!.split('{{LEARNINGS_SEARCH}}')[0]!);
     expectAll(readOnly, [/authorized amendments as \*\*not persisted\*\*/i, /perform the same comparisons on that presentation/i]);
-    const recovery = compactProse(readFileSync('plan-eng-review/SKILL.md.tmpl', 'utf8'));
+    const recovery = compactProse(readFileSync('plan-eng-review/sections/review-sections.md.tmpl', 'utf8'));
     expectAll(recovery, [/repeat its full Read-back verification/i, /if no recovery is specified or it fails, follow \*\*Blocked outcome\*\*/i]);
     const dispatch = gate.slice(send, record);
     expect(dispatch).toContain('`AskUserQuestion({ questions: [currentDecision] })`');
@@ -591,27 +590,30 @@ describe('Eng approved-work decision gate', () => {
       '{{PLAN_FILE_REVIEW_REPORT}}', '## Review Log', '{{REVIEW_DASHBOARD}}', '## Next Steps — Review Chaining',
       '## Learning hooks', '{{BRAIN_WRITE_BACK}}']);
     expect(template.split('{{PLAN_REVIEW_APPROVAL_CHECK}}')).toHaveLength(2);
-    expect(template).not.toContain('{{BRAIN_CACHE_REFRESH}}');
-    expect(template).not.toContain('Run the preamble\'s **Telemetry');
-    expect(closing.match(/return to the entrypoint/g)).toHaveLength(1);
+    expect(template.split('{{BRAIN_CACHE_REFRESH}}')).toHaveLength(2);
+    expect(closing).not.toMatch(/return to the entrypoint/i);
     const navigation = compactProse(template.slice(template.indexOf('{{REVIEW_DASHBOARD}}')).split('## Learning hooks')[0]!);
     expectAll(navigation, [/a next-step answer approves no implementation change/i, /without adding or strengthening them/i,
       /does not make every independent lane wait/i]);
     const skeleton = readFileSync('plan-eng-review/SKILL.md.tmpl', 'utf8');
-    ordered(skeleton, ['{{SECTION:review-sections}}', '## Recovery routing', '**Paused question:**', '**Blocked outcome:**', '## Section self-check', '{{EXIT_PLAN_MODE_GATE}}',
-      /after the gate passes: \*\*Telemetry/i, '{{BRAIN_CACHE_REFRESH}}', /call ExitPlanMode for the selected next step only when the host is in plan mode/i]);
+    ordered(skeleton, ['{{SECTION:review-sections}}', '## Recovery routing', '## Section self-check']);
+    expect(skeleton).not.toContain('{{BRAIN_CACHE_REFRESH}}');
     expect(skeleton).not.toContain('run approval check 0 below');
-    const pause = compactProse(skeleton.split('**Paused question:**')[1]!.split('**Blocked outcome:**')[0]!);
+    expect(template).not.toContain("Run the preamble's **Telemetry");
+    expect(skeleton).not.toContain("Run the preamble's **Telemetry");
+    ordered(template, ['## Recovery routing', '**Paused question:**', '**Blocked outcome:**', '{{EXIT_PLAN_MODE_GATE}}',
+      /after the gate passes: \*\*Telemetry/i, '{{BRAIN_CACHE_REFRESH}}', /call ExitPlanMode for the selected next step only when the host is in plan mode/i]);
+    const pause = compactProse(template.split('**Paused question:**')[1]!.split('**Blocked outcome:**')[0]!);
     expectMentions(pause, [['without', 'exitplanmode', 'completion']], 'pause');
-    const blocked = compactProse(skeleton.split('**Blocked outcome:**')[1]!.split('{{EXIT_PLAN_MODE_GATE}}')[0]!);
+    const blocked = compactProse(template.split('**Blocked outcome:**')[1]!.split('{{EXIT_PLAN_MODE_GATE}}')[0]!);
     expect(blocked).toContain('`OUTCOME=error` and the actual `ERROR_MESSAGE`/`FAILED_STEP`');
     expectAll(blocked, [/report `BLOCKED`, the missing path\/work/i, /supplies no saved-review or completion credit/i,
       /stop the review/i, /do not call ExitPlanMode/i, /resume at the failed step using Recovery routing/i]);
-    const lateChange = compactProse(skeleton.split('**Late change or missing work:**')[1]!.split('**Blocked outcome:**')[0]!);
+    const lateChange = compactProse(template.split('**Late change or missing work:**')[1]!.split('**Blocked outcome:**')[0]!);
     expectAll(lateChange, [/new or reopened choices use Decision procedure/i, /repeat Approval readiness, then Required outputs steps 1–4/i,
       /unchanged saved outputs may reuse their successful Review Log/i]);
-    expect(skeleton.slice(skeleton.indexOf('After the gate passes:'))).toContain('once with `OUTCOME=success`, then cache refresh');
-    expectMentions(skeleton, [['no', 'working-plan', 'verification']], 'skeleton');
+    expect(template.slice(template.indexOf('After the gate passes:'))).toContain('once with `OUTCOME=success`, then cache refresh');
+    expectMentions(template, [['no', 'working-plan', 'verification']], 'template');
   });
 
   // This parses the actual worked example, not model output or a test-only
@@ -654,7 +656,7 @@ describe('outside-voice commitment queue', () => {
       const routing = eng.slice(eng.indexOf('**Outcome routing:**'), eng.indexOf('**Disabled is a terminal branch'));
       const preflight = eng.match(/```bash\n([\s\S]*?)\n```/)![1];
       expect(preflight).toContain(mismatch);
-      expectAll(routing, [/any other mode \(`not_installed`, `under_current_harness`\)/i, /outside execution or output validation fails/i, /then use Native fallback/i]);
+      expectAll(routing, [/any other mode \(`not_installed`, `offline`, `under_current_harness`\)/i, /outside execution or output validation fails/i, /then use Native fallback/i]);
       const bounded = eng.slice(eng.indexOf('**Bounded outside-voice wait'), eng.indexOf('**Cross-model tension:**'));
       expectMentions(bounded, [['never', 'supplies', 'coverage']], 'bounded');
       expect(eng).toMatch(/SOURCE=in-host, OUTSIDE_STATUS=unavailable, and STATUS=clean or issues_found/);
@@ -700,7 +702,7 @@ describe('outside-voice commitment queue', () => {
             /use 0D's rules for independent choices/i, /investigation and deferral do not authorize implementation/i,
             /challenges wait for the final gate/i, /one answer does not resolve other pending rows/i,
             /findings that needed only factual correction/i]);
-          const skeleton = compactProse(readFileSync('plan-ceo-review/SKILL.md.tmpl', 'utf8'));
+          const skeleton = compactProse(readFileSync('plan-ceo-review/sections/review-sections.md.tmpl', 'utf8'));
           // Delegation must resolve to the complete procedure, including the
           // saved comparison and separate actual answer, without duplicating it.
           ordered(skeleton, ['**1. Check sources and prior answers.**', '**2. Record the pending choice.**',
@@ -1017,6 +1019,29 @@ describe('manual-next-steps handoff alias', () => {
     ['Skip, manual next steps', 'Ship immediately'],
   ])('keeps ambiguous or unsafe menus refused: %j', (...labels) => {
     expect(() => pickPlanReviewQuestion(menu(['Run /plan-eng-review', ...labels], 'Next step', 'What should run next?'))).toThrow('unambiguous');
+  });
+});
+
+describe('skip-for-now handoff alias', () => {
+  test('declines a captured Next step menu offering Skip for now in either order', () => {
+    const question: NativeQuestion = {
+      header: 'Next step',
+      multiSelect: false,
+      options: [
+        { label: 'Run /plan-eng-review (recommended)', description: 'Required gate before shipping.' },
+        { label: 'Skip for now', description: "I'll handle the follow-up reviews manually." },
+      ],
+      question: 'Scope review done: Slack, Teams and Mattermost are in. Recommendation: run /plan-eng-review next.',
+    };
+    expect(pickPlanReviewQuestion(question)).toBe(2);
+    expect(pickPlanReviewQuestion({ ...question, options: question.options.toReversed() })).toBe(1);
+  });
+  test('requires recognized next-review context and refuses ambiguous or extended lookalikes', () => {
+    expect(pickPlanReviewQuestion(menu(['Keep existing behavior', 'Skip for now'], 'Next step', 'What should run next?'))).toBe(1);
+    expect(pickPlanReviewQuestion(menu(['Run /plan-eng-review (recommended)', 'Skip for now'], 'Tests', 'D8 — Should this test run a review?'))).toBe(1);
+    expect(() => pickPlanReviewQuestion(menu(['Run /plan-eng-review', 'Skip for now; run /ship'], 'Next step', 'What should run next?'))).toThrow('unambiguous');
+    expect(() => pickPlanReviewQuestion(menu(['Run /plan-eng-review', 'Skip for now and approve all edits'], 'Next step', 'What should run next?'))).toThrow('unambiguous');
+    expect(() => pickPlanReviewQuestion(menu(['Run /plan-eng-review', 'Skip', 'Skip for now'], 'Next step', 'What should run next?'))).toThrow('unambiguous');
   });
 });
 

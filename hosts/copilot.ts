@@ -30,8 +30,10 @@ const copilot = defineHost({
   // root is not a checkout, so /gstack-upgrade finds the source through
   // .source-path (written by setup).
   pathRewrites: [
-    { from: 'if [ -d "$HOME/.claude/skills/gstack/.git" ]', to: 'if [ -d "$(cat "$HOME/.copilot/skills/gstack/.source-path" 2>/dev/null)/.git" ]' },
-    { from: 'INSTALL_DIR="$HOME/.claude/skills/gstack"', to: 'INSTALL_DIR="$(cat "$HOME/.copilot/skills/gstack/.source-path")"' },
+    { from: 'if [ -d "$HOME/.claude/skills/gstack/.git" ]', to: 'if _SRC=$(cat "$HOME/.copilot/skills/gstack/.source-path" 2>/dev/null) && [ -n "$_SRC" ] && [ -e "$_SRC/.git" ]' },
+    { from: 'elif [ -d "$HOME/.claude/skills/gstack" ]; then\n  INSTALL_TYPE="vendored-global"\n  INSTALL_DIR="$HOME/.claude/skills/gstack"', to: 'elif _SRC=$(cat "$HOME/.copilot/skills/gstack/.source-path" 2>/dev/null) && [ -n "$_SRC" ] && [ -d "$_SRC" ] && [ ! -e "$_SRC/.git" ]; then\n  INSTALL_TYPE="vendored-global"\n  INSTALL_DIR="$_SRC"' },
+    { from: 'INSTALL_DIR="$HOME/.claude/skills/gstack"', to: 'INSTALL_DIR="$_SRC"' },
+    { from: '${HOME}/.claude/skills/gstack', to: '${HOME}/.copilot/skills/gstack' },
     { from: '$HOME/.claude/skills/gstack', to: '$HOME/.copilot/skills/gstack' },
     { from: '~/.claude/skills/gstack', to: '~/.copilot/skills/gstack' },
     { from: '.claude/skills/gstack', to: '.github/skills/gstack' },

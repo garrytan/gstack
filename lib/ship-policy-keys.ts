@@ -54,6 +54,28 @@ export const PLAN_RECORD_KEY_VERSION = '1.98.0.0';
 export const DOCS_ONLY_KEY_VERSION = '1.99.0.0';
 /** `land.docs_only_skip` is a field of the older land key, so compatErrors and minimumReader check it by value, as for bump: never. */
 export const LAND_DOCS_ONLY_SKIP_KEY_VERSION = '1.99.0.0';
+/** `history: no-rewrite` and `land.merge_commit_paths` are a value and a field of older keys, checked by value like bump: never. */
+export const HISTORY_NO_REWRITE_KEY_VERSION = '1.100.0.0';
+export const LAND_MERGE_COMMIT_PATHS_KEY_VERSION = '1.100.0.0';
+export const REVIEW_CONTENT_KEY_VERSION = '1.102.0.0';
+export const REVIEW_VENDORED_KEY_VERSION = '1.103.0.0';
+export const REVIEW_BUILT_KEY_VERSION = '1.109.1.0';
+/**
+ * The most review_exclude_paths patterns one policy may list (64, the cap on every other list, until GST-4003: harness-evals' results
+ * PRs needed more), and the most argument bytes their `:(top,exclude,glob)` pathspecs may take together, shell-quoted: every reader's
+ * one `git diff` carries all of them, so the sum stays under KEEP_ARG_MAX_BYTES (lib/review-exclude.ts) and Windows' command line.
+ * The byte cap binds only a list over the old 64, so every list gstack accepted before still validates.
+ * An older gstack reads a list over 64 as invalid and sets the key aside, which reviews every file.
+ */
+export const MAX_EXCLUDE_PATTERNS = 256;
+const UNCAPPED_EXCLUDE_PATTERNS = 64;
+export const EXCLUDE_SPEC_MAX_BYTES = 24_000;
+/** The shell-quoted argument bytes of the exclude pathspecs `patterns` become on a reader's command, one separator each. */
+export const excludeSpecBytes = (patterns: readonly string[]) => patterns.reduce((n, p) => n + Buffer.byteLength(`':(top,exclude,glob)${p.replace(/'/g, "'\\''")}'`) + 1, 0);
+/** Why `patterns` cannot be a review_exclude_paths list for being too many or too long together, or null when they fit. */
+export const excludeListTooLarge = (patterns: readonly string[]) => patterns.length > MAX_EXCLUDE_PATTERNS ? `more than ${MAX_EXCLUDE_PATTERNS} patterns`
+  : patterns.length > UNCAPPED_EXCLUDE_PATTERNS && excludeSpecBytes(patterns) > EXCLUDE_SPEC_MAX_BYTES ? `its patterns take ${excludeSpecBytes(patterns)} argument bytes as exclude pathspecs, more than ${EXCLUDE_SPEC_MAX_BYTES}; merge patterns under a shared folder glob` : null;
+
 export const POLICY_KEY_INTRODUCED: Record<PolicyKey, string> = {
   bump: '1.91.73.0', queue_mode: '1.91.73.0', release_tool: '1.91.73.0', release_outputs: '1.91.73.0', stamp_paths: '1.91.73.0',
   changelog: '1.91.73.0', mirror: '1.91.73.0', history: '1.91.73.0', preregistration_shas: '1.91.73.0', stamp_sensitive_gates: '1.91.73.0',
@@ -61,8 +83,8 @@ export const POLICY_KEY_INTRODUCED: Record<PolicyKey, string> = {
   migrations: '1.91.98.0', gate_command: SHIP_QUEUE_KEYS_VERSION, full_e2e: SHIP_QUEUE_KEYS_VERSION, min_gstack_version: SHIP_QUEUE_KEYS_VERSION,
   train: TRAIN_KEYS_VERSION, review_scope: REVIEW_SCOPE_KEY_VERSION, docs: DOCS_CAPS_KEY_VERSION,
   changelog_fragments: CHANGELOG_FRAGMENTS_KEY_VERSION,
-  base_red: BASE_RED_KEY_VERSION, review_exclude_paths: REVIEW_EXCLUDE_KEY_VERSION, review: REVIEW_POLICY_KEY_VERSION, release_gate: RELEASE_GATE_KEY_VERSION,
+  base_red: BASE_RED_KEY_VERSION, review_exclude_paths: REVIEW_EXCLUDE_KEY_VERSION, review_content_patterns: REVIEW_CONTENT_KEY_VERSION, review: REVIEW_POLICY_KEY_VERSION, release_gate: RELEASE_GATE_KEY_VERSION,
   stamp_placeholders: STAMP_PLACEHOLDERS_KEY_VERSION, merge: MERGE_KEY_VERSION, land: LAND_KEY_VERSION, readers: READERS_KEY_VERSION,
   bookkeeping: BOOKKEEPING_KEY_VERSION, mechanical_retake: MECHANICAL_RETAKE_KEY_VERSION, test_code: TEST_CODE_KEY_VERSION, ci_record_timeout_s: CI_RECORD_TIMEOUT_KEY_VERSION,
-  plan_record: PLAN_RECORD_KEY_VERSION, docs_only: DOCS_ONLY_KEY_VERSION,
+  plan_record: PLAN_RECORD_KEY_VERSION, docs_only: DOCS_ONLY_KEY_VERSION, review_vendored: REVIEW_VENDORED_KEY_VERSION, review_built: REVIEW_BUILT_KEY_VERSION,
 };

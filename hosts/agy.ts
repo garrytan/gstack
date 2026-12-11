@@ -6,8 +6,9 @@ import { defineHost, GBRAIN_RESOLVERS, preambleToolGlossary } from './define-hos
 // "Antigravity CLI".
 // Paths: the CLI reads global skills from ~/.gemini/antigravity-cli/skills and
 // workspace skills from .agents/skills (antigravity.google/docs/skills, CLI
-// section). Tool names: antigravity.google/docs/hooks "Supported tools".
-const ANTIGRAVITY_TOOL_GLOSSARY = '**Antigravity tool names:** `AskUserQuestion` means your `ask_question` tool (options as choices); there is no `mcp__*__AskUserQuestion` variant. The Bash tool means `run_command`, the Read tool `view_file`, the Write tool `write_to_file`, the Edit tool `replace_file_content` (`multi_replace_file_content` for several edits in one file), Grep `grep_search`, Glob `find_by_name`, and the Agent tool `invoke_subagent`. There is no Skill tool: load a skill by reading its SKILL.md with `view_file`. If a step says to call `ExitPlanMode`, tell the user the plan is ready and wait. `view_file` can return only part of a long file: when a SKILL.md or a file it tells you to read ends before its last line, read the remaining line ranges before acting on it.';
+// section). Tool names: antigravity.google/docs/hooks "Supported tools";
+// per-read ceiling: antigravity.google/docs/skills "Size limits and token budgets".
+const ANTIGRAVITY_TOOL_GLOSSARY = '**Antigravity tool names:** `AskUserQuestion` means your `ask_question` tool (options as choices); there is no `mcp__*__AskUserQuestion` variant. The Bash tool means `run_command`, the Read tool `read_file`, the Write tool `write_file`, the Edit tool `edit_file` (with `Edits` for several edits in one file), and the Agent tool `invoke_subagent`; run Grep and Glob via `run_command`. There is no Skill tool: load a skill by reading its SKILL.md with `read_file`. If a step says to call `ExitPlanMode`, tell the user the plan is ready and wait. `read_file` returns at most 800 lines or 45 KiB per call: when a SKILL.md or a file it tells you to read ends before its last line, read the remaining line ranges before acting on it.';
 
 const agy = defineHost({
   name: 'agy',
@@ -39,8 +40,10 @@ const agy = defineHost({
   // without the preamble still resolve; .source-path (written by setup) lets
   // /gstack-upgrade find the checkout behind the runtime root.
   pathRewrites: [
-    { from: 'if [ -d "$HOME/.claude/skills/gstack/.git" ]', to: 'if [ -d "$(cat "$HOME/.gemini/antigravity-cli/skills/gstack/.source-path" 2>/dev/null)/.git" ]' },
-    { from: 'INSTALL_DIR="$HOME/.claude/skills/gstack"', to: 'INSTALL_DIR="$(cat "$HOME/.gemini/antigravity-cli/skills/gstack/.source-path")"' },
+    { from: 'if [ -d "$HOME/.claude/skills/gstack/.git" ]', to: 'if _SRC=$(cat "$HOME/.gemini/antigravity-cli/skills/gstack/.source-path" 2>/dev/null) && [ -n "$_SRC" ] && [ -e "$_SRC/.git" ]' },
+    { from: 'elif [ -d "$HOME/.claude/skills/gstack" ]; then\n  INSTALL_TYPE="vendored-global"\n  INSTALL_DIR="$HOME/.claude/skills/gstack"', to: 'elif _SRC=$(cat "$HOME/.gemini/antigravity-cli/skills/gstack/.source-path" 2>/dev/null) && [ -n "$_SRC" ] && [ -d "$_SRC" ] && [ ! -e "$_SRC/.git" ]; then\n  INSTALL_TYPE="vendored-global"\n  INSTALL_DIR="$_SRC"' },
+    { from: 'INSTALL_DIR="$HOME/.claude/skills/gstack"', to: 'INSTALL_DIR="$_SRC"' },
+    { from: '${HOME}/.claude/skills/gstack', to: '${HOME}/.gemini/antigravity-cli/skills/gstack' },
     { from: '$HOME/.claude/skills/gstack', to: '$HOME/.gemini/antigravity-cli/skills/gstack' },
     { from: '~/.claude/skills/gstack', to: '~/.gemini/antigravity-cli/skills/gstack' },
     { from: '.claude/skills/gstack', to: '.agents/skills/gstack' },
@@ -53,9 +56,10 @@ const agy = defineHost({
   suppressedResolvers: ['REVIEW_ARMY', ...GBRAIN_RESOLVERS],
 
   runtimeRoot: {
-    globalSymlinks: ['bin', 'lib', 'browse/dist', 'browse/bin', 'design/dist', 'make-pdf/dist', 'freeze/bin', 'careful/bin', 'gstack-upgrade', 'ETHOS.md'],
+    globalSymlinks: ['bin', 'lib', 'browse/dist', 'browse/bin', 'design/dist', 'design/assets', 'make-pdf/dist', 'freeze/bin', 'careful/bin', 'extension', 'gstack-upgrade', 'ETHOS.md', '.source-path'],
     globalFiles: {
       'review': ['checklist.md', 'design-checklist.md', 'greptile-triage.md', 'TODOS-format.md'],
+      'document-release': ['SKILL.md'],
     },
   },
 });

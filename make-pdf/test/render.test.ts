@@ -84,9 +84,62 @@ describe("smartypants", () => {
     expect(out).toContain("</a>");
   });
 
+  // A quote that opens a paragraph, heading or list item sits right after a
+  // tag, and was read as a closing quote: "Hello," rendered as ”Hello,”.
+  test("opens a quote at the start of a paragraph, heading or list item", () => {
+    expect(smartypants(`<p>"Hello," she said.</p>`)).toBe(`<p>\u201cHello,\u201d she said.</p>`);
+    expect(smartypants(`<h1>"Quoted" title</h1>`)).toBe(`<h1>\u201cQuoted\u201d title</h1>`);
+    expect(smartypants(`<ul>\n<li>'one'</li>\n</ul>`)).toBe(`<ul>\n<li>\u2018one\u2019</li>\n</ul>`);
+    expect(smartypants(`<p>x</p><p>"y"</p>`)).toBe(`<p>x</p><p>\u201cy\u201d</p>`);
+    expect(smartypants(`<p><em>"quoted"</em> word</p>`)).toBe(`<p><em>\u201cquoted\u201d</em> word</p>`);
+  });
+
+  test("reads a quote after an inline tag by the text before the tag", () => {
+    expect(smartypants(`<p>He said "<em>stop</em>" twice.</p>`)).toBe(`<p>He said \u201c<em>stop</em>\u201d twice.</p>`);
+    expect(smartypants(`<p><em>Garry</em>'s book</p>`)).toBe(`<p><em>Garry</em>\u2019s book</p>`);
+  });
+
+  test("a flag at the start of a cell, list item or bold run keeps its dashes", () => {
+    expect(smartypants(`<td>--og</td><li>--check</li><p><strong>--resume</strong></p>`))
+      .toBe(`<td>--og</td><li>--check</li><p><strong>--resume</strong></p>`);
+  });
+
+  test("dashes at the end of a run before a tag keep their dashes", () => {
+    expect(smartypants(`<p>wait --</p><p>run --<code>x</code></p>`))
+      .toBe(`<p>wait --</p><p>run --<code>x</code></p>`);
+  });
+
+  test("a quote after an image or an unknown tag still closes", () => {
+    expect(smartypants(`<p>"check out <PR link>" today</p>`)).toBe(`<p>\u201ccheck out <PR link>\u201d today</p>`);
+    expect(smartypants(`<p>"see <img src="a.png">" here</p>`)).toBe(`<p>\u201csee <img src="a.png">\u201d here</p>`);
+  });
+
+  test("renders a document whose paragraph and heading open with a quote", () => {
+    const html = render({ markdown: `# "Quoted" title\n\n"Hello," she said.\n` }).html;
+    expect(html).toContain(`\u201cQuoted\u201d title`);
+    expect(html).toContain(`<p>\u201cHello,\u201d she said.</p>`);
+    expect(html).not.toContain(`\u201dQuoted`);
+    expect(html).not.toContain(`\u201dHello`);
+  });
+
   test("does NOT touch HTML attribute values", () => {
     const out = smartypants(`<a href="it's-a-test.html">link</a>`);
     expect(out).toContain(`href="it's-a-test.html"`);
+  });
+
+  test("curls quote entities in text and leaves them encoded inside tags", () => {
+    const out = smartypants(`<p>She said &quot;hi&quot; and it&#39;s &apos;ok&#x27;.</p><img alt="a &quot;b&quot; c&#39;s">`);
+    expect(out).toBe(`<p>She said \u201chi\u201d and it\u2019s \u2018ok\u2019.</p><img alt="a &quot;b&quot; c&#39;s">`);
+  });
+
+  // A tag split differently than the browser splits it (a ">" inside a quoted
+  // value) must not turn the entities after it into straight quotes: the
+  // browser reads them as part of the attribute, where a straight quote would
+  // end the value and start a live onerror attribute.
+  test("never turns a quote entity into a straight quote", () => {
+    const input = `<img a"b="c>&quot;/onerror=&quot;alert(1)&quot;/x=&#39;y&apos;z&#x27;>`;
+    const count = (s: string) => (s.match(/["']/g) ?? []).length;
+    expect(count(smartypants(input))).toBe(count(input));
   });
 
   test("does NOT convert -- in CLI flags", () => {
@@ -95,6 +148,40 @@ describe("smartypants", () => {
     // Since "--" is followed by a word char but not preceded by word/space,
     // it should remain intact. We're lenient here — acceptable either way.
     expect(out).toMatch(/--verbose|—verbose/);
+  });
+
+  test("closes quotes after dashes before whitespace, tags, end-of-string, or closing punctuation", () => {
+    expect(smartypants(`<p>"going to--" she said</p>`)).toBe(`<p>\u201cgoing to--\u201d she said</p>`);
+    expect(smartypants(`<p>"going to--"</p>`)).toBe(`<p>\u201cgoing to--\u201d</p>`);
+    expect(smartypants(`<p>"going to--", she said</p>`)).toBe(`<p>\u201cgoing to--\u201d, she said</p>`);
+    expect(smartypants(`<p>"going to--".</p>`)).toBe(`<p>\u201cgoing to--\u201d.</p>`);
+    expect(smartypants(`"going to--"`)).toBe(`\u201cgoing to--\u201d`);
+    expect(smartypants(`<p>("going to--"; "wait--"! "why--"? ["ok--"] {"done--"} "next--":)</p>`))
+      .toBe(`<p>(\u201cgoing to--\u201d; \u201cwait--\u201d! \u201cwhy--\u201d? [\u201cok--\u201d] {\u201cdone--\u201d} \u201cnext--\u201d:)</p>`);
+    expect(smartypants(`<p>"going to\u2014" she said</p>`)).toBe(`<p>\u201cgoing to\u2014\u201d she said</p>`);
+    expect(smartypants(`<p>"going to\u2013"</p>`)).toBe(`<p>\u201cgoing to\u2013\u201d</p>`);
+    expect(smartypants(`<p>'going to--' she said</p>`)).toBe(`<p>\u2018going to--\u2019 she said</p>`);
+    expect(smartypants(`<p>"He said 'going to--'"</p>`)).toBe(`<p>\u201cHe said \u2018going to--\u2019\u201d</p>`);
+    expect(smartypants(`<p>'He said "Wait--"'</p>`)).toBe(`<p>\u2018He said \u201cWait--\u201d\u2019</p>`);
+    expect(smartypants(`'He said "Wait--"' she added`)).toBe(`\u2018He said \u201cWait--\u201d\u2019 she added`);
+    expect(smartypants(`<p>"<em>going to--</em>" she said</p>`)).toBe(`<p>\u201c<em>going to--</em>\u201d she said</p>`);
+    expect(smartypants(`<p><em>"going to--"</em></p>`)).toBe(`<p><em>\u201cgoing to--\u201d</em></p>`);
+    expect(smartypants(`<p><em>"going to--"</em> she said</p>`)).toBe(`<p><em>\u201cgoing to--\u201d</em> she said</p>`);
+    expect(smartypants(`<p>"He said '<em>going to--'</em>"</p>`)).toBe(`<p>\u201cHe said \u2018<em>going to--\u2019</em>\u201d</p>`);
+  });
+
+  test("preserves opening quotes after dashes when followed by quoted text", () => {
+    expect(smartypants(`<p>foo--"bar"</p>`)).toBe(`<p>foo--\u201cbar\u201d</p>`);
+    expect(smartypants(`<p>--"hello"</p>`)).toBe(`<p>--\u201chello\u201d</p>`);
+    expect(smartypants(`<p>foo\u2014"bar"</p>`)).toBe(`<p>foo\u2014\u201cbar\u201d</p>`);
+    expect(smartypants(`<p>foo\u2013"bar"</p>`)).toBe(`<p>foo\u2013\u201cbar\u201d</p>`);
+    expect(smartypants(`<p>foo--'bar'</p>`)).toBe(`<p>foo--\u2018bar\u2019</p>`);
+    expect(smartypants(`<p>foo--<em>"bar"</em></p>`)).toBe(`<p>foo--<em>\u201cbar\u201d</em></p>`);
+    expect(smartypants(`<p>foo--"<em>bar</em>"</p>`)).toBe(`<p>foo--\u201c<em>bar</em>\u201d</p>`);
+    expect(smartypants(`<p>foo--'<em>bar</em>'</p>`)).toBe(`<p>foo--\u2018<em>bar</em>\u2019</p>`);
+    expect(smartypants(`<p>He called it--"<em>urgent</em>".</p>`)).toBe(`<p>He called it--\u201c<em>urgent</em>\u201d.</p>`);
+    expect(smartypants(`<p>x--"<a href="https://example.com">link</a>"</p>`)).toBe(`<p>x--\u201c<a href="https://example.com">link</a>\u201d</p>`);
+    expect(smartypants(`<p>foo--"'nested'"</p>`)).toBe(`<p>foo--\u201c\u2018nested\u2019\u201d</p>`);
   });
 });
 
@@ -188,6 +275,16 @@ describe("render (end-to-end)", () => {
   test("derives title from first H1 when --title is not passed", () => {
     const result = render({ markdown: `# My Title\n\nBody.` });
     expect(result.meta.title).toBe("My Title");
+  });
+
+  // Quote entities were decoded inside tags too, so alt="A &quot;quoted&quot;
+  // caption" became alt="A "quoted" caption" and the attribute ended at "A ".
+  test("keeps quotes inside image alt and link title attributes", () => {
+    const md = `![A "quoted" caption](pic.png)\n\nSee [the site](https://example.com 'The "best" site') and <abbr title="it&#39;s &quot;x&quot;">X</abbr>.\n`;
+    const html = render({ markdown: md }).bodyHtml;
+    expect(html).toContain(`alt="A &quot;quoted&quot; caption"`);
+    expect(html).toContain(`title="The &quot;best&quot; site"`);
+    expect(html).toContain(`<abbr title="it&#39;s &quot;x&quot;">X</abbr>`);
   });
 
   test("uses --title override when provided", () => {
@@ -321,11 +418,328 @@ describe("render (end-to-end)", () => {
   });
 });
 
+// ─── attribute injection ──────────────────────────────────────────────
+
+/** Every attribute the browser's tokenizer would see, start tags only. */
+function browserAttrs(html: string): Array<{ tag: string; name: string; value: string }> {
+  const out: Array<{ tag: string; name: string; value: string }> = [];
+  let i = 0;
+  while ((i = html.indexOf("<", i)) !== -1) {
+    const open = /^<([a-zA-Z][^\s/>]*)/.exec(html.slice(i));
+    if (!open) { i++; continue; }
+    const tag = open[1]!.toLowerCase();
+    i += open[0].length;
+    while (i < html.length && html[i] !== ">") {
+      if (/[\s/]/.test(html[i]!)) { i++; continue; }
+      let name = html[i++]!;
+      while (i < html.length && !/[\s/>=]/.test(html[i]!)) name += html[i++];
+      while (/\s/.test(html[i] ?? "")) i++;
+      let value = "";
+      if (html[i] === "=") {
+        i++;
+        while (/\s/.test(html[i] ?? "")) i++;
+        const q = html[i];
+        if (q === '"' || q === "'") {
+          const end = html.indexOf(q, i + 1);
+          value = html.slice(i + 1, end < 0 ? html.length : end);
+          i = end < 0 ? html.length : end + 1;
+        } else {
+          while (i < html.length && !/[\s>]/.test(html[i]!)) value += html[i++];
+        }
+      }
+      out.push({ tag, name: name.toLowerCase(), value });
+    }
+  }
+  return out;
+}
+
+function decodeAttr(v: string): string {
+  return v.replace(/&(?:#x([0-9a-f]+)|#(\d+)|(quot|apos|amp)|(Tab|NewLine|colon););?/gi, (m, hex, dec, named, withSemi) =>
+    hex ? String.fromCodePoint(parseInt(hex, 16))
+      : dec ? String.fromCodePoint(parseInt(dec, 10))
+      : named ? ({ quot: '"', apos: "'", amp: "&" } as Record<string, string>)[named.toLowerCase()]!
+      : ({ Tab: "\t", NewLine: "\n", colon: ":" } as Record<string, string>)[withSemi] ?? m);
+}
+
+/** A URL the way the browser reads it: decoded, tabs and line breaks removed. */
+function browserUrl(v: string): string {
+  return decodeAttr(v).replace(/[\t\n\r]/g, "");
+}
+
+function liveScript(html: string): string[] {
+  return browserAttrs(html)
+    .filter((a) => a.name.startsWith("on") ||
+      (/^(?:href|src|xlink:href|action|formaction)$/.test(a.name) && /^[\x00-\x20]*javascript:/i.test(browserUrl(a.value))))
+    .map((a) => `<${a.tag} ${a.name}=${a.value}>`);
+}
+
+function attrsOf(html: string, tag: string): string[] {
+  return browserAttrs(html).filter((a) => a.tag === tag).map((a) => a.name);
+}
+
+describe("render() — quote entities never open attributes or tags", () => {
+  test("an image alt cannot grow an onerror handler", () => {
+    const html = render({ markdown: `![x"/onerror="alert(1)](pic.png)\n` }).bodyHtml;
+    expect(liveScript(html)).toEqual([]);
+    expect(attrsOf(html, "img")).toEqual(["src", "alt"]);
+  });
+
+  test("an image title cannot grow an onload handler or swallow the next paragraph", () => {
+    const html = render({ markdown: `![a](pic.png 'p" onload="alert(1)')\n\nAfter.\n` }).bodyHtml;
+    expect(liveScript(html)).toEqual([]);
+    expect(attrsOf(html, "img")).toEqual(["src", "alt", "title"]);
+    expect(attrsOf(html, "p")).toEqual([]);
+    expect(html).toContain("<p>After.</p>");
+    expect(browserAttrs(html).find((a) => a.name === "title")!.value).not.toContain("<");
+  });
+
+  test("a link title cannot grow a second href", () => {
+    const html = render({ markdown: `[a](https://example.com 't" href="javascript:alert(1)')\n` }).bodyHtml;
+    expect(liveScript(html)).toEqual([]);
+    expect(attrsOf(html, "a")).toEqual(["href", "title"]);
+  });
+
+  test("a raw-HTML title cannot become a javascript: href", () => {
+    const html = render({ markdown: `<a title="x&quot; href=&quot;javascript:alert(1)&quot; y=&quot;">link</a>\n` }).bodyHtml;
+    expect(liveScript(html)).toEqual([]);
+    expect(attrsOf(html, "a")).toEqual(["title"]);
+  });
+
+  test("single-quote entities in a raw-HTML attribute cannot end it", () => {
+    for (const q of ["&#39;", "&apos;", "&#x27;"]) {
+      const html = render({ markdown: `<abbr title='it${q}s/onmouseover=${q}alert(1)${q}'>X</abbr>\n` }).bodyHtml;
+      expect(liveScript(html)).toEqual([]);
+      expect(attrsOf(html, "abbr")).toEqual(["title"]);
+    }
+  });
+
+  test("raw HTML blocks cannot start a handler or javascript: href after / or a closing quote", () => {
+    const md = [
+      "<div>",
+      `<img src="pic.png"/onerror="alert(1)">`,
+      `<img src="pic.png"onerror="alert(1)">`,
+      `<img src='pic.png'onerror='alert(1)'>`,
+      "<svg/onload=alert(1)></svg>",
+      `<a title="t"href="javascript:alert(1)">j</a>`,
+      `<a/href="javascript:alert(1)">k</a>`,
+      "</div>",
+      "",
+    ].join("\n");
+    const html = render({ markdown: md }).bodyHtml;
+    expect(liveScript(html)).toEqual([]);
+    expect(html).toContain(">j</a>");
+    expect(html).toContain(">k</a>");
+  });
+
+  // Handler removal runs over the whole page, so handler-looking text in a
+  // code span is removed; it must stop before the closing </code> tag.
+  test("removing handler-looking text never eats a tag", () => {
+    const html = render({ markdown: "See `a/onset=2` and `b onset=3` here.\n" }).bodyHtml;
+    expect(liveScript(html)).toEqual([]);
+    expect(html).toContain("<p>See <code>a/</code> and <code>b</code> here.</p>");
+  });
+
+  // An unquoted value can't hold a space, but the parser decodes &#10; to a
+  // line break, so onerror=<!--&#10;code runs "code" after the comment.
+  test("a handler whose unquoted value starts with < or a quote is still removed", () => {
+    for (const value of ["<!--a", "<!--&#10;document.title=1", "\"x", "'x", ""]) {
+      const html = render({ markdown: `<div>\n<img src=pic.png onerror=${value}>\n</div>\n` }).bodyHtml;
+      expect(liveScript(html)).toEqual([]);
+      expect(html).not.toMatch(/onerror/i);
+    }
+  });
+
+  test("ordinary quotes still curl and ordinary attributes stay", () => {
+    const html = render({ markdown: `She said "hi" -- it's fine. ![a](pic.png "A title")\n` }).bodyHtml;
+    expect(html).toContain("\u201chi\u201d");
+    expect(html).toContain("it\u2019s");
+    expect(html).toContain(`title="A title"`);
+    expect(attrsOf(html, "img")).toEqual(["src", "alt", "title"]);
+  });
+});
+
+describe("render() — characters dropped after sanitizing cannot revive script", () => {
+  // The typography pass drops U+0000 after the sanitizer has run, so the
+  // sanitizer has to see the page without it.
+  test("a NUL inside a handler name, a javascript: scheme or a tag name is no way around the sanitizer", () => {
+    const md = [
+      "<div>",
+      "<img src=pic.png on\u0000error=alert(1)>",
+      "<img src=\"pic.png\" o\u0000nload=\"alert(1)\">",
+      "<a href=\"java\u0000script:alert(1)\">j</a>",
+      "<a href=java\u0000script:alert(1)>k</a>",
+      "<scr\u0000ipt>alert(1)</script>",
+      "</div>",
+      "",
+    ].join("\n");
+    const html = render({ markdown: md }).bodyHtml;
+    expect(liveScript(html)).toEqual([]);
+    expect(html).not.toMatch(/<script/i);
+    expect(html).not.toContain("\u0000");
+    expect(html).toContain(">j</a>");
+    expect(html).toContain(">k</a>");
+  });
+
+  test("sanitizeUntrustedHtml drops NUL itself, for callers that skip the typography pass", () => {
+    const out = sanitizeUntrustedHtml("<svg on\u0000load=alert(1)><circle r=\"2\"/></svg>");
+    expect(out).not.toContain("\u0000");
+    expect(liveScript(out)).toEqual([]);
+  });
+});
+
+describe("sanitizeUntrustedHtml — handlers and javascript: links in any spelling the browser reads", () => {
+  // A ">" inside a quoted handler value is still part of that value, so the
+  // whole handler goes and the attributes after it stay.
+  test("a handler whose quoted value holds > is removed with its value", () => {
+    expect(sanitizeUntrustedHtml(`<div onclick="return a > b" class="notice">Keep me</div>`))
+      .toBe(`<div class="notice">Keep me</div>`);
+    expect(sanitizeUntrustedHtml(`<div onclick='return a > b' class="notice">Keep me</div>`))
+      .toBe(`<div class="notice">Keep me</div>`);
+    expect(sanitizeUntrustedHtml(`<input disabled onclick="a > b" x=1 onfocus='c > d' name=n>`))
+      .toBe(`<input disabled x=1 name=n>`);
+  });
+
+  // Handler-looking text inside another attribute's value is not an
+  // attribute, so a quote after it may be text: only the name goes.
+  test("handler text inside an attribute value never swallows the text after the tag", () => {
+    const out = sanitizeUntrustedHtml(`<div title="docs/onload='example">Keep me ' and the rest</div>`);
+    expect(out).toContain("Keep me ' and the rest</div>");
+    expect(liveScript(out)).toEqual([]);
+  });
+
+  // &#x3ab; is the character U+03AB, not a colon followed by "b".
+  test("an entity that only starts like a colon is left alone", () => {
+    for (const href of ["javascript&#x3ab;guide", "javascript&#5899;guide", "javascript&#x3A0;x"]) {
+      const html = `<a href="${href}">g</a>`;
+      expect(sanitizeUntrustedHtml(html)).toBe(html);
+    }
+    expect(liveScript(sanitizeUntrustedHtml(`<a href="javascript&#x3a;alert(1)">g</a>`))).toEqual([]);
+    expect(liveScript(sanitizeUntrustedHtml(`<a href="javascript&#58alert(1)">g</a>`))).toEqual([]);
+  });
+
+  // Browsers drop tabs and line breaks from a URL and decode entities first,
+  // so all of these still run as javascript: links.
+  test("javascript: written with tabs, line breaks or entity letters is neutralized", () => {
+    const spellings = [
+      "java\tscript:alert(1)", "java\nscript:alert(1)", "java\rscript:alert(1)",
+      "java&Tab;script:alert(1)", "java&#9;script:alert(1)", "java&#x9;script:alert(1)", "java&NewLine;script:alert(1)",
+      "&#106;avascript:alert(1)", "&#x6A;avascript:alert(1)", "&#106avascript:alert(1)",
+      "&#32;javascript:alert(1)", "j&#97;v&#97;script&colon;alert(1)",
+    ];
+    for (const v of spellings) {
+      for (const attr of [`href="${v}"`, `href='${v}'`, `src="${v}"`, `formaction="${v}"`]) {
+        const out = sanitizeUntrustedHtml(`<a ${attr}>j</a>`);
+        expect(liveScript(out)).toEqual([]);
+        expect(out).toContain(">j</a>");
+      }
+      if (!/\s/.test(v)) expect(liveScript(sanitizeUntrustedHtml(`<a href=${v}>j</a>`))).toEqual([]);
+    }
+  });
+
+  test("a javascript: value holding < or > keeps its quotes and loses its scheme", () => {
+    const out = sanitizeUntrustedHtml(`<a href='java&#9;script:a>b' title="t">j</a><p>after</p>`);
+    expect(liveScript(out)).toEqual([]);
+    expect(attrsOf(out, "a")).toEqual(["href", "title"]);
+    expect(out).toContain("<p>after</p>");
+  });
+
+  test("a later attribute is checked even when an earlier quote pairs with it", () => {
+    const out = sanitizeUntrustedHtml(`<p title=' href='>x</p><a href='java&#9;script:alert(1)'>j</a>`);
+    expect(liveScript(out)).toEqual([]);
+    for (const v of ["&#106;avascript:alert(1)", "java&Tab;script:alert(1)"]) {
+      expect(liveScript(sanitizeUntrustedHtml(`<a title='x href='href=${v}>b</a>`))).toEqual([]);
+    }
+  });
+
+  test("ordinary links are untouched", () => {
+    const html = `<a href="https://example.com/a?b=1&amp;c=2">a</a><a href="#top">t</a><a href="java.html">j</a><img src="javascript.png">`;
+    expect(sanitizeUntrustedHtml(html)).toBe(html);
+  });
+
+  test("render() neutralizes the same spellings in raw HTML and links", () => {
+    const md = [
+      "<div>",
+      `<a href="java&#9;script:alert(1)">a</a>`,
+      `<a href="&#106;avascript:alert(1)">b</a>`,
+      "</div>",
+      "",
+      "[c](java&#9;script:alert(1)) [d](&#106;avascript:alert(1))",
+      "",
+    ].join("\n");
+    const html = render({ markdown: md }).bodyHtml;
+    expect(liveScript(html)).toEqual([]);
+    for (const t of [">a</a>", ">b</a>"]) expect(html).toContain(t);
+  });
+});
+
+describe("render() — removing script keeps the page's structure", () => {
+  test("handler-looking text inside a quoted attribute never eats the elements after it", () => {
+    for (const md of [
+      `<div title="docs/onload='example">Keep me</div><p title='other'>Next</p>\n`,
+      `<div title='docs/onload="example'>Keep me</div><p title="other">Next</p>\n`,
+    ]) {
+      const html = render({ markdown: md }).bodyHtml;
+      expect(liveScript(html)).toEqual([]);
+      expect(html).toContain(">Keep me</div>");
+      expect(html).toContain(">Next</p>");
+      expect(attrsOf(html, "div")).toEqual(["title"]);
+      expect(attrsOf(html, "p")).toEqual(["title"]);
+    }
+  });
+
+  test("a handler value holding < or > loses its handler without spilling into the page", () => {
+    const html = render({ markdown: `<div>\n<img src="pic.png" onerror="a>b<img src=x onload=alert(1)>">\n</div>\n` }).bodyHtml;
+    expect(liveScript(html)).toEqual([]);
+    expect(html).not.toMatch(/onerror|onload/i);
+  });
+
+  test("a javascript: href holding < or > is still neutralized", () => {
+    const html = render({ markdown: `<div>\n<a href="javascript:a>b">j</a>\n</div>\n` }).bodyHtml;
+    expect(liveScript(html)).toEqual([]);
+  });
+
+  test("an ordinary link whose path contains /href=javascript: keeps its attributes and text", () => {
+    const html = render({ markdown: "[Reference](https://example.com/docs/href=javascript:overview) after\n" }).bodyHtml;
+    expect(liveScript(html)).toEqual([]);
+    expect(attrsOf(html, "a")).toEqual(["href"]);
+    expect(html).toContain(">Reference</a> after");
+    expect(browserAttrs(html).find((a) => a.name === "href")!.value).toMatch(/^https:\/\/example\.com\/docs\//);
+  });
+
+  test("removing an attribute cannot join the halves of a dangerous tag name", () => {
+    for (const x of [
+      `<scr onx="a"ipt>alert(1)</script>`,
+      `<scr onx='a'ipt>alert(1)</script>`,
+      `<scr srcdoc="a"ipt>alert(1)</script>`,
+      `<ifr onx="a"ame src="pic.png"></iframe>`,
+      `<ob onx="a"ject data="pic.png"></object>`,
+    ]) {
+      const html = render({ markdown: `<div>\n${x}\n</div>\n` }).bodyHtml;
+      expect(html).not.toMatch(/<(?:script|iframe|object)\b/i);
+      expect(liveScript(html)).toEqual([]);
+    }
+  });
+
+  test("a javascript: value after leading spaces or with an encoded colon is neutralized", () => {
+    for (const a of [`href=" javascript:alert(1)"`, `href="\tjavascript:alert(1)"`, "href=javascript&colon;alert(1)", `href="javascript&#58;alert(1)"`, "href=javascript&#x3A;alert(1)"]) {
+      const html = render({ markdown: `<div>\n<a ${a}>j</a>\n</div>\n` }).bodyHtml;
+      expect(liveScript(html)).toEqual([]);
+      expect(html).toContain(">j</a>");
+    }
+  });
+
+  test("an unquoted javascript: value is replaced without adding quotes", () => {
+    const out = sanitizeUntrustedHtml("<a href=javascript:alert(1)>j</a>");
+    expect(liveScript(out)).toEqual([]);
+    expect(out).not.toContain('"');
+  });
+});
+
 // ─── print-css ──────────────────────────────────────────────
 
 describe("printCss", () => {
   test("emits 1in margins by default", () => {
-    const css = printCss();
+    const css = printCss({ style: "plain" });
     expect(css).toContain("margin: 1in");
   });
 
@@ -337,7 +751,7 @@ describe("printCss", () => {
   test("per-side margins reach the CSS @page rule (preferCSSPageSize parity)", () => {
     // Under a landscape promotion Chromium honors the CSS margins, not the
     // CDP per-side options — render() must compose them into the shorthand.
-    const r = render({ markdown: "# T", marginLeft: "0.5in", marginRight: "0.5in" });
+    const r = render({ markdown: "# T", marginLeft: "0.5in", marginRight: "0.5in", style: "plain" });
     expect(r.printCss).toContain("margin: 1in 0.5in 1in 0.5in");
   });
 
@@ -409,11 +823,11 @@ describe("printCss", () => {
   // wide screenshots run off the page edge — the exact regression this pins.
   test("emits a global img max-width cap (zero truncation invariant)", () => {
     const css = printCss();
-    expect(css).toMatch(/(^|\n)img\s*\{\s*max-width:\s*100%;\s*height:\s*auto;\s*\}/);
+    expect(css).toMatch(/(^|\n)img\s*\{\s*max-width:\s*100%;[^}]*\bheight:\s*auto;[^}]*\}/);
   });
 
   test("typography floor: body 12pt, poster cover, readable TOC", () => {
-    const css = printCss({ cover: true, toc: true });
+    const css = printCss({ cover: true, toc: true, style: "plain" });
     expect(css).toContain("font-size: 12pt"); // body
     expect(css).toMatch(/\.cover h1\.cover-title\s*\{[^}]*font-size:\s*56pt/);
     expect(css).toMatch(/\.cover \.cover-meta\s*\{[^}]*font-size:\s*13pt/);

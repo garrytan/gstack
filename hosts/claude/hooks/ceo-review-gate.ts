@@ -104,4 +104,10 @@ function handle(p: GatePayload): HookOutput | undefined {
   });
 }
 
-runGateHook(HOOK, () => readSkillSwitch('ceo_review_gate').on, handle).finally(() => process.exit(0));
+if (import.meta.main) {
+  try {
+    await runGateHook(HOOK, () => readSkillSwitch('ceo_review_gate').on, handle);
+  } finally {
+    process.exit(0);
+  }
+}

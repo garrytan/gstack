@@ -45,10 +45,12 @@ const ATYP_DOMAINNAME = 0x03;
 const ATYP_IPV6 = 0x04;
 const REPLY_SUCCESS = 0x00;
 const REPLY_GENERAL_FAILURE = 0x01;
+/** SOCKS5 reply 0x02: connection not allowed by ruleset (public-only refusals, #4812). */
+export const REPLY_NOT_ALLOWED = 0x02;
 const REPLY_HOST_UNREACHABLE = 0x04;
-const UPSTREAM_CONNECT_TIMEOUT_MS = 15000;
+export const UPSTREAM_CONNECT_TIMEOUT_MS = 15000;
 
-function buildUpstream(upstream: UpstreamConfig): SocksProxy {
+export function buildUpstream(upstream: UpstreamConfig): SocksProxy {
   return {
     host: upstream.host,
     port: upstream.port,
@@ -106,7 +108,32 @@ export async function startSocksBridge(opts: {
   port?: number;
 }): Promise<BridgeHandle> {
   const upstreamProxy = buildUpstream(opts.upstream);
-  const requestedPort = opts.port ?? 0;
+  return serveSocks5((dest) => SocksClient.createConnection({
+    proxy: upstreamProxy,
+    command: 'connect',
+    destination: { host: dest.host, port: dest.port },
+    timeout: UPSTREAM_CONNECT_TIMEOUT_MS,
+  }).then((result) => result.socket), opts.port);
+}
+
+/** A connect callback's refusal: the bridge replies with this SOCKS5 code. */
+export class SocksRefusal extends Error {
+  constructor(public readonly reply: number, message: string) {
+    super(message);
+    this.name = 'SocksRefusal';
+  }
+}
+
+/**
+ * The no-auth SOCKS5 listener on 127.0.0.1 behind startSocksBridge and the
+ * public-only guard (address-guard.ts). connect opens the outbound socket for
+ * each CONNECT; a SocksRefusal rejection picks the reply code, any other
+ * rejection replies host unreachable.
+ */
+export async function serveSocks5(
+  connect: (dest: { host: string; port: number }) => Promise<net.Socket>,
+  requestedPort = 0,
+): Promise<BridgeHandle> {
   const inFlight = new Set<net.Socket>();
 
   // Frame-size predicates for the two SOCKS5 messages we read from the
@@ -149,7 +176,10 @@ export async function startSocksBridge(opts: {
         killBoth('handshake timeout');
       }
     }, 30000);
-    clientSocket.once('close', () => clearTimeout(handshakeTimeout));
+    clientSocket.once('close', () => {
+      clearTimeout(handshakeTimeout);
+      if (state !== 'piped') killBoth('client closed');
+    });
 
     const onData = (chunk: Buffer) => {
       if (state === 'closed' || state === 'piped') return;
@@ -182,17 +212,12 @@ export async function startSocksBridge(opts: {
         // Pause client reads so any post-handshake bytes don't get dropped.
         // We replay `remainder` after upstream is established.
         clientSocket.pause();
-        SocksClient.createConnection({
-          proxy: upstreamProxy,
-          command: 'connect',
-          destination: { host: dest.host, port: dest.port },
-          timeout: UPSTREAM_CONNECT_TIMEOUT_MS,
-        }).then((result) => {
+        connect(dest).then((socket) => {
           if (state === 'closed') {
-            try { result.socket.destroy(); } catch { /* shutdown */ }
+            try { socket.destroy(); } catch { /* shutdown */ }
             return;
           }
-          upstreamSocket = result.socket;
+          upstreamSocket = socket;
           writeReply(clientSocket, REPLY_SUCCESS);
           // Replay any pre-buffered post-handshake bytes BEFORE we pipe.
           if (remainder.length > 0) {
@@ -206,8 +231,8 @@ export async function startSocksBridge(opts: {
           upstreamSocket.pipe(clientSocket);
           clientSocket.resume();
           state = 'piped';
-        }).catch(() => {
-          writeReply(clientSocket, REPLY_HOST_UNREACHABLE);
+        }).catch((err) => {
+          writeReply(clientSocket, err instanceof SocksRefusal ? err.reply : REPLY_HOST_UNREACHABLE);
           killBoth('upstream connect failed');
         });
         return;

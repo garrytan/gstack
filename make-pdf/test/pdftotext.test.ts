@@ -226,6 +226,8 @@ describe("resolvePdftotext (override resolution, v1.24-aligned)", () => {
       expect(thrown).toBeInstanceOf(PdftotextUnavailableError);
       expect((thrown as Error).message).toContain("pdftotext not found");
       expect((thrown as Error).message).toContain("GSTACK_PDFTOTEXT_BIN");
+      expect((thrown as Error).message).toContain("openSUSE");
+      expect((thrown as Error).message).toContain("zypper install poppler-tools");
       expect((thrown as Error).message).toContain("Windows");
       expect((thrown as Error).message).toContain("scoop install poppler");
     }

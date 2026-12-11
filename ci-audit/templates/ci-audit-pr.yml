@@ -1,0 +1,64 @@
+name: PR CI Cost & Hygiene Guard
+
+# Copy into .github/workflows/ci-audit-pr.yml in any repository.
+# Blocks new High/Critical CI workflow, script, or VM regressions on pull
+# requests using base-owned .gstack/ci-audit.json (PRs cannot self-waive).
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-audit-pr-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  ci-audit-diff:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Fetch PR base ref for offline diff
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          GIT_CONFIG_COUNT=1 \
+          GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" \
+          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')" \
+            git fetch --no-tags --depth=1 origin "refs/heads/${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}"
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.2
+
+      - name: Install gstack CLI into RUNNER_TEMP
+        env:
+          # Replace with a gstack release tag (>= v1.108.0.0) or 40-char commit SHA
+          # that includes bin/gstack-ci-audit before enabling this workflow.
+          GSTACK_REF: "<pin-to-gstack-release-tag-or-40-char-sha>"
+        run: |
+          set -euo pipefail
+          if [ -z "${GSTACK_REF:-}" ] || [ "$GSTACK_REF" = "main" ] || [[ "$GSTACK_REF" == "<"*">" ]]; then
+            echo "ERROR: Pin GSTACK_REF to a gstack release tag or 40-char commit SHA before enabling this workflow." >&2
+            exit 2
+          fi
+          rm -rf "$RUNNER_TEMP/gstack"
+          git init "$RUNNER_TEMP/gstack"
+          git -C "$RUNNER_TEMP/gstack" remote add origin https://github.com/garrytan/gstack.git
+          git -C "$RUNNER_TEMP/gstack" fetch --no-tags --depth 1 origin "$GSTACK_REF"
+          git -C "$RUNNER_TEMP/gstack" checkout --detach FETCH_HEAD
+          bun install --frozen-lockfile --cwd "$RUNNER_TEMP/gstack"
+
+      - name: Check for new CI cost or hygiene regressions
+        run: |
+          bun --no-env-file --config=/dev/null "$RUNNER_TEMP/gstack/bin/gstack-ci-audit" diff \
+            --root "$GITHUB_WORKSPACE" \
+            --base "origin/${GITHUB_BASE_REF}" \
+            --fail-on high \
+            --public-safe

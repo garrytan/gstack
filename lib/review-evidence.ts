@@ -1,11 +1,16 @@
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from './spawn-sync';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { deriveReviewStatus, isCriticalFinding, isOpenByAction, readJsonl } from './headless-artifacts';
+import { join, resolve } from 'node:path';
+import { deriveReviewStatus, isCriticalFinding, isOpenByAction, isOpenFinding, readJsonl } from './headless-artifacts';
 import { resultLine, type ResultCodeName } from './result-codes';
+import { recordFinishProof } from './review-finish-proof';
+import { thisRunOwner } from './ship-run-record';
 
-const DIFF_REVIEWS = new Set(['review', 'review-fix-check', 'adversarial-review', 'codex-review', 'design-review-lite', 'ship']);
+const EDGE_CASE_AUDIT_SKILLS = new Set(['adversarial-review', 'edge-case-audit']);
+const DIFF_REVIEWS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review', 'design-review-lite', 'ship']);
+const isEdgeCaseAuditSkill = (skill: unknown): boolean => typeof skill === 'string' && EDGE_CASE_AUDIT_SKILLS.has(skill);
+const sameReviewSkill = (a: unknown, b: unknown): boolean => (typeof a === 'string' && a === b) || (isEdgeCaseAuditSkill(a) && isEdgeCaseAuditSkill(b));
 const SHARED_LIBS_COVERAGE_VERSION = 1;
 const HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
@@ -182,9 +187,9 @@ function fixRangeBase(skill: string, env: NodeJS.ProcessEnv): string {
       try { const row = JSON.parse(line); return record(row) ? [row] : []; } catch { return []; }
     });
   } catch {}
-  const at = rows.findLastIndex(row => row.skill === skill);
+  const at = rows.findLastIndex(row => sameReviewSkill(row.skill, skill));
   if (at < 0) refuse('no earlier pass on this branch');
-  if (rows.slice(at + 1).some(row => row.skill === 'adversarial-review' || row.skill === 'codex-review')) refuse('a Step 11 review followed the latest pass');
+  if (rows.slice(at + 1).some(row => isEdgeCaseAuditSkill(row.skill) || row.skill === 'codex-review')) refuse('a Step 11 review followed the latest pass');
   const prior = rows[at]!, binding = prior.review_binding;
   if (prior.completed !== true) refuse('the latest pass did not complete');
   if (prior.converged !== false) refuse('the latest pass made no fixes');
@@ -208,7 +213,7 @@ export function captureReviewStart(skill: string, env = process.env, fixRange = 
   const token = crypto.randomUUID();
   writeFileSync(join(dir, `${token}.json`), JSON.stringify({
     skill, repo: env.GSTACK_REVIEW_REPO, branch: env.GSTACK_REVIEW_BRANCH,
-    wtree: env.GSTACK_STAMP_WTREE, started_at: new Date().toISOString(),
+    wtree: env.GSTACK_STAMP_WTREE, started_at: new Date().toISOString(), ...(o => (o ? { owner: o } : {}))(thisRunOwner()),
     ...(fixBase ? { scope: 'fix-range', fix_base: fixBase } : {}),
   }), { mode: 0o600, flag: 'wx' });
   return fixBase ? `${token}\nFIX_BASE=${fixBase}` : token;
@@ -260,11 +265,11 @@ export function deriveFromFindings(rec: Record<string, any>, findingsPath: strin
   if (mismatches.length) {
     throw new ReviewLogError('REVIEW_STATUS_MISMATCH', `review-log: status mismatch: ${mismatches.join('; ')} (${derived.findings_open} open of ${derived.findings_total}) (REVIEW_STATUS_MISMATCH)`);
   }
-  return { ...rec, ...derived, status_source: 'derived', findings_file: findingsPath };
+  return { ...rec, ...derived, status_source: 'derived', findings_file: resolve(findingsPath) };
 }
 
 export function bindReview(rec: Record<string, any>, token: string, env = process.env, findingsPath?: string): Record<string, any> {
-  for (const key of ['commit_full', 'tree', 'wtree', 'dirty', 'review_binding', 'review_freshness', 'shared_libs_coverage_version', 'status_source', 'findings_total', 'findings_open', 'findings_resolved', 'findings_file', 'scope', 'fix_base']) delete rec[key];
+  for (const key of ['commit_full', 'tree', 'wtree', 'dirty', 'review_binding', 'review_freshness', 'finish_wtree', 'shared_libs_coverage_version', 'status_source', 'findings_total', 'findings_open', 'findings_resolved', 'findings_file', 'scope', 'fix_base']) delete rec[key];
   // The findings file is validated BEFORE the start token is consumed below:
   // a rejected row must leave the token for the retry.
   rec = findingsPath ? deriveFromFindings(rec, findingsPath, env.GSTACK_STAMP_SESSION_KIND) : { ...rec, status_source: 'claimed' };
@@ -296,12 +301,13 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
       const saved = readFileSync(file, 'utf8');
       unlinkSync(file);
       const parsed = JSON.parse(saved);
-      if (parsed.skill === rec.skill && parsed.repo === env.GSTACK_REVIEW_REPO &&
+      if (sameReviewSkill(parsed.skill, rec.skill) && parsed.repo === env.GSTACK_REVIEW_REPO &&
           parsed.branch === env.GSTACK_REVIEW_BRANCH && parsed.wtree) start = parsed;
     } catch (error: any) {
       if (error.code !== 'ENOENT') console.error(`gstack-review-log: cannot consume review start: ${error.message}`);
     }
   }
+  if (rec.skill === 'review-fix-check') for (const key of ['fix_check_base', 'run', 'grant', 'pr', 'hunks']) delete rec[key];
   const end = env.GSTACK_STAMP_WTREE;
   const state = !start || !end ? 'uncaptured'
     : start.wtree !== end ? 'changed'
@@ -319,6 +325,15 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
     : { state, start_wtree: start?.wtree, end_wtree: end, started_at: start?.started_at, ...branchId };
   const verified = rec.review_binding.state === 'verified';
   if (verified) rec.wtree = end;
+  // A /review finish that consumed its own start also fingerprints the checkout as it stands now, so the Stop hook can
+  // tell later whether anything changed after the review was logged (lib/review-finish-proof.ts). A pass that changed
+  // the files and reports no issue gets no fingerprint: it reviewed something other than what it left behind.
+  const reportsIssue = (Array.isArray(rec.findings) && rec.findings.length > 0) || [rec.issues_found, rec.auto_fixed, rec.fixed, rec.informational, rec.critical].some(n => typeof n === 'number' && Number.isFinite(n) && n >= 1);
+  if (start && rec.skill === 'review' && env.GSTACK_REVIEW_STATE_ROOT && (start.wtree === end || reportsIssue)) {
+    const finish = recordFinishProof({ token, skill: rec.skill, repo: env.GSTACK_REVIEW_REPO!, stateRoot: env.GSTACK_REVIEW_STATE_ROOT,
+      transientDirs: env.GSTACK_REVIEW_WTREE_OBJECTS ? [env.GSTACK_REVIEW_WTREE_OBJECTS] : [], env });
+    if (finish) rec.finish_wtree = finish;
+  }
   if (rec.skill === 'review' && Array.isArray(rec.findings)) {
     rec.shared_libs_coverage_version = SHARED_LIBS_COVERAGE_VERSION;
     for (const finding of rec.findings) {
@@ -335,31 +350,260 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   return rec;
 }
 
-export const unresolvedFinding = (f: unknown) => record(f) && (f.action === 'open' ||
-  ((f.action === 'deferred' || f.action === 'noted') && (f.blocking === true || isCriticalFinding(f))) ||
-  (!f.gate && isCriticalFinding(f) && isOpenByAction(f)));
-export const RULABLE = new Set(['open', 'skipped', 'noted', 'deferred']);
-/** What a ruling must cover before rulings can clear a row: every unresolved finding and every one the reader marked blocking, whatever its action. */
-export const holdsOpen = (f: unknown) => !record(f) || unresolvedFinding(f) || f.blocking === true;
-
-/**
- * GST-1537: the claimed row with each finding the owner ruled a disclosed note (`ruled`: fingerprints from approved
- * `gstack-approvals rule` rows, lib/ruled-notes.ts, never from the row itself) taken out, and recorded clean when the
- * rest leave nothing unresolved and the findings account for every claimed issue and critical; otherwise unchanged. An open
- * finding is rulable too: a fix-check that finds a CRITICAL stops for the owner (review-army decision 3.5 sends it to decision 2)
- * with the finding open and the row converged:false, bound `incomplete` on unchanged content, and the ruling is the owner's
- * answer to that stop, so a row the rulings clear binds at the tree it read (GST-2251, harness-evals#361).
- */
-function withoutRuledNotes(rec: Record<string, any>, ruled: ReadonlySet<string>): Record<string, any> {
-  const isRuled = (f: unknown) => record(f) && !f.gate && RULABLE.has(f.action) && typeof f.fingerprint === 'string' && ruled.has(f.fingerprint);
-  if (!ruled.size || rec.status_source === 'derived' || rec.completed !== true || !Array.isArray(rec.findings) ||
-      !rec.findings.some(isRuled) || rec.findings.length < Number(rec.issues_found ?? 0) ||
-      rec.findings.filter(f => record(f) && isCriticalFinding(f)).length < Number(rec.critical ?? 0) ||
-      rec.findings.some(f => !isRuled(f) && holdsOpen(f))) return rec;
-  return { ...rec, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: rec.findings.filter(f => !isRuled(f)) };
+function normalizeFindingPath(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value !== value.trim()) return undefined;
+  const normalized = value.replace(/^\.\//, '');
+  return relativeSourcePath(normalized) ? normalized : undefined;
 }
 
-export function reviewFreshness(rec: Record<string, any>, currentWtree: string, ruled: ReadonlySet<string> = new Set()): { status: string; reason: string } | undefined {
+function findingOutsidePaths(f: Record<string, any>): string[] | null {
+  const paths: string[] = [];
+  if (f.path !== undefined) {
+    const p = normalizeFindingPath(f.path);
+    if (!p) return null;
+    paths.push(p);
+  }
+  if (f.cause !== undefined) {
+    if (!record(f.cause)) return null;
+    if (f.cause.path !== undefined) {
+      const p = normalizeFindingPath(f.cause.path);
+      if (!p) return null;
+      paths.push(p);
+    }
+  }
+  if (typeof f.fingerprint === 'string' && !f.fingerprint.startsWith('shared-libs:') && f.fingerprint.includes(':')) {
+    const head = f.fingerprint.slice(0, f.fingerprint.indexOf(':'));
+    if (head !== '?') {
+      const p = normalizeFindingPath(head);
+      if (!p) return null;
+      paths.push(p);
+    }
+  }
+  const unique = [...new Set(paths)];
+  return unique.length ? unique : null;
+}
+
+/**
+ * A non-gate deferred finding whose locus=outside is verified against the PR diff:
+ * every path referenced by the finding (path, cause.path, and fingerprint path) must be a valid
+ * placed path that has an empty PR diff against the base. Fails closed whenever no diff verifier is supplied.
+ */
+export function isVerifiedOutsideDeferred(f: unknown, hasEmptyPrDiff?: (path: string) => boolean): boolean {
+  if (!hasEmptyPrDiff || !record(f)) return false;
+  if (f.action !== 'deferred' || f.locus !== 'outside' || f.scope !== 'defer' || f.gate || f.gate_id) return false;
+  const paths = findingOutsidePaths(f);
+  return paths !== null && paths.every(p => hasEmptyPrDiff(p));
+}
+
+/**
+ * Build a path verifier for diff-verified locus=outside deferred findings against `base`:
+ * returns true only under review_scope=frozen for a tracked base regular file that has an empty PR diff
+ * (not modified, added, deleted, renamed, staged, unstaged, or untracked). Returns undefined on any git
+ * or policy error so callers fail closed.
+ */
+export function prOutsideDiffChecker(cwd: string, base: string, commit?: string): ((path: string) => boolean) | undefined {
+  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', timeout: 30_000 });
+  const root = top.status === 0 ? top.stdout.trim() : '';
+  if (!root) return undefined;
+  const run = (args: string[]) => spawnSync('git', ['-c', 'core.quotePath=false', ...args], {
+    cwd: root, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024,
+  });
+  const rev = (spec: string) => { const r = run(['rev-parse', '--verify', '--quiet', spec]); return r.status === 0 ? r.stdout.trim() : undefined; };
+  const head = rev('HEAD^{commit}');
+  const rawBase = base.trim();
+  const hadOrigin = rawBase.startsWith('origin/');
+  const branch = hadOrigin ? rawBase.slice('origin/'.length) : rawBase;
+  if (!head || !branch || branch === 'HEAD' || branch.startsWith('-') || branch.startsWith('refs/') ||
+      run(['check-ref-format', `refs/heads/${branch}`]).status !== 0) return undefined;
+  const baseRef = rev(`refs/remotes/origin/${branch}^{commit}`)
+    ? `refs/remotes/origin/${branch}`
+    : !hadOrigin && rev(`refs/heads/${branch}^{commit}`)
+      ? `refs/heads/${branch}`
+      : undefined;
+  const baseSha = baseRef ? rev(`${baseRef}^{commit}`) : undefined;
+  if (!baseRef || !baseSha || baseSha === head) return undefined;
+  if (run(['cat-file', '-e', `${baseSha}:.gstack/ship-policy.json`]).status === 0) {
+    const policyShow = run(['show', `${baseSha}:.gstack/ship-policy.json`]);
+    if (policyShow.status !== 0) return undefined;
+    try {
+      const parsed = JSON.parse(policyShow.stdout);
+      if (!record(parsed) || (parsed.review_scope ?? 'frozen') !== 'frozen') return undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  const mbRes = run(['merge-base', baseRef, head]);
+  const mergeBase = mbRes.status === 0 ? mbRes.stdout.trim() : '';
+  if (!mergeBase || mergeBase === head) return undefined;
+  const touched = new Set<string>();
+  const collect = (args: string[]) => {
+    const r = run(args);
+    if (r.status !== 0) return false;
+    for (const p of r.stdout.split('\0')) if (p) touched.add(p);
+    return true;
+  };
+  if (!collect(['diff', '--name-only', '-z', '--no-renames', mergeBase, head]) ||
+      !collect(['diff', '--name-only', '-z', '--no-renames', head]) ||
+      !collect(['diff', '--cached', '--name-only', '-z', '--no-renames', head]) ||
+      !collect(['ls-files', '--others', '--exclude-standard', '-z'])) return undefined;
+  let recMb: string | undefined;
+  if (commit && HASH.test(commit) && commit !== head) {
+    if (baseSha === commit) return undefined;
+    const rmb = run(['merge-base', baseRef, commit]);
+    recMb = rmb.status === 0 ? rmb.stdout.trim() : '';
+    if (!recMb || recMb === commit || !collect(['diff', '--name-only', '-z', '--no-renames', recMb, commit])) return undefined;
+  }
+  const baseFiles = new Map<string, boolean>();
+  const isRegularFileAt = (ref: string, p: string) => {
+    const r = run(['ls-tree', '-z', ref, '--', p]);
+    if (r.status !== 0) return false;
+    const entry = r.stdout.split('\0').find(Boolean);
+    return !!entry && /^100(?:644|755) blob [0-9a-f]+\t/.test(entry) && entry.slice(entry.indexOf('\t') + 1) === p;
+  };
+  const isBaseRegularFile = (p: string) => {
+    if (!baseFiles.has(p)) baseFiles.set(p, isRegularFileAt(mergeBase, p) && (recMb === undefined || isRegularFileAt(recMb, p)));
+    return baseFiles.get(p)!;
+  };
+  return (p: string) => !touched.has(p) && isBaseRegularFile(p);
+}
+
+export const unresolvedFinding = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean) =>
+  record(f) && !isVerifiedOutsideDeferred(f, hasEmptyPrDiff) && (f.action === 'open' ||
+    ((f.action === 'deferred' || f.action === 'noted') && (f.blocking === true || isCriticalFinding(f) || Boolean(f.gate || f.gate_id))) ||
+    (!f.gate && isCriticalFinding(f) && isOpenByAction(f)));
+export const RULABLE = new Set(['open', 'skipped', 'noted', 'deferred']);
+/**
+ * What a ruling must cover before rulings can clear a row: every unresolved finding and every one the reader marked blocking,
+ * unless the reader recorded it fixed or auto-fixed, or it is a diff-verified outside deferred finding.
+ */
+export const holdsOpen = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean) =>
+  !record(f) || (!isVerifiedOutsideDeferred(f, hasEmptyPrDiff) &&
+    (unresolvedFinding(f, hasEmptyPrDiff) || (f.blocking === true && f.action !== 'fixed' && f.action !== 'auto-fixed')));
+
+/**
+ * The row (claimed, or derived with its file's findings shown) with each finding the owner ruled a disclosed note
+ * (`ruled`: fingerprints from approved `gstack-approvals rule` rows, lib/ruled-notes.ts, never from the row itself) taken out,
+ * and recorded clean when the rest leave nothing unresolved (including diff-verified locus=outside deferred findings) and
+ * the findings account for every claimed issue and critical; otherwise unchanged. A gate finding is taken out only when `gated`
+ * holds its `<fingerprint> <gate_id>` key; a ruling never closes a gate finding.
+ */
+const isRuledBy = (ruled: ReadonlySet<string>, gated: ReadonlySet<string>) => (f: unknown) => record(f) && typeof f.fingerprint === 'string' &&
+  (f.gate ? (f.action === 'open' || f.action === 'kept') && gated.has(`${f.fingerprint} ${f.gate_id}`) : RULABLE.has(f.action) && ruled.has(f.fingerprint));
+
+const isNonBlockingInformationalNote = (f: Record<string, any>) =>
+  typeof f.severity === 'string' && f.severity.toLowerCase() === 'informational' &&
+  (f.action === 'skipped' || f.action === 'noted') &&
+  f.blocking !== true && !f.gate && !f.gate_id &&
+  f.disposition === undefined && f.status === undefined;
+
+const derivedStillOpen = (rec: Record<string, any>, f: unknown, hasEmptyPrDiff?: (path: string) => boolean) =>
+  holdsOpen(f, hasEmptyPrDiff) ||
+  (rec.status_source === 'derived' && record(f) && !isVerifiedOutsideDeferred(f, hasEmptyPrDiff) &&
+    isOpenFinding(f) && !isNonBlockingInformationalNote(f));
+
+function withoutRuledNotes(
+  rec: Record<string, any>,
+  ruled: ReadonlySet<string>,
+  gated: ReadonlySet<string>,
+  hasEmptyPrDiff?: (path: string) => boolean,
+): { rec: Record<string, any>; clearedByRuling: boolean } {
+  if ((!ruled.size && !gated.size && !hasEmptyPrDiff) || rec.completed !== true || !Array.isArray(rec.findings)) {
+    return { rec, clearedByRuling: false };
+  }
+  const isRuled = isRuledBy(ruled, gated);
+  const isOutside = (f: unknown) => isVerifiedOutsideDeferred(f, hasEmptyPrDiff);
+  const clearedFinding = (f: unknown) => isRuled(f) || isOutside(f);
+  if (!rec.findings.some(clearedFinding) || rec.findings.length < Number(rec.issues_found ?? 0) ||
+      rec.findings.filter(f => record(f) && isCriticalFinding(f)).length < Number(rec.critical ?? 0) ||
+      rec.findings.some(f => !clearedFinding(f) && derivedStillOpen(rec, f, hasEmptyPrDiff))) return { rec, clearedByRuling: false };
+  const clearedByRuling = rec.findings.some(isRuled);
+  return {
+    rec: { ...rec, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: rec.findings.filter(f => !isRuled(f)),
+      ...(rec.status_source === 'derived' ? { unresolved: 0, critical_gaps: 0, findings_open: 0 } : {}) },
+    clearedByRuling,
+  };
+}
+
+const listsNone = (rec: Record<string, any>) => !Array.isArray(rec.findings) || rec.findings.length === 0;
+const same = (a: unknown, b: unknown) => typeof a === 'string' && a === b;
+
+/**
+ * GST-3296 (harness-evals#515): gstack-review-read's view of the findings rulings match on a stopped row that lists none
+ * inline. A Step 9 row logged with `--findings <file>` (status_source derived) takes that file's findings while the file still
+ * derives the counts the row recorded. An adversarial-review row that lists none takes the findings of the review row of the
+ * same pass, commit and bound tree, which carries Step 11's queued findings, so its rulings must cover that whole pass. A
+ * clean row is left alone, and a file that cannot be read or no longer matches attaches nothing and sets `findings_unread`.
+ */
+export function withCollectedFindings(rows: Record<string, any>[]): void {
+  for (const rec of rows) {
+    delete rec.findings_from;
+    delete rec.findings_unread;
+    if (rec.status_source !== 'derived' || rec.status === 'clean' || typeof rec.findings_file !== 'string' || !listsNone(rec)) continue;
+    let read;
+    try { read = readJsonl(rec.findings_file); }
+    catch (e: any) { rec.findings_unread = `its findings file ${rec.findings_file} is unreadable (${e.code ?? e.message})`; continue; }
+    stampGateFindings(read.rows, 'unattended');
+    const derived: Record<string, any> = deriveReviewStatus(read.rows);
+    if (read.errors.length || ([...DERIVED_KEYS, 'findings_total', 'findings_open'] as const).some(key => rec[key] !== derived[key])) {
+      rec.findings_unread = `its findings file ${rec.findings_file} no longer holds what the row recorded (${read.errors.length ? 'malformed' : `${derived.findings_open} open of ${derived.findings_total} now, ${rec.findings_open} of ${rec.findings_total} logged`})`;
+      continue;
+    }
+    rec.findings = read.rows;
+    rec.findings_from = rec.findings_file;
+  }
+  for (const rec of rows) {
+    if (!isEdgeCaseAuditSkill(rec.skill) || rec.status === 'clean' || !listsNone(rec)) continue;
+    const pass = rows.findLast(r => r.skill === 'review' && r.via === rec.via && r.pass === rec.pass && same(r.commit_full, rec.commit_full) &&
+      same(r.review_binding?.end_wtree, rec.review_binding?.end_wtree));
+    if (pass && !listsNone(pass)) {
+      rec.findings = structuredClone(pass.findings);
+      rec.findings_from = `the pass ${pass.pass} review row${pass.findings_from ? ` (${pass.findings_from})` : ''}`;
+    } else if (pass?.findings_unread) rec.findings_unread = `the pass ${pass.pass} review row's findings are unavailable: ${pass.findings_unread}`;
+  }
+}
+
+/**
+ * GST-3267 (harness-evals#498): why the rulings did not clear a completed pass that stopped (converged:false, bound
+ * `incomplete` on unchanged content). Names each finding that still holds the row open with no ruling, a `noted` or
+ * `deferred` CRITICAL included, and a gate finding with the gate_id its disposition needs, or says the findings list
+ * fewer issues than the row claims; undefined for any other row. Any diff review row that claims issues but lists no
+ * findings says so, with why none were collected (GST-3296, harness-evals#515).
+ */
+export function rulingGap(
+  rec: Record<string, any>,
+  ruled: ReadonlySet<string>,
+  gated: ReadonlySet<string>,
+  hasEmptyPrDiff?: (path: string) => boolean,
+): string | undefined {
+  const binding = rec.review_binding;
+  if (!DIFF_REVIEWS.has(rec.skill) || rec.skill === 'ship' || rec.skill === 'codex-review') return;
+  const issues = Number(rec.issues_found ?? 0), critical = Number(rec.critical ?? 0);
+  if (listsNone(rec) && (issues > 0 || critical > 0 || rec.status === 'issues_found' || rec.status === 'issues_open')) {
+    return `it lists no findings (fcount 0) but claims ${rec.issues_found ?? 'unspecified'} issue(s) and ${rec.critical ?? 'unspecified'} CRITICAL, so no ruling can match it: ${rec.findings_unread
+      ?? (isEdgeCaseAuditSkill(rec.skill) ? 'no review row of the same pass, commit and tree lists that pass\'s findings either' : 'its findings were logged neither inline nor with --findings')}`;
+  }
+  if (rec.scope === 'fix-range' || rec.completed !== true || rec.converged !== false || binding?.state !== 'incomplete' || !binding.start_wtree ||
+      binding.start_wtree !== binding.end_wtree || !Array.isArray(rec.findings)) return;
+  const listedCritical = rec.findings.filter(f => record(f) && isCriticalFinding(f)).length;
+  if (rec.findings.length < issues || listedCritical < critical) {
+    return `its findings list ${rec.findings.length} issue(s) and ${listedCritical} CRITICAL, fewer than the ${issues} issue(s) and ${critical} CRITICAL it claims, so no ruling can cover the rest`;
+  }
+  const isRuled = isRuledBy(ruled, gated);
+  const rowOutsideDiff = rec.review_scope !== undefined && rec.review_scope !== 'frozen' ? undefined : hasEmptyPrDiff;
+  const left = rec.findings.filter(f => !isRuled(f) && derivedStillOpen(rec, f, rowOutsideDiff))
+    .map(f => !record(f) ? 'malformed finding' : `${f.fingerprint ?? 'unfingerprinted'} (${f.severity ?? 'unknown'}, ${f.action ?? 'no action'}${f.gate ? `; gate ${f.gate_id ?? 'with no gate_id'} needs a gate disposition, not a ruling` : ''})`);
+  if (!left.length) return;
+  return `${left.length} finding(s) still need an owner ruling at this head: ${left.slice(0, 10).join('; ')}${left.length > 10 ? `; +${left.length - 10} more` : ''} (a noted or deferred CRITICAL still counts as open)`;
+}
+
+/**
+ * A row's freshness at the current content. A clean read of other content reads STALE, except a head `baseMerged` accepts
+ * (gstack-review-read passes baseMergeOnly, lib/ship-receipt-patch.ts): the reviewed commit plus clean merges of the base with
+ * the branch's patch unchanged.
+ */
+export function reviewFreshness(rec: Record<string, any>, currentWtree: string, ruled: ReadonlySet<string> = new Set(), gated: ReadonlySet<string> = new Set(),
+  baseMerged?: (rec: Record<string, any>, reviewedWtree: string) => { ok: true; note: string } | { ok: false; why: string },
+  hasEmptyPrDiff?: (path: string) => boolean): { status: string; reason: string } | undefined {
   if (!DIFF_REVIEWS.has(rec.skill)) return;
   if (rec.skill === 'ship') return { status: 'UNVERIFIED', reason: 'ship telemetry is not a review pass' };
   const binding = rec.review_binding;
@@ -368,15 +612,19 @@ export function reviewFreshness(rec: Record<string, any>, currentWtree: string, 
     return { status: 'STALE', reason: `content changed during review: the tree moved from ${short(binding.start_wtree)} to ${short(binding.end_wtree)} while ${rec.skill} ran (an edit, commit or merge landed before its row was logged), so the record cannot bind. Repair: freeze the checkout until every reviewer returns, then rerun the steps 11.5 names on the frozen tree; when the edit was your own fix, log it as a fix so gstack-review-plan picks the repeat depth (docs/troubleshooting.md#review-content-changed)` };
   }
   if (rec.scope === 'fix-range') return { status: 'UNVERIFIED', reason: 'fix-range pass; only a later full pass can clear review' };
-  const cleared = withoutRuledNotes(rec, ruled);
-  const ruledStop = cleared !== rec && binding?.state === 'incomplete' && rec.converged === false;
+  const rowOutsideDiff = rec.review_scope !== undefined && rec.review_scope !== 'frozen' ? undefined : hasEmptyPrDiff;
+  const { rec: cleared, clearedByRuling } = withoutRuledNotes(rec, ruled, gated, rowOutsideDiff);
+  const ruledStop = clearedByRuling && binding?.state === 'incomplete' && rec.converged === false;
   const wtree = ruledStop ? binding.end_wtree : rec.wtree;
   if ((binding?.state !== 'verified' && !ruledStop) || rec.completed !== true || (rec.converged !== true && !ruledStop) ||
       !wtree || binding.start_wtree !== wtree || binding.end_wtree !== wtree) {
     return { status: 'UNVERIFIED', reason: 'missing start capture or incomplete/nonconverged pass' };
   }
+  let merged: string | undefined;
   if (!currentWtree || currentWtree === 'unknown' || wtree !== currentWtree) {
-    return { status: 'STALE', reason: 'working-tree content differs from reviewed content' };
+    const carried = currentWtree && currentWtree !== 'unknown' ? baseMerged?.(rec, wtree) : undefined;
+    if (!carried?.ok) return { status: 'STALE', reason: `working-tree content differs from reviewed content${carried ? ` (${carried.why})` : ''}` };
+    merged = carried.note;
   }
   // B7: a derived row carries findings_open; a resolved critical finding no
   // longer counts against it. Claimed rows keep the conservative reading of
@@ -385,8 +633,9 @@ export function reviewFreshness(rec: Record<string, any>, currentWtree: string, 
   const open = typeof rec.findings_open === 'number' ? rec.findings_open : rec.issues_found;
   if (rec.status !== 'clean' || open > 0 || rec.critical > 0 ||
       (rec.skill === 'codex-review' && rec.findings > (rec.findings_fixed ?? 0)) ||
-      (Array.isArray(rec.findings) && rec.findings.some(unresolvedFinding))) {
+      (Array.isArray(rec.findings) && rec.findings.some(f => unresolvedFinding(f, rowOutsideDiff)))) {
     return { status: 'UNVERIFIED', reason: 'review has unresolved findings or did not finish clean' };
   }
-  return { status: 'CURRENT', reason: 'completed clean pass on unchanged content' };
+  return { status: 'CURRENT', reason: merged ? `completed clean pass; ${merged}` : 'completed clean pass on unchanged content' };
 }
+

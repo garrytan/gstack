@@ -1,5 +1,7 @@
 # Preview a frontend for /design-review --build
 
+> **Prerequisite:** `/design-review` lives in the opt-in `design` pack (outside the default Core-10 install). Add it without replacing saved packs using `~/.claude/skills/gstack/setup --add-include design-review` (or set your active pack list with `--pack design`).
+
 Three commands, from the app's repo, with gstack installed at
 `~/.claude/skills/gstack`:
 

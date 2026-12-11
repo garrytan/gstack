@@ -28,7 +28,7 @@
  *             an empty machine is never `ok`.
  *   component a built or rendered artifact (patch, browse bundle, browser).
  *             SKIP (not_applicable) when the selected workflow does not need it.
- *   optional  present-or-absent helpers (Codex CLI, CSO native helper). SKIP
+ *   optional  present-or-absent helpers (Codex CLI). SKIP
  *             (optional) when absent and not required; FAIL only when required.
  *
  * Install profiles (INSTALL_PROFILES) are SKILL_REQUIREMENTS rows that name an
@@ -59,7 +59,6 @@ export const DOCTOR_COMPONENTS: readonly DoctorComponent[] = [
   { id: 'codex-cli', title: 'Codex CLI (outside voice)', kind: 'optional' },
   { id: 'browse-bundle', title: 'browse bundle', kind: 'component' },
   { id: 'browser', title: 'Chromium launch and render', kind: 'component' },
-  { id: 'cso', title: 'CSO native helper', kind: 'optional' },
   { id: 'helpers', title: 'read-only helpers (gstack-pregate sealed, gstack-plan-reality, gstack-artifact, gstack-autoplan reads)', kind: 'component' },
   { id: 'runtime', title: 'gstack runtime (Bun)', kind: 'core' },
   { id: 'pins', title: 'project pins', kind: 'core' },
@@ -127,13 +126,13 @@ export function capyBootstrapCommand(skill: string, root: string = CAPY_INSTALL_
  * Every skill directory in the repo is classified here; test/doctor-components.test.ts
  * fails when a skill is added without a row. Planning skills need both host
  * profiles and the Astra patch (the outside voice reads the Codex render);
- * browser skills add the browse bundle and Chromium; /cso adds the native
- * helper; /codex needs the CLI itself; everything else runs on the Claude
- * profile alone.
+ * browser skills add the browse bundle and Chromium; /codex needs the CLI
+ * itself; everything else runs on the Claude profile alone.
  */
 export const SKILL_REQUIREMENTS: Readonly<Record<string, SkillRequirement>> = {
   autoplan: PLANNING,
   'plan-ceo-review': PLANNING,
+  'plan-eng-review': PLANNING,
   'plan-design-review': PLANNING,
   'plan-devex-review': PLANNING,
   'plan-tune': PLANNING,
@@ -142,7 +141,6 @@ export const SKILL_REQUIREMENTS: Readonly<Record<string, SkillRequirement>> = {
   review: PLANNING,
   ship: PLANNING,
   codex: { requires: ['claude', 'codex', 'patch', 'codex-cli'], optional: [] },
-  cso: { requires: ['claude', 'cso'], optional: [] },
   browse: BROWSER,
   qa: BROWSER,
   'qa-only': BROWSER,
@@ -150,6 +148,7 @@ export const SKILL_REQUIREMENTS: Readonly<Record<string, SkillRequirement>> = {
   'design-consultation': BROWSER,
   'design-html': BROWSER,
   'design-motion': BROWSER,
+  'design-taste': BROWSER,
   'devex-review': BROWSER,
   scrape: BROWSER,
   skillify: BROWSER,
@@ -165,11 +164,13 @@ export const SKILL_REQUIREMENTS: Readonly<Record<string, SkillRequirement>> = {
   'benchmark-models': CLAUDE_ONLY,
   captain: CLAUDE_ONLY,
   careful: CLAUDE_ONLY,
+  'ci-audit': CLAUDE_ONLY,
   'claude-code': CLAUDE_ONLY,
   'context-restore': CLAUDE_ONLY,
   'context-save': CLAUDE_ONLY,
   'design-shotgun': CLAUDE_ONLY,
   'deslop-shared-libs': CLAUDE_ONLY,
+  'digital-twin': CLAUDE_ONLY,
   'document-generate': CLAUDE_ONLY,
   'document-release': CLAUDE_ONLY,
   'eval-plan': CLAUDE_ONLY,
@@ -186,6 +187,7 @@ export const SKILL_REQUIREMENTS: Readonly<Record<string, SkillRequirement>> = {
   learn: CLAUDE_ONLY,
   'write-skill': CLAUDE_ONLY,
   modernize: CLAUDE_ONLY,
+  port: CLAUDE_ONLY,
   retro: CLAUDE_ONLY,
   'runaway-stopper': CLAUDE_ONLY,
   'setup-deploy': CLAUDE_ONLY,
@@ -194,7 +196,7 @@ export const SKILL_REQUIREMENTS: Readonly<Record<string, SkillRequirement>> = {
   'test-audit': CLAUDE_ONLY,
   ubicloud: CLAUDE_ONLY,
   unfreeze: CLAUDE_ONLY,
-  verify: CLAUDE_ONLY,
+  'build-check': CLAUDE_ONLY,
   'review-voice': REVIEW_VOICE,
 };
 
@@ -206,7 +208,7 @@ export const SKILL_REQUIREMENTS: Readonly<Record<string, SkillRequirement>> = {
  * required.
  */
 export const PINS_ADVISORY_SKILLS: readonly string[] = [
-  'autoplan', 'plan-ceo-review', 'plan-design-review', 'plan-devex-review', 'office-hours',
+  'autoplan', 'plan-ceo-review', 'plan-eng-review', 'plan-design-review', 'plan-devex-review', 'office-hours',
 ];
 
 /** Rows always evaluated and required, in print order. */
@@ -305,10 +307,18 @@ export function renderDoctorComponentsSh(): string {
     `  [ -z "\${2:-}" ] || printf ' --for %s' "$2"`,
     '}',
     '',
-    '# gstack_result_anchor CODE — the docs/troubleshooting.md anchor for a lib/result-codes.ts code; returns 1 for an unknown code.',
+    '# gstack_result_anchor CODE — the troubleshooting anchor for a lib/result-codes.ts code; returns 1 for an unknown code.',
     'gstack_result_anchor() {',
     '  case "$1" in',
     ...Object.entries(RESULT_CODES).map(([code, row]) => caseArm([code], `printf '%s' '${row.anchor}'`)),
+    '    *) return 1 ;;',
+    '  esac',
+    '}',
+    '',
+    '# gstack_result_doc CODE — the repo-relative troubleshooting doc path for a lib/result-codes.ts code; returns 1 for an unknown code.',
+    'gstack_result_doc() {',
+    '  case "$1" in',
+    ...Object.entries(RESULT_CODES).map(([code, row]) => caseArm([code], `printf '%s' '${('doc' in row && row.doc) ? row.doc : 'docs/troubleshooting.md'}'`)),
     '    *) return 1 ;;',
     '  esac',
     '}',

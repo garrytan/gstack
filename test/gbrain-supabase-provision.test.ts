@@ -615,6 +615,65 @@ describe('list-orphans (D20)', () => {
     }
   });
 
+  test('honors GBRAIN_HOME when resolving active_ref', async () => {
+    mock = startMock({
+      'GET /v1/projects': () => jsonResp(MOCK_PROJECTS),
+    });
+    const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'gbrain-orphan-home-'));
+    const gbrainHome = fs.mkdtempSync(path.join(os.tmpdir(), 'gbrain-orphan-ghome-'));
+    fs.mkdirSync(path.join(gbrainHome, '.gbrain'));
+    fs.writeFileSync(
+      path.join(gbrainHome, '.gbrain', 'config.json'),
+      JSON.stringify({
+        engine: 'postgres',
+        database_url: 'postgresql://postgres.bbbbbbbbbbbbbbbbbbbb' + ':' + 'pw' + '@' + 'host:5432/postgres',
+      }),
+    );
+    try {
+      const r = await runCmd(['list-orphans', '--json'], {
+        SUPABASE_ACCESS_TOKEN: 'sbp_test',
+        SUPABASE_API_BASE: mock.url,
+        HOME: fakeHome,
+        GBRAIN_HOME: gbrainHome,
+      });
+      expect(r.status).toBe(0);
+      const j = JSON.parse(r.stdout);
+      expect(j.active_ref).toBe('bbbbbbbbbbbbbbbbbbbb');
+      expect(j.orphans.map((o: any) => o.ref)).not.toContain('bbbbbbbbbbbbbbbbbbbb');
+    } finally {
+      fs.rmSync(fakeHome, { recursive: true, force: true });
+      fs.rmSync(gbrainHome, { recursive: true, force: true });
+    }
+  });
+
+  test('recognizes direct Supabase URL (@db.<ref>.supabase.co) as active_ref', async () => {
+    mock = startMock({
+      'GET /v1/projects': () => jsonResp(MOCK_PROJECTS),
+    });
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gbrain-orphan-direct-'));
+    fs.mkdirSync(path.join(home, '.gbrain'));
+    fs.writeFileSync(
+      path.join(home, '.gbrain', 'config.json'),
+      JSON.stringify({
+        engine: 'postgres',
+        database_url: 'postgresql://postgres' + ':' + 'pw' + '@' + 'db.dddddddddddddddddddd.supabase.co:5432/postgres',
+      }),
+    );
+    try {
+      const r = await runCmd(['list-orphans', '--json'], {
+        SUPABASE_ACCESS_TOKEN: 'sbp_test',
+        SUPABASE_API_BASE: mock.url,
+        HOME: home,
+      });
+      expect(r.status).toBe(0);
+      const j = JSON.parse(r.stdout);
+      expect(j.active_ref).toBe('dddddddddddddddddddd');
+      expect(j.orphans.map((o: any) => o.ref)).not.toContain('dddddddddddddddddddd');
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   test('respects custom --name-prefix', async () => {
     mock = startMock({
       'GET /v1/projects': () =>
@@ -669,6 +728,23 @@ describe('delete-project (D20)', () => {
     });
     expect(r.status).toBe(2);
     expect(r.stderr).toContain('404');
+  });
+
+  test('rejects invalid project refs with path traversal before calling the API', async () => {
+    let called = false;
+    mock = startMock({
+      'DELETE /v1/projects/other': () => {
+        called = true;
+        return jsonResp({});
+      },
+    });
+    const r = await runCmd(['delete-project', '../organizations/foo'], {
+      SUPABASE_ACCESS_TOKEN: 'sbp_test',
+      SUPABASE_API_BASE: mock.url,
+    });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('invalid project ref');
+    expect(called).toBe(false);
   });
 
   test('requires a ref', async () => {

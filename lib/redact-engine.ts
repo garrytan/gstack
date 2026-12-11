@@ -403,6 +403,13 @@ function scanInternal(input: string, opts: ScanOptions, spans?: Map<Finding, Ori
   const findings: Finding[] = [];
   // Dedup by (id, original-offset) so overlapping global matches don't double-count.
   const seen = new Set<string>();
+  // GST-4104: the spans of secret findings from rules other than env.kv*, so a
+  // declaration rule (env.kv.js, env.kv.go) whose whole literal is exactly one
+  // of them stays quiet: a provider key in `const apiKey = "<key>"` reports as
+  // its provider rule alone, and allowlisting that rule clears it, while a
+  // literal that holds more (`"<key>" + "<other>"`) keeps the declaration
+  // finding. Every provider rule comes before the declaration rules in PATTERNS.
+  const covered = new Set<string>();
 
   for (const pat of PATTERNS) {
     const re = new RegExp(pat.regex.source, withFlags(pat.regex.flags));
@@ -433,10 +440,17 @@ function scanInternal(input: string, opts: ScanOptions, spans?: Map<Finding, Ori
       if (pat.id === "pii.email" && emailAllowed(span, opts, normalized, normOffset))
         continue;
 
+      if (DECLARATION_RULES.has(pat.id) && covered.has(`${normOffset}:${span.length}`)) {
+        const quote = normalized[normOffset - 1];
+        const rest = normalized.slice(normOffset + span.length, normOffset + span.length + 80);
+        if ((quote === '"' || quote === "'" || quote === "\x60") && rest[0] === quote && !/^.[ \t]*\+/.test(rest)) continue;
+      }
+
       const origOffset = map[Math.min(normOffset, map.length - 1)] ?? 0;
       const key = `${pat.id}:${origOffset}`;
       if (seen.has(key)) continue;
       seen.add(key);
+      if (pat.category === "secret" && !pat.id.startsWith("env.kv")) covered.add(`${normOffset}:${span.length}`);
 
       starts ??= lineStarts(input);
       const { line, col } = lineColAt(starts, input, origOffset);
@@ -476,41 +490,60 @@ function scanInternal(input: string, opts: ScanOptions, spans?: Map<Finding, Ori
   clearStringSpanCache();
 
   // Environment values, by exact value: a credential that is already in the
-  // process environment needs no shape to be recognized.
+  // process environment needs no shape to be recognized. HARN-108: so is its
+  // base64 or base64url encoding at any byte alignment (a key inside an
+  // encoded blob, data: URI or config), of its normalized form and of its
+  // bytes as given, found the same way and just as HIGH.
   for (const { name, value: raw } of credentialEnvValues(opts.processEnv ?? process.env)) {
     // The text was normalized before matching; the value takes the same form,
     // and the allowlist and placeholder rules see both forms.
     const value = normalizeOriginal(raw).normalized;
     if (allow.has(raw) || allow.has(value) || value.length < MIN_ENV_VALUE_LENGTH || isPlaceholderSpan(value)) continue;
-    let from = 0;
-    let normOffset: number;
-    while ((normOffset = normalized.indexOf(value, from)) !== -1) {
-      from = normOffset + value.length;
-      const origOffset = map[Math.min(normOffset, map.length - 1)] ?? 0;
-      // Keyed on the span, not the offset alone: when one credential's value is
-      // a prefix of another's, both findings exist and their spans coalesce.
-      const key = `env.value:${origOffset}:${value.length}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      starts ??= lineStarts(input);
-      const { line, col } = lineColAt(starts, input, origOffset);
-      const finding: Finding = {
-        id: "env.value",
-        tier: "HIGH",
-        severity: "HIGH",
-        category: "secret",
-        description: `Value of the ${name} environment variable`,
-        line,
-        col,
-        // A live credential: the name already says what leaked; show no bytes.
-        preview: "********",
-        autoRedactable: false,
-        repoVisibility,
+    for (const { form, encoded, before, after } of [{ form: value, encoded: false }, ...base64Encodings(value), ...base64Encodings(raw)]) {
+      // GST-4104: a base64 form leaves out the characters it shares with
+      // neighbouring bytes, so the characters beside a match must carry the
+      // value's bits there too; a value that differs only in those bits
+      // (`build124` for `build123`) is not this secret. Either alphabet's
+      // symbol reads as its index, since a form without symbols is the same
+      // text in both.
+      const fits = (c: string | undefined, edge?: Base64Edge) => {
+        const index = c === undefined ? -1 : Math.max(BASE64_STANDARD.indexOf(c), BASE64_URL.indexOf(c));
+        return !edge || index < 0 || (index & edge.mask) === edge.bits;
       };
-      findings.push(finding);
-      if (spans) {
-        const end = spanEnds?.[normOffset + value.length - 1];
-        if (end !== undefined && end > origOffset) spans.set(finding, { start: origOffset, end });
+      let from = 0;
+      let normOffset: number;
+      while ((normOffset = normalized.indexOf(form, from)) !== -1) {
+        if (!fits(normalized[normOffset - 1], before) || !fits(normalized[normOffset + form.length], after)) {
+          from = normOffset + 1;
+          continue;
+        }
+        from = normOffset + form.length;
+        const origOffset = map[Math.min(normOffset, map.length - 1)] ?? 0;
+        // Keyed on the span, not the offset alone: when one credential's value is
+        // a prefix of another's, both findings exist and their spans coalesce.
+        const key = `env.value:${origOffset}:${form.length}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        starts ??= lineStarts(input);
+        const { line, col } = lineColAt(starts, input, origOffset);
+        const finding: Finding = {
+          id: "env.value",
+          tier: "HIGH",
+          severity: "HIGH",
+          category: "secret",
+          description: `Value of the ${name} environment variable${encoded ? ", base64-encoded" : ""}`,
+          line,
+          col,
+          // A live credential: the name already says what leaked; show no bytes.
+          preview: "********",
+          autoRedactable: false,
+          repoVisibility,
+        };
+        findings.push(finding);
+        if (spans) {
+          const end = spanEnds?.[normOffset + form.length - 1];
+          if (end !== undefined && end > origOffset) spans.set(finding, { start: origOffset, end });
+        }
       }
     }
   }
@@ -530,6 +563,7 @@ const PUBLIC_ENV_NAME = /(^|_)PUBLIC(_|$)/i;
 /** gstack's own credential-named variables whose values are not secrets (bin/gstack-brain-lock.sh sets the lock token). */
 export const NON_SECRET_ENV_NAMES: ReadonlySet<string> = new Set(["GSTACK_BRAIN_LOCK_TOKEN"]);
 const MIN_ENV_VALUE_LENGTH = 8;
+const DECLARATION_RULES = new Set(["env.kv.js", "env.kv.go"]);
 
 /**
  * The (name, value) pairs of `env` worth scanning for by value: credential-named
@@ -547,6 +581,44 @@ const MIN_ENV_VALUE_LENGTH = 8;
  * leaked form; it is matched against the normalized text in its own normalized
  * form, so a value NFKC rewrites still finds its leaked bytes.
  */
+/**
+ * HARN-108: the stable base64 and base64url text of `value` at each of the
+ * three byte alignments it can take inside a longer encoded stream (up to six
+ * distinct strings). Each alignment encodes the value after 0, 1 or 2 filler
+ * bytes and drops the characters that also carry bits of a neighbouring byte:
+ * 0, 2 or 3 at the front, and the last one when the value does not end on a
+ * 3-byte boundary. Forms shorter than the minimum value length are dropped.
+ * GST-4104: each form keeps the value's bits in the character dropped at each
+ * end (the low 4 or 2 bits of the one before it, the high 2 or 4 bits of the
+ * one after it), which scan checks against the text.
+ */
+const BASE64_LEAD = [0, 2, 3];
+const BASE64_LEAD_BITS = [0, 4, 2];
+const BASE64_TAIL_BITS = [0, 2, 4];
+const BASE64_STANDARD = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const BASE64_URL = BASE64_STANDARD.slice(0, 62) + "-_";
+interface Base64Edge { mask: number; bits: number }
+function base64Encodings(value: string): Array<{ form: string; encoded: true; before?: Base64Edge; after?: Base64Edge }> {
+  const bytes = Buffer.from(value, "utf8");
+  const out: Array<{ form: string; encoded: true; before?: Base64Edge; after?: Base64Edge }> = [];
+  for (const [shift, lead] of BASE64_LEAD.entries()) {
+    const encoded = Buffer.concat([Buffer.alloc(shift), bytes]).toString("base64").replace(/=+$/, "");
+    const leadBits = BASE64_LEAD_BITS[shift]!;
+    const tailBits = BASE64_TAIL_BITS[(shift + bytes.length) % 3]!;
+    const core = encoded.slice(lead, encoded.length - (tailBits ? 1 : 0));
+    if (core.length < MIN_ENV_VALUE_LENGTH) continue;
+    const edge = (c: string, mask: number) => ({ mask, bits: BASE64_STANDARD.indexOf(c) & mask });
+    const before = leadBits ? edge(encoded[lead - 1]!, (1 << leadBits) - 1) : undefined;
+    const after = tailBits ? edge(encoded[encoded.length - 1]!, ((1 << tailBits) - 1) << (6 - tailBits)) : undefined;
+    out.push({ form: core, encoded: true, before, after });
+    out.push({ form: core.replace(/\+/g, "-").replace(/\//g, "_"), encoded: true, before, after });
+  }
+  return out;
+}
+export function base64Forms(value: string): string[] {
+  return [...new Set(base64Encodings(value).map(({ form }) => form))];
+}
+
 export function credentialEnvValues(env: Record<string, string | undefined>): Array<{ name: string; value: string }> {
   const out: Array<{ name: string; value: string }> = [];
   for (const [name, raw] of Object.entries(env)) {

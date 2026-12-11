@@ -34,6 +34,15 @@
  * single source of truth (DRY) and every stack stays in sync.
  */
 
+import {
+  DEFAULT_STYLE,
+  SWISS_MARGIN_SHORTHAND,
+  SWISS_MARGINS,
+  swissRules,
+  swissScreenCss,
+  type Style,
+} from "./style-swiss";
+
 // Metric-compatible sans stack: Helvetica (macOS), Liberation Sans (Linux,
 // ships via fonts-liberation), Arial (Windows). Shared by every text surface.
 const SANS_STACK = `Helvetica, "Liberation Sans", Arial`;
@@ -42,7 +51,12 @@ const CJK_STACK = `"PingFang SC", "Heiti SC", "Noto Sans CJK SC", "Source Han Sa
 // Color-emoji families: Apple (macOS), Segoe (Windows), Noto (Linux).
 const EMOJI_FAMILIES = `"Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji"`;
 
+export { DEFAULT_STYLE, STYLES, type Style } from "./style-swiss";
+
 export interface PrintCssOptions {
+  // Look: "swiss" (default) or "plain" (the look before GSTA-849, byte for byte).
+  style?: Style;
+
   // Document structure
   cover?: boolean;
   toc?: boolean;
@@ -58,26 +72,34 @@ export interface PrintCssOptions {
   // Page size (in CSS `@page size:` terms)
   pageSize?: "letter" | "a4" | "legal" | "tabloid";
 
-  // Margins (default 1in)
+  // Margins (default: 1in plain, 0.7in 0.75in 0.85in 0.75in swiss)
   margins?: string;
 
   // Whether to render "N of M" page numbers in the @page @bottom-center rule.
   // Default true. Set false to suppress CSS numbering (used when the caller
   // supplies a custom Chromium footerTemplate, or when --no-page-numbers).
   pageNumbers?: boolean;
+
+  // Height of the page's content box in inches. A printed image never gets
+  // taller than this, so a short page box (big margins) can't slice one.
+  contentHeightIn?: number;
 }
+
+/** Tallest a printed image gets on a full-size page: room for a title above it. */
+const IMAGE_MAX_HEIGHT_IN = 6.5;
 
 /**
  * Produce a CSS block (no <style> wrapper) for inline injection.
  */
 export function printCss(opts: PrintCssOptions = {}): string {
+  const style = opts.style ?? DEFAULT_STYLE;
   const size = opts.pageSize ?? "letter";
-  const margin = opts.margins ?? "1in";
+  const margin = opts.margins ?? (style === "swiss" ? SWISS_MARGIN_SHORTHAND : "1in");
   const hasWatermark = typeof opts.watermark === "string" && opts.watermark.length > 0;
 
   return [
     pageRules(size, margin, opts),
-    rootTypography(),
+    rootTypography(Math.min(IMAGE_MAX_HEIGHT_IN, opts.contentHeightIn ?? Infinity)),
     coverRules(opts.cover === true),
     tocRules(opts.toc === true),
     chapterRules(opts.noChapterBreaks === true),
@@ -91,7 +113,30 @@ export function printCss(opts: PrintCssOptions = {}): string {
     footnoteRules(),
     hasWatermark ? watermarkRules() : "",
     breakAvoidRules(),
+    style === "swiss" ? swissRules({ cover: opts.cover, toc: opts.toc }) : "",
   ].filter(Boolean).join("\n\n");
+}
+
+type MarginOptions = {
+  margins?: string; marginTop?: string; marginRight?: string;
+  marginBottom?: string; marginLeft?: string;
+};
+
+/**
+ * Fill in the style's default margins. Explicit --margins sets all four
+ * sides and --margin-<side> overrides one, under either style. plain returns
+ * the options untouched, so every plain code path still sees exactly what
+ * the user passed (and falls back to 1in where it always did).
+ */
+export function resolveMargins<T extends MarginOptions>(opts: T, style: Style): T {
+  if (style !== "swiss") return opts;
+  return {
+    ...opts,
+    marginTop: opts.marginTop ?? opts.margins ?? SWISS_MARGINS.top,
+    marginRight: opts.marginRight ?? opts.margins ?? SWISS_MARGINS.right,
+    marginBottom: opts.marginBottom ?? opts.margins ?? SWISS_MARGINS.bottom,
+    marginLeft: opts.marginLeft ?? opts.margins ?? SWISS_MARGINS.left,
+  };
 }
 
 function pageRules(size: string, margin: string, opts: PrintCssOptions): string {
@@ -145,7 +190,7 @@ function pageRules(size: string, margin: string, opts: PrintCssOptions): string 
     // width: 100% stretch is intentional for promoted content: auto-promoted
     // rasters are >=~1600px (≈190dpi at the 9in landscape box — prints fine),
     // and a directive-forced small image is the user's explicit call.
-    `.page-wide img, .page-wide svg { width: 100%; height: auto; max-width: none; }`,
+    `.page-wide img, .page-wide svg { width: 100%; height: auto; max-width: none; max-height: none; }`,
     `.page-wide figure.diagram > svg { max-width: none; }`,
   ].filter(line => line !== "").join("\n");
 }
@@ -156,8 +201,8 @@ function pageRules(size: string, margin: string, opts: PrintCssOptions): string 
  * (centered measure, padding, no print-only chapter breaks forcing scroll
  * gaps). Print output is unaffected — media-scoped.
  */
-export function screenCss(): string {
-  return [
+export function screenCss(style: Style = DEFAULT_STYLE): string {
+  const plain = [
     `@media screen {`,
     // ~42em at 12pt ≈ 70-75 characters per line — the readable ceiling.
     `  body { max-width: 42em; margin: 0 auto; padding: 2.5em 1.5em; }`,
@@ -168,17 +213,24 @@ export function screenCss(): string {
     `  .toc li .toc-page, .toc li .toc-dots { display: none; }`,
     `}`,
   ].join("\n");
+  return style === "swiss" ? `${plain}\n${swissScreenCss()}` : plain;
 }
 
-function rootTypography(): string {
+function rootTypography(imageMaxHeightIn: number): string {
   return [
     `html { lang: en; }`,
     // Zero image truncation, ever: every image caps at the content box,
     // whatever element it lives in. Markdown images render as <p><img> (no
     // figure), so a figure-scoped cap alone lets a 1900px screenshot run off
     // the page edge. .page-wide deliberately overrides to fill its landscape
-    // box — still bounded, never clipped.
-    `img { max-width: 100%; height: auto; }`,
+    // box — still bounded, never clipped. In print the height cap keeps a
+    // portrait image on one page, with room for a title above it, instead of
+    // pushing it to the next page and spilling a strip onto the one after;
+    // object-fit keeps its shape when a width directive fixes the width.
+    // image-policy marks images over 2:1 tall (long screenshots) to lift the
+    // cap, since they would shrink past reading size.
+    `img { max-width: 100%; height: auto; object-fit: contain; }`,
+    `@media print { img { max-height: ${+imageMaxHeightIn.toFixed(2)}in; } img[data-gstack-tall] { max-height: none; } }`,
     `body {`,
     `  font-family: ${SANS_STACK}, ${CJK_STACK}, ${EMOJI_FAMILIES}, sans-serif;`,
     `  font-size: 12pt;`,
@@ -405,6 +457,11 @@ function tableRules(): string {
     `table { width: 100%; border-collapse: collapse; margin: 12pt 0; font-size: 11pt; }`,
     `th, td { border-bottom: 0.5pt solid #ccc; padding: 5pt 8pt; text-align: left; vertical-align: top; }`,
     `th { font-weight: 700; border-bottom: 1pt solid #111; background: transparent; }`,
+    // A table breaks between rows, never inside one, and repeats its header
+    // row on each page it continues onto. Keeping a whole table together left
+    // page 1 nearly blank whenever the table was taller than the space left.
+    `thead { display: table-header-group; }`,
+    `tr { break-inside: avoid; page-break-inside: avoid; }`,
   ].join("\n");
 }
 
@@ -444,7 +501,7 @@ function watermarkRules(): string {
 }
 
 function breakAvoidRules(): string {
-  return `blockquote, pre, code, table, figure, li, .keep-together { break-inside: avoid; page-break-inside: avoid; }`;
+  return `blockquote, pre, code, figure, li, .keep-together { break-inside: avoid; page-break-inside: avoid; }`;
 }
 
 function escapeCssString(s: string): string {

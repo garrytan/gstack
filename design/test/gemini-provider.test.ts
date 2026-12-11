@@ -14,16 +14,17 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { resolveProvider, requireProvider, saveApiKey } from "../src/auth";
+import { NO_IMAGE_KEY_MESSAGE, resolveProvider, requireProvider, saveApiKey } from "../src/auth";
 import { checkMockup } from "../src/check";
 import { DESIGN_IMAGE_MODEL_ENV, DESIGN_MODEL_ENV, GEMINI_DEFAULT_MODELS, geminiModel } from "../src/models";
-import { DesignImageError, geminiFailure, imageRequest, readImage } from "../src/provider";
+import { DesignImageError, geminiFailure, geminiSwitchFix, imageRequest, readImage } from "../src/provider";
 import { generateVariant } from "../src/variants";
 import { iterate } from "../src/iterate";
 import { listReceipts } from "../../lib/egress-receipt";
 
 const TINY_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkAAIAAAoAAv/lxKUAAAAASUVORK5CYII=";
 const GEMINI_KEY = "AIzaFixtureNotARealKey0000000000000000";
+const GEMINI_AQ_KEY = "AQ.AbExampleFixtureNotARealKey00000000";
 const ENV_KEYS = ["HOME", "GSTACK_HOME", "OPENAI_API_KEY", "OPENAI_BASE_URL", "GEMINI_API_KEY", "GSTACK_DESIGN_PROVIDER", DESIGN_MODEL_ENV, DESIGN_IMAGE_MODEL_ENV];
 
 /** Google's documented generateContent answer: candidates[0].content.parts with an inlineData image. */
@@ -156,6 +157,28 @@ describe("$D setup reaches Gemini without a terminal", () => {
     expect(r.stdout).toContain("Fix: export GSTACK_DESIGN_PROVIDER=gemini");
   });
 
+  // #4239: Google AI Studio now issues Gemini keys that start with "AQ.".
+  test("an AQ. Gemini key is saved and smoke-tested, with or without --provider", () => {
+    const explicit = cli(["--provider", "gemini", "--key-stdin"], {}, GEMINI_AQ_KEY);
+    expect(explicit.status, explicit.stderr).toBe(0);
+    expect(explicit.stdout).toContain("Smoke test PASSED.");
+    expect(explicit.stdout + explicit.stderr).not.toContain(GEMINI_AQ_KEY);
+    expect(JSON.parse(fs.readFileSync(path.join(dir, ".gstack", "gemini.json"), "utf8"))).toEqual({ api_key: GEMINI_AQ_KEY });
+    fs.rmSync(path.join(dir, ".gstack"), { recursive: true, force: true });
+
+    const inferred = cli(["--key-stdin"], { OPENAI_API_KEY: "sk-unverified" }, GEMINI_AQ_KEY);
+    expect(inferred.status, inferred.stderr).toBe(0);
+    expect(JSON.parse(fs.readFileSync(path.join(dir, ".gstack", "gemini.json"), "utf8"))).toEqual({ api_key: GEMINI_AQ_KEY });
+    expect(fs.existsSync(path.join(dir, ".gstack", "openai.json"))).toBe(false);
+  });
+
+  test("a Gemini setup still rejects a key that starts with neither AIza nor AQ.", () => {
+    const r = cli(["--provider", "gemini", "--key-stdin"], {}, "aq.FixtureNotARealKey0000000000000000");
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("Invalid key. A Gemini key starts with 'AIza' or 'AQ.'.");
+    expect(fs.existsSync(path.join(dir, ".gstack", "gemini.json"))).toBe(false);
+  });
+
   test("no switch line when the saved key is the one later runs pick", () => {
     const r = cli(["--provider", "gemini", "--key-stdin"], {}, GEMINI_KEY);
     expect(r.status, r.stderr).toBe(0);
@@ -229,6 +252,50 @@ describe("Gemini responses", () => {
     expect(failure.retryable).toBe(false);
     expect(failure.message).toMatch(/\nFix: create a key at https:\/\/aistudio\.google\.com\/apikey .*#design-gemini-key-rejected$/);
     expect(failure.message).not.toContain(GEMINI_KEY);
+  });
+
+  // Google's pricing page lists no free tier for Gemini image models, so no
+  // prompt or message may tell users a Gemini key is free for image generation.
+  test("no design message promises a free Gemini key; image generation states billing", () => {
+    for (const message of [NO_IMAGE_KEY_MESSAGE, geminiSwitchFix()]) {
+      expect(message).not.toMatch(/free (gemini )?key/i);
+      expect(message).toContain("billing");
+    }
+    const srcDir = path.join(import.meta.dir, "..", "src");
+    for (const file of fs.readdirSync(srcDir).filter((f) => f.endsWith(".ts"))) {
+      expect(`${file}: ${fs.readFileSync(path.join(srcDir, file), "utf8")}`).not.toMatch(/free (gemini )?key/i);
+    }
+  });
+
+  test("free-tier image 429 reports no free tier; paid daily cap and vision keep quota wording", () => {
+    const quota = (quotaId: string, message = "Resource has been exhausted") => JSON.stringify({
+      error: {
+        code: 429,
+        message,
+        status: "RESOURCE_EXHAUSTED",
+        details: [{ "@type": "type.googleapis.com/google.rpc.QuotaFailure", violations: [{ quotaId }] }],
+      },
+    });
+    const freeTier = geminiFailure(gemini, 429, quota("GenerateRequestsPerDayPerProjectPerModel-FreeTier"), "image");
+    expect(freeTier.retryable).toBe(false);
+    expect(freeTier.message).toMatch(/\nFix: Gemini image models have no free tier; enable billing .*#design-gemini-quota$/);
+
+    const freeTierPerMinute = geminiFailure(gemini, 429, quota("GenerateRequestsPerMinutePerProjectPerModel-FreeTier"), "image");
+    expect(freeTierPerMinute.retryable).toBe(false);
+    expect(freeTierPerMinute.message).toContain("no free tier");
+
+    const limitZero = geminiFailure(gemini, 429, quota("GenerateRequestsPerDayPerProjectPerModel", "Quota exceeded, limit: 0, model: gemini-nano-banana-2.1"), "image");
+    expect(limitZero.retryable).toBe(false);
+    expect(limitZero.message).toContain("no free tier");
+
+    const paid = geminiFailure(gemini, 429, quota("GenerateRequestsPerDayPerProjectPerModel"), "image");
+    expect(paid.retryable).toBe(false);
+    expect(paid.message).toContain("no image quota left today");
+    expect(paid.message).not.toContain("no free tier");
+
+    const vision = geminiFailure(gemini, 429, quota("GenerateRequestsPerDayPerProjectPerModel-FreeTier"), "vision");
+    expect(vision.retryable).toBe(false);
+    expect(vision.message).toContain("no vision quota left today");
   });
 
   test("a model override that is not a gemini- name fails before any request, naming the variable", () => {

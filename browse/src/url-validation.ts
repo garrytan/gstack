@@ -69,6 +69,91 @@ function expandIpv6(addr: string): number[] | null {
   return groups.every(g => Number.isInteger(g) && g >= 0 && g <= 0xffff) ? groups : null;
 }
 
+/** IPv4 ranges that are not public internet addresses (IANA special-purpose registry, not globally reachable), #4812. */
+const NON_PUBLIC_V4: Array<[number, number, number, number, number, string]> = [
+  [0, 0, 0, 0, 8, '"this network" address'],
+  [10, 0, 0, 0, 8, 'private address'],
+  [100, 64, 0, 0, 10, 'carrier-grade NAT address'],
+  [127, 0, 0, 0, 8, 'loopback address'],
+  [169, 254, 0, 0, 16, 'link-local or cloud metadata address'],
+  [172, 16, 0, 0, 12, 'private address'],
+  [192, 0, 0, 0, 24, 'IETF special-purpose address'],
+  [192, 0, 2, 0, 24, 'documentation address'],
+  [192, 88, 99, 0, 24, '6to4 relay address'],
+  [192, 168, 0, 0, 16, 'private address'],
+  [198, 18, 0, 0, 15, 'benchmarking address'],
+  [198, 51, 100, 0, 24, 'documentation address'],
+  [203, 0, 113, 0, 24, 'documentation address'],
+  [224, 0, 0, 0, 4, 'multicast address'],
+  [240, 0, 0, 0, 4, 'reserved address'],
+];
+
+function v4Reason(octets: number[]): string | null {
+  const value = ((octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]) >>> 0;
+  for (const [a, b, c, d, bits, label] of NON_PUBLIC_V4) {
+    const base = ((a << 24) | (b << 16) | (c << 8) | d) >>> 0;
+    const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+    if (((value & mask) >>> 0) === base) return label;
+  }
+  return null;
+}
+
+/**
+ * The bytes of an IP literal (4 for IPv4, 16 for IPv6), after the same
+ * canonicalization classifyAddress applies; null when the host is not one.
+ */
+export function ipBytes(host: string): number[] | null {
+  let h = host.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (!h) return null;
+  if (h.includes(':')) {
+    try { h = new URL(`http://[${h}]/`).hostname.slice(1, -1); } catch { return null; }
+    const groups = expandIpv6(h);
+    return groups ? groups.flatMap(g => [g >> 8, g & 255]) : null;
+  }
+  try { h = new URL(`http://${h}/`).hostname; } catch { return null; }
+  const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(h);
+  return m ? m.slice(1).map(Number) : null;
+}
+
+/**
+ * Why an IP literal is not a public internet address, or null when it is one
+ * (or is not an IP literal). Public-only mode (#4812) refuses every address
+ * this names. IPv6 is public only inside 2000::/3, minus the special ranges;
+ * IPv4 embedded in mapped (::ffff:0:0/96), NAT64 (64:ff9b::/96) and 6to4
+ * (2002::/16) addresses is judged by the embedded address.
+ */
+export function nonPublicAddressReason(host: string): string | null {
+  const bytes = ipBytes(host);
+  if (!bytes) return null;
+  if (bytes.length === 4) return v4Reason(bytes);
+  const g = Array.from({ length: 8 }, (_, i) => (bytes[2 * i] << 8) | bytes[2 * i + 1]);
+  const zeros = (n: number) => g.slice(0, n).every(x => x === 0);
+  if (zeros(5) && g[5] === 0xffff) return v4Reason(bytes.slice(12));
+  if (g[0] === 0x64 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) return v4Reason(bytes.slice(12));
+  if (g[0] === 0x2002) return v4Reason(bytes.slice(2, 6));
+  if (zeros(7)) return g[7] === 1 ? 'loopback address' : g[7] === 0 ? 'unspecified address' : 'IPv4-compatible (deprecated) address';
+  if (zeros(6)) return 'IPv4-compatible (deprecated) address';
+  if ((g[0] & 0xfe00) === 0xfc00) return 'unique local (private) address';
+  if ((g[0] & 0xffc0) === 0xfe80) return 'link-local address';
+  if ((g[0] & 0xffc0) === 0xfec0) return 'site-local address';
+  if ((g[0] & 0xff00) === 0xff00) return 'multicast address';
+  if ((g[0] & 0xe000) !== 0x2000) return 'reserved address';
+  if (g[0] === 0x2001 && g[1] === 0x0db8) return 'documentation address';
+  if (g[0] === 0x2001 && g[1] < 0x0200) return 'IETF special-purpose address (Teredo, benchmarking, ORCHID)';
+  if ((g[0] & 0xfff0) === 0x3ff0) return 'documentation address';
+  return null;
+}
+
+/**
+ * The public-only check (#4812), installed by the daemon when the mode is on;
+ * null otherwise, so default navigation keeps exactly today's rules. It gets
+ * the parsed http(s) URL and returns the refusal message or null.
+ */
+let publicOnlyCheck: ((url: URL) => Promise<string | null>) | null = null;
+export function setPublicOnlyCheck(check: ((url: URL) => Promise<string | null>) | null): void {
+  publicOnlyCheck = check;
+}
+
 /**
  * Resolve a hostname and report whether any A or AAAA answer is blocked.
  * Each family is tried independently; a missing family is not a risk. DNS
@@ -103,6 +188,10 @@ export async function blockedNavigationReason(url: string): Promise<string | nul
   const kind = classifyAddress(hostname);
   if (kind === 'blocked' || BLOCKED_METADATA_HOSTNAMES.has(hostname)) {
     return `Blocked: ${parsed.hostname} is a cloud metadata or link-local address. Access is denied for security.`;
+  }
+  if (publicOnlyCheck) {
+    const refused = await publicOnlyCheck(parsed);
+    if (refused) return refused;
   }
   if (kind !== null || hostname === 'localhost') return null;
   if (await resolvesToBlockedIp(hostname)) {

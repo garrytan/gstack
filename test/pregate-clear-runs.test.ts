@@ -78,7 +78,7 @@ function runOfWorkflow(repo: FixtureRepo, head: string, workflow: string, state:
   const c = check(repo, []);
   const run = (id: number): ApiRun => {
     if (id !== 300) throw new Error('HTTP 404');
-    return { id, run_attempt: 1, ...state, event: 'pull_request', head_sha: head, path: `.github/workflows/${workflow}`, repository: { full_name: 'fx/fx' }, head_repository: { full_name: 'fx/fx' } };
+    return { id, run_attempt: 1, ...state, event: 'workflow_dispatch', head_sha: head, path: `.github/workflows/${workflow}`, repository: { full_name: 'fx/fx' }, head_repository: { full_name: 'fx/fx' } };
   };
   return { ...c, deps: { ...c.deps, run, jobs: () => jobs } };
 }
@@ -192,52 +192,114 @@ describe.skipIf(process.platform === 'win32')('clear --run: Actions runs as remo
 
   test('a lane with no profile refuses a --run-url run of another workflow, or one that cannot be read, and still clears from a run of its own workflow (GSTA-203)', async () => {
     const repo = fixture();
-    const head = repo.git('rev-parse', 'HEAD');
     const base = await pregateAt(repo);
     fs.mkdirSync(path.join(repo.work, '.github/workflows'), { recursive: true });
     fs.writeFileSync(path.join(repo.work, '.github/workflows/a.yml'), 'name: A\non: [pull_request, workflow_dispatch]\njobs:\n  job:\n    runs-on: windows-latest\n    steps:\n      - run: echo a\n');
     repo.git('add', '-A', '.github');
+    repo.git('commit', '-q', '-m', 'workflow');
+    const at = repo.git('rev-parse', 'HEAD');
+    const own: ApiJob[] = [{ name: 'job', conclusion: 'success' }];
     const PLATFORM = 'a.yml/job';
-    const file: PregateFile = { ...base, tree: repo.git('write-tree'), requires_remote: [...base.requires_remote!, { lane: PLATFORM, platform: 'windows', workflow: 'a.yml', job: 'job', tests: ['test/a.test.ts'], receipt: null }] };
+    const file: PregateFile = { ...base, head: at, tree: repo.git('rev-parse', 'HEAD^{tree}'), requires_remote: [...base.requires_remote!, { lane: PLATFORM, platform: 'windows', workflow: 'a.yml', job: 'job', tests: ['test/a.test.ts'], receipt: null }] };
     const url = 'https://github.com/fx/fx/actions/runs/300';
     const msg = (d: ReturnType<typeof clearDecision>) => ('refused' in d ? `${d.refused}: ${d.message}; fix: ${d.fix}` : `cleared ${d.receipt}`);
-    expect(msg(clearDecision(file, PLATFORM, { runUrl: url, evidence: runOfWorkflow(repo, head, 'b.yml') }, repo.work))).toBe(`PREGATE_RECEIPT_INVALID: REUSE: refused reason=workflow_mismatch — run 300 attempt 1 ran .github/workflows/b.yml, not .github/workflows/a.yml; ${PLATFORM} stays uncleared; fix: clear ${PLATFORM} with a run of its own workflow: gh workflow run a.yml --ref <branch>, then gstack-pregate clear --remote ${PLATFORM} --run-url <that run's URL>`);
+    expect(msg(clearDecision(file, PLATFORM, { runUrl: url, evidence: runOfWorkflow(repo, at, 'b.yml', undefined, own) }, repo.work))).toBe(`PREGATE_RECEIPT_INVALID: REUSE: refused reason=workflow_mismatch — run 300 attempt 1 ran .github/workflows/b.yml, not .github/workflows/a.yml; ${PLATFORM} stays uncleared; fix: clear ${PLATFORM} with a run of its own workflow: gh workflow run a.yml --ref <branch>, then gstack-pregate clear --remote ${PLATFORM} --run-url <that run's URL>`);
     fs.writeFileSync(path.join(repo.work, '.github/workflows/deploy(x).yml'), 'name: D\non: [pull_request, workflow_dispatch]\njobs:\n  job:\n    runs-on: windows-latest\n    steps:\n      - run: echo d\n');
     repo.git('add', '-A', '.github');
     const PAREN = 'deploy(x).yml/job';
     const parenFile: PregateFile = { ...file, tree: repo.git('write-tree'), requires_remote: [...base.requires_remote!, { lane: PAREN, platform: 'windows', workflow: 'deploy(x).yml', job: 'job', tests: ['test/a.test.ts'], receipt: null }] };
-    expect(msg(clearDecision(parenFile, PAREN, { runUrl: url, evidence: runOfWorkflow(repo, head, 'b.yml') }, repo.work))).toBe(`PREGATE_RECEIPT_INVALID: REUSE: refused reason=workflow_mismatch — run 300 attempt 1 ran .github/workflows/b.yml, not .github/workflows/deploy(x).yml; ${PAREN} stays uncleared; fix: clear '${PAREN}' with a run of its own workflow: gh workflow run 'deploy(x).yml' --ref <branch>, then gstack-pregate clear --remote 'deploy(x).yml/job' --run-url <that run's URL>`);
-    expect(msg(clearDecision(parenFile, PAREN, { runUrl: url, evidence: runOfWorkflow(repo, head, 'deploy(x).yml', { status: 'completed', conclusion: 'failure' }) }, repo.work))).toBe(`PREGATE_RECEIPT_INVALID: REUSE: refused reason=run_not_success — run 300 attempt 1 concluded failure; ${PAREN} stays uncleared; fix: rerun 'deploy(x).yml' (gh run rerun 300, or gh workflow run 'deploy(x).yml' --ref <branch>), then gstack-pregate clear --remote 'deploy(x).yml/job' --run-url <the green run's URL>`);
-    expect(clearDecision(file, PLATFORM, { runUrl: url, evidence: runOfWorkflow(repo, head, 'a.yml') }, repo.work)).toEqual({ receipt: `${url}/attempts/1`, attested: false });
-    for (const copied of [`${url}/job/9?pr=3806`, `${url}/job/9#step:3:1`]) expect(clearDecision(file, PLATFORM, { runUrl: copied, evidence: runOfWorkflow(repo, head, 'a.yml') }, repo.work)).toEqual({ receipt: `${url}/attempts/1`, attested: false });
-    expect(msg(clearDecision(file, PLATFORM, { runUrl: 'https://github.com/fx/fx/actions/runs/301', evidence: runOfWorkflow(repo, head, 'a.yml') }, repo.work))).toBe(`PREGATE_RECEIPT_INVALID: REUSE: refused reason=api_error — reading run 301 failed: HTTP 404; ${PLATFORM} stays uncleared; fix: check gh auth status and that gh can read fx/fx's Actions runs, then rerun the same clear`);
-    expect(msg(clearDecision(file, PLATFORM, { runUrl: 'https://ci.example.com/runs/300', evidence: runOfWorkflow(repo, head, 'a.yml') }, repo.work))).toBe(`PREGATE_RECEIPT_INVALID: REUSE: refused reason=run_ref_invalid — "https://ci.example.com/runs/300" is not a run id or a run URL on fx/fx; ${PLATFORM} stays uncleared; fix: pass the run's numeric id or https://github.com/fx/fx/actions/runs/<id>`);
+    expect(msg(clearDecision(parenFile, PAREN, { runUrl: url, evidence: runOfWorkflow(repo, at, 'b.yml', undefined, own) }, repo.work))).toBe(`PREGATE_RECEIPT_INVALID: REUSE: refused reason=workflow_mismatch — run 300 attempt 1 ran .github/workflows/b.yml, not .github/workflows/deploy(x).yml; 'deploy(x).yml/job' stays uncleared; fix: clear 'deploy(x).yml/job' with a run of its own workflow: gh workflow run 'deploy(x).yml' --ref <branch>, then gstack-pregate clear --remote 'deploy(x).yml/job' --run-url <that run's URL>`);
+    expect(msg(clearDecision(parenFile, PAREN, { runUrl: url, evidence: runOfWorkflow(repo, at, 'deploy(x).yml', { status: 'completed', conclusion: 'failure' }, own) }, repo.work))).toBe(`PREGATE_RECEIPT_INVALID: REUSE: refused reason=run_not_success — run 300 attempt 1 concluded failure; 'deploy(x).yml/job' stays uncleared; fix: rerun 'deploy(x).yml' (gh run rerun 300, or gh workflow run 'deploy(x).yml' --ref <branch>), then gstack-pregate clear --remote 'deploy(x).yml/job' --run-url <the green run's URL>`);
+    expect(clearDecision(file, PLATFORM, { runUrl: url, evidence: runOfWorkflow(repo, at, 'a.yml', undefined, own) }, repo.work)).toEqual({ receipt: `${url}/attempts/1`, attested: false });
+    for (const copied of [`${url}/job/9?pr=3806`, `${url}/job/9#step:3:1`]) expect(clearDecision(file, PLATFORM, { runUrl: copied, evidence: runOfWorkflow(repo, at, 'a.yml', undefined, own) }, repo.work)).toEqual({ receipt: `${url}/attempts/1`, attested: false });
+    expect(msg(clearDecision(file, PLATFORM, { runUrl: 'https://github.com/fx/fx/actions/runs/301', evidence: runOfWorkflow(repo, at, 'a.yml', undefined, own) }, repo.work))).toBe(`PREGATE_RECEIPT_INVALID: REUSE: refused reason=api_error — reading run 301 failed: HTTP 404; ${PLATFORM} stays uncleared; fix: check gh auth status and that gh can read fx/fx's Actions runs, then rerun the same clear`);
+    expect(msg(clearDecision(file, PLATFORM, { runUrl: 'https://ci.example.com/runs/300', evidence: runOfWorkflow(repo, at, 'a.yml', undefined, own) }, repo.work))).toBe(`PREGATE_RECEIPT_INVALID: REUSE: refused reason=run_ref_invalid — "https://ci.example.com/runs/300" is not a run id or a run URL on fx/fx; ${PLATFORM} stays uncleared; fix: pass the run's numeric id or https://github.com/fx/fx/actions/runs/<id>`);
     expect(clearDecision(file, PLATFORM, { runUrl: url }, repo.work)).toEqual({ receipt: url, attested: false });
   }, 120_000);
 
   test('a lane with no profile refuses a --run-url run of its own workflow that failed, was cancelled or is still running, and still clears from a green one (GSTA-203 PR 8)', async () => {
     const repo = fixture();
-    const head = repo.git('rev-parse', 'HEAD');
     const base = await pregateAt(repo);
     fs.mkdirSync(path.join(repo.work, '.github/workflows'), { recursive: true });
     fs.writeFileSync(path.join(repo.work, '.github/workflows/a.yml'), 'name: A\non: [pull_request, workflow_dispatch]\njobs:\n  job:\n    runs-on: windows-latest\n    steps:\n      - run: echo a\n');
     repo.git('add', '-A', '.github');
+    repo.git('commit', '-q', '-m', 'workflow');
+    const at = repo.git('rev-parse', 'HEAD');
+    const own: ApiJob[] = [{ name: 'job', conclusion: 'success' }];
     const PLATFORM = 'a.yml/job';
-    const file: PregateFile = { ...base, tree: repo.git('write-tree'), requires_remote: [...base.requires_remote!, { lane: PLATFORM, platform: 'windows', workflow: 'a.yml', job: 'job', tests: ['test/a.test.ts'], receipt: null }] };
+    const file: PregateFile = { ...base, head: at, tree: repo.git('rev-parse', 'HEAD^{tree}'), requires_remote: [...base.requires_remote!, { lane: PLATFORM, platform: 'windows', workflow: 'a.yml', job: 'job', tests: ['test/a.test.ts'], receipt: null }] };
     const url = 'https://github.com/fx/fx/actions/runs/300';
     const msg = (d: ReturnType<typeof clearDecision>) => ('refused' in d ? `${d.refused}: ${d.message}; fix: ${d.fix}` : `cleared ${d.receipt}`);
     const rerun = `fix: rerun a.yml (gh run rerun 300, or gh workflow run a.yml --ref <branch>), then gstack-pregate clear --remote ${PLATFORM} --run-url <the green run's URL>`;
     for (const conclusion of ['failure', 'cancelled', 'timed_out']) {
-      expect(msg(clearDecision(file, PLATFORM, { runUrl: url, evidence: runOfWorkflow(repo, head, 'a.yml', { status: 'completed', conclusion }) }, repo.work))).toBe(`PREGATE_RECEIPT_INVALID: REUSE: refused reason=run_not_success — run 300 attempt 1 concluded ${conclusion}; ${PLATFORM} stays uncleared; ${rerun}`);
+      expect(msg(clearDecision(file, PLATFORM, { runUrl: url, evidence: runOfWorkflow(repo, at, 'a.yml', { status: 'completed', conclusion }, own) }, repo.work))).toBe(`PREGATE_RECEIPT_INVALID: REUSE: refused reason=run_not_success — run 300 attempt 1 concluded ${conclusion}; ${PLATFORM} stays uncleared; ${rerun}`);
     }
-    expect(msg(clearDecision(file, PLATFORM, { runUrl: `${url}/job/9?pr=1`, evidence: runOfWorkflow(repo, head, 'a.yml', { status: 'in_progress', conclusion: null }) }, repo.work))).toBe(`PREGATE_RECEIPT_INVALID: REUSE: refused reason=run_in_progress — run 300 attempt 1 is in_progress; ${PLATFORM} stays uncleared; fix: wait for run 300 to finish green (or rerun a.yml if it fails), then gstack-pregate clear --remote ${PLATFORM} --run-url <the green run's URL>`);
-    expect(clearDecision(file, PLATFORM, { runUrl: url, evidence: runOfWorkflow(repo, head, 'a.yml') }, repo.work)).toEqual({ receipt: `${url}/attempts/1`, attested: false });
-    expect(clearDecision(file, PLATFORM, { runUrl: `${url}/attempts/1?pr=1`, evidence: runOfWorkflow(repo, head, 'a.yml', { status: 'completed', conclusion: 'success', run_attempt: 2 }) }, repo.work)).toEqual({ receipt: `${url}/attempts/2`, attested: false });
+    expect(msg(clearDecision(file, PLATFORM, { runUrl: `${url}/job/9?pr=1`, evidence: runOfWorkflow(repo, at, 'a.yml', { status: 'in_progress', conclusion: null }, own) }, repo.work))).toBe(`PREGATE_RECEIPT_INVALID: REUSE: refused reason=run_in_progress — run 300 attempt 1 is in_progress; ${PLATFORM} stays uncleared; fix: wait for run 300 to finish green (or rerun a.yml if it fails), then gstack-pregate clear --remote ${PLATFORM} --run-url <the green run's URL>`);
+    expect(clearDecision(file, PLATFORM, { runUrl: url, evidence: runOfWorkflow(repo, at, 'a.yml', undefined, own) }, repo.work)).toEqual({ receipt: `${url}/attempts/1`, attested: false });
+    expect(msg(clearDecision(file, PLATFORM, { runUrl: url, evidence: runOfWorkflow(repo, at, 'a.yml', undefined, [{ name: 'job', conclusion: 'skipped' }]) }, repo.work))).toContain('reason=job_skipped');
+    expect(clearDecision(file, PLATFORM, { runUrl: `${url}/attempts/1?pr=1`, evidence: runOfWorkflow(repo, at, 'a.yml', { status: 'completed', conclusion: 'success', run_attempt: 2 }, own) }, repo.work)).toEqual({ receipt: `${url}/attempts/2`, attested: false });
+  }, 120_000);
+
+  // Value: protects=a lane with no profile clears by --run-url only from a run of pregate.json's exact head and tree whose own job passed or was skipped by a verified base gate (#4911 follow-up, GST-4324); fails_when=a green run of an older head or another tree, or one whose lane job failed, is missing or was skipped for no verified reason, clears the lane
+  test('a lane with no profile clears by --run-url only at pregate.json\'s head and tree, through its own job: passed, or skipped by a base gate on unchanged inputs (GST-4324)', async () => {
+    const repo = fixture();
+    const before = repo.git('rev-parse', 'HEAD');
+    const base = await pregateAt(repo);
+    fs.mkdirSync(path.join(repo.work, '.github/workflows'), { recursive: true });
+    fs.writeFileSync(path.join(repo.work, '.github/workflows/a.yml'), 'name: A\non: [pull_request, workflow_dispatch]\njobs:\n  scope:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo scope\n  job:\n    needs: scope\n    runs-on: macos-latest\n    steps:\n      - run: echo a\n');
+    repo.git('add', '-A', '.github');
+    repo.git('commit', '-q', '-m', 'workflow');
+    const head = repo.git('rev-parse', 'HEAD');
+    const tree = repo.git('rev-parse', 'HEAD^{tree}');
+    const PLATFORM = 'a.yml/job';
+    const file: PregateFile = { ...base, head, tree, requires_remote: [...base.requires_remote!, { lane: PLATFORM, platform: 'macos', workflow: 'a.yml', job: 'job', tests: ['test/a.test.ts'], receipt: null }] };
+    const url = 'https://github.com/fx/fx/actions/runs/300';
+    const msg = (d: ReturnType<typeof clearDecision>) => ('refused' in d ? `${d.refused}: ${d.message}; fix: ${d.fix}` : `cleared ${d.receipt}`);
+    const cleared = `cleared ${url}/attempts/1`;
+    const PROFILE: RunProfile = { workflow: 'a.yml', events: ['pull_request', 'workflow_dispatch'], jobs: ['scope', 'job'], artifact: 'tested-tree', skippable: { jobs: ['job'], gate: 'scope', scripts: ['scripts/scope.sh'] } };
+    const run = (o: { job?: string | ApiJob[]; gate?: string; event?: string; at?: string; profile?: RunProfile; unchanged?: (p: RunProfile, head?: string) => string | null; log?: string }) => {
+      const jobs = Array.isArray(o.job) ? o.job : [{ id: 7, name: 'scope', conclusion: o.gate ?? 'success' }, { name: 'job', conclusion: o.job ?? 'success' }];
+      const c = runOfWorkflow(repo, o.at ?? head, 'a.yml', undefined, jobs);
+      const read = c.deps.run;
+      return clearDecision(file, PLATFORM, { runUrl: url, evidence: { ...c, ...(o.profile ? { profiles: { ...PROFILES, 'ci-reuse/a': o.profile } } : {}), unchanged: o.unchanged ?? (() => null), deps: { ...c.deps, run: id => ({ ...read(id), event: o.event ?? 'workflow_dispatch' }), jobLog: id => { if (id !== 7 || o.log === undefined) throw new Error('HTTP 404'); return o.log; } } } }, repo.work);
+    };
+    expect(msg(run({}))).toBe(cleared);
+    expect(msg(run({ event: 'pull_request' }))).toBe(cleared);
+    expect(msg(run({ job: [{ name: 'job (macos-14)', conclusion: 'success' }, { name: 'job (macos-15)', conclusion: 'success' }] }))).toBe(cleared);
+    expect(msg(run({ at: before }))).toContain(`reason=head_mismatch — run 300 attempt 1 of a.yml ran at ${before.slice(0, 12)}, not pregate.json's head ${head.slice(0, 12)}`);
+    fs.writeFileSync(path.join(repo.work, 'lib/uncommitted.js'), 'exports.x = 1;\n');
+    repo.git('add', '-A');
+    const dirty = repo.git('write-tree');
+    const c = runOfWorkflow(repo, head, 'a.yml', undefined, [{ name: 'job', conclusion: 'success' }]);
+    expect(msg(clearDecision({ ...file, tree: dirty }, PLATFORM, { runUrl: url, evidence: c }, repo.work))).toContain(`reason=tree_mismatch — run 300 attempt 1 of a.yml tested tree ${tree.slice(0, 12)} at its head, not pregate.json's tree ${dirty.slice(0, 12)}`);
+    for (const conclusion of ['failure', 'cancelled', 'timed_out']) expect(msg(run({ job: conclusion }))).toContain(`reason=job_not_success — run 300 attempt 1 of a.yml's job job concluded ${conclusion}`);
+    expect(msg(run({ job: [{ name: 'job (macos-14)', conclusion: 'success' }, { name: 'job (macos-15)', conclusion: 'failure' }] }))).toContain('reason=job_not_success');
+    expect(msg(run({ job: [{ name: 'lint', conclusion: 'success' }] }))).toContain('reason=job_missing — run 300 attempt 1 of a.yml has no job named "job"');
+    expect(msg(run({ job: 'skipped', event: 'pull_request' }))).toContain(`reason=job_skipped — run 300 attempt 1 of a.yml's job job was skipped`);
+    expect(msg(run({ job: 'skipped', event: 'pull_request', profile: PROFILE }))).toBe(cleared);
+    expect(msg(run({ job: 'skipped', event: 'pull_request', profile: PROFILE, gate: 'failure' }))).toContain('reason=job_skipped');
+    expect(msg(run({ job: 'skipped', event: 'pull_request', profile: PROFILE, unchanged: () => 'scripts/scope.sh differs from origin/main' }))).toContain('scripts/scope.sh differs from origin/main');
+    expect(msg(run({ job: 'skipped', event: 'pull_request', profile: { ...PROFILE, workflow: 'b.yml' } }))).toContain('reason=job_skipped');
+    expect(msg(run({ job: 'skipped', profile: PROFILE, log: '2026-10-29T10:01:00.0000000Z GSTACK_SKIP job' }))).toContain('reason=job_skipped');
+    const opted = { ...PROFILE, skippable: { ...PROFILE.skippable!, dispatch: true } };
+    expect(msg(run({ job: 'skipped', profile: opted }))).toContain('reason=job_skipped');
+    expect(msg(run({ job: 'skipped', profile: opted, log: '2026-10-29T10:01:00.0000000Z GSTACK_SKIP job' }))).toBe(cleared);
+    expect(msg(run({ job: 'skipped', profile: opted, log: '2026-10-29T10:01:00.0000000Z GSTACK_SKIP job', event: 'push' }))).toContain('reason=job_skipped');
+    expect(msg(run({ job: 'skipped', event: 'pull_request', profile: PROFILE, unchanged: (_p, rev) => (rev === head ? null : `compared at ${rev}, not the run's head`) }))).toBe(cleared);
+    const rerun = runOfWorkflow(repo, head, 'a.yml', undefined, [{ name: 'job', conclusion: 'success' }]);
+    let reads = 0;
+    const first = rerun.deps.run;
+    expect(msg(clearDecision(file, PLATFORM, { runUrl: url, evidence: { ...rerun, deps: { ...rerun.deps, run: id => (reads++ ? { ...first(id), run_attempt: 2, status: 'in_progress', conclusion: null } : first(id)) } } }, repo.work))).toContain('reason=run_changed — run 300 moved to attempt 2 (in_progress) while it was being verified');
+    fs.writeFileSync(path.join(repo.work, '.github/workflows/e.yml'), 'name: E\non: [workflow_dispatch]\njobs:\n  cell:\n    name: ${{ matrix.label }}\n    runs-on: macos-latest\n    strategy:\n      matrix:\n        label: [mac]\n    steps:\n      - run: echo e\n');
+    repo.git('add', '-A', '.github');
+    repo.git('commit', '-q', '-m', 'expression-named job');
+    const named: PregateFile = { ...file, head: repo.git('rev-parse', 'HEAD'), tree: repo.git('rev-parse', 'HEAD^{tree}'), requires_remote: [...base.requires_remote!, { lane: 'e.yml/cell', platform: 'macos', workflow: 'e.yml', job: 'cell', tests: ['test/a.test.ts'], receipt: null }] };
+    expect(msg(clearDecision(named, 'e.yml/cell', { runUrl: url, evidence: runOfWorkflow(repo, named.head!, 'e.yml', undefined, [{ name: 'docs-scope', conclusion: 'success' }]) }, repo.work))).toContain('reason=job_missing — e.yml\'s cell job is named only by an expression');
   }, 120_000);
 
   test('a reusable-workflow lane (workflow_call only) clears from a run of a caller whose job uses ./.github/workflows/<lane workflow>; an unrelated workflow still refuses, and no fix line dispatches a workflow without workflow_dispatch (GST-971)', async () => {
     const repo = fixture();
-    const head = repo.git('rev-parse', 'HEAD');
+    let head = repo.git('rev-parse', 'HEAD');
     const base = await pregateAt(repo);
     const wf = (name: string, text: string) => { fs.mkdirSync(path.join(repo.work, '.github/workflows'), { recursive: true }); fs.writeFileSync(path.join(repo.work, '.github/workflows', name), text); };
     wf('r.yml', 'name: Reusable\non:\n  workflow_call:\n    inputs:\n      scope:\n        type: string\njobs:\n  job:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo reusable\n');
@@ -247,7 +309,7 @@ describe.skipIf(process.platform === 'win32')('clear --run: Actions runs as remo
     const file: PregateFile = { ...base, requires_remote: [...base.requires_remote!, { lane: PLATFORM, platform: 'windows', workflow: 'r.yml', job: 'job', tests: ['test/a.test.ts'], receipt: null }] };
     const url = 'https://github.com/fx/fx/actions/runs/300';
     const msg = (d: ReturnType<typeof clearDecision>) => ('refused' in d ? `${d.refused}: ${d.message}; fix: ${d.fix}` : `cleared ${d.receipt}`);
-    const at = (): PregateFile => { repo.git('add', '-A', '.github'); return { ...file, tree: repo.git('write-tree') }; };
+    const at = (): PregateFile => { repo.git('add', '-A', '.github'); repo.git('commit', '-q', '--allow-empty', '-m', 'workflows'); head = repo.git('rev-parse', 'HEAD'); return { ...file, head, tree: repo.git('rev-parse', 'HEAD^{tree}') }; };
     expect(msg(clearDecision(at(), PLATFORM, { runUrl: url, evidence: runOfWorkflow(repo, head, 'c.yml') }, repo.work))).toBe(`cleared ${url}/attempts/1`);
     expect(msg(clearDecision(at(), PLATFORM, { runUrl: `${url}/job/9`, evidence: runOfWorkflow(repo, head, 'c.yml') }, repo.work))).toBe(`cleared ${url}/attempts/1`);
     expect(msg(clearDecision(at(), PLATFORM, { runUrl: url, evidence: runOfWorkflow(repo, head, 'c.yml', undefined, [{ name: 'native (linux) / job', conclusion: 'success' }]) }, repo.work))).toBe(`cleared ${url}/attempts/1`);
@@ -275,9 +337,40 @@ describe.skipIf(process.platform === 'win32')('clear --run: Actions runs as remo
     expect(msg(clearDecision(at(), PLATFORM, { runUrl: url, evidence: runOfWorkflow(repo, head, 'call(x).yml', undefined, [{ name: 'native', conclusion: 'skipped' }]) }, repo.work))).toBe(`PREGATE_RECEIPT_INVALID: REUSE: refused reason=caller_job_skipped — run 300 attempt 1 of call(x).yml has no successful job named "native / job", so r.yml did not run in it; ${PLATFORM} stays uncleared; fix: clear with a call(x).yml run in which that job runs (gh workflow run 'call(x).yml' --ref <branch>), then gstack-pregate clear --remote ${PLATFORM} --run-url <the green run's URL>`);
   }, 120_000);
 
+  // Value: protects=a workflow_call-only lane clears from a caller run only when that run tested pregate.json's exact head and tree (GST-3554); fails_when=a green caller run of another commit, a pull_request merge or a tree pregate.json did not record clears the lane
+  test('a caller run of a reusable-workflow lane clears only when it tested pregate.json\'s head and tree; another commit, a pull_request merge or another tree refuses (GST-3554)', async () => {
+    const repo = fixture();
+    const before = repo.git('rev-parse', 'HEAD');
+    const base = await pregateAt(repo);
+    const dir = path.join(repo.work, '.github/workflows');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'r.yml'), 'name: Reusable\non:\n  workflow_call:\njobs:\n  job:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo r\n');
+    fs.writeFileSync(path.join(dir, 'c.yml'), 'name: Caller\non:\n  pull_request:\n  workflow_dispatch:\njobs:\n  native:\n    uses: ./.github/workflows/r.yml\n');
+    repo.git('add', '-A', '.github');
+    repo.git('commit', '-q', '-m', 'workflows');
+    const head = repo.git('rev-parse', 'HEAD');
+    const tree = repo.git('rev-parse', 'HEAD^{tree}');
+    const PLATFORM = 'r.yml/job';
+    const file: PregateFile = { ...base, head, tree, requires_remote: [...base.requires_remote!, { lane: PLATFORM, platform: 'windows', workflow: 'r.yml', job: 'job', tests: ['test/a.test.ts'], receipt: null }] };
+    const url = 'https://github.com/fx/fx/actions/runs/300';
+    const msg = (d: ReturnType<typeof clearDecision>) => ('refused' in d ? `${d.refused}: ${d.message}; fix: ${d.fix}` : `cleared ${d.receipt}`);
+    const refused = (why: string, fix: string) => `PREGATE_RECEIPT_INVALID: REUSE: refused reason=${why}; ${PLATFORM} stays uncleared; fix: ${fix}`;
+    const fresh = `gh workflow run c.yml --ref <branch> at ${head.slice(0, 12)}, then gstack-pregate clear --remote ${PLATFORM} --run-url <that run's URL>`;
+    expect(msg(clearDecision(file, PLATFORM, { runUrl: url, evidence: runOfWorkflow(repo, head, 'c.yml') }, repo.work))).toBe(`cleared ${url}/attempts/1`);
+    expect(msg(clearDecision(file, PLATFORM, { runUrl: url, evidence: runOfWorkflow(repo, before, 'c.yml') }, repo.work))).toBe(refused(`head_mismatch — run 300 attempt 1 of c.yml ran at ${before.slice(0, 12)}, not pregate.json's head ${head.slice(0, 12)}, and a caller run clears r.yml only at that exact head`, fresh));
+    const pr = runOfWorkflow(repo, head, 'c.yml');
+    const prRun = pr.deps.run;
+    expect(msg(clearDecision(file, PLATFORM, { runUrl: url, evidence: { ...pr, deps: { ...pr.deps, run: id => ({ ...prRun(id), event: 'pull_request' }) } } }, repo.work))).toBe(refused('merge_tested — run 300 attempt 1 of c.yml is a pull_request run, which tested GitHub\'s merge of the head with its base, not the head itself', fresh));
+    fs.writeFileSync(path.join(repo.work, 'lib/uncommitted.js'), 'exports.x = 1;\n');
+    repo.git('add', '-A');
+    const dirty = repo.git('write-tree');
+    expect(msg(clearDecision({ ...file, tree: dirty }, PLATFORM, { runUrl: url, evidence: runOfWorkflow(repo, head, 'c.yml') }, repo.work))).toBe(refused(`tree_mismatch — run 300 attempt 1 of c.yml tested tree ${tree.slice(0, 12)} at its head, not pregate.json's tree ${dirty.slice(0, 12)}`, `commit what pregate.json recorded, rerun gstack-pregate, then ${fresh}`));
+    expect(msg(clearDecision({ ...file, head: undefined }, PLATFORM, { runUrl: url, evidence: runOfWorkflow(repo, head, 'c.yml') }, repo.work))).toBe(refused(`head_mismatch — run 300 attempt 1 of c.yml ran at ${head.slice(0, 12)}, not pregate.json's head (none recorded), and a caller run clears r.yml only at that exact head`, `rerun gstack-pregate at the head, then gh workflow run c.yml --ref <branch> at the head, then gstack-pregate clear --remote ${PLATFORM} --run-url <that run's URL>`));
+  }, 120_000);
+
   test('a caller run counts only through a successful <calling job> / <lane job> job; names with comments or expressions match; callers are read at pregate.json\'s tree, not the working tree; a flow-mapping on: with workflow_dispatch counts (GST-971 fix-check)', async () => {
     const repo = fixture();
-    const head = repo.git('rev-parse', 'HEAD');
+    let head = repo.git('rev-parse', 'HEAD');
     const base = await pregateAt(repo);
     const PLATFORM = 'r.yml/job';
     const lane: PregateFile = { ...base, requires_remote: [...base.requires_remote!, { lane: PLATFORM, platform: 'windows', workflow: 'r.yml', job: 'job', tests: ['test/a.test.ts'], receipt: null }] };
@@ -288,7 +381,9 @@ describe.skipIf(process.platform === 'win32')('clear --run: Actions runs as remo
       'c.yml': 'name: Caller\non: { pull_request: {}, workflow_dispatch: {} }\njobs:\n  native:\n    name: Native (${{ inputs.scope }}) # calls r.yml\n    uses: ./.github/workflows/r.yml\n',
     });
     repo.git('add', '-A', '.github');
-    const file: PregateFile = { ...lane, tree: repo.git('write-tree') };
+    repo.git('commit', '-q', '-m', 'workflows');
+    head = repo.git('rev-parse', 'HEAD');
+    const file: PregateFile = { ...lane, head, tree: repo.git('rev-parse', 'HEAD^{tree}') };
     const url = 'https://github.com/fx/fx/actions/runs/300';
     const msg = (d: ReturnType<typeof clearDecision>) => ('refused' in d ? `${d.refused}: ${d.message}; fix: ${d.fix}` : `cleared ${d.receipt}`);
     const caller = (jobs: ApiJob[], state?: Pick<ApiRun, 'status' | 'conclusion'>) => msg(clearDecision(file, PLATFORM, { runUrl: url, evidence: runOfWorkflow(repo, head, 'c.yml', state, jobs) }, repo.work));
@@ -316,7 +411,7 @@ describe.skipIf(process.platform === 'win32')('clear --run: Actions runs as remo
     const base = await pregateAt(repo);
     const file: PregateFile = { ...base, requires_remote: [...base.requires_remote!, { lane: smoke!.id, platform: 'windows', workflow: smoke!.workflow, job: smoke!.job, tests: smoke!.testFiles, receipt: null }] };
     const url = 'https://github.com/fx/fx/actions/runs/300';
-    expect(clearDecision(file, smoke!.id, { runUrl: url, evidence: runOfWorkflow(repo, head, 'windows-smoke.yml') }, repo.work)).toEqual({ receipt: `${url}/attempts/1`, attested: false });
+    expect(clearDecision(file, smoke!.id, { runUrl: url, evidence: runOfWorkflow(repo, head, 'windows-smoke.yml', undefined, [{ name: smoke!.job, conclusion: 'success' }]) }, repo.work)).toEqual({ receipt: `${url}/attempts/1`, attested: false });
     for (const other of ['windows-free-tests.yml', 'free-tests.yml']) {
       const d = clearDecision(file, smoke!.id, { runUrl: url, evidence: runOfWorkflow(repo, head, other) }, repo.work);
       expect('refused' in d && `${d.refused}: ${d.message}`).toBe(`PREGATE_RECEIPT_INVALID: REUSE: refused reason=workflow_mismatch — run 300 attempt 1 ran .github/workflows/${other}, not .github/workflows/windows-smoke.yml; windows-smoke.yml/windows-smoke stays uncleared`);
@@ -386,5 +481,141 @@ describe.skipIf(process.platform === 'win32')('clear --run: Actions runs as remo
     const r = runBin(repo, 'gstack-pregate', ['clear', '--remote', LANE, '--run', '200', '--run', '201', '--allow-repo-commands']);
     expect(r.status).toBe(EXIT.usage);
     expect(r.err).toContain('--run clears pregate.json/remote_gate only when the base branch\'s .gstack/pregate.json declares remote_gate_runs');
+  }, 120_000);
+
+  // Value: protects=gbrain#10794, whose macos-validation.yml/macos-26 lane its dispatch run's gate skipped (GBRA-963); fails_when=that lane stays uncleared, the receipt stops saying the gate skipped its tests, or the same run clears the remote gate, a stamp-only predecessor, a mixed profile or an unopted profile
+  test('a platform lane clears from a dispatch run whose gate skipped every job of its profile, at the exact head only, and the remote gate never does (GBRA-963)', async () => {
+    const repo = fixture();
+    const gated = repo.git('rev-parse', 'HEAD');
+    const MAC = 'macOS 26 validation';
+    const PLATFORM = 'macos-validation.yml/macos-26';
+    const PROFILE: RunProfile = { workflow: 'macos-validation.yml', events: ['workflow_dispatch'], jobs: [MAC], artifact: 'macos-26-tree', os: 'macOS', skippable: { jobs: [MAC], gate: 'changes', scripts: ['scripts/ci-macos-scope.sh'], dispatch: true } };
+    const obligation = { lane: PLATFORM, platform: 'macos', workflow: 'macos-validation.yml', job: 'macos-26', tests: ['test/a.test.ts', 'test/b.test.ts'], receipt: null };
+    const at = (head: string, o: { profile?: RunProfile; jobs?: ApiJob[]; log?: string; gateRuns?: RunCheck['gateRuns'] } = {}): RunCheck => {
+      const c = check(repo, []);
+      const run = (id: number): ApiRun => {
+        if (id !== 300) throw new Error('HTTP 404');
+        return { id, run_attempt: 1, status: 'completed', conclusion: 'success', event: 'workflow_dispatch', head_sha: head, path: '.github/workflows/macos-validation.yml', created_at: '2026-10-29T10:00:00Z', updated_at: '2026-10-29T10:30:00Z', repository: { full_name: 'fx/fx' }, head_repository: { full_name: 'fx/fx' } };
+      };
+      return { ...c, profiles: { ...PROFILES, [PLATFORM]: o.profile ?? PROFILE }, ...(o.gateRuns ? { gateRuns: o.gateRuns } : {}), unchanged: () => null,
+        deps: { ...c.deps, run, runsForHead: (_wf, sha) => (sha === head ? [run(300)] : []), jobs: () => o.jobs ?? [{ id: 7, name: 'changes', conclusion: 'success' }, { name: MAC, conclusion: 'skipped' }], artifact: () => { throw new Error('no artifact named macos-26-tree'); }, jobLog: id => { if (id !== 7) throw new Error('HTTP 404'); return o.log ?? `2026-10-29T10:01:02.1000000Z GSTACK_SKIP ${MAC}`; } } };
+    };
+    const msg = (d: ReturnType<typeof clearDecision>) => ('refused' in d ? `${d.refused}: ${d.message}` : `cleared ${d.receipt}`);
+    const base = await pregateAt(repo);
+    const file: PregateFile = { ...base, requires_remote: [obligation] };
+    const url = 'https://github.com/fx/fx/actions/runs/300';
+    const d = clearDecision(file, PLATFORM, { runUrl: url, evidence: at(gated) }, repo.work);
+    if ('refused' in d) throw new Error(d.message);
+    expect(d).toEqual({ receipt: `run tree=${file.tree.slice(0, 12)} tests=0 gate_skipped=2 runs=300/1 profiles=${PLATFORM} heads=${gated.slice(0, 12)} verified=2026-10-29T12:00:00.000Z`, attested: false, substitution: undefined });
+    const cleared = clearObligation(structuredClone(file), PLATFORM, d.receipt, 'test');
+    expect(verifyPregate(repo.work, cleared, { tree: file.tree } as any)).toMatchObject({ ok: true });
+    const out = path.join(repo.work, '.gstack/tmp/pregate.json');
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    fs.writeFileSync(out, JSON.stringify(cleared));
+    const bound = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'interactive', '--pregate', out, '--json']);
+    expect([bound.status, bound.out.includes(d.receipt)]).toEqual([EXIT.ok, true]);
+
+    const gateFile: PregateFile = { ...base };
+    expect(msg(clearDecision(gateFile, LANE, { runs: ['300'], evidence: at(gated, { gateRuns: { profiles: [PLATFORM], inventory: 'true' } }) }, repo.work))).toContain('reason=no_verified_run');
+    const backend = { lane: 'test_backend/ubicloud', platform: 'remote', workflow: 'test_backend', job: 'ubicloud', tests: ['test/a.test.ts'], receipt: null };
+    const backendFile: PregateFile = { ...base, requires_remote: [backend] };
+    const backendCheck = at(gated);
+    expect(msg(clearDecision(backendFile, 'test_backend/ubicloud', { runUrl: url, evidence: { ...backendCheck, profiles: { ...backendCheck.profiles, 'test_backend/ubicloud': { ...PROFILE } } } }, repo.work))).toContain('reason=no_verified_run');
+    const linux = { ...obligation, platform: 'linux' };
+    expect(msg(clearDecision({ ...base, requires_remote: [linux] }, PLATFORM, { runUrl: url, evidence: at(gated) }, repo.work))).toContain('reason=no_verified_run');
+    const mixed = { ...PROFILE, jobs: ['full-suite', MAC] };
+    expect(msg(clearDecision(file, PLATFORM, { runUrl: url, evidence: at(gated, { profile: mixed, jobs: [{ id: 7, name: 'changes', conclusion: 'success' }, { name: 'full-suite', conclusion: 'success' }, { name: MAC, conclusion: 'skipped' }] }) }, repo.work))).toContain('reason=artifact_missing');
+    expect(msg(clearDecision(file, PLATFORM, { runUrl: url, evidence: at(gated, { profile: { ...PROFILE, skippable: { ...PROFILE.skippable!, dispatch: undefined } } }) }, repo.work))).toContain('reason=job_skipped');
+    expect(msg(clearDecision(file, PLATFORM, { runUrl: url, evidence: at(gated, { log: '2026-10-29T10:01:02.1000000Z macOS cells: skip' }) }, repo.work))).toContain('reason=job_skipped');
+    expect(msg(clearDecision(file, PLATFORM, { runUrl: url, evidence: at(gated, { jobs: [{ id: 7, name: 'changes', conclusion: 'failure' }, { name: MAC, conclusion: 'skipped' }] }) }, repo.work))).toContain('reason=job_skipped');
+
+    stamp(repo);
+    const stamped = await pregateAt(repo);
+    const later: PregateFile = { ...stamped, requires_remote: [obligation] };
+    expect(msg(clearDecision(later, PLATFORM, { runUrl: url, evidence: at(gated) }, repo.work))).toContain(`reason=gate_skipped_head_mismatch — run 300 attempt 1 skipped every job of ${PLATFORM} at head ${gated.slice(0, 12)}, not pregate.json's head ${later.head!.slice(0, 12)}`);
+  }, 120_000);
+
+  // Value: protects=multi-profile remote_gate_runs clears through repeated --run-url flags or a comma-joined --run-url value,
+  //   not only repeated --run; fails_when=bin/gstack-pregate keeps only the first --run-url or clearDecision refuses comma-joined
+  //   run URLs with "got 1", or an unprofiled lane silently drops a second --run-url; seam=bin/gstack-pregate cmdClear and lib/pregate/index.ts clearDecision
+  test('multi-profile remote_gate accepts repeated --run-url flags and comma-joined --run-url, while unprofiled lanes refuse multiple URLs', async () => {
+    const repo = fixture({ run_profiles: PROFILES, remote_gate_runs: GATE_RUNS });
+    const head = repo.git('rev-parse', 'HEAD');
+    const file = await pregateAt(repo);
+    const ev = check(repo, [
+      { id: 401, profile: 'test', head, files: ['test/a.test.ts', 'test/util.test.js'] },
+      { id: 402, profile: 'e2e', head, files: ['test/b.test.ts'] },
+    ]);
+    const u1 = 'https://github.com/fx/fx/actions/runs/401';
+    const u2 = 'https://github.com/fx/fx/actions/runs/402';
+
+    const repeated = clearDecision(file, LANE, { runUrls: [u1, u2], evidence: ev, allowRepoCommands: true }, repo.work);
+    if ('refused' in repeated) throw new Error(repeated.message);
+    expect(repeated.receipt).toContain('runs=401/1,402/1 profiles=test,e2e');
+
+    const comma = clearDecision(file, LANE, { runUrl: `${u1},${u2}`, evidence: ev, allowRepoCommands: true }, repo.work);
+    if ('refused' in comma) throw new Error(comma.message);
+    expect(comma.receipt).toContain('runs=401/1,402/1 profiles=test,e2e');
+
+    const dup = clearDecision(file, LANE, { runUrl: `${u1},${u1}`, evidence: ev, allowRepoCommands: true }, repo.work);
+    expect(dup).toMatchObject({ refused: 'usage', message: expect.stringContaining('needs a different run for each profile') });
+
+    const backend = { lane: 'test_backend/ubicloud', platform: 'remote', workflow: 'test_backend', job: 'ubicloud', tests: ['test/a.test.ts'], receipt: null };
+    const tooMany = clearDecision({ ...file, requires_remote: [backend] }, 'test_backend/ubicloud', { runUrls: [u1, u2] }, repo.work);
+    expect(tooMany).toMatchObject({ refused: 'usage', message: expect.stringContaining('accepts one --run-url') });
+    const tooManyComma = clearDecision({ ...file, requires_remote: [backend] }, 'test_backend/ubicloud', { runUrl: `${u1},${u2}` }, repo.work);
+    expect(tooManyComma).toMatchObject({ refused: 'usage', message: expect.stringContaining('accepts one --run-url') });
+    for (const qUrl of [`${u1}?labels=macos,arm64`, `${u1}?labels=macos,123`]) {
+      const qRes = clearDecision({ ...file, requires_remote: [backend] }, 'test_backend/ubicloud', { runUrl: qUrl }, repo.work);
+      expect(qRes).toEqual({ receipt: `attested:${qUrl}`, attested: true });
+    }
+
+    // CLI path: repeated --run-url and comma-joined --run-url must both reach clearByRuns with 2 refs (not "got 1").
+    if (process.platform === 'win32') return;
+    const pregatePath = path.join(repo.work, '.gstack/tmp/pregate.json');
+    fs.mkdirSync(path.dirname(pregatePath), { recursive: true });
+    fs.writeFileSync(pregatePath, JSON.stringify(file));
+    repo.git('remote', 'set-url', 'origin', 'https://github.com/fx/fx.git');
+    const fakeBin = path.join(repo.root, 'fake-gh');
+    fs.mkdirSync(fakeBin, { recursive: true });
+    const tree = repo.git('rev-parse', `${head}^{tree}`);
+    const treeFile = (id: number, files: string[]) => {
+      const f = path.join(repo.root, `tree-${id}.json`);
+      fs.writeFileSync(f, JSON.stringify({ run_id: id, run_attempt: 1, event: 'workflow_dispatch', sha: head, tree, files, tests: 5 }));
+      return f;
+    };
+    const t401 = treeFile(401, ['test/a.test.ts', 'test/util.test.js']);
+    const t402 = treeFile(402, ['test/b.test.ts']);
+    const ghScript = `#!/bin/sh
+if [ "$1" = "run" ] && [ "$2" = "download" ]; then
+  id="$3"; dir=""
+  while [ $# -gt 0 ]; do if [ "$1" = "-D" ] || [ "$1" = "--dir" ]; then dir="$2"; shift 2; else shift; fi; done
+  mkdir -p "$dir"
+  if [ "$id" = "401" ]; then cp "${t401}" "$dir/tree.json"; exit 0; fi
+  if [ "$id" = "402" ]; then cp "${t402}" "$dir/tree.json"; exit 0; fi
+fi
+if [ "$1" = "api" ]; then
+  case "$*" in
+    *"/actions/runs/401/"*"/jobs"*) echo '{"name":"full-suite","conclusion":"success"}'; exit 0 ;;
+    *"/actions/runs/402/"*"/jobs"*) echo '{"name":"e2e-full-suite","conclusion":"success"}'; exit 0 ;;
+    *"/actions/runs/401/artifacts"*) echo '{"id":1,"name":"full-suite-tree","size_in_bytes":100,"expired":false}'; exit 0 ;;
+    *"/actions/runs/402/artifacts"*) echo '{"id":2,"name":"e2e-full-suite-tree","size_in_bytes":100,"expired":false}'; exit 0 ;;
+    *"/actions/runs/401"*) echo '{"id":401,"run_attempt":1,"status":"completed","conclusion":"success","event":"workflow_dispatch","head_sha":"${head}","path":".github/workflows/test.yml","created_at":"${new Date().toISOString()}","updated_at":"${new Date().toISOString()}","repository":{"full_name":"fx/fx"},"head_repository":{"full_name":"fx/fx"}}'; exit 0 ;;
+    *"/actions/runs/402"*) echo '{"id":402,"run_attempt":1,"status":"completed","conclusion":"success","event":"workflow_dispatch","head_sha":"${head}","path":".github/workflows/e2e.yml","created_at":"${new Date().toISOString()}","updated_at":"${new Date().toISOString()}","repository":{"full_name":"fx/fx"},"head_repository":{"full_name":"fx/fx"}}'; exit 0 ;;
+    *"/actions/workflows/"*"/runs"*) exit 0 ;;
+  esac
+fi
+exit 1
+`;
+    const ghPath = path.join(fakeBin, 'gh');
+    fs.writeFileSync(ghPath, ghScript, { mode: 0o755 });
+    const env = { PATH: `${fakeBin}:${process.env.PATH}` };
+
+    const cliRepeated = runBin(repo, 'gstack-pregate', ['clear', '--remote', LANE, '--run-url', u1, '--run-url', u2, '--allow-repo-commands'], env);
+    expect([cliRepeated.status, cliRepeated.out, cliRepeated.err]).toEqual([EXIT.ok, expect.stringContaining('runs=401/1,402/1 profiles=test,e2e'), '']);
+
+    fs.writeFileSync(pregatePath, JSON.stringify(file));
+    const cliComma = runBin(repo, 'gstack-pregate', ['clear', '--remote', LANE, '--run-url', `${u1},${u2}`, '--allow-repo-commands'], env);
+    expect([cliComma.status, cliComma.out, cliComma.err]).toEqual([EXIT.ok, expect.stringContaining('runs=401/1,402/1 profiles=test,e2e'), '']);
   }, 120_000);
 });

@@ -40,7 +40,8 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { spawn as spawnChild, spawnSync } from 'child_process';
+import { spawn as spawnChild } from 'child_process';
+import { spawnSync } from './spawn-sync';
 import { finalAttempt, JunitError, parseTestId, readJunit, type Attempt, type JunitReport, type JunitRunner, type JunitTest } from './junit';
 import { redactFindingSpans } from './redact-engine';
 import { resolveStateRoot } from './state-root';
@@ -126,11 +127,18 @@ function defaultSpawn(argv: string[], env: NodeJS.ProcessEnv, cwd: string): Prom
   return new Promise((resolve, reject) => {
     let tail = '';
     const keep = (chunk: Buffer) => { tail = (tail + chunk.toString('utf-8')).slice(-OUTPUT_TAIL); };
-    const child = spawnChild(argv[0]!, argv.slice(1), { stdio: ['inherit', 'pipe', 'pipe'], env, cwd });
-    const forward = (s: NodeJS.Signals) => { cancelled ??= s; child.kill(s); };
+    let child: ReturnType<typeof spawnChild> | undefined;
+    const forward = (s: NodeJS.Signals) => { cancelled ??= s; child?.kill(s); };
     const release = () => { process.off('SIGINT', forward); process.off('SIGTERM', forward); };
     process.on('SIGINT', forward);
     process.on('SIGTERM', forward);
+    if (cancelled) {
+      release();
+      resolve({ exit: 128, output: '', signal: cancelled });
+      return;
+    }
+    child = spawnChild(argv[0]!, argv.slice(1), { stdio: ['inherit', 'pipe', 'pipe'], env, cwd });
+    if (cancelled) child.kill(cancelled as NodeJS.Signals);
     child.stdout!.on('data', (c: Buffer) => { process.stdout.write(c); keep(c); });
     child.stderr!.on('data', (c: Buffer) => { process.stderr.write(c); keep(c); });
     child.on('error', e => { release(); reject(new JunitError('FLAKY_COMMAND_NOT_STARTED', `could not start ${argv[0]}: ${e.message}`)); });
@@ -296,10 +304,10 @@ function mayRunAgain(again: Ran, first: JunitReport, quarantined: ReadonlySet<st
 const history = (t: JunitTest, runs: Ran[]): Attempt[] =>
   [...t.attempts, ...runs.flatMap(r => r.report?.tests.find(x => x.id === t.id)?.attempts ?? ['fail' as const])];
 
-/** A quarantined test passes only when it never failed or an attempt with the runner's full verdict cleared it. */
+/** A quarantined test passes only when its final attempt ran and passed, and it never failed or an attempt with the runner's full verdict cleared it; a skip is not a run. */
 const quarantinedStatus = (attempts: string[], cleared: boolean): 'quarantined-pass' | 'quarantined-fail' | 'hard-break' =>
-  cleared || !attempts.includes('fail') ? 'quarantined-pass'
-    : attempts.length >= QUARANTINE_ATTEMPTS && attempts.every(a => a === 'fail') ? 'hard-break' : 'quarantined-fail';
+  attempts.length >= QUARANTINE_ATTEMPTS && attempts.every(a => a === 'fail') ? 'hard-break'
+    : attempts.at(-1) === 'pass' && (cleared || !attempts.includes('fail')) ? 'quarantined-pass' : 'quarantined-fail';
 
 export async function runFlaky(opts: RunOptions): Promise<RunResult> {
   const cwd = opts.cwd ?? process.cwd();
@@ -362,7 +370,7 @@ export async function runFlaky(opts: RunOptions): Promise<RunResult> {
     if (why) settle(t, t.attempts, why);
     else eligible.push(t);
   }
-  const passedQ = report.tests.filter(t => isQ(t) && finalAttempt(t) !== 'fail' && t.attempts.some(a => a !== 'skip'));
+  const passedQ = report.tests.filter(t => isQ(t) && finalAttempt(t) !== 'fail');
   const wholeRerun = !eligible.length ? undefined
     : opts.rerunScope !== 'test' ? 'the default; --rerun-scope test reruns the failed test alone'
     : incompleteRun(report.runner, first.output, first.exit, opts.command, runnerFlaky.length) ?? undefined;
@@ -408,7 +416,10 @@ export async function runFlaky(opts: RunOptions): Promise<RunResult> {
     if (reruns) fs.writeFileSync(junit, firstXml);
   }
   const green = runs.length ? fullGreen(runs.at(-1)!, report) : reruns > 0 || first.exit === 0;
-  for (const t of passedQ) settleQ(t, history(t, runs), green, 'the attempt that decided the run was not a full green run', runs.length ? 'command' : undefined);
+  for (const t of passedQ) {
+    const attempts = history(t, runs);
+    settleQ(t, attempts, green, attempts.at(-1) === 'skip' ? 'quarantined, and skipped on the final attempt instead of running' : 'the attempt that decided the run was not a full green run', runs.length ? 'command' : undefined);
+  }
   const red = !green || outcomes.some(o => !PASSING.has(o.status));
   const q = outcomes.filter(o => o.status === 'quarantined-pass' || o.status === 'quarantined-fail' || o.status === 'hard-break').length;
   return { exitCode: red ? 1 : 0, tests: report.tests.length, commandExit: first.exit, outcomes, reruns, quarantined: q, ...(wholeRerun && reruns ? { wholeRerun } : {}), ledger };

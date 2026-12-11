@@ -302,8 +302,10 @@ describe('real-skill pins: section lists used by E2E fixtures', () => {
     expect(out).not.toContain('## Telemetry (run last)');
     expect(out).not.toContain('## Step 5: Fix-First Review');
     expect(out).not.toContain('review/sections/review-army.md');
-    // Step 4's sideways-sweep paragraph (plan D2 replaced the enum-only one) survives the extraction.
-    expect(out).toContain('Sideways sweep (every finding; reads code OUTSIDE the diff).');
+    // Step 4's Evidence-Backed Blocker Gate survives the extraction, and the carved sideways-sweep paragraph lives in full-workflow.md.
+    expect(out).toContain('Evidence-Backed Blocker Gate');
+    const fullWorkflow = fs.readFileSync(path.join(ROOT, 'review', 'sections', 'full-workflow.md'), 'utf-8');
+    expect(fullWorkflow).toContain('Sideways sweep (every finding; reads code OUTSIDE the diff).');
     // Meaningfully smaller than the source.
     const full = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf-8');
     expect(out.length).toBeLessThan(full.length * 0.5);
@@ -397,7 +399,8 @@ describe('real-skill pins: body/head extraction used by E2E fixtures', () => {
     'extractSkillBody(%s) preserves the complete real H1 introduction', (skill) => {
       const file = path.join(ROOT, skill, 'SKILL.md');
       const full = fs.readFileSync(file, 'utf8');
-      const title = full.indexOf(`\n# /${skill}`, full.indexOf('## Plan Status Footer'));
+      const footerIdx = full.indexOf('## Plan Status Footer');
+      const title = full.indexOf(`\n# /${skill}`, footerIdx > 0 ? footerIdx : 0);
       const nextSection = full.indexOf('\n## ', title);
       expect(title).toBeGreaterThan(0);
       expect(nextSection).toBeGreaterThan(title);
@@ -420,7 +423,14 @@ describe('real-skill pins: body/head extraction used by E2E fixtures', () => {
       expect(out).not.toContain('## Telemetry (run last)');
       expect(out).not.toContain(SHARED_POINTER_HEADING);
       const full = readSkillStartup(path.join(ROOT, skill, 'SKILL.md'));
-      expect(out.length).toBeLessThan(full.length * 0.75);
+      if (/^preamble-tier:\s*0$/m.test(full)) {
+        // Minimal housekeeping tier ships no preamble at all; body extraction preserves the skill intact.
+        expect(full).not.toContain('## Preamble (run first)');
+        expect(full).not.toContain(SHARED_POINTER_HEADING);
+      } else {
+        // Lean hot-path preamble is ~1.5-3.5 KB (down from ~23 KB); verify body extraction strips it.
+        expect(out.length).toBeLessThan(full.length - 1_000);
+      }
       expect(out.length).toBeGreaterThan(500);
     });
   }
@@ -499,7 +509,7 @@ test('routing catalog contains installed project names without a request-to-skil
   expect(writes.size).toBe(4);
 });
 
-test('routing fixtures read the ## Skill routing section gstack ships', () => {
+test('routing fixtures read the ## Skill routing section gstack offered for CLAUDE.md, frozen in a fixture', () => {
   const routing = readShippedSkillRouting();
   expect(routing.instruction).toStartWith('## Skill routing\n\n');
   expect(routing.instruction).toContain('Skill tool');
@@ -508,9 +518,10 @@ test('routing fixtures read the ## Skill routing section gstack ships', () => {
   expect(routing.section).not.toContain('If B:');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shipped-routing-drift-'));
   try {
-    fs.mkdirSync(path.join(root, 'bin'));
-    fs.writeFileSync(path.join(root, 'bin', 'gstack-skill-start'), '#!/bin/bash\necho no routing here\n');
-    expect(() => readShippedSkillRouting(root)).toThrow('routing-injection heredoc not found');
+    expect(() => readShippedSkillRouting(root)).toThrow('routing section fixture not found');
+    fs.mkdirSync(path.join(root, 'test', 'fixtures'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'test', 'fixtures', 'claude-md-skill-routing.md'), '## Skill routing\n\nno rules here\n');
+    expect(() => readShippedSkillRouting(root)).toThrow('unexpected shape');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 

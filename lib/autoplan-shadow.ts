@@ -43,9 +43,9 @@ import { readLedger, release, reserve, settle, summarize } from './spend-ledger'
 import { resolveSourceRoot } from './source-root';
 import { readConfigKey } from './state-root';
 
-export const SHADOW_PROMPT_VERSION = 1;
+export const SHADOW_PROMPT_VERSION = 2;
 /** sha256 of autoplan/shadow-decider.md at SHADOW_PROMPT_VERSION; a prompt edit bumps both (test/autoplan-shadow.test.ts). */
-export const SHADOW_PROMPT_SHA256 = 'e4857932ae831b7a6d933c42c182ccd7711c68338fec6901799264f645589344';
+export const SHADOW_PROMPT_SHA256 = 'dbe6503025b6bae56284d98b06e1bb2c42f52cd51232ce617e6f10b07655fd14';
 export const DEFAULT_SHADOW_MODEL = 'claude-opus-5-5';
 /** One deadline for the call and its one retry. */
 export const SHADOW_DEADLINE_MS = 90_000;

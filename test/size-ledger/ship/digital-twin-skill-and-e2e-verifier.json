@@ -1,0 +1,4 @@
+{
+  "bytes": 1411,
+  "why": "Add opt-in .gstack/e2e.json headless E2E verification and summary wiring to ship sections"
+}

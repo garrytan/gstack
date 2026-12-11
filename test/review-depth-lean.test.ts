@@ -6,6 +6,7 @@ import { appendEvent, verify } from '../lib/review-ledger';
 import * as os from 'node:os';
 import { createHash } from 'node:crypto';
 import { matchRisk } from '../lib/review-risk';
+import { asMainBeforeGst3562 } from './helpers/gst3562-replay';
 import { renderBrief, sectionTexts, sliceDiff, sliceNote } from '../lib/review-brief';
 import { validatePolicy, DEFAULT_POLICY, REVIEW_POLICY_KEY_VERSION } from '../lib/ship-policy';
 
@@ -128,14 +129,20 @@ describe('R65 lean dispatch (GSTA-258 build C): one reviewer, once', () => {
     expect(roles(p)).toEqual(['adversarial-native:single:full:lane']);
     expect(roles(planReview(base({ shape: lean({ readerModel: 'cross-family' }) })))).toEqual(['adversarial-native:single:full:cross-family']);
   });
-  test('panel risk (opt-in, FOUN-64 item 1): a risk-class diff gets the printed full-depth panel; a fixed blocker re-runs the printed plan as round 2 (FOUN-32 §5)', () => {
+  test('panel risk (opt-in, FOUN-64 item 1): a risk-class diff gets the printed full-depth panel; a fixed blocker re-runs the printed plan as round 2 (FOUN-32 §5), a round-2 fix gets the read-only full review, and a lean fixed blocker gets the one reader\'s full pass (GST-3562 A)', () => {
     const today = roles(planReview(base({ paths: ['lib/billing.ts'], targeted: { classes: ['money'] }, shape: undefined })));
     const p = planReview(base({ paths: ['lib/billing.ts'], targeted: { classes: ['money'] } }));
     expect([p.depth, p.mode, roles(p)]).toEqual(['full', 'panel', today]);
     expect(today.length).toBeGreaterThan(1);
     expect(planReview(base({ paths: ['lib/billing.ts'], history: { fullPasses: 1, last: 'full', fixedBlocking: true } })).next.step).toBe('full');
-    expect(planReview(base({ paths: ['lib/billing.ts'], history: { fullPasses: 2, last: 'full', fixedBlocking: true } })).next.step).toBe('stop');
-    expect(planReview(base({ history: { fullPasses: 1, last: 'full', fixedBlocking: true } })).next.step).toBe('fix-check');
+    const readOnly = planReview(base({ paths: ['lib/billing.ts'], history: { fullPasses: 2, last: 'full', fixedBlocking: true } }));
+    expect([readOnly.mode, readOnly.next.step, readOnly.next.reason, readOnly.next.readOnly]).toEqual(['panel', 'full', expect.stringContaining('read-only final review (R51)'), true]);
+    expect(planReview(base({ paths: ['lib/billing.ts'], history: { fullPasses: 1, last: 'full', fixedBlocking: true } })).next.readOnly).toBeUndefined();
+    expect(planReview(base({ paths: ['lib/billing.ts'], history: { priorRounds: 1, priorFull: 1, fullPasses: 1, last: 'full', fixedBlocking: true } })).next).toMatchObject({ step: 'full', readOnly: true, reason: expect.stringContaining('read-only final review (R51)') });
+    expect(planReview(base({ paths: ['lib/billing.ts'], history: { fullPasses: 3, last: 'full', fixedBlocking: true } })).next).toMatchObject({ step: 'stop', reason: expect.stringContaining("the lane's Captain decides") });
+    const leanFix = planReview(base({ history: { fullPasses: 1, last: 'full', fixedBlocking: true } }));
+    expect([leanFix.mode, leanFix.next.step, roles(leanFix)]).toEqual(['lean', 'full', ['adversarial-native:single:full:lane']]);
+    expect(leanFix.next.reason).toContain('GST-3562 A');
   });
   test('panel off: risk class gets one reader on the configured model with the merged panel brief; it carries the targeted classes', () => {
     const p = planReview(base({ paths: ['lib/billing.ts'], targeted: { classes: ['money'] }, shape: lean({ panel: 'off' }) }));
@@ -156,6 +163,57 @@ describe('R65 lean dispatch (GSTA-258 build C): one reviewer, once', () => {
     expect(planReview(base({ shape: lean({ panel: 'risk' }) })).mode).toBe('lean');
     expect(planReview(base({ shape: lean({ panel: 'all' }) })).mode).toBe('panel');
   });
+});
+
+describe('GST-3562 A no-loss replay across panels, prior rounds, round grants, the bot-review skip and targeted classes', () => {
+  // Value: protects=rule 15's no-loss rule for review depth: a step that stands where main planned a fix-check keeps a full-effort reader excluding nothing that fix-check read, plus main's other readers, under every panel, prior-round count, round grant, bot-review shape and targeted class; fails_when=a replacement pass dispatches no full-effort reader (the three corners #4737's read-only reviews found: a lean docs-only round 2, the same under a round grant, the bot-review skip on a repeat) or drops main's targeted or outside voice;
+  //   why_new=GST-3562 A; seam=planReview, asMainBeforeGst3562; no_claim=what the kept reader finds
+  test('every changed case is an allowed kind, and each fix-check it replaces keeps its reader', () => {
+    const kinds: Record<string, number> = {};
+    const fixtures: Record<string, string[]> = { docs: ['docs/a.md'], tests: ['test/a.test.ts'], code: ['src/app.ts'], risk: ['lib/billing.ts'], mixed: ['src/app.ts', 'docs/a.md'] };
+    const counted = scanNumbers({ 'docs/a.md': ['recall 87% (26/30)'] });
+    const bot = { id: 'r1', head: HEAD, reviewer: 'capy-ai[bot]' };
+    for (const [name, paths] of Object.entries(fixtures)) for (const panel of ['all', 'off', 'risk'] as const) for (const platform of ['off', 'on'] as const) for (const numbers of [none, counted])
+    for (const targeted of [undefined, { classes: ['money'] }, { classes: ['money'], ran: true }]) for (const priorFull of [0, 1, 2]) for (const roundGrant of [undefined, 'g-1']) for (const fullPasses of [0, 1, 2]) for (const last of ['none', 'full', 'fix-check'] as const) for (let bits = 0; bits < 16; bits++) for (const adversarialRan of [false, true]) {
+      const history = { fullPasses, last, fixedBlocking: !!(bits & 1), fixedBelow: !!(bits & 2), blockingOpen: !!(bits & 4), touchedGate: !!(bits & 8), priorFull, roundGrant };
+      const input = base({ paths, numbers, history, adversarialRan, ...(targeted ? { targeted } : {}), shape: lean({ panel, platform, platformReview: platform === 'on' ? bot : null }) });
+      const { kind } = asMainBeforeGst3562(input, planReview(input));
+      if (kind) kinds[`${name}:${kind}`] = (kinds[`${name}:${kind}`] ?? 0) + 1;
+    }
+    expect(kinds).toEqual({ 'docs:a': 1596, 'docs:b': 5472, 'docs:c': 288, 'docs:d': 564, 'docs:e': 288, 'docs:f': 2784, 'docs:h': 33084, 'tests:a': 1596, 'tests:b': 5472, 'tests:c': 288, 'tests:d': 564, 'tests:e': 288, 'tests:f': 2784, 'tests:h': 33084, 'code:a': 1536, 'code:b': 5472, 'code:c': 288, 'code:d': 552, 'code:e': 288, 'code:f': 3456, 'code:h': 33624, 'risk:a': 1032, 'risk:b': 5616, 'risk:c': 168, 'risk:d': 312, 'risk:e': 576, 'risk:f': 3456, 'risk:h': 33336, 'mixed:a': 1536, 'mixed:b': 5472, 'mixed:c': 288, 'mixed:d': 552, 'mixed:e': 288, 'mixed:f': 3456, 'mixed:h': 33624 });
+  }, 60_000);
+  test('the three corners keep the one full-effort reader main\'s fix-check was', () => {
+    const bot = { id: 'r1', head: HEAD, reviewer: 'capy-ai[bot]' };
+    for (const panel of ['off', 'risk'] as const) for (const extra of [{}, { priorFull: 1 }]) for (const platform of ['off', 'on'] as const) {
+      const p = planReview(base({ paths: ['docs/a.md'], history: { fullPasses: 1, last: 'full', fixedBlocking: true, ...extra }, shape: lean({ panel, platform, platformReview: platform === 'on' ? bot : null }) }));
+      expect([panel, extra, platform, p.next.step, roles(p)]).toEqual([panel, extra, platform, 'full', ['red-team:red-team:full:-']]);
+    }
+    for (const paths of [['docs/a.md'], ['test/a.test.ts']]) for (const panel of ['off', 'risk'] as const) {
+      const p = planReview(base({ paths, targeted: { classes: ['money'] }, history: { fullPasses: 1, last: 'full', fixedBlocking: true }, shape: lean({ panel }) }));
+      expect([paths, panel, roles(p).filter(r => r.startsWith('red-team') || r.startsWith('targeted'))]).toEqual([paths, panel, ['red-team:red-team:full:-', 'targeted:targeted:full:-']]);
+    }
+  });
+});
+
+describe('GST-3562 part 3 no-loss replay: round 2 after a small blocking fix is a full pass, never a scoped one', () => {
+  // Value: protects=rule 15's no-loss rule for review depth: every case where main at 0408128 planned a scoped pass (a blocking fix on a below-full diff with a fix range of at most 150 runtime lines) now plans a full pass that keeps main's full-effort reader, Red Team, native adversarial, outside voice, forced specialists and targeted reader; fails_when=the full round 2 skips a reader main's scoped pass dispatched (the adversarial "run once per invocation", the Red Team on a docs or tests diff) or a scoped step returns;
+  //   why_new=GST-3562 part 3 (Captain GStack Minder, 2026-11-24); seam=planReview, asMainBeforeGst3562; no_claim=what the kept readers find
+  test('every scoped-reachable case is an allowed kind, and each scoped pass it replaces keeps its readers', () => {
+    const kinds: Record<string, number> = {};
+    const fixtures: Record<string, string[]> = { docs: ['docs/a.md'], tests: ['test/a.test.ts'], code: ['src/app.ts'], risk: ['lib/billing.ts'], mixed: ['src/app.ts', 'docs/a.md'] };
+    const counted = scanNumbers({ 'docs/a.md': ['recall 87% (26/30)'] });
+    const depths = [{ diffLines: 20 }, { diffLines: 400 }, { diffLines: 120, floor: 'standard' as const }, { diffLines: 400, floor: 'standard' as const }];
+    for (const [name, paths] of Object.entries(fixtures)) for (const panel of ['all', 'off', 'risk'] as const) for (const depth of depths) for (const rangeRuntimeLines of [0, 1, 24, 150]) for (const adversarialRan of [true, false])
+    for (const reviewed of [undefined, 'same', 'stale'] as const) for (const targeted of [undefined, { classes: ['money'] }]) for (const force of [undefined, ['security']]) {
+      const numbers = reviewed ? counted : none;
+      const input = base({ paths, ...depth, numbers, ...(reviewed ? { reviewedNumbers: reviewed === 'same' ? counted.fingerprint : 'stale' } : {}), history: { fullPasses: 1, last: 'full', fixedBlocking: true, rangeRuntimeLines }, adversarialRan, ...(targeted ? { targeted } : {}), ...(force ? { force } : {}), shape: lean({ panel }) });
+      const plan = planReview(input);
+      expect([name, panel, depth, plan.next.step, plan.dispatches.some(d => d.role === 'fix-check')]).toEqual([name, panel, depth, 'full', false]);
+      const { kind } = asMainBeforeGst3562(input, plan);
+      kinds[`${name}:${kind ?? 'same'}`] = (kinds[`${name}:${kind ?? 'same'}`] ?? 0) + 1;
+    }
+    expect(kinds).toEqual({ 'docs:a': 576, 'docs:g': 576, 'tests:a': 576, 'tests:g': 576, 'code:a': 576, 'code:g': 576, 'risk:a': 384, 'risk:same': 768, 'mixed:a': 576, 'mixed:g': 576 });
+  }, 60_000);
 });
 
 describe('C6 platform depth (FOUN-32, founderstar#496): a planned skip needs the platform review at the exact head', () => {
@@ -195,6 +253,15 @@ describe('C6 platform depth (FOUN-32, founderstar#496): a planned skip needs the
     expect(planReview(base({ paths: ['docs/benchmarks/run/results/summary.md'], shape: on(ev) })).mode).toBe('lean');
     expect(planReview(base({ paths: ['evals/prereg.md'], shape: on(ev) })).mode).toBe('lean');
   });
+  // Value: protects=R114 makes numbered and plural prereg data docs, and the platform skip must still refuse it;
+  //   fails_when=lanes/x/prereg2.json or a preregs/ folder plans the platform depth; seam=platformFits
+  test('every preregistration spelling PREREG_PATH accepts refuses the platform depth (prereg2.json, preregs/)', () => {
+    const ev = { id: '1', head: HEAD, reviewer: 'capy-ai[bot]' };
+    for (const p of ['lanes/x/prereg2.json', 'wiki/plans/a-preregs/arms.json']) {
+      expect(platformFits('docs', [p], 0, scanNumbers({}))).toBe(false);
+      expect(planReview(base({ paths: [p], shape: on(ev) })).mode).not.toBe('platform');
+    }
+  });
   test('risk class and published numbers never take the platform depth', () => {
     const ev = { id: '1', head: HEAD, reviewer: 'capy-ai[bot]' };
     expect(planReview(base({ paths: ['lib/billing.ts'], shape: on(ev) })).mode).toBe('panel');
@@ -207,29 +274,45 @@ describe('C6 platform depth (FOUN-32, founderstar#496): a planned skip needs the
     expect(planReview(base({ ...docs, shape: all(null) })).mode).toBe('panel');
     expect(planReview(base({ shape: all(ev) })).mode).toBe('panel');
   });
-  test('the platform skip is pass 1 only: a later step plans as lean', () => {
+  test('the platform skip is pass 1 only: a later step plans as lean, the one reader\'s full pass on the range (GST-3562 A)', () => {
     const p = planReview(base({ shape: on({ id: '1', head: HEAD, reviewer: 'capy-ai[bot]' }), history: { fullPasses: 1, last: 'full', fixedBlocking: true } }));
-    expect(p.next.step).toBe('fix-check');
+    expect([p.mode, p.next.step, roles(p)]).toEqual(['lean', 'full', ['adversarial-native:single:full:lane']]);
+    expect(p.next.reason).toContain('GST-3562 A');
   });
 });
 
 describe('R65 lean loop: one fix round, never more than 2 rounds', () => {
   const h = (o: object) => ({ fullPasses: 1, last: 'full' as const, lean: true, ...o });
-  test('non-risk: a fixed blocker earns one fix-check; below-floor fixes ship as notes', () => {
-    expect(nextStep(h({ fixedBlocking: true }), 'light').step).toBe('fix-check');
-    expect(nextStep(h({ fixedBelow: true }), 'light')).toMatchObject({ step: 'done', reason: expect.stringContaining('notes') });
+  test('non-risk: a fixed blocker earns the one reader\'s full pass on the range (GST-3562 A); below-floor fixes ship as notes only when they change no runtime lines', () => {
+    expect(nextStep(h({ fixedBlocking: true }), 'light')).toMatchObject({ step: 'full', reason: expect.stringContaining("round 2 is the one reviewer's full pass on the range, never a fix-check (R51, GST-3562 A)") });
+    expect(nextStep(h({ fixedBelow: true, rangeRuntimeLines: 0 }), 'light')).toMatchObject({ step: 'done', reason: expect.stringContaining('notes') });
+    for (const rangeRuntimeLines of [undefined, null, 2]) {
+      expect(nextStep(h({ fixedBelow: true, rangeRuntimeLines }), 'light')).toMatchObject({ step: 'full', reason: expect.stringContaining('below-floor fixes changed runtime lines') });
+      expect(nextStep(h({ fixedBelow: true, rangeRuntimeLines, fullPasses: 2 }), 'light')).toMatchObject({ step: 'full', reason: expect.stringContaining('read-only final review (R51)') });
+      expect(nextStep(h({ fixedBelow: true, rangeRuntimeLines, fullPasses: 3 }), 'light').step).toBe('stop');
+    }
   });
-  test('risk: any fix earns one scoped fix-check, a gate-class edit included, never a second full pass', () => {
-    for (const o of [{ fixedBlocking: true }, { fixedBelow: true }, { fixedBelow: true, touchedGate: true }]) expect(nextStep(h(o), 'full').step).toBe('fix-check');
+  test('risk: any fix earns the one reader\'s full pass on the range as round 2, a gate-class edit included (GST-3562 A); a round-2 fix gets one read-only full review, and a fix after it stops for the lane\'s Captain', () => {
+    for (const o of [{ fixedBlocking: true }, { fixedBelow: true }, { fixedBelow: true, touchedGate: true }]) {
+      expect(nextStep(h(o), 'full')).toMatchObject({ step: 'full', reason: expect.stringContaining('never a fix-check (R51, GST-3562 A)') });
+      expect(nextStep(h({ ...o, fullPasses: 2 }), 'full')).toMatchObject({ step: 'full', reason: expect.stringContaining('read-only final review (R51)') });
+      expect(nextStep(h({ ...o, fullPasses: 3 }), 'full')).toMatchObject({ step: 'stop', reason: expect.stringContaining("the lane's Captain decides") });
+    }
   });
-  test('a fix-check blocker stops for the owner; a recorded grant adds one fix-check, never two', () => {
-    expect(nextStep(h({ last: 'fix-check', fixedBlocking: true, fixChecks: 1 }), 'full').step).toBe('stop');
-    expect(nextStep(h({ last: 'fix-check', fixedBlocking: true, fixChecks: 1, granted: 'apr_1' }), 'full').step).toBe('fix-check');
-    expect(nextStep(h({ last: 'fix-check', fixedBlocking: true, fixChecks: 2, granted: 'apr_1' }), 'full').step).toBe('stop');
-    expect(nextStep(h({ last: 'fix-check', fixedBlocking: true, granted: 'apr_1' }), 'full').step).toBe('stop');
+  // Value: protects=the lean round 2 that replaced the fix-check keeps its second-model check of changed published numbers
+  //   (R12's published-number blocker); fails_when=a code PR whose fix changed a published number gets only the native reader in
+  //   round 2; why_new=GST-3562 A (PR #4737's second-model review); seam=leanPlan; no_claim=what the reader finds
+  test('round 2 on a code diff adds the second-model reader when the fix changed a published number, as the fix-check did', () => {
+    const numbers = scanNumbers({ 'docs/bench.md': ['3x faster'] });
+    const p = (reviewedNumbers: string) => planReview(base({ paths: ['src/app.ts', 'docs/bench.md'], numbers, reviewedNumbers, history: { fullPasses: 1, last: 'full', fixedBlocking: true } }));
+    const roles = (q: ReturnType<typeof planReview>) => q.dispatches.map(d => `${d.role}:${d.name}`);
+    expect(p('old').next.step).toBe('full');
+    expect(roles(p('old'))).toContain('outside-voice:outside-voice (numbers changed)');
+    expect(roles(p(numbers.fingerprint))).not.toContain('outside-voice:outside-voice (numbers changed)');
   });
-  test('planReview marks the loop lean and a fix-check dispatches one full-effort reader', () => {
-    expect(roles(planReview(base({ paths: ['lib/billing.ts'], history: { fullPasses: 1, last: 'full', fixedBlocking: true }, shape: lean({ panel: 'off' }) })))).toEqual(['fix-check:fix-check:full:-']);
+  test('planReview marks the loop lean and round 2 dispatches the one full-effort reader with the merged brief, never a fix-check (GST-3562 A)', () => {
+    const p = planReview(base({ paths: ['lib/billing.ts'], history: { fullPasses: 1, last: 'full', fixedBlocking: true }, shape: lean({ panel: 'off' }) }));
+    expect([p.mode, p.next.step, roles(p)]).toEqual(['lean', 'full', ['adversarial-native:merged:full:lane']]);
   });
 });
 

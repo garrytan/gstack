@@ -21,12 +21,13 @@
  * (name, digest and an install lock) beyond the newest KEEP by last use are
  * removed once unused for PRUNE_GRACE_MS.
  */
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from '../lib/spawn-sync';
 import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { readConfigKey } from '../lib/state-root';
+import { RENAMED_SKILLS } from './discover-skills';
 import { loadGbrainOverride, runGeneration } from './gen-skill-docs';
 import { resolveModel } from './models';
 import { ModuleError, type ModuleSelection } from './modules';
@@ -152,11 +153,12 @@ export async function installLoadout(request: InstallRequest): Promise<InstallRe
   const gbrainDetected = loadGbrainOverride(true);
   const disabledSkills = [...new Set((readConfigKey('disabled_skills') ?? '').replace(/["']/g, '').split(/[\s,]+/)
     .map(n => n.replace(/^\//, '')).filter(n => n !== 'gstack' && n !== 'gstack-upgrade')
-    .map(n => n.replace(/^gstack-/, '')).filter(n => /^[a-z0-9-]+$/.test(n)))].sort();
+    .map(n => n.replace(/^gstack-/, '')).map(n => RENAMED_SKILLS[n] ?? n).filter(n => /^[a-z0-9-]+$/.test(n)))].sort();
   const identity = {
     loadout: selection.name,
     excluded: [...selection.excluded].sort(),
     preamble_tier_max: selection.preambleTierMax ?? null,
+    preamble_mode: selection.preambleMode ?? 'lean',
     loadout_model: request.boundModel,
     full_root: request.fullRoot,
     host,

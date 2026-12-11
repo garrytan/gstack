@@ -31,6 +31,7 @@
  * Zero side effects on import. Safe to import from tests or plain scripts.
  */
 
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as cp from 'child_process';
@@ -99,19 +100,119 @@ export function resolveBrowseAuth(opts: BrowseClientOptions = {}): ResolvedAuth 
   throw new Error(
     'browse-client: cannot find daemon port + token. Either spawn via `$B skill run` ' +
     '(sets GSTACK_PORT + GSTACK_SKILL_TOKEN) or run from a project with a live daemon ' +
-    '(.gstack/browse.json must exist).'
+    '(.gstack/browse.json or relocated browse-state must exist).'
   );
 }
 
+function safeRealpathLocal(targetPath: string): string {
+  const resolved = path.resolve(targetPath);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    const tail: string[] = [];
+    let current = resolved;
+    while (true) {
+      const parent = path.dirname(current);
+      if (parent === current) return resolved;
+      tail.unshift(path.basename(current));
+      current = parent;
+      try {
+        return path.join(fs.realpathSync(current), ...tail);
+      } catch {
+        // Keep walking up.
+      }
+    }
+  }
+}
+
+function isTrustedOwnedEntry(
+  targetPath: string,
+  kind: 'file' | 'dir',
+): boolean {
+  try {
+    const st = fs.lstatSync(targetPath);
+    if (st.isSymbolicLink()) return false;
+    if (kind === 'file' ? !st.isFile() : !st.isDirectory()) return false;
+    if (process.platform !== 'win32') {
+      const uid = process.geteuid?.() ?? process.getuid?.();
+      if (uid !== undefined && st.uid !== uid) return false;
+      if ((st.mode & 0o022) !== 0) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isTrustedRelocatedStateFile(filePath: string): boolean {
+  return isTrustedOwnedEntry(filePath, 'file') && isTrustedOwnedEntry(path.dirname(filePath), 'dir');
+}
+
+function isLiveBrowseStateFile(filePath: string): boolean {
+  try {
+    const data = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    if (typeof data?.pid !== 'number' || !Number.isInteger(data.pid) || data.pid <= 0) return false;
+    try {
+      process.kill(data.pid, 0);
+      return true;
+    } catch (err: any) {
+      return err?.code === 'EPERM';
+    }
+  } catch {
+    return false;
+  }
+}
+
+function relocatedStateFileCandidate(projectDir: string): string | null {
+  const canonical = safeRealpathLocal(projectDir);
+  let hashInput = path.normalize(canonical);
+  if (process.platform === 'win32') {
+    hashInput = hashInput.replace(/\\/g, '/').normalize('NFC').toLowerCase();
+  }
+  while (hashInput.length > 1 && hashInput.endsWith('/')) {
+    if (process.platform === 'win32' && /^[a-z]:\/$/.test(hashInput)) break;
+    hashInput = hashInput.slice(0, -1);
+  }
+  const baseSource = process.platform === 'win32' ? hashInput : canonical;
+  const rawBase = path
+    .basename(baseSource)
+    .replace(/[^a-zA-Z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 24);
+  const safeBase = !rawBase || rawBase === '.' || rawBase === '..' ? 'project' : rawBase;
+  const hash = crypto.createHash('sha256').update(hashInput).digest('hex').slice(0, 12);
+  const projectKey = `${safeBase}-${hash}`;
+
+  const env = process.env;
+  const home = env.HOME || (process.platform === 'win32' ? env.USERPROFILE || '' : '');
+  const stateRoot =
+    env.GSTACK_STATE_ROOT ||
+    env.GSTACK_HOME ||
+    env.GSTACK_STATE_DIR ||
+    (env.CLAUDE_PLUGIN_DATA && (env.CLAUDE_PLUGIN_ROOT || '').toLowerCase().includes('gstack')
+      ? env.CLAUDE_PLUGIN_DATA
+      : home ? `${home}/.gstack` : '');
+  if (!stateRoot || !path.isAbsolute(stateRoot)) return null;
+  return path.join(stateRoot, 'browse-state', projectKey, 'browse.json');
+}
+
 function defaultStateFile(): string | null {
+  let base: string;
   try {
     const proc = cp.spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf-8', timeout: 2000, windowsHide: true });
     const root = proc.status === 0 ? proc.stdout.trim() : null;
-    const base = root || process.cwd();
-    return path.join(base, '.gstack', 'browse.json');
+    base = root || process.cwd();
   } catch {
-    return path.join(process.cwd(), '.gstack', 'browse.json');
+    base = process.cwd();
   }
+  const relocated = relocatedStateFileCandidate(base);
+  const trustedRelocated = relocated && isTrustedRelocatedStateFile(relocated) ? relocated : null;
+  // A live relocated daemon always wins over a stale legacy <cloud-folder>/.gstack/browse.json.
+  if (trustedRelocated && isLiveBrowseStateFile(trustedRelocated)) return trustedRelocated;
+  // Otherwise prefer an existing local file so a stale dead relocated file never shadows a live local daemon.
+  const local = path.join(base, '.gstack', 'browse.json');
+  if (fs.existsSync(local)) return local;
+  return trustedRelocated ?? local;
 }
 
 export class BrowseClientError extends Error {

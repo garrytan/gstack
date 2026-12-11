@@ -1,6 +1,7 @@
 // ─── Shared Design Constants ────────────────────────────────
 
 import { DESIGN_SLOP_CATALOG } from '../../lib/design-catalog';
+import { newestModel } from '../../lib/model-families';
 
 /**
  * gstack's AI slop anti-patterns — shared between DESIGN_METHODOLOGY and DESIGN_HARD_RULES.
@@ -69,7 +70,7 @@ export const CODEX_WEB_SEARCH_FLAG = `-c 'web_search="cached"'`;
  * default (#2914). The selection is printed before the first paid call and the
  * probe checks the same record the flags below pass.
  */
-export const CODEX_FRONTIER_MODEL = 'gpt-6-astra';
+export const CODEX_FRONTIER_MODEL = newestModel('astra');
 /**
  * Nested gstack Codex calls are one-shot reviews: keep installed skills (gstack's
  * own included) out of the model's context so the reviewer cannot re-run a whole
@@ -101,7 +102,7 @@ export const CODEX_PROBE_PATH = '~/.claude/skills/gstack/bin/gstack-codex-probe'
  */
 export function codexSelect(kind: 'exec' | 'review', probe: string = CODEX_PROBE_PATH, role?: { budgetSecs: number; optional?: boolean }): string {
   const select = `_CODEX_OUT=$("$_CODEX_PROBE" select-model ${kind}) || exit 1`;
-  const ready = `export _CODEX_DEADLINE=$(($(date +%s)+${role?.budgetSecs})); _CODEX_OUT=$("$_CODEX_PROBE" role-ready ${kind}) || exit $?`;
+  const ready = `export _CODEX_DEADLINE=$(($(date +%s)+${role?.budgetSecs})); _CODEX_OUT=$("$_CODEX_PROBE" role-ready ${kind}${role?.optional ? ' --user-invoked' : ''}) || exit $?`;
   return `_CODEX_PROBE=${probe}
 ${!role ? select : role.optional ? `_CODEX_ROLE=''\nif [ -n "$_CODEX_ROLE" ]; then ${ready}\nelse ${select}; fi` : ready}
 _CODEX_SEL=$(echo "$_CODEX_OUT" | sed -n 's/^CODEX_SEL: //p')
@@ -140,7 +141,7 @@ On any error: continue — ${feature} is informational, not a gate.`;
  *      gates later blocks on the echoed value.
  *
  * Mode values: `disabled` (codex_reviews disabled or config unreadable; the
- * send binaries refuse it as consent_missing whatever this block prints) | `helper_unavailable` (the probe is
+ * send binaries refuse it as consent_missing whatever this block prints) | `under_codex` | `offline` | `helper_unavailable` (the probe is
  * missing or not executable) | `not_installed` | `not_authed` |
  * `broken_install` | `sandbox_unavailable` | `model_unusable` | `quota_exhausted` |
  * `unverified` (echoed as `unverified (rate_limited)` after a probe-time 429) | `ready`.
@@ -155,13 +156,20 @@ On any error: continue — ${feature} is informational, not a gate.`;
  *   - `codex-only` (diff adversarial): disabled gates only the Codex passes; the
  *     free Claude adversarial subagent still runs.
  */
-export function codexPreflight(opts: { modeVar?: string; disabledBehavior: 'skip-all' | 'codex-only'; nativeReview?: boolean; role?: boolean; nativeDispatched?: boolean }): string {
+/** POSIX shell predicate matching bin/gstack-codex-probe: trims ASCII control whitespace across newlines, lowercases, and treats GSTACK_NO_VOICE=1|true or CODEX_MODE=disabled as explicit opt-out. */
+export const GSTACK_NO_VOICE_SHELL_COND = `{ case "$(printf '%s' "\${GSTACK_NO_VOICE:-}" | tr '\\r\\n\\t\\v\\f' '     ' | tr '[:upper:]' '[:lower:]' | sed 's/^ *//;s/ *$//')" in 1|true) true ;; *) false ;; esac || [ "$(printf '%s' "\${CODEX_MODE:-}" | tr '\\r\\n\\t\\v\\f' '     ' | tr '[:upper:]' '[:lower:]' | sed 's/^ *//;s/ *$//')" = "disabled" ]; }`;
+
+/** POSIX shell predicate matching isOfflineEnv() / gstack-codex-probe: trims ASCII control whitespace across newlines, lowercases, and treats anything except "", 0, false, off, no as offline. */
+export const GSTACK_OFFLINE_SHELL_COND = `case "$(printf '%s' "\${GSTACK_OFFLINE:-}" | tr '\\r\\n\\t\\v\\f' '     ' | tr '[:upper:]' '[:lower:]' | sed 's/^ *//;s/ *$//')" in ""|0|false|off|no) false ;; *) true ;; esac`;
+
+export function codexPreflight(opts: { modeVar?: string; disabledBehavior: 'skip-all' | 'codex-only'; nativeReview?: boolean; role?: boolean; nativeDispatched?: boolean; nativePassName?: string; nativeInlineSmallLowRisk?: boolean }): string {
   const m = opts.modeVar ?? '_CODEX_MODE';
+  const passName = opts.nativePassName ?? 'adversarial';
   const disabledLine = opts.disabledBehavior === 'codex-only'
-    ? (opts.nativeDispatched ? 'Skip the Codex passes only; the Claude adversarial subagent below still follows its DISPATCH line. Print: "Codex passes skipped (codex_reviews disabled)."' : 'Skip the Codex passes only; the Claude adversarial subagent below STILL runs (it is free and fast). Print: "Codex passes skipped (codex_reviews disabled) — running Claude adversarial only."')
+    ? (opts.nativeDispatched ? `Skip the Codex passes only; the Claude ${passName} subagent below still follows its DISPATCH line. Print: "Codex passes skipped (codex_reviews disabled)."` : opts.nativeInlineSmallLowRisk ? `Skip the Codex passes only; the Claude ${passName} below STILL runs (inline in the main thread by default, or as a subagent on --army/--deep opt-in). Print: "Codex passes skipped (codex_reviews disabled) — running Claude ${passName} only."` : `Skip the Codex passes only; the Claude ${passName} subagent below STILL runs (it is free and fast). Print: "Codex passes skipped (codex_reviews disabled) — running Claude ${passName} only."`)
     : 'Skip this section entirely; do NOT fall back to a Claude subagent — disabled means no extra review step. Print: "Codex review skipped (codex_reviews disabled). Re-enable: `gstack-config set codex_reviews enabled`."';
   const nativeRoute = opts.disabledBehavior === 'codex-only'
-    ? (opts.nativeDispatched ? 'The Claude adversarial pass follows its own DISPATCH line.' : 'Keep the required Claude adversarial pass; do not dispatch a duplicate.')
+    ? (opts.nativeDispatched ? `The Claude ${passName} pass follows its own DISPATCH line.` : `Keep the required Claude ${passName} pass; do not dispatch a duplicate.`)
     : 'Fall back to the Claude subagent path.';
   return `\`\`\`bash
 # Codex preflight: the probe runs as a command, so any shell works.
@@ -169,10 +177,12 @@ _CODEX_PROBE=${CODEX_PROBE_PATH}
 _CODEX_CFG=$(~/.claude/skills/gstack/bin/gstack-config get --stored codex_reviews 2>/dev/null)
 _gstack_helper_error=""
 [ -x "$_CODEX_PROBE" ] || _gstack_helper_error="gstack: cannot load gstack-codex-probe; re-run ./setup. https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#sourced-helper-location"
-if [ "$_CODEX_CFG" = "disabled" ] || [ "$_CODEX_CFG" = "unreadable" ]; then
+if ${GSTACK_NO_VOICE_SHELL_COND} || [ "$_CODEX_CFG" = "disabled" ] || [ "$_CODEX_CFG" = "unreadable" ]; then
   ${m}="disabled"
 elif { [ -n "\${CODEX_THREAD_ID:-}" ] || [ -n "\${CODEX_SANDBOX:-}" ] || [ "\${GSTACK_ACTIVE_HOST:-}" = codex ]; }; then
   ${m}="under_codex"
+elif ${GSTACK_OFFLINE_SHELL_COND}; then
+  ${m}="offline"
 elif ! command -v codex >/dev/null 2>&1; then
   ${m}="not_installed"; "$_CODEX_PROBE" log-event codex_cli_missing 2>/dev/null || true
 elif [ -n "$_gstack_helper_error" ]; then
@@ -211,6 +221,7 @@ echo "CODEX_MODE: $${m}"
 
 Branch on the echoed \`CODEX_MODE\`:
 - **\`disabled\`** (or a send's \`consent_missing\` line) — \`codex_reviews\` is off or unreadable. ${disabledLine}
+- **\`offline\`** — \`GSTACK_OFFLINE\` is set; skip Codex passes without probing auth or logging \`codex_auth_failed\`. Print: "Codex passes skipped (GSTACK_OFFLINE); outside coverage unavailable." ${nativeRoute}
 - **\`helper_unavailable\`** — the probe is missing or not executable; relay the line above (cause and fix). ${nativeRoute}
 - **\`not_installed\`** — Codex CLI absent. Print: "Codex not installed; outside coverage unavailable. Install: \`npm install -g @openai/codex\`." ${nativeRoute}
 - **\`under_codex\`** — stale artifact selected its own harness. Print: "Codex outside review unavailable: harness mismatch; no outside process started. Missing coverage. Repair: setup --host codex." Skip the outside invocation and follow the workflow's native-review instructions below. Conflicting inherited harness markers are not grounds to guess another provider.
@@ -225,7 +236,7 @@ Plan-review readiness probes the [policy](https://github.com/garrytan/gstack/blo
 
 /**
  * Canonical foreground-dispatch guidance (#497 → #2440 → a third recurrence at
- * a /ship documentation dispatch). Claude Code v2.1.198 made Agent-tool subagents run in the
+ * a /gstack-ship documentation dispatch). Claude Code v2.1.198 made Agent-tool subagents run in the
  * BACKGROUND by default; a synchronous dispatch site must pass the flag
  * explicitly or the parent waits on output that never arrives. Rendered via
  * {{FOREGROUND_DISPATCH_NOTE}} in section templates; resolver sites may

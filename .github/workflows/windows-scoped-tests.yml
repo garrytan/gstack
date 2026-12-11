@@ -79,7 +79,7 @@ jobs:
         if: env.TRUNK_API_TOKEN != ''
         timeout-minutes: 3
         continue-on-error: true
-        uses: trunk-io/dynamic-ci@5bcddbf3615c2b032c21eed1b514c91164bda4a8 # v0.1.7
+        uses: trunk-io/dynamic-ci@4b18b7fc95c1ebbdb6474c7268a62030538be8ef # v0.1.13
         env:
           TRUNK_DISABLE_TELEMETRY: 'true'
         with:
@@ -156,7 +156,7 @@ jobs:
         with:
           bun-version: 1.4.2
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.18.0
 
@@ -170,6 +170,8 @@ jobs:
         shell: bash
 
       - name: Install dependencies
+        env:
+          BUN_CONFIG_HTTP_IDLE_TIMEOUT: '30'
         run: bun install --frozen-lockfile
 
       - name: Build server-node.mjs (required by Windows browse path)

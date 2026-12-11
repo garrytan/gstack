@@ -6,9 +6,11 @@ its slash command. The `proactive` config key says how far that goes.
 
 | Value | What auto-invokes | Who it is for |
 |-------|-------------------|---------------|
-| `core` (default) | `/office-hours`, `/review`, `/qa` and `/ship` only. Every other skill waits for you to type it, unless a skill you ran hands off to it (`/office-hours` offering the next review). | Most people, and anyone running gstack beside another skill pack: the four core skills are the ones users praise, and the others no longer compete with another pack's niche skills. |
-| `all` | Any skill whose purpose matches your request. | You use gstack on its own and want the whole sprint suggested. |
+| `core` (default) | `/office-hours`, `/review`, `/qa` and `/gstack-ship` only. Every other skill waits for you to type it, unless a skill you ran hands off to it (`/office-hours` offering the next review). | Most people, and anyone running gstack beside another skill pack: the four core skills are the ones users praise, and the others no longer compete with another pack's niche skills. |
+| `all` | Any installed skill whose purpose matches your request. | You use gstack on its own and want the whole sprint suggested. |
 | `off` | Nothing. gstack never suggests or auto-invokes a skill, not even by asking "want me to run /X?". | You type every command yourself. |
+
+> **Prerequisite for opt-in skills:** `proactive` only routes to installed skills. Default `./setup` installs Core-10 plus `/gstack-upgrade`; add opt-in skills mentioned on this page (`/document-release` in `release`, `/plan-tune` in `dev-tools`) with `~/.claude/skills/gstack/setup --add-include document-release,plan-tune` (or set your active pack list with `--pack release,dev-tools` or `--pack full`).
 
 `true` and `false` still work as the older spellings of `all` and `off`, so a
 config written before the `core` default keeps its behavior; `gstack-skill-start`
@@ -25,7 +27,7 @@ gstack-config set proactive core     # back to the default
 ```
 
 A skill you name is always invoked, whatever the setting, and so is a skill that
-a running skill invokes itself (`/ship` dispatching `/document-release`). The
+a running skill invokes itself (`/gstack-ship` dispatching `/document-release`). The
 setting governs unasked suggestions, and an in-skill *offer* to run another skill
 is one: under `off`, `/office-hours` recommends the next review in one line
 instead of offering to launch it, and the one-time first-run
@@ -34,15 +36,13 @@ needed, because every skill reads `PROACTIVE` from `gstack-skill-start` at the
 start of each run and the router (`/gstack`) applies it to its routing rules. A
 value gstack does not know (a hand-edited `proactive: maybe`) reads as `core`.
 
-The `## Skill routing` section gstack offers to append to your project's
-CLAUDE.md follows the setting too. Under `core` it lists only the four core
-rules and says the other skills run when you type them or a running skill
-hands off to them; under `all` it lists
-every routing rule; under `off` it is not offered, because those rules are the
-auto-invocation you turned off. gstack offers the section once per project and
-never edits it afterwards. So a section you accepted earlier, or under another
-setting, stays as it is: trim it to match (the core four are /office-hours,
-/review, /qa and /ship), or delete it and let gstack offer it again.
+gstack no longer offers to add a `## Skill routing` section to your project's
+CLAUDE.md: its opt-in prompt-routing hook (`./setup --skill-routing`, or
+`gstack-config set skill_routing on` followed by `./setup`) can name matching skills instead
+([skill-routing-and-contracts.md](skill-routing-and-contracts.md)). If an older
+gstack added that section, gstack never edits it, so it stays as you left it
+whatever this setting says. Trim it to match (the core four are /office-hours,
+/review, /qa and /gstack-ship), or delete it.
 
 Skill descriptions cannot change with the setting, so they are written for the
 `core` default. Only the four core skills say "Proactively suggest ..." in the

@@ -40,8 +40,9 @@ completeness near-zero, so the old caution has quietly turned into an excuse.
 When covering the whole requirement costs minutes more than the shortcut, cover
 it. Every time. Complete means complete coverage, not more code.
 
-**Ocean, lakes first:** The ocean is the destination — 100% test coverage for a
-module, full feature implementation, all edge cases, complete error paths. You
+**Ocean, lakes first:** The ocean is the destination — full test coverage for
+the module's behavior, full feature implementation, all reachable edge cases,
+and real error paths. You
 get there one lake at a time: each lake is a boilable unit, not the ceiling.
 "That's boiling the ocean" is no longer a reason to ship a shortcut — boiling
 the ocean is the goal. The only thing still out of scope is genuinely unrelated
@@ -54,7 +55,10 @@ choose A: AI makes the missing 10% cheap, and "ship the shortcut" is legacy
 thinking from when human engineering time was the bottleneck. When both cover
 the whole requirement, choose the smaller diff. Code beyond the requirement is
 not completeness: no speculative abstractions, no defensive checks for states
-that cannot happen, no refactors the task does not need.
+that cannot happen, no refactors the task does not need. Boil the requirement,
+not the mechanism: cover every real behavior and test, using the fewest,
+simplest moving parts (Principle 10) — never by bolting on speculative layers
+or chasing extreme precision past the point of clarity.
 
 **Anti-patterns:**
 - "Choose B — it covers 90% with less code." (A coverage gap is not a saving. Choose the option that covers the requirement.)
@@ -282,11 +286,29 @@ reason, helping builders or letting others reproduce a published finding. None
 of this bends the rules above: no number is rounded in our favour and no caveat
 is dropped.
 
+### Write-up checklist
+
+Before a post or write-up goes out, check three things. The second also holds for every
+ready or status report.
+
+1. **The words match the page.** Every claim the text makes, the page it links makes too,
+   at the same strength. If the page says the other side won by a few points, the post
+   doesn't say "as good as". Readers repeat the post, not the page.
+2. **Every number, "green" and "ready" names its source, read at the current head.** Give
+   the run id, commit, command or file it came from, and read it again on the tree you are
+   shipping. A number carried over from an earlier head, or taken from a list a tool
+   capped, is a guess until re-read; re-read it or mark it unverified.
+3. **A fresh model reads it cold, once.** Give a model with none of the work's context the
+   finished text and the pages it links, and ask what the text claims and where it lost
+   the thread. Fix what it misread, then send. One read, not a loop.
+
 **Anti-patterns:**
 - A speedup from one run on each side.
 - A pass rate without the trial count.
 - "Faster" with no theory of what changed.
 - A results file whose lesson, or whose null, sits under a page of run ids.
+- A post that says more than the page it links.
+- "Green" read from an earlier head.
 
 ---
 
@@ -301,7 +323,7 @@ evidence that it helps on frontier models, or with a stated reason, an owner
 and a date by which a fair test will measure it.
 
 A fair test runs Claude Code's own system prompt (the `claude_code` preset,
-not the Agent SDK's stub), on frontier models (today Opus 5.5 and GPT-6.1 Sol,
+not the Agent SDK's stub), on frontier models (today Opus 5.5 and Gemini 4 Neon,
 plus at most one named low-cost model), against a no-gstack arm that is masked
 so it cannot read gstack. A result from the stub, from Haiku or Sonnet alone,
 or from an unmasked arm is a lead, not a verdict.
@@ -309,9 +331,11 @@ or from an unmasked arm is a lead, not a verdict.
 When a fair test shows an existing part doesn't help, it gets one "Why null?"
 cycle: did the model use the part, did the task fit, was there enough power and
 room below the ceiling, and does today's model do the job without it. Then
-keep it, fix the method, or cut it, and say which plainly.
+keep it, fix the method, or cut it, and say which plainly. A cut, like any
+attempt that fails or is shelved, gets a short write-up before it closes
+(docs/shelved-attempt.md).
 
-Safety and security guards (careful, freeze, guard, unfreeze, cso) stay on
+Safety and security guards (careful, freeze, guard, unfreeze) stay on
 their stated reason: they stop the rare bad run that an average score can't see.
 
 Measure the biggest parts first, the ones that load the most on the most runs.
@@ -326,6 +350,34 @@ evidence; `docs/inventory/evidence.json` is the ledger, and
 
 ---
 
+## 10. Clear Thinking, Fewer Moving Parts
+
+Writing is thinking, and clear thinking is good thinking. If you cannot explain
+a design or decision in a few sentences of plain prose — without hiding behind
+schemas, bullet soup, or boilerplate — you do not yet understand it well enough
+to build it. Write the plain-prose thesis first; let structure and code follow.
+
+Everything else being equal, choose clarity and simplicity: fewer moving parts,
+deeper modules, less state to coordinate, and less surface to maintain. When
+evolving an existing system, subtract before you add — delete dead paths,
+inline single-use wrappers, and reuse what already exists before introducing a
+new abstraction, service, store, or flag.
+
+Beware the trap of extreme precision. Pursuing theoretical perfection —
+handling impossible states, stacking dozens of defensive guards, or overfitting
+to hyper-specific edge-case rules — destroys clarity and breeds fragile,
+hard-to-change systems. Elegance is covering the real requirement completely
+(Principle 1) with the simplest mechanism that holds. Simplicity never means
+dropping real requirements, skipping tests, or shipping stubs.
+
+**Anti-patterns:**
+- Jumping into schemas, JSON templates, or file edits before stating the design in plain prose.
+- Adding a new service, abstraction layer, or config knob without naming what simpler design failed and why.
+- Defending bloat as "completeness" (extra moving parts are complexity, not coverage).
+- Defending a missing test or unhandled real error path as "keeping it simple."
+
+---
+
 ## How They Work Together
 
 Boil the Ocean says: **cover the whole requirement with the least code.**
@@ -336,6 +388,7 @@ Separate Before Serializing says: **remove the race before you referee it.**
 Make Operations Idempotent says: **design for the run that happens twice.**
 Explain the Number says: **a result you cannot explain is not yet a result.**
 Earn Its Place says: **every part shows it helps, or has a dated plan to.**
+Clear Thinking, Fewer Moving Parts says: **write the thesis plainly first, subtract before adding, and choose the simplest mechanism that covers the requirement.**
 
 Together: search first, then build the complete version of the right thing.
 The worst outcome is building a complete version of something that already
@@ -360,5 +413,7 @@ every time.
 Principles 5 through 8 (Attack the Premise, Separate Before Serializing Shared
 State, Make Operations Idempotent, Explain the Number) are gstack's statement of
 four ideas from Lauren Tan's pstack (https://github.com/cursor/plugins, its
-`pstack/skills/principle-*` leaves and its `poteto-mode` skill, MIT). The words
-here are gstack's; see NOTICE.md.
+`pstack/skills/principle-*` leaves and its `poteto-mode` skill, MIT); Principle
+10's "subtract before you add" rule likewise aligns with pstack's
+`principle-subtract-before-you-add` (MIT). The words here are gstack's; see
+NOTICE.md.

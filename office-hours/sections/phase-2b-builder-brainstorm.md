@@ -32,6 +32,7 @@ These questions are open-ended (no fixed option set): when AskUserQuestion is un
 
 - **What's the coolest version of this?** What would make it genuinely delightful?
 - **Who would you show this to?** What would make them say "whoa"?
+  - Cold-reader follow-up: "When they open it cold with none of your backstory, what makes sense immediately and what would confuse them?"
 - **What's the fastest path to something you can actually use or share?**
 - **What existing thing is closest to this, and how is yours different?**
 - **What would you add if you had unlimited time?** What's the 10x version?

@@ -1,0 +1,302 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+/**
+ * gstack-crew — Phase 1 local git-worktree controller for parallel Claude Code
+ * (`claude -p`) and Codex CLI (`codex exec`) workers without Capy.
+ *
+ * Safety bounds (F1 / I1):
+ *   - Local git worktrees only; cloud/remote harnesses are refused explicitly.
+ *   - Per-worktree permission allowlist for `claude -p`; `--sandbox workspace-write`
+ *     with network off for `codex exec`.
+ *   - Per-lane `--spend-cap` and `--timeout` enforced live and via `lib/spend-ledger.ts`.
+ *   - Merges happen exclusively through `bin/gstack-ship-queue`.
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import {
+  buildStatusViews,
+  cleanLanes,
+  formatStatusTable,
+  resumeLane,
+  runParallelLanes,
+  startLane,
+  stopLanes,
+} from '../lib/crew-local-runner';
+import { executePreparedLane } from '../lib/crew-local-supervise';
+import {
+  CrewValidationError,
+  DEFAULT_CONCURRENCY,
+  DEFAULT_SPEND_CAP_USD,
+  DEFAULT_TIMEOUT_SECONDS,
+  parseCli,
+  resolveCrewStateDir,
+  validateHarness,
+  type LaneManifestEntry,
+  type ParsedCliArgs,
+} from '../lib/crew-local-types';
+import {
+  detectBaseBranch,
+  landLaneViaShipQueue,
+  readyLaneViaShipQueue,
+  resolveRepoRoot,
+} from '../lib/crew-local-worktree';
+
+const USAGE = `gstack-crew — local git-worktree controller for parallel Claude Code and Codex workers
+
+Usage:
+  gstack-crew start --lane <id> --harness <claude|codex> (--prompt <text> | --prompt-file <path>)
+                    [--planned <glob> ...] [--branch <name>] [--base <ref>] [--model <id>]
+                    [--spend-cap <usd>] [--timeout <sec>] [--allow-bash <prefix> ...]
+                    [--detach] [--repo <path>] [--state-dir <path>] [--json]
+
+  gstack-crew run --manifest <lanes.json> [--concurrency <n>] [--base <ref>]
+                  [--repo <path>] [--state-dir <path>] [--json]
+
+  gstack-crew status [--lane <id>] [--repo <path>] [--state-dir <path>] [--json]
+
+  gstack-crew resume --lane <id> [--prompt <text> | --prompt-file <path>]
+                     [--spend-cap <usd>] [--timeout <sec>] [--fresh-session]
+                     [--detach] [--repo <path>] [--state-dir <path>] [--json]
+
+  gstack-crew stop (--lane <id> | --all) [--repo <path>] [--state-dir <path>] [--json]
+
+  gstack-crew ready --lane <id> --pr <n> [--screen | --no-screen] [--repo <path>] [--state-dir <path>] [--json]
+
+  gstack-crew land --lane <id> [--pr <n>] [--pin <sha>] [--dry-run] [--repo <path>] [--state-dir <path>] [--json]
+
+  gstack-crew clean (--lane <id> | --finished) [--delete-branch] [--force]
+                    [--repo <path>] [--state-dir <path>] [--json]
+
+Defaults:
+  --spend-cap ${DEFAULT_SPEND_CAP_USD} (USD per lane)   --timeout ${DEFAULT_TIMEOUT_SECONDS} (seconds per lane)   --concurrency ${DEFAULT_CONCURRENCY}
+`;
+
+// Flag parsing lives in crew/lib/crew-local-types.ts (parseCli).
+
+function readPromptArg(flags: Record<string, string>): string | undefined {
+  if (flags['--prompt'] && flags['--prompt-file']) {
+    throw new CrewValidationError('USAGE', 'pass either --prompt or --prompt-file, not both');
+  }
+  if (flags['--prompt-file']) {
+    return fs.readFileSync(path.resolve(flags['--prompt-file']), 'utf8');
+  }
+  return flags['--prompt'];
+}
+
+function parseOptionalNumber(raw: string | undefined, name: string): number | undefined {
+  if (raw === undefined) return undefined;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) {
+    throw new CrewValidationError('USAGE', `${name} must be a number, got ${JSON.stringify(raw)}`);
+  }
+  return n;
+}
+
+function parseGraceMs(raw: string | undefined): number | undefined {
+  const n = parseOptionalNumber(raw, '--grace-ms');
+  if (n !== undefined && (n < 50 || n > 60_000)) {
+    throw new CrewValidationError('USAGE', `--grace-ms must be between 50 and 60000, got ${n}`);
+  }
+  return n;
+}
+
+function printOut(asJson: boolean, data: unknown, human: string): void {
+  process.stdout.write(asJson ? `${JSON.stringify(data, null, 2)}\n` : `${human}\n`);
+}
+
+function loadManifest(manifestPath: string): LaneManifestEntry[] {
+  let rawText: string;
+  try {
+    rawText = fs.readFileSync(path.resolve(manifestPath), 'utf8');
+  } catch (err) {
+    throw new CrewValidationError('INVALID_MANIFEST', `cannot read manifest ${manifestPath}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (err) {
+    throw new CrewValidationError('INVALID_MANIFEST', `invalid JSON in manifest ${manifestPath}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const rawList = Array.isArray(parsed) ? parsed : (parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>).lanes : null);
+  if (!Array.isArray(rawList)) {
+    throw new CrewValidationError('INVALID_MANIFEST', 'manifest must be a JSON array or {"lanes": [...]}');
+  }
+  return rawList as LaneManifestEntry[];
+}
+
+function dispatchShipQueue(
+  command: 'ready' | 'land',
+  flags: Record<string, string>,
+  bools: Set<string>,
+  repoRoot: string,
+  stateDir: string,
+  asJson: boolean,
+): number {
+  if (command === 'ready') {
+    const pr = parseOptionalNumber(flags['--pr'], '--pr');
+    if (!flags['--lane'] || !pr) throw new CrewValidationError('USAGE', 'ready requires --lane <id> and --pr <n>');
+    if (bools.has('--screen') && bools.has('--no-screen')) {
+      throw new CrewValidationError('USAGE', 'pass either --screen or --no-screen, not both');
+    }
+    const screen = bools.has('--screen') ? 'screen' : bools.has('--no-screen') ? 'no-screen' : undefined;
+    const res = readyLaneViaShipQueue({ repoRoot, stateDir, laneId: flags['--lane'], pr, screen });
+    printOut(asJson, res, (res.stdout || res.stderr).trim() || `ready exit=${res.exit_code}`);
+    return res.exit_code;
+  }
+  if (!flags['--lane']) throw new CrewValidationError('USAGE', 'land requires --lane <id>');
+  const res = landLaneViaShipQueue({
+    repoRoot,
+    stateDir,
+    laneId: flags['--lane'],
+    pr: parseOptionalNumber(flags['--pr'], '--pr'),
+    pin: flags['--pin'],
+    dryRun: bools.has('--dry-run'),
+  });
+  printOut(asJson, res, (res.stdout || res.stderr).trim() || `land exit=${res.exit_code}`);
+  return res.exit_code;
+}
+
+async function dispatch(parsed: ParsedCliArgs): Promise<number> {
+  const { command, flags, multi, bools } = parsed;
+  if (command === 'help' || command === '--help' || command === '-h' || bools.has('--help') || bools.has('-h')) {
+    process.stdout.write(USAGE);
+    return 0;
+  }
+
+  const repoRoot = resolveRepoRoot(flags['--repo'] ? path.resolve(flags['--repo']) : process.cwd());
+  const stateDir = resolveCrewStateDir(repoRoot, process.env, flags['--state-dir']);
+  const asJson = bools.has('--json');
+
+  switch (command) {
+    case 'start': {
+      const id = flags['--lane'];
+      const harnessRaw = flags['--harness'];
+      const prompt = readPromptArg(flags);
+      if (!id || !harnessRaw || !prompt) {
+        throw new CrewValidationError('USAGE', 'start requires --lane <id>, --harness <claude|codex>, and --prompt or --prompt-file');
+      }
+      const res = await startLane({
+        repoRoot,
+        stateDir,
+        id,
+        harness: validateHarness(harnessRaw),
+        prompt,
+        planned: multi['--planned'] ?? [],
+        branch: flags['--branch'],
+        base: flags['--base'],
+        model: flags['--model'],
+        spendCapUsd: parseOptionalNumber(flags['--spend-cap'], '--spend-cap'),
+        timeoutSeconds: parseOptionalNumber(flags['--timeout'], '--timeout'),
+        allowBash: multi['--allow-bash'] ?? [],
+        detach: bools.has('--detach'),
+        graceMs: parseGraceMs(flags['--grace-ms']),
+      });
+      const summary = res.detached
+        ? `STARTED_DETACHED lane=${res.lane.id} branch=${res.lane.branch} worktree=${res.lane.worktree} supervisor_pid=${res.lane.supervisor_pid}`
+        : `LANE_DONE lane=${res.lane.id} status=${res.lane.status} stop_reason=${res.lane.stop_reason ?? '-'} spent=$${res.lane.spent_usd.toFixed(4)}/$${res.lane.spend_cap_usd.toFixed(4)} worktree=${res.lane.worktree}`;
+      printOut(asJson, res, summary);
+      return res.detached || res.lane.status === 'completed' ? 0 : 1;
+    }
+
+    case 'run': {
+      if (!flags['--manifest']) throw new CrewValidationError('USAGE', 'run requires --manifest <lanes.json>');
+      const entries = loadManifest(flags['--manifest']);
+      const results = await runParallelLanes({
+        repoRoot,
+        stateDir,
+        entries,
+        base: flags['--base'],
+        concurrency: parseOptionalNumber(flags['--concurrency'], '--concurrency'),
+        graceMs: parseGraceMs(flags['--grace-ms']),
+      });
+      const lines = results.map(
+        (r) => `lane=${r.lane.id} status=${r.lane.status} stop_reason=${r.lane.stop_reason ?? '-'} spent=$${r.lane.spent_usd.toFixed(4)}/$${r.lane.spend_cap_usd.toFixed(4)}`,
+      );
+      printOut(asJson, { results }, lines.join('\n'));
+      return results.length === entries.length && results.every((r) => r.lane.status === 'completed') ? 0 : 1;
+    }
+
+    case 'status': {
+      const base = detectBaseBranch(repoRoot);
+      const out = buildStatusViews(stateDir, repoRoot, base, { laneId: flags['--lane'] });
+      printOut(asJson, { recovered: out.recovered, lanes: out.views, spend: out.spend }, formatStatusTable(out.views, out.recovered));
+      return 0;
+    }
+
+    case 'resume': {
+      if (!flags['--lane']) throw new CrewValidationError('USAGE', 'resume requires --lane <id>');
+      const res = await resumeLane({
+        repoRoot,
+        stateDir,
+        id: flags['--lane'],
+        prompt: readPromptArg(flags),
+        spendCapUsd: parseOptionalNumber(flags['--spend-cap'], '--spend-cap'),
+        timeoutSeconds: parseOptionalNumber(flags['--timeout'], '--timeout'),
+        freshSession: bools.has('--fresh-session'),
+        detach: bools.has('--detach'),
+        graceMs: parseGraceMs(flags['--grace-ms']),
+      });
+      const summary = res.detached
+        ? `RESUMED_DETACHED lane=${res.lane.id} supervisor_pid=${res.lane.supervisor_pid}`
+        : `LANE_DONE lane=${res.lane.id} status=${res.lane.status} stop_reason=${res.lane.stop_reason ?? '-'} spent=$${res.lane.spent_usd.toFixed(4)}/$${res.lane.spend_cap_usd.toFixed(4)}`;
+      printOut(asJson, res, summary);
+      return res.detached || res.lane.status === 'completed' ? 0 : 1;
+    }
+
+    case 'stop': {
+      const res = await stopLanes({ repoRoot, stateDir, laneId: flags['--lane'], all: bools.has('--all'), graceMs: parseGraceMs(flags['--grace-ms']) });
+      const msg = res.stopped.length
+        ? `STOPPED ${res.stopped.map((l) => l.id).join(', ')}`
+        : 'No active lanes to stop.';
+      printOut(asJson, res, msg);
+      return 0;
+    }
+
+    case 'ready':
+    case 'land':
+      return dispatchShipQueue(command, flags, bools, repoRoot, stateDir, asJson);
+
+    case 'clean': {
+      const res = cleanLanes({
+        repoRoot,
+        stateDir,
+        laneId: flags['--lane'],
+        finished: bools.has('--finished'),
+        deleteBranch: bools.has('--delete-branch'),
+        force: bools.has('--force'),
+      });
+      const msg = res.cleaned.length ? `CLEANED ${res.cleaned.join(', ')}` : 'No matching lanes to clean.';
+      printOut(asJson, res, msg);
+      return 0;
+    }
+
+    case '_supervise': {
+      if (!flags['--lane']) throw new CrewValidationError('USAGE', '_supervise requires --lane <id>');
+      const base = flags['--base'] ?? detectBaseBranch(repoRoot);
+      const res = await executePreparedLane({
+        repoRoot,
+        stateDir,
+        base,
+        laneId: flags['--lane'],
+        graceMs: parseGraceMs(flags['--grace-ms']),
+      });
+      return res.lane.status === 'completed' ? 0 : 1;
+    }
+
+    default:
+      throw new CrewValidationError('USAGE', `unknown subcommand ${JSON.stringify(command)}`);
+  }
+}
+
+if (import.meta.main) {
+  try {
+    const code = await dispatch(parseCli(process.argv.slice(2)));
+    process.exit(code);
+  } catch (err) {
+    if (err instanceof CrewValidationError) {
+      process.stderr.write(`gstack-crew [${err.code}]: ${err.message}\n`);
+      process.exit(2);
+    }
+    process.stderr.write(`gstack-crew error: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exit(1);
+  }
+}

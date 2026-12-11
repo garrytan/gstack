@@ -212,14 +212,15 @@ Report the exact output — either "READY: <path>" or "NEEDS_SETUP".`,
     run('git', ['commit', '-m', 'initial']);
 
     // Copy bin scripts + the lib module they import. gstack-learnings-log
-    // does `import ... from '$SCRIPT_DIR/../lib/jsonl-store.ts'` (v1.57.5.0
-    // injection sanitization) — without lib/ alongside bin/, the script exits
-    // 1 before writing anything, failing this test for a fixture reason, not
-    // a model-behavior reason (root-caused during the v1.58.0.0 ship; fails
-    // identically on main).
+    // checks `$BIN_DIR/gstack-config get --stored operational_learnings` (and
+    // fails closed as unreadable if gstack-config is absent) and does
+    // `import ... from '$SCRIPT_DIR/../lib/jsonl-store.ts'` (v1.57.5.0
+    // injection sanitization) — without both gstack-config and lib/ alongside
+    // bin/, the script skips or exits 1 before writing anything, failing this
+    // test for a fixture reason, not a model-behavior reason.
     const binDir = path.join(opDir, 'bin');
     fs.mkdirSync(binDir, { recursive: true });
-    for (const script of ['gstack-learnings-log', 'gstack-slug', 'gstack-state-root.sh', 'gstack-remote-identity.sh']) {
+    for (const script of ['gstack-learnings-log', 'gstack-config', 'gstack-slug', 'gstack-state-root.sh', 'gstack-remote-identity.sh']) {
       fs.copyFileSync(path.join(ROOT, 'bin', script), path.join(binDir, script));
       fs.chmodSync(path.join(binDir, script), 0o755);
     }

@@ -462,6 +462,70 @@ describe("pii.phone.e164: GitHub Actions run and job ids in their id positions",
   );
 });
 
+// #4861: Go and TypeScript fixtures name the run id with a camelCase identifier, not a plain run word.
+describe("pii.phone.e164: an 11-digit run id after a camelCase run identifier (#4861)", () => {
+  table(
+    "pii.phone.e164",
+    "MEDIUM",
+    [
+      "\tRunGithubID: 12345678901,",
+      "  runId: 12345678901,",
+      "\tresolveRunDetection(t, db, d, 12345678901, createdAt)",
+      '{"runId":38969924945,"pr":3225}',
+      "const workflowRunID = 40477638211;",
+      "lastRun := 40477638211",
+      "RunGitHubId: 40477638211",
+      "s.getRunStatus(ctx, 40477638211)",
+    ],
+    [
+      // A phone-shaped value under a phone-named key, or a Run that is not a whole camelCase word, still reports.
+      "userPhone: 14155551234",
+      "phoneNumber: 14155551234",
+      "myRunnerPhone: 14155551234",
+      "callRunPhone: 14155551234",
+      "runPhone: 14155551234",
+      "RunTel: 14155551234",
+      "runMobile = 14155551234",
+      "runContact: 14155551234",
+      "phoneRun: 14155551234",
+      "contactRunId: 14155551234",
+      "cellphoneRunId: 14155551234",
+      "homephoneRun = 14155551234",
+      "msisdnRunId: 14155551234",
+      // A phone word in a quoted, hyphenated or dotted key, a receiver, an outer call or a trailing comment still reports.
+      "mobile-lastRun: 14155551234",
+      '{"phone-lastRunId": 14155551234}',
+      "user.phone.lastRun = 14155551234",
+      "customer.contact.workflowRunId = 14155551234",
+      "phone.getRunLogs(14155551234)",
+      "phoneApi.getRunLogs(ctx, 14155551234)",
+      "dialPhone(getRunStatus(c, 14155551234))",
+      "const lastRun = 14155551234; // mom's mobile",
+      "runner: 14155551234",
+      "rerunnerId: 14155551234",
+      "brunId: 14155551234",
+      // A call that only mentions a run, or passes a phone-named argument, still reports.
+      "callRun(14155551234)",
+      "sendRunNotification(user, 14155551234)",
+      "resolveRunDetection(t, phone, 14155551234)",
+      "resolveRunDetection(t, db, \"x\", 14155551234)",
+      // A call name the 80-character window cuts off could hide a phone word in the cut part.
+      "phoneRunStatus(alphaBetaGammaDeltaArg1, alphaBetaGammaDeltaArg2, alphaBetaGamma3, 14155551234)",
+      // Separated from the identifier, not 11 digits, or written with a + or separators.
+      "runId: 1, phone: 14155551234",
+      "runId 14155551234",
+      "runId: 4155550123",
+      "runId: +14155551234",
+      "runId: 1-415-555-1234",
+      // A plain run key in quoted JSON stays with the run-word rule, and the id must be the whole value.
+      '{"run": 14155551234}',
+      "runId: '14155551234-20261109173601'",
+      '"sourceRun": "14155551234 slice 4"',
+      "lastRun = 14155551234/2",
+    ],
+  );
+});
+
 describe("pii.phone.e164: run ids in a runs= list or an actions/runs/ path (GST-1227)", () => {
   table(
     "pii.phone.e164",
@@ -517,7 +581,7 @@ describe("pii.wallet: a bc1 address needs the bech32 alphabet and checksum (Free
     "pii.wallet",
     "MEDIUM",
     [
-      // The sha the CSO history range printed as <REDACTED-pii.wallet>..<REDACTED-pii.wallet>; it holds 1 and b, outside bech32's alphabet.
+      // The sha a git history range printed as <REDACTED-pii.wallet>..<REDACTED-pii.wallet>; it holds 1 and b, outside bech32's alphabet.
       "bc1f7576f1eaf9d548ddb6f742b85ec11b4a3e79..bc1f7576f1eaf9d548ddb6f742b85ec11b4a3e79",
       // A sha inside the alphabet (no 1 or b after the prefix) fails the checksum.
       "commit bc1f7576f2eaf9d548ddf6f742c85ec22d4a3e79",
@@ -532,4 +596,137 @@ describe("pii.wallet: a bc1 address needs the bech32 alphabet and checksum (Free
       "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2",
     ],
   );
+});
+
+describe("pii.phone.e164: GitHub comment and review URL fragments and owner-ref comment ids (#5233)", () => {
+  table(
+    "pii.phone.e164",
+    "MEDIUM",
+    [
+      // GitHub issue, PR, commit, discussion, and timeline event URL fragments.
+      "https://github.com/OWNER/REPO/issues/1#issuecomment-1234567890",
+      "https://github.com/garrytan/gstack/issues/5233#issuecomment-7592240374",
+      "https://github.com/OWNER/REPO/pull/1#issuecomment-1234567890",
+      "https://github.com/OWNER/REPO/pull/1#pullrequestreview-1234567890",
+      "https://github.com/OWNER/REPO/pull/1#discussion_r1234567890",
+      "https://github.com/OWNER/REPO/pull/1/files#r1234567890",
+      "https://github.com/OWNER/REPO/pull/1/files#pullrequestreview-1234567890",
+      "https://github.com/OWNER/REPO/pull/1/changes#pullrequestreview-1234567890",
+      "https://github.com/OWNER/REPO/commit/abc1234#commitcomment-1234567890",
+      "https://github.com/OWNER/REPO/pull/1/commits/0123456789abcdef0123456789abcdef01234567#commitcomment-1234567890",
+      "https://github.com/OWNER/REPO/discussions/1#discussioncomment-1234567890",
+      "https://github.com/OWNER/REPO/issues/1#event-12345678901",
+      "https://github.com/OWNER/REPO/pull/1#event-12345678901",
+      "https://github.com/OWNER/REPO/issues/1#issue-1234567890",
+      "https://github.com/OWNER/REPO/issues/1#ref-issue-1234567890",
+      "https://github.com/OWNER/REPO/pull/1#ref-pullrequest-1234567890",
+      "https://www.github.com/myorg/.github/issues/12#issuecomment-5020318035",
+      "https://github.com/Automattic/_s/issues/1#issuecomment-1234567890",
+      "https://github.com/myorg/-dash/pull/4#pullrequestreview-1234567890",
+      "http://github.com/oven-sh/bun/issues/34785?notification_referrer_id=NT_1#issuecomment-5020318035",
+      // Surrounded by Markdown, JSON, HTML, or prose punctuation (including phone words in prose).
+      "Fix phone redaction: [ruling](https://github.com/OWNER/REPO/issues/1#issuecomment-1234567890)",
+      "<https://github.com/OWNER/REPO/pull/1#issuecomment-1234567890>",
+      '{"approval_url": "https://github.com/garrytan/gstack/pull/2964#issuecomment-5822514476"}',
+      '\"https://github.com/garrytan/gstack/issues/5233#issuecomment-7592240374\"',
+      "See https://github.com/OWNER/REPO/issues/1#issuecomment-1234567890: approved.",
+      "|https://github.com/OWNER/REPO/pull/1#pullrequestreview-1234567890|",
+      "See **https://github.com/OWNER/REPO/issues/1#issuecomment-1234567890** for approval",
+      "~~https://github.com/OWNER/REPO/issues/1#issuecomment-1234567890~~",
+      `https://github.com/OWNER/REPO/issues/1?notification_referrer_id=${"x".repeat(205)}#issuecomment-1234567890`,
+      "**PR-42:issuecomment-1234567890**",
+      "-https://github.com/OWNER/REPO/issues/1#issuecomment-1234567890",
+      // Long org/repo name (>80 chars before the fragment digits).
+      "https://github.com/organization-with-a-very-long-name/repository-with-an-equally-long-descriptive-name/issues/99999#issuecomment-1234567890",
+      // gstack-approvals rule --owner-ref carrying a GitHub comment/review id.
+      "relayed:PR-42:issuecomment-1234567890",
+      "relayed:GH-5233:issuecomment-7592240374 not-security",
+      "relayed:PR-42:pullrequestreview-1234567890",
+      "relayed:PR-42:commitcomment-1234567890",
+      "relayed:PR-42:discussioncomment-1234567890",
+      "(relayed from PR-42:issuecomment-1234567890)",
+      "--owner-ref=PR-42:issuecomment-1234567890",
+    ],
+    [
+      // Real E.164 and national phone numbers still report.
+      "+14155552671",
+      "+1-415-555-2671",
+      "415-555-2671",
+      "call 14155552671",
+      // Real phone number alongside a valid GitHub comment URL still reports.
+      "https://github.com/OWNER/REPO/issues/1#issuecomment-1234567890 +14155552671",
+      "https://github.com/OWNER/REPO/issues/1#issuecomment-1234567890 14155552671",
+      "https://github.com/OWNER/REPO/issues/1#issuecomment-1234567890 +1-415-555-2671",
+      "PR-42:issuecomment-1234567890 +14155552671",
+      // Malformed / phone-formatted fragments inside a GitHub URL still report.
+      "https://github.com/OWNER/REPO/issues/1#issuecomment-+14155552671",
+      "https://github.com/OWNER/REPO/issues/1#issuecomment-1-415-555-2671",
+      "https://github.com/OWNER/REPO/issues/1#issuecomment-(415)555-2671",
+      "https://github.com/OWNER/REPO/issues/1#issuecomment-1234567890-14155552671",
+      "https://github.com/OWNER/REPO/issues/1#issuecomment-1234567890/14155552671",
+      "https://github.com/OWNER/REPO/issues/1#issuecomment-1234567890:14155552671",
+      "https://github.com/OWNER/REPO/issues/1?phone=14155552671#issuecomment-1234567890",
+      // Bare fragments or non-URL paths outside a real GitHub URL still report.
+      "#issuecomment-1234567890",
+      "call #issuecomment-14155552671",
+      "issuecomment-14155552671",
+      "/pull/1#issuecomment-14155552671",
+      "OWNER/REPO/issues/1#issuecomment-14155552671",
+      "github.com/OWNER/REPO/issues/1#issuecomment-14155552671",
+      // Non-GitHub hosts, spoofed hosts, wrong paths, or wrong fragment names still report.
+      "https://example.com/OWNER/REPO/issues/1#issuecomment-14155552671",
+      "https://github.com.evil.com/OWNER/REPO/issues/1#issuecomment-14155552671",
+      "https://evilgithub.com/OWNER/REPO/issues/1#issuecomment-14155552671",
+      "https://github.com/OWNER/REPO/blob/main/README.md#issuecomment-14155552671",
+      "https://github.com/OWNER/REPO/issues/1#phone-14155552671",
+      "https://github.com/OWNER/REPO/issues/1#14155552671",
+      "https://github.com/OWNER/REPO/issues/1#pullrequestreview-14155552671",
+      "https://github.com/OWNER/REPO/issues/0#issuecomment-14155552671",
+      "https://github.com/../REPO/issues/1#issuecomment-14155552671",
+      "https://github.com/OWNER/./issues/1#issuecomment-14155552671",
+      "https://github.com/OWNER/../issues/1#issuecomment-14155552671",
+      "https://github.com/OWNER/REPO/issues/1?a=1#other#issuecomment-14155552671",
+      "nothttps://github.com/OWNER/REPO/issues/1#issuecomment-14155552671",
+      "foo-https://github.com/OWNER/REPO/issues/1#issuecomment-14155552671",
+      // Malformed / non-GitHub owner-ref forms still report.
+      "relayed:PR-42:14155552671",
+      "relayed:PR-42:phone-14155552671",
+      "relayed:PR-42:issuecomment-+14155552671",
+      "relayed:PR-42:issuecomment-1-415-555-2671",
+      "relayed:PR-42:issuecomment-1234567890-14155552671",
+      "relayed:PR-42:issuecomment-1234567890:14155552671",
+      "relayed:pr-42:issuecomment-14155552671",
+      "relayed:PR-0:issuecomment-14155552671",
+      "notrelayed:PR-42:issuecomment-14155552671",
+      "phone:PR-42:issuecomment-14155552671",
+      "foo-PR-42:issuecomment-14155552671",
+      "https://example.com/PR-42:issuecomment-14155552671",
+    ],
+  );
+
+  test("exempts only the GitHub comment id and still catches an adjacent or appended phone number", () => {
+    const adjacent = "https://github.com/OWNER/REPO/issues/1#issuecomment-1234567890 +14155552671";
+    const adjHits = findings(adjacent).filter((f) => f.id === "pii.phone.e164");
+    expect(adjHits).toHaveLength(1);
+    expect(adjHits[0]!.col).toBe(adjacent.indexOf("+14155552671") + 1);
+
+    const appended = "https://github.com/OWNER/REPO/issues/1#issuecomment-1234567890-14155552671";
+    const appHits = findings(appended).filter((f) => f.id === "pii.phone.e164");
+    expect(appHits).toHaveLength(2);
+  });
+
+  test("fails closed when a word prefix is cut off at the 512-character lookback boundary", () => {
+    const owner = "o".repeat(100);
+    const repo = "r".repeat(100);
+    const query = "a".repeat(200);
+    const prefix = `https://github.com/${owner}/${repo}/issues/`;
+    const suffix = `?${query}#issuecomment-`;
+    const num = "1".repeat(512 - prefix.length - suffix.length);
+    const url512 = `${prefix}${num}${suffix}`;
+    expect(url512.length).toBe(512);
+    expect(tierOf("not" + url512 + "14155552671", "pii.phone.e164")).toBe("MEDIUM");
+    const url511 = `${prefix}${num.slice(1)}${suffix}`;
+    expect(url511.length).toBe(511);
+    expect(findings("   " + url511 + "1234567890").map((f) => f.id)).not.toContain("pii.phone.e164");
+  });
 });

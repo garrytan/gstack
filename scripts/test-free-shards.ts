@@ -77,6 +77,9 @@
  *   bun run scripts/test-free-shards.ts --attribute-home           # name real-home writers: each file alone, private HOME
  *   bun run scripts/test-free-shards.ts --ci-plan plan.json --shards 20
  *   bun run scripts/test-free-shards.ts --ci-run plan.json --shard 1 --result result.json
+ *   bun run scripts/test-free-shards.ts --windows-only --ci-plan plan.json --shards 8 --shard-budget-seconds 720
+ *       # --shards becomes a floor: the Windows plan adds shards, up to twice it, until every
+ *       # shard predicts at most 720 s, and fails past that (GST-3440).
  *   bun run scripts/test-free-shards.ts --ci-plan plan.json --shards 20 --shard-jobs 2
  *       # the plan stores a per-shard k: min(k, the shard's files that may run in parallel),
  *       # kept only when above 1, so the exclusive TREE_MUTATING shard stays one child.
@@ -88,7 +91,7 @@
  *       # GSTACK_FREE_JOBS sets the local full-suite process count and never changes --ci-run.
  *   bun run scripts/test-free-shards.ts --ci-run plan.json --shard 1 --result result.json --junit-dir junit/
  *       # also keep each child's bun JUnit report (every sub-shard and the flaky retry) in junit/;
- *       # CI uploads them to Trunk Flaky Tests for detection only. Verdicts never read them.
+ *       # optional caller-requested XML output. Verdicts never read them.
  *   bun run scripts/test-free-shards.ts --ci-verify plan.json --results results/
  */
 
@@ -382,6 +385,23 @@ export function loadFreeTestDurations(rootDir = ROOT): Record<string, number> | 
   return Object.keys(seed.durations).length === 0 ? null : seed.durations;
 }
 
+export const WINDOWS_FREE_TEST_DURATIONS_FILE = 'scripts/free-test-durations-windows.json';
+
+/**
+ * Windows plans pack by Windows-recorded time. A file the Windows seed lacks
+ * falls back to its Linux time instead of the Windows 99th percentile (161 s),
+ * which once packed 27 such files as phantom load and left one shard with
+ * 946 s of real Windows work against a 900 s job (GST-3440).
+ */
+export function loadWindowsFreeTestDurations(rootDir = ROOT): Record<string, number> {
+  const read = (file: string) => {
+    const seed = readDurationSeed(path.join(rootDir, file), FREE_LANE_POLICY.acceptsSeedDuration);
+    if (seed.status === 'corrupt') console.error(`[test:free] WARNING: corrupt durations seed ${file} (${seed.error.message})`);
+    return seed.status === 'ok' ? seed.durations : {};
+  };
+  return { ...read(FREE_TEST_DURATIONS_FILE), ...read(WINDOWS_FREE_TEST_DURATIONS_FILE) };
+}
+
 export interface PackedShards {
   shards: string[][];
   /** Predicted total per shard, aligned with `shards` — feeds walls + logs. */
@@ -491,6 +511,20 @@ export function createFreeCiPlan(files: string[], count: number, durations: Reco
   });
   const body = { version: 1 as const, revision, shards };
   return { ...body, id: planDigest(body) };
+}
+
+/**
+ * The Windows plan with the fewest shards, from `minimum` up to twice it, whose
+ * every shard predicts at most `budgetMs` (--shard-budget-seconds). Needing more
+ * than that means a stale Windows seed, so the plan fails instead of growing further.
+ */
+export function createWindowsCiPlan(files: string[], minimum: number, budgetMs: number, durations: Record<string, number>, revision: string, shardJobs = 1): FreeCiPlan {
+  for (let count = minimum; count <= minimum * 2; count += 1) {
+    const plan = createFreeCiPlan(files, count, durations, revision, shardJobs);
+    if (plan.shards.every(shard => shard.predictedMs <= budgetMs)) return plan;
+  }
+  throw new Error(`No Windows plan of ${minimum} to ${minimum * 2} shards keeps every shard within ${budgetMs / 1000} s.`
+    + ` Refresh ${WINDOWS_FREE_TEST_DURATIONS_FILE} with a record_durations dispatch of windows-free-tests.yml.`);
 }
 
 /**
@@ -629,6 +663,8 @@ type CliOptions = {
   shardJobs?: number;
   /** Set only by --job-setup-seconds (with --ci-plan): the matrix then carries each shard's job timeout. */
   jobSetupSeconds?: number;
+  /** Set only by --shard-budget-seconds (with --windows-only --ci-plan): --shards is then a floor. */
+  shardBudgetSeconds?: number;
 };
 
 export function parseCliOptions(argv: string[]): CliOptions {
@@ -646,6 +682,7 @@ export function parseCliOptions(argv: string[]): CliOptions {
   let jobs: number | undefined;
   let shardJobs: number | undefined;
   let jobSetupSeconds: number | undefined;
+  let shardBudgetSeconds: number | undefined;
   let junitDir: string | undefined;
   const paths: Record<'ciPlan' | 'ciRun' | 'ciVerify' | 'result' | 'results' | 'filesFrom', string | null> = {
     ciPlan: null, ciRun: null, ciVerify: null, result: null, results: null, filesFrom: null,
@@ -682,6 +719,11 @@ export function parseCliOptions(argv: string[]): CliOptions {
       jobSetupSeconds = /^\d+$/.test(value) ? Number(value) : NaN;
       if (!(jobSetupSeconds > 0 && jobSetupSeconds <= 3600)) throw new Error('--job-setup-seconds needs a whole number of seconds from 1 to 3600');
     },
+    '--shard-budget-seconds': (next) => {
+      const value = next() ?? '';
+      shardBudgetSeconds = /^\d+$/.test(value) ? Number(value) : NaN;
+      if (!(shardBudgetSeconds > 0 && shardBudgetSeconds <= 21600)) throw new Error('--shard-budget-seconds needs a whole number of seconds from 1 to 21600');
+    },
     '--shards': (next) => {
       const value = next();
       if (!value) throw new Error('Missing value for --shards');
@@ -705,12 +747,13 @@ export function parseCliOptions(argv: string[]): CliOptions {
   if (ciModes > 1 || (ciModes && (quick || listOnly || dryRun || recordDurations || attributeHome))) throw new Error('CI modes cannot be combined with other selection modes');
   if (paths.ciRun && (shardIndex === null || !paths.result)) throw new Error('--ci-run requires --shard and --result');
   if (paths.ciVerify && !paths.results) throw new Error('--ci-verify requires --results');
-  if (junitDir !== undefined && !paths.ciRun) throw new Error('--junit-dir applies only to --ci-run');
+  if (junitDir !== undefined && !paths.ciRun && !quick) throw new Error('--junit-dir applies only to --ci-run or --quick');
   if (jobs !== undefined && !paths.ciRun) rejectJobsWithoutCiRun();
   if (shardJobs !== undefined && !paths.ciPlan) rejectShardJobsWithoutCiPlan();
   if (jobSetupSeconds !== undefined && !paths.ciPlan) throw new Error('--job-setup-seconds applies only to --ci-plan');
+  if (shardBudgetSeconds !== undefined && !(paths.ciPlan && windowsOnly)) throw new Error('--shard-budget-seconds applies only to --windows-only --ci-plan');
   if (quick && (recordDurations || windowsOnly || shardIndex !== null)) throw new Error('--quick cannot change recording, Windows or shard selection');
-  return { dryRun, listOnly, recordDurations, windowsOnly, verbose, shardCount, shardIndex, wallTimeoutMs, wallTimeoutExplicit, quick, attributeHome, ...paths, ...(jobs === undefined ? {} : { jobs }), ...(shardJobs === undefined ? {} : { shardJobs }), ...(jobSetupSeconds === undefined ? {} : { jobSetupSeconds }), ...(junitDir === undefined ? {} : { junitDir }) };
+  return { dryRun, listOnly, recordDurations, windowsOnly, verbose, shardCount, shardIndex, wallTimeoutMs, wallTimeoutExplicit, quick, attributeHome, ...paths, ...(jobs === undefined ? {} : { jobs }), ...(shardJobs === undefined ? {} : { shardJobs }), ...(jobSetupSeconds === undefined ? {} : { jobSetupSeconds }), ...(shardBudgetSeconds === undefined ? {} : { shardBudgetSeconds }), ...(junitDir === undefined ? {} : { junitDir }) };
 }
 
 const describeLines = (lines: string[]) => `${lines.slice(0, 5).join(', ')}${lines.length > 5 ? ` (+${lines.length - 5} more)` : ''}`;
@@ -1230,75 +1273,53 @@ const EPILOGUE_WORD: Record<FreeShardStatus, string> = {
 function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
   class BrowserCleanupError extends Error {}
   class CaptureStopped extends Error {}
+  class ProcessExited extends Error {}
   type Identity = { pid: number; parent: number; start: string; daemon: number; root: boolean };
-  type Capture = { abort: AbortController; deadline: number; probes: Set<Promise<unknown>>; records?: [string, string] };
-  const identities = new Map<number, Identity>();
-  const nativeStarts = new Map<string, string>();
-  const interrupted = new Set<string>();
-  const errors = new Set<string>();
+  type Capture = { abort: AbortController; deadline: number; probes: Set<Promise<unknown>>; killed: Set<string>; records?: [string, string] };
+  const identities = new Map<number, Identity>(), nativeStarts = new Map<string, string>(), interrupted = new Set<string>(), errors = new Set<string>();
   const stateFile = env.BROWSE_STATE_FILE!;
-  let stopping = false;
-  let ready = true;
-  let closed = false;
-  let forced = false;
-  let cancellation = false;
-  let deadline = Infinity;
-  let forceAt = Infinity;
-  let active: Capture | null = null;
-  let pending: Promise<void> | null = null;
-  let observed = false;
-  let alive = true;
-
+  let stopping = false, ready = true, closed = false, forced = false, cancellation = false, observed = false, alive = true, treeCaptured = false, fatal = false, incompleteTree = false;
+  let deadline = Infinity, forceAt = Infinity, active: Capture | null = null, pending: Promise<void> | null = null, probeSlots = 0;
+  const probeWait: Array<() => void> = [];
   const check = (capture: Capture) => {
     if (closed || capture.abort.signal.aborted || active !== capture || (!forced && performance.now() >= forceAt)) throw new CaptureStopped();
     if (performance.now() >= Math.min(capture.deadline, deadline)) throw new BrowserCleanupError('browser ownership deadline exceeded');
   };
   const probe = async (capture: Capture, command: string, args: string[], timeout: number) => {
     check(capture);
+    while (probeSlots >= 16) {
+      await new Promise<void>(resolve => {
+        const wake = () => { capture.abort.signal.removeEventListener('abort', wake); const i = probeWait.indexOf(wake); if (i >= 0) probeWait.splice(i, 1); resolve(); };
+        capture.abort.signal.addEventListener('abort', wake, { once: true }); probeWait.push(wake);
+      });
+      check(capture);
+    }
     const remaining = Math.min(timeout, capture.deadline - performance.now() - 100, deadline - performance.now() - 100);
     if (remaining <= 0) throw new BrowserCleanupError('browser ownership deadline exceeded');
+    probeSlots++;
     const task = new Promise<{ status: number | null; stdout: string }>((resolve, reject) => {
       const child = spawn(command, args, { detached: true, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
-      let output = '';
-      let failed = false;
-      let done = false;
-      let reaper: ReturnType<typeof setTimeout> | undefined;
+      let output = '', failed = false, done = false, reaper: ReturnType<typeof setTimeout> | undefined;
       const finish = (status: number | null) => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        clearTimeout(reaper);
-        capture.abort.signal.removeEventListener('abort', stop);
-        child.stdout?.destroy();
-        child.unref();
+        if (done) return; done = true; clearTimeout(timer); clearTimeout(reaper);
+        capture.abort.signal.removeEventListener('abort', stop); child.stdout?.destroy(); child.unref();
         if (failed) reject(new BrowserCleanupError('browser identity probe did not complete'));
         else resolve({ status, stdout: output });
       };
-      const stop = () => {
-        if (done || failed) return;
-        failed = true;
-        killProcessGroup(child, 'SIGKILL');
-        reaper = setTimeout(() => finish(null), 100);
-      };
+      const stop = () => { if (done || failed) return; failed = true; clearTimeout(timer); killProcessGroup(child, 'SIGKILL'); reaper = setTimeout(() => finish(null), 100); };
       const timer = setTimeout(() => { if (!closed) errors.add('browser identity probe did not complete'); stop(); }, Math.max(1, Math.min(remaining, forced ? Infinity : forceAt - performance.now())));
       capture.abort.signal.addEventListener('abort', stop, { once: true });
       child.once('error', () => { failed = true; finish(null); });
       child.once('close', finish);
-      child.stdout?.on('data', chunk => {
-        output += chunk.toString();
-        if (output.length > 65536) stop();
-      });
+      child.stdout?.on('data', chunk => { output += chunk.toString(); if (output.length > 65536) stop(); });
     });
     capture.probes.add(task);
-    try {
-      const result = await task;
-      check(capture);
-      return result;
-    } finally { capture.probes.delete(task); }
+    try { const result = await task; check(capture); return result; }
+    finally { capture.probes.delete(task); probeSlots--; probeWait.shift()?.(); }
   };
 
   const failure = (error: unknown) => {
-    if (error instanceof CaptureStopped) return;
+    if (error instanceof CaptureStopped || error instanceof ProcessExited) return;
     const code = (error as NodeJS.ErrnoException)?.code;
     const file = (error as NodeJS.ErrnoException & { path?: string })?.path;
     const pid = typeof file === 'string' ? /^\/proc\/(\d+)\//.exec(file)?.[1] : undefined;
@@ -1306,19 +1327,22 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
     errors.add(error instanceof BrowserCleanupError ? error.message : 'browser ownership unavailable');
   };
 
-  const inspectLinux = (pid: number): Omit<Identity, 'daemon' | 'root'> | null => {
+  const LINUX_PF_EXITING = 0x4;
+  type Inspected = Omit<Identity, 'daemon' | 'root'> & { exiting?: boolean };
+  const inspectLinux = (pid: number): Inspected | null => {
     try {
       const raw = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
       const fields = raw.slice(raw.lastIndexOf(') ') + 2).trim().split(/\s+/);
       if (!/^\d+$/.test(fields[19] ?? '')) throw new BrowserCleanupError('process start identity unavailable');
+      const flags = /^\d+$/.test(fields[6] ?? '') ? Number(fields[6]) : 0;
       return fields[0] === 'Z' || fields[0] === 'X' ? null
-        : { pid, parent: Number(fields[1]), start: fields[19] };
+        : { pid, parent: Number(fields[1]), start: fields[19], exiting: (flags & LINUX_PF_EXITING) !== 0 };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT' || (error as NodeJS.ErrnoException).code === 'ESRCH') return null;
       throw error;
     }
   };
-  const inspect = async (capture: Capture, pid: number): Promise<Omit<Identity, 'daemon' | 'root'> | null> => {
+  const inspect = async (capture: Capture, pid: number): Promise<Inspected | null> => {
     check(capture);
     if (!Number.isSafeInteger(pid) || pid <= 1) throw new BrowserCleanupError('invalid process identity');
     if (process.platform === 'linux') return inspectLinux(pid);
@@ -1372,10 +1396,11 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
     const key = `${identity.pid}:${identity.start}`;
     const recorded = nativeStarts.get(key);
     if (recorded) return recorded;
-    if (!await live(capture, identity)) throw new BrowserCleanupError('process exited before its native identity was captured');
+    if (!await live(capture, identity)) throw new ProcessExited('process exited before its native identity was captured');
     const result = await probe(capture, 'ps', ['-p', String(identity.pid), '-o', 'lstart='], 2000);
     const value = result.status === 0 ? result.stdout.trim().replace(/\s+/g, ' ') : '';
-    if (!value || !await live(capture, identity)) throw new BrowserCleanupError('native process identity unavailable');
+    if (!await live(capture, identity)) throw new ProcessExited('process exited during its native identity probe');
+    if (!value) throw new BrowserCleanupError('native process identity unavailable');
     check(capture);
     nativeStarts.set(key, value);
     return value;
@@ -1384,26 +1409,42 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
     check(capture);
     const previous = identities.get(identity.pid);
     if (previous && previous.start !== identity.start) throw new BrowserCleanupError('captured process identity was replaced');
+    if (stopping && !previous) treeCaptured = false;
     identities.set(identity.pid, identity);
   };
-  const descendants = async (capture: Capture, parent: Identity, visited: Set<number>): Promise<void> => {
+  const retryableStop = (error: unknown) => error instanceof CaptureStopped || (error instanceof BrowserCleanupError && error.message === 'browser identity probe did not complete');
+  const descendants = async (capture: Capture, parent: Identity, visited: Set<number>, parallel = false): Promise<void> => {
     check(capture);
     if (visited.has(parent.pid)) return;
     visited.add(parent.pid);
     if (visited.size > 256) throw new BrowserCleanupError('owned browser process limit exceeded');
-    if (!await live(capture, parent)) return;
+    if (!parallel && !await live(capture, parent)) return;
     let children: number[];
     if (process.platform === 'linux') {
-      try {
-        children = fs.readFileSync(`/proc/${parent.pid}/task/${parent.pid}/children`, 'utf8').trim().split(/\s+/).filter(Boolean).map(Number);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
-        throw error;
-      }
+      try { children = fs.readFileSync(`/proc/${parent.pid}/task/${parent.pid}/children`, 'utf8').trim().split(/\s+/).filter(Boolean).map(Number); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
     } else {
       const result = await probe(capture, 'pgrep', ['-P', String(parent.pid)], 500);
       if (result.status !== 0 && result.status !== 1) throw new BrowserCleanupError('owned child identities unavailable');
       children = result.stdout.trim().split(/\s+/).filter(Boolean).map(Number);
+    }
+    if (parallel) {
+      const unseen = [...new Set(children)].filter(pid => !visited.has(pid));
+      const cap = Math.max(0, 257 - visited.size), overflow = unseen.length > cap;
+      if (overflow) incompleteTree = true;
+      const inspected = await Promise.allSettled((overflow ? unseen.slice(0, cap) : unseen).map(pid => inspect(capture, pid)));
+      check(capture);
+      let firstErr = inspected.find((r): r is PromiseRejectedResult => r.status === 'rejected')?.reason; if (firstErr) incompleteTree = true;
+      const next = inspected.flatMap(r => r.status === 'fulfilled' && r.value && r.value.parent === parent.pid ? [{ ...r.value, daemon: parent.daemon, root: false }] : []);
+      if (next.length && await live(capture, parent)) {
+        for (const identity of next) remember(capture, identity);
+        const rec = await Promise.allSettled(next.map(identity => descendants(capture, identity, visited, true)));
+        firstErr ??= rec.find((r): r is PromiseRejectedResult => r.status === 'rejected')?.reason;
+      }
+      if (firstErr) { incompleteTree = true; throw firstErr; }
+      if (overflow) throw new BrowserCleanupError('owned browser process limit exceeded');
+      if (!parent.root) await signalOne(capture, parent, true);
+      return;
     }
     for (const pid of children) {
       const child = await inspect(capture, pid);
@@ -1413,9 +1454,10 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
       await descendants(capture, identity, visited);
     }
   };
-  const capture = async (operation: Capture) => {
-    check(operation);
-    ready = true;
+  const capture = async (operation: Capture, treeOnly = false) => {
+    const inStopping = stopping; check(operation);
+    if (inStopping) incompleteTree = false;
+    if (!treeOnly) ready = true;
     if (process.platform === 'win32') return;
     try {
       if (fs.realpathSync(stateDir) !== stateDir) throw new BrowserCleanupError('shard directory was replaced');
@@ -1423,11 +1465,17 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
       if (fs.existsSync(directory) && (!fs.lstatSync(directory).isDirectory()
         || fs.lstatSync(directory).isSymbolicLink())) throw new BrowserCleanupError('browser directory was replaced');
       const state = record(stateFile);
-      if (state?.pid !== undefined) {
+      if (state?.pid !== undefined && !(treeOnly && identities.get(state.pid)?.root)) {
         const current = await inspect(operation, state.pid);
         if (current) {
           if (!await bound(operation, current.pid)) {
-            if (!await inspect(operation, current.pid)) return;
+            const after = await inspect(operation, current.pid);
+            const known = identities.get(current.pid);
+            if (!after || (known?.root && known.start === current.start && after.start === current.start && after.exiting)) {
+              if (!after && inStopping) treeCaptured = true;
+              ready = false;
+              return;
+            }
             throw new BrowserCleanupError('daemon is not bound to this shard');
           }
           remember(operation, { ...current, daemon: current.pid, root: true });
@@ -1435,7 +1483,22 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
           throw new BrowserCleanupError('daemon exited before ownership was captured');
         }
       }
-      for (const identity of identities.values()) if (identity.root) await descendants(operation, identity, new Set());
+      for (const identity of identities.values()) {
+        if (!identity.root) continue;
+        if (treeOnly) {
+          const [isLive, isBound] = await Promise.all([live(operation, identity), bound(operation, identity.pid)]);
+          if (!isLive) continue;
+          if (!isBound) {
+            const after = await inspect(operation, identity.pid); check(operation);
+            if (!after || after.exiting) continue;
+            if (!after.start || after.start !== identity.start) { errors.add('captured process identity was replaced'); continue; }
+            throw new BrowserCleanupError('daemon environment changed before termination');
+          }
+        }
+        await descendants(operation, identity, new Set(), treeOnly);
+      }
+      if (inStopping) treeCaptured = true;
+      if (treeOnly) return;
       const validateChild = async (pid: unknown, start: unknown, daemon: unknown) => {
         check(operation);
         if (!Number.isSafeInteger(pid) || (pid as number) <= 1) throw new BrowserCleanupError('invalid browser child identity');
@@ -1460,97 +1523,129 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
       if (state?.chromiumPid !== undefined) validations.push(validateChild(state.chromiumPid, state.chromiumStartTime, state.pid));
       const results = await Promise.allSettled(validations);
       check(operation);
-      for (const result of results) if (result.status === 'rejected') throw result.reason;
+      const rejected = results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
+      if (rejected.length) throw rejected.find(reason => !(reason instanceof ProcessExited)) ?? rejected[0];
       operation.records = [JSON.stringify(state), JSON.stringify(agent)];
     } catch (error) {
       check(operation);
+      if (inStopping && !retryableStop(error)) fatal = true;
       ready = false;
       failure(error);
     }
   };
-  const signalOwned = async (operation: Capture, force: boolean) => {
-    for (const identity of identities.values()) {
-      if (!force && (!identity.root || !ready || errors.size > 0)) continue;
-      const key = `${identity.pid}:${identity.start}`;
-      if (!force && interrupted.has(key)) continue;
-      try {
-        if (!await live(operation, identity)) continue;
-        if (identity.root && !await bound(operation, identity.pid)) {
-          if (!await live(operation, identity)) continue;
+  const signalOne = async (operation: Capture, identity: Identity, force: boolean) => {
+    if (!force && (!identity.root || !ready || errors.size > 0)) return;
+    const key = `${identity.pid}:${identity.start}`;
+    if (force ? operation.killed.has(key) : interrupted.has(key)) return;
+    try {
+      if (!identity.root && !await live(operation, identity)) return;
+      if (identity.root) {
+        if (!await bound(operation, identity.pid)) {
+          const after = await inspect(operation, identity.pid);
+          check(operation);
+          if (!after) return;
+          if (!after.start || after.start !== identity.start) { errors.add('captured process identity was replaced'); return; }
+          if (after.exiting) return;
           throw new BrowserCleanupError('daemon environment changed before termination');
         }
-        if (!await live(operation, identity)) continue;
-        check(operation);
-        if (!force && (!operation.records || JSON.stringify(record(stateFile)) !== operation.records[0]
-          || JSON.stringify(record(path.join(path.dirname(stateFile), 'terminal-agent-pid'))) !== operation.records[1])) {
-          ready = false;
-          continue;
-        }
-        process.kill(identity.pid, force ? 'SIGKILL' : 'SIGINT');
-        if (!force) interrupted.add(key);
-      } catch (error) {
-        check(operation);
-        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') failure(error);
+        if (!await live(operation, identity)) return;
       }
+      check(operation);
+      if (!force && (!operation.records || JSON.stringify(record(stateFile)) !== operation.records[0]
+        || JSON.stringify(record(path.join(path.dirname(stateFile), 'terminal-agent-pid'))) !== operation.records[1])) {
+        ready = false;
+        return;
+      }
+      process.kill(identity.pid, force ? 'SIGKILL' : 'SIGINT');
+      if (force) operation.killed.add(key); else interrupted.add(key);
+    } catch (error) {
+      check(operation);
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') failure(error);
     }
+  };
+  const signalOwned = async (operation: Capture, force: boolean, includeRoot = true) => {
+    const all = [...identities.values()];
+    if (force) await Promise.all(all.filter(id => !id.root).map(id => signalOne(operation, id, true)));
+    if (includeRoot) for (const identity of all) if (identity.root) await signalOne(operation, identity, force);
   };
   const forceLinux = () => {
     if (process.platform !== 'linux') return;
-    for (const identity of identities.values()) {
+    try {
+      const dir = path.dirname(stateFile);
+      if (fs.realpathSync(stateDir) === stateDir && fs.existsSync(dir) && fs.lstatSync(dir).isDirectory() && !fs.lstatSync(dir).isSymbolicLink()) {
+        const state = record(stateFile);
+        if (state?.pid !== undefined && !identities.has(state.pid)) {
+          const cur = inspectLinux(state.pid);
+          if (cur && boundLinux(cur.pid)) identities.set(cur.pid, { ...cur, daemon: cur.pid, root: true });
+        }
+      }
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') failure(error); }
+    const walk = (parent: Identity, visited: Set<number>) => {
+      if (visited.has(parent.pid)) return;
+      visited.add(parent.pid);
+      if (visited.size > 256) { incompleteTree = true; fatal = true; errors.add('owned browser process limit exceeded'); return; }
+      let kids: number[] = [];
+      try { kids = fs.readFileSync(`/proc/${parent.pid}/task/${parent.pid}/children`, 'utf8').trim().split(/\s+/).filter(Boolean).map(Number); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') failure(error); }
+      for (const pid of kids) {
+        if (visited.has(pid)) continue; if (visited.size >= 256) { incompleteTree = true; fatal = true; errors.add('owned browser process limit exceeded'); return; }
+        const child = inspectLinux(pid);
+        if (!child || child.parent !== parent.pid || inspectLinux(parent.pid)?.start !== parent.start) continue;
+        const id = { ...child, daemon: parent.daemon, root: false };
+        if (!identities.has(pid)) identities.set(pid, id);
+        walk(id, visited);
+      }
+    };
+    for (const id of [...identities.values()]) {
+      if (!id.root) continue;
+      try { const cur = inspectLinux(id.pid); if (cur && cur.start === id.start && boundLinux(id.pid)) walk(id, new Set()); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') failure(error); }
+    }
+    for (const identity of [...identities.values()].sort((a, b) => Number(a.root) - Number(b.root))) {
+      if (identity.root && incompleteTree) continue;
       try {
         const current = inspectLinux(identity.pid);
         if (!current) continue;
         if (current.start !== identity.start) throw new BrowserCleanupError('captured process identity was replaced');
         if (identity.root && !boundLinux(identity.pid)) {
-          if (!inspectLinux(identity.pid)) continue;
+          const after = inspectLinux(identity.pid);
+          if (!after || after.exiting) continue;
+          if (after.start !== identity.start) throw new BrowserCleanupError('captured process identity was replaced');
           throw new BrowserCleanupError('daemon environment changed before termination');
         }
         if (inspectLinux(identity.pid)?.start === identity.start) process.kill(identity.pid, 'SIGKILL');
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') failure(error);
-      }
+      } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') failure(error); }
     }
   };
   const enqueue = () => {
     if (closed || pending || process.platform === 'win32') return;
-    const operation: Capture = { abort: new AbortController(), deadline: Math.min(performance.now() + 10000, deadline), probes: new Set() };
+    const operation: Capture = { abort: new AbortController(), deadline: Math.min(performance.now() + 10000, deadline), probes: new Set(), killed: new Set() };
     active = operation;
     pending = (async () => {
       try {
-        if (!forced) await capture(operation);
+        if (!forced || !treeCaptured) await capture(operation, forced);
         if (stopping) {
-          await signalOwned(operation, forced);
-          let stillAlive = false;
-          for (const identity of identities.values()) if (await live(operation, identity)) stillAlive = true;
+          if (!forced || treeCaptured || fatal) await signalOwned(operation, forced, !forced || treeCaptured || !incompleteTree);
+          else if (performance.now() >= deadline - 1000) await signalOwned(operation, true, false);
+          const stillAlive = (await Promise.all([...identities.values()].map(identity => live(operation, identity)))).some(Boolean);
           check(operation);
-          alive = stillAlive;
+          alive = stillAlive || (!treeCaptured && !fatal);
           observed = true;
         }
-      } catch (error) {
-        if (!closed && !operation.abort.signal.aborted) failure(error);
-      } finally {
-        operation.abort.abort();
-        await Promise.allSettled([...operation.probes]);
-        if (active === operation) active = null;
-      }
+      } catch (error) { if (!closed && !operation.abort.signal.aborted) failure(error); }
+      finally { operation.abort.abort(); await Promise.allSettled([...operation.probes]); if (active === operation) active = null; }
     })().finally(() => { pending = null; });
   };
   const signal = (force: boolean) => {
     if (closed) return;
     if (!cancellation) {
-      cancellation = true;
-      stopping = true;
-      deadline = Math.min(deadline, performance.now() + 5500);
+      cancellation = true; stopping = true;
+      deadline = Math.min(deadline, performance.now() + 5800);
       forceAt = Math.min(forceAt, performance.now() + 5000);
       active?.abort.abort();
     }
-    if (force) {
-      forced = true;
-      active?.abort.abort();
-      forceLinux();
-    }
-    if (pending) void pending.then(enqueue);
-    else enqueue();
+    if (force) { if (!forced) { forced = true; treeCaptured = false; } active?.abort.abort(); forceLinux(); }
+    if (pending) void pending.then(enqueue); else enqueue();
   };
   const timer = setInterval(enqueue, process.platform === 'darwin' ? 1000 : 250);
   timer.unref();
@@ -1565,20 +1660,14 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
       active?.abort.abort();
       try {
         while (true) {
-          if (performance.now() >= deadline) {
-            errors.add('owned browser settlement deadline exceeded');
-            break;
-          }
-          if (!forced && performance.now() >= forceAt) {
-            forced = true;
-            active?.abort.abort();
-            forceLinux();
-          }
+          if (performance.now() >= deadline) { errors.add('owned browser settlement deadline exceeded'); break; }
+          if (!forced && performance.now() >= forceAt) { forced = true; treeCaptured = false; active?.abort.abort(); forceLinux(); }
           if (pending) await pending;
           enqueue();
           if (pending) await pending;
           if (observed && !alive) break;
-          await new Promise(resolve => setTimeout(resolve, Math.min(50, Math.max(0, deadline - performance.now()))));
+          const nextBound = forced ? deadline : Math.min(forceAt, deadline);
+          await new Promise(resolve => setTimeout(resolve, Math.min(forced ? 10 : 50, Math.max(0, nextBound - performance.now()))));
         }
       } catch {
         errors.add('owned browser settlement could not be verified');
@@ -2047,14 +2136,22 @@ async function main(): Promise<number> {
       fs.renameSync(temporary, file);
     };
     if (options.ciPlan) {
-      const durations = loadFreeTestDurations() ?? {};
+      const durations = curation ? loadWindowsFreeTestDurations() : loadFreeTestDurations() ?? {};
       if (curation) {
         const line = windowsCurationLine(curation);
         console.error(`[test:free] ${line}`);
         appendStepSummary(line);
       }
       warnUnseededFreeFiles(ciFiles, durations);
-      const plan = createFreeCiPlan(ciFiles, options.shardCount, durations, revision, options.shardJobs, options.jobSetupSeconds);
+      const budgetSeconds = options.shardBudgetSeconds;
+      const plan = budgetSeconds !== undefined
+        ? createWindowsCiPlan(ciFiles, options.shardCount, budgetSeconds * 1000, durations, revision, options.shardJobs)
+        : createFreeCiPlan(ciFiles, options.shardCount, durations, revision, options.shardJobs, options.jobSetupSeconds);
+      if (budgetSeconds !== undefined) {
+        const line = `Windows plan: ${plan.shards.length} shards, heaviest ${Math.round(Math.max(...plan.shards.map(shard => shard.predictedMs)) / 1000)} s of a ${budgetSeconds} s budget`;
+        console.error(`[test:free] ${line}`);
+        appendStepSummary(line);
+      }
       validateFreeCiPlan(plan, ciFiles, revision);
       const matrix = ciPlanMatrix(plan, options.jobSetupSeconds);
       if ('include' in matrix) {
@@ -2206,6 +2303,7 @@ async function main(): Promise<number> {
         ? wallTimeoutForPackedShard(packed.predictedMs[index], options.wallTimeoutMs, shardFiles.length)
         : shardTimeout(shardFiles.length),
       verbose: options.verbose,
+      ...(options.junitDir ? { junitDir: options.junitDir } : {}),
     })),
   );
   const homeChange = phaseHome.verify();
@@ -2216,6 +2314,7 @@ async function main(): Promise<number> {
     const exclusiveOutcome = await runFreeShard(exclusive, totalShards, totalShards, {
       wallTimeoutMs: shardTimeout(exclusive.length),
       verbose: options.verbose,
+      ...(options.junitDir ? { junitDir: options.junitDir } : {}),
     });
     if (exclusiveOutcome.status !== 'passed') {
       // Fixture safety rests on each test restoring default state itself; a

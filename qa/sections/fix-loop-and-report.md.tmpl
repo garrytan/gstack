@@ -1,0 +1,90 @@
+## Standalone QA Context, Fix-Loop Rules & Reporting Details
+
+Load this section for standalone `/qa` context lookups (prior learnings, test plans, Brain Context), Phase 7 component learning refresh, Phase 8 regression-test authoring bar, and Phase 10–11 reporting and learnings capture.
+
+{{GBRAIN_CONTEXT_LOAD}}
+
+{{LEARNINGS_SEARCH:query=qa testing bug regression flake fixture}}
+
+### Test Plan Context
+
+Prefer the richer of recent project test plans and plans in conversation over git diff:
+
+1. **Project-scoped test plans:** Find the latest for this repo:
+   ```bash
+   GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
+   setopt +o nomatch 2>/dev/null || true  # zsh compat
+   {{SLUG_EVAL}}
+   ls -t "$GSTACK_STATE_ROOT"/projects/$SLUG/*-test-plan-*.md 2>/dev/null | head -1
+   ```
+2. **Conversation context:** Prior `/plan-eng-review` or `/plan-ceo-review` test plans.
+3. Fall back to git diff only if neither exists.
+
+### Report Artifacts Directory Setup
+
+Resolve any supplied prior report and baseline paths before writing. Select the output override or `.gstack/qa-reports`. Create that directory if absent. Use the directory as `REPORT_DIR` only when it is empty; otherwise choose a fresh owned run subdirectory `run-YYYYMMDDTHHMMSSZ` in UTC, adding a suffix on collision. Keep all local evidence there. Never overwrite previous reports, baselines, screenshots or exploration notes. A caller's fixed artifact paths and permissions take precedence; if preserving them safely is impossible, report the output blocker rather than expanding write authority.
+
+### Refresh learnings for the component/page where the bug lives
+
+Before the fix loop, search again for the buggy component/page. Use ONE noun containing
+only letters, digits or hyphens (e.g., `checkout-button`, `payment`), never a path,
+quotes, whitespace or other punctuation; simplify to an alphanumeric stem if needed.
+
+```bash
+{ _LE=$(~/.claude/skills/gstack/bin/gstack-learnings-search --query "<your-keyword>" --limit 5 2>&1 >&3 3>&-); _LR=$?; } 3>&1
+[ "$_LR" = 0 ] || { _LE=${_LE%%$'\n'*}; echo "LEARNINGS: unavailable (${_LE:-exit $_LR})"; }
+```
+
+Name an applicable learning in one sentence, or continue if none applies.
+
+### Regression Test Authoring Bar (8a.5)
+
+{{TEST_VALUE_BAR:qa}}
+
+Extend an existing table or fixture when one covers the boundary; never add a production
+seam for the test. Match 2-3 nearby tests' naming, imports, assertions and fixtures, and detect the command that runs them. Reproduce the failure
+in a new native test. Run its detected command before repair; prove the defect caused its
+failure, not a bad fixture, import or service. Attribute it in the language's comment syntax:
+
+```text
+// Regression: ISSUE-NNN — short defect description
+// Found by /qa on YYYY-MM-DD
+// Report: .gstack/qa-reports/qa-report-{target}-{date}.md
+```
+
+A clear, healthy uncovered contract may gain a passing test without product edits.
+Apply the shared exploratory section's native unit/integration/E2E rules.
+CSS-only defects may use browser evidence. Missing infrastructure stays coverage debt.
+Use the component's name and native extension in auto-incrementing `{name}.regression-N.test.{ext}`.
+Set N to max number + 1, starting at 1; never replace an existing file.
+Keep valid red regressions; narrowly correct a proved fixture/test error or report the unresolved bug.
+
+### Commit Template (8d)
+
+```bash
+git add <only-verified-source-and-regression-files>
+git commit -m "fix(qa): ISSUE-NNN — short description"
+```
+
+### Project Context Outcome Report (Phase 10)
+
+```bash
+{{SLUG_SETUP}}
+```
+Write to `<PROJECT_DIR>/{user}-{branch}-test-outcome-{datetime}.md` (`PROJECT_DIR` printed above)
+from `git config user.name`, `git branch --show-current` (else `unknown-user`, `detached`;
+non-alphanumerics → `-`) and UTC `YYYYMMDDTHHMMSSZ`.
+
+**Summary:** total issues, verified/best-effort/reverted fixes and deferred issues.
+For browser coverage include the score delta. For functional coverage include
+passing/failing/blocked/not-run contracts, permanent regressions and remaining risks,
+never a score. Keep mixed results separate.
+
+**PR Summary:** one line, "QA found N issues, fixed M, health score X → Y."
+Functional targets: contract outcomes, not a score.
+
+---
+
+{{LEARNINGS_LOG}}
+
+{{GBRAIN_SAVE_RESULTS}}

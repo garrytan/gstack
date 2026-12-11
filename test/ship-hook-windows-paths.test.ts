@@ -17,7 +17,7 @@ import { spawnSync } from 'node:child_process';
 const ROOT = resolve(import.meta.dir, '..');
 const HELPERS = join(ROOT, 'bin');
 const posix = (value: string) => value.replace(/\\/g, '/');
-const template = readFileSync(join(ROOT, 'ship/SKILL.md.tmpl'), 'utf8');
+const template = readFileSync(join(ROOT, 'ship/sections/verify-and-push.md.tmpl'), 'utf8');
 const block = template.match(/```bash\n(_REDACT_PREPUSH=[\s\S]*?)```/)![1];
 const installed = '~/.claude/skills/gstack/bin/';
 const guard = block

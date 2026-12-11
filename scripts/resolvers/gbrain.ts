@@ -47,7 +47,6 @@ const skillSaveMap: Record<string, SkillSaveMeta> = {
   'plan-devex-review':    { slugPrefix: 'devex-reviews',   title: 'Devex Review',    tag: 'devex-review' },
   'retro':                { slugPrefix: 'retros',          title: 'Retro',           tag: 'retro' },
   'ship':                 { slugPrefix: 'releases',        title: 'Release',         tag: 'release' },
-  'cso':                  { slugPrefix: 'security-audits', title: 'Security Audit',  tag: 'security-audit' },
   'design-consultation':  { slugPrefix: 'design-systems',  title: 'Design System',   tag: 'design-system' },
 };
 
@@ -98,7 +97,7 @@ repo root, write the page into the printed file with your file-write tool
 then the output in markdown), then:
 
 \`\`\`bash
-gbrain put "${meta.slugPrefix}/<feature-slug>" < "<page-file>" && rm -f "<page-file>"
+gbrain put "${meta.slugPrefix}/<feature-slug>" < "<page-file>" && rm "<page-file>"
 \`\`\`
 
 Read the saved page back before claiming persistence. Then create stub pages for
@@ -174,7 +173,7 @@ SLUG=$(${binDir}/gstack-slug --get SLUG 2>/dev/null) || true
 ${loadLines}
 } > /tmp/.gstack-brain-context-$$.md 2>/dev/null
 [ -s /tmp/.gstack-brain-context-$$.md ] && cat /tmp/.gstack-brain-context-$$.md
-rm -f /tmp/.gstack-brain-context-$$.md 2>/dev/null || true
+rm /tmp/.gstack-brain-context-$$.md 2>/dev/null || true
 \`\`\`
 
 **How to use this context:**

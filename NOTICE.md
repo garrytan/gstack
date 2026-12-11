@@ -146,7 +146,7 @@ design red flags in Section 1 of `plan-eng-review/sections/review-sections.md.tm
 `SKILL.md` / `sections/*.md` files. Each section names its source in a first-line comment.
 Written in gstack's words; no sentence is copied, so no license text is carried.
 
-Also ideas, not text, from `pstack/skills/principle-*`, `poteto-mode` and its eval playbook: ETHOS.md principles 5 to 8, the observable-questions rule in `plan-tune/SKILL.md.tmpl` and `docs/proactive.md`, the blinding rules in `eval-plan/SKILL.md.tmpl` and `docs/TESTING_INTERNALS.md`, and the limiter sentence in AGENTS.md step 4 (GSTA-124).
+Also ideas, not text, from `pstack/skills/principle-*`, `poteto-mode` and its eval playbook: ETHOS.md principles 5 to 8 (and principle 10's "subtract before you add" alignment with `principle-subtract-before-you-add`), the observable-questions rule in `plan-tune/SKILL.md.tmpl` and `docs/proactive.md`, the blinding rules in `eval-plan/SKILL.md.tmpl` and `docs/TESTING_INTERNALS.md`, and the limiter sentence in AGENTS.md step 4 (GSTA-124).
 
 ## pstack, ported scripts — Copyright (c) 2026 Lauren Tan — MIT License
 
@@ -174,3 +174,48 @@ regular expression decides (the "not just X, but Y" shape, the mid-sentence colo
 bold label that restates its line, arrows and dropped articles) are written in gstack's
 words, scoped to the CHANGELOG entry and PR body /ship writes, and report-only elsewhere.
 No sentence is copied, so no license text is carried; this entry is a courtesy.
+
+## ibelick/skills — Copyright (c) 2026 Julien Thibeaut — MIT License
+
+https://github.com/ibelick/skills (pinned commit aa3806d9). License text:
+`licenses/MIT-ibelick.txt`. Clean-room TypeScript ports written in gstack's voice
+and wired into gstack's browser and design tooling; each ported module names its
+source in its header.
+
+Derived, modified:
+
+- `lib/design-measure.ts`, `lib/design-measure-image.ts`, `lib/design-measure-digest.ts`,
+  `lib/design-measure-scripts.ts`, `lib/design-measure-site.ts`, and `bin/gstack-design-measure.ts`: clean-room port of
+  `skills/extract-taste/measure.mjs` (character-weighted typography and ink digests,
+  area-weighted fills, used vs unused `@keyframes`, `:root` CSS variables, rest-vs-hover
+  state captures, canvas/video/iframe blind-spot reporting, sRGB k-means palette extraction,
+  labelled pixel grid, nearest-neighbor crop, and 3x3 mean RGB eyedropper), driving gstack's
+  existing browser layer (`lib/aside-render.ts`) and `sharp` instead of a separate browser finder.
+- `lib/design-measure-check.ts` and `bin/gstack-design-measure.ts check`: clean-room deterministic
+  fidelity and specimen-hygiene checker comparing generated HTML/CSS specimens or `DESIGN.md`
+  against measured `digest.json` / `palette.json` outputs via CIEDE2000 Delta-E, font family,
+  spacing, and border-radius coverage.
+- `design/assets/taste-canvas.js` and `design-taste/SKILL.md.tmpl`: clean-room zero-dependency
+  Shadow-DOM pan/zoom specimen canvas runtime (skyline packing, click-to-copy tokens, WCAG
+  contrast badges, live type scale, and hover/focus specimen viewer) and opt-in `/design-taste`
+  skill workflow.
+- `scripts/resolvers/design.ts` (Phase 2 extraction), `design-consultation/SKILL.md.tmpl`, and
+  `design-shotgun/SKILL.md.tmpl`: invoke `gstack-design-measure.ts` and `taste-canvas.js` for
+  quantitative measurement and reference-taste extraction.
+- Sibling clean-room ports from `ibelick/skills` (`fixing-metadata`, `fixing-accessibility`,
+  `fixing-motion-performance`, `create-design-md`) share `licenses/MIT-ibelick.txt`.
+
+## Agent prose billing inspiration — Lauren Tan & Dan McAteer — MIT License
+
+- https://github.com/cursor/plugins (`pstack/skills/no-prose/SKILL.md` and
+  `pstack/skills/poteto-mode/playbooks/eval.md` at `aa9d1dfec8a1`, Copyright (c) 2026
+  Lauren Tan, MIT License).
+- https://github.com/DannyMac180/skills (`earn-your-tokens` at `cde7c20d`,
+  Copyright (c) 2026 Dan McAteer, MIT License).
+
+Ideas, not text: `bin/gstack-prose-bill`, `lib/agent-prose-bill.ts`,
+`lib/agent-prose-bill-checks.ts`, and `lib/agent-prose-bill-diff.ts` are clean-room
+TypeScript implementations inspired by auditing unstructured agent-facing repo prose
+(including optional ADR/architecture docs) and protecting on-demand skills from
+single-task pruning. Zero prose or code is copied verbatim, so no license text is
+carried; this entry is a courtesy.

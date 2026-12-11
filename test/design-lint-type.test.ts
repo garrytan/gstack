@@ -210,4 +210,58 @@ describe('design-lint type: third review cycle', () => {
     const word = lintPage(page('', '<h2>Fast <em>and</em> safe</h2>'));
     expect(byRule(word.findings, 'italic-word-in-heading').map((f) => f.grade)).toEqual(['blocks']);
   });
+
+  test('wide-tracking exempts untracked structured SKUs, datum/channel tags, and short mono badges while blocking wide-tracked prose and tracked eyebrows', () => {
+    const cleanIdentifiers = lintPage(page(
+      `:root { --font-mono: "IBM Plex Mono", monospace; }
+       .sku-code { font-family: var(--font-mono); font-size: 14px; text-transform: uppercase; letter-spacing: 0; }
+       .chip { font-family: var(--font-mono); font-size: 12px; }
+       .mono-tag { font-family: "Inconsolata", monospace; font-size: 13px; letter-spacing: 0; }`,
+      `<h1>Inventory</h1>
+       <span class="sku-code">LAB-OSC-02</span>
+       <table><tbody><tr><td>LAB-MCU-14</td><td>Oscilloscope</td></tr></tbody></table>
+       <span class="chip">CHANNEL 16 / VHF</span>
+       <div class="chip">DATUM: MLLW</div>
+       <div class="mono-tag">PLATE 04 / CIVIC</div>
+       <div class="mono-tag">PORTLAND / OLYMPIA</div>`,
+    ));
+    expect(byRule(cleanIdentifiers.findings, 'wide-tracking')).toEqual([]);
+
+    // Negative 1: tracked SKU or mono badge STILL blocks wide-tracking
+    const trackedSku = lintPage(page(
+      `.sku-code { font-family: "IBM Plex Mono", monospace; font-size: 14px; letter-spacing: 0.1em; }`,
+      '<h1>Inventory</h1><span class="sku-code">LAB-OSC-02</span>',
+    ));
+    expect(byRule(trackedSku.findings, 'wide-tracking').map((f) => f.grade)).toContain('blocks');
+
+    // Negative 2: long all-caps monospace paragraph STILL blocks wide-tracking
+    const longMonoCaps = lintPage(page(
+      `.mono { font-family: "Inconsolata", monospace; font-size: 13px; }`,
+      '<p class="mono">THIS LONG ALL CAPS MONOSPACE PARAGRAPH IS HARD TO READ AND MUST NOT BE EXEMPTED</p>',
+    ));
+    expect(byRule(longMonoCaps.findings, 'wide-tracking').map((f) => f.grade)).toContain('blocks');
+
+    // Negative 3: plain English all-caps marketing phrase in body font STILL blocks wide-tracking
+    const marketingCaps = lintPage(page(
+      '.tag { font-size: 13px; }',
+      '<span class="tag">LIMITED TIME OFFER</span>',
+    ));
+    expect(byRule(marketingCaps.findings, 'wide-tracking').map((f) => f.grade)).toContain('blocks');
+
+    // Negative 4: wide-tracked body prose blocks wide-tracking
+    const wideProse = lintPage(page(
+      'body { letter-spacing: 0.08em; }\np { font-size: 16px; letter-spacing: 0.09em; }',
+      '<h1>Ledger</h1><p>Body prose with artificially expanded letter spacing.</p>',
+    ));
+    expect(byRule(wideProse.findings, 'wide-tracking').map((f) => f.grade)).toEqual(['blocks', 'blocks']);
+
+    // Negative 5: hyphenated classes like .content-eyebrow keep the label-role message rather than body prose
+    const hyphenLabel = lintPage(page(
+      '.content-eyebrow { font-size: 12px; text-transform: uppercase; letter-spacing: 0.12em; }',
+      '<span class="content-eyebrow">Release</span><h1>Ledger</h1>',
+    ));
+    const hyphenHits = byRule(hyphenLabel.findings, 'wide-tracking');
+    expect(hyphenHits.map((f) => f.grade)).toEqual(['blocks']);
+    expect(hyphenHits[0].evidence).toContain('in a label role');
+  });
 });

@@ -308,7 +308,7 @@ import { hasNativePostAnswerCeoPosture, nextCeoPostureContinuation } from ${JSON
 const started = Date.now();
 const session = await launchClaudePty({cwd:${JSON.stringify(dir)}, timeoutMs:5000, env:{POSTURE_RECORD:${JSON.stringify(recordFile)}}});
 try {
-  await session.waitFor('POSTURE_READY', {timeoutMs:2000, pollMs:20});
+  await session.waitFor('2.Defer', {timeoutMs:2000, pollMs:20});
   const read = () => readPlanCountTranscript(session.hermeticConfigDir, ${JSON.stringify(dir)});
   const posture = /\\b(expansion|10x|delight|dream|cathedral|opt[\\s-]?in)\\b/i;
   const before = hasNativePostAnswerCeoPosture(read(), 'SCOPE EXPANSION', posture, started);

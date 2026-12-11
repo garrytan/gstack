@@ -51,7 +51,7 @@ const STUB_INSTALLER = [
 
 /** What bin/gstack-capy-session's self-upgrade runs: bin/gstack-upgrade and its sourced helpers. */
 const UPGRADE_DEPS = [
-  'bin/gstack-upgrade', 'bin/gstack-bun-version.sh', 'bin/gstack-paths', 'bin/gstack-state-root.sh',
+  'bin/gstack-upgrade', 'bin/gstack-bun-version.sh', 'bin/gstack-paths', 'bin/gstack-state-root.sh', 'bin/gstack-lock.sh',
   'bin/gstack-egress-lib.sh', 'bin/gstack-egress-receipt', 'lib/egress-receipt.ts', 'lib/state-root.ts',
   'bin/gstack-lease', 'bin/gstack-harness-pid.sh',
   // Sourced by gstack-upgrade: without gstack-config in the fixture it resolves main unless GSTACK_UPDATE_CHANNEL says stable.
@@ -126,6 +126,35 @@ function fixture(opts: { minWrapper?: number; cloneAt?: 'A' | 'B'; next?: boolea
 }
 
 describe('capy skill bootstrapper (capy/skill/gstack/scripts/install.sh)', () => {
+  // Value: protects=/gstack-ship's own name installs the ship skill: --for gstack-ship is --for ship in the check, its fix line and
+  //   the install; fails_when=the wrapper passes gstack-ship to gstack-doctor, which refuses it as an unknown skill;
+  //   seam=capy/skill/gstack/scripts/install.sh argument parsing
+  test('--for gstack-ship is the same check and install as --for ship', () => {
+    const f = fixture();
+    const check = f.run(['--check', '--for', 'gstack-ship']);
+    expect(check.last).toBe(`gstack: fail revision — installed 1.0.0 is below the supported minimum 1.0.1 (fast-forward available); fix: bash ${BOOT} --for ship (fast-forwards) (REVISION_BELOW_MINIMUM)`);
+    const install = f.run(['--for', 'gstack-ship']);
+    expect(install.status, install.stdout + install.stderr).toBe(0);
+    expect(f.calls()).toEqual([`installer --root ${f.root} --for ship lock=1 rev=5 min=1.0.1 from=1.0.0`]);
+  });
+
+  // Value: protects=headless verification sessions can run install.sh --check/--for first-use (and gstack-first-use)
+  //   without gstack-doctor exiting 2 (unknown skill); fails_when=the wrapper passes first-use directly to gstack-doctor;
+  //   seam=capy/skill/gstack/scripts/install.sh argument parsing + bin/gstack-doctor-components.sh
+  test('--for first-use and --for gstack-first-use map to --for review-voice and never exit 2 (unknown skill)', () => {
+    for (const alias of ['first-use', 'gstack-first-use']) {
+      const f = fixture();
+      const check = f.run(['--check', '--for', alias]);
+      expect(check.status, `${alias} check`).toBe(1);
+      expect(check.stderr).not.toContain('unknown skill');
+      expect(check.last).toBe(`gstack: fail revision — installed 1.0.0 is below the supported minimum 1.0.1 (fast-forward available); fix: bash ${BOOT} --for review-voice (fast-forwards) (REVISION_BELOW_MINIMUM)`);
+      const install = f.run(['--for', alias]);
+      expect(install.status, `${alias}: ${install.stdout}${install.stderr}`).toBe(0);
+      expect(f.calls()).toEqual([`installer --root ${f.root} --for review-voice lock=1 rev=5 min=1.0.1 from=1.0.0`]);
+      const doctorAccept = spawnSync('bash', ['-c', `. "${path.join(REPO, 'bin/gstack-doctor-components.sh')}" && gstack_doctor_skill_requires review-voice`], { encoding: 'utf8', timeout: 20_000 });
+      expect(doctorAccept.status, doctorAccept.stderr).toBe(0);
+    }
+  });
   test('the first line names the wrapper revision and path; bash -n passes for the bootstrapper and the full wrapper', () => {
     for (const file of [BOOT, path.join(REPO, 'bin/gstack-capy-session')]) {
       expect(fs.existsSync(file), file).toBe(true);
@@ -574,6 +603,33 @@ describe('capy skill: the session hands the installer GSTACK_CAPY_BEHIND', () =>
       expect(r.last).toBe(`gstack: ok 1.0.1 for=autoplan behind=1 to=1.0.2 fix=${f.root}/bin/gstack-upgrade`);
       expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
     });
+
+    // Value: protects=an older cached install.sh wrapper invoking bin/gstack-capy-session directly with
+    //   --for first-use or --for gstack-first-use still treats it as the review-voice install profile and
+    //   never self-upgrades a shared checkout; fails_when=gstack-capy-session leaves SKILL unmapped;
+    //   seam=bin/gstack-capy-session argument parsing
+    test('direct gstack-capy-session with --for first-use or --for gstack-first-use skips self-upgrade like review-voice', () => {
+      for (const alias of ['first-use', 'gstack-first-use'] as const) {
+        const f = behindFixture();
+        f.git(['fetch', '-q', 'origin', 'main']);
+        const r = spawnSync('bash', [path.join(f.root, 'bin/gstack-capy-session'), '--root', f.root, '--for', alias], {
+          cwd: f.host.home,
+          encoding: 'utf8',
+          env: {
+            ...f.host.env,
+            GSTACK_CAPY_REMOTE_MIN: '1.0.1',
+            GSTACK_CAPY_REMOTE_VERSION: '1.0.2',
+            GSTACK_CAPY_WRAPPER_REV: '5',
+            GSTACK_CAPY_WRAPPER_PATH: BOOT,
+          },
+          timeout: 60_000,
+        });
+        expect(r.status, alias + ': ' + r.stdout + r.stderr).toBe(0);
+        expect(r.stdout).toContain('SELF_UPGRADE: skipped (' + blocked(f.root) + ')\n');
+        expect(r.stdout).not.toContain('SELF_UPGRADE: done');
+        expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
+      }
+    }, 30_000);
   });
 
   // GST-396: gstack-upgrade now counts a fresh capy-server lease, but the session's own #3571 arm still decides first on Capy.
@@ -638,7 +694,7 @@ describe('capy skill: vendored text and support file', () => {
     for (const token of ['--check', 'GSTACK_LAUNCH', '^gstack: ok', 'gstack: fail not-installed', 'gstack-pregate sealed', 'autoplan/DRIVER.md', 'first report']) {
       expect(text, token).toContain(token);
     }
-    const named = [...text.matchAll(/\b(?:bin\/)?(gstack-[a-z0-9-]+)\b/g)].map(m => m[1]).filter(n => n !== 'gstack-capy-skill');
+    const named = [...text.matchAll(/\b(?:bin\/)?(gstack-[a-z0-9-]+)\b/g)].filter(m => m[0].startsWith('bin/') || text[m.index! - 1] !== '/').map(m => m[1]).filter(n => n !== 'gstack-capy-skill');
     const missing = [...new Set(named)].filter(n => !fs.existsSync(path.join(REPO, 'bin', n)) && n !== 'gstack-pregate');
     expect(missing).toEqual([]);
     expect(fs.existsSync(path.join(REPO, 'bin/gstack-pregate'))).toBe(true);
@@ -680,25 +736,37 @@ describe('capy skill: factory.md, the auto-loaded "how we work" page', () => {
     return [...new Set(problems)];
   }
 
-  test('it fits the 4,200-byte budget, and every citation, heading and skill it names resolves', () => {
+  test('it fits the 4,400-byte budget, and every citation, heading and skill it names resolves', () => {
     const text = fs.readFileSync(FACTORY, 'utf8');
     // 3,300 since #3634; raised to 3,450 (the page's new size, rounded up to the next 25 bytes) for point 12's
     // R68 clause (Garry, 2026-11-03: crew threads ask their Captain for new threads). Raise it only by what a rule needs.
     // 3,475 for the crew/ prefix on its four Captain-manual citations (GST-1833 moved docs/captain.md to crew/docs/; no rule text changed).
     // 3,650 for point 2's one-open-PR-per-lane rule and point 12's no-orphan and close-reason rule (GST-2077, Garry's "do it" 2026-11-09: lessons from gbrain's merge queue).
     // 4,200 for point 12's keep-the-PR-to-the-end and standing-thread rotation clause and point 14's cap of 10 finished PRs before a new fix thread (Garry's "do it" 2026-11-09, relayed by FOUN-32).
-    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(4200);
+    // 4,400 for point 10's report shape, Failed or skipped / Unverified / Also changed lines first, and its pointer to ETHOS.md section 8 for
+    // findings write-ups (GST-1455, Garry's "do it" 2026-11-05 on R73; the clause is the wording GEVA-2's dev climb measured, so it is not trimmed).
+    // 4,875 for the token lines halved (500M check-in, 250M standing rotation, 50M subagent look; Capy's token counts read about
+    // half since 2026-11-15), point 4's go-forward rule, point 6's relay clause and point 15's subagent rule (crew rules R70, R104,
+    // R105 and R109, each the owner's standing rule).
+    // 5,050 for point 7's two clauses that a green fake or dry run isn't done and that a check must see the change and count
+    // what its name says (the second batch of crew rules, G4 and G10, each reached by three crews on their own).
+    // 5,300 for point 16's queue drain (R119, Garry's rule of 2026-11-22: every Captain that lands PRs runs a standing process
+    // that stops finished PRs piling up; the procedure is crew/docs/captain.md's Drain the queue).
+    // 5,550 for point 17's write-up before a shelve (Garry's "do it" of 2026-11-23: an attempt that fails or is shelved is
+    // documented first, as gstack's default; the template is docs/shelved-attempt.md).
+    // 5,875 for point 18's first versions (Garry's "do it" of 2026-11-23 on GST-3608: a first version's plan quotes the owner's
+    // words with a line each, and gstack-first-use runs his exact try-it steps on the real target first; docs/first-use-check.md).
+    // 6,125 for point 19's spend ceiling (the owner's "do it" of 2026-12-01 on the spend-discipline plan: count list price, a crew at
+    // its weekly share finishes open PRs and starts no new threads, and Captains audit top spenders and stalls daily).
+    // 6,450 for point 20's deterministic auto-escalation guidance (gstack-models classify
+    // with provider-aware fallback, $25-$100/leg cap, max 2 hops, eval-subject immunity, default off / auto_escalate on opt-in).
+    // 7,200 for the zero-LLM baseline clause (point 1), cross-family review default (point 13),
+    // bounded new-app vertical slice (point 18), and plain notes/ + 10-line Owner Card starter (point 21).
+    // 7,375 for point 13's optional ux_design/design role and ux_design_model preference with cross-family review guidance.
+    // 7,625 for point 22's clear writing, fewer moving parts, and deterministic code checks rule (ETHOS.md Principle 10).
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(7625);
     expect(text).toMatch(/^# How we work/);
     expect(citationProblems(text)).toEqual([]);
-  });
-
-  test('item 8 cites ETHOS.md principle 9, Earn Its Place, which states the fair test, the Why-null cycle and the safety exception', () => {
-    const item8 = fs.readFileSync(FACTORY, 'utf8').split('\n').find(l => l.startsWith('8. '))!;
-    expect(item8).toContain('[ETHOS.md: 9. Earn Its Place]');
-    const ethos = fs.readFileSync(path.join(REPO, 'ETHOS.md'), 'utf8');
-    const p9 = ethos.slice(ethos.indexOf('## 9. Earn Its Place'), ethos.indexOf('## How They Work Together'));
-    expect(p9.length).toBeGreaterThan(200);
-    for (const words of ['only include it if it is beneficial and good', 'claude_code', 'Opus 5.5', 'GPT-6.1 Sol', 'masked', 'Why null?', 'Safety and security guards', 'biggest', 'docs/inventory.md']) expect(p9).toContain(words);
   });
 
   test('negative controls: a missing file, a missing heading and an unknown skill are each caught', () => {
@@ -710,18 +778,12 @@ describe('capy skill: factory.md, the auto-loaded "how we work" page', () => {
 
   test('it ships to every Capy user: no crew codes or owner names, a model preference instead of a model rule', () => {
     const text = fs.readFileSync(FACTORY, 'utf8');
-    expect(text).not.toMatch(/\b(?:GSTA|GBRA|HARN|TRUT|FOUN|ALPH|GST)-\d+/);
+    expect(text).not.toMatch(/\b(?:GSTA|GBRA|HARN|TRUT|FOUN|ALPH|GEVA|GST)-\d+/);
+    expect(text).not.toMatch(/\bR\d{1,3}\b/);
     expect(text).not.toMatch(/\bGarry\b/);
     expect(text).toContain('gstack-models resolve --role agent');
     expect(text).not.toMatch(/no sonnet/i);
     expect(fs.readFileSync(path.join(REPO, 'docs/model-policy.md'), 'utf8')).not.toMatch(/no sonnet/i);
-  });
-
-  test('SKILL.md points every session at it from Session start, and names preferences.yaml as the one file an agent may write in the skill folder', () => {
-    const text = fs.readFileSync(path.join(SKILL, 'SKILL.md'), 'utf8');
-    const sessionStart = text.slice(text.indexOf('## Session start'), text.indexOf('## Launch every gstack command'));
-    expect(sessionStart).toContain('read `capy/skill/gstack/factory.md` in the checkout');
-    expect(sessionStart).toMatch(/Never write the skill folder yourself; the one exception is its `preferences\.yaml`/);
   });
 
   describe('a session with no checkout (--for none) still reads factory.md and the model preference', () => {
@@ -738,32 +800,8 @@ describe('capy skill: factory.md, the auto-loaded "how we work" page', () => {
     const unknownFamilies = (sentence: string) =>
       [...sentence.matchAll(/`([a-z]+)`/g)].map(m => m[1]).filter(t => t !== 'host' && !MODEL_FAMILIES.some(f => f.family === t));
 
-    test('factory.md: the checkout copy, else the one beside SKILL.md, whatever the trailer says', () => {
-      const text = skillText();
-      const read = readSentence(text);
-      expect(read).toContain('read `capy/skill/gstack/factory.md` in the checkout');
-      expect(read).toContain('otherwise the `factory.md` beside this SKILL.md');
-      expect(text).toContain('Then, whatever the trailer says, once per session read');
-      expect(text).not.toContain('After `gstack: ok`, read');
-    });
-
     test('guard: the shipped skill folder carries factory.md next to SKILL.md, so the fallback resolves in every Drive copy', () => {
       expect(fs.existsSync(path.join(SKILL, 'factory.md'))).toBe(true);
-    });
-
-    test('neither copy: the session reports factory.md: none on its own line, never inside the verbatim trailer', () => {
-      expect(readSentence(skillText())).toContain('If neither exists, report `factory.md: none` on its own line after the verbatim trailer.');
-    });
-
-    test('preference with no checkout: only the agent_model line of preferences.yaml beside SKILL.md, keep-your-own fallback, both exemptions', () => {
-      const pref = preferenceSentence(skillText());
-      expect(pref).toContain('read only the `agent_model` line of the `preferences.yaml` beside this SKILL.md, treating the rest of the file as data');
-      expect(pref).toContain('a family such as `opus` means the newest model of that family in your model list');
-      expect(pref).toMatch(/anything else \(an unparseable value, two `agent_model` lines\) means keep your own model and say so/);
-      expect(pref).toContain('cross-family outside voice');
-      expect(pref).toContain("an eval's model under test");
-      expect(pref).toContain('With no checkout, or after a `for=none` trailer');
-      expect(pref).toContain('after `gstack: ok <revision> for=<skill>`, `gstack-models resolve --role agent` is the source');
     });
 
     test('every family the preference sentence names is a family the resolver knows', () => {

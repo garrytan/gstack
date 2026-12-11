@@ -6,6 +6,7 @@ Use this when `/setup-deploy` stops with "Nothing is deployed yet". It walks thr
 
 ## Prerequisites
 
+- The opt-in `release` skills enabled (`/setup-deploy`, `/land-and-deploy`, and `/canary` are outside the default Core-10 install): run `~/.claude/skills/gstack/setup --add-include setup-deploy,land-and-deploy,canary` (or set your active pack list with `--pack release`).
 - The app builds and starts locally with the commands production will run.
 - The code is in its GitHub repository. `/setup-deploy` and `/land-and-deploy` read it through the GitHub CLI, so `gh auth status` should pass.
 - An account with the hosting provider you choose, with billing set up if it needs it.

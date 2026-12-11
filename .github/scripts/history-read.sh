@@ -14,7 +14,7 @@
 # (default 2) times the attempt between tries. Anything else (a ref that does
 # not resolve, a fetch that keeps failing) exits 1 with HISTORY_READ_FAILED
 # naming the ref, the path and the git version, and never reads as absent.
-# docs/troubleshooting.md#history-read-failed
+# crew/docs/troubleshooting.md#history-read-failed
 set -euo pipefail
 
 if [ "$#" -ne 2 ] && { [ "$#" -ne 4 ] || [ "$3" != --absent ]; }; then
@@ -26,7 +26,7 @@ out=$(mktemp) err=$(mktemp)
 trap 'rm -f "$out" "$err"' EXIT
 
 fail() {
-  echo "::error::cannot read ${file} at ${ref}. $1 ($(git --version)). Fix: see docs/troubleshooting.md#history-read-failed (HISTORY_READ_FAILED)" >&2
+  echo "::error::cannot read ${file} at ${ref}. $1 ($(git --version)). Fix: see crew/docs/troubleshooting.md#history-read-failed (HISTORY_READ_FAILED)" >&2
   exit 1
 }
 

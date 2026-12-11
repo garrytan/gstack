@@ -15,7 +15,7 @@ const ROOT = path.resolve(import.meta.dir, '..');
 
 /** The Eureka ```bash block of a generated SKILL.md: it resolves the state root through gstack-paths. */
 function eurekaBlock(): string {
-  const md = fs.readFileSync(path.join(ROOT, 'qa', 'SKILL.md'), 'utf-8');
+  const md = fs.readFileSync(path.join(ROOT, 'references', 'preamble-full.md'), 'utf-8');
   const start = md.indexOf('**Eureka:**');
   const open = md.indexOf('```bash\n', start) + '```bash\n'.length;
   return md.slice(open, md.indexOf('\n```', open));

@@ -3,12 +3,13 @@ name: design-shotgun
 preamble-tier: 2
 version: 1.0.0
 description: |
-  Design shotgun: generate multiple AI design variants, open a comparison board,
-  collect structured feedback, and iterate. Standalone design exploration you can
-  run anytime. Use when: "explore designs", "show me options", "design variants",
-  "visual brainstorm", or "I don't like how this looks". (gstack)
+  Design shotgun: generate AI design variants, open a comparison board, get
+  feedback, iterate. Standalone design exploration you can run anytime. Use when:
+  "explore designs", "show me options", "design variants", "visual brainstorm",
+  or "I don't like how this looks". (gstack)
 triggers:
   - explore design variants
+  - build working versions
   - show me design options
   - visual design brainstorm
 allowed-tools:
@@ -56,6 +57,10 @@ visual brainstorming, not a review process.
 {{DESIGN_SETUP}}
 
 {{SECTION:doctrine}}
+
+**Live mode:** "build working versions" or `/design-shotgun live` means coded variants on one page, not images; skip Steps 0-6.
+
+{{SECTION:live-variants}}
 
 ## Step 0: Session Detection
 
@@ -137,7 +142,11 @@ curl -s -o /dev/null -w "%{http_code}" http://localhost:3000 2>/dev/null || echo
 
 If the user referenced a URL or said something like "I don't like how this looks,"
 screenshot that page with Aside in Step 3c and generate improvement variants from that
-screenshot instead of from text alone. If they didn't name the URL,
+screenshot instead of from text alone.
+
+**Reference URL or screenshot taste extraction:** When the user gives a reference URL or screenshot to match or extract taste from (or invokes `/design-taste`), measure it with `bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-measure.ts site|image`, build an interactive specimen canvas with `~/.claude/skills/gstack/design/assets/taste-canvas.js`, and verify fidelity with `gstack-design-measure.ts check <artifact> --digest <digest.json|palette.json>` before generating variants.
+
+If they didn't name the URL,
 ask for it — never guess which page they mean. If the probe above printed `200`, offer
 `http://localhost:3000` as the default in the AskUserQuestion below (still ask — never assume).
 
@@ -178,9 +187,10 @@ approved.json files add the specific recent approval context.
 Limit to last 10 sessions. Try/catch JSON parse on each (skip corrupted files).
 
 **Updating taste profile after a design-shotgun session:** When the user picks a
-variant, call `{{BIN_DIR}}/gstack-taste-update approved <approved image path>` (the
+variant, call `{{BIN_DIR}}/gstack-taste-update approved <approved image path> --reason "<why>"` (the
 `APPROVED_IMAGE` printed when approved.json is saved). When they
-explicitly reject a variant, call `{{BIN_DIR}}/gstack-taste-update rejected <variant-path>`.
+explicitly reject a variant, call `{{BIN_DIR}}/gstack-taste-update rejected <variant-path> --reason "<why>"`.
+`<why>` uses `fonts: <a>; colors: <b>; layouts: <c>; aesthetics: <d>` but names only the dimensions the user's feedback speaks to, never all four by default; without it nothing is learned.
 The CLI handles schema migration from approved.json, decay, and conflict flagging.
 
 ## Step 3: Generate Variants
@@ -248,16 +258,15 @@ If D: drop specified concepts, re-present, re-confirm.
 of the page the user named, in Aside (PNG, the format the evolve step reads):
 
 ```bash
-aside repl '
+~/.claude/skills/gstack/bin/gstack-aside-repl --out "$_DESIGN_DIR" '
 const pg = await openTab("<url>");
-await pg.screenshot({ path: "current.png", type: "png", fullPage: true });
-console.log("ASIDE_DIR=" + pwd);
+saveArtifact("current.png", await pg.screenshot({ type: "png", fullPage: true }));
 await closeTab(pg);
 console.log("GSTACK_STEP_OK");
 '
 ```
 
-Then `cp "<ASIDE_DIR>/current.png" "$_DESIGN_DIR/current.png"` and Read it so the user
+Then Read the `SAVED=` file so the user
 sees what you're evolving from.
 
 {{DESIGN_SHOTGUN_GENERATION}}
@@ -265,6 +274,8 @@ sees what you're evolving from.
 ## Step 4: Comparison Board + Feedback Loop
 
 {{DESIGN_SHOTGUN_LOOP}}
+
+Owner can't open the board URL, or will paste: use live-variants' image-board page.
 
 ## Step 5: Feedback Confirmation
 

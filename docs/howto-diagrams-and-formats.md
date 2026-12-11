@@ -1,5 +1,7 @@
 # How to put diagrams in your documents (and export beyond PDF)
 
+> **Prerequisite:** `/make-pdf` and `/diagram` live in the opt-in `dev-tools` pack (outside the default Core-10 install). Add them without replacing saved packs using `~/.claude/skills/gstack/setup --add-include make-pdf,diagram` (or set your active pack list with `--pack dev-tools`).
+
 This guide covers the diagram + multi-format engine that ships with
 `/make-pdf` and `/diagram` (v1.58.0.0+). Everything here runs fully offline:
 the mermaid and excalidraw runtimes are vendored in `lib/diagram-render/` and
@@ -124,6 +126,30 @@ artifact — an upstream converter limitation the skill will tell you about.
 
 For documents, embed the `.mmd` source in your markdown instead of the PNG —
 `/make-pdf` renders it as vector and the diagram stays editable forever.
+
+## Verify diagrams for clipping and overlap (`--verify`)
+
+Pass the opt-in `--verify` flag to `bin/gstack-render.ts` to run a deterministic
+SVG geometry and staged overflow-release clipping check in the offline
+diagram renderer (zero extra dependencies, zero AI calls):
+
+```bash
+# Verify an SVG produced during a render
+bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-render.ts "<staged>" \
+  --wait-selector '#done' --verify \
+  --eval "window.__renderMermaid('diagram-1', atob('$SRC')).then(s => (window.__svg = s))" --out diagram.svg
+
+# Or verify an existing SVG file directly (add --verify-json for structured output)
+bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-render.ts diagram.svg --verify
+```
+
+The check catches strokes and arrowheads clipped outside `viewBox`, text
+overflowing enclosing boxes or clip paths, sibling node and cluster-label
+collisions, and collapsed zero-area nodes while preserving nested subgraphs and
+decorative `clip-path` / `mask` gradients. Exit codes: `0` pass, `1` defects
+found, `2` invalid SVG or runtime error, `3` `skipped: too_large` when raster
+area exceeds the `16 MP` cap (`--verify-max-pixels` overrides the cap;
+`--verify-width` sets the verification width).
 
 ## CI: fail loud instead of shipping placeholders
 

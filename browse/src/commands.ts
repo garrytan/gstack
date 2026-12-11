@@ -62,7 +62,38 @@ export const PAGE_CONTENT_COMMANDS = new Set([
   // primary read path, so unwrapped snapshot output is the biggest ingress
   // for indirect prompt injection. Envelope it like every other read.
   'snapshot',
+  // Page titles, request URLs/summaries, cookies, storage values, and inspect
+  // output are attacker-controlled page metadata; wrap and filter them like
+  // other reads. Keep `tab-each` and `memory` out of this set: server.ts wraps
+  // them root-only (tab-each always, so post-fan-out filters cannot 403 after
+  // mutating subcommands; memory in text mode, so `--json` stays parseable),
+  // and keep `url`, `status`, `js`, and `eval` out because scripts and tests
+  // parse their raw stdout directly (session-tabs tests compare `url`,
+  // open-gstack-browser and pair-agent read `status`, and lib/aside-render.ts
+  // and /make-pdf parse `js` and `eval`).
+  'tabs', 'network', 'cookies', 'storage', 'inspect',
 ]);
+
+/**
+ * Whether an invocation returns untrusted third-party page content that must
+ * pass through untrusted-content markers and scoped-token content filters.
+ * Mutation subcommands of read commands (e.g. `network --clear`, `storage set`)
+ * return trusted daemon acknowledgments; running a post-execution block filter
+ * on them would return 403 after state already changed and skip audit logging.
+ */
+export function isPageContentInvocation(command: string, args: string[] = []): boolean {
+  if (!PAGE_CONTENT_COMMANDS.has(command)) return false;
+  if (command === 'network') {
+    return args[0] !== '--clear' && args[0] !== '--capture' && args[0] !== '--export';
+  }
+  if (command === 'storage') {
+    return !(args[0] === 'set' && Boolean(args[1]));
+  }
+  if (command === 'console' || command === 'dialog') {
+    return args[0] !== '--clear';
+  }
+  return true;
+}
 
 /**
  * Subset of PAGE_CONTENT_COMMANDS whose output is derived from the

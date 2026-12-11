@@ -7,8 +7,8 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { classifyDocsOnly, DOCS_READER_EXEMPT, DOCS_READER_TESTS, DocsOnlyError, referencesTo } from '../lib/docs-only';
-import { addedLines, brokenLinks } from '../lib/doc-links';
+import { classifyDocsOnly, classifyEntries, DOCS_READER_EXEMPT, DOCS_READER_TESTS, DocsOnlyError, referencesTo } from '../lib/docs-only';
+import { addedLines, brokenLinks, githubSlug } from '../lib/doc-links';
 import { mergedChecksFor } from '../lib/land-docs-only';
 import { landPolicyErrors } from '../lib/land-merged-checks';
 import { docsOnlyLane } from '../lib/pregate/docs-only-lane';
@@ -175,6 +175,93 @@ describe('link check', () => {
     } finally { fs.rmSync(path.join(repo, 'docs/a.md')); }
   });
 
+  test('githubSlug matches GitHub anchors for links, inline code spans, images, combining marks, and nested brackets', () => {
+    expect(githubSlug('Install with [NuGet](https://www.nuget.org/packages/AlertifyJS/)')).toBe('install-with-nuget');
+    expect(githubSlug('Read [Foo](https://en.wikipedia.org/wiki/Foo_(bar)) and [Bar](https://example.com "title")')).toBe('read-foo-and-bar');
+    expect(githubSlug('See [**bold** and `code`](https://example.com)')).toBe('see-bold-and-code');
+
+    expect(githubSlug('Check `[foo](bar)` today')).toBe('check-foobar-today');
+    expect(githubSlug('Double `` `[a](b)` `` span')).toBe('double-ab-span');
+    expect(githubSlug('`![alt](img.png)` code')).toBe('altimgpng-code');
+    expect(githubSlug('Use `<path>` and <em>tag</em>')).toBe('use-path-and-tag');
+
+    expect(githubSlug('Hello ![alt text](img.png) world')).toBe('hello--world');
+    expect(githubSlug('Buy ![Icon](buy.png)')).toBe('buy-');
+    expect(githubSlug('[![badge](badge.svg)](https://example.com) Title')).toBe('-title');
+
+    expect(githubSlug('हिन्दी')).toBe('हिन्दी');
+    expect(githubSlug('বাংলা ভাষায় শিরোনাম')).toBe('বাংলা-ভাষায়-শিরোনাম');
+    expect(githubSlug('हिन्दी में [लिंक](https://example.com)')).toBe('हिन्दी-में-लिंक');
+    expect(githubSlug('cafe\u0301')).toBe('cafe\u0301');
+
+    expect(githubSlug('[a [b] c](https://example.com/x_(y))')).toBe('a-b-c');
+    expect(githubSlug('[outer [inner](u1)](u2)')).toBe('outer-inneru2');
+    expect(githubSlug('[[[unclosed')).toBe('unclosed');
+  });
+
+  test('githubSlug stays linear-time on adversarial repeated brackets and backticks', () => {
+    const start = performance.now();
+    expect(githubSlug('['.repeat(20_000))).toBe('');
+    expect(githubSlug('`'.repeat(20_000))).toBe('');
+    expect(githubSlug('` '.repeat(10_000))).toBe('-'.repeat(9_999));
+    expect(githubSlug('[a](b'.repeat(4_000))).toBe('ab'.repeat(4_000));
+    expect(githubSlug('![a](b'.repeat(3_500))).toBe('ab'.repeat(3_500));
+    expect(githubSlug('[a '.repeat(5_000) + ']'.repeat(5_000))).toBe('a-'.repeat(5_000));
+    expect(performance.now() - start).toBeLessThan(2_000);
+  });
+
+  test('brokenLinks resolves anchors for headings with links, code spans, images, and Indic scripts', () => {
+    put('docs/slugs.md', [
+      '## Install with [NuGet](https://www.nuget.org/packages/AlertifyJS/)',
+      '',
+      '## Check `[foo](bar)` today',
+      '',
+      '## Hello ![alt text](https://example.com/img.png) world',
+      '',
+      '## हिन्दी',
+      '',
+      '## বাংলা',
+      '',
+      '[nuget](#install-with-nuget) [code](#check-foobar-today) [img](#hello--world)',
+      '[hi](#हिन्दी) [hi-enc](#%E0%A4%B9%E0%A4%BF%E0%A4%A8%E0%A5%8D%E0%A4%A6%E0%A5%80) [bn](#বাংলা)',
+      '[old-link](#install-with-nugethttpswwwnugetorgpackagesalertifyjs) [old-hindi](#हनद)',
+      '',
+    ].join('\n'));
+    try {
+      expect(brokenLinks(repo, ['docs/slugs.md']).map(b => b.target)).toEqual([
+        '#install-with-nugethttpswwwnugetorgpackagesalertifyjs',
+        '#हनद',
+      ]);
+    } finally { fs.rmSync(path.join(repo, 'docs/slugs.md')); }
+  });
+
+  // Value: protects=fence detection follows CommonMark, so a line that opens with an inline code span (as
+  //   docs/troubleshooting.md does) is text and only a bare run at least as long as the opening one closes a fence;
+  //   fails_when=the span opens a fence, every later heading and <a id> vanishes and valid links to them are refused, or
+  //   a shorter inner fence ends an example block early; why_new=no link test had a fence other than a plain pair; seam=none
+  test('a line opening with an inline code span is text, and only a bare fence as long as the opening one closes a block', () => {
+    put('docs/f.md', [
+      '````gstack-ship-receipt```` is a section of its own.',
+      '',
+      '## After the span',
+      '',
+      '````markdown',
+      '```mermaid',
+      '# Inside the example',
+      '``` ',
+      '```` trailing text',
+      '````',
+      '',
+      '[span](#after-the-span) [example](#inside-the-example) [after](#after-the-example)',
+      '',
+      '## After the example',
+      '',
+    ].join('\n'));
+    try {
+      expect(brokenLinks(repo, ['docs/f.md']).map(b => b.target)).toEqual(['#inside-the-example']);
+    } finally { fs.rmSync(path.join(repo, 'docs/f.md')); }
+  });
+
   test('added lines cover quoted and spaced names and untracked files, an undecodable anchor is broken, and an unknown base throws', () => {
     const names = ['docs/café.md', 'docs/with space.md'];
     try {
@@ -208,13 +295,17 @@ describe('link check', () => {
 });
 
 test('every test that reads docs by directory or lists every tracked file is registered', () => {
-  const READER = /\['ls-files', '-z'\]|git\(\['ls-files', '-z'\]\)|git\('ls-files', '-z'\)|'ls-files', '-z', '--cached', '--others'|join\(ROOT, '(?:docs|changelog\.d)'\)/;
+  const READER = /\['ls-files', '-z'\]|git\(\['ls-files', '-z'\]\)|git\('ls-files', '-z'\)|'ls-files', '-z', '--cached', '--others'|join\(ROOT, '(?:docs|changelog\.d)'(?:, '[^'.]+')*\)/;
   const listed = new Set([...DOCS_READER_TESTS.flatMap(t => t.tests), ...Object.keys(DOCS_READER_EXEMPT)]);
   for (const f of listed) expect(fs.existsSync(path.join(ROOT, f)), f).toBe(true);
   const files = (spawnSync('git', ['ls-files', '-z', '--', 'test'], { cwd: ROOT, encoding: 'utf8', timeout: 30_000 }).stdout ?? '').split('\0')
     .filter(f => f.endsWith('.ts') && f !== 'test/docs-only.test.ts' && !f.startsWith('test/fixtures/'));
   const unregistered = files.filter(f => READER.test(fs.readFileSync(path.join(ROOT, f), 'utf8')) && !listed.has(f));
   expect(unregistered.map(f => `${f} reads docs by directory or every tracked file; add it to DOCS_READER_TESTS or DOCS_READER_EXEMPT in lib/docs-only.ts`)).toEqual([]);
+
+  const weekly = classifyEntries([{ status: 'A', path: 'docs/weekly/2026-12-07.md', mode: '100644', oldMode: '000000' }], ROOT, () => []);
+  expect(weekly.docsOnly).toBe(true);
+  expect(weekly.tests).toContain('test/retro-weekly-changelog.test.ts');
 });
 
 describe('land and pregate use the same class', () => {

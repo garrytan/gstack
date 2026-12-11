@@ -32,6 +32,14 @@
         "### Phase 4: Explore",
         "### Phase 5: Document",
         "### Phase 6: Wrap Up"
+      ],
+      "sections/worst-case.md": [
+        "## 1. Data safety comes first",
+        "## 2. Map every rendered value",
+        "## 3. Build the fixture and states",
+        "## 4. Check every state",
+        "## 5. Report",
+        "## 6. After the report"
       ]
     },
     "qa-only": {
@@ -67,6 +75,16 @@
         "## Step 2: Read the checklist",
         "## Step 2.5: Check for review bot comments",
         "## Step 3: Get the diff",
+        "## Step 4: Critical pass (core review)",
+        "## Step 4.5: Review Army & Edge-Case Audit",
+        "## Step 5: Fix-First Review",
+        "## Step 5.8: Persist Eng Review result"
+      ],
+      "sections/plan-completion.md": [
+        "## Step 1.5: Scope Drift Detection"
+      ],
+      "sections/full-workflow.md": [
+        "## Step 3: Get the diff",
         "## Step 3.4: Workspace-aware queue status (advisory)",
         "## Step 3.5: Diff scans",
         "## Step 3.6: Gather review context",
@@ -82,8 +100,8 @@
         "### 1. Re-review after edits",
         "### 2. Fill the record"
       ],
-      "sections/adversarial.md": [
-        "## Step 4.8: Adversarial review (always-on)"
+      "sections/edge-case-audit.md": [
+        "## Step 4.8: Edge-case audit (always-on)"
       ],
       "sections/review-army.md": [
         "## Step 4.5: Review Army — Specialist Dispatch",
@@ -99,17 +117,22 @@
       ]
     },
     "ship": {
-      "SKILL.md": [
+      "SKILL.md": [],
+      "sections/preflight.md": [
         "## Step 0: Detect platform and base branch",
         "## Step 0.9: Apple target detection",
         "## Step 1: Pre-flight",
         "## Step 2: Distribution Pipeline Check",
-        "## Step 3: Merge the base branch (BEFORE tests)",
+        "## Step 3: Merge the base branch (BEFORE tests)"
+      ],
+      "sections/release-prep.md": [
         "## Step 11.5: Bind the reviews",
         "## Step 12: Version bump (auto-decide)",
         "## Step 14: TODOS.md (auto-update)",
         "## Step 14.5: Documentation audit (every ship)",
-        "## Step 15: Commit (bisectable chunks)",
+        "## Step 15: Commit (bisectable chunks)"
+      ],
+      "sections/verify-and-push.md": [
         "## Step 16: Verification Gate",
         "### 1. Finish writers and prepare outputs",
         "### 2. Choose the change route",
@@ -182,6 +205,16 @@
         "### 0I. Temporal Interrogation (EXPANSION, SELECTIVE EXPANSION, and HOLD modes)"
       ],
       "sections/review-sections.md": [
+        "## Step 0: Nuclear Scope Challenge + Mode Selection",
+        "### 0A. Premise Challenge",
+        "### 0B. Existing Code Leverage",
+        "### 0C. Dream State Mapping",
+        "### 0D. Alternatives (reusable decision procedure)",
+        "### 0E. Mode Selection",
+        "### 0F. Expansion Framing (shared by EXPANSION and SELECTIVE EXPANSION)",
+        "### 0G. Mode-Specific Analysis",
+        "### 0H. Persist CEO Plan (EXPANSION and SELECTIVE EXPANSION only)",
+        "### 0I. Temporal Interrogation (EXPANSION, SELECTIVE EXPANSION, and HOLD modes)",
         "### Section 1: Architecture Review",
         "### Section 2: Error & Rescue Map",
         "### Section 3: Security & Threat Model",

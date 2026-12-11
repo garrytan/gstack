@@ -1,0 +1,168 @@
+# Copy to .github/workflows/port-slice-pr.yml
+# Trusted half of the /port slice gate. It runs on pull_request_target (including label
+# changes so revoking revert approval reevaluates the same PR head) and merge_group with
+# read-only permissions and no secrets, checks out the BASE commit only, and reads the
+# candidate commit as data: slice size, strict-path rules, base freshness, blob-revert
+# guards, test/guard deletion guards, and config come from base-owned .gstack/port.json.
+# It never executes pull request code.
+# On merge_group, trusted PR labels are resolved per commit via the GitHub API and passed
+# as commit-range-scoped approvals (--approved-label). Squash-merged queue PRs must retain
+# any Port-Delete-Reason / Port-Revert-Reason trailers in the PR's merge commit message.
+# The candidate half lives in port-slice-pr-candidate.yml. They are two workflow files on
+# purpose: a job skipped by an event filter still reports success, so twin jobs in one file
+# could satisfy a required check without running.
+# Protect .github/workflows/port-* and .gstack/** with CODEOWNERS or a branch ruleset.
+name: Port Slice Size Gate
+
+on:
+  pull_request_target:
+    # Replace 'main' with your .gstack/port.json base_branch.
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  merge_group:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: port-slice-size-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  port-slice-size:
+    name: Port slice size and strict-path check (base-trusted)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout base commit only (never execute PR code here)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request_target' && github.base_ref || github.event.merge_group.base_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch candidate commit and trunk branch as data only
+        env:
+          GH_FETCH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+          QUEUE_HEAD: ${{ github.event.merge_group.head_sha }}
+        run: |
+          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_FETCH_TOKEN" | base64 | tr -d '\n')"
+          if [ "$EVENT_NAME" = "merge_group" ]; then
+            GIT_AUTH_HEADER="$auth_header" git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" fetch --no-tags origin "${QUEUE_HEAD}"
+            BASE_CFG_REF="${QUEUE_BASE}"
+          else
+            GIT_AUTH_HEADER="$auth_header" git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" fetch --no-tags origin "refs/pull/${PR_NUMBER}/head:refs/remotes/origin/pr-${PR_NUMBER}"
+            GIT_AUTH_HEADER="$auth_header" git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" fetch --no-tags origin "+refs/heads/${PR_BASE_REF}:refs/remotes/origin/${PR_BASE_REF}"
+            BASE_CFG_REF="origin/${PR_BASE_REF}"
+          fi
+          TRUNK_BRANCH="$(git show "${BASE_CFG_REF}:.gstack/port.json" 2>/dev/null | jq -r '.trunk_branch // empty' || true)"
+          TRUNK_BRANCH="${TRUNK_BRANCH#refs/heads/}"
+          TRUNK_BRANCH="${TRUNK_BRANCH#origin/}"
+          if [ -n "$TRUNK_BRANCH" ]; then
+            ls_rc=0
+            GIT_AUTH_HEADER="$auth_header" git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" ls-remote --exit-code --heads origin "refs/heads/${TRUNK_BRANCH}" >/dev/null || ls_rc=$?
+            if [ "$ls_rc" = "0" ]; then
+              GIT_AUTH_HEADER="$auth_header" git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" fetch --no-tags origin "+refs/heads/${TRUNK_BRANCH}:refs/remotes/origin/${TRUNK_BRANCH}"
+            elif [ "$ls_rc" != "2" ]; then
+              exit "$ls_rc"
+            fi
+          fi
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+
+      - name: Install gstack CLI
+        run: |
+          git clone --quiet --single-branch --depth 1 https://github.com/garrytan/gstack.git "$RUNNER_TEMP/gstack"
+          bun --no-env-file --config=/dev/null install --cwd "$RUNNER_TEMP/gstack" --frozen-lockfile
+
+      - name: Run static check-slice (zero repo commands)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+          QUEUE_BASE_REF: ${{ github.event.merge_group.base_ref }}
+          QUEUE_HEAD: ${{ github.event.merge_group.head_sha }}
+        run: |
+          if [ "$EVENT_NAME" = "merge_group" ]; then
+            set -- --base "${QUEUE_BASE}" --override-base --head "${QUEUE_HEAD}"
+            TARGET_BRANCH="${QUEUE_BASE_REF#refs/heads/}"
+            auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+            while IFS= read -r sha; do
+              [ -n "$sha" ] || continue
+              parent="$(git rev-parse --verify "${sha}^1" 2>/dev/null || true)"
+              [ -n "$parent" ] || continue
+              second="$(git rev-parse --verify "${sha}^2" 2>/dev/null || true)"
+              lookup_sha="${second:-$sha}"
+              prs_json="$(gh api "repos/${GH_REPO}/commits/${lookup_sha}/pulls" 2>/dev/null || echo '[]')"
+              if [ "$(printf '%s' "$prs_json" | jq 'if type == "array" then length else 0 end')" = "0" ]; then
+                pr_num="$(git show -s --format=%s "$sha" | sed -nE 's/.*\(#([0-9]+)\)$/\1/p')"
+                if [ -n "$pr_num" ]; then
+                  q_lines="$(gh api graphql \
+                    -f query='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){isInMergeQueue baseRefName baseRefOid headRefOid labels(first:100){nodes{name}}}}}' \
+                    -f o="${GH_REPO%%/*}" -f r="${GH_REPO#*/}" -F n="$pr_num" 2>/dev/null | \
+                    jq -r --arg br "$TARGET_BRANCH" '
+                      .data.repository.pullRequest |
+                      select(. != null and .isInMergeQueue == true and .baseRefName == $br) |
+                      .baseRefOid as $b | .headRefOid as $h |
+                      .labels.nodes[].name | "\($b)\t\($h)\t\(.)"
+                    ' || true)"
+                  fetched_q=""
+                  while IFS=$'\t' read -r q_base q_head q_lbl; do
+                    [ -n "$q_lbl" ] || continue
+                    if [ -z "$fetched_q" ]; then
+                      GIT_AUTH_HEADER="$auth_header" git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" fetch --no-tags origin "refs/pull/${pr_num}/head" "$q_base" >/dev/null 2>&1 || true
+                      fetched_q=1
+                    fi
+                    q_mb="$(git merge-base "$q_base" "$q_head" 2>/dev/null || printf '%s' "$q_base")"
+                    q_expected_tree="$(git merge-tree --write-tree --merge-base="$q_mb" "$parent" "$q_head" 2>/dev/null || true)"
+                    q_actual_tree="$(git rev-parse "${sha}^{tree}" 2>/dev/null || true)"
+                    [ -n "$q_expected_tree" ] && [ "$q_expected_tree" = "$q_actual_tree" ] || continue
+                    set -- "$@" --approved-label "${q_lbl}=${q_mb}..${q_head}@${sha}"
+                  done <<< "$q_lines"
+                fi
+                continue
+              fi
+              while IFS= read -r pr_cand; do
+                [ -n "$pr_cand" ] || continue
+                while IFS= read -r lbl; do
+                  [ -n "$lbl" ] && set -- "$@" --approved-label "${lbl}=${parent}..${sha}"
+                done < <(gh api graphql \
+                  -f query='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){isInMergeQueue baseRefName headRefOid labels(first:100){nodes{name}}}}}' \
+                  -f o="${GH_REPO%%/*}" -f r="${GH_REPO#*/}" -F n="$pr_cand" 2>/dev/null | \
+                  jq -r --arg br "$TARGET_BRANCH" --arg lsha "$lookup_sha" '
+                    .data.repository.pullRequest |
+                    select(. != null and .isInMergeQueue == true and .baseRefName == $br and .headRefOid == $lsha) |
+                    .labels.nodes[].name
+                  ' || true)
+              done < <(printf '%s' "$prs_json" | jq -r --arg br "$TARGET_BRANCH" --arg lsha "$lookup_sha" '
+                (if type == "array" then .[] else empty end) | select(.base.ref == $br) |
+                select(.state == "open" and .head.sha == $lsha) |
+                .number
+              ')
+            done < <(git rev-list --first-parent "${QUEUE_BASE}..${QUEUE_HEAD}")
+          else
+            set -- --base "origin/${PR_BASE_REF}" --head "${PR_HEAD_SHA}"
+            while IFS= read -r lbl; do
+              [ -n "$lbl" ] && set -- "$@" --label "$lbl"
+            done < <(printf '%s' "$PR_LABELS_JSON" | jq -r '.[]?')
+          fi
+          unset GH_TOKEN auth_header
+          "$RUNNER_TEMP/gstack/bin/gstack-port" check-slice \
+            --ci \
+            "$@" \
+            --public-safe

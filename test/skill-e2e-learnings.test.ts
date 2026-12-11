@@ -37,13 +37,19 @@ describeIfSelected('Learnings E2E', ['learnings-show'], () => {
     // Copy the /learn skill
     copyDirSync(path.join(ROOT, 'learn'), path.join(workDir, 'learn'));
 
-    // Copy bin scripts needed by /learn
+    // Copy bin scripts needed by /learn (gstack-learnings-log reads
+    // $BIN_DIR/gstack-config and imports ../lib/jsonl-store.ts + redact-engine.ts;
+    // gstack-lock.sh supports gstack-config writes if invoked).
     const binDir = path.join(workDir, 'bin');
     fs.mkdirSync(binDir, { recursive: true });
-    for (const script of ['gstack-learnings-search', 'gstack-learnings-log', 'gstack-slug', 'gstack-state-root.sh', 'gstack-remote-identity.sh']) {
+    for (const script of [
+      'gstack-learnings-search', 'gstack-learnings-log', 'gstack-config',
+      'gstack-lock.sh', 'gstack-slug', 'gstack-state-root.sh', 'gstack-remote-identity.sh',
+    ]) {
       fs.copyFileSync(path.join(ROOT, 'bin', script), path.join(binDir, script));
       fs.chmodSync(path.join(binDir, script), 0o755);
     }
+    fs.cpSync(path.join(ROOT, 'lib'), path.join(workDir, 'lib'), { recursive: true });
 
     // Seed learnings JSONL — slug must match what gstack-slug computes.
     // With no git remote, gstack-slug falls back to basename(workDir).

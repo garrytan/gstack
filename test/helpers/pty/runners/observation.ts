@@ -206,7 +206,7 @@ export async function runPlanSkillObservation(opts: PlanSkillObservationOptions)
     readAutoDecisionState: opts.autoDecisionState
       ? bindAutoDecisionState(opts.autoDecisionState, opts.env, opts.skillName) : undefined,
     saveSnapshot: createPlanCountSnapshotWriter(),
-    since: 0, commandStartedAt: 0, start: 0, lastJudgeAt: 0, lastJudgeVerdict: null,
+    since: 0, commandStartedAt: 0, start: 0, lastJudgeAt: 0, lastJudgeVerdict: null, lastJudgeVisible: undefined,
     proseAUQEverObserved: false, waitingEverObserved: false,
     scopeGateQuestionObserved: false, scopeGateAutoSelectObserved: false,
     scopeTranscript: { status: 'missing', calls: [], assistantMessages: [] }, scopeTools: [],
@@ -256,6 +256,7 @@ interface ObservationRun {
   start: number;
   lastJudgeAt: number;
   lastJudgeVerdict: PtyStateVerdict | null;
+  lastJudgeVisible: string | undefined;
   // High-water marks: did we EVER see a prose-AUQ surface or a judge
   // 'waiting' verdict during the run? Models may surface options
   // briefly, then resume thinking when no user response comes (test
@@ -404,10 +405,18 @@ async function observationTick(run: ObservationRun, session: ClaudePtySession): 
   // question via prose the regex couldn't reassemble). Snapshot the
   // visible buffer at each judge call when GSTACK_PTY_LOG=1.
   const elapsed = driver.now() - run.start;
-  if (elapsed > JUDGE_AFTER_MS && driver.now() - run.lastJudgeAt > JUDGE_INTERVAL_MS) {
+  const judgeCanCredit = !opts.requireProseEvidence && !run.proseAUQEverObserved;
+  const settledIdleNeedsJudge =
+    judgeCanCredit &&
+    run.idleVisible !== undefined &&
+    run.idleVisible === visible &&
+    driver.now() - run.idleSince >= IDLE_SETTLE_MS &&
+    run.lastJudgeVisible !== visible;
+  if (elapsed > JUDGE_AFTER_MS && (driver.now() - run.lastJudgeAt > JUDGE_INTERVAL_MS || settledIdleNeedsJudge)) {
     run.lastJudgeAt = driver.now();
     logPtySnapshot(visible, { testName: opts.skillName, elapsedMs: elapsed, tag: 'judge-tick' });
     run.lastJudgeVerdict = await judgePtyState(visible, { testName: opts.skillName });
+    run.lastJudgeVisible = visible;
     if (run.lastJudgeVerdict.state === 'waiting' && !pendingSeededCompletion) {
       run.waitingEverObserved = true;
       if (opts.requireProseEvidence && !run.proseAUQEverObserved) return 'continue';
@@ -419,6 +428,7 @@ async function observationTick(run: ObservationRun, session: ClaudePtySession): 
         ...observationFlags(run, session),
       } };
     }
+    if (session.visibleSince(run.since) !== visible) return 'continue';
   }
   return idleTurnStep(run, session, visible);
 }
@@ -429,9 +439,9 @@ async function observationTick(run: ObservationRun, session: ClaudePtySession): 
  * the screen has held still for IDLE_SETTLE_MS and nothing can still credit
  * it: classification ran on this same text, and the judge either cannot
  * grant 'asked' (requireProseEvidence, or a prose question already observed)
- * or has already judged this unchanged screen (its verdict is cached by
- * screen hash, so later ticks repeat it). The result is what the deadline
- * would return, with a summary that names the idle turn end.
+ * or has already judged this exact unchanged screen (so a stale pre-idle
+ * verdict can never satisfy an idle turn end). The result is what the
+ * deadline would return, with a summary that names the idle turn end.
  */
 function idleTurnStep(run: ObservationRun, session: ClaudePtySession, visible: string): PtyStep<PlanSkillObservation> {
   const now = run.driver.now();
@@ -442,7 +452,7 @@ function idleTurnStep(run: ObservationRun, session: ClaudePtySession, visible: s
     return 'continue';
   }
   const judgeCanCredit = !run.opts.requireProseEvidence && !run.proseAUQEverObserved;
-  const judgedIdleScreen = run.lastJudgeVerdict !== null && run.lastJudgeAt >= run.idleSince;
+  const judgedIdleScreen = run.lastJudgeVerdict !== null && run.lastJudgeVisible === visible;
   if (now - run.idleSince < IDLE_SETTLE_MS || judgeCanCredit && !judgedIdleScreen) return 'continue';
   return { done: observationTimeout(run, session, idle) };
 }

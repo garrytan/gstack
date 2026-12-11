@@ -128,9 +128,16 @@ describe('#1671 invariant: no production code writes to builder-profile.jsonl', 
     expect(offending).toEqual([]);
   });
 
-  test('office-hours/SKILL.md.tmpl uses --log-session, not raw echo append', () => {
-    const tmpl = fs.readFileSync(path.join(ROOT, 'office-hours/SKILL.md.tmpl'), 'utf-8');
-    expect(tmpl).toContain('gstack-developer-profile --log-session');
-    expect(tmpl).not.toMatch(/echo\s+['"][^'"]*['"]?\s*>>\s*["'][^"']*builder-profile\.jsonl/);
+  test('office-hours templates use --log-session, not raw echo append', () => {
+    const secDir = path.join(ROOT, 'office-hours/sections');
+    const files = [
+      path.join(ROOT, 'office-hours/SKILL.md.tmpl'),
+      ...fs.readdirSync(secDir).filter((f) => f.endsWith('.md.tmpl')).sort().map((f) => path.join(secDir, f)),
+    ];
+    const union = files.map((f) => fs.readFileSync(f, 'utf-8')).join('\n');
+    expect(union).toContain('gstack-developer-profile --log-session');
+    for (const f of files) {
+      expect(fs.readFileSync(f, 'utf-8')).not.toMatch(/echo\s+['"][^'"]*['"]?\s*>>\s*["'][^"']*builder-profile\.jsonl/);
+    }
   });
 });

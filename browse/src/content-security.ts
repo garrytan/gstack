@@ -222,6 +222,18 @@ export function escapeEnvelopeSentinels(content: string): string {
 }
 
 /**
+ * Prepend content-security warnings above an already-enveloped scoped payload.
+ * Returns content unchanged when filterWarnings is empty.
+ */
+export function prependContentWarnings(
+  content: string,
+  filterWarnings?: string[],
+): string {
+  if (!filterWarnings || filterWarnings.length === 0) return content;
+  return `⚠ CONTENT WARNINGS: ${filterWarnings.join('; ')}\n${content}`;
+}
+
+/**
  * Wrap page content in a trust boundary envelope for scoped tokens.
  * Escapes envelope markers in content to prevent boundary escape attacks.
  */
@@ -231,18 +243,8 @@ export function wrapUntrustedPageContent(
   filterWarnings?: string[],
 ): string {
   const safeContent = escapeEnvelopeSentinels(content);
-
-  const parts: string[] = [];
-
-  if (filterWarnings && filterWarnings.length > 0) {
-    parts.push(`⚠ CONTENT WARNINGS: ${filterWarnings.join('; ')}`);
-  }
-
-  parts.push(ENVELOPE_BEGIN);
-  parts.push(safeContent);
-  parts.push(ENVELOPE_END);
-
-  return parts.join('\n');
+  const enveloped = `${ENVELOPE_BEGIN}\n${safeContent}\n${ENVELOPE_END}`;
+  return prependContentWarnings(enveloped, filterWarnings);
 }
 
 // ─── Content Filter Hooks (Layer 3) ─────────────────────────────
@@ -356,14 +358,25 @@ export function urlBlocklistFilter(content: string, url: string, _command: strin
   // keeps an uppercased scheme (HTTPS://) from evading URL extraction.
   const urlPattern = /https?:\/\/[^\s"'<>]+/gi;
   const contentUrls = content.match(urlPattern) || [];
+  const seenContentDomains = new Set<string>();
   for (const contentUrl of contentUrls) {
     const normalizedContentUrl = contentUrl.toLowerCase();
     for (const domain of BLOCKLIST_DOMAINS) {
       if (normalizedContentUrl.includes(domain)) {
-        warnings.push(`Content contains blocklisted URL: ${contentUrl.slice(0, 100)}`);
+        if (!seenContentDomains.has(domain)) {
+          seenContentDomains.add(domain);
+          const rawAuthority = contentUrl.replace(/^https?:\/\//i, '').split(/[/?#]/, 1)[0] || '';
+          const rawHost = rawAuthority.includes('@')
+            ? rawAuthority.slice(rawAuthority.lastIndexOf('@') + 1)
+            : rawAuthority;
+          const hostMatch = rawHost.match(new RegExp(domain.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'));
+          const matchedDomain = hostMatch ? hostMatch[0] : domain;
+          warnings.push(`Content contains blocklisted domain: ${matchedDomain}`);
+        }
         break;
       }
     }
+    if (seenContentDomains.size === BLOCKLIST_DOMAINS.length) break;
   }
 
   return { safe: warnings.length === 0, warnings };

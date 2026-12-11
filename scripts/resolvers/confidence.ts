@@ -35,21 +35,21 @@ Verify evidence first, then score every finding (1-10) and apply its display rul
 
 | Score | Meaning | Display rule |
 |-------|---------|-------------|
-| 9-10 | Specific code verifies a concrete bug or exploit. | Show normally |
+| 9-10 | Specific code verifies a concrete bug or defect. | Show normally |
 | 7-8 | High-confidence pattern match; very likely correct. | Show normally |
 | 5-6 | Moderate; could be a false positive. | Show with caveat: "Medium confidence, verify this is actually an issue" |
 | 3-4 | Suspicious but may be fine. | Suppress from main report. Include in appendix only. |
-| 1-2 | Speculation. | Only report a suspected release-blocking catastrophe (widespread data loss, total outage or system-wide compromise); label it CRITICAL and explicitly speculative. |
+| 1-2 | Speculation. | Only report a suspected release-blocking catastrophe (widespread data loss, total outage or system-wide failure); label it CRITICAL and explicitly speculative. |
 
 **Finding format:**
 
 \`[CRITICAL|INFORMATIONAL] (confidence: N/10) file:line — description\`
 
 Example:
-\`[CRITICAL] (confidence: 9/10) user.rb:42 — SQL injection via string interpolation\`
+\`[CRITICAL] (confidence: 9/10) user.rb:42 — SQL injection via string interpolation\`${_ctx.operationalLearnings === false ? '' : `
 
 **Calibration learning:** If the user confirms a reported finding scored < 7 is
-real, log it per Operational Self-Improvement.`;
+real, log it per Operational Self-Improvement.`}`;
 
   const result = `## Confidence Calibration
 
@@ -58,11 +58,11 @@ Every finding MUST include a severity, CRITICAL (blocks shipping) or INFORMATION
 
 | Score | Meaning | Display rule |
 |-------|---------|-------------|
-| 9-10 | Verified by reading specific code. Concrete bug or exploit demonstrated. | Show normally |
+| 9-10 | Verified by reading specific code. Concrete bug or defect demonstrated. | Show normally |
 | 7-8 | High confidence pattern match. Very likely correct. | Show normally |
 | 5-6 | Moderate. Could be a false positive. | Show with caveat: "Medium confidence, verify this is actually an issue" |
 | 3-4 | Low confidence. Pattern is suspicious but may be fine. | Suppress from main report. Include in appendix only. |
-| 1-2 | Speculation. | Only report a suspected release-blocking catastrophe (widespread data loss, total outage or system-wide compromise), at CRITICAL severity and marked explicitly speculative. |
+| 1-2 | Speculation. | Only report a suspected release-blocking catastrophe (widespread data loss, total outage or system-wide failure), at CRITICAL severity and marked explicitly speculative. |
 
 **Finding format:**
 
@@ -101,9 +101,9 @@ False-positive classes the gate catches:
 | "field doesn't exist on model" | Requires quoting the model class body or Meta; the field's absence becomes obvious |
 | "dict.get() might be None" | Requires quoting the dict initialization (e.g. Django form's \`cleaned_data\` is \`{}\`-initialized) |
 | "save() might lose fields" | Requires quoting the ORM signature or model definition |
-| "update_fields might miss X" | Requires quoting the field set; if X doesn't exist, the FP is self-evident |
+| "update_fields might miss X" | Requires quoting the field set; if X doesn't exist, the FP is self-evident |${_ctx.operationalLearnings === false ? '' : `
 
 **Calibration learning:** If the user confirms a reported finding scored < 7 is
-real, log the corrected pattern as a learning.`;
+real, log the corrected pattern as a learning.`}`;
   return _ctx.skillName === 'plan-eng-review' ? result.replaceAll('\\`', '`') : result;
 }

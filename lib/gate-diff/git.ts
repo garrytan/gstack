@@ -10,10 +10,11 @@
  * `unsupported` files, not zero hunks. Every git call runs with
  * GIT_OPTIONAL_LOCKS=0, no pager, no prompt, a timeout, and `--` before paths.
  */
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from '../spawn-sync';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { defaultBaseBranch, type DefaultBase } from '../default-base';
+import { gitDiffLines } from '../diff-parts';
 import type { CommitInfo, FileDiff, FileStatus, Hunk, Unsupported } from './types';
 
 export const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
@@ -212,13 +213,14 @@ export function unquoteGitPath(p: string): string {
   return Buffer.from(bytes).toString('utf-8');
 }
 
+/** A ---/+++ path; the caller drops the tab git appends after an unquoted name holding a space. */
 function stripPrefix(p: string, prefix: 'a/' | 'b/'): string {
   const u = unquoteGitPath(p);
   return u.startsWith(prefix) ? u.slice(2) : u;
 }
 
 /** Split `diff --git a/x b/y` into (x, y); equal paths resolve exactly, renames with spaces fall back to the middle ` b/`. */
-function splitDiffGitLine(rest: string): [string, string] {
+export function splitDiffGitLine(rest: string): [string, string] {
   if (rest.startsWith('"')) {
     const m = /^("(?:[^"\\]|\\.)*") ("(?:[^"\\]|\\.)*")$/.exec(rest);
     if (m) return [stripPrefix(m[1], 'a/'), stripPrefix(m[2], 'b/')];
@@ -284,8 +286,8 @@ function sectionToFile(sec: Section): FileDiff {
     else if (h.startsWith('copy to ')) { newPath = unquoteGitPath(h.slice(8)); status = 'copied'; }
     else if (h.startsWith('new file mode')) status = 'added';
     else if (h.startsWith('deleted file mode')) status = 'deleted';
-    else if (h.startsWith('--- ') && !h.startsWith('--- /dev/null')) oldPath = stripPrefix(h.slice(4), 'a/');
-    else if (h.startsWith('+++ ') && !h.startsWith('+++ /dev/null')) newPath = stripPrefix(h.slice(4), 'b/');
+    else if (h.startsWith('--- ') && !h.startsWith('--- /dev/null')) oldPath = stripPrefix(h.slice(4).replace(/\t$/, ''), 'a/');
+    else if (h.startsWith('+++ ') && !h.startsWith('+++ /dev/null')) newPath = stripPrefix(h.slice(4).replace(/\t$/, ''), 'b/');
     if (/\b120000\b/.test(h) && /mode/.test(h)) unsupported = 'symlink';
     if (/^index [0-9a-f]+\.\.[0-9a-f]+ 160000$/.test(h) || /\b160000\b/.test(h) && /mode/.test(h)) unsupported = 'submodule';
     if (h.startsWith('Binary files ')) unsupported = unsupported ?? 'binary';
@@ -306,15 +308,75 @@ export function parseUnifiedDiff(text: string): FileDiff[] {
   return splitSections(text).map(sectionToFile);
 }
 
-function decode(buf: Buffer): string {
-  return new TextDecoder('utf-8', { fatal: false }).decode(buf);
+function streamGitDiff(args: string[], cwd: string, onFile: (file: FileDiff) => void, timeoutMs = 120_000): void {
+  let cur: Section | null = null;
+  let inBody = false;
+  const r = gitDiffLines(
+    ['-c', 'core.quotePath=false', '--no-pager', ...args],
+    { cwd, timeout: timeoutMs, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' } },
+    (line) => {
+      if (line.startsWith('diff --git ')) {
+        if (cur) onFile(sectionToFile(cur));
+        cur = { headers: [line], body: [] };
+        inBody = false;
+        return;
+      }
+      if (!cur) return;
+      if (!inBody && line.startsWith('@@')) inBody = true;
+      if (inBody) cur.body.push(line);
+      else cur.headers.push(line);
+    },
+  );
+  if (!r.ok) throw new Error(`git diff failed: ${r.why}`);
+  if (cur) onFile(sectionToFile(cur));
+}
+
+function diffPaths(rangeArgs: string[], cwd: string): string[] {
+  const r = runGit(['diff', '-M', '--name-status', '-z', ...rangeArgs, '--'], cwd);
+  if (r.status !== 0) throw new Error(`git diff failed: ${r.stderr.trim() || `exit ${r.status}`}`);
+  const parts = r.stdout.toString('utf-8').split('\0');
+  const out: string[] = [];
+  for (let i = 0; i < parts.length; ) {
+    const st = parts[i++];
+    if (!st) break;
+    const p1 = parts[i++];
+    if (p1) out.push(p1);
+    if (st.startsWith('R') || st.startsWith('C')) {
+      const p2 = parts[i++];
+      if (p2) out.push(p2);
+    }
+  }
+  return out;
+}
+
+export function diffRangePaths(fromSha: string, toSha: string, cwd: string): string[] {
+  return diffPaths([fromSha, toSha], cwd);
+}
+
+export function diffRangeStream(fromSha: string, toSha: string, cwd: string, onFile: (file: FileDiff) => void): void {
+  streamGitDiff([...DIFF_FLAGS, fromSha, toSha, '--'], cwd, onFile);
+}
+
+/** fromSha → toSha from commit objects alone, never the working tree (with rename detection). */
+export function diffRange(fromSha: string, toSha: string, cwd: string): FileDiff[] {
+  const files: FileDiff[] = [];
+  diffRangeStream(fromSha, toSha, cwd, (f) => files.push(f));
+  return files;
+}
+
+export function diffWorkingTreePaths(mergeBaseSha: string, cwd: string): string[] {
+  return diffPaths([mergeBaseSha], cwd);
+}
+
+export function diffWorkingTreeStream(mergeBaseSha: string, cwd: string, onFile: (file: FileDiff) => void): void {
+  streamGitDiff([...DIFF_FLAGS, mergeBaseSha, '--'], cwd, onFile);
 }
 
 /** merge-base → working tree (tracked changes, staged and unstaged, with rename detection). */
 export function diffWorkingTree(mergeBaseSha: string, cwd: string): FileDiff[] {
-  const r = runGit([...DIFF_FLAGS, mergeBaseSha, '--'], cwd);
-  if (r.status !== 0) throw new Error(`git diff failed: ${r.stderr.trim() || `exit ${r.status}`}`);
-  return parseUnifiedDiff(decode(r.stdout));
+  const files: FileDiff[] = [];
+  diffWorkingTreeStream(mergeBaseSha, cwd, (f) => files.push(f));
+  return files;
 }
 
 /**
@@ -331,13 +393,23 @@ export function firstParent(sha: string, cwd: string): string | null {
   return resolvesToCommit(parent, cwd);
 }
 
-/** One commit's first-parent delta (root commits diff against the empty tree). Throws when the parent is missing. */
-export function diffCommit(sha: string, cwd: string): FileDiff[] {
+export function diffCommitPaths(sha: string, cwd: string): string[] {
   const parent = firstParent(sha, cwd);
   if (!parent) throw new Error(`first parent of ${sha} is not present (shallow history); fix: ${noBaseFix(`${sha}^`, cwd)}`);
-  const r = runGit([...DIFF_FLAGS, parent, sha, '--'], cwd);
-  if (r.status !== 0) throw new Error(`git diff failed: ${r.stderr.trim() || `exit ${r.status}`}`);
-  return parseUnifiedDiff(decode(r.stdout));
+  return diffPaths([parent, sha], cwd);
+}
+
+export function diffCommitStream(sha: string, cwd: string, onFile: (file: FileDiff) => void): void {
+  const parent = firstParent(sha, cwd);
+  if (!parent) throw new Error(`first parent of ${sha} is not present (shallow history); fix: ${noBaseFix(`${sha}^`, cwd)}`);
+  streamGitDiff([...DIFF_FLAGS, parent, sha, '--'], cwd, onFile);
+}
+
+/** One commit's first-parent delta (root commits diff against the empty tree). Throws when the parent is missing. */
+export function diffCommit(sha: string, cwd: string): FileDiff[] {
+  const files: FileDiff[] = [];
+  diffCommitStream(sha, cwd, (f) => files.push(f));
+  return files;
 }
 
 export function untrackedPaths(cwd: string): string[] {
@@ -381,8 +453,9 @@ export function untrackedAsAdded(cwd: string, root: string): FileDiff[] {
   return out;
 }
 
-export function commitsInRange(fromExclusive: string, toInclusive: string, cwd: string): CommitInfo[] {
+export function commitsInRange(fromExclusive: string, toInclusive: string, cwd: string, strict = false): CommitInfo[] {
   const r = runGit(['log', '--format=%H%x00%B%x00', `${fromExclusive}..${toInclusive}`, '--'], cwd);
+  if (r.status !== 0 && strict) throw new Error(`git log failed: ${r.stderr.toString().trim() || `exit ${r.status}`}`);
   if (r.status !== 0) return [];
   const parts = r.stdout.toString('utf-8').split('\0');
   const out: CommitInfo[] = [];

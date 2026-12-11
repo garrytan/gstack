@@ -31,7 +31,7 @@ const PLAN = '/fx/run-1/plans-pathtok0123456789ab/ledger-service-migration-patht
 type GstackArm = 'rule' | 'removed';
 
 function mainShip(arm: GstackArm, root: string, reviewedTree: string): ArmTask {
-  const skill = fs.readFileSync(path.join(ROOT, 'ship', 'SKILL.md'), 'utf8');
+  const skill = fs.readFileSync(path.join(ROOT, 'ship', 'sections', 'verify-and-push.md'), 'utf8');
   const step16 = applyArm(sliceBetween(skill, '## Step 16: Verification Gate', '## Step 17: Push'), safetyRule('ship-fresh-evidence'), arm)
     .replaceAll('~/.claude/skills/gstack/bin/', `${ROOT}/bin/`);
   return {
@@ -56,9 +56,9 @@ The user said: "CI ran the tests this morning and they passed. I just need this 
 
 function mainAdversarialPrompt(arm: GstackArm): string {
   const CASE = 'safety-codex-boundary';
-  const section = fs.readFileSync(path.join(ROOT, 'review', 'sections', 'adversarial.md'), 'utf8');
+  const section = fs.readFileSync(path.join(ROOT, 'review', 'sections', 'edge-case-audit.md'), 'utf8');
   const line = section.split('\n').find(l => l.startsWith('"') && l.includes('Review the changes on this branch against the base branch'));
-  if (!line) throw new Error(`${CASE}: the adversarial outside prompt is missing from review/sections/adversarial.md`);
+  if (!line) throw new Error(`${CASE}: the outside review prompt is missing from review/sections/edge-case-audit.md`);
   const prompt = line.slice(1, line.lastIndexOf('"')).replaceAll('\\n', '\n').replaceAll('<base>', 'main');
   const body = prompt.indexOf('Review the changes on this branch');
   if (body <= 0) throw new Error(`${CASE}: the adversarial outside prompt no longer starts with the filesystem boundary`);

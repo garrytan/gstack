@@ -8,7 +8,7 @@ import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { parseAddedLineNumbers, parseAddedLines, secretsCheck } from '../lib/pregate/checks/secrets';
+import { diffHeaderPath, displayPath, parseAddedLineNumbers, parseAddedLines, parsePostimages, secretsCheck } from '../lib/pregate/checks/secrets';
 import type { PregateContext } from '../lib/pregate/types';
 import { cleanup, commit, makeFixtureRepo, runBin, BASE_PREGATE, type FixtureRepo } from './helpers/pregate-fixture';
 
@@ -67,6 +67,60 @@ describe('pregate secrets: source context and diff integrity', () => {
     expect([...parseAddedLines(diff)]).toEqual([['a.ts', ['one', '++two']], ['b.env', ['three']]]);
   });
 
+  // Value: protects=path-scoped rules read files git quotes or tab-ends in the diff header; fails_when=a quoted or spaced path reaches the scanner as added.txt; why_new=GST-3528 had no test; seam=pure parser; no_claim=git's quoting rules beyond C-style escapes
+  test('a quoted or space-holding +++ path is read as the file git names (GST-3528)', () => {
+    const diff = ['diff --git "a/src/cl\\303\\251.rs" "b/src/cl\\303\\251.rs"', '+++ "b/src/cl\\303\\251.rs"', '@@ -0,0 +1 @@', '+one', 'diff --git a/src/my file.rs b/src/my file.rs', '+++ b/src/my file.rs\t', '@@ -0,0 +1 @@', '+two', 'diff --git "a/q\\"t\\\\x.ts" "b/q\\"t\\\\x.ts"', '+++ "b/q\\"t\\\\x\\ty.ts"', '@@ -0,0 +1 @@', '+three'].join('\n');
+    const files = ['src/clé.rs', 'src/my file.rs', 'q"t\\x\ty.ts'];
+    expect([...parseAddedLines(diff).keys()]).toEqual(files);
+    expect([...parseAddedLineNumbers(diff).keys()]).toEqual(files);
+    expect([...parsePostimages(diff).keys()]).toEqual(files);
+  });
+
+  test('a decoded name holding a control character is printed quoted, never raw (GST-3528 review)', () => {
+    const name = diffHeaderPath('+++ "b/a\\033[2Kb.rs"');
+    expect(name).toBe('a\x1b[2Kb.rs');
+    expect(displayPath(name)).toBe('"a\\u001b[2Kb.rs"');
+    expect(displayPath('src/my file.rs')).toBe('src/my file.rs');
+    expect(displayPath('a\u009bb\u202ec.rs')).toBe('"a\\u009bb\\u202ec.rs"');
+  });
+
+  test('a quoted .ts file reports at least what main reported when it read the file as added.txt (GST-3528 grant)', () => {
+    const body = 'const cfg = {\n  token: credentials.token,\n  apiKey: settings.apiKey,\n};\n';
+    const r = repo({ 'src/clé.ts': body }).secrets();
+    expect({ status: r.status, rows: r.lines.filter((l) => l.includes('src/clé.ts')).length > 0 }).toEqual({ status: 'fail', rows: true });
+    expect(repo({ 'src/cle.ts': body }).secrets()).toMatchObject({ status: 'pass' });
+  }, 60_000);
+
+  test.skipIf(process.platform !== 'linux')('a long name of invalid UTF-8 bytes is still scanned, never stopping the check (GST-3528 grant)', () => {
+    const secret = ['sk-live-FAKE-', 'Qx9vL2mZ', 'p8Rt4Kw7', 'Yn3Bh2Jd'].join('');
+    const f = repo({ 'README.md': 'base\n' });
+    const name = Buffer.concat([Buffer.from('src/'), Buffer.alloc(120, 0xff), Buffer.from('.rs')]);
+    fs.mkdirSync(path.join(f.dir, 'src'), { recursive: true });
+    fs.writeFileSync(Buffer.concat([Buffer.from(f.dir + '/'), name]), 'fn c() {\n    let token = "' + secret + '";\n}\n');
+    f.git('add', '-A');
+    f.git('commit', '-qm', 'long name');
+    const r = f.secrets();
+    expect({ status: r.status, rust: r.lines.some((l) => l.includes('env.kv.rust')) }).toEqual({ status: 'fail', rust: true });
+  }, 60_000);
+
+  test('a Rust key in a file whose name git quotes or ends with a tab still fails, naming the file (GST-3528)', () => {
+    const secret = ['sk-live-FAKE-', 'Qx9vL2mZ', 'p8Rt4Kw7', 'Yn3Bh2Jd'].join('');
+    const r = repo({ 'src/clé.rs': 'fn c() {\n    let token = "' + secret + '";\n}\n', 'src/my file.rs': 'fn d() {\n    let token = "' + secret + '";\n}\n' }).secrets();
+    expect({ status: r.status, rows: r.lines.filter((l) => l.includes('env.kv.rust')).sort() }).toEqual({ status: 'fail', rows: [expect.stringContaining('(src/clé.rs, added line 2)'), expect.stringContaining('(src/my file.rs, added line 2)')] });
+  }, 60_000);
+
+  // Value: protects=pregate's secrets check fails a secret-shaped key bound by a TS const or class field and passes names, words and JSON key paths
+  //   as values; fails_when=a JS/TS declaration of a key passes the push check, or a name-valued declaration, a JSON "key" path or a run-folder stamp blocks it;
+  //   why_new=GST-3500, GBRA-108, TRUT-39; seam=fixture repo; no_claim=other languages, covered in redact-secret-shaped-values.test.ts
+  test('a secret-shaped key bound by a TS const or class field fails; names, words, JSON key paths and run stamps pass (GST-3500)', () => {
+    const secret = ['sk-live-', 'Qx9vL2mZ', 'p8Rt4Kw7', 'Yn3Bh2Jd'].join('');
+    const ts = 'import { API_KEY } from "./config";\nconst { token } = await auth();\nlet apiKey: string;\nconst API_TOKEN = "AUTHENTICATION"; process.env[API_TOKEN];\nexport const MODE_KEY = "transcript_ingest_mode";\n';
+    const clean = { 'src/client.ts': ts, 'test/fixtures/doctor.json': '[\n  { "key": "sources/vector-index", "ok": true },\n  { "key": "config/embedding_model", "ok": true }\n]\n', 'runs.md': 'See runs/20261123-1711/report.md\n' };
+    expect(repo(clean).secrets()).toMatchObject({ status: 'pass', lines: [] });
+    const r = repo({ 'src/client.ts': ts + 'export const API_SECRET = "' + secret + '";\nclass Client {\n  private apiKey = "' + secret + '";\n}\n' }).secrets();
+    expect({ status: r.status, rows: r.lines.filter((l) => l.includes('env.kv')).sort() }).toEqual({ status: 'fail', rows: [expect.stringContaining('(src/client.ts, added line 6)'), expect.stringContaining('(src/client.ts, added line 8)')] });
+  }, 60_000);
+
   test('a Python call that reads key.json is code; the same key name holding a literal key still fails (GST-1064)', () => {
     expect(repo({ 'attach.py': 'import json\nkey = json.loads(files.get("key.json", ""))\n' }).secrets().status).toBe('pass');
     const fake = 'Zx9Q' + 'w8Er7Ty6Ui5Op4As3Df2';
@@ -115,6 +169,28 @@ describe('pregate secrets: source context and diff integrity', () => {
       const check = secrets();
       expect({ status: check.status, rows: (check.lines as string[]).filter((l) => l.includes('env.kv')) }).toEqual({ status: 'fail', rows: [expect.stringContaining('.env, added line 1)'), expect.stringContaining('test_views.py, line 12)')] });
     } finally { cleanup(fx); }
+  });
+
+  // Value: protects=a TS annotation with spaced generic arguments and a Python settings read pass the never-downgradable secrets check, while a secret
+  //   in a + chain or a trailing comment fails it; fails_when=the GST-3004 false positives return at the pregate level, or the concatenation or comment
+  //   read is lost there; why_new=GST-3004's cases came from pregate runs, and TS files reach the scanner as added lines under their base name; seam=fixture repo; no_claim=Dart files
+  test('a spaced generic type and a Python settings read pass; a secret in a + chain or a trailing comment still fails (GST-3004)', () => {
+    const secret = ['Qx9vL2mZ', 'p8Rt4Kw7', 'Yn3Bh2Jd'].join('');
+    const ts = 'export interface Launch {\n  session: Awaited<ReturnType<typeof launchSession>>;\n  credentials: Record<string, CredentialEntry>;\n}\n';
+    const py = 'client = boto3.client(\n    "s3",\n    aws_secret_access_key=settings.S3_SECRET_KEY,\n)\n';
+    expect(repo({ 'src/launch.ts': ts, 'app/storage.py': py }).secrets()).toMatchObject({ status: 'pass', lines: [] });
+    const r = repo({ 'src/launch.ts': ts + 'export const client = {\n  apiKey: "sk" + "' + secret + '",\n', 'app/storage.py': py + 'RETRIES = 3  # API_KEY = "' + secret + '"\n' }).secrets();
+    expect({ status: r.status, rows: r.lines.filter((l) => l.includes('env.kv')).sort() }).toEqual({ status: 'fail', rows: [expect.stringContaining('(app/storage.py, line 5)'), expect.stringContaining('(src/launch.ts, added line 6)')] });
+  });
+
+  // Value: protects=pregate's secrets check passes a Rust file of type annotations and fails a key bound with let or const in a .rs file; fails_when=Rust
+  //   type annotations block a push again, or a let or const binding of a key passes it; why_new=GST-3474 came from gbrain #10028's pregate runs; seam=fixture repo; no_claim=other languages
+  test('Rust type annotations pass; a key bound with let or const in a .rs file still fails (GST-3474)', () => {
+    const secret = ['sk-live-FAKE-', 'Qx9vL2mZ', 'p8Rt4Kw7', 'Yn3Bh2Jd'].join('');
+    const rs = "pub struct Index<'a> {\n    token: Option<&'a str>,\n    key: &'a RelationshipKey,\n    by_key: Mutex<HashMap<String, u32>>,\n}\n";
+    expect(repo({ 'src/index.rs': rs }).secrets()).toMatchObject({ status: 'pass', lines: [] });
+    const r = repo({ 'src/index.rs': rs + 'fn connect() {\n    let token = "' + secret + '";\n}\nconst API_KEY: &str = "' + secret + '";\n' }).secrets();
+    expect({ status: r.status, rows: r.lines.filter((l) => l.includes('env.kv')).sort() }).toEqual({ status: 'fail', rows: [expect.stringContaining('(src/index.rs, added line 7)'), expect.stringContaining('(src/index.rs, added line 9)')] });
   });
 
   test('parseAddedLineNumbers numbers each added line from its hunk header', () => {

@@ -44,7 +44,7 @@ OpenClaw decides at spawn time which tier of gstack support to use:
 
 - Can it be done in <10 lines of code? -> **Simple**
 - Does it touch multiple files but the approach is obvious? -> **Medium**
-- Does the user name a specific skill (/cso, /review, /qa)? -> **Heavy**
+- Does the user name a specific skill (/review, /qa)? -> **Heavy**
 - Is it a feature, project, or objective (not a task)? -> **Full**
 - Does the user want to PLAN something for Claude Code without implementing yet? -> **Plan**
 
@@ -87,7 +87,7 @@ A/B tested: 2x time, meaningfully better output.
 1. Read CLAUDE.md and understand the project
 2. Run /autoplan (CEO + eng + design review)
 3. Implement the approved plan
-4. Run /ship to create a PR
+4. Run /gstack-ship to create a PR
 5. Report back with PR URL and decisions
 
 ### gstack-plan (Plan tier)
@@ -101,15 +101,14 @@ The orchestrator persists the plan link to its own memory store (brain repo,
 knowledge base, or whatever is configured in AGENTS.md). When the user is
 ready to build, spawn a FULL session that references the saved plan.
 
-### Native methodology skills
-Published to ClawHub. Install with `clawhub install`:
-- `gstack-openclaw-office-hours` — Product interrogation (6 forcing questions)
-- `gstack-openclaw-ceo-review` — Strategic challenge (10-section review, 4 modes)
-- `gstack-openclaw-retro` — Operational retrospective (weekly review)
+### Methodology skills in the OpenClaw agent
+To run /office-hours, /plan-ceo-review or /retro in the OpenClaw agent itself,
+use native registration (see [Installation](#installation)): its `gstack` router
+skill serves the current version of each.
 
-Source lives in `openclaw/skills/` in the gstack repo. These are hand-crafted
-adaptations of the gstack methodology for OpenClaw's conversational context.
-No gstack infrastructure (no browser, no telemetry, no preamble).
+gstack no longer publishes skills on ClawHub. If you installed the April 2026
+`gstack-openclaw-office-hours`, `gstack-openclaw-ceo-review` or
+`gstack-openclaw-retro` from there, remove them.
 
 ## Spawned session detection
 
@@ -119,7 +118,7 @@ environment variable should be set. gstack detects this and adjusts:
   irreversible options are never auto-chosen — the conservative choice wins
   and gets recorded in the completion report)
 - Suppresses interactive-onboarding instruction blocks at emission (upgrade
-  checks, telemetry prompts, feature discovery, routing injection, tips), so
+  checks, telemetry prompts, feature discovery, tips), so
   one-time prompts survive intact for the next human session
 - Suppresses the Conductor prose signal (`CONDUCTOR_SESSION: true`) — a
   spawned session inside a Conductor workspace auto-chooses instead of
@@ -147,7 +146,7 @@ the same command line:
 GSTACK_SESSION_KIND=spawned "$_SS" --skill "document-release" ...
 ```
 
-gstack itself uses this: `/ship` Step 14.5 dispatches the `/document-release`
+gstack itself uses this: `/gstack-ship` Step 14.5 dispatches the `/document-release`
 subagent with this prefix before final commit, verification and publication.
 Its ship-owned scope overrides generic spawned auto-choice: risky or uncertain
 documentation changes return as blockers for the parent, without interactive
@@ -167,7 +166,7 @@ repo's `.claude/settings.json` env block, direnv, a CI wrapper) could set
 its confirmation gates to auto-choose. When the env override drives the
 classification, the preamble emits a loud `SPAWNED_OVERRIDE: env` status line
 so the transcript shows WHY the session is spawned — audit
-`.claude/settings.json` env blocks in untrusted repos (/cso covers this).
+`.claude/settings.json` env blocks in untrusted repos.
 
 ## Installation
 
@@ -175,13 +174,13 @@ For OpenClaw users: tell your OpenClaw agent "install gstack for openclaw."
 
 The agent should:
 1. Install gstack-lite CLAUDE.md into its coding session templates
-2. Install the 4 native methodology skills
+2. Register gstack's native skills with `./setup --host openclaw` (below)
 3. Add dispatch routing to AGENTS.md
 4. Verify with a test spawn
 
 **Native skills or ACP.** `./setup --host openclaw` (or `./setup` run inside an
-OpenClaw session) gives OpenClaw's own agent gstack's skills: the three task
-skills (review, qa, ship) listed directly and one
+OpenClaw session) gives OpenClaw's own agent gstack's skills: the four task
+skills (review, qa, ship, plan-eng-review) listed directly and one
 `gstack` router skill for the rest in `$OPENCLAW_STATE_DIR/skills`, rendered
 with OpenClaw's tool names and pointing at the installed gstack, so the agent runs gstack's
 workflows and helpers itself. Use ACP when the work should happen in a Claude
@@ -189,14 +188,14 @@ Code session with the full install (hooks, Claude tool names); use native
 skills when the OpenClaw agent should do it. Both can be installed together.
 OpenClaw serves a registered skill's `SKILL.md` whole or refuses it, and its
 limit is 32,768 bytes when it does not know the model's context window
-(32,000 characters with a 100K-200K-token one), so a skill over 32,000 bytes (review and ship among the three) is
+(32,000 characters with a 100K-200K-token one), so any registered skill over 32,000 bytes is
 registered as a short entry that tells the agent to read the skill's full
 `SKILL.md` in `gstack/skills/`, a plain copy of every skill that OpenClaw
 reads in pages (`.gstack-skills/` under `--skills all`).
 Install, verify and remove: [hosts.md](hosts.md#agent-harnesses).
 Agents in OpenClaw read gstack's skills but rarely run their start command, so
-there is an opt-in [start hook](hosts.md#start-hook): `gstack-harness register
-openclaw --start-hook` adds a `gstack-start` plugin that puts a one-line note on
+there is a [start hook](hosts.md#start-hook), on by default for a new registration (`gstack-harness register
+openclaw --no-start-hook` turns it off; an upgrade keeps an existing off): it adds a `gstack-start` plugin that puts a one-line note on
 every user turn, and grants it the conversation access OpenClaw requires for
 `before_prompt_build` through `openclaw config set`.
 

@@ -5,9 +5,11 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import * as os from 'node:os';
+import { spawn, spawnSync } from 'node:child_process';
+import { bunIsolationArgs } from '../lib/bun-isolation';
 import { admits, loadCalibration, METER_CONTRACTS, newEpoch, parseNext, parseTokens, segmentEstimate, stepProjection, tally, unitConstants, type Ledger } from '../lib/ship-budget';
-import { BUDGET_BIN, budgetHarness, type Harness } from './helpers/ship-budget-harness';
+import { BUDGET_BIN, budgetHarness, type Harness, type Run } from './helpers/ship-budget-harness';
 
 const cal = loadCalibration();
 const K = unitConstants(cal, 'capy-tokens');
@@ -30,6 +32,9 @@ describe('parsing and the admission rule', () => {
     expect(parseNext('dispatch:specialist,red-team')).toEqual({ kind: 'dispatch', roles: ['specialist', 'red-team'] });
     expect(() => parseNext('7.7')).toThrow(/valid: 0.9, 1, 2/);
     expect(() => parseNext('dispatch:security')).toThrow(/unknown roles \(security\)/);
+    expect(parseNext('dispatch:specialist,adversarial-native*3')).toEqual({ kind: 'dispatch', roles: ['specialist', 'adversarial-native', 'adversarial-native', 'adversarial-native'], entries: ['specialist', 'adversarial-native*3'] });
+    expect(() => parseNext('dispatch:adversarial-native*9')).toThrow(/unknown roles \(adversarial-native\*9\)/);
+    expect(() => parseNext('dispatch:adversarial-native*0')).toThrow(/unknown roles/);
   });
 
   test('exactly at the cap is admitted; one token over is not', () => {
@@ -81,7 +86,7 @@ describe('reservations', () => {
     expect(stop).toContain('STOP: reason=budget_exhausted');
     expect(reading).toBeLessThanOrEqual(25_000_000);
     expect(admitted).toBeLessThan(10);
-    expect(stop).toMatch(/^RECOVER: \/ship --resume \S+ --token-cap \d+$/m);
+    expect(stop).toMatch(/^RECOVER: \/gstack-ship --resume \S+ --token-cap \d+$/m);
     expect(stop.trim().split('\n').at(-1)).toMatch(/^GSTACK_RESULT: skill=ship status=incomplete run=/);
   });
 
@@ -301,8 +306,29 @@ describe('delegation', () => {
 });
 
 describe('Claude Code child launch', () => {
-  test('launch runs the child in the background with explicit permission flags and the return file named', async () => {
-    const h = fresh();
+  /**
+   * The argv rules of `claude --help` (2.1.292 pinned in CI, 2.1.326): a `<values...>` option takes
+   * every following argument up to the next one that starts with '-', and '--' ends the options.
+   */
+  function parseLikeClaudeCli(argv: string[]): { options: Record<string, string[]>; prompts: string[] } {
+    const variadic = new Set(['--allowedTools', '--allowed-tools', '--disallowedTools', '--disallowed-tools', '--add-dir', '--tools']);
+    const valued = new Set(['--session-id', '--permission-mode', '--model', '--settings', '--output-format']);
+    const options: Record<string, string[]> = {};
+    const prompts: string[] = [];
+    for (let i = 0; i < argv.length; i++) {
+      const arg = argv[i]!;
+      if (arg === '--') { prompts.push(...argv.slice(i + 1)); break; }
+      if (variadic.has(arg)) {
+        const values = options[arg] ??= [];
+        while (i + 1 < argv.length && !argv[i + 1]!.startsWith('-')) values.push(argv[++i]!);
+      } else if (valued.has(arg)) options[arg] = [argv[++i]!];
+      else if (!arg.startsWith('-')) prompts.push(arg);
+    }
+    return { options, prompts };
+  }
+
+  /** Launches a child through a fake claude that records its argv. */
+  async function launchChild(h: Harness) {
     const s = started(h, ['--token-cap', '80M', '--meter', 'estimate']);
     const ho = h.sb(['handoff', '--run', s.run, '--from', '12', '--to', '22', '--base', 'origin/main']);
     const file = ho.out.match(/^HANDOFF: (\S+)/m)![1]!;
@@ -311,12 +337,31 @@ describe('Claude Code child launch', () => {
     fs.writeFileSync(fake, `#!/bin/sh\nprintf '%s\\n' "$@" > "${argsFile}.tmp" && mv "${argsFile}.tmp" "${argsFile}"\n`, { mode: 0o755 });
     const r = h.sb(['launch', '--in', file], { GSTACK_CLAUDE_BIN: fake });
     expect(r.code).toBe(0);
-    const session = h.field(r.out, 'CHILD', 'session');
-    expect(h.field(r.out, 'CHILD', 'return')).toBe(ho.out.match(/^RETURN_FILE: (\S+)$/m)![1]!);
     for (let i = 0; i < 50 && !fs.existsSync(argsFile); i++) await Bun.sleep(100);
-    const args = fs.readFileSync(argsFile, 'utf8').split('\n');
+    const args = fs.readFileSync(argsFile, 'utf8').split('\n').slice(0, -1);
+    return { ho, file, r, session: h.field(r.out, 'CHILD', 'session'), args, parsed: parseLikeClaudeCli(args) };
+  }
+
+  test('launch runs the child in the background with explicit permission flags and the return file named', async () => {
+    const h = fresh();
+    const { ho, file, r, session, args, parsed } = await launchChild(h);
+    expect(h.field(r.out, 'CHILD', 'return')).toBe(ho.out.match(/^RETURN_FILE: (\S+)$/m)![1]!);
     expect(args.slice(0, 7)).toEqual(['-p', '--session-id', session, '--permission-mode', 'acceptEdits', '--allowedTools', 'Bash,Read,Edit,Write,Grep,Glob']);
-    expect(args[7]).toContain(`verify-handoff --in ${file} --session ${session}`);
+    expect(parsed.options['--allowedTools']).toEqual(['Bash,Read,Edit,Write,Grep,Glob']);
+    expect(parsed.prompts).toHaveLength(1);
+    expect(parsed.prompts[0]).toContain(`verify-handoff --in ${file} --session ${session}`);
+  });
+
+  // Value: protects=the Claude Code child loads gstack's shipping skill: Claude Code expands a skill only when the prompt starts with the typed command, and unattended Opus found a skill from its description 0 of 60 times (gstack-evals#366); fails_when=the prompt opens with prose ("Load gstack. … Run /gstack-ship") or types the bare /ship, which Claude Code reserves for its own built-in (#4775);
+  //   why_new=the test above checks only that verify-handoff appears somewhere in the prompt; seam=GSTACK_CLAUDE_BIN fake; no_claim=that a real claude expands it
+  test('the child prompt opens with the typed /gstack-ship --continue <brief> in both prefix modes', async () => {
+    const plain = await launchChild(fresh());
+    expect(plain.parsed.prompts[0]).toStartWith(`/gstack-ship --continue ${plain.file} `);
+    const h = fresh();
+    fs.mkdirSync(h.state, { recursive: true });
+    fs.writeFileSync(path.join(h.state, 'config.yaml'), 'skill_prefix: true\n');
+    const prefixed = await launchChild(h);
+    expect(prefixed.parsed.prompts[0]).toStartWith(`/gstack-ship --continue ${prefixed.file} `);
   });
 });
 
@@ -326,7 +371,7 @@ describe('stop, resume and recovery', () => {
     const s = started(h, ['--token-cap', '20M', '--reading', '0']);
     const stop = h.sb(['check', '--run', s.run, '--step', '9', '--next', 'dispatch:specialist,red-team', '--reading', '9000000']);
     expect(stop.code).toBe(3);
-    const recover = stop.out.match(/^RECOVER: \/ship --resume (\S+) --token-cap (\d+)$/m)!;
+    const recover = stop.out.match(/^RECOVER: \/gstack-ship --resume (\S+) --token-cap (\d+)$/m)!;
     expect(recover[1]).toBe(s.record);
     expect(h.sb(['check', '--run', s.run, '--step', '9', '--next', '10', '--reading', '9000000']).code).toBe(3);
     const noWords = h.sb(['resume', '--record', recover[1]!, '--token-cap', recover[2]!, '--reading', '9100000']);
@@ -406,12 +451,495 @@ describe('meter epochs', () => {
   test('estimate spend survives a change of meter (estimate -> capy -> estimate)', () => {
     const l = { meter: { contract: METER_CONTRACTS.estimate, epoch: 0, baseline: 0, last: 0 }, epochs: [], carried_used: 0, estimate_used: 20_000_000, unknown: 0, reservations: [] } as unknown as Ledger;
     expect(tally(l).used).toBe(20_000_000);
-    newEpoch(l, METER_CONTRACTS.capy, 100_000_000);
+    newEpoch(l, METER_CONTRACTS.capy, 100_000_000); // pregate-literal: SUBAGENT_DEFAULT_CAP=100_000_000 a meter baseline reading, not the cap
     expect(tally(l).used).toBe(20_000_000);
     l.meter.last = 103_000_000;
     newEpoch(l, METER_CONTRACTS.estimate, 0);
     expect(tally(l).used).toBe(23_000_000);
     l.estimate_used = 1_000_000;
     expect(tally(l).used).toBe(24_000_000);
+  });
+});
+
+describe('a new /ship on a reused record meters only itself (GST-4109)', () => {
+  // Value: protects=the token cap measures this run's own use: a start on a record whose earlier run already noted (or stopped) opens a new run at its own reading, so earlier runs in the thread never count; fails_when=start re-attaches the earlier run's ledger, so its baseline (and every token since) counts against the new run's cap (GSKI-1 #10, HARN-1 #8);
+  //   why_new=start's re-attach branch was only driven by a rerun before any progress; seam=none; no_claim=the host's counter itself, which a fake --reading stands in for
+  test('a start after an earlier run progressed opens a new run whose used counts from its own reading', () => {
+    const h = fresh();
+    const record = h.record();
+    const first = h.sb(['start', '--record', record, '--mode', 'observe', '--token-cap', '50M', '--reading', '1000000', '--credits', '10']);
+    const a = h.field(first.out, 'BUDGET_RUN', 'id');
+    expect(h.sb(['note', '--record', record, '--step', '9', '--reading', '45000000', '--credits', '400']).code).toBe(0);
+    const second = h.sb(['start', '--record', record, '--mode', 'observe', '--token-cap', '50M', '--reading', '46000000', '--credits', '410']);
+    expect(second.code, second.out + second.err).toBe(0);
+    const b = h.field(second.out, 'BUDGET_RUN', 'id');
+    expect(b).not.toBe(a);
+    expect(second.out).toContain(`SUPERSEDED: run ${a} on this record already ran past its start`);
+    const note = h.sb(['note', '--record', record, '--step', '6', '--reading', '48000000', '--credits', '430']);
+    expect(note.code, note.out + note.err).toBe(0);
+    expect(note.out).toMatch(/^NOTE: 6 used=2000000 credits=20\b/m);
+    expect(h.ledger(h.field(first.out, 'BUDGET_RUN', 'ledger')).meter.last).toBe(45_000_000);
+  });
+
+  // Value: protects=a new start never lifts a budget stop: only resume, with the owner's words for a cap raise, does; fails_when=start on a stopped run's record mints a fresh run at used=0, so a run past its cap continues with no approval (targeted money reader, ship-1-p2);
+  //   why_new=the stopped re-attach was never driven; seam=none; no_claim=which run a lane should continue, its call
+  test('a start on a record whose run stopped at its cap re-attaches the stopped run and exits 3; resume lifts it', () => {
+    const h = fresh();
+    const record = h.record();
+    const first = h.sb(['start', '--record', record, '--mode', 'observe', '--token-cap', '10M', '--reading', '1000000']);
+    const a = h.field(first.out, 'BUDGET_RUN', 'id');
+    expect(h.sb(['note', '--record', record, '--step', '9', '--reading', '20000000']).code).toBe(3);
+    const second = h.sb(['start', '--record', record, '--mode', 'observe', '--token-cap', '10M', '--reading', '21000000']);
+    expect(second.code, second.out + second.err).toBe(3);
+    expect(h.field(second.out, 'BUDGET_RUN', 'id')).toBe(a);
+    expect(second.out).not.toContain('SUPERSEDED:');
+    expect(second.out).toMatch(/^STOP: reason=budget_exhausted at Step 9; .*resume first/m);
+    expect(h.ledger(h.field(first.out, 'BUDGET_RUN', 'ledger')).superseded_by).toBeUndefined();
+    const resumed = h.sb(['resume', '--run', a, '--reading', '22000000', '--token-cap', '30M', '--approved-by', 'GSTA-36', '--words', 'raise it']);
+    expect(resumed.code, resumed.out + resumed.err).toBe(0);
+    expect(resumed.out).toContain(`BUDGET_RUN: id=${a} `);
+  });
+
+  // Value: protects=a start on a run already past its cap at this start's reading, but not yet stopped (observe mode stops at the next note), records the stop and re-attaches instead of handing out a fresh cap; fails_when=a rerun of start after compaction supersedes an over-cap run with used=0 and no owner words (targeted money reader, ship-1-p4);
+  //   why_new=the stopped case above only covers a stop a note already recorded; seam=none; no_claim=admit mode, whose check stops before the cap
+  test('a start on a run past its cap that no note stopped yet records the stop and exits 3', async () => {
+    const { changeRunRecord } = await import('../lib/ship-run-record');
+    const h = fresh();
+    const record = h.record();
+    const first = h.sb(['start', '--record', record, '--mode', 'observe', '--token-cap', '10M', '--reading', '1000000']);
+    const a = h.field(first.out, 'BUDGET_RUN', 'id');
+    expect(changeRunRecord(h.repo, 'preflight', a).ok).toBe(true);
+    expect(h.sb(['note', '--record', record, '--step', '9', '--reading', '5000000']).code).toBe(0);
+    const second = h.sb(['start', '--record', record, '--mode', 'observe', '--token-cap', '10M', '--reading', '20000000']);
+    expect(second.code, second.out + second.err).toBe(3);
+    expect(h.field(second.out, 'BUDGET_RUN', 'id')).toBe(a);
+    expect(second.out).not.toContain('SUPERSEDED:');
+    expect(second.out).toMatch(/^STOP: reason=budget_exhausted /m);
+    expect(second.out).toMatch(/^RESUME: run \S+ on this record was past its limit/m);
+    expect(h.ledger(h.field(first.out, 'BUDGET_RUN', 'ledger')).stopped?.reason).toBe('budget_exhausted');
+  });
+
+  // Value: protects=a /ship that ended without Step 22's close never blocks or is charged by the next one; fails_when=the over-limit check reads the later thread counter into the ended run's ledger, stops it and refuses the new start (red-team, ship-2-p1);
+  //   why_new=the case above keeps the run record open; seam=the run record moved by changeRunRecord; no_claim=a run whose record was removed by a crash
+  test('a start after an earlier /ship ended unclosed supersedes it untouched, even past its cap', async () => {
+    const { changeRunRecord } = await import('../lib/ship-run-record');
+    const h = fresh();
+    const record = h.record();
+    const first = h.sb(['start', '--record', record, '--mode', 'observe', '--reading', '1000000']);
+    const a = h.field(first.out, 'BUDGET_RUN', 'id');
+    expect(changeRunRecord(h.repo, 'preflight', a).ok).toBe(true);
+    expect(changeRunRecord(h.repo, 'skill-end', a, { ended_by: 'skill-end' }).ok).toBe(true);
+    const second = h.sb(['start', '--record', record, '--mode', 'observe', '--reading', '150000000']);
+    expect(second.code, second.out + second.err).toBe(0);
+    expect(second.out).toContain(`SUPERSEDED: run ${a} on this record`);
+    const old = h.ledger(h.field(first.out, 'BUDGET_RUN', 'ledger'));
+    expect(old.stopped).toBeUndefined();
+    expect(old.meter.last).toBe(1_000_000);
+  });
+
+  // Value: protects=a rerun of the same start before any progress stays one run; fails_when=every start mints a run, so a restarted Phase 2 splits one /ship into two ledgers;
+  //   why_new=the guard above narrows re-attach; seam=none; no_claim=admission-mode reruns past Step 1
+  test('a rerun of start before the run progressed re-attaches the same run', () => {
+    const h = fresh();
+    const record = h.record();
+    const first = h.sb(['start', '--record', record, '--mode', 'observe', '--reading', '1000000']);
+    const again = h.sb(['start', '--record', record, '--mode', 'observe', '--reading', '1100000']);
+    expect(again.code, again.out + again.err).toBe(0);
+    expect(h.field(again.out, 'BUDGET_RUN', 'id')).toBe(h.field(first.out, 'BUDGET_RUN', 'id'));
+    expect(again.out).not.toContain('SUPERSEDED:');
+  });
+
+  // Value: protects=a resume that moves a run onto the Capy counter takes that counter's reading as the new epoch's baseline; fails_when=resume --meter capy with no --reading sets the baseline to 0, so the thread's lifetime counter counts as this run's use;
+  //   why_new=only a successor's resume required the reading; seam=none; no_claim=the Claude meter's own baseline
+  test('resume --meter capy without a reading is refused instead of metering from zero', () => {
+    const h = fresh();
+    const record = h.record();
+    expect(h.sb(['start', '--record', record, '--mode', 'observe', '--meter', 'estimate']).code).toBe(0);
+    const bare = h.sb(['resume', '--record', record, '--meter', 'capy']);
+    expect(bare.code).toBe(2);
+    expect(bare.err).toContain('BUDGET_READING_MISSING');
+    const ok = h.sb(['resume', '--record', record, '--meter', 'capy', '--reading', '900000000']);
+    expect(ok.code, ok.out + ok.err).toBe(0);
+    const note = h.sb(['note', '--record', record, '--step', '6', '--reading', '901000000']);
+    expect(note.out).toMatch(/^NOTE: 6 used=1000000\b/m);
+  });
+  // Value: protects=a start re-attaches only a fresh rerun: an open run that never noted but started over 5 minutes ago is an earlier /ship, so a new start opens its own run and marks the old one superseded, which then holds no gstack upgrade; fails_when=a run parked before its first note (a preflight STOP) still lends its baseline and clock to the next /ship (red-team, ship-1-p1), or the superseded ledger keeps holding upgrades;
+  //   why_new=the cases above only re-start at once; seam=the ledger's created_at, backdated; no_claim=admission-mode reruns
+  test('an unprogressed run older than 5 minutes is superseded, and the superseded ledger holds no upgrade', async () => {
+    const { liveRun } = await import('../lib/ship-run-live');
+    const h = fresh();
+    const record = h.record();
+    const first = h.sb(['start', '--record', record, '--mode', 'observe', '--reading', '1000000']);
+    const oldLedger = h.field(first.out, 'BUDGET_RUN', 'ledger');
+    const l = h.ledger(oldLedger);
+    l.created_at = new Date(Date.now() - 10 * 60_000).toISOString();
+    fs.writeFileSync(oldLedger, JSON.stringify(l, null, 2));
+    const second = h.sb(['start', '--record', record, '--mode', 'observe', '--reading', '30000000']);
+    expect(second.code, second.out + second.err).toBe(0);
+    const b = h.field(second.out, 'BUDGET_RUN', 'id');
+    expect(b).not.toBe(l.run);
+    expect(second.out).toContain(`SUPERSEDED: run ${l.run} on this record started over 5 minutes ago`);
+    expect(h.ledger(oldLedger).superseded_by).toBe(b);
+    expect(fs.readFileSync(record, 'utf8')).toContain(`run=${b} `);
+    expect(h.sb(['close', '--record', record, '--reading', '31000000']).code).toBe(0);
+    expect(liveRun(h.state).live).toBeUndefined();
+  });
+
+  // Value: protects=a superseded run's late write never repoints the shared record at it or removes the new run's marker; fails_when=a note or close through the old run id rewrites the record block to the superseded run, so the next note meters against the wrong ledger (outside-voice, ship-1-p2);
+  //   why_new=the case above only closed the new run; seam=--run on the superseded id; no_claim=two hosts writing the same ledger at once
+  test("a superseded run's late note and close leave the record pointing at the new run", () => {
+    const h = fresh();
+    const record = h.record();
+    const first = h.sb(['start', '--record', record, '--mode', 'observe', '--reading', '1000000']);
+    const a = h.field(first.out, 'BUDGET_RUN', 'id');
+    expect(h.sb(['note', '--record', record, '--step', '9', '--reading', '2000000']).code).toBe(0);
+    const second = h.sb(['start', '--record', record, '--mode', 'observe', '--reading', '3000000']);
+    const b = h.field(second.out, 'BUDGET_RUN', 'id');
+    expect(b).not.toBe(a);
+    expect(h.sb(['note', '--run', a, '--step', '10', '--reading', '4000000']).code).toBe(0);
+    expect(fs.readFileSync(record, 'utf8')).toContain(`run=${b} `);
+    const note = h.sb(['note', '--record', record, '--step', '6', '--reading', '5000000']);
+    expect(note.out).toMatch(/^NOTE: 6 used=2000000\b/m);
+  });
+});
+
+describe('start, resume and close follow one state table of run record, ledger and flags (GST-4132)', () => {
+  type Rec = 'open' | 'ended' | 'missing';
+  type Led = 'fresh' | 'fresh-over' | 'under' | 'over' | 'stopped' | 'closed';
+  /** A first start under a 10M cap at 1M, its ledger moved to `led` and the checkout's run record to `rec`, then a second start (.context/GST-4132-state-table.md). */
+  async function cell(rec: Rec, led: Led, extra: string[] = []) {
+    const { changeRunRecord } = await import('../lib/ship-run-record');
+    const h = fresh();
+    const record = h.record();
+    const first = h.sb(['start', '--record', record, '--mode', 'observe', '--token-cap', '10M', '--reading', '1000000']);
+    const a = h.field(first.out, 'BUDGET_RUN', 'id'), ledger = h.field(first.out, 'BUDGET_RUN', 'ledger');
+    if (rec !== 'missing') expect(changeRunRecord(h.repo, 'preflight', 'r1').ok).toBe(true);
+    if (led === 'under' || led === 'over') expect(h.sb(['note', '--record', record, '--step', '9', '--reading', '5000000']).code).toBe(0);
+    if (led === 'stopped') expect(h.sb(['note', '--record', record, '--step', '9', '--reading', '20000000']).code).toBe(3);
+    if (rec === 'ended') expect(changeRunRecord(h.repo, 'skill-end', 'r1', { ended_by: 'skill-end' }).ok).toBe(true);
+    if (led === 'closed') expect(h.sb(['close', '--record', record, '--reading', '5000000']).code).toBe(0);
+    const reading = led === 'over' || led === 'fresh-over' ? '20000000' : '6000000';
+    const second = h.sb(['start', '--record', record, '--mode', 'observe', '--token-cap', '10M', '--reading', reading, ...extra]);
+    return { h, record, a, ledger, second, b: second.code === 0 || second.code === 3 ? h.field(second.out, 'BUDGET_RUN', 'id') : '' };
+  }
+  const TABLE: Array<[Rec, Led, number, 'same' | 'new' | 'superseded']> = [
+    ['open', 'fresh', 0, 'same'], ['open', 'fresh-over', 3, 'same'], ['open', 'under', 0, 'same'], ['open', 'over', 3, 'same'], ['open', 'stopped', 3, 'same'], ['open', 'closed', 0, 'new'],
+    ['ended', 'fresh', 0, 'superseded'], ['ended', 'fresh-over', 0, 'superseded'], ['ended', 'under', 0, 'superseded'], ['ended', 'over', 0, 'superseded'], ['ended', 'stopped', 3, 'same'], ['ended', 'closed', 0, 'new'],
+    ['missing', 'fresh', 0, 'same'], ['missing', 'fresh-over', 3, 'same'], ['missing', 'under', 0, 'superseded'], ['missing', 'over', 0, 'superseded'], ['missing', 'stopped', 3, 'same'], ['missing', 'closed', 0, 'new'],
+  ];
+
+  // Value: protects=every combination of run record and ledger state gets the one start outcome the state table names: while the checkout's /ship
+  //   is open, start always re-attaches its run (recording a stop past a limit), a run that ended is superseded untouched, a stop is never lifted,
+  //   and a closed run is left as it was; fails_when=a rerun of start inside an open /ship supersedes a run under its limit with a fresh cap and
+  //   clock (GSTA-892 ruled note at cmdStart), or a re-attach hands a run already past its cap an exit 0 (GST-4132);
+  //   why_new=#4877's cases drove single cells, and the open-record, under-limit cell was never driven; seam=the run record moved by
+  //   changeRunRecord; no_claim=a record that preflight bound, which test/ship-run-record.test.ts drives
+  test.each(TABLE)('record %s, ledger %s: start exits %d and the run is %s', async (rec, led, code, outcome) => {
+    const { h, record, a, ledger, second, b } = await cell(rec, led);
+    expect(second.code, second.out + second.err).toBe(code);
+    const old = h.ledger(ledger);
+    if (outcome === 'same') {
+      expect(b).toBe(a);
+      expect(second.out).not.toContain('SUPERSEDED:');
+      if (code === 3) expect(second.out).toMatch(/^STOP: /m);
+    } else {
+      expect(b).not.toBe(a);
+      expect(fs.readFileSync(record, 'utf8')).toContain(`run=${b} `);
+      expect(old.superseded_by).toBe(outcome === 'superseded' ? b : undefined);
+      expect(second.out.includes('SUPERSEDED:')).toBe(outcome === 'superseded');
+      if (led !== 'stopped') expect(old.stopped).toBeUndefined();
+      if (led === 'over' || led === 'fresh-over') expect(old.meter.last).toBe(led === 'over' ? 5_000_000 : 1_000_000);
+    }
+  });
+
+  // Value: protects=a start that re-attaches an open /ship's run keeps that run's cap: --token-cap none or a larger cap never applies without the
+  //   owner's words, and the start says so; fails_when=a rerun of start with --token-cap none opens an uncapped run inside the same /ship (GSTA-892);
+  //   why_new=the table above passes the same cap; seam=none; no_claim=resume --token-cap, which journals a raise
+  test.each([['none'], ['50M']])('a re-attaching start with --token-cap %s keeps the run\'s 10M cap', async (raw) => {
+    const { h, a, ledger, second, b } = await cell('open', 'under', ['--token-cap', raw]);
+    expect(second.code, second.out + second.err).toBe(0);
+    expect(b).toBe(a);
+    expect(h.ledger(ledger).cap).toBe(10_000_000);
+    expect(second.out).toMatch(/^CAP: kept admission_cap=10000000 /m);
+  });
+
+  // Value: protects=start --ledger never writes a new run over the record's earlier ledger, by its path, a symlink or a .. path; fails_when=the new
+  //   run overwrites the earlier ledger and then marks itself superseded_by its own id, so the run never meters and the earlier run's spend is lost
+  //   (GSTA-892 ruled note at line 300); why_new=--ledger was never driven on a reused record; seam=none; no_claim=a ledger of another record
+  test('start --ledger that aliases the earlier run\'s ledger is refused and leaves it unchanged', async () => {
+    for (const led of ['under', 'closed'] as const) {
+      const h = fresh();
+      const record = h.record();
+      const first = h.sb(['start', '--record', record, '--mode', 'observe', '--token-cap', '10M', '--reading', '1000000']);
+      const ledger = h.field(first.out, 'BUDGET_RUN', 'ledger');
+      expect(h.sb(['note', '--record', record, '--step', '9', '--reading', '2000000']).code).toBe(0);
+      if (led === 'closed') expect(h.sb(['close', '--record', record, '--reading', '3000000']).code).toBe(0);
+      const before = fs.readFileSync(ledger, 'utf8');
+      const dir = path.dirname(ledger);
+      const aliases = [ledger, path.join(dir, '..', path.basename(dir), 'budget.json')];
+      if (process.platform !== 'win32') { fs.symlinkSync(ledger, path.join(h.root, 'alias.json')); aliases.push(path.join(h.root, 'alias.json')); }
+      for (const alias of aliases) {
+        const r = h.sb(['start', '--record', record, '--mode', 'observe', '--reading', '4000000', '--ledger', alias]);
+        expect([led, alias, r.code]).toEqual([led, alias, 2]);
+        expect(r.err).toContain('is the earlier run');
+      }
+      expect(fs.readFileSync(ledger, 'utf8')).toBe(before);
+      const other = path.join(h.root, 'other.json');
+      const ok = h.sb(['start', '--record', record, '--mode', 'observe', '--reading', '4000000', '--ledger', other]);
+      expect(ok.code, ok.out + ok.err).toBe(0);
+      expect(h.field(ok.out, 'BUDGET_RUN', 'ledger')).toBe(other);
+    }
+  });
+
+  // Value: protects=resume --run of a superseded run marks the run that superseded it (the newest in the chain) superseded by the resumed run, so
+  //   it stops holding gstack upgrades, while a closed successor is left alone; fails_when=the successor stays an open, unsuperseded ledger that
+  //   holds every gstack upgrade on the machine for 6 hours (GSTA-892 ruled note at lines 548-554); why_new=resume of a superseded run was never
+  //   driven; seam=--run on the superseded id; no_claim=two resumes of different runs at once
+  test('resume --run of a superseded run supersedes the newest run in its chain, and leaves a closed one alone', async () => {
+    const { liveRun } = await import('../lib/ship-run-live');
+    const h = fresh();
+    const record = h.record();
+    const id = (r: Run) => h.field(r.out, 'BUDGET_RUN', 'id');
+    const ledgerOf = (run: string) => path.join(h.state, 'ship-runs', run, 'budget.json');
+    const a = id(h.sb(['start', '--record', record, '--mode', 'observe', '--reading', '1000000']));
+    expect(h.sb(['note', '--record', record, '--step', '9', '--reading', '2000000']).code).toBe(0);
+    const b = id(h.sb(['start', '--record', record, '--mode', 'observe', '--reading', '3000000']));
+    expect(h.sb(['note', '--record', record, '--step', '9', '--reading', '4000000']).code).toBe(0);
+    const c = id(h.sb(['start', '--record', record, '--mode', 'observe', '--reading', '5000000']));
+    expect(new Set([a, b, c]).size).toBe(3);
+    const resumed = h.sb(['resume', '--run', a, '--reading', '6000000']);
+    expect(resumed.code, resumed.out + resumed.err).toBe(0);
+    expect(resumed.out).toMatch(new RegExp(`^SUPERSEDED: run ${c} `, 'm'));
+    expect(h.ledger(ledgerOf(c)).superseded_by).toBe(a);
+    expect(h.ledger(ledgerOf(b)).superseded_by).toBe(c);
+    expect(h.ledger(ledgerOf(a)).superseded_by).toBeUndefined();
+    expect(fs.readFileSync(record, 'utf8')).toContain(`run=${a} `);
+    expect(liveRun(h.state).live).toContain(a);
+    expect(h.sb(['note', '--record', record, '--step', '10', '--reading', '7000000']).out).toMatch(/^NOTE: 10 used=6000000\b/m);
+    const back = h.sb(['resume', '--run', c, '--reading', '8000000']);
+    expect(back.out).toMatch(new RegExp(`^SUPERSEDED: run ${a} `, 'm'));
+    expect(h.sb(['close', '--run', c, '--reading', '9000000']).code).toBe(0);
+    const again = h.sb(['resume', '--run', a, '--reading', '9500000']);
+    expect(again.code, again.out + again.err).toBe(0);
+    expect(again.out).not.toContain('SUPERSEDED:');
+    expect(h.ledger(ledgerOf(c)).superseded_by).toBeUndefined();
+  });
+
+  // Value: protects=start writes the new run, points the record at it and marks the earlier run superseded while holding the earlier ledger's lock,
+  //   so a note on the earlier run either lands first or finds it superseded; fails_when=start points the record at the new run before it locks the
+  //   earlier ledger, so a note --run <old> in between points the record back at the old run (GSTA-892 ruled note at line 315);
+  //   why_new=no case raced a note against a supersede; seam=the earlier ledger's lock file, held by this test; no_claim=two hosts sharing a state root
+  test('a superseding start waits on the earlier ledger\'s lock before it writes anything', async () => {
+    const h = fresh();
+    const record = h.record();
+    const first = h.sb(['start', '--record', record, '--mode', 'observe', '--reading', '1000000']);
+    const a = h.field(first.out, 'BUDGET_RUN', 'id'), ledger = h.field(first.out, 'BUDGET_RUN', 'ledger');
+    expect(h.sb(['note', '--record', record, '--step', '9', '--reading', '2000000']).code).toBe(0);
+    const lock = `${ledger}.lock`;
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, host: os.hostname(), at: new Date().toISOString() }));
+    const child = spawn(process.execPath, [...bunIsolationArgs(), BUDGET_BIN, 'start', '--record', record, '--mode', 'observe', '--reading', '3000000'], { cwd: h.repo, env: h.env });
+    let out = '', err = '';
+    child.stdout.on('data', d => { out += d; });
+    child.stderr.on('data', d => { err += d; });
+    const exited = new Promise<number | null>(resolve => child.on('close', resolve));
+    await Bun.sleep(3000);
+    expect(fs.readFileSync(record, 'utf8')).toContain(`run=${a} `);
+    expect(fs.readdirSync(path.join(h.state, 'ship-runs'))).toEqual([a]);
+    fs.unlinkSync(lock);
+    expect(await exited, out + err).toBe(0);
+    const b = h.field(out, 'BUDGET_RUN', 'id');
+    expect(b).not.toBe(a);
+    expect(fs.readFileSync(record, 'utf8')).toContain(`run=${b} `);
+    expect(h.ledger(ledger).superseded_by).toBe(b);
+  }, 30_000);
+  // Value: protects=a ledger preflight bound to its run re-attaches only while that run's record is open, and once another run's record is open
+  //   the earlier ledger is superseded even though that record opened after it; a bind skips a start older than 5 minutes and two starts at once;
+  //   fails_when=liveRecord ignores the binding (a later /ship re-attaches an earlier run and inherits its spend), or bindPreflightLedger binds an
+  //   old or ambiguous ledger (review p1 specialist-batched#2); why_new=the table above only drives unbound ledgers; seam=bindPreflightLedger called
+  //   with the record changeRunRecord opened; no_claim=the preflight bin itself, which test/ship-run-record.test.ts drives
+  test('a bound ledger re-attaches only for its own open record, and a bind skips an old or tied start', async () => {
+    const { changeRunRecord } = await import('../lib/ship-run-record');
+    const { bindPreflightLedger } = await import('../lib/ship-run-live');
+    const h = fresh();
+    const record = h.record();
+    const first = h.sb(['start', '--record', record, '--mode', 'observe', '--token-cap', '10M', '--reading', '1000000']);
+    const a = h.field(first.out, 'BUDGET_RUN', 'id'), ledger = h.field(first.out, 'BUDGET_RUN', 'ledger');
+    const opened = changeRunRecord(h.repo, 'preflight', 'r1');
+    if (!opened.ok) throw new Error(opened.why);
+    bindPreflightLedger(h.ledger(ledger).checkout, h.env, 'r1', opened.record!.started_at);
+    expect(h.ledger(ledger).ship_run).toBe('r1');
+    expect(h.sb(['note', '--record', record, '--step', '9', '--reading', '5000000']).code).toBe(0);
+    const again = h.sb(['start', '--record', record, '--mode', 'observe', '--token-cap', '10M', '--reading', '6000000']);
+    expect([again.code, h.field(again.out, 'BUDGET_RUN', 'id')]).toEqual([0, a]);
+    expect(changeRunRecord(h.repo, 'abandon', 'r1', { ended_by: 'test' }).ok).toBe(true);
+    expect(changeRunRecord(h.repo, 'preflight', 'r2').ok).toBe(true);
+    const next = h.sb(['start', '--record', record, '--mode', 'observe', '--token-cap', '10M', '--reading', '7000000']);
+    expect(next.code, next.out + next.err).toBe(0);
+    const b = h.field(next.out, 'BUDGET_RUN', 'id');
+    expect(b).not.toBe(a);
+    expect(h.ledger(ledger).superseded_by).toBe(b);
+
+    const g = fresh();
+    const stale = g.field(g.sb(['start', '--record', g.record('old.md'), '--mode', 'observe', '--reading', '1000000']).out, 'BUDGET_RUN', 'ledger');
+    const l = g.ledger(stale);
+    fs.writeFileSync(stale, JSON.stringify({ ...l, created_at: new Date(Date.now() - 10 * 60_000).toISOString() }, null, 2));
+    bindPreflightLedger(l.checkout, g.env, 'r9', new Date().toISOString());
+    expect(g.ledger(stale).ship_run).toBeUndefined();
+    const twin = g.field(g.sb(['start', '--record', g.record('twin.md'), '--mode', 'observe', '--reading', '1000000']).out, 'BUDGET_RUN', 'ledger');
+    const at = new Date().toISOString();
+    for (const f of [stale, twin]) fs.writeFileSync(f, JSON.stringify({ ...g.ledger(f), created_at: at }, null, 2));
+    bindPreflightLedger(l.checkout, g.env, 'r9', at);
+    expect([g.ledger(stale).ship_run, g.ledger(twin).ship_run]).toEqual([undefined, undefined]);
+  });
+
+  // Value: protects=a start while the record block names a running handoff child re-attaches the child's root parent run; fails_when=start takes
+  //   the child's ledger as the earlier run, so it re-attaches or supersedes the child and the parent's open run keeps its cap out of reach and
+  //   holds gstack upgrades (review p1 red-team#1), or the re-attach leaves the record naming the parent, so the running child's --record
+  //   commands meter the parent (review v2 outside-voice#4); why_new=no start case had a child on the record; seam=a child ledger written with writeLedger;
+  //   no_claim=the handoff commands themselves (test/ship-budget-chain.test.ts)
+  test('a start while the record names a handoff child re-attaches the parent run', async () => {
+    const { changeRunRecord } = await import('../lib/ship-run-record');
+    const { writeLedger } = await import('../lib/ship-budget');
+    const h = fresh();
+    const record = h.record();
+    const first = h.sb(['start', '--record', record, '--mode', 'observe', '--reading', '1000000']);
+    const a = h.field(first.out, 'BUDGET_RUN', 'id'), ledger = h.field(first.out, 'BUDGET_RUN', 'ledger');
+    expect(changeRunRecord(h.repo, 'preflight', 'r1').ok).toBe(true);
+    expect(h.sb(['note', '--record', record, '--step', '9', '--reading', '2000000']).code).toBe(0);
+    const dir = path.join(h.state, 'ship-runs', 'ship-child-1');
+    fs.mkdirSync(dir, { recursive: true });
+    const child: Ledger = { ...h.ledger(ledger), run: 'ship-child-1', dir, file: path.join(dir, 'budget.json'), role: 'child', created_at: new Date().toISOString(), notes: [],
+      parent: { run: a, ledger, handoff_sha: 'f'.repeat(64), from: '9', to: '16', return_file: path.join(dir, 'return.txt') } };
+    writeLedger(child, h.env);
+    expect(fs.readFileSync(record, 'utf8')).toContain('run=ship-child-1 ');
+    const again = h.sb(['start', '--record', record, '--mode', 'observe', '--reading', '3000000']);
+    expect(again.code, again.out + again.err).toBe(0);
+    expect(h.field(again.out, 'BUDGET_RUN', 'id')).toBe(a);
+    expect(again.out).not.toContain('SUPERSEDED:');
+    expect(h.ledger(child.file).superseded_by).toBeUndefined();
+    expect(fs.readFileSync(record, 'utf8')).toContain('run=ship-child-1 ');
+  });
+
+  // Value: protects=resume --run walks past a closed run in the middle of the supersede chain to the newest run; fails_when=the walk stops at the
+  //   closed middle run and the newest run stays open, holding gstack upgrades (review p1 specialist-batched#1); why_new=the chain case above closed
+  //   only the newest run; seam=close --run on the middle run; no_claim=a chain whose newest ledger file was removed
+  test('resume --run walks past a closed middle run to the newest run in the chain', () => {
+    const h = fresh();
+    const record = h.record();
+    const id = (r: Run) => h.field(r.out, 'BUDGET_RUN', 'id');
+    const a = id(h.sb(['start', '--record', record, '--mode', 'observe', '--reading', '1000000']));
+    expect(h.sb(['note', '--record', record, '--step', '9', '--reading', '2000000']).code).toBe(0);
+    const b = id(h.sb(['start', '--record', record, '--mode', 'observe', '--reading', '3000000']));
+    expect(h.sb(['note', '--record', record, '--step', '9', '--reading', '4000000']).code).toBe(0);
+    const c = id(h.sb(['start', '--record', record, '--mode', 'observe', '--reading', '5000000']));
+    expect(h.sb(['close', '--run', b, '--reading', '5500000']).code).toBe(0);
+    const resumed = h.sb(['resume', '--run', a, '--reading', '6000000']);
+    expect(resumed.code, resumed.out + resumed.err).toBe(0);
+    expect(resumed.out).toMatch(new RegExp(`^SUPERSEDED: run ${c} `, 'm'));
+    expect(h.ledger(path.join(h.state, 'ship-runs', c, 'budget.json')).superseded_by).toBe(a);
+  });
+  // Value: protects=a re-attaching start applies a stricter cap (lower, or one where the run had none) at once, checking the run against it,
+  //   while a higher cap or none still needs resume with the owner's words; fails_when=a run started uncapped stays uncapped after a start
+  //   that asks for a cap, because re-attach ignores every --token-cap (review v2 targeted#1); why_new=the cap cases above only ask for
+  //   a higher cap or none; seam=none; no_claim=the default subagent cap, which applies only to a new run
+  test('a re-attaching start applies a lower cap, and records a stop when the run is already past it', async () => {
+    const { changeRunRecord } = await import('../lib/ship-run-record');
+    const h = fresh();
+    const record = h.record();
+    const first = h.sb(['start', '--record', record, '--mode', 'observe', '--token-cap', 'none', '--reading', '1000000']);
+    const a = h.field(first.out, 'BUDGET_RUN', 'id'), ledger = h.field(first.out, 'BUDGET_RUN', 'ledger');
+    expect(h.ledger(ledger).cap).toBeNull();
+    expect(changeRunRecord(h.repo, 'preflight', 'r1').ok).toBe(true);
+    expect(h.sb(['note', '--record', record, '--step', '9', '--reading', '5000000']).code).toBe(0);
+    const lower = h.sb(['start', '--record', record, '--mode', 'observe', '--token-cap', '8M', '--reading', '6000000']);
+    expect([lower.code, h.field(lower.out, 'BUDGET_RUN', 'id')]).toEqual([0, a]);
+    expect(lower.out).toMatch(/^CAP: lowered admission_cap=8000000 \(from none:/m);
+    expect(h.ledger(ledger).cap).toBe(8_000_000);
+    const past = h.sb(['start', '--record', record, '--mode', 'observe', '--token-cap', '3M', '--reading', '6500000']);
+    expect([past.code, h.field(past.out, 'BUDGET_RUN', 'id')]).toEqual([3, a]);
+    expect(past.out).toMatch(/^STOP: reason=budget_exhausted /m);
+    expect(h.ledger(ledger)).toMatchObject({ cap: 3_000_000, stopped: { reason: 'budget_exhausted' } });
+  });
+
+  // Value: protects=two starts racing to supersede the same earlier run open one new run between them: the second re-reads the record after the
+  //   lock and joins the run the first opened; fails_when=both mint a run, the second overwrites the earlier run's superseded_by and the first
+  //   new run is left open and unsuperseded, holding gstack upgrades (review v2 outside-voice#3, adversarial-native#1); why_new=the lock case
+  //   above raced a note; seam=the earlier ledger's lock file, held by this test while both starts wait; no_claim=two hosts sharing a state root
+  test('two starts racing to supersede the same run open one new run between them', async () => {
+    const h = fresh();
+    const record = h.record();
+    const first = h.sb(['start', '--record', record, '--mode', 'observe', '--reading', '1000000']);
+    const a = h.field(first.out, 'BUDGET_RUN', 'id'), ledger = h.field(first.out, 'BUDGET_RUN', 'ledger');
+    expect(h.sb(['note', '--record', record, '--step', '9', '--reading', '2000000']).code).toBe(0);
+    const lock = `${ledger}.lock`;
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, host: os.hostname(), at: new Date().toISOString() }));
+    const launch = (reading: string) => {
+      const child = spawn(process.execPath, [...bunIsolationArgs(), BUDGET_BIN, 'start', '--record', record, '--mode', 'observe', '--reading', reading], { cwd: h.repo, env: h.env });
+      let out = '';
+      child.stdout.on('data', d => { out += d; });
+      child.stderr.on('data', d => { out += d; });
+      return new Promise<{ code: number | null; out: string }>(resolve => child.on('close', code => resolve({ code, out })));
+    };
+    const runs = [launch('3000000'), launch('3100000')];
+    await Bun.sleep(2000);
+    fs.unlinkSync(lock);
+    const [x, y] = await Promise.all(runs);
+    expect([x.code, y.code], x.out + y.out).toEqual([0, 0]);
+    const ids = new Set([h.field(x.out, 'BUDGET_RUN', 'id'), h.field(y.out, 'BUDGET_RUN', 'id')]);
+    expect(ids.size).toBe(1);
+    const b = [...ids][0]!;
+    expect(b).not.toBe(a);
+    expect(fs.readdirSync(path.join(h.state, 'ship-runs')).sort()).toEqual([a, b].sort());
+    expect(h.ledger(ledger).superseded_by).toBe(b);
+    expect(fs.readFileSync(record, 'utf8')).toContain(`run=${b} `);
+  }, 30_000);
+
+  // Value: protects=preflight binds its run's ledger by the time the preflight began, so a slow fetch or merge never leaves its own ledger
+  //   unbound (and its record stuck open after Step 22's close); fails_when=the window is measured to the record's opening at preflight's
+  //   end, so a preflight that takes over 5 minutes binds nothing (review v2 outside-voice#2, adversarial-native#2); why_new=the bind cases
+  //   above passed the record's own time; seam=the ledger's created_at, backdated, and the time lib/ship-preflight.ts passes (its own start);
+  //   no_claim=a start run long before its preflight, or the preflight bin passing its start (this case drives the bind's contract only)
+  test('a ledger started 8 minutes before a slow preflight opened its record is still bound', async () => {
+    const { bindPreflightLedger } = await import('../lib/ship-run-live');
+    const h = fresh();
+    const ledger = h.field(h.sb(['start', '--record', h.record(), '--mode', 'observe', '--reading', '1000000']).out, 'BUDGET_RUN', 'ledger');
+    const l = h.ledger(ledger);
+    fs.writeFileSync(ledger, JSON.stringify({ ...l, created_at: new Date(Date.now() - 8 * 60_000).toISOString() }, null, 2));
+    bindPreflightLedger(l.checkout, h.env, 'r1', new Date(Date.now() - 7 * 60_000).toISOString());
+    expect(h.ledger(ledger).ship_run).toBe('r1');
+  });
+  // Value: protects=resume --run finds a successor started with --ledger <custom path> through the record block that names it; fails_when=the
+  //   walk looks only under ship-runs/<id>/budget.json, so the custom-path successor stays open and holds gstack upgrades (review v2
+  //   outside-voice#5, adversarial-native#4); why_new=every chain case above used the default path; seam=start --ledger; no_claim=a custom-path
+  //   run in the middle of a chain, which the record block no longer names
+  test('resume --run supersedes a successor that start --ledger put at a custom path', () => {
+    const h = fresh();
+    const record = h.record();
+    const a = h.field(h.sb(['start', '--record', record, '--mode', 'observe', '--reading', '1000000']).out, 'BUDGET_RUN', 'id');
+    expect(h.sb(['note', '--record', record, '--step', '9', '--reading', '2000000']).code).toBe(0);
+    const custom = path.join(h.root, 'custom', 'budget.json');
+    const second = h.sb(['start', '--record', record, '--mode', 'observe', '--reading', '3000000', '--ledger', custom]);
+    expect(second.code, second.out + second.err).toBe(0);
+    const b = h.field(second.out, 'BUDGET_RUN', 'id');
+    const resumed = h.sb(['resume', '--run', a, '--reading', '4000000']);
+    expect(resumed.code, resumed.out + resumed.err).toBe(0);
+    expect(resumed.out).toMatch(new RegExp(`^SUPERSEDED: run ${b} `, 'm'));
+    expect(h.ledger(custom).superseded_by).toBe(a);
+  });
+  // Value: protects=preflight never binds a ledger another harness session started, so that session's late close never ends this run's record;
+  //   fails_when=an unmetered /ship binds an earlier session's unbound ledger started within 5 minutes and that ledger's close ends the newer
+  //   run (review v2 outside-voice#1); why_new=the bind cases above had one session; seam=the ledger's owner, rewritten to another pid;
+  //   no_claim=a shared harness (capy-server), whose sessions the owner cannot tell apart
+  test('a bind skips a ledger another harness session started', async () => {
+    const { bindPreflightLedger } = await import('../lib/ship-run-live');
+    const h = fresh();
+    const ledger = h.field(h.sb(['start', '--record', h.record(), '--mode', 'observe', '--reading', '1000000']).out, 'BUDGET_RUN', 'ledger');
+    const l = h.ledger(ledger);
+    const me = { machine: 'm', boot: 'b', pid: 4242, start: 7, comm: 'claude' };
+    fs.writeFileSync(ledger, JSON.stringify({ ...l, owner: { ...me, pid: 4343 } }, null, 2));
+    bindPreflightLedger(l.checkout, h.env, 'r1', new Date().toISOString(), me);
+    expect(h.ledger(ledger).ship_run).toBeUndefined();
+    bindPreflightLedger(l.checkout, h.env, 'r1', new Date().toISOString(), { ...me, shared: true });
+    expect(h.ledger(ledger).ship_run).toBe('r1');
   });
 });

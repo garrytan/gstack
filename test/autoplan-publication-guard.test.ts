@@ -747,7 +747,34 @@ describe('Autoplan parent publication guard', () => {
     f.input.tool_input.file_path = path.join(registry, 'autoplan/sections/design-phase.md'); f.current(); expect(f.evaluate().allow).toBe(true);
     fs.unlinkSync(path.join(registry, 'autoplan')); fs.mkdirSync(path.join(registry, 'autoplan/sections'), { recursive: true });
     fs.copyFileSync(path.join(ROOT, 'autoplan/sections/design-phase.md'), f.input.tool_input.file_path as string);
-    expect(f.evaluate()).toMatchObject({ allow: false, reason: expect.stringContaining('different or unavailable installation') });
+    const foreign = f.evaluate();
+    expect(foreign.allow).toBe(false);
+    if (!foreign.allow) {
+      expect(foreign.reason).toContain('different or unavailable installation');
+      expect(foreign.reason).toContain('Restore this invocation');
+    }
+  });
+  test('nonexistent autoplan section path fails closed with corrective foreign_install instead of evidence fallback', () => {
+    const f = fixture('ceo', 'design');
+    const missing = path.join(f.cwd, 'guessed-home', '.claude', 'skills', 'gstack', 'autoplan', 'sections', 'ceo-phase.md');
+    f.input.tool_input.file_path = missing;
+    f.current();
+    const decision = f.evaluate();
+    expect(decision.allow).toBe(false);
+    if (!decision.allow) {
+      expect(decision.reason).toContain('different or unavailable installation');
+      expect(decision.reason).toContain('(code foreign_install,');
+      expect(decision.reason).toContain('does not exist');
+      expect(decision.reason).toContain(path.join(ROOT, 'autoplan/sections/ceo-phase.md'));
+      expect(decision.reason).not.toContain('(code evidence,');
+      expect(decision.reason).not.toContain('Fallback: run /plan-ceo-review');
+    }
+    // Negative control: later canonical phase section still requires Phase 1 close and publication.
+    f.input.tool_input.file_path = path.join(ROOT, 'autoplan/sections/design-phase.md');
+    f.current();
+    const gated = f.evaluate();
+    expect(gated.allow).toBe(false);
+    if (!gated.allow) expect(gated.reason).not.toContain('(code foreign_install,');
   });
   test('an explicit child is outside parent publication authority', () => {
     const f = fixture(); f.current(); f.input.agent_id = 'reviewer-child'; expect(f.evaluate()).toEqual({ allow: true });

@@ -1,5 +1,5 @@
 /**
- * weekly-release.yml ("Stable release", free): the daily check's wiring (docs/releases.md#the-daily-check). The
+ * weekly-release.yml ("Stable release", free): the daily check's wiring (crew/docs/release-cut.md#the-daily-check). The
  * cut job runs only off main, for the schedule and a dispatch, with the token
  * scoped to the tag, the stable branch and the release; a pull request that
  * touches the release tooling runs the dry run against main read-only; a
@@ -40,7 +40,8 @@ describe('weekly-release.yml', () => {
     expect(wf.on.workflow_dispatch.inputs.regression).toMatchObject({ type: 'string', default: '' });
     expect(wf.on.workflow_dispatch.inputs.dry_run).toMatchObject({ type: 'boolean', default: true });
     expect(wf.on.workflow_dispatch.inputs.ref).toMatchObject({ type: 'string', default: '' });
-    expect(wf.on.pull_request).toEqual({ paths: ['.github/workflows/weekly-release.yml', 'crew/scripts/release-cut.ts', 'crew/scripts/release-cadence.ts', 'lib/changelog-fragments.ts'] });
+    expect(wf.on.pull_request).toEqual({ paths: ['.github/workflows/weekly-release.yml', 'crew/scripts/release-cut.ts', 'crew/scripts/release-notes.ts', 'crew/scripts/release-cadence.ts', 'lib/changelog-fragments.ts', 'crew/lib/release-benchmark.ts'] });
+    expect(wf.on.workflow_dispatch.inputs.benchmark_waiver).toMatchObject({ type: 'string', default: '' });
     expect(wf.concurrency).toEqual({ group: "weekly-release-${{ github.event.pull_request.number || 'cut' }}", 'cancel-in-progress': false });
     expect(wf.permissions).toEqual({});
     expect(Object.keys(wf.jobs)).toEqual(['cut', 'dry-run']);
@@ -49,7 +50,7 @@ describe('weekly-release.yml', () => {
   test('the cut job runs only off main for a schedule or dispatch, writes contents, reads checks, and rejects a ref that is not a 40-hex SHA', () => {
     const cut = wf.jobs.cut!;
     expect(cut.if).toBe("github.event_name != 'pull_request' && github.ref == 'refs/heads/main'");
-    expect(cut.permissions).toEqual({ contents: 'write', checks: 'read', issues: 'read', 'pull-requests': 'read' });
+    expect(cut.permissions).toEqual({ contents: 'write', checks: 'read', actions: 'read', issues: 'read', 'pull-requests': 'read' });
     expect(cut.steps.find(s => s.uses?.startsWith('actions/checkout@'))!.with).toEqual({ 'fetch-depth': 0 });
     const plan = cut.steps.find(s => s.name === 'Plan and cut')!;
     expect(plan.env!.GH_TOKEN).toBe('${{ github.token }}');
@@ -70,7 +71,10 @@ describe('weekly-release.yml', () => {
     expect(plan.run).toContain(BUN_RUN + ' "${args[@]}"');
     expect(plan.env!.DAILY).toBe("${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.daily)) && 'true' || 'false' }}");
     expect(plan.run).toContain('[ "$DAILY" = true ] && args+=(--daily)');
-    expect(plan.run).toContain('if [ "$DAILY" = true ] && [ -n "$RELEASE_REF$SECURITY_REASON$REGRESSION_REASON" ]; then');
+    expect(plan.run).toContain('if [ "$DAILY" = true ] && [ -n "$RELEASE_REF$SECURITY_REASON$REGRESSION_REASON$BENCHMARK_WAIVER" ]; then');
+    expect(plan.env!.BENCHMARK_WAIVER).toBe("${{ github.event_name == 'workflow_dispatch' && inputs.benchmark_waiver || '' }}");
+    expect(plan.run).toContain('[ -n "$BENCHMARK_WAIVER" ] && args+=(--benchmark-waiver "$BENCHMARK_WAIVER")');
+    expect(plan.run).not.toContain('inputs.benchmark_waiver');
     expect(plan.run).not.toContain('inputs.daily');
     expect(cut.steps.find(s => s.name === 'Fetch stable and the tags')!.run).toContain("git fetch --quiet origin '+refs/heads/stable:refs/remotes/origin/stable'");
   });
@@ -78,7 +82,7 @@ describe('weekly-release.yml', () => {
   test('the pull-request dry run is read-only, keeps no credentials, and always passes --dry-run', () => {
     const dry = wf.jobs['dry-run']!;
     expect(dry.if).toBe("github.event_name == 'pull_request'");
-    expect(dry.permissions).toEqual({ contents: 'read', checks: 'read' });
+    expect(dry.permissions).toEqual({ contents: 'read', checks: 'read', actions: 'read' });
     expect(dry.steps.find(s => s.uses?.startsWith('actions/checkout@'))!.with).toEqual({ 'fetch-depth': 0, 'persist-credentials': false });
     const plan = dry.steps.find(s => s.name === 'Plan only')!;
     expect(plan.run).toContain(BUN_RUN + ' --repo "$GITHUB_REPOSITORY" --summary "$GITHUB_STEP_SUMMARY" --dry-run\n');

@@ -62,7 +62,7 @@ describe('every installed-skill render carries the plan-mode arg', () => {
 });
 
 describe('gstack-relink router re-render', () => {
-  const BINS = ['gstack-config', 'gstack-relink', 'gstack-patch-names', 'gstack-skill-name.sh', 'gstack-state-root.sh', 'gstack-install-registry.sh'];
+  const BINS = ['gstack-config', 'gstack-lock.sh', 'gstack-relink', 'gstack-patch-names', 'gstack-skill-name.sh', 'gstack-state-root.sh', 'gstack-install-registry.sh'];
   const SAFE = '## Plan Mode Safe Operations';
 
   function relinkFixture() {
@@ -106,7 +106,7 @@ describe('gstack-relink router re-render', () => {
     run('gstack-config', 'set', 'plan_mode_preamble', 'off');
     run('gstack-relink');
     expect(router()).not.toContain(SAFE);
-    expect(router()).toContain('PLAN MODE EXCEPTION');
+    expect(router()).toContain('## Claims Need Evidence');
     expect(alias()).toBe(asAlias(router()));
 
     run('gstack-config', 'set', 'plan_mode_preamble', 'on');
@@ -183,7 +183,7 @@ describe('gstack_claude_render_action / render_plain / render_settle', () => {
     expect(out).toContain('Rendering Claude skills with the claude overlay and no plan-mode preamble into');
     expect(bunLog()).toMatch(/run gen:skill-docs --host claude --out-dir \S+ --link-root \S+ --model claude --plan-mode=off$/m);
     expect(fs.existsSync(path.join(tmp, 'render/claude/autoplan/SKILL.md'))).toBe(true);
-    expect(record()).toBe('overlay=claude\nsource=default\nmodel=claude\nversion=0.1.2.3\ngbrain=absent\nrender=user\nplan_mode=off\n');
+    expect(record()).toBe('overlay=claude\nsource=default\nmodel=claude\nversion=0.1.2.3\ngbrain=absent\nrender=user\nnames=2\nplan_mode=off\n');
     expect(out).not.toContain('Claude skill overlay:');
   });
 
@@ -206,6 +206,6 @@ describe('gstack_claude_render_action / render_plain / render_settle', () => {
   test('key on: a pinned render and its record are byte-for-byte unchanged', () => {
     helper('gstack_claude_render_plain "$SRC" "$R" && gstack_claude_render_settle "$SRC" "$R" absent rendered', '', 'opus-4-7');
     expect(bunLog()).toMatch(/run gen:skill-docs --host claude --out-dir \S+ --link-root \S+ --model opus-4-7$/m);
-    expect(record()).toBe('overlay=opus-4-7\nsource=explicit\nmodel=opus-4-7\nversion=0.1.2.3\ngbrain=absent\nrender=user\n');
+    expect(record()).toBe('overlay=opus-4-7\nsource=explicit\nmodel=opus-4-7\nversion=0.1.2.3\ngbrain=absent\nrender=user\nnames=2\n');
   });
 });

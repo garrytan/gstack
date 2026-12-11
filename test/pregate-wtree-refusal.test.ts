@@ -42,7 +42,7 @@ describe('WTREE_UNAVAILABLE (lib/pregate/context.ts)', () => {
     expect(r.line).not.toContain('is not a resolvable commit');
     expect(r.line).toEndWith('(WTREE_UNAVAILABLE)');
     expect(r.fix).toContain("export GSTACK_GIT_BASH='C:/Program Files/Git/bin/bash.exe'");
-    expect(r.docs).toEndWith('docs/troubleshooting.md#wtree-unavailable');
+    expect(r.docs).toEndWith('crew/docs/troubleshooting.md#wtree-unavailable');
     // The $& row: describeRefusal substitutes the base with the same function replacer, so pattern text survives.
     expect(describeRefusal({ code: 'POLICY_SOURCE_UNAVAILABLE', message: 'x' }, '$&').fix).toContain("'$&'");
   });

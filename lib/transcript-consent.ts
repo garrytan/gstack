@@ -25,7 +25,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from './spawn-sync';
 import { createHash } from 'node:crypto';
 import { canonicalizeRemote } from './gstack-memory-helpers';
 import { mergedStateRoots, readKeyFromRoot, resolveStateRoot } from './state-root';
@@ -377,6 +377,9 @@ export function guardUnpublished(home: string, c: TranscriptConsent): GuardResul
   }
   if (!git(home, ['diff', '--cached', '--quiet']).ok) {
     return { status: 'blocked', removed: [], message: 'push blocked: excluded transcript pages are in unpushed commits and the index has other staged changes' };
+  }
+  if (!git(home, ['merge-base', '--is-ancestor', ref, 'HEAD']).ok) {
+    return { status: 'blocked', removed: [], message: `push blocked: ${excluded.length} transcript page(s) outside your transcript consent are in unpushed commits that have diverged from the remote branch` };
   }
   if (!git(home, ['reset', '-q', '--soft', ref]).ok) return { status: 'blocked', removed: [], message: 'push blocked: could not rewrite unpushed sync commits' };
   const headExcluded = excluded.filter((rel) => inHead.has(rel));

@@ -5,7 +5,7 @@
  * Usage (run inside the repository):
  *   gstack-docs-candidate snapshot --out <candidate.json> --audit-id <id> --mode edit|read-only
  *                                  --base <rev> [--select <path>]... [--docs <path>[,<path>...]]... [--exception <docs-audit.json>]
- *                                  [--run <id>] [--pre <prepare.json> [--carry <earlier-post.json>]]
+ *                                  [--run <id>] [--pre <prepare.json> [--carry <earlier-post.json>] [--carry-stopped <stopped-prepare.json>]]
  *   gstack-docs-candidate compare <candidate.json>
  *   gstack-docs-candidate attempt <child-output> --state <attempts.json>
  *   gstack-docs-candidate result <child-output> --audit-id <id> --out-dir <record dir> [--repair-of <first child-output>]
@@ -28,6 +28,9 @@
  * or already contains it while the branch has commits its real base lacks is
  * refused (BASE_CONTAINS_HEAD, lib/default-base.ts): it would select nothing.
  * --run names the /ship invocation (its record's path) and is saved as run_id.
+ * An --out folder that does not exist yet (the run folder, not created) refuses
+ * before anything is read (DOCS_RUN_FOLDER_MISSING): no audit ran, so it spends
+ * no attempt. --run is only the run's name, so it is never checked on disk.
  * --pre <Prepare snapshot> marks a post snapshot: it must be this audit's
  * (same audit id, HEAD and run) and the record saves `edited`, each path whose
  * content the audit changed with its content before (the Prepare hash, else
@@ -35,7 +38,10 @@
  * snapshot> (with --pre and --run) saves that audit and the ones it carried as
  * `earlier`, so receipt write resets every file this run's audits edited
  * (GST-1616); a snapshot of another run, one without `edited`, or one whose
- * HEAD is not an ancestor of HEAD is refused.
+ * HEAD is not an ancestor of HEAD is refused. --carry-stopped <the Prepare
+ * snapshot of an audit of this run that stopped before its post snapshot>, at
+ * this audit's HEAD, adds that audit with its edits read as what changed
+ * between the two Prepare snapshots (GST-3502).
  *
  * compare re-reads the same state and prints one JSON object: whether HEAD or
  * the index changed, which recorded paths' content changed or disappeared, and
@@ -45,7 +51,8 @@
  * attempt reads one audit child's output and says whether the launch counts
  * against Step 14.5's attempt budget. A launch the child's install check refused
  * (an `INSTALL: fail` row, its last GSTACK_RESULT line a document-release
- * refusal, and no audit JSON) never audited, so it is not counted, once per
+ * refusal, and no audit JSON beyond a blocked result that reviewed and updated
+ * no file, CAPY-1) never audited, so it is not counted, once per
  * invocation (--state, the invocation's record); a second refusal is counted
  * and stops for the install fix (GST-391, gbrain #8084).
  *
@@ -54,20 +61,22 @@
  * <audit-id>-result.json and the section, unchanged, as <audit-id>-documentation.md
  * in --out-dir and prints DOCS_RESULT: ok. Otherwise it writes nothing, prints a
  * DOCS_RESULT_INVALID line naming each bad key and a RETRY_NOTE: for the re-audit's
- * prompt, and exits 1 (GST-1843). When the line's only fault is its shape it prints
- * FORMAT_REPAIR: instead of RETRY_NOTE:, and the step re-asks for the line once without
- * spending an attempt: repair-prompt prints that re-ask (the schema, the problems and the
- * child's own output), and result --repair-of <first output> checks the reply, refusing a
- * second repair of the same audit and any change to a value the first line gave correctly.
+ * prompt, and exits 1 (GST-1843). When the line's only fault is its shape, or text follows
+ * a JSON line carrying the audit id, it prints FORMAT_REPAIR: instead of RETRY_NOTE:, and the
+ * step re-asks for the line once without spending an attempt: repair-prompt prints that re-ask
+ * (the schema, the problems and the child's own output), and result --repair-of <first output>
+ * checks the reply, refusing a second repair of the same audit and any change to a value the
+ * first line gave correctly; after trailing text only a blocked status and its blockers carry over.
  */
-import { spawnSync } from 'child_process';
+import { spawnSync } from '../lib/spawn-sync';
+import { isWtreeCachePath } from '../lib/wtree-cache';
 import * as fs from 'fs';
 import * as path from 'path';
 import { baseContainsHead } from '../lib/default-base';
 import { baseArg } from '../lib/gate-diff/git';
 import { resultLine } from '../lib/result-codes';
 import { checkDocsRepair, checkDocsResult, docsRepairPrompt, docsRetryNote, type DocsResultCheck } from '../lib/ship-docs-result';
-import { parseReceiptDocs, type ReceiptDocs } from '../lib/ship-receipt-docs';
+import { parseReceiptDocs, sameRun, type ReceiptDocs } from '../lib/ship-receipt-docs';
 
 function git(args: string[]): string {
   const r = spawnSync('git', args, { encoding: 'utf8', env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }, maxBuffer: 256 * 1024 * 1024 });
@@ -75,6 +84,12 @@ function git(args: string[]): string {
   return r.stdout;
 }
 const nul = (text: string) => text.split('\0').filter(Boolean);
+/** A listed path holding a glob character is a real file (a Next.js [id] route, #4313) only when it exists from the repository root. */
+function repoFile(): (repoPath: string) => boolean {
+  const r = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', timeout: 60_000 });
+  const top = r.status === 0 ? r.stdout.trim() : process.cwd();
+  return repoPath => fs.existsSync(path.join(top, repoPath));
+}
 
 function state(base: string) {
   const head = git(['rev-parse', 'HEAD']).trim();
@@ -85,7 +100,7 @@ function state(base: string) {
     committed: nul(git(['diff', '--name-only', '-z', base, head])),
     staged: nul(git(['diff', '--cached', '--name-only', '-z'])),
     unstaged: nul(git(['diff', '--name-only', '-z'])),
-    untracked: nul(git(['ls-files', '-z', '--others', '--exclude-standard'])),
+    untracked: nul(git(['ls-files', '-z', '--others', '--exclude-standard'])).filter(p => !isWtreeCachePath(p)),
   };
 }
 
@@ -142,7 +157,7 @@ function one(args: string[], name: string): string {
   return values[0]!;
 }
 
-const USAGE = `usage: gstack-docs-candidate snapshot --out <candidate.json> --audit-id <id> --mode edit|read-only --base <rev> [--select <path>]... [--docs <path>[,<path>...]]... [--exception <docs-audit.json>] [--run <id>] [--pre <prepare.json> [--carry <earlier-post.json>]]
+const USAGE = `usage: gstack-docs-candidate snapshot --out <candidate.json> --audit-id <id> --mode edit|read-only --base <rev> [--select <path>]... [--docs <path>[,<path>...]]... [--exception <docs-audit.json>] [--run <id>] [--pre <prepare.json> [--carry <earlier-post.json>] [--carry-stopped <stopped-prepare.json>]]
        gstack-docs-candidate compare <candidate.json>
        gstack-docs-candidate attempt <child-output> --state <attempts.json>
        gstack-docs-candidate result <child-output> --audit-id <id> --out-dir <record dir> [--repair-of <first child-output>]
@@ -183,7 +198,7 @@ type Edited = Record<string, { before: string | null; after: string | null }>;
 
 /** The post snapshot's own audit: each path whose content differs from this audit's Prepare snapshot, before (its Prepare hash, else HEAD's blob) and after. */
 function auditEdits(pre: Record<string, any>, file: string, post: { audit_id: string; run_id?: string; head: string; hashes: Record<string, string | null> }): { edited: Edited } {
-  if (pre.audit_id !== post.audit_id || pre.head !== post.head || pre.run_id !== post.run_id) throw new Error(`--pre ${file} is not this audit's Prepare snapshot (its audit id, HEAD or run differs)`);
+  if (pre.audit_id !== post.audit_id || pre.head !== post.head || !sameRun(pre.run_id, post.run_id)) throw new Error(`--pre ${file} is not this audit's Prepare snapshot (its audit id, HEAD or run differs)`);
   const paths = [...new Set([...Object.keys(pre.hashes), ...Object.keys(post.hashes)])].sort();
   const now = hashes(paths.filter(p => !(p in post.hashes)));
   const blob = (p: string) => spawnSync('git', ['rev-parse', '--verify', '--quiet', `${pre.head}:${p}`], { encoding: 'utf8', timeout: 60_000 }).stdout?.trim() || null;
@@ -198,11 +213,23 @@ function auditEdits(pre: Record<string, any>, file: string, post: { audit_id: st
 
 /** An earlier audit of this run and the audits it carried, oldest first; refuses another run's snapshot, one without `edited` and one whose HEAD is not an ancestor of HEAD. */
 function carried(prior: Record<string, any>, file: string, post: { audit_id: string; run_id?: string; head: string }): Array<{ run_id: string; audit_id: string; head: string; edited: Edited }> {
-  if (prior.run_id !== post.run_id) throw new Error(`--carry ${file} is audit ${prior.audit_id} of another /ship run (${prior.run_id ?? 'no --run'}), not ${post.run_id}: a post snapshot carries only this run's earlier audits`);
+  if (!sameRun(prior.run_id, post.run_id)) throw new Error(`--carry ${file} is audit ${prior.audit_id} of another /ship run (${prior.run_id ?? 'no --run'}), not ${post.run_id}: a post snapshot carries only this run's earlier audits`);
   if (!prior.edited || typeof prior.edited !== 'object' || Array.isArray(prior.edited)) throw new Error(`--carry ${file} names no edited files: take each post snapshot with --pre <its Prepare snapshot>`);
   if (prior.audit_id === post.audit_id) throw new Error(`--carry ${file} is this audit (${post.audit_id}), not an earlier one`);
   if (spawnSync('git', ['merge-base', '--is-ancestor', String(prior.head), post.head], { timeout: 60_000 }).status !== 0) throw new Error(`--carry ${file}: its HEAD ${String(prior.head).slice(0, 12)} is not an ancestor of HEAD`);
   return [...(Array.isArray(prior.earlier) ? prior.earlier : []), { run_id: prior.run_id, audit_id: prior.audit_id, head: prior.head, edited: prior.edited }];
+}
+
+/**
+ * An audit of this run that stopped (blocked) before its post snapshot (GST-3502), from its Prepare snapshot: its edits are what changed
+ * between that snapshot and this re-audit's Prepare snapshot at the same HEAD, so receipt write resets them like a carried audit's.
+ */
+function stoppedAudit(prepare: Record<string, any>, file: string, post: { audit_id: string; run_id?: string; head: string }, pre: Record<string, any>): { run_id: string; audit_id: string; head: string; edited: Edited } {
+  if (!sameRun(prepare.run_id, post.run_id)) throw new Error(`--carry-stopped ${file} is audit ${prepare.audit_id} of another /ship run (${prepare.run_id ?? 'no --run'}), not ${post.run_id}`);
+  if (prepare.audit_id === post.audit_id) throw new Error(`--carry-stopped ${file} is this audit (${post.audit_id}), not an earlier one`);
+  if (prepare.edited !== undefined || prepare.earlier !== undefined) throw new Error(`--carry-stopped ${file} is a post snapshot: carry it with --carry`);
+  if (prepare.head !== pre.head) throw new Error(`--carry-stopped ${file} was taken at HEAD ${String(prepare.head).slice(0, 12)}, not this audit's HEAD ${String(pre.head).slice(0, 12)}: a stopped audit is carried only at the HEAD the re-audit read`);
+  return { run_id: prepare.run_id, audit_id: prepare.audit_id, head: prepare.head, edited: auditEdits({ ...prepare, audit_id: post.audit_id, run_id: post.run_id }, file, { ...post, hashes: pre.hashes }).edited };
 }
 
 /** Each field compare needs that the record lacks or types wrongly; empty for a valid record. */
@@ -224,9 +251,10 @@ function main(argv: string[]): void {
     return;
   }
   if (command === 'snapshot') {
-    const known = new Set(['--out', '--audit-id', '--mode', '--base', '--select', '--docs', '--exception', '--run', '--pre', '--carry']);
+    const known = new Set(['--out', '--audit-id', '--mode', '--base', '--select', '--docs', '--exception', '--run', '--pre', '--carry', '--carry-stopped']);
     for (let i = 0; i < args.length; i += 2) if (!known.has(args[i]!)) throw new Error(`unknown argument: ${args[i]}`);
     const out = path.resolve(one(args, '--out'));
+    if (!fs.statSync(path.dirname(out), { throwIfNoEntry: false })?.isDirectory()) throw new Error(resultLine('snapshot', 'DOCS_RUN_FOLDER_MISSING', `${path.dirname(out)} does not exist yet; this Prepare snapshot read nothing and launched no audit, so it spends no attempt`));
     const top = fs.realpathSync(git(['rev-parse', '--show-toplevel']).trim());
     if (out === top || out.startsWith(top + path.sep)) throw new Error('--out must be outside the repository');
     const mode = one(args, '--mode');
@@ -236,7 +264,7 @@ function main(argv: string[]): void {
     if (self) throw new Error(resultLine('snapshot', 'BASE_CONTAINS_HEAD', self));
     const exceptionFile = flag(args, '--exception')[0];
     const exception = exceptionFile === undefined ? undefined : acceptedException(exceptionFile);
-    const [preFile, carryFile] = ['--pre', '--carry'].map(name => { const v = optional(args, name); return v === undefined ? undefined : path.resolve(v); });
+    const [preFile, carryFile, stoppedFile] = ['--pre', '--carry', '--carry-stopped'].map(name => { const v = optional(args, name); return v === undefined ? undefined : path.resolve(v); });
     process.chdir(top);
     const now = state(base);
     const listed = nul(git(['ls-files', '-z', '--cached', '--others', '--exclude-standard']));
@@ -248,8 +276,10 @@ function main(argv: string[]): void {
     const run = optional(args, '--run');
     const record = { schema_version: 1, audit_id: auditId, ...(run === undefined ? {} : { run_id: run }), mode, base, ...now, selected, docs, hashes: hashes(tracked), ...(exception ? { exception } : {}) };
     if (carryFile !== undefined && (preFile === undefined || run === undefined)) throw new Error('--carry needs --pre and --run: only a post snapshot of a named /ship run carries an earlier audit');
+    if (stoppedFile !== undefined && (preFile === undefined || run === undefined)) throw new Error('--carry-stopped needs --pre and --run: only a post snapshot of a named /ship run carries a stopped audit');
     const audit = preFile === undefined ? {} : auditEdits(readRecord(preFile, '--pre'), preFile, record);
-    const earlier = carryFile === undefined ? {} : { earlier: carried(readRecord(carryFile, '--carry'), carryFile, record) };
+    const chain = [...(carryFile === undefined ? [] : carried(readRecord(carryFile, '--carry'), carryFile, record)), ...(stoppedFile === undefined ? [] : [stoppedAudit(readRecord(stoppedFile, '--carry-stopped'), stoppedFile, record, readRecord(preFile!, '--pre'))])];
+    const earlier = carryFile === undefined && stoppedFile === undefined ? {} : { earlier: chain };
     fs.writeFileSync(out, JSON.stringify({ ...record, ...audit, ...earlier }, null, 2) + '\n', { mode: 0o600 });
     console.log(`CANDIDATE: ${out}`);
     console.log(`base=${base} head=${now.head} branch=${now.branch || '(detached)'} mode=${mode}`);
@@ -301,7 +331,8 @@ function main(argv: string[]): void {
     const lines = fs.readFileSync(file, 'utf8').split('\n').map(l => l.trim()).filter(Boolean);
     const last = lines.filter(l => l.startsWith('GSTACK_RESULT: ')).pop();
     const install = lines.find(l => /^INSTALL: fail\b/.test(l));
-    const audited = lines.some(l => { try { const v = JSON.parse(l); return !!v && typeof v === 'object' && 'schema_version' in v; } catch { return false; } });
+    const empty = (a: unknown) => Array.isArray(a) && a.length === 0;
+    const audited = lines.some(l => { try { const v = JSON.parse(l); return !!v && typeof v === 'object' && 'schema_version' in v && !(v.status === 'blocked' && empty(v.files_reviewed) && empty(v.files_updated)); } catch { return false; } });
     if (!last || !/^GSTACK_RESULT: skill=document-release status=refused\b/.test(last) || !install || audited) { console.log('ATTEMPT: counted'); return; }
     let seen = 0;
     try { seen = Number(JSON.parse(fs.readFileSync(state, 'utf8')).not_counted) || 0; } catch { seen = fs.existsSync(state) ? 1 : 0; }
@@ -328,11 +359,12 @@ function main(argv: string[]): void {
     const outDir = path.resolve(one(rest, '--out-dir'));
     const repairOf = optional(rest, '--repair-of');
     const output = fs.readFileSync(file, 'utf8');
+    const isFile = repoFile();
     let check: DocsResultCheck;
-    if (!repairOf) check = checkDocsResult(output, auditId);
+    if (!repairOf) check = checkDocsResult(output, auditId, isFile);
     else {
       const original = fs.readFileSync(repairOf, 'utf8');
-      const prior = checkDocsResult(original, auditId);
+      const prior = checkDocsResult(original, auditId, isFile);
       let first = true;
       if (!prior.ok && prior.repairable) {
         fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
@@ -341,7 +373,7 @@ function main(argv: string[]): void {
           first = false;
         }
       }
-      check = first ? checkDocsRepair(output, original, auditId)
+      check = first ? checkDocsRepair(output, original, auditId, isFile)
         : { ok: false, problems: ['a format repair was already used for this audit', ...(prior.ok ? [] : prior.problems)], trimmed: [], repairable: false, kept: {} };
     }
     if (check.trimmed.length) console.log(`KEYS_TRIMMED: ${check.trimmed.map(k => JSON.stringify(k)).join(' ')}`);
@@ -351,7 +383,7 @@ function main(argv: string[]): void {
       else console.log(`RETRY_NOTE: ${docsRetryNote(check.problems)}`);
       process.exit(1);
     }
-    if (repairOf) console.log('FORMAT_REPAIR: applied (the reply kept every value the first line gave correctly)');
+    if (repairOf) console.log('FORMAT_REPAIR: applied (the reply kept every value the repair had to keep)');
     fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
     const resultFile = path.join(outDir, `${auditId}-result.json`);
     const sectionFile = path.join(outDir, `${auditId}-documentation.md`);
@@ -368,9 +400,9 @@ function main(argv: string[]): void {
     for (let i = 0; i < rest.length; i += 2) if (rest[i] !== '--audit-id') throw new Error(`unknown argument: ${rest[i]}`);
     const auditId = auditIdArg(rest);
     const output = fs.readFileSync(file, 'utf8');
-    const check = checkDocsResult(output, auditId);
+    const check = checkDocsResult(output, auditId, repoFile());
     if (check.ok || !check.repairable) throw new Error(`${file} is not a format-only failure of the last line, so it has no format repair: ${check.ok ? 'it is a valid result' : 'a content failure counts as an attempt (Blocked recovery, RETRY_NOTE:)'}`);
-    process.stdout.write(docsRepairPrompt(output, auditId, check.problems));
+    process.stdout.write(docsRepairPrompt(output, auditId, check.problems, check.whole, check.kept));
     return;
   }
   throw new Error(USAGE);

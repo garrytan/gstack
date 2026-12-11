@@ -1,10 +1,33 @@
-import { lstatSync, unlinkSync } from 'node:fs';
+import { lstatSync, unlinkSync, type BigIntStats } from 'node:fs';
 import { toNamespacedPath } from 'node:path';
 import { dlopen, FFIType, ptr } from 'bun:ffi';
 
-type Identity = { dev: bigint; ino: bigint; mode: bigint };
+export type FixtureIdentity = { dev: bigint; ino: bigint; mode: bigint; fileId128?: string };
+type Identity = FixtureIdentity;
 type Handle = number | bigint;
 type Stage = 'admission' | 'identity' | 'disposition' | 'close' | 'absence';
+
+export function readFixtureIdentity(file: string): BigIntStats & { fileId128?: string } {
+  const stat = lstatSync(file, { bigint: true }) as BigIntStats & { fileId128?: string };
+  if (process.platform !== 'win32') return stat;
+  const kernel = dlopen('kernel32.dll', {
+    CreateFileW: { args: [FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.u64], returns: FFIType.u64 },
+    GetFileInformationByHandleEx: { args: [FFIType.u64, FFIType.i32, FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
+    CloseHandle: { args: [FFIType.u64], returns: FFIType.i32 },
+  });
+  try {
+    const name = Buffer.from(toNamespacedPath(file) + '\0', 'utf16le');
+    const handle = kernel.symbols.CreateFileW(ptr(name), 0x80, 7, null, 3, 0x02200000, 0);
+    if (BigInt(handle) === 0xffffffffffffffffn || BigInt(handle) === 0n) return stat;
+    try {
+      const idInfo = Buffer.alloc(24);
+      if (kernel.symbols.GetFileInformationByHandleEx(handle, 18, ptr(idInfo), 24)) {
+        stat.fileId128 = idInfo.toString('hex');
+      }
+    } finally { kernel.symbols.CloseHandle(handle); }
+  } finally { kernel.close(); }
+  return stat;
+}
 
 export class FixtureDeleteError extends Error {
   readonly code: string;
@@ -19,7 +42,7 @@ export class FixtureDeleteError extends Error {
 
 export interface FixtureDeleteBackend {
   open(file: string): Handle;
-  identity(handle: Handle, file: string): { dev: bigint; ino: bigint; attributes: number; filesystem: string };
+  identity(handle: Handle, file: string): { dev: bigint; ino: bigint; attributes: number; filesystem: string; fileId128?: string };
   dispose(handle: Handle, file: string): void;
   close(handle: Handle, file: string): void;
   absent(file: string): boolean;
@@ -54,8 +77,13 @@ export function deleteWithFixtureLease(file: string, expected: Identity, deadlin
   let failure: unknown;
   try {
     const current = backend.identity(handle, file);
-    if (current.filesystem !== 'NTFS' || current.dev !== expected.dev || current.ino !== expected.ino
-      || (current.attributes & (0x1 | 0x10 | 0x400)) !== 0) throw new FixtureDeleteError('identity', file);
+    const fsIdentityMatches = current.filesystem === 'NTFS'
+      ? current.dev === expected.dev && current.ino === expected.ino
+        && (!expected.fileId128 || !current.fileId128 || current.fileId128 === expected.fileId128)
+      : current.filesystem === 'ReFS'
+        && typeof expected.fileId128 === 'string' && expected.fileId128.length === 48
+        && current.fileId128 === expected.fileId128;
+    if (!fsIdentityMatches || (current.attributes & (0x1 | 0x10 | 0x400)) !== 0) throw new FixtureDeleteError('identity', file);
     verify();
     if (clock.now() >= deadline) throw firstSharing ?? new FixtureDeleteError('admission', file, undefined, true);
     backend.dispose(handle, file);
@@ -78,6 +106,7 @@ export function createFixtureDeleteLease(deadline: number, onSharing?: () => voi
   const kernel = dlopen('kernel32.dll', {
     CreateFileW: { args: [FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.u64], returns: FFIType.u64 },
     GetFileInformationByHandle: { args: [FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
+    GetFileInformationByHandleEx: { args: [FFIType.u64, FFIType.i32, FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
     GetVolumeInformationByHandleW: { args: [FFIType.u64, FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
     SetFileInformationByHandle: { args: [FFIType.u64, FFIType.i32, FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
     CloseHandle: { args: [FFIType.u64], returns: FFIType.i32 },
@@ -96,8 +125,15 @@ export function createFixtureDeleteLease(deadline: number, onSharing?: () => voi
       if (!kernel.symbols.GetFileInformationByHandle(handle, ptr(info))) throw new FixtureDeleteError('identity', file, kernel.symbols.GetLastError());
       const filesystem = Buffer.alloc(128);
       if (!kernel.symbols.GetVolumeInformationByHandleW(handle, null, 0, null, null, null, ptr(filesystem), 64)) throw new FixtureDeleteError('identity', file, kernel.symbols.GetLastError());
+      const fsName = filesystem.toString('utf16le').split('\0')[0];
+      let fileId128: string | undefined;
+      if (fsName === 'ReFS') {
+        const idInfo = Buffer.alloc(24);
+        if (!kernel.symbols.GetFileInformationByHandleEx(handle, 18, ptr(idInfo), 24)) throw new FixtureDeleteError('identity', file, kernel.symbols.GetLastError());
+        fileId128 = idInfo.toString('hex');
+      }
       return { dev: BigInt(info.readUInt32LE(28)), ino: (BigInt(info.readUInt32LE(44)) << 32n) | BigInt(info.readUInt32LE(48)),
-        attributes: info.readUInt32LE(0), filesystem: filesystem.toString('utf16le').split('\0')[0] };
+        attributes: info.readUInt32LE(0), filesystem: fsName, fileId128 };
     },
     dispose(handle, file) {
       const flags = Buffer.alloc(4);

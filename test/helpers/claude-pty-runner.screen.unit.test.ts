@@ -277,4 +277,39 @@ describe('idle turn end (captured CI screens)', () => {
     const earlier = api.replace(/✻ Sautéedfor1m 20s · done11:34PM[\s\S]*$/, '✻ Sautéedfor1m 20s · done11:34PM\r❯ /plan-design-review\r●Done.\r✻ Worked for 2s · done 11:35PM\r❯ \r← for agents');
     expect(idleTurnEnd(earlier)).toEqual({ done: '✻ Worked for 2s · done 11:35PM' });
   });
+
+  test('strips DEC private-mode escapes (?2026l/?2004l), ignores retried API errors, and keeps TURN_DONE_RE stateless', async () => {
+    const { TURN_DONE_RE } = await import('./pty/screen');
+    // DEC synchronized-output and bracketed-paste escapes at frame end
+    const withDec = '● Which mode?\r✻ Cooked for 17s · done 9:51 AM\r❯\r← for agents\x1b[?2026l\x1b[?2004l';
+    expect(idleTurnEnd(withDec)).toEqual({ done: '✻ Cooked for 17s · done 9:51 AM' });
+
+    // Transient retried API Error followed by a recovered response is NOT a terminal apiError
+    const retried =
+      '⎿ API Error: 529 overloaded · Retrying in 1 seconds… (attempt 1/10)\n● Which mode fits best?\n- A) Startup\n- B) Builder\n✻ Cooked for 17s · done 9:51 AM\n❯\n← for agents';
+    expect(idleTurnEnd(retried)).toEqual({ done: '✻ Cooked for 17s · done 9:51 AM' });
+
+    // All 6 real Ink-chrome and multi-line wrapped API Error / refusal shapes preserve apiError + idlePanelEnd
+    const shapes = [
+      '●API Error: 500 overloaded\r? for shortcuts\r✻ Cooked for 3s · done 9:51 AM\r❯\r← for agents',
+      '●API Error: 500 overloaded\r● high · /effort\r✻ Cooked for 3s · done 9:51 AM\r❯\r← for agents',
+      '●API Error: 500 overloaded\resc to interrupt\r● medium · /effort\r? for shortcuts\r✻ Cooked for 3s · done 9:51 AM\r❯\r← for agents',
+      '⎿ API Error: 400 {"type":"error",\n"error":{"type":"invalid_request_error",\n"message":"safeguards flagged this request",\n"request_id":"req_123"}}\n✻ Cooked for 3s · done 9:51 AM\n❯\n← for agents',
+      '●API Error: 503 service unavailable\nSee https://status.anthropic.com?ref=api_error\n✻ Cooked for 3s · done 9:51 AM\n❯\n← for agents',
+      '●API Error: 500 overloaded\r⏸ plan mode on (shift+tab to cycle) · esc to interrupt\r✻ Marinating… (4s · ↓ 100 tokens · thinking)\r✻ Cooked for 3s · done 9:51 AM\r❯\r← for agents',
+    ];
+    for (const shape of shapes) {
+      expect(idleTurnEnd(shape)?.apiError).toContain('API Error:');
+      expect(screenPanelEnd(shape)?.end).toBe('api_error');
+    }
+
+    // Stateful /g lastIndex mutation on exported TURN_DONE_RE cannot corrupt idleTurnEnd
+    TURN_DONE_RE.lastIndex = 0;
+    expect(TURN_DONE_RE.test('x'.repeat(600) + '✻ Cooked for 1s · done 9:51 AM\n')).toBe(true);
+    expect(TURN_DONE_RE.lastIndex).toBeGreaterThan(500);
+    expect(idleTurnEnd('● Done.\n✻ Cooked for 1s · done 9:51 AM\n❯\n← for agents')).toEqual({
+      done: '✻ Cooked for 1s · done 9:51 AM',
+    });
+    TURN_DONE_RE.lastIndex = 0;
+  });
 });

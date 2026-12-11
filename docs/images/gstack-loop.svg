@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="450" viewBox="0 0 1200 450" role="img" aria-labelledby="t d">
+<title id="t">The gstack loop</title>
+<desc id="d">Six steps: think with /office-hours, plan with /autoplan, build with your agent, review with /review, test and fix with /qa, ship with /gstack-ship. In Claude Code, a destructive-command guard checks shell commands along the way.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#8b949e"/></marker></defs>
+<rect x="1" y="1" width="1198" height="448" rx="18" fill="#ffffff" stroke="#d0d7de" stroke-width="2"/>
+<g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<text x="31" y="62" font-size="30" font-weight="700" fill="#1f2328">The gstack loop</text>
+<text x="31" y="94" font-size="18" fill="#59636e">Each step hands its work to the next. The pull request records what was checked.</text>
+<rect x="31" y="118" width="168" height="150" rx="12" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.5"/>
+<text x="47" y="150" font-size="13" font-weight="700" letter-spacing="1.5" fill="#59636e">1  THINK</text>
+<text x="47" y="188" font-size="17" font-weight="700" fill="#0969da" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">/office-hours</text>
+<text x="47" y="226" font-size="15.5" fill="#1f2328">Design doc that</text>
+<text x="47" y="247" font-size="15.5" fill="#1f2328">pushes back</text>
+<line x1="202" y1="193" x2="222" y2="193" stroke="#8b949e" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="225" y="118" width="168" height="150" rx="12" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.5"/>
+<text x="241" y="150" font-size="13" font-weight="700" letter-spacing="1.5" fill="#59636e">2  PLAN</text>
+<text x="241" y="188" font-size="21" font-weight="700" fill="#0969da" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">/autoplan</text>
+<text x="241" y="226" font-size="15.5" fill="#1f2328">Reviewed plan;</text>
+<text x="241" y="247" font-size="15.5" fill="#1f2328">taste calls to you</text>
+<line x1="396" y1="193" x2="416" y2="193" stroke="#8b949e" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="419" y="118" width="168" height="150" rx="12" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.5"/>
+<text x="435" y="150" font-size="13" font-weight="700" letter-spacing="1.5" fill="#59636e">3  BUILD</text>
+<text x="435" y="188" font-size="21" font-weight="700" fill="#59636e" font-style="italic">your agent</text>
+<text x="435" y="226" font-size="15.5" fill="#1f2328">Code, written</text>
+<text x="435" y="247" font-size="15.5" fill="#1f2328">against the plan</text>
+<line x1="590" y1="193" x2="610" y2="193" stroke="#8b949e" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="613" y="118" width="168" height="150" rx="12" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.5"/>
+<text x="629" y="150" font-size="13" font-weight="700" letter-spacing="1.5" fill="#59636e">4  REVIEW</text>
+<text x="629" y="188" font-size="21" font-weight="700" fill="#0969da" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">/review</text>
+<text x="629" y="226" font-size="15.5" fill="#1f2328">Blocking bugs</text>
+<text x="629" y="247" font-size="15.5" fill="#1f2328">fixed or flagged</text>
+<line x1="784" y1="193" x2="804" y2="193" stroke="#8b949e" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="807" y="118" width="168" height="150" rx="12" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.5"/>
+<text x="823" y="150" font-size="13" font-weight="700" letter-spacing="1.5" fill="#59636e">5  TEST</text>
+<text x="823" y="188" font-size="21" font-weight="700" fill="#0969da" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">/qa</text>
+<text x="823" y="226" font-size="15.5" fill="#1f2328">Bug reproduced,</text>
+<text x="823" y="247" font-size="15.5" fill="#1f2328">fixed, re-verified</text>
+<line x1="978" y1="193" x2="998" y2="193" stroke="#8b949e" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="1001" y="118" width="168" height="150" rx="12" fill="#dafbe1" stroke="#1a7f37" stroke-width="2.5"/>
+<text x="1017" y="150" font-size="13" font-weight="700" letter-spacing="1.5" fill="#59636e">6  SHIP</text>
+<text x="1017" y="188" font-size="17" font-weight="700" fill="#0969da" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">/gstack-ship</text>
+<text x="1017" y="226" font-size="15.5" fill="#1f2328">PR that shows</text>
+<text x="1017" y="247" font-size="15.5" fill="#1f2328">what was checked</text>
+<rect x="31" y="306" width="1138" height="64" rx="12" fill="#fff8c5" stroke="#d4a72c" stroke-width="1.5"/>
+<text x="51" y="333" font-size="13" font-weight="700" letter-spacing="1.5" fill="#7d4e00">ALL ALONG</text>
+<text x="51" y="356" font-size="16" fill="#1f2328">In Claude Code, a guard checks shell commands and asks or blocks on destructive ones such as <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16">rm -rf</tspan>, <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16">DROP TABLE</tspan> and force-push.</text>
+<text x="31" y="412" font-size="16" fill="#59636e">Measured results, including the losses, are at github.com/garrytan/gstack-evals.</text>
+</g>
+</svg>

@@ -1,11 +1,12 @@
-# /ship token budget and fresh-context handoffs
+# /gstack-ship token budget and fresh-context handoffs
 
-`/ship --token-cap 25M` (or `GSTACK_SHIP_TOKEN_CAP=25M`) bounds what one /ship run spends, and
+`/gstack-ship --token-cap 25M` (or `GSTACK_SHIP_TOKEN_CAP=25M`) bounds what one /gstack-ship run spends, and
 long runs hand their heavy segments to fresh-context children. The helper is
 `bin/gstack-ship-budget`; the skill's procedure is `ship/sections/budget-handoff.md`.
-There is one default cap: an observe-mode /ship subagent that meters its own task row (`--reading-from task`,
-below) and names no cap gets 100M, the line where /runaway-stopper stops a subagent, and prints
-`BUDGET_DEFAULT_CAP: 100M`; `--token-cap none` turns it off. Without a cap, /ship meters usage when it can and prints it, and
+There is one default cap: an observe-mode run that meters its own counter (the thread's own jam id, `--reading-from own`,
+or one row of a root thread's `tasks` with `--reading-from task`, below) and names no cap gets 50M, the line where
+/runaway-stopper stops a subagent, and prints `BUDGET_DEFAULT_CAP: 50M`; `--token-cap none` turns it off. A run that
+reads a shared counter (`--reading-from this`, `--meter-scope tree`) gets no default. Without a cap, /gstack-ship meters usage when it can and prints it, and
 nothing else changes.
 
 ## What the cap guarantees
@@ -31,9 +32,10 @@ delegated, so a run spends no call on the meter: each program the driver runs en
     gstack-ship-budget note --run <id> --step <last step> [--label <what ran>] --reading <tokens> --credits <credits> \
       [--dispatched-at <tokens before the readers> --dispatched-credits <credits before> --readers <n>]
 
-which prints `NOTE: <step>[:<label>] used=<n> credits=<c> [readers=<n> readers_tokens=<n> readers_credits=<c>]`
-and the `BUDGET:` line. The cap is one hard stop: a note (or a check) whose `used + unknown` is past
-`--token-cap` prints the stop block and exits 3, and nothing else stops the run. No review-log marker
+which prints `NOTE: <step>[:<label>] used=<n> credits=<c> [readers=<n> readers_tokens=<n> readers_credits=<c>] [calls=<n>]`
+and the `BUDGET:` line. `calls=` is the calls since the previous note, counted from the call log
+(below), so `BUDGET_TIMELINE:` shows where a run's calls went. The cap is the one stop on spend: a note (or a check) whose `used + unknown` is past
+`--token-cap` prints the stop block and exits 3. The other stop is the clock ([The 100-minute stop](#the-100-minute-stop)). No review-log marker
 is written, so `gstack-review-log --start` takes no `--reservation`, and `close` audits no
 unreserved dispatch. `close` prints `BUDGET_TIMELINE:`, one entry per note. The admission mode
 below is what `ship/SKILL.md` runs; it is unchanged.
@@ -49,7 +51,7 @@ item is one parent call; a `wait`, or a program that only reads status (plus at 
 note), is a keep-alive, and a gap over 300 s between calls outlives the prompt cache
 (`lib/ship-calls.ts`).
 
-A Capy /ship helper cannot read its own transcript, so it counts from the call log instead:
+A Capy /gstack-ship helper cannot read its own transcript, so it counts from the call log instead:
 `gstack-ship-budget calls --run <id>|--record <path> [--log <file>] [--since <iso>] [--until <iso>]`. On Capy (`GSTACK_CAPY=1`, set by the
 launch file) every gstack-ship-* bin and `gstack-review-dispatch` append one row to `<state root>/ship-calls.jsonl` when they exit (a bin another
 one spawned writes none), so counting adds no call. The window is the run's start to its close, and the
@@ -67,13 +69,61 @@ that did not note, then a loader 200 s or more later) and never below 0
 are not in it.
 
 **Credits.** Every command that takes `--reading` also takes `--credits <cost.credits>` from the
-same `thread.get`. Tokens count a cached read the same as a fresh one; credits are what the run
+same `thread.get`; when Capy reports only `cost.dollars`, the checked-in phase and pass programs pass
+`cost.dollars` x 1,000 instead. Tokens count a cached read the same as a fresh one; credits are what the run
 costs, including the full-context re-bill after a gap over five minutes (about 40x a cached call,
 handoffs/GSTA-167/cache-probe.md). The first credits reading is the baseline; the `BUDGET:`,
 `BUDGET_FINAL:` and record-block lines print `credits=<used>` once one exists, and a reading below
-the last is refused like a token reading ([BUDGET_READING_REJECTED](troubleshooting.md#budget-reading-rejected)).
+the last is refused like a token reading ([BUDGET_READING_REJECTED](../crew/docs/troubleshooting.md#budget-reading-rejected)).
 A successor thread's readings open a new epoch for credits as well as tokens
 ([Successor handoff](#successor-handoff)).
+
+### The 100-minute stop
+
+ship/DRIVER.md stops a run past 100 minutes. Measured conductors ran past it in 10 of 12 runs while it was a
+line of prose (handoffs/ship-conductor-cost-2026-11-16), so it is now code (`lib/ship-clock.ts`). The clock counts
+active minutes, not wall time (GST-4109): any stretch longer than 5 minutes with no gstack call in the call log
+(below) is the lane parked on CI, a reviewer it ended its turn on, or a Captain's ruling, so only its first 5 minutes
+count. Only calls made in the run's own checkout count (a call whose working directory has that checkout as its git
+toplevel; a nested checkout or submodule inside it is another checkout, GST-4132), so another lane on the same machine
+never keeps it running. A run that keeps calling gstack, such as a pass or phase loop that never settles, never parks, so it still
+stops at 100 minutes. With no call log (off Capy) the clock is wall time. In observe mode the first `note`, or
+`gstack-ship-phase run --record`, past 100 active minutes from the ledger's start prints
+
+    STOP: past 100 minutes (<m> active min since <start>, <p> min parked) head=<sha12> rounds=<n> calls=<n> next=<next act> state=<ledger dir>/stop.json
+    RECOVER: hand <stop.json> to the next session; it runs gstack-ship-budget resume --record <rec> (the clock restarts), then reruns the phase that stopped
+    GSTACK_RESULT: skill=ship status=incomplete run=<ledger dir>
+
+and exits 3. `stop.json` holds the wall, active and parked minutes, the head, the review passes noted so far (`rounds`: Step 9 notes that dispatched
+readers), the next act (the last line under the record's Next steps heading) and the run's calls, so the stop is a
+clean handoff. Until `resume` the ledger stays stopped: every `note` and every `gstack-ship-phase run --record`
+prints the stop again and runs nothing. `resume` prints `CLOCK: restarted at <iso>` and the next 100 minutes count
+from there. Admission mode (`ship/SKILL.md`) has no clock.
+
+### The phase runner
+
+`gstack-ship-phase run --dir <run dir> --phase <n> [--record <rec>] [--wait-s 200] -- '<command>'...` runs one
+driver phase's commands in order, each in the background with its output in `<run dir>/phases/<n>/<k>.log`, and
+prints only result lines (`CODE: …` lines and `gstack-<bin>: …` refusals): `RAN: <k>/<N> exit=<c>` per command,
+then `PHASE: <n> done`. A command still running after `--wait-s` keeps running; the run prints `WAITING:` and
+`NEXT: rerun`, and the same command resumes the wait. A failed command prints `STOP:` (exit 3); after the fix, the
+same command starts at it, because the journal (`phases/<n>/journal.json`) keeps each finished command by the
+sha256 of its text. A command a restart killed runs again; a changed list stops a replaced command that still runs, then reruns from its first changed command.
+
+On Capy one call runs a whole phase: `gstack-ship-phase program` prints the checked-in program
+`lib/capy-ship-phase.js`, loaded like the review pass program. It reads this jam's counter into
+`$GSTACK_SHIP_READING` and `$GSTACK_SHIP_CREDITS` for the commands, runs `gstack-ship-phase run`, then either the
+review pass program (`input.pass`) or the closing `note` with a fresh reading, then the next phase's section parts.
+
+**Waits priced by length.** A warm keep-alive at a conductor's average 231k-token context costs about $0.05 and a
+cold re-cache about $1.16, so they break even at about 80 minutes of waiting (estimated). Keep the 200 s keep-alive
+for expected waits under about 80 minutes; end the turn on one wait for longer ones (full CI, a long preflight);
+never poll every 10 to 15 minutes, which pays a full re-cache each time.
+
+**calls= in the receipt.** `gstack-ship-receipt write --budget-record <rec>` (or `--calls <n>`) puts the run's
+calls, start to write, in the receipt; `SHIP_RECEIPT:` prints `calls=<n>`. The count is the call log's
+(`total_est` over the run): calls that ran a gstack command plus the keep-alive estimate, so quick calls that run
+no gstack command are not in it. Receipts written before it have no `calls` and still validate, print and carry.
 
 ## Quickstart
 
@@ -97,7 +147,9 @@ one program measure nothing: Capy books a call after its program ends.
 
 A jam's own counter includes its own subagents, outside voices too (measured 2026-10-30: +10.92M
 across a six-reader dispatch with two ~0.35M parent calls between). `"this"` is the root thread,
-whose counter also holds every sibling tree. A subagent running /ship cannot read its own jam id. When its brief names its title
+whose counter also holds every sibling tree. /gstack-ship runs in the thread that owns the pull request, never in a subagent,
+so on Capy it reads that thread's own jam id: a crew thread is a root thread, and its counter holds its reviewers. A
+reading taken inside a subagent is different, because a subagent cannot read its own jam id. When its brief names its title
 (`GSTACK_SHIP_TASK_TITLE=<title>`), it reads `cost` from its own row of the root thread's `tasks` (the row whose `title` matches; its subtree, exact)
 and starts with `--reading-from task`; every later reading in the run comes from that same row, and the title carries a
 nonce so a rerun at the same head can't match a finished row. Otherwise it
@@ -107,7 +159,7 @@ and BUDGET_TIMELINE line it prints is followed by `METER: tree (root counter, up
 subagent that asks for `--meter-scope self` while reading `"this"` is refused
 (`METER_SCOPE_PARENT`). A `--token-cap` on a tree-scoped run stops on that upper bound, so sibling
 lanes count against it. Exact per-run cost comes from a root replay thread: a root thread that runs
-only that /ship, whose `"this"` is its own counter. A root thread's own jam id is its `"this"`. A Capy handoff child cannot read its own jam id, so it
+only that /gstack-ship, whose `"this"` is its own counter. A root thread's own jam id is its `"this"`. A Capy handoff child cannot read its own jam id, so it
 verifies with no reading and prints `METER: parent`; the parent's handoff and reconcile readings,
 taken on its own counter (which holds the child), measure it.
 
@@ -118,7 +170,7 @@ children it launched; you never pass `--reading`.
 
 **Anywhere else.** `--meter estimate` projects with the calibration and prints `meter=estimate`.
 With a cap set and no readable meter, start refuses
-([BUDGET_METER_UNAVAILABLE](troubleshooting.md#budget-meter-unavailable)).
+([BUDGET_METER_UNAVAILABLE](../crew/docs/troubleshooting.md#budget-meter-unavailable)).
 
 ## The BUDGET line
 
@@ -140,12 +192,12 @@ With a cap set and no readable meter, start refuses
 
 Any exit other than 0 means the next step does not start. Exit 2 is a usage or validation
 error on stderr with the code, the value and the repair. GSTACK_RESULT appears only on a stop,
-an incomplete close and a child's return; /ship's real terminal line stays Step 22's.
+an incomplete close and a child's return; /gstack-ship's real terminal line stays Step 22's.
 
 ## Dispatches
 
 Under a cap, `gstack-review-log --start` refuses a dispatch without an unspent, one-shot
-reservation ([BUDGET_CHECK_SKIPPED](troubleshooting.md#budget-check-skipped)):
+reservation ([BUDGET_CHECK_SKIPPED](../crew/docs/troubleshooting.md#budget-check-skipped)):
 
 ```bash
 gstack-ship-budget check --run <id> --step 9 --next dispatch:specialist,red-team --reading <n>
@@ -157,7 +209,10 @@ measured means are per reader. A reader's prior is the calibrated per-dispatch c
 the larger of the prior and the run's clean per-reader mean, and the price never drops below the
 role's own measured mean. When the whole batch does not fit, `check` admits the largest prefix that does and
 prints `ADMIT: k of n (remaining=<roles>)`: dispatch those k, then re-check the remaining roles
-once they settle. Only a batch whose first reader does not fit stops, and `close` flags remaining
+once they settle. A reader that `gstack-review-dispatch pass` slices into k slice readers
+([review-policy.md](review-policy.md#review-ceiling)) is listed as `<role>*<k>` (k from 1 to 8,
+for example `dispatch:specialist,adversarial-native*3`): each slice is priced and reserved as one
+reader, and `ADMIT` never splits a slice set. Only a batch whose first reader does not fit stops, and `close` flags remaining
 roles no later check requested (`DROPPED:`, status=incomplete until the owner accepts).
 Roles are review-depth's: `specialist`, `red-team`, `adversarial-native`, `outside-voice`,
 `fix-check`, plus `docs`, the Step 14.5 documentation audit, which takes no review-log start and
@@ -179,11 +234,11 @@ BUDGET_CHECK_SKIPPED line and the run ends status=incomplete for the owner to ac
 ## Delegation
 
 The delegate rule measures context above the host's per-call floor: what one call costs in a
-fresh session with the ship skill loaded, before any /ship work. The floor is `call_floor` per
+fresh session with the ship skill loaded, before any /gstack-ship work. The floor is `call_floor` per
 unit in `lib/ship-budget-calibration.json` (150k on Capy, where a fresh thread's calls cost
 150–230k; 40k on Claude Code; 0 for the estimate meter, whose charge is always unknown), or
 `start --call-floor <n>`, which the ledger records and every child inherits. At start, 100k or
-more above the floor delegates the whole /ship. Before Step 9 and before Step 12, 150k or more
+more above the floor delegates the whole /gstack-ship. Before Step 9 and before Step 12, 150k or more
 above the floor (or an unknown charge) delegates the next segment (9–11.5, 12–22). The BUDGET
 line prints `call`, `call_floor` and `above_floor`, so each verdict can be checked:
 
@@ -201,9 +256,11 @@ line prints `call`, `call_floor` and `above_floor`, so each verdict can be check
    remaining sub-cap instead (cap − used − reserved − unknown − its stop overhead).
 2. The child is a Capy subagent on the shared machine, or on Claude Code
    `gstack-ship-budget launch --in <brief>`: a background `claude -p` (resolved through lib/claude-bin.ts)
-   with explicit permission flags and the return file named.
+   with explicit permission flags and the return file named, whose prompt opens with the typed
+   `/gstack-ship --continue <brief>` (`/gstack-ship` under `skill_prefix: true`; see
+   [unattended.md](unattended.md#starting-a-child-agent-type-the-skill-first)).
 3. The child runs `verify-handoff` first; a moved pin refuses
-   ([HANDOFF_PIN_MOVED](troubleshooting.md#handoff-pin-moved)). It admits against its sub-cap
+   ([HANDOFF_PIN_MOVED](../crew/docs/troubleshooting.md#handoff-pin-moved)). It admits against its sub-cap
    with child_used = its own counter's reading − its reading at `verify-handoff` (a parent-metered
    Capy child takes no reading, never delegates on an unknown charge, and returns `METER: parent`,
    so `reconcile` charges the parent's counter delta since `handoff`) and is the only
@@ -247,7 +304,7 @@ cannot pay for one. Without the flag the rule above applies unchanged.
 A stop prints
 
     STOP: reason=budget_exhausted spent=<n> reserved=<n> unknown=<n> admission_cap=<n> next=<id> projected=<n>
-    RECOVER: /ship --resume <record> --token-cap <used + reserved + unknown + projected tail>
+    RECOVER: /gstack-ship --resume <record> --token-cap <used + reserved + unknown + projected tail>
     GSTACK_RESULT: skill=ship status=incomplete run=<dir>
 
 Raising the cap is the owner's call; the resume journals who raised it and their words:
@@ -257,16 +314,60 @@ gstack-ship-budget resume --record <record> --token-cap <n> --approved-by Garry 
 ```
 
 Every command takes `--run` or `--record`; runs are never found by branch or directory, and a
-/ship without `--resume` or `--continue` always starts a new run. The ledger and record are
+/gstack-ship without `--resume` or `--continue` always starts a new run. `start` on a record whose open
+ledger has already gone past its start (a note, a check or a handoff), whose /gstack-ship passed preflight and
+ended, or that started over 5 minutes ago mints a new run, marks the earlier ledger `superseded_by` it (so it
+stops holding gstack upgrades and never writes the record or removes the marker again) and prints
+`SUPERSEDED: run <id> …`, so an earlier /gstack-ship in the same thread never counts against this run's cap or
+clock (GST-4109). While the checkout's /gstack-ship run record is that ledger's and still open (preflight bound the
+ledger to its run id, or for an older ledger the record opened after it), `start` always re-attaches the run, however far it
+got: a stricter `--token-cap` (lower, or a cap where the run had none) applies and prints `CAP: lowered …`, while a higher
+cap or `none` prints `CAP: kept admission_cap=<n> …`, since only `resume --token-cap` with the owner's words raises or removes
+one (GST-4132). A start never lifts a stop: on a stopped ledger it
+re-attaches, exits 3 and prints a `STOP:` line naming `resume`, which alone continues a stopped run (a cap raise with the
+owner's `--approved-by` and `--words`). Every re-attach first checks the run's limits at this start's reading (an observe
+run stops only at its next note): a run past its cap, or past 100 active minutes, records the stop, exits 3 and prints a
+`RESUME:` line. A /gstack-ship that has ended is superseded untouched. In full:
+
+| The checkout's run record | Ledger open, within its limits | Open, past a limit | Stopped | Closed |
+|---|---|---|---|---|
+| Open, and this ledger's | re-attach, exit 0 | record the stop, re-attach, exit 3 | re-attach, exit 3 | new run |
+| Ended after the ledger started | supersede, exit 0 | supersede untouched, exit 0 | re-attach, exit 3 | new run |
+| None, or another run's | a rerun within 5 minutes and before any progress re-attaches (exit 3 past a limit); otherwise supersede, exit 0 | the same | re-attach, exit 3 | new run |
+
+`start` decides and writes while holding the earlier ledger's lock, so a `note --run <old>` racing it lands before the
+supersede (which then points the record at the new run) or finds the old run superseded, and a second `start` racing it
+re-reads the record and joins the run the first one opened; and it refuses `--ledger <path>`
+when the path is the earlier ledger's file (by path, symlink or hard link), which a new run would overwrite.
+Continue an earlier run with `resume --run <id>`, which clears `superseded_by` and marks the newest run that had
+superseded it superseded in turn (`SUPERSEDED: run <id> superseded run <id>, and this resume …`), so that run stops
+holding gstack upgrades; a closed one is left as it was (GST-4132). A `resume --meter capy` that moves a run onto the Capy counter needs `--reading`, the new
+epoch's baseline, or it would count the thread's whole counter as the run's use. The ledger and record are
 mirrored to a private Drive checkpoint (`GSTACK_SHIP_BUDGET_CHECKPOINT_DIR`, else the
 project-user Drive folder on Capy) bound to the run id and their hashes, so after a machine
 change `resume --run <id>` restores both. A corrupt ledger
-([BUDGET_LEDGER_INVALID](troubleshooting.md#budget-ledger-invalid)) is rebuilt from the
+([BUDGET_LEDGER_INVALID](../crew/docs/troubleshooting.md#budget-ledger-invalid)) is rebuilt from the
 record's block with `--rebuild-from-record`; open reservations are then charged as unknown.
+
+### A stopped run whose ledger is closed
+
+A /gstack-ship run that stopped after its ledger closed (the run's last step closes it) can't be resumed:
+`resume` refuses with `run <id> is closed`. To continue that run's remaining steps, open a new
+observe ledger on the same record:
+
+```bash
+gstack-ship-budget start --record <record> --mode observe --reading <cost.tokens>
+```
+
+`start` reuses a record's ledger only while it is open and has not gone past its start, so on a closed one it mints a new run id
+and ledger for the same record and prints its `BUDGET_RUN:` line. The new ledger meters from its own
+first reading: spend under the closed ledger stays in that ledger and is not carried into the new
+one, so add the two when you report what the run cost. On Capy, `--reading` is the thread's
+`cost.tokens`; without a reading the start is unmetered.
 
 ### Successor handoff
 
-When another thread takes over a /ship run (a successor handoff, routine under the 75%-of-hard-stop
+When another thread takes over a /gstack-ship run (a successor handoff, routine under the 75%-of-hard-stop
 rule), its `cost.tokens` and `cost.credits` are a different counter: they start near zero, or at an
 unrelated cumulative value, so the run's last readings mean nothing to them. The successor resumes
 the same run and names the thread its readings come from:
@@ -294,7 +395,7 @@ spend on the previous counter, so settle it with `settle --reservation <id> --di
 on that counter once they finish, then resume. `resume --rebuild-from-record` takes the same flags: with the ledger intact it opens the
 epoch as above, and a rebuilt ledger starts at the successor's readings with the record's `used` and
 `credits` carried. Within one epoch nothing changes: a reading below the last is still refused
-([BUDGET_READING_REJECTED](troubleshooting.md#budget-reading-rejected)), and the same thread resumes
+([BUDGET_READING_REJECTED](../crew/docs/troubleshooting.md#budget-reading-rejected)), and the same thread resumes
 without `--meter-source` (or with the source the run recorded).
 
 ## Calibration
@@ -305,7 +406,7 @@ largest observation times 1.5, rounded up to 10,000 tokens. The leave-one-out te
 (test/ship-budget-calibration.test.ts) covers the per-call constant only, the one observed
 across three runs; per-dispatch has two observations and stop overhead one. Only the Capy
 meter has observations; the Claude Code and estimate units are seeded from it until a
-Claude-metered /ship completes. Each unit's `call_floor` is calibrated separately, with its
+Claude-metered /gstack-ship completes. Each unit's `call_floor` is calibrated separately, with its
 evidence in `call_floor_why`; a floor is the largest 10,000 multiple at or below its smallest
 observed fresh call.
 
@@ -337,8 +438,8 @@ meter has no readings, so it always projects at the prior.
 ## Token cap and USD spend cap
 
 A lane's `--spend-cap` (USD) bounds paid gates and evals through lib/spend-ledger.ts; `--token-cap`
-bounds the /ship run's model tokens through its own ledger. They are independent: set both
-when a lane runs paid gates inside /ship, and neither converts into the other.
+bounds the /gstack-ship run's model tokens through its own ledger. They are independent: set both
+when a lane runs paid gates inside /gstack-ship, and neither converts into the other.
 
 ## Claiming savings
 
@@ -347,11 +448,11 @@ stop rules) before claiming a saving from the cap or from delegation.
 
 ## Result codes
 
-[BUDGET_CAP_REACHED](troubleshooting.md#budget-cap-reached) ·
-[BUDGET_READING_MISSING](troubleshooting.md#budget-reading-missing) ·
-[METER_SCOPE_PARENT](troubleshooting.md#meter-scope-parent) ·
-[BUDGET_READING_REJECTED](troubleshooting.md#budget-reading-rejected) ·
-[BUDGET_METER_UNAVAILABLE](troubleshooting.md#budget-meter-unavailable) ·
-[BUDGET_LEDGER_INVALID](troubleshooting.md#budget-ledger-invalid) ·
-[BUDGET_CHECK_SKIPPED](troubleshooting.md#budget-check-skipped) ·
-[HANDOFF_PIN_MOVED](troubleshooting.md#handoff-pin-moved)
+[BUDGET_CAP_REACHED](../crew/docs/troubleshooting.md#budget-cap-reached) ·
+[BUDGET_READING_MISSING](../crew/docs/troubleshooting.md#budget-reading-missing) ·
+[METER_SCOPE_PARENT](../crew/docs/troubleshooting.md#meter-scope-parent) ·
+[BUDGET_READING_REJECTED](../crew/docs/troubleshooting.md#budget-reading-rejected) ·
+[BUDGET_METER_UNAVAILABLE](../crew/docs/troubleshooting.md#budget-meter-unavailable) ·
+[BUDGET_LEDGER_INVALID](../crew/docs/troubleshooting.md#budget-ledger-invalid) ·
+[BUDGET_CHECK_SKIPPED](../crew/docs/troubleshooting.md#budget-check-skipped) ·
+[HANDOFF_PIN_MOVED](../crew/docs/troubleshooting.md#handoff-pin-moved)

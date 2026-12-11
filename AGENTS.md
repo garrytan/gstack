@@ -7,8 +7,14 @@ designer, QA lead, release engineer, debugger, and more.
 ## Available skills
 
 Skills live in `.agents/skills/` (or `~/.claude/skills/gstack/` on Claude Code).
-Invoke them by name (e.g., `/office-hours`). This index lists names only; what each
-skill does, with examples, is in [docs/skills.md](docs/skills.md). The iOS companion
+Invoke them by name (e.g., `/office-hours`). Default `./setup` installs only the
+Core-10 skills (`/office-hours`, `/autoplan`, `/plan-ceo-review`,
+`/plan-eng-review`, `/review`, `/qa`, `/gstack-ship`, `/careful`, `/freeze`,
+`/unfreeze`) plus `/gstack-upgrade`; every other skill in the table below is
+opt-in and requires `./setup --pack <name>` or `./setup --add-include <skill>`
+(packs in [packs/skill-packs.json](packs/skill-packs.json)). This index lists names
+only; what each skill does, with examples, is in [docs/skills.md](docs/skills.md).
+The iOS companion
 CLIs (`gstack-ios-qa-daemon`, `gstack-ios-qa-mint`, `gstack-ios-qa-regen`) are in
 [docs/howto-ios-testing-with-gstack.md](docs/howto-ios-testing-with-gstack.md).
 
@@ -16,6 +22,7 @@ CLIs (`gstack-ios-qa-daemon`, `gstack-ios-qa-mint`, `gstack-ios-qa-regen`) are i
 |-------|------|
 | `/office-hours` | plan |
 | `/plan-ceo-review` | plan |
+| `/plan-eng-review` | plan |
 | `/plan-design-review` | plan |
 | `/plan-devex-review` | plan |
 | `/plan-tune` | plan |
@@ -26,19 +33,22 @@ CLIs (`gstack-ios-qa-daemon`, `gstack-ios-qa-mint`, `gstack-ios-qa-regen`) are i
 | `/deslop-shared-libs` | build + review |
 | `/write-skill` | build + review |
 | `/test-audit` | build + review |
+| `/port` | build + review |
+| `/digital-twin` | build + review |
 | `/codex` | build + review |
 | `/claude-code` | build + review |
-| `/verify` | build + review |
+| `/build-check` | build + review |
 | `/design-review` | build + review |
 | `/design-shotgun` | build + review |
 | `/design-html` | build + review |
 | `/design-motion` | build + review |
+| `/design-taste` | build + review |
 | `/devex-review` | build + review |
 | `/qa` | build + review |
 | `/qa-only` | build + review |
 | `/scrape` | build + review |
 | `/skillify` | build + review |
-| `/ship` | release + deploy |
+| `/gstack-ship` | release + deploy |
 | `/land-and-deploy` | release + deploy |
 | `/modernize` | release + deploy |
 | `/canary` | release + deploy |
@@ -52,13 +62,13 @@ CLIs (`gstack-ios-qa-daemon`, `gstack-ios-qa-mint`, `gstack-ios-qa-regen`) are i
 | `/learn` | operational + memory |
 | `/retro` | operational + memory |
 | `/health` | operational + memory |
+| `/ci-audit` | operational + memory |
 | `/captain` | operational + memory |
 | `/benchmark` | operational + memory |
 | `/ubicloud` | operational + memory |
 | `/runaway-stopper` | operational + memory |
 | `/benchmark-models` | operational + memory |
 | `/eval-plan` | operational + memory |
-| `/cso` | operational + memory |
 | `/setup-gbrain` | operational + memory |
 | `/sync-gbrain` | operational + memory |
 | `/browse` | browser |
@@ -79,7 +89,7 @@ CLIs (`gstack-ios-qa-daemon`, `gstack-ios-qa-mint`, `gstack-ios-qa-regen`) are i
 
 ## Validation discipline
 
-When fixing failures or preparing `/ship`, follow this order:
+When fixing failures or preparing `/gstack-ship`, follow this order:
 
 1. List the known failing cases, their logs and source revision, the demonstrated
    cause, and the smallest check that can prove each repair. Keep one current
@@ -216,7 +226,6 @@ When fixing failures or preparing `/ship`, follow this order:
 bun install              # install dependencies
 bun run typecheck        # strict tsc over product code; must report zero errors
 bun run typecheck:test   # test-code type-debt ratchet (new diagnostics fail; --write-baseline locks in fixes)
-bun run format:cso       # format lib/cso/*.ts (format:cso:check is the CI gate)
 bun run test:quick       # fast measured free subset for edit feedback (not acceptance)
 bun run test             # complete free suite via the strict shard runner (no API spend)
 bun run eval:bg:pr       # changed live probes + selected judges; dispatches CI when HEAD is clean and pushed, else runs locally
@@ -247,11 +256,6 @@ Support tiers (full: macOS, Linux; minimal: Windows, Gemini models) are in
   MSYS today; native PowerShell support is a future expansion. The `bin/gstack-paths`
   helper resolves state roots through `CLAUDE_PLUGIN_DATA` / `GSTACK_HOME` so plugin
   installs work on every platform.
-- **CSO native helper**: `/cso` additionally needs Bun's four
-  `--no-compile-autoload-*` flags and a native toolchain (static-capable C on
-  Linux, Xcode command-line tools on macOS, or VS 2022 C++ Build Tools on
-  Windows). Setup installs everything else and leaves `/cso` explicitly
-  unavailable when that optional toolchain is absent.
 - **Browser and renderer**: the browser skills, `/make-pdf`, and `/diagram` drive
   the Aside browser first, which is macOS 15+ only. On Linux and Windows (or a
   Mac with Aside closed) the readiness check says so once and the same skills use

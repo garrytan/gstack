@@ -36,15 +36,14 @@ const ordered = (text: string, anchors: string[]) => {
 };
 
 for (const source of sources) describe(`CEO clarity routing — ${source.label}`, () => {
-  const main = compact(source.main);
   const section = compact(source.section);
-  const decisions = main.split('### 0D.')[1]!.split('### 0E.')[0]!;
-  const mode = main.split('### 0E.')[1]!.split('### 0F.')[0]!;
+  const decisions = section.split('### 0D.')[1]!.split('### 0E.')[0]!;
+  const mode = section.split('### 0E.')[1]!.split('### 0F.')[0]!;
 
   test('decision statuses keep pending work unapproved and settle only on exact authority', () => {
-    ordered(main, ['**Required choice:**', '**Pending:**', '**Settled:**']);
-    expect(main).toMatch(/\*\*Pending:\*\* unapproved/i);
-    expect(main).toMatch(/\*\*Settled:\*\*[^*]*a recommendation does not/i);
+    ordered(section, ['**Required choice:**', '**Pending:**', '**Settled:**']);
+    expect(section).toMatch(/\*\*Pending:\*\* unapproved/i);
+    expect(section).toMatch(/\*\*Settled:\*\*[^*]*a recommendation does not/i);
   });
 
   test('admin menus return locally while plan decisions run the full approval cycle', () => {
@@ -64,8 +63,8 @@ for (const source of sources) describe(`CEO clarity routing — ${source.label}`
   });
 
   test('scope limits and mode recommendations keep their numeric thresholds and route order', () => {
-    expect(main).toMatch(/excluding unchanged reuse/i);
-    expect(main).toMatch(/neither count approves changes/i);
+    expect(section).toMatch(/excluding unchanged reuse/i);
+    expect(section).toMatch(/neither count approves changes/i);
     ordered(mode, ['For >15 planned changed files', 'If categories overlap or are unclear', 'Otherwise: a new product/system']);
     expect(mode).toMatch(/>15 planned changed files, recommend SCOPE REDUCTION/);
   });

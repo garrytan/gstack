@@ -1,0 +1,230 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+/**
+ * gstack-built-verify — verify committed build artifacts reproduce byte-for-byte from
+ * base-declared inputs inside an isolated staging directory (docs/ship-policy.md#review-built).
+ *
+ *   gstack-built-verify --base <branch> [--head <rev>] [--allow-repo-commands] [--all] [--offline] [--json]
+ *
+ * Targets come strictly from the base branch's .gstack/ship-policy.json (review_built),
+ * never from HEAD. Never executes repo build commands without --allow-repo-commands;
+ * without it, cache hits pass and cache misses refuse with REPO_COMMANDS_NOT_ALLOWED
+ * (exit 3). --offline answers strictly from the verdict cache without running builds.
+ * Logic: lib/review-built.ts.
+ */
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { spawnSync } from '../lib/spawn-sync';
+import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
+import { resultLine, type ResultCodeName } from '../lib/result-codes';
+import { isUnavailable, policyUnavailableLine } from '../lib/ship-policy';
+import { loadPolicyAt } from '../lib/ship-policy-at';
+import { resolveStateRoot } from '../lib/state-root';
+import {
+  builtCacheRoot, builtHiddenInput, builtPolicy, builtRuntimeVersion, builtSelection, builtTargetPolicySha, resolveBuilt,
+  type BuiltEntryResult, type BuiltVerdict,
+} from '../lib/review-built';
+
+const HELP = `gstack-built-verify — verify committed deterministic build artifacts (docs/ship-policy.md#review-built)
+
+  --base <branch>        the base branch whose policy declares review_built (required)
+  --head <rev>           commit to verify instead of HEAD (skips local working-tree dirty check)
+  --allow-repo-commands  authorize executing base-declared build commands in isolated staging
+  --all                  check every declared target, not only those changed since merge base
+  --offline              answer strictly from the cached verdicts; never run build commands
+  --json                 print one JSON object instead of lines
+
+${exitTableHelp()}`;
+
+const CODES: Record<Exclude<BuiltVerdict, 'verified'>, ResultCodeName> = {
+  mismatched: 'BUILT_MISMATCH',
+  'absent-local': 'BUILT_ABSENT_LOCAL',
+  'absent-rebuilt': 'BUILT_ABSENT_REBUILT',
+  'absent-inputs': 'BUILT_ABSENT_INPUTS',
+  mode: 'BUILT_MODE',
+  'build-failed': 'BUILT_FAILED',
+  'not-cached': 'BUILT_NOT_CACHED',
+};
+
+const CTX = 'gstack-built-verify';
+const argv = process.argv.slice(2);
+if (argv.includes('--help') || argv.includes('-h')) { process.stdout.write(HELP); process.exit(EXIT.ok); }
+const known = new Set(['--base', '--head', '--allow-repo-commands', '--all', '--offline', '--json']);
+const baseAt = argv.indexOf('--base');
+const base = baseAt >= 0 ? argv[baseAt + 1] : undefined;
+const headAt = argv.indexOf('--head');
+const headArg = headAt >= 0 ? argv[headAt + 1] : undefined;
+const valueIdx = new Set([baseAt >= 0 ? baseAt + 1 : -1, headAt >= 0 ? headAt + 1 : -1]);
+const bad = argv.find((a, i) => !valueIdx.has(i) && (!a.startsWith('--') || !known.has(a)));
+const allowRepo = argv.includes('--allow-repo-commands');
+const all = argv.includes('--all');
+const offline = argv.includes('--offline');
+const json = argv.includes('--json');
+
+if (bad || !base || base.startsWith('-') || (headAt >= 0 && (!headArg || headArg.startsWith('-')))) {
+  process.stderr.write(`${CTX}: ${bad ? `unknown argument ${bad}` : headAt >= 0 && (!headArg || headArg.startsWith('-')) ? '--head <rev> requires a commit ref' : '--base <branch> is required'}\n${HELP}`);
+  process.exit(EXIT.usage);
+}
+if (allowRepo && offline) {
+  process.stderr.write(`${CTX}: --allow-repo-commands and --offline cannot be combined\n`);
+  process.exit(EXIT.usage);
+}
+
+const git = (cwd: string, args: string[]) => {
+  const r = spawnSync('git', ['-c', 'core.quotePath=false', ...args], { cwd, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
+  return { ok: r.status === 0, out: (r.stdout ?? '').trim(), raw: r.stdout ?? '', err: (r.stderr ?? '').trim() };
+};
+
+const top = git(process.cwd(), ['rev-parse', '--show-toplevel']);
+if (!top.ok || !top.out) {
+  process.stderr.write(`${CTX}: run inside a git checkout\n`);
+  process.exit(EXIT.refused);
+}
+const root = top.out;
+const branch = base.replace(/^origin\//, '');
+const ref = git(root, ['rev-parse', '--verify', '-q', `refs/remotes/origin/${branch}^{commit}`]).ok ? `origin/${branch}` : branch;
+const baseShaRes = git(root, ['rev-parse', '--verify', '-q', `${ref}^{commit}`]);
+if (!baseShaRes.ok || !baseShaRes.out) {
+  process.stderr.write(policyUnavailableLine(CTX, branch, `${ref} is not a resolvable commit`) + '\n');
+  process.exit(EXIT.refused);
+}
+const baseSha = baseShaRes.out;
+const load = loadPolicyAt(root, baseSha, ref);
+if (isUnavailable(load)) {
+  process.stderr.write(policyUnavailableLine(CTX, load.base, load.detail) + '\n');
+  process.exit(EXIT.refused);
+}
+if (load.errors.length) {
+  for (const e of load.errors) {
+    process.stderr.write(`${CTX}: the base policy does not validate (${e.path}: ${e.message}); fix: gstack-ship-policy validate --policy-from base --base ${branch} (${e.code})\n`);
+  }
+  process.exit(EXIT.refused);
+}
+
+const policy = builtPolicy(load.policy);
+if (!policy) {
+  const msg = `BUILT_VERIFY: none (the base policy ${ref}@${baseSha.slice(0, 12)} declares no review_built)`;
+  process.stdout.write(json ? JSON.stringify({ state: 'none', source: `${ref}@${baseSha.slice(0, 12)}` }) + '\n' : msg + '\n');
+  process.exit(EXIT.ok);
+}
+
+let headRev: string | undefined;
+if (headArg) {
+  const hr = git(root, ['rev-parse', '--verify', '-q', `${headArg}^{commit}`]);
+  if (!hr.ok || !hr.out) {
+    process.stderr.write(`${CTX}: --head ${headArg} is not a resolvable commit\n`);
+    process.exit(EXIT.refused);
+  }
+  headRev = hr.out;
+}
+const targetRev = headRev ?? 'HEAD';
+
+const mbRes = git(root, ['merge-base', baseSha, targetRev]);
+if (!mbRes.ok || !mbRes.out) {
+  process.stderr.write(`${CTX}: git merge-base ${ref} ${targetRev} failed (${mbRes.err}); fix: ensure ${ref} shares history with ${targetRev}\n`);
+  process.exit(EXIT.refused);
+}
+const mergeBase = mbRes.out;
+
+const changedRes = git(root, headRev ? ['diff', '--name-only', '-z', '--no-renames', mergeBase, headRev] : ['diff', '--name-only', '-z', '--no-renames', mergeBase]);
+if (!changedRes.ok) {
+  process.stderr.write(`${CTX}: git diff --name-only failed (${changedRes.err})\n`);
+  process.exit(EXIT.refused);
+}
+const changed = new Set(changedRes.raw.split('\0').filter(Boolean));
+const scopePaths = all ? new Set(policy.targets.map(t => t.artifact)) : new Set(policy.targets.filter(t => changed.has(t.artifact)).map(t => t.artifact));
+const hidden = builtHiddenInput(root, [targetRev, mergeBase], load.policy.review_exclude_paths, policy, new Set());
+if (hidden) {
+  if (json) process.stdout.write(JSON.stringify({ state: 'failed', error: hidden }) + '\n');
+  else process.stderr.write(`${CTX}: ${hidden}; fix: narrow review_exclude_paths on ${branch} so declared inputs and manifests stay in review\n`);
+  process.exit(EXIT.fail);
+}
+
+const cacheRoot = builtCacheRoot(resolveStateRoot());
+const runCheck = (exec: boolean): BuiltEntryResult[] | { error: string } => {
+  if (!all) {
+    const sel = builtSelection({ root, policy, patterns: load.policy.review_exclude_paths, head: headRev, mergeBase, changed: scopePaths, exec, cacheRoot });
+    return 'error' in sel ? sel : sel.targets;
+  }
+  const dirty = new Set<string>();
+  if (!headRev) {
+    const tracked = git(root, ['diff', '--name-only', '-z', '--no-renames', 'HEAD']);
+    const untracked = git(root, ['ls-files', '--others', '--exclude-standard', '-z']);
+    if (!tracked.ok || !untracked.ok) return { error: 'git could not list the working tree changes' };
+    for (const f of [...tracked.raw.split('\0'), ...untracked.raw.split('\0')]) if (f) dirty.add(f);
+  }
+  const cleanTargets = [];
+  const dirtyResults: BuiltEntryResult[] = [];
+  for (const t of policy.targets) {
+    const touched = [...dirty].find(f => f === t.artifact || f === t.manifest || t.inputs.some(inp => f === inp || f.startsWith(inp + '/')));
+    if (touched) {
+      dirtyResults.push({
+        artifact: t.artifact, verdict: 'mismatched', artifact_sha256: null, rebuilt_sha256: null, inputs_tree_sha: null,
+        policy_sha: builtTargetPolicySha(t), runtime_version: builtRuntimeVersion(),
+        cached: false, detail: `${touched} changed in the working tree; commit your changes before verifying`,
+      });
+    } else {
+      cleanTargets.push(t);
+    }
+  }
+  return [
+    ...dirtyResults,
+    ...(cleanTargets.length ? resolveBuilt({ root, rev: targetRev, targets: cleanTargets, exec, cacheRoot }) : []),
+  ].sort((a, b) => (a.artifact < b.artifact ? -1 : a.artifact > b.artifact ? 1 : 0));
+};
+
+let finalRes: BuiltEntryResult[] | { error: string };
+if (allowRepo && !offline) {
+  finalRes = runCheck(true);
+} else {
+  const probe = runCheck(false);
+  if ('error' in probe) {
+    process.stderr.write(`${CTX}: ${probe.error}\n`);
+    process.exit(EXIT.refused);
+  }
+  const uncached = probe.filter(r => r.verdict === 'not-cached');
+  if (uncached.length && !offline) {
+    const targetMap = new Map(policy.targets.map(t => [t.artifact, t]));
+    const cmds = uncached.map(r => {
+      const t = targetMap.get(r.artifact)!;
+      return { artifact: t.artifact, cwd: t.cwd, command: t.command };
+    });
+    if (json) {
+      process.stdout.write(JSON.stringify({ state: 'refused', code: 'REPO_COMMANDS_NOT_ALLOWED', commands: cmds }) + '\n');
+    } else {
+      for (const c of cmds) process.stdout.write(`BUILT_COMMAND: ${c.artifact} cwd=${c.cwd} command=${JSON.stringify(c.command)}\n`);
+      process.stderr.write(resultLine(CTX, 'REPO_COMMANDS_NOT_ALLOWED', `${cmds.length} target(s) not in cache; pass --allow-repo-commands to run base-declared build commands in isolated staging`) + '\n');
+    }
+    process.exit(EXIT.refused);
+  }
+  finalRes = probe;
+}
+if ('error' in finalRes) {
+  process.stderr.write(`${CTX}: ${finalRes.error}\n`);
+  process.exit(EXIT.refused);
+}
+
+const failed = finalRes.filter(r => r.verdict !== 'verified');
+const verified = finalRes.filter(r => r.verdict === 'verified');
+const digest = createHash('sha256').update(JSON.stringify(verified.map(r => r.artifact))).digest('hex');
+const summary = {
+  scope: all ? 'all' : 'changed',
+  targets: policy.targets.length,
+  checked: finalRes.length,
+  verified: verified.length,
+  failed: failed.length,
+  digest,
+};
+
+if (json) {
+  process.stdout.write(JSON.stringify({ state: failed.length ? 'failed' : 'verified', ...summary, results: finalRes, failures: failed }) + '\n');
+} else {
+  for (const r of finalRes) {
+    process.stdout.write(`BUILT_TARGET: ${r.artifact} verdict=${r.verdict} sha256=${(r.artifact_sha256 ?? 'none').slice(0, 12)} inputs=${(r.inputs_tree_sha ?? 'none').slice(0, 12)} cached=${r.cached ? 'yes' : 'no'}\n`);
+  }
+  for (const f of failed) {
+    process.stdout.write(resultLine(CTX, CODES[f.verdict as Exclude<BuiltVerdict, 'verified'>], `${f.artifact}${f.detail ? `; ${f.detail}` : ''}`) + '\n');
+  }
+  process.stdout.write(`BUILT_VERIFY: checked=${summary.checked} verified=${summary.verified} failed=${summary.failed} targets=${summary.targets} scope=${summary.scope} digest=${summary.digest}\n`);
+}
+process.exit(failed.length ? EXIT.fail : EXIT.ok);

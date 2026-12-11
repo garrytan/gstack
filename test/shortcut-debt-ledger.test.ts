@@ -38,12 +38,14 @@ describe('writer: AUQ format preamble mandates the marker', () => {
     expect(resolver).toContain('never a turn-level choice');
   });
 
-  test('rendered tier-2+ skeletons carry the trail rule (always-loaded, like the AUQ format itself)', () => {
+  test('rendered tier-2+ skeletons point to the full preamble reference carrying the trail rule', () => {
     for (const skill of ['plan-ceo-review', 'ship', 'retro']) {
       const body = readSkillStartup(path.join(ROOT, skill, 'SKILL.md'));
-      expect(body).toContain('Accepted shortcuts leave a trail');
-      expect(body).toContain('gstack-shortcut(dec-<id>)');
+      expect(body).toContain('references/preamble-full.md');
     }
+    const fullRef = read('references/preamble-full.md');
+    expect(fullRef).toContain('Accepted shortcuts leave a trail');
+    expect(fullRef).toContain('gstack-shortcut(dec-<id>)');
   });
 });
 

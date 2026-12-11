@@ -83,6 +83,15 @@ describe("width styles", () => {
     expect(html).toContain("border: 1px solid");
     expect(html).toContain("width: 50%");
   });
+  test("an image over 2:1 tall is marked to skip the print height cap", () => {
+    const { html } = applyImagePolicy(img(`src="x" data-gstack-px-width="1280" data-gstack-px-height="8000"`), OPTS);
+    expect(html).toContain("<img data-gstack-tall ");
+    expect(html).not.toContain("style=");
+  });
+  test("a 3:4 portrait keeps the print height cap", () => {
+    const { html } = applyImagePolicy(img(`src="x" data-gstack-px-width="900" data-gstack-px-height="1200"`), OPTS);
+    expect(html).not.toContain("data-gstack-tall");
+  });
   test("no directive → no inline style (CSS max-width owns the default)", () => {
     const { html } = applyImagePolicy(img(`src="x" data-gstack-px-width="40" data-gstack-px-height="20"`), OPTS);
     expect(html).not.toContain("style=");
@@ -205,6 +214,12 @@ describe("auto-landscape: diagram figures", () => {
       fig(`width="100%" viewBox="0 0 400 300"`, ` data-gstack-page="landscape"`),
       OPTS,
     );
+    expect(r.hasLandscape).toBe(true);
+  });
+  // stroke-width="2" sat before width= on the root, and the width lookup
+  // matched inside it: a 3000px diagram measured 2px wide and stayed portrait.
+  test("measures width and height, not stroke-width or data-height", () => {
+    const r = applyImagePolicy(fig(`stroke-width="2" data-height="9" width="3000" height="600"`), OPTS);
     expect(r.hasLandscape).toBe(true);
   });
   test("diagnostic blocks are never promoted", () => {

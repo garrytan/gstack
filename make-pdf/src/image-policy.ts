@@ -57,6 +57,8 @@ export interface ImagePolicyResult {
 
 /** Aspect ratio floor for auto-promotion. */
 const MIN_ASPECT = 1.8;
+/** Height-to-width ratio above which an image is exempt from the print height cap. */
+const TALL_ASPECT = 2;
 /**
  * Auto-promote only when the intrinsic CSS-px width exceeds this multiple of
  * the content box (in CSS px @96dpi). 2.5 ≈ the plan's ~1600px threshold on a
@@ -118,12 +120,18 @@ export function applyImagePolicy(html: string, opts: ImagePolicyOptions): ImageP
   const boxCssPx = opts.contentWidthIn * 96;
   const widthThresholdPx = boxCssPx * SHRINK_LIMIT;
 
-  // 2a. width directives → inline styles on the img.
+  // 2a. width directives → inline styles on the img. An image more than
+  // TALL_ASPECT times taller than wide is marked data-gstack-tall, which lifts
+  // the print height cap (print-css.ts) so it keeps its width and spans pages
+  // instead of shrinking past reading size.
   let out = html.replace(/<img\b[^>]*>/gi, (tag) => {
+    const w = num(attrValue(tag, "data-gstack-px-width"));
+    const h = num(attrValue(tag, "data-gstack-px-height"));
+    const marked = w && h && h / w > TALL_ASPECT ? tag.replace(/^<img\b/i, "<img data-gstack-tall") : tag;
     const width = attrValue(tag, "data-gstack-width");
-    if (!width) return tag;
+    if (!width) return marked;
     const css = width === "full" ? "100%" : width;
-    return mergeStyle(tag, `width: ${css}; height: auto;`);
+    return mergeStyle(marked, `width: ${css}; height: auto;`);
   });
 
   // 2b. landscape promotion — standalone images (markdown images render as

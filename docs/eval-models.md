@@ -6,20 +6,22 @@ family") writes them as data in `.gstack/eval-models.json`. `gstack-eval-plan`
 checks every arm against them: `arms`, `dry-run`, `pilot start`, and every
 call row of `price-gate`. gstack never reads these rules from prose in
 `CLAUDE.md` or any other document. Plan: field list 2, W9
-(`docs/designs/field-list-2-2026-10-16/PLAN.md`).
+(`docs/archive/field-list-2-2026-10-16/PLAN.md`).
 
 ## The file
 
 ```json
 {
   "schema_version": 1,
-  "allow": ["claude-*", "gpt-*"],
+  "allow": ["claude-*", "gemini-*", "gpt-*"],
   "deny": ["gpt-5.4-mini"],
   "scopes": { "full": { "deny": ["claude-fable-*"] } },
   "families": {
     "claude-opus": ["claude-opus-5-5", "claude-opus-5", "claude-opus-4-8"],
-    "claude-fable": ["claude-fable-5-1", "claude-fable-5"],
-    "gpt-sol": ["gpt-6.1-sol", "gpt-6-sol"]
+    "claude-fable": ["claude-fable-5-2", "claude-fable-5-1"],
+    "gemini-neon": ["gemini-4-neon"],
+    "gpt-astra": ["gpt-6.2-astra"],
+    "gpt-sol": ["gpt-6.2-sol", "gpt-6.1-sol"]
   }
 }
 ```
@@ -80,7 +82,7 @@ than skipping the rules.
 ## Output
 
 ```
-EVAL_MODEL: claude-fable-5-1 scope=full denied (scopes.full.deny claude-fable-*) where=dry-run --arms
+EVAL_MODEL: claude-fable-5-2 scope=full denied (scopes.full.deny claude-fable-*) where=dry-run --arms
 EVAL_MODEL: claude-opus-5-5 scope=full ok (allow claude-*; newest in families.claude-opus) where=dry-run --arms
 EVAL_MODELS: fail refused=1/2 source=origin/main@0123456789ab:.gstack/eval-models.json
 ```

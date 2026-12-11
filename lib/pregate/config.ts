@@ -17,6 +17,8 @@
  *                 downgrades only a touched file with no lane, after the
  *                 selected tests ran: a red lane stays `fail`)
  *   strays.allow  root files or new top-level directories that are intentional
+ *   diff_guard    `{ allow?, guardrail_globs?, guardrail_mode? }`: base-only
+ *                 allowlist, extra guardrail globs, and warn|fail guardrail mode
  *   local         `<workflow.yml>/<job>` lanes a local run satisfies (a
  *                 platform-agnostic toolchain, or a repo whose CI is off):
  *                 their tests run here instead of becoming requires-remote
@@ -35,6 +37,10 @@
  *   timeout_s     seconds each runner process may take (the unit-file group,
  *                 each serial file, each guard without its own timeout_s, the
  *                 remote gate) when `--timeout` is not passed (default 600)
+ *   step_timeout_s seconds the whole pregate under one /ship step may take
+ *                 (gstack-ship-preflight Step 5, gstack-ship-release finish,
+ *                 accept and push) when `--step-timeout` is not passed
+ *                 (default 3600); read by those bins, not by pregate
  *   remote_gate   the repo's remote test gate command: under 8 cores the test
  *                 tier is a requires-remote obligation naming it, and
  *                 `--remote` runs it (it prints `PREGATE_REMOTE: tree=… tests=… failed=…`)
@@ -53,10 +59,13 @@
  *                 with no test files, GST-1189), plus optional `aliases`:
  *                 other exact commands for the same lane (GST-1190)
  *                 (lib/ci-carry.ts)
- *   allowlist     `{ finding, paths?, pattern?, reason }` entries the `secrets`
- *                 check accepts as benign: a gstack-redact finding id or a
- *                 non-secret category, scoped by path globs and/or a regex
- *                 anchored at the finding (lib/pregate/allowlist.ts); never
+ *   allowlist     `{ finding, paths?, pattern? | patterns?, reason }` entries the
+ *                 `secrets` check accepts as benign: a gstack-redact finding id
+ *                 or a non-secret category, scoped by path globs and/or regexes
+ *                 anchored at the finding (lib/pregate/allowlist.ts); and pin
+ *                 entries `{ findings, files: { path: sha256 }, source, reason }`
+ *                 that accept the named findings only in a file whose exact
+ *                 bytes hash to the pinned digest (lib/pregate/pins.ts); never
  *                 `env.value` (a configured credential's real value) and never
  *                 the whole `secret` category
  *
@@ -72,7 +81,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from '../spawn-sync';
 import { createHash } from 'node:crypto';
 import { shipLanesErrors, type ShipLaneMapping } from '../ci-carry';
 import type { ResultCodeName } from '../result-codes';
@@ -82,7 +91,7 @@ import { containedRelative, globToRegExp, runningGstackVersion, SHIP_POLICY_PATH
 import { cmpVersion, parseVersion } from '../version-source';
 
 export const PREGATE_CONFIG_PATH = '.gstack/pregate.json';
-export const PREGATE_CONFIG_SCHEMA = 'https://github.com/garrytan/gstack/docs/pregate.md#pregate-v1';
+export const PREGATE_CONFIG_SCHEMA = 'https://github.com/garrytan/gstack/blob/main/docs/pregate.md#pregate-v1';
 export const NON_DOWNGRADABLE = ['secrets', 'guards'] as const;
 /** Finding ids (or categories) no allowlist entry may name: the real value of a credential-named environment variable (#3449), and the secret wildcard. */
 export const NON_ALLOWLISTABLE = ['env.value', 'secret'] as const;
@@ -101,33 +110,58 @@ export interface PregateConfig {
   selection: Record<string, string>;
   warn: string[];
   strays: { allow: string[] };
+  diff_guard: DiffGuardConfig;
   local: string[];
   guards: Guard[];
   serial_patterns: string[];
   price_file: string | null;
   stall_timeout_s: number | null;
   timeout_s: number | null;
+  step_timeout_s: number | null;
   remote_gate: string | null;
   allowlist: AllowlistEntry[];
   run_profiles: Record<string, RunProfile>;
   remote_gate_runs: RemoteGateRuns | null;
   ship_lanes_from: Record<string, ShipLaneMapping>;
+  /** Folder globs whose Playwright specs stay out of the local lane (#4709); never another test. */
+  local_skip: string[];
 }
+export type DiffGuardGuardrailMode = 'warn' | 'fail';
+export interface DiffGuardConfig { allow: string[]; guardrail_globs: string[]; guardrail_mode: DiffGuardGuardrailMode }
+export const DEFAULT_DIFF_GUARD: DiffGuardConfig = { allow: [], guardrail_globs: [], guardrail_mode: 'warn' };
 export interface Guard { id: string; when: string[]; command: string; fix?: string; timeout_s?: number }
-export interface AllowlistEntry { finding: string; paths?: string[]; pattern?: string; reason: string }
-export const DEFAULT_CONFIG: PregateConfig = { runner: null, dependencies: {}, empty_lanes: [], selection: {}, warn: [], strays: { allow: [] }, local: [], guards: [], serial_patterns: DEFAULT_SERIAL_PATTERNS, price_file: null, stall_timeout_s: null, timeout_s: null, remote_gate: null, allowlist: [], run_profiles: {}, remote_gate_runs: null, ship_lanes_from: {} };
+/** A shape entry: a finding id or category, scoped by path globs and/or regexes anchored at the finding. */
+export interface PatternEntry { finding: string; paths?: string[]; pattern?: string; patterns?: string[]; reason: string }
+/** A pin entry: the listed findings, only in a file whose exact bytes hash (SHA-256) to the pinned digest. */
+export interface PinEntry { findings: string[]; files: Record<string, string>; source: string; reason: string }
+export type AllowlistEntry = PatternEntry | PinEntry;
+export const isPinEntry = (e: AllowlistEntry): e is PinEntry => 'files' in e;
+/** An entry's regexes: `patterns`, or `pattern` alone; none for a pin or a paths-only entry. */
+export const entryPatterns = (e: AllowlistEntry): string[] => isPinEntry(e) ? [] : e.patterns ?? (e.pattern !== undefined ? [e.pattern] : []);
+export const DEFAULT_CONFIG: PregateConfig = { runner: null, dependencies: {}, empty_lanes: [], selection: {}, warn: [], strays: { allow: [] }, diff_guard: DEFAULT_DIFF_GUARD, local: [], guards: [], serial_patterns: DEFAULT_SERIAL_PATTERNS, price_file: null, stall_timeout_s: null, timeout_s: null, step_timeout_s: null, remote_gate: null, allowlist: [], run_profiles: {}, remote_gate_runs: null, ship_lanes_from: {}, local_skip: [] };
 export interface ConfigError { code: ResultCodeName; path: string; message: string }
 
 export const MAX_LIST = 256;
 const MAX_COMMAND = 512;
-const KEYS = ['runner', 'dependencies', 'empty_lanes', 'selection', 'warn', 'strays', 'local', 'guards', 'serial_patterns', 'price_file', 'sealed', 'stall_timeout_s', 'timeout_s', 'remote_gate', 'allowlist', 'run_profiles', 'remote_gate_runs', 'ship_lanes_from'];
+const KEYS = ['runner', 'dependencies', 'empty_lanes', 'selection', 'warn', 'strays', 'diff_guard', 'local', 'guards', 'serial_patterns', 'price_file', 'sealed', 'stall_timeout_s', 'timeout_s', 'step_timeout_s', 'remote_gate', 'allowlist', 'run_profiles', 'remote_gate_runs', 'ship_lanes_from', 'local_skip'];
+const DIFF_GUARD_KEYS = ['allow', 'guardrail_globs', 'guardrail_mode'] as const;
 /** `<workflow file>/<job id>`, as discovery names a lane; GitHub allows parentheses in workflow file names, as in `deploy(staging).yml`. */
 const LANE_ID = /^(?!-)(?=[A-Za-z0-9_])[A-Za-z0-9_.()-]+\.ya?ml\/[A-Za-z0-9_-]+$/;
 const MAX_GUARDS = 32;
 const GUARD_KEYS = ['id', 'when', 'command', 'fix', 'timeout_s'];
-const MAX_ALLOWLIST = 64;
-const MAX_PATTERN = 256;
-const ALLOWLIST_KEYS = ['finding', 'paths', 'pattern', 'reason'];
+/** Shape entries (regexes and path globs): the bypass surface, kept scarce. Pin entries do not count. */
+export const MAX_ALLOWLIST = 64;
+export const MAX_PATTERN = 256;
+export const MAX_PATTERNS_PER_ENTRY = 8;
+/** Total regex text across every entry: today's ceiling (64 entries × 256 characters), so `patterns` adds no surface. */
+export const MAX_PATTERN_TEXT = MAX_ALLOWLIST * MAX_PATTERN;
+/** Files pinned across every pin entry. */
+export const MAX_PINNED_FILES = 1024;
+const MAX_PIN_FINDINGS = 32;
+const MAX_SOURCE = 512;
+const ALLOWLIST_KEYS = ['finding', 'paths', 'pattern', 'patterns', 'reason'];
+const PIN_KEYS = ['findings', 'files', 'source', 'reason'];
+const SHA256_HEX = /^[0-9a-f]{64}$/;
 const FINDING_ID = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*$/;
 
 function globError(g: string): string | null {
@@ -164,28 +198,125 @@ function guardErrors(raw: unknown, errors: ConfigError[]): void {
   });
 }
 
+/** Why \`id\` cannot be named by an allowlist entry, or null: a gstack-redact id or an allowlistable category, never env.value, the secret wildcard or engine.*. */
+function findingIdError(id: unknown): string | null {
+  if (typeof id !== 'string' || !FINDING_ID.test(id)) return 'must be a gstack-redact finding id (env.kv, google.api_key, pii.phone.e164, …) or one of the categories pii, internal, hygiene, legal';
+  if (!nonAllowlistable(id)) return null;
+  return `${id} cannot be allowlisted (${id === 'env.value' ? 'the real value of a credential-named environment variable is never benign' : id === 'secret' ? 'name the secret finding by its id, never the whole category' : 'an engine.* finding is the scanner refusing its input, not a finding in it'})`;
+}
+
+/**
+ * Why a pattern can backtrack heavily, or null: a backreference, an unbounded quantifier on a group that already holds
+ * one, or two unbounded quantifiers side by side (`\w*\w*`). A heuristic for gstack-pregate validate's warning, never a
+ * refusal: live policies carry such patterns (harness-evals' env.kv shapes), the check bounds the text it tests
+ * (PATTERN_WINDOW) and the patterns come only from the reviewed base copy.
+ */
+export function patternRisk(src: string): string | null {
+  if (/\\[1-9]|\\k</.test(src)) return 'uses a backreference';
+  const groups: boolean[] = [false];
+  let prevUnbounded = false;
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i]!;
+    let closedUnbounded = false;
+    if (c === '\\') i++;
+    else if (c === '[') { i++; if (src[i] === '^') i++; if (src[i] === ']') i++; while (i < src.length && src[i] !== ']') { if (src[i] === '\\') i++; i++; } }
+    else if (c === '(') { groups.push(false); prevUnbounded = false; const m = /^\(\?(?:[:=!]|<[=!]|<[^>]*>)?/.exec(src.slice(i)); if (m) i += m[0].length - 1; continue; }
+    else if (c === ')') { closedUnbounded = groups.pop() ?? false; if (!groups.length) groups.push(false); }
+    else if (c === '|') { prevUnbounded = false; continue; }
+    const unbounded = /^(?:[*+]|\{\d+,\})/.exec(src.slice(i + 1));
+    if (unbounded) {
+      if (closedUnbounded) return 'nests an unbounded quantifier inside another';
+      if (prevUnbounded) return 'puts two unbounded quantifiers side by side';
+      groups[groups.length - 1] = true;
+      prevUnbounded = true;
+      i += unbounded[0].length;
+      if (src[i + 1] === '?') i++;
+      continue;
+    }
+    if (closedUnbounded) groups[groups.length - 1] = true;
+    prevUnbounded = false;
+    const bounded = /^(?:\?|\{\d+(?:,\d+)?\})/.exec(src.slice(i + 1));
+    if (bounded) { i += bounded[0].length; if (src[i + 1] === '?') i++; }
+  }
+  return null;
+}
+
+/** Why a pin's file key is not an exact repo-relative path, or null. */
+export function pinPathError(p: string): string | null {
+  const why = containedRelative(p);
+  if (why) return why;
+  if (/[\x00-\x1f\x7f]/.test(p)) return 'contains a control character';
+  if (p.includes('\\')) return 'must use / separators';
+  if (p.includes('\uFFFD')) return 'holds U+FFFD, the character an invalid UTF-8 byte in a git path decodes to, so two different files could share it; rename the file';
+  if (p.startsWith('/') || p.startsWith('./') || p.includes('//') || p.endsWith('/') || p.split('/').includes('.')) return 'must be an exact repo-relative file path (no leading ./ or /, no empty or . segment, no trailing /)';
+  return null;
+}
+
+function pinEntryErrors(o: Record<string, unknown>, at: string, bad: (p: string, message: string) => void, pinned: Map<string, number>, index: number): void {
+  for (const k of Object.keys(o)) if (!PIN_KEYS.includes(k)) bad(`${at}.${k}`, ALLOWLIST_KEYS.includes(k) ? `${k} belongs to a pattern entry; a pin entry is { ${PIN_KEYS.join(', ')} } and cannot mix the two shapes` : `unknown key; valid keys: ${PIN_KEYS.join(', ')}`);
+  if (!Array.isArray(o.findings) || o.findings.length === 0 || o.findings.length > MAX_PIN_FINDINGS) bad(`${at}.findings`, `must be a non-empty array of at most ${MAX_PIN_FINDINGS} finding ids or categories`);
+  else {
+    (o.findings as unknown[]).forEach((id, j) => { const why = findingIdError(id); if (why) bad(`${at}.findings[${j}]`, why); });
+    if (new Set(o.findings).size !== o.findings.length) bad(`${at}.findings`, 'lists a finding twice');
+  }
+  if (!o.files || typeof o.files !== 'object' || Array.isArray(o.files) || Object.keys(o.files).length === 0) bad(`${at}.files`, 'must be a non-empty object mapping each exact repo-relative file path to the SHA-256 of its bytes');
+  else for (const [p, digest] of Object.entries(o.files as Record<string, unknown>)) {
+    const why = pinPathError(p);
+    if (why) bad(`${at}.files${JSON.stringify([p])}`, `${JSON.stringify(p)} ${why}`);
+    if (typeof digest !== 'string' || !SHA256_HEX.test(digest)) bad(`${at}.files${JSON.stringify([p])}`, 'must be the file\'s SHA-256 as 64 lowercase hex characters (gstack-pregate pin prints it)');
+    const other = pinned.get(p);
+    if (other !== undefined) bad(`${at}.files${JSON.stringify([p])}`, `${JSON.stringify(p)} is already pinned by allowlist[${other}]; a file is pinned in one entry only`);
+    else pinned.set(p, index);
+  }
+  if (typeof o.source !== 'string' || !o.source.trim() || o.source.length > MAX_SOURCE || /[\0\r\n]/.test(o.source)) bad(`${at}.source`, `must say on one line, under ${MAX_SOURCE} characters, where the pinned bytes come from (upstream repository@commit and the command that built them)`);
+}
+
+function patternEntryErrors(o: Record<string, unknown>, at: string, bad: (p: string, message: string) => void): number {
+  const why = findingIdError(o.finding);
+  if (why) bad(`${at}.finding`, why);
+  if (!('paths' in o) && !('pattern' in o) && !('patterns' in o)) bad(at, 'needs paths, pattern (or patterns) or both: an entry with no scope would allowlist every finding of that kind');
+  if ('paths' in o) {
+    if (!Array.isArray(o.paths) || o.paths.length === 0 || o.paths.some(p => typeof p !== 'string')) bad(`${at}.paths`, 'must be a non-empty array of globs');
+    else (o.paths as string[]).forEach((g, j) => { const why = globError(g); if (why) bad(`${at}.paths[${j}]`, `${JSON.stringify(g)} ${why}`); });
+  }
+  if ('pattern' in o && 'patterns' in o) bad(at, 'has both pattern and patterns; use patterns alone');
+  const list = 'patterns' in o ? o.patterns : 'pattern' in o ? [o.pattern] : [];
+  const where = 'patterns' in o ? `${at}.patterns` : `${at}.pattern`;
+  if ('patterns' in o && (!Array.isArray(list) || list.length === 0 || list.length > MAX_PATTERNS_PER_ENTRY)) { bad(where, `must be a non-empty array of at most ${MAX_PATTERNS_PER_ENTRY} regular expressions`); return 0; }
+  let text = 0;
+  (list as unknown[]).forEach((p, j) => {
+    const here = 'patterns' in o ? `${where}[${j}]` : where;
+    if (typeof p !== 'string' || !p.trim() || p.length > MAX_PATTERN) { bad(here, `must be a regular expression under ${MAX_PATTERN} characters, matched at the finding's position in the added line`); return; }
+    text += p.length;
+    try { new RegExp(p); } catch (err: any) { bad(here, `not a valid regular expression: ${err.message}`); }
+  });
+  return text;
+}
+
 function allowlistErrors(raw: unknown, errors: ConfigError[]): void {
   const bad = (p: string, message: string) => errors.push({ code: 'PREGATE_CONFIG_INVALID', path: p, message });
-  if (!Array.isArray(raw)) { bad('allowlist', 'must be an array of { finding, paths?, pattern?, reason }'); return; }
-  if (raw.length > MAX_ALLOWLIST) bad('allowlist', `more than ${MAX_ALLOWLIST} entries`);
+  if (!Array.isArray(raw)) { bad('allowlist', 'must be an array of { finding, paths?, pattern? | patterns?, reason } or { findings, files, source, reason }'); return; }
+  const pinned = new Map<string, number>();
+  let shapes = 0;
+  let text = 0;
   raw.forEach((e, i) => {
     const at = `allowlist[${i}]`;
-    if (!e || typeof e !== 'object' || Array.isArray(e)) { bad(at, 'must be an object { finding, paths?, pattern?, reason }'); return; }
+    if (!e || typeof e !== 'object' || Array.isArray(e)) { bad(at, 'must be an object { finding, paths?, pattern? | patterns?, reason } or { findings, files, source, reason }'); return; }
     const o = e as Record<string, unknown>;
-    for (const k of Object.keys(o)) if (!ALLOWLIST_KEYS.includes(k)) bad(`${at}.${k}`, `unknown key; valid keys: ${ALLOWLIST_KEYS.join(', ')}`);
-    if (typeof o.finding !== 'string' || !FINDING_ID.test(o.finding)) bad(`${at}.finding`, 'must be a gstack-redact finding id (env.kv, google.api_key, pii.phone.e164, …) or one of the categories pii, internal, hygiene, legal');
-    else if (nonAllowlistable(o.finding)) bad(`${at}.finding`, `${o.finding} cannot be allowlisted (${o.finding === 'env.value' ? 'the real value of a credential-named environment variable is never benign' : o.finding === 'secret' ? 'name the secret finding by its id, never the whole category' : 'an engine.* finding is the scanner refusing its input, not a finding in it'})`);
-    if (!('paths' in o) && !('pattern' in o)) bad(at, 'needs paths, pattern or both: an entry with no scope would allowlist every finding of that kind');
-    if ('paths' in o) {
-      if (!Array.isArray(o.paths) || o.paths.length === 0 || o.paths.some(p => typeof p !== 'string')) bad(`${at}.paths`, 'must be a non-empty array of globs');
-      else (o.paths as string[]).forEach((g, j) => { const why = globError(g); if (why) bad(`${at}.paths[${j}]`, `${JSON.stringify(g)} ${why}`); });
-    }
-    if ('pattern' in o) {
-      if (typeof o.pattern !== 'string' || !o.pattern.trim() || o.pattern.length > MAX_PATTERN) bad(`${at}.pattern`, `must be a regular expression under ${MAX_PATTERN} characters, matched at the finding's position in the added line`);
-      else { try { new RegExp(o.pattern); } catch (err: any) { bad(`${at}.pattern`, `not a valid regular expression: ${err.message}`); } }
+    const unknown = Object.keys(o).filter(k => !ALLOWLIST_KEYS.includes(k) && !PIN_KEYS.includes(k));
+    // An entry with a key this gstack does not know is reported by that key alone, so a newer gstack's shape reads as an upgrade (newerGstackErrors), not as a broken policy.
+    if (unknown.length) { for (const k of unknown) bad(`${at}.${k}`, `unknown key; valid keys: ${ALLOWLIST_KEYS.join(', ')} (a pin entry: ${PIN_KEYS.join(', ')})`); return; }
+    if ('files' in o) pinEntryErrors(o, at, bad, pinned, i);
+    else {
+      for (const k of Object.keys(o)) if (!ALLOWLIST_KEYS.includes(k)) bad(`${at}.${k}`, `${k} belongs to a pin entry, which needs files; a pattern entry is { ${ALLOWLIST_KEYS.join(', ')} }`);
+      shapes++;
+      text += patternEntryErrors(o, at, bad);
     }
     if (typeof o.reason !== 'string' || !o.reason.trim()) bad(`${at}.reason`, 'must say why the finding is benign (the record repeats it)');
   });
+  if (shapes > MAX_ALLOWLIST) bad('allowlist', `more than ${MAX_ALLOWLIST} entries with paths or patterns (pin entries do not count)`);
+  if (text > MAX_PATTERN_TEXT) bad('allowlist', `its patterns hold ${text} characters in all, over ${MAX_PATTERN_TEXT}`);
+  if (pinned.size > MAX_PINNED_FILES) bad('allowlist', `pins ${pinned.size} files, over ${MAX_PINNED_FILES}`);
 }
 
 export function validateConfig(raw: unknown, knownChecks: readonly string[] = []): ConfigError[] {
@@ -206,7 +337,10 @@ export function validateConfig(raw: unknown, knownChecks: readonly string[] = []
     errors.push({ code: 'PREGATE_CONFIG_INVALID', path: 'stall_timeout_s', message: 'must be an integer number of seconds from 0 (disabled) to 86400, or null' });
   }
   if ('timeout_s' in obj && obj.timeout_s !== null && (!Number.isInteger(obj.timeout_s) || (obj.timeout_s as number) < 1 || (obj.timeout_s as number) > 3600)) {
-    errors.push({ code: 'PREGATE_CONFIG_INVALID', path: 'timeout_s', message: 'must be an integer number of seconds from 1 to 3600 (preflight and finish allow gstack-pregate one hour), or null' });
+    errors.push({ code: 'PREGATE_CONFIG_INVALID', path: 'timeout_s', message: 'must be an integer number of seconds from 1 to 3600 (the whole pregate\'s budget is step_timeout_s), or null' });
+  }
+  if ('step_timeout_s' in obj && obj.step_timeout_s !== null && (!Number.isInteger(obj.step_timeout_s) || (obj.step_timeout_s as number) < 1 || (obj.step_timeout_s as number) > 86_400)) {
+    errors.push({ code: 'PREGATE_CONFIG_INVALID', path: 'step_timeout_s', message: 'must be an integer number of seconds from 1 to 86400, or null' });
   }
   if ('remote_gate' in obj && obj.remote_gate !== null) {
     const why = commandError(obj.remote_gate);
@@ -227,6 +361,15 @@ export function validateConfig(raw: unknown, knownChecks: readonly string[] = []
     const list = obj.empty_lanes;
     if (!Array.isArray(list) || list.some(g => typeof g !== 'string')) errors.push({ code: 'PREGATE_CONFIG_INVALID', path: 'empty_lanes', message: 'must be an array of globs (extra docs/no-tests paths; source files and test trees never qualify)' });
     else (list as string[]).forEach((g, i) => { const why = globError(g); if (why) errors.push({ code: 'PREGATE_CONFIG_INVALID', path: `empty_lanes[${i}]`, message: `${JSON.stringify(g)} ${why}` }); });
+  }
+  if ('local_skip' in obj) {
+    const list = obj.local_skip;
+    if (!Array.isArray(list) || list.some(g => typeof g !== 'string')) errors.push({ code: 'PREGATE_CONFIG_INVALID', path: 'local_skip', message: 'must be an array of folder globs whose Playwright specs the local lane leaves out' });
+    else if (list.length > MAX_LIST) errors.push({ code: 'PREGATE_CONFIG_INVALID', path: 'local_skip', message: `more than ${MAX_LIST} entries` });
+    else (list as string[]).forEach((g, i) => {
+      const why = globError(g) ?? (!g.endsWith('/**') || !g.split('/').some(s => s && !/[*?[\]{}]/.test(s)) ? 'must be a folder glob ending in /** that names at least one literal folder, as in apps/web/e2e/**' : list.indexOf(g) < i ? 'is listed twice' : null);
+      if (why) errors.push({ code: 'PREGATE_CONFIG_INVALID', path: `local_skip[${i}]`, message: `${JSON.stringify(g)} ${why}` });
+    });
   }
   if ('dependencies' in obj) {
     const deps = obj.dependencies;
@@ -269,11 +412,29 @@ export function validateConfig(raw: unknown, knownChecks: readonly string[] = []
       }
     }
   }
+  if ('diff_guard' in obj) diffGuardErrors(obj.diff_guard, errors);
   if ('local' in obj) {
     if (!Array.isArray(obj.local) || obj.local.some(l => typeof l !== 'string')) errors.push({ code: 'PREGATE_CONFIG_INVALID', path: 'local', message: 'must be an array of <workflow file>/<job id>' });
     else (obj.local as string[]).forEach((l, i) => { if (!LANE_ID.test(l)) errors.push({ code: 'PREGATE_CONFIG_INVALID', path: `local[${i}]`, message: `${JSON.stringify(l)} must be <workflow file>/<job id>` }); });
   }
   return errors;
+}
+
+function diffGuardErrors(raw: unknown, errors: ConfigError[]): void {
+  const bad = (p: string, message: string) => errors.push({ code: 'PREGATE_CONFIG_INVALID', path: p, message });
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) { bad('diff_guard', 'must be { allow?: [globs], guardrail_globs?: [globs], guardrail_mode?: "warn" | "fail" }'); return; }
+  const d = raw as Record<string, unknown>;
+  for (const k of Object.keys(d)) if (!(DIFF_GUARD_KEYS as readonly string[]).includes(k)) bad(`diff_guard.${k}`, `unknown key; valid keys: ${DIFF_GUARD_KEYS.join(', ')}`);
+  for (const key of ['allow', 'guardrail_globs'] as const) {
+    if (!(key in d)) continue;
+    const list = d[key];
+    if (!Array.isArray(list) || list.some(g => typeof g !== 'string')) { bad(`diff_guard.${key}`, 'must be an array of globs'); continue; }
+    if (list.length > MAX_LIST) bad(`diff_guard.${key}`, `more than ${MAX_LIST} entries`);
+    (list as string[]).forEach((g, i) => { const why = globError(g); if (why) bad(`diff_guard.${key}[${i}]`, `${JSON.stringify(g)} ${why}`); });
+  }
+  if ('guardrail_mode' in d && d.guardrail_mode !== 'warn' && d.guardrail_mode !== 'fail') {
+    bad('diff_guard.guardrail_mode', 'must be "warn" or "fail"');
+  }
 }
 
 /** The keys that declare lanes: with either present, a touched file with no lane is PREGATE_NO_LANE. */
@@ -286,7 +447,7 @@ export function parseConfig(text: string, knownChecks: readonly string[] = []): 
   const errors = validateConfig(raw, knownChecks);
   if (errors.length) return { config: DEFAULT_CONFIG, errors, declaresLanes: false };
   const o = raw as Partial<PregateConfig>;
-  return { declaresLanes: LANE_KEYS.some(k => k in o), config: { $schema: o.$schema, runner: o.runner ?? null, dependencies: o.dependencies ?? {}, empty_lanes: o.empty_lanes ?? [], selection: o.selection ?? {}, warn: o.warn ?? [], strays: { allow: o.strays?.allow ?? [] }, local: o.local ?? [], guards: o.guards ?? [], serial_patterns: o.serial_patterns ?? DEFAULT_SERIAL_PATTERNS, price_file: o.price_file ?? null, stall_timeout_s: o.stall_timeout_s ?? null, timeout_s: o.timeout_s ?? null, remote_gate: o.remote_gate ?? null, allowlist: o.allowlist ?? [], run_profiles: o.run_profiles ?? {}, remote_gate_runs: o.remote_gate_runs ?? null, ship_lanes_from: o.ship_lanes_from ?? {} }, errors: [] };
+  return { declaresLanes: LANE_KEYS.some(k => k in o), config: { $schema: o.$schema, runner: o.runner ?? null, dependencies: o.dependencies ?? {}, empty_lanes: o.empty_lanes ?? [], selection: o.selection ?? {}, warn: o.warn ?? [], strays: { allow: o.strays?.allow ?? [] }, diff_guard: { allow: o.diff_guard?.allow ?? [], guardrail_globs: o.diff_guard?.guardrail_globs ?? [], guardrail_mode: o.diff_guard?.guardrail_mode ?? 'warn' }, local: o.local ?? [], guards: o.guards ?? [], serial_patterns: o.serial_patterns ?? DEFAULT_SERIAL_PATTERNS, price_file: o.price_file ?? null, stall_timeout_s: o.stall_timeout_s ?? null, timeout_s: o.timeout_s ?? null, step_timeout_s: o.step_timeout_s ?? null, remote_gate: o.remote_gate ?? null, allowlist: o.allowlist ?? [], run_profiles: o.run_profiles ?? {}, remote_gate_runs: o.remote_gate_runs ?? null, ship_lanes_from: o.ship_lanes_from ?? {}, local_skip: o.local_skip ?? [] }, errors: [] };
 }
 
 export type ConfigLoad = { config: PregateConfig; errors: ConfigError[]; present: boolean; label: string; kind: 'base' | 'head' | 'user' | 'none'; /** sha256 of the user file's bytes (kind 'user' only). */ digest?: string; /** The policy has a LANE_KEYS key; absent under kind 'none'. */ declaresLanes?: boolean } | { unavailable: true; base: string; detail: string };
@@ -379,6 +540,8 @@ export function explainConfig(): string {
     `warn: check ids downgraded to warn; never ${NON_DOWNGRADABLE.join(', ')}; lanes downgrades only a touched file with no lane, after the selected tests ran (a red lane stays fail)`,
     `lane requirements: a policy with any of ${LANE_KEYS.join(', ')} (even empty) makes a touched file with no lane PREGATE_NO_LANE; a policy with none of them (timeout_s only, say) keeps the no-policy warning (PREGATE_NO_POLICY) and starter`,
     'strays.allow: root files or new top-level directories that are intentional',
+    'diff_guard: { allow?: [globs], guardrail_globs?: [globs], guardrail_mode?: "warn" | "fail" }: base-branch allowlist, extra guardrail globs beyond .gstack/**, AGENTS.md, CLAUDE.md, .github/workflows/**, CODEOWNERS and .github/CODEOWNERS, and whether unwaived guardrail edits warn (default) or fail without a Guardrail-Change-Reason commit trailer (docs/pregate.md#diff-guard)',
+    'local_skip: folder globs ending in /** (apps/web/e2e/**) whose Playwright specs the local lane leaves out, for e2e trees that need servers CI starts; any other test under the glob still runs, the remote gate and test_backend still owe the specs, it does not declare lanes, and only a base-branch or user-owned policy counts',
     'local: <workflow.yml>/<job> lanes a local run satisfies (platform-agnostic toolchain, or CI off); their tests run here, not requires-remote',
     'guards: [{ id, when: [globs], command, fix?, timeout_s? }]: each guard whose globs match a touched file runs in its own process (--allow-repo-commands); a failure fails pregate with the guard id and fix; never downgradable',
     `serial_patterns: test-file globs the lanes check runs one process per file, apart from the unit files (default ${DEFAULT_SERIAL_PATTERNS.join(', ')})`,
@@ -386,11 +549,12 @@ export function explainConfig(): string {
     'price_file: repo-relative path of the GSTACK_EVAL_CALLS v1 call-plan file `gstack-eval-plan price-gate` prices a paid gate from; never executed (docs/eval-calls.md)',
     'stall_timeout_s: seconds without test output or CPU activity before the lanes check kills the runner\'s process group and records it incomplete (default 300; 0 disables; --stall-timeout overrides)',
     'timeout_s: seconds each runner process may take (the unit-file group, each serial file, each guard without its own timeout_s, and the remote gate\'s deadline) when --timeout is not passed; 1 to 3600, default 600',
+    'step_timeout_s: seconds the whole pregate under one /ship step may take (gstack-ship-preflight Step 5; gstack-ship-release finish, accept and push) when --step-timeout is not passed; 1 to 86400, default 3600; read from the base branch\'s copy only; at the limit the step prints PREGATE: time limit hit (docs/pregate.md#step-timeout)',
     'remote_gate: the repo\'s remote test gate command; under 8 cores the test tier becomes a requires-remote obligation naming it, and gstack-pregate --remote runs it (it must print PREGATE_REMOTE: tree=<tree> tests=<n> failed=<n>) (docs/pregate.md#remote-gate)',
     'run_profiles: name → { workflow, events, jobs, artifact, max_age_hours?, os? }; the GitHub Actions runs gstack-pregate clear --run verifies as evidence on the identical tree (docs/pregate.md#run-evidence)',
     'remote_gate_runs: { profiles, inventory, skipped? }; the run profiles that together clear the remote gate obligation, the command listing the gate\'s test files they must cover, and an optional command printing which selected files (PREGATE_FILES_FILE) the gate itself does not run, which then need no run (docs/pregate.md#run-evidence)',
     'ship_lanes_from: exact /ship lane command → { profiles, inventory } or { profiles, jobs }, with optional aliases (other exact commands for the same lane); a verified run of each profile at HEAD\'s clean tree whose tree.json covers the inventory, or whose newest attempt ran every named job to success, carries the lane instead of running it again (docs/pregate.md#ci-carry)',
-    `allowlist: [{ finding, paths?, pattern?, reason }]: benign findings the secrets check accepts and names as allowlisted. finding is a gstack-redact id (env.kv, google.api_key, pii.phone.e164, …) or a category (${ALLOWLISTABLE_CATEGORIES.join(', ')}); paths are globs; pattern is a regex matched at the finding's position in the added line; one of the two is required, reason always. Never ${NON_ALLOWLISTABLE.join(' or ')} or engine.* (docs/pregate.md#allowlist)`,
+    `allowlist: [{ finding, paths?, pattern? | patterns?, reason } | { findings, files, source, reason }]: benign findings the secrets check accepts and names as allowlisted. finding is a gstack-redact id (env.kv, google.api_key, pii.phone.e164, …) or a category (${ALLOWLISTABLE_CATEGORIES.join(', ')}); paths are globs; each pattern is a regex matched at the finding's position in the added line (patterns: up to ${MAX_PATTERNS_PER_ENTRY}, any one may match); one of paths or a pattern is required, reason always; at most ${MAX_ALLOWLIST} such entries and ${MAX_PATTERN_TEXT} pattern characters in all. A pin entry accepts the listed findings only in a file whose exact bytes hash to its SHA-256 (gstack-pregate pin prints the entry; at most ${MAX_PINNED_FILES} pinned files; source names where the bytes come from). Never ${NON_ALLOWLISTABLE.join(' or ')} or engine.* (docs/pregate.md#allowlist)`,
     'no .gstack/pregate.json on the base: <state root>/projects/<slug>/pregate.json is read instead (state root: GSTACK_STATE_ROOT, else GSTACK_HOME, else GSTACK_STATE_DIR, else a gstack plugin data dir, else ~/.gstack, per docs/state-root.md; run --explain prints the resolved path; outside the repo, so a PR cannot reach it; a path inside the checkout is ignored)',
   ].join('\n') + '\n';
 }

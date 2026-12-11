@@ -8,14 +8,15 @@
  * Ported from Nutlope/hallmark's sloplint-render.mjs observeQuality (MIT, see
  * NOTICE.md): gates 71, 72, 25, 40 (field edges), 75, F19, F20.
  */
+import type { ControlRecord, PageSnapshot } from './redesign-extract';
 import type { ProbeFinding, Probes } from './render-probe';
 
 // sloplint-render observeQuality: the quality checks in one eval
 export function glQuality(P: Probes): ProbeFinding[] {
   const { vis } = P.H;
-  const quiet = (el: Element) => !!el.closest('script, style, noscript, [aria-hidden="true"], dialog:not([open])') || !!(el.parentElement && el.parentElement.closest('svg'));
+  const quiet = (el: Element) => !!el.closest('script, style, noscript, [inert], [aria-hidden="true"], dialog:not([open])') || !!(el.parentElement && el.parentElement.closest('svg'));
   const all = Array.from(document.body.querySelectorAll('*')).filter((el) => !quiet(el) && vis(el));
-  return [...P.rhythm(P, all), ...P.padding(P, all), ...P.prose(P, all), ...P.fields(P, all), ...P.strain(P), ...P.grid(P, all)];
+  return [...P.rhythm(P, all), ...P.padding(P, all), ...P.prose(P, all), ...P.fields(P, all), ...P.strain(P), ...P.grid(P, all), ...P.clickable(P, all), ...P.dupNames(P, all)];
 }
 
 // sloplint-render observeQuality, the crowded head (gate 71)
@@ -190,4 +191,387 @@ export function glGrid(P: Probes, all: Element[]): ProbeFinding[] {
     if (rows.length >= 2 && rows[rows.length - 1].n === 1 && rows[rows.length - 2].n >= 2) { out.push({ rule: 'lonely-grid-item', grade: 'warn', evidence: name(g) + ' leaves one item alone on its last row (' + rows.map((x) => x.n).join(' + ') + ')', at: at(g) }); break; }
   }
   return out;
+}
+
+// inheritance-guarded runtime probe: clickable non-control lacking interactive role or keyboard tabindex
+export function glClickable(P: Probes, all: Element[]): ProbeFinding[] {
+  const { name, text, at } = P.H;
+  const nativeTags = new Set(['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'LABEL', 'SUMMARY', 'DETAILS', 'OPTION', 'AREA']);
+  const structuralTags = new Set(['BODY', 'HTML', 'MAIN', 'HEADER', 'FOOTER', 'NAV', 'ASIDE', 'SECTION', 'FORM', 'TABLE', 'THEAD', 'TBODY', 'UL', 'OL']);
+  const interactiveRoles = new Set(['button', 'link', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'checkbox', 'radio', 'switch', 'option', 'combobox', 'slider', 'spinbutton', 'textbox', 'searchbox', 'treeitem', 'gridcell']);
+  const rovingRoles = new Set(['tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'radio', 'treeitem', 'gridcell']);
+  const ancestorSel = 'a[href], button, input, select, textarea, label, summary, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="option"], [role="combobox"], [role="slider"], [role="treeitem"], [role="gridcell"]';
+  const out: ProbeFinding[] = [];
+  for (const el of all) {
+    if (out.length >= 10) break;
+    if (nativeTags.has(el.tagName) || (el.tagName === 'A' && el.hasAttribute('href'))) continue;
+    const role = (el.getAttribute('role') || '').trim().toLowerCase();
+    if (role === 'presentation' || role === 'none' || el.getAttribute('aria-disabled') === 'true') continue;
+    const enc = el.parentElement ? el.parentElement.closest(ancestorSel) : null;
+    if (enc) continue;
+    const hasClick = el.hasAttribute('onclick');
+    const cs = getComputedStyle(el);
+    const parentPointer = el.parentElement ? getComputedStyle(el.parentElement).cursor === 'pointer' : false;
+    const directPointer = cs.cursor === 'pointer' && !parentPointer;
+    if (!directPointer && !hasClick) continue;
+    if (!hasClick) {
+      if (structuralTags.has(el.tagName)) continue;
+      if (el.querySelector('a[href], button, input, select, textarea, summary, [role="button"], [role="link"]')) continue;
+      const hasContent = !!text(el) || !!el.querySelector('img, svg') || !!(el.getAttribute('aria-label') || el.getAttribute('aria-labelledby'));
+      if (!hasContent) continue;
+    }
+    const hasRole = interactiveRoles.has(role);
+    const ti = el.getAttribute('tabindex');
+    const hasTab = ti !== null && ti.trim().length > 0 && (!/^-\d+$/.test(ti.trim()) || rovingRoles.has(role));
+    if (hasRole && hasTab) continue;
+    const missing: string[] = [];
+    if (!hasRole) missing.push('interactive role');
+    if (!hasTab) missing.push('tabindex');
+    const lbl = (el.getAttribute('aria-label') || text(el)).slice(0, 28);
+    out.push({
+      rule: 'render-clickable-non-control',
+      grade: 'fail',
+      evidence: name(el) + (lbl ? ' "' + lbl + '"' : '') + ' acts clickable without ' + missing.join(', '),
+      at: at(el),
+    });
+  }
+  return out;
+}
+
+// scoped runtime probe: same-container controls sharing an accessible name with distinct outcomes
+export function glDuplicateNames(P: Probes, all: Element[]): ProbeFinding[] {
+  const { name, at } = P.H;
+  const scopeSel = 'nav, header, footer, aside, form, dialog, fieldset, ul, ol, table, tbody, section, article, main, [role="toolbar"], [role="menu"], [role="menubar"], [role="tablist"], [role="dialog"], [role="alertdialog"], [role="navigation"], [role="region"], [role="group"]';
+  const rowSel = 'li, tr, [role="row"], [role="listitem"]';
+  const norm = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+  const visibleText = (root: Element): string => {
+    let acc = '';
+    const walk = (n: Node) => {
+      if (n.nodeType === 3) { acc += n.textContent || ''; return; }
+      if (n.nodeType !== 1) return;
+      const e = n as Element;
+      if (e.getAttribute('aria-hidden') === 'true' || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(e.tagName)) return;
+      for (const c of Array.from(e.childNodes)) walk(c);
+    };
+    walk(root);
+    return acc.replace(/\s+/g, ' ').trim();
+  };
+  const accName = (el: Element): string => {
+    const lb = (el.getAttribute('aria-labelledby') || '').trim();
+    if (lb) {
+      const joined = lb.split(/\s+/).map((id) => { const ref = document.getElementById(id); return ref ? visibleText(ref) : ''; }).filter(Boolean).join(' ');
+      if (joined) return norm(joined);
+    }
+    const al = (el.getAttribute('aria-label') || '').trim();
+    if (al) return norm(al);
+    if (el.tagName === 'INPUT') {
+      const tp = ((el as HTMLInputElement).type || '').toLowerCase();
+      return norm((el as HTMLInputElement).value || (tp === 'submit' ? 'submit' : tp === 'reset' ? 'reset' : ''));
+    }
+    const txt = visibleText(el);
+    if (txt) return norm(txt);
+    const img = el.querySelector('img[alt]');
+    if (img) return norm(img.getAttribute('alt') || '');
+    const svgTitle = el.querySelector('svg title');
+    if (svgTitle) return norm(svgTitle.textContent || '');
+    return norm(el.getAttribute('title') || '');
+  };
+  const outcomeOf = (el: Element, roleGroup: string): string => {
+    const parts: string[] = [];
+    if (roleGroup === 'link') {
+      const raw = el.getAttribute('href') || '';
+      try {
+        const u = new URL(raw, location.href);
+        const hostPrefix = u.origin !== location.origin ? u.host.toLowerCase() : '';
+        parts.push('href=' + hostPrefix + (u.pathname.replace(/\/+$/, '') || '/') + u.search + u.hash);
+      } catch { if (raw) parts.push('href=' + raw.trim()); }
+    }
+    for (const k of ['formaction', 'onclick', 'aria-controls', 'aria-haspopup', 'popovertarget', 'data-action', 'data-id', 'data-item-id', 'data-row-id', 'data-order-id', 'data-target', 'data-href']) {
+      const v = (el.getAttribute(k) || '').trim();
+      if (v) parts.push(k + '=' + v);
+    }
+    const nm = (el.getAttribute('name') || '').trim();
+    const val = (el.getAttribute('value') || '').trim();
+    if (nm || val) parts.push('nv=' + nm + ':' + val);
+    if (roleGroup === 'button') {
+      const form = (el as HTMLButtonElement).form;
+      const tp = (el.getAttribute('type') || (form ? 'submit' : 'button')).toLowerCase();
+      parts.push('type=' + tp);
+      if (form) parts.push('form=' + (form.getAttribute('action') || form.id || 'form'));
+    }
+    return parts.join('|');
+  };
+  const rowContextOf = (el: Element, scope: Element): string => {
+    const row = el.closest(rowSel);
+    if (!row || row === scope || !scope.contains(row)) return '';
+    const clone = row.cloneNode(true) as Element;
+    for (const c of Array.from(clone.querySelectorAll('button, a, [role="button"], [role="link"]'))) c.remove();
+    return norm(clone.textContent || '').slice(0, 60);
+  };
+  interface Entry { el: Element; outcome: string; rowCtx: string }
+  const groups = new Map<Element, Map<string, Entry[]>>();
+  for (const el of all) {
+    const tag = el.tagName;
+    const role = (el.getAttribute('role') || '').trim().toLowerCase();
+    const isLink = (tag === 'A' && el.hasAttribute('href')) || role === 'link';
+    const isBtn = tag === 'BUTTON' || role === 'button' || (tag === 'INPUT' && /^(?:submit|button|reset)$/i.test((el as HTMLInputElement).type || ''));
+    if (!isLink && !isBtn) continue;
+    if ((el as HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true') continue;
+    const label = accName(el);
+    if (!label || /^skip\s+to\s+/.test(label)) continue;
+    const roleGroup = isLink ? 'link' : 'button';
+    const scope = (el.parentElement ? el.parentElement.closest(scopeSel) : null) || el.parentElement || document.body;
+    let byKey = groups.get(scope);
+    if (!byKey) { byKey = new Map(); groups.set(scope, byKey); }
+    const key = roleGroup + '|' + label;
+    const arr = byKey.get(key) || [];
+    arr.push({ el, outcome: outcomeOf(el, roleGroup), rowCtx: rowContextOf(el, scope) });
+    byKey.set(key, arr);
+  }
+  const out: ProbeFinding[] = [];
+  for (const [scope, byKey] of groups) {
+    for (const [key, items] of byKey) {
+      if (out.length >= 10 || items.length < 2) continue;
+      const outcomes = new Set(items.map((x) => x.outcome).filter(Boolean));
+      const rows = new Set(items.map((x) => x.rowCtx).filter(Boolean));
+      if (outcomes.size < 2 && rows.size < 2) continue;
+      const label = key.slice(key.indexOf('|') + 1);
+      out.push({
+        rule: 'duplicate-accessible-name',
+        grade: 'fail',
+        evidence: items.length + ' controls named "' + label.slice(0, 32) + '" in ' + name(scope) + ' trigger distinct outcomes',
+        at: at(items[0].el),
+      });
+    }
+  }
+  return out;
+}
+
+// live DOM hydration signals probe for --before / --kept
+export function glKeptHydration(): { visibleTextLen: number; hasEmptyMountShell: boolean; hasLoadingPlaceholder: boolean; ariaBusy: boolean } {
+  const mountRe = /^(?:root|app|__next|__nuxt|svelte|sveltekit|mount|main-app|app-root|react-root)$/i;
+  const loadRe = /^(?:loading|please\s+wait|initializing|starting|fetching|redirecting|enable\s+javascript)[.\s!…]*$/i;
+  const visTxt = (root: Element): string => {
+    let acc = '';
+    const walk = (n: Node) => {
+      if (n.nodeType === 3) { acc += n.textContent || ''; return; }
+      if (n.nodeType !== 1) return;
+      const e = n as Element;
+      if (e.getAttribute('aria-hidden') === 'true' || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(e.tagName)) return;
+      for (const c of Array.from(e.childNodes)) walk(c);
+    };
+    walk(root);
+    return acc.replace(/\s+/g, ' ').trim();
+  };
+  const bodyTxt = document.body ? visTxt(document.body) : '';
+  let hasEmptyMountShell = false;
+  let ariaBusy = !!(document.body && document.body.getAttribute('aria-busy') === 'true');
+  let hasSkel = false;
+  for (const el of Array.from(document.body ? document.body.querySelectorAll('*') : [])) {
+    if (el.getAttribute('aria-busy') === 'true' && (el.tagName === 'MAIN' || mountRe.test(el.id || '') || el.parentElement === document.body)) ariaBusy = true;
+    if (/\b(?:skeleton|spinner|loading-shell|shimmer)\b/i.test(el.getAttribute('class') || '') || el.hasAttribute('data-skeleton') || el.getAttribute('role') === 'progressbar') hasSkel = true;
+    if (mountRe.test(el.id || '') || el.tagName === 'APP-ROOT') {
+      const t = visTxt(el);
+      if (!t || loadRe.test(t)) hasEmptyMountShell = true;
+    }
+  }
+  return { visibleTextLen: bodyTxt.length, hasEmptyMountShell, hasLoadingPlaceholder: loadRe.test(bodyTxt) || (hasSkel && bodyTxt.length < 80), ariaBusy };
+}
+
+// live DOM snapshot probe for --before / --kept redesign task-preservation guard
+export function glKeptSnapshot(P: Probes): PageSnapshot {
+  const { vis } = P.H;
+  const norm = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+  const quiet = (el: Element) => !!el.closest('script, style, noscript, template, [hidden], [inert], [aria-hidden="true"], dialog:not([open])');
+  const rowRe = /\b(?:row|item|card|plan|tier|order|user|member|product|entry|tile)\b/i;
+  const emptyTypes = new Set(['hidden', 'submit', 'button', 'reset', 'image']);
+  const enterTypes = new Set(['text', 'search', 'email', 'url', 'tel', 'number', 'password']);
+  const visTxt = (root: Element): string => {
+    let acc = '';
+    const walk = (n: Node) => {
+      if (n.nodeType === 3) { acc += n.textContent || ''; return; }
+      if (n.nodeType !== 1) return;
+      const e = n as Element;
+      if (e.getAttribute('aria-hidden') === 'true' || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(e.tagName)) return;
+      for (const c of Array.from(e.childNodes)) walk(c);
+    };
+    walk(root);
+    return acc.replace(/\s+/g, ' ').trim();
+  };
+  const labelOf = (el: Element): string => {
+    const lb = (el.getAttribute('aria-labelledby') || '').trim();
+    if (lb) { const j = lb.split(/\s+/).map((id) => { const ref = document.getElementById(id); return ref ? visTxt(ref) : ''; }).filter(Boolean).join(' '); if (j) return j; }
+    const al = (el.getAttribute('aria-label') || '').trim();
+    if (al) return al;
+    if (el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA') {
+      const tp = ((el as HTMLInputElement).type || 'text').toLowerCase();
+      if (el.tagName === 'INPUT' && (tp === 'submit' || tp === 'button' || tp === 'reset')) return (el as HTMLInputElement).value || (tp === 'submit' ? 'Submit' : tp === 'reset' ? 'Reset' : '');
+      const lbls = (el as HTMLInputElement).labels;
+      if (lbls && lbls.length) { const t = visTxt(lbls[0]); if (t) return t; }
+      return (el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('name') || '').trim();
+    }
+    return visTxt(el) || (el.querySelector('img[alt]')?.getAttribute('alt') || el.querySelector('svg title')?.textContent || el.getAttribute('title') || el.getAttribute('name') || '').trim();
+  };
+  const lmOf = (el: Element): string => {
+    const m = el.closest('nav, [role="navigation"], header, footer, aside, main, form, [role="search"], dialog, [role="dialog"], section, article');
+    if (!m) return 'body';
+    const r = (m.getAttribute('role') || '').toLowerCase();
+    return r === 'navigation' ? 'nav' : r === 'search' ? 'form' : r === 'dialog' ? 'dialog' : m.tagName.toLowerCase();
+  };
+  const ctxOf = (el: Element, own: string): string => {
+    for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+      if (!/^(TR|LI|ARTICLE|FIELDSET)$/.test(p.tagName) && !(p.tagName === 'DIV' && rowRe.test(p.getAttribute('class') || ''))) continue;
+      const clone = p.cloneNode(true) as Element;
+      for (const c of Array.from(clone.querySelectorAll('button, a'))) c.remove();
+      const t = norm(clone.textContent || '');
+      if (t && t !== own) return t.slice(0, 60);
+    }
+    return '';
+  };
+  const entityFrom = (el: Element, handler: string): string | undefined => {
+    for (const k of ['data-id', 'data-item-id', 'data-row-id', 'data-order-id']) { const v = (el.getAttribute(k) || '').trim().toLowerCase(); if (v) return v; }
+    const m = /\(\s*['"]?([a-zA-Z0-9_-]+)['"]?\s*\)/.exec(handler);
+    return m ? m[1].toLowerCase() : undefined;
+  };
+  const scripts = Array.from(document.scripts);
+  const hasExtScript = scripts.some((s) => !!(s.getAttribute('src') || '').trim());
+  const inlineJs = scripts.filter((s) => !(s.getAttribute('src') || '').trim()).map((s) => s.textContent || '').join('\n')
+    + '\n' + Array.from(document.querySelectorAll('[onclick]')).map((e) => e.getAttribute('onclick') || '').join('\n');
+  const boundIds = new Set<string>();
+  for (const m of inlineJs.matchAll(/(?:getElementById\(\s*['"]([^'"]+)['"]\)|querySelector(?:All)?\(\s*['"]#([a-zA-Z0-9_-]+)['"]\))/g)) { const h = m[1] || m[2]; if (h) boundIds.add(h); }
+  const controls: ControlRecord[] = [];
+  const btnMeta: Array<{ rec: ControlRecord; el: Element; hasKb: boolean }> = [];
+  const formMap = new Map<HTMLFormElement, { fields: Set<string>; enterInputs: number; totalFields: number; okSubmit: boolean; disSubmit: boolean; submitMethods: Set<string>; action: string | undefined; method: string; handler: string | undefined; label: string; landmark: string; stableId: string | undefined }>();
+  for (const f of Array.from(document.querySelectorAll('form'))) {
+    if (quiet(f) || !vis(f)) continue;
+    const rawAct = (f.getAttribute('action') || '').trim();
+    const h = (f.getAttribute('onsubmit') || '').trim() || undefined;
+    formMap.set(f as HTMLFormElement, { fields: new Set(), enterInputs: 0, totalFields: 0, okSubmit: !!h, disSubmit: false, submitMethods: new Set(), action: rawAct || undefined, method: (f.getAttribute('method') || 'get').trim().toLowerCase(), handler: h, label: labelOf(f) || (rawAct ? 'form ' + rawAct : 'form'), landmark: lmOf(f), stableId: (f.id || f.getAttribute('data-testid') || '').trim().toLowerCase() || undefined });
+  }
+  for (const el of Array.from(document.body ? document.body.querySelectorAll('a, button, input, select, textarea, [role="button"], [role="link"]') : [])) {
+    if (quiet(el) || !vis(el)) continue;
+    const tag = el.tagName, role = (el.getAttribute('role') || '').trim().toLowerCase();
+    const disabled = el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true';
+    const rawLbl = labelOf(el), label = norm(rawLbl), lm = lmOf(el), click = (el.getAttribute('onclick') || '').trim();
+    const dataAction = (el.getAttribute('data-action') || '').trim().toLowerCase() || undefined;
+    const target = (el.getAttribute('aria-controls') || el.getAttribute('popovertarget') || el.getAttribute('data-target') || '').trim().toLowerCase() || undefined;
+    const stableId = (el.getAttribute('data-testid') || el.id || dataAction || '').trim().toLowerCase() || undefined;
+    const entityKey = entityFrom(el, click);
+    if (tag === 'A' || role === 'link') {
+      const rawHref = el.getAttribute('href') || '';
+      if (/^skip\s+to\s+(?:main|content|navigation)/i.test(label) && /^#[a-z]/i.test(rawHref.trim())) continue;
+      const dead = !rawHref.trim() || /^(?:#!?|javascript:.*)$/i.test(rawHref.trim());
+      const op = !disabled && (!dead || !!click);
+      controls.push({ index: controls.length, line: 1, kind: (lm === 'nav' || lm === 'header') ? 'nav-link' : 'link', label, rawLabel: rawLbl || rawHref || 'link', landmark: lm, context: ctxOf(el, label), outcome: { href: dead ? undefined : rawHref.trim(), handler: click || undefined, stableId, entityKey, explicitWire: true }, operational: op, brokenReason: disabled ? 'link is disabled' : !op ? 'link has dead destination' : undefined });
+      continue;
+    }
+    if (tag === 'BUTTON' || role === 'button' || (tag === 'INPUT' && /^(?:submit|button|reset)$/i.test((el as HTMLInputElement).type || ''))) {
+      const formEl = (el as HTMLButtonElement).form || null, fRec = formEl ? formMap.get(formEl) : undefined;
+      const tp = (el.getAttribute('type') || '').trim().toLowerCase();
+      const isSubmit = tag === 'INPUT' ? tp === 'submit' : (tp === 'submit' || (!tp && !!formEl && tag === 'BUTTON'));
+      const fa = (el.getAttribute('formaction') || '').trim() || undefined;
+      const fm = (el.getAttribute('formmethod') || '').trim().toLowerCase() || undefined;
+      const effMethod = fm || fRec?.method;
+      const nm = (el.getAttribute('name') || '').trim().toLowerCase(), val = (el.getAttribute('value') || '').trim().toLowerCase();
+      const ti = el.getAttribute('tabindex'), hasKb = tag === 'BUTTON' || tag === 'INPUT' || (ti !== null && !/^-\d+$/.test(ti.trim()));
+      if (isSubmit && fRec) { if (!disabled) { fRec.okSubmit = true; fRec.submitMethods.add(effMethod || fRec.method); } else fRec.disSubmit = true; }
+      const unattached = isSubmit && !formEl && !fa && !click, op = !disabled && hasKb && !unattached;
+      const rec: ControlRecord = { index: controls.length, line: 1, kind: isSubmit ? 'submit' : 'button', label, rawLabel: rawLbl || 'button', landmark: lm, context: ctxOf(el, label), outcome: { action: fa || (isSubmit ? fRec?.action : undefined), method: isSubmit ? effMethod : undefined, handler: click || undefined, formRef: fRec ? (fRec.action || fRec.stableId || 'form') : undefined, inputType: tp || (isSubmit ? 'submit' : 'button'), nameValue: nm && val ? nm + '=' + val : undefined, target, stableId, entityKey, explicitWire: !!(click || fa || target || dataAction || isSubmit || tp === 'reset' || (el.id && boundIds.has(el.id))) }, operational: op, brokenReason: disabled ? 'control is disabled' : !hasKb ? 'custom role="button" lacks keyboard tabindex' : unattached ? 'submit button is not attached to a form' : undefined };
+      controls.push(rec);
+      if (rec.kind === 'button') btnMeta.push({ rec, el, hasKb });
+      continue;
+    }
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') {
+      const tp = tag === 'INPUT' ? ((el as HTMLInputElement).type || 'text').toLowerCase() : tag.toLowerCase();
+      if (tag === 'INPUT' && emptyTypes.has(tp)) continue;
+      const fk = ((el.getAttribute('name') || el.id || el.getAttribute('aria-label') || tp).trim().toLowerCase()).replace(/\[\]$/, '');
+      const fRec = (el as HTMLInputElement).form ? formMap.get((el as HTMLInputElement).form!) : undefined;
+      if (fRec) {
+        if (!disabled && fk) { fRec.fields.add(fk); fRec.totalFields++; if (tag === 'INPUT' && enterTypes.has(tp)) fRec.enterInputs++; }
+        continue;
+      }
+      controls.push({ index: controls.length, line: 1, kind: 'input', label, rawLabel: rawLbl || fk, landmark: lm, context: ctxOf(el, label), outcome: { inputType: tp, stableId: stableId || fk, entityKey }, operational: !disabled, brokenReason: disabled ? 'input control is disabled' : undefined });
+    }
+  }
+  P.keptStepCheck(btnMeta, inlineJs, hasExtScript);
+  for (const fRec of formMap.values()) {
+    const enterSubmit = !fRec.okSubmit && !fRec.disSubmit && !!fRec.action && fRec.enterInputs === 1 && fRec.totalFields === 1;
+    const op = fRec.okSubmit || enterSubmit;
+    const effMethod = fRec.submitMethods.size === 1 ? Array.from(fRec.submitMethods)[0] : fRec.method;
+    controls.push({ index: controls.length, line: 1, kind: 'form', label: norm(fRec.label), rawLabel: fRec.label, landmark: fRec.landmark, context: '', outcome: { action: fRec.action, method: effMethod, handler: fRec.handler, fields: Array.from(fRec.fields).sort(), stableId: fRec.stableId, explicitWire: true }, operational: op, brokenReason: !op ? (fRec.disSubmit ? 'form submit button is disabled' : 'form has no operational submit button or submit handler') : undefined });
+  }
+  const pageOrigin = location.origin && /^https?:/i.test(location.origin) ? location.origin.toLowerCase() : undefined;
+  return { source: location.href, pageOrigin, controls, ...P.keptHydration() };
+}
+
+/** Exempt boundary-disabled directional stepper/pager buttons when their own control/group is dynamically toggled and keyboard-accessible. */
+export function glKeptStepCheck(
+  btnMeta: Array<{ rec: ControlRecord; el: Element; hasKb: boolean }>,
+  inlineJs: string,
+  hasExtScript: boolean,
+): void {
+  const dynRe = /\.\s*(?:disabled\s*=(?!=)(?!\s*(?:true\b|['"]true['"]))|(?:remove|toggle)Attribute\s*\(\s*['"](?:aria-)?disabled['"]|setAttribute\s*\(\s*['"]aria-disabled['"]\s*,(?!\s*['"]true['"])|ariaDisabled\s*=(?!=)(?!\s*['"]true['"]))/gi;
+  const genericCls = new Set(['btn', 'button', 'control', 'ctl', 'icon', 'disabled', 'active', 'primary', 'secondary', 'ghost', 'outline', 'small', 'large', 'sm', 'md', 'lg', 'xs', 'xl']);
+  const genericVar = /^(?:el|elem|element|btn|button|b|ctrl|control|item|node|target|cur|current|e|t)$/i;
+  const varTargets = new Map<string, string>();
+  for (const m of inlineJs.matchAll(/(?:const|let|var)\s+([a-zA-Z_$][\w$]*)\s*=\s*[^;\n]*?(?:getElementById\(\s*['"]([^'"]+)['"]\)|querySelector(?:All)?\(\s*['"]([^'"]+)['"]\))/g)) {
+    const t = (m[2] || m[3] || '').trim().toLowerCase();
+    if (m[1] && t) varTargets.set(m[1], t);
+  }
+  const writes: Array<{ target: string | null; ident: string | null; isThis: boolean }> = [];
+  for (let m = dynRe.exec(inlineJs); m; m = dynRe.exec(inlineJs)) {
+    const expr = (inlineJs.slice(Math.max(0, m.index - 180), m.index).split(/[;{}\r\n,?:]|&&|\|\|/).pop() || '').trim();
+    const direct = /(?:getElementById\(\s*['"]([^'"]+)['"]\)|querySelector(?:All)?\(\s*['"]([^'"]+)['"]\))\s*$/.exec(expr);
+    if (direct) { writes.push({ target: (direct[1] || direct[2] || '').trim().toLowerCase(), ident: null, isThis: false }); continue; }
+    const im = /([a-zA-Z_$][\w$]*)(?:\s*\[[^\]]*\])?\s*$/.exec(expr);
+    const ident = im ? im[1] : null;
+    if (ident === 'this') writes.push({ target: null, ident: 'this', isThis: true });
+    else if (ident && varTargets.has(ident)) writes.push({ target: varTargets.get(ident)!, ident, isThis: false });
+    else writes.push({ target: null, ident, isThis: false });
+  }
+  const elTokens = (el: Element): string[] => {
+    const out: string[] = [];
+    for (const k of ['id', 'data-action', 'data-testid', 'aria-controls', 'name']) { const v = (el.getAttribute(k) || '').trim().toLowerCase(); if (v) out.push(v); }
+    for (const c of (el.getAttribute('class') || '').trim().toLowerCase().split(/\s+/).filter(Boolean)) if (!genericCls.has(c)) out.push(c);
+    return out;
+  };
+  const stepDir = (raw: string, el: Element): { g: string; s: string } | null => {
+    const sym = raw.trim();
+    if (/^[-\u2212\u2013]$/.test(sym)) return { g: 'qty', s: 'a' }; if (/^[+]$/.test(sym)) return { g: 'qty', s: 'b' };
+    if (/^(?:[<\u2039\u00ab\u2190\u25c0]|prev\.?)$/i.test(sym)) return { g: 'page', s: 'a' }; if (/^(?:[>\u203a\u00bb\u2192\u25b6]|next)$/i.test(sym)) return { g: 'page', s: 'b' };
+    const c = (raw + ' ' + (el.getAttribute('data-action') || '') + ' ' + el.id + ' ' + (el.getAttribute('aria-label') || '')).replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
+    const t = new Set(c.split(/[^a-z0-9]+/).filter(Boolean));
+    const qa = t.has('dec') || t.has('decr') || t.has('decrement') || t.has('decrease') || t.has('minus') || t.has('subtract') || t.has('less') || t.has('fewer') || /\bstep[-_\s]?down\b/.test(c);
+    const qb = t.has('inc') || t.has('incr') || t.has('increment') || t.has('increase') || t.has('plus') || t.has('more') || /\bstep[-_\s]?up\b/.test(c);
+    if (qa !== qb) return { g: 'qty', s: qa ? 'a' : 'b' };
+    const pa = t.has('prev') || t.has('previous') || t.has('first') || t.has('older') || t.has('earlier') || t.has('back');
+    const pb = t.has('next') || t.has('last') || t.has('newer') || t.has('forward');
+    if (pa !== pb) return { g: 'page', s: pa ? 'a' : 'b' };
+    const za = /\bzoom[-_\s]?out\b/.test(c), zb = /\bzoom[-_\s]?in\b/.test(c);
+    return za !== zb ? { g: 'zoom', s: za ? 'a' : 'b' } : null;
+  };
+  const stepRoot = (el: Element): Element | null => { let p = el.parentElement; if (p && p.tagName === 'LI') p = p.parentElement; return !p || /^(?:BODY|HTML|MAIN|FORM|TABLE|TBODY|SECTION|ARTICLE)$/.test(p.tagName) ? null : p; };
+  const inDisFs = (el: Element): boolean => { let leg = false; for (let p = el.parentElement; p; p = p.parentElement) { if (p.tagName === 'LEGEND') leg = true; if (p.tagName === 'FIELDSET' && !leg && p.hasAttribute('disabled')) return true; if (p.tagName === 'FIELDSET') leg = false; } return false; };
+  const lowerJs = inlineJs.toLowerCase();
+  const rows = btnMeta.map((b) => ({ ...b, dir: stepDir(b.rec.rawLabel, b.el), root: stepRoot(b.el), fs: inDisFs(b.el) }));
+  for (const b of rows) {
+    if (b.rec.operational || b.rec.brokenReason !== 'control is disabled' || b.fs || !b.dir || !b.root) continue;
+    const ctrlToks = elTokens(b.el), grpToks = elTokens(b.root);
+    const ownOc = b.el.getAttribute('onclick') || '';
+    dynRe.lastIndex = 0;
+    const refd = ctrlToks.some((t) => t.length >= 2 && lowerJs.includes(t)) || grpToks.some((t) => t.length >= 3 && lowerJs.includes(t));
+    const togglesThis = (!!ownOc && dynRe.test(ownOc)) || writes.some((w) => {
+      if (w.isThis) return false;
+      if (w.target) { const cl = w.target.replace(/^[#.]/, ''); return ctrlToks.some((t) => t === cl || w.target!.includes(t)) || grpToks.some((t) => t === cl || w.target!.includes(t)); }
+      if (!w.ident) return false;
+      const il = w.ident.toLowerCase();
+      return ctrlToks.some((t) => t.length >= 3 && (il.includes(t.replace(/[^a-z0-9]/g, '')) || t.replace(/[^a-z0-9]/g, '').includes(il))) || (refd && genericVar.test(w.ident));
+    });
+    if (!togglesThis && !(hasExtScript && b.rec.outcome.explicitWire)) continue;
+    if (rows.some((o) => o !== b && o.rec.operational && o.root === b.root && o.dir && o.dir.g === b.dir!.g && o.dir.s !== b.dir!.s)) {
+      if (!b.hasKb) { b.rec.brokenReason = 'custom role="button" lacks keyboard tabindex'; continue; }
+      b.rec.operational = true;
+      b.rec.brokenReason = undefined;
+    }
+  }
 }

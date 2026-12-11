@@ -1,12 +1,12 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null
 /**
- * gstack-checks — the build-and-verify loop's checks for /verify, and /health's tool detection. Logic: lib/checks.ts.
+ * gstack-checks — the build-and-verify loop's checks for /build-check, and /health's tool detection. Logic: lib/checks.ts.
  */
 import { spawnSync } from 'node:child_process';
-import { cancelActive } from '../lib/pregate/supervise';
-import { MAX_FAIL_LINES, TESTS, healthDimensions, isTrusted, ledgerPath, load, nothingToRun, readLedger, recordTrust, runChecks, status, type Loaded } from '../lib/checks';
+import { boundFailureLines, cancelActive } from '../lib/pregate/supervise';
+import { MAX_FAIL_LINES, QUICK_RED_LINES, TESTS, formatLocalRunner, healthDimensions, isTrusted, ledgerPath, load, nothingToRun, quickLine, readLedger, recordTrust, runChecks, status, type Loaded } from '../lib/checks';
 
-const USAGE = `Usage: gstack-checks <detect|trust|run|status> [options]
+const USAGE = `Usage: gstack-checks <detect|trust|run|status|quick> [options]
 
   detect                 list the checks run would execute and whether they are trusted (reads files only)
   detect --for health    /health's dimensions: DIMENSION <name> <command>  (<source>), or DIMENSION <name> none
@@ -16,10 +16,15 @@ const USAGE = `Usage: gstack-checks <detect|trust|run|status> [options]
   run [--only a,b] [--allow-repo-commands] [--timeout <s>]
                          run the checks and the tests pregate selects for the change; one line per check:
                          CHECK <name> PASS|FAIL|ZERO_RUN|UNMAPPED|TOO_BROAD|ENV|TIMEOUT|INCOMPLETE <secs>
-  status                 READY_FOR_SHIP when the last run passed every check at this tree, else NOT_READY;
-                         runs nothing
+  status                 READY_FOR_SHIP when the last run passed every check at this tree (or READY_LOCAL
+                         under local-fallback without remote base policy), else NOT_READY; runs nothing
+  quick [--timeout <s>]  the pre-commit pass: run's checks and tests with no consent prompt, ending with one line,
+                         VERIFY PASS|FAIL|skipped: <what>; untrusted commands or no pregate context
+                         skip instead of stopping; exit 1 only on FAIL, and a TIMEOUT
+                         is a FAIL; --timeout (default 540) is one budget the checks share, and the test
+                         stage starts with what is left
 
-  --base <branch>        the branch pregate selects against (default: origin/HEAD's branch, else main)
+  --base <branch>        the branch pregate selects against (default: origin/HEAD, origin/main, origin/master; offline errors infer main/master)
 
 Exit codes: 0 green or ready · 1 a red check or not ready · 2 an environment failure or timeout ·
 3 consent required, no checks, or no pregate context · 64 usage
@@ -43,10 +48,30 @@ function loadOrRefuse(root: string, args: string[], timeoutMs: number): Loaded |
   return l;
 }
 
+async function quick(root: string | null, args: string[], timeoutMs: number): Promise<number> {
+  const deadline = Date.now() + timeoutMs;
+  const skip = (why: string) => { process.stdout.write(`VERIFY skipped: ${why}\n`); return 0; };
+  if (!root) return skip('not inside a git repository');
+  const l = load(root, flag(args, '--base'), timeoutMs);
+  if ('refused' in l) {
+    const code = /\(([A-Z_]+)\)\s*$/.exec(l.refused)?.[1];
+    const ref = /\((origin\/\S+) is not a resolvable commit\)/.exec(l.refused)?.[1];
+    return skip(`${ref ? `no ${ref} to compare against (no remote, or it is not fetched)` : l.refused.replace(/^gstack-checks: /, '').split(':')[0]}, so no checks ran${code ? ` (${code})` : ''}`);
+  }
+  if (nothingToRun(l)) return skip('the repo declares no checks or tests');
+  if (!isTrusted(root, l.set)) return skip("the repo's check commands are not trusted yet; type /build-check once to review them");
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => { cancelActive(); process.exit(signal === 'SIGINT' ? 130 : 143); });
+  const { outcomes } = await runChecks(l, { root, timeoutMs, deadline, maxFailLines: QUICK_RED_LINES });
+  const { line, red } = quickLine(outcomes);
+  for (const o of red) for (const text of (o.lines.length > QUICK_RED_LINES ? boundFailureLines(o.lines, QUICK_RED_LINES) : o.lines)) process.stdout.write(`  | ${text}\n`);
+  process.stdout.write(line + '\n');
+  return red.length ? 1 : 0;
+}
+
 async function main(argv: string[]): Promise<number> {
   const [verb, ...args] = argv;
   if (!verb || verb === '--help' || verb === '-h') { process.stdout.write(USAGE); return verb ? 0 : 64; }
-  if (!['detect', 'trust', 'run', 'status'].includes(verb)) { process.stderr.write(USAGE); return 64; }
+  if (!['detect', 'trust', 'run', 'status', 'quick'].includes(verb)) { process.stderr.write(USAGE); return 64; }
   const mode = flag(args, '--for');
   if (args.includes('--for')) {
     if (verb !== 'detect' || mode !== 'health') { process.stderr.write(USAGE); return 64; }
@@ -56,9 +81,10 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
   const root = repoRoot();
-  if (!root) { process.stderr.write('gstack-checks: not inside a git repository\n'); return 3; }
-  const timeoutS = Number(flag(args, '--timeout') ?? 600);
+  if (!root && verb !== 'quick') { process.stderr.write('gstack-checks: not inside a git repository\n'); return 3; }
+  const timeoutS = Number(flag(args, '--timeout') ?? (verb === 'quick' ? 540 : 600));
   if (!Number.isFinite(timeoutS) || timeoutS <= 0) { process.stderr.write('gstack-checks: --timeout needs a positive number of seconds\n'); return 64; }
+  if (verb === 'quick') return quick(root, args, timeoutS * 1000);
   const l = loadOrRefuse(root, args, timeoutS * 1000);
   if (!l) return 3;
   const trusted = isTrusted(root, l.set);
@@ -67,14 +93,22 @@ async function main(argv: string[]): Promise<number> {
   if (verb === 'detect') {
     for (const c of l.checks) process.stdout.write(`CHECK ${c.name} ${c.command}${c.body ? ` (runs: ${c.body})` : ''}  (${c.source})\n`);
     if (!l.checks.length) process.stdout.write('CHECKS: tests only (no gstack:verify: line, Health Stack section or manifest check)\n');
-    const selection = Object.values(l.ctx.config.selection ?? {});
-    process.stdout.write(`TESTS pregate selection against ${l.ctx.baseRef} (policy ${l.ctx.configLabel}; runner ${l.ctx.config.runner ?? 'detected per file'}${selection.length ? `; selection commands: ${selection.join(' | ')}` : ''})\n`);
+    if (l.localFallback) {
+      const tr = l.localFallback.testRunner;
+      const extra = l.localFallback.extraRunners;
+      const baseLabel = tr ? `${formatLocalRunner(tr)}  (${tr.source})` : 'detected per file';
+      const runnerLabel = extra.length ? `${baseLabel}; per-file: ${extra.join(' | ')}` : baseLabel;
+      process.stdout.write(`TESTS local fallback against ${l.ctx.baseRef} (policy ${l.ctx.configLabel}; runner ${runnerLabel})\n`);
+    } else {
+      const selection = Object.values(l.ctx.config.selection ?? {});
+      process.stdout.write(`TESTS pregate selection against ${l.ctx.baseRef} (policy ${l.ctx.configLabel}; runner ${l.ctx.config.runner ?? 'detected per file'}${selection.length ? `; selection commands: ${selection.join(' | ')}` : ''})\n`);
+    }
     process.stdout.write(`TRUST ${trusted ? 'trusted' : 'untrusted (run gstack-checks trust after the user agrees, or pass --allow-repo-commands)'}\n`);
     return 0;
   }
   if (verb === 'trust') {
-    recordTrust(root, l.set, l.checks, l.ctx.config);
-    process.stdout.write(`gstack-checks: trusted ${l.checks.length} check(s) and the pregate test commands for ${root}\n`);
+    recordTrust(root, l.set, l.checks, l.ctx.config, process.env, l.localFallback?.testRunner, l.localFallback?.extraRunners);
+    process.stdout.write(`gstack-checks: trusted ${l.checks.length} check(s) and the ${l.localFallback ? 'local fallback' : 'pregate'} test commands for ${root}\n`);
     return 0;
   }
   if (verb === 'status') {
@@ -85,7 +119,13 @@ async function main(argv: string[]): Promise<number> {
   if (!trusted && !args.includes('--allow-repo-commands')) {
     process.stderr.write(`gstack-checks: these commands are not trusted for ${root}; nothing was run (CHECKS_CONSENT_REQUIRED)\n`);
     for (const c of l.checks) process.stderr.write(`  ${c.name}: ${c.command}\n`);
-    process.stderr.write(`  tests: ${l.ctx.config.runner ?? 'the runner pregate detects'} on the files pregate selects${Object.keys(l.ctx.config.selection ?? {}).length ? ' (and its selection manifest commands)' : ''}\n`);
+    const tr = l.localFallback?.testRunner;
+    process.stderr.write(tr
+      ? `  tests: ${formatLocalRunner(tr)} (${tr.source})\n`
+      : `  tests: ${l.ctx.config.runner ?? 'the runner pregate detects'} on the files pregate selects${Object.keys(l.ctx.config.selection ?? {}).length ? ' (and its selection manifest commands)' : ''}\n`);
+    if (l.localFallback?.extraRunners.length) {
+      process.stderr.write(`  tests (per-file): ${l.localFallback.extraRunners.join(' | ')}\n`);
+    }
     process.stderr.write('fix: ask the user, then gstack-checks trust; or pass --allow-repo-commands when the session was launched to run them\n');
     return 3;
   }
@@ -93,10 +133,10 @@ async function main(argv: string[]): Promise<number> {
   const unknown = (only ?? []).filter(n => n !== TESTS && !l.checks.some(c => c.name === n));
   if (unknown.length) { process.stderr.write(`gstack-checks: unknown check(s) ${unknown.join(', ')}; known: ${[...l.checks.map(c => c.name), TESTS].join(', ')}\n`); return 64; }
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => { cancelActive(); process.exit(signal === 'SIGINT' ? 130 : 143); });
-  const { outcomes, ledger } = await runChecks(l, { root, only, timeoutMs: timeoutS * 1000 });
+  const { outcomes, ledger } = await runChecks(l, { root, only, timeoutMs: timeoutS * 1000, maxFailLines: MAX_FAIL_LINES });
   for (const o of outcomes) {
     process.stdout.write(`CHECK ${o.name} ${o.verdict} ${(o.ms / 1000).toFixed(1)}s${o.verdict === 'PASS' ? '' : `  ${o.detail}`}\n`);
-    if (o.verdict !== 'PASS') { for (const line of o.lines.slice(-MAX_FAIL_LINES)) process.stdout.write(`  | ${line}\n`); if (o.log) process.stdout.write(`  log: ${o.log}\n`); }
+    if (o.verdict !== 'PASS') { for (const line of (o.lines.length > MAX_FAIL_LINES ? boundFailureLines(o.lines, MAX_FAIL_LINES) : o.lines)) process.stdout.write(`  | ${line}\n`); if (o.log) process.stdout.write(`  log: ${o.log}\n`); }
   }
   if (ledger.notCovered.length) process.stdout.write(`NOT_COVERED ${ledger.notCovered.join(' ')} (platform lanes /ship's pregate owns)\n`);
   if (outcomes.every(o => o.verdict === 'PASS')) return 0;

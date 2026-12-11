@@ -1,6 +1,6 @@
 # Multi-agent wave: incident-to-test map
 
-Each incident from the gbrain feedback (docs/designs/MULTI_AGENT_WAVE_2026_10_10.md,
+Each incident from the gbrain feedback (docs/archive/MULTI_AGENT_WAVE_2026_10_10.md,
 Validation 1) becomes a fixture or scripted scenario here, named by plan section
 and incident, and a test shows the tool catching it or producing the artifact.
 Later PRs of the wave append their rows; a row is never removed.
@@ -51,3 +51,4 @@ Later PRs of the wave append their rows; a row is never removed.
 | p2-10-draft-left-standing: `draft direction stands until the owner decides` survived the owner's answer | E3 `gstack-owner-brief close` | plan with three draft lines, one still pending | `test/owner-brief-contributor-banned.test.ts` "close rewrites" |
 | p2-10-outside-pr-as-code: an outside PR was reviewed as code first and credited without carried-over evidence | E3 `gstack-contributor-mode` | explicit `maintainers`, `read` vs `write` permission, `gh` offline | `test/owner-brief-contributor-banned.test.ts` "contributor mode" |
 | p2-10-banned-term: a renamed product's old name landed in README while the glossary was allowed | E3 `gstack-banned-terms` | diff touching README, `docs/migration/**`, the glossary and the term file itself | `test/owner-brief-contributor-banned.test.ts` "added lines are scanned" |
+| gst-3090-hand-built-run: a day-one eval session wrote run.json with a script modeled on `reference-run/` (no `plan_input`, no journal) and `gstack-artifact validate` printed ARTIFACT_VALID | GST-3090 | `reference-run/` copied as a run; a real gstack-autoplan run with `plan_input` or `attempts.jsonl` removed, a journal row or bound output edited, a run.json behind its checkpoint | `test/artifact-writer-check.test.ts` |

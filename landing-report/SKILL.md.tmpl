@@ -5,7 +5,7 @@ version: 0.1.0
 description: |
   Read-only queue dashboard for workspace-aware ship. Shows which VERSION slots
   are currently claimed by open PRs, which sibling Conductor workspaces have
-  WIP work likely to ship soon, and what slot /ship would pick next. No
+  WIP work likely to ship soon, and what slot /gstack-ship would pick next. No
   mutations — just a snapshot. Use when asked to "landing report", "what's in
   the queue", "show me open PRs", or "which version do I claim next". (gstack)
 triggers:
@@ -30,8 +30,8 @@ sensitive: false
 
 When you're running 5-10 parallel Conductor workspaces, it helps to see — at a
 glance — which version numbers are claimed, by whom, and what slot your next
-`/ship` would land in. This skill is a read-only call into the same
-`bin/gstack-next-version` utility `/ship` uses, but with nothing mutating.
+`/gstack-ship` would land in. This skill is a read-only call into the same
+`bin/gstack-next-version` utility `/gstack-ship` uses, but with nothing mutating.
 Think of it as `gh pr list` for VERSION numbers.
 
 ---
@@ -52,10 +52,10 @@ echo "Base branch: $BASE_BRANCH"
 ## Step 2: Read current state
 
 ```bash
-CURRENT_VERSION=$(cat VERSION 2>/dev/null | tr -d '[:space:]' || echo "0.0.0.0")
+CURRENT_VERSION=$(~/.claude/skills/gstack/bin/gstack-version-bump at HEAD 2>/dev/null) || CURRENT_VERSION=0.0.0.0
 git fetch origin "$BASE_BRANCH" --quiet 2>/dev/null || true
-BASE_VERSION=$(git show "origin/$BASE_BRANCH:VERSION" 2>/dev/null | tr -d '[:space:]' || echo "$CURRENT_VERSION")
-echo "origin/$BASE_BRANCH VERSION: $BASE_VERSION"
+BASE_VERSION=$(~/.claude/skills/gstack/bin/gstack-version-bump at "origin/$BASE_BRANCH" 2>/dev/null) || BASE_VERSION=
+echo "origin/$BASE_BRANCH VERSION: ${BASE_VERSION:-unreadable}"
 echo "branch HEAD VERSION: $CURRENT_VERSION"
 ```
 
@@ -63,26 +63,36 @@ echo "branch HEAD VERSION: $CURRENT_VERSION"
 
 ## Step 3: Query the queue
 
-Call the util once per bump level (micro, patch, minor, major) so the user sees
-what each level would claim.
+Call the util once per bump level into a private per-run directory:
 
 ```bash
+LANDING_DIR=$(mktemp -d "${TMPDIR:-/tmp}/gstack-landing.XXXXXX") || exit 1
 for LEVEL in micro patch minor major; do
   bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-next-version \
     --base "$BASE_BRANCH" \
     --bump "$LEVEL" \
-    --current-version "$BASE_VERSION" \
-    > "/tmp/landing-$LEVEL.json" 2>/dev/null || echo '{"offline":true}' > "/tmp/landing-$LEVEL.json"
+    ${BASE_VERSION:+--current-version} ${BASE_VERSION:+"$BASE_VERSION"} \
+    > "$LANDING_DIR/$LEVEL.json" 2>/dev/null \
+    || echo '{"offline":true}' > "$LANDING_DIR/$LEVEL.json" \
+    || { rm -- "$LANDING_DIR"/{micro,patch,minor,major}.json 2>/dev/null; rmdir -- "$LANDING_DIR" 2>/dev/null || printf 'landing-report: cleanup left %s\n' "$LANDING_DIR" >&2; exit 1; }
 done
+printf 'LANDING_DIR: %s\n' "$LANDING_DIR"
 ```
 
 ---
 
 ## Step 4: Render the dashboard
 
-Build a single table output. Use the `patch`-level JSON as canonical for
-queue + siblings (they're identical across bump levels; only `.version`
-differs).
+If Step 3 failed or printed no `LANDING_DIR:` line, render the OFFLINE block
+with reason `could not write private temp dir` without reading or removing
+anything. Otherwise copy that literal path into `DIR` (each Bash call starts a
+fresh shell), verify `case "$DIR" in */gstack-landing.??????) ;; *) exit 1 ;; esac`
+and `[ -d "$DIR" ] && [ ! -L "$DIR" ] && [ -O "$DIR" ]` (if it fails, render
+OFFLINE with `temp dir failed ownership check` and remove nothing), read
+`micro.json`, `patch.json`, `minor.json`, and `major.json`, then clean up
+non-recursively:
+`rm -- "${DIR:?}"/{micro,patch,minor,major}.json && rmdir -- "${DIR:?}"`.
+Use `patch.json` as canonical for queue + siblings (only `.version` differs).
 
 Use `jq` to extract:
 - `.host` — github | gitlab | unknown
@@ -118,7 +128,7 @@ Sibling Conductor worktrees (<workspace_root>):
 ★ active = has VERSION ahead of base AND last commit < 24h AND no open PR.
   These are the ones likely to ship soon.
 
-If you ran /ship right now, you'd claim:
+If you ran /gstack-ship right now, you'd claim:
   micro bump:  v1.6.3.1   (queue-advance: none)
   patch bump:  v1.7.1.0   (bumped past claimed 1.7.0.0)
   minor bump:  v1.8.0.0   (bumped past claimed 1.7.0.0)
@@ -147,14 +157,14 @@ After rendering the table, suggest ONE of:
 1. **If there are collisions in the queue** (two open PRs claim the same version):
    "⚠ Two open PRs collide on v<X>. Whoever merges second will either overwrite
    the first's CHANGELOG entry or land a duplicate. Consider asking one author
-   to rerun /ship to pick up the next free slot."
+   to rerun /gstack-ship to pick up the next free slot."
 
 2. **If an active sibling outranks the user's branch version:**
    "Sibling worktree <path> has v<X> committed <N>h ago and hasn't PR'd yet.
    If that work ships first, your branch will need to rebump at land time."
 
 3. **If everything looks clean:**
-   "Queue is clean. Next /ship will claim a slot without conflict."
+   "Queue is clean. Next /gstack-ship will claim a slot without conflict."
 
 If the sibling table shows worktrees whose last commit is weeks old, offer `bin/gstack-worktree-audit` (read-only: size, merge state, tracked edits, remote, PR, last chat and a suggested bucket per worktree; it removes nothing).
 

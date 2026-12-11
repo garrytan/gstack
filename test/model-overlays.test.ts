@@ -9,7 +9,7 @@ import * as path from 'path';
 import type { TemplateContext } from '../scripts/resolvers/types';
 import { HOST_PATHS } from '../scripts/resolvers/types';
 import { generateModelOverlay } from '../scripts/resolvers/model-overlay';
-import { resolveModel, type Model } from '../scripts/models';
+import { resolveClaudeOverlay, resolveModel, validateModel, type Model } from '../scripts/models';
 import { CLAUDE_JUDGE_EVAL_MODEL } from '../lib/eval-model';
 import { readOverlay } from '../scripts/resolvers/model-overlay';
 import { generateCompletenessSection } from '../scripts/resolvers/preamble/generate-completeness-section';
@@ -17,7 +17,7 @@ import { generateSetupCommand } from '../scripts/resolvers/utility';
 import { expectMentions } from './helpers/prompt-structure';
 
 describe('model-overlay-fable-5', () => {
-function makeCtx(model: string): TemplateContext {
+function makeCtx(model: Model): TemplateContext {
   return {
     skillName: 'test-skill',
     tmplPath: 'test.tmpl',
@@ -180,7 +180,7 @@ describe('GPT-6 Astra model profile', () => {
 });
 
 describe('model-overlay-opus-4-7', () => {
-function makeCtx(model: string): TemplateContext {
+function makeCtx(model: Model): TemplateContext {
   return {
     skillName: 'test-skill',
     tmplPath: 'test.tmpl',
@@ -255,7 +255,7 @@ describe('Opus 4.7 overlay — pacing directive', () => {
 });
 
 describe('model-overlay-opus-4-8', () => {
-function makeCtx(model: string): TemplateContext {
+function makeCtx(model: Model): TemplateContext {
   return {
     skillName: 'test-skill',
     tmplPath: 'test.tmpl',
@@ -330,7 +330,7 @@ describe('Opus 4.8 overlay — pacing directive', () => {
 });
 
 describe('model-overlay-sonnet-5', () => {
-function makeCtx(model: string): TemplateContext {
+function makeCtx(model: Model): TemplateContext {
   return {
     skillName: 'test-skill',
     tmplPath: 'test.tmpl',
@@ -414,5 +414,71 @@ describe('model-routing-claude', () => {
     if (resolveModel('claude-fable-5-99') === 'fable-5') {
       expect(CLAUDE_JUDGE_EVAL_MODEL.startsWith('claude-fable-5-')).toBe(true);
     }
+  });
+});
+
+describe('model-overlay-particle', () => {
+  const ROOT = path.resolve(__dirname, '..');
+  function makeCtx(model: Model): TemplateContext {
+    return {
+      skillName: 'test-skill',
+      tmplPath: 'test.tmpl',
+      host: 'codex',
+      paths: HOST_PATHS.codex,
+      preambleTier: 2,
+      model,
+    };
+  }
+
+  test.each([
+    'particle',
+    'particle-1',
+    'particle/particle-1',
+    'particle-ai/particle-1',
+    'openrouter/particle-1',
+    'openrouter/particle-ai/particle-1',
+    'PARTICLE/PARTICLE-1[1m]',
+    'particle-1-20261201',
+    'particle-1-latest',
+  ])('%s resolves to particle', (input) => {
+    expect(resolveModel(input)).toBe('particle');
+  });
+
+  test.each([
+    'particles',
+    'particle-',
+    'particle-not-a-model',
+    'particle-2',
+    'particle-1-beta',
+    'particle/other-model',
+    'openai/particle-1',
+    'anthropic/particle-1',
+    'my-particle-1',
+  ])('non-particle id %s does not resolve to particle', (input) => {
+    expect(resolveModel(input)).toBeNull();
+  });
+
+  test('validateModel accepts particle and resolveClaudeOverlay rejects it as non-claude', () => {
+    expect(validateModel('particle')).toBeNull();
+    for (const id of ['particle', 'particle-1', 'particle/particle-1']) {
+      const res = resolveClaudeOverlay(id);
+      expect('error' in res && res.error.kind).toBe('non-claude');
+    }
+  });
+
+  test('particle.md overlay is compact, standalone, and carries inline split-routing guidance', () => {
+    const raw = fs.readFileSync(path.join(ROOT, 'model-overlays/particle.md'), 'utf-8');
+    expect(Buffer.byteLength(raw, 'utf-8')).toBeLessThan(1200);
+    expect(raw).not.toContain('{{INHERIT:');
+
+    const out = generateModelOverlay(makeCtx('particle'));
+    expect(out).toContain('Model-Specific Behavioral Patch (particle)');
+    expect(out).toContain('subordinate');
+    expect(out).toContain('batch reads in parallel');
+    expect(out).toContain('deterministic CLI helpers');
+    expect(out).toContain('Verify locally, then stop');
+    expect(out).toContain('/review');
+    expect(out).toContain('frontier model');
+    expect(readOverlay('particle')).toBe(raw.trim());
   });
 });

@@ -4,7 +4,10 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { extractReceipt, orderReceipt, placeReceipt, readyTailLines, receiptRuns, RECEIPT_RUNS_KEPT, validateReceipt } from '../lib/ship-receipt';
-import type { ShipReceipt } from '../lib/headless-artifacts';
+import { EXIT, type ShipReceipt } from '../lib/headless-artifacts';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { cleanup, makeFixtureRepo, runBin } from './helpers/pregate-fixture';
 
 const receipt = (head: string, loop: Partial<NonNullable<ShipReceipt['review_loop']>> = {}): ShipReceipt =>
   orderReceipt({ schema_version: 1, head, base: 'main', version: '1.94.1.0', review_loop: { passes: 1, blocking_found: 0, deferred: 0, ...loop } });
@@ -22,8 +25,8 @@ describe('receipt runs block', () => {
     expect(body.match(/## Summary/g)!.length).toBe(1);
   });
 
-  test('a fence inside a recorded reason never closes the runs block (adversarial p-voices #1)', () => {
-    const withReason = (head: string) => orderReceipt({ ...receipt(head, { fix_checks: 1 }), review_loop_exception: { accepted_by: 'Garry', date: '2026-11-03', via: 'x', reason: 'the \x60\x60\x60retry\x60\x60\x60 block is fine', fix_check: { head, findings: 0 } } });
+  test('a fence inside a recorded field never closes the runs block (adversarial p-voices #1)', () => {
+    const withReason = (head: string) => orderReceipt({ ...receipt(head), run: 'run \x60\x60\x60retry\x60\x60\x60 1' });
     let body = placeReceipt('## Summary\nprose\n', withReason('b'.repeat(40)));
     body = placeReceipt(body, withReason('c'.repeat(40)));
     body = placeReceipt(body, withReason('d'.repeat(40)));
@@ -46,17 +49,18 @@ describe('receipt runs block', () => {
 describe('READY tail (E1: the ready output is the whole READY)', () => {
   const depth = (cls: 'docs' | 'code' | 'gate', risk?: Array<'money' | 'auth' | 'secret' | 'security' | 'data'>) =>
     ({ depth: 'full' as const, class: cls, runtime_lines: 10, rules: 'r', base: 'b', registry: null, gate_scan: { tagged: 0, head: 'h' }, reasons: [], ...(risk ? { risk } : {}) });
-  test('a risk-class receipt asks for the cross-family read; any other PR is self-audited', () => {
-    expect(readyTailLines({ ...receipt('f'.repeat(40)), review_depth: depth('gate') })[3]).toStartWith('reviewed by <model on another family> (risk class: gate;');
-    expect(readyTailLines({ ...receipt('f'.repeat(40)), review_depth: depth('code', ['money']) })[3]).toContain('risk class: money');
-    expect(readyTailLines({ ...receipt('f'.repeat(40)), review_depth: depth('docs') })[3]).toBe('self-audited (not a risk class: no cross-family trail read)');
+  test('the Attention section opens with the receipt risk class; no cross-family trail read is asked for (GST-3562 part 4)', () => {
+    expect(readyTailLines({ ...receipt('f'.repeat(40)), review_depth: depth('gate') })[3]).toBe('risk class: gate');
+    expect(readyTailLines({ ...receipt('f'.repeat(40)), review_depth: depth('gate') }, { trialMerges: ['TRIAL_MERGES: none share a file (3 open PRs checked)'] }).slice(1, 4)).toEqual(['TRIAL_MERGES: none share a file (3 open PRs checked)', 'Attention:', 'risk class: gate']);
+    expect(readyTailLines({ ...receipt('f'.repeat(40)), review_depth: depth('code', ['money']) })[3]).toBe('risk class: money');
+    expect(readyTailLines({ ...receipt('f'.repeat(40)), review_depth: depth('docs') })[3]).toBe('not a risk class');
   });
   test('the review loop line carries fixed, unrecorded and unbound from the receipt', () => {
     const lines = readyTailLines(receipt('f'.repeat(40), { passes: 2, blocking_found: 3, fixed: 2, unrecorded: 1, unbound: 1 }));
     expect(lines[0]).toBe('REVIEW_LOOP: passes=2 blocking_found=3 deferred=0 noted=0 fixed=2 unrecorded=1 unbound=1');
     expect(lines.slice(1, 3)).toEqual([expect.stringMatching(/^TRIAL_MERGES: /), 'Attention:']);
     expect(readyTailLines(undefined)[0]).toBe('REVIEW_LOOP: none in the receipt');
-    expect(readyTailLines(receipt('f'.repeat(40)))[3]).toStartWith('reviewed by <model on another family> (risk class unknown: the receipt records no review_depth');
+    expect(readyTailLines(receipt('f'.repeat(40)))[3]).toBe('risk class unknown: the receipt records no review_depth');
   });
 });
 
@@ -67,5 +71,38 @@ describe('no_stop receipt field (K1)', () => {
     expect(Object.keys(ok).at(-1)).toBe('no_stop');
     expect(validateReceipt({ ...ok, no_stop: [{ class: 'merge-anyway', reason: 'x', evidence: 'y' }] } as any).length).toBeGreaterThan(0);
     expect(validateReceipt({ ...ok, no_stop: [{ class: 'stamp-only-carry', reason: 'x' }] } as any).length).toBeGreaterThan(0);
+  });
+
+  test('stamp-only-carry is no class any more (GST-2706), so a receipt that records one is invalid and its PR runs /ship again', () => {
+    const ok = orderReceipt({ ...receipt('e'.repeat(40)), no_stop: [{ class: 'pregate-flake-rerun', reason: 'r', evidence: 'run 1' }] });
+    expect(validateReceipt({ ...ok, no_stop: [{ class: 'stamp-only-carry', reason: 'restamp', evidence: 'commit abc' }] } as any)).not.toEqual([]);
+  });
+
+  // Value: protects=a branch whose ledger an older gstack wrote with stamp-only-carry can still write a receipt (p3/outside-voice#1);
+  // fails_when=write passes the retired row through and the receipt is RECEIPT_INVALID on every /ship; why_new=the class was removed here;
+  // seam=none (the real bin on a fixture repo); no_claim=the gh round trip
+  test('write drops a retired ledger row from --no-stop, names it on stderr and keeps the current ones', () => {
+    const repo = makeFixtureRepo();
+    try {
+      const ledger = path.join(repo.root, 'no-stop.json');
+      fs.writeFileSync(ledger, JSON.stringify([{ class: 'stamp-only-carry', reason: 'restamp', evidence: 'commit abc' }, { class: 'pregate-flake-rerun', reason: 'r', evidence: 'run 1' }]));
+      const body = path.join(repo.root, 'body.md');
+      const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '9', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--no-stop', `@${ledger}`, '--body', body]);
+      expect([w.status, w.err], w.out).toEqual([EXIT.ok, expect.stringContaining('NO_STOP: dropped "stamp-only-carry"')]);
+      expect(extractReceipt(fs.readFileSync(body, 'utf8')).receipt!.no_stop).toEqual([{ class: 'pregate-flake-rerun', reason: 'r', evidence: 'run 1' }]);
+    } finally { cleanup(repo); }
+  });
+
+  // Value: protects=write leaves out a retired scoped-fix-check row as gstack-no-stop (checkNoStop) refuses one (#4829 notes);
+  //   fails_when=the receipt records a scoped-fix-check no-stop; seam=none (the real bin on a fixture repo); no_claim=the gh round trip
+  test('write drops a scoped-fix-check row from --no-stop, as gstack-no-stop refuses one', () => {
+    const repo = makeFixtureRepo();
+    try {
+      const body = path.join(repo.root, 'body.md');
+      const rows = JSON.stringify([{ class: 'scoped-fix-check', reason: 'r', evidence: 'commit abc' }, { class: 'pregate-flake-rerun', reason: 'r', evidence: 'run 1' }]);
+      const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '9', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--no-stop', rows, '--body', body]);
+      expect([w.status, w.err], w.out).toEqual([EXIT.ok, expect.stringContaining('NO_STOP: dropped "scoped-fix-check"')]);
+      expect(extractReceipt(fs.readFileSync(body, 'utf8')).receipt!.no_stop).toEqual([{ class: 'pregate-flake-rerun', reason: 'r', evidence: 'run 1' }]);
+    } finally { cleanup(repo); }
   });
 });

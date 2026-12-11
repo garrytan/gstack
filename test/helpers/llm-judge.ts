@@ -13,7 +13,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import type { JSONOutputFormat } from '@anthropic-ai/sdk/resources/messages';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import { CLAUDE_JUDGE_EVAL_MODEL, DEFAULT_JUDGE_MAX_TOKENS, resolveEvalModel } from '../../lib/eval-model';
+import { DEFAULT_JUDGE_MAX_TOKENS, resolveEvalModel } from '../../lib/eval-model';
 export { DEFAULT_JUDGE_MAX_TOKENS } from '../../lib/eval-model';
 
 export interface JudgeScore {
@@ -88,7 +88,7 @@ export interface RecommendationScore {
  * Call an Anthropic model with a prompt, extract JSON response.
  * Jittered exponential backoff over three 429 retries. Model resolves via
  * lib/eval-model's `judge` kind (CLAUDE_JUDGE_EVAL_MODEL); pass a model id
- * (e.g. claude-haiku-4-5-20251001) for cheaper bounded judgments like
+ * (e.g. claude-haiku-5-5) for cheaper bounded judgments like
  * judgeRecommendation.
  */
 // Default judge model: CLAUDE_JUDGE_EVAL_MODEL, kept apart from the model under
@@ -437,7 +437,8 @@ Rules:
  * modes. See docs/designs/PLAN_TUNING_V1.md and the V1.1 mode-posture fix.
  *
  * The generator model is whatever the skill runs with (often Opus for
- * plan-ceo-review). The judge is always Sonnet via callJudge() for cost.
+ * plan-ceo-review). The judge is the default eval judge (CLAUDE_JUDGE_EVAL_MODEL)
+ * via callJudge().
  */
 export async function judgePosture(mode: PostureMode, text: string, signal?: AbortSignal): Promise<PostureScore> {
   const rubrics: Record<PostureMode, { axis_a: string; axis_b: string; context: string }> = {
@@ -582,7 +583,7 @@ Respond with ONLY valid JSON:
 
   const out = await callJudge<{ reason_substance: number; reasoning: string }>(
     prompt,
-    'claude-haiku-4-5-20251001',
+    'claude-haiku-5-5',
     { signal, jsonSchema: RECOMMENDATION_JUDGE_SCHEMA },
   );
 
@@ -619,9 +620,10 @@ export interface ArmJudgeScore {
  * Fixed judge model for the arm benchmark — deliberately NOT env-overridable
  * (GSTACK_EVAL_MODEL_JUDGE is ignored). Cross-run comparability is the whole
  * point of a research instrument; a per-run judge swap silently moves the
- * ruler.
+ * ruler. It stays on the Fable the arm benchmark's frozen preregistration
+ * names and its calibration measured, not the newest default judge.
  */
-export const ARM_JUDGE_MODEL = CLAUDE_JUDGE_EVAL_MODEL;
+export const ARM_JUDGE_MODEL = 'claude-fable-5-1';
 
 /**
  * Build the over-engineering rubric prompt. Exported (pure) so the free

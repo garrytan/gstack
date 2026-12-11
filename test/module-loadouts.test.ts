@@ -32,7 +32,8 @@ const CORPUS = [
   'anthropic/claude-opus-5-5', 'anthropic/claude-haiku-5-5', 'anthropic/claude-sonnet-5-5', 'anthropic/claude-fable-5-1',
   'openai/gpt-6.1-sol', 'openai/gpt-6-luna', 'openai/gpt-6.1-terra', 'deepseek/deepseek-v4.1-flash-1017', 'deepseek/deepseek-v4-pro',
   'zai/glm-5.3', 'zai/glm-5.3-flash', 'google/gemini-4-argon', 'google/gemini-3.8-flash', 'xai/grok-4.7',
-  'moonshotai/kimi-k3.1-pro', 'qwen/qwen3.8-max', 'qwen/qwen3.8-flash', 'minimax/minimax-m3',
+  'moonshotai/kimi-k3.1-pro', 'qwen/qwen3.8-max', 'qwen/qwen3.8-flash', 'minimax/minimax-m4',
+  'particle/particle-1', 'particle-ai/particle-1',
 ];
 
 function codeOf(fn: () => unknown): ModuleErrorCode | 'none' {
@@ -44,15 +45,17 @@ describe('modules/loadouts.json', () => {
     expect(validateLoadouts(manifest, catalog, CORPUS)).toEqual([]);
   });
 
-  test('every rung and unknown loads full until GSTA-2 measures a smaller loadout', () => {
-    expect(Object.values(manifest.default)).toEqual(['full', 'full', 'full', 'full', 'full']);
+  test('every rung and unknown defaults to lean (hot-path preamble stub <= 350 tokens; GST-4723)', () => {
+    expect(Object.values(manifest.default)).toEqual(['lean', 'lean', 'lean', 'lean', 'lean']);
+    expect(manifest.loadouts.lean).toMatchObject({ preamble_mode: 'lean' });
+    expect(manifest.loadouts.full).toMatchObject({ preamble_mode: 'full' });
   });
 
-  test('lite drops ten coaching pieces, keeps upgrade-check, brain-sync and the pinned Claims Need Evidence rule, and only Opus 5.5 maps to it', () => {
+  test('lite drops ten coaching pieces, keeps upgrade-check, brain-sync and the pinned Claims Need Evidence rule; models map is empty since lean is universal default', () => {
     expect(manifest.pinned).toContain('preamble:evidence');
     const coaching = ['voice', 'writing-style', 'completeness', 'confusion', 'context-health', 'question-tuning', 'search-before-building', 'repo-mode', 'brain-health', 'context-recovery'];
-    expect(manifest.loadouts.lite).toMatchObject({ base: 'full', exclude: coaching.map(id => `preamble:${id}`) });
-    expect(manifest.models).toEqual({ 'claude-opus-5-5': 'lite' });
+    expect(manifest.loadouts.lite).toMatchObject({ base: 'full', preamble_mode: 'full', exclude: coaching.map(id => `preamble:${id}`) });
+    expect(manifest.models).toEqual({});
     const s = selectModules({ loadout: 'lite' })!;
     expect([...s.excluded].sort()).toEqual(coaching.map(id => `preamble:${id}`).sort());
     for (const kept of ['preamble:upgrade-check', 'preamble:brain-sync', ...manifest.pinned]) expect(s.excluded.has(kept)).toBe(false);
@@ -72,6 +75,7 @@ describe('modules/loadouts.json', () => {
     expect(ids.has('skill:gstack')).toBe(true);
     expect(ids.has('section:office-hours/second-opinion')).toBe(true);
     expect(ids.has('overlay:opus-4-8')).toBe(true);
+    expect(ids.has('overlay:particle')).toBe(true);
     for (const id of PREAMBLE_MODULE_IDS) expect(ids.has(id)).toBe(true);
     for (const entry of catalog) expect(fs.existsSync(path.join(ROOT, entry.source))).toBe(true);
     expect(catalog.filter(e => e.pinned).map(e => e.id)).toEqual(expect.arrayContaining(['preamble:bash', 'skill:gstack', 'skill:gstack-upgrade', ...manifest.pinned]));
@@ -83,6 +87,13 @@ describe('modules/loadouts.json', () => {
     expect(rungFor(manifest, 'anthropic/claude-haiku-5-5')).toBe('mid');
     expect(rungFor(manifest, 'deepseek/deepseek-v4.1-flash-1017')).toBe('light');
     expect(rungFor(manifest, 'zai/glm-5.3-flash')).toBe('light');
+    expect(rungFor(manifest, 'minimax/minimax-m4')).toBe('light');
+    expect(rungFor(manifest, 'particle-1')).toBe('light');
+    expect(rungFor(manifest, 'particle/particle-1')).toBe('light');
+    expect(rungFor(manifest, 'particle-ai/particle-1')).toBe('light');
+    expect(rungFor(manifest, 'openrouter/particle-ai/particle-1')).toBe('light');
+    expect(normalizeModelId('openrouter/particle-ai/particle-1')).toBe('particle-1');
+    expect(rungFor(manifest, 'particle')).toBe('light');
     expect(rungFor(manifest, 'zai/glm-5.3')).toBe('mid');
     expect(rungFor(manifest, 'haiku')).toBe('mid');
     expect(rungFor(manifest, 'some-new-model')).toBe('unknown');
@@ -110,10 +121,15 @@ describe('modules/loadouts.json', () => {
 });
 
 describe('selectModules', () => {
-  test('full and an empty spec render today\'s bytes (no filter)', () => {
-    expect(selectModules({ loadout: 'full' })).toBeNull();
+  test('lean (default) and an empty spec render committed bytes (no filter); full opts into preambleMode full', () => {
+    expect(selectModules({ loadout: 'lean' })).toBeNull();
     expect(selectModules({})).toBeNull();
-    expect(selectModules({ modules: 'full,-section:office-hours/second-opinion,+section:office-hours/second-opinion' })).toBeNull();
+    expect(selectModules({ modules: 'lean,-section:office-hours/second-opinion,+section:office-hours/second-opinion' })).toBeNull();
+    const fullSel = selectModules({ loadout: 'full' })!;
+    expect(fullSel).not.toBeNull();
+    expect(fullSel.name).toBe('full');
+    expect(fullSel.preambleMode).toBe('full');
+    expect(fullSel.excluded.size).toBe(0);
   });
 
   test('an ad-hoc spec records its name, normalized spec and hash', () => {
@@ -122,6 +138,31 @@ describe('selectModules', () => {
     expect(s.spec).toBe('full,-skill:design-shotgun');
     expect(s.specSha256).toMatch(/^[0-9a-f]{64}$/);
     expect(excludedSkillDirs(s)).toEqual(['design-shotgun']);
+  });
+
+  test('legacy section:review/adversarial module id resolves to section:review/edge-case-audit', () => {
+    const legacy = selectModules({ modules: 'full,-section:review/adversarial' })!;
+    const current = selectModules({ modules: 'full,-section:review/edge-case-audit' })!;
+    expect(legacy.spec).toBe('full,-section:review/edge-case-audit');
+    expect(legacy.specSha256).toBe(current.specSha256);
+    expect([...legacy.excluded]).toEqual(['section:review/edge-case-audit']);
+    const custom = structuredClone(manifest);
+    custom.loadouts.custom = { base: 'full', exclude: ['section:review/adversarial'] };
+    expect(validateLoadouts(custom, catalog, CORPUS)).toEqual([]);
+    const legacyPinned = structuredClone(manifest);
+    legacyPinned.pinned = [...legacyPinned.pinned, 'section:review/adversarial'];
+    const pinnedCatalog = moduleCatalog(legacyPinned);
+    expect(validateLoadouts(legacyPinned, pinnedCatalog, CORPUS)).toEqual([]);
+    expect(pinnedCatalog.find(e => e.id === 'section:review/edge-case-audit')?.pinned).toBe(true);
+    legacyPinned.loadouts.drop = { base: 'full', exclude: ['section:review/edge-case-audit'] };
+    expect(validateLoadouts(legacyPinned, pinnedCatalog, CORPUS).join('\n')).toContain('excludes pinned section:review/edge-case-audit');
+    const protoBad = structuredClone(manifest);
+    protoBad.loadouts.bad = { base: 'full', exclude: ['constructor'] };
+    protoBad.pinned = [...protoBad.pinned, 'constructor'];
+    const protoProblems = validateLoadouts(protoBad, catalog, CORPUS).join('\n');
+    expect(protoProblems).toContain('pinned id "constructor" is not a module');
+    expect(protoProblems).toContain('loadouts.bad names "constructor", which is not a module');
+    expect(codeOf(() => selectModules({ modules: 'full,-constructor' }))).toBe('MODULE_UNKNOWN');
   });
 
   test('bad input is refused with a code, never a fallback to full', () => {
@@ -250,8 +291,8 @@ describe('gstack-modules render', () => {
     expect(fs.readFileSync(path.join(foreign, 'notes.txt'), 'utf-8')).toBe('mine');
   });
 
-  test('the full loadout regenerates the committed claude tree byte for byte', async () => {
-    const result = await runGeneration({ host: 'claude', dryRun: true, modules: selectModules({ loadout: 'full' }) });
+  test('the lean default loadout regenerates the committed claude tree byte for byte', async () => {
+    const result = await runGeneration({ host: 'claude', dryRun: true, modules: selectModules({ loadout: 'lean' }) });
     expect(result.diagnostics.filter(d => d.kind === 'stale' || d.kind === 'error')).toEqual([]);
   });
 });
@@ -323,8 +364,11 @@ describe('bin/gstack-modules', () => {
     expect(result.code).toBe(0);
     expect(fs.readFileSync(path.join(out, 'qa/SKILL.md'), 'utf-8')).toContain(`--skill "qa" --model "claude" --loadout 'lite' --loadout-model 'claude-opus-5-5' --full-root '/opt/full'`);
     expect(JSON.parse(fs.readFileSync(path.join(out, LOCK_FILE), 'utf-8'))).toMatchObject({ loadout: 'lite', loadout_model: 'claude-opus-5-5', full_root: '/opt/full' });
+    const fullOut = path.join(tmp, 'cli-bind-full');
+    expect(run('render', '--host', 'claude', '--loadout', 'full', '--bind-model', 'claude-opus-5-5', '--full-root', '/opt/full', '--out-dir', fullOut).code).toBe(0);
+    expect(fs.readFileSync(path.join(fullOut, 'qa/SKILL.md'), 'utf-8')).toContain(`--skill "qa" --model "claude" --loadout 'full' --loadout-model 'claude-opus-5-5' --full-root '/opt/full'`);
     const refused = path.join(tmp, 'cli-bind-refused');
-    for (const args of [['--loadout', 'full', '--bind-model', 'claude-opus-5-5', '--full-root', '/opt/full'], ['--loadout', 'lite', '--bind-model', 'claude-opus-5-5'], ['--loadout', 'lite', '--bind-model', 'a$(id)', '--full-root', '/opt/full'], ['--loadout', 'lite', '--bind-model', 'claude-opus-5-5', '--full-root', 'rel']]) {
+    for (const args of [['--loadout', 'lean', '--bind-model', 'claude-opus-5-5', '--full-root', '/opt/full'], ['--loadout', 'lite', '--bind-model', 'claude-opus-5-5'], ['--loadout', 'lite', '--bind-model', 'a$(id)', '--full-root', '/opt/full'], ['--loadout', 'lite', '--bind-model', 'claude-opus-5-5', '--full-root', 'rel']]) {
       expect(run('render', '--host', 'claude', ...args, '--out-dir', refused)).toMatchObject({ code: 2, stderr: expect.stringContaining('MODULE_SPEC_INVALID') });
     }
     expect(fs.existsSync(refused)).toBe(false);

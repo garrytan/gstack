@@ -1,0 +1,240 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+/**
+ * gstack-breaker — universal GSTACK_DRY_RUN side-effect gate and hard
+ * retry / iteration / spend / deadline circuit breaker (lib/breaker.ts).
+ *
+ * Subcommands:
+ *   init           [--run <id>] [--max-ci-retries <n>] [--max-fix-rounds <n>]
+ *                  [--max-mutations <n>] [--max-spend-usd <n>] [--deadline-epoch <sec>] [--json]
+ *   record         [--run <id>] --kind <ci-retry|fix-round|mutation|spend>
+ *                  [--cost-usd <n>] [--reason <msg>] [--json]
+ *   trip           [--run <id>] [--kind <manual|ci-retry|fix-round|mutation|spend|deadline>]
+ *                  [--reason <msg>] [--json]
+ *   check          [--run <id>] [--action <name>] [--target <target>] [--allow-dry-run] [--json]
+ *   status         [--run <id>] [--json]
+ *   reset          [--run <id>] [--delete] [--json]
+ *   dry-run-guard  --action <name> --target <target> [--reason <msg>] [--no-log] [--json]
+ *                  (alias: check-side-effect)
+ *
+ * Exit codes:
+ *   0  ok / clear
+ *   2  usage or invalid input
+ *   3  BREAKER_TRIPPED (fail-closed until explicit reset)
+ *   78 DRY_RUN_BLOCKED (GSTACK_DRY_RUN=1|true; never mistaken for a succeeded mutation)
+ */
+import {
+  BREAKER_RECORD_KINDS,
+  BREAKER_TRIP_KINDS,
+  BreakerUsageError,
+  EXIT_OK,
+  EXIT_USAGE,
+  checkBreaker,
+  guardSideEffect,
+  initBreaker,
+  recordBreaker,
+  resetBreaker,
+  statusBreaker,
+  tripBreaker,
+  type BreakerRecordKind,
+  type BreakerTripKind,
+} from '../lib/breaker';
+
+const USAGE = [
+  'gstack-breaker — GSTACK_DRY_RUN side-effect gate & hard circuit breaker',
+  '',
+  'Usage:',
+  '  gstack-breaker init [--run <id>] [--max-ci-retries <n>] [--max-fix-rounds <n>] [--max-mutations <n>] [--max-spend-usd <n>] [--deadline-epoch <sec>] [--json]',
+  '  gstack-breaker record [--run <id>] --kind <ci-retry|fix-round|mutation|spend> [--cost-usd <n>] [--reason <msg>] [--json]',
+  '  gstack-breaker trip [--run <id>] [--kind <manual|ci-retry|fix-round|mutation|spend|deadline>] [--reason <msg>] [--json]',
+  '  gstack-breaker check [--run <id>] [--action <name>] [--target <target>] [--allow-dry-run] [--json]',
+  '  gstack-breaker status [--run <id>] [--json]',
+  '  gstack-breaker reset [--run <id>] [--delete] [--json]',
+  '  gstack-breaker dry-run-guard --action <name> --target <target> [--reason <msg>] [--no-log] [--json]',
+  '  gstack-breaker check-side-effect --action <name> --target <target> [--reason <msg>] [--no-log] [--json]',
+  '',
+  'Exit codes:',
+  '  0   ok / allowed / clear',
+  '  2   usage or invalid arguments / invalid GSTACK_DEADLINE_EPOCH',
+  '  3   BREAKER_TRIPPED (persists fail-closed until reset)',
+  '  78  DRY_RUN_BLOCKED (GSTACK_DRY_RUN=1 or true; side effect not executed)',
+].join('\n');
+
+interface ParsedArgs {
+  flags: Map<string, string>;
+  bools: Set<string>;
+}
+
+const VALUE_FLAGS = new Set([
+  '--run',
+  '--max-ci-retries',
+  '--max-fix-rounds',
+  '--max-mutations',
+  '--max-spend-usd',
+  '--deadline-epoch',
+  '--kind',
+  '--cost-usd',
+  '--reason',
+  '--action',
+  '--target',
+]);
+
+const BOOL_FLAGS = new Set(['--json', '--help', '-h', '--allow-dry-run', '--delete', '--no-log']);
+
+function parseFlags(args: string[]): ParsedArgs {
+  const flags = new Map<string, string>();
+  const bools = new Set<string>();
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (BOOL_FLAGS.has(arg)) {
+      bools.add(arg);
+    } else if (VALUE_FLAGS.has(arg)) {
+      const value = args[i + 1];
+      if (value === undefined) throw new BreakerUsageError(`${arg} requires a value`);
+      flags.set(arg, value);
+      i += 1;
+    } else {
+      throw new BreakerUsageError(`Unknown option: ${arg}`);
+    }
+  }
+  return { flags, bools };
+}
+
+function parseIntFlag(raw: string | undefined, name: string): number | undefined {
+  if (raw === undefined) return undefined;
+  if (!/^\d+$/.test(raw.trim())) throw new BreakerUsageError(`${name} must be a non-negative integer, got ${JSON.stringify(raw)}`);
+  const n = Number(raw.trim());
+  if (!Number.isSafeInteger(n)) throw new BreakerUsageError(`${name} is out of safe integer range`);
+  return n;
+}
+
+function parseFloatFlag(raw: string | undefined, name: string): number | undefined {
+  if (raw === undefined) return undefined;
+  if (!/^\d+(?:\.\d+)?$/.test(raw.trim())) throw new BreakerUsageError(`${name} must be a non-negative number, got ${JSON.stringify(raw)}`);
+  const n = Number(raw.trim());
+  if (!Number.isFinite(n)) throw new BreakerUsageError(`${name} must be finite`);
+  return n;
+}
+
+function runIdOf(flags: Map<string, string>): string {
+  if (flags.has('--run')) return flags.get('--run')!;
+  return process.env.GSTACK_BREAKER_RUN || 'default';
+}
+
+function emit(json: boolean, payload: unknown, line: string): void {
+  if (json) process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+  else process.stdout.write(`${line}\n`);
+}
+
+function run(argv: string[]): number {
+  const [cmd, ...rest] = argv;
+  if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') {
+    process.stdout.write(`${USAGE}\n`);
+    return cmd ? EXIT_OK : EXIT_USAGE;
+  }
+  const { flags, bools } = parseFlags(rest);
+  if (bools.has('--help') || bools.has('-h')) {
+    process.stdout.write(`${USAGE}\n`);
+    return EXIT_OK;
+  }
+  const json = bools.has('--json');
+
+  if (cmd === 'init') {
+    const res = initBreaker({
+      runId: runIdOf(flags),
+      maxCiRetries: parseIntFlag(flags.get('--max-ci-retries'), '--max-ci-retries'),
+      maxFixRounds: parseIntFlag(flags.get('--max-fix-rounds'), '--max-fix-rounds'),
+      maxMutations: parseIntFlag(flags.get('--max-mutations'), '--max-mutations'),
+      maxSpendUsd: parseFloatFlag(flags.get('--max-spend-usd'), '--max-spend-usd'),
+      deadlineEpoch: parseIntFlag(flags.get('--deadline-epoch'), '--deadline-epoch'),
+    });
+    emit(json, res, res.line);
+    return res.exitCode;
+  }
+
+  if (cmd === 'record') {
+    const kind = flags.get('--kind');
+    if (!kind || !(BREAKER_RECORD_KINDS as readonly string[]).includes(kind)) {
+      throw new BreakerUsageError(`record requires --kind <${BREAKER_RECORD_KINDS.join('|')}>`);
+    }
+    const res = recordBreaker({
+      runId: runIdOf(flags),
+      kind: kind as BreakerRecordKind,
+      costUsd: parseFloatFlag(flags.get('--cost-usd'), '--cost-usd'),
+      reason: flags.get('--reason'),
+    });
+    emit(json, res, res.line);
+    return res.exitCode;
+  }
+
+  if (cmd === 'trip') {
+    const kind = (flags.get('--kind') ?? 'manual') as Exclude<BreakerTripKind, 'corrupt'>;
+    if (!(BREAKER_TRIP_KINDS as readonly string[]).includes(kind) || (kind as string) === 'corrupt') {
+      throw new BreakerUsageError(`trip --kind must be one of: ${BREAKER_TRIP_KINDS.filter(k => k !== 'corrupt').join('|')}`);
+    }
+    const res = tripBreaker({
+      runId: runIdOf(flags),
+      kind,
+      reason: flags.get('--reason'),
+    });
+    emit(json, res, res.line);
+    return res.exitCode;
+  }
+
+  if (cmd === 'check') {
+    const res = checkBreaker({
+      runId: runIdOf(flags),
+      allowDryRun: bools.has('--allow-dry-run'),
+      action: flags.get('--action'),
+      target: flags.get('--target'),
+    });
+    emit(json, res, res.line);
+    return res.exitCode;
+  }
+
+  if (cmd === 'status') {
+    const res = statusBreaker({ runId: runIdOf(flags) });
+    process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    return res.exitCode;
+  }
+
+  if (cmd === 'reset') {
+    const res = resetBreaker({
+      runId: runIdOf(flags),
+      deleteFile: bools.has('--delete'),
+    });
+    emit(json, res, res.line);
+    return res.exitCode;
+  }
+
+  if (cmd === 'dry-run-guard' || cmd === 'check-side-effect') {
+    const action = flags.get('--action');
+    const target = flags.get('--target');
+    if (!action || !target || action.startsWith('--') || target.startsWith('--')) {
+      throw new BreakerUsageError(`${cmd} requires --action <name> and --target <target>`);
+    }
+    const res = guardSideEffect(action, target, {
+      reason: flags.get('--reason'),
+      recordLog: !bools.has('--no-log'),
+      print: !json,
+    });
+    if (json) {
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    } else if (!res.blocked) {
+      process.stdout.write(`DRY_RUN: clear action=${res.action} target=${res.target}\n`);
+    }
+    return res.exitCode;
+  }
+
+  throw new BreakerUsageError(`Unknown command: ${cmd}`);
+}
+
+try {
+  process.exitCode = run(process.argv.slice(2));
+} catch (error) {
+  if (error instanceof BreakerUsageError) {
+    process.stderr.write(`gstack-breaker: ${error.message}\n`);
+    process.exitCode = error.exitCode;
+  } else {
+    throw error;
+  }
+}

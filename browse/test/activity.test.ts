@@ -60,6 +60,12 @@ describe('emitActivity', () => {
     expect(entry.result!.length).toBeLessThanOrEqual(203); // 200 + "..."
   });
 
+  it('truncates long errors', () => {
+    const longError = 'e'.repeat(2000);
+    const entry = emitActivity({ type: 'command_end', command: 'network', status: 'error', error: longError });
+    expect(entry.error!.length).toBeLessThanOrEqual(503); // 500 + "..."
+  });
+
   it('applies privacy filtering', () => {
     const entry = emitActivity({ type: 'command_start', command: 'type', args: ['my secret password'] });
     expect(entry.args).toEqual(['[REDACTED]']);

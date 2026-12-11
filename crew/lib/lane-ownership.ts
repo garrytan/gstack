@@ -8,7 +8,7 @@
  * resolved is reported (`LANE_REF_UNAVAILABLE`), never assumed clear. Planned
  * paths may be globs (`lib/**`); `*` and `**` are the only wildcards.
  */
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from '../../lib/spawn-sync';
 import { usableBase } from '../../lib/default-base';
 const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ');
 import { globToRegExp } from '../../lib/ship-policy';

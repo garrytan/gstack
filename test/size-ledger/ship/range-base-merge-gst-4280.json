@@ -1,0 +1,4 @@
+{
+  "bytes": 238,
+  "why": "GST-4280: round 2 after a merge of the base branch reads from the merge base (RANGE_BASE_MOVED)"
+}

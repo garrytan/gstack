@@ -1,0 +1,179 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+/**
+ * gstack-receipt-count — count public GitHub PRs carrying verified, head-bound
+ * "Shipped with gstack" receipts and optionally write a shields.io endpoint JSON.
+ */
+import { EXIT } from '../lib/headless-artifacts';
+import {
+  countPublicReceipts,
+  DEFAULT_API_BASE_URL,
+  DEFAULT_MAX_PAGES,
+  DEFAULT_MAX_PR_CHECKS,
+  DEFAULT_SELF_LIMIT,
+  DEFAULT_SELF_REPO,
+  ReceiptCountError,
+  renderReceiptCountSummary,
+  type CountPublicReceiptsOptions,
+  type CountStateFilter,
+} from '../lib/receipt-count';
+import { spawnSync } from '../lib/spawn-sync';
+
+const HELP = [
+  'gstack-receipt-count — count public GitHub PRs with verified, head-bound gstack receipts',
+  '',
+  'Usage:',
+  '  gstack-receipt-count [options]',
+  '',
+  'Options:',
+  '  --json                       Print structured JSON report to stdout',
+  '  --badge-out <path>           Write shields.io endpoint JSON to <path>',
+  '  --repo <owner/repo>          Restrict count to a single public repository',
+  '  --verify-self                Compare GitHub Search vs direct PR census on --self-repo;',
+  '                               fall back to scope="repo-only" if search undercounts by >10%',
+  `  --self-repo <owner/repo>     Repository for --verify-self census (default: ${DEFAULT_SELF_REPO})`,
+  `  --self-limit <n>             Max recent merged PRs for self-census (default: ${DEFAULT_SELF_LIMIT}, max: 500)`,
+  '  --state <merged|open|all>    PR state filter (default: merged; closed-unmerged always excluded)',
+  `  --max-pages <n>              Max Search API pages of 100 items (default: ${DEFAULT_MAX_PAGES}, max: 10)`,
+  `  --max-pr-checks <n>          Max PR detail fetches for head verification (default: ${DEFAULT_MAX_PR_CHECKS})`,
+  '  --allow-truncated            Keep partial count if pagination cap is hit (marked truncated=true)',
+  '  --dry-run                    Run count and print output without writing --badge-out',
+  '  --no-token                   Query public GitHub API without authentication',
+  '  -h, --help                   Show this help text',
+  '',
+  'Environment:',
+  '  GITHUB_TOKEN / GH_TOKEN      Optional GitHub token for higher public API rate limits',
+  `  GITHUB_API_URL               GitHub REST API base URL (default: ${DEFAULT_API_BASE_URL})`,
+  '',
+  'Exit codes:',
+  '  0  ok',
+  '  1  API, rate-limit, network, incomplete/truncated result, or write error',
+  '  2  invalid usage or arguments',
+].join('\n');
+
+interface ParsedArgs {
+  help: boolean;
+  json: boolean;
+  noToken: boolean;
+  options: CountPublicReceiptsOptions;
+}
+
+function parseIntFlag(flagName: string, raw: string | undefined): number {
+  if (raw === undefined || !/^\d+$/.test(raw)) {
+    throw new ReceiptCountError('RECEIPT_COUNT_USAGE', `${flagName} requires a non-negative integer`, {
+      fix: `pass a numeric value after ${flagName}`,
+    });
+  }
+  return Number.parseInt(raw, 10);
+}
+
+function requireValue(flagName: string, raw: string | undefined): string {
+  if (!raw || raw.startsWith('--')) {
+    throw new ReceiptCountError('RECEIPT_COUNT_USAGE', `${flagName} requires a value`, {
+      fix: `provide a value immediately after ${flagName}`,
+    });
+  }
+  return raw;
+}
+
+function parseArgs(argv: readonly string[]): ParsedArgs {
+  let help = false;
+  let json = false;
+  let noToken = false;
+  const options: CountPublicReceiptsOptions = {};
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === '-h' || arg === '--help') help = true;
+    else if (arg === '--json') json = true;
+    else if (arg === '--dry-run') options.dryRun = true;
+    else if (arg === '--verify-self') options.verifySelf = true;
+    else if (arg === '--allow-truncated') options.allowTruncated = true;
+    else if (arg === '--no-token') noToken = true;
+    else if (arg === '--badge-out') options.badgeOut = requireValue('--badge-out', argv[++i]);
+    else if (arg === '--repo') options.repo = requireValue('--repo', argv[++i]);
+    else if (arg === '--self-repo') options.selfRepo = requireValue('--self-repo', argv[++i]);
+    else if (arg === '--self-limit') options.selfLimit = parseIntFlag('--self-limit', argv[++i]);
+    else if (arg === '--max-pages') options.maxPages = parseIntFlag('--max-pages', argv[++i]);
+    else if (arg === '--max-pr-checks') options.maxPrChecks = parseIntFlag('--max-pr-checks', argv[++i]);
+    else if (arg === '--state') {
+      const value = requireValue('--state', argv[++i]);
+      if (value !== 'merged' && value !== 'open' && value !== 'all') {
+        throw new ReceiptCountError('RECEIPT_COUNT_USAGE', `invalid --state "${value}"`, { fix: 'pass merged, open, or all' });
+      }
+      options.state = value as CountStateFilter;
+    } else {
+      throw new ReceiptCountError('RECEIPT_COUNT_USAGE', `unknown argument "${arg}"`, {
+        fix: 'run gstack-receipt-count --help to see supported flags',
+      });
+    }
+  }
+  return { help, json, noToken, options };
+}
+
+function resolveGitHubToken(noToken: boolean, apiBaseUrl: string): string | undefined {
+  if (noToken) return undefined;
+  const fromEnv = (process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '').trim();
+  if (fromEnv) return fromEnv;
+  if (apiBaseUrl.replace(/\/+$/, '') !== DEFAULT_API_BASE_URL) return undefined;
+  const probe = spawnSync('gh', ['auth', 'token', '--hostname', 'github.com'], {
+    encoding: 'utf8',
+    timeout: 5_000,
+    maxBuffer: 64 * 1024,
+  });
+  if (probe.status === 0 && typeof probe.stdout === 'string') {
+    const token = probe.stdout.trim();
+    if (token) return token;
+  }
+  return undefined;
+}
+
+async function main(argv: readonly string[]): Promise<number> {
+  let json = argv.includes('--json');
+  try {
+    const parsed = parseArgs(argv);
+    json = parsed.json;
+    if (parsed.help) {
+      process.stdout.write(HELP + '\n');
+      return EXIT.ok;
+    }
+    const apiBaseUrl = (process.env.GITHUB_API_URL || DEFAULT_API_BASE_URL).trim();
+    const token = resolveGitHubToken(parsed.noToken, apiBaseUrl);
+    const report = await countPublicReceipts({ ...parsed.options, apiBaseUrl, token });
+    process.stdout.write(parsed.json ? JSON.stringify(report, null, 2) + '\n' : renderReceiptCountSummary(report));
+    return EXIT.ok;
+  } catch (err) {
+    if (err instanceof ReceiptCountError) {
+      process.stderr.write(err.formatLine('gstack-receipt-count') + '\n');
+      if (json) {
+        process.stdout.write(
+          JSON.stringify(
+            {
+              ok: false,
+              code: err.code,
+              message: err.message,
+              fix: err.fix,
+              ...(err.status !== undefined ? { status: err.status } : {}),
+              ...(err.retryAfterSeconds !== undefined ? { retry_after_seconds: err.retryAfterSeconds } : {}),
+            },
+            null,
+            2,
+          ) + '\n',
+        );
+      }
+      return err.exitCode;
+    }
+    const message = err instanceof Error ? err.message : String(err);
+    const wrapped = new ReceiptCountError('RECEIPT_COUNT_API_ERROR', message, {
+      fix: 'rerun with --json or inspect stderr for details',
+    });
+    process.stderr.write(wrapped.formatLine('gstack-receipt-count') + '\n');
+    if (json) {
+      process.stdout.write(
+        JSON.stringify({ ok: false, code: wrapped.code, message: wrapped.message, fix: wrapped.fix }, null, 2) + '\n',
+      );
+    }
+    return EXIT.fail;
+  }
+}
+
+process.exit(await main(process.argv.slice(2)));

@@ -14,6 +14,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { verdictProblem } from '../lib/install-verdict';
+import { newestModel } from '../lib/model-families';
 
 const REPO = path.resolve(import.meta.dir, '..');
 const BUN_DEFAULT = fs.readFileSync(path.join(REPO, 'bin/gstack-bun-version.sh'), 'utf8').match(/^GSTACK_BUN_DEFAULT="([^"]+)"$/m)![1];
@@ -50,13 +51,13 @@ function fixture(opts: { bun?: string; jq?: boolean } = {}) {
   const log = path.join(base, 'calls.log');
   fs.mkdirSync(home, { recursive: true });
   fs.mkdirSync(stub, { recursive: true });
-  for (const rel of ['bin/gstack-capy-install', 'bin/gstack-bun-version.sh', 'bin/gstack-claude-root.sh', 'bin/gstack-doctor-components.sh', 'bin/gstack-install-verdict.sh', 'bin/gstack-node-runtime.sh']) {
+  for (const rel of ['bin/gstack-capy-install', 'bin/gstack-bun-version.sh', 'bin/gstack-claude-root.sh', 'bin/gstack-doctor-components.sh', 'bin/gstack-install-verdict.sh', 'bin/gstack-node-runtime.sh', 'lib/model-families.ts']) {
     fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
     fs.copyFileSync(path.join(REPO, rel), path.join(root, rel));
     fs.chmodSync(path.join(root, rel), fs.statSync(path.join(REPO, rel)).mode);
   }
   write(path.join(root, 'VERSION'), '1.2.3\n');
-  script(path.join(root, 'setup'), ['echo "setup $*" >> "$CAPY_LOG"', 'echo "gstack ready ($2)"', 'echo "env GSTACK_SKIP_PLAYWRIGHT=${GSTACK_SKIP_PLAYWRIGHT:-} GSTACK_SKIP_FONTS=${GSTACK_SKIP_FONTS:-} bun=$(bun --version)" >> "$CAPY_LOG"', 'exit "${STUB_SETUP_EXIT:-0}"']);
+  script(path.join(root, 'setup'), ['# supports --pack', 'echo "setup $*" >> "$CAPY_LOG"', 'echo "gstack ready ($2)"', 'echo "env GSTACK_SKIP_PLAYWRIGHT=${GSTACK_SKIP_PLAYWRIGHT:-} GSTACK_SKIP_FONTS=${GSTACK_SKIP_FONTS:-} bun=$(bun --version)" >> "$CAPY_LOG"', 'exit "${STUB_SETUP_EXIT:-0}"']);
   script(path.join(root, 'bin/gstack-doctor'), [
     'echo "doctor $* GSTACK_EPHEMERAL=${GSTACK_EPHEMERAL:-}" >> "$CAPY_LOG"', 'echo "doctor-cwd $(pwd -P)" >> "$CAPY_LOG"', 'echo "doctor-node $(node --version 2>/dev/null)" >> "$CAPY_LOG"',
     'echo "required: ${STUB_REQUIRED:-claude codex patch}"', 'echo "PASS claude ok"', 'echo "SKIP browser (lazy)"', '[ -n "${STUB_PINS_SKIP:-}" ] && echo "SKIP pins ($STUB_PINS_SKIP)"', '[ -n "${STUB_DOCTOR_EXTRA:-}" ] && echo "$STUB_DOCTOR_EXTRA"',
@@ -101,8 +102,8 @@ describe('gstack-capy-install', () => {
     const r = run(f);
     expect(r.status, r.stdout + r.stderr).toBe(0);
     expect(f.calls().filter(l => l.startsWith('setup '))).toEqual([
-      'setup --host claude --no-prefix --no-browser',
-      'setup --host codex --model gpt-6-astra --no-browser',
+      'setup --host claude --no-prefix --pack full --no-browser',
+      `setup --host codex --pack full --model ${newestModel('astra')} --no-browser`,
     ]);
     expect(f.calls().filter(l => l.startsWith('env '))).toEqual(Array(2).fill('env GSTACK_SKIP_PLAYWRIGHT= GSTACK_SKIP_FONTS= bun=1.4.2'));
     expect(f.calls().some(l => l.startsWith('browser-ensure'))).toBe(false);
@@ -115,6 +116,30 @@ describe('gstack-capy-install', () => {
     expect(r.stdout).toContain('reusing');
     expect(r.stdout).not.toContain('cloning');
     expect(f.calls().some(l => l.startsWith('curl '))).toBe(false);
+  });
+
+  test('the Codex setup model comes from the astra row of lib/model-families.ts, also under a relative --root; a checkout without the registry keeps setup\'s default; an unreadable registry fails setup before either host runs', () => {
+    const f = fixture();
+    const registry = path.join(f.root, 'lib/model-families.ts');
+    fs.writeFileSync(registry, fs.readFileSync(registry, 'utf8').replace(`model: '${newestModel('astra')}'`, "model: 'gpt-9.9-astra'"));
+    const r = run(f);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(f.calls().filter(l => l.startsWith('setup '))).toEqual(['setup --host claude --no-prefix --pack full --no-browser', 'setup --host codex --pack full --model gpt-9.9-astra --no-browser']);
+    const rel = fixture();
+    const relative = run(rel, ['--root', 'gstack'], {}, rel.base);
+    expect(relative.status, relative.stdout + relative.stderr).toBe(0);
+    expect(rel.calls().filter(l => l.startsWith('setup '))).toEqual(['setup --host claude --no-prefix --pack full --no-browser', `setup --host codex --pack full --model ${newestModel('astra')} --no-browser`]);
+    const old = fixture();
+    fs.rmSync(path.join(old.root, 'lib/model-families.ts'));
+    const pre = run(old);
+    expect(pre.status, pre.stdout + pre.stderr).toBe(0);
+    expect(old.calls().filter(l => l.startsWith('setup '))).toEqual(['setup --host claude --no-prefix --pack full --no-browser', 'setup --host codex --pack full --no-browser']);
+    const g = fixture();
+    fs.writeFileSync(path.join(g.root, 'lib/model-families.ts'), 'export const MODEL_FAMILIES = [];\n');
+    const bad = run(g);
+    expect(bad.status).toBe(1);
+    expect(g.calls().filter(l => l.startsWith('setup '))).toEqual([]);
+    expect(lastLine(bad.stdout)).toStartWith(`gstack: fail setup — could not read the astra model from `);
   });
 
   // Integration item 7: setup runs once per host, so each run ends with its
@@ -132,7 +157,7 @@ describe('gstack-capy-install', () => {
     const f = fixture();
     const r = run(f, ['--for', 'qa', '--with-browser']);
     expect(r.status, r.stdout + r.stderr).toBe(0);
-    expect(f.calls().filter(l => l.startsWith('setup '))).toEqual(['setup --host claude --no-prefix', 'setup --host codex --model gpt-6-astra']);
+    expect(f.calls().filter(l => l.startsWith('setup '))).toEqual(['setup --host claude --no-prefix --pack full', `setup --host codex --pack full --model ${newestModel('astra')}`]);
     expect(f.calls().filter(l => l.startsWith('browser-ensure'))).toEqual(['browser-ensure ']);
     expect(f.calls().filter(l => l.startsWith('doctor '))).toEqual(['doctor --check --for qa GSTACK_EPHEMERAL=1']);
     expect(r.stdout).toMatch(/browser bootstrap: \d+s/);
@@ -142,6 +167,39 @@ describe('gstack-capy-install', () => {
     expect(req.status).toBe(0);
     expect(g.calls().filter(l => l.startsWith('doctor '))).toEqual(['doctor --check --require claude,codex,patch,browse-bundle,browser GSTACK_EPHEMERAL=1']);
   });
+
+  // Value: protects=/gstack-ship's own name certifies the ship workflow from the checkout's installer, which every bootstrapper
+  //   revision hands over to; fails_when=the installer passes gstack-ship to the doctor, which refuses it as an unknown skill;
+  //   seam=bin/gstack-capy-install --for parsing
+  test('--for gstack-ship is --for ship: the doctor checks ship', () => {
+    const f = fixture();
+    const r = run(f, ['--for', 'gstack-ship']);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(f.calls().filter(l => l.startsWith('doctor '))).toEqual(['doctor --check --for ship GSTACK_EPHEMERAL=1']);
+  });
+
+  // Value: protects=older cached wrappers passing --for first-use or --for gstack-first-use directly to
+  //   bin/gstack-capy-install certify the review-voice profile without hitting unknown-skill errors;
+  //   fails_when=bin/gstack-capy-install passes first-use or gstack-first-use unmapped to gstack-doctor;
+  //   seam=bin/gstack-capy-install --for/--only parsing
+  test('--for first-use and --for gstack-first-use map to --for review-voice (install and --check)', () => {
+    for (const flag of ['--for', '--only'] as const) {
+      for (const alias of ['first-use', 'gstack-first-use'] as const) {
+        const f = fixture();
+        const r = run(f, [flag, alias]);
+        expect(r.status, flag + ' ' + alias + ': ' + r.stdout + r.stderr).toBe(0);
+        expect(r.stdout).toContain('review-voice: no ./setup and no host profiles');
+        expect(f.calls().filter(l => l.startsWith('setup '))).toEqual([]);
+        expect(f.calls().filter(l => l.startsWith('doctor '))).toEqual(['doctor --check --for review-voice GSTACK_EPHEMERAL=1']);
+        const check = run(f, ['--check', flag, alias]);
+        expect(check.status, '--check ' + flag + ' ' + alias + ': ' + check.stdout + check.stderr).toBe(0);
+        expect(f.calls().filter(l => l.startsWith('doctor '))).toEqual([
+          'doctor --check --for review-voice GSTACK_EPHEMERAL=1',
+          'doctor --check --for review-voice GSTACK_EPHEMERAL=1',
+        ]);
+      }
+    }
+  }, 30_000);
 
   test('a FAIL from the doctor is exit 1 with its trailer last and no launch file; usage errors exit 2', () => {
     const f = fixture();
@@ -626,7 +684,7 @@ describe('gstack-capy-install: launch PATH, Bun reuse, CI pins, setup skip, verd
       'case "$model" in',
       '  claude-opus-5-5) mkdir -p "$HOME/lite-0123456789ab"; echo "LOADOUT: lite model=claude-opus-5-5 source=model-flag digest=0123456789ab reused=no"; echo "SKILL_ROOT: $HOME/lite-0123456789ab" ;;',
       '  broken) echo "boom" >&2; exit 1 ;;',
-      '  *) echo "LOADOUT: full model=none source=model-flag reason=unmapped"; echo "SKILL_ROOT: $full" ;;',
+      '  *) echo "LOADOUT: lean model=none source=model-flag reason=unmapped"; echo "SKILL_ROOT: $full" ;;',
       'esac',
     ]);
     const launchOf = (out: string) => out.match(/^GSTACK_LAUNCH_FILE: (.+)$/m)![1];
@@ -645,10 +703,11 @@ describe('gstack-capy-install: launch PATH, Bun reuse, CI pins, setup skip, verd
 
     const sonnet = run(f, ['--for', 'ship', '--model', 'claude-sonnet-5-5']);
     expect(sonnet.status).toBe(0);
-    expect(sonnet.stdout).toContain(`LOADOUT: full model=none source=model-flag reason=unmapped\nSKILL_ROOT: ${f.home}/.claude/skills\n`);
+    expect(sonnet.stdout).toContain(`LOADOUT: lean model=none source=model-flag reason=unmapped\nSKILL_ROOT: ${f.home}/.claude/skills\n`);
+    expect(sonnet.stdout).not.toContain('LOADOUT_FALLBACK');
     expect(launchOf(sonnet.stdout)).toBe(base);
     const broken = run(f, ['--for', 'ship', '--model', 'broken']);
-    expect(broken.stdout).toContain(`LOADOUT_FALLBACK: boom; serving full (docs/troubleshooting.md#loadout-fallback)\nLOADOUT: full model=none source=model-flag reason=render-failed\nSKILL_ROOT: ${f.home}/.claude/skills\n`);
+    expect(broken.stdout).toContain(`LOADOUT_FALLBACK: boom; serving lean (docs/troubleshooting.md#loadout-fallback)\nLOADOUT: lean model=none source=model-flag reason=render-failed\nSKILL_ROOT: ${f.home}/.claude/skills\n`);
     expect(launchOf(broken.stdout)).toBe(base);
     const plain = run(f, ['--for', 'ship']);
     expect(plain.stdout).not.toMatch(/^(LOADOUT|SKILL_ROOT):/m);
@@ -668,7 +727,7 @@ describe('gstack-capy-install: launch PATH, Bun reuse, CI pins, setup skip, verd
       'model="${GSTACK_MODEL:-}" full=""; while [ $# -gt 0 ]; do case "$1" in --model) model="$2"; shift ;; --full-root) full="$2"; shift ;; esac; shift; done',
       'case "$model" in',
       '  claude-opus-5-5) mkdir -p "$HOME/lite-0123456789ab"; echo "LOADOUT: lite model=claude-opus-5-5 source=model-flag digest=0123456789ab reused=no"; echo "SKILL_ROOT: $HOME/lite-0123456789ab" ;;',
-      '  *) echo "LOADOUT: full model=none source=GSTACK_MODEL reason=unmapped"; echo "SKILL_ROOT: $full" ;;',
+      '  *) echo "LOADOUT: lean model=none source=GSTACK_MODEL reason=unmapped"; echo "SKILL_ROOT: $full" ;;',
       'esac',
     ]);
     script(path.join(f.root, 'bin/gstack-models'), [
@@ -705,7 +764,7 @@ describe('gstack-capy-install: launch PATH, Bun reuse, CI pins, setup skip, verd
 
     const bad = run(f, ['--for', 'ship'], { GSTACK_PREFERENCES_FILE: prefs, FAKE_BAD_MODEL: 'gpt-6.1-sol' });
     expect(bad.status, bad.stdout + bad.stderr).toBe(0);
-    expect(bad.stdout).toContain('LOADOUT_FALLBACK: agent_model unreadable: agent: agent_model gpt-6.1-sol is not a model; serving full (docs/troubleshooting.md#loadout-fallback)\n');
+    expect(bad.stdout).toContain('LOADOUT_FALLBACK: agent_model unreadable: agent: agent_model gpt-6.1-sol is not a model; serving lean (docs/troubleshooting.md#loadout-fallback)\n');
     expect(bad.stdout).not.toMatch(/^(LOADOUT|SKILL_ROOT):/m);
     expect(launchOf(bad.stdout)).toBe(verdicts(f)[0].replace(/\.json$/, '.env'));
     expect(f.calls().filter(l => l.startsWith('modules ')).length).toBe(modulesBefore);
@@ -713,7 +772,8 @@ describe('gstack-capy-install: launch PATH, Bun reuse, CI pins, setup skip, verd
     const env = run(f, ['--for', 'ship'], { GSTACK_PREFERENCES_FILE: prefs, GSTACK_MODEL: 'claude-sonnet-5-5' });
     expect(env.status, env.stdout + env.stderr).toBe(0);
     expect(f.calls().filter(l => l.startsWith('modules ')).at(-1)).toBe(`modules install --full-root ${f.home}/.claude/skills`);
-    expect(env.stdout).toContain('LOADOUT: full model=none source=GSTACK_MODEL reason=unmapped\n');
+    expect(env.stdout).toContain('LOADOUT: lean model=none source=GSTACK_MODEL reason=unmapped\n');
+    expect(env.stdout).not.toContain('LOADOUT_FALLBACK');
 
     write(prefs, 'agent_model: host\n');
     const host = run(f, ['--for', 'ship'], { GSTACK_PREFERENCES_FILE: prefs });
@@ -1445,6 +1505,17 @@ describe.skipIf(process.platform !== 'linux')('gstack-capy-install: the project 
     const calls = f.calls().filter(l => l.startsWith('curl ')).length;
     expect(run(f, ['--for', 'review'], { STUB_CURL_DIR: dist }, project).status).toBe(0);
     expect(f.calls().filter(l => l.startsWith('curl ')).length).toBe(calls);
+  });
+
+  test('omits --pack full when the checked-out ./setup predates --pack support', () => {
+    const f = fixture();
+    script(path.join(f.root, 'setup'), ['echo "setup $*" >> "$CAPY_LOG"', 'echo "gstack ready ($2)"', 'exit 0']);
+    const r = run(f);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(f.calls().filter(l => l.startsWith('setup '))).toEqual([
+      'setup --host claude --no-prefix --no-browser',
+      `setup --host codex --model ${newestModel('astra')} --no-browser`,
+    ]);
   });
 });
 

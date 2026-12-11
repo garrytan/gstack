@@ -276,6 +276,7 @@ export function runBoundedChromiumReinstall(
           try { child.kill('SIGKILL'); } catch { /* already gone */ }
         }
       }
+      child.stderr?.destroy();
       resolve({ ok: false, reason: 'timeout' });
     }, timeoutMs);
     child.on('error', (err) => {
@@ -284,7 +285,7 @@ export function runBoundedChromiumReinstall(
       clearTimeout(timer);
       resolve({ ok: false, reason: `spawn-error: ${err.message}` });
     });
-    child.on('exit', (code) => {
+    child.on('close', (code) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);

@@ -1,18 +1,20 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null
 // gstack-inventory — every gstack part, its load per run and its evidence (ETHOS.md: 9. Earn Its Place). Logic: lib/inventory.ts.
 import { spawnSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { buildInventory, checkInventory, DOC_PATH, installReason, LEDGER_PATH, renderInventory } from "../lib/inventory";
+import { buildInventory, checkInventory, docsProblems, DOC_PATH, installReason, LEDGER_PATH, renderInventory, renderSkillsEvidence, SKILLS_DOC } from "../lib/inventory";
 
 const USAGE = `Usage: gstack-inventory [--root <gstack checkout>] [--check | --json]
        gstack-inventory --help
 
-Joins the evidence ledger (${LEDGER_PATH}) with gstack-context-bill's sizes and writes ${DOC_PATH}:
+Joins the evidence ledger (${LEDGER_PATH}) with gstack-context-bill's sizes and writes ${DOC_PATH}
 parts ranked by load per run, each part's evidence status, a "measure next" order (largest untested
-first), shared-part sizes, paid dispatches per run for /ship and /autoplan, and the key list.
+first), shared-part sizes, paid dispatches per run for /ship and /autoplan, and the key list), and
+sets the Evidence column of ${SKILLS_DOC}'s skill table.
 --check validates the ledger (every key has one row; each row has its status's fields), the quoted
-dispatch sources and the shared-part files, and writes nothing. --json prints the inventory.
+dispatch sources and the shared-part files, checks that both docs still match the ledger, and
+writes nothing. --json prints the inventory.
 The root defaults to the git repo you run it in; it never writes into a gstack install.
 Exit 0 when clean; 1 with one "<key>: <problem> (<CODE>)" line per problem; 2 on a bad argument.`;
 
@@ -36,8 +38,9 @@ const report = (problems: { key: string; code: string; message: string }[]) => {
 };
 if (args.includes("--check")) {
   const checked = checkInventory(root);
-  report(checked.problems);
-  if (checked.problems.length) process.exit(1);
+  const problems = [...checked.problems, ...(checked.ledger && !checked.problems.length ? docsProblems(root, checked.ledger, checked.keys) : [])];
+  report(problems);
+  if (problems.length) process.exit(1);
   console.log(`INVENTORY: ok keys=${checked.keys.length} ledger=${LEDGER_PATH} dispatch_sources=${checked.dispatches.length}`);
   process.exit(0);
 }
@@ -51,4 +54,7 @@ if (installed) {
   process.exit(2);
 }
 writeFileSync(join(root, DOC_PATH), renderInventory(inv));
-console.log(`INVENTORY: wrote ${DOC_PATH} keys=${inv.keys.length} commit=${inv.commit}`);
+const skillsFile = join(root, SKILLS_DOC);
+const ledger = checkInventory(root).ledger;
+if (ledger && existsSync(skillsFile)) writeFileSync(skillsFile, renderSkillsEvidence(readFileSync(skillsFile, "utf8"), ledger.parts));
+console.log(`INVENTORY: wrote ${DOC_PATH} and ${SKILLS_DOC} keys=${inv.keys.length} commit=${inv.commit}`);

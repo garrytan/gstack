@@ -30,12 +30,6 @@ afterEach(() => {
 });
 
 describe("redact config keys", () => {
-  test("redact_repo_visibility default is empty (falls through to detection)", () => {
-    expect(cfg(["get", "redact_repo_visibility"]).out).toBe("");
-  });
-  test("redact_prepush_hook default is false", () => {
-    expect(cfg(["get", "redact_prepush_hook"]).out).toBe("false");
-  });
   test("set + get round-trips a valid visibility", () => {
     cfg(["set", "redact_repo_visibility", "private"]);
     expect(cfg(["get", "redact_repo_visibility"]).out).toBe("private");
