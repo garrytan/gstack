@@ -2,6 +2,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { resolveClaudeCommand } from '../lib/claude-bin';
+import { isOfflineEnv } from '../lib/default-base';
 import { classifyScopePaths } from '../lib/diff-scope';
 import { outsideConsent } from '../lib/outside-consent';
 import {
@@ -456,12 +457,20 @@ function runPreflight(args: string[]): void {
       process.stdout.write('CODEX_MODE: under_current_harness\n');
       return;
     }
+    if (isOfflineEnv(env)) {
+      process.stdout.write('CODEX_MODE: offline\n');
+      return;
+    }
     const resolved = resolveClaudeCommand(env);
     process.stdout.write(resolved && isExecutableCommand(resolved.command) ? 'CODEX_MODE: ready\n' : 'CODEX_MODE: not_installed\n');
     return;
   }
   if (Boolean(env.CODEX_THREAD_ID) || Boolean(env.CODEX_SANDBOX) || env.GSTACK_ACTIVE_HOST === 'codex') {
     process.stdout.write('CODEX_MODE: under_codex\n');
+    return;
+  }
+  if (isOfflineEnv(env)) {
+    process.stdout.write('CODEX_MODE: offline\n');
     return;
   }
   if (!Bun.which('codex')) {

@@ -1,0 +1,4 @@
+{
+  "bytes": 1271,
+  "why": "Check GSTACK_NO_VOICE/CODEX_MODE=disabled before GSTACK_OFFLINE in ship outside-voice preflights"
+}

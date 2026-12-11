@@ -1,9 +1,9 @@
 ---
 name: careful
 version: 0.1.0
-description: "Safety guardrails for destructive commands. Use for: be careful, warn before destructive, safety mode. (gstack)"
+description: "Safety guardrails for destructive commands (not for general coding cautions). Use for: careful mode, warn before destructive, safety mode. (gstack)"
 triggers:
-  - be careful
+  - careful mode
   - warn before destructive
   - safety mode
 allowed-tools:
@@ -27,9 +27,8 @@ hooks:
 
 # /careful — Destructive Command Guardrails
 
-Safety mode is now **active**. Every Bash and PowerShell command will be checked
-for destructive patterns before running. If a destructive command is detected, you'll be warned
-and can choose to proceed or cancel.
+Safety mode is **active**. Every Bash and PowerShell command is checked for
+destructive patterns before running; you can proceed or cancel any warning.
 
 ```bash
 GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"

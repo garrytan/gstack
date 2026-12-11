@@ -169,11 +169,11 @@ describe('shared-code skill distribution', () => {
     }
   });
 
-  // 82 approved bytes, plus 36 for the when-to-use clause every Claude catalog entry gained in GST-2774 and the YAML quotes it needs.
-  test('standalone catalog entry adds exactly the approved 118 bytes', () => {
+  // Concise report-only description with duplicated-utility scope + when-to-use clause, well under the 160-char and 260-byte catalog caps.
+  test('standalone catalog entry stays exact and within catalog budget', () => {
     const skill = readFileSync(join(output, 'deslop-shared-libs/SKILL.md'), 'utf8');
     const description = skill.match(/^description: (.+)$/m)?.[1];
-    expect(description).toBe('"Find worthwhile shared-code extractions in recent work. Use for: find code worth sharing. (gstack)"');
-    expect(Buffer.byteLength('deslop-shared-libs') + Buffer.byteLength(description!)).toBe(118);
+    expect(description).toBe('"Find duplicated utilities and deduplicate shared code in recent work (report-only). Use for: find code worth sharing. (gstack)"');
+    expect(Buffer.byteLength('deslop-shared-libs') + Buffer.byteLength(description!)).toBe(146);
   });
 });

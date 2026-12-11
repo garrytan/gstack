@@ -14,25 +14,25 @@
       "id": "full-workflow",
       "file": "full-workflow.md",
       "title": "Interactive workflow",
-      "trigger": "interactive Step 3–5.8"
+      "trigger": "full workflow"
     },
     {
       "id": "review-army",
       "file": "review-army.md",
       "title": "Review Army",
-      "trigger": "Step 4.5 Review Army"
+      "trigger": "4.5 Review Army"
     },
     {
       "id": "edge-case-audit",
       "file": "edge-case-audit.md",
       "title": "Edge-case audit",
-      "trigger": "Step 4.8 edge-case audit"
+      "trigger": "4.8 edge-case"
     },
     {
       "id": "shared-code-reuse",
       "file": "shared-code-reuse.md",
       "title": "Shared-code skip reuse",
-      "trigger": "Step 5.0 skip reuse"
+      "trigger": "5.0 skip reuse"
     }
   ]
 }

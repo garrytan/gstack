@@ -81,7 +81,7 @@ test('CEO and Eng describe the actual disabled route and completion validator', 
       if (skillName === 'plan-eng-review') {
         const routing = output.slice(output.indexOf('**Outcome routing:**'), output.indexOf('**Disabled is a terminal branch'));
         expect(routing).toMatch(/\| Disabled \|[^\n]*No prompt, outside process or native replacement\./);
-        expect(routing).toMatch(/\| Any other mode \(`not_installed`, `under_current_harness`\) \|[^\n]*Native fallback\./);
+        expect(routing).toMatch(/\| Any other mode \(`not_installed`, `offline`, `under_current_harness`\) \|[^\n]*Native fallback\./);
         expect(routing).toMatch(/\| Outside execution or output validation fails \|[^\n]*finish termination, then use Native fallback\./);
         expect(routing).toMatch(/\| Native fallback unavailable or fails \|[^\n]*No clean-review credit\./);
         const fallback = output.slice(output.indexOf('**Native fallback'), output.indexOf('Dispatch via the Agent tool'));
@@ -127,7 +127,7 @@ test('plan-review and doc-review run headers admit only the CODEX_MODE values th
       const ctx: TemplateContext = { host: host.name, skillName, tmplPath: `${skillName}/SKILL.md.tmpl`, paths: HOST_PATHS[host.name] };
       const output = generateCodexPlanReview(ctx);
       const where = `${host.name} ${skillName}`;
-      expect(fenceModes(output), where).toEqual(['disabled', 'not_installed', 'ready', 'under_current_harness']);
+      expect(fenceModes(output), where).toEqual(['disabled', 'not_installed', 'offline', 'ready', 'under_current_harness']);
       expect(headers(output), where).toEqual([`**If \`CODEX_MODE: ready\` — run ${outsideVoiceFor(ctx).label}:**`]);
       const run = output.slice(output.indexOf(headers(output)[0]), output.indexOf('**Native fallback'));
       expect(run, where).not.toMatch(/\bor `?unverified|CODEX_MODE[^\n]*unverified/);
@@ -186,7 +186,7 @@ function fixture() {
   const capture = path.join(dir, 'capture.json');
   const fake = path.join(dir, 'fake-claude.ts');
   fs.writeFileSync(fake, `const prompt=await Bun.stdin.text(); await Bun.write(process.env.FIXTURE_CAPTURE!,JSON.stringify({prompt,args:process.argv.slice(2)})); console.log(JSON.stringify({result:'No issues found.\\nRecommendation: ship because the isolated fixture completed its review.\\nVERDICT: CLEAN'}));`);
-  const env = { ...isolatedEnv(home), CODEX_HOME: '', GSTACK_HOME: path.join(home, '.gstack'),
+  const env = { ...isolatedEnv(home), CODEX_HOME: '', GSTACK_OFFLINE: '', GSTACK_HOME: path.join(home, '.gstack'),
     GSTACK_ROOT: '', GSTACK_BIN: '', GSTACK_ACTIVE_HOST: 'codex', CODEX_THREAD_ID: 'fixture', CODEX_SANDBOX: '', CLAUDECODE: '',
     GSTACK_CLAUDE_BIN: process.execPath, GSTACK_CLAUDE_BIN_ARGS: JSON.stringify([fake]), FIXTURE_CAPTURE: capture };
   const install = (destination: string) => {

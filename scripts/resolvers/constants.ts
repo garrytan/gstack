@@ -141,7 +141,7 @@ On any error: continue — ${feature} is informational, not a gate.`;
  *      gates later blocks on the echoed value.
  *
  * Mode values: `disabled` (codex_reviews disabled or config unreadable; the
- * send binaries refuse it as consent_missing whatever this block prints) | `helper_unavailable` (the probe is
+ * send binaries refuse it as consent_missing whatever this block prints) | `under_codex` | `offline` | `helper_unavailable` (the probe is
  * missing or not executable) | `not_installed` | `not_authed` |
  * `broken_install` | `sandbox_unavailable` | `model_unusable` | `quota_exhausted` |
  * `unverified` (echoed as `unverified (rate_limited)` after a probe-time 429) | `ready`.
@@ -156,6 +156,12 @@ On any error: continue — ${feature} is informational, not a gate.`;
  *   - `codex-only` (diff adversarial): disabled gates only the Codex passes; the
  *     free Claude adversarial subagent still runs.
  */
+/** POSIX shell predicate matching bin/gstack-codex-probe: trims ASCII control whitespace across newlines, lowercases, and treats GSTACK_NO_VOICE=1|true or CODEX_MODE=disabled as explicit opt-out. */
+export const GSTACK_NO_VOICE_SHELL_COND = `{ case "$(printf '%s' "\${GSTACK_NO_VOICE:-}" | tr '\\r\\n\\t\\v\\f' '     ' | tr '[:upper:]' '[:lower:]' | sed 's/^ *//;s/ *$//')" in 1|true) true ;; *) false ;; esac || [ "$(printf '%s' "\${CODEX_MODE:-}" | tr '\\r\\n\\t\\v\\f' '     ' | tr '[:upper:]' '[:lower:]' | sed 's/^ *//;s/ *$//')" = "disabled" ]; }`;
+
+/** POSIX shell predicate matching isOfflineEnv() / gstack-codex-probe: trims ASCII control whitespace across newlines, lowercases, and treats anything except "", 0, false, off, no as offline. */
+export const GSTACK_OFFLINE_SHELL_COND = `case "$(printf '%s' "\${GSTACK_OFFLINE:-}" | tr '\\r\\n\\t\\v\\f' '     ' | tr '[:upper:]' '[:lower:]' | sed 's/^ *//;s/ *$//')" in ""|0|false|off|no) false ;; *) true ;; esac`;
+
 export function codexPreflight(opts: { modeVar?: string; disabledBehavior: 'skip-all' | 'codex-only'; nativeReview?: boolean; role?: boolean; nativeDispatched?: boolean; nativePassName?: string; nativeInlineSmallLowRisk?: boolean }): string {
   const m = opts.modeVar ?? '_CODEX_MODE';
   const passName = opts.nativePassName ?? 'adversarial';
@@ -171,10 +177,12 @@ _CODEX_PROBE=${CODEX_PROBE_PATH}
 _CODEX_CFG=$(~/.claude/skills/gstack/bin/gstack-config get --stored codex_reviews 2>/dev/null)
 _gstack_helper_error=""
 [ -x "$_CODEX_PROBE" ] || _gstack_helper_error="gstack: cannot load gstack-codex-probe; re-run ./setup. https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#sourced-helper-location"
-if [ "$_CODEX_CFG" = "disabled" ] || [ "$_CODEX_CFG" = "unreadable" ]; then
+if ${GSTACK_NO_VOICE_SHELL_COND} || [ "$_CODEX_CFG" = "disabled" ] || [ "$_CODEX_CFG" = "unreadable" ]; then
   ${m}="disabled"
 elif { [ -n "\${CODEX_THREAD_ID:-}" ] || [ -n "\${CODEX_SANDBOX:-}" ] || [ "\${GSTACK_ACTIVE_HOST:-}" = codex ]; }; then
   ${m}="under_codex"
+elif ${GSTACK_OFFLINE_SHELL_COND}; then
+  ${m}="offline"
 elif ! command -v codex >/dev/null 2>&1; then
   ${m}="not_installed"; "$_CODEX_PROBE" log-event codex_cli_missing 2>/dev/null || true
 elif [ -n "$_gstack_helper_error" ]; then
@@ -213,6 +221,7 @@ echo "CODEX_MODE: $${m}"
 
 Branch on the echoed \`CODEX_MODE\`:
 - **\`disabled\`** (or a send's \`consent_missing\` line) — \`codex_reviews\` is off or unreadable. ${disabledLine}
+- **\`offline\`** — \`GSTACK_OFFLINE\` is set; skip Codex passes without probing auth or logging \`codex_auth_failed\`. Print: "Codex passes skipped (GSTACK_OFFLINE); outside coverage unavailable." ${nativeRoute}
 - **\`helper_unavailable\`** — the probe is missing or not executable; relay the line above (cause and fix). ${nativeRoute}
 - **\`not_installed\`** — Codex CLI absent. Print: "Codex not installed; outside coverage unavailable. Install: \`npm install -g @openai/codex\`." ${nativeRoute}
 - **\`under_codex\`** — stale artifact selected its own harness. Print: "Codex outside review unavailable: harness mismatch; no outside process started. Missing coverage. Repair: setup --host codex." Skip the outside invocation and follow the workflow's native-review instructions below. Conflicting inherited harness markers are not grounds to guess another provider.

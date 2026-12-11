@@ -1,7 +1,7 @@
 ---
 name: gstack-upgrade
 version: 1.1.0
-description: "Upgrade gstack to the latest version. Use for: upgrade gstack, update gstack version."
+description: "Upgrade gstack to the latest version. Use for: upgrade gstack, update gstack version. (gstack)"
 triggers:
   - upgrade gstack
   - update gstack version
@@ -19,7 +19,7 @@ allowed-tools:
 
 ## Inline upgrade flow
 
-This section is referenced by all skill preambles when they detect `UPGRADE_AVAILABLE`.
+Referenced by skill preambles when they detect `UPGRADE_AVAILABLE`.
 
 ### Step 1: Ask the user (or auto-upgrade)
 

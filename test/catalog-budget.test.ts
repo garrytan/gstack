@@ -142,9 +142,15 @@ import { skillCensus } from './helpers/skill-census';
  *           149 bytes (name 12 + collapsed description 137; +0 B on Core-10
  *           default installs); measured 9,142 bytes = 2,286 token-equivalents
  *           across 65 authored skills + root router.
- * New ceiling: 2,286 token-equivalents (9,144 bytes), leaving 2 bytes.
+ * skill-trigger descriptions & boundary guard (2026-12-11): tightened 10 skill
+ *           descriptions with explicit scope/negative-trigger boundaries, added
+ *           the missing (gstack) tag on 4 skills, replaced em dashes in 6 YAML
+ *           descriptions, and preserved short boundary sentences in Catalog Trim
+ *           (every skill remains <=160 chars and <=260 bytes); measured 9,420
+ *           bytes = 2,355 token-equivalents across 65 authored skills + root router.
+ * New ceiling: 2,356 token-equivalents (9,424 bytes), leaving 4 bytes.
  */
-const CATALOG_BUDGET_TOKEN_EQUIVALENTS = 2_286;
+const CATALOG_BUDGET_TOKEN_EQUIVALENTS = 2_356;
 
 // Largest today: design-consultation at 177 bytes (name + description). A
 // description that needs more than 260 bytes is a body paragraph, not a catalog entry.

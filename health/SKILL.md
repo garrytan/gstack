@@ -2,7 +2,7 @@
 name: health
 preamble-tier: 2
 version: 1.0.0
-description: "Code quality dashboard. Use for: code health check, quality dashboard. (gstack)"
+description: "Code quality dashboard: wraps typecheck, lint, tests, and dead-code checks into a weighted 0-10 score over time. Use for: code health check. (gstack)"
 triggers:
   - code health check
   - quality dashboard

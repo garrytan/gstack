@@ -2,7 +2,7 @@
 name: office-hours
 preamble-tier: 3
 version: 2.0.0
-description: "YC Office Hours — two modes. Use for: brainstorm this, is this worth building. (gstack)"
+description: "YC Office Hours: Startup mode (product/demand validation) and Builder mode (side-project/OSS ideation to design doc); not for narrow code/schema Q&A. (gstack)"
 allowed-tools:
   - Bash
   - Read
@@ -14,7 +14,6 @@ allowed-tools:
   - WebSearch
   - Bash(~/.claude/skills/gstack/bin/gstack-skill-load:*)
 triggers:
-  - brainstorm this
   - is this worth building
   - help me think through
   - office hours

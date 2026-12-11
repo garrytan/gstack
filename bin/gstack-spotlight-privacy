@@ -1,0 +1,10 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+/**
+ * gstack-spotlight-privacy — idempotent macOS Spotlight exclusion manager.
+ * Dry run by default; --apply writes :Exclusions via PlistBuddy with a 0600
+ * backup and restarts mds; --revert restores a backup. Logic lives in
+ * lib/spotlight-privacy.ts.
+ */
+import { main } from '../lib/spotlight-privacy';
+
+process.exit(main(process.argv.slice(2)));

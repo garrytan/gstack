@@ -10,7 +10,7 @@
  *   no_claim=how any harness ranks or shows the text (pure string functions; synthetic descriptions)
  */
 import { describe, expect, test } from 'bun:test';
-import { frontmatterList, routerLine, triggerList, withTriggerLead } from '../lib/skill-triggers';
+import { boundarySentence, frontmatterList, hasBoundaryClause, routerLine, triggerList, withTriggerLead } from '../lib/skill-triggers';
 
 const DESC = 'Pre-landing PR review. Analyzes the diff for structural issues. Use when asked to "review this PR" or "check my diff". Proactively suggest before a merge. (gstack)';
 const TRIGGERS = ['review this pr', 'code review', 'check my diff', 'pre-landing review'];
@@ -67,4 +67,35 @@ test('frontmatterList reads one block list, unquoting values and stopping at the
   expect(frontmatterList(md, 'triggers')).toEqual(['quoted one', 'single', 'plain']);
   expect(frontmatterList(md, 'voice-triggers')).toEqual([]);
   expect(frontmatterList('no frontmatter\ntriggers:\n  - x\n', 'triggers')).toEqual([]);
+});
+
+describe('boundarySentence and hasBoundaryClause', () => {
+  test('extracts short scope and negative-trigger boundary sentences', () => {
+    expect(boundarySentence('Finds bugs. For report-only mode, use /qa-only. Use when testing.')).toBe('For report-only mode, use /qa-only.');
+    expect(boundarySentence('Code dashboard. Not for single-file lint questions.')).toBe('Not for single-file lint questions.');
+    expect(boundarySentence('Finds extractions. Recommendations only.')).toBe('Recommendations only.');
+    expect(boundarySentence('Finds duplicate tests. Report-only unless you approve a batch.')).toBe('Report-only unless you approve a batch.');
+    expect(boundarySentence('Runs checks. No negative boundary here.')).toBe('');
+  });
+
+  test('detects inline boundary clauses in leads without false positives on positive tool mentions', () => {
+    expect(hasBoundaryClause('Test apps (for report-only, use /qa-only).')).toBe(true);
+    expect(hasBoundaryClause('Report bugs (to fix bugs, use /qa).')).toBe(true);
+    expect(hasBoundaryClause('Guardrails (not for general coding cautions).')).toBe(true);
+    expect(hasBoundaryClause('Find duplicated utilities (report-only).')).toBe(true);
+    expect(hasBoundaryClause('Use /browse to inspect web pages.')).toBe(false);
+    expect(hasBoundaryClause('Plain one-line summary.')).toBe(false);
+  });
+
+  test('Hermes withTriggerLead on qa/SKILL.md.tmpl preserves worker/webhook scope and /qa-only handoff', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const tmpl = fs.readFileSync(path.join(import.meta.dir, '..', 'qa', 'SKILL.md.tmpl'), 'utf8');
+    const fm = tmpl.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? '';
+    const parsed = Bun.YAML.parse(fm) as { description: string; triggers: string[] };
+    const hermes = withTriggerLead(parsed.description, parsed.triggers, 57);
+    expect(hermes).toContain('worker');
+    expect(hermes).toContain('webhook');
+    expect(hermes).toContain('/qa-only');
+  });
 });

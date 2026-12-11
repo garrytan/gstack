@@ -12,8 +12,14 @@ export interface KnockoutTarget {
   file: string;
   name: string;
   line: number;
+  endLine: number;
   exported: boolean;
   language: KnockoutLang;
+}
+
+export interface DiffHunk {
+  start: number;
+  end: number;
 }
 
 export interface KnockoutResult extends KnockoutTarget {
@@ -43,12 +49,14 @@ export interface KnockoutOptions {
   deadlineMs?: number;
 }
 
-interface Token { kind: 'ident' | 'punct' | 'string' | 'other'; text: string; start: number; end: number; line: number }
+interface Token { kind: 'ident' | 'punct' | 'string' | 'other'; text: string; start: number; end: number; line: number; endLine: number }
 interface TsJsFn extends KnockoutTarget { bodyKind: 'block' | 'expr'; bodyStart: number; bodyEnd?: number }
-interface PyFn extends KnockoutTarget { insertLine: number; insertCol: number; isInline: boolean; futureLine: number }
+interface PyFn extends KnockoutTarget { spanStart?: number; insertLine: number; insertCol: number; isInline: boolean; futureLine: number }
 
 const TS_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts']);
 const JS_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs']);
+export const DIFF_PATHSPECS = [...TS_EXTS, ...JS_EXTS, '.py'].map((ext) => `:(icase)*${ext}`);
+const GIT_PATHSPEC_ENV = new Set(['GIT_LITERAL_PATHSPECS', 'GIT_GLOB_PATHSPECS', 'GIT_NOGLOB_PATHSPECS', 'GIT_ICASE_PATHSPECS']);
 const VENV_DIRS = new Set(['.venv', 'venv']);
 const CACHE_SKIP = new Set(['.cache', '.vite', '.turbo', '.parcel-cache']);
 const SKIP_DIRS = new Set(['.git', '__pycache__', '.pytest_cache', '.mypy_cache', '.tox', '.next', 'coverage']);
@@ -75,10 +83,10 @@ function tokenizeTsJs(src: string): Token[] {
       const c = src[i]!;
       if (c === '\\') { if (src[i + 1] === '\n') line++; i += 2; continue; }
       if (c === '\n') { line++; i++; continue; }
-      if (c === '`') { toks.push({ kind: 'string', text: '``', start, end: ++i, line: startLine }); return; }
+      if (c === '`') { toks.push({ kind: 'string', text: '``', start, end: ++i, line: startLine, endLine: line }); return; }
       if (c === '$' && src[i + 1] === '{') {
         i += 2; tplDepths.push(depth++);
-        toks.push({ kind: 'string', text: '`${', start, end: i, line: startLine }); return;
+        toks.push({ kind: 'string', text: '`${', start, end: i, line: startLine, endLine: line }); return;
       }
       i++;
     }
@@ -103,7 +111,7 @@ function tokenizeTsJs(src: string): Token[] {
         i++;
       }
       if (i < src.length && src[i] === c) i++;
-      toks.push({ kind: 'string', text: src.slice(start, i), start, end: i, line: startLine }); continue;
+      toks.push({ kind: 'string', text: src.slice(start, i), start, end: i, line: startLine, endLine: line }); continue;
     }
     if (c === '`') { scanTpl(); continue; }
     const prevTok = toks[toks.length - 1];
@@ -119,25 +127,25 @@ function tokenizeTsJs(src: string): Token[] {
         i++;
       }
       while (i < src.length && /[a-zA-Z]/.test(src[i]!)) i++;
-      toks.push({ kind: 'other', text: src.slice(start, i), start, end: i, line: startLine }); continue;
+      toks.push({ kind: 'other', text: src.slice(start, i), start, end: i, line: startLine, endLine: line }); continue;
     }
     if (c === '}') {
       depth = Math.max(0, depth - 1);
-      toks.push({ kind: 'punct', text: '}', start: i, end: i + 1, line });
+      toks.push({ kind: 'punct', text: '}', start: i, end: i + 1, line, endLine: line });
       if (tplDepths.length && tplDepths[tplDepths.length - 1] === depth) { tplDepths.pop(); scanTpl(); continue; }
       i++; continue;
     }
-    if (c === '{') { depth++; toks.push({ kind: 'punct', text: '{', start: i, end: ++i, line }); continue; }
+    if (c === '{') { depth++; toks.push({ kind: 'punct', text: '{', start: i, end: ++i, line, endLine: line }); continue; }
     if (/[A-Za-z_$]/.test(c)) {
       const start = i;
       while (i < src.length && /[A-Za-z0-9_$]/.test(src[i]!)) i++;
-      toks.push({ kind: 'ident', text: src.slice(start, i), start, end: i, line }); continue;
+      toks.push({ kind: 'ident', text: src.slice(start, i), start, end: i, line, endLine: line }); continue;
     }
     const s3 = src.slice(i, i + 3);
-    if (s3 === '===' || s3 === '!==' || s3 === '...') { toks.push({ kind: 'punct', text: s3, start: i, end: i + 3, line }); i += 3; continue; }
+    if (s3 === '===' || s3 === '!==' || s3 === '...') { toks.push({ kind: 'punct', text: s3, start: i, end: i + 3, line, endLine: line }); i += 3; continue; }
     const s2 = src.slice(i, i + 2);
-    if (TWO_CHAR.has(s2)) { toks.push({ kind: 'punct', text: s2, start: i, end: i + 2, line }); i += 2; continue; }
-    toks.push({ kind: 'punct', text: c, start: i, end: ++i, line });
+    if (TWO_CHAR.has(s2)) { toks.push({ kind: 'punct', text: s2, start: i, end: i + 2, line, endLine: line }); i += 2; continue; }
+    toks.push({ kind: 'punct', text: c, start: i, end: ++i, line, endLine: line });
   }
   return toks;
 }
@@ -145,8 +153,9 @@ function tokenizeTsJs(src: string): Token[] {
 function skipBalanced(toks: Token[], i: number, open: string, close: string): number {
   if (toks[i]?.text !== open) return i;
   for (let d = 0; i < toks.length; i++) {
-    if (toks[i]!.text === open) d++;
-    else if (toks[i]!.text === close && --d === 0) return i + 1;
+    const t = toks[i]!.text;
+    if (t === open || (open === '{' && t === '`${')) d++;
+    else if (t === close && --d === 0) return i + 1;
   }
   return i;
 }
@@ -192,7 +201,7 @@ function findExprEnd(toks: Token[], startIdx: number): number {
       return i > startIdx ? toks[i - 1]!.end : t.start;
     }
     const next = toks[i + 1];
-    if (dp === 0 && db === 0 && dc === 0 && next && next.line > t.line && !NO_ASI_PREV.has(t.text) && !CONT_NEXT.has(next.text)) {
+    if (dp === 0 && db === 0 && dc === 0 && next && next.line > t.endLine && !NO_ASI_PREV.has(t.text) && !CONT_NEXT.has(next.text)) {
       return t.end;
     }
   }
@@ -203,20 +212,22 @@ export function extractTsJsFunctions(src: string, file: string, language: 'ts' |
   const toks = tokenizeTsJs(src);
   const fns: TsJsFn[] = [];
   let depth = 0;
-  const parseFnDecl = (k: number, fallback: string, exported: boolean): number => {
-    const fnLine = toks[k]!.line;
+  const parseFnDecl = (k: number, fallback: string, exported: boolean, declLine?: number): number => {
+    const fnLine = declLine ?? toks[k]!.line;
     if (toks[++k]?.text === '*') k++;
     const name = toks[k]?.kind === 'ident' ? toks[k++]!.text : fallback;
     if (toks[k]?.text === '<') k = skipBalanced(toks, k, '<', '>');
     if (!name || toks[k]?.text !== '(') return -1;
     const brace = findFnBodyBrace(toks, skipBalanced(toks, k, '(', ')'));
     if (brace < 0) return -1;
-    fns.push({ file, name, line: fnLine, exported, language, bodyKind: 'block', bodyStart: toks[brace]!.start });
-    return skipBalanced(toks, brace, '{', '}');
+    const after = skipBalanced(toks, brace, '{', '}');
+    const endLine = toks[Math.min(toks.length - 1, Math.max(brace, after - 1))]!.endLine;
+    fns.push({ file, name, line: fnLine, endLine, exported, language, bodyKind: 'block', bodyStart: toks[brace]!.start });
+    return after;
   };
   const parseRhsFn = (p: number, name: string, line: number, exported: boolean): number => {
     if (toks[p]?.text === 'async') p++;
-    if (toks[p]?.text === 'function') return parseFnDecl(p, name, exported);
+    if (toks[p]?.text === 'function') return parseFnDecl(p, name, exported, line);
     if (toks[p]?.text === '<') p = skipBalanced(toks, p, '<', '>');
     if (toks[p]?.text === '(') {
       p = skipBalanced(toks, p, '(', ')');
@@ -224,14 +235,18 @@ export function extractTsJsFunctions(src: string, file: string, language: 'ts' |
     } else if (toks[p]?.kind === 'ident') { p++; } else return -1;
     if (toks[p]?.text !== '=>') return -1;
     if (toks[++p]?.text === '{') {
-      fns.push({ file, name, line, exported, language, bodyKind: 'block', bodyStart: toks[p]!.start });
-      return skipBalanced(toks, p, '{', '}');
+      const after = skipBalanced(toks, p, '{', '}');
+      const endLine = toks[Math.min(toks.length - 1, Math.max(p, after - 1))]!.endLine;
+      fns.push({ file, name, line, endLine, exported, language, bodyKind: 'block', bodyStart: toks[p]!.start });
+      return after;
     }
     if (p >= toks.length || toks[p]!.text === ';') return -1;
     const bodyEnd = findExprEnd(toks, p);
-    fns.push({ file, name, line, exported, language, bodyKind: 'expr', bodyStart: toks[p]!.start, bodyEnd });
-    while (p < toks.length && toks[p]!.end <= bodyEnd) p++;
-    return p;
+    let endIdx = p;
+    while (endIdx < toks.length && toks[endIdx]!.end <= bodyEnd) endIdx++;
+    const endLine = toks[Math.min(toks.length - 1, Math.max(p, endIdx - 1))]!.endLine;
+    fns.push({ file, name, line, endLine, exported, language, bodyKind: 'expr', bodyStart: toks[p]!.start, bodyEnd });
+    return endIdx;
   };
   for (let i = 0; i < toks.length; ) {
     if (depth > 0) {
@@ -244,15 +259,16 @@ export function extractTsJsFunctions(src: string, file: string, language: 'ts' |
       i = toks[i]?.text === '{' ? skipBalanced(toks, i, '{', '}') : i + 1; continue;
     }
     let j = i;
+    const declLine = toks[i]!.line;
     const exported = toks[j]?.text === 'export' && (++j, true);
     const isDefault = exported && toks[j]?.text === 'default' && (++j, true);
     let k = toks[j]?.text === 'async' ? j + 1 : j;
     if (toks[k]?.text === 'function') {
-      const next = parseFnDecl(k, isDefault ? 'default' : '', exported);
+      const next = parseFnDecl(k, isDefault ? 'default' : '', exported, declLine);
       if (next >= 0) { i = next; continue; }
     }
     if (isDefault) {
-      const next = parseRhsFn(j, 'default', toks[j]?.line ?? toks[i]!.line, true);
+      const next = parseRhsFn(j, 'default', declLine, true);
       if (next >= 0) { i = next; continue; }
     }
     if (!isDefault && (toks[j]?.text === 'const' || toks[j]?.text === 'let' || toks[j]?.text === 'var') && toks[j + 1]?.kind === 'ident') {
@@ -260,7 +276,7 @@ export function extractTsJsFunctions(src: string, file: string, language: 'ts' |
       let p = j + 2;
       if (toks[p]?.text === ':') p = skipTypeUntil(toks, p + 1, '=');
       if (toks[p]?.text === '=') {
-        const next = parseRhsFn(p + 1, name, toks[j]!.line, exported);
+        const next = parseRhsFn(p + 1, name, declLine, exported);
         if (next >= 0) { i = next; continue; }
       }
     }
@@ -313,7 +329,10 @@ const PY_AST_SCRIPT = [
   '        raw_line = lines[anchor.lineno - 1] if anchor.lineno - 1 < len(lines) else ""',
   "        char_col = (len(raw_line) - len(raw_line.lstrip(' \t'))) if decs else len(raw_line.encode('utf-8')[:anchor.col_offset].decode('utf-8', 'replace'))",
   '        prefix = raw_line[:char_col]',
-  "        fns.append({'name': node.name, 'line': node.lineno, 'exported': not node.name.startswith('_'), 'insertLine': anchor.lineno, 'insertCol': char_col, 'isInline': (not is_doc) and (not decs) and prefix.rstrip().endswith(':'), 'futureLine': future_line})",
+  "        fn_decs = getattr(node, 'decorator_list', None) or []",
+  '        span_start = min([node.lineno] + [d.lineno for d in fn_decs])',
+  "        end_line = getattr(node, 'end_lineno', None) or max((getattr(n, 'end_lineno', None) or getattr(n, 'lineno', node.lineno) for n in ast.walk(node)), default=node.lineno)",
+  "        fns.append({'name': node.name, 'line': node.lineno, 'endLine': end_line, 'spanStart': span_start, 'exported': not node.name.startswith('_'), 'insertLine': anchor.lineno, 'insertCol': char_col, 'isInline': (not is_doc) and (not decs) and prefix.rstrip().endswith(':'), 'futureLine': future_line})",
   'print(json.dumps(fns))',
 ].join('\n');
 
@@ -495,12 +514,100 @@ async function runTestCmd(cmd: string, cwd: string, timeoutMs: number): Promise<
   });
 }
 
+const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+
+function unquoteGitPath(raw: string): string {
+  const chunks: Buffer[] = [];
+  const inner = raw.slice(1, -1);
+  for (let i = 0; i < inner.length; ) {
+    const bs = inner.indexOf('\\', i);
+    if (bs < 0) { chunks.push(Buffer.from(inner.slice(i), 'utf8')); break; }
+    if (bs > i) chunks.push(Buffer.from(inner.slice(i, bs), 'utf8'));
+    i = bs + 1;
+    if (i >= inner.length) break;
+    const oct = inner.slice(i, i + 3);
+    if (/^[0-7]{3}$/.test(oct)) { chunks.push(Buffer.from([parseInt(oct, 8)])); i += 3; continue; }
+    const next = inner[i++]!;
+    const esc: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 };
+    chunks.push(next in esc ? Buffer.from([esc[next]!]) : Buffer.from(next, 'utf8'));
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+function parseDiffDestPath(line: string): string | null {
+  let raw = line.slice(4);
+  if (raw.endsWith('\t')) raw = raw.slice(0, -1);
+  if (raw === '/dev/null') return null;
+  if (raw.startsWith('"') && raw.endsWith('"')) raw = unquoteGitPath(raw);
+  return raw.startsWith('b/') ? raw.slice(2).replace(/\\/g, '/') : null;
+}
+
+export function parseUnifiedDiffHunks(diffText: string): Map<string, DiffHunk[]> {
+  const hunksByFile = new Map<string, DiffHunk[]>();
+  let currentFile: string | null = null;
+  let inHeader = true;
+  let remOld = 0, remNew = 0;
+  for (const rawLine of diffText.split('\n')) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    if (remOld > 0 || remNew > 0) {
+      if (line.startsWith('-')) { remOld = Math.max(0, remOld - 1); continue; }
+      if (line.startsWith('+')) { remNew = Math.max(0, remNew - 1); continue; }
+      if (line.startsWith(' ')) { remOld = Math.max(0, remOld - 1); remNew = Math.max(0, remNew - 1); continue; }
+      if (line.startsWith('\\')) continue;
+      remOld = 0; remNew = 0;
+    }
+    if (line.startsWith('diff --git ') || line.startsWith('--- ')) { currentFile = null; inHeader = true; continue; }
+    if (inHeader && line.startsWith('+++ ')) { currentFile = parseDiffDestPath(line); continue; }
+    const m = HUNK_HEADER_RE.exec(line);
+    if (m) {
+      inHeader = false;
+      remOld = m[2] === undefined ? 1 : Number(m[2]);
+      remNew = m[4] === undefined ? 1 : Number(m[4]);
+      if (currentFile) {
+        const newStart = Number(m[3]);
+        const hunk: DiffHunk = remNew === 0
+          ? { start: Math.max(1, newStart), end: newStart + 1 }
+          : { start: newStart, end: newStart + remNew - 1 };
+        const list = hunksByFile.get(currentFile);
+        if (list) list.push(hunk);
+        else hunksByFile.set(currentFile, [hunk]);
+      }
+    }
+  }
+  return hunksByFile;
+}
+
+export function resolveDiffHunks(root: string, diffBase: string): Map<string, DiffHunk[]> {
+  if (diffBase.startsWith('-')) throw new Error(`Invalid --diff ref (must not start with '-'): ${diffBase}`);
+  const gitEnv: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (!GIT_PATHSPEC_ENV.has(k.toUpperCase())) gitEnv[k] = v;
+  }
+  const res = spawnSync(
+    'git',
+    ['-c', 'core.quotepath=false', 'diff', '-U0', '--text', '--no-textconv', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--relative', '--diff-filter=ACMR', '--end-of-options', diffBase, '--', ...DIFF_PATHSPECS],
+    { cwd: root, encoding: 'utf8', timeout: 15_000, maxBuffer: 64 * 1024 * 1024, env: gitEnv },
+  );
+  if (res.status !== 0) throw new Error(`git diff failed for base "${diffBase}": ${(res.stderr || res.error?.message || '').trim()}`);
+  const filtered = new Map<string, DiffHunk[]>();
+  for (const [file, hunks] of parseUnifiedDiffHunks(res.stdout)) {
+    if (file && detectLanguage(file) !== null && !TEST_FILE_RE.test(file) && fs.existsSync(path.join(root, file))) {
+      filtered.set(file, hunks);
+    }
+  }
+  return filtered;
+}
+
 export function resolveDiffFiles(root: string, diffBase: string): string[] {
   if (diffBase.startsWith('-')) throw new Error(`Invalid --diff ref (must not start with '-'): ${diffBase}`);
-  const res = spawnSync('git', ['diff', '--name-only', '-z', '--relative', '--diff-filter=ACMR', '--end-of-options', diffBase, '--'], { cwd: root, encoding: 'utf8', timeout: 15_000 });
-  if (res.status !== 0) throw new Error(`git diff failed for base "${diffBase}": ${(res.stderr || '').trim()}`);
+  const res = spawnSync('git', ['diff', '--name-only', '-z', '--relative', '--diff-filter=ACMR', '--end-of-options', diffBase, '--'], { cwd: root, encoding: 'utf8', timeout: 15_000, maxBuffer: 64 * 1024 * 1024 });
+  if (res.status !== 0) throw new Error(`git diff failed for base "${diffBase}": ${(res.stderr || res.error?.message || '').trim()}`);
   return res.stdout.split('\0').map((f) => f.trim().replace(/\\/g, '/'))
     .filter((f) => f && detectLanguage(f) !== null && !TEST_FILE_RE.test(f) && fs.existsSync(path.join(root, f)));
+}
+
+function fnIntersectsHunks(startLine: number, endLine: number, hunks: DiffHunk[]): boolean {
+  return hunks.some((h) => startLine <= h.end && h.start <= endLine);
 }
 
 export async function runKnockout(opts: KnockoutOptions): Promise<KnockoutReport> {
@@ -508,8 +615,7 @@ export async function runKnockout(opts: KnockoutOptions): Promise<KnockoutReport
   const timeoutMs = opts.timeoutMs ?? 30_000;
   const maxFunctions = opts.maxFunctions ?? 40;
   const deadlineAt = opts.deadlineMs && opts.deadlineMs > 0 ? Date.now() + opts.deadlineMs : 0;
-  const rawFiles = [...(opts.files ?? []), ...(opts.diffBase ? resolveDiffFiles(root, opts.diffBase) : [])];
-  const relFiles = [...new Set(rawFiles.map((f) => {
+  const normalizeFile = (f: string): string => {
     const abs = path.resolve(root, f);
     if (!fs.existsSync(abs)) throw new Error(`File not found: ${f}`);
     const real = fs.realpathSync(abs);
@@ -517,7 +623,18 @@ export async function runKnockout(opts: KnockoutOptions): Promise<KnockoutReport
     const rel = path.relative(root, real).replace(/\\/g, '/');
     if (detectLanguage(rel) === null) throw new Error(`Unsupported language for knockout: ${rel}`);
     return rel;
-  }))];
+  };
+  const explicitFiles = new Set((opts.files ?? []).map(normalizeFile));
+  const diffHunks = new Map<string, DiffHunk[]>();
+  if (opts.diffBase) {
+    for (const [f, hunks] of resolveDiffHunks(root, opts.diffBase)) {
+      const rel = normalizeFile(f);
+      const existing = diffHunks.get(rel);
+      if (existing) existing.push(...hunks);
+      else diffHunks.set(rel, [...hunks]);
+    }
+  }
+  const relFiles = [...new Set([...explicitFiles, ...diffHunks.keys()])];
   if (relFiles.length === 0) {
     if (!opts.diffBase) throw new Error('No target TS/JS/Python source files resolved');
     return { ok: true, cmd: opts.cmd, files: [], baseline: { passed: true, exitCode: 0, durationMs: 0 }, summary: { total: 0, killed: 0, survived: 0, timedOut: 0, errors: 0, truncated: 0 }, results: [] };
@@ -537,8 +654,16 @@ export async function runKnockout(opts: KnockoutOptions): Promise<KnockoutReport
     for (const rel of relFiles) {
       const workFile = path.join(workDir, rel);
       const lang = detectLanguage(rel)!;
-      if (lang === 'py') for (const fn of extractPythonFunctions(workFile, rel)) targets.push({ kind: 'py', fn });
-      else for (const fn of extractTsJsFunctions(fs.readFileSync(workFile, 'utf8'), rel, lang)) targets.push({ kind: 'tsjs', fn });
+      const hunks = explicitFiles.has(rel) ? null : (diffHunks.get(rel) ?? []);
+      if (lang === 'py') {
+        for (const fn of extractPythonFunctions(workFile, rel)) {
+          if (!hunks || fnIntersectsHunks(fn.spanStart ?? fn.line, fn.endLine, hunks)) targets.push({ kind: 'py', fn });
+        }
+      } else {
+        for (const fn of extractTsJsFunctions(fs.readFileSync(workFile, 'utf8'), rel, lang)) {
+          if (!hunks || fnIntersectsHunks(fn.line, fn.endLine, hunks)) targets.push({ kind: 'tsjs', fn });
+        }
+      }
     }
     const selected = targets.slice(0, maxFunctions);
     let truncated = Math.max(0, targets.length - selected.length);
@@ -552,7 +677,7 @@ export async function runKnockout(opts: KnockoutOptions): Promise<KnockoutReport
       const mutated = item.kind === 'py' ? applyPythonKnockout(original, item.fn) : applyTsJsKnockout(original, item.fn);
       const syntaxErr = item.kind === 'py' ? validatePythonMutant(mutated) : validateTsJsMutant(item.fn.file, mutated);
       if (syntaxErr) {
-        results.push({ file: item.fn.file, name: item.fn.name, line: item.fn.line, exported: item.fn.exported, language: item.fn.language, status: 'ERROR', exitCode: null, durationMs: 0, error: syntaxErr });
+        results.push({ file: item.fn.file, name: item.fn.name, line: item.fn.line, endLine: item.fn.endLine, exported: item.fn.exported, language: item.fn.language, status: 'ERROR', exitCode: null, durationMs: 0, error: syntaxErr });
         continue;
       }
       try {
@@ -560,7 +685,7 @@ export async function runKnockout(opts: KnockoutOptions): Promise<KnockoutReport
         const remaining = deadlineAt > 0 ? Math.max(100, Math.min(timeoutMs, deadlineAt - Date.now())) : timeoutMs;
         const run = await runTestCmd(opts.cmd, workDir, remaining);
         const status: KnockoutStatus = run.timedOut ? 'TIMEOUT' : run.spawnError ? 'ERROR' : run.passed ? 'SURVIVED' : 'KILLED';
-        results.push({ file: item.fn.file, name: item.fn.name, line: item.fn.line, exported: item.fn.exported, language: item.fn.language, status, exitCode: run.exitCode, durationMs: run.durationMs, ...(run.spawnError ? { error: run.spawnError } : {}) });
+        results.push({ file: item.fn.file, name: item.fn.name, line: item.fn.line, endLine: item.fn.endLine, exported: item.fn.exported, language: item.fn.language, status, exitCode: run.exitCode, durationMs: run.durationMs, ...(run.spawnError ? { error: run.spawnError } : {}) });
       } finally {
         safeRestoreFile(workDir, workFile, original);
       }
@@ -591,7 +716,7 @@ const USAGE = [
   '',
   'Options:',
   '  --file <path>          Source file to knock out (TS/JS/Python; repeatable)',
-  '  --diff <ref>           Discover changed non-test TS/JS/Python files vs <ref>',
+  '  --diff, --diff-base <ref>  Discover non-test TS/JS/Python functions intersecting diff hunks vs <ref>',
   '  --cmd <command>        Test command to run against each knocked-out function',
   '  --root <dir>           Project root (default: current working directory)',
   '  --timeout <ms>         Per-run subprocess timeout in ms (default: 30000)',
@@ -612,7 +737,7 @@ export async function testKnockoutMain(argv: string[]): Promise<number> {
       const a = argv[i]!;
       if (a === '-h' || a === '--help') { process.stdout.write(USAGE + '\n'); return 0; }
       if (a === '--file') { files.push(needVal(a, ++i)); continue; }
-      if (a === '--diff') { diffBase = needVal(a, ++i); continue; }
+      if (a === '--diff' || a === '--diff-base') { diffBase = needVal(a, ++i); continue; }
       if (a === '--cmd') { cmd = needVal(a, ++i); continue; }
       if (a === '--root') { root = needVal(a, ++i); continue; }
       if (a === '--timeout') { timeoutMs = Number(needVal(a, ++i)); if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error('--timeout must be a positive number'); continue; }
