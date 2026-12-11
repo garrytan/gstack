@@ -163,6 +163,10 @@ function noStopArg(raw: string | undefined): ShipReceipt['no_stop'] {
   if (raw === undefined) return undefined;
   const parsed = JSON.parse(raw.startsWith('@') ? fs.readFileSync(raw.slice(1), 'utf8') : raw);
   if (!Array.isArray(parsed)) throw new Error('--no-stop expects a JSON array of {class, reason, evidence}');
+  const invisible = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]/;
+  for (const r of parsed) {
+    if (!r || typeof r.class !== 'string' || typeof r.reason !== 'string' || typeof r.evidence !== 'string' || !r.reason.trim() || !r.evidence.trim() || invisible.test(r.reason) || invisible.test(r.evidence)) throw new Error('--no-stop rows need a class, reason and evidence without invisible characters');
+  }
   return parsed.length ? parsed : undefined;
 }
 function git(args: string[], cwd?: string): string | undefined {
@@ -715,7 +719,7 @@ function cmdCarry(rest: string[], json: boolean): number {
   if (!headTree) return refused('RECEIPT_CARRY_REFUSED', `git could not read the tree of HEAD ${head.slice(0, 12)}`);
   const headPatch = productPatchAgainstBase(repoRoot, rules, baseRef, head);
   if (typeof headPatch !== 'string') return refused('RECEIPT_CARRY_REFUSED', `git could not compute HEAD's product patch-id: ${headPatch.error}`);
-  const reviewedBase = receipt.base.replace(/^origin\//, '');
+  const reviewedBase = usableBase(receipt.base.replace(/^origin\//, '')) ? receipt.base.replace(/^origin\//, '') : base.replace(/^origin\//, '');
   const retarget = reviewedBase !== base.replace(/^origin\//, '');
   let plan: ReturnType<typeof planCarry>;
   let scopedDryRun: string | undefined;

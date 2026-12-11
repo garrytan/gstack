@@ -172,18 +172,19 @@ export function ledgerPath(cwd: string): string | null {
   return path.resolve(cwd, dir.stdout.trim(), `no-stop-${branchKey(branch.stdout.trim())}.json`);
 }
 
-export function readLedger(file: string | null): NoStopRecord[] {
+export function readLedger(file: string | null, opts?: { lenient?: boolean }): NoStopRecord[] {
   if (!file || !fs.existsSync(file)) return [];
   const unreadable = (why: string) => new Error(`no-stop ledger at ${file} is unreadable (${why}); restore it or remove it, then retry`);
   let rows: unknown;
   try { rows = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { throw unreadable(e instanceof Error ? e.message : String(e)); }
-  if (!Array.isArray(rows)) throw unreadable('not a JSON array');
-  const ok = (r: unknown): r is NoStopRecord => !!r && typeof r === 'object' && typeof (r as NoStopRecord).class === 'string' && typeof (r as NoStopRecord).reason === 'string' && typeof (r as NoStopRecord).evidence === 'string';
-  if (!rows.every(ok)) throw unreadable('rows that are not {class, reason, evidence} records');
+  if (!Array.isArray(rows)) { if (opts?.lenient) return []; throw unreadable('not a JSON array'); }
+  const ok = (r: unknown): r is NoStopRecord => !!r && typeof r === 'object' && typeof (r as NoStopRecord).class === 'string' && typeof (r as NoStopRecord).reason === 'string' && typeof (r as NoStopRecord).evidence === 'string' && (r as NoStopRecord).reason.trim() !== '' && (r as NoStopRecord).evidence.trim() !== '' && !NO_STOP_INVISIBLE.test((r as NoStopRecord).reason) && !NO_STOP_INVISIBLE.test((r as NoStopRecord).evidence);
+  if (!rows.every(ok)) { if (opts?.lenient) return rows.filter(ok); throw unreadable('rows that are not {class, reason, evidence} records'); }
   return rows;
 }
 
 export function appendLedger(file: string, record: NoStopRecord, opts?: { lockWaitMs?: number }): NoStopRecord[] {
+  if (!record.class || !record.reason.trim() || !record.evidence.trim() || NO_STOP_INVISIBLE.test(record.reason) || NO_STOP_INVISIBLE.test(record.evidence)) throw new Error('a no-stop record needs a class, reason and evidence without invisible characters');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const lock = `${file}.lock`;
   const token = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -200,7 +201,9 @@ export function appendLedger(file: string, record: NoStopRecord, opts?: { lockWa
     }
   }
   try {
-    const rows = [...readLedger(file), record];
+    const existing = readLedger(file);
+    if ((record.class === 'scoped-fix-check' || record.class === 'pregate-flake-rerun') && existing.some(r => r.class === record.class)) throw new Error(`one ${record.class} per branch is recorded already; a second goes to the owner`);
+    const rows = [...existing, record];
     const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
     try {
       const fd = fs.openSync(tmp, 'w');

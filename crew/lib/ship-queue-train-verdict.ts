@@ -90,7 +90,7 @@ const costText = (a: AttemptRecord) => {
   return ` cost=$${a.cost_usd.toFixed(2)}${unknown ? ` known + ${unknown} of ${a.panels.length} case(s) cost unknown` : ''}`;
 };
 const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ');
-const attemptLine = (a: AttemptRecord) => `ATTEMPT: ${a.id} ${a.purpose} run ${a.run?.id ?? '-'} ${a.outcome ?? a.state}${a.red_cases.length ? ` red=${a.red_cases.map(clean).join(',')}` : ''}${costText(a)}${a.detail ? ` (${clean(a.detail)})` : ''}`;
+const attemptLine = (a: AttemptRecord) => `ATTEMPT: ${clean(a.id)} ${clean(a.purpose)} run ${clean(String(a.run?.id ?? '-'))} ${clean(a.outcome ?? a.state)}${a.red_cases.length ? ` red=${a.red_cases.map(clean).join(',')}` : ''}${costText(a)}${a.detail ? ` (${clean(a.detail)})` : ''}`;
 
 function casePrice(env: TrainEnv, red: AttemptRecord, id: string): number {
   return red.panels.find(p => p.case === id)?.cost_usd ?? env.train.trial_reservation_usd;
@@ -132,20 +132,20 @@ export function trainVerdict(ctx: QueueContext, o: { train: string }): TrainOut 
     }
     save(env, t, a);
   }
-  const lines = [...gateAttempts(t).map(attemptLine), `VERDICT: ${a.outcome} train ${t.nonce} run ${a.run?.id ?? '-'} head ${t.head.slice(0, 12)} tree ${t.tree.slice(0, 12)}`];
-  if (a.outcome === 'PENDING') return outPending({ code: 'QUEUE_TRAIN_PENDING', message: `the gate run ${a.run?.id} has not finished (${a.detail})` }, lines, `${Q} train verdict --train ${shellArg(t.nonce)}`, run);
+  const lines = [...gateAttempts(t).map(attemptLine), `VERDICT: ${clean(String(a.outcome ?? '-'))} train ${clean(t.nonce)} run ${clean(String(a.run?.id ?? '-'))} head ${t.head.slice(0, 12)} tree ${t.tree.slice(0, 12)}`];
+  if (a.outcome === 'PENDING') return outPending({ code: 'QUEUE_TRAIN_PENDING', message: `the gate run ${clean(String(a.run?.id ?? '-'))} has not finished (${clean(a.detail ?? '')})` }, lines, `${Q} train verdict --train ${shellArg(t.nonce)}`, run);
   if (a.outcome === 'GREEN') return outOk(lines, nextFor(t), run);
   if (a.outcome === 'RED') {
     const next = a.purpose === 'rebuild'
-      ? `second red stays red: route ${a.red_cases.join(',')} to a repair lane (GStack Minder), then ${Q} train build --prs <pins without the PRs held>`
+      ? `second red stays red: route ${a.red_cases.map(clean).join(',')} to a repair lane (GStack Minder), then ${Q} train build --prs <pins without the PRs held>`
       : `${Q} train bisect --train ${shellArg(t.nonce)} --spend-cap ${bisectReservation(env, t, a).toFixed(2)}`;
-    return outFailed({ code: 'QUEUE_TRAIN_RED', message: `train ${t.nonce} is red on ${a.red_cases.join(', ')}` }, lines, next, run);
+    return outFailed({ code: 'QUEUE_TRAIN_RED', message: `train ${clean(t.nonce)} is red on ${a.red_cases.map(clean).join(', ')}` }, lines, next, run);
   }
   const used = gateAttempts(t).filter(x => x.purpose === 'infra-redispatch').length;
   const next = a.infra_eligible && used < INFRA_REDISPATCH
     ? `${Q} train rebuild --train ${shellArg(t.nonce)} --infra (the single re-dispatch EVAL_POLICY.infraRedispatch allows; report both runs)`
     : `diagnose run ${a.run?.url ?? a.run?.id}; the train stays incomplete (GStack Minder routes it)`;
-  return outFailed({ code: 'QUEUE_TRAIN_INCOMPLETE', message: `train ${t.nonce} gate is incomplete: ${a.detail}` }, lines, next, run);
+  return outFailed({ code: 'QUEUE_TRAIN_INCOMPLETE', message: `train ${clean(t.nonce)} gate is incomplete: ${clean(a.detail ?? '')}` }, lines, next, run);
 }
 
 export interface BisectClass { kind: 'attributed' | 'red-on-main' | 'unattributed'; all_green: boolean; prs: string[]; patterns: Record<string, string> }
@@ -216,7 +216,7 @@ function bisectOutcome(env: TrainEnv, t: TrainRecord, b: BisectRecord): TrainOut
   const run = trainFile(t.nonce);
   const lines = [...Object.entries(c.patterns).map(([id, s]) => `PATTERN: ${id} ${s.split('').map((x, i) => `T${i}=${x}`).join(' ')}`), `BISECT: spent $${b.spent_usd.toFixed(2)} of cap $${b.spend_cap.toFixed(2)}`];
   if (c.kind === 'attributed') return outOk([...lines, `BISECT: ATTRIBUTED ${c.prs.map(p => '#' + p).join(',')}`], nextFor(t), run);
-  if (c.kind === 'red-on-main') return outFailed({ code: 'QUEUE_TRAIN_RED_ON_MAIN', message: `${b.cases.join(', ')} red on every prefix, T0 (main) included` }, [...lines, 'BISECT: RED_ON_MAIN'], nextFor(t), run);
+  if (c.kind === 'red-on-main') return outFailed({ code: 'QUEUE_TRAIN_RED_ON_MAIN', message: `${b.cases.map(clean).join(', ')} red on every prefix, T0 (main) included` }, [...lines, 'BISECT: RED_ON_MAIN'], nextFor(t), run);
   return outFailed({ code: 'QUEUE_TRAIN_UNATTRIBUTED', message: c.all_green ? 'every prefix was green: the red is unattributed; recovery: the one preregistered rebuild' : 'the pattern is not monotone: recovery: a repair lane, then a changed train' },
     [...lines, `BISECT: UNATTRIBUTED (${c.all_green ? 'all green' : 'not monotone'})`], nextFor(t), run);
 }

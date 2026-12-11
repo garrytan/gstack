@@ -22,7 +22,8 @@ type Released = { released: true; by: string; at: string };
 
 const isSha = (s: string | undefined) => /^[0-9a-f]{40,64}$/.test(s ?? '');
 /** How a lock names its owner in every message: `#<pr>`, or `train <nonce> slot <i> (#<pr>)`. */
-export const lockLabel = (lock: LandLock): string => (lock.train ? `train ${lock.train} slot ${lock.slot} (#${lock.pr})` : `#${lock.pr}`);
+const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ');
+export const lockLabel = (lock: LandLock): string => (lock.train ? `train ${clean(lock.train)} slot ${clean(String(lock.slot ?? ''))} (#${clean(String(lock.pr))})` : `#${clean(String(lock.pr))}`);
 /** The same owner kind, identity and journal: a resume of this run's journal, never just the same PR. */
 export const ownsLock = (lock: LandLock, owner: LockOwner, journal: string): boolean =>
   lock.pr === owner.pr && (lock.train ?? null) === (owner.train ?? null) && (lock.slot ?? null) === (owner.slot ?? null) && lock.journal === journal;
@@ -91,7 +92,7 @@ export interface AcquireOptions {
 /** Why --break-lock may not break a foreign lock, or null when it may. */
 function unbreakable(lock: LandLock, o: AcquireOptions, age: number): QueueFailure | null {
   const label = lockLabel(lock);
-  if (lock.phase === 'drift' || lock.drift_of) return { code: 'QUEUE_LAND_DRIFT', message: `#${lock.drift_of ?? lock.pr} holds a drift lock; --break-lock never breaks it, only its repair PR's land takes it over`, fix: `gstack-ship-queue land --pr ${shellArg(String(lock.drift_of ?? lock.pr))} --repair` };
+  if (lock.phase === 'drift' || lock.drift_of) return { code: 'QUEUE_LAND_DRIFT', message: `#${clean(String(lock.drift_of ?? lock.pr))} holds a drift lock; --break-lock never breaks it, only its repair PR's land takes it over`, fix: `gstack-ship-queue land --pr ${shellArg(String(lock.drift_of ?? lock.pr))} --repair` };
   if (lock.phase === 'freeze') return { code: 'QUEUE_TRAIN_FROZEN', message: `${label} holds the land lock for a frozen queue; --break-lock never breaks it, only the repair train the freeze admits takes it over` };
   if (lock.train && (o.liveTrain?.(lock.train) ?? true) && !o.breakTrainLock) return { code: 'QUEUE_LAND_LOCKED', message: `${label} is a live train run's lock (phase ${lock.phase}); --break-lock refused without --break-train-lock` };
   if ((lock.phase === 'pushing' || lock.phase === 'merging') && age < PUSH_STALE_MS) return { code: 'QUEUE_LAND_LOCKED', message: `${label}'s holder is mid-${lock.phase === 'pushing' ? 'push' : 'merge'} (${Math.round(age / 1000)} s ago); --break-lock refused` };

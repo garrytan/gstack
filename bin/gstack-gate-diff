@@ -28,6 +28,7 @@
  * (`GATE_ERROR=internal …`). Unmatched paths are counted, never an exit 2.
  */
 import * as fs from 'node:fs';
+const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ');
 import { shellArg } from '../lib/run-evidence';
 import * as path from 'node:path';
 import * as os from 'node:os';
@@ -136,7 +137,7 @@ function main(argv: string[]): number {
   if (parsed.commit) {
     const sha = resolvesToCommit(parsed.commit, root);
     if (!sha) {
-      process.stdout.write(`GATE_ERROR=no_base ref=${parsed.commit} fix=${noBaseFix(parsed.commit, root)}\n`);
+      process.stdout.write(`GATE_ERROR=no_base ref=${clean(parsed.commit)} fix=${clean(noBaseFix(parsed.commit, root))}\n`);
       return 2;
     }
     if (!firstParent(sha, root)) {
@@ -160,14 +161,14 @@ function main(argv: string[]): number {
     const head = headSha(root);
     const base = resolveBase(baseRef, root, head ?? undefined);
     if (!base || !head) {
-      process.stdout.write(`GATE_ERROR=no_base ref=${baseRef} fix=${noBaseFix(baseRef, root)}\n`);
+      process.stdout.write(`GATE_ERROR=no_base ref=${clean(baseRef)} fix=${clean(noBaseFix(baseRef, root))}\n`);
       return 2;
     }
     const note = baseNote(baseRef, base);
     if (note) console.error(`gstack-gate-diff: ${note}`);
     const mb = mergeBase(base.sha, head, root);
     if (!mb) {
-      process.stdout.write(`GATE_ERROR=no_base ref=${baseRef} fix=${noBaseFix(baseRef, root)}\n`);
+      process.stdout.write(`GATE_ERROR=no_base ref=${clean(baseRef)} fix=${clean(noBaseFix(baseRef, root))}\n`);
       return 2;
     }
     const self = mb === head ? baseContainsHead(root, base.ref) : null;

@@ -452,7 +452,7 @@ if [ "$FRONTEND" = false ] && [ "$BACKEND" = false ] && [ "$PROMPTS" = false ] \
   && [ "$MIGRATIONS" = false ] && [ "$API" = false ] && [ "$AUTH" = false ]; then
   echo "SCOPE_ERROR=unmatched"
   printf '%s\n' ${UNMATCHED[@]+"${UNMATCHED[@]}"} | sort -u | head -50 | while IFS= read -r u; do
-    [ -n "$u" ] && printf '# unmatched: %s\n' "$u"
+    [ -n "$u" ] && printf '# unmatched: %s\n' "$(printf %s "$u" | LC_ALL=C tr '\000-\037\177' '?')"
   done
   exit 2
 fi

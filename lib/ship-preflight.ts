@@ -10,7 +10,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { findCarry, laneMapping, mappingCoverage } from './ci-carry';
 import { shellArg } from './run-evidence';
-import { defaultBaseBranch } from './default-base';
+import { defaultBaseBranch, usableBase } from './default-base';
 import { isConfigUnavailable, loadConfigFromHead } from './pregate/config';
 import { buildRunCheck } from './pregate/run-check';
 import { classifyDiff } from './review-depth';
@@ -249,6 +249,7 @@ export async function preflight(argv: readonly string[], cwd: string): Promise<{
   const base = flag('--base');
   const list = lanes(argv);
   if (has('--help') || has('-h')) return { text: PREFLIGHT_HELP + '\n', exit: 0 };
+  if (base !== undefined && !usableBase(base.replace(/^origin\//, ''))) return { text: `gstack-ship-preflight: unusable --base ${JSON.stringify(base)}: is not a usable branch name (git check-ref-format refuses it)\n`, exit: 2 };
   if (has('--audit')) {
     const out = flag('--out');
     if (!base || !out) return { text: 'gstack-ship-preflight: --audit needs --base <base> --out <dir>\n', exit: 2 };

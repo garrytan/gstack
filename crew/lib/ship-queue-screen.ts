@@ -95,12 +95,13 @@ export function verdictRecord(o: ScreenOutcome, run: number): ScreenVerdictRecor
 }
 
 /** `SCREEN_VERDICT:` and the per-case `FLAKY:` lines for one PR's screen. */
+const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ');
 export function verdictLines(pr: string, run: number, o: ScreenOutcome): string[] {
   const word = o.kind === 'green' ? 'GREEN' : o.kind === 'red' ? 'RED' : o.kind.toUpperCase();
-  const red = o.kind === 'red' && o.red.length ? ` red=${o.red.join(',')}` : '';
-  const flaky = 'flaky' in o && o.flaky.length ? ` flaky=${o.flaky.join(',')}` : '';
-  const lines = [`SCREEN_VERDICT: #${pr} run ${run} ${word}${red}${flaky} (${o.detail})`];
-  if ('flakyLines' in o) for (const l of o.flakyLines) lines.push(`FLAKY: ${l}`);
+  const red = o.kind === 'red' && o.red.length ? ` red=${o.red.map(clean).join(',')}` : '';
+  const flaky = 'flaky' in o && o.flaky.length ? ` flaky=${o.flaky.map(clean).join(',')}` : '';
+  const lines = [`SCREEN_VERDICT: #${clean(pr)} run ${run} ${word}${red}${flaky} (${clean(o.detail)})`];
+  if ('flakyLines' in o) for (const l of o.flakyLines) lines.push(`FLAKY: ${clean(l)}`);
   return lines;
 }
 

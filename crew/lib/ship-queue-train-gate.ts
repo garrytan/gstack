@@ -18,6 +18,7 @@
  * red on exactly those cases and nothing else.
  */
 import { spawn } from 'node:child_process';
+const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ');
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -264,7 +265,7 @@ async function dispatchWorkflows(env: TrainEnv, slug: string, t: TrainRecord, un
       const a = reuse ?? newAttempt(t, u, p, nonce, { nonce });
       t.attempts.push(a.id);
       save(env, t, a);
-      if (reuse) { lines.push(`REUSED: T0 ${shellArg(u.workflow)} ${a.detail}`); continue; }
+      if (reuse) { lines.push(`REUSED: T0 ${shellArg(u.workflow)} ${clean(a.detail ?? '')}`); continue; }
       const sent = env.ctx.gh(['workflow', 'run', u.workflow, '--repo', slug, '--ref', p.ref, '-f', `nonce=${a.nonce}`]).ok;
       const found = sent ? await awaitNonceRun(u.workflow, a.nonce, exec, slug) : null;
       a.state = found ? 'dispatched' : 'unknown';
@@ -367,7 +368,7 @@ async function settleCommand(env: TrainEnv, t: TrainRecord, a: AttemptRecord, g:
   Object.assign(a, { state: 'completed', outcome: r.outcome, detail: r.detail, tree: r.tree, red_cases: r.outcome === 'RED' ? [`command:${a.gate}`] : [] });
   effect(t, `gate ${a.gate} command on T${p.index}: ${r.outcome}`);
   save(env, t, a);
-  lines.push(`COMMAND: gate ${a.gate} on T${p.index} ${r.outcome} (${r.detail})`);
+  lines.push(`COMMAND: gate ${a.gate} on T${p.index} ${r.outcome} (${clean(r.detail)})`);
 }
 
 /** Run every command unit that has no finished attempt, all prefixes in parallel, under one spend cap per command gate across every prefix of the train. */
@@ -382,7 +383,7 @@ async function runCommands(env: TrainEnv, t: TrainRecord, units: GateUnit[], lin
     for (const p of t.gated!) {
       if (unitAttempt(attemptsOf(t), u, p.index)?.state === 'completed') continue;
       const reuse = p.index === 0 ? reusedT0(env, t, u, g) : null;
-      if (reuse) { t.attempts.push(reuse.id); save(env, t, reuse); lines.push(`REUSED: T0 command ${reuse.detail}`); continue; }
+      if (reuse) { t.attempts.push(reuse.id); save(env, t, reuse); lines.push(`REUSED: T0 command ${clean(reuse.detail ?? '')}`); continue; }
       if (commandSpend(t, u.gate) + price > g.spend_cap_usd) {
         await Promise.all(jobs);
         return { code: 'QUEUE_TRAIN_SPEND_CAP', message: `gate ${u.gate}'s run on T${p.index} reserves $${price.toFixed(2)}; with $${commandSpend(t, u.gate).toFixed(2)} reserved, this train would pass the gate's cap $${g.spend_cap_usd.toFixed(2)}` };
@@ -531,8 +532,8 @@ export function genericVerdict(env: TrainEnv, t: TrainRecord): TrainOut {
     } finally { lease.release(); }
   }
   const lines = [
-    ...t.gated!.map(p => `PREFIX: T${p.index} ${p.outcome ?? 'PENDING'} ${p.commit.slice(0, 12)} ${p.ref}${p.red.length ? ` red=${p.red.join(',')}` : ''}${p.detail ? ` (${p.detail})` : ''}`),
-    ...attemptsOf(t).filter(a => a.flaky?.length).map(a => `FLAKY: T${a.prefixes[0]} ${a.workflow} ${a.flaky!.join(', ')} (run ${a.run?.id ?? '-'}; flake recorded on ${a.id})`),
+    ...t.gated!.map(p => `PREFIX: T${p.index} ${p.outcome ?? 'PENDING'} ${p.commit.slice(0, 12)} ${clean(p.ref)}${p.red.length ? ` red=${p.red.map(clean).join(',')}` : ''}${p.detail ? ` (${clean(p.detail)})` : ''}`),
+    ...attemptsOf(t).filter(a => a.flaky?.length).map(a => `FLAKY: T${a.prefixes[0]} ${a.workflow} ${a.flaky!.map(clean).join(', ')} (run ${a.run?.id ?? '-'}; flake recorded on ${clean(a.id)})`),
   ];
   const v = t.verdict;
   if (!v) {
