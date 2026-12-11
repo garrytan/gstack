@@ -31,6 +31,43 @@ fi
 SUPABASE_URL="${GSTACK_SUPABASE_URL:-}"
 ANON_KEY="${GSTACK_SUPABASE_ANON_KEY:-}"
 
+# Universal GSTACK_DRY_RUN gate: fail closed before any remote sync upload.
+_gstack_dry_run="${GSTACK_DRY_RUN:-}"
+_gstack_dry_run="${_gstack_dry_run#"${_gstack_dry_run%%[![:space:]]*}"}"
+_gstack_dry_run="${_gstack_dry_run%"${_gstack_dry_run##*[![:space:]]}"}"
+case "$_gstack_dry_run" in
+  1|[Tt][Rr][Uu][Ee])
+    if [ -n "$SUPABASE_URL" ]; then
+      _dry_scheme="${SUPABASE_URL%%://*}"
+      _dry_rest="${SUPABASE_URL#*://}"
+      _dry_rest="${_dry_rest%%\?*}"
+      _dry_rest="${_dry_rest%%#*}"
+      _dry_authority="${_dry_rest%%/*}"
+      _dry_host="${_dry_authority##*@}"
+      case "$_dry_scheme" in
+        http|https)
+          if [ -n "$_dry_host" ]; then
+            _dry_target="${_dry_scheme}://${_dry_host}/functions/v1/telemetry-ingest"
+          else
+            _dry_target="telemetry-ingest"
+          fi
+          ;;
+        *) _dry_target="telemetry-ingest" ;;
+      esac
+    else
+      _dry_target="telemetry-ingest"
+    fi
+    _dry_target="$(printf '%s' "$_dry_target" | tr -d '\000-\037\177' | tr ' \t' '__')"
+    if [ -x "$GSTACK_DIR/bin/gstack-breaker" ]; then
+      _dry_rc=0
+      GSTACK_STATE_ROOT="$STATE_DIR" "$GSTACK_DIR/bin/gstack-breaker" dry-run-guard --action telemetry-sync --target "$_dry_target" || _dry_rc=$?
+      [ "$_dry_rc" -eq 78 ] && exit 78
+    fi
+    printf 'DRY_RUN_BLOCKED: action=telemetry-sync target=%s\n' "$_dry_target"
+    exit 78
+    ;;
+esac
+
 # ─── Pre-checks ──────────────────────────────────────────────
 # No Supabase URL configured yet → exit silently
 [ -z "$SUPABASE_URL" ] && exit 0

@@ -44,6 +44,7 @@ import { loadBasePolicy, ready, refreshBase, stamp, verify, type QueueContext, t
 import { attemptFile, listAttempts, prepareGateAhead, recordGateAhead, type QueueFailure } from '../crew/lib/ship-queue-gate';
 import { logShipCall } from '../lib/ship-call-log';
 import { wrapShipQueueGh } from '../lib/vorflux-guard';
+import { guardSideEffect, isDryRun } from '../lib/breaker';
 
 logShipCall('gstack-ship-queue');
 
@@ -200,11 +201,33 @@ function landFormLine(repoRoot: string): string {
     : `\nThis repository (merge: ${loaded.policy.merge}): land with gstack-ship-queue land --pr <n>${loaded.policy.train ? ', or train land for a built train' : ''}; --pin is the merge: direct form.\n`;
 }
 
+function dryRunShipQueue(cmd: string, args: string[]): number | null {
+  if (!isDryRun()) return null;
+  if (cmd === 'count') return null;
+  if (cmd === 'verify' && !args.includes('--screen') && !args.includes('--train') && !args.includes('--record')) return null;
+  if (cmd === 'land' && args.includes('--census')) return null;
+  if (cmd === 'gate-ahead' && args.includes('--list') && !args.includes('--record') && !args.includes('--after')) return null;
+  if (cmd === 'train') {
+    const sub = args[0];
+    if (!sub || sub.startsWith('-') || sub === 'doctor') return null;
+    return guardSideEffect(`ship-queue:train-${sub}`, flag(args, '--train') ?? 'train').exitCode;
+  }
+  if (cmd === 'wave') {
+    const sub = args[0];
+    if (!sub || sub.startsWith('-')) return null;
+    return guardSideEffect(`ship-queue:wave-${sub}`, flag(args, '--wave') ?? 'wave').exitCode;
+  }
+  const pr = flag(args, '--pr');
+  return guardSideEffect(`ship-queue:${cmd}`, pr ? `pr#${pr}` : 'queue').exitCode;
+}
+
 async function main(argv: string[]): Promise<number> {
   const [cmd, ...args] = argv;
   const probe = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', timeout: 15_000 });
   if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') { process.stdout.write(HELP + '\n' + (probe.status === 0 ? landFormLine(probe.stdout.trim()) : '')); return cmd ? EXIT.ok : EXIT.usage; }
   if (probe.status !== 0) return usage('not inside a git repository');
+  const dryExit = dryRunShipQueue(cmd, args);
+  if (dryExit !== null) return dryExit;
   const repoRoot = probe.stdout.trim();
   const rawGh = (a: string[]) => { const r = ghSpawnSync(a, { cwd: repoRoot, encoding: 'utf8', timeout: 60_000 }); return { ok: r.status === 0, out: r.stdout ?? '', err: r.stderr ?? (r.error ? String(r.error.message) : '') }; };
   const gh = wrapShipQueueGh(rawGh, {
