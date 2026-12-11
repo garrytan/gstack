@@ -74,17 +74,16 @@ export function extractDescription(content: string): string {
   let inDescription = false;
   const descLines: string[] = [];
   for (const line of lines) {
-    if (line.match(/^description:\s*\|?\s*$/)) {
+    if (line.match(/^description:\s*[|>]-?\s*$/) || line.match(/^description:\s*$/)) {
       inDescription = true;
       continue;
     }
     if (line.match(/^description:\s+/)) {
       descLines.push(line.replace(/^description:\s+/, ''));
-      inDescription = true;
-      continue;
+      break;
     }
     if (inDescription) {
-      if (line.match(/^\w+:\s/)) break;
+      if (line.match(/^[A-Za-z0-9_-]+:/)) break;
       descLines.push(line.trim());
     }
   }

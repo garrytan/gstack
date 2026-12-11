@@ -3,14 +3,14 @@ name: qa
 preamble-tier: 4
 version: 2.0.0
 description: |
-  Use when you test the site, API or CLI and fix bugs.
-  Covers browser/API/CLI/job/worker/webhook bugs and commits verified fixes atomically.
-  Fits "qa", "QA", "qa test this", "test this site", "find bugs", "find bugs on site",
-  "test and fix", "fix what's broken", or "worst-case data".
+  Use when QA testing and fixing web sites, APIs, CLIs, background jobs, workers,
+  and webhooks (for report-only without edits, use /qa-only).
+  Commits verified fixes atomically. Fits "qa", "QA", "qa test this", "test this site",
+  "find bugs", "find bugs on site", "test and fix", "fix what's broken", or "worst-case data".
   Proactively suggest when the user says a feature is ready for testing
   or asks "does this work?". Three tiers: Quick (critical/high only),
   Standard (+ medium), Exhaustive (+ cosmetic). Produces contract outcomes or browser health scores,
-  fix evidence, and a ship-readiness summary. For report-only mode, use /qa-only. (gstack)
+  fix evidence, and a ship-readiness summary. (gstack)
 codex_default_prompt: "Use $qa to test what changed (browser, API, CLI, jobs, workers, webhooks), reproduce each defect, fix it, and prove the fix with a regression test."
 voice-triggers:
   - "quality check"

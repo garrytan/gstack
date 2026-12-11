@@ -2,9 +2,10 @@
 name: autoplan
 preamble-tier: 3
 version: 1.0.0
-description: "Auto-review pipeline: runs CEO, design, eng and DX reviews in order, auto-deciding. Use for: run all reviews, automatic review pipeline. (gstack)"
+description: "Auto-review pipeline for feature plans and RFCs before coding: CEO, design, eng, DX (for code diffs/PRs, use /review). Use for: autoplan, review plan. (gstack)"
 triggers:
-  - run all reviews
+  - autoplan
+  - review plan
   - automatic review pipeline
   - auto plan review
 allowed-tools:
