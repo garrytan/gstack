@@ -207,6 +207,7 @@ describe('browse js / eval wrapping with strings, templates, regexes, and commen
     expect(needsBlockWrapper("await 1); console.log(2); (3")).toBe(true);
     expect(needsBlockWrapper("await 1)); console.log(2); ((3")).toBe(true);
     expect(needsBlockWrapper("await 1]; console.log(2); [3")).toBe(true);
+    expect(needsBlockWrapper("await 1)); } alert(1); function x() { ((2")).toBe(true);
   });
 
   it('still block-wraps genuine statements (negative controls)', async () => {

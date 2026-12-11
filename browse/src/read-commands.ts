@@ -114,11 +114,10 @@ export function isSingleParenOrIifeExpression(code: string): boolean {
   return true;
 }
 
-const jsExprParser = new Bun.Transpiler({ loader: 'js' });
-
 function canParseJs(source: string): boolean {
   try {
-    jsExprParser.transformSync(source);
+    // Compile without invoking: parses JS identically in Bun and the Windows Node server-node.mjs bundle.
+    new Function('return ' + source);
     return true;
   } catch {
     return false;
