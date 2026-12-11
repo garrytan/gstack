@@ -227,6 +227,42 @@ function prepareScreenshot(
   };
 }
 
+const HARDLINK_UNSUPPORTED_CODES = new Set(['ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'ENOSYS', 'EPERM']);
+
+function verifyExistingScreenshot(item: PreparedScreenshot): Result<{ ok: true }> {
+  const existing = readRegularFileNoFollow(item.dest);
+  if ('error' in existing || sha256(existing.bytes) !== item.evidence.sha256) {
+    return fail('FIRST_USE_RECORD_INVALID', `visual evidence collision or invalid target at ${item.evidence.file}`);
+  }
+  return { ok: true };
+}
+
+function writeScreenshotExclusive(item: PreparedScreenshot): Result<{ ok: true }> {
+  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0);
+  let fd: number;
+  try { fd = fs.openSync(item.dest, flags, 0o666); } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === 'EEXIST' || code === 'ELOOP') return verifyExistingScreenshot(item);
+    throw e;
+  }
+  let closed = false, committed = false;
+  try {
+    let offset = 0;
+    while (offset < item.bytes.length) {
+      const written = fs.writeSync(fd, item.bytes, offset, item.bytes.length - offset);
+      if (written <= 0) throw new Error(`short write to ${item.dest}`);
+      offset += written;
+    }
+    closed = true;
+    fs.closeSync(fd);
+    committed = true;
+    return { ok: true };
+  } finally {
+    if (!closed) { try { fs.closeSync(fd); } catch { /* ignore */ } }
+    if (!committed) { try { fs.unlinkSync(item.dest); } catch { /* ignore */ } }
+  }
+}
+
 function commitScreenshot(item: PreparedScreenshot): Result<{ ok: true }> {
   const tmp = `${item.dest}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
@@ -235,12 +271,10 @@ function commitScreenshot(item: PreparedScreenshot): Result<{ ok: true }> {
       fs.linkSync(tmp, item.dest);
       return { ok: true };
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-      const existing = readRegularFileNoFollow(item.dest);
-      if ('error' in existing || sha256(existing.bytes) !== item.evidence.sha256) {
-        return fail('FIRST_USE_RECORD_INVALID', `visual evidence collision or invalid target at ${item.evidence.file}`);
-      }
-      return { ok: true };
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === 'EEXIST') return verifyExistingScreenshot(item);
+      if (code && HARDLINK_UNSUPPORTED_CODES.has(code)) return writeScreenshotExclusive(item);
+      throw e;
     }
   } catch (e) {
     return fail('FIRST_USE_RECORD_INVALID', `cannot write ${item.dest}: ${(e as Error).message}`);

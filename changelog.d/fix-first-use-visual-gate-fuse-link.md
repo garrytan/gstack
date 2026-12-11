@@ -1,0 +1,1 @@
+- **First-use visual gate on FUSE mounts:** `gstack-first-use visual-gate` now falls back from `linkSync` to an exclusive file write when the filesystem does not support hard links (`ENOTSUP`, `EOPNOTSUPP`, `EXDEV`, `ENOSYS`, `EPERM`), keeping the same SHA-256 collision, symlink, and cleanup checks.
