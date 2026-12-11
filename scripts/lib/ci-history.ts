@@ -11,6 +11,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import * as zlib from 'node:zlib';
 import { spawnSync } from '../../lib/spawn-sync';
 import type { FlakeLedgerEntry } from '../test-free-shards';
 
@@ -244,28 +245,449 @@ export function listWeeklyRuns(opts: { repo: string; workflow: string; branches:
   return [...runs.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
+const MAX_ZIP_ENTRIES = 10_000;
+const MAX_ZIP_CD_BYTES = 64 * 1024 * 1024;
+const DEFAULT_MAX_EXTRACTION_RATIO = 16;
+const MAX_EXTRACTED_BYTES_CEILING = 1024 * 1024 * 1024;
+const MAX_INFLATE_OUTPUT = 0x100000000;
+const CACHE_MARKER_VERSION = 2;
+const ZIP_SIG_LOCAL = 0x04034b50;
+const ZIP_SIG_CENTRAL = 0x02014b50;
+const ZIP_SIG_EOCD = 0x06054b50;
+const ZIP_SIG_ZIP64_EOCD = 0x06064b50;
+const ZIP_SIG_ZIP64_LOCATOR = 0x07064b50;
+const WINDOWS_RESERVED_NAME = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
+const UTF8_FATAL = new TextDecoder('utf-8', { fatal: true });
+const CP437_HIGH =
+  'ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒ' +
+  'áíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐' +
+  '└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀' +
+  'αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u00a0';
+
+interface ZipCentralEntry {
+  rawName: string;
+  rawNameBytes: Buffer;
+  versionMadeBy: number;
+  flags: number;
+  method: number;
+  crc32: number;
+  compressedSize: number;
+  uncompressedSize: number;
+  externalAttr: number;
+  localHeaderOffset: number;
+}
+
+interface CacheMarker {
+  version: typeof CACHE_MARKER_VERSION;
+  compressedBytes: number;
+  extractedBytes: number;
+}
+
+function readBigUInt64Safe(buf: Buffer, offset: number, label: string): number {
+  const value = buf.readBigUInt64LE(offset);
+  if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error(`zip ${label} exceeds safe integer range`);
+  return Number(value);
+}
+
+function readFileSlice(fd: number, offset: number, length: number): Buffer {
+  const out = Buffer.allocUnsafe(length);
+  let done = 0;
+  while (done < length) {
+    const n = fs.readSync(fd, out, done, length - done, offset + done);
+    if (n <= 0) throw new Error('corrupt zip: unexpected end of file');
+    done += n;
+  }
+  return out;
+}
+
+function decodeZipFileName(rawNameBytes: Buffer, flags: number): string {
+  if ((flags & 0x0800) !== 0) {
+    try {
+      return UTF8_FATAL.decode(rawNameBytes);
+    } catch {
+      throw new Error('corrupt zip: invalid UTF-8 entry name');
+    }
+  }
+  let ascii = true;
+  for (let i = 0; i < rawNameBytes.length; i++) {
+    if (rawNameBytes[i]! >= 0x80) { ascii = false; break; }
+  }
+  if (ascii) return rawNameBytes.toString('ascii');
+  let out = '';
+  for (let i = 0; i < rawNameBytes.length; i++) {
+    const b = rawNameBytes[i]!;
+    out += b < 0x80 ? String.fromCharCode(b) : CP437_HIGH[b - 0x80]!;
+  }
+  return out;
+}
+
+function findZipCentralDirectory(fd: number, fileSize: number, maxEntries: number): { cdOffset: number; cdSize: number; totalEntries: number } {
+  if (fileSize < 22) throw new Error('corrupt zip: archive truncated');
+  const tailLen = Math.min(fileSize, 22 + 0xffff);
+  const tailStart = fileSize - tailLen;
+  const tail = readFileSlice(fd, tailStart, tailLen);
+  let relEocd = -1;
+  for (let i = tailLen - 22; i >= 0; i--) {
+    if (tail.readUInt32LE(i) === ZIP_SIG_EOCD && i + 22 + tail.readUInt16LE(i + 20) === tailLen) {
+      relEocd = i;
+      break;
+    }
+  }
+  if (relEocd < 0) throw new Error('corrupt zip: missing end of central directory');
+  const eocdOffset = tailStart + relEocd;
+
+  let disk = tail.readUInt16LE(relEocd + 4);
+  let cdDisk = tail.readUInt16LE(relEocd + 6);
+  let diskEntries = tail.readUInt16LE(relEocd + 8);
+  let totalEntries = tail.readUInt16LE(relEocd + 10);
+  let cdSize = tail.readUInt32LE(relEocd + 12);
+  let cdOffset = tail.readUInt32LE(relEocd + 16);
+  let cdLimit = eocdOffset;
+
+  if (disk === 0xffff || cdDisk === 0xffff || diskEntries === 0xffff || totalEntries === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+    const loc = eocdOffset - 20;
+    if (loc < 0) throw new Error('corrupt zip: missing ZIP64 locator');
+    const locBuf = readFileSlice(fd, loc, 20);
+    if (locBuf.readUInt32LE(0) !== ZIP_SIG_ZIP64_LOCATOR) throw new Error('corrupt zip: missing ZIP64 locator');
+    const zip64Disk = locBuf.readUInt32LE(4);
+    const zip64Offset = readBigUInt64Safe(locBuf, 8, 'ZIP64 EOCD offset');
+    const totalDisks = locBuf.readUInt32LE(16);
+    if (zip64Disk !== 0 || totalDisks > 1) throw new Error('unsupported multi-disk zip');
+    if (zip64Offset > loc - 56) throw new Error('corrupt zip: invalid ZIP64 EOCD');
+    const z64 = readFileSlice(fd, zip64Offset, 56);
+    if (z64.readUInt32LE(0) !== ZIP_SIG_ZIP64_EOCD) throw new Error('corrupt zip: invalid ZIP64 EOCD');
+    disk = z64.readUInt32LE(16);
+    cdDisk = z64.readUInt32LE(20);
+    diskEntries = readBigUInt64Safe(z64, 24, 'ZIP64 entry count');
+    totalEntries = readBigUInt64Safe(z64, 32, 'ZIP64 total entries');
+    cdSize = readBigUInt64Safe(z64, 40, 'ZIP64 central directory size');
+    cdOffset = readBigUInt64Safe(z64, 48, 'ZIP64 central directory offset');
+    cdLimit = zip64Offset;
+  }
+
+  if (disk !== 0 || cdDisk !== 0 || diskEntries !== totalEntries) throw new Error('unsupported multi-disk zip');
+  if (totalEntries > maxEntries) throw new Error(`zip exceeds maximum entry count (${totalEntries} > ${maxEntries})`);
+  if (cdSize > MAX_ZIP_CD_BYTES) throw new Error(`zip central directory exceeds limit (${cdSize} > ${MAX_ZIP_CD_BYTES} bytes)`);
+  if (cdOffset > cdLimit || cdSize > cdLimit - cdOffset) throw new Error('corrupt zip: central directory out of bounds');
+  return { cdOffset, cdSize, totalEntries };
+}
+
+function parseZipCentralEntries(cdBuf: Buffer, totalEntries: number): ZipCentralEntry[] {
+  const entries: ZipCentralEntry[] = [];
+  const cdEnd = cdBuf.length;
+  let pos = 0;
+  for (let i = 0; i < totalEntries; i++) {
+    if (pos + 46 > cdEnd || cdBuf.readUInt32LE(pos) !== ZIP_SIG_CENTRAL) throw new Error('corrupt zip: invalid central directory header');
+    const versionMadeBy = cdBuf.readUInt16LE(pos + 4);
+    const flags = cdBuf.readUInt16LE(pos + 8);
+    const method = cdBuf.readUInt16LE(pos + 10);
+    const crc32 = cdBuf.readUInt32LE(pos + 16);
+    let compressedSize = cdBuf.readUInt32LE(pos + 20);
+    let uncompressedSize = cdBuf.readUInt32LE(pos + 24);
+    const nameLen = cdBuf.readUInt16LE(pos + 28);
+    const extraLen = cdBuf.readUInt16LE(pos + 30);
+    const commentLen = cdBuf.readUInt16LE(pos + 32);
+    let diskStart = cdBuf.readUInt16LE(pos + 34);
+    const externalAttr = cdBuf.readUInt32LE(pos + 38);
+    let localHeaderOffset = cdBuf.readUInt32LE(pos + 42);
+    const nextPos = pos + 46 + nameLen + extraLen + commentLen;
+    if (nextPos > cdEnd) throw new Error('corrupt zip: central directory entry truncated');
+
+    const rawNameBytes = cdBuf.subarray(pos + 46, pos + 46 + nameLen);
+    const rawName = decodeZipFileName(rawNameBytes, flags);
+    if (uncompressedSize === 0xffffffff || compressedSize === 0xffffffff || localHeaderOffset === 0xffffffff || diskStart === 0xffff) {
+      let ep = pos + 46 + nameLen;
+      const extraEnd = ep + extraLen;
+      let foundZip64 = false;
+      while (ep + 4 <= extraEnd) {
+        const tag = cdBuf.readUInt16LE(ep);
+        const len = cdBuf.readUInt16LE(ep + 2);
+        if (ep + 4 + len > extraEnd) throw new Error('corrupt zip: truncated extra field');
+        if (tag === 0x0001) {
+          let p = ep + 4;
+          const fieldEnd = p + len;
+          if (uncompressedSize === 0xffffffff) {
+            if (p + 8 > fieldEnd) throw new Error('corrupt zip: truncated ZIP64 uncompressed size');
+            uncompressedSize = readBigUInt64Safe(cdBuf, p, 'uncompressed size');
+            p += 8;
+          }
+          if (compressedSize === 0xffffffff) {
+            if (p + 8 > fieldEnd) throw new Error('corrupt zip: truncated ZIP64 compressed size');
+            compressedSize = readBigUInt64Safe(cdBuf, p, 'compressed size');
+            p += 8;
+          }
+          if (localHeaderOffset === 0xffffffff) {
+            if (p + 8 > fieldEnd) throw new Error('corrupt zip: truncated ZIP64 local header offset');
+            localHeaderOffset = readBigUInt64Safe(cdBuf, p, 'local header offset');
+            p += 8;
+          }
+          if (diskStart === 0xffff) {
+            if (p + 4 > fieldEnd) throw new Error('corrupt zip: truncated ZIP64 disk start');
+            diskStart = cdBuf.readUInt32LE(p);
+          }
+          foundZip64 = true;
+          break;
+        }
+        ep += 4 + len;
+      }
+      if (!foundZip64) throw new Error(`corrupt zip: missing ZIP64 extra field for ${rawName}`);
+    }
+    if (diskStart !== 0) throw new Error('unsupported multi-disk zip');
+    entries.push({ rawName, rawNameBytes, versionMadeBy, flags, method, crc32, compressedSize, uncompressedSize, externalAttr, localHeaderOffset });
+    pos = nextPos;
+  }
+  if (pos !== cdEnd) throw new Error('corrupt zip: central directory size mismatch');
+  return entries;
+}
+
+function resolveSafeZipEntryPath(rawName: string, isDir: boolean, resolvedRoot: string): { destPath: string | null; safeParts: string[] } {
+  if (!rawName || rawName.includes('\0')) throw new Error(`unsafe zip entry path: ${JSON.stringify(rawName)}`);
+  const normalized = rawName.replace(/\\/g, '/');
+  if (normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) throw new Error(`unsafe zip entry path: ${rawName}`);
+  const trimmed = isDir ? normalized.replace(/\/+$/, '') : normalized;
+  if (!isDir && trimmed.endsWith('/')) throw new Error(`unsafe zip entry path: ${rawName}`);
+  const rawParts = trimmed === '' ? [] : trimmed.split('/');
+  const safeParts: string[] = [];
+  for (const part of rawParts) {
+    if (part === '..') throw new Error(`unsafe zip entry path (traversal): ${rawName}`);
+    if (part === '') throw new Error(`unsafe zip entry path: ${rawName}`);
+    if (part === '.') continue;
+    if (part.includes(':')) throw new Error(`unsafe zip entry path (colon not allowed): ${rawName}`);
+    if (WINDOWS_RESERVED_NAME.test(part.replace(/[. ]+$/, ''))) throw new Error(`unsafe zip entry path (reserved name): ${rawName}`);
+    safeParts.push(part);
+  }
+  if (safeParts.length === 0) {
+    if (isDir) return { destPath: null, safeParts };
+    throw new Error(`unsafe zip entry path: ${rawName}`);
+  }
+  const firstSegment = safeParts[0]!.replace(/[. ]+$/, '').toLowerCase();
+  if (safeParts.length === 1 && (firstSegment === '.complete' || firstSegment === 'artifact.zip')) {
+    throw new Error(`unsafe zip entry path (reserved): ${rawName}`);
+  }
+  const target = path.resolve(resolvedRoot, ...safeParts);
+  const rootPrefix = resolvedRoot.endsWith(path.sep) ? resolvedRoot : resolvedRoot + path.sep;
+  if (!target.startsWith(rootPrefix)) throw new Error(`unsafe zip entry path (escapes root): ${rawName}`);
+  return { destPath: target, safeParts };
+}
+
+function readLocalEntryPayload(fd: number, entry: ZipCentralEntry, cdOffset: number): Buffer {
+  const loc = entry.localHeaderOffset;
+  if (loc > cdOffset - 30) throw new Error(`corrupt zip: invalid local header for ${entry.rawName}`);
+  const lh = readFileSlice(fd, loc, 30);
+  if (lh.readUInt32LE(0) !== ZIP_SIG_LOCAL) throw new Error(`corrupt zip: invalid local header for ${entry.rawName}`);
+  if ((lh.readUInt16LE(6) & 0x0041) !== 0) throw new Error(`encrypted zip entry not supported: ${entry.rawName}`);
+  if (lh.readUInt16LE(8) !== entry.method) throw new Error(`corrupt zip: method mismatch for ${entry.rawName}`);
+  const localNameLen = lh.readUInt16LE(26);
+  const localExtraLen = lh.readUInt16LE(28);
+  const dataStart = loc + 30 + localNameLen + localExtraLen;
+  if (dataStart > cdOffset || entry.compressedSize > cdOffset - dataStart) {
+    throw new Error(`corrupt zip: entry data out of bounds for ${entry.rawName}`);
+  }
+  if (!readFileSlice(fd, loc + 30, localNameLen).equals(entry.rawNameBytes)) {
+    throw new Error(`corrupt zip: local/central filename mismatch for ${entry.rawName}`);
+  }
+  return entry.compressedSize === 0 ? Buffer.alloc(0) : readFileSlice(fd, dataStart, entry.compressedSize);
+}
+
+function extractZipFile(zipPath: string, destDir: string, maxBytes: number, maxExtractedBytes: number): { compressedBytes: number; extractedBytes: number } {
+  if (!Number.isFinite(maxBytes) || maxBytes < 0) throw new Error(`invalid maxBytes: ${maxBytes}`);
+  if (!Number.isFinite(maxExtractedBytes) || maxExtractedBytes < 0) throw new Error(`invalid maxExtractedBytes: ${maxExtractedBytes}`);
+  const fd = fs.openSync(zipPath, 'r');
+  try {
+    const compressedBytes = fs.fstatSync(fd).size;
+    if (compressedBytes > maxBytes) throw new Error(`archive exceeds size limit (${compressedBytes} > ${maxBytes} bytes)`);
+    const { cdOffset, cdSize, totalEntries } = findZipCentralDirectory(fd, compressedBytes, MAX_ZIP_ENTRIES);
+    const cdBuf = cdSize === 0 ? Buffer.alloc(0) : readFileSlice(fd, cdOffset, cdSize);
+    const entries = parseZipCentralEntries(cdBuf, totalEntries);
+    const resolvedRoot = fs.realpathSync(destDir);
+
+    let declaredTotal = 0;
+    const seenFiles = new Set<string>();
+    const seenDirs = new Set<string>();
+    const requiredDirs = new Set<string>();
+    const validated = entries.map(entry => {
+      if ((entry.flags & 0x0041) !== 0) throw new Error(`encrypted zip entry not supported: ${entry.rawName}`);
+      const hostOs = entry.versionMadeBy >>> 8;
+      const unixType = (entry.externalAttr >>> 16) & 0o170000;
+      if (unixType === 0o120000) throw new Error(`symlink zip entry rejected: ${entry.rawName}`);
+      if (unixType !== 0 && unixType !== 0o100000 && unixType !== 0o040000) {
+        throw new Error(`special file zip entry rejected: ${entry.rawName}`);
+      }
+      if ((hostOs === 0 || hostOs === 10 || hostOs === 11 || hostOs === 14) && (entry.externalAttr & 0x0400) !== 0) {
+        throw new Error(`reparse-point zip entry rejected: ${entry.rawName}`);
+      }
+      const isDir = entry.rawName.endsWith('/') || entry.rawName.endsWith('\\')
+        || ((hostOs === 3 || hostOs === 19) && unixType === 0o040000)
+        || ((hostOs === 0 || hostOs === 10 || hostOs === 14) && (entry.externalAttr & 0x10) !== 0 && entry.uncompressedSize === 0);
+      if (entry.method !== 0 && entry.method !== 8) throw new Error(`unsupported zip compression method ${entry.method} for ${entry.rawName}`);
+      if (isDir && entry.uncompressedSize !== 0) throw new Error(`corrupt zip: directory entry has payload: ${entry.rawName}`);
+      if (entry.method === 0 && entry.compressedSize !== entry.uncompressedSize) {
+        throw new Error(`corrupt zip: stored entry size mismatch for ${entry.rawName}`);
+      }
+      if (entry.uncompressedSize > maxExtractedBytes || declaredTotal > maxExtractedBytes - entry.uncompressedSize) {
+        throw new Error(`zip uncompressed size exceeds limit (${maxExtractedBytes} bytes)`);
+      }
+      declaredTotal += entry.uncompressedSize;
+      const { destPath, safeParts } = resolveSafeZipEntryPath(entry.rawName, isDir, resolvedRoot);
+      const relKey = safeParts.join('/').toLowerCase();
+      for (let depth = 1; depth < safeParts.length; depth++) requiredDirs.add(safeParts.slice(0, depth).join('/').toLowerCase());
+      if (isDir) {
+        if (relKey) seenDirs.add(relKey);
+      } else {
+        if (seenFiles.has(relKey)) throw new Error(`duplicate zip entry path: ${entry.rawName}`);
+        seenFiles.add(relKey);
+      }
+      return { entry, isDir, destPath };
+    });
+    for (const fileKey of seenFiles) {
+      if (seenDirs.has(fileKey) || requiredDirs.has(fileKey)) {
+        throw new Error(`conflicting file and directory zip entry: ${fileKey}`);
+      }
+    }
+
+    let extractedBytes = 0;
+    for (const { entry, isDir, destPath } of validated) {
+      const compressed = readLocalEntryPayload(fd, entry, cdOffset);
+      if (isDir) {
+        if (entry.method === 8 && compressed.length > 0) {
+          const decoded = zlib.inflateRawSync(compressed, { maxOutputLength: 1 });
+          if (decoded.length !== 0 || (zlib.crc32(decoded) >>> 0) !== entry.crc32) {
+            throw new Error(`corrupt zip: directory entry has payload: ${entry.rawName}`);
+          }
+        }
+        if (destPath !== null) fs.mkdirSync(destPath, { recursive: true });
+        continue;
+      }
+      const remaining = maxExtractedBytes - extractedBytes;
+      let data: Buffer;
+      if (entry.method === 0) {
+        if (compressed.length > remaining) throw new Error(`zip uncompressed size exceeds limit (${maxExtractedBytes} bytes)`);
+        data = compressed;
+      } else {
+        try {
+          data = zlib.inflateRawSync(compressed, { maxOutputLength: Math.max(1, Math.min(remaining, MAX_INFLATE_OUTPUT)) });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code === 'ERR_BUFFER_TOO_LARGE') {
+            throw new Error(`zip uncompressed size exceeds limit (${maxExtractedBytes} bytes)`);
+          }
+          throw error;
+        }
+        if (data.length > remaining) throw new Error(`zip uncompressed size exceeds limit (${maxExtractedBytes} bytes)`);
+      }
+      if (data.length !== entry.uncompressedSize) throw new Error(`corrupt zip: uncompressed size mismatch for ${entry.rawName}`);
+      if ((zlib.crc32(data) >>> 0) !== entry.crc32) throw new Error(`corrupt zip: CRC mismatch for ${entry.rawName}`);
+      extractedBytes += data.length;
+      fs.mkdirSync(path.dirname(destPath!), { recursive: true });
+      fs.writeFileSync(destPath!, data);
+    }
+    return { compressedBytes, extractedBytes };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function readCacheMarker(dir: string): CacheMarker | null {
+  const markerPath = path.join(dir, '.complete');
+  try {
+    if (!fs.lstatSync(markerPath).isFile()) return null;
+    const parsed = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+    if (parsed && parsed.version === CACHE_MARKER_VERSION
+      && Number.isSafeInteger(parsed.compressedBytes) && parsed.compressedBytes >= 0
+      && Number.isSafeInteger(parsed.extractedBytes) && parsed.extractedBytes >= 0) {
+      return parsed as CacheMarker;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function enforceCacheMarkerLimits(marker: CacheMarker, artifactName: string, maxBytes: number, maxExtractedBytes: number): void {
+  if (marker.compressedBytes > maxBytes) {
+    throw new Error(`unzip failed for ${artifactName}: archive exceeds size limit (${marker.compressedBytes} > ${maxBytes} bytes)`);
+  }
+  if (marker.extractedBytes > maxExtractedBytes) {
+    throw new Error(`unzip failed for ${artifactName}: zip uncompressed size exceeds limit (${maxExtractedBytes} bytes)`);
+  }
+}
+
+function publishExtractedDir(stageOut: string, dir: string, runDir: string, artifactName: string, maxBytes: number, maxExtractedBytes: number): void {
+  if (fs.existsSync(dir)) {
+    const existing = readCacheMarker(dir);
+    if (existing) {
+      enforceCacheMarkerLimits(existing, artifactName, maxBytes, maxExtractedBytes);
+      return;
+    }
+    const staleDir = path.join(runDir, `.stale-${artifactName}-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+    try {
+      fs.renameSync(dir, staleDir);
+      fs.rmSync(staleDir, { recursive: true, force: true });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') {
+        const raced = readCacheMarker(dir);
+        if (raced) { enforceCacheMarkerLimits(raced, artifactName, maxBytes, maxExtractedBytes); return; }
+      }
+      if (code !== 'ENOENT') throw error;
+    }
+  }
+  try {
+    fs.renameSync(stageOut, dir);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'EEXIST' || code === 'ENOTEMPTY' || code === 'EPERM' || code === 'EACCES') {
+      const winner = readCacheMarker(dir);
+      if (winner) {
+        enforceCacheMarkerLimits(winner, artifactName, maxBytes, maxExtractedBytes);
+        return;
+      }
+    }
+    throw error;
+  }
+}
+
 /**
  * Download the artifacts of one run whose names match into a per-run cache
  * directory (reused on later calls) and return the extracted directories.
  * Oversized or oddly named artifacts are skipped: downloads are data only.
  */
 export function downloadRunArtifacts(opts: { repo: string; run: Pick<WeeklyRun, 'id'>; match: (name: string) => boolean; cacheDir: string;
-  fetcher?: HistoryFetcher; maxBytes?: number; artifacts?: RunArtifact[] }): string[] {
+  fetcher?: HistoryFetcher; maxBytes?: number; maxExtractedBytes?: number; artifacts?: RunArtifact[] }): string[] {
+  if (!Number.isSafeInteger(opts.run.id) || opts.run.id < 0) throw new Error(`invalid run id: ${opts.run.id}`);
   const fetcher = opts.fetcher ?? GH_HISTORY;
+  const maxBytes = opts.maxBytes ?? TRIAL_OUTCOMES_MAX_BYTES;
+  const maxExtractedBytes = opts.maxExtractedBytes ?? Math.max(maxBytes, Math.min(maxBytes * DEFAULT_MAX_EXTRACTION_RATIO, MAX_EXTRACTED_BYTES_CEILING));
+  const runDir = path.join(opts.cacheDir, `${opts.run.id}`);
   const dirs: string[] = [];
   for (const artifact of opts.artifacts ?? fetcher.listArtifacts(opts.repo, opts.run.id)) {
-    if (!opts.match(artifact.name) || !/^[A-Za-z0-9._-]+$/.test(artifact.name)) continue;
-    if (artifact.size > (opts.maxBytes ?? TRIAL_OUTCOMES_MAX_BYTES)) continue;
-    const dir = path.join(opts.cacheDir, `${opts.run.id}`, artifact.name);
-    if (!fs.existsSync(path.join(dir, '.complete'))) {
-      fs.rmSync(dir, { recursive: true, force: true });
-      fs.mkdirSync(dir, { recursive: true });
-      const zip = path.join(dir, 'artifact.zip');
+    if (!opts.match(artifact.name) || artifact.name === '.' || artifact.name === '..' || !/^[A-Za-z0-9._-]+$/.test(artifact.name)) continue;
+    if (WINDOWS_RESERVED_NAME.test(artifact.name.replace(/[. ]+$/, ''))) continue;
+    if (!Number.isFinite(artifact.size) || artifact.size < 0 || artifact.size > maxBytes) continue;
+    const dir = path.join(runDir, artifact.name);
+    const cached = readCacheMarker(dir);
+    if (cached) {
+      enforceCacheMarkerLimits(cached, artifact.name, maxBytes, maxExtractedBytes);
+      dirs.push(dir);
+      continue;
+    }
+    fs.mkdirSync(runDir, { recursive: true });
+    const stageDir = fs.mkdtempSync(path.join(runDir, `.tmp-${artifact.name}-`));
+    const zip = path.join(stageDir, 'artifact.zip');
+    const stageOut = path.join(stageDir, 'out');
+    try {
+      fs.mkdirSync(stageOut, { recursive: true });
       fetcher.downloadZip(opts.repo, artifact.id, zip);
-      const unzip = spawnSync('unzip', ['-o', '-q', zip, '-d', dir], { timeout: 120_000 });
-      if (unzip.status !== 0) throw new Error(`unzip failed for ${artifact.name}: ${String(unzip.stderr || unzip.error || '')}`);
-      fs.rmSync(zip, { force: true });
-      fs.writeFileSync(path.join(dir, '.complete'), '');
+      let stats: { compressedBytes: number; extractedBytes: number };
+      try {
+        stats = extractZipFile(zip, stageOut, maxBytes, maxExtractedBytes);
+      } catch (error) {
+        throw new Error(`unzip failed for ${artifact.name}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      const marker: CacheMarker = { version: CACHE_MARKER_VERSION, compressedBytes: stats.compressedBytes, extractedBytes: stats.extractedBytes };
+      fs.writeFileSync(path.join(stageOut, '.complete'), JSON.stringify(marker));
+      publishExtractedDir(stageOut, dir, runDir, artifact.name, maxBytes, maxExtractedBytes);
+    } finally {
+      fs.rmSync(stageDir, { recursive: true, force: true });
     }
     dirs.push(dir);
   }
@@ -278,7 +700,7 @@ export function filesUnder(dir: string, match: (base: string) => boolean): strin
   return (fs.readdirSync(dir, { recursive: true }) as string[])
     .filter(name => match(path.basename(name)))
     .map(name => path.join(dir, name))
-    .filter(full => fs.statSync(full).isFile());
+    .filter(full => { try { return fs.lstatSync(full).isFile(); } catch { return false; } });
 }
 
 // --- Free-lane flake ledgers (W7a) ---
