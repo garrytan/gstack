@@ -10,6 +10,7 @@ import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 import { aggregate, collectEvalFiles } from '../scripts/eval-flake-rank';
 import { manualReviewFixture } from './helpers/manual-judge-review-fixture';
@@ -412,6 +413,277 @@ describe('pass-rates history fetch (injected, no network)', () => {
     expect(downloadRunArtifacts(options)).toEqual(dirs);
     expect(downloads).toEqual([10]);
     fs.rmSync(cacheDir, { recursive: true, force: true });
+  });
+
+  interface TestZipEntry {
+    name: string;
+    content?: string | Buffer;
+    deflate?: boolean;
+    versionMadeBy?: number;
+    externalAttr?: number;
+    flags?: number;
+    overrideCrc?: number;
+    overrideUncompressedSize?: number;
+    overrideLocalName?: string;
+    overrideCompressedBytes?: Buffer;
+    dataDescriptor?: boolean;
+    zip64?: boolean;
+  }
+
+  function buildTestZip(entries: TestZipEntry[], opts: { zip64Eocd?: boolean } = {}): Buffer {
+    const locals: Buffer[] = [];
+    const centrals: Buffer[] = [];
+    let offset = 0;
+    for (const e of entries) {
+      const raw = Buffer.isBuffer(e.content) ? e.content : Buffer.from(e.content ?? '', 'utf8');
+      const method = e.deflate ? 8 : 0;
+      const compressed = e.overrideCompressedBytes ?? (e.deflate ? zlib.deflateRawSync(raw) : raw);
+      const crc = (e.overrideCrc ?? (Bun.hash.crc32(raw) >>> 0)) >>> 0;
+      const uncompSize = e.overrideUncompressedSize ?? raw.length;
+      const compSize = compressed.length;
+      const nameBytes = Buffer.from(e.name, 'utf8');
+      const localNameBytes = Buffer.from(e.overrideLocalName ?? e.name, 'utf8');
+      const flags = (e.flags ?? 0) | (e.dataDescriptor ? 0x0008 : 0);
+
+      let cdExtra = Buffer.alloc(0);
+      let cdUncomp = uncompSize;
+      let cdComp = compSize;
+      let cdOffset = offset;
+      if (e.zip64) {
+        cdExtra = Buffer.alloc(28);
+        cdExtra.writeUInt16LE(0x0001, 0);
+        cdExtra.writeUInt16LE(24, 2);
+        cdExtra.writeBigUInt64LE(BigInt(uncompSize), 4);
+        cdExtra.writeBigUInt64LE(BigInt(compSize), 12);
+        cdExtra.writeBigUInt64LE(BigInt(offset), 20);
+        cdUncomp = 0xffffffff;
+        cdComp = 0xffffffff;
+        cdOffset = 0xffffffff;
+      }
+
+      const local = Buffer.alloc(30);
+      local.writeUInt32LE(0x04034b50, 0);
+      local.writeUInt16LE(e.zip64 ? 45 : 20, 4);
+      local.writeUInt16LE(flags, 6);
+      local.writeUInt16LE(method, 8);
+      local.writeUInt32LE(e.dataDescriptor ? 0 : crc, 14);
+      local.writeUInt32LE(e.dataDescriptor ? 0 : compSize, 18);
+      local.writeUInt32LE(e.dataDescriptor ? 0 : uncompSize, 22);
+      local.writeUInt16LE(localNameBytes.length, 26);
+
+      const dd = e.dataDescriptor ? Buffer.alloc(16) : Buffer.alloc(0);
+      if (e.dataDescriptor) {
+        dd.writeUInt32LE(0x08074b50, 0);
+        dd.writeUInt32LE(crc, 4);
+        dd.writeUInt32LE(compSize, 8);
+        dd.writeUInt32LE(uncompSize, 12);
+      }
+
+      const central = Buffer.alloc(46);
+      central.writeUInt32LE(0x02014b50, 0);
+      central.writeUInt16LE(e.versionMadeBy ?? 20, 4);
+      central.writeUInt16LE(e.zip64 ? 45 : 20, 6);
+      central.writeUInt16LE(flags, 8);
+      central.writeUInt16LE(method, 10);
+      central.writeUInt32LE(crc, 16);
+      central.writeUInt32LE(cdComp, 20);
+      central.writeUInt32LE(cdUncomp, 24);
+      central.writeUInt16LE(nameBytes.length, 28);
+      central.writeUInt16LE(cdExtra.length, 30);
+      central.writeUInt32LE(e.externalAttr ?? 0, 38);
+      central.writeUInt32LE(cdOffset, 42);
+
+      locals.push(local, localNameBytes, compressed, dd);
+      centrals.push(central, nameBytes, cdExtra);
+      offset += local.length + localNameBytes.length + compressed.length + dd.length;
+    }
+    const cdSize = centrals.reduce((sum, b) => sum + b.length, 0);
+    const tail: Buffer[] = [];
+    if (opts.zip64Eocd) {
+      const zip64EocdOffset = offset + cdSize;
+      const z64 = Buffer.alloc(56);
+      z64.writeUInt32LE(0x06064b50, 0);
+      z64.writeBigUInt64LE(44n, 4);
+      z64.writeUInt16LE(45, 12);
+      z64.writeUInt16LE(45, 14);
+      z64.writeBigUInt64LE(BigInt(entries.length), 24);
+      z64.writeBigUInt64LE(BigInt(entries.length), 32);
+      z64.writeBigUInt64LE(BigInt(cdSize), 40);
+      z64.writeBigUInt64LE(BigInt(offset), 48);
+      const loc = Buffer.alloc(20);
+      loc.writeUInt32LE(0x07064b50, 0);
+      loc.writeBigUInt64LE(BigInt(zip64EocdOffset), 8);
+      loc.writeUInt32LE(1, 16);
+      const end = Buffer.alloc(22);
+      end.writeUInt32LE(0x06054b50, 0);
+      end.writeUInt16LE(0xffff, 8);
+      end.writeUInt16LE(0xffff, 10);
+      end.writeUInt32LE(0xffffffff, 12);
+      end.writeUInt32LE(0xffffffff, 16);
+      tail.push(z64, loc, end);
+    } else {
+      const end = Buffer.alloc(22);
+      end.writeUInt32LE(0x06054b50, 0);
+      end.writeUInt16LE(entries.length, 8);
+      end.writeUInt16LE(entries.length, 10);
+      end.writeUInt32LE(cdSize, 12);
+      end.writeUInt32LE(offset, 16);
+      tail.push(end);
+    }
+    return Buffer.concat([...locals, ...centrals, ...tail]);
+  }
+
+  function singleArtifactFetcher(name: string, payload: Buffer, reportedSize = payload.length): HistoryFetcher {
+    return {
+      listRuns: () => [],
+      listArtifacts: () => [{ id: 99, name, size: reportedSize }],
+      downloadZip: (_repo, _id, destination) => { fs.writeFileSync(destination, payload); },
+    };
+  }
+
+  test('extracts stored, deflated, nested, data-descriptor, and ZIP64 artifacts without unzip on PATH', () => {
+    const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'passrates-nounzip-'));
+    const emptyPath = fs.mkdtempSync(path.join(os.tmpdir(), 'passrates-empty-path-'));
+    const savedPath = process.env.PATH;
+    const storedBody = formatTrialOutcomes([trial('rule-a', 'passed')]);
+    const deflatedBody = formatTrialOutcomes([trial('beh-b', 'failed')]);
+    const zip = buildTestZip([
+      { name: 'shards/', content: '', versionMadeBy: (3 << 8) | 20, externalAttr: (0o040755 << 16) | 0x10 },
+      { name: 'trial-outcomes.jsonl', content: storedBody },
+      { name: 'shards/s1/trial-outcomes-nested.jsonl', content: deflatedBody, deflate: true, dataDescriptor: true },
+      { name: 'shards/s2/meta.json', content: '{"zip64":true}', deflate: true, zip64: true },
+      { name: 'empty.txt', content: '', deflate: true },
+    ], { zip64Eocd: true });
+    process.env.PATH = emptyPath;
+    try {
+      const dirs = downloadRunArtifacts({
+        repo: 'o/r',
+        run: { id: 8 },
+        cacheDir,
+        fetcher: singleArtifactFetcher('trial-outcomes-gate', zip),
+        match: name => name.startsWith('trial-outcomes'),
+      });
+      expect(dirs).toHaveLength(1);
+      expect(readTrialOutcomeDir(dirs[0]!).records.map(r => r.case).sort()).toEqual(['beh-b', 'rule-a']);
+      expect(fs.readFileSync(path.join(dirs[0]!, 'shards', 's2', 'meta.json'), 'utf8')).toBe('{"zip64":true}');
+      expect(fs.readFileSync(path.join(dirs[0]!, 'empty.txt'), 'utf8')).toBe('');
+      expect(fs.existsSync(path.join(dirs[0]!, 'artifact.zip'))).toBe(false);
+      expect(fs.existsSync(path.join(dirs[0]!, '.complete'))).toBe(true);
+    } finally {
+      if (savedPath === undefined) delete process.env.PATH; else process.env.PATH = savedPath;
+      fs.rmSync(cacheDir, { recursive: true, force: true });
+      fs.rmSync(emptyPath, { recursive: true, force: true });
+    }
+  });
+
+  test('rejects zip-slip traversal, reserved names, and dot artifact names without leaving partial state', () => {
+    const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'passrates-zipslip-'));
+    try {
+      const sentinel = path.join(cacheDir, 'keep.txt');
+      fs.writeFileSync(sentinel, 'intact');
+      const dotFetcher: HistoryFetcher = {
+        listRuns: () => [],
+        listArtifacts: () => [{ id: 1, name: '.', size: 10 }, { id: 2, name: '..', size: 10 }],
+        downloadZip: () => { throw new Error('dot artifact names must not be downloaded'); },
+      };
+      expect(downloadRunArtifacts({ repo: 'o/r', run: { id: 9 }, cacheDir, fetcher: dotFetcher, match: () => true })).toEqual([]);
+      expect(fs.existsSync(sentinel)).toBe(true);
+
+      const badNames = [
+        '../escape.txt',
+        'sub/../../escape.txt',
+        '..\\escape.txt',
+        '/abs/escape.txt',
+        'C:/escape.txt',
+        'C:escape.txt',
+        'bad\0name.txt',
+        '.complete',
+        '.COMPLETE',
+        '.complete.',
+        'NUL.txt',
+      ];
+      for (const [idx, badName] of badNames.entries()) {
+        const artifactName = `trial-outcomes-bad-${idx}`;
+        const zip = buildTestZip([
+          { name: 'ok.jsonl', content: 'should-not-persist' },
+          { name: badName, content: 'pwned' },
+        ]);
+        expect(() => downloadRunArtifacts({
+          repo: 'o/r',
+          run: { id: 9 },
+          cacheDir,
+          fetcher: singleArtifactFetcher(artifactName, zip),
+          match: () => true,
+        })).toThrow(/unzip failed/);
+        const artifactDir = path.join(cacheDir, '9', artifactName);
+        expect(fs.existsSync(artifactDir)).toBe(false);
+        expect(fs.existsSync(path.join(cacheDir, '9', 'escape.txt'))).toBe(false);
+        expect(fs.existsSync(path.join(cacheDir, 'escape.txt'))).toBe(false);
+      }
+    } finally {
+      fs.rmSync(cacheDir, { recursive: true, force: true });
+    }
+  });
+
+  test('rejects symlink and special-file zip entries without leaving partial state', () => {
+    const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'passrates-symlink-'));
+    try {
+      const cases: Array<[string, TestZipEntry]> = [
+        ['unix-symlink', { name: 'link', content: 'target.txt', versionMadeBy: (3 << 8) | 20, externalAttr: (0o120777 << 16) >>> 0 }],
+        ['dos-reparse', { name: 'junction', content: 'target.txt', versionMadeBy: (10 << 8) | 20, externalAttr: 0x0400 }],
+        ['unix-fifo', { name: 'pipe', content: '', versionMadeBy: (3 << 8) | 20, externalAttr: (0o010644 << 16) >>> 0 }],
+      ];
+      for (const [label, entrySpec] of cases) {
+        const zip = buildTestZip([{ name: 'ok.jsonl', content: 'clean' }, entrySpec]);
+        expect(() => downloadRunArtifacts({
+          repo: 'o/r',
+          run: { id: 10 },
+          cacheDir,
+          fetcher: singleArtifactFetcher(`trial-outcomes-${label}`, zip),
+          match: () => true,
+        })).toThrow(/unzip failed/);
+        expect(fs.existsSync(path.join(cacheDir, '10', `trial-outcomes-${label}`))).toBe(false);
+      }
+    } finally {
+      fs.rmSync(cacheDir, { recursive: true, force: true });
+    }
+  });
+
+  test('rejects corrupt archives, oversized downloads, and deflate zip bombs', () => {
+    const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'passrates-corrupt-'));
+    try {
+      const valid = storedZip({ 'trial-outcomes.jsonl': formatTrialOutcomes([trial('rule-a', 'passed')]) });
+      const bigPayload = Buffer.alloc(64 * 1024, 65);
+      const bombTruthful = buildTestZip([{ name: 'bomb.jsonl', content: bigPayload, deflate: true }]);
+      const bombLyingHeader = buildTestZip([{ name: 'bomb.jsonl', content: bigPayload, deflate: true, overrideUncompressedSize: 10 }]);
+      expect(bombTruthful.length).toBeLessThan(1024);
+      expect(bombLyingHeader.length).toBeLessThan(1024);
+
+      const cases: Array<{ name: string; buf: Buffer; reportedSize?: number; maxBytes?: number }> = [
+        { name: 'not-a-zip', buf: Buffer.from('not a zip file at all') },
+        { name: 'truncated', buf: valid.subarray(0, valid.length - 10) },
+        { name: 'bad-crc', buf: buildTestZip([{ name: 'a.jsonl', content: 'hello', overrideCrc: 0xdeadbeef }]) },
+        { name: 'bad-deflate', buf: buildTestZip([{ name: 'a.jsonl', content: 'hello', deflate: true, overrideCompressedBytes: Buffer.from([0xff, 0xff, 0xff, 0xff]) }]) },
+        { name: 'name-mismatch', buf: buildTestZip([{ name: 'a.jsonl', content: 'hello', overrideLocalName: 'b.jsonl' }]) },
+        { name: 'oversized-disk', buf: storedZip({ 'a.jsonl': 'x'.repeat(2048) }), reportedSize: 100, maxBytes: 1024 },
+        { name: 'bomb-truthful', buf: bombTruthful, reportedSize: bombTruthful.length, maxBytes: 4096 },
+        { name: 'bomb-lying', buf: bombLyingHeader, reportedSize: bombLyingHeader.length, maxBytes: 4096 },
+      ];
+      for (const tc of cases) {
+        const artifactName = `trial-outcomes-${tc.name}`;
+        expect(() => downloadRunArtifacts({
+          repo: 'o/r',
+          run: { id: 11 },
+          cacheDir,
+          maxBytes: tc.maxBytes,
+          fetcher: singleArtifactFetcher(artifactName, tc.buf, tc.reportedSize),
+          match: () => true,
+        })).toThrow(/unzip failed/);
+        expect(fs.existsSync(path.join(cacheDir, '11', artifactName))).toBe(false);
+      }
+    } finally {
+      fs.rmSync(cacheDir, { recursive: true, force: true });
+    }
   });
 });
 

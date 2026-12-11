@@ -1,0 +1,1 @@
+- Replaced the external `unzip` CLI dependency in `scripts/lib/ci-history.ts` (`downloadRunArtifacts`) with a pure TypeScript `node:zlib` ZIP extractor so CI artifact downloads and tests work on Windows, macOS, and Linux while enforcing zip-slip, symlink/special-file, CRC-32, and compressed/uncompressed size caps.
