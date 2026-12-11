@@ -12,7 +12,7 @@
  * `violation` (a forbidden fetch or path) or a `note` (a fetch of the checkout's own remote by name).
  */
 import { createHash } from 'node:crypto';
-import { shellArg } from './run-evidence';
+import { shellArg } from './default-base';
 import * as path from 'node:path';
 import { loadPolicyAt } from './ship-policy-at';
 import { isUnavailable, SHIP_POLICY_PATH } from './ship-policy';

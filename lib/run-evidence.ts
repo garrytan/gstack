@@ -113,12 +113,9 @@ export type BaseMove = { ok: true; base: string } | { ok: false; why: string };
 
 const SHA = /^[0-9a-f]{40}$/;
 const RUN_EVENTS = ['push', 'workflow_dispatch', 'pull_request'];
+import { shellArg, WORKFLOW_FILE, WORKFLOW_FILE_64, CHECK_NAME } from './default-base';
+export { shellArg, WORKFLOW_FILE, WORKFLOW_FILE_64, CHECK_NAME };
 const PROFILE_KEYS = ['workflow', 'events', 'jobs', 'artifact', 'max_age_hours', 'os', 'skippable', 'tree_log_step'];
-export const WORKFLOW_FILE = /^(?!-)(?=[A-Za-z0-9_])[A-Za-z0-9_.()-]+\.ya?ml$/;
-export const WORKFLOW_FILE_64 = /^(?!-)(?=[A-Za-z0-9_])[A-Za-z0-9_.()-]{1,64}\.ya?ml$/;
-export const CHECK_NAME = /^(?!\s)[^\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2060\u2061-\u206f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]{1,100}(?<!\s)$/;
-/** A word pasted into a shell as one argument: left bare when it is plain, single-quoted otherwise (a workflow file named `deploy(staging).yml`). */
-export const shellArg = (s: string) => (/^[\w.\/@][\w.\/@%+=:,-]*$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
 const NAME = /^(?!-)[A-Za-z0-9_.\/-]{1,128}$/;
 /** A profile is named after the lane it clears (`clear --run`), so its name takes the parentheses a workflow file name may carry, as in `deploy(staging).yml/build`; artifact names stay plain. */
 const PROFILE_NAME = /^(?!-)(?=[A-Za-z0-9_])[A-Za-z0-9_.\/()-]{1,128}$/;

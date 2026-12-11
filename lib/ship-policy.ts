@@ -12,9 +12,9 @@
  * resolved against a tree. Docs: docs/ship-policy.md. Callers: bin/gstack-
  * ship-policy, lib/restamp.ts, lib/tree-receipt.ts, lib/ship-receipt.ts.
  */
-import { spawnSync } from './spawn-sync'; import { shellArg, CHECK_NAME, WORKFLOW_FILE_64 as WORKFLOW_FILE } from './run-evidence';
+import { spawnSync } from './spawn-sync';
 import * as fs from 'node:fs'; import * as path from 'node:path';
-import { defaultBaseBranch, noDefaultBaseLine, usableBase } from './default-base';
+import { defaultBaseBranch, noDefaultBaseLine, usableBase, shellArg, CHECK_NAME, WORKFLOW_FILE_64 as WORKFLOW_FILE } from './default-base';
 import { RELEASE_GATE_EXPLANATION, releaseGateErrors, type ReleaseGatePolicy } from './release-gate-policy';
 import { LAND_EXPLANATION, LAND_KEYS, landPolicyErrors, type LandPolicy } from './land-merged-checks';
 import { DOCS_ONLY_KEYS, docsOnlyPolicyErrors, unknownKeyWarnings, type DocsOnlyPolicy, type PolicyWarning } from './ship-policy-docs-only';

@@ -9,8 +9,7 @@
  * one schema file.
  */
 import type { PolicyError } from './ship-policy';
-import { CHECK_NAME, WORKFLOW_FILE_64 } from './run-evidence';
-import { checkRefFormat } from './default-base';
+import { CHECK_NAME, WORKFLOW_FILE_64, checkRefFormat } from './default-base';
 
 export interface ReleaseGatePolicy {
   /** Least hours between two gate dispatches; at least RELEASE_GATE_SCHEDULE_HOURS, the workflow's schedule. */
