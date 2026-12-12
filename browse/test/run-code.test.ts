@@ -48,7 +48,7 @@ import {
 import type { TokenInfo } from '../src/token-registry';
 
 const ROOT_TOKEN: TokenInfo = {
-  token: 'root-test-token-1234567890',
+  token: 'root-test-token-alpha-a',
   clientId: 'root',
   scopes: ['read', 'write', 'admin', 'meta', 'control'],
   rateLimit: 0,
@@ -60,7 +60,7 @@ const ROOT_TOKEN: TokenInfo = {
 };
 
 const PAIRED_TOKEN: TokenInfo = {
-  token: 'paired-test-token-1234567890',
+  token: 'paired-test-token-beta-b',
   clientId: 'paired-agent',
   scopes: ['read', 'write', 'admin', 'meta'],
   rateLimit: 0,
@@ -72,7 +72,7 @@ const PAIRED_TOKEN: TokenInfo = {
 };
 
 const SKILL_TOKEN: TokenInfo = {
-  token: 'skill-test-token-1234567890',
+  token: 'skill-test-token-gamma-c',
   clientId: 'skill-demo',
   scopes: ['read', 'write', 'admin', 'meta'],
   rateLimit: 0,

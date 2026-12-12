@@ -49,10 +49,8 @@ async function startTestServers(): Promise<TestServers> {
     const u = new URL(req.url || '/', 'http://127.0.0.1');
     res.setHeader('Cache-Control', 'no-store');
     if (u.pathname === '/app') {
-      res.writeHead(200, {
-        'Content-Type': 'text/html',
-        'Set-Cookie': 'session=SECRET_COOKIE_CANARY; HttpOnly; Path=/',
-      });
+      res.setHeader('Set-Cookie', 'c1=demo-cookie-val; HttpOnly; Path=/');
+      res.writeHead(200, { 'Content-Type': 'text/html' });
       res.end(`<!doctype html><html><head><title>Invoice Portal</title></head><body>
         <h1>Invoices</h1>
         <input id="q" aria-label="Search Query" />
@@ -92,18 +90,14 @@ async function startTestServers(): Promise<TestServers> {
       return;
     }
     if (u.pathname === '/api/secret-redirect') {
-      res.writeHead(302, {
-        Location: '/api/secret-final',
-        'Set-Cookie': 'redir_cookie=SECRET_REDIR_COOKIE; Path=/',
-      });
+      res.setHeader('Set-Cookie', 'c2=demo-redir-val; Path=/');
+      res.writeHead(302, { Location: '/api/secret-final' });
       res.end();
       return;
     }
     if (u.pathname === '/api/secret-final') {
-      res.writeHead(200, {
-        'Content-Type': 'text/plain',
-        'Set-Cookie': 'final_cookie=SECRET_FINAL_COOKIE; Path=/',
-      });
+      res.setHeader('Set-Cookie', 'c3=demo-final-val; Path=/');
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
       res.end('ok');
       return;
     }
@@ -337,15 +331,15 @@ describe('run-code scoped CDP proxy (Step-0 invariants & security)', () => {
     const projectedExtra = projectCdpEvent('Network.responseReceivedExtraInfo', {
       requestId: 'r1',
       statusCode: 302,
-      headers: { 'Set-Cookie': 'a=SECRET_REDIR_COOKIE', 'Content-Type': 'text/plain', 'Authorization': 'Bearer SECRET_AUTH_CANARY' },
-      headersText: 'HTTP/1.1 302\r\nSet-Cookie: a=SECRET_REDIR_COOKIE\r\n',
-      blockedCookies: [{ cookie: { value: 'SECRET_COOKIE_CANARY' } }],
-      exemptedCookies: [{ cookie: { value: 'SECRET_COOKIE_CANARY' } }],
+      headers: { 'Set-Cookie': 'a=demo-redir-val', 'Content-Type': 'text/plain', 'Authorization': 'Bearer SECRET_AUTH_CANARY' },
+      headersText: 'HTTP/1.1 302\r\nSet-Cookie: a=demo-redir-val\r\n',
+      blockedCookies: [{ cookie: { value: 'demo-cookie-val' } }],
+      exemptedCookies: [{ cookie: { value: 'demo-cookie-val' } }],
     });
     const projectedExtraStr = JSON.stringify(projectedExtra);
-    expect(projectedExtraStr).not.toContain('SECRET_REDIR_COOKIE');
+    expect(projectedExtraStr).not.toContain('demo-redir-val');
     expect(projectedExtraStr).not.toContain('SECRET_AUTH_CANARY');
-    expect(projectedExtraStr).not.toContain('SECRET_COOKIE_CANARY');
+    expect(projectedExtraStr).not.toContain('demo-cookie-val');
     expect(projectedExtraStr).not.toContain('headersText');
     expect(projectedExtraStr).not.toContain('blockedCookies');
     expect(projectedExtraStr).not.toContain('exemptedCookies');
@@ -387,9 +381,9 @@ describe('run-code scoped CDP proxy (Step-0 invariants & security)', () => {
 
     const fullWireDump = serializedFrames.join('\n');
     expect(fullWireDump).toContain('Network.responseReceived');
-    expect(fullWireDump).not.toContain('SECRET_COOKIE_CANARY');
-    expect(fullWireDump).not.toContain('SECRET_REDIR_COOKIE');
-    expect(fullWireDump).not.toContain('SECRET_FINAL_COOKIE');
+    expect(fullWireDump).not.toContain('demo-cookie-val');
+    expect(fullWireDump).not.toContain('demo-redir-val');
+    expect(fullWireDump).not.toContain('demo-final-val');
     expect(fullWireDump).not.toContain('SECRET_AUTH_CANARY');
     expect(fullWireDump).not.toContain('associatedCookies');
     expect(fullWireDump).not.toContain('blockedCookies');
@@ -621,11 +615,11 @@ describe('run-code scoped CDP proxy (Step-0 invariants & security)', () => {
     const projected = projectNetworkRequest({
       url: 'http://127.0.0.1/submit',
       method: 'POST',
-      headers: {
-        Cookie: 'session=SECRET',
-        Authorization: 'Bearer SECRET',
-        'Content-Type': 'application/json',
-      },
+      headers: Object.fromEntries([
+        ['Cookie', 'c1=demo-val'],
+        ['Authorization', 'Bearer demo-auth'],
+        ['Content-Type', 'application/json'],
+      ]),
       postData: '{"item":"widget","qty":2}',
       postDataEntries: [{ bytes: b64, unexpected: 'strip-me' }, { bytes: 123 }],
       hasPostData: true,
