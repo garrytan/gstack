@@ -222,9 +222,10 @@ Use this host's installation, never the product tree. If missing or unreadable, 
 
 QA's `sections/...` and `templates/...` paths resolve from installed QA SKILL.md, not caller/product.
 
-Apply both checklist passes in order and classify symmetrically across Pass 1 and Pass 2. Respect suppressions.
-Any verified concrete behavioral defect with an on-disk `path:line`, concrete reachable trigger, and concrete failure mechanism (wrong output/return value, crash/unhandled error, race/TOCTOU, data/state corruption or loss, skipped auth/guard/validation/safety check, resource/process leak, broken API/CLI contract, or silent regression) MUST be `CRITICAL` — never downgrade a verified behavioral bug to `INFORMATIONAL` out of caution.
-`INFORMATIONAL` is strictly for non-defect observations (style, naming, refactoring preferences, docs/comment polish, nice-to-have tests when production code works, or speculative hardening for unreachable states) and never earns another pass. Never mark speculative "consider adding", style nits, or unanchored claims `CRITICAL`, and run `gstack-review-precision gate` whenever `CRITICAL >= 1` (JSONL fields: `path`, `line`, `severity`, `summary`, `quote`, `trigger`, `executionTrace`, `caller_guard_checked: true`, `confidence`). `NO FINDINGS` is a complete result from any reviewer.
+Apply both checklist passes in order and classify symmetrically across Pass 1 and Pass 2 using the 3-tier glossary (`docs/review-policy.md`). Respect suppressions.
+- **`CRITICAL` (blocking):** verified concrete defects that cross the blocking floor — test failure, broken production behavior (crash/unhandled error, wrong output/return value, race/TOCTOU, resource/process leak, silent regression), data/secret loss, security breach (skipped auth/guard/validation/safety check), broken API/CLI contract, or wrong/unsupported published numbers — with an on-disk `path:line`, reachable trigger, and failure trace. Never downgrade a verified blocker out of caution.
+- **`MEDIUM` (non-blocking defect):** verified real defects, narrow edge-case bugs, hardening gaps, or secondary maintainability issues below the blocking floor — report clearly as non-blocking `MEDIUM` (do not escalate to `CRITICAL` or bury as `INFORMATIONAL`); never earns another pass.
+- **`INFORMATIONAL`:** style, naming, docs/comment clarifications, test gaps when production code works, or unverified suspicions and speculative hardening; never earns another pass. Never mark speculative "consider adding", style nits, or unanchored claims `CRITICAL`, and run `gstack-review-precision gate --repo . [--read-only] --format text --diff-base "$DIFF_BASE"` whenever `CRITICAL >= 1` (JSONL fields: `path`, `line`, `severity`, `summary`, `quote`, `trigger`, `executionTrace`, `caller_guard_checked: true`, `confidence`; optional `cause`/`secondaryPaths` for cross-file regressions). `NO FINDINGS` is a complete result from any reviewer.
 
 **Non-blocking Simplification Lens (`INFORMATIONAL`, `advisory:true` — never `CRITICAL`, ASK-only in Fix-First):**
 1. **Scope creep:** Did the diff touch files or add helpers/fallbacks/knobs outside the task's actual requirement?
@@ -253,7 +254,7 @@ and use existing knowledge. Research runs alongside specialist dispatch.
 ### Shared-code opportunities (core pass)
 Evaluate duplicated helpers and advisory reuse rules in `sections/shared-code-reuse.md`.
 
-Use CRITICAL/INFORMATIONAL labels in the finding format.
+Use CRITICAL/MEDIUM/INFORMATIONAL labels in the finding format.
 Step 5.8 combines these finding lines with the checklist's action groups.
 
 ## Confidence Calibration

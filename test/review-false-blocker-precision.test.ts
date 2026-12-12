@@ -1620,8 +1620,9 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     expect(dispatchDoc).toContain('--force <name>');
     expect(dispatchDoc).toContain('--diff-lines <DIFF_LINES>');
     for (const doc of [skillDoc, codexDoc]) {
-      expect(doc).toContain('Verified concrete behavioral defect = `CRITICAL`');
-      expect(doc).toContain('Never downgrade a verified bug to `INFORMATIONAL`');
+      expect(doc).toContain('`CRITICAL`:');
+      expect(doc).toContain('Never downgrade a blocker.');
+      expect(doc).toContain('`MEDIUM`:');
       expect(doc).toContain('Silent safety/upgrade-gate or validation/policy skip = `CRITICAL`');
       expect(doc).toContain('Broken CLI/API contract = `CRITICAL`');
       expect(doc).toContain('One root cause = one finding');
@@ -2898,6 +2899,9 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     expect(blockerDoc).toContain(GATE_JSONL_SCHEMA_EXAMPLE);
     expect(blockerDoc).toContain('caller_guard_checked');
     expect(blockerDoc).toContain('callers_checked');
+    expect(blockerDoc).toContain('Cross-file regressions under `--diff-base`');
+    expect(blockerDoc).toContain('`cause`');
+    expect(blockerDoc).toContain('`secondaryPaths`');
 
     const fullWorkflowDoc = fs.readFileSync(path.join(ROOT, 'review/sections/full-workflow.md'), 'utf8');
     expect(fullWorkflowDoc).toContain('gstack-review-precision gate');

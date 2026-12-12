@@ -43,7 +43,7 @@ function usage(stream: NodeJS.WriteStream = process.stderr, code = 2): never {
       '  gstack-review-precision preflight [--host claude|codex|gemini]\n' +
       '  gstack-review-precision budget [--root <dir>]\n' +
       'Gate JSONL ' + GATE_JSONL_SCHEMA_HINT + '\n' +
-      'Cross-file regressions: include "cause":{"path":"<changed-file>","line":<n>} or "secondaryPaths":[{"path":"<changed-file>","line":<n>}] when anchoring on an unchanged caller.\n',
+      'Cross-file regressions: when anchoring on an unchanged caller, cite the changed hunk via "cause" (line optional for deleted/file-level changes) or "secondaryPaths".\n',
   );
   process.exit(code);
 }
@@ -64,7 +64,7 @@ function gateHelp(stream: NodeJS.WriteStream = process.stdout, code = 0): never 
       'Pipe JSONL candidate findings (1 JSON object per line) or NO FINDINGS on stdin.\n' +
       'Pass --diff-base <rev> to enforce diff-locus scoping (downgrading purely pre-existing out-of-diff findings), and pair with --dismissals <path> for post-LLM dismissal memory with caller-change invalidation.\n' +
       GATE_JSONL_SCHEMA_HINT + '\n' +
-      'Cross-file regressions: include "cause":{"path":"<changed-file>","line":<n>} or "secondaryPaths":[{"path":"<changed-file>","line":<n>}] when anchoring on an unchanged caller.\n' +
+      'Cross-file regressions: when anchoring on an unchanged caller, cite the changed hunk via "cause" (line optional for deleted/file-level changes) or "secondaryPaths".\n' +
       'Aliases: path (file, file_path, filePath); summary (claim, title, description, issue, message); ' +
       'quote (verbatim_quote, verbatimQuote, snippet, excerpt, code); ' +
       'executionTrace (execution_trace, trace, evidence); ' +
@@ -264,10 +264,13 @@ async function runGate(args: string[]): Promise<void> {
     if (defectCount === 0 && advisories.length === 0 && result.needsEvidence.length === 0 && result.dropped.length === 0) {
       process.stdout.write('Pre-Landing Review: No issues found.\n');
     } else {
+      const mediumNonBlocking = defectsNonBlocking.filter((f) => f.severity === 'MEDIUM');
+      const infoNonBlocking = defectsNonBlocking.filter((f) => f.severity !== 'MEDIUM');
+      const mediumPart = mediumNonBlocking.length > 0 ? `, ${mediumNonBlocking.length} medium` : '';
       const pendingPart = result.needsEvidence.length > 0 ? `, ${result.needsEvidence.length} needs-evidence` : '';
       const advisoryPart = advisories.length > 0 ? `, ${advisories.length} advisory` : '';
       process.stdout.write(
-        `Pre-Landing Review: ${defectCount} issues (${result.acceptedBlockers.length} critical, ${defectsNonBlocking.length} informational${pendingPart}${advisoryPart})\n`,
+        `Pre-Landing Review: ${defectCount} issues (${result.acceptedBlockers.length} critical${mediumPart}, ${infoNonBlocking.length} informational${pendingPart}${advisoryPart})\n`,
       );
       for (const f of result.acceptedBlockers) process.stdout.write(formatCanonicalFinding(f) + '\n');
       if (result.needsEvidence.length > 0) {

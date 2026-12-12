@@ -29,7 +29,9 @@ export function parsePreflightHost(raw: string | undefined): PreflightHost | nul
 export const GATE_JSONL_SCHEMA_EXAMPLE =
   '{"path":"src/file.ts","line":42,"severity":"CRITICAL","summary":"...","quote":"<verbatim line>","trigger":"<reachable input>","executionTrace":"<step-by-step path>","caller_guard_checked":true,"confidence":9}';
 export const GATE_JSONL_SCHEMA_HINT =
-  'Schema (1 JSON object per line): ' + GATE_JSONL_SCHEMA_EXAMPLE;
+  'Schema (1 JSON object per line): ' +
+  GATE_JSONL_SCHEMA_EXAMPLE +
+  ' (for --diff-base cross-file regressions, add "cause":{"path":"<changed-file>","line":<n>} or "secondaryPaths":[{"path":"<changed-file>","line":<n>}])';
 
 export const FORCED_CRITICAL_CLASSES = [
   'data_loss', 'trust_boundary_bypass', 'trust_boundary_violation', 'uncapped_spend',
@@ -957,7 +959,14 @@ export function verifyAndDeduplicateFindings(
   const mergedDuplicates: MergedDuplicate[] = [];
   const canonicals: CanonicalFinding[] = [];
   const rankMeta = new Map<CanonicalFinding, { alwaysBlocking: boolean; inDiffHunk: boolean }>();
-  const rawByCanonical = new Map<CanonicalFinding, CandidateFindingInput>();
+  const outsideDiffCandidates = new Map<CanonicalFinding, CandidateFindingInput[]>();
+  const recordOutsideDiffCandidate = (target: CanonicalFinding, dec: BlockerGateDecision, raw: CandidateFindingInput): void => {
+    if (!dec.blocking && dec.reasons.length === 1 && dec.reasons[0] === 'outside_diff_preexisting') {
+      const list = outsideDiffCandidates.get(target);
+      if (list) list.push(raw);
+      else outsideDiffCandidates.set(target, [raw]);
+    }
+  };
   const fileOnlyInDiffCause = new Map<CanonicalFinding, string>();
   const recordFileOnlyInDiffCause = (target: CanonicalFinding, f: CandidateFinding, primaryPath: string): void => {
     if (
@@ -1045,6 +1054,7 @@ export function verifyAndDeduplicateFindings(
       if (!existing.evidence_paths && finding.evidence_paths) existing.evidence_paths = finding.evidence_paths;
       if (!existing.helper_target && finding.helper_target) existing.helper_target = finding.helper_target;
       if (!existing.fingerprint && finding.fingerprint) existing.fingerprint = finding.fingerprint;
+      if (!existing.blocking) recordOutsideDiffCandidate(existing, decision, rawFinding);
       recordFileOnlyInDiffCause(existing, finding, existing.path);
       mergedDuplicates.push({
         absorbed: finding,
@@ -1085,7 +1095,7 @@ export function verifyAndDeduplicateFindings(
       explicitRootCauseKey: finding.rootCauseKey?.trim().toLowerCase(),
     };
     rankMeta.set(canonical, { alwaysBlocking: candAlwaysBlocking, inDiffHunk: candInDiffHunk });
-    rawByCanonical.set(canonical, rawFinding);
+    recordOutsideDiffCandidate(canonical, decision, rawFinding);
     recordFileOnlyInDiffCause(canonical, finding, primary.path);
     canonicals.push(canonical);
   }
@@ -1147,18 +1157,20 @@ export function verifyAndDeduplicateFindings(
       const remainingNonBlocking: CanonicalFinding[] = [];
       let promoted = false;
       for (const f of memoryResult.nonBlocking) {
-        const onlyOutsideDiff =
-          f.downgradeReasons?.length === 1 && f.downgradeReasons[0] === 'outside_diff_preexisting';
-        if (onlyOutsideDiff && callerModifiedKeys.has(`${normalizePath(f.path)}:${f.line}`)) {
-          const raw = rawByCanonical.get(f);
-          const recheck = raw
-            ? evaluateBlockerGate(raw, { ...opts, diffBase: undefined, diffText: undefined, diffHunks: null })
-            : null;
-          if (recheck && recheck.action === 'keep_blocking') {
+        const candidates = outsideDiffCandidates.get(f);
+        if (candidates && callerModifiedKeys.has(`${normalizePath(f.path)}:${f.line}`)) {
+          const hit = candidates
+            .map((raw) => ({ raw, recheck: evaluateBlockerGate(raw, { ...opts, diffBase: undefined, diffText: undefined, diffHunks: null }) }))
+            .find(({ recheck }) => recheck.action === 'keep_blocking');
+          if (hit) {
+            const norm = normalizeCandidate(hit.raw)!;
             f.blocking = true;
             f.severity = 'CRITICAL';
             f.downgradeReasons = undefined;
-            f.calibratedReadOnly = recheck.calibratedReadOnly;
+            f.calibratedReadOnly = hit.recheck.calibratedReadOnly;
+            if (norm.quote?.trim()) f.quote = norm.quote.trim();
+            if (norm.trigger?.trim()) f.trigger = norm.trigger.trim();
+            if (norm.executionTrace?.trim()) f.executionTrace = norm.executionTrace.trim();
             memoryResult.acceptedBlockers.push(f);
             promoted = true;
             continue;

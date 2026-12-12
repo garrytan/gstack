@@ -1110,4 +1110,123 @@ describe('review hardening regressions', () => {
     expect(jsonRun.stderr).toContain('outside_diff_preexisting');
     expect(jsonRun.stderr).toContain('cause');
   });
+
+  test('CLI gate text summary separates MEDIUM counts when present and preserves existing header otherwise', () => {
+    const { repo } = seedGitRepo({
+      'src/app.ts': 'export function run(x: number) {\n  if (x < 0) return -1;\n  return x * 2;\n}\n',
+    });
+
+    const withMedium = runCli(
+      repo,
+      ['gate', '--repo', repo, '--format', 'text'],
+      [
+        JSON.stringify({
+          path: 'src/app.ts',
+          line: 2,
+          severity: 'MEDIUM',
+          summary: 'Negative input returns sentinel -1 instead of NaN',
+          quote: 'if (x < 0) return -1;',
+          confidence: 8,
+        }),
+        JSON.stringify({
+          path: 'src/app.ts',
+          line: 3,
+          severity: 'INFORMATIONAL',
+          summary: 'Consider naming the multiplier constant',
+          quote: 'return x * 2;',
+          confidence: 6,
+        }),
+      ].join('\n') + '\n',
+    );
+    expect(withMedium.status).toBe(0);
+    expect(withMedium.stdout).toContain('Pre-Landing Review: 2 issues (0 critical, 1 medium, 1 informational)');
+    expect(withMedium.stdout).toContain('[MEDIUM]');
+    expect(withMedium.stdout).toContain('[INFORMATIONAL]');
+
+    const withoutMedium = runCli(
+      repo,
+      ['gate', '--repo', repo, '--format', 'text'],
+      JSON.stringify({
+        path: 'src/app.ts',
+        line: 3,
+        severity: 'INFORMATIONAL',
+        summary: 'Consider naming the multiplier constant',
+        quote: 'return x * 2;',
+        confidence: 6,
+      }) + '\n',
+    );
+    expect(withoutMedium.status).toBe(0);
+    expect(withoutMedium.stdout).toContain('Pre-Landing Review: 1 issues (0 critical, 1 informational)');
+    expect(withoutMedium.stdout).not.toContain('medium');
+  });
+
+  test('caller_modified dismissal recheck promotes a verified outside_diff_preexisting duplicate even when an unverified duplicate arrives first', () => {
+    const fixedNow = '2026-12-12T12:00:00.000Z';
+    const files = {
+      'src/callee.ts': 'export function fetchInternal(url: string) {\n  return fetch(url);\n}\n',
+      'src/caller.ts': 'import { fetchInternal } from "./callee";\nexport function run(u: string) { return fetchInternal(u); }\n',
+    };
+    const reader = makeReader(files);
+    const dismissal = createDismissalRecord({
+      filePath: 'src/callee.ts',
+      line: 2,
+      readFile: reader,
+      now: fixedNow,
+    });
+    const diffText = [
+      'diff --git a/src/caller.ts b/src/caller.ts',
+      '--- a/src/caller.ts',
+      '+++ b/src/caller.ts',
+      '@@ -2,1 +2,1 @@',
+      '-export function run(u: string) { return fetchInternal("https://safe"); }',
+      '+export function run(u: string) { return fetchInternal(u); }',
+      '',
+    ].join('\n');
+
+    const unverifiedFirst = makeBlocker({
+      path: 'src/callee.ts',
+      line: 2,
+      quote: 'return fetch(url);',
+      caller_guard_checked: false,
+      callerGuardChecked: false,
+      summary: 'SSRF in fetchInternal when caller passes untrusted url',
+      specialist: 'core',
+    });
+    const verifiedSecond = makeBlocker({
+      path: 'src/callee.ts',
+      line: 2,
+      quote: 'return fetch(url);',
+      caller_guard_checked: true,
+      summary: 'SSRF in fetchInternal allows arbitrary URL fetch from untrusted caller',
+      specialist: 'security',
+    });
+
+    const unverifiedThenVerified = verifyAndDeduplicateFindings([unverifiedFirst, verifiedSecond], {
+      readFile: reader,
+      diffText,
+      dismissals: [dismissal],
+      now: fixedNow,
+    });
+    expect(unverifiedThenVerified.mergedDuplicates).toHaveLength(1);
+    expect(unverifiedThenVerified.acceptedBlockers).toHaveLength(1);
+    expect(unverifiedThenVerified.nonBlocking).toHaveLength(0);
+
+    const verifiedThenUnverified = verifyAndDeduplicateFindings([verifiedSecond, unverifiedFirst], {
+      readFile: reader,
+      diffText,
+      dismissals: [dismissal],
+      now: fixedNow,
+    });
+    expect(verifiedThenUnverified.mergedDuplicates).toHaveLength(1);
+    expect(verifiedThenUnverified.acceptedBlockers).toHaveLength(1);
+    expect(verifiedThenUnverified.nonBlocking).toHaveLength(0);
+
+    // Negative control: two unverified duplicates must NOT promote under caller_modified
+    const bothUnverified = verifyAndDeduplicateFindings(
+      [unverifiedFirst, { ...unverifiedFirst, specialist: 'security', codeTracedProof: false }],
+      { readFile: reader, diffText, dismissals: [dismissal], now: fixedNow },
+    );
+    expect(bothUnverified.acceptedBlockers).toHaveLength(0);
+    expect(bothUnverified.nonBlocking).toHaveLength(1);
+  });
 });

@@ -120,7 +120,7 @@ test('review emits scope check after the plan audit and before the checklist', (
 
 test('review composes confidence-tagged findings into one final report with explicit incomplete coverage', () => {
   const flat = skill.replace(/\s+/g, ' ');
-  expect(flat).toContain('CRITICAL/INFORMATIONAL');
+  expect(flat).toContain('CRITICAL/MEDIUM/INFORMATIONAL');
   const report = flat.slice(flat.indexOf('### Report the final review'), flat.indexOf('{{LEARNINGS_LOG}}'));
   expect(report).toMatch(/one final report/i);
   expect(report).toMatch(/unresolved non-advisory defects/i);
