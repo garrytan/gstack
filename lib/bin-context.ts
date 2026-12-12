@@ -1007,7 +1007,7 @@ function claimOrDisambiguateBucket(
   ownCfgFp = "",
   allowLocalFallback = true,
   prevDirId = "",
-): { slug: string; claimedId: string; readonly: boolean; contestedLegacy: string } {
+): { slug: string; claimedId: string; readonly: boolean; contestedLegacy: string; adoptableLegacy: string } {
   const effLocal = allowLocalFallback ? localId : "";
   const effPrev = allowLocalFallback ? prevDirId : "";
   const baseBucket = join(stateRoot, "projects", baseSlug);
@@ -1035,14 +1035,18 @@ function claimOrDisambiguateBucket(
   if (!baseOwned && !seededFromV2 && primaryId.startsWith("remote:")) {
     if (baseHasIdEntry || baseIsSymlink || !bucketHasUserFiles(baseBucket)) {
       const existing = findUniqueRemoteBucket(stateRoot, primaryId);
-      if (existing) return { slug: existing, claimedId: primaryId, readonly: false, contestedLegacy: "" };
+      if (existing) return { slug: existing, claimedId: primaryId, readonly: false, contestedLegacy: "", adoptableLegacy: "" };
     }
   }
 
   const tryCandidate = (
     slug: string,
     isBase: boolean,
-  ): { status: "owned"; claimedId: string } | { status: "foreign" } | { status: "ambiguous" } | { status: "readonly" } => {
+  ):
+    | { status: "owned"; claimedId: string }
+    | { status: "foreign" }
+    | { status: "ambiguous"; adoptable: boolean }
+    | { status: "readonly" } => {
     const bucket = join(stateRoot, "projects", slug);
     const idFile = join(bucket, REPO_IDENTITY_FILE);
     try {
@@ -1076,33 +1080,34 @@ function claimOrDisambiguateBucket(
     }
     // Non-empty legacy bucket without .repo-identity: claim ONLY with independent ownership evidence.
     const cp = inspectLegacyCheckpoints(bucket, canonRemote, ownRoots);
-    if (cp.foreign > 0) return { status: "ambiguous" };
+    if (cp.foreign > 0) return { status: "ambiguous", adoptable: false };
     const cacheInfo = inspectCompetingCacheEntries(stateRoot, slug, primaryId, localId, ownV2, markerRoot, ownCfgFp, true, prevDirId);
-    if (cacheInfo.competing) return { status: "ambiguous" };
+    if (cacheInfo.competing) return { status: "ambiguous", adoptable: false };
     if (cp.matches === 0 && !(isBase && (seededFromV2 || isHashedRemoteSlug || (primaryId.startsWith("remote:") && cacheInfo.sameIdentityLiveV2)))) {
-      return { status: "ambiguous" };
+      return { status: "ambiguous", adoptable: true };
     }
     return atomicClaimRepoIdentity(stateRoot, slug, primaryId, localId, allowLocalFallback, prevDirId);
   };
 
   const first = tryCandidate(baseSlug, true);
-  if (first.status === "owned") return { slug: baseSlug, claimedId: first.claimedId, readonly: false, contestedLegacy: "" };
-  if (first.status === "readonly") return { slug: baseSlug, claimedId: "", readonly: true, contestedLegacy: "" };
+  if (first.status === "owned") return { slug: baseSlug, claimedId: first.claimedId, readonly: false, contestedLegacy: "", adoptableLegacy: "" };
+  if (first.status === "readonly") return { slug: baseSlug, claimedId: "", readonly: true, contestedLegacy: "", adoptableLegacy: "" };
   const contestedLegacy = first.status === "ambiguous" ? baseSlug : "";
+  const adoptableLegacy = first.status === "ambiguous" && first.adoptable ? baseSlug : "";
 
   if (primaryId.startsWith("remote:")) {
     const existing = findUniqueRemoteBucket(stateRoot, primaryId);
-    if (existing) return { slug: existing, claimedId: primaryId, readonly: false, contestedLegacy };
+    if (existing) return { slug: existing, claimedId: primaryId, readonly: false, contestedLegacy, adoptableLegacy };
   }
 
   for (let attempt = 0; attempt < 64; attempt++) {
     const candidate = collisionSlug(baseSlug, primaryId, attempt);
     if (!candidate || candidate === "." || candidate === "..") continue;
     const res = tryCandidate(candidate, false);
-    if (res.status === "owned") return { slug: candidate, claimedId: res.claimedId, readonly: false, contestedLegacy };
-    if (res.status === "readonly") return { slug: candidate, claimedId: "", readonly: true, contestedLegacy };
+    if (res.status === "owned") return { slug: candidate, claimedId: res.claimedId, readonly: false, contestedLegacy, adoptableLegacy };
+    if (res.status === "readonly") return { slug: candidate, claimedId: "", readonly: true, contestedLegacy, adoptableLegacy };
   }
-  return { slug: collisionSlug(baseSlug, primaryId, 64), claimedId: "", readonly: true, contestedLegacy };
+  return { slug: collisionSlug(baseSlug, primaryId, 64), claimedId: "", readonly: true, contestedLegacy, adoptableLegacy };
 }
 
 /**
@@ -1306,8 +1311,22 @@ function markerSlug(stateRoot: string, cwd: string, root: string): string {
     !v3Replaced,
     prevDirId,
   );
+  const prevOwner = v3 ? (v3Replaced ? v3.id : v3.prev) : "";
+  if (
+    v3Replaced &&
+    v3 &&
+    !claim.readonly &&
+    v3.slug !== claim.slug &&
+    readRepoIdentity(stateRoot, v3.slug) === v3.id &&
+    bucketHasUserFiles(join(stateRoot, "projects", v3.slug))
+  ) {
+    noteFormerBucket(stateRoot, claim.slug, v3.slug);
+  }
+  if (!claim.readonly && claim.adoptableLegacy && claim.adoptableLegacy !== claim.slug) {
+    noteFormerBucket(stateRoot, claim.slug, claim.adoptableLegacy);
+  }
   if (!claim.readonly && claim.claimedId) {
-    writeCacheEntry(v3File, formatV3Entry(claim.slug, claim.claimedId, cfgFp, claim.contestedLegacy, canonRemote));
+    writeCacheEntry(v3File, formatV3Entry(claim.slug, claim.claimedId, cfgFp, claim.contestedLegacy, canonRemote, prevOwner));
     writeCacheEntry(v2File, `${SLUG_CACHE_VERSION_PREFIX}${claim.slug}`);
   }
   return claim.slug;
@@ -1565,6 +1584,9 @@ export function slugFromEnvironment(
     bucketHasUserFiles(join(home, "projects", v3Parsed.slug))
   ) {
     noteFormerBucket(home, claim.slug, v3Parsed.slug);
+  }
+  if (!claim.readonly && claim.adoptableLegacy && claim.adoptableLegacy !== claim.slug) {
+    noteFormerBucket(home, claim.slug, claim.adoptableLegacy);
   }
 
   // 4. Publish v3 cache and v2-compatible cache ONLY after ownership is durably recorded.

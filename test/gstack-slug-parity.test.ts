@@ -1657,4 +1657,81 @@ describe('v3 cross-repo slug isolation, ownership & v2 compatibility', () => {
       expect(fs.readdirSync(path.join(state, 'projects'))).toEqual(['.dotfiles']);
     }
   });
+
+  test('fresh-machine markerless legacy bucket is surfaced in .former-slugs and adoptable in Bash and TS', async () => {
+    const { slugFromEnvironment } = await import('../lib/bin-context');
+    for (const starter of ['bash', 'ts'] as const) {
+      const state = path.join(isoTmp, `fresh-restore-${starter}-state`);
+      fs.mkdirSync(path.join(state, 'projects', 'acme-widget'), { recursive: true });
+      fs.writeFileSync(path.join(state, 'projects', 'acme-widget', 'learnings.jsonl'), '{"key":"restored"}\n');
+      const work = makeGitRepo(`fresh-restore-${starter}/widget`, 'https://github.com/acme/widget.git');
+      const bash = (args: string[] = []) =>
+        spawnSync('bash', [GSTACK_SLUG, ...args], { cwd: work, env: isoEnv({ GSTACK_HOME: state }), encoding: 'utf8', timeout: 30_000 });
+      const bashSlug = () => {
+        const r = bash();
+        expect(r.status, r.stderr).toBe(0);
+        return r.stdout.match(/^SLUG=(.+)$/m)?.[1] ?? '';
+      };
+
+      const isolated = starter === 'bash' ? bashSlug() : slugFromEnvironment(state, work);
+      expect(isolated).toMatch(/^acme-widget-[0-9a-f]{8}$/);
+      expect(bashSlug()).toBe(isolated);
+      expect(slugFromEnvironment(state, work)).toBe(isolated);
+      expect(fs.existsSync(path.join(state, 'projects', 'acme-widget', '.repo-identity'))).toBe(false);
+
+      // The unowned legacy bucket is listed in FORMER_SLUGS, surfaced by skill start, and adoptable.
+      expect(bash(['--get', 'FORMER_SLUGS']).stdout.trim()).toBe('acme-widget');
+      const startRes = spawnSync('bash', [SKILL_START], { cwd: work, env: isoEnv({ GSTACK_HOME: state }), encoding: 'utf8', timeout: 30_000 });
+      expect(startRes.status, startRes.stderr).toBe(0);
+      expect(startRes.stdout).toContain('gstack-slug --adopt-legacy --from acme-widget');
+
+      const adopt = bash(['--adopt-legacy', '--from', 'acme-widget']);
+      expect(adopt.status, adopt.stderr).toBe(0);
+      expect(fs.readFileSync(path.join(state, 'projects', isolated, 'learnings.jsonl'), 'utf8')).toContain('"key":"restored"');
+      expect(bash(['--get', 'FORMER_SLUGS']).stdout.trim()).toBe('');
+
+      // Once dismissed or adopted, warm runs must not re-add it to .former-slugs.
+      expect(bashSlug()).toBe(isolated);
+      expect(slugFromEnvironment(state, work)).toBe(isolated);
+      expect(bash(['--get', 'FORMER_SLUGS']).stdout.trim()).toBe('');
+    }
+  });
+
+  test('a .gstack-project checkout whose origin URL changes records prev: and .former-slugs so --adopt-legacy --from works in Bash and TS', async () => {
+    const { slugFromEnvironment } = await import('../lib/bin-context');
+    for (const starter of ['bash', 'ts'] as const) {
+      const state = path.join(isoTmp, `marker-rename-${starter}-state`);
+      const work = makeGitRepo(`marker-rename-${starter}/marked`, 'https://github.com/oldorg/marked.git');
+      fs.writeFileSync(path.join(work, '.gstack-project'), '');
+      const bash = (args: string[] = []) =>
+        spawnSync('bash', [GSTACK_SLUG, ...args], { cwd: work, env: isoEnv({ GSTACK_HOME: state }), encoding: 'utf8', timeout: 30_000 });
+      const bashSlug = () => {
+        const r = bash();
+        expect(r.status, r.stderr).toBe(0);
+        return { slug: r.stdout.match(/^SLUG=(.+)$/m)?.[1] ?? '', stderr: r.stderr };
+      };
+
+      expect(starter === 'bash' ? bashSlug().slug : slugFromEnvironment(state, work)).toBe('oldorg-marked');
+      fs.writeFileSync(path.join(state, 'projects', 'oldorg-marked', 'learnings.jsonl'), '{"key":"marked-kept"}\n');
+
+      expect(spawnSync('git', ['-C', work, 'remote', 'set-url', 'origin', 'https://github.com/neworg/marked.git'], { encoding: 'utf8', timeout: 15_000 }).status).toBe(0);
+      const moved = starter === 'bash' ? bashSlug() : { slug: slugFromEnvironment(state, work), stderr: '' };
+      expect(moved.slug).toBe('neworg-marked');
+      if (starter === 'bash') expect(moved.stderr).toContain('gstack-slug --adopt-legacy --from oldorg-marked');
+      expect(bashSlug().slug).toBe('neworg-marked');
+      expect(slugFromEnvironment(state, work)).toBe('neworg-marked');
+      expect(fs.readFileSync(path.join(state, 'projects', 'oldorg-marked', '.repo-identity'), 'utf8').trim()).toBe('remote:github.com/oldorg/marked');
+
+      // Earlier bucket is listed and adoptable; an unrelated owned bucket is still refused.
+      expect(bash(['--get', 'FORMER_SLUGS']).stdout.trim()).toBe('oldorg-marked');
+      fs.mkdirSync(path.join(state, 'projects', 'other-marked'), { recursive: true });
+      fs.writeFileSync(path.join(state, 'projects', 'other-marked', '.repo-identity'), 'remote:github.com/other/marked\n');
+      fs.writeFileSync(path.join(state, 'projects', 'other-marked', 'learnings.jsonl'), '{"key":"foreign"}\n');
+      expect(bash(['--adopt-legacy', '--from', 'other-marked']).status).not.toBe(0);
+      const adopt = bash(['--adopt-legacy', '--from', 'oldorg-marked']);
+      expect(adopt.status, adopt.stderr).toBe(0);
+      expect(fs.readFileSync(path.join(state, 'projects', 'neworg-marked', 'learnings.jsonl'), 'utf8')).toContain('"key":"marked-kept"');
+      expect(bash(['--get', 'FORMER_SLUGS']).stdout.trim()).toBe('');
+    }
+  });
 });

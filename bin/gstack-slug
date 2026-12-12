@@ -1018,7 +1018,7 @@ _find_unique_remote_bucket() { # $1 primary_id -> sets _furb_out (unique slug if
 _try_claim_candidate() { # $1 candidate_slug, $2 is_base (1|0), $3 seeded_from_v2 (1|0), [$4 allow_local (1|0)] -> sets _tc_status, _tc_id
   local cand="$1" is_base="$2" seeded="$3" allow_local="${4:-1}" bucket="$GSTACK_STATE_ROOT/projects/$1" id_file _eff_local="" _eff_prev=""
   id_file="$bucket/$_REPO_ID_FILE"
-  _tc_status="" _tc_id=""
+  _tc_status="" _tc_id="" _tc_adoptable=0
   if [[ "$allow_local" -eq 1 ]]; then _eff_local="$OWN_LOCAL_ID"; _eff_prev="$OWN_PREV_DIR_ID"; fi
   if [[ -L "$bucket" ]] || { [[ -e "$bucket" ]] && [[ ! -d "$bucket" ]]; }; then
     _tc_status=foreign; return 0
@@ -1051,15 +1051,15 @@ _try_claim_candidate() { # $1 candidate_slug, $2 is_base (1|0), $3 seeded_from_v
   if [[ "$_lcp_foreign" -gt 0 ]]; then _tc_status=ambiguous; return 0; fi
   if _has_competing_cache_entry "$cand"; then _tc_status=ambiguous; return 0; fi
   if [[ "$_lcp_matches" -eq 0 && ! ( "$is_base" -eq 1 && ( "$seeded" -eq 1 || ( -n "$OWN_HASHED_REMOTE_SLUG" && "$cand" == "$OWN_HASHED_REMOTE_SLUG" ) || ( "$OWN_PRIMARY_ID" == remote:* && "$_hcce_same_id" -eq 1 ) ) ) ]]; then
-    _tc_status=ambiguous; return 0
+    _tc_status=ambiguous; _tc_adoptable=1; return 0
   fi
   _atomic_claim_repo_identity "$cand" "$allow_local"
   _tc_status="$_claim_status"; _tc_id="$_claimed_id"
 }
 
-_claim_or_disambiguate_bucket() { # $1 base_slug, $2 seeded_from_v2, [$3 allow_local (1|0)] -> sets _res_slug, _res_claimed_id, _res_readonly, _res_contested_legacy
+_claim_or_disambiguate_bucket() { # $1 base_slug, $2 seeded_from_v2, [$3 allow_local (1|0)] -> sets _res_slug, _res_claimed_id, _res_readonly, _res_contested_legacy, _res_adoptable_legacy
   local base="$1" seeded="$2" allow_local="${3:-1}" attempt=0 cand="" _eff_local="" _eff_prev="" _base_dir="$GSTACK_STATE_ROOT/projects/$1" _base_id_file="" _base_owned=0
-  _res_slug="$base" _res_claimed_id="" _res_readonly=0 _res_contested_legacy=""
+  _res_slug="$base" _res_claimed_id="" _res_readonly=0 _res_contested_legacy="" _res_adoptable_legacy=""
   _ensure_own_identity
   if [[ "$allow_local" -eq 1 ]]; then _eff_local="$OWN_LOCAL_ID"; _eff_prev="$OWN_PREV_DIR_ID"; fi
   _base_id_file="$_base_dir/$_REPO_ID_FILE"
@@ -1079,7 +1079,7 @@ _claim_or_disambiguate_bucket() { # $1 base_slug, $2 seeded_from_v2, [$3 allow_l
   case "$_tc_status" in
     owned) _res_slug="$base"; _res_claimed_id="$_tc_id"; return 0 ;;
     readonly) _res_slug="$base"; _res_readonly=1; return 0 ;;
-    ambiguous) _res_contested_legacy="$base" ;;
+    ambiguous) _res_contested_legacy="$base"; [[ "$_tc_adoptable" -eq 1 ]] && _res_adoptable_legacy="$base" ;;
   esac
   if [[ "$OWN_PRIMARY_ID" == remote:* ]]; then
     _find_unique_remote_bucket "$OWN_PRIMARY_ID"
@@ -1136,6 +1136,14 @@ _is_prev_owner_bucket() { # $1 slug -> 0 when its .repo-identity equals _V3_PREV
   [[ -n "$_V3_PREV" && -d "$b" && ! -L "$b" && -f "$b/$_REPO_ID_FILE" && ! -L "$b/$_REPO_ID_FILE" ]] || return 1
   _read_repo_identity "$1"
   [[ "$_rri_out" == "$_V3_PREV" ]]
+}
+
+_note_former_slug() { # $1 active_slug, $2 former_slug -> 0 if newly appended, 1 if already present or skipped
+  local ffile="$GSTACK_STATE_ROOT/projects/$1/.former-slugs"
+  [[ -n "$1" && -n "$2" && "$1" != "$2" && "$2" != . && "$2" != .. ]] || return 1
+  ! grep -qxF -- "$2" "$ffile" 2>/dev/null || return 1
+  _slug_dirname "$ffile"
+  mkdir -p "$_sd_out" 2>/dev/null && printf '%s\n' "$2" >> "$ffile" 2>/dev/null
 }
 
 SLUG=""
@@ -1369,10 +1377,13 @@ if [[ -n "$MARKER_ROOT" ]]; then
   _mk_v2="${_smp_out//%/%25}"; _mk_v2="${_mk_v2//_/%5f}"; _mk_v2="${_mk_v2//\//_}"
   MARKER_CACHE="$CACHE_DIR/marker/$_mk_v2"
   _slug_v3_key "$MARKER_ROOT"; MARKER_V3_CACHE="$V3_CACHE_DIR/marker/$_sv3k_out"
-  _m_old_v3_id="" _m_old_v3_rem=""
+  _m_old_v3_slug="" _m_old_v3_id="" _m_old_v3_rem="" _m_old_v3_prev=""
   if [[ -f "$MARKER_V3_CACHE" ]] && _parse_v3_entry "$MARKER_V3_CACHE"; then
+    _m_old_v3_slug="$_pv3_slug"
     _m_old_v3_id="$_pv3_id"
     _m_old_v3_rem="$_pv3_rem"
+    _m_old_v3_prev="$_pv3_prev"
+    _V3_PREV="$_pv3_prev"
     _read_repo_identity "$_pv3_slug"
     if [[ -n "$_rri_out" && "$_rri_out" == "$_pv3_id" ]] && _v2_agrees_with_v3 "$MARKER_CACHE" "$_pv3_slug" "$_pv3_id" && _v3_config_agrees "$_pv3_id" "$_pv3_cfg" "$PROJECT_DIR" "$MARKER_ROOT"; then
       SLUG="$_pv3_slug"
@@ -1389,6 +1400,7 @@ if [[ -n "$MARKER_ROOT" ]]; then
     if [[ "$_m_v3_replaced" -eq 0 && -n "$_m_old_v3_rem" && -n "$OWN_CANON_REMOTE" && "$OWN_CANON_REMOTE" != "$_m_old_v3_rem" ]]; then
       _m_v3_replaced=1
     fi
+    if [[ "$_m_v3_replaced" -eq 1 ]]; then _V3_PREV="$_m_old_v3_id"; else _V3_PREV="$_m_old_v3_prev"; fi
     _m_seed=""; _m_seeded=0
     if [[ "$_m_v3_replaced" -eq 0 && -f "$MARKER_CACHE" ]]; then
       _slug_read1 "$MARKER_CACHE"; _m="${_sr_out%$'\r'}"
@@ -1412,11 +1424,25 @@ if [[ -n "$MARKER_ROOT" ]]; then
       _claim_or_disambiguate_bucket "$_m_base" "$_m_seeded" "$((1 - _m_v3_replaced))"
       SLUG="$_res_slug"
       CONTESTED_LEGACY="$_res_contested_legacy"
+      if [[ "$_res_readonly" -eq 0 ]]; then
+        if [[ "$_m_v3_replaced" -eq 1 && -n "$_m_old_v3_slug" && "$_m_old_v3_slug" != "$SLUG" ]] \
+          && _is_prev_owner_bucket "$_m_old_v3_slug" \
+          && _bucket_has_user_files "$GSTACK_STATE_ROOT/projects/$_m_old_v3_slug"; then
+          if _note_former_slug "$SLUG" "$_m_old_v3_slug"; then
+            echo "gstack: this folder's git remote changed, so it now files under projects/$SLUG; what it saved under the previous remote is still in projects/$_m_old_v3_slug (bring it over with: gstack-slug --adopt-legacy --from $_m_old_v3_slug)" >&2
+          fi
+        fi
+        if [[ -n "$_res_adoptable_legacy" && "$_res_adoptable_legacy" != "$SLUG" ]] \
+          && _bucket_has_user_files "$GSTACK_STATE_ROOT/projects/$_res_adoptable_legacy" \
+          && ! _bucket_has_foreign_owner "$_res_adoptable_legacy"; then
+          _note_former_slug "$SLUG" "$_res_adoptable_legacy" || true
+        fi
+      fi
       if [[ "$_res_readonly" -eq 0 && -n "$_res_claimed_id" ]]; then
-        _write_v3_if_changed "$MARKER_V3_CACHE" "$SLUG" "$_res_claimed_id" "$OWN_CFG_FP" "$CONTESTED_LEGACY" "$OWN_CANON_REMOTE"
+        _write_v3_if_changed "$MARKER_V3_CACHE" "$SLUG" "$_res_claimed_id" "$OWN_CFG_FP" "$CONTESTED_LEGACY" "$OWN_CANON_REMOTE" "$_V3_PREV"
         _write_cache_entry "$MARKER_CACHE" "v2:$SLUG"
       fi
-      if [[ "$_m_seeded" -eq 0 ]]; then
+      if [[ "$_m_seeded" -eq 0 && "$_m_v3_replaced" -eq 0 ]]; then
         # One notice when the marker first moves this folder away from a bucket
         # that holds checkpoints (stderr only; later runs are marker-cache hits).
         for _f in "$CACHE_FILE" "$MAIN_CACHE_FILE" "$LEGACY_CACHE_FILE"; do
@@ -1627,12 +1653,14 @@ fi
 # 4b. Atomic .repo-identity ownership claim / <slug>-<8hex> disambiguation
 #     BEFORE publishing v3 or v2 cache entries.
 _RES_READONLY=0
+_ADOPTABLE_LEGACY=""
 if [[ -n "$SLUG" && "$SLUG_FROM_ENV" -eq 0 && -z "$MARKER_ROOT" && "$_WARM_V3_HIT" -eq 0 ]]; then
   _claim_or_disambiguate_bucket "$SLUG" "$_SEEDED_FROM_V2" "$((1 - _V3_REPLACED))"
   SLUG="$_res_slug"
   _V3_CLAIMED_ID="$_res_claimed_id"
   _RES_READONLY="$_res_readonly"
   CONTESTED_LEGACY="$_res_contested_legacy"
+  _ADOPTABLE_LEGACY="$_res_adoptable_legacy"
 fi
 
 # A worktree whose own pre-#2767 entry named a different bucket that still
@@ -1657,12 +1685,18 @@ fi
 if [[ "$_V3_REPLACED" -eq 1 && -n "$SLUG" && "$SLUG_FROM_ENV" -eq 0 && -z "$MARKER_ROOT" && "$_RES_READONLY" -eq 0 \
   && -n "$_V3_OLD_SLUG" && "$_V3_OLD_SLUG" != "$SLUG" ]] && _is_prev_owner_bucket "$_V3_OLD_SLUG" \
   && _bucket_has_user_files "$GSTACK_STATE_ROOT/projects/$_V3_OLD_SLUG"; then
-  _FORMER_FILE="$GSTACK_STATE_ROOT/projects/$SLUG/.former-slugs"
-  if ! grep -qxF -- "$_V3_OLD_SLUG" "$_FORMER_FILE" 2>/dev/null; then
-    _slug_dirname "$_FORMER_FILE"
-    mkdir -p "$_sd_out" 2>/dev/null && printf '%s\n' "$_V3_OLD_SLUG" >> "$_FORMER_FILE" 2>/dev/null || true
+  if _note_former_slug "$SLUG" "$_V3_OLD_SLUG"; then
     echo "gstack: this folder's git remote changed, so it now files under projects/$SLUG; what it saved under the previous remote is still in projects/$_V3_OLD_SLUG (bring it over with: gstack-slug --adopt-legacy --from $_V3_OLD_SLUG)" >&2
   fi
+fi
+
+# Fresh-machine isolation against an unowned legacy bucket: surface the bucket in
+# .former-slugs when no foreign repo owns or contests it so skill start names it
+# and --adopt-legacy --from works without weakening isolation.
+if [[ -n "$_ADOPTABLE_LEGACY" && -n "$SLUG" && "$SLUG_FROM_ENV" -eq 0 && -z "$MARKER_ROOT" && "$_RES_READONLY" -eq 0 && "$_ADOPTABLE_LEGACY" != "$SLUG" ]] \
+  && _bucket_has_user_files "$GSTACK_STATE_ROOT/projects/$_ADOPTABLE_LEGACY" \
+  && ! _bucket_has_foreign_owner "$_ADOPTABLE_LEGACY"; then
+  _note_former_slug "$SLUG" "$_ADOPTABLE_LEGACY" || true
 fi
 
 # 5. Publish v3 cache and v2-compatible companion cache ONLY after ownership is

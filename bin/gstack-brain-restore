@@ -290,9 +290,7 @@ for slug in backup_slugs:
         if slug in base_slugs:
             unowned = bucket_has_files_beyond(slug, tracked_set | head_set)
         else:
-            unowned = bucket_has_files_beyond(slug, tracked_set) or any(
-                slug_of(rel) == slug and not is_bucket_meta(rel.split("/")[2]) for rel in head_set
-            )
+            unowned = bucket_has_local_user_files(slug)
         if unowned:
             risks.append(f"projects/{slug}/ (unowned local files would merge into backup bucket with .repo-identity)")
 

@@ -3263,4 +3263,25 @@ describe('portable .repo-identity cross-machine sync and restore hardening', () 
     }).stdout;
     expect(remoteApp4).not.toContain('learnings.jsonl');
   });
+
+  test('repeat restore refuses before overwriting an overlapping untracked local file in an unowned bucket', () => {
+    initPair();
+    // Machine A publishes an owned bucket containing decisions.jsonl.
+    fs.mkdirSync(path.join(machineA, 'projects/app5'), { recursive: true });
+    fs.writeFileSync(path.join(machineA, 'projects/app5/.repo-identity'), 'remote:example.invalid/alpha/app5\n');
+    fs.writeFileSync(path.join(machineA, 'projects/app5/decisions.jsonl'), '{"id":"a5","decision":"from-A"}\n');
+    expect(run(['gstack-brain-enqueue', 'projects/app5/decisions.jsonl'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    expect(run(['gstack-brain-sync', '--once'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+
+    // Machine B has an initialized artifacts repo (repeat restore) and an unsynced,
+    // untracked local decisions.jsonl in the same slug with no .repo-identity.
+    fs.mkdirSync(path.join(machineB, 'projects/app5'), { recursive: true });
+    fs.writeFileSync(path.join(machineB, 'projects/app5/decisions.jsonl'), '{"id":"b5","decision":"from-B-unsynced"}\n');
+
+    const refusedRestore = run(['gstack-brain-restore', bareRemote], { env: { GSTACK_HOME: machineB } });
+    expect(refusedRestore.status).not.toBe(0);
+    expect(refusedRestore.stderr).toContain('projects/app5/');
+    expect(fs.existsSync(path.join(machineB, 'projects/app5/.repo-identity'))).toBe(false);
+    expect(fs.readFileSync(path.join(machineB, 'projects/app5/decisions.jsonl'), 'utf-8')).toContain('from-B-unsynced');
+  });
 });
