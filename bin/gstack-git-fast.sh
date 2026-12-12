@@ -226,15 +226,17 @@ gstack_fast_cached_slug() {
           [ -f "$common/config" ] && cat "$common/config" 2>/dev/null || true
           printf '\n---worktree---\n'
           [ -f "$common/config.worktree" ] && cat "$common/config.worktree" 2>/dev/null || true
-          for _gfc_pv in "${_gfc_incs[@]+"${_gfc_incs[@]}"}"; do
-            printf '\n---inc:%s---\n' "$_gfc_pv"
-            case "$_gfc_pv" in
-              ("~/"*) _gfc_t="${HOME:+${HOME%/}/${_gfc_pv:2}}" ;;
-              (/*|[A-Za-z]:/*|[A-Za-z]:\\*) _gfc_t="$_gfc_pv" ;;
-              (*) _gfc_t="$common/$_gfc_pv" ;;
-            esac
-            [ -n "$_gfc_t" ] && [ -f "$_gfc_t" ] && cat "$_gfc_t" 2>/dev/null || true
-          done
+          if [ "${#_gfc_incs[@]}" -gt 0 ]; then
+            for _gfc_pv in "${_gfc_incs[@]}"; do
+              printf '\n---inc:%s---\n' "$_gfc_pv"
+              case "$_gfc_pv" in
+                ("~/"*) _gfc_t="${HOME:+${HOME%/}/${_gfc_pv:2}}" ;;
+                (/*|[A-Za-z]:/*|[A-Za-z]:\\*) _gfc_t="$_gfc_pv" ;;
+                (*) _gfc_t="$common/$_gfc_pv" ;;
+              esac
+              [ -n "$_gfc_t" ] && [ -f "$_gfc_t" ] && cat "$_gfc_t" 2>/dev/null || true
+            done
+          fi
         } | sha256sum 2>/dev/null
       )
     elif command -v shasum >/dev/null 2>&1; then
@@ -243,15 +245,17 @@ gstack_fast_cached_slug() {
           [ -f "$common/config" ] && cat "$common/config" 2>/dev/null || true
           printf '\n---worktree---\n'
           [ -f "$common/config.worktree" ] && cat "$common/config.worktree" 2>/dev/null || true
-          for _gfc_pv in "${_gfc_incs[@]+"${_gfc_incs[@]}"}"; do
-            printf '\n---inc:%s---\n' "$_gfc_pv"
-            case "$_gfc_pv" in
-              ("~/"*) _gfc_t="${HOME:+${HOME%/}/${_gfc_pv:2}}" ;;
-              (/*|[A-Za-z]:/*|[A-Za-z]:\\*) _gfc_t="$_gfc_pv" ;;
-              (*) _gfc_t="$common/$_gfc_pv" ;;
-            esac
-            [ -n "$_gfc_t" ] && [ -f "$_gfc_t" ] && cat "$_gfc_t" 2>/dev/null || true
-          done
+          if [ "${#_gfc_incs[@]}" -gt 0 ]; then
+            for _gfc_pv in "${_gfc_incs[@]}"; do
+              printf '\n---inc:%s---\n' "$_gfc_pv"
+              case "$_gfc_pv" in
+                ("~/"*) _gfc_t="${HOME:+${HOME%/}/${_gfc_pv:2}}" ;;
+                (/*|[A-Za-z]:/*|[A-Za-z]:\\*) _gfc_t="$_gfc_pv" ;;
+                (*) _gfc_t="$common/$_gfc_pv" ;;
+              esac
+              [ -n "$_gfc_t" ] && [ -f "$_gfc_t" ] && cat "$_gfc_t" 2>/dev/null || true
+            done
+          fi
         } | shasum -a 256 2>/dev/null
       )
     else

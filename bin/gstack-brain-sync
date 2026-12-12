@@ -776,14 +776,16 @@ rebuild_conflicted_snapshots() {
       "${lit[@]}" add -f -- "projects/$slug/decisions.active.json" >/dev/null 2>&1 || return 1
     done
   fi
-  for id_p in "${identity_paths[@]}"; do
-    if "${lit[@]}" cat-file -e "MERGE_HEAD:$id_p" 2>/dev/null; then
-      "${lit[@]}" checkout MERGE_HEAD -- "$id_p" >/dev/null 2>&1 || return 1
-      "${lit[@]}" add -f -- "$id_p" >/dev/null 2>&1 || return 1
-    else
-      "${lit[@]}" rm -f -q -- "$id_p" >/dev/null 2>&1 || return 1
-    fi
-  done
+  if [ "${#identity_paths[@]}" -gt 0 ]; then
+    for id_p in "${identity_paths[@]}"; do
+      if "${lit[@]}" cat-file -e "MERGE_HEAD:$id_p" 2>/dev/null; then
+        "${lit[@]}" checkout MERGE_HEAD -- "$id_p" >/dev/null 2>&1 || return 1
+        "${lit[@]}" add -f -- "$id_p" >/dev/null 2>&1 || return 1
+      else
+        "${lit[@]}" rm -f -q -- "$id_p" >/dev/null 2>&1 || return 1
+      fi
+    done
+  fi
   "${lit[@]}" commit -q --no-edit >/dev/null 2>&1
 }
 

@@ -323,15 +323,17 @@ gstack_git_config_origin() {
       [ -f "$cdir/config" ] && cat "$cdir/config" 2>/dev/null || true
       printf '\n---worktree---\n'
       [ -f "$cdir/config.worktree" ] && cat "$cdir/config.worktree" 2>/dev/null || true
-      for pval in "${inc_paths[@]+"${inc_paths[@]}"}"; do
-        printf '\n---inc:%s---\n' "$pval"
-        case "$pval" in
-          ("~/"*) target="${HOME:+${HOME%/}/${pval:2}}" ;;
-          (/*|[A-Za-z]:/*|[A-Za-z]:\\*) target="$pval" ;;
-          (*) target="$cdir/$pval" ;;
-        esac
-        [ -n "$target" ] && [ -f "$target" ] && cat "$target" 2>/dev/null || true
-      done
+      if [ "${#inc_paths[@]}" -gt 0 ]; then
+        for pval in "${inc_paths[@]}"; do
+          printf '\n---inc:%s---\n' "$pval"
+          case "$pval" in
+            ("~/"*) target="${HOME:+${HOME%/}/${pval:2}}" ;;
+            (/*|[A-Za-z]:/*|[A-Za-z]:\\*) target="$pval" ;;
+            (*) target="$cdir/$pval" ;;
+          esac
+          [ -n "$target" ] && [ -f "$target" ] && cat "$target" 2>/dev/null || true
+        done
+      fi
     )
     if [ "${#_gri_hs_out}" -ge 15 ]; then
       _gri_cfg_complex_fp="c${_gri_hs_out:0:15}"
