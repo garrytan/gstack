@@ -292,5 +292,6 @@ export function generateReviewInlineOutsidePreflight(ctx: TemplateContext): stri
   if (v.id === 'claude-code') {
     return `run \`gstack-review-precision preflight --host codex\` (Claude Code outside voice; read \`sections/edge-case-audit.md\` if \`ready\`/\`unverified\`/fail)`;
   }
-  return `run \`gstack-codex-probe preflight --native-review 2>/dev/null || gstack-review-precision preflight --host claude\` (\`edge-case-audit.md\` if \`ready\`/\`unverified\`/fail)`;
+  const preflightHost = ctx.host === 'gemini' ? 'gemini' : 'claude';
+  return `run \`gstack-codex-probe preflight --native-review 2>/dev/null || gstack-review-precision preflight --host ${preflightHost}\` (\`edge-case-audit.md\` if \`ready\`/\`unverified\`/fail)`;
 }
