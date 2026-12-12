@@ -442,13 +442,20 @@ export async function handleSnapshot(
   }
   if (opts.cursorInteractive) {
     try {
-      const cursorElements = await target.evaluate(() => {
+      const scanCursor = (roots: Element[]) => {
         const STANDARD_INTERACTIVE = new Set([
           'A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'SUMMARY', 'DETAILS',
         ]);
 
         const results: Array<{ selector: string; text: string; reason: string }> = [];
-        const allElements = document.querySelectorAll('*');
+        const seen = new Set<Element>();
+        const allElements: Element[] = [];
+        for (const root of roots) {
+          if (!seen.has(root)) { seen.add(root); allElements.push(root); }
+          for (const child of root.querySelectorAll('*')) {
+            if (!seen.has(child)) { seen.add(child); allElements.push(child); }
+          }
+        }
 
         for (const el of allElements) {
           // Skip standard interactive elements (already in ARIA tree)
@@ -522,8 +529,10 @@ export async function handleSnapshot(
           results.push({ selector, text, reason: reasons.join(', ') });
         }
         return results;
-      });
-
+      };
+      const cursorElements = typeof (rootLocator as any).evaluateAll === 'function'
+        ? await rootLocator.evaluateAll(scanCursor)
+        : await target.evaluate((_scopeSel: string | null) => [] as Array<{ selector: string; text: string; reason: string }>, opts.selector ?? null);
       if (cursorElements.length > 0) {
         output.push('');
         output.push('── cursor-interactive (not in ARIA tree) ──');

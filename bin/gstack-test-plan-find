@@ -154,6 +154,8 @@ parse_plan_header() {
     END {
       if (branch == "") {
         printf "NONE\t\n"
+      } else if (branch == "HEAD" || branch == "unknown") {
+        printf "UNVERIFIED\t%s\n", branch
       } else if (raw_marked || branch ~ /[^a-zA-Z0-9._-]/) {
         printf "RAW\t%s\n", branch
       } else {
@@ -215,9 +217,13 @@ legacy_user_and_branch() {
 }
 
 TARGET_BRANCH=$BRANCH_ARG
-GIT_RAW_BRANCH=$(git symbolic-ref --short HEAD 2>/dev/null || git rev-parse --abbrev-ref HEAD 2>/dev/null || true)
+GIT_RAW_BRANCH=$(git symbolic-ref --short HEAD 2>/dev/null || true)
 if [ -n "$GIT_RAW_BRANCH" ] && [ "$(sanitize_branch "$GIT_RAW_BRANCH")" = "$BRANCH_ARG" ]; then
   TARGET_BRANCH=$GIT_RAW_BRANCH
+fi
+TARGET_IS_DETACHED=0
+if [ "$TARGET_BRANCH" = "HEAD" ] || [ "$TARGET_BRANCH" = "unknown" ]; then
+  TARGET_IS_DETACHED=1
 fi
 TARGET_SLUG=""
 if [ -n "$TARGET_BRANCH" ]; then
@@ -239,7 +245,9 @@ add_candidate() {
   IFS=$'\t' read -r hdr_source doc_branch < <(parse_plan_header "$f")
 
   local tier=4
-  if [ -n "$TARGET_BRANCH" ] && [ -n "$doc_branch" ] && [ "$doc_branch" = "$TARGET_BRANCH" ]; then
+  if [ "$TARGET_IS_DETACHED" -eq 1 ] || [ "$hdr_source" = "UNVERIFIED" ]; then
+    tier=4
+  elif [ -n "$TARGET_BRANCH" ] && [ -n "$doc_branch" ] && [ "$doc_branch" = "$TARGET_BRANCH" ]; then
     if [ "$hdr_source" = "RAW" ]; then
       tier=1
     else

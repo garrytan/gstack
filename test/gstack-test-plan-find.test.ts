@@ -241,6 +241,16 @@ describe('gstack-test-plan-find', () => {
     eq.writePlan('zoe-cart-eng-review-test-plan-20261210-100000.md', 'cart', 0, { exactMtime: fixedMtime });
     const newerByTs = eq.writePlan('alice-cart-eng-review-test-plan-20261212-100000.md', 'cart', 0, { exactMtime: fixedMtime });
     expect(eq.find(['--', 'proj', 'cart'])).toEqual({ status: 0, stdout: `${newerByTs}\n`, stderr: '' });
+
+    // 7. Detached HEAD: never treated as a verified exact branch match (even if a plan claims Branch-Source: git-raw).
+    const det = fixture({ branch: 'cart' });
+    execFileSync('git', ['checkout', '--detach', '-q', 'HEAD'], { cwd: det.repo, timeout: 10_000 });
+    const detPlan = det.writePlan('alice-HEAD-eng-review-test-plan-20261212-100000.md', 'HEAD', 10);
+    expect(det.find(['--kind', 'eng-review', '--branch-only', '--', 'proj', 'HEAD'])).toEqual({ status: 0, stdout: '', stderr: '' });
+    const detFallback = det.find(['--kind', 'eng-review', '--', 'proj', 'HEAD']);
+    expect(detFallback.status).toBe(0);
+    expect(detFallback.stdout).toBe(`${detPlan}\n`);
+    expect(detFallback.stderr).toContain('from branch HEAD, not HEAD');
   });
 
   test('ignores Branch lines inside fenced code blocks or body sections and strips control chars from stderr', () => {

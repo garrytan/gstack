@@ -501,6 +501,29 @@ describe('Snapshot diff', () => {
     await bm.closeTab(tabB);
     bm.switchTab(tabA);
   });
+
+  test('snapshot -i -s <selector> scopes cursor-interactive scan to the selected subtree', async () => {
+    await handleWriteCommand('goto', [baseUrl + '/basic.html'], bm);
+    await handleReadCommand('js', [
+      `document.body.innerHTML = '<div id="cart"></div><div id="outside" style="cursor:pointer" onclick="window.__x=1">Outside Help</div>';`,
+    ], bm);
+    const emptyCart = await handleMetaCommand('snapshot', ['-i', '-s', '#cart'], bm, shutdown);
+    expect(emptyCart).toContain('(no accessible elements found)');
+    expect(emptyCart).not.toContain('Outside Help');
+
+    // Mutating the sibling outside #cart must produce zero diff on #cart.
+    await handleReadCommand('js', [`document.getElementById('outside').textContent = 'Changed Help';`], bm);
+    const cartDiff = await handleMetaCommand('snapshot', ['-i', '-s', '#cart', '-D'], bm, shutdown);
+    expect(cartDiff).toContain('--- previous snapshot');
+    const cartDelta = cartDiff.split('\n').filter(l => (l.startsWith('+') || l.startsWith('-')) && !l.startsWith('---') && !l.startsWith('+++'));
+    expect(cartDelta).toEqual([]);
+
+    // Adding a cursor-pointer div inside #cart IS found by snapshot -i -s '#cart' without leaking the sibling.
+    await handleReadCommand('js', [`document.getElementById('cart').innerHTML = '<div style="cursor:pointer">Buy Now</div>';`], bm);
+    const withInside = await handleMetaCommand('snapshot', ['-i', '-s', '#cart', '-D'], bm, shutdown);
+    expect(withInside).toContain('Buy Now');
+    expect(withInside).not.toContain('Changed Help');
+  });
 });
 
 // ─── Annotated Screenshots ─────────────────────────────────────

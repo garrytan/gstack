@@ -90,7 +90,7 @@ export function generateSnapshotFlags(_ctx: TemplateContext): string {
   lines.push('**Flag details:**');
   lines.push('- `-d <N>`: depth 0 = root element only, 1 = root + direct children, etc. Default: unlimited. Works with all other flags including `-i`.');
   lines.push('- `-s <sel>`: any valid CSS selector (`#main`, `.content`, `nav > ul`, `[data-testid="hero"]`). Scopes the tree to that subtree.');
-  lines.push('- `-D`: outputs a unified diff (lines prefixed with `+`/`-`/` `) comparing the current snapshot against the previous one taken with matching view flags (`-i`/`-c`/`-d`/`-s`/`-C` and frame). First call stores the baseline and returns the full tree; changing view flags reports the mismatch and stores the new baseline. Baseline persists across navigations until the next `-D` call resets it.');
+  lines.push('- `-D`: outputs a unified diff (lines prefixed with `+`/`-`/` `) comparing the current snapshot against the previous one taken with matching view flags (`-i`/`-c`/`-d`/`-s`/`-C` and frame). First call stores the baseline and returns the full tree; changing view flags reports the mismatch and stores the new baseline. Every snapshot (with or without `-D`) updates the single baseline for that tab, which persists across navigations.');
   lines.push('- `-a`: saves an annotated screenshot (PNG) with red overlay boxes and @ref labels drawn on each interactive element. The screenshot is a separate output from the text tree — both are produced when `-a` is used.');
   lines.push('');
   lines.push('**Ref numbering:** @e refs are assigned sequentially (@e1, @e2, ...) in tree order.');
