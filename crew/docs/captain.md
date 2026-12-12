@@ -265,6 +265,18 @@ cheap:
   The brief names the compact result the subagent returns, such as a verdict line, a file
   path or a short list, and nothing else comes back. /gstack-ship is the lane's own procedure, so
   the lane runs it in its own thread; only /gstack-ship's reviewers are subagents.
+- **Task-class routing and complementary parallel work.** Keep routine Capy lanes on
+  `google/gemini-4-neon` (`xhigh`). Route bounded bugs with a clear reproducing test to
+  `openai/gpt-6.3-astra` (`high`) in **Codex** when a Codex execution host is actually
+  available (Codex is an execution host, not just a model label; when unavailable, keep the
+  applicable existing route and note the host gap rather than silently swapping). On hard
+  problems that pair Astra and Neon in parallel, split them across complementary jobs — one
+  implements the fix while the other independently tries to break it (adversarial
+  reproduction, verification, or review) — never two duplicate implementations and never
+  flipping models mid-run (bounded escalation handoffs excepted). Preserve hard-task preflight and escalation, disjoint file
+  ownership, UX/UI specialist routing (`claude-fable-5-2`), family-independent `/gstack-ship`
+  cross-family review, eval subjects, frozen work, and existing spend limits
+  ([model-policy.md](../../docs/model-policy.md#task-class-routing-defaults)).
 
 ## New threads join the crew
 
@@ -963,8 +975,9 @@ rerun reports its spend.
 A crew that adds up its spend only after the week ends finds the waste a week late. Three
 standing habits catch it while it can still be stopped: a weekly ceiling, a daily spend
 audit with a stall check, and a blind self-audit by other model families. Which model a
-thread runs on is the biggest single lever; [model-policy.md](../../docs/model-policy.md#when-to-pay-for-the-frontier-tier)
-has the break-even check for paying the frontier tier.
+thread runs on is the biggest single lever; [model-policy.md](../../docs/model-policy.md#task-class-routing-defaults)
+holds the task-class routing defaults and [when to pay for the frontier tier](../../docs/model-policy.md#when-to-pay-for-the-frontier-tier)
+has the break-even check.
 
 **The weekly ceiling.** The owner sets one weekly ceiling for the account and splits it
 into crew shares. Each controller copies the [spend-ceiling template](../../captain/templates/spend-ceiling.md)

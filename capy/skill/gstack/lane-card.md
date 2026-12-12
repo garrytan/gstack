@@ -43,6 +43,7 @@ For a crew lane (a thread under a Captain). Read this once `gstack: ok <revision
 - Past twice the crew's median lane spend, write `handoffs/<code>/next.md` and tell the Captain in one line; it decides whether you continue, rotate, or park.
 - Keep your PR until it merges or closes; never hand off mid-PR on token count. Past 500M own tokens, check in once with the Captain, then carry on unless told otherwise (post-2026-11-15 counts read ~half old figures).
 - Start a subagent only for parallel throwaway work, fresh-eyes review, or another model family—never a step of your own procedure. Brief it on the compact result to return. /gstack-ship runs in your thread; only reviewers are subagents. Stop and inspect any subagent past 50M tokens.
+- Task-class routing: routine Capy work stays on `google/gemini-4-neon` (`xhigh`); bounded bugs with a clear test use `openai/gpt-6.3-astra` (`high`) in Codex only when the Codex execution host is available (else keep the existing route and note the host gap); hard problems split Astra and Neon in parallel as implementer vs independent breaker (never duplicate implementations or mid-run flips (bounded escalations excepted); UX/UI specialist, cross-family /gstack-ship, escalation, and eval controls stay intact).
 
 ## Before a push
 
