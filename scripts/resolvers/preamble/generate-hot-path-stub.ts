@@ -19,10 +19,23 @@ import { generateModelOverlay } from '../model-overlay';
  * references/preamble-full.md (or --loadout full) and are never eagerly loaded.
  */
 export const HOT_PATH_PREAMBLE_MAX_BYTES = 1400;
+export const HOT_PATH_GEMINI_OVERLAY_MAX_BYTES = 1200;
 export const FULL_PREAMBLE_REFERENCE_PATH = 'references/preamble-full.md';
 
 export function fullPreambleRefPath(ctx: TemplateContext): string {
   return `${ctx.paths.skillRoot}/${FULL_PREAMBLE_REFERENCE_PATH}`;
+}
+
+export function shouldAppendHotPathOverlay(ctx: TemplateContext): boolean {
+  const hostDefault = getHostConfig(ctx.host).defaultModel;
+  if (ctx.host === 'gemini') {
+    return Boolean(ctx.model);
+  }
+  if (ctx.explicitModel === false) return false;
+  if (ctx.explicitModel === true) {
+    return Boolean(ctx.model && !(ctx.host === 'claude' && ctx.model === hostDefault));
+  }
+  return Boolean(ctx.model && ctx.model !== hostDefault);
 }
 
 export function generateHotPathPreambleStub(ctx: TemplateContext): string {
@@ -48,7 +61,8 @@ export function generateHotPathPreambleStub(ctx: TemplateContext): string {
   }
 
   // Unpinned default renders stay strictly lean (no generic overlay bloat),
-  // including default ./setup --host codex (explicitModel === false).
+  // including default ./setup --host codex (explicitModel === false), except
+  // --host gemini which inherently runs Gemini models and emits its overlay.
   // Explicit model pins (--model gpt-6.2-sol, --model gpt-6.2-astra,
   // --claude-model claude-fable-5-2, or Codex config.toml pins) set
   // explicitModel === true and always append their requested overlay even when
@@ -56,14 +70,7 @@ export function generateHotPathPreambleStub(ctx: TemplateContext): string {
   // On Claude, --model claude is the generic default (W7 contract: --host claude --model claude
   // must stay byte-identical to unpinned --host claude). On Codex, explicit --model gpt-6.2-sol
   // normalizes to 'gpt' (hostDefault) yet must still emit its requested overlay.
-  const hostDefault = getHostConfig(ctx.host).defaultModel;
-  const shouldAppendOverlay =
-    ctx.explicitModel === false
-      ? false
-      : ctx.explicitModel === true
-        ? Boolean(ctx.model && !(ctx.host === 'claude' && ctx.model === hostDefault))
-        : Boolean(ctx.model && ctx.model !== hostDefault);
-  if (shouldAppendOverlay) {
+  if (shouldAppendHotPathOverlay(ctx)) {
     const overlay = generateModelOverlay(ctx);
     if (overlay) return `${stub}\n\n${overlay}`;
   }
