@@ -1363,8 +1363,8 @@ those, none of the policy's `stamp_files` and no CHANGELOG (the policy's
 the receipt says so with `"version": "none"`: `/gstack-ship` Step 12 printed
 `Version bump: skipped (no version source: <what was looked for>)` and Step 13
 `CHANGELOG: skipped (none at <path>)`, the PR title carries no version prefix,
-and `read`, `result`, `gstack-ship-queue ready`, `train build` and `verify
---train` accept the receipt like any other. A repository that has a CHANGELOG
+and `read`, `result`, `gstack-ship-queue ready`, `land --pin`, `train build`
+and `verify --train` accept the receipt like any other. A repository that has a CHANGELOG
 but no version source records no `version` at all (the audit still says what
 it looked for); pass `--version` to name one.
 
@@ -3285,7 +3285,7 @@ release-file rows):
 | every owner gate disposition the approval store applies at the pin is accepted with `--accept-gate-disposition <id>`, every accepted id is applied, and the receipt and PR body list exactly those ([gate dispositions](#gate-disposition-acceptance)) | [`QUEUE_GATE_DISPOSITION`](../crew/docs/troubleshooting.md#queue-gate-disposition) |
 | a READY note from `ready` exists at the pin | `QUEUE_NOT_READY` |
 | no freeze is active (with `--repair`: one is, and its repair slot is free or already this pin; a backstop freeze left from before `release_gate` only warns; see [direct freeze](#direct-freeze)) and no land lock is held | [`QUEUE_TRAIN_FROZEN`](../crew/docs/troubleshooting.md#queue-train-frozen), `QUEUE_NOT_READY`, `QUEUE_LAND_LOCKED` |
-| VERSION, the `package.json` version, the CHANGELOG and `.gstack/version-path` are unchanged since the merge base | [`QUEUE_LAND_STAMPED`](../crew/docs/troubleshooting.md#queue-land-stamped) |
+| VERSION, the `package.json` version, the CHANGELOG and `.gstack/version-path` are unchanged since the merge base (a repository with neither `VERSION` nor `.gstack/version-path` at both refs has no version file to stamp) | [`QUEUE_LAND_STAMPED`](../crew/docs/troubleshooting.md#queue-land-stamped) |
 | every check at the pin is green with none pending, and each `changelog_fragments.required_checks` entry passed there | [`QUEUE_LAND_CHECKS`](../crew/docs/troubleshooting.md#queue-land-checks) |
 | GitHub reports the PR `MERGEABLE` and `CLEAN` | [`QUEUE_LAND_NOT_CLEAN`](../crew/docs/troubleshooting.md#queue-land-not-clean) |
 | land takes the land lock (`land-pin:<pin>` journal, phase `merging`) and re-fetches `origin/main`; it takes over a lock an earlier `land --pin` run of the same PR left, and another lander's lock whose land exited or expired ([the land lock can't go stale](#land-lock)); `--break-lock` breaks a stale lock of unknown state under the usual rules, never a running land's | `QUEUE_LAND_LOCKED`, `QUEUE_NOT_READY` |
