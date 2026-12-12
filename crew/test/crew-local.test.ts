@@ -312,8 +312,48 @@ describe('F1 permission allowlists, setting isolation and sandbox flags', () => 
     expect(spec.args).toContain('approval_policy="never"');
     expect(spec.args).toContain('sandbox_workspace_write.network_access=false');
     expect(spec.args).toContain('mcp_servers={}');
+    expect(spec.args).toContain('model_reasoning_effort="high"');
     expect(spec.args.join(' ')).not.toContain('danger-full-access');
     expect(spec.args).not.toContain('--dangerously-bypass-approvals-and-sandbox');
+
+    const customSpec = buildLaunchSpec({
+      harness: 'codex',
+      laneId: 'docs-pass-med',
+      worktree: wt,
+      branch: 'crew-local/docs-pass-med',
+      planned: ['docs/**'],
+      prompt: 'Update docs',
+      spendCapUsd: 2,
+      model: 'gpt-6.3-astra',
+      effort: 'medium',
+      env,
+    });
+    expect(customSpec.args).toContain('model_reasoning_effort="medium"');
+
+    expect(() => buildLaunchSpec({
+      harness: 'codex',
+      laneId: 'docs-pass-persist',
+      worktree: wt,
+      branch: 'crew-local/docs-pass-persist',
+      planned: ['docs/**'],
+      prompt: 'Update docs',
+      spendCapUsd: 2,
+      model: 'gpt-6.3-astra',
+      effort: 'persistent',
+      env,
+    })).toThrow(CrewValidationError);
+
+    expect(() => buildLaunchSpec({
+      harness: 'codex',
+      laneId: 'docs-pass-bad',
+      worktree: wt,
+      branch: 'crew-local/docs-pass-bad',
+      planned: ['docs/**'],
+      prompt: 'Update docs',
+      spendCapUsd: 2,
+      effort: 'turbo',
+      env,
+    })).toThrow(CrewValidationError);
   });
 
   test('assertSafeLaunchArgs fails closed on unsafe hand-crafted argv including missing setting-sources/tools', () => {
@@ -335,6 +375,8 @@ describe('F1 permission allowlists, setting isolation and sandbox flags', () => 
     expect(() => assertSafeLaunchArgs('codex', ['exec', '--sandbox=danger-full-access'])).toThrow(/workspace-write/);
     expect(() => assertSafeLaunchArgs('codex', ['exec', '--sandbox', 'workspace-write'])).toThrow(/network access/);
     expect(() => assertSafeLaunchArgs('codex', ['exec', '--sandbox', 'workspace-write', '-c', 'sandbox_workspace_write.network_access=false'])).toThrow(/mcp_servers/);
+    expect(() => assertSafeLaunchArgs('codex', ['exec', '--sandbox', 'workspace-write', '-c', 'sandbox_workspace_write.network_access=false', '-c', 'mcp_servers={}'])).toThrow(/model_reasoning_effort/);
+    expect(() => assertSafeLaunchArgs('codex', ['exec', '--sandbox', 'workspace-write', '-c', 'sandbox_workspace_write.network_access=false', '-c', 'mcp_servers={}', '-c', 'model_reasoning_effort="persistent"'])).toThrow(/persistent/);
     expect(() => assertSafeLaunchArgs('codex', ['exec', '--json'])).toThrow(/workspace-write/);
   });
 });

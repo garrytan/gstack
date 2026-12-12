@@ -13,6 +13,29 @@
 import * as path from 'node:path';
 import { resolveClaudeCommand, type ClaudeCommand } from '../../lib/claude-bin';
 import { codexCatalogOverrideArgs } from '../../lib/codex-model-catalog';
+import { CODEX_EFFORT_LEVELS, type CodexEffort } from '../../lib/model-catalog';
+
+export const DEFAULT_CODEX_LANE_EFFORT: CodexEffort = 'high';
+const CODEX_EFFORT_SET = new Set<string>(CODEX_EFFORT_LEVELS);
+
+/** Validate an unattended Codex lane's reasoning effort (defaults to high; always rejects persistent). */
+export function validateCodexLaneEffort(raw?: string | null): CodexEffort {
+  if (raw == null || raw.trim() === '') return DEFAULT_CODEX_LANE_EFFORT;
+  const val = raw.trim().toLowerCase();
+  if (val === 'persistent') {
+    throw new CrewValidationError(
+      'UNSAFE_LAUNCH_ARGS',
+      'refused: codex lane cannot use model_reasoning_effort="persistent" (unattended workers require a fixed effort level such as high)',
+    );
+  }
+  if (!CODEX_EFFORT_SET.has(val)) {
+    throw new CrewValidationError(
+      'UNSAFE_LAUNCH_ARGS',
+      `refused: codex lane effort ${JSON.stringify(raw)} is not a supported fixed effort level (${CODEX_EFFORT_LEVELS.join(', ')})`,
+    );
+  }
+  return val as CodexEffort;
+}
 import {
   CrewValidationError,
   validateModelId,
@@ -159,6 +182,7 @@ export interface LaunchBuildOptions {
   prompt: string;
   spendCapUsd: number;
   model?: string | null;
+  effort?: string | null;
   allowBash?: readonly string[];
   resumeSessionId?: string | null;
   env?: NodeJS.ProcessEnv;
@@ -369,6 +393,21 @@ export function assertSafeLaunchArgs(harness: LocalHarness, args: readonly strin
   if (!configs.includes('mcp_servers={}')) {
     throw new CrewValidationError('UNSAFE_LAUNCH_ARGS', 'refused: codex lane must clear inherited mcp_servers={}');
   }
+  const effortConfigs = configs
+    .map((c) => /^model_reasoning_effort\s*=\s*(.+)$/.exec(c)?.[1]?.trim())
+    .filter((v): v is string => v !== undefined);
+  if (effortConfigs.length === 0) {
+    throw new CrewValidationError('UNSAFE_LAUNCH_ARGS', 'refused: codex lane must pin a fixed -c model_reasoning_effort=<level>');
+  }
+  for (const rawVal of effortConfigs) {
+    const unquoted = rawVal.replace(/^(['"])(.*)\1$/, '$2').trim().toLowerCase();
+    if (unquoted === 'persistent') {
+      throw new CrewValidationError('UNSAFE_LAUNCH_ARGS', 'refused: codex lane may never run with model_reasoning_effort="persistent"');
+    }
+    if (!CODEX_EFFORT_SET.has(unquoted)) {
+      throw new CrewValidationError('UNSAFE_LAUNCH_ARGS', `refused: codex lane model_reasoning_effort=${rawVal} is not an allowed fixed level`);
+    }
+  }
 }
 
 /** Build the safe, non-interactive CLI invocation for either `claude -p` or `codex exec`. */
@@ -425,6 +464,7 @@ export function buildLaunchSpec(opts: LaunchBuildOptions): LaunchSpec {
       'codex CLI not found on PATH (install Codex CLI or set GSTACK_CODEX_BIN)',
     );
   }
+  const effort = validateCodexLaneEffort(opts.effort);
   const args = [
     ...cmd.argsPrefix,
     'exec',
@@ -435,6 +475,7 @@ export function buildLaunchSpec(opts: LaunchBuildOptions): LaunchSpec {
     '-c', 'approval_policy="never"',
     '-c', 'sandbox_workspace_write.network_access=false',
     '-c', 'mcp_servers={}',
+    '-c', `model_reasoning_effort="${effort}"`,
     ...(model ? [`--model=${model}`] : []),
   ];
   args.push(...codexCatalogOverrideArgs({

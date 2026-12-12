@@ -818,6 +818,57 @@ The `ARTIFACTS_SYNC: attention:` line above reports a stuck artifacts sync. Tell
 EOI
 fi
 
+# Codex Persistent-mode runtime safety guardrail: pure-Bash fast path adds zero
+# subprocesses on non-Codex hosts, opted-out configs, CI/Capy/plan-mode/
+# non-interactive sessions, or already-warned threads.
+if [ -n "${CODEX_THREAD_ID:-}" ] && [ -z "${CLAUDECODE:-}" ] && [ -z "${CI:-}" ] && [ -z "${GITHUB_ACTIONS:-}" ] && [ -z "${GSTACK_HEADLESS:-}" ] && [ -z "${OPENCLAW_SESSION:-}" ] && [ "$_SESSION_KIND" = "interactive" ] && [ "$GSTACK_PLAN_MODE" != "active" ] && [ "$_CAPY" != "on" ]; then
+  case "$SKILL_NAME" in
+    ship|land-and-deploy|canary) _PERSIST_CLASS="deploy-safety" ;;
+    *) _PERSIST_CLASS="general" ;;
+  esac
+  if [ "$_CFG_LOADED" = "1" ]; then _PERSIST_CFG="${_gstack_cfg_b_persistent_guard:-on}"
+  else _PERSIST_CFG=$("$_BIN/gstack-config" get persistent_guard 2>/dev/null || echo "on"); fi
+  _PERSIST_CFG="${_PERSIST_CFG%%#*}"
+  while :; do
+    _pg_prev="$_PERSIST_CFG"
+    _PERSIST_CFG="${_PERSIST_CFG#"${_PERSIST_CFG%%[![:space:]\"\']*}"}"
+    _PERSIST_CFG="${_PERSIST_CFG%"${_PERSIST_CFG##*[![:space:]\"\']}"}"
+    [ "$_PERSIST_CFG" = "$_pg_prev" ] && break
+  done
+  _PERSIST_ON="no"
+  case "$_PERSIST_CFG" in
+    ''|[oO][nN]|[tT][rR][uU][eE]|1|[yY][eE][sS]) _PERSIST_ON="yes" ;;
+  esac
+  if [ "$_PERSIST_ON" = "yes" ]; then
+    _clean_id "$CODEX_THREAD_ID"
+    _CLEAN_TID="$_ci_out"
+    case "$_CLEAN_TID" in
+      ''|.|..|*..*) _CLEAN_TID="" ;;
+    esac
+    if [ -n "$_CLEAN_TID" ] && [ "$_CLEAN_TID" = "$CODEX_THREAD_ID" ] && [ ! -f "$_GH/codex-persistent/guard-$_CLEAN_TID-$_PERSIST_CLASS" ]; then
+      _PERSIST_SCRIPT="$_BIN/gstack-codex-persistent-check.ts"
+      if [ "${GSTACK_BUN_CONFIG:-/dev/null}" = "NUL" ] && command -v cygpath >/dev/null 2>&1; then
+        _PERSIST_SCRIPT=$(cygpath -m "$_PERSIST_SCRIPT" 2>/dev/null || printf '%s' "$_PERSIST_SCRIPT")
+      fi
+      if [ -f "$_BIN/gstack-codex-persistent-check.ts" ] && command -v bun >/dev/null 2>&1; then
+        _PERSIST_OUT=$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$_PERSIST_SCRIPT" guard --skill "$SKILL_NAME" --class "$_PERSIST_CLASS" 2>/dev/null || true)
+        _PERSIST_OUT="${_PERSIST_OUT%$'\r'}"
+        if [ "$_PERSIST_OUT" = "PERSISTENT_GUARD: acquired" ]; then
+          if [ "$_PERSIST_CLASS" = "deploy-safety" ]; then
+            _emit_block codex-persistent-guard <<'EOI'
+Warning: Codex Persistent mode is active for this session (no USD cap and auto-renewing 24h deadline). Before any merge, deploy, or rollback confirmation gate, switch back session-only with `/model --reasoning=high`. Disable this notice: `gstack-config set persistent_guard off`.
+EOI
+          else
+            _emit_block codex-persistent-guard <<'EOI'
+Note: Codex Persistent mode is active for this session (`gpt-6.3-astra`). Codex sets an auto-renewing 24h deadline with no USD cap and can keep iterating past green tests on routine edits, ports, or reviews. Set an explicit stopping condition and budget, or switch back session-only with `/model --reasoning=high` (do not press Enter in `/model`, which saves globally). Disable this notice: `gstack-config set persistent_guard off`.
+EOI
+          fi
+        fi
+      fi
+    fi
+  fi
+fi
+
 # BRAIN_HEALTH block: only for hosts whose render passes --brain-health
 # (gbrain/hermes) — gen-time host conditional preserved as a flag.
 if [ "$BRAIN_HEALTH" = "yes" ] && command -v gbrain >/dev/null 2>&1; then

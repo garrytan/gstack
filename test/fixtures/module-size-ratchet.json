@@ -328,7 +328,9 @@
     { "file": "browse/src/run-code-format.ts", "movedFrom": "(new: run-code single content-filter pass, JSON envelope builder, artifact persistence, and worker traces)" },
     { "file": "browse/src/run-code.ts", "movedFrom": "(new: run-code admission, concurrency/tab lease, and server adapter)" },
     { "file": "browse/src/run-code-runner.ts", "movedFrom": "browse/src/run-code.ts (isolated worker subprocess lifecycle, deadline/RSS watchdog, health probe, and outcome finalization)" },
-    { "file": "browse/src/run-code-cli.ts", "movedFrom": "(new: CLI preflight, stdin/file resolution, and strict non-replay HTTP transport for $B run-code)" }
+    { "file": "browse/src/run-code-cli.ts", "movedFrom": "(new: CLI preflight, stdin/file resolution, and strict non-replay HTTP transport for $B run-code)" },
+    { "file": "lib/codex-persistent.ts", "movedFrom": "(new: fail-closed rollout-authoritative detector and atomic claim tracker for Codex Persistent mode)" },
+    { "file": "bin/gstack-codex-persistent-check.ts", "movedFrom": "(new: thin CLI entrypoint over lib/codex-persistent.ts)" }
   ],
   "residualFiles": [
     { "file": "scripts/test-free-shards.ts", "maxLines": 2361, "reason": "free lane policy after the shard engine took spawn, sandbox, logs, seeds and flags" },

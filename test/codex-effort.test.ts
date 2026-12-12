@@ -230,5 +230,27 @@ describe('codex_effort setting', () => {
     const list = modelsMain([], env);
     expect(list.stdout).toContain('codex effort: low (codex_effort in ');
     expect(JSON.parse(modelsMain(['--json'], { ...env, GSTACK_CODEX_EFFORT: 'nope' }).stdout).codexEffort).toEqual({ value: 'nope', source: 'env', valid: false });
+
+    const persistCfg = config('set', 'codex_effort', 'persistent');
+    expect(persistCfg.status).toBe(1);
+    expect(persistCfg.stderr).toContain('read-only outside reviews');
+    expect(persistCfg.stderr).toContain('/model --reasoning=persistent');
+    expect(persistCfg.stderr).not.toMatch(/\/persistent\b/);
+    expect(config('get', 'codex_effort').stdout).toBe('low');
+
+    const probePersist = spawnSync(path.join(ROOT, 'bin', 'gstack-codex-probe'), ['check-effort', 'high', '--request', 'persistent'], { env, encoding: 'utf8', timeout: 30_000 });
+    expect(probePersist.status).toBe(1);
+    expect(probePersist.stderr).toContain('read-only outside reviews');
+    expect(probePersist.stderr).toContain('/model --reasoning=persistent');
+    expect(probePersist.stderr).not.toMatch(/\/persistent\b/);
+
+    const probeEnvPersist = spawnSync(path.join(ROOT, 'bin', 'gstack-codex-probe'), ['check-effort', 'high'], { env: { ...env, GSTACK_CODEX_EFFORT: 'persistent' }, encoding: 'utf8', timeout: 30_000 });
+    expect(probeEnvPersist.status).toBe(1);
+    expect(probeEnvPersist.stderr).toContain('read-only outside reviews');
+
+    const listPersist = modelsMain([], { ...env, GSTACK_CODEX_EFFORT: 'persistent' });
+    expect(listPersist.stdout).toContain('unsupported for read-only outside reviews');
+    expect(listPersist.stdout).toContain('/model --reasoning=persistent');
+    expect(listPersist.stdout).not.toMatch(/\/persistent\b/);
   });
 });

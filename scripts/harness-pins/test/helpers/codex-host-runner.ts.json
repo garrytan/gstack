@@ -1,1 +1,1 @@
-{"blob":"4e56d4483c4ff45af1747dc8ff67af941b06c0f0","since":10}
+{"blob":"575007eeead6c35d5a4b98aff7f339b2b459a03f","since":10,"nonBehavioral":"Pin default model_reasoning_effort=high on Codex host runner and reject persistent without opt-in; CI already runs default high effort so no eval verdict changes"}

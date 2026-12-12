@@ -34,6 +34,7 @@ export const FREE_FIXTURES: Readonly<Record<string, readonly string[]>> = {
   'test/fixtures/ceo-completion-handoff-m-call.json': ['test/plan-count-completion.test.ts'],
   'test/fixtures/claude-usage-2.1.292.json': ['test/claude-usage.test.ts'],
   'test/fixtures/codex-hooks/codex-0.170-payloads.json': ['test/codex-hooks.test.ts'],
+  'test/fixtures/codex-persistent/**': ['test/codex-persistent.test.ts', 'test/gstack-skill-start.test.ts'],
   'test/fixtures/context-restore-transcript.jsonl': ['test/context-restore-transcripts.test.ts'],
   'test/fixtures/ci-audit/baseline.json': ['test/ci-audit-self.test.ts'],
   'test/fixtures/ci-audit/pre-fix-replay/**': ['test/ci-audit.test.ts'],

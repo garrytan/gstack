@@ -226,12 +226,18 @@ describe('Codex runner parity', () => {
   });
 
   test('sandbox, effort and model settings', () => {
-    expect(codexHostExecArgs('gpt-6.1-sol', 'go', {})).toEqual(['exec', '--json', '-s', 'danger-full-access', '--skip-git-repo-check', '--model', 'gpt-6.1-sol', 'go']);
-    expect(codexHostExecArgs('gpt-6.1-sol', 'go', { GSTACK_CODEX_EFFORT: 'high' })).toContain('model_reasoning_effort="high"');
-    expect(codexHostExecArgs('m', 'go', { GSTACK_CODEX_SANDBOX: 'workspace-write' })).toEqual(
-      ['exec', '--json', '-s', 'workspace-write', '--skip-git-repo-check', '--model', 'm', '-c', 'sandbox_workspace_write.network_access=true', 'go']);
+    expect(codexHostExecArgs('gpt-6.1-sol', 'go', {})).toEqual([
+      'exec', '--json', '-s', 'danger-full-access', '--skip-git-repo-check', '--model', 'gpt-6.1-sol', '-c', 'model_reasoning_effort="high"', 'go',
+    ]);
+    expect(codexHostExecArgs('gpt-6.1-sol', 'go', { GSTACK_CODEX_EFFORT: 'medium' })).toContain('model_reasoning_effort="medium"');
+    expect(codexHostExecArgs('m', 'go', { GSTACK_CODEX_SANDBOX: 'workspace-write' })).toEqual([
+      'exec', '--json', '-s', 'workspace-write', '--skip-git-repo-check', '--model', 'm',
+      '-c', 'sandbox_workspace_write.network_access=true', '-c', 'model_reasoning_effort="high"', 'go',
+    ]);
     expect(() => codexHostExecArgs('m', 'go', { GSTACK_CODEX_SANDBOX: 'none' })).toThrow('GSTACK_CODEX_SANDBOX');
     expect(() => codexHostExecArgs('m', 'go', { GSTACK_CODEX_EFFORT: 'high" -c x="y' })).toThrow('GSTACK_CODEX_EFFORT');
+    expect(() => codexHostExecArgs('gpt-6.3-astra', 'go', { GSTACK_CODEX_EFFORT: 'persistent' })).toThrow(/GSTACK_CODEX_ALLOW_PERSISTENT=1/);
+    expect(codexHostExecArgs('gpt-6.3-astra', 'go', { GSTACK_CODEX_EFFORT: 'persistent', GSTACK_CODEX_ALLOW_PERSISTENT: '1' })).toContain('model_reasoning_effort="persistent"');
     expect(codexHostModel('claude-opus-4-7', { GSTACK_CODEX_MODEL: 'gpt-6.1-sol' })).toBe('gpt-6.1-sol');
     expect(codexHostModel('gpt-6-astra', { GSTACK_CODEX_MODEL: 'gpt-6.1-sol' })).toBe('gpt-6-astra');
     expect(codexHostModel(undefined, {})).toBe('gpt-6.3-astra');
