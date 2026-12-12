@@ -252,6 +252,7 @@ describe('test preload hermeticity', () => {
         'update_check: true',
         'explain_level: $(echo pwn) *',
         'operational_learnings: off # inline comment',
+        'persistent_guard: off # inline comment',
       ].join('\r\n'),
     );
     // Legacy privacy keys are stricter (off / false) and must win the merge.
@@ -268,6 +269,7 @@ describe('test preload hermeticity', () => {
       'update_check',
       'explain_level',
       'operational_learnings',
+      'persistent_guard',
       'skill_prefix',
     ];
     const probe = [
@@ -303,6 +305,7 @@ describe('test preload hermeticity', () => {
     expect(batch.update_check).toBe('false');
     expect(batch.explain_level).toBe('$(echo pwn) *');
     expect(batch.operational_learnings).toBe('off # inline comment');
+    expect(batch.persistent_guard).toBe('off # inline comment');
     expect(batch.skill_prefix).toBe('');
   });
 

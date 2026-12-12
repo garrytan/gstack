@@ -487,8 +487,12 @@ function readToml(file: string): Record<string, unknown> | null {
   }
 }
 
+export function resolveCodexHome(env: StateRootEnv = process.env, platform: NodeJS.Platform = process.platform): string {
+  return env.CODEX_HOME || path.join(homeDir(env, platform), '.codex');
+}
+
 function codexSignals(env: StateRootEnv, platform: NodeJS.Platform, systemConfig: string | null): { signals: string[]; scanned: string[] } {
-  const codexHome = env.CODEX_HOME || path.join(homeDir(env, platform), '.codex');
+  const codexHome = resolveCodexHome(env, platform);
   const signals: string[] = [];
   if (nonDefaultUrl(env.OPENAI_BASE_URL, 'https://api.openai.com/v1')) signals.push('OPENAI_BASE_URL (environment)');
   if (!path.isAbsolute(codexHome)) {

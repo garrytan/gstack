@@ -2022,4 +2022,121 @@ describe('fork-diet fast-path parity and execve budget', () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  test.skipIf(process.platform === 'win32')('codex persistent guardrail emits once per class, survives sessions sweep without inflating SESSIONS, honors opt-outs, and respects execve budget', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-persist-start-'));
+    try {
+      const gh = path.join(tmp, 'gh');
+      const codexHome = path.join(tmp, 'codex');
+      fs.mkdirSync(gh, { recursive: true });
+      fs.writeFileSync(path.join(gh, 'config.yaml'), 'update_check: false\n');
+      fs.writeFileSync(path.join(gh, '.activated'), '');
+
+      const fxRaw = fs.readFileSync(path.join(ROOT, 'test', 'fixtures', 'codex-persistent', 'tui-persistent.jsonl'), 'utf-8');
+      const threadId = JSON.parse(fxRaw.split('\n')[0]!).payload.id as string;
+      const now = new Date();
+      const pad2 = (n: number) => String(n).padStart(2, '0');
+      const dayDir = path.join(codexHome, 'sessions', String(now.getUTCFullYear()), pad2(now.getUTCMonth() + 1), pad2(now.getUTCDate()));
+      fs.mkdirSync(dayDir, { recursive: true });
+      fs.writeFileSync(path.join(dayDir, `rollout-2026-12-12T17-41-26-${threadId}.jsonl`), fxRaw);
+
+      // Seed a 3h-old claim in codex-persistent/ to prove 120m sessions/ sweep neither deletes it nor counts it in SESSIONS:
+      const persistDir = path.join(gh, 'codex-persistent');
+      fs.mkdirSync(persistDir, { recursive: true });
+      const oldClaim = path.join(persistDir, 'guard-earlier-thread-general');
+      fs.writeFileSync(oldClaim, '2026-12-12T14:00:00Z\n');
+      const threeHoursAgo = Math.floor(Date.now() / 1000) - 3 * 3600;
+      fs.utimesSync(oldClaim, threeHoursAgo, threeHoursAgo);
+
+      const baseEnv: Record<string, string> = {
+        PATH: process.env.PATH!,
+        HOME: tmp,
+        GSTACK_HOME: gh,
+        GSTACK_LEASE_DIR: path.join(tmp, 'leases'),
+        CODEX_HOME: codexHome,
+        CODEX_THREAD_ID: threadId,
+      };
+      const startBin = path.join(ROOT, 'bin', 'gstack-skill-start');
+
+      // 1. General class on review emits once and dedups on second run
+      const r1 = spawnSync(startBin, ['--skill', 'review', '--parent-pid', '7001'], { cwd: ROOT, env: baseEnv, encoding: 'utf-8', timeout: 30_000 });
+      expect(r1.status).toBe(0);
+      expect(r1.stdout).toContain('GSTACK_INSTRUCTION_BEGIN: codex-persistent-guard');
+      expect(r1.stdout).toContain('Note: Codex Persistent mode is active for this session (`gpt-6.3-astra`).');
+      expect(r1.stdout).toContain('/model --reasoning=high');
+      expect(r1.stdout).toMatch(/^SESSIONS: 1$/m);
+      expect(fs.existsSync(oldClaim)).toBe(true);
+
+      const r2 = spawnSync(startBin, ['--skill', 'qa', '--parent-pid', '7001'], { cwd: ROOT, env: baseEnv, encoding: 'utf-8', timeout: 30_000 });
+      expect(r2.status).toBe(0);
+      expect(r2.stdout).not.toContain('codex-persistent-guard');
+
+      // 2. Deploy-safety class on ship emits warning once and dedups on canary
+      const rShip = spawnSync(startBin, ['--skill', 'ship', '--parent-pid', '7001'], { cwd: ROOT, env: baseEnv, encoding: 'utf-8', timeout: 30_000 });
+      expect(rShip.status).toBe(0);
+      expect(rShip.stdout).toContain('GSTACK_INSTRUCTION_BEGIN: codex-persistent-guard');
+      expect(rShip.stdout).toContain('Warning: Codex Persistent mode is active for this session (no USD cap and auto-renewing 24h deadline).');
+
+      const rCanary = spawnSync(startBin, ['--skill', 'canary', '--parent-pid', '7001'], { cwd: ROOT, env: baseEnv, encoding: 'utf-8', timeout: 30_000 });
+      expect(rCanary.status).toBe(0);
+      expect(rCanary.stdout).not.toContain('codex-persistent-guard');
+
+      // 3. Vetoes: GSTACK_PLAN_MODE=active, GSTACK_CAPY=1, CI=1, CLAUDECODE=1, persistent_guard: "off" # comment
+      for (const [label, extraEnv, extraCfg] of [
+        ['plan-mode', { GSTACK_PLAN_MODE: 'active' }, ''],
+        ['capy', { GSTACK_CAPY: '1' }, ''],
+        ['ci', { CI: '1' }, ''],
+        ['claudecode', { CLAUDECODE: '1' }, ''],
+        ['config-off-comment', {}, 'persistent_guard: "off" # disabled\n'],
+      ] as Array<[string, Record<string, string>, string]>) {
+        const subGh = path.join(tmp, `gh-${label}`);
+        fs.mkdirSync(subGh, { recursive: true });
+        fs.writeFileSync(path.join(subGh, 'config.yaml'), `update_check: false\n${extraCfg}`);
+        fs.writeFileSync(path.join(subGh, '.activated'), '');
+        const rVeto = spawnSync(startBin, ['--skill', 'review', '--parent-pid', '7002'], {
+          cwd: ROOT,
+          env: { ...baseEnv, GSTACK_HOME: subGh, ...extraEnv },
+          encoding: 'utf-8',
+          timeout: 30_000,
+        });
+        expect(rVeto.status, label).toBe(0);
+        expect(rVeto.stdout, label).not.toContain('codex-persistent-guard');
+      }
+
+      // 4. Linux strace execve budget: <= 40 on warm Codex non-persistent start, 0 find subprocesses,
+      // and 0 persistent-check subprocesses on already-claimed threads.
+      if (process.platform === 'linux' && spawnSync('strace', ['--version'], { encoding: 'utf-8', timeout: 5_000 }).status === 0) {
+        const highRaw = fs.readFileSync(path.join(ROOT, 'test', 'fixtures', 'codex-persistent', 'tui-high.jsonl'), 'utf-8');
+        const highTid = JSON.parse(highRaw.split('\n')[0]!).payload.id as string;
+        fs.writeFileSync(path.join(dayDir, `rollout-2026-12-12T17-41-32-${highTid}.jsonl`), highRaw);
+        const directBunPath = `${path.dirname(process.execPath)}:${process.env.PATH!}`;
+        const codexHighEnv = { ...baseEnv, PATH: directBunPath, CODEX_THREAD_ID: highTid };
+        const loader = path.join(ROOT, 'bin', 'gstack-skill-load');
+        const warm = spawnSync(loader, ['start', '--skill', 'review'], { cwd: ROOT, env: codexHighEnv, encoding: 'utf-8', timeout: 30_000 });
+        expect(warm.status).toBe(0);
+        const traced = spawnSync('strace', ['-f', '-s', '256', '-e', 'trace=execve', loader, 'start', '--skill', 'review'], {
+          cwd: ROOT, env: codexHighEnv, encoding: 'utf-8', timeout: 30_000,
+        });
+        if (!(traced.status !== 0 && /Operation not permitted|ptrace/i.test(traced.stderr))) {
+          expect(traced.status).toBe(0);
+          expect(traced.stdout).not.toContain('codex-persistent-guard');
+          const okExecs = traced.stderr.split('\n').filter((l) => l.includes('execve(') && l.endsWith(' = 0'));
+          expect(okExecs.length).toBeLessThanOrEqual(40);
+          expect(okExecs.some((l) => l.includes('/find"'))).toBe(false);
+          expect(okExecs.filter((l) => l.includes('gstack-codex-persistent-check')).length).toBe(1);
+        }
+
+        // Already-claimed thread runs zero persistent-check subprocesses.
+        const claimedTrace = spawnSync('strace', ['-f', '-s', '256', '-e', 'trace=execve', loader, 'start', '--skill', 'review'], {
+          cwd: ROOT, env: { ...baseEnv, PATH: directBunPath }, encoding: 'utf-8', timeout: 30_000,
+        });
+        if (!(claimedTrace.status !== 0 && /Operation not permitted|ptrace/i.test(claimedTrace.stderr))) {
+          expect(claimedTrace.status).toBe(0);
+          expect(claimedTrace.stderr).not.toContain('gstack-codex-persistent-check');
+        }
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

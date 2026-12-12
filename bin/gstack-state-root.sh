@@ -175,6 +175,7 @@ gstack_config_load_batch() {
   _gstack_cfg_b_gbrain_context_load=""
   _gstack_cfg_b_codex_reviews=""
   _gstack_cfg_b_memorable_recall=""
+  _gstack_cfg_b_persistent_guard=""
   if [ -f "$_gstack_sr_root/config.yaml" ]; then
     _gstack_cfg_line="" _gstack_bk="" _gstack_bv=""
     while IFS= read -r _gstack_cfg_line || [ -n "$_gstack_cfg_line" ]; do
@@ -183,7 +184,7 @@ gstack_config_load_batch() {
         *:*)
           _gstack_bk="${_gstack_cfg_line%%:*}"
           case "$_gstack_bk" in
-            proactive|skill_prefix|telemetry|explain_level|question_tuning|update_check|update_channel|team_mode|repo_mode|artifacts_sync_mode|artifacts_sync_mode_prompted|plan_mode_preamble|operational_learnings|gbrain_context_load|codex_reviews|memorable_recall)
+            proactive|skill_prefix|telemetry|explain_level|question_tuning|update_check|update_channel|team_mode|repo_mode|artifacts_sync_mode|artifacts_sync_mode_prompted|plan_mode_preamble|operational_learnings|gbrain_context_load|codex_reviews|memorable_recall|persistent_guard)
               _gstack_bv="${_gstack_cfg_line#*:}"
               _gstack_bv="${_gstack_bv#"${_gstack_bv%%[![:space:]]*}"}"
               _gstack_bv="${_gstack_bv%"${_gstack_bv##*[![:space:]]}"}"
