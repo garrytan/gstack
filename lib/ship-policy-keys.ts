@@ -60,8 +60,6 @@ export const LAND_MERGE_COMMIT_PATHS_KEY_VERSION = '1.100.0.0';
 export const REVIEW_CONTENT_KEY_VERSION = '1.102.0.0';
 export const REVIEW_VENDORED_KEY_VERSION = '1.103.0.0';
 export const REVIEW_BUILT_KEY_VERSION = '1.109.1.0';
-/** Prospective release floor for verified ship-receipt review-loop enforcement (stamped to the allocated version on release via stamp_paths). */
-export const REVIEW_LOOP_ENFORCE_KEY_VERSION = '1.112.0.0';
 /**
  * The most review_exclude_paths patterns one policy may list (64, the cap on every other list, until GST-4003: harness-evals' results
  * PRs needed more), and the most argument bytes their `:(top,exclude,glob)` pathspecs may take together, shell-quoted: every reader's
