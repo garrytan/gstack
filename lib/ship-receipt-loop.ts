@@ -24,7 +24,7 @@ import { collectCommit } from './review-collect';
 import { classifyPath, platformFits, scanNumbers } from './review-depth';
 import { holdsOpen, prOutsideDiffChecker, reviewFreshness, RULABLE, rulingGap, unresolvedFinding, withCollectedFindings } from './review-evidence';
 import { AUTH_PATH_PREFIXES, matchRisk, MONEY_PATH_TOKENS } from './review-risk';
-import { hasCoveringWholePrPass, isVerifiedWholePrRow, rowBoundToCommittedTree } from './review-row-coverage';
+import { hasCoveringWholePrPass, isVerifiedWholePrRow, isVersionOnlyManifestDiff, rowBoundToCommittedTree } from './review-row-coverage';
 import { readRuledNotes } from './ruled-notes';
 import { buildRunManifest, computePromptSha, GIT_SHA_RE, type RunManifest } from './run-manifest';
 import { runScriptSync } from './script-invocation';
@@ -427,7 +427,7 @@ export function postReviewNonProductOnly(opts: {
       if (typeof pidR === 'string' && typeof pidH === 'string' && pidR === pidH) continue;
     }
     const cls = classByPath.get(p);
-    if (cls === 'metadata' || cls === 'generated') { allowedNonBase.push(p); continue; }
+    if (cls === 'metadata' || cls === 'generated' || isVersionOnlyManifestDiff(p, gitBlob(repoRoot, R, p), gitBlob(repoRoot, head, p))) { allowedNonBase.push(p); continue; }
     if (opts.ruledEditPaths?.has(p) || opts.excludedPaths?.has(p) || (mbR !== mbH && opts.contextReviewedPaths?.has(p))) { allowedNonBase.push(p); continue; }
     if (cls === 'test') return false;
     if (classifyPath(p, repoRoot) !== 'docs') return false;
@@ -446,15 +446,13 @@ export function postReviewNonProductOnly(opts: {
   return typeof beforeId === 'string' && typeof afterId === 'string' && beforeId === afterId;
 }
 
+const gitBlob = (cwd: string, rev: string, rel: string): string | null => { const r = spawnSync('git', ['show', `${rev}:${rel}`], { cwd, encoding: 'utf8', timeout: 15_000, maxBuffer: 32 * 1024 * 1024 }); return r.status === 0 ? r.stdout : null; };
+
 /** Light-depth NEXT: done path (lib/review-depth.ts): Pass 1 fixed only below-floor findings and R..HEAD has 0 runtime lines. */
 function lightZeroRuntimeFixAllowed(opts: {
-  repoRoot: string;
-  head: string;
-  headTree?: string;
-  row: Record<string, any>;
-  receiptDepth?: Partial<ReviewDepthLike>;
-  isAncestor: (anc: string, desc: string) => boolean;
-  excludedPaths?: ReadonlySet<string>;
+  repoRoot: string; base: string; head: string; headTree?: string; pregateFile?: string;
+  row: Record<string, any>; receiptDepth?: Partial<ReviewDepthLike>;
+  isAncestor: (anc: string, desc: string) => boolean; excludedPaths?: ReadonlySet<string>;
 }): boolean {
   const rd = opts.receiptDepth;
   if (!rd || rd.depth !== 'light' || rd.class === 'gate' || (rd.risk?.length ?? 0) > 0 || rd.publishes_numbers === true) return false;
@@ -471,7 +469,10 @@ function lightZeroRuntimeFixAllowed(opts: {
   if (R === H) return rowBoundToCommittedTree(r, opts.headTree);
   const c = collectCommit(opts.repoRoot, R, H);
   if (c.errors.length || !c.paths.length) return false;
-  if (!c.paths.every(p => opts.excludedPaths?.has(p) || classifyPath(p, opts.repoRoot) === 'tests' || classifyPath(p, opts.repoRoot) === 'docs')) return false;
+  const spec = productSpec(opts.repoRoot, productRules(opts.repoRoot, opts.base, verifiedOutputs(opts.repoRoot, opts.base, opts.pregateFile)), R, H);
+  const metaPaths = new Set((spec?.changed ?? []).filter(x => x.class === 'metadata' || x.class === 'generated').map(x => x.path));
+  const okPath = (p: string) => opts.excludedPaths?.has(p) || metaPaths.has(p) || isVersionOnlyManifestDiff(p, gitBlob(opts.repoRoot, R, p), gitBlob(opts.repoRoot, H, p)) || classifyPath(p, opts.repoRoot) === 'tests' || classifyPath(p, opts.repoRoot) === 'docs';
+  if (!c.paths.every(okPath)) return false;
   if (matchRisk({ codePaths: c.paths, added: c.added, removed: c.removed, scopeAuth: true }).size > 0) return false;
   return !scanNumbers(c.added).publishes;
 }
@@ -499,9 +500,7 @@ export function findCurrentFullReviewRow(
   const coversHead = (r: Record<string, any>): boolean => {
     if (r.review_freshness?.status === 'CURRENT' && rowBoundToCommittedTree(r, headTree)) return true;
     if (rowCoversHeadViaClearedRulings(r, headTree, cleared)) return true;
-    if (opts.postReviewAllowed && r.review_freshness?.status === 'STALE' && rowWasCleanAtOwnCommit(r, opts.treeOf, cleared)) {
-      return opts.postReviewAllowed(r);
-    }
+    if (opts.postReviewAllowed && r.review_freshness?.status === 'STALE' && rowWasCleanAtOwnCommit(r, opts.treeOf, cleared) && opts.postReviewAllowed(r)) return true;
     if (opts.lightDoneAllowed?.(r)) return true;
     return false;
   };
@@ -754,18 +753,13 @@ export function checkLiveReviewCoverage(opts: {
     return treeCache.get(k)!;
   };
   const postReviewAllowed = (row: Record<string, any>) => typeof row.commit_full === 'string' && postReviewNonProductOnly({
-    repoRoot: opts.repoRoot,
-    base: opts.base,
-    reviewedCommit: row.commit_full,
-    head: opts.head,
-    pregateFile: opts.pregateFile,
-    auditedDocPaths: opts.auditedDocPaths,
-    ruledEditPaths: opts.ruledEditPaths,
-    excludedPaths: opts.excludedPaths,
-    contextReviewedPaths: opts.contextReviewedPaths,
+    repoRoot: opts.repoRoot, base: opts.base, reviewedCommit: row.commit_full, head: opts.head,
+    pregateFile: opts.pregateFile, auditedDocPaths: opts.auditedDocPaths, ruledEditPaths: opts.ruledEditPaths,
+    excludedPaths: opts.excludedPaths, contextReviewedPaths: opts.contextReviewedPaths,
   });
   const lightDoneAllowed = (row: Record<string, any>) => lightZeroRuntimeFixAllowed({
-    repoRoot: opts.repoRoot, head: opts.head, headTree: opts.headTree, row, receiptDepth: opts.receiptDepth, isAncestor, excludedPaths: opts.excludedPaths,
+    repoRoot: opts.repoRoot, base: opts.base, head: opts.head, headTree: opts.headTree, pregateFile: opts.pregateFile,
+    row, receiptDepth: opts.receiptDepth, isAncestor, excludedPaths: opts.excludedPaths,
   });
 
   const found = findCurrentFullReviewRow(opts.rows, mergeBase, isAncestor, {

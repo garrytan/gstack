@@ -1559,3 +1559,258 @@ describe('10. Multi-ledger flags, light zero-runtime done, dirty tree, voice sta
     expect(noP2Json.ledger_verify_dirty?.some((s: string) => s.includes('pass p2'))).toBe(true);
   });
 });
+
+describe('11. Outside-voice regressions: npm lockfile bumps, post-rebound carry mode, fix-first dispatches, and CLI voice attribution', () => {
+  test('post-review npm version bump (package.json, package-lock.json, npm-shrinkwrap.json) passes write on panel and light paths, while lockfile/manifest dependency edits refuse', () => {
+    const pkgBefore = JSON.stringify({ name: 'demo', version: '1.0.0', dependencies: { lodash: '4.17.21' } }, null, 2) + '\n';
+    const lockBefore = JSON.stringify({
+      name: 'demo',
+      version: '1.0.0',
+      lockfileVersion: 3,
+      packages: { '': { name: 'demo', version: '1.0.0', dependencies: { lodash: '4.17.21' } }, 'node_modules/lodash': { version: '4.17.21' } },
+    }, null, 2) + '\n';
+    const repo = makeFixtureRepo({ prefix: 'rl-npm-bump-' });
+    repos.push(repo);
+    fs.writeFileSync(path.join(repo.work, 'VERSION'), '1.0.0.0\n');
+    fs.writeFileSync(path.join(repo.work, 'CHANGELOG.md'), '# Changelog\n\n## [1.0.0] - 2026-01-01\n- Initial\n');
+    fs.writeFileSync(path.join(repo.work, 'package.json'), pkgBefore);
+    fs.writeFileSync(path.join(repo.work, 'package-lock.json'), lockBefore);
+    fs.writeFileSync(path.join(repo.work, 'npm-shrinkwrap.json'), lockBefore);
+    repo.git('add', 'VERSION', 'CHANGELOG.md', 'package.json', 'package-lock.json', 'npm-shrinkwrap.json');
+    repo.git('commit', '-q', '-m', 'seed npm manifests');
+    repo.git('push', '-q', 'origin', 'main');
+    repo.git('checkout', '-q', '-b', 'feat-npm-bump');
+    fs.mkdirSync(path.join(repo.work, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(repo.work, 'src/core.ts'), 'export const value = 1;\n');
+    repo.git('add', 'src/core.ts');
+    repo.git('commit', '-q', '-m', 'add core feature');
+
+    const runDir = path.join(repo.root, 'run-npm');
+    writeCleanPassLedger(runDir, 'p1', 1);
+    logVerifiedReview(repo, { pass: 1 });
+    const loopFile = path.join(repo.root, 'loop-npm.json');
+    expect(runBin(repo, 'gstack-review-scope', ['summary', '--since', SINCE, '--run', runDir, '--out', loopFile]).status).toBe(EXIT.ok);
+
+    // Run real gstack-version-bump (Step 12) to bump VERSION, package.json, package-lock.json, and npm-shrinkwrap.json.
+    const bump = runBin(repo, 'gstack-version-bump', ['write', '--version', '1.0.1.0', '--changelog', 'Add core feature']);
+    expect(bump.status, bump.out + bump.err).toBe(EXIT.ok);
+    repo.git('add', 'VERSION', 'CHANGELOG.md', 'package.json', 'package-lock.json', 'npm-shrinkwrap.json');
+    repo.git('commit', '-q', '-m', 'chore: release 1.0.1');
+
+    const bodyFile = path.join(repo.root, 'body-npm.md');
+    fs.writeFileSync(bodyFile, '## Summary\n\nClean npm bump.\n');
+    const ok = runBin(repo, 'gstack-ship-receipt', [
+      'write', '--pr', '71', '--base', 'main', '--session-kind', 'unattended',
+      '--review-loop', '@' + loopFile, '--body', bodyFile,
+    ]);
+    expect(ok.status, ok.err).toBe(EXIT.ok);
+
+    // Negative control: dependency edit inside package-lock.json after review MUST refuse.
+    const tamperedLock = JSON.parse(fs.readFileSync(path.join(repo.work, 'package-lock.json'), 'utf8'));
+    tamperedLock.packages['node_modules/lodash'].version = '4.17.22';
+    fs.writeFileSync(path.join(repo.work, 'package-lock.json'), JSON.stringify(tamperedLock, null, 2) + '\n');
+    repo.git('add', 'package-lock.json');
+    repo.git('commit', '-q', '-m', 'sneaky dependency bump in lockfile');
+    const badLock = runBin(repo, 'gstack-ship-receipt', [
+      'write', '--pr', '71', '--base', 'main', '--session-kind', 'unattended',
+      '--review-loop', '@' + loopFile, '--body', bodyFile,
+    ]);
+    expect(badLock.status).toBe(EXIT.refused);
+    expect(badLock.err).toContain('RECEIPT_REVIEW_LOOP_INCOMPLETE');
+
+    // Light-depth test-only fix + version-only manifest/lockfile bump passes, while package.json dependency edit refuses.
+    const lightRepo = makeFixtureRepo({ prefix: 'rl-light-npm-' });
+    repos.push(lightRepo);
+    fs.writeFileSync(path.join(lightRepo.work, 'VERSION'), '1.0.0.0\n');
+    fs.writeFileSync(path.join(lightRepo.work, 'CHANGELOG.md'), '# Changelog\n\n## [1.0.0] - 2026-01-01\n- Initial\n');
+    fs.writeFileSync(path.join(lightRepo.work, 'package.json'), pkgBefore);
+    fs.writeFileSync(path.join(lightRepo.work, 'package-lock.json'), lockBefore);
+    lightRepo.git('add', 'VERSION', 'CHANGELOG.md', 'package.json', 'package-lock.json');
+    lightRepo.git('commit', '-q', '-m', 'seed light npm manifests');
+    lightRepo.git('push', '-q', 'origin', 'main');
+    lightRepo.git('checkout', '-q', '-b', 'feat-light-npm');
+    fs.mkdirSync(path.join(lightRepo.work, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(lightRepo.work, 'src/tiny.ts'), 'export const t = 1;\n');
+    lightRepo.git('add', 'src/tiny.ts');
+    lightRepo.git('commit', '-q', '-m', 'tiny light change');
+    const lightRun = path.join(lightRepo.root, 'run-light-npm');
+    writeCleanPassLedger(lightRun, 'p1', 1);
+    logVerifiedReview(lightRepo, {
+      pass: 1,
+      status: 'clean',
+      findings: [{ fingerprint: 'test/tiny.test.ts:1:testing', severity: 'INFORMATIONAL', action: 'fixed', blocking: false }],
+    });
+    fs.mkdirSync(path.join(lightRepo.work, 'test'), { recursive: true });
+    fs.writeFileSync(path.join(lightRepo.work, 'test/tiny.test.ts'), 'export const checked = true;\n');
+    const lightBump = runBin(lightRepo, 'gstack-version-bump', ['write', '--version', '1.0.1.0', '--changelog', 'Tiny fix']);
+    expect(lightBump.status, lightBump.out + lightBump.err).toBe(EXIT.ok);
+    lightRepo.git('add', 'test/tiny.test.ts', 'VERSION', 'CHANGELOG.md', 'package.json', 'package-lock.json');
+    lightRepo.git('commit', '-q', '-m', 'test fix and version bump');
+    const lightLoop = path.join(lightRepo.root, 'loop-light-npm.json');
+    expect(runBin(lightRepo, 'gstack-review-scope', ['summary', '--since', SINCE, '--run', lightRun, '--out', lightLoop]).status).toBe(EXIT.ok);
+    const lightBody = path.join(lightRepo.root, 'body-light-npm.md');
+    fs.writeFileSync(lightBody, '## Summary\n\nLight bump.\n');
+    const lightOk = runBin(lightRepo, 'gstack-ship-receipt', [
+      'write', '--pr', '72', '--base', 'main', '--session-kind', 'unattended',
+      '--review-loop', '@' + lightLoop, '--body', lightBody,
+    ]);
+    expect(lightOk.status, lightOk.err).toBe(EXIT.ok);
+
+    // Negative control on light path: adding a dependency to package.json MUST refuse.
+    const badPkg = JSON.parse(fs.readFileSync(path.join(lightRepo.work, 'package.json'), 'utf8'));
+    badPkg.dependencies.evil = '1.0.0';
+    fs.writeFileSync(path.join(lightRepo.work, 'package.json'), JSON.stringify(badPkg, null, 2) + '\n');
+    lightRepo.git('add', 'package.json');
+    lightRepo.git('commit', '-q', '-m', 'unreviewed dep change');
+    const lightBad = runBin(lightRepo, 'gstack-ship-receipt', [
+      'write', '--pr', '72', '--base', 'main', '--session-kind', 'unattended',
+      '--review-loop', '@' + lightLoop, '--body', lightBody,
+    ]);
+    expect(lightBad.status).toBe(EXIT.refused);
+    expect(lightBad.err).toContain('RECEIPT_REVIEW_LOOP_INCOMPLETE');
+  });
+
+  test('carry validates reviewLoopProblems on the final carried receipt after review_depth.mode upgrades lean -> panel', () => {
+    const repo = makeFixtureRepo({
+      policy: {
+        ...BASE_POLICY,
+        min_gstack_version: REVIEW_POLICY_KEY_VERSION,
+        review: { panel: 'off' },
+      },
+    });
+    repos.push(repo);
+    repo.git('checkout', '-q', '-b', 'feat-carry-mode');
+    fs.mkdirSync(path.join(repo.work, 'src'), { recursive: true });
+    // >30 runtime lines so review depth is standard (both before and after policy flip).
+    fs.writeFileSync(path.join(repo.work, 'src/mod.ts'), Array.from({ length: 45 }, (_, i) => `export const v${i} = ${i};`).join('\n') + '\n');
+    repo.git('add', 'src/mod.ts');
+    repo.git('commit', '-q', '-m', 'add standard-depth module');
+
+    const head1 = repo.git('rev-parse', 'HEAD');
+    const tree1 = repo.git('rev-parse', 'HEAD^{tree}');
+    const baseSha1 = repo.git('rev-parse', 'origin/main');
+    const leanReceipt = orderReceipt({
+      schema_version: 1,
+      pr: 73,
+      head: head1,
+      base: 'main',
+      session_kind: 'unattended',
+      head_tree: tree1,
+      gstack_version: REVIEW_LOOP_ENFORCE_VERSION,
+      review_depth: depthObj(head1, baseSha1, { depth: 'standard', class: 'code', mode: 'lean', runtime_lines: 45 }),
+      review_loop: { passes: 1, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen', ledgers_read: 1, rounds: 1, reviewed_tree: tree1 },
+    });
+    const bodyFile = path.join(repo.root, 'body-carry-mode.md');
+    fs.writeFileSync(bodyFile, placeReceipt('## Summary\n\nLean standard review.\n', leanReceipt));
+    // Verify the initial lean receipt is valid on its own.
+    expect(reviewLoopProblems(leanReceipt).ok).toBe(true);
+
+    // Base switches review.panel: off -> all at the same standard depth, then branch merges main cleanly.
+    repo.git('checkout', '-q', 'main');
+    fs.writeFileSync(
+      path.join(repo.work, '.gstack', 'ship-policy.json'),
+      JSON.stringify({ ...BASE_POLICY, min_gstack_version: REVIEW_POLICY_KEY_VERSION, review: { panel: 'all' } }, null, 2) + '\n',
+    );
+    repo.git('add', '.gstack/ship-policy.json');
+    repo.git('commit', '-q', '-m', 'enable panel review on main');
+    repo.git('push', '-q', 'origin', 'main');
+    repo.git('checkout', '-q', 'feat-carry-mode');
+    repo.git('merge', '-q', '--no-edit', 'origin/main');
+
+    const dry = runBin(repo, 'gstack-ship-receipt', [
+      'carry', '--base', 'main', '--body', bodyFile, '--dry-run',
+    ]);
+    expect(dry.status, dry.out + dry.err).toBe(EXIT.refused);
+    expect(dry.err).toContain('RECEIPT_CARRY_REFUSED');
+    expect(dry.err).toContain('RECEIPT_REVIEW_LOOP_MISSING');
+  });
+
+  test('countDedupedDispatches retains completed fix-first changed Pass 1 dispatches and tokens without inflating duplicates', () => {
+    const p1Row = {
+      skill: 'review',
+      via: 'ship',
+      pass: 1,
+      timestamp: at(1),
+      review_scope: 'frozen',
+      commit_full: 'a'.repeat(40),
+      completed: true,
+      converged: false,
+      review_binding: { state: 'changed', started_at: at(1) },
+      dispatches: [{ role: 'specialist-batched', prompt_bytes: 4000, diff_bytes: 8000 }],
+      findings: [{ fingerprint: 'src/a.ts:1:bug', severity: 'CRITICAL', action: 'fixed', blocking: true }],
+    };
+    const p2Row = {
+      skill: 'review',
+      via: 'ship',
+      pass: 2,
+      timestamp: at(5),
+      review_scope: 'frozen',
+      commit_full: 'b'.repeat(40),
+      completed: true,
+      converged: true,
+      review_binding: { state: 'verified', started_at: at(5) },
+      dispatches: [{ role: 'specialist-batched', prompt_bytes: 4000, diff_bytes: 2000 }],
+      findings: [],
+    };
+    const s = summarizeReviewLoop([p1Row, p2Row], SINCE);
+    expect(s.dispatches).toEqual({ 'specialist-batched': 2 });
+    expect(s.est_input_tokens).toBe(4500);
+
+    // Duplicate incomplete changed or duplicate changed+verified on the same pass must NOT inflate.
+    const dupIncompleteChanged = { ...p1Row, pass: 2, completed: false, timestamp: at(4) };
+    const dupVerifiedP1 = { ...p1Row, timestamp: at(2), review_binding: { state: 'verified', started_at: at(2) } };
+    const sNoInflate = summarizeReviewLoop([p1Row, dupVerifiedP1, dupIncompleteChanged, p2Row], SINCE);
+    expect(sNoInflate.dispatches).toEqual({ 'specialist-batched': 2 });
+  });
+
+  test('gstack-review-read --run shares Step 11 voice attribution filter so recorded voice blockers do not falsely mark Step 9 UNVERIFIED while unrecorded ones still do', () => {
+    const repo = makeCodeBranch('rl-cli-voice-', { 'src/voice.ts': 'export const ok = true;\n' });
+    const runDir = path.join(repo.root, 'run-cli-voice');
+    fs.mkdirSync(path.join(runDir, 'p1'), { recursive: true });
+    const merged = path.join(runDir, 'p1', 'merged.jsonl');
+    fs.writeFileSync(
+      merged,
+      JSON.stringify({ id: 'outside-voice#1', reader: 'outside-voice', label: 'CRITICAL', raw: '[CRITICAL] src/voice.ts:1 voice finding' }) + '\n',
+    );
+    writeLedger(runDir, 'p1', [
+      { event: 'output', at: at(2), reader: 'specialist-batched', ids: [], review: true, merged },
+      { event: 'output', at: at(3), reader: 'outside-voice', ids: ['outside-voice#1'], review: true, merged },
+    ]);
+    logVerifiedReview(repo, { pass: 1, status: 'clean', issues_found: 0, critical: 0, findings: [] });
+
+    // Without an adversarial-review row recording the voice blocker, Step 9 row is UNVERIFIED.
+    const unrecorded = runBin(repo, 'gstack-review-read', ['--run', runDir]);
+    expect(unrecorded.status, unrecorded.err).toBe(EXIT.ok);
+    const rowBefore = JSON.parse(unrecorded.out.split('---CONFIG---')[0]!.trim().split('\n')[0]!);
+    expect(rowBefore.review_freshness?.status).toBe('UNVERIFIED');
+
+    // Once the separate adversarial-review row records p1/outside-voice#1, Step 9 row stays CURRENT.
+    const advStart = runBin(repo, 'gstack-review-log', ['--start', 'adversarial-review']);
+    expect(advStart.status, advStart.err).toBe(EXIT.ok);
+    const advToken = advStart.out.trim().split('\n')[0]!;
+    const advFin = runBin(repo, 'gstack-review-log', [
+      JSON.stringify({
+        skill: 'adversarial-review',
+        via: 'ship',
+        pass: 1,
+        timestamp: at(12),
+        status: 'issues_found',
+        issues_found: 1,
+        critical: 1,
+        informational: 0,
+        commit: repo.git('rev-parse', '--short', 'HEAD'),
+        completed: true,
+        converged: false,
+        findings: [{ fingerprint: 'src/voice.ts:1:voice', severity: 'CRITICAL', action: 'deferred', blocking: true, ledger_id: 'p1/outside-voice#1', raised_by: 'outside-voice' }],
+      }),
+      '--finish',
+      advToken,
+    ]);
+    expect(advFin.status, advFin.err).toBe(EXIT.ok);
+    const recorded = runBin(repo, 'gstack-review-read', ['--run', runDir]);
+    expect(recorded.status, recorded.err).toBe(EXIT.ok);
+    const rowAfter = JSON.parse(recorded.out.split('---CONFIG---')[0]!.trim().split('\n')[0]!);
+    expect(rowAfter.review_freshness?.status).toBe('CURRENT');
+  });
+});
+

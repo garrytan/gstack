@@ -5,6 +5,36 @@
  * or scripts/resolvers/* into an installed skill checkout.
  */
 const HEX_SHA = /^[0-9a-f]{40,64}$/i;
+export const VERSIONED_MANIFEST_BASENAMES = new Set(['package.json', 'package-lock.json', 'npm-shrinkwrap.json']);
+
+/**
+ * True when `rel` is a versioned npm manifest or lockfile whose `before` -> `after` JSON
+ * differs only in top-level `version` and/or `packages[""].version` (matching gstack-version-bump
+ * and versionOnlyEdit). Refuses created/deleted files, invalid JSON, and dependency/script edits.
+ */
+export function isVersionOnlyManifestDiff(rel: string, before: string | null, after: string | null): boolean {
+  const base = rel.split('/').pop() ?? rel;
+  if (!VERSIONED_MANIFEST_BASENAMES.has(base) || !before || !after) return false;
+  const strip = (raw: string): string | null => {
+    const o = JSON.parse(raw);
+    if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+    if (o.version !== undefined && typeof o.version !== 'string') return null;
+    delete o.version;
+    const rootPkg = o.packages && typeof o.packages === 'object' && !Array.isArray(o.packages) ? o.packages[''] : undefined;
+    if (rootPkg && typeof rootPkg === 'object' && !Array.isArray(rootPkg)) {
+      if (rootPkg.version !== undefined && typeof rootPkg.version !== 'string') return null;
+      delete rootPkg.version;
+    }
+    return JSON.stringify(o);
+  };
+  try {
+    const a = strip(before);
+    const b = strip(after);
+    return a !== null && b !== null && a === b;
+  } catch {
+    return false;
+  }
+}
 
 function isWholePrPassShape(
   r: Record<string, any>,

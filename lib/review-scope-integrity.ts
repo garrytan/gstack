@@ -38,14 +38,45 @@ export interface RawBlockerByPassResult {
   dirty: Map<string, string>;
 }
 
-/** Map pass directory name (e.g. "p1") -> raw CRITICAL blocker count; unreadable/corrupt ledgers fail closed in dirty. */
-export function ledgerRawBlockerCountByPass(files: readonly string[]): RawBlockerByPassResult {
+function isVoiceBlocker(b: LedgerBlocker): boolean {
+  const bare = (b.id ?? '').split('/').pop() ?? '';
+  const role = b.reader ? roleOf(b.reader) : (bare ? roleOf(bare) : '');
+  return role === 'outside-voice' || role === 'codex' || role === 'claude-voice' || role === 'voices'
+    || role === 'adversarial-native' || role === 'adversarial' || role === 'targeted';
+}
+
+function voiceBlockerRecorded(
+  passNum: string,
+  voiceBlockers: readonly LedgerBlocker[],
+  allRows: readonly Record<string, any>[],
+): { voiceRows: Record<string, any>[]; recorded: boolean } {
+  const voiceRows = allRows.filter(r =>
+    r.skill === 'adversarial-review'
+    && (String(r.pass) === passNum
+      || (Array.isArray(r.findings) && r.findings.some((f: any) => typeof f?.ledger_id === 'string' && f.ledger_id.startsWith(`p${passNum}/`)))));
+  const recorded = voiceRows.some(r => !isClaimedCleanRow(r) && (Number(r.issues_found ?? 0) > 0 || Number(r.critical ?? 0) > 0 || (Array.isArray(r.findings) && r.findings.length > 0)))
+    || (voiceBlockers.length > 0 && voiceBlockers.every(b => allRows.some(r => !isClaimedCleanRow(r) && Array.isArray(r.findings) && r.findings.some((f: any) => f?.ledger_id === b.id || f?.ledger_id === `p${passNum}/${b.id}`))));
+  return { voiceRows, recorded };
+}
+
+/** Map pass directory name (e.g. "p1") -> raw CRITICAL blocker count attributable to Step 9 review rows; unreadable/corrupt ledgers fail closed in dirty. */
+export function ledgerRawBlockerCountByPass(files: readonly string[], rows?: readonly Record<string, any>[]): RawBlockerByPassResult {
   const counts = new Map<string, number>();
   const dirty = new Map<string, string>();
   for (const f of files) {
     const name = path.basename(path.dirname(path.resolve(f)));
     try {
-      const n = ledgerBlockers(f).length;
+      const blockers = ledgerBlockers(f);
+      let n = blockers.length;
+      if (rows) {
+        const m = /^p(\d+)$/.exec(name);
+        if (m) {
+          const nativeBlockers = blockers.filter(b => !isVoiceBlocker(b));
+          const voiceBlockers = blockers.filter(isVoiceBlocker);
+          const { recorded } = voiceBlockers.length ? voiceBlockerRecorded(m[1]!, voiceBlockers, rows) : { recorded: false };
+          n = nativeBlockers.length + (recorded ? 0 : voiceBlockers.length);
+        }
+      }
       counts.set(name, (counts.get(name) ?? 0) + n);
     } catch (e: any) {
       dirty.set(name, String(e?.message ?? e ?? 'unreadable ledger'));
@@ -93,13 +124,21 @@ export function countDedupedDispatches(
   const reviewByPass = new Map<string, Record<string, any>>();
   const keptRows: Record<string, any>[] = [];
 
+  const rank = (r: Record<string, any>): number => {
+    const st = r.review_binding?.state;
+    if (st === 'verified') return 3;
+    if (st === 'changed' && r.completed === true) return 2;
+    if (st !== 'changed' && r.completed === true) return 1;
+    return 0;
+  };
   for (const row of eligible) {
     const bState = row.review_binding?.state;
-    if (bState === 'uncaptured' || bState === 'changed') continue;
+    if (bState === 'uncaptured') continue;
+    if (bState === 'changed' && row.completed !== true) continue;
     if (row.skill === 'review' && row.pass !== undefined && row.pass !== null) {
       const key = String(row.pass);
       const prev = reviewByPass.get(key);
-      if (!prev || bState === 'verified' || prev.review_binding?.state !== 'verified') {
+      if (!prev || rank(row) >= rank(prev)) {
         reviewByPass.set(key, row);
       }
       continue;
@@ -157,20 +196,9 @@ export function claimedCleanConflicts(
     const m = /^p(\d+)$/.exec(p.name ?? '');
     if (!m) continue;
     const passNum = m[1]!;
-    const isVoiceBlocker = (b: LedgerBlocker) => {
-      const bare = (b.id ?? '').split('/').pop() ?? '';
-      const role = b.reader ? roleOf(b.reader) : (bare ? roleOf(bare) : '');
-      return role === 'outside-voice' || role === 'codex' || role === 'claude-voice' || role === 'voices'
-        || role === 'adversarial-native' || role === 'adversarial' || role === 'targeted';
-    };
     const nativeBlockers = blockers.filter(b => !isVoiceBlocker(b));
     const voiceBlockers = blockers.filter(isVoiceBlocker);
-    const voiceRows = allRunRows.filter(r =>
-      r.skill === 'adversarial-review'
-      && (String(r.pass) === passNum
-        || (Array.isArray(r.findings) && r.findings.some((f: any) => typeof f?.ledger_id === 'string' && f.ledger_id.startsWith(`p${passNum}/`)))));
-    const voiceRecorded = voiceRows.some(r => !isClaimedCleanRow(r) && (Number(r.issues_found ?? 0) > 0 || Number(r.critical ?? 0) > 0 || (Array.isArray(r.findings) && r.findings.length > 0)))
-      || (voiceBlockers.length > 0 && voiceBlockers.every(b => allRunRows.some(r => !isClaimedCleanRow(r) && Array.isArray(r.findings) && r.findings.some((f: any) => f?.ledger_id === b.id || f?.ledger_id === `p${passNum}/${b.id}`))));
+    const { voiceRows, recorded: voiceRecorded } = voiceBlockerRecorded(passNum, voiceBlockers, allRunRows);
     for (const r of passes.filter(r => String(r.pass) === passNum)) {
       if (!isClaimedCleanRow(r)) continue;
       if (nativeBlockers.length > 0) {

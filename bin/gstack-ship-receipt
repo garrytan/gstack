@@ -1110,6 +1110,7 @@ function cmdCarry(rest: string[], json: boolean): number {
   if (!pregateResolved.ok) return refused('RECEIPT_CARRY_PREGATE_STALE', pregateResolved.message);
   const pregateField = pregateResolved.field;
   let depthField: Partial<ShipReceipt> = {};
+  let carryNeed: ReceiptDepth | undefined;
   const problems = exceptionProblems(body, receipt);
   if (problems.length) return refused('RECEIPT_CARRY_REFUSED', `the receipt's owner exception does not stand: ${problems.join('; ')}; run /gstack-ship on ${head.slice(0, 12)}`);
   if (receipt.review_depth || receipt.gstack_version) {
@@ -1118,12 +1119,11 @@ function cmdCarry(rest: string[], json: boolean): number {
     if (checkedOut !== head) return refused('RECEIPT_CARRY_REFUSED', `--head ${head.slice(0, 12)} is not the checked-out HEAD ${(checkedOut ?? 'none').slice(0, 12)}; the gate scan reads the checkout, so check out ${head.slice(0, 12)} and carry there`);
     const review = receiptReviewAtHead(repoRoot, base, path.dirname(Bun.fileURLToPath(import.meta.url)), head);
     const now = review.depth;
+    carryNeed = now;
     if (review.exclude.state === 'refused') return refused('RECEIPT_CARRY_REFUSED', `${review.exclude.lines.join('; ')}; run /gstack-ship on ${head.slice(0, 12)} once the base policy reads`);
     const digest = review.exclude.state === 'active' ? review.exclude.record.digest : 'none';
     if (!carryExcludeBinds(review.exclude, receipt)) return refused('RECEIPT_CARRY_REFUSED', `review_exclude changed: recorded=${receipt.review_exclude?.digest ?? 'none'} now=${digest} source=${review.exclude.state === 'active' ? review.exclude.record.source : `${base} (no review_exclude_paths)`}; the receipt's digest is the --review-exclude argument write was given, and it names another selection than HEAD ${head.slice(0, 12)} has under the base policy and the two give the PR's files different selections (carry compares those, not the review ledger), so carry does not apply; run /gstack-ship on ${head.slice(0, 12)}`);
     if (depthBelow(receipt.review_depth.depth, now.depth)) return refused('RECEIPT_CARRY_REFUSED', `HEAD ${head.slice(0, 12)} needs ${now.depth} review depth (${now.reasons.join(', ')}), above the receipt's ${receipt.review_depth.depth}; run /gstack-ship on ${head.slice(0, 12)}`);
-    const carryLoop = reviewLoopProblems(receipt, { need: now });
-    if (!carryLoop.ok) return refused('RECEIPT_CARRY_REFUSED', `${carryLoop.message} (${carryLoop.code}); run /gstack-ship on ${head.slice(0, 12)}`);
     depthField = { review_depth: { ...now, depth: deeper(receipt.review_depth.depth, now.depth) }, review_exclude: receiptExclude(review.exclude), review_exclude_fallback: receiptExcludeFallback(review.exclude) };
   }
   // The rebound product_patch_id is HEAD's diff against the carry's base, so a retargeted receipt names that base from now on.
@@ -1134,6 +1134,8 @@ function cmdCarry(rest: string[], json: boolean): number {
   const carried = carryReceipt(rebound, head, plan.carry, { tree: headTree, fromTree, productPatchId: headPatch });
   const errors = validateReceipt(carried);
   if (errors.length) return refused('RECEIPT_CARRY_REFUSED', `the carried receipt does not validate: ${errors[0]!.message} at ${errors[0]!.path}`);
+  const carryLoop = reviewLoopProblems(carried, { need: carryNeed });
+  if (!carryLoop.ok) return refused('RECEIPT_CARRY_REFUSED', `${carryLoop.message} (${carryLoop.code}); run /gstack-ship on ${head.slice(0, 12)}`);
   const placedBody = syncPlainShipReceiptLine(placeReceipt(body, carried), carried, [from, ...(receipt.carry?.from ? [receipt.carry.from] : [])]);
   const footerSync = syncReceiptFooter(placedBody, carried, { expectedHead: head, enabled: isReceiptFooterEnabled(), preserveExisting: true });
   const newBody = footerSync.body;
