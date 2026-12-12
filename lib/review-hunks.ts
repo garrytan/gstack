@@ -37,12 +37,28 @@ export function normalizePath(p: string): string {
  * finding whose `cause` is a removed export anchors there.
  */
 export function parseHunks(diff: string, untracked: readonly string[] = []): HunkMap {
-  const map: HunkMap = {};
+  const map: HunkMap = Object.create(null);
   let current: string | null = null;
   let added = false;
   let removed: string | null = null;
+  let oldLeft = 0;
+  let newLeft = 0;
   for (const raw of diff.split('\n')) {
     const line = raw.replace(/\r$/, '');
+    if (oldLeft > 0 || newLeft > 0) {
+      if (line.startsWith('\\')) continue;
+      if (line.startsWith('+')) {
+        if (newLeft > 0) { newLeft--; continue; }
+      } else if (line.startsWith('-')) {
+        if (oldLeft > 0) { oldLeft--; continue; }
+      } else if (line.startsWith(' ') || (line === '' && oldLeft > 0 && newLeft > 0)) {
+        if (oldLeft > 0) oldLeft--;
+        if (newLeft > 0) newLeft--;
+        continue;
+      }
+      oldLeft = 0;
+      newLeft = 0;
+    }
     if (line.startsWith('diff --git ')) { current = null; added = false; removed = null; continue; }
     if (line.startsWith('--- ')) {
       added = line === '--- /dev/null';
@@ -53,16 +69,18 @@ export function parseHunks(diff: string, untracked: readonly string[] = []): Hun
       if (line === '+++ /dev/null') { if (removed) map[removed] = 'whole'; current = null; continue; }
       current = normalizePath(line.replace(/^\+\+\+ (?:b\/)?/, '').replace(/\t.*$/, ''));
       if (added) map[current] = 'whole';
-      else if (!(current in map)) map[current] = [];
+      else if (!Object.hasOwn(map, current)) map[current] = [];
       continue;
     }
-    if (!current || map[current] === 'whole') continue;
-    const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (!current) continue;
+    const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
     if (!m) continue;
-    const start = Number(m[1]);
-    const count = m[2] === undefined ? 1 : Number(m[2]);
+    oldLeft = m[2] === undefined ? 1 : Number(m[2]);
+    newLeft = m[4] === undefined ? 1 : Number(m[4]);
+    if (map[current] === 'whole') continue;
+    const start = Number(m[3]);
     // A pure deletion (+N,0) still marks the line where the code used to be.
-    (map[current] as Array<[number, number]>).push([start, count === 0 ? start : start + count - 1]);
+    (map[current] as Array<[number, number]>).push([start, newLeft === 0 ? start : start + newLeft - 1]);
   }
   for (const p of untracked) if (p) map[normalizePath(p)] = 'whole';
   return map;
@@ -74,7 +92,7 @@ export function parseHunks(diff: string, untracked: readonly string[] = []): Hun
  * changed, only the lines the branch diff touched too are the PR's own change since the range base.
  */
 export function intersectHunks(range: HunkMap, diff: HunkMap, only?: ReadonlySet<string>): HunkMap {
-  const out: HunkMap = {};
+  const out: HunkMap = Object.create(null);
   for (const [p, r] of Object.entries(range)) {
     if (only && !only.has(p)) { out[p] = r; continue; }
     const d = Object.hasOwn(diff, p) ? diff[p] : undefined;

@@ -3,6 +3,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
+import { createDismissalRecord } from '../lib/review-dismissal-memory';
+import { parseHunks } from '../lib/review-hunks';
 import {
   evaluateBlockerGate,
   formatCanonicalFinding,
@@ -737,5 +739,174 @@ describe('severity tiers, explicit blocking:false, test-gap demotion, speculativ
       'rank-extra-2',
       'rank-cross-file',
     ]);
+  });
+});
+
+describe('review hardening regressions', () => {
+  test('same-quote conflicting-category dedup keeps unrelated bugs separate when they only share a quoted symbol', () => {
+    const src = 'export function process(items: any[]) {\n  return saveOrder(items);\n}\n';
+    const res = verifyAndDeduplicateFindings(
+      [
+        makeBlocker({
+          path: 'src/orders.ts',
+          line: 2,
+          quote: 'return saveOrder(items);',
+          category: 'performance',
+          summary: '`saveOrder` exhausts connection pool per row for `items`',
+        }),
+        makeBlocker({
+          path: 'src/orders.ts',
+          line: 2,
+          quote: 'return saveOrder(items);',
+          category: 'data_loss',
+          summary: '`saveOrder` overwrites existing `items` on retry causing data loss',
+        }),
+      ],
+      { readFile: makeReader({ 'src/orders.ts': src }) },
+    );
+    expect(res.acceptedBlockers).toHaveLength(2);
+    expect(res.mergedDuplicates).toHaveLength(0);
+    // Forced-CRITICAL data_loss still ranks first
+    expect(res.acceptedBlockers[0]!.category).toBe('data_loss');
+  });
+
+  test('validated cause anchor is preserved through dismissal memory so changed config invalidates suppression', () => {
+    const fixedNow = '2026-12-12T12:00:00.000Z';
+    const files = {
+      'src/config.ts': 'export const RATE = 0;\n',
+      'src/calc.ts': 'export function calc(x: number) {\n  return x / RATE;\n}\n',
+    };
+    const reader = makeReader(files);
+    const dismissal = createDismissalRecord({
+      filePath: 'src/calc.ts',
+      line: 2,
+      readFile: reader,
+      now: fixedNow,
+    });
+    const diffText = [
+      'diff --git a/src/config.ts b/src/config.ts',
+      '--- a/src/config.ts',
+      '+++ b/src/config.ts',
+      '@@ -1,1 +1,1 @@',
+      '-export const RATE = 1;',
+      '+export const RATE = 0;',
+      '',
+    ].join('\n');
+
+    // Cause with explicit line
+    const withLine = verifyAndDeduplicateFindings(
+      [
+        makeBlocker({
+          path: 'src/calc.ts',
+          line: 2,
+          quote: 'return x / RATE;',
+          cause: { path: 'src/config.ts', line: 1 },
+          summary: 'calc hits divide by zero because RATE changed to 0',
+        }),
+      ],
+      { readFile: reader, diffText, dismissals: [dismissal], now: fixedNow },
+    );
+    expect(withLine.suppressed).toHaveLength(0);
+    expect(withLine.acceptedBlockers).toHaveLength(1);
+
+    // File-only cause (no line, e.g. deleted or modified config)
+    const fileOnly = verifyAndDeduplicateFindings(
+      [
+        makeBlocker({
+          path: 'src/calc.ts',
+          line: 2,
+          quote: 'return x / RATE;',
+          cause: { path: 'src/config.ts' },
+          summary: 'calc hits divide by zero because config changed',
+        }),
+      ],
+      { readFile: reader, diffText, dismissals: [dismissal], now: fixedNow },
+    );
+    expect(fileOnly.suppressed).toHaveLength(0);
+    expect(fileOnly.acceptedBlockers).toHaveLength(1);
+  });
+
+  test('parseHunks ignores +++ / --- lines inside active hunks and handles Object.prototype filenames like constructor', () => {
+    const diff = [
+      'diff --git a/src/parser.cpp b/src/parser.cpp',
+      '--- a/src/parser.cpp',
+      '+++ b/src/parser.cpp',
+      '@@ -1,0 +1,2 @@',
+      '+++ i;',
+      '+return i;',
+      '@@ -40,1 +42,1 @@',
+      '--- old comment',
+      '+return next();',
+      'diff --git a/constructor b/constructor',
+      '--- a/constructor',
+      '+++ b/constructor',
+      '@@ -1,1 +1,1 @@',
+      '-a',
+      '+b',
+      '',
+    ].join('\n');
+
+    const hunks = parseHunks(diff);
+    expect(hunks['src/parser.cpp']).toEqual([[1, 2], [42, 42]]);
+    expect(Object.hasOwn(hunks, 'i;')).toBe(false);
+    expect(hunks['constructor']).toEqual([[1, 1]]);
+  });
+
+  test('caller_modified invalidation does not promote candidates with codeTracedProof: false', () => {
+    const fixedNow = '2026-12-12T12:00:00.000Z';
+    const files = {
+      'src/callee.ts': 'export function fetchInternal(url: string) {\n  return fetch(url);\n}\n',
+      'src/caller.ts': 'import { fetchInternal } from "./callee";\nexport function run(u: string) { return fetchInternal(u); }\n',
+    };
+    const reader = makeReader(files);
+    const dismissal = createDismissalRecord({
+      filePath: 'src/callee.ts',
+      line: 2,
+      readFile: reader,
+      now: fixedNow,
+    });
+    const diffText = [
+      'diff --git a/src/caller.ts b/src/caller.ts',
+      '--- a/src/caller.ts',
+      '+++ b/src/caller.ts',
+      '@@ -2,1 +2,1 @@',
+      '-export function run(u: string) { return fetchInternal("https://safe"); }',
+      '+export function run(u: string) { return fetchInternal(u); }',
+      '',
+    ].join('\n');
+
+    const res = verifyAndDeduplicateFindings(
+      [
+        makeBlocker({
+          path: 'src/callee.ts',
+          line: 2,
+          quote: 'return fetch(url);',
+          codeTracedProof: false,
+          summary: 'SSRF in fetchInternal when caller passes untrusted url',
+        }),
+      ],
+      { readFile: reader, diffText, dismissals: [dismissal], now: fixedNow },
+    );
+    expect(res.acceptedBlockers).toHaveLength(0);
+    expect(res.nonBlocking).toHaveLength(1);
+    expect(res.nonBlocking[0]!.downgradeReasons).toContain('low_confidence_unverified');
+  });
+
+  test('CLI gate treats empty --diff-base value as absent with stderr warning instead of exit 2', () => {
+    const { repo } = seedGitRepo({ 'src/a.ts': 'export const x = 1;\n' });
+    const emptyArg = runCli(repo, ['gate', '--repo', repo, '--format', 'text', '--diff-base', ''], 'NO FINDINGS\n');
+    expect(emptyArg.status, emptyArg.stderr).toBe(0);
+    expect(emptyArg.stderr).toContain('--diff-base is empty');
+    expect(emptyArg.stdout).toContain('No issues found.');
+
+    const emptyEq = runCli(repo, ['gate', '--repo', repo, '--format', 'text', '--diff-base='], 'NO FINDINGS\n');
+    expect(emptyEq.status, emptyEq.stderr).toBe(0);
+    expect(emptyEq.stderr).toContain('--diff-base is empty');
+
+    // Negative control: dangling --diff-base with no value or flag-like value still exits 2
+    const dangling = runCli(repo, ['gate', '--repo', repo, '--diff-base'], 'NO FINDINGS\n');
+    expect(dangling.status).toBe(2);
+    const flagLike = runCli(repo, ['gate', '--repo', repo, '--diff-base', '--format', 'json'], 'NO FINDINGS\n');
+    expect(flagLike.status).toBe(2);
   });
 });

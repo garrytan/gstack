@@ -20,6 +20,7 @@ import {
   GATE_JSONL_SCHEMA_HINT,
   isDocOnlyPath,
   isPureDocsDiff,
+  loadDiffHunksFromGit,
   measureDiffLineSplit,
   normalizeForcedSpecialist,
   parsePreflightHost,
@@ -199,10 +200,24 @@ async function runGate(args: string[]): Promise<void> {
       dismissalPath = path.resolve(args[++i]!.trim());
     } else if (arg.startsWith('--dismissals=') && arg.slice('--dismissals='.length).trim()) {
       dismissalPath = path.resolve(arg.slice('--dismissals='.length).trim());
-    } else if (arg === '--diff-base' && args[i + 1]?.trim()) {
-      diffBase = args[++i]!.trim();
-    } else if (arg.startsWith('--diff-base=') && arg.slice('--diff-base='.length).trim()) {
-      diffBase = arg.slice('--diff-base='.length).trim();
+    } else if (arg === '--diff-base' && i + 1 < args.length && !args[i + 1]!.startsWith('-')) {
+      const val = args[++i]!.trim();
+      if (val) {
+        diffBase = val;
+      } else {
+        process.stderr.write(
+          'gstack-review-precision: --diff-base is empty; diff-locus scoping is disabled (pass a valid base revision to enable)\n',
+        );
+      }
+    } else if (arg.startsWith('--diff-base=')) {
+      const val = arg.slice('--diff-base='.length).trim();
+      if (val) {
+        diffBase = val;
+      } else {
+        process.stderr.write(
+          'gstack-review-precision: --diff-base is empty; diff-locus scoping is disabled (pass a valid base revision to enable)\n',
+        );
+      }
     } else {
       gateHelp(process.stderr, 2);
     }
@@ -223,7 +238,16 @@ async function runGate(args: string[]): Promise<void> {
       'gstack-review-precision: --dismissals used without --diff-base; cross-function caller-change invalidation is disabled (pass --diff-base <rev> to enable)\n',
     );
   }
-  const result = verifyAndDeduplicateFindings(candidates, { repoRoot, sandboxReadOnly, dismissalPath, diffBase });
+  let diffHunks: ReturnType<typeof loadDiffHunksFromGit> | undefined;
+  if (diffBase !== undefined) {
+    diffHunks = loadDiffHunksFromGit(repoRoot, diffBase);
+    if (diffHunks === null) {
+      process.stderr.write(
+        `gstack-review-precision: unable to resolve diff hunks for --diff-base ${sanitizeTextField(diffBase)}; diff-locus scoping failed open\n`,
+      );
+    }
+  }
+  const result = verifyAndDeduplicateFindings(candidates, { repoRoot, sandboxReadOnly, dismissalPath, diffBase, diffHunks });
   const hasMalformedDrop = result.dropped.some((d) => d.reasons.includes('malformed_candidate'));
   const hasMissingCallerGuard = result.needsEvidence.some((f) =>
     f.downgradeReasons?.includes('missing_caller_guard_check'),
