@@ -166,16 +166,60 @@ describe('gstack-test-plan-find', () => {
     expect(f.find(['--kind=ship', 'proj', 'cart'])).toEqual({ status: 0, stdout: `${ship}\n`, stderr: '' });
   });
 
-  test('ignores non-test-plan artifacts whose branch name contains "test-plan"', () => {
+  test('parses artifact kind and timestamp from the right, excluding non-plan artifacts even when branch names contain test-plan or eng-review', () => {
     const f = fixture({ branch: 'fix/test-plan-find' });
     f.writePlan('alice-fix-test-plan-find-design-20261212-100000.md', 'fix/test-plan-find', 10);
     f.writePlan('alice-fix-test-plan-find-memo-20261212-100001.md', 'fix/test-plan-find', 9);
     f.writePlan('alice-fix-test-plan-find-design-audit-20261212-100002.md', 'fix/test-plan-find', 8);
     f.writePlan('alice-fix-test-plan-find-test-outcome-20261212-100003.md', 'fix/test-plan-find', 7);
-    expect(f.find(['proj', 'fix-test-plan-find'])).toEqual({ status: 0, stdout: '', stderr: '' });
+    f.writePlan('alice-fix-test-plan-find-eng-review-20261212-235959.md', 'fix/test-plan-find', 6);
+    f.writePlan('alice-fix-test-plan-find-ceo-plan-20261212-235958.md', 'fix/test-plan-find', 5);
+    expect(f.find(['--', 'proj', 'fix-test-plan-find'])).toEqual({ status: 0, stdout: '', stderr: '' });
 
     const realPlan = f.writePlan('alice-fix-test-plan-find-eng-review-test-plan-20261210-100000.md', 'fix/test-plan-find', 500);
-    expect(f.find(['proj', 'fix-test-plan-find'])).toEqual({ status: 0, stdout: `${realPlan}\n`, stderr: '' });
+    expect(f.find(['--', 'proj', 'fix-test-plan-find'])).toEqual({ status: 0, stdout: `${realPlan}\n`, stderr: '' });
+
+    // Branch whose own name contains eng-review-test-plan: a newer ship plan must not match --kind eng-review.
+    const b = fixture({ branch: 'fix/eng-review-test-plan-discovery' });
+    const engPlan = b.writePlan('alice-fix-eng-review-test-plan-discovery-eng-review-test-plan-20261210-100000.md', 'fix/eng-review-test-plan-discovery', 500);
+    const shipPlan = b.writePlan('alice-fix-eng-review-test-plan-discovery-ship-test-plan-20261212-100000.md', 'fix/eng-review-test-plan-discovery', 10);
+    expect(b.find(['--kind', 'eng-review', '--', 'proj', 'fix-eng-review-test-plan-discovery'])).toEqual({ status: 0, stdout: `${engPlan}\n`, stderr: '' });
+    expect(b.find(['--kind', 'ship', '--', 'proj', 'fix-eng-review-test-plan-discovery'])).toEqual({ status: 0, stdout: `${shipPlan}\n`, stderr: '' });
+  });
+
+  test('handles non-ASCII branches, leading-hyphen slugs with --, bare pipes in branch names, --branch-only, and strict read-only lookup', () => {
+    // 1. All non-ASCII branch: gstack-slug falls back to unknown; finder matches raw Branch: 购物车 ahead of literal unknown.
+    const cjk = fixture({ branch: '购物车' });
+    const cjkPlan = cjk.writePlan('alice-unknown-eng-review-test-plan-20261210-100000.md', '购物车', 500);
+    cjk.writePlan('alice-unknown-eng-review-test-plan-20261212-100000.md', 'unknown', 10);
+    expect(cjk.find(['--', 'proj', 'unknown'])).toEqual({ status: 0, stdout: `${cjkPlan}\n`, stderr: '' });
+
+    // 2. Leading-hyphen sanitized slug (-cart from 修正/cart) works with --.
+    const leadDash = fixture({ branch: '修正/cart' });
+    const dashPlan = leadDash.writePlan('alice--cart-eng-review-test-plan-20261210-100000.md', '修正/cart', 500);
+    expect(leadDash.find(['--', 'proj', '-cart'])).toEqual({ status: 0, stdout: `${dashPlan}\n`, stderr: '' });
+
+    // 3. Bare pipe in a valid git branch (cart|qa) is preserved; only whitespace-delimited ` | ` strips trailing metadata.
+    const pipeFix = fixture({ branch: 'cart' });
+    const realCart = pipeFix.writePlan('alice-cart-test-plan-20261210-100000.md', 'cart | Repo: org/repo', 500);
+    pipeFix.writePlan('alice-cartqa-test-plan-20261212-100000.md', 'cart|qa', 10);
+    expect(pipeFix.find(['--', 'proj', 'cart'])).toEqual({ status: 0, stdout: `${realCart}\n`, stderr: '' });
+
+    // 4. --branch-only suppresses off-branch (tier 4) and ambiguous legacy (tier 3) fallbacks.
+    const bo = fixture({ branch: 'cart' });
+    bo.writePlan('alice-profile-eng-review-test-plan-20261212-100000.md', 'profile', 10);
+    expect(bo.find(['--kind', 'eng-review', '--branch-only', '--', 'proj', 'cart'])).toEqual({ status: 0, stdout: '', stderr: '' });
+    const legacyExact = bo.writePlan('alice-cart-eng-review-test-plan-20261210-100000.md', null, 500);
+    expect(bo.find(['--kind', 'eng-review', '--branch-only', '--', 'proj', 'cart'])).toEqual({ status: 0, stdout: `${legacyExact}\n`, stderr: '' });
+
+    // 5. Strictly read-only: even with TMPDIR/TMP unset and no .gstack directory, never creates .gstack in cwd.
+    const ro = fixture({ branch: 'cart' });
+    const roEnv: Record<string, string> = { ...ro.env };
+    delete roEnv.TMPDIR;
+    delete roEnv.TMP;
+    const roRes = spawnSync(BIN, ['--', 'proj', 'cart'], { cwd: ro.repo, env: roEnv, encoding: 'utf8', timeout: 10_000 });
+    expect(roRes.status).toBe(0);
+    expect(fs.existsSync(path.join(ro.repo, '.gstack'))).toBe(false);
   });
 
   test('ignores Branch lines inside fenced code blocks or body sections and strips control chars from stderr', () => {
@@ -223,9 +267,9 @@ describe('rendered /qa, /qa-only, and /test-audit test-plan lookups', () => {
     .find(l => l.includes('gstack-test-plan-find --kind eng-review'))!;
 
   test('all three rendered skill docs invoke bin/gstack-test-plan-find', () => {
-    expect(qaBlock).toContain('gstack-test-plan-find "$SLUG" "$BRANCH"');
-    expect(qaOnlyCmd).toContain('gstack-test-plan-find "$SLUG" "$BRANCH"');
-    expect(testAuditLine).toContain('gstack-test-plan-find --kind eng-review "$SLUG" "$BRANCH"');
+    expect(qaBlock).toContain('gstack-test-plan-find -- "$SLUG" "$BRANCH"');
+    expect(qaOnlyCmd).toContain('gstack-test-plan-find -- "$SLUG" "$BRANCH"');
+    expect(testAuditLine).toContain('gstack-test-plan-find --kind eng-review --branch-only -- "$SLUG" "$BRANCH"');
   });
 
   const cases = [
@@ -300,7 +344,8 @@ describe('rendered /qa, /qa-only, and /test-audit test-plan lookups', () => {
       expect(auditHit.stdout.trim()).toBe(`SEED_PLAN:${mine}`);
       expect(auditHit.stderr.trim()).toBe('');
 
-      // Remove exact-branch plan -> all three surface the labelled fallback disclosure on stderr.
+      // Remove exact-branch plan -> /test-audit (--branch-only) emits no off-branch seed plan;
+      // /qa and /qa-only surface the labelled fallback disclosure on stderr.
       fs.rmSync(mine);
       const auditFallback = spawnSync('bash', ['-c', `SLUG=repo; BRANCH=${sanitizedBranch}; ${testAuditLine}`], {
         cwd: f.repo,
@@ -309,8 +354,8 @@ describe('rendered /qa, /qa-only, and /test-audit test-plan lookups', () => {
         timeout: 10_000,
       });
       expect(auditFallback.status).toBe(0);
-      expect(auditFallback.stdout.trim()).toBe(`SEED_PLAN:${other}`);
-      expect(auditFallback.stderr).toContain(tc.expectedOtherLabel);
+      expect(auditFallback.stdout.trim()).toBe('');
+      expect(auditFallback.stderr.trim()).toBe('');
 
       // Remove ship plan so /qa and /qa-only also exercise fallback to `other`.
       fs.rmSync(shipPlan);

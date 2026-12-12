@@ -251,7 +251,7 @@ describe('template contracts', () => {
     for (const file of ['test-audit/SKILL.md.tmpl', 'test-audit/SKILL.md']) {
       const content = read(file);
       const assign = content.indexOf('BRANCH=$(~/.claude/skills/gstack/bin/gstack-slug --get BRANCH');
-      const lookup = content.indexOf('gstack-test-plan-find --kind eng-review "$SLUG" "$BRANCH"');
+      const lookup = content.indexOf('gstack-test-plan-find --kind eng-review --branch-only -- "$SLUG" "$BRANCH"');
       expect(assign, `${file} must set BRANCH with gstack-slug`).toBeGreaterThan(-1);
       expect(lookup, `${file} must look up the seed plan through gstack-test-plan-find`).toBeGreaterThan(assign);
       expect(content).not.toContain('-"$BRANCH"-eng-review-test-plan-');

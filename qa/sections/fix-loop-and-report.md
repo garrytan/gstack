@@ -53,7 +53,7 @@ Prefer a matching-branch project test plan or plan in conversation over git diff
    ```bash
    SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null)
    BRANCH=$(~/.claude/skills/gstack/bin/gstack-slug --get BRANCH 2>/dev/null)
-   TEST_PLAN=$(~/.claude/skills/gstack/bin/gstack-test-plan-find "$SLUG" "$BRANCH")
+   TEST_PLAN=$(~/.claude/skills/gstack/bin/gstack-test-plan-find -- "$SLUG" "$BRANCH")
    [ -n "$TEST_PLAN" ] && echo "TEST_PLAN: $TEST_PLAN" || echo "TEST_PLAN: none"
    ```
    If stderr labels the returned plan as from another branch or an ambiguous legacy fallback, treat it as off-branch context only — do not let it override the requested scope or git diff unless it fits what you are testing.

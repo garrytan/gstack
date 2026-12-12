@@ -273,23 +273,19 @@ export interface SnapshotViewDescriptor {
   frame: string;
 }
 
-function resolveFrameViewKey(session: TabSession, page: Page): string {
+const frameViewKeys = new WeakMap<object, string>();
+let nextFrameViewId = 1;
+
+function resolveFrameViewKey(session: TabSession): string {
   const frame = session.getFrame();
   if (!frame) return 'main';
+  const cached = frameViewKeys.get(frame);
+  if (cached) return cached;
+  const id = nextFrameViewId++;
   const name = typeof frame.name === 'function' ? frame.name() : '';
-  let frameIndex = -1;
-  if (typeof (page as any).frames === 'function') {
-    try {
-      frameIndex = page.frames().indexOf(frame);
-    } catch {
-      frameIndex = -1;
-    }
-  }
-  if (name && frameIndex >= 0) return `frame:${name}#${frameIndex}`;
-  if (frameIndex >= 0) return `frame:#${frameIndex}`;
-  if (name) return `frame:${name}`;
-  const url = typeof frame.url === 'function' ? frame.url() : 'unknown';
-  return `frame:${url}`;
+  const key = name ? `frame:${name}#${id}` : `frame:#${id}`;
+  frameViewKeys.set(frame, key);
+  return key;
 }
 
 export function buildSnapshotViewKey(opts: SnapshotOptions, frameKey = 'main'): string {
@@ -341,7 +337,7 @@ export async function handleSnapshot(
   // Frame-aware target for accessibility tree
   const target = session.getActiveFrameOrPage();
   const inFrame = session.getFrame() !== null;
-  const frameKey = resolveFrameViewKey(session, page);
+  const frameKey = resolveFrameViewKey(session);
   const viewKey = buildSnapshotViewKey(opts, frameKey);
 
   // Get accessibility tree via ariaSnapshot

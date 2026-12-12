@@ -490,20 +490,36 @@ describe('view-keyed snapshot baselines and null vs empty "" semantics', () => {
     expect(delta).toEqual([]);
   });
 
-  test('switching active frame triggers a clean view mismatch on snapshot -D', async () => {
-    const fakeLocator = { ariaSnapshot: async () => '- button "Ok"', count: async () => 1, nth: () => ({}) };
-    const frame1: any = { name: () => "checkout", url: () => "https://example.test/pay", isDetached: () => false, locator: () => fakeLocator, getByRole: () => fakeLocator, evaluate: async () => [] };
-    const { session } = makeUnitSession(() => '- button "Ok"', { frames: [frame1] });
+  test('frame view keys track Frame object identity across sibling removal and unnamed iframe swaps', async () => {
+    let f1Aria = '- button "Frame1-Initial"';
+    const f1Locator = { ariaSnapshot: async () => f1Aria, count: async () => 1, nth: () => ({}) };
+    const f2Locator = { ariaSnapshot: async () => '- button "Frame2-Other"', count: async () => 1, nth: () => ({}) };
+    const sibling: any = { name: () => "", url: () => "https://example.test/ad", isDetached: () => false };
+    const frame1: any = { name: () => "", url: () => "https://example.test/a", isDetached: () => false, locator: () => f1Locator, getByRole: () => f1Locator, evaluate: async () => [] };
+    const frame2: any = { name: () => "", url: () => "https://example.test/b", isDetached: () => false, locator: () => f2Locator, getByRole: () => f2Locator, evaluate: async () => [] };
+    const framesList = [sibling, frame1, frame2];
+    const { session } = makeUnitSession(() => '- button "Main"', { frames: framesList });
 
+    // Switching from main to frame1 reports mismatch.
     await handleSnapshot([], session);
     session.setFrame(frame1);
-    const mismatch = await handleSnapshot(["-D"], session);
-    expect(mismatch).toContain("snapshot view mismatch");
-    expect(mismatch).toContain("[frame:checkout#1]");
-    expect(mismatch).not.toContain("--- previous snapshot");
+    const toFrame1 = await handleSnapshot(["-D"], session);
+    expect(toFrame1).toContain("snapshot view mismatch");
+    expect(toFrame1).not.toContain("--- previous snapshot");
 
-    // Staying in the same frame diffs cleanly.
+    // Removing an earlier sibling shifts page.frames() indices, but frame1 keeps its identity and diffs cleanly.
+    framesList.splice(0, 1);
+    f1Aria = '- button "Frame1-Updated"';
     const sameFrameDiff = await handleSnapshot(["-D"], session);
     expect(sameFrameDiff).toContain("--- previous snapshot");
+    expect(sameFrameDiff).toContain("+ @e1 [button] \"Frame1-Updated\"");
+    expect(sameFrameDiff).not.toContain("snapshot view mismatch");
+
+    // Removing frame1 and selecting unnamed frame2 (which now occupies the same index) must report view mismatch.
+    framesList.splice(0, 1);
+    session.setFrame(frame2);
+    const swappedMismatch = await handleSnapshot(["-D"], session);
+    expect(swappedMismatch).toContain("snapshot view mismatch");
+    expect(swappedMismatch).not.toContain("--- previous snapshot");
   });
 });
