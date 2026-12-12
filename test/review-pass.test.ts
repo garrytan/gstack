@@ -23,9 +23,13 @@ describe('pass manifest', () => {
     const light = manifest([{ role: 'specialist', name: 'batched', effort: 'full', exclude: [':(exclude)docs/a.md'], checklists: ['testing', 'red-team'] }]);
     expect(light.readers[0]).toMatchObject({ reader: 'specialist-batched', role: 'specialist-batched', exclude: "-- . ':(exclude)docs/a.md'", checklists: ['testing', 'red-team'] });
     expect(() => manifest([{ role: 'fix-check', name: 'fix-check', effort: 'full', exclude: [] }])).toThrow(/the plan dispatches a fix-check: pass needs --fix-list, --hunks and --tests/);
-    // PR #3665 review: the batched reviewer reads each checklist by path, as the render CLI is given them, never by bare name.
+    // The batched reviewer receives every required checklist inline in its brief, never an off-checkout path.
     renderStage(light, 'specialists', texts, () => '');
-    expect(fs.readFileSync(light.readers[0]!.file!, 'utf8')).toContain(`Read each checklist at ${path.join(ROOT, 'review/specialists/testing.md')}, ${path.join(ROOT, 'review/specialists/cross-cutting.md')} (tag each finding`);
+    const lightBrief = fs.readFileSync(light.readers[0]!.file!, 'utf8');
+    expect(lightBrief).toContain('Read each included checklist below (testing, cross-cutting) (tag each finding');
+    expect(lightBrief).toContain('## Required checklist: testing');
+    expect(lightBrief).toContain('## Required checklist: cross-cutting');
+    expect(lightBrief).not.toContain(path.join(ROOT, 'review/specialists/testing.md'));
   });
 
   test('a manifest render is byte for byte the render CLI\'s brief for the same slots', () => {
@@ -524,22 +528,31 @@ describe('every checklist a plan names is a file its reader can open (#4410)', (
   const design = path.join(ROOT, 'review/design-checklist.md');
   const render = (args: string[]) => spawnSync(path.join(BIN, 'gstack-review-dispatch'), ['render', ...args, '--out', tmp('rp-design-'), '--diff-base', SHA, '--stack', 'node', '--test-fw', 'unknown'], { encoding: 'utf8', timeout: 30_000 });
 
-  test('the batched reader reads every specialist checklist from an existing file, design from review/design-checklist.md', () => {
+  test('the batched reader embeds every specialist checklist from an existing file, design from review/design-checklist.md', () => {
     const m = manifest([{ role: 'specialist', name: 'batched', effort: 'medium', exclude: [], checklists: [...SPECIALISTS, 'red-team'] }]);
     renderStage(m, 'specialists', texts, () => '');
-    const listed = fs.readFileSync(m.readers[0]!.file!, 'utf8').match(/Read each checklist at (.*?) \(tag each finding/)![1]!.split(', ');
-    expect(listed).toHaveLength(SPECIALISTS.length + 1);
-    expect(listed).toContain(design);
-    expect(listed.filter(f => !fs.existsSync(f))).toEqual([]);
+    const brief = fs.readFileSync(m.readers[0]!.file!, 'utf8');
+    const headings = [...brief.matchAll(/^## Required checklist: (.+)$/gm)].map(hit => hit[1]!);
+    expect(headings).toHaveLength(SPECIALISTS.length + 1);
+    expect(headings).toContain('design');
+    expect(brief).toContain(fs.readFileSync(design, 'utf8').trim());
+    expect(brief).not.toContain(design);
   });
 
-  test('a lone design specialist and the render CLI read the same file', () => {
+  test('a lone design specialist and the render CLI embed the same design checklist', () => {
     const m = manifest([spec('design')]);
     renderStage(m, 'specialists', texts, () => '');
-    expect(fs.readFileSync(m.readers[0]!.file!, 'utf8')).toContain(design);
+    const designBody = fs.readFileSync(design, 'utf8').trim();
+    const manifestBrief = fs.readFileSync(m.readers[0]!.file!, 'utf8');
+    expect(manifestBrief).toContain('## Required checklist: design');
+    expect(manifestBrief).toContain(designBody);
+    expect(manifestBrief).not.toContain(design);
     const batched = render(['--role', 'specialist-batched', '--checklists', 'design,red-team']);
     expect(batched.status, batched.stderr).toBe(0);
     const lone = render(['--role', 'specialist', '--name', 'design']);
     expect(lone.status, lone.stderr).toBe(0);
+    const loneBrief = fs.readFileSync(/file=(\S+)/.exec(lone.stdout)![1]!, 'utf8');
+    expect(loneBrief).toContain(designBody);
+    expect(loneBrief).not.toContain(design);
   });
 });

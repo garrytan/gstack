@@ -238,4 +238,30 @@ describe('Capy pass program (fake host, real bins)', () => {
     expect(res).toContain('OUTSIDE_RECORD: "outside_provider":"host-subagent","outside_model":"openai/gpt-6.2-sol","outside_status":"completed"');
     expect(fs.readFileSync(path.join(out, 'merged.jsonl'), 'utf8')).toContain('A guard fails open');
   }, 300_000);
+
+  test('a finished outside voice with a missing-input marker and zero findings records unavailable in both ledger and OUTSIDE_RECORD', async () => {
+    const { dir, env } = repo();
+    const out = path.join(dir, '.state/run/p1');
+    const h = host(dir, env, {
+      output: t => (t.endsWith('outside-voice')
+        ? 'MISSING_REQUIRED_INPUT: supplied branch diff\nRecommendation: Approve\n'
+        : cleanReply(t)),
+      epoch: Date.now(),
+    });
+    const base = { base: 'main', out, pass: 'x46p1', planFlags: ['--depth-floor', 'full'] };
+    expect(await runPass(h, base)).toContain('NEXT: judge (Phase 4)');
+    let res = '', all = '';
+    for (let i = 0; i < 6; i++) {
+      res = await runPass(h, { ...base, stage: 'voices', stuckMs: 60_000 });
+      all += res + '\n';
+      if (!res.includes('NEXT: poll')) break;
+    }
+    expect(res).not.toContain('STOP:');
+    expect(all).toContain('COLLECT_UNAVAILABLE: reader=outside-voice');
+    expect(res).toContain('OUTSIDE_RECORD: "outside_provider":"host-subagent","outside_model":"openai/gpt-6.2-sol","outside_status":"unavailable"');
+    expect(res).not.toContain('"outside_status":"completed"');
+    const v = bin(dir, env, ['verify', '--ledger', path.join(out, 'review-ledger.jsonl')]);
+    expect(v.stdout).toContain('BRIEF outside-voice UNAVAILABLE');
+    expect(v.stdout).toContain('OUTPUT outside-voice UNAVAILABLE');
+  }, 300_000);
 });

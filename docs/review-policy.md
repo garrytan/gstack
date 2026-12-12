@@ -1121,12 +1121,15 @@ ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
    from `scripts/resolvers/fix-check.ts`) and fills only declared slots: the
    literal diff base, the plan's `DIFF_CMD` excludes (with the base policy's
    selection added, [as the pass's readers get it](ship-policy.md#one-selection-every-reader)), stack, test framework,
-   learnings, checklist paths, the Red Team's merged findings and specialist count,
-   and the outside voice's branch diff. A section that lost an anchor or placeholder
-   refuses (`BRIEF_RENDER_FAILED`) instead of rendering something else, and so does
-   a slot the section leaves unfilled (every reader but fix-check and the outside voice).
-   That check runs before the findings and learnings go in, and they reach the reader
-   as written, so a finding that quotes `origin/<base>` neither fails the render nor
+   learnings, required checklists, the Red Team's merged findings and specialist count,
+   and the outside voice's branch diff. Required checklists are read at render time and
+   embedded inline under `## Required checklist: <name>` (with no off-checkout install
+   paths), so readers stay strictly inside the target repository's checkout boundary;
+   missing, non-file, unreadable, or empty checklists refuse (`BRIEF_RENDER_FAILED`).
+   A section that lost an anchor or placeholder refuses instead of rendering something
+   else, and so does a slot the section leaves unfilled (every reader but fix-check and
+   the outside voice). That check runs before the findings, learnings, and embedded
+   checklists go in, so text that quotes `origin/<base>` neither fails the render nor
    gets filled (GST-797).
 2. The dispatch program passes that file's content unchanged as the reader's
    prompt and runs `sent` on what it passed: a hash that differs from the rendered
@@ -1205,6 +1208,13 @@ ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
    line for the specialists, the batched specialist, the targeted reader, the Red Team and fix-check, the `Recommendation:`
    line for the outside voice, either for the native adversarial voice. Without one (a refusal, an empty reply, a reader
    that never saw the diff) collect records `review: false`, prints `COLLECT_NOT_REVIEWED` and exits 1.
+   The same applies when a reader reports a missing or unreadable required review input (`MISSING_REQUIRED_INPUT: <what>`,
+   `INCOMPLETE_REVIEW:`, `VERDICT: NOT_REVIEWED`, or prose stating that a required checklist, targeted brief, or branch diff
+   was missing, unreadable, outside the permitted checkout, or skipped): even alongside `NO FINDINGS` or partial findings,
+   `collect` merges nothing, records `review: false` and `incomplete_input`, marks the manifest reader `failed`, prints
+   `COLLECT_NOT_REVIEWED` with `missing_required_input=...`, and exits 1 (for the outside voice with zero findings, it
+   records `COLLECT_UNAVAILABLE` instead). `verify` independently re-checks unchanged output files so incomplete reads stay
+   `NOT_REVIEWED` / `NOT_COLLECTED` (`VERIFY: dirty`).
 <a id="verdict-line"></a>
 3a. **The verdict line (GST-2495).** Every blocking reader's brief (specialists, the batched specialist, the
    targeted reader, the Red Team, fix-check, the native adversarial voice and the outside voice; audit readers

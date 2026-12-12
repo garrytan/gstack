@@ -48,26 +48,36 @@ describe('gstack-review-dispatch render: briefs from the sections, slots only', 
   //   why_new=no renderer existed; the driver relied on the model to fill placeholders; seam=lib/review-brief.ts and bin/gstack-review-dispatch; no_claim=that the reader then follows its brief
   test('each role renders, carries its section lines verbatim and leaves no placeholder', () => {
     const t = sectionTexts(ROOT);
-    const slots = { diff_base: SHA, exclude: "-- . ':(exclude)*.lock'", stack: 'TypeScript', test_fw: 'bun:test', name: 'testing', checklist: '/x/testing.md', checklists: '/x/a.md,/x/b.md',
+    const testingList = path.join(ROOT, 'review/specialists/testing.md');
+    const securityList = path.join(ROOT, 'review/specialists/security.md');
+    const redTeamList = path.join(ROOT, 'review/specialists/cross-cutting.md');
+    const slots = { diff_base: SHA, exclude: "-- . ':(exclude)*.lock'", stack: 'TypeScript', test_fw: 'bun:test', name: 'testing', checklist: testingList, checklists: `${testingList},${securityList}`,
       findings: '[CRITICAL] a.ts:3 off by one', specialists: '4', diff: '+const a = 1;', fix_list: 'a.ts:3 fixed', hunks: '+x', tests: '3 pass' };
     const army = section('ship/sections/review-army.md');
     const adv = section('ship/sections/adversarial.md');
     const spec = renderBrief('specialist', slots, t);
     for (const line of ['Output nothing else: no preamble, no summary or commentary.', 'Required fields: severity, confidence, path, category, summary, specialist.',
       'blocks with clear intent. Skip test_stub for architectural or design-only findings.']) { expect(army).toContain(line); expect(spec).toContain(line); }
-    expect(spec).toContain('Read the checklist at /x/testing.md');
+    expect(spec).toContain('Read the included testing checklist below');
+    expect(spec).toContain('## Required checklist: testing');
+    expect(spec).not.toContain(testingList);
     expect(spec).toContain(`git diff "$DIFF_BASE" -- . ':(exclude)*.lock'`);
     expect(spec).toContain(`DIFF_BASE=${SHA}`);
     expect(spec).not.toContain('write the sha in before dispatch');
     const batched = renderBrief('specialist-batched', slots, t);
-    expect(batched).toContain('Read each checklist at /x/a.md, /x/b.md');
-    expect(batched.split('\n').length).toBe(spec.split('\n').length);
+    expect(batched).toContain('Read each included checklist below (testing, security)');
+    expect(batched).toContain('## Required checklist: testing');
+    expect(batched).toContain('## Required checklist: security');
+    expect(batched).not.toContain(testingList);
+    expect(batched.split('\n\n## Required checklist:')[0]!.split('\n').length).toBe(spec.split('\n\n## Required checklist:')[0]!.split('\n').length);
     const security = renderBrief('specialist', { ...slots, name: 'security' }, t);
     expect(security.startsWith('This is an authorized defensive-security review')).toBe(true);
     expect(security).toContain('reviewed in summary mode');
-    const red = renderBrief('red-team', slots, t);
+    const red = renderBrief('red-team', { ...slots, checklist: redTeamList }, t);
     expect(red).toContain('reviewed by 4 specialists');
     expect(red).toContain('[CRITICAL] a.ts:3 off by one');
+    expect(red).toContain('## Required checklist: cross-cutting');
+    expect(red).not.toContain(redTeamList);
     const native = renderBrief('adversarial-native', slots, t);
     expect(adv).toContain('Review as a defensive-security and chaos engineer. Your job is to find ways this code will fail in production.');
     expect(native).toContain('Review as a defensive-security and chaos engineer. Your job is to find ways this code will fail in production.');
@@ -112,13 +122,19 @@ describe('gstack-review-dispatch render: briefs from the sections, slots only', 
   // Value: protects=the lean ensemble's one batched reader (GSTA-167 part 2) gets checklist paths when the parent passes the plan's
   //   checklists= names as printed; fails_when=the brief names bare checklist words a reader cannot open, or an unknown name
   //   renders; seam=gstack-review-dispatch render
-  test('specialist-batched takes the DISPATCH checklists= names and writes each checklist path into the brief', () => {
+  test('specialist-batched takes the DISPATCH checklists= names and embeds each required checklist inside the brief', () => {
     const out = tmp();
     const r = run(['render', '--role', 'specialist-batched', '--out', out, '--diff-base', SHA, '--checklists', 'testing,security,state-machines']);
     expect(r.status, r.stderr).toBe(0);
     const root = path.join(import.meta.dir, '..');
-    const lists = ['testing', 'security', 'state-machines'].map(n => path.join(root, 'review/specialists', `${n}.md`)).join(', ');
-    expect(fs.readFileSync(field(r.stdout, 'file'), 'utf8')).toContain(`Read each checklist at ${lists} (tag each finding's`);
+    const brief = fs.readFileSync(field(r.stdout, 'file'), 'utf8');
+    expect(brief).toContain("Read each included checklist below (testing, security, state-machines) (tag each finding's");
+    for (const n of ['testing', 'security', 'state-machines']) {
+      const listPath = path.join(root, 'review/specialists', `${n}.md`);
+      expect(brief).toContain(`## Required checklist: ${n}`);
+      expect(brief).toContain(fs.readFileSync(listPath, 'utf8').trim());
+      expect(brief).not.toContain(listPath);
+    }
     expect(run(['render', '--role', 'specialist-batched', '--out', out, '--diff-base', SHA, '--checklists', 'testing,maintenance']).stderr).toContain('BRIEF_RENDER_FAILED: checklist not found');
   });
 
@@ -145,7 +161,7 @@ describe('gstack-review-dispatch render: briefs from the sections, slots only', 
   //   fails_when=the GST-797 fix skips the check, or quoted content masks a real open slot; seam=lib/review-brief.ts renderBrief
   test('a slot the section really leaves open still refuses the render', () => {
     const t = sectionTexts(ROOT);
-    const slots = { diff_base: SHA, checklist: '/x/red-team.md', specialists: '2' };
+    const slots = { diff_base: SHA, checklist: path.join(ROOT, 'review/specialists/cross-cutting.md'), specialists: '2' };
     const open = { ...t, redTeam: `${t.redTeam} Compare against origin/<base>.` };
     expect(() => renderBrief('red-team', slots, open)).toThrow(/^red-team: unfilled placeholder <base>$/);
     expect(() => renderBrief('red-team', { ...slots, findings: 'quotes `origin/<base>`' }, open)).toThrow(/^red-team: unfilled placeholder <base>$/);
