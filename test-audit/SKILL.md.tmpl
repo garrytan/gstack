@@ -58,14 +58,15 @@ DEFAULT_BRANCH=$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null |
 echo "REPORT: $REPORT"
 echo "DEFAULT_BRANCH: ${DEFAULT_BRANCH:-unknown}"
 git ls-files | grep -cE '(^|/)(tests?|spec|__tests__)/|(^|/)test_[^/]+\.py$|_test\.(go|py|rb|ts|js|exs)$|\.(test|spec)\.[jt]sx?$|_spec\.rb$|Test\.(java|kt)$' | sed 's/^/TESTFILES:/'
-ls -t "$GSTACK_STATE_ROOT"/projects/$SLUG/*-"$BRANCH"-eng-review-test-plan-*.md 2>/dev/null | head -1 | sed 's/^/SEED_PLAN:/'
+~/.claude/skills/gstack/bin/gstack-test-plan-find --kind eng-review "$SLUG" "$BRANCH" | sed 's/^/SEED_PLAN:/'
 ```
 
 - Scope is the paths given, else the whole repository. With more than 300 test files
   and no paths, default to `--since $(git merge-base HEAD origin/<DEFAULT_BRANCH>)` and
   say so; `--since <ref>` limits scope to test files changed since that ref.
-- When `SEED_PLAN` is printed, read its `## Tests to Retire` entries as seed
-  candidates. Without it, run full discovery.
+- When `SEED_PLAN` is printed for this branch (stderr does not label it off-branch or
+  ambiguous legacy), read its `## Tests to Retire` entries as seed candidates.
+  Otherwise run full discovery.
 - Start an 8-minute discovery budget now. When it ends, stop discovery and write a
   partial report marked resumable: list the unread candidates and the paths or
   `--since` ref that resumes the sweep.

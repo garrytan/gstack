@@ -1,0 +1,4 @@
+{
+  "bytes": 402,
+  "why": "Record raw Branch metadata separately from sanitized filename slug in ship test plan writer"
+}
