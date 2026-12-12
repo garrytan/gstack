@@ -273,8 +273,10 @@ pick_design() {
       PICK_WIN=$li
     elif [ "$lt" -eq 4 ] && [ "$rt" -eq 3 ]; then
       PICK_WIN=$ri
-    elif [ "$inc" -eq 0 ] && [ "$ls_d" -ne "$rs_d" ]; then
+    elif [ "$inc" -eq 0 ] && [ "$lt" -eq "$rt" ] && [ "$ls_d" -ne "$rs_d" ]; then
       if [ "$ls_d" -eq 0 ]; then PICK_WIN=$li; else PICK_WIN=$ri; fi
+    elif [ "$inc" -eq 0 ] && [ "$ls_d" -eq 0 ] && [ "$rs_d" -eq 1 ]; then
+      PICK_WIN=$li
     elif [ "${CAND_PATH[$ri]}" -nt "${CAND_PATH[$li]}" ]; then
       PICK_WIN=$ri
     else
@@ -332,13 +334,24 @@ if [ -n "$DESIGN" ]; then
   fi
 fi
 
-COPY=""
-[ -n "$LOCALDOC" ] && COPY=$(head -1 "$LOCALDOC.plan-copy" 2>/dev/null)
-case "$COPY" in /*.md) ;; *) COPY="" ;; esac
-if [ -n "$COPY" ] && [ -f "$COPY" ]; then
-  echo "DESIGN_PLAN_COPY: $COPY is the host plan-mode copy of $LOCALDOC, which stays the source of truth. After your last edit to the copy, write it through: cp \"$COPY\" \"$LOCALDOC\"" >&2
-  if [ "$COPY" -nt "$DESIGN" ] && ! cmp -s "$COPY" "$DESIGN"; then
-    echo "STALE_DESIGN_DOC: the plan copy is newer than $DESIGN. Write it through now, then read $LOCALDOC: cp \"$COPY\" \"$LOCALDOC\"" >&2
+emit_plan_copy() {
+  local doc=$1 cmp_target=$2 seen_copy=$3
+  local copy=""
+  [ -n "$doc" ] && copy=$(head -1 "$doc.plan-copy" 2>/dev/null)
+  case "$copy" in /*.md) ;; *) copy="" ;; esac
+  if [ -n "$copy" ] && [ -f "$copy" ] && [ "$copy" != "$seen_copy" ]; then
+    LAST_PLAN_COPY=$copy
+    echo "DESIGN_PLAN_COPY: $copy is the host plan-mode copy of $doc, which stays the source of truth. After your last edit to the copy, write it through: cp \"$copy\" \"$doc\"" >&2
+    if [ "$copy" -nt "$cmp_target" ] && ! cmp -s "$copy" "$cmp_target"; then
+      echo "STALE_DESIGN_DOC: the plan copy is newer than $cmp_target. Write it through now, then read $doc: cp \"$copy\" \"$doc\"" >&2
+    fi
   fi
+}
+
+LAST_PLAN_COPY=""
+if [ "$INCLUDE_DRAFTS" -eq 0 ] && [ "$WD_LOCAL" -ge 0 ] && [ "$WD_LOCAL" -ne "$LOCAL_INDEX" ]; then
+  WD_LOCALDOC=${CAND_PATH[$WD_LOCAL]}
+  emit_plan_copy "$WD_LOCALDOC" "$WD_LOCALDOC" ""
 fi
+emit_plan_copy "$LOCALDOC" "$DESIGN" "$LAST_PLAN_COPY"
 exit 0

@@ -268,6 +268,85 @@ describe('exact Branch: metadata ranking and approved-first discovery', () => {
     expect(f.run({}, ['proj', 'checkout'])).toEqual({ status: 0, stdout: newerApproved, stderr: '' });
   });
 
+  test('an older branch-unscoped repo doc does not shadow an exact-branch local Status: DRAFT', () => {
+    const f = fixture();
+    execFileSync('git', ['checkout', '-q', '-b', 'feature/cart'], { cwd: f.repo, timeout: 10_000 });
+    f.write(
+      path.join(f.repo, 'docs/designs/legacy.md'),
+      500,
+      '# Design: Unscoped Legacy Repo Doc\n',
+    );
+    const branchDraft = f.write(
+      path.join(f.home, '.gstack/projects/proj/user-feature-cart-design-20261201-100000.md'),
+      10,
+      '# Design: Cart Draft\n\nBranch: feature/cart\nStatus: DRAFT\n',
+    );
+    const r = f.run({}, ['proj', 'feature-cart']);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe(branchDraft);
+    expect(r.stderr).toContain('Status: DRAFT');
+
+    // A newer unscoped repo Status: DRAFT still never shadows an approved exact-branch local doc.
+    const approvedLocal = f.write(
+      path.join(f.home, '.gstack/projects/proj/user-feature-cart-design-20261201-090000.md'),
+      200,
+      '# Design: Cart Approved\n\nBranch: feature/cart\nStatus: APPROVED\n',
+    );
+    const newerUnscopedRepoDraft = f.write(
+      path.join(f.repo, 'docs/designs/wip-draft.md'),
+      5,
+      '# Design: Unscoped Repo Draft\n\nStatus: DRAFT\n',
+    );
+    const r2 = f.run({}, ['proj', 'feature-cart']);
+    expect(r2.status).toBe(0);
+    expect(r2.stdout).toBe(approvedLocal);
+    expect(r2.stderr).toContain(newerUnscopedRepoDraft);
+  });
+
+  test('approved-first ranking preserves #542 DESIGN_PLAN_COPY and STALE_DESIGN_DOC warnings for a newer draft plan copy', () => {
+    const f = fixture();
+    const olderApproved = f.write(
+      path.join(f.home, '.gstack/projects/proj/user-feature-x-design-20261101-100000.md'),
+      500,
+      '# Design: Feature X v1\n\nBranch: feature-x\nStatus: APPROVED\n',
+    );
+    const newerDraft = f.write(
+      path.join(f.home, '.gstack/projects/proj/user-feature-x-design-20261201-100000.md'),
+      100,
+      '# Design: Feature X v2\n\nBranch: feature-x\nStatus: DRAFT\n',
+    );
+    const planCopy = f.write(
+      path.join(f.dir, 'host-plan.md'),
+      10,
+      '# Design: Feature X v2\n\nBranch: feature-x\nStatus: APPROVED\n',
+    );
+    fs.writeFileSync(newerDraft + '.plan-copy', planCopy + '\n');
+
+    const before = f.run({}, ['proj', 'feature-x']);
+    expect(before.status).toBe(0);
+    expect(before.stdout).toBe(olderApproved);
+    expect(before.stderr).toContain(newerDraft);
+    expect(before.stderr).toContain('DESIGN_PLAN_COPY: ' + planCopy);
+    expect(before.stderr).toContain('cp "' + planCopy + '" "' + newerDraft + '"');
+    expect(before.stderr).toContain('STALE_DESIGN_DOC:');
+
+    // If the older approved doc also had a stale .plan-copy pointing to the same host plan file,
+    // the newer session (newerDraft) still owns the write-through command so the older doc is not clobbered.
+    fs.writeFileSync(olderApproved + '.plan-copy', planCopy + '\n');
+    const sharedCopy = f.run({}, ['proj', 'feature-x']);
+    expect(sharedCopy.status).toBe(0);
+    expect(sharedCopy.stderr).toContain('cp "' + planCopy + '" "' + newerDraft + '"');
+    expect(sharedCopy.stderr).not.toContain('cp "' + planCopy + '" "' + olderApproved + '"');
+
+    // Writing the plan copy through promotes newerDraft to APPROVED and clears STALE_DESIGN_DOC.
+    fs.copyFileSync(planCopy, newerDraft);
+    const after = f.run({}, ['proj', 'feature-x']);
+    expect(after.status).toBe(0);
+    expect(after.stdout).toBe(newerDraft);
+    expect(after.stderr).toContain('DESIGN_PLAN_COPY: ' + planCopy);
+    expect(after.stderr).not.toContain('STALE_DESIGN_DOC:');
+  });
+
   test('a newer repo Status: DRAFT does not shadow an approved state-root doc unless --include-drafts is passed', () => {
     const f = fixture();
     const approved = f.write(
