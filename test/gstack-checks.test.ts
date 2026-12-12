@@ -128,6 +128,12 @@ describe('testVerdict', () => {
     expect([unsupportedPlusDeferred.verdict, unsupportedPlusDeferred.notCovered, unsupportedPlusDeferred.unsupported]).toEqual(['INCOMPLETE', ['test/resize_test.py', 'tests/live/**'], ['test/resize_test.py']]);
     const mixedUnsupported = testVerdict(r({ status: 'pass', unsupported: ['test/resize_test.py'], detail: '1 tests ran in 1 file(s), exit 0; 1 selected file(s) the declared runner cannot run' }));
     expect([mixedUnsupported.verdict, mixedUnsupported.notCovered, mixedUnsupported.unsupported]).toEqual(['PASS', ['test/resize_test.py'], ['test/resize_test.py']]);
+    const warnUnsupportedOnly = testVerdict(r({ status: 'warn', code: 'PREGATE_NO_LANE', unsupported: ['test/resize_test.py'], unsupportedOnly: true, detail: 'no selected file is one the declared runner can run; 1 touched file(s) with no test lane: lib/orphan.ts' }));
+    expect([warnUnsupportedOnly.verdict, warnUnsupportedOnly.notCovered, warnUnsupportedOnly.unsupported]).toEqual(['INCOMPLETE', ['test/resize_test.py'], ['test/resize_test.py']]);
+    const noPolicyUnsupportedOnly = testVerdict(r({ status: 'warn', code: 'PREGATE_NO_POLICY', unsupported: ['test/resize_test.py'], unsupportedOnly: true, detail: 'no selected file is one the declared runner can run' }));
+    expect([noPolicyUnsupportedOnly.verdict, noPolicyUnsupportedOnly.notCovered, noPolicyUnsupportedOnly.unsupported]).toEqual(['INCOMPLETE', ['test/resize_test.py'], ['test/resize_test.py']]);
+    const warnMixedUnsupported = testVerdict(r({ status: 'warn', code: 'PREGATE_NO_LANE', unsupported: ['test/resize_test.py'], detail: '1 tests ran; 1 touched file(s) with no test lane' }));
+    expect([warnMixedUnsupported.verdict, warnMixedUnsupported.notCovered, warnMixedUnsupported.unsupported]).toEqual(['UNMAPPED', ['test/resize_test.py'], ['test/resize_test.py']]);
   });
 });
 
@@ -167,6 +173,13 @@ describe('parseSummary skipped vs executed', () => {
     expect(parseSummary('ℹ tests 1\nℹ pass 0\nℹ fail 1\nℹ skipped 0\nℹ tests 1\nℹ pass 1\nℹ fail 0\nℹ skipped 0')).toEqual({ executed: 2, skipped: 0, failed: 1 });
     expect(parseSummary('ℹ tests 1\nℹ pass 1\nℹ fail 0\nℹ skipped 0\nℹ tests 1\nℹ pass 0\nℹ fail 0\nℹ skipped 1')).toEqual({ executed: 1, skipped: 1, failed: 0 });
     expect(parseSummary(' 0 pass\n 1 fail\nRan 1 test across 1 file.\n 1 pass\n 0 fail\nRan 1 test across 1 file.', 'bun test {files}')).toEqual({ executed: 2, skipped: 0, failed: 1 });
+    // Quiet pytest summaries (pytest -q, including failure-only runs without passed counts) and declared-runner precedence over nested output.
+    expect(parseSummary('F\n1 failed in 0.01s\nteardown', 'pytest -q {files}; echo teardown')).toEqual({ executed: 1, skipped: 0, failed: 1 });
+    expect(parseSummary('1 failed, 2 passed, 1 warning in 0.12s (0:00:00)', 'pytest -q {files}')).toEqual({ executed: 3, skipped: 0, failed: 1 });
+    expect(parseSummary('3 skipped in 0.01s', 'pytest -q {files}')).toEqual({ executed: 0, skipped: 3, failed: 0 });
+    expect(parseSummary('1 error in 0.02s', 'python3 -m pytest -q {files}')).toEqual({ executed: 1, skipped: 0, failed: 1 });
+    expect(parseSummary(' 0 pass\n 1 fail\nRan 1 test across 1 file.\n======= 1 passed in 0.10s =======', 'pytest -s {files}')).toEqual({ executed: 1, skipped: 0, failed: 0 });
+    expect(parseSummary('1 failed in 0.01s\n 1 pass\n 0 fail\nRan 1 test across 1 file.', 'bun test {files}')).toEqual({ executed: 1, skipped: 0, failed: 0 });
   });
 });
 
@@ -1025,6 +1038,26 @@ describe('gstack-checks on a fixture repo', () => {
     expect(rPyDef.out).toContain('unsupported by declared runner, not owned by CI: test/resize_test.py');
     expect(rPyDef.out).toContain("deferred/platform CI tiers /ship's pregate owns: tests/live/**");
     expect(runBin(pyPlusDeferred, 'gstack-checks', ['status', '--base', 'main']).status).toBe(1);
+
+    // 3b. All-unsupported selection alongside an unrelated unmapped file under warn: ['lanes'] still fails quick as INCOMPLETE (never green UNMAPPED)
+    const warnRepo = makeFixtureRepo({
+      prefix: 'gstack-checks-unsup-warn-',
+      pregate: { ...BASE_PREGATE, runner: 'bun test {files}', warn: ['lanes'], dependencies: { ...BASE_PREGATE.dependencies } },
+      baseFiles: { ...bunApp, 'lib/orphan.ts': 'export const x = 1;\n' },
+    });
+    repos.push(warnRepo);
+    commit(warnRepo, { '.github/workflows/free-tests.yml': null, '.github/workflows/windows.yml': null }, 'no workflows');
+    warnRepo.git('push', '-q', 'origin', 'HEAD:main');
+    warnRepo.git('fetch', '-q', 'origin');
+    commit(warnRepo, { 'lib/orphan.ts': 'export const x = 2;\n', 'test/resize_test.py': 'def test_resize():\n    assert 1 == 2\n' });
+    expect(runBin(warnRepo, 'gstack-checks', ['trust', '--base', 'main']).status).toBe(0);
+    const qWarn = runBin(warnRepo, 'gstack-checks', ['quick', '--base', 'main']);
+    expect(qWarn.status).toBe(1);
+    expect(qWarn.out).toContain('VERIFY FAIL: tests INCOMPLETE (unsupported by declared runner: test/resize_test.py)');
+    const rWarn = runBin(warnRepo, 'gstack-checks', ['run', '--base', 'main']);
+    expect(rWarn.status).toBe(1);
+    expect(rWarn.out).toContain('CHECK tests INCOMPLETE');
+    expect(rWarn.out).toContain('NOT_COVERED test/resize_test.py');
 
     // 4. Control: pure passing TS has PASS and not_covered=none
     const ctrl = makeRepo({ 'lib/sum.ts': 'export const sum = (a: number, b: number) => b + a;\n' });

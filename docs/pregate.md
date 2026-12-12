@@ -1822,7 +1822,7 @@ these holds:
   (`SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `ETHOS.md`, `CREW.md`, `captain.md`, `factory.md`, `pregate.md`,
   `unattended.md` and others), `*-policy.md`, preferences, `sections/`, `templates/`, `skills/`, `prompts/` and
   `*prompt.md`, `*.tmpl`, hidden directories (`.github/`, `.gstack/`), pinned results (any `evals/` or `inventory/`
-  directory), preregistrations, every output in `.gstack/generated.json`, and the repository's `docs_only.deny`.
+  directory), preregistrations, every input and output in `.gstack/generated.json`, and the repository's `docs_only.deny`.
   The list lives in `lib/ship-policy-docs-only.ts`, and no repository setting can override it.
 - No tracked file outside human prose names its path. A script, test, workflow or skill that reads a doc pins it.
   `CHANGELOG.md`, `TODOS.md` and other allowlisted docs don't pin. The match is a substring match, so it errs

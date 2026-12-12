@@ -164,6 +164,30 @@ function parseCountTokens(text: string): RunnerSummary | null {
   return saw ? { executed: passed + failed, skipped, failed } : null;
 }
 
+/** jest: `Tests: ... N total` lines. */
+function parseJest(output: string): RunnerSummary | null {
+  const jest = [...output.matchAll(/^\s*Tests:\s+([^\n]*\b\d+\s+total)\b/gm)].map(m => m[1]!);
+  return jest.length ? (sumTokens(jest, true) ?? { executed: 0, skipped: 0, failed: 0 }) : null;
+}
+
+/** vitest: `Tests  N passed | ...` or `Tests  no tests`. */
+function parseVitest(output: string): RunnerSummary | null {
+  if (/^\s*Tests\s+no tests\s*$/im.test(output)) return { executed: 0, skipped: 0, failed: 0 };
+  const vitest = [...output.matchAll(/^\s*Tests\s+((?:\d+\s+(?:failed|passed|skipped|todo)\b(?:\s*\|\s*)?)+)(?:\s*\(\d+\))?\s*$/gm)].map(m => m[1]!);
+  return vitest.length ? sumTokens(vitest) : null;
+}
+
+/** pytest: standard `=== ... in Ns ===` or quiet (`pytest -q`) `N failed[, M passed] in Ns` summary lines. */
+function parsePytest(output: string): RunnerSummary | null {
+  const bordered = [...output.matchAll(/={2,}\s+([^=\n]+?)\s+in\s+[\d.]+s\b[^=\n]*={2,}/g)].map(m => m[1]!);
+  if (bordered.length) {
+    const pt = sumTokens(bordered);
+    if (pt) return pt;
+  }
+  const quiet = [...output.matchAll(/^\s*((?:\d+\s+(?:passed|xpassed|failed|errors?|skipped|todo|pending|xfailed|warnings?|deselected)\b[,\s]*)+)\s+in\s+[\d.]+s(?:\s*\([^)]*\))?\s*$/gm)].map(m => m[1]!);
+  return quiet.length ? sumTokens(quiet) : null;
+}
+
 /**
  * The runner's own summary line: bun, node --test, vitest, jest, pytest, bats, dart/flutter test,
  * cargo test, playwright test. Returns `executed` (actual passes + failures, excluding skips/todos)
@@ -177,19 +201,25 @@ export function parseSummary(raw: string, runner = ''): RunnerSummary {
   if (/(?<![\w-])playwright\s+test(?![\w-])/.test(runner)) { const p = parsePlaywright(output); if (p) return p; }
   const dartRun = /(?<![\w-])(?:dart|flutter)(?![\w-])/.test(runner);
   if (dartRun) { const d = parseDart(output); if (d) return d; }
-  if (/(?<![\w-])bun\s+test(?![\w-])/.test(runner)) { const b = parseBun(output); if (b) return b; }
+  const named = [
+    [/(?<![\w-])bun\s+test(?![\w-])/.test(runner), parseBun],
+    [/(?<![\w-])node\s+--test(?![\w-])/.test(runner), parseNode],
+    [/(?<![\w-])pytest(?![\w-])/.test(runner), parsePytest],
+    [/(?<![\w-])vitest(?![\w-])/.test(runner), parseVitest],
+    [/(?<![\w-])jest(?![\w-])/.test(runner), parseJest],
+  ].filter(([ok]) => ok) as Array<[boolean, (s: string) => RunnerSummary | null]>;
+  if (named.length === 1) {
+    const matched = named[0]![1](output);
+    if (matched) return matched;
+  }
   const nodeOrBun = parseNode(output) ?? parseBun(output);
   if (nodeOrBun) return nodeOrBun;
-  const jest = [...output.matchAll(/^\s*Tests:\s+([^\n]*\b\d+\s+total)\b/gm)].map(m => m[1]!);
-  if (jest.length) return sumTokens(jest, true) ?? { executed: 0, skipped: 0, failed: 0 };
-  if (/^\s*Tests\s+no tests\s*$/im.test(output)) return { executed: 0, skipped: 0, failed: 0 };
-  const vitest = [...output.matchAll(/^\s*Tests\s+((?:\d+\s+(?:failed|passed|skipped|todo)\b(?:\s*\|\s*)?)+)(?:\s*\(\d+\))?\s*$/gm)].map(m => m[1]!);
-  if (vitest.length) return sumTokens(vitest) ?? UNKNOWN_SUMMARY;
-  const pytest = [...output.matchAll(/={2,}\s+([^=\n]+?)\s+in\s+[\d.]+s\b[^=\n]*={2,}/g)].map(m => m[1]!);
-  if (pytest.length) {
-    const pt = sumTokens(pytest);
-    if (pt) return pt;
-  }
+  const jest = parseJest(output);
+  if (jest) return jest;
+  const vitest = parseVitest(output);
+  if (vitest) return vitest;
+  const pytest = parsePytest(output);
+  if (pytest) return pytest;
   if (/no tests ran/i.test(output) || /No tests found/i.test(output)) return { executed: 0, skipped: 0, failed: 0 };
   const m = /(?:(\d+)\s+failed,?\s*)?(\d+)\s+passed/.exec(output);
   if (m) return { executed: Number(m[2]) + Number(m[1] ?? 0), skipped: Number(/(\d+)\s+skipped\b/.exec(output)?.[1] ?? 0), failed: Number(m[1] ?? 0) };

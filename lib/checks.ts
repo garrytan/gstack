@@ -351,17 +351,17 @@ export function testVerdict(r: CheckResult): Pick<Outcome, 'verdict' | 'detail' 
   ])].sort();
   const notCovered = [...new Set([...ciNotCovered, ...unsupported])].sort();
   const unsup = unsupported.length ? { unsupported } : {};
-  if (r.code === 'PREGATE_NO_LANE' || r.code === 'PREGATE_NO_POLICY') return { verdict: 'UNMAPPED', detail: `${detail} (no test covers a touched file: add one that does)` };
   if (r.cause === 'environment' || r.code === 'PREGATE_ENVIRONMENT') return { verdict: 'ENV', detail };
   if (r.code === 'PREGATE_STALLED' || (r.status === 'incomplete' && /timed out|timeout/i.test(detail))) return { verdict: 'TIMEOUT', detail };
   if (/^ZERO-RUN/.test(detail)) return { verdict: 'ZERO_RUN', detail };
+  if (r.status !== 'fail' && r.unsupportedOnly && unsupported.length) {
+    const hasFiles = unsupported.every(f => detail.includes(f));
+    const unsupDetail = hasFiles ? detail : `${detail ? `${detail}; ` : ''}${unsupported.length} selected file(s) the declared runner cannot run (not run, not covered): ${unsupported.join(' ')}`;
+    return { verdict: 'INCOMPLETE', detail: unsupDetail, notCovered, unsupported };
+  }
+  if (r.code === 'PREGATE_NO_LANE' || r.code === 'PREGATE_NO_POLICY') return { verdict: 'UNMAPPED', detail: `${detail} (no test covers a touched file: add one that does)`, ...(notCovered.length ? { notCovered } : {}), ...unsup };
   if (r.status === 'fail') return { verdict: 'FAIL', detail, ...(notCovered.length ? { notCovered } : {}), ...unsup };
   if (r.status === 'pass' || (r.status === 'requires-remote' && !r.code)) {
-    if (r.unsupportedOnly && unsupported.length) {
-      const hasFiles = unsupported.every(f => detail.includes(f));
-      const unsupDetail = hasFiles ? detail : `${detail ? `${detail}; ` : ''}${unsupported.length} selected file(s) the declared runner cannot run (not run, not covered): ${unsupported.join(' ')}`;
-      return { verdict: 'INCOMPLETE', detail: unsupDetail, notCovered, unsupported };
-    }
     if (r.deferredOnly && ciNotCovered.length) {
       const hasTiers = detail.includes('not run here') && ciNotCovered.every(t => detail.includes(t));
       const deferredDetail = hasTiers ? detail : `${detail ? `${detail}; ` : ''}not run here (CI tier: ${ciNotCovered.join(', ')})`;

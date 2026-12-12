@@ -651,7 +651,7 @@ export function supervise(o: SuperviseOptions): Promise<Supervised> {
       readNew();
       const done: Supervised['outcome'] = error ? 'spawn-failed' : (outcome ?? 'exited');
       if (current) {
-        const countedFail = done === 'exited' && exit === 0 && single
+        const countedFail = !current.failed && done === 'exited' && exit === 0 && single
           ? hasCountedFailure(parseSummary(readRange(o.log, start, size), o.command))
           : false;
         finishFile(done !== 'exited' || exit !== 0 || countedFail ? true : undefined);
