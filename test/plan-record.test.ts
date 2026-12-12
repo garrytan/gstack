@@ -501,13 +501,16 @@ describe('spaced and quoted plan directory paths', () => {
     const spaced = path.join(home, 'Work Files', 'autoplan');
     const plain = path.join(home, 'WorkFiles', 'autoplan');
     const interactive = path.join(home, 'My Projects', 'interactive run');
+    const parensDir = path.join(home, 'Work (v2)');
     fs.mkdirSync(spaced, { recursive: true });
     fs.mkdirSync(plain, { recursive: true });
     fs.mkdirSync(interactive, { recursive: true });
+    fs.mkdirSync(parensDir, { recursive: true });
     fs.writeFileSync(path.join(spaced, 'run.json'), JSON.stringify({ run: 'ap-5' }));
     fs.writeFileSync(path.join(plain, 'run.json'), JSON.stringify({ run: 'ap-5' }));
     fs.writeFileSync(path.join(interactive, 'decisions.jsonl'), JSON.stringify({ run: 'ap-5', id: 'ap-5-p1', status: 'approved', gate_rev: 1 }) + '\n');
-    return { ...f, home, spaced, plain, interactive, envWithHome: { ...f.env, HOME: home } as NodeJS.ProcessEnv };
+    fs.writeFileSync(path.join(parensDir, 'run.json'), JSON.stringify({ run: 'ap-5' }));
+    return { ...f, home, spaced, plain, interactive, parensDir, envWithHome: { ...f.env, HOME: home } as NodeJS.ProcessEnv };
   }
 
   test('resolves spaced, quoted, absolute, interactive, plain-path, and run-id forms against one approval row', () => {
@@ -521,8 +524,14 @@ describe('spaced and quoted plan directory paths', () => {
       'Plan: approved: "~/Work Files/autoplan" (approved)',
       'Plan: approved: "~/My Projects/interactive run"',
       'Plan: approved: ~/WorkFiles/autoplan',
+      'Plan: approved: ~/WorkFiles/autoplan (approved)',
+      'Plan: approved: ~/WorkFiles/autoplan (owner: "yes")',
+      'Plan: approved: ~/Work (v2)',
       'Plan: approved: ap-5',
       'Plan: approved: ap-5 (gate_rev 1)',
+      'Plan: approved: ap-5 (owner: "yes")',
+      `Plan: approved: ${f.ids['Approve the plan C']} (owner: "do it")`,
+      `Plan: approved: ${f.ids['Approve the plan C']} by fixture owner`,
     ];
     for (const planLine of cases) {
       const res = resolvePlan(parsePlanLine(planLine), { cwd: f.cwd, env: f.envWithHome });

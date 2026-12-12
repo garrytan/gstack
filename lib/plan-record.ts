@@ -36,7 +36,7 @@ export const EXEMPT_REASONS = ['bug fix', 's1', 'flaky', 'stamp', 'changelog-res
 
 export type PlanDecl =
   | { kind: 'required'; line: string }
-  | { kind: 'approved'; line: string; token: string; unquotedSpaced?: true; syntaxError?: string }
+  | { kind: 'approved'; line: string; token: string; unquotedSpaced?: true; fallbackToken?: string; syntaxError?: string }
   | { kind: 'exempt'; line: string; reason: string };
 export interface PlanRecord { line: string; state: 'approved' | 'exempt'; ref?: string; row_id?: string; row_sha256?: string; reason?: string; resolver: number; from?: 'finish' }
 export interface PlanFailure { code: ResultCodeName; message: string; fix: string }
@@ -90,7 +90,7 @@ export function parsePlanLine(body: string): PlanDecl | null {
 }
 
 /** Parse the token after `Plan: approved`, supporting quoted and spaced directory paths and rejecting ambiguous forms. */
-function parseApprovedToken(raw: string): { token: string; unquotedSpaced?: true; syntaxError?: string } {
+function parseApprovedToken(raw: string): { token: string; unquotedSpaced?: true; fallbackToken?: string; syntaxError?: string } {
   if (raw[0] === '"' || raw[0] === "'") {
     const quote = raw[0];
     const close = raw.indexOf(quote, 1);
@@ -114,13 +114,18 @@ function parseApprovedToken(raw: string): { token: string; unquotedSpaced?: true
     const token = raw.replace(/[),.;]+$/, '');
     return token ? { token } : { token: '', syntaxError: `invalid Plan: approved token "${raw}"; pass a run id, row id, or quoted run directory path` };
   }
+  const paren = /^(\S+)\s+\([^)]*\)[),.;]*$/.exec(raw);
+  if (paren) {
+    const head = paren[1]!.replace(/[),.;]+$/, '');
+    if (head && !head.includes('"') && !/(?:^|[\\/])'/.test(head) && !head.endsWith("'")) {
+      if (!PATH_LIKE.test(head)) return { token: head };
+      return { token: raw, unquotedSpaced: true, fallbackToken: head };
+    }
+  }
+  const first = raw.split(/\s+/, 1)[0]!.replace(/[),.;]+$/, '');
+  if (ROW_ID.test(first) || RECORD_ID.test(first)) return { token: first };
   if (raw.includes('"') || /(?:^|[\\/])'/.test(raw) || raw.endsWith("'")) {
     return { token: '', syntaxError: `ambiguous quoting in Plan: approved value "${raw}"; wrap the entire path in matching quotes (e.g. Plan: approved: "~/Work Files/autoplan") or cite the autoplan run id` };
-  }
-  const paren = /^(\S+)\s+\([^)]*\)[),.;]*$/.exec(raw);
-  if (paren && !PATH_LIKE.test(paren[1]!)) {
-    const token = paren[1]!.replace(/[),.;]+$/, '');
-    if (token) return { token };
   }
   if (PATH_LIKE.test(raw)) {
     return { token: raw, unquotedSpaced: true };
@@ -216,6 +221,9 @@ function resolveRunToken(decl: Extract<PlanDecl, { kind: 'approved' }>, cwd: str
     if (runs.size === 1) return { kind: 'run', run: [...runs][0]! };
     if (runs.size > 1) return { kind: 'none' };
     return { kind: 'run', run: path.basename(dir) };
+  }
+  if (decl.fallbackToken) {
+    return resolveRunToken({ ...decl, token: decl.fallbackToken, unquotedSpaced: undefined, fallbackToken: undefined }, cwd, env);
   }
   if (decl.unquotedSpaced) {
     return {
