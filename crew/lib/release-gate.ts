@@ -78,13 +78,26 @@ export function loadReleaseGate(repoRoot: string, o: { policyFile?: string; base
   return { gate: loaded.policy.release_gate, label: loaded.source.label };
 }
 
-/** This repository's release records from the local notes ref, newest first. */
-export function releaseRecords(git: Git, repoKey: string): ReleaseRecord[] {
+export type ReleaseRecordsResult = { ok: true; records: ReleaseRecord[] } | { ok: false; error: string };
+
+/** This repository's release records from the local notes ref, newest first. Fails closed on git list/read errors. */
+export function releaseRecords(git: Git, repoKey: string): ReleaseRecordsResult {
   const listed = git(['notes', `--ref=${NOTES_REF}`, 'list']);
-  if (!listed.ok || !listed.out.trim()) return [];
-  return listed.out.split('\n').map(line => line.split(' ')[0]!).filter(Boolean).flatMap(blob => {
-    try { const r = JSON.parse(git(['cat-file', 'blob', blob]).out) as ReleaseRecord; return r?.kind === 'release' && r.repo_key === repoKey && SHA.test(r.sha) ? [r] : []; } catch { return []; }
-  }).sort((a, b) => b.created_at.localeCompare(a.created_at));
+  if (!listed.ok) return { ok: false, error: `cannot list ${NOTES_REF}: ${listed.out.replace(/\s+/g, ' ').trim().slice(0, 160) || 'git notes list failed'}` };
+  if (!listed.out.trim()) return { ok: true, records: [] };
+  const records: ReleaseRecord[] = [];
+  for (const line of listed.out.split('\n')) {
+    const blob = line.trim().split(/\s+/)[0];
+    if (!blob) continue;
+    const cat = git(['cat-file', 'blob', blob]);
+    if (!cat.ok) return { ok: false, error: `cannot read note ${blob.slice(0, 12)} in ${NOTES_REF}: ${cat.out.replace(/\s+/g, ' ').trim().slice(0, 160) || 'git cat-file failed'}` };
+    try {
+      const r = JSON.parse(cat.out) as ReleaseRecord;
+      if (r?.kind === 'release' && r.repo_key === repoKey && SHA.test(r.sha)) records.push(r);
+    } catch { continue; }
+  }
+  records.sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''));
+  return { ok: true, records };
 }
 
 /** The red record that holds releases: red, and no green record sits on a later commit that contains it. Null when none. */
@@ -209,10 +222,12 @@ interface Context { gate: ReleaseGatePolicy; repoKey: string; stable: string | n
 function context(env: GateEnv, gate: ReleaseGatePolicy): Context | { error: string } {
   const f = fetchNotes(env.repoRoot, env.remote);
   if (!f.ok) return { error: f.detail };
+  const repoKey = repoIdentity(env.repoRoot).key;
+  const recs = releaseRecords(env.git, repoKey);
+  if (!recs.ok) return { error: recs.error };
   const stable = env.git(['ls-remote', env.remote, `refs/heads/${gate.stable_ref}`]).out.split(/\s/)[0] || null;
   const isAncestor = (a: string, b: string) => env.git(['merge-base', '--is-ancestor', a, b]).ok;
-  const repoKey = repoIdentity(env.repoRoot).key;
-  return { gate, repoKey, stable: stable && SHA.test(stable) ? stable : null, records: releaseRecords(env.git, repoKey), isAncestor };
+  return { gate, repoKey, stable: stable && SHA.test(stable) ? stable : null, records: recs.records, isAncestor };
 }
 
 /** Make sure the gated branch's history is here (a shallow checkout gets it), so ancestry and ranges read true. */
