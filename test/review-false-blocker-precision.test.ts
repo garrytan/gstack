@@ -408,7 +408,7 @@ describe('pre-report source verification and root-cause deduplication', () => {
           line: 1,
           severity: 'CRITICAL',
           blocking: true,
-          confidence: 8,
+          confidence: 9,
           category: 'crash',
           summary: 'Uncaught JSON.parse throws on malformed request payload.',
           quote: 'JSON.parse(rawInput)',
@@ -1939,7 +1939,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
         line: 6,
         severity: 'CRITICAL',
         blocking: true,
-        confidence: 8,
+        confidence: 9,
         category: 'reliability',
         summary: 'Child process handle is never reaped or killed on timeout, causing a process leak of zombie processes.',
         quote: 'const child = spawn(cmd);',
@@ -1952,6 +1952,83 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     expect(concreteProcessLeak.action).toBe('keep_blocking');
     expect(concreteProcessLeak.severity).toBe('CRITICAL');
     expect(concreteProcessLeak.blocking).toBe(true);
+
+    // Non-P0 CRITICAL at confidence 8 downgrades cleanly to MEDIUM (kept, not dropped), even if forced_critical: true is supplied
+    const nonP0Conf8 = verifyAndDeduplicateFindings(
+      [
+        {
+          path: 'src/worker.ts',
+          line: 2,
+          severity: 'CRITICAL',
+          blocking: true,
+          confidence: 8,
+          category: 'correctness',
+          summary: '1-indexed page computes offset = page * limit instead of (page - 1) * limit, returning the wrong slice.',
+          quote: 'const offset = page * limit;',
+          trigger: 'paginate(items, 1, 10) from the REST list handler',
+          executionTrace: 'page=1 sets offset=10, slicing items[10..20] and skipping items[0..9].',
+          callerGuardChecked: true,
+        },
+        {
+          path: 'src/worker.ts',
+          line: 6,
+          severity: 'CRITICAL',
+          blocking: true,
+          forced_critical: true,
+          confidence: 8,
+          category: 'reliability',
+          summary: 'Child process handle is never reaped or killed on timeout, causing a process leak of zombie processes.',
+          quote: 'const child = spawn(cmd);',
+          trigger: 'spawnJob("worker") when job runner exits early',
+          executionTrace: 'spawn(cmd) creates child without storing handle or attaching timeout cleanup, leaking orphan processes.',
+          callerGuardChecked: true,
+        },
+      ],
+      { repoRoot: repo },
+    );
+    expect(nonP0Conf8.dropped).toHaveLength(0);
+    expect(nonP0Conf8.acceptedBlockers).toHaveLength(0);
+    expect(nonP0Conf8.nonBlocking).toHaveLength(2);
+    for (const downgraded of nonP0Conf8.nonBlocking) {
+      expect(downgraded.severity).toBe('MEDIUM');
+      expect(downgraded.blocking).toBe(false);
+      expect(downgraded.downgradeReasons).toEqual(['below_blocking_confidence_floor']);
+    }
+
+    // Confirmed P0 at confidence 7 stays CRITICAL, and omitted confidence on non-P0 stays CRITICAL unchanged
+    const p0AndOmitted = verifyAndDeduplicateFindings(
+      [
+        {
+          path: 'src/worker.ts',
+          line: 6,
+          severity: 'CRITICAL',
+          blocking: true,
+          confidence: 7,
+          category: 'security',
+          summary: 'Command injection via unsanitized cmd passed to spawn allows arbitrary code execution.',
+          quote: 'const child = spawn(cmd);',
+          trigger: 'Untrusted cmd string from request body',
+          executionTrace: 'spawn(cmd) executes attacker-controlled command string.',
+          callerGuardChecked: true,
+        },
+        {
+          path: 'src/worker.ts',
+          line: 2,
+          severity: 'CRITICAL',
+          blocking: true,
+          category: 'correctness',
+          summary: '1-indexed page computes offset = page * limit instead of (page - 1) * limit, returning the wrong slice.',
+          quote: 'const offset = page * limit;',
+          trigger: 'paginate(items, 1, 10) from the REST list handler',
+          executionTrace: 'page=1 sets offset=10, slicing items[10..20] and skipping items[0..9].',
+          callerGuardChecked: true,
+        },
+      ],
+      { repoRoot: repo },
+    );
+    expect(p0AndOmitted.dropped).toHaveLength(0);
+    expect(p0AndOmitted.nonBlocking).toHaveLength(0);
+    expect(p0AndOmitted.acceptedBlockers).toHaveLength(2);
 
     // Speculative/hedging summary with non-empty generic trigger/trace MUST downgrade to INFORMATIONAL
     const hedgingConsider = evaluateBlockerGate(

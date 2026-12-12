@@ -19,8 +19,7 @@ export const REVIEW_SKILL_BYTE_BUDGET = 8_000;
 export const REVIEW_EXCL_PREAMBLE_BYTE_BUDGET = 8_000;
 export const LEAN_PREAMBLE_BYTE_ALLOWANCE = 1_400;
 export const REVIEW_BODY_BYTE_BUDGET = REVIEW_SKILL_BYTE_BUDGET - LEAN_PREAMBLE_BYTE_ALLOWANCE;
-export const LARGE_DIFF_OVERFLOW_LINE_THRESHOLD = 300;
-export const DEFAULT_LARGE_DIFF_CRITICAL_CAP = 3;
+export const NON_P0_BLOCKING_CONFIDENCE_FLOOR = 9;
 
 export const PREFLIGHT_HOSTS = ['claude', 'codex', 'gemini'] as const;
 export type PreflightHost = (typeof PREFLIGHT_HOSTS)[number];
@@ -59,7 +58,7 @@ export interface CandidateFinding {
   claim?: string; title?: string; description?: string; issue?: string; message?: string;
   secondaryPaths?: SecondaryPathAnchor[]; secondary_paths?: SecondaryPathAnchor[];
   cause?: SecondaryPathAnchor;
-  blocking?: boolean; forced_critical?: boolean; forcedCritical?: boolean; confidence?: number; category?: string; specialist?: string;
+  blocking?: boolean; confidence?: number; category?: string; specialist?: string;
   quote?: string; verbatim_quote?: string; verbatimQuote?: string; snippet?: string; excerpt?: string; code?: string;
   trigger?: string; executionTrace?: string; execution_trace?: string;
   trace?: string; evidence?: string;
@@ -75,6 +74,9 @@ export type CandidateFindingInput = Omit<CandidateFinding, 'path' | 'summary' | 
   path?: string;
   summary?: string;
   severity: CandidateSeverityInput;
+  /** Ignored if supplied by a model; P0 exemptions are strictly gate-computed. */
+  forced_critical?: boolean;
+  forcedCritical?: boolean;
 };
 
 export type BlockerRejectionReason =
@@ -84,7 +86,7 @@ export type BlockerRejectionReason =
   | 'missing_source_quote' | 'source_quote_mismatch' | 'missing_trigger_or_trace'
   | 'missing_caller_guard_check' | 'speculative_what_if' | 'style_or_nit'
   | 'defensive_null_paranoia' | 'invented_restriction' | 'low_confidence_unverified'
-  | 'outside_diff_preexisting' | 'test_gap' | 'large_diff_overflow_to_medium';
+  | 'outside_diff_preexisting' | 'test_gap' | 'below_blocking_confidence_floor';
 
 export interface BlockerGateDecision {
   action: 'keep_blocking' | 'needs_evidence' | 'downgrade_non_blocking' | 'drop';
@@ -111,7 +113,7 @@ export interface PrecisionFilterOptions {
   repoRoot?: string; sandboxReadOnly?: boolean; lineWindow?: number; dedupLineProximity?: number;
   dismissals?: DismissalRecord[]; dismissalPath?: string; diffBase?: string; diffText?: string;
   diffHunks?: HunkMap | null; diffContextLines?: number;
-  diffLines?: number; largeDiffCriticalCap?: number;
+
   now?: Date | string | number; pythonBin?: string;
 }
 
@@ -395,8 +397,6 @@ function normalizeCandidate(raw: CandidateFindingInput): CandidateFinding | null
     optStr(r.category), optStr(r.specialist), optStr(r.fix), optStr(r.rootCauseKey), optStr(r.root_cause_key),
     optStr(r.test_stub), optStr(r.fingerprint),
   ];
-  const resolvedForcedCritical = resolveBoolWithAliases(r, 'forced_critical', ['forcedCritical'], []);
-  if (resolvedForcedCritical === MALFORMED) return null;
   const boolFields = [
     optBool(r.blocking),
     optBool(r.codeTracedProof), optBool(r.testsExecuted), optBool(r.sandboxReadOnly),
@@ -425,15 +425,17 @@ function normalizeCandidate(raw: CandidateFindingInput): CandidateFinding | null
   }
   // Per review-army.md: clear stray advisory bit on CRITICAL defects; keep advisory on non-CRITICAL findings.
   const advisory = severity === 'CRITICAL' ? undefined : adv;
+  // Strip any model-supplied forced_critical flag; P0 status is strictly gate-computed.
+  const { forced_critical: _ignoredForcedSnake, forcedCritical: _ignoredForcedCamel, ...restRaw } = raw;
   return {
-    ...raw,
+    ...restRaw,
     severity,
     path: resolvedPath,
     summary: resolvedSummary,
     quote: resolvedQuote,
     trigger, category, specialist, fix, advisory, cause,
     test_stub: testStub, evidence_paths: evidencePaths, helper_target: helperTarget, fingerprint,
-    blocking, forced_critical: resolvedForcedCritical, forcedCritical: resolvedForcedCritical, codeTracedProof: ctp, testsExecuted: te,
+    blocking, codeTracedProof: ctp, testsExecuted: te,
     executionTrace: resolvedExecutionTrace,
     callerGuardChecked: resolvedCallerGuardChecked,
     caller_guard_checked: resolvedCallerGuardChecked,
@@ -518,26 +520,107 @@ export function verifyQuoteAgainstSource(
   return stripped !== quote && matchesWindowLiteral(slice, stripped);
 }
 
-export function defaultRepoReader(repoRoot: string): (relativePath: string) => string | null {
+type FileReader = (relativePath: string) => string | null;
+
+const EXACT_READER_MAP = new WeakMap<FileReader, FileReader>();
+
+function stripGitDiffPrefix(normalized: string): string | null {
+  if (!normalized.startsWith('a/') && !normalized.startsWith('b/')) return null;
+  return normalizeRepoPath(normalized.slice(2));
+}
+
+function readRepoFileExact(root: string, normalized: string): string | null {
+  const resolved = path.resolve(root, normalized);
+  if (!resolved.startsWith(root + path.sep)) return null;
+  try {
+    const real = fs.realpathSync(resolved);
+    if (!real.startsWith(root + path.sep)) return null;
+    return fs.readFileSync(real, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+export function defaultRepoReader(repoRoot: string): FileReader {
   let root: string;
   try {
     root = fs.realpathSync(path.resolve(repoRoot));
   } catch {
     root = path.resolve(repoRoot);
   }
-  return (relativePath: string): string | null => {
+  const exact: FileReader = (relativePath: string): string | null => {
+    const normalized = normalizeRepoPath(relativePath);
+    return normalized ? readRepoFileExact(root, normalized) : null;
+  };
+  const withFallback: FileReader = (relativePath: string): string | null => {
     const normalized = normalizeRepoPath(relativePath);
     if (!normalized) return null;
-    const resolved = path.resolve(root, normalized);
-    if (!resolved.startsWith(root + path.sep)) return null;
-    try {
-      const real = fs.realpathSync(resolved);
-      if (!real.startsWith(root + path.sep)) return null;
-      return fs.readFileSync(real, 'utf8');
-    } catch {
-      return null;
-    }
+    const direct = readRepoFileExact(root, normalized);
+    if (direct !== null) return direct;
+    const stripped = stripGitDiffPrefix(normalized);
+    return stripped ? readRepoFileExact(root, stripped) : null;
   };
+  EXACT_READER_MAP.set(withFallback, exact);
+  return withFallback;
+}
+
+export function createGitPreImageReader(repoRoot: string, diffBase: string): FileReader | undefined {
+  const trimmed = diffBase.trim();
+  if (!trimmed || trimmed.startsWith('-')) return undefined;
+  let topLevel: string;
+  let baseSha: string;
+  try {
+    ({ topLevel, baseSha } = resolveGitDiffBase(repoRoot, trimmed));
+  } catch {
+    return undefined;
+  }
+  const rel = path.relative(safeRealpath(topLevel), safeRealpath(path.resolve(repoRoot))).replace(/\\/g, '/');
+  const prefix = rel && rel !== '.' && !rel.startsWith('..') ? rel + '/' : '';
+  const cache = new Map<string, string | null>();
+  const readBlobExact = (normalized: string): string | null => {
+    if (cache.has(normalized)) return cache.get(normalized)!;
+    const res = spawnSync(
+      'git',
+      ['cat-file', 'blob', `${baseSha}:${prefix}${normalized}`],
+      { cwd: topLevel, encoding: 'utf8', timeout: 15_000, maxBuffer: 16 * 1024 * 1024 },
+    );
+    const out = !res.error && res.status === 0 ? res.stdout : null;
+    cache.set(normalized, out);
+    return out;
+  };
+  const exact: FileReader = (relativePath: string): string | null => {
+    const normalized = normalizeRepoPath(relativePath);
+    return normalized ? readBlobExact(normalized) : null;
+  };
+  const withFallback: FileReader = (relativePath: string): string | null => {
+    const normalized = normalizeRepoPath(relativePath);
+    if (!normalized) return null;
+    const direct = readBlobExact(normalized);
+    if (direct !== null) return direct;
+    const stripped = stripGitDiffPrefix(normalized);
+    return stripped ? readBlobExact(stripped) : null;
+  };
+  EXACT_READER_MAP.set(withFallback, exact);
+  return withFallback;
+}
+
+function resolveFallbackPath(
+  rawNormalized: string,
+  reader: FileReader | undefined,
+  preImageReader: FileReader | undefined,
+  diffHunks: HunkMap | null,
+): string {
+  const stripped = stripGitDiffPrefix(rawNormalized);
+  if (!stripped) return rawNormalized;
+  const exactReader = reader ? (EXACT_READER_MAP.get(reader) ?? reader) : undefined;
+  const exactPre = preImageReader ? (EXACT_READER_MAP.get(preImageReader) ?? preImageReader) : undefined;
+  if (exactReader && exactReader(rawNormalized) !== null) return rawNormalized;
+  if (exactPre && exactPre(rawNormalized) !== null) return rawNormalized;
+  if (!exactReader && !exactPre && diffHunks && Object.hasOwn(diffHunks, rawNormalized)) return rawNormalized;
+  if (exactReader && exactReader(stripped) !== null) return stripped;
+  if (exactPre && exactPre(stripped) !== null) return stripped;
+  if (!exactReader && !exactPre && diffHunks && Object.hasOwn(diffHunks, stripped)) return stripped;
+  return rawNormalized;
 }
 
 function isConcreteText(val: string | undefined): boolean {
@@ -559,11 +642,10 @@ function normalizeCategoryKey(category: string | undefined): string {
   return (category ?? '').toLowerCase().trim().replace(/[\s-]+/g, '_');
 }
 
-function isForcedCriticalClass(finding: Pick<CandidateFinding, 'advisory' | 'category' | 'forced_critical' | 'forcedCritical'>): boolean {
+function isForcedCriticalClass(finding: Pick<CandidateFinding, 'advisory' | 'category'>): boolean {
   if (finding.advisory) return false;
-  if (finding.forced_critical === true || finding.forcedCritical === true) return true;
   const cat = normalizeCategoryKey(finding.category);
-  return cat === 'forced_critical' || (FORCED_CRITICAL_CLASSES as readonly string[]).includes(cat);
+  return (FORCED_CRITICAL_CLASSES as readonly string[]).includes(cat);
 }
 
 function isAlwaysBlockingClass(finding: CandidateFinding): boolean {
@@ -682,8 +764,22 @@ export function evaluateBlockerGate(
     };
   }
 
+  const diffHunks = resolveDiffHunks(opts);
   const reader = opts.readFile ?? (opts.repoRoot ? defaultRepoReader(opts.repoRoot) : undefined);
-  const { anchors, missingPrimary, missingSecondary } = extractAnchors(finding);
+  const preImageReader =
+    opts.preImageReadFile ??
+    (!opts.readFile && opts.repoRoot && opts.diffBase && diffHunks !== null
+      ? createGitPreImageReader(opts.repoRoot, opts.diffBase)
+      : undefined);
+  const extracted = extractAnchors(finding);
+  const anchors = extracted.anchors.map((a) => ({
+    ...a,
+    path: resolveFallbackPath(a.path, reader, preImageReader, diffHunks),
+  }));
+  const { missingPrimary, missingSecondary } = extracted;
+  const resolvedCause = finding.cause
+    ? { ...finding.cause, path: resolveFallbackPath(finding.cause.path, reader, preImageReader, diffHunks) }
+    : undefined;
   const reasons: BlockerRejectionReason[] = [];
 
   if (finding.advisory) reasons.push('advisory_finding');
@@ -695,15 +791,24 @@ export function evaluateBlockerGate(
   if (reader && anchors[0]) {
     const headSource = reader(anchors[0].path);
     if (headSource === null) {
-      if (quote && opts.preImageReadFile) {
-        sourceVerified = verifyQuoteAgainstSource(
-          anchors[0].path,
-          anchors[0].line,
-          quote,
-          opts.preImageReadFile,
-          opts.lineWindow ?? 2,
-        );
-        if (!sourceVerified) reasons.push('source_quote_mismatch');
+      const preSource = preImageReader ? preImageReader(anchors[0].path) : null;
+      if (preSource !== null) {
+        const preLineCount = countPhysicalLines(preSource);
+        if (anchors[0].line < 1 || anchors[0].line > preLineCount) {
+          sourceVerified = false;
+          reasons.push('invalid_primary_line_anchor');
+        } else if (!quote) {
+          reasons.push('missing_source_quote');
+        } else {
+          sourceVerified = verifyQuoteAgainstSource(
+            anchors[0].path,
+            anchors[0].line,
+            quote,
+            () => preSource,
+            opts.lineWindow ?? 2,
+          );
+          if (!sourceVerified) reasons.push('source_quote_mismatch');
+        }
       } else {
         if (!quote) reasons.push('missing_source_quote');
         sourceVerified = false;
@@ -735,7 +840,7 @@ export function evaluateBlockerGate(
 
   if (reader) {
     for (const sec of anchors.slice(1)) {
-      const secSource = reader(sec.path);
+      const secSource = reader(sec.path) ?? preImageReader?.(sec.path) ?? null;
       const secLines = secSource === null ? 0 : countPhysicalLines(secSource);
       if (secSource === null || sec.line > secLines) {
         reasons.push('invalid_secondary_line_anchor');
@@ -758,7 +863,6 @@ export function evaluateBlockerGate(
 
   reasons.push(...detectBannedBlockerClass(finding));
 
-  const diffHunks = resolveDiffHunks(opts);
   const diffContext = opts.diffContextLines ?? HUNK_CONTEXT_LINES;
   const primaryAnchor = anchors[0];
   const brokenUntouchedTest =
@@ -768,19 +872,19 @@ export function evaluateBlockerGate(
           { path: primaryAnchor.path, line: primaryAnchor.line, category: finding.category, severity: wantsBlocking ? 'CRITICAL' : finding.severity },
           diffHunks,
         )
-      : isTestFile(primaryAnchor.path));
+      : isTestGapCategory(finding.category) && isTestFile(primaryAnchor.path));
 
   if (wantsBlocking && isTestGapCategory(finding.category) && !brokenUntouchedTest) {
     reasons.push('test_gap');
   }
 
-  const causeValid = finding.cause !== undefined && isValidCauseAnchor(finding.cause, diffHunks, reader);
+  const causeValid = resolvedCause !== undefined && isValidCauseAnchor(resolvedCause, diffHunks, reader);
   const causeInDiff =
     diffHunks !== null &&
     causeValid &&
-    locusOf({ cause: finding.cause }, diffHunks, null, diffContext) !== 'outside';
-  if (causeInDiff && finding.cause!.line !== undefined) {
-    const causeAnchor: PathLineAnchor = { path: finding.cause!.path, line: finding.cause!.line, role: 'secondary' };
+    locusOf({ cause: resolvedCause }, diffHunks, null, diffContext) !== 'outside';
+  if (causeInDiff && resolvedCause!.line !== undefined) {
+    const causeAnchor: PathLineAnchor = { path: resolvedCause!.path, line: resolvedCause!.line, role: 'secondary' };
     const causeKey = formatAnchor(causeAnchor);
     if (!anchors.some((a) => formatAnchor(a) === causeKey)) {
       anchors.push(causeAnchor);
@@ -837,6 +941,15 @@ export function evaluateBlockerGate(
     return makeDecision('downgrade_non_blocking', 'INFORMATIONAL', false, reasons.length > 0 ? reasons : ['low_confidence_unverified']);
   }
 
+  const confirmedP0 = isConfirmedP0Blocker(finding, brokenUntouchedTest);
+  if (
+    !confirmedP0 &&
+    typeof finding.confidence === 'number' &&
+    finding.confidence < NON_P0_BLOCKING_CONFIDENCE_FLOOR
+  ) {
+    return makeDecision('downgrade_non_blocking', 'MEDIUM', false, ['below_blocking_confidence_floor']);
+  }
+
   const isReadOnly = Boolean(opts.sandboxReadOnly ?? finding.sandboxReadOnly);
   const testsNotRun = finding.testsExecuted === false || isReadOnly;
   return {
@@ -850,7 +963,7 @@ export function evaluateBlockerGate(
   };
 }
 
-type HazardClass = 'data_loss' | 'security' | 'privacy' | 'spend' | 'concurrency' | 'performance' | 'style';
+type HazardClass = 'data_loss' | 'auth' | 'injection' | 'security' | 'privacy' | 'spend' | 'concurrency' | 'performance' | 'style';
 
 const SYMBOL_STOP_WORDS = new Set([
   'const', 'let', 'var', 'return', 'function', 'async', 'await', 'import', 'export', 'default',
@@ -864,8 +977,13 @@ const SYMBOL_STOP_WORDS = new Set([
 const DATA_LOSS_HAZARD_RE =
   /\b(?:data\s+loss|data\s+corruption|state\s+corruption|corrupts?\s+(?:data|database|records?|rows?|state|file|index)|overwrites?\s+(?:existing|unrelated|valid)|deletes?\s+(?:wrong|unrelated|all)\s+(?:data|records?|rows?|files?)|drops?\s+(?:committed\s+)?(?:data|records?|rows?|writes?|table|column)|truncat(?:es?|ing)\s+(?:data|records?|table|file)|lost\s+update)\b/i;
 
-const SECURITY_HAZARD_RE =
-  /\b(?:security\s+vulnerabilit(?:y|ies)|sql\s+injection|command\s+injection|shell\s+injection|code\s+injection|xss|cross[- ]site\s+scripting|ssrf|rce|remote\s+code\s+execution|path\s+traversal|directory\s+traversal|privilege\s+escalation|idor|csrf|open\s+redirect|arbitrary\s+(?:file\s+(?:read|write|delete)|code\s+execution)|trust[- ]boundary\s+(?:violation|bypass)|(?:auth(?:orization|entication)?|permission|rbac|tenant|sandbox|signature)\s+(?:lookup|check|guard|bypass|skip(?:ped|s)?|broken|missing)|unvalidated\b.*\bauth|auth\b.*\bunvalidated|unsigned\s+(?:session|token)|signature\s+validation)\b/i;
+const INJECTION_HAZARD_RE =
+  /\b(?:sql\s+injection|command\s+injection|shell\s+injection|code\s+injection|prompt\s+injection|template\s+injection|ldap\s+injection|header\s+injection|xss|cross[- ]site\s+scripting|ssrf|rce|remote\s+code\s+execution|path\s+traversal|directory\s+traversal|open\s+redirect|arbitrary\s+(?:file\s+(?:read|write|delete)|code\s+execution))\b/i;
+
+const AUTH_HAZARD_RE =
+  /\b(?:privilege\s+escalation|idor|csrf|trust[- ]boundary\s+(?:violation|bypass)|(?:auth(?:orization|entication)?|permission|rbac|tenant|sandbox|signature|access\s+control)\s+(?:lookup|check|guard|bypass\w*|skip(?:ped|s|ping)?|broken|missing|circumvent\w*|fail[- ]open)|bypass(?:es|ing)?\s+(?:auth(?:orization|entication)?|rbac|tenant|sandbox|signature|access\s+control)|unauthenticated\s+(?:access|caller|request|endpoint|admin)|unvalidated\b.*\bauth|auth\b.*\bunvalidated|unsigned\s+(?:session|token|jwt)|signature\s+validation)\b/i;
+
+const GENERIC_SECURITY_HAZARD_RE = /\bsecurity\s+vulnerabilit(?:y|ies)\b/i;
 
 const PRIVACY_HAZARD_RE =
   /\b(?:pii|(?:credential|secret|token|password|api[_ -]?key|private\s+key)s?\s+(?:leak|expos(?:e|ed|es|ure)|logged|committed|disclos)|(?:leak|expos|exfiltrat)\w*\s+(?:a\s+|the\s+)?(?:credential|secret|token|password|api[_ -]?key|private\s+key)|plaintext\s+logs?)\b/i;
@@ -881,7 +999,7 @@ const P0_SECRET_LEAK_EXEMPT_RE =
   /\b(?:(?:credential|secret|token|password|api[_ -]?key|private\s+key)s?\s+(?:leak\w*|expos(?:e|ed|es|ure)|logged|committed|disclos\w*|exfiltrat\w*)|(?:leak|expos|exfiltrat|logs?|logging|prints?|printing|commits?)\w*\s+(?:(?:a|the|raw|plaintext|user|auth|session)\s+){0,3}(?:credential|secret|token|password|api[_ -]?key|private\s+key)s?)\b/i;
 
 const P0_DATA_LOSS_EXEMPT_RE =
-  /\b(?:(?:permanent|persistent|irreversible|silent)\s+(?:data\s+loss|data\s+corruption|overwrite|deletion|truncation)|(?:causes?|causing|leads?\s+to|results?\s+in)\s+(?:permanent\s+|persistent\s+|silent\s+)?data\s+loss|(?:overwrites?|corrupts?|destroys?|wipes?|erases?|deletes?|drops?|truncat(?:es?|ing))\s+(?:(?:existing|unrelated|user|customer|committed|persisted|stored|production|all|wrong)\s+){0,3}(?:user\s+data|customer\s+(?:data|records?|rows?)|database|db\s+(?:rows?|records?|tables?)|records?|rows?|tables?|files?\s+on\s+disk|disk\s+files?|backups?|ledger|journal|wal|store|storage)|silently\s+(?:overwrites?|corrupts?|drops?|deletes?|truncat(?:es?|ing))\s+(?:(?:existing|user|customer|committed|persisted|saved)\s+){0,3}(?:data|records?|rows?|writes?|files?|entries)|destructive\s+(?:migration|overwrite|delete|deletion|drop|truncat\w*))\b/i;
+  /\b(?:(?:permanent|persistent|irreversible|silent)\s+(?:data\s+loss|data\s+corruption|overwrite|deletion|truncation)|(?:causes?|causing|leads?\s+to|results?\s+in)\s+(?:permanent\s+|persistent\s+|silent\s+)?data\s+loss|(?:overwrites?|corrupts?|destroys?|wipes?|erases?|deletes?|drops?|truncat(?:es?|ing))\s+(?:(?:existing|unrelated|user|customer|committed|persisted|stored|production|all|wrong)\s+){0,3}(?:user\s+data|customer\s+(?:data|records?|rows?)|database|db\s+(?:rows?|records?|tables?)|records?|rows?|tables?|(?:user|persisted|stored|disk)\s+files?|files?\s+on\s+disk|backups?|ledger|journal|wal|store|storage)|silently\s+(?:overwrites?|corrupts?|drops?|deletes?|truncat(?:es?|ing))\s+(?:(?:existing|user|customer|committed|persisted|saved)\s+){0,3}(?:data|records?|rows?|writes?|files?|entries)|destructive\s+(?:migration|overwrite|delete|deletion|drop|truncat\w*))\b/i;
 
 const P0_FATAL_CRASH_EXEMPT_RE =
   /\b(?:fatal\s+crash|process\s+crash|crash(?:es|ing)?\s+(?:the\s+)?(?:process|server|worker|daemon|runtime|event\s+loop|main\s+thread)|(?:uncaught|unhandled)\s+(?:typeerror|referenceerror|rangeerror|runtimeerror|exception|error|promise\s+rejection)\s+(?:crash(?:es|ing)?|terminat(?:es|ing)|kills?|aborts?|brings?\s+down)\s+(?:the\s+)?(?:process|server|worker|daemon|runtime)|segfault|segmentation\s+fault|sigsegv|sigabrt|abort\s+trap|out\s+of\s+memory|\boom\b|heap\s+exhaustion|stack\s+overflow|deadlocks?|livelock|infinite\s+(?:loop|recursion)|(?:kernel|process|rust)\s+panic(?:s|king)?)\b/i;
@@ -889,19 +1007,28 @@ const P0_FATAL_CRASH_EXEMPT_RE =
 const BROKEN_TEST_BUILD_RE =
   /\b(?:breaks?\s+(?:existing\s+)?(?:tests?|build|compilation|typecheck|ci)|(?:existing\s+)?(?:tests?|build|compilation|typecheck)\s+(?:fails?|failures?|broken)|(?:build|test)\s+failure|syntax\s+error\s+(?:prevents?|breaks?)|compile\s+error|fails?\s+to\s+(?:compile|build|start|boot))\b/i;
 
-const OVERFLOW_EXEMPT_CATEGORIES = new Set<string>([
-  'forced_critical',
+const CONFIRMED_P0_CATEGORIES = new Set<string>([
   'auth_bypass',
-  'injection', 'sql_injection', 'command_injection', 'shell_injection',
-  'xss', 'ssrf', 'rce', 'path_traversal', 'privilege_escalation',
-  'secret_leak', 'credential_leak',
+  'injection', 'sql_injection', 'command_injection', 'shell_injection', 'code_injection', 'prompt_injection',
+  'xss', 'ssrf', 'rce', 'path_traversal', 'privilege_escalation', 'idor', 'csrf', 'open_redirect',
+  'secret_leak', 'credential_leak', 'secrets_leak', 'credentials_leak',
   'uncapped_spend',
-  'oom', 'deadlock', 'segfault',
+  'oom', 'deadlock', 'segfault', 'fatal_crash', 'process_crash',
   'broken_test', 'test_failure', 'broken_build', 'build_failure', 'compile_error',
 ]);
 
+const INJECTION_HAZARD_CATEGORIES = new Set<string>([
+  'injection', 'sql_injection', 'command_injection', 'shell_injection', 'code_injection', 'prompt_injection',
+  'template_injection', 'ldap_injection', 'header_injection', 'xss', 'ssrf', 'rce', 'path_traversal', 'open_redirect',
+]);
+
+const AUTH_HAZARD_CATEGORIES = new Set<string>([
+  'auth', 'auth_bypass', 'authorization', 'authentication', 'privilege_escalation', 'idor', 'csrf',
+  'trust_boundary', 'trust_boundary_bypass', 'trust_boundary_violation',
+]);
+
 const HIGH_SEVERITY_CATEGORIES = new Set<string>([
-  ...OVERFLOW_EXEMPT_CATEGORIES,
+  ...CONFIRMED_P0_CATEGORIES,
   ...FORCED_CRITICAL_CLASSES,
   'security', 'auth', 'authorization', 'authentication', 'privacy', 'pii', 'crypto', 'trust_boundary',
   'data_corruption', 'corruption', 'crash', 'fatal', 'unhandled_error', 'unhandled_exception', 'panic',
@@ -911,15 +1038,18 @@ const HIGH_SEVERITY_CATEGORIES = new Set<string>([
 function detectHazardClass(category: string | undefined, summary: string): HazardClass | null {
   const cat = normalizeCategoryKey(category);
   if (cat === 'data_loss' || cat === 'data_corruption' || cat === 'corruption') return 'data_loss';
-  if (
-    cat === 'security' || cat === 'auth' || cat === 'authorization' || cat === 'authentication' ||
-    cat === 'injection' || cat === 'sql_injection' || cat === 'command_injection' || cat === 'shell_injection' ||
-    cat === 'xss' || cat === 'ssrf' || cat === 'rce' || cat === 'path_traversal' || cat === 'privilege_escalation' ||
-    cat === 'trust_boundary' || cat === 'trust_boundary_bypass' || cat === 'trust_boundary_violation' || cat === 'crypto'
-  ) {
+  if (INJECTION_HAZARD_CATEGORIES.has(cat)) return 'injection';
+  if (AUTH_HAZARD_CATEGORIES.has(cat)) return 'auth';
+  if (cat === 'security' || cat === 'crypto') {
+    const isInj = INJECTION_HAZARD_RE.test(summary);
+    const isAuth = AUTH_HAZARD_RE.test(summary);
+    if (isInj && !isAuth) return 'injection';
+    if (isAuth && !isInj) return 'auth';
     return 'security';
   }
-  if (cat === 'privacy' || cat === 'pii' || cat === 'secret_leak' || cat === 'credential_leak') return 'privacy';
+  if (cat === 'privacy' || cat === 'pii' || cat === 'secret_leak' || cat === 'credential_leak' || cat === 'secrets_leak' || cat === 'credentials_leak') {
+    return 'privacy';
+  }
   if (cat === 'uncapped_spend') return 'spend';
   if (cat === 'concurrency' || cat === 'race' || cat === 'deadlock') return 'concurrency';
   if (cat === 'performance') return 'performance';
@@ -928,21 +1058,23 @@ function detectHazardClass(category: string | undefined, summary: string): Hazar
   }
   if (DATA_LOSS_HAZARD_RE.test(summary)) return 'data_loss';
   if (PRIVACY_HAZARD_RE.test(summary)) return 'privacy';
-  if (SECURITY_HAZARD_RE.test(summary)) return 'security';
+  if (INJECTION_HAZARD_RE.test(summary)) return 'injection';
+  if (AUTH_HAZARD_RE.test(summary)) return 'auth';
+  if (GENERIC_SECURITY_HAZARD_RE.test(summary)) return 'security';
   if (SPEND_HAZARD_RE.test(summary)) return 'spend';
   if (CONCURRENCY_HAZARD_RE.test(summary)) return 'concurrency';
   if (PERF_HAZARD_RE.test(summary)) return 'performance';
   return null;
 }
 
-function isOverflowExemptFinding(
-  finding: Pick<CandidateFinding, 'advisory' | 'category' | 'forced_critical' | 'forcedCritical' | 'summary'>,
-  brokenUntouchedTest: boolean,
+export function isConfirmedP0Blocker(
+  finding: Pick<CandidateFinding, 'advisory' | 'category' | 'summary'>,
+  brokenUntouchedTest = false,
 ): boolean {
   if (finding.advisory) return false;
-  if (brokenUntouchedTest || finding.forced_critical === true || finding.forcedCritical === true) return true;
+  if (brokenUntouchedTest) return true;
   const cat = normalizeCategoryKey(finding.category);
-  if (OVERFLOW_EXEMPT_CATEGORIES.has(cat)) return true;
+  if (CONFIRMED_P0_CATEGORIES.has(cat)) return true;
   const summary = finding.summary ?? '';
   return (
     P0_SECURITY_EXEMPT_RE.test(summary) ||
@@ -954,10 +1086,10 @@ function isOverflowExemptFinding(
   );
 }
 
-function categorySeverityRank(category: string | undefined, overflowExempt = false): number {
+function categorySeverityRank(category: string | undefined, confirmedP0 = false): number {
   const cat = normalizeCategoryKey(category);
   if (!cat) return 2;
-  if (overflowExempt || OVERFLOW_EXEMPT_CATEGORIES.has(cat)) return 4;
+  if (confirmedP0 || CONFIRMED_P0_CATEGORIES.has(cat)) return 4;
   if (cat === 'trust_boundary_violation' || cat === 'trust_boundary_bypass' || cat === 'trust_boundary') return 3;
   if (HIGH_SEVERITY_CATEGORIES.has(cat) || (ALWAYS_BLOCKING_VERIFIED_CLASSES as readonly string[]).includes(cat)) return 4;
   if (
@@ -982,7 +1114,7 @@ function categorySeverityRank(category: string | undefined, overflowExempt = fal
 function categoryMergePriority(category: string | undefined): number {
   const cat = normalizeCategoryKey(category);
   if (!cat) return 0;
-  if ((FORCED_CRITICAL_CLASSES as readonly string[]).includes(cat) || cat === 'forced_critical') return 5;
+  if ((FORCED_CRITICAL_CLASSES as readonly string[]).includes(cat)) return 5;
   if (HIGH_SEVERITY_CATEGORIES.has(cat) || (ALWAYS_BLOCKING_VERIFIED_CLASSES as readonly string[]).includes(cat)) return 4;
   if (categorySeverityRank(cat) >= 3) return 3;
   if (categorySeverityRank(cat) >= 1) return 2;
@@ -1058,50 +1190,6 @@ function inSameDiffHunk(diffHunks: HunkMap | null, filePath: string, lineA: numb
   return ranges.some(([a, b]) => lineA >= a - 1 && lineA <= b + 1 && lineB >= a - 1 && lineB <= b + 1);
 }
 
-function countChangedLinesInDiffText(diff: string): number {
-  let count = 0;
-  let inHunk = false;
-  for (const raw of diff.split('\n')) {
-    const line = raw.replace(/\r$/, '');
-    if (
-      line.startsWith('diff --git ') ||
-      line.startsWith('--- a/') ||
-      line.startsWith('+++ b/') ||
-      line === '--- /dev/null' ||
-      line === '+++ /dev/null'
-    ) {
-      inHunk = false;
-      continue;
-    }
-    if (line.startsWith('@@ ')) {
-      inHunk = true;
-      continue;
-    }
-    if (!inHunk) continue;
-    if (line.startsWith('+') || line.startsWith('-')) count++;
-  }
-  return count;
-}
-
-function resolveChangedDiffLines(
-  opts: Pick<PrecisionFilterOptions, 'diffLines' | 'diffText' | 'diffBase' | 'diffHunks' | 'repoRoot'>,
-): number | null {
-  if (typeof opts.diffLines === 'number' && Number.isFinite(opts.diffLines)) {
-    return Math.max(0, Math.floor(opts.diffLines));
-  }
-  if (opts.diffText !== undefined) {
-    return countChangedLinesInDiffText(opts.diffText);
-  }
-  if (opts.diffBase !== undefined && opts.diffHunks !== null) {
-    try {
-      return measureDiffLineSplit(opts.repoRoot ?? process.cwd(), opts.diffBase).totalDiffLines;
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
-
 function mechanismTokens(text: string): Set<string> {
   const words = text
     .toLowerCase()
@@ -1129,6 +1217,10 @@ export function rootCauseSignature(finding: CandidateFinding, anchor: PathLineAn
   return anchor.path + ':' + cat + ':' + (tokens || String(anchor.line));
 }
 
+function isConfidenceFloorOnly(reasons: readonly BlockerRejectionReason[] | undefined): boolean {
+  return Boolean(reasons && reasons.length === 1 && reasons[0] === 'below_blocking_confidence_floor');
+}
+
 function sameRootCause(
   existing: CanonicalFinding,
   candidate: CandidateFinding,
@@ -1138,6 +1230,7 @@ function sameRootCause(
   candidateBlocking: boolean,
   diffHunks: HunkMap | null,
   existingForcedCritical: boolean,
+  candidateBelowConfidenceFloor = false,
 ): boolean {
   // Partition defects and advisories per review-army.md: never merge advice with a defect.
   if (Boolean(existing.advisory) !== Boolean(candidate.advisory)) return false;
@@ -1182,10 +1275,13 @@ function sameRootCause(
   const union = tokA.size + tokB.size - overlap;
   const jaccard = union > 0 ? overlap / union : 0;
 
-  const sameHazardTight = hazA === hazB && (!catConflict || hazA === null);
-  const tightEligible = sameFile && existing.blocking && candidateBlocking && sameHazardTight;
+  const sameHazardSameLine = hazA === hazB && (!catConflict || hazA === null);
+  const sameHazardAdjacent = hazA === hazB && !catConflict;
+  const existingTightEligible = existing.blocking || isConfidenceFloorOnly(existing.downgradeReasons);
+  const candidateTightEligible = candidateBlocking || candidateBelowConfidenceFloor;
+  const tightBase = sameFile && existingTightEligible && candidateTightEligible;
 
-  if (tightEligible && dist === 0) {
+  if (tightBase && sameHazardSameLine && dist === 0) {
     const symA = extractRootSymbols(existing.summary, existing.quote);
     const symB = extractRootSymbols(candidate.summary, candidate.quote);
     let sharedSym = 0;
@@ -1196,7 +1292,8 @@ function sameRootCause(
   if (hasConflictingExplicitKeys) return false;
 
   if (
-    tightEligible &&
+    tightBase &&
+    sameHazardAdjacent &&
     dist > 0 &&
     dist <= TIGHT_HUNK_PROXIMITY &&
     inSameDiffHunk(diffHunks, existingPrimary.path, existingPrimary.line, candidatePrimary.line)
@@ -1275,7 +1372,7 @@ function nonBlockingSeverityRank(sev: ReviewSeverity): number {
 
 interface BlockerRankMeta {
   forcedCritical: boolean;
-  overflowExempt: boolean;
+  confirmedP0: boolean;
   alwaysBlocking: boolean;
   inDiffHunk: boolean;
   inDiffStrict: boolean;
@@ -1301,60 +1398,20 @@ function computeEvidenceScore(finding: CandidateFinding, decision: BlockerGateDe
   return score;
 }
 
-function applyLargeDiffOverflowCap(
-  acceptedBlockers: CanonicalFinding[],
-  nonBlocking: CanonicalFinding[],
-  rankMeta: Map<CanonicalFinding, BlockerRankMeta>,
-  changedDiffLines: number | null,
-  cap: number,
-  byOrder: (a: CanonicalFinding, b: CanonicalFinding) => number,
-): { acceptedBlockers: CanonicalFinding[]; nonBlocking: CanonicalFinding[] } {
-  if (changedDiffLines === null || changedDiffLines <= LARGE_DIFF_OVERFLOW_LINE_THRESHOLD) {
-    return { acceptedBlockers, nonBlocking };
-  }
-  const totalCap = Number.isInteger(cap) && cap >= 1 ? cap : DEFAULT_LARGE_DIFF_CRITICAL_CAP;
-  let exemptCount = 0;
-  for (const finding of acceptedBlockers) {
-    if (rankMeta.get(finding)?.overflowExempt) exemptCount++;
-  }
-  const nonForcedSlots = Math.max(0, totalCap - exemptCount);
-  const kept: CanonicalFinding[] = [];
-  const overflowed: CanonicalFinding[] = [];
-  let nonForcedCount = 0;
-  for (const finding of acceptedBlockers) {
-    const exempt = Boolean(rankMeta.get(finding)?.overflowExempt);
-    if (exempt) {
-      kept.push(finding);
-    } else if (nonForcedCount < nonForcedSlots) {
-      nonForcedCount++;
-      kept.push(finding);
-    } else {
-      finding.blocking = false;
-      finding.severity = 'MEDIUM';
-      finding.downgradeReasons = finding.downgradeReasons?.length
-        ? [...finding.downgradeReasons, 'large_diff_overflow_to_medium']
-        : ['large_diff_overflow_to_medium'];
-      overflowed.push(finding);
-    }
-  }
-  if (overflowed.length === 0) return { acceptedBlockers, nonBlocking };
-  return {
-    acceptedBlockers: kept,
-    nonBlocking: [...nonBlocking, ...overflowed].sort(byOrder),
-  };
-}
-
 export function verifyAndDeduplicateFindings(
   findings: CandidateFindingInput[],
   opts: PrecisionFilterOptions = {},
 ): PrecisionFilterResult {
   const proximity = opts.dedupLineProximity ?? 25;
   const diffHunks = resolveDiffHunks(opts);
-  const changedDiffLines = resolveChangedDiffLines({ ...opts, diffHunks });
-  const largeDiffCap = opts.largeDiffCriticalCap ?? DEFAULT_LARGE_DIFF_CRITICAL_CAP;
   const diffContext = opts.diffContextLines ?? HUNK_CONTEXT_LINES;
   const reader = opts.readFile ?? (opts.repoRoot ? defaultRepoReader(opts.repoRoot) : undefined);
-  const gateOpts: PrecisionFilterOptions = { ...opts, diffHunks };
+  const preImageReader =
+    opts.preImageReadFile ??
+    (!opts.readFile && opts.repoRoot && opts.diffBase && diffHunks !== null
+      ? createGitPreImageReader(opts.repoRoot, opts.diffBase)
+      : undefined);
+  const gateOpts: PrecisionFilterOptions = { ...opts, diffHunks, preImageReadFile: preImageReader };
   const dropped: DroppedFinding[] = [];
   const mergedDuplicates: MergedDuplicate[] = [];
   const canonicals: CanonicalFinding[] = [];
@@ -1369,15 +1426,14 @@ export function verifyAndDeduplicateFindings(
   };
   const fileOnlyInDiffCause = new Map<CanonicalFinding, string>();
   const recordFileOnlyInDiffCause = (target: CanonicalFinding, f: CandidateFinding, primaryPath: string): void => {
+    if (diffHunks === null || f.cause === undefined || f.cause.line !== undefined) return;
+    const resolvedCause = { ...f.cause, path: resolveFallbackPath(f.cause.path, reader, preImageReader, diffHunks) };
     if (
-      diffHunks !== null &&
-      f.cause !== undefined &&
-      f.cause.line === undefined &&
-      isValidCauseAnchor(f.cause, diffHunks, reader) &&
-      normalizePath(f.cause.path) !== normalizePath(primaryPath) &&
-      locusOf({ cause: f.cause }, diffHunks, null, diffContext) !== 'outside'
+      isValidCauseAnchor(resolvedCause, diffHunks, reader) &&
+      normalizePath(resolvedCause.path) !== normalizePath(primaryPath) &&
+      locusOf({ cause: resolvedCause }, diffHunks, null, diffContext) !== 'outside'
     ) {
-      fileOnlyInDiffCause.set(target, normalizePath(f.cause.path));
+      fileOnlyInDiffCause.set(target, normalizePath(resolvedCause.path));
     }
   };
 
@@ -1389,7 +1445,10 @@ export function verifyAndDeduplicateFindings(
     }
     const finding = normalizeCandidate(rawFinding)!;
 
-    const normalizedFile = normalizeRepoPath(finding.path);
+    const rawNormalizedFile = normalizeRepoPath(finding.path);
+    const normalizedFile = rawNormalizedFile
+      ? resolveFallbackPath(rawNormalizedFile, reader, preImageReader, diffHunks)
+      : null;
     const primary = decision.anchors[0] ?? (normalizedFile ? { path: normalizedFile, line: 0, role: 'primary' as const } : null);
     if (!primary) {
       dropped.push({ finding: rawFinding, reasons: ['missing_primary_line_anchor'] });
@@ -1410,10 +1469,10 @@ export function verifyAndDeduplicateFindings(
             diffHunks,
           )
         : isTestGapCategory(finding.category) && isTestFile(decision.anchors[0].path));
-    const candOverflowExempt = isOverflowExemptFinding(finding, candBrokenTest);
+    const candConfirmedP0 = isConfirmedP0Blocker(finding, candBrokenTest);
     const candCatKey = normalizeCategoryKey(finding.category);
     const candIsTrustBoundaryTag = candCatKey === 'trust_boundary_violation' || candCatKey === 'trust_boundary_bypass';
-    const candAlwaysBlocking = isAlwaysBlockingClass(finding) && (!candIsTrustBoundaryTag || candOverflowExempt);
+    const candAlwaysBlocking = isAlwaysBlockingClass(finding) && (!candIsTrustBoundaryTag || candConfirmedP0);
     const candInDiffHunk =
       diffHunks !== null &&
       decision.anchors[0] !== undefined &&
@@ -1429,6 +1488,7 @@ export function verifyAndDeduplicateFindings(
       ? finding.specialist.trim()
       : 'core';
     const key = rootCauseSignature(finding, primary);
+    const candBelowConfidenceFloor = !decision.blocking && isConfidenceFloorOnly(decision.reasons);
     const existing = decision.anchors.length > 0
       ? canonicals.find((c) =>
           sameRootCause(
@@ -1440,6 +1500,7 @@ export function verifyAndDeduplicateFindings(
             decision.blocking,
             diffHunks,
             Boolean(rankMeta.get(c)?.forcedCritical),
+            candBelowConfidenceFloor,
           ),
         )
       : undefined;
@@ -1449,7 +1510,7 @@ export function verifyAndDeduplicateFindings(
       const existingMeta = rankMeta.get(existing);
       if (existingMeta) {
         existingMeta.forcedCritical = existingMeta.forcedCritical || candForcedCritical;
-        existingMeta.overflowExempt = existingMeta.overflowExempt || candOverflowExempt;
+        existingMeta.confirmedP0 = existingMeta.confirmedP0 || candConfirmedP0;
         existingMeta.alwaysBlocking = existingMeta.alwaysBlocking || candAlwaysBlocking;
         existingMeta.inDiffHunk = existingMeta.inDiffHunk || candInDiffHunk;
         existingMeta.inDiffStrict = existingMeta.inDiffStrict || candInDiffStrict;
@@ -1541,7 +1602,7 @@ export function verifyAndDeduplicateFindings(
     };
     rankMeta.set(canonical, {
       forcedCritical: candForcedCritical,
-      overflowExempt: candOverflowExempt,
+      confirmedP0: candConfirmedP0,
       alwaysBlocking: candAlwaysBlocking,
       inDiffHunk: candInDiffHunk,
       inDiffStrict: candInDiffStrict,
@@ -1559,11 +1620,11 @@ export function verifyAndDeduplicateFindings(
     const ma = rankMeta.get(a);
     const mb = rankMeta.get(b);
     return (
-      Number(Boolean(mb?.overflowExempt)) - Number(Boolean(ma?.overflowExempt)) ||
+      Number(Boolean(mb?.confirmedP0)) - Number(Boolean(ma?.confirmedP0)) ||
       Number(Boolean(mb?.alwaysBlocking)) - Number(Boolean(ma?.alwaysBlocking)) ||
       Number(Boolean(mb?.inDiffHunk)) - Number(Boolean(ma?.inDiffHunk)) ||
       b.confirmedBy.length - a.confirmedBy.length ||
-      categorySeverityRank(b.category, Boolean(mb?.overflowExempt)) - categorySeverityRank(a.category, Boolean(ma?.overflowExempt)) ||
+      categorySeverityRank(b.category, Boolean(mb?.confirmedP0)) - categorySeverityRank(a.category, Boolean(ma?.confirmedP0)) ||
       b.confidence - a.confidence ||
       (mb?.evidenceScore ?? 0) - (ma?.evidenceScore ?? 0) ||
       Number(Boolean(mb?.inDiffStrict)) - Number(Boolean(ma?.inDiffStrict)) ||
@@ -1641,34 +1702,16 @@ export function verifyAndDeduplicateFindings(
         memoryResult.nonBlocking = remainingNonBlocking;
       }
     }
-    const cappedMemory = applyLargeDiffOverflowCap(
-      memoryResult.acceptedBlockers,
-      memoryResult.nonBlocking,
-      rankMeta,
-      changedDiffLines,
-      largeDiffCap,
-      byOrder,
-    );
     return {
       ...memoryResult,
-      acceptedBlockers: cappedMemory.acceptedBlockers,
-      nonBlocking: cappedMemory.nonBlocking,
       dropped,
       mergedDuplicates,
     };
   }
-  const capped = applyLargeDiffOverflowCap(
-    acceptedBlockers,
-    nonBlocking,
-    rankMeta,
-    changedDiffLines,
-    largeDiffCap,
-    byOrder,
-  );
   return {
-    acceptedBlockers: capped.acceptedBlockers,
+    acceptedBlockers,
     needsEvidence,
-    nonBlocking: capped.nonBlocking,
+    nonBlocking,
     dropped,
     mergedDuplicates,
   };
