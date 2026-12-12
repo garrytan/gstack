@@ -457,7 +457,7 @@ function recordCompletedRun(env: GateEnv, c: Context, rec: ReleaseRecord, run: R
     verdict: k.verdict, red_cases: k.red, detail: k.detail, cost_usd: report?.cost ?? null, incomplete_reason: null,
     flaky: [...new Set(flakes.split('\n').flatMap(l => { try { const f = JSON.parse(l); return typeof f?.case === 'string' ? [f.case] : []; } catch { return []; } }))].sort(),
   });
-  save(env, rec, lines);
+  claimRecord(env, rec, r => r === null || (r.nonce === rec.nonce && r.verdict !== 'GREEN' && r.verdict !== 'RED'), lines);
   if (rec.flaky.length) lines.push(`RELEASE: flaky (failed once, passed its one rule-16 rerun in run ${run.id}): ${rec.flaky.join(', ')}`);
   if (rec.verdict === 'GREEN') {
     lines.push(`RELEASE: green sha=${sha} stable=${c.stable ?? 'none'} run=${run.id} cost=${usd(rec.cost_usd)}`,
@@ -489,7 +489,7 @@ function followAndFinalize(
       incomplete_reason: 'dispatch_unconfirmed',
       detail: `dispatch_unconfirmed: no run appeared for nonce ${rec.nonce} within ${mins}m of dispatch`,
     });
-    save(env, rec, lines);
+    claimRecord(env, rec, r => r !== null && r.nonce === rec.nonce && r.verdict === 'PENDING' && !r.run, lines);
     lines.push(`RELEASE: incomplete sha=${rec.sha} run=- (${rec.detail}); not re-dispatching automatically — later runs will keep following nonce ${rec.nonce}`);
     return out('failed', rec.sha);
   }
@@ -504,7 +504,14 @@ function followAndFinalize(
     : followed.error
       ? `workflow run search error (${followed.error})`
       : 'no run found for the nonce yet';
-  save(env, rec, lines);
+  claimRecord(
+    env,
+    rec,
+    r => r !== null && r.nonce === rec.nonce
+      && (r.verdict === 'PENDING' || (r.verdict === 'INCOMPLETE' && r.incomplete_reason === 'dispatch_unconfirmed'))
+      && (!r.run || rec.run?.id === r.run.id),
+    lines,
+  );
   return out('failed', rec.sha);
 }
 
@@ -514,7 +521,7 @@ function dispatchAndFollow(env: GateEnv, c: Context, rec: ReleaseRecord, lines: 
   });
   if (failed) {
     Object.assign(rec, { verdict: 'PENDING', dispatched_at: null, incomplete_reason: null, detail: `the gate dispatch failed (${failed})` });
-    save(env, rec, lines);
+    claimRecord(env, rec, r => r !== null && r.nonce === rec.nonce && r.verdict === 'PENDING' && !r.run && !r.dispatched_at, lines);
     lines.push(`RELEASE: incomplete sha=${rec.sha} run=- (${rec.detail}; keeping PENDING with nonce ${rec.nonce} for reconciliation)`);
     return out('failed', rec.sha);
   }
@@ -522,7 +529,7 @@ function dispatchAndFollow(env: GateEnv, c: Context, rec: ReleaseRecord, lines: 
   rec.incomplete_reason = null;
   rec.detail = 'dispatched';
   lines.push(`RELEASE: dispatched ${c.gate.gate_workflow} on ${c.gate.branch}@${short(rec.sha)} (nonce ${rec.nonce})`);
-  if (!save(env, rec, lines)) {
+  if (claimRecord(env, rec, r => r !== null && r.nonce === rec.nonce && r.verdict === 'PENDING', lines) !== 'claimed') {
     lines.push(`RELEASE: post-dispatch record save failed for sha=${rec.sha} (nonce ${rec.nonce}); stopping so the next run reconciles nonce ${rec.nonce} without re-dispatching`);
     return out('failed', rec.sha);
   }
@@ -675,12 +682,16 @@ export function runGate(env: GateEnv, o: RunOptions): GateOut {
       return followAndFinalize(env, c, prior, lines, out, reconciled.run);
     }
     if (prior.attempts >= MAX_RELEASE_ATTEMPTS) {
+      const prevAttempts = prior.attempts;
+      const prevNonce = prior.nonce;
       Object.assign(prior, {
         verdict: 'INCOMPLETE',
         incomplete_reason: null,
         detail: `dispatch failed ${prior.attempts} times with no run found for nonce ${prior.nonce} (${prior.detail})`,
       });
-      if (!save(env, prior, lines)) return out('failed', sha);
+      if (claimRecord(env, prior, r => r !== null && r.verdict === 'PENDING' && r.nonce === prevNonce && r.attempts === prevAttempts && !r.run && !r.dispatched_at, lines) !== 'claimed') {
+        return out('failed', sha);
+      }
       lines.push(`RELEASE: incomplete sha=${sha} run=- (${prior.detail}); diagnose before retrying`);
       return out('failed', sha);
     }

@@ -1047,6 +1047,111 @@ describe('release gate: pre-persisted nonce reconciliation', () => {
     expect(rcDispatches).toHaveLength(0);
     // Origin still preserves writer A's record without clobbering it.
     expect(records(rc)[0]).toMatchObject({ sha: rcHead, attempts: 2, detail: 'claimed by writer A' });
+    expect(gitIn(workB)(['for-each-ref', 'refs/notes/gstack-claim*']).out).toBe('');
+  }, 30_000);
+
+  // Value: protects=failed exclusive claim never leaks unpushed attempts onto local NOTES_REF or drops unrelated unpushed local notes,
+  // and a delayed follower saving a stale PENDING snapshot never overwrites a completed RED verdict on origin; fails_when=a failed retry
+  // claim burns attempt 2 locally, drops unrelated local notes, leaks temp refs, or erases an active RED release hold
+  test('failed exclusive claim preserves local notes without burning attempt 2, and stale PENDING never overwrites RED', () => {
+    const t0 = Date.parse('2026-12-12T12:00:00.000Z');
+
+    // 1. Failed retry claim: leaves local NOTES_REF untouched (keeps attempts: 1 + unrelated unpushed local note), leaks 0 temp refs, and retries cleanly once origin recovers.
+    const f = fixture();
+    const head = f.c[4]!;
+    const rec = seedPending(f, head, { created_at: new Date(t0).toISOString(), updated_at: new Date(t0).toISOString() });
+    const localOnly: ReleaseRecord = {
+      ...rec, sha: f.c[2]!, tree: gitIn(f.work)(['rev-parse', f.c[2]! + '^{tree}']).out,
+      nonce: 'local-only-unpushed', verdict: 'GREEN', detail: 'local only',
+    };
+    expect(persist(f.work, [localOnly], { push: false }).pushed).toBe(false);
+    const hook = rejectNotesHook(f.origin);
+    let clock = t0 + MIN_INDEXING_DELAY_MS + 5_000;
+    const runs: Run[] = [];
+    const server = paginatedGh({
+      runs,
+      onDispatch: (inputs) => ({
+        run: {
+          id: 9701, status: 'completed', conclusion: 'success', head_sha: head, event: 'workflow_dispatch',
+          display_title: 'E2E Evals [eval-bg ' + inputs.nonce + ']', html_url: 'https://github.com/o/r/actions/runs/9701',
+          run_attempt: 1, created_at: new Date(clock).toISOString(),
+        },
+        artifacts: green().artifacts,
+      }),
+    });
+    const mkEnv = (): GateEnv => ({
+      repo: 'o/r', repoRoot: f.work, remote: 'origin', gh: server.gh, git: gitIn(f.work),
+      now: () => clock, sleep: ms => { clock += ms; }, random: () => 'prv001', pollMs: 1, deadline: clock + 3_600_000,
+    });
+    const failedClaim = runGate(mkEnv(), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(failedClaim.action).toBe('failed');
+    expect(server.dispatches).toHaveLength(0);
+    expect(gitIn(f.work)(['for-each-ref', 'refs/notes/gstack-claim*']).out).toBe('');
+    // Local NOTES_REF still has attempts: 1 (not leaked 2) and still holds localOnly!
+    const localAfterFail = releaseRecords(gitIn(f.work), repoIdentity(f.work).key);
+    expect(localAfterFail.ok).toBe(true);
+    if (localAfterFail.ok) {
+      expect(localAfterFail.records.find(r => r.sha === head)).toMatchObject({ verdict: 'PENDING', attempts: 1 });
+      expect(localAfterFail.records.find(r => r.sha === f.c[2]!)).toMatchObject({ nonce: 'local-only-unpushed', verdict: 'GREEN' });
+    }
+    // Once origin recovers, retry attempt 2 actually dispatches and finishes GREEN, keeping localOnly intact on local NOTES_REF.
+    fs.rmSync(hook);
+    const recovered = runGate(mkEnv(), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(recovered.action, recovered.lines.join('\n')).toBe('gated');
+    expect(server.dispatches).toHaveLength(1);
+    // Check local NOTES_REF before records(f) force-fetches origin over NOTES_REF: both the claimed GREEN record and localOnly remain.
+    const localAfterWin = releaseRecords(gitIn(f.work), repoIdentity(f.work).key);
+    expect(localAfterWin.ok).toBe(true);
+    if (localAfterWin.ok) {
+      expect(localAfterWin.records.find(r => r.sha === head)).toMatchObject({ verdict: 'GREEN', attempts: 2, run: { id: 9701 } });
+      expect(localAfterWin.records.find(r => r.sha === f.c[2]!)).toMatchObject({ nonce: 'local-only-unpushed', verdict: 'GREEN' });
+    }
+    expect(records(f).find(r => r.sha === head)).toMatchObject({ verdict: 'GREEN', attempts: 2, run: { id: 9701 } });
+    expect(gitIn(f.work)(['for-each-ref', 'refs/notes/gstack-claim*']).out).toBe('');
+
+    // 2. Stale PENDING follower hitting deadline after another follower recorded RED on origin must NOT overwrite RED or drop the hold.
+    const g = fixture();
+    const gHead = g.c[4]!;
+    const gPending = seedPending(g, gHead, {
+      dispatched_at: new Date(t0).toISOString(),
+      run: { id: 9800, url: 'https://github.com/o/r/actions/runs/9800' },
+      created_at: new Date(t0).toISOString(), updated_at: new Date(t0).toISOString(),
+    });
+    const workB = path.join(g.root, 'work-b');
+    expect(gitIn(g.root)(['clone', '-q', g.origin, workB]).ok).toBe(true);
+    let wroteRed = false;
+    const staleGh: GateEnv['gh'] = (args) => {
+      if (args[0] === 'api' && args[1]?.includes('/actions/runs/9800')) {
+        if (!wroteRed) {
+          wroteRed = true;
+          const redRec: ReleaseRecord = {
+            ...gPending, verdict: 'RED', red_cases: ['case-a'], detail: '1 red case',
+            updated_at: new Date(t0 + 60_000).toISOString(),
+          };
+          expect(persist(g.work, [redRec]).pushed).toBe(true);
+        }
+        return {
+          status: 0,
+          stdout: JSON.stringify({
+            id: 9800, status: 'in_progress', conclusion: null, head_sha: gHead, event: 'workflow_dispatch',
+            display_title: 'E2E Evals [eval-bg ' + gPending.nonce + ']', html_url: 'https://github.com/o/r/actions/runs/9800',
+            run_attempt: 1, created_at: new Date(t0).toISOString(),
+          }),
+          stderr: '',
+        };
+      }
+      return { status: 1, stdout: '', stderr: 'unexpected gh call: ' + args.join(' ') };
+    };
+    const gClock = t0 + 120_000;
+    const staleEnv: GateEnv = {
+      repo: 'o/r', repoRoot: workB, remote: 'origin', gh: staleGh, git: gitIn(workB),
+      now: () => gClock, sleep: () => {}, random: () => 'stl001', pollMs: 1, deadline: 0,
+    };
+    const staleOut = runGate(staleEnv, { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(staleOut.action).toBe('failed');
+    expect(records(g).find(r => r.sha === gHead)).toMatchObject({ verdict: 'RED', red_cases: ['case-a'] });
+    expect(activeHold(records(g), () => true)?.sha).toBe(gHead);
+    expect(gitIn(workB)(['for-each-ref', 'refs/notes/gstack-claim*']).out).toBe('');
   }, 30_000);
 });
 
