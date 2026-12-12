@@ -101,7 +101,10 @@ function glabOriginTarget(detected: DetectedGitHost): string | undefined {
     sshHost && sshHost.includes('.') && !isIpLiteral(sshHost)
     && (!rawHost?.includes('.') || !/^(?:alt)?ssh\./i.test(sshHost)),
   );
-  const targetHost = useSshHost ? sshHost : rawHost;
+  const chosenHost = useSshHost ? sshHost : rawHost;
+  const targetHost = chosenHost && /^(?:alt)?ssh\./i.test(chosenHost)
+    ? chosenHost.replace(/^(?:alt)?ssh\./i, '')
+    : chosenHost;
   if (targetHost && targetHost.includes('.')) return `https://${targetHost}/${detected.repoPath}`;
   return detected.repoPath;
 }

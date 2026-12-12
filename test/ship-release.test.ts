@@ -721,6 +721,23 @@ describe('gstack-ship-release: GitLab host routing and strict glab contract', ()
     expect(sshForkShim.ghCalls()).toEqual([]);
     expect(sshForkShim.glabCalls()).toContainEqual(['repo', 'view', 'https://gitlab.com/me/app', '--output', 'json']);
 
+    // Alt-SSH GitLab origin (git@altssh.gitlab.com:me/app.git) strips altssh. prefix to query the HTTPS API host
+    const fAltSsh = fx();
+    readyPrompted(fAltSsh);
+    fAltSsh.setOriginUrl('git@altssh.gitlab.com:me/app.git');
+    const altSshShim = createGlabShim(fAltSsh.stubDir, {
+      repo: { id: 100, path_with_namespace: 'acme/app', web_url: 'https://gitlab.com/acme/app' },
+      reposByTarget: {
+        'https://gitlab.com/me/app': { id: 200, path_with_namespace: 'me/app', web_url: 'https://gitlab.com/me/app' },
+      },
+      mrs: [{ iid: 78, title: 'Alt-SSH Fork MR', draft: false, source_branch: 'feat', state: 'opened', source_project_id: 200, target_project_id: 100 }],
+    });
+    const altSshRes = fAltSsh.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '1']);
+    expect(altSshRes.status).toBe(3);
+    expect(altSshRes.stdout).toContain('STOP: 1 open gate finding(s) and ready MR !78');
+    expect(altSshShim.ghCalls()).toEqual([]);
+    expect(altSshShim.glabCalls()).toContainEqual(['repo', 'view', 'https://gitlab.com/me/app', '--output', 'json']);
+
     // SSH-config alias fork checkout (git@gitlab-work:me/app.git -> gitlab.com via ssh -G) passes resolved host to glab repo view
     const fSshAliasFork = fx();
     readyPrompted(fSshAliasFork);
