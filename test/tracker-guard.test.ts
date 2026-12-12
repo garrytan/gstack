@@ -4,7 +4,8 @@ import * as os from 'os';
 import * as path from 'path';
 import * as fs from 'fs';
 import { makeGhShimPath } from './helpers/scratch-repo';
-import { createGlabShim, installGlabSpy } from './helpers/glab-shim';
+import { createGlabShim, installGhSpy, installGlabSpy, installSshAliasShim } from './helpers/glab-shim';
+import { detectGitHost, parseRemoteUrl } from '../lib/git-host';
 import {
   wrapUntrustedTrackerContent,
   escapeTrackerSentinels,
@@ -302,13 +303,47 @@ fi
     }
   });
 
-  test('hostname detection ignores repo path words, handles custom domains via --host or GITLAB_HOST, and rejects bad --host', () => {
+  test('parseRemoteUrl supports git+ssh://, ssh+git://, and 1-char SSH aliases while keeping Windows drive paths unhosted', () => {
+    expect(parseRemoteUrl('git+ssh://git@gitlab.com/group/project.git')).toEqual({
+      hosted: true,
+      hostname: 'gitlab.com',
+      repoPath: 'group/project',
+      isSsh: true,
+    });
+    expect(parseRemoteUrl('ssh+git://git@github.com/group/project.git')).toEqual({
+      hosted: true,
+      hostname: 'github.com',
+      repoPath: 'group/project',
+      isSsh: true,
+    });
+    expect(parseRemoteUrl('git@w:group/project.git')).toEqual({
+      hosted: true,
+      hostname: 'w',
+      repoPath: 'group/project',
+      isSsh: true,
+    });
+    expect(parseRemoteUrl('C:\\repo\\project')).toEqual({ hosted: false });
+    expect(parseRemoteUrl('C:/repo/project')).toEqual({ hosted: false });
+    expect(parseRemoteUrl('C:group/project.git')).toEqual({ hosted: false });
+    expect(parseRemoteUrl('/local/path/repo')).toEqual({ hosted: false });
+  });
+
+  // Value: protects=git-host detection is strictly local and zero-network (never runs gh/glab probes against untrusted hosts even when tokens are in env), resolves local gh/glab CLI configs and ssh -G aliases, ignores repo path words, and fails closed on unrecognized or ambiguous hosts;
+  //   fails_when=unknown hosted origins invoke gh/glab network probes (leaking GH_ENTERPRISE_TOKEN/GITLAB_TOKEN), dotless SSH aliases match unrelated hosts, or local CLI configs are ignored;
+  //   seam=lib/git-host.ts, bin/gstack-issue-guard; no_claim=live SSH server connections
+  test('zero-network host detection uses local configs and ssh -G aliases, never probes unrecognized hosts, and rejects bad --host', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-guard-host-'));
     try {
       const repoDir = path.join(tmp, 'repo');
+      const emptyGhCfg = path.join(tmp, 'empty-gh-cfg');
+      const emptyGlabCfg = path.join(tmp, 'empty-glab-cfg');
       fs.mkdirSync(repoDir, { recursive: true });
+      fs.mkdirSync(emptyGhCfg, { recursive: true });
+      fs.mkdirSync(emptyGlabCfg, { recursive: true });
       const git = (args: string[]) => spawnSync('git', args, { cwd: repoDir, encoding: 'utf8', timeout: 30000 });
       expect(git(['init', '-q']).status).toBe(0);
+      const isolatedEnv = { GH_HOST: '', GITLAB_HOST: '', GH_CONFIG_DIR: emptyGhCfg, GLAB_CONFIG_DIR: emptyGlabCfg };
+
       // GitHub repo whose path contains "gitlab" must still route to gh (0 glab calls)
       expect(git(['remote', 'add', 'origin', 'https://github.com/acme/gitlab-tools.git']).status).toBe(0);
       const ghPayload = JSON.stringify({ title: 'GH title', body: 'GH body', comments: [] });
@@ -319,7 +354,7 @@ fi
           cwd: repoDir,
           encoding: 'utf-8',
           timeout: 30000,
-          env: { ...process.env, PATH: pathEnv },
+          env: { ...process.env, ...isolatedEnv, PATH: pathEnv },
         });
         expect(ghRes.status, ghRes.stderr).toBe(0);
         expect(ghRes.stdout).toContain('TITLE: GH title');
@@ -328,22 +363,29 @@ fi
         fs.rmSync(shimDir, { recursive: true, force: true });
       }
 
-      // Custom domain: fails closed when unrecognized; succeeds with --host gitlab or GITLAB_HOST with 0 gh calls
-      expect(git(['remote', 'set-url', 'origin', 'https://code.corp.example/team/app.git']).status).toBe(0);
-      const customShim = createGlabShim(path.join(tmp, 'custom-bin'), {
-        repo: null,
-        issues: { '5': { iid: 5, title: 'Self-hosted', description: 'ok', Notes: [] } },
-      });
-      const unknown = spawnSync(GUARD, ['issue', '5'], {
-        cwd: repoDir,
-        encoding: 'utf-8',
-        timeout: 30000,
-        env: { ...process.env, PATH: customShim.pathEnv, GH_HOST: '', GITLAB_HOST: '' },
-      });
-      expect(unknown.status).not.toBe(0);
-      expect(unknown.stderr).toContain('cannot tell whether code.corp.example is GitHub or GitLab');
-      expect(unknown.stdout).not.toContain(TRACKER_ENVELOPE_BEGIN);
+      // Security negative control: unrecognized host with tokens in env fails closed with ZERO gh and ZERO glab calls
+      expect(git(['remote', 'set-url', 'origin', 'https://codeberg.example.invalid/owner/repo.git']).status).toBe(0);
+      const spyBin = path.join(tmp, 'zero-net-spy-bin');
+      const spyGh = installGhSpy(spyBin);
+      const spyGlab = installGlabSpy(spyBin);
+      const zeroNetEnv = {
+        ...process.env,
+        ...isolatedEnv,
+        GH_ENTERPRISE_TOKEN: 'secret-gh-enterprise-token',
+        GITLAB_TOKEN: 'secret-gitlab-token',
+        PATH: `${spyBin}${path.delimiter}${process.env.PATH ?? ''}`,
+      };
+      for (const modeArgs of [['issue', '5'], ['pr-body']]) {
+        const res = spawnSync(GUARD, modeArgs, { cwd: repoDir, encoding: 'utf-8', timeout: 30000, env: zeroNetEnv });
+        expect(res.status, modeArgs.join(' ')).not.toBe(0);
+        expect(res.stderr, modeArgs.join(' ')).toContain('cannot tell whether codeberg.example.invalid is GitHub or GitLab');
+        expect(res.stdout, modeArgs.join(' ')).not.toContain(TRACKER_ENVELOPE_BEGIN);
+      }
+      expect(spyGh.calls()).toEqual([]);
+      expect(spyGlab.calls()).toEqual([]);
 
+      // Custom domain: fails closed when unrecognized; succeeds with --host gitlab, GITLAB_HOST, or local CLI config
+      expect(git(['remote', 'set-url', 'origin', 'https://code.corp.example/team/app.git']).status).toBe(0);
       const explicitShim = createGlabShim(path.join(tmp, 'explicit-bin'), {
         issues: { '5': { iid: 5, title: 'Self-hosted', description: 'ok', Notes: [] } },
       });
@@ -351,7 +393,7 @@ fi
         cwd: repoDir,
         encoding: 'utf-8',
         timeout: 30000,
-        env: { ...process.env, PATH: explicitShim.pathEnv, GH_HOST: '', GITLAB_HOST: '' },
+        env: { ...process.env, ...isolatedEnv, PATH: explicitShim.pathEnv },
       });
       expect(byFlag.status, byFlag.stderr).toBe(0);
       expect(byFlag.stdout).toContain('TITLE: Self-hosted');
@@ -361,105 +403,162 @@ fi
         cwd: repoDir,
         encoding: 'utf-8',
         timeout: 30000,
-        env: { ...process.env, PATH: explicitShim.pathEnv, GH_HOST: '', GITLAB_HOST: 'https://code.corp.example' },
+        env: { ...process.env, ...isolatedEnv, PATH: explicitShim.pathEnv, GITLAB_HOST: 'https://code.corp.example' },
       });
       expect(byEnv.status, byEnv.stderr).toBe(0);
       expect(byEnv.stdout).toContain('TITLE: Self-hosted');
       expect(explicitShim.ghCalls()).toEqual([]);
 
-      // Custom domain without --host or env var falls back to glab repo view probe ONLY when host + path match origin
-      const wrongProbeShim = createGlabShim(path.join(tmp, 'wrong-probe-bin'), {
-        repo: { path_with_namespace: 'other/repo', web_url: 'https://other.corp.example/other/repo' },
-        issues: { '5': { iid: 5, title: 'Wrong Host', description: 'ok', Notes: [] } },
+      // Local GLAB_CONFIG_DIR/config.yml identifies custom GitLab domain with zero gh/probe calls
+      const glabCfgDir = path.join(tmp, 'glab-cfg');
+      fs.mkdirSync(glabCfgDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(glabCfgDir, 'config.yml'),
+        'git_protocol: https\nhosts:\n  code.corp.example:\n    api_host: code.corp.example\n',
+      );
+      const cfgGlabShim = createGlabShim(path.join(tmp, 'cfg-glab-bin'), {
+        issues: { '5': { iid: 5, title: 'Local Glab Config', description: 'ok', Notes: [] } },
       });
-      const wrongProbe = spawnSync(GUARD, ['issue', '5'], {
+      const byGlabCfg = spawnSync(GUARD, ['issue', '5'], {
         cwd: repoDir,
         encoding: 'utf-8',
         timeout: 30000,
-        env: { ...process.env, PATH: wrongProbeShim.pathEnv, GH_HOST: '', GITLAB_HOST: '' },
+        env: { ...process.env, ...isolatedEnv, GLAB_CONFIG_DIR: glabCfgDir, PATH: cfgGlabShim.pathEnv },
       });
-      expect(wrongProbe.status).not.toBe(0);
-      expect(wrongProbe.stderr).toContain('cannot tell whether code.corp.example is GitHub or GitLab');
-      expect(wrongProbe.stdout).not.toContain(TRACKER_ENVELOPE_BEGIN);
+      expect(byGlabCfg.status, byGlabCfg.stderr).toBe(0);
+      expect(byGlabCfg.stdout).toContain('TITLE: Local Glab Config');
+      expect(cfgGlabShim.ghCalls()).toEqual([]);
+      expect(cfgGlabShim.glabCalls()).toEqual([['issue', 'view', '5', '--comments', '--output', 'json']]);
 
-      const probeShim = createGlabShim(path.join(tmp, 'probe-bin'), {
-        repo: { path_with_namespace: 'team/app', web_url: 'https://code.corp.example/team/app' },
-        issues: { '5': { iid: 5, title: 'Probed GitLab', description: 'ok', Notes: [] } },
-      });
-      const byProbe = spawnSync(GUARD, ['issue', '5'], {
+      // Local GH_CONFIG_DIR/hosts.yml identifies custom GitHub Enterprise domain with zero glab/probe calls
+      const ghCfgDir = path.join(tmp, 'gh-cfg');
+      fs.mkdirSync(ghCfgDir, { recursive: true });
+      fs.writeFileSync(path.join(ghCfgDir, 'hosts.yml'), 'code.corp.example:\n  git_protocol: https\n  user: alice\n');
+      const gheShim = makeGhShimPath('json', JSON.stringify({ title: 'Local GHE Config', body: 'ok', comments: [] }));
+      const gheGlabSpy = installGlabSpy(gheShim.shimDir);
+      try {
+        const byGhCfg = spawnSync(GUARD, ['issue', '5'], {
+          cwd: repoDir,
+          encoding: 'utf-8',
+          timeout: 30000,
+          env: { ...process.env, ...isolatedEnv, GH_CONFIG_DIR: ghCfgDir, PATH: gheShim.pathEnv },
+        });
+        expect(byGhCfg.status, byGhCfg.stderr).toBe(0);
+        expect(byGhCfg.stdout).toContain('TITLE: Local GHE Config');
+        expect(gheGlabSpy.calls()).toEqual([]);
+      } finally {
+        fs.rmSync(gheShim.shimDir, { recursive: true, force: true });
+      }
+
+      // Ambiguous: present in BOTH gh and glab local configs -> fails closed with 0 gh and 0 glab calls
+      const bothSpyBin = path.join(tmp, 'both-cfg-spy');
+      const bothGh = installGhSpy(bothSpyBin);
+      const bothGlab = installGlabSpy(bothSpyBin);
+      const bothCfgRes = spawnSync(GUARD, ['issue', '5'], {
         cwd: repoDir,
         encoding: 'utf-8',
         timeout: 30000,
-        env: { ...process.env, PATH: probeShim.pathEnv, GH_HOST: '', GITLAB_HOST: '' },
+        env: {
+          ...process.env,
+          ...isolatedEnv,
+          GH_CONFIG_DIR: ghCfgDir,
+          GLAB_CONFIG_DIR: glabCfgDir,
+          PATH: `${bothSpyBin}${path.delimiter}${process.env.PATH ?? ''}`,
+        },
       });
-      expect(byProbe.status, byProbe.stderr).toBe(0);
-      expect(byProbe.stdout).toContain('TITLE: Probed GitLab');
+      expect(bothCfgRes.status).not.toBe(0);
+      expect(bothCfgRes.stderr).toContain('cannot tell whether code.corp.example is GitHub or GitLab');
+      expect(bothGh.calls()).toEqual([]);
+      expect(bothGlab.calls()).toEqual([]);
 
-      // Ambiguous hostname containing both "github" and "gitlab" fails closed when probes don't match
+      // Custom domain with non-default port and /scm/ GitLab group matches local glab config
+      expect(git(['remote', 'set-url', 'origin', 'https://code.corp.example:8443/scm/team/app.git']).status).toBe(0);
+      const portShim = createGlabShim(path.join(tmp, 'port-bin'), {
+        issues: { '5': { iid: 5, title: 'Port + SCM OK', description: 'ok', Notes: [] } },
+      });
+      const portRes = spawnSync(GUARD, ['issue', '5'], {
+        cwd: repoDir,
+        encoding: 'utf-8',
+        timeout: 30000,
+        env: { ...process.env, ...isolatedEnv, GLAB_CONFIG_DIR: glabCfgDir, PATH: portShim.pathEnv },
+      });
+      expect(portRes.status, portRes.stderr).toBe(0);
+      expect(portRes.stdout).toContain('TITLE: Port + SCM OK');
+      expect(portShim.ghCalls()).toEqual([]);
+
+      // Ambiguous hostname containing both "github" and "gitlab" fails closed with 0 CLI calls when unconfigured
       expect(git(['remote', 'set-url', 'origin', 'https://gitlab.github-corp.example/team/app.git']).status).toBe(0);
-      const ambigShim = createGlabShim(path.join(tmp, 'ambig-bin'), { repo: null });
+      const ambigSpyBin = path.join(tmp, 'ambig-spy');
+      const ambigGh = installGhSpy(ambigSpyBin);
+      const ambigGlab = installGlabSpy(ambigSpyBin);
       const ambigRes = spawnSync(GUARD, ['issue', '5'], {
         cwd: repoDir,
         encoding: 'utf-8',
         timeout: 30000,
-        env: { ...process.env, PATH: ambigShim.pathEnv, GH_HOST: '', GITLAB_HOST: '' },
+        env: { ...process.env, ...isolatedEnv, PATH: `${ambigSpyBin}${path.delimiter}${process.env.PATH ?? ''}` },
       });
       expect(ambigRes.status).not.toBe(0);
       expect(ambigRes.stderr).toContain('cannot tell whether gitlab.github-corp.example is GitHub or GitLab');
+      expect(ambigGh.calls()).toEqual([]);
+      expect(ambigGlab.calls()).toEqual([]);
 
-      // Custom domain with non-default port and /scm/ GitLab group preserves scheme, port, and /scm/ path in probe
-      expect(git(['remote', 'set-url', 'origin', 'https://code.corp.example:8443/scm/team/app.git']).status).toBe(0);
-      const wrongPortShim = createGlabShim(path.join(tmp, 'wrong-port-bin'), {
-        repo: { path_with_namespace: 'scm/team/app', web_url: 'https://code.corp.example/scm/team/app' },
-        issues: { '5': { iid: 5, title: 'Wrong Port', description: 'ok', Notes: [] } },
-      });
-      const wrongPortRes = spawnSync(GUARD, ['issue', '5'], {
-        cwd: repoDir,
-        encoding: 'utf-8',
-        timeout: 30000,
-        env: { ...process.env, PATH: wrongPortShim.pathEnv, GH_HOST: '', GITLAB_HOST: '' },
-      });
-      expect(wrongPortRes.status).not.toBe(0);
-      expect(wrongPortShim.glabCalls()).toContainEqual(['repo', 'view', 'https://code.corp.example:8443/scm/team/app', '--output', 'json']);
-
-      const rightPortShim = createGlabShim(path.join(tmp, 'right-port-bin'), {
-        repo: { path_with_namespace: 'scm/team/app', web_url: 'https://code.corp.example:8443/scm/team/app' },
-        issues: { '5': { iid: 5, title: 'Port + SCM OK', description: 'ok', Notes: [] } },
-      });
-      const rightPortRes = spawnSync(GUARD, ['issue', '5'], {
-        cwd: repoDir,
-        encoding: 'utf-8',
-        timeout: 30000,
-        env: { ...process.env, PATH: rightPortShim.pathEnv, GH_HOST: '', GITLAB_HOST: '' },
-      });
-      expect(rightPortRes.status, rightPortRes.stderr).toBe(0);
-      expect(rightPortRes.stdout).toContain('TITLE: Port + SCM OK');
-
-      // Bare SSH-config alias without 'github'/'gitlab' in alias name (e.g. git@work:team/app.git) resolves via gh probe when repoPath matches
+      // SSH alias resolution via local ssh -G: dotless alias -> custom GitLab config, 1-char alias -> gitlab.com, unresolved dotless alias -> fail closed
       expect(git(['remote', 'set-url', 'origin', 'git@work:team/app.git']).status).toBe(0);
-      const bareAliasBin = path.join(tmp, 'bare-alias-bin');
-      fs.mkdirSync(bareAliasBin, { recursive: true });
-      fs.writeFileSync(
-        path.join(bareAliasBin, 'gh'),
-        `#!/usr/bin/env bash
-if [[ "$1 $2" == "repo view" ]]; then
-  printf 'https://github.com/team/app\n'
-elif [[ "$1 $2" == "pr view" ]]; then
-  printf 'Bare SSH alias PR body\n'
-else
-  exit 1
-fi
-`,
-        { mode: 0o755 },
-      );
-      const bareAliasRes = spawnSync(GUARD, ['pr-body'], {
+      const aliasShim = createGlabShim(path.join(tmp, 'ssh-alias-bin'), {
+        issues: { '5': { iid: 5, title: 'SSH Alias GitLab', description: 'ok', Notes: [] } },
+      });
+      installSshAliasShim(aliasShim.dir, { work: 'code.corp.example', w: 'gitlab.com' });
+      const ghDefaultOnlyCfg = path.join(tmp, 'gh-default-only-cfg');
+      fs.mkdirSync(ghDefaultOnlyCfg, { recursive: true });
+      fs.writeFileSync(path.join(ghDefaultOnlyCfg, 'hosts.yml'), 'github.com:\n  git_protocol: https\n');
+
+      const aliasRes = spawnSync(GUARD, ['issue', '5'], {
         cwd: repoDir,
         encoding: 'utf-8',
         timeout: 30000,
-        env: { ...process.env, PATH: `${bareAliasBin}:${process.env.PATH ?? ''}`, GH_HOST: '', GITLAB_HOST: '' },
+        env: { ...process.env, ...isolatedEnv, GH_CONFIG_DIR: ghDefaultOnlyCfg, GLAB_CONFIG_DIR: glabCfgDir, PATH: aliasShim.pathEnv },
       });
-      expect(bareAliasRes.status, bareAliasRes.stderr).toBe(0);
-      expect(bareAliasRes.stdout).toContain('Bare SSH alias PR body');
+      expect(aliasRes.status, aliasRes.stderr).toBe(0);
+      expect(aliasRes.stdout).toContain('TITLE: SSH Alias GitLab');
+      expect(aliasShim.ghCalls()).toEqual([]);
+
+      // 1-char SSH alias (git@w:team/app.git) resolves through ssh -G to gitlab.com
+      expect(git(['remote', 'set-url', 'origin', 'git@w:team/app.git']).status).toBe(0);
+      const oneCharRes = spawnSync(GUARD, ['issue', '5'], {
+        cwd: repoDir,
+        encoding: 'utf-8',
+        timeout: 30000,
+        env: { ...process.env, ...isolatedEnv, PATH: aliasShim.pathEnv },
+      });
+      expect(oneCharRes.status, oneCharRes.stderr).toBe(0);
+      expect(oneCharRes.stdout).toContain('TITLE: SSH Alias GitLab');
+      expect(aliasShim.ghCalls()).toEqual([]);
+
+      // Unresolved dotless SSH alias never falls back to gh's github.com config (fails closed, 0 CLI calls)
+      expect(git(['remote', 'set-url', 'origin', 'git@unknownalias:team/app.git']).status).toBe(0);
+      const unresBin = path.join(tmp, 'unres-alias-bin');
+      const unresGh = installGhSpy(unresBin);
+      const unresGlab = installGlabSpy(unresBin);
+      installSshAliasShim(unresBin, {});
+      const unresRes = spawnSync(GUARD, ['pr-body'], {
+        cwd: repoDir,
+        encoding: 'utf-8',
+        timeout: 30000,
+        env: {
+          ...process.env,
+          ...isolatedEnv,
+          GH_CONFIG_DIR: ghDefaultOnlyCfg,
+          PATH: `${unresBin}${path.delimiter}${process.env.PATH ?? ''}`,
+        },
+      });
+      expect(unresRes.status).not.toBe(0);
+      expect(unresRes.stderr).toContain('cannot tell whether unknownalias is GitHub or GitLab');
+      expect(unresGh.calls()).toEqual([]);
+      expect(unresGlab.calls()).toEqual([]);
+
+      // git+ssh:// GitLab remote routes cleanly without invoking gh
+      expect(git(['remote', 'set-url', 'origin', 'git+ssh://git@gitlab.com/acme/sub/app.git']).status).toBe(0);
+      expect(detectGitHost(repoDir)).toMatchObject({ host: 'gitlab', hosted: true, hostname: 'gitlab.com', repoPath: 'acme/sub/app', isSsh: true });
 
       // GitLab repo whose path mentions "github" stays GitLab with 0 gh calls
       expect(git(['remote', 'set-url', 'origin', 'https://gitlab.com/acme/github-mirror.git']).status).toBe(0);
@@ -470,7 +569,7 @@ fi
         cwd: repoDir,
         encoding: 'utf-8',
         timeout: 30000,
-        env: { ...process.env, PATH: mirrorShim.pathEnv },
+        env: { ...process.env, ...isolatedEnv, PATH: mirrorShim.pathEnv },
       });
       expect(mirrorRes.status, mirrorRes.stderr).toBe(0);
       expect(mirrorRes.stdout).toContain('TITLE: Mirror GitLab');
@@ -480,7 +579,7 @@ fi
         cwd: repoDir,
         encoding: 'utf-8',
         timeout: 30000,
-        env: { ...process.env, PATH: explicitShim.pathEnv },
+        env: { ...process.env, ...isolatedEnv, PATH: explicitShim.pathEnv },
       });
       expect(badHost.status).not.toBe(0);
       expect(badHost.stderr).toContain('--host must be github or gitlab');

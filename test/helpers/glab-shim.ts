@@ -31,7 +31,7 @@ export interface GlabMrFixture {
   readonly work_in_progress?: boolean | string;
   readonly source_branch?: string;
   readonly state?: string | null;
-  readonly source_project_id?: number;
+  readonly source_project_id?: number | null;
   readonly target_project_id?: number;
   readonly Discussions?: readonly { readonly notes: readonly GlabNoteFixture[] }[];
 }
@@ -46,6 +46,7 @@ export interface GlabRepoFixture {
 
 export interface GlabShimConfig {
   readonly repo?: GlabRepoFixture | null;
+  readonly reposByTarget?: Readonly<Record<string, GlabRepoFixture | null>>;
   readonly issues?: Readonly<Record<string, GlabIssueFixture>>;
   readonly issuesByRepo?: Readonly<Record<string, Readonly<Record<string, GlabIssueFixture>>>>;
   readonly mrs?: readonly GlabMrFixture[];
@@ -116,4 +117,23 @@ export function installGlabSpy(dir: string): { calls(): string[][] } {
   fs.writeFileSync(glabBin, `#!/bin/sh\nexec node "${DISPATCH}" --spy "${logPath}" glab "$@"\n`, { mode: 0o755 });
   writeCmdWrapper(dir, 'glab', glabBin);
   return { calls: () => readCalls(logPath) };
+}
+
+export function installGhSpy(dir: string): { calls(): string[][] } {
+  fs.mkdirSync(dir, { recursive: true });
+  const logPath = path.join(dir, 'gh.calls.jsonl');
+  fs.rmSync(logPath, { force: true });
+  const ghBin = path.join(dir, 'gh');
+  fs.writeFileSync(ghBin, `#!/bin/sh\nexec node "${DISPATCH}" --spy "${logPath}" gh "$@"\n`, { mode: 0o755 });
+  writeCmdWrapper(dir, 'gh', ghBin);
+  return { calls: () => readCalls(logPath) };
+}
+
+export function installSshAliasShim(dir: string, aliases: Readonly<Record<string, string>>): void {
+  fs.mkdirSync(dir, { recursive: true });
+  const mapPath = path.join(dir, 'ssh-aliases.json');
+  fs.writeFileSync(mapPath, JSON.stringify(aliases));
+  const sshBin = path.join(dir, 'ssh');
+  fs.writeFileSync(sshBin, `#!/bin/sh\nexec node "${DISPATCH}" --ssh-alias "${mapPath}" "$@"\n`, { mode: 0o755 });
+  writeCmdWrapper(dir, 'ssh', sshBin);
 }

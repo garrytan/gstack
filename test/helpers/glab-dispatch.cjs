@@ -10,6 +10,16 @@ if (mode === '--spy') {
   process.stderr.write(name + ' spy: unexpected call ' + args.join(' ') + '\n');
   process.exit(99);
 }
+if (mode === '--ssh-alias') {
+  const mapPath = process.argv[3];
+  const args = process.argv.slice(4);
+  if (args[0] !== '-G') process.exit(2);
+  const host = args[1] === '--' ? args[2] : args[1];
+  const map = JSON.parse(fs.readFileSync(mapPath, 'utf8'));
+  const resolved = (host && Object.prototype.hasOwnProperty.call(map, host)) ? map[host] : (host || '');
+  process.stdout.write('hostname ' + resolved + '\n');
+  process.exit(0);
+}
 
 const configPath = process.argv[2];
 const logPath = process.argv[3];
@@ -164,18 +174,21 @@ if (sub === 'repo view') {
     if (target !== null) fail(2, 'Error: accepts at most 1 arg(s)');
     target = a;
   }
-  void target;
   if (cfg.fail && cfg.fail[sub]) fail(1, cfg.fail[sub]);
   if (cfg.rawOutput && Object.prototype.hasOwnProperty.call(cfg.rawOutput, sub)) {
     process.stdout.write(cfg.rawOutput[sub]);
     process.exit(0);
   }
-  if (!cfg.repo) fail(1, 'ERROR: could not find repository');
+  const lookupKey = target || process.env.GITLAB_REPO || '';
+  const repo = (lookupKey && cfg.reposByTarget && Object.prototype.hasOwnProperty.call(cfg.reposByTarget, lookupKey))
+    ? cfg.reposByTarget[lookupKey]
+    : cfg.repo;
+  if (!repo) fail(1, 'ERROR: could not find repository');
   if (output !== 'json') {
-    process.stdout.write((cfg.repo.path_with_namespace || '') + '\n');
+    process.stdout.write((repo.path_with_namespace || '') + '\n');
     process.exit(0);
   }
-  process.stdout.write(JSON.stringify(cfg.repo) + '\n');
+  process.stdout.write(JSON.stringify(repo) + '\n');
   process.exit(0);
 }
 

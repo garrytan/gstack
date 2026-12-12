@@ -176,7 +176,7 @@ function main(argv: string[]): number {
   const hasQualifiedMention = named.some(m => m.repo?.includes('/'));
   const needRepo = host === 'gitlab'
     ? hasQualifiedMention
-    : runs.length > 0 || explicit.length > 0 || hasQualifiedMention || (autoLinks && named.some(m => m.intent === 'fixes'));
+    : runs.length > 0 || explicit.length > 0 || hasQualifiedMention || (autoLinks && named.some(m => m.intent === 'fixes' && (!m.githubOnly || host === 'github')));
   let repo: string | undefined = explicitRepo;
   if (!repo && needRepo) {
     if (host === 'github') {
@@ -211,7 +211,7 @@ function main(argv: string[]): number {
   } else if (explicitRepo && runs.length) {
     reportUnknown(`flake issues naming run ${runs[0]}`);
   }
-  const links = resolveLinks(mentions, explicit, readable, flakes);
+  const links = resolveLinks(mentions, explicit, readable, flakes, [], host);
   let found: { closing: Map<number, ClosingPr[]>; viewer: string } | undefined;
   if (autoLinks && links.fixes.length) {
     if (host === 'github') {
@@ -243,8 +243,10 @@ function main(argv: string[]): number {
   else {
     process.stdout.write(lines.length ? lines.join('\n') + '\n' : 'ISSUE_LINKS: none\n');
     for (const m of mentions) {
-      const promote = candidates.some(c => c.issue === m.issue) && m.intent === 'refs' && !m.repo ? ` (promote: fix #${m.issue})` : '';
-      process.stderr.write(`  ${m.intent === 'fixes' ? 'closure' : 'reference'} ${m.repo ? `${m.repo}#` : '#'}${m.issue} ← ${m.source}${promote}\n`);
+      const ghCross = Boolean(m.githubOnly && host !== 'github');
+      const promote = candidates.some(c => c.issue === m.issue) && m.intent === 'refs' && !m.repo && !m.githubOnly ? ` (promote: fix #${m.issue})` : '';
+      const label = m.repo ? `${m.repo}#${m.issue}` : ghCross ? `GH-${m.issue}` : `#${m.issue}`;
+      process.stderr.write(`  ${m.intent === 'fixes' && !ghCross ? 'closure' : 'reference'} ${label} ← ${m.source}${promote}\n`);
     }
     if (author && author.source !== 'gh viewer') process.stderr.write(`  Related excludes @${author.login} (${author.source})\n`);
     for (const line of lineSources(links)) process.stderr.write(`  ${line}\n`);

@@ -1,16 +1,20 @@
 /**
- * git-host — detect whether a repository's origin remote is GitHub or GitLab.
+ * git-host — purely local, zero-network detection of whether a repository's
+ * origin remote is GitHub or GitLab.
  *
  * Reads the configured remote.origin.url (before any url.<base>.insteadOf rewrite)
  * through a raw remote parser that preserves HTTP(S) scheme, non-default ports,
  * and exact GitLab namespace segments (such as /scm/ groups) while distinguishing
- * SSH/SCP remotes (including userless SCP and SSH-config aliases) from HTTP(S)
- * endpoints. Hostname matching never false-positives on repo path segments
- * (github.com/org/gitlab-tools stays github, gitlab.com/org/github-mirror stays
- * gitlab), ambiguous hostnames containing both fall through to verified probes,
- * and fallback CLI probes are accepted only when the returned project matches
- * origin's hostname, HTTP(S) port, and repository path.
+ * SSH/SCP remotes (including git+ssh://, ssh+git://, userless SCP, and SSH-config
+ * aliases) from HTTP(S) endpoints. Detection runs strictly offline in order:
+ * explicit --host -> origin hostname (and local ssh -G alias resolution) ->
+ * GH_HOST/GITLAB_HOST env vars -> local gh/glab CLI host config files, failing
+ * closed (host: null) on unrecognized or ambiguous hosts without ever invoking
+ * gh or glab network probes.
  */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { spawnSync } from './spawn-sync';
 
 export type GitHost = 'github' | 'gitlab';
@@ -29,6 +33,8 @@ export interface DetectedGitHost {
   host: GitHost | null;
   hosted: boolean;
   hostname?: string;
+  /** Resolved HostName from local `ssh -G` when an SSH alias differs from the remote hostname. */
+  sshHost?: string;
   port?: string;
   repoPath?: string;
   httpTarget?: string;
@@ -68,7 +74,7 @@ export function parseRemoteUrl(raw: string): ParsedRemote {
       return { hosted: false };
     }
   }
-  if (/^(?:ssh|git):\/\//i.test(trimmed)) {
+  if (/^(?:ssh|git|git\+ssh|ssh\+git):\/\//i.test(trimmed)) {
     try {
       const u = new URL(trimmed);
       const hostname = u.hostname.toLowerCase();
@@ -80,11 +86,12 @@ export function parseRemoteUrl(raw: string): ParsedRemote {
     }
   }
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return { hosted: false };
-  const scp = trimmed.match(/^(?:[^@/\s]+@)?([^:/\\\s]+):(.+)$/);
+  const scp = trimmed.match(/^(?:([^@/\s]+)@)?([^:/\\\s]+):(.+)$/);
   if (scp) {
-    const host = scp[1]!.toLowerCase();
-    const rawPath = scp[2]!;
-    if (host.length < 2 || host.startsWith('-') || rawPath.includes('\\')) return { hosted: false };
+    const user = scp[1];
+    const host = scp[2]!.toLowerCase();
+    const rawPath = scp[3]!;
+    if ((!user && host.length < 2) || host.startsWith('-') || rawPath.includes('\\')) return { hosted: false };
     const repoPath = cleanRepoPath(rawPath);
     if (!repoPath) return { hosted: false };
     return { hosted: true, hostname: host, repoPath, isSsh: true };
@@ -125,19 +132,14 @@ function normalizeHostEnv(raw: string | undefined): string | undefined {
   return host || undefined;
 }
 
-function runQuiet(cmd: string, args: string[], cwd: string, stripRepoEnv = false): { ok: boolean; out: string } {
-  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
-  if (stripRepoEnv) {
-    delete env.GH_REPO;
-    delete env.GITLAB_REPO;
-  }
+function runQuiet(cmd: string, args: string[], cwd: string): { ok: boolean; out: string } {
   const r = spawnSync(cmd, args, {
     cwd,
     encoding: 'utf8',
     timeout: 15_000,
     maxBuffer: 4 * 1024 * 1024,
     windowsHide: true,
-    env,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
   });
   return { ok: r.status === 0, out: (r.stdout ?? '').trim() };
 }
@@ -151,32 +153,110 @@ function resolveSshAlias(hostname: string, cwd: string): string | undefined {
   return resolved && resolved !== hostname.toLowerCase() ? resolved : undefined;
 }
 
-function matchesOrigin(
-  probed: ParsedRemote | undefined,
-  probedPath: string | undefined,
-  origin: ParsedRemote,
-  sshAliasHost?: string,
-): boolean {
-  if (!probed?.hosted || !probed.hostname || !origin.hostname) return false;
-  if (!probedPath) return false;
-  if (origin.repoPath && probedPath.toLowerCase() !== origin.repoPath.toLowerCase()) return false;
-  const probedHost = probed.hostname.toLowerCase();
-  const originHost = origin.hostname.toLowerCase();
-  const hostMatches = probedHost === originHost
-    || (Boolean(origin.isSsh) && Boolean(sshAliasHost) && probedHost === sshAliasHost!.toLowerCase())
-    || (Boolean(origin.isSsh) && !originHost.includes('.'));
-  if (!hostMatches) return false;
-  if (origin.httpTarget && probed.httpTarget && (probed.port ?? '') !== (origin.port ?? '')) return false;
-  return true;
+const YAML_HOST_KEY = /^(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9._:[\]-]+))\s*:\s*(?:\{.*\}\s*)?(?:#.*)?$/;
+
+function readFileSafe(filePath: string): string | undefined {
+  try {
+    return fs.readFileSync(filePath, 'utf8');
+  } catch {
+    return undefined;
+  }
+}
+
+function parseGhHostsYaml(content: string): Set<string> {
+  const hosts = new Set<string>();
+  for (const line of content.split(/\r?\n/)) {
+    if (!line || /^\s/.test(line) || line.startsWith('#') || line.startsWith('---') || line.startsWith('...')) continue;
+    const m = line.match(YAML_HOST_KEY);
+    const raw = m?.[1] ?? m?.[2] ?? m?.[3];
+    const normalized = normalizeHostEnv(raw);
+    if (normalized) hosts.add(normalized);
+  }
+  return hosts;
+}
+
+function parseGlabConfigYaml(content: string): Set<string> {
+  const hosts = new Set<string>();
+  let inHosts = false;
+  let hostsChildIndent: number | null = null;
+  for (const line of content.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const indent = line.length - line.trimStart().length;
+    if (indent === 0) {
+      if (/^hosts\s*:\s*(?:#.*)?$/.test(line)) {
+        inHosts = true;
+        hostsChildIndent = null;
+        continue;
+      }
+      inHosts = false;
+      hostsChildIndent = null;
+      const topHost = line.match(/^host\s*:\s*(?:"([^"]*)"|'([^']*)'|([^\s#]+))\s*(?:#.*)?$/);
+      const raw = topHost?.[1] ?? topHost?.[2] ?? topHost?.[3];
+      const normalized = normalizeHostEnv(raw);
+      if (normalized) hosts.add(normalized);
+      continue;
+    }
+    if (!inHosts) continue;
+    if (hostsChildIndent === null) hostsChildIndent = indent;
+    if (indent !== hostsChildIndent) continue;
+    const m = trimmed.match(YAML_HOST_KEY);
+    const raw = m?.[1] ?? m?.[2] ?? m?.[3];
+    const normalized = normalizeHostEnv(raw);
+    if (normalized) hosts.add(normalized);
+  }
+  return hosts;
+}
+
+function ghConfigPaths(): string[] {
+  const ghDir = process.env.GH_CONFIG_DIR?.trim();
+  if (ghDir) return [path.join(ghDir, 'hosts.yml')];
+  const xdg = process.env.XDG_CONFIG_HOME?.trim();
+  if (xdg) return [path.join(xdg, 'gh', 'hosts.yml')];
+  const homePath = path.join(os.homedir(), '.config', 'gh', 'hosts.yml');
+  if (process.platform === 'win32' && process.env.APPDATA?.trim()) {
+    return [path.join(process.env.APPDATA.trim(), 'GitHub CLI', 'hosts.yml'), homePath];
+  }
+  return [homePath];
+}
+
+function glabConfigPaths(): string[] {
+  const glabDir = process.env.GLAB_CONFIG_DIR?.trim();
+  if (glabDir) return [path.join(glabDir, 'config.yml')];
+  const xdg = process.env.XDG_CONFIG_HOME?.trim();
+  if (xdg) return [path.join(xdg, 'glab-cli', 'config.yml')];
+  const homePath = path.join(os.homedir(), '.config', 'glab-cli', 'config.yml');
+  if (process.platform === 'win32' && process.env.APPDATA?.trim()) {
+    return [path.join(process.env.APPDATA.trim(), 'glab-cli', 'config.yml'), homePath];
+  }
+  if (process.platform === 'darwin') {
+    return [homePath, path.join(os.homedir(), 'Library', 'Application Support', 'glab-cli', 'config.yml')];
+  }
+  return [homePath];
+}
+
+function readLocalHosts(paths: string[], parser: (content: string) => Set<string>): Set<string> {
+  const out = new Set<string>();
+  for (const p of paths) {
+    const raw = readFileSafe(p);
+    if (!raw) continue;
+    for (const h of parser(raw)) out.add(h);
+  }
+  return out;
 }
 
 export function detectGitHost(cwd: string, explicitHost?: string): DetectedGitHost {
   const urlRes = runQuiet('git', ['config', '--get', 'remote.origin.url'], cwd);
   const url = urlRes.ok ? urlRes.out : '';
   const parsed = url ? parseRemoteUrl(url) : { hosted: false };
+  const sshAliasHost = parsed.hosted && parsed.isSsh && parsed.hostname
+    && parsed.hostname !== 'github.com' && parsed.hostname !== 'gitlab.com'
+    ? resolveSshAlias(parsed.hostname, cwd)
+    : undefined;
   const base: Omit<DetectedGitHost, 'host'> = {
     hosted: parsed.hosted,
     hostname: parsed.hostname,
+    ...(sshAliasHost ? { sshHost: sshAliasHost } : {}),
     port: parsed.port,
     repoPath: parsed.repoPath,
     httpTarget: parsed.httpTarget,
@@ -193,7 +273,6 @@ export function detectGitHost(cwd: string, explicitHost?: string): DetectedGitHo
     if (hasGh && !hasGl) return { host: 'github', ...base };
     if (hasGl && !hasGh) return { host: 'gitlab', ...base };
 
-    const sshAliasHost = parsed.isSsh ? resolveSshAlias(hostname, cwd) : undefined;
     if (sshAliasHost) {
       const aliasGh = sshAliasHost.includes('github');
       const aliasGl = sshAliasHost.includes('gitlab');
@@ -201,41 +280,22 @@ export function detectGitHost(cwd: string, explicitHost?: string): DetectedGitHo
       if (aliasGl && !aliasGh) return { host: 'gitlab', ...base, hostname: sshAliasHost };
     }
 
-    const candidateHosts = new Set([hostname, ...(sshAliasHost ? [sshAliasHost] : [])]);
+    const candidates = sshAliasHost ? [sshAliasHost, hostname] : [hostname];
+    const candidateSet = new Set(candidates);
     const ghEnvHost = normalizeHostEnv(process.env.GH_HOST);
     const glabEnvHost = normalizeHostEnv(process.env.GITLAB_HOST);
-    const matchesGlabEnv = Boolean(glabEnvHost && candidateHosts.has(glabEnvHost));
-    const matchesGhEnv = Boolean(ghEnvHost && candidateHosts.has(ghEnvHost));
-    if (matchesGlabEnv && !matchesGhEnv) {
-      return { host: 'gitlab', ...base, hostname: glabEnvHost };
-    }
-    if (matchesGhEnv && !matchesGlabEnv) {
-      return { host: 'github', ...base, hostname: ghEnvHost };
-    }
+    const matchesGlabEnv = Boolean(glabEnvHost && candidateSet.has(glabEnvHost));
+    const matchesGhEnv = Boolean(ghEnvHost && candidateSet.has(ghEnvHost));
+    if (matchesGlabEnv && matchesGhEnv) return { host: null, ...base };
+    if (matchesGlabEnv) return { host: 'gitlab', ...base, hostname: glabEnvHost };
+    if (matchesGhEnv) return { host: 'github', ...base, hostname: ghEnvHost };
 
-    const ghTarget = parsed.httpTarget && !parsed.port && parsed.repoPath ? `${hostname}/${parsed.repoPath}` : undefined;
-    const ghProbe = runQuiet('gh', ['repo', 'view', ...(ghTarget ? [ghTarget] : []), '--json', 'url', '--jq', '.url'], cwd, true);
-    if (ghProbe.ok && ghProbe.out) {
-      const probed = parseRemoteUrl(ghProbe.out);
-      if (matchesOrigin(probed, probed.repoPath, parsed, sshAliasHost)) {
-        return { host: 'github', ...base, hostname: probed.hostname, repoPath: probed.repoPath };
-      }
-    }
-
-    const glabProbe = runQuiet('glab', ['repo', 'view', ...(parsed.httpTarget ? [parsed.httpTarget] : []), '--output', 'json'], cwd, true);
-    if (glabProbe.ok && glabProbe.out) {
-      try {
-        const j = JSON.parse(glabProbe.out) as { web_url?: unknown; path_with_namespace?: unknown };
-        const webUrl = typeof j.web_url === 'string' ? j.web_url : '';
-        const probed = webUrl ? parseRemoteUrl(webUrl) : undefined;
-        const pwn = typeof j.path_with_namespace === 'string' && j.path_with_namespace ? j.path_with_namespace : undefined;
-        if (matchesOrigin(probed, pwn ?? probed?.repoPath, parsed, sshAliasHost)) {
-          return { host: 'gitlab', ...base, hostname: probed?.hostname, repoPath: pwn ?? probed?.repoPath };
-        }
-      } catch {
-        // non-JSON glab output is not a valid GitLab identification
-      }
-    }
+    const ghConfigHosts = readLocalHosts(ghConfigPaths(), parseGhHostsYaml);
+    const glabConfigHosts = readLocalHosts(glabConfigPaths(), parseGlabConfigYaml);
+    const ghMatched = candidates.find(h => ghConfigHosts.has(h));
+    const glabMatched = candidates.find(h => glabConfigHosts.has(h));
+    if (glabMatched && !ghMatched) return { host: 'gitlab', ...base, hostname: glabMatched };
+    if (ghMatched && !glabMatched) return { host: 'github', ...base, hostname: ghMatched };
 
     return { host: null, ...base };
   }

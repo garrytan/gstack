@@ -447,22 +447,67 @@ describe('gstack-issue-links: GitLab host routing and strict glab contract', () 
     const customRepo = fixture();
     setOrigin(customRepo, 'https://code.corp.example/team/app.git');
     commit(customRepo, { 'lib/util.js': 'exports.add = (a, b) => a + b + 0;\n' }, 'fix\n\nFixes #5\n');
+    const emptyGhCfg = path.join(customRepo.root, 'empty-gh-cfg');
+    const emptyGlabCfg = path.join(customRepo.root, 'empty-glab-cfg');
+    fs.mkdirSync(emptyGhCfg, { recursive: true });
+    fs.mkdirSync(emptyGlabCfg, { recursive: true });
+    const isolated = { GH_HOST: '', GITLAB_HOST: '', GH_CONFIG_DIR: emptyGhCfg, GLAB_CONFIG_DIR: emptyGlabCfg };
     const customShim = createGlabShim(path.join(customRepo.root, 'glab-custom'), {
       repo: null,
       issues: { '5': { iid: 5, title: 'Custom', description: 'ok', Notes: [] } },
     });
-    const byFlag = runBin(customRepo, 'gstack-issue-links', ['--base', 'main', '--host', 'gitlab', '--no-auto-links', '--json'], { PATH: customShim.pathEnv, GH_HOST: '', GITLAB_HOST: '' });
+    const byFlag = runBin(customRepo, 'gstack-issue-links', ['--base', 'main', '--host', 'gitlab', '--no-auto-links', '--json'], { PATH: customShim.pathEnv, ...isolated });
     expect(byFlag.status, byFlag.err).toBe(EXIT.ok);
     expect(JSON.parse(byFlag.out)).toMatchObject({ fixes: [5], unavailable: [], lines: ['Fixes #5'] });
     expect(customShim.ghCalls()).toEqual([]);
 
-    const unknown = runBin(customRepo, 'gstack-issue-links', ['--base', 'main', '--no-auto-links', '--json'], { PATH: customShim.pathEnv, GH_HOST: '', GITLAB_HOST: '' });
+    const unknown = runBin(customRepo, 'gstack-issue-links', ['--base', 'main', '--no-auto-links', '--json'], { PATH: customShim.pathEnv, ...isolated });
     expect(unknown.status).toBe(EXIT.fail);
     expect(JSON.parse(unknown.out)).toMatchObject({ fixes: [], refs: [5], unreadable: [5] });
     expect(JSON.parse(unknown.out).unavailable[0]).toContain('cannot tell whether code.corp.example is GitHub or GitLab');
 
-    const badHost = runBin(customRepo, 'gstack-issue-links', ['--base', 'main', '--host', 'bitbucket'], { PATH: customShim.pathEnv });
+    const badHost = runBin(customRepo, 'gstack-issue-links', ['--base', 'main', '--host', 'bitbucket'], { PATH: customShim.pathEnv, ...isolated });
     expect(badHost.status).toBe(EXIT.usage);
     expect(badHost.err).toContain('--host must be github or gitlab');
+  });
+
+  // Value: protects=GH-N closure trailers preserve their GitHub qualifier so a GitLab repo never emits Fixes #N or probes/closes an unrelated GitLab issue;
+  //   fails_when=Resolves GH-18 drops its GH- prefix and becomes Fixes #18 on GitLab;
+  //   seam=lib/issue-links.ts mentionsIn/resolveLinks, bin/gstack-issue-links
+  test('preserves GH- qualifier so Resolves GH-18 closes on GitHub but stays Refs GH-18 on GitLab', () => {
+    const parsed = mentionsIn('Resolves GH-18\nFixes #27\n');
+    expect(parsed.map(m => [m.issue, m.githubOnly ?? false, m.intent])).toEqual([
+      [18, true, 'fixes'],
+      [27, false, 'fixes'],
+    ]);
+    const ghProbed: number[] = [];
+    const ghLinks = resolveLinks(parsed, [], n => { ghProbed.push(n); return true; }, [], [], 'github');
+    expect(ghProbed).toEqual([18, 27]);
+    expect(renderIssueLines(ghLinks)).toEqual(['Fixes #18', 'Fixes #27']);
+
+    const glProbed: number[] = [];
+    const glLinks = resolveLinks(parsed, [], n => { glProbed.push(n); return true; }, [], [], 'gitlab');
+    expect(glProbed).toEqual([27]);
+    expect(glLinks).toEqual({ fixes: [27], refs: [], flakes: [], cross: ['GH-18'], unreadable: [] });
+    expect(renderIssueLines(glLinks)).toEqual(['Fixes #27', 'Refs GH-18']);
+
+    // CLI check on GitLab: even when GitLab issue #18 exists, Resolves GH-18 never closes #18 or calls glab/gh
+    const glRepo = fixture();
+    setOrigin(glRepo, 'https://gitlab.com/acme/sub/app.git');
+    commit(glRepo, { 'lib/util.js': 'exports.add = (a, b) => a + b + 3;\n' }, 'port fix\n\nResolves GH-18\n');
+    const glShim = createGlabShim(path.join(glRepo.root, 'glab-gh-prefix'), {
+      issues: { '18': { iid: 18, title: 'Unrelated GitLab #18', description: 'do not close', Notes: [] } },
+    });
+    const res = runBin(glRepo, 'gstack-issue-links', ['--base', 'main', '--no-auto-links', '--json'], { PATH: glShim.pathEnv });
+    expect(res.status, res.err).toBe(EXIT.ok);
+    expect(JSON.parse(res.out)).toMatchObject({ fixes: [], refs: [], unreadable: [], cross: ['GH-18'], lines: ['Refs GH-18'] });
+    expect(glShim.ghCalls()).toEqual([]);
+    expect(glShim.glabCalls()).toEqual([]);
+
+    const textRes = runBin(glRepo, 'gstack-issue-links', ['--base', 'main', '--no-auto-links'], { PATH: glShim.pathEnv });
+    expect(textRes.status, textRes.err).toBe(EXIT.ok);
+    expect(textRes.out.trim()).toBe('Refs GH-18');
+    expect(textRes.err).toContain('reference GH-18');
+    expect(textRes.err).not.toContain('closure #18');
   });
 });

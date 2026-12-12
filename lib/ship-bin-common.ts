@@ -44,8 +44,10 @@ export function gh(cwd: string, args: string[], timeout = 60_000): Run {
   return done(ghSpawnSync(args, { cwd, encoding: 'utf8', timeout, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }));
 }
 /** glab with argv, never a shell, so a branch name cannot change what runs. */
-export function glab(cwd: string, args: string[], timeout = 60_000): Run {
-  return done(spawnSync('glab', args, { cwd, encoding: 'utf8', timeout, maxBuffer: 64 * 1024 * 1024, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }));
+export function glab(cwd: string, args: string[], timeout = 60_000, stripRepoEnv = false): Run {
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  if (stripRepoEnv) delete env.GITLAB_REPO;
+  return done(spawnSync('glab', args, { cwd, encoding: 'utf8', timeout, maxBuffer: 64 * 1024 * 1024, windowsHide: true, env }));
 }
 
 export type OpenBodyResult =
@@ -86,17 +88,37 @@ function parseGlabOpenMrs(raw: string): { ok: true; mrs: Array<Record<string, un
   return { ok: true, mrs, rawCount: parsed.length };
 }
 
-/** Narrow cross-project fork MRs to origin's own project id when `source_project_id !== target_project_id` appears. */
+function isIpLiteral(host: string): boolean {
+  return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.includes(':');
+}
+
+function glabOriginTarget(detected: DetectedGitHost): string | undefined {
+  if (detected.httpTarget) return detected.httpTarget;
+  if (!detected.repoPath) return undefined;
+  const rawHost = detected.hostname;
+  const sshHost = detected.sshHost;
+  const useSshHost = Boolean(
+    sshHost && sshHost.includes('.') && !isIpLiteral(sshHost)
+    && (!rawHost?.includes('.') || !/^(?:alt)?ssh\./i.test(sshHost)),
+  );
+  const targetHost = useSshHost ? sshHost : rawHost;
+  if (targetHost && targetHost.includes('.')) return `https://${targetHost}/${detected.repoPath}`;
+  return detected.repoPath;
+}
+
+/** Narrow MRs to origin's own project id whenever `source_project_id` is reported. */
 function filterGlabOriginMrs(
   cwd: string,
   detected: DetectedGitHost,
   mrs: Array<Record<string, unknown> & { _iid: string }>,
 ): { ok: true; mrs: Array<Record<string, unknown> & { _iid: string }> } | { ok: false; error: string } {
-  const hasForkMix = mrs.some(
-    r => typeof r.source_project_id === 'number' && typeof r.target_project_id === 'number' && r.source_project_id !== r.target_project_id,
-  );
-  if (!hasForkMix) return { ok: true, mrs };
-  const rv = glab(cwd, ['repo', 'view', ...(detected.httpTarget ? [detected.httpTarget] : []), '--output', 'json']);
+  const hasSourceProjectId = mrs.some(r => r.source_project_id !== undefined);
+  if (!hasSourceProjectId) return { ok: true, mrs };
+  if (mrs.some(r => r.source_project_id !== undefined && r.source_project_id !== null && (typeof r.source_project_id !== 'number' || !Number.isInteger(r.source_project_id) || r.source_project_id <= 0))) {
+    return { ok: false, error: 'glab mr list returned invalid source_project_id' };
+  }
+  const originTarget = glabOriginTarget(detected);
+  const rv = glab(cwd, ['repo', 'view', ...(originTarget ? [originTarget] : []), '--output', 'json'], 60_000, true);
   if (rv.status !== 0) return { ok: false, error: `glab repo view failed while disambiguating fork MRs: ${firstLine(rv.stderr)}` };
   let proj: { id?: unknown; path_with_namespace?: unknown; web_url?: unknown };
   try { proj = JSON.parse(rv.stdout) as { id?: unknown; path_with_namespace?: unknown; web_url?: unknown }; } catch { return { ok: false, error: 'glab repo view returned invalid JSON while disambiguating fork MRs' }; }
@@ -108,7 +130,7 @@ function filterGlabOriginMrs(
   if (detected.repoPath && (!projPath || projPath.toLowerCase() !== detected.repoPath.toLowerCase())) {
     return { ok: false, error: 'glab repo view did not resolve origin project while disambiguating fork MRs' };
   }
-  return { ok: true, mrs: mrs.filter(r => typeof r.source_project_id !== 'number' || r.source_project_id === proj.id) };
+  return { ok: true, mrs: mrs.filter(r => r.source_project_id === undefined || r.source_project_id === proj.id) };
 }
 
 /** Open PR/MR body for `branch`, routed by detected git host (`gh pr list` on GitHub, `glab mr list` on GitLab). */
