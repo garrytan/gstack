@@ -17,7 +17,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ShipReceipt } from './headless-artifacts';
 import { cmpVersion, parseVersion } from './version-source';
-import { sanitizeSlug, slugFromEnvironment } from './bin-context';
+import { gitCommonDir, sanitizeSlug, slugFromEnvironment } from './bin-context';
 import { dispositionedOn, gateKey, readGateDispositions, ruledOn, showDispositioned } from './gate-dispositions';
 import { prOutsideDiffChecker, reviewFreshness, rulingGap, withCollectedFindings } from './review-evidence';
 import { readRuledNotes } from './ruled-notes';
@@ -385,28 +385,64 @@ export function findCurrentFullReviewRow(
   return { row: null, reason: 'CURRENT review row only covered a narrowed range_base with no earlier verified whole-PR pass from the merge base' };
 }
 
-/** Fast branch resolution matching bin/gstack-slug (reads .git/HEAD directly when possible; keeps HEAD on detached). */
-function resolveBranchLikeSlug(repoRoot: string): string {
+/** Resolve local git dir for repoRoot without spawning git (mirrors bin/gstack-slug). */
+function resolveLocalGitDir(repoRoot: string): string {
   try {
     const dotGit = path.join(repoRoot, '.git');
-    let gitDir = dotGit;
     const st = fs.statSync(dotGit);
+    if (st.isDirectory()) return dotGit;
     if (st.isFile()) {
       const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, 'utf8'));
-      if (m) gitDir = path.resolve(repoRoot, m[1]!.trim());
+      if (m) return path.resolve(repoRoot, m[1]!.trim());
     }
-    const headFile = path.join(gitDir, 'HEAD');
-    if (fs.existsSync(headFile)) {
-      const raw = fs.readFileSync(headFile, 'utf8').trim();
-      if (raw.startsWith('ref: refs/heads/')) return raw.slice('ref: refs/heads/'.length).trim();
-      if (raw.startsWith('ref: ')) return raw.slice('ref: '.length).trim();
-      if (/^[0-9a-f]{40,64}$/i.test(raw)) return 'HEAD';
-    }
-  } catch { /* fallback to git */ }
-  const sym = spawnSync('git', ['symbolic-ref', '--quiet', '--short', 'HEAD'], { cwd: repoRoot, encoding: 'utf8', timeout: 15_000 });
-  if (sym.status === 0 && (sym.stdout ?? '').trim()) return (sym.stdout ?? '').trim();
-  const h = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'HEAD'], { cwd: repoRoot, encoding: 'utf8', timeout: 15_000 });
-  return h.status === 0 && (h.stdout ?? '').trim() ? 'HEAD' : 'unknown';
+  } catch { /* unreadable */ }
+  return '';
+}
+
+/**
+ * Exact branch resolution matching bin/gstack-slug:701-726:
+ * - skips file fast path when GIT_DIR or GIT_WORK_TREE is set;
+ * - treats reftable sentinel "ref: refs/heads/.invalid" as unresolved;
+ * - uses loose refs/heads/<name> fast path only when no tag/remote/other ref collides
+ *   (including in packed-refs), else falls back to `git rev-parse --abbrev-ref HEAD`
+ *   so collisions resolve to heads/<name> -> heads-<name> identically to bin/gstack-slug.
+ */
+export function resolveBranchLikeSlug(repoRoot: string): string {
+  if (!process.env.GIT_DIR && !process.env.GIT_WORK_TREE) {
+    try {
+      const localDir = resolveLocalGitDir(repoRoot);
+      const commonDir = localDir ? gitCommonDir(repoRoot) : '';
+      const headFile = localDir ? path.join(localDir, 'HEAD') : '';
+      if (headFile && fs.existsSync(headFile)) {
+        const raw = fs.readFileSync(headFile, 'utf8').split(/\r?\n/)[0]?.trim() ?? '';
+        if (raw === 'ref: refs/heads/.invalid') {
+          // reftable sentinel: fall through to git rev-parse --abbrev-ref HEAD
+        } else if (raw.startsWith('ref: refs/heads/')) {
+          const bname = raw.slice('ref: refs/heads/'.length);
+          const looseHead = commonDir ? path.join(commonDir, 'refs', 'heads', bname) : '';
+          const hasLooseHead = looseHead && fs.existsSync(looseHead) && fs.statSync(looseHead).isFile();
+          if (hasLooseHead
+            && !fs.existsSync(path.join(commonDir, 'refs', 'tags', bname))
+            && !fs.existsSync(path.join(commonDir, 'refs', 'remotes', bname))
+            && !fs.existsSync(path.join(commonDir, 'refs', bname))) {
+            const packedPath = path.join(commonDir, 'packed-refs');
+            let packedCollision = false;
+            if (fs.existsSync(packedPath)) {
+              const packed = fs.readFileSync(packedPath, 'utf8');
+              packedCollision = packed.includes(` refs/tags/${bname}`)
+                || packed.includes(` refs/remotes/${bname}`)
+                || packed.includes(` refs/${bname}`);
+            }
+            if (!packedCollision) return bname;
+          }
+        } else if (/^[0-9a-f]{40}$/i.test(raw) || /^[0-9a-f]{64}$/i.test(raw)) {
+          return 'HEAD';
+        }
+      }
+    } catch { /* fallback to git */ }
+  }
+  const abbrev = spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repoRoot, encoding: 'utf8', timeout: 15_000 });
+  return abbrev.status === 0 && (abbrev.stdout ?? '').trim() ? (abbrev.stdout ?? '').trim() : '';
 }
 
 /**
@@ -436,10 +472,13 @@ export function readLiveReviewRows(repoRoot: string, base?: string, knownTree?: 
       const wr = runScriptSync(wtreeBin, ['--review'], { cwd: repoRoot, encoding: 'utf8', timeout: 15_000 });
       now = (wr.status === 0 ? (wr.stdout ?? '').trim() : '') || 'unknown';
     }
+    const hasAnyFindings = recs.some(r => r && Array.isArray(r.findings) && r.findings.length > 0);
     let dispositions: ReturnType<typeof readGateDispositions> = [];
-    try { dispositions = readGateDispositions(repoRoot); } catch { /* none */ }
     let rulings: ReturnType<typeof readRuledNotes> = [];
-    try { rulings = readRuledNotes(repoRoot); } catch { /* none */ }
+    if (hasAnyFindings) {
+      try { dispositions = readGateDispositions(repoRoot); } catch { /* none */ }
+      try { rulings = readRuledNotes(repoRoot); } catch { /* none */ }
+    }
     let resolvedBase: string | undefined;
     const getBase = () => (resolvedBase ??= (base?.trim() || (rawBranch && rawBranch !== 'HEAD' && rawBranch !== 'unknown'
       ? (spawnSync('git', ['config', '--get', `branch.${rawBranch}.gh-merge-base`], { cwd: repoRoot, encoding: 'utf8', timeout: 5_000 }).stdout ?? '').trim()
@@ -502,13 +541,18 @@ export function checkLiveReviewCoverage(opts: {
   rows: readonly Record<string, any>[] | null;
   loopRaw: Record<string, unknown> | undefined;
   clearedFingerprints?: ReadonlySet<string>;
+  mergeBase?: string | null;
 }): LiveCoverageVerdict {
   if (!opts.rows) {
     return { ok: false, code: 'RECEIPT_REVIEW_LOOP_INCOMPLETE', message: 'gstack-review-read failed while verifying CURRENT review coverage for HEAD' };
   }
-  const baseName = opts.base.replace(/^origin\//, '');
-  const mbRes = spawnSync('git', ['merge-base', `origin/${baseName}`, opts.head], { cwd: opts.repoRoot, encoding: 'utf8', timeout: 15_000 });
-  const mergeBase = mbRes.status === 0 ? (mbRes.stdout ?? '').trim().toLowerCase() : null;
+  const needsMergeBase = opts.rows.some(r => r && r.via === 'ship' && r.skill === 'review' && r.range_base != null);
+  let mergeBase: string | null = opts.mergeBase ?? null;
+  if (needsMergeBase && mergeBase === null) {
+    const baseName = opts.base.replace(/^origin\//, '');
+    const mbRes = spawnSync('git', ['merge-base', `origin/${baseName}`, opts.head], { cwd: opts.repoRoot, encoding: 'utf8', timeout: 15_000 });
+    mergeBase = mbRes.status === 0 ? (mbRes.stdout ?? '').trim().toLowerCase() : null;
+  }
   const isAncestor = (anc: string, desc: string) =>
     spawnSync('git', ['merge-base', '--is-ancestor', anc, desc], { cwd: opts.repoRoot, timeout: 15_000 }).status === 0;
 

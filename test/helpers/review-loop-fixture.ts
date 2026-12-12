@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { sanitizeSlug, slugFromEnvironment } from '../../lib/bin-context';
+import { resolveBranchLikeSlug } from '../../lib/ship-receipt-loop';
 import { runScriptSync } from '../../lib/script-invocation';
 
 const ROOT = path.resolve(import.meta.dir, '..', '..');
@@ -45,14 +46,7 @@ export function seedCleanReviewLoop(opts: SeedReviewLoopOptions): SeededReviewLo
   const rev = git('rev-parse', 'HEAD', 'HEAD^{tree}').stdout.trim().split(/\r?\n/);
   const head = (rev[0] ?? '').trim();
   const tree = (rev[1] ?? '').trim();
-  let rawBranch = head ? 'HEAD' : 'unknown';
-  try {
-    const rawHead = fs.readFileSync(path.join(opts.work, '.git', 'HEAD'), 'utf8').trim();
-    if (rawHead.startsWith('ref: refs/heads/')) rawBranch = rawHead.slice('ref: refs/heads/'.length).trim();
-  } catch {
-    const sym = git('symbolic-ref', '--quiet', '--short', 'HEAD');
-    if (sym.status === 0 && sym.stdout.trim()) rawBranch = sym.stdout.trim();
-  }
+  const rawBranch = resolveBranchLikeSlug(opts.work) || 'unknown';
   const branch = sanitizeSlug(rawBranch.replace(/\//g, '-')) || 'unknown';
   const stateRoot = opts.stateDir || mergedEnv.GSTACK_STATE_ROOT || mergedEnv.GSTACK_HOME || mergedEnv.GSTACK_STATE_DIR || path.join(opts.outDir, 'state');
   const prevSlug = process.env.GSTACK_PROJECT_SLUG;

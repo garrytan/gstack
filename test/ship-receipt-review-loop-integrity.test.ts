@@ -23,6 +23,7 @@ import { REVIEW_POLICY_KEY_VERSION } from '../lib/ship-policy';
 import { extractReceipt, orderReceipt, placeReceipt, renderReceiptBlock } from '../lib/ship-receipt';
 import { reviewFreshness } from '../lib/review-evidence';
 import { REVIEW_LOOP_ENFORCE_VERSION, readLiveReviewRows, reviewLoopProblems } from '../lib/ship-receipt-loop';
+import { spawnSync } from '../lib/spawn-sync';
 import { bindTrainReceipt } from '../crew/lib/ship-queue-train-gate';
 import { BASE_POLICY, cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 import { ghQueueShim } from './helpers/ship-queue-fixture';
@@ -731,41 +732,66 @@ describe('8. Pass 1 review regressions: version floor, detached HEAD + tag colli
     expect(bindShippedReceipt(repo.work, 'origin/main', body, '41', [head]).ok).toBe(true);
   });
 
-  test('readLiveReviewRows resolves HEAD-reviews.jsonl on detached HEAD and branch name on branch/tag collision', () => {
+  test('readLiveReviewRows matches bin/gstack-slug on branch/tag collision, detached HEAD, and reftable repos', () => {
     const repo = makeCodeBranch('rl-detached-', { 'src/detached.ts': 'export const ok = true;\n' });
     const head = repo.git('rev-parse', 'HEAD');
     const headTree = repo.git('rev-parse', 'HEAD^{tree}');
     const slug = runBin(repo, 'gstack-slug', ['--get', 'REPO_SLUG']).out.trim();
     const logDir = path.join(repo.env.GSTACK_STATE_ROOT!, 'projects', slug);
     fs.mkdirSync(logDir, { recursive: true });
-    const makeRow = () => ({
+    const makeRow = (h = head, t = headTree) => ({
       skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: SINCE,
-      commit: head.slice(0, 7), commit_full: head, tree: headTree, wtree: headTree,
+      commit: h.slice(0, 7), commit_full: h, tree: t, wtree: t,
       completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, informational: 0,
-      review_binding: { state: 'verified', start_wtree: headTree, end_wtree: headTree, started_at: SINCE },
+      review_binding: { state: 'verified', start_wtree: t, end_wtree: t, started_at: SINCE },
       findings: [],
     });
 
-    // Branch + tag collision: branch 'feat' also has tag 'feat' -> symbolic-ref returns 'feat', not 'heads/feat'.
+    // Branch + tag collision: bin/gstack-slug maps ambiguous 'feat' to 'heads-feat' via rev-parse --abbrev-ref.
     repo.git('tag', 'feat');
-    fs.writeFileSync(path.join(logDir, 'feat-reviews.jsonl'), JSON.stringify(makeRow()) + '\n');
+    const slugBranch = runBin(repo, 'gstack-slug', ['--get', 'BRANCH']).out.trim();
+    expect(slugBranch).toBe('heads-feat');
+    fs.writeFileSync(path.join(logDir, `${slugBranch}-reviews.jsonl`), JSON.stringify(makeRow()) + '\n');
     const saved = { sr: process.env.GSTACK_STATE_ROOT, gh: process.env.GSTACK_HOME, hm: process.env.HOME };
     process.env.GSTACK_STATE_ROOT = repo.env.GSTACK_STATE_ROOT;
     process.env.GSTACK_HOME = repo.env.GSTACK_HOME ?? repo.env.GSTACK_STATE_ROOT;
     if (repo.env.HOME) process.env.HOME = repo.env.HOME;
     try {
       expect(readLiveReviewRows(repo.work, 'main', headTree)?.length).toBe(1);
-      // Detached HEAD: gstack-slug maps branch to 'HEAD' -> reads HEAD-reviews.jsonl.
+      // Detached HEAD: bin/gstack-slug maps branch to 'HEAD' -> reads HEAD-reviews.jsonl.
       repo.git('checkout', '-q', '--detach', head);
       fs.writeFileSync(path.join(logDir, 'HEAD-reviews.jsonl'), JSON.stringify(makeRow()) + '\n');
       expect(readLiveReviewRows(repo.work, 'main', headTree)?.length).toBe(1);
+
+      // Reftable repo (.git/HEAD holds 'ref: refs/heads/.invalid'): falls back to git rev-parse --abbrev-ref HEAD.
+      const rtDir = path.join(repo.root, 'reftable-repo');
+      fs.mkdirSync(rtDir, { recursive: true });
+      const rtInit = spawnSync('git', ['init', '--ref-format=reftable', '-b', 'feat'], { cwd: rtDir, encoding: 'utf8', timeout: 15_000 });
+      if (rtInit.status === 0) {
+        spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: rtDir, timeout: 15_000 });
+        spawnSync('git', ['config', 'user.name', 'Test'], { cwd: rtDir, timeout: 15_000 });
+        fs.writeFileSync(path.join(rtDir, 'a.ts'), 'export const a = 1;\n');
+        spawnSync('git', ['add', 'a.ts'], { cwd: rtDir, timeout: 15_000 });
+        spawnSync('git', ['commit', '-q', '-m', 'init'], { cwd: rtDir, timeout: 15_000 });
+        const rtHead = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: rtDir, encoding: 'utf8', timeout: 15_000 }).stdout.trim();
+        const rtTree = spawnSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: rtDir, encoding: 'utf8', timeout: 15_000 }).stdout.trim();
+        expect(fs.readFileSync(path.join(rtDir, '.git', 'HEAD'), 'utf8').trim()).toBe('ref: refs/heads/.invalid');
+        const slugBin = path.resolve(import.meta.dir, '..', 'bin', 'gstack-slug');
+        const rtSlug = spawnSync('bash', [slugBin, '--get', 'REPO_SLUG'], { cwd: rtDir, env: repo.env, encoding: 'utf8', timeout: 15_000 }).stdout.trim();
+        const rtBranch = spawnSync('bash', [slugBin, '--get', 'BRANCH'], { cwd: rtDir, env: repo.env, encoding: 'utf8', timeout: 15_000 }).stdout.trim();
+        expect(rtBranch).toBe('feat');
+        const rtLogDir = path.join(repo.env.GSTACK_STATE_ROOT!, 'projects', rtSlug);
+        fs.mkdirSync(rtLogDir, { recursive: true });
+        fs.writeFileSync(path.join(rtLogDir, 'feat-reviews.jsonl'), JSON.stringify(makeRow(rtHead, rtTree)) + '\n');
+        expect(readLiveReviewRows(rtDir, 'main', rtTree)?.length).toBe(1);
+      }
     } finally {
       if (saved.sr === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = saved.sr;
       if (saved.gh === undefined) delete process.env.GSTACK_HOME; else process.env.GSTACK_HOME = saved.gh;
       if (saved.hm === undefined) delete process.env.HOME; else process.env.HOME = saved.hm;
     }
 
-    // Fresh write on branch with a colliding tag name succeeds with feat-reviews.jsonl.
+    // Fresh write on branch with a colliding tag name succeeds with heads-feat-reviews.jsonl.
     repo.git('checkout', '-q', 'feat');
     const runDir = path.join(repo.root, 'det-run');
     writeCleanPassLedger(runDir, 'p1', 1);

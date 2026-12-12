@@ -420,6 +420,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   let input: Partial<ShipReceipt> & { docs?: unknown; run_manifest?: RunManifest };
   let loopRawOuter: Record<string, unknown> | undefined;
   let reviewLoopInline = false;
+  let cachedLiveRows: Record<string, any>[] | null | undefined;
   const clearedFingerprints = new Set<string>();
   try {
     const issuesFile = jsonArg(flag(rest, '--issues'));
@@ -431,7 +432,8 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     if (loopRaw && !reviewLoop) throw new Error('--review-loop needs integer passes, blocking_found and deferred (gstack-review-scope summary --out <file>, then @<file>)');
     const onHead = (ruledHead: string) => spawnSync('git', ['merge-base', '--is-ancestor', ruledHead, headSha ?? head], { cwd: repoRoot, timeout: 30_000 }).status === 0;
     const loopOpen: unknown[] = Array.isArray(loopRaw?.open) ? loopRaw.open : [];
-    const rows = loopOpen.length && unruledOpenBlockers(loopRaw, ruledNotes, onHead).length ? reviewRows(repoRoot, base) ?? [] : [];
+    if (loopOpen.length && unruledOpenBlockers(loopRaw, ruledNotes, onHead).length) cachedLiveRows = readLiveReviewRows(repoRoot, base, product.head_tree);
+    const rows = cachedLiveRows ?? [];
     const shifted = rows.length && ruledNotes.length ? shiftedRulings(repoRoot, loopOpen, rows, ruledNotes, onHead) : [];
     for (const s of shifted) {
       process.stderr.write(s.line + '\n');
@@ -530,7 +532,8 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     return EXIT.refused;
   }
   if (requiresReviewLoop(receipt, undefined, { freshWrite: true })) {
-    const live = checkLiveReviewCoverage({ repoRoot, base, head: receipt.head, headTree: receipt.head_tree, rows: readLiveReviewRows(repoRoot, base, receipt.head_tree), loopRaw: loopRawOuter, clearedFingerprints });
+    const liveRows = cachedLiveRows !== undefined ? cachedLiveRows : readLiveReviewRows(repoRoot, base, receipt.head_tree);
+    const live = checkLiveReviewCoverage({ repoRoot, base, head: receipt.head, headTree: receipt.head_tree, rows: liveRows, loopRaw: loopRawOuter, clearedFingerprints, mergeBase: receipt.run_manifest?.base_sha ?? null });
     if (!live.ok) {
       process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', live.code, `${live.message}; nothing written`) + '\n');
       return EXIT.refused;
