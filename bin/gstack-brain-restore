@@ -243,23 +243,29 @@ def is_metadata_only_bucket(slug):
     )
 
 risks = []
-if not repeat:
-    for rel in tracked:
-        dst = os.path.join(home, rel)
-        src = os.path.join(repo, rel)
-        if not os.path.lexists(dst):
+for rel in tracked:
+    slug = slug_of(rel)
+    if repeat and (not slug or rel in head_set):
+        continue
+    dst = os.path.join(home, rel)
+    src = os.path.join(repo, rel)
+    if not os.path.lexists(dst):
+        continue
+    try:
+        if is_regular(dst) and os.path.isfile(src):
+            with open(dst, "rb") as fd, open(src, "rb") as fs:
+                if fd.read() == fs.read():
+                    continue
+    except OSError:
+        pass
+    if slug and rel == f"projects/{slug}/.repo-identity":
+        if is_metadata_only_bucket(slug):
             continue
-        try:
-            if is_regular(dst) and os.path.isfile(src):
-                with open(dst, "rb") as fd, open(src, "rb") as fs:
-                    if fd.read() == fs.read():
-                        continue
-        except OSError:
-            pass
-        slug = slug_of(rel)
-        if slug and rel == f"projects/{slug}/.repo-identity" and is_metadata_only_bucket(slug):
+        local_id = read_identity(dst)
+        backup_id = read_identity(src)
+        if local_id is not None and backup_id is not None and local_id == backup_id:
             continue
-        risks.append(rel)
+    risks.append(rel)
 
 backup_slugs = sorted({s for s in (slug_of(p) for p in tracked) if s})
 for slug in backup_slugs:
@@ -285,13 +291,12 @@ for slug in backup_slugs:
             if id_rel not in risks:
                 risks.append(f"projects/{slug}/ (.repo-identity mismatch)")
     elif has_backup_id:
-        # Files this machine tracks count as already shared only when the
-        # bucket is in the shared history; otherwise they are unowned too.
-        if slug in base_slugs:
-            unowned = bucket_has_files_beyond(slug, tracked_set | head_set)
-        else:
-            unowned = bucket_has_local_user_files(slug)
-        if unowned:
+        # A bucket already in the shared history belongs to the same project
+        # across machines, so local untracked state (e.g. checkpoints/) does
+        # not block taking the backup's .repo-identity (any differing untracked
+        # file at an incoming path is already refused above). Non-base buckets
+        # stay strictly fail-closed.
+        if slug not in base_slugs and bucket_has_local_user_files(slug):
             risks.append(f"projects/{slug}/ (unowned local files would merge into backup bucket with .repo-identity)")
 
 for r in risks[:5]:

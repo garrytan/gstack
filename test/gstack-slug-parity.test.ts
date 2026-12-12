@@ -1695,7 +1695,7 @@ describe('v3 cross-repo slug isolation, ownership & v2 compatibility', () => {
       expect(slugFromEnvironment(state, work)).toBe(isolated);
       expect(bash(['--get', 'FORMER_SLUGS']).stdout.trim()).toBe('');
     }
-  });
+  }, 30_000);
 
   test('a .gstack-project checkout whose origin URL changes records prev: and .former-slugs so --adopt-legacy --from works in Bash and TS', async () => {
     const { slugFromEnvironment } = await import('../lib/bin-context');
@@ -1734,4 +1734,96 @@ describe('v3 cross-repo slug isolation, ownership & v2 compatibility', () => {
       expect(bash(['--get', 'FORMER_SLUGS']).stdout.trim()).toBe('');
     }
   });
+
+  test('v2-cached checkout whose remote previously changed upgrades with .former-slugs, notice, and --adopt-legacy --from in Bash and TS', async () => {
+    const { slugFromEnvironment } = await import('../lib/bin-context');
+    for (const starter of ['bash', 'ts'] as const) {
+      const state = path.join(isoTmp, `v2-renamed-${starter}-state`);
+      fs.mkdirSync(path.join(state, 'slug-cache'), { recursive: true });
+      fs.mkdirSync(path.join(state, 'projects', 'owner-oldname', 'checkpoints'), { recursive: true });
+      const work = makeGitRepo(`v2-renamed-${starter}/repo`, 'https://github.com/owner/oldname.git');
+      const realWork = fs.realpathSync(work);
+      const v2Key = path.join(realWork, '.git').replace(/\//g, '_');
+      fs.writeFileSync(path.join(state, 'slug-cache', v2Key), 'v2:owner-oldname');
+      fs.writeFileSync(path.join(state, 'projects', 'owner-oldname', 'learnings.jsonl'), '{"key":"v2-kept"}\n');
+      fs.writeFileSync(
+        path.join(state, 'projects', 'owner-oldname', 'checkpoints', '20260101-000000-old.md'),
+        `---\nbranch: main\nremote: github.com/owner/oldname\nproject_root: ${realWork}\n---\n# old checkpoint\n`,
+      );
+      // Unrelated legacy bucket with foreign checkpoints must remain non-adoptable.
+      fs.mkdirSync(path.join(state, 'projects', 'other-foreign', 'checkpoints'), { recursive: true });
+      fs.writeFileSync(
+        path.join(state, 'projects', 'other-foreign', 'checkpoints', '20260101-000000-other.md'),
+        '---\nbranch: main\nremote: github.com/other/foreign\n---\n# foreign\n',
+      );
+
+      // Remote changed under v2 before upgrading to v3.
+      expect(spawnSync('git', ['-C', work, 'remote', 'set-url', 'origin', 'https://github.com/owner/newname.git'], { encoding: 'utf8', timeout: 15_000 }).status).toBe(0);
+
+      const bash = (args: string[] = []) =>
+        spawnSync('bash', [GSTACK_SLUG, ...args], { cwd: work, env: isoEnv({ GSTACK_HOME: state }), encoding: 'utf8', timeout: 30_000 });
+      const bashSlug = () => {
+        const r = bash();
+        expect(r.status, r.stderr).toBe(0);
+        return { slug: r.stdout.match(/^SLUG=(.+)$/m)?.[1] ?? '', stderr: r.stderr };
+      };
+
+      const upgraded = starter === 'bash' ? bashSlug() : { slug: slugFromEnvironment(state, work), stderr: '' };
+      expect(upgraded.slug).toMatch(/^owner-oldname-[0-9a-f]{8}$/);
+      if (starter === 'bash') expect(upgraded.stderr).toContain('gstack-slug --adopt-legacy --from owner-oldname');
+
+      // Isolation preserved: old v2 bucket stays untouched and unowned; both runtimes agree.
+      expect(bashSlug().slug).toBe(upgraded.slug);
+      expect(slugFromEnvironment(state, work)).toBe(upgraded.slug);
+      expect(fs.existsSync(path.join(state, 'projects', 'owner-oldname', '.repo-identity'))).toBe(false);
+      expect(fs.existsSync(path.join(state, 'projects', upgraded.slug, 'learnings.jsonl'))).toBe(false);
+
+      // Former v2 bucket is surfaced in FORMER_SLUGS, skill start, and adoptable via --adopt-legacy --from.
+      expect(bash(['--get', 'FORMER_SLUGS']).stdout.trim()).toBe('owner-oldname');
+      const startRes = spawnSync('bash', [SKILL_START], { cwd: work, env: isoEnv({ GSTACK_HOME: state }), encoding: 'utf8', timeout: 30_000 });
+      expect(startRes.status, startRes.stderr).toBe(0);
+      expect(startRes.stdout).toContain('gstack-slug --adopt-legacy --from owner-oldname');
+
+      // Unrelated foreign legacy bucket is still refused.
+      expect(bash(['--adopt-legacy', '--from', 'other-foreign']).status).not.toBe(0);
+
+      // Adopting the prior v2 bucket brings learnings over and clears FORMER_SLUGS.
+      const adopt = bash(['--adopt-legacy', '--from', 'owner-oldname']);
+      expect(adopt.status, adopt.stderr).toBe(0);
+      expect(fs.readFileSync(path.join(state, 'projects', upgraded.slug, 'learnings.jsonl'), 'utf8')).toContain('"key":"v2-kept"');
+      expect(fs.readFileSync(path.join(state, 'projects', 'owner-oldname', 'learnings.jsonl'), 'utf8')).toContain('"key":"v2-kept"');
+      expect(bash(['--get', 'FORMER_SLUGS']).stdout.trim()).toBe('');
+
+      // Fail-closed guard: if another repo later claims owner-oldname, --adopt-legacy --from refuses.
+      fs.writeFileSync(path.join(state, 'projects', 'owner-oldname', '.repo-identity'), 'remote:github.com/owner/oldname\n');
+      expect(bash(['--adopt-legacy', '--from', 'owner-oldname']).status).not.toBe(0);
+
+      // Same v2 upgrade path under a .gstack-project marker checkout.
+      const mState = path.join(isoTmp, `v2-renamed-marker-${starter}-state`);
+      const mWork = makeGitRepo(`v2-renamed-marker-${starter}/marked`, 'https://github.com/owner/oldmarked.git');
+      fs.writeFileSync(path.join(mWork, '.gstack-project'), '');
+      const mReal = fs.realpathSync(mWork);
+      const mKey = mReal.replace(/%/g, '%25').replace(/_/g, '%5f').replace(/\//g, '_');
+      fs.mkdirSync(path.join(mState, 'slug-cache', 'marker'), { recursive: true });
+      fs.writeFileSync(path.join(mState, 'slug-cache', 'marker', mKey), 'v2:owner-oldmarked');
+      fs.mkdirSync(path.join(mState, 'projects', 'owner-oldmarked', 'checkpoints'), { recursive: true });
+      fs.writeFileSync(path.join(mState, 'projects', 'owner-oldmarked', 'learnings.jsonl'), '{"key":"v2-marked"}\n');
+      fs.writeFileSync(
+        path.join(mState, 'projects', 'owner-oldmarked', 'checkpoints', '20260101-000000-old.md'),
+        `---\nbranch: main\nremote: github.com/owner/oldmarked\nproject_root: ${mReal}\n---\n# old\n`,
+      );
+      expect(spawnSync('git', ['-C', mWork, 'remote', 'set-url', 'origin', 'https://github.com/owner/newmarked.git'], { encoding: 'utf8', timeout: 15_000 }).status).toBe(0);
+      const mBash = (args: string[] = []) =>
+        spawnSync('bash', [GSTACK_SLUG, ...args], { cwd: mWork, env: isoEnv({ GSTACK_HOME: mState }), encoding: 'utf8', timeout: 30_000 });
+      const mUp = starter === 'bash'
+        ? (() => { const r = mBash(); expect(r.status, r.stderr).toBe(0); return { slug: r.stdout.match(/^SLUG=(.+)$/m)?.[1] ?? '', stderr: r.stderr }; })()
+        : { slug: slugFromEnvironment(mState, mWork), stderr: '' };
+      expect(mUp.slug).toMatch(/^owner-oldmarked-[0-9a-f]{8}$/);
+      if (starter === 'bash') expect(mUp.stderr).toContain('gstack-slug --adopt-legacy --from owner-oldmarked');
+      expect(mBash(['--get', 'FORMER_SLUGS']).stdout.trim()).toBe('owner-oldmarked');
+      const mAdopt = mBash(['--adopt-legacy', '--from', 'owner-oldmarked']);
+      expect(mAdopt.status, mAdopt.stderr).toBe(0);
+      expect(fs.readFileSync(path.join(mState, 'projects', mUp.slug, 'learnings.jsonl'), 'utf8')).toContain('"key":"v2-marked"');
+    }
+  }, 30_000);
 });

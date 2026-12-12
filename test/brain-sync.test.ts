@@ -3284,4 +3284,123 @@ describe('portable .repo-identity cross-machine sync and restore hardening', () 
     expect(fs.existsSync(path.join(machineB, 'projects/app5/.repo-identity'))).toBe(false);
     expect(fs.readFileSync(path.join(machineB, 'projects/app5/decisions.jsonl'), 'utf-8')).toContain('from-B-unsynced');
   });
+
+  test('shared-history bucket adopts incoming .repo-identity despite local untracked state while non-base buckets stay fail-closed', () => {
+    initPair();
+    // Both machines share projects/acme-two/learnings.jsonl before v3 (no .repo-identity yet).
+    fs.mkdirSync(path.join(machineA, 'projects/acme-two'), { recursive: true });
+    fs.writeFileSync(path.join(machineA, 'projects/acme-two/learnings.jsonl'), '{"skill":"a1","ts":"2026-04-22T10:00:00Z"}\n');
+    expect(run(['gstack-brain-enqueue', 'projects/acme-two/learnings.jsonl'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    expect(run(['gstack-brain-sync', '--once'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    expect(run(['gstack-brain-sync', '--pull'], { env: { GSTACK_HOME: machineB } }).status).toBe(0);
+
+    // Machine B has ordinary local untracked state in the shared bucket.
+    fs.mkdirSync(path.join(machineB, 'projects/acme-two/checkpoints'), { recursive: true });
+    fs.writeFileSync(path.join(machineB, 'projects/acme-two/checkpoints/x.md'), '# local checkpoint\n');
+    fs.writeFileSync(path.join(machineB, 'projects/acme-two/question-log.jsonl'), '{"q":1}\n');
+    fs.mkdirSync(path.join(machineB, 'projects/acme-two/pregate/runs'), { recursive: true });
+    fs.writeFileSync(path.join(machineB, 'projects/acme-two/pregate/runs/r1.json'), '{}');
+
+    // Machine A upgrades acme-two with .repo-identity and pushes.
+    fs.writeFileSync(path.join(machineA, 'projects/acme-two/.repo-identity'), 'remote:example.invalid/acme/two\n');
+    fs.appendFileSync(path.join(machineA, 'projects/acme-two/learnings.jsonl'), '{"skill":"a2","ts":"2026-04-22T10:01:00Z"}\n');
+    expect(run(['gstack-brain-enqueue', 'projects/acme-two/learnings.jsonl'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    expect(run(['gstack-brain-sync', '--once'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+
+    // Machine B's --once push of an unrelated bucket must NOT wedge on acme-two's untracked local state.
+    fs.mkdirSync(path.join(machineB, 'projects/zz'), { recursive: true });
+    fs.writeFileSync(path.join(machineB, 'projects/zz/learnings.jsonl'), '{"skill":"zz","ts":"2026-04-22T10:02:00Z"}\n');
+    expect(run(['gstack-brain-enqueue', 'projects/zz/learnings.jsonl'], { env: { GSTACK_HOME: machineB } }).status).toBe(0);
+    expect(run(['gstack-brain-sync', '--once'], { env: { GSTACK_HOME: machineB } }).status).toBe(0);
+    const stOnce = JSON.parse(fs.readFileSync(path.join(machineB, '.brain-sync-status.json'), 'utf-8'));
+    expect(stOnce.status).toBe('ok');
+    expect(fs.readFileSync(path.join(machineB, 'projects/acme-two/.repo-identity'), 'utf-8').trim()).toBe('remote:example.invalid/acme/two');
+    expect(fs.readFileSync(path.join(machineB, 'projects/acme-two/checkpoints/x.md'), 'utf-8')).toBe('# local checkpoint\n');
+    expect(fs.readFileSync(path.join(machineB, 'projects/acme-two/question-log.jsonl'), 'utf-8')).toBe('{"q":1}\n');
+
+    // Second shared bucket: verify --pull succeeds with local checkpoints/.
+    fs.mkdirSync(path.join(machineA, 'projects/acme-pull'), { recursive: true });
+    fs.writeFileSync(path.join(machineA, 'projects/acme-pull/learnings.jsonl'), '{"skill":"p1","ts":"2026-04-22T10:03:00Z"}\n');
+    expect(run(['gstack-brain-enqueue', 'projects/acme-pull/learnings.jsonl'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    expect(run(['gstack-brain-sync', '--once'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    expect(run(['gstack-brain-sync', '--pull'], { env: { GSTACK_HOME: machineB } }).status).toBe(0);
+
+    fs.mkdirSync(path.join(machineB, 'projects/acme-pull/checkpoints'), { recursive: true });
+    fs.writeFileSync(path.join(machineB, 'projects/acme-pull/checkpoints/p.md'), '# pull checkpoint\n');
+    fs.writeFileSync(path.join(machineA, 'projects/acme-pull/.repo-identity'), 'remote:example.invalid/acme/pull\n');
+    fs.appendFileSync(path.join(machineA, 'projects/acme-pull/learnings.jsonl'), '{"skill":"p2","ts":"2026-04-22T10:04:00Z"}\n');
+    expect(run(['gstack-brain-enqueue', 'projects/acme-pull/learnings.jsonl'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    expect(run(['gstack-brain-sync', '--once'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+
+    expect(run(['gstack-brain-sync', '--pull'], { env: { GSTACK_HOME: machineB } }).status).toBe(0);
+    expect(fs.readFileSync(path.join(machineB, 'projects/acme-pull/.repo-identity'), 'utf-8').trim()).toBe('remote:example.invalid/acme/pull');
+    expect(fs.readFileSync(path.join(machineB, 'projects/acme-pull/checkpoints/p.md'), 'utf-8')).toBe('# pull checkpoint\n');
+
+    // Third shared bucket: verify repeat gstack-brain-restore also succeeds with local checkpoints/.
+    fs.mkdirSync(path.join(machineA, 'projects/acme-restore'), { recursive: true });
+    fs.writeFileSync(path.join(machineA, 'projects/acme-restore/learnings.jsonl'), '{"skill":"r1","ts":"2026-04-22T10:05:00Z"}\n');
+    expect(run(['gstack-brain-enqueue', 'projects/acme-restore/learnings.jsonl'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    expect(run(['gstack-brain-sync', '--once'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    expect(run(['gstack-brain-sync', '--pull'], { env: { GSTACK_HOME: machineB } }).status).toBe(0);
+
+    fs.mkdirSync(path.join(machineB, 'projects/acme-restore/checkpoints'), { recursive: true });
+    fs.writeFileSync(path.join(machineB, 'projects/acme-restore/checkpoints/r.md'), '# restore checkpoint\n');
+    fs.writeFileSync(path.join(machineA, 'projects/acme-restore/.repo-identity'), 'remote:example.invalid/acme/restore\n');
+    fs.appendFileSync(path.join(machineA, 'projects/acme-restore/learnings.jsonl'), '{"skill":"r2","ts":"2026-04-22T10:06:00Z"}\n');
+    expect(run(['gstack-brain-enqueue', 'projects/acme-restore/learnings.jsonl'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    expect(run(['gstack-brain-sync', '--once'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+
+    const restoreOk = run(['gstack-brain-restore', bareRemote], { env: { GSTACK_HOME: machineB } });
+    expect(restoreOk.status, restoreOk.stderr).toBe(0);
+    expect(fs.readFileSync(path.join(machineB, 'projects/acme-restore/.repo-identity'), 'utf-8').trim()).toBe('remote:example.invalid/acme/restore');
+    expect(fs.readFileSync(path.join(machineB, 'projects/acme-restore/checkpoints/r.md'), 'utf-8')).toBe('# restore checkpoint\n');
+
+    // Non-base bucket with ONLY untracked local checkpoints/ must STILL fail closed in both sync and restore.
+    fs.mkdirSync(path.join(machineA, 'projects/foreign-only'), { recursive: true });
+    fs.writeFileSync(path.join(machineA, 'projects/foreign-only/.repo-identity'), 'remote:example.invalid/alpha/foreign-only\n');
+    fs.writeFileSync(path.join(machineA, 'projects/foreign-only/decisions.jsonl'), '{"id":"f1","decision":"from-A"}\n');
+    expect(run(['gstack-brain-enqueue', 'projects/foreign-only/decisions.jsonl'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    expect(run(['gstack-brain-sync', '--once'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+
+    fs.mkdirSync(path.join(machineB, 'projects/foreign-only/checkpoints'), { recursive: true });
+    fs.writeFileSync(path.join(machineB, 'projects/foreign-only/checkpoints/local.md'), '# foreign local\n');
+    expect(run(['gstack-brain-sync', '--pull'], { env: { GSTACK_HOME: machineB } }).status).not.toBe(0);
+    expect(fs.existsSync(path.join(machineB, 'projects/foreign-only/.repo-identity'))).toBe(false);
+    const restoreForeign = run(['gstack-brain-restore', bareRemote], { env: { GSTACK_HOME: machineB } });
+    expect(restoreForeign.status).not.toBe(0);
+    expect(restoreForeign.stderr).toContain('projects/foreign-only/');
+    expect(fs.existsSync(path.join(machineB, 'projects/foreign-only/.repo-identity'))).toBe(false);
+  });
+
+  test('repeat restore refuses before overwriting an untracked local file matching an incoming path in a shared-history bucket', () => {
+    initPair();
+    // Both machines share projects/shared-clobber/learnings.jsonl before v3 (no .repo-identity, no decisions.jsonl).
+    fs.mkdirSync(path.join(machineA, 'projects/shared-clobber'), { recursive: true });
+    fs.writeFileSync(path.join(machineA, 'projects/shared-clobber/learnings.jsonl'), '{"skill":"s1","ts":"2026-04-22T10:00:00Z"}\n');
+    expect(run(['gstack-brain-enqueue', 'projects/shared-clobber/learnings.jsonl'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    expect(run(['gstack-brain-sync', '--once'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    expect(run(['gstack-brain-sync', '--pull'], { env: { GSTACK_HOME: machineB } }).status).toBe(0);
+
+    // Machine A upgrades with .repo-identity and adds decisions.jsonl.
+    fs.writeFileSync(path.join(machineA, 'projects/shared-clobber/.repo-identity'), 'remote:example.invalid/acme/shared-clobber\n');
+    fs.writeFileSync(path.join(machineA, 'projects/shared-clobber/decisions.jsonl'), '{"id":"a1","decision":"from-A-backup"}\n');
+    expect(run(['gstack-brain-enqueue', 'projects/shared-clobber/decisions.jsonl'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    expect(run(['gstack-brain-sync', '--once'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+
+    // Machine B has an untracked local decisions.jsonl (not in HEAD) in that shared bucket.
+    fs.writeFileSync(path.join(machineB, 'projects/shared-clobber/decisions.jsonl'), '{"id":"b1","decision":"from-B-unsynced"}\n');
+
+    const refused = run(['gstack-brain-restore', bareRemote], { env: { GSTACK_HOME: machineB } });
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toContain('projects/shared-clobber/');
+    expect(fs.readFileSync(path.join(machineB, 'projects/shared-clobber/decisions.jsonl'), 'utf-8')).toContain('from-B-unsynced');
+    expect(fs.existsSync(path.join(machineB, 'projects/shared-clobber/.repo-identity'))).toBe(false);
+
+    // Even when Machine B already has the matching local .repo-identity, repeat restore still refuses to clobber untracked decisions.jsonl.
+    fs.writeFileSync(path.join(machineB, 'projects/shared-clobber/.repo-identity'), 'remote:example.invalid/acme/shared-clobber\n');
+    const refusedMatchingId = run(['gstack-brain-restore', bareRemote], { env: { GSTACK_HOME: machineB } });
+    expect(refusedMatchingId.status).not.toBe(0);
+    expect(refusedMatchingId.stderr).toContain('projects/shared-clobber/decisions.jsonl');
+    expect(fs.readFileSync(path.join(machineB, 'projects/shared-clobber/decisions.jsonl'), 'utf-8')).toContain('from-B-unsynced');
+  });
 });

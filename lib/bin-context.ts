@@ -426,6 +426,7 @@ interface ParsedV3Entry {
   rem: string;
   legacy: string;
   prev: string;
+  adopt: string;
 }
 
 function parseV3Entry(file: string): ParsedV3Entry | undefined {
@@ -443,6 +444,7 @@ function parseV3Entry(file: string): ParsedV3Entry | undefined {
   let rem = "";
   let legacy = "";
   let prev = "";
+  let adopt = "";
   for (const line of lines.slice(0, 8)) {
     if (!line) continue;
     if (!slug && line.startsWith(SLUG_CACHE_V3_PREFIX)) {
@@ -461,10 +463,13 @@ function parseV3Entry(file: string): ParsedV3Entry | undefined {
     } else if (!prev && line.startsWith("prev:")) {
       const v = line.slice(5).trim();
       if (isValidIdentity(v)) prev = v;
+    } else if (!adopt && line.startsWith("adopt:")) {
+      const v = sanitizeSlug(line.slice(6).trim());
+      if (v && v !== "." && v !== "..") adopt = v;
     }
   }
   if (!slug || slug === "." || slug === ".." || !isValidIdentity(id)) return undefined;
-  return { slug, id, cfg, rem, legacy, prev };
+  return { slug, id, cfg, rem, legacy, prev, adopt };
 }
 
 /**
@@ -488,12 +493,13 @@ function noteFormerBucket(stateRoot: string, slug: string, former: string): void
   }
 }
 
-function formatV3Entry(slug: string, id: string, cfg = "", legacy = "", rem = "", prev = ""): string {
+function formatV3Entry(slug: string, id: string, cfg = "", legacy = "", rem = "", prev = "", adopt = ""): string {
   const parts = [`${SLUG_CACHE_V3_PREFIX}${slug}`, `id:${id}`];
   if (cfg) parts.push(`cfg:${cfg}`);
   if (rem) parts.push(`rem:${rem}`);
   if (legacy) parts.push(`legacy:${legacy}`);
   if (prev) parts.push(`prev:${prev}`);
+  if (adopt) parts.push(`adopt:${adopt}`);
   return `${parts.join("\n")}\n`;
 }
 
@@ -1007,7 +1013,7 @@ function claimOrDisambiguateBucket(
   ownCfgFp = "",
   allowLocalFallback = true,
   prevDirId = "",
-): { slug: string; claimedId: string; readonly: boolean; contestedLegacy: string; adoptableLegacy: string } {
+): { slug: string; claimedId: string; readonly: boolean; contestedLegacy: string; adoptableLegacy: string; seededAdoptLegacy: string } {
   const effLocal = allowLocalFallback ? localId : "";
   const effPrev = allowLocalFallback ? prevDirId : "";
   const baseBucket = join(stateRoot, "projects", baseSlug);
@@ -1035,7 +1041,7 @@ function claimOrDisambiguateBucket(
   if (!baseOwned && !seededFromV2 && primaryId.startsWith("remote:")) {
     if (baseHasIdEntry || baseIsSymlink || !bucketHasUserFiles(baseBucket)) {
       const existing = findUniqueRemoteBucket(stateRoot, primaryId);
-      if (existing) return { slug: existing, claimedId: primaryId, readonly: false, contestedLegacy: "", adoptableLegacy: "" };
+      if (existing) return { slug: existing, claimedId: primaryId, readonly: false, contestedLegacy: "", adoptableLegacy: "", seededAdoptLegacy: "" };
     }
   }
 
@@ -1045,7 +1051,7 @@ function claimOrDisambiguateBucket(
   ):
     | { status: "owned"; claimedId: string }
     | { status: "foreign" }
-    | { status: "ambiguous"; adoptable: boolean }
+    | { status: "ambiguous"; adoptable: boolean; seededAdopt: boolean }
     | { status: "readonly" } => {
     const bucket = join(stateRoot, "projects", slug);
     const idFile = join(bucket, REPO_IDENTITY_FILE);
@@ -1080,34 +1086,38 @@ function claimOrDisambiguateBucket(
     }
     // Non-empty legacy bucket without .repo-identity: claim ONLY with independent ownership evidence.
     const cp = inspectLegacyCheckpoints(bucket, canonRemote, ownRoots);
-    if (cp.foreign > 0) return { status: "ambiguous", adoptable: false };
     const cacheInfo = inspectCompetingCacheEntries(stateRoot, slug, primaryId, localId, ownV2, markerRoot, ownCfgFp, true, prevDirId);
-    if (cacheInfo.competing) return { status: "ambiguous", adoptable: false };
+    if (cacheInfo.competing) return { status: "ambiguous", adoptable: false, seededAdopt: false };
+    if (cp.foreign > 0) {
+      const seededAdopt = isBase && seededFromV2;
+      return { status: "ambiguous", adoptable: seededAdopt, seededAdopt };
+    }
     if (cp.matches === 0 && !(isBase && (seededFromV2 || isHashedRemoteSlug || (primaryId.startsWith("remote:") && cacheInfo.sameIdentityLiveV2)))) {
-      return { status: "ambiguous", adoptable: true };
+      return { status: "ambiguous", adoptable: true, seededAdopt: false };
     }
     return atomicClaimRepoIdentity(stateRoot, slug, primaryId, localId, allowLocalFallback, prevDirId);
   };
 
   const first = tryCandidate(baseSlug, true);
-  if (first.status === "owned") return { slug: baseSlug, claimedId: first.claimedId, readonly: false, contestedLegacy: "", adoptableLegacy: "" };
-  if (first.status === "readonly") return { slug: baseSlug, claimedId: "", readonly: true, contestedLegacy: "", adoptableLegacy: "" };
+  if (first.status === "owned") return { slug: baseSlug, claimedId: first.claimedId, readonly: false, contestedLegacy: "", adoptableLegacy: "", seededAdoptLegacy: "" };
+  if (first.status === "readonly") return { slug: baseSlug, claimedId: "", readonly: true, contestedLegacy: "", adoptableLegacy: "", seededAdoptLegacy: "" };
   const contestedLegacy = first.status === "ambiguous" ? baseSlug : "";
   const adoptableLegacy = first.status === "ambiguous" && first.adoptable ? baseSlug : "";
+  const seededAdoptLegacy = first.status === "ambiguous" && first.seededAdopt ? baseSlug : "";
 
   if (primaryId.startsWith("remote:")) {
     const existing = findUniqueRemoteBucket(stateRoot, primaryId);
-    if (existing) return { slug: existing, claimedId: primaryId, readonly: false, contestedLegacy, adoptableLegacy };
+    if (existing) return { slug: existing, claimedId: primaryId, readonly: false, contestedLegacy, adoptableLegacy, seededAdoptLegacy };
   }
 
   for (let attempt = 0; attempt < 64; attempt++) {
     const candidate = collisionSlug(baseSlug, primaryId, attempt);
     if (!candidate || candidate === "." || candidate === "..") continue;
     const res = tryCandidate(candidate, false);
-    if (res.status === "owned") return { slug: candidate, claimedId: res.claimedId, readonly: false, contestedLegacy, adoptableLegacy };
-    if (res.status === "readonly") return { slug: candidate, claimedId: "", readonly: true, contestedLegacy, adoptableLegacy };
+    if (res.status === "owned") return { slug: candidate, claimedId: res.claimedId, readonly: false, contestedLegacy, adoptableLegacy, seededAdoptLegacy };
+    if (res.status === "readonly") return { slug: candidate, claimedId: "", readonly: true, contestedLegacy, adoptableLegacy, seededAdoptLegacy };
   }
-  return { slug: collisionSlug(baseSlug, primaryId, 64), claimedId: "", readonly: true, contestedLegacy, adoptableLegacy };
+  return { slug: collisionSlug(baseSlug, primaryId, 64), claimedId: "", readonly: true, contestedLegacy, adoptableLegacy, seededAdoptLegacy };
 }
 
 /**
@@ -1312,6 +1322,7 @@ function markerSlug(stateRoot: string, cwd: string, root: string): string {
     prevDirId,
   );
   const prevOwner = v3 ? (v3Replaced ? v3.id : v3.prev) : "";
+  const adoptLegacy = claim.seededAdoptLegacy || (v3 && !v3Replaced ? v3.adopt : "");
   if (
     v3Replaced &&
     v3 &&
@@ -1326,7 +1337,7 @@ function markerSlug(stateRoot: string, cwd: string, root: string): string {
     noteFormerBucket(stateRoot, claim.slug, claim.adoptableLegacy);
   }
   if (!claim.readonly && claim.claimedId) {
-    writeCacheEntry(v3File, formatV3Entry(claim.slug, claim.claimedId, cfgFp, claim.contestedLegacy, canonRemote, prevOwner));
+    writeCacheEntry(v3File, formatV3Entry(claim.slug, claim.claimedId, cfgFp, claim.contestedLegacy, canonRemote, prevOwner, adoptLegacy));
     writeCacheEntry(v2File, `${SLUG_CACHE_VERSION_PREFIX}${claim.slug}`);
   }
   return claim.slug;
@@ -1467,7 +1478,7 @@ export function slugFromEnvironment(
     v3ConfigAgreesWithCheckout(v3Parsed, cwd, "")
   ) {
     const cfgFp = v3Parsed.cfg || effectiveOriginConfigFp(cwd, "");
-    const v3Body = formatV3Entry(v3Parsed.slug, v3Parsed.id, cfgFp, v3Parsed.legacy, v3Parsed.rem, v3Parsed.prev);
+    const v3Body = formatV3Entry(v3Parsed.slug, v3Parsed.id, cfgFp, v3Parsed.legacy, v3Parsed.rem, v3Parsed.prev, v3Parsed.adopt);
     for (const target of writeV3Targets) writeCacheEntry(target, v3Body);
     for (const target of writeV2Targets) {
       let existingV2 = "";
@@ -1575,6 +1586,7 @@ export function slugFromEnvironment(
   // previous remote owned is remembered so `gstack-slug --adopt-legacy --from`
   // can copy its files over. Twin of gstack-slug.
   const prevOwner = v3Parsed ? (v3Replaced ? v3Parsed.id : v3Parsed.prev) : "";
+  const adoptLegacy = claim.seededAdoptLegacy || (v3Parsed && !v3Replaced ? v3Parsed.adopt : "");
   if (
     v3Replaced &&
     v3Parsed &&
@@ -1591,7 +1603,7 @@ export function slugFromEnvironment(
 
   // 4. Publish v3 cache and v2-compatible cache ONLY after ownership is durably recorded.
   if (!claim.readonly && claim.claimedId) {
-    const v3Body = formatV3Entry(claim.slug, claim.claimedId, cfgFp, claim.contestedLegacy, canonRemote, prevOwner);
+    const v3Body = formatV3Entry(claim.slug, claim.claimedId, cfgFp, claim.contestedLegacy, canonRemote, prevOwner, adoptLegacy);
     for (const target of writeV3Targets) writeCacheEntry(target, v3Body);
     for (const target of writeV2Targets) {
       if (!v3Replaced) {

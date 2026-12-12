@@ -908,36 +908,6 @@ def bucket_has_local_user_files(slug, head_files):
                 return True
     return False
 
-def bucket_has_untracked_local_user_files(slug, head_files):
-    bucket = os.path.join(home, "projects", slug)
-    if os.path.islink(bucket):
-        return True
-    if not os.path.isdir(bucket):
-        return False
-    for root, dirs, files in os.walk(bucket):
-        rel_dir = os.path.relpath(root, bucket)
-        if rel_dir == ".":
-            for dname in list(dirs):
-                if is_bucket_meta(dname):
-                    dirs.remove(dname)
-                    continue
-                if os.path.islink(os.path.join(root, dname)):
-                    return True
-            for fname in files:
-                if is_bucket_meta(fname):
-                    continue
-                frel = os.path.relpath(os.path.join(root, fname), home).replace(os.sep, "/")
-                if frel not in head_files:
-                    return True
-        else:
-            if any(os.path.islink(os.path.join(root, dname)) for dname in dirs):
-                return True
-            for fname in files:
-                frel = os.path.relpath(os.path.join(root, fname), home).replace(os.sep, "/")
-                if frel not in head_files:
-                    return True
-    return False
-
 head_by_slug, head_id_slugs = bucket_map(read_z_paths(os.path.join(pf_dir, "head.z")))
 target_by_slug, target_id_slugs = bucket_map(read_z_paths(os.path.join(pf_dir, "target.z")))
 base_by_slug, _base_id_slugs = bucket_map(read_z_paths(os.path.join(pf_dir, "base.z")))
@@ -960,13 +930,16 @@ for slug in sorted(target_id_slugs):
     disk_path = os.path.join(home, id_rel)
     disk_st, disk_val = read_disk_id(disk_path)
     if disk_st == "absent":
-        # Files this machine tracks count as already shared only when the
-        # bucket is in the common history; otherwise they are unowned too.
-        head_files = head_by_slug.get(slug, set())
+        # A bucket already in the shared history belongs to the same project
+        # across machines, so local untracked state (checkpoints/, pregate/,
+        # question-log.jsonl) must not wedge the pre-v3 -> v3 upgrade when
+        # another machine publishes .repo-identity. Non-base buckets stay
+        # strictly fail-closed; path collisions with incoming files are still
+        # caught by --no-overwrite-ignore and incoming_collisions.
         if slug in base_by_slug:
-            unowned = bucket_has_untracked_local_user_files(slug, head_files)
+            unowned = os.path.islink(os.path.join(home, "projects", slug))
         else:
-            unowned = bucket_has_local_user_files(slug, head_files)
+            unowned = bucket_has_local_user_files(slug, head_by_slug.get(slug, set()))
         if unowned:
             conflicts.append(f"projects/{slug}/ (unowned local files would merge into incoming bucket with .repo-identity)")
         continue
