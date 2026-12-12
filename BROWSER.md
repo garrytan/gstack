@@ -454,7 +454,11 @@ for the full design + decision trail.
    alive is busy, not dead. The CLI gives `/health` a bounded ~8s to recover,
    then reports busy with a nonzero exit — it never kills an alive pid.
    Only an explicit `--force-restart` replaces a live-but-unresponsive
-   daemon (tabs, cookies, and logins are lost). `browse stop` against a
+   daemon (tabs, cookies, and logins are lost). When a reply is lost after
+   the command may already have reached the daemon (connection reset rather
+   than refused), the CLI replays it only for an allowlist of read-only
+   commands; anything else fails with "outcome unknown" and is never
+   replayed, even with `--force-restart`. `browse stop` against a
    daemon that already died is success: the desired end state holds, so it
    cleans the stale state file instead of booting a daemon just to stop it —
    and attempts to reap a surviving headless Chromium child when the state
@@ -507,9 +511,9 @@ from `snapshot`, or `@c` refs from `snapshot -C`. Full table:
 | `css <sel> <prop>` | Computed CSS value |
 | `attrs <sel\|@ref>` | Element attributes as JSON |
 | `is <prop> <sel\|@ref>` | State check: visible, hidden, enabled, disabled, checked, editable, focused |
-| `console [--clear\|--errors]` | Captured console messages |
-| `network [--clear]` | Captured network requests |
-| `dialog [--clear]` | Captured dialog messages |
+| `console [--clear\|--errors] [--all-tabs]` | Captured console messages, including uncaught page exceptions and unhandled promise rejections (`[pageerror]`). Active tab only by default; `--all-tabs` reads (or with `--clear`, clears) every tab |
+| `network [--clear] [--all-tabs]` | Captured network requests; failed requests show `FAILED`. Active tab only by default; `--all-tabs` reads (or with `--clear`, clears) every tab |
+| `dialog [--clear] [--all-tabs]` | Captured dialog messages. Active tab only by default; `--all-tabs` reads (or with `--clear`, clears) every tab |
 | `cookies` | All cookies as JSON |
 | `storage` / `storage set <key> <val>` | Read both localStorage + sessionStorage; set localStorage |
 | `perf` | Page load timings |
@@ -1634,7 +1638,14 @@ Deleting the whole `.gstack/` folder instead also deletes your cookies and
 browser skills.
 
 The `console`, `network`, and `dialog` commands read from the in-memory
-buffers (not disk) so capture is real-time even when disk is slow.
+buffers (not disk) so capture is real-time even when disk is slow. Each
+entry records the tab it came from: the commands (and `--clear`) cover the
+active tab by default and end with an `N entries on other tabs; pass
+--all-tabs` line when other tabs have entries. `console` also captures
+uncaught page exceptions and unhandled promise rejections as `[pageerror]`
+errors, and `network` matches each response to its own request, so
+concurrent requests to the same URL stay separate and failed requests show
+`FAILED` instead of staying `pending`.
 
 Dialogs (alert, confirm, prompt) are auto-accepted by default to prevent
 browser lockup. `dialog-accept <text>` controls prompt response text.
