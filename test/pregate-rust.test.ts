@@ -129,13 +129,13 @@ describe('Rust runner and summary (pure)', () => {
       'test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s', '',
       '   Doc-tests alpha', '', 'running 3 tests', 'test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.31s',
     ].join('\n');
-    expect(parseSummary(ok, cargo)).toEqual({ ran: 6, failed: 0 });
+    expect(parseSummary(ok, cargo)).toEqual({ executed: 6, skipped: 1, failed: 0 });
     const failed = 'test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\nfailures:\n    tests::b\n\ntest result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\nerror: test failed, to rerun pass `-p alpha --lib`';
-    expect(parseSummary(failed, cargo)).toEqual({ ran: 7, failed: 2 });
+    expect(parseSummary(failed, cargo)).toEqual({ executed: 7, skipped: 0, failed: 2 });
     const zero = 'running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n   Doc-tests alpha\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s';
-    expect(parseSummary(zero, cargo)).toEqual({ ran: 0, failed: 0 });
-    expect(parseSummary('\x1b[1m\x1b[32mtest result: ok\x1b[0m. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s', cargo)).toEqual({ ran: 5, failed: 0 });
-    expect(parseSummary('error[E0425]: cannot find value `x` in this scope\nerror: could not compile `alpha`', cargo)).toEqual({ ran: null, failed: null });
+    expect(parseSummary(zero, cargo)).toEqual({ executed: 0, skipped: 0, failed: 0 });
+    expect(parseSummary('\x1b[1m\x1b[32mtest result: ok\x1b[0m. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s', cargo)).toEqual({ executed: 5, skipped: 0, failed: 0 });
+    expect(parseSummary('error[E0425]: cannot find value `x` in this scope\nerror: could not compile `alpha`', cargo)).toEqual({ executed: null, skipped: null, failed: null });
   });
 
   // Value: protects=each selected crate runs once as `cargo test -p <name>` from its workspace root (else its own directory), crates
