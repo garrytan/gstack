@@ -13,7 +13,7 @@ import { resolveServerScript } from '../src/cli';
 import { handleReadCommand as _handleReadCommand, parseOutArgs, hasOutArg, resultToString } from '../src/read-commands';
 import { handleWriteCommand as _handleWriteCommand } from '../src/write-commands';
 import { handleMetaCommand } from '../src/meta-commands';
-import { WRITE_COMMANDS, READ_COMMANDS, META_COMMANDS, PAGE_CONTENT_COMMANDS, wrapUntrustedContent } from '../src/commands';
+import { WRITE_COMMANDS, READ_COMMANDS, META_COMMANDS, PAGE_CONTENT_COMMANDS, isPageContentInvocation, wrapUntrustedContent } from '../src/commands';
 import { consoleBuffer, networkBuffer, dialogBuffer, addConsoleEntry, addNetworkEntry, addDialogEntry, CircularBuffer, formatNetworkLogLine } from '../src/buffers';
 import * as fs from 'fs';
 import { spawn } from 'child_process';
@@ -2150,6 +2150,51 @@ describe('Console --errors', () => {
       consoleBuffer.clear();
       networkBuffer.clear();
       dialogBuffer.clear();
+    }
+  });
+
+  test('CircularBuffer.since() avoids re-flushing already-flushed entries after tab-scoped deleteWhere()', () => {
+    const buf = new CircularBuffer<{ tabId: number; id: number }>(4);
+    buf.push({ tabId: 1, id: 1 });
+    const flushed = buf.totalAdded;
+    expect(buf.since(0)).toEqual([{ tabId: 1, id: 1 }]);
+    expect(buf.since(flushed)).toEqual([]);
+
+    // Tab 2 adds an entry and clears its own tab before the next flush tick
+    buf.push({ tabId: 2, id: 2 });
+    expect(buf.deleteWhere(e => e.tabId === 2)).toBe(1);
+    expect(buf.since(flushed)).toEqual([]);
+
+    // Next flush advances cursor; subsequent tab 1 push flushes only the new entry
+    const flushed2 = buf.totalAdded;
+    buf.push({ tabId: 1, id: 3 });
+    expect(buf.since(flushed2)).toEqual([{ tabId: 1, id: 3 }]);
+
+    // Wrap-around past capacity returns only retained entries after cursor in insertion order
+    buf.push({ tabId: 1, id: 4 });
+    buf.push({ tabId: 1, id: 5 });
+    buf.push({ tabId: 1, id: 6 });
+    expect(buf.since(flushed2).map(e => e.id)).toEqual([3, 4, 5, 6]);
+  });
+
+  test('non-leading --capture/--export stay wrapped as page content and fall through to network output', async () => {
+    networkBuffer.clear();
+    try {
+      const fakePage = { url: () => 'http://example.test/' } as any;
+      const session = { getPage: () => fakePage, getActiveFrameOrPage: () => fakePage } as any;
+      const fakeBm = { getTabIdForPage: () => 1 } as any;
+      addNetworkEntry({ timestamp: Date.now(), method: 'GET', url: 'http://example.test/secret-url', status: 200, duration: 5, size: 12, tabId: 1 });
+
+      const nonLeadingCapture = ['--all-tabs', '--capture', 'stop'];
+      expect(isPageContentInvocation('network', nonLeadingCapture)).toBe(true);
+      const out = await _handleReadCommand('network', nonLeadingCapture, session, fakeBm);
+      expect(out).toContain('http://example.test/secret-url');
+
+      expect(isPageContentInvocation('network', ['--bodies', '--export', '/tmp/ignored.json'])).toBe(true);
+      expect(isPageContentInvocation('network', ['--capture', 'stop'])).toBe(false);
+      expect(isPageContentInvocation('network', ['--export', '/tmp/out.json'])).toBe(false);
+    } finally {
+      networkBuffer.clear();
     }
   });
 });

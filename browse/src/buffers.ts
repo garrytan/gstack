@@ -21,6 +21,7 @@ import { redactUrl } from './audit';
 
 export class CircularBuffer<T> {
   private buffer: (T | undefined)[];
+  private seqs: number[];
   private head: number = 0;
   private _size: number = 0;
   private _totalAdded: number = 0;
@@ -29,18 +30,20 @@ export class CircularBuffer<T> {
   constructor(capacity: number) {
     this.capacity = capacity;
     this.buffer = new Array(capacity);
+    this.seqs = new Array(capacity);
   }
 
   push(entry: T): void {
     const index = (this.head + this._size) % this.capacity;
+    this._totalAdded++;
     this.buffer[index] = entry;
+    this.seqs[index] = this._totalAdded;
     if (this._size < this.capacity) {
       this._size++;
     } else {
       // Buffer full — advance head (overwrites oldest)
       this.head = (this.head + 1) % this.capacity;
     }
-    this._totalAdded++;
   }
 
   /** Return entries in insertion order (oldest first) */
@@ -77,22 +80,39 @@ export class CircularBuffer<T> {
     // Don't reset totalAdded — flush cursor depends on it
   }
 
-  /** Remove entries matching predicate while preserving order and totalAdded. */
+  /** Return retained entries added after afterSeq (a previous totalAdded value), oldest first. */
+  since(afterSeq: number): T[] {
+    const result: T[] = [];
+    for (let i = 0; i < this._size; i++) {
+      const idx = (this.head + i) % this.capacity;
+      if (this.seqs[idx] > afterSeq) {
+        result.push(this.buffer[idx] as T);
+      }
+    }
+    return result;
+  }
+
+  /** Remove entries matching predicate while preserving order, sequence numbers, and totalAdded. */
   deleteWhere(predicate: (entry: T) => boolean): number {
     const kept: T[] = [];
+    const keptSeqs: number[] = [];
     let removed = 0;
     for (let i = 0; i < this._size; i++) {
-      const entry = this.buffer[(this.head + i) % this.capacity] as T;
+      const idx = (this.head + i) % this.capacity;
+      const entry = this.buffer[idx] as T;
       if (predicate(entry)) {
         removed++;
       } else {
         kept.push(entry);
+        keptSeqs.push(this.seqs[idx]);
       }
     }
     if (removed === 0) return 0;
     this.buffer = new Array(this.capacity);
+    this.seqs = new Array(this.capacity);
     for (let i = 0; i < kept.length; i++) {
       this.buffer[i] = kept[i];
+      this.seqs[i] = keptSeqs[i];
     }
     this.head = 0;
     this._size = kept.length;

@@ -204,10 +204,14 @@ describe('isIdempotentRetry strict allowlist & transport error classification', 
     for (const [cmd, args] of nonIdempotent) {
       expect(isIdempotentRetry(cmd, args), `expected ${cmd} ${args.join(' ')} to be non-idempotent`).toBe(false);
     }
-    // Mutating flag orders are also excluded from untrusted page-content wrapping
+    // Mutating flag orders match read-commands.ts dispatch: --clear anywhere, --capture/--export only at args[0]
     expect(isPageContentInvocation('console', ['--all-tabs', '--clear'])).toBe(false);
     expect(isPageContentInvocation('network', ['--all-tabs', '--clear'])).toBe(false);
     expect(isPageContentInvocation('dialog', ['--all-tabs', '--clear'])).toBe(false);
+    expect(isPageContentInvocation('network', ['--capture', 'stop'])).toBe(false);
+    expect(isPageContentInvocation('network', ['--export', '/tmp/out.json'])).toBe(false);
+    expect(isPageContentInvocation('network', ['--all-tabs', '--capture', 'stop'])).toBe(true);
+    expect(isPageContentInvocation('network', ['--bodies', '--export', '/tmp/out.json'])).toBe(true);
   });
 
   test('positive controls: provably read-only commands and allowlisted flags return true', () => {

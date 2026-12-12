@@ -84,7 +84,7 @@ export const PAGE_CONTENT_COMMANDS = new Set([
 export function isPageContentInvocation(command: string, args: string[] = []): boolean {
   if (!PAGE_CONTENT_COMMANDS.has(command)) return false;
   if (command === 'network') {
-    return !args.includes('--clear') && !args.includes('--capture') && !args.includes('--export');
+    return !args.includes('--clear') && args[0] !== '--capture' && args[0] !== '--export';
   }
   if (command === 'storage') {
     return !(args[0] === 'set' && Boolean(args[1]));
