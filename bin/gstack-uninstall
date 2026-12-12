@@ -290,6 +290,11 @@ _has_generated_banner() {
   return 1
 }
 
+_is_os_metadata_file() {
+  case "${1##*/}" in .DS_Store|Thumbs.db|desktop.ini) return 0 ;; esac
+  return 1
+}
+
 _is_safe_root() {
   [ -n "${1:-}" ] && [ "$1" != "/" ] && [ "$1" != "$HOME" ] && [ "$1" != "$_HOME_REAL" ]
 }
@@ -312,16 +317,49 @@ _link_target_abs() {
   fi
 }
 
+_gstack_path_segment_is_ours() {
+  local _cand="$1" _depth="${2:-0}"
+  [ -n "$_cand" ] && [ "$_depth" -lt 2 ] || return 1
+  if [ -e "$_cand" ] || [ -L "$_cand" ]; then
+    if [ -L "$_cand" ]; then
+      _symlink_points_to_gstack "$_cand" 1 "" $(( _depth + 1 ))
+      return $?
+    fi
+    _claude_root_has_markers "$_cand" "global"
+    return $?
+  fi
+  # Dangling link whose gstack root was already deleted: only trust standard skills/gstack locations.
+  case "$_cand" in
+    */skills/gstack) return 0 ;;
+  esac
+  return 1
+}
+
 _symlink_points_to_gstack() {
-  local _link="$1" _allow_banner="${2:-0}" _extra="${3:-}" _raw _abs _extra_real _root
+  local _link="$1" _allow_banner="${2:-0}" _extra="${3:-}" _depth="${4:-0}" _raw _abs _extra_real _root _cand _ldir
   _raw="$(readlink "$_link" 2>/dev/null || true)"
   [ -n "$_raw" ] || return 1
   _abs="$(_link_target_abs "$_link" 2>/dev/null || true)"
+  _ldir="$(dirname "$_link")"
   case "$_raw" in
-    gstack/*|*/gstack/*) return 0 ;;
+    gstack/*|./gstack/*)
+      _gstack_path_segment_is_ours "$_ldir/gstack" "$_depth" && return 0
+      ;;
+    ../gstack/*)
+      _gstack_path_segment_is_ours "$(dirname "$_ldir")/gstack" "$_depth" && return 0
+      ;;
+    */gstack/*)
+      _cand="${_raw%%/gstack/*}/gstack"
+      case "$_cand" in /*) ;; *) _cand="$_ldir/$_cand" ;; esac
+      _gstack_path_segment_is_ours "$_cand" "$_depth" && return 0
+      ;;
   esac
   case "$_abs" in
-    */gstack/*|*/.gstack/render/*) return 0 ;;
+    */.gstack/render/*) return 0 ;;
+    */gstack/*)
+      _cand="${_abs%/gstack/*}/gstack"
+      _gstack_path_segment_is_ours "$_cand" "$_depth" && return 0
+      ;;
   esac
   if _is_safe_root "$GSTACK_DIR" && _is_at_or_above "$GSTACK_DIR" "$_abs"; then return 0; fi
   if _is_safe_root "$_GSTACK_DIR_REAL" && _is_at_or_above "$_GSTACK_DIR_REAL" "$_abs"; then return 0; fi
@@ -387,9 +425,32 @@ _scan_owned_roots_in() {
     _scan_inventory_root "$_src"
   done
 }
+_claude_root_has_markers() {
+  local _dir="$1" _scope="${2:-local}"
+  if [ -L "$_dir" ]; then
+    _symlink_points_to_gstack "$_dir" 1
+    return $?
+  fi
+  [ -d "$_dir" ] || return 1
+  if _has_generated_banner "$_dir/SKILL.md" \
+    || [ -f "$_dir/bin/gstack-uninstall" ] \
+    || [ -f "$_dir/bin/gstack-config" ] \
+    || [ -f "$_dir/bin/gstack-relink" ] \
+    || [ -f "$_dir/.gstack-owned" ] \
+    || [ -f "$_dir/.source-path" ] \
+    || { [ -f "$_dir/VERSION" ] && [ -f "$_dir/setup" ]; }; then
+    return 0
+  fi
+  if [ "$_scope" = "global" ] && _is_safe_root "$_GSTACK_DIR_REAL" && [ "$(_real "$_dir")" = "$_GSTACK_DIR_REAL" ]; then
+    return 0
+  fi
+  return 1
+}
 _scan_inventory_root "$GSTACK_DIR"
-[ "$CLAUDE_SKILLS/gstack" != "$GSTACK_DIR" ] && _scan_inventory_root "$CLAUDE_SKILLS/gstack"
-if [ -n "$_GIT_ROOT" ] && [ "$_GIT_ROOT/.claude/skills/gstack" != "$GSTACK_DIR" ] && [ "$_GIT_ROOT/.claude/skills/gstack" != "$CLAUDE_SKILLS/gstack" ]; then
+if [ "$CLAUDE_SKILLS/gstack" != "$GSTACK_DIR" ] && _claude_root_has_markers "$CLAUDE_SKILLS/gstack" "global"; then
+  _scan_inventory_root "$CLAUDE_SKILLS/gstack"
+fi
+if [ -n "$_GIT_ROOT" ] && [ "$_GIT_ROOT/.claude/skills/gstack" != "$GSTACK_DIR" ] && [ "$_GIT_ROOT/.claude/skills/gstack" != "$CLAUDE_SKILLS/gstack" ] && _claude_root_has_markers "$_GIT_ROOT/.claude/skills/gstack" "local"; then
   _scan_inventory_root "$_GIT_ROOT/.claude/skills/gstack"
 fi
 _scan_owned_roots_in "$CLAUDE_SKILLS"
@@ -444,7 +505,7 @@ _claude_dir_is_gstack_only() {
         *) return 1 ;;
       esac
     elif [ -f "$_e" ]; then
-      if [ "$_rel" = ".gstack-owned" ]; then
+      if [ "$_rel" = ".gstack-owned" ] || _is_os_metadata_file "$_e"; then
         continue
       fi
       if [ "$_mode" = "copy" ]; then
@@ -531,6 +592,9 @@ _host_skill_dir_is_gstack_only() {
         *) return 1 ;;
       esac
     elif [ -f "$_e" ]; then
+      if _is_os_metadata_file "$_e"; then
+        continue
+      fi
       case "$_rel" in
         SKILL.md|.gstack-owned|agents/openai.yaml) ;;
         *) _has_generated_banner "$_e" || return 1 ;;
@@ -576,14 +640,32 @@ _host_runtime_root_is_gstack_only() {
       _symlink_points_to_gstack "$_e" 1 "$_src_root" || return 1
       continue
     fi
+    # A git-clone host install with a top-level .gstack git repo must pass
+    # ownership planning so _check_project_keep / _check_deletion_targets can
+    # refuse with exit 2. Any non-git .gstack or nested */.gstack fails closed.
+    if [ -e "$_dir/.git" ] && [ -e "$_dir/.gstack/.git" ]; then
+      case "$_rel" in
+        .gstack|.gstack/*) continue ;;
+      esac
+    fi
     if [ -d "$_e" ]; then
       [ -r "$_e" ] && [ -x "$_e" ] || return 1
+      if [ -n "$_src_root" ] && [ -d "$_src_root/$_rel" ]; then
+        continue
+      fi
+      if _has_generated_banner "$_dir/$_top/SKILL.md" || { [ -L "$_dir/$_top/SKILL.md" ] && _symlink_points_to_gstack "$_dir/$_top/SKILL.md" 1 "$_src_root"; }; then
+        if [ "$_rel" = "$_top" ]; then
+          continue
+        fi
+        case "$_rel" in
+          */sections|*/sections/*|*/references|*/references/*|*/templates|*/templates/*|*/assets|*/assets/*|*/agents|*/bin|*/migrations|*/specialists|*/specialists/*|*/scripts|*/scripts/*|*/checklists|*/checklists/*)
+            continue
+            ;;
+        esac
+      fi
       case "$_top" in
         bin|lib|browse|careful|crew|design|design-html|digital-twin|docs|document-release|extension|freeze|gstack-upgrade|hosts|make-pdf|office-hours|packs|plan-design-review|plan-devex-review|qa|references|review|scripts|supabase|agents|sections|templates)
           if [ "$_rel" = "$_top" ]; then
-            continue
-          fi
-          if [ -n "$_src_root" ] && [ -d "$_src_root/$_rel" ]; then
             continue
           fi
           case "$_rel" in
@@ -596,6 +678,9 @@ _host_runtime_root_is_gstack_only() {
       return 1
     fi
     if [ -f "$_e" ]; then
+      if _is_os_metadata_file "$_e"; then
+        continue
+      fi
       case "$_rel" in
         .source-path|.gstack-owned|agents/openai.yaml)
           continue
@@ -610,7 +695,7 @@ _host_runtime_root_is_gstack_only() {
       return 1
     fi
     return 1
-  done < <(find "$_dir" -mindepth 1 \( -name .git -o -name .gstack \) -prune -o -print0 2>/dev/null)
+  done < <(find "$_dir" -mindepth 1 \( -name .git -prune \) -o -print0 2>/dev/null)
   return 0
 }
 
@@ -682,46 +767,52 @@ _plan_prune_parent() {
 _claude_root_is_gstack() {
   local _dir="$1" _scope="${2:-local}"
   [ -d "$_dir" ] && [ ! -L "$_dir" ] || return 1
-  if _has_generated_banner "$_dir/SKILL.md" \
-    || [ -f "$_dir/bin/gstack-uninstall" ] \
-    || [ -f "$_dir/bin/gstack-config" ] \
-    || [ -f "$_dir/bin/gstack-relink" ] \
-    || [ -f "$_dir/.gstack-owned" ] \
-    || [ -f "$_dir/.source-path" ] \
-    || { [ -f "$_dir/VERSION" ] && [ -f "$_dir/setup" ]; }; then
-    return 0
+  _claude_root_has_markers "$_dir" "$_scope" || return 1
+  # Git-clone roots are verified by _repo_risk (status --untracked-files=all).
+  # Non-git vendored roots (outside the active global GSTACK_DIR checkout) must
+  # contain only provably gstack-managed files so personal files survive.
+  if [ ! -e "$_dir/.git" ]; then
+    if [ "$_scope" != "global" ] || ! { _is_safe_root "$_GSTACK_DIR_REAL" && [ "$(_real "$_dir")" = "$_GSTACK_DIR_REAL" ]; }; then
+      _host_runtime_root_is_gstack_only "$_dir" || return 1
+    fi
   fi
-  if [ "$_scope" = "global" ] && _is_safe_root "$_GSTACK_DIR_REAL" && [ "$(_real "$_dir")" = "$_GSTACK_DIR_REAL" ]; then
-    return 0
-  fi
-  return 1
+  return 0
 }
 
 _plan_claude_skills_dir() {
-  local _skills_dir="$1" _scope="$2" _has_root=0 _local_root="" _entry _name _act
+  local _skills_dir="$1" _scope="$2" _has_root=0 _root_is_ours=0 _local_root="" _entry _name _act
   [ -d "$_skills_dir" ] || return 0
-  if [ -d "$_skills_dir/gstack" ] || [ -L "$_skills_dir/gstack" ]; then
+  if [ -L "$_skills_dir/gstack" ]; then
     _has_root=1
-    _local_root="$_skills_dir/gstack"
+    if _symlink_points_to_gstack "$_skills_dir/gstack" 1; then
+      _root_is_ours=1
+      _local_root="$_skills_dir/gstack"
+    fi
+  elif [ -d "$_skills_dir/gstack" ]; then
+    _has_root=1
+    if _claude_root_is_gstack "$_skills_dir/gstack" "$_scope"; then
+      _root_is_ours=1
+      _local_root="$_skills_dir/gstack"
+    fi
   fi
   for _entry in "$_skills_dir"/*; do
     [ -e "$_entry" ] || [ -L "$_entry" ] || continue
     _name="${_entry##*/}"
     [ "$_name" = "gstack" ] && continue
-    _act="$(_claude_entry_action "$_entry" "$_has_root" "$_local_root")"
+    _act="$(_claude_entry_action "$_entry" "$_root_is_ours" "$_local_root")"
     case "$_act" in
       unlink)
         if [ "$_scope" = "global" ]; then
-          _plan_add unlink "$_entry" "claude/$_name" "$_entry (symlink)" "claude_link:$_has_root" "$_local_root"
+          _plan_add unlink "$_entry" "claude/$_name" "$_entry (symlink)" "claude_link:$_root_is_ours" "$_local_root"
         else
-          _plan_add unlink "$_entry" "local claude/$_name" "$_entry (project-local symlink)" "claude_link:$_has_root" "$_local_root"
+          _plan_add unlink "$_entry" "local claude/$_name" "$_entry (project-local symlink)" "claude_link:$_root_is_ours" "$_local_root"
         fi
         ;;
       delete)
         if [ "$_scope" = "global" ]; then
-          _plan_add rmdir_tree "$_entry" "claude/$_name" "$_entry" "claude_dir:$_has_root" "$_local_root"
+          _plan_add rmdir_tree "$_entry" "claude/$_name" "$_entry" "claude_dir:$_root_is_ours" "$_local_root"
         else
-          _plan_add rmdir_tree "$_entry" "local claude/$_name" "$_entry (project-local)" "claude_dir:$_has_root" "$_local_root"
+          _plan_add rmdir_tree "$_entry" "local claude/$_name" "$_entry (project-local)" "claude_dir:$_root_is_ours" "$_local_root"
         fi
         ;;
       keep)
@@ -731,7 +822,7 @@ _plan_claude_skills_dir() {
   done
   if [ "$_has_root" -eq 1 ]; then
     if [ -L "$_skills_dir/gstack" ]; then
-      if _symlink_points_to_gstack "$_skills_dir/gstack" 1; then
+      if [ "$_root_is_ours" -eq 1 ]; then
         if [ "$_scope" = "global" ]; then
           _plan_add unlink "$_skills_dir/gstack" "~/.claude/skills/gstack" "$_skills_dir/gstack (symlink)" "host_link" ""
         else
@@ -740,7 +831,7 @@ _plan_claude_skills_dir() {
       else
         _plan_skip "$_skills_dir/gstack"
       fi
-    elif _claude_root_is_gstack "$_skills_dir/gstack" "$_scope"; then
+    elif [ "$_root_is_ours" -eq 1 ]; then
       if [ "$_scope" = "global" ]; then
         _plan_add claude_root "$_skills_dir/gstack" "~/.claude/skills/gstack" "$_skills_dir/gstack" "claude_global_root" ""
       else
@@ -978,21 +1069,26 @@ _check_deletion_targets() {
     _kind="${_PLAN_KIND[$_i]}"
     _target="${_PLAN_PATH[$_i]}"
     _i=$(( _i + 1 ))
-    case "$_kind" in
-      proj_state|proj_worktrees|temp_file) continue ;;
-    esac
+    [ "$_kind" = "temp_file" ] && continue
     { [ -e "$_target" ] || [ -L "$_target" ]; } || continue
-    # 1. Real directories: kept-state containment and nested git repositories.
+    # 1a. Every recursive deletion target (including proj_state and
+    # proj_worktrees) must refuse if it contains an entry left in place.
     if [ -d "$_target" ] && [ ! -L "$_target" ]; then
       _treal="$(_real "$_target")"
-      for _kept in ${_keeps[@]+"${_keeps[@]}"}; do
-        [ -e "$_kept" ] && _is_at_or_above "$_treal" "$(_real "$_kept")" || continue
-        _refusals="$_refusals""gstack-uninstall: refusing to delete $_target: it holds $_kept, which this uninstall keeps"$'\n'
-      done
       for _skip in ${_PLAN_SKIPPED[@]+"${_PLAN_SKIPPED[@]}"}; do
         _skip_loc="$(_path_id "$_skip")"
         [ -n "$_skip_loc" ] && _is_at_or_above "$_treal" "$_skip_loc" || continue
         _refusals="$_refusals""gstack-uninstall: refusing to delete $_target: it contains $_skip, which is left in place"$'\n'
+      done
+    fi
+    case "$_kind" in
+      proj_state|proj_worktrees) continue ;;
+    esac
+    # 1b. Kept-state containment and nested git repositories.
+    if [ -d "$_target" ] && [ ! -L "$_target" ]; then
+      for _kept in ${_keeps[@]+"${_keeps[@]}"}; do
+        [ -e "$_kept" ] && _is_at_or_above "$_treal" "$(_real "$_kept")" || continue
+        _refusals="$_refusals""gstack-uninstall: refusing to delete $_target: it holds $_kept, which this uninstall keeps"$'\n'
       done
       while IFS= read -r -d '' _dotgit; do
         _repo="${_dotgit%/.git}"

@@ -38,10 +38,6 @@ for (const name of ['GSTACK_STATE_ROOT', 'GSTACK_STATE_DIR']) {
 }
 // The chain's plugin link (CLAUDE_PLUGIN_DATA) goes too; no test runs as a Claude plugin.
 delete process.env.CLAUDE_PLUGIN_DATA;
-// Codex home isolation: tests override HOME with a temp dir and spread process.env;
-// an inherited CODEX_HOME would let setup or gstack-uninstall touch the developer's
-// real Codex skills or hooks. Tests exercising custom CODEX_HOME pass it explicitly.
-delete process.env.CODEX_HOME;
 // The Capy installer's launch markers (GSTA-99, GSTA-104): a focused `bun test`
 // run from a shell that sourced the launch file would hand every product child
 // an unattended Capy session it never set up. The shard engine strips the same
