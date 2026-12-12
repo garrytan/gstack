@@ -20,7 +20,7 @@ import { isCriticalFinding, type ShipReceipt } from './headless-artifacts';
 import { cmpVersion, parseVersion } from './version-source';
 import { gitCommonDir, sanitizeSlug, slugFromEnvironment } from './bin-context';
 import { dispositionedOn, gateKey, readGateDispositions, ruledOn, showDispositioned } from './gate-dispositions';
-import { collectCommit } from './review-collect';
+import { collectCommit, readDiff } from './review-collect';
 import { classifyPath, platformFits, scanNumbers } from './review-depth';
 import { holdsOpen, prOutsideDiffChecker, reviewFreshness, RULABLE, rulingGap, unresolvedFinding, withCollectedFindings } from './review-evidence';
 import { AUTH_PATH_PREFIXES, matchRisk, MONEY_PATH_TOKENS } from './review-risk';
@@ -275,22 +275,10 @@ function rowCoversHeadViaClearedRulings(row: Record<string, any>, headTree: stri
 }
 
 /** True when a review row itself finished clean (or fully ruled clean) on its own committed tree. */
-function rowWasCleanAtOwnCommit(
-  row: Record<string, any>,
-  treeOf: ((commit: string) => string | null) | undefined,
-  cleared: ReadonlySet<string>,
-): boolean {
-  if (row.completed !== true) return false;
-  const commit = typeof row.commit_full === 'string' && HEX_TREE.test(row.commit_full) ? row.commit_full.toLowerCase() : '';
-  if (!commit) return false;
+function rowWasCleanAtOwnCommit(row: Record<string, any>, cleared: ReadonlySet<string>): boolean {
+  if (row.completed !== true || !HEX_TREE.test(row.commit_full ?? '')) return false;
   const st = row.review_binding?.state;
-  const startWtree = typeof row.review_binding?.start_wtree === 'string' ? row.review_binding.start_wtree.toLowerCase() : '';
-  const endWtree = typeof row.review_binding?.end_wtree === 'string' ? row.review_binding.end_wtree.toLowerCase() : '';
-  if (!endWtree || startWtree !== endWtree) return false;
-  const commitTree = treeOf?.(commit)?.toLowerCase();
-  if (!commitTree || endWtree !== commitTree) return false;
-  const rowTree = typeof row.tree === 'string' ? row.tree.toLowerCase() : '';
-  if (rowTree && rowTree !== commitTree) return false;
+  if (!HEX_TREE.test(row.review_binding?.start_wtree ?? '') || !rowBoundToCommittedTree(row, row.review_binding.start_wtree)) return false;
   if (row._clean_at_own_commit === true && (st === 'verified' || (st === 'incomplete' && row.converged === false))) return true;
   const openCount = typeof row.findings_open === 'number' ? row.findings_open : Number(row.issues_found ?? 0);
   const noUnresolved = !Array.isArray(row.findings) || !row.findings.some((f: any) => unresolvedFinding(f));
@@ -381,6 +369,7 @@ export function postReviewNonProductOnly(opts: {
   repoRoot: string;
   base: string;
   reviewedCommit: string;
+  reviewedTree?: string;
   head: string;
   pregateFile?: string;
   auditedDocPaths?: ReadonlySet<string>;
@@ -388,9 +377,20 @@ export function postReviewNonProductOnly(opts: {
   excludedPaths?: ReadonlySet<string>;
   contextReviewedPaths?: ReadonlySet<string>;
 }): boolean {
-  const { repoRoot, base, reviewedCommit: R, head } = opts;
+  const { repoRoot, base, reviewedTree, head } = opts;
+  let R = opts.reviewedCommit;
   if (!HEX_TREE.test(R) || !HEX_TREE.test(head) || R.toLowerCase() === head.toLowerCase()) return false;
   if (spawnSync('git', ['merge-base', '--is-ancestor', R, head], { cwd: repoRoot, timeout: 15_000 }).status !== 0) return false;
+  if (reviewedTree) {
+    const original = spawnSync('git', ['rev-parse', `${R}^{tree}`], { cwd: repoRoot, encoding: 'utf8', timeout: 15_000 });
+    if (original.stdout?.trim() !== reviewedTree) {
+      const commits = spawnSync('git', ['log', '--first-parent', '--ancestry-path', '--format=%H %T', `${R}..${head}`], { cwd: repoRoot, encoding: 'utf8', timeout: 15_000 });
+      const match = commits.status === 0 && commits.stdout.split('\n').find(line => line.endsWith(` ${reviewedTree}`));
+      if (!match) return false;
+      R = match.split(' ')[0]!;
+      if (R === head) return true;
+    }
+  }
   const baseRef = resolveBaseCommitRef(repoRoot, base);
   if (!baseRef) return false;
   const mb = (c: string) => {
@@ -455,25 +455,30 @@ function lightZeroRuntimeFixAllowed(opts: {
   isAncestor: (anc: string, desc: string) => boolean; excludedPaths?: ReadonlySet<string>;
 }): boolean {
   const rd = opts.receiptDepth;
-  if (!rd || rd.depth !== 'light' || rd.class === 'gate' || (rd.risk?.length ?? 0) > 0 || rd.publishes_numbers === true) return false;
+  if (!rd || rd.depth !== 'light' || rd.class === 'gate' || (rd.risk?.length ?? 0) > 0) return false;
   const r = opts.row;
   const st = r.review_binding?.state;
   if (r.completed !== true || (st !== 'verified' && st !== 'incomplete' && st !== 'changed')) return false;
   if (st !== 'changed' && r.dirty === true) return false;
   if (Number(r.critical ?? 0) > 0) return false;
   const findings = Array.isArray(r.findings) ? r.findings : [];
+  if (st === 'verified' && !findings.some((f: any) => f?.action === 'fixed' || f?.action === 'auto-fixed')) return false;
   if (findings.some((f: any) => unresolvedFinding(f) || isCriticalFinding(f) || f?.blocking === true)) return false;
-  const R = typeof r.commit_full === 'string' && HEX_TREE.test(r.commit_full) ? r.commit_full.toLowerCase() : '';
-  const H = opts.head.toLowerCase();
-  if (!R || (R !== H && !opts.isAncestor(R, H))) return false;
-  if (R === H) return rowBoundToCommittedTree(r, opts.headTree);
-  const c = collectCommit(opts.repoRoot, R, H);
-  if (c.errors.length || !c.paths.length) return false;
+  const commit = r.commit_full;
+  if (!HEX_TREE.test(commit ?? '') || (commit !== opts.head && !opts.isAncestor(commit, opts.head))) return false;
+  const R = r.review_binding.start_wtree, H = opts.headTree;
+  if (typeof R !== 'string' || !HEX_TREE.test(R) || !H || !HEX_TREE.test(H) || R === H) return false;
+  if (st !== 'changed' && !rowBoundToCommittedTree(r, R)) return false;
+  if (spawnSync('git', ['cat-file', '-t', R], { cwd: opts.repoRoot, encoding: 'utf8', timeout: 15_000 }).stdout?.trim() !== 'tree') return false;
+  const errors: Parameters<typeof readDiff>[2] = [];
+  const c = readDiff(opts.repoRoot, [R, H], errors);
+  if (errors.length || !c.perPath.length || c.perPath.some(p => p.binary)) return false;
   const spec = productSpec(opts.repoRoot, productRules(opts.repoRoot, opts.base, verifiedOutputs(opts.repoRoot, opts.base, opts.pregateFile)), R, H);
   const metaPaths = new Set((spec?.changed ?? []).filter(x => x.class === 'metadata' || x.class === 'generated').map(x => x.path));
   const okPath = (p: string) => opts.excludedPaths?.has(p) || metaPaths.has(p) || isVersionOnlyManifestDiff(p, gitBlob(opts.repoRoot, R, p), gitBlob(opts.repoRoot, H, p)) || classifyPath(p, opts.repoRoot) === 'tests' || classifyPath(p, opts.repoRoot) === 'docs';
-  if (!c.paths.every(okPath)) return false;
-  if (matchRisk({ codePaths: c.paths, added: c.added, removed: c.removed, scopeAuth: true }).size > 0) return false;
+  const paths = c.perPath.map(p => p.path);
+  if (!paths.every(okPath)) return false;
+  if (matchRisk({ codePaths: paths, added: c.added, removed: c.removed, scopeAuth: true }).size > 0) return false;
   return !scanNumbers(c.added).publishes;
 }
 
@@ -499,7 +504,7 @@ export function findCurrentFullReviewRow(
   const coversHead = (r: Record<string, any>): boolean => {
     if (r.review_freshness?.status === 'CURRENT' && rowBoundToCommittedTree(r, headTree)) return true;
     if (rowCoversHeadViaClearedRulings(r, headTree, cleared)) return true;
-    if (opts.postReviewAllowed && r.review_freshness?.status === 'STALE' && rowWasCleanAtOwnCommit(r, opts.treeOf, cleared) && opts.postReviewAllowed(r)) return true;
+    if (opts.postReviewAllowed && ['STALE', 'CURRENT'].includes(r.review_freshness?.status) && rowWasCleanAtOwnCommit(r, cleared) && opts.postReviewAllowed(r)) return true;
     if (opts.lightDoneAllowed?.(r)) return true;
     return false;
   };
@@ -682,6 +687,7 @@ export function readLiveReviewRows(repoRoot: string, base?: string, knownTree?: 
     for (const rec of recs) {
       if (!rec) continue;
       delete rec.review_freshness;
+      delete rec._clean_at_own_commit;
       delete rec.gate_dispositions;
       delete rec.ruled_notes;
       for (const f of Array.isArray(rec.findings) ? rec.findings : []) if (f && typeof f === 'object') delete f.disposition;
@@ -691,7 +697,7 @@ export function readLiveReviewRows(repoRoot: string, base?: string, knownTree?: 
       const gatedSet = new Set(closed.map(d => gateKey(d.finding, d.gate_id)));
       const hasEmptyPrDiff = outsideChecker?.(rec);
       const freshness = reviewFreshness(rec, now, ruledSet, gatedSet, baseMerged, hasEmptyPrDiff);
-      const ownTree = typeof rec.tree === 'string' && HEX_TREE.test(rec.tree) ? rec.tree.toLowerCase() : undefined;
+      const ownTree = rec.review_binding?.start_wtree;
       if (freshness?.status === 'STALE' && ownTree && reviewFreshness(rec, ownTree, ruledSet, gatedSet, undefined, hasEmptyPrDiff)?.status === 'CURRENT') rec._clean_at_own_commit = true;
       const gap = freshness?.status === 'UNVERIFIED' ? rulingGap(rec, ruledSet, gatedSet, hasEmptyPrDiff) : undefined;
       if (freshness) rec.review_freshness = gap ? { ...freshness, reason: `${freshness.reason}: ${gap}` } : freshness;
@@ -726,9 +732,7 @@ export function checkLiveReviewCoverage(opts: {
   contextReviewedPaths?: ReadonlySet<string>;
   receiptDepth?: Partial<ReviewDepthLike>;
 }): LiveCoverageVerdict {
-  if (!opts.rows) {
-    return { ok: false, code: 'RECEIPT_REVIEW_LOOP_INCOMPLETE', message: 'gstack-review-read failed while verifying CURRENT review coverage for HEAD' };
-  }
+  if (!opts.rows) return { ok: false, code: 'RECEIPT_REVIEW_LOOP_INCOMPLETE', message: 'gstack-review-read failed while verifying CURRENT review coverage for HEAD' };
   let baseRef: string | null | undefined;
   const mbCache = new Map<string, string | null>();
   const mergeBaseOf = (commit: string): string | null => {
@@ -756,8 +760,8 @@ export function checkLiveReviewCoverage(opts: {
     }
     return treeCache.get(k)!;
   };
-  const postReviewAllowed = (row: Record<string, any>) => typeof row.commit_full === 'string' && postReviewNonProductOnly({
-    repoRoot: opts.repoRoot, base: opts.base, reviewedCommit: row.commit_full, head: opts.head,
+  const postReviewAllowed = (row: Record<string, any>) => postReviewNonProductOnly({
+    repoRoot: opts.repoRoot, base: opts.base, reviewedCommit: row.commit_full, reviewedTree: row.review_binding?.start_wtree, head: opts.head,
     pregateFile: opts.pregateFile, auditedDocPaths: opts.auditedDocPaths, ruledEditPaths: opts.ruledEditPaths,
     excludedPaths: opts.excludedPaths, contextReviewedPaths: opts.contextReviewedPaths,
   });
@@ -772,10 +776,8 @@ export function checkLiveReviewCoverage(opts: {
     treeOf, mergeBaseOf, postReviewAllowed, lightDoneAllowed,
     ...(Number.isFinite(sinceMs) ? { sinceMs } : {}),
   });
-  if (!found.row) {
-    return { ok: false, code: 'RECEIPT_REVIEW_LOOP_INCOMPLETE', message: found.reason ?? 'no CURRENT full review covers HEAD' };
-  }
-  const rowTree = typeof found.row.tree === 'string' && HEX_TREE.test(found.row.tree) ? found.row.tree.toLowerCase() : undefined;
+  if (!found.row) return { ok: false, code: 'RECEIPT_REVIEW_LOOP_INCOMPLETE', message: found.reason ?? 'no CURRENT full review covers HEAD' };
+  const rowTree = found.row.review_binding?.start_wtree;
   const headTree = opts.headTree && HEX_TREE.test(opts.headTree) ? opts.headTree.toLowerCase() : undefined;
   const declaredTree = typeof opts.loopRaw?.reviewed_tree === 'string' && HEX_TREE.test(opts.loopRaw.reviewed_tree)
     ? opts.loopRaw.reviewed_tree.toLowerCase()

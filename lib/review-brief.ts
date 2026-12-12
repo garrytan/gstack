@@ -283,6 +283,11 @@ const realDir = (p: string) => { try { return fs.realpathSync(p); } catch { retu
 /** The checkout a reply says it reviewed: its first REVIEWED_TREE line (a later one may be quoted inside a finding); null with none. */
 const reportedTree = (output: string): string | null => output.replace(/\r\n/g, '\n').split('\n').map(parseTreeLine).find(t => t !== null) ?? null;
 /** The fingerprint a reply must report, read from the checkout itself when its brief is rendered: "<HEAD^{tree}> <toplevel>". */
+export function reviewSnapshot(dir: string): string | null {
+  const r = spawnSync('bash', [path.resolve(import.meta.dir, '../bin/gstack-wtree'), '--review'], { cwd: dir, encoding: 'utf8', timeout: 60_000 });
+  return r.status === 0 && /^[0-9a-f]{40,64}$/.test(r.stdout.trim()) ? r.stdout.trim() : null;
+}
+
 export function checkoutTree(dir: string): string | null {
   const git = (a: string[]) => spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8', timeout: 30_000 });
   const tree = git(['rev-parse', 'HEAD^{tree}']), top = git(['rev-parse', '--show-toplevel']);

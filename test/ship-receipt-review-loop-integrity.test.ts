@@ -66,8 +66,8 @@ function writeLedger(
   return file;
 }
 
-function writeCleanPassLedger(dir: string, passName: string, min: number, extra: Array<Record<string, unknown>> = []): string {
-  return writeVerifiedPassLedger(dir, passName, [{ reader: 'specialist-batched', at: at(min) }], { extraEvents: extra }).ledger;
+function writeCleanPassLedger(dir: string, passName: string, min: number, extra: Array<Record<string, unknown>> = [], tree?: string): string {
+  return writeVerifiedPassLedger(dir, passName, [{ reader: 'specialist-batched', at: at(min) }], { extraEvents: extra, tree }).ledger;
 }
 
 function makeCodeBranch(
@@ -625,16 +625,18 @@ describe('6b. Pass 1 ignores narrowed --diff-base while valid Pass 2 range-base 
     const p2Out = path.join(p2Dir, 'specialist-batched.out.txt');
     const p2Merged = path.join(p2Dir, 'merged.jsonl');
     const p2Judged = path.join(p2Dir, 'judged.jsonl');
-    fs.writeFileSync(p2Out, 'NO FINDINGS\n');
+    const renderedTree = repo.git('rev-parse', 'HEAD^{tree}') + ' ' + repo.work;
+    const reply = `REVIEWED_TREE: ${renderedTree}\nNO FINDINGS\n`;
+    fs.writeFileSync(p2Out, reply);
     fs.writeFileSync(p2Merged, '');
     fs.writeFileSync(p2Judged, '');
     const p2Brief = path.join(p2Dir, 'specialist-batched.md');
     fs.writeFileSync(p2Brief, '# brief\n');
     const p2Sha = promptHash('# brief\n');
     writeLedger(runDir, 'p2', [
-      { event: 'rendered', at: at(10), reader: 'specialist-batched', role: 'specialist-batched', file: p2Brief, sha256: p2Sha, diff_base: p1Head, merge_base: mergeBase, pass_next: 'full', read_only: false },
+      { event: 'rendered', at: at(10), reader: 'specialist-batched', role: 'specialist-batched', tree: renderedTree, file: p2Brief, sha256: p2Sha, diff_base: p1Head, merge_base: mergeBase, pass_next: 'full', read_only: false },
       { event: 'sent', at: at(11), reader: 'specialist-batched', sha256: p2Sha },
-      { event: 'output', at: at(12), reader: 'specialist-batched', file: p2Out, sha256: promptHash('NO FINDINGS\n'), ids: [], review: true, merged: p2Merged },
+      { event: 'output', at: at(12), reader: 'specialist-batched', file: p2Out, sha256: promptHash(reply), ids: [], review: true, merged: p2Merged },
       { event: 'judge', at: at(13), ok: true, merged: p2Merged, judged: p2Judged, judged_sha256: promptHash(''), merged_ids: [], dropped: [], downgraded: [], added: 0, promoted: 0, folded: 0 },
     ]);
     expect(fs.existsSync(p1)).toBe(true);
@@ -848,6 +850,84 @@ describe('8. Pass 1 review regressions: version floor, detached HEAD + tag colli
     const vFail = runBin(repo, 'gstack-ship-receipt', ['verify', '--body', nmFile, '--json']);
     expect(vFail.status).toBe(EXIT.fail);
     expect(JSON.parse(vFail.out)).toMatchObject({ ok: false, found: true, legacy: true });
+  });
+});
+
+describe('Review snapshot transitions', () => {
+  function receipt(repo: FixtureRepo, run: string, since = SINCE) {
+    const loop = path.join(repo.root, 'snapshot-loop.json');
+    const sum = runBin(repo, 'gstack-review-scope', ['summary', '--since', since, '--run', run, '--out', loop, '--json']);
+    expect(sum.status, sum.err).toBe(EXIT.ok);
+    const body = path.join(repo.root, 'snapshot-body.md');
+    fs.writeFileSync(body, 'Review snapshot.\n');
+    const write = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '77', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '@' + loop, '--body', body]);
+    return { ...write, loop: JSON.parse(sum.out), receipt: extractReceipt(fs.readFileSync(body, 'utf8')).receipt };
+  }
+
+  for (const [file, edit, accepted] of [
+    ['src/tiny.ts', 'export const tiny = 2;\n', false],
+    ['test/tiny.test.ts', 'export const extra = true;\n', true],
+    ['README.md', 'Benchmark runs 60% faster.\n', false],
+  ] as const) test(`fix committed during review: ${file}`, () => {
+    const repo = makeCodeBranch('snapshot-fix-', {
+      'src/tiny.ts': 'export const tiny = 1;\n', 'test/tiny.test.ts': 'export const extra = false;\n',
+      'README.md': 'Benchmark runs 30% faster.\n',
+    });
+    const run = path.join(repo.root, 'snapshot-run');
+    const token = runBin(repo, 'gstack-review-log', ['--start', 'review']);
+    expect(token.status, token.err).toBe(EXIT.ok);
+    writeCleanPassLedger(run, 'p1', 1);
+    fs.writeFileSync(path.join(repo.work, file), edit);
+    repo.git('add', file);
+    repo.git('commit', '-qm', 'Apply informational fix');
+    const logged = runBin(repo, 'gstack-review-log', [JSON.stringify({
+      skill: 'review', via: 'ship', pass: 1, timestamp: at(2), completed: true, converged: false,
+      status: 'issues_found', critical: 0, informational: 1, issues_found: 1,
+      findings: [{ fingerprint: `${file}:1:style`, severity: 'INFORMATIONAL', blocking: false, action: 'fixed', locus: 'diff' }],
+    }), '--finish', token.out.trim()]);
+    expect(logged.status, logged.err).toBe(EXIT.ok);
+    const result = receipt(repo, run);
+    expect(result.status, result.err).toBe(accepted ? EXIT.ok : EXIT.refused);
+    if (accepted) expect(result.receipt?.review_loop?.reviewed_tree).toBe(repo.git('rev-parse', 'HEAD^{tree}'));
+    else expect(result.err).toContain('RECEIPT_REVIEW_LOOP_INCOMPLETE');
+  });
+
+  test('a reviewed working tree binds its identical commit and later version bump only', () => {
+    const repo = makeCodeBranch('snapshot-dirty-', { 'src/app.ts': 'export const value = 1;\n' });
+    const run = path.join(repo.root, 'snapshot-run');
+    fs.writeFileSync(path.join(repo.work, 'src/app.ts'), 'export const value = 2;\n');
+    repo.git('add', 'src/app.ts');
+    const reviewed = repo.git('write-tree');
+    writeCleanPassLedger(run, 'p1', 1, [], reviewed);
+    logVerifiedReview(repo, { pass: 1 });
+    repo.git('commit', '-qm', 'Commit exactly the reviewed content');
+    const committed = receipt(repo, run);
+    expect(committed.status, committed.err).toBe(EXIT.ok);
+    expect(committed.loop.reviewed_tree).toBe(reviewed);
+    fs.writeFileSync(path.join(repo.work, 'VERSION'), '1.0.1.0\n');
+    repo.git('add', 'VERSION');
+    repo.git('commit', '-qm', 'Update release version');
+    const stamp = receipt(repo, run);
+    expect(stamp.status, stamp.err).toBe(EXIT.ok);
+    fs.writeFileSync(path.join(repo.work, 'src/app.ts'), 'export const value = 3;\n');
+    repo.git('commit', '-qam', 'Unreviewed change');
+    expect(receipt(repo, run).status).toBe(EXIT.refused);
+  });
+
+  test('same pass number requires a ledger from this invocation on the reviewed tree', () => {
+    const repo = makeCodeBranch('snapshot-ledger-', { 'src/app.ts': 'export const value = 1;\n' });
+    const run = path.join(repo.root, 'snapshot-run');
+    logVerifiedReview(repo, { pass: 1 });
+    for (const [minute, rev] of [[1, 'HEAD'], [3, 'HEAD^']] as const) {
+      writeCleanPassLedger(run, 'p1', minute, [], repo.git('rev-parse', rev + '^{tree}'));
+      const result = receipt(repo, run, at(2));
+      expect(result.loop.ledger_verify_dirty).toHaveLength(1);
+      expect(result.loop.reviewed_tree).toBeUndefined();
+      expect(result.status).toBe(EXIT.refused);
+    }
+    writeCleanPassLedger(run, 'p1', 3);
+    const current = receipt(repo, run, at(2));
+    expect(current.status, current.err).toBe(EXIT.ok);
   });
 });
 
@@ -1920,7 +2000,7 @@ describe('12. Step 14.5 audit-only docs sweep, per-voice attribution, gate-dispo
     repo.git('commit', '-qm', 'chore: release 1.0.1.0');
 
     const runDir = path.join(repo.root, 'run-disp');
-    writeCleanPassLedger(runDir, 'p1', 1);
+    writeCleanPassLedger(runDir, 'p1', 1, [], repo.git('rev-parse', head1 + '^{tree}'));
     const loopFile = path.join(repo.root, 'loop-disp.json');
     const sum = runBin(repo, 'gstack-review-scope', ['summary', '--since', SINCE, '--run', runDir, '--out', loopFile]);
     expect(sum.status, sum.err).toBe(EXIT.ok);
@@ -2186,5 +2266,4 @@ describe('12. Step 14.5 audit-only docs sweep, per-voice attribution, gate-dispo
     expect(verifyRes.status, verifyRes.err).toBe(EXIT.ok);
   });
 });
-
 

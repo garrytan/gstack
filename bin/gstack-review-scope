@@ -30,7 +30,7 @@ import {
   FIX_CHECK_SKILL, REVIEW_SCOPE_POLICIES, type DeferredRecord, type ReviewScopePolicy, type ScopeFinding, type ScopedFinding,
 } from '../lib/review-scope';
 import { ledgerBlockers, type LedgerBlocker } from '../lib/review-ledger';
-import { inspectLedgerIntegrity, isAuditOnlyLedger } from '../lib/review-scope-integrity';
+import { coversReviewSnapshot, inspectLedgerIntegrity, isAuditOnlyLedger } from '../lib/review-scope-integrity';
 import { findCurrentFullReviewRow, postReviewNonProductOnly } from '../lib/ship-receipt-loop';
 import { parsePassQualifiedLedgerId } from '../lib/review-ledger-id';
 
@@ -280,19 +280,21 @@ function cmdSummary(rest: string[], json: boolean): number {
     if (integrity.diff_base_mismatch.length) summary.diff_base_mismatch = integrity.diff_base_mismatch;
   }
   const postReviewAllowed = headCommit
-    ? (row: Record<string, any>) => typeof row.commit_full === 'string' && postReviewNonProductOnly({ repoRoot, base: baseBranch, reviewedCommit: row.commit_full, head: headCommit })
+    ? (row: Record<string, any>) => typeof row.commit_full === 'string' && postReviewNonProductOnly({ repoRoot, base: baseBranch, reviewedCommit: row.commit_full, reviewedTree: row.review_binding?.start_wtree, head: headCommit })
     : undefined;
   const currentRow = findCurrentFullReviewRow(rows, mergeBase, isAnc, { headCommit, headTree: headTreeNow, treeOf, mergeBaseOf, postReviewAllowed, sinceMs }).row;
-  if (currentRow) {
+  const covering = currentRow ?? passRows.at(-1);
+  if (files.length && covering?.skill === 'review' && covering.pass != null) {
+    const name = `p${covering.pass}`;
+    const snapshot = covering.review_binding?.start_wtree ?? covering.tree ?? headTreeNow;
+    if (!retainedPasses.some((p, i) => p.name === name && ran.includes(p) && coversReviewSnapshot(retainedFiles[i]!, snapshot, sinceMs))) {
+      summary.ledger_verify_dirty = [...(summary.ledger_verify_dirty ?? []), `pass ${name}: covering review row has no dispatch ledger under --run matching this invocation and reviewed tree`];
+    }
+  }
+  if (currentRow && !summary.ledger_verify_dirty?.length) {
     const rt = headTreeNow ?? (typeof currentRow.tree === 'string' ? currentRow.tree.toLowerCase() : undefined);
     if (rt && /^[0-9a-f]{40,64}$/i.test(rt)) summary.reviewed_tree = rt;
     if (typeof currentRow.commit_full === 'string') summary.reviewed_commit = currentRow.commit_full;
-    if (retainedFiles.length && currentRow.skill === 'review' && Number.isInteger(currentRow.pass) && currentRow.pass >= 1 && rowTime(currentRow) >= sinceMs) {
-      const pName = `p${currentRow.pass}`;
-      if (!retainedPasses.some(p => p.name === pName)) {
-        summary.ledger_verify_dirty = [...(summary.ledger_verify_dirty ?? []), `pass ${pName}: covering review row has no dispatch ledger under --run`];
-      }
-    }
   }
   for (const v of summary.voided ?? []) process.stderr.write(`REVIEW_SCOPE_VOIDED: ${v}\n`);
   const line = reviewLoopLine(summary);

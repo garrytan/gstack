@@ -203,7 +203,7 @@ function baseExcludePatterns(root: string, baseSha: string | null, ref: string):
 }
 
 /** Numstat, deletions and the streamed -U0 patch for `range` (`[mergeBase, head]` or `[mergeBase]` for the working tree). */
-function readDiff(root: string, range: string[], errors: DepthError[], excludeSource?: { baseSha: string | null; ref: string }, chunkBytes = DIFF_LINE_CHUNK_BYTES): Pick<Collected, 'perPath' | 'deleted' | 'stampOnly' | 'created' | 'added' | 'removed' | 'deferredRemoved'> {
+export function readDiff(root: string, range: string[], errors: DepthError[], excludeSource?: { baseSha: string | null; ref: string }, chunkBytes = DIFF_LINE_CHUNK_BYTES): Pick<Collected, 'perPath' | 'deleted' | 'stampOnly' | 'created' | 'added' | 'removed' | 'deferredRemoved'> {
   const numstat = git(root, ['diff', '--numstat', '-z', '--no-renames', ...range]);
   const status = git(root, ['diff', '--name-status', '-z', '--no-renames', '--diff-filter=D', ...range]);
   const empty = { perPath: [], deleted: [], stampOnly: [], created: [], added: {}, removed: {}, deferredRemoved: [] as string[] };

@@ -20,11 +20,12 @@ afterEach(() => { while (fxs.length) fxs.pop()!.cleanup(); });
 
 const OWNER_REF = 'APPROVAL-1:2026-12-01T10:00:00Z';
 
-function writeLedgerPass(dir: string, readers: Array<[string, string]>): string {
+function writeLedgerPass(dir: string, readers: Array<[string, string]>, tree?: string): string {
   const res = writeVerifiedPassLedger(
     path.dirname(dir),
     path.basename(dir),
     readers.map(([reader, output]) => ({ reader, output })),
+    { tree },
   );
   expect(verify(res.ledger).clean).toBe(true);
   expect(fs.existsSync(res.judged)).toBe(true);
@@ -610,7 +611,7 @@ describe('pass-scoped ledger_id CLI enforcement and end-to-end receipt agreement
     const commit2 = f.git('rev-parse', 'HEAD').stdout.trim();
     const tree2 = f.git('rev-parse', 'HEAD^{tree}').stdout.trim();
 
-    writeLedgerPass(path.join(runDir, 'p1'), [['specialist-batched', 'NO FINDINGS']]);
+    writeLedgerPass(path.join(runDir, 'p1'), [['specialist-batched', 'NO FINDINGS']], tree1);
     // Fix-check ledger stored inside a p4/ directory (a supported layout).
     writeLedgerPass(path.join(runDir, 'p4'), [['fix-check', '[CRITICAL] src/a.ts:22 fix-check residual']]);
 

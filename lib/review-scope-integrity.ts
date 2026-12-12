@@ -13,6 +13,22 @@ import type { LedgerPass } from './review-scope';
 
 const HEX_SHA = /^[0-9a-f]{40,64}$/i;
 
+export function coversReviewSnapshot(file: string, snapshot: string, since: number): boolean {
+  if (!HEX_SHA.test(snapshot)) return false;
+  const events = readLedger(file);
+  if (!(Date.parse(String(events[0]?.at)) >= since)) return false;
+  const rendered = new Map<string, boolean>();
+  for (const event of events) {
+    const reader = String(event.reader);
+    if (event.event === 'rendered') {
+      const tree = 'review_wtree' in event ? event.review_wtree : String(event.tree ?? '').split(' ')[0];
+      rendered.set(reader, tree === snapshot && Date.parse(String(event.at)) >= since);
+    }
+    if (event.event === 'output' && rendered.get(reader) && event.review === true && event.tree_ok !== false && !event.unavailable) return true;
+  }
+  return false;
+}
+
 export interface LedgerIntegrityResult {
   ledger_verify_dirty: string[];
   diff_base_mismatch: string[];

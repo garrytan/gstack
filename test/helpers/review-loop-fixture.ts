@@ -26,8 +26,12 @@ export function writeVerifiedPassLedger(
   dir: string,
   passName: string,
   readers: readonly VerifiedLedgerReader[],
-  opts: { withJudge?: boolean; extraEvents?: readonly Record<string, unknown>[] } = {},
+  opts: { tree?: string; withJudge?: boolean; extraEvents?: readonly Record<string, unknown>[] } = {},
 ): { ledger: string; merged: string; judged: string; passDir: string } {
+  const work = path.resolve(dir, '../work');
+  const snapshot = opts.tree ?? spawnSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: work, encoding: 'utf8', timeout: 15_000 }).stdout?.trim();
+  if (!snapshot) throw new Error('missing reviewed fixture tree');
+  const tree = snapshot + ' ' + work;
   const passDir = path.join(dir, passName);
   fs.mkdirSync(passDir, { recursive: true });
   const ledger = path.join(passDir, 'review-ledger.jsonl');
@@ -42,19 +46,20 @@ export function writeVerifiedPassLedger(
     const briefText = `Brief for ${r.reader}\n`;
     const briefFile = path.join(passDir, `${safe}.prompt.md`);
     fs.writeFileSync(briefFile, briefText);
-    const outText = r.output ?? 'NO FINDINGS\n';
+    const outText = `REVIEWED_TREE: ${tree}\n` + (r.output ?? 'NO FINDINGS\n');
     const outFile = path.join(passDir, `${safe}.out.txt`);
     fs.writeFileSync(outFile, outText);
-    appendEvent(ledger, {
-      event: 'rendered',
-      ...(r.at ? { at: r.at } : {}),
+    const render = {
+      event: 'rendered', tree,
+      at: r.at ?? new Date().toISOString(),
       reader: r.reader,
       file: briefFile,
       sha256: promptHash(briefText),
       ...(r.diff_base ? { diff_base: r.diff_base } : {}),
       ...(r.merge_base ? { merge_base: r.merge_base } : {}),
       ...(r.read_only ? { read_only: true } : {}),
-    });
+    };
+    fs.appendFileSync(ledger, JSON.stringify(render) + '\n');
     recordSent(ledger, r.reader, briefText);
     collect(ledger, r.reader, outText, merged, outFile, undefined, undefined, true, r.outside);
   }
@@ -137,7 +142,7 @@ export function seedCleanReviewLoop(opts: SeedReviewLoopOptions): SeededReviewLo
   fs.appendFileSync(logFile, JSON.stringify(row) + '\n');
 
   const runDir = path.join(opts.outDir, 'seed-review-run');
-  writeVerifiedPassLedger(runDir, 'p1', [{ reader: 'specialist-batched', at: now }]);
+  writeVerifiedPassLedger(runDir, 'p1', [{ reader: 'specialist-batched', at: now }], { tree });
 
   const loopFile = opts.loopFile ?? path.join(opts.outDir, `seed-review-loop-${head.slice(0, 12)}.json`);
   fs.mkdirSync(path.dirname(loopFile), { recursive: true });

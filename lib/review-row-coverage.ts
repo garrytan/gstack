@@ -71,16 +71,11 @@ function isWholePrPassShape(
 /** True when a CURRENT review row bound to a clean committed tree rather than a dirty working tree. */
 export function rowBoundToCommittedTree(r: Record<string, any>, headTree: string | undefined): boolean {
   if (!headTree) return true;
-  if (r.dirty === true) return false;
-  const rt = typeof r.tree === 'string' && HEX_SHA.test(r.tree) ? r.tree.toLowerCase() : '';
-  const wt = typeof r.wtree === 'string' && HEX_SHA.test(r.wtree) ? r.wtree.toLowerCase() : '';
-  const ew = typeof r.review_binding?.end_wtree === 'string' && HEX_SHA.test(r.review_binding.end_wtree)
-    ? r.review_binding.end_wtree.toLowerCase() : '';
-  if (wt && rt && wt !== rt) return false;
-  if (ew && rt && ew !== rt) return false;
-  if (wt && !rt && wt !== headTree) return false;
-  if (ew && !rt && ew !== headTree) return false;
-  return true;
+  const b = r.review_binding;
+  if (!b || b.start_wtree !== headTree || b.end_wtree !== headTree) return false;
+  if (r.wtree != null && r.wtree !== headTree) return false;
+  if (r.dirty === true || (r.tree && r.tree !== headTree)) return b.state === 'verified' && r.wtree === headTree;
+  return b.state === 'verified' || b.state === 'incomplete';
 }
 
 export function isVerifiedWholePrRow(
@@ -119,7 +114,13 @@ export function hasCoveringWholePrPass(
     const commit = typeof r.commit_full === 'string' ? r.commit_full.toLowerCase() : '';
     if (!HEX_SHA.test(commit)) return false;
     const st = r.review_binding?.state;
-    if (st === 'verified' || st === 'incomplete') return commit === target || isAncestor(target, commit);
+    if (st === 'verified' || st === 'incomplete') {
+      if (r.dirty === true || (r.tree && r.review_binding.start_wtree !== r.tree)) {
+        const tree = resolveTargetTree();
+        return !!tree && rowBoundToCommittedTree(r, tree) && (commit === target || isAncestor(commit, target));
+      }
+      return commit === target || isAncestor(target, commit);
+    }
     if (st === 'changed') {
       const startWtree = typeof r.review_binding?.start_wtree === 'string' ? r.review_binding.start_wtree.toLowerCase() : '';
       if (!HEX_SHA.test(startWtree)) return false;
