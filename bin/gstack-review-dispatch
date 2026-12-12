@@ -503,7 +503,7 @@ function pass(): number {
   const mergeBase = mergeBaseWith(base);
   const passArgIdx = planArgs.indexOf('--pass');
   const priorPassNum = passArgIdx >= 0 ? Number(planArgs[passArgIdx + 1] ?? '0') : 0;
-  const isFirstPass = !(Number.isFinite(priorPassNum) && priorPassNum >= 1) && step !== 'scoped';
+  const isFirstPass = id === 'p1' && !(Number.isFinite(priorPassNum) && priorPassNum >= 1) && step !== 'scoped';
   const explicitBase = p.next.readOnly || isFirstPass ? undefined : flag('--diff-base');
   if (p.next.readOnly) planLines.push(`READ_ONLY: the final review reads the whole PR diff from the merge base${flag('--diff-base') ? ` (--diff-base ${flag('--diff-base')} ignored)` : ''}; no fix round follows it`);
   else if (isFirstPass && flag('--diff-base') && flag('--diff-base') !== mergeBase) planLines.push(`PASS1_FULL_BASE: pass 1 reads the whole PR diff from the merge base (--diff-base ${flag('--diff-base')} ignored)`);

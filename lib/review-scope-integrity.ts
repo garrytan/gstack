@@ -1,21 +1,13 @@
 /**
  * review-scope-integrity — dispatch ledger verification, raw-blocker vs claimed-clean
- * contradiction checks, deduped dispatch accounting, and live gstack-review-read
- * coverage verification for gstack-review-scope summary and gstack-ship-receipt write.
+ * contradiction checks, and deduped dispatch accounting for gstack-review-scope
+ * and gstack-review-read. Kept free of ship-receipt-patch / restamp / crew imports
+ * so lib/review-scope.ts and doc generators retain a minimal import closure.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { sanitizeSlug, slugFromEnvironment } from './bin-context';
-import { dispositionedOn, gateKey, readGateDispositions, ruledOn, showDispositioned } from './gate-dispositions';
-import { prOutsideDiffChecker, reviewFreshness, rulingGap, withCollectedFindings } from './review-evidence';
 import { ledgerBlockers, quarantinedIds, readLedger, roleOf, verify, type LedgerBlocker } from './review-ledger';
-import { readRuledNotes } from './ruled-notes';
-import { runScriptSync } from './script-invocation';
-import { resolveBaseBranch } from './ship-policy';
-import { baseMergeOnly } from './ship-receipt-patch';
-import { resolveStateRoot } from './state-root';
 import type { LedgerPass } from './review-scope';
-import { spawnSync } from './spawn-sync';
 
 const HEX_SHA = /^[0-9a-f]{40,64}$/i;
 
@@ -23,16 +15,6 @@ export interface LedgerIntegrityResult {
   ledger_verify_dirty: string[];
   diff_base_mismatch: string[];
 }
-
-export interface LiveCoverageResult {
-  ok: true;
-  reviewedTree: string;
-  reviewedCommit?: string;
-}
-
-export type LiveCoverageVerdict =
-  | LiveCoverageResult
-  | { ok: false; code: 'RECEIPT_REVIEW_LOOP_INCOMPLETE'; message: string };
 
 /** Discover review-ledger.jsonl files under a run directory or explicit ledger list. */
 export function discoverLedgers(runDir?: string, ledgerFiles: readonly string[] = []): string[] {
@@ -296,194 +278,4 @@ export function inspectLedgerIntegrity(
   }
 
   return { ledger_verify_dirty: dirty, diff_base_mismatch: diffMismatch };
-}
-
-function openBlockersClearedBy(row: Record<string, any>, cleared: ReadonlySet<string>): boolean {
-  if (!cleared.size || !Array.isArray(row.findings) || !row.findings.length) return false;
-  const openCritical = row.findings.filter((f: any) =>
-    f && typeof f === 'object' && f.severity === 'CRITICAL' && f.blocking !== false && f.advisory !== true
-    && f.action !== 'fixed' && f.action !== 'auto-fixed' && f.action !== 'false-positive');
-  return openCritical.length > 0 && openCritical.every((f: any) => typeof f.fingerprint === 'string' && cleared.has(f.fingerprint));
-}
-
-function rowCoversHeadViaClearedRulings(row: Record<string, any>, headTree: string | undefined, cleared: ReadonlySet<string>): boolean {
-  if (!headTree || !cleared.size) return false;
-  if (row.completed !== true) return false;
-  const rowTree = typeof row.tree === 'string' ? row.tree.toLowerCase() : '';
-  if (rowTree !== headTree) return false;
-  const st = row.review_binding?.state;
-  if (st !== 'verified' && st !== 'incomplete') return false;
-  if (row.review_freshness?.status !== 'UNVERIFIED') return false;
-  return openBlockersClearedBy(row, cleared);
-}
-
-/** Find the newest CURRENT non-scoped full review row covering HEAD and the full mergeBase..HEAD range. */
-export function findCurrentFullReviewRow(
-  rows: readonly Record<string, any>[],
-  mergeBase: string | null,
-  isAncestor: (anc: string, desc: string) => boolean,
-  opts: { headTree?: string; clearedFingerprints?: ReadonlySet<string> } = {},
-): { row: Record<string, any> | null; reason?: string } {
-  const reviewRows = rows.filter(r => r && r.via === 'ship' && r.skill === 'review');
-  if (!reviewRows.length) return { row: null, reason: 'no via:ship review rows exist for this branch in gstack-review-read' };
-  const headTree = opts.headTree && HEX_SHA.test(opts.headTree) ? opts.headTree.toLowerCase() : undefined;
-  const cleared = opts.clearedFingerprints ?? new Set<string>();
-  const current = reviewRows.filter(r =>
-    r.scope !== 'scoped' && r.scope !== 'fix-range'
-    && (r.review_freshness?.status === 'CURRENT' || rowCoversHeadViaClearedRulings(r, headTree, cleared)));
-  if (!current.length) {
-    // Allow a HEAD-bound review-fix-check row whose findings are clean or cleared when backed by an earlier verified whole-PR pass.
-    const hasWholePr = reviewRows.some(r => isVerifiedWholePrRow(r, mergeBase));
-    if (hasWholePr && headTree) {
-      const fixCheckAtHead = rows.filter(r =>
-        r && r.via === 'ship' && r.skill === 'review-fix-check'
-        && typeof r.tree === 'string' && r.tree.toLowerCase() === headTree
-        && (r.review_freshness?.status === 'CURRENT' || rowCoversHeadViaClearedRulings(r, headTree, cleared)));
-      if (fixCheckAtHead.length) return { row: fixCheckAtHead.at(-1)! };
-    }
-    const latest = reviewRows.at(-1)!;
-    const status = latest.review_freshness?.status ?? 'UNKNOWN';
-    const why = latest.review_freshness?.reason ?? 'not CURRENT';
-    return { row: null, reason: `no CURRENT full review covers HEAD (newest review row is ${status}: ${why})` };
-  }
-  for (let i = current.length - 1; i >= 0; i--) {
-    const row = current[i]!;
-    if (row.range_base == null || (mergeBase && typeof row.range_base === 'string' && row.range_base.toLowerCase() === mergeBase.toLowerCase())) {
-      return { row };
-    }
-    if (typeof row.range_base === 'string' && HEX_SHA.test(row.range_base) && hasCoveringWholePrPass(reviewRows, row.range_base, mergeBase, isAncestor)) {
-      return { row };
-    }
-  }
-  return { row: null, reason: 'CURRENT review row only covered a narrowed range_base with no earlier verified whole-PR pass from the merge base' };
-}
-
-/**
- * Cross-check live gstack-review-read rows at write time so stale reviews,
- * scoped-only checks, unreviewed product commits, and hand-composed inline
- * --review-loop JSON can never pass gstack-ship-receipt write.
- */
-/**
- * In-process equivalent of bin/gstack-review-read for fast review-log loading
- * inside gstack-ship-receipt without spawning nested bash + bun runtimes.
- */
-export function readLiveReviewRows(repoRoot: string, base?: string): Record<string, any>[] | null {
-  try {
-    const rev = spawnSync('git', ['rev-parse', 'HEAD', 'HEAD^{tree}', '--abbrev-ref', 'HEAD'], { cwd: repoRoot, encoding: 'utf8', timeout: 15_000 });
-    if (rev.status !== 0) return null;
-    const lines = (rev.stdout ?? '').trim().split(/\r?\n/);
-    const tree = (lines[1] ?? '').trim();
-    const rawBranch = (lines[2] ?? '').trim();
-    const branch = (rawBranch && rawBranch !== 'HEAD' ? sanitizeSlug(rawBranch.replace(/\//g, '-')) : 'unknown') || 'unknown';
-    const stateRoot = resolveStateRoot();
-    const slug = slugFromEnvironment(stateRoot, repoRoot, { scope: 'repository' });
-    const logFile = path.join(stateRoot, 'projects', slug, `${branch}-reviews.jsonl`);
-    if (!fs.existsSync(logFile)) return [];
-    const recs = fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map(line => {
-      try { const v = JSON.parse(line); return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, any> : null; }
-      catch { return null; }
-    });
-    withCollectedFindings(recs.filter((r): r is Record<string, any> => r !== null));
-    const dirty = (spawnSync('git', ['status', '--porcelain'], { cwd: repoRoot, encoding: 'utf8', timeout: 15_000 }).stdout ?? '').trim();
-    let now = tree || 'unknown';
-    if (dirty) {
-      const wtreeBin = path.resolve(import.meta.dir, '..', 'bin', 'gstack-wtree');
-      const wr = runScriptSync(wtreeBin, ['--review'], { cwd: repoRoot, encoding: 'utf8', timeout: 15_000 });
-      now = (wr.status === 0 ? (wr.stdout ?? '').trim() : '') || 'unknown';
-    }
-    let dispositions: ReturnType<typeof readGateDispositions> = [];
-    try { dispositions = readGateDispositions(repoRoot); } catch { /* none */ }
-    let rulings: ReturnType<typeof readRuledNotes> = [];
-    try { rulings = readRuledNotes(repoRoot); } catch { /* none */ }
-    let resolvedBase: string | undefined;
-    const getBase = () => (resolvedBase ??= (base?.trim() || (rawBranch && rawBranch !== 'HEAD'
-      ? (spawnSync('git', ['config', '--get', `branch.${rawBranch}.gh-merge-base`], { cwd: repoRoot, encoding: 'utf8', timeout: 5_000 }).stdout ?? '').trim()
-      : '') || resolveBaseBranch(repoRoot)));
-    let baseMerged: ((rec: any, wtree: string) => any) | undefined;
-    if (now && now !== 'unknown' && recs.some(r => r && [r.wtree, r.review_binding?.end_wtree].some(w => typeof w === 'string' && w !== now))) {
-      const targetBase = getBase();
-      const merges = new Map<string, any>();
-      baseMerged = (rec, wtree) => {
-        const key = `${rec.commit_full} ${wtree}`;
-        if (!merges.has(key)) merges.set(key, baseMergeOnly(repoRoot, targetBase, rec.commit_full, wtree, now));
-        return merges.get(key);
-      };
-    }
-    let outsideChecker: ((rec: any) => any) | undefined;
-    if (recs.some(r => r && Array.isArray(r.findings) && r.findings.some((f: any) => f && f.action === 'deferred' && f.locus === 'outside' && !f.gate && !f.gate_id))) {
-      const targetBase = getBase();
-      const checkers = new Map<string, any>();
-      outsideChecker = rec => {
-        const commit = typeof rec.commit_full === 'string' ? rec.commit_full : '';
-        if (!checkers.has(commit)) checkers.set(commit, prOutsideDiffChecker(repoRoot, targetBase, commit || undefined));
-        return checkers.get(commit);
-      };
-    }
-    const out: Record<string, any>[] = [];
-    for (const rec of recs) {
-      if (!rec) continue;
-      delete rec.review_freshness;
-      delete rec.gate_dispositions;
-      delete rec.ruled_notes;
-      for (const f of Array.isArray(rec.findings) ? rec.findings : []) if (f && typeof f === 'object') delete f.disposition;
-      const closed = dispositionedOn(repoRoot, rec, dispositions);
-      const ruled = ruledOn(repoRoot, rec, rulings);
-      const ruledSet = new Set(ruled.map(n => n.finding));
-      const gatedSet = new Set(closed.map(d => gateKey(d.finding, d.gate_id)));
-      const hasEmptyPrDiff = outsideChecker?.(rec);
-      const freshness = reviewFreshness(rec, now, ruledSet, gatedSet, baseMerged, hasEmptyPrDiff);
-      const gap = freshness?.status === 'UNVERIFIED' ? rulingGap(rec, ruledSet, gatedSet, hasEmptyPrDiff) : undefined;
-      if (freshness) rec.review_freshness = gap ? { ...freshness, reason: `${freshness.reason}: ${gap}` } : freshness;
-      if (ruled.length) rec.ruled_notes = ruled.map(n => n.approval);
-      showDispositioned(rec, closed);
-      out.push(rec);
-    }
-    return out;
-  } catch {
-    return null;
-  }
-}
-
-export function checkLiveReviewCoverage(opts: {
-  repoRoot: string;
-  base: string;
-  head: string;
-  headTree: string | undefined;
-  rows: readonly Record<string, any>[] | null;
-  loopRaw: Record<string, unknown> | undefined;
-  clearedFingerprints?: ReadonlySet<string>;
-}): LiveCoverageVerdict {
-  if (!opts.rows) {
-    return { ok: false, code: 'RECEIPT_REVIEW_LOOP_INCOMPLETE', message: 'gstack-review-read failed while verifying CURRENT review coverage for HEAD' };
-  }
-  const baseName = opts.base.replace(/^origin\//, '');
-  const mbRes = spawnSync('git', ['merge-base', `origin/${baseName}`, opts.head], { cwd: opts.repoRoot, encoding: 'utf8', timeout: 15_000 });
-  const mergeBase = mbRes.status === 0 ? (mbRes.stdout ?? '').trim().toLowerCase() : null;
-  const isAncestor = (anc: string, desc: string) =>
-    spawnSync('git', ['merge-base', '--is-ancestor', anc, desc], { cwd: opts.repoRoot, timeout: 15_000 }).status === 0;
-
-  const found = findCurrentFullReviewRow(opts.rows, mergeBase, isAncestor, {
-    headTree: opts.headTree,
-    clearedFingerprints: opts.clearedFingerprints,
-  });
-  if (!found.row) {
-    return { ok: false, code: 'RECEIPT_REVIEW_LOOP_INCOMPLETE', message: found.reason ?? 'no CURRENT full review covers HEAD' };
-  }
-  const rowTree = typeof found.row.tree === 'string' && HEX_SHA.test(found.row.tree) ? found.row.tree.toLowerCase() : undefined;
-  const headTree = opts.headTree && HEX_SHA.test(opts.headTree) ? opts.headTree.toLowerCase() : undefined;
-  const declaredTree = typeof opts.loopRaw?.reviewed_tree === 'string' && HEX_SHA.test(opts.loopRaw.reviewed_tree)
-    ? opts.loopRaw.reviewed_tree.toLowerCase()
-    : undefined;
-  if (declaredTree && headTree && declaredTree !== headTree && (!rowTree || declaredTree !== rowTree)) {
-    return {
-      ok: false,
-      code: 'RECEIPT_REVIEW_LOOP_INCOMPLETE',
-      message: `--review-loop reviewed_tree (${declaredTree.slice(0, 12)}) does not match HEAD tree (${headTree.slice(0, 12)})`,
-    };
-  }
-  return {
-    ok: true,
-    reviewedTree: headTree ?? rowTree ?? '',
-    ...(typeof found.row.commit_full === 'string' ? { reviewedCommit: found.row.commit_full } : {}),
-  };
 }

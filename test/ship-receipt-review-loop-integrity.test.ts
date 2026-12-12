@@ -22,6 +22,7 @@ import { bindShippedReceipt } from '../lib/ship-receipt-depth';
 import { REVIEW_POLICY_KEY_VERSION } from '../lib/ship-policy';
 import { extractReceipt, orderReceipt, placeReceipt, renderReceiptBlock } from '../lib/ship-receipt';
 import { reviewFreshness } from '../lib/review-evidence';
+import { REVIEW_LOOP_ENFORCE_VERSION, readLiveReviewRows, reviewLoopProblems } from '../lib/ship-receipt-loop';
 import { bindTrainReceipt } from '../crew/lib/ship-queue-train-gate';
 import { BASE_POLICY, cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 import { ghQueueShim } from './helpers/ship-queue-fixture';
@@ -160,7 +161,7 @@ describe('1. omitted --review-loop refused across write, verify, carry, and ship
       base: 'main',
       session_kind: 'unattended',
       head_tree: headTree,
-      gstack_version: '1.110.3.0',
+      gstack_version: REVIEW_LOOP_ENFORCE_VERSION,
       review_depth: depthObj(head, repo.git('rev-parse', 'origin/main')),
     };
     const body = placeReceipt('## Summary\n\nChange.\n', orderReceipt(forged));
@@ -297,7 +298,7 @@ describe('2. valid exemptions and true historical reads remain accepted', () => 
 
     const histBody = path.join(repo.root, 'hist.md');
     fs.writeFileSync(histBody, placeReceipt('## Summary\n', orderReceipt({
-      schema_version: 1, pr: 15, head, base: 'main', session_kind: 'interactive', head_tree: headTree, gstack_version: '1.110.3.0',
+      schema_version: 1, pr: 15, head, base: 'main', session_kind: 'interactive', head_tree: headTree, gstack_version: REVIEW_LOOP_ENFORCE_VERSION,
       review_depth: depthObj(head, baseSha, { runtime_lines: 1 }),
     })));
     expect(runBin(repo, 'gstack-ship-receipt', ['read', '--body', histBody]).status).toBe(EXIT.ok);
@@ -342,7 +343,7 @@ describe('3. unattended light/code/panel hand-composed inline --review-loop afte
       base: 'main',
       session_kind: 'unattended',
       head_tree: headTree,
-      gstack_version: '1.110.3.0',
+      gstack_version: REVIEW_LOOP_ENFORCE_VERSION,
       review_depth: depthObj(head, repo.git('rev-parse', 'origin/main'), { runtime_lines: 42 }),
       review_loop: { passes: 2, blocking_found: 4, deferred: 0, fixed: 4, scope: 'full' },
     }));
@@ -689,5 +690,144 @@ describe('7. read --check-prose catches prose review-loop counter claims when re
     expect(r.status).toBe(EXIT.fail);
     expect(r.err).toContain('RECEIPT_PROSE_MISMATCH');
     expect(r.err).toContain('receipt=absent');
+  });
+});
+
+describe('8. Pass 1 review regressions: version floor, detached HEAD + tag collision, base-merged reviewed_tree, legacy JSON', () => {
+  test('pre-fix receipt at current base VERSION (1.110.3.0) without reviewed_tree or run_manifest stays legacy across verify and bindShippedReceipt', () => {
+    const repo = makeCodeBranch('rl-base-ver-', { 'src/app.ts': 'export const n = 1;\n' });
+    const head = repo.git('rev-parse', 'HEAD');
+    const headTree = repo.git('rev-parse', 'HEAD^{tree}');
+    const baseVersion = fs.readFileSync(path.resolve(import.meta.dir, '..', 'VERSION'), 'utf8').trim();
+    const preFixReceipt = orderReceipt({
+      schema_version: 1,
+      pr: 41,
+      head,
+      base: 'main',
+      session_kind: 'interactive',
+      head_tree: headTree,
+      gstack_version: baseVersion,
+      review_depth: {
+        depth: 'standard',
+        class: 'code',
+        mode: 'panel',
+        runtime_lines: 40,
+        risk: [],
+        rules: 'r',
+        reasons: ['runtime=40'],
+        base: repo.git('rev-parse', 'origin/main'),
+        registry: repo.git('rev-parse', 'origin/main'),
+        gate_scan: { tagged: 0, head },
+      },
+      review_loop: { passes: 2, blocking_found: 1, deferred: 0, noted: 0, fixed: 1, scope: 'frozen' },
+    });
+    expect(reviewLoopProblems(preFixReceipt).ok).toBe(true);
+    const body = placeReceipt('## Summary\n', preFixReceipt);
+    const bodyFile = path.join(repo.root, 'pre-fix-110-3.md');
+    fs.writeFileSync(bodyFile, body);
+    const v = runBin(repo, 'gstack-ship-receipt', ['verify', '--body', bodyFile, '--json']);
+    expect(v.status, v.err).toBe(EXIT.ok);
+    expect(JSON.parse(v.out)).toMatchObject({ ok: true, legacy: true });
+    expect(bindShippedReceipt(repo.work, 'origin/main', body, '41', [head]).ok).toBe(true);
+  });
+
+  test('readLiveReviewRows resolves HEAD-reviews.jsonl on detached HEAD and branch name on branch/tag collision', () => {
+    const repo = makeCodeBranch('rl-detached-', { 'src/detached.ts': 'export const ok = true;\n' });
+    const head = repo.git('rev-parse', 'HEAD');
+    const headTree = repo.git('rev-parse', 'HEAD^{tree}');
+    const slug = runBin(repo, 'gstack-slug', ['--get', 'REPO_SLUG']).out.trim();
+    const logDir = path.join(repo.env.GSTACK_STATE_ROOT!, 'projects', slug);
+    fs.mkdirSync(logDir, { recursive: true });
+    const makeRow = () => ({
+      skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: SINCE,
+      commit: head.slice(0, 7), commit_full: head, tree: headTree, wtree: headTree,
+      completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, informational: 0,
+      review_binding: { state: 'verified', start_wtree: headTree, end_wtree: headTree, started_at: SINCE },
+      findings: [],
+    });
+
+    // Branch + tag collision: branch 'feat' also has tag 'feat' -> symbolic-ref returns 'feat', not 'heads/feat'.
+    repo.git('tag', 'feat');
+    fs.writeFileSync(path.join(logDir, 'feat-reviews.jsonl'), JSON.stringify(makeRow()) + '\n');
+    const saved = { sr: process.env.GSTACK_STATE_ROOT, gh: process.env.GSTACK_HOME, hm: process.env.HOME };
+    process.env.GSTACK_STATE_ROOT = repo.env.GSTACK_STATE_ROOT;
+    process.env.GSTACK_HOME = repo.env.GSTACK_HOME ?? repo.env.GSTACK_STATE_ROOT;
+    if (repo.env.HOME) process.env.HOME = repo.env.HOME;
+    try {
+      expect(readLiveReviewRows(repo.work, 'main', headTree)?.length).toBe(1);
+      // Detached HEAD: gstack-slug maps branch to 'HEAD' -> reads HEAD-reviews.jsonl.
+      repo.git('checkout', '-q', '--detach', head);
+      fs.writeFileSync(path.join(logDir, 'HEAD-reviews.jsonl'), JSON.stringify(makeRow()) + '\n');
+      expect(readLiveReviewRows(repo.work, 'main', headTree)?.length).toBe(1);
+    } finally {
+      if (saved.sr === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = saved.sr;
+      if (saved.gh === undefined) delete process.env.GSTACK_HOME; else process.env.GSTACK_HOME = saved.gh;
+      if (saved.hm === undefined) delete process.env.HOME; else process.env.HOME = saved.hm;
+    }
+
+    // Fresh write on branch with a colliding tag name succeeds with feat-reviews.jsonl.
+    repo.git('checkout', '-q', 'feat');
+    const runDir = path.join(repo.root, 'det-run');
+    writeCleanPassLedger(runDir, 'p1', 1);
+    const loopFile = path.join(repo.root, 'det-loop.json');
+    fs.writeFileSync(loopFile, JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen', ledgers_read: 1, reviewed_tree: headTree }));
+    const body = path.join(repo.root, 'det-body.md');
+    fs.writeFileSync(body, '## Summary\n');
+    const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '42', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '@' + loopFile, '--body', body]);
+    expect(w.status, w.err).toBe(EXIT.ok);
+  });
+
+  test('write normalizes pre-merge reviewed_tree to HEAD tree after clean base-only merge, and manifest-less verify failure keeps legacy:true', () => {
+    const repo = makeCodeBranch('rl-merge-norm-', { 'src/feature.ts': 'export const f = 1;\n' });
+    const reviewedHead = repo.git('rev-parse', 'HEAD');
+    const reviewedTree = repo.git('rev-parse', 'HEAD^{tree}');
+    const slug = runBin(repo, 'gstack-slug', ['--get', 'REPO_SLUG']).out.trim();
+    const logDir = path.join(repo.env.GSTACK_STATE_ROOT!, 'projects', slug);
+    fs.mkdirSync(logDir, { recursive: true });
+    fs.writeFileSync(path.join(logDir, 'feat-reviews.jsonl'), JSON.stringify({
+      skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: SINCE,
+      commit: reviewedHead.slice(0, 7), commit_full: reviewedHead, tree: reviewedTree, wtree: reviewedTree,
+      completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, informational: 0,
+      review_binding: { state: 'verified', start_wtree: reviewedTree, end_wtree: reviewedTree, started_at: SINCE },
+      findings: [],
+    }) + '\n');
+
+    // Advance main on an unrelated file and clean-merge into feat.
+    repo.git('checkout', '-q', 'main');
+    fs.writeFileSync(path.join(repo.work, 'unrelated.txt'), 'main moved\n');
+    repo.git('add', '-A');
+    repo.git('commit', '-qm', 'unrelated main move');
+    repo.git('push', '-q', 'origin', 'main');
+    repo.git('checkout', '-q', 'feat');
+    repo.git('merge', '-q', '--no-edit', 'origin/main');
+    const mergedHead = repo.git('rev-parse', 'HEAD');
+    const mergedTree = repo.git('rev-parse', 'HEAD^{tree}');
+    expect(mergedTree).not.toBe(reviewedTree);
+
+    // Pass summary holding the pre-merge reviewed_tree; write must normalize to mergedTree so verify accepts it.
+    const loopFile = path.join(repo.root, 'merge-loop.json');
+    fs.writeFileSync(loopFile, JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen', ledgers_read: 1, reviewed_tree: reviewedTree }));
+    const body = path.join(repo.root, 'merge-body.md');
+    fs.writeFileSync(body, '## Summary\n');
+    const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '43', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '@' + loopFile, '--body', body]);
+    expect(w.status, w.err).toBe(EXIT.ok);
+    const written = extractReceipt(fs.readFileSync(body, 'utf8')).receipt!;
+    expect(written.review_loop?.reviewed_tree).toBe(mergedTree);
+    const v = runBin(repo, 'gstack-ship-receipt', ['verify', '--body', body, '--json']);
+    expect(v.status, v.err).toBe(EXIT.ok);
+    expect(bindShippedReceipt(repo.work, 'origin/main', fs.readFileSync(body, 'utf8'), '43', [mergedHead]).ok).toBe(true);
+
+    // Manifest-less post-fix receipt failing verify keeps legacy: true in JSON output.
+    const noManifestBody = placeReceipt('## Summary\n', orderReceipt({
+      schema_version: 1, pr: 44, head: mergedHead, base: 'main', session_kind: 'unattended',
+      head_tree: mergedTree, gstack_version: REVIEW_LOOP_ENFORCE_VERSION,
+      review_depth: written.review_depth,
+      review_loop: written.review_loop,
+    }));
+    const nmFile = path.join(repo.root, 'no-manifest.md');
+    fs.writeFileSync(nmFile, noManifestBody);
+    const vFail = runBin(repo, 'gstack-ship-receipt', ['verify', '--body', nmFile, '--json']);
+    expect(vFail.status).toBe(EXIT.fail);
+    expect(JSON.parse(vFail.out)).toMatchObject({ ok: false, found: true, legacy: true });
   });
 });

@@ -77,8 +77,7 @@ import { readMechanicalLines } from '../lib/ship-mechanical';
 import { patchId, productPatchAgainstBase, productRules, productSpec, verifiedOutputs } from '../lib/ship-receipt-patch';
 import { runCalls } from '../lib/ship-clock';
 import { computePromptSha, findMissingFlagOperands, runManifestFromCli, verifyReceiptManifestBinding, verifyRunManifest, type RunManifest } from '../lib/run-manifest';
-import { autoRunManifestFor, requiresReviewLoop, requiresRunManifest, reviewLoopProblems } from '../lib/ship-receipt-loop';
-import { checkLiveReviewCoverage, readLiveReviewRows } from '../lib/review-scope-integrity';
+import { autoRunManifestFor, checkLiveReviewCoverage, readLiveReviewRows, requiresReviewLoop, requiresRunManifest, reviewLoopProblems } from '../lib/ship-receipt-loop';
 
 const HELP = `gstack-ship-receipt — the \`\`\`gstack-ship-receipt\`\`\` block (docs/ship-policy.md#ship-receipt)
 
@@ -531,12 +530,12 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     return EXIT.refused;
   }
   if (requiresReviewLoop(receipt, undefined, { freshWrite: true })) {
-    const live = checkLiveReviewCoverage({ repoRoot, base, head: receipt.head, headTree: receipt.head_tree, rows: reviewRows(repoRoot, base), loopRaw: loopRawOuter, clearedFingerprints });
+    const live = checkLiveReviewCoverage({ repoRoot, base, head: receipt.head, headTree: receipt.head_tree, rows: readLiveReviewRows(repoRoot, base, receipt.head_tree), loopRaw: loopRawOuter, clearedFingerprints });
     if (!live.ok) {
       process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', live.code, `${live.message}; nothing written`) + '\n');
       return EXIT.refused;
     }
-    if (live.reviewedTree && receipt.review_loop && !receipt.review_loop.reviewed_tree) {
+    if (live.reviewedTree && receipt.review_loop) {
       receipt.review_loop.reviewed_tree = live.reviewedTree;
     }
   }
@@ -1684,7 +1683,7 @@ function cmdVerify(rest: string[], json: boolean): number {
     }
     if (legacyMismatches.length > 0) {
       for (const m of legacyMismatches) process.stderr.write(resultLine('gstack-ship-receipt verify', 'RECEIPT_INVALID', `${m.field}: ${m.reason}`) + '\n');
-      if (json) process.stdout.write(JSON.stringify({ ok: false, found: true, legacy: false, receipt: ex.receipt, mismatches: legacyMismatches, errors: [] }) + '\n');
+      if (json) process.stdout.write(JSON.stringify({ ok: false, found: true, legacy: true, receipt: ex.receipt, mismatches: legacyMismatches, errors: [] }) + '\n');
       return EXIT.fail;
     }
     process.stdout.write(json ? JSON.stringify({ ok: true, found: true, legacy: true, receipt: ex.receipt, mismatches: [] }) + '\n' : 'MANIFEST_VERIFY: legacy (no run_manifest)\n');

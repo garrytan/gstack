@@ -42,11 +42,18 @@ export function seedCleanReviewLoop(opts: SeedReviewLoopOptions): SeededReviewLo
   const git = (...args: string[]) =>
     spawnSync('git', args, { cwd: opts.work, encoding: 'utf8', timeout: 30_000, env: mergedEnv });
 
-  const rev = git('rev-parse', 'HEAD', 'HEAD^{tree}', '--abbrev-ref', 'HEAD').stdout.trim().split(/\r?\n/);
+  const rev = git('rev-parse', 'HEAD', 'HEAD^{tree}').stdout.trim().split(/\r?\n/);
   const head = (rev[0] ?? '').trim();
   const tree = (rev[1] ?? '').trim();
-  const rawBranch = (rev[2] ?? '').trim();
-  const branch = (rawBranch && rawBranch !== 'HEAD' ? sanitizeSlug(rawBranch.replace(/\//g, '-')) : 'unknown') || 'unknown';
+  let rawBranch = head ? 'HEAD' : 'unknown';
+  try {
+    const rawHead = fs.readFileSync(path.join(opts.work, '.git', 'HEAD'), 'utf8').trim();
+    if (rawHead.startsWith('ref: refs/heads/')) rawBranch = rawHead.slice('ref: refs/heads/'.length).trim();
+  } catch {
+    const sym = git('symbolic-ref', '--quiet', '--short', 'HEAD');
+    if (sym.status === 0 && sym.stdout.trim()) rawBranch = sym.stdout.trim();
+  }
+  const branch = sanitizeSlug(rawBranch.replace(/\//g, '-')) || 'unknown';
   const stateRoot = opts.stateDir || mergedEnv.GSTACK_STATE_ROOT || mergedEnv.GSTACK_HOME || mergedEnv.GSTACK_STATE_DIR || path.join(opts.outDir, 'state');
   const prevSlug = process.env.GSTACK_PROJECT_SLUG;
   if (mergedEnv.GSTACK_PROJECT_SLUG) process.env.GSTACK_PROJECT_SLUG = mergedEnv.GSTACK_PROJECT_SLUG;

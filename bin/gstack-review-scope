@@ -30,7 +30,8 @@ import {
   FIX_CHECK_SKILL, REVIEW_SCOPE_POLICIES, type DeferredRecord, type ReviewScopePolicy, type ScopeFinding, type ScopedFinding,
 } from '../lib/review-scope';
 import { ledgerBlockers, type LedgerBlocker } from '../lib/review-ledger';
-import { findCurrentFullReviewRow, inspectLedgerIntegrity } from '../lib/review-scope-integrity';
+import { inspectLedgerIntegrity } from '../lib/review-scope-integrity';
+import { findCurrentFullReviewRow } from '../lib/ship-receipt-loop';
 import { parsePassQualifiedLedgerId } from '../lib/review-ledger-id';
 
 const HELP = `gstack-review-scope — finding scope for /ship's review loop (docs/ship-policy.md#review-scope)
