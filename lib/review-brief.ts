@@ -22,6 +22,7 @@
  * (lib/review-fetch.ts) arrive the same way as policy_exclude items, without a disclosure.
  */
 import { spawnSync } from './spawn-sync';
+import { runScriptSync } from './script-invocation';
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -284,7 +285,7 @@ const realDir = (p: string) => { try { return fs.realpathSync(p); } catch { retu
 const reportedTree = (output: string): string | null => output.replace(/\r\n/g, '\n').split('\n').map(parseTreeLine).find(t => t !== null) ?? null;
 /** The fingerprint a reply must report, read from the checkout itself when its brief is rendered: "<HEAD^{tree}> <toplevel>". */
 export function reviewSnapshot(dir: string): string | null {
-  const r = spawnSync('bash', [path.resolve(import.meta.dir, '../bin/gstack-wtree'), '--review'], { cwd: dir, encoding: 'utf8', timeout: 60_000 });
+  const r = runScriptSync(path.resolve(import.meta.dir, '../bin/gstack-wtree'), ['--review'], { cwd: dir, encoding: 'utf8', timeout: 60_000 });
   return r.status === 0 && /^[0-9a-f]{40,64}$/.test(r.stdout.trim()) ? r.stdout.trim() : null;
 }
 
