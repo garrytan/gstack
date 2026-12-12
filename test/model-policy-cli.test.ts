@@ -60,7 +60,7 @@ describe('gstack-models inspector', () => {
     const { env, state } = fixture();
     const human = models([], env);
     expect(human.code).toBe(0);
-    expect(human.stdout).toContain('plan-review via openai: gpt-6.2-astra');
+    expect(human.stdout).toContain('plan-review via openai: gpt-6.3-astra');
     expect(human.stdout).toContain('implementation via anthropic: claude-opus-5-5');
     expect(human.stdout).toContain('gstack-config set plan_review_tier smart');
     expect(human.stderr).toBe('');
@@ -117,7 +117,7 @@ describe('gstack-models inspector', () => {
     const { env } = fixture('implementation_tier: frontier\n');
     const both = json(['resolve', '--role', 'implementation'], env);
     expect(both.code).toBe(0);
-    expect(both.doc.selections.map((s: { provider: string; requestedModel: string }) => [s.provider, s.requestedModel])).toEqual([['anthropic', 'claude-fable-5-2'], ['openai', 'gpt-6.2-astra']]);
+    expect(both.doc.selections.map((s: { provider: string; requestedModel: string }) => [s.provider, s.requestedModel])).toEqual([['anthropic', 'claude-fable-5-2'], ['openai', 'gpt-6.3-astra']]);
     const one = json(['resolve', '--role', 'implementation', '--provider', 'openai'], env);
     expect(one.doc.selections).toHaveLength(1);
     expect(one.doc.selections[0].provider).toBe('openai');
@@ -223,10 +223,10 @@ describe('gstack-models inspector', () => {
     const { env, home } = fixture();
     fs.mkdirSync(path.join(home, '.codex'));
     const toml = (model: string) => fs.writeFileSync(path.join(home, '.codex', 'config.toml'), `model = "${model}"\nmodel_provider = "proxy"\n`);
-    toml('gpt-6.2-astra');
+    toml('gpt-6.3-astra');
     const ok = json(['resolve', '--role', 'plan-review', '--provider', 'openai'], env);
     expect(ok.code).toBe(0);
-    expect(ok.doc.selections[0]).toMatchObject({ role: 'plan-review', provider: 'openai', requestedModel: 'gpt-6.2-astra' });
+    expect(ok.doc.selections[0]).toMatchObject({ role: 'plan-review', provider: 'openai', requestedModel: 'gpt-6.3-astra' });
     expect(json([], env).doc.errors.filter((e: { role: string }) => e.role === 'plan-review')).toEqual([]);
     toml('my-alias');
     const alias = json(['resolve', '--role', 'plan-review', '--provider', 'openai'], env);
@@ -340,7 +340,7 @@ process.exit(result.status ?? 1);
 
     expect(config(['unset', 'plan_review_tier'], env).code).toBe(0);
     expect(config(['unset', 'model_smart_openai'], env).code).toBe(0);
-    expect(json(['resolve', '--role', 'plan-review', '--provider', 'openai'], env).doc.selections[0]).toMatchObject({ tier: 'frontier', requestedModel: 'gpt-6.2-astra', source: { kind: 'catalog' } });
+    expect(json(['resolve', '--role', 'plan-review', '--provider', 'openai'], env).doc.selections[0]).toMatchObject({ tier: 'frontier', requestedModel: 'gpt-6.3-astra', source: { kind: 'catalog' } });
   });
 
   test.each([

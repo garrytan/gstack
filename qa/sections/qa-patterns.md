@@ -223,3 +223,11 @@ Use decimal weights (15% = 0.15): `score = Σ (category_score × weight) / Σ te
 Use `[REDACTED]` for credentials. Follow BROWSER SETUP safety/sentinel rules: one AskUserQuestion listing non-LOCAL mutations per run, BEFORE acting. LOOK is not ACT.
 
 **Never refuse to use the browser for a selected browser surface**, even backend-only app changes. Tests/curl cannot replace it. API/CLI/job/worker/webhook targets do not select it.
+
+## Transient UI Readability Dwell Time
+
+During Phase 4 exploration and Phase 8 repair verification, check every transient UI text element (banners, toasts, captions, temporary cards, and timed reveals). Measure its visible duration and word count, and verify at least one condition holds:
+- **Auto-dismiss floor:** stays visible at least `max(4s, wordCount * 400ms + 2s)`, plus full audio duration and a brief breathing beat when voiced.
+- **Manual advance:** stays visible until explicit manual user advance or dismissal, with no premature auto-dismiss timer.
+
+File any transient text that disappears sooner without explicit manual user advance as a reproducible **UX** readability defect (record word count, observed dwell duration, and required minimum; re-measure after repair).

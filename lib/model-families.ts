@@ -20,7 +20,7 @@ export const MODEL_FAMILIES: ReadonlyArray<ModelFamilyEntry> = Object.freeze([
   { family: 'fable', provider: 'anthropic', model: 'claude-fable-5-2' },
   { family: 'sonnet', provider: 'anthropic', model: 'claude-sonnet-5-5' },
   { family: 'haiku', provider: 'anthropic', model: 'claude-haiku-5-5' },
-  { family: 'astra', provider: 'openai', model: 'gpt-6.2-astra' },
+  { family: 'astra', provider: 'openai', model: 'gpt-6.3-astra' },
   { family: 'sol', provider: 'openai', model: 'gpt-6.2-sol' },
   { family: 'luna', provider: 'openai', model: 'gpt-6-luna' },
   { family: 'terra', provider: 'openai', model: 'gpt-6.1-terra' },

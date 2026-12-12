@@ -519,14 +519,14 @@ describe('evals-periodic.yml census arms: Monday two-arm census, monthly Fable/A
   const census = wf.jobs['gate-census']!;
   const report = wf.jobs.report!;
 
-  test('each arm is one host and model: the capture default and gpt-6.2-sol weekly, claude-fable-5-2 and gpt-6.2-astra monthly', () => {
+  test('each arm is one host and model: the capture default and gpt-6.2-sol weekly, claude-fable-5-2 and gpt-6.3-astra monthly', () => {
     expect(WEEKLY_CENSUS_ARMS).toEqual(['claude-opus', 'codex-sol']);
     expect(MONTHLY_CENSUS_ARMS).toEqual(['claude-fable', 'codex-astra']);
     // claude-opus pins no model: the Claude runners' capture default (lib/eval-model.ts) applies.
     expect(censusArmEnv('claude-opus')).toEqual({ EVALS_HOST: 'claude' });
     expect(censusArmEnv('codex-sol')).toEqual({ EVALS_HOST: 'codex', GSTACK_CODEX_MODEL: 'gpt-6.2-sol' });
     expect(censusArmEnv('claude-fable')).toEqual({ EVALS_HOST: 'claude', EVALS_MODEL: 'claude-fable-5-2' });
-    expect(censusArmEnv('codex-astra')).toEqual({ EVALS_HOST: 'codex', GSTACK_CODEX_MODEL: 'gpt-6.2-astra' });
+    expect(censusArmEnv('codex-astra')).toEqual({ EVALS_HOST: 'codex', GSTACK_CODEX_MODEL: 'gpt-6.3-astra' });
     expect(() => censusArmEnv('codex-luna')).toThrow('unknown census arm');
     // The report files slice artifacts by arm suffix: no arm id may end another one.
     const ids = Object.keys(CENSUS_ARMS);

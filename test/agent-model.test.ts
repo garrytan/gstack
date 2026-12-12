@@ -362,15 +362,15 @@ describe('ux_design role (alias design) and ux_design_model preference', () => {
       crossFamilyReview: {
         excludedFamily: 'anthropic',
         allowedFamilies: ['openai', 'google'],
-        primary: 'openai/gpt-6.2-astra',
-        recommended: ['openai/gpt-6.2-astra', 'google/gemini-4-neon'],
+        primary: 'openai/gpt-6.3-astra',
+        recommended: ['openai/gpt-6.3-astra', 'google/gemini-4-neon'],
       },
     });
 
     const human = modelsMain(['resolve', '--role', 'design'], e);
     expect(human.code).toBe(0);
     expect(human.stdout).toContain('ux_design: anthropic/claude-fable-5-2 (fable)');
-    expect(human.stdout).toContain('cross-family reviewers: openai/gpt-6.2-astra, google/gemini-4-neon (allowed families: openai, google; excludes: anthropic)');
+    expect(human.stdout).toContain('cross-family reviewers: openai/gpt-6.3-astra, google/gemini-4-neon (allowed families: openai, google; excludes: anthropic)');
 
     // --provider is rejected for both ux_design and design.
     expect(modelsMain(['resolve', '--role', 'ux_design', '--provider', 'anthropic'], e).code).toBe(2);
@@ -379,7 +379,7 @@ describe('ux_design role (alias design) and ux_design_model preference', () => {
     // --request works and does not persist to config.yaml.
     const req = modelsMain(['resolve', '--role', 'design', '--request', 'astra'], e);
     expect(req.code, req.stderr).toBe(0);
-    expect(req.stdout).toContain('ux_design: openai/gpt-6.2-astra (astra) - requested for this job, not saved');
+    expect(req.stdout).toContain('ux_design: openai/gpt-6.3-astra (astra) - requested for this job, not saved');
     expect(fs.existsSync(path.join(e.GSTACK_STATE_ROOT, 'config.yaml'))).toBe(false);
 
     // Bad ux_design_model (or audit-only carbon) fails only ux_design, never other roles or list.
@@ -411,8 +411,8 @@ describe('ux_design role (alias design) and ux_design_model preference', () => {
     expect(anthropicReview.excludedFamily).toBe('anthropic');
     expect(anthropicReview.allowedFamilies).toEqual(['openai', 'google']);
     expect(anthropicReview.allowedFamilies).not.toContain('anthropic');
-    expect(anthropicReview.recommended).toEqual(['openai/gpt-6.2-astra', 'google/gemini-4-neon']);
-    expect(anthropicReview.primary).toBe('openai/gpt-6.2-astra');
+    expect(anthropicReview.recommended).toEqual(['openai/gpt-6.3-astra', 'google/gemini-4-neon']);
+    expect(anthropicReview.primary).toBe('openai/gpt-6.3-astra');
     expect(isCrossFamilyReviewer('anthropic/claude-fable-5-2', 'anthropic/claude-opus-5-5')).toBe(false);
     expect(isCrossFamilyReviewer('anthropic/claude-fable-5-2', 'anthropic/claude-fable-5-2')).toBe(false);
     expect(isCrossFamilyReviewer('anthropic/claude-fable-5-2', 'openai/gpt-6.2-astra')).toBe(true);
@@ -423,7 +423,7 @@ describe('ux_design role (alias design) and ux_design_model preference', () => {
     expect(googleReview.excludedFamily).toBe('google');
     expect(googleReview.allowedFamilies).toEqual(['anthropic', 'openai']);
     expect(googleReview.allowedFamilies).not.toContain('google');
-    expect(googleReview.recommended).toEqual(['anthropic/claude-opus-5-5', 'openai/gpt-6.2-astra']);
+    expect(googleReview.recommended).toEqual(['anthropic/claude-opus-5-5', 'openai/gpt-6.3-astra']);
     expect(googleReview.primary).toBe('anthropic/claude-opus-5-5');
     expect(isCrossFamilyReviewer('google/gemini-4-neon', 'google/gemini-4-carbon')).toBe(false);
     expect(isCrossFamilyReviewer('google/gemini-4-neon', 'google/gemini-4-neon')).toBe(false);
@@ -446,7 +446,7 @@ describe('ux_design role (alias design) and ux_design_model preference', () => {
     expect(selectCrossFamilyReviewers('google', 'claude-fable-5-2')).toMatchObject({
       excludedFamily: 'anthropic',
       allowedFamilies: ['openai', 'google'],
-      primary: 'openai/gpt-6.2-astra',
+      primary: 'openai/gpt-6.3-astra',
     });
     expect(isCrossFamilyReviewer('google/claude-fable-5-2', 'anthropic/claude-opus-5-5')).toBe(false);
 
