@@ -280,7 +280,7 @@ describe('codex model probe (#2477)', () => {
     }
   });
 
-  test('#2914: precedence is explicit request, GSTACK_CODEX_MODEL, config.toml, then gpt-6.2-astra', () => {
+  test('#2914: precedence is explicit request, GSTACK_CODEX_MODEL, config.toml, then gpt-6.3-astra', () => {
     const f = makeFixture();
     try {
       fs.writeFileSync(path.join(f.codexHome, 'config.toml'), 'model = "gpt-5.6-terra"\nreview_model = "gpt-5.6-luna"\n');
@@ -295,7 +295,7 @@ describe('codex model probe (#2477)', () => {
       fs.writeFileSync(config, 'model = "acme/custom-model:2026-09"\n');
       expect(sel({}, '_gstack_codex_select_model review')).toBe(`acme/custom-model:2026-09|${config} model`);
       fs.rmSync(config);
-      expect(sel({}, '_gstack_codex_select_model exec')).toBe(`gpt-6.2-astra|gstack default (no ${config})`);
+      expect(sel({}, '_gstack_codex_select_model exec')).toBe(`gpt-6.3-astra|gstack default (no ${config})`);
       expect(invocations(f)).toBe(0); // selection alone never spends a call
     } finally {
       fs.rmSync(f.home, { recursive: true, force: true });
@@ -329,7 +329,7 @@ describe('codex model probe (#2477)', () => {
         expect(r.stdout).toContain('MODEL_UNUSABLE');
         expect(r.stderr).toContain('GSTACK_CODEX_MODEL=<model>');
         expect(r.stderr).toContain('No Codex call was made');
-        expect(r.stderr).not.toContain('CODEX_MODEL: gpt-6.2-astra');
+        expect(r.stderr).not.toContain('CODEX_MODEL: gpt-6.3-astra');
         expect(invocations(f)).toBe(0);
         expect(fs.existsSync(path.join(f.home, 'PWNED'))).toBe(false);
       } finally {

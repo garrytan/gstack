@@ -32,7 +32,7 @@ export interface ModelPricing {
    * Set when a newer major generation of this model's family has its own row
    * here: the row that replaces it. gstack-eval-plan refuses a superseded
    * model in every role a plan chooses (R116, docs/TESTING_INTERNALS.md#frontier-models-under-test).
-   * A point release (gpt-6-astra beside gpt-6.2-astra) is the same generation.
+   * A point release (gpt-6-astra beside gpt-6.2-astra and gpt-6.3-astra) is the same generation.
    */
   superseded_by?: string;
   /** Set to false for read-only audit/calibration-only models that remain priceable for calibration/priceGate but are never admitted as eval arms. */
@@ -76,6 +76,8 @@ export const PRICING: Record<string, ModelPricing> = {
   'gpt-6.2-sol':        { input_per_mtok: 2.00,  output_per_mtok: 10.00, cached_input_per_mtok: 0.10, as_of: '2026-11' },
   // https://developers.openai.com/api/docs/models/gpt-6.2-astra (fetched 2026-11-21; standard tier, up to 272K input)
   'gpt-6.2-astra':      { input_per_mtok: 8.00,  output_per_mtok: 40.00, cached_input_per_mtok: 0.40, as_of: '2026-11' },
+  // https://developers.openai.com/api/docs/models/gpt-6.3-astra (fetched 2026-12-11; standard tier, up to 272K input)
+  'gpt-6.3-astra':      { input_per_mtok: 8.00,  output_per_mtok: 40.00, cached_input_per_mtok: 0.40, as_of: '2026-12' },
   // https://developers.openai.com/api/docs/models/gpt-6-luna (fetched 2026-10-31; standard tier, up to 272K input)
   'gpt-6-luna':         { input_per_mtok: 0.10,  output_per_mtok: 0.50,  cached_input_per_mtok: 0.01, as_of: '2026-10' },
   'gpt-5.4':            { input_per_mtok: 2.50,  output_per_mtok: 10.00, superseded_by: 'gpt-6.2-sol', as_of: '2026-04' },

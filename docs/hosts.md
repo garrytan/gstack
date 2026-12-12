@@ -228,8 +228,8 @@ digest's first line shows its gstack version; re-copy it after upgrading.
 
 For Codex, setup reads the top-level `model` from
 `${CODEX_HOME:-~/.codex}/config.toml` and generates the matching behavioral
-profile, falling back to `gpt-6.2-astra` when no usable model is configured.
-The current OpenAI tiers are `gpt-6.2-astra` (frontier), `gpt-6.2-sol` (smart, the
+profile, falling back to `gpt-6.3-astra` when no usable model is configured.
+The current OpenAI tiers are `gpt-6.3-astra` (frontier), `gpt-6.2-sol` (smart, the
 default eval tier) and `gpt-6-luna` (lowest cost). Every GPT-6 Astra release gets
 the Astra profile; `gpt-6.2-sol` and `gpt-6-luna` get the generic GPT profile. Only `gpt-5.6-sol` receives the
 bounded-scope instructions that finish the requested lake without expanding into
@@ -252,7 +252,7 @@ once you trust them at its startup prompt or in `/hooks`: see
 [Codex hooks](skill-routing-and-contracts.md#codex).
 
 **Plan-review and implementation tiers.** Plan workflows use an independent
-`frontier` reviewer: Fable 5.2 from Codex, or GPT-6.2 Astra from Claude Code.
+`frontier` reviewer: Fable 5.2 from Codex, or GPT-6.3 Astra from Claude Code.
 Implementation handoffs recommend the `smart` tier: Opus 5.5 or GPT-6.2 Sol.
 Choose a different tier, pin either provider's model, or use `host` mode to
 preserve native model settings. The read-only `gstack-models` command explains
@@ -266,7 +266,7 @@ models. See [model policy: setup, overrides and freshness](model-policy.md).
 order: a model you name for that request, then `GSTACK_CODEX_MODEL`, then
 `model` in your Codex `config.toml` (for native `codex review`, `review_model`
 first; a custom `CODEX_HOME` is honored), and only then gstack's default,
-`gpt-6.2-astra`. Before spending anything, it prints the choice and where it came
+`gpt-6.3-astra`. Before spending anything, it prints the choice and where it came
 from, for example `CODEX_MODEL: gpt-5.6-terra (exec; source: ~/.codex/config.toml model)`.
 If your choice is invalid or your account cannot use it, gstack stops with a
 repair message and reports the outside review as unavailable. It never silently

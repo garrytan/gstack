@@ -46,7 +46,7 @@ export type Model = (typeof ALL_MODEL_NAMES)[number];
  *    It is also how to force a model-pinned profile: `--model opus-4-7`,
  *    `--model sonnet-5`, and so on.
  * 2. Family heuristics for common variants:
- *    - `gpt-6.2-astra` and every other GPT-6 Astra point release or snapshot
+ *    - `gpt-6.3-astra` and every other GPT-6 Astra point release or snapshot
  *      → `gpt-6-astra`, the overlay for gstack's default Codex model
  *      (lib/model-families.ts)
  *    - `gpt-5.4-mini`, `gpt-5.4-turbo`, `gpt-5.4-*` → `gpt-5.4`
