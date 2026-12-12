@@ -48,7 +48,9 @@ regression fix (below).
 **Green** means, on that exact commit: the `free-tests` check run succeeded
 (the status main requires), the commit was gated (below), every check run on
 it has completed and none failed, and `refs/notes/gstack-trains` holds no
-active freeze. A cancelled check run counts as red. Check runs are read the
+active freeze. A missing or empty notes ref holds nothing, but when the ref
+cannot be fetched, listed or one of its notes read, the cut stops with an
+error instead of treating the notes as empty. A cancelled check run counts as red. Check runs are read the
 way the merge queue reads them, so a failed check whose rerun attempt created
 no jobs, and a workflow run that failed before creating any job, count as red
 even though GitHub's default list hides them. A failed commit status counts
