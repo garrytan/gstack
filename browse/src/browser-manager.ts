@@ -369,6 +369,7 @@ export class BrowserManager {
   /** Public-only with the guard as Chromium's proxy (a SOCKS5 server there is always the guard), not a trusted HTTP(S) upstream. */
   private publicOnlyGuarded = false;
   private pages: Map<number, Page> = new Map();
+  private pendingPageTabIds: WeakMap<Page, number> = new WeakMap();
   private tabSessions: Map<number, TabSession> = new Map();
   private activeTabId: number = 0;
   /**
@@ -1404,7 +1405,7 @@ export class BrowserManager {
     for (const [id, p] of this.pages) {
       if (p === page) return id;
     }
-    return undefined;
+    return this.pendingPageTabIds.get(page);
   }
 
   tabsOwnedBy(owner: string): number[] {
@@ -1849,14 +1850,17 @@ export class BrowserManager {
     this.activeTabId = activeBefore;
     const session = new TabSession(page);
     if (listenerId === undefined) this.wirePageEvents(page);
+    this.pendingPageTabIds.set(page, tabId);
     try {
       if (loaded) await session.setTabContent(loaded.html, { waitUntil: loaded.waitUntil });
       else if (url !== 'about:blank') await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 });
     } catch (err) {
+      this.pendingPageTabIds.delete(page);
       await page.close().catch(() => {});
       throw err;
     }
     this.pages.set(tabId, page);
+    this.pendingPageTabIds.delete(page);
     this.tabSessions.set(tabId, session);
     await pinned.close().catch(() => {});
     await page.bringToFront().catch(() => {});
@@ -2489,13 +2493,14 @@ export class BrowserManager {
   // ─── Console/Network/Dialog/Ref Wiring ────────────────────
   private wirePageEvents(page: Page) {
     const pages = this.pages;
+    const pendingPageTabIds = this.pendingPageTabIds;
     const tabSessions = this.tabSessions;
     const pendingRequests = new Map<Request, NetworkEntry>();
     const getPageTabId = (): number | undefined => {
       for (const [id, p] of pages) {
         if (p === page) return id;
       }
-      return undefined;
+      return pendingPageTabIds.get(page);
     };
     const formatPageError = (err: unknown): string => {
       if (err instanceof Error) {
@@ -2514,6 +2519,7 @@ export class BrowserManager {
     this.guardNavigations(page);
     // Track tab close — remove from pages and sessions maps, switch to another tab
     page.on('close', () => {
+      pendingPageTabIds.delete(page);
       pendingRequests.clear();
       for (const [id, p] of pages) {
         if (p === page) {

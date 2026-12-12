@@ -539,19 +539,8 @@ export async function handleReadCommand(
     }
 
     case 'network': {
-      const flags = new Set(args);
-      const allTabs = flags.has('--all-tabs');
-      const activeTabId = resolveCurrentTabId(bm, page);
-      if (flags.has('--clear')) {
-        if (allTabs) {
-          networkBuffer.clear();
-        } else {
-          networkBuffer.deleteWhere(e => isEntryForActiveTab(e.tabId, activeTabId));
-        }
-        return 'Network buffer cleared.';
-      }
-
-      // Network capture extensions
+      // Leading subcommands take positional arguments (e.g. --filter '--clear' or export path);
+      // dispatch them before scanning metadata flags so their values cannot trigger --clear.
       if (args[0] === '--capture') {
         const {
           startCapture, stopCapture, getCaptureListener, isCaptureActive,
@@ -586,6 +575,18 @@ export async function handleReadCommand(
         vop(exportPath);
         const count = exportCapture(exportPath);
         return `Exported ${count} captured responses to ${exportPath}`;
+      }
+
+      const flags = new Set(args);
+      const allTabs = flags.has('--all-tabs');
+      const activeTabId = resolveCurrentTabId(bm, page);
+      if (flags.has('--clear')) {
+        if (allTabs) {
+          networkBuffer.clear();
+        } else {
+          networkBuffer.deleteWhere(e => isEntryForActiveTab(e.tabId, activeTabId));
+        }
+        return 'Network buffer cleared.';
       }
 
       if (flags.has('--bodies')) {

@@ -2197,6 +2197,107 @@ describe('Console --errors', () => {
       networkBuffer.clear();
     }
   });
+
+  test('network --capture --filter "--clear" and --export --clear do not wipe networkBuffer', async () => {
+    networkBuffer.clear();
+    try {
+      const listeners: any[] = [];
+      const fakePage = {
+        url: () => 'http://example.test/',
+        on: (_ev: string, fn: any) => listeners.push(fn),
+        removeListener: () => {},
+      } as any;
+      const session = { getPage: () => fakePage, getActiveFrameOrPage: () => fakePage } as any;
+      const fakeBm = { getPage: () => fakePage, getTabIdForPage: () => 1 } as any;
+      addNetworkEntry({ timestamp: Date.now(), method: 'GET', url: 'http://example.test/keep-me', status: 200, duration: 5, size: 12, tabId: 1 });
+
+      const startOut = await _handleReadCommand('network', ['--capture', '--filter', '--clear'], session, fakeBm);
+      expect(startOut).toContain('Network capture started');
+      expect(startOut).toContain('filter: --clear');
+      expect(networkBuffer.length).toBe(1);
+      await _handleReadCommand('network', ['--capture', 'stop'], session, fakeBm);
+
+      const literalClearExport = path.resolve('--clear');
+      try {
+        const exportOut = await _handleReadCommand('network', ['--export', '--clear'], session, fakeBm);
+        expect(exportOut).toContain('Exported');
+      } finally {
+        try { fs.unlinkSync(literalClearExport); } catch {}
+      }
+      expect(networkBuffer.length).toBe(1);
+      expect(networkBuffer.toArray()[0]!.url).toBe('http://example.test/keep-me');
+    } finally {
+      try {
+        const noopPage = { removeListener: () => {} } as any;
+        await _handleReadCommand('network', ['--capture', 'stop'], { getPage: () => noopPage, getActiveFrameOrPage: () => noopPage } as any, { getPage: () => noopPage } as any);
+      } catch {}
+      networkBuffer.clear();
+    }
+  });
+
+  test('headed resetViewport tags replacement-page navigation events with the original tabId', async () => {
+    consoleBuffer.clear();
+    networkBuffer.clear();
+    const bmHeaded = new BrowserManager();
+    const handlers = new Map<string, (...args: any[]) => void>();
+    let replacementPage: any;
+    const pinnedPage = {
+      url: () => 'http://example.test/original',
+      close: async () => {},
+      on: () => {},
+    } as any;
+    const otherPage = {
+      url: () => 'http://example.test/other',
+      close: async () => {},
+      on: () => {},
+    } as any;
+    replacementPage = {
+      url: () => 'http://example.test/original',
+      on: (ev: string, fn: (...args: any[]) => void) => { handlers.set(ev, fn); },
+      goto: async () => {
+        handlers.get('console')?.({ type: () => 'error', text: () => 'reset-viewport-startup-err' });
+      },
+      bringToFront: async () => {},
+      close: async () => {},
+    };
+    const fakeContext = {
+      newPage: async () => {
+        // Simulate context.on('page') assigning a temporary listenerId and wiring page events
+        const tempId = 99;
+        (bmHeaded as any).pages.set(tempId, replacementPage);
+        (bmHeaded as any).tabSessions.set(tempId, { getLoadedHtml: () => null });
+        (bmHeaded as any).wirePageEvents(replacementPage);
+        return replacementPage;
+      },
+    };
+    (bmHeaded as any).connectionMode = 'headed';
+    (bmHeaded as any).context = fakeContext;
+    (bmHeaded as any).pages.set(1, pinnedPage);
+    (bmHeaded as any).pages.set(2, otherPage);
+    (bmHeaded as any).tabSessions.set(1, { page: pinnedPage, getPage: () => pinnedPage, getLoadedHtml: () => null });
+    (bmHeaded as any).tabSessions.set(2, { page: otherPage, getPage: () => otherPage, getLoadedHtml: () => null });
+    (bmHeaded as any).activeTabId = 1;
+
+    try {
+      await bmHeaded.resetViewport();
+      const entries = consoleBuffer.toArray();
+      const startup = entries.find(e => e.text === 'reset-viewport-startup-err');
+      expect(startup).toBeDefined();
+      expect(startup!.tabId).toBe(1);
+
+      // Tab 2 should NOT see tab 1's resetViewport startup error, and tab 2 --clear must NOT erase it
+      const session2 = { getPage: () => otherPage, getActiveFrameOrPage: () => otherPage } as any;
+      const tab2Out = await _handleReadCommand('console', [], session2, bmHeaded);
+      expect(tab2Out).not.toContain('reset-viewport-startup-err');
+      expect(tab2Out).toContain('1 entry on other tabs; pass --all-tabs');
+      await _handleReadCommand('console', ['--clear'], session2, bmHeaded);
+      const session1 = { getPage: () => replacementPage, getActiveFrameOrPage: () => replacementPage } as any;
+      expect(await _handleReadCommand('console', [], session1, bmHeaded)).toContain('reset-viewport-startup-err');
+    } finally {
+      consoleBuffer.clear();
+      networkBuffer.clear();
+    }
+  });
 });
 
 // ─── Cookie Import ─────────────────────────────────────────────

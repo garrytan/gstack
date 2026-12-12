@@ -17,7 +17,8 @@
  * on any regression that reorders the busy-probe before the alive check.
  */
 
-import { describe, test, expect, afterAll, afterEach, mock, spyOn } from 'bun:test';
+import { describe, test, expect, afterAll, afterEach, mock } from 'bun:test';
+import { bunIsolationArgs } from '../../lib/bun-isolation';
 import { spawn, type ChildProcess } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -25,7 +26,7 @@ import * as path from 'path';
 import * as http from 'http';
 import { isProcessAlive } from '../src/error-handling';
 import { isIdempotentRetry, isPageContentInvocation } from '../src/commands';
-import { classifyCommandTransportError, sendCommand } from '../src/cli';
+import { classifyCommandTransportError } from '../src/cli';
 
 const BOOT_ID = `boot-${Date.now()}`;
 
@@ -270,22 +271,52 @@ describe('isIdempotentRetry strict allowlist & transport error classification', 
   });
 
   test('unclassified fetch failed and ECONNRESET refuse replay across mutating read/meta commands', async () => {
-    const fakeState = { port: 1, token: 'synthetic', pid: 2147483646, startedAt: new Date().toISOString(), serverPath: '' } as any;
-    const cases: Array<[string, string[], Error]> = [
-      ['click', ['#add'], new Error('fetch failed')],
-      ['storage', ['set', 'k', 'v'], Object.assign(new Error('reset'), { code: 'ECONNRESET' })],
-      ['console', ['--clear'], Object.assign(new Error('reset'), { code: 'ECONNRESET' })],
-      ['network', ['--capture'], Object.assign(new Error('reset'), { code: 'ECONNRESET' })],
-      ['snapshot', ['-D'], Object.assign(new Error('reset'), { code: 'ECONNRESET' })],
-      ['diff', ['https://a.test', 'https://b.test'], Object.assign(new Error('reset'), { code: 'ECONNRESET' })],
-    ];
-    for (const [cmd, args, err] of cases) {
-      const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation((async () => {
-        throw err;
-      }) as unknown as typeof fetch);
-      await expect(sendCommand(fakeState, cmd, args)).rejects.toThrow(/outcome unknown.*not replayed/i);
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
-      fetchSpy.mockRestore();
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'browse-isolated-state-'));
+    const stateFile = path.join(tmpDir, 'missing-browse.json');
+    const cliModule = path.resolve(__dirname, '../src/cli.ts');
+    const script = `
+      import { sendCommand } from ${JSON.stringify(cliModule)};
+      const fakeState = { port: 1, token: 'synthetic', pid: 2147483646, startedAt: new Date().toISOString(), serverPath: '' };
+      const cases = [
+        ['click', ['#add'], new Error('fetch failed')],
+        ['storage', ['set', 'k', 'v'], Object.assign(new Error('reset'), { code: 'ECONNRESET' })],
+        ['console', ['--clear'], Object.assign(new Error('reset'), { code: 'ECONNRESET' })],
+        ['network', ['--capture'], Object.assign(new Error('reset'), { code: 'ECONNRESET' })],
+        ['snapshot', ['-D'], Object.assign(new Error('reset'), { code: 'ECONNRESET' })],
+        ['diff', ['https://a.test', 'https://b.test'], Object.assign(new Error('reset'), { code: 'ECONNRESET' })],
+      ];
+      for (const [cmd, args, err] of cases) {
+        let calls = 0;
+        globalThis.fetch = (async () => { calls++; throw err; });
+        let threw = '';
+        try {
+          await sendCommand(fakeState, cmd, args);
+        } catch (e) {
+          threw = String(e?.message || e);
+        }
+        if (!/outcome unknown.*not replayed/i.test(threw) || calls !== 1) {
+          console.error('FAIL', cmd, args, { calls, threw });
+          process.exit(1);
+        }
+      }
+      console.log('ALL_CASES_OK');
+    `;
+    try {
+      const res = await new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
+        const proc = spawn('bun', [...bunIsolationArgs(), '-e', script], {
+          timeout: 15_000,
+          env: { ...process.env, BROWSE_STATE_FILE: stateFile },
+        });
+        let stdout = '';
+        let stderr = '';
+        proc.stdout.on('data', (d) => stdout += d.toString());
+        proc.stderr.on('data', (d) => stderr += d.toString());
+        proc.on('close', (code) => resolve({ code: code ?? 1, stdout, stderr }));
+      });
+      expect(res.code, res.stderr).toBe(0);
+      expect(res.stdout).toContain('ALL_CASES_OK');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });
