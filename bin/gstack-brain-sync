@@ -739,7 +739,7 @@ is_project_repo_identity_path() {
 
 rebuild_conflicted_snapshots() {
   local -a lit=(git --literal-pathspecs -C "$GSTACK_HOME") slugs=() identity_paths=()
-  local p slug base side
+  local p id_p slug base side
   "${lit[@]}" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 || return 1
   base=$("${lit[@]}" merge-base HEAD MERGE_HEAD 2>/dev/null) || return 1
   while IFS= read -r -d '' p; do
@@ -776,12 +776,12 @@ rebuild_conflicted_snapshots() {
       "${lit[@]}" add -f -- "projects/$slug/decisions.active.json" >/dev/null 2>&1 || return 1
     done
   fi
-  for p in "${identity_paths[@]}"; do
-    if "${lit[@]}" cat-file -e "MERGE_HEAD:$p" 2>/dev/null; then
-      "${lit[@]}" checkout MERGE_HEAD -- "$p" >/dev/null 2>&1 || return 1
-      "${lit[@]}" add -f -- "$p" >/dev/null 2>&1 || return 1
+  for id_p in "${identity_paths[@]}"; do
+    if "${lit[@]}" cat-file -e "MERGE_HEAD:$id_p" 2>/dev/null; then
+      "${lit[@]}" checkout MERGE_HEAD -- "$id_p" >/dev/null 2>&1 || return 1
+      "${lit[@]}" add -f -- "$id_p" >/dev/null 2>&1 || return 1
     else
-      "${lit[@]}" rm -f -q -- "$p" >/dev/null 2>&1 || return 1
+      "${lit[@]}" rm -f -q -- "$id_p" >/dev/null 2>&1 || return 1
     fi
   done
   "${lit[@]}" commit -q --no-edit >/dev/null 2>&1

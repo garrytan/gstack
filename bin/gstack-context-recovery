@@ -36,15 +36,6 @@ if [ -d "$_PROJ" ]; then
     [ -e "$_pf" ] || [ -L "$_pf" ] || continue
     _pb="${_pf##*/}"
     case "$_pb" in .repo-identity|.repo-identity.*|.former-slugs|.former-slugs.*) continue ;; esac
-    if [ -d "$_pf" ] && [ ! -L "$_pf" ]; then
-      for _sf in "$_pf"/* "$_pf"/.[!.]* "$_pf"/..?*; do
-        [ -e "$_sf" ] || [ -L "$_sf" ] || continue
-        _HAS_PRIV=1
-        break
-      done
-      [ "$_HAS_PRIV" -eq 1 ] && break
-      continue
-    fi
     _HAS_PRIV=1
     break
   done

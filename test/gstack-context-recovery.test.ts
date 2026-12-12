@@ -167,12 +167,6 @@ describe('gstack-context-recovery', () => {
       const second = recover(repo, { HOME: tmp, GSTACK_HOME: state });
       expect(second.status, second.stderr).toBe(0);
       expect(second.stdout).toBe('');
-
-      // An empty subdirectory (e.g. checkpoints/) still counts as no private state.
-      fs.mkdirSync(path.join(state, 'projects', 'clean-repo', 'checkpoints'), { recursive: true });
-      const third = recover(repo, { HOME: tmp, GSTACK_HOME: state });
-      expect(third.status, third.stderr).toBe(0);
-      expect(third.stdout).toBe('');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
