@@ -1,4 +1,4 @@
 {
-  "bytes": 28,
-  "why": "Add single-wait anti-polling, light fan-out, and idempotency notes"
+  "bytes": -39,
+  "why": "Restore contracted ship/SKILL.md opening lines while keeping light fan-out, anti-polling, and idempotency directives"
 }
