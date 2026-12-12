@@ -195,6 +195,7 @@ describe('guards and lanes: install verdict admission (integration item 8)', () 
       ...repo.env,
       GSTACK_STATE_ROOT: repo.home,
       GSTACK_HOME: repo.home,
+      GSTACK_CAPY_ROOT: GSTACK,
       HOME: repo.home,
       GSTACK_CAPY: '',
       GSTACK_INSTALL_VERDICT: '',
@@ -202,7 +203,7 @@ describe('guards and lanes: install verdict admission (integration item 8)', () 
     };
     const runCheck = () => require('node:child_process').spawnSync(
       'bash',
-      [path.join(GSTACK, 'bin/gstack-capy-install'), '--check', '--for', 'ship', '--project', repo.work],
+      [path.join(GSTACK, 'bin/gstack-capy-install'), '--check', '--root', GSTACK, '--for', 'ship', '--project', repo.work],
       { cwd: repo.work, encoding: 'utf8', timeout: 60_000, env: nonCapyEnv },
     );
 
@@ -233,6 +234,21 @@ describe('guards and lanes: install verdict admission (integration item 8)', () 
     expect(refused.status).toBe(EXIT.fail);
     expect(checkRow(repo, 'guards')).toMatchObject({ status: 'incomplete', code: 'INSTALL_UNVERIFIED' });
     expect(checkRow(repo, 'guards').detail).toContain('the install verdict says: gstack: fail ');
+    expect(ran(repo)).toBe(false);
+
+    // Own-only .for/ship.json (shared verdict deleted): failing --check writes ok:false to both so pregate refuses instead of skipping.
+    verdict(repo, { required: ['claude', 'codex', 'patch', 'runtime', 'pins'] });
+    fs.copyFileSync(verdictFile, shipOwnFile);
+    fs.rmSync(verdictFile);
+    expect(run(repo, { GSTACK_CAPY: '', GSTACK_INSTALL_VERDICT: '' }).status).toBe(EXIT.ok);
+    fs.rmSync(path.join(repo.root, 'guard-ran'), { force: true });
+    const checkOwnOnly = runCheck();
+    expect(checkOwnOnly.status, checkOwnOnly.stdout + checkOwnOnly.stderr).toBe(1);
+    expect(JSON.parse(fs.readFileSync(verdictFile, 'utf8'))).toMatchObject({ ok: false });
+    expect(JSON.parse(fs.readFileSync(shipOwnFile, 'utf8'))).toMatchObject({ ok: false });
+    const refusedOwnOnly = run(repo, { GSTACK_CAPY: '', GSTACK_INSTALL_VERDICT: '' });
+    expect(refusedOwnOnly.status).toBe(EXIT.fail);
+    expect(checkRow(repo, 'guards')).toMatchObject({ status: 'incomplete', code: 'INSTALL_UNVERIFIED' });
     expect(ran(repo)).toBe(false);
   }, 30_000);
 });
