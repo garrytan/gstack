@@ -6,15 +6,16 @@
 # Prints one absolute path, or nothing when no test plan exists. Exit 0 either
 # way; exit 2 on a usage error. Strictly read-only (never creates directories).
 #
-# Precedence (matching gstack-design-doc-find and gstack-ceo-plan-find):
-#   1. Exact raw `Branch:` header match for <branch> (when <branch> matches
-#      the sanitized form of git HEAD's branch name, resolve the raw git branch
-#      name automatically so slash and non-ASCII branches stay exact).
-#   2. Unambiguous legacy filename match (<user>-<branch>-[eng-review-|ship-|qa-]test-plan-<ts>.md
-#      with a single-token username, no Branch: header, and no sanitization loss).
-#   3. Ambiguous legacy fallback (legacy sanitized Branch: metadata for a branch
-#      whose raw name differs from its slug, or headerless suffix filename match),
-#      disclosed on stderr (suppressed with --branch-only).
+# Precedence:
+#   1. Verified exact raw `Branch:` match (`Branch-Source: git-raw`, or a raw
+#      branch value containing `/` or non-slug characters that legacy sanitized
+#      writers could never emit).
+#   2. Unambiguous legacy match (unmarked `Branch:` or headerless single-token
+#      filename matching `<branch>` when the branch has no `-` and no
+#      sanitization loss, so a pre-upgrade sanitized slash branch cannot collide).
+#   3. Ambiguous legacy fallback (unmarked hyphenated `Branch:` matching the
+#      sanitized slug, or headerless suffix match), disclosed on stderr
+#      (suppressed with --branch-only).
 #   4. Any other valid test plan in $GSTACK_STATE_ROOT/projects/<slug> matching
 #      --kind, disclosed on stderr ("from branch ..."; suppressed with --branch-only).
 #
@@ -109,12 +110,17 @@ clean_stderr_token() {
   printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177'
 }
 
-parse_plan_branch() {
+# Print "<source>\t<branch>" where <source> is RAW, UNMARKED, or NONE.
+# RAW means either `Branch-Source: git-raw` is present in the header block or
+# the branch value contains characters (e.g. `/`, non-ASCII, `|`) that legacy
+# sanitized writers could never produce.
+parse_plan_header() {
   awk '
     BEGIN {
       in_fence = 0
       title_seen = 0
       branch = ""
+      raw_marked = 0
     }
     {
       sub(/\r$/, "")
@@ -141,21 +147,30 @@ parse_plan_branch() {
         sub(/[[:space:]]+\|[[:space:]].*/, "", val)
         sub(/[[:space:]]*$/, "", val)
         branch = val
-        exit
+      } else if (low ~ /^[[:space:]]*branch-source[[:space:]]*:[[:space:]]*git-raw([[:space:]]|$)/) {
+        raw_marked = 1
       }
     }
     END {
-      printf "%s\n", branch
+      if (branch == "") {
+        printf "NONE\t\n"
+      } else if (raw_marked || branch ~ /[^a-zA-Z0-9._-]/) {
+        printf "RAW\t%s\n", branch
+      } else {
+        printf "UNMARKED\t%s\n", branch
+      }
     }
-  ' "$1" 2>/dev/null || printf '\n'
+  ' "$1" 2>/dev/null || printf 'NONE\t\n'
 }
 
 # Right-anchored artifact grammar: <user-and-branch>[-eng-review|-ship|-qa]-test-plan-YYYYMMDD[-HHMMSS].md
-# Sets PARSED_PREFIX to the segment before the trailing -test-plan-<ts>.md.
+# Sets PARSED_PREFIX and PARSED_TS.
 PARSED_PREFIX=""
+PARSED_TS=""
 is_valid_test_plan() {
   local b=${1##*/}
   PARSED_PREFIX=""
+  PARSED_TS=""
   case "$b" in
     *-test-plan-*.md) ;;
     *) return 1 ;;
@@ -170,18 +185,19 @@ is_valid_test_plan() {
   case "$KIND" in
     eng-review)
       case "$prefix" in
-        *-eng-review) PARSED_PREFIX=$prefix; return 0 ;;
+        *-eng-review) PARSED_PREFIX=$prefix; PARSED_TS=$ts; return 0 ;;
         *) return 1 ;;
       esac
       ;;
     ship)
       case "$prefix" in
-        *-ship) PARSED_PREFIX=$prefix; return 0 ;;
+        *-ship) PARSED_PREFIX=$prefix; PARSED_TS=$ts; return 0 ;;
         *) return 1 ;;
       esac
       ;;
     all)
       PARSED_PREFIX=$prefix
+      PARSED_TS=$ts
       return 0
       ;;
   esac
@@ -212,35 +228,49 @@ CAND_COUNT=0
 CAND_PATH=()
 CAND_TIER=()
 CAND_BRANCH=()
+CAND_TS=()
 
 add_candidate() {
   local f=$1
   local parsed_prefix=$2
+  local parsed_ts=$3
+  local hdr_source="NONE"
   local doc_branch=""
-  IFS= read -r doc_branch < <(parse_plan_branch "$f")
+  IFS=$'\t' read -r hdr_source doc_branch < <(parse_plan_header "$f")
 
   local tier=4
   if [ -n "$TARGET_BRANCH" ] && [ -n "$doc_branch" ] && [ "$doc_branch" = "$TARGET_BRANCH" ]; then
-    tier=1
+    if [ "$hdr_source" = "RAW" ]; then
+      tier=1
+    else
+      case "$doc_branch" in
+        *-*) tier=3 ;;
+        *)   tier=2 ;;
+      esac
+    fi
   elif [ -n "$TARGET_BRANCH" ] && [ -z "$doc_branch" ] && [ -n "$TARGET_SLUG" ]; then
     local ub=""
     ub=$(legacy_user_and_branch "$parsed_prefix")
     local first_tok=${ub%%-*}
     local rest=${ub#*-}
     if [ "$TARGET_BRANCH" = "$TARGET_SLUG" ] && [ -n "$first_tok" ] && [ "$rest" != "$ub" ] && [ "$rest" = "$TARGET_SLUG" ]; then
-      tier=2
+      case "$TARGET_SLUG" in
+        *-*) tier=3 ;;
+        *)   tier=2 ;;
+      esac
     elif [ "$rest" != "$ub" ]; then
       case "$ub" in
         *-"$TARGET_SLUG") tier=3 ;;
       esac
     fi
-  elif [ -n "$TARGET_BRANCH" ] && [ -n "$doc_branch" ] && [ -n "$TARGET_SLUG" ] && [ "$TARGET_BRANCH" != "$TARGET_SLUG" ] && [ "$doc_branch" = "$TARGET_SLUG" ]; then
+  elif [ -n "$TARGET_BRANCH" ] && [ -n "$doc_branch" ] && [ -n "$TARGET_SLUG" ] && [ "$TARGET_BRANCH" != "$TARGET_SLUG" ] && [ "$hdr_source" = "UNMARKED" ] && [ "$doc_branch" = "$TARGET_SLUG" ]; then
     tier=3
   fi
 
   CAND_PATH[$CAND_COUNT]=$f
   CAND_TIER[$CAND_COUNT]=$tier
   CAND_BRANCH[$CAND_COUNT]=$doc_branch
+  CAND_TS[$CAND_COUNT]=$parsed_ts
   CAND_COUNT=$((CAND_COUNT + 1))
 }
 
@@ -248,7 +278,7 @@ PROJECT_DIR="$GSTACK_STATE_ROOT/projects/$SLUG"
 for f in "$PROJECT_DIR"/*-test-plan-*.md; do
   [ -f "$f" ] || continue
   is_valid_test_plan "$f" || continue
-  add_candidate "$f" "$PARSED_PREFIX"
+  add_candidate "$f" "$PARSED_PREFIX" "$PARSED_TS"
 done
 
 is_better() {
@@ -260,6 +290,9 @@ is_better() {
   local cp=${CAND_PATH[$ci]} bp=${CAND_PATH[$bi]}
   if [ "$cp" -nt "$bp" ]; then return 0; fi
   if [ "$bp" -nt "$cp" ]; then return 1; fi
+  local cts=${CAND_TS[$ci]} bts=${CAND_TS[$bi]}
+  if [[ "$cts" > "$bts" ]]; then return 0; fi
+  if [[ "$bts" > "$cts" ]]; then return 1; fi
   [[ "$cp" > "$bp" ]]
 }
 

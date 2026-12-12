@@ -522,4 +522,52 @@ describe('view-keyed snapshot baselines and null vs empty "" semantics', () => {
     expect(swappedMismatch).toContain("snapshot view mismatch");
     expect(swappedMismatch).not.toContain("--- previous snapshot");
   });
+
+  test('snapshot -i -D runs cursor scan even when ARIA tree becomes empty, keeping cursor refs intact', async () => {
+    let aria = '- heading "Title" [level=1]';
+    const cursorHits = [{ selector: 'div:nth-child(1)', text: 'Clickable Tile', reason: 'cursor:pointer' }];
+    const fakeLocator = { ariaSnapshot: async () => aria, count: async () => 1, nth: () => ({}) };
+    const fakePage: any = {
+      frames: () => [],
+      locator: () => fakeLocator,
+      getByRole: () => fakeLocator,
+      evaluate: async () => cursorHits,
+    };
+    let baseline: any = null;
+    let lastRefMap: Map<string, any> = new Map();
+    const session: any = {
+      getPage: () => fakePage,
+      getActiveFrameOrPage: () => fakePage,
+      getFrame: () => null,
+      setRefMap: (m: Map<string, any>) => { lastRefMap = m; },
+      setLastSnapshot: (s: any) => { baseline = s; },
+      getLastSnapshot: () => baseline,
+    };
+
+    const first = await handleSnapshot(["-i"], session);
+    expect(first).toContain('@c1 [cursor:pointer] "Clickable Tile"');
+    expect(lastRefMap.has('c1')).toBe(true);
+
+    // Remove only the heading so ariaSnapshot returns empty, while the cursor-pointer div remains unchanged.
+    aria = '';
+    const diff = await handleSnapshot(["-i", "-D"], session);
+    expect(diff).toContain('--- previous snapshot');
+    const delta = diff.split('\n').filter(l => (l.startsWith('+') || l.startsWith('-')) && !l.startsWith('---') && !l.startsWith('+++'));
+    expect(delta).toEqual([]);
+    expect(lastRefMap.has('c1')).toBe(true);
+  });
+
+  test('caps page-controlled frame names in snapshot view mismatch output to 64 chars', async () => {
+    const longName = 'x'.repeat(200);
+    const fakeLocator = { ariaSnapshot: async () => '- button "Ok"', count: async () => 1, nth: () => ({}) };
+    const frame: any = { name: () => longName, url: () => 'https://example.test/x', isDetached: () => false, locator: () => fakeLocator, getByRole: () => fakeLocator, evaluate: async () => [] };
+    const { session } = makeUnitSession(() => '- button "Ok"', { frames: [frame] });
+
+    await handleSnapshot([], session);
+    session.setFrame(frame);
+    const mismatch = await handleSnapshot(["-D"], session);
+    expect(mismatch).toContain('snapshot view mismatch');
+    expect(mismatch).toContain(`[frame:${'x'.repeat(64)}#`);
+    expect(mismatch).not.toContain('x'.repeat(65));
+  });
 });

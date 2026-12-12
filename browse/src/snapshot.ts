@@ -282,7 +282,8 @@ function resolveFrameViewKey(session: TabSession): string {
   const cached = frameViewKeys.get(frame);
   if (cached) return cached;
   const id = nextFrameViewId++;
-  const name = typeof frame.name === 'function' ? frame.name() : '';
+  const rawName = typeof frame.name === 'function' ? frame.name() : '';
+  const name = rawName.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 64);
   const key = name ? `frame:${name}#${id}` : `frame:#${id}`;
   frameViewKeys.set(frame, key);
   return key;
@@ -353,11 +354,10 @@ export async function handleSnapshot(
   const ariaText = await rootLocator.ariaSnapshot();
   const refMap = new Map<string, RefEntry>();
   const output: string[] = [];
+  const hasAriaText = Boolean(ariaText && ariaText.trim().length > 0);
   let emptyLabel: string | null = null;
 
-  if (!ariaText || ariaText.trim().length === 0) {
-    emptyLabel = '(no accessible elements found)';
-  } else {
+  if (hasAriaText) {
   // Parse the ariaSnapshot output
   const lines = ariaText.split('\n');
   let refCounter = 1;
@@ -431,6 +431,7 @@ export async function handleSnapshot(
     if (node.children) outputLine += `: ${node.children}`;
 
     output.push(outputLine);
+  }
   }
 
   // ─── Cursor-interactive scan (-C, or auto with -i) ────────
@@ -543,8 +544,7 @@ export async function handleSnapshot(
   }
 
   if (output.length === 0) {
-    emptyLabel = '(no interactive elements found)';
-  }
+    emptyLabel = hasAriaText ? '(no interactive elements found)' : '(no accessible elements found)';
   }
 
   // Store ref map on BrowserManager

@@ -263,6 +263,7 @@ describe('template contracts', () => {
       const content = read(file);
       expect(content, `${file} must resolve RAW_BRANCH from git`).toContain('RAW_BRANCH=$(git symbolic-ref --short HEAD');
       expect(content, `${file} must write raw Branch metadata`).toContain('Branch: {RAW_BRANCH}');
+      expect(content, `${file} must mark raw Branch provenance`).toContain('Branch-Source: git-raw');
     }
   });
 

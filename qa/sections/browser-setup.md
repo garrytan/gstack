@@ -88,7 +88,7 @@ Every `aside repl` script in this skill maps onto `$B` commands. State persists 
 
 | Aside script step | `$B` equivalent |
 |---|---|
-| `openTab(url)` / `pg.goto(url)` | `$B goto <url>` (run `$B console --clear` once at pass start, not between same-pass navigations) |
+| `openTab(url)` / `pg.goto(url)` | `$B goto <url>` (run `$B console --clear` once at pass start — or `$B newtab <url>` if an outgoing page has unload timers — not between same-pass navigations) |
 | `snapshot(pg, { interactive: true })` → `s.tree` | `$B snapshot -i` |
 | `pg.locator("e12").click()` | `$B click @e12` |
 | `pg.fill(sel, text)` | `$B fill @eN "text"` |
