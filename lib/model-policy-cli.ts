@@ -295,7 +295,7 @@ function renderList(config: ModelPolicyConfig, selections: ModelSelection[], env
     ...renderSelections('implementation', config, selections),
     `auto-escalation: ${config.autoEscalate.value} (${config.autoEscalate.origin === 'config' ? `auto_escalate in ${config.path}` : 'default; set auto_escalate'}) - classify with gstack-models classify`,
     '',
-    `codex effort: ${effort.value ?? 'each gate\'s default'} (${effort.source === 'env' ? 'GSTACK_CODEX_EFFORT' : effort.source === 'config' ? `codex_effort in ${config.path}` : 'default; set codex_effort'})${effort.valid ? '' : ` - invalid; Codex calls stop before sending. Use ${CODEX_EFFORT_LEVELS.join(', ')}`}; /spec keeps medium`,
+    `codex effort: ${effort.value ?? 'each gate\'s default'} (${effort.source === 'env' ? 'GSTACK_CODEX_EFFORT' : effort.source === 'config' ? `codex_effort in ${config.path}` : 'default; set codex_effort'})${effort.valid ? '' : effort.value === 'persistent' ? ` - unsupported for read-only outside reviews (Persistent mode is session-only via '/model --reasoning=persistent' in interactive Codex TUI); Codex calls stop before sending. Use ${CODEX_EFFORT_LEVELS.join(', ')}` : ` - invalid; Codex calls stop before sending. Use ${CODEX_EFFORT_LEVELS.join(', ')}`}; /spec keeps medium`,
     '',
     ...agentLines(env, platform),
     '',

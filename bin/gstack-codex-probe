@@ -1002,6 +1002,11 @@ _gstack_codex_effort_check() {
   fi
   case "$_chosen" in
     minimal|low|medium|high|xhigh|max|ultra) ;;
+    persistent)
+      echo "CODEX_EFFORT: invalid — 'persistent' from $_source is not supported for read-only outside reviews or /codex. No Codex call was made." >&2
+      echo "HINT: codex_effort governs read-only outside reviews where Persistent mode is unsupported. Use one of minimal, low, medium, high, xhigh, max or ultra (or unset codex_effort / GSTACK_CODEX_EFFORT). For interactive Codex sessions, toggle session-only with '/model --reasoning=persistent' in Codex TUI. See docs/model-policy.md#reasoning-effort." >&2
+      return 1
+      ;;
     *)
       echo "CODEX_EFFORT: invalid — '$_chosen' from $_source is not a Codex reasoning effort level. No Codex call was made." >&2
       if [ -n "$_request" ]; then
