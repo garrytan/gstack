@@ -120,16 +120,16 @@ If `NEEDS_SETUP`: tell the user "gstack's own browser needs a one-time build (~1
 
 ### Translate the Aside scripts step by step
 
-Every `aside repl` script in this skill maps onto `$B` commands. State persists between calls, so a flow is a command sequence, not one script; navigation invalidates `snapshot` refs (re-snapshot before clicking by ref); start every pass with `$B goto`.
+Every `aside repl` script in this skill maps onto `$B` commands. State persists between calls, so a flow is a command sequence, not one script; navigation invalidates `snapshot` refs (re-snapshot before clicking by ref); start each pass with `$B console --clear` (active tab only, starting a fresh console/pageerror run boundary) then `$B goto`.
 
 | Aside script step | `$B` equivalent |
 |---|---|
-| `openTab(url)` / `pg.goto(url)` | `$B goto <url>` |
+| `openTab(url)` / `pg.goto(url)` | `$B goto <url>` (run `$B console --clear` once at pass start, not between same-pass navigations) |
 | `snapshot(pg, { interactive: true })` → `s.tree` | `$B snapshot -i` |
 | `pg.locator("e12").click()` | `$B click @e12` |
 | `pg.fill(sel, text)` | `$B fill @eN "text"` |
-| `DIFF_START`/`DIFF_END` (`s.diff`) | `$B snapshot -D` |
-| `CONSOLE_ERRORS=` (the console hook) | `$B console --errors` |
+| `DIFF_START`/`DIFF_END` (`s.diff`) | `$B snapshot -i -D` (matches `$B snapshot -i`; pair `$B snapshot` with `$B snapshot -D` when non-interactive text changes matter) |
+| `CONSOLE_ERRORS=` (the console hook) | `$B console --errors` (active tab + uncaught pageerrors since pass-start `$B console --clear`) |
 | `pg.screenshot()` + `saveArtifact` | `$B screenshot <path>` (already on disk) |
 | `annotatedScreenshot(pg)` | `$B snapshot -i -a -o <path>` |
 | the responsive loop (`Emulation.setDeviceMetricsOverride`) | `$B responsive <prefix>` |
