@@ -640,8 +640,18 @@ export function parseReviewLoop(value: unknown): ReviewLoopReceipt | undefined {
   if (n('est_input_tokens') !== undefined) out.est_input_tokens = n('est_input_tokens');
   if (n('unrecorded')) out.unrecorded = n('unrecorded');
   if (n('ledgers_read')) out.ledgers_read = n('ledgers_read');
-  const unbound = Array.isArray(v.unbound) ? v.unbound.length : n('unbound');
+  const countOf = (k: string) => (Array.isArray(v[k]) ? (v[k] as unknown[]).length : n(k));
+  const unbound = countOf('unbound');
   if (unbound) out.unbound = unbound;
+  const missingRows = countOf('missing_rows');
+  if (missingRows) out.missing_rows = missingRows;
+  const claimedConflict = countOf('claimed_clean_conflict');
+  if (claimedConflict) out.claimed_clean_conflict = claimedConflict;
+  const ledgerDirty = countOf('ledger_verify_dirty');
+  if (ledgerDirty) out.ledger_verify_dirty = ledgerDirty;
+  const diffBaseMismatch = countOf('diff_base_mismatch');
+  if (diffBaseMismatch) out.diff_base_mismatch = diffBaseMismatch;
+  if (typeof v.reviewed_tree === 'string' && /^[0-9a-f]{40,64}$/i.test(v.reviewed_tree)) out.reviewed_tree = v.reviewed_tree.toLowerCase();
   if (v.dispatches && typeof v.dispatches === 'object' && !Array.isArray(v.dispatches)) {
     const d = Object.fromEntries(Object.entries(v.dispatches as Record<string, unknown>)
       .filter(([k, c]) => /^[a-z][a-z0-9-]{0,39}$/.test(k) && typeof c === 'number' && Number.isInteger(c) && c >= 0).slice(0, 12)) as Record<string, number>;

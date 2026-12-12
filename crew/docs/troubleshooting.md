@@ -4380,6 +4380,20 @@ while a gate finding carrying a `gate_id` requires a gate disposition via
 for a ruling in its `gstack-review-read` reason, a `noted` CRITICAL included, so
 rule each listed fingerprint at the head it names.
 
+<a id="receipt-review-loop-missing"></a>
+### `RECEIPT_REVIEW_LOOP_MISSING`
+
+**Meaning.** `gstack-ship-receipt write`, `verify`, `carry`, or `gstack-ship-queue` refused a receipt because a diff that requires review-loop evidence omitted `--review-loop`, recorded zero completed passes, or lacked a `run_manifest` on a live unattended panel run. Valid exemptions are `--base-red`, a verified `--platform-review` under `review.platform: on`, conditional train slots, zero-reader plain docs diffs, and pre-fix historical receipts during read-side verification.
+
+**Fix.** Run `gstack-review-scope summary --since "$REVIEW_SINCE" --run <run dir> --out .gstack/tmp/review-loop.json` after completing a `CURRENT` full review on `HEAD`, then pass `--review-loop @.gstack/tmp/review-loop.json` to `gstack-ship-receipt write`. Never omit `--review-loop` or hand-compose inline review counters.
+
+<a id="receipt-review-loop-incomplete"></a>
+### `RECEIPT_REVIEW_LOOP_INCOMPLETE`
+
+**Meaning.** The review-loop evidence is incomplete, unverified, or not bound to `HEAD`: raw ledger blockers have no review-log disposition (`unrecorded > 0`), a dispatched pass or fix-check ledger has no matching review-log row (`REVIEW_ROWS_MISSING` / `missing_rows > 0`), bindings failed (`unbound > 0`), a `status_source: "claimed"` clean row contradicts raw ledger blockers, ledger verification failed (such as `judge_merged_not_collected`), a narrowed diff base lacked whole-PR coverage, `--no-ledger` or inline JSON was passed on a live unattended panel run, or `gstack-review-read` has no `CURRENT` full review covering `HEAD`'s tree.
+
+**Fix.** Log every dispatched pass with `gstack-review-log --findings`, resolve every raw blocker and ledger verification error, run a `CURRENT` full review on `HEAD`, regenerate `.gstack/tmp/review-loop.json` with `--run <run dir>`, and rerun `gstack-ship-receipt write`.
+
 <a id="receipt-blocker-open"></a>
 ### `RECEIPT_BLOCKER_OPEN`
 

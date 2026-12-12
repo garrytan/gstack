@@ -13,8 +13,10 @@ import { gateDispositionText, type GateDisposition } from './gate-dispositions';
 import { laneExceptionBodyLines } from './test-lane-exception';
 import { sectionStart, VISIBLE_CHARS, VISIBLE_LINES, visibleOpening } from './pr-body-shape';
 
-export interface ProseClaim { field: string; prose: number; receipt: number }
+export interface ProseClaim { field: string; prose: number; receipt: number | 'absent' }
 export interface ProseCheck { checked: number; mismatches: ProseClaim[] }
+
+const ABSENT_REVIEW_LOOP_KEYS = ['passes', 'blocking_found', 'deferred', 'noted', 'fixed', 'rounds', 'fix_checks', 'unrecorded', 'unbound', 'ledgers_read'] as const;
 
 /** Integer leaves of the receipt under the counter-bearing keys, as `parent.key` → value. */
 export function receiptCounters(receipt: Record<string, unknown>): Map<string, number> {
@@ -210,10 +212,15 @@ function withoutFailTableCells(body: string): string {
 export function checkReceiptProse(receipt: Record<string, unknown>, body: string): ProseCheck {
   const raw = body.replace(BLOCK_RE, '');
   const prose = withoutFailTableCells(withoutExceptionLines(withoutApprovalsBlocks(withoutOpening(withoutFences(raw), raw)), receipt));
-  const byLeaf = new Map<string, Array<{ field: string; value: number }>>();
+  const byLeaf = new Map<string, Array<{ field: string; value: number | 'absent' }>>();
   for (const [field, value] of receiptCounters(receipt)) {
     const leaf = field.split('.').at(-1)!;
     byLeaf.set(leaf, [...(byLeaf.get(leaf) ?? []), { field, value }]);
+  }
+  if (receipt.review_loop === undefined || receipt.review_loop === null) {
+    for (const key of ABSENT_REVIEW_LOOP_KEYS) {
+      if (!byLeaf.has(key)) byLeaf.set(key, [{ field: `review_loop.${key}`, value: 'absent' }]);
+    }
   }
   const pattern = (leaf: string) => leaf.replace(ESCAPE, '\\$&').replaceAll('_', '[ _-]');
   // The number-then-name branch must not start on a `key=value` or `key: value` pair's value: in `passes=2 blocking_found=1`

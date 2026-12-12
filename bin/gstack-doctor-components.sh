@@ -333,6 +333,8 @@ gstack_result_anchor() {
     RECEIPT_CARRY_REFUSED) printf '%s' 'receipt-carry-refused' ;;
     PROSE_LINT_FOUND) printf '%s' 'prose-lint-found' ;;
     RECEIPT_BLOCKER_OPEN) printf '%s' 'receipt-blocker-open' ;;
+    RECEIPT_REVIEW_LOOP_MISSING) printf '%s' 'receipt-review-loop-missing' ;;
+    RECEIPT_REVIEW_LOOP_INCOMPLETE) printf '%s' 'receipt-review-loop-incomplete' ;;
     REVIEW_LOOP_EXCEPTION_INVALID) printf '%s' 'review-loop-exception-invalid' ;;
     CI_CARRY_TREE_LOG_UNBOUND) printf '%s' 'ci-carry-tree-log-unbound' ;;
     CI_CARRY_RERUN_MALFORMED) printf '%s' 'ci-carry-rerun-malformed' ;;
@@ -828,6 +830,8 @@ gstack_result_doc() {
     RECEIPT_CARRY_REFUSED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     PROSE_LINT_FOUND) printf '%s' 'docs/troubleshooting.md' ;;
     RECEIPT_BLOCKER_OPEN) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    RECEIPT_REVIEW_LOOP_MISSING) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    RECEIPT_REVIEW_LOOP_INCOMPLETE) printf '%s' 'crew/docs/troubleshooting.md' ;;
     REVIEW_LOOP_EXCEPTION_INVALID) printf '%s' 'crew/docs/troubleshooting.md' ;;
     CI_CARRY_TREE_LOG_UNBOUND) printf '%s' 'crew/docs/troubleshooting.md' ;;
     CI_CARRY_RERUN_MALFORMED) printf '%s' 'crew/docs/troubleshooting.md' ;;

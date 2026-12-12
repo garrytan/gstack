@@ -30,6 +30,7 @@ import {
   FIX_CHECK_SKILL, REVIEW_SCOPE_POLICIES, type DeferredRecord, type ReviewScopePolicy, type ScopeFinding, type ScopedFinding,
 } from '../lib/review-scope';
 import { ledgerBlockers, type LedgerBlocker } from '../lib/review-ledger';
+import { findCurrentFullReviewRow, inspectLedgerIntegrity } from '../lib/review-scope-integrity';
 import { parsePassQualifiedLedgerId } from '../lib/review-ledger-id';
 
 const HELP = `gstack-review-scope — finding scope for /ship's review loop (docs/ship-policy.md#review-scope)
@@ -187,13 +188,6 @@ function cmdRender(rest: string[]): number {
 function cmdSummary(rest: string[], json: boolean): number {
   const since = flag(rest, '--since');
   if (!since || !Number.isFinite(Date.parse(since))) return refuse('summary', 'REVIEW_SCOPE_INPUT', '--since <ISO-8601 timestamp> (the invocation\'s first Step 9 entry) is required');
-  const read = runScriptSync(path.join(path.dirname(Bun.fileURLToPath(import.meta.url)), 'gstack-review-read'), [], { encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
-  if (read.status !== 0) return refuse('summary', 'REVIEW_SCOPE_INPUT', `gstack-review-read failed: ${read.error?.message ?? (read.stderr ?? '').trim().split('\n')[0] ?? ''}`);
-  const rows: Record<string, unknown>[] = [];
-  for (const line of (read.stdout ?? '').split('---CONFIG---')[0]!.split('\n')) {
-    if (!line.trim() || line === 'NO_REVIEWS') continue;
-    try { rows.push(JSON.parse(line)); } catch { /* malformed row: gstack-review-read already warned */ }
-  }
   const files: string[] = [];
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] !== '--ledger') continue;
@@ -211,6 +205,17 @@ function cmdSummary(rest: string[], json: boolean): number {
   if (noLedger && files.length) return refuse('summary', 'REVIEW_SCOPE_INPUT', '--no-ledger contradicts --run and --ledger');
   // The ledgers hold every reader's findings, the voices' too, before any row classifies them; a summary without them can undercount.
   if (!noLedger && !files.length) return refuse('summary', 'REVIEW_SCOPE_LEDGER', 'name the review\'s dispatch ledgers (--run <run dir> or --ledger <f>), or --no-ledger when no reader ran through gstack-review-dispatch');
+  const readArgs = [...(run ? ['--run', run] : []), ...files.flatMap(f => (run ? [] : ['--ledger', f]))];
+  const read = runScriptSync(path.join(path.dirname(Bun.fileURLToPath(import.meta.url)), 'gstack-review-read'), readArgs, { encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
+  if (read.status !== 0) return refuse('summary', 'REVIEW_SCOPE_INPUT', `gstack-review-read failed: ${read.error?.message ?? (read.stderr ?? '').trim().split('\n')[0] ?? ''}`);
+  const readOut = read.stdout ?? '';
+  const headTreeMatch = /---TREE---\n([0-9a-f]{40,64})/i.exec(readOut);
+  const headTreeNow = headTreeMatch ? headTreeMatch[1]!.toLowerCase() : undefined;
+  const rows: Record<string, unknown>[] = [];
+  for (const line of readOut.split('---CONFIG---')[0]!.split('\n')) {
+    if (!line.trim() || line === 'NO_REVIEWS') continue;
+    try { rows.push(JSON.parse(line)); } catch { /* malformed row: gstack-review-read already warned */ }
+  }
   // A row's ledger_id and a fix trailer name a finding as <pass dir>/<merged id>: the ids restart in every pass's ledger.
   const keyOf = (file: string) => (id: string) => `${path.basename(path.dirname(path.resolve(file)))}/${id}`;
   let ledgers: LedgerBlocker[][];
@@ -230,7 +235,26 @@ function cmdSummary(rest: string[], json: boolean): number {
   const fixCheckLedgers = ran.filter(p => p.fixCheck);
   const unloggedPasses = !logged.length ? ran.filter(p => !p.fixCheck) : ran.filter(p => !p.fixCheck && !p.targetedOnly && /^p\d+$/.test(p.name ?? '') && !passRows.some(r => `p${r.pass}` === p.name));
   const unlogged = [...unloggedPasses, ...(fixCheckLedgers.length > fixCheckRows.size ? fixCheckLedgers : [])];
-  if (unlogged.length) process.stderr.write(`REVIEW_ROWS_MISSING: ${unloggedPasses.length ? 'readers ran' : 'a fix-check reader ran'} (ledger ${unlogged.map(p => p.name).join(', ')}) with no ${!logged.length ? 'review-log' : unloggedPasses.length ? 'review' : 'review-fix-check'} row from this run since ${since}: Step 9.4's persistence never ran for ${unlogged.length === 1 ? 'it' : 'them'}, so a stop, a fix-check grant or finish cannot bind ${unlogged.length === 1 ? 'it' : 'them'}; log each pass and fix-check with gstack-review-log --start/--finish, and never hand-run a reader\n`);
+  if (unlogged.length) {
+    summary.missing_rows = unlogged.map(p => p.name ?? 'unknown');
+    process.stderr.write(`REVIEW_ROWS_MISSING: ${unloggedPasses.length ? 'readers ran' : 'a fix-check reader ran'} (ledger ${unlogged.map(p => p.name).join(', ')}) with no ${!logged.length ? 'review-log' : unloggedPasses.length ? 'review' : 'review-fix-check'} row from this run since ${since}: Step 9.4's persistence never ran for ${unlogged.length === 1 ? 'it' : 'them'}, so a stop, a fix-check grant or finish cannot bind ${unlogged.length === 1 ? 'it' : 'them'}; log each pass and fix-check with gstack-review-log --start/--finish, and never hand-run a reader\n`);
+  }
+  // ledger presence is proven by ledgers_read >= 1 and verified by gstack-ship-receipt write
+  const baseBranch = resolveBaseBranch(process.cwd()).replace(/^origin\//, '');
+  const mbRes = spawnSync('git', ['merge-base', `origin/${baseBranch}`, 'HEAD'], { encoding: 'utf8', timeout: 15_000 });
+  const mergeBase = mbRes.status === 0 ? mbRes.stdout.trim().toLowerCase() : null;
+  const isAnc = (anc: string, desc: string) => spawnSync('git', ['merge-base', '--is-ancestor', anc, desc], { timeout: 15_000 }).status === 0;
+  if (files.length) {
+    const integrity = inspectLedgerIntegrity(files, rows, mergeBase, isAnc);
+    if (integrity.ledger_verify_dirty.length) summary.ledger_verify_dirty = integrity.ledger_verify_dirty;
+    if (integrity.diff_base_mismatch.length) summary.diff_base_mismatch = integrity.diff_base_mismatch;
+  }
+  const currentRow = findCurrentFullReviewRow(rows, mergeBase, isAnc).row;
+  if (currentRow) {
+    const rt = headTreeNow ?? (typeof currentRow.tree === 'string' ? currentRow.tree.toLowerCase() : undefined);
+    if (rt && /^[0-9a-f]{40,64}$/i.test(rt)) summary.reviewed_tree = rt;
+    if (typeof currentRow.commit_full === 'string') summary.reviewed_commit = currentRow.commit_full;
+  }
   for (const v of summary.voided ?? []) process.stderr.write(`REVIEW_SCOPE_VOIDED: ${v}\n`);
   const line = reviewLoopLine(summary);
   // A /ship invocation always runs Step 9 once, or, answering a stop with a fix-check grant, only that fix-check (GST-2968); no row at all means the wrong --since or a review log written elsewhere, never a loop to record.

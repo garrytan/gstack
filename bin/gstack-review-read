@@ -29,10 +29,16 @@ SLUG=$("$SCRIPT_DIR/gstack-slug" --get REPO_SLUG 2>/dev/null || true)
 gstack_state_root_select
 GSTACK_HOME="$_gstack_sr_root"
 REVIEW_BASE="${GSTACK_REVIEW_BASE:-}"
+REVIEW_RUN="${GSTACK_REVIEW_RUN:-}"
+REVIEW_LEDGERS=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --base) [ "$#" -ge 2 ] && { REVIEW_BASE="$2"; shift 2; continue; } ;;
     --base=*) REVIEW_BASE="${1#--base=}"; shift; continue ;;
+    --run) [ "$#" -ge 2 ] && { REVIEW_RUN="$2"; shift 2; continue; } ;;
+    --run=*) REVIEW_RUN="${1#--run=}"; shift; continue ;;
+    --ledger) [ "$#" -ge 2 ] && { REVIEW_LEDGERS="${REVIEW_LEDGERS:+${REVIEW_LEDGERS}$(printf '\n')}$2"; shift 2; continue; } ;;
+    --ledger=*) REVIEW_LEDGERS="${REVIEW_LEDGERS:+${REVIEW_LEDGERS}$(printf '\n')}${1#--ledger=}"; shift; continue ;;
   esac
   shift
 done
@@ -44,7 +50,7 @@ if [ -z "$REVIEW_BASE" ]; then
 fi
 WTREE=$("$SCRIPT_DIR/gstack-wtree" --review 2>/dev/null || echo "unknown")
 if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
-  GSTACK_REVIEW_LIB="$SCRIPT_DIR/../lib/review-evidence.ts" GSTACK_PATCH_LIB="$SCRIPT_DIR/../lib/ship-receipt-patch.ts" GSTACK_POLICY_LIB="$SCRIPT_DIR/../lib/ship-policy.ts" GSTACK_GATE_LIB="$SCRIPT_DIR/../lib/gate-dispositions.ts" GSTACK_RULED_LIB="$SCRIPT_DIR/../lib/ruled-notes.ts" GSTACK_REVIEW_WTREE="$WTREE" GSTACK_REVIEW_BASE="$REVIEW_BASE" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+  GSTACK_REVIEW_LIB="$SCRIPT_DIR/../lib/review-evidence.ts" GSTACK_PATCH_LIB="$SCRIPT_DIR/../lib/ship-receipt-patch.ts" GSTACK_POLICY_LIB="$SCRIPT_DIR/../lib/ship-policy.ts" GSTACK_GATE_LIB="$SCRIPT_DIR/../lib/gate-dispositions.ts" GSTACK_RULED_LIB="$SCRIPT_DIR/../lib/ruled-notes.ts" GSTACK_INTEGRITY_LIB="$SCRIPT_DIR/../lib/review-scope-integrity.ts" GSTACK_REVIEW_WTREE="$WTREE" GSTACK_REVIEW_BASE="$REVIEW_BASE" GSTACK_REVIEW_RUN="$REVIEW_RUN" GSTACK_REVIEW_LEDGERS="$REVIEW_LEDGERS" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
     const { prOutsideDiffChecker, reviewFreshness, rulingGap, withCollectedFindings } = await import(process.env.GSTACK_REVIEW_LIB);
     const { dispositionedOn, gateKey, readGateDispositions, ruledOn, showDispositioned } = await import(process.env.GSTACK_GATE_LIB);
     const { readRuledNotes } = await import(process.env.GSTACK_RULED_LIB);
@@ -80,6 +86,18 @@ if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
         };
       } catch (e) { console.error("gstack-review-read: base-merge check unavailable, rows read on other content stay STALE: " + e.message); }
     }
+    let ledgerBlockersFor;
+    const runArg = (process.env.GSTACK_REVIEW_RUN || "").trim();
+    const ledgerArgs = (process.env.GSTACK_REVIEW_LEDGERS || "").split("\n").map(s => s.trim()).filter(Boolean);
+    if (runArg || ledgerArgs.length) {
+      try {
+        const { discoverLedgers, ledgerRawBlockerCountByPass } = await import(process.env.GSTACK_INTEGRITY_LIB);
+        const counts = ledgerRawBlockerCountByPass(discoverLedgers(runArg || undefined, ledgerArgs));
+        if (counts.size) {
+          ledgerBlockersFor = rec => (rec?.skill === "review" && rec.pass !== undefined && rec.pass !== null ? (counts.get("p" + String(rec.pass)) ?? 0) : 0);
+        }
+      } catch (e) { console.error("gstack-review-read: ledger blocker check unavailable: " + e.message); }
+    }
     let outsideChecker;
     if (recs.some(rec => rec && Array.isArray(rec.findings) && rec.findings.some(f => f && f.action === "deferred" && f.locus === "outside" && !f.gate && !f.gate_id))) {
       try {
@@ -103,7 +121,7 @@ if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
         const ruled = ruledOn(process.cwd(), rec, rulings);
         const ruledSet = new Set(ruled.map(n => n.finding)), gatedSet = new Set(closed.map(d => gateKey(d.finding, d.gate_id)));
         const hasEmptyPrDiff = outsideChecker?.(rec);
-        const freshness = reviewFreshness(rec, process.env.GSTACK_REVIEW_WTREE, ruledSet, gatedSet, baseMerged, hasEmptyPrDiff);
+        const freshness = reviewFreshness(rec, process.env.GSTACK_REVIEW_WTREE, ruledSet, gatedSet, baseMerged, hasEmptyPrDiff, ledgerBlockersFor);
         const gap = freshness?.status === "UNVERIFIED" ? rulingGap(rec, ruledSet, gatedSet, hasEmptyPrDiff) : undefined;
         if (freshness) rec.review_freshness = gap ? { ...freshness, reason: freshness.reason + ": " + gap } : freshness;
         if (ruled.length) rec.ruled_notes = ruled.map(n => n.approval);

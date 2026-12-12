@@ -430,6 +430,16 @@ export const RELEASE_RESULT_CODES = {
     summary: 'the review loop stopped at this head with a blocking finding still open (a Step 9 or Step 11 finding, the second-model review included, whose newest review-log action is still open and no owner ruling closed), so no receipt is written',
     fix: 'fix the finding and run /gstack-ship again on the new head, or take the stop to the owner, whose ruled note closes it; never write the receipt by hand or drop the finding from the review-log row',
   },
+  RECEIPT_REVIEW_LOOP_MISSING: {
+    anchor: 'receipt-review-loop-missing', doc: 'crew/docs/troubleshooting.md',
+    summary: 'a receipt that requires review-loop evidence omitted --review-loop, recorded zero completed passes, or lacked a run_manifest or tree-bound review_loop on a live unattended panel run',
+    fix: 'run gstack-review-scope summary --since "$REVIEW_SINCE" --run <run dir> --out .gstack/tmp/review-loop.json and pass --review-loop @.gstack/tmp/review-loop.json to gstack-ship-receipt write on the reviewed head',
+  },
+  RECEIPT_REVIEW_LOOP_INCOMPLETE: {
+    anchor: 'receipt-review-loop-incomplete', doc: 'crew/docs/troubleshooting.md',
+    summary: 'the review-loop evidence is incomplete or unbound: raw ledger blockers are unrecorded, a dispatched pass has no review-log row (REVIEW_ROWS_MISSING), a claimed clean row contradicts raw ledger blockers, a ledger failed verification, a narrowed diff base lacked whole-PR coverage, --no-ledger was used on an unattended panel run, or no CURRENT full review covers HEAD',
+    fix: 'log every dispatched pass with gstack-review-log --findings, resolve all raw ledger blockers and ledger verification errors, run a CURRENT full review on HEAD, and regenerate .gstack/tmp/review-loop.json with --run <run dir>',
+  },
   REVIEW_LOOP_EXCEPTION_INVALID: {
     anchor: 'review-loop-exception-invalid', doc: 'crew/docs/troubleshooting.md',
     summary: '--review-loop-exception was removed with fix-check grants (GST-3562 part 4), so write and finish refuse it and write nothing',

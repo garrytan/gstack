@@ -66,7 +66,7 @@ export function bindTrainReceipt(root: string, baseRef: string, body: string, pr
   const b = bindShippedReceipt(root, baseRef, body, pr, accepted);
   if (b.ok || b.code !== 'QUEUE_RECEIPT_CONDITIONAL' || !conditional) return b;
   const { base_red: _, ...rest } = extractReceipt(body).receipt!;
-  return bindShippedReceipt(root, baseRef, placeReceipt(body, rest as ShipReceipt), pr, accepted);
+  return bindShippedReceipt(root, baseRef, placeReceipt(body, rest as ShipReceipt), pr, accepted, false, true);
 }
 
 /** Per-run price reservation of a command gate: its timeout plus overhead, at the list price. */

@@ -640,7 +640,8 @@ export function rulingGap(
  */
 export function reviewFreshness(rec: Record<string, any>, currentWtree: string, ruled: ReadonlySet<string> = new Set(), gated: ReadonlySet<string> = new Set(),
   baseMerged?: (rec: Record<string, any>, reviewedWtree: string) => { ok: true; note: string } | { ok: false; why: string },
-  hasEmptyPrDiff?: (path: string) => boolean): { status: string; reason: string } | undefined {
+  hasEmptyPrDiff?: (path: string) => boolean,
+  ledgerBlockersFor?: (rec: Record<string, any>) => number): { status: string; reason: string } | undefined {
   if (!DIFF_REVIEWS.has(rec.skill)) return;
   if (rec.skill === 'ship') return { status: 'UNVERIFIED', reason: 'ship telemetry is not a review pass' };
   const binding = rec.review_binding;
@@ -648,7 +649,7 @@ export function reviewFreshness(rec: Record<string, any>, currentWtree: string, 
     const short = (w: unknown) => typeof w === 'string' ? w.slice(0, 12) : 'unknown';
     return { status: 'STALE', reason: `content changed during review: the tree moved from ${short(binding.start_wtree)} to ${short(binding.end_wtree)} while ${rec.skill} ran (an edit, commit or merge landed before its row was logged), so the record cannot bind. Repair: freeze the checkout until every reviewer returns, then rerun the steps 11.5 names on the frozen tree; when the edit was your own fix, log it as a fix so gstack-review-plan picks the repeat depth (docs/troubleshooting.md#review-content-changed)` };
   }
-  if (rec.scope === 'fix-range') return { status: 'UNVERIFIED', reason: 'fix-range pass; only a later full pass can clear review' };
+  if (rec.scope === 'fix-range' || rec.scope === 'scoped') return { status: 'UNVERIFIED', reason: `${rec.scope} pass; only a later full pass can clear review` };
   const rowOutsideDiff = rec.review_scope !== undefined && rec.review_scope !== 'frozen' ? undefined : hasEmptyPrDiff;
   const { rec: cleared, clearedByRuling } = withoutRuledNotes(rec, ruled, gated, rowOutsideDiff);
   const ruledStop = clearedByRuling && binding?.state === 'incomplete' && rec.converged === false;
@@ -672,6 +673,10 @@ export function reviewFreshness(rec: Record<string, any>, currentWtree: string, 
       (rec.skill === 'codex-review' && rec.findings > (rec.findings_fixed ?? 0)) ||
       (Array.isArray(rec.findings) && rec.findings.some(f => unresolvedFinding(f, rowOutsideDiff)))) {
     return { status: 'UNVERIFIED', reason: 'review has unresolved findings or did not finish clean' };
+  }
+  const rawBlockers = rec.status_source === 'claimed' && !(Array.isArray(rec.findings) && rec.findings.length > 0) ? (ledgerBlockersFor?.(rec) ?? 0) : 0;
+  if (rawBlockers > 0) {
+    return { status: 'UNVERIFIED', reason: `claimed clean pass contradicts ${rawBlockers} raw blocker(s) in its dispatch ledger` };
   }
   return { status: 'CURRENT', reason: merged ? `completed clean pass; ${merged}` : 'completed clean pass on unchanged content' };
 }
