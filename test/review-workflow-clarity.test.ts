@@ -654,7 +654,7 @@ test('security specialist checks authorization paths a route-guard read misses',
 // fields a later reader can act on. Tokens and order only; the prose is free.
 test('Gate Integrity is a Pass 1 category that is ASK-only and keeps the three levels apart', () => {
   const checklist = readFileSync(join(root, 'review/checklist.md'), 'utf8');
-  const pass1 = between(checklist, '### Pass 1 — CRITICAL', '### Pass 2 — INFORMATIONAL');
+  const pass1 = between(checklist, '### Pass 1 — CRITICAL', '### Pass 2 — MEDIUM & INFORMATIONAL');
   expect(pass1).toContain('#### Gate Integrity');
   expect(between(checklist, '**Two-pass review:**', '**Output format:**')).toMatch(/Pass 1 \(CRITICAL\):[^\n]*Gate Integrity/);
   const category = compact(between(pass1, '#### Gate Integrity'));

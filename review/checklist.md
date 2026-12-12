@@ -14,8 +14,9 @@ Review the merge-base diff from the caller, including its selected uncommitted a
 On application and mixed diffs, run every category below exactly as written; nothing is skipped. On a CI/infra, scripts/tooling or docs-only diff, always run Gate Integrity, Shell Injection, Completeness Gaps, Distribution & CI/CD Pipeline and Repo Conventions & Platform Fit, and report every other category whose subject is absent from the diff once, in one line: `Not applicable (PR type: <type>): <categories>`. A not-applicable category never counts as passed.
 
 **Two-pass review:**
-- **Pass 1 (CRITICAL):** Run SQL & Data Safety, Race Conditions, LLM Output Trust Boundary, Shell Injection, Enum Completeness, and Gate Integrity first. Highest severity.
-- **Pass 2 (INFORMATIONAL):** Run remaining categories below. Lower severity but still actioned.
+Classify every finding symmetrically across Pass 1 and Pass 2 using the 3-tier severity contract (`CRITICAL` / `MEDIUM` / `INFORMATIONAL`, matching `review/references/blocker-gate.md` and `docs/review-policy.md`):
+- **Pass 1 (CRITICAL):** Run SQL & Data Safety, Race Conditions, LLM Output Trust Boundary, Shell Injection, Enum Completeness, and Gate Integrity first. Highest-risk categories; assign `CRITICAL` (`blocking: yes`) when a verified defect crosses the blocking floor (fails a test, breaks production, loses data or secrets, violates a security or trust boundary, skips a safety or upgrade gate, breaks a documented API/CLI contract, or publishes wrong numbers), and assign `MEDIUM` (`blocking: no`) for real non-blocking edge cases or hardening gaps. Never downgrade a verified blocker.
+- **Pass 2 (MEDIUM / INFORMATIONAL):** Run remaining categories below. Default real non-blocking defects, edge-case bugs, and hardening gaps to `MEDIUM` (`blocking: no`), and style, naming, docs/comments, test gaps when production code works, or unverified notes to `INFORMATIONAL` (`blocking: no`). Promote a Pass 2 finding to `CRITICAL` only when it crosses the blocking floor with verified on-disk proof.
 - **Specialist categories (handled by parallel subagents, NOT this checklist):** Test Gaps, Dead Code, Magic Numbers, Conditional Side Effects, Performance & Bundle Impact, Crypto & Entropy, Simplification (unrequested structure). See `review/specialists/` for these.
 
 Completeness Gaps and Simplification are orthogonal, not contradictory: Completeness pushes coverage UP (tests, edge cases, error paths), Simplification pushes unrequested structure DOWN (one-implementation abstractions, hand-rolled stdlib, dead flexibility). The same diff can legitimately receive both.
@@ -26,7 +27,7 @@ genuinely ambiguous issues are batched into a single user question.
 **Output format:**
 
 ```
-Pre-Landing Review: N issues (X critical, Y informational)
+Pre-Landing Review: N issues (X critical, Y medium, Z informational)
 
 **AUTO-FIXED:**
 - [file:line] Problem → fix applied
@@ -37,6 +38,11 @@ Pre-Landing Review: N issues (X critical, Y informational)
 ```
 
 If no issues found: `Pre-Landing Review: No issues found.`
+
+**Structured gate fields (`gstack-review-precision gate`):** When emitting JSONL candidates, always populate:
+- `severity`: `"CRITICAL"` (verified blocking-floor defect only), `"MEDIUM"` (real non-blocking defect, narrow edge case, or hardening gap), or `"INFORMATIONAL"` (nit, style, docs, test gap when production code works, or unverified note). Set `"blocking": false` on non-blocking candidates.
+- `category`: a concrete snake_case class — e.g. `security`, `data_loss`, `trust_boundary_violation`, `uncapped_spend`, `broken_cli_contract`, `correctness`, `concurrency`, `edge_case`, `hardening`, `test_gap`, or `style` (do not omit `category`).
+- `confidence` (1–10, calibrated — avoid flat 10s): reserve **10** for directly proven runtime crashes, security/trust-boundary violations, data loss, or failing tests; **8–9** for verified code-traced production bugs with checked callers; **7** for verified edge cases near the blocking floor; **5–6** for narrow `MEDIUM` hardening items; **<=4** drop.
 
 **Before reporting `No issues found.` / `status: clean` on a non-trivial diff**, explicitly verify four high-signal regression classes against the actual diff and surrounding callers:
 1. **Sentinel & edge types:** language sentinels and empty/special values (`Ellipsis`/`...`, `Symbol`, `None`/`null`/`undefined` vs falsy).
@@ -53,6 +59,8 @@ Be terse. For each issue: one line describing the problem, one line with the fix
 ## Review Categories
 
 ### Pass 1 — CRITICAL
+
+High-risk categories. Verified defects crossing the blocking floor are `CRITICAL` (never downgrade a verified blocker); narrow non-blocking edge cases or hardening gaps go to `MEDIUM`.
 
 #### SQL & Data Safety
 - String interpolation in SQL (even if values are `.to_i`/`.to_f` — use parameterized queries (Rails: sanitize_sql_array/Arel; Node: prepared statements; Python: parameterized queries))
@@ -101,7 +109,9 @@ A gate is anything that would have made this change fail: a test, an assertion, 
 - Run `~/.claude/skills/gstack/bin/gstack-approval-classes check --base <base>`. Each declared `APPROVAL_CLASS:` line (an upgrade-time row rewrite, a trust or visibility change, an existing-user default flip, a data repair, as the repo declares them) is a finding that needs the owner's approval: name its `APPROVAL_SCOPE: <class>@<digest12>` token, because /ship's receipt refuses (`APPROVAL_CITATION_MISSING`) until the PR body cites an approval bound to it. The approval is the owner's, never the reviewer's. `(built-in, report-only)` lines are informational; `none` means no declared classes.
 - A data repair must be explicit (its own command or flag), preview-first (a dry run that lists the rows before any write) and unreachable from upgrade, migration or startup paths. Flag a repair that runs by default, writes without a preview, or is called from an upgrade or migration.
 
-### Pass 2 — INFORMATIONAL
+### Pass 2 — MEDIUM & INFORMATIONAL
+
+Default real non-blocking defects, edge-case bugs, and hardening gaps to `MEDIUM`, and style, naming, docs, test gaps when production code works, or unverified notes to `INFORMATIONAL`. Promote to `CRITICAL` only when crossing the blocking floor with verified on-disk proof.
 
 #### Async/Sync Mixing (Python-specific)
 - Synchronous `subprocess.run()`, `open()`, `requests.get()` inside `async def` endpoints — blocks the event loop. Use `asyncio.to_thread()`, `aiofiles`, or `httpx.AsyncClient` instead.
@@ -187,22 +197,28 @@ A finding is a defect class, not a line. Before rating any finding from either p
 ## Severity Classification
 
 ```
-CRITICAL (highest severity):      INFORMATIONAL (main agent):      SPECIALIST (parallel subagents):
-├─ SQL & Data Safety              ├─ Async/Sync Mixing             ├─ Testing specialist
-├─ Race Conditions & Concurrency  ├─ Column/Field Name Safety      ├─ Maintainability specialist
-├─ LLM Output Trust Boundary      ├─ Dead Code (version only)      ├─ Security specialist
-├─ Shell Injection                ├─ LLM Prompt Issues             ├─ Performance specialist
-├─ Enum & Value Completeness      ├─ Completeness Gaps             ├─ Data Migration specialist
-└─ Gate Integrity                 ├─ Time Window Safety            ├─ API Contract specialist
-                                   ├─ Type Coercion at Boundaries   ├─ Simplification (advisory)
-                                   ├─ View/Frontend                 └─ Cross-Cutting Audit (conditional)
-                                   ├─ Distribution & CI/CD Pipeline
-                                   └─ Repo Conventions & Platform Fit
+PASS 1 — CRITICAL (blocking floor):  PASS 2 — MEDIUM / INFORMATIONAL:  SPECIALIST (parallel subagents):
+├─ SQL & Data Safety                 ├─ Async/Sync Mixing              ├─ Testing specialist
+├─ Race Conditions & Concurrency     ├─ Column/Field Name Safety       ├─ Maintainability specialist
+├─ LLM Output Trust Boundary         ├─ Dead Code (version only)       ├─ Security specialist
+├─ Shell Injection                   ├─ LLM Prompt Issues              ├─ Performance specialist
+├─ Enum & Value Completeness         ├─ Completeness Gaps              ├─ Data Migration specialist
+└─ Gate Integrity                    ├─ Time Window Safety             ├─ API Contract specialist
+                                     ├─ Type Coercion at Boundaries    ├─ Simplification (advisory)
+                                     ├─ View/Frontend                  └─ Cross-Cutting Audit (conditional)
+                                     ├─ Distribution & CI/CD Pipeline
+                                     └─ Repo Conventions & Platform Fit
+
+Severity is decided symmetrically by impact, not pass label alone:
+- CRITICAL (blocking): crosses the blocking floor with verified path:line, quote, trigger, and trace.
+- MEDIUM (non-blocking defect / SHOULD): real defect, narrow edge case, or hardening gap below the floor.
+- INFORMATIONAL (non-blocking nit): style, naming, docs/comments, test gap when prod works, or unverified note.
 
 All findings are actioned via Fix-First Review. Severity determines
-presentation order and classification of AUTO-FIX vs ASK — critical
-findings lean toward ASK (they're riskier), informational findings
-lean toward AUTO-FIX (they're more mechanical).
+presentation order and classification of AUTO-FIX vs ASK — CRITICAL
+findings lean toward ASK (riskier), MEDIUM findings use Fix-First judgment
+(AUTO-FIX mechanical, ASK ambiguous), and INFORMATIONAL findings lean
+toward AUTO-FIX (mechanical) or concise notes.
 
 Forced-CRITICAL (Sideways sweep): data loss, trust-boundary violation, uncapped
 spend. Any category, any lane; never downgraded.
@@ -233,13 +249,14 @@ AUTO-FIX (agent fixes without asking):     ASK (needs human judgment):
 without discussion, it's AUTO-FIX. If reasonable engineers could disagree about
 the fix, it's ASK.
 
-**Critical findings default toward ASK** (they're inherently riskier).
-**Informational findings default toward AUTO-FIX** (they're more mechanical).
+**CRITICAL findings default toward ASK** (they're inherently riskier).
+**MEDIUM findings** are real non-blocking defects: AUTO-FIX when mechanical, ASK when behavior or tradeoffs need judgment.
+**INFORMATIONAL findings default toward AUTO-FIX** (they're more mechanical) or brief non-blocking notes.
 
 **Severity glossary** (the words /ship's review loop budgets by; docs/review-policy.md):
-- **blocker**: the intended case is wrong. A test would fail, production breaks, or data or secrets are lost. CRITICAL; fixed on every pass, or named to the owner at the cap.
-- **should**: a real bug a caller will hit, inside the intended case. Fixed when it is in the diff on pass 1; filed and deferred when it is in code the PR did not change.
-- **nit**: everything else, including style, naming, wording and "I would have done it differently". A named note in the PR body; never a reason for another pass.
+- **blocker (`CRITICAL`)**: the intended case is wrong. A test would fail, production breaks, or data or secrets are lost. CRITICAL; fixed on every pass, or named to the owner at the cap.
+- **should (`MEDIUM`)**: a real bug, edge case, or hardening gap below the blocking floor. Reported clearly as non-blocking MEDIUM (fixed in the diff on pass 1 when mechanical; deferred when outside the diff).
+- **nit (`INFORMATIONAL`)**: everything else, including style, naming, wording, test gaps when production code works, and "I would have done it differently". A named note in the PR body; never a reason for another pass.
 Two stop rules follow from the budget: if a pass's fixes grew the diff past what the request needs, cut that growth first; and reaching the cap approves nothing, so a standing blocker is reported, not waved through.
 
 ---

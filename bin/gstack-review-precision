@@ -37,7 +37,7 @@ import { runScriptSync } from '../lib/script-invocation';
 function usage(stream: NodeJS.WriteStream = process.stderr, code = 2): never {
   stream.write(
     'Usage:\n' +
-      '  gstack-review-precision gate [--repo <dir>] [--read-only] [--format text|json] [--dismissals <path>] [--diff-base <rev>]\n' +
+      '  gstack-review-precision gate [--repo <dir>] [--read-only] [--format text|json] [--dismissals <path>] [--diff-base <rev>] [--diff-lines <n>]\n' +
       '  gstack-review-precision dismiss (--file <path> --line <n> [--reason <text>] [--expires-after-days <n>] | --list) [--repo <dir>] [--dismissals <path>]\n' +
       '  gstack-review-precision select (--diff-base <rev> [--repo <dir>] | --diff-lines <n> [--prod-diff-lines <n>] [--test-diff-lines <n>] --paths <p1,p2,...>) [--scope KEY=VAL ...] [--force <name> ...] [--all-specialists] [--army] [--deep] [--markers]\n' +
       '  gstack-review-precision preflight [--host claude|codex|gemini]\n' +
@@ -60,9 +60,9 @@ function sanitizeTextField(raw: string): string {
 function gateHelp(stream: NodeJS.WriteStream = process.stdout, code = 0): never {
   stream.write(
     'Usage:\n' +
-      '  gstack-review-precision gate [--repo <dir>] [--read-only] [--format text|json] [--dismissals <path>] [--diff-base <rev>]\n\n' +
+      '  gstack-review-precision gate [--repo <dir>] [--read-only] [--format text|json] [--dismissals <path>] [--diff-base <rev>] [--diff-lines <n>]\n\n' +
       'Pipe JSONL candidate findings (1 JSON object per line) or NO FINDINGS on stdin.\n' +
-      'Pass --diff-base <rev> to enforce diff-locus scoping (downgrading purely pre-existing out-of-diff findings), and pair with --dismissals <path> for post-LLM dismissal memory with caller-change invalidation.\n' +
+      'Pass --diff-base <rev> to enforce diff-locus scoping (downgrading purely pre-existing out-of-diff findings) and large-diff (>300 changed lines) top-3 non-forced CRITICAL overflow to MEDIUM (forced-CRITICAL security, data-loss, secret, crash, and broken-test classes stay exempt), and pair with --dismissals <path> for post-LLM dismissal memory with caller-change invalidation.\n' +
       GATE_JSONL_SCHEMA_HINT + '\n' +
       'Cross-file regressions: when anchoring on an unchanged caller, cite the changed hunk via "cause" (line optional for deleted/file-level changes) or "secondaryPaths".\n' +
       'Aliases: path (file, file_path, filePath); summary (claim, title, description, issue, message); ' +
@@ -184,6 +184,7 @@ async function runGate(args: string[]): Promise<void> {
   let format: 'json' | 'text' = 'json';
   let dismissalPath: string | undefined;
   let diffBase: string | undefined;
+  let diffLines: number | undefined;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === '--help' || arg === '-h') {
@@ -220,6 +221,10 @@ async function runGate(args: string[]): Promise<void> {
           'gstack-review-precision: --diff-base is empty; diff-locus scoping is disabled (pass a valid base revision to enable)\n',
         );
       }
+    } else if (arg === '--diff-lines' && args[i + 1] !== undefined) {
+      diffLines = parseNonNegIntArg(args[++i]!);
+    } else if (arg.startsWith('--diff-lines=')) {
+      diffLines = parseNonNegIntArg(arg.slice('--diff-lines='.length));
     } else {
       gateHelp(process.stderr, 2);
     }
@@ -241,15 +246,29 @@ async function runGate(args: string[]): Promise<void> {
     );
   }
   let diffHunks: ReturnType<typeof loadDiffHunksFromGit> | undefined;
+  let resolvedDiffLines = diffLines;
   if (diffBase !== undefined) {
     diffHunks = loadDiffHunksFromGit(repoRoot, diffBase);
     if (diffHunks === null) {
       process.stderr.write(
         `gstack-review-precision: unable to resolve diff hunks for --diff-base ${sanitizeTextField(diffBase)}; diff-locus scoping failed open\n`,
       );
+    } else if (resolvedDiffLines === undefined) {
+      try {
+        resolvedDiffLines = measureDiffLineSplit(repoRoot, diffBase).totalDiffLines;
+      } catch {
+        // fail open on diff line measurement errors
+      }
     }
   }
-  const result = verifyAndDeduplicateFindings(candidates, { repoRoot, sandboxReadOnly, dismissalPath, diffBase, diffHunks });
+  const result = verifyAndDeduplicateFindings(candidates, {
+    repoRoot,
+    sandboxReadOnly,
+    dismissalPath,
+    diffBase,
+    diffHunks,
+    diffLines: resolvedDiffLines,
+  });
   const hasMalformedDrop = result.dropped.some((d) => d.reasons.includes('malformed_candidate'));
   const hasMissingCallerGuard = result.needsEvidence.some((f) =>
     f.downgradeReasons?.includes('missing_caller_guard_check'),

@@ -6,8 +6,10 @@ import { bunIsolationArgs } from '../lib/bun-isolation';
 import { createDismissalRecord } from '../lib/review-dismissal-memory';
 import { parseHunks } from '../lib/review-hunks';
 import {
+  DEFAULT_LARGE_DIFF_CRITICAL_CAP,
   evaluateBlockerGate,
   formatCanonicalFinding,
+  LARGE_DIFF_OVERFLOW_LINE_THRESHOLD,
   verifyAndDeduplicateFindings,
   type CandidateFindingInput,
 } from '../lib/review-precision';
@@ -1228,5 +1230,452 @@ describe('review hardening regressions', () => {
     );
     expect(bothUnverified.acceptedBlockers).toHaveLength(0);
     expect(bothUnverified.nonBlocking).toHaveLength(1);
+  });
+});
+
+describe('3-tier checklist alignment, tight proximity clustering, and large-diff overflow cap', () => {
+  test('review/checklist.md aligns with blocker-gate.md on 3-tier severity and structured gate fields', () => {
+    const checklist = fs.readFileSync(path.join(ROOT, 'review', 'checklist.md'), 'utf8');
+    expect(checklist).toContain('CRITICAL` / `MEDIUM` / `INFORMATIONAL`');
+    expect(checklist).toContain('Pass 2 (MEDIUM / INFORMATIONAL)');
+    expect(checklist).toContain('### Pass 2 — MEDIUM & INFORMATIONAL');
+    expect(checklist).toContain('Pre-Landing Review: N issues (X critical, Y medium, Z informational)');
+    expect(checklist).toContain('Structured gate fields (`gstack-review-precision gate`)');
+    expect(checklist).toContain('`category`');
+    expect(checklist).toContain('`confidence`');
+    expect(checklist).toContain('Never downgrade a verified blocker.');
+    expect(checklist).toContain('Forced-CRITICAL (Sideways sweep)');
+  });
+
+  test('tight proximity clustering merges same-line and adjacent same-hunk rephrasings while preserving stronger category and merged summaries', () => {
+    const lines = [
+      'export function parseInput(raw: unknown, fallback: string) {',
+      '  if (!raw) return fallback;',
+      '  const normalized = normalizeInput(raw);',
+      '  return validateSchema(normalized);',
+      '}',
+    ];
+    const src = lines.join('\n') + '\n';
+    const diffText = [
+      'diff --git a/src/parse.ts b/src/parse.ts',
+      '--- a/src/parse.ts',
+      '+++ b/src/parse.ts',
+      '@@ -1,4 +1,5 @@',
+      ' export function parseInput(raw: unknown, fallback: string) {',
+      '+  if (!raw) return fallback;',
+      '+  const normalized = normalizeInput(raw);',
+      '+  return validateSchema(normalized);',
+      ' }',
+      '',
+    ].join('\n');
+
+    // Positive 1: exact same line (dist === 0) & same quote with differently-worded failure scenarios (low lexical overlap)
+    const sameLineRes = verifyAndDeduplicateFindings(
+      [
+        makeBlocker({
+          path: 'src/parse.ts',
+          line: 2,
+          quote: 'if (!raw) return fallback;',
+          summary: 'Blank string silently coerces to fallback string',
+        }),
+        makeBlocker({
+          path: 'src/parse.ts',
+          line: 2,
+          quote: 'if (!raw) return fallback;',
+          summary: 'Numeric zero triggers wrong default branch',
+        }),
+      ],
+      { readFile: makeReader({ 'src/parse.ts': src }), diffText },
+    );
+    expect(sameLineRes.acceptedBlockers).toHaveLength(1);
+    expect(sameLineRes.mergedDuplicates).toHaveLength(1);
+    expect(sameLineRes.acceptedBlockers[0]!.mergedSummaries).toEqual([
+      'Numeric zero triggers wrong default branch',
+    ]);
+    expect(formatCanonicalFinding(sameLineRes.acceptedBlockers[0]!)).toContain(
+      'Merged related: Numeric zero triggers wrong default branch',
+    );
+
+    // Positive 2: 1-line-apart rephrasings within the same changed hunk (sharing root symbol / lower lexical threshold)
+    // Also verifies stronger category ('correctness') wins over weaker ('edge_case').
+    const adjacentHunkRes = verifyAndDeduplicateFindings(
+      [
+        makeBlocker({
+          path: 'src/parse.ts',
+          line: 3,
+          quote: 'const normalized = normalizeInput(raw);',
+          category: 'edge_case',
+          specialist: 'edge-case-audit',
+          summary: 'normalizeInput strips unicode whitespace before schema check',
+        }),
+        makeBlocker({
+          path: 'src/parse.ts',
+          line: 4,
+          quote: 'return validateSchema(normalized);',
+          category: 'correctness',
+          specialist: 'core',
+          summary: 'normalizeInput returns wrong trimmed schema value on tabs',
+        }),
+      ],
+      { readFile: makeReader({ 'src/parse.ts': src }), diffText },
+    );
+    expect(adjacentHunkRes.acceptedBlockers).toHaveLength(1);
+    expect(adjacentHunkRes.mergedDuplicates).toHaveLength(1);
+    expect(adjacentHunkRes.acceptedBlockers[0]!.category).toBe('correctness');
+    expect(adjacentHunkRes.acceptedBlockers[0]!.confirmedBy).toEqual(['edge-case-audit', 'core']);
+    expect(adjacentHunkRes.acceptedBlockers[0]!.mergedSummaries).toEqual([
+      'normalizeInput returns wrong trimmed schema value on tabs',
+    ]);
+  });
+
+  test('negative controls: keeps distinct bugs in separate hunks and security/data-loss vs logic bugs on nearby lines separate', () => {
+    const srcLines = Array.from({ length: 20 }, (_, i) => `export const line${i + 1} = step${i + 1}(arg);`);
+    srcLines[9] = 'const q = buildQuery(rawFilter);';
+    srcLines[10] = 'const paged = applyPagination(rawFilter);';
+    srcLines[12] = 'const header = formatHeader(rawFilter);';
+    const src = srcLines.join('\n') + '\n';
+
+    // Two separate hunks: hunk 1 at line 10, hunk 2 at line 13 (unchanged lines 11-12 between them, dist === 3)
+    const separateHunksDiff = [
+      'diff --git a/src/query.ts b/src/query.ts',
+      '--- a/src/query.ts',
+      '+++ b/src/query.ts',
+      '@@ -10,1 +10,1 @@',
+      '-const q = oldQuery(rawFilter);',
+      '+const q = buildQuery(rawFilter);',
+      '@@ -13,1 +13,1 @@',
+      '-const header = oldHeader(rawFilter);',
+      '+const header = formatHeader(rawFilter);',
+      '',
+    ].join('\n');
+
+    const diffHunkSeparate = verifyAndDeduplicateFindings(
+      [
+        makeBlocker({
+          path: 'src/query.ts',
+          line: 10,
+          quote: 'const q = buildQuery(rawFilter);',
+          category: 'correctness',
+          summary: 'buildQuery ignores sort direction when rawFilter is array',
+        }),
+        makeBlocker({
+          path: 'src/query.ts',
+          line: 13,
+          quote: 'const header = formatHeader(rawFilter);',
+          category: 'correctness',
+          summary: 'formatHeader truncates custom label when rawFilter has commas',
+        }),
+      ],
+      { readFile: makeReader({ 'src/query.ts': src }), diffText: separateHunksDiff },
+    );
+    expect(diffHunkSeparate.acceptedBlockers).toHaveLength(2);
+    expect(diffHunkSeparate.mergedDuplicates).toHaveLength(0);
+
+    // Same hunk, adjacent lines (dist === 1): security bug vs unrelated logic bug must NEVER merge
+    const singleHunkDiff = [
+      'diff --git a/src/query.ts b/src/query.ts',
+      '--- a/src/query.ts',
+      '+++ b/src/query.ts',
+      '@@ -10,2 +10,2 @@',
+      '-const q = oldQuery(rawFilter);',
+      '-const paged = oldPagination(rawFilter);',
+      '+const q = buildQuery(rawFilter);',
+      '+const paged = applyPagination(rawFilter);',
+      '',
+    ].join('\n');
+
+    const securityVsLogic = verifyAndDeduplicateFindings(
+      [
+        makeBlocker({
+          path: 'src/query.ts',
+          line: 10,
+          quote: 'const q = buildQuery(rawFilter);',
+          category: 'security',
+          summary: 'SQL injection in buildQuery via unescaped rawFilter',
+        }),
+        makeBlocker({
+          path: 'src/query.ts',
+          line: 11,
+          quote: 'const paged = applyPagination(rawFilter);',
+          category: 'correctness',
+          summary: 'applyPagination skips last page item for rawFilter',
+        }),
+      ],
+      { readFile: makeReader({ 'src/query.ts': src }), diffText: singleHunkDiff },
+    );
+    expect(securityVsLogic.acceptedBlockers).toHaveLength(2);
+    expect(securityVsLogic.mergedDuplicates).toHaveLength(0);
+
+    // Exact same line: forced-CRITICAL data_loss bug vs unrelated logic bug must NEVER merge
+    const forcedVsLogicSameLine = verifyAndDeduplicateFindings(
+      [
+        makeBlocker({
+          path: 'src/query.ts',
+          line: 10,
+          quote: 'const q = buildQuery(rawFilter);',
+          category: 'data_loss',
+          summary: 'buildQuery overwrites existing tenant rows causing data loss',
+        }),
+        makeBlocker({
+          path: 'src/query.ts',
+          line: 10,
+          quote: 'const q = buildQuery(rawFilter);',
+          category: 'correctness',
+          summary: 'buildQuery returns unsorted key order on empty map',
+        }),
+      ],
+      { readFile: makeReader({ 'src/query.ts': src }), diffText: singleHunkDiff },
+    );
+    expect(forcedVsLogicSameLine.acceptedBlockers).toHaveLength(2);
+    expect(forcedVsLogicSameLine.mergedDuplicates).toHaveLength(0);
+  });
+
+  test('large diffs (>300 changed lines) rank non-forced CRITICALs and overflow excess to MEDIUM without dropping them', () => {
+    const fileLines = Array.from({ length: 320 }, (_, i) => `export function fn${i + 1}(v: number) { return v + ${i + 1}; }`);
+    const src = fileLines.join('\n') + '\n';
+    const diffText = [
+      'diff --git a/src/large.ts b/src/large.ts',
+      '--- /dev/null',
+      '+++ b/src/large.ts',
+      '@@ -0,0 +1,320 @@',
+      ...fileLines.map((l) => '+' + l),
+      '',
+    ].join('\n');
+
+    const candidates: CandidateFindingInput[] = [
+      makeBlocker({
+        path: 'src/large.ts', line: 10, quote: fileLines[9]!, category: 'hardening', confidence: 7,
+        rootCauseKey: 'f-hardening-7', summary: 'fn10 returns wrong fallback on negative offset',
+      }),
+      makeBlocker({
+        path: 'src/large.ts', line: 50, quote: fileLines[49]!, category: 'edge_case', confidence: 8,
+        rootCauseKey: 'f-edge-8', summary: 'fn50 drops trailing element on boundary page',
+      }),
+      makeBlocker({
+        path: 'src/large.ts', line: 90, quote: fileLines[89]!, category: 'correctness', confidence: 8,
+        rootCauseKey: 'f-correct-8', summary: 'fn90 computes wrong discount subtotal for bundle',
+      }),
+      makeBlocker({
+        path: 'src/large.ts', line: 130, quote: fileLines[129]!, category: 'correctness', confidence: 9,
+        rootCauseKey: 'f-correct-9', summary: 'fn130 returns wrong currency code for regional locale',
+      }),
+      makeBlocker({
+        path: 'src/large.ts', line: 170, quote: fileLines[169]!, category: 'broken_cli_contract', confidence: 9,
+        rootCauseKey: 'f-cli-9', summary: 'fn170 ignores --quiet flag when combined with --json',
+      }),
+      makeBlocker({
+        path: 'src/large.ts', line: 210, quote: fileLines[209]!, category: 'correctness', confidence: 7,
+        rootCauseKey: 'f-correct-7', summary: 'fn210 strips custom header prefix during normalization',
+      }),
+      makeBlocker({
+        path: 'src/large.ts', line: 250, quote: fileLines[249]!, category: 'edge_case', confidence: 7,
+        rootCauseKey: 'f-edge-7', summary: 'fn250 skips optional metadata field on empty map',
+      }),
+    ];
+
+    const res = verifyAndDeduplicateFindings(candidates, { readFile: makeReader({ 'src/large.ts': src }), diffText });
+    expect(res.dropped).toHaveLength(0);
+    expect(res.acceptedBlockers).toHaveLength(DEFAULT_LARGE_DIFF_CRITICAL_CAP);
+    expect(res.acceptedBlockers.map((f) => f.rootCauseKey)).toEqual([
+      'f-cli-9',
+      'f-correct-9',
+      'f-correct-8',
+    ]);
+    expect(res.nonBlocking).toHaveLength(4);
+    for (const overflowed of res.nonBlocking) {
+      expect(overflowed.severity).toBe('MEDIUM');
+      expect(overflowed.blocking).toBe(false);
+      expect(overflowed.downgradeReasons).toEqual(['large_diff_overflow_to_medium']);
+    }
+    expect(res.nonBlocking.map((f) => f.rootCauseKey).sort()).toEqual([
+      'f-correct-7',
+      'f-edge-7',
+      'f-edge-8',
+      'f-hardening-7',
+    ]);
+  });
+
+  test('negative control: forced-CRITICAL security/data-loss/secret/crash/broken-test/explicit findings are NEVER overflowed even when >K', () => {
+    const fileLines = Array.from({ length: 340 }, (_, i) => `export function op${i + 1}(x: string) { return x; }`);
+    const src = fileLines.join('\n') + '\n';
+    const untouchedTest = 'expect(op1("a")).toBe("b");\n';
+    const diffText = [
+      'diff --git a/src/svc.ts b/src/svc.ts',
+      '--- /dev/null',
+      '+++ b/src/svc.ts',
+      '@@ -0,0 +1,340 @@',
+      ...fileLines.map((l) => '+' + l),
+      '',
+    ].join('\n');
+
+    const exemptFindings: CandidateFindingInput[] = [
+      makeBlocker({
+        path: 'src/svc.ts', line: 10, quote: fileLines[9]!, category: 'security',
+        rootCauseKey: 'ex-sec', summary: 'SQL injection via interpolated parameter in op10',
+      }),
+      makeBlocker({
+        path: 'src/svc.ts', line: 50, quote: fileLines[49]!, category: 'data_loss',
+        rootCauseKey: 'ex-data', summary: 'op50 overwrites existing customer records causing data loss',
+      }),
+      makeBlocker({
+        path: 'src/svc.ts', line: 90, quote: fileLines[89]!, category: 'secret_leak',
+        rootCauseKey: 'ex-secret', summary: 'op90 leaks API key secret to plaintext stdout log',
+      }),
+      makeBlocker({
+        path: 'src/svc.ts', line: 130, quote: fileLines[129]!, category: 'correctness',
+        rootCauseKey: 'ex-crash', summary: 'op130 throws an unhandled TypeError crashing the worker process',
+      }),
+      makeBlocker({
+        path: 'tests/existing.test.ts', line: 1, quote: 'expect(op1("a")).toBe("b");', category: 'testing',
+        rootCauseKey: 'ex-test', summary: 'Existing unit test fails under updated op1 return value',
+      }),
+      makeBlocker({
+        path: 'src/svc.ts', line: 170, quote: fileLines[169]!, category: 'correctness', forced_critical: true,
+        rootCauseKey: 'ex-flag', summary: 'op170 returns wrong billing ledger settlement',
+      }),
+    ];
+
+    // 6 exempt findings alone (> cap 3): ALL 6 stay CRITICAL, 0 overflowed
+    const onlyExempt = verifyAndDeduplicateFindings(exemptFindings, {
+      readFile: makeReader({ 'src/svc.ts': src, 'tests/existing.test.ts': untouchedTest }),
+      diffText,
+    });
+    expect(onlyExempt.acceptedBlockers).toHaveLength(6);
+    expect(onlyExempt.nonBlocking).toHaveLength(0);
+
+    // 6 exempt + 5 non-forced findings: all 6 exempt + top 3 non-forced = 9 CRITICAL, remaining 2 non-forced -> MEDIUM
+    const nonForced: CandidateFindingInput[] = [1, 2, 3, 4, 5].map((n) =>
+      makeBlocker({
+        path: 'src/svc.ts',
+        line: 200 + n * 20,
+        quote: fileLines[199 + n * 20]!, 
+        category: 'correctness',
+        confidence: 7 + (n % 3),
+        rootCauseKey: `nf-${n}`,
+        summary: `op${200 + n * 20} returns wrong formatted label for variant ${n}`,
+      }),
+    );
+    const mixed = verifyAndDeduplicateFindings([...exemptFindings, ...nonForced], {
+      readFile: makeReader({ 'src/svc.ts': src, 'tests/existing.test.ts': untouchedTest }),
+      diffText,
+    });
+    expect(mixed.acceptedBlockers).toHaveLength(6 + DEFAULT_LARGE_DIFF_CRITICAL_CAP);
+    for (const key of ['ex-sec', 'ex-data', 'ex-secret', 'ex-crash', 'ex-test', 'ex-flag']) {
+      expect(mixed.acceptedBlockers.some((f) => f.rootCauseKey === key), key).toBe(true);
+    }
+    expect(mixed.nonBlocking).toHaveLength(2);
+    expect(mixed.nonBlocking.every((f) => f.severity === 'MEDIUM' && f.downgradeReasons?.includes('large_diff_overflow_to_medium'))).toBe(true);
+  });
+
+  test('small-diff control (<=300 changed lines, including exact 300-line boundary) never triggers large-diff overflow', () => {
+    const fileLines = Array.from({ length: LARGE_DIFF_OVERFLOW_LINE_THRESHOLD }, (_, i) => `export const v${i + 1} = ${i + 1};`);
+    const src = fileLines.join('\n') + '\n';
+    const exact300Diff = [
+      'diff --git a/src/small.ts b/src/small.ts',
+      '--- /dev/null',
+      '+++ b/src/small.ts',
+      `@@ -0,0 +1,${LARGE_DIFF_OVERFLOW_LINE_THRESHOLD} @@`,
+      ...fileLines.map((l) => '+' + l),
+      '',
+    ].join('\n');
+
+    const candidates: CandidateFindingInput[] = [1, 2, 3, 4, 5, 6, 7].map((n) =>
+      makeBlocker({
+        path: 'src/small.ts',
+        line: n * 35,
+        quote: fileLines[n * 35 - 1]!, 
+        category: 'correctness',
+        rootCauseKey: `sm-${n}`,
+        summary: `v${n * 35} returns wrong constant value for case ${n}`,
+      }),
+    );
+
+    const res = verifyAndDeduplicateFindings(candidates, {
+      readFile: makeReader({ 'src/small.ts': src }),
+      diffText: exact300Diff,
+    });
+    expect(res.acceptedBlockers).toHaveLength(7);
+    expect(res.nonBlocking).toHaveLength(0);
+  });
+
+  test('CLI gate --diff-base applies large-diff overflow on >300L git diffs and formats overflowed MEDIUM findings cleanly', () => {
+    const initialLines = Array.from({ length: 10 }, (_, i) => `export const base${i + 1} = ${i + 1};`);
+    const { repo, baseSha } = seedGitRepo({ 'src/big.ts': initialLines.join('\n') + '\n' });
+
+    const newLines = Array.from({ length: 320 }, (_, i) => `export function item${i + 1}(n: number) { return n + ${i + 1}; }`);
+    fs.writeFileSync(path.join(repo, 'src/big.ts'), newLines.join('\n') + '\n', 'utf8');
+
+    const payload = [1, 2, 3, 4, 5, 6, 7]
+      .map((n) =>
+        JSON.stringify(
+          makeBlocker({
+            path: 'src/big.ts',
+            line: n * 40,
+            quote: newLines[n * 40 - 1]!, 
+            category: n <= 3 ? 'correctness' : 'edge_case',
+            confidence: n <= 3 ? 9 : 7,
+            rootCauseKey: `cli-big-${n}`,
+            summary: `item${n * 40} returns wrong offset for bucket ${n}`,
+          }),
+        ),
+      )
+      .join('\n') + '\n';
+
+    const textRun = runCli(repo, ['gate', '--repo', repo, '--diff-base', baseSha, '--format', 'text'], payload);
+    expect(textRun.status, textRun.stderr).toBe(0);
+    expect(textRun.stdout).toContain('Pre-Landing Review: 7 issues (3 critical, 4 medium, 0 informational)');
+    expect(textRun.stdout).toContain('[MEDIUM]');
+    expect(textRun.stdout).toContain('downgraded: large_diff_overflow_to_medium');
+
+    const jsonRun = runCli(repo, ['gate', '--repo', repo, '--diff-base', baseSha, '--format', 'json'], payload);
+    expect(jsonRun.status, jsonRun.stderr).toBe(0);
+    const parsed = JSON.parse(jsonRun.stdout);
+    expect(parsed.acceptedBlockers).toHaveLength(3);
+    expect(parsed.nonBlocking).toHaveLength(4);
+    expect(parsed.dropped).toHaveLength(0);
+    expect(parsed.nonBlocking.every((f: any) => f.severity === 'MEDIUM' && f.blocking === false)).toBe(true);
+  });
+
+  test('large-diff overflow runs after dismissal suppression so dismissed blockers do not consume top-K slots', () => {
+    const fixedNow = '2026-12-12T12:00:00.000Z';
+    const fileLines = Array.from({ length: 320 }, (_, i) => `export function step${i + 1}(v: number) { return v + ${i + 1}; }`);
+    const src = fileLines.join('\n') + '\n';
+    const reader = makeReader({ 'src/flow.ts': src });
+    const dismissal = createDismissalRecord({
+      filePath: 'src/flow.ts',
+      line: 10,
+      readFile: reader,
+      now: fixedNow,
+    });
+    const diffText = [
+      'diff --git a/src/flow.ts b/src/flow.ts',
+      '--- /dev/null',
+      '+++ b/src/flow.ts',
+      '@@ -0,0 +1,320 @@',
+      ...fileLines.map((l) => '+' + l),
+      '',
+    ].join('\n');
+
+    const candidates: CandidateFindingInput[] = [10, 60, 110, 160].map((line, idx) =>
+      makeBlocker({
+        path: 'src/flow.ts',
+        line,
+        quote: fileLines[line - 1]!, 
+        category: 'correctness',
+        confidence: 10 - idx,
+        rootCauseKey: `dism-${line}`,
+        summary: `step${line} returns wrong transformed value on input`,
+      }),
+    );
+
+    const res = verifyAndDeduplicateFindings(candidates, {
+      readFile: reader,
+      diffText,
+      dismissals: [dismissal],
+      now: fixedNow,
+    });
+    expect(res.suppressed).toHaveLength(1);
+    expect(res.acceptedBlockers).toHaveLength(3);
+    expect(res.nonBlocking).toHaveLength(0);
   });
 });
