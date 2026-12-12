@@ -400,6 +400,7 @@ describe('rendered cookie picker', () => {
     ['sqlite_unavailable', 'Node.js 22.13 or newer with built-in SQLite enabled'],
     ['storage_reset_unsupported', 'Storage reset requires a Chromium target'],
     ['profile_required', 'Choose a source profile explicitly'],
+    ['no_target_page', 'No HTTP(S) page is open. Open the target site first, then reopen the picker.'],
     ['target_changed', 'Reopen the picker from the intended HTTP(S) page'],
     ['target_closed', 'The captured target is closed'],
     ['target_mismatch', 'Select its cookie domain or reopen the picker'],

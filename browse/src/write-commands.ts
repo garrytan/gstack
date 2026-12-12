@@ -726,7 +726,7 @@ export async function handleWriteCommand(
       };
       if (options.domains || options.all) {
         if (options.domains) {
-          const targetUrl = validateCookieTarget(target);
+          const targetUrl = validateCookieTarget(target, options.domains[0]);
           if (!options.domains.every(domain => cookieDomainMatches(targetUrl.hostname, '.' + domain))) {
             throw new CookieImportError('The requested cookie domain does not match the current page. Navigate to the target site first.', 'target_mismatch');
           }

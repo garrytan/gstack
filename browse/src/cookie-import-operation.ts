@@ -108,15 +108,42 @@ function appBoundMessage(browser: string, result: { count: number; failureReason
   return `Some selected ${name} cookies use App-Bound Encryption, which gstack cannot decrypt for this browser. ${recovery}`;
 }
 
-export function validateCookieTarget(target: CookieImportTarget): URL {
+function noTargetPageError(domain?: string): CookieImportError {
+  let host = '<domain>';
+  if (domain) {
+    try {
+      host = normalizeCookieDomain(domain);
+    } catch {
+      host = '<domain>';
+    }
+  }
+  return new CookieImportError(
+    `No HTTP(S) page is open. Open the target site first (goto https://${host}), then retry.`,
+    'no_target_page',
+  );
+}
+
+export function validateCookieTarget(target: CookieImportTarget, domain?: string): URL {
+  let currentUrl: string;
   try {
-    const url = new URL(target.url);
-    if (!['http:', 'https:'].includes(url.protocol)) throw new Error();
-    if (target.page.isClosed() || target.page.url() !== target.url) throw new Error();
-    return url;
+    if (target.page.isClosed()) throw new Error();
+    currentUrl = target.page.url();
   } catch {
     throw new CookieImportError('The captured HTTP(S) target has changed or is unavailable. Reopen the picker on the intended page.', 'target_changed');
   }
+  if (typeof target.url !== 'string' || currentUrl !== target.url) {
+    throw new CookieImportError('The captured HTTP(S) target has changed or is unavailable. Reopen the picker on the intended page.', 'target_changed');
+  }
+  let url: URL;
+  try {
+    url = new URL(target.url);
+  } catch {
+    throw noTargetPageError(domain);
+  }
+  if (!['http:', 'https:'].includes(url.protocol)) {
+    throw noTargetPageError(domain);
+  }
+  return url;
 }
 
 export async function runCookieImport(
@@ -134,7 +161,7 @@ export async function runCookieImport(
   if (!options.all && (!Array.isArray(options.domains) || !options.domains.length)) throw new CookieImportError('Select at least one cookie domain.', 'bad_request');
   const selected = options.domains?.map(normalizeCookieDomain) ?? [];
   const needsTarget = options.clearStorage || options.verifyAuth;
-  const targetUrl = needsTarget ? validateCookieTarget(target) : undefined;
+  const targetUrl = needsTarget ? validateCookieTarget(target, selected.length === 1 ? selected[0] : undefined) : undefined;
   if (options.clearStorage) validateCookieStorageSupport(target.page);
   if (options.verifyAuth) validateCookieAuthOptions(authOptions);
   if (targetUrl && selected.length && !selected.some(domain => cookieDomainMatches(targetUrl.hostname, '.' + domain))) {
