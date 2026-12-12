@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { deriveReviewStatus, isCriticalFinding, isOpenByAction, isOpenFinding, readJsonl } from './headless-artifacts';
 import { resultLine, type ResultCodeName } from './result-codes';
 import { recordFinishProof } from './review-finish-proof';
+import { isWellFormedBareLedgerId, parsePassQualifiedLedgerId } from './review-ledger-id';
 import { thisRunOwner } from './ship-run-record';
 
 const EDGE_CASE_AUDIT_SKILLS = new Set(['adversarial-review', 'edge-case-audit']);
@@ -248,6 +249,40 @@ export class ReviewLogError extends Error {
 const DERIVED_KEYS = ['status', 'unresolved', 'issues_found', 'critical_gaps'] as const;
 
 /**
+ * Every finding carrying `ledger_id` must use a pass-qualified `<pass dir>/<merged id>`
+ * identity (e.g. `p1/specialist-batched#1`, `p2/outside-voice#1`, `fc/fix-check#1`).
+ * Bare ids restart per pass directory and collide across passes.
+ */
+export function validateFindingLedgerIds(findings: unknown, rec?: { skill?: unknown; pass?: unknown }): void {
+  if (!Array.isArray(findings)) return;
+  const invalid: string[] = [];
+  let bare: string | undefined;
+  for (const f of findings) {
+    if (!record(f) || f.ledger_id === undefined || f.ledger_id === null) continue;
+    if (typeof f.ledger_id !== 'string') {
+      invalid.push(JSON.stringify(f.ledger_id));
+      continue;
+    }
+    if (!parsePassQualifiedLedgerId(f.ledger_id)) {
+      invalid.push(f.ledger_id === '' ? '""' : f.ledger_id);
+      if (isWellFormedBareLedgerId(f.ledger_id)) bare ??= f.ledger_id;
+    }
+  }
+  if (!invalid.length) return;
+  const rawPass = typeof rec?.pass === 'number' ? rec.pass : typeof rec?.pass === 'string' && /^\d+$/.test(rec.pass) ? Number(rec.pass) : NaN;
+  const examplePrefix = rec?.skill === 'review-fix-check'
+    ? 'fc'
+    : Number.isInteger(rawPass) && rawPass > 0
+      ? `p${rawPass}`
+      : 'p1';
+  const sample = `${examplePrefix}/${bare ?? 'outside-voice#1'}`;
+  const shown = invalid.slice(0, 5).join(', ') + (invalid.length > 5 ? ` (+${invalid.length - 5} more)` : '');
+  throw new Error(
+    `review-log: finding ledger_id must be pass-qualified (<pass dir>/<merged id>, e.g. "${sample}"), got ${shown}; prefix each ledger_id with its pass directory (p1/, p2/, p3/, fc/, etc.) so later passes cannot collide, and leave ledger_id off a finding no dispatched reader raised`,
+  );
+}
+
+/**
  * B7: derive status/unresolved/issues_found/critical_gaps from a findings file
  * (lib/headless-artifacts.ts `findings` rows or review findings with
  * severity + disposition/action). A claimed value that disagrees rejects the
@@ -258,6 +293,7 @@ export function deriveFromFindings(rec: Record<string, any>, findingsPath: strin
   try { read = readJsonl(findingsPath); }
   catch (e: any) { throw new ReviewLogError('ARTIFACT_MISSING', resultLine('review-log', 'ARTIFACT_MISSING', `${findingsPath}: ${e.message}`)); }
   if (read.errors.length) throw new ReviewLogError('ARTIFACT_MALFORMED_JSONL', resultLine('review-log', 'ARTIFACT_MALFORMED_JSONL', `${read.errors[0]!.path}: ${read.errors[0]!.message}`));
+  validateFindingLedgerIds(read.rows, rec);
   stampGateFindings(read.rows, sessionKind);
   const derived = deriveReviewStatus(read.rows);
   const mismatches = DERIVED_KEYS.filter(key => rec[key] !== undefined && rec[key] !== derived[key])
@@ -270,9 +306,10 @@ export function deriveFromFindings(rec: Record<string, any>, findingsPath: strin
 
 export function bindReview(rec: Record<string, any>, token: string, env = process.env, findingsPath?: string): Record<string, any> {
   for (const key of ['commit_full', 'tree', 'wtree', 'dirty', 'review_binding', 'review_freshness', 'finish_wtree', 'shared_libs_coverage_version', 'status_source', 'findings_total', 'findings_open', 'findings_resolved', 'findings_file', 'scope', 'fix_base']) delete rec[key];
-  // The findings file is validated BEFORE the start token is consumed below:
-  // a rejected row must leave the token for the retry.
+  // The findings file and ledger_id formats are validated BEFORE the start token
+  // is consumed below: a rejected row must leave the token for the retry.
   rec = findingsPath ? deriveFromFindings(rec, findingsPath, env.GSTACK_STAMP_SESSION_KIND) : { ...rec, status_source: 'claimed' };
+  validateFindingLedgerIds(rec.findings, rec);
   if (env.GSTACK_STAMP_COMMIT_FULL) rec.commit_full = env.GSTACK_STAMP_COMMIT_FULL;
   if (env.GSTACK_STAMP_TREE) rec.tree = env.GSTACK_STAMP_TREE;
   if (env.GSTACK_STAMP_DIRTY) rec.dirty = env.GSTACK_STAMP_DIRTY === 'true';

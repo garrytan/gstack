@@ -30,6 +30,7 @@ import {
   FIX_CHECK_SKILL, REVIEW_SCOPE_POLICIES, type DeferredRecord, type ReviewScopePolicy, type ScopeFinding, type ScopedFinding,
 } from '../lib/review-scope';
 import { ledgerBlockers, type LedgerBlocker } from '../lib/review-ledger';
+import { parsePassQualifiedLedgerId } from '../lib/review-ledger-id';
 
 const HELP = `gstack-review-scope — finding scope for /ship's review loop (docs/ship-policy.md#review-scope)
 
@@ -224,7 +225,7 @@ function cmdSummary(rest: string[], json: boolean): number {
   const sinceMs = Date.parse(since);
   const logged = rows.filter(r => r?.via === 'ship' && rowTime(r) >= sinceMs);
   const passRows = logged.filter(r => r.skill === 'review');
-  const fixCheckRows = new Set(logged.filter(r => r.skill === FIX_CHECK_SKILL).map(r => JSON.stringify([r.pass ?? null, r.commit_full ?? r.commit ?? '', r.review_binding?.started_at ?? r.timestamp ?? '', (Array.isArray(r.findings) ? r.findings : []).map((f: any) => f?.ledger_id ?? f?.fingerprint ?? '').sort()])));
+  const fixCheckRows = new Set(logged.filter(r => r.skill === FIX_CHECK_SKILL).map(r => JSON.stringify([r.pass ?? null, r.commit_full ?? r.commit ?? '', r.review_binding?.started_at ?? r.timestamp ?? '', (Array.isArray(r.findings) ? r.findings : []).map((f: any) => typeof f?.ledger_id === 'string' && f.ledger_id ? (parsePassQualifiedLedgerId(f.ledger_id) ? f.ledger_id : `${f.ledger_id}\0${f?.fingerprint ?? ''}`) : (f?.fingerprint ?? '')).sort()])));
   const ran = ledgerPasses.filter(p => !(p.started < sinceMs));
   const fixCheckLedgers = ran.filter(p => p.fixCheck);
   const unloggedPasses = !logged.length ? ran.filter(p => !p.fixCheck) : ran.filter(p => !p.fixCheck && !p.targetedOnly && /^p\d+$/.test(p.name ?? '') && !passRows.some(r => `p${r.pass}` === p.name));
