@@ -34,7 +34,7 @@
  */
 
 export type IssueIntent = 'fixes' | 'refs';
-export interface IssueMention { issue: number; intent: IssueIntent; repo?: string; source: string }
+export interface IssueMention { issue: number; intent: IssueIntent; repo?: string; githubOnly?: boolean; source: string }
 export interface FlakeLink { issue: number; run: string; test?: string }
 export interface RelatedPr { pr: number; repo?: string; author: string; closes: number[]; supersedes?: boolean; credit?: boolean }
 export interface IssueLinks {
@@ -45,9 +45,8 @@ export interface IssueRow { number: number; title?: string; body?: string; autho
 /** One `closedByPullRequestsReferences` node of an issue this PR fixes. */
 export interface ClosingPr { number: number; state?: string; headRefName?: string; author?: { login?: string } | null; repository?: { nameWithOwner?: string } }
 
-const CLOSURE = /^\s*(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s*:?\s+(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#|#|GH-)(\d+)\s*$/i;
-const PARTIAL = /\b(?:partial(?:ly)?|part of|defer(?:red)?|follow-?up|related|refs?|see|context)\b/i;
-const CROSS = /\b([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)\b/g;
+const CLOSURE = /^\s*(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s*:?\s+(?:([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+)#|#|(GH-))(\d+)\s*$/i;
+const CROSS = /\b([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+)#(\d+)\b/g;
 /** /ship's `Review-Finding: <ledger id or fingerprint> reader=<reader>` trailer names a review ledger entry (`p1/red-team#3`), never an issue (#4371). */
 const REVIEW_FINDING = /^\s*review-finding:\s/i;
 const BARE = /(?<![A-Za-z0-9_./-])#(\d+)\b/g;
@@ -62,12 +61,21 @@ const NOT_A_NAME = /^(?:fix(?:es|ed|ing)?|clos(?:e[sd]?|ing)|resolv(?:e[sd]?|ing
 export function mentionsIn(message: string, source = 'commit'): IssueMention[] {
   const out: IssueMention[] = [];
   const seen = new Set<string>();
-  const add = (m: IssueMention) => { const k = `${m.repo ?? ''}#${m.issue}:${m.intent}`; if (!seen.has(k)) { seen.add(k); out.push(m); } };
+  const add = (m: IssueMention) => { const k = `${m.repo ?? ''}:${m.githubOnly ? 'gh' : ''}#${m.issue}:${m.intent}`; if (!seen.has(k)) { seen.add(k); out.push(m); } };
   for (const raw of message.split('\n')) {
     const line = raw.replace(/\s+$/, '');
     if (REVIEW_FINDING.test(line)) continue;
     const trailer = CLOSURE.exec(line);
-    if (trailer && !PARTIAL.test(line)) { add({ issue: Number(trailer[2]), intent: 'fixes', ...(trailer[1] ? { repo: trailer[1] } : {}), source: `${source}: ${line.trim()}` }); continue; }
+    if (trailer) {
+      add({
+        issue: Number(trailer[3]),
+        intent: 'fixes',
+        ...(trailer[1] ? { repo: trailer[1] } : {}),
+        ...(trailer[2] ? { githubOnly: true } : {}),
+        source: `${source}: ${line.trim()}`,
+      });
+      continue;
+    }
     const rest = line.replace(NAMED, whole => whole.replace(NAMED_PART, (part, name: string, numbers: string) => {
       if (NOT_A_NAME.test(name)) return part;
       for (const n of numbers.matchAll(/#(\d+)/g)) add({ issue: Number(n[1]), intent: 'refs', repo: name, source: `${source}: ${line.trim()}` });
@@ -80,14 +88,21 @@ export function mentionsIn(message: string, source = 'commit'): IssueMention[] {
   return out;
 }
 
-/** Mentions whose `owner/repo` is `repo` (case-insensitive) become this repository's own; the rest are unchanged. */
-export function ownRepoMentions(mentions: IssueMention[], repo: string | undefined): IssueMention[] {
+/** Mentions whose `owner/repo` (or `host/owner/repo`) is `repo` (case-insensitive) become this repository's own; the rest are unchanged. */
+export function ownRepoMentions(mentions: IssueMention[], repo: string | undefined, hostname?: string): IssueMention[] {
   if (!repo) return mentions;
+  const want = repo.toLowerCase();
+  const hostPrefix = `${(hostname ?? 'github.com').toLowerCase()}/`;
+  const isOwn = (named: string | undefined): boolean => {
+    if (!named) return false;
+    const low = named.toLowerCase();
+    return low === want || low === `${hostPrefix}${want}`;
+  };
   const out: IssueMention[] = [];
   for (const m of mentions) {
     const { repo: named, ...own } = m;
-    const next: IssueMention = named?.toLowerCase() === repo.toLowerCase() ? own : m;
-    if (!out.some(o => o.repo === next.repo && o.issue === next.issue && o.intent === next.intent)) out.push(next);
+    const next: IssueMention = isOwn(named) ? own : m;
+    if (!out.some(o => o.repo === next.repo && o.githubOnly === next.githubOnly && o.issue === next.issue && o.intent === next.intent)) out.push(next);
   }
   return out;
 }
@@ -96,12 +111,13 @@ export function ownRepoMentions(mentions: IssueMention[], repo: string | undefin
  * Resolve the final link set. `readable(n)` is the gstack-issue-guard probe
  * for a closure candidate; a false answer downgrades it to Refs.
  */
-export function resolveLinks(mentions: IssueMention[], explicit: number[], readable: (issue: number) => boolean, flakes: FlakeLink[] = [], related: RelatedPr[] = []): IssueLinks {
+export function resolveLinks(mentions: IssueMention[], explicit: number[], readable: (issue: number) => boolean, flakes: FlakeLink[] = [], related: RelatedPr[] = [], host: 'github' | 'gitlab' | 'unknown' = 'github'): IssueLinks {
   const fixes = new Set<number>(explicit);
   const refs = new Set<number>();
   const cross = new Set<string>();
   for (const m of mentions) {
     if (m.repo) { cross.add(`${m.repo}#${m.issue}`); continue; }
+    if (m.githubOnly && host !== 'github') { cross.add(`GH-${m.issue}`); continue; }
     if (m.intent === 'fixes') fixes.add(m.issue); else refs.add(m.issue);
   }
   const unreadable: number[] = [];
@@ -119,7 +135,7 @@ export function resolveLinks(mentions: IssueMention[], explicit: number[], reada
 export function promotionCandidates(mentions: IssueMention[], links: IssueLinks): Array<{ issue: number; source: string }> {
   const out: Array<{ issue: number; source: string }> = [];
   for (const m of mentions) {
-    if (!m.repo && links.refs.includes(m.issue) && !links.unreadable.includes(m.issue) && !out.some(c => c.issue === m.issue)) out.push({ issue: m.issue, source: m.source });
+    if (!m.repo && !m.githubOnly && links.refs.includes(m.issue) && !links.unreadable.includes(m.issue) && !out.some(c => c.issue === m.issue)) out.push({ issue: m.issue, source: m.source });
   }
   return out.sort((a, b) => a.issue - b.issue);
 }

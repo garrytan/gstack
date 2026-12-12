@@ -2180,7 +2180,7 @@ carries each obligation with its receipt.
 **Meaning.** An issue named by a `Fixes #N`/`Closes #N` trailer or `--issue N`
 could not be read through `gstack-issue-guard`.
 
-**Fix.** Check `gh auth status` and the number. Until it reads, the link is
+**Fix.** Check `gh auth status` (`glab auth status` on GitLab) and the number. Until it reads, the link is
 rendered as `Refs #N`, never `Fixes`.
 
 <a id="issue-lookup-failed"></a>
@@ -2194,9 +2194,11 @@ user-owned repository names one, so the owner's own open PRs stay in the
 `Related:` lines. The closure and reference lines are still printed; `--json`
 lists each failure under `unavailable`.
 
-**Fix.** Check `gh auth status`, pass `--repo <owner/repo>` when the remote
-is not a GitHub repository and `--author <login>` when `gh` runs as an app,
-then rerun. If it still fails, say in the handoff
+**Fix.** Check `gh auth status` (`glab auth status` on GitLab), pass `--host github|gitlab`
+when the remote host is not recognized, `--repo <owner/repo>` to name the repository
+and `--author <login>` when `gh` runs as an app, then rerun. On GitLab the `--ci-run`
+flake lookup and `Related:` auto-links are unsupported and always report this code
+(`--no-auto-links` omits the auto-links one). If it still fails, say in the handoff
 which lookup is missing; never present the body as complete.
 
 <a id="issue-links-missing"></a>

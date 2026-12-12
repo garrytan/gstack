@@ -9,7 +9,10 @@ import * as path from 'node:path';
 import { finishPlanLine } from '../lib/plan-record';
 import { RESULT_CODES } from '../lib/result-codes';
 import { BUMP_NEVER_KEY_VERSION } from '../lib/ship-policy';
-import { lineOf, RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
+import { placeRunEntry } from '../lib/pr-review-history';
+import { readRunRecord } from '../lib/ship-run-record';
+import { createGlabShim, installGhSpy, installGlabSpy, installSshAliasShim } from './helpers/glab-shim';
+import { lineOf, PREFLIGHT, RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
 
 setDefaultTimeout(60_000);
 const fixtures: ShipFx[] = [];
@@ -597,5 +600,415 @@ describe('push: the pre-push housekeeping guards (GST-1138)', () => {
     expect(lineOf(reused.stdout, 'GUARDS')).toMatch(/^GUARDS: pass \(reused from pregate-finish-preflight\.json at tree /);
     expect(runs()).toBe('');
     expect(lineOf(reused.stdout, 'PUSH')).toMatch(/^PUSH: pushed /);
+  });
+});
+
+describe('gstack-ship-release: GitLab host routing and strict glab contract', () => {
+  const readyPrompted = (f: ShipFx) => {
+    fs.mkdirSync(f.state, { recursive: true });
+    fs.writeFileSync(path.join(f.state, '.redact-prepush-prompted'), '');
+  };
+
+  // Value: protects=push --gate-open routes GitLab origins to strict `glab mr list --source-branch <branch> --output json` (0 gh calls), allows draft/work_in_progress MRs, stops on ready MRs unless --gate-open-approved, fails closed on glab errors/malformed JSON/missing iid, and never executes shell metacharacters in branch names;
+  //   fails_when=GitLab push calls gh, passes GitHub-only flags (--state/--head/--json) to glab, allows a ready MR through without approval, or treats invalid JSON as no open MR;
+  //   seam=lib/ship-release.ts pushOnce, lib/ship-bin-common.ts openReadyReviewNumber, lib/git-host.ts
+  test('push --gate-open on GitLab allows draft/WIP MRs, stops on ready MRs, fails closed on bad output, and makes zero gh calls', () => {
+    const fDraft = fx();
+    readyPrompted(fDraft);
+    fDraft.setOriginUrl('https://gitlab.com/acme/sub/app.git');
+    const draftShim = createGlabShim(fDraft.stubDir, {
+      mrs: [{ iid: 7, title: 'Draft: wip', draft: true, source_branch: 'feat', state: 'opened' }],
+    });
+    const draftRes = fDraft.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '2']);
+    expect(draftRes.status, draftRes.stdout + draftRes.stderr).toBe(0);
+    expect(lineOf(draftRes.stdout, 'PUSH')).toMatch(/^PUSH: pushed remote=origin ref=feat head=/);
+    expect(draftShim.ghCalls()).toEqual([]);
+    expect(draftShim.glabCalls()).toEqual([['mr', 'list', '--source-branch', 'feat', '--per-page', '100', '--output', 'json']]);
+
+    // Legacy GitLab work_in_progress: true is also treated as draft
+    const fWip = fx();
+    readyPrompted(fWip);
+    fWip.setOriginUrl('https://gitlab.com/acme/sub/app.git');
+    const wipShim = createGlabShim(fWip.stubDir, {
+      mrs: [{ iid: 8, title: 'WIP: old gitlab', work_in_progress: true, source_branch: 'feat', state: 'opened' }],
+    });
+    const wipRes = fWip.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '1']);
+    expect(wipRes.status, wipRes.stdout + wipRes.stderr).toBe(0);
+    expect(wipShim.ghCalls()).toEqual([]);
+
+    // Ready MR stops without --gate-open-approved, proceeds with --gate-open-approved
+    const fReady = fx();
+    readyPrompted(fReady);
+    fReady.setOriginUrl('https://gitlab.com/acme/sub/app.git');
+    const readyShim = createGlabShim(fReady.stubDir, {
+      mrs: [
+        { iid: 7, title: 'Draft: other', draft: true, source_branch: 'feat', state: 'opened' },
+        { iid: 14, title: 'Ready MR', draft: false, source_branch: 'feat', state: 'opened' },
+      ],
+    });
+    const blocked = fReady.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '2']);
+    expect(blocked.status).toBe(3);
+    expect(blocked.stdout).toContain('STOP: 2 open gate finding(s) and ready MR !14');
+    expect(lineOf(blocked.stdout, 'PUSH')).toBe('PUSH: failed reason=PUSH_REFUSED');
+    const approved = fReady.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '2', '--gate-open-approved']);
+    expect(approved.status, approved.stdout + approved.stderr).toBe(0);
+    expect(readyShim.ghCalls()).toEqual([]);
+    expect(readyShim.glabCalls()).toEqual([
+      ['mr', 'list', '--source-branch', 'feat', '--per-page', '100', '--output', 'json'],
+      ['mr', 'list', '--source-branch', 'feat', '--per-page', '100', '--output', 'json'],
+    ]);
+
+    // Userless SCP remote (SSH-config alias like gitlab.com:acme/sub/app.git) is recognized as hosted GitLab
+    const fScp = fx();
+    readyPrompted(fScp);
+    fScp.setOriginUrl('gitlab.com:acme/sub/app.git');
+    const scpShim = createGlabShim(fScp.stubDir, {
+      mrs: [{ iid: 19, title: 'SCP Ready MR', draft: false, source_branch: 'feat', state: 'opened' }],
+    });
+    const scpRes = fScp.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '1']);
+    expect(scpRes.status).toBe(3);
+    expect(scpRes.stdout).toContain('STOP: 1 open gate finding(s) and ready MR !19');
+    expect(scpShim.ghCalls()).toEqual([]);
+
+    // Third-party fork MR with same branch name is ignored when origin project id matches only the main project
+    const fFork = fx();
+    readyPrompted(fFork);
+    fFork.setOriginUrl('https://gitlab.com/acme/sub/app.git');
+    const forkMrShim = createGlabShim(fFork.stubDir, {
+      repo: { id: 100, path_with_namespace: 'acme/sub/app', web_url: 'https://gitlab.com/acme/sub/app' },
+      mrs: [{ iid: 55, title: 'Unrelated fork MR', draft: false, source_branch: 'feat', state: 'opened', source_project_id: 999, target_project_id: 100 }],
+    });
+    const forkMrRes = fFork.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '1']);
+    expect(forkMrRes.status, forkMrRes.stdout + forkMrRes.stderr).toBe(0);
+    expect(forkMrShim.ghCalls()).toEqual([]);
+
+    // Fork checkout ignores upstream's own MR (source_project_id === target_project_id === 100) and deleted-fork MR (source_project_id: null)
+    const fUpstreamOwn = fx();
+    readyPrompted(fUpstreamOwn);
+    fUpstreamOwn.setOriginUrl('https://gitlab.com/me/app.git');
+    const upstreamOwnShim = createGlabShim(fUpstreamOwn.stubDir, {
+      repo: { id: 100, path_with_namespace: 'acme/app', web_url: 'https://gitlab.com/acme/app' },
+      reposByTarget: {
+        'https://gitlab.com/me/app': { id: 200, path_with_namespace: 'me/app', web_url: 'https://gitlab.com/me/app' },
+      },
+      mrs: [
+        { iid: 88, title: 'Upstream own MR', draft: false, source_branch: 'feat', state: 'opened', source_project_id: 100, target_project_id: 100 },
+        { iid: 89, title: 'Deleted fork MR', draft: false, source_branch: 'feat', state: 'opened', source_project_id: null, target_project_id: 100 },
+      ],
+    });
+    const upstreamOwnRes = fUpstreamOwn.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '1'], { GITLAB_REPO: 'acme/app' });
+    expect(upstreamOwnRes.status, upstreamOwnRes.stdout + upstreamOwnRes.stderr).toBe(0);
+    expect(upstreamOwnShim.ghCalls()).toEqual([]);
+    expect(upstreamOwnShim.glabCalls()).toContainEqual(['repo', 'view', 'https://gitlab.com/me/app', '--output', 'json']);
+
+    // SSH fork checkout (git@gitlab.com:me/app.git) passes an explicit origin target to glab repo view (not defaulting to upstream) and stops on fork's own MR
+    const fSshFork = fx();
+    readyPrompted(fSshFork);
+    fSshFork.setOriginUrl('git@gitlab.com:me/app.git');
+    const sshForkShim = createGlabShim(fSshFork.stubDir, {
+      repo: { id: 100, path_with_namespace: 'acme/app', web_url: 'https://gitlab.com/acme/app' },
+      reposByTarget: {
+        'https://gitlab.com/me/app': { id: 200, path_with_namespace: 'me/app', web_url: 'https://gitlab.com/me/app' },
+      },
+      mrs: [
+        { iid: 88, title: 'Upstream own MR', draft: false, source_branch: 'feat', state: 'opened', source_project_id: 100, target_project_id: 100 },
+        { iid: 77, title: 'Fork-to-upstream MR', draft: false, source_branch: 'feat', state: 'opened', source_project_id: 200, target_project_id: 100 },
+      ],
+    });
+    const sshForkRes = fSshFork.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '1'], { GITLAB_REPO: 'acme/app' });
+    expect(sshForkRes.status).toBe(3);
+    expect(sshForkRes.stdout).toContain('STOP: 1 open gate finding(s) and ready MR !77');
+    expect(sshForkShim.ghCalls()).toEqual([]);
+    expect(sshForkShim.glabCalls()).toContainEqual(['repo', 'view', 'https://gitlab.com/me/app', '--output', 'json']);
+
+    // Alt-SSH GitLab origin (git@altssh.gitlab.com:me/app.git) strips altssh. prefix to query the HTTPS API host
+    const fAltSsh = fx();
+    readyPrompted(fAltSsh);
+    fAltSsh.setOriginUrl('git@altssh.gitlab.com:me/app.git');
+    const altSshShim = createGlabShim(fAltSsh.stubDir, {
+      repo: { id: 100, path_with_namespace: 'acme/app', web_url: 'https://gitlab.com/acme/app' },
+      reposByTarget: {
+        'https://gitlab.com/me/app': { id: 200, path_with_namespace: 'me/app', web_url: 'https://gitlab.com/me/app' },
+      },
+      mrs: [{ iid: 78, title: 'Alt-SSH Fork MR', draft: false, source_branch: 'feat', state: 'opened', source_project_id: 200, target_project_id: 100 }],
+    });
+    const altSshRes = fAltSsh.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '1']);
+    expect(altSshRes.status).toBe(3);
+    expect(altSshRes.stdout).toContain('STOP: 1 open gate finding(s) and ready MR !78');
+    expect(altSshShim.ghCalls()).toEqual([]);
+    expect(altSshShim.glabCalls()).toContainEqual(['repo', 'view', 'https://gitlab.com/me/app', '--output', 'json']);
+
+    // Fork-only checkout with NO upstream remote / GITLAB_REPO queries forked_from_project when origin's MR list is empty
+    const fForkOnly = fx();
+    readyPrompted(fForkOnly);
+    fForkOnly.setOriginUrl('https://gitlab.com/me/app.git');
+    const forkOnlyShim = createGlabShim(fForkOnly.stubDir, {
+      reposByTarget: {
+        'https://gitlab.com/me/app': {
+          id: 200,
+          path_with_namespace: 'me/app',
+          web_url: 'https://gitlab.com/me/app',
+          forked_from_project: { id: 100, path_with_namespace: 'acme/app', web_url: 'https://gitlab.com/acme/app' },
+        },
+      },
+      mrs: [],
+      mrsByRepo: {
+        'https://gitlab.com/acme/app': [
+          { iid: 88, title: 'Upstream own MR', draft: false, source_branch: 'feat', state: 'opened', source_project_id: 100, target_project_id: 100 },
+          { iid: 91, title: 'Fork-to-parent MR', draft: false, source_branch: 'feat', state: 'opened', source_project_id: 200, target_project_id: 100 },
+        ],
+      },
+    });
+    const forkOnlyRes = fForkOnly.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '1']);
+    expect(forkOnlyRes.status).toBe(3);
+    expect(forkOnlyRes.stdout).toContain('STOP: 1 open gate finding(s) and ready MR !91');
+    expect(forkOnlyShim.ghCalls()).toEqual([]);
+    expect(forkOnlyShim.glabCalls()).toContainEqual(['mr', 'list', '--repo', 'https://gitlab.com/acme/app', '--source-branch', 'feat', '--per-page', '100', '--output', 'json']);
+
+    // Non-fork checkout with empty MR list checks origin project (no forked_from_project) and proceeds without error
+    const fNonForkEmpty = fx();
+    readyPrompted(fNonForkEmpty);
+    fNonForkEmpty.setOriginUrl('https://gitlab.com/acme/app.git');
+    const nonForkEmptyShim = createGlabShim(fNonForkEmpty.stubDir, {
+      reposByTarget: {
+        'https://gitlab.com/acme/app': { id: 100, path_with_namespace: 'acme/app', web_url: 'https://gitlab.com/acme/app' },
+      },
+      mrs: [],
+    });
+    const nonForkEmptyRes = fNonForkEmpty.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '1']);
+    expect(nonForkEmptyRes.status, nonForkEmptyRes.stdout + nonForkEmptyRes.stderr).toBe(0);
+    expect(nonForkEmptyShim.ghCalls()).toEqual([]);
+
+    // SSH-config alias fork checkout (git@gitlab-work:me/app.git -> gitlab.com via ssh -G) passes resolved host to glab repo view
+    const fSshAliasFork = fx();
+    readyPrompted(fSshAliasFork);
+    fSshAliasFork.setOriginUrl('git@gitlab-work:me/app.git');
+    const sshAliasForkShim = createGlabShim(fSshAliasFork.stubDir, {
+      repo: { id: 100, path_with_namespace: 'acme/app', web_url: 'https://gitlab.com/acme/app' },
+      reposByTarget: {
+        'https://gitlab.com/me/app': { id: 200, path_with_namespace: 'me/app', web_url: 'https://gitlab.com/me/app' },
+      },
+      mrs: [{ iid: 79, title: 'Alias Fork MR', draft: false, source_branch: 'feat', state: 'opened', source_project_id: 200, target_project_id: 100 }],
+    });
+    installSshAliasShim(fSshAliasFork.stubDir, { 'gitlab-work': 'gitlab.com' });
+    const sshAliasForkRes = fSshAliasFork.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '1']);
+    expect(sshAliasForkRes.status).toBe(3);
+    expect(sshAliasForkRes.stdout).toContain('STOP: 1 open gate finding(s) and ready MR !79');
+    expect(sshAliasForkShim.ghCalls()).toEqual([]);
+    expect(sshAliasForkShim.glabCalls()).toContainEqual(['repo', 'view', 'https://gitlab.com/me/app', '--output', 'json']);
+
+    // SSH alias remote on GitHub does NOT pass alias as --repo host and preserves fork-to-upstream default resolution
+    const fAlias = fx();
+    readyPrompted(fAlias);
+    fAlias.setOriginUrl('git@github.com-work:me/app.git');
+    const ghLog = path.join(fAlias.stubDir, 'gh-alias-args.log');
+    fs.writeFileSync(
+      path.join(fAlias.stubDir, 'gh'),
+      `#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${ghLog}"
+printf '12\n'
+`,
+      { mode: 0o755 },
+    );
+    const aliasRes = fAlias.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '1']);
+    expect(aliasRes.status).toBe(3);
+    expect(aliasRes.stdout).toContain('STOP: 1 open gate finding(s) and ready PR #12');
+    const ghArgsSeen = fs.readFileSync(ghLog, 'utf8');
+    expect(ghArgsSeen).not.toContain('--repo');
+    expect(ghArgsSeen).not.toContain('github.com-work');
+
+    // Bare SSH alias without 'github' in alias name (git@work:me/app.git) resolves via local ssh -G (zero gh repo view probe) and finds ready PR
+    const fBare = fx();
+    readyPrompted(fBare);
+    fBare.setOriginUrl('git@work:me/app.git');
+    installSshAliasShim(fBare.stubDir, { work: 'github.com' });
+    const bareGhLog = path.join(fBare.stubDir, 'gh-bare-args.log');
+    fs.writeFileSync(
+      path.join(fBare.stubDir, 'gh'),
+      `#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${bareGhLog}"
+printf '18\n'
+`,
+      { mode: 0o755 },
+    );
+    const bareRes = fBare.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '1']);
+    expect(bareRes.status).toBe(3);
+    expect(bareRes.stdout).toContain('STOP: 1 open gate finding(s) and ready PR #18');
+    expect(fs.readFileSync(bareGhLog, 'utf8')).not.toContain('repo view');
+
+    // Fail closed on glab failure, invalid JSON, non-array JSON, invalid/null state, missing iid, non-boolean draft, and full 100-item page
+    const fullDraftPage = Array.from({ length: 100 }, (_, i) => ({ iid: i + 1, draft: true, source_branch: 'feat', state: 'opened' }));
+    for (const [label, cfg] of [
+      ['cli error', { fail: { 'mr list': '401 Unauthorized' } }],
+      ['invalid json', { rawOutput: { 'mr list': 'not-json' } }],
+      ['non-array json', { rawOutput: { 'mr list': '{"iid":1}' } }],
+      ['null state', { rawOutput: { 'mr list': JSON.stringify([{ iid: 14, draft: false, source_branch: 'feat', state: null }]) } }],
+      ['bogus state', { rawOutput: { 'mr list': JSON.stringify([{ iid: 14, draft: false, source_branch: 'feat', state: 'unknown' }]) } }],
+      ['missing iid', { mrs: [{ title: 'No iid', draft: false, source_branch: 'feat', state: 'opened' }] }],
+      ['bad draft type', { mrs: [{ iid: 9, draft: 'false', source_branch: 'feat', state: 'opened' }] }],
+      ['truncated 100-item page', { mrs: fullDraftPage }],
+    ] as const) {
+      const fBad = fx();
+      readyPrompted(fBad);
+      fBad.setOriginUrl('https://gitlab.com/acme/sub/app.git');
+      const badShim = createGlabShim(fBad.stubDir, cfg);
+      const r = fBad.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '1']);
+      expect(r.status, label).toBe(3);
+      expect(r.stdout, label).toContain('open-MR lookup failed');
+      expect(lineOf(r.stdout, 'PUSH'), label).toBe('PUSH: failed reason=PUSH_REFUSED');
+      expect(badShim.ghCalls(), label).toEqual([]);
+    }
+
+    // Shell metacharacters in branch name on GitLab are passed as argv, never executed
+    const fShell = fx();
+    readyPrompted(fShell);
+    fShell.setOriginUrl('https://gitlab.com/acme/sub/app.git');
+    const nasty = 'x$(touch${IFS}PWNED)';
+    expect(fShell.git('checkout', '-qb', nasty).status).toBe(0);
+    const shellShim = createGlabShim(fShell.stubDir, {
+      mrs: [{ iid: 21, draft: false, source_branch: nasty, state: 'opened' }],
+    });
+    const shellRes = fShell.run(RELEASE, ['push', '--branch', nasty, '--gate-open', '1']);
+    expect(shellRes.status).toBe(3);
+    expect(fs.existsSync(path.join(fShell.work, 'PWNED'))).toBe(false);
+    expect(shellShim.ghCalls()).toEqual([]);
+    expect(shellShim.glabCalls()).toEqual([['mr', 'list', '--source-branch', nasty, '--per-page', '100', '--output', 'json']]);
+  });
+
+  test('push --host validation, custom domain routing, and GitHub control (0 glab calls)', () => {
+    const f = fx();
+    readyPrompted(f);
+    expect(f.run(RELEASE, ['push', '--branch', 'feat', '--host', 'bitbucket']).status).toBe(2);
+    expect(f.run(RELEASE, ['version', '--base', 'main', '--host', 'gitlab']).status).toBe(2);
+
+    // GitHub origin whose repo name contains "gitlab" still calls gh (0 glab calls)
+    f.setOriginUrl('https://github.com/acme/gitlab-tools.git');
+    f.gh('echo 12');
+    const glabSpy = installGlabSpy(f.stubDir);
+    const ghGate = f.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '2']);
+    expect(ghGate.status).toBe(3);
+    expect(ghGate.stdout).toContain('STOP: 2 open gate finding(s) and ready PR #12');
+    expect(glabSpy.calls()).toEqual([]);
+
+    // Custom domain fails closed without --host with 0 gh and 0 glab calls, routes to glab with --host gitlab (0 gh calls)
+    const fCustom = fx();
+    readyPrompted(fCustom);
+    fCustom.setOriginUrl('https://code.corp.example/team/app.git');
+    const emptyGhCfg = path.join(fCustom.root, 'empty-gh-cfg');
+    const emptyGlabCfg = path.join(fCustom.root, 'empty-glab-cfg');
+    fs.mkdirSync(emptyGhCfg, { recursive: true });
+    fs.mkdirSync(emptyGlabCfg, { recursive: true });
+    const isolated = { GH_HOST: '', GITLAB_HOST: '', GH_CONFIG_DIR: emptyGhCfg, GLAB_CONFIG_DIR: emptyGlabCfg };
+    const zeroGhSpy = installGhSpy(fCustom.stubDir);
+    const zeroGlabSpy = installGlabSpy(fCustom.stubDir);
+    const unknown = fCustom.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '1'], isolated);
+    expect(unknown.status).toBe(3);
+    expect(unknown.stdout).toContain('cannot tell whether code.corp.example is GitHub or GitLab');
+    expect(zeroGhSpy.calls()).toEqual([]);
+    expect(zeroGlabSpy.calls()).toEqual([]);
+
+    const explicitShim = createGlabShim(fCustom.stubDir, {
+      mrs: [{ iid: 31, draft: false, source_branch: 'feat', state: 'opened' }],
+    });
+    const byFlag = fCustom.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '1', '--host', 'gitlab'], isolated);
+    expect(byFlag.status).toBe(3);
+    expect(byFlag.stdout).toContain('STOP: 1 open gate finding(s) and ready MR !31');
+    expect(explicitShim.ghCalls()).toEqual([]);
+  });
+
+  // Value: protects=finish removes or retains the active /ship run record on GitLab by reading the open MR description through strict `glab mr list --source-branch <branch> --output json` with zero gh calls, keeping the record on unrelated runs, CLI failures, or malformed JSON;
+  //   fails_when=finish calls gh on a GitLab repo or drops a run record when glab fails or returns corrupt JSON;
+  //   seam=lib/ship-release.ts finish, lib/ship-bin-common.ts openReviewBody
+  test('finish checks open MR description via glab for run-record cleanup with zero gh calls', () => {
+    const f = fx({ '.gstack/pregate.json': JSON.stringify({ dependencies: { '**': [] } }) + '\n' });
+    expect(f.run(PREFLIGHT, ['--base', 'main', '--run', 'run-gl-1']).status).toBe(0);
+    expect(readRunRecord(f.work)).toMatchObject({ kind: 'record', record: { run: 'run-gl-1' } });
+    f.setOriginUrl('https://gitlab.com/acme/sub/app.git');
+    const reviewed = wtree(f);
+    const post = snapshot(f);
+    const runFinish = (glabCfg: Parameters<typeof createGlabShim>[1]) => {
+      const shim = createGlabShim(f.stubDir, glabCfg);
+      const r = f.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--docs-post', post, '--no-lanes-approved']);
+      return { shim, r };
+    };
+
+    // MR description names a different run -> record kept, 0 gh calls
+    const otherBody = placeRunEntry('Fixes widget.\n', { head: 'b'.repeat(40), run: 'run-other', review_loop: { passes: 1, blocking_found: 0, deferred: 0 } });
+    const keptOther = runFinish({ mrs: [{ iid: 41, description: otherBody, source_branch: 'feat', state: 'opened' }] });
+    expect(keptOther.r.status, keptOther.r.stdout + keptOther.r.stderr).toBe(0);
+    expect(keptOther.r.stdout).toContain('RUN_RECORD: kept');
+    expect(readRunRecord(f.work)).toMatchObject({ kind: 'record', record: { run: 'run-gl-1' } });
+    expect(keptOther.shim.ghCalls()).toEqual([]);
+    expect(keptOther.shim.glabCalls()).toEqual([['mr', 'list', '--source-branch', 'feat', '--per-page', '100', '--output', 'json']]);
+
+    // Missing description, null state, or multiple ambiguous open MRs -> record kept (fail closed), 0 gh calls
+    const keptMissingDesc = runFinish({ mrs: [{ iid: 42, source_branch: 'feat', state: 'opened' }] });
+    expect(keptMissingDesc.r.status, keptMissingDesc.r.stdout + keptMissingDesc.r.stderr).toBe(0);
+    expect(keptMissingDesc.r.stdout).toContain('RUN_RECORD: kept');
+    expect(readRunRecord(f.work)).toMatchObject({ kind: 'record', record: { run: 'run-gl-1' } });
+    expect(keptMissingDesc.shim.ghCalls()).toEqual([]);
+
+    const keptNullState = runFinish({ mrs: [{ iid: 42, description: '', source_branch: 'feat', state: null }] });
+    expect(keptNullState.r.status, keptNullState.r.stdout + keptNullState.r.stderr).toBe(0);
+    expect(keptNullState.r.stdout).toContain('RUN_RECORD: kept');
+    expect(readRunRecord(f.work)).toMatchObject({ kind: 'record', record: { run: 'run-gl-1' } });
+    expect(keptNullState.shim.ghCalls()).toEqual([]);
+
+    const keptAmbiguous = runFinish({
+      mrs: [
+        { iid: 43, description: '', source_branch: 'feat', state: 'opened' },
+        { iid: 44, description: '', source_branch: 'feat', state: 'opened' },
+      ],
+    });
+    expect(keptAmbiguous.r.status, keptAmbiguous.r.stdout + keptAmbiguous.r.stderr).toBe(0);
+    expect(keptAmbiguous.r.stdout).toContain('RUN_RECORD: kept');
+    expect(readRunRecord(f.work)).toMatchObject({ kind: 'record', record: { run: 'run-gl-1' } });
+    expect(keptAmbiguous.shim.ghCalls()).toEqual([]);
+
+    // glab mr list error -> record kept (fail closed), 0 gh calls
+    const keptErr = runFinish({ fail: { 'mr list': '500 Internal Server Error' } });
+    expect(keptErr.r.status, keptErr.r.stdout + keptErr.r.stderr).toBe(0);
+    expect(keptErr.r.stdout).toContain('RUN_RECORD: kept (glab mr list failed');
+    expect(readRunRecord(f.work)).toMatchObject({ kind: 'record', record: { run: 'run-gl-1' } });
+    expect(keptErr.shim.ghCalls()).toEqual([]);
+
+    // malformed JSON -> record kept (fail closed), 0 gh calls
+    const keptBadJson = runFinish({ rawOutput: { 'mr list': '{not-an-array}' } });
+    expect(keptBadJson.r.status, keptBadJson.r.stdout + keptBadJson.r.stderr).toBe(0);
+    expect(keptBadJson.r.stdout).toContain('RUN_RECORD: kept (glab mr list returned');
+    expect(readRunRecord(f.work)).toMatchObject({ kind: 'record', record: { run: 'run-gl-1' } });
+    expect(keptBadJson.shim.ghCalls()).toEqual([]);
+
+    // Fork-only checkout with empty origin MR list queries forked_from_project and keeps run record when parent MR names another run
+    f.setOriginUrl('https://gitlab.com/me/app.git');
+    const forkFinishKept = runFinish({
+      reposByTarget: {
+        'https://gitlab.com/me/app': {
+          id: 200,
+          path_with_namespace: 'me/app',
+          web_url: 'https://gitlab.com/me/app',
+          forked_from_project: { id: 100, path_with_namespace: 'acme/app', web_url: 'https://gitlab.com/acme/app' },
+        },
+      },
+      mrs: [],
+      mrsByRepo: {
+        'https://gitlab.com/acme/app': [
+          { iid: 92, description: otherBody, source_branch: 'feat', state: 'opened', source_project_id: 200, target_project_id: 100 },
+        ],
+      },
+    });
+    expect(forkFinishKept.r.status, forkFinishKept.r.stdout + forkFinishKept.r.stderr).toBe(0);
+    expect(forkFinishKept.r.stdout).toContain('RUN_RECORD: kept');
+    expect(readRunRecord(f.work)).toMatchObject({ kind: 'record', record: { run: 'run-gl-1' } });
+    expect(forkFinishKept.shim.ghCalls()).toEqual([]);
+    f.setOriginUrl('https://gitlab.com/acme/sub/app.git');
+
+    // MR description names our run -> record removed, 0 gh calls
+    const ownBody = placeRunEntry('Fixes widget.\n', { head: 'a'.repeat(40), run: 'run-gl-1', review_loop: { passes: 1, blocking_found: 0, deferred: 0 } });
+    const matched = runFinish({ mrs: [{ iid: 40, description: ownBody, source_branch: 'feat', state: 'opened' }] });
+    expect(matched.r.status, matched.r.stdout + matched.r.stderr).toBe(0);
+    expect(readRunRecord(f.work).kind).toBe('none');
+    expect(matched.shim.ghCalls()).toEqual([]);
+    expect(matched.shim.glabCalls()).toEqual([['mr', 'list', '--source-branch', 'feat', '--per-page', '100', '--output', 'json']]);
   });
 });
