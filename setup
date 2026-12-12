@@ -1394,9 +1394,9 @@ claude	"*) ;;
       if [ "$(wc -l < "$_RF_SUMMARY" | tr -d ' ')" = "$_rf_before" ]; then
         _rf_fail_dest="$_rf_dest"
         [ -n "$_rf_fail_dest" ] && [ "$_rf_fail_dest" != "-" ] || _rf_fail_dest="${_rf_root:--}"
-        _rf_retry="cd $SOURCE_GSTACK_DIR && ./setup --host $_rf_host"
+        _rf_retry="$(printf 'cd %q && ./setup --host %s' "$SOURCE_GSTACK_DIR" "$_rf_host")"
         if [ -n "$_rf_codex_home" ] && { [ "$_rf_codex_home" != "$HOME/.codex" ] || { [ -n "${CODEX_HOME:-}" ] && [ "$CODEX_HOME" != "$HOME/.codex" ]; }; }; then
-          _rf_retry="cd $SOURCE_GSTACK_DIR && CODEX_HOME=\"$_rf_codex_home\" ./setup --host $_rf_host --global"
+          _rf_retry="$(printf 'cd %q && CODEX_HOME=%q ./setup --host %s --global' "$SOURCE_GSTACK_DIR" "$_rf_codex_home" "$_rf_host")"
         fi
         printf '%s	%s	%s	%s	-	%s	failed	setup exited non-zero before installing; its previous install was left in place. Retry: %s
 ' \
@@ -2098,11 +2098,11 @@ _setup_retry_command() {
   if [ "$host" = codex ] && [ "$scope" = global ] && [ -n "$dest" ] && [ "$dest" != "-" ] && [ "$(basename -- "$dest")" = "skills" ]; then
     codex_home="$(dirname -- "$dest")"
     if [ "$codex_home" != "$HOME/.codex" ] || { [ -n "$caller_codex_home" ] && [ "$caller_codex_home" != "$HOME/.codex" ]; }; then
-      printf 'cd %s && CODEX_HOME="%s" ./setup --host %s --global' "$SOURCE_GSTACK_DIR" "$codex_home" "$host"
+      printf 'cd %q && CODEX_HOME=%q ./setup --host %s --global' "$SOURCE_GSTACK_DIR" "$codex_home" "$host"
       return 0
     fi
   fi
-  printf 'cd %s && ./setup --host %s' "$SOURCE_GSTACK_DIR" "$host"
+  printf 'cd %q && ./setup --host %s' "$SOURCE_GSTACK_DIR" "$host"
 }
 _setup_arm_begin() { _SETUP_ARM="$1	$2	$3"; _SETUP_ARM_ROOT=""; }
 _setup_arm_publish() {
@@ -3030,8 +3030,9 @@ if [ "$INSTALL_CODEX" -eq 1 ] || gstack_render_hosts_has "$SOURCE_GSTACK_DIR" co
 if [ "$NEEDS_AGENTS_GEN" -eq 1 ]; then
   _SHARED_AGENTS_MODEL="$CODEX_GENERATION_MODEL"
   _SHARED_AGENTS_IMPLICIT_ARG="$_CODEX_IMPLICIT_MODEL_ARG"
-  _PRUNE_AGENTS_TARGET="$CODEX_SKILLS"
+  _IS_CUSTOM_CODEX_GLOBAL=0
   if [ "$CODEX_REPO_LOCAL" -eq 0 ] && ! _is_default_codex_root "$CODEX_GSTACK"; then
+    _IS_CUSTOM_CODEX_GLOBAL=1
     _DEFAULT_CODEX_MODEL_OUTPUT="$(cd "$SOURCE_GSTACK_DIR" && bun_cmd run scripts/resolve-codex-generation-model.ts --codex-home "$HOME/.codex")"
     IFS=$'\t' read -r _SHARED_AGENTS_MODEL _SHARED_AGENTS_SOURCE <<< "$_DEFAULT_CODEX_MODEL_OUTPUT"
     if [ -z "$_SHARED_AGENTS_MODEL" ]; then
@@ -3042,7 +3043,6 @@ if [ "$NEEDS_AGENTS_GEN" -eq 1 ]; then
     case "$_SHARED_AGENTS_SOURCE" in
       "default ("*) _SHARED_AGENTS_IMPLICIT_ARG="--implicit-model" ;;
     esac
-    _PRUNE_AGENTS_TARGET=""
   fi
   log "Generating .agents/ skill docs..."
   (
@@ -3050,10 +3050,10 @@ if [ "$NEEDS_AGENTS_GEN" -eq 1 ]; then
     install_runtime_deps
     bun_cmd run gen:skill-docs --host codex --model "$_SHARED_AGENTS_MODEL" ${_SHARED_AGENTS_IMPLICIT_ARG:+"$_SHARED_AGENTS_IMPLICIT_ARG"} ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"}
   )
-  if [ -n "$_PRUNE_AGENTS_TARGET" ]; then
-    _prune_stale_generated "$SOURCE_GSTACK_DIR" "$AGENTS_DIR" "$_PRUNE_AGENTS_TARGET"
-  else
+  if [ "$_IS_CUSTOM_CODEX_GLOBAL" -eq 1 ]; then
     _prune_stale_generated "$SOURCE_GSTACK_DIR" "$AGENTS_DIR"
+  else
+    _prune_stale_generated "$SOURCE_GSTACK_DIR" "$AGENTS_DIR" "$CODEX_SKILLS"
   fi
 fi
 
@@ -4793,8 +4793,13 @@ if [ "$INSTALL_CODEX" -eq 1 ]; then
   # per-install render whose runtime root names this install. Repo-local
   # installs resolve their root at run time and keep the committed render.
   _CODEX_RENDER_ROOT=""
-  if [ "$CODEX_REPO_LOCAL" -eq 0 ] && _render_install codex "$CODEX_GSTACK" && [ -n "$_INSTALL_RENDER" ]; then
-    _CODEX_RENDER_ROOT="$_INSTALL_RENDER"
+  if [ "$CODEX_REPO_LOCAL" -eq 0 ]; then
+    if _render_install codex "$CODEX_GSTACK" && [ -n "$_INSTALL_RENDER" ]; then
+      _CODEX_RENDER_ROOT="$_INSTALL_RENDER"
+    elif ! _is_default_codex_root "$CODEX_GSTACK" && [ "${_SHARED_AGENTS_MODEL:-$CODEX_GENERATION_MODEL}" != "$CODEX_GENERATION_MODEL" ]; then
+      echo "gstack setup failed: cannot activate custom CODEX_HOME ($CODEX_SKILLS) with model $CODEX_GENERATION_MODEL because its per-install render failed and shared .agents/skills targets $_SHARED_AGENTS_MODEL" >&2
+      exit 1
+    fi
   fi
   if [ "$CODEX_RUNTIME_IN_PLACE" -eq 0 ]; then
     if [ "$CODEX_REPO_LOCAL" -eq 1 ] && _sidecar_root_user_owned "$CODEX_GSTACK"; then

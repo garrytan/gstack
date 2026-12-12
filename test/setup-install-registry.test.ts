@@ -7,6 +7,7 @@ import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
+import { canRevokeWrites } from './helpers/fs-caps';
 import { cleanupFixtures, cleanupSeed, makeFixture, makeSource, put, registryRows, ROOT, runSetup, setVersion, tree } from './helpers/install-fixture';
 
 afterEach(cleanupFixtures);
@@ -223,18 +224,20 @@ describe.skipIf(process.platform === 'win32')('install ownership rules', () => {
     expect(runSetup(f, join(src, 'setup'), ['--host', 'codex'], { env: { CODEX_HOME: codexCustom } }).status).toBe(0);
 
     // Mid-install failure (child writes its own summary row via _setup_exit_summary)
-    chmodSync(join(codexCustom, 'skills'), 0o555);
-    let midFail;
-    try {
-      midFail = runSetup(f, join(src, 'setup'), ['--refresh-registered']);
-    } finally {
-      chmodSync(join(codexCustom, 'skills'), 0o755);
+    if (canRevokeWrites()) {
+      chmodSync(join(codexCustom, 'skills'), 0o555);
+      let midFail;
+      try {
+        midFail = runSetup(f, join(src, 'setup'), ['--refresh-registered']);
+      } finally {
+        chmodSync(join(codexCustom, 'skills'), 0o755);
+      }
+      expect(midFail.status).toBe(1);
+      expect(midFail.stdout).toMatch(/codex\s+full\s+global\s+failed.*~\/codex-work\/skills/);
+      expect(midFail.stdout).toContain(`Retry: cd ${realpathSync(src)} && CODEX_HOME=${codexCustom} ./setup --host codex --global`);
     }
-    expect(midFail.status).toBe(1);
-    expect(midFail.stdout).toMatch(/codex\s+full\s+global\s+failed.*~\/codex-work\/skills/);
-    expect(midFail.stdout).toContain(`Retry: cd ${realpathSync(src)} && CODEX_HOME="${codexCustom}" ./setup --host codex --global`);
 
-    // Pre-install failure (parent synthesizes the failed summary row)
+    // Pre-install failure (parent synthesizes the failed summary row; independent of chmod write enforcement)
     chmodSync(join(src, 'browse/dist/browse'), 0o644);
     let preFail;
     try {
@@ -244,7 +247,28 @@ describe.skipIf(process.platform === 'win32')('install ownership rules', () => {
     }
     expect(preFail.status).toBe(1);
     expect(preFail.stdout).toMatch(/codex\s+full\s+global\s+failed.*~\/codex-work\/skills/);
-    expect(preFail.stdout).toContain(`Retry: cd ${realpathSync(src)} && CODEX_HOME="${codexCustom}" ./setup --host codex --global`);
+    expect(preFail.stdout).toContain(`Retry: cd ${realpathSync(src)} && CODEX_HOME=${codexCustom} ./setup --host codex --global`);
+  }, 120_000);
+
+  test('custom CODEX_HOME refuses silent wrong-model activation when per-install render fails and escapes retry paths', () => {
+    const f = makeFixture();
+    const src = makeSource(f, join(f.home, 'gstack dir'), '1.91.12.0');
+    const stateDir = join(f.home, 'state dir');
+    const codexSpace = join(f.home, 'codex $work');
+    put(join(f.home, '.codex/config.toml'), 'model = "gpt-6.3-astra"\n');
+    put(join(codexSpace, 'config.toml'), 'model = "gpt-5.6-sol"\n');
+
+    const r = runSetup(f, join(src, 'setup'), ['--host', 'codex'], {
+      env: { CODEX_HOME: codexSpace, GSTACK_HOME: stateDir },
+    });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('cannot activate custom CODEX_HOME');
+    expect(r.stderr).toContain('gpt-5.6-sol');
+    expect(r.stderr).toMatch(/codex\s+full\s+global\s+failed/);
+    expect(r.stderr).toContain('codex\\ \\$work');
+    expect(r.stderr).toContain('gstack\\ dir');
+    expect(existsSync(join(codexSpace, 'skills/gstack-review'))).toBe(false);
+    expect(registryRows(f, stateDir)).toEqual([]);
   }, 120_000);
 
   test('an uninstalled host is dropped from the registry and an upgrade does not resurrect it', () => {
