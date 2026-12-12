@@ -12,7 +12,7 @@ import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import { VERDICT_BASIS_VERSION, declaredVerify, healthStack, isOfflineEnv, ledgerPath, load, manifestChecks, quickLine, testVerdict, type Outcome } from '../lib/checks';
 import { mergeTestOutcomes } from '../lib/checks-fallback';
-import { parseSummary } from '../lib/pregate/checks/lanes';
+import { parseSummary } from '../lib/pregate/summary';
 import type { CheckResult } from '../lib/pregate/types';
 import { BASE_PREGATE, ROOT, cleanup, commit, makeFixtureRepo, runBin, write, type FixtureRepo } from './helpers/pregate-fixture';
 
