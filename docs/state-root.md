@@ -296,6 +296,10 @@ variable, credentials included). See
   example), uninstall leaves it in place and prints
   `left in place: <path> (selected by <VAR>=<value>)` plus the exact
   `rm -rf -- '<path>'` command to run after you have checked it.
+- If that kept state root lives inside a folder uninstall would delete (such as
+  the current repository's `.gstack/` or `.gstack-worktrees/`), uninstall
+  refuses (exit 2) before removing anything, names the conflicting state root,
+  and advises `--keep-state` or relocating the state root.
 - `--keep-state` never deletes any state. `--force` only skips the prompt.
 
 ## If gstack-paths is missing

@@ -4445,9 +4445,9 @@ Fix: commit and push that checkout's work, or move the checkout out of `<folder>
 
 ### `gstack-uninstall: refusing to delete <folder>: it holds <path>, which this uninstall keeps`
 
-`<folder>` is a gstack install the uninstall would delete, and `<path>` is state this run promised to keep: with `--keep-state`, `~/.gstack`, your state root, or the current repo's `.gstack/` or `.gstack-worktrees/`; without it, a state root selected by `GSTACK_HOME` or a similar variable. The usual cause is running `gstack-uninstall --keep-state` from inside the gstack checkout itself.
+`<folder>` is a folder the uninstall would delete (a gstack install, or the current repo's `.gstack/` or `.gstack-worktrees/`), and `<path>` is state this run promised to keep: with `--keep-state`, `~/.gstack`, your state root, or the current repo's `.gstack/` or `.gstack-worktrees/`; without it, a state root selected by `GSTACK_STATE_ROOT`, `GSTACK_HOME`, `GSTACK_STATE_DIR` or `CLAUDE_PLUGIN_DATA`, in which case the line ends with `(selected by <VAR>)`. The usual causes are running `gstack-uninstall --keep-state` from inside the gstack checkout itself, or a state root relocated inside the repo's `.gstack/` or `.gstack-worktrees/`.
 
-Fix: run `gstack-uninstall` from outside `<folder>` (for example `cd ~ && ~/.claude/skills/gstack/bin/gstack-uninstall --keep-state`), or move `<path>` out of `<folder>` first. [docs/uninstall.md](uninstall.md#option-1-run-the-uninstall-script)
+Fix: re-run with `--keep-state`, run `gstack-uninstall` from outside `<folder>` (for example `cd ~ && ~/.claude/skills/gstack/bin/gstack-uninstall --keep-state`), or move `<path>` out of `<folder>` first. [docs/uninstall.md](uninstall.md#option-1-run-the-uninstall-script)
 
 ---
 

@@ -2191,3 +2191,434 @@ describe('ownership-verified deletion plan, preview parity, local Claude cleanup
   });
 });
 
+describe('relocated state roots nested inside project .gstack/ or .gstack-worktrees/ are never deleted', () => {
+  const CHECKPOINT = path.join(ROOT, 'bin', 'gstack-context-checkpoint');
+  const genBanner = (name: string) =>
+    `---\nname: ${name}\n---\n<!-- AUTO-GENERATED from SKILL.md.tmpl -->\n<!-- Regenerate: bun run gen:skill-docs -->\n# ${name}\n`;
+
+  let tmp: string;
+  let home: string;
+  let proj: string;
+  let install: string;
+  let reviewLink: string;
+  let codexReview: string;
+  let defaultState: string;
+  let gitEnv: Record<string, string>;
+
+  const git = (args: string[], cwd = proj) => {
+    const r = spawnSync(
+      'git',
+      ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', ...args],
+      { cwd, encoding: 'utf-8', timeout: 30_000, env: gitEnv },
+    );
+    expect(r.status, r.stderr).toBe(0);
+    return r.stdout;
+  };
+
+  const makeEnv = (overrides: Record<string, string> = {}): Record<string, string> => ({
+    ...gitEnv,
+    HOME: home,
+    CODEX_HOME: '',
+    GSTACK_DIR: install,
+    GSTACK_SETTINGS_FILE: path.join(home, 'settings.json'),
+    GSTACK_OFFLINE: '1',
+    GSTACK_NO_ANALYTICS: '1',
+    GSTACK_STATE_ROOT: '',
+    GSTACK_HOME: '',
+    GSTACK_STATE_DIR: '',
+    CLAUDE_PLUGIN_DATA: '',
+    CLAUDE_PLUGIN_ROOT: '',
+    ...overrides,
+  });
+
+  const runUninstall = (
+    args: string[],
+    opts: { env?: Record<string, string>; cwd?: string; input?: string } = {},
+  ) =>
+    spawnSync('bash', [UNINSTALL, ...args], {
+      cwd: opts.cwd ?? proj,
+      input: opts.input,
+      encoding: 'utf-8',
+      timeout: 30_000,
+      env: makeEnv(opts.env),
+    });
+
+  const saveAndVerifyCheckpoint = (envOverrides: Record<string, string>, cwd = proj) => {
+    const payload = '# Handoff\n## Active Decisions\n- Keep receipts\n';
+    const save = spawnSync('bash', [CHECKPOINT, 'save', '--title', 'handoff'], {
+      cwd,
+      input: payload,
+      encoding: 'utf-8',
+      timeout: 30_000,
+      env: makeEnv(envOverrides),
+    });
+    expect(save.status, save.stderr).toBe(0);
+    const fileMatch = save.stdout.match(/^FILE=(.+)$/m);
+    expect(fileMatch, save.stdout).not.toBeNull();
+    const filePath = fileMatch![1].trim();
+    expect(fs.existsSync(filePath)).toBe(true);
+    const savedBytes = fs.readFileSync(filePath);
+    expect(savedBytes.toString('utf-8')).toContain('- Keep receipts');
+
+    const restore = spawnSync('bash', [CHECKPOINT, 'restore'], {
+      cwd,
+      encoding: 'utf-8',
+      timeout: 30_000,
+      env: makeEnv(envOverrides),
+    });
+    expect(restore.status, restore.stderr).toBe(0);
+    expect(restore.stdout).toContain('SELECTED_FILE:');
+    expect(restore.stdout).toContain('- Keep receipts');
+    return { filePath, savedBytes };
+  };
+
+  const assertCheckpointIntact = (
+    filePath: string,
+    savedBytes: Buffer,
+    envOverrides: Record<string, string>,
+    cwd = proj,
+  ) => {
+    expect(fs.existsSync(filePath)).toBe(true);
+    expect(fs.readFileSync(filePath).equals(savedBytes)).toBe(true);
+    const restore = spawnSync('bash', [CHECKPOINT, 'restore'], {
+      cwd,
+      encoding: 'utf-8',
+      timeout: 30_000,
+      env: makeEnv(envOverrides),
+    });
+    expect(restore.status, restore.stderr).toBe(0);
+    expect(restore.stdout).toContain('SELECTED_FILE:');
+    expect(restore.stdout).toContain('- Keep receipts');
+    expect(restore.stdout).not.toContain('NO_CHECKPOINTS');
+  };
+
+  const assertNoMutations = () => {
+    expect(fs.lstatSync(reviewLink).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(path.join(install, 'SKILL.md'))).toBe(true);
+    expect(fs.existsSync(path.join(codexReview, 'SKILL.md'))).toBe(true);
+    expect(fs.existsSync(path.join(defaultState, 'config.yaml'))).toBe(true);
+    expect(fs.readFileSync(path.join(proj, '.gstack', 'disposable'), 'utf-8')).toBe('scratch\n');
+  };
+
+  beforeEach(() => {
+    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-uninstall-nested-root-')));
+    home = path.join(tmp, 'home');
+    proj = path.join(tmp, 'proj');
+    fs.writeFileSync(path.join(tmp, 'gitconfig'), '');
+    gitEnv = {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: path.join(tmp, 'gitconfig'),
+      GIT_CONFIG_NOSYSTEM: '1',
+    } as Record<string, string>;
+
+    install = path.join(home, '.claude', 'skills', 'gstack');
+    fs.mkdirSync(path.join(install, 'review'), { recursive: true });
+    fs.writeFileSync(path.join(install, 'SKILL.md'), genBanner('gstack'));
+    fs.writeFileSync(path.join(install, 'review', 'SKILL.md'), genBanner('review'));
+    reviewLink = path.join(home, '.claude', 'skills', 'review');
+    fs.symlinkSync('gstack/review', reviewLink);
+
+    codexReview = path.join(home, '.codex', 'skills', 'gstack-review');
+    fs.mkdirSync(codexReview, { recursive: true });
+    fs.writeFileSync(path.join(codexReview, 'SKILL.md'), genBanner('gstack-review'));
+
+    defaultState = path.join(home, '.gstack');
+    fs.mkdirSync(defaultState, { recursive: true });
+    fs.writeFileSync(path.join(defaultState, 'config.yaml'), 'telemetry: off\n');
+
+    fs.mkdirSync(path.join(proj, '.gstack'), { recursive: true });
+    fs.writeFileSync(path.join(proj, '.gstack', 'disposable'), 'scratch\n');
+    git(['init', '-q', '-b', 'main']);
+    fs.writeFileSync(path.join(proj, 'README.md'), 'project\n');
+    git(['add', 'README.md']);
+    git(['commit', '-q', '-m', 'seed']);
+  });
+
+  afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  for (const mode of ['interactive', '--force'] as const) {
+    test(`nested GSTACK_HOME inside unindexed .gstack/ refuses (exit 2) before any mutation (${mode})`, () => {
+      const nestedRoot = path.join(proj, '.gstack', 'personal');
+      const env = { GSTACK_HOME: nestedRoot };
+      const { filePath, savedBytes } = saveAndVerifyCheckpoint(env);
+
+      const r = mode === '--force'
+        ? runUninstall(['--force'], { env })
+        : runUninstall([], { env, input: 'y\n' });
+
+      expect(r.status, r.stderr).toBe(2);
+      expect(r.stderr).toContain(`refusing to delete ${path.join(proj, '.gstack')}`);
+      expect(r.stderr).toContain(nestedRoot);
+      expect(r.stderr).toContain('GSTACK_HOME');
+      expect(r.stderr).toMatch(/^fix: .*--keep-state.*relocate/m);
+      assertNoMutations();
+      assertCheckpointIntact(filePath, savedBytes, env);
+    });
+
+    test(`nested GSTACK_HOME inside .gstack/ with indexed policy and gitignored state refuses (exit 2) before any mutation (${mode})`, () => {
+      const nestedRoot = path.join(proj, '.gstack', 'personal');
+      fs.writeFileSync(path.join(proj, '.gstack', 'ship-policy.json'), '{"merge":"direct"}\n');
+      fs.writeFileSync(path.join(proj, '.gitignore'), '/.gstack/personal/\n/.gstack/browse.json\n');
+      git(['add', '.gstack/ship-policy.json', '.gitignore']);
+      git(['commit', '-q', '-m', 'add policy and gitignore']);
+      fs.writeFileSync(path.join(proj, '.gstack', 'browse.json'), '{"pid":999999}\n');
+
+      const env = { GSTACK_HOME: nestedRoot };
+      const { filePath, savedBytes } = saveAndVerifyCheckpoint(env);
+
+      const r = mode === '--force'
+        ? runUninstall(['--force'], { env })
+        : runUninstall([], { env, input: 'y\n' });
+
+      expect(r.status, r.stderr).toBe(2);
+      expect(r.stderr).toContain(`refusing to delete ${path.join(proj, '.gstack')}`);
+      expect(r.stderr).toContain(nestedRoot);
+      expect(r.stderr).toContain('GSTACK_HOME');
+      expect(r.stderr).toMatch(/^fix: .*--keep-state.*relocate/m);
+      assertNoMutations();
+      expect(fs.readFileSync(path.join(proj, '.gstack', 'ship-policy.json'), 'utf-8')).toBe('{"merge":"direct"}\n');
+      expect(fs.readFileSync(path.join(proj, '.gstack', 'browse.json'), 'utf-8')).toBe('{"pid":999999}\n');
+      assertCheckpointIntact(filePath, savedBytes, env);
+    });
+  }
+
+  test('GSTACK_HOME equal to project .gstack itself refuses (exit 2) before any mutation', () => {
+    const projectGstack = path.join(proj, '.gstack');
+    const env = { GSTACK_HOME: projectGstack };
+    const { filePath, savedBytes } = saveAndVerifyCheckpoint(env);
+
+    const r = runUninstall(['--force'], { env });
+    expect(r.status, r.stderr).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${projectGstack}`);
+    expect(r.stderr).toContain('GSTACK_HOME');
+    expect(r.stderr).toMatch(/^fix: .*--keep-state.*relocate/m);
+    assertNoMutations();
+    assertCheckpointIntact(filePath, savedBytes, env);
+  });
+
+  test('positive control: external GSTACK_HOME allows ordinary .gstack/ uninstall while preserving checkpoint bytes and restore', () => {
+    const externalRoot = path.join(tmp, 'external-state');
+    const env = { GSTACK_HOME: externalRoot };
+    const { filePath, savedBytes } = saveAndVerifyCheckpoint(env);
+
+    const r = runUninstall([], { env, input: 'y\n' });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toContain(`left in place: ${externalRoot}`);
+    expect(fs.existsSync(path.join(proj, '.gstack'))).toBe(false);
+    expect(fs.existsSync(install)).toBe(false);
+    expect(fs.existsSync(defaultState)).toBe(false);
+    assertCheckpointIntact(filePath, savedBytes, env);
+  });
+
+  test('positive control: external GSTACK_HOME still cleans gitignored browse state while keeping tracked policy and checkpoint', () => {
+    const externalRoot = path.join(tmp, 'external-state-tracked');
+    fs.writeFileSync(path.join(proj, '.gstack', 'ship-policy.json'), '{"merge":"direct"}\n');
+    fs.writeFileSync(path.join(proj, '.gitignore'), '/.gstack/browse.json\n');
+    git(['add', '.gstack/ship-policy.json', '.gitignore']);
+    git(['commit', '-q', '-m', 'track policy']);
+    fs.writeFileSync(path.join(proj, '.gstack', 'browse.json'), '{}\n');
+
+    const env = { GSTACK_HOME: externalRoot };
+    const { filePath, savedBytes } = saveAndVerifyCheckpoint(env);
+
+    const r = runUninstall(['--force'], { env });
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.readFileSync(path.join(proj, '.gstack', 'ship-policy.json'), 'utf-8')).toBe('{"merge":"direct"}\n');
+    expect(fs.existsSync(path.join(proj, '.gstack', 'browse.json'))).toBe(false);
+    expect(fs.existsSync(install)).toBe(false);
+    assertCheckpointIntact(filePath, savedBytes, env);
+  });
+
+  test('positive control: --keep-state with nested GSTACK_HOME removes skills and preserves checkpoint bytes and restore', () => {
+    const nestedRoot = path.join(proj, '.gstack', 'personal');
+    const env = { GSTACK_HOME: nestedRoot };
+    const { filePath, savedBytes } = saveAndVerifyCheckpoint(env);
+
+    const r = runUninstall(['--force', '--keep-state'], { env });
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.existsSync(install)).toBe(false);
+    expect(fs.existsSync(codexReview)).toBe(false);
+    expect(() => fs.lstatSync(reviewLink)).toThrow();
+    expect(fs.existsSync(defaultState)).toBe(true);
+    expect(fs.readFileSync(path.join(proj, '.gstack', 'disposable'), 'utf-8')).toBe('scratch\n');
+    assertCheckpointIntact(filePath, savedBytes, env);
+  });
+
+  for (const [label, makeOverride] of [
+    ['GSTACK_STATE_ROOT', (dir: string) => ({ GSTACK_STATE_ROOT: dir })],
+    ['GSTACK_STATE_DIR', (dir: string) => ({ GSTACK_STATE_DIR: dir })],
+    [
+      'CLAUDE_PLUGIN_DATA',
+      (dir: string) => ({ CLAUDE_PLUGIN_DATA: dir, CLAUDE_PLUGIN_ROOT: '/plugins/gstack' }),
+    ],
+  ] as const) {
+    test(`nested ${label} inside .gstack/ refuses (exit 2) before any mutation`, () => {
+      const nestedRoot = path.join(proj, '.gstack', 'relocated');
+      const env = makeOverride(nestedRoot);
+      const { filePath, savedBytes } = saveAndVerifyCheckpoint(env);
+
+      const r = runUninstall(['--force'], { env });
+      expect(r.status, r.stderr).toBe(2);
+      expect(r.stderr).toContain(`refusing to delete ${path.join(proj, '.gstack')}`);
+      expect(r.stderr).toContain(nestedRoot);
+      expect(r.stderr).toContain(label);
+      expect(r.stderr).toMatch(/^fix: .*--keep-state.*relocate/m);
+      assertNoMutations();
+      assertCheckpointIntact(filePath, savedBytes, env);
+    });
+  }
+
+  test('symlinked parent path (like /var -> /private/var) still catches nested GSTACK_HOME inside .gstack/', () => {
+    const aliasParent = path.join(tmp, 'alias-parent');
+    fs.symlinkSync(tmp, aliasParent);
+    const aliasedNested = path.join(aliasParent, 'proj', '.gstack', 'personal');
+    const env = { GSTACK_HOME: aliasedNested };
+    const { filePath, savedBytes } = saveAndVerifyCheckpoint(env);
+
+    const r = runUninstall(['--force'], { env, cwd: proj });
+    expect(r.status, r.stderr).toBe(2);
+    expect(r.stderr).toContain(aliasedNested);
+    assertNoMutations();
+    assertCheckpointIntact(filePath, savedBytes, env);
+  });
+
+  test('unlinking a symlinked .gstack-worktrees or .gstack pointing to external GSTACK_HOME does not misfire and keeps state', () => {
+    const externalRoot = path.join(tmp, 'external-symlink-target');
+    const env = { GSTACK_HOME: externalRoot };
+    const { filePath, savedBytes } = saveAndVerifyCheckpoint(env);
+
+    fs.rmSync(path.join(proj, '.gstack'), { recursive: true, force: true });
+    fs.symlinkSync(externalRoot, path.join(proj, '.gstack'));
+    fs.symlinkSync(externalRoot, path.join(proj, '.gstack-worktrees'));
+
+    const r = runUninstall(['--force'], { env });
+    expect(r.status, r.stderr).toBe(0);
+    expect(() => fs.lstatSync(path.join(proj, '.gstack'))).toThrow();
+    expect(() => fs.lstatSync(path.join(proj, '.gstack-worktrees'))).toThrow();
+    expect(fs.existsSync(install)).toBe(false);
+    assertCheckpointIntact(filePath, savedBytes, env);
+  });
+
+  test('real .gstack-worktrees/ containing nested GSTACK_HOME refuses (exit 2) even with --force-worktrees', () => {
+    const nestedInWt = path.join(proj, '.gstack-worktrees', 'personal');
+    const env = { GSTACK_HOME: nestedInWt };
+    const { filePath, savedBytes } = saveAndVerifyCheckpoint(env);
+
+    const r = runUninstall(['--force', '--force-worktrees'], { env });
+    expect(r.status, r.stderr).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${path.join(proj, '.gstack-worktrees')}`);
+    expect(r.stderr).toContain(nestedInWt);
+    assertNoMutations();
+    assertCheckpointIntact(filePath, savedBytes, env);
+  });
+
+  test('GSTACK_HOME pointing through a symlink inside .gstack/ refuses (exit 2) so the link is not broken', () => {
+    const externalTarget = path.join(tmp, 'external-backing');
+    fs.mkdirSync(externalTarget, { recursive: true });
+    const nestedLink = path.join(proj, '.gstack', 'personal');
+    fs.symlinkSync(externalTarget, nestedLink);
+
+    const env = { GSTACK_HOME: nestedLink };
+    const { filePath, savedBytes } = saveAndVerifyCheckpoint(env);
+
+    const r = runUninstall(['--force'], { env });
+    expect(r.status, r.stderr).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${path.join(proj, '.gstack')}`);
+    expect(r.stderr).toContain(nestedLink);
+    assertNoMutations();
+    expect(fs.lstatSync(nestedLink).isSymbolicLink()).toBe(true);
+    assertCheckpointIntact(filePath, savedBytes, env);
+  });
+
+  test('nested GSTACK_HOME created while the interactive prompt waits refuses (exit 2) before deleting anything', async () => {
+    const nestedRoot = path.join(proj, '.gstack', 'personal');
+    const env = { GSTACK_HOME: nestedRoot };
+    let saved: { filePath: string; savedBytes: Buffer } | null = null;
+
+    const child = spawn('bash', [UNINSTALL], {
+      cwd: proj,
+      timeout: 30_000,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: makeEnv(env),
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.stdout.on('data', (d) => {
+      stdout += d;
+      if (stdout.includes('Continue? [y/N]') && !child.stdin.writableEnded) {
+        saved = saveAndVerifyCheckpoint(env);
+        child.stdin.end('y\n');
+      }
+    });
+    const status = await new Promise<number | null>((resolve) => child.on('close', resolve));
+    expect(status, stderr).toBe(2);
+    expect(stderr).toContain(`refusing to delete ${path.join(proj, '.gstack')}`);
+    expect(stderr).toContain(nestedRoot);
+    expect(stderr).toContain('nothing was removed');
+    assertNoMutations();
+    expect(saved).not.toBeNull();
+    assertCheckpointIntact(saved!.filePath, saved!.savedBytes, env);
+  });
+
+  test('~/.gstack compatibility symlink pointing to nested GSTACK_HOME inside .gstack/ still refuses (exit 2) before any mutation', () => {
+    const nestedRoot = path.join(proj, '.gstack', 'personal');
+    const env = { GSTACK_HOME: nestedRoot };
+    const { filePath, savedBytes } = saveAndVerifyCheckpoint(env);
+
+    fs.rmSync(defaultState, { recursive: true, force: true });
+    fs.symlinkSync(nestedRoot, defaultState);
+
+    const r = runUninstall(['--force'], { env });
+    expect(r.status, r.stderr).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${path.join(proj, '.gstack')}`);
+    expect(r.stderr).toContain(nestedRoot);
+    expect(r.stderr).toContain('GSTACK_HOME');
+    expect(r.stderr).toMatch(/^fix: .*--keep-state.*relocate/m);
+    expect(fs.lstatSync(defaultState).isSymbolicLink()).toBe(true);
+    expect(fs.lstatSync(reviewLink).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(path.join(install, 'SKILL.md'))).toBe(true);
+    assertCheckpointIntact(filePath, savedBytes, env);
+  });
+
+  test('~/.gstack compatibility symlink pointing to external GSTACK_HOME unlinks ~/.gstack only and keeps external checkpoints', () => {
+    const externalRoot = path.join(tmp, 'external-compat');
+    const env = { GSTACK_HOME: externalRoot };
+    const { filePath, savedBytes } = saveAndVerifyCheckpoint(env);
+
+    fs.rmSync(defaultState, { recursive: true, force: true });
+    fs.symlinkSync(externalRoot, defaultState);
+
+    const r = runUninstall(['--force'], { env });
+    expect(r.status, r.stderr).toBe(0);
+    expect(() => fs.lstatSync(defaultState)).toThrow();
+    expect(fs.existsSync(path.join(proj, '.gstack'))).toBe(false);
+    expect(r.stderr).toContain(`left in place: ${externalRoot}`);
+    assertCheckpointIntact(filePath, savedBytes, env);
+  });
+
+  test('chained symlink GSTACK_HOME -> .gstack/personal where .gstack -> external volume refuses (exit 2) so GSTACK_HOME does not dangle', () => {
+    const volumeState = path.join(tmp, 'volume-state');
+    fs.mkdirSync(path.join(volumeState, 'personal'), { recursive: true });
+    fs.rmSync(path.join(proj, '.gstack'), { recursive: true, force: true });
+    fs.symlinkSync(volumeState, path.join(proj, '.gstack'));
+
+    const homeStateLink = path.join(home, 'state');
+    fs.symlinkSync(path.join(proj, '.gstack', 'personal'), homeStateLink);
+
+    const env = { GSTACK_HOME: homeStateLink };
+    const { filePath, savedBytes } = saveAndVerifyCheckpoint(env);
+
+    const r = runUninstall(['--force'], { env });
+    expect(r.status, r.stderr).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${path.join(proj, '.gstack')}`);
+    expect(r.stderr).toContain(homeStateLink);
+    expect(fs.lstatSync(path.join(proj, '.gstack')).isSymbolicLink()).toBe(true);
+    expect(fs.lstatSync(homeStateLink).isSymbolicLink()).toBe(true);
+    expect(fs.lstatSync(reviewLink).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(path.join(install, 'SKILL.md'))).toBe(true);
+    assertCheckpointIntact(filePath, savedBytes, env);
+  });
+});
+
+

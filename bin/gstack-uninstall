@@ -26,7 +26,9 @@
 # plugin data; chain in bin/gstack-state-root.sh) is left in place and the
 # exact removal command is printed. Uninstall refuses (exit 2) when ~/.gstack
 # resolves to /, $HOME or an ancestor, the gstack checkout, the current git
-# repository, or an ancestor of either.
+# repository, or an ancestor of either, or when any planned deletion target
+# (including the repository's .gstack/ or .gstack-worktrees/) contains a kept
+# state root.
 # Docs: https://github.com/garrytan/gstack/blob/main/docs/state-root.md
 #
 # What gets REMOVED (only provably gstack-managed entries; preview, preflight,
@@ -118,11 +120,36 @@ done
 
 # ─── State-root safety ───────────────────────────────────────
 _real() { (cd -P -- "$1" 2>/dev/null && pwd -P); }
+_path_id() {
+  local _p="$1" _d _b _dr
+  while [ "$_p" != "/" ]; do
+    if [ "${_p%/}" != "$_p" ]; then
+      _p="${_p%/}"
+    elif [ "${_p%/.}" != "$_p" ]; then
+      _p="${_p%/.}"
+      [ -n "$_p" ] || _p="/"
+    else
+      break
+    fi
+  done
+  if [ "$_p" = "." ]; then
+    _dr="$(_real ".")"
+    if [ -n "$_dr" ]; then printf '%s' "$_dr"; else printf '.'; fi
+    return 0
+  fi
+  _d="$(dirname "$_p")"
+  _b="${_p##*/}"
+  _dr="$(_real "$_d")"
+  if [ -n "$_dr" ]; then printf '%s/%s' "${_dr%/}" "$_b"; else printf '%s' "$_p"; fi
+}
 # _is_at_or_above TARGET PATH — TARGET is PATH or an ancestor of it.
 _is_at_or_above() {
-  [ -n "$2" ] || return 1
-  [ "$1" = "$2" ] && return 0
-  case "$2/" in "${1%/}/"*) return 0 ;; esac
+  local _a="$1" _b="$2"
+  [ -n "$_a" ] && [ -n "$_b" ] || return 1
+  while [ "$_a" != "/" ] && [ "${_a%/}" != "$_a" ]; do _a="${_a%/}"; done
+  while [ "$_b" != "/" ] && [ "${_b%/}" != "$_b" ]; do _b="${_b%/}"; done
+  [ "$_a" = "$_b" ] && return 0
+  case "$_b/" in "${_a%/}/"*) return 0 ;; esac
   return 1
 }
 _refuse() {
@@ -148,13 +175,17 @@ if [ "$KEEP_STATE" -eq 0 ] && [ -d "$STATE_DIR" ]; then
 fi
 # The resolved root is left in place when it is not the default root.
 _LEAVE_ROOT=""
-if [ "$KEEP_STATE" -eq 0 ] && [ -e "$RESOLVED_ROOT" ]; then
-  _RESOLVED_REAL="$(_real "$RESOLVED_ROOT")"
-  _DEFAULT_REAL="$(_real "$STATE_DIR")"
-  if [ "$RESOLVED_ROOT" != "$STATE_DIR" ] && { [ -z "$_RESOLVED_REAL" ] || [ "$_RESOLVED_REAL" != "$_DEFAULT_REAL" ]; }; then
-    _LEAVE_ROOT="$RESOLVED_ROOT"
+_refresh_leave_root() {
+  _LEAVE_ROOT=""
+  if [ "$KEEP_STATE" -eq 0 ] && { [ -e "$RESOLVED_ROOT" ] || [ -L "$RESOLVED_ROOT" ]; }; then
+    _RESOLVED_REAL="$(_real "$RESOLVED_ROOT")"
+    _DEFAULT_REAL="$(_real "$STATE_DIR")"
+    if [ "$RESOLVED_ROOT" != "$STATE_DIR" ] && [ "$(_path_id "$RESOLVED_ROOT")" != "$(_path_id "$STATE_DIR")" ] && { [ -L "$STATE_DIR" ] || [ -z "$_RESOLVED_REAL" ] || [ "$_RESOLVED_REAL" != "$_DEFAULT_REAL" ]; }; then
+      _LEAVE_ROOT="$RESOLVED_ROOT"
+    fi
   fi
-fi
+}
+_refresh_leave_root
 # ─── Per-project worktree safety ─────────────────────────────
 # Every checkout on disk under .gstack-worktrees/ (a folder holding a .git),
 # registered or not, including checkouts nested inside another one,
@@ -728,15 +759,6 @@ _PLAN_PRUNE_PARENTS=()
 _PLAN_SKIPPED=()
 _PLAN_SKIPPED_SEEN=()
 
-_path_id() {
-  local _p="$1" _d _b _dr
-  while [ "$_p" != "/" ] && [ "${_p%/}" != "$_p" ]; do _p="${_p%/}"; done
-  _d="$(dirname "$_p")"
-  _b="${_p##*/}"
-  _dr="$(_real "$_d")"
-  if [ -n "$_dr" ]; then printf '%s/%s' "${_dr%/}" "$_b"; else printf '%s' "$_p"; fi
-}
-
 _plan_add() {
   local _kind="$1" _path="$2" _label="$3" _preview="$4" _verify="${5:-none}" _extra="${6:-}" _pid
   _pid="$(_path_id "$_path")"
@@ -1045,6 +1067,129 @@ _reverify_plan_ownership() {
   exit 2
 }
 
+# Collects every state root kept by this run and its canonical physical path
+# plus ancestor path locations, so symlinked deletion targets are never followed
+# while any deletion that would destroy or break a kept state root refuses.
+_KEPT_ROOTS=()
+_KEPT_IS_LEAVE=()
+_KEPT_CHECK_IDX=()
+_KEPT_CHECK_PATH=()
+_KEPT_HIT_IDXS=()
+
+_collect_kept_roots() {
+  local _kept _kreal _cur _next _loc _link_target _qidx _hops _idx=0
+  local -a _raw_keeps=() _queue=() _visited=()
+  _refresh_leave_root
+  _KEPT_ROOTS=()
+  _KEPT_IS_LEAVE=()
+  _KEPT_CHECK_IDX=()
+  _KEPT_CHECK_PATH=()
+  [ -z "$_LEAVE_ROOT" ] || _raw_keeps+=("$_LEAVE_ROOT")
+  if [ "$KEEP_STATE" -eq 1 ]; then
+    _raw_keeps+=("$STATE_DIR")
+    if [ -n "$RESOLVED_ROOT" ] && ! _in_list "$RESOLVED_ROOT" ${_raw_keeps[@]+"${_raw_keeps[@]}"}; then
+      _raw_keeps+=("$RESOLVED_ROOT")
+    fi
+    if [ -n "$_GIT_ROOT" ]; then
+      _in_list "$_GIT_ROOT/.gstack" ${_raw_keeps[@]+"${_raw_keeps[@]}"} || _raw_keeps+=("$_GIT_ROOT/.gstack")
+      _in_list "$_GIT_ROOT/.gstack-worktrees" ${_raw_keeps[@]+"${_raw_keeps[@]}"} || _raw_keeps+=("$_GIT_ROOT/.gstack-worktrees")
+    fi
+  fi
+  for _kept in ${_raw_keeps[@]+"${_raw_keeps[@]}"}; do
+    { [ -e "$_kept" ] || [ -L "$_kept" ]; } || continue
+    _KEPT_ROOTS+=("$_kept")
+    if [ -n "$_LEAVE_ROOT" ] && [ "$_kept" = "$_LEAVE_ROOT" ]; then
+      _KEPT_IS_LEAVE+=(1)
+    else
+      _KEPT_IS_LEAVE+=(0)
+    fi
+    _kreal="$(_real "$_kept")"
+    if [ -n "$_kreal" ]; then
+      _KEPT_CHECK_IDX+=("$_idx")
+      _KEPT_CHECK_PATH+=("$_kreal")
+    fi
+    _cur="$_kept"
+    case "$_cur" in
+      /*) ;;
+      *) _cur="$(pwd -L)/$_cur" ;;
+    esac
+    _queue=("$_cur")
+    _visited=()
+    _qidx=0
+    _hops=0
+    while [ "$_qidx" -lt "${#_queue[@]}" ] && [ "$_hops" -lt 40 ]; do
+      _cur="${_queue[$_qidx]}"
+      _qidx=$(( _qidx + 1 ))
+      while :; do
+        while [ "$_cur" != "/" ]; do
+          if [ "${_cur%/}" != "$_cur" ]; then
+            _cur="${_cur%/}"
+          elif [ "${_cur%/.}" != "$_cur" ]; then
+            _cur="${_cur%/.}"
+            [ -n "$_cur" ] || _cur="/"
+          else
+            break
+          fi
+        done
+        _loc="$(_path_id "$_cur")"
+        if [ -n "$_loc" ]; then
+          if [ "$_loc" != "$_kreal" ] && ! _in_list "$_loc" ${_visited[@]+"${_visited[@]}"}; then
+            _KEPT_CHECK_IDX+=("$_idx")
+            _KEPT_CHECK_PATH+=("$_loc")
+          fi
+          if ! _in_list "$_loc" ${_visited[@]+"${_visited[@]}"}; then
+            _visited+=("$_loc")
+            if [ -L "$_loc" ] && [ "$_hops" -lt 40 ]; then
+              _link_target="$(readlink "$_loc" 2>/dev/null || true)"
+              if [ -n "$_link_target" ]; then
+                case "$_link_target" in
+                  /*) ;;
+                  *) _link_target="$(dirname "$_loc")/$_link_target" ;;
+                esac
+                _queue+=("$_link_target")
+                _hops=$(( _hops + 1 ))
+              fi
+            fi
+          fi
+        fi
+        [ "$_cur" = "/" ] && break
+        _next="$(dirname "$_cur")"
+        [ "$_next" = "$_cur" ] && break
+        _cur="$_next"
+      done
+    done
+    _idx=$(( _idx + 1 ))
+  done
+}
+
+# Sets _KEPT_HIT_IDXS to unique _KEPT_ROOTS indices that deleting $1 would
+# destroy or break, without following $1 when $1 is a symlink being unlinked.
+_target_kept_hits() {
+  local _target="$1" _tcheck _ci=0 _kidx _kpath
+  _KEPT_HIT_IDXS=()
+  [ "${#_KEPT_CHECK_PATH[@]}" -gt 0 ] || return 1
+  if [ -L "$_target" ]; then
+    _tcheck="$(_path_id "$_target")"
+  elif [ -d "$_target" ]; then
+    _tcheck="$(_real "$_target")"
+    [ -n "$_tcheck" ] || _tcheck="$(_path_id "$_target")"
+  else
+    _tcheck="$(_path_id "$_target")"
+  fi
+  [ -n "$_tcheck" ] || return 1
+  while [ "$_ci" -lt "${#_KEPT_CHECK_PATH[@]}" ]; do
+    _kidx="${_KEPT_CHECK_IDX[$_ci]}"
+    _kpath="${_KEPT_CHECK_PATH[$_ci]}"
+    _ci=$(( _ci + 1 ))
+    if _is_at_or_above "$_tcheck" "$_kpath"; then
+      if ! _in_list "$_kidx" ${_KEPT_HIT_IDXS[@]+"${_KEPT_HIT_IDXS[@]}"}; then
+        _KEPT_HIT_IDXS+=("$_kidx")
+      fi
+    fi
+  done
+  [ "${#_KEPT_HIT_IDXS[@]}" -gt 0 ]
+}
+
 # Exits 2, before anything is removed, when any planned deletion target holds
 # state this run keeps (--keep-state, or a state root left in place), contains
 # a git checkout whose work would be lost, or has tracked/staged/uncommitted
@@ -1052,16 +1197,11 @@ _reverify_plan_ownership() {
 # .gstack-worktrees/ are left to _check_project_keep, which honors
 # --force-worktrees. $1, when set, is printed before the fix line.
 _check_deletion_targets() {
-  local _i=0 _kind _target _treal _kept _skip _skip_loc _dotgit _repo _lanes="" _risk _refusals=""
+  local _i=0 _kind _target _treal _kept _kidx _skip _skip_loc _dotgit _repo _lanes="" _risk _refusals=""
   local _parent _parent_real _enc_repo _enc_real _target_in_enc _rel _enc_status _enc_tracked
   local _last_parent="" _last_enc_repo="" _last_enc_real=""
-  local -a _keeps=()
-  [ -z "$_LEAVE_ROOT" ] || _keeps+=("$_LEAVE_ROOT")
-  if [ "$KEEP_STATE" -eq 1 ]; then
-    _keeps+=("$STATE_DIR")
-    [ -z "$RESOLVED_ROOT" ] || _keeps+=("$RESOLVED_ROOT")
-    [ -z "$_GIT_ROOT" ] || _keeps+=("$_GIT_ROOT/.gstack" "$_GIT_ROOT/.gstack-worktrees")
-  fi
+  local _has_kept_refusal=0 _has_other_refusal=0
+  _collect_kept_roots
   if [ -n "$_GIT_ROOT" ] && [ "$KEEP_STATE" -eq 0 ] && [ -d "$_GIT_ROOT/.gstack-worktrees" ] && [ ! -L "$_GIT_ROOT/.gstack-worktrees" ]; then
     _lanes="$(_real "$_GIT_ROOT/.gstack-worktrees")"
   fi
@@ -1071,6 +1211,7 @@ _check_deletion_targets() {
     _i=$(( _i + 1 ))
     [ "$_kind" = "temp_file" ] && continue
     { [ -e "$_target" ] || [ -L "$_target" ]; } || continue
+    _treal=""
     # 1a. Every recursive deletion target (including proj_state and
     # proj_worktrees) must refuse if it contains an entry left in place.
     if [ -d "$_target" ] && [ ! -L "$_target" ]; then
@@ -1079,22 +1220,36 @@ _check_deletion_targets() {
         _skip_loc="$(_path_id "$_skip")"
         [ -n "$_skip_loc" ] && _is_at_or_above "$_treal" "$_skip_loc" || continue
         _refusals="$_refusals""gstack-uninstall: refusing to delete $_target: it contains $_skip, which is left in place"$'\n'
+        _has_other_refusal=1
+      done
+    fi
+    # 1b. Kept-state containment applies to every planned target (including
+    # proj_state and proj_worktrees) without following a symlink target that is
+    # only being unlinked.
+    if _target_kept_hits "$_target"; then
+      for _kidx in "${_KEPT_HIT_IDXS[@]}"; do
+        _kept="${_KEPT_ROOTS[$_kidx]}"
+        if [ "${_KEPT_IS_LEAVE[$_kidx]}" -eq 1 ]; then
+          _refusals="$_refusals""gstack-uninstall: refusing to delete $_target: it holds $_kept, which this uninstall keeps (selected by $RESOLVED_VAR)"$'\n'
+        else
+          _refusals="$_refusals""gstack-uninstall: refusing to delete $_target: it holds $_kept, which this uninstall keeps"$'\n'
+        fi
+        _has_kept_refusal=1
       done
     fi
     case "$_kind" in
       proj_state|proj_worktrees) continue ;;
     esac
-    # 1b. Kept-state containment and nested git repositories.
+    # 1c. Nested git repositories inside non-project deletion targets.
     if [ -d "$_target" ] && [ ! -L "$_target" ]; then
-      for _kept in ${_keeps[@]+"${_keeps[@]}"}; do
-        [ -e "$_kept" ] && _is_at_or_above "$_treal" "$(_real "$_kept")" || continue
-        _refusals="$_refusals""gstack-uninstall: refusing to delete $_target: it holds $_kept, which this uninstall keeps"$'\n'
-      done
       while IFS= read -r -d '' _dotgit; do
         _repo="${_dotgit%/.git}"
         [ -n "$_lanes" ] && _is_at_or_above "$_lanes" "$(_real "$_repo")" && continue
         _risk="$(_repo_risk "$_repo" "$_target")"
-        [ -z "$_risk" ] || _refusals="$_refusals""gstack-uninstall: refusing to delete $_target: $_repo $_risk"$'\n'
+        if [ -n "$_risk" ]; then
+          _refusals="$_refusals""gstack-uninstall: refusing to delete $_target: $_repo $_risk"$'\n'
+          _has_other_refusal=1
+        fi
       done < <(find "$_target" -name .git -prune -print0 2>/dev/null)
     fi
     # 2. Enclosing git repository strictly above $_target: refuse if tracked,
@@ -1116,12 +1271,16 @@ _check_deletion_targets() {
         if [ -n "$_rel" ] && [ "$_rel" != "$_target_in_enc" ]; then
           if ! _enc_status="$(_wt_git "$_enc_repo" status --porcelain --untracked-files=no -- ":(literal)$_rel" 2>/dev/null)"; then
             _refusals="$_refusals""gstack-uninstall: refusing to delete $_target: git cannot read its status in enclosing git repository $_enc_repo"$'\n'
+            _has_other_refusal=1
           elif [ -n "$_enc_status" ]; then
             _refusals="$_refusals""gstack-uninstall: refusing to delete $_target: it has staged or uncommitted changes in enclosing git repository $_enc_repo"$'\n'
+            _has_other_refusal=1
           elif ! _enc_tracked="$(_wt_git "$_enc_repo" ls-files -- ":(literal)$_rel" 2>/dev/null)"; then
             _refusals="$_refusals""gstack-uninstall: refusing to delete $_target: git cannot list tracked files for it in enclosing git repository $_enc_repo"$'\n'
+            _has_other_refusal=1
           elif [ -n "$_enc_tracked" ]; then
             _refusals="$_refusals""gstack-uninstall: refusing to delete $_target: it has git-tracked files in enclosing git repository $_enc_repo"$'\n'
+            _has_other_refusal=1
           fi
         fi
       fi
@@ -1130,7 +1289,13 @@ _check_deletion_targets() {
   [ -n "$_refusals" ] || return 0
   printf '%s' "$_refusals" >&2
   [ -z "${1:-}" ] || echo "$1" >&2
-  echo "fix: commit and push that work or move it out of the folder being deleted, untrack cleanly tracked files with git rm --cached <path> (or remove them by hand), unlock a locked worktree with git worktree unlock <path>, or run gstack-uninstall from outside an install it deletes; then re-run gstack-uninstall" >&2
+  if [ "$_has_kept_refusal" -eq 1 ] && [ "$_has_other_refusal" -eq 0 ]; then
+    echo "fix: re-run with --keep-state, or relocate the state root outside the folder being deleted and re-run gstack-uninstall (docs: $_STATE_DOC)" >&2
+  elif [ "$_has_kept_refusal" -eq 1 ]; then
+    echo "fix: re-run with --keep-state or relocate the state root outside the folder being deleted; also commit and push unsaved work or move it out of the folder being deleted, untrack cleanly tracked files with git rm --cached <path> (or remove them by hand), unlock a locked worktree with git worktree unlock <path>, or run gstack-uninstall from outside an install it deletes; then re-run gstack-uninstall (docs: $_STATE_DOC)" >&2
+  else
+    echo "fix: commit and push that work or move it out of the folder being deleted, untrack cleanly tracked files with git rm --cached <path> (or remove them by hand), unlock a locked worktree with git worktree unlock <path>, or run gstack-uninstall from outside an install it deletes; then re-run gstack-uninstall" >&2
+  fi
   exit 2
 }
 
@@ -1177,7 +1342,7 @@ if [ "$FORCE" -eq 0 ]; then
   esac
   _check_project_keep "nothing was removed: a checkout changed while the prompt waited"
   _reverify_plan_ownership "nothing was removed: a planned entry changed while the prompt waited"
-  _check_deletion_targets "nothing was removed: a checkout changed while the prompt waited"
+  _check_deletion_targets "nothing was removed: a checkout or kept state root changed while the prompt waited"
 fi
 
 REMOVED=()
@@ -1310,11 +1475,32 @@ fi
 # --keep-state keeps project folders. Otherwise a folder holding git-tracked
 # files loses only what git ignores; dirty worktrees were refused above unless
 # --force-worktrees was given.
+_guard_project_kept() {
+  local _dir="$1" _kidx
+  _collect_kept_roots
+  if _target_kept_hits "$_dir"; then
+    _kidx="${_KEPT_HIT_IDXS[0]}"
+    echo "kept $_dir: it holds ${_KEPT_ROOTS[$_kidx]}, which this uninstall keeps" >&2
+    return 0
+  fi
+  return 1
+}
+
 _remove_project_dir() {
   local _dir="$_GIT_ROOT/$1" _tracked
-  [ -d "$_dir" ] || return 0
+  { [ -d "$_dir" ] || [ -L "$_dir" ]; } || return 0
+  _guard_project_kept "$_dir" && return 0
   if ! _tracked="$(git -C "$_GIT_ROOT" ls-files -- "$1" 2>/dev/null)"; then
     echo "kept $_dir/: git could not list its tracked files" >&2
+    return 0
+  fi
+  if [ -L "$_dir" ]; then
+    if [ -z "$_tracked" ]; then
+      rm -f -- "$_dir"
+      REMOVED+=("$_dir (link only)")
+    else
+      echo "kept git-tracked files in $_dir/ (and any untracked file git does not ignore)" >&2
+    fi
     return 0
   fi
   if [ -z "$_tracked" ]; then
@@ -1366,9 +1552,11 @@ while [ "$_i" -lt "${#_PLAN_PATH[@]}" ]; do
       ;;
     proj_worktrees)
       if [ -L "$_GIT_ROOT/.gstack-worktrees" ]; then
+        _guard_project_kept "$_GIT_ROOT/.gstack-worktrees" && continue
         rm -f -- "$_GIT_ROOT/.gstack-worktrees"
         REMOVED+=("$_GIT_ROOT/.gstack-worktrees (link only)")
       elif [ -d "$_GIT_ROOT/.gstack-worktrees" ]; then
+        _guard_project_kept "$_GIT_ROOT/.gstack-worktrees" && continue
         _WTS=()
         _WT_REALS=()
         while IFS= read -r -d '' _WT; do
@@ -1386,9 +1574,15 @@ while [ "$_i" -lt "${#_PLAN_PATH[@]}" ]; do
       fi
       ;;
     state_dir)
-      [ -d "$STATE_DIR" ] || continue
-      rm -rf "$STATE_DIR"
-      REMOVED+=("$STATE_DIR")
+      if [ -L "$STATE_DIR" ]; then
+        rm -f -- "$STATE_DIR"
+        REMOVED+=("$STATE_DIR")
+      elif [ -d "$STATE_DIR" ]; then
+        rm -rf "$STATE_DIR"
+        REMOVED+=("$STATE_DIR")
+      else
+        continue
+      fi
       ;;
   esac
 done
