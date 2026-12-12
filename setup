@@ -1276,9 +1276,9 @@ if [ "$REFRESH_REGISTERED" -eq 1 ] && [ -z "${GSTACK_SETUP_REFRESH_CHILD:-}" ]; 
     case "$1" in openclaw|hermes) return 0 ;; esac
     case "
 $_RF_TARGETS" in *"
-$1	$2	$3
+$1	$2	$3	$4
 "*) return 0 ;; esac
-    _RF_TARGETS="$_RF_TARGETS$1	$2	$3
+    _RF_TARGETS="$_RF_TARGETS$1	$2	$3	$4
 "
   }
   while IFS='	' read -r _rf_host _rf_scope _rf_project _rf_dest _rf_root _rf_src _rf_ver _rf_rest; do
@@ -1296,7 +1296,7 @@ $1	$2	$3
            continue ;;
       esac
     fi
-    _rf_add "$_rf_host" "$_rf_scope" "$_rf_root"
+    _rf_add "$_rf_host" "$_rf_scope" "$_rf_dest" "$_rf_root"
   done <<EOF
 $(gstack_install_registry_rows)
 EOF
@@ -1308,7 +1308,7 @@ EOF
       _rf_src="$(_gstack_install_source "$_rf_root")"
       [ -n "$_rf_src" ] || continue
       if [ "$_rf_src" = "$SOURCE_GSTACK_DIR" ]; then
-        _rf_add "$_rf_host" "$_rf_scope" "$_rf_root"
+        _rf_add "$_rf_host" "$_rf_scope" "$_rf_dest" "$_rf_root"
       elif [ "$_rf_scope" = global ]; then
         _RF_SKIPPED="$_RF_SKIPPED$_rf_host	$_rf_scope	$_rf_src	$_rf_dest	-	$(cat "$_rf_src/VERSION" 2>/dev/null || echo -)	skipped	pre-registry install owned by another checkout; choose: refresh it there (cd $_rf_src && ./setup --host $_rf_host) or move it to this checkout (./setup --host $_rf_host --global)
 "
@@ -1320,7 +1320,7 @@ EOF
 $_RF_TARGETS" in
     *"
 $HOST	"*) ;;
-    *) if [ "$HOST_FLAG_SET" -eq 1 ] || [ -z "$_RF_TARGETS" ]; then _rf_add "$HOST" global -; fi ;;
+    *) if [ "$HOST_FLAG_SET" -eq 1 ] || [ -z "$_RF_TARGETS" ]; then _rf_add "$HOST" global - -; fi ;;
   esac
   # Validate Claude-only flags before persisting any config so a refused run changes nothing.
   if [ "$LOADOUT_SET" -eq 1 ]; then
@@ -1349,7 +1349,7 @@ claude	"*) ;;
   printf '%s' "$_RF_SKIPPED" > "$_RF_SUMMARY"
   _RF_FAILED=0
   log "Refreshing registered gstack installs from source: $SOURCE_GSTACK_DIR (v$SETUP_VERSION)"
-  while IFS='	' read -r _rf_host _rf_scope _rf_root; do
+  while IFS='	' read -r _rf_host _rf_scope _rf_dest _rf_root; do
     [ -n "$_rf_host" ] || continue
     _rf_setup="$SOURCE_GSTACK_DIR/setup"
     for _rf_try in "$_rf_root" "$(dirname "$(dirname "$(dirname "$_rf_root")")")/.claude/skills/gstack"; do
@@ -1362,15 +1362,44 @@ claude	"*) ;;
     if [ "$PACK_SET" -eq 1 ]; then _rf_args+=(--pack "$PACK_ARG"); fi
     if [ "$INCLUDE_SET" -eq 1 ]; then _rf_args+=(--include "$INCLUDE_ARG"); fi
     if [ "$QUIET" -eq 1 ]; then _rf_args+=(-q); fi
+    _rf_codex_dest=""
+    _rf_codex_home=""
+    if [ "$_rf_host" = codex ] && [ "$_rf_scope" = global ] && [ -n "$_rf_dest" ] && [ "$_rf_dest" != "-" ]; then
+      _rf_codex_dest="$_rf_dest"
+      if [ "$(basename -- "$_rf_dest")" = "skills" ]; then
+        _rf_codex_home="$(dirname -- "$_rf_dest")"
+      fi
+    fi
     log ""
-    log "── $_rf_host ($_rf_scope) ← $_rf_setup"
+    if [ -n "$_rf_codex_dest" ]; then
+      log "── $_rf_host ($_rf_scope: $_rf_codex_dest) ← $_rf_setup"
+    else
+      log "── $_rf_host ($_rf_scope) ← $_rf_setup"
+    fi
     _rf_before="$(wc -l < "$_RF_SUMMARY" | tr -d ' ')"
-    if ! ( unset GSTACK_SKILL_PACKS GSTACK_SKILL_INCLUDES; GSTACK_SETUP_REFRESH_CHILD=1 GSTACK_SETUP_SUMMARY_FILE="$_RF_SUMMARY" bash "$_rf_setup" "${_rf_args[@]}" </dev/null ); then
+    if ! (
+      unset GSTACK_SKILL_PACKS GSTACK_SKILL_INCLUDES GSTACK_SETUP_CODEX_SKILLS
+      if [ -n "$_rf_codex_dest" ]; then
+        if [ -n "$_rf_codex_home" ]; then
+          export CODEX_HOME="$_rf_codex_home"
+        else
+          unset CODEX_HOME
+        fi
+        export GSTACK_SETUP_CODEX_SKILLS="$_rf_codex_dest"
+      fi
+      GSTACK_SETUP_REFRESH_CHILD=1 GSTACK_SETUP_SUMMARY_FILE="$_RF_SUMMARY" bash "$_rf_setup" "${_rf_args[@]}" </dev/null
+    ); then
       _RF_FAILED=1
       if [ "$(wc -l < "$_RF_SUMMARY" | tr -d ' ')" = "$_rf_before" ]; then
-        printf '%s	%s	%s	%s	-	%s	failed	setup exited non-zero before installing; its previous install was left in place. Retry: cd %s && ./setup --host %s
+        _rf_fail_dest="$_rf_dest"
+        [ -n "$_rf_fail_dest" ] && [ "$_rf_fail_dest" != "-" ] || _rf_fail_dest="${_rf_root:--}"
+        _rf_retry="cd $SOURCE_GSTACK_DIR && ./setup --host $_rf_host"
+        if [ -n "$_rf_codex_home" ] && [ "$_rf_codex_home" != "$HOME/.codex" ]; then
+          _rf_retry="cd $SOURCE_GSTACK_DIR && CODEX_HOME=\"$_rf_codex_home\" ./setup --host $_rf_host --global"
+        fi
+        printf '%s	%s	%s	%s	-	%s	failed	setup exited non-zero before installing; its previous install was left in place. Retry: %s
 ' \
-          "$_rf_host" "$_rf_scope" "$SOURCE_GSTACK_DIR" "${_rf_root:--}" "$SETUP_VERSION" "$SOURCE_GSTACK_DIR" "$_rf_host" >> "$_RF_SUMMARY"
+          "$_rf_host" "$_rf_scope" "$SOURCE_GSTACK_DIR" "$_rf_fail_dest" "$SETUP_VERSION" "$_rf_retry" >> "$_RF_SUMMARY"
       fi
     fi
   done <<EOF
@@ -1400,8 +1429,12 @@ EOF
 fi
 INSTALL_SKILLS_DIR="$(dirname "$INSTALL_GSTACK_DIR")"
 BROWSE_BIN="$SOURCE_GSTACK_DIR/browse/dist/browse"
-CODEX_SKILLS="${CODEX_HOME:-$HOME/.codex}/skills"
-CODEX_GSTACK="$CODEX_SKILLS/gstack"
+if [ -n "${GSTACK_SETUP_REFRESH_CHILD:-}" ] && [ -n "${GSTACK_SETUP_CODEX_SKILLS:-}" ]; then
+  CODEX_SKILLS="$GSTACK_SETUP_CODEX_SKILLS"
+else
+  CODEX_SKILLS="${CODEX_HOME:-$HOME/.codex}/skills"
+fi
+CODEX_GSTACK="${CODEX_SKILLS%/}/gstack"
 FACTORY_SKILLS="$HOME/.factory/skills"
 FACTORY_GSTACK="$FACTORY_SKILLS/gstack"
 OPENCODE_SKILLS="$HOME/.config/opencode/skills"
