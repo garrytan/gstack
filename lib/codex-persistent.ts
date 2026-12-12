@@ -83,13 +83,31 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function dateDirsLast30Days(nowMs: number): string[] {
-  const seen = new Set<string>();
+const UUID_V7_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const MIN_UUID_V7_MS = Date.UTC(2020, 0, 1);
+const MAX_UUID_V7_MS = Date.UTC(2100, 0, 1);
+
+function addDateDirsForMs(seen: Set<string>, ms: number): void {
   const pad2 = (n: number) => String(n).padStart(2, '0');
+  const dt = new Date(ms);
+  seen.add(path.join(String(dt.getUTCFullYear()), pad2(dt.getUTCMonth() + 1), pad2(dt.getUTCDate())));
+  seen.add(path.join(String(dt.getFullYear()), pad2(dt.getMonth() + 1), pad2(dt.getDate())));
+}
+
+function candidateRolloutDateDirs(threadId: string, nowMs: number): string[] {
+  const seen = new Set<string>();
+  const dayMs = 24 * 60 * 60 * 1000;
+  if (UUID_V7_RE.test(threadId)) {
+    const hex = threadId.replace(/-/g, '').slice(0, 12);
+    const createdMs = Number(BigInt(`0x${hex}`));
+    if (Number.isFinite(createdMs) && createdMs >= MIN_UUID_V7_MS && createdMs <= MAX_UUID_V7_MS) {
+      addDateDirsForMs(seen, createdMs);
+      addDateDirsForMs(seen, createdMs - dayMs);
+      addDateDirsForMs(seen, createdMs + dayMs);
+    }
+  }
   for (let d = 0; d <= ROLLOUT_LOOKBACK_DAYS; d++) {
-    const dt = new Date(nowMs - d * 24 * 60 * 60 * 1000);
-    seen.add(path.join(String(dt.getUTCFullYear()), pad2(dt.getUTCMonth() + 1), pad2(dt.getUTCDate())));
-    seen.add(path.join(String(dt.getFullYear()), pad2(dt.getMonth() + 1), pad2(dt.getDate())));
+    addDateDirsForMs(seen, nowMs - d * dayMs);
   }
   return [...seen];
 }
@@ -104,7 +122,7 @@ function locateUniqueRollout(codexHome: string, threadId: string, nowMs: number)
   const suffixRe = new RegExp(`-${escapeRegExp(threadId)}(?:_[^/\\\\]+)?\\.jsonl$`);
   const matches = new Set<string>();
 
-  for (const relDay of dateDirsLast30Days(nowMs)) {
+  for (const relDay of candidateRolloutDateDirs(threadId, nowMs)) {
     const dayDir = path.join(sessionsRoot, relDay);
     let entries: fs.Dirent[];
     try {

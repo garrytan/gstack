@@ -419,12 +419,13 @@ green tests on routine edits, ports, or reviews. gstack therefore does not
 proactively prompt users to enable Persistent mode on standard skills, and applies
 two safety guards instead:
 
-- **Unattended worker effort pin:** `gstack-crew` Codex workers always pass an
-  explicit fixed `-c model_reasoning_effort="high"` (or a validated non-persistent
-  effort) and reject `persistent`, so unattended runs never silently inherit
-  `model_reasoning_effort = "persistent"` from `~/.codex/config.toml`. Codex host
-  test runners also default to `high` and refuse `persistent` unless explicitly
-  opted in via `GSTACK_CODEX_ALLOW_PERSISTENT=1`.
+- **Unattended worker effort pin:** `gstack-crew` Codex workers always pass
+  `-c model_reasoning_effort="high"` (replacing any inherited effort in
+  `~/.codex/config.toml`) and reject `persistent`, so unattended runs never
+  silently inherit `model_reasoning_effort = "persistent"`. Codex host test
+  runners default to `high`, accept validated non-`persistent` caller overrides,
+  and refuse `persistent` unless explicitly opted in via
+  `GSTACK_CODEX_ALLOW_PERSISTENT=1`.
 - **Interactive session safety notice (`persistent_guard`):** When an interactive
   Codex session (`>=0.177.3`) is actively running `gpt-6.3-astra` with
   `effort: "persistent"` in its rollout `turn_context`, `bin/gstack-skill-start`

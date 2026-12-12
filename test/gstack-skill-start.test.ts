@@ -2117,22 +2117,24 @@ describe('fork-diet fast-path parity and execve budget', () => {
         const traced = spawnSync('strace', ['-f', '-s', '256', '-e', 'trace=execve', loader, 'start', '--skill', 'review'], {
           cwd: ROOT, env: codexHighEnv, encoding: 'utf-8', timeout: 30_000,
         });
-        if (!(traced.status !== 0 && /Operation not permitted|ptrace/i.test(traced.stderr))) {
-          expect(traced.status).toBe(0);
-          expect(traced.stdout).not.toContain('codex-persistent-guard');
-          const okExecs = traced.stderr.split('\n').filter((l) => l.includes('execve(') && l.endsWith(' = 0'));
-          expect(okExecs.length).toBeLessThanOrEqual(40);
-          expect(okExecs.some((l) => l.includes('/find"'))).toBe(false);
-          expect(okExecs.filter((l) => l.includes('gstack-codex-persistent-check')).length).toBe(1);
-        }
-
-        // Already-claimed thread runs zero persistent-check subprocesses.
         const claimedTrace = spawnSync('strace', ['-f', '-s', '256', '-e', 'trace=execve', loader, 'start', '--skill', 'review'], {
           cwd: ROOT, env: { ...baseEnv, PATH: directBunPath }, encoding: 'utf-8', timeout: 30_000,
         });
-        if (!(claimedTrace.status !== 0 && /Operation not permitted|ptrace/i.test(claimedTrace.stderr))) {
+        if (
+          !(traced.status !== 0 && /Operation not permitted|ptrace/i.test(traced.stderr))
+          && !(claimedTrace.status !== 0 && /Operation not permitted|ptrace/i.test(claimedTrace.stderr))
+        ) {
+          expect(traced.status).toBe(0);
+          expect(traced.stdout).not.toContain('codex-persistent-guard');
           expect(claimedTrace.status).toBe(0);
           expect(claimedTrace.stderr).not.toContain('gstack-codex-persistent-check');
+          const okExecs = traced.stderr.split('\n').filter((l) => l.includes('execve(') && l.endsWith(' = 0'));
+          const claimedOkExecs = claimedTrace.stderr.split('\n').filter((l) => l.includes('execve(') && l.endsWith(' = 0'));
+          // Unclaimed Codex check adds at most 1 execve (the isolated Bun check) over the claimed Codex baseline,
+          // independent of runner process-tree depth walked by gstack-session-kind.
+          expect(okExecs.length - claimedOkExecs.length).toBeLessThanOrEqual(1);
+          expect(okExecs.some((l) => l.includes('/find"'))).toBe(false);
+          expect(okExecs.filter((l) => l.includes('gstack-codex-persistent-check')).length).toBe(1);
         }
       }
     } finally {

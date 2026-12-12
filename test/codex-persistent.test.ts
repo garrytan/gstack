@@ -457,4 +457,24 @@ describe('rollout-authoritative Persistent detection on verified 0.177.3 capture
     expect(bad.stderr).toContain("persistent_guard 'maybe' not recognized");
     expect(cfg('get', 'persistent_guard').stdout.trim()).toBe('off');
   });
+
+  test('resumed UUIDv7 thread created 31 days ago is located in O(1) and emits warning on fresh Persistent turn', () => {
+    const tmp = mkTemp('codex-persist-resumed31-');
+    const codexHome = path.join(tmp, 'codex');
+    const stateRoot = path.join(tmp, 'state');
+    const createdMs = NOW - 31 * 24 * 60 * 60 * 1000;
+    const msHex = BigInt(createdMs).toString(16).padStart(12, '0');
+    const oldUuidV7 = `${msHex.slice(0, 8)}-${msHex.slice(8, 12)}-7abc-8def-0123456789ab`;
+    const fx = readFixture('tui-persistent.jsonl');
+    const rewritten = fx.raw.replaceAll(fx.threadId, oldUuidV7);
+    seedRollout(codexHome, createdMs, `rollout-2026-11-11T17-41-26-${oldUuidV7}.jsonl`, rewritten);
+
+    const env = cleanEnv({ HOME: tmp, CODEX_HOME: codexHome, GSTACK_HOME: stateRoot, CODEX_THREAD_ID: oldUuidV7 });
+    expect(checkCodexPersistentGuard({ env, nowMs: NOW, skill: 'ship', codexSystemConfig: null })).toEqual({
+      status: 'acquired',
+      reason: 'acquired',
+      className: 'deploy-safety',
+    });
+  });
+
 });
