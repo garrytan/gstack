@@ -32,6 +32,12 @@ export interface DeviceProfile {
   landscape: boolean;
 }
 
+/** View-keyed snapshot baseline for `snapshot -D`; null represents absence, distinct from empty text "". */
+export interface SnapshotBaseline {
+  viewKey: string;
+  text: string;
+}
+
 export class TabSession {
   readonly page: Page;
 
@@ -39,8 +45,8 @@ export class TabSession {
   private refMap: Map<string, RefEntry> = new Map();
 
   // ─── Snapshot Diffing ─────────────────────────────────────
-  // NOT cleared on navigation — it's a text baseline for diffing
-  private lastSnapshot: string | null = null;
+  // NOT cleared on navigation — it's a view-keyed text baseline for diffing
+  private lastSnapshot: SnapshotBaseline | null = null;
 
   // ─── Frame context ─────────────────────────────────────────
   private activeFrame: Frame | null = null;
@@ -139,11 +145,11 @@ export class TabSession {
   }
 
   // ─── Snapshot Diffing ─────────────────────────────────────
-  setLastSnapshot(text: string | null) {
-    this.lastSnapshot = text;
+  setLastSnapshot(snapshot: SnapshotBaseline | null) {
+    this.lastSnapshot = snapshot;
   }
 
-  getLastSnapshot(): string | null {
+  getLastSnapshot(): SnapshotBaseline | null {
     return this.lastSnapshot;
   }
 

@@ -264,6 +264,70 @@ export function parseLine(line: string): ParsedNode | null {
   };
 }
 
+export interface SnapshotViewDescriptor {
+  interactive: boolean;
+  compact: boolean;
+  depth: number | null;
+  selector: string | null;
+  cursorInteractive: boolean;
+  frame: string;
+}
+
+function resolveFrameViewKey(session: TabSession, page: Page): string {
+  const frame = session.getFrame();
+  if (!frame) return 'main';
+  const name = typeof frame.name === 'function' ? frame.name() : '';
+  let frameIndex = -1;
+  if (typeof (page as any).frames === 'function') {
+    try {
+      frameIndex = page.frames().indexOf(frame);
+    } catch {
+      frameIndex = -1;
+    }
+  }
+  if (name && frameIndex >= 0) return `frame:${name}#${frameIndex}`;
+  if (frameIndex >= 0) return `frame:#${frameIndex}`;
+  if (name) return `frame:${name}`;
+  const url = typeof frame.url === 'function' ? frame.url() : 'unknown';
+  return `frame:${url}`;
+}
+
+export function buildSnapshotViewKey(opts: SnapshotOptions, frameKey = 'main'): string {
+  const interactive = Boolean(opts.interactive);
+  const compact = Boolean(opts.compact);
+  // -i auto-enables cursor scan (-C), so -i and -i -C share one view key
+  const cursorInteractive = Boolean(opts.cursorInteractive || opts.interactive);
+  const desc: SnapshotViewDescriptor = {
+    interactive,
+    compact,
+    depth: opts.depth ?? null,
+    selector: opts.selector ?? null,
+    cursorInteractive,
+    frame: frameKey,
+  };
+  return JSON.stringify(desc);
+}
+
+export function formatSnapshotView(viewKey: string): string {
+  try {
+    const desc = JSON.parse(viewKey) as Partial<SnapshotViewDescriptor>;
+    const flags: string[] = [];
+    if (desc.interactive) flags.push('-i');
+    if (desc.compact) flags.push('-c');
+    if (desc.depth !== null && desc.depth !== undefined) flags.push(`-d ${desc.depth}`);
+    if (desc.selector !== null && desc.selector !== undefined) flags.push(`-s ${JSON.stringify(desc.selector)}`);
+    if (desc.cursorInteractive && !desc.interactive) flags.push('-C');
+    const base = flags.length > 0 ? `snapshot ${flags.join(' ')}` : 'snapshot (full)';
+    if (desc.frame && desc.frame !== 'main') {
+      const safeFrame = desc.frame.replace(/[\x00-\x1f\x7f]/g, '');
+      return `${base} [${safeFrame}]`;
+    }
+    return base;
+  } catch {
+    return viewKey || 'unknown view';
+  }
+}
+
 /**
  * Take an accessibility snapshot and build the ref map.
  */
@@ -277,6 +341,8 @@ export async function handleSnapshot(
   // Frame-aware target for accessibility tree
   const target = session.getActiveFrameOrPage();
   const inFrame = session.getFrame() !== null;
+  const frameKey = resolveFrameViewKey(session, page);
+  const viewKey = buildSnapshotViewKey(opts, frameKey);
 
   // Get accessibility tree via ariaSnapshot
   let rootLocator: Locator;
@@ -289,16 +355,15 @@ export async function handleSnapshot(
   }
 
   const ariaText = await rootLocator.ariaSnapshot();
-  if (!ariaText || ariaText.trim().length === 0) {
-    session.setRefMap(new Map());
-    const emptyMsg = '(no accessible elements found)';
-    return securityOpts?.splitForScoped ? wrapUntrustedPageContent(emptyMsg, 'snapshot') : emptyMsg;
-  }
-
-  // Parse the ariaSnapshot output
-  const lines = ariaText.split('\n');
   const refMap = new Map<string, RefEntry>();
   const output: string[] = [];
+  let emptyLabel: string | null = null;
+
+  if (!ariaText || ariaText.trim().length === 0) {
+    emptyLabel = '(no accessible elements found)';
+  } else {
+  // Parse the ariaSnapshot output
+  const lines = ariaText.split('\n');
   let refCounter = 1;
 
   // Track role+name occurrences for nth() disambiguation
@@ -481,15 +546,16 @@ export async function handleSnapshot(
     }
   }
 
+  if (output.length === 0) {
+    emptyLabel = '(no interactive elements found)';
+  }
+  }
+
   // Store ref map on BrowserManager
   session.setRefMap(refMap);
 
-  if (output.length === 0) {
-    const emptyMsg = '(no interactive elements found)';
-    return securityOpts?.splitForScoped ? wrapUntrustedPageContent(emptyMsg, 'snapshot') : emptyMsg;
-  }
-
   const snapshotText = output.join('\n');
+  const displayText = emptyLabel ?? snapshotText;
 
   // `-o` only means something to the two modes that PRODUCE an image. Passed
   // alone it used to be silently ignored: exit 0, no file, no explanation —
@@ -500,12 +566,12 @@ export async function handleSnapshot(
   const outputIgnoredWarning = (opts.outputPath && !opts.annotate && !opts.heatmap)
     ? `[warning] -o/--output was ignored: it names the output file for an annotated (-a/--annotate) or heatmap (-H/--heatmap) screenshot. For a plain screenshot use: browse screenshot ${opts.outputPath}`
     : '';
-  if (outputIgnoredWarning) {
+  if (outputIgnoredWarning && emptyLabel === null) {
     output.push(outputIgnoredWarning);
   }
 
   // ─── Annotated screenshot (-a) ────────────────────────────
-  if (opts.annotate) {
+  if (opts.annotate && emptyLabel === null) {
     const screenshotPath = opts.outputPath || `${TEMP_DIR}/browse-annotated.png`;
     // Validate output path — resolve symlinks to prevent symlink traversal attacks
     {
@@ -636,7 +702,7 @@ export async function handleSnapshot(
   }
 
   // ─── Heatmap mode (-H) ──────────────────────────────────────
-  if (opts.heatmap) {
+  if (opts.heatmap && emptyLabel === null) {
     const heatmapPath = opts.outputPath || `${TEMP_DIR}/browse-heatmap.png`;
     // Validate output path
     {
@@ -758,16 +824,29 @@ export async function handleSnapshot(
   // ─── Diff mode (-D) ───────────────────────────────────────
   if (opts.diff) {
     const lastSnapshot = session.getLastSnapshot();
-    if (!lastSnapshot) {
-      session.setLastSnapshot(snapshotText);
+    if (lastSnapshot === null) {
+      session.setLastSnapshot({ viewKey, text: snapshotText });
       const baseline = stripLoneSurrogates(
-        snapshotText + '\n\n(no previous snapshot to diff against — this snapshot stored as baseline)'
+        displayText + '\n\n(no previous snapshot to diff against — this snapshot stored as baseline)'
           + (outputIgnoredWarning ? '\n' + outputIgnoredWarning : ''),
       );
       return securityOpts?.splitForScoped ? wrapUntrustedPageContent(baseline, 'snapshot') : baseline;
     }
 
-    const changes = Diff.diffLines(lastSnapshot, snapshotText);
+    if (lastSnapshot.viewKey !== viewKey) {
+      const prevView = formatSnapshotView(lastSnapshot.viewKey);
+      const currView = formatSnapshotView(viewKey);
+      session.setLastSnapshot({ viewKey, text: snapshotText });
+      const mismatch = stripLoneSurrogates(
+        displayText
+          + `\n\n(snapshot view mismatch: previous baseline used ${prevView}, current used ${currView}`
+          + ' — cannot diff across different views; current snapshot stored as new baseline)'
+          + (outputIgnoredWarning ? '\n' + outputIgnoredWarning : ''),
+      );
+      return securityOpts?.splitForScoped ? wrapUntrustedPageContent(mismatch, 'snapshot') : mismatch;
+    }
+
+    const changes = Diff.diffLines(lastSnapshot.text, snapshotText);
     const diffOutput: string[] = ['--- previous snapshot', '+++ current snapshot', ''];
 
     for (const part of changes) {
@@ -778,14 +857,21 @@ export async function handleSnapshot(
       }
     }
 
-    session.setLastSnapshot(snapshotText);
+    session.setLastSnapshot({ viewKey, text: snapshotText });
     const diffResult = stripLoneSurrogates(diffOutput.join('\n')
       + (outputIgnoredWarning ? '\n' + outputIgnoredWarning : ''));
     return securityOpts?.splitForScoped ? wrapUntrustedPageContent(diffResult, 'snapshot') : diffResult;
   }
 
-  // Store for future diffs
-  session.setLastSnapshot(snapshotText);
+  // Store for future diffs (including empty "" baselines, distinct from null)
+  session.setLastSnapshot({ viewKey, text: snapshotText });
+
+  if (emptyLabel !== null) {
+    const emptyOut = stripLoneSurrogates(
+      emptyLabel + (outputIgnoredWarning ? '\n' + outputIgnoredWarning : ''),
+    );
+    return securityOpts?.splitForScoped ? wrapUntrustedPageContent(emptyOut, 'snapshot') : emptyOut;
+  }
 
   // Add frame context header when operating inside an iframe
   if (inFrame) {
