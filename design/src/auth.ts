@@ -17,6 +17,7 @@
  */
 
 import fs from "fs";
+import os from "os";
 import path from "path";
 
 type ApiKeySource = "config" | "env";
@@ -45,8 +46,27 @@ export interface ApiKeyResolution {
   warning?: string;
 }
 
+function resolveHomeDir(): string {
+  const envHome = process.env.HOME;
+  if (envHome && path.isAbsolute(envHome)) return envHome;
+  if (process.platform === "win32") {
+    const userProfile = process.env.USERPROFILE;
+    if (userProfile && path.isAbsolute(userProfile)) return userProfile;
+  }
+  let home = "";
+  try {
+    home = os.homedir();
+  } catch {
+    home = "";
+  }
+  if (!home || !path.isAbsolute(home)) {
+    throw new Error("Could not determine an absolute home directory (HOME is unset or invalid, and os.homedir() did not return an absolute path).");
+  }
+  return home;
+}
+
 function configPath(provider: ProviderName = "openai"): string {
-  return path.join(process.env.HOME || "~", ".gstack", PROVIDERS[provider].file);
+  return path.join(resolveHomeDir(), ".gstack", PROVIDERS[provider].file);
 }
 
 function readEnvValue(filePath: string, key: string): string | null {
