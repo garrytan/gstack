@@ -415,6 +415,7 @@ export function getCookiePickerHTML(serverPort: number, options: {
     sqlite_unavailable: 'Cookie import needs Node.js 22.13 or newer with built-in SQLite enabled. Upgrade the runtime or sign in manually in GStack Browser.',
     storage_reset_unsupported: 'Storage reset requires a Chromium target. Import cookies without storage reset on other browsers.',
     profile_required: 'Choose a source profile explicitly; multiple or unavailable profiles cannot be selected automatically.',
+    no_target_page: 'No HTTP(S) page is open. Open the target site first, then reopen the picker.',
     target_changed: 'The captured target changed or is unavailable. Reopen the picker from the intended HTTP(S) page.',
     target_closed: 'The captured target is closed. Reopen the picker from the intended HTTP(S) page.',
     target_mismatch: 'The selected cookies do not match the captured target. Select its cookie domain or reopen the picker from the intended page.',

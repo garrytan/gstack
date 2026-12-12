@@ -612,6 +612,7 @@ Run `$B cookie-import-browser` with no flags to see which browsers were detected
 |---|---|---|
 | `not_installed` | No supported cookie database for that browser or profile; the message lists every path checked and, off-platform, which OS supports the browser | Pick a browser listed as available on this OS, or pass an existing `--profile` |
 | `profile_required` | Several profiles qualify, none has cookies for the domain, or a profile could not be read | Retry with `--profile "<dir>"` as the message suggests, or run `$B cookie-import-browser <browser>` to use the picker |
+| `no_target_page` | A scoped `--domain` import ran while the active tab is not an HTTP(S) page (for example `about:blank`) | Open the target site first (`$B goto https://<host>`), then retry |
 | `native_unsupported_browser` | Internal guard; not expected in normal use | Sign in manually with `$B handoff` |
 
 The picker shows receipt messages verbatim; detailed `not_installed` and `profile_required` explanations appear in CLI output.
