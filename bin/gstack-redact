@@ -112,6 +112,14 @@ printf '%s' "$_input" | bun "${prepushBin}" "$@"
       return;
     }
     const localPath = path.join(dir, "pre-push.local");
+    // The rename below would replace a hook already chained there (another
+    // tool rewrote pre-push after a first install), so refuse instead.
+    if (fs.existsSync(localPath)) {
+      process.stderr.write(
+        `gstack-redact: ${hookPath} is not managed by gstack and pre-push.local already exists; refusing to overwrite either. Merge them by hand, then rerun.\n`,
+      );
+      process.exit(1);
+    }
     fs.renameSync(hookPath, localPath);
     fs.chmodSync(localPath, 0o755);
     process.stdout.write("gstack-redact: preserved existing hook as pre-push.local (chained).\n");
