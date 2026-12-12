@@ -1570,6 +1570,7 @@ export class BrowserManager {
   private runCodeLeases: Map<number, string> = new Map();
   private runCodeActiveWorkers: Set<number> = new Set();
   private activeTabMutations: Map<number, number> = new Map();
+  private activeContextReplacements = 0;
   private quarantinedTabs: Map<number, string> = new Map();
 
   beginTabMutation(tabId: number): void {
@@ -1582,9 +1583,25 @@ export class BrowserManager {
     else this.activeTabMutations.set(tabId, next);
   }
 
-  /** Acquire the dedicated per-tab run-code lease (non-blocking, refuses if another run-code or mutation is in flight). */
+  beginContextReplacement(): void {
+    this.activeContextReplacements += 1;
+  }
+
+  endContextReplacement(): void {
+    this.activeContextReplacements = Math.max(0, this.activeContextReplacements - 1);
+  }
+
+  hasAnyRunCodeLease(): boolean {
+    return this.runCodeLeases.size > 0;
+  }
+
+  getFirstRunCodeLeaseTabId(): number | null {
+    return this.runCodeLeases.keys().next().value ?? null;
+  }
+
+  /** Acquire the dedicated per-tab run-code lease (non-blocking, refuses if another run-code, mutation, or context rebuild is in flight). */
   acquireRunCodeLease(tabId: number, runId: string): boolean {
-    if (this.runCodeLeases.has(tabId) || (this.activeTabMutations.get(tabId) ?? 0) > 0) return false;
+    if (this.runCodeLeases.has(tabId) || (this.activeTabMutations.get(tabId) ?? 0) > 0 || this.activeContextReplacements > 0) return false;
     this.runCodeLeases.set(tabId, runId);
     return true;
   }

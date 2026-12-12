@@ -39,7 +39,7 @@ import {
 import { emitActivity } from './activity';
 import { initAuditLog, writeAuditEntry } from './audit';
 import { detachSession } from './cdp-inspector';
-import { runCodeServerAdapter, buildTabBusyWithRunCodeResult, isBlockedByRunCodeLease, killAllRunCodeWorkers } from './run-code';
+import { runCodeServerAdapter, buildTabBusyWithRunCodeResult, isBlockedByRunCodeLease, isContextReplacingCommand, killAllRunCodeWorkers } from './run-code';
 // Bun.spawn used instead of child_process.spawn (compiled bun binaries
 // fail posix_spawn on all executables including /bin/bash)
 import { safeUnlink, safeUnlinkQuiet, safeKill } from './error-handling';
@@ -1085,8 +1085,8 @@ async function handleCommandInternalImpl(
   // Capture authorized tab/session/frame synchronously before any await so error
   // diagnostics never probe a different client's tab after a concurrent tab switch.
   const preTabId = (() => { try { return browserManager.getActiveTabId(); } catch { return null; } })();
-  const tracksTabMutation = preTabId !== null && isBlockedByRunCodeLease(command, isWriteInvocation(command, args), args);
-  if (tracksTabMutation && browserManager.isTabBusyWithRunCode(preTabId!)) return buildTabBusyWithRunCodeResult(preTabId!);
+  const replacesContext = isContextReplacingCommand(command, args); const tracksTabMutation = preTabId !== null && isBlockedByRunCodeLease(command, isWriteInvocation(command, args), args);
+  if (replacesContext && browserManager.hasAnyRunCodeLease()) return buildTabBusyWithRunCodeResult(browserManager.getFirstRunCodeLeaseTabId()!); if (tracksTabMutation && browserManager.isTabBusyWithRunCode(preTabId!)) return buildTabBusyWithRunCodeResult(preTabId!);
   const preSession = (() => { try { return preTabId !== null && browserManager.hasTab(preTabId) ? browserManager.getSession(preTabId) : null; } catch { return null; } })();
   const preTarget = (() => { try { return preSession?.getActiveFrameOrPage() ?? null; } catch { return null; } })();
 
@@ -1134,7 +1134,7 @@ async function handleCommandInternalImpl(
     });
   };
 
-  if (tracksTabMutation) browserManager.beginTabMutation(preTabId!);
+  if (replacesContext) browserManager.beginContextReplacement(); if (tracksTabMutation) browserManager.beginTabMutation(preTabId!);
   try { let result: string;
 
     const tabWarning = await browserManager.ensureCommandTab(command);
@@ -1322,7 +1322,7 @@ async function handleCommandInternalImpl(
     const hint = browserManager.getFailureHint();
     if (hint) errorMsg += '\n' + hint;
     return { status: /^RUN_CODE_NESTED:/.test(err?.message || '') ? 400 : 500, result: JSON.stringify({ error: errorMsg, ...(/^RUN_CODE_NESTED:/.test(err?.message || '') ? { code: 'RUN_CODE_NESTED', safe_to_retry: true } : {}) }), json: true, didNotReachPage };
-  } finally { if (tracksTabMutation) browserManager.endTabMutation(preTabId!); }
+  } finally { if (tracksTabMutation) browserManager.endTabMutation(preTabId!); if (replacesContext) browserManager.endContextReplacement(); }
 }
 
 /**

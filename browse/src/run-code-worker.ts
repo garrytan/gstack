@@ -48,6 +48,19 @@ function writeIpc(msg: Record<string, unknown>): void {
   }
 }
 
+function writeDoneIpc(msg: Record<string, unknown>): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, 1_500);
+    timer.unref();
+    try {
+      process.stdout.write(JSON.stringify(msg) + '\n', () => { clearTimeout(timer); resolve(); });
+    } catch {
+      clearTimeout(timer);
+      resolve();
+    }
+  });
+}
+
 const BABEL_OPTS = {
   sourceType: 'script' as const,
   allowReturnOutsideFunction: true,
@@ -466,7 +479,7 @@ async function runWorkerMain(): Promise<void> {
     if (!page) throw new Error('No authorized tab attached over scoped CDP.');
     hardenPlaywrightPage(page, context);
   } catch (err: any) {
-    writeIpc({
+    await writeDoneIpc({
       kind: 'done',
       ok: false,
       phase: 'connect',
@@ -514,7 +527,7 @@ async function runWorkerMain(): Promise<void> {
     compiled = compileUserScript(runMsg.script, vmContext);
   } catch (err: any) {
     const loc = parseScriptLocation(err, 1);
-    writeIpc({
+    await writeDoneIpc({
       kind: 'done',
       ok: false,
       phase: 'syntax',
@@ -533,7 +546,7 @@ async function runWorkerMain(): Promise<void> {
   try {
     const rawResult = await compiled.fn(page, helpers);
     const bounded = serializeResultBounded(rawResult, maxResultBytes);
-    writeIpc({
+    await writeDoneIpc({
       kind: 'done',
       ok: true,
       result: bounded.value,
@@ -547,7 +560,7 @@ async function runWorkerMain(): Promise<void> {
     const rawMsg = String(err?.message || err || 'Script error');
     const msg = rawMsg.length > 16_384 ? rawMsg.slice(0, 16_384) + ' [error message truncated]' : rawMsg;
     const phase = err?.code === 'RUN_CODE_ARTIFACT_LIMIT' ? 'artifact_limit' : 'script';
-    writeIpc({
+    await writeDoneIpc({
       kind: 'done',
       ok: false,
       phase,

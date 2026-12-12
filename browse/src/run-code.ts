@@ -160,6 +160,14 @@ export function isBlockedByRunCodeLease(command: string, isWrite: boolean, args?
   return isWrite || RUN_CODE_LEASE_BLOCKED_COMMANDS.has(command);
 }
 
+/** Return true when a command replaces the BrowserContext or closes all pages across every tab. */
+export function isContextReplacingCommand(command: string, args?: string[]): boolean {
+  if (command === 'useragent') return true;
+  if (command === 'state' && args?.[0] === 'load') return true;
+  if (command === 'viewport' && Boolean(args?.some((a) => a === '--scale' || a.startsWith('--scale=')))) return true;
+  return false;
+}
+
 /** Immediate 409 response when a tab has an active run-code lease (non-closetab writes, js/eval/diff/cdp). */
 export function buildTabBusyWithRunCodeResult(tabId: number): RunCodeCommandResult {
   const doc = runCodeDocAnchor('RUN_CODE_TAB_BUSY');

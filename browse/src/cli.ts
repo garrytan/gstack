@@ -25,7 +25,7 @@ import { profileOwner, ensureProjectProfile, runProfilesCommand } from './chromi
 // safe to pull the shared pairing default into the CLI.
 import { DEFAULT_PAIR_SCOPES } from './token-registry';
 import { chooseSession, extractSession, systemProcLookup } from './session-name';
-import { dispatchRunCodeRequest, exitCodeForRunCodeError, preflightRunCodeCli } from './run-code-cli';
+import { dispatchRunCodeRequest, exitCodeForRunCodeError, preflightRunCodeCli, validateRunCodeBrowseTab, writeStreamFlushed } from './run-code-cli';
 
 const config = resolveConfig();
 const IS_WINDOWS = process.platform === 'win32';
@@ -1143,6 +1143,13 @@ export async function sendCommand(state: ServerState, command: string, args: str
   // Dedicated strict non-replay path for run-code: exits BEFORE all generic
   // 401 re-dispatch, decideDaemonRestart, and resend logic.
   if (command === 'run-code') {
+    if (extracted.tabId === undefined) {
+      const envTabCheck = validateRunCodeBrowseTab(envTab, sessionFlag.args.includes('--json'));
+      if (!envTabCheck.ok) {
+        await writeStreamFlushed(process.stderr, envTabCheck.stderrText + '\n');
+        process.exit(envTabCheck.exitCode);
+      }
+    }
     const outcome = await dispatchRunCodeRequest({
       port: state.port,
       token: state.token,
@@ -1150,8 +1157,8 @@ export async function sendCommand(state: ServerState, command: string, args: str
       args: sessionFlag.args,
       tabId: hasTab ? tabId : undefined,
     });
-    if (outcome.stdout) process.stdout.write(outcome.stdout);
-    if (outcome.stderr) process.stderr.write(outcome.stderr);
+    if (outcome.stdout) await writeStreamFlushed(process.stdout, outcome.stdout);
+    if (outcome.stderr) await writeStreamFlushed(process.stderr, outcome.stderr);
     if (outcome.exitCode !== 0) process.exit(outcome.exitCode);
     return;
   }
@@ -2298,7 +2305,7 @@ Refs:           After 'snapshot', use @e1, @e2... as selectors:
   if (command === 'run-code') {
     const pre = preflightRunCodeCli(commandArgs);
     if (!pre.ok) {
-      console.error(pre.stderrText);
+      await writeStreamFlushed(process.stderr, pre.stderrText + '\n');
       process.exit(pre.exitCode);
     }
     commandArgs.splice(0, commandArgs.length, ...pre.rewrittenArgs);

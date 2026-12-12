@@ -36,11 +36,13 @@ import { handleWriteCommand } from '../src/write-commands';
 import { handleReadCommand } from '../src/read-commands';
 import { commandRoutes } from '../src/routes/commands';
 import { dispatchRoute } from '../src/routes/table';
+import { __resetTunnelDenialLog } from '../src/tunnel-denial-log';
 import {
   __setRunCodeTestHooks,
   buildTabBusyWithRunCodeResult,
   handleRunCode,
   isBlockedByRunCodeLease,
+  isContextReplacingCommand,
   runCodeServerAdapter,
 } from '../src/run-code';
 import type { TokenInfo } from '../src/token-registry';
@@ -203,9 +205,12 @@ describe('sandboxed headless $B run-code (end-to-end integration)', () => {
   let tmpRoot: string;
   let auditPath: string;
   const savedFilterMode = process.env.BROWSE_CONTENT_FILTER;
+  const savedStateRoot = process.env.GSTACK_STATE_ROOT;
 
   beforeAll(async () => {
     tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-run-code-e2e-'));
+    process.env.GSTACK_STATE_ROOT = path.join(tmpRoot, 'state-root');
+    __resetTunnelDenialLog();
     auditPath = path.join(tmpRoot, 'browse-audit.jsonl');
     initAuditLog(auditPath);
     app = await startFixtureApp();
@@ -226,6 +231,11 @@ describe('sandboxed headless $B run-code (end-to-end integration)', () => {
     clearContentFilters();
     try { await Promise.race([bm?.close(), new Promise((r) => setTimeout(r, 3_000))]); } catch {}
     await app?.close();
+    // Flush fire-and-forget logTunnelDenial append inside isolated state-root before restoring env.
+    await new Promise((r) => setTimeout(r, 30));
+    if (savedStateRoot === undefined) delete process.env.GSTACK_STATE_ROOT;
+    else process.env.GSTACK_STATE_ROOT = savedStateRoot;
+    __resetTunnelDenialLog();
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }, 15_000);
 
@@ -602,6 +612,26 @@ describe('sandboxed headless $B run-code (end-to-end integration)', () => {
       expect(isBlockedByRunCodeLease('storage', false, [])).toBe(false);
       expect(isBlockedByRunCodeLease('closetab', true)).toBe(false);
       expect(isBlockedByRunCodeLease('tabs', false)).toBe(false);
+      // Context-replacing commands block while ANY tab holds a run-code lease (both admission orders)
+      expect(isContextReplacingCommand('useragent', ['CustomUA'])).toBe(true);
+      expect(isContextReplacingCommand('viewport', ['1280x720', '--scale', '2'])).toBe(true);
+      expect(isContextReplacingCommand('viewport', ['--scale=2'])).toBe(true);
+      expect(isContextReplacingCommand('viewport', ['1280x720'])).toBe(false);
+      expect(isContextReplacingCommand('state', ['load', 's'])).toBe(true);
+      expect(isContextReplacingCommand('state', ['save', 's'])).toBe(false);
+      expect(bm.hasAnyRunCodeLease()).toBe(true);
+      expect(bm.getFirstRunCodeLeaseTabId()).toBe(tabA);
+      // Reverse order: while a context replacement is active, new run-code on any tab gets 409 RUN_CODE_TAB_BUSY
+      bm.beginContextReplacement();
+      try {
+        const blockedByCtx = await handleRunCode({
+          args: ['--json', '--', 'return "should-not-run"'], requestedTabId: tabB, tokenInfo: ROOT_TOKEN, bm,
+        });
+        expect(blockedByCtx.status).toBe(409);
+        expect(JSON.parse(blockedByCtx.result).code).toBe('RUN_CODE_TAB_BUSY');
+      } finally {
+        bm.endContextReplacement();
+      }
       const busyWrite = buildTabBusyWithRunCodeResult(tabA);
       expect(busyWrite.status).toBe(409);
       expect(busyWrite.headers?.['Retry-After']).toBe('2');

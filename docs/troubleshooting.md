@@ -1502,6 +1502,8 @@ which pages only see on a touch device. The current tab has no phone profile.
 **Fix.** `$B device "iPhone 15"` (or any name from `$B device --list`) on
 the same tab, then repeat the touch command.
 
+**Fixed in.** The first release after v1.92.61.0 (#3058).
+
 <a id="browse-run-code-no-script"></a>
 ### ``RUN_CODE_NO_SCRIPT``
 
@@ -1641,8 +1643,6 @@ the same tab, then repeat the touch command.
 **Meaning.** The CLI lost its transport reply after dispatching `run-code` (socket close, `fetch failed`, timeout, or post-send 401), so the request was NOT replayed (`safe_to_retry: false`). A local trace is saved under `$GSTACK_STATE_ROOT/browse/run-code/`.
 
 **Fix.** Verify actual state with `$B snapshot -i --tab-id <N>` / `$B url --tab-id <N>`, inspect the trace file, and retry at most once only after proving no effect.
-
-**Fixed in.** The first release after v1.92.61.0 (#3058).
 
 ---
 

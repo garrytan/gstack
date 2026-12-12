@@ -361,15 +361,25 @@ describe('run-code static architectural & opt-in routing invariants', () => {
     expect(skillTmpl).toContain('Opt-in multi-step headless script: `$B run-code');
   });
 
-  test('strict --tab-id validation, --session= normalization, and recursive nested run-code preflight', () => {
+  test('strict --tab-id & BROWSE_TAB validation, --session= normalization, and recursive nested run-code preflight', () => {
     for (const bad of ['typo', '3x', '0', '-2']) {
-      const r = preflightRunCodeCli(['--tab-id', bad, 'return 1'], { platform: 'linux', isTTY: true });
+      const r = preflightRunCodeCli(['--tab-id', bad, 'return 1'], { platform: 'linux', isTTY: true, browseTab: undefined });
       expect(r.ok).toBe(false);
       if (!r.ok) {
         expect(r.exitCode).toBe(2);
         expect(r.code).toBe('RUN_CODE_USAGE');
       }
+      const envBad = preflightRunCodeCli(['--json', 'return 1'], { platform: 'linux', isTTY: true, browseTab: bad });
+      expect(envBad.ok).toBe(false);
+      if (!envBad.ok) {
+        expect(envBad.exitCode).toBe(2);
+        expect(envBad.code).toBe('RUN_CODE_USAGE');
+        expect(JSON.parse(envBad.stderrText).code).toBe('RUN_CODE_USAGE');
+      }
     }
+    expect(preflightRunCodeCli(['return 1'], { platform: 'linux', isTTY: true, browseTab: '7' }).ok).toBe(true);
+    expect(preflightRunCodeCli(['return 1'], { platform: 'linux', isTTY: true, browseTab: '' }).ok).toBe(true);
+    expect(preflightRunCodeCli(['--tab-id', '5', 'return 1'], { platform: 'linux', isTTY: true, browseTab: '3x' }).ok).toBe(true);
     const eqSession = preflightRunCodeCli(['--session=qa', '--tab-id=7', 'return 1'], { platform: 'linux', isTTY: true });
     expect(eqSession.ok).toBe(true);
     if (eqSession.ok) {

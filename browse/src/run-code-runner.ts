@@ -530,6 +530,7 @@ async function buildScriptFailureResult(ctx: {
       jsonMode: ctx.json, safeToRetry: false, durationMs: ctx.durationMs,
       dispatchedOps: outcome.dispatchedOps, tabId: ctx.tabId,
       scriptBytes: ctx.scriptBytes, timeoutMs: ctx.timeoutMs, artifacts: confirmedArtifacts, logs,
+      originUrl: ctx.originUrl, filterText: true,
     });
   }
 
@@ -656,6 +657,7 @@ export async function finalizeRunCodeOutcome(ctx: {
       jsonMode: ctx.json, safeToRetry: !outcome.executionStarted, durationMs,
       dispatchedOps: outcome.dispatchedOps, tabId: ctx.tabId,
       scriptBytes: ctx.scriptBytes, timeoutMs: ctx.timeoutMs, artifacts: confirmedArtifacts, logs,
+      originUrl, filterText: true,
     });
   }
 

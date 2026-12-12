@@ -31,6 +31,42 @@ export function exitCodeForRunCodeError(code?: string): number {
   return code && USAGE_EXIT_CODES.has(code) ? 2 : 1;
 }
 
+export function validateRunCodeBrowseTab(
+  rawEnvTab: string | undefined,
+  json: boolean,
+): { ok: true; tabId: number | undefined } | PreflightRunCodeFailure {
+  if (rawEnvTab === undefined || rawEnvTab === '') return { ok: true, tabId: undefined };
+  const parsed = parseStrictPositiveTabId(rawEnvTab);
+  if (parsed === null) {
+    return {
+      ok: false,
+      exitCode: 2,
+      code: 'RUN_CODE_USAGE',
+      stderrText: formatCliPreflightError({
+        code: 'RUN_CODE_USAGE',
+        message: `Invalid BROWSE_TAB value ${JSON.stringify(rawEnvTab)}: expected a positive integer tab ID.`,
+        fix: 'Unset BROWSE_TAB or set it to an exact positive integer tab ID from $B tabs.',
+        json,
+      }),
+    };
+  }
+  return { ok: true, tabId: parsed };
+}
+
+export function writeStreamFlushed(stream: NodeJS.WriteStream, text: string): Promise<void> {
+  if (!text) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, 1_500);
+    timer.unref();
+    try {
+      stream.write(text, () => { clearTimeout(timer); resolve(); });
+    } catch {
+      clearTimeout(timer);
+      resolve();
+    }
+  });
+}
+
 export function formatCliPreflightError(opts: {
   code: RunCodeErrorCode;
   message: string;
@@ -87,6 +123,7 @@ export function preflightRunCodeCli(
     platform?: NodeJS.Platform;
     cwd?: string;
     isTTY?: boolean;
+    browseTab?: string;
     readStdin?: () => string;
     readFile?: (absPath: string) => string;
   } = {},
@@ -101,6 +138,7 @@ export function preflightRunCodeCli(
   const jsonFlag = rawArgs.includes('--json');
   const preservedPrefix: string[] = [];
   const rcArgs: string[] = [];
+  let hasTabIdFlag = false;
   for (let i = 0; i < rawArgs.length; i++) {
     const a = rawArgs[i]!;
     if (a === '--') {
@@ -108,6 +146,7 @@ export function preflightRunCodeCli(
       break;
     }
     if (a === '--tab-id' || a.startsWith('--tab-id=')) {
+      hasTabIdFlag = true;
       const rawVal = a === '--tab-id' ? rawArgs[++i] : a.slice('--tab-id='.length);
       const parsedTab = parseStrictPositiveTabId(rawVal);
       if (parsedTab === null) {
@@ -141,6 +180,12 @@ export function preflightRunCodeCli(
       continue;
     }
     rcArgs.push(a);
+  }
+
+  if (!hasTabIdFlag) {
+    const rawEnvTab = 'browseTab' in env ? env.browseTab : process.env.BROWSE_TAB;
+    const envTabCheck = validateRunCodeBrowseTab(rawEnvTab, jsonFlag);
+    if (!envTabCheck.ok) return envTabCheck;
   }
 
   if (platform === 'win32') {
