@@ -736,6 +736,8 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
     expect(nextSkillSection).toContain('never offer to launch or invoke a skill');
     expect(nextSkillSection).toContain('./setup --add-include plan-design-review');
     expect(nextSkillSection).toContain('without replacing');
+    expect(nextSkillSection).not.toContain('--pack design');
+    expect(nextSkillSection).toContain('On "Not now"');
     expect(nextSkillSection).toMatch(/visual\/UX-heavy.*if `\/plan-design-review` is installed.*Otherwise.*\/plan-eng-review/);
     expect(nextSkillSection).toContain('C) Run /plan-design-review now (only when `/plan-design-review` is installed');
 

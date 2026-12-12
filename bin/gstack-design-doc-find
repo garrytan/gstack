@@ -41,6 +41,16 @@
 # the source of truth; edits in the plan copy are written through to it.
 set -u
 
+sanitize_branch() {
+  local out
+  out=$(printf '%s' "$1" | tr '/' '-' | LC_ALL=C tr -cd 'a-zA-Z0-9._-')
+  printf '%s' "${out:-unknown}"
+}
+
+GIT_RAW_BRANCH=$(git symbolic-ref --short HEAD 2>/dev/null || git rev-parse --abbrev-ref HEAD 2>/dev/null || true)
+GIT_RAW_SLUG=""
+[ -n "$GIT_RAW_BRANCH" ] && GIT_RAW_SLUG=$(sanitize_branch "$GIT_RAW_BRANCH")
+
 INCLUDE_DRAFTS=0
 POS_COUNT=0
 SLUG=""
@@ -53,8 +63,12 @@ while [ "$#" -gt 0 ]; do
       --include-drafts) INCLUDE_DRAFTS=1; shift; continue ;;
       --) END_OPTS=1; shift; continue ;;
       -*)
-        echo "usage: gstack-design-doc-find [--include-drafts] <slug> <branch>" >&2
-        exit 2
+        if [ "$POS_COUNT" -eq 1 ] && [ -n "$GIT_RAW_SLUG" ] && [ "$1" = "$GIT_RAW_SLUG" ]; then
+          :
+        else
+          echo "usage: gstack-design-doc-find [--include-drafts] <slug> <branch>" >&2
+          exit 2
+        fi
         ;;
     esac
   fi
@@ -73,10 +87,6 @@ if [ "$POS_COUNT" -ne 2 ] || [ -z "$SLUG" ]; then
 fi
 
 eval "$("$(dirname "$0")/gstack-paths")"; : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
-
-sanitize_branch() {
-  printf '%s' "$1" | tr '/' '-' | LC_ALL=C tr -cd 'a-zA-Z0-9._-'
-}
 
 clean_stderr_token() {
   printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177'
@@ -140,11 +150,11 @@ is_valid_local_design() {
 }
 
 TARGET_BRANCH=$BRANCH_ARG
-GIT_RAW_BRANCH=$(git symbolic-ref --short HEAD 2>/dev/null || git rev-parse --abbrev-ref HEAD 2>/dev/null || true)
-if [ -n "$GIT_RAW_BRANCH" ] && [ "$(sanitize_branch "$GIT_RAW_BRANCH")" = "$BRANCH_ARG" ]; then
+if [ -n "$GIT_RAW_BRANCH" ] && [ "$GIT_RAW_SLUG" = "$BRANCH_ARG" ]; then
   TARGET_BRANCH=$GIT_RAW_BRANCH
 fi
-TARGET_SLUG=$(sanitize_branch "$TARGET_BRANCH")
+TARGET_SLUG=""
+[ -n "$TARGET_BRANCH" ] && TARGET_SLUG=$(sanitize_branch "$TARGET_BRANCH")
 
 CAND_COUNT=0
 CAND_PATH=()
@@ -342,16 +352,26 @@ emit_plan_copy() {
   if [ -n "$copy" ] && [ -f "$copy" ] && [ "$copy" != "$seen_copy" ]; then
     LAST_PLAN_COPY=$copy
     echo "DESIGN_PLAN_COPY: $copy is the host plan-mode copy of $doc, which stays the source of truth. After your last edit to the copy, write it through: cp \"$copy\" \"$doc\"" >&2
-    if [ "$copy" -nt "$cmp_target" ] && ! cmp -s "$copy" "$cmp_target"; then
+    if [ "$copy" -nt "$doc" ] && [ "$copy" -nt "$cmp_target" ] && ! cmp -s "$copy" "$cmp_target"; then
       echo "STALE_DESIGN_DOC: the plan copy is newer than $cmp_target. Write it through now, then read $doc: cp \"$copy\" \"$doc\"" >&2
     fi
   fi
 }
 
 LAST_PLAN_COPY=""
-if [ "$INCLUDE_DRAFTS" -eq 0 ] && [ "$WD_LOCAL" -ge 0 ] && [ "$WD_LOCAL" -ne "$LOCAL_INDEX" ]; then
-  WD_LOCALDOC=${CAND_PATH[$WD_LOCAL]}
-  emit_plan_copy "$WD_LOCALDOC" "$WD_LOCALDOC" ""
+if [ "$WIN_INDEX" -ge 0 ]; then
+  WIN_SRC=${CAND_SOURCE[$WIN_INDEX]}
+  WIN_T=${CAND_TIER[$WIN_INDEX]}
+  if [ "$INCLUDE_DRAFTS" -eq 0 ] && [ "$WD_LOCAL" -ge 0 ] && [ "$WD_LOCAL" -ne "$LOCAL_INDEX" ]; then
+    if [ "$WIN_SRC" != "repo" ] || [ "${CAND_TIER[$WD_LOCAL]}" -le "$WIN_T" ]; then
+      WD_LOCALDOC=${CAND_PATH[$WD_LOCAL]}
+      emit_plan_copy "$WD_LOCALDOC" "$WD_LOCALDOC" ""
+    fi
+  fi
+  if [ "$LOCAL_INDEX" -ge 0 ]; then
+    if [ "$WIN_SRC" != "repo" ] || [ "${CAND_TIER[$LOCAL_INDEX]}" -le "$WIN_T" ]; then
+      emit_plan_copy "$LOCALDOC" "$DESIGN" "$LAST_PLAN_COPY"
+    fi
+  fi
 fi
-emit_plan_copy "$LOCALDOC" "$DESIGN" "$LAST_PLAN_COPY"
 exit 0

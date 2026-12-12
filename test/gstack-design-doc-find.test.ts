@@ -437,6 +437,99 @@ describe('exact Branch: metadata ranking and approved-first discovery', () => {
     expect(f.run({}, ['proj', 'checkout'])).toEqual({ status: 0, stdout: checkout, stderr: '' });
   });
 
+  test('off-branch local plan-copy never warns or overwrites when an exact-branch repo doc wins', () => {
+    const f = fixture();
+    const repoDoc = f.write(
+      path.join(f.repo, 'docs/designs/feat-a.md'),
+      500,
+      '# Design: Feat A\n\nBranch: feat-a\nStatus: APPROVED\n',
+    );
+    const offBranchLocal = f.write(
+      path.join(f.home, '.gstack/projects/proj/user-feat-b-design-20261201-100000.md'),
+      10,
+      '# Design: Feat B Wednesday edits\n\nBranch: feat-b\nStatus: APPROVED\n',
+    );
+    const olderPlanCopy = f.write(
+      path.join(f.dir, 'tuesday-plan.md'),
+      100,
+      '# Design: Feat B Tuesday copy\n\nBranch: feat-b\nStatus: APPROVED\n',
+    );
+    fs.writeFileSync(offBranchLocal + '.plan-copy', olderPlanCopy + '\n');
+
+    const r = f.run({}, ['proj', 'feat-a']);
+    expect(r.status).toBe(0);
+    expect(fs.realpathSync(r.stdout)).toBe(fs.realpathSync(repoDoc));
+    expect(r.stderr).not.toContain('DESIGN_PLAN_COPY:');
+    expect(r.stderr).not.toContain('STALE_DESIGN_DOC:');
+
+    // Even when the local doc shares the same tier (unscoped repo doc vs same-branch local doc),
+    // a plan copy OLDER than the local write destination never emits STALE_DESIGN_DOC.
+    const fSame = fixture();
+    const sameRepo = fSame.write(
+      path.join(fSame.repo, 'docs/designs/shared.md'),
+      500,
+      '# Design: Shared Monday\n\nBranch: feat-a\nStatus: APPROVED\n',
+    );
+    const sameLocal = fSame.write(
+      path.join(fSame.home, '.gstack/projects/proj/user-feat-a-design-20261201-100000.md'),
+      10,
+      '# Design: Shared Wednesday\n\nBranch: feat-a\nStatus: DRAFT\n',
+    );
+    const tuesdayCopy = fSame.write(
+      path.join(fSame.dir, 'tuesday-same.md'),
+      100,
+      '# Design: Shared Tuesday\n\nBranch: feat-a\nStatus: DRAFT\n',
+    );
+    fs.writeFileSync(sameLocal + '.plan-copy', tuesdayCopy + '\n');
+    const rSame = fSame.run({}, ['proj', 'feat-a']);
+    expect(rSame.status).toBe(0);
+    expect(fs.realpathSync(rSame.stdout)).toBe(fs.realpathSync(sameRepo));
+    expect(rSame.stderr).not.toContain('STALE_DESIGN_DOC:');
+  });
+
+  test('non-ASCII and leading-hyphen sanitized branch names resolve to exact raw git branch', () => {
+    // All-non-ASCII branch: gstack-slug outputs "unknown", matching Branch: 決済 over Branch: unknown.
+    const fAscii = fixture();
+    execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: fAscii.repo, timeout: 10_000 });
+    execFileSync('git', ['checkout', '-q', '-b', '決済'], { cwd: fAscii.repo, timeout: 10_000 });
+    const slugOut = execFileSync(path.join(ROOT, 'bin', 'gstack-slug'), ['--get', 'BRANCH'], {
+      cwd: fAscii.repo, env: fAscii.baseEnv, encoding: 'utf8', timeout: 10_000,
+    }).trim();
+    expect(slugOut).toBe('unknown');
+    const exactNonAscii = fAscii.write(
+      path.join(fAscii.home, '.gstack/projects/proj/user-unknown-design-20261201-100000.md'),
+      500,
+      '# Design: Payments\n\nBranch: 決済\nStatus: APPROVED\n',
+    );
+    fAscii.write(
+      path.join(fAscii.home, '.gstack/projects/proj/user-unknown-design-20261202-100000.md'),
+      10,
+      '# Design: Unrelated Unknown\n\nBranch: unknown\nStatus: APPROVED\n',
+    );
+    const rAscii = fAscii.run({}, ['proj', slugOut]);
+    expect(rAscii.status).toBe(0);
+    expect(rAscii.stdout).toBe(exactNonAscii);
+    expect(rAscii.stderr).toBe('');
+
+    // Leading-hyphen sanitized branch (決済/cart -> -cart): accepted without -- and matches Branch: 決済/cart.
+    const fHyphen = fixture();
+    execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: fHyphen.repo, timeout: 10_000 });
+    execFileSync('git', ['checkout', '-q', '-b', '決済/cart'], { cwd: fHyphen.repo, timeout: 10_000 });
+    const hyphenSlug = execFileSync(path.join(ROOT, 'bin', 'gstack-slug'), ['--get', 'BRANCH'], {
+      cwd: fHyphen.repo, env: fHyphen.baseEnv, encoding: 'utf8', timeout: 10_000,
+    }).trim();
+    expect(hyphenSlug).toBe('-cart');
+    const exactHyphen = fHyphen.write(
+      path.join(fHyphen.home, '.gstack/projects/proj/user--cart-design-20261201-100000.md'),
+      500,
+      '# Design: Slash Non-ASCII Cart\n\nBranch: 決済/cart\nStatus: APPROVED\n',
+    );
+    const rHyphen = fHyphen.run({}, ['proj', hyphenSlug]);
+    expect(rHyphen.status).toBe(0);
+    expect(rHyphen.stdout).toBe(exactHyphen);
+    expect(rHyphen.stderr).toBe('');
+  });
+
   test('unknown flags exit 2', () => {
     const f = fixture();
     const r = f.run({}, ['--unknown-flag', 'proj', 'checkout']);

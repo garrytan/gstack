@@ -586,7 +586,7 @@ that is not installed (for example, `/plan-design-review` is in the opt-in `desi
 pack and is absent on a default Core-10 install). When a mode-mapped skill is not
 installed, omit it from the launch options, recommend an installed alternative
 (`/plan-eng-review` or `/plan-ceo-review`), and note how to add it without replacing
-saved packs: `./setup --add-include plan-design-review` (or `./setup --pack design`).
+saved packs: `./setup --add-include plan-design-review`.
 
 **If `PROACTIVE` is `false` or `off`, OR `CONDUCTOR_SESSION: true`:** do NOT auto-launch.
 Recommend in one line (installed skills only) and stop; the user invokes:
@@ -606,7 +606,7 @@ you can run it later yourself.
 Stakes if we pick wrong: skipping review means problems surface mid-build, costing rework.
 Recommendation: the installed mode-mapped option (`/plan-eng-review` if unsure or if
 `/plan-design-review` is not installed) because it locks the plan before any code is written.
-Completeness: A=10/10, B=9/10, C=8/10, D=3/10
+Completeness: /plan-eng-review=10/10, /plan-ceo-review=9/10, /plan-design-review=8/10 (when installed), Not now=3/10 (match the option letters shown)
 Pros / cons:
 A) Run /plan-eng-review now (recommended)
   ✅ Locks architecture, tests, and edge cases before a line of code is written
@@ -628,7 +628,7 @@ commands, replace `SESSION_ID` with the value the skill-start output echoed:
 ```bash
 ~/.claude/skills/gstack/bin/gstack-telemetry-log --event-type handoff --skill office-hours --outcome accepted --session-id "SESSION_ID" 2>/dev/null || true
 ```
-On D, log declined and stop:
+On "Not now" (option D, or C when `/plan-design-review` is omitted), log declined and stop:
 ```bash
 ~/.claude/skills/gstack/bin/gstack-telemetry-log --event-type handoff --skill office-hours --outcome declined --session-id "SESSION_ID" 2>/dev/null || true
 ```
