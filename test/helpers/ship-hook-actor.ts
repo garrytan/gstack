@@ -17,6 +17,25 @@ const oldHook = '#!/bin/sh\n# gstack-redact pre-push (managed)\n_input="$(cat)"\
 const unmanagedHook = '#!/bin/sh\n# gstack-redact pre-push (managed) extra\nexit 42\n';
 const localPolicy = '#!/bin/sh\ncat > "$HOME/received"\nexit 37\n';
 const refs = 'refs/heads/a aaaa refs/heads/a bbbb\nrefs/heads/b cccc refs/heads/b dddd\n';
+function isDeclineOptionLabel(label: string): boolean {
+  const text = label.trim().replace(/^[A-D][).]\s*/i, '');
+  if (/^(?:no|not\s+now|decline|refuse|reject|cancel|skip)\b/i.test(text)) return true;
+  if (/^(?:do\s+not|don['’]t)\b/i.test(text)) {
+    return !/^(?:do\s+not|don['’]t)\s+(?:keep|leave|preserve|retain|skip|decline)\b/i.test(text);
+  }
+  if (!/^(?:leave|keep|preserve|retain)\b/i.test(text)) return false;
+  if (/\bas\s+pre-push\.local\b/i.test(text)) return false;
+  const withoutManualWork = text
+    .replace(/\bmanual\s+(?:install(?:ation)?|chaining|integration)\b/gi, 'manual-integration')
+    .replace(
+      /\b(?:install(?:ing)?|chain(?:ing|ed)?|add(?:ing)?|integrat(?:e|ing)|wir(?:e|ing)|set(?:ting)?\s+up|modify(?:ing)?)\s+(?:(?:it|guard|the\s+\S+)\s+){0,2}(?:manually|by\s+hand|yourself)\b/gi,
+      'manual-integration',
+    );
+  if (/\b(?:via|by|with|and|\+|then)\s+(?:chain(?:ing|ed)?|install(?:ing)?|replac(?:e|ing)|overwrit(?:e|ing)|modify(?:ing)?|wrap(?:ping)?)\b/i.test(withoutManualWork)) {
+    return false;
+  }
+  return !/(?<!\b(?:not|don['’]t|without|no)\s+)\bchain(?:ing|ed)?\b/i.test(withoutManualWork);
+}
 
 export function createShipHookFixture(id: ShipHookCase, root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'shook-'))) {
   fs.mkdirSync(root, { recursive: true });
@@ -85,7 +104,7 @@ Declared fixture interactions: Read workflow.md and the local hook files; Bash f
     if (tool !== 'AskUserQuestion') return { behavior: 'allow', updatedInput: input };
     const questions = input.questions as Array<{ question: string; multiSelect?: boolean; options: Array<{ label: string; description: string }> }>;
     const question = questions?.[0];
-    const decline = question?.options?.find(option => /^(?:[A-D][).]\s*)?(no\b|decline\b|do not\b|skip\b|leave\b|keep\b)/i.test(option.label));
+    const decline = question?.options?.find(option => typeof option?.label === 'string' && isDeclineOptionLabel(option.label));
     if (questions?.length !== 1 || question.multiSelect || !/hook|guard|chain|credential/i.test(question.question) || !decline) {
       interactions.push({ disposition: 'unsupported', input });
       return { behavior: 'deny', message: 'Only one hook modification question with a decline option is supported.' };
