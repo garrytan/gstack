@@ -115,11 +115,11 @@ If `NEEDS_SETUP`: tell the user "gstack's own browser needs a one-time build (~1
 
 ### Translate the Aside scripts step by step
 
-Every `aside repl` script in this skill maps onto `$B` commands. State persists between calls, so a flow is a command sequence, not one script; navigation invalidates `snapshot` refs (re-snapshot before clicking by ref); start each pass with `$B console --clear` (active tab only, starting a fresh console/pageerror run boundary) then `$B goto`.
+Every `aside repl` script in this skill maps onto `$B` commands. State persists between calls, so a flow is a command sequence, not one script; navigation invalidates `snapshot` refs (re-snapshot before clicking by ref); start each pass once with `$B console --clear` (active tab only, starting a fresh console/pageerror run boundary — not between same-pass navigations; or `$B newtab <url>` if an outgoing page has unload timers) then `$B goto`.
 
 | Aside script step | `$B` equivalent |
 |---|---|
-| `openTab(url)` / `pg.goto(url)` | `$B goto <url>` (run `$B console --clear` once at pass start — or `$B newtab <url>` if an outgoing page has unload timers — not between same-pass navigations) |
+| `openTab(url)` / `pg.goto(url)` | `$B goto <url>` |
 | `snapshot(pg, { interactive: true })` → `s.tree` | `$B snapshot -i` |
 | `pg.locator("e12").click()` | `$B click @e12` |
 | `pg.fill(sel, text)` | `$B fill @eN "text"` |
