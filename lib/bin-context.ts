@@ -8,6 +8,7 @@
 import { spawnSync } from "child_process";
 import { createHash, randomBytes } from "crypto";
 import {
+  appendFileSync,
   existsSync,
   linkSync,
   lstatSync,
@@ -424,6 +425,7 @@ interface ParsedV3Entry {
   cfg: string;
   rem: string;
   legacy: string;
+  prev: string;
 }
 
 function parseV3Entry(file: string): ParsedV3Entry | undefined {
@@ -440,6 +442,7 @@ function parseV3Entry(file: string): ParsedV3Entry | undefined {
   let cfg = "";
   let rem = "";
   let legacy = "";
+  let prev = "";
   for (const line of lines.slice(0, 8)) {
     if (!line) continue;
     if (!slug && line.startsWith(SLUG_CACHE_V3_PREFIX)) {
@@ -455,17 +458,42 @@ function parseV3Entry(file: string): ParsedV3Entry | undefined {
     } else if (!legacy && line.startsWith("legacy:")) {
       const v = sanitizeSlug(line.slice(7).trim());
       if (v && v !== "." && v !== "..") legacy = v;
+    } else if (!prev && line.startsWith("prev:")) {
+      const v = line.slice(5).trim();
+      if (isValidIdentity(v)) prev = v;
     }
   }
   if (!slug || slug === "." || slug === ".." || !isValidIdentity(id)) return undefined;
-  return { slug, id, cfg, rem, legacy };
+  return { slug, id, cfg, rem, legacy, prev };
 }
 
-function formatV3Entry(slug: string, id: string, cfg = "", legacy = "", rem = ""): string {
+/**
+ * Remember `former` as an earlier bucket of the project now filed under `slug`
+ * (twin of gstack-slug's .former-slugs lines; --adopt-legacy --from reads them).
+ */
+function noteFormerBucket(stateRoot: string, slug: string, former: string): void {
+  const file = join(stateRoot, "projects", slug, ".former-slugs");
+  try {
+    let current = "";
+    try {
+      current = readFileSync(file, "utf-8");
+    } catch {
+      // no file yet
+    }
+    if (current.split("\n").includes(former)) return;
+    mkdirSync(dirname(file), { recursive: true });
+    appendFileSync(file, `${former}\n`, "utf-8");
+  } catch {
+    // best-effort reminder; the bucket itself is untouched
+  }
+}
+
+function formatV3Entry(slug: string, id: string, cfg = "", legacy = "", rem = "", prev = ""): string {
   const parts = [`${SLUG_CACHE_V3_PREFIX}${slug}`, `id:${id}`];
   if (cfg) parts.push(`cfg:${cfg}`);
   if (rem) parts.push(`rem:${rem}`);
   if (legacy) parts.push(`legacy:${legacy}`);
+  if (prev) parts.push(`prev:${prev}`);
   return `${parts.join("\n")}\n`;
 }
 
@@ -1420,7 +1448,7 @@ export function slugFromEnvironment(
     v3ConfigAgreesWithCheckout(v3Parsed, cwd, "")
   ) {
     const cfgFp = v3Parsed.cfg || effectiveOriginConfigFp(cwd, "");
-    const v3Body = formatV3Entry(v3Parsed.slug, v3Parsed.id, cfgFp, v3Parsed.legacy, v3Parsed.rem);
+    const v3Body = formatV3Entry(v3Parsed.slug, v3Parsed.id, cfgFp, v3Parsed.legacy, v3Parsed.rem, v3Parsed.prev);
     for (const target of writeV3Targets) writeCacheEntry(target, v3Body);
     for (const target of writeV2Targets) {
       let existingV2 = "";
@@ -1523,9 +1551,25 @@ export function slugFromEnvironment(
     prevDirId,
   );
 
+  // A checkout whose remote changed files under a new bucket (it may be another
+  // repository cloned at the same path, so nothing is merged). The bucket its
+  // previous remote owned is remembered so `gstack-slug --adopt-legacy --from`
+  // can copy its files over. Twin of gstack-slug.
+  const prevOwner = v3Parsed ? (v3Replaced ? v3Parsed.id : v3Parsed.prev) : "";
+  if (
+    v3Replaced &&
+    v3Parsed &&
+    !claim.readonly &&
+    v3Parsed.slug !== claim.slug &&
+    readRepoIdentity(home, v3Parsed.slug) === v3Parsed.id &&
+    bucketHasUserFiles(join(home, "projects", v3Parsed.slug))
+  ) {
+    noteFormerBucket(home, claim.slug, v3Parsed.slug);
+  }
+
   // 4. Publish v3 cache and v2-compatible cache ONLY after ownership is durably recorded.
   if (!claim.readonly && claim.claimedId) {
-    const v3Body = formatV3Entry(claim.slug, claim.claimedId, cfgFp, claim.contestedLegacy, canonRemote);
+    const v3Body = formatV3Entry(claim.slug, claim.claimedId, cfgFp, claim.contestedLegacy, canonRemote, prevOwner);
     for (const target of writeV3Targets) writeCacheEntry(target, v3Body);
     for (const target of writeV2Targets) {
       if (!v3Replaced) {

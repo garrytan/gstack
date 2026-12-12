@@ -1586,4 +1586,75 @@ describe('v3 cross-repo slug isolation, ownership & v2 compatibility', () => {
       expect(fs.readFileSync(path.join(state, 'projects', tokyoSlug, '.repo-identity'), 'utf8').trim()).toBe(`git:${path.join(tokyo, '.git')}`);
     }
   });
+  test('a changed origin URL files under a new bucket, and --adopt-legacy --from brings the earlier bucket back, Bash-first and TS-first', async () => {
+    const { slugFromEnvironment } = await import('../lib/bin-context');
+    for (const starter of ['bash', 'ts'] as const) {
+      const state = path.join(isoTmp, `rename-${starter}-state`);
+      fs.mkdirSync(state, { recursive: true });
+      const work = makeGitRepo(`rename-${starter}/widget`, 'https://github.com/oldorg/widget.git');
+      const bash = (args: string[] = []) =>
+        spawnSync('bash', [GSTACK_SLUG, ...args], { cwd: work, env: isoEnv({ GSTACK_HOME: state }), encoding: 'utf8', timeout: 30_000 });
+      const bashSlug = () => {
+        const r = bash();
+        expect(r.status, r.stderr).toBe(0);
+        return { slug: r.stdout.match(/^SLUG=(.+)$/m)?.[1] ?? '', stderr: r.stderr };
+      };
+      const resolve = () => (starter === 'bash' ? bashSlug().slug : slugFromEnvironment(state, work));
+
+      expect(resolve()).toBe('oldorg-widget');
+      fs.writeFileSync(path.join(state, 'projects', 'oldorg-widget', 'learnings.jsonl'), '{"key":"kept"}\n');
+
+      // The repository is renamed and the checkout follows it with `git remote set-url`.
+      expect(spawnSync('git', ['-C', work, 'remote', 'set-url', 'origin', 'https://github.com/neworg/widget.git'], { encoding: 'utf8', timeout: 15_000 }).status).toBe(0);
+      const moved = starter === 'bash' ? bashSlug() : { slug: slugFromEnvironment(state, work), stderr: '' };
+      expect(moved.slug).toBe('neworg-widget');
+      if (starter === 'bash') expect(moved.stderr).toContain('gstack-slug --adopt-legacy --from oldorg-widget');
+      // Both runtimes agree, the old bucket keeps its owner, and nothing was merged on its own.
+      expect(bashSlug().slug).toBe('neworg-widget');
+      expect(slugFromEnvironment(state, work)).toBe('neworg-widget');
+      expect(fs.readFileSync(path.join(state, 'projects', 'oldorg-widget', '.repo-identity'), 'utf8').trim()).toBe('remote:github.com/oldorg/widget');
+      expect(fs.existsSync(path.join(state, 'projects', 'neworg-widget', 'learnings.jsonl'))).toBe(false);
+
+      // The earlier bucket is named for skill start and can be adopted; an unrelated owned bucket still cannot.
+      expect(bash(['--get', 'FORMER_SLUGS']).stdout.trim()).toBe('oldorg-widget');
+      fs.mkdirSync(path.join(state, 'projects', 'other-app'), { recursive: true });
+      fs.writeFileSync(path.join(state, 'projects', 'other-app', '.repo-identity'), 'remote:github.com/other/app\n');
+      fs.writeFileSync(path.join(state, 'projects', 'other-app', 'learnings.jsonl'), '{"key":"foreign"}\n');
+      expect(bash(['--adopt-legacy', '--from', 'other-app']).status).not.toBe(0);
+      const adopt = bash(['--adopt-legacy', '--from', 'oldorg-widget']);
+      expect(adopt.status, adopt.stderr).toBe(0);
+      expect(fs.readFileSync(path.join(state, 'projects', 'neworg-widget', 'learnings.jsonl'), 'utf8')).toContain('"key":"kept"');
+      expect(fs.readFileSync(path.join(state, 'projects', 'oldorg-widget', 'learnings.jsonl'), 'utf8')).toContain('"key":"kept"');
+      expect(bash(['--get', 'FORMER_SLUGS']).stdout.trim()).toBe('');
+
+      // A case-only URL change is the same story: a new bucket, the previous one adoptable.
+      expect(spawnSync('git', ['-C', work, 'remote', 'set-url', 'origin', 'https://github.com/NewOrg/widget.git'], { encoding: 'utf8', timeout: 15_000 }).status).toBe(0);
+      const cased = resolve();
+      expect(cased).toMatch(/^NewOrg-widget(-[0-9a-f]{8})?$/);
+      expect(bashSlug().slug).toBe(cased);
+      expect(slugFromEnvironment(state, work)).toBe(cased);
+      expect(bash(['--get', 'FORMER_SLUGS']).stdout.trim()).toBe('neworg-widget');
+      expect(bash(['--adopt-legacy', '--from', 'neworg-widget']).status).toBe(0);
+      expect(fs.readFileSync(path.join(state, 'projects', cased, 'learnings.jsonl'), 'utf8')).toContain('"key":"kept"');
+    }
+  });
+
+  test('a synced dot-prefixed bucket owned by the same remote is reused on a cold cache in Bash and TS', async () => {
+    const { slugFromEnvironment } = await import('../lib/bin-context');
+    for (const starter of ['bash', 'ts'] as const) {
+      const state = path.join(isoTmp, `dot-${starter}-state`);
+      fs.mkdirSync(path.join(state, 'projects', '.dotfiles'), { recursive: true });
+      fs.writeFileSync(path.join(state, 'projects', '.dotfiles', '.repo-identity'), 'remote:github.com/acme/dots\n');
+      fs.writeFileSync(path.join(state, 'projects', '.dotfiles', 'learnings.jsonl'), '{"key":"dot"}\n');
+      const work = makeGitRepo(`dot-${starter}/dots`, 'https://github.com/acme/dots.git');
+      const runBash = () => {
+        const r = spawnSync('bash', [GSTACK_SLUG], { cwd: work, env: isoEnv({ GSTACK_HOME: state }), encoding: 'utf8', timeout: 30_000 });
+        expect(r.status, r.stderr).toBe(0);
+        return r.stdout.match(/^SLUG=(.+)$/m)?.[1];
+      };
+      expect(starter === 'bash' ? runBash() : slugFromEnvironment(state, work)).toBe('.dotfiles');
+      expect(starter === 'bash' ? slugFromEnvironment(state, work) : runBash()).toBe('.dotfiles');
+      expect(fs.readdirSync(path.join(state, 'projects'))).toEqual(['.dotfiles']);
+    }
+  });
 });

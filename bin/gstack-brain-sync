@@ -960,7 +960,14 @@ for slug in sorted(target_id_slugs):
     disk_path = os.path.join(home, id_rel)
     disk_st, disk_val = read_disk_id(disk_path)
     if disk_st == "absent":
-        if bucket_has_untracked_local_user_files(slug, head_by_slug.get(slug, set())):
+        # Files this machine tracks count as already shared only when the
+        # bucket is in the common history; otherwise they are unowned too.
+        head_files = head_by_slug.get(slug, set())
+        if slug in base_by_slug:
+            unowned = bucket_has_untracked_local_user_files(slug, head_files)
+        else:
+            unowned = bucket_has_local_user_files(slug, head_files)
+        if unowned:
             conflicts.append(f"projects/{slug}/ (unowned local files would merge into incoming bucket with .repo-identity)")
         continue
     if disk_st == "ok" and orig_st == "ok" and disk_val == orig_val:

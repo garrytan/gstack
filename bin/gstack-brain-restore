@@ -285,7 +285,15 @@ for slug in backup_slugs:
             if id_rel not in risks:
                 risks.append(f"projects/{slug}/ (.repo-identity mismatch)")
     elif has_backup_id:
-        if bucket_has_files_beyond(slug, tracked_set | head_set):
+        # Files this machine tracks count as already shared only when the
+        # bucket is in the shared history; otherwise they are unowned too.
+        if slug in base_slugs:
+            unowned = bucket_has_files_beyond(slug, tracked_set | head_set)
+        else:
+            unowned = bucket_has_files_beyond(slug, tracked_set) or any(
+                slug_of(rel) == slug and not is_bucket_meta(rel.split("/")[2]) for rel in head_set
+            )
+        if unowned:
             risks.append(f"projects/{slug}/ (unowned local files would merge into backup bucket with .repo-identity)")
 
 for r in risks[:5]:

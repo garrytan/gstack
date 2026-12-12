@@ -120,7 +120,8 @@ without `.repo-identity` is claimed only when backed by ownership evidence
 (an unambiguous prior cache entry or matching checkpoints); ambiguous legacy
 buckets are left intact for explicit review while new writes go to an isolated
 bucket, and foreign-owned buckets are never listed in `.former-slugs` or
-accepted by `--adopt-legacy --from`.
+accepted by `--adopt-legacy --from` (the one exception is the bucket this same
+folder used before its remote changed, below).
 
 A bucket can also hold a user-owned `pregate.json` policy, for a repo that keeps
 `.gstack/` out of git (see [pregate v1](pregate.md#pregate-v1)), and
@@ -133,6 +134,13 @@ so a project keeps its bucket when it adds a remote later. Because a local-only
 project (no git remote) is identified by its canonical folder or git common-dir
 path, **moving or renaming a local-only folder changes its identity** and starts
 a new bucket; copy or merge your earlier bucket manually if needed.
+
+**Changing a checkout's remote URL** (a renamed or transferred repository
+followed by `git remote set-url`, or only a change of letter case) files the
+folder under the new remote's bucket, because the same path can also hold a
+different repository. Nothing is merged on its own: gstack names the previous
+bucket once, skill start keeps listing it, and
+`gstack-slug --adopt-legacy --from <old slug>` copies its files over.
 
 **Upgrading from a version that used one bucket for nested groups.** Earlier
 versions filed every `<group>/product/repo` under `product-repo`. That bucket

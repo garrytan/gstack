@@ -393,7 +393,7 @@ _bucket_has_user_files() { # $1 bucket_path -> 0 if any user file/symlink exists
 
 _parse_v3_entry() { # $1 file -> sets _pv3_slug, _pv3_id, _pv3_cfg, _pv3_rem, _pv3_legacy; 0 ok, 1 invalid
   local line="" n=0 v=""
-  _pv3_slug="" _pv3_id="" _pv3_cfg="" _pv3_rem="" _pv3_legacy=""
+  _pv3_slug="" _pv3_id="" _pv3_cfg="" _pv3_rem="" _pv3_legacy="" _pv3_prev=""
   [[ -f "$1" && ! -L "$1" ]] || return 1
   while IFS= read -r line || [[ -n "$line" ]]; do
     n=$((n + 1)); [[ $n -le 8 ]] || break
@@ -423,18 +423,21 @@ _parse_v3_entry() { # $1 file -> sets _pv3_slug, _pv3_id, _pv3_cfg, _pv3_rem, _p
           _slug_clean "${line#legacy:}"; _pv3_legacy="$_sc_out"
           case "$_pv3_legacy" in .|..) _pv3_legacy="" ;; esac
         fi ;;
+      prev:*)
+        if [[ -z "$_pv3_prev" ]] && _is_valid_identity "${line#prev:}"; then _pv3_prev="${line#prev:}"; fi ;;
     esac
   done < "$1" 2>/dev/null || return 1
-  case "$_pv3_slug" in ""|.|..) _pv3_slug=""; _pv3_id=""; _pv3_cfg=""; _pv3_rem=""; _pv3_legacy=""; return 1 ;; esac
-  _is_valid_identity "$_pv3_id" || { _pv3_slug=""; _pv3_id=""; _pv3_cfg=""; _pv3_rem=""; _pv3_legacy=""; return 1; }
+  case "$_pv3_slug" in ""|.|..) _pv3_slug=""; _pv3_id=""; _pv3_cfg=""; _pv3_rem=""; _pv3_legacy=""; _pv3_prev=""; return 1 ;; esac
+  _is_valid_identity "$_pv3_id" || { _pv3_slug=""; _pv3_id=""; _pv3_cfg=""; _pv3_rem=""; _pv3_legacy=""; _pv3_prev=""; return 1; }
   return 0
 }
 
-_format_v3_entry() { # $1 slug, $2 id, $3 cfg, $4 legacy, $5 rem -> sets _fv3_out
+_format_v3_entry() { # $1 slug, $2 id, $3 cfg, $4 legacy, $5 rem, $6 prev -> sets _fv3_out
   _fv3_out="v3:$1"$'\n'"id:$2"
   if [[ -n "${3:-}" ]]; then _fv3_out="${_fv3_out}"$'\n'"cfg:$3"; fi
   if [[ -n "${5:-}" ]]; then _fv3_out="${_fv3_out}"$'\n'"rem:$5"; fi
   if [[ -n "${4:-}" ]]; then _fv3_out="${_fv3_out}"$'\n'"legacy:$4"; fi
+  if [[ -n "${6:-}" ]]; then _fv3_out="${_fv3_out}"$'\n'"prev:$6"; fi
   return 0
 }
 
@@ -548,11 +551,11 @@ _write_v2_safe() { # $1 v2_file, $2 slug, $3 own_id, $4 force_replace (0|1)
   _write_cache_entry "$1" "v2:$2"
 }
 
-_write_v3_if_changed() { # $1 v3_file, $2 slug, $3 id, $4 cfg, $5 legacy, $6 rem
+_write_v3_if_changed() { # $1 v3_file, $2 slug, $3 id, $4 cfg, $5 legacy, $6 rem, $7 prev
   local want=""
-  _format_v3_entry "$2" "$3" "${4:-}" "${5:-}" "${6:-}"; want="$_fv3_out"
+  _format_v3_entry "$2" "$3" "${4:-}" "${5:-}" "${6:-}" "${7:-}"; want="$_fv3_out"
   if [[ -f "$1" ]]; then
-    _parse_v3_entry "$1" && [[ "$_pv3_slug" == "$2" && "$_pv3_id" == "$3" && "$_pv3_cfg" == "${4:-}" && "$_pv3_legacy" == "${5:-}" && "$_pv3_rem" == "${6:-}" ]] && return 0
+    _parse_v3_entry "$1" && [[ "$_pv3_slug" == "$2" && "$_pv3_id" == "$3" && "$_pv3_cfg" == "${4:-}" && "$_pv3_legacy" == "${5:-}" && "$_pv3_rem" == "${6:-}" && "$_pv3_prev" == "${7:-}" ]] && return 0
   fi
   _write_cache_entry "$1" "${want}"$'\n'
 }
@@ -991,7 +994,7 @@ _find_unique_remote_bucket() { # $1 primary_id -> sets _furb_out (unique slug if
   local want="$1" pdir="$GSTACK_STATE_ROOT/projects" d name found="" count=0
   _furb_out=""
   [[ "$want" == remote:* && -d "$pdir" && ! -L "$pdir" ]] || return 0
-  for d in "$pdir"/*; do
+  for d in "$pdir"/* "$pdir"/.[!.]* "$pdir"/..?*; do
     [[ -d "$d" && ! -L "$d" ]] || continue
     name="${d##*/}"
     _slug_clean "$name"
@@ -1122,6 +1125,17 @@ _bucket_has_foreign_owner() { # $1 slug -> 0 if foreign-owned or contested by an
   done
   _has_competing_cache_entry "$slug" && return 0
   return 1
+}
+
+# The owner this checkout's own v3 cache entry recorded before its remote
+# changed (its prev: line). A bucket that still carries that owner is this
+# folder's earlier bucket: --adopt-legacy --from may copy from it.
+_V3_PREV=""
+_is_prev_owner_bucket() { # $1 slug -> 0 when its .repo-identity equals _V3_PREV
+  local b="$GSTACK_STATE_ROOT/projects/$1"
+  [[ -n "$_V3_PREV" && -d "$b" && ! -L "$b" && -f "$b/$_REPO_ID_FILE" && ! -L "$b/$_REPO_ID_FILE" ]] || return 1
+  _read_repo_identity "$1"
+  [[ "$_rri_out" == "$_V3_PREV" ]]
 }
 
 SLUG=""
@@ -1466,6 +1480,7 @@ _V3_CLAIMED_ID=""
 _V3_CFG_FP=""
 _V3_REM=""
 _V3_OLD_ID=""
+_V3_OLD_SLUG=""
 _V3_OLD_REM=""
 _V3_REPLACED=0
 if [[ -z "$SLUG" ]]; then
@@ -1480,6 +1495,8 @@ if [[ -z "$SLUG" ]]; then
     [[ -n "$_v3f" && -f "$_v3f" ]] || continue
     if _parse_v3_entry "$_v3f"; then
       _V3_OLD_ID="$_pv3_id"
+      _V3_OLD_SLUG="$_pv3_slug"
+      _V3_PREV="$_pv3_prev"
       _V3_OLD_REM="$_pv3_rem"
       if ! _is_bug_shape "$_pv3_slug"; then
         _read_repo_identity "$_pv3_slug"
@@ -1517,6 +1534,8 @@ if [[ -z "$SLUG" && -n "$_V3_OLD_ID" ]]; then
     fi
   fi
 fi
+
+if [[ "$_V3_REPLACED" -eq 1 ]]; then _V3_PREV="$_V3_OLD_ID"; fi
 
 # 1b. Cold / migration path: seed from v2/unversioned entry if valid (preserving #2212 stickiness),
 #     unless an existing v3 entry at this path recorded a DIFFERENT remote: identity (replaced checkout).
@@ -1631,13 +1650,28 @@ if [[ -n "$SLUG" && "$SLUG_FROM_ENV" -eq 0 && -z "$MARKER_ROOT" && "$_ENTRY_FILE
   fi
 fi
 
+# A checkout whose remote changed files under a new bucket: it may be another
+# repository cloned at the same path, so nothing is merged. The bucket its
+# previous remote owned is remembered, so skill start names it and
+# --adopt-legacy --from can copy its files over.
+if [[ "$_V3_REPLACED" -eq 1 && -n "$SLUG" && "$SLUG_FROM_ENV" -eq 0 && -z "$MARKER_ROOT" && "$_RES_READONLY" -eq 0 \
+  && -n "$_V3_OLD_SLUG" && "$_V3_OLD_SLUG" != "$SLUG" ]] && _is_prev_owner_bucket "$_V3_OLD_SLUG" \
+  && _bucket_has_user_files "$GSTACK_STATE_ROOT/projects/$_V3_OLD_SLUG"; then
+  _FORMER_FILE="$GSTACK_STATE_ROOT/projects/$SLUG/.former-slugs"
+  if ! grep -qxF -- "$_V3_OLD_SLUG" "$_FORMER_FILE" 2>/dev/null; then
+    _slug_dirname "$_FORMER_FILE"
+    mkdir -p "$_sd_out" 2>/dev/null && printf '%s\n' "$_V3_OLD_SLUG" >> "$_FORMER_FILE" 2>/dev/null || true
+    echo "gstack: this folder's git remote changed, so it now files under projects/$SLUG; what it saved under the previous remote is still in projects/$_V3_OLD_SLUG (bring it over with: gstack-slug --adopt-legacy --from $_V3_OLD_SLUG)" >&2
+  fi
+fi
+
 # 5. Publish v3 cache and v2-compatible companion cache ONLY after ownership is
 #    durably recorded in projects/<slug>/.repo-identity.
 if [[ -n "$SLUG" && "$SLUG_FROM_ENV" -eq 0 && -z "$MARKER_ROOT" && "$_RES_READONLY" -eq 0 && -n "$_V3_CLAIMED_ID" ]]; then
   _pub_cfg="${_V3_CFG_FP:-$OWN_CFG_FP}"
   _pub_rem="${_V3_REM:-$OWN_CANON_REMOTE}"
   for _v3f in "$V3_CACHE_FILE" "$V3_LEGACY_CACHE_FILE"; do
-    _write_v3_if_changed "$_v3f" "$SLUG" "$_V3_CLAIMED_ID" "$_pub_cfg" "$CONTESTED_LEGACY" "$_pub_rem"
+    _write_v3_if_changed "$_v3f" "$SLUG" "$_V3_CLAIMED_ID" "$_pub_cfg" "$CONTESTED_LEGACY" "$_pub_rem" "$_V3_PREV"
     [[ "$V3_CACHE_FILE" == "$V3_LEGACY_CACHE_FILE" ]] && break
   done
   for _f in "$CACHE_FILE" "$NORM_CACHE_FILE" "$LEGACY_CACHE_FILE" "$NORM_LEGACY_CACHE_FILE"; do
@@ -1698,7 +1732,7 @@ if [[ "$MODE" == "get" && "$MODE_ARG" == FORMER_SLUGS ]]; then
     _former=$(printf '%s' "$_former" | tr -cd 'a-zA-Z0-9._-')
     case "$_former" in ""|.|..) continue ;; esac
     _bucket_has_user_files "$GSTACK_STATE_ROOT/projects/$_former" \
-      && ! _bucket_has_foreign_owner "$_former" \
+      && { _is_prev_owner_bucket "$_former" || ! _bucket_has_foreign_owner "$_former"; } \
       && printf '%s\n' "$_former"
   done < <(cat "$FORMER_FILE" 2>/dev/null || true)
   exit 0
@@ -1719,7 +1753,7 @@ if [[ "$MODE" == "adopt-from" ]]; then
   TO_BUCKET="$GSTACK_STATE_ROOT/projects/$SLUG"
   [[ "$MODE_ARG" != "$SLUG" ]] || { echo "gstack-slug: projects/$MODE_ARG is this project's own bucket." >&2; exit 2; }
   [[ -d "$FROM_BUCKET" && ! -L "$FROM_BUCKET" ]] || { echo "gstack-slug: no bucket at $FROM_BUCKET." >&2; exit 1; }
-  if _bucket_has_foreign_owner "$MODE_ARG"; then
+  if ! _is_prev_owner_bucket "$MODE_ARG" && _bucket_has_foreign_owner "$MODE_ARG"; then
     echo "gstack-slug: refused --adopt-legacy --from $MODE_ARG: projects/$MODE_ARG belongs to or is contested by another project (foreign identity; inspect files individually with --adopt-legacy --copy)." >&2
     exit 1
   fi

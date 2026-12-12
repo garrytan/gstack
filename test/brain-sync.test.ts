@@ -3229,4 +3229,38 @@ describe('portable .repo-identity cross-machine sync and restore hardening', () 
     expect(run(['gstack-brain-sync', '--pull'], { env: { GSTACK_HOME: machineB } }).status).toBe(0);
     expect(fs.readFileSync(path.join(machineB, learnRel), 'utf-8')).toContain('"skill":"a3"');
   });
+  test('files a machine committed on its own in a markerless bucket still count as unowned when the bucket is new to the shared history', () => {
+    initPair();
+    // Machine A publishes an owned bucket.
+    fs.mkdirSync(path.join(machineA, 'projects/app4'), { recursive: true });
+    fs.writeFileSync(path.join(machineA, 'projects/app4/.repo-identity'), 'remote:example.invalid/alpha/app4\n');
+    fs.writeFileSync(path.join(machineA, 'projects/app4/decisions.jsonl'), '{"id":"d4","decision":"from-A"}\n');
+    expect(run(['gstack-brain-enqueue', 'projects/app4/decisions.jsonl'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    expect(run(['gstack-brain-sync', '--once'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+
+    // Machine B independently commits a markerless bucket of the same name (never shared with A).
+    fs.mkdirSync(path.join(machineB, 'projects/app4'), { recursive: true });
+    fs.writeFileSync(path.join(machineB, 'projects/app4/learnings.jsonl'), '{"skill":"b4","ts":"2026-04-22T11:00:00Z"}\n');
+    expect(run(['gstack-brain-enqueue', 'projects/app4/learnings.jsonl'], { env: { GSTACK_HOME: machineB } }).status).toBe(0);
+
+    // The retry merge refuses, leaving both sides as they were...
+    expect(run(['gstack-brain-sync', '--once'], { env: { GSTACK_HOME: machineB } }).status).toBe(0);
+    const st = JSON.parse(fs.readFileSync(path.join(machineB, '.brain-sync-status.json'), 'utf-8'));
+    expect(st.status).toBe('push_failed');
+    expect(st.message).toContain('projects/app4/');
+    expect(fs.existsSync(path.join(machineB, 'projects/app4/.repo-identity'))).toBe(false);
+    expect(fs.existsSync(path.join(machineB, 'projects/app4/decisions.jsonl'))).toBe(false);
+
+    // ...and a repeat restore refuses before copying the incoming owner over the committed local files.
+    const refusedRestore = run(['gstack-brain-restore', bareRemote], { env: { GSTACK_HOME: machineB } });
+    expect(refusedRestore.status).not.toBe(0);
+    expect(refusedRestore.stderr).toContain('projects/app4/');
+    expect(fs.existsSync(path.join(machineB, 'projects/app4/.repo-identity'))).toBe(false);
+    expect(fs.existsSync(path.join(machineB, 'projects/app4/decisions.jsonl'))).toBe(false);
+    const remoteApp4 = spawnSync('git', ['--git-dir=' + bareRemote, 'ls-tree', '-r', '--name-only', 'main', '--', 'projects/app4'], {
+      encoding: 'utf-8',
+      timeout: 15_000,
+    }).stdout;
+    expect(remoteApp4).not.toContain('learnings.jsonl');
+  });
 });
