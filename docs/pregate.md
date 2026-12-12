@@ -2924,7 +2924,8 @@ replaces that line and `Contributed by @author` is added (the credit lines of
 `lib/contributor-mode.ts`) only with `--supersedes N` / `--credit N`, after the
 owner confirms.
 `--no-auto-links` skips the lookup. Host routing detects GitHub vs GitLab from `origin`
-(or `--host github|gitlab`): on GitLab, repository resolution uses `glab repo view --output json`
+(or `--host github|gitlab`): on GitLab, repository resolution uses `glab repo view <origin URL> --output json`,
+pinned to `origin`'s host and path so `GH_REPO`/`GITLAB_REPO` or another remote cannot redirect it
 (including subgroup paths such as `group/sub/repo#N`), closure issues read through
 `gstack-issue-guard --host gitlab`, and GitHub-only enrichments (`--ci-run` flake lookup
 and `Related:` auto-links) report explicit `ISSUE_LOOKUP_FAILED` entries without invoking `gh`
