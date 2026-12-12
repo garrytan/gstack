@@ -388,9 +388,12 @@ uses it to refuse a base merge under an open run
    the installer prints `the install verdict at <file> keeps for=<old> and adds
    <new> (for=<list>)`, and the trailer still names this run's workflow). A
    failing run, a new HEAD or another Bun replaces the verdict, and so does any
-   workflow install over a review-voice verdict. Each workflow install (and
-   `--check`) also writes that workflow's own verdict beside it, at
-   `<verdict>.for/<workflow>.json`, with only this run's result. When the shared
+   workflow install over a review-voice verdict; a failing `--check` only
+   updates verdicts that already exist, so checking a non-Capy host with no
+   prior verdict never creates a new failing file. Each workflow install (and
+   `--check`, except a failing `--check` when that file is absent) also writes
+   that workflow's own verdict beside it, at `<verdict>.for/<workflow>.json`,
+   with only this run's result. When the shared
    verdict does not admit a workflow, admission and the pregate try the
    workflow's own record with the same checks, so a later install for another
    workflow on a shared machine (a /gstack-ship docs child resolving another Bun, or a
