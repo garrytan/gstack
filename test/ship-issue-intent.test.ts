@@ -337,16 +337,24 @@ describe('gstack-issue-links: GitLab host routing and strict glab contract', () 
 
   // Value: protects=GitLab subgroup references (group/sub/repo#N) parse as qualified repo mentions and strip to same-repo issues when matching path_with_namespace;
   //   fails_when=nested GitLab subgroup paths drop parent segments or misclassify own-repo fixes as cross-repo Refs; seam=mentionsIn, ownRepoMentions
-  test('parses nested GitLab subgroup references and recognizes own-repo subgroups', () => {
-    const m = mentionsIn('Fixes acme/platform/core#27\nRefs other/sub/tool#9\n');
+  test('parses nested GitLab subgroup references, preserves host-prefixed GitHub own-repo refs, and keeps foreign subgroups cross-repo', () => {
+    const m = mentionsIn('Fixes acme/platform/core#27\nRefs other/sub/tool#9\nSee gitlab.com/acme/platform/core#28\n');
     expect(m.map(x => [x.repo ?? '', x.issue, x.intent])).toEqual([
       ['acme/platform/core', 27, 'fixes'],
       ['other/sub/tool', 9, 'refs'],
+      ['gitlab.com/acme/platform/core', 28, 'refs'],
     ]);
-    const own = ownRepoMentions(m, 'ACME/Platform/Core');
+    const own = ownRepoMentions(m, 'ACME/Platform/Core', 'gitlab.com');
     expect(own.map(x => [x.repo ?? '', x.issue, x.intent])).toEqual([
       ['', 27, 'fixes'],
       ['other/sub/tool', 9, 'refs'],
+      ['', 28, 'refs'],
+    ]);
+    // GitHub host-prefixed mention still resolves as own-repo, while an unrelated parent group stays cross-repo
+    const ghMentions = mentionsIn('See github.com/garrytan/gstack#12 and other/garrytan/gstack#13\n');
+    expect(ownRepoMentions(ghMentions, 'garrytan/gstack', 'github.com').map(x => [x.repo ?? '', x.issue])).toEqual([
+      ['', 12],
+      ['other/garrytan/gstack', 13],
     ]);
   });
 
@@ -388,10 +396,10 @@ describe('gstack-issue-links: GitLab host routing and strict glab contract', () 
     expect(withAuto.err).toContain('ISSUE_LOOKUP_FAILED');
     expect(shim.ghCalls()).toEqual([]);
     expect(shim.glabCalls()).toEqual([
-      ['repo', 'view', '--output', 'json'],
-      ['issue', 'view', '29', '--comments', '--output', 'json'],
-      ['issue', 'view', '27', '--comments', '--output', 'json'],
-      ['issue', 'view', '28', '--comments', '--output', 'json'],
+      ['repo', 'view', 'https://gitlab.com/acme/sub/app', '--output', 'json'],
+      ['issue', 'view', '29', '--comments', '--output', 'json', '--repo', 'https://gitlab.com/acme/sub/app'],
+      ['issue', 'view', '27', '--comments', '--output', 'json', '--repo', 'https://gitlab.com/acme/sub/app'],
+      ['issue', 'view', '28', '--comments', '--output', 'json', '--repo', 'https://gitlab.com/acme/sub/app'],
     ]);
 
     // With --no-auto-links and only readable issue: exit 0, empty unavailable, zero gh calls
@@ -405,7 +413,21 @@ describe('gstack-issue-links: GitLab host routing and strict glab contract', () 
     expect(clean.status, clean.err).toBe(EXIT.ok);
     expect(JSON.parse(clean.out)).toMatchObject({ fixes: [27], refs: [], unreadable: [], unavailable: [], lines: ['Fixes #27'] });
     expect(cleanShim.ghCalls()).toEqual([]);
-    expect(cleanShim.glabCalls()).toEqual([['issue', 'view', '27', '--comments', '--output', 'json']]);
+    expect(cleanShim.glabCalls()).toEqual([['issue', 'view', '27', '--comments', '--output', 'json', '--repo', 'https://gitlab.com/acme/sub/app']]);
+
+    // Explicit --repo forwards to gstack-issue-guard so fork issue #27 cannot authorize upstream closure
+    const forkRepo = fixture();
+    setOrigin(forkRepo, 'https://gitlab.com/forkuser/sub/app.git');
+    commit(forkRepo, { 'lib/util.js': 'exports.add = (a, b) => a + b + 2;\n' }, 'fix upstream\n\nFixes acme/sub/upstream#27\n');
+    const forkShim = createGlabShim(path.join(forkRepo.root, 'glab-fork'), {
+      issues: { '27': { iid: 27, title: 'Fork-only decoy', description: '', Notes: [] } },
+      issuesByRepo: { 'acme/sub/upstream': {} },
+    });
+    const forkMiss = runBin(forkRepo, 'gstack-issue-links', ['--base', 'main', '--repo', 'acme/sub/upstream', '--no-auto-links', '--json'], { PATH: forkShim.pathEnv });
+    expect(forkMiss.status).toBe(EXIT.fail);
+    expect(JSON.parse(forkMiss.out)).toMatchObject({ fixes: [], refs: [27], unreadable: [27] });
+    expect(forkShim.ghCalls()).toEqual([]);
+    expect(forkShim.glabCalls()).toEqual([['issue', 'view', '27', '--comments', '--output', 'json', '--repo', 'acme/sub/upstream']]);
   });
 
   test('GitHub control whose repo path mentions gitlab stays on gh (0 glab calls); custom domain accepts --host gitlab and rejects bad --host', () => {

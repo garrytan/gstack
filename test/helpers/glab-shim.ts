@@ -30,11 +30,14 @@ export interface GlabMrFixture {
   readonly draft?: boolean | string;
   readonly work_in_progress?: boolean | string;
   readonly source_branch?: string;
-  readonly state?: string;
+  readonly state?: string | null;
+  readonly source_project_id?: number;
+  readonly target_project_id?: number;
   readonly Discussions?: readonly { readonly notes: readonly GlabNoteFixture[] }[];
 }
 
 export interface GlabRepoFixture {
+  readonly id?: number;
   readonly path_with_namespace?: string;
   readonly web_url?: string;
   readonly default_branch?: string;
@@ -44,6 +47,7 @@ export interface GlabRepoFixture {
 export interface GlabShimConfig {
   readonly repo?: GlabRepoFixture | null;
   readonly issues?: Readonly<Record<string, GlabIssueFixture>>;
+  readonly issuesByRepo?: Readonly<Record<string, Readonly<Record<string, GlabIssueFixture>>>>;
   readonly mrs?: readonly GlabMrFixture[];
   readonly mrView?: GlabMrFixture | null;
   readonly rawOutput?: Readonly<Partial<Record<'issue view' | 'mr list' | 'mr view' | 'repo view', string>>>;

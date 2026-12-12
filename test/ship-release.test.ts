@@ -623,7 +623,7 @@ describe('gstack-ship-release: GitLab host routing and strict glab contract', ()
     expect(draftRes.status, draftRes.stdout + draftRes.stderr).toBe(0);
     expect(lineOf(draftRes.stdout, 'PUSH')).toMatch(/^PUSH: pushed remote=origin ref=feat head=/);
     expect(draftShim.ghCalls()).toEqual([]);
-    expect(draftShim.glabCalls()).toEqual([['mr', 'list', '--source-branch', 'feat', '--output', 'json']]);
+    expect(draftShim.glabCalls()).toEqual([['mr', 'list', '--repo', 'https://gitlab.com/acme/sub/app', '--source-branch', 'feat', '--per-page', '100', '--output', 'json']]);
 
     // Legacy GitLab work_in_progress: true is also treated as draft
     const fWip = fx();
@@ -654,17 +654,45 @@ describe('gstack-ship-release: GitLab host routing and strict glab contract', ()
     expect(approved.status, approved.stdout + approved.stderr).toBe(0);
     expect(readyShim.ghCalls()).toEqual([]);
     expect(readyShim.glabCalls()).toEqual([
-      ['mr', 'list', '--source-branch', 'feat', '--output', 'json'],
-      ['mr', 'list', '--source-branch', 'feat', '--output', 'json'],
+      ['mr', 'list', '--repo', 'https://gitlab.com/acme/sub/app', '--source-branch', 'feat', '--per-page', '100', '--output', 'json'],
+      ['mr', 'list', '--repo', 'https://gitlab.com/acme/sub/app', '--source-branch', 'feat', '--per-page', '100', '--output', 'json'],
     ]);
 
-    // Fail closed on glab failure, invalid JSON, non-array JSON, missing iid, and non-boolean draft
+    // Userless SCP remote (SSH-config alias like gitlab.com:acme/sub/app.git) is recognized as hosted GitLab
+    const fScp = fx();
+    readyPrompted(fScp);
+    fScp.setOriginUrl('gitlab.com:acme/sub/app.git');
+    const scpShim = createGlabShim(fScp.stubDir, {
+      mrs: [{ iid: 19, title: 'SCP Ready MR', draft: false, source_branch: 'feat', state: 'opened' }],
+    });
+    const scpRes = fScp.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '1']);
+    expect(scpRes.status).toBe(3);
+    expect(scpRes.stdout).toContain('STOP: 1 open gate finding(s) and ready MR !19');
+    expect(scpShim.ghCalls()).toEqual([]);
+
+    // Fork MR with same branch name is ignored when origin project id matches only the main project
+    const fFork = fx();
+    readyPrompted(fFork);
+    fFork.setOriginUrl('https://gitlab.com/acme/sub/app.git');
+    const forkMrShim = createGlabShim(fFork.stubDir, {
+      repo: { id: 100, path_with_namespace: 'acme/sub/app', web_url: 'https://gitlab.com/acme/sub/app' },
+      mrs: [{ iid: 55, title: 'Unrelated fork MR', draft: false, source_branch: 'feat', state: 'opened', source_project_id: 999, target_project_id: 100 }],
+    });
+    const forkMrRes = fFork.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '1']);
+    expect(forkMrRes.status, forkMrRes.stdout + forkMrRes.stderr).toBe(0);
+    expect(forkMrShim.ghCalls()).toEqual([]);
+
+    // Fail closed on glab failure, invalid JSON, non-array JSON, invalid/null state, missing iid, non-boolean draft, and full 100-item page
+    const fullDraftPage = Array.from({ length: 100 }, (_, i) => ({ iid: i + 1, draft: true, source_branch: 'feat', state: 'opened' }));
     for (const [label, cfg] of [
       ['cli error', { fail: { 'mr list': '401 Unauthorized' } }],
       ['invalid json', { rawOutput: { 'mr list': 'not-json' } }],
       ['non-array json', { rawOutput: { 'mr list': '{"iid":1}' } }],
+      ['null state', { mrs: [{ iid: 14, draft: false, source_branch: 'feat', state: null }] }],
+      ['bogus state', { mrs: [{ iid: 14, draft: false, source_branch: 'feat', state: 'unknown' }] }],
       ['missing iid', { mrs: [{ title: 'No iid', draft: false, source_branch: 'feat', state: 'opened' }] }],
       ['bad draft type', { mrs: [{ iid: 9, draft: 'false', source_branch: 'feat', state: 'opened' }] }],
+      ['truncated 100-item page', { mrs: fullDraftPage }],
     ] as const) {
       const fBad = fx();
       readyPrompted(fBad);
@@ -690,7 +718,7 @@ describe('gstack-ship-release: GitLab host routing and strict glab contract', ()
     expect(shellRes.status).toBe(3);
     expect(fs.existsSync(path.join(fShell.work, 'PWNED'))).toBe(false);
     expect(shellShim.ghCalls()).toEqual([]);
-    expect(shellShim.glabCalls()).toEqual([['mr', 'list', '--source-branch', nasty, '--output', 'json']]);
+    expect(shellShim.glabCalls()).toEqual([['mr', 'list', '--repo', 'https://gitlab.com/acme/sub/app', '--source-branch', nasty, '--per-page', '100', '--output', 'json']]);
   });
 
   test('push --host validation, custom domain routing, and GitHub control (0 glab calls)', () => {
@@ -752,7 +780,31 @@ describe('gstack-ship-release: GitLab host routing and strict glab contract', ()
     expect(keptOther.r.stdout).toContain('RUN_RECORD: kept');
     expect(readRunRecord(f.work)).toMatchObject({ kind: 'record', record: { run: 'run-gl-1' } });
     expect(keptOther.shim.ghCalls()).toEqual([]);
-    expect(keptOther.shim.glabCalls()).toEqual([['mr', 'list', '--source-branch', 'feat', '--output', 'json']]);
+    expect(keptOther.shim.glabCalls()).toEqual([['mr', 'list', '--repo', 'https://gitlab.com/acme/sub/app', '--source-branch', 'feat', '--per-page', '100', '--output', 'json']]);
+
+    // Missing description, null state, or multiple ambiguous open MRs -> record kept (fail closed), 0 gh calls
+    const keptMissingDesc = runFinish({ mrs: [{ iid: 42, source_branch: 'feat', state: 'opened' }] });
+    expect(keptMissingDesc.r.status, keptMissingDesc.r.stdout + keptMissingDesc.r.stderr).toBe(0);
+    expect(keptMissingDesc.r.stdout).toContain('RUN_RECORD: kept');
+    expect(readRunRecord(f.work)).toMatchObject({ kind: 'record', record: { run: 'run-gl-1' } });
+    expect(keptMissingDesc.shim.ghCalls()).toEqual([]);
+
+    const keptNullState = runFinish({ mrs: [{ iid: 42, description: '', source_branch: 'feat', state: null }] });
+    expect(keptNullState.r.status, keptNullState.r.stdout + keptNullState.r.stderr).toBe(0);
+    expect(keptNullState.r.stdout).toContain('RUN_RECORD: kept');
+    expect(readRunRecord(f.work)).toMatchObject({ kind: 'record', record: { run: 'run-gl-1' } });
+    expect(keptNullState.shim.ghCalls()).toEqual([]);
+
+    const keptAmbiguous = runFinish({
+      mrs: [
+        { iid: 43, description: '', source_branch: 'feat', state: 'opened' },
+        { iid: 44, description: '', source_branch: 'feat', state: 'opened' },
+      ],
+    });
+    expect(keptAmbiguous.r.status, keptAmbiguous.r.stdout + keptAmbiguous.r.stderr).toBe(0);
+    expect(keptAmbiguous.r.stdout).toContain('RUN_RECORD: kept');
+    expect(readRunRecord(f.work)).toMatchObject({ kind: 'record', record: { run: 'run-gl-1' } });
+    expect(keptAmbiguous.shim.ghCalls()).toEqual([]);
 
     // glab mr list error -> record kept (fail closed), 0 gh calls
     const keptErr = runFinish({ fail: { 'mr list': '500 Internal Server Error' } });
@@ -774,6 +826,6 @@ describe('gstack-ship-release: GitLab host routing and strict glab contract', ()
     expect(matched.r.status, matched.r.stdout + matched.r.stderr).toBe(0);
     expect(readRunRecord(f.work).kind).toBe('none');
     expect(matched.shim.ghCalls()).toEqual([]);
-    expect(matched.shim.glabCalls()).toEqual([['mr', 'list', '--source-branch', 'feat', '--output', 'json']]);
+    expect(matched.shim.glabCalls()).toEqual([['mr', 'list', '--repo', 'https://gitlab.com/acme/sub/app', '--source-branch', 'feat', '--per-page', '100', '--output', 'json']]);
   });
 });

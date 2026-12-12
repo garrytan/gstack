@@ -213,7 +213,7 @@ A new PR or an existing draft needs no question: Step 19 creates or keeps the dr
 ~/.claude/skills/gstack/bin/gstack-ship-release push --branch <branch-name>
 ```
 
-It checks the branch, the offer, the gate above (`--gate-open <n>`, `--host <platform>`; `--gate-open-approved` is B),
+It checks the branch, the offer, the gate above (`--gate-open <n>`, `--host <platform>` only if auto-detection stops; `--gate-open-approved` is B),
 the sealed and push guards, then `git ls-remote --heads origin refs/heads/<branch-name>` against HEAD: a failed lookup STOPs,
 a match is `already_pushed` (Step 18), else `git push -u`. It ends with
 `PUSH: pushed|already_pushed|failed …`; quote it.

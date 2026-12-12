@@ -31,14 +31,22 @@ function readOutput(flagVal) {
   return flagVal;
 }
 
+function readPosInt(flag, val) {
+  if (!/^[1-9][0-9]*$/.test(String(val ?? ''))) fail(2, 'Error: invalid value for ' + flag + ': ' + String(val));
+  return Number(val);
+}
+
 if (sub === 'issue view') {
   let id = null;
   let output = 'text';
+  let repo = null;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (a === '--comments' || a === '-c') continue;
     if (a === '--output' || a === '-F') { output = readOutput(rest[++i]); continue; }
     if (a.startsWith('--output=')) { output = readOutput(a.slice('--output='.length)); continue; }
+    if (a === '--repo' || a === '-R') { repo = rest[++i]; if (!repo) fail(2, 'Error: flag needs an argument: --repo'); continue; }
+    if (a.startsWith('--repo=')) { repo = a.slice('--repo='.length); continue; }
     if (a.startsWith('-')) fail(2, 'Error: unknown flag: ' + a);
     if (id !== null) fail(2, 'Error: accepts at most 1 arg(s)');
     id = a;
@@ -49,7 +57,8 @@ if (sub === 'issue view') {
     process.stdout.write(cfg.rawOutput[sub]);
     process.exit(0);
   }
-  const issue = cfg.issues && cfg.issues[id];
+  const repoIssues = repo && cfg.issuesByRepo && cfg.issuesByRepo[repo];
+  const issue = repoIssues ? repoIssues[id] : (cfg.issues && cfg.issues[id]);
   if (!issue) fail(1, 'ERROR: 404 Issue Not Found');
   if (output !== 'json') {
     process.stdout.write((issue.title || '') + '\n' + (issue.description || '') + '\n');
@@ -68,6 +77,9 @@ if (sub === 'mr list') {
   let sourceBranch = null;
   let output = 'text';
   let stateFilter = 'opened';
+  let perPage = 30;
+  let page = 1;
+  let repo = null;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (a === '--source-branch') {
@@ -78,21 +90,30 @@ if (sub === 'mr list') {
     if (a.startsWith('--source-branch=')) { sourceBranch = a.slice('--source-branch='.length); continue; }
     if (a === '--output' || a === '-F') { output = readOutput(rest[++i]); continue; }
     if (a.startsWith('--output=')) { output = readOutput(a.slice('--output='.length)); continue; }
+    if (a === '--repo' || a === '-R') { repo = rest[++i]; if (!repo) fail(2, 'Error: flag needs an argument: --repo'); continue; }
+    if (a.startsWith('--repo=')) { repo = a.slice('--repo='.length); continue; }
+    if (a === '--per-page' || a === '-P') { perPage = readPosInt('--per-page', rest[++i]); continue; }
+    if (a.startsWith('--per-page=')) { perPage = readPosInt('--per-page', a.slice('--per-page='.length)); continue; }
+    if (a === '--page' || a === '-p') { page = readPosInt('--page', rest[++i]); continue; }
+    if (a.startsWith('--page=')) { page = readPosInt('--page', a.slice('--page='.length)); continue; }
     if (a === '--all' || a === '-A') { stateFilter = 'all'; continue; }
     if (a === '--closed' || a === '-c') { stateFilter = 'closed'; continue; }
     if (a === '--merged' || a === '-M') { stateFilter = 'merged'; continue; }
     fail(2, 'Error: unknown flag: ' + a);
   }
+  void repo;
   if (cfg.fail && cfg.fail[sub]) fail(1, cfg.fail[sub]);
   if (cfg.rawOutput && Object.prototype.hasOwnProperty.call(cfg.rawOutput, sub)) {
     process.stdout.write(cfg.rawOutput[sub]);
     process.exit(0);
   }
-  const mrs = (cfg.mrs || []).filter((m) => {
+  const filtered = (cfg.mrs || []).filter((m) => {
     if (sourceBranch !== null && m.source_branch !== undefined && m.source_branch !== sourceBranch) return false;
-    if (stateFilter !== 'all' && m.state !== undefined && m.state !== stateFilter) return false;
+    if (stateFilter !== 'all' && typeof m.state === 'string' && m.state !== stateFilter) return false;
     return true;
   });
+  const start = (page - 1) * perPage;
+  const mrs = filtered.slice(start, start + perPage);
   if (output !== 'json') {
     process.stdout.write(mrs.map((m) => '!' + m.iid + ' ' + (m.title || '')).join('\n') + '\n');
     process.exit(0);
@@ -104,15 +125,19 @@ if (sub === 'mr list') {
 if (sub === 'mr view') {
   let output = 'text';
   let target = null;
+  let repo = null;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (a === '--comments' || a === '-c') continue;
     if (a === '--output' || a === '-F') { output = readOutput(rest[++i]); continue; }
     if (a.startsWith('--output=')) { output = readOutput(a.slice('--output='.length)); continue; }
+    if (a === '--repo' || a === '-R') { repo = rest[++i]; if (!repo) fail(2, 'Error: flag needs an argument: --repo'); continue; }
+    if (a.startsWith('--repo=')) { repo = a.slice('--repo='.length); continue; }
     if (a.startsWith('-')) fail(2, 'Error: unknown flag: ' + a);
     if (target !== null) fail(2, 'Error: accepts at most 1 arg(s)');
     target = a;
   }
+  void repo;
   if (cfg.fail && cfg.fail[sub]) fail(1, cfg.fail[sub]);
   if (cfg.rawOutput && Object.prototype.hasOwnProperty.call(cfg.rawOutput, sub)) {
     process.stdout.write(cfg.rawOutput[sub]);
@@ -130,12 +155,16 @@ if (sub === 'mr view') {
 
 if (sub === 'repo view') {
   let output = 'text';
+  let target = null;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (a === '--output' || a === '-F') { output = readOutput(rest[++i]); continue; }
     if (a.startsWith('--output=')) { output = readOutput(a.slice('--output='.length)); continue; }
-    fail(2, 'Error: unknown flag: ' + a);
+    if (a.startsWith('-')) fail(2, 'Error: unknown flag: ' + a);
+    if (target !== null) fail(2, 'Error: accepts at most 1 arg(s)');
+    target = a;
   }
+  void target;
   if (cfg.fail && cfg.fail[sub]) fail(1, cfg.fail[sub]);
   if (cfg.rawOutput && Object.prototype.hasOwnProperty.call(cfg.rawOutput, sub)) {
     process.stdout.write(cfg.rawOutput[sub]);

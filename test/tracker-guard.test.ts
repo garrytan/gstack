@@ -237,26 +237,31 @@ describe('bin/gstack-issue-guard', () => {
 
       expect(shim.ghCalls()).toEqual([]);
       expect(shim.glabCalls()).toEqual([
-        ['issue', 'view', '27', '--comments', '--output', 'json'],
-        ['issue', 'view', '999', '--comments', '--output', 'json'],
-        ['mr', 'view', '--output', 'json'],
-        ['mr', 'view', '--comments', '--output', 'json'],
+        ['issue', 'view', '27', '--comments', '--output', 'json', '--repo', 'https://gitlab.com/acme/sub/app'],
+        ['issue', 'view', '999', '--comments', '--output', 'json', '--repo', 'https://gitlab.com/acme/sub/app'],
+        ['mr', 'view', '--output', 'json', '--repo', 'https://gitlab.com/acme/sub/app'],
+        ['mr', 'view', '--comments', '--output', 'json', '--repo', 'https://gitlab.com/acme/sub/app'],
       ]);
 
-      // Malformed glab JSON fails closed with NO envelope
-      const badShim = createGlabShim(path.join(tmp, 'bad-bin'), {
-        rawOutput: { 'issue view': 'not-json' },
-      });
-      const badRes = spawnSync(GUARD, ['issue', '27'], {
-        cwd: repoDir,
-        encoding: 'utf-8',
-        timeout: 30000,
-        env: { ...process.env, PATH: badShim.pathEnv },
-      });
-      expect(badRes.status).not.toBe(0);
-      expect(badRes.stderr).toContain('unparseable');
-      expect(badRes.stdout).not.toContain(TRACKER_ENVELOPE_BEGIN);
-      expect(badShim.ghCalls()).toEqual([]);
+      // Malformed, empty, or mismatched-iid glab JSON fails closed with NO envelope
+      for (const [label, modeArgs, raw] of [
+        ['unparseable', ['issue', '27'], { 'issue view': 'not-json' }],
+        ['empty issue obj', ['issue', '27'], { 'issue view': '{}' }],
+        ['wrong iid', ['issue', '27'], { 'issue view': JSON.stringify({ iid: 99, title: 'Wrong', description: '' }) }],
+        ['missing mr description', ['pr-body'], { 'mr view': '{}' }],
+        ['missing mr discussions', ['pr-comments'], { 'mr view': '{}' }],
+      ] as const) {
+        const badShim = createGlabShim(path.join(tmp, `bad-${label.replace(/\s+/g, '-')}`), { rawOutput: raw });
+        const badRes = spawnSync(GUARD, [...modeArgs], {
+          cwd: repoDir,
+          encoding: 'utf-8',
+          timeout: 30000,
+          env: { ...process.env, PATH: badShim.pathEnv },
+        });
+        expect(badRes.status, label).not.toBe(0);
+        expect(badRes.stdout, label).not.toContain(TRACKER_ENVELOPE_BEGIN);
+        expect(badShim.ghCalls(), label).toEqual([]);
+      }
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -327,7 +332,21 @@ describe('bin/gstack-issue-guard', () => {
       expect(byEnv.stdout).toContain('TITLE: Self-hosted');
       expect(explicitShim.ghCalls()).toEqual([]);
 
-      // Custom domain without --host or env var falls back to glab repo view probe
+      // Custom domain without --host or env var falls back to glab repo view probe ONLY when host + path match origin
+      const wrongProbeShim = createGlabShim(path.join(tmp, 'wrong-probe-bin'), {
+        repo: { path_with_namespace: 'other/repo', web_url: 'https://other.corp.example/other/repo' },
+        issues: { '5': { iid: 5, title: 'Wrong Host', description: 'ok', Notes: [] } },
+      });
+      const wrongProbe = spawnSync(GUARD, ['issue', '5'], {
+        cwd: repoDir,
+        encoding: 'utf-8',
+        timeout: 30000,
+        env: { ...process.env, PATH: wrongProbeShim.pathEnv, GH_HOST: '', GITLAB_HOST: '' },
+      });
+      expect(wrongProbe.status).not.toBe(0);
+      expect(wrongProbe.stderr).toContain('cannot tell whether code.corp.example is GitHub or GitLab');
+      expect(wrongProbe.stdout).not.toContain(TRACKER_ENVELOPE_BEGIN);
+
       const probeShim = createGlabShim(path.join(tmp, 'probe-bin'), {
         repo: { path_with_namespace: 'team/app', web_url: 'https://code.corp.example/team/app' },
         issues: { '5': { iid: 5, title: 'Probed GitLab', description: 'ok', Notes: [] } },
@@ -340,6 +359,18 @@ describe('bin/gstack-issue-guard', () => {
       });
       expect(byProbe.status, byProbe.stderr).toBe(0);
       expect(byProbe.stdout).toContain('TITLE: Probed GitLab');
+
+      // Ambiguous hostname containing both "github" and "gitlab" fails closed when probes don't match
+      expect(git(['remote', 'set-url', 'origin', 'https://gitlab.github-corp.example/team/app.git']).status).toBe(0);
+      const ambigShim = createGlabShim(path.join(tmp, 'ambig-bin'), { repo: null });
+      const ambigRes = spawnSync(GUARD, ['issue', '5'], {
+        cwd: repoDir,
+        encoding: 'utf-8',
+        timeout: 30000,
+        env: { ...process.env, PATH: ambigShim.pathEnv, GH_HOST: '', GITLAB_HOST: '' },
+      });
+      expect(ambigRes.status).not.toBe(0);
+      expect(ambigRes.stderr).toContain('cannot tell whether gitlab.github-corp.example is GitHub or GitLab');
 
       // GitLab repo whose path mentions "github" stays GitLab with 0 gh calls
       expect(git(['remote', 'set-url', 'origin', 'https://gitlab.com/acme/github-mirror.git']).status).toBe(0);

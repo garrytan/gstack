@@ -24,7 +24,7 @@
 import { spawnSync } from '../lib/spawn-sync';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { detectGitHost, parseGitHost, readHostFlag, type GitHost } from '../lib/git-host';
+import { detectGitHost, originRepoArg, parseGitHost, readHostFlag, type GitHost } from '../lib/git-host';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { lineSources, mentionsIn, ownRepoMentions, promotionCandidates, receiptIssues, relatedPrs, renderIssueLines, resolveLinks, selectFlakes, type ClosingPr, type FlakeLink, type IssueMention, type IssueRow } from '../lib/issue-links';
 import { canonicalRemote } from '../lib/remote-identity';
@@ -167,12 +167,13 @@ function main(argv: string[]): number {
   const reportUnknown = (what: string) => {
     if (!unknownReported) { lookups.failed(what, unknownHostMsg); unknownReported = true; }
   };
+  const explicitRepo = flags(argv, '--repo')[0];
   const readable = (issue: number): boolean => {
     if (host === 'unknown') { reportUnknown(`issue #${issue}`); return false; }
-    const r = runScriptSync(path.join(binDir, 'gstack-issue-guard'), ['issue', String(issue), '--host', host], { cwd: repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
+    const guardArgs = ['issue', String(issue), '--host', host, ...(explicitRepo ? ['--repo', explicitRepo] : [])];
+    const r = runScriptSync(path.join(binDir, 'gstack-issue-guard'), guardArgs, { cwd: repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
     return r.status === 0 && r.stdout.length > 0;
   };
-  const explicitRepo = flags(argv, '--repo')[0];
   const hasQualifiedMention = named.some(m => m.repo?.includes('/'));
   const needRepo = host === 'gitlab'
     ? hasQualifiedMention
@@ -182,7 +183,8 @@ function main(argv: string[]): number {
     if (host === 'github') {
       repo = lookups.json<{ nameWithOwner?: string }>('gh', 'repository', ['repo', 'view', '--json', 'nameWithOwner'])?.nameWithOwner;
     } else if (host === 'gitlab') {
-      const proj = lookups.json<{ path_with_namespace?: string; web_url?: string }>('glab', 'repository', ['repo', 'view', '--output', 'json']);
+      const glabTarget = originRepoArg(detected, 'gitlab');
+      const proj = lookups.json<{ path_with_namespace?: string; web_url?: string }>('glab', 'repository', ['repo', 'view', ...(glabTarget ? [glabTarget] : []), '--output', 'json']);
       if (proj) {
         const fromUrl = typeof proj.web_url === 'string' ? canonicalRemote(proj.web_url) : undefined;
         repo = (typeof proj.path_with_namespace === 'string' && proj.path_with_namespace)
@@ -193,7 +195,7 @@ function main(argv: string[]): number {
       reportUnknown('repository');
     }
   }
-  const mentions = ownRepoMentions(named, repo);
+  const mentions = ownRepoMentions(named, repo, detected.hostname);
 
   const flakes: FlakeLink[] = [];
   const rejectedFlakes: Array<{ issue: number; run: string; reason: string }> = [];

@@ -80,13 +80,22 @@ export function mentionsIn(message: string, source = 'commit'): IssueMention[] {
   return out;
 }
 
-/** Mentions whose `owner/repo` is `repo` (case-insensitive) become this repository's own; the rest are unchanged. */
-export function ownRepoMentions(mentions: IssueMention[], repo: string | undefined): IssueMention[] {
+/** Mentions whose `owner/repo` (or `host/owner/repo`) is `repo` (case-insensitive) become this repository's own; the rest are unchanged. */
+export function ownRepoMentions(mentions: IssueMention[], repo: string | undefined, hostname?: string): IssueMention[] {
   if (!repo) return mentions;
+  const want = repo.toLowerCase();
+  const hostPrefix = hostname ? `${hostname.toLowerCase()}/` : undefined;
+  const isOwn = (named: string | undefined): boolean => {
+    if (!named) return false;
+    const low = named.toLowerCase();
+    if (low === want) return true;
+    if (hostPrefix && low === `${hostPrefix}${want}`) return true;
+    return low === `github.com/${want}` || low === `gitlab.com/${want}`;
+  };
   const out: IssueMention[] = [];
   for (const m of mentions) {
     const { repo: named, ...own } = m;
-    const next: IssueMention = named?.toLowerCase() === repo.toLowerCase() ? own : m;
+    const next: IssueMention = isOwn(named) ? own : m;
     if (!out.some(o => o.repo === next.repo && o.issue === next.issue && o.intent === next.intent)) out.push(next);
   }
   return out;
