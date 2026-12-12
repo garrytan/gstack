@@ -249,12 +249,6 @@ export class ReviewLogError extends Error {
 const DERIVED_KEYS = ['status', 'unresolved', 'issues_found', 'critical_gaps'] as const;
 
 /**
- * B7: derive status/unresolved/issues_found/critical_gaps from a findings file
- * (lib/headless-artifacts.ts `findings` rows or review findings with
- * severity + disposition/action). A claimed value that disagrees rejects the
- * row with REVIEW_STATUS_MISMATCH; the file is the record, never the claim.
- */
-/**
  * Every finding carrying `ledger_id` must use a pass-qualified `<pass dir>/<merged id>`
  * identity (e.g. `p1/specialist-batched#1`, `p2/outside-voice#1`, `fc/fix-check#1`).
  * Bare ids restart per pass directory and collide across passes.
@@ -262,6 +256,7 @@ const DERIVED_KEYS = ['status', 'unresolved', 'issues_found', 'critical_gaps'] a
 export function validateFindingLedgerIds(findings: unknown, rec?: { skill?: unknown; pass?: unknown }): void {
   if (!Array.isArray(findings)) return;
   const invalid: string[] = [];
+  let bare: string | undefined;
   for (const f of findings) {
     if (!record(f) || f.ledger_id === undefined || f.ledger_id === null) continue;
     if (typeof f.ledger_id !== 'string') {
@@ -270,6 +265,7 @@ export function validateFindingLedgerIds(findings: unknown, rec?: { skill?: unkn
     }
     if (!parsePassQualifiedLedgerId(f.ledger_id)) {
       invalid.push(f.ledger_id === '' ? '""' : f.ledger_id);
+      if (isWellFormedBareLedgerId(f.ledger_id)) bare ??= f.ledger_id;
     }
   }
   if (!invalid.length) return;
@@ -279,14 +275,19 @@ export function validateFindingLedgerIds(findings: unknown, rec?: { skill?: unkn
     : Number.isInteger(rawPass) && rawPass > 0
       ? `p${rawPass}`
       : 'p1';
-  const first = invalid[0]!;
-  const sample = isWellFormedBareLedgerId(first) ? `${examplePrefix}/${first}` : `${examplePrefix}/outside-voice#1`;
+  const sample = `${examplePrefix}/${bare ?? 'outside-voice#1'}`;
   const shown = invalid.slice(0, 5).join(', ') + (invalid.length > 5 ? ` (+${invalid.length - 5} more)` : '');
   throw new Error(
-    `review-log: finding ledger_id must be pass-qualified (<pass dir>/<merged id>, e.g. "${sample}"), got ${shown}; prefix each ledger_id with its pass directory (p1/, p2/, p3/, fc/, etc.) so later passes cannot collide`,
+    `review-log: finding ledger_id must be pass-qualified (<pass dir>/<merged id>, e.g. "${sample}"), got ${shown}; prefix each ledger_id with its pass directory (p1/, p2/, p3/, fc/, etc.) so later passes cannot collide, and leave ledger_id off a finding no dispatched reader raised`,
   );
 }
 
+/**
+ * B7: derive status/unresolved/issues_found/critical_gaps from a findings file
+ * (lib/headless-artifacts.ts `findings` rows or review findings with
+ * severity + disposition/action). A claimed value that disagrees rejects the
+ * row with REVIEW_STATUS_MISMATCH; the file is the record, never the claim.
+ */
 export function deriveFromFindings(rec: Record<string, any>, findingsPath: string, sessionKind?: string): Record<string, any> {
   let read;
   try { read = readJsonl(findingsPath); }

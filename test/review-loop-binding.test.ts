@@ -8,8 +8,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { bindReview } from '../lib/review-evidence';
+import { parsePassQualifiedLedgerId, rowFindingMatchesOpenId } from '../lib/review-ledger-id';
 import { parseFixTrailers, reviewLoopLine, summarizeReviewLoop, type LedgerPass } from '../lib/review-scope';
 import type { LedgerBlocker } from '../lib/review-ledger';
+import { unruledOpenBlockers } from '../lib/ship-receipt';
 
 const SINCE = '2026-11-02T10:00:00.000Z';
 const at = (min: number) => new Date(Date.parse(SINCE) + min * 60_000).toISOString();
@@ -148,6 +150,11 @@ describe('pass-scoped ledger_id validation and legacy collision handling', () =>
         'specialist/security#1',
         'specialist-batched#1/2#1',
         'outside-voice/structured#1',
+        'targeted/targeted#1',
+        'specialist/cross-cutting#1',
+        'specialist/red-team#1',
+        'red-team/red-team#1',
+        'outside-voice/outside-voice#1',
         'src/a.ts:10:correctness',
         '',
         '   ',
@@ -166,6 +173,16 @@ describe('pass-scoped ledger_id validation and legacy collision handling', () =>
         expect(fs.existsSync(tokenFile)).toBe(true);
       }
 
+      // The example names a real id shape: the first well-formed bare id given, never a quoted empty string or a number.
+      const messageFor = (ids: unknown[]) => {
+        try { bindReview({ skill: 'review', via: 'ship', pass: 3, status: 'issues_found', findings: ids.map(ledger_id => ({ fingerprint: 'src/b.ts:20:cat', severity: 'CRITICAL', action: 'open', ledger_id })) }, token, env); } catch (e: any) { return String(e.message); }
+        return '';
+      };
+      expect(messageFor([''])).toContain('e.g. "p3/outside-voice#1"), got ""; ');
+      expect(messageFor([''])).toContain('leave ledger_id off a finding no dispatched reader raised');
+      expect(messageFor([123, '', 'targeted/targeted#1'])).toContain('e.g. "p3/targeted/targeted#1"), got 123, "", targeted/targeted#1; ');
+      expect(fs.existsSync(tokenFile)).toBe(true);
+
       // Late-defer rows are also validated even though they are not diff reviews.
       expect(() => bindReview({
         skill: 'review-late-defer', via: 'ship', pass: 2, status: 'issues_found',
@@ -183,6 +200,9 @@ describe('pass-scoped ledger_id validation and legacy collision handling', () =>
           { fingerprint: 'src/e.ts:50:cat', severity: 'INFORMATIONAL', blocking: false, action: 'noted', ledger_id: 'fc/fix-check#1' },
           { fingerprint: 'src/f.ts:60:cat', severity: 'INFORMATIONAL', blocking: false, action: 'noted', ledger_id: 'fix-check/fix-check#1' },
           { fingerprint: 'src/g.ts:70:cat', severity: 'INFORMATIONAL', blocking: false, action: 'noted', ledger_id: 'p2/red-team-1' },
+          { fingerprint: 'src/j.ts:10:cat', severity: 'INFORMATIONAL', blocking: false, action: 'noted', ledger_id: 'p1/targeted/targeted#1' },
+          { fingerprint: 'src/k.ts:20:cat', severity: 'INFORMATIONAL', blocking: false, action: 'noted', ledger_id: 'p1/specialist/cross-cutting#1' },
+          { fingerprint: 'src/l.ts:30:cat', severity: 'INFORMATIONAL', blocking: false, action: 'noted', ledger_id: 'fix-check/targeted/targeted#1' },
           { fingerprint: 'src/h.ts:80:cat', severity: 'INFORMATIONAL', blocking: false, action: 'noted', ledger_id: null },
           { fingerprint: 'src/i.ts:90:cat', severity: 'INFORMATIONAL', blocking: false, action: 'noted' },
         ],
@@ -490,5 +510,138 @@ describe('pass-scoped ledger_id validation and legacy collision handling', () =>
     expect(s.fixed).toBe(1);
     expect(s.unrecorded).toBeUndefined();
     expect(s.unbound).toBeUndefined();
+  });
+
+  test('a reader id whose name is also a role is bare: only a fix-check pass directory may share a role name', () => {
+    // why_new=the parser took any <role>/<role> prefix for a pass directory, so the named readers targeted/targeted
+    // (the targeted-only read's dispatch) and specialist/cross-cutting were logged bare and collided across passes.
+    for (const bare of ['targeted/targeted#1', 'specialist/cross-cutting#1', 'specialist/red-team#1', 'red-team/red-team#2', 'outside-voice/outside-voice#1', 'outside-voice/astra-read-only#1', 'specialist/security#1/2#1', 'adversarial-native#2#1', 'fix-check/security#1']) {
+      expect(parsePassQualifiedLedgerId(bare)).toBeNull();
+    }
+    expect(parsePassQualifiedLedgerId('p1/targeted/targeted#1')).toEqual({ passDir: 'p1', bareId: 'targeted/targeted#1' });
+    expect(parsePassQualifiedLedgerId('p2/specialist/cross-cutting#1')).toEqual({ passDir: 'p2', bareId: 'specialist/cross-cutting#1' });
+    expect(parsePassQualifiedLedgerId('p1-voices/outside-voice/astra-read-only#1')).toEqual({ passDir: 'p1-voices', bareId: 'outside-voice/astra-read-only#1' });
+    expect(parsePassQualifiedLedgerId('fix-check/fix-check#1')).toEqual({ passDir: 'fix-check', bareId: 'fix-check#1' });
+    expect(parsePassQualifiedLedgerId('fix-check/targeted/targeted#1')).toEqual({ passDir: 'fix-check', bareId: 'targeted/targeted#1' });
+    expect(parsePassQualifiedLedgerId('fc2/fix-check#1')).toEqual({ passDir: 'fc2', bareId: 'fix-check#1' });
+
+    // Two passes that each logged the bare named-reader id stay apart and bind to their own pass.
+    const rows = [
+      row('review', 1, [{ fingerprint: 'src/a.ts:10:targeted', severity: 'CRITICAL', action: 'fixed', blocking: true, raised_by: 'targeted', ledger_id: 'targeted/targeted#1' }], { pass: 1, commit: '1111111' }),
+      row('review', 20, [{ fingerprint: 'src/b.ts:20:targeted', severity: 'CRITICAL', action: 'open', blocking: true, raised_by: 'targeted', ledger_id: 'targeted/targeted#1' }], { pass: 2, commit: '2222222' }),
+    ];
+    const s = summarizeReviewLoop(rows, SINCE,
+      [[blocker('p1', 'targeted/targeted#1', 'src/a.ts:10')], [blocker('p2', 'targeted/targeted#1', 'src/b.ts:20')]],
+      [{ ...pass(0, ['p1/targeted/targeted#1']), name: 'p1', judged: true }, { ...pass(19, ['p2/targeted/targeted#1']), name: 'p2', judged: true }]);
+    expect({ found: s.blocking_found, fixed: s.fixed, unrecorded: s.unrecorded, unbound: s.unbound }).toEqual({ found: 2, fixed: 1, unrecorded: undefined, unbound: undefined });
+    expect(s.open).toEqual([{ id: 'p2/targeted/targeted#1', fingerprint: 'src/b.ts:20:targeted' }]);
+
+    // A run whose pass directory is itself named after a role: a ledger_id that is exactly a key its ledger holds still pairs with
+    // that entry, and an unclassified open row stays a blocker either way (by the exact key, or by the bare id it could not bind).
+    const roleDir = { ...pass(30, ['targeted/targeted#1']), name: 'targeted', judged: true, targetedOnly: true as const };
+    const roleLedger = [[], [blocker('targeted', 'targeted#1', 'src/c.ts:30')]];
+    const unclassified = (ledger_id: string) => [row('review', 1, [], { pass: 1, commit: '1111111' }), row('review', 35, [{ fingerprint: 'src/c.ts:30:targeted', severity: 'High', action: 'open', raised_by: 'targeted', ledger_id }], { pass: 1, commit: '1111111' })];
+    const exact = summarizeReviewLoop(unclassified('targeted/targeted#1'), SINCE, roleLedger, [{ ...pass(0, []), name: 'p1', judged: true }, roleDir]);
+    expect({ found: exact.blocking_found, open: exact.open, unbound: exact.unbound, unrecorded: exact.unrecorded }).toEqual({ found: 1, open: [{ id: 'targeted/targeted#1', fingerprint: 'src/c.ts:30:targeted' }], unbound: undefined, unrecorded: undefined });
+    const bareInRoleDir = summarizeReviewLoop(unclassified('targeted#1'), SINCE, roleLedger, [{ ...pass(0, []), name: 'p1', judged: true }, roleDir]);
+    expect(bareInRoleDir.open).toEqual(['src/c.ts:30:targeted']);
+    expect(bareInRoleDir.unbound?.some(u => u.includes('matches no entry in pass p1 (candidates: targeted/targeted#1)'))).toBe(true);
+  });
+
+  test('two legacy rows at different places never merge under one locationless ledger entry', () => {
+    // why_new=a ledger blocker with no path:line bound both rows to one key, so the open row was reported under the fixed row's fingerprint.
+    const p1 = { ...pass(0, ['p1/outside-voice#1']), name: 'p1', judged: true };
+    const l1 = [blocker('p1', 'outside-voice#1', null)];
+    const fixedA = { fingerprint: 'src/a.ts:10:outside-voice', severity: 'CRITICAL', action: 'fixed', blocking: true, raised_by: 'outside-voice', ledger_id: 'outside-voice#1' };
+    const openB = { fingerprint: 'src/b.ts:20:outside-voice', severity: 'CRITICAL', action: 'open', blocking: true, raised_by: 'outside-voice', ledger_id: 'outside-voice#1' };
+    const s = summarizeReviewLoop([
+      row('review', 5, [fixedA], { pass: 1, commit: '1111111' }),
+      row('adversarial-review', 10, [openB], { pass: 1, commit: '1111111' }),
+    ], SINCE, [l1], [p1]);
+    expect(s.open).toEqual(['src/b.ts:20:outside-voice']);
+    expect(s.fixed).toBe(1);
+    expect(s.unbound).toEqual(['ledger_id outside-voice#1 (src/b.ts:20:outside-voice): bare ledger_id conflicts with the finding already bound to p1/outside-voice#1 (src/b.ts:20 vs src/a.ts:10)']);
+    // A ruling on the fixed row's fingerprint or on the shared ledger id never closes the open row.
+    expect(unruledOpenBlockers(s as unknown as Record<string, unknown>, [{ finding: 'src/a.ts:10:outside-voice' }, { finding: 'p1/outside-voice#1' }, { finding: 'outside-voice#1' }])).toEqual(['src/b.ts:20:outside-voice']);
+    expect(unruledOpenBlockers(s as unknown as Record<string, unknown>, [{ finding: 'src/b.ts:20:outside-voice' }])).toEqual([]);
+
+    // The other order: the open row binds first and keeps its own fingerprint; the later row at another place is left out of it.
+    const reversed = summarizeReviewLoop([
+      row('adversarial-review', 5, [openB], { pass: 1, commit: '1111111' }),
+      row('review', 10, [fixedA], { pass: 1, commit: '1111111' }),
+    ], SINCE, [l1], [p1]);
+    expect(reversed.open).toEqual([{ id: 'p1/outside-voice#1', fingerprint: 'src/b.ts:20:outside-voice' }]);
+    expect(reversed.unbound?.length).toBe(1);
+
+    // A row with no path or fingerprint cannot be told apart from the located one, so it does not join it either.
+    const nameless = summarizeReviewLoop([
+      row('review', 5, [fixedA], { pass: 1, commit: '1111111' }),
+      row('adversarial-review', 10, [{ severity: 'CRITICAL', action: 'open', blocking: true, raised_by: 'outside-voice', ledger_id: 'outside-voice#1' }], { pass: 1, commit: '1111111' }),
+    ], SINCE, [l1], [p1]);
+    expect(nameless.open).toEqual(['unbound:p1:outside-voice#1']);
+    expect(nameless.unbound?.length).toBe(1);
+
+    // A pass-qualified row is the record of its id: its fingerprint replaces the one a legacy bare row left on that entry.
+    const mixed = summarizeReviewLoop([
+      row('review', 5, [fixedA], { pass: 1, commit: '1111111' }),
+      row('review', 10, [{ ...openB, ledger_id: 'p1/outside-voice#1' }], { pass: 1, commit: '2222222' }),
+    ], SINCE, [l1], [p1]);
+    expect(mixed.open).toEqual([{ id: 'p1/outside-voice#1', fingerprint: 'src/b.ts:20:outside-voice' }]);
+    expect(mixed.unbound).toBeUndefined();
+
+    // Control: the same finding re-logged at the same place still merges (open, then fixed).
+    const same = summarizeReviewLoop([
+      row('adversarial-review', 5, [openB], { pass: 1, commit: '1111111' }),
+      row('review', 10, [{ ...openB, action: 'fixed' }], { pass: 1, commit: '1111111' }),
+    ], SINCE, [l1], [p1]);
+    expect({ found: same.blocking_found, fixed: same.fixed, open: same.open, unbound: same.unbound }).toEqual({ found: 1, fixed: 1, open: undefined, unbound: undefined });
+  });
+
+  test('an unclassified open legacy row whose bare id names a ledger blocker stays open', () => {
+    // why_new=the row was left out of pairing (it could not be bound) and out of the blockers (no CRITICAL, no blocking flag),
+    // so open was empty beside unrecorded=1 and the receipt, which reads open, would have been written.
+    const p1 = { ...pass(0, ['p1/outside-voice#1']), name: 'p1', judged: true };
+    const l1 = [blocker('p1', 'outside-voice#1', 'src/b.ts:20')];
+    const voice = (extra: Record<string, unknown> = {}) => row('adversarial-review', 10, [{ fingerprint: 'src/b.ts:20:outside-voice', severity: 'High', action: 'open', raised_by: 'outside-voice', ledger_id: 'outside-voice#1', ...extra }], { commit: '1111111' });
+    const s = summarizeReviewLoop([row('review', 5, [], { pass: 1, commit: '1111111' }), voice()], SINCE, [l1], [p1]);
+    expect(s.open).toEqual(['src/b.ts:20:outside-voice']);
+    expect(s.unbound?.some(u => u.includes('missing pass'))).toBe(true);
+    expect(s.unrecorded).toBe(1);
+
+    // Controls: a row its lead classified below the floor, and a bare id no ledger blocker holds, do not block.
+    const below = summarizeReviewLoop([row('review', 5, [], { pass: 1, commit: '1111111' }), voice({ blocking: false })], SINCE, [l1], [p1]);
+    expect(below.open).toBeUndefined();
+    const informational = summarizeReviewLoop([row('review', 5, [], { pass: 1, commit: '1111111' }), voice()], SINCE, [[]], [p1]);
+    expect(informational.open).toBeUndefined();
+  });
+
+  test('a review row carrying a queued voice finding binds to the pass voices ledger', () => {
+    // why_new=only voice and late-defer rows could match pN-voices, so the review row that Step 9.4 writes for a queued
+    // voice finding stayed unbound: the blocker counted twice and the original stayed open.
+    const voices = { ...pass(10, ['p1-voices/outside-voice#1']), name: 'p1-voices', judged: true };
+    const p1 = { ...pass(0, []), name: 'p1', judged: true };
+    const lv = [blocker('p1-voices', 'outside-voice#1', 'src/a.ts:10')];
+    const f = { fingerprint: 'src/a.ts:10:outside-voice', severity: 'CRITICAL', blocking: true, raised_by: 'outside-voice', ledger_id: 'outside-voice#1' };
+    const s = summarizeReviewLoop([
+      row('review', 1, [], { pass: 1, commit: '1111111' }),
+      row('adversarial-review', 12, [{ ...f, action: 'open' }], { pass: 1, commit: '1111111' }),
+      row('review', 20, [{ ...f, action: 'deferred', issue: 7 }], { pass: 1, commit: '2222222' }),
+    ], SINCE, [[], lv], [p1, voices]);
+    expect({ found: s.blocking_found, deferred: s.deferred, open: s.open, unbound: s.unbound, unrecorded: s.unrecorded }).toEqual({ found: 1, deferred: 1, open: undefined, unbound: undefined, unrecorded: undefined });
+
+    // The readers of an open blocker agree with the summary on which rows hold it.
+    const id = 'p1-voices/outside-voice#1';
+    expect(rowFindingMatchesOpenId({ skill: 'review', pass: 1 }, f, id, f.fingerprint)).toBe(true);
+    expect(rowFindingMatchesOpenId({ skill: 'adversarial-review', pass: '1' }, f, id, f.fingerprint)).toBe(true);
+    expect(rowFindingMatchesOpenId({ skill: 'review', pass: 2 }, f, id, f.fingerprint)).toBe(false);
+    expect(rowFindingMatchesOpenId({ skill: 'review-fix-check', pass: 1 }, f, id, f.fingerprint)).toBe(false);
+    expect(rowFindingMatchesOpenId({ skill: 'review', pass: 1 }, { ...f, fingerprint: 'src/z.ts:9:other' }, id, f.fingerprint)).toBe(false);
+
+    // When the pass ledger and its voices ledger both hold the bare id, a review row cannot choose: unbound, never guessed.
+    const both = summarizeReviewLoop([
+      row('review', 20, [{ ...f, action: 'deferred', issue: 7 }], { pass: 1, commit: '2222222' }),
+    ], SINCE, [[blocker('p1', 'outside-voice#1', 'src/a.ts:10')], lv], [{ ...p1, ids: ['p1/outside-voice#1'] }, voices]);
+    expect(both.unbound?.some(u => u.includes('matches multiple ledger entries (p1/outside-voice#1, p1-voices/outside-voice#1)'))).toBe(true);
+    expect(both.unrecorded).toBe(2);
   });
 });

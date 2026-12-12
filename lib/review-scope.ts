@@ -17,7 +17,7 @@
 import * as path from 'node:path';
 import { SPECIALISTS } from './review-depth';
 import { quarantinedIds, rank, readLedger, roleOf, type LedgerBlocker } from './review-ledger';
-import { isWellFormedBareLedgerId, parsePassQualifiedLedgerId, positivePassNumber } from './review-ledger-id';
+import { holdsVoicesFindings, isWellFormedBareLedgerId, parsePassQualifiedLedgerId, positivePassNumber } from './review-ledger-id';
 import { isSecurityFinding, opaqueFindingId, REDACTED_REASON } from './security-findings';
 import { parseSpecialistOutput } from './state-matrix';
 import { TEST_PATH_ERE } from './frontend-scope';
@@ -463,11 +463,13 @@ export function parseFixTrailers(commit: string, values: readonly string[]): Fix
  * ledgers than rows), a blocker no row disposes counts as fixed if a fix-check ledger started after the last ledger that raised it:
  * decision 3.5 runs a fix-check only after the loop applied that pass's fixes, and a blocker the loop does not fix is deferred
  * or noted by a row. A blocker the last pass found stays unrecorded, and with every fix-check logged the rows decide.
+ * An unclassified open row whose legacy bare id could not be bound still blocks while a ledger holds a CRITICAL under that bare
+ * id: it may be that blocker, and `open` is what the receipt refuses on.
  */
 type SeenFinding = {
   locus: string | null; raiser: string | null; classified: boolean; blocks: boolean; candidate: boolean;
   disposed: boolean; action?: string; gate: boolean; ledgerId?: string; bareLedgerId?: string;
-  fingerprint?: string; fallbackLabel?: string;
+  fingerprint?: string; fallbackLabel?: string; /** Only legacy bare ids have named it so far: the first pass-qualified row's fingerprint replaces theirs. */ legacy?: true;
 };
 
 interface LedgerCandidate {
@@ -497,7 +499,7 @@ function buildLedgerIndex(ledgers: readonly (readonly LedgerBlocker[])[], ledger
       if (k) keys.add(k);
     }
     for (const key of keys) {
-      const parsed = parsePassQualifiedLedgerId(key);
+      const parsed = lp?.name && key.startsWith(`${lp.name}/`) ? { passDir: lp.name, bareId: key.slice(lp.name.length + 1) } : parsePassQualifiedLedgerId(key);
       if (!parsed) continue;
       const isFixCheck = Boolean(lp?.fixCheck || parsed.passDir === 'fc' || /^fc\d*$/.test(parsed.passDir) || parsed.passDir === 'fix-check');
       const passMatch = isFixCheck ? null : /^p(\d+)$/.exec(parsed.passDir);
@@ -557,8 +559,7 @@ function resolveBareLedgerId(
         reason: `ledger_id ${rawLedgerId}${tag}: bare ledger_id on ${String(row.skill)} row with missing pass cannot be bound unambiguously (candidates: ${allCands.map(c => c.key).join(', ')})`,
       };
     }
-    const allowVoicesDir = VOICES_SKILLS.includes(row.skill) || row.skill === LATE_DEFER_SKILL;
-    passCands = allCands.filter(c => c.passNum === rowPass || (allowVoicesDir && c.voicesPassNum === rowPass));
+    passCands = allCands.filter(c => c.passNum === rowPass || (holdsVoicesFindings(row.skill) && c.voicesPassNum === rowPass));
     if (passCands.length === 0) {
       return {
         kind: 'unbound',
@@ -592,6 +593,17 @@ function resolveBareLedgerId(
     return { kind: 'unbound', reason: `ledger_id ${rawLedgerId}${tag}: bare ledger_id on pass ${rowPass ?? 'fix-check'} has no blocker locus on ${cand.key} to disambiguate across ${allCands.map(c => c.key).join(', ')}` };
   }
   return { kind: 'bound', key: cand.key };
+}
+
+/**
+ * A legacy bare id joins a finding an earlier row already bound to the same ledger entry only at the same place (path:line,
+ * else fingerprint, else neither row names one): a ledger entry with no path:line verifies no row, and two findings never share a key.
+ */
+function sameFindingOrUnbound(res: BareResolution, held: SeenFinding | undefined, rawLedgerId: string, f: Record<string, any>): BareResolution {
+  if (res.kind !== 'bound' || !held) return res;
+  const place = (locus: string | null, fp?: string) => locus ?? (fp && !fp.startsWith('?:') ? fp : 'no path:line');
+  const fp = concreteFindingIdentity(f), mine = place(rowLocus(f), fp), theirs = place(held.locus, held.fingerprint);
+  return mine === theirs ? res : { kind: 'unbound', reason: `ledger_id ${rawLedgerId}${fp ? ` (${fp})` : ''}: bare ledger_id conflicts with the finding already bound to ${res.key} (${mine} vs ${theirs})` };
 }
 
 function applyFixTrailer(
@@ -661,6 +673,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   const ledgerPasses = allPasses.filter((_, i) => !voidedAt.has(i));
   const hasLedgers = ledgers.length > 0 || ledgerPasses.length > 0;
   const entriesByBareId = buildLedgerIndex(ledgers, ledgerPasses);
+  const ledgerKeys = new Set([...ledgerPasses.flatMap(p => p.ids ?? []), ...ledgers.flatMap(l => l.flatMap(b => (b.key ? [b.key] : [])))]);
   const seen = new Map<string, SeenFinding>();
   const deferred = new Set<string>();
   const noted = new Set<string>();
@@ -674,8 +687,10 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       const f = rowFindings[findingIdx];
       if (!f || typeof f !== 'object') continue;
       const rawLedgerId = typeof f.ledger_id === 'string' && f.ledger_id ? f.ledger_id : undefined;
-      const qualifiedLedgerId = rawLedgerId && parsePassQualifiedLedgerId(rawLedgerId) ? rawLedgerId : undefined;
-      const bareResolution = rawLedgerId && !qualifiedLedgerId ? resolveBareLedgerId(rawLedgerId, row, f, entriesByBareId, hasLedgers) : undefined;
+      // A ledger_id that is exactly a key this run's ledgers hold is that entry, whatever its directory is named, unless a pass also holds it as a bare id.
+      const qualifiedLedgerId = rawLedgerId && ((ledgerKeys.has(rawLedgerId) && !entriesByBareId.has(rawLedgerId)) || parsePassQualifiedLedgerId(rawLedgerId)) ? rawLedgerId : undefined;
+      const bareBinding = rawLedgerId && !qualifiedLedgerId ? resolveBareLedgerId(rawLedgerId, row, f, entriesByBareId, hasLedgers) : undefined;
+      const bareResolution = bareBinding && sameFindingOrUnbound(bareBinding, bareBinding.kind === 'bound' ? seen.get(bareBinding.key) : undefined, rawLedgerId!, f);
       const resolvedLedgerId = qualifiedLedgerId ?? (bareResolution?.kind === 'bound' ? bareResolution.key : undefined);
       const unboundBareId = bareResolution?.kind === 'unbound' ? rawLedgerId : undefined;
       if (bareResolution?.kind === 'unbound') unbound.push(bareResolution.reason);
@@ -691,7 +706,8 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
           : same ?? findingIdentity(f));
       const prior = seen.get(id);
       const classified = typeof f.blocking === 'boolean';
-      const priorFp = prior?.fingerprint && prior.fingerprint !== '?::' ? prior.fingerprint : undefined;
+      const legacy = !qualifiedLedgerId && !!resolvedLedgerId && (!prior || !!prior.legacy);
+      const priorFp = prior?.fingerprint && prior.fingerprint !== '?::' && !(prior.legacy && qualifiedLedgerId && curFp) ? prior.fingerprint : undefined;
       const fingerprint = priorFp ?? curFp ?? (!unboundBareId ? findingIdentity(f) : undefined);
       const fallbackLabel = unboundBareId && !fingerprint ? `unbound:${rowPass !== undefined ? `p${rowPass}` : `r${rowIdx + 1}`}:${unboundBareId}` : prior?.fallbackLabel;
       seen.set(id, {
@@ -707,6 +723,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
         ...(unboundBareId ?? prior?.bareLedgerId ? { bareLedgerId: unboundBareId ?? prior?.bareLedgerId } : {}),
         ...(fingerprint ? { fingerprint } : {}),
         ...(fallbackLabel ? { fallbackLabel } : {}),
+        ...(legacy ? { legacy } : {}),
       });
       if (f.action === 'deferred') deferred.add(id);
       if (f.action === 'noted') noted.add(id);
@@ -739,7 +756,8 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   }
   for (const [id, n] of lastPaired) if (followed(n)) followedIds.add(id);
   for (const t of trailers) applyFixTrailer(t, seen, ledgerOnlyKeys, entriesByBareId, fixed, unbound);
-  const blockers = [...seen].filter(([k, s]) => s.blocks || (pairedIds.has(k) && !s.classified));
+  const claimsBlocker = (s: SeenFinding) => s.action === 'open' && !!s.bareLedgerId && (entriesByBareId.get(s.bareLedgerId) ?? []).some(c => c.blocker !== undefined);
+  const blockers = [...seen].filter(([k, s]) => s.blocks || (!s.classified && (pairedIds.has(k) || claimsBlocker(s))));
   for (const [k, s] of blockers) if (!s.disposed && followedIds.has(k)) { s.disposed = true; fixed.add(k); }
   const ledgerOnlyFixed = ledgerOnlyKeys.filter(l => l.fixed).length;
   const unrecorded = ledgerOnlyKeys.length - ledgerOnlyFixed + blockers.filter(([, s]) => !s.disposed).length;

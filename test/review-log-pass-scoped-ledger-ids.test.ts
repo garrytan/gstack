@@ -340,6 +340,57 @@ describe('pass-scoped ledger_id CLI enforcement and end-to-end receipt agreement
     expect(refused.stderr).not.toContain('REVIEW_CLEAR:');
   });
 
+  test('an unclassified open legacy voice row whose bare id names a ledger blocker refuses the receipt', () => {
+    const f = shipFixture(
+      { 'src/a.ts': padLines(15, 'a0'), 'src/b.ts': padLines(25, 'b0') },
+      { 'src/a.ts': padLines(15, 'a1'), 'src/b.ts': padLines(25, 'b1') },
+    );
+    fxs.push(f);
+    const run = makeEnvRun(f);
+    const since = new Date(Date.now() - 5_000).toISOString();
+    const runDir = path.join(f.root, 'unclassified-run');
+
+    writeLedgerPass(path.join(runDir, 'p1'), [['outside-voice', 'src/b.ts:20 skipped transition. Severity: Critical. Blocks: yes']]);
+    const commit1 = f.git('rev-parse', 'HEAD').stdout.trim();
+    const tree1 = f.git('rev-parse', 'HEAD^{tree}').stdout.trim();
+
+    const t0 = Date.parse(since);
+    const ts = (sec: number) => new Date(t0 + sec * 1000).toISOString();
+    // The voice row has no pass, no blocking flag and a severity below CRITICAL: nothing but its bare id ties it to the ledger blocker.
+    const legacyRows = [
+      {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: ts(1),
+        commit: commit1.slice(0, 7), commit_full: commit1, tree: tree1, wtree: tree1,
+        completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, informational: 0,
+        review_binding: { state: 'verified', start_wtree: tree1, end_wtree: tree1, started_at: ts(1) },
+        findings: [],
+      },
+      {
+        skill: 'adversarial-review', via: 'ship', timestamp: ts(2),
+        commit: commit1.slice(0, 7), commit_full: commit1, tree: tree1,
+        completed: true, converged: false, status: 'issues_found', source: 'outside-voice', phase: 'adversarial', gate: 'informational',
+        review_binding: { state: 'incomplete', start_wtree: tree1, end_wtree: tree1, started_at: ts(2) },
+        findings: [{ fingerprint: 'src/b.ts:20:outside-voice', severity: 'High', action: 'open', raised_by: 'outside-voice', ledger_id: 'outside-voice#1' }],
+      },
+    ];
+    fs.writeFileSync(logFileOf(f, run), legacyRows.map(r => JSON.stringify(r) + '\n').join(''));
+
+    const loopFile = path.join(f.root, 'unclassified-loop.json');
+    const sum = run('gstack-review-scope', ['summary', '--since', since, '--run', runDir, '--out', loopFile]);
+    expect(sum.status, sum.stderr).toBe(EXIT.ok);
+    expect(sum.stderr).toContain('REVIEW_SCOPE_UNBOUND:');
+    const loop = JSON.parse(fs.readFileSync(loopFile, 'utf8'));
+    expect(loop.open).toEqual(['src/b.ts:20:outside-voice']);
+    expect(loop.unrecorded).toBe(1);
+
+    const body = path.join(f.root, 'body.md');
+    fs.writeFileSync(body, 'Fixes a state transition.\n');
+    const refused = run('gstack-ship-receipt', ['write', '--pr', '12', '--run', 'r1', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '@' + loopFile, '--body', body]);
+    expect(refused.status).toBe(EXIT.refused);
+    expect(refused.stderr).toContain('RECEIPT_BLOCKER_OPEN');
+    expect(refused.stderr).toContain('src/b.ts:20:outside-voice');
+  });
+
   test('shifted-line ruling matches a legacy bare-ID Pass 3 open blocker after edits above its line', () => {
     const f = shipFixture(
       { 'src/a.ts': padLines(15, 'a0'), 'src/b.ts': padLines(25, 'b0') },

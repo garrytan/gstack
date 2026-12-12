@@ -4,7 +4,9 @@
  * `p1/specialist-batched#1/2#1`, `fc/fix-check#1`).
  *
  * Raw merged.jsonl ids restart in every pass directory, so logging a bare id
- * without its `<pass dir>/` prefix collides across passes.
+ * without its `<pass dir>/` prefix collides across passes. A reader id starts
+ * with its role, so no pass directory is named after a reader role, except
+ * `fix-check`.
  */
 const LEDGER_READER_ROLES = new Set([
   'specialist',
@@ -18,7 +20,9 @@ const LEDGER_READER_ROLES = new Set([
 ]);
 
 const PASS_DIR_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const VOICES_OR_DEFER_SKILLS = new Set(['adversarial-review', 'edge-case-audit', 'review-late-defer']);
+/** Row kinds that can hold a finding of a pass's voices ledger (`pN-voices`): Step 11's voice rows, a late defer, and the `review` row Step 9.4 writes for a queued voice finding. */
+const VOICES_DIR_SKILLS = new Set(['review', 'adversarial-review', 'edge-case-audit', 'review-late-defer']);
+export const holdsVoicesFindings = (skill: unknown): boolean => typeof skill === 'string' && VOICES_DIR_SKILLS.has(skill);
 
 export interface ParsedLedgerId {
   passDir: string;
@@ -28,7 +32,8 @@ export interface ParsedLedgerId {
 /**
  * Parse a pass-qualified ledger_id (`<pass dir>/<merged id>`).
  * Returns null for bare ids (`specialist-batched#1`, `outside-voice#1`,
- * `specialist/security#1`, `specialist-batched#1/2#1`) and malformed values.
+ * `specialist/security#1`, `targeted/targeted#1`, `specialist-batched#1/2#1`)
+ * and malformed values.
  */
 export function parsePassQualifiedLedgerId(raw: string): ParsedLedgerId | null {
   if (!raw || /[:\s\x00-\x1f\x7f]/.test(raw)) return null;
@@ -45,10 +50,12 @@ export function parsePassQualifiedLedgerId(raw: string): ParsedLedgerId | null {
   const preHash = hash >= 0 ? bareId.slice(0, hash - slash - 1) : bareId;
   const preHashParts = preHash.split('/');
   if (preHashParts.some(p => !p || p === '.' || p === '..')) return null;
-  // Named bare reader ids (`specialist/security#1`, `outside-voice/structured#1`)
-  // begin with a reader role followed by a non-role name. A pass directory that
-  // shares a role name (e.g. `fix-check/fix-check#1`) is followed by a role.
-  if (LEDGER_READER_ROLES.has(passDir) && !LEDGER_READER_ROLES.has(preHashParts[0]!)) return null;
+  // A named bare reader id begins with its role, and the name may itself be a role
+  // (`specialist/security#1`, `targeted/targeted#1`, `specialist/cross-cutting#1`).
+  // So a first segment that is a role is a pass directory only for `fix-check`, the
+  // one directory that shares a role's name, followed by a reader's role
+  // (`fix-check/fix-check#1`, `fix-check/targeted/targeted#1`).
+  if (LEDGER_READER_ROLES.has(passDir) && !(passDir === 'fix-check' && LEDGER_READER_ROLES.has(preHashParts[0]!))) return null;
   return { passDir, bareId };
 }
 
@@ -72,7 +79,7 @@ export function bareLedgerIdMatchesPassDir(passDir: string, row: { skill?: unkno
   const rowPass = positivePassNumber(row.pass);
   if (rowPass === undefined) return false;
   if (passDir === `p${rowPass}`) return true;
-  return typeof row.skill === 'string' && VOICES_OR_DEFER_SKILLS.has(row.skill) && passDir === `p${rowPass}-voices`;
+  return holdsVoicesFindings(row.skill) && passDir === `p${rowPass}-voices`;
 }
 
 /**
