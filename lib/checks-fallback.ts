@@ -11,6 +11,7 @@ import { classifyCommandEnvironment } from './pregate/environment';
 import { isTestFile, listRepoFiles, readRepoFile } from './pregate/import-graph';
 import { selectLanes } from './pregate/lane-selection';
 import { detectRunner, parseSummary, planRuns } from './pregate/checks/lanes';
+import { hasCountedFailure } from './pregate/summary';
 import { playwrightSpec } from './pregate/playwright-spec';
 import { boundFailureLines, readFailureExcerpt, readRange, supervise } from './pregate/supervise';
 import type { PregateContext, TouchedFile } from './pregate/types';
@@ -222,7 +223,8 @@ export function mergeTestOutcomes(a: Outcome, b: Outcome, maxFailLines: number):
   const rankB = VERDICT_RANK[b.verdict];
   const ms = a.ms + b.ms;
   const notCovered = [...new Set([...(a.notCovered ?? []), ...(b.notCovered ?? [])])].sort();
-  const nc = notCovered.length ? { notCovered } : {};
+  const unsupported = [...new Set([...(a.unsupported ?? []), ...(b.unsupported ?? [])])].sort();
+  const nc = { ...(notCovered.length ? { notCovered } : {}), ...(unsupported.length ? { unsupported } : {}) };
   if (rankA === 0 && rankB === 0) {
     return { name: TESTS, verdict: 'PASS', ms, detail: a.detail === b.detail ? a.detail : `${a.detail}; ${b.detail}`, lines: [], ...(a.log ? { log: a.log } : b.log ? { log: b.log } : {}), ...nc };
   }
@@ -256,7 +258,7 @@ async function runSingleFallbackStep(
   const effectiveCmd = step.body ?? step.command;
   const summary = parseSummary(raw, effectiveCmd);
   if (r.outcome === 'exited' && r.exit === 0) {
-    if (summary.failed !== null && summary.failed > 0) return { name: TESTS, ms: r.ms, log, verdict: 'FAIL', detail: `${summary.failed} failed of ${summary.executed ?? '?'} ran (runner exited 0)`, lines: readFailureExcerpt(log, r.start, r.end, maxFailLines) };
+    if (hasCountedFailure(summary)) return { name: TESTS, ms: r.ms, log, verdict: 'FAIL', detail: `${summary.failed} failed of ${summary.executed ?? '?'} ran (runner exited 0)`, lines: readFailureExcerpt(log, r.start, r.end, maxFailLines) };
     if (summary.executed === 0 || isGoZeroRun(raw, effectiveCmd) || isMakeNoOp(raw, effectiveCmd)) {
       const detail = isMakeNoOp(raw, effectiveCmd)
         ? 'ZERO-RUN: make reported the target up to date with no recipe run'

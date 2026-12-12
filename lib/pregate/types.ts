@@ -107,6 +107,10 @@ export interface CheckResult extends PregateCheck {
   deferred?: string[];
   /** True when the original lane selection had zero local tests and only deferred/remote tiers. */
   deferredOnly?: boolean;
+  /** Selected local test files dropped because the declared runner does not support their language (not run, not covered, not owned by CI). */
+  unsupported?: string[];
+  /** True when the declared runner dropped every selected local test file so no local test ran. */
+  unsupportedOnly?: boolean;
   /** With `cause: 'environment'` (declared on PregateCheck): the kind and the line that proves it. */
   environment?: EnvironmentCause;
 }

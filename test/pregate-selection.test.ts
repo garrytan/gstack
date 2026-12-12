@@ -13,6 +13,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { classifyDocsOnly } from '../lib/docs-only';
 import { EXIT } from '../lib/headless-artifacts';
 import { changedLiterals, constantsIn, consumersOf, type LiteralWaiver } from '../lib/pregate/checks/literals';
 import { parseSummary, planRuns } from '../lib/pregate/checks/lanes';
@@ -912,6 +913,150 @@ describe('gstack-pregate (bin)', () => {
     expect(z.status).toBe(EXIT.fail);
     expect(z.out).toMatch(/^tests {6}lanes {5}fail .*ZERO-RUN: the runner reported 0 tests/m);
   });
+
+  // Value: protects=a runner whose trailing teardown command masks a failing test exit code with exit 0 still fails the lane
+  //   with PREGATE_LANE_FAILED and emits PREGATE_TEST fail (never pass), while a passing control stays pass;
+  //   fails_when=lanes or supervise trusts exit 0 over a positive runner failure count; seam=gstack-pregate --stage tests
+  test('lanes: a runner with counted test failures fails even when a teardown command exits 0', () => {
+    const bunApp = {
+      'lib/sum.ts': 'export const sum = (a: number, b: number) => a + b;\n',
+      'test/sum.test.ts': "import { expect, test } from 'bun:test';\nimport { sum } from '../lib/sum';\ntest('sum', () => expect(sum(1, 2)).toBe(3));\n",
+    };
+    const makeRepo = (runner: string, files: Record<string, string>, baseFiles?: Record<string, string>) => {
+      const repo = fixture({ pregate: { ...BASE_PREGATE, runner }, baseFiles });
+      commit(repo, { '.github/workflows/free-tests.yml': null, '.github/workflows/windows.yml': null }, 'no workflows');
+      repo.git('push', '-q', 'origin', 'HEAD:main');
+      repo.git('fetch', '-q', 'origin');
+      commit(repo, files);
+      return pregate(repo, ['--stage', 'tests', '--only', 'lanes']);
+    };
+
+    const redBun = makeRepo('bun test {files}; echo teardown', { 'lib/sum.ts': 'export const sum = (a: number, b: number) => a + b - 1;\n' }, bunApp);
+    expect(redBun.status).toBe(EXIT.fail);
+    expect(redBun.err).toContain('PREGATE_TEST: 1/1 test/sum.test.ts fail ');
+    expect(redBun.err).not.toContain('PREGATE_TEST: 1/1 test/sum.test.ts pass ');
+    expect(redBun.out).toMatch(/^tests {6}lanes {5}fail .*local lane reported 1 failed of 1 ran \(runner exited 0; 1 files; pipefail\) \(PREGATE_LANE_FAILED\)/m);
+
+    const greenBun = makeRepo('bun test {files}; echo teardown', { 'lib/sum.ts': 'export const sum = (a: number, b: number) => b + a;\n' }, bunApp);
+    expect(greenBun.status).toBe(EXIT.ok);
+    expect(greenBun.err).toContain('PREGATE_TEST: 1/1 test/sum.test.ts pass ');
+    expect(greenBun.out).toMatch(/^tests {6}lanes {5}pass .*1 tests ran in 1 file\(s\), exit 0/m);
+
+    const redNode = makeRepo('node --test {files}; echo teardown', { 'lib/util.js': 'exports.add = (a, b) => a - b;\n' });
+    expect(redNode.status).toBe(EXIT.fail);
+    expect(redNode.out).toMatch(/^tests {6}lanes {5}fail .*local lane reported 1 failed of 1 ran \(runner exited 0; 1 files; pipefail\) \(PREGATE_LANE_FAILED\)/m);
+
+    const quietPytest = makeRepo('node -e "console.log(\'1 failed in 0.01s\')" {files}; echo teardown', { 'lib/util.js': 'exports.add = (a, b) => b + a;\n' });
+    expect(quietPytest.status).toBe(EXIT.fail);
+    expect(quietPytest.out).toMatch(/^tests {6}lanes {5}fail .*local lane reported 1 failed of 1 ran \(runner exited 0; 1 files; pipefail\) \(PREGATE_LANE_FAILED\)/m);
+  }, 60_000);
+
+  // Value: protects=renaming a .gstack/generated.json input to an unreferenced docs path still seeds the generator outputs and
+  //   runs tests reading those outputs across staged rename, committed R100 rename, and unstaged delete+untracked, while an
+  //   ordinary docs-only rename stays docs/no-tests; fails_when=lane selection only checks touched.path and ignores renamedFrom
+  test('lanes: renaming a generated.json input into docs still selects tests reading the generator output across git rename states', () => {
+    const baseFiles = {
+      'schema/product.json': '{"name":"widget"}\n',
+      'generated/catalog.json': '{"items":["widget"]}\n',
+      'docs/guide.md': '# Guide\n',
+      'scripts/gen-catalog.js': [
+        "const fs = require('node:fs');",
+        "const path = require('node:path');",
+        "const schema = path.join(process.cwd(), 'schema/product.json');",
+        "if (fs.existsSync(schema)) {",
+        "  const item = JSON.parse(fs.readFileSync(schema, 'utf8')).name;",
+        "  fs.writeFileSync(path.join(process.cwd(), 'generated/catalog.json'), JSON.stringify({ items: [item] }) + '\\n');",
+        "}",
+      ].join('\n') + '\n',
+      'test/index.test.js': [
+        "const test = require('node:test');",
+        "const assert = require('node:assert/strict');",
+        "const fs = require('node:fs');",
+        "test('catalog matches schema', () => {",
+        "  const catalog = JSON.parse(fs.readFileSync('generated/catalog.json', 'utf8'));",
+        "  assert.equal(fs.existsSync('schema/product.json'), true);",
+        "  assert.equal(catalog.items.length, 1);",
+        "});",
+      ].join('\n') + '\n',
+      '.gstack/generated.json': JSON.stringify({
+        entries: [{ id: 'catalog', inputs: ['schema/**'], outputs: ['generated/catalog.json'], command: 'node scripts/gen-catalog.js' }],
+      }, null, 2) + '\n',
+    };
+    const makeGenRepo = () => {
+      const repo = fixture({
+        pregate: {
+          ...BASE_PREGATE,
+          dependencies: { ...BASE_PREGATE.dependencies, 'scripts/**': [] },
+        },
+        baseFiles,
+      });
+      commit(repo, { '.github/workflows/free-tests.yml': null, '.github/workflows/windows.yml': null }, 'no workflows');
+      repo.git('push', '-q', 'origin', 'HEAD:main');
+      repo.git('fetch', '-q', 'origin');
+      return repo;
+    };
+
+    // 1. Staged git mv schema/product.json -> docs/product.md
+    const staged = makeGenRepo();
+    staged.git('mv', 'schema/product.json', 'docs/product.md');
+    const stagedRes = pregate(staged, ['--stage', 'tests', '--explain']);
+    expect(stagedRes.status).toBe(EXIT.fail);
+    expect(stagedRes.out).toContain('test/index.test.js ← generated/catalog.json (literal) [generated by catalog]');
+    expect(stagedRes.out).toMatch(/^tests {6}lanes {5}fail /m);
+
+    // 2. Committed R100 rename
+    const committed = makeGenRepo();
+    committed.git('mv', 'schema/product.json', 'docs/product.md');
+    committed.git('commit', '-qm', 'rename schema into docs');
+    const committedRes = pregate(committed, ['--stage', 'tests', '--explain']);
+    expect(committedRes.status).toBe(EXIT.fail);
+    expect(committedRes.out).toContain('test/index.test.js ← generated/catalog.json (literal) [generated by catalog]');
+    expect(committedRes.out).toMatch(/^tests {6}lanes {5}fail /m);
+
+    // 3. Unstaged delete + untracked copy at the identical tree
+    const unstaged = makeGenRepo();
+    unstaged.git('mv', 'schema/product.json', 'docs/product.md');
+    unstaged.git('reset', '-q', 'HEAD');
+    const unstagedRes = pregate(unstaged, ['--stage', 'tests', '--explain']);
+    expect(unstagedRes.status).toBe(EXIT.fail);
+    expect(unstagedRes.out).toContain('test/index.test.js ← generated/catalog.json (literal) [generated by catalog]');
+    expect(unstagedRes.out).toMatch(/^tests {6}lanes {5}fail /m);
+
+    // 3b. Renaming a Markdown generator input inside docs/ (no literal path references anywhere) must bypass docs-only as 'generated input' and run the output's test
+    const mdGenRepo = fixture({
+      pregate: { ...BASE_PREGATE, dependencies: { ...BASE_PREGATE.dependencies, 'scripts/**': [] } },
+      baseFiles: {
+        'docs/products/widget.md': '# Widget\n',
+        'generated/catalog.json': '{"items":["widget.md"]}\n',
+        'scripts/gen-catalog.js': "const fs=require('node:fs');const dir='docs/products';const items=fs.existsSync(dir)?fs.readdirSync(dir).sort():[];fs.writeFileSync('generated/catalog.json',JSON.stringify({items})+'\\n');\n",
+        'test/index.test.js': "const test=require('node:test');const assert=require('node:assert/strict');const fs=require('node:fs');test('catalog',()=>{const items=JSON.parse(fs.readFileSync('generated/catalog.json','utf8')).items;for(const f of items)assert.equal(fs.existsSync('docs/products/'+f),true);});\n",
+        '.gstack/generated.json': JSON.stringify({ entries: [{ id: 'catalog', inputs: ['docs/products/**'], outputs: ['generated/catalog.json'], command: 'node scripts/gen-catalog.js' }] }) + '\n',
+      },
+    });
+    commit(mdGenRepo, { '.github/workflows/free-tests.yml': null, '.github/workflows/windows.yml': null }, 'no workflows');
+    mdGenRepo.git('push', '-q', 'origin', 'HEAD:main');
+    mdGenRepo.git('fetch', '-q', 'origin');
+    fs.mkdirSync(path.join(mdGenRepo.work, 'docs/archive'), { recursive: true });
+    mdGenRepo.git('mv', 'docs/products/widget.md', 'docs/archive/widget.md');
+    mdGenRepo.git('commit', '-qm', 'move product doc');
+    const docsClass = classifyDocsOnly({ root: mdGenRepo.work, base: 'origin/main' });
+    expect(docsClass.docsOnly).toBe(false);
+    expect(docsClass.refusals.some(r => r.reason === 'generated input')).toBe(true);
+    const mdGenRes = pregate(mdGenRepo, ['--stage', 'tests', '--explain']);
+    expect(mdGenRes.status).toBe(EXIT.fail);
+    expect(mdGenRes.out).toContain('test/index.test.js ← generated/catalog.json (literal) [generated by catalog]');
+    expect(mdGenRes.out).not.toContain('docs-only:');
+    expect(mdGenRes.out).toMatch(/^tests {6}lanes {5}fail /m);
+
+    // 4. Control: renaming an ordinary unreferenced docs file stays docs/no-tests
+    const control = makeGenRepo();
+    control.git('mv', 'docs/guide.md', 'docs/manual.md');
+    control.git('commit', '-qm', 'rename guide');
+    const ctrlRes = pregate(control, ['--stage', 'tests', '--explain']);
+    expect(ctrlRes.status).toBe(EXIT.ok);
+    expect(ctrlRes.out).toMatch(/^tests {6}lanes {5}pass /m);
+    expect(ctrlRes.out).toContain('docs/no-tests (empty lane): docs/guide.md docs/manual.md');
+  }, 60_000);
 
   test('trust boundary: without --allow-repo-commands the pin-file commands and the runner do not run; regen and lanes are incomplete, never pass', () => {
     const repo = fixture();

@@ -9,7 +9,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { argBudget, argChunks } from '../lib/pregate/checks/lanes';
+import { argBudget, argChunks, lanesCheck } from '../lib/pregate/checks/lanes';
 import { buildContext } from '../lib/pregate/context';
 import { classifyEnvironment } from '../lib/pregate/environment';
 import { runPregate } from '../lib/pregate/index';
@@ -25,9 +25,11 @@ const RUNNER = [
   "const argv = process.argv.slice(2);",
   "const skipped = argv.filter(f => f.includes('ywskip')).length;",
   "const files = argv.filter(f => !f.includes('zskip') && !f.includes('ywskip'));",
-  "const failed = files.filter(f => f.includes('fail')).length;",
+  "const masked = files.filter(f => f.includes('amask')).length;",
+  "const failed = files.filter(f => f.includes('fail')).length + masked;",
+  "if (masked) console.log('MASKED_FAILURE_MARKER');",
   "console.log(`ℹ tests ${files.length + skipped}\\nℹ pass ${files.length - failed}\\nℹ fail ${failed}\\nℹ skipped ${skipped}`);",
-  'process.exit(failed ? 1 : 0);',
+  'process.exit(failed && !masked ? 1 : 0);',
 ].join('\n');
 
 async function pregateOver(tests: string[], machine: { cores: number; testBackend: string }) {
@@ -57,6 +59,35 @@ describe.skipIf(process.platform === 'win32')('a local lane whose file list is o
 
     const red = await lanesOver([...tests.slice(0, -1), name(FILES - 1, 'zfail')]);
     expect(red).toMatchObject({ status: 'fail', code: 'PREGATE_LANE_FAILED', detail: `local lane exited 1 (1 failed of ${FILES} ran; ${FILES} files; pipefail)` });
+
+    // A chunk with a counted failure that exits 0 must still fail the lane and point logRange at that failing chunk even beside an unknown-count chunk.
+    const chunks = argChunks(tests, argBudget('node scripts/count.js {files}', process.env, process.platform));
+    expect(chunks.length).toBeGreaterThanOrEqual(2);
+    const firstLen = chunks[0]!.length;
+    const maskedMixed = [
+      name(0, 'amask'),
+      ...Array.from({ length: firstLen - 1 }, (_, i) => name(i + 1)),
+      ...Array.from({ length: FILES - firstLen }, (_, i) => name(firstLen + i, 'yodd')),
+    ];
+    const maskedRepo = makeFixtureRepo({
+      pregate: { ...BASE_PREGATE, runner: 'node scripts/count.js {files}', dependencies: { ...BASE_PREGATE.dependencies, 'src/big/**': maskedMixed } },
+      baseFiles: Object.fromEntries([...maskedMixed.map(t => [t, "require('node:test');\n"]), ['src/big/.keep', ''], ['scripts/count.js', `${RUNNER}\n`]]),
+    });
+    repos.push(maskedRepo);
+    commit(maskedRepo, { 'src/big/f.js': 'exports.n = 1;\n' }, 'touch the big tree');
+    const loaded = buildContext({ repoRoot: maskedRepo.work, base: 'main', policyFrom: 'base', allowRepoCommands: true, env: { ...process.env, ...maskedRepo.env }, progress: () => {}, cores: 64, testBackend: 'local' });
+    if (!('ctx' in loaded)) throw new Error('fixture context refused');
+    const maskedLane = await lanesCheck.run(loaded.ctx);
+    expect(maskedLane).toMatchObject({
+      status: 'fail',
+      code: 'PREGATE_LANE_FAILED',
+      detail: `local lane reported 1 failed of ? ran (runner exited 0; ${FILES} files; pipefail)`,
+    });
+    expect(maskedLane.log).toBeTruthy();
+    expect(maskedLane.logRange).toBeTruthy();
+    const raw = fs.readFileSync(maskedLane.log!, 'utf8');
+    const slice = Buffer.from(raw, 'utf8').subarray(maskedLane.logRange!.start, maskedLane.logRange!.end).toString('utf8');
+    expect(slice).toContain('MASKED_FAILURE_MARKER');
   }, 120_000);
 
   // Value: protects=a chunk that exits 0 having run no tests fails the lane as ZERO-RUN, as the same files alone would;

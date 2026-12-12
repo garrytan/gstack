@@ -6,6 +6,27 @@
  */
 export interface RunnerSummary { executed: number | null; skipped: number | null; failed: number | null }
 
+/** Whether a parsed runner summary confirms at least one failing test. */
+export function hasCountedFailure(summary: Pick<RunnerSummary, 'failed'>): boolean {
+  return summary.failed !== null && summary.failed > 0;
+}
+
+/**
+ * Sum parsed failure counts across chunks or run groups: exact total when every
+ * run reported a summary, positive confirmed count when a failing run sits beside
+ * an unknown-count run, and null only when no failure was confirmed and at least
+ * one run had no recognized summary.
+ */
+export function sumFailedCounts(runs: readonly Pick<RunnerSummary, 'failed'>[]): number | null {
+  let total = 0;
+  let allKnown = true;
+  for (const r of runs) {
+    if (r.failed === null) { allKnown = false; continue; }
+    total += r.failed;
+  }
+  return allKnown || total > 0 ? total : null;
+}
+
 const UNKNOWN_SUMMARY: RunnerSummary = { executed: null, skipped: null, failed: null };
 
 /** bats: the pretty `N tests, M failures[, K skipped]` line or the TAP plan `1..N`. */
@@ -143,6 +164,39 @@ function parseCountTokens(text: string): RunnerSummary | null {
   return saw ? { executed: passed + failed, skipped, failed } : null;
 }
 
+/** jest: `Tests: ... N total` lines. */
+function parseJest(output: string): RunnerSummary | null {
+  const jest = [...output.matchAll(/^\s*Tests:\s+([^\n]*\b\d+\s+total)\b/gm)].map(m => m[1]!);
+  return jest.length ? (sumTokens(jest, true) ?? { executed: 0, skipped: 0, failed: 0 }) : null;
+}
+
+/** vitest: `Tests  N passed | ...` or `Tests  no tests`. */
+function parseVitest(output: string): RunnerSummary | null {
+  if (/^\s*Tests\s+no tests\s*$/im.test(output)) return { executed: 0, skipped: 0, failed: 0 };
+  const vitest = [...output.matchAll(/^\s*Tests\s+((?:\d+\s+(?:failed|passed|skipped|todo)\b(?:\s*\|\s*)?)+)(?:\s*\(\d+\))?\s*$/gm)].map(m => m[1]!);
+  return vitest.length ? sumTokens(vitest) : null;
+}
+
+/** pytest: standard `=== ... in Ns ===` and quiet (`pytest -q`) `N failed[, M passed] in Ns` summary lines. */
+function parsePytest(output: string): RunnerSummary | null {
+  const bordered = [...output.matchAll(/={2,}\s+([^=\n]+?)\s+in\s+[\d.]+s\b[^=\n]*={2,}/g)].map(m => m[1]!);
+  const quiet = [...output.matchAll(/^\s*((?:\d+\s+(?:passed|xpassed|failed|errors?|skipped|todo|pending|xfailed|warnings?|deselected)\b[,\s]*)+)\s+in\s+[\d.]+s(?:\s*\([^)]*\))?\s*$/gm)].map(m => m[1]!);
+  const parts = [...bordered, ...quiet];
+  return parts.length ? sumTokens(parts) : null;
+}
+
+/** Combine recognized summaries from multiple explicitly invoked runners in one compound command. */
+function combineSummaries(list: readonly RunnerSummary[]): RunnerSummary {
+  return list.reduce(
+    (acc, s) => ({
+      executed: (acc.executed ?? 0) + (s.executed ?? 0),
+      skipped: (acc.skipped ?? 0) + (s.skipped ?? 0),
+      failed: (acc.failed ?? 0) + (s.failed ?? 0),
+    }),
+    { executed: 0, skipped: 0, failed: 0 },
+  );
+}
+
 /**
  * The runner's own summary line: bun, node --test, vitest, jest, pytest, bats, dart/flutter test,
  * cargo test, playwright test. Returns `executed` (actual passes + failures, excluding skips/todos)
@@ -156,19 +210,26 @@ export function parseSummary(raw: string, runner = ''): RunnerSummary {
   if (/(?<![\w-])playwright\s+test(?![\w-])/.test(runner)) { const p = parsePlaywright(output); if (p) return p; }
   const dartRun = /(?<![\w-])(?:dart|flutter)(?![\w-])/.test(runner);
   if (dartRun) { const d = parseDart(output); if (d) return d; }
-  if (/(?<![\w-])bun\s+test(?![\w-])/.test(runner)) { const b = parseBun(output); if (b) return b; }
+  const named = [
+    [/(?<![\w-])bun\s+test(?![\w-])/.test(runner), parseBun],
+    [/(?<![\w-])node\s+--test(?![\w-])/.test(runner), parseNode],
+    [/(?<![\w-])pytest(?![\w-])/.test(runner), parsePytest],
+    [/(?<![\w-])vitest(?![\w-])/.test(runner), parseVitest],
+    [/(?<![\w-])jest(?![\w-])/.test(runner), parseJest],
+  ].filter(([ok]) => ok) as Array<[boolean, (s: string) => RunnerSummary | null]>;
+  if (named.length) {
+    const matched = named.map(([, parse]) => parse(output)).filter((s): s is RunnerSummary => s !== null);
+    if (matched.length === 1) return matched[0]!;
+    if (matched.length > 1) return combineSummaries(matched);
+  }
   const nodeOrBun = parseNode(output) ?? parseBun(output);
   if (nodeOrBun) return nodeOrBun;
-  const jest = [...output.matchAll(/^\s*Tests:\s+([^\n]*\b\d+\s+total)\b/gm)].map(m => m[1]!);
-  if (jest.length) return sumTokens(jest, true) ?? { executed: 0, skipped: 0, failed: 0 };
-  if (/^\s*Tests\s+no tests\s*$/im.test(output)) return { executed: 0, skipped: 0, failed: 0 };
-  const vitest = [...output.matchAll(/^\s*Tests\s+((?:\d+\s+(?:failed|passed|skipped|todo)\b(?:\s*\|\s*)?)+)(?:\s*\(\d+\))?\s*$/gm)].map(m => m[1]!);
-  if (vitest.length) return sumTokens(vitest) ?? UNKNOWN_SUMMARY;
-  const pytest = [...output.matchAll(/={2,}\s+([^=\n]+?)\s+in\s+[\d.]+s\b[^=\n]*={2,}/g)].map(m => m[1]!);
-  if (pytest.length) {
-    const pt = sumTokens(pytest);
-    if (pt) return pt;
-  }
+  const jest = parseJest(output);
+  if (jest) return jest;
+  const vitest = parseVitest(output);
+  if (vitest) return vitest;
+  const pytest = parsePytest(output);
+  if (pytest) return pytest;
   if (/no tests ran/i.test(output) || /No tests found/i.test(output)) return { executed: 0, skipped: 0, failed: 0 };
   const m = /(?:(\d+)\s+failed,?\s*)?(\d+)\s+passed/.exec(output);
   if (m) return { executed: Number(m[2]) + Number(m[1] ?? 0), skipped: Number(/(\d+)\s+skipped\b/.exec(output)?.[1] ?? 0), failed: Number(m[1] ?? 0) };

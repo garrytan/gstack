@@ -102,11 +102,17 @@ export function readDiff(root: string, base: string, head?: string): DiffEntry[]
   return [...parseRaw(git(root, ['diff', '--raw', '-z', '-M', '--no-ext-diff', mb, '--'])), ...untracked(root)];
 }
 
-function generatedOutputs(root: string): string[] {
+interface GeneratedPatterns { outputs: string[]; inputs: string[] }
+
+function generatedPatterns(root: string): GeneratedPatterns {
   try {
     const j = JSON.parse(fs.readFileSync(path.join(root, '.gstack', 'generated.json'), 'utf8'));
-    return (j.entries ?? []).flatMap((e: { outputs?: string[] }) => e.outputs ?? []);
-  } catch { return []; }
+    const entries = (j.entries ?? []) as Array<{ inputs?: string[]; outputs?: string[] }>;
+    return {
+      outputs: entries.flatMap(e => e.outputs ?? []),
+      inputs: entries.flatMap(e => e.inputs ?? []),
+    };
+  } catch { return { outputs: [], inputs: [] }; }
 }
 
 /**
@@ -132,7 +138,7 @@ export function readRepoDocs(root: string, base: string): RepoDocs | { error: st
 }
 
 /** Why one path is not human docs, or null when its name and place qualify. */
-export function pathRefusal(p: string, root: string, generated: readonly string[] = generatedOutputs(root), repo: RepoDocs = NO_REPO_DOCS): string | null {
+export function pathRefusal(p: string, root: string, generated: readonly string[] | GeneratedPatterns = generatedPatterns(root), repo: RepoDocs = NO_REPO_DOCS): string | null {
   const repoOnly = !builtIn(p);
   if (repoOnly && !(repo.allow.length && matchesAny(repo.allow, p))) {
     const extra = repo.allow.length ? `, ${repo.allow.join(', ')} from ${repo.label}` : repo.ignored ? `; ${repo.label}'s allow is ignored while it has unknown key ${repo.ignored}` : '';
@@ -143,7 +149,10 @@ export function pathRefusal(p: string, root: string, generated: readonly string[
   const codeDir = repoOnly ? p.split('/').slice(0, -1).find(s => CODE_DIRS.has(s.toLowerCase())) : undefined;
   if (codeDir) return `passes through ${codeDir}/, which holds code, tests or agent instructions`;
   if (classifyPath(p, root) !== 'docs') return 'agent-read prose (review-depth classifyPath)';
-  if (generated.length && matchesAny(generated, p)) return 'generated output';
+  const outputs = 'outputs' in generated ? generated.outputs : generated;
+  const inputs = 'outputs' in generated ? generated.inputs : [];
+  if (outputs.length && matchesAny(outputs, p)) return 'generated output';
+  if (inputs.length && matchesAny(inputs, p)) return 'generated input';
   return null;
 }
 
@@ -156,7 +165,7 @@ function grepFiles(root: string, needles: readonly string[], tree?: string, with
 
 /** Tracked files outside human prose that name `p` (the caller excludes changed docs). */
 export function referencesTo(root: string, p: string, tree?: string, repo: RepoDocs = NO_REPO_DOCS): string[] {
-  const gen = generatedOutputs(root);
+  const gen = generatedPatterns(root);
   return grepFiles(root, [p], tree).filter(f => f !== p && !PROSE_REFERENCE.test(f) && pathRefusal(f, root, gen, repo) !== null);
 }
 
@@ -172,7 +181,7 @@ export function referencesToAll(root: string, paths: readonly string[], tree?: s
   for (const p of paths) if (!p || p.includes('\n')) out.set(p, referencesTo(root, p, tree, repo));
   for (const p of plain) out.set(p, []);
   if (!plain.length) return out;
-  const gen = generatedOutputs(root);
+  const gen = generatedPatterns(root);
   const prefix = tree ? `${tree}:` : '';
   const named = git(root, ['grep', '-l', '-z', '-F', '-I', '-f', '-', ...(tree ? [tree] : []), '--'], [0, 1], plain.join('\n') + '\n').split('\0').filter(Boolean)
     .map(f => (f.startsWith(prefix) ? f.slice(prefix.length) : f)).filter(f => !PROSE_REFERENCE.test(f) && pathRefusal(f, root, gen, repo) !== null);
@@ -223,7 +232,7 @@ export function directoryReaders(root: string, p: string, repo: RepoDocs, tree?:
   const segs = p.split('/').slice(0, -1);
   if (!segs.length) return [];
   const dirs = segs.map((_, i) => segs.slice(0, i + 1).join('/'));
-  const gen = generatedOutputs(root);
+  const gen = generatedPatterns(root);
   const readers = grepFiles(root, dirs.flatMap(d => [`${d}/`, ...[`'`, `"`, '`'].flatMap(q => [`${q}${d}${q}`, `./${d}${q}`, `${q}/${d}${q}`, `}/${d}${q}`])]), tree)
     .filter(f => f !== SHIP_POLICY_PATH && !PROSE.test(f) && !repo.tests.includes(f) && pathRefusal(f, root, gen, repo) !== null);
   if (!readers.length || !repo.tests.length) return readers;
@@ -234,7 +243,7 @@ export function directoryReaders(root: string, p: string, repo: RepoDocs, tree?:
 export function classifyEntries(entries: readonly DiffEntry[], root: string, refs: (p: string) => string[], repo: RepoDocs = NO_REPO_DOCS, readers: (p: string) => string[] = () => []): DocsOnlyResult {
   const refusals: Refusal[] = [];
   const files: string[] = [];
-  const gen = generatedOutputs(root);
+  const gen = generatedPatterns(root);
   const check = (p: string) => {
     const why = pathRefusal(p, root, gen, repo);
     if (why) return why;
@@ -274,7 +283,7 @@ export function classifyDocsOnly(o: { root: string; base: string; head?: string;
   const repo = 'error' in policy ? NO_REPO_DOCS : policy;
   const changed = new Set(entries.flatMap(e => [e.path, ...(e.from ? [e.from] : [])]));
   const outside = (f: string) => !changed.has(f) || pathRefusal(f, o.root, undefined, repo) !== null;
-  const gen = generatedOutputs(o.root);
+  const gen = generatedPatterns(o.root);
   const refs = referencesToAll(o.root, [...changed].filter(p => pathRefusal(p, o.root, gen, repo) === null), o.head, repo);
   const readers = new Map<string, string[]>();
   const readersOf = (p: string) => { const k = `${builtIn(p)}\0${path.posix.dirname(p)}`; if (!readers.has(k)) readers.set(k, directoryReaders(o.root, p, repo, o.head)); return readers.get(k)!; };

@@ -28,6 +28,7 @@ import * as fs from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 import { bashCommandInvocation } from '../script-invocation';
 import { BUN_TEST } from '../test-paths';
+import { hasCountedFailure, parseSummary } from './summary';
 
 export type ProgressAdapter = 'bun';
 export const PROGRESS_ADAPTERS: Record<ProgressAdapter, RegExp> = { bun: BUN_TEST };
@@ -599,10 +600,11 @@ export function supervise(o: SuperviseOptions): Promise<Supervised> {
     const lines = text.split('\n');
     partial = lines.pop() ?? '';
     for (const line of lines) {
-      const header = /^(?:::group::)?(\S.*):$/.exec(line);
+      const clean = line.replace(ANSI_ESCAPE, '');
+      const header = /^(?:::group::)?(\S.*):$/.exec(clean);
       if (header && files.has(header[1]!)) { observedStart = true; finishFile(); startFile(header[1]!); continue; }
-      if (/^\s*\d+\s+pass$/.test(line) || /^Ran \d+ tests? across/.test(line) || /^\s*\d+\s+tests? failed:?$/.test(line)) { finishFile(); continue; }
-      if (current && /^\(fail\)\s/.test(line)) current.failed = true;
+      if (/^\s*\d+\s+pass$/.test(clean) || /^Ran \d+ tests? across/.test(clean) || /^\s*\d+\s+tests? failed:?$/.test(clean)) { finishFile(); continue; }
+      if (current && /^\(fail\)\s/.test(clean)) current.failed = true;
     }
   };
 
@@ -648,7 +650,12 @@ export function supervise(o: SuperviseOptions): Promise<Supervised> {
       try { size = fs.statSync(o.log).size; } catch { /* log removed */ }
       readNew();
       const done: Supervised['outcome'] = error ? 'spawn-failed' : (outcome ?? 'exited');
-      if (current) finishFile(done !== 'exited' || exit !== 0 ? true : undefined);
+      if (current) {
+        const countedFail = !current.failed && done === 'exited' && exit === 0 && single
+          ? hasCountedFailure(parseSummary(readRange(o.log, start, size), o.command))
+          : false;
+        finishFile(done !== 'exited' || exit !== 0 || countedFail ? true : undefined);
+      }
       resolve({ outcome: done, exit: done === 'exited' ? exit : null, signal, start, end: size, lastFile, observedStart, error, ms: Date.now() - started });
     };
     const timer = setInterval(() => {

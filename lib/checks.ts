@@ -56,9 +56,9 @@ export { formatLocalRunner, makefileTargets, type LocalFallback, type LocalTestR
 /** body: the package.json script behind a '<pm> run x' command, shown by detect; trust hashes the whole scripts map. */
 export interface Check { name: string; command: string; source: string; body?: string }
 export type Verdict = 'PASS' | 'DEFERRED' | 'FAIL' | 'ZERO_RUN' | 'UNMAPPED' | 'TOO_BROAD' | 'ENV' | 'TIMEOUT' | 'INCOMPLETE';
-export interface Outcome { name: string; verdict: Verdict; ms: number; detail: string; lines: string[]; log?: string; notCovered?: string[] }
+export interface Outcome { name: string; verdict: Verdict; ms: number; detail: string; lines: string[]; log?: string; notCovered?: string[]; unsupported?: string[] }
 /** basis: the base commit and policy the selection was made against, so a moved base or changed policy is not READY. */
-export interface Ledger { tree: string; set: string; basis: string; at: string; results: Array<Pick<Outcome, 'name' | 'verdict'>>; notCovered: string[] }
+export interface Ledger { tree: string; set: string; basis: string; at: string; results: Array<Pick<Outcome, 'name' | 'verdict'>>; notCovered: string[]; unsupported?: string[] }
 
 export const TESTS = 'tests';
 export const MAX_LOCAL_TESTS = 300;
@@ -341,31 +341,39 @@ export function readLedger(file: string): Ledger | null {
   try { return JSON.parse(text) as Ledger; } catch { return null; }
 }
 
-/** A pregate lanes result as a /build-check verdict. Only a pass (or a pass whose platform/deferred tiers are disclosed) is green; deferred-only runs record DEFERRED rather than PASS. */
-export function testVerdict(r: CheckResult): Pick<Outcome, 'verdict' | 'detail' | 'notCovered'> {
+/** A pregate lanes result as a /build-check verdict. Only a pass (or a pass whose platform/deferred tiers are disclosed) is green; deferred-only runs record DEFERRED, and all-unsupported runs record INCOMPLETE. */
+export function testVerdict(r: CheckResult): Pick<Outcome, 'verdict' | 'detail' | 'notCovered' | 'unsupported'> {
   const detail = r.detail ?? '';
-  const notCovered = [...new Set([
+  const unsupported = [...new Set(r.unsupported ?? [])].sort();
+  const ciNotCovered = [...new Set([
     ...(r.remote ?? []).filter(o => !o.receipt).map(o => o.lane),
     ...(r.deferred ?? []),
   ])].sort();
-  if (r.code === 'PREGATE_NO_LANE' || r.code === 'PREGATE_NO_POLICY') return { verdict: 'UNMAPPED', detail: `${detail} (no test covers a touched file: add one that does)` };
+  const notCovered = [...new Set([...ciNotCovered, ...unsupported])].sort();
+  const unsup = unsupported.length ? { unsupported } : {};
   if (r.cause === 'environment' || r.code === 'PREGATE_ENVIRONMENT') return { verdict: 'ENV', detail };
   if (r.code === 'PREGATE_STALLED' || (r.status === 'incomplete' && /timed out|timeout/i.test(detail))) return { verdict: 'TIMEOUT', detail };
   if (/^ZERO-RUN/.test(detail)) return { verdict: 'ZERO_RUN', detail };
-  if (r.status === 'fail') return { verdict: 'FAIL', detail, ...(notCovered.length ? { notCovered } : {}) };
+  if (r.status !== 'fail' && r.unsupportedOnly && unsupported.length) {
+    const hasFiles = unsupported.every(f => detail.includes(f));
+    const unsupDetail = hasFiles ? detail : `${detail ? `${detail}; ` : ''}${unsupported.length} selected file(s) the declared runner cannot run (not run, not covered): ${unsupported.join(' ')}`;
+    return { verdict: 'INCOMPLETE', detail: unsupDetail, notCovered, unsupported };
+  }
+  if (r.code === 'PREGATE_NO_LANE' || r.code === 'PREGATE_NO_POLICY') return { verdict: 'UNMAPPED', detail: `${detail} (no test covers a touched file: add one that does)`, ...(notCovered.length ? { notCovered } : {}), ...unsup };
+  if (r.status === 'fail') return { verdict: 'FAIL', detail, ...(notCovered.length ? { notCovered } : {}), ...unsup };
   if (r.status === 'pass' || (r.status === 'requires-remote' && !r.code)) {
-    if (r.deferredOnly && notCovered.length) {
-      const hasTiers = detail.includes('not run here') && notCovered.every(t => detail.includes(t));
-      const deferredDetail = hasTiers ? detail : `${detail ? `${detail}; ` : ''}not run here (CI tier: ${notCovered.join(', ')})`;
+    if (r.deferredOnly && ciNotCovered.length) {
+      const hasTiers = detail.includes('not run here') && ciNotCovered.every(t => detail.includes(t));
+      const deferredDetail = hasTiers ? detail : `${detail ? `${detail}; ` : ''}not run here (CI tier: ${ciNotCovered.join(', ')})`;
       return { verdict: 'DEFERRED', detail: deferredDetail, notCovered };
     }
-    return { verdict: 'PASS', detail, notCovered };
+    return { verdict: 'PASS', detail, notCovered, ...unsup };
   }
-  return { verdict: 'INCOMPLETE', detail };
+  return { verdict: 'INCOMPLETE', detail, ...(notCovered.length ? { notCovered } : {}), ...unsup };
 }
 
 /** Version of the ledger verdict rules, kept separate from commandSet trust so upgrading verdict semantics invalidates stale ledgers without re-asking command consent. */
-export const VERDICT_BASIS_VERSION = 2;
+export const VERDICT_BASIS_VERSION = 3;
 /** deadline (epoch ms) bounds the whole run: each check gets the time left, and one that cannot start before it is a TIMEOUT. */
 export interface RunOptions { root: string; only?: string[]; timeoutMs: number; deadline?: number; maxFailLines?: number; env?: NodeJS.ProcessEnv }
 export interface Loaded { ctx: PregateContext; checks: Check[]; set: string; localFallback?: LocalFallback }
@@ -697,27 +705,32 @@ export async function runChecks(l: Loaded, o: RunOptions): Promise<{ outcomes: O
   const same = !!prior && prior.tree === l.ctx.wtree && prior.set === l.set && prior.basis === basis;
   const keep = same ? prior!.results.filter(p => !final.some(f => f.name === p.name)) : [];
   const tests = final.find(f => f.name === TESTS);
-  const ledger: Ledger = { tree: l.ctx.wtree, set: l.set, basis, at: new Date().toISOString(), results: [...keep, ...final.map(f => ({ name: f.name, verdict: f.verdict }))], notCovered: tests ? tests.notCovered ?? [] : same ? prior!.notCovered : [] };
+  const unsupported = tests ? tests.unsupported ?? [] : same ? prior!.unsupported ?? [] : [];
+  const ledger: Ledger = { tree: l.ctx.wtree, set: l.set, basis, at: new Date().toISOString(), results: [...keep, ...final.map(f => ({ name: f.name, verdict: f.verdict }))], notCovered: tests ? tests.notCovered ?? [] : same ? prior!.notCovered : [], ...(unsupported.length ? { unsupported } : {}) };
   const tmp = `${file}.tmp.${process.pid}`;
   fs.writeFileSync(tmp, JSON.stringify(ledger, null, 2) + '\n', { mode: 0o600 });
   fs.renameSync(tmp, file);
   return { outcomes: final, ledger };
 }
 
-/** The quick pass's last line: FAIL on a red, PASS when something passed and nothing is red, else skipped. Deferred tiers are always disclosed as not run here. */
+/** The quick pass's last line: FAIL on a red, PASS when something passed and nothing is red, else skipped. Deferred tiers and unsupported files are always disclosed as not run here. */
 export function quickLine(outcomes: readonly Outcome[]): { line: string; red: Outcome[] } {
   const red = outcomes.filter(o => o.verdict === 'FAIL' || o.verdict === 'ZERO_RUN' || o.verdict === 'INCOMPLETE' || o.verdict === 'TIMEOUT');
   const passed = outcomes.filter(o => o.verdict === 'PASS');
   const notRun = outcomes.filter(o => o.verdict !== 'PASS' && !red.includes(o)).map(o => (
     o.verdict === 'DEFERRED' && o.notCovered?.length ? `${o.name} DEFERRED (not run here: ${o.notCovered.join(', ')})` : `${o.name} ${o.verdict}`
   ));
-  const deferredOnPassed = [...new Set(passed.flatMap(o => o.notCovered ?? []))].sort();
+  const unsupportedOnPassed = [...new Set(passed.flatMap(o => o.unsupported ?? []))].sort();
+  const unsupSet = new Set(unsupportedOnPassed);
+  const deferredOnPassed = [...new Set(passed.flatMap(o => (o.notCovered ?? []).filter(x => !unsupSet.has(x))))].sort();
   const secs = (outcomes.reduce((sum, o) => sum + o.ms, 0) / 1000).toFixed(1);
-  if (red.length) return { red, line: `VERIFY FAIL: ${red.map(o => `${o.name} ${o.verdict === 'FAIL' ? o.detail : o.verdict}`).join(', ')}${red[0].log ? `; log ${red[0].log}` : ''}` };
+  const redLabel = (o: Outcome) => o.verdict === 'FAIL' ? o.detail : o.verdict === 'INCOMPLETE' && o.unsupported?.length ? `INCOMPLETE (unsupported by declared runner: ${o.unsupported.join(', ')})` : o.verdict;
+  if (red.length) return { red, line: `VERIFY FAIL: ${red.map(o => `${o.name} ${redLabel(o)}`).join(', ')}${red[0].log ? `; log ${red[0].log}` : ''}` };
   if (!passed.length) return { red, line: `VERIFY skipped: nothing ran to a result (${notRun.join(', ') || 'no checks'})` };
   const notes = [
     ...(notRun.length ? [`not run: ${notRun.join(', ')}`] : []),
     ...(deferredOnPassed.length ? [`not run here: ${deferredOnPassed.join(', ')}`] : []),
+    ...(unsupportedOnPassed.length ? [`not run here (unsupported by declared runner): ${unsupportedOnPassed.join(', ')}`] : []),
   ];
   return { red, line: `VERIFY PASS: ${passed.map(o => o.name).join(', ')} in ${secs}s${notes.length ? ` (${notes.join('; ')})` : ''}` };
 }
@@ -746,15 +759,17 @@ export function status(l: Loaded, ledger: Ledger | null): { ready: boolean; line
   if (ledger.basis !== basisOf(l.ctx)) return notReady(`the base, pregate policy, or verdict rules changed since the last run (now ${l.ctx.configLabel}); run gstack-checks run`);
   const needed = [...l.checks.map(c => c.name), TESTS];
   const gaps = needed.map(n => [n, ledger.results.filter(r => r.name === n).map(r => r.verdict).find(v => v !== 'PASS') ?? (ledger.results.some(r => r.name === n) ? 'PASS' : 'not run')] as const).filter(([, v]) => v !== 'PASS');
-  const deferredOnly = !l.localFallback && gaps.length === 1 && gaps[0]![0] === TESTS && gaps[0]![1] === 'DEFERRED' && ledger.notCovered.length > 0;
+  const unsupported = ledger.unsupported ?? [];
+  const unsupNote = unsupported.length ? ` (not run here; unsupported by declared runner, not owned by CI: ${unsupported.join(', ')})` : '';
+  const deferredOnly = !l.localFallback && !unsupported.length && gaps.length === 1 && gaps[0]![0] === TESTS && gaps[0]![1] === 'DEFERRED' && ledger.notCovered.length > 0;
   if (deferredOnly) {
     const passedChecks = l.checks.map(c => c.name);
     const ci = deferredCiLanes(l, ledger.notCovered);
     return { ready: true, line: `READY_FOR_SHIP tree=${tree} checks=${passedChecks.join(',') || 'none'} tests=DEFERRED not_covered=${ledger.notCovered.join(',')} (not run here; cleared by CI: ${ci})` };
   }
-  if (gaps.length) return notReady(gaps.map(([n, v]) => `${n}=${v}`).join(' '));
+  if (gaps.length) return notReady(`${gaps.map(([n, v]) => `${n}=${v}`).join(' ')}${unsupNote}`);
   if (l.localFallback) {
     return { ready: true, line: `READY_LOCAL tree=${tree} checks=${needed.join(',')} policy=${l.ctx.configLabel} not_covered=remote-base-policy` };
   }
-  return { ready: true, line: `READY_FOR_SHIP tree=${tree} checks=${needed.join(',')} not_covered=${ledger.notCovered.join(',') || 'none'}` };
+  return { ready: true, line: `READY_FOR_SHIP tree=${tree} checks=${needed.join(',')} not_covered=${ledger.notCovered.join(',') || 'none'}${unsupNote}` };
 }
