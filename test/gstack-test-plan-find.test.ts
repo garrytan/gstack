@@ -72,6 +72,13 @@ function fixture(opts: { branch?: string; stateName?: string; slug?: string } = 
       fs.copyFileSync(path.join(ROOT, 'bin', bin), path.join(installed, bin));
       fs.chmodSync(path.join(installed, bin), 0o755);
     }
+    const initSlug = spawnSync(path.join(installed, 'gstack-slug'), [], {
+      cwd: repo,
+      env,
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+    if (initSlug.status !== 0) throw new Error(`installBins gstack-slug failed: ${initSlug.stderr}`);
     return installed;
   };
   return { dir, home, state, slug, repo, projectDir, env, writePlan, find, installBins };
