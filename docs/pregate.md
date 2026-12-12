@@ -2882,7 +2882,7 @@ held-out and transcript layout.
 
 ```
 gstack-issue-links [--base <ref>] [--issue <n>]... [--ci-run <id>]... [--supersedes <pr>]... [--credit <pr>]...
-                   [--no-auto-links] [--author <login>] [--repo <owner/repo>] [--out issues.json] [--json]
+                   [--no-auto-links] [--author <login>] [--host github|gitlab] [--repo <owner/repo>] [--out issues.json] [--json]
 ```
 
 Reads `origin/<base>..HEAD`. `Fixes #N` only on explicit closure intent: a
@@ -2923,7 +2923,12 @@ from each issue's closing-PR references, in unattended runs too. `Supersedes #N`
 replaces that line and `Contributed by @author` is added (the credit lines of
 `lib/contributor-mode.ts`) only with `--supersedes N` / `--credit N`, after the
 owner confirms.
-`--no-auto-links` skips the lookup. A failed lookup prints `ISSUE_LOOKUP_FAILED`
+`--no-auto-links` skips the lookup. Host routing detects GitHub vs GitLab from `origin`
+(or `--host github|gitlab`): on GitLab, repository resolution uses `glab repo view --output json`
+(including subgroup paths such as `group/sub/repo#N`), closure issues read through
+`gstack-issue-guard --host gitlab`, and GitHub-only enrichments (`--ci-run` flake lookup
+and `Related:` auto-links) report explicit `ISSUE_LOOKUP_FAILED` entries without invoking `gh`
+(pass `--no-auto-links` to omit the auto-links warning). A failed lookup prints `ISSUE_LOOKUP_FAILED`
 and keeps the other lines. The stderr preview names the source of each line.
 
 The printed lines go under `## Issues` in the PR body; `--out` writes the
