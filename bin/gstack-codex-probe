@@ -483,11 +483,89 @@ _gstack_codex_model_probe() {
   return "$_rc"
 }
 
+_gstack_codex_extract_model_arg() {
+  # Inspect codex argv (after the binary name) for an explicit model flag or
+  # config override; fall back to top-level model in config.toml unless
+  # --ignore-user-config is passed. Prints the resolved model slug (or empty).
+  local _arg _val _found="" _ignore_cfg=0 _sub="" _codex_home
+  while [ "$#" -gt 0 ]; do
+    _arg="$1"; shift
+    case "$_arg" in
+      --) break ;;
+      --ignore-user-config) _ignore_cfg=1 ;;
+      exec|review) [ -z "$_sub" ] && _sub="$_arg" ;;
+      -m|--model)
+        if [ "$#" -gt 0 ]; then _found="$1"; shift; fi ;;
+      --model=*) _found="${_arg#--model=}" ;;
+      -m?*) _found="${_arg#-m}" ;;
+      -c|--config)
+        if [ "$#" -gt 0 ]; then
+          _val="$1"; shift
+          case "$_val" in
+            model=*|model[[:space:]]*=*) _found="${_val#*=}" ;;
+            review_model=*|review_model[[:space:]]*=*) [ "$_sub" = "review" ] && _found="${_val#*=}" ;;
+          esac
+        fi ;;
+      --config=*)
+        _val="${_arg#--config=}"
+        case "$_val" in
+          model=*|model[[:space:]]*=*) _found="${_val#*=}" ;;
+          review_model=*|review_model[[:space:]]*=*) [ "$_sub" = "review" ] && _found="${_val#*=}" ;;
+        esac ;;
+      -cmodel=*) _found="${_arg#-cmodel=}" ;;
+    esac
+  done
+  # Strip one pair of surrounding quotes and trim whitespace.
+  _found=$(printf '%s' "$_found" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/")
+  if [ -n "$_found" ]; then
+    printf '%s' "$_found"
+    return 0
+  fi
+  [ "$_ignore_cfg" -eq 1 ] && return 0
+  _codex_home="${CODEX_HOME:-$HOME/.codex}"
+  if [ -f "$_codex_home/config.toml" ] && grep -q 'gpt-6\.3-astra' "$_codex_home/config.toml" 2>/dev/null; then
+    awk -v subcmd="$_sub" '
+      /^[[:space:]]*#/ { next }
+      /^[[:space:]]*\[/ { exit }
+      subcmd == "review" && /^[[:space:]]*review_model[[:space:]]*=/ {
+        v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]]*#.*$/, "", v); gsub(/["\047[:space:]]/, "", v); rm = v
+      }
+      /^[[:space:]]*model[[:space:]]*=/ {
+        v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]]*#.*$/, "", v); gsub(/["\047[:space:]]/, "", v); m = v
+      }
+      END { print (rm != "" ? rm : m) }' "$_codex_home/config.toml" 2>/dev/null
+  fi
+  return 0
+}
+
+_gstack_codex_catalog_override_path() {
+  # Print the synthesized model_catalog_json path when invoking gpt-6.3-astra
+  # on a Codex CLI install lacking a native gpt-6.3-astra entry; print nothing
+  # (auto-skip) when native, already configured, non-gpt-6.3-astra, or broken.
+  local _model="${1:-}" _bin="${2:-codex}" _bare
+  shift 2 2>/dev/null || shift "$#"
+  _bare="${_model#openai/}"
+  _bare="${_bare#openai:}"
+  [ "$_bare" = "gpt-6.3-astra" ] || return 1
+  command -v bun >/dev/null 2>&1 || return 1
+  local GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
+  local _cat
+  _cat=$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" run "$_GSTACK_CODEX_BIN/../lib/codex-model-catalog.ts" --model "$_model" --codex-bin "$_bin" -- "$@" 2>/dev/null) || return 1
+  [ -n "$_cat" ] || return 1
+  printf '%s' "$_cat"
+  return 0
+}
+
 _gstack_codex_probe_round_trip() {
   # The paid round trip and its classification. Called only by
   # _gstack_codex_model_probe; reads its locals (_model, _sig, _cache, ...).
-  local _out _code
-  _out=$(_gstack_codex_timeout_wrapper 30 codex exec --skip-git-repo-check -s read-only -c "model=\"$_model\"" -c 'skills.include_instructions=false' "reply OK" </dev/null 2>&1)
+  local _out _code _cat_path
+  _cat_path=$(_gstack_codex_catalog_override_path "$_model" codex) || _cat_path=""
+  if [ -n "$_cat_path" ]; then
+    _out=$(_gstack_codex_timeout_wrapper 30 codex exec --skip-git-repo-check -s read-only -c "model=\"$_model\"" -c "model_catalog_json=$_cat_path" -c 'skills.include_instructions=false' "reply OK" </dev/null 2>&1)
+  else
+    _out=$(_gstack_codex_timeout_wrapper 30 codex exec --skip-git-repo-check -s read-only -c "model=\"$_model\"" -c 'skills.include_instructions=false' "reply OK" </dev/null 2>&1)
+  fi
   _code=$?
   if [ "$_code" -eq 0 ]; then
     _gstack_codex_probe_cache_store MODEL_OK
@@ -1219,6 +1297,24 @@ _gstack_codex_main() {
         [ "$_rc" -eq 64 ] && { _gstack_codex_usage >&2; return 64; }
         [ "$_rc" -eq 0 ] || return "$_rc"
         set -- "$@" -c "model_reasoning_effort=\"${_GSTACK_CODEX_EFFORT_LINE#CODEX_EFFORT: }\""
+      fi
+      if [ "${2##*/}" = "codex" ]; then
+        _GSTACK_CODEX_CAT_SECS="$1"
+        _GSTACK_CODEX_CAT_BIN="$2"
+        shift 2
+        _GSTACK_CODEX_CAT_MODEL=$(_gstack_codex_extract_model_arg "$@")
+        _GSTACK_CODEX_CAT_PATH=$(_gstack_codex_catalog_override_path "$_GSTACK_CODEX_CAT_MODEL" "$_GSTACK_CODEX_CAT_BIN" "$@") || _GSTACK_CODEX_CAT_PATH=""
+        if [ -n "$_GSTACK_CODEX_CAT_PATH" ]; then
+          if [ "${1:-}" = "exec" ] || [ "${1:-}" = "review" ]; then
+            _GSTACK_CODEX_CAT_SUB="$1"
+            shift
+            set -- "$_GSTACK_CODEX_CAT_SECS" "$_GSTACK_CODEX_CAT_BIN" "$_GSTACK_CODEX_CAT_SUB" -c "model_catalog_json=$_GSTACK_CODEX_CAT_PATH" "$@"
+          else
+            set -- "$_GSTACK_CODEX_CAT_SECS" "$_GSTACK_CODEX_CAT_BIN" -c "model_catalog_json=$_GSTACK_CODEX_CAT_PATH" "$@"
+          fi
+        else
+          set -- "$_GSTACK_CODEX_CAT_SECS" "$_GSTACK_CODEX_CAT_BIN" "$@"
+        fi
       fi
       _gstack_codex_timeout_wrapper "$@" ;;
     log-event) [ "$#" -ge 1 ] && _gstack_codex_log_event "$@" >/dev/null 2>&1; return 0 ;;

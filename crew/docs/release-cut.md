@@ -113,8 +113,9 @@ own name, read from `--repo` (or the `origin` remote), falling back to `gstack`.
 
 A cut that stopped half-way (tag and `stable` pushed, release not created) is
 finished by the next run, by cron or by hand: `stable` itself stays a
-candidate until its release exists, and its notes compare against the release
-tag before it.
+candidate until its release exists (even after the 7-day commit window has
+passed with no new commits on `main`), and its notes compare against the
+release tag before it while keeping all normal release gates intact.
 
 ## Release notes
 

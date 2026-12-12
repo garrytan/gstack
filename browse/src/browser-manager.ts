@@ -22,7 +22,7 @@ import { writeSecureFile, mkdirSecure } from './file-permissions';
 import { addConsoleEntry, addNetworkEntry, addDialogEntry, type DialogEntry, type NetworkEntry } from './buffers';
 import { emitActivity } from './activity';
 import { validateNavigationUrl, blockedNavigationReason } from './url-validation';
-import { TabSession, type DeviceProfile, type RefEntry } from './tab-session';
+import { TabSession, type DeviceProfile, type RefEntry, type SnapshotBaseline } from './tab-session';
 import { resolveChromiumProfile, cleanSingletonLocks, resolveConfig } from './config';
 import { ensureProjectProfile } from './chromium-profiles';
 import { launchWithXProtectHeal } from './xprotect-heal';
@@ -1846,11 +1846,11 @@ export class BrowserManager {
   }
 
   // ─── Snapshot Diffing (delegates to active session) ─────────
-  setLastSnapshot(text: string | null) {
-    this.getActiveSession().setLastSnapshot(text);
+  setLastSnapshot(snapshot: SnapshotBaseline | null) {
+    this.getActiveSession().setLastSnapshot(snapshot);
   }
 
-  getLastSnapshot(): string | null {
+  getLastSnapshot(): SnapshotBaseline | null {
     return this.getActiveSession().getLastSnapshot();
   }
 

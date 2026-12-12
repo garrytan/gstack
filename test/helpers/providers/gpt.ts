@@ -4,11 +4,12 @@ import {
   type RunResult,
   type AvailabilityCheck,
 } from './types';
-import { estimateCostUsd } from '../pricing';
+import { estimateCostUsd, splitOpenAIResponsesUsage } from '../pricing';
 import { execFileSync, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { codexCatalogOverrideArgs } from '../../../lib/codex-model-catalog';
 import { CODEX_FRONTIER_MODEL } from '../../../scripts/resolvers/constants';
 
 /**
@@ -65,8 +66,11 @@ export class GptAdapter implements ProviderAdapter {
     }
   }
 
-  estimateCost(tokens: { input: number; output: number; cached?: number }, model?: string): number {
-    return estimateCostUsd(tokens, model ?? CODEX_FRONTIER_MODEL);
+  estimateCost(tokens: { input: number; output: number; cached?: number; cacheWrite?: number }, model?: string): number {
+    return estimateCostUsd(
+      { input: tokens.input, output: tokens.output, cached: tokens.cached, cache_write: tokens.cacheWrite },
+      model ?? CODEX_FRONTIER_MODEL,
+    );
   }
 
   private emptyResult(durationMs: number, error: RunResult['error'], model?: string): RunResult {
@@ -87,7 +91,7 @@ export class GptAdapter implements ProviderAdapter {
  * tokens.input is uncached-only and tokens.cached is the disjoint cache-read count.
  */
 export function resultFromCodexStream(raw:string,opts:{model?:string;durationMs?:number}={}):RunResult{
-  let output='',input=0,cached=0,out=0,toolCalls=0,modelUsed:string|undefined;
+  let output='',input=0,cached=0,cacheWrite=0,out=0,toolCalls=0,modelUsed:string|undefined;
   for(const line of raw.split('\n')){
     const text=line.trim();if(!text)continue;
     try{
@@ -96,18 +100,21 @@ export function resultFromCodexStream(raw:string,opts:{model?:string;durationMs?
         if(obj.item.type==='agent_message'&&typeof obj.item.text==='string')output+=(output?'\n':'')+obj.item.text;
         else if(obj.item.type==='command_execution')toolCalls++;
       }else if(obj.type==='turn.completed'){
-        const usage=obj.usage??{},turnCached=usage.cached_input_tokens??0;input+=Math.max(0,(usage.input_tokens??0)-turnCached);cached+=turnCached;out+=usage.output_tokens??0;
+        const turn=splitOpenAIResponsesUsage(obj.usage??{});
+        input+=turn.input;cached+=turn.cached;cacheWrite+=turn.cacheWrite;out+=turn.output;
         if(typeof obj.model==='string'&&obj.model)modelUsed=obj.model;
       }
     }catch{/* Codex can mix diagnostic text into the JSONL stream. */}
   }
   const durationMs=opts.durationMs??0,resolvedModel=modelUsed||opts.model||CODEX_FRONTIER_MODEL;
-  return{output,tokens:{input,cached,output:out},durationMs,toolCalls,modelUsed:resolvedModel};
+  const tokens=cacheWrite>0?{input,cached,cacheWrite,output:out}:{input,cached,output:out};
+  return{output,tokens,durationMs,toolCalls,modelUsed:resolvedModel};
 }
 
 /** Exported so free tests can inspect the exact paid-CLI boundary without running it. */
-export function codexExecArgs(opts: RunOpts, model: string): string[] {
+export function codexExecArgs(opts: RunOpts, model: string, env: NodeJS.ProcessEnv = process.env): string[] {
   const args = ['exec', opts.prompt, '-C', opts.workdir, '-s', 'read-only', '--skip-git-repo-check', '--json', '-m', model];
   if (opts.extraArgs) args.push(...opts.extraArgs);
+  args.push(...codexCatalogOverrideArgs({ model, args, env }));
   return args;
 }

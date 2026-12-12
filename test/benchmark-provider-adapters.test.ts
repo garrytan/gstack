@@ -31,6 +31,19 @@ describe('Codex token accounting', () => {
     expect(formatTable(report)).toContain('11171+9984→5');
     expect(formatMarkdown(report)).toContain('11171+9984→5');
   });
+
+  test('reports include cache-write tokens when present', () => {
+    const writeTurn = JSON.stringify({
+      type: 'turn.completed',
+      usage: { input_tokens: 1_019_919, cached_input_tokens: 971_729, cache_write_input_tokens: 48_108, output_tokens: 5_663 },
+    });
+    const report: BenchmarkReport = {
+      prompt: 'p', workdir: '/tmp', startedAt: '2026-12-12T00:00:00Z', durationMs: 1,
+      entries: [{ provider: 'gpt', family: 'gpt', available: true, result: resultFromCodexStream(writeTurn, { model: 'gpt-6.3-astra' }), costUsd: 1.10 }],
+    };
+    expect(formatTable(report)).toContain('82+48108w+971729→5663');
+    expect(formatMarkdown(report)).toContain('82+48108w+971729→5663');
+  });
 });
 
 describe('Gemini availability', () => {

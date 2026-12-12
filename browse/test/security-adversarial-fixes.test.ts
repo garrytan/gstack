@@ -21,6 +21,7 @@ import { initAuditLog } from '../src/audit';
 import type { TokenInfo } from '../src/token-registry';
 import type { InspectorResult } from '../src/cdp-inspector';
 import type { MemorySnapshot, MemoryStructureStats } from '../src/memory-snapshot';
+import type { SnapshotBaseline } from '../src/tab-session';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
@@ -129,7 +130,7 @@ describe('tabs, network, cookies, storage, and inspect in PAGE_CONTENT_COMMANDS'
     '- link "Step 1: start"',
     '- button "Save"',
   ].join('\n');
-  let lastSnapshotValue: string | null = null;
+  let lastSnapshotValue: SnapshotBaseline | null = null;
 
   beforeAll(async () => {
     savedBrowseStateFile = process.env.BROWSE_STATE_FILE;
@@ -238,7 +239,7 @@ describe('tabs, network, cookies, storage, and inspect in PAGE_CONTENT_COMMANDS'
       getFrame: () => null,
       setRefMap: () => {},
       getLastSnapshot: () => lastSnapshotValue,
-      setLastSnapshot: (snap: string) => { lastSnapshotValue = snap; },
+      setLastSnapshot: (snap: SnapshotBaseline | null) => { lastSnapshotValue = snap; },
     };
 
     spies = [
