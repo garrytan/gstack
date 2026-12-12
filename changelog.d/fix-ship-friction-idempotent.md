@@ -1,0 +1,3 @@
+### Fixed
+- **Idempotent ship receipts and queue readiness:** Retrying `gstack-ship-receipt write` at the same head and run now updates the receipt in place without duplicating entries in `gstack-receipt-runs` or churning unchanged files, and retrying `gstack-ship-queue ready` when `origin` already holds an equivalent READY note preserves `ready_at`/`updated_at` and skips redundant git notes commits and pushes.
+- **Lower ship ceremony and polling churn:** Added explicit single-`wait` anti-polling rules and `light` small-diff review guidance to `ship/SKILL.md` and `ship/DRIVER.md`, verified `<100L` non-security/non-gate bugfixes stay capped at `light` review depth, and added a 4-line Capy tool-parameter cheat sheet to `capy/skill/gstack/lane-card.md`.

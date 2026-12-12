@@ -44,6 +44,51 @@ describe('receipt runs block', () => {
     expect(runs.length).toBe(RECEIPT_RUNS_KEPT);
     expect(runs.at(-1)!.head).toBe((RECEIPT_RUNS_KEPT + 3).toString(16).padStart(40, '0'));
   });
+
+  test('retrying a write at the same head and run replaces the receipt in place without duplicating gstack-receipt-runs', () => {
+    const h = 'a'.repeat(40);
+    const prev = receipt('9'.repeat(40));
+    const first = orderReceipt({ ...receipt(h, { passes: 1, blocking_found: 0, deferred: 0 }), run: 'ship-1', calls: 12, spend_usd: 4.1 });
+    const retry = orderReceipt({ ...receipt(h, { passes: 1, blocking_found: 0, deferred: 1 }), run: 'ship-1', calls: 15, spend_usd: 4.6 });
+    let body = placeReceipt('## Summary\nprose\n', prev);
+    body = placeReceipt(body, first);
+    body = placeReceipt(body, retry);
+    expect(extractReceipt(body).receipt!.calls).toBe(15);
+    expect(receiptRuns(body).map(r => r.head)).toEqual(['9'.repeat(40)]);
+    const noRun1 = orderReceipt({ ...receipt(h), base: 'main', calls: 10, spend_usd: 2.0 });
+    const noRunSame = orderReceipt({ ...receipt(h), base: 'main', calls: 10, spend_usd: 2.0 });
+    const noRunSameBody = placeReceipt(placeReceipt('## Summary\nprose\n', noRun1), noRunSame);
+    expect(receiptRuns(noRunSameBody)).toEqual([]);
+    const noRun2 = orderReceipt({ ...receipt(h), base: 'release', calls: 13, spend_usd: 2.4 });
+    const noRunDiffBody = placeReceipt(placeReceipt('## Summary\nprose\n', noRun1), noRun2);
+    expect(extractReceipt(noRunDiffBody).receipt!.base).toBe('release');
+    expect(receiptRuns(noRunDiffBody)).toHaveLength(1);
+    const otherRun = orderReceipt({ ...receipt(h), run: 'ship-2', calls: 16 });
+    const twoRuns = placeReceipt(body, otherRun);
+    expect(receiptRuns(twoRuns).map(r => r.run)).toEqual([undefined, 'ship-1']);
+    const otherHead = orderReceipt({ ...receipt('b'.repeat(40)), run: 'ship-1' });
+    const twoHeads = placeReceipt(body, otherHead);
+    expect(receiptRuns(twoHeads).map(r => r.head)).toEqual(['9'.repeat(40), h]);
+  });
+
+  test('gstack-ship-receipt write CLI is idempotent on retries at the same head and run', () => {
+    const repo = makeFixtureRepo();
+    try {
+      const body = path.join(repo.root, 'body.md');
+      fs.writeFileSync(body, '## Summary\n\nSmall fix.\n');
+      const baseArgs = ['write', '--pr', '9', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'ship-retry', '--body', body];
+      const w1 = runBin(repo, 'gstack-ship-receipt', [...baseArgs, '--calls', '10', '--spend-usd', '1.5']);
+      expect(w1.status, w1.err).toBe(EXIT.ok);
+      const w2 = runBin(repo, 'gstack-ship-receipt', [...baseArgs, '--calls', '12', '--spend-usd', '1.8']);
+      expect(w2.status, w2.err).toBe(EXIT.ok);
+      const after2 = fs.readFileSync(body, 'utf8');
+      expect(extractReceipt(after2).receipt?.calls).toBe(12);
+      expect(receiptRuns(after2)).toEqual([]);
+      const w3 = runBin(repo, 'gstack-ship-receipt', [...baseArgs, '--calls', '12', '--spend-usd', '1.8']);
+      expect(w3.status, w3.err).toBe(EXIT.ok);
+      expect(fs.readFileSync(body, 'utf8')).toBe(after2);
+    } finally { cleanup(repo); }
+  }, 120_000);
 });
 
 describe('READY tail (E1: the ready output is the whole READY)', () => {

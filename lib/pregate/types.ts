@@ -103,6 +103,10 @@ export interface CheckResult extends PregateCheck {
   /** Byte range inside `log` for the failing subprocess chunk (in-memory only; omitted from pregate.json). */
   logRange?: { start: number; end: number };
   remote?: RemoteObligation[];
+  /** Declared test-tree / local_skip globs deferred to their own CI tier (attached before --from-run reuse filtering). */
+  deferred?: string[];
+  /** True when the original lane selection had zero local tests and only deferred/remote tiers. */
+  deferredOnly?: boolean;
   /** With `cause: 'environment'` (declared on PregateCheck): the kind and the line that proves it. */
   environment?: EnvironmentCause;
 }

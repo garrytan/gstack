@@ -454,20 +454,20 @@ describe('literals (pure)', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
   test('runner summaries: bun, node --test, vitest, jest, pytest, zero-run', () => {
-    expect(parseSummary(' 12 pass\n 1 fail\nRan 13 tests across 2 files.')).toEqual({ ran: 13, failed: 1 });
-    expect(parseSummary('# tests 4\n# pass 4\n# fail 0')).toEqual({ ran: 4, failed: 0 });
-    expect(parseSummary('Tests  2 failed | 8 passed (10)')).toEqual({ ran: 10, failed: 2 });
-    expect(parseSummary('Tests:       1 failed, 7 passed, 8 total')).toEqual({ ran: 8, failed: 1 });
-    expect(parseSummary('===== 3 passed in 0.1s =====')).toEqual({ ran: 3, failed: 0 });
-    expect(parseSummary('No tests found')).toEqual({ ran: 0, failed: 0 });
+    expect(parseSummary(' 12 pass\n 1 fail\nRan 13 tests across 2 files.')).toEqual({ executed: 13, skipped: 0, failed: 1 });
+    expect(parseSummary('# tests 4\n# pass 4\n# fail 0')).toEqual({ executed: 4, skipped: 0, failed: 0 });
+    expect(parseSummary('Tests  2 failed | 8 passed (10)')).toEqual({ executed: 10, skipped: 0, failed: 2 });
+    expect(parseSummary('Tests:       1 failed, 7 passed, 8 total')).toEqual({ executed: 8, skipped: 0, failed: 1 });
+    expect(parseSummary('===== 3 passed in 0.1s =====')).toEqual({ executed: 3, skipped: 0, failed: 0 });
+    expect(parseSummary('No tests found')).toEqual({ executed: 0, skipped: 0, failed: 0 });
     // Playwright lists the failed tests between its counts, so each count line is read on its own.
-    expect(parseSummary('  2 failed\n    [e2e] › a.spec.ts:9:1 › one\n    [e2e] › b.spec.ts:4:1 › two\n  1 flaky\n    [e2e] › c.spec.ts:2:1 › three\n  3 skipped\n  135 passed (3.0m)', 'npx playwright test {files}')).toEqual({ ran: 138, failed: 2 });
-    expect(parseSummary('  137 passed (1.1m)', 'npx playwright test {files}')).toEqual({ ran: 137, failed: 0 });
-    expect(parseSummary('  3 failed\n    [e2e] › a.spec.ts:9:1 › one\n  1 interrupted\n  2 did not run', 'npx playwright test {files}')).toEqual({ ran: 4, failed: 4 });
-    expect(parseSummary('  5 skipped', 'npx playwright test {files}')).toEqual({ ran: 0, failed: 0 });
+    expect(parseSummary('  2 failed\n    [e2e] › a.spec.ts:9:1 › one\n    [e2e] › b.spec.ts:4:1 › two\n  1 flaky\n    [e2e] › c.spec.ts:2:1 › three\n  3 skipped\n  135 passed (3.0m)', 'npx playwright test {files}')).toEqual({ executed: 138, skipped: 3, failed: 2 });
+    expect(parseSummary('  137 passed (1.1m)', 'npx playwright test {files}')).toEqual({ executed: 137, skipped: 0, failed: 0 });
+    expect(parseSummary('  3 failed\n    [e2e] › a.spec.ts:9:1 › one\n  1 interrupted\n  2 did not run', 'npx playwright test {files}')).toEqual({ executed: 4, skipped: 0, failed: 4 });
+    expect(parseSummary('  5 skipped', 'npx playwright test {files}')).toEqual({ executed: 0, skipped: 5, failed: 0 });
     // A test's own output that looks like a count is not the summary: the last count lines are.
-    expect(parseSummary('  0 passed\n  1 failed\n    [e2e] › a.spec.ts:9:1 › one\n  4 passed (2.0s)', 'npx playwright test {files}')).toEqual({ ran: 5, failed: 1 });
-    expect(parseSummary('ok')).toEqual({ ran: null, failed: null });
+    expect(parseSummary('  0 passed\n  1 failed\n    [e2e] › a.spec.ts:9:1 › one\n  4 passed (2.0s)', 'npx playwright test {files}')).toEqual({ executed: 5, skipped: 0, failed: 1 });
+    expect(parseSummary('ok')).toEqual({ executed: null, skipped: null, failed: null });
   });
   test('config: unknown keys, secrets in warn, a runner without {files} and an uncontained glob are PREGATE_CONFIG_INVALID', () => {
     const codes = (c: unknown) => validateConfig(c, CHECK_IDS).map(e => `${e.code}:${e.path}`);

@@ -515,9 +515,11 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   const closed = [...(receipt.cleared_by_trailer ?? []).map(t => `Closed by fix ${t.commit.slice(0, 12)}: ${t.id} (a later full review at ${t.review.slice(0, 12)} read it clean)`),
     ...(receipt.cleared_by_review ?? []).map(t => `Closed by fix ${t.commit.slice(0, 12)}: ${t.id} (no Review-Finding trailer; it changed the finding's file after it was raised, and a later full review at ${t.review.slice(0, 12)} read it clean)`)];
   if (body) {
-    let text = fs.existsSync(body) ? fs.readFileSync(body, 'utf8') : '';
+    const existed = fs.existsSync(body);
+    const original = existed ? fs.readFileSync(body, 'utf8') : '';
+    let text = original;
     const pr = flag(rest, '--pr');
-    if (pr && fs.existsSync(body) && !extractReceipt(text).found && !receiptRuns(text).length) {
+    if (pr && existed && !extractReceipt(text).found && !receiptRuns(text).length) {
       const live = readBody(['--pr', pr, ...(flag(rest, '--repo') ? ['--repo', flag(rest, '--repo')!] : [])]);
       const prior = live.ok ? extractReceipt(live.body).receipt : undefined;
       const runs = live.ok ? receiptRuns(live.body) : [];
@@ -533,10 +535,11 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `${body}'s runs block holds ${runLeaks.join(', ')}, and the repository's visibility is ${runVisibility}, not private: a PR body is public, so take the home path or Capy thread or message id out of that entry of the ${RUNS_FENCE} block; nothing written`) + '\n');
       return EXIT.fail;
     }
-    fs.writeFileSync(body, removeReceiptFooter(next));
+    const rendered = removeReceiptFooter(next);
+    if (!existed || rendered !== original) fs.writeFileSync(body, rendered);
   }
   const out = flag(rest, '--out');
-  if (out) fs.writeFileSync(out, block);
+  if (out && (!fs.existsSync(out) || fs.readFileSync(out, 'utf8') !== block)) fs.writeFileSync(out, block);
   process.stderr.write(receiptSummaryLine(receipt) + '\n');
   process.stdout.write(json ? JSON.stringify(receipt) + '\n' : block);
   return EXIT.ok;
