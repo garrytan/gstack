@@ -45,4 +45,25 @@ describe('getCurrentProjectSlug', () => {
   test('GSTACK_PROJECT_SLUG wins', () => {
     expect(slugIn(root, { GSTACK_PROJECT_SLUG: 'pinned' })).toBe('pinned');
   });
+
+  test('two identically named local repos isolate under distinct buckets', () => {
+    const a = path.join(root, 'one', 'app');
+    const b = path.join(root, 'two', 'app');
+    fs.mkdirSync(a, { recursive: true });
+    fs.mkdirSync(b, { recursive: true });
+    spawnSync('git', ['init', '-q'], { cwd: a, timeout: 30_000 });
+    spawnSync('git', ['init', '-q'], { cwd: b, timeout: 30_000 });
+    const sa = slugIn(a);
+    const sb = slugIn(b);
+    expect(sa).toBe('app');
+    expect(sb).toMatch(/^app-[0-9a-f]{8}$/);
+    expect(sa).not.toBe(sb);
+  });
+
+  test('hostile GSTACK_PROJECT_SLUG of "." or ".." is ignored', () => {
+    const safe = path.join(root, 'safe-proj');
+    fs.mkdirSync(safe, { recursive: true });
+    expect(slugIn(safe, { GSTACK_PROJECT_SLUG: '..' })).toBe('safe-proj');
+    expect(slugIn(safe, { GSTACK_PROJECT_SLUG: '.' })).toBe('safe-proj');
+  });
 });

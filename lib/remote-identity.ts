@@ -16,6 +16,7 @@
  * last-two parse byte-for-byte, so no 2-segment (GitHub) bucket moves.
  */
 import { createHash } from "crypto";
+import { resolve } from "path";
 
 export interface CanonicalRemote {
   canonical: string;
@@ -106,4 +107,45 @@ export function remoteSlug(url: string): string {
   if (!id.hosted || n < 3) return legacyRemoteSlug(url);
   const digest = createHash("sha256").update(id.canonical).digest("hex").slice(0, 16);
   return `${id.segments[n - 2]}-${id.segments[n - 1]}-${digest}`.replace(SLUG_ALPHABET, "");
+}
+
+/** Normalize a filesystem path to POSIX/MSYS form so Bash and TS produce byte-identical identities. */
+export function normalizeIdentityPath(p: string): string {
+  if (!p) return "";
+  const isWin = process.platform === "win32" || /^[A-Za-z]:\\/.test(p);
+  const slashified = isWin ? p.replace(/\\/g, "/") : p;
+  const drive = slashified.match(/^([A-Za-z]):(\/.*)$/);
+  const body = drive ? `/${asciiLower(drive[1])}${drive[2]}` : slashified;
+  return stripTrailingSlashes(body, true);
+}
+
+/**
+ * Canonical bucket-ownership identity string for a git remote URL:
+ * "remote:<canonical>" for hosted remotes (credential- and port-free) or
+ * normalized local-path remotes. Twin of bin/gstack-remote-identity.sh's
+ * gstack_remote_identity.
+ */
+export function remoteIdentity(url: string, remoteRoot?: string): string {
+  const id = canonicalRemote(url);
+  if (!id.canonical) return "";
+  if (id.hosted) return `remote:${id.canonical}`;
+  let p = id.canonical.replace(/\\/g, "/");
+  if (remoteRoot && !p.startsWith("/") && !/^[A-Za-z]:\//.test(p)) {
+    p = resolve(remoteRoot, p);
+  }
+  p = normalizeIdentityPath(p);
+  if (p.endsWith(".git")) p = p.slice(0, -4);
+  p = stripTrailingSlashes(p, true);
+  return p ? `remote:${p}` : "";
+}
+
+/**
+ * Deterministic disambiguated slug on bucket collision: "<base>-<8hex>" on the
+ * first collision, widening to 16 hex (and an attempt suffix) only if an earlier
+ * candidate is also owned by another repository. Twin of gstack_collision_slug.
+ */
+export function collisionSlug(baseSlug: string, identity: string, attempt = 0): string {
+  const digest = createHash("sha256").update(identity).digest("hex").slice(0, 16);
+  const suffix = attempt <= 0 ? digest.slice(0, 8) : attempt === 1 ? digest : `${digest}-${attempt}`;
+  return `${baseSlug}-${suffix}`.replace(SLUG_ALPHABET, "");
 }

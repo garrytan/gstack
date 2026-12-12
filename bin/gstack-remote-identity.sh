@@ -145,3 +145,83 @@ gstack_remote_slug() {
   fi
   return 0
 }
+
+# _gri_norm_path <path> — POSIX/MSYS form, no trailing slash (except "/").
+# Sets _gri_np. Twin of lib/remote-identity.ts's normalizeIdentityPath.
+_gri_norm_path() {
+  _gri_np="$1"
+  [ -n "$_gri_np" ] || return 0
+  case "${OSTYPE:-}" in msys*|cygwin*) _gri_np="${_gri_np//\\//}" ;; esac
+  case "$_gri_np" in [A-Za-z]:\\*) _gri_np="${_gri_np//\\//}" ;; esac
+  if [[ "$_gri_np" =~ ^([A-Za-z]):(/.*)$ ]]; then
+    _gri_np="/$(_gri_lower "${BASH_REMATCH[1]}")${BASH_REMATCH[2]}"
+  fi
+  while [ "${#_gri_np}" -gt 1 ] && [ "${_gri_np%/}" != "$_gri_np" ]; do _gri_np="${_gri_np%/}"; done
+  return 0
+}
+
+# _gri_resolve_rel <base> <rel> — lexical path normalization when resolving a
+# relative local remote path (matches Node's path.resolve without needing the
+# target to exist on disk). Sets _gri_rr.
+_gri_resolve_rel() {
+  local base="$1" rel="$2" combined="" seg=""
+  _gri_norm_path "$base"; base="$_gri_np"
+  combined="$base/$rel"
+  local out=() rem="$combined"
+  while [ -n "$rem" ]; do
+    seg="${rem%%/*}"
+    if [ "$seg" = "$rem" ]; then rem=""; else rem="${rem#*/}"; fi
+    case "$seg" in
+      ""|.) continue ;;
+      ..)
+        if [ "${#out[@]}" -gt 0 ]; then
+          if [ "${#out[@]}" -eq 1 ]; then out=(); else out=("${out[@]:0:$((${#out[@]} - 1))}"); fi
+        fi ;;
+      *) out[${#out[@]}]="$seg" ;;
+    esac
+  done
+  _gri_rr=""
+  for seg in ${out[@]+"${out[@]}"}; do _gri_rr="$_gri_rr/$seg"; done
+  [ -n "$_gri_rr" ] || _gri_rr="/"
+}
+
+# gstack_remote_identity <url> [remote_root] — sets _gri_identity to
+# "remote:<canonical>" (credential- and port-free). Twin of remoteIdentity.
+gstack_remote_identity() {
+  gstack_canonical_remote "$1"
+  _gri_identity=""
+  [ -n "$_gri_canon" ] || return 0
+  if [ "$_gri_hosted" -eq 1 ]; then
+    _gri_identity="remote:$_gri_canon"
+    return 0
+  fi
+  local p="${_gri_canon//\\//}" root="${2:-}"
+  if [ -n "$root" ] && [[ "$p" != /* ]] && ! [[ "$p" =~ ^[A-Za-z]:/ ]]; then
+    _gri_resolve_rel "$root" "$p"
+    p="$_gri_rr"
+  fi
+  _gri_norm_path "$p"; p="$_gri_np"
+  p="${p%.git}"
+  while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done
+  [ -n "$p" ] && _gri_identity="remote:$p"
+  return 0
+}
+
+# gstack_collision_slug <base_slug> <identity> [attempt] — sets _gri_collision_slug
+# to "<base>-<8hex>" (attempt 0), "<base>-<16hex>" (attempt 1), or
+# "<base>-<16hex>-<attempt>". Twin of lib/remote-identity.ts's collisionSlug.
+gstack_collision_slug() {
+  local base="$1" id="$2" att="${3:-0}" h="" raw=""
+  _gri_collision_slug=""
+  h=$(gstack_sha256_16 "$id")
+  [ "${#h}" -eq 16 ] || return 1
+  if [ "$att" -le 0 ]; then
+    raw="${base}-${h:0:8}"
+  elif [ "$att" -eq 1 ]; then
+    raw="${base}-${h}"
+  else
+    raw="${base}-${h}-${att}"
+  fi
+  _gri_collision_slug=$(printf '%s' "$raw" | LC_ALL=C tr -cd 'a-zA-Z0-9._-')
+  return 0
+}

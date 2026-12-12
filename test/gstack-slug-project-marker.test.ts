@@ -271,6 +271,7 @@ describe('gstack-slug: .gstack-project marker', () => {
     fs.mkdirSync(old, { recursive: true });
     fs.writeFileSync(path.join(old, '20261001-120000-inner.md'), `---\nproject_root: ${ws}\nworktree: ${proj}\n---\n## Working on: x\n`);
     mark(proj);
+    expect(slug(app)).toBe('org-proj');
     const dest = path.join(state, 'projects', 'org-proj', 'checkpoints');
     fs.mkdirSync(dest, { recursive: true });
     fs.symlinkSync(path.join(home, 'saved-elsewhere.md'), path.join(dest, '20261001-120000-inner.md'));

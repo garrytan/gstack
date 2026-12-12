@@ -17,6 +17,7 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import * as fs from 'fs';
 import * as path from 'path';
+import { toMsysPath } from '../lib/bin-context';
 import * as os from 'os';
 import { runBashSync, runScriptSync } from '../lib/script-invocation';
 
@@ -33,6 +34,8 @@ beforeEach(() => {
   cwdSlug = 'apply-fixture';
   fixtureCwd = path.join(stateRoot, cwdSlug);
   fs.mkdirSync(fixtureCwd, { recursive: true });
+  fs.mkdirSync(path.join(stateRoot, 'slug-cache'), { recursive: true });
+  fs.writeFileSync(path.join(stateRoot, 'slug-cache', toMsysPath(fs.realpathSync(fixtureCwd)).replace(/\//g, '_')), `v2:${cwdSlug}`);
   fs.mkdirSync(path.join(stateRoot, 'projects', cwdSlug), { recursive: true });
   proposalFile = path.join(stateRoot, 'projects', cwdSlug, 'distillation-proposals.json');
 });

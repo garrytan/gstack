@@ -11,6 +11,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { toMsysPath } from '../lib/bin-context';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin', 'gstack-context-checkpoint');
@@ -160,6 +161,10 @@ describe('bin/gstack-context-checkpoint save + restore', () => {
 
   test('backward compatibility: restores older-format checkpoints (Summary/Decisions Made/Remaining Work/Notes, unstamped, no head)', () => {
     const repo = initRepo('legacy-app', { origin: 'https://github.com/acme/legacy-app.git' });
+    // Simulate a pre-v3 install that already resolved and cached this repo before upgrade.
+    const cacheDir = path.join(home, 'slug-cache');
+    fs.mkdirSync(cacheDir, { recursive: true });
+    fs.writeFileSync(path.join(cacheDir, toMsysPath(path.join(fs.realpathSync(repo), '.git')).replace(/\//g, '_')), 'v2:acme-legacy-app');
     const cpDir = path.join(home, 'projects', 'acme-legacy-app', 'checkpoints');
     fs.mkdirSync(cpDir, { recursive: true });
     const legacyFile = path.join(cpDir, '20260418-090000-billing-migration.md');

@@ -120,7 +120,7 @@ gstack_fast_git_branch() {
   esac
 }
 
-# Warm v2 slug-cache hit when provably identical to gstack-slug. Sets _gg_slug.
+# Warm v3+v2 ownership-verified slug-cache hit when provably identical to gstack-slug. Sets _gg_slug.
 gstack_fast_cached_slug() {
   _gg_slug=""
   local gh="$1" common="$2" root="$3"
@@ -128,18 +128,38 @@ gstack_fast_cached_slug() {
   # Linked worktrees and symlinked cwds defer to gstack-slug so main-checkout
   # .gstack-project markers, .former-slugs migration, and logical PWD match.
   [ "$_gg_local" = "$common" ] && [ "$_gg_phys_pwd" = "$PWD" ] || return 0
-  local sc="$gh/slug-cache/${common//\//_}" sv="" c=""
-  [ -f "$sc" ] || return 0
-  IFS= read -r sv < "$sc" 2>/dev/null || true
-  case "$sv" in v2:?*) c="${sv#v2:}" ;; *) return 0 ;; esac
+  # Require a verified v3 entry whose identity matches projects/<slug>/.repo-identity
+  # and whose paired v2 entry agrees; long keys (>200 chars) defer to gstack-slug.
+  local v3k="${common//%/%25}"
+  v3k="${v3k//_/%5f}"
+  v3k="${v3k//\//_}"
+  [ "${#v3k}" -le 200 ] || return 0
+  local v3c="$gh/slug-cache/v3/$v3k" v3l1="" v3l2="" c="" v3id=""
+  [ -f "$v3c" ] && [ ! -L "$v3c" ] || return 0
+  {
+    IFS= read -r v3l1 || true
+    IFS= read -r v3l2 || true
+  } < "$v3c" 2>/dev/null || return 0
+  v3l1="${v3l1%$'\r'}"; v3l2="${v3l2%$'\r'}"
+  case "$v3l1" in v3:?*) c="${v3l1#v3:}" ;; *) return 0 ;; esac
+  case "$v3l2" in id:remote:?*|id:git:?*|id:dir:?*) v3id="${v3l2#id:}" ;; *) return 0 ;; esac
   gstack_fast_clean_id "$c"; c="$_gf_id"
   case "$c" in ''|.|..) return 0 ;; esac
+  local idf="$gh/projects/$c/.repo-identity" owner=""
+  [ -d "$gh/projects/$c" ] && [ ! -L "$gh/projects/$c" ] && [ -f "$idf" ] && [ ! -L "$idf" ] || return 0
+  IFS= read -r owner < "$idf" 2>/dev/null || true
+  owner="${owner%$'\r'}"
+  [ "$owner" = "$v3id" ] || return 0
+  local sc="$gh/slug-cache/${common//\//_}" sv=""
+  [ -f "$sc" ] || return 0
+  IFS= read -r sv < "$sc" 2>/dev/null || true
+  [ "${sv%$'\r'}" = "v2:$c" ] || return 0
   # If a pre-#2767 pwd-keyed cache exists and disagrees, defer to gstack-slug
   # so .former-slugs registration and legacy-cache healing run.
   local lsc="$gh/slug-cache/${PWD//\//_}" lsv=""
   if [ "$lsc" != "$sc" ] && [ -f "$lsc" ]; then
     IFS= read -r lsv < "$lsc" 2>/dev/null || true
-    [ "$lsv" = "v2:$c" ] || return 0
+    [ "${lsv%$'\r'}" = "v2:$c" ] || return 0
   fi
   # Reject if any .gstack-project marker exists on the ancestor chain, or any
   # stronger project marker exists strictly above _gg_root (nested repo).

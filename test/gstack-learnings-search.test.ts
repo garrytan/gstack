@@ -1,6 +1,7 @@
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import * as fs from 'fs';
 import * as path from 'path';
+import { toMsysPath } from '../lib/bin-context';
 import * as os from 'os';
 import { execFileSync, spawnSync } from 'child_process';
 
@@ -11,6 +12,11 @@ const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-search-test-'));
 const tmpCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-search-cwd-'));
 // gstack-slug derives slug from git remote (none here) → falls back to basename of cwd.
 const slug = path.basename(tmpCwd).replace(/[^a-zA-Z0-9._-]/g, '');
+const seedOwnedBucket = (stateRoot: string, cwd: string, dirSlug: string) => {
+  const cacheDir = path.join(stateRoot, 'slug-cache');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  fs.writeFileSync(path.join(cacheDir, toMsysPath(fs.realpathSync(cwd)).replace(/\//g, '_')), `v2:${dirSlug}`);
+};
 const projDir = path.join(tmpHome, 'projects', slug);
 const otherProjDir = path.join(tmpHome, 'projects', 'other-project');
 
@@ -24,6 +30,7 @@ function run(args: string[]): string {
 }
 
 beforeAll(() => {
+  seedOwnedBucket(tmpHome, tmpCwd, slug);
   fs.mkdirSync(projDir, { recursive: true });
   fs.mkdirSync(otherProjDir, { recursive: true });
   const entries = [
@@ -101,7 +108,9 @@ describe('gstack-learnings-search cross-project trust gating', () => {
 //   why_new=the latest-wins dedup ran across projects; seam=none
 describe('gstack-learnings-search cross-project rows never replace this project\'s own', () => {
   const ownCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-search-own-cwd-'));
-  const ownDir = path.join(tmpHome, 'projects', path.basename(ownCwd).replace(/[^a-zA-Z0-9._-]/g, ''));
+  const ownSlug = path.basename(ownCwd).replace(/[^a-zA-Z0-9._-]/g, '');
+  seedOwnedBucket(tmpHome, ownCwd, ownSlug);
+  const ownDir = path.join(tmpHome, 'projects', ownSlug);
   const row = (over: Record<string, unknown>) => JSON.stringify({ skill: 'qa', type: 'tool', key: 'test-command', confidence: 9, source: 'user-stated', trusted: true, files: [], ...over });
   beforeAll(() => {
     fs.mkdirSync(ownDir, { recursive: true });
@@ -181,9 +190,13 @@ describe('B5: query scripts never report a failed read as an empty result', () =
 // (by y$un_); ranking code from #2796 (by loulanyue).
 describe('B6: rank by matched tokens and disclose truncation', () => {
   const rankCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-search-rank-cwd-'));
-  const rankDir = path.join(tmpHome, 'projects', path.basename(rankCwd).replace(/[^a-zA-Z0-9._-]/g, ''));
+  const rankSlug = path.basename(rankCwd).replace(/[^a-zA-Z0-9._-]/g, '');
+  seedOwnedBucket(tmpHome, rankCwd, rankSlug);
+  const rankDir = path.join(tmpHome, 'projects', rankSlug);
   const badCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-search-bad-cwd-'));
-  const badDir = path.join(tmpHome, 'projects', path.basename(badCwd).replace(/[^a-zA-Z0-9._-]/g, ''));
+  const badSlug = path.basename(badCwd).replace(/[^a-zA-Z0-9._-]/g, '');
+  seedOwnedBucket(tmpHome, badCwd, badSlug);
+  const badDir = path.join(tmpHome, 'projects', badSlug);
   const TARGET = 'verify-preflight-project-line-before-trusting-report';
   const DECOYS = ['guideline', 'pipeline', 'deadline', 'headline', 'baseline', 'timeline',
     'outline', 'airline', 'lifeline', 'sideline', 'streamline', 'underline'];
