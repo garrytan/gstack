@@ -23,7 +23,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
-import { BRIEF_ROLES, BriefError, briefFile, checkReviewedTree, checkoutRoot, checkoutTree, promptHash, renderBrief, sectionTexts, sliceDiff, sliceNote, withWorkspace, type BriefRole, type Slots, type TreeCheck } from '../lib/review-brief';
+import { BRIEF_ROLES, BriefError, briefFile, checkRequiredInput, checkReviewedTree, checkoutRoot, checkoutTree, promptHash, renderBrief, sectionTexts, sliceDiff, sliceNote, withWorkspace, type BriefRole, type Slots, type TreeCheck } from '../lib/review-brief';
 import { cleanMarkers, collect, fixableRaises, mayBeUnavailable, outsideVoiceRecord, parseReply, readJsonl, readLedger, readerKey, recordJudgment, recordSent, appendEvent, verify, type JudgedLine, type MergedLine, type VerdictCheck, type VerifyRow } from '../lib/review-ledger'
 import { outsideProvenance, sameFamily } from '../lib/outside-voice-record';
 import { SLICE_CAP, listSha, planNote, planSlices, selectionNames, sliceMembers, sliceOf, sliceSelection, verifySlices } from '../lib/review-slices';
@@ -69,7 +69,7 @@ const HELP = `gstack-review-dispatch — verbatim reviewer briefs and loss-free 
       merged): never outside coverage (GST-4140)
       the reader's raw output: hashes it and appends each finding to merged.jsonl with its label as written. A reply with
       no finding must carry its brief's clean marker (NO FINDINGS; the Recommendation: line for the voices); without one it is
-      COLLECT_NOT_REVIEWED (exit 1): a refusal, an empty reply or a reader that never saw the diff, and verify reports NOT_COLLECTED
+      COLLECT_NOT_REVIEWED (exit 1): a refusal, an empty reply, a reader that never saw the diff, or a reader that reported a missing or unreadable required review input (with missing_required_input=<reason>, nothing merged, and failed in the manifest), and verify reports NOT_COLLECTED
       until the brief is re-sent and answered with a review, which voids it. A reply whose REVIEWED_TREE line is missing or names
       another checkout or tree than its brief was rendered on is COLLECT_WRONG_TREE (COLLECT_TREE_MOVED when only the tree
       moved; exit 1, nothing merged, verify reports NOT_COLLECTED, and with --manifest <f> the reader becomes failed); the
@@ -172,7 +172,9 @@ function render(): number {
     if (!full || full !== mb) throw new BriefError(`the targeted reader reads the whole diff on every pass: --diff-base must be the merge base with ${base} (${mb ?? 'unresolved'}), got ${diffBase ?? 'none'}`);
     if (!flag('--disclosure') && ceilingContext(process.cwd(), base).state === 'active') throw new BriefError(`${base}'s review_exclude_paths is active, so the targeted reader renders in the pass manifest's voices stage (gstack-review-dispatch stage --manifest <f> --stage voices), which carries the exclusion and its disclosure line`);
   }
-  const checklists = flag('--checklists')?.split(',').map(s => s.trim()).filter(Boolean).map(c => (c.includes('/') ? resolveLegacyChecklistPath(c) : checklistFile(ROOT, c)));
+  const rawChecklists = flag('--checklists');
+  const checklists = rawChecklists !== undefined ? rawChecklists.split(',').map(s => s.trim()).filter(Boolean).map(c => (c.includes('/') || c.includes('\\') ? resolveLegacyChecklistPath(c) : checklistFile(ROOT, c))) : undefined;
+  if (rawChecklists !== undefined && !checklists?.length) throw new BriefError('missing slot checklists');
   for (const c of checklists ?? []) if (!fs.existsSync(c)) throw new BriefError(`checklist not found: ${c}`);
   let diff: string | undefined;
   const readers = readersAt(checkoutRoot(), flag('--base'));
@@ -721,6 +723,13 @@ function main(): number {
       process.stdout.write(`COLLECT_UNAVAILABLE: reader=${reader} sha256=${r.sha} reason=${JSON.stringify(why)} (missing outside coverage: unavailable, never clean)\n`);
       return EXIT.ok;
     }
+    const inputCheck = unavailable === undefined ? checkRequiredInput(output) : undefined;
+    if (inputCheck && !inputCheck.ok && mayBeUnavailable(reader) && !held()) {
+      const why = `missing required input: ${inputCheck.reason}`;
+      const r = collect(ledger, reader, output, merged, path.resolve(outFile!), why, undefined, true, outside);
+      process.stdout.write(`COLLECT_UNAVAILABLE: reader=${reader} sha256=${r.sha} reason=${JSON.stringify(why)} (missing outside coverage: unavailable, never clean)\n`);
+      return EXIT.ok;
+    }
     const mf = flag('--manifest');
     let plan: ReturnType<typeof readManifest> | undefined;
     try { plan = mf ? readManifest(mf) : undefined; } catch (e) { process.stderr.write(`gstack-review-dispatch collect: ${(e as Error).message}; native FIXABLE collects as CRITICAL\n`); }
@@ -728,6 +737,11 @@ function main(): number {
     if (tree && !tree.ok) {
       if (mf && plan) { markReader(plan, reader, 'failed', { output: outFile, error: `reviewed another tree: ${tree.reported}` }); writeManifest(mf, plan); }
       process.stdout.write(wrongTree(reader, tree));
+      return EXIT.fail;
+    }
+    if (r.incompleteInput) {
+      if (mf && plan) { markReader(plan, reader, 'failed', { output: outFile, error: `missing required input: ${r.incompleteInput}` }); writeManifest(mf, plan); }
+      process.stdout.write(`COLLECT_NOT_REVIEWED: reader=${reader} findings=0 sha256=${r.sha} missing_required_input=${JSON.stringify(r.incompleteInput)} (the reader reported a missing or unreadable required review input; nothing merged; verify reports this brief NOT_COLLECTED and OUTPUT NOT_REVIEWED)\n`);
       return EXIT.fail;
     }
     if (unavailable !== undefined) { process.stdout.write(`COLLECT_UNAVAILABLE: reader=${reader} sha256=${r.sha} reason=${JSON.stringify(unavailable)} (missing outside coverage: unavailable, never clean)\n`); return EXIT.ok; }

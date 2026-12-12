@@ -127,10 +127,46 @@ const SPECIALIST_DIFF = 'run\n`DIFF_BASE=<diff-base> && git diff "$DIFF_BASE" <e
 
 const PLACEHOLDERS = ['<diff-base>', '<exclude>', '<list-exclude>', '<base>', '{checklist path}', '{STACK}', '{TEST_FW}', '{merged findings summary}', '{red-team checklist path}', '{learnings'];
 
+/** Logical checklist label derived from a checklist path without exposing an off-checkout filesystem path. */
+export function checklistName(file: string): string {
+  const base = path.basename(file, path.extname(file));
+  return base === 'design-checklist' ? 'design' : base;
+}
+
+/** Load one required checklist from disk so it can be embedded inside the review boundary; fails closed if missing, non-file, unreadable, or empty. */
+function readChecklist(file: string): { name: string; content: string } {
+  let stat: fs.Stats;
+  try { stat = fs.statSync(file); } catch { throw new BriefError(`checklist not found: ${file}`); }
+  if (!stat.isFile()) throw new BriefError(`checklist is not a file: ${file}`);
+  let raw: string;
+  try { raw = fs.readFileSync(file, 'utf8'); } catch { throw new BriefError(`cannot read checklist: ${file}`); }
+  const content = raw.replace(/\r\n/g, '\n').trim();
+  if (!content) throw new BriefError(`checklist is empty: ${file}`);
+  return { name: checklistName(file), content };
+}
+
+function readChecklists(raw: string): Array<{ name: string; content: string }> {
+  const entries = raw.split(',').map(s => s.trim()).filter(Boolean);
+  if (!entries.length) throw new BriefError('missing slot checklists');
+  const seen = new Set<string>();
+  const out: Array<{ name: string; content: string }> = [];
+  for (const entry of entries) {
+    const resolved = path.resolve(entry);
+    if (seen.has(resolved)) continue;
+    seen.add(resolved);
+    out.push(readChecklist(entry));
+  }
+  return out;
+}
+
+function formatChecklists(items: ReadonlyArray<{ name: string; content: string }>): string {
+  return items.map(c => `## Required checklist: ${c.name}\n\n${c.content}`).join('\n\n');
+}
+
 /**
- * Render one reader's brief. Throws BriefError on a missing slot, a section that no longer carries an anchor or placeholder, or a placeholder left unfilled.
- * Findings and learnings are reviewer text that may quote a slot name such as origin/<base> (GST-797): they render as a token, so the
- * placeholder check and the slot fills never see them, and go in last, trimmed as renderRole trims them. The token carries a
+ * Render one reader's brief. Throws BriefError on a missing slot, an unreadable or empty required checklist, a section that no longer carries an anchor or placeholder, or a placeholder left unfilled.
+ * Findings, learnings, and inlined checklists may quote slot names such as origin/<base> (e.g. review/design-checklist.md): they render as nonce-held tokens, so the
+ * placeholder check, slice rewrite, and slot fills never see them, and go in last. The token carries a
  * per-render nonce, so no other slot's text (a diff, a hunk) can name it.
  */
 export function renderBrief(role: BriefRole, slots: Slots, t: SectionTexts): string {
@@ -138,13 +174,21 @@ export function renderBrief(role: BriefRole, slots: Slots, t: SectionTexts): str
   const keys = ['findings', 'learnings'].filter(k => slots[k]?.trim());
   const held: Slots = { ...slots };
   for (const k of keys) held[k] = `\u0000${nonce}:${k}\u0000`;
-  const rendered = slots.slice ? withSlice(role, renderRole(role, held, t), slots) : renderRole(role, held, t);
+  const deferred = new Map<string, string>();
+  const hold = (key: string, value: string): string => {
+    const token = `\u0000${nonce}:${key}\u0000`;
+    deferred.set(token, value);
+    return token;
+  };
+  const rendered = slots.slice ? withSlice(role, renderRole(role, held, t, hold), slots) : renderRole(role, held, t, hold);
   const keep = slots.keep ? ` Read the files kept despite a match as well: \`git diff ${slots.diff_base} -- ${slots.keep}\`.` : '';
   const excerpt = slots.excerpt_file ? ` ${need(slots, 'excerpt_files')} kept files are in review only for a changed line that reads a credential or a changed line the gate scan tagged in a data file, so no git diff command above shows them: read every such line, with context, in the file ${slots.excerpt_file} (${need(slots, 'excerpt_bytes')} bytes, sha256 ${need(slots, 'excerpt_sha256')}).` : '';
   const text = slots.disclosure && role !== 'fix-check' && role !== 'outside-voice' ? `${rendered}\n\n${slots.disclosure}${keep}${excerpt}` : rendered;
   const left = role === 'fix-check' || role === 'outside-voice' ? [] : PLACEHOLDERS.filter(p => text.includes(p));
   if (left.length) throw new BriefError(`${role}: unfilled placeholder ${left.join(', ')}`);
-  return keys.reduce((out, k) => out.split(held[k]!).join(slots[k]!.trim()), text);
+  let out = keys.reduce((acc, k) => acc.split(held[k]!).join(slots[k]!.trim()), text);
+  for (const [token, value] of deferred) out = out.split(token).join(value);
+  return out;
 }
 
 /**
@@ -163,7 +207,7 @@ function withSlice(role: BriefRole, text: string, slots: Slots): string {
   return `${out}\n\nThis review is slice ${index} of ${total}. The branch's diff is over the review ceiling, so ${total} readers review it in parts that share no file: every git diff command in this brief reads only this slice's ${need(slots, 'slice_files')} files (${need(slots, 'slice_bytes')} bytes), and the other slices' readers review the rest. Review this slice in full. Read any file in the checkout for context, but report only on changes in this slice.`;
 }
 
-function renderRole(role: BriefRole, slots: Slots, t: SectionTexts): string {
+function renderRole(role: BriefRole, slots: Slots, t: SectionTexts, hold: (key: string, value: string) => string): string {
   const diffBase = role === 'fix-check' ? '' : need(slots, 'diff_base');
   if (diffBase && !SHA.test(diffBase)) throw new BriefError(`slot diff_base must be a literal commit sha, got ${JSON.stringify(diffBase)}`);
   const fixtures = (text: string) => text.split(' <exclude>`').join(slots.policy_exclude ? ` ${slots.policy_exclude}\`` : '`')
@@ -175,29 +219,42 @@ function renderRole(role: BriefRole, slots: Slots, t: SectionTexts): string {
   switch (role) {
     case 'specialist': {
       const name = need(slots, 'name');
-      const checklist = need(slots, 'checklist');
-      if (name !== 'security') return common(t.specialist, checklist);
-      const body = fill(t.specialist, [[SPECIALIST_DIFF, 'set `DIFF_BASE=<diff-base>` first. ' + fixtures(t.fixtures) + ' Then read the diff that way']], role);
-      return `${t.framing}\n\n${common(body, checklist)}`;
+      const item = readChecklist(need(slots, 'checklist'));
+      const intro = `Read the included ${name} checklist below`;
+      const block = hold('checklists', formatChecklists([{ name, content: item.content }]));
+      if (name !== 'security') {
+        const body = fill(t.specialist, [['Read the checklist at {checklist path}', intro]], role);
+        return `${common(body, '')}\n\n${block}`;
+      }
+      const body = fill(t.specialist, [
+        ['Read the checklist at {checklist path}', intro],
+        [SPECIALIST_DIFF, 'set `DIFF_BASE=<diff-base>` first. ' + fixtures(t.fixtures) + ' Then read the diff that way'],
+      ], role);
+      return `${t.framing}\n\n${common(body, '')}\n\n${block}`;
     }
     case 'specialist-batched': {
-      const lists = need(slots, 'checklists').split(',').map(s => s.trim()).filter(Boolean);
-      const body = fill(t.specialist, [['Read the checklist at {checklist path}', `Read each checklist at ${lists.join(', ')} (tag each finding's "specialist" with the name of the checklist it came from)`]], role);
-      return common(body, '');
+      const items = readChecklists(need(slots, 'checklists'));
+      if (!items.length) throw new BriefError('missing slot checklists');
+      const names = items.map(c => c.name).join(', ');
+      const body = fill(t.specialist, [['Read the checklist at {checklist path}', `Read each included checklist below (${names}) (tag each finding's "specialist" with the name of the checklist it came from)`]], role);
+      return `${common(body, '')}\n\n${hold('checklists', formatChecklists(items))}`;
     }
     case 'red-team': {
+      const item = readChecklist(need(slots, 'checklist'));
       const body = fill(t.redTeam, [['{merged findings summary}', (slots.findings ?? '').trim() || '(none)'], ['by N specialists', `by ${need(slots, 'specialists')} specialists`],
-        ['{red-team checklist path}', need(slots, 'checklist')], ['<diff-base>', diffBase]], role);
-      return fixtures(`${t.framing}\n\n${t.fixtures}\n\n${body}`);
+        ['Read the checklist at {red-team checklist path}', `Read the included ${item.name} checklist below`], ['<diff-base>', diffBase]], role);
+      return `${fixtures(`${t.framing}\n\n${t.fixtures}\n\n${body}`)}\n\n${hold('checklists', formatChecklists([item]))}`;
     }
     case 'adversarial-native': {
       const native = fixtures(fill(t.native, [['DIFF_BASE=$(git merge-base origin/<base> HEAD)', `DIFF_BASE=${diffBase}`]], role));
-      const lists = (slots.checklists ?? '').split(',').map(s => s.trim()).filter(Boolean);
-      const merged = lists.length ? `${native}\n\nIn the same read, apply each checklist at ${lists.join(', ')} to the diff, and tag each finding's "specialist" with the name of the checklist it came from (adversarial for your own).` : native;
-      if (!slots.classes) return merged;
+      const items = slots.checklists?.trim() ? readChecklists(slots.checklists) : [];
+      const checklistsBlock = items.length ? `\n\n${hold('checklists', formatChecklists(items))}` : '';
+      const merged = items.length ? `${native}\n\nIn the same read, apply each included checklist below (${items.map(c => c.name).join(', ')}) to the diff, and tag each finding's "specialist" with the name of the checklist it came from (adversarial for your own).` : native;
+      if (!slots.classes) return `${merged}${checklistsBlock}`;
       const classes = parseClassList(slots.classes);
       if (!classes?.length) throw new BriefError(`slot classes must list money, gate, auth or secret, got ${JSON.stringify(slots.classes)}`);
-      try { return `${targetedBrief(need(slots, 'brief'), classes)}\n\n${merged}\n\nApply the targeted brief above (${need(slots, 'checklist')}: ${classes.join(', ')}) in the same read; your reply is this diff's targeted pass.`; } catch (e) { throw e instanceof BriefError ? e : new BriefError((e as Error).message); }
+      const targetName = checklistName(need(slots, 'checklist'));
+      try { return `${hold('targeted', targetedBrief(need(slots, 'brief'), classes))}\n\n${merged}\n\nApply the targeted brief above (${targetName}: ${classes.join(', ')}) in the same read; your reply is this diff's targeted pass.${checklistsBlock}`; } catch (e) { throw e instanceof BriefError ? e : new BriefError((e as Error).message); }
     }
     case 'outside-voice': {
       const outside = slots.read_only ? `${fill(t.outside, READ_ONLY_EDITS, 'read-only retry')}\n\n${READ_ONLY_RETRY}` : t.outside;
@@ -210,10 +267,11 @@ function renderRole(role: BriefRole, slots: Slots, t: SectionTexts): string {
     case 'targeted': {
       const classes = parseClassList(need(slots, 'classes'));
       if (!classes?.length) throw new BriefError(`slot classes must list money, gate, auth or secret, got ${JSON.stringify(slots.classes)}`);
+      const targetName = checklistName(need(slots, 'checklist'));
       let brief: string;
       try { brief = targetedBrief(need(slots, 'brief'), classes); } catch (e) { throw new BriefError((e as Error).message); }
-      const body = fill(t.specialist, [['Read the checklist at {checklist path}', `Read the targeted brief above (${need(slots, 'checklist')}: ${classes.join(', ')})`]], role);
-      return `${brief}\n\n${common(body, '')}`;
+      const body = fill(t.specialist, [['Read the checklist at {checklist path}', `Read the targeted brief above (${targetName}: ${classes.join(', ')})`]], role);
+      return `${hold('targeted', brief)}\n\n${common(body, '')}`;
     }
     case 'fix-check':
       return renderFixCheckPrompt({ fixList: need(slots, 'fix_list'), touchedHunks: need(slots, 'hunks'), testResults: need(slots, 'tests'), callers: slots.callers ?? '' });
@@ -251,7 +309,7 @@ export const PROCESS_RULE = 'Other runs share this machine, so never stop or sig
  * The section's render sits between workspaceStep and these, byte for byte what renderBrief returns.
  */
 export function workspaceParagraph(dir: string, readers?: ReadersPolicy, verdict = false): string {
-  return `${fetchParagraph(readers)}\n\nWorkspace: the checkout under review is ${dir}. Your shell and file tools may start in another checkout, and every command runs in a fresh shell: begin each command with \`cd ${quoted(dir)} && \`, and give every file read, search, edit or write an absolute path under ${dir}. ${PROCESS_RULE} The first line of your final reply is the \`REVIEWED_TREE: <tree hash> <path>\` line that \`${treeCommand(dir)}\` outputs (the output, not the command), even where this brief limits your output to findings; a reply without it, or from another checkout, does not count.${verdict ? ' The second line is your `REVIEW_VERDICT: blocking=<n>` line; gstack checks that count against your findings, so do not repeat it.' : ''}`;
+  return `${fetchParagraph(readers)}\n\nWorkspace: the checkout under review is ${dir}. Your shell and file tools may start in another checkout, and every command runs in a fresh shell: begin each command with \`cd ${quoted(dir)} && \`, and give every file read, search, edit or write an absolute path under ${dir}. ${PROCESS_RULE} If any required review input is missing or unreadable, output \`MISSING_REQUIRED_INPUT: <what>\` instead of \`NO FINDINGS\`; incomplete reads do not count. The first line of your final reply is the \`REVIEWED_TREE: <tree hash> <path>\` line that \`${treeCommand(dir)}\` outputs (the output, not the command), even where this brief limits your output to findings; a reply without it, or from another checkout, does not count.${verdict ? ' The second line is your `REVIEW_VERDICT: blocking=<n>` line; gstack checks that count against your findings, so do not repeat it.' : ''}`;
 }
 /** A blocking reader's brief (one of BRIEF_ROLES) takes the verdict ask; an audit reader, which cannot block, does not. */
 export const withWorkspace = (text: string, dir: string, readers?: ReadersPolicy, opts: { verdict?: boolean } = {}) => `${workspaceStep(dir, opts.verdict)}\n\n${text}\n\n${workspaceParagraph(dir, readers, opts.verdict)}`;
@@ -297,6 +355,70 @@ export function checkReviewedTree(output: string, expected: string | null): Tree
   const top = (t: string) => t.slice(t.indexOf(' ') + 1);
   return { ok, moved: !ok && !!reported && expected !== null && top(reported) === top(expected),
     expected: expected ?? 'none (the checkout was unreadable at render)', reported: reported ?? 'none' };
+}
+
+export type RequiredInputCheck = { ok: boolean; reason?: string };
+
+const INCOMPLETE_MARKER_RE = /^(?:[-*+>\s#*`]*)(?:MISSING_REQUIRED_INPUT|INCOMPLETE_REVIEW)\s*[:\-]\s*(.+)$/i;
+const NOT_REVIEWED_VERDICT_RE = /^(?:[-*+>\s#*`]*)VERDICT\s*:\s*NOT_REVIEWED\b.*$/i;
+const CODE_LOCUS_RE = /(?:[\w.-]+\/)+[\w.-]+:\d+|[\w.-]+\.\w+:\d+/;
+const VERIFICATION_LEAD_RE = /^(?:[-*+>\s#*`]*)(?:verified|confirmed|checked|tested|tests?\s+(?:prove|confirm|verify|check|cover)|ensures?|proves?)\s+that\b/i;
+const CODE_BEHAVIOR_RE = /\b(?:if\s+(?:a|an|any|the)\b|when\s+(?:a|an|any)\b|whenever\b|whether\b|fails?\s+closed\b|rejects?\b|refuses?\b|throws?\b|guards?\s+against\b|prevents?\b|before\s+this\s+fix\b|in\s+the\s+old\s+code\b|previously\b)/i;
+const FIRST_PERSON_UNREAD_RE = /\bI\s+(?:could\s+not|couldn't|cannot|can't|did\s+not|didn't|was\s+unable\s+to|failed\s+to|skipped|omitted)\b/i;
+const CHECKLIST_OR_INPUT = '(?:(?:the|an?|any|this|that|its|our)\\s+)?(?:(?:external|required|specialist|red[- ]team|cross[- ]cutting|targeted|review|batched|included|installed|testing|security|maintainability|performance|data[- ]migration|api[- ]contract|design|simplification|state[- ]machines)\\s+){0,3}(?:checklists?(?:\\s+files?)?|targeted\\s+briefs?|required\\s+(?:review\\s+)?inputs?)';
+const DIFF_INPUT = '(?:(?:the|an?|any|this|that|its|our)\\s+)?(?:supplied\\s+)?(?:branch\\s+)?diff(?:\\s+file)?';
+const PASSIVE_UNREAD_SUFFIX = '(?:\\s+(?:at|in|from|under)\\s+\\S+)?\\s+(?:(?:was|were|is|are|remained|stays?)\\s+(?:outside\\s+(?:the\\s+)?(?:(?:permitted|allowed|review|workspace|project)\\s+)?(?:checkout|workspace|boundary|repo(?:sitory)?)(?:\\s+and\\s+(?:was|were|could)\\s+not\\s+(?:be\\s+)?(?:read|opened|accessed|loaded))?|not\\s+(?:read|opened|loaded|provided|included|accessible|available|found)|unreadable|missing|unavailable|inaccessible|skipped|omitted)|(?:could\\s+not|couldn\'t|cannot|can\'t)\\s+be\\s+(?:read|opened|loaded|accessed|found|applied|inspected))\\b';
+const ACTIVE_UNREAD_PREFIX = '\\b(?:(?:could\\s+not|couldn\'t|unable\\s+to|cannot|can\'t|failed\\s+to|did\\s+not|didn\'t|skipped|omitted)\\s+(?:be\\s+)?(?:read|open|load|access|inspect|apply|follow|find|review|use|have\\s+access\\s+to)|without\\s+(?:reading|accessing|opening|loading|applying|having\\s+access\\s+to))\\s+';
+const CHECKLIST_PASSIVE_UNREAD_RE = new RegExp(`\\b${CHECKLIST_OR_INPUT}${PASSIVE_UNREAD_SUFFIX}`, 'i');
+const CHECKLIST_ACTIVE_UNREAD_RE = new RegExp(`${ACTIVE_UNREAD_PREFIX}${CHECKLIST_OR_INPUT}\\b`, 'i');
+const CHECKLIST_SKIPPED_RE = /\b(?:skipped|omitted)\s+(?:the\s+)?(?:(?:external|required|specialist|red[- ]team|cross[- ]cutting|targeted|review|testing|security|maintainability|performance|data[- ]migration|api[- ]contract|design|simplification|state[- ]machines)\s+){1,2}(?:checklists?(?:\s+files?)?|targeted\s+briefs?|required\s+(?:review\s+)?inputs?)\b/i;
+const CHECKLIST_STATUS_UNREAD_RE = /^(?:[-*+>\s#*`]*)(?:(?:note|warning|caveat|coverage|limitation|status)\s*:\s*)?(?:(?:missing|unreadable|unavailable|unread|skipped)\s+(?:external\s+|required\s+|specialist\s+|red[- ]team\s+|cross[- ]cutting\s+)?(?:checklists?(?:\s+files?)?|targeted\s+briefs?|required\s+(?:review\s+)?inputs?)|(?:external\s+|required\s+|specialist\s+|red[- ]team\s+|cross[- ]cutting\s+)?(?:checklists?(?:\s+files?)?|targeted\s+briefs?|required\s+(?:review\s+)?inputs?)\s+(?:missing|unreadable|unavailable|unread|not\s+read|not\s+provided|not\s+found|skipped|omitted))(?:\s*[:—–(.-]|$)/i;
+const DIFF_PASSIVE_UNREAD_RE = new RegExp(`\\b${DIFF_INPUT}${PASSIVE_UNREAD_SUFFIX}`, 'i');
+const DIFF_ACTIVE_UNREAD_RE = new RegExp(`${ACTIVE_UNREAD_PREFIX}${DIFF_INPUT}\\b`, 'i');
+const SUMMARY_OR_EXCLUDED_RE = /\b(?:test|tests|fixture|fixtures|spec|summary\s+mode|excluded|forbid_paths|policy)\b/i;
+
+function stripQuotedText(line: string): string {
+  return line
+    .replace(/"[^"\n]*"/g, '""')
+    .replace(/\u201c[^\u201d\n]*\u201d/g, '""')
+    .replace(/`([^`\n]+)`/g, (_, inner: string) => (inner.trim().split(/\s+/).length <= 2 ? '<ref>' : '""'));
+}
+
+/**
+ * Whether a reader's reply fulfilled its required review inputs: rejects explicit incomplete markers
+ * (MISSING_REQUIRED_INPUT, INCOMPLETE_REVIEW, VERDICT: NOT_REVIEWED) and prose admissions that a
+ * required checklist, targeted brief, or branch diff was outside the permitted checkout, missing,
+ * unreadable, skipped, or not read. Normal test/fixture summary mode, policy exclusions, JSON findings,
+ * code blocks, and quoted descriptions of PR code stay accepted.
+ */
+export function checkRequiredInput(output: string): RequiredInputCheck {
+  let inFence = false;
+  for (const rawLine of output.replace(/\r\n/g, '\n').split('\n')) {
+    const t = rawLine.trim();
+    if (/^`{3,}|^~{3,}/.test(t)) { inFence = !inFence; continue; }
+    if (inFence || !t) continue;
+    const marker = INCOMPLETE_MARKER_RE.exec(t);
+    if (marker) return { ok: false, reason: marker[1]!.replace(/[*`]+$/g, '').trim().slice(0, 200) || 'missing required review input' };
+    if (NOT_REVIEWED_VERDICT_RE.test(t)) return { ok: false, reason: 'reader reported VERDICT: NOT_REVIEWED' };
+    if (t.startsWith('{')) {
+      try { const o = JSON.parse(t); if (o && typeof o === 'object') continue; } catch { /* not JSON */ }
+    }
+    if (VERIFICATION_LEAD_RE.test(t)) continue;
+    const cleanLine = stripQuotedText(t);
+    const hasLocus = CODE_LOCUS_RE.test(t);
+    for (const sentence of cleanLine.split(/(?<=[.!?])\s+|\s*;\s+/)) {
+      const s = sentence.trim();
+      if (!s || CODE_BEHAVIOR_RE.test(s)) continue;
+      if (hasLocus && !FIRST_PERSON_UNREAD_RE.test(s)) continue;
+      if (CHECKLIST_PASSIVE_UNREAD_RE.test(s) || CHECKLIST_ACTIVE_UNREAD_RE.test(s) || CHECKLIST_SKIPPED_RE.test(s) || CHECKLIST_STATUS_UNREAD_RE.test(s)) {
+        return { ok: false, reason: t.slice(0, 200) };
+      }
+      if (!SUMMARY_OR_EXCLUDED_RE.test(s) && (DIFF_PASSIVE_UNREAD_RE.test(s) || DIFF_ACTIVE_UNREAD_RE.test(s))) {
+        return { ok: false, reason: t.slice(0, 200) };
+      }
+    }
+  }
+  return { ok: true };
 }
 
 /** The file a rendered brief is written to under the run's briefs directory. */
