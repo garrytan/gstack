@@ -715,6 +715,25 @@ printf '12\n'
     expect(ghArgsSeen).not.toContain('--repo');
     expect(ghArgsSeen).not.toContain('github.com-work');
 
+    // Bare SSH alias without 'github' in alias name (git@work:me/app.git) resolves via gh repo view probe and finds ready PR
+    const fBare = fx();
+    readyPrompted(fBare);
+    fBare.setOriginUrl('git@work:me/app.git');
+    fs.writeFileSync(
+      path.join(fBare.stubDir, 'gh'),
+      `#!/usr/bin/env bash
+if [[ "$1 $2" == "repo view" ]]; then
+  printf 'https://github.com/me/app\n'
+else
+  printf '18\n'
+fi
+`,
+      { mode: 0o755 },
+    );
+    const bareRes = fBare.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '1']);
+    expect(bareRes.status).toBe(3);
+    expect(bareRes.stdout).toContain('STOP: 1 open gate finding(s) and ready PR #18');
+
     // Fail closed on glab failure, invalid JSON, non-array JSON, invalid/null state, missing iid, non-boolean draft, and full 100-item page
     const fullDraftPage = Array.from({ length: 100 }, (_, i) => ({ iid: i + 1, draft: true, source_branch: 'feat', state: 'opened' }));
     for (const [label, cfg] of [

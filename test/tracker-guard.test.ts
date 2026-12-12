@@ -435,6 +435,32 @@ fi
       expect(rightPortRes.status, rightPortRes.stderr).toBe(0);
       expect(rightPortRes.stdout).toContain('TITLE: Port + SCM OK');
 
+      // Bare SSH-config alias without 'github'/'gitlab' in alias name (e.g. git@work:team/app.git) resolves via gh probe when repoPath matches
+      expect(git(['remote', 'set-url', 'origin', 'git@work:team/app.git']).status).toBe(0);
+      const bareAliasBin = path.join(tmp, 'bare-alias-bin');
+      fs.mkdirSync(bareAliasBin, { recursive: true });
+      fs.writeFileSync(
+        path.join(bareAliasBin, 'gh'),
+        `#!/usr/bin/env bash
+if [[ "$1 $2" == "repo view" ]]; then
+  printf 'https://github.com/team/app\n'
+elif [[ "$1 $2" == "pr view" ]]; then
+  printf 'Bare SSH alias PR body\n'
+else
+  exit 1
+fi
+`,
+        { mode: 0o755 },
+      );
+      const bareAliasRes = spawnSync(GUARD, ['pr-body'], {
+        cwd: repoDir,
+        encoding: 'utf-8',
+        timeout: 30000,
+        env: { ...process.env, PATH: `${bareAliasBin}:${process.env.PATH ?? ''}`, GH_HOST: '', GITLAB_HOST: '' },
+      });
+      expect(bareAliasRes.status, bareAliasRes.stderr).toBe(0);
+      expect(bareAliasRes.stdout).toContain('Bare SSH alias PR body');
+
       // GitLab repo whose path mentions "github" stays GitLab with 0 gh calls
       expect(git(['remote', 'set-url', 'origin', 'https://gitlab.com/acme/github-mirror.git']).status).toBe(0);
       const mirrorShim = createGlabShim(path.join(tmp, 'mirror-bin'), {

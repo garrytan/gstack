@@ -84,7 +84,7 @@ export function parseRemoteUrl(raw: string): ParsedRemote {
   if (scp) {
     const host = scp[1]!.toLowerCase();
     const rawPath = scp[2]!;
-    if (host.length < 2 || rawPath.includes('\\')) return { hosted: false };
+    if (host.length < 2 || host.startsWith('-') || rawPath.includes('\\')) return { hosted: false };
     const repoPath = cleanRepoPath(rawPath);
     if (!repoPath) return { hosted: false };
     return { hosted: true, hostname: host, repoPath, isSsh: true };
@@ -142,12 +142,31 @@ function runQuiet(cmd: string, args: string[], cwd: string, stripRepoEnv = false
   return { ok: r.status === 0, out: (r.stdout ?? '').trim() };
 }
 
-function matchesOrigin(probed: ParsedRemote | undefined, probedPath: string | undefined, origin: ParsedRemote): boolean {
+function resolveSshAlias(hostname: string, cwd: string): string | undefined {
+  if (!hostname || hostname.startsWith('-')) return undefined;
+  const r = runQuiet('ssh', ['-G', '--', hostname], cwd);
+  if (!r.ok || !r.out) return undefined;
+  const m = r.out.match(/^hostname\s+(\S+)/im);
+  const resolved = m?.[1]?.trim().toLowerCase();
+  return resolved && resolved !== hostname.toLowerCase() ? resolved : undefined;
+}
+
+function matchesOrigin(
+  probed: ParsedRemote | undefined,
+  probedPath: string | undefined,
+  origin: ParsedRemote,
+  sshAliasHost?: string,
+): boolean {
   if (!probed?.hosted || !probed.hostname || !origin.hostname) return false;
-  if (probed.hostname.toLowerCase() !== origin.hostname.toLowerCase()) return false;
-  if (origin.httpTarget && probed.httpTarget && (probed.port ?? '') !== (origin.port ?? '')) return false;
   if (!probedPath) return false;
   if (origin.repoPath && probedPath.toLowerCase() !== origin.repoPath.toLowerCase()) return false;
+  const probedHost = probed.hostname.toLowerCase();
+  const originHost = origin.hostname.toLowerCase();
+  const hostMatches = probedHost === originHost
+    || (Boolean(origin.isSsh) && Boolean(sshAliasHost) && probedHost === sshAliasHost!.toLowerCase())
+    || (Boolean(origin.isSsh) && !originHost.includes('.'));
+  if (!hostMatches) return false;
+  if (origin.httpTarget && probed.httpTarget && (probed.port ?? '') !== (origin.port ?? '')) return false;
   return true;
 }
 
@@ -174,20 +193,31 @@ export function detectGitHost(cwd: string, explicitHost?: string): DetectedGitHo
     if (hasGh && !hasGl) return { host: 'github', ...base };
     if (hasGl && !hasGh) return { host: 'gitlab', ...base };
 
+    const sshAliasHost = parsed.isSsh ? resolveSshAlias(hostname, cwd) : undefined;
+    if (sshAliasHost) {
+      const aliasGh = sshAliasHost.includes('github');
+      const aliasGl = sshAliasHost.includes('gitlab');
+      if (aliasGh && !aliasGl) return { host: 'github', ...base, hostname: sshAliasHost };
+      if (aliasGl && !aliasGh) return { host: 'gitlab', ...base, hostname: sshAliasHost };
+    }
+
+    const candidateHosts = new Set([hostname, ...(sshAliasHost ? [sshAliasHost] : [])]);
     const ghEnvHost = normalizeHostEnv(process.env.GH_HOST);
     const glabEnvHost = normalizeHostEnv(process.env.GITLAB_HOST);
-    if (glabEnvHost && glabEnvHost === hostname && ghEnvHost !== hostname) {
-      return { host: 'gitlab', ...base };
+    const matchesGlabEnv = Boolean(glabEnvHost && candidateHosts.has(glabEnvHost));
+    const matchesGhEnv = Boolean(ghEnvHost && candidateHosts.has(ghEnvHost));
+    if (matchesGlabEnv && !matchesGhEnv) {
+      return { host: 'gitlab', ...base, hostname: glabEnvHost };
     }
-    if (ghEnvHost && ghEnvHost === hostname && glabEnvHost !== hostname) {
-      return { host: 'github', ...base };
+    if (matchesGhEnv && !matchesGlabEnv) {
+      return { host: 'github', ...base, hostname: ghEnvHost };
     }
 
     const ghTarget = parsed.httpTarget && !parsed.port && parsed.repoPath ? `${hostname}/${parsed.repoPath}` : undefined;
     const ghProbe = runQuiet('gh', ['repo', 'view', ...(ghTarget ? [ghTarget] : []), '--json', 'url', '--jq', '.url'], cwd, true);
     if (ghProbe.ok && ghProbe.out) {
       const probed = parseRemoteUrl(ghProbe.out);
-      if (matchesOrigin(probed, probed.repoPath, parsed)) {
+      if (matchesOrigin(probed, probed.repoPath, parsed, sshAliasHost)) {
         return { host: 'github', ...base, hostname: probed.hostname, repoPath: probed.repoPath };
       }
     }
@@ -199,7 +229,7 @@ export function detectGitHost(cwd: string, explicitHost?: string): DetectedGitHo
         const webUrl = typeof j.web_url === 'string' ? j.web_url : '';
         const probed = webUrl ? parseRemoteUrl(webUrl) : undefined;
         const pwn = typeof j.path_with_namespace === 'string' && j.path_with_namespace ? j.path_with_namespace : undefined;
-        if (matchesOrigin(probed, pwn ?? probed?.repoPath, parsed)) {
+        if (matchesOrigin(probed, pwn ?? probed?.repoPath, parsed, sshAliasHost)) {
           return { host: 'gitlab', ...base, hostname: probed?.hostname, repoPath: pwn ?? probed?.repoPath };
         }
       } catch {
