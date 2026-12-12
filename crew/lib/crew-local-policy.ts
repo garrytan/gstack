@@ -439,6 +439,7 @@ export function buildLaunchSpec(opts: LaunchBuildOptions): LaunchSpec {
   ];
   args.push(...codexCatalogOverrideArgs({
     model: model ?? undefined,
+    fallbackConfigModel: true,
     args,
     env,
     codexBin: cmd.command,

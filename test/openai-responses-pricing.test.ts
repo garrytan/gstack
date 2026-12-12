@@ -81,6 +81,16 @@ describe('gpt-6.3-astra OpenAI Responses cache_write_tokens pricing ($10/MTok)',
     expect(parsed.tokens).toEqual({ input: 82, cached: 971_729, cacheWrite: 48_108, output: 5_663 });
     expect(new GptAdapter().estimateCost(parsed.tokens, 'gpt-6.3-astra')).toBe(1.096948);
 
+    // Omitted input_tokens agrees with openaiResponsesUsageCostUsd instead of zeroing cached/cacheWrite.
+    const omittedInputLine = JSON.stringify({
+      type: 'turn.completed',
+      model: 'gpt-6.3-astra',
+      usage: { input_tokens_details: { cached_tokens: 500_000, cache_write_tokens: 1_000_000 }, output_tokens: 0 },
+    });
+    const omittedParsed = resultFromCodexStream(omittedInputLine, { model: 'gpt-6.3-astra' });
+    expect(omittedParsed.tokens).toEqual({ input: 0, cached: 500_000, cacheWrite: 1_000_000, output: 0 });
+    expect(new GptAdapter().estimateCost(omittedParsed.tokens, 'gpt-6.3-astra')).toBe(10.2);
+
     const tracker = new SpendTracker('codex', 'gpt-6.3-astra');
     tracker.ingestLine(turnLine);
     expect(tracker.totalUsd()).toBe(1.096948);

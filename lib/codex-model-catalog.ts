@@ -25,11 +25,10 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { newestModel } from './model-families';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
 
-export const SYNTHESIZED_CATALOG_TARGET_MODEL = newestModel('astra');
+export const SYNTHESIZED_CATALOG_TARGET_MODEL = 'gpt-6.3-astra';
 export const SYNTHESIZED_CATALOG_TEMPLATE_MODEL = 'gpt-6.2-astra';
 export const SYNTHESIZED_CATALOG_DISPLAY_NAME = 'GPT-6.3-Astra';
 export const SYNTHESIZED_CATALOG_CONTEXT_WINDOW = 272_000;
@@ -41,6 +40,7 @@ const PROBE_MAX_BUFFER = 16 * 1024 * 1024;
 
 export interface CodexCatalogOverrideOptions {
   model: string | undefined;
+  fallbackConfigModel?: boolean;
   args?: readonly string[];
   env?: NodeJS.ProcessEnv;
   codexBin?: string;
@@ -104,8 +104,7 @@ export function hasIgnoreUserConfigArg(args?: readonly string[]): boolean {
   return false;
 }
 
-/** True when the active `config.toml` defines a non-empty top-level `model_catalog_json`. */
-export function configTomlHasModelCatalog(env: NodeJS.ProcessEnv = process.env): boolean {
+function readCodexConfigToml(env: NodeJS.ProcessEnv = process.env): Record<string, unknown> | null {
   const codexHome = env.CODEX_HOME?.trim()
     || (env.HOME?.trim() ? path.join(env.HOME.trim(), '.codex') : path.join(os.homedir(), '.codex'));
   const configPath = path.join(codexHome, 'config.toml');
@@ -113,18 +112,44 @@ export function configTomlHasModelCatalog(env: NodeJS.ProcessEnv = process.env):
   try {
     raw = fs.readFileSync(configPath, 'utf8');
   } catch {
-    return false;
+    return null;
   }
-  for (const rawLine of raw.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith('#')) continue;
-    if (line.startsWith('[')) break; // top-level keys end at the first TOML table header
-    const m = /^model_catalog_json\s*=\s*(.+)$/.exec(line);
-    if (!m) continue;
-    const val = m[1]!.replace(/\s+#.*$/, '').trim();
-    if (val && val !== '""' && val !== "''") return true;
+  try {
+    const parsed = Bun.TOML.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    const out: Record<string, unknown> = {};
+    for (const rawLine of raw.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      if (line.startsWith('[')) break;
+      const m = /^(?:(model_catalog_json|model)|"(model_catalog_json|model)"|'(model_catalog_json|model)')\s*=\s*(.+)$/.exec(line);
+      if (m) {
+        const key = (m[1] ?? m[2] ?? m[3])!;
+        const val = m[4]!.replace(/\s+#.*$/, '').trim().replace(/^["'](.*)["']$/, '$1');
+        if (val) out[key] = val;
+      }
+    }
+    if (Object.keys(out).length > 0) return out;
   }
-  return false;
+  return null;
+}
+
+/** True when the active `config.toml` defines a non-empty top-level `model_catalog_json`. */
+export function configTomlHasModelCatalog(env: NodeJS.ProcessEnv = process.env): boolean {
+  const parsed = readCodexConfigToml(env);
+  if (!parsed) return false;
+  const val = parsed.model_catalog_json;
+  return typeof val === 'string' && val.trim().length > 0;
+}
+
+/** Top-level `model` string configured in `config.toml`, if any. */
+export function configTomlModel(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const parsed = readCodexConfigToml(env);
+  if (!parsed) return undefined;
+  return typeof parsed.model === 'string' && parsed.model.trim() ? parsed.model.trim() : undefined;
 }
 
 /**
@@ -175,43 +200,50 @@ function resolveCodexBinary(codexBin: string | undefined, env: NodeJS.ProcessEnv
   return Bun.which(candidate, { PATH });
 }
 
-function binaryFingerprint(resolvedBin: string, argsPrefix: readonly string[]): string | null {
-  let realPath = resolvedBin;
+function fileIdentityParts(filePath: string): string[] | null {
+  let realPath = filePath;
   try {
-    realPath = fs.realpathSync(resolvedBin);
+    realPath = fs.realpathSync(filePath);
   } catch {
-    // Keep resolved path if symlink dereference fails.
+    // Keep original path if symlink dereference fails.
   }
   let stat: fs.Stats;
   try {
     stat = fs.statSync(realPath);
+    if (!stat.isFile()) return null;
   } catch {
     return null;
   }
-  const parts = [
-    String(CACHE_SCHEMA_VERSION),
-    realPath,
-    String(stat.size),
-    String(Math.trunc(stat.mtimeMs)),
-    String(stat.ino ?? 0),
-    argsPrefix.join('\0'),
-  ];
-  // Hash small scripts (npm JS shims and test stubs) so same-millisecond overwrites invalidate immediately.
+  const parts = [realPath, String(stat.size), String(Math.trunc(stat.mtimeMs)), String(stat.ino ?? 0)];
   if (stat.size <= SMALL_BINARY_HASH_LIMIT) {
     try {
-      const hash = crypto.createHash('sha256').update(fs.readFileSync(realPath)).digest('hex');
-      parts.push(hash);
+      parts.push(crypto.createHash('sha256').update(fs.readFileSync(realPath)).digest('hex'));
     } catch {
       // Ignore read errors on execute-only binaries.
     }
   }
-  // Include sibling @openai/codex package.json version when invoked via npm JS wrapper.
   try {
     const pkgPath = path.join(path.dirname(realPath), '..', 'package.json');
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { name?: unknown; version?: unknown };
     if (typeof pkg.version === 'string') parts.push(`${String(pkg.name ?? '')}@${pkg.version}`);
   } catch {
     // Not inside a package layout.
+  }
+  return parts;
+}
+
+function binaryFingerprint(resolvedBin: string, argsPrefix: readonly string[]): string | null {
+  const binParts = fileIdentityParts(resolvedBin);
+  if (!binParts) return null;
+  const parts = [
+    String(CACHE_SCHEMA_VERSION),
+    SYNTHESIZED_CATALOG_TARGET_MODEL,
+    ...binParts,
+    argsPrefix.join('\0'),
+  ];
+  for (const arg of argsPrefix) {
+    const argParts = fileIdentityParts(arg);
+    if (argParts) parts.push('argfile:', ...argParts);
   }
   return crypto.createHash('sha256').update(parts.join('\n')).digest('hex').slice(0, 16);
 }
@@ -253,10 +285,9 @@ function probeNativeModels(
   resolvedBin: string,
   argsPrefix: readonly string[],
   env: NodeJS.ProcessEnv,
-  catalogDir: string,
 ): unknown | null {
-  fs.mkdirSync(catalogDir, { recursive: true });
-  const probeHome = fs.mkdtempSync(path.join(catalogDir, '.probe-home-'));
+  // Keep transient probe homes in os.tmpdir() so failed/unsupported probes never touch ~/.gstack.
+  const probeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-codex-probe-'));
   try {
     const probeEnv: NodeJS.ProcessEnv = { ...env, CODEX_HOME: probeHome };
     const useShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(resolvedBin);
@@ -290,13 +321,16 @@ function probeNativeModels(
  */
 export function resolveCodexCatalogOverride(opts: CodexCatalogOverrideOptions): CodexCatalogOverrideResult {
   const env = opts.env ?? process.env;
-  if (normalizeCodexModelSlug(opts.model) !== SYNTHESIZED_CATALOG_TARGET_MODEL) {
+  const ignoreUserConfig = hasIgnoreUserConfigArg(opts.args);
+  const effectiveModel = opts.model
+    ?? (opts.fallbackConfigModel && !ignoreUserConfig ? configTomlModel(env) : undefined);
+  if (normalizeCodexModelSlug(effectiveModel) !== SYNTHESIZED_CATALOG_TARGET_MODEL) {
     return { status: 'skip', reason: 'different_model' };
   }
   if (hasExplicitCatalogArg(opts.args)) {
     return { status: 'skip', reason: 'explicit_arg' };
   }
-  if (!hasIgnoreUserConfigArg(opts.args) && configTomlHasModelCatalog(env)) {
+  if (!ignoreUserConfig && configTomlHasModelCatalog(env)) {
     return { status: 'skip', reason: 'config_toml' };
   }
 
@@ -329,7 +363,7 @@ export function resolveCodexCatalogOverride(opts: CodexCatalogOverrideOptions): 
 
   let parsed: unknown | null;
   try {
-    parsed = probeNativeModels(resolvedBin, argsPrefix, env, catalogDir);
+    parsed = probeNativeModels(resolvedBin, argsPrefix, env);
   } catch {
     return { status: 'unavailable', reason: 'probe_failed' };
   }

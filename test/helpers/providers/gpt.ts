@@ -4,7 +4,7 @@ import {
   type RunResult,
   type AvailabilityCheck,
 } from './types';
-import { estimateCostUsd } from '../pricing';
+import { estimateCostUsd, splitOpenAIResponsesUsage } from '../pricing';
 import { execFileSync, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -100,12 +100,8 @@ export function resultFromCodexStream(raw:string,opts:{model?:string;durationMs?
         if(obj.item.type==='agent_message'&&typeof obj.item.text==='string')output+=(output?'\n':'')+obj.item.text;
         else if(obj.item.type==='command_execution')toolCalls++;
       }else if(obj.type==='turn.completed'){
-        const usage=obj.usage??{};
-        const turnTotal=usage.input_tokens??0;
-        const turnCached=Math.min(usage.cached_input_tokens??usage.input_tokens_details?.cached_tokens??0,turnTotal);
-        const turnRem=Math.max(0,turnTotal-turnCached);
-        const turnWrite=Math.min(usage.cache_write_input_tokens??usage.cache_write_tokens??usage.input_tokens_details?.cache_write_tokens??0,turnRem);
-        input+=Math.max(0,turnRem-turnWrite);cached+=turnCached;cacheWrite+=turnWrite;out+=usage.output_tokens??0;
+        const turn=splitOpenAIResponsesUsage(obj.usage??{});
+        input+=turn.input;cached+=turn.cached;cacheWrite+=turn.cacheWrite;out+=turn.output;
         if(typeof obj.model==='string'&&obj.model)modelUsed=obj.model;
       }
     }catch{/* Codex can mix diagnostic text into the JSONL stream. */}

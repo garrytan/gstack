@@ -54,7 +54,12 @@ export function codexHostModel(explicit: string | undefined, env: NodeJS.Process
 }
 
 /** `codex exec` arguments for one session; the prompt is the last argument. */
-export function codexHostExecArgs(model: string, prompt: string, env: NodeJS.ProcessEnv = process.env): string[] {
+export function codexHostExecArgs(
+  model: string,
+  prompt: string,
+  env: NodeJS.ProcessEnv = process.env,
+  catalogEnv: NodeJS.ProcessEnv = env,
+): string[] {
   const sandbox = env.GSTACK_CODEX_SANDBOX || 'danger-full-access';
   if (!(CODEX_SANDBOXES as readonly string[]).includes(sandbox)) {
     throw new Error(`GSTACK_CODEX_SANDBOX must be one of ${CODEX_SANDBOXES.join(', ')}; got "${sandbox}"`);
@@ -64,7 +69,7 @@ export function codexHostExecArgs(model: string, prompt: string, env: NodeJS.Pro
   const args = ['exec', '--json', '-s', sandbox, '--skip-git-repo-check', '--model', model,
     ...(sandbox === 'workspace-write' ? ['-c', 'sandbox_workspace_write.network_access=true'] : []),
     ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : [])];
-  args.push(...codexCatalogOverrideArgs({ model, args, env }));
+  args.push(...codexCatalogOverrideArgs({ model, args, env: catalogEnv }));
   args.push(prompt);
   return args;
 }
@@ -284,12 +289,13 @@ export async function runCodexHostSkillTest(options: RunSkillTestOptions): Promi
   let started = true;
   const lifecycle = options.nativeLifecycle;
   try {
-    result = await execCodex(codexHostExecArgs(model, prompt), {
+    const childEnv = hermeticChildEnv(
+      { GSTACK_HEADLESS: '1', ...options.env, CODEX_HOME: path.join(root, 'home', '.codex'), TMPDIR: options.env?.TMPDIR ?? path.join(root, 'tmp') },
+      { extraAllow: ['OPENAI_API_KEY', 'CODEX_*'] },
+    );
+    result = await execCodex(codexHostExecArgs(model, prompt, process.env, childEnv), {
       cwd: workingDirectory, startTime, deadline, signal, onLine, ...(lifecycle ? { onSpawn: (pid: number) => lifecycle.onSpawn(pid) } : {}),
-      env: hermeticChildEnv(
-        { GSTACK_HEADLESS: '1', ...options.env, CODEX_HOME: path.join(root, 'home', '.codex'), TMPDIR: options.env?.TMPDIR ?? path.join(root, 'tmp') },
-        { extraAllow: ['OPENAI_API_KEY', 'CODEX_*'] },
-      ),
+      env: childEnv,
     });
   } catch (error) {
     if (!(error instanceof CodexHarnessError) || !error.result) throw error;

@@ -256,17 +256,52 @@ describe('resolveCodexCatalogOverride (guards, caching, binary upgrade invalidat
     const ignored = resolveCodexCatalogOverride({ model: 'gpt-6.3-astra', args: ['exec', '--ignore-user-config'], env: fToml.env });
     expect(ignored.status).toBe('synthesized');
 
+    // Quoted top-level TOML keys (valid TOML syntax) must also auto-skip.
+    const fQuotedDouble = makeFixture(CATALOG_MISSING_63, '"model_catalog_json" = "/user/quoted.json"\n');
+    expect(configTomlHasModelCatalog(fQuotedDouble.env)).toBe(true);
+    expect(resolveCodexCatalogOverride({ model: 'gpt-6.3-astra', env: fQuotedDouble.env }))
+      .toEqual({ status: 'skip', reason: 'config_toml' });
+    const fQuotedSingle = makeFixture(CATALOG_MISSING_63, "'model_catalog_json' = '/user/single.json'\n");
+    expect(configTomlHasModelCatalog(fQuotedSingle.env)).toBe(true);
+    expect(resolveCodexCatalogOverride({ model: 'gpt-6.3-astra', env: fQuotedSingle.env }))
+      .toEqual({ status: 'skip', reason: 'config_toml' });
+
     // Commented or table-scoped entries must not disable top-level override.
     const fScoped = makeFixture(CATALOG_MISSING_63, '# model_catalog_json = "/x.json"\n[profiles.custom]\nmodel_catalog_json = "/y.json"\n');
     expect(configTomlHasModelCatalog(fScoped.env)).toBe(false);
     expect(resolveCodexCatalogOverride({ model: 'gpt-6.3-astra', env: fScoped.env }).status).toBe('synthesized');
   });
 
-  test('fails open cleanly when codex debug models fails or binary is absent', () => {
+  test('wrapper codexArgsPrefix script upgrades invalidate the cache fingerprint', () => {
+    const f = makeFixture(CATALOG_MISSING_63);
+    const scriptPath = path.join(f.dir, 'codex-wrapper.ts');
+    fs.writeFileSync(scriptPath, [
+      'if (process.argv[2] === "debug" && process.argv[3] === "models") {',
+      `  console.log(${JSON.stringify(JSON.stringify(CATALOG_MISSING_63))});`,
+      '  process.exit(0);',
+      '}',
+    ].join('\n'));
+    const first = resolveCodexCatalogOverride({ model: 'gpt-6.3-astra', env: f.env, codexBin: process.execPath, codexArgsPrefix: [scriptPath] });
+    expect(first.status).toBe('synthesized');
+    // Replace the wrapped script with one advertising native gpt-6.3-astra at the same path.
+    fs.writeFileSync(scriptPath, [
+      'if (process.argv[2] === "debug" && process.argv[3] === "models") {',
+      `  console.log(${JSON.stringify(JSON.stringify(CATALOG_NATIVE_63))});`,
+      '  process.exit(0);',
+      '}',
+    ].join('\n'));
+    const second = resolveCodexCatalogOverride({ model: 'gpt-6.3-astra', env: f.env, codexBin: process.execPath, codexArgsPrefix: [scriptPath] });
+    expect(second).toEqual({ status: 'skip', reason: 'native' });
+  });
+
+  test('fails open cleanly without creating codex-catalogs directory when codex debug models fails or binary is absent', () => {
     const fBroken = makeFixture('fail');
+    const catalogDir = path.join(fBroken.stateDir, 'codex-catalogs');
     expect(codexCatalogOverrideArgs({ model: 'gpt-6.3-astra', env: fBroken.env })).toEqual([]);
+    expect(fs.existsSync(catalogDir)).toBe(false);
     const emptyEnv: NodeJS.ProcessEnv = { PATH: '', HOME: fBroken.dir, GSTACK_STATE_ROOT: fBroken.stateDir };
     expect(resolveCodexCatalogOverride({ model: 'gpt-6.3-astra', env: emptyEnv })).toEqual({ status: 'unavailable', reason: 'codex_not_found' });
+    expect(fs.existsSync(catalogDir)).toBe(false);
   });
 });
 
@@ -283,6 +318,12 @@ describe('Codex launcher integration (argv + Code Mode catalog contract + native
     const argsNative = codexHostExecArgs('gpt-6.3-astra', 'review this', fNative.env);
     expect(extractCatalogPathFromArgs(argsNative)).toBeNull();
     expect(argsNative[argsNative.length - 1]).toBe('review this');
+
+    // When operator env sets config.toml model_catalog_json but isolated child env does not,
+    // catalogEnv (child env) governs synthesis.
+    const fOperatorToml = makeFixture(CATALOG_MISSING_63, 'model_catalog_json = "/operator/catalog.json"\n');
+    const argsChild = codexHostExecArgs('gpt-6.3-astra', 'review this', fOperatorToml.env, fMissing.env);
+    expect(extractCatalogPathFromArgs(argsChild)).toBe(catPath);
   });
 
   test('GptAdapter codexExecArgs injects override when missing native and auto-skips when native or explicit', () => {
@@ -317,6 +358,22 @@ describe('Codex launcher integration (argv + Code Mode catalog contract + native
     expect(catPath).not.toBeNull();
     assertCodeModeCatalogContract(catPath!);
     expect(specMissing.args.some((a) => a.includes('model_reasoning_effort'))).toBe(false);
+
+    // Omitting --model still injects override when CODEX_HOME/config.toml selects gpt-6.3-astra.
+    const fConfigModel = makeFixture(CATALOG_MISSING_63, 'model = "gpt-6.3-astra"\n');
+    const specConfigModel = buildLaunchSpec({
+      harness: 'codex',
+      laneId: 'lane-cfg',
+      worktree: fConfigModel.dir,
+      branch: 'feat/test',
+      planned: ['lib/a.ts'],
+      prompt: 'do work',
+      spendCapUsd: 10,
+      env: fConfigModel.env,
+    });
+    const cfgCatPath = extractCatalogPathFromArgs(specConfigModel.args);
+    expect(cfgCatPath).not.toBeNull();
+    assertCodeModeCatalogContract(cfgCatPath!);
 
     const fNative = makeFixture(CATALOG_NATIVE_63);
     const specNative = buildLaunchSpec({
@@ -409,10 +466,12 @@ describe('Codex launcher integration (argv + Code Mode catalog contract + native
       const savedExecLog = process.env.FAKE_EXEC_LOG;
       const savedDebugLog = process.env.FAKE_DEBUG_LOG;
       const savedCodexHome = process.env.CODEX_HOME;
+      const savedStateRoot = process.env.GSTACK_STATE_ROOT;
       process.env.PATH = f.env.PATH;
       process.env.FAKE_EXEC_LOG = f.execLog;
       process.env.FAKE_DEBUG_LOG = f.debugLog;
       process.env.CODEX_HOME = f.codexHome;
+      process.env.GSTACK_STATE_ROOT = f.stateDir;
       try {
         await runCodexSkill({ skillDir, prompt: 'run', model: 'gpt-6.3-astra', timeoutMs: 15_000 });
       } finally {
@@ -420,6 +479,7 @@ describe('Codex launcher integration (argv + Code Mode catalog contract + native
         if (savedExecLog === undefined) delete process.env.FAKE_EXEC_LOG; else process.env.FAKE_EXEC_LOG = savedExecLog;
         if (savedDebugLog === undefined) delete process.env.FAKE_DEBUG_LOG; else process.env.FAKE_DEBUG_LOG = savedDebugLog;
         if (savedCodexHome === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = savedCodexHome;
+        if (savedStateRoot === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = savedStateRoot;
       }
       const calls = fs.readFileSync(f.execLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { args: string[]; liveCatalogEntry: Record<string, unknown> | null });
       return calls[0]!;

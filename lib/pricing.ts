@@ -266,12 +266,13 @@ export interface OpenAIResponsesUsage {
  * when set on the row, else at `input_per_mtok`. Undefined when the model has no
  * price row: an unpriced model's usage is unknown cost, never zero.
  */
-export function openaiResponsesUsageCostUsd(
+/**
+ * Normalize one OpenAI Responses / Codex usage block into disjoint token classes
+ * (input = uncached input, cached = cache reads, cacheWrite = cache writes, output).
+ */
+export function splitOpenAIResponsesUsage(
   usage: OpenAIResponsesUsage,
-  model: string | undefined,
-): number | undefined {
-  const row = pricingRow(model);
-  if (!row) return undefined;
+): { input: number; cached: number; cacheWrite: number; output: number } {
   const count = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
   const rawCached = count(
     usage.cached_input_tokens ?? usage.cache_read_input_tokens ?? usage.input_tokens_details?.cached_tokens,
@@ -284,13 +285,23 @@ export function openaiResponsesUsageCostUsd(
   const cached = Math.min(rawCached, totalInput);
   const remaining = Math.max(0, totalInput - cached);
   const cacheWrite = Math.min(rawCacheWrite, remaining);
-  const uncachedInput = Math.max(0, remaining - cacheWrite);
+  const input = Math.max(0, remaining - cacheWrite);
+  return { input, cached, cacheWrite, output: count(usage.output_tokens) };
+}
+
+export function openaiResponsesUsageCostUsd(
+  usage: OpenAIResponsesUsage,
+  model: string | undefined,
+): number | undefined {
+  const row = pricingRow(model);
+  if (!row) return undefined;
+  const split = splitOpenAIResponsesUsage(usage);
   const cachedRate = row.cached_input_per_mtok ?? row.input_per_mtok * 0.1;
   const cacheWriteRate = row.cache_write_per_mtok ?? row.input_per_mtok;
-  const total = (uncachedInput * row.input_per_mtok
-    + cached * cachedRate
-    + cacheWrite * cacheWriteRate
-    + count(usage.output_tokens) * row.output_per_mtok) / 1_000_000;
+  const total = (split.input * row.input_per_mtok
+    + split.cached * cachedRate
+    + split.cacheWrite * cacheWriteRate
+    + split.output * row.output_per_mtok) / 1_000_000;
   return +total.toFixed(6);
 }
 
