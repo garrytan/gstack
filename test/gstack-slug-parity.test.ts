@@ -1028,4 +1028,64 @@ describe('v3 cross-repo slug isolation, ownership & v2 compatibility', () => {
     expect(adoptContested.status).toBe(1);
     expect(adoptContested.stderr).toContain('foreign identity');
   });
+
+  test('local -> remote A -> remote B replacement isolates B while keeping local -> remote A sticky', async () => {
+    const { slugFromEnvironment } = await import('../lib/bin-context');
+    const repo = makeGitRepo('l2r/app');
+    expect(bashSlugIn(repo).slug).toBe('app');
+    expect(slugFromEnvironment(isoState, repo)).toBe('app');
+
+    // First remote adoption stays sticky (#2212) and records rem: in v3.
+    expect(spawnSync('git', ['-C', repo, 'remote', 'add', 'origin', 'https://example.com/org-a/app.git'], { encoding: 'utf8', timeout: 15_000 }).status).toBe(0);
+    expect(bashSlugIn(repo).slug).toBe('app');
+    expect(slugFromEnvironment(isoState, repo)).toBe('app');
+
+    // Switching origin to a DIFFERENT remote B invalidates sticky inheritance and isolates B.
+    expect(spawnSync('git', ['-C', repo, 'remote', 'set-url', 'origin', 'https://example.com/org-b/app.git'], { encoding: 'utf8', timeout: 15_000 }).status).toBe(0);
+    expect(bashSlugIn(repo).slug).toBe('org-b-app');
+    expect(slugFromEnvironment(isoState, repo)).toBe('org-b-app');
+  });
+
+  test('multi-URL origin uses Git first-URL semantics, relative remotes stay distinct, and config.worktree/[include] hit warm in readVersionedSlugCache', async () => {
+    const { slugFromEnvironment, readVersionedSlugCache } = await import('../lib/bin-context');
+
+    // 1. Multi-URL origin: changing primary URL while keeping mirror invalidates warm cache.
+    const multi = makeGitRepo('multi-url/work', 'https://example.com/org-a/repo.git');
+    expect(spawnSync('git', ['-C', multi, 'remote', 'set-url', '--add', 'origin', 'https://example.com/mirror/repo.git'], { encoding: 'utf8', timeout: 15_000 }).status).toBe(0);
+    expect(bashSlugIn(multi).slug).toBe('org-a-repo');
+    expect(readVersionedSlugCache(isoState, multi)).toBe('org-a-repo');
+    // Replace first URL only (keeping second mirror URL unchanged) -> must invalidate & move to org-b-repo.
+    const cfgPath = path.join(multi, '.git', 'config');
+    fs.writeFileSync(cfgPath, fs.readFileSync(cfgPath, 'utf8').replace('https://example.com/org-a/repo.git', 'https://example.com/org-b/repo.git'));
+    expect(readVersionedSlugCache(isoState, multi)).toBeUndefined();
+    expect(bashSlugIn(multi).slug).toBe('org-b-repo');
+    expect(slugFromEnvironment(isoState, multi)).toBe('org-b-repo');
+
+    // 2. config.worktree / [include] repository still hits warm in readVersionedSlugCache and invalidates on edit.
+    const sparse = makeGitRepo('sparse-cfg/work', 'https://example.com/org-s/sparse.git');
+    fs.writeFileSync(path.join(sparse, '.git', 'config.worktree'), '[core]\n\tsparseCheckout = true\n');
+    expect(bashSlugIn(sparse).slug).toBe('org-s-sparse');
+    expect(readVersionedSlugCache(isoState, sparse)).toBe('org-s-sparse');
+    fs.writeFileSync(path.join(sparse, '.git', 'config.worktree'), '[core]\n\tsparseCheckout = false\n');
+    expect(readVersionedSlugCache(isoState, sparse)).toBeUndefined();
+
+    // 3. Relative remotes under different parents (../mirror/widget.git) resolve to distinct identities and compete.
+    const p1 = path.join(path.dirname(isoState), 'rel-one');
+    const p2 = path.join(path.dirname(isoState), 'rel-two');
+    fs.mkdirSync(path.join(p1, 'mirror', 'widget.git'), { recursive: true });
+    fs.mkdirSync(path.join(p2, 'mirror', 'widget.git'), { recursive: true });
+    const r1 = makeGitRepo('rel-one-repo/app', '../mirror/widget.git');
+    const r2 = makeGitRepo('rel-two-repo/app', '../mirror/widget.git');
+    const sub = path.join(path.dirname(isoState), 'rel-state');
+    fs.mkdirSync(path.join(sub, 'slug-cache'), { recursive: true });
+    fs.mkdirSync(path.join(sub, 'projects', 'mirror-widget'), { recursive: true });
+    fs.writeFileSync(path.join(sub, 'projects', 'mirror-widget', 'learnings.jsonl'), '{"legacy":true}\n');
+    fs.writeFileSync(path.join(sub, 'slug-cache', path.join(r1, '.git').replace(/\//g, '_')), 'v2:mirror-widget');
+    fs.writeFileSync(path.join(sub, 'slug-cache', path.join(r2, '.git').replace(/\//g, '_')), 'v2:mirror-widget');
+    const s1 = slugFromEnvironment(sub, r1);
+    const s2 = slugFromEnvironment(sub, r2);
+    expect(s1).toMatch(/^mirror-widget-[0-9a-f]{8}$/);
+    expect(s2).toMatch(/^mirror-widget-[0-9a-f]{8}$/);
+    expect(s1).not.toBe(s2);
+  });
 });

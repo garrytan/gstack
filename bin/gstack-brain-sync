@@ -584,7 +584,12 @@ def is_portable_repo_identity(full_path):
     if len(lines) != 1:
         return False
     val = lines[0]
-    return val.startswith("remote:") and len(val) > len("remote:") and "@" not in val and not any(ch.isspace() for ch in val)
+    if not val.startswith("remote:") or len(val) <= len("remote:"):
+        return False
+    body = val[len("remote:"):]
+    if body.startswith("/") or body.startswith("file:") or "@" in body or any(ch.isspace() for ch in body):
+        return False
+    return "/" in body
 
 final = []
 groups = {}
@@ -764,6 +769,11 @@ merge_origin_keeping_local_edits() {
         fi
       elif ! "${lit[@]}" cat-file -e ":0:$incoming_p" 2>/dev/null \
         && { [ -e "$GSTACK_HOME/$incoming_p" ] || [ -L "$GSTACK_HOME/$incoming_p" ]; }; then
+        if [[ "$incoming_p" == projects/*/.repo-identity ]] && [ -f "$GSTACK_HOME/$incoming_p" ] && [ ! -L "$GSTACK_HOME/$incoming_p" ] \
+          && cmp -s "$GSTACK_HOME/$incoming_p" <("${lit[@]}" show "origin/$branch:$incoming_p" 2>/dev/null); then
+          rm -f "$GSTACK_HOME/$incoming_p" 2>/dev/null || true
+          continue
+        fi
         incoming_collisions+=("$incoming_p")
         continue
       fi
@@ -1965,6 +1975,16 @@ EOF
 
       if [ -n "$target_ref" ]; then
         before_head=$(git -C "$GSTACK_HOME" rev-parse HEAD 2>/dev/null || echo "")
+        while IFS= read -r -d '' _pid; do
+          case "$_pid" in
+            projects/*/.repo-identity)
+              if [ -f "$GSTACK_HOME/$_pid" ] && [ ! -L "$GSTACK_HOME/$_pid" ] \
+                && ! git --literal-pathspecs -C "$GSTACK_HOME" cat-file -e ":0:$_pid" 2>/dev/null \
+                && cmp -s "$GSTACK_HOME/$_pid" <(git --literal-pathspecs -C "$GSTACK_HOME" show "$target_ref:$_pid" 2>/dev/null); then
+                rm -f "$GSTACK_HOME/$_pid" 2>/dev/null || true
+              fi ;;
+          esac
+        done < <(git --literal-pathspecs -C "$GSTACK_HOME" diff -z --no-renames --diff-filter=A --name-only HEAD "$target_ref" 2>/dev/null)
         rc=0
         git -C "$GSTACK_HOME" merge --ff-only --no-overwrite-ignore "$target_ref" >/dev/null 2>"${err_file:-/dev/null}" || rc=$?
         if [ "$rc" -eq 0 ]; then
@@ -2308,7 +2328,7 @@ for root, dirs, files in os.walk(gstack_home):
                     id_lines = [ln.strip() for ln in idf.read().splitlines() if ln.strip()]
             except OSError:
                 continue
-            if len(id_lines) != 1 or not id_lines[0].startswith("remote:") or len(id_lines[0]) <= 7 or "@" in id_lines[0] or any(ch.isspace() for ch in id_lines[0]):
+            if len(id_lines) != 1 or not id_lines[0].startswith("remote:") or len(id_lines[0]) <= 7 or id_lines[0][7:].startswith("/") or id_lines[0][7:].startswith("file:") or "/" not in id_lines[0][7:] or "@" in id_lines[0] or any(ch.isspace() for ch in id_lines[0]):
                 continue
         try:
             st = os.stat(full)

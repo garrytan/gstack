@@ -48,7 +48,7 @@ fi
 
 _HAS_REPO_DEC=0
 _REPO_TOP=$(git rev-parse --show-toplevel 2>/dev/null || true)
-if [ -n "$_REPO_TOP" ] && [ -f "$_REPO_TOP/.gstack/decisions.jsonl" ] && [ ! -L "$_REPO_TOP/.gstack/decisions.jsonl" ]; then
+if [ -n "$_REPO_TOP" ] && [ -d "$_REPO_TOP/.gstack" ] && [ ! -L "$_REPO_TOP/.gstack" ] && [ -f "$_REPO_TOP/.gstack/decisions.jsonl" ] && [ ! -L "$_REPO_TOP/.gstack/decisions.jsonl" ]; then
   _HAS_REPO_DEC=1
 fi
 

@@ -239,70 +239,116 @@ gstack_collision_slug() {
 # gstack_git_config_origin <common_dir> — pure-bash reader for [remote "origin"]
 # url in <common_dir>/config (zero git spawns). Sets _gri_cfg_status (ok|none|complex)
 # and _gri_cfg_origin. Twin of lib/remote-identity.ts's readGitConfigOrigin.
-gstack_git_config_origin() {
-  local cdir="$1" line="" trimmed="" lower="" in_origin=0 val=""
-  _gri_cfg_status="none"; _gri_cfg_origin=""
-  [ -n "$cdir" ] || return 0
-  if [ -f "$cdir/config.worktree" ]; then
-    _gri_cfg_status="complex"; return 0
+_gri_hash_stream_16() {
+  local h="" rest=""
+  if command -v sha256sum >/dev/null 2>&1; then
+    read -r h rest < <(sha256sum 2>/dev/null)
+  elif command -v shasum >/dev/null 2>&1; then
+    read -r h rest < <(shasum -a 256 2>/dev/null)
+  elif command -v openssl >/dev/null 2>&1; then
+    read -r h rest < <(openssl dgst -sha256 -r 2>/dev/null)
   fi
-  [ -f "$cdir/config" ] || return 0
-  while IFS= read -r line || [ -n "$line" ]; do
-    line="${line%$'\r'}"
-    trimmed="${line#"${line%%[![:space:]]*}"}"
-    trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
-    case "$trimmed" in ""|"#"*|";"*) continue ;; esac
-    case "$trimmed" in
-      "["*)
-        lower=$(_gri_lower "$trimmed")
-        case "$lower" in
-          "[include]"*|"[include "*|"[includeif "*|"[includeif	"*)
-            _gri_cfg_status="complex"; _gri_cfg_origin=""; return 0 ;;
-        esac
-        # Match [remote "origin"] (case-insensitive section name, exact "origin").
-        if [[ "$trimmed" =~ ^\[[[:space:]]*[Rr][Ee][Mm][Oo][Tt][Ee][[:space:]]+\"origin\"[[:space:]]*\] ]]; then
-          in_origin=1
-        else
-          in_origin=0
-        fi
-        continue ;;
-    esac
-    [ "$in_origin" -eq 1 ] || continue
-    if [[ "$trimmed" =~ ^[Uu][Rr][Ll][[:space:]]*=[[:space:]]*(.*)$ ]]; then
-      val="${BASH_REMATCH[1]}"
-      val="${val#"${val%%[![:space:]]*}"}"
-      val="${val%"${val##*[![:space:]]}"}"
-      case "$val" in
-        \"*)
-          if [[ "${#val}" -ge 2 && "$val" == *\" ]]; then
-            val="${val#\"}"
-            val="${val%\"}"
-          fi ;;
-        *)
-          val="${val%%[[:space:]]#*}"
-          val="${val%%[[:space:]];*}"
-          val="${val%"${val##*[![:space:]]}"}" ;;
+  h="${h#\\}"
+  _gri_hs_out="${h:0:16}"
+}
+
+gstack_git_config_origin() {
+  local cdir="$1" line="" trimmed="" in_origin=0 in_inc=0 saw_complex=0 val="" pval="" inc_cnt=0 target=""
+  local -a inc_paths=()
+  _gri_cfg_status="none"
+  _gri_cfg_origin=""
+  _gri_cfg_complex_fp=""
+  [ -n "$cdir" ] || return 0
+  if [ -e "$cdir/config.worktree" ]; then
+    saw_complex=1
+  fi
+  if [ -f "$cdir/config" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      line="${line%$'\r'}"
+      trimmed="${line#"${line%%[![:space:]]*}"}"
+      trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+      case "$trimmed" in
+        ""|"#"*|";"*) continue ;;
       esac
-      if [ -n "$val" ]; then
-        _gri_cfg_origin="$val"
-        _gri_cfg_status="ok"
-      else
-        _gri_cfg_origin=""
-        _gri_cfg_status="none"
+      case "$trimmed" in
+        "["*)
+          if [[ "$trimmed" =~ ^\[[[:space:]]*[Ii][Nn][Cc][Ll][Uu][Dd][Ee]([[:space:]\]\"]|[Ii][Ff][[:space:]\"]) ]]; then
+            saw_complex=1; in_inc=1; in_origin=0
+            continue
+          fi
+          in_inc=0
+          if [[ "$trimmed" =~ ^\[[[:space:]]*[Rr][Ee][Mm][Oo][Tt][Ee][[:space:]]+\"origin\"[[:space:]]*\] ]]; then
+            in_origin=1
+          else
+            in_origin=0
+          fi
+          continue ;;
+      esac
+      if [ "$in_inc" -eq 1 ]; then
+        if [ "$inc_cnt" -lt 4 ] && [[ "$trimmed" =~ ^[Pp][Aa][Tt][Hh][[:space:]]*=[[:space:]]*(.*)$ ]]; then
+          pval="${BASH_REMATCH[1]}"
+          pval="${pval#"${pval%%[![:space:]]*}"}"
+          pval="${pval%"${pval##*[![:space:]]}"}"
+          case "$pval" in
+            \"*) [ "${#pval}" -ge 2 ] && [ "${pval%\"}" != "$pval" ] && pval="${pval#\"}" && pval="${pval%\"}" ;;
+            *) pval="${pval%%[[:space:]]#*}"; pval="${pval%%[[:space:]];*}"; pval="${pval%"${pval##*[![:space:]]}"}" ;;
+          esac
+          if [ -n "$pval" ]; then
+            inc_paths+=("$pval")
+            inc_cnt=$((inc_cnt + 1))
+          fi
+        fi
+        continue
       fi
+      [ "$in_origin" -eq 1 ] && [ -z "$_gri_cfg_origin" ] || continue
+      if [[ "$trimmed" =~ ^[Uu][Rr][Ll][[:space:]]*=[[:space:]]*(.*)$ ]]; then
+        val="${BASH_REMATCH[1]}"
+        val="${val#"${val%%[![:space:]]*}"}"
+        val="${val%"${val##*[![:space:]]}"}"
+        case "$val" in
+          \"*) [ "${#val}" -ge 2 ] && [ "${val%\"}" != "$val" ] && val="${val#\"}" && val="${val%\"}" ;;
+          *) val="${val%%[[:space:]]#*}"; val="${val%%[[:space:]];*}"; val="${val%"${val##*[![:space:]]}"}" ;;
+        esac
+        if [ -n "$val" ]; then
+          _gri_cfg_origin="$val"
+          _gri_cfg_status="ok"
+        fi
+      fi
+    done < "$cdir/config"
+  fi
+  if [ "$saw_complex" -eq 1 ]; then
+    _gri_cfg_status="complex"
+    _gri_cfg_origin=""
+    _gri_hash_stream_16 < <(
+      [ -f "$cdir/config" ] && cat "$cdir/config" 2>/dev/null || true
+      printf '\n---worktree---\n'
+      [ -f "$cdir/config.worktree" ] && cat "$cdir/config.worktree" 2>/dev/null || true
+      for pval in "${inc_paths[@]+"${inc_paths[@]}"}"; do
+        printf '\n---inc:%s---\n' "$pval"
+        case "$pval" in
+          "~/"*) target="${HOME:-}/${pval#~/}" ;;
+          /*|[A-Za-z]:/*|[A-Za-z]:\\*) target="$pval" ;;
+          *) target="$cdir/$pval" ;;
+        esac
+        [ -n "$target" ] && [ -f "$target" ] && cat "$target" 2>/dev/null || true
+      done
+    )
+    if [ "${#_gri_hs_out}" -ge 15 ]; then
+      _gri_cfg_complex_fp="c${_gri_hs_out:0:15}"
     fi
-  done < "$cdir/config"
+  fi
   return 0
 }
 
-# gstack_origin_cfg_fp <common_dir> — sets _gri_cfg_fp to 16-hex sha256 of raw
-# origin url, "none", or "" when config is complex/unreadable.
+# gstack_origin_cfg_fp <common_dir> — sets _gri_cfg_fp to 16-char fingerprint
+# (16-hex sha256 of first origin url, c<15hex> for complex config, "none", or "").
 gstack_origin_cfg_fp() {
   _gri_cfg_fp=""
   gstack_git_config_origin "$1"
   case "$_gri_cfg_status" in
     none) _gri_cfg_fp="none" ;;
     ok) _gri_cfg_fp=$(gstack_sha256_16 "$_gri_cfg_origin") ;;
+    complex) _gri_cfg_fp="$_gri_cfg_complex_fp" ;;
     *) _gri_cfg_fp="" ;;
   esac
   return 0

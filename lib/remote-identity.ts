@@ -154,60 +154,112 @@ export function collisionSlug(baseSlug: string, identity: string, attempt = 0): 
 export interface GitConfigOrigin {
   status: "ok" | "none" | "complex";
   url: string;
+  fp: string;
+}
+
+function resolveIncludeTarget(commonDir: string, rawPath: string): string {
+  if (!rawPath) return "";
+  if (rawPath.startsWith("~/")) {
+    const home = process.env.HOME || process.env.USERPROFILE || "";
+    return home ? join(home, rawPath.slice(2)) : "";
+  }
+  if (rawPath.startsWith("/") || /^[A-Za-z]:[\\/]/.test(rawPath)) return rawPath;
+  return join(commonDir, rawPath);
+}
+
+function hashComplexGitConfig(commonDir: string, cfgBytes: Buffer, includePaths: string[]): string {
+  const h = createHash("sha256");
+  h.update(cfgBytes);
+  h.update("\n---worktree---\n");
+  try {
+    const wtPath = join(commonDir, "config.worktree");
+    if (existsSync(wtPath)) h.update(readFileSync(wtPath));
+  } catch {
+    // unreadable worktree config still leaves marker in digest
+  }
+  for (const rawInc of includePaths.slice(0, 4)) {
+    h.update(`\n---inc:${rawInc}---\n`);
+    const target = resolveIncludeTarget(commonDir, rawInc);
+    if (!target) continue;
+    try {
+      if (existsSync(target)) h.update(readFileSync(target));
+    } catch {
+      // missing or unreadable include still records its raw path
+    }
+  }
+  return `c${h.digest("hex").slice(0, 15)}`;
 }
 
 /**
  * Pure-file reader for [remote "origin"] url in <commonDir>/config (zero git
- * spawns). Returns status="complex" when config.worktree or [include]/[includeIf]
- * is present so warm cache checks fail closed to full resolution.
+ * spawns). Uses Git's first-URL semantics when multiple url entries exist.
+ * When config.worktree or [include]/[includeIf] is present, returns status="complex"
+ * with a deterministic `c<15hex>` digest over config, config.worktree, and up to 4
+ * referenced include files so warm hits stay zero-git-spawn and invalidate on edit.
  * Twin of bin/gstack-remote-identity.sh's gstack_git_config_origin.
  */
 export function readGitConfigOrigin(commonDir: string): GitConfigOrigin {
-  if (!commonDir) return { status: "none", url: "" };
+  if (!commonDir) return { status: "none", url: "", fp: "none" };
   try {
-    if (existsSync(join(commonDir, "config.worktree"))) {
-      return { status: "complex", url: "" };
-    }
+    const hasWorktree = existsSync(join(commonDir, "config.worktree"));
     const cfgPath = join(commonDir, "config");
-    if (!existsSync(cfgPath)) return { status: "none", url: "" };
-    const text = readFileSync(cfgPath, "utf8");
+    const cfgBytes = existsSync(cfgPath) ? readFileSync(cfgPath) : Buffer.alloc(0);
+    if (!hasWorktree && cfgBytes.length === 0) return { status: "none", url: "", fp: "none" };
+    const text = cfgBytes.toString("utf8");
     let inOrigin = false;
-    let url = "";
-    let found = false;
+    let inInclude = false;
+    let sawComplex = hasWorktree;
+    let firstUrl = "";
+    const includePaths: string[] = [];
     for (const rawLine of text.split(/\r?\n/)) {
       const trimmed = rawLine.trim();
       if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) continue;
       if (trimmed.startsWith("[")) {
-        if (/^\[\s*include(?:if)?\b/i.test(trimmed)) {
-          return { status: "complex", url: "" };
+        if (/^\[\s*include(?:if)?(?:\s|\]|")/i.test(trimmed)) {
+          sawComplex = true;
+          inInclude = true;
+          inOrigin = false;
+          continue;
         }
+        inInclude = false;
         inOrigin = /^\[\s*remote\s+"origin"\s*\]/i.test(trimmed);
         continue;
       }
-      if (!inOrigin) continue;
+      if (inInclude) {
+        const pm = trimmed.match(/^path\s*=\s*(.*)$/i);
+        if (pm) {
+          let pv = pm[1].trim();
+          if (!pv.startsWith('"')) pv = pv.replace(/\s+[#;].*$/, "").trim();
+          else if (pv.length >= 2 && pv.endsWith('"')) pv = pv.slice(1, -1);
+          if (pv && includePaths.length < 4) includePaths.push(pv);
+        }
+        continue;
+      }
+      if (!inOrigin || firstUrl) continue;
       const m = trimmed.match(/^url\s*=\s*(.*)$/i);
       if (m) {
         let val = m[1].trim();
-        // Strip unquoted trailing inline comment (# or ;)
         if (!val.startsWith('"')) {
           val = val.replace(/\s+[#;].*$/, "").trim();
         } else if (val.length >= 2 && val.endsWith('"')) {
           val = val.slice(1, -1);
         }
-        url = val;
-        found = val.length > 0;
+        if (val) firstUrl = val;
       }
     }
-    return found ? { status: "ok", url } : { status: "none", url: "" };
+    if (sawComplex) {
+      return { status: "complex", url: "", fp: hashComplexGitConfig(commonDir, cfgBytes, includePaths) };
+    }
+    if (firstUrl) {
+      return { status: "ok", url: firstUrl, fp: createHash("sha256").update(firstUrl).digest("hex").slice(0, 16) };
+    }
+    return { status: "none", url: "", fp: "none" };
   } catch {
-    return { status: "complex", url: "" };
+    return { status: "complex", url: "", fp: "" };
   }
 }
 
-/** Credential-free 16-hex fingerprint of a checkout's raw origin config URL, or "none" / "". */
+/** Credential-free 16-char fingerprint of a checkout's origin config, `c<15hex>` for complex config, "none", or "". */
 export function originConfigFingerprint(commonDir: string): string {
-  const res = readGitConfigOrigin(commonDir);
-  if (res.status === "complex") return "";
-  if (res.status === "none") return "none";
-  return createHash("sha256").update(res.url).digest("hex").slice(0, 16);
+  return readGitConfigOrigin(commonDir).fp;
 }

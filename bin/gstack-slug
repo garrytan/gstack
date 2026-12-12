@@ -378,12 +378,12 @@ _bucket_has_user_files() { # $1 bucket_path -> 0 if any user file/symlink exists
   return 1
 }
 
-_parse_v3_entry() { # $1 file -> sets _pv3_slug, _pv3_id, _pv3_cfg, _pv3_legacy; 0 ok, 1 invalid
+_parse_v3_entry() { # $1 file -> sets _pv3_slug, _pv3_id, _pv3_cfg, _pv3_rem, _pv3_legacy; 0 ok, 1 invalid
   local line="" n=0 v=""
-  _pv3_slug="" _pv3_id="" _pv3_cfg="" _pv3_legacy=""
+  _pv3_slug="" _pv3_id="" _pv3_cfg="" _pv3_rem="" _pv3_legacy=""
   [[ -f "$1" && ! -L "$1" ]] || return 1
   while IFS= read -r line || [[ -n "$line" ]]; do
-    n=$((n + 1)); [[ $n -le 6 ]] || break
+    n=$((n + 1)); [[ $n -le 8 ]] || break
     line="${line%$'\r'}"
     [[ -n "$line" ]] || continue
     case "$line" in
@@ -398,7 +398,12 @@ _parse_v3_entry() { # $1 file -> sets _pv3_slug, _pv3_id, _pv3_cfg, _pv3_legacy;
       cfg:*)
         if [[ -z "$_pv3_cfg" ]]; then
           v="${line#cfg:}"
-          if [[ "$v" == "none" || "$v" =~ ^[0-9a-f]{16}$ ]]; then _pv3_cfg="$v"; fi
+          if [[ "$v" == "none" || "$v" =~ ^[0-9a-f]{16}$ || "$v" =~ ^c[0-9a-f]{15}$ ]]; then _pv3_cfg="$v"; fi
+        fi ;;
+      rem:*)
+        if [[ -z "$_pv3_rem" ]]; then
+          v="${line#rem:}"
+          case "$v" in ""|*@*|*[[:space:]]*) ;; *) _pv3_rem="$v" ;; esac
         fi ;;
       legacy:*)
         if [[ -z "$_pv3_legacy" ]]; then
@@ -407,32 +412,33 @@ _parse_v3_entry() { # $1 file -> sets _pv3_slug, _pv3_id, _pv3_cfg, _pv3_legacy;
         fi ;;
     esac
   done < "$1" 2>/dev/null || return 1
-  case "$_pv3_slug" in ""|.|..) _pv3_slug=""; _pv3_id=""; _pv3_cfg=""; _pv3_legacy=""; return 1 ;; esac
-  _is_valid_identity "$_pv3_id" || { _pv3_slug=""; _pv3_id=""; _pv3_cfg=""; _pv3_legacy=""; return 1; }
+  case "$_pv3_slug" in ""|.|..) _pv3_slug=""; _pv3_id=""; _pv3_cfg=""; _pv3_rem=""; _pv3_legacy=""; return 1 ;; esac
+  _is_valid_identity "$_pv3_id" || { _pv3_slug=""; _pv3_id=""; _pv3_cfg=""; _pv3_rem=""; _pv3_legacy=""; return 1; }
   return 0
 }
 
-_format_v3_entry() { # $1 slug, $2 id, $3 cfg, $4 legacy -> sets _fv3_out
+_format_v3_entry() { # $1 slug, $2 id, $3 cfg, $4 legacy, $5 rem -> sets _fv3_out
   _fv3_out="v3:$1"$'\n'"id:$2"
   if [[ -n "${3:-}" ]]; then _fv3_out="${_fv3_out}"$'\n'"cfg:$3"; fi
+  if [[ -n "${5:-}" ]]; then _fv3_out="${_fv3_out}"$'\n'"rem:$5"; fi
   if [[ -n "${4:-}" ]]; then _fv3_out="${_fv3_out}"$'\n'"legacy:$4"; fi
   return 0
 }
 
 # Pure-bash zero-git-spawn outermost origin lookup for warm-hit validation & live v2 resolution.
-# Sets _foo_root, _foo_url, _foo_complex (0|1).
+# Sets _foo_root, _foo_url, _foo_complex (0|1), _foo_fp.
 _fast_outermost_origin() { # $1 dir, $2 marker_root
   local dir="$1" mroot="${2:-}" depth=0 parent="" cdir=""
-  _foo_root="" _foo_url="" _foo_complex=0
+  _foo_root="" _foo_url="" _foo_complex=0 _foo_fp="none"
   if [[ -n "$mroot" ]]; then
     if [[ -e "$mroot/.git" ]]; then
       _git_common_dir_into "$mroot"; cdir="$_gcd_out"
       if [[ -n "$cdir" ]]; then
         gstack_git_config_origin "$cdir"
         if [[ "$_gri_cfg_status" == "complex" ]]; then
-          _foo_root="$mroot"; _foo_complex=1; return 0
+          _foo_root="$mroot"; _foo_complex=1; _foo_fp="$_gri_cfg_complex_fp"; return 0
         elif [[ "$_gri_cfg_status" == "ok" ]]; then
-          _foo_root="$mroot"; _foo_url="$_gri_cfg_origin"
+          _foo_root="$mroot"; _foo_url="$_gri_cfg_origin"; _foo_fp=$(gstack_sha256_16 "$_foo_url")
         fi
       fi
     fi
@@ -444,9 +450,9 @@ _fast_outermost_origin() { # $1 dir, $2 marker_root
       if [[ -n "$cdir" ]]; then
         gstack_git_config_origin "$cdir"
         if [[ "$_gri_cfg_status" == "complex" ]]; then
-          _foo_root="$dir"; _foo_url=""; _foo_complex=1; return 0
+          _foo_root="$dir"; _foo_url=""; _foo_complex=1; _foo_fp="$_gri_cfg_complex_fp"
         elif [[ "$_gri_cfg_status" == "ok" ]]; then
-          _foo_root="$dir"; _foo_url="$_gri_cfg_origin"
+          _foo_root="$dir"; _foo_url="$_gri_cfg_origin"; _foo_complex=0; _foo_fp=$(gstack_sha256_16 "$_foo_url")
         fi
       fi
     fi
@@ -458,30 +464,19 @@ _fast_outermost_origin() { # $1 dir, $2 marker_root
 }
 
 _effective_origin_cfg_fp() { # $1 dir, $2 marker_root -> sets _eocf_out
-  _eocf_out=""
   _fast_outermost_origin "$1" "${2:-}"
-  if [[ "$_foo_complex" -eq 1 ]]; then return 0; fi
-  if [[ -n "$_foo_url" ]]; then
-    _eocf_out=$(gstack_sha256_16 "$_foo_url")
-  else
-    _eocf_out="none"
-  fi
+  _eocf_out="$_foo_fp"
   return 0
 }
 
 _v3_config_agrees() { # $1 v3_id, $2 v3_cfg, $3 dir, $4 marker_root -> 0 agrees, 1 disagrees
-  local v3_id="$1" v3_cfg="$2" fp="" phys_r=""
+  local v3_id="$1" v3_cfg="$2" phys_r=""
   _fast_outermost_origin "$3" "${4:-}"
-  [[ "$_foo_complex" -eq 1 ]] && return 1
-  if [[ -n "$_foo_url" ]]; then
-    fp=$(gstack_sha256_16 "$_foo_url")
-  else
-    fp="none"
-  fi
   if [[ -n "$v3_cfg" ]]; then
-    [[ "$fp" == "$v3_cfg" ]] && return 0
+    [[ -n "$_foo_fp" && "$_foo_fp" == "$v3_cfg" ]] && return 0
     return 1
   fi
+  [[ "$_foo_complex" -eq 1 ]] && return 1
   case "$v3_id" in
     remote:*)
       [[ -n "$_foo_url" ]] || return 1
@@ -521,11 +516,11 @@ _write_v2_safe() { # $1 v2_file, $2 slug, $3 own_id, $4 force_replace (0|1)
   _write_cache_entry "$1" "v2:$2"
 }
 
-_write_v3_if_changed() { # $1 v3_file, $2 slug, $3 id, $4 cfg, $5 legacy
+_write_v3_if_changed() { # $1 v3_file, $2 slug, $3 id, $4 cfg, $5 legacy, $6 rem
   local want=""
-  _format_v3_entry "$2" "$3" "${4:-}" "${5:-}"; want="$_fv3_out"
+  _format_v3_entry "$2" "$3" "${4:-}" "${5:-}" "${6:-}"; want="$_fv3_out"
   if [[ -f "$1" ]]; then
-    _parse_v3_entry "$1" && [[ "$_pv3_slug" == "$2" && "$_pv3_id" == "$3" && "$_pv3_cfg" == "${4:-}" && "$_pv3_legacy" == "${5:-}" ]] && return 0
+    _parse_v3_entry "$1" && [[ "$_pv3_slug" == "$2" && "$_pv3_id" == "$3" && "$_pv3_cfg" == "${4:-}" && "$_pv3_legacy" == "${5:-}" && "$_pv3_rem" == "${6:-}" ]] && return 0
   fi
   _write_cache_entry "$1" "${want}"$'\n'
 }
@@ -754,10 +749,6 @@ _live_path_differs_from_own() { # $1 live_path
 
   _fast_outermost_origin "$probe" ""
   if [[ "$_foo_complex" -eq 0 && -n "$_foo_url" ]]; then
-    live_fp=$(gstack_sha256_16 "$_foo_url")
-    if [[ -n "$OWN_CFG_FP" && "$OWN_CFG_FP" != "none" && "$live_fp" == "$OWN_CFG_FP" ]]; then
-      return 1
-    fi
     gstack_remote_slug "$_foo_url"
     case "$_gri_slug" in
       ""|.|..|*/*) ;;
@@ -788,8 +779,9 @@ _live_path_differs_from_own() { # $1 live_path
   return 0
 }
 
-_has_competing_cache_entry() { # $1 candidate -> 0 if another live repo has a cache entry for candidate
+_has_competing_cache_entry() { # $1 candidate -> 0 if another live repo has a cache entry for candidate; sets _hcce_same_id (0|1)
   local cand="$1" dir f name raw val own_mk="" lp
+  _hcce_same_id=0
   # 1. v3 entries (repo + marker) — exact recorded identity.
   for dir in "$V3_CACHE_DIR" "$V3_CACHE_DIR/marker"; do
     [[ -d "$dir" ]] || continue
@@ -832,9 +824,11 @@ _has_competing_cache_entry() { # $1 candidate -> 0 if another live repo has a ca
       while IFS= read -r lp; do
         [[ -n "$lp" ]] || continue
         if _live_path_differs_from_own "$lp"; then
+          _hcce_same_id=0
           return 0
         fi
       done <<< "$_v2lp_out"
+      _hcce_same_id=1
     done
   fi
   return 1
@@ -958,7 +952,7 @@ _try_claim_candidate() { # $1 candidate_slug, $2 is_base (1|0), $3 seeded_from_v
   _inspect_legacy_checkpoints "$bucket"
   if [[ "$_lcp_foreign" -gt 0 ]]; then _tc_status=ambiguous; return 0; fi
   if _has_competing_cache_entry "$cand"; then _tc_status=ambiguous; return 0; fi
-  if [[ "$_lcp_matches" -eq 0 && ! ( "$is_base" -eq 1 && ( "$seeded" -eq 1 || ( -n "$OWN_HASHED_REMOTE_SLUG" && "$cand" == "$OWN_HASHED_REMOTE_SLUG" ) ) ) ]]; then
+  if [[ "$_lcp_matches" -eq 0 && ! ( "$is_base" -eq 1 && ( "$seeded" -eq 1 || ( -n "$OWN_HASHED_REMOTE_SLUG" && "$cand" == "$OWN_HASHED_REMOTE_SLUG" ) || ( "$OWN_PRIMARY_ID" == remote:* && "$_hcce_same_id" -eq 1 ) ) ) ]]; then
     _tc_status=ambiguous; return 0
   fi
   _atomic_claim_repo_identity "$cand"
@@ -1246,9 +1240,10 @@ if [[ -n "$MARKER_ROOT" ]]; then
   _mk_v2="${_smp_out//%/%25}"; _mk_v2="${_mk_v2//_/%5f}"; _mk_v2="${_mk_v2//\//_}"
   MARKER_CACHE="$CACHE_DIR/marker/$_mk_v2"
   _slug_v3_key "$MARKER_ROOT"; MARKER_V3_CACHE="$V3_CACHE_DIR/marker/$_sv3k_out"
-  _m_old_v3_id=""
+  _m_old_v3_id="" _m_old_v3_rem=""
   if [[ -f "$MARKER_V3_CACHE" ]] && _parse_v3_entry "$MARKER_V3_CACHE"; then
     _m_old_v3_id="$_pv3_id"
+    _m_old_v3_rem="$_pv3_rem"
     _read_repo_identity "$_pv3_slug"
     if [[ -n "$_rri_out" && "$_rri_out" == "$_pv3_id" ]] && _v2_agrees_with_v3 "$MARKER_CACHE" "$_pv3_slug" "$_pv3_id" && _v3_config_agrees "$_pv3_id" "$_pv3_cfg" "$PROJECT_DIR" "$MARKER_ROOT"; then
       SLUG="$_pv3_slug"
@@ -1262,6 +1257,9 @@ if [[ -n "$MARKER_ROOT" ]]; then
     case "$_m_old_v3_id" in
       remote:*) _identity_matches "$_m_old_v3_id" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" || _m_v3_replaced=1 ;;
     esac
+    if [[ "$_m_v3_replaced" -eq 0 && -n "$_m_old_v3_rem" && -n "$OWN_CANON_REMOTE" && "$OWN_CANON_REMOTE" != "$_m_old_v3_rem" ]]; then
+      _m_v3_replaced=1
+    fi
     _m_seed=""; _m_seeded=0
     if [[ "$_m_v3_replaced" -eq 0 && -f "$MARKER_CACHE" ]]; then
       _slug_read1 "$MARKER_CACHE"; _m="${_sr_out%$'\r'}"
@@ -1286,7 +1284,7 @@ if [[ -n "$MARKER_ROOT" ]]; then
       SLUG="$_res_slug"
       CONTESTED_LEGACY="$_res_contested_legacy"
       if [[ "$_res_readonly" -eq 0 && -n "$_res_claimed_id" ]]; then
-        _write_v3_if_changed "$MARKER_V3_CACHE" "$SLUG" "$_res_claimed_id" "$OWN_CFG_FP" "$CONTESTED_LEGACY"
+        _write_v3_if_changed "$MARKER_V3_CACHE" "$SLUG" "$_res_claimed_id" "$OWN_CFG_FP" "$CONTESTED_LEGACY" "$OWN_CANON_REMOTE"
         _write_cache_entry "$MARKER_CACHE" "v2:$SLUG"
       fi
       if [[ "$_m_seeded" -eq 0 ]]; then
@@ -1351,7 +1349,9 @@ _is_bug_shape() { # $1 candidate -> 0 if old-bug or degraded-ancestor stray-repo
 # 1a. Warm v3 cache hit: verified against bucket .repo-identity, v2, and current checkout config.
 _V3_CLAIMED_ID=""
 _V3_CFG_FP=""
+_V3_REM=""
 _V3_OLD_ID=""
+_V3_OLD_REM=""
 _V3_REPLACED=0
 if [[ -z "$SLUG" ]]; then
   _v3_idx=0
@@ -1365,6 +1365,7 @@ if [[ -z "$SLUG" ]]; then
     [[ -n "$_v3f" && -f "$_v3f" ]] || continue
     if _parse_v3_entry "$_v3f"; then
       _V3_OLD_ID="$_pv3_id"
+      _V3_OLD_REM="$_pv3_rem"
       if ! _is_bug_shape "$_pv3_slug"; then
         _read_repo_identity "$_pv3_slug"
         if [[ -n "$_rri_out" && "$_rri_out" == "$_pv3_id" ]] \
@@ -1373,6 +1374,7 @@ if [[ -z "$SLUG" ]]; then
           SLUG="$_pv3_slug"
           _V3_CLAIMED_ID="$_pv3_id"
           _V3_CFG_FP="$_pv3_cfg"
+          _V3_REM="$_pv3_rem"
           if [[ -z "$_V3_CFG_FP" ]]; then
             _effective_origin_cfg_fp "$PROJECT_DIR" ""
             _V3_CFG_FP="$_eocf_out"
@@ -1393,6 +1395,12 @@ if [[ -z "$SLUG" && -n "$_V3_OLD_ID" ]]; then
       _identity_matches "$_V3_OLD_ID" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" || _V3_REPLACED=1
       ;;
   esac
+  if [[ "$_V3_REPLACED" -eq 0 && -n "$_V3_OLD_REM" ]]; then
+    _ensure_own_identity
+    if [[ -n "$OWN_CANON_REMOTE" && "$OWN_CANON_REMOTE" != "$_V3_OLD_REM" ]]; then
+      _V3_REPLACED=1
+    fi
+  fi
 fi
 
 # 1b. Cold / migration path: seed from v2/unversioned entry if valid (preserving #2212 stickiness),
@@ -1503,8 +1511,9 @@ fi
 #    durably recorded in projects/<slug>/.repo-identity.
 if [[ -n "$SLUG" && "$SLUG_FROM_ENV" -eq 0 && -z "$MARKER_ROOT" && "$_RES_READONLY" -eq 0 && -n "$_V3_CLAIMED_ID" ]]; then
   _pub_cfg="${_V3_CFG_FP:-$OWN_CFG_FP}"
+  _pub_rem="${_V3_REM:-$OWN_CANON_REMOTE}"
   for _v3f in "$V3_CACHE_FILE" "$V3_LEGACY_CACHE_FILE"; do
-    _write_v3_if_changed "$_v3f" "$SLUG" "$_V3_CLAIMED_ID" "$_pub_cfg" "$CONTESTED_LEGACY"
+    _write_v3_if_changed "$_v3f" "$SLUG" "$_V3_CLAIMED_ID" "$_pub_cfg" "$CONTESTED_LEGACY" "$_pub_rem"
     [[ "$V3_CACHE_FILE" == "$V3_LEGACY_CACHE_FILE" ]] && break
   done
   for _f in "$CACHE_FILE" "$NORM_CACHE_FILE" "$LEGACY_CACHE_FILE" "$NORM_LEGACY_CACHE_FILE"; do
@@ -1664,6 +1673,15 @@ _resolve_identity() {
       ID_LEGACY=""
     fi
   fi
+}
+
+# Prints "<remote>\037<project_root>" from the file's leading frontmatter only.
+_checkpoint_fields() {
+  awk 'NR == 1 { if ($0 != "---") exit; next }
+       $0 == "---" { exit }
+       /^remote:/ && !r { v = $0; sub(/^remote:[ \t]*/, "", v); sub(/[ \t\r]+$/, "", v); rem = v; r = 1 }
+       /^project_root:/ && !p { v = $0; sub(/^project_root:[ \t]*/, "", v); sub(/[ \t\r]+$/, "", v); root = v; p = 1 }
+       END { printf "%s\037%s\n", rem, root }' "$1" 2>/dev/null || true
 }
 
 # Sets _ck_status: match | match-root (same remote, different root: info only)
