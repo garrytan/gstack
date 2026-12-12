@@ -20,7 +20,7 @@ call row of `price-gate`. gstack never reads these rules from prose in
     "claude-opus": ["claude-opus-5-5", "claude-opus-5", "claude-opus-4-8"],
     "claude-fable": ["claude-fable-5-2", "claude-fable-5-1"],
     "gemini-neon": ["gemini-4-neon"],
-    "gpt-astra": ["gpt-6.2-astra"],
+    "gpt-astra": ["gpt-6.3-astra", "gpt-6.2-astra"],
     "gpt-sol": ["gpt-6.2-sol", "gpt-6.1-sol"]
   }
 }

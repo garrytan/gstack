@@ -62,10 +62,10 @@ console.log(JSON.stringify({
       return JSON.parse(result.stdout);
     };
     const before = inspect();
-    expect(before.roles).toEqual(['claude-fable-5-2', 'gpt-6.2-astra', 'claude-opus-5-5', 'gpt-6.2-sol']);
+    expect(before.roles).toEqual(['claude-fable-5-2', 'gpt-6.3-astra', 'claude-opus-5-5', 'gpt-6.2-sol']);
     expect(before.independent).toMatchObject({
-      claudeRuler: 'claude-opus-5-5', claudeJudge: 'claude-fable-5-2', openaiRuler: 'gpt-6.2-astra', capture: 'claude-opus-5-5',
-      judge: 'claude-fable-5-2', codexExec: 'gpt-6.2-astra', codexReview: 'gpt-6.2-astra', codexOverlay: 'gpt-6-astra',
+      claudeRuler: 'claude-opus-5-5', claudeJudge: 'claude-fable-5-2', openaiRuler: 'gpt-6.3-astra', capture: 'claude-opus-5-5',
+      judge: 'claude-fable-5-2', codexExec: 'gpt-6.3-astra', codexReview: 'gpt-6.3-astra', codexOverlay: 'gpt-6-astra',
     });
     expect(before.independent.claudeArgs.some((arg: string) => arg.startsWith('--model'))).toBe(false);
     const catalog = path.join(root, 'lib/model-catalog.ts');

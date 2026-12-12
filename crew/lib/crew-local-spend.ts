@@ -16,12 +16,13 @@
  *     cannot reset prior spend; log recovery clamps prior_spent_usd >= 0.
  */
 import * as fs from 'node:fs';
+import { newestModel } from '../../lib/model-families';
 import { anthropicUsageCostUsd, estimateCostUsd, pricingRow, type AnthropicUsage } from '../../lib/pricing';
 import { readLedger } from '../../lib/spend-ledger';
 import { spendFilePath, type LaneRecord, type LocalHarness } from './crew-local-types';
 
 export const DEFAULT_CLAUDE_FALLBACK_MODEL = 'claude-opus-5-5';
-export const DEFAULT_CODEX_FALLBACK_MODEL = 'gpt-6.2-astra';
+export const DEFAULT_CODEX_FALLBACK_MODEL = newestModel('astra');
 
 const CHUNK_BYTES = 64 * 1024;
 const round6 = (n: number) => Math.round(n * 1e6) / 1e6;

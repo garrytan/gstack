@@ -41,7 +41,7 @@ GSTACK_EVAL_INPUT v1: sha256=<64 hex> path=evals/synopsis/questions.jsonl
 GSTACK_EVAL_PRECONDITION: ANTHROPIC_API_KEY, GEMINI_API_KEY and OPENAI_API_KEY set at run time
 GSTACK_EVAL_CALLS v1: purpose=answer model=anthropic/claude-opus-5-5 calls=100 in_tokens=400000 out_tokens=200000 max_out_tokens=8192 scope=full
 GSTACK_EVAL_CALLS v1: purpose=answer model=google/gemini-4-neon calls=100 in_tokens=400000 out_tokens=200000 max_out_tokens=8192 scope=full
-GSTACK_EVAL_CALLS v1: purpose=judge model=openai/gpt-6.2-astra calls=100 in_tokens=300000 out_tokens=50000 max_out_tokens=2048 scope=full
+GSTACK_EVAL_CALLS v1: purpose=judge model=openai/gpt-6.3-astra calls=100 in_tokens=300000 out_tokens=50000 max_out_tokens=2048 scope=full
 GSTACK_EVAL_CALLS v1 end: lines=3
 ```
 
@@ -99,7 +99,7 @@ GATE_PLAN: file=evals/gate.calls source=price_file sha256=<hex> head=<sha12> inp
 GATE_PRECONDITION: ANTHROPIC_API_KEY, GEMINI_API_KEY and OPENAI_API_KEY set at run time
 GATE_CALLS: purpose=answer model=anthropic/claude-opus-5-5 calls=100 usd=5.6 reservation_usd=0.17984 scope=full
 GATE_CALLS: purpose=answer model=google/gemini-4-neon calls=100 usd=4.2 reservation_usd=0.13488 scope=full
-GATE_CALLS: purpose=judge model=openai/gpt-6.2-astra calls=100 usd=4.4 reservation_usd=0.10592 scope=full
+GATE_CALLS: purpose=judge model=openai/gpt-6.3-astra calls=100 usd=4.4 reservation_usd=0.10592 scope=full
 CHECK: reservation-fits-cap ok (largest one-call reservation $0.1798)
 GATE_PRICE: total=14.2 calls=300 purposes=answer,judge receipt=.gstack/tmp/price-gate/price-gate-<gate12>-<head12>.json
 ```

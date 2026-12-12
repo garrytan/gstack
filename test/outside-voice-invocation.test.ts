@@ -245,7 +245,7 @@ describe('generated outside-review dispatch', () => {
     expect(capture().args).toContain('--json');
     // exec carries the exec-kind selection, no review_model, and no skill catalog (#2914, #2847).
     expect(capture().args.some((arg: string) => arg.startsWith('review_model='))).toBe(false);
-    expect(capture().args).toContain('model="gpt-6.2-astra"');
+    expect(capture().args).toContain('model="gpt-6.3-astra"');
     expect(capture().args).toContain('skills.include_instructions=false');
     expect(capture().prompt).toBe(PROMPT_TEXT);
     // Completion is distinct from approval; the caller retains the P1 fail gate.

@@ -24,7 +24,7 @@ const OPENAI_SOURCE = 'https://developers.openai.com/api/docs/models';
 
 export const MODEL_CATALOG: readonly ModelCatalogEntry[] = Object.freeze([
   { provider: 'anthropic', tier: 'frontier', model: newestModel('fable'), sourceUrl: ANTHROPIC_SOURCE, verifiedAt: '2026-11-24' },
-  { provider: 'openai', tier: 'frontier', model: newestModel('astra'), sourceUrl: OPENAI_SOURCE, verifiedAt: '2026-11-24' },
+  { provider: 'openai', tier: 'frontier', model: newestModel('astra'), sourceUrl: OPENAI_SOURCE, verifiedAt: '2026-12-11' },
   { provider: 'anthropic', tier: 'smart', model: newestModel('opus'), sourceUrl: ANTHROPIC_SOURCE, verifiedAt: '2026-11-24' },
   { provider: 'openai', tier: 'smart', model: newestModel('sol'), sourceUrl: OPENAI_SOURCE, verifiedAt: '2026-11-24' },
 ].map(entry => Object.freeze(entry as ModelCatalogEntry)));
@@ -63,7 +63,7 @@ const GOOGLE_SOURCE = 'https://ai.google.dev/gemini-api/docs/models';
 export const ESCALATION_CATALOG: readonly EscalationCatalogEntry[] = Object.freeze([
   { provider: 'anthropic', family: 'fable', modelId: newestModel('fable'), readOnlyAuditOnly: false, sourceUrl: ANTHROPIC_SOURCE, verifiedAt: '2026-12-01' },
   { provider: 'anthropic', family: 'opus', modelId: newestModel('opus'), readOnlyAuditOnly: false, sourceUrl: ANTHROPIC_SOURCE, verifiedAt: '2026-12-01' },
-  { provider: 'openai', family: 'astra', modelId: newestModel('astra'), readOnlyAuditOnly: false, sourceUrl: OPENAI_SOURCE, verifiedAt: '2026-12-01' },
+  { provider: 'openai', family: 'astra', modelId: newestModel('astra'), readOnlyAuditOnly: false, sourceUrl: OPENAI_SOURCE, verifiedAt: '2026-12-11' },
   { provider: 'openai', family: 'sol', modelId: newestModel('sol'), readOnlyAuditOnly: false, sourceUrl: OPENAI_SOURCE, verifiedAt: '2026-12-01' },
   { provider: 'google', family: 'neon', modelId: newestModel('neon'), readOnlyAuditOnly: false, sourceUrl: GOOGLE_SOURCE, verifiedAt: '2026-12-01' },
   { provider: 'google', family: 'carbon', modelId: newestModel('carbon'), readOnlyAuditOnly: true, sourceUrl: GOOGLE_SOURCE, verifiedAt: '2026-12-01' },

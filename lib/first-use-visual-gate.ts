@@ -10,7 +10,7 @@
  *      or documented live references), preserving reference URLs/IDs intact.
  *   3. Independent cross-modal visual evaluation by >= 2 distinct recognized
  *      non-builder model families (recommended: google/gemini-4-carbon +
- *      openai/gpt-6.2-astra for Anthropic UI), bound to build_fingerprint and
+ *      openai/gpt-6.3-astra for Anthropic UI), bound to build_fingerprint and
  *      every screenshot's SHA-256, failing closed if any judge shares the UI
  *      builder's provider family.
  *   4. Zero unresolved P0/P1 visual, layout, truncation, or taste defects
@@ -41,6 +41,7 @@ import {
   type ImageInfo,
   type VisualImageFormat,
 } from './first-use-image';
+import { newestModel } from './model-families';
 
 export { MIN_SCREENSHOT_DIMENSION, VISUAL_IMAGE_EXTS, detectImageFormat, inspectImage, type ImageInfo, type VisualImageFormat };
 export { parseVisualGateCli, type ParsedVisualGateCli } from './first-use-visual-gate-cli';
@@ -127,9 +128,10 @@ export function uiBuilderOf(manifest: Pick<Manifest, 'builder' | 'ui_builder'>):
 }
 
 export function recommendedVisualJudges(uiBuilderFamily: string): [string, string] {
-  if (uiBuilderFamily === 'google') return ['anthropic/claude-opus-5-5', 'openai/gpt-6.2-astra'];
-  if (uiBuilderFamily === 'openai') return ['google/gemini-4-carbon', 'anthropic/claude-opus-5-5'];
-  return ['google/gemini-4-carbon', 'openai/gpt-6.2-astra'];
+  const astra = `openai/${newestModel('astra')}`;
+  if (uiBuilderFamily === 'google') return [`anthropic/${newestModel('opus')}`, astra];
+  if (uiBuilderFamily === 'openai') return [`google/${newestModel('carbon')}`, `anthropic/${newestModel('opus')}`];
+  return [`google/${newestModel('carbon')}`, astra];
 }
 
 function ensureContainedDir(runDir: string, subdir: string): Result<{ realSubdir: string }> {
