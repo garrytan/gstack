@@ -836,7 +836,7 @@ describe('release gate: pre-persisted nonce reconciliation', () => {
     expect(hSecond.action, hSecond.lines.join('\n')).toBe('gated');
     expect(hServer.dispatches).toHaveLength(1);
     expect(records(h)[0]).toMatchObject({ sha: hHead, verdict: 'GREEN', run: { id: 9001 } });
-  });
+  }, 30_000);
 
   // Value: protects=truncated workflow_runs listings (GitHub's 1,000-result filtered cap or early empty page with total_count > fetched),
   // persistent dispatch failure capping at MAX_RELEASE_ATTEMPTS, and anchored bisect round searches; fails_when=a truncated listing reads
@@ -849,17 +849,49 @@ describe('release gate: pre-persisted nonce reconciliation', () => {
     const head = f.c[4]!;
     const rec = seedPending(f, head, { created_at: new Date(t0).toISOString(), updated_at: new Date(t0).toISOString() });
     const dispatches: string[] = [];
-    const makeTruncatedGh = (mode: 'cap' | 'early-empty' | 'exact-1000'): GateEnv['gh'] => (args) => {
+    const makePagedGh = (mode: 'cap' | 'early-empty' | 'exact-1000' | 'under-cap-950' | 'exact-200' | 'stalled' | 'shifted-dup' | 'stale-low-total'): GateEnv['gh'] => (args) => {
       if (args[0] === 'workflow' && args[1] === 'run') { dispatches.push(args.join(' ')); return { status: 0, stdout: '', stderr: '' }; }
       if (args[0] === 'api' && args.some(a => a.includes('/actions/workflows/'))) {
         const page = Number(args.find(a => a.startsWith('page='))?.slice('page='.length) ?? '1');
-        const makePage = (p: number) => Array.from({ length: RUNS_PER_PAGE }, (_, i) => ({
+        const makePage = (p: number, count = RUNS_PER_PAGE) => Array.from({ length: count }, (_, i) => ({
           id: p * 1000 + i, status: 'completed', conclusion: 'success', head_sha: head, event: 'workflow_dispatch',
           display_title: 'E2E Evals [eval-bg noise-' + p + '-' + i + ']', created_at: new Date(t0 + 1000).toISOString(),
         }));
         if (mode === 'early-empty') {
-          const runs = page === 1 ? makePage(1) : [];
-          return { status: 0, stdout: JSON.stringify({ total_count: 1500, workflow_runs: runs }), stderr: '' };
+          return { status: 0, stdout: JSON.stringify({ total_count: 1500, workflow_runs: page === 1 ? makePage(1) : [] }), stderr: '' };
+        }
+        if (mode === 'stalled') {
+          // Repeated page 1 on page 2 with total_count=200 must fail closed (never count duplicate rows as 200).
+          return { status: 0, stdout: JSON.stringify({ total_count: 200, workflow_runs: makePage(1) }), stderr: '' };
+        }
+        if (mode === 'shifted-dup') {
+          // Page 1 returns ids 1000..1099 (total_count=150); page 2 repeats id 1099 plus 50 new ids (total_count=151).
+          if (page === 1) return { status: 0, stdout: JSON.stringify({ total_count: 150, workflow_runs: makePage(1) }), stderr: '' };
+          const dup = makePage(1, 1)[0]!;
+          return { status: 0, stdout: JSON.stringify({ total_count: 151, workflow_runs: [dup, ...makePage(2, 50)] }), stderr: '' };
+        }
+        if (mode === 'stale-low-total') {
+          // Page 1 reports stale total_count=100 on a full page, but target run sits on page 2.
+          if (page === 1) return { status: 0, stdout: JSON.stringify({ total_count: 100, workflow_runs: makePage(1) }), stderr: '' };
+          return {
+            status: 0,
+            stdout: JSON.stringify({
+              total_count: 101,
+              workflow_runs: [{
+                id: 99999, status: 'completed', conclusion: 'success', head_sha: head, event: 'workflow_dispatch',
+                display_title: 'E2E Evals [eval-bg ' + rec.nonce + ']', created_at: new Date(t0 + 1000).toISOString(),
+              }],
+            }),
+            stderr: '',
+          };
+        }
+        if (mode === 'under-cap-950') {
+          const runs = page <= 9 ? makePage(page) : page === 10 ? makePage(10, 50) : [];
+          return { status: 0, stdout: JSON.stringify({ total_count: 950, workflow_runs: runs }), stderr: '' };
+        }
+        if (mode === 'exact-200') {
+          const runs = page <= 2 ? makePage(page) : [];
+          return { status: 0, stdout: JSON.stringify({ total_count: 200, workflow_runs: runs }), stderr: '' };
         }
         const total = mode === 'cap' ? 1500 : MAX_RUN_PAGES * RUNS_PER_PAGE;
         const runs = page <= MAX_RUN_PAGES ? makePage(page) : [];
@@ -872,13 +904,20 @@ describe('release gate: pre-persisted nonce reconciliation', () => {
       repo: 'o/r', repoRoot: f.work, remote: 'origin', gh, git: gitIn(f.work),
       now: () => tClock, sleep: () => {}, random: () => 'trc001', pollMs: 1, deadline: tClock + 60_000,
     });
-    expect(findRunByNonce(mkEnv(makeTruncatedGh('cap')), GATE.gate_workflow, rec.nonce, t0)).toMatchObject({ status: 'error' });
-    expect(findRunByNonce(mkEnv(makeTruncatedGh('early-empty')), GATE.gate_workflow, rec.nonce, t0)).toMatchObject({ status: 'error' });
-    expect(findRunByNonce(mkEnv(makeTruncatedGh('exact-1000')), GATE.gate_workflow, rec.nonce, t0)).toEqual({ status: 'absent' });
-    const blockedCap = runGate(mkEnv(makeTruncatedGh('cap')), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(findRunByNonce(mkEnv(makePagedGh('cap')), GATE.gate_workflow, rec.nonce, t0)).toMatchObject({ status: 'error' });
+    expect(findRunByNonce(mkEnv(makePagedGh('exact-1000')), GATE.gate_workflow, rec.nonce, t0)).toMatchObject({ status: 'error' });
+    expect(findRunByNonce(mkEnv(makePagedGh('early-empty')), GATE.gate_workflow, rec.nonce, t0)).toMatchObject({ status: 'error' });
+    expect(findRunByNonce(mkEnv(makePagedGh('stalled')), GATE.gate_workflow, rec.nonce, t0)).toMatchObject({ status: 'error' });
+    expect(findRunByNonce(mkEnv(makePagedGh('shifted-dup')), GATE.gate_workflow, rec.nonce, t0)).toMatchObject({ status: 'error' });
+    expect(findRunByNonce(mkEnv(makePagedGh('stale-low-total')), GATE.gate_workflow, rec.nonce, t0)).toMatchObject({ status: 'found', run: { id: 99999 } });
+    expect(findRunByNonce(mkEnv(makePagedGh('under-cap-950')), GATE.gate_workflow, rec.nonce, t0)).toEqual({ status: 'absent' });
+    expect(findRunByNonce(mkEnv(makePagedGh('exact-200')), GATE.gate_workflow, rec.nonce, t0)).toEqual({ status: 'absent' });
+    const blockedCap = runGate(mkEnv(makePagedGh('cap')), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
     expect(blockedCap.action).toBe('failed');
-    const blockedEmpty = runGate(mkEnv(makeTruncatedGh('early-empty')), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
-    expect(blockedEmpty.action).toBe('failed');
+    const blockedStalled = runGate(mkEnv(makePagedGh('stalled')), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(blockedStalled.action).toBe('failed');
+    const blockedShifted = runGate(mkEnv(makePagedGh('shifted-dup')), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(blockedShifted.action).toBe('failed');
     expect(dispatches).toHaveLength(0);
 
     // 2. Persistent dispatch failure (HTTP 422 on every call) stops after MAX_RELEASE_ATTEMPTS and asks operator to diagnose.
@@ -918,10 +957,12 @@ describe('release gate: pre-persisted nonce reconciliation', () => {
     expect(gServer.dispatches).toHaveLength(MAX_RELEASE_ATTEMPTS);
     expect(r4.lines[0]).toContain('diagnose');
 
-    // 3. Bisect round follow() passes created=>= anchor (round.created_at minus CLOCK_SKEW_MARGIN_MS) instead of unanchored history scan.
+    // 3. Bisect round follow() passes created=>= anchor (round.created_at minus CLOCK_SKEW_MARGIN_MS), strictly distinct from recordAnchorMs.
     const h = fixture();
     const hHead = h.c[4]!;
-    const hClock = t0 + 60_000;
+    const gateT = t0 + 60_000;
+    const bisectT = gateT + 3 * 3_600_000;
+    let hClock = gateT;
     const hRuns: Run[] = [];
     const hArtifacts = new Map<number, Record<string, Record<string, string>>>();
     const hServer = paginatedGh({
@@ -947,11 +988,13 @@ describe('release gate: pre-persisted nonce reconciliation', () => {
             },
           };
         }
+        // Advance clock by 3 hours once the RED gate completes so the bisect round gets a distinct created_at.
+        hClock = bisectT;
         return {
           run: {
             id: 9400, status: 'completed', conclusion: 'failure', head_sha: hHead, event: 'workflow_dispatch',
             display_title: 'E2E Evals [eval-bg ' + inputs.nonce + ']', html_url: 'https://github.com/o/r/actions/runs/9400',
-            run_attempt: 1, created_at: new Date(hClock).toISOString(),
+            run_attempt: 1, created_at: new Date(gateT).toISOString(),
           },
           artifacts: report('RED', ['case-a  rule  FAIL  VERDICT']),
         };
@@ -959,16 +1002,52 @@ describe('release gate: pre-persisted nonce reconciliation', () => {
     });
     const hEnv: GateEnv = {
       repo: 'o/r', repoRoot: h.work, remote: 'origin', gh: hServer.gh, git: gitIn(h.work),
-      now: () => hClock, sleep: () => {}, random: () => 'bis001', pollMs: 1, deadline: hClock + 3_600_000,
+      now: () => hClock, sleep: () => {}, random: () => 'bis001', pollMs: 1, deadline: bisectT + 3_600_000,
     };
     const hRes = runGate(hEnv, { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
     expect(hRes.action, hRes.lines.join('\n')).toBe('held');
-    expect(hServer.queries.length).toBeGreaterThanOrEqual(2);
-    const expectedCreated = '>=' + new Date(hClock - CLOCK_SKEW_MARGIN_MS).toISOString().replace(/\.\d{3}Z$/, 'Z');
-    for (const q of hServer.queries) {
-      expect(q.created).toBe(expectedCreated);
-    }
-  });
+    const gateCreated = '>=' + new Date(gateT - CLOCK_SKEW_MARGIN_MS).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    const bisectCreated = '>=' + new Date(bisectT - CLOCK_SKEW_MARGIN_MS).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    expect(bisectCreated).not.toBe(gateCreated);
+    expect(hServer.queries.some(q => q.created === gateCreated)).toBe(true);
+    expect(hServer.queries.some(q => q.created === bisectCreated)).toBe(true);
+
+    // 4. Concurrent CLI invocations racing to claim the same retry (or initial pending note): CAS rejects the second writer with 0 dispatches.
+    const rc = fixture();
+    const rcHead = rc.c[4]!;
+    const rcPending = seedPending(rc, rcHead, { created_at: new Date(t0).toISOString(), updated_at: new Date(t0).toISOString() });
+    const workB = path.join(rc.root, 'work-b');
+    expect(gitIn(rc.root)(['clone', '-q', rc.origin, workB]).ok).toBe(true);
+    let raced = false;
+    const rcDispatches: string[] = [];
+    const raceGh: GateEnv['gh'] = (args) => {
+      if (args[0] === 'workflow' && args[1] === 'run') {
+        rcDispatches.push(args.join(' '));
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      if (args[0] === 'api' && args.some(a => a.includes('/actions/workflows/'))) {
+        if (!raced) {
+          // Simulate writer A winning the retry claim on origin while writer B is reconciling.
+          raced = true;
+          const won: ReleaseRecord = { ...rcPending, attempts: 2, updated_at: new Date(t0 + MIN_INDEXING_DELAY_MS + 1000).toISOString(), detail: 'claimed by writer A' };
+          expect(persist(rc.work, [won]).pushed).toBe(true);
+        }
+        return { status: 0, stdout: JSON.stringify({ total_count: 0, workflow_runs: [] }), stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: 'unexpected gh call: ' + args.join(' ') };
+    };
+    const rcClock = t0 + MIN_INDEXING_DELAY_MS + 5_000;
+    const raceEnv: GateEnv = {
+      repo: 'o/r', repoRoot: workB, remote: 'origin', gh: raceGh, git: gitIn(workB),
+      now: () => rcClock, sleep: () => {}, random: () => 'cas001', pollMs: 1, deadline: rcClock + 60_000,
+    };
+    const raceOut = runGate(raceEnv, { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(raceOut.action, raceOut.lines.join('\n')).toBe('failed');
+    expect(raceOut.lines.at(-1)).toContain('already claimed this retry');
+    expect(rcDispatches).toHaveLength(0);
+    // Origin still preserves writer A's record without clobbering it.
+    expect(records(rc)[0]).toMatchObject({ sha: rcHead, attempts: 2, detail: 'claimed by writer A' });
+  }, 30_000);
 });
 
 describe('release gate: red, bisect and the hold', () => {

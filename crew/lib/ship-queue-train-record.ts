@@ -333,6 +333,69 @@ export function persist(repoRoot: string, records: AnyRecord[], opts: { push?: b
   return { pushed: false, detail: `git push ${NOTES_REF} failed after 3 tries: ${last}` };
 }
 
+/**
+ * Atomically claim a release record transition on `remote`'s `NOTES_REF` using
+ * compare-and-swap (`--force-with-lease`): fetches the remote notes tip, verifies
+ * the remote note for `rec` still satisfies `expected(remoteRec)`, applies `rec`
+ * onto the fetched tip, and pushes conditionally. Retries up to 3 times if an
+ * unrelated note moved the ref; returns `conflict` if another writer already
+ * mutated `rec`'s own note so concurrent CLI runs never double-dispatch.
+ */
+export function persistExclusive(
+  repoRoot: string,
+  rec: ReleaseRecord,
+  opts: { remote?: string; expected: (remoteRec: ReleaseRecord | null) => boolean },
+): { status: 'claimed' | 'conflict' | 'error'; detail: string; remoteRec?: ReleaseRecord | null } {
+  const remote = opts.remote ?? 'origin';
+  const blob = git(repoRoot, ['hash-object', '-w', '--stdin'], undefined, noteName(rec));
+  if (!blob.ok || !blob.out) return { status: 'error', detail: 'could not hash note target locally' };
+  let last = '';
+  for (let i = 0; i < 3; i++) {
+    const f = git(repoRoot, ['fetch', '--no-tags', '-q', remote, `+${NOTES_REF}:${NOTES_REMOTE_REF}`]);
+    const absent = !f.ok && /couldn't find remote ref|no such ref/i.test(f.err);
+    if (!f.ok && !absent) return { status: 'error', detail: `git fetch ${NOTES_REF} failed: ${f.err.slice(0, 160)}` };
+    const remoteTip = absent ? '' : git(repoRoot, ['rev-parse', '--verify', '--quiet', NOTES_REMOTE_REF]).out;
+    let remoteRec: ReleaseRecord | null = null;
+    if (remoteTip) {
+      const listed = git(repoRoot, ['notes', `--ref=${NOTES_REMOTE_REF}`, 'list', blob.out]);
+      if (listed.ok && listed.out) {
+        const shown = git(repoRoot, ['cat-file', 'blob', listed.out]);
+        if (!shown.ok) return { status: 'error', detail: `cannot read remote release note ${listed.out.slice(0, 12)}` };
+        try {
+          const parsed = JSON.parse(shown.out) as { kind?: unknown };
+          if (parsed && parsed.kind === 'release') remoteRec = parsed as ReleaseRecord;
+        } catch {
+          return { status: 'error', detail: `corrupt remote release note for ${rec.sha.slice(0, 12)}` };
+        }
+      } else if (!listed.ok && listed.err && !/no note found/i.test(listed.err)) {
+        return { status: 'error', detail: `git notes list failed: ${listed.err.slice(0, 160)}` };
+      }
+    }
+    if (!opts.expected(remoteRec)) {
+      if (remoteTip) git(repoRoot, ['update-ref', NOTES_REF, remoteTip]);
+      if (remoteRec) writeJsonAtomic(recordPath(remoteRec), remoteRec);
+      return { status: 'conflict', detail: 'another writer already updated this release record on remote', remoteRec };
+    }
+    if (remoteTip) {
+      const upd = git(repoRoot, ['update-ref', NOTES_REF, remoteTip]);
+      if (!upd.ok) return { status: 'error', detail: `cannot align local ${NOTES_REF} to remote tip` };
+    } else {
+      git(repoRoot, ['update-ref', '-d', NOTES_REF]);
+    }
+    if (!git(repoRoot, ['notes', `--ref=${NOTES_REF}`, 'add', '-f', '-F', '-', blob.out], notesEnv(), JSON.stringify(rec)).ok) {
+      return { status: 'error', detail: 'could not write the release note locally' };
+    }
+    const p = git(repoRoot, ['push', '-q', `--force-with-lease=${NOTES_REF}:${remoteTip}`, remote, `${NOTES_REF}:${NOTES_REF}`]);
+    const held = p.ok ? remoteHoldsNotes(repoRoot, remote) : null;
+    if (held?.ok) {
+      writeJsonAtomic(recordPath(rec), rec);
+      return { status: 'claimed', detail: `notes claimed on ${remote} ${NOTES_REF}` };
+    }
+    last = held ? held.detail : p.err.slice(0, 160);
+  }
+  return { status: 'error', detail: `exclusive push to ${NOTES_REF} failed after 3 tries: ${last}` };
+}
+
 function canonicalJson(v: unknown): string {
   if (Array.isArray(v)) return '[' + v.map(canonicalJson).join(',') + ']';
   if (v && typeof v === 'object') {

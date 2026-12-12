@@ -32,7 +32,7 @@ import { MAX_BISECT_CASES, MAX_PREFIXES, RELEASE_BISECT_ARTIFACT, RELEASE_BISECT
 import type { ReleaseGatePolicy } from '../../lib/release-gate-policy';
 import { loadPolicyFromBase, mergePolicy, validatePolicy } from '../../lib/ship-policy';
 import {
-  CASE_ID, NOTES_REF, fetchNotes, persist, repoIdentity,
+  CASE_ID, NOTES_REF, fetchNotes, persist, persistExclusive, repoIdentity,
   type PrefixResult, type ReleaseBisect, type ReleaseBisectRound, type ReleaseRecord,
 } from './ship-queue-train-record';
 
@@ -242,8 +242,10 @@ export function findRunByNonce(env: GateEnv, workflow: string, nonce: string, an
   const createdFrom = createdWindowStart(anchorMs);
   const needle = `[eval-bg ${nonce}]`;
   const seenIds = new Set<number>();
-  let fetched = 0;
+  let seenWithoutId = 0;
   let maxTotalCount: number | null = null;
+  let duplicateDetected = false;
+  const uniqueSeen = () => seenIds.size + seenWithoutId;
   for (let page = 1; page <= MAX_RUN_PAGES; page++) {
     const args = [
       'api', '-X', 'GET', `repos/${env.repo}/actions/workflows/${workflow}/runs`,
@@ -269,23 +271,40 @@ export function findRunByNonce(env: GateEnv, workflow: string, nonce: string, an
     const pageTotal = typeof parsed.total_count === 'number' && Number.isFinite(parsed.total_count) ? parsed.total_count : null;
     if (pageTotal !== null && (maxTotalCount === null || pageTotal > maxTotalCount)) maxTotalCount = pageTotal;
     if (runs.length === 0) {
-      if (maxTotalCount !== null && fetched < maxTotalCount) {
-        return { status: 'error', error: `workflow run search truncated at ${fetched} of ${maxTotalCount} runs on page ${page} (incomplete listing)` };
+      if (duplicateDetected) {
+        return { status: 'error', error: `workflow run pagination overlapped across pages (${uniqueSeen()} unique runs seen; incomplete listing)` };
+      }
+      if (maxTotalCount !== null && uniqueSeen() < maxTotalCount) {
+        return { status: 'error', error: `workflow run search truncated at ${uniqueSeen()} of ${maxTotalCount} unique runs on page ${page} (incomplete listing)` };
       }
       return { status: 'absent' };
     }
     let newOnPage = 0;
     for (const run of runs) {
-      if (typeof run.id === 'number' && !seenIds.has(run.id)) { seenIds.add(run.id); newOnPage++; }
+      if (typeof run.id === 'number') {
+        if (seenIds.has(run.id)) duplicateDetected = true;
+        else { seenIds.add(run.id); newOnPage++; }
+      } else {
+        seenWithoutId++;
+        newOnPage++;
+      }
     }
-    fetched += runs.length;
-    if (maxTotalCount !== null && fetched >= maxTotalCount) return { status: 'absent' };
-    if (runs.length < RUNS_PER_PAGE && maxTotalCount === null) return { status: 'absent' };
-    if (page > 1 && newOnPage === 0) return { status: 'error', error: `workflow run pagination stalled on page ${page}` };
+    if (page > 1 && newOnPage === 0) {
+      return { status: 'error', error: `workflow run pagination stalled on page ${page} (${uniqueSeen()} unique runs seen)` };
+    }
+    if (runs.length < RUNS_PER_PAGE) {
+      if (duplicateDetected) {
+        return { status: 'error', error: `workflow run pagination overlapped across pages (${uniqueSeen()} unique runs seen; incomplete listing)` };
+      }
+      if (maxTotalCount !== null && uniqueSeen() < maxTotalCount) {
+        return { status: 'error', error: `workflow run search returned short page ${page} with only ${uniqueSeen()} of ${maxTotalCount} unique runs (incomplete listing)` };
+      }
+      return { status: 'absent' };
+    }
   }
   return {
     status: 'error',
-    error: `workflow run search exceeded ${MAX_RUN_PAGES} pages (${fetched} runs fetched${maxTotalCount !== null ? ` of ${maxTotalCount}` : ''}; incomplete listing)`,
+    error: `workflow run search reached ${MAX_RUN_PAGES}-page cap (${uniqueSeen()} unique runs seen${maxTotalCount !== null ? ` of ${maxTotalCount}` : ''}; incomplete listing)`,
   };
 }
 
@@ -351,6 +370,18 @@ function save(env: GateEnv, rec: ReleaseRecord, lines: string[]): boolean {
   const p = persist(env.repoRoot, [rec], { remote: env.remote });
   if (!p.pushed) lines.push(`RELEASE: record ${p.detail}`);
   return p.pushed;
+}
+
+function claimRecord(
+  env: GateEnv,
+  rec: ReleaseRecord,
+  expected: (remoteRec: ReleaseRecord | null) => boolean,
+  lines: string[],
+): 'claimed' | 'conflict' | 'error' {
+  rec.updated_at = envNowIso(env);
+  const p = persistExclusive(env.repoRoot, rec, { remote: env.remote, expected });
+  if (p.status !== 'claimed') lines.push(`RELEASE: record ${p.detail}`);
+  return p.status;
 }
 
 interface Context { gate: ReleaseGatePolicy; repoKey: string; stable: string | null; records: ReleaseRecord[]; isAncestor: (a: string, b: string) => boolean }
@@ -533,8 +564,16 @@ export function runGate(env: GateEnv, o: RunOptions): GateOut {
           return out('failed', candidate.sha);
         }
         if (reconciled.status === 'absent') {
+          const prevAttempts = candidate.attempts;
+          const prevNonce = candidate.nonce;
           Object.assign(candidate, { verdict: 'INCOMPLETE', incomplete_reason: null, detail: `never dispatched before ${gate.branch} moved to ${short(head)}` });
-          if (!save(env, candidate, lines)) return out('failed', candidate.sha);
+          const claimed = claimRecord(env, candidate, r =>
+            r !== null && r.verdict === 'PENDING' && r.nonce === prevNonce && r.attempts === prevAttempts && !r.run && !r.dispatched_at,
+            lines);
+          if (claimed !== 'claimed') {
+            lines.push(`RELEASE: incomplete sha=${candidate.sha} run=- (${claimed === 'conflict' ? 'another release-gate run updated this pending record concurrently' : 'could not close stranded pending gate'}; nothing dispatched)`);
+            return out('failed', candidate.sha);
+          }
           lines.push(`RELEASE: closed stranded pending gate on ${short(candidate.sha)} (nonce ${candidate.nonce}: ${candidate.detail})`);
           continue;
         }
@@ -645,10 +684,15 @@ export function runGate(env: GateEnv, o: RunOptions): GateOut {
       lines.push(`RELEASE: incomplete sha=${sha} run=- (${prior.detail}); diagnose before retrying`);
       return out('failed', sha);
     }
-    prior.attempts += 1;
+    const prevAttempts = prior.attempts;
+    const prevNonce = prior.nonce;
+    prior.attempts = prevAttempts + 1;
     prior.detail = 're-dispatching after authoritative empty nonce search';
-    if (!save(env, prior, lines)) {
-      lines.push(`RELEASE: incomplete sha=${sha} run=- (could not persist attempt ${prior.attempts} before re-dispatch; nothing dispatched)`);
+    const claimed = claimRecord(env, prior, r =>
+      r !== null && r.verdict === 'PENDING' && r.nonce === prevNonce && r.attempts === prevAttempts && !r.run && !r.dispatched_at,
+      lines);
+    if (claimed !== 'claimed') {
+      lines.push(`RELEASE: incomplete sha=${sha} run=- (${claimed === 'conflict' ? 'another release-gate run already claimed this retry on origin; reconcile on next run' : `could not persist attempt ${prior.attempts} before re-dispatch`}; nothing dispatched)`);
       return out('failed', sha);
     }
     return dispatchAndFollow(env, c, prior, lines, out);
@@ -659,7 +703,13 @@ export function runGate(env: GateEnv, o: RunOptions): GateOut {
     nonce: makeNonce('gate', sha, sha, env.random(), { purpose: 'backstop' }), attempts: (prior?.attempts ?? 0) + 1, run: null, dispatched_at: null, incomplete_reason: null, verdict: 'PENDING',
     red_cases: [], flaky: [], cost_usd: null, detail: 'dispatching', bisect: null, created_at: now, updated_at: now,
   };
-  if (!save(env, rec, lines)) { lines.push(`RELEASE: incomplete sha=${sha} run=- (the record did not reach ${env.remote}; nothing dispatched, so no run repeats a paid gate)`); return out('failed', sha); }
+  const claimed = claimRecord(env, rec, r =>
+    prior === null ? r === null : (r !== null && r.verdict === prior.verdict && r.attempts === prior.attempts && r.nonce === prior.nonce),
+    lines);
+  if (claimed !== 'claimed') {
+    lines.push(`RELEASE: incomplete sha=${sha} run=- (${claimed === 'conflict' ? 'another release-gate run already claimed this commit on origin; nothing dispatched' : `the record did not reach ${env.remote}; nothing dispatched, so no run repeats a paid gate`})`);
+    return out('failed', sha);
+  }
   return dispatchAndFollow(env, c, rec, lines, out);
 }
 
