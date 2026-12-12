@@ -128,9 +128,9 @@ Read `git diff "$DIFF_BASE"`, each file from `git ls-files --others --exclude-st
 > **STOP.** Before 4.8 edge-case, Read `~/.claude/skills/gstack/review/sections/edge-case-audit.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 ## Confidence Calibration
-**Pre-Report Self-Verify & Dedup:** `path:line`. **REQUIRED if `CRITICAL >= 1`:** `gstack-review-precision gate --repo . [--read-only] --format text`
+**Pre-Report Self-Verify & Dedup:** **REQUIRED if `CRITICAL >= 1`:** `gstack-review-precision gate --repo . [--read-only] --format text --diff-base "$DIFF_BASE"`
 >=7 keep,5-6 med,<=4 drop
-`Pre-Landing Review: N issues (X critical, Y informational)`/`No issues found.`; `[CRITICAL|INFORMATIONAL] (N/10) path:line - bug`; `Gate edits: <summary|none>`
+`Pre-Landing Review: N issues (X critical, Y informational)`/`No issues found.`;`[CRITICAL|INFORMATIONAL] (N/10) path:line - bug`;`Gate edits: <summary|none>`
 ## Step 5: Fix-First Review
 Read-only: report/stop. Interactive: 4.7–4.8 (Step 4.7/Step 4.8; inline: keep 4.7 smoke)
 > **STOP.** Before 5.0 skip reuse, Read `~/.claude/skills/gstack/review/sections/shared-code-reuse.md` and execute it

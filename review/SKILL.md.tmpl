@@ -73,9 +73,9 @@ Read `git diff "$DIFF_BASE"`, each file from `git ls-files --others --exclude-st
 {{SECTION:review-army}}
 {{SECTION:edge-case-audit}}
 ## Confidence Calibration
-**Pre-Report Self-Verify & Dedup:** `path:line`. **REQUIRED if `CRITICAL >= 1`:** `gstack-review-precision gate --repo . [--read-only] --format text`
+**Pre-Report Self-Verify & Dedup:** **REQUIRED if `CRITICAL >= 1`:** `gstack-review-precision gate --repo . [--read-only] --format text --diff-base "$DIFF_BASE"`
 >=7 keep,5-6 med,<=4 drop
-`Pre-Landing Review: N issues (X critical, Y informational)`/`No issues found.`; `[CRITICAL|INFORMATIONAL] (N/10) path:line - bug`; `Gate edits: <summary|none>`
+`Pre-Landing Review: N issues (X critical, Y informational)`/`No issues found.`;`[CRITICAL|INFORMATIONAL] (N/10) path:line - bug`;`Gate edits: <summary|none>`
 ## Step 5: Fix-First Review
 Read-only: report/stop. Interactive: 4.7–4.8 (Step 4.7/Step 4.8; inline: keep 4.7 smoke)
 {{SECTION:shared-code-reuse}}
