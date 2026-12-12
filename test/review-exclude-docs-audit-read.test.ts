@@ -12,6 +12,7 @@ import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { REVIEW_EXCLUDE_KEY_VERSION } from '../lib/ship-policy';
 import { cleanup, commit, makeFixtureRepo, runBin, write, type FixtureRepo } from './helpers/pregate-fixture';
+import { seedCleanReviewLoop, seedRepoReviewLoop } from './helpers/review-loop-fixture';
 
 const repos: FixtureRepo[] = [];
 afterEach(() => { while (repos.length) cleanup(repos.pop()!); });
@@ -39,7 +40,7 @@ function auditedAfterReview(lines = ['A token is read from the store and retried
   commit(repo, {}, 'docs audit');
   const head = repo.git('rev-parse', 'HEAD');
   const body = path.join(repo.root, 'body.md');
-  const writeReceipt = (extra: string[] = []) => runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '10059', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body,
+  const writeReceipt = (extra: string[] = []) => runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '10059', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedRepoReviewLoop(repo), '--body', body,
     '--review-exclude', reviewed, '--docs-post', post, '--docs-pre', pre,
     '--review-targeted', JSON.stringify({ classes: ['money', 'gate', 'auth', 'secret'], rules: 'r', brief_sha: 'a'.repeat(64), status: 'done', findings: 0, raised_by: 'targeted', head }), ...extra]);
   const record = (over: Record<string, unknown>) => { const f = path.join(repo.root, 'docs-read.json'); fs.writeFileSync(f, JSON.stringify({ head, paths: [DOC], reviewer: 'claude-opus-5-5', verdict: 'clean', ...over })); return f; };
@@ -138,7 +139,7 @@ describe('gstack-ship-receipt write binds review_exclude when only verified rule
     }, 'post-review ruled doc edits');
     const head = repo.git('rev-parse', 'HEAD');
     const body = path.join(repo.root, 'body.md');
-    const writeReceipt = () => runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '42', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body, '--review-exclude', reviewed], env);
+    const writeReceipt = () => runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '42', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedRepoReviewLoop(repo, env), '--body', body, '--review-exclude', reviewed], env);
     const rule = (file: string) => runBin(repo, 'gstack-approvals', ['rule', '--finding', `edit:${file}`, '--head', head, '--reason', 'ships as a disclosed note', '--words', 'ship it with the note', '--by', 'Main Reviewer'], env);
 
     // Unruled: must refuse.
@@ -193,7 +194,7 @@ describe('gstack-ship-receipt write binds review_exclude when only verified rule
     const rulings = runBin(repo, 'gstack-approvals', ['rulings'], env).out.trim();
     const body = path.join(repo.root, 'body.md');
     fs.writeFileSync(body, `## Summary\n\nChange.\n\n${rulings}\n`);
-    const ok = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '43', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body, '--review-exclude', reviewed, '--docs-post', post, '--docs-pre', pre], env);
+    const ok = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '43', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedRepoReviewLoop(repo, env), '--body', body, '--review-exclude', reviewed, '--docs-post', post, '--docs-pre', pre], env);
     expect({ status: ok.status, err: ok.status === EXIT.ok ? '' : ok.err }).toEqual({ status: EXIT.ok, err: '' });
     expect(ok.err).toContain('REVIEW_EXCLUDE_RULED_EDIT:');
     expect(ok.err).toContain('REVIEW_EXCLUDE_DOCS_AUDIT:');
@@ -209,8 +210,9 @@ describe('gstack-ship-receipt write binds review_exclude when only verified rule
     fs.writeFileSync(s.body, `## Summary\n\nChange.\n\n${rulings}\n`);
     const post = path.join(s.repo.root, 'ship-docs-1-post.json');
     const pre = path.join(s.repo.root, 'docs-audit.json');
+    const seedLoop = seedRepoReviewLoop(s.repo, env);
     const writeAtHead = (extra: string[] = []) => runBin(s.repo, 'gstack-ship-receipt', [
-      'write', '--pr', '10059', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', s.body,
+      'write', '--pr', '10059', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedLoop, '--body', s.body,
       '--review-exclude', s.reviewed, '--docs-post', post, '--docs-pre', pre,
       '--review-targeted', JSON.stringify({ classes: ['money', 'gate', 'auth', 'secret'], rules: 'r', brief_sha: 'a'.repeat(64), status: 'done', findings: 0, raised_by: 'targeted', head }),
       ...extra,
@@ -248,7 +250,7 @@ describe('gstack-ship-receipt write binds review_exclude when only verified rule
     expect(runBin(repo, 'gstack-approvals', ['rule', '--finding', 'edit:docs/guides/ruled-only.md', '--head', head1, '--reason', 'ships as a disclosed note', '--words', 'ship it with the note', '--by', 'Main Reviewer'], env).status).toBe(0);
     const body = path.join(repo.root, 'body-edge.md');
     fs.writeFileSync(body, `## Summary\n\nChange.\n\n${runBin(repo, 'gstack-approvals', ['rulings'], env).out.trim()}\n`);
-    const noopOk = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '44', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body, '--review-exclude', reviewed, '--docs-post', post, '--docs-pre', pre], env);
+    const noopOk = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '44', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedRepoReviewLoop(repo, env), '--body', body, '--review-exclude', reviewed, '--docs-post', post, '--docs-pre', pre], env);
     expect({ status: noopOk.status, err: noopOk.status === EXIT.ok ? '' : noopOk.err }).toEqual({ status: EXIT.ok, err: '' });
     expect(noopOk.err).toContain('REVIEW_EXCLUDE_RULED_EDIT:');
 

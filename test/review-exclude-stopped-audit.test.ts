@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { REVIEW_EXCLUDE_KEY_VERSION } from '../lib/ship-policy';
 import { cleanup, commit, makeFixtureRepo, runBin, write, type FixtureRepo } from './helpers/pregate-fixture';
+import { seedCleanReviewLoop, seedRepoReviewLoop } from './helpers/review-loop-fixture';
 
 const repos: FixtureRepo[] = [];
 afterEach(() => { while (repos.length) cleanup(repos.pop()!); });
@@ -46,7 +47,7 @@ function stoppedThenReaudited(opts: { a1Run?: string; moveHead?: boolean; refusa
   };
   commit(repo, {}, 'docs audit');
   const body = path.join(repo.root, 'body.md');
-  const writeWith = (postFile: string) => runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '10036', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body,
+  const writeWith = (postFile: string) => runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '10036', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedRepoReviewLoop(repo), '--body', body,
     '--review-exclude', reviewed, '--docs-post', postFile, '--docs-pre', a2,
     '--review-targeted', JSON.stringify({ classes: ['money', 'gate', 'auth', 'secret'], rules: 'r', brief_sha: 'a'.repeat(64), status: 'done', findings: 0, raised_by: 'targeted', head: repo.git('rev-parse', 'HEAD') })]);
   return { carried, post, plain, writeWith, refused };

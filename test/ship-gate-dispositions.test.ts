@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { extractReceipt, readyTailLines } from '../lib/ship-receipt';
 import { RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
+import { seedCleanReviewLoop, seedRepoReviewLoop } from './helpers/review-loop-fixture';
 import { spawnSync } from 'node:child_process';
 import { buildRow, locate, type ApprovalRow, type StoreLocation } from '../lib/approval-record';
 import { GATE_SOURCE, gateDispositionDigest, gateDispositionRow } from '../lib/gate-dispositions';
@@ -152,7 +153,7 @@ describe('finish with a gate disposition (GST-2491)', () => {
     expect(gate(f, GATE, head).status).toBe(0);
     const line = run(f, 'gstack-approvals', ['dispositions']).stdout.trim();
     const body = path.join(f.root, 'body.md');
-    const write = () => f.run(path.join(BIN, 'gstack-ship-receipt'), ['write', '--pr', '906', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body], { GSTACK_APPROVALS_MIRROR: '0' });
+    const write = () => f.run(path.join(BIN, 'gstack-ship-receipt'), ['write', '--pr', '906', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedRepoReviewLoop(f, { GSTACK_APPROVALS_MIRROR: '0' }), '--body', body], { GSTACK_APPROVALS_MIRROR: '0' });
     fs.writeFileSync(body, '## Pre-Landing Review\n\nGate edits: 1 listed, 1 read, 1 findings — 1 kept, 0 restored, 0 open\n');
     const short = write();
     expect([short.status, short.stderr]).toEqual([EXIT.fail, expect.stringContaining(`does not list gate disposition ${JSON.stringify(line)}`)]);
@@ -249,7 +250,7 @@ describe('a disposition the lane makes for itself is refused or ignored (GST-249
     expect([f.git('cat-file', '-e', `${head}^{commit}`).status, f.git('--git-dir', f.origin, 'cat-file', '-e', `${head}^{commit}`).status]).not.toContain(0);
     const body = path.join(f.root, 'body.md');
     fs.writeFileSync(body, '## Pre-Landing Review\n\nNo issues found.\n');
-    const ok = f.run(path.join(BIN, 'gstack-ship-receipt'), ['write', '--pr', '906', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body], { GSTACK_APPROVALS_MIRROR: '0' });
+    const ok = f.run(path.join(BIN, 'gstack-ship-receipt'), ['write', '--pr', '906', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedRepoReviewLoop(f, { GSTACK_APPROVALS_MIRROR: '0' }), '--body', body], { GSTACK_APPROVALS_MIRROR: '0' });
     expect(ok.status, ok.stderr).toBe(EXIT.ok);
     expect(extractReceipt(ok.stdout).receipt?.gate_dispositions).toEqual([]);
   });

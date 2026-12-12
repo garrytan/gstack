@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { extractReceipt } from '../lib/ship-receipt';
 import { cleanup, commit, makeFixtureRepo as makeRepo, runBin, write, type FixtureRepo } from './helpers/pregate-fixture';
+import { seedRepoReviewLoop } from './helpers/review-loop-fixture';
 const makeFixtureRepo = (): FixtureRepo => { const r = makeRepo(); r.git('config', 'core.longpaths', 'true'); return r; };
 
 setDefaultTimeout(120_000);
@@ -26,7 +27,7 @@ describe('carry with a large product diff (GST-448)', () => {
     const repo = makeFixtureRepo(); repos.push(repo);
     commit(repo, receipts(6000, 'base'), 'results: 6000 run receipts');
     const body = path.join(repo.root, 'body.md');
-    const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '9', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body]);
+    const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '9', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedRepoReviewLoop(repo), '--body', body]);
     expect(w.status).toBe(EXIT.ok);
     const reviewed = extractReceipt(fs.readFileSync(body, 'utf8')).receipt!.product_patch_id;
     expect(reviewed).toMatch(/^[0-9a-f]{40}$/);
@@ -46,7 +47,7 @@ describe('carry with a large product diff (GST-448)', () => {
     const repo = makeFixtureRepo(); repos.push(repo);
     commit(repo, receipts(6000, 'base'), 'results: 6000 run receipts');
     const body = path.join(repo.root, 'body.md');
-    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '9', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body]).status).toBe(EXIT.ok);
+    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '9', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedRepoReviewLoop(repo), '--body', body]).status).toBe(EXIT.ok);
     commit(repo, { [`${DIR}/base-run-00042.json`]: '{"run":42,"tag":"base","score":0.9}\n' }, 'results: rescore run 42');
     const out = runBin(repo, 'gstack-ship-receipt', ['carry', '--body', body, '--base', 'main']);
     expect([out.status, out.out.split('\n').find(l => l.startsWith('CARRY:'))]).toEqual([EXIT.refused, 'CARRY: refused (RECEIPT_CARRY_PRODUCT_CHANGED)']);
@@ -59,7 +60,7 @@ describe('carry with a large product diff (GST-448)', () => {
     const repo = makeFixtureRepo(); repos.push(repo);
     commit(repo, receipts(3, 'base'), 'results: 3 run receipts');
     const body = path.join(repo.root, 'body.md');
-    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '9', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body]).status).toBe(EXIT.ok);
+    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '9', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedRepoReviewLoop(repo), '--body', body]).status).toBe(EXIT.ok);
     repo.git('checkout', '-q', 'main');
     write(repo.work, 'docs/README.md', '# docs moved on main\n');
     repo.git('add', '-A'); repo.git('commit', '-qm', 'main moves on'); repo.git('push', '-q', 'origin', 'main');
@@ -84,7 +85,7 @@ describe('carry with a large product diff (GST-448)', () => {
     for (const d of [stale, fresh]) { fs.mkdirSync(d); fs.writeFileSync(path.join(d, 'diff.patch'), 'diff\n'); }
     const old = new Date(Date.now() - 2 * 60 * 60 * 1000); fs.utimesSync(stale, old, old);
     const body = path.join(repo.root, 'body.md');
-    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '9', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body]).status).toBe(EXIT.ok);
+    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '9', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedRepoReviewLoop(repo), '--body', body]).status).toBe(EXIT.ok);
     expect([fs.existsSync(stale), fs.existsSync(fresh)]).toEqual([false, true]);
   });
 });

@@ -13,6 +13,7 @@ import { EXIT } from '../../lib/headless-artifacts';
 import { extractReceipt, placeReceipt } from '../../lib/ship-receipt';
 import { planRecheck, RECHECK_PACKET_BYTES, RECHECK_RANGE_DIFF_CAP } from '../lib/ship-recheck';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from '../../test/helpers/restamp-fixture';
+import { seedRepoReviewLoop } from '../../test/helpers/review-loop-fixture';
 
 const repos: FixtureRepo[] = [];
 afterEach(() => { while (repos.length) cleanup(repos.pop()!); });
@@ -59,7 +60,7 @@ function reviewed(files: Record<string, string> = { 'src/app.ts': 'export const 
   const body = path.join(repo.root, 'body.md');
   fs.writeFileSync(body, '## Summary\n');
   const env = { GSTACK_STATE_ROOT: path.join(repo.root, 'state'), GSTACK_SESSION_KIND: 'unattended' };
-  const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '5', '--base', 'main', '--body', body], env);
+  const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '5', '--base', 'main', ...seedRepoReviewLoop(repo, env), '--body', body], env);
   expect([w.status, w.err.slice(0, 300)]).toEqual([EXIT.ok, expect.any(String)]);
   expect(extractReceipt(fs.readFileSync(body, 'utf8')).receipt!.review_depth).toBeDefined();
   const commit = (changes: Record<string, string>, msg: string) => {
@@ -121,7 +122,7 @@ describe('carry with a scoped re-check (CLI)', () => {
     const body = path.join(repo.root, 'body.md');
     fs.writeFileSync(body, '## Summary\n');
     const env = { GSTACK_STATE_ROOT: path.join(repo.root, 'state'), GSTACK_SESSION_KIND: 'unattended' };
-    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '5', '--base', 'main', '--body', body], env).status).toBe(EXIT.ok);
+    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '5', '--base', 'main', ...seedRepoReviewLoop(repo, env), '--body', body], env).status).toBe(EXIT.ok);
     repo.git('checkout', '-q', 'main');
     fs.writeFileSync(path.join(repo.work, 'src', 'c.ts'), lines(10, { 4: 'main line 4' }));
     repo.git('commit', '-qam', 'main: c4'); repo.git('push', '-q', 'origin', 'main');

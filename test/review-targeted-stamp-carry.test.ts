@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { checkoutTree } from '../lib/review-brief';
 import { BASE_POLICY, cleanup, makeFixtureRepo, mergeMain, restamp, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+import { seedCleanReviewLoop, seedRepoReviewLoop } from './helpers/review-loop-fixture';
 
 setDefaultTimeout(180_000);
 const repos: FixtureRepo[] = [];
@@ -56,7 +57,7 @@ function restampTo(repo: FixtureRepo, version = '1.2.5.0'): void {
   expect(fs.readFileSync(path.join(repo.work, 'src', 'meta.ts'), 'utf8')).toBe(`export const CHARGE_SINCE = '${version}';\n`);
 }
 
-const write = (repo: FixtureRepo, record: string) => runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'unattended', '--review-targeted', `@${record}`, '--json']);
+const write = (repo: FixtureRepo, record: string) => runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'unattended', ...seedRepoReviewLoop(repo), '--review-targeted', `@${record}`, '--json']);
 /** The plan after a clean round 2, with the documented recovery flags: the commit the reader read and its targeted patch-id. */
 const planAfter = (repo: FixtureRepo, read: string, ran: string) => runBin(repo, 'gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--range-base', read, '--targeted-ran', ran]);
 const dispatches = (out: string) => out.split('\n').filter(l => l.startsWith('DISPATCH: '));

@@ -35,8 +35,42 @@ const rowsOf = (g: LoggedRun) => g.run('gstack-review-read', []).stdout.split('\
 
 /** /ship Step 19: the summary since the stopped run began, then write for the fix run. */
 function summaryThenWrite(g: LoggedRun, extra: string[] = []) {
+  const runDir = path.join(g.f.root, 'seed-run');
+  fs.rmSync(runDir, { recursive: true, force: true });
+  const byPass = new Map<string, Array<{ id: string; reader: string; raw: string }>>();
+  for (const r of rowsOf(g)) {
+    if (r.skill === 'review' && r.pass) {
+      const pn = `p${r.pass}`;
+      if (!byPass.has(pn)) byPass.set(pn, []);
+    }
+    for (const f of Array.isArray(r.findings) ? r.findings : []) {
+      const lid = typeof f?.ledger_id === 'string' ? f.ledger_id : '';
+      const m = /^([^/]+)\/(.+)$/.exec(lid);
+      if (!m) continue;
+      const [, pn, bare] = m;
+      const list = byPass.get(pn!) ?? [];
+      if (!list.some(x => x.id === bare)) {
+        const reader = bare!.split('#')[0] || 'outside-voice';
+        const loc = typeof f.fingerprint === 'string' ? f.fingerprint.split(':').slice(0, 2).join(':') : 'src/x.ts:1';
+        list.push({ id: bare!, reader, raw: `[CRITICAL] ${loc} ${f.fingerprint ?? bare}` });
+      }
+      byPass.set(pn!, list);
+    }
+  }
+  if (!byPass.size) byPass.set('p1', []);
+  for (const [pn, items] of byPass) {
+    const dir = path.join(runDir, pn);
+    fs.mkdirSync(dir, { recursive: true });
+    const merged = path.join(dir, 'merged.jsonl');
+    const lines = items.map(it => JSON.stringify({ id: it.id, reader: it.reader, label: 'CRITICAL', raw: it.raw }));
+    fs.writeFileSync(merged, lines.length ? lines.join('\n') + '\n' : '');
+    const events: object[] = items.length
+      ? items.map(it => ({ event: 'output', at: g.since, reader: it.reader, ids: [it.id], review: true, merged }))
+      : [{ event: 'output', at: g.since, reader: 'specialist-batched', ids: [], review: true, merged }];
+    fs.writeFileSync(path.join(dir, 'review-ledger.jsonl'), events.map(e => JSON.stringify(e)).join('\n') + '\n');
+  }
   const loop = path.join(g.f.root, 'loop.json');
-  ok(g.run('gstack-review-scope', ['summary', '--since', g.since, '--no-ledger', '--out', loop]));
+  ok(g.run('gstack-review-scope', ['summary', '--since', g.since, '--run', runDir, '--out', loop]));
   return { loop: JSON.parse(fs.readFileSync(loop, 'utf8')), w: g.run('gstack-ship-receipt', ['write', '--pr', '7', '--run', g.fixRun, '--base', 'main', '--session-kind', 'unattended', '--review-loop', '@' + loop, '--body', g.body, ...extra]) };
 }
 

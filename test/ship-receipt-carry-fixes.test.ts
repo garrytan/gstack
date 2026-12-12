@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import { EXIT, type ShipReceipt } from '../lib/headless-artifacts';
 import { extractReceipt, placeReceipt, receiptSummaryLine, syncPlainShipReceiptLine } from '../lib/ship-receipt';
 import { cleanup, commit, makeFixtureRepo, runBin, write, type FixtureRepo } from './helpers/pregate-fixture';
+import { seedRepoReviewLoop } from './helpers/review-loop-fixture';
 
 const repos: FixtureRepo[] = [];
 afterEach(() => { while (repos.length) cleanup(repos.pop()!); });
@@ -151,7 +152,7 @@ describe('carry end-to-end: plain-text SHIP_RECEIPT sync and gh api REST PATCH f
     fs.writeFileSync(body, initialBody);
     const w = runBin(repo, 'gstack-ship-receipt', [
       'write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended',
-      '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, scope: 'frozen' }),
+      ...seedRepoReviewLoop(repo),
       '--body', body,
     ]);
     expect(w.status, w.err).toBe(EXIT.ok);

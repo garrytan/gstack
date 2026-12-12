@@ -9,6 +9,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { seedCleanReviewLoop } from './helpers/review-loop-fixture';
 import { runScriptSync } from '../lib/script-invocation';
 import { appendEvent, outsideVoiceRecord, readLedger, verify } from '../lib/review-ledger';
 import { familyOf, outsideProvenance, outsideVoiceProblem, parseOutsideStatus, sameFamily, UNPROVEN_FAMILY, UNPROVEN_NATIVE, unverifiedRead } from '../lib/outside-voice-record';
@@ -154,9 +155,12 @@ describe('gstack-ship-receipt write: outside_voice (GST-4140)', () => {
     git('-c', 'user.email=fixture@example.test', '-c', 'user.name=Fixture', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture');
     git('update-ref', 'refs/remotes/origin/main', 'HEAD');
     git('switch', '-q', '-c', 'feat');
+    seedLoop(t);
     return t;
   };
-  const write = (voice: string) => runScriptSync(RECEIPT, ['write', '--base', 'main', '--json', '--outside-voice', voice], { cwd: repo, env, encoding: 'utf8', timeout: 60_000 });
+  let loopArgs: string[] = [];
+  const seedLoop = (t: string) => { loopArgs = seedCleanReviewLoop({ work: repo, outDir: t, env }).args; };
+  const write = (voice: string) => runScriptSync(RECEIPT, ['write', '--base', 'main', '--json', ...loopArgs, '--outside-voice', voice], { cwd: repo, env, encoding: 'utf8', timeout: 60_000 });
   // Value: protects=the receipt names the second-model read and its family, and a same-family completed read never binds; fails_when=write drops
   //   outside_voice, accepts a same-family or unknown-family completed read, or refuses honest unavailable or skipped coverage; seam=the bin and validateReceipt
   test('records a cross-family completed read, explicit unavailable and skipped coverage; refuses a same-family or unrecognized completed read', () => {

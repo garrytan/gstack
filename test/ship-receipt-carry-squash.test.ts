@@ -12,6 +12,7 @@ import { extractReceipt, landedStackParent, renderReceiptBlock } from '../lib/sh
 import { bindShippedReceipt } from '../lib/ship-receipt-depth';
 import { baseMergeOnly } from '../lib/ship-receipt-patch';
 import { cleanup, commit, makeFixtureRepo, runBin, write, type FixtureRepo } from './helpers/pregate-fixture';
+import { seedRepoReviewLoop } from './helpers/review-loop-fixture';
 
 const repos: FixtureRepo[] = [];
 afterEach(() => { while (repos.length) cleanup(repos.pop()!); });
@@ -30,7 +31,7 @@ function stack(repo: FixtureRepo, parentFiles: Record<string, string> = { 'lib/u
   repo.git('reset', '-q', '--hard', parent);
   const child = commit(repo, childFiles, 'child: four retries');
   const body = path.join(repo.root, 'body.md');
-  const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '8', '--base', base, '--version', '1.0.0', '--session-kind', 'unattended', '--body', body]);
+  const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '8', '--base', base, '--version', '1.0.0', '--session-kind', 'unattended', ...seedRepoReviewLoop(repo), '--body', body]);
   expect(w.status).toBe(EXIT.ok);
   return { parent, child, body };
 }
@@ -257,7 +258,7 @@ describe('carry after a stack parent lands, the child having merged main before 
     repo.git('merge', '-q', '--no-edit', 'origin/main');
     const reviewed = repo.git('rev-parse', 'HEAD');
     const body = path.join(repo.root, 'body.md');
-    const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '8', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body]);
+    const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '8', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedRepoReviewLoop(repo), '--body', body]);
     expect(w.status).toBe(EXIT.ok);
     return { parent, reviewed, body };
   }
@@ -326,7 +327,7 @@ function landedFirst(files: Record<string, string>) {
   repo.git('merge', '-q', '--no-edit', 'origin/main');
   const reviewed = repo.git('rev-parse', 'HEAD');
   const body = path.join(repo.root, 'body.md');
-  expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '8', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body]).status).toBe(EXIT.ok);
+  expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '8', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedRepoReviewLoop(repo), '--body', body]).status).toBe(EXIT.ok);
   const rangeBase = repo.git('merge-base', 'origin/main', 'HEAD');
   repo.git('checkout', '-q', 'main');
   commit(repo, files, 'main moves on');

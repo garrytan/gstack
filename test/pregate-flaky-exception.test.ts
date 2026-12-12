@@ -15,6 +15,7 @@ import { CHECK_IDS, clearDecision, clearObligation, runPregate, verifyPregate, t
 import { exceptionBinding, type FailureDeps, type GrantRow } from '../lib/pregate/flaky-exception';
 import type { ApiJob, ApiRun, RunDeps, RunProfile } from '../lib/run-evidence';
 import { BASE_PREGATE, cleanup, commit, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/pregate-fixture';
+import { seedCleanReviewLoop, seedRepoReviewLoop } from './helpers/review-loop-fixture';
 import { cleanup as cleanupQueue, makeFixtureRepo as makeQueueRepo, makePr, runBin as runQueueBin } from './helpers/restamp-fixture';
 import { ghQueueShim } from './helpers/ship-queue-fixture';
 import { shippedBody } from './helpers/ship-queue-train-fixture';
@@ -281,7 +282,7 @@ describe.skipIf(process.platform === 'win32')('clear --flaky-exception: an owner
     const v = runBin(repo, 'gstack-pregate', ['verify', '--out', out]);
     expect([v.status, v.err]).toEqual([EXIT.ok, '']);
     expect(v.out).toContain(`PREGATE: pass-with-exception (${FLAKE}; grant a-1)\n`);
-    const bound = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'interactive', '--pregate', out, '--json']);
+    const bound = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'interactive', ...seedRepoReviewLoop(repo), '--pregate', out, '--json']);
     expect([bound.status, bound.err]).toEqual([EXIT.ok, expect.any(String)]);
     expect(bound.out).toContain('"flaky_exception":[{"lane":"pregate.json/remote_gate","runs":["400/1"],"cases":["test/retry.test.js::retries three times"],"grant":"a-1","by":"Garry"}]');
   }, 180_000);
