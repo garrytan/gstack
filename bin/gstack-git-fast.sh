@@ -222,9 +222,9 @@ gstack_fast_cached_slug() {
           for _gfc_pv in "${_gfc_incs[@]+"${_gfc_incs[@]}"}"; do
             printf '\n---inc:%s---\n' "$_gfc_pv"
             case "$_gfc_pv" in
-              "~/"*) _gfc_t="${HOME:-}/${_gfc_pv#~/}" ;;
-              /*|[A-Za-z]:/*|[A-Za-z]:\\*) _gfc_t="$_gfc_pv" ;;
-              *) _gfc_t="$common/$_gfc_pv" ;;
+              ("~/"*) _gfc_t="${HOME:-}/${_gfc_pv#~/}" ;;
+              (/*|[A-Za-z]:/*|[A-Za-z]:\\*) _gfc_t="$_gfc_pv" ;;
+              (*) _gfc_t="$common/$_gfc_pv" ;;
             esac
             [ -n "$_gfc_t" ] && [ -f "$_gfc_t" ] && cat "$_gfc_t" 2>/dev/null || true
           done
@@ -239,9 +239,9 @@ gstack_fast_cached_slug() {
           for _gfc_pv in "${_gfc_incs[@]+"${_gfc_incs[@]}"}"; do
             printf '\n---inc:%s---\n' "$_gfc_pv"
             case "$_gfc_pv" in
-              "~/"*) _gfc_t="${HOME:-}/${_gfc_pv#~/}" ;;
-              /*|[A-Za-z]:/*|[A-Za-z]:\\*) _gfc_t="$_gfc_pv" ;;
-              *) _gfc_t="$common/$_gfc_pv" ;;
+              ("~/"*) _gfc_t="${HOME:-}/${_gfc_pv#~/}" ;;
+              (/*|[A-Za-z]:/*|[A-Za-z]:\\*) _gfc_t="$_gfc_pv" ;;
+              (*) _gfc_t="$common/$_gfc_pv" ;;
             esac
             [ -n "$_gfc_t" ] && [ -f "$_gfc_t" ] && cat "$_gfc_t" 2>/dev/null || true
           done

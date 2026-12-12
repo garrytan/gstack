@@ -326,9 +326,9 @@ gstack_git_config_origin() {
       for pval in "${inc_paths[@]+"${inc_paths[@]}"}"; do
         printf '\n---inc:%s---\n' "$pval"
         case "$pval" in
-          "~/"*) target="${HOME:-}/${pval#~/}" ;;
-          /*|[A-Za-z]:/*|[A-Za-z]:\\*) target="$pval" ;;
-          *) target="$cdir/$pval" ;;
+          ("~/"*) target="${HOME:-}/${pval#~/}" ;;
+          (/*|[A-Za-z]:/*|[A-Za-z]:\\*) target="$pval" ;;
+          (*) target="$cdir/$pval" ;;
         esac
         [ -n "$target" ] && [ -f "$target" ] && cat "$target" 2>/dev/null || true
       done
