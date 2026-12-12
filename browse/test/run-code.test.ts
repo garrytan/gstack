@@ -907,6 +907,35 @@ describe('sandboxed headless $B run-code (end-to-end integration)', () => {
       expect(dlg.status).toBe(200);
       expect(JSON.parse(dlg.result).result).toBe(false);
 
+      // Leading function declaration + body AND trailing-semicolon arrow function both compile cleanly
+      const fnDecl = await handleRunCode({
+        args: ['--json', '--', 'function next(x) { return x + 1; }\nreturn next(41);'],
+        requestedTabId: tabId, tokenInfo: ROOT_TOKEN, bm,
+      });
+      expect(fnDecl.status).toBe(200);
+      expect(JSON.parse(fnDecl.result).result).toBe(42);
+
+      const trailingSemi = await handleRunCode({
+        args: ['--json', '--', 'async (page) => { return await page.title(); };'],
+        requestedTabId: tabId, tokenInfo: ROOT_TOKEN, bm,
+      });
+      expect(trailingSemi.status).toBe(200);
+      expect(JSON.parse(trailingSemi.result).result).toBe('Portal Home');
+      expect(bm.isRunCodeWorkerActive(tabId)).toBe(false);
+
+      // Numeric-string HTTP tabId ("N") normalizes to integer tabId and targets that tab (not active tab)
+      const otherTab = await bm.newTab(app.baseUrl + '/invoices');
+      try {
+        bm.switchTab(otherTab);
+        const strTabRes = await runCodeServerAdapter({
+          args: ['--json', '--', 'return await page.title();'], tabId: String(tabId) as any,
+        }, bm, ROOT_TOKEN);
+        expect(strTabRes.status).toBe(200);
+        expect(JSON.parse(strTabRes.result).result).toBe('Portal Home');
+      } finally {
+        await bm.closeTab(otherTab).catch(() => {});
+      }
+
       // Malformed explicit HTTP tabId rejected fail-closed with 400 RUN_CODE_USAGE
       const badTab = await runCodeServerAdapter({
         args: ['--json', '--', 'return 1'], tabId: 'typo' as any,

@@ -1568,6 +1568,7 @@ export class BrowserManager {
   private tabLocks: Map<number, Promise<void>> = new Map();
   private globalCdpLockTail: Promise<void> = Promise.resolve();
   private runCodeLeases: Map<number, string> = new Map();
+  private runCodeActiveWorkers: Set<number> = new Set();
   private activeTabMutations: Map<number, number> = new Map();
   private quarantinedTabs: Map<number, string> = new Map();
 
@@ -1591,7 +1592,17 @@ export class BrowserManager {
   releaseRunCodeLease(tabId: number, runId: string): void {
     if (this.runCodeLeases.get(tabId) === runId) {
       this.runCodeLeases.delete(tabId);
+      this.runCodeActiveWorkers.delete(tabId);
     }
+  }
+
+  setRunCodeWorkerActive(tabId: number, active: boolean): void {
+    if (active) this.runCodeActiveWorkers.add(tabId);
+    else this.runCodeActiveWorkers.delete(tabId);
+  }
+
+  isRunCodeWorkerActive(tabId: number): boolean {
+    return this.runCodeActiveWorkers.has(tabId);
   }
 
   isTabBusyWithRunCode(tabId: number): boolean {
@@ -2567,7 +2578,7 @@ export class BrowserManager {
       for (const [id, p] of this.pages.entries()) {
         if (p === page) { owningTabId = id; break; }
       }
-      if (owningTabId !== null && this.isTabBusyWithRunCode(owningTabId)) {
+      if (owningTabId !== null && this.isRunCodeWorkerActive(owningTabId)) {
         addDialogEntry({
           timestamp: Date.now(),
           type: dialog.type(),

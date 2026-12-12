@@ -161,9 +161,28 @@ export async function withScopedCdpProxy<T>(
     }
   };
 
-  return withBoundedCdpSession(opts.page, async (guardCdp) => {
+  const attachStartedAt = Date.now();
+  const attachDeadlineMs = opts.initTimeoutMs && opts.initTimeoutMs > 0 ? opts.initTimeoutMs : 0;
+  let attachCompleted = false;
+  let attachTimedOut = false;
+  let attachTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const runAttached = async (): Promise<T> => withBoundedCdpSession(opts.page, async (guardCdp) => {
+    if (attachTimedOut) return undefined as unknown as T;
     return withBoundedCdpSession(opts.page, async (upstreamCdp) => {
-      const state = await initProxySessionWithTimeout(opts, upstreamCdp, guardCdp, checkUrl, limits);
+      if (attachTimedOut) return undefined as unknown as T;
+      const remainingInitMs = attachDeadlineMs > 0
+        ? Math.max(1, attachDeadlineMs - (Date.now() - attachStartedAt))
+        : opts.initTimeoutMs;
+      const state = await initProxySessionWithTimeout(
+        { ...opts, initTimeoutMs: remainingInitMs }, upstreamCdp, guardCdp, checkUrl, limits,
+      );
+      if (attachTimedOut) {
+        await state.cleanup();
+        return undefined as unknown as T;
+      }
+      attachCompleted = true;
+      if (attachTimer) { clearTimeout(attachTimer); attachTimer = null; }
       try {
         return await fn(state.handle);
       } finally {
@@ -171,6 +190,27 @@ export async function withScopedCdpProxy<T>(
       }
     }, detachTimeoutMs, opts.sessionHooks);
   }, detachTimeoutMs, opts.sessionHooks);
+
+  if (attachDeadlineMs <= 0) return runAttached();
+
+  const attachedPromise = runAttached();
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    attachTimer = setTimeout(() => {
+      if (attachCompleted) return;
+      attachTimedOut = true;
+      const err: any = new Error(`Scoped CDP proxy attachment exceeded timeout (${attachDeadlineMs} ms).`);
+      err.code = 'RUN_CODE_TIMEOUT';
+      reject(err);
+    }, attachDeadlineMs);
+  });
+  try {
+    return await Promise.race([attachedPromise, timeoutPromise]);
+  } catch (err) {
+    if (attachTimedOut) void attachedPromise.catch(() => {});
+    throw err;
+  } finally {
+    if (attachTimer) clearTimeout(attachTimer);
+  }
 }
 
 async function installPreDispatchGuards(
@@ -231,8 +271,9 @@ async function installPreDispatchGuards(
     await new Promise<void>((r) => setTimeout(r, 25));
     page.off('popup', onPopup);
     guardCdp.off('Fetch.requestPaused', onRequestPaused);
-    await page.context().unroute('**/*', routeHandler).catch(() => {});
-    await guardCdp.send('Fetch.disable').catch(() => {});
+    const bounded = (p: Promise<unknown>, ms = 1_500) => Promise.race([p.catch(() => {}), new Promise<void>((r) => setTimeout(r, ms))]);
+    await bounded(page.context().unroute('**/*', routeHandler));
+    await bounded(guardCdp.send('Fetch.disable'));
   };
 }
 
@@ -715,8 +756,13 @@ async function handleBridgedDownload(ctx: {
       method: 'Browser.downloadProgress',
       params: { guid, totalBytes: res.bytes, receivedBytes: res.bytes, state: 'completed' },
     });
-  } catch {
+  } catch (err: any) {
     budget.releaseFile(0);
     fs.rmSync(destPath, { force: true });
+    if (!isFenced()) {
+      ctx.onLimit(`Download failed: ${err?.message || String(err)}`, 0, 0);
+    }
+  } finally {
+    void download.delete().catch(() => {});
   }
 }

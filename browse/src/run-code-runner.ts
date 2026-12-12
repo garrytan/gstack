@@ -306,6 +306,18 @@ function awaitChildExitOrClose(
   });
 }
 
+function buildWorkerEnv(workTmpDir: string, artifactsDir: string, timeoutMs: number): Record<string, string> {
+  return {
+    PATH: process.env.PATH || '',
+    HOME: workTmpDir,
+    TMPDIR: workTmpDir,
+    GSTACK_RUN_CODE_TIMEOUT_MS: String(timeoutMs),
+    GSTACK_RUN_CODE_ARTIFACTS_DIR: artifactsDir,
+    GSTACK_RUN_CODE_MAX_OUTPUT_BYTES: String(RUN_CODE_MAX_RESULT_BYTES),
+    GSTACK_RUN_CODE_PARENT_PID: String(process.pid),
+  };
+}
+
 export async function runWorkerSubprocess(ctx: {
   workerScript: string;
   workTmpDir: string;
@@ -318,6 +330,7 @@ export async function runWorkerSubprocess(ctx: {
   artifactBudget: RunCodeArtifactBudget;
   onSpawn: (child: ChildProcess) => void;
   onStarted?: () => void;
+  onWorkerActiveChange?: (active: boolean) => void;
 }): Promise<WorkerOutcome> {
   const outcome: WorkerOutcome = {
     doneMsg: null, executionStarted: false, dispatchedOps: 0,
@@ -340,15 +353,13 @@ export async function runWorkerSubprocess(ctx: {
     stdio: ['pipe', 'pipe', 'pipe'],
     detached: process.platform !== 'win32',
     windowsHide: true,
-    env: {
-      PATH: process.env.PATH || '',
-      HOME: ctx.workTmpDir,
-      TMPDIR: ctx.workTmpDir,
-      GSTACK_RUN_CODE_TIMEOUT_MS: String(ctx.timeoutMs),
-      GSTACK_RUN_CODE_ARTIFACTS_DIR: ctx.artifactsDir,
-      GSTACK_RUN_CODE_MAX_OUTPUT_BYTES: String(RUN_CODE_MAX_RESULT_BYTES),
-      GSTACK_RUN_CODE_PARENT_PID: String(process.pid),
-    },
+    env: buildWorkerEnv(ctx.workTmpDir, ctx.artifactsDir, ctx.timeoutMs),
+  });
+  // Guard child.stdin against EPIPE on early worker exit so it never becomes an unhandled daemon exception.
+  child.stdin?.on('error', () => {
+    if (!outcome.doneMsg && !outcome.killReason) {
+      triggerKill({ code: 'RUN_CODE_WORKER_FAILED', phase: 'ipc', message: 'Worker stdin pipe closed unexpectedly.' });
+    }
   });
   ctx.onSpawn(child);
   liveWorkerProcs.add(child);
@@ -359,6 +370,7 @@ export async function runWorkerSubprocess(ctx: {
   const triggerKill = (reason: NonNullable<WorkerOutcome['killReason']>) => {
     if (outcome.killReason) return;
     outcome.killReason = reason;
+    ctx.onWorkerActiveChange?.(false);
     ctx.proxy.fence();
     void terminateChild(child);
   };
@@ -413,6 +425,7 @@ export async function runWorkerSubprocess(ctx: {
           });
           return;
         }
+        ctx.onWorkerActiveChange?.(true);
         child.stdin.write(JSON.stringify({
           kind: 'run', script: ctx.script,
           timeoutMs: remainingForScript,
@@ -441,6 +454,7 @@ export async function runWorkerSubprocess(ctx: {
   );
 
   await awaitChildExitOrClose(child, outcome, triggerKill);
+  ctx.onWorkerActiveChange?.(false);
 
   clearTimeout(timeoutTimer);
   clearInterval(rssInterval);

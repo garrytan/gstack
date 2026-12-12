@@ -191,12 +191,16 @@ export const commandRoutes: RouteEntry[] = [
         });
       }
       if (body && typeof body.command === 'string' && canonicalizeCommand(body.command) === 'run-code') {
-        if (body.tabId !== undefined && parseStrictPositiveTabId(body.tabId) === null) {
-          return jsonError(400, `RUN_CODE_USAGE: Invalid tabId ${JSON.stringify(body.tabId)}: expected a positive integer tab ID.`, {
-            code: 'RUN_CODE_USAGE',
-            safe_to_retry: true,
-            doc: runCodeDocAnchor('RUN_CODE_USAGE'),
-          });
+        if (body.tabId !== undefined) {
+          const parsedTab = parseStrictPositiveTabId(body.tabId);
+          if (parsedTab === null) {
+            return jsonError(400, `RUN_CODE_USAGE: Invalid tabId ${JSON.stringify(body.tabId)}: expected a positive integer tab ID.`, {
+              code: 'RUN_CODE_USAGE',
+              safe_to_retry: true,
+              doc: runCodeDocAnchor('RUN_CODE_USAGE'),
+            });
+          }
+          body.tabId = parsedTab;
         }
         const parsed = Array.isArray(body.args) ? parseRunCodeArgs(body.args) : null;
         const workerMs = parsed?.ok ? parsed.parsed.timeoutMs : RUN_CODE_DEFAULT_TIMEOUT_MS;

@@ -106,10 +106,17 @@ export function compileUserScript(script: string, vmContext: vm.Context): {
   fn: (page: Page, helpers: Record<string, unknown>) => Promise<unknown>;
   wrapperPrefixLines: number;
 } {
-  const isFnExpr = isFunctionExpressionScript(script);
-  const wrapped = isFnExpr
-    ? `(\n${script}\n)`
-    : `(async (page, helpers) => { const { saveArtifact, snapshot, sleep, settle, openTab, closeTab } = helpers;\n${script}\n})`;
+  if (isFunctionExpressionScript(script)) {
+    const exprSrc = script.replace(/;\s*$/, '');
+    try {
+      const compiledExpr = new vm.Script(`(\n${exprSrc}\n)`, { filename: 'script.js' });
+      const fn = compiledExpr.runInContext(vmContext);
+      if (typeof fn === 'function') return { fn, wrapperPrefixLines: 1 };
+    } catch (err: any) {
+      if (!(err instanceof SyntaxError)) throw err;
+    }
+  }
+  const wrapped = `(async (page, helpers) => { const { saveArtifact, snapshot, sleep, settle, openTab, closeTab } = helpers;\n${script}\n})`;
   const compiled = new vm.Script(wrapped, { filename: 'script.js' });
   const fn = compiled.runInContext(vmContext);
   if (typeof fn !== 'function') {

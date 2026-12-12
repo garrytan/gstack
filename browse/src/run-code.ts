@@ -90,14 +90,19 @@ export async function runCodeServerAdapter(
       dispatchedOps: 0, tabId: typeof body.tabId === 'number' ? body.tabId : null, scriptBytes: 0, timeoutMs: 0,
     });
   }
-  if (body.tabId !== undefined && parseStrictPositiveTabId(body.tabId) === null) {
-    return buildErrorResult({
-      status: 400, code: 'RUN_CODE_USAGE',
-      message: `Invalid tabId ${JSON.stringify(body.tabId)}: expected a positive integer tab ID.`,
-      fix: 'Run $B tabs and pass an exact positive integer --tab-id <N>.',
-      jsonMode: args.includes('--json'), safeToRetry: true, durationMs: 0,
-      dispatchedOps: 0, tabId: null, scriptBytes: 0, timeoutMs: 0,
-    });
+  let normalizedTabId: number | undefined;
+  if (body.tabId !== undefined) {
+    const parsedTab = parseStrictPositiveTabId(body.tabId);
+    if (parsedTab === null) {
+      return buildErrorResult({
+        status: 400, code: 'RUN_CODE_USAGE',
+        message: `Invalid tabId ${JSON.stringify(body.tabId)}: expected a positive integer tab ID.`,
+        fix: 'Run $B tabs and pass an exact positive integer --tab-id <N>.',
+        jsonMode: args.includes('--json'), safeToRetry: true, durationMs: 0,
+        dispatchedOps: 0, tabId: null, scriptBytes: 0, timeoutMs: 0,
+      });
+    }
+    normalizedTabId = parsedTab;
   }
   const parsed = parseRunCodeArgs(args);
   const startMeta = [
@@ -112,7 +117,7 @@ export async function runCodeServerAdapter(
   }
   let cr: RunCodeCommandResult;
   try {
-    cr = await handleRunCode({ args, requestedTabId: body.tabId, runId: body.runId, tokenInfo, bm });
+    cr = await handleRunCode({ args, requestedTabId: normalizedTabId, runId: body.runId, tokenInfo, bm });
   } catch (err: any) {
     cr = buildErrorResult({
       status: 500, code: 'RUN_CODE_WORKER_FAILED',
@@ -491,6 +496,7 @@ async function executeRunCodeLeased(ctx: {
           workerScript, workTmpDir, artifactsDir, proxy, artifactBudget,
           script: ctx.script, timeoutMs: ctx.timeoutMs, startTime: ctx.startTime,
           page: ctx.page, onSpawn: (c) => { childRef = c; }, onStarted: () => { executionStarted = true; },
+          onWorkerActiveChange: (active) => { ctx.bm.setRunCodeWorkerActive(ctx.tabId, active); },
         });
         outcome.dispatchedOps = dispatchedOps;
         if (backpressureReason && !outcome.killReason) {
@@ -539,6 +545,7 @@ async function executeRunCodeLeased(ctx: {
       ...ctx, outcome, proxyDownloads, proxyBlockedNav, daemonBlockedNav, proxyArtifactLimit, tabQuarantined,
     });
   } finally {
+    ctx.bm.setRunCodeWorkerActive(ctx.tabId, false);
     fs.rmSync(workTmpDir, { recursive: true, force: true });
   }
 }
