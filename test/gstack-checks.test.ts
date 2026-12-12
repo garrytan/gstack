@@ -9,7 +9,10 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { declaredVerify, healthStack, isOfflineEnv, manifestChecks, quickLine, testVerdict, type Outcome } from '../lib/checks';
+import { createHash } from 'node:crypto';
+import { VERDICT_BASIS_VERSION, declaredVerify, healthStack, isOfflineEnv, ledgerPath, load, manifestChecks, quickLine, testVerdict, type Outcome } from '../lib/checks';
+import { mergeTestOutcomes } from '../lib/checks-fallback';
+import { parseSummary } from '../lib/pregate/checks/lanes';
 import type { CheckResult } from '../lib/pregate/types';
 import { BASE_PREGATE, ROOT, cleanup, commit, makeFixtureRepo, runBin, write, type FixtureRepo } from './helpers/pregate-fixture';
 
@@ -111,6 +114,39 @@ describe('testVerdict', () => {
     expect(testVerdict(r({ status: 'incomplete', cause: 'environment', detail: 'not on PATH' } as Partial<CheckResult>)).verdict).toBe('ENV');
     const owed = testVerdict(r({ status: 'requires-remote', remote: [{ lane: 'windows.yml/windows-shard', receipt: null } as any] }));
     expect([owed.verdict, owed.notCovered]).toEqual(['PASS', ['windows.yml/windows-shard']]);
+    const deferredOnly = testVerdict(r({ status: 'pass', deferred: ['tests/live/**'], deferredOnly: true, detail: 'no local lane; 0 requires-remote obligation(s); 1 test file(s) in declared test trees not run here (CI tier: tests/live/**)' }));
+    expect([deferredOnly.verdict, deferredOnly.notCovered]).toEqual(['DEFERRED', ['tests/live/**']]);
+    expect(deferredOnly.detail).toContain('not run here');
+    expect(deferredOnly.detail).toContain('tests/live/**');
+    const mixed = testVerdict(r({ status: 'pass', deferred: ['tests/live/**'], detail: '1 tests ran in 1 file(s), exit 0' }));
+    expect([mixed.verdict, mixed.notCovered]).toEqual(['PASS', ['tests/live/**']]);
+  });
+});
+
+describe('parseSummary skipped vs executed', () => {
+  // Value: protects=all-skipped and todo-only outputs across Node, Bun, Jest, and Vitest report executed=0 with exact skipped count,
+  //   while mixed pass/fail+skip outputs count only executed passes+failures and bare # tests 0 stays executed=0, skipped=0;
+  //   fails_when=totals include skips/todos or skipped/todo segments break Jest/Vitest regexes; seam=parseSummary
+  test('separates executed from skipped across Node, Bun, Jest, and Vitest while preserving bare # tests 0', () => {
+    expect(parseSummary('# tests 0')).toEqual({ executed: 0, skipped: 0, failed: 0 });
+    expect(parseSummary('ℹ tests 1\nℹ suites 0\nℹ pass 0\nℹ fail 0\nℹ cancelled 0\nℹ skipped 1\nℹ todo 0\nℹ duration_ms 8.1')).toEqual({ executed: 0, skipped: 1, failed: 0 });
+    expect(parseSummary('# tests 2\n# suites 0\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 1\n# todo 1')).toEqual({ executed: 0, skipped: 2, failed: 0 });
+    expect(parseSummary('ℹ tests 3\nℹ suites 0\nℹ pass 1\nℹ fail 1\nℹ cancelled 0\nℹ skipped 1\nℹ todo 0')).toEqual({ executed: 2, skipped: 1, failed: 1 });
+    expect(parseSummary(' 0 pass\n 1 skip\n 0 fail\nRan 1 test across 1 file. [4.00ms]', 'bun test {files}')).toEqual({ executed: 0, skipped: 1, failed: 0 });
+    expect(parseSummary(' 0 pass\n 2 todo\n 0 fail\nRan 2 tests across 1 file. [2.00ms]', 'bun test {files}')).toEqual({ executed: 0, skipped: 2, failed: 0 });
+    expect(parseSummary(' 1 pass\n 1 skip\n 1 todo\n 0 fail\n 1 expect() calls\nRan 3 tests across 1 file. [5.00ms]', 'bun test {files}')).toEqual({ executed: 1, skipped: 2, failed: 0 });
+    expect(parseSummary(' 0 pass\n 1 skip\n 1 fail\nRan 2 tests across 1 file. [5.00ms]', 'bun test {files}')).toEqual({ executed: 1, skipped: 1, failed: 1 });
+    expect(parseSummary('Tests:       3 skipped, 3 total')).toEqual({ executed: 0, skipped: 3, failed: 0 });
+    expect(parseSummary('Tests:       2 todo, 2 total')).toEqual({ executed: 0, skipped: 2, failed: 0 });
+    expect(parseSummary('Tests:       1 failed, 2 skipped, 1 todo, 5 passed, 9 total')).toEqual({ executed: 6, skipped: 3, failed: 1 });
+    expect(parseSummary('Tests:       0 total')).toEqual({ executed: 0, skipped: 0, failed: 0 });
+    expect(parseSummary('      Tests  3 skipped (3)')).toEqual({ executed: 0, skipped: 3, failed: 0 });
+    expect(parseSummary('      Tests  1 skipped | 2 todo (3)')).toEqual({ executed: 0, skipped: 3, failed: 0 });
+    expect(parseSummary('      Tests  1 failed | 2 skipped | 3 passed (6)')).toEqual({ executed: 4, skipped: 2, failed: 1 });
+    expect(parseSummary('      Tests  2 passed | 1 skipped | 1 todo (4)')).toEqual({ executed: 2, skipped: 2, failed: 0 });
+    expect(parseSummary('      Tests  no tests')).toEqual({ executed: 0, skipped: 0, failed: 0 });
+    expect(parseSummary('===== 3 skipped in 0.05s =====')).toEqual({ executed: 0, skipped: 3, failed: 0 });
+    expect(parseSummary('===== 1 failed, 2 passed, 3 skipped in 0.1s =====')).toEqual({ executed: 3, skipped: 3, failed: 1 });
   });
 });
 
@@ -128,6 +164,16 @@ describe('quickLine', () => {
     expect(quickLine([o('tests', 'INCOMPLETE')]).red.map(r => r.name)).toEqual(['tests']);
     expect(quickLine([o('typecheck', 'FAIL')]).line).toBe('VERIFY FAIL: typecheck exit 1');
     expect(quickLine([o('typecheck', 'PASS'), o('tests', 'TOO_BROAD')]).line).toBe('VERIFY PASS: typecheck in 0.2s (not run: tests TOO_BROAD)');
+    const defTests: Outcome = { name: 'tests', verdict: 'DEFERRED', ms: 100, detail: 'not run here', lines: [], notCovered: ['tests/live/**'] };
+    expect(quickLine([defTests])).toEqual({ red: [], line: 'VERIFY skipped: nothing ran to a result (tests DEFERRED (not run here: tests/live/**))' });
+    expect(quickLine([o('typecheck', 'PASS'), defTests]).line).toBe('VERIFY PASS: typecheck in 0.2s (not run: tests DEFERRED (not run here: tests/live/**))');
+    const mixedPass: Outcome = { name: 'tests', verdict: 'PASS', ms: 100, detail: '1 tests ran', lines: [], notCovered: ['tests/live/**'] };
+    expect(quickLine([o('typecheck', 'PASS'), mixedPass]).line).toBe('VERIFY PASS: typecheck, tests in 0.2s (not run here: tests/live/**)');
+    // mergeTestOutcomes preserves PASS+DEFERRED -> PASS with notCovered and DEFERRED+DEFERRED -> DEFERRED.
+    const mergedPassDef = mergeTestOutcomes(o('tests', 'PASS'), defTests, 20);
+    expect([mergedPassDef.verdict, mergedPassDef.notCovered]).toEqual(['PASS', ['tests/live/**']]);
+    const mergedDefDef = mergeTestOutcomes(defTests, { ...defTests, notCovered: ['apps/web/e2e/**'] }, 20);
+    expect([mergedDefDef.verdict, mergedDefDef.notCovered]).toEqual(['DEFERRED', ['apps/web/e2e/**', 'tests/live/**']]);
   });
 });
 
@@ -307,6 +353,116 @@ describe('gstack-checks on a fixture repo', () => {
     const zero = z.checks(['run', '--only', 'tests'], { PATH: `${stub}:${process.env.PATH ?? ''}` });
     expect(zero.out).toContain('CHECK tests ZERO_RUN');
     expect(zero.status).toBe(1);
+  }, 60_000);
+
+  // Value: protects=real Node and Bun all-skipped test files fail as ZERO_RUN across run/quick/status (never PASS),
+  //   while removing .skip executes the body and passes, and offline fallback runner rejects skipped-only runs too;
+  //   fails_when=runner totals count skipped tests as executed; seam=real node --test, bun test, and gstack-checks CLI
+  test('all-skipped Node, Bun, and fallback runner selections fail ZERO_RUN; active tests pass', () => {
+    // 1. Real node --test all-skipped vs active control
+    const nodeFx = setup('node --test {files}');
+    const nodeMark = path.join(nodeFx.repo.root, 'node-marker');
+    expect(nodeFx.checks(['trust']).status).toBe(0);
+    commit(nodeFx.repo, {
+      'test/util.test.js': `const test = require('node:test');\nconst fs = require('node:fs');\ntest.skip('record', () => { fs.writeFileSync(${JSON.stringify(nodeMark)}, 'ran'); });\n`,
+    });
+    const nodeRun = run(nodeFx);
+    expect(nodeRun.status).toBe(1);
+    expect(nodeRun.out).toContain('CHECK tests ZERO_RUN');
+    expect(nodeRun.out).toContain('1 skipped, 0 executed');
+    expect(fs.existsSync(nodeMark)).toBe(false);
+    const nodeQuick = nodeFx.checks(['quick']);
+    expect(nodeQuick.status).toBe(1);
+    expect(nodeQuick.out).toContain('VERIFY FAIL: tests ZERO_RUN');
+    expect(nodeFx.checks(['status']).status).toBe(1);
+    expect(nodeFx.checks(['status']).out).toContain('tests=ZERO_RUN');
+    write(nodeFx.repo.work, 'test/util.test.js', `const test = require('node:test');\nconst fs = require('node:fs');\ntest('record', () => { fs.writeFileSync(${JSON.stringify(nodeMark)}, 'ran'); });\n`);
+    expect(run(nodeFx).status).toBe(0);
+    expect(fs.existsSync(nodeMark)).toBe(true);
+
+    // 2. Real bun test all-skipped vs active control
+    const bunCfg = process.platform === 'win32' ? 'NUL' : '/dev/null';
+    const bunFx = setup(`bun --no-env-file --config=${bunCfg} test {files}`);
+    const bunMark = path.join(bunFx.repo.root, 'bun-marker');
+    expect(bunFx.checks(['trust']).status).toBe(0);
+    commit(bunFx.repo, {
+      'test/util.test.js': `import { test } from 'bun:test';\nimport * as fs from 'node:fs';\ntest.skip('record', () => { fs.writeFileSync(${JSON.stringify(bunMark)}, 'ran'); });\n`,
+    });
+    const bunRun = run(bunFx);
+    expect(bunRun.status).toBe(1);
+    expect(bunRun.out).toContain('CHECK tests ZERO_RUN');
+    expect(bunRun.out).toContain('1 skipped, 0 executed');
+    expect(fs.existsSync(bunMark)).toBe(false);
+    expect(bunFx.checks(['quick']).status).toBe(1);
+    expect(bunFx.checks(['status']).out).toContain('tests=ZERO_RUN');
+    write(bunFx.repo.work, 'test/util.test.js', `import { test } from 'bun:test';\nimport * as fs from 'node:fs';\ntest('record', () => { fs.writeFileSync(${JSON.stringify(bunMark)}, 'ran'); });\n`);
+    expect(run(bunFx).status).toBe(0);
+    expect(fs.existsSync(bunMark)).toBe(true);
+
+    // 3. Local-fallback runner (no origin/main): all-skipped Node/Jest/Vitest outputs fail ZERO_RUN, mixed pass+skip passes.
+    const fbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-checks-fb-skip-'));
+    dirs.push(fbDir);
+    const gitEnv = { ...process.env, ...nodeFx.repo.env };
+    expect(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: fbDir, env: gitEnv, timeout: 30_000 }).status).toBe(0);
+    write(fbDir, 'package.json', JSON.stringify({ name: 'fb', scripts: { test: 'node --test test/skip.test.js' } }) + '\n');
+    write(fbDir, 'test/skip.test.js', "const test = require('node:test');\ntest.skip('only skipped', () => {});\n");
+    expect(spawnSync('git', ['add', '-A'], { cwd: fbDir, env: gitEnv, timeout: 30_000 }).status).toBe(0);
+    expect(spawnSync('git', ['commit', '-qm', 'init'], { cwd: fbDir, env: gitEnv, timeout: 30_000 }).status).toBe(0);
+    const fbSkip = runBin(nodeFx.repo, 'gstack-checks', ['run', '--allow-repo-commands'], { GSTACK_OFFLINE: '1' }, fbDir);
+    expect(fbSkip.status).toBe(1);
+    expect(fbSkip.out).toContain('CHECK tests ZERO_RUN');
+    expect(fbSkip.out).toContain('1 skipped, 0 executed');
+    write(fbDir, 'test/skip.test.js', "const test = require('node:test');\ntest('runs', () => {});\ntest.skip('skips', () => {});\n");
+    const fbMix = runBin(nodeFx.repo, 'gstack-checks', ['run', '--allow-repo-commands'], { GSTACK_OFFLINE: '1' }, fbDir);
+    expect(fbMix.status).toBe(0);
+    expect(fbMix.out).toContain('CHECK tests PASS');
+  }, 60_000);
+
+  // Value: protects=upgraded verdict rules invalidate pre-upgrade same-tree PASS ledgers in status and selective reruns
+  //   without invalidating command trust (commandSet stays identical); fails_when=old unversioned basis stays READY_FOR_SHIP
+  //   or carries stale tests=PASS across --only typecheck, or upgrading breaks TRUST trusted; seam=real ledger file & CLI
+  test('versioned verdict basis rejects stale pre-upgrade PASS ledgers without invalidating command trust', () => {
+    expect(VERDICT_BASIS_VERSION).toBeGreaterThanOrEqual(2);
+    const s = setup();
+    commit(s.repo, { 'lib/util.js': 'exports.add = (a, b) => b + a;\n' });
+    expect(s.checks(['trust']).status).toBe(0);
+    expect(run(s).status).toBe(0);
+    expect(s.checks(['status']).status).toBe(0);
+
+    // Overwrite last-run.json with a pre-upgrade (unversioned basis) same-tree PASS ledger.
+    const env = { ...process.env, ...s.repo.env };
+    const loaded = load(s.repo.work, 'main', 30_000, env);
+    if ('refused' in loaded) throw new Error(loaded.refused);
+    const oldBasis = createHash('sha256')
+      .update(JSON.stringify([loaded.ctx.baseRef, loaded.ctx.baseSha, loaded.ctx.configLabel, loaded.ctx.configDigest ?? '']))
+      .digest('hex');
+    const file = ledgerPath(s.repo.work, env);
+    fs.writeFileSync(file, JSON.stringify({
+      tree: loaded.ctx.wtree,
+      set: loaded.set,
+      basis: oldBasis,
+      at: new Date().toISOString(),
+      results: [{ name: 'typecheck', verdict: 'PASS' }, { name: 'tests', verdict: 'PASS' }],
+      notCovered: [],
+    }, null, 2) + '\n');
+
+    // Command trust stays valid, while status rejects the stale ledger.
+    expect(s.checks(['detect']).out).toContain('TRUST trusted');
+    const staleSt = s.checks(['status']);
+    expect(staleSt.status).toBe(1);
+    expect(staleSt.out).toStartWith('NOT_READY');
+    expect(staleSt.out).toContain('verdict rules changed');
+
+    // Selective rerun (--only typecheck) must NOT carry forward stale tests=PASS.
+    expect(run(s, '--only', 'typecheck').status).toBe(0);
+    const afterPartial = s.checks(['status']);
+    expect(afterPartial.status).toBe(1);
+    expect(afterPartial.out).toContain('tests=not run');
+
+    // Re-running tests writes the new versioned basis and restores READY_FOR_SHIP.
+    expect(run(s, '--only', 'tests').status).toBe(0);
+    expect(s.checks(['status']).status).toBe(0);
+    expect(s.checks(['status']).out).toStartWith('READY_FOR_SHIP');
   }, 60_000);
 
   // Value: protects=private 0o600 raw logs on both runCommand and runTests, first-failure recovery across 4 layers, and raw
