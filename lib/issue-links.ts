@@ -45,9 +45,9 @@ export interface IssueRow { number: number; title?: string; body?: string; autho
 /** One `closedByPullRequestsReferences` node of an issue this PR fixes. */
 export interface ClosingPr { number: number; state?: string; headRefName?: string; author?: { login?: string } | null; repository?: { nameWithOwner?: string } }
 
-const CLOSURE = /^\s*(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s*:?\s+(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#|#|GH-)(\d+)\s*$/i;
+const CLOSURE = /^\s*(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s*:?\s+(?:([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+)#|#|GH-)(\d+)\s*$/i;
 const PARTIAL = /\b(?:partial(?:ly)?|part of|defer(?:red)?|follow-?up|related|refs?|see|context)\b/i;
-const CROSS = /\b([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)\b/g;
+const CROSS = /\b([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+)#(\d+)\b/g;
 /** /ship's `Review-Finding: <ledger id or fingerprint> reader=<reader>` trailer names a review ledger entry (`p1/red-team#3`), never an issue (#4371). */
 const REVIEW_FINDING = /^\s*review-finding:\s/i;
 const BARE = /(?<![A-Za-z0-9_./-])#(\d+)\b/g;

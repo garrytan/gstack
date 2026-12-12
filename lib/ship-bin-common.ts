@@ -19,6 +19,7 @@ import { parseUnifiedDiff, versionAtRef } from './restamp';
 import { branchSides, stampOnlyLine } from './stamp-only';
 import { DEFAULT_POLICY, matchesAny } from './ship-policy';
 import { ghSpawnSync } from './gh-poll';
+import { detectGitHost, type GitHost } from './git-host';
 import { extractVersion } from './version-source';
 import { BIN_DIR, runBashSync, runScriptSync, scriptInvocation } from './script-invocation';
 
@@ -41,6 +42,98 @@ export function hostedOrigin(cwd: string): boolean {
 /** gh with argv, never a shell, so a branch name cannot change what runs. */
 export function gh(cwd: string, args: string[], timeout = 60_000): Run {
   return done(ghSpawnSync(args, { cwd, encoding: 'utf8', timeout, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }));
+}
+/** glab with argv, never a shell, so a branch name cannot change what runs. */
+export function glab(cwd: string, args: string[], timeout = 60_000): Run {
+  return done(spawnSync('glab', args, { cwd, encoding: 'utf8', timeout, maxBuffer: 64 * 1024 * 1024, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }));
+}
+
+export type OpenBodyResult =
+  | { ok: true; body: string }
+  | { ok: false; error: string };
+
+export type OpenReadyResult =
+  | { ok: true; kind: 'PR' | 'MR'; number: string | null }
+  | { ok: false; error: string };
+
+function parseGlabOpenMrs(raw: string): { ok: true; mrs: Record<string, unknown>[] } | { ok: false; error: string } {
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return { ok: false, error: 'glab mr list returned invalid JSON' }; }
+  if (!Array.isArray(parsed)) return { ok: false, error: 'glab mr list returned unexpected JSON' };
+  const mrs: Record<string, unknown>[] = [];
+  for (const item of parsed) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { ok: false, error: 'glab mr list returned malformed MR entry' };
+    }
+    const row = item as Record<string, unknown>;
+    if (row.state !== undefined && row.state !== 'opened') continue;
+    mrs.push(row);
+  }
+  return { ok: true, mrs };
+}
+
+/** Open PR/MR body for `branch`, routed by detected git host (`gh pr list` on GitHub, `glab mr list` on GitLab). */
+export function openReviewBody(cwd: string, branch: string, explicitHost?: GitHost): OpenBodyResult {
+  if (!branch) return { ok: true, body: '' };
+  if (!explicitHost && !hostedOrigin(cwd)) return { ok: true, body: '' };
+  const detected = detectGitHost(cwd, explicitHost);
+  if (detected.host === 'github') {
+    const listed = gh(cwd, ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'body', '--jq', '.[0].body // empty']);
+    if (listed.status !== 0) return { ok: false, error: `gh pr list failed: ${firstLine(listed.stderr)}` };
+    return { ok: true, body: listed.stdout.trim() };
+  }
+  if (detected.host === 'gitlab') {
+    const listed = glab(cwd, ['mr', 'list', '--source-branch', branch, '--output', 'json']);
+    if (listed.status !== 0) return { ok: false, error: `glab mr list failed: ${firstLine(listed.stderr)}` };
+    const mrs = parseGlabOpenMrs(listed.stdout);
+    if (!mrs.ok) return mrs;
+    const first = mrs.mrs[0];
+    if (!first) return { ok: true, body: '' };
+    if (first.description !== undefined && first.description !== null && typeof first.description !== 'string') {
+      return { ok: false, error: 'glab mr list returned non-string MR description' };
+    }
+    return { ok: true, body: typeof first.description === 'string' ? first.description.trim() : '' };
+  }
+  return { ok: false, error: `cannot tell whether ${detected.hostname ?? 'origin'} is GitHub or GitLab; pass --host github|gitlab` };
+}
+
+/** First open non-draft PR/MR number for `branch` (Step 17 open-gate guard); fails closed on any ambiguity or malformed response. */
+export function openReadyReviewNumber(cwd: string, branch: string, explicitHost?: GitHost): OpenReadyResult {
+  if (!hostedOrigin(cwd)) {
+    return { ok: false, error: 'open-PR lookup unavailable: origin is a local path, not a hosted remote gh/glab can map; it must succeed before pushing open gate findings' };
+  }
+  const detected = detectGitHost(cwd, explicitHost);
+  if (detected.host === 'github') {
+    const pr = gh(cwd, ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,isDraft', '--jq', '[.[] | select(.isDraft | not) | .number] | first // empty']);
+    if (pr.status !== 0) return { ok: false, error: `open-PR lookup failed (${firstLine(pr.stderr)}): it must succeed before pushing open gate findings` };
+    return { ok: true, kind: 'PR', number: pr.stdout.trim() || null };
+  }
+  if (detected.host === 'gitlab') {
+    const mr = glab(cwd, ['mr', 'list', '--source-branch', branch, '--output', 'json']);
+    if (mr.status !== 0) return { ok: false, error: `open-MR lookup failed (${firstLine(mr.stderr)}): it must succeed before pushing open gate findings` };
+    const mrs = parseGlabOpenMrs(mr.stdout);
+    if (!mrs.ok) return { ok: false, error: `open-MR lookup failed (${mrs.error}): it must succeed before pushing open gate findings` };
+    for (const row of mrs.mrs) {
+      if (row.draft !== undefined && typeof row.draft !== 'boolean') {
+        return { ok: false, error: 'open-MR lookup failed (glab mr list returned non-boolean draft field): it must succeed before pushing open gate findings' };
+      }
+      if (row.work_in_progress !== undefined && typeof row.work_in_progress !== 'boolean') {
+        return { ok: false, error: 'open-MR lookup failed (glab mr list returned non-boolean work_in_progress field): it must succeed before pushing open gate findings' };
+      }
+      if (row.draft === true || row.work_in_progress === true) continue;
+      const iid = typeof row.iid === 'number' && Number.isInteger(row.iid) && row.iid > 0
+        ? String(row.iid)
+        : typeof row.iid === 'string' && /^[1-9][0-9]*$/.test(row.iid)
+          ? row.iid
+          : null;
+      if (!iid) {
+        return { ok: false, error: 'open-MR lookup failed (glab mr list returned an open MR without a valid iid): it must succeed before pushing open gate findings' };
+      }
+      return { ok: true, kind: 'MR', number: iid };
+    }
+    return { ok: true, kind: 'MR', number: null };
+  }
+  return { ok: false, error: `open-PR/MR lookup failed (cannot tell whether ${detected.hostname ?? 'origin'} is GitHub or GitLab; pass --host github|gitlab): it must succeed before pushing open gate findings` };
 }
 export function sh(cwd: string, command: string, timeout = 1_800_000): Run {
   return done(runBashSync(command, { cwd, encoding: 'utf8', timeout, maxBuffer: 64 * 1024 * 1024 }));
