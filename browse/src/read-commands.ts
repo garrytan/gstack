@@ -285,7 +285,7 @@ export async function getCleanText(page: Page | Frame): Promise<string> {
  * Prevents cross-origin cookie exfiltration via `js document.cookie` or
  * similar when the agent navigates to an untrusted page.
  */
-function assertJsOriginAllowed(bm: BrowserManager, pageUrl: string): void {
+export function assertJsOriginAllowed(bm: BrowserManager, pageUrl: string): void {
   if (!bm.hasCookieImports()) return;
 
   let hostname: string;
