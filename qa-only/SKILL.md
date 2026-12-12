@@ -98,10 +98,13 @@ and adjacent behavior. Do not discover a browser merely because no URL was suppl
 ## Test Plan Context
 
 Look for a test plan in this conversation. If this session already knows the
-project's state directory, also Read its newest `*-test-plan-*.md` when permitted.
-Do not create state or run bookkeeping helpers just to find optional context.
-Prefer the plan covering more requested contracts; break ties by recency.
-If neither exists, use git diff analysis.
+project's slug and branch and is permitted to read project state, look up the
+matching plan with read-only `~/.claude/skills/gstack/bin/gstack-test-plan-find -- "$SLUG" "$BRANCH"`
+(exact `Branch:` match first; if stderr labels an off-branch or legacy fallback,
+verify it fits the requested scope before using it). Do not create state or run
+bookkeeping helpers just to find optional context. Prefer the plan covering more
+requested contracts on the current branch; break ties by recency. If neither
+exists or fits, use git diff analysis.
 
 ## Prior Learnings
 

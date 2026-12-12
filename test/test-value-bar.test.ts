@@ -247,14 +247,49 @@ describe('template contracts', () => {
     expect(audit).toContain('A) approve this batch B) skip it C) stop');
   });
 
-  test('/test-audit sets BRANCH the way the plan writer does before the seed plan lookup (#4216)', () => {
+  test('/test-audit sets BRANCH and routes seed lookup through gstack-test-plan-find (#4216)', () => {
     for (const file of ['test-audit/SKILL.md.tmpl', 'test-audit/SKILL.md']) {
       const content = read(file);
       const assign = content.indexOf('BRANCH=$(~/.claude/skills/gstack/bin/gstack-slug --get BRANCH');
-      const lookup = content.indexOf('-"$BRANCH"-eng-review-test-plan-');
+      const lookup = content.indexOf('gstack-test-plan-find --kind eng-review --branch-only -- "$SLUG" "$BRANCH"');
       expect(assign, `${file} must set BRANCH with gstack-slug`).toBeGreaterThan(-1);
-      expect(lookup, `${file} must look up the seed plan by BRANCH`).toBeGreaterThan(assign);
+      expect(lookup, `${file} must look up the seed plan through gstack-test-plan-find`).toBeGreaterThan(assign);
+      expect(content).not.toContain('-"$BRANCH"-eng-review-test-plan-');
     }
+  });
+
+  test('both test-plan writers record raw Branch metadata separately from filename slugs', () => {
+    for (const file of ['plan-eng-review/sections/review-sections.md', 'ship/sections/test-coverage.md']) {
+      const content = read(file);
+      expect(content, `${file} must resolve RAW_BRANCH from git`).toContain('RAW_BRANCH=$(git symbolic-ref --short HEAD');
+      expect(content, `${file} must write raw Branch metadata`).toContain('Branch: {RAW_BRANCH}');
+      expect(content, `${file} must resolve raw Branch provenance`).toContain('BRANCH_SOURCE="git-raw"');
+      expect(content, `${file} must mark Branch-Source provenance`).toContain('Branch-Source: {BRANCH_SOURCE}');
+    }
+  });
+
+  test('template ratchet rejects branch suffix globs (*-"$BRANCH"-*) and bare ls -t *-test-plan-*', () => {
+    const BAD_SUFFIX_GLOB = /\*-"?\$\{?BRANCH\}?"?-/;
+    const BAD_BARE_TEST_PLAN_LS = /\bls\s+-t\b[^\n]*test-plan-/;
+    const scanText = (text: string) => text.split('\n').flatMap((line, i) => {
+      const hits: string[] = [];
+      if (BAD_SUFFIX_GLOB.test(line)) hits.push(`line ${i + 1}: suffix-glob`);
+      if (BAD_BARE_TEST_PLAN_LS.test(line)) hits.push(`line ${i + 1}: bare-ls-test-plan`);
+      return hits;
+    });
+    // Negative controls: the ratchet must reject each banned pattern.
+    expect(scanText('ls -t "$GSTACK_STATE_ROOT"/projects/$SLUG/*-"$BRANCH"-eng-review-test-plan-*.md')).toEqual(['line 1: suffix-glob', 'line 1: bare-ls-test-plan']);
+    expect(scanText('ls -t "$GSTACK_STATE_ROOT"/projects/$SLUG/*-test-plan-*.md 2>/dev/null | head -1')).toEqual(['line 1: bare-ls-test-plan']);
+    expect(scanText('for f in "$DIR"/*-"${BRANCH}"-design-*.md; do')).toEqual(['line 1: suffix-glob']);
+    expect(scanText('TEST_PLAN=$(~/.claude/skills/gstack/bin/gstack-test-plan-find "$SLUG" "$BRANCH")')).toEqual([]);
+
+    const templates = spawnSync('git', ['ls-files', '*.tmpl'], { cwd: ROOT, encoding: 'utf8', timeout: 10_000 }).stdout.split('\n').filter(Boolean);
+    expect(templates.length).toBeGreaterThan(50);
+    const offenders: string[] = [];
+    for (const file of templates) {
+      for (const hit of scanText(read(file))) offenders.push(`${file}:${hit}`);
+    }
+    expect(offenders).toEqual([]);
   });
 
   test('the caller search keeps production resolvers and excludes tests', () => {

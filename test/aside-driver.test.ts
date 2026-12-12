@@ -361,6 +361,13 @@ describe('browser fallback ({{BROWSE_FALLBACK}})', () => {
     for (const label of ['CONSOLE_ERRORS=', 'DIFF_START', 'TEXT_START', 'NAV=', 'RESOURCES=', 'saveArtifact']) {
       expect({ label, present: fallback.includes(label) }).toEqual({ label, present: true });
     }
+    // QA fallback starts each pass with active-tab console --clear (not between same-pass navigations)
+    // and pairs snapshot -i with snapshot -i -D for matching views.
+    expect(fallback).toContain('$B console --clear');
+    expect(fallback).toContain('active tab only');
+    expect(fallback).toContain('not between same-pass navigations');
+    expect(fallback).toContain('$B snapshot -i -D');
+    expect(fallback).toContain('uncaught pageerrors');
   });
 
   test('consultation fallback retains read-only visual research without unrelated command tables', () => {

@@ -1,0 +1,336 @@
+#!/usr/bin/env bash
+# gstack-test-plan-find — print the test plan /qa, /qa-only, or /test-audit should read.
+#
+# Usage: gstack-test-plan-find [--kind all|eng-review|ship] [--branch-only] [--] <slug> <branch>
+#
+# Prints one absolute path, or nothing when no test plan exists. Exit 0 either
+# way; exit 2 on a usage error. Strictly read-only (never creates directories).
+#
+# Precedence:
+#   1. Verified exact raw `Branch:` match (`Branch-Source: git-raw`, or a raw
+#      branch value containing `/` or non-slug characters that legacy sanitized
+#      writers could never emit).
+#   2. Unambiguous legacy match (unmarked `Branch:` or headerless single-token
+#      filename matching `<branch>` when the branch has no `-` and no
+#      sanitization loss, so a pre-upgrade sanitized slash branch cannot collide).
+#   3. Ambiguous legacy fallback (unmarked hyphenated `Branch:` matching the
+#      sanitized slug, or headerless suffix match), disclosed on stderr
+#      (suppressed with --branch-only).
+#   4. Any other valid test plan in $GSTACK_STATE_ROOT/projects/<slug> matching
+#      --kind, disclosed on stderr ("from branch ..."; suppressed with --branch-only).
+#
+# Valid filenames are parsed from the right: <prefix>-test-plan-YYYYMMDD[-HHMMSS].md.
+# Non-test-plan artifacts whose branch name contains "test-plan" are excluded.
+set -u
+
+USAGE="usage: gstack-test-plan-find [--kind all|eng-review|ship] [--branch-only] [--] <slug> <branch>"
+KIND="all"
+BRANCH_ONLY=0
+POS_COUNT=0
+SLUG=""
+BRANCH_ARG=""
+END_OPTS=0
+
+while [ "$#" -gt 0 ]; do
+  if [ "$END_OPTS" -eq 0 ]; then
+    case "$1" in
+      --kind)
+        if [ "$#" -lt 2 ]; then
+          echo "$USAGE" >&2
+          exit 2
+        fi
+        KIND=$2
+        shift 2
+        continue
+        ;;
+      --kind=*)
+        KIND=${1#--kind=}
+        shift
+        continue
+        ;;
+      --branch-only)
+        BRANCH_ONLY=1
+        shift
+        continue
+        ;;
+      --)
+        END_OPTS=1
+        shift
+        continue
+        ;;
+      -*)
+        echo "$USAGE" >&2
+        exit 2
+        ;;
+    esac
+  fi
+  POS_COUNT=$((POS_COUNT + 1))
+  if [ "$POS_COUNT" -eq 1 ]; then
+    SLUG=$1
+  elif [ "$POS_COUNT" -eq 2 ]; then
+    BRANCH_ARG=$1
+  fi
+  shift
+done
+
+case "$KIND" in
+  all|eng-review|ship) ;;
+  *)
+    echo "$USAGE" >&2
+    exit 2
+    ;;
+esac
+
+if [ "$POS_COUNT" -ne 2 ] || [ -z "$SLUG" ]; then
+  echo "$USAGE" >&2
+  exit 2
+fi
+
+_BIN_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=bin/gstack-state-root.sh
+. "$_BIN_DIR/gstack-state-root.sh" || {
+  echo "gstack-test-plan-find: missing $_BIN_DIR/gstack-state-root.sh; reinstall with ./setup or /gstack-upgrade" >&2
+  exit 1
+}
+gstack_state_root_select
+GSTACK_STATE_ROOT="$_gstack_sr_root"
+
+# Match gstack-slug's _slug_clean + empty-result fallback ("unknown").
+sanitize_branch() {
+  local clean=""
+  clean=$(printf '%s' "$1" | tr '/' '-' | LC_ALL=C tr -cd 'a-zA-Z0-9._-')
+  if [ -n "$clean" ]; then
+    printf '%s\n' "$clean"
+  else
+    printf 'unknown\n'
+  fi
+}
+
+clean_stderr_token() {
+  printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177'
+}
+
+# Print "<source>\t<branch>" where <source> is RAW, UNMARKED, or NONE.
+# RAW means either `Branch-Source: git-raw` is present in the header block or
+# the branch value contains characters (e.g. `/`, non-ASCII, `|`) that legacy
+# sanitized writers could never produce.
+parse_plan_header() {
+  awk '
+    BEGIN {
+      in_fence = 0
+      title_seen = 0
+      branch = ""
+      raw_marked = 0
+    }
+    {
+      sub(/\r$/, "")
+      if ($0 ~ /^[[:space:]]*```/ || $0 ~ /^[[:space:]]*~~~/) {
+        in_fence = !in_fence
+        next
+      }
+      if (in_fence) next
+      trimmed = $0
+      sub(/^[[:space:]]*/, "", trimmed)
+      if (trimmed ~ /^#+[[:space:]]+/) {
+        if (!title_seen && trimmed ~ /^#[[:space:]]+/) {
+          title_seen = 1
+          next
+        }
+        exit
+      }
+      line = $0
+      gsub(/\*\*/, "", line)
+      low = tolower(line)
+      if (branch == "" && low ~ /^[[:space:]]*branch[[:space:]]*:/) {
+        val = line
+        sub(/^[[:space:]]*[Bb][Rr][Aa][Nn][Cc][Hh][[:space:]]*:[[:space:]]*/, "", val)
+        sub(/[[:space:]]+\|[[:space:]].*/, "", val)
+        sub(/[[:space:]]*$/, "", val)
+        branch = val
+      } else if (low ~ /^[[:space:]]*branch-source[[:space:]]*:[[:space:]]*git-raw([[:space:]]|$)/) {
+        raw_marked = 1
+      }
+    }
+    END {
+      if (branch == "") {
+        printf "NONE\t\n"
+      } else if (branch == "HEAD" || branch == "unknown") {
+        printf "UNVERIFIED\t%s\n", branch
+      } else if (raw_marked || branch ~ /[^a-zA-Z0-9._-]/) {
+        printf "RAW\t%s\n", branch
+      } else {
+        printf "UNMARKED\t%s\n", branch
+      }
+    }
+  ' "$1" 2>/dev/null || printf 'NONE\t\n'
+}
+
+# Right-anchored artifact grammar: <user-and-branch>[-eng-review|-ship|-qa]-test-plan-YYYYMMDD[-HHMMSS].md
+# Sets PARSED_PREFIX and PARSED_TS.
+PARSED_PREFIX=""
+PARSED_TS=""
+is_valid_test_plan() {
+  local b=${1##*/}
+  PARSED_PREFIX=""
+  PARSED_TS=""
+  case "$b" in
+    *-test-plan-*.md) ;;
+    *) return 1 ;;
+  esac
+  local tail=${b##*-test-plan-}
+  local ts=${tail%.md}
+  case "$ts" in
+    [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]|[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]) ;;
+    *) return 1 ;;
+  esac
+  local prefix=${b%"-test-plan-${tail}"}
+  case "$KIND" in
+    eng-review)
+      case "$prefix" in
+        *-eng-review) PARSED_PREFIX=$prefix; PARSED_TS=$ts; return 0 ;;
+        *) return 1 ;;
+      esac
+      ;;
+    ship)
+      case "$prefix" in
+        *-ship) PARSED_PREFIX=$prefix; PARSED_TS=$ts; return 0 ;;
+        *) return 1 ;;
+      esac
+      ;;
+    all)
+      PARSED_PREFIX=$prefix
+      PARSED_TS=$ts
+      return 0
+      ;;
+  esac
+}
+
+# Strip one trailing kind suffix from PARSED_PREFIX to get <user>-<branch-slug>.
+legacy_user_and_branch() {
+  local p=$1
+  case "$p" in
+    *-eng-review) printf '%s\n' "${p%-eng-review}" ;;
+    *-ship)       printf '%s\n' "${p%-ship}" ;;
+    *-qa)         printf '%s\n' "${p%-qa}" ;;
+    *)            printf '%s\n' "$p" ;;
+  esac
+}
+
+TARGET_BRANCH=$BRANCH_ARG
+GIT_RAW_BRANCH=$(git symbolic-ref --short HEAD 2>/dev/null || true)
+if [ -n "$GIT_RAW_BRANCH" ] && [ "$(sanitize_branch "$GIT_RAW_BRANCH")" = "$BRANCH_ARG" ]; then
+  TARGET_BRANCH=$GIT_RAW_BRANCH
+fi
+TARGET_IS_DETACHED=0
+if [ "$TARGET_BRANCH" = "HEAD" ] || [ "$TARGET_BRANCH" = "unknown" ]; then
+  TARGET_IS_DETACHED=1
+fi
+TARGET_SLUG=""
+if [ -n "$TARGET_BRANCH" ]; then
+  TARGET_SLUG=$(sanitize_branch "$TARGET_BRANCH")
+fi
+
+CAND_COUNT=0
+CAND_PATH=()
+CAND_TIER=()
+CAND_BRANCH=()
+CAND_TS=()
+
+add_candidate() {
+  local f=$1
+  local parsed_prefix=$2
+  local parsed_ts=$3
+  local hdr_source="NONE"
+  local doc_branch=""
+  IFS=$'\t' read -r hdr_source doc_branch < <(parse_plan_header "$f")
+
+  local tier=4
+  if [ "$TARGET_IS_DETACHED" -eq 1 ] || [ "$hdr_source" = "UNVERIFIED" ]; then
+    tier=4
+  elif [ -n "$TARGET_BRANCH" ] && [ -n "$doc_branch" ] && [ "$doc_branch" = "$TARGET_BRANCH" ]; then
+    if [ "$hdr_source" = "RAW" ]; then
+      tier=1
+    else
+      case "$doc_branch" in
+        *-*) tier=3 ;;
+        *)   tier=2 ;;
+      esac
+    fi
+  elif [ -n "$TARGET_BRANCH" ] && [ -z "$doc_branch" ] && [ -n "$TARGET_SLUG" ]; then
+    local ub=""
+    ub=$(legacy_user_and_branch "$parsed_prefix")
+    local first_tok=${ub%%-*}
+    local rest=${ub#*-}
+    if [ "$TARGET_BRANCH" = "$TARGET_SLUG" ] && [ -n "$first_tok" ] && [ "$rest" != "$ub" ] && [ "$rest" = "$TARGET_SLUG" ]; then
+      case "$TARGET_SLUG" in
+        *-*) tier=3 ;;
+        *)   tier=2 ;;
+      esac
+    elif [ "$rest" != "$ub" ]; then
+      case "$ub" in
+        *-"$TARGET_SLUG") tier=3 ;;
+      esac
+    fi
+  elif [ -n "$TARGET_BRANCH" ] && [ -n "$doc_branch" ] && [ -n "$TARGET_SLUG" ] && [ "$TARGET_BRANCH" != "$TARGET_SLUG" ] && [ "$hdr_source" = "UNMARKED" ] && [ "$doc_branch" = "$TARGET_SLUG" ]; then
+    tier=3
+  fi
+
+  CAND_PATH[$CAND_COUNT]=$f
+  CAND_TIER[$CAND_COUNT]=$tier
+  CAND_BRANCH[$CAND_COUNT]=$doc_branch
+  CAND_TS[$CAND_COUNT]=$parsed_ts
+  CAND_COUNT=$((CAND_COUNT + 1))
+}
+
+PROJECT_DIR="$GSTACK_STATE_ROOT/projects/$SLUG"
+for f in "$PROJECT_DIR"/*-test-plan-*.md; do
+  [ -f "$f" ] || continue
+  is_valid_test_plan "$f" || continue
+  add_candidate "$f" "$PARSED_PREFIX" "$PARSED_TS"
+done
+
+is_better() {
+  local ci=$1 bi=$2
+  [ "$bi" -lt 0 ] && return 0
+  local ct=${CAND_TIER[$ci]} bt=${CAND_TIER[$bi]}
+  if [ "$ct" -lt "$bt" ]; then return 0; fi
+  if [ "$ct" -gt "$bt" ]; then return 1; fi
+  local cp=${CAND_PATH[$ci]} bp=${CAND_PATH[$bi]}
+  if [ "$cp" -nt "$bp" ]; then return 0; fi
+  if [ "$bp" -nt "$cp" ]; then return 1; fi
+  local cts=${CAND_TS[$ci]} bts=${CAND_TS[$bi]}
+  if [[ "$cts" > "$bts" ]]; then return 0; fi
+  if [[ "$bts" > "$cts" ]]; then return 1; fi
+  [[ "$cp" > "$bp" ]]
+}
+
+WIN_INDEX=-1
+i=0
+while [ "$i" -lt "$CAND_COUNT" ]; do
+  if is_better "$i" "$WIN_INDEX"; then
+    WIN_INDEX=$i
+  fi
+  i=$((i + 1))
+done
+
+[ "$WIN_INDEX" -ge 0 ] || exit 0
+
+WIN_PATH=${CAND_PATH[$WIN_INDEX]}
+WIN_TIER=${CAND_TIER[$WIN_INDEX]}
+
+if [ "$BRANCH_ONLY" -eq 1 ] && [ "$WIN_TIER" -gt 2 ]; then
+  exit 0
+fi
+
+SAFE_TARGET=$(clean_stderr_token "${TARGET_BRANCH:-unknown}")
+
+if [ "$WIN_TIER" -eq 3 ]; then
+  SAFE_FROM=$(clean_stderr_token "${CAND_BRANCH[$WIN_INDEX]:-none}")
+  echo "Test plan found via ambiguous legacy fallback (recorded branch ${SAFE_FROM:-none}, requested ${SAFE_TARGET:-unknown}): $WIN_PATH" >&2
+elif [ "$WIN_TIER" -eq 4 ]; then
+  SAFE_FROM=$(clean_stderr_token "${CAND_BRANCH[$WIN_INDEX]:-unknown}")
+  echo "Test plan found (from branch ${SAFE_FROM:-unknown}, not ${SAFE_TARGET:-unknown}): $WIN_PATH" >&2
+fi
+
+printf '%s\n' "$WIN_PATH"
+exit 0
