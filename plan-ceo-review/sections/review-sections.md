@@ -1792,15 +1792,17 @@ explicitly, never as CLEAR. Display a fresh `clean` result as CLEAR and
 
 After displaying the Review Readiness Dashboard, recommend the next review(s) based on what this CEO review discovered. Read the dashboard output to see which reviews have already been run and whether they are stale.
 
+**Filter by installed availability first.** Check your available-skills list before recommending or offering to run any next skill — never offer to run a skill that is not installed (for example, `/plan-design-review` is in the opt-in `design` pack and is absent on a default Core-10 install). When a relevant optional skill is not installed, omit it from the options and note how to add it without replacing saved packs: `./setup --add-include plan-design-review`.
+
 **Recommend /plan-eng-review if eng review is not skipped globally** — check the dashboard output for `skip_eng_review`. If it is `true`, eng review is opted out — do not recommend it. Otherwise, eng review is the required shipping gate. If this CEO review expanded scope, changed architectural direction, or accepted scope expansions, emphasize that a fresh eng review is needed. If an eng review already exists in the dashboard but the commit hash shows it predates this CEO review, note that it may be stale and should be re-run.
 
-**Recommend /plan-design-review if UI scope was detected** — specifically if Section 11 (Design & UX Review) was NOT skipped, or if accepted scope expansions included UI-facing features. If an existing design review is stale (commit hash drift), note that. In SCOPE REDUCTION mode, skip this recommendation — design review is unlikely relevant for scope cuts.
+**Recommend /plan-design-review if UI scope was detected and `/plan-design-review` is installed** — specifically if Section 11 (Design & UX Review) was NOT skipped, or if accepted scope expansions included UI-facing features. If an existing design review is stale (commit hash drift), note that. If `/plan-design-review` is not installed, omit it from the options and note `./setup --add-include plan-design-review` instead. In SCOPE REDUCTION mode, skip this recommendation — design review is unlikely relevant for scope cuts.
 
-**If both are needed, recommend eng review first** (required gate), then design review.
+**If both are needed and installed, recommend eng review first** (required gate), then design review.
 
-Use AskUserQuestion to present the next step. Include only applicable options:
+Use AskUserQuestion to present the next step. Include only applicable, installed options (omit any uninstalled skill and re-letter remaining options cleanly):
 - **A)** Run /plan-eng-review next (required gate)
-- **B)** Run /plan-design-review next (only if UI scope detected)
+- **B) Run /plan-design-review next:** only if UI scope detected and `/plan-design-review` is installed (otherwise omit and note `./setup --add-include plan-design-review`)
 - **C)** Skip — I'll handle reviews manually
 
 ## docs/designs Promotion (EXPANSION and SELECTIVE EXPANSION only)

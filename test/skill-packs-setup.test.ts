@@ -764,4 +764,285 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
     }
   }, 120_000);
 
+  test('/plan-ceo-review and /plan-eng-review next-step menus gate /plan-design-review on installed availability across Claude and Codex', () => {
+    const f = makeSetupFixture();
+    for (const skill of f.allSkills) {
+      const tmplSrc = path.join(ROOT, skill, 'SKILL.md.tmpl');
+      if (fs.existsSync(tmplSrc)) {
+        const dst = path.join(f.installDir, skill, 'SKILL.md.tmpl');
+        fs.mkdirSync(path.dirname(dst), { recursive: true });
+        fs.copyFileSync(tmplSrc, dst);
+      }
+      const secSrc = path.join(ROOT, skill, 'sections');
+      if (fs.existsSync(secSrc)) {
+        fs.cpSync(secSrc, path.join(f.installDir, skill, 'sections'), { recursive: true });
+      }
+    }
+
+    const extractNextSteps = (filePath: string) => {
+      const text = fs.readFileSync(filePath, 'utf-8');
+      const start = text.indexOf('## Next Steps — Review Chaining');
+      expect(start, filePath).toBeGreaterThan(-1);
+      const rest = text.slice(start);
+      const nextHeading = rest.indexOf('\n## ', 1);
+      return nextHeading > -1 ? rest.slice(0, nextHeading) : rest;
+    };
+
+    // 1. Claude Core-10: plan-ceo-review and plan-eng-review installed, plan-design-review absent.
+    const rCore = f.runSetup(['--no-plan-tune-hooks']);
+    expect(rCore.status, rCore.stdout + rCore.stderr).toBe(0);
+    expect(f.linkedSkills()).toContain('plan-ceo-review');
+    expect(f.linkedSkills()).toContain('plan-eng-review');
+    expect(f.linkedSkills()).not.toContain('plan-design-review');
+    expect(fs.existsSync(path.join(f.skillsDir, 'plan-design-review', 'SKILL.md'))).toBe(false);
+
+    for (const skill of ['plan-ceo-review', 'plan-eng-review']) {
+      const installedSec = path.join(f.skillsDir, skill, 'sections', 'review-sections.md');
+      expect(fs.existsSync(installedSec), installedSec).toBe(true);
+      const nextSteps = extractNextSteps(installedSec).replace(/\s+/g, ' ');
+      expect(nextSteps, skill).toContain('Filter by installed availability first.');
+      expect(nextSteps, skill).toContain('./setup --add-include plan-design-review');
+      expect(nextSteps, skill).toContain('without replacing saved packs');
+      expect(nextSteps, skill).toContain('`/plan-design-review` is installed');
+      expect(nextSteps, skill).not.toContain('--pack design');
+      expect(nextSteps, skill).not.toContain('--host codex');
+    }
+
+    // 2. Claude single-skill opt-in enables plan-design-review alongside Core-10.
+    const rAdd = f.runSetup(['--add-include', 'plan-design-review', '--no-plan-tune-hooks']);
+    expect(rAdd.status, rAdd.stdout + rAdd.stderr).toBe(0);
+    expect(fs.existsSync(path.join(f.skillsDir, 'plan-design-review', 'SKILL.md'))).toBe(true);
+    expect(f.linkedSkills()).toContain('plan-ceo-review');
+    expect(f.linkedSkills()).toContain('plan-eng-review');
+
+    // 3. Codex Core-10 and single-skill opt-in (generate Codex renders after Claude pruning).
+    const gen = spawnSync(
+      process.execPath,
+      ['--no-env-file', '--config=/dev/null', 'run', 'scripts/gen-skill-docs.ts', '--host', 'codex', '--out-dir', f.installDir],
+      { cwd: ROOT, encoding: 'utf-8', timeout: 120_000 },
+    );
+    expect(gen.status, gen.stderr || gen.stdout).toBe(0);
+
+    const fakeBin = path.join(f.base, 'fake-bin');
+    fs.mkdirSync(fakeBin, { recursive: true });
+    const fakeBun = path.join(fakeBin, 'bun');
+    fs.writeFileSync(
+      fakeBun,
+      [
+        '#!/usr/bin/env bash',
+        'case "$*" in',
+        '  *install*) exit 0 ;;',
+        '  *gen:skill-docs*) exit 0 ;;',
+        '  *) exec "' + process.execPath + '" --no-env-file --config=/dev/null "$@" ;;',
+        'esac',
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+
+    const envCodex: Record<string, string> = {
+      ...(process.env as Record<string, string>),
+      PATH: fakeBin + ':' + (process.env.PATH ?? '/usr/bin:/bin'),
+      HOME: f.home,
+      GSTACK_HOME: f.stateRoot,
+      GSTACK_STATE_ROOT: f.stateRoot,
+      GSTACK_NO_ANALYTICS: '1',
+      GSTACK_SKIP_GBRAIN_DETECT: '1',
+      GSTACK_SKIP_PLAYWRIGHT: '1',
+    };
+    delete envCodex.GSTACK_SKILL_PACKS;
+    delete envCodex.GSTACK_SKILL_INCLUDES;
+    delete envCodex.GSTACK_CAPY;
+    delete envCodex.CLAUDE_PLUGIN_ROOT;
+    delete envCodex.CLAUDE_PLUGIN_DATA;
+    delete envCodex.CODEX_HOME;
+
+    const runCodex = (args: string[]) =>
+      spawnSync('bash', [path.join(f.installDir, 'setup'), '--host', 'codex', ...args], {
+        cwd: f.installDir,
+        encoding: 'utf-8',
+        env: envCodex,
+        timeout: 60_000,
+      });
+
+    const codexSkillsDir = path.join(f.home, '.codex', 'skills');
+    const cCore = runCodex(['--pack', 'core', '--include', '', '--no-plan-tune-hooks']);
+    expect(cCore.status, cCore.stdout + cCore.stderr).toBe(0);
+    expect(fs.existsSync(path.join(codexSkillsDir, 'gstack-plan-design-review', 'SKILL.md'))).toBe(false);
+
+    for (const skill of ['gstack-plan-ceo-review', 'gstack-plan-eng-review']) {
+      const installedSec = path.join(codexSkillsDir, skill, 'sections', 'review-sections.md');
+      expect(fs.existsSync(installedSec), installedSec).toBe(true);
+      const nextSteps = extractNextSteps(installedSec).replace(/\s+/g, ' ');
+      expect(nextSteps, skill).toContain('Filter by installed availability first.');
+      expect(nextSteps, skill).toContain('./setup --host codex --add-include plan-design-review');
+      expect(nextSteps, skill).toContain('without replacing saved packs');
+      expect(nextSteps, skill).toContain('`/plan-design-review` is installed');
+      expect(nextSteps, skill).not.toContain('--pack design');
+    }
+
+    const cAdd = runCodex(['--add-include', 'plan-design-review', '--no-plan-tune-hooks']);
+    expect(cAdd.status, cAdd.stdout + cAdd.stderr).toBe(0);
+    expect(fs.existsSync(path.join(codexSkillsDir, 'gstack-plan-design-review', 'SKILL.md'))).toBe(true);
+
+    const cReset = runCodex(['--pack', 'core', '--include', '', '--no-plan-tune-hooks']);
+    expect(cReset.status, cReset.stdout + cReset.stderr).toBe(0);
+    expect(fs.existsSync(path.join(codexSkillsDir, 'gstack-plan-design-review', 'SKILL.md'))).toBe(false);
+  }, 120_000);
+
+  test('Codex /setup-browser-cookies resolves readable browse/SKILL.md and BROWSER.md from an unrelated project for --add-include and --pack browser', () => {
+    const f = makeSetupFixture();
+    fs.copyFileSync(path.join(ROOT, 'BROWSER.md'), path.join(f.installDir, 'BROWSER.md'));
+    for (const skill of f.allSkills) {
+      const tmplSrc = path.join(ROOT, skill, 'SKILL.md.tmpl');
+      if (fs.existsSync(tmplSrc)) {
+        const dst = path.join(f.installDir, skill, 'SKILL.md.tmpl');
+        fs.mkdirSync(path.dirname(dst), { recursive: true });
+        fs.copyFileSync(tmplSrc, dst);
+      }
+      const secSrc = path.join(ROOT, skill, 'sections');
+      if (fs.existsSync(secSrc)) {
+        fs.cpSync(secSrc, path.join(f.installDir, skill, 'sections'), { recursive: true });
+      }
+    }
+
+    const gen = spawnSync(
+      process.execPath,
+      ['--no-env-file', '--config=/dev/null', 'run', 'scripts/gen-skill-docs.ts', '--host', 'codex', '--out-dir', f.installDir],
+      { cwd: ROOT, encoding: 'utf-8', timeout: 120_000 },
+    );
+    expect(gen.status, gen.stderr || gen.stdout).toBe(0);
+
+    const fakeBin = path.join(f.base, 'fake-bin');
+    fs.mkdirSync(fakeBin, { recursive: true });
+    const fakeBun = path.join(fakeBin, 'bun');
+    fs.writeFileSync(
+      fakeBun,
+      [
+        '#!/usr/bin/env bash',
+        'case "$*" in',
+        '  *install*) exit 0 ;;',
+        '  *gen:skill-docs*) exit 0 ;;',
+        '  *) exec "' + process.execPath + '" --no-env-file --config=/dev/null "$@" ;;',
+        'esac',
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+
+    const envCodex: Record<string, string> = {
+      ...(process.env as Record<string, string>),
+      PATH: fakeBin + ':' + (process.env.PATH ?? '/usr/bin:/bin'),
+      HOME: f.home,
+      GSTACK_HOME: f.stateRoot,
+      GSTACK_STATE_ROOT: f.stateRoot,
+      GSTACK_NO_ANALYTICS: '1',
+      GSTACK_SKIP_GBRAIN_DETECT: '1',
+      GSTACK_SKIP_PLAYWRIGHT: '1',
+    };
+    delete envCodex.GSTACK_SKILL_PACKS;
+    delete envCodex.GSTACK_SKILL_INCLUDES;
+    delete envCodex.GSTACK_CAPY;
+    delete envCodex.CLAUDE_PLUGIN_ROOT;
+    delete envCodex.CLAUDE_PLUGIN_DATA;
+    delete envCodex.CODEX_HOME;
+
+    const runCodex = (args: string[]) =>
+      spawnSync('bash', [path.join(f.installDir, 'setup'), '--host', 'codex', ...args], {
+        cwd: f.installDir,
+        encoding: 'utf-8',
+        env: envCodex,
+        timeout: 60_000,
+      });
+
+    // Unrelated project directory (outside gstack checkout, no BROWSER.md or browse/SKILL.md).
+    const unrelatedProject = mktemp('gstack-unrelated-project-');
+    expect(fs.existsSync(path.join(unrelatedProject, 'BROWSER.md'))).toBe(false);
+    expect(fs.existsSync(path.join(unrelatedProject, 'browse', 'SKILL.md'))).toBe(false);
+
+    const codexSkillsDir = path.join(f.home, '.codex', 'skills');
+    const codexRoot = path.join(codexSkillsDir, 'gstack');
+
+    const resolveFromProject = (rootOverride?: string) =>
+      spawnSync(
+        'bash',
+        [
+          '-euo',
+          'pipefail',
+          '-c',
+          [
+            'if [ -r BROWSER.md ] && [ -r browse/SKILL.md ]; then',
+            '  DOC_ROOT="$PWD"',
+            'else',
+            '  GSTACK_ROOT="${GSTACK_ROOT:-$HOME/.codex/skills/gstack}"',
+            '  [ -r "$GSTACK_ROOT/bin/gstack-skill-start" ]',
+            '  DOC_ROOT="$GSTACK_ROOT"',
+            '  if [ ! -r "$DOC_ROOT/browse/SKILL.md" ] || [ ! -r "$DOC_ROOT/BROWSER.md" ]; then',
+            '    DOC_ROOT="$(head -1 "$GSTACK_ROOT/.source-path" | tr -d "\\r")"',
+            '  fi',
+            'fi',
+            '[ -r "$DOC_ROOT/browse/SKILL.md" ]',
+            '[ -r "$DOC_ROOT/BROWSER.md" ]',
+            'printf "%s\\n" "$DOC_ROOT"',
+          ].join('\n'),
+        ],
+        {
+          cwd: unrelatedProject,
+          encoding: 'utf-8',
+          env: rootOverride ? { ...envCodex, GSTACK_ROOT: rootOverride } : envCodex,
+          timeout: 15_000,
+        },
+      );
+
+    // 1. Standalone opt-in: Core + setup-browser-cookies (without registering gstack-browse).
+    const cStandalone = runCodex(['--pack', 'core', '--include', '', '--no-plan-tune-hooks']);
+    expect(cStandalone.status, cStandalone.stdout + cStandalone.stderr).toBe(0);
+    const cAdd = runCodex(['--add-include', 'setup-browser-cookies', '--no-plan-tune-hooks']);
+    expect(cAdd.status, cAdd.stdout + cAdd.stderr).toBe(0);
+
+    const installedSkillPath = path.join(codexSkillsDir, 'gstack-setup-browser-cookies', 'SKILL.md');
+    expect(fs.existsSync(installedSkillPath)).toBe(true);
+    expect(fs.existsSync(path.join(codexSkillsDir, 'gstack-browse', 'SKILL.md'))).toBe(false);
+
+    const installedSkill = fs.readFileSync(installedSkillPath, 'utf-8');
+    expect(installedSkill).toContain('$GSTACK_ROOT');
+    expect(installedSkill).toContain('.source-path');
+    expect(installedSkill).not.toContain('~/.claude/skills/gstack');
+
+    // Runtime root directly exposes readable browse/SKILL.md (symlink, so Codex does not register /browse) and BROWSER.md.
+    expect(fs.lstatSync(path.join(codexRoot, 'browse', 'SKILL.md')).isSymbolicLink()).toBe(true);
+    const resolvedStandalone = resolveFromProject();
+    expect(resolvedStandalone.status, resolvedStandalone.stderr).toBe(0);
+    const standaloneDocRoot = resolvedStandalone.stdout.trim();
+    expect(standaloneDocRoot).toBe(codexRoot);
+    const browseDoc = fs.readFileSync(path.join(standaloneDocRoot, 'browse', 'SKILL.md'), 'utf-8');
+    expect(browseDoc).toContain('## BROWSER SETUP');
+    expect(browseDoc).toContain('## Browser fallback');
+    expect(browseDoc).toContain('$GSTACK_ROOT/browse/dist/browse');
+    expect(fs.readFileSync(path.join(standaloneDocRoot, 'BROWSER.md'), 'utf-8')).toContain('#### Choosing a source and checking sign-in');
+
+    // .source-path fallback also resolves both readable files from a minimal runtime root lacking them.
+    const minimalRoot = mktemp('gstack-minimal-codex-root-');
+    fs.mkdirSync(path.join(minimalRoot, 'bin'), { recursive: true });
+    fs.symlinkSync(path.join(f.installDir, 'bin', 'gstack-skill-start'), path.join(minimalRoot, 'bin', 'gstack-skill-start'));
+    fs.copyFileSync(path.join(codexRoot, '.source-path'), path.join(minimalRoot, '.source-path'));
+    const resolvedFallback = resolveFromProject(minimalRoot);
+    expect(resolvedFallback.status, resolvedFallback.stderr).toBe(0);
+    expect(fs.realpathSync(resolvedFallback.stdout.trim())).toBe(fs.realpathSync(f.installDir));
+    expect(fs.readFileSync(path.join(resolvedFallback.stdout.trim(), 'browse', 'SKILL.md'), 'utf-8')).toContain('## BROWSER SETUP');
+    expect(fs.readFileSync(path.join(resolvedFallback.stdout.trim(), 'BROWSER.md'), 'utf-8')).toContain('#### Choosing a source and checking sign-in');
+
+    // 2. Full browser pack: both gstack-setup-browser-cookies and gstack-browse installed; runtime root keeps symlinked ref.
+    const cBrowser = runCodex(['--pack', 'browser', '--include', '', '--no-plan-tune-hooks']);
+    expect(cBrowser.status, cBrowser.stdout + cBrowser.stderr).toBe(0);
+    expect(fs.existsSync(installedSkillPath)).toBe(true);
+    expect(fs.existsSync(path.join(codexSkillsDir, 'gstack-browse', 'SKILL.md'))).toBe(true);
+    expect(fs.lstatSync(path.join(codexRoot, 'browse', 'SKILL.md')).isSymbolicLink()).toBe(true);
+
+    const resolvedBrowser = resolveFromProject();
+    expect(resolvedBrowser.status, resolvedBrowser.stderr).toBe(0);
+    expect(fs.readFileSync(path.join(resolvedBrowser.stdout.trim(), 'browse', 'SKILL.md'), 'utf-8')).toContain('## BROWSER SETUP');
+    expect(fs.readFileSync(path.join(resolvedBrowser.stdout.trim(), 'BROWSER.md'), 'utf-8')).toContain('#### Choosing a source and checking sign-in');
+  }, 120_000);
+
 });

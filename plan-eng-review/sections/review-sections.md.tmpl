@@ -640,24 +640,34 @@ Only a successful required log permits publication as a saved review.
 
 ## Next Steps — Review Chaining
 
-In finish step 5, offer applicable routes from the published dashboard:
+**Filter by installed availability first.** Check your available-skills list
+before recommending or offering any next skill — never offer to run a skill that
+is not installed (for example, `/plan-design-review` is in the opt-in `design`
+pack and is absent on a default Core-10 install). When UI scope is present and
+`/plan-design-review` is not installed, omit it from the options and note how to
+add it without replacing saved packs:
+`{{SETUP_COMMAND}} --add-include plan-design-review`.
+
+In finish step 5, offer only applicable, installed routes from the published
+dashboard (omit any uninstalled skill and re-letter remaining options cleanly):
 - **A) Run /plan-design-review:** unreviewed UI scope (frontend, CSS, views or
-  interactions in the diagram/findings).
+  interactions in the diagram/findings), only when `/plan-design-review` is
+  installed (otherwise omit and note `{{SETUP_COMMAND}} --add-include plan-design-review`).
 - **B) Run /plan-ceo-review:** optionally, an unreviewed significant product change
   (new user-facing features, changed direction or substantial scope expansion).
 - **C) Ready to implement — run /gstack-ship when done**
 
 Flag stale CEO/design reviews from contradictory assumptions or significant commit
-drift. If no further review is needed or `skip_eng_review: true`, state
+drift. If no further installed review is needed or `skip_eng_review: true`, state
 "All relevant reviews complete. Run /gstack-ship when ready."
 
-AskUserQuestion with only the applicable options. This is **navigation only**:
+AskUserQuestion with only the applicable, installed options. This is **navigation only**:
 copy the working plan's task prerequisites, dependencies and execution order
 without adding or strengthening them in the question or descriptions. A test
 required before editing one function does not make every independent lane wait.
 A next-step answer approves no implementation change.
 
-When the user chooses C: {{IMPLEMENTATION_MODEL_HANDOFF}}
+When the user chooses "Ready to implement" (option C, or the re-lettered option when a prior option is omitted): {{IMPLEMENTATION_MODEL_HANDOFF}}
 
 ## Learning hooks
 
