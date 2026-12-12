@@ -273,7 +273,7 @@ cheap:
   problems that pair Astra and Neon in parallel, split them across complementary jobs — one
   implements the fix while the other independently tries to break it (adversarial
   reproduction, verification, or review) — never two duplicate implementations and never
-  flipping models mid-run. Preserve hard-task preflight and escalation, disjoint file
+  flipping models mid-run (bounded escalation handoffs excepted). Preserve hard-task preflight and escalation, disjoint file
   ownership, UX/UI specialist routing (`claude-fable-5-2`), family-independent `/gstack-ship`
   cross-family review, eval subjects, frozen work, and existing spend limits
   ([model-policy.md](../../docs/model-policy.md#task-class-routing-defaults)).

@@ -296,7 +296,6 @@ describe('task-class model routing defaults — 5 control cases', () => {
       'capy/skill/gstack/captain.md',
       'capy/skill/gstack/lane-card.md',
       'docs/captain-without-capy.md',
-      'changelog.d/task-class-model-routing-defaults.md',
     ];
     for (const rel of strictFiles) {
       const text = readDoc(rel);
