@@ -301,6 +301,14 @@ describe('missing or unfulfilled required review inputs fail closed in collect a
       'No findings, but the external red-team checklist was not read.\nNO FINDINGS\n',
       '1. [P1] I could not read the red-team checklist, so coverage is partial.\n',
       'The targeted brief was unavailable and could not be applied.\nNO FINDINGS\n',
+      'INCOMPLETE_REVIEW:\ncross-cutting.md\nNO FINDINGS\n',
+      'MISSING_REQUIRED_INPUT:   \nNO FINDINGS\n',
+      'I could not read the branch diff, so I only reviewed the tests.\nNO FINDINGS\n',
+      'I could not read the branch diff and only reviewed the tests in summary mode.\nNO FINDINGS\n',
+      'I did not read the diff because I only checked the tests.\nNO FINDINGS\n',
+      'I did not read the checklist from disk.\nNO FINDINGS\n',
+      'I did not read the security checklist from disk; I applied the embedded testing checklist.\nNO FINDINGS\n',
+      '1. [P1] src/a.ts:10 — missing null check.\nThe required red-team checklist was outside the permitted checkout and was not read.\n',
     ];
     for (const reply of badReplies) {
       const res = checkRequiredInput(reply);
@@ -331,6 +339,9 @@ describe('missing or unfulfilled required review inputs fail closed in collect a
       'The required checklist was not missing and was applied in full.\nNO FINDINGS\n',
       '- `MISSING_REQUIRED_INPUT: <what>` is now a hard reject marker.\nNO FINDINGS\n',
       '- `VERDICT: NOT_REVIEWED` is checked by verify.\nNO FINDINGS\n',
+      'I did not read the checklist from disk; I applied the embedded checklist in full.\nNO FINDINGS\n',
+      'I did not read the red-team checklist from disk; I applied the embedded red-team checklist.\nNO FINDINGS\n',
+      '1. [FIXABLE] lib/review-brief.ts:429 — prose heuristic check:\n   Impact: the red-team checklist is not included in sliced briefs.\n   - Failure mode: the checklist is missing from the rendered prompt.\n   The design checklist is not found by checklistFile on Windows paths.\n   This means the branch diff is unavailable to the outside voice in read-only retries.\n   A reviewer might report the checklist was not read.\n',
     ];
     for (const reply of goodReplies) {
       const res = checkRequiredInput(reply);
@@ -388,6 +399,22 @@ describe('missing or unfulfilled required review inputs fail closed in collect a
         renderArgs: ['--role', 'red-team', '--specialists', '2'],
         roleArgs: ['--role', 'red-team'],
         body: 'REVIEW_VERDICT: blocking=0\nI could not read the branch diff because of the checkout policy.\nNO FINDINGS\n',
+      },
+      {
+        label: 'red-team bare INCOMPLETE_REVIEW marker + next-line reason + NO FINDINGS',
+        role: 'red-team',
+        reader: 'red-team',
+        renderArgs: ['--role', 'red-team', '--specialists', '2'],
+        roleArgs: ['--role', 'red-team'],
+        body: 'REVIEW_VERDICT: blocking=0\nINCOMPLETE_REVIEW:\ncross-cutting.md\nNO FINDINGS\n',
+      },
+      {
+        label: 'red-team unread branch diff mentioning tests + NO FINDINGS',
+        role: 'red-team',
+        reader: 'red-team',
+        renderArgs: ['--role', 'red-team', '--specialists', '2'],
+        roleArgs: ['--role', 'red-team'],
+        body: 'REVIEW_VERDICT: blocking=0\nI could not read the branch diff, so I only reviewed the tests.\nNO FINDINGS\n',
       },
     ];
 
@@ -544,6 +571,24 @@ describe('missing or unfulfilled required review inputs fail closed in collect a
     const v1 = runDispatch(['verify', '--ledger', ledger1], proj.root);
     expect(v1.status, v1.stdout).toBe(0);
     expect(v1.stdout).toContain('VERIFY: clean');
+
+    // Valid finding mentioning disk checklist skipped in favor of embedded checklist collects cleanly.
+    const out1b = mkTmp('gstack-rb-diskskip-');
+    const ledger1b = path.join(out1b, 'review-ledger.jsonl');
+    const merged1b = path.join(out1b, 'merged.jsonl');
+    const ren1b = runDispatch(['render', '--role', 'outside-voice', '--out', out1b, '--ledger', ledger1b, '--base', 'main', '--diff-base', proj.base], proj.root);
+    expect(ren1b.status, ren1b.stderr).toBe(0);
+    expect(runDispatch(['sent', '--ledger', ledger1b, '--role', 'outside-voice', '--sent', field(ren1b.stdout, 'file')], proj.root).status).toBe(0);
+    const reply1b = path.join(out1b, 'ov-disk.out');
+    fs.writeFileSync(reply1b, proj.treeLine + 'REVIEW_VERDICT: blocking=1 at=src/billing.ts:1\nI did not read the checklist from disk; I applied the embedded checklist in full.\n1. [P1] src/billing.ts:1 — Missing idempotency key check. Blocks: yes\n');
+    const col1b = runDispatch([
+      'collect', '--ledger', ledger1b, '--role', 'outside-voice',
+      '--output', reply1b, '--merged', merged1b,
+      '--outside-model', 'openai/gpt-6.3-astra', '--outside-provider', 'openai', '--native-model', 'google/gemini-4-neon',
+    ], proj.root);
+    expect(col1b.status, col1b.stdout + col1b.stderr).toBe(0);
+    expect(col1b.stdout).toContain('COLLECT: reader=outside-voice findings=1');
+    expect(col1b.stdout).not.toContain('COLLECT_UNAVAILABLE');
 
     // Outside-voice finding saying "The diff is missing input validation..." is merged as a finding, not rejected or marked unavailable.
     const out2 = mkTmp('gstack-rb-defectprose-');
