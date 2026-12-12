@@ -5,6 +5,7 @@ import { applyDismissalMemory, type DismissalRecord, type StaleInvalidation, typ
 import {
   breaksTest,
   HUNK_CONTEXT_LINES,
+  isTestFile,
   isTestGapCategory,
   locusOf,
   normalizePath,
@@ -749,12 +750,13 @@ export function evaluateBlockerGate(
   const diffContext = opts.diffContextLines ?? HUNK_CONTEXT_LINES;
   const primaryAnchor = anchors[0];
   const brokenUntouchedTest =
-    diffHunks !== null &&
     primaryAnchor !== undefined &&
-    breaksTest(
-      { path: primaryAnchor.path, line: primaryAnchor.line, category: finding.category, severity: wantsBlocking ? 'CRITICAL' : finding.severity },
-      diffHunks,
-    );
+    (diffHunks !== null
+      ? breaksTest(
+          { path: primaryAnchor.path, line: primaryAnchor.line, category: finding.category, severity: wantsBlocking ? 'CRITICAL' : finding.severity },
+          diffHunks,
+        )
+      : isTestFile(primaryAnchor.path));
 
   if (wantsBlocking && isTestGapCategory(finding.category) && !brokenUntouchedTest) {
     reasons.push('test_gap');
@@ -905,9 +907,10 @@ function sameRootCause(
   const union = tokA.size + tokB.size - overlap;
   const jaccard = union > 0 ? overlap / union : 0;
   const matchesCause = !catConflict
-    ? (sameQuote && overlap >= 1) || (overlap >= 2 && jaccard >= 0.45)
+    ? (sameQuote && overlap >= 1 && nonQuoteOverlap >= 1) ||
+      (overlap >= 2 && nonQuoteOverlap >= 1 && jaccard >= 0.45)
     : (sameFile && sameQuote && overlap >= 2 && nonQuoteOverlap >= 1 && jaccard >= 0.35) ||
-      (sameFile && dist <= 2 && overlap >= 2 && jaccard >= 0.45);
+      (sameFile && dist <= 2 && overlap >= 2 && nonQuoteOverlap >= 1 && jaccard >= 0.45);
 
   if (sameFile && dist <= proximity && matchesCause) return true;
 
@@ -948,6 +951,7 @@ export function verifyAndDeduplicateFindings(
   const proximity = opts.dedupLineProximity ?? 25;
   const diffHunks = resolveDiffHunks(opts);
   const diffContext = opts.diffContextLines ?? HUNK_CONTEXT_LINES;
+  const reader = opts.readFile ?? (opts.repoRoot ? defaultRepoReader(opts.repoRoot) : undefined);
   const gateOpts: PrecisionFilterOptions = { ...opts, diffHunks };
   const dropped: DroppedFinding[] = [];
   const mergedDuplicates: MergedDuplicate[] = [];
@@ -955,6 +959,18 @@ export function verifyAndDeduplicateFindings(
   const rankMeta = new Map<CanonicalFinding, { alwaysBlocking: boolean; inDiffHunk: boolean }>();
   const rawByCanonical = new Map<CanonicalFinding, CandidateFindingInput>();
   const fileOnlyInDiffCause = new Map<CanonicalFinding, string>();
+  const recordFileOnlyInDiffCause = (target: CanonicalFinding, f: CandidateFinding, primaryPath: string): void => {
+    if (
+      diffHunks !== null &&
+      f.cause !== undefined &&
+      f.cause.line === undefined &&
+      isValidCauseAnchor(f.cause, diffHunks, reader) &&
+      normalizePath(f.cause.path) !== normalizePath(primaryPath) &&
+      locusOf({ cause: f.cause }, diffHunks, null, diffContext) !== 'outside'
+    ) {
+      fileOnlyInDiffCause.set(target, normalizePath(f.cause.path));
+    }
+  };
 
   for (const rawFinding of findings) {
     const decision = evaluateBlockerGate(rawFinding, gateOpts);
@@ -1029,6 +1045,7 @@ export function verifyAndDeduplicateFindings(
       if (!existing.evidence_paths && finding.evidence_paths) existing.evidence_paths = finding.evidence_paths;
       if (!existing.helper_target && finding.helper_target) existing.helper_target = finding.helper_target;
       if (!existing.fingerprint && finding.fingerprint) existing.fingerprint = finding.fingerprint;
+      recordFileOnlyInDiffCause(existing, finding, existing.path);
       mergedDuplicates.push({
         absorbed: finding,
         intoRootCauseKey: existing.rootCauseKey,
@@ -1069,15 +1086,7 @@ export function verifyAndDeduplicateFindings(
     };
     rankMeta.set(canonical, { alwaysBlocking: candAlwaysBlocking, inDiffHunk: candInDiffHunk });
     rawByCanonical.set(canonical, rawFinding);
-    if (
-      diffHunks !== null &&
-      finding.cause !== undefined &&
-      finding.cause.line === undefined &&
-      normalizePath(finding.cause.path) !== normalizePath(primary.path) &&
-      locusOf({ cause: finding.cause }, diffHunks, null, diffContext) !== 'outside'
-    ) {
-      fileOnlyInDiffCause.set(canonical, normalizePath(finding.cause.path));
-    }
+    recordFileOnlyInDiffCause(canonical, finding, primary.path);
     canonicals.push(canonical);
   }
 

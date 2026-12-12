@@ -158,6 +158,11 @@ export function isTestGapCategory(category: unknown): boolean {
 
 const TEST_PATH = new RegExp(TEST_PATH_ERE);
 
+export function isTestFile(filePath: string): boolean {
+  const where = normalizePath(filePath);
+  return !!where && TEST_PATH.test(where);
+}
+
 /**
  * A CRITICAL test finding placed on a test file the diff does not touch at all: the PR changed nothing in that file, so the
  * reviewer says it fails with the diff, which is the floor's first clause, not a gap. A gap names the code it leaves
@@ -171,7 +176,7 @@ export function breaksTest(finding: HunkLocusFinding, diffHunks: HunkMap): boole
     isTestGapCategory(finding.category) &&
     String(finding.severity ?? '').toUpperCase() === 'CRITICAL' &&
     !!where &&
-    TEST_PATH.test(where) &&
+    isTestFile(where) &&
     !Object.hasOwn(diffHunks, where)
   );
 }

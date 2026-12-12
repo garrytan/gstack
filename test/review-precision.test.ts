@@ -91,14 +91,14 @@ describe('in-window deduplication', () => {
           line: 2,
           quote: 'const out = formatUser(userId);',
           specialist: 'core',
-          summary: '`formatUser` corrupts `userId` when empty',
+          summary: '`formatUser` corrupts `userId` on empty',
         }),
         makeBlocker({
           path: 'src/users.ts',
-          line: 2,
-          quote: 'const out = formatUser(userId);',
+          line: 3,
+          quote: 'return out;',
           specialist: 'security',
-          summary: '`formatUser` truncates `userId` input',
+          summary: '`formatUser` breaks `userId` when empty',
         }),
       ],
       { readFile: makeReader({ 'src/users.ts': src }) },
@@ -948,5 +948,166 @@ describe('review hardening regressions', () => {
     expect(dangling.status).toBe(2);
     const flagLike = runCli(repo, ['gate', '--repo', repo, '--diff-base', '--format', 'json'], 'NO FINDINGS\n');
     expect(flagLike.status).toBe(2);
+  });
+
+  test('file-only in-diff cause preserves dismissal invalidation regardless of duplicate arrival order', () => {
+    const fixedNow = '2026-12-12T12:00:00.000Z';
+    const files = {
+      'src/config.ts': 'export const RATE = 0;\n',
+      'src/calc.ts': 'import { RATE } from "./config";\nexport function calc(x: number) {\n  return x / RATE;\n}\n',
+    };
+    const reader = makeReader(files);
+    const dismissal = createDismissalRecord({
+      filePath: 'src/calc.ts',
+      line: 3,
+      readFile: reader,
+      now: fixedNow,
+    });
+    const diffText = [
+      'diff --git a/src/config.ts b/src/config.ts',
+      '--- a/src/config.ts',
+      '+++ b/src/config.ts',
+      '@@ -1,1 +1,1 @@',
+      '-export const RATE = 10;',
+      '+export const RATE = 0;',
+      '',
+    ].join('\n');
+    const withoutCause = makeBlocker({
+      path: 'src/calc.ts',
+      line: 3,
+      quote: 'return x / RATE;',
+      summary: 'calc divides by zero when RATE is zero',
+      specialist: 'core',
+    });
+    const withFileOnlyCause = makeBlocker({
+      path: 'src/calc.ts',
+      line: 3,
+      quote: 'return x / RATE;',
+      cause: { path: 'src/config.ts' },
+      summary: 'calc divides by zero because RATE changed to zero',
+      specialist: 'correctness',
+    });
+
+    const noCauseFirst = verifyAndDeduplicateFindings([withoutCause, withFileOnlyCause], {
+      readFile: reader,
+      diffText,
+      dismissals: [dismissal],
+      now: fixedNow,
+    });
+    expect(noCauseFirst.suppressed).toHaveLength(0);
+    expect(noCauseFirst.acceptedBlockers).toHaveLength(1);
+    expect(noCauseFirst.mergedDuplicates).toHaveLength(1);
+
+    const causeFirst = verifyAndDeduplicateFindings([withFileOnlyCause, withoutCause], {
+      readFile: reader,
+      diffText,
+      dismissals: [dismissal],
+      now: fixedNow,
+    });
+    expect(causeFirst.suppressed).toHaveLength(0);
+    expect(causeFirst.acceptedBlockers).toHaveLength(1);
+    expect(causeFirst.mergedDuplicates).toHaveLength(1);
+  });
+
+  test('same-category and omitted-category findings sharing only a quoted backticked identifier stay separate', () => {
+    const src = 'export function process(items: any[]) {\n  return saveOrder(items);\n}\n';
+    const reader = makeReader({ 'src/orders.ts': src });
+
+    for (const category of ['correctness', undefined] as const) {
+      const res = verifyAndDeduplicateFindings(
+        [
+          makeBlocker({
+            path: 'src/orders.ts',
+            line: 2,
+            quote: 'return saveOrder(items);',
+            category,
+            summary: '`saveOrder` deadlocks on retry',
+            specialist: 'core',
+          }),
+          makeBlocker({
+            path: 'src/orders.ts',
+            line: 2,
+            quote: 'return saveOrder(items);',
+            category,
+            summary: '`saveOrder` overwrites existing records',
+            specialist: 'correctness',
+          }),
+        ],
+        { readFile: reader },
+      );
+      expect(res.acceptedBlockers, String(category)).toHaveLength(2);
+      expect(res.mergedDuplicates, String(category)).toHaveLength(0);
+    }
+  });
+
+  test('bare gate without diff hunks keeps CRITICAL testing findings on test files blocking while demoting production test gaps', () => {
+    const reader = makeReader({
+      'test/parse.test.ts': 'test("parses", () => {\n  expect(parse("a")).toBe(1);\n});\n',
+      'src/parse.ts': 'export function parse(s: string) {\n  return s.length;\n}\n',
+    });
+    const brokenTest = evaluateBlockerGate(
+      makeBlocker({
+        path: 'test/parse.test.ts',
+        line: 2,
+        quote: 'expect(parse("a")).toBe(1);',
+        category: 'testing',
+        summary: 'Existing parse test fails under updated return value',
+      }),
+      { readFile: reader },
+    );
+    expect(brokenTest.action).toBe('keep_blocking');
+    expect(brokenTest.reasons).not.toContain('test_gap');
+
+    const prodGap = evaluateBlockerGate(
+      makeBlocker({
+        path: 'src/parse.ts',
+        line: 2,
+        quote: 'return s.length;',
+        category: 'testing',
+        summary: 'Missing unit test for empty input',
+      }),
+      { readFile: reader },
+    );
+    expect(prodGap.action).toBe('downgrade_non_blocking');
+    expect(prodGap.reasons).toContain('test_gap');
+  });
+
+  test('CLI gate help and outside_diff_preexisting output hint cross-file cause/secondaryPaths anchoring', () => {
+    const { repo, baseSha, git } = seedGitRepo({
+      'src/changed.ts': 'export const A = 1;\n',
+      'src/caller.ts': 'export function useA() {\n  return 10 / 0;\n}\n',
+    });
+    fs.writeFileSync(path.join(repo, 'src/changed.ts'), 'export const A = 0;\n');
+    git(['add', 'src/changed.ts']);
+    git(['commit', '-m', 'change A']);
+
+    const helpRun = runCli(repo, ['gate', '--help'], '');
+    expect(helpRun.status).toBe(0);
+    expect(helpRun.stdout).toContain('"cause"');
+    expect(helpRun.stdout).toContain('"secondaryPaths"');
+
+    const payload =
+      JSON.stringify({
+        path: 'src/caller.ts',
+        line: 2,
+        severity: 'CRITICAL',
+        summary: 'caller divides by zero when A changes',
+        quote: 'return 10 / 0;',
+        trigger: 'call useA()',
+        executionTrace: 'useA -> division by zero',
+        caller_guard_checked: true,
+        confidence: 9,
+      }) + '\n';
+
+    const textRun = runCli(repo, ['gate', '--repo', repo, '--format', 'text', '--diff-base', baseSha], payload);
+    expect(textRun.status).toBe(0);
+    expect(textRun.stdout).toContain('outside_diff_preexisting');
+    expect(textRun.stdout).toContain('"cause"');
+    expect(textRun.stdout).toContain('"secondaryPaths"');
+
+    const jsonRun = runCli(repo, ['gate', '--repo', repo, '--format', 'json', '--diff-base', baseSha], payload);
+    expect(jsonRun.status).toBe(0);
+    expect(jsonRun.stderr).toContain('outside_diff_preexisting');
+    expect(jsonRun.stderr).toContain('cause');
   });
 });
