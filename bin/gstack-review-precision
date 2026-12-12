@@ -60,7 +60,7 @@ function gateHelp(stream: NodeJS.WriteStream = process.stdout, code = 0): never 
     'Usage:\n' +
       '  gstack-review-precision gate [--repo <dir>] [--read-only] [--format text|json] [--dismissals <path>] [--diff-base <rev>]\n\n' +
       'Pipe JSONL candidate findings (1 JSON object per line) or NO FINDINGS on stdin.\n' +
-      'Pass --dismissals <path> to apply post-LLM dismissal memory, and pair with --diff-base <rev> to enable cross-function caller-change invalidation.\n' +
+      'Pass --diff-base <rev> to enforce diff-locus scoping (downgrading purely pre-existing out-of-diff findings), and pair with --dismissals <path> for post-LLM dismissal memory with caller-change invalidation.\n' +
       GATE_JSONL_SCHEMA_HINT + '\n' +
       'Aliases: path (file, file_path, filePath); summary (claim, title, description, issue, message); ' +
       'quote (verbatim_quote, verbatimQuote, snippet, excerpt, code); ' +
@@ -294,7 +294,7 @@ async function runGate(args: string[]): Promise<void> {
         }
         if (hasMalformedDrop) {
           process.stdout.write(
-            `  Hint: required fields are path, line, severity ("CRITICAL"|"INFORMATIONAL"), summary. ${GATE_JSONL_SCHEMA_HINT}\n`,
+            `  Hint: required fields are path, line, severity ("CRITICAL"|"MEDIUM"|"LOW"|"INFORMATIONAL"), summary. ${GATE_JSONL_SCHEMA_HINT}\n`,
           );
         }
       }
