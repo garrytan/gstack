@@ -463,13 +463,22 @@ export function planRelease(o: PlanOptions): PlanResult {
     if (!fp.out.split('\n').includes(r.out)) return { ok: false, code: 'REFUSED', message: '--ref ' + r.out.slice(0, 12) + " is not on main's first-parent history; a release is always a merge commit of main" };
     candidates = [r.out];
   } else {
-    const since = new Date((o.now?.() ?? Date.now()) - windowDays * 86_400_000).toISOString();
-    const list = git(['rev-list', '--first-parent', '--max-count=' + (o.windowCommits ?? WINDOW_COMMITS), '--since=' + since, 'refs/remotes/origin/main']);
-    candidates = list.ok && list.out ? list.out.split('\n') : [];
-    if (candidates.length === 0) return { ok: false, code: 'NOTHING_NEW', message: 'no commit on origin/main in the last ' + windowDays + ' days' };
-    // A cut that moved stable but never published its release is finished before stable moves again.
+    // A cut that moved stable but never published its release is finished before stable moves again,
+    // even after the 7-day commit scan window has passed with no new commits on main.
     const moved = prevStable ? stableMovedAt(git, gh, repo, prevStable) : null;
-    if (prevStable && moved && moved.at !== null && !moved.published) candidates = [prevStable];
+    if (prevStable && moved && moved.at !== null && !moved.published) {
+      candidates = [prevStable];
+    } else {
+      const since = new Date((o.now?.() ?? Date.now()) - windowDays * 86_400_000).toISOString();
+      const list = git(['rev-list', '--first-parent', '--max-count=' + (o.windowCommits ?? WINDOW_COMMITS), '--since=' + since, 'refs/remotes/origin/main']);
+      candidates = list.ok && list.out ? list.out.split('\n') : [];
+      if (candidates.length === 0) {
+        if (prevStable && moved && moved.at === null && moved.why.startsWith('cannot read the release for ')) {
+          return { ok: false, code: 'FLOOR_UNKNOWN', message: moved.why + '; cannot verify whether stable has an unpublished release', next: 'once the release for stable can be read' };
+        }
+        return { ok: false, code: 'NOTHING_NEW', message: 'no commit on origin/main in the last ' + windowDays + ' days' };
+      }
+    }
   }
 
   // stable itself stays a candidate so a cut that stopped half-way (tag and

@@ -15,7 +15,7 @@ import { PR303, PR303_RERUN_PASSED, ciRest, ciShimCases, type CiAtCommit } from 
 import { gitFixtureTemplate, rebindGitDir } from '../../test/helpers/git-fixture-template';
 import {
   BACKSTOP_CHECK, CUT_WORKFLOW, FLOOR_HOURS, NEVER_GATING_WORKFLOWS, NOTES_CAP, NOTES_REF, REQUIRED_CHECK, RETIRED_NEVER_GATING_WORKFLOWS, SCHEDULED_GRACE_HOURS, changelogEntries, compareVersions, cutRelease, describePlan, floorStatus,
-  gateVerdict, gitIn, planRelease, readTrainNotes, releaseName, releaseNotes, sanitizeReason, stableMovedAt, verifyRegression, verifySecurity, type Gh, type Git, type TrainEvidence,
+  gateVerdict, gitIn, planDaily, planRelease, readTrainNotes, releaseName, releaseNotes, sanitizeReason, stableMovedAt, verifyRegression, verifySecurity, type Gh, type Git, type TrainEvidence,
 } from '../scripts/release-cut';
 import { changeLine, changeSources, changesIn, type NotesSources } from '../scripts/release-notes';
 import { BENCHMARK, waiverFromTag } from '../lib/release-benchmark';
@@ -883,6 +883,76 @@ describe('release-cut: cutting, hotfixes and the forward-only stable', () => {
     const nothing = planRelease({ repo: f.repo, git: f.git, gh: f.gh });
     expect(nothing.ok).toBe(false);
     if (!nothing.ok) expect(nothing.message).toBe('origin/main ' + hot.slice(0, 12) + ' is already released as v1.0.4; nothing newer is green');
+  });
+
+  // Value: protects=an unpublished stable GitHub Release is still recovered by planRelease and planDaily past the 7-day commit window (day 8+)
+  // while keeping normal release gates (active freeze, green checks, readable release API) intact; fails_when=the 7-day empty-window NOTHING_NEW
+  // return fires before checking whether stable's annotated tag has a published GitHub Release, stranding the release forever;
+  // why_new=prior half-done tests ran inside the 7-day window only; seam=fake gh + shifted clock (day 8); no_claim=live GitHub Release creation
+  test('an unpublished stable GitHub Release is still recovered on day 8+ by planRelease and planDaily while keeping normal gates intact', () => {
+    const f = fixture();
+    f.state.createFails = 'v1.0.3';
+    const first = planRelease({ repo: f.repo, git: f.git, gh: f.gh });
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    expect(cutRelease(first.plan, { repo: f.repo, git: f.git, gh: f.gh, notesDir: f.base }).ok).toBe(false);
+    delete f.state.createFails;
+    f.refresh();
+
+    const dayEight = () => Date.now() + 8 * 86_400_000;
+
+    // Day 8: rev-list --since is empty, yet planRelease and planDaily still recover the unpublished stable release.
+    const planned = planRelease({ repo: f.repo, git: f.git, gh: f.gh, now: dayEight });
+    expect(planned.ok, JSON.stringify(planned)).toBe(true);
+    if (!planned.ok) return;
+    expect(planned.plan.sha).toBe(f.shas['1.0.3']);
+    expect(planned.plan.stableAt).toBe(true);
+    expect(planned.plan.tag).toBe('v1.0.3');
+    expect(planned.plan.floor.verdict).toBe('finishing');
+
+    const daily = planDaily({ repo: f.repo, git: f.git, gh: f.gh, now: dayEight });
+    expect(daily.planned.ok, JSON.stringify(daily)).toBe(true);
+    expect(daily.decision?.action).toBe('cut');
+    expect(daily.decision?.lines[0]).toBe('DAILY: cut (finishing the cut that already moved stable)');
+
+    // Normal gates stay intact on day 8: a failing check refuses with NO_GREEN_COMMIT.
+    f.state.checks[f.shas['1.0.3']!] = backstop('completed', 'failure');
+    const redCheck = planRelease({ repo: f.repo, git: f.git, gh: f.gh, now: dayEight });
+    expect(redCheck.ok).toBe(false);
+    if (!redCheck.ok) expect(redCheck.code).toBe('NO_GREEN_COMMIT');
+    delete f.state.checks[f.shas['1.0.3']!];
+
+    // Normal gates stay intact on day 8: an active freeze refuses with REFUSED.
+    const freeze = { schema: 1, kind: 'freeze', repo_key: 'k', train: 't1', reason: 'red hold', created_at: 'x', cleared_at: null };
+    git(f.seed, 'notes', '--ref=' + NOTES_REF, 'add', '-f', '-m', JSON.stringify(freeze), 'HEAD');
+    git(f.seed, 'push', '-q', '-f', 'origin', NOTES_REF);
+    const frozen = planRelease({ repo: f.repo, git: f.git, gh: f.gh, now: dayEight });
+    expect(frozen.ok).toBe(false);
+    if (!frozen.ok) expect(frozen.code).toBe('REFUSED');
+    git(f.seed, 'notes', '--ref=' + NOTES_REF, 'add', '-f', '-m', JSON.stringify({ ...freeze, cleared_at: 'y' }), 'HEAD');
+    git(f.seed, 'push', '-q', '-f', 'origin', NOTES_REF);
+
+    // Unreadable release API on day 8 fails closed with FLOOR_UNKNOWN rather than silently reporting NOTHING_NEW.
+    const flakyGh: Gh = (args) => args[0] === 'release' && args[1] === 'view' ? { status: 1, stdout: '', stderr: 'HTTP 503 Service Unavailable' } : f.gh(args);
+    const unreadable = planRelease({ repo: f.repo, git: f.git, gh: flakyGh, now: dayEight });
+    expect(unreadable.ok).toBe(false);
+    if (!unreadable.ok) expect(unreadable.code).toBe('FLOOR_UNKNOWN');
+
+    // Finishing the release publishes v1.0.3; afterward day 8 cleanly reports NOTHING_NEW / daily no-op.
+    const finished = cutRelease(planned.plan, { repo: f.repo, git: f.git, gh: f.gh, notesDir: f.base });
+    expect(finished.ok, finished.lines.join('\n')).toBe(true);
+    expect(finished.lines).toEqual([
+      'TAG: v1.0.3 already names ' + f.shas['1.0.3']!.slice(0, 12),
+      'STABLE: already at ' + f.shas['1.0.3']!.slice(0, 12),
+      'RELEASE: v1.0.3 published https://github.com/o/r/releases/tag/v1.0.3',
+    ]);
+    const afterPlan = planRelease({ repo: f.repo, git: f.git, gh: f.gh, now: dayEight });
+    expect(afterPlan.ok).toBe(false);
+    if (!afterPlan.ok) expect(afterPlan.code).toBe('NOTHING_NEW');
+    const afterDaily = planDaily({ repo: f.repo, git: f.git, gh: f.gh, now: dayEight });
+    expect(afterDaily.planned.ok).toBe(false);
+    if (!afterDaily.planned.ok) expect(afterDaily.planned.code).toBe('NOTHING_NEW');
+    expect(afterDaily.decision?.action).toBe('noop');
   });
 
   test('stable never moves backwards, a side-branch ref is refused, and a tag naming another commit is refused', () => {
