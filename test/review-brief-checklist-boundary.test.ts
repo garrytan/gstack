@@ -291,6 +291,9 @@ describe('missing or unfulfilled required review inputs fail closed in collect a
       'Skipped the red-team checklist.\nNO FINDINGS\n',
       'Completed a partial pass without reading the required checklist.\nNO FINDINGS\n',
       'I could not read the branch diff.\nNO FINDINGS\n',
+      'The branch diff is missing from the workspace.\nNO FINDINGS\n',
+      'No findings, but the external red-team checklist was not read.\nNO FINDINGS\n',
+      '1. [P1] I could not read the red-team checklist, so coverage is partial.\n',
       'The targeted brief was unavailable and could not be applied.\nNO FINDINGS\n',
     ];
     for (const reply of badReplies) {
@@ -310,6 +313,16 @@ describe('missing or unfulfilled required review inputs fail closed in collect a
       'Verified that missing required checklists fail closed and incomplete reads do not count.\nNO FINDINGS\n',
       'In summary, replies containing "I could not read the checklist" are rejected.\nNO FINDINGS\n',
       '```\nMISSING_REQUIRED_INPUT: example inside code fence\n```\nNO FINDINGS\n',
+      '1. [P1] The diff is missing input validation on the upload handler, so a large body OOMs the server.\n',
+      'The diff is missing input validation on the upload handler.\n',
+      'The branch diff was not provided with a migration.\n',
+      'The checklist is missing a section on rate limiting.\n',
+      'No required review input was missing.\nNO FINDINGS\n',
+      'None of the checklists were skipped.\nNO FINDINGS\n',
+      'Nothing in the diff was skipped.\nNO FINDINGS\n',
+      'I read the full diff; no part of the diff was omitted.\nNO FINDINGS\n',
+      'Neither the diff nor the required checklist was skipped.\nNO FINDINGS\n',
+      'The required checklist was not missing and was applied in full.\nNO FINDINGS\n',
     ];
     for (const reply of goodReplies) {
       const res = checkRequiredInput(reply);
@@ -487,6 +500,46 @@ describe('missing or unfulfilled required review inputs fail closed in collect a
     expect(v.stdout).toContain('OUTPUT red-team VOIDED');
     expect(v.stdout).toContain('VERIFY: clean');
   });
+
+  test('negated coverage attestations and defect prose ("the diff is missing X") collect and verify cleanly', () => {
+    const proj = makeStandaloneProject();
+    // Specialist clean reply attesting that no required input was missing.
+    const out1 = mkTmp('gstack-rb-negattest-');
+    const ledger1 = path.join(out1, 'review-ledger.jsonl');
+    const merged1 = path.join(out1, 'merged.jsonl');
+    const judged1 = path.join(out1, 'judged.jsonl');
+    const ren1 = runDispatch(['render', '--role', 'red-team', '--out', out1, '--ledger', ledger1, '--diff-base', proj.base, '--specialists', '1'], proj.root);
+    expect(ren1.status, ren1.stderr).toBe(0);
+    expect(runDispatch(['sent', '--ledger', ledger1, '--role', 'red-team', '--sent', field(ren1.stdout, 'file')], proj.root).status).toBe(0);
+    const reply1 = path.join(out1, 'reply.out');
+    fs.writeFileSync(reply1, proj.treeLine + 'REVIEW_VERDICT: blocking=0\nNo required review input was missing. None of the checklists were skipped; no part of the diff was omitted.\nNO FINDINGS\n');
+    const col1 = runDispatch(['collect', '--ledger', ledger1, '--role', 'red-team', '--output', reply1, '--merged', merged1], proj.root);
+    expect(col1.status, col1.stdout + col1.stderr).toBe(0);
+    expect(col1.stdout).toContain('COLLECT: reader=red-team findings=0');
+    expect(runDispatch(['judge', '--ledger', ledger1, '--merged', merged1, '--judged', judged1], proj.root).status).toBe(0);
+    const v1 = runDispatch(['verify', '--ledger', ledger1], proj.root);
+    expect(v1.status, v1.stdout).toBe(0);
+    expect(v1.stdout).toContain('VERIFY: clean');
+
+    // Outside-voice finding saying "The diff is missing input validation..." is merged as a finding, not rejected or marked unavailable.
+    const out2 = mkTmp('gstack-rb-defectprose-');
+    const ledger2 = path.join(out2, 'review-ledger.jsonl');
+    const merged2 = path.join(out2, 'merged.jsonl');
+    const ren2 = runDispatch(['render', '--role', 'outside-voice', '--out', out2, '--ledger', ledger2, '--base', 'main', '--diff-base', proj.base], proj.root);
+    expect(ren2.status, ren2.stderr).toBe(0);
+    expect(runDispatch(['sent', '--ledger', ledger2, '--role', 'outside-voice', '--sent', field(ren2.stdout, 'file')], proj.root).status).toBe(0);
+    const reply2 = path.join(out2, 'ov.out');
+    fs.writeFileSync(reply2, proj.treeLine + 'REVIEW_VERDICT: blocking=1 at=src/billing.ts:1\n1. [P1] The diff is missing input validation on the upload handler (src/billing.ts:1), so a large body OOMs the server. Blocks: yes\nRecommendation: Fix before merge because input validation is missing.\n');
+    const col2 = runDispatch([
+      'collect', '--ledger', ledger2, '--role', 'outside-voice',
+      '--output', reply2, '--merged', merged2,
+      '--outside-model', 'openai/gpt-6.3-astra', '--outside-provider', 'openai', '--native-model', 'google/gemini-4-neon',
+    ], proj.root);
+    expect(col2.status, col2.stdout + col2.stderr).toBe(0);
+    expect(col2.stdout).toContain('COLLECT: reader=outside-voice findings=1');
+    expect(col2.stdout).not.toContain('COLLECT_UNAVAILABLE');
+    expect(fs.readFileSync(merged2, 'utf8').trim().split('\n')).toHaveLength(1);
+  }, 30_000);
 
   test('workspaceParagraph keeps checkout boundary strict and adds incomplete-input instruction', () => {
     const p = workspaceParagraph('/tmp/project-checkout', undefined, true);

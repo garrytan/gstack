@@ -362,19 +362,22 @@ export type RequiredInputCheck = { ok: boolean; reason?: string };
 const INCOMPLETE_MARKER_RE = /^(?:[-*+>\s#*`]*)(?:MISSING_REQUIRED_INPUT|INCOMPLETE_REVIEW)\s*[:\-]\s*(.+)$/i;
 const NOT_REVIEWED_VERDICT_RE = /^(?:[-*+>\s#*`]*)VERDICT\s*:\s*NOT_REVIEWED\b.*$/i;
 const CODE_LOCUS_RE = /(?:[\w.-]+\/)+[\w.-]+:\d+|[\w.-]+\.\w+:\d+/;
+const FINDING_LEAD_RE = /^(?:[-*+]\s+|\d+[.)]\s+)?(?:\*{1,2})?(?:\[(?:P[0-3]|CRITICAL|HIGH|MEDIUM|LOW|FIXABLE|INVESTIGATE)\]|(?:P[0-3]|CRITICAL|HIGH|MEDIUM|LOW|FIXABLE|INVESTIGATE)(?:\*{1,2})?\s*[:\-\u2014\u2013])/i;
 const VERIFICATION_LEAD_RE = /^(?:[-*+>\s#*`]*)(?:verified|confirmed|checked|tested|tests?\s+(?:prove|confirm|verify|check|cover)|ensures?|proves?)\s+that\b/i;
 const CODE_BEHAVIOR_RE = /\b(?:if\s+(?:a|an|any|the)\b|when\s+(?:a|an|any)\b|whenever\b|whether\b|fails?\s+closed\b|rejects?\b|refuses?\b|throws?\b|guards?\s+against\b|prevents?\b|before\s+this\s+fix\b|in\s+the\s+old\s+code\b|previously\b)/i;
 const FIRST_PERSON_UNREAD_RE = /\bI\s+(?:could\s+not|couldn't|cannot|can't|did\s+not|didn't|was\s+unable\s+to|failed\s+to|skipped|omitted)\b/i;
+const NEGATED_SUBJECT_RE = /(?:^|[\s([{"'\u201c,;:-])(?:no(?:\s+(?:part|section|portion|piece|item|file|line|element|entry|entries|one)s?(?:\s+of)?)?|none\s+of|nothing\s+(?:in|from|of)|neither|nor|zero|not\s+(?:a|an|any|one)(?:\s+single)?)\s+$/i;
+const MISSING_END = '(?=$|[.,;:!?)\\]\\u2014\\u2013-]|\\s+(?:and|or|so|because|since|from|at|in|under|on|outside|here|altogether|completely|entirely)\\b)';
 const CHECKLIST_OR_INPUT = '(?:(?:the|an?|any|this|that|its|our)\\s+)?(?:(?:external|required|specialist|red[- ]team|cross[- ]cutting|targeted|review|batched|included|installed|testing|security|maintainability|performance|data[- ]migration|api[- ]contract|design|simplification|state[- ]machines)\\s+){0,3}(?:checklists?(?:\\s+files?)?|targeted\\s+briefs?|required\\s+(?:review\\s+)?inputs?)';
 const DIFF_INPUT = '(?:(?:the|an?|any|this|that|its|our)\\s+)?(?:supplied\\s+)?(?:branch\\s+)?diff(?:\\s+file)?';
-const PASSIVE_UNREAD_SUFFIX = '(?:\\s+(?:at|in|from|under)\\s+\\S+)?\\s+(?:(?:was|were|is|are|remained|stays?)\\s+(?:outside\\s+(?:the\\s+)?(?:(?:permitted|allowed|review|workspace|project)\\s+)?(?:checkout|workspace|boundary|repo(?:sitory)?)(?:\\s+and\\s+(?:was|were|could)\\s+not\\s+(?:be\\s+)?(?:read|opened|accessed|loaded))?|not\\s+(?:read|opened|loaded|provided|included|accessible|available|found)|unreadable|missing|unavailable|inaccessible|skipped|omitted)|(?:could\\s+not|couldn\'t|cannot|can\'t)\\s+be\\s+(?:read|opened|loaded|accessed|found|applied|inspected))\\b';
+const PASSIVE_UNREAD_SUFFIX = `(?:\\s+(?:at|in|from|under)\\s+\\S+)?\\s+(?:(?:was|were|is|are|remained|stays?)\\s+(?:outside\\s+(?:the\\s+)?(?:(?:permitted|allowed|review|workspace|project)\\s+)?(?:checkout|workspace|boundary|repo(?:sitory)?)(?:\\s+and\\s+(?:was|were|could)\\s+not\\s+(?:be\\s+)?(?:read|opened|accessed|loaded))?|not\\s+(?:read|opened|loaded|provided(?!\\s+with\\b)|included|accessible|available|found)|unreadable|missing${MISSING_END}|unavailable|inaccessible|skipped|omitted)|(?:could\\s+not|couldn't|cannot|can't)\\s+be\\s+(?:read|opened|loaded|accessed|found|applied|inspected))\\b`;
 const ACTIVE_UNREAD_PREFIX = '\\b(?:(?:could\\s+not|couldn\'t|unable\\s+to|cannot|can\'t|failed\\s+to|did\\s+not|didn\'t|skipped|omitted)\\s+(?:be\\s+)?(?:read|open|load|access|inspect|apply|follow|find|review|use|have\\s+access\\s+to)|without\\s+(?:reading|accessing|opening|loading|applying|having\\s+access\\s+to))\\s+';
-const CHECKLIST_PASSIVE_UNREAD_RE = new RegExp(`\\b${CHECKLIST_OR_INPUT}${PASSIVE_UNREAD_SUFFIX}`, 'i');
-const CHECKLIST_ACTIVE_UNREAD_RE = new RegExp(`${ACTIVE_UNREAD_PREFIX}${CHECKLIST_OR_INPUT}\\b`, 'i');
-const CHECKLIST_SKIPPED_RE = /\b(?:skipped|omitted)\s+(?:the\s+)?(?:(?:external|required|specialist|red[- ]team|cross[- ]cutting|targeted|review|testing|security|maintainability|performance|data[- ]migration|api[- ]contract|design|simplification|state[- ]machines)\s+){1,2}(?:checklists?(?:\s+files?)?|targeted\s+briefs?|required\s+(?:review\s+)?inputs?)\b/i;
+const CHECKLIST_PASSIVE_UNREAD_RE = new RegExp(`\\b${CHECKLIST_OR_INPUT}${PASSIVE_UNREAD_SUFFIX}`, 'gi');
+const CHECKLIST_ACTIVE_UNREAD_RE = new RegExp(`${ACTIVE_UNREAD_PREFIX}${CHECKLIST_OR_INPUT}\\b`, 'gi');
+const CHECKLIST_SKIPPED_RE = /\b(?:skipped|omitted)\s+(?:the\s+)?(?:(?:external|required|specialist|red[- ]team|cross[- ]cutting|targeted|review|testing|security|maintainability|performance|data[- ]migration|api[- ]contract|design|simplification|state[- ]machines)\s+){1,2}(?:checklists?(?:\s+files?)?|targeted\s+briefs?|required\s+(?:review\s+)?inputs?)\b/gi;
 const CHECKLIST_STATUS_UNREAD_RE = /^(?:[-*+>\s#*`]*)(?:(?:note|warning|caveat|coverage|limitation|status)\s*:\s*)?(?:(?:missing|unreadable|unavailable|unread|skipped)\s+(?:external\s+|required\s+|specialist\s+|red[- ]team\s+|cross[- ]cutting\s+)?(?:checklists?(?:\s+files?)?|targeted\s+briefs?|required\s+(?:review\s+)?inputs?)|(?:external\s+|required\s+|specialist\s+|red[- ]team\s+|cross[- ]cutting\s+)?(?:checklists?(?:\s+files?)?|targeted\s+briefs?|required\s+(?:review\s+)?inputs?)\s+(?:missing|unreadable|unavailable|unread|not\s+read|not\s+provided|not\s+found|skipped|omitted))(?:\s*[:—–(.-]|$)/i;
-const DIFF_PASSIVE_UNREAD_RE = new RegExp(`\\b${DIFF_INPUT}${PASSIVE_UNREAD_SUFFIX}`, 'i');
-const DIFF_ACTIVE_UNREAD_RE = new RegExp(`${ACTIVE_UNREAD_PREFIX}${DIFF_INPUT}\\b`, 'i');
+const DIFF_PASSIVE_UNREAD_RE = new RegExp(`\\b${DIFF_INPUT}${PASSIVE_UNREAD_SUFFIX}`, 'gi');
+const DIFF_ACTIVE_UNREAD_RE = new RegExp(`${ACTIVE_UNREAD_PREFIX}${DIFF_INPUT}\\b`, 'gi');
 const SUMMARY_OR_EXCLUDED_RE = /\b(?:test|tests|fixture|fixtures|spec|summary\s+mode|excluded|forbid_paths|policy)\b/i;
 
 function stripQuotedText(line: string): string {
@@ -384,12 +387,20 @@ function stripQuotedText(line: string): string {
     .replace(/`([^`\n]+)`/g, (_, inner: string) => (inner.trim().split(/\s+/).length <= 2 ? '<ref>' : '""'));
 }
 
+function matchesAffirmative(s: string, re: RegExp): boolean {
+  for (const m of s.matchAll(re)) {
+    if (!NEGATED_SUBJECT_RE.test(s.slice(0, m.index ?? 0))) return true;
+  }
+  return false;
+}
+
 /**
  * Whether a reader's reply fulfilled its required review inputs: rejects explicit incomplete markers
  * (MISSING_REQUIRED_INPUT, INCOMPLETE_REVIEW, VERDICT: NOT_REVIEWED) and prose admissions that a
  * required checklist, targeted brief, or branch diff was outside the permitted checkout, missing,
- * unreadable, skipped, or not read. Normal test/fixture summary mode, policy exclusions, JSON findings,
- * code blocks, and quoted descriptions of PR code stay accepted.
+ * unreadable, skipped, or not read. Normal test/fixture summary mode, policy exclusions, negated
+ * coverage attestations, defect prose ("the diff is missing <X>"), JSON findings, code blocks,
+ * and quoted descriptions of PR code stay accepted.
  */
 export function checkRequiredInput(output: string): RequiredInputCheck {
   let inFence = false;
@@ -405,15 +416,15 @@ export function checkRequiredInput(output: string): RequiredInputCheck {
     }
     if (VERIFICATION_LEAD_RE.test(t)) continue;
     const cleanLine = stripQuotedText(t);
-    const hasLocus = CODE_LOCUS_RE.test(t);
-    for (const sentence of cleanLine.split(/(?<=[.!?])\s+|\s*;\s+/)) {
+    const findingLike = CODE_LOCUS_RE.test(t) || FINDING_LEAD_RE.test(t);
+    for (const sentence of cleanLine.split(/(?<=[.!?])\s+|\s*;\s+|\s*,\s+(?=(?:but|though|although|however|yet)\b)/i)) {
       const s = sentence.trim();
       if (!s || CODE_BEHAVIOR_RE.test(s)) continue;
-      if (hasLocus && !FIRST_PERSON_UNREAD_RE.test(s)) continue;
-      if (CHECKLIST_PASSIVE_UNREAD_RE.test(s) || CHECKLIST_ACTIVE_UNREAD_RE.test(s) || CHECKLIST_SKIPPED_RE.test(s) || CHECKLIST_STATUS_UNREAD_RE.test(s)) {
+      if (findingLike && !FIRST_PERSON_UNREAD_RE.test(s)) continue;
+      if (matchesAffirmative(s, CHECKLIST_PASSIVE_UNREAD_RE) || matchesAffirmative(s, CHECKLIST_ACTIVE_UNREAD_RE) || matchesAffirmative(s, CHECKLIST_SKIPPED_RE) || CHECKLIST_STATUS_UNREAD_RE.test(s)) {
         return { ok: false, reason: t.slice(0, 200) };
       }
-      if (!SUMMARY_OR_EXCLUDED_RE.test(s) && (DIFF_PASSIVE_UNREAD_RE.test(s) || DIFF_ACTIVE_UNREAD_RE.test(s))) {
+      if (!SUMMARY_OR_EXCLUDED_RE.test(s) && (matchesAffirmative(s, DIFF_PASSIVE_UNREAD_RE) || matchesAffirmative(s, DIFF_ACTIVE_UNREAD_RE))) {
         return { ok: false, reason: t.slice(0, 200) };
       }
     }
