@@ -154,8 +154,10 @@ export async function runCodeServerAdapter(
 const RUN_CODE_LEASE_BLOCKED_COMMANDS = new Set(['cdp', 'js', 'eval', 'diff', 'chain', 'tab-each', 'responsive']);
 
 /** Return true when a command can mutate or interfere with a tab holding an active run-code lease. */
-export function isBlockedByRunCodeLease(command: string, isWrite: boolean): boolean {
-  return command !== 'closetab' && (isWrite || RUN_CODE_LEASE_BLOCKED_COMMANDS.has(command));
+export function isBlockedByRunCodeLease(command: string, isWrite: boolean, args?: string[]): boolean {
+  if (command === 'closetab') return false;
+  if (command === 'storage' && args?.[0] === 'set') return true;
+  return isWrite || RUN_CODE_LEASE_BLOCKED_COMMANDS.has(command);
 }
 
 /** Immediate 409 response when a tab has an active run-code lease (non-closetab writes, js/eval/diff/cdp). */

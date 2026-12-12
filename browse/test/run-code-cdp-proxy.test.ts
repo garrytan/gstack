@@ -714,6 +714,47 @@ describe('run-code scoped CDP proxy (Step-0 invariants & security)', () => {
     expect(stallStats.unrouteCalls).toBe(1);
     expect(stallStats.fetchDisableCalls).toBe(1);
     expect(stallStats.detachCalls).toBe(2);
+
+    // Case C: Fetch.enable stalls past initTimeoutMs and resolves AFTER rollback ran
+    let resolveFetchEnable!: () => void;
+    const latePopupListeners = new Set<Function>();
+    const lateRoutes: Function[] = [];
+    const lateContext: any = {
+      pages: () => [],
+      newCDPSession: async () => ({
+        send: (method: string) => {
+          if (method === 'Page.getFrameTree') return Promise.resolve({ frameTree: { frame: { id: 'F1' } } });
+          if (method === 'Target.getTargetInfo') return Promise.resolve({ targetInfo: { targetId: 'T1' } });
+          if (method === 'Browser.getVersion') return Promise.resolve({ protocolVersion: '1.3', product: 'Chrome', userAgent: 'UA' });
+          if (method === 'Fetch.enable') return new Promise<Record<string, never>>((r) => { resolveFetchEnable = () => r({}); });
+          return Promise.resolve({});
+        },
+        on: () => {},
+        off: () => {},
+        detach: async () => {},
+      }),
+      route: async (_p: string, h: Function) => { lateRoutes.push(h); },
+      unroute: async (_p: string, h: Function) => {
+        const idx = lateRoutes.indexOf(h);
+        if (idx >= 0) lateRoutes.splice(idx, 1);
+      },
+    };
+    const latePage: any = {
+      context: () => lateContext,
+      on: (ev: string, fn: Function) => { if (ev === 'popup') latePopupListeners.add(fn); },
+      off: (ev: string, fn: Function) => { if (ev === 'popup') latePopupListeners.delete(fn); },
+    };
+    await expect(withScopedCdpProxy({
+      page: latePage,
+      artifactsDir,
+      initTimeoutMs: 50,
+      sendFrame: () => {},
+    }, async () => 'unreachable')).rejects.toThrow(/exceeded timeout/);
+    // Now resolve the stalled Fetch.enable after timeout rollback already finished
+    resolveFetchEnable();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(latePopupListeners.size).toBe(0);
+    expect(lateRoutes.length).toBe(0);
   });
 
   test('9. compileUserScript executes parenthesized and trailing-comment function expressions cleanly', async () => {
@@ -741,10 +782,12 @@ describe('run-code scoped CDP proxy (Step-0 invariants & security)', () => {
     expect(await runExpr('async (page) => { const s = "a; // b"; return s + ":" + await page.title(); }; // trailing')).toEqual({ out: 'a; // b:Mock Title', calls: 1, sideEffects: 0 });
     expect(await runExpr('function next(x) { return x + 1; }\nreturn next(41);')).toEqual({ out: 42, calls: 0, sideEffects: 0 });
     expect(await runExpr('return await (async () => await page.title())();')).toEqual({ out: 'Mock Title', calls: 1, sideEffects: 0 });
+    expect(await runExpr("async (page) => { const re = /'/; return re.test(\"a'b\") ? await page.title() : 'no'; };")).toEqual({ out: 'Mock Title', calls: 1, sideEffects: 0 });
+    expect(await runExpr("async function(page) { const re = /\"/; return re.test('x\"y') ? await page.title() : 'no'; }; // end")).toEqual({ out: 'Mock Title', calls: 1, sideEffects: 0 });
 
-    // Comma expression starting like an arrow function must reject instead of executing twice
+    // Comma expression starting like an arrow function rejects via AST without evaluating side effects
     const badCtx = vm.createContext({ hits: 0 });
     expect(() => compileUserScript('(a) => a, (hits++, 123)', badCtx)).toThrow(SyntaxError);
-    expect((badCtx as any).hits).toBe(1);
+    expect((badCtx as any).hits).toBe(0);
   });
 });

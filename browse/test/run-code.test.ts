@@ -598,6 +598,8 @@ describe('sandboxed headless $B run-code (end-to-end integration)', () => {
       expect(isBlockedByRunCodeLease('diff', false)).toBe(true);
       expect(isBlockedByRunCodeLease('cdp', false)).toBe(true);
       expect(isBlockedByRunCodeLease('click', true)).toBe(true);
+      expect(isBlockedByRunCodeLease('storage', false, ['set', 'k', 'v'])).toBe(true);
+      expect(isBlockedByRunCodeLease('storage', false, [])).toBe(false);
       expect(isBlockedByRunCodeLease('closetab', true)).toBe(false);
       expect(isBlockedByRunCodeLease('tabs', false)).toBe(false);
       const busyWrite = buildTabBusyWithRunCodeResult(tabA);

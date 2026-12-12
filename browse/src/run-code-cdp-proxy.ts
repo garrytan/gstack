@@ -260,18 +260,17 @@ async function installPreDispatchGuards(
   let fetchEnabled = false;
   let popupAttached = false;
   let routeRegistered = false;
-  let cleaned = false;
-  const cleanup = async () => {
-    if (cleaned) return;
-    cleaned = true;
-    await new Promise<void>((r) => setTimeout(r, 25));
+  let disposed = false;
+  const bounded = (p: Promise<unknown>, ms = 1_500) => Promise.race([p.catch(() => {}), new Promise<void>((r) => setTimeout(r, ms))]);
+  const cleanup = async (skipGrace = false) => {
+    disposed = true;
+    if (!skipGrace && (popupAttached || routeRegistered)) await new Promise<void>((r) => setTimeout(r, 25));
     if (popupAttached) { popupAttached = false; page.off('popup', onPopup); }
     guardCdp.off('Fetch.requestPaused', onRequestPaused);
-    const bounded = (p: Promise<unknown>, ms = 1_500) => Promise.race([p.catch(() => {}), new Promise<void>((r) => setTimeout(r, ms))]);
     if (routeRegistered) { routeRegistered = false; await bounded(page.context().unroute('**/*', routeHandler)); }
     if (fetchEnabled) { fetchEnabled = false; await bounded(guardCdp.send('Fetch.disable')); }
   };
-  rollbackCleanups?.push(cleanup);
+  rollbackCleanups?.push(() => cleanup(true));
 
   try {
     guardCdp.on('Fetch.requestPaused', onRequestPaused);
@@ -279,13 +278,15 @@ async function installPreDispatchGuards(
     await guardCdp.send('Fetch.enable', {
       patterns: [{ urlPattern: '*', resourceType: 'Document', requestStage: 'Request' }],
     });
+    if (disposed) { await cleanup(true); throw new Error('Scoped CDP guard install cancelled after Fetch.enable.'); }
     page.on('popup', onPopup);
     popupAttached = true;
     routeRegistered = true;
     await page.context().route('**/*', routeHandler);
-    return cleanup;
+    if (disposed) { await cleanup(true); throw new Error('Scoped CDP guard install cancelled after route registration.'); }
+    return () => cleanup(false);
   } catch (err) {
-    await cleanup();
+    await cleanup(true);
     throw err;
   }
 }

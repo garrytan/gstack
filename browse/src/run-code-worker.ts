@@ -8,6 +8,7 @@
  * with Aside-compatible helpers and strict single-tab guards.
  */
 
+import { parse as parseJs } from '@babel/parser';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vm from 'node:vm';
@@ -47,132 +48,62 @@ function writeIpc(msg: Record<string, unknown>): void {
   }
 }
 
-function skipLeadingTrivia(src: string, start: number): number {
-  let i = start;
-  const n = src.length;
-  while (i < n) {
-    const ch = src[i]!;
-    if (/\s/.test(ch)) { i++; continue; }
-    if (ch === '/' && src[i + 1] === '/') {
-      i += 2;
-      while (i < n && src[i] !== '\n') i++;
-      continue;
+const BABEL_OPTS = {
+  sourceType: 'script' as const,
+  allowReturnOutsideFunction: true,
+  allowAwaitOutsideFunction: true,
+};
+
+function extractSingleFunctionSource(script: string): { exprSrc: string; startLine: number } | 'reject-sequence' | null {
+  try {
+    const ast = parseJs(script, BABEL_OPTS);
+    const stmts = ast.program.body.filter((s) => s.type !== 'EmptyStatement');
+    if (stmts.length === 1) {
+      const stmt = stmts[0]!;
+      if (stmt.type === 'ExpressionStatement') {
+        const expr = stmt.expression;
+        if (expr.type === 'ArrowFunctionExpression' || expr.type === 'FunctionExpression') {
+          return { exprSrc: script.slice(expr.start!, expr.end!), startLine: expr.loc?.start.line ?? 1 };
+        }
+        if (
+          expr.type === 'SequenceExpression'
+          && expr.expressions.length > 0
+          && (expr.expressions[0]!.type === 'ArrowFunctionExpression' || expr.expressions[0]!.type === 'FunctionExpression')
+        ) {
+          return 'reject-sequence';
+        }
+      }
+      if (stmt.type === 'FunctionDeclaration') {
+        return { exprSrc: script.slice(stmt.start!, stmt.end!), startLine: stmt.loc?.start.line ?? 1 };
+      }
     }
-    if (ch === '/' && src[i + 1] === '*') {
-      i += 2;
-      while (i < n && !(src[i] === '*' && src[i + 1] === '/')) i++;
-      i += 2;
-      continue;
+    return null;
+  } catch {
+    // Anonymous top-level `function(page) { ... }` fails statement parsing; probe as a single binding initializer.
+    const prefix = 'const __gstack_fn__ = ';
+    try {
+      const ast = parseJs(prefix + script, BABEL_OPTS);
+      const stmts = ast.program.body.filter((s) => s.type !== 'EmptyStatement');
+      if (stmts.length === 1 && stmts[0]!.type === 'VariableDeclaration') {
+        const init = stmts[0]!.declarations[0]?.init;
+        if (init && (init.type === 'FunctionExpression' || init.type === 'ArrowFunctionExpression')) {
+          return {
+            exprSrc: script.slice(init.start! - prefix.length, init.end! - prefix.length),
+            startLine: init.loc?.start.line ?? 1,
+          };
+        }
+      }
+    } catch {
+      // Genuine syntax error — fall through so vm.Script reports exact script.js:LINE:COL.
     }
-    break;
+    return null;
   }
-  return i;
 }
 
-function findMatchingCloseParen(src: string, openIdx: number): number {
-  let depth = 0;
-  let quote: string | null = null;
-  for (let i = openIdx; i < src.length; i++) {
-    const c = src[i]!;
-    if (quote) {
-      if (c === '\\') { i++; continue; }
-      if (c === quote) quote = null;
-      continue;
-    }
-    if (c === '/' && src[i + 1] === '/') {
-      i += 2;
-      while (i < src.length && src[i] !== '\n') i++;
-      continue;
-    }
-    if (c === '/' && src[i + 1] === '*') {
-      i += 2;
-      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i++;
-      i++;
-      continue;
-    }
-    if (c === '"' || c === "'" || c === '`') { quote = c; continue; }
-    if (c === '(') depth++;
-    else if (c === ')') {
-      depth--;
-      if (depth === 0) return i;
-    }
-  }
-  return -1;
-}
-
-function isOnlyOptionalSemicolonAndTrivia(src: string, start: number): boolean {
-  let i = skipLeadingTrivia(src, start);
-  while (i < src.length && src[i] === ';') {
-    i = skipLeadingTrivia(src, i + 1);
-  }
-  return i >= src.length;
-}
-
-function stripTrailingSemicolonsPreservingLines(src: string): string {
-  const codeIndices: number[] = [];
-  let quote: string | null = null;
-  for (let i = 0; i < src.length; i++) {
-    const c = src[i]!;
-    if (quote) {
-      if (c === '\\') { i++; continue; }
-      if (c === quote) { quote = null; codeIndices.push(i); }
-      continue;
-    }
-    if (c === '/' && src[i + 1] === '/') {
-      i += 2;
-      while (i < src.length && src[i] !== '\n') i++;
-      continue;
-    }
-    if (c === '/' && src[i + 1] === '*') {
-      i += 2;
-      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i++;
-      i++;
-      continue;
-    }
-    if (c === '"' || c === "'" || c === '`') { quote = c; continue; }
-    if (!/\s/.test(c)) codeIndices.push(i);
-  }
-  let out = src;
-  for (let k = codeIndices.length - 1; k >= 0; k--) {
-    const idx = codeIndices[k]!;
-    if (out[idx] === ';') {
-      out = out.slice(0, idx) + ' ' + out.slice(idx + 1);
-    } else {
-      break;
-    }
-  }
-  return out;
-}
-
-/**
- * Strip leading whitespace, JS comments, and outer grouping parens, then
- * deterministically classify whether the script is a function expression
- * (arrow or `function`) vs a top-level async function body. Never evaluates.
- */
+/** Deterministically classify whether the script is a single function expression vs top-level body. */
 export function isFunctionExpressionScript(script: string): boolean {
-  let rest = script.slice(skipLeadingTrivia(script, 0));
-  while (rest.startsWith('(')) {
-    const closeIdx = findMatchingCloseParen(rest, 0);
-    if (closeIdx < 0) return false;
-    const afterStart = skipLeadingTrivia(rest, closeIdx + 1);
-    if (rest.slice(afterStart).startsWith('=>')) return true;
-    if (!isOnlyOptionalSemicolonAndTrivia(rest, afterStart)) return false;
-    rest = rest.slice(1, closeIdx);
-    rest = rest.slice(skipLeadingTrivia(rest, 0));
-  }
-  if (/^async(?:\s+|(?=\()|(?=\/\*))/.test(rest)) {
-    rest = rest.slice(5);
-    rest = rest.slice(skipLeadingTrivia(rest, 0));
-  }
-  if (/^function\b/.test(rest)) return true;
-  if (/^[A-Za-z_$][\w$]*\s*=>/.test(rest)) return true;
-  if (rest.startsWith('(')) {
-    const closeIdx = findMatchingCloseParen(rest, 0);
-    if (closeIdx < 0) return false;
-    const afterStart = skipLeadingTrivia(rest, closeIdx + 1);
-    return rest.slice(afterStart).startsWith('=>');
-  }
-  return false;
+  const extracted = extractSingleFunctionSource(script);
+  return extracted !== null && extracted !== 'reject-sequence';
 }
 
 /** Compile script inside vm context with 1-line wrapper offset for exact script:LINE:COL reporting. */
@@ -180,18 +111,18 @@ export function compileUserScript(script: string, vmContext: vm.Context): {
   fn: (page: Page, helpers: Record<string, unknown>) => Promise<unknown>;
   wrapperPrefixLines: number;
 } {
-  if (isFunctionExpressionScript(script)) {
-    const exprSrc = stripTrailingSemicolonsPreservingLines(script);
-    try {
-      const compiledExpr = new vm.Script(`(\n${exprSrc}\n)`, { filename: 'script.js' });
-      const fn = compiledExpr.runInContext(vmContext);
-      if (typeof fn === 'function') return { fn, wrapperPrefixLines: 1 };
+  const extracted = extractSingleFunctionSource(script);
+  if (extracted === 'reject-sequence') {
+    throw new SyntaxError('Function-expression script did not evaluate to a function.');
+  }
+  if (extracted !== null) {
+    const linePad = '\n'.repeat(Math.max(0, extracted.startLine - 1));
+    const compiledExpr = new vm.Script(`(\n${linePad}${extracted.exprSrc}\n)`, { filename: 'script.js' });
+    const fn = compiledExpr.runInContext(vmContext);
+    if (typeof fn !== 'function') {
       throw new SyntaxError('Function-expression script did not evaluate to a function.');
-    } catch (err: any) {
-      if (!(err instanceof SyntaxError) || err.message === 'Function-expression script did not evaluate to a function.') {
-        throw err;
-      }
     }
+    return { fn, wrapperPrefixLines: 1 };
   }
   const wrapped = `(async (page, helpers) => { const { saveArtifact, snapshot, sleep, settle, openTab, closeTab } = helpers;\n${script}\n})`;
   const compiled = new vm.Script(wrapped, { filename: 'script.js' });
