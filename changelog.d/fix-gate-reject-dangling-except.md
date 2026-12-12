@@ -1,0 +1,1 @@
+- **Gate reply parser fails closed on empty exception lists:** Truncated replies ending in `except` or `but` (such as `rec except`, `do it except:`, `all as-is except`, with or without a choice ID prefix) now fail with `GATE_REPLY_UNPARSED` and leave all decision rows untouched instead of silently approving every recommendation or as-is option.

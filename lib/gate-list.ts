@@ -211,8 +211,10 @@ export function parseReply(reply: string, list: GateList, gateRev?: number, prio
   else if (lead) { rec = true; rest = tokens.slice(lead.length); }
   else if (tokens[0] === 'as-is') { asIs = true; rest = tokens.slice(1); }
   if (rec || asIs) {
-    if (rest[0] === 'except') rest = rest.slice(1);
-    else if (rest.length > 0) return { ...base, unparsed: rest, error: 'GATE_REPLY_UNPARSED' };
+    if (rest[0] === 'except') {
+      rest = rest.slice(1);
+      if (rest.length === 0) return { ...base, unparsed: ['except (expected at least one <id><option> override)'], error: 'GATE_REPLY_UNPARSED' };
+    } else if (rest.length > 0) return { ...base, unparsed: rest, error: 'GATE_REPLY_UNPARSED' };
   }
   const overrides = new Map<string, string>();
   const unparsed: string[] = [];
