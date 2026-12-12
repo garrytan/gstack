@@ -160,7 +160,10 @@ fi
 
 eval "$("$BIN_DIR/gstack-slug" 2>/dev/null)"
 mkdir -p "$GSTACK_HOME/projects/$SLUG"
-echo "$VALIDATED" >> "$GSTACK_HOME/projects/$SLUG/learnings.jsonl"
+_LEARNINGS="$GSTACK_HOME/projects/$SLUG/learnings.jsonl"
+# A hand edit (/learn prune) can drop the final newline; without this the new row would join the last one.
+if [ -s "$_LEARNINGS" ] && [ -n "$(tail -c1 "$_LEARNINGS")" ]; then printf '\n' >> "$_LEARNINGS"; fi
+echo "$VALIDATED" >> "$_LEARNINGS"
 
 # gbrain-sync: enqueue for cross-machine sync (no-op if sync is off).
 "$BIN_DIR/gstack-brain-enqueue" "projects/$SLUG/learnings.jsonl" 2>/dev/null &

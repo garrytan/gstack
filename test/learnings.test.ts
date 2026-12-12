@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
-import { execSync, ExecSyncOptionsWithStringEncoding } from 'child_process';
+import { execSync, ExecSyncOptionsWithStringEncoding, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -407,5 +407,57 @@ describe('gstack-learnings-log refuses HIGH-tier secrets', () => {
     const f = findLearningsFile();
     expect(f).not.toBeNull();
     expect(JSON.parse(fs.readFileSync(f!, 'utf-8').trim()).insight).toBe(insight);
+  });
+});
+
+// A hand edit (/learn prune deletes rows with an editor) can leave the file
+// without a final newline. The appended row then joined the last one, and
+// search skipped the merged line: two learnings gone, exit 0. These run the
+// scripts through bash explicitly so they also run on Windows.
+describe('gstack-learnings-log appends on its own line', () => {
+  const entry = (key: string) => JSON.stringify({ skill: 'review', type: 'pattern', key, insight: `insight ${key}`, confidence: 6, source: 'observed' });
+  const bash = (script: string, args: string[]) => spawnSync('bash', [path.join(BIN, script), ...args], {
+    cwd: tmpDir,
+    env: { ...process.env, GSTACK_HOME: tmpDir },
+    encoding: 'utf-8',
+    timeout: 15000,
+  });
+  const log = (key: string) => {
+    const r = bash('gstack-learnings-log', [entry(key)]);
+    expect(r.status).toBe(0);
+  };
+
+  test('a file missing its final newline keeps every row', () => {
+    log('k1');
+    log('k2');
+    const f = findLearningsFile()!;
+    fs.writeFileSync(f, fs.readFileSync(f, 'utf-8').replace(/\n$/, ''));
+    log('k3');
+
+    const lines = fs.readFileSync(f, 'utf-8').split('\n').filter(Boolean);
+    expect(lines.map((l) => JSON.parse(l).key)).toEqual(['k1', 'k2', 'k3']);
+    const stats = bash('gstack-learnings-search', ['--stats']);
+    expect(stats.status).toBe(0);
+    expect(stats.stdout).toContain('TOTAL: 3 entries');
+  });
+
+  test('a file that already ends with a newline gets no blank line', () => {
+    log('k1');
+    log('k2');
+    const content = fs.readFileSync(findLearningsFile()!, 'utf-8');
+    expect(content.endsWith('\n')).toBe(true);
+    expect(content).not.toContain('\n\n');
+    expect(content.split('\n')).toHaveLength(3);
+  });
+
+  test('an empty existing file gets no leading blank line', () => {
+    log('k1');
+    const f = findLearningsFile()!;
+    fs.writeFileSync(f, '');
+    log('k2');
+    const content = fs.readFileSync(f, 'utf-8');
+    expect(content.startsWith('{')).toBe(true);
+    expect(content.split('\n')).toHaveLength(2);
+    expect(JSON.parse(content).key).toBe('k2');
   });
 });
