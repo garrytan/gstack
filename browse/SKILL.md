@@ -387,6 +387,7 @@ Read the section below before using a `$B` command the table lacks.
 - `$B eval <file>` reads only files under the temp dir or the daemon's working dir.
 - Each git root gets its own daemon: after a `cd` into another repo (nested too), `$B`
   starts a new one without your session. Run `$B` from the project dir.
+- Opt-in multi-step headless script: `$B run-code [--out <dir>] [--json] '<js>'` runs one Playwright `async (page, { saveArtifact, snapshot, sleep, settle }) => { ... }` function over single-tab scoped CDP (local root headless only; discrete `$B` verbs remain the default fallback recipe).
 
 > **STOP.** Before using any command or snapshot flag beyond the Browser fallback translation table — the full generated reference for every browse command, its argument shape, and every snapshot flag, Read `~/.claude/skills/gstack/browse/sections/command-list.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.

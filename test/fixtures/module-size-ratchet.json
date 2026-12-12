@@ -320,7 +320,15 @@
     { "file": "lib/port/report.ts", "movedFrom": "(new: deterministic PORT footer, JSON envelope, text renderers, public-safe sanitizer, and redacted crash logger)" },
     { "file": "lib/port/cli.ts", "movedFrom": "(new: CLI entrypoint behind bin/gstack-port)" },
     { "file": "lib/review-built.ts", "movedFrom": "(new: deterministic built-artifact rebuild verification and ship-policy target schema)" },
-    { "file": "lib/review-built-cache.ts", "movedFrom": "lib/review-built.ts (verdict cache storage, exclusive per-cache lock with stale reaping, and tamper detection)" }
+    { "file": "lib/review-built-cache.ts", "movedFrom": "lib/review-built.ts (verdict cache storage, exclusive per-cache lock with stale reaping, and tamper detection)" },
+    { "file": "browse/src/run-code-constants.ts", "movedFrom": "(new: fixed constants, closed RUN_CODE_* codes, arg parser, and log redaction for $B run-code)" },
+    { "file": "browse/src/run-code-cdp-allowlist.ts", "movedFrom": "(new: deny-default CDP allowlists and Network event/response field projection for $B run-code)" },
+    { "file": "browse/src/run-code-cdp-proxy.ts", "movedFrom": "(new: single-tab scoped CDP relay, pre-dispatch navigation/popup zero-arrival guard, and download bridge)" },
+    { "file": "browse/src/run-code-worker.ts", "movedFrom": "(new: out-of-process Playwright connectOverCDP worker, node:vm realm, and Aside-compatible helpers)" },
+    { "file": "browse/src/run-code-format.ts", "movedFrom": "(new: run-code single content-filter pass, JSON envelope builder, artifact persistence, and worker traces)" },
+    { "file": "browse/src/run-code.ts", "movedFrom": "(new: run-code admission, concurrency/tab lease, and server adapter)" },
+    { "file": "browse/src/run-code-runner.ts", "movedFrom": "browse/src/run-code.ts (isolated worker subprocess lifecycle, deadline/RSS watchdog, health probe, and outcome finalization)" },
+    { "file": "browse/src/run-code-cli.ts", "movedFrom": "(new: CLI preflight, stdin/file resolution, and strict non-replay HTTP transport for $B run-code)" }
   ],
   "residualFiles": [
     { "file": "scripts/test-free-shards.ts", "maxLines": 2361, "reason": "free lane policy after the shard engine took spawn, sandbox, logs, seeds and flags" },
