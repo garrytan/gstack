@@ -60,7 +60,7 @@ DONE/DONE_WITH_CONCERNS/BLOCKED/NEEDS_CONTEXT;last,PLAN MODE EXCEPTION;--outcome
 
 ## 1. Check for Aside
 
-Use this checkout as the gstack root if it contains `BROWSER.md` and `browse/SKILL.md`; otherwise start from the installed root containing `bin/gstack-skill-start` (`~/.claude/skills/gstack`), and if `browse/SKILL.md` or `BROWSER.md` is absent there, read its `.source-path` file to resolve the source checkout root. Verify both `browse/SKILL.md` and `BROWSER.md` are readable at the resolved root before continuing (never use a generated host stub). Read that root's `browse/SKILL.md` **BROWSER SETUP** section and run its Aside probe.
+Use this checkout as the gstack root if it contains `BROWSER.md` and `browse/SKILL.md`; otherwise start from the installed root containing `bin/gstack-skill-start` (`~/.claude/skills/gstack`), and if `browse/SKILL.md` or `BROWSER.md` is absent there, read its `.source-path` file to resolve the source checkout root. Verify both `browse/SKILL.md` and `BROWSER.md` are readable at the resolved root before continuing (never use a generated host stub); if either is still missing, stop and tell the user to run `./setup` from their gstack checkout. Read that root's `browse/SKILL.md` **BROWSER SETUP** section and run its Aside probe.
 
 - **Aside probe prints `READY`:** no import is needed, because Aside already has the user's signed-in sessions. Tell the user to use Aside, or to sign in there, and end this skill.
 - **Any other result:** continue with gstack's own headless browser (`$B`).
@@ -80,7 +80,7 @@ Use the picker when any of answers 1-2 is still open; it asks for them. Use dire
 ## 3. Prepare gstack's browser
 
 1. If the user wants verification, have them set `GSTACK_COOKIE_AUTH_SELECTOR` and `GSTACK_COOKIE_AUTH_EXPECTED_IDENTITY` privately in the shell that runs `$B`. The browser daemon reads them only when it starts, so if a gstack daemon is already running, run `$B stop` first. Never invent the values.
-2. Follow that resolved root's `browse/SKILL.md` **Browser fallback** section to find `$B`, building it if the check prints `NEEDS_SETUP`.
+2. Follow that resolved root's `browse/SKILL.md` **Browser fallback** section to find `$B` (preferring `~/.claude/skills/gstack/browse/dist/browse` when running from an installed root), building it if the check prints `NEEDS_SETUP`.
 3. Run `$B status`. If it reports `Mode: cdp`, `$B` is attached to the user's real browser and already has its sessions: tell the user no import is needed and end this skill.
 4. Open the target URL from answer 2 and leave that tab alone until the import finishes:
 

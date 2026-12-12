@@ -1613,6 +1613,10 @@ _link_codex_skill_refs() {
   local s
   for s in gstack-upgrade office-hours plan-design-review document-release browse; do
     [ -f "$1/gstack-${s#gstack-}/SKILL.md" ] || continue
+    # On Windows _link_or_copy writes a real copy that Codex discovers, which
+    # would leak /browse on Core or duplicate it on --pack browser; /setup-browser-cookies
+    # resolves browse/SKILL.md via .source-path there instead.
+    if [ "$s" = "browse" ] && [ "$IS_WINDOWS" -eq 1 ]; then continue; fi
     mkdir -p "$2/$s"
     _link_or_copy "$1/gstack-${s#gstack-}/SKILL.md" "$2/$s/SKILL.md"
   done
