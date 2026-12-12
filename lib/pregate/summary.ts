@@ -104,7 +104,7 @@ function parseCountTokens(text: string): RunnerSummary | null {
   let saw = false;
   for (const [, n, k] of text.matchAll(/\b(\d+)\s+(passed|xpassed|failed|errors?|skipped|todo|pending|xfailed)\b/g)) {
     saw = true;
-    if (k === 'passed' || k === 'xpassed') passed += Number(n);
+    if (k === 'passed' || k === 'xpassed' || k === 'xfailed') passed += Number(n);
     else if (k === 'failed' || k.startsWith('error')) failed += Number(n);
     else skipped += Number(n);
   }

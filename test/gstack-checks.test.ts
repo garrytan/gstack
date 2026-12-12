@@ -114,6 +114,8 @@ describe('testVerdict', () => {
     expect(testVerdict(r({ status: 'incomplete', cause: 'environment', detail: 'not on PATH' } as Partial<CheckResult>)).verdict).toBe('ENV');
     const owed = testVerdict(r({ status: 'requires-remote', remote: [{ lane: 'windows.yml/windows-shard', receipt: null } as any] }));
     expect([owed.verdict, owed.notCovered]).toEqual(['PASS', ['windows.yml/windows-shard']]);
+    const remoteOnly = testVerdict(r({ status: 'requires-remote', deferredOnly: true, remote: [{ lane: 'windows.yml/windows-shard', receipt: null } as any], detail: 'no local lane; 1 requires-remote obligation(s)' }));
+    expect([remoteOnly.verdict, remoteOnly.notCovered]).toEqual(['DEFERRED', ['windows.yml/windows-shard']]);
     const deferredOnly = testVerdict(r({ status: 'pass', deferred: ['tests/live/**'], deferredOnly: true, detail: 'no local lane; 0 requires-remote obligation(s); 1 test file(s) in declared test trees not run here (CI tier: tests/live/**)' }));
     expect([deferredOnly.verdict, deferredOnly.notCovered]).toEqual(['DEFERRED', ['tests/live/**']]);
     expect(deferredOnly.detail).toContain('not run here');
@@ -147,6 +149,8 @@ describe('parseSummary skipped vs executed', () => {
     expect(parseSummary('      Tests  no tests')).toEqual({ executed: 0, skipped: 0, failed: 0 });
     expect(parseSummary('===== 3 skipped in 0.05s =====')).toEqual({ executed: 0, skipped: 3, failed: 0 });
     expect(parseSummary('===== 1 failed, 2 passed, 3 skipped in 0.1s =====')).toEqual({ executed: 3, skipped: 3, failed: 1 });
+    expect(parseSummary('===== 3 xfailed in 0.10s =====')).toEqual({ executed: 3, skipped: 0, failed: 0 });
+    expect(parseSummary('===== 1 passed, 1 xfailed, 1 xpassed, 1 skipped in 0.10s =====')).toEqual({ executed: 3, skipped: 1, failed: 0 });
   });
 });
 
@@ -463,6 +467,44 @@ describe('gstack-checks on a fixture repo', () => {
     expect(run(s, '--only', 'tests').status).toBe(0);
     expect(s.checks(['status']).status).toBe(0);
     expect(s.checks(['status']).out).toStartWith('READY_FOR_SHIP');
+  }, 60_000);
+
+  // Value: protects=a diff touching only a remote platform lane reports DEFERRED (not PASS) with NOT_COVERED and
+  //   clears status as READY_FOR_SHIP naming that platform lane; fails_when=remote-only selection claims PASS or
+  //   deadlocks status; seam=real bin/gstack-checks quick/run/status on a fixture repo with a Windows-only workflow lane
+  test('remote-only platform lane selection reports DEFERRED with NOT_COVERED and READY_FOR_SHIP', () => {
+    const unitWorkflow = 'name: Unit\non: [pull_request]\njobs:\n  unit:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: node --test test/util.test.js\n';
+    const winWorkflow = 'name: Windows\non: [pull_request]\njobs:\n  win-unit:\n    runs-on: windows-latest\n    steps:\n      - run: node --test test/win/win.test.js\n';
+    const repo = makeFixtureRepo({
+      prefix: 'gstack-checks-remote-only-',
+      pregate: {
+        ...BASE_PREGATE,
+        dependencies: { ...BASE_PREGATE.dependencies, 'lib/win.js': ['test/win/win.test.js'] },
+      },
+      baseFiles: {
+        'lib/win.js': 'exports.ok = true;\n',
+        'test/win/win.test.js': "const test = require('node:test');\ntest('win', () => {});\n",
+        '.github/workflows/free-tests.yml': unitWorkflow,
+        '.github/workflows/windows.yml': winWorkflow,
+      },
+    });
+    repos.push(repo);
+    commit(repo, { 'lib/win.js': 'exports.ok = false;\n' });
+    expect(runBin(repo, 'gstack-checks', ['trust', '--base', 'main']).status).toBe(0);
+    const q = runBin(repo, 'gstack-checks', ['quick', '--base', 'main']);
+    expect(q.status).toBe(0);
+    expect(q.out).toContain('tests DEFERRED (not run here: windows.yml/win-unit)');
+    expect(q.out).not.toContain('VERIFY PASS: tests');
+    const r = runBin(repo, 'gstack-checks', ['run', '--base', 'main']);
+    expect(r.status).toBe(0);
+    expect(r.out).toContain('CHECK tests DEFERRED');
+    expect(r.out).toContain('NOT_COVERED windows.yml/win-unit');
+    const st = runBin(repo, 'gstack-checks', ['status', '--base', 'main']);
+    expect(st.status).toBe(0);
+    expect(st.out).toStartWith('READY_FOR_SHIP');
+    expect(st.out).toContain('tests=DEFERRED');
+    expect(st.out).toContain('not_covered=windows.yml/win-unit');
+    expect(st.out).toContain('windows.yml/win-unit');
   }, 60_000);
 
   // Value: protects=private 0o600 raw logs on both runCommand and runTests, first-failure recovery across 4 layers, and raw
