@@ -30,7 +30,7 @@ import {
   FIX_CHECK_SKILL, REVIEW_SCOPE_POLICIES, type DeferredRecord, type ReviewScopePolicy, type ScopeFinding, type ScopedFinding,
 } from '../lib/review-scope';
 import { ledgerBlockers, type LedgerBlocker } from '../lib/review-ledger';
-import { inspectLedgerIntegrity } from '../lib/review-scope-integrity';
+import { inspectLedgerIntegrity, isAuditOnlyLedger } from '../lib/review-scope-integrity';
 import { findCurrentFullReviewRow, postReviewNonProductOnly } from '../lib/ship-receipt-loop';
 import { parsePassQualifiedLedgerId } from '../lib/review-ledger-id';
 
@@ -189,24 +189,29 @@ function cmdRender(rest: string[]): number {
 function cmdSummary(rest: string[], json: boolean): number {
   const since = flag(rest, '--since');
   if (!since || !Number.isFinite(Date.parse(since))) return refuse('summary', 'REVIEW_SCOPE_INPUT', '--since <ISO-8601 timestamp> (the invocation\'s first Step 9 entry) is required');
-  const files: string[] = [];
+  const explicitFiles: string[] = [];
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] !== '--ledger') continue;
     if (!rest[i + 1] || rest[i + 1]!.startsWith('--')) return refuse('summary', 'REVIEW_SCOPE_INPUT', '--ledger needs a file');
-    files.push(rest[++i]!);
+    explicitFiles.push(rest[++i]!);
   }
+  const files: string[] = [...explicitFiles];
+  const auditOnlyFiles: string[] = [];
   const run = flag(rest, '--run');
   if (run) {
     let found: string[];
     try { found = (fs.readdirSync(run, { recursive: true }) as string[]).filter(p => path.basename(p) === 'review-ledger.jsonl').sort().map(p => path.join(run, p)); } catch (e: any) { return refuse('summary', 'REVIEW_SCOPE_LEDGER', `--run ${run}: ${e.code ?? e.message}`); }
-    if (!found.length) return refuse('summary', 'REVIEW_SCOPE_LEDGER', `--run ${run} holds no review-ledger.jsonl: name the run directory the passes wrote, or each --ledger`);
-    files.push(...found);
+    for (const f of found) {
+      if (isAuditOnlyLedger(f)) auditOnlyFiles.push(f);
+      else files.push(f);
+    }
+    if (!files.length) return refuse('summary', 'REVIEW_SCOPE_LEDGER', `--run ${run} holds no review-ledger.jsonl: name the run directory the passes wrote, or each --ledger`);
   }
   const noLedger = rest.includes('--no-ledger');
-  if (noLedger && files.length) return refuse('summary', 'REVIEW_SCOPE_INPUT', '--no-ledger contradicts --run and --ledger');
+  if (noLedger && (files.length || auditOnlyFiles.length)) return refuse('summary', 'REVIEW_SCOPE_INPUT', '--no-ledger contradicts --run and --ledger');
   // The ledgers hold every reader's findings, the voices' too, before any row classifies them; a summary without them can undercount.
   if (!noLedger && !files.length) return refuse('summary', 'REVIEW_SCOPE_LEDGER', 'name the review\'s dispatch ledgers (--run <run dir> or --ledger <f>), or --no-ledger when no reader ran through gstack-review-dispatch');
-  const readArgs = [...(run ? ['--run', run] : []), ...files.flatMap(f => (run ? [] : ['--ledger', f]))];
+  const readArgs = [...(run ? ['--run', run] : []), ...explicitFiles.flatMap(f => ['--ledger', f])];
   const read = runScriptSync(path.join(path.dirname(Bun.fileURLToPath(import.meta.url)), 'gstack-review-read'), readArgs, { encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
   if (read.status !== 0) return refuse('summary', 'REVIEW_SCOPE_INPUT', `gstack-review-read failed: ${read.error?.message ?? (read.stderr ?? '').trim().split('\n')[0] ?? ''}`);
   const readOut = read.stdout ?? '';
@@ -268,15 +273,16 @@ function cmdSummary(rest: string[], json: boolean): number {
     }
     return treeCache.get(k)!;
   };
-  if (retainedFiles.length) {
-    const integrity = inspectLedgerIntegrity(retainedFiles, rows, mergeBase, isAnc, treeOf, mergeBaseOf);
+  const filesToInspect = [...retainedFiles, ...auditOnlyFiles];
+  if (filesToInspect.length) {
+    const integrity = inspectLedgerIntegrity(filesToInspect, rows, mergeBase, isAnc, treeOf, mergeBaseOf);
     if (integrity.ledger_verify_dirty.length) summary.ledger_verify_dirty = integrity.ledger_verify_dirty;
     if (integrity.diff_base_mismatch.length) summary.diff_base_mismatch = integrity.diff_base_mismatch;
   }
   const postReviewAllowed = headCommit
     ? (row: Record<string, any>) => typeof row.commit_full === 'string' && postReviewNonProductOnly({ repoRoot, base: baseBranch, reviewedCommit: row.commit_full, head: headCommit })
     : undefined;
-  const currentRow = findCurrentFullReviewRow(rows, mergeBase, isAnc, { headCommit, headTree: headTreeNow, treeOf, mergeBaseOf, postReviewAllowed }).row;
+  const currentRow = findCurrentFullReviewRow(rows, mergeBase, isAnc, { headCommit, headTree: headTreeNow, treeOf, mergeBaseOf, postReviewAllowed, sinceMs }).row;
   if (currentRow) {
     const rt = headTreeNow ?? (typeof currentRow.tree === 'string' ? currentRow.tree.toLowerCase() : undefined);
     if (rt && /^[0-9a-f]{40,64}$/i.test(rt)) summary.reviewed_tree = rt;
@@ -293,6 +299,7 @@ function cmdSummary(rest: string[], json: boolean): number {
   // A /ship invocation always runs Step 9 once, or, answering a stop with a fix-check grant, only that fix-check (GST-2968); no row at all means the wrong --since or a review log written elsewhere, never a loop to record.
   if (summary.passes === 0 && !summary.fix_checks) return refuse('summary', 'REVIEW_SCOPE_INPUT', `no review-log row of this branch is a via:ship review at or after ${since}; check REVIEW_SINCE (${line})`);
   process.stderr.write(line + '\n');
+  if (files.length) summary.since = since;
   const out = flag(rest, '--out');
   if (out) fs.writeFileSync(out, JSON.stringify(summary) + '\n');
   process.stdout.write(json ? JSON.stringify(summary) + '\n' : line + '\n');

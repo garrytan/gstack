@@ -252,6 +252,7 @@ export interface ReviewLoopSummary {
   diff_base_mismatch?: string[];
   reviewed_tree?: string;
   reviewed_commit?: string;
+  since?: string;
   ledger_mode?: 'ledgers' | 'no-ledger';
   source?: 'gstack-review-scope';
 }

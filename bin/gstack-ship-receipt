@@ -565,6 +565,14 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     if (live.reviewedTree && receipt.review_loop) {
       receipt.review_loop.reviewed_tree = live.reviewedTree;
     }
+  } else if (receipt.review_loop?.reviewed_tree && receipt.head_tree && receipt.review_loop.reviewed_tree.toLowerCase() !== receipt.head_tree.toLowerCase()) {
+    const liveRows = cachedLiveRows !== undefined ? cachedLiveRows : readLiveReviewRows(repoRoot, base, receipt.head_tree);
+    const live = checkLiveReviewCoverage({ repoRoot, base, head: receipt.head, headTree: receipt.head_tree, rows: liveRows, loopRaw: loopRawOuter, clearedFingerprints, mergeBase: null, pregateFile, receiptDepth: receipt.review_depth });
+    if (!live.ok) {
+      process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', live.code, `${live.message}; nothing written`) + '\n');
+      return EXIT.refused;
+    }
+    if (live.reviewedTree) receipt.review_loop.reviewed_tree = live.reviewedTree;
   }
   const body = bodyFile;
   const missing = body && receipt.issues ? missingIssueLines(fs.existsSync(body) ? fs.readFileSync(body, 'utf8') : '', receipt.issues) : [];

@@ -28,6 +28,7 @@ import { REVIEW_LOOP_ENFORCE_VERSION, findCurrentFullReviewRow, isLegacyReceipt,
 import { spawnSync } from '../lib/spawn-sync';
 import { bindTrainReceipt } from '../crew/lib/ship-queue-train-gate';
 import { BASE_POLICY, cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+import { writeVerifiedPassLedger } from './helpers/review-loop-fixture';
 import { ghQueueShim } from './helpers/ship-queue-fixture';
 
 setDefaultTimeout(60_000);
@@ -66,17 +67,7 @@ function writeLedger(
 }
 
 function writeCleanPassLedger(dir: string, passName: string, min: number, extra: Array<Record<string, unknown>> = []): string {
-  const passDir = path.join(dir, passName);
-  fs.mkdirSync(passDir, { recursive: true });
-  const judged = path.join(passDir, 'judged.jsonl');
-  const merged = path.join(passDir, 'merged.jsonl');
-  fs.writeFileSync(judged, '');
-  fs.writeFileSync(merged, '');
-  return writeLedger(dir, passName, [
-    ...extra,
-    { event: 'output', at: at(min), reader: 'specialist-batched', ids: [], review: true, merged },
-    { event: 'judge', at: at(min + 1), ok: true, merged, judged, judged_sha256: promptHash(''), merged_ids: [], dropped: [], downgraded: [], added: 0, promoted: 0, folded: 0 },
-  ]);
+  return writeVerifiedPassLedger(dir, passName, [{ reader: 'specialist-batched', at: at(min) }], { extraEvents: extra }).ledger;
 }
 
 function makeCodeBranch(
@@ -940,16 +931,7 @@ describe('9. Post-review commits, fix-first Pass 1, empty ledgers, numeric docs,
     logVerifiedReview(repo, { pass: 2, range_base: commitA });
 
     const runDir = path.join(repo.root, 'fix-first-run');
-    const p1Dir = path.join(runDir, 'p1');
-    fs.mkdirSync(p1Dir, { recursive: true });
-    const p1Merged = path.join(p1Dir, 'merged.jsonl');
-    const p1Judged = path.join(p1Dir, 'judged.jsonl');
-    fs.writeFileSync(p1Merged, JSON.stringify({ id: 'red-team#1', reader: 'red-team', label: 'CRITICAL', raw: 'src/app.ts:1 bad value', output_sha256: 'a'.repeat(64) }) + '\n');
-    fs.writeFileSync(p1Judged, JSON.stringify({ id: 'red-team#1', severity: 'CRITICAL' }) + '\n');
-    writeLedger(runDir, 'p1', [
-      { event: 'output', at: at(1), reader: 'red-team', ids: ['red-team#1'], review: true, merged: p1Merged, sha256: 'a'.repeat(64) },
-      { event: 'judge', at: at(2), ok: true, merged: p1Merged, judged: p1Judged, judged_sha256: promptHash(fs.readFileSync(p1Judged, 'utf8')), merged_ids: ['red-team#1'], dropped: [], downgraded: [], added: 0, promoted: 0, folded: 0 },
-    ]);
+    writeVerifiedPassLedger(runDir, 'p1', [{ reader: 'red-team', at: at(1), output: '[CRITICAL] src/app.ts:1 bad value\n' }]);
 
     const p2Dir = path.join(runDir, 'p2');
     fs.mkdirSync(p2Dir, { recursive: true });
@@ -1813,4 +1795,396 @@ describe('11. Outside-voice regressions: npm lockfile bumps, post-rebound carry 
     expect(rowAfter.review_freshness?.status).toBe('CURRENT');
   });
 });
+
+describe('12. Step 14.5 audit-only docs sweep, per-voice attribution, gate-dispositioned STALE rows, run-scoped coverage, bare-output refusal, and full /gstack-ship lifecycle', () => {
+  test('Step 14.5 --audit-only docs directory with sweep-only ledger passes summary/write without inflating ledgers_read, while audit FETCH VIOLATION and empty p1 still fail closed', () => {
+    const repo = makeCodeBranch('rl-audit-docs-', { 'src/feature.ts': 'export const ok = true;\n' });
+    const runDir = path.join(repo.root, 'run-docs-audit');
+    writeCleanPassLedger(runDir, 'p1', 1);
+    logVerifiedReview(repo, { pass: 1 });
+
+    // Create a genuine Step 14.5 --audit-only pass under <run>/docs and run start/end fetch sweeps.
+    const docsPrompt = path.join(repo.root, 'docs-audit-prompt.md');
+    fs.writeFileSync(docsPrompt, 'Read-only docs audit prompt.\n');
+    const extrasFile = path.join(repo.root, 'docs-extras.json');
+    fs.writeFileSync(extrasFile, JSON.stringify([{ name: 'docs-audit', prompt_file: docsPrompt, first: true }]));
+    const docsDir = path.join(runDir, 'docs');
+    const passRes = runBin(repo, 'gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', docsDir, '--pass', 'docs', '--audit-only', '--extras', extrasFile,
+    ]);
+    expect(passRes.status, passRes.out + passRes.err).toBe(EXIT.ok);
+    const swStart = runBin(repo, 'gstack-review-dispatch', ['sweep', '--manifest', path.join(docsDir, 'pass-manifest.json'), '--stage', 'first', '--phase', 'start']);
+    expect(swStart.status, swStart.out + swStart.err).toBe(EXIT.ok);
+    const swEnd = runBin(repo, 'gstack-review-dispatch', ['sweep', '--manifest', path.join(docsDir, 'pass-manifest.json'), '--stage', 'first', '--phase', 'end']);
+    expect(swEnd.status, swEnd.out + swEnd.err).toBe(EXIT.ok);
+    expect(fs.existsSync(path.join(docsDir, 'review-ledger.jsonl'))).toBe(true);
+
+    const loopFile = path.join(repo.root, 'loop-docs.json');
+    const sum = runBin(repo, 'gstack-review-scope', ['summary', '--since', SINCE, '--run', runDir, '--out', loopFile, '--json']);
+    expect(sum.status, sum.err).toBe(EXIT.ok);
+    const parsed = JSON.parse(sum.out);
+    expect(parsed.ledgers_read).toBe(1);
+    expect(parsed.ledger_verify_dirty).toBeUndefined();
+    expect(parsed.missing_rows).toBeUndefined();
+
+    const bodyFile = path.join(repo.root, 'body-docs.md');
+    fs.writeFileSync(bodyFile, '## Summary\n\nStep 14.5 audit-only docs pass.\n');
+    const w = runBin(repo, 'gstack-ship-receipt', [
+      'write', '--pr', '81', '--base', 'main', '--session-kind', 'unattended',
+      '--review-loop', '@' + loopFile, '--body', bodyFile,
+    ]);
+    expect(w.status, w.err).toBe(EXIT.ok);
+
+    // Negative control: FETCH VIOLATION inside an audit-only <run>/docs ledger MUST still fail closed.
+    fs.appendFileSync(path.join(docsDir, 'review-ledger.jsonl'), JSON.stringify({
+      event: 'fetch-sweep', pass: 'docs', stage: 'first', attempt: 1, verdict: 'violation', found: [{ kind: 'repo', path: '/tmp/fetched' }], readers: ['audit/docs-audit'],
+    }) + '\n');
+    const dirtySum = runBin(repo, 'gstack-review-scope', ['summary', '--since', SINCE, '--run', runDir, '--out', loopFile, '--json']);
+    expect(dirtySum.status, dirtySum.err).toBe(EXIT.ok);
+    const dirtyParsed = JSON.parse(dirtySum.out);
+    expect(dirtyParsed.ledger_verify_dirty?.some((d: string) => d.includes('FETCH VIOLATION'))).toBe(true);
+    const wDirty = runBin(repo, 'gstack-ship-receipt', [
+      'write', '--pr', '81', '--base', 'main', '--session-kind', 'unattended',
+      '--review-loop', '@' + loopFile, '--body', bodyFile,
+    ]);
+    expect(wDirty.status).toBe(EXIT.refused);
+    expect(wDirty.err).toContain('RECEIPT_REVIEW_LOOP_INCOMPLETE');
+  });
+
+  test('claimedCleanConflicts attributes Step 11 voice blockers per voice source so clean adversarial-native + recording outside-voice pass while contradicting own-source or unrecorded voices fail', () => {
+    const repo = makeCodeBranch('rl-voice-attr-', { 'src/v.ts': 'export const ok = true;\n' });
+    const runDir = path.join(repo.root, 'run-voice-attr');
+    const p1 = writeVerifiedPassLedger(runDir, 'p1', [
+      { reader: 'specialist-batched', at: at(1) },
+      { reader: 'adversarial-native', at: at(2), output: 'Recommendation: Ship as-is\n' },
+      {
+        reader: 'outside-voice',
+        at: at(3),
+        output: '1. `src/v.ts:1` real defect. Severity: High. Blocks: yes\nRecommendation: Hold\n',
+        outside: { provider: 'host-subagent', model: 'openai/gpt-6.3-astra', family: 'openai', native_model: 'google/gemini-4-neon', native_family: 'google' },
+      },
+    ]);
+    const keyOf = (id: string) => `p1/${id}`;
+    const ledgers = [ledgerBlockers(p1.ledger).map(b => ({ ...b, key: keyOf(b.id) }))];
+    const lPasses = [ledgerPass(p1.ledger, keyOf)];
+    expect(ledgers[0]!.length).toBe(1);
+
+    const step9Clean = { skill: 'review', via: 'ship', pass: 1, status: 'clean', status_source: 'claimed', issues_found: 0, critical: 0, completed: true, converged: true, findings: [] };
+    const nativeClean = { skill: 'adversarial-review', via: 'ship', pass: 1, source: 'adversarial-native', status: 'clean', status_source: 'claimed', issues_found: 0, critical: 0, completed: true, converged: true, findings: [] };
+    const outsideRecorded = {
+      skill: 'adversarial-review', via: 'ship', pass: 1, source: 'outside-voice', status: 'issues_open', issues_found: 1, critical: 1, completed: true, converged: false,
+      findings: [{ ledger_id: 'p1/outside-voice#1', fingerprint: 'src/v.ts:1:gate', severity: 'CRITICAL', action: 'open', blocking: true, raised_by: 'outside-voice' }],
+    };
+
+    // Positive: clean adversarial-native + recording outside-voice -> ZERO conflicts.
+    expect(claimedCleanConflicts([step9Clean], ledgers, lPasses, [step9Clean, nativeClean, outsideRecorded])).toEqual([]);
+
+    // Negative 1: clean outside-voice claiming 0 issues while outside-voice ledger has blocker -> MUST conflict.
+    const outsideClean = { skill: 'adversarial-review', via: 'ship', pass: 1, source: 'outside-voice', status: 'clean', status_source: 'claimed', issues_found: 0, critical: 0, completed: true, converged: true, findings: [] };
+    expect(claimedCleanConflicts([step9Clean], ledgers, lPasses, [step9Clean, outsideClean]).length).toBeGreaterThan(0);
+
+    // Negative 2: unattributed clean adversarial-review row when no row recorded the voice blocker -> MUST conflict.
+    const unattrClean = { skill: 'adversarial-review', via: 'ship', pass: 1, status: 'clean', status_source: 'claimed', issues_found: 0, critical: 0, completed: true, converged: true, findings: [] };
+    expect(claimedCleanConflicts([step9Clean], ledgers, lPasses, [step9Clean, unattrClean]).length).toBeGreaterThan(0);
+  });
+
+  test('converged gate review cleared by approved owner gate disposition passes after post-review version bump, while undispositioned critical finding refuses', () => {
+    const repo = makeCodeBranch('rl-gate-disp-', { 'src/gate.ts': 'export const g = 1;\n' });
+    const head1 = repo.git('rev-parse', 'HEAD');
+    const fp = 'src/gate.ts:1:gate-check';
+    const gateId = 'G1';
+
+    // Log a completed, converged:true review row with 1 open gate finding.
+    const findingsFile = path.join(repo.root, 'gate-findings.jsonl');
+    fs.writeFileSync(findingsFile, JSON.stringify({
+      fingerprint: fp, path: 'src/gate.ts', line: 1, severity: 'CRITICAL', category: 'gate',
+      summary: 'gate threshold choice', action: 'open', blocking: true, gate: 'design-gate', gate_id: gateId,
+    }) + '\n');
+    logVerifiedReview(repo, {
+      pass: 1, status: 'issues_open', issues_found: 1, critical: 1, converged: true, completed: true,
+    }, findingsFile);
+
+    // Record an approved owner gate disposition on head1.
+    const disp = runBin(repo, 'gstack-approvals', [
+      'gate', '--branch', 'feat', '--head', head1,
+      '--finding', fp, '--gate-id', gateId,
+      '--by', 'owner', '--reason', 'accepted design tradeoff', '--words', 'approved for release',
+    ]);
+    expect(disp.status, disp.out + disp.err).toBe(EXIT.ok);
+    const dispLines = runBin(repo, 'gstack-approvals', ['dispositions', '--branch', 'feat']);
+    expect(dispLines.status, dispLines.err).toBe(EXIT.ok);
+
+    // Commit a release-metadata-only VERSION bump so the review row turns STALE at HEAD.
+    fs.writeFileSync(path.join(repo.work, 'VERSION'), '1.0.1.0\n');
+    repo.git('add', 'VERSION');
+    repo.git('commit', '-qm', 'chore: release 1.0.1.0');
+
+    const runDir = path.join(repo.root, 'run-disp');
+    writeCleanPassLedger(runDir, 'p1', 1);
+    const loopFile = path.join(repo.root, 'loop-disp.json');
+    const sum = runBin(repo, 'gstack-review-scope', ['summary', '--since', SINCE, '--run', runDir, '--out', loopFile]);
+    expect(sum.status, sum.err).toBe(EXIT.ok);
+
+    const bodyFile = path.join(repo.root, 'body-disp.md');
+    fs.writeFileSync(bodyFile, `## Summary\n\nDispositioned gate review + release bump.\n\n${dispLines.out.trim()}\n`);
+    const ok = runBin(repo, 'gstack-ship-receipt', [
+      'write', '--pr', '82', '--base', 'main', '--session-kind', 'unattended',
+      '--review-loop', '@' + loopFile, '--body', bodyFile,
+    ]);
+    expect(ok.status, ok.err).toBe(EXIT.ok);
+
+    // Negative control: converged:true review with an UNDISPOSITIONED critical finding + release bump MUST refuse.
+    const badRepo = makeCodeBranch('rl-gate-undisp-', { 'src/gate2.ts': 'export const g = 2;\n' });
+    const badFindings = path.join(badRepo.root, 'undisp-findings.jsonl');
+    fs.writeFileSync(badFindings, JSON.stringify({
+      fingerprint: 'src/gate2.ts:1:gate-check', path: 'src/gate2.ts', line: 1, severity: 'CRITICAL', category: 'gate',
+      summary: 'unapproved gate finding', action: 'open', blocking: true, gate: 'design-gate', gate_id: 'G2',
+    }) + '\n');
+    logVerifiedReview(badRepo, {
+      pass: 1, status: 'issues_open', issues_found: 1, critical: 1, converged: true, completed: true,
+    }, badFindings);
+    fs.writeFileSync(path.join(badRepo.work, 'VERSION'), '1.0.1.0\n');
+    badRepo.git('add', 'VERSION');
+    badRepo.git('commit', '-qm', 'chore: release 1.0.1.0');
+    const badRun = path.join(badRepo.root, 'run-undisp');
+    writeCleanPassLedger(badRun, 'p1', 1);
+    const badLoop = path.join(badRepo.root, 'loop-undisp.json');
+    expect(runBin(badRepo, 'gstack-review-scope', ['summary', '--since', SINCE, '--run', badRun, '--out', badLoop]).status).toBe(EXIT.ok);
+    const badBody = path.join(badRepo.root, 'body-undisp.md');
+    fs.writeFileSync(badBody, '## Summary\n\nUndispositioned.\n');
+    const refused = runBin(badRepo, 'gstack-ship-receipt', [
+      'write', '--pr', '83', '--base', 'main', '--session-kind', 'unattended',
+      '--review-loop', '@' + badLoop, '--body', badBody,
+    ]);
+    expect(refused.status).toBe(EXIT.refused);
+    expect(refused.err).toContain('RECEIPT_REVIEW_LOOP_INCOMPLETE');
+  });
+
+  test('failed current run (completed:false) cannot inherit an older invocation CURRENT row on the same tree, and bare output-only ledgers fail closed', () => {
+    const repo = makeCodeBranch('rl-run-scope-', { 'src/app.ts': 'export const v = 1;\n' });
+    const head = repo.git('rev-parse', 'HEAD');
+    const tree = repo.git('rev-parse', 'HEAD^{tree}');
+
+    // Run 1 at t=1 passed clean on tree T.
+    const slug = runBin(repo, 'gstack-slug', ['--get', 'SLUG']).out.trim();
+    const logDir = path.join(repo.home, 'projects', slug);
+    fs.mkdirSync(logDir, { recursive: true });
+    const run1Row = {
+      skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: at(1),
+      commit: head.slice(0, 7), commit_full: head, tree, wtree: tree,
+      completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, informational: 0,
+      review_binding: { state: 'verified', start_wtree: tree, end_wtree: tree, started_at: at(1) },
+      findings: [],
+    };
+    // Run 2 at t=20 failed with completed:false on the exact same tree T.
+    const run2Failed = {
+      skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: at(20),
+      commit: head.slice(0, 7), commit_full: head, tree, wtree: tree,
+      completed: false, converged: false, status: 'issues_open', issues_found: 0, critical: 0, informational: 0,
+      review_binding: { state: 'incomplete', start_wtree: tree, end_wtree: tree, started_at: at(20) },
+      findings: [],
+    };
+    fs.writeFileSync(path.join(logDir, 'feat-reviews.jsonl'), JSON.stringify(run1Row) + '\n' + JSON.stringify(run2Failed) + '\n');
+
+    const run2Dir = path.join(repo.root, 'run2');
+    writeCleanPassLedger(run2Dir, 'p1', 21);
+    const loop2 = path.join(repo.root, 'loop2.json');
+    const sum2 = runBin(repo, 'gstack-review-scope', ['summary', '--since', at(15), '--run', run2Dir, '--out', loop2, '--json']);
+    expect(sum2.status, sum2.err).toBe(EXIT.ok);
+    const parsed2 = JSON.parse(sum2.out);
+    // Run 2's summary must NOT inherit Run 1's reviewed_tree.
+    expect(parsed2.reviewed_tree).toBeUndefined();
+
+    const body2 = path.join(repo.root, 'body2.md');
+    fs.writeFileSync(body2, '## Summary\n\nFailed current run.\n');
+    const w2 = runBin(repo, 'gstack-ship-receipt', [
+      'write', '--pr', '84', '--base', 'main', '--session-kind', 'unattended',
+      '--review-loop', '@' + loop2, '--body', body2,
+    ]);
+    expect(w2.status).toBe(EXIT.refused);
+    expect(w2.err).toContain('RECEIPT_REVIEW_LOOP_INCOMPLETE');
+
+    // Even if someone strips `since` from review-loop.json, write MUST still refuse because newest row on HEAD is completed:false.
+    const stripped = JSON.parse(fs.readFileSync(loop2, 'utf8'));
+    delete stripped.since;
+    stripped.reviewed_tree = tree;
+    fs.writeFileSync(loop2, JSON.stringify(stripped) + '\n');
+    const w2Stripped = runBin(repo, 'gstack-ship-receipt', [
+      'write', '--pr', '84', '--base', 'main', '--session-kind', 'unattended',
+      '--review-loop', '@' + loop2, '--body', body2,
+    ]);
+    expect(w2Stripped.status).toBe(EXIT.refused);
+    expect(w2Stripped.err).toContain('RECEIPT_REVIEW_LOOP_INCOMPLETE');
+
+    // Tightening #5: hand-written bare output-only ledger (zero rendered briefs) MUST be marked ledger_verify_dirty and refuse write.
+    const bareRepo = makeCodeBranch('rl-bare-out-', { 'src/b.ts': 'export const b = 1;\n' });
+    logVerifiedReview(bareRepo, { pass: 1 });
+    const bareRun = path.join(bareRepo.root, 'run-bare');
+    fs.mkdirSync(path.join(bareRun, 'p1'), { recursive: true });
+    const bareMerged = path.join(bareRun, 'p1', 'merged.jsonl');
+    fs.writeFileSync(bareMerged, '');
+    writeLedger(bareRun, 'p1', [
+      { event: 'output', at: at(2), reader: 'specialist-batched', ids: [], review: true, merged: bareMerged },
+    ]);
+    const bareLoop = path.join(bareRepo.root, 'loop-bare.json');
+    const bareSum = runBin(bareRepo, 'gstack-review-scope', ['summary', '--since', SINCE, '--run', bareRun, '--out', bareLoop, '--json']);
+    expect(bareSum.status, bareSum.err).toBe(EXIT.ok);
+    const bareParsed = JSON.parse(bareSum.out);
+    expect(bareParsed.ledger_verify_dirty?.length).toBeGreaterThan(0);
+    const bareBody = path.join(bareRepo.root, 'body-bare.md');
+    fs.writeFileSync(bareBody, '## Summary\n\nBare output-only ledger.\n');
+    const bareWrite = runBin(bareRepo, 'gstack-ship-receipt', [
+      'write', '--pr', '85', '--base', 'main', '--session-kind', 'unattended',
+      '--review-loop', '@' + bareLoop, '--body', bareBody,
+    ]);
+    expect(bareWrite.status).toBe(EXIT.refused);
+    expect(bareWrite.err).toContain('RECEIPT_REVIEW_LOOP_INCOMPLETE');
+
+    // Tightening #6: exempt interactive lean light diff refuses mismatched reviewed_tree at write time.
+    const exemptRepo = makeFixtureRepo({
+      prefix: 'rl-exempt-tree-',
+      policy: { ...BASE_POLICY, min_gstack_version: REVIEW_POLICY_KEY_VERSION, review: { panel: 'off' } },
+    });
+    repos.push(exemptRepo);
+    exemptRepo.git('checkout', '-qb', 'feat-exempt');
+    fs.mkdirSync(path.join(exemptRepo.work, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(exemptRepo.work, 'src/tiny.ts'), 'export const t = 1;\n');
+    exemptRepo.git('add', 'src/tiny.ts');
+    exemptRepo.git('commit', '-qm', 'tiny change');
+    const staleLoop = path.join(exemptRepo.root, 'stale-exempt.json');
+    fs.writeFileSync(staleLoop, JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen', reviewed_tree: 'f'.repeat(40) }) + '\n');
+    const exemptBody = path.join(exemptRepo.root, 'body-exempt.md');
+    fs.writeFileSync(exemptBody, '## Summary\n\nStale reviewed_tree on exempt diff.\n');
+    const exemptBad = runBin(exemptRepo, 'gstack-ship-receipt', [
+      'write', '--pr', '86', '--base', 'main', '--session-kind', 'interactive',
+      '--review-loop', '@' + staleLoop, '--body', exemptBody,
+    ]);
+    expect(exemptBad.status).toBe(EXIT.refused);
+    expect(exemptBad.err).toContain('RECEIPT_REVIEW_LOOP_INCOMPLETE');
+  });
+
+  test('end-to-end /gstack-ship lifecycle: Pass 1 (clean native + blocking outside-voice) -> fix commit -> Pass 2 clean -> Step 14.5 --audit-only docs sweep -> Step 12 npm lockfile bump -> Step 19 write + verify', () => {
+    const pkgBefore = JSON.stringify({ name: 'lifecycle-demo', version: '1.0.0', dependencies: { lodash: '^4.17.21' } }, null, 2) + '\n';
+    const lockBefore = JSON.stringify({
+      name: 'lifecycle-demo',
+      version: '1.0.0',
+      lockfileVersion: 3,
+      packages: { '': { name: 'lifecycle-demo', version: '1.0.0' }, 'node_modules/lodash': { version: '4.17.21' } },
+    }, null, 2) + '\n';
+
+    const repo = makeFixtureRepo({ prefix: 'rl-e2e-ship-' });
+    repos.push(repo);
+    fs.writeFileSync(path.join(repo.work, 'VERSION'), '1.0.0.0\n');
+    fs.writeFileSync(path.join(repo.work, 'CHANGELOG.md'), '# Changelog\n\n## [1.0.0] - 2026-01-01\n- Initial\n');
+    fs.writeFileSync(path.join(repo.work, 'package.json'), pkgBefore);
+    fs.writeFileSync(path.join(repo.work, 'package-lock.json'), lockBefore);
+    repo.git('add', 'VERSION', 'CHANGELOG.md', 'package.json', 'package-lock.json');
+    repo.git('commit', '-qm', 'seed release manifests');
+    repo.git('push', '-q', 'origin', 'main');
+
+    repo.git('checkout', '-qb', 'feat-e2e-ship');
+    fs.mkdirSync(path.join(repo.work, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(repo.work, 'src/service.ts'), 'export function run(x: number) { return x + 1; }\n');
+    repo.git('add', 'src/service.ts');
+    repo.git('commit', '-qm', 'feat: add service');
+    const pass1Commit = repo.git('rev-parse', 'HEAD');
+
+    const runDir = path.join(repo.root, 'ship-run');
+
+    // Step 9 + Step 11 Pass 1: clean specialist-batched, clean adversarial-native, blocking outside-voice.
+    writeVerifiedPassLedger(runDir, 'p1', [
+      { reader: 'specialist-batched', at: at(1) },
+      { reader: 'adversarial-native', at: at(2), output: 'Recommendation: Ship as-is\n' },
+      {
+        reader: 'outside-voice',
+        at: at(3),
+        output: '1. `src/service.ts:1` missing NaN guard. Severity: High. Blocks: yes\nRecommendation: Hold\n',
+        outside: { provider: 'host-subagent', model: 'openai/gpt-6.3-astra', family: 'openai', native_model: 'google/gemini-4-neon', native_family: 'google' },
+      },
+    ]);
+    logVerifiedReview(repo, { pass: 1, timestamp: at(4), status: 'clean', issues_found: 0, critical: 0, findings: [] });
+
+    // Log Step 11 clean adversarial-native row and blocking outside-voice row via real gstack-review-log.
+    const advStart = runBin(repo, 'gstack-review-log', ['--start', 'adversarial-review']);
+    expect(advStart.status, advStart.err).toBe(EXIT.ok);
+    const advFin = runBin(repo, 'gstack-review-log', [
+      JSON.stringify({
+        skill: 'adversarial-review', via: 'ship', pass: 1, source: 'adversarial-native', timestamp: at(5),
+        status: 'clean', issues_found: 0, critical: 0, informational: 0,
+        commit: repo.git('rev-parse', '--short', 'HEAD'), completed: true, converged: true, findings: [],
+      }),
+      '--finish', advStart.out.trim().split('\n')[0]!,
+    ]);
+    expect(advFin.status, advFin.err).toBe(EXIT.ok);
+
+    const ovStart = runBin(repo, 'gstack-review-log', ['--start', 'adversarial-review']);
+    expect(ovStart.status, ovStart.err).toBe(EXIT.ok);
+    const ovFindingsFile = path.join(repo.root, 'ov-p1-findings.jsonl');
+    fs.writeFileSync(ovFindingsFile, JSON.stringify({
+      fingerprint: 'src/service.ts:1:outside-voice', path: 'src/service.ts', line: 1,
+      severity: 'CRITICAL', category: 'correctness', summary: 'missing NaN guard',
+      action: 'open', blocking: true, ledger_id: 'p1/outside-voice#1', raised_by: 'outside-voice',
+    }) + '\n');
+    const ovFin = runBin(repo, 'gstack-review-log', [
+      JSON.stringify({
+        skill: 'adversarial-review', via: 'ship', pass: 1, source: 'outside-voice', timestamp: at(6),
+        status: 'issues_open', issues_found: 1, critical: 1, informational: 0,
+        commit: repo.git('rev-parse', '--short', 'HEAD'), completed: true, converged: false,
+      }),
+      '--finish', ovStart.out.trim().split('\n')[0]!, '--findings', ovFindingsFile,
+    ]);
+    expect(ovFin.status, ovFin.err).toBe(EXIT.ok);
+
+    // Fix commit for p1/outside-voice#1 with Review-Finding trailer.
+    fs.writeFileSync(path.join(repo.work, 'src/service.ts'), 'export function run(x: number) { if (!Number.isFinite(x)) throw new Error("bad"); return x + 1; }\n');
+    repo.git('add', 'src/service.ts');
+    repo.git('commit', '-qm', 'fix: guard non-finite input', '--trailer', 'Review-Finding: p1/outside-voice#1 reader=outside-voice');
+
+    // Step 9 Pass 2: clean review covering the fix.
+    writeVerifiedPassLedger(runDir, 'p2', [
+      { reader: 'specialist-batched', at: at(10) },
+      { reader: 'red-team', at: at(11) },
+    ]);
+    logVerifiedReview(repo, { pass: 2, timestamp: at(12), range_base: pass1Commit, status: 'clean', issues_found: 0, critical: 0, findings: [] });
+
+    // Step 14.5: real --audit-only docs pass under <run>/docs with start/end fetch sweeps.
+    const docsPrompt = path.join(repo.root, 'e2e-docs-prompt.md');
+    fs.writeFileSync(docsPrompt, 'Read-only docs audit.\n');
+    const extrasFile = path.join(repo.root, 'e2e-docs-extras.json');
+    fs.writeFileSync(extrasFile, JSON.stringify([{ name: 'docs-audit', prompt_file: docsPrompt, first: true }]));
+    const docsDir = path.join(runDir, 'docs');
+    expect(runBin(repo, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', docsDir, '--pass', 'docs', '--audit-only', '--extras', extrasFile]).status).toBe(EXIT.ok);
+    expect(runBin(repo, 'gstack-review-dispatch', ['sweep', '--manifest', path.join(docsDir, 'pass-manifest.json'), '--stage', 'first', '--phase', 'start']).status).toBe(EXIT.ok);
+    expect(runBin(repo, 'gstack-review-dispatch', ['sweep', '--manifest', path.join(docsDir, 'pass-manifest.json'), '--stage', 'first', '--phase', 'end']).status).toBe(EXIT.ok);
+
+    // Step 12: real gstack-version-bump updating VERSION, CHANGELOG.md, package.json, package-lock.json.
+    const bump = runBin(repo, 'gstack-version-bump', ['write', '--version', '1.0.1.0', '--changelog', 'Add finite input guard']);
+    expect(bump.status, bump.out + bump.err).toBe(EXIT.ok);
+    repo.git('add', 'VERSION', 'CHANGELOG.md', 'package.json', 'package-lock.json');
+    repo.git('commit', '-qm', 'chore: release 1.0.1.0');
+
+    // Step 19: summary -> write -> verify.
+    const loopFile = path.join(repo.root, 'e2e-loop.json');
+    const sum = runBin(repo, 'gstack-review-scope', ['summary', '--since', SINCE, '--run', runDir, '--out', loopFile, '--json']);
+    expect(sum.status, sum.err).toBe(EXIT.ok);
+    const loop = JSON.parse(sum.out);
+    expect(loop.passes).toBe(2);
+    expect(loop.ledgers_read).toBe(2);
+    expect(loop.claimed_clean_conflict).toBeUndefined();
+    expect(loop.ledger_verify_dirty).toBeUndefined();
+    expect(loop.missing_rows).toBeUndefined();
+
+    const bodyFile = path.join(repo.root, 'e2e-body.md');
+    fs.writeFileSync(bodyFile, '## Summary\n\nFull lifecycle ship test.\n');
+    const writeRes = runBin(repo, 'gstack-ship-receipt', [
+      'write', '--pr', '99', '--base', 'main', '--session-kind', 'unattended',
+      '--review-loop', '@' + loopFile, '--body', bodyFile,
+    ]);
+    expect(writeRes.status, writeRes.err).toBe(EXIT.ok);
+
+    const verifyRes = runBin(repo, 'gstack-ship-receipt', ['verify', '--body', bodyFile]);
+    expect(verifyRes.status, verifyRes.err).toBe(EXIT.ok);
+  });
+});
+
 

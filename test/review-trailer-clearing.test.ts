@@ -10,6 +10,7 @@ import { clearByReview, clearByTrailer } from '../lib/review-trailer-clearing';
 import { readRuledNotes, shiftedFinding, traceFinding } from '../lib/ruled-notes';
 import { ruledOn } from '../lib/gate-dispositions';
 import { extractReceipt } from '../lib/ship-receipt';
+import { writeVerifiedPassLedger } from './helpers/review-loop-fixture';
 import { RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
 
 setDefaultTimeout(120_000);
@@ -59,15 +60,21 @@ function summaryThenWrite(g: LoggedRun, extra: string[] = []) {
   }
   if (!byPass.size) byPass.set('p1', []);
   for (const [pn, items] of byPass) {
-    const dir = path.join(runDir, pn);
-    fs.mkdirSync(dir, { recursive: true });
-    const merged = path.join(dir, 'merged.jsonl');
-    const lines = items.map(it => JSON.stringify({ id: it.id, reader: it.reader, label: 'CRITICAL', raw: it.raw }));
-    fs.writeFileSync(merged, lines.length ? lines.join('\n') + '\n' : '');
-    const events: object[] = items.length
-      ? items.map(it => ({ event: 'output', at: g.since, reader: it.reader, ids: [it.id], review: true, merged }))
-      : [{ event: 'output', at: g.since, reader: 'specialist-batched', ids: [], review: true, merged }];
-    fs.writeFileSync(path.join(dir, 'review-ledger.jsonl'), events.map(e => JSON.stringify(e)).join('\n') + '\n');
+    const byReader = new Map<string, string[]>();
+    for (const it of items) {
+      const list = byReader.get(it.reader) ?? [];
+      list.push(it.raw);
+      byReader.set(it.reader, list);
+    }
+    const readers = byReader.size
+      ? [...byReader.entries()].map(([reader, raws]) => ({
+          reader,
+          at: g.since,
+          output: raws.join('\n') + '\n',
+          ...(reader === 'outside-voice' ? { outside: { provider: 'host-subagent', model: 'openai/gpt-6.3-astra', family: 'openai', native_model: 'anthropic/claude-opus-5-5', native_family: 'anthropic' } } : {}),
+        }))
+      : [{ reader: 'specialist-batched', at: g.since }];
+    writeVerifiedPassLedger(runDir, pn, readers);
   }
   const loop = path.join(g.f.root, 'loop.json');
   ok(g.run('gstack-review-scope', ['summary', '--since', g.since, '--run', runDir, '--out', loop]));

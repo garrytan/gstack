@@ -7,7 +7,65 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { sanitizeSlug, slugFromEnvironment } from '../../lib/bin-context';
+import { promptHash } from '../../lib/review-brief';
+import { appendEvent, collect, readJsonl, recordJudgment, recordSent, type MergedLine } from '../../lib/review-ledger';
 import { resolveBranchLikeSlug } from '../../lib/ship-receipt-loop';
+
+export interface VerifiedLedgerReader {
+  reader: string;
+  at?: string;
+  output?: string;
+  diff_base?: string;
+  merge_base?: string;
+  read_only?: boolean;
+  outside?: { provider: string; model: string; family: string; native_model?: string; native_family?: string };
+}
+
+/** Write a genuine verify()-clean dispatch pass ledger (rendered + sent + collect + judge). */
+export function writeVerifiedPassLedger(
+  dir: string,
+  passName: string,
+  readers: readonly VerifiedLedgerReader[],
+  opts: { withJudge?: boolean; extraEvents?: readonly Record<string, unknown>[] } = {},
+): { ledger: string; merged: string; judged: string; passDir: string } {
+  const passDir = path.join(dir, passName);
+  fs.mkdirSync(passDir, { recursive: true });
+  const ledger = path.join(passDir, 'review-ledger.jsonl');
+  const merged = path.join(passDir, 'merged.jsonl');
+  const judged = path.join(passDir, 'judged.jsonl');
+  fs.writeFileSync(ledger, '');
+  fs.writeFileSync(merged, '');
+  for (const e of opts.extraEvents ?? []) appendEvent(ledger, e as any);
+  for (let i = 0; i < readers.length; i++) {
+    const r = readers[i]!;
+    const safe = r.reader.replace(/[^a-zA-Z0-9._-]/g, '_') + '_' + i;
+    const briefText = `Brief for ${r.reader}\n`;
+    const briefFile = path.join(passDir, `${safe}.prompt.md`);
+    fs.writeFileSync(briefFile, briefText);
+    const outText = r.output ?? 'NO FINDINGS\n';
+    const outFile = path.join(passDir, `${safe}.out.txt`);
+    fs.writeFileSync(outFile, outText);
+    appendEvent(ledger, {
+      event: 'rendered',
+      ...(r.at ? { at: r.at } : {}),
+      reader: r.reader,
+      file: briefFile,
+      sha256: promptHash(briefText),
+      ...(r.diff_base ? { diff_base: r.diff_base } : {}),
+      ...(r.merge_base ? { merge_base: r.merge_base } : {}),
+      ...(r.read_only ? { read_only: true } : {}),
+    });
+    recordSent(ledger, r.reader, briefText);
+    collect(ledger, r.reader, outText, merged, outFile, undefined, undefined, true, r.outside);
+  }
+  if (opts.withJudge !== false) {
+    const mergedRows = readJsonl<MergedLine>(merged);
+    const judgedRows = mergedRows.map(m => ({ id: m.id, severity: m.label === 'High' ? 'CRITICAL' : m.label }));
+    fs.writeFileSync(judged, judgedRows.map(j => JSON.stringify(j)).join('\n') + (judgedRows.length ? '\n' : ''));
+    recordJudgment(ledger, mergedRows, judgedRows, judged, merged);
+  }
+  return { ledger, merged, judged, passDir };
+}
 
 
 export interface SeedReviewLoopOptions {
@@ -79,12 +137,7 @@ export function seedCleanReviewLoop(opts: SeedReviewLoopOptions): SeededReviewLo
   fs.appendFileSync(logFile, JSON.stringify(row) + '\n');
 
   const runDir = path.join(opts.outDir, 'seed-review-run');
-  const p1Dir = path.join(runDir, 'p1');
-  fs.mkdirSync(p1Dir, { recursive: true });
-  fs.writeFileSync(path.join(p1Dir, 'merged.jsonl'), '');
-  fs.writeFileSync(path.join(p1Dir, 'review-ledger.jsonl'), JSON.stringify({
-    event: 'output', at: now, reader: 'specialist-batched', ids: [], review: true, merged: path.join(p1Dir, 'merged.jsonl'),
-  }) + '\n');
+  writeVerifiedPassLedger(runDir, 'p1', [{ reader: 'specialist-batched', at: now }]);
 
   const loopFile = opts.loopFile ?? path.join(opts.outDir, `seed-review-loop-${head.slice(0, 12)}.json`);
   fs.mkdirSync(path.dirname(loopFile), { recursive: true });

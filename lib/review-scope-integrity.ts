@@ -18,7 +18,33 @@ export interface LedgerIntegrityResult {
   diff_base_mismatch: string[];
 }
 
-/** Discover review-ledger.jsonl files under a run directory or explicit ledger list. */
+/** True when passDir holds a valid --audit-only pass-manifest.json (every reader is an audit prompt_file with no review role). */
+export function isAuditOnlyPassDir(passDir: string): boolean {
+  const mf = path.join(passDir, 'pass-manifest.json');
+  if (!fs.existsSync(mf)) return false;
+  try {
+    const m = JSON.parse(fs.readFileSync(mf, 'utf8'));
+    return m?.version === 1
+      && Array.isArray(m.readers) && m.readers.length > 0
+      && m.readers.every((r: any) => r && typeof r.prompt_file === 'string' && r.prompt_file.length > 0 && !r.role);
+  } catch {
+    return false;
+  }
+}
+
+/** True when a ledger belongs to an --audit-only pass directory and records no review rendered/output events (e.g. Step 14.5 fetch-sweep only). */
+export function isAuditOnlyLedger(file: string): boolean {
+  const passDir = path.dirname(path.resolve(file));
+  if (!isAuditOnlyPassDir(passDir)) return false;
+  try {
+    const events = readLedger(file);
+    return !events.some(e => e.event === 'rendered' || e.event === 'output');
+  } catch {
+    return false;
+  }
+}
+
+/** Discover review-ledger.jsonl files under a run directory or explicit ledger list (excluding audit-only sweep ledgers). */
 export function discoverLedgers(runDir?: string, ledgerFiles: readonly string[] = []): string[] {
   const out = [...ledgerFiles];
   if (runDir && fs.existsSync(runDir)) {
@@ -26,7 +52,8 @@ export function discoverLedgers(runDir?: string, ledgerFiles: readonly string[] 
       const found = (fs.readdirSync(runDir, { recursive: true }) as string[])
         .filter(p => path.basename(p) === 'review-ledger.jsonl')
         .sort()
-        .map(p => path.join(runDir, p));
+        .map(p => path.join(runDir, p))
+        .filter(f => !isAuditOnlyLedger(f));
       out.push(...found);
     } catch { /* unreadable run dir */ }
   }
@@ -209,7 +236,24 @@ export function claimedCleanConflicts(
     }
     if (voiceBlockers.length > 0) {
       for (const vr of voiceRows) {
-        if (isClaimedCleanRow(vr)) {
+        if (!isClaimedCleanRow(vr)) continue;
+        const srcRaw = typeof vr.source === 'string' && vr.source.trim()
+          ? vr.source.trim().toLowerCase()
+          : typeof vr.reader === 'string' && vr.reader.trim()
+            ? vr.reader.trim().toLowerCase()
+            : '';
+        if (srcRaw) {
+          const own = voiceBlockers.filter(b => {
+            const bare = (b.id ?? '').split('/').pop() ?? '';
+            const role = b.reader ? roleOf(b.reader) : (bare ? roleOf(bare) : '');
+            if (srcRaw === 'adversarial-native' || srcRaw === 'adversarial' || srcRaw === 'native') return role === 'adversarial-native' || role === 'adversarial';
+            if (srcRaw === 'outside-voice' || srcRaw === 'outside' || srcRaw === 'codex' || srcRaw === 'claude-voice' || srcRaw === 'voices') return role === 'outside-voice' || role === 'codex' || role === 'claude-voice' || role === 'voices';
+            return role === srcRaw;
+          });
+          if (own.length > 0) {
+            conflicts.push(`pass p${passNum}: claimed clean adversarial-review row (${srcRaw}) contradicts ${own.length} raw voice blocker(s) in its dispatch ledger`);
+          }
+        } else if (!voiceRecorded) {
           conflicts.push(`pass p${passNum}: claimed clean adversarial-review row contradicts ${voiceBlockers.length} raw voice blocker(s) in its dispatch ledger`);
         }
       }
@@ -249,28 +293,21 @@ export function inspectLedgerIntegrity(
     const v = verify(file);
     const hasRendered = v.briefs > 0 || events.some(e => e.event === 'rendered');
     const hasOutput = events.some(e => e.event === 'output');
-    const hasPassManifest = fs.existsSync(path.join(passDir, 'pass-manifest.json'));
     if (!hasRendered && !hasOutput) {
+      if (isAuditOnlyPassDir(passDir)) {
+        for (const row of v.rows) {
+          if (row.kind === 'FETCH' && row.status === 'VIOLATION') {
+            dirty.push(`${passName}: FETCH VIOLATION (${row.reader})`);
+          }
+        }
+        continue;
+      }
       dirty.push(`${passName}: empty or program-only dispatch ledger (no rendered briefs or collected outputs)`);
       continue;
     }
-    const syntheticInMemoryOutputsOnly = v.briefs === 0 && !hasPassManifest && hasOutput
-      && v.rows.filter(r => r.kind === 'OUTPUT' && r.status === 'MISMATCH').every(r =>
-        r.detail.includes('output_file_unrecorded')
-        && !r.detail.includes('output_file_missing')
-        && !r.detail.includes('merged_unreadable')
-        && !r.detail.includes('merged_lines=')
-        && !r.detail.includes('merged_line_from_other_output')
-        && !r.detail.includes('merged_count_differs')
-        && !r.detail.includes('unavailable_output_has_findings')
-        && !r.detail.includes('merged_line_differs'));
     for (const row of v.rows) {
       if (row.kind === 'JUDGE' && (row.status === 'MISMATCH' || row.status === 'REJECTED')) {
-        const hasHardTamper = row.status === 'REJECTED'
-          || /\b(judge_merged_not_collected|judged_changed_since_judge|merged_rows_not_collected|judged_or_merged_unreadable|rerun_rejects)\b/.test(row.detail);
-        if (hasHardTamper || !syntheticInMemoryOutputsOnly) {
-          dirty.push(`${passName}: JUDGE ${row.status} (${row.detail})`);
-        }
+        dirty.push(`${passName}: JUDGE ${row.status} (${row.detail})`);
       } else if (row.kind === 'FETCH' && row.status === 'VIOLATION') {
         dirty.push(`${passName}: FETCH VIOLATION (${row.reader})`);
       } else if (row.kind === 'OUTSIDE' && row.status === 'SAME_FAMILY') {
@@ -279,8 +316,7 @@ export function inspectLedgerIntegrity(
         diffMismatch.push(`${passName}: ${row.reader} ${row.detail}`);
       }
     }
-    const needsCleanVerify = v.briefs > 0 || hasPassManifest || !syntheticInMemoryOutputsOnly;
-    if (needsCleanVerify && !v.clean && !dirty.some(d => d.startsWith(`${passName}:`)) && !diffMismatch.some(d => d.startsWith(`${passName}:`))) {
+    if (!v.clean && !dirty.some(d => d.startsWith(`${passName}:`)) && !diffMismatch.some(d => d.startsWith(`${passName}:`))) {
       const bad = v.rows.filter(r => !['MATCH', 'OK', 'VOIDED', 'UNAVAILABLE', 'SUPERSEDED', 'CLEAN', 'PARTIAL', 'RESOLVED', 'AGREES'].includes(r.status)).slice(0, 2);
       dirty.push(`${passName}: verify dirty (${bad.map(b => `${b.kind} ${b.reader} ${b.status}`).join(', ') || (v.briefs === 0 ? 'no rendered briefs in dispatched pass' : 'unverified')})`);
     }

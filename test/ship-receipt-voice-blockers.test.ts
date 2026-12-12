@@ -12,6 +12,7 @@ import { EXIT } from '../lib/headless-artifacts';
 import { summarizeReviewLoop } from '../lib/review-scope';
 import { extractReceipt, unruledOpenBlockers } from '../lib/ship-receipt';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+import { writeVerifiedPassLedger } from './helpers/review-loop-fixture';
 
 setDefaultTimeout(60_000);
 const repos: FixtureRepo[] = [];
@@ -42,10 +43,7 @@ function branchWith(rows: object[]): FixtureRepo {
   } : r);
   fs.writeFileSync(path.join(logDir, 'feat-reviews.jsonl'), enriched.map(r => JSON.stringify(r) + '\n').join(''));
   const runDir = path.join(repo.root, 'run');
-  const p1 = path.join(runDir, 'p1');
-  fs.mkdirSync(p1, { recursive: true });
-  fs.writeFileSync(path.join(p1, 'merged.jsonl'), '');
-  fs.writeFileSync(path.join(p1, 'review-ledger.jsonl'), JSON.stringify({ event: 'output', at: at(0), reader: 'specialist-batched', ids: [], review: true, merged: path.join(p1, 'merged.jsonl') }) + '\n');
+  writeVerifiedPassLedger(runDir, 'p1', [{ reader: 'specialist-batched', at: at(0) }]);
   return repo;
 }
 
