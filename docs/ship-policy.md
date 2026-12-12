@@ -1242,8 +1242,10 @@ policy read, so no paid work starts and nothing is written. With the block it ru
    records `dispatched_at` after dispatch succeeds (stopping and printing the
    nonce if the post-dispatch save fails). On resume, uncertain sends are
    reconciled by nonce across all workflow-run result pages with a 120-second
-   clock-skew margin; a pending record without `dispatched_at` waits through a
-   minimum indexing delay and dispatches only on a complete negative search;
+   clock-skew margin (failing closed if pagination is truncated past GitHub's
+   1,000-result filtered cap); a pending record without `dispatched_at` waits
+   through a minimum indexing delay, dispatches only on a complete negative
+   search, and caps repeated dispatch failures at two attempts;
 4. dispatches the full gate on that sha and reads its verdict and flake
    records. A case that failed once and passed its one rule-16 rerun is green
    and is listed as flaky;

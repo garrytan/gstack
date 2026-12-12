@@ -127,7 +127,7 @@ export interface ReadyReceipt {
   gate_dispositions?: ApprovalRow[];
 }
 /** One release-gate bisect round (crew/lib/release-gate.ts): the prefixes it dispatched on release-gate/<id> and what each case did there. */
-export interface ReleaseBisectRound { nonce: string; ref: string; run: { id: number; url: string } | null; prefixes: Array<{ sha: string; results: Record<string, PrefixResult> }> }
+export interface ReleaseBisectRound { nonce: string; ref: string; run: { id: number; url: string } | null; prefixes: Array<{ sha: string; results: Record<string, PrefixResult> }>; created_at?: string }
 /** A red release gate's bisect over the first-parent commits after the last green gate: first_bad once good and bad are adjacent. */
 export interface ReleaseBisect {
   cases: string[]; good: string | null; bad: string; first_bad: string | null; spend_cap: number; spent_usd: number;

@@ -54,8 +54,8 @@ export const MIN_INDEXING_DELAY_MS = 60_000;
 export const DISPATCH_CONFIRMATION_WINDOW_MS = 15 * 60_000;
 /** Page size for GitHub Actions workflow_runs pagination. */
 export const RUNS_PER_PAGE = 100;
-/** Upper bound on paginated pages scanned before failing closed as an incomplete listing. */
-export const MAX_RUN_PAGES = 20;
+/** Upper bound on paginated pages scanned before failing closed as an incomplete listing (GitHub caps filtered workflow_runs queries at 1,000 results = 10 pages of 100). */
+export const MAX_RUN_PAGES = 10;
 const SHA = /^[0-9a-f]{40}$/;
 const HOUR = 3_600_000;
 const GH_MS = 60_000;
@@ -243,6 +243,7 @@ export function findRunByNonce(env: GateEnv, workflow: string, nonce: string, an
   const needle = `[eval-bg ${nonce}]`;
   const seenIds = new Set<number>();
   let fetched = 0;
+  let maxTotalCount: number | null = null;
   for (let page = 1; page <= MAX_RUN_PAGES; page++) {
     const args = [
       'api', '-X', 'GET', `repos/${env.repo}/actions/workflows/${workflow}/runs`,
@@ -265,17 +266,27 @@ export function findRunByNonce(env: GateEnv, workflow: string, nonce: string, an
         return { status: 'found', run };
       }
     }
-    if (runs.length === 0) return { status: 'absent' };
+    const pageTotal = typeof parsed.total_count === 'number' && Number.isFinite(parsed.total_count) ? parsed.total_count : null;
+    if (pageTotal !== null && (maxTotalCount === null || pageTotal > maxTotalCount)) maxTotalCount = pageTotal;
+    if (runs.length === 0) {
+      if (maxTotalCount !== null && fetched < maxTotalCount) {
+        return { status: 'error', error: `workflow run search truncated at ${fetched} of ${maxTotalCount} runs on page ${page} (incomplete listing)` };
+      }
+      return { status: 'absent' };
+    }
     let newOnPage = 0;
     for (const run of runs) {
       if (typeof run.id === 'number' && !seenIds.has(run.id)) { seenIds.add(run.id); newOnPage++; }
     }
     fetched += runs.length;
-    const totalCount = typeof parsed.total_count === 'number' && Number.isFinite(parsed.total_count) ? parsed.total_count : null;
-    if (runs.length < RUNS_PER_PAGE && (totalCount === null || fetched >= totalCount)) return { status: 'absent' };
+    if (maxTotalCount !== null && fetched >= maxTotalCount) return { status: 'absent' };
+    if (runs.length < RUNS_PER_PAGE && maxTotalCount === null) return { status: 'absent' };
     if (page > 1 && newOnPage === 0) return { status: 'error', error: `workflow run pagination stalled on page ${page}` };
   }
-  return { status: 'error', error: `workflow run search exceeded ${MAX_RUN_PAGES} pages (incomplete listing)` };
+  return {
+    status: 'error',
+    error: `workflow run search exceeded ${MAX_RUN_PAGES} pages (${fetched} runs fetched${maxTotalCount !== null ? ` of ${maxTotalCount}` : ''}; incomplete listing)`,
+  };
 }
 
 type FollowResult =
@@ -624,6 +635,22 @@ export function runGate(env: GateEnv, o: RunOptions): GateOut {
       prior.dispatched_at = reconciled.run.created_at ?? envNowIso(env);
       return followAndFinalize(env, c, prior, lines, out, reconciled.run);
     }
+    if (prior.attempts >= MAX_RELEASE_ATTEMPTS) {
+      Object.assign(prior, {
+        verdict: 'INCOMPLETE',
+        incomplete_reason: null,
+        detail: `dispatch failed ${prior.attempts} times with no run found for nonce ${prior.nonce} (${prior.detail})`,
+      });
+      if (!save(env, prior, lines)) return out('failed', sha);
+      lines.push(`RELEASE: incomplete sha=${sha} run=- (${prior.detail}); diagnose before retrying`);
+      return out('failed', sha);
+    }
+    prior.attempts += 1;
+    prior.detail = 're-dispatching after authoritative empty nonce search';
+    if (!save(env, prior, lines)) {
+      lines.push(`RELEASE: incomplete sha=${sha} run=- (could not persist attempt ${prior.attempts} before re-dispatch; nothing dispatched)`);
+      return out('failed', sha);
+    }
     return dispatchAndFollow(env, c, prior, lines, out);
   }
   const now = envNowIso(env);
@@ -686,7 +713,9 @@ export function bisectRecord(env: GateEnv, c: Context, rec: ReleaseRecord, o: { 
     const open = b.rounds.at(-1);
     if (open && open.prefixes.some(p => b.cases.some(cs => !p.results[cs])) && open.run?.id !== -1) {
       if (o.dryRun) { lines.push(`RELEASE: dry run: round ${b.rounds.length} (nonce ${open.nonce}) still has prefixes to collect`); return; }
-      const followed = follow(env, c.gate.gate_workflow, open.nonce, open.run?.id ?? null, lines);
+      const roundCreatedMs = open.created_at ? Date.parse(open.created_at) : NaN;
+      const anchorMs = Number.isFinite(roundCreatedMs) ? roundCreatedMs : recordAnchorMs(rec);
+      const followed = follow(env, c.gate.gate_workflow, open.nonce, open.run?.id ?? null, lines, { anchorMs });
       if (followed.outcome !== 'completed') {
         if (followed.outcome === 'pending' && followed.run) open.run = runRef(env, followed.run);
         b.detail = `round ${b.rounds.length} is still running`;
@@ -715,7 +744,7 @@ export function bisectRecord(env: GateEnv, c: Context, rec: ReleaseRecord, o: { 
     if (o.dryRun) { lines.push('RELEASE: dry run: nothing dispatched'); return; }
     const nonce = makeNonce('gate', b.bad, b.good!, env.random(), { purpose: 'bisect' });
     const ref = `${RELEASE_BISECT_REF}${nonce.slice(-6)}-${b.bad.slice(0, 12)}`;
-    const round: ReleaseBisectRound = { nonce, ref, run: null, prefixes: prefixes.map(sha => ({ sha, results: {} })) };
+    const round: ReleaseBisectRound = { nonce, ref, run: null, prefixes: prefixes.map(sha => ({ sha, results: {} })), created_at: envNowIso(env) };
     b.rounds.push(round);
     if (!save(env, rec, lines)) { b.rounds.pop(); lines.push('RELEASE: bisect round not dispatched: the record did not reach ' + env.remote); return; }
     const pushed = env.git(['push', '-q', env.remote, `${b.bad}:refs/heads/${ref}`]);

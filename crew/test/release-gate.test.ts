@@ -13,7 +13,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../../lib/bun-isolation';
 import {
-  CLOCK_SKEW_MARGIN_MS, DISPATCH_CONFIRMATION_WINDOW_MS, MAX_RELEASE_ATTEMPTS, MIN_INDEXING_DELAY_MS, OPEN_GATE_CADENCES, RELEASE_TRIAL_RESERVATION_USD, RUNS_PER_PAGE,
+  CLOCK_SKEW_MARGIN_MS, DISPATCH_CONFIRMATION_WINDOW_MS, MAX_RELEASE_ATTEMPTS, MAX_RUN_PAGES, MIN_INDEXING_DELAY_MS, OPEN_GATE_CADENCES, RELEASE_TRIAL_RESERVATION_USD, RUNS_PER_PAGE,
   activeHold, bisectGate, classifyRun, findRunByNonce, gateStatus, loadReleaseGate, narrow, parseReport, planPrefixes, releaseRecords, runGate,
   type GateEnv, type Run,
 } from '../lib/release-gate';
@@ -804,7 +804,7 @@ describe('release gate: pre-persisted nonce reconciliation', () => {
     expect(recovered.action, recovered.lines.join('\n')).toBe('gated');
     expect(gServer.dispatches).toHaveLength(1);
     expect(gServer.dispatches[0]!.inputs.nonce).toBe(gRec.nonce);
-    expect(records(g)[0]).toMatchObject({ sha: gHead, verdict: 'GREEN', attempts: 1, run: { id: 8999 }, nonce: gRec.nonce });
+    expect(records(g)[0]).toMatchObject({ sha: gHead, verdict: 'GREEN', attempts: 2, run: { id: 8999 }, nonce: gRec.nonce });
 
     // 3. Uncertain gh workflow run error (502 after GitHub actually accepted): kept PENDING without dispatched_at; next run adopts with 0 duplicates.
     const h = fixture();
@@ -836,6 +836,138 @@ describe('release gate: pre-persisted nonce reconciliation', () => {
     expect(hSecond.action, hSecond.lines.join('\n')).toBe('gated');
     expect(hServer.dispatches).toHaveLength(1);
     expect(records(h)[0]).toMatchObject({ sha: hHead, verdict: 'GREEN', run: { id: 9001 } });
+  });
+
+  // Value: protects=truncated workflow_runs listings (GitHub's 1,000-result filtered cap or early empty page with total_count > fetched),
+  // persistent dispatch failure capping at MAX_RELEASE_ATTEMPTS, and anchored bisect round searches; fails_when=a truncated listing reads
+  // as authoritative absent and launches a duplicate $37 gate, a permanent HTTP 422 dispatch loops forever, or bisect polls unanchored
+  test('truncated 1,000-result listing fails closed, persistent 422 dispatch caps at MAX_RELEASE_ATTEMPTS, and bisect anchors its run search', () => {
+    const t0 = Date.parse('2026-12-12T12:00:00.000Z');
+
+    // 1. Truncated listing: 10 full pages of 100 unrelated runs with total_count=1500, and early empty page while total_count > fetched.
+    const f = fixture();
+    const head = f.c[4]!;
+    const rec = seedPending(f, head, { created_at: new Date(t0).toISOString(), updated_at: new Date(t0).toISOString() });
+    const dispatches: string[] = [];
+    const makeTruncatedGh = (mode: 'cap' | 'early-empty' | 'exact-1000'): GateEnv['gh'] => (args) => {
+      if (args[0] === 'workflow' && args[1] === 'run') { dispatches.push(args.join(' ')); return { status: 0, stdout: '', stderr: '' }; }
+      if (args[0] === 'api' && args.some(a => a.includes('/actions/workflows/'))) {
+        const page = Number(args.find(a => a.startsWith('page='))?.slice('page='.length) ?? '1');
+        const makePage = (p: number) => Array.from({ length: RUNS_PER_PAGE }, (_, i) => ({
+          id: p * 1000 + i, status: 'completed', conclusion: 'success', head_sha: head, event: 'workflow_dispatch',
+          display_title: 'E2E Evals [eval-bg noise-' + p + '-' + i + ']', created_at: new Date(t0 + 1000).toISOString(),
+        }));
+        if (mode === 'early-empty') {
+          const runs = page === 1 ? makePage(1) : [];
+          return { status: 0, stdout: JSON.stringify({ total_count: 1500, workflow_runs: runs }), stderr: '' };
+        }
+        const total = mode === 'cap' ? 1500 : MAX_RUN_PAGES * RUNS_PER_PAGE;
+        const runs = page <= MAX_RUN_PAGES ? makePage(page) : [];
+        return { status: 0, stdout: JSON.stringify({ total_count: total, workflow_runs: runs }), stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: 'unexpected gh call: ' + args.join(' ') };
+    };
+    const tClock = t0 + MIN_INDEXING_DELAY_MS + 5_000;
+    const mkEnv = (gh: GateEnv['gh']): GateEnv => ({
+      repo: 'o/r', repoRoot: f.work, remote: 'origin', gh, git: gitIn(f.work),
+      now: () => tClock, sleep: () => {}, random: () => 'trc001', pollMs: 1, deadline: tClock + 60_000,
+    });
+    expect(findRunByNonce(mkEnv(makeTruncatedGh('cap')), GATE.gate_workflow, rec.nonce, t0)).toMatchObject({ status: 'error' });
+    expect(findRunByNonce(mkEnv(makeTruncatedGh('early-empty')), GATE.gate_workflow, rec.nonce, t0)).toMatchObject({ status: 'error' });
+    expect(findRunByNonce(mkEnv(makeTruncatedGh('exact-1000')), GATE.gate_workflow, rec.nonce, t0)).toEqual({ status: 'absent' });
+    const blockedCap = runGate(mkEnv(makeTruncatedGh('cap')), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(blockedCap.action).toBe('failed');
+    const blockedEmpty = runGate(mkEnv(makeTruncatedGh('early-empty')), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(blockedEmpty.action).toBe('failed');
+    expect(dispatches).toHaveLength(0);
+
+    // 2. Persistent dispatch failure (HTTP 422 on every call) stops after MAX_RELEASE_ATTEMPTS and asks operator to diagnose.
+    const g = fixture();
+    const gHead = g.c[4]!;
+    let gClock = t0;
+    const gServer = paginatedGh({
+      runs: [],
+      onDispatch: () => ({ fail: 'HTTP 422 Unprocessable Entity' }),
+    });
+    const gEnv = (): GateEnv => ({
+      repo: 'o/r', repoRoot: g.work, remote: 'origin', gh: gServer.gh, git: gitIn(g.work),
+      now: () => gClock, sleep: ms => { gClock += ms; }, random: () => 'err422', pollMs: 1, deadline: gClock + 60_000,
+    });
+    // Attempt 1: dispatches once, fails 422 -> stays PENDING (attempts: 1).
+    const r1 = runGate(gEnv(), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(r1.action).toBe('failed');
+    expect(gServer.dispatches).toHaveLength(1);
+    expect(records(g)[0]).toMatchObject({ sha: gHead, verdict: 'PENDING', attempts: 1, dispatched_at: null });
+    // Attempt 2 (after MIN_INDEXING_DELAY_MS): reconciles absent, bumps attempts to 2, dispatches once, fails 422 -> stays PENDING (attempts: 2).
+    gClock += MIN_INDEXING_DELAY_MS + 5_000;
+    const r2 = runGate(gEnv(), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(r2.action).toBe('failed');
+    expect(gServer.dispatches).toHaveLength(2);
+    expect(records(g)[0]).toMatchObject({ sha: gHead, verdict: 'PENDING', attempts: MAX_RELEASE_ATTEMPTS, dispatched_at: null });
+    // Attempt 3 (after MIN_INDEXING_DELAY_MS): reconciles absent, sees attempts >= MAX_RELEASE_ATTEMPTS -> records INCOMPLETE, 0 new dispatches.
+    gClock += MIN_INDEXING_DELAY_MS + 5_000;
+    const r3 = runGate(gEnv(), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(r3.action).toBe('failed');
+    expect(gServer.dispatches).toHaveLength(MAX_RELEASE_ATTEMPTS);
+    expect(r3.lines.at(-1)).toContain('diagnose');
+    expect(records(g)[0]).toMatchObject({ sha: gHead, verdict: 'INCOMPLETE', attempts: MAX_RELEASE_ATTEMPTS });
+    // Attempt 4: skips with 'diagnose' and 0 new dispatches.
+    gClock += MIN_INDEXING_DELAY_MS + 5_000;
+    const r4 = runGate(gEnv(), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(r4.action).toBe('skipped');
+    expect(gServer.dispatches).toHaveLength(MAX_RELEASE_ATTEMPTS);
+    expect(r4.lines[0]).toContain('diagnose');
+
+    // 3. Bisect round follow() passes created=>= anchor (round.created_at minus CLOCK_SKEW_MARGIN_MS) instead of unanchored history scan.
+    const h = fixture();
+    const hHead = h.c[4]!;
+    const hClock = t0 + 60_000;
+    const hRuns: Run[] = [];
+    const hArtifacts = new Map<number, Record<string, Record<string, string>>>();
+    const hServer = paginatedGh({
+      runs: hRuns,
+      artifacts: hArtifacts,
+      onDispatch: (inputs) => {
+        if (inputs.cases) {
+          const prefixSha = (inputs.prefix_shas ?? '').split(',')[0]!;
+          const runId = 9500 + hServer.dispatches.length;
+          return {
+            run: {
+              id: runId, status: 'completed', conclusion: 'success', head_sha: hHead, event: 'workflow_dispatch',
+              display_title: 'E2E Evals [eval-bg ' + inputs.nonce + ']', html_url: 'https://github.com/o/r/actions/runs/' + runId,
+              run_attempt: 1, created_at: new Date(hClock).toISOString(),
+            },
+            artifacts: {
+              ['gstack-train-record-bisect-' + prefixSha.slice(0, 12)]: {
+                'bisect-prefix.json': JSON.stringify({
+                  kind: 'train-bisect-prefix', nonce: inputs.nonce, prefix_sha: prefixSha, checked_out_sha: prefixSha,
+                  panels: [{ case: 'case-a', status: 'PASS', red_class: null, cost_usd: 1.5 }],
+                }),
+              },
+            },
+          };
+        }
+        return {
+          run: {
+            id: 9400, status: 'completed', conclusion: 'failure', head_sha: hHead, event: 'workflow_dispatch',
+            display_title: 'E2E Evals [eval-bg ' + inputs.nonce + ']', html_url: 'https://github.com/o/r/actions/runs/9400',
+            run_attempt: 1, created_at: new Date(hClock).toISOString(),
+          },
+          artifacts: report('RED', ['case-a  rule  FAIL  VERDICT']),
+        };
+      },
+    });
+    const hEnv: GateEnv = {
+      repo: 'o/r', repoRoot: h.work, remote: 'origin', gh: hServer.gh, git: gitIn(h.work),
+      now: () => hClock, sleep: () => {}, random: () => 'bis001', pollMs: 1, deadline: hClock + 3_600_000,
+    };
+    const hRes = runGate(hEnv, { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(hRes.action, hRes.lines.join('\n')).toBe('held');
+    expect(hServer.queries.length).toBeGreaterThanOrEqual(2);
+    const expectedCreated = '>=' + new Date(hClock - CLOCK_SKEW_MARGIN_MS).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    for (const q of hServer.queries) {
+      expect(q.created).toBe(expectedCreated);
+    }
   });
 });
 
