@@ -135,7 +135,6 @@ export function remoteIdentity(url: string, remoteRoot?: string): string {
     p = resolve(remoteRoot, p);
   }
   p = normalizeIdentityPath(p);
-  if (p.endsWith(".git")) p = p.slice(0, -4);
   p = stripTrailingSlashes(p, true);
   return p ? `remote:${p}` : "";
 }

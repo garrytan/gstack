@@ -211,7 +211,6 @@ gstack_remote_identity() {
     p="$_gri_rr"
   fi
   _gri_norm_path "$p"; p="$_gri_np"
-  p="${p%.git}"
   while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done
   [ -n "$p" ] && _gri_identity="remote:$p"
   return 0

@@ -998,7 +998,7 @@ function claimOrDisambiguateBucket(
   } catch {
     // base bucket absent
   }
-  if (!baseOwned && primaryId.startsWith("remote:")) {
+  if (!baseOwned && !seededFromV2 && primaryId.startsWith("remote:")) {
     if (baseHasIdEntry || baseIsSymlink || !bucketHasUserFiles(baseBucket)) {
       const existing = findUniqueRemoteBucket(stateRoot, primaryId);
       if (existing) return { slug: existing, claimedId: primaryId, readonly: false, contestedLegacy: "" };

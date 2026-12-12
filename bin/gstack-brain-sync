@@ -756,26 +756,68 @@ _in_id_preflight_stash() {
 }
 
 preflight_repo_identity_merge() {
-  local diff_base="$1" target_ref="$2" out="" rc=0 line=""
+  local diff_base="$1" target_ref="$2" out="" rc=0 line="" pf_dir="" rel="" slug=""
+  local -a lit=(git --literal-pathspecs -C "$GSTACK_HOME")
   ID_PREFLIGHT_ERR=""
   ID_PREFLIGHT_STASH=()
   if ! command -v python3 >/dev/null 2>&1; then
     ID_PREFLIGHT_ERR="python3 is required to verify .repo-identity ownership before merge"
     return 1
   fi
-  out=$(python3 - "$GSTACK_HOME" "$diff_base" "$target_ref" <<'PYEOF'
-import os, subprocess, sys
+  pf_dir=$(mktemp -d "${TMPDIR:-/tmp}/brain-sync-id-pf.XXXXXX" 2>/dev/null || echo "")
+  if [ -z "$pf_dir" ]; then
+    ID_PREFLIGHT_ERR="could not create temporary dir to verify .repo-identity ownership before merge"
+    return 1
+  fi
+  if ! "${lit[@]}" ls-tree -r -z --name-only "$target_ref" -- projects > "$pf_dir/target.z" 2>/dev/null; then
+    rm -rf "$pf_dir" 2>/dev/null || true
+    ID_PREFLIGHT_ERR="git ls-tree failed for $target_ref while checking .repo-identity ownership"
+    return 1
+  fi
+  if "${lit[@]}" rev-parse -q --verify HEAD >/dev/null 2>&1; then
+    if ! "${lit[@]}" ls-tree -r -z --name-only HEAD -- projects > "$pf_dir/head.z" 2>/dev/null; then
+      rm -rf "$pf_dir" 2>/dev/null || true
+      ID_PREFLIGHT_ERR="git ls-tree failed for HEAD while checking .repo-identity ownership"
+      return 1
+    fi
+  else
+    : > "$pf_dir/head.z"
+  fi
+  while IFS= read -r -d '' rel; do
+    if is_project_repo_identity_path "$rel"; then
+      slug="${rel#projects/}"
+      slug="${slug%/.repo-identity}"
+      if ! "${lit[@]}" show "$target_ref:$rel" > "$pf_dir/target.$slug" 2>/dev/null; then
+        rm -rf "$pf_dir" 2>/dev/null || true
+        ID_PREFLIGHT_ERR="git show failed for $target_ref:$rel while checking .repo-identity ownership"
+        return 1
+      fi
+      if "${lit[@]}" cat-file -e "HEAD:$rel" 2>/dev/null; then
+        if ! "${lit[@]}" show "HEAD:$rel" > "$pf_dir/head.$slug" 2>/dev/null; then
+          rm -rf "$pf_dir" 2>/dev/null || true
+          ID_PREFLIGHT_ERR="git show failed for HEAD:$rel while checking .repo-identity ownership"
+          return 1
+        fi
+      fi
+      if [ -n "$diff_base" ] && "${lit[@]}" cat-file -e "$diff_base:$rel" 2>/dev/null; then
+        if ! "${lit[@]}" show "$diff_base:$rel" > "$pf_dir/base.$slug" 2>/dev/null; then
+          rm -rf "$pf_dir" 2>/dev/null || true
+          ID_PREFLIGHT_ERR="git show failed for $diff_base:$rel while checking .repo-identity ownership"
+          return 1
+        fi
+      fi
+    fi
+  done < "$pf_dir/target.z"
 
-home, diff_base, target_ref = sys.argv[1:4]
-git_base = ["git", "--literal-pathspecs", "-C", home]
+  out=$(python3 - "$GSTACK_HOME" "$pf_dir" <<'PYEOF'
+import os, sys
 
-def ls_projects(ref):
-    res = subprocess.run(git_base + ["ls-tree", "-r", "-z", "--name-only", ref, "--", "projects"], capture_output=True)
-    if res.returncode != 0:
-        err = res.stderr.decode("utf-8", "replace").strip() or f"exit {res.returncode}"
-        print(f"ERR:git ls-tree failed for {ref}: {err}")
-        sys.exit(1)
-    return [p for p in res.stdout.decode("utf-8", "surrogateescape").split("\0") if p]
+home, pf_dir = sys.argv[1:3]
+
+def read_z_paths(path):
+    with open(path, "rb") as f:
+        raw = f.read()
+    return [p for p in raw.decode("utf-8", "surrogateescape").split("\0") if p]
 
 def bucket_map(paths):
     by_slug = {}
@@ -790,20 +832,14 @@ def bucket_map(paths):
             id_slugs.add(slug)
     return by_slug, id_slugs
 
-def read_git_id(ref, rel):
-    if not ref:
+def read_snap_id(path):
+    if not os.path.exists(path):
         return ("absent", None)
-    chk = subprocess.run(git_base + ["cat-file", "-e", f"{ref}:{rel}"], capture_output=True)
-    if chk.returncode != 0:
-        return ("absent", None)
-    res = subprocess.run(git_base + ["show", f"{ref}:{rel}"], capture_output=True)
-    if res.returncode != 0:
-        return ("invalid", None)
     try:
-        text = res.stdout.decode("utf-8")
-    except UnicodeDecodeError:
+        with open(path, "r", encoding="utf-8") as f:
+            lines = [ln.strip() for ln in f.read().splitlines() if ln.strip()]
+    except (OSError, UnicodeDecodeError):
         return ("invalid", None)
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     return ("ok", lines[0]) if len(lines) == 1 else ("invalid", None)
 
 def read_disk_id(path):
@@ -853,21 +889,48 @@ def bucket_has_local_user_files(slug, head_files):
                 return True
     return False
 
-head_ok = subprocess.run(git_base + ["rev-parse", "-q", "--verify", "HEAD"], capture_output=True).returncode == 0
-head_paths = ls_projects("HEAD") if head_ok else []
-target_paths = ls_projects(target_ref)
-head_by_slug, head_id_slugs = bucket_map(head_paths)
-target_by_slug, target_id_slugs = bucket_map(target_paths)
+def bucket_has_untracked_local_user_files(slug, head_files):
+    bucket = os.path.join(home, "projects", slug)
+    if os.path.islink(bucket):
+        return True
+    if not os.path.isdir(bucket):
+        return False
+    for root, dirs, files in os.walk(bucket):
+        rel_dir = os.path.relpath(root, bucket)
+        if rel_dir == ".":
+            for dname in list(dirs):
+                if is_bucket_meta(dname):
+                    dirs.remove(dname)
+                    continue
+                if os.path.islink(os.path.join(root, dname)):
+                    return True
+            for fname in files:
+                if is_bucket_meta(fname):
+                    continue
+                frel = os.path.relpath(os.path.join(root, fname), home).replace(os.sep, "/")
+                if frel not in head_files:
+                    return True
+        else:
+            if any(os.path.islink(os.path.join(root, dname)) for dname in dirs):
+                return True
+            for fname in files:
+                frel = os.path.relpath(os.path.join(root, fname), home).replace(os.sep, "/")
+                if frel not in head_files:
+                    return True
+    return False
+
+head_by_slug, head_id_slugs = bucket_map(read_z_paths(os.path.join(pf_dir, "head.z")))
+target_by_slug, target_id_slugs = bucket_map(read_z_paths(os.path.join(pf_dir, "target.z")))
 
 conflicts = []
 stash_ids = []
 
 for slug in sorted(target_id_slugs):
     id_rel = f"projects/{slug}/.repo-identity"
-    orig_st, orig_val = read_git_id(target_ref, id_rel)
+    orig_st, orig_val = read_snap_id(os.path.join(pf_dir, f"target.{slug}"))
     if slug in head_id_slugs:
-        head_st, head_val = read_git_id("HEAD", id_rel)
-        base_st, base_val = read_git_id(diff_base, id_rel)
+        head_st, head_val = read_snap_id(os.path.join(pf_dir, f"head.{slug}"))
+        base_st, base_val = read_snap_id(os.path.join(pf_dir, f"base.{slug}"))
         if head_st == "ok" and orig_st == "ok" and head_val == orig_val:
             continue
         if base_st == "ok" and head_st == "ok" and base_val == head_val and orig_st == "ok":
@@ -877,6 +940,8 @@ for slug in sorted(target_id_slugs):
     disk_path = os.path.join(home, id_rel)
     disk_st, disk_val = read_disk_id(disk_path)
     if disk_st == "absent":
+        if bucket_has_untracked_local_user_files(slug, head_by_slug.get(slug, set())):
+            conflicts.append(f"projects/{slug}/ (unowned local files would merge into incoming bucket with .repo-identity)")
         continue
     if disk_st == "ok" and orig_st == "ok" and disk_val == orig_val:
         stash_ids.append(id_rel)
@@ -902,7 +967,9 @@ for rel in stash_ids:
 sys.exit(0)
 PYEOF
   ) || rc=$?
+  rm -rf "$pf_dir" 2>/dev/null || true
   while IFS= read -r line; do
+    line="${line%$'\r'}"
     case "$line" in
       ERR:*) [ -z "$ID_PREFLIGHT_ERR" ] && ID_PREFLIGHT_ERR="${line#ERR:}" ;;
       STASH:*) ID_PREFLIGHT_STASH+=("${line#STASH:}") ;;

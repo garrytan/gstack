@@ -2932,4 +2932,21 @@ describe('portable .repo-identity cross-machine sync and restore hardening', () 
     expect(fs.existsSync(path.join(machineB, 'projects/acme-app/decisions.jsonl'))).toBe(false);
     expect(fs.readFileSync(path.join(machineB, 'projects/acme-app/notes.md'), 'utf-8')).toBe('keep-me\n');
   });
+
+  test('gstack-brain-sync --pull refuses relabeling an unowned non-empty local legacy bucket on disjoint filenames', () => {
+    initPair();
+    fs.mkdirSync(path.join(machineA, 'projects/legacy-app'), { recursive: true });
+    fs.writeFileSync(path.join(machineA, 'projects/legacy-app/.repo-identity'), 'remote:example.invalid/alpha/legacy-app\n');
+    fs.writeFileSync(path.join(machineA, 'projects/legacy-app/decisions.jsonl'), '{"id":"d1","decision":"from-A"}\n');
+    expect(run(['gstack-brain-enqueue', 'projects/legacy-app/decisions.jsonl'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    expect(run(['gstack-brain-sync', '--once'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+
+    // Machine B has an unowned (no .repo-identity) local file with a disjoint name.
+    fs.mkdirSync(path.join(machineB, 'projects/legacy-app'), { recursive: true });
+    fs.writeFileSync(path.join(machineB, 'projects/legacy-app/learnings.jsonl'), '{"skill":"local-unowned"}\n');
+    const refusedPull = run(['gstack-brain-sync', '--pull'], { env: { GSTACK_HOME: machineB } });
+    expect(refusedPull.status).not.toBe(0);
+    expect(fs.existsSync(path.join(machineB, 'projects/legacy-app/.repo-identity'))).toBe(false);
+    expect(fs.existsSync(path.join(machineB, 'projects/legacy-app/decisions.jsonl'))).toBe(false);
+  });
 });

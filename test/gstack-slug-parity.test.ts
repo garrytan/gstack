@@ -1469,4 +1469,21 @@ describe('v3 cross-repo slug isolation, ownership & v2 compatibility', () => {
     );
     expect(fs.readFileSync(path.join(dirTs, 'projects', 'scratch-b', 'learnings.jsonl'), 'utf8')).toContain('"before":true');
   });
+
+  test('local remotes /srv/app.git and /srv/app.git.git strip .git only once and keep distinct identities in Bash and TS', async () => {
+    const { remoteIdentity } = await import('../lib/remote-identity');
+    expect(remoteIdentity('/srv/app.git')).toBe('remote:/srv/app');
+    expect(remoteIdentity('/srv/app.git.git')).toBe('remote:/srv/app.git');
+    expect(remoteIdentity('/srv/app.git')).not.toBe(remoteIdentity('/srv/app.git.git'));
+    const sh = spawnSync(
+      'bash',
+      [
+        '-c',
+        `. ${JSON.stringify(path.join(ROOT_DIR, 'bin', 'gstack-remote-identity.sh'))}; gstack_remote_identity /srv/app.git; printf '%s\n' "$_gri_identity"; gstack_remote_identity /srv/app.git.git; printf '%s\n' "$_gri_identity"`,
+      ],
+      { encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(sh.status, sh.stderr).toBe(0);
+    expect(sh.stdout.trim().split('\n')).toEqual(['remote:/srv/app', 'remote:/srv/app.git']);
+  });
 });

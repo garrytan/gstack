@@ -1060,7 +1060,7 @@ _claim_or_disambiguate_bucket() { # $1 base_slug, $2 seeded_from_v2, [$3 allow_l
     _read_repo_identity "$base"
     _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$_eff_local" "$_eff_prev" && _base_owned=1
   fi
-  if [[ "$_base_owned" -eq 0 && "$OWN_PRIMARY_ID" == remote:* ]]; then
+  if [[ "$_base_owned" -eq 0 && "$seeded" -eq 0 && "$OWN_PRIMARY_ID" == remote:* ]]; then
     if [[ -e "$_base_id_file" || -L "$_base_id_file" || -L "$_base_dir" ]] || ! _bucket_has_user_files "$_base_dir"; then
       _find_unique_remote_bucket "$OWN_PRIMARY_ID"
       if [[ -n "$_furb_out" ]]; then
