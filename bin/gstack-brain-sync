@@ -796,7 +796,7 @@ preflight_repo_identity_merge() {
   fi
   # Marker snapshots live in their own directory: a project slug is any name,
   # so target.<slug> beside target.z would let slug "z" replace the path list.
-  if ! mkdir "$pf_dir/snaps" 2>/dev/null; then
+  if ! mkdir -p "$pf_dir/snaps" 2>/dev/null; then
     rm -rf "$pf_dir" 2>/dev/null || true
     ID_PREFLIGHT_ERR="could not create temporary dir to verify .repo-identity ownership before merge"
     return 1
