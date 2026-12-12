@@ -1543,12 +1543,13 @@ describe('3-tier checklist alignment, tight proximity clustering, and large-diff
     expect(onlyExempt.acceptedBlockers).toHaveLength(6);
     expect(onlyExempt.nonBlocking).toHaveLength(0);
 
-    // 6 exempt + 5 non-forced findings: all 6 exempt + top 3 non-forced = 9 CRITICAL, remaining 2 non-forced -> MEDIUM
+    // 6 exempt + 5 non-forced findings: total budget is 3 so nonForcedSlots = max(0, 3 - 6) = 0;
+    // all 6 genuine P0 exempt stay CRITICAL and all 5 non-forced overflow cleanly to MEDIUM
     const nonForced: CandidateFindingInput[] = [1, 2, 3, 4, 5].map((n) =>
       makeBlocker({
         path: 'src/svc.ts',
         line: 200 + n * 20,
-        quote: fileLines[199 + n * 20]!, 
+        quote: fileLines[199 + n * 20]!,
         category: 'correctness',
         confidence: 7 + (n % 3),
         rootCauseKey: `nf-${n}`,
@@ -1559,11 +1560,11 @@ describe('3-tier checklist alignment, tight proximity clustering, and large-diff
       readFile: makeReader({ 'src/svc.ts': src, 'tests/existing.test.ts': untouchedTest }),
       diffText,
     });
-    expect(mixed.acceptedBlockers).toHaveLength(6 + DEFAULT_LARGE_DIFF_CRITICAL_CAP);
+    expect(mixed.acceptedBlockers).toHaveLength(6);
     for (const key of ['ex-sec', 'ex-data', 'ex-secret', 'ex-crash', 'ex-test', 'ex-flag']) {
       expect(mixed.acceptedBlockers.some((f) => f.rootCauseKey === key), key).toBe(true);
     }
-    expect(mixed.nonBlocking).toHaveLength(2);
+    expect(mixed.nonBlocking).toHaveLength(5);
     expect(mixed.nonBlocking.every((f) => f.severity === 'MEDIUM' && f.downgradeReasons?.includes('large_diff_overflow_to_medium'))).toBe(true);
   });
 
@@ -1677,5 +1678,386 @@ describe('3-tier checklist alignment, tight proximity clustering, and large-diff
     expect(res.suppressed).toHaveLength(1);
     expect(res.acceptedBlockers).toHaveLength(3);
     expect(res.nonBlocking).toHaveLength(0);
+  });
+
+  test('same-line collapse overrides conflicting model-invented rootCauseKey strings while keeping distinct hazard classes separate', () => {
+    const src = [
+      'export function resolveUnion(raw: unknown, schema: Schema) {',
+      '  const matched = matchBranch(raw, schema);',
+      '  return matched ?? fallbackValue;',
+      '}',
+    ].join('\n') + '\n';
+    const diffText = [
+      'diff --git a/src/union.ts b/src/union.ts',
+      '--- a/src/union.ts',
+      '+++ b/src/union.ts',
+      '@@ -1,3 +1,4 @@',
+      ' export function resolveUnion(raw: unknown, schema: Schema) {',
+      '+  const matched = matchBranch(raw, schema);',
+      '+  return matched ?? fallbackValue;',
+      ' }',
+      '',
+    ].join('\n');
+
+    // (a) Adversarial real-transcript pattern: two CRITICALs at dist === 0 with byte-identical quote
+    // and different model-invented rootCauseKey strings MUST collapse into 1
+    const collapsed = verifyAndDeduplicateFindings(
+      [
+        makeBlocker({
+          path: 'src/union.ts',
+          line: 2,
+          quote: 'const matched = matchBranch(raw, schema);',
+          category: 'correctness',
+          rootCauseKey: 'union-empty-variant-skipped',
+          summary: 'Empty discriminant branch falls through without selecting valid variant',
+        }),
+        makeBlocker({
+          path: 'src/union.ts',
+          line: 2,
+          quote: 'const matched = matchBranch(raw, schema);',
+          category: 'edge_case',
+          rootCauseKey: 'union-nullish-coalescing-mismatch',
+          summary: 'Falsy parsed output gets replaced by fallbackValue on valid input',
+        }),
+      ],
+      { readFile: makeReader({ 'src/union.ts': src }), diffText },
+    );
+    expect(collapsed.acceptedBlockers).toHaveLength(1);
+    expect(collapsed.mergedDuplicates).toHaveLength(1);
+    expect(collapsed.acceptedBlockers[0]!.category).toBe('correctness');
+    expect(collapsed.acceptedBlockers[0]!.mergedSummaries).toEqual([
+      'Falsy parsed output gets replaced by fallbackValue on valid input',
+    ]);
+
+    // (c) Negative control: security bug vs unrelated logic bug on the exact same line with identical quote
+    // and different rootCauseKey strings MUST NOT collapse
+    const distinctHazards = verifyAndDeduplicateFindings(
+      [
+        makeBlocker({
+          path: 'src/union.ts',
+          line: 2,
+          quote: 'const matched = matchBranch(raw, schema);',
+          category: 'security',
+          rootCauseKey: 'sec-bypass-branch',
+          summary: 'matchBranch bypasses auth signature check for spoofed token header',
+        }),
+        makeBlocker({
+          path: 'src/union.ts',
+          line: 2,
+          quote: 'const matched = matchBranch(raw, schema);',
+          category: 'correctness',
+          rootCauseKey: 'logic-ordering-bug',
+          summary: 'matchBranch returns unsorted keys when schema map is empty',
+        }),
+      ],
+      { readFile: makeReader({ 'src/union.ts': src }), diffText },
+    );
+    expect(distinctHazards.acceptedBlockers).toHaveLength(2);
+    expect(distinctHazards.mergedDuplicates).toHaveLength(0);
+  });
+
+  test('same-hunk proximity clustering collapses dist <= 5 rephrasings with low prose Jaccard while keeping unrelated bugs and separate hunks apart', () => {
+    const lines = [
+      'export function decodeHeaders(rawHeader: string, opts: DecodeOpts) {',
+      '  const cleaned = rawHeader.trim();',
+      '  const parts = splitHeaderParts(cleaned);',
+      '  const filtered = parts.filter(Boolean);',
+      '  const normalized = normalizeParts(filtered);',
+      '  if (!normalized.length) return defaultHeaders(rawHeader);',
+      '  return buildHeaderMap(normalized, opts);',
+      '}',
+      'export function extraHelper(x: string) {',
+      '  const tax = computeTax(x);',
+      '  const label = formatShipping(x);',
+      '  return { tax, label };',
+      '}',
+    ];
+    const src = lines.join('\n') + '\n';
+    const singleHunkDiff = [
+      'diff --git a/src/headers.ts b/src/headers.ts',
+      '--- /dev/null',
+      '+++ b/src/headers.ts',
+      `@@ -0,0 +1,${lines.length} @@`,
+      ...lines.map((l) => '+' + l),
+      '',
+    ].join('\n');
+
+    // (b1) dist === 4 in same hunk sharing anchor token (rawHeader) + non-anchor defect token (empty)
+    const dist4Anchor = verifyAndDeduplicateFindings(
+      [
+        makeBlocker({
+          path: 'src/headers.ts',
+          line: 2,
+          quote: 'const cleaned = rawHeader.trim();',
+          category: 'correctness',
+          summary: 'Whitespace-only rawHeader skips empty guard before parsing',
+        }),
+        makeBlocker({
+          path: 'src/headers.ts',
+          line: 6,
+          quote: 'if (!normalized.length) return defaultHeaders(rawHeader);',
+          category: 'correctness',
+          summary: 'Empty rawHeader falls through to wrong default map',
+        }),
+      ],
+      { readFile: makeReader({ 'src/headers.ts': src }), diffText: singleHunkDiff },
+    );
+    expect(dist4Anchor.acceptedBlockers).toHaveLength(1);
+    expect(dist4Anchor.mergedDuplicates).toHaveLength(1);
+
+    // (b2) dist === 5 in same hunk with relaxed Jaccard (>= 0.15, < 0.45)
+    const dist5Relaxed = verifyAndDeduplicateFindings(
+      [
+        makeBlocker({
+          path: 'src/headers.ts',
+          line: 2,
+          quote: 'const cleaned = rawHeader.trim();',
+          category: 'correctness',
+          summary: 'Header parser ignores quoted semicolon delimiter during split step',
+        }),
+        makeBlocker({
+          path: 'src/headers.ts',
+          line: 7,
+          quote: 'return buildHeaderMap(normalized, opts);',
+          category: 'correctness',
+          summary: 'Malformed map returned because semicolon delimiter broke entries',
+        }),
+      ],
+      { readFile: makeReader({ 'src/headers.ts': src }), diffText: singleHunkDiff },
+    );
+    expect(dist5Relaxed.acceptedBlockers).toHaveLength(1);
+    expect(dist5Relaxed.mergedDuplicates).toHaveLength(1);
+
+    // (c1) Negative control: two unrelated correctness bugs at dist === 1 in the same hunk must NOT collapse
+    const unrelatedAdjacent = verifyAndDeduplicateFindings(
+      [
+        makeBlocker({
+          path: 'src/headers.ts',
+          line: 10,
+          quote: 'const tax = computeTax(x);',
+          category: 'correctness',
+          summary: 'computeTax applies wrong rate on digital goods',
+        }),
+        makeBlocker({
+          path: 'src/headers.ts',
+          line: 11,
+          quote: 'const label = formatShipping(x);',
+          category: 'correctness',
+          summary: 'formatShipping truncates international postal codes',
+        }),
+      ],
+      { readFile: makeReader({ 'src/headers.ts': src }), diffText: singleHunkDiff },
+    );
+    expect(unrelatedAdjacent.acceptedBlockers).toHaveLength(2);
+    expect(unrelatedAdjacent.mergedDuplicates).toHaveLength(0);
+
+    // (c2) Negative control: two separate hunks at dist === 4 must NOT collapse
+    const separateHunksDiff = [
+      'diff --git a/src/headers.ts b/src/headers.ts',
+      '--- a/src/headers.ts',
+      '+++ b/src/headers.ts',
+      '@@ -2,1 +2,1 @@',
+      '-  const cleaned = rawHeader;',
+      '+  const cleaned = rawHeader.trim();',
+      '@@ -6,1 +6,1 @@',
+      '-  if (!normalized.length) return {};',
+      '+  if (!normalized.length) return defaultHeaders(rawHeader);',
+      '',
+    ].join('\n');
+    const separateHunks = verifyAndDeduplicateFindings(
+      [
+        makeBlocker({
+          path: 'src/headers.ts',
+          line: 2,
+          quote: 'const cleaned = rawHeader.trim();',
+          category: 'correctness',
+          summary: 'Whitespace-only rawHeader skips empty guard before parsing',
+        }),
+        makeBlocker({
+          path: 'src/headers.ts',
+          line: 6,
+          quote: 'if (!normalized.length) return defaultHeaders(rawHeader);',
+          category: 'correctness',
+          summary: 'Empty rawHeader falls through to wrong default map',
+        }),
+      ],
+      { readFile: makeReader({ 'src/headers.ts': src }), diffText: separateHunksDiff },
+    );
+    expect(separateHunks.acceptedBlockers).toHaveLength(2);
+    expect(separateHunks.mergedDuplicates).toHaveLength(0);
+  });
+
+  test('large-diff overflow enforces TOTAL CRITICAL budget of 3 (nonForcedSlots = max(0, 3 - exempt)) and blocks over-broad exemptions', () => {
+    const fileLines = Array.from({ length: 340 }, (_, i) => `export function step${i + 1}(arg: string) { return arg + '${i + 1}'; }`);
+    const src = fileLines.join('\n') + '\n';
+    const diffText = [
+      'diff --git a/src/big-budget.ts b/src/big-budget.ts',
+      '--- /dev/null',
+      '+++ b/src/big-budget.ts',
+      '@@ -0,0 +1,340 @@',
+      ...fileLines.map((l) => '+' + l),
+      '',
+    ].join('\n');
+
+    // (a) 2 genuine P0 exempt + 4 non-forced -> keeps exactly 2 + 1 = 3 CRITICALs (NOT 2 + 3 = 5)
+    const twoExemptFourNonForced = verifyAndDeduplicateFindings(
+      [
+        makeBlocker({
+          path: 'src/big-budget.ts', line: 10, quote: fileLines[9]!, category: 'security',
+          rootCauseKey: 'p0-sqli', summary: 'SQL injection via interpolated parameter in step10',
+        }),
+        makeBlocker({
+          path: 'src/big-budget.ts', line: 40, quote: fileLines[39]!, category: 'secret_leak',
+          rootCauseKey: 'p0-secret', summary: 'step40 leaks API key secret to plaintext stdout log',
+        }),
+        makeBlocker({
+          path: 'src/big-budget.ts', line: 80, quote: fileLines[79]!, category: 'correctness', confidence: 10,
+          rootCauseKey: 'nf-top', summary: 'step80 returns wrong currency total on multi-item cart',
+        }),
+        makeBlocker({
+          path: 'src/big-budget.ts', line: 120, quote: fileLines[119]!, category: 'correctness', confidence: 9,
+          rootCauseKey: 'nf-2', summary: 'step120 drops secondary sort field when page > 1',
+        }),
+        makeBlocker({
+          path: 'src/big-budget.ts', line: 160, quote: fileLines[159]!, category: 'correctness', confidence: 8,
+          rootCauseKey: 'nf-3', summary: 'step160 trims trailing slash in route label',
+        }),
+        makeBlocker({
+          path: 'src/big-budget.ts', line: 200, quote: fileLines[199]!, category: 'edge_case', confidence: 8,
+          rootCauseKey: 'nf-4', summary: 'step200 ignores duplicate query flag',
+        }),
+      ],
+      { readFile: makeReader({ 'src/big-budget.ts': src }), diffText },
+    );
+    expect(twoExemptFourNonForced.dropped).toHaveLength(0);
+    expect(twoExemptFourNonForced.acceptedBlockers).toHaveLength(3);
+    expect(twoExemptFourNonForced.acceptedBlockers.map((f) => f.rootCauseKey)).toEqual([
+      'p0-sqli',
+      'p0-secret',
+      'nf-top',
+    ]);
+    expect(twoExemptFourNonForced.nonBlocking).toHaveLength(3);
+    expect(twoExemptFourNonForced.nonBlocking.every((f) => f.severity === 'MEDIUM' && f.blocking === false && f.downgradeReasons?.includes('large_diff_overflow_to_medium'))).toBe(true);
+
+    // (b) Routine CLI/config/arg-validation items tagged trust_boundary_violation, minor response field drops
+    // tagged data_loss/data_corruption, and loose 'crashes when...' / 'unhandled KeyError' findings do NOT self-exempt past cap
+    const overTaggedRes = verifyAndDeduplicateFindings(
+      [
+        makeBlocker({
+          path: 'src/big-budget.ts', line: 10, quote: fileLines[9]!, category: 'trust_boundary_violation', confidence: 8,
+          rootCauseKey: 'tbv-cli-1', summary: 'CLI accepts unrecognized --mode config flag and falls back to default',
+        }),
+        makeBlocker({
+          path: 'src/big-budget.ts', line: 40, quote: fileLines[39]!, category: 'trust_boundary_violation', confidence: 8,
+          rootCauseKey: 'tbv-cli-2', summary: 'Trust boundary violation: arg parser skips validation on custom display label',
+        }),
+        makeBlocker({
+          path: 'src/big-budget.ts', line: 80, quote: fileLines[79]!, category: 'trust_boundary_violation', confidence: 8,
+          rootCauseKey: 'tbv-cli-3', summary: 'Config fallback uses default timeout when env flag is empty',
+        }),
+        makeBlocker({
+          path: 'src/big-budget.ts', line: 120, quote: fileLines[119]!, category: 'data_corruption', confidence: 8,
+          rootCauseKey: 'dc-mem', summary: 'In-memory cache state corruption when toggle flips during hot reload',
+        }),
+        makeBlocker({
+          path: 'src/big-budget.ts', line: 160, quote: fileLines[159]!, category: 'data_loss', confidence: 8,
+          rootCauseKey: 'dl-resp', summary: 'Response payload omits optional metadata tag when alias is set',
+        }),
+        makeBlocker({
+          path: 'src/big-budget.ts', line: 200, quote: fileLines[199]!, category: 'correctness', confidence: 8,
+          rootCauseKey: 'loose-crash', summary: 'Endpoint raises unhandled KeyError when optional query param is empty',
+        }),
+        makeBlocker({
+          path: 'src/big-budget.ts', line: 240, quote: fileLines[239]!, category: 'correctness', confidence: 10,
+          rootCauseKey: 'real-core-bug', summary: 'step240 returns wrong invoice calculation on standard checkout',
+        }),
+      ],
+      { readFile: makeReader({ 'src/big-budget.ts': src }), diffText },
+    );
+    expect(overTaggedRes.dropped).toHaveLength(0);
+    expect(overTaggedRes.acceptedBlockers).toHaveLength(3);
+    expect(overTaggedRes.nonBlocking).toHaveLength(4);
+    // Higher-confidence correctness bug is NOT crowded out by unproven trust_boundary_violation tags
+    expect(overTaggedRes.acceptedBlockers.some((f) => f.rootCauseKey === 'real-core-bug')).toBe(true);
+    expect(overTaggedRes.nonBlocking.every((f) => f.severity === 'MEDIUM' && f.downgradeReasons?.includes('large_diff_overflow_to_medium'))).toBe(true);
+
+    // (c) Genuine P0 security/auth-bypass/secret-leak/destructive-data-loss/OOM/deadlock findings NEVER overflow even when >3
+    const fourGenuineP0 = verifyAndDeduplicateFindings(
+      [
+        makeBlocker({
+          path: 'src/big-budget.ts', line: 10, quote: fileLines[9]!, category: 'trust_boundary_violation',
+          rootCauseKey: 'real-auth-bypass', summary: 'Cached response bypasses tenant authorization check allowing cross-tenant read',
+        }),
+        makeBlocker({
+          path: 'src/big-budget.ts', line: 50, quote: fileLines[49]!, category: 'privacy',
+          rootCauseKey: 'real-secret-leak', summary: 'Logger prints user password and auth token to stdout',
+        }),
+        makeBlocker({
+          path: 'src/big-budget.ts', line: 90, quote: fileLines[89]!, category: 'data_loss',
+          rootCauseKey: 'real-data-loss', summary: 'Retry path silently overwrites existing user files on disk without lock',
+        }),
+        makeBlocker({
+          path: 'src/big-budget.ts', line: 130, quote: fileLines[129]!, category: 'concurrency',
+          rootCauseKey: 'real-deadlock', summary: 'Nested mutex acquisition triggers deadlock across worker pool',
+        }),
+        makeBlocker({
+          path: 'src/big-budget.ts', line: 170, quote: fileLines[169]!, category: 'correctness',
+          rootCauseKey: 'overflowed-nf', summary: 'step170 formats date with wrong timezone suffix',
+        }),
+      ],
+      { readFile: makeReader({ 'src/big-budget.ts': src }), diffText },
+    );
+    expect(fourGenuineP0.acceptedBlockers).toHaveLength(4);
+    expect(fourGenuineP0.acceptedBlockers.map((f) => f.rootCauseKey)).toEqual([
+      'real-auth-bypass',
+      'real-data-loss',
+      'real-secret-leak',
+      'real-deadlock',
+    ]);
+
+    // Boundary check: 1 genuine P0 exempt + 4 non-forced -> keeps 1 + 2 = 3 CRITICALs, overflows 2 to MEDIUM
+    const oneExemptFourNonForced = verifyAndDeduplicateFindings(
+      [
+        makeBlocker({
+          path: 'src/big-budget.ts', line: 10, quote: fileLines[9]!, category: 'security',
+          rootCauseKey: 'p0-rce', summary: 'Remote code execution via unescaped shell command in step10',
+        }),
+        makeBlocker({
+          path: 'src/big-budget.ts', line: 50, quote: fileLines[49]!, category: 'correctness', confidence: 10,
+          rootCauseKey: 'nf-a', summary: 'step50 returns wrong tax rate for regional invoice',
+        }),
+        makeBlocker({
+          path: 'src/big-budget.ts', line: 90, quote: fileLines[89]!, category: 'correctness', confidence: 9,
+          rootCauseKey: 'nf-b', summary: 'step90 drops trailing page token in cursor response',
+        }),
+        makeBlocker({
+          path: 'src/big-budget.ts', line: 130, quote: fileLines[129]!, category: 'correctness', confidence: 8,
+          rootCauseKey: 'nf-c', summary: 'step130 reverses sort order for mixed case keys',
+        }),
+        makeBlocker({
+          path: 'src/big-budget.ts', line: 170, quote: fileLines[169]!, category: 'edge_case', confidence: 8,
+          rootCauseKey: 'nf-d', summary: 'step170 omits optional footer on empty report',
+        }),
+      ],
+      { readFile: makeReader({ 'src/big-budget.ts': src }), diffText },
+    );
+    expect(oneExemptFourNonForced.acceptedBlockers.map((f) => f.rootCauseKey)).toEqual(['p0-rce', 'nf-a', 'nf-b']);
+    expect(oneExemptFourNonForced.nonBlocking).toHaveLength(2);
+    expect(oneExemptFourNonForced.nonBlocking.every((f) => f.severity === 'MEDIUM' && f.downgradeReasons?.includes('large_diff_overflow_to_medium'))).toBe(true);
+    expect(fourGenuineP0.nonBlocking).toHaveLength(1);
+    expect(fourGenuineP0.nonBlocking[0]!.rootCauseKey).toBe('overflowed-nf');
+    expect(fourGenuineP0.nonBlocking[0]!.severity).toBe('MEDIUM');
+  });
+
+  test('review/checklist.md and blocker-gate.md keep runtime output corruption and wrong results on normal inputs in CRITICAL', () => {
+    const checklist = fs.readFileSync(path.join(ROOT, 'review', 'checklist.md'), 'utf8');
+    const blockerGate = fs.readFileSync(path.join(ROOT, 'review', 'references', 'blocker-gate.md'), 'utf8');
+    expect(checklist).toContain('concrete runtime output corruption');
+    expect(checklist).toContain('wrong returned results');
+    expect(checklist).toContain('never downgrade them to `MEDIUM`');
+    expect(checklist).toContain('rare edge cases, defensive hardening, secondary maintainability');
+    expect(blockerGate).toContain('concrete runtime output corruption');
+    expect(blockerGate).toContain('wrong returned results');
+    expect(blockerGate).toContain('total budget of 3');
   });
 });

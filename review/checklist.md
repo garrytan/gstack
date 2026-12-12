@@ -15,8 +15,8 @@ On application and mixed diffs, run every category below exactly as written; not
 
 **Two-pass review:**
 Classify every finding symmetrically across Pass 1 and Pass 2 using the 3-tier severity contract (`CRITICAL` / `MEDIUM` / `INFORMATIONAL`, matching `review/references/blocker-gate.md` and `docs/review-policy.md`):
-- **Pass 1 (CRITICAL):** Run SQL & Data Safety, Race Conditions, LLM Output Trust Boundary, Shell Injection, Enum Completeness, and Gate Integrity first. Highest-risk categories; assign `CRITICAL` (`blocking: yes`) when a verified defect crosses the blocking floor (fails a test, breaks production, loses data or secrets, violates a security or trust boundary, skips a safety or upgrade gate, breaks a documented API/CLI contract, or publishes wrong numbers), and assign `MEDIUM` (`blocking: no`) for real non-blocking edge cases or hardening gaps. Never downgrade a verified blocker.
-- **Pass 2 (MEDIUM / INFORMATIONAL):** Run remaining categories below. Default real non-blocking defects, edge-case bugs, and hardening gaps to `MEDIUM` (`blocking: no`), and style, naming, docs/comments, test gaps when production code works, or unverified notes to `INFORMATIONAL` (`blocking: no`). Promote a Pass 2 finding to `CRITICAL` only when it crosses the blocking floor with verified on-disk proof.
+- **Pass 1 (CRITICAL):** Run SQL & Data Safety, Race Conditions, LLM Output Trust Boundary, Shell Injection, Enum Completeness, and Gate Integrity first. Highest-risk categories; assign `CRITICAL` (`blocking: yes`) when a verified defect crosses the blocking floor (fails a test, breaks production or core behavior on normal/common inputs — including concrete runtime output corruption or wrong returned results — loses data or secrets, violates a security or trust boundary, skips a safety or upgrade gate, breaks a documented API/CLI contract, or publishes wrong numbers), and assign `MEDIUM` (`blocking: no`) for rare edge cases, defensive hardening, secondary maintainability, or below-floor bugs. Never downgrade a verified blocker.
+- **Pass 2 (MEDIUM / INFORMATIONAL):** Run remaining categories below. Default rare edge cases, defensive hardening, secondary maintainability, and below-floor bugs to `MEDIUM` (`blocking: no`), and style, naming, docs/comments, test gaps when production code works, or unverified notes to `INFORMATIONAL` (`blocking: no`). Classify concrete runtime output corruption, wrong returned results, or broken core behavior on normal/common inputs as `CRITICAL` (never downgrade them to `MEDIUM`) when verified on disk.
 - **Specialist categories (handled by parallel subagents, NOT this checklist):** Test Gaps, Dead Code, Magic Numbers, Conditional Side Effects, Performance & Bundle Impact, Crypto & Entropy, Simplification (unrequested structure). See `review/specialists/` for these.
 
 Completeness Gaps and Simplification are orthogonal, not contradictory: Completeness pushes coverage UP (tests, edge cases, error paths), Simplification pushes unrequested structure DOWN (one-implementation abstractions, hand-rolled stdlib, dead flexibility). The same diff can legitimately receive both.
@@ -40,8 +40,8 @@ Pre-Landing Review: N issues (X critical, Y medium, Z informational)
 If no issues found: `Pre-Landing Review: No issues found.`
 
 **Structured gate fields (`gstack-review-precision gate`):** When emitting JSONL candidates, always populate:
-- `severity`: `"CRITICAL"` (verified blocking-floor defect only), `"MEDIUM"` (real non-blocking defect, narrow edge case, or hardening gap), or `"INFORMATIONAL"` (nit, style, docs, test gap when production code works, or unverified note). Set `"blocking": false` on non-blocking candidates.
-- `category`: a concrete snake_case class — e.g. `security`, `data_loss`, `trust_boundary_violation`, `uncapped_spend`, `broken_cli_contract`, `correctness`, `concurrency`, `edge_case`, `hardening`, `test_gap`, or `style` (do not omit `category`).
+- `severity`: `"CRITICAL"` (verified blocking-floor defect — including runtime output corruption, wrong returned results, or broken core behavior on normal/common inputs), `"MEDIUM"` (rare edge case, defensive hardening, secondary maintainability, or below-floor bug), or `"INFORMATIONAL"` (nit, style, docs, test gap when production code works, or unverified note). Set `"blocking": false` on non-blocking candidates.
+- `category`: a concrete snake_case class — e.g. `security`, `data_loss`, `trust_boundary_violation` (skipped auth/tenancy/sandbox/signature/redaction only, not routine CLI/config/arg validation), `uncapped_spend`, `broken_cli_contract`, `correctness`, `concurrency`, `edge_case`, `hardening`, `test_gap`, or `style` (do not omit `category`).
 - `confidence` (1–10, calibrated — avoid flat 10s): reserve **10** for directly proven runtime crashes, security/trust-boundary violations, data loss, or failing tests; **8–9** for verified code-traced production bugs with checked callers; **7** for verified edge cases near the blocking floor; **5–6** for narrow `MEDIUM` hardening items; **<=4** drop.
 
 **Before reporting `No issues found.` / `status: clean` on a non-trivial diff**, explicitly verify four high-signal regression classes against the actual diff and surrounding callers:
@@ -210,8 +210,8 @@ PASS 1 — CRITICAL (blocking floor):  PASS 2 — MEDIUM / INFORMATIONAL:  SPECI
                                      └─ Repo Conventions & Platform Fit
 
 Severity is decided symmetrically by impact, not pass label alone:
-- CRITICAL (blocking): crosses the blocking floor with verified path:line, quote, trigger, and trace.
-- MEDIUM (non-blocking defect / SHOULD): real defect, narrow edge case, or hardening gap below the floor.
+- CRITICAL (blocking): crosses the blocking floor (including runtime output corruption, wrong results, or broken core behavior on normal/common inputs) with verified path:line, quote, trigger, and trace.
+- MEDIUM (non-blocking defect / SHOULD): rare edge case, defensive hardening, secondary maintainability, or below-floor bug.
 - INFORMATIONAL (non-blocking nit): style, naming, docs/comments, test gap when prod works, or unverified note.
 
 All findings are actioned via Fix-First Review. Severity determines

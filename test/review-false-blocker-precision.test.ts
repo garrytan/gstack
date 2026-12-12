@@ -744,7 +744,31 @@ describe('pre-report source verification and root-cause deduplication', () => {
       callerGuardChecked: true,
     };
 
+    // Conflicting explicit rootCauseKey keeps distinct-line findings separate even with high text overlap
     const conflictingKeys = verifyAndDeduplicateFindings(
+      [
+        {
+          ...base,
+          line: 5,
+          rootCauseKey: 'wrong-destination',
+          quote: 'authLookup(payload);',
+          summary: 'Wrong transfer recipient parameter passed to handler.',
+        },
+        {
+          ...base,
+          line: 6,
+          rootCauseKey: 'wrong-amount',
+          quote: 'dbWrite(payload);',
+          summary: 'Wrong transfer recipient parameter persisted by handler.',
+        },
+      ],
+      { readFile: () => src },
+    );
+    expect(conflictingKeys.acceptedBlockers).toHaveLength(2);
+    expect(conflictingKeys.mergedDuplicates).toHaveLength(0);
+
+    // Exact same-line (dist === 0) identical-quote findings with no hazard conflict collapse even with differing model-invented rootCauseKey strings
+    const sameLineDifferingKeys = verifyAndDeduplicateFindings(
       [
         {
           ...base,
@@ -763,8 +787,8 @@ describe('pre-report source verification and root-cause deduplication', () => {
       ],
       { readFile: () => src },
     );
-    expect(conflictingKeys.acceptedBlockers).toHaveLength(2);
-    expect(conflictingKeys.mergedDuplicates).toHaveLength(0);
+    expect(sameLineDifferingKeys.acceptedBlockers).toHaveLength(1);
+    expect(sameLineDifferingKeys.mergedDuplicates).toHaveLength(1);
 
     const weakOverlap = verifyAndDeduplicateFindings(
       [
