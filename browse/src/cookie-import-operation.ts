@@ -109,16 +109,17 @@ function appBoundMessage(browser: string, result: { count: number; failureReason
 }
 
 function noTargetPageError(domain?: string): CookieImportError {
-  let host = '<domain>';
   if (domain) {
     try {
-      host = normalizeCookieDomain(domain);
-    } catch {
-      host = '<domain>';
-    }
+      const host = normalizeCookieDomain(domain);
+      return new CookieImportError(
+        `No HTTP(S) page is open. Open the target site first (goto https://${host}), then retry.`,
+        'no_target_page',
+      );
+    } catch {}
   }
   return new CookieImportError(
-    `No HTTP(S) page is open. Open the target site first (goto https://${host}), then retry.`,
+    'No HTTP(S) page is open. Open the target site first, then retry.',
     'no_target_page',
   );
 }

@@ -211,15 +211,16 @@ describe('registered import callers', () => {
     expect(validateCookieTarget({ page, url: currentUrl }).href).toBe('https://example.test/protected');
 
     currentUrl = 'about:blank';
-    expect(() => validateCookieTarget({ page, url: 'about:blank' })).toThrow('No HTTP(S) page is open. Open the target site first (goto https://<domain>), then retry.');
+    expect(() => validateCookieTarget({ page, url: 'about:blank' })).toThrow('No HTTP(S) page is open. Open the target site first, then retry.');
     const blankErr = (() => { try { validateCookieTarget({ page, url: 'about:blank' }); } catch (e) { return e; } })() as any;
     expect(blankErr.code).toBe('no_target_page');
+    expect(blankErr.message).not.toContain('<domain>');
     const domainErr = (() => { try { validateCookieTarget({ page, url: 'about:blank' }, 'example.test'); } catch (e) { return e; } })() as any;
     expect(domainErr).toMatchObject({ code: 'no_target_page' });
     expect(domainErr.message).toContain('goto https://example.test');
     const invalidDomainErr = (() => { try { validateCookieTarget({ page, url: 'about:blank' }, 'bad/domain'); } catch (e) { return e; } })() as any;
     expect(invalidDomainErr).toMatchObject({ code: 'no_target_page' });
-    expect(invalidDomainErr.message).toContain('goto https://<domain>');
+    expect(invalidDomainErr.message).toBe('No HTTP(S) page is open. Open the target site first, then retry.');
 
     // Closed tabs keep target_changed even if the captured URL was about:blank
     const closedBlank = { ...page, isClosed: () => true };
@@ -247,11 +248,11 @@ describe('registered import callers', () => {
 
   test('picker, storage reset, and auth verification keep target_changed on navigation and report no_target_page on blank tabs', async () => {
     installProfile();
-    // CLI --all --verify-auth on about:blank reports no_target_page
+    // CLI --all --verify-auth on about:blank reports no_target_page without a placeholder domain
     currentUrl = 'about:blank';
     const allVerifyErr: any = await handleWriteCommand('cookie-import-browser', ['chromium', '--profile', 'Default', '--all', '--verify-auth'], session, bm).catch(e => e);
     expect(allVerifyErr).toMatchObject({ code: 'no_target_page' });
-    expect(allVerifyErr.message).toContain('goto https://<domain>');
+    expect(allVerifyErr.message).toBe('No HTTP(S) page is open. Open the target site first, then retry.');
 
     // Picker captured on HTTP(S), then tab navigates to about:blank before import with clearStorage -> target_changed
     currentUrl = 'https://example.test/protected';
