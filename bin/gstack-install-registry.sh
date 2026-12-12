@@ -241,6 +241,45 @@ _gstack_vendored_source() {
   return 1
 }
 
+# gstack_install_setup_command SOURCE HOST [SCOPE] [DESTINATION] [CALLER_CODEX_HOME]
+# Format the shell command that refreshes or applies settings to one registered
+# install. Quotes source and custom profile paths cleanly, sets CODEX_HOME and
+# --global for registered global Codex installs targeting a custom profile (or
+# when the caller's CODEX_HOME differs from ~/.codex), keeps --global for a
+# global Codex install served from a project-vendored checkout, and preserves
+# project scope otherwise.
+gstack_install_setup_command() {
+  local src="$1" host="$2" scope="${3:-}" dest="${4:-}"
+  local caller_codex_home="${5-${GSTACK_SETUP_CALLER_CODEX_HOME-${CODEX_HOME:-}}}"
+  local clean_dest="" codex_home="" clean_default="${HOME:-}/.codex" clean_caller="$caller_codex_home"
+  while [ "$clean_default" != "/" ] && [ "${clean_default%/}" != "$clean_default" ]; do
+    clean_default="${clean_default%/}"
+  done
+  while [ "$clean_caller" != "/" ] && [ "${clean_caller%/}" != "$clean_caller" ]; do
+    clean_caller="${clean_caller%/}"
+  done
+  if [ -n "$dest" ] && [ "$dest" != "-" ]; then
+    clean_dest="$dest"
+    while [ "$clean_dest" != "/" ] && [ "${clean_dest%/}" != "$clean_dest" ]; do
+      clean_dest="${clean_dest%/}"
+    done
+  fi
+  if [ "$host" = codex ] && [ "$scope" = global ]; then
+    if [ -n "$clean_dest" ] && [ "$(basename -- "$clean_dest")" = "skills" ]; then
+      codex_home="$(dirname -- "$clean_dest")"
+      if [ "$codex_home" != "$clean_default" ] || { [ -n "$clean_caller" ] && [ "$clean_caller" != "$clean_default" ]; }; then
+        printf 'cd %q && CODEX_HOME=%q ./setup --host %s --global' "$src" "$codex_home" "$host"
+        return 0
+      fi
+    fi
+    if _gstack_vendored_source "$src"; then
+      printf 'cd %q && ./setup --host %s --global' "$src" "$host"
+      return 0
+    fi
+  fi
+  printf 'cd %q && ./setup --host %s' "$src" "$host"
+}
+
 # gstack_install_known_roots — "host<TAB>scope<TAB>destination<TAB>install_root"
 # for every location setup can install into, global and (inside a git repo)
 # project-local. Used to discover installs made before the registry existed.
@@ -287,7 +326,7 @@ _gstack_status_rows() {
     elif [ "$cur" = "$ver" ]; then
       result=current
     else
-      result=stale; note="refresh: cd $src && ./setup --host $host"
+      result=stale; note="refresh: $(gstack_install_setup_command "$src" "$host" "$scope" "$dest")"
     fi
     if [ "$result" != missing ] && move="$(gstack_install_move_hint "$src" "$host" "$root")"; then
       note="the gstack checkout lives in this host's runtime root ($root), so ./setup --host $host would replace it; move it first: $move (docs/troubleshooting.md#setup-runtime-root-contains-checkout)"

@@ -577,3 +577,308 @@ gstack_install_registry_rows | wc -l`;
     expect(r.stderr).toContain('contains a tab or newline');
   });
 });
+
+describe.skipIf(process.platform === 'win32')('multi-profile Codex uninstall safety and gstack-config apply hints', () => {
+  const countBrokenSymlinks = (dir: string): number => {
+    let broken = 0;
+    const walk = (cur: string) => {
+      for (const entry of readdirSync(cur)) {
+        const full = join(cur, entry);
+        const st = lstatSync(full);
+        if (st.isSymbolicLink()) {
+          if (!existsSync(full)) broken += 1;
+        } else if (st.isDirectory()) {
+          walk(full);
+        }
+      }
+    };
+    if (existsSync(dir)) walk(dir);
+    return broken;
+  };
+
+  const makeCleanPushedGitCheckout = (src: string, f: { dir: string; env: Record<string, string> }) => {
+    const origin = join(f.dir, 'origin.git');
+    const gitEnv = {
+      ...f.env,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+      GIT_CONFIG_NOSYSTEM: '1',
+    };
+    expect(spawnSync('git', ['init', '-q', '--bare', origin], { env: gitEnv, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+    expect(spawnSync('git', ['init', '-q', '-b', 'main', src], { env: gitEnv, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+    expect(spawnSync('git', ['-C', src, 'add', '.'], { env: gitEnv, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+    expect(spawnSync('git', ['-C', src, 'commit', '-q', '-m', 'seed'], { env: gitEnv, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+    expect(spawnSync('git', ['-C', src, 'remote', 'add', 'origin', origin], { env: gitEnv, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+    expect(spawnSync('git', ['-C', src, 'push', '-q', '-u', 'origin', 'main'], { env: gitEnv, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+  };
+
+  test('shared checkout under ~/.claude/skills/gstack refuses uninstall when a custom Codex profile survives, and reconciles installs.tsv once uninstalled with CODEX_HOME', () => {
+    const f = makeFixture();
+    const state = join(f.dir, 'state');
+    const customCodex = join(f.dir, 'custom-codex');
+    const src = makeSource(f, join(f.home, '.claude/skills/gstack'));
+    makeCleanPushedGitCheckout(src, f);
+
+    const stateEnv = { GSTACK_STATE_ROOT: state };
+    expect(runSetup(f, join(src, 'setup'), ['--host', 'claude'], { env: stateEnv }).status).toBe(0);
+    expect(runSetup(f, join(src, 'setup'), ['--host', 'codex'], { env: { ...stateEnv, CODEX_HOME: customCodex } }).status).toBe(0);
+
+    const baseEnv: Record<string, string> = { ...f.env, ...stateEnv };
+    delete baseEnv.CODEX_HOME;
+
+    // Interactive uninstall with CODEX_HOME unset must refuse before deleting the shared checkout.
+    const refused = spawnSync('bash', [join(src, 'bin/gstack-uninstall'), '--keep-state'], {
+      cwd: f.home,
+      env: baseEnv,
+      input: 'y\n',
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(refused.status, refused.stderr).toBe(2);
+    expect(refused.stderr).toContain(`refusing to delete ${src}`);
+    expect(refused.stderr).toContain(join(customCodex, 'skills'));
+    expect(refused.stderr).toContain(`CODEX_HOME=${customCodex}`);
+
+    // Custom Codex profile remains intact and executable with 0 broken symlinks.
+    expect(existsSync(join(src, 'SKILL.md'))).toBe(true);
+    expect(countBrokenSymlinks(join(customCodex, 'skills'))).toBe(0);
+    const pathsProbe = spawnSync('bash', [join(customCodex, 'skills/gstack/bin/gstack-paths'), '--get', 'GSTACK_STATE_ROOT'], {
+      cwd: f.home,
+      env: baseEnv,
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(pathsProbe.status, pathsProbe.stderr).toBe(0);
+    expect(pathsProbe.stdout.trim()).toBe(state);
+    expect(registryRows(f, state).map(row => [row[0], row[3]]).sort()).toEqual([
+      ['claude', join(f.home, '.claude/skills')],
+      ['codex', join(customCodex, 'skills')],
+    ]);
+
+    // Running uninstall with the custom profile active removes both and reconciles installs.tsv cleanly.
+    const ok = spawnSync('bash', [join(src, 'bin/gstack-uninstall'), '--keep-state'], {
+      cwd: f.home,
+      env: { ...baseEnv, CODEX_HOME: customCodex },
+      input: 'y\n',
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(existsSync(src)).toBe(false);
+    expect(existsSync(join(customCodex, 'skills/gstack'))).toBe(false);
+    expect(registryRows(f, state)).toEqual([]);
+  }, 120_000);
+
+  test('shared checkout under ~/.claude/skills/gstack with both default and custom Codex profiles refuses under either active profile', () => {
+    const f = makeFixture();
+    const state = join(f.dir, 'state');
+    const customCodex = join(f.dir, 'custom-codex');
+    const src = makeSource(f, join(f.home, '.claude/skills/gstack'));
+    makeCleanPushedGitCheckout(src, f);
+
+    const stateEnv = { GSTACK_STATE_ROOT: state };
+    expect(runSetup(f, join(src, 'setup'), ['--host', 'claude'], { env: stateEnv }).status).toBe(0);
+    expect(runSetup(f, join(src, 'setup'), ['--host', 'codex'], { env: stateEnv }).status).toBe(0);
+    expect(runSetup(f, join(src, 'setup'), ['--host', 'codex'], { env: { ...stateEnv, CODEX_HOME: customCodex } }).status).toBe(0);
+
+    const baseEnv: Record<string, string> = { ...f.env, ...stateEnv };
+    delete baseEnv.CODEX_HOME;
+
+    const withDefault = spawnSync('bash', [join(src, 'bin/gstack-uninstall'), '--keep-state'], {
+      cwd: f.home, env: baseEnv, input: 'y\n', encoding: 'utf8', timeout: 30_000,
+    });
+    expect(withDefault.status, withDefault.stderr).toBe(2);
+    expect(withDefault.stderr).toContain(join(customCodex, 'skills'));
+    expect(withDefault.stderr).toContain('move the shared checkout out first');
+    expect(withDefault.stderr).not.toContain('to uninstall that Codex profile too');
+
+    const withCustom = spawnSync('bash', [join(src, 'bin/gstack-uninstall'), '--keep-state'], {
+      cwd: f.home, env: { ...baseEnv, CODEX_HOME: customCodex }, input: 'y\n', encoding: 'utf8', timeout: 30_000,
+    });
+    expect(withCustom.status, withCustom.stderr).toBe(2);
+    expect(withCustom.stderr).toContain(join(f.home, '.codex/skills'));
+    expect(withCustom.stderr).toContain('move the shared checkout out first');
+    expect(withCustom.stderr).not.toContain('to uninstall that Codex profile too');
+
+    for (const root of [join(f.home, '.codex/skills/gstack'), join(customCodex, 'skills/gstack')]) {
+      expect(countBrokenSymlinks(join(root, '..'))).toBe(0);
+      const probe = spawnSync('bash', [join(root, 'bin/gstack-paths'), '--get', 'GSTACK_STATE_ROOT'], {
+        cwd: f.home, env: baseEnv, encoding: 'utf8', timeout: 30_000,
+      });
+      expect(probe.status, probe.stderr).toBe(0);
+      expect(probe.stdout.trim()).toBe(state);
+    }
+    expect(registryRows(f, state).length).toBe(3);
+  }, 150_000);
+
+  test('gstack-config set skill_includes prints a profile-scoped command that updates only the named custom CODEX_HOME under unset or different ambient CODEX_HOME', () => {
+    const f = makeFixture();
+    const state = join(f.dir, 'state');
+    const customCodex = join(f.dir, 'codex $work');
+    const otherCodex = join(f.dir, 'other-codex');
+    const src = makeSource(f, join(f.home, 'my gstack/gstack'));
+    const stateEnv = { GSTACK_STATE_ROOT: state };
+
+    expect(runSetup(f, join(src, 'setup'), ['--host', 'claude'], { env: stateEnv }).status).toBe(0);
+    expect(
+      runSetup(f, join(src, 'setup'), ['--host', 'codex', '--global', '--pack', 'core', '--include', ''], {
+        env: { ...stateEnv, CODEX_HOME: customCodex },
+      }).status,
+    ).toBe(0);
+    expect(existsSync(join(f.home, '.codex/skills'))).toBe(false);
+    expect(existsSync(join(customCodex, 'skills/gstack-retro/SKILL.md'))).toBe(false);
+
+    const unsetEnv: Record<string, string> = { ...f.env, ...stateEnv };
+    delete unsetEnv.CODEX_HOME;
+
+    const cfg = spawnSync('bash', [join(src, 'bin/gstack-config'), 'set', 'skill_includes', 'retro'], {
+      cwd: f.home,
+      env: unsetEnv,
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(cfg.status, cfg.stderr).toBe(0);
+    const dest = join(customCodex, 'skills');
+    const prefix = `  apply to codex (${dest}): `;
+    const applyLine = cfg.stdout.split('\n').find(line => line.startsWith(prefix));
+    expect(applyLine, cfg.stdout).toBeDefined();
+    const printedCmd = applyLine!.slice(prefix.length);
+    expect(printedCmd).toContain('CODEX_HOME=');
+    expect(printedCmd).toContain('./setup --host codex --global');
+    expect(printedCmd).toContain('my\\ gstack');
+    expect(printedCmd).toContain('codex\\ \\$work');
+
+    // Execute the exact printed command with ambient CODEX_HOME unset.
+    const runUnset = spawnSync('bash', ['-c', printedCmd], {
+      cwd: f.home,
+      env: unsetEnv,
+      input: '',
+      encoding: 'utf8',
+      timeout: 60_000,
+    });
+    expect(runUnset.status, runUnset.stdout + runUnset.stderr).toBe(0);
+    expect(existsSync(join(customCodex, 'skills/gstack-retro/SKILL.md'))).toBe(true);
+    expect(existsSync(join(f.home, '.codex/skills'))).toBe(false);
+    expect(registryRows(f, state).map(row => [row[0], row[3]]).sort()).toEqual([
+      ['claude', join(f.home, '.claude/skills')],
+      ['codex', dest],
+    ]);
+
+    // Reset custom profile back to Core and execute the exact printed command with ambient CODEX_HOME pointing elsewhere.
+    expect(
+      runSetup(f, join(src, 'setup'), ['--host', 'codex', '--global', '--pack', 'core', '--include', ''], {
+        env: { ...stateEnv, CODEX_HOME: customCodex },
+      }).status,
+    ).toBe(0);
+    expect(existsSync(join(customCodex, 'skills/gstack-retro/SKILL.md'))).toBe(false);
+
+    const cfgElsewhere = spawnSync('bash', [join(src, 'bin/gstack-config'), 'set', 'skill_includes', 'retro'], {
+      cwd: f.home,
+      env: { ...unsetEnv, CODEX_HOME: otherCodex },
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(cfgElsewhere.status, cfgElsewhere.stderr).toBe(0);
+    const applyLineElsewhere = cfgElsewhere.stdout.split('\n').find(line => line.startsWith(prefix));
+    expect(applyLineElsewhere, cfgElsewhere.stdout).toBeDefined();
+    const printedCmdElsewhere = applyLineElsewhere!.slice(prefix.length);
+
+    const runElsewhere = spawnSync('bash', ['-c', printedCmdElsewhere], {
+      cwd: f.home,
+      env: { ...unsetEnv, CODEX_HOME: otherCodex },
+      input: '',
+      encoding: 'utf8',
+      timeout: 60_000,
+    });
+    expect(runElsewhere.status, runElsewhere.stdout + runElsewhere.stderr).toBe(0);
+    expect(existsSync(join(customCodex, 'skills/gstack-retro/SKILL.md'))).toBe(true);
+    expect(existsSync(join(f.home, '.codex/skills'))).toBe(false);
+    expect(existsSync(join(otherCodex, 'skills'))).toBe(false);
+    expect(registryRows(f, state).map(row => [row[0], row[3]]).sort()).toEqual([
+      ['claude', join(f.home, '.claude/skills')],
+      ['codex', dest],
+    ]);
+  }, 180_000);
+
+  test('gstack-config preserves project-local Codex scope and pins default ~/.codex when ambient CODEX_HOME points elsewhere', () => {
+    const f = makeFixture();
+    const state = join(f.dir, 'state');
+    const otherCodex = join(f.dir, 'other-codex');
+    const stateEnv = { GSTACK_STATE_ROOT: state };
+
+    // 1. Register a global default ~/.codex install from a global checkout.
+    const globalSrc = makeSource(f, join(f.home, '.claude/skills/gstack'));
+    expect(
+      runSetup(f, join(globalSrc, 'setup'), ['--host', 'codex', '--pack', 'core', '--include', ''], {
+        env: stateEnv,
+      }).status,
+    ).toBe(0);
+
+    // 2. Register a project-local Codex install in a separate project checkout.
+    const project = join(f.dir, 'my proj');
+    mkdirSync(project, { recursive: true });
+    expect(spawnSync('git', ['init', '-q', project], { env: f.env, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+    const projSrc = makeSource(f, join(project, '.claude/skills/gstack'));
+    expect(
+      runSetup(f, join(projSrc, 'setup'), ['--host', 'codex', '--pack', 'core', '--include', ''], {
+        cwd: project,
+        env: stateEnv,
+      }).status,
+    ).toBe(0);
+    const projDest = join(project, '.agents/skills');
+    const defaultDest = join(f.home, '.codex/skills');
+    expect(existsSync(join(projDest, 'gstack-retro/SKILL.md'))).toBe(false);
+    expect(existsSync(join(defaultDest, 'gstack-retro/SKILL.md'))).toBe(false);
+
+    const cfg = spawnSync('bash', [join(globalSrc, 'bin/gstack-config'), 'set', 'skill_includes', 'retro'], {
+      cwd: f.home,
+      env: { ...f.env, ...stateEnv, CODEX_HOME: otherCodex },
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(cfg.status, cfg.stderr).toBe(0);
+
+    const projPrefix = `  apply to codex (${projDest}): `;
+    const defPrefix = `  apply to codex (${defaultDest}): `;
+    const projLine = cfg.stdout.split('\n').find(line => line.startsWith(projPrefix));
+    const defLine = cfg.stdout.split('\n').find(line => line.startsWith(defPrefix));
+    expect(projLine, cfg.stdout).toBeDefined();
+    expect(defLine, cfg.stdout).toBeDefined();
+
+    const projCmd = projLine!.slice(projPrefix.length);
+    const defCmd = defLine!.slice(defPrefix.length);
+    // Project-local install preserves project scope (no --global, no CODEX_HOME).
+    expect(projCmd).not.toContain('--global');
+    expect(projCmd).not.toContain('CODEX_HOME=');
+    // Default ~/.codex install explicitly pins CODEX_HOME when ambient CODEX_HOME differs.
+    expect(defCmd).toContain(`CODEX_HOME=${join(f.home, '.codex')}`);
+    expect(defCmd).toContain('./setup --host codex --global');
+
+    // Execute the exact project-local command under ambient CODEX_HOME pointing elsewhere.
+    const runProj = spawnSync('bash', ['-c', projCmd], {
+      cwd: f.home,
+      env: { ...f.env, ...stateEnv, CODEX_HOME: otherCodex },
+      input: '',
+      encoding: 'utf8',
+      timeout: 60_000,
+    });
+    expect(runProj.status, runProj.stdout + runProj.stderr).toBe(0);
+    expect(existsSync(join(projDest, 'gstack-retro/SKILL.md'))).toBe(true);
+    expect(existsSync(join(defaultDest, 'gstack-retro/SKILL.md'))).toBe(false);
+    expect(existsSync(join(otherCodex, 'skills'))).toBe(false);
+
+    // Execute the exact default-profile command under ambient CODEX_HOME pointing elsewhere.
+    const runDef = spawnSync('bash', ['-c', defCmd], {
+      cwd: f.home,
+      env: { ...f.env, ...stateEnv, CODEX_HOME: otherCodex },
+      input: '',
+      encoding: 'utf8',
+      timeout: 60_000,
+    });
+    expect(runDef.status, runDef.stdout + runDef.stderr).toBe(0);
+    expect(existsSync(join(defaultDest, 'gstack-retro/SKILL.md'))).toBe(true);
+    expect(existsSync(join(otherCodex, 'skills'))).toBe(false);
+  }, 180_000);
+});

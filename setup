@@ -160,7 +160,7 @@ _status_install_checks() {
   echo "Install checks:"
   while IFS='	' read -r host scope project dest root src rest; do
     case "$host" in ''|'#'*) continue ;; esac
-    fix="Fix: cd $src && ./setup --host $host"
+    fix="Fix: $(gstack_install_setup_command "$src" "$host" "$scope" "$dest")"
     _move="$(gstack_install_move_hint "$src" "$host" "$root")" && fix="Fix: the checkout lives in this host's runtime root, so move it first: $_move"
     router="$root/SKILL.md"
     if [ -L "$router" ]; then router="router is a symlink, which Codex skips. $fix"
@@ -1394,10 +1394,7 @@ claude	"*) ;;
       if [ "$(wc -l < "$_RF_SUMMARY" | tr -d ' ')" = "$_rf_before" ]; then
         _rf_fail_dest="$_rf_dest"
         [ -n "$_rf_fail_dest" ] && [ "$_rf_fail_dest" != "-" ] || _rf_fail_dest="${_rf_root:--}"
-        _rf_retry="$(printf 'cd %q && ./setup --host %s' "$SOURCE_GSTACK_DIR" "$_rf_host")"
-        if [ -n "$_rf_codex_home" ] && { [ "$_rf_codex_home" != "$HOME/.codex" ] || { [ -n "${CODEX_HOME:-}" ] && [ "$CODEX_HOME" != "$HOME/.codex" ]; }; }; then
-          _rf_retry="$(printf 'cd %q && CODEX_HOME=%q ./setup --host %s --global' "$SOURCE_GSTACK_DIR" "$_rf_codex_home" "$_rf_host")"
-        fi
+        _rf_retry="$(gstack_install_setup_command "$SOURCE_GSTACK_DIR" "$_rf_host" "$_rf_scope" "$_rf_dest")"
         printf '%s	%s	%s	%s	-	%s	failed	setup exited non-zero before installing; its previous install was left in place. Retry: %s
 ' \
           "$_rf_host" "$_rf_scope" "$SOURCE_GSTACK_DIR" "$_rf_fail_dest" "$SETUP_VERSION" "$_rf_retry" >> "$_RF_SUMMARY"
@@ -2094,15 +2091,7 @@ _setup_row() {
 "
 }
 _setup_retry_command() {
-  local host="$1" scope="${2:-}" dest="${3:-}" codex_home="" caller_codex_home="${GSTACK_SETUP_CALLER_CODEX_HOME-${CODEX_HOME:-}}"
-  if [ "$host" = codex ] && [ "$scope" = global ] && [ -n "$dest" ] && [ "$dest" != "-" ] && [ "$(basename -- "$dest")" = "skills" ]; then
-    codex_home="$(dirname -- "$dest")"
-    if [ "$codex_home" != "$HOME/.codex" ] || { [ -n "$caller_codex_home" ] && [ "$caller_codex_home" != "$HOME/.codex" ]; }; then
-      printf 'cd %q && CODEX_HOME=%q ./setup --host %s --global' "$SOURCE_GSTACK_DIR" "$codex_home" "$host"
-      return 0
-    fi
-  fi
-  printf 'cd %q && ./setup --host %s' "$SOURCE_GSTACK_DIR" "$host"
+  gstack_install_setup_command "$SOURCE_GSTACK_DIR" "$1" "${2:-}" "${3:-}"
 }
 _setup_arm_begin() { _SETUP_ARM="$1	$2	$3"; _SETUP_ARM_ROOT=""; }
 _setup_arm_publish() {
