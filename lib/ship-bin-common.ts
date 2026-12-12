@@ -19,8 +19,7 @@ import { parseUnifiedDiff, versionAtRef } from './restamp';
 import { branchSides, stampOnlyLine } from './stamp-only';
 import { DEFAULT_POLICY, matchesAny } from './ship-policy';
 import { ghSpawnSync } from './gh-poll';
-import { detectGitHost, originRepoArg, type GitHost } from './git-host';
-import { canonicalRemote } from './remote-identity';
+import { detectGitHost, parseRemoteUrl, type DetectedGitHost, type GitHost } from './git-host';
 import { extractVersion } from './version-source';
 import { BIN_DIR, runBashSync, runScriptSync, scriptInvocation } from './script-invocation';
 
@@ -38,9 +37,7 @@ export function bin(cwd: string, name: string, args: string[], timeout = 600_000
 /** Whether origin's configured URL names a host (https, ssh or scp form, including userless SSH-config aliases), before any insteadOf rewrite; a local path or file:// remote has none. */
 export function hostedOrigin(cwd: string): boolean {
   const url = git(cwd, ['config', '--get', 'remote.origin.url']).stdout.trim();
-  if (!url) return false;
-  const parsed = canonicalRemote(url);
-  return parsed.hosted && parsed.segments.length >= 2;
+  return Boolean(url) && parseRemoteUrl(url).hosted;
 }
 /** gh with argv, never a shell, so a branch name cannot change what runs. */
 export function gh(cwd: string, args: string[], timeout = 60_000): Run {
@@ -92,19 +89,24 @@ function parseGlabOpenMrs(raw: string): { ok: true; mrs: Array<Record<string, un
 /** Narrow cross-project fork MRs to origin's own project id when `source_project_id !== target_project_id` appears. */
 function filterGlabOriginMrs(
   cwd: string,
-  repoArg: string | undefined,
+  detected: DetectedGitHost,
   mrs: Array<Record<string, unknown> & { _iid: string }>,
 ): { ok: true; mrs: Array<Record<string, unknown> & { _iid: string }> } | { ok: false; error: string } {
   const hasForkMix = mrs.some(
     r => typeof r.source_project_id === 'number' && typeof r.target_project_id === 'number' && r.source_project_id !== r.target_project_id,
   );
   if (!hasForkMix) return { ok: true, mrs };
-  const rv = glab(cwd, ['repo', 'view', ...(repoArg ? [repoArg] : []), '--output', 'json']);
+  const rv = glab(cwd, ['repo', 'view', ...(detected.httpTarget ? [detected.httpTarget] : []), '--output', 'json']);
   if (rv.status !== 0) return { ok: false, error: `glab repo view failed while disambiguating fork MRs: ${firstLine(rv.stderr)}` };
-  let proj: { id?: unknown };
-  try { proj = JSON.parse(rv.stdout) as { id?: unknown }; } catch { return { ok: false, error: 'glab repo view returned invalid JSON while disambiguating fork MRs' }; }
+  let proj: { id?: unknown; path_with_namespace?: unknown; web_url?: unknown };
+  try { proj = JSON.parse(rv.stdout) as { id?: unknown; path_with_namespace?: unknown; web_url?: unknown }; } catch { return { ok: false, error: 'glab repo view returned invalid JSON while disambiguating fork MRs' }; }
   if (typeof proj?.id !== 'number' || !Number.isInteger(proj.id) || proj.id <= 0) {
     return { ok: false, error: 'glab repo view returned no numeric project id while disambiguating fork MRs' };
+  }
+  const projPath = (typeof proj.path_with_namespace === 'string' && proj.path_with_namespace)
+    || (typeof proj.web_url === 'string' ? parseRemoteUrl(proj.web_url).repoPath : undefined);
+  if (detected.repoPath && (!projPath || projPath.toLowerCase() !== detected.repoPath.toLowerCase())) {
+    return { ok: false, error: 'glab repo view did not resolve origin project while disambiguating fork MRs' };
   }
   return { ok: true, mrs: mrs.filter(r => typeof r.source_project_id !== 'number' || r.source_project_id === proj.id) };
 }
@@ -115,21 +117,19 @@ export function openReviewBody(cwd: string, branch: string, explicitHost?: GitHo
   const detected = detectGitHost(cwd, explicitHost);
   if (!explicitHost && !detected.hosted) return { ok: true, body: '' };
   if (detected.host === 'github') {
-    const repoArg = originRepoArg(detected, 'github');
-    const listed = gh(cwd, ['pr', 'list', ...(repoArg ? ['--repo', repoArg] : []), '--head', branch, '--state', 'open', '--json', 'body', '--jq', '.[0].body // empty']);
+    const listed = gh(cwd, ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'body', '--jq', '.[0].body // empty']);
     if (listed.status !== 0) return { ok: false, error: `gh pr list failed: ${firstLine(listed.stderr)}` };
     return { ok: true, body: listed.stdout.trim() };
   }
   if (detected.host === 'gitlab') {
-    const repoArg = originRepoArg(detected, 'gitlab');
-    const listed = glab(cwd, ['mr', 'list', ...(repoArg ? ['--repo', repoArg] : []), '--source-branch', branch, '--per-page', String(GLAB_MR_PAGE_LIMIT), '--output', 'json']);
+    const listed = glab(cwd, ['mr', 'list', '--source-branch', branch, '--per-page', String(GLAB_MR_PAGE_LIMIT), '--output', 'json']);
     if (listed.status !== 0) return { ok: false, error: `glab mr list failed: ${firstLine(listed.stderr)}` };
     const parsed = parseGlabOpenMrs(listed.stdout);
     if (!parsed.ok) return parsed;
     if (parsed.rawCount >= GLAB_MR_PAGE_LIMIT) {
       return { ok: false, error: `glab mr list hit the ${GLAB_MR_PAGE_LIMIT}-item page limit for branch ${branch}; cannot verify unique MR` };
     }
-    const scoped = filterGlabOriginMrs(cwd, repoArg, parsed.mrs);
+    const scoped = filterGlabOriginMrs(cwd, detected, parsed.mrs);
     if (!scoped.ok) return scoped;
     if (scoped.mrs.length === 0) return { ok: true, body: '' };
     if (scoped.mrs.length > 1) {
@@ -151,18 +151,16 @@ export function openReadyReviewNumber(cwd: string, branch: string, explicitHost?
     return { ok: false, error: 'open-PR lookup unavailable: origin is a local path, not a hosted remote gh/glab can map; it must succeed before pushing open gate findings' };
   }
   if (detected.host === 'github') {
-    const repoArg = originRepoArg(detected, 'github');
-    const pr = gh(cwd, ['pr', 'list', ...(repoArg ? ['--repo', repoArg] : []), '--head', branch, '--state', 'open', '--json', 'number,isDraft', '--jq', '[.[] | select(.isDraft | not) | .number] | first // empty']);
+    const pr = gh(cwd, ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,isDraft', '--jq', '[.[] | select(.isDraft | not) | .number] | first // empty']);
     if (pr.status !== 0) return { ok: false, error: `open-PR lookup failed (${firstLine(pr.stderr)}): it must succeed before pushing open gate findings` };
     return { ok: true, kind: 'PR', number: pr.stdout.trim() || null };
   }
   if (detected.host === 'gitlab') {
-    const repoArg = originRepoArg(detected, 'gitlab');
-    const mr = glab(cwd, ['mr', 'list', ...(repoArg ? ['--repo', repoArg] : []), '--source-branch', branch, '--per-page', String(GLAB_MR_PAGE_LIMIT), '--output', 'json']);
+    const mr = glab(cwd, ['mr', 'list', '--source-branch', branch, '--per-page', String(GLAB_MR_PAGE_LIMIT), '--output', 'json']);
     if (mr.status !== 0) return { ok: false, error: `open-MR lookup failed (${firstLine(mr.stderr)}): it must succeed before pushing open gate findings` };
     const parsed = parseGlabOpenMrs(mr.stdout);
     if (!parsed.ok) return { ok: false, error: `open-MR lookup failed (${parsed.error}): it must succeed before pushing open gate findings` };
-    const scoped = filterGlabOriginMrs(cwd, repoArg, parsed.mrs);
+    const scoped = filterGlabOriginMrs(cwd, detected, parsed.mrs);
     if (!scoped.ok) return { ok: false, error: `open-MR lookup failed (${scoped.error}): it must succeed before pushing open gate findings` };
     for (const row of scoped.mrs) {
       if (row.draft !== undefined && typeof row.draft !== 'boolean') {

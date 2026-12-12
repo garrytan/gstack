@@ -6,8 +6,8 @@
  * (test/tracker-guard-wiring.test.ts) fails CI on raw reads outside it.
  *
  *   gstack-issue-guard issue <n> [--host github|gitlab] [--repo <owner/repo>]
- *   gstack-issue-guard pr-body [--host github|gitlab] [--repo <owner/repo>]
- *   gstack-issue-guard pr-comments [--host github|gitlab] [--repo <owner/repo>]
+ *   gstack-issue-guard pr-body [ref] [--host github|gitlab] [--repo <owner/repo>]
+ *   gstack-issue-guard pr-comments [ref] [--host github|gitlab] [--repo <owner/repo>]
  *   gstack-issue-guard --stdin [--source <label>]
  *
  * Failure polarity: a gh/glab fetch failure or malformed/mismatched response
@@ -23,7 +23,24 @@
 import { spawnSync } from "../lib/spawn-sync";
 import { wrapUntrustedTrackerContent } from "../lib/tracker-guard";
 import { flagValue } from "../lib/bin-context";
-import { detectGitHost, originRepoArg, parseGitHost, type DetectedGitHost, type GitHost } from "../lib/git-host";
+import { detectGitHost, parseGitHost, type GitHost } from "../lib/git-host";
+
+function currentBranch(): string | undefined {
+  const r = spawnSync("git", ["branch", "--show-current"], { encoding: "utf-8", timeout: 10000, windowsHide: true });
+  const branch = r.status === 0 ? (r.stdout ?? "").trim() : "";
+  return branch || undefined;
+}
+
+function resolvePrSelector(mode: string, rawSelector: string | undefined, needsSelector: boolean): string | undefined {
+  if (rawSelector !== undefined) {
+    if (!rawSelector || rawSelector.startsWith("-")) fail(`${mode} selector cannot start with '-'`);
+    return rawSelector;
+  }
+  if (!needsSelector) return undefined;
+  const branch = currentBranch();
+  if (!branch) fail(`${mode} with --repo requires a PR number/branch or a checked-out branch`);
+  return branch;
+}
 
 function runCli(cmd: "gh" | "glab", args: string[]): { ok: boolean; out: string; err: string } {
   try {
@@ -39,10 +56,10 @@ function fail(msg: string): never {
   process.exit(1);
 }
 
-function resolveTarget(explicitHost: string | undefined): { host: GitHost; detected: DetectedGitHost } {
+function resolveHost(explicitHost: string | undefined): GitHost {
   const detected = detectGitHost(process.cwd(), explicitHost);
-  if (detected.host) return { host: detected.host, detected };
-  if (!detected.hosted) return { host: "github", detected };
+  if (detected.host) return detected.host;
+  if (!detected.hosted) return "github";
   fail(`cannot tell whether ${detected.hostname ?? "origin"} is GitHub or GitLab; pass --host github|gitlab`);
 }
 
@@ -104,11 +121,9 @@ if (mode === "--stdin") {
 if (mode === "issue") {
   const n = rest[0] ?? "";
   if (!/^[0-9]+$/.test(n)) fail(`issue number must be numeric, got: ${JSON.stringify(n)}`);
-  const { host, detected } = resolveTarget(explicitHost);
-  const glabRepo = explicitRepo ?? originRepoArg(detected, "gitlab");
-  const ghRepo = explicitRepo;
+  const host = resolveHost(explicitHost);
   if (host === "gitlab") {
-    const r = runCli("glab", ["issue", "view", n, "--comments", "--output", "json", ...(glabRepo ? ["--repo", glabRepo] : [])]);
+    const r = runCli("glab", ["issue", "view", n, "--comments", "--output", "json", ...(explicitRepo ? ["--repo", explicitRepo] : [])]);
     if (!r.ok) fail(`glab issue view failed: ${r.err.trim() || "unknown error"}`);
     const j = parseJsonObject(r.out, "glab");
     const wantIid = Number(n);
@@ -129,7 +144,7 @@ if (mode === "issue") {
     console.log(wrapUntrustedTrackerContent(parts.join("\n"), `issue #${n}`));
     process.exit(0);
   }
-  const r = runCli("gh", ["issue", "view", n, "--json", "title,body,comments", ...(ghRepo ? ["--repo", ghRepo] : [])]);
+  const r = runCli("gh", ["issue", "view", n, "--json", "title,body,comments", ...(explicitRepo ? ["--repo", explicitRepo] : [])]);
   if (!r.ok) fail(`gh issue view failed: ${r.err.trim() || "unknown error"}`);
   let title = "";
   let body = "";
@@ -151,11 +166,10 @@ if (mode === "issue") {
 }
 
 if (mode === "pr-body") {
-  const { host, detected } = resolveTarget(explicitHost);
-  const glabRepo = explicitRepo ?? originRepoArg(detected, "gitlab");
-  const ghRepo = explicitRepo;
+  const host = resolveHost(explicitHost);
+  const selector = resolvePrSelector("pr-body", rest[0], Boolean(explicitRepo));
   if (host === "gitlab") {
-    const r = runCli("glab", ["mr", "view", "--output", "json", ...(glabRepo ? ["--repo", glabRepo] : [])]);
+    const r = runCli("glab", ["mr", "view", ...(selector ? [selector] : []), "--output", "json", ...(explicitRepo ? ["--repo", explicitRepo] : [])]);
     if (!r.ok) fail(`glab mr view failed: ${r.err.trim() || "unknown error"}`);
     const j = parseJsonObject(r.out, "glab");
     if (!("description" in j) || (j.description !== null && typeof j.description !== "string")) {
@@ -165,18 +179,17 @@ if (mode === "pr-body") {
     console.log(wrapUntrustedTrackerContent(body, "mr body"));
     process.exit(0);
   }
-  const r = runCli("gh", ["pr", "view", "--json", "body", "--jq", ".body", ...(ghRepo ? ["--repo", ghRepo] : [])]);
+  const r = runCli("gh", ["pr", "view", ...(selector ? [selector] : []), "--json", "body", "--jq", ".body", ...(explicitRepo ? ["--repo", explicitRepo] : [])]);
   if (!r.ok) fail(`gh pr view failed: ${r.err.trim() || "unknown error"}`);
   console.log(wrapUntrustedTrackerContent(r.out, "pr body"));
   process.exit(0);
 }
 
 if (mode === "pr-comments") {
-  const { host, detected } = resolveTarget(explicitHost);
-  const glabRepo = explicitRepo ?? originRepoArg(detected, "gitlab");
-  const ghRepo = explicitRepo;
+  const host = resolveHost(explicitHost);
+  const selector = resolvePrSelector("pr-comments", rest[0], Boolean(explicitRepo));
   if (host === "gitlab") {
-    const r = runCli("glab", ["mr", "view", "--comments", "--output", "json", ...(glabRepo ? ["--repo", glabRepo] : [])]);
+    const r = runCli("glab", ["mr", "view", ...(selector ? [selector] : []), "--comments", "--output", "json", ...(explicitRepo ? ["--repo", explicitRepo] : [])]);
     if (!r.ok) fail(`glab mr view failed: ${r.err.trim() || "unknown error"}`);
     const j = parseJsonObject(r.out, "glab");
     const hasDiscussions = "Discussions" in j || "discussions" in j;
@@ -203,7 +216,7 @@ if (mode === "pr-comments") {
     console.log(wrapUntrustedTrackerContent(parts.join("\n"), "mr comments"));
     process.exit(0);
   }
-  const r = runCli("gh", ["pr", "view", "--json", "comments", ...(ghRepo ? ["--repo", ghRepo] : [])]);
+  const r = runCli("gh", ["pr", "view", ...(selector ? [selector] : []), "--json", "comments", ...(explicitRepo ? ["--repo", explicitRepo] : [])]);
   if (!r.ok) fail(`gh pr view failed: ${r.err.trim() || "unknown error"}`);
   let comments: { author?: { login?: string }; body?: string }[] = [];
   try {
@@ -220,4 +233,4 @@ if (mode === "pr-comments") {
   process.exit(0);
 }
 
-fail("usage: gstack-issue-guard issue <n> | pr-body | pr-comments | --stdin [--source <label>] [--host github|gitlab] [--repo <owner/repo>]");
+fail("usage: gstack-issue-guard issue <n> | pr-body [ref] | pr-comments [ref] | --stdin [--source <label>] [--host github|gitlab] [--repo <owner/repo>]");

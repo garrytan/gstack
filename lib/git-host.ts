@@ -2,23 +2,94 @@
  * git-host — detect whether a repository's origin remote is GitHub or GitLab.
  *
  * Reads the configured remote.origin.url (before any url.<base>.insteadOf rewrite)
- * through canonicalRemote so userless SCP remotes (gitlab.com:group/app.git) count
- * as hosted, hostname matching never false-positives on repo path segments
+ * through a raw remote parser that preserves HTTP(S) scheme, non-default ports,
+ * and exact GitLab namespace segments (such as /scm/ groups) while distinguishing
+ * SSH/SCP remotes (including userless SCP and SSH-config aliases) from HTTP(S)
+ * endpoints. Hostname matching never false-positives on repo path segments
  * (github.com/org/gitlab-tools stays github, gitlab.com/org/github-mirror stays
  * gitlab), ambiguous hostnames containing both fall through to verified probes,
  * and fallback CLI probes are accepted only when the returned project matches
- * origin's canonical hostname and path.
+ * origin's hostname, HTTP(S) port, and repository path.
  */
-import { canonicalRemote } from './remote-identity';
 import { spawnSync } from './spawn-sync';
 
 export type GitHost = 'github' | 'gitlab';
+
+export interface ParsedRemote {
+  hosted: boolean;
+  hostname?: string;
+  port?: string;
+  repoPath?: string;
+  /** Exact scheme://host[:port]/path target for http(s) remotes (credentials stripped). */
+  httpTarget?: string;
+  isSsh?: boolean;
+}
 
 export interface DetectedGitHost {
   host: GitHost | null;
   hosted: boolean;
   hostname?: string;
+  port?: string;
   repoPath?: string;
+  httpTarget?: string;
+  isSsh?: boolean;
+}
+
+function cleanRepoPath(rawPath: string): string | undefined {
+  const trimmed = rawPath.replace(/^\/+/, '').replace(/\/+$/, '').replace(/\.git$/i, '').replace(/\/+$/, '');
+  const parts = trimmed.split('/').filter(Boolean);
+  return parts.length >= 2 ? parts.join('/') : undefined;
+}
+
+/** Parse a Git remote URL without lossy Bitbucket /scm/ normalization or port stripping. */
+export function parseRemoteUrl(raw: string): ParsedRemote {
+  const trimmed = raw.trim();
+  if (!trimmed) return { hosted: false };
+  if (/^[a-zA-Z]:[\\/]/.test(trimmed) || trimmed.startsWith('/') || trimmed.startsWith('.') || trimmed.startsWith('~')) {
+    return { hosted: false };
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const u = new URL(trimmed);
+      const hostname = u.hostname.toLowerCase();
+      const repoPath = cleanRepoPath(u.pathname);
+      if (!hostname || !repoPath) return { hosted: false };
+      const port = u.port || '';
+      const hostWithPort = port ? `${hostname}:${port}` : hostname;
+      return {
+        hosted: true,
+        hostname,
+        port,
+        repoPath,
+        httpTarget: `${u.protocol}//${hostWithPort}/${repoPath}`,
+        isSsh: false,
+      };
+    } catch {
+      return { hosted: false };
+    }
+  }
+  if (/^(?:ssh|git):\/\//i.test(trimmed)) {
+    try {
+      const u = new URL(trimmed);
+      const hostname = u.hostname.toLowerCase();
+      const repoPath = cleanRepoPath(u.pathname);
+      if (!hostname || !repoPath) return { hosted: false };
+      return { hosted: true, hostname, repoPath, isSsh: true };
+    } catch {
+      return { hosted: false };
+    }
+  }
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return { hosted: false };
+  const scp = trimmed.match(/^(?:[^@/\s]+@)?([^:/\\\s]+):(.+)$/);
+  if (scp) {
+    const host = scp[1]!.toLowerCase();
+    const rawPath = scp[2]!;
+    if (host.length < 2 || rawPath.includes('\\')) return { hosted: false };
+    const repoPath = cleanRepoPath(rawPath);
+    if (!repoPath) return { hosted: false };
+    return { hosted: true, hostname: host, repoPath, isSsh: true };
+  }
+  return { hosted: false };
 }
 
 export function parseGitHost(raw: string | undefined): GitHost | undefined {
@@ -41,13 +112,6 @@ export function readHostFlag(argv: readonly string[]): { present: boolean; value
     }
   }
   return { present, value };
-}
-
-/** Exact CLI `--repo` target bound to origin's hostname and path, preventing upstream/GH_REPO hijacking. */
-export function originRepoArg(detected: DetectedGitHost, host: GitHost): string | undefined {
-  if (!detected.hosted || !detected.hostname || !detected.repoPath) return undefined;
-  if (host === 'gitlab') return `https://${detected.hostname}/${detected.repoPath}`;
-  return detected.hostname === 'github.com' ? detected.repoPath : `${detected.hostname}/${detected.repoPath}`;
 }
 
 function normalizeHostEnv(raw: string | undefined): string | undefined {
@@ -78,68 +142,72 @@ function runQuiet(cmd: string, args: string[], cwd: string, stripRepoEnv = false
   return { ok: r.status === 0, out: (r.stdout ?? '').trim() };
 }
 
-function matchesOrigin(probedHost: string | undefined, probedPath: string | undefined, hostname: string, repoPath: string | undefined): boolean {
-  if (!probedHost || probedHost.toLowerCase() !== hostname.toLowerCase()) return false;
-  if (repoPath && probedPath && probedPath.toLowerCase() !== repoPath.toLowerCase()) return false;
-  return Boolean(probedPath);
+function matchesOrigin(probed: ParsedRemote | undefined, probedPath: string | undefined, origin: ParsedRemote): boolean {
+  if (!probed?.hosted || !probed.hostname || !origin.hostname) return false;
+  if (probed.hostname.toLowerCase() !== origin.hostname.toLowerCase()) return false;
+  if (origin.httpTarget && probed.httpTarget && (probed.port ?? '') !== (origin.port ?? '')) return false;
+  if (!probedPath) return false;
+  if (origin.repoPath && probedPath.toLowerCase() !== origin.repoPath.toLowerCase()) return false;
+  return true;
 }
 
 export function detectGitHost(cwd: string, explicitHost?: string): DetectedGitHost {
   const urlRes = runQuiet('git', ['config', '--get', 'remote.origin.url'], cwd);
   const url = urlRes.ok ? urlRes.out : '';
-  const remote = url ? canonicalRemote(url) : { canonical: '', hosted: false, segments: [] };
-  const hosted = remote.hosted && remote.segments.length >= 2;
-  const hostname = hosted ? remote.canonical.split('/')[0] : undefined;
-  const repoPath = hosted ? remote.segments.join('/') : undefined;
+  const parsed = url ? parseRemoteUrl(url) : { hosted: false };
+  const base: Omit<DetectedGitHost, 'host'> = {
+    hosted: parsed.hosted,
+    hostname: parsed.hostname,
+    port: parsed.port,
+    repoPath: parsed.repoPath,
+    httpTarget: parsed.httpTarget,
+    isSsh: parsed.isSsh,
+  };
 
   const forced = parseGitHost(explicitHost);
-  if (forced) return { host: forced, hosted, hostname, repoPath };
+  if (forced) return { host: forced, ...base };
 
-  if (hostname) {
+  if (parsed.hosted && parsed.hostname) {
+    const hostname = parsed.hostname;
     const hasGh = hostname.includes('github');
     const hasGl = hostname.includes('gitlab');
-    if (hasGh && !hasGl) return { host: 'github', hosted: true, hostname, repoPath };
-    if (hasGl && !hasGh) return { host: 'gitlab', hosted: true, hostname, repoPath };
+    if (hasGh && !hasGl) return { host: 'github', ...base };
+    if (hasGl && !hasGh) return { host: 'gitlab', ...base };
 
     const ghEnvHost = normalizeHostEnv(process.env.GH_HOST);
     const glabEnvHost = normalizeHostEnv(process.env.GITLAB_HOST);
     if (glabEnvHost && glabEnvHost === hostname && ghEnvHost !== hostname) {
-      return { host: 'gitlab', hosted: true, hostname, repoPath };
+      return { host: 'gitlab', ...base };
     }
     if (ghEnvHost && ghEnvHost === hostname && glabEnvHost !== hostname) {
-      return { host: 'github', hosted: true, hostname, repoPath };
+      return { host: 'github', ...base };
     }
 
-    const ghTarget = repoPath ? `${hostname}/${repoPath}` : undefined;
+    const ghTarget = parsed.httpTarget && !parsed.port && parsed.repoPath ? `${hostname}/${parsed.repoPath}` : undefined;
     const ghProbe = runQuiet('gh', ['repo', 'view', ...(ghTarget ? [ghTarget] : []), '--json', 'url', '--jq', '.url'], cwd, true);
     if (ghProbe.ok && ghProbe.out) {
-      const probed = canonicalRemote(ghProbe.out);
-      const probedHost = probed.hosted && probed.segments.length >= 2 ? probed.canonical.split('/')[0] : undefined;
-      const probedPath = probed.hosted && probed.segments.length >= 2 ? probed.segments.join('/') : undefined;
-      if (matchesOrigin(probedHost, probedPath, hostname, repoPath)) {
-        return { host: 'github', hosted: true, hostname: probedHost, repoPath: probedPath };
+      const probed = parseRemoteUrl(ghProbe.out);
+      if (matchesOrigin(probed, probed.repoPath, parsed)) {
+        return { host: 'github', ...base, hostname: probed.hostname, repoPath: probed.repoPath };
       }
     }
 
-    const glabTarget = repoPath ? `https://${hostname}/${repoPath}` : undefined;
-    const glabProbe = runQuiet('glab', ['repo', 'view', ...(glabTarget ? [glabTarget] : []), '--output', 'json'], cwd, true);
+    const glabProbe = runQuiet('glab', ['repo', 'view', ...(parsed.httpTarget ? [parsed.httpTarget] : []), '--output', 'json'], cwd, true);
     if (glabProbe.ok && glabProbe.out) {
       try {
-        const parsed = JSON.parse(glabProbe.out) as { web_url?: unknown; path_with_namespace?: unknown };
-        const webUrl = typeof parsed.web_url === 'string' ? parsed.web_url : '';
-        const probed = webUrl ? canonicalRemote(webUrl) : undefined;
-        const probedHost = probed?.hosted && probed.segments.length >= 2 ? probed.canonical.split('/')[0] : undefined;
-        const probedPath = probed?.hosted && probed.segments.length >= 2 ? probed.segments.join('/') : undefined;
-        const pwn = typeof parsed.path_with_namespace === 'string' && parsed.path_with_namespace ? parsed.path_with_namespace : undefined;
-        if (matchesOrigin(probedHost, pwn ?? probedPath, hostname, repoPath)) {
-          return { host: 'gitlab', hosted: true, hostname: probedHost, repoPath: pwn ?? probedPath };
+        const j = JSON.parse(glabProbe.out) as { web_url?: unknown; path_with_namespace?: unknown };
+        const webUrl = typeof j.web_url === 'string' ? j.web_url : '';
+        const probed = webUrl ? parseRemoteUrl(webUrl) : undefined;
+        const pwn = typeof j.path_with_namespace === 'string' && j.path_with_namespace ? j.path_with_namespace : undefined;
+        if (matchesOrigin(probed, pwn ?? probed?.repoPath, parsed)) {
+          return { host: 'gitlab', ...base, hostname: probed?.hostname, repoPath: pwn ?? probed?.repoPath };
         }
       } catch {
         // non-JSON glab output is not a valid GitLab identification
       }
     }
 
-    return { host: null, hosted: true, hostname, repoPath };
+    return { host: null, ...base };
   }
 
   return { host: null, hosted: false };

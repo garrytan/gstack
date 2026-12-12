@@ -84,13 +84,11 @@ export function mentionsIn(message: string, source = 'commit'): IssueMention[] {
 export function ownRepoMentions(mentions: IssueMention[], repo: string | undefined, hostname?: string): IssueMention[] {
   if (!repo) return mentions;
   const want = repo.toLowerCase();
-  const hostPrefix = hostname ? `${hostname.toLowerCase()}/` : undefined;
+  const hostPrefix = `${(hostname ?? 'github.com').toLowerCase()}/`;
   const isOwn = (named: string | undefined): boolean => {
     if (!named) return false;
     const low = named.toLowerCase();
-    if (low === want) return true;
-    if (hostPrefix && low === `${hostPrefix}${want}`) return true;
-    return low === `github.com/${want}` || low === `gitlab.com/${want}`;
+    return low === want || low === `${hostPrefix}${want}`;
   };
   const out: IssueMention[] = [];
   for (const m of mentions) {

@@ -237,10 +237,45 @@ describe('bin/gstack-issue-guard', () => {
 
       expect(shim.ghCalls()).toEqual([]);
       expect(shim.glabCalls()).toEqual([
-        ['issue', 'view', '27', '--comments', '--output', 'json', '--repo', 'https://gitlab.com/acme/sub/app'],
-        ['issue', 'view', '999', '--comments', '--output', 'json', '--repo', 'https://gitlab.com/acme/sub/app'],
-        ['mr', 'view', '--output', 'json', '--repo', 'https://gitlab.com/acme/sub/app'],
-        ['mr', 'view', '--comments', '--output', 'json', '--repo', 'https://gitlab.com/acme/sub/app'],
+        ['issue', 'view', '27', '--comments', '--output', 'json'],
+        ['issue', 'view', '999', '--comments', '--output', 'json'],
+        ['mr', 'view', '--output', 'json'],
+        ['mr', 'view', '--comments', '--output', 'json'],
+      ]);
+
+      // GitHub pr-body --repo and pr-comments --repo pass an explicit selector (branch or positional) to gh pr view
+      const ghRepoDir = path.join(tmp, 'gh-repo');
+      fs.mkdirSync(ghRepoDir, { recursive: true });
+      const ghGit = (args: string[]) => spawnSync('git', args, { cwd: ghRepoDir, encoding: 'utf-8', timeout: 10000 });
+      expect(ghGit(['init', '-qb', 'feat-branch']).status).toBe(0);
+      expect(ghGit(['remote', 'add', 'origin', 'https://github.com/me/app.git']).status).toBe(0);
+      const ghBinDir = path.join(tmp, 'gh-selector-bin');
+      fs.mkdirSync(ghBinDir, { recursive: true });
+      const ghArgLog = path.join(ghBinDir, 'gh-args.jsonl');
+      const ghStubPath = path.join(ghBinDir, 'gh');
+      fs.writeFileSync(
+        ghStubPath,
+        `#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${ghArgLog}"
+if [[ "$*" == *"--json comments"* ]]; then
+  printf '{"comments":[{"author":{"login":"bob"},"body":"Looks good"}]}'
+else
+  printf 'Upstream PR body'
+fi
+`,
+        { mode: 0o755 },
+      );
+      const ghEnv = { ...process.env, PATH: `${ghBinDir}:${process.env.PATH ?? ''}` };
+      const pbRepo = spawnSync(GUARD, ['pr-body', '--repo', 'acme/app'], { cwd: ghRepoDir, encoding: 'utf-8', timeout: 30000, env: ghEnv });
+      expect(pbRepo.status, pbRepo.stderr).toBe(0);
+      expect(pbRepo.stdout).toContain('Upstream PR body');
+      const pcRepo = spawnSync(GUARD, ['pr-comments', '42', '--repo', 'acme/app'], { cwd: ghRepoDir, encoding: 'utf-8', timeout: 30000, env: ghEnv });
+      expect(pcRepo.status, pcRepo.stderr).toBe(0);
+      expect(pcRepo.stdout).toContain('Looks good');
+      const loggedGh = fs.readFileSync(ghArgLog, 'utf8').trim().split('\n');
+      expect(loggedGh).toEqual([
+        'pr view feat-branch --json body --jq .body --repo acme/app',
+        'pr view 42 --json comments --repo acme/app',
       ]);
 
       // Malformed, empty, or mismatched-iid glab JSON fails closed with NO envelope
@@ -371,6 +406,34 @@ describe('bin/gstack-issue-guard', () => {
       });
       expect(ambigRes.status).not.toBe(0);
       expect(ambigRes.stderr).toContain('cannot tell whether gitlab.github-corp.example is GitHub or GitLab');
+
+      // Custom domain with non-default port and /scm/ GitLab group preserves scheme, port, and /scm/ path in probe
+      expect(git(['remote', 'set-url', 'origin', 'https://code.corp.example:8443/scm/team/app.git']).status).toBe(0);
+      const wrongPortShim = createGlabShim(path.join(tmp, 'wrong-port-bin'), {
+        repo: { path_with_namespace: 'scm/team/app', web_url: 'https://code.corp.example/scm/team/app' },
+        issues: { '5': { iid: 5, title: 'Wrong Port', description: 'ok', Notes: [] } },
+      });
+      const wrongPortRes = spawnSync(GUARD, ['issue', '5'], {
+        cwd: repoDir,
+        encoding: 'utf-8',
+        timeout: 30000,
+        env: { ...process.env, PATH: wrongPortShim.pathEnv, GH_HOST: '', GITLAB_HOST: '' },
+      });
+      expect(wrongPortRes.status).not.toBe(0);
+      expect(wrongPortShim.glabCalls()).toContainEqual(['repo', 'view', 'https://code.corp.example:8443/scm/team/app', '--output', 'json']);
+
+      const rightPortShim = createGlabShim(path.join(tmp, 'right-port-bin'), {
+        repo: { path_with_namespace: 'scm/team/app', web_url: 'https://code.corp.example:8443/scm/team/app' },
+        issues: { '5': { iid: 5, title: 'Port + SCM OK', description: 'ok', Notes: [] } },
+      });
+      const rightPortRes = spawnSync(GUARD, ['issue', '5'], {
+        cwd: repoDir,
+        encoding: 'utf-8',
+        timeout: 30000,
+        env: { ...process.env, PATH: rightPortShim.pathEnv, GH_HOST: '', GITLAB_HOST: '' },
+      });
+      expect(rightPortRes.status, rightPortRes.stderr).toBe(0);
+      expect(rightPortRes.stdout).toContain('TITLE: Port + SCM OK');
 
       // GitLab repo whose path mentions "github" stays GitLab with 0 gh calls
       expect(git(['remote', 'set-url', 'origin', 'https://gitlab.com/acme/github-mirror.git']).status).toBe(0);
