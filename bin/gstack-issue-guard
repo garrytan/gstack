@@ -76,6 +76,12 @@ function parseJsonObject(raw: string, cli: "gh" | "glab"): Record<string, unknow
   return parsed as Record<string, unknown>;
 }
 
+function verifyGlabIid(j: Record<string, unknown>, selector: string, kind: string): void {
+  const wantIid = Number(selector);
+  const gotIid = typeof j.iid === "number" ? j.iid : typeof j.iid === "string" && /^[0-9]+$/.test(j.iid) ? Number(j.iid) : NaN;
+  if (gotIid !== wantIid) fail(`glab returned ${kind} iid ${String(j.iid)} instead of ${selector}`);
+}
+
 interface GlabNote {
   author?: { username?: string; name?: string };
   body?: string;
@@ -126,9 +132,7 @@ if (mode === "issue") {
     const r = runCli("glab", ["issue", "view", n, "--comments", "--output", "json", ...(explicitRepo ? ["--repo", explicitRepo] : [])]);
     if (!r.ok) fail(`glab issue view failed: ${r.err.trim() || "unknown error"}`);
     const j = parseJsonObject(r.out, "glab");
-    const wantIid = Number(n);
-    const gotIid = typeof j.iid === "number" ? j.iid : typeof j.iid === "string" && /^[0-9]+$/.test(j.iid) ? Number(j.iid) : NaN;
-    if (gotIid !== wantIid) fail(`glab returned issue iid ${String(j.iid)} instead of ${n}`);
+    verifyGlabIid(j, n, "issue");
     if (typeof j.title !== "string") fail("glab returned issue without a string title");
     if (j.description !== undefined && j.description !== null && typeof j.description !== "string") {
       fail("glab returned issue with non-string description");
@@ -172,6 +176,7 @@ if (mode === "pr-body") {
     const r = runCli("glab", ["mr", "view", ...(selector ? [selector] : []), "--output", "json", ...(explicitRepo ? ["--repo", explicitRepo] : [])]);
     if (!r.ok) fail(`glab mr view failed: ${r.err.trim() || "unknown error"}`);
     const j = parseJsonObject(r.out, "glab");
+    if (selector && /^[0-9]+$/.test(selector)) verifyGlabIid(j, selector, "MR");
     if (!("description" in j) || (j.description !== null && typeof j.description !== "string")) {
       fail("glab returned MR without a valid description field");
     }
@@ -192,6 +197,7 @@ if (mode === "pr-comments") {
     const r = runCli("glab", ["mr", "view", ...(selector ? [selector] : []), "--comments", "--output", "json", ...(explicitRepo ? ["--repo", explicitRepo] : [])]);
     if (!r.ok) fail(`glab mr view failed: ${r.err.trim() || "unknown error"}`);
     const j = parseJsonObject(r.out, "glab");
+    if (selector && /^[0-9]+$/.test(selector)) verifyGlabIid(j, selector, "MR");
     const hasDiscussions = "Discussions" in j || "discussions" in j;
     const hasNotes = "Notes" in j || "notes" in j;
     if (!hasDiscussions && !hasNotes) fail("glab returned MR without Discussions or Notes field");

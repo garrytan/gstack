@@ -279,6 +279,14 @@ fi
         'pr view 42 --json comments --repo acme/app',
       ]);
 
+      // Explicit numeric MR selector matching returned iid succeeds
+      const mrBodyByNum = runGlab(['pr-body', '14']);
+      expect(mrBodyByNum.status, mrBodyByNum.stderr).toBe(0);
+      expect(mrBodyByNum.stdout).toContain('GitLab MR body text');
+      const mrCommentsByNum = runGlab(['pr-comments', '14']);
+      expect(mrCommentsByNum.status, mrCommentsByNum.stderr).toBe(0);
+      expect(mrCommentsByNum.stdout).toContain('Please check edge case');
+
       // Malformed, empty, or mismatched-iid glab JSON fails closed with NO envelope
       for (const [label, modeArgs, raw] of [
         ['unparseable', ['issue', '27'], { 'issue view': 'not-json' }],
@@ -286,6 +294,9 @@ fi
         ['wrong iid', ['issue', '27'], { 'issue view': JSON.stringify({ iid: 99, title: 'Wrong', description: '' }) }],
         ['missing mr description', ['pr-body'], { 'mr view': '{}' }],
         ['missing mr discussions', ['pr-comments'], { 'mr view': '{}' }],
+        ['wrong mr iid on pr-body', ['pr-body', '14'], { 'mr view': JSON.stringify({ iid: 15, description: 'Wrong MR' }) }],
+        ['missing mr iid on pr-body', ['pr-body', '14'], { 'mr view': JSON.stringify({ description: 'Missing iid' }) }],
+        ['wrong mr iid on pr-comments', ['pr-comments', '14'], { 'mr view': JSON.stringify({ iid: 15, Discussions: [] }) }],
       ] as const) {
         const badShim = createGlabShim(path.join(tmp, `bad-${label.replace(/\s+/g, '-')}`), { rawOutput: raw });
         const badRes = spawnSync(GUARD, [...modeArgs], {

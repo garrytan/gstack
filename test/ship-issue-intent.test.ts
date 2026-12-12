@@ -338,6 +338,17 @@ describe('gstack-issue-links: GitLab host routing and strict glab contract', () 
   // Value: protects=GitLab subgroup references (group/sub/repo#N) parse as qualified repo mentions and strip to same-repo issues when matching path_with_namespace;
   //   fails_when=nested GitLab subgroup paths drop parent segments or misclassify own-repo fixes as cross-repo Refs; seam=mentionsIn, ownRepoMentions
   test('parses nested GitLab subgroup references, matches only the active host prefix, and keeps cross-host or foreign subgroups cross-repo', () => {
+    // Repo paths containing words like "context" or "related" still keep closure intent
+    const kwPath = mentionsIn('Fixes acme/context/app#27\nCloses acme/related/app#28\n');
+    expect(kwPath.map(x => [x.repo ?? '', x.issue, x.intent])).toEqual([
+      ['acme/context/app', 27, 'fixes'],
+      ['acme/related/app', 28, 'fixes'],
+    ]);
+    expect(ownRepoMentions(kwPath, 'acme/context/app', 'gitlab.com').map(x => [x.repo ?? '', x.issue, x.intent])).toEqual([
+      ['', 27, 'fixes'],
+      ['acme/related/app', 28, 'fixes'],
+    ]);
+
     const m = mentionsIn('Fixes acme/platform/core#27\nRefs other/sub/tool#9\nSee gitlab.com/acme/platform/core#28\nFixes github.com/acme/platform/core#29\n');
     expect(m.map(x => [x.repo ?? '', x.issue, x.intent])).toEqual([
       ['acme/platform/core', 27, 'fixes'],

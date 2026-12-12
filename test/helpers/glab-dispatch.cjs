@@ -111,13 +111,15 @@ if (sub === 'mr list') {
     if (a === '--merged' || a === '-M') { stateFilter = 'merged'; continue; }
     fail(2, 'Error: unknown flag: ' + a);
   }
-  void repo;
   if (cfg.fail && cfg.fail[sub]) fail(1, cfg.fail[sub]);
   if (cfg.rawOutput && Object.prototype.hasOwnProperty.call(cfg.rawOutput, sub)) {
     process.stdout.write(cfg.rawOutput[sub]);
     process.exit(0);
   }
-  const filtered = (cfg.mrs || []).filter((m) => {
+  const sourceMrs = (repo && cfg.mrsByRepo && Object.prototype.hasOwnProperty.call(cfg.mrsByRepo, repo))
+    ? cfg.mrsByRepo[repo]
+    : (cfg.mrs || []);
+  const filtered = sourceMrs.filter((m) => {
     if (sourceBranch !== null && m.source_branch !== undefined && m.source_branch !== sourceBranch) return false;
     if (stateFilter !== 'all' && typeof m.state === 'string' && m.state !== stateFilter) return false;
     return true;

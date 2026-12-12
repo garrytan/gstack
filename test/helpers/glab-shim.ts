@@ -42,6 +42,11 @@ export interface GlabRepoFixture {
   readonly web_url?: string;
   readonly default_branch?: string;
   readonly visibility?: string;
+  readonly forked_from_project?: {
+    readonly id?: number;
+    readonly path_with_namespace?: string;
+    readonly web_url?: string;
+  } | null;
 }
 
 export interface GlabShimConfig {
@@ -50,6 +55,7 @@ export interface GlabShimConfig {
   readonly issues?: Readonly<Record<string, GlabIssueFixture>>;
   readonly issuesByRepo?: Readonly<Record<string, Readonly<Record<string, GlabIssueFixture>>>>;
   readonly mrs?: readonly GlabMrFixture[];
+  readonly mrsByRepo?: Readonly<Record<string, readonly GlabMrFixture[]>>;
   readonly mrView?: GlabMrFixture | null;
   readonly rawOutput?: Readonly<Partial<Record<'issue view' | 'mr list' | 'mr view' | 'repo view', string>>>;
   readonly fail?: Readonly<Partial<Record<'issue view' | 'mr list' | 'mr view' | 'repo view', string>>>;

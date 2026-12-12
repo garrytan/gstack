@@ -738,6 +738,47 @@ describe('gstack-ship-release: GitLab host routing and strict glab contract', ()
     expect(altSshShim.ghCalls()).toEqual([]);
     expect(altSshShim.glabCalls()).toContainEqual(['repo', 'view', 'https://gitlab.com/me/app', '--output', 'json']);
 
+    // Fork-only checkout with NO upstream remote / GITLAB_REPO queries forked_from_project when origin's MR list is empty
+    const fForkOnly = fx();
+    readyPrompted(fForkOnly);
+    fForkOnly.setOriginUrl('https://gitlab.com/me/app.git');
+    const forkOnlyShim = createGlabShim(fForkOnly.stubDir, {
+      reposByTarget: {
+        'https://gitlab.com/me/app': {
+          id: 200,
+          path_with_namespace: 'me/app',
+          web_url: 'https://gitlab.com/me/app',
+          forked_from_project: { id: 100, path_with_namespace: 'acme/app', web_url: 'https://gitlab.com/acme/app' },
+        },
+      },
+      mrs: [],
+      mrsByRepo: {
+        'https://gitlab.com/acme/app': [
+          { iid: 88, title: 'Upstream own MR', draft: false, source_branch: 'feat', state: 'opened', source_project_id: 100, target_project_id: 100 },
+          { iid: 91, title: 'Fork-to-parent MR', draft: false, source_branch: 'feat', state: 'opened', source_project_id: 200, target_project_id: 100 },
+        ],
+      },
+    });
+    const forkOnlyRes = fForkOnly.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '1']);
+    expect(forkOnlyRes.status).toBe(3);
+    expect(forkOnlyRes.stdout).toContain('STOP: 1 open gate finding(s) and ready MR !91');
+    expect(forkOnlyShim.ghCalls()).toEqual([]);
+    expect(forkOnlyShim.glabCalls()).toContainEqual(['mr', 'list', '--repo', 'https://gitlab.com/acme/app', '--source-branch', 'feat', '--per-page', '100', '--output', 'json']);
+
+    // Non-fork checkout with empty MR list checks origin project (no forked_from_project) and proceeds without error
+    const fNonForkEmpty = fx();
+    readyPrompted(fNonForkEmpty);
+    fNonForkEmpty.setOriginUrl('https://gitlab.com/acme/app.git');
+    const nonForkEmptyShim = createGlabShim(fNonForkEmpty.stubDir, {
+      reposByTarget: {
+        'https://gitlab.com/acme/app': { id: 100, path_with_namespace: 'acme/app', web_url: 'https://gitlab.com/acme/app' },
+      },
+      mrs: [],
+    });
+    const nonForkEmptyRes = fNonForkEmpty.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '1']);
+    expect(nonForkEmptyRes.status, nonForkEmptyRes.stdout + nonForkEmptyRes.stderr).toBe(0);
+    expect(nonForkEmptyShim.ghCalls()).toEqual([]);
+
     // SSH-config alias fork checkout (git@gitlab-work:me/app.git -> gitlab.com via ssh -G) passes resolved host to glab repo view
     const fSshAliasFork = fx();
     readyPrompted(fSshAliasFork);
@@ -937,6 +978,30 @@ printf '18\n'
     expect(keptBadJson.r.stdout).toContain('RUN_RECORD: kept (glab mr list returned');
     expect(readRunRecord(f.work)).toMatchObject({ kind: 'record', record: { run: 'run-gl-1' } });
     expect(keptBadJson.shim.ghCalls()).toEqual([]);
+
+    // Fork-only checkout with empty origin MR list queries forked_from_project and keeps run record when parent MR names another run
+    f.setOriginUrl('https://gitlab.com/me/app.git');
+    const forkFinishKept = runFinish({
+      reposByTarget: {
+        'https://gitlab.com/me/app': {
+          id: 200,
+          path_with_namespace: 'me/app',
+          web_url: 'https://gitlab.com/me/app',
+          forked_from_project: { id: 100, path_with_namespace: 'acme/app', web_url: 'https://gitlab.com/acme/app' },
+        },
+      },
+      mrs: [],
+      mrsByRepo: {
+        'https://gitlab.com/acme/app': [
+          { iid: 92, description: otherBody, source_branch: 'feat', state: 'opened', source_project_id: 200, target_project_id: 100 },
+        ],
+      },
+    });
+    expect(forkFinishKept.r.status, forkFinishKept.r.stdout + forkFinishKept.r.stderr).toBe(0);
+    expect(forkFinishKept.r.stdout).toContain('RUN_RECORD: kept');
+    expect(readRunRecord(f.work)).toMatchObject({ kind: 'record', record: { run: 'run-gl-1' } });
+    expect(forkFinishKept.shim.ghCalls()).toEqual([]);
+    f.setOriginUrl('https://gitlab.com/acme/sub/app.git');
 
     // MR description names our run -> record removed, 0 gh calls
     const ownBody = placeRunEntry('Fixes widget.\n', { head: 'a'.repeat(40), run: 'run-gl-1', review_loop: { passes: 1, blocking_found: 0, deferred: 0 } });
