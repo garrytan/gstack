@@ -20,6 +20,7 @@ import {
   GATE_JSONL_SCHEMA_HINT,
   isDocOnlyPath,
   isPureDocsDiff,
+  loadDiffHunksFromGit,
   measureDiffLineSplit,
   normalizeForcedSpecialist,
   parsePreflightHost,
@@ -41,7 +42,8 @@ function usage(stream: NodeJS.WriteStream = process.stderr, code = 2): never {
       '  gstack-review-precision select (--diff-base <rev> [--repo <dir>] | --diff-lines <n> [--prod-diff-lines <n>] [--test-diff-lines <n>] --paths <p1,p2,...>) [--scope KEY=VAL ...] [--force <name> ...] [--all-specialists] [--army] [--deep] [--markers]\n' +
       '  gstack-review-precision preflight [--host claude|codex|gemini]\n' +
       '  gstack-review-precision budget [--root <dir>]\n' +
-      'Gate JSONL ' + GATE_JSONL_SCHEMA_HINT + '\n',
+      'Gate JSONL ' + GATE_JSONL_SCHEMA_HINT + '\n' +
+      'Cross-file regressions: include "cause":{"path":"<changed-file>","line":<n>} or "secondaryPaths":[{"path":"<changed-file>","line":<n>}] when anchoring on an unchanged caller.\n',
   );
   process.exit(code);
 }
@@ -60,8 +62,9 @@ function gateHelp(stream: NodeJS.WriteStream = process.stdout, code = 0): never 
     'Usage:\n' +
       '  gstack-review-precision gate [--repo <dir>] [--read-only] [--format text|json] [--dismissals <path>] [--diff-base <rev>]\n\n' +
       'Pipe JSONL candidate findings (1 JSON object per line) or NO FINDINGS on stdin.\n' +
-      'Pass --dismissals <path> to apply post-LLM dismissal memory, and pair with --diff-base <rev> to enable cross-function caller-change invalidation.\n' +
+      'Pass --diff-base <rev> to enforce diff-locus scoping (downgrading purely pre-existing out-of-diff findings), and pair with --dismissals <path> for post-LLM dismissal memory with caller-change invalidation.\n' +
       GATE_JSONL_SCHEMA_HINT + '\n' +
+      'Cross-file regressions: include "cause":{"path":"<changed-file>","line":<n>} or "secondaryPaths":[{"path":"<changed-file>","line":<n>}] when anchoring on an unchanged caller.\n' +
       'Aliases: path (file, file_path, filePath); summary (claim, title, description, issue, message); ' +
       'quote (verbatim_quote, verbatimQuote, snippet, excerpt, code); ' +
       'executionTrace (execution_trace, trace, evidence); ' +
@@ -199,10 +202,24 @@ async function runGate(args: string[]): Promise<void> {
       dismissalPath = path.resolve(args[++i]!.trim());
     } else if (arg.startsWith('--dismissals=') && arg.slice('--dismissals='.length).trim()) {
       dismissalPath = path.resolve(arg.slice('--dismissals='.length).trim());
-    } else if (arg === '--diff-base' && args[i + 1]?.trim()) {
-      diffBase = args[++i]!.trim();
-    } else if (arg.startsWith('--diff-base=') && arg.slice('--diff-base='.length).trim()) {
-      diffBase = arg.slice('--diff-base='.length).trim();
+    } else if (arg === '--diff-base' && i + 1 < args.length && !args[i + 1]!.startsWith('-')) {
+      const val = args[++i]!.trim();
+      if (val) {
+        diffBase = val;
+      } else {
+        process.stderr.write(
+          'gstack-review-precision: --diff-base is empty; diff-locus scoping is disabled (pass a valid base revision to enable)\n',
+        );
+      }
+    } else if (arg.startsWith('--diff-base=')) {
+      const val = arg.slice('--diff-base='.length).trim();
+      if (val) {
+        diffBase = val;
+      } else {
+        process.stderr.write(
+          'gstack-review-precision: --diff-base is empty; diff-locus scoping is disabled (pass a valid base revision to enable)\n',
+        );
+      }
     } else {
       gateHelp(process.stderr, 2);
     }
@@ -223,10 +240,22 @@ async function runGate(args: string[]): Promise<void> {
       'gstack-review-precision: --dismissals used without --diff-base; cross-function caller-change invalidation is disabled (pass --diff-base <rev> to enable)\n',
     );
   }
-  const result = verifyAndDeduplicateFindings(candidates, { repoRoot, sandboxReadOnly, dismissalPath, diffBase });
+  let diffHunks: ReturnType<typeof loadDiffHunksFromGit> | undefined;
+  if (diffBase !== undefined) {
+    diffHunks = loadDiffHunksFromGit(repoRoot, diffBase);
+    if (diffHunks === null) {
+      process.stderr.write(
+        `gstack-review-precision: unable to resolve diff hunks for --diff-base ${sanitizeTextField(diffBase)}; diff-locus scoping failed open\n`,
+      );
+    }
+  }
+  const result = verifyAndDeduplicateFindings(candidates, { repoRoot, sandboxReadOnly, dismissalPath, diffBase, diffHunks });
   const hasMalformedDrop = result.dropped.some((d) => d.reasons.includes('malformed_candidate'));
   const hasMissingCallerGuard = result.needsEvidence.some((f) =>
     f.downgradeReasons?.includes('missing_caller_guard_check'),
+  );
+  const hasOutsideDiffDowngrade = result.nonBlocking.some((f) =>
+    f.downgradeReasons?.includes('outside_diff_preexisting'),
   );
   if (format === 'text') {
     const defectsNonBlocking = result.nonBlocking.filter((f) => !f.advisory);
@@ -256,6 +285,11 @@ async function runGate(args: string[]): Promise<void> {
       }
       for (const f of defectsNonBlocking) process.stdout.write(formatCanonicalFinding(f) + '\n');
       for (const f of advisories) process.stdout.write(formatCanonicalFinding(f) + '\n');
+      if (hasOutsideDiffDowngrade) {
+        process.stdout.write(
+          '  Hint: for cross-file regressions anchored on an unchanged caller, include "cause":{"path":"<changed-file>","line":<n>} or "secondaryPaths":[{"path":"<changed-file>","line":<n>}].\n',
+        );
+      }
       if (result.mergedDuplicates.length > 0) {
         process.stdout.write(`Merged: ${result.mergedDuplicates.length}\n`);
         for (const m of result.mergedDuplicates) {
@@ -294,7 +328,7 @@ async function runGate(args: string[]): Promise<void> {
         }
         if (hasMalformedDrop) {
           process.stdout.write(
-            `  Hint: required fields are path, line, severity ("CRITICAL"|"INFORMATIONAL"), summary. ${GATE_JSONL_SCHEMA_HINT}\n`,
+            `  Hint: required fields are path, line, severity ("CRITICAL"|"MEDIUM"|"LOW"|"INFORMATIONAL"), summary. ${GATE_JSONL_SCHEMA_HINT}\n`,
           );
         }
       }
@@ -323,6 +357,7 @@ async function runGate(args: string[]): Promise<void> {
   const hintParts: string[] = [];
   if (hasMalformedDrop) hintParts.push('malformed_candidate: require path, line, severity, summary');
   if (hasMissingCallerGuard) hintParts.push('missing_caller_guard_check: verify callers/guards and set "caller_guard_checked":true');
+  if (hasOutsideDiffDowngrade) hintParts.push('outside_diff_preexisting: for cross-file regressions on an unchanged caller, include cause or secondaryPaths');
   if (hintParts.length > 0) {
     process.stderr.write(`gstack-review-precision hint (${hintParts.join('; ')}): ${GATE_JSONL_SCHEMA_HINT}\n`);
   }

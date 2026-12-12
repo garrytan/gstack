@@ -839,6 +839,128 @@ describe('gstack-capy-install: launch PATH, Bun reuse, CI pins, setup skip, verd
     expect(fs.existsSync(files[0].replace(/\.json$/, '.env'))).toBe(false);
   });
 
+  // Regression (#5299): on non-Capy hosts (no prior verdict), a failing --check must not create
+  // a brand-new ok:false verdict or per-workflow .for/<skill>.json file; when a prior verdict
+  // DOES exist, a failing --check must still overwrite it to ok:false so degraded installs revoke.
+  test('failing --check creates no verdict or .for/<skill>.json when none existed (#5299)', () => {
+    for (const args of [['--check', '--for', 'ship'], ['--check', '--for', 'document-release'], ['--check'], ['--check', '--for', 'review-voice']] as const) {
+      const f = fixture();
+      const r = run(f, [...args], { STUB_DOCTOR_FAIL: '1' });
+      expect(r.status, args.join(' ') + ': ' + r.stdout + r.stderr).toBe(1);
+      expect(lastLine(r.stdout)).toBe('gstack: fail codex');
+      expect(r.stdout).not.toMatch(/^GSTACK_LAUNCH_FILE:/m);
+      expect(verdicts(f)).toEqual([]);
+      const verdictPath = r.stdout.match(/GSTACK_INSTALL_VERDICT=(\S+)/)?.[1] ?? '';
+      expect(verdictPath).toContain('/install-verdicts/');
+      expect(fs.existsSync(verdictPath)).toBe(false);
+      expect(fs.existsSync(verdictPath.replace(/\.json$/, '.for'))).toBe(false);
+    }
+  }, 30_000);
+
+  test('failing --check still revokes existing verdicts (schema 2, .for/<skill>.json, legacy schema 1, and GSTACK_INSTALL_VERDICT) (#5299)', () => {
+    // 1. Existing ok:true verdict + .for/ship.json: failing --check --for ship revokes BOTH to ok:false.
+    const degraded = fixture();
+    const env = { HOME: degraded.home, GSTACK_HOME: path.join(degraded.home, '.gstack-state') };
+    const admits = (skill: string) => verdictProblem(skill, degraded.root, env, '', '1.4.2', degraded.home);
+    const okShip = run(degraded, ['--for', 'ship'], { STUB_REQUIRED: 'claude codex patch runtime pins' });
+    expect(okShip.status, okShip.stdout + okShip.stderr).toBe(0);
+    const mainFile = okShip.stdout.match(/GSTACK_INSTALL_VERDICT=(\S+)/)![1]!;
+    const shipOwn = mainFile.replace(/\.json$/, '.for/ship.json');
+    const launchFile = okShip.stdout.match(/^GSTACK_LAUNCH_FILE: (.+)$/m)![1]!;
+    expect(fs.existsSync(mainFile)).toBe(true);
+    expect(fs.existsSync(shipOwn)).toBe(true);
+    expect(admits('ship')).toBeNull();
+
+    const failShip = run(degraded, ['--check', '--for', 'ship'], { STUB_REQUIRED: 'claude codex patch runtime pins', STUB_DOCTOR_FAIL: '1' });
+    expect(failShip.status).toBe(1);
+    expect(failShip.stdout).not.toMatch(/^GSTACK_LAUNCH_FILE:/m);
+    expect(fs.existsSync(launchFile)).toBe(false);
+    expect(JSON.parse(fs.readFileSync(mainFile, 'utf8'))).toMatchObject({ ok: false, trailer: 'gstack: fail codex' });
+    expect(JSON.parse(fs.readFileSync(shipOwn, 'utf8'))).toMatchObject({ ok: false, trailer: 'gstack: fail codex' });
+    expect(admits('ship')?.detail).toContain('the install verdict says: gstack: fail codex');
+
+    // 2. Existing ok:true verdict for ship, absent .for/document-release.json: failing --check --for document-release
+    //    revokes the existing main verdict without creating a new .for/document-release.json.
+    const otherSkill = fixture();
+    const otherEnv = { HOME: otherSkill.home, GSTACK_HOME: path.join(otherSkill.home, '.gstack-state') };
+    const okShip2 = run(otherSkill, ['--for', 'ship'], { STUB_REQUIRED: 'claude codex patch runtime pins' });
+    expect(okShip2.status, okShip2.stdout + okShip2.stderr).toBe(0);
+    const mainFile2 = okShip2.stdout.match(/GSTACK_INSTALL_VERDICT=(\S+)/)![1]!;
+    const docsOwn = mainFile2.replace(/\.json$/, '.for/document-release.json');
+    expect(fs.existsSync(docsOwn)).toBe(false);
+    const failDocs = run(otherSkill, ['--check', '--for', 'document-release'], { STUB_REQUIRED: 'claude runtime', STUB_DOCTOR_FAIL: '1' });
+    expect(failDocs.status).toBe(1);
+    expect(JSON.parse(fs.readFileSync(mainFile2, 'utf8'))).toMatchObject({ ok: false, for: 'document-release', trailer: 'gstack: fail codex' });
+    expect(fs.existsSync(docsOwn)).toBe(false);
+    expect(verdictProblem('document-release', otherSkill.root, otherEnv, '', '1.4.2', otherSkill.home)?.detail).toContain('the install verdict says: gstack: fail codex');
+    expect(verdictProblem('ship', otherSkill.root, otherEnv, '', '1.4.2', otherSkill.home)).toBeNull();
+
+    // 3. Legacy schema 1 ok:true verdict exists (no schema 2 verdict): failing --check writes schema 2 ok:false to revoke it.
+    const legacy = fixture();
+    const legacyEnv = { HOME: legacy.home, GSTACK_HOME: path.join(legacy.home, '.gstack-state') };
+    const sha = (t: string) => require('node:crypto').createHash('sha256').update(t).digest('hex');
+    const legacyFile = path.join(legacy.home, '.gstack-state/install-verdicts', `${sha(legacy.root)}.json`);
+    const legacyHead = sh('git rev-parse HEAD', legacy.root).stdout.trim();
+    write(legacyFile, JSON.stringify({
+      schema_version: 1, checkout: legacy.root, head: legacyHead, for: 'ship',
+      required: ['claude', 'codex', 'patch', 'runtime', 'pins'], pins_planning_only: false,
+      ok: true, trailer: 'gstack: ok 1.2.3 for=ship', min_revision: '', launch_path: '', time: '',
+    }));
+    expect(verdictProblem('ship', legacy.root, legacyEnv, '', '1.4.2', legacy.home)).toBeNull();
+    const failLegacy = run(legacy, ['--check', '--for', 'ship'], { STUB_DOCTOR_FAIL: '1' });
+    expect(failLegacy.status).toBe(1);
+    const keyedFile = failLegacy.stdout.match(/GSTACK_INSTALL_VERDICT=(\S+)/)![1]!;
+    expect(JSON.parse(fs.readFileSync(keyedFile, 'utf8'))).toMatchObject({ ok: false, trailer: 'gstack: fail codex' });
+    expect(verdictProblem('ship', legacy.root, legacyEnv, '', '1.4.2', legacy.home)?.detail).toContain('the install verdict says: gstack: fail codex');
+
+    // 4. Absent main verdict but existing .for/ship.json: failing --check revokes BOTH .for/ship.json and
+    //    writes main verdict ok:false so pregate sees the revocation instead of falling back to skipped.
+    const ownOnly = fixture();
+    const ownEnv = { HOME: ownOnly.home, GSTACK_HOME: path.join(ownOnly.home, '.gstack-state') };
+    const okOwn = run(ownOnly, ['--for', 'ship'], { STUB_REQUIRED: 'claude codex patch runtime pins' });
+    expect(okOwn.status, okOwn.stdout + okOwn.stderr).toBe(0);
+    const ownMain = okOwn.stdout.match(/GSTACK_INSTALL_VERDICT=(\S+)/)![1]!;
+    const ownSub = ownMain.replace(/\.json$/, '.for/ship.json');
+    fs.rmSync(ownMain);
+    expect(verdictProblem('ship', ownOnly.root, ownEnv, '', '1.4.2', ownOnly.home)).toBeNull();
+    const failOwn = run(ownOnly, ['--check', '--for', 'ship'], { STUB_DOCTOR_FAIL: '1' });
+    expect(failOwn.status).toBe(1);
+    expect(JSON.parse(fs.readFileSync(ownMain, 'utf8'))).toMatchObject({ ok: false, trailer: 'gstack: fail codex' });
+    expect(JSON.parse(fs.readFileSync(ownSub, 'utf8'))).toMatchObject({ ok: false, trailer: 'gstack: fail codex' });
+    expect(verdictProblem('ship', ownOnly.root, ownEnv, '', '1.4.2', ownOnly.home)?.detail).toContain('the install verdict says: gstack: fail codex');
+
+    // 5. Absent keyed verdict in project B, but GSTACK_INSTALL_VERDICT points to project A's ok:true verdict
+    //    for the same checkout: failing --check --for autoplan in B writes B's keyed ok:false without touching A.
+    //    A GSTACK_INSTALL_VERDICT pointing to a different checkout does not trigger a write.
+    const launched = fixture();
+    const projA = path.join(launched.base, 'proj-a');
+    const projB = path.join(launched.base, 'proj-b');
+    fs.mkdirSync(projA, { recursive: true });
+    fs.mkdirSync(projB, { recursive: true });
+    sh('git init -q', projA);
+    sh('git init -q', projB);
+    const okA = run(launched, ['--for', 'autoplan', '--project', projA]);
+    expect(okA.status, okA.stdout + okA.stderr).toBe(0);
+    const verdictA = okA.stdout.match(/GSTACK_INSTALL_VERDICT=(\S+)/)![1]!;
+    const envWithA = { HOME: launched.home, GSTACK_HOME: path.join(launched.home, '.gstack-state'), GSTACK_INSTALL_VERDICT: verdictA };
+    expect(verdictProblem('autoplan', launched.root, envWithA, '', '1.4.2', projB)).toBeNull();
+    const failB = run(launched, ['--check', '--for', 'autoplan', '--project', projB], { GSTACK_INSTALL_VERDICT: verdictA, STUB_DOCTOR_FAIL: '1' });
+    expect(failB.status).toBe(1);
+    const verdictB = failB.stdout.match(/GSTACK_INSTALL_VERDICT=(\S+)/)![1]!;
+    expect(verdictB).not.toBe(verdictA);
+    expect(JSON.parse(fs.readFileSync(verdictB, 'utf8'))).toMatchObject({ ok: false, trailer: 'gstack: fail codex' });
+    expect(JSON.parse(fs.readFileSync(verdictA, 'utf8'))).toMatchObject({ ok: true });
+    expect(fs.existsSync(verdictB.replace(/\.json$/, '.for/autoplan.json'))).toBe(false);
+    expect(verdictProblem('autoplan', launched.root, envWithA, '', '1.4.2', projB)?.detail).toContain('the install verdict says: gstack: fail codex');
+    expect(verdictProblem('autoplan', launched.root, envWithA, '', '1.4.2', projA)).toBeNull();
+
+    // Foreign checkout in GSTACK_INSTALL_VERDICT must not cause a write for this checkout.
+    const freshHost = fixture();
+    const failForeign = run(freshHost, ['--check', '--for', 'autoplan'], { GSTACK_INSTALL_VERDICT: verdictA, STUB_DOCTOR_FAIL: '1' });
+    expect(failForeign.status).toBe(1);
+    expect(verdicts(freshHost)).toEqual([]);
+  }, 30_000);
+
   // protects: on a Capy machine the launch file appends the checkout's crew/bin after bin, once, so
   // the crew-only commands that moved there (gstack-release-gate, gstack-coauthor-trailers) still
   // resolve by bare name; a checkout without crew/bin adds nothing. fails_when: CREW_BIN_DIR is

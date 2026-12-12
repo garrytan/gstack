@@ -179,6 +179,78 @@ describe('guards and lanes: install verdict admission (integration item 8)', () 
     expect(ok.out).toContain(`runtime: bun 1.4.2 at ${stub} (recorded by the install verdict)`);
     expect(ran(repo)).toBe(true);
   });
+
+  // Regression (#5299): on a non-Capy host (GSTACK_CAPY unset, no prior verdict), running a failing
+  // gstack-capy-install --check must leave no verdict file so pregate stays skipped; when a prior
+  // ok:true verdict exists, a failing --check must revoke it so pregate refuses with INSTALL_UNVERIFIED.
+  test('failing gstack-capy-install --check leaves non-Capy pregate skipped when no verdict existed, but revokes an existing ok:true verdict (#5299)', () => {
+    const repo = guardedFixture({ ...BASE_PREGATE, guards: [guard] });
+    commit(repo, { 'lib/util.js': 'exports.x = 1;\n' });
+    const checkout = fs.realpathSync(GSTACK);
+    const project = fs.realpathSync(repo.work);
+    const verdictFile = installVerdictPath(checkout, repo.home, project);
+    const shipOwnFile = verdictFile.replace(/\.json$/, '.for/ship.json');
+    const nonCapyEnv = {
+      ...process.env,
+      ...repo.env,
+      GSTACK_STATE_ROOT: repo.home,
+      GSTACK_HOME: repo.home,
+      GSTACK_CAPY_ROOT: GSTACK,
+      HOME: repo.home,
+      GSTACK_CAPY: '',
+      GSTACK_INSTALL_VERDICT: '',
+      GSTACK_CAPY_LOCK_HELD: '1',
+    };
+    const runCheck = () => require('node:child_process').spawnSync(
+      'bash',
+      [path.join(GSTACK, 'bin/gstack-capy-install'), '--check', '--root', GSTACK, '--for', 'ship', '--project', repo.work],
+      { cwd: repo.work, encoding: 'utf8', timeout: 60_000, env: nonCapyEnv },
+    );
+
+    // Absent prior verdict: --check fails (no Claude/Codex host in repo.home), writes no verdict, pregate stays skipped.
+    const checkAbsent = runCheck();
+    expect(checkAbsent.status, checkAbsent.stdout + checkAbsent.stderr).toBe(1);
+    expect(checkAbsent.stdout.trim().split('\n').at(-1)).toMatch(/^gstack: fail /);
+    expect(fs.existsSync(verdictFile)).toBe(false);
+    expect(fs.existsSync(shipOwnFile)).toBe(false);
+    const skipped = run(repo, { GSTACK_CAPY: '', GSTACK_INSTALL_VERDICT: '' });
+    expect(skipped.status, skipped.out + skipped.err).toBe(EXIT.ok);
+    expect(skipped.out).toContain('install verdict: not checked (no GSTACK_CAPY=1 and no verdict for this checkout and project)');
+    expect(ran(repo)).toBe(true);
+
+    // Existing ok:true verdict + .for/ship.json: failing --check revokes both to ok:false and pregate refuses.
+    fs.rmSync(path.join(repo.root, 'guard-ran'), { force: true });
+    verdict(repo, { required: ['claude', 'codex', 'patch', 'runtime', 'pins'] });
+    fs.mkdirSync(path.dirname(shipOwnFile), { recursive: true });
+    fs.copyFileSync(verdictFile, shipOwnFile);
+    expect(run(repo, { GSTACK_CAPY: '', GSTACK_INSTALL_VERDICT: '' }).status).toBe(EXIT.ok);
+    fs.rmSync(path.join(repo.root, 'guard-ran'), { force: true });
+
+    const checkDegraded = runCheck();
+    expect(checkDegraded.status, checkDegraded.stdout + checkDegraded.stderr).toBe(1);
+    expect(JSON.parse(fs.readFileSync(verdictFile, 'utf8'))).toMatchObject({ ok: false });
+    expect(JSON.parse(fs.readFileSync(shipOwnFile, 'utf8'))).toMatchObject({ ok: false });
+    const refused = run(repo, { GSTACK_CAPY: '', GSTACK_INSTALL_VERDICT: '' });
+    expect(refused.status).toBe(EXIT.fail);
+    expect(checkRow(repo, 'guards')).toMatchObject({ status: 'incomplete', code: 'INSTALL_UNVERIFIED' });
+    expect(checkRow(repo, 'guards').detail).toContain('the install verdict says: gstack: fail ');
+    expect(ran(repo)).toBe(false);
+
+    // Own-only .for/ship.json (shared verdict deleted): failing --check writes ok:false to both so pregate refuses instead of skipping.
+    verdict(repo, { required: ['claude', 'codex', 'patch', 'runtime', 'pins'] });
+    fs.copyFileSync(verdictFile, shipOwnFile);
+    fs.rmSync(verdictFile);
+    expect(run(repo, { GSTACK_CAPY: '', GSTACK_INSTALL_VERDICT: '' }).status).toBe(EXIT.ok);
+    fs.rmSync(path.join(repo.root, 'guard-ran'), { force: true });
+    const checkOwnOnly = runCheck();
+    expect(checkOwnOnly.status, checkOwnOnly.stdout + checkOwnOnly.stderr).toBe(1);
+    expect(JSON.parse(fs.readFileSync(verdictFile, 'utf8'))).toMatchObject({ ok: false });
+    expect(JSON.parse(fs.readFileSync(shipOwnFile, 'utf8'))).toMatchObject({ ok: false });
+    const refusedOwnOnly = run(repo, { GSTACK_CAPY: '', GSTACK_INSTALL_VERDICT: '' });
+    expect(refusedOwnOnly.status).toBe(EXIT.fail);
+    expect(checkRow(repo, 'guards')).toMatchObject({ status: 'incomplete', code: 'INSTALL_UNVERIFIED' });
+    expect(ran(repo)).toBe(false);
+  }, 30_000);
 });
 
 describe('pregate config: sealed (CD4)', () => {

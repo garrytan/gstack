@@ -5,8 +5,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { BrowserManager } from '../src/browser-manager';
-import { getCookieProfiles, parseCookieImportArgs, runCookieImport } from '../src/cookie-import-operation';
+import { getCookieProfiles, parseCookieImportArgs, runCookieImport, validateCookieTarget } from '../src/cookie-import-operation';
 import { generatePickerCode, handleCookiePickerRoute, hasActivePicker } from '../src/cookie-picker-routes';
+import { getCookiePickerHTML } from '../src/cookie-picker-ui';
 import { handleReadCommand } from '../src/read-commands';
 import { handleWriteCommand } from '../src/write-commands';
 import * as importer from '../src/cookie-import-browser';
@@ -187,6 +188,104 @@ describe('registered import callers', () => {
     expect(result).toContain('Authentication: not_requested');
     expect(bm.hasCookieImports()).toBe(true);
     await expect(handleWriteCommand('cookie-import-browser', ['chromium', '--domain', 'other.test'], session, bm)).rejects.toMatchObject({ code: 'target_mismatch' });
+  });
+
+  test('direct --domain import on non-HTTP(S) tabs tells the user to open the target site first', async () => {
+    installProfile();
+    for (const nonHttpUrl of ['about:blank', 'file:///tmp/page.html', 'chrome://newtab/', 'data:text/html,hi', '']) {
+      currentUrl = nonHttpUrl;
+      const err: any = await handleWriteCommand('cookie-import-browser', ['chromium', '--domain', '.Example.Test.'], session, bm).catch(e => e);
+      expect(err).toMatchObject({ code: 'no_target_page' });
+      expect(err.message).toContain('No HTTP(S) page is open');
+      expect(err.message).toContain('goto https://example.test');
+      expect(err.message).not.toContain('picker');
+      expect(err.message).not.toContain('changed');
+    }
+    expect(context.addCookies).not.toHaveBeenCalled();
+  });
+
+  test('validateCookieTarget distinguishes non-HTTP(S) tabs from closed or navigated targets', () => {
+    currentUrl = 'http://example.test/login';
+    expect(validateCookieTarget({ page, url: currentUrl }).href).toBe('http://example.test/login');
+    currentUrl = 'https://example.test/protected';
+    expect(validateCookieTarget({ page, url: currentUrl }).href).toBe('https://example.test/protected');
+
+    currentUrl = 'about:blank';
+    expect(() => validateCookieTarget({ page, url: 'about:blank' })).toThrow('No HTTP(S) page is open. Open the target site first, then retry.');
+    const blankErr = (() => { try { validateCookieTarget({ page, url: 'about:blank' }); } catch (e) { return e; } })() as any;
+    expect(blankErr.code).toBe('no_target_page');
+    expect(blankErr.message).not.toContain('<domain>');
+    const domainErr = (() => { try { validateCookieTarget({ page, url: 'about:blank' }, 'example.test'); } catch (e) { return e; } })() as any;
+    expect(domainErr).toMatchObject({ code: 'no_target_page' });
+    expect(domainErr.message).toContain('goto https://example.test');
+    const invalidDomainErr = (() => { try { validateCookieTarget({ page, url: 'about:blank' }, 'bad/domain'); } catch (e) { return e; } })() as any;
+    expect(invalidDomainErr).toMatchObject({ code: 'no_target_page' });
+    expect(invalidDomainErr.message).toBe('No HTTP(S) page is open. Open the target site first, then retry.');
+
+    // Closed tabs keep target_changed even if the captured URL was about:blank
+    const closedBlank = { ...page, isClosed: () => true };
+    for (const captured of ['https://example.test/protected', 'about:blank']) {
+      const closedErr = (() => { try { validateCookieTarget({ page: closedBlank, url: captured }); } catch (e) { return e; } })() as any;
+      expect(closedErr).toMatchObject({ code: 'target_changed' });
+    }
+
+    // Navigated tabs keep target_changed in every direction
+    for (const [captured, live] of [
+      ['https://example.test/protected', 'https://other.test/'],
+      ['https://example.test/protected', 'about:blank'],
+      ['about:blank', 'https://example.test/protected'],
+    ]) {
+      currentUrl = live;
+      const navErr = (() => { try { validateCookieTarget({ page, url: captured }); } catch (e) { return e; } })() as any;
+      expect(navErr).toMatchObject({ code: 'target_changed' });
+    }
+
+    // Throwing page access keeps target_changed
+    const brokenPage = { isClosed: () => false, url: () => { throw new Error('detached'); } } as any;
+    const brokenErr = (() => { try { validateCookieTarget({ page: brokenPage, url: 'https://example.test/' }); } catch (e) { return e; } })() as any;
+    expect(brokenErr).toMatchObject({ code: 'target_changed' });
+  });
+
+  test('picker, storage reset, and auth verification keep target_changed on navigation and report no_target_page on blank tabs', async () => {
+    installProfile();
+    // CLI --all --verify-auth on about:blank reports no_target_page without a placeholder domain
+    currentUrl = 'about:blank';
+    const allVerifyErr: any = await handleWriteCommand('cookie-import-browser', ['chromium', '--profile', 'Default', '--all', '--verify-auth'], session, bm).catch(e => e);
+    expect(allVerifyErr).toMatchObject({ code: 'no_target_page' });
+    expect(allVerifyErr.message).toBe('No HTTP(S) page is open. Open the target site first, then retry.');
+
+    // Picker captured on HTTP(S), then tab navigates to about:blank before import with clearStorage -> target_changed
+    currentUrl = 'https://example.test/protected';
+    const capturedCode = generatePickerCode({ target: { page, url: currentUrl } });
+    const capturedCookie = (await route('GET', '?code=' + capturedCode)).headers.get('set-cookie')!.split(';')[0];
+    currentUrl = 'about:blank';
+    const navResp = await route('POST', '/import', { browser: 'chromium', profile: 'Default', domains: ['example.test'], clearStorage: true }, capturedCookie);
+    expect(navResp.status).toBe(400);
+    expect(await navResp.json()).toMatchObject({ code: 'target_changed' });
+
+    // Picker captured on about:blank (unchanged) with clearStorage -> no_target_page
+    const blankCode = generatePickerCode({ target: { page, url: 'about:blank' } });
+    const blankCookie = (await route('GET', '?code=' + blankCode)).headers.get('set-cookie')!.split(';')[0];
+    const blankResp = await route('POST', '/import', { browser: 'chromium', profile: 'Default', domains: ['example.test'], clearStorage: true }, blankCookie);
+    expect(blankResp.status).toBe(400);
+    expect(await blankResp.json()).toMatchObject({ code: 'no_target_page' });
+    expect(context.addCookies).not.toHaveBeenCalled();
+
+    // Auth verification after cookies applied when tab navigates to about:blank -> verification reason target_changed
+    currentUrl = 'https://example.test/protected';
+    context.addCookies.mockImplementationOnce(async () => { currentUrl = 'about:blank'; });
+    const verifyReceipt = await runCookieImport(
+      { browser: 'chromium', profile: 'Default', domains: ['example.test'], verifyAuth: true },
+      { page, url: 'https://example.test/protected' },
+      () => {},
+      { identitySelector: '#me', expectedIdentity: 'Synthetic' },
+    );
+    expect(verifyReceipt.verification).toEqual({ verified: false, reason: 'target_changed' });
+
+    // Picker UI allowlist exposes no_target_page while preserving target_changed
+    const html = getCookiePickerHTML(9470);
+    expect(html).toContain("no_target_page: 'No HTTP(S) page is open. Open the target site first, then reopen the picker.'");
+    expect(html).toContain("target_changed: 'The captured target changed or is unavailable. Reopen the picker from the intended HTTP(S) page.'");
   });
 
   test('returns partial and zero receipts without exposing cookie values', async () => {
