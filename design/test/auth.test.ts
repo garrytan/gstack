@@ -474,4 +474,31 @@ describe("HOME unset, blank, or relative fallback", () => {
     });
     expect(fs.existsSync(path.join(tmpDir, "~"))).toBe(false);
   });
+
+  test("preserves trailing whitespace in valid absolute home directories without clobbering siblings", () => {
+    if (process.platform === "win32") return;
+    const siblingA = path.join(tmpDir, "profile");
+    const siblingB = path.join(tmpDir, "profile ");
+    fs.mkdirSync(path.join(siblingA, ".gstack"), { recursive: true });
+    fs.mkdirSync(siblingB, { recursive: true });
+    fs.writeFileSync(path.join(siblingA, ".gstack", "openai.json"), JSON.stringify({ api_key: "sk-a" }));
+
+    process.env.HOME = siblingB;
+    saveApiKey("sk-b", "openai");
+    expect(JSON.parse(fs.readFileSync(path.join(siblingA, ".gstack", "openai.json"), "utf-8"))).toEqual({ api_key: "sk-a" });
+    expect(JSON.parse(fs.readFileSync(path.join(siblingB, ".gstack", "openai.json"), "utf-8"))).toEqual({ api_key: "sk-b" });
+    expect(resolveApiKeyInfo()).toMatchObject({ key: "sk-b", source: "config" });
+
+    // Same preservation when the path comes from os.homedir() with HOME unset.
+    delete process.env.HOME;
+    const spy = spyOn(os, "homedir").mockReturnValue(siblingB);
+    try {
+      saveApiKey("sk-c", "openai");
+      expect(JSON.parse(fs.readFileSync(path.join(siblingA, ".gstack", "openai.json"), "utf-8"))).toEqual({ api_key: "sk-a" });
+      expect(JSON.parse(fs.readFileSync(path.join(siblingB, ".gstack", "openai.json"), "utf-8"))).toEqual({ api_key: "sk-c" });
+      expect(resolveApiKeyInfo()).toMatchObject({ key: "sk-c", source: "config" });
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });

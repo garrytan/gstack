@@ -47,15 +47,15 @@ export interface ApiKeyResolution {
 }
 
 function resolveHomeDir(): string {
-  const envHome = process.env.HOME?.trim();
+  const envHome = process.env.HOME;
   if (envHome && path.isAbsolute(envHome)) return envHome;
   if (process.platform === "win32") {
-    const userProfile = process.env.USERPROFILE?.trim();
+    const userProfile = process.env.USERPROFILE;
     if (userProfile && path.isAbsolute(userProfile)) return userProfile;
   }
   let home = "";
   try {
-    home = os.homedir().trim();
+    home = os.homedir();
   } catch {
     home = "";
   }
