@@ -11,6 +11,7 @@
   "rungs": {
     "frontier": [
       "claude-fable-5*",
+      "gpt-6.3-astra*",
       "gpt-6.2-astra*",
       "gpt-6-astra*"
     ],

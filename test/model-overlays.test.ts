@@ -165,6 +165,10 @@ describe('GPT-6 Astra model profile', () => {
   test('exact and suffixed Astra IDs select the Astra profile', () => {
     expect(resolveModel('gpt-6-astra')).toBe('gpt-6-astra');
     expect(resolveModel('gpt-6-astra-2026-09-01')).toBe('gpt-6-astra');
+    expect(resolveModel('gpt-6.2-astra')).toBe('gpt-6-astra');
+    expect(resolveModel('gpt-6.3-astra')).toBe('gpt-6-astra');
+    expect(resolveModel('gpt-6.3-astra-2026-12-11')).toBe('gpt-6-astra');
+    expect(resolveModel('gpt-6.3-astra[1m]')).toBe('gpt-6-astra');
   });
 
   test('overlay inherits generic GPT guidance', () => {

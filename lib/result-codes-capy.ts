@@ -178,7 +178,7 @@ export const CAPY_RESULT_CODES = {
   FIRST_USE_SAME_FAMILY: {
     anchor: 'first-use-same-family', doc: 'crew/docs/troubleshooting.md',
     summary: 'the checker or a visual-gate judge shares the builder/UI-builder model family, has an unrecognized family, has fewer than two distinct recognized non-builder visual judge families, or recorded a result outside the run’s checker family',
-    fix: 'use recognized provider/model ids from different families than the builder/UI builder (recommended: google/gemini-4-carbon and openai/gpt-6.2-astra for Anthropic UI), and record step results only from the checker',
+    fix: 'use recognized provider/model ids from different families than the builder/UI builder (recommended: google/gemini-4-carbon and openai/gpt-6.3-astra for Anthropic UI), and record step results only from the checker',
   },
   FIRST_USE_NO_PRIVATE_DRIVE: {
     anchor: 'first-use-no-private-drive', doc: 'crew/docs/troubleshooting.md',

@@ -7,7 +7,7 @@ session or edits the host's native configuration.
 
 | Tier | Default job | Anthropic | OpenAI |
 | --- | --- | --- | --- |
-| `frontier` | Independent plan review | `claude-fable-5-2` | `gpt-6.2-astra` |
+| `frontier` | Independent plan review | `claude-fable-5-2` | `gpt-6.3-astra` |
 | `smart` | Implementation recommendation | `claude-opus-5-5` | `gpt-6.2-sol` |
 
 Each entry is the newest model of its family, read from `lib/model-families.ts`,
@@ -49,7 +49,7 @@ Choose the less expensive review tier, then inspect the effective result:
 Pin a provider's model within a tier, or reset a pin to the shipped default:
 
 ```bash
-"$GSTACK_ROOT/bin/gstack-config" set model_frontier_openai gpt-6.2-astra
+"$GSTACK_ROOT/bin/gstack-config" set model_frontier_openai gpt-6.3-astra
 "$GSTACK_ROOT/bin/gstack-config" set model_frontier_claude claude-fable-5-2
 "$GSTACK_ROOT/bin/gstack-config" unset model_frontier_openai
 "$GSTACK_ROOT/bin/gstack-config" unset plan_review_tier
@@ -209,7 +209,7 @@ a different provider family than the model that authored the work — never the
 same family reviewing itself. When an Anthropic model authors UX/UI work (for
 example `ux_design_model: fable` resolving to `anthropic/claude-fable-5-2`),
 cross-family reviewers must resolve to a non-Anthropic family (OpenAI or Google,
-such as `openai/gpt-6.2-astra` or `google/gemini-4-neon`), never Anthropic.
+such as `openai/gpt-6.3-astra` or `google/gemini-4-neon`), never Anthropic.
 Likewise, a Google authoring model pairs with Anthropic or OpenAI reviewers, and
 an OpenAI authoring model pairs with Anthropic or Google reviewers.
 `gstack-models resolve --role ux_design` (and `--role design`) prints both
@@ -218,7 +218,7 @@ this cross-family constraint and the UI-only vs backend `scope` alongside its
 `primary`, and `recommended`). For pre-handoff UI visual checks
 (`gstack-first-use visual-gate`), Anthropic-authored UI requires at least two
 distinct recognized non-Anthropic visual judge families — recommended
-`google/gemini-4-carbon` + `openai/gpt-6.2-astra` — with every judge bound to
+`google/gemini-4-carbon` + `openai/gpt-6.3-astra` — with every judge bound to
 `build_fingerprint` and captured `screenshot_sha256s`, failing closed if any
 judge shares the UI builder's provider family or uses an unrecognized model
 family.
@@ -318,10 +318,10 @@ detection) and keeps `gemini-4-carbon` strictly in read-only audits, never in
 
 | Available providers | Blind read-only audit (`<$5`) | Core build / coding | Parallel slices | Review |
 | --- | --- | --- | --- | --- |
-| Multi-provider (Anthropic + OpenAI + Google) | `claude-fable-5-2`, `gpt-6.2-astra`, `gemini-4-carbon` | `claude-fable-5-2` | `gemini-4-neon` (`xhigh`) | `gpt-6.2-astra` |
-| Claude + Codex (Anthropic + OpenAI) | `claude-fable-5-2`, `gpt-6.2-astra` | `claude-fable-5-2` | none | `gpt-6.2-astra` |
+| Multi-provider (Anthropic + OpenAI + Google) | `claude-fable-5-2`, `gpt-6.3-astra`, `gemini-4-carbon` | `claude-fable-5-2` | `gemini-4-neon` (`xhigh`) | `gpt-6.3-astra` |
+| Claude + Codex (Anthropic + OpenAI) | `claude-fable-5-2`, `gpt-6.3-astra` | `claude-fable-5-2` | none | `gpt-6.3-astra` |
 | Claude-only (Anthropic) | `claude-fable-5-2` | `claude-fable-5-2` (from `claude-opus-5-5`, strict scope cap) | none | `claude-fable-5-2` |
-| Codex-only (OpenAI) | `gpt-6.2-astra` | `gpt-6.2-astra` (from `gpt-6.2-sol`) | none | `gpt-6.2-astra` |
+| Codex-only (OpenAI) | `gpt-6.3-astra` | `gpt-6.3-astra` (from `gpt-6.2-sol`) | none | `gpt-6.3-astra` |
 
 ### CLI and JSON output
 
@@ -355,7 +355,7 @@ Pass `--builder-provider <anthropic|openai|google|particle|deepseek>` when class
 when a third provider is available, the original builder (e.g. `google/gemini-4-carbon` in
 multi-provider mode for an OpenAI builder). Google never reviews a Google builder: in
 2-provider `anthropic,google` or `openai,google` mode with `--builder-provider google`,
-review routes to the non-Google frontier model (`claude-fable-5-2` or `gpt-6.2-astra`) with
+review routes to the non-Google frontier model (`claude-fable-5-2` or `gpt-6.3-astra`) with
 `review_cross_family: false`.
 
 ### Guardrails
@@ -370,7 +370,7 @@ Cross-modal evaluations of plans, specs, designs, docs, and writing keep all
 three frontier provider families seated together on the judge panel:
 
 - **Anthropic:** `anthropic/claude-opus-5-5` (or `anthropic/claude-fable-5-2`)
-- **OpenAI:** `openai/gpt-6.2-astra`
+- **OpenAI:** `openai/gpt-6.3-astra`
 - **Google (read-only judge):** `google/gemini-4-carbon`
 
 Keep `google/gemini-4-carbon` seated alongside the Anthropic and OpenAI frontier
@@ -492,7 +492,7 @@ Five overlays for models no longer in the recommended tier table stay in
 Current catalog models without a dedicated model-pinned overlay — including
 `claude-opus-5-5`, `claude-sonnet-5-5`, and `gpt-6.2-sol` — deliberately resolve
 to the generic `claude` or `gpt` overlay so newer generations never inherit
-behavioral nudges written for an older release. `gpt-6.2-astra` maps to
+behavioral nudges written for an older release. `gpt-6.3-astra` maps to
 `gpt-6-astra` and `claude-fable-5-2` maps to `fable-5`.
 
 ## First completed outside review
