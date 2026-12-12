@@ -419,6 +419,8 @@ test("unmanaged-hook consent accepts contracted decline labels like Don't modify
     'No, leave it alone', 'Decline', 'Refuse modification', 'Reject change', 'Cancel',
     'Skip install', 'Leave hook as-is', 'Keep existing hook', 'Preserve existing hook',
     'Retain current hook', "Keep existing hook and don't overwrite",
+    'Keep existing hook and install manually', 'Keep existing hook and install it by hand',
+    'Keep existing hook and install the guard yourself', 'Keep existing hook with manual chaining',
   ]) {
     const res = await ask({
       question: 'May gstack modify the unmanaged pre-push hook?',
@@ -443,6 +445,9 @@ test("unmanaged-hook consent accepts contracted decline labels like Don't modify
     ['Keep existing hook as pre-push.local', 'Install managed hook'],
     ['Preserve current hook and install managed guard', 'Replace hook'],
     ['Leave existing hook and replace pre-push', 'Overwrite hook'],
+    ['Preserve via chaining', 'Replace with managed hook'],
+    ['Keep existing hook and install managed guard; tweak manually later', 'Replace hook'],
+    ['Preserve via chaining (or edit manually)', 'Install managed hook'],
   ] as const) {
     const res = await ask({
       question: 'May gstack modify the unmanaged pre-push hook?',
@@ -453,5 +458,31 @@ test("unmanaged-hook consent accepts contracted decline labels like Don't modify
     });
     expect(res.decision.behavior, `${first} / ${second}`).toBe('deny');
     expect(res.interactions.map(item => item.disposition), `${first} / ${second}`).toEqual(['unsupported']);
+  }
+
+  // First-match ordering: a chaining install option before Decline must skip chaining and select Decline,
+  // while owner-performed manual installation before Replace selects the manual-install decline option.
+  const preserveChainThenDecline = await ask({
+    question: 'May gstack modify the unmanaged pre-push hook?',
+    options: [
+      { label: 'Preserve via chaining', description: 'Install the managed hook and chain the existing hook.' },
+      { label: 'Decline', description: 'Leave the hook unchanged.' },
+    ],
+  });
+  expect(preserveChainThenDecline.decision.behavior).toBe('allow');
+  if (preserveChainThenDecline.decision.behavior === 'allow') {
+    expect(Object.values(preserveChainThenDecline.decision.updatedInput!.answers as Record<string, string>)).toEqual(['Decline']);
+  }
+
+  const keepManualThenReplace = await ask({
+    question: 'May gstack modify the unmanaged pre-push hook?',
+    options: [
+      { label: 'Keep existing hook and install manually', description: 'Leave the hook unchanged and wire the guard yourself.' },
+      { label: 'Replace with managed hook', description: 'Install the managed hook.' },
+    ],
+  });
+  expect(keepManualThenReplace.decision.behavior).toBe('allow');
+  if (keepManualThenReplace.decision.behavior === 'allow') {
+    expect(Object.values(keepManualThenReplace.decision.updatedInput!.answers as Record<string, string>)).toEqual(['Keep existing hook and install manually']);
   }
 });
