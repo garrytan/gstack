@@ -10,7 +10,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
-import { VERDICT_BASIS_VERSION, declaredVerify, healthStack, isOfflineEnv, ledgerPath, load, manifestChecks, quickLine, testVerdict, type Outcome } from '../lib/checks';
+import { VERDICT_BASIS_VERSION, declaredVerify, healthStack, isOfflineEnv, ledgerPath, manifestChecks, quickLine, readLedger, testVerdict, type Outcome } from '../lib/checks';
 import { mergeTestOutcomes } from '../lib/checks-fallback';
 import { parseSummary } from '../lib/pregate/summary';
 import type { CheckResult } from '../lib/pregate/types';
@@ -446,19 +446,20 @@ describe('gstack-checks on a fixture repo', () => {
 
     // Overwrite last-run.json with a pre-upgrade (unversioned basis) same-tree PASS ledger.
     const env = { ...process.env, ...s.repo.env };
-    const loaded = load(s.repo.work, 'main', 30_000, env);
-    if ('refused' in loaded) throw new Error(loaded.refused);
-    const oldBasis = createHash('sha256')
-      .update(JSON.stringify([loaded.ctx.baseRef, loaded.ctx.baseSha, loaded.ctx.configLabel, loaded.ctx.configDigest ?? '']))
-      .digest('hex');
     const file = ledgerPath(s.repo.work, env);
+    const current = readLedger(file);
+    if (!current) throw new Error(`missing ledger at ${file}`);
+    const baseSha = s.repo.git('rev-parse', 'origin/main');
+    const configDigest = createHash('sha256')
+      .update(fs.readFileSync(path.join(s.repo.work, '.gstack/pregate.json')))
+      .digest('hex');
+    const oldBasis = createHash('sha256')
+      .update(JSON.stringify(['origin/main', baseSha, 'origin/main:.gstack/pregate.json', configDigest]))
+      .digest('hex');
+    expect(oldBasis).not.toBe(current.basis);
     fs.writeFileSync(file, JSON.stringify({
-      tree: loaded.ctx.wtree,
-      set: loaded.set,
+      ...current,
       basis: oldBasis,
-      at: new Date().toISOString(),
-      results: [{ name: 'typecheck', verdict: 'PASS' }, { name: 'tests', verdict: 'PASS' }],
-      notCovered: [],
     }, null, 2) + '\n');
 
     // Command trust stays valid, while status rejects the stale ledger.
