@@ -6,6 +6,27 @@
  */
 export interface RunnerSummary { executed: number | null; skipped: number | null; failed: number | null }
 
+/** Whether a parsed runner summary confirms at least one failing test. */
+export function hasCountedFailure(summary: Pick<RunnerSummary, 'failed'>): boolean {
+  return summary.failed !== null && summary.failed > 0;
+}
+
+/**
+ * Sum parsed failure counts across chunks or run groups: exact total when every
+ * run reported a summary, positive confirmed count when a failing run sits beside
+ * an unknown-count run, and null only when no failure was confirmed and at least
+ * one run had no recognized summary.
+ */
+export function sumFailedCounts(runs: readonly Pick<RunnerSummary, 'failed'>[]): number | null {
+  let total = 0;
+  let allKnown = true;
+  for (const r of runs) {
+    if (r.failed === null) { allKnown = false; continue; }
+    total += r.failed;
+  }
+  return allKnown || total > 0 ? total : null;
+}
+
 const UNKNOWN_SUMMARY: RunnerSummary = { executed: null, skipped: null, failed: null };
 
 /** bats: the pretty `N tests, M failures[, K skipped]` line or the TAP plan `1..N`. */
