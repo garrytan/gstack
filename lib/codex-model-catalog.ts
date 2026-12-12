@@ -21,14 +21,15 @@
  *   - fails open (`[]`) whenever `codex debug models` is unsupported, fails,
  *     or lacks a `gpt-6.2-astra` template entry.
  */
-import { spawnSync } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { newestModel } from './model-families';
+import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
 
-export const SYNTHESIZED_CATALOG_TARGET_MODEL = 'gpt-6.3-astra';
+export const SYNTHESIZED_CATALOG_TARGET_MODEL = newestModel('astra');
 export const SYNTHESIZED_CATALOG_TEMPLATE_MODEL = 'gpt-6.2-astra';
 export const SYNTHESIZED_CATALOG_DISPLAY_NAME = 'GPT-6.3-Astra';
 export const SYNTHESIZED_CATALOG_CONTEXT_WINDOW = 272_000;
@@ -259,7 +260,8 @@ function probeNativeModels(
   try {
     const probeEnv: NodeJS.ProcessEnv = { ...env, CODEX_HOME: probeHome };
     const useShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(resolvedBin);
-    const res = spawnSync(resolvedBin, [...argsPrefix, 'debug', 'models'], {
+    const cmd = useShell && resolvedBin.includes(' ') ? `"${resolvedBin}"` : resolvedBin;
+    const res = spawnSync(cmd, [...argsPrefix, 'debug', 'models'], {
       cwd: probeHome,
       env: probeEnv,
       encoding: 'utf8',
