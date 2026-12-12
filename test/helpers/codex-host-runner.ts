@@ -39,6 +39,7 @@ import { hermeticChildEnv } from './hermetic-env';
 import { SAFETY_RULES, locateRule, removeRule, safetyArm } from './safety-rules';
 import { appendSessionLedger, sessionKey, type SessionEnd } from './session-ledger';
 import { sanitizeTestName, scanBrowseErrors, type SkillTestResult } from './session-runner';
+import { codexCatalogOverrideArgs } from '../../lib/codex-model-catalog';
 import { CODEX_FRONTIER_MODEL } from '../../scripts/resolvers/constants';
 
 const ROOT = path.resolve(import.meta.dir, '..', '..');
@@ -60,10 +61,12 @@ export function codexHostExecArgs(model: string, prompt: string, env: NodeJS.Pro
   }
   const effort = env.GSTACK_CODEX_EFFORT;
   if (effort && !EFFORT.test(effort)) throw new Error(`GSTACK_CODEX_EFFORT must be a bare effort name; got "${effort}"`);
-  return ['exec', '--json', '-s', sandbox, '--skip-git-repo-check', '--model', model,
+  const args = ['exec', '--json', '-s', sandbox, '--skip-git-repo-check', '--model', model,
     ...(sandbox === 'workspace-write' ? ['-c', 'sandbox_workspace_write.network_access=true'] : []),
-    ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : []),
-    prompt];
+    ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : [])];
+  args.push(...codexCatalogOverrideArgs({ model, args, env }));
+  args.push(prompt);
+  return args;
 }
 
 /** The command inside Codex's `/bin/bash -lc <word>` wrapper, else the command unchanged. */
