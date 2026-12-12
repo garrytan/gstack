@@ -29,12 +29,12 @@ import { readRuledNotes } from './ruled-notes';
 import { buildRunManifest, computePromptSha, GIT_SHA_RE, type RunManifest } from './run-manifest';
 import { runScriptSync } from './script-invocation';
 import { resolveBaseBranch } from './ship-policy';
+import { REVIEW_LOOP_ENFORCE_KEY_VERSION as REVIEW_LOOP_ENFORCE_VERSION } from './ship-policy-keys';
 import { parseReviewLoop } from './ship-receipt';
 import { baseMergeOnly, patchId, productRules, productSpec, verifiedOutputs } from './ship-receipt-patch';
 import { resolveStateRoot } from './state-root';
 import { spawnSync } from './spawn-sync';
-
-export const REVIEW_LOOP_ENFORCE_VERSION = '1.110.4.0';
+export { REVIEW_LOOP_ENFORCE_VERSION };
 
 const HEX_TREE = /^[0-9a-f]{40,64}$/i;
 const ROOT_DIR = path.resolve(import.meta.dir, '..');

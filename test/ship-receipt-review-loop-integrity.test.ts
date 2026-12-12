@@ -697,11 +697,11 @@ describe('7. read --check-prose catches prose review-loop counter claims when re
 });
 
 describe('8. Pass 1 review regressions: version floor, detached HEAD + tag collision, base-merged reviewed_tree, legacy JSON', () => {
-  test('pre-fix receipt at current base VERSION (1.110.3.0) without reviewed_tree or run_manifest stays legacy across verify and bindShippedReceipt', () => {
+  test('pre-fix receipt strictly below REVIEW_LOOP_ENFORCE_VERSION without reviewed_tree or run_manifest stays legacy across verify and bindShippedReceipt', () => {
     const repo = makeCodeBranch('rl-base-ver-', { 'src/app.ts': 'export const n = 1;\n' });
     const head = repo.git('rev-parse', 'HEAD');
     const headTree = repo.git('rev-parse', 'HEAD^{tree}');
-    const baseVersion = fs.readFileSync(path.resolve(import.meta.dir, '..', 'VERSION'), 'utf8').trim();
+    const baseVersion = '1.111.0.0';
     const preFixReceipt = orderReceipt({
       schema_version: 1,
       pr: 41,
@@ -1509,7 +1509,23 @@ describe('10. Multi-ledger flags, light zero-runtime done, dirty tree, voice sta
         review_exclude_paths: ['generated/report.txt'],
       },
     });
-    const revExcl = receiptReviewAtHead(repoExcl.work, 'main', path.resolve('bin'), repoExcl.git('rev-parse', 'HEAD'));
+    const prevEnv = {
+      GSTACK_STATE_ROOT: process.env.GSTACK_STATE_ROOT,
+      GSTACK_HOME: process.env.GSTACK_HOME,
+      GSTACK_STATE_DIR: process.env.GSTACK_STATE_DIR,
+    };
+    process.env.GSTACK_STATE_ROOT = repoExcl.env.GSTACK_STATE_ROOT;
+    process.env.GSTACK_HOME = repoExcl.env.GSTACK_STATE_ROOT;
+    process.env.GSTACK_STATE_DIR = repoExcl.env.GSTACK_STATE_ROOT;
+    let revExcl: ReturnType<typeof receiptReviewAtHead>;
+    try {
+      revExcl = receiptReviewAtHead(repoExcl.work, 'main', path.resolve('bin'), repoExcl.git('rev-parse', 'HEAD'));
+    } finally {
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
     expect(revExcl.exclude.state).toBe('active');
     if (revExcl.exclude.state === 'active') expect(revExcl.exclude.excluded.has('generated/report.txt')).toBe(true);
     expect(revExcl.depth.publishes_numbers).toBeUndefined();

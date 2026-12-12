@@ -8,10 +8,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { sanitizeSlug, slugFromEnvironment } from '../../lib/bin-context';
 import { resolveBranchLikeSlug } from '../../lib/ship-receipt-loop';
-import { runScriptSync } from '../../lib/script-invocation';
 
-const ROOT = path.resolve(import.meta.dir, '..', '..');
-const BIN = path.join(ROOT, 'bin');
 
 export interface SeedReviewLoopOptions {
   work: string;
@@ -55,10 +52,7 @@ export function seedCleanReviewLoop(opts: SeedReviewLoopOptions): SeededReviewLo
   const slug = slugFromEnvironment(stateRoot, opts.work, { scope: 'repository' });
   if (prevSlug === undefined) delete process.env.GSTACK_PROJECT_SLUG;
   else process.env.GSTACK_PROJECT_SLUG = prevSlug;
-  const dirty = git('status', '--porcelain').stdout.trim();
-  const wtree = dirty
-    ? (runScriptSync(path.join(BIN, 'gstack-wtree'), ['--review'], { cwd: opts.work, encoding: 'utf8', timeout: 30_000, env: mergedEnv }, { env: mergedEnv }).stdout.trim() || tree)
-    : tree;
+  const wtree = tree;
   const logDir = path.join(stateRoot, 'projects', slug);
   fs.mkdirSync(logDir, { recursive: true });
   const logFile = path.join(logDir, `${branch}-reviews.jsonl`);
