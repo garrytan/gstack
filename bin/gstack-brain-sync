@@ -783,24 +783,42 @@ preflight_repo_identity_merge() {
   else
     : > "$pf_dir/head.z"
   fi
+  # Buckets already in the common history are shared with origin; one that is
+  # new there (not in base.z) is checked against any local owner below.
+  if [ -n "$diff_base" ] && "${lit[@]}" rev-parse -q --verify "$diff_base^{commit}" >/dev/null 2>&1; then
+    if ! "${lit[@]}" ls-tree -r -z --name-only "$diff_base" -- projects > "$pf_dir/base.z" 2>/dev/null; then
+      rm -rf "$pf_dir" 2>/dev/null || true
+      ID_PREFLIGHT_ERR="git ls-tree failed for $diff_base while checking .repo-identity ownership"
+      return 1
+    fi
+  else
+    : > "$pf_dir/base.z"
+  fi
+  # Marker snapshots live in their own directory: a project slug is any name,
+  # so target.<slug> beside target.z would let slug "z" replace the path list.
+  if ! mkdir "$pf_dir/snaps" 2>/dev/null; then
+    rm -rf "$pf_dir" 2>/dev/null || true
+    ID_PREFLIGHT_ERR="could not create temporary dir to verify .repo-identity ownership before merge"
+    return 1
+  fi
   while IFS= read -r -d '' rel; do
     if is_project_repo_identity_path "$rel"; then
       slug="${rel#projects/}"
       slug="${slug%/.repo-identity}"
-      if ! "${lit[@]}" show "$target_ref:$rel" > "$pf_dir/target.$slug" 2>/dev/null; then
+      if ! "${lit[@]}" show "$target_ref:$rel" > "$pf_dir/snaps/target.$slug" 2>/dev/null; then
         rm -rf "$pf_dir" 2>/dev/null || true
         ID_PREFLIGHT_ERR="git show failed for $target_ref:$rel while checking .repo-identity ownership"
         return 1
       fi
       if "${lit[@]}" cat-file -e "HEAD:$rel" 2>/dev/null; then
-        if ! "${lit[@]}" show "HEAD:$rel" > "$pf_dir/head.$slug" 2>/dev/null; then
+        if ! "${lit[@]}" show "HEAD:$rel" > "$pf_dir/snaps/head.$slug" 2>/dev/null; then
           rm -rf "$pf_dir" 2>/dev/null || true
           ID_PREFLIGHT_ERR="git show failed for HEAD:$rel while checking .repo-identity ownership"
           return 1
         fi
       fi
       if [ -n "$diff_base" ] && "${lit[@]}" cat-file -e "$diff_base:$rel" 2>/dev/null; then
-        if ! "${lit[@]}" show "$diff_base:$rel" > "$pf_dir/base.$slug" 2>/dev/null; then
+        if ! "${lit[@]}" show "$diff_base:$rel" > "$pf_dir/snaps/base.$slug" 2>/dev/null; then
           rm -rf "$pf_dir" 2>/dev/null || true
           ID_PREFLIGHT_ERR="git show failed for $diff_base:$rel while checking .repo-identity ownership"
           return 1
@@ -813,6 +831,7 @@ preflight_repo_identity_merge() {
 import os, sys
 
 home, pf_dir = sys.argv[1:3]
+snap_dir = os.path.join(pf_dir, "snaps")
 
 def read_z_paths(path):
     with open(path, "rb") as f:
@@ -921,16 +940,17 @@ def bucket_has_untracked_local_user_files(slug, head_files):
 
 head_by_slug, head_id_slugs = bucket_map(read_z_paths(os.path.join(pf_dir, "head.z")))
 target_by_slug, target_id_slugs = bucket_map(read_z_paths(os.path.join(pf_dir, "target.z")))
+base_by_slug, _base_id_slugs = bucket_map(read_z_paths(os.path.join(pf_dir, "base.z")))
 
 conflicts = []
 stash_ids = []
 
 for slug in sorted(target_id_slugs):
     id_rel = f"projects/{slug}/.repo-identity"
-    orig_st, orig_val = read_snap_id(os.path.join(pf_dir, f"target.{slug}"))
+    orig_st, orig_val = read_snap_id(os.path.join(snap_dir, f"target.{slug}"))
     if slug in head_id_slugs:
-        head_st, head_val = read_snap_id(os.path.join(pf_dir, f"head.{slug}"))
-        base_st, base_val = read_snap_id(os.path.join(pf_dir, f"base.{slug}"))
+        head_st, head_val = read_snap_id(os.path.join(snap_dir, f"head.{slug}"))
+        base_st, base_val = read_snap_id(os.path.join(snap_dir, f"base.{slug}"))
         if head_st == "ok" and orig_st == "ok" and head_val == orig_val:
             continue
         if base_st == "ok" and head_st == "ok" and base_val == head_val and orig_st == "ok":
@@ -954,6 +974,18 @@ for slug in sorted(target_id_slugs):
         stash_ids.append(id_rel)
         continue
     conflicts.append(f"projects/{slug}/ (local .repo-identity differs from origin on non-empty bucket)")
+
+# An incoming bucket with no .repo-identity (an older gstack, or a repository
+# with no remote) that is new to the shared history must not merge into a
+# local bucket that already has an owner and files of its own.
+for slug in sorted(set(target_by_slug) - target_id_slugs):
+    if slug in base_by_slug:
+        continue
+    disk_st, _disk_val = read_disk_id(os.path.join(home, f"projects/{slug}/.repo-identity"))
+    if slug not in head_id_slugs and disk_st == "absent":
+        continue
+    if bucket_has_local_user_files(slug, head_by_slug.get(slug, set())):
+        conflicts.append(f"projects/{slug}/ (incoming files have no .repo-identity; the local bucket already has an owner)")
 
 if conflicts:
     shown = "; ".join(conflicts[:5])

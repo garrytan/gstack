@@ -439,9 +439,11 @@ _format_v3_entry() { # $1 slug, $2 id, $3 cfg, $4 legacy, $5 rem -> sets _fv3_ou
 }
 
 # Pure-bash zero-git-spawn outermost origin lookup for warm-hit validation & live v2 resolution.
-# Sets _foo_root, _foo_url, _foo_complex (0|1), _foo_fp.
+# Sets _foo_root, _foo_url, _foo_complex (0|1), _foo_fp. A complex ancestor that
+# wraps a different inner repository leaves _foo_fp empty (never warm-cached):
+# its digest cannot see the inner repository's origin change.
 _fast_outermost_origin() { # $1 dir, $2 marker_root
-  local dir="$1" mroot="${2:-}" depth=0 parent="" cdir=""
+  local dir="$1" mroot="${2:-}" depth=0 parent="" cdir="" inner_c=""
   _foo_root="" _foo_url="" _foo_complex=0 _foo_fp="none"
   if [[ -n "$mroot" ]]; then
     if [[ -e "$mroot/.git" ]]; then
@@ -464,9 +466,11 @@ _fast_outermost_origin() { # $1 dir, $2 marker_root
         gstack_git_config_origin "$cdir"
         if [[ "$_gri_cfg_status" == "complex" ]]; then
           _foo_root="$dir"; _foo_url=""; _foo_complex=1; _foo_fp="$_gri_cfg_complex_fp"
+          if [[ -n "$inner_c" && "$inner_c" != "$cdir" ]]; then _foo_fp=""; fi
         elif [[ "$_gri_cfg_status" == "ok" ]]; then
           _foo_root="$dir"; _foo_url="$_gri_cfg_origin"; _foo_complex=0; _foo_fp=$(gstack_sha256_16 "$_foo_url")
         fi
+        [[ -n "$inner_c" ]] || inner_c="$cdir"
       fi
     fi
     _slug_dirname "$dir"; parent="$_sd_out"
@@ -1591,6 +1595,15 @@ fi
 # 3b. Re-sanitize unconditionally before claiming or printing.
 _slug_clean "$SLUG"; SLUG="$_sc_out"
 case "$SLUG" in .|..) SLUG="" ;; esac
+
+# 3c. A folder whose name leaves no usable letter or digit (a non-ASCII name
+#     with no remote) gets a deterministic local-<8hex> name from its own
+#     identity, claimed below like any other slug. Twin of slugFromEnvironment.
+if [[ -z "$SLUG" && "$SLUG_FROM_ENV" -eq 0 && -z "$MARKER_ROOT" ]]; then
+  _ensure_own_identity
+  _lf_h=$(gstack_sha256_16 "${OWN_PREV_DIR_ID:-$OWN_PRIMARY_ID}")
+  if [[ "${#_lf_h}" -eq 16 ]]; then SLUG="local-${_lf_h:0:8}"; fi
+fi
 
 # 4b. Atomic .repo-identity ownership claim / <slug>-<8hex> disambiguation
 #     BEFORE publishing v3 or v2 cache entries.

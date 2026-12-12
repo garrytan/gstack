@@ -1486,4 +1486,104 @@ describe('v3 cross-repo slug isolation, ownership & v2 compatibility', () => {
     expect(sh.status, sh.stderr).toBe(0);
     expect(sh.stdout.trim().split('\n')).toEqual(['remote:/srv/app', 'remote:/srv/app.git']);
   });
+
+  test('a complex outer git ancestor never warm-caches over an inner repo, so an inner origin change is seen in Bash and TS', async () => {
+    const { slugFromEnvironment, readVersionedSlugCache } = await import('../lib/bin-context');
+    const bashState = path.join(isoTmp, 'nested-bash-state');
+    const tsState = path.join(isoTmp, 'nested-ts-state');
+    fs.mkdirSync(bashState, { recursive: true });
+    fs.mkdirSync(tsState, { recursive: true });
+
+    // Outer repo: no origin, one user-only [include] (complex config). Inner repo: its own origin.
+    const outer = makeGitRepo('nested-complex/outer');
+    fs.writeFileSync(path.join(outer, '.git', 'user.inc'), '[user]\n\tname = Outer Person\n');
+    expect(spawnSync('git', ['-C', outer, 'config', '--local', 'include.path', 'user.inc'], { encoding: 'utf8', timeout: 15_000 }).status).toBe(0);
+    const inner = makeGitRepo('nested-complex/outer/inner', 'https://github.com/acme/inner-a.git');
+
+    const runBash = () => {
+      const r = spawnSync('bash', [GSTACK_SLUG], { cwd: inner, env: isoEnv({ GSTACK_HOME: bashState }), encoding: 'utf8', timeout: 30_000 });
+      expect(r.status, r.stderr).toBe(0);
+      return r.stdout.match(/^SLUG=(.+)$/m)?.[1];
+    };
+    expect(runBash()).toBe('acme-inner-a');
+    expect(slugFromEnvironment(tsState, inner)).toBe('acme-inner-a');
+
+    // Neither runtime records a cfg: fingerprint: the outer digest cannot see the inner origin.
+    for (const state of [bashState, tsState]) {
+      const v3Dir = path.join(state, 'slug-cache', 'v3');
+      const entries = fs.readdirSync(v3Dir).map((f) => fs.readFileSync(path.join(v3Dir, f), 'utf8')).join('\n');
+      expect(entries).toContain('v3:acme-inner-a');
+      expect(entries).not.toContain('cfg:');
+      expect(readVersionedSlugCache(state, inner)).toBeUndefined();
+    }
+
+    // The inner origin changes; the outer config is untouched. Both runtimes follow the new origin.
+    expect(spawnSync('git', ['-C', inner, 'remote', 'set-url', 'origin', 'https://github.com/acme/inner-b.git'], { encoding: 'utf8', timeout: 15_000 }).status).toBe(0);
+    for (const state of [bashState, tsState]) expect(readVersionedSlugCache(state, inner)).toBeUndefined();
+    expect(runBash()).toBe('acme-inner-b');
+    expect(slugFromEnvironment(tsState, inner)).toBe('acme-inner-b');
+    expect(slugFromEnvironment(bashState, inner)).toBe('acme-inner-b');
+
+    // A linked worktree nested inside its own complex repo shares one git dir and still hits warm.
+    const solo = makeGitRepo('nested-complex/solo');
+    fs.writeFileSync(path.join(solo, '.git', 'origin.inc'), '[remote "origin"]\n\turl = https://github.com/acme/solo.git\n');
+    expect(spawnSync('git', ['-C', solo, 'config', '--local', 'include.path', 'origin.inc'], { encoding: 'utf8', timeout: 15_000 }).status).toBe(0);
+    expect(
+      spawnSync('git', ['-C', solo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-q', '-m', 'init'], {
+        encoding: 'utf8',
+        timeout: 15_000,
+      }).status,
+    ).toBe(0);
+    const nestedWt = path.join(solo, '.wt', 'one');
+    expect(spawnSync('git', ['-C', solo, 'worktree', 'add', '-q', '-b', 'wt-one', nestedWt], { encoding: 'utf8', timeout: 15_000 }).status).toBe(0);
+    const wtRes = spawnSync('bash', [GSTACK_SLUG], { cwd: nestedWt, env: isoEnv({ GSTACK_HOME: bashState }), encoding: 'utf8', timeout: 30_000 });
+    expect(wtRes.status, wtRes.stderr).toBe(0);
+    expect(wtRes.stdout.match(/^SLUG=(.+)$/m)?.[1]).toBe('acme-solo');
+    expect(readVersionedSlugCache(bashState, nestedWt)).toBe('acme-solo');
+  });
+
+  test('no-remote folders whose names have no usable letter or digit get distinct owned local-<8hex> slugs, identical in Bash and TS', async () => {
+    const { slugFromEnvironment } = await import('../lib/bin-context');
+    const { createHash } = await import('crypto');
+    const localSlug = (identity: string) => `local-${createHash('sha256').update(identity).digest('hex').slice(0, 8)}`;
+
+    for (const starter of ['bash', 'ts'] as const) {
+      const state = path.join(isoTmp, `nonascii-${starter}-state`);
+      fs.mkdirSync(state, { recursive: true });
+      const tokyo = path.join(isoTmp, `nonascii-${starter}`, '東京');
+      const osaka = path.join(isoTmp, `nonascii-${starter}`, '大阪');
+      fs.mkdirSync(tokyo, { recursive: true });
+      fs.mkdirSync(osaka, { recursive: true });
+
+      const runBash = (cwd: string) => {
+        const r = spawnSync('bash', [GSTACK_SLUG], { cwd, env: isoEnv({ GSTACK_HOME: state }), encoding: 'utf8', timeout: 30_000 });
+        expect(r.status, r.stderr).toBe(0);
+        return r.stdout.match(/^SLUG=(.*)$/m)?.[1] ?? '';
+      };
+      const first = (cwd: string) => (starter === 'bash' ? runBash(cwd) : slugFromEnvironment(state, cwd));
+      const other = (cwd: string) => (starter === 'bash' ? slugFromEnvironment(state, cwd) : runBash(cwd));
+
+      const tokyoSlug = first(tokyo);
+      const osakaSlug = first(osaka);
+      expect(tokyoSlug).toBe(localSlug(`dir:${tokyo}`));
+      expect(osakaSlug).toBe(localSlug(`dir:${osaka}`));
+      expect(tokyoSlug).toMatch(/^local-[0-9a-f]{8}$/);
+      expect(osakaSlug).not.toBe(tokyoSlug);
+      expect(other(tokyo)).toBe(tokyoSlug);
+      expect(other(osaka)).toBe(osakaSlug);
+
+      // Each bucket is claimed by its own folder, and nothing lands in a shared or unnamed bucket.
+      expect(fs.readFileSync(path.join(state, 'projects', tokyoSlug, '.repo-identity'), 'utf8').trim()).toBe(`dir:${tokyo}`);
+      expect(fs.readFileSync(path.join(state, 'projects', osakaSlug, '.repo-identity'), 'utf8').trim()).toBe(`dir:${osaka}`);
+      expect(fs.readdirSync(path.join(state, 'projects')).sort()).toEqual([osakaSlug, tokyoSlug].sort());
+
+      // `git init` with a cold slug cache keeps the same bucket and upgrades its owner to git:.
+      fs.writeFileSync(path.join(state, 'projects', tokyoSlug, 'learnings.jsonl'), '{"before":true}\n');
+      fs.rmSync(path.join(state, 'slug-cache'), { recursive: true, force: true });
+      expect(spawnSync('git', ['init', '-q', '-b', 'main', tokyo], { encoding: 'utf8', timeout: 15_000 }).status).toBe(0);
+      expect(first(tokyo)).toBe(tokyoSlug);
+      expect(other(tokyo)).toBe(tokyoSlug);
+      expect(fs.readFileSync(path.join(state, 'projects', tokyoSlug, '.repo-identity'), 'utf8').trim()).toBe(`git:${path.join(tokyo, '.git')}`);
+    }
+  });
 });

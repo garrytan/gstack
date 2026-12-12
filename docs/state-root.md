@@ -102,7 +102,9 @@ lives in `projects/<slug>/`. `bin/gstack-slug` picks the slug from the git
   `product-repo-<16 hex>`. The hex is a digest of the canonical remote, so
   `customer-a/product/repo` and `customer-b/product/repo` get separate buckets,
   and the ssh, https and ssh-with-port spellings of one repository share one.
-- Without a remote, the project root's directory name is used.
+- Without a remote, the project root's directory name is used. A name with no
+  ASCII letter or digit (`東京`) files under `local-<8 hex>`, a digest of that
+  folder's identity, so two such folders never share a bucket.
 
 **Bucket ownership and collision isolation.** Each bucket records its owner
 identity in `projects/<slug>/.repo-identity` (canonical remote URL when one

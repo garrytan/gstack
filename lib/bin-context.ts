@@ -469,7 +469,11 @@ function formatV3Entry(slug: string, id: string, cfg = "", legacy = "", rem = ""
   return `${parts.join("\n")}\n`;
 }
 
-/** Zero-git-spawn outermost origin lookup for warm-hit verification and fast reads. */
+/**
+ * Zero-git-spawn outermost origin lookup for warm-hit verification and fast reads.
+ * A complex ancestor that wraps a different inner repository returns an empty
+ * fp (never warm-cached): its digest cannot see the inner repository's origin change.
+ */
 function fastOutermostOrigin(cwd: string, markerRoot: string): { root: string; url: string; complex: boolean; fp: string } {
   if (markerRoot) {
     const common = existsSync(join(markerRoot, ".git")) ? gitCommonDir(markerRoot) : "";
@@ -485,6 +489,7 @@ function fastOutermostOrigin(cwd: string, markerRoot: string): { root: string; u
   let url = "";
   let fp = "none";
   let complex = false;
+  let innerCommon = "";
   for (let depth = 0; dir && dir !== "/" && depth < 64; depth++) {
     if (existsSync(join(dir, ".git"))) {
       const common = gitCommonDir(dir);
@@ -493,7 +498,7 @@ function fastOutermostOrigin(cwd: string, markerRoot: string): { root: string; u
         if (res.status === "complex") {
           root = dir;
           url = "";
-          fp = res.fp;
+          fp = innerCommon && innerCommon !== common ? "" : res.fp;
           complex = true;
         } else if (res.status === "ok") {
           root = dir;
@@ -501,6 +506,7 @@ function fastOutermostOrigin(cwd: string, markerRoot: string): { root: string; u
           fp = res.fp;
           complex = false;
         }
+        innerCommon ||= common;
       }
     }
     const parent = dirname(dir);
@@ -1483,7 +1489,12 @@ export function slugFromEnvironment(
   if (!baseSlug && projectRoot) baseSlug = sanitizeSlug(basename(projectRoot));
   if (!baseSlug) baseSlug = sanitizeSlug(basename(cwd));
   baseSlug = sanitizeSlug(baseSlug);
-  if (!baseSlug || baseSlug === "." || baseSlug === "..") return "unknown";
+  // A folder whose name leaves no usable letter or digit (a non-ASCII name with
+  // no remote) gets a deterministic local-<8hex> name from its own identity,
+  // claimed below like any other slug. Twin of gstack-slug step 3c.
+  if (!baseSlug || baseSlug === "." || baseSlug === "..") {
+    baseSlug = `local-${createHash("sha256").update(prevDirId || primaryId).digest("hex").slice(0, 8)}`;
+  }
 
   // 3. Claim or disambiguate bucket BEFORE cache publication.
   const ownRoots = new Set<string>(
