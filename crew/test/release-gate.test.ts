@@ -13,12 +13,13 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../../lib/bun-isolation';
 import {
-  MAX_RELEASE_ATTEMPTS, OPEN_GATE_CADENCES, RELEASE_TRIAL_RESERVATION_USD, activeHold, bisectGate, classifyRun, gateStatus, loadReleaseGate, narrow, parseReport, planPrefixes, releaseRecords, runGate,
+  CLOCK_SKEW_MARGIN_MS, DISPATCH_CONFIRMATION_WINDOW_MS, MAX_RELEASE_ATTEMPTS, MIN_INDEXING_DELAY_MS, OPEN_GATE_CADENCES, RELEASE_TRIAL_RESERVATION_USD, RUNS_PER_PAGE,
+  activeHold, bisectGate, classifyRun, findRunByNonce, gateStatus, loadReleaseGate, narrow, parseReport, planPrefixes, releaseRecords, runGate,
   type GateEnv, type Run,
 } from '../lib/release-gate';
 import { RELEASE_GATE_SCHEDULE_HOURS, releaseGateErrors, type ReleaseGatePolicy } from '../../lib/release-gate-policy';
 import { RELEASE_GATE_KEY_VERSION, validatePolicy } from '../../lib/ship-policy';
-import { NOTES_REF, repoIdentity, type PrefixResult, type ReleaseRecord } from '../lib/ship-queue-train-record';
+import { NOTES_REF, persist, repoIdentity, type PrefixResult, type ReleaseRecord } from '../lib/ship-queue-train-record';
 import { gitIn } from '../scripts/train-gate';
 
 const ROOT = path.resolve(import.meta.dir, '..', '..');
@@ -351,6 +352,490 @@ describe('release gate: run', () => {
     const late = runGate({ ...envFor(g, fake2.gh, OPEN_GATE_CADENCES * GATE.cadence_hours + 1), deadline: 0 }, { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
     expect(late.lines.some(l => l.includes('finishing the open gate'))).toBe(false);
     expect(fake2.dispatches.at(-1)!.inputs.expected_sha).toBe(head);
+  });
+});
+
+describe('release gate: pre-persisted nonce reconciliation', () => {
+  const rejectNotesHook = (origin: string) => {
+    const hook = path.join(origin, 'hooks', 'pre-receive');
+    fs.writeFileSync(hook, '#!/bin/sh\nwhile read old new ref; do case "$ref" in refs/notes/*) exit 1;; esac; done\nexit 0\n', { mode: 0o755 });
+    return hook;
+  };
+
+  /** Parse -f key=value pairs from gh api args. */
+  const apiParams = (args: string[]) => Object.fromEntries(args.flatMap((a, i) => (args[i - 1] === '-f' ? [a.split(/=(.*)/s).slice(0, 2)] : [])));
+
+  /** Build a paginated fake gh supporting page, per_page, created>=ISO filtering, and injected page errors. */
+  function paginatedGh(opts: {
+    runs: Run[];
+    artifacts?: Map<number, Record<string, Record<string, string>>>;
+    onDispatch?: (inputs: Record<string, string>, ref: string) => { fail?: string; run?: Run; artifacts?: Record<string, Record<string, string>> };
+    failPage?: (page: number) => string | null;
+  }) {
+    const artifacts = opts.artifacts ?? new Map<number, Record<string, Record<string, string>>>();
+    const dispatches: Array<{ ref: string; inputs: Record<string, string> }> = [];
+    const queries: Array<{ page: number; perPage: number; created?: string }> = [];
+    const gh = (args: string[]) => {
+      const ok = (out: unknown) => ({ status: 0, stdout: typeof out === 'string' ? out : JSON.stringify(out), stderr: '' });
+      if (args[0] === 'workflow' && args[1] === 'run') {
+        const ref = args[args.indexOf('--ref') + 1]!;
+        const inputs = apiParams(args);
+        dispatches.push({ ref, inputs });
+        const res = opts.onDispatch?.(inputs, ref);
+        if (res?.run) {
+          opts.runs.unshift(res.run);
+          if (res.artifacts) artifacts.set(res.run.id, res.artifacts);
+        }
+        if (res?.fail) return { status: 1, stdout: '', stderr: res.fail };
+        return ok('');
+      }
+      if (args[0] === 'api' && args.some(a => /\/actions\/workflows\/[^/]+\/runs$/.test(a))) {
+        const p = apiParams(args);
+        const page = Number(p.page ?? '1');
+        const perPage = Number(p.per_page ?? String(RUNS_PER_PAGE));
+        queries.push({ page, perPage, created: p.created });
+        const err = opts.failPage?.(page);
+        if (err) return { status: 1, stdout: '', stderr: err };
+        let list = [...opts.runs];
+        if (p.created?.startsWith('>=')) {
+          const floor = Date.parse(p.created.slice(2));
+          list = list.filter(r => !r.created_at || Date.parse(r.created_at) >= floor);
+        }
+        const slice = list.slice((page - 1) * perPage, page * perPage);
+        return ok({ total_count: list.length, workflow_runs: slice });
+      }
+      const view = args[0] === 'api' ? /actions\/runs\/(\d+)$/.exec(args[1] ?? '') : null;
+      if (view) {
+        const hit = opts.runs.find(r => r.id === Number(view[1]));
+        return hit ? ok(hit) : { status: 1, stdout: '', stderr: 'HTTP 404 Not Found' };
+      }
+      if (args[0] === 'run' && args[1] === 'download') {
+        const files = artifacts.get(Number(args[2]))?.[args[args.indexOf('-n') + 1]!];
+        if (!files) return { status: 1, stdout: '', stderr: 'no artifact matches any of the names or patterns provided' };
+        const dir = args[args.indexOf('-D') + 1]!;
+        for (const [name, text] of Object.entries(files)) { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, name), text); }
+        return ok('');
+      }
+      return { status: 1, stdout: '', stderr: 'unexpected gh ' + args.join(' ') };
+    };
+    return { gh, dispatches, queries, artifacts };
+  }
+
+  const seedPending = (f: ReturnType<typeof fixture>, sha: string, overrides: Partial<ReleaseRecord> = {}): ReleaseRecord => {
+    const ts = overrides.created_at ?? '2026-12-12T12:00:00.000Z';
+    const rec: ReleaseRecord = {
+      schema: 1, kind: 'release', repo_key: repoIdentity(f.work).key, sha, tree: git(f.work, 'rev-parse', sha + '^{tree}'),
+      branch: 'main', stable: f.base, since: f.base, nonce: 'gate.backstop-' + sha.slice(0, 12) + '-' + sha.slice(0, 12) + '-seed01',
+      attempts: 1, run: null, dispatched_at: null, incomplete_reason: null, verdict: 'PENDING',
+      red_cases: [], flaky: [], cost_usd: null, detail: 'dispatching', bisect: null, created_at: ts, updated_at: ts,
+      ...overrides,
+    };
+    expect(persist(f.work, [rec], { remote: 'origin' }).pushed).toBe(true);
+    return rec;
+  };
+
+  // Value: protects=an accepted dispatch whose post-dispatch notes push fails stops immediately printing its nonce and reconciles across 2 resumes
+  // with 0 extra dispatches; a fresh checkout (which only sees origin's pre-dispatch note without dispatched_at) also finds the run across result
+  // pages and finishes it with 0 extra dispatches; fails_when=a failed post-dispatch save falls through or triggers a duplicate $37 dispatch on resume
+  test('acceptance + failed post-dispatch push stops printing nonce; 2 resumes and a fresh-checkout resume across pages do 0 extra dispatches', () => {
+    const f = fixture();
+    const head = f.c[4]!;
+    let clock = Date.parse('2026-12-12T12:00:00.000Z');
+    let hookPath: string | null = null;
+    const runs: Run[] = [];
+    const server = paginatedGh({
+      runs,
+      onDispatch: (inputs) => {
+        // Pre-dispatch save already reached origin; now break origin notes push so post-dispatch save fails.
+        hookPath = rejectNotesHook(f.origin);
+        return {
+          run: {
+            id: 2001, status: 'in_progress', conclusion: null, head_sha: head, event: 'workflow_dispatch',
+            display_title: 'E2E Evals [eval-bg ' + inputs.nonce + ']', html_url: 'https://github.com/o/r/actions/runs/2001',
+            run_attempt: 1, created_at: new Date(clock).toISOString(),
+          },
+          artifacts: green().artifacts,
+        };
+      },
+    });
+    const mkEnv = (repoRoot: string, deadline = clock + 3_600_000): GateEnv => ({
+      repo: 'o/r', repoRoot, remote: 'origin', gh: server.gh, git: gitIn(repoRoot),
+      now: () => clock, sleep: ms => { clock += ms; }, random: () => 'abc123', pollMs: 1, deadline,
+    });
+
+    // Run 1: pre-dispatch save succeeds, dispatch accepted, post-dispatch save fails -> stops & prints nonce.
+    const first = runGate(mkEnv(f.work), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(first.action, first.lines.join('\n')).toBe('failed');
+    expect(server.dispatches).toHaveLength(1);
+    const nonce = server.dispatches[0]!.inputs.nonce!;
+    expect(first.lines.some(l => l.includes('post-dispatch record save failed') && l.includes(nonce))).toBe(true);
+
+    // Restore origin notes push.
+    if (hookPath) fs.rmSync(hookPath);
+
+    // Resume 1 (same checkout, run still in_progress at deadline): 0 extra dispatches; pushes dispatched_at + run id.
+    const resume1 = runGate(mkEnv(f.work, 0), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(resume1.action, resume1.lines.join('\n')).toBe('failed');
+    expect(server.dispatches).toHaveLength(1);
+    expect(records(f)[0]).toMatchObject({ sha: head, verdict: 'PENDING', run: { id: 2001 }, nonce });
+
+    // Resume 2 (same checkout, run completed GREEN): 0 extra dispatches; records GREEN.
+    runs[0]!.status = 'completed';
+    runs[0]!.conclusion = 'success';
+    const resume2 = runGate(mkEnv(f.work), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(resume2.action, resume2.lines.join('\n')).toBe('gated');
+    expect(server.dispatches).toHaveLength(1);
+    expect(records(f)[0]).toMatchObject({ sha: head, verdict: 'GREEN', run: { id: 2001 }, nonce });
+
+    // Fresh-checkout resume after acceptance + failed post-dispatch push, with the run pushed onto page 2 (>100 runs).
+    const g = fixture();
+    const gHead = g.c[4]!;
+    let gClock = Date.parse('2026-12-12T14:00:00.000Z');
+    let gHook: string | null = null;
+    const gRuns: Run[] = [];
+    const gServer = paginatedGh({
+      runs: gRuns,
+      onDispatch: (inputs) => {
+        gHook = rejectNotesHook(g.origin);
+        return {
+          run: {
+            id: 3001, status: 'completed', conclusion: 'success', head_sha: gHead, event: 'workflow_dispatch',
+            display_title: 'E2E Evals [eval-bg ' + inputs.nonce + ']', html_url: 'https://github.com/o/r/actions/runs/3001',
+            run_attempt: 1, created_at: new Date(gClock).toISOString(),
+          },
+          artifacts: green().artifacts,
+        };
+      },
+    });
+    const gEnv = (repoRoot: string): GateEnv => ({
+      repo: 'o/r', repoRoot, remote: 'origin', gh: gServer.gh, git: gitIn(repoRoot),
+      now: () => gClock, sleep: ms => { gClock += ms; }, random: () => 'def456', pollMs: 1, deadline: gClock + 3_600_000,
+    });
+    const gFirst = runGate(gEnv(g.work), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(gFirst.action).toBe('failed');
+    expect(gServer.dispatches).toHaveLength(1);
+    if (gHook) fs.rmSync(gHook);
+
+    // Put 105 newer unrelated runs ahead of run 3001 so it sits on page 2.
+    for (let i = 0; i < 105; i++) {
+      gRuns.unshift({
+        id: 4000 + i, status: 'completed', conclusion: 'success', head_sha: gHead, event: 'workflow_dispatch',
+        display_title: 'E2E Evals [eval-bg pr.screen-unrelated-' + i + ']', created_at: new Date(gClock + 1000).toISOString(),
+      });
+    }
+
+    // Fresh checkout cloned from origin sees ONLY the pre-dispatch PENDING note (dispatched_at: null, run: null).
+    const freshWork = path.join(g.root, 'fresh-work');
+    git(g.root, 'clone', '-q', g.origin, freshWork);
+    process.env.GSTACK_STATE_ROOT = path.join(g.root, 'fresh-state');
+    gClock += MIN_INDEXING_DELAY_MS + 5_000;
+    const freshOut = runGate(gEnv(freshWork), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(freshOut.action, freshOut.lines.join('\n')).toBe('gated');
+    expect(gServer.dispatches).toHaveLength(1);
+    expect(gServer.queries.some(q => q.page === 2)).toBe(true);
+    expect(records(g)[0]).toMatchObject({ sha: gHead, verdict: 'GREEN', run: { id: 3001 } });
+  });
+
+  // Value: protects=a stranded PENDING record with run: null is reconciled across head moves: if its run exists on GitHub (even RED) it is adopted
+  // and recorded before gating the new head; if complete negative confirms it never dispatched, it is closed without wasting $37 on stale expected_sha
+  // and the new head is gated; fails_when=head moving ignores PENDING with run: null or dispatches a stale commit
+  test('stranded PENDING (run: null) is reconciled across head moves: existing RED run is adopted; never-dispatched PENDING closes and gates new head', () => {
+    const f = fixture();
+    const oldHead = f.c[4]!;
+    const t0 = Date.parse('2026-12-12T12:00:00.000Z');
+    const pendingRec = seedPending(f, oldHead, { created_at: new Date(t0).toISOString(), updated_at: new Date(t0).toISOString() });
+    const newHead = f.commit('c6');
+
+    let clock = t0 + MIN_INDEXING_DELAY_MS + 10_000;
+    const runs: Run[] = [{
+      id: 5001, status: 'completed', conclusion: 'failure', head_sha: oldHead, event: 'workflow_dispatch',
+      display_title: 'E2E Evals [eval-bg ' + pendingRec.nonce + ']', html_url: 'https://github.com/o/r/actions/runs/5001',
+      run_attempt: 1, created_at: new Date(t0 + 2_000).toISOString(),
+    }];
+    const artifacts = new Map<number, Record<string, Record<string, string>>>([[5001, report('RED', ['case-a  rule  FAIL  VERDICT'])]]);
+    const server = paginatedGh({
+      runs, artifacts,
+      onDispatch: (inputs) => ({
+        run: {
+          id: 5002, status: 'completed', conclusion: 'success', head_sha: inputs.expected_sha!, event: 'workflow_dispatch',
+          display_title: 'E2E Evals [eval-bg ' + inputs.nonce + ']', html_url: 'https://github.com/o/r/actions/runs/5002',
+          run_attempt: 1, created_at: new Date(clock).toISOString(),
+        },
+        artifacts: green().artifacts,
+      }),
+    });
+    const env: GateEnv = {
+      repo: 'o/r', repoRoot: f.work, remote: 'origin', gh: server.gh, git: gitIn(f.work),
+      now: () => clock, sleep: ms => { clock += ms; }, random: () => 'aaa111', pollMs: 1, deadline: clock + 3_600_000,
+    };
+    const gate = { ...GATE, bisect_spend_cap_usd: 0 };
+    const first = runGate(env, { gate, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(first.action, first.lines.join('\n')).toBe('held');
+    expect(first.sha).toBe(oldHead);
+    expect(server.dispatches).toHaveLength(0);
+    expect(activeHold(records(f), () => true)?.sha).toBe(oldHead);
+
+    // Next run gates the new head and lifts the hold.
+    const second = runGate(env, { gate, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(second.action, second.lines.join('\n')).toBe('gated');
+    expect(second.sha).toBe(newHead);
+    expect(server.dispatches).toHaveLength(1);
+    expect(server.dispatches[0]!.inputs.expected_sha).toBe(newHead);
+
+    // Subcase 2: stranded PENDING (run: null, no dispatched_at) that never dispatched before main moved closes and gates newHead directly.
+    const g = fixture();
+    const gOld = g.c[4]!;
+    seedPending(g, gOld, { created_at: new Date(t0).toISOString(), updated_at: new Date(t0).toISOString() });
+    const gNew = g.commit('c6');
+    let gClock = t0 + MIN_INDEXING_DELAY_MS + 10_000;
+    const gRuns: Run[] = [];
+    const gServer = paginatedGh({
+      runs: gRuns,
+      onDispatch: (inputs) => ({
+        run: {
+          id: 5100, status: 'completed', conclusion: 'success', head_sha: inputs.expected_sha!, event: 'workflow_dispatch',
+          display_title: 'E2E Evals [eval-bg ' + inputs.nonce + ']', html_url: 'https://github.com/o/r/actions/runs/5100',
+          run_attempt: 1, created_at: new Date(gClock).toISOString(),
+        },
+        artifacts: green().artifacts,
+      }),
+    });
+    const gEnv: GateEnv = {
+      repo: 'o/r', repoRoot: g.work, remote: 'origin', gh: gServer.gh, git: gitIn(g.work),
+      now: () => gClock, sleep: ms => { gClock += ms; }, random: () => 'bbb222', pollMs: 1, deadline: gClock + 3_600_000,
+    };
+    const closedAndGated = runGate(gEnv, { gate: GATE, label: 'test', dryRun: false, ignoreCadence: false });
+    expect(closedAndGated.action, closedAndGated.lines.join('\n')).toBe('gated');
+    expect(closedAndGated.sha).toBe(gNew);
+    expect(gServer.dispatches).toHaveLength(1);
+    expect(gServer.dispatches[0]!.inputs.expected_sha).toBe(gNew);
+    expect(records(g).find(r => r.sha === gOld)).toMatchObject({ verdict: 'INCOMPLETE', incomplete_reason: null, run: null });
+  });
+
+  // Value: protects=past DISPATCH_CONFIRMATION_WINDOW_MS a missing dispatched run records INCOMPLETE (dispatch_unconfirmed) excluded from automatic
+  // re-dispatch (attempts < 2) with its own detail string (not 'incomplete 2 times'), while continuing to follow the saved nonce so a late verdict
+  // (on the same head or after main moves) is recorded with 0 extra dispatches; fails_when=confirmation timeout triggers auto re-dispatch or drops a late verdict
+  test('past confirmation window records INCOMPLETE (dispatch_unconfirmed), skips auto re-dispatch, and records late verdicts on same head and across head moves', () => {
+    const f = fixture();
+    const head = f.c[4]!;
+    let clock = Date.parse('2026-12-12T12:00:00.000Z');
+    const runs: Run[] = [];
+    const artifacts = new Map<number, Record<string, Record<string, string>>>();
+    const server = paginatedGh({
+      runs, artifacts,
+      onDispatch: () => ({}), // Dispatch accepted, but run does not appear yet.
+    });
+    const env = (deadline = clock + 3_600_000): GateEnv => ({
+      repo: 'o/r', repoRoot: f.work, remote: 'origin', gh: server.gh, git: gitIn(f.work),
+      now: () => clock, sleep: ms => { clock += ms; }, random: () => 'unc001', pollMs: 1, deadline,
+    });
+
+    // Run 1: dispatches once, waits past DISPATCH_CONFIRMATION_WINDOW_MS -> INCOMPLETE (dispatch_unconfirmed).
+    const first = runGate(env(), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(first.action, first.lines.join('\n')).toBe('failed');
+    expect(server.dispatches).toHaveLength(1);
+    const nonce = server.dispatches[0]!.inputs.nonce!;
+    expect(clock).toBeGreaterThanOrEqual(Date.parse('2026-12-12T12:00:00.000Z') + DISPATCH_CONFIRMATION_WINDOW_MS);
+    expect(records(f)[0]).toMatchObject({ sha: head, verdict: 'INCOMPLETE', incomplete_reason: 'dispatch_unconfirmed', attempts: 1, run: null, nonce });
+    const st = gateStatus(env(), { gate: GATE, label: 'test' });
+    expect(st.lines.find(l => l.startsWith('LAST_GATE:'))).toContain('reason=dispatch_unconfirmed');
+
+    // Run 2 (still absent): attempts === 1 (< 2), but excluded from auto re-dispatch with its own detail string (not 'incomplete 2 times').
+    clock += 5 * 60_000;
+    const second = runGate(env(), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(second.action, second.lines.join('\n')).toBe('skipped');
+    expect(server.dispatches).toHaveLength(1);
+    expect(second.lines[0]).toContain('dispatch unconfirmed for nonce ' + nonce);
+    expect(second.lines[0]).not.toContain('incomplete 2 times');
+
+    // Run 3 (late run appears and completed GREEN): follows saved nonce and records GREEN with 0 extra dispatches.
+    clock += 10 * 60_000;
+    runs.push({
+      id: 6001, status: 'completed', conclusion: 'success', head_sha: head, event: 'workflow_dispatch',
+      display_title: 'E2E Evals [eval-bg ' + nonce + ']', html_url: 'https://github.com/o/r/actions/runs/6001',
+      run_attempt: 1, created_at: new Date(Date.parse('2026-12-12T12:18:00.000Z')).toISOString(),
+    });
+    artifacts.set(6001, green().artifacts);
+    const third = runGate(env(), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(third.action, third.lines.join('\n')).toBe('gated');
+    expect(server.dispatches).toHaveLength(1);
+    expect(records(f)[0]).toMatchObject({ sha: head, verdict: 'GREEN', incomplete_reason: null, run: { id: 6001 } });
+
+    // Late RED verdict after dispatch_unconfirmed when main has already moved to a newer commit.
+    const g = fixture();
+    const gOld = g.c[4]!;
+    const t0 = Date.parse('2026-12-12T12:00:00.000Z');
+    const unconfRec = seedPending(g, gOld, {
+      verdict: 'INCOMPLETE', incomplete_reason: 'dispatch_unconfirmed', dispatched_at: new Date(t0).toISOString(),
+      detail: 'dispatch_unconfirmed: no run appeared', created_at: new Date(t0).toISOString(), updated_at: new Date(t0 + DISPATCH_CONFIRMATION_WINDOW_MS).toISOString(),
+    });
+    g.commit('c6');
+    const gClock = t0 + 30 * 60_000;
+    const gRuns: Run[] = [{
+      id: 6002, status: 'completed', conclusion: 'failure', head_sha: gOld, event: 'workflow_dispatch',
+      display_title: 'E2E Evals [eval-bg ' + unconfRec.nonce + ']', html_url: 'https://github.com/o/r/actions/runs/6002',
+      run_attempt: 1, created_at: new Date(t0 + 18 * 60_000).toISOString(),
+    }];
+    const gArtifacts = new Map<number, Record<string, Record<string, string>>>([[6002, report('RED', ['case-a  rule  FAIL  VERDICT'])]]);
+    const gServer = paginatedGh({ runs: gRuns, artifacts: gArtifacts });
+    const gEnv: GateEnv = {
+      repo: 'o/r', repoRoot: g.work, remote: 'origin', gh: gServer.gh, git: gitIn(g.work),
+      now: () => gClock, sleep: () => {}, random: () => 'unc002', pollMs: 1, deadline: gClock + 3_600_000,
+    };
+    const lateRed = runGate(gEnv, { gate: { ...GATE, bisect_spend_cap_usd: 0 }, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(lateRed.action, lateRed.lines.join('\n')).toBe('held');
+    expect(lateRed.sha).toBe(gOld);
+    expect(gServer.dispatches).toHaveLength(0);
+    expect(activeHold(records(g), () => true)?.sha).toBe(gOld);
+  });
+
+  // Value: protects=clock skew (120s margin), minimum indexing delay, API search error vs complete empty negative result, and uncertain dispatch error
+  // reconciliation: a skewed run 90s before created_at is found; a PENDING without dispatched_at never dispatches before MIN_INDEXING_DELAY_MS or on
+  // any API/pagination error, and dispatches the pre-persisted nonce once only on a complete negative result; fails_when=clock skew hides a run,
+  // an API error is treated as zero matches, or dispatch happens before the indexing delay elapses
+  test('clock skew (120s margin), minimum indexing delay, API search error vs complete negative result, and uncertain dispatch error', () => {
+    // 1. Clock skew: GitHub timestamps the run 90s earlier than local created_at (within CLOCK_SKEW_MARGIN_MS = 120s).
+    const f = fixture();
+    const head = f.c[4]!;
+    const t0 = Date.parse('2026-12-12T12:00:00.000Z');
+    const rec = seedPending(f, head, { created_at: new Date(t0).toISOString(), updated_at: new Date(t0).toISOString() });
+    const skewedAt = new Date(t0 - 90_000).toISOString();
+    const skewRuns: Run[] = [{
+      id: 7001, status: 'completed', conclusion: 'success', head_sha: head, event: 'workflow_dispatch',
+      display_title: 'E2E Evals [eval-bg ' + rec.nonce + ']', html_url: 'https://github.com/o/r/actions/runs/7001',
+      run_attempt: 1, created_at: skewedAt,
+    }];
+    const skewArtifacts = new Map<number, Record<string, Record<string, string>>>([[7001, green().artifacts]]);
+    const skewServer = paginatedGh({ runs: skewRuns, artifacts: skewArtifacts });
+    const skewClock = t0 + MIN_INDEXING_DELAY_MS + 5_000;
+    const skewEnv: GateEnv = {
+      repo: 'o/r', repoRoot: f.work, remote: 'origin', gh: skewServer.gh, git: gitIn(f.work),
+      now: () => skewClock, sleep: () => {}, random: () => 'skw001', pollMs: 1, deadline: skewClock + 3_600_000,
+    };
+    const skewOut = runGate(skewEnv, { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(skewOut.action, skewOut.lines.join('\n')).toBe('gated');
+    expect(skewServer.dispatches).toHaveLength(0);
+    expect(skewServer.queries[0]!.created).toBe('>=' + new Date(t0 - CLOCK_SKEW_MARGIN_MS).toISOString().replace(/\.\d{3}Z$/, 'Z'));
+    expect(records(f)[0]).toMatchObject({ sha: head, verdict: 'GREEN', run: { id: 7001 } });
+
+    // 2. Minimum indexing delay + API search error (page 1 error & page 2 partial error) vs complete negative result.
+    const g = fixture();
+    const gHead = g.c[4]!;
+    const gRec = seedPending(g, gHead, { created_at: new Date(t0).toISOString(), updated_at: new Date(t0).toISOString() });
+    let gClock = t0 + 10_000; // Only 10s after created_at (< MIN_INDEXING_DELAY_MS = 60s).
+    const gRuns: Run[] = Array.from({ length: 110 }, (_, i) => ({
+      id: 8000 + i, status: 'completed', conclusion: 'success', head_sha: gHead, event: 'workflow_dispatch',
+      display_title: 'E2E Evals [eval-bg pr.screen-noise-' + i + ']', created_at: new Date(t0 + 1000).toISOString(),
+    }));
+    let failOnPage: number | null = null;
+    const gServer = paginatedGh({
+      runs: gRuns,
+      failPage: (p) => (failOnPage === p ? 'HTTP 502 Bad Gateway' : null),
+      onDispatch: (inputs) => ({
+        run: {
+          id: 8999, status: 'completed', conclusion: 'success', head_sha: gHead, event: 'workflow_dispatch',
+          display_title: 'E2E Evals [eval-bg ' + inputs.nonce + ']', html_url: 'https://github.com/o/r/actions/runs/8999',
+          run_attempt: 1, created_at: new Date(gClock).toISOString(),
+        },
+        artifacts: green().artifacts,
+      }),
+    });
+    const gEnv = (deadline: number): GateEnv => ({
+      repo: 'o/r', repoRoot: g.work, remote: 'origin', gh: gServer.gh, git: gitIn(g.work),
+      now: () => gClock, sleep: ms => { gClock += ms; }, random: () => 'err001', pollMs: 1, deadline,
+    });
+
+    // 2a. Before MIN_INDEXING_DELAY_MS with deadline < indexingReadyAt: refuses to dispatch.
+    const tooEarly = runGate(gEnv(t0 + 20_000), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(tooEarly.action).toBe('failed');
+    expect(tooEarly.lines.at(-1)).toContain('minimum indexing delay');
+    expect(gServer.dispatches).toHaveLength(0);
+
+    // 2a-ii. Before MIN_INDEXING_DELAY_MS with enough budget: waits through the delay and adopts a run that indexes during it (0 dispatches).
+    const delayedFixture = fixture();
+    const delayedHead = delayedFixture.c[4]!;
+    const delayedRec = seedPending(delayedFixture, delayedHead, { created_at: new Date(t0).toISOString(), updated_at: new Date(t0).toISOString() });
+    let delayedClock = t0 + 10_000;
+    const delayedRuns: Run[] = [];
+    const delayedArtifacts = new Map<number, Record<string, Record<string, string>>>([[8500, green().artifacts]]);
+    const delayedServer = paginatedGh({ runs: delayedRuns, artifacts: delayedArtifacts });
+    const delayedEnv: GateEnv = {
+      repo: 'o/r', repoRoot: delayedFixture.work, remote: 'origin', gh: delayedServer.gh, git: gitIn(delayedFixture.work),
+      now: () => delayedClock,
+      sleep: ms => {
+        delayedClock += ms;
+        if (delayedClock >= t0 + 35_000 && delayedRuns.length === 0) {
+          delayedRuns.push({
+            id: 8500, status: 'completed', conclusion: 'success', head_sha: delayedHead, event: 'workflow_dispatch',
+            display_title: 'E2E Evals [eval-bg ' + delayedRec.nonce + ']', html_url: 'https://github.com/o/r/actions/runs/8500',
+            run_attempt: 1, created_at: new Date(t0 + 35_000).toISOString(),
+          });
+        }
+      },
+      random: () => 'dly001', pollMs: 1, deadline: t0 + 300_000,
+    };
+    const delayedOut = runGate(delayedEnv, { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(delayedOut.action, delayedOut.lines.join('\n')).toBe('gated');
+    expect(delayedClock).toBeGreaterThanOrEqual(t0 + MIN_INDEXING_DELAY_MS);
+    expect(delayedServer.dispatches).toHaveLength(0);
+    expect(records(delayedFixture)[0]).toMatchObject({ sha: delayedHead, verdict: 'GREEN', run: { id: 8500 } });
+
+    // Advance past MIN_INDEXING_DELAY_MS.
+    gClock = t0 + MIN_INDEXING_DELAY_MS + 5_000;
+
+    // 2b. Page 1 API error -> does NOT treat as absent, 0 dispatches.
+    failOnPage = 1;
+    expect(findRunByNonce(gEnv(gClock + 60_000), GATE.gate_workflow, gRec.nonce, t0)).toMatchObject({ status: 'error' });
+    const errPage1 = runGate(gEnv(gClock + 60_000), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(errPage1.action).toBe('failed');
+    expect(gServer.dispatches).toHaveLength(0);
+
+    // 2c. Page 1 succeeds (100 runs), page 2 returns HTTP 502 -> partial listing is an error, 0 dispatches.
+    failOnPage = 2;
+    expect(findRunByNonce(gEnv(gClock + 60_000), GATE.gate_workflow, gRec.nonce, t0)).toMatchObject({ status: 'error' });
+    const errPage2 = runGate(gEnv(gClock + 60_000), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(errPage2.action).toBe('failed');
+    expect(gServer.dispatches).toHaveLength(0);
+
+    // 2d. All pages succeed (110 unrelated runs, 0 matches) -> complete negative -> dispatches SAME pre-persisted nonce once!
+    failOnPage = null;
+    expect(findRunByNonce(gEnv(gClock + 60_000), GATE.gate_workflow, gRec.nonce, t0)).toEqual({ status: 'absent' });
+    const recovered = runGate(gEnv(gClock + 3_600_000), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(recovered.action, recovered.lines.join('\n')).toBe('gated');
+    expect(gServer.dispatches).toHaveLength(1);
+    expect(gServer.dispatches[0]!.inputs.nonce).toBe(gRec.nonce);
+    expect(records(g)[0]).toMatchObject({ sha: gHead, verdict: 'GREEN', attempts: 1, run: { id: 8999 }, nonce: gRec.nonce });
+
+    // 3. Uncertain gh workflow run error (502 after GitHub actually accepted): kept PENDING without dispatched_at; next run adopts with 0 duplicates.
+    const h = fixture();
+    const hHead = h.c[4]!;
+    let hClock = t0;
+    const hRuns: Run[] = [];
+    const hServer = paginatedGh({
+      runs: hRuns,
+      onDispatch: (inputs) => ({
+        fail: 'HTTP 502 Bad Gateway',
+        run: {
+          id: 9001, status: 'completed', conclusion: 'success', head_sha: hHead, event: 'workflow_dispatch',
+          display_title: 'E2E Evals [eval-bg ' + inputs.nonce + ']', html_url: 'https://github.com/o/r/actions/runs/9001',
+          run_attempt: 1, created_at: new Date(hClock).toISOString(),
+        },
+        artifacts: green().artifacts,
+      }),
+    });
+    const hEnv = (): GateEnv => ({
+      repo: 'o/r', repoRoot: h.work, remote: 'origin', gh: hServer.gh, git: gitIn(h.work),
+      now: () => hClock, sleep: ms => { hClock += ms; }, random: () => 'unc502', pollMs: 1, deadline: hClock + 3_600_000,
+    });
+    const hFirst = runGate(hEnv(), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(hFirst.action).toBe('failed');
+    expect(hServer.dispatches).toHaveLength(1);
+    expect(records(h)[0]).toMatchObject({ sha: hHead, verdict: 'PENDING', dispatched_at: null, run: null });
+    hClock += MIN_INDEXING_DELAY_MS + 5_000;
+    const hSecond = runGate(hEnv(), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(hSecond.action, hSecond.lines.join('\n')).toBe('gated');
+    expect(hServer.dispatches).toHaveLength(1);
+    expect(records(h)[0]).toMatchObject({ sha: hHead, verdict: 'GREEN', run: { id: 9001 } });
   });
 });
 

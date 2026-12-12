@@ -137,6 +137,10 @@ export interface ReleaseBisect {
 export interface ReleaseRecord {
   schema: 1; kind: 'release'; repo_key: string; sha: string; tree: string; branch: string; stable: string | null; since: string | null;
   nonce: string; attempts: number; run: { id: number; url: string } | null; verdict: 'PENDING' | 'GREEN' | 'RED' | 'INCOMPLETE';
+  /** ISO timestamp when gh workflow run accepted this nonce; absent or null while a pre-dispatch send is unconfirmed. */
+  dispatched_at?: string | null;
+  /** Set to 'dispatch_unconfirmed' past the confirmation window; excluded from automatic re-dispatch while still followed for late verdicts. */
+  incomplete_reason?: 'dispatch_unconfirmed' | null;
   red_cases: string[]; flaky: string[]; cost_usd: number | null; detail: string; bisect: ReleaseBisect | null; created_at: string; updated_at: string;
 }
 /** What `land --pin` merged (docs/ship-policy.md#land-direct): the pin, the base it landed on and the verified merge commit. */
