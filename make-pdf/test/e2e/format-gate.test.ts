@@ -8,7 +8,7 @@
  *
  * DOCX contract: content fidelity, not layout fidelity — valid OOXML zip,
  * document.xml carries headings/code/diagnostics, diagrams embedded as PNG
- * media. (A .docx is a zip: unzip -p is the oracle.)
+ * media. (A .docx is a zip: readZipEntry/listZipEntries inspects it directly.)
  */
 
 import { describe, expect, test } from "bun:test";
@@ -17,6 +17,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { browserAvailable, NO_BROWSER_REASON } from "../../../test/helpers/browser-available";
+import { listZipEntries, readZipEntry } from "../helpers/zip";
 
 const FIXTURE = path.resolve(__dirname, "../fixtures/diagram-gate.md");
 const ROOT = path.resolve(__dirname, "../../..");
@@ -31,7 +32,6 @@ function prerequisitesAvailable(): { ok: true } | { ok: false; reason: string } 
   if (!browserAvailable()) return { ok: false, reason: NO_BROWSER_REASON };
   if (!fs.existsSync(BUNDLE)) return { ok: false, reason: `diagram-render bundle missing (${BUNDLE}).` };
   if (!fs.existsSync(FIXTURE)) return { ok: false, reason: `fixture missing (${FIXTURE}).` };
-  if (!Bun.which("unzip")) return { ok: false, reason: "unzip not found (needed for docx zip checks)." };
   return { ok: true };
 }
 
@@ -82,13 +82,13 @@ describe("output format gate", () => {
     try {
       generate("docx", out);
 
-      const listing = execFileSync("unzip", ["-l", out], { encoding: "utf8", timeout: CHILD_TIMEOUT_MS });
-      expect(listing).toContain("word/document.xml");
-      expect(listing).toContain("[Content_Types].xml");
+      const entries = listZipEntries(out);
+      expect(entries).toContain("word/document.xml");
+      expect(entries).toContain("[Content_Types].xml");
       // Diagram PNGs + fixture image land in media/.
-      expect((listing.match(/word\/media\/image[^\s]*\.png/g) ?? []).length).toBeGreaterThanOrEqual(2);
+      expect(entries.filter(name => /^word\/media\/image[^\s]*\.png$/.test(name)).length).toBeGreaterThanOrEqual(2);
 
-      const xml = execFileSync("unzip", ["-p", out, "word/document.xml"], { encoding: "utf8", timeout: CHILD_TIMEOUT_MS });
+      const xml = readZipEntry(out, "word/document.xml").toString("utf8");
       const text = xml
         .replace(/<[^>]+>/g, " ")
         .replace(/&gt;/g, ">").replace(/&lt;/g, "<").replace(/&amp;/g, "&");

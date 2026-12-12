@@ -8,7 +8,6 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -19,6 +18,7 @@ import { buildDiagramFigure, contentWidthInches, extractDiagramFences, landscape
 import { applyImagePolicy } from "../src/image-policy";
 import { generate } from "../src/orchestrator";
 import { DEFAULT_STYLE, SWISS_FIELD_IN, SWISS_MARGIN_SHORTHAND, swissCoverTitle, swissFieldHeadingLines } from "../src/style-swiss";
+import { readZipEntry } from "./helpers/zip";
 
 const GOLDEN = path.join(import.meta.dir, "fixtures", "print-css-plain");
 const golden = (name: string) => fs.readFileSync(path.join(GOLDEN, name), "utf8");
@@ -281,8 +281,7 @@ describe("swiss cover title sizing", () => {
 });
 
 describe("Word output keeps the plain look", () => {
-  const unzip = Bun.which("unzip");
-  test.skipIf(!unzip)("--to docx renders the same document.xml with or without --style swiss", async () => {
+  test("--to docx renders the same document.xml with or without --style swiss", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "make-pdf-swiss-docx-"));
     try {
       const input = path.join(dir, "doc.md");
@@ -290,7 +289,7 @@ describe("Word output keeps the plain look", () => {
       const xml = async (style: "swiss" | "plain" | undefined, name: string) => {
         const out = path.join(dir, `${name}.docx`);
         await generate({ input, output: out, to: "docx", cover: true, title: "Short", date: "2026-11-25", quiet: true, style });
-        return execFileSync(unzip!, ["-p", out, "word/document.xml"], { timeout: 30_000 }).toString("utf8");
+        return readZipEntry(out, "word/document.xml").toString("utf8");
       };
       const plain = await xml("plain", "plain");
       expect(await xml(undefined, "default")).toBe(plain);
