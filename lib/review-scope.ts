@@ -358,19 +358,14 @@ export function rowTime(row: Record<string, any>): number {
   return NaN;
 }
 
-function hasUnidentifiedBareLedgerId(r: Record<string, any>): boolean {
-  return Array.isArray(r.findings) && r.findings.some((f: any) =>
-    f && typeof f === 'object' && typeof f.ledger_id === 'string' && f.ledger_id && !parsePassQualifiedLedgerId(f.ledger_id) && !concreteFindingIdentity(f) && rowLocus(f) === null);
-}
-
-/** A repeated logger command writes the same row twice (#3911: one fix-check counted as two): rows that record their head dedupe by kind, pass, head and finding ids. Legacy bare ledger_ids include finding identity (or row time) and action so distinct findings never collapse. */
+/** A repeated logger command writes the same row twice (#3911: one fix-check counted as two): rows that record their head dedupe by kind, pass, head and finding ids. Legacy bare ledger_ids include finding identity (or row time and action when no identity exists) so distinct findings never collapse. */
 export const reviewRowKey = (r: Record<string, any>) => JSON.stringify([r.skill, r.pass ?? null, r.commit_full ?? r.commit ?? '', (Array.isArray(r.findings) ? r.findings : []).map((f: any) => {
   if (!f || typeof f !== 'object') return '';
   if (typeof f.ledger_id === 'string' && f.ledger_id) {
     if (parsePassQualifiedLedgerId(f.ledger_id)) return f.ledger_id;
     const ident = concreteFindingIdentity(f) ?? rowLocus(f);
     return ident
-      ? `${f.ledger_id}\0${ident}\0${typeof f.action === 'string' ? f.action : ''}`
+      ? `${f.ledger_id}\0${ident}`
       : `${f.ledger_id}\0${r.review_binding?.started_at ?? r.timestamp ?? ''}\0${typeof f.action === 'string' ? f.action : ''}`;
   }
   return findingIdentity(f);
@@ -616,12 +611,12 @@ function applyFixTrailer(
   const onlyExact = ledgerOnlyKeys.filter(l => l.key === t.finding);
   if (onlyExact.length === 1) { onlyExact[0]!.fixed = true; return; }
   if (!parsePassQualifiedLedgerId(t.finding)) {
-    const ledgerCands = entriesByBareId.get(t.finding) ?? [];
+    const ledgerBlockerCands = (entriesByBareId.get(t.finding) ?? []).filter(c => c.blocker !== undefined);
     const seenBare = [...seen].filter(([, s]) => s.ledgerId && parsePassQualifiedLedgerId(s.ledgerId)?.bareId === t.finding);
     const seenUnboundBare = [...seen].filter(([, s]) => s.bareLedgerId === t.finding);
     const onlyBare = ledgerOnlyKeys.filter(l => l.id === t.finding);
     const distinctKeys = new Set<string>([
-      ...ledgerCands.map(c => c.key),
+      ...ledgerBlockerCands.map(c => c.key),
       ...seenBare.map(([, s]) => s.ledgerId!),
       ...onlyBare.map(l => l.key),
     ]);
@@ -649,7 +644,13 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   const inRun = (r: Record<string, any>) => r && r.via === 'ship' && Number.isFinite(rowTime(r)) && (!Number.isFinite(sinceMs) || rowTime(r) >= sinceMs);
   const unbound: string[] = rows.filter(r => r && r.via === 'ship' && loopSkill(r) && !Number.isFinite(rowTime(r)))
     .map(r => `row ${String(r.skill)} pass=${String(r.pass ?? '?')}: no start token and no readable timestamp, so it cannot be placed in this run`);
-  const loopRows = [...new Map(rows.filter(r => inRun(r) && loopSkill(r)).map((r, i) => [(r.commit_full || r.commit) && !hasUnidentifiedBareLedgerId(r) ? reviewRowKey(r) : `#${i}`, r] as const)).values()];
+  const dedupedRows = new Map<string, Record<string, any>>();
+  for (const [i, r] of rows.filter(r => inRun(r) && loopSkill(r)).entries()) {
+    const key = r.commit_full || r.commit ? reviewRowKey(r) : `#${i}`;
+    if (dedupedRows.has(key)) dedupedRows.delete(key);
+    dedupedRows.set(key, r);
+  }
+  const loopRows = [...dedupedRows.values()];
   const passes = loopRows.filter(r => r.skill === 'review');
   const named = (dir: string) => { const n = /^p(\d+)$/.exec(dir)?.[1]; return loopRows.some(r => (n !== undefined && r.skill === 'review' && String(r.pass) === n) || (Array.isArray(r.findings) && r.findings.some((f: any) => typeof f?.ledger_id === 'string' && f.ledger_id.startsWith(`${dir}/`)))); };
   const passNo = (p: LedgerPass) => (p.fixCheck ? undefined : Number(/^p(\d+)$/.exec(p.name ?? '')?.[1] ?? NaN));

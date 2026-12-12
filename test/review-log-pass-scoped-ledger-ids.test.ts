@@ -539,4 +539,63 @@ describe('pass-scoped ledger_id CLI enforcement and end-to-end receipt agreement
     expect(written.stderr).toContain('REVIEW_CLEAR: p1/outside-voice#1');
     expect(written.stderr).toContain('TRAILER_CLEAR: p1/specialist-batched#1');
   });
+
+  test('legacy bare review-fix-check blocker in a pN ledger directory still clears via shiftedRulings and clearByReview', () => {
+    const f = shipFixture(
+      { 'src/a.ts': padLines(25, 'a0') },
+      { 'src/a.ts': padLines(25, 'a1') },
+    );
+    fxs.push(f);
+    const run = makeEnvRun(f);
+    const since = new Date(Date.now() - 5_000).toISOString();
+    const runDir = path.join(f.root, 'fix-check-pn-run');
+
+    const commit1 = f.git('rev-parse', 'HEAD').stdout.trim();
+    const tree1 = f.git('rev-parse', 'HEAD^{tree}').stdout.trim();
+
+    // Rule src/a.ts:20:fix-check at commit1, then shift lines above it by +2 at commit2.
+    expect(run('gstack-approvals', ['rule', '--finding', 'src/a.ts:20:fix-check', '--head', commit1, '--reason', 'accepted fix-check note', '--words', 'note', '--by', 'owner', '--owner-ref', OWNER_REF]).status).toBe(0);
+    f.write({ 'src/a.ts': ['// hdr1', '// hdr2', ...padLines(25, 'a1').split('\n')].join('\n') });
+    f.git('add', '-A');
+    f.git('commit', '-qm', 'shift header lines');
+    const commit2 = f.git('rev-parse', 'HEAD').stdout.trim();
+    const tree2 = f.git('rev-parse', 'HEAD^{tree}').stdout.trim();
+
+    writeLedgerPass(path.join(runDir, 'p1'), [['specialist-batched', 'NO FINDINGS']]);
+    // Fix-check ledger stored inside a p4/ directory (a supported layout).
+    writeLedgerPass(path.join(runDir, 'p4'), [['fix-check', '[CRITICAL] src/a.ts:22 fix-check residual']]);
+
+    const t0 = Date.parse(since);
+    const ts = (sec: number) => new Date(t0 + sec * 1000).toISOString();
+    const legacyRows = [
+      {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: ts(1),
+        commit: commit1.slice(0, 7), commit_full: commit1, tree: tree1, wtree: tree1,
+        completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, informational: 0,
+        review_binding: { state: 'verified', start_wtree: tree1, end_wtree: tree1, started_at: ts(1) },
+        findings: [],
+      },
+      {
+        skill: 'review-fix-check', via: 'ship', pass: 2, review_scope: 'frozen', timestamp: ts(2),
+        commit: commit2.slice(0, 7), commit_full: commit2, tree: tree2, wtree: tree2,
+        completed: true, converged: false, status: 'issues_found', issues_found: 1, critical: 1, informational: 0,
+        review_binding: { state: 'verified', start_wtree: tree2, end_wtree: tree2, started_at: ts(2) },
+        findings: [{ fingerprint: 'src/a.ts:22:fix-check', severity: 'CRITICAL', blocking: true, action: 'open', raised_by: 'fix-check', ledger_id: 'fix-check#1' }],
+      },
+    ];
+    fs.writeFileSync(logFileOf(f, run), legacyRows.map(r => JSON.stringify(r) + '\n').join(''));
+
+    const loopFile = path.join(f.root, 'fix-check-pn-loop.json');
+    const sum = run('gstack-review-scope', ['summary', '--since', since, '--run', runDir, '--out', loopFile]);
+    expect(sum.status, sum.stderr).toBe(EXIT.ok);
+    const loop = JSON.parse(fs.readFileSync(loopFile, 'utf8'));
+    expect(loop.unbound).toBeUndefined();
+    expect(loop.open).toEqual([{ id: 'p4/fix-check#1', fingerprint: 'src/a.ts:22:fix-check' }]);
+
+    const body = path.join(f.root, 'body.md');
+    fs.writeFileSync(body, `Fixes residual.\n\n${run('gstack-approvals', ['rulings']).stdout.trim()}\n`);
+    const written = run('gstack-ship-receipt', ['write', '--pr', '12', '--run', 'r1', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '@' + loopFile, '--body', body]);
+    expect(written.status, written.stderr).toBe(EXIT.ok);
+    expect(written.stderr).toContain('RULED_SHIFT: p4/fix-check#1 is src/a.ts:20:fix-check');
+  });
 });

@@ -68,7 +68,7 @@ export function positivePassNumber(value: unknown): number | undefined {
 
 /** Whether a legacy row's skill and pass number match a pass-qualified ledger directory (`pN`, `pN-voices`, `fc*`, `fix-check`). */
 export function bareLedgerIdMatchesPassDir(passDir: string, row: { skill?: unknown; pass?: unknown }): boolean {
-  if (row.skill === 'review-fix-check') return /^(?:fc\d*|fix-check)$/.test(passDir);
+  if (row.skill === 'review-fix-check') return /^(?:fc\d*|fix-check|p\d+)$/.test(passDir);
   const rowPass = positivePassNumber(row.pass);
   if (rowPass === undefined) return false;
   if (passDir === `p${rowPass}`) return true;

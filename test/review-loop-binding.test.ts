@@ -436,4 +436,59 @@ describe('pass-scoped ledger_id validation and legacy collision handling', () =>
     expect(s.unrecorded).toBe(1);
     expect(s.unbound?.some(u => u.includes('trailer deadbeef1234') && u.includes('p1/outside-voice#1') && u.includes('p2/outside-voice#1'))).toBe(true);
   });
+
+  test('dedupe preserves chronological order on open -> fixed -> open, keeps single round on disposition update, and collapses identical unidentified re-logs', () => {
+    const p1 = { ...pass(0, ['p1/outside-voice#1']), name: 'p1', judged: true };
+    const l1 = [blocker('p1', 'outside-voice#1', 'src/a.ts:10')];
+    const fOpen = { fingerprint: 'src/a.ts:10:outside-voice', severity: 'CRITICAL', action: 'open', blocking: true, raised_by: 'outside-voice', ledger_id: 'outside-voice#1' };
+    const fFixed = { ...fOpen, action: 'fixed' };
+
+    // open -> fixed on same pass/commit/bare ID keeps passes=1, rounds=1, fixed=1 (no round inflation).
+    const sFixed = summarizeReviewLoop([
+      row('review', 10, [fOpen], { pass: 1, commit: '1111111' }),
+      row('review', 20, [fFixed], { pass: 1, commit: '1111111' }),
+    ], SINCE, [l1], [p1]);
+    expect({ passes: sFixed.passes, rounds: sFixed.rounds, blocking_found: sFixed.blocking_found, fixed: sFixed.fixed, open: sFixed.open })
+      .toEqual({ passes: 1, rounds: 1, blocking_found: 1, fixed: 1, open: undefined });
+
+    // open -> fixed -> open preserves the newest open at the end (never hidden behind an earlier fixed).
+    const sReopened = summarizeReviewLoop([
+      row('review', 10, [fOpen], { pass: 1, commit: '1111111' }),
+      row('review', 20, [fFixed], { pass: 1, commit: '1111111' }),
+      row('review', 30, [fOpen], { pass: 1, commit: '1111111' }),
+    ], SINCE, [l1], [p1]);
+    expect(sReopened.passes).toBe(1);
+    expect(sReopened.open).toEqual([{ id: 'p1/outside-voice#1', fingerprint: 'src/a.ts:10:outside-voice' }]);
+
+    // Even when a reopened row on an earlier commit re-hits an earlier key after a fixed row on another commit, last occurrence stays last.
+    const sCrossCommitReopen = summarizeReviewLoop([
+      row('review', 10, [fOpen], { pass: 1, commit: '1111111' }),
+      row('review', 20, [fFixed], { pass: 1, commit: '2222222' }),
+      row('review', 30, [fOpen], { pass: 1, commit: '1111111' }),
+    ], SINCE, [l1], [p1]);
+    expect(sCrossCommitReopen.open).toEqual([{ id: 'p1/outside-voice#1', fingerprint: 'src/a.ts:10:outside-voice' }]);
+
+    // Identical re-logged unidentified bare-ID row collapses to 1 (#3911).
+    const dup = row('adversarial-review', 10, [{ severity: 'CRITICAL', action: 'open', blocking: true, raised_by: 'adversarial-native', ledger_id: 'adversarial-native#1' }], { commit: 'aaaaaaa' });
+    const sDup = summarizeReviewLoop([row('review', 1, [], { pass: 1, commit: 'aaaaaaa' }), dup, { ...dup }], SINCE);
+    expect(sDup.blocking_found).toBe(1);
+    expect(sDup.open?.length).toBe(1);
+  });
+
+  test('bare Review-Finding trailer still credits a unique blocker when another pass only collected an informational finding under the same bare id', () => {
+    const p1 = { ...pass(0, ['p1/specialist-batched#1']), name: 'p1', judged: true };
+    const p2 = { ...pass(20, ['p2/specialist-batched#1']), name: 'p2', judged: true };
+    const l1: LedgerBlocker[] = []; // p1/specialist-batched#1 was informational (no blocker)
+    const l2 = [blocker('p2', 'specialist-batched#1', 'src/b.ts:20')];
+    const rows = [
+      row('review', 5, [], { pass: 1, commit: '1111111' }),
+      row('review', 25, [], { pass: 2, commit: '2222222' }),
+    ];
+    const trailers = parseFixTrailers('deadbeef1234567890', ['specialist-batched#1 reader=specialist']);
+    const s = summarizeReviewLoop(rows, SINCE, [l1, l2], [p1, p2], trailers);
+    expect(s.blocking_found).toBe(1);
+    expect(s.fixed).toBe(1);
+    expect(s.unrecorded).toBeUndefined();
+    expect(s.unbound).toBeUndefined();
+  });
 });
