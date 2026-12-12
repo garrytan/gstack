@@ -17,7 +17,7 @@
  */
 import * as fs from 'node:fs';
 import { newestModel } from '../../lib/model-families';
-import { anthropicUsageCostUsd, estimateCostUsd, pricingRow, type AnthropicUsage } from '../../lib/pricing';
+import { anthropicUsageCostUsd, openaiResponsesUsageCostUsd, pricingRow, type AnthropicUsage } from '../../lib/pricing';
 import { readLedger } from '../../lib/spend-ledger';
 import { spendFilePath, type LaneRecord, type LocalHarness } from './crew-local-types';
 
@@ -55,12 +55,21 @@ function effectiveModelFor(model: string | undefined, harness: LocalHarness): st
 }
 
 function priceCodexUsage(usage: Record<string, unknown>, model: string | undefined): number | undefined {
-  const rawInput = numField(usage, ['input_tokens']) ?? 0;
-  const cached = numField(usage, ['cached_input_tokens', 'cache_read_input_tokens']) ?? 0;
-  const uncachedInput = Math.max(0, rawInput - cached);
+  const details = asObj(usage.input_tokens_details);
+  const rawInput = numField(usage, ['input_tokens']);
+  const cached = numField(usage, ['cached_input_tokens', 'cache_read_input_tokens'])
+    ?? numField(details, ['cached_tokens']) ?? 0;
+  const cacheWrite = numField(usage, ['cache_write_input_tokens', 'cache_write_tokens'])
+    ?? numField(details, ['cache_write_tokens']) ?? 0;
   const output = numField(usage, ['output_tokens']) ?? 0;
-  if (rawInput === 0 && output === 0 && cached === 0) return undefined;
-  return round6(estimateCostUsd({ input: uncachedInput, output, cached }, effectiveModelFor(model, 'codex')));
+  if ((rawInput ?? 0) === 0 && output === 0 && cached === 0 && cacheWrite === 0) return undefined;
+  const usd = openaiResponsesUsageCostUsd({
+    input_tokens: rawInput,
+    cached_input_tokens: cached,
+    cache_write_input_tokens: cacheWrite,
+    output_tokens: output,
+  }, effectiveModelFor(model, 'codex'));
+  return usd === undefined ? undefined : round6(usd);
 }
 
 function priceClaudeUsage(usage: Record<string, unknown>, model: string | undefined): number | undefined {

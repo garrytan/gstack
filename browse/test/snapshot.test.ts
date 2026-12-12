@@ -316,6 +316,214 @@ describe('Snapshot diff', () => {
     const contentChanges = lines.filter(l => !l.startsWith('---') && !l.startsWith('+++'));
     expect(contentChanges.length).toBe(0);
   });
+
+  test('snapshot -i paired with snapshot -i -D diffs cleanly with zero noise on unchanged page', async () => {
+    await handleWriteCommand('goto', [baseUrl + '/snapshot.html'], bm);
+    await handleMetaCommand('snapshot', ['-i'], bm, shutdown);
+    const noOpDiff = await handleMetaCommand('snapshot', ['-i', '-D'], bm, shutdown);
+    expect(noOpDiff).toContain('--- previous snapshot');
+    const noOpChanges = noOpDiff.split('\n').filter(l => (l.startsWith('+') || l.startsWith('-')) && !l.startsWith('---') && !l.startsWith('+++'));
+    expect(noOpChanges).toEqual([]);
+
+    // Mutate an interactive control -> snapshot -i -D captures the exact interactive diff.
+    await handleReadCommand('js', ['document.querySelector("button[type=submit]").textContent = "Send Now"'], bm);
+    const changedDiff = await handleMetaCommand('snapshot', ['-i', '-D'], bm, shutdown);
+    expect(changedDiff).toContain('--- previous snapshot');
+    expect(changedDiff).toContain('- ');
+    expect(changedDiff).toContain('Submit');
+    expect(changedDiff).toContain('+ ');
+    expect(changedDiff).toContain('Send Now');
+  });
+
+  test('snapshot -i followed by snapshot -D reports view mismatch instead of fake diff and updates baseline', async () => {
+    await handleWriteCommand('goto', [baseUrl + '/snapshot.html'], bm);
+    await handleMetaCommand('snapshot', ['-i'], bm, shutdown);
+    const mismatch = await handleMetaCommand('snapshot', ['-D'], bm, shutdown);
+    expect(mismatch).toContain('snapshot view mismatch');
+    expect(mismatch).toContain('snapshot -i');
+    expect(mismatch).toContain('snapshot (full)');
+    expect(mismatch).not.toContain('--- previous snapshot');
+
+    // Subsequent snapshot -D now matches the stored full baseline.
+    const nextDiff = await handleMetaCommand('snapshot', ['-D'], bm, shutdown);
+    expect(nextDiff).toContain('--- previous snapshot');
+    const contentChanges = nextDiff.split('\n').filter(l => (l.startsWith('+') || l.startsWith('-')) && !l.startsWith('---') && !l.startsWith('+++'));
+    expect(contentChanges).toEqual([]);
+  });
+
+  test('empty "" snapshot baseline stays distinct from null absence on empty and heading-only pages', async () => {
+    bm.setLastSnapshot(null);
+    await handleWriteCommand('goto', [baseUrl + '/empty.html'], bm);
+    const firstEmpty = await handleMetaCommand('snapshot', ['-D'], bm, shutdown);
+    expect(firstEmpty).toContain('(no accessible elements found)');
+    expect(firstEmpty).toContain('no previous snapshot');
+    expect(bm.getLastSnapshot()).not.toBeNull();
+    expect(bm.getLastSnapshot()!.text).toBe('');
+
+    // Unchanged empty page diffs "" vs "" (never treated as missing baseline).
+    const secondEmpty = await handleMetaCommand('snapshot', ['-D'], bm, shutdown);
+    expect(secondEmpty).toContain('--- previous snapshot');
+    expect(secondEmpty).not.toContain('no previous snapshot');
+
+    // Adding a button diffs "" -> button; removing it diffs button -> "".
+    await handleReadCommand('js', ['const b = document.createElement("button"); b.textContent = "Launch"; document.body.appendChild(b);'], bm);
+    const added = await handleMetaCommand('snapshot', ['-D'], bm, shutdown);
+    expect(added).toContain('+ @e1 [button] "Launch"');
+    await handleReadCommand('js', ['document.querySelector("button").remove();'], bm);
+    const removed = await handleMetaCommand('snapshot', ['-D'], bm, shutdown);
+    expect(removed).toContain('- @e1 [button] "Launch"');
+    expect(bm.getLastSnapshot()!.text).toBe('');
+
+    // Heading-only page with -i stores "" baseline distinct from null.
+    await handleReadCommand('js', ['document.body.innerHTML = "<h1>Static</h1>";'], bm);
+    const noInteractive = await handleMetaCommand('snapshot', ['-i'], bm, shutdown);
+    expect(noInteractive).toContain('(no interactive elements found)');
+    expect(bm.getLastSnapshot()!.text).toBe('');
+    await handleReadCommand('js', ['const b = document.createElement("button"); b.textContent = "Appear"; document.body.appendChild(b);'], bm);
+    const appeared = await handleMetaCommand('snapshot', ['-i', '-D'], bm, shutdown);
+    expect(appeared).toContain('+ @e1 [button] "Appear"');
+  });
+
+  test('flag, selector, depth, and frame changes report cross-view mismatches cleanly', async () => {
+    await handleWriteCommand('goto', [baseUrl + '/snapshot.html'], bm);
+    // -c vs full
+    await handleMetaCommand('snapshot', ['-c'], bm, shutdown);
+    const compactMismatch = await handleMetaCommand('snapshot', ['-D'], bm, shutdown);
+    expect(compactMismatch).toContain('snapshot view mismatch');
+    expect(compactMismatch).toContain('snapshot -c');
+
+    // -d 1 vs -d 2
+    await handleMetaCommand('snapshot', ['-d', '1'], bm, shutdown);
+    const depthMismatch = await handleMetaCommand('snapshot', ['-d', '2', '-D'], bm, shutdown);
+    expect(depthMismatch).toContain('snapshot view mismatch');
+    expect(depthMismatch).toContain('-d 1');
+    expect(depthMismatch).toContain('-d 2');
+
+    // -s selector change
+    await handleMetaCommand('snapshot', ['-s', '#main'], bm, shutdown);
+    const selectorMismatch = await handleMetaCommand('snapshot', ['-s', 'form', '-D'], bm, shutdown);
+    expect(selectorMismatch).toContain('snapshot view mismatch');
+    expect(selectorMismatch).toContain('#main');
+    expect(selectorMismatch).toContain('form');
+
+    // -C vs full, while -i and -i -C share the same view key
+    await handleMetaCommand('snapshot', ['-C'], bm, shutdown);
+    const cursorMismatch = await handleMetaCommand('snapshot', ['-D'], bm, shutdown);
+    expect(cursorMismatch).toContain('snapshot view mismatch');
+    expect(cursorMismatch).toContain('snapshot -C');
+    await handleMetaCommand('snapshot', ['-i'], bm, shutdown);
+    const interactiveCursorMatch = await handleMetaCommand('snapshot', ['-i', '-C', '-D'], bm, shutdown);
+    expect(interactiveCursorMatch).toContain('--- previous snapshot');
+
+    // Frame switch mismatch (main -> iframe -> main)
+    await handleWriteCommand('goto', [baseUrl + '/iframe.html'], bm);
+    await handleMetaCommand('snapshot', [], bm, shutdown);
+    await handleMetaCommand('frame', ['#test-frame'], bm, shutdown);
+    const frameMismatch = await handleMetaCommand('snapshot', ['-D'], bm, shutdown);
+    expect(frameMismatch).toContain('snapshot view mismatch');
+    expect(frameMismatch).toContain('frame:');
+    const inFrameNoOp = await handleMetaCommand('snapshot', ['-D'], bm, shutdown);
+    expect(inFrameNoOp).toContain('--- previous snapshot');
+    await handleMetaCommand('frame', ['main'], bm, shutdown);
+  });
+
+  test('interleaved tabs keep independent view-keyed snapshot baselines', async () => {
+    const tab1 = bm.getActiveTabId();
+    await handleWriteCommand('goto', [baseUrl + '/snapshot.html'], bm);
+    await handleMetaCommand('snapshot', ['-i'], bm, shutdown);
+
+    const tab2 = await bm.newTab(baseUrl + '/basic.html');
+    await handleMetaCommand('snapshot', [], bm, shutdown);
+
+    // Return to tab 1: its -i baseline is intact (no cross-tab overwrite or view mismatch).
+    bm.switchTab(tab1);
+    const tab1Diff = await handleMetaCommand('snapshot', ['-i', '-D'], bm, shutdown);
+    expect(tab1Diff).toContain('--- previous snapshot');
+    expect(tab1Diff).not.toContain('snapshot view mismatch');
+
+    // Return to tab 2: its full baseline is intact.
+    bm.switchTab(tab2);
+    const tab2Diff = await handleMetaCommand('snapshot', ['-D'], bm, shutdown);
+    expect(tab2Diff).toContain('--- previous snapshot');
+    expect(tab2Diff).not.toContain('snapshot view mismatch');
+
+    await bm.closeTab(tab2);
+    bm.switchTab(tab1);
+  });
+
+  test('rendered two-pass QA fallback flow preserves same-run navigation errors, isolates tabs, and gets clean rerun', async () => {
+    const browserSetup = fs.readFileSync(path.resolve(import.meta.dir, '../../qa/sections/browser-setup.md'), 'utf8');
+    expect(browserSetup).toContain('$B console --clear');
+    expect(browserSetup).toContain('$B snapshot -i -D');
+    expect(browserSetup).toContain('$B console --errors');
+
+    // Background tab emits an unrelated error that must stay isolated from Tab A.
+    const tabA = bm.getActiveTabId();
+    const tabB = await bm.newTab(baseUrl + '/basic.html');
+    await handleReadCommand('js', ['console.error("background-tab-error")'], bm);
+
+    // Pass 1 on Tab A: clear active tab at pass start -> goto step 1 (pageerror) -> same-run navigation to step 2 (console.error).
+    bm.switchTab(tabA);
+    expect(await handleReadCommand('console', ['--clear'], bm)).toContain('cleared');
+    await handleWriteCommand('goto', [baseUrl + '/snapshot.html'], bm);
+    await handleReadCommand('js', ['setTimeout(() => { throw new Error("pass1-uncaught-pageerror"); }, 0)'], bm);
+    await new Promise(r => setTimeout(r, 80));
+    await handleMetaCommand('snapshot', ['-i'], bm, shutdown);
+    // Same-run navigation (NO --clear between same-pass steps).
+    await handleWriteCommand('goto', [baseUrl + '/basic.html'], bm);
+    await handleReadCommand('js', ['console.error("pass1-step2-console-error")'], bm);
+    const pass1Diff = await handleMetaCommand('snapshot', ['-i', '-D'], bm, shutdown);
+    expect(pass1Diff).toContain('--- previous snapshot');
+    const pass1Errors = await handleReadCommand('console', ['--errors'], bm);
+    expect(pass1Errors).toContain('pass1-uncaught-pageerror');
+    expect(pass1Errors).toContain('pass1-step2-console-error');
+    expect(pass1Errors).not.toContain('background-tab-error');
+    expect(pass1Errors).toContain('other tab');
+
+    // Pass 2 (clean rerun on Tab A): active-tab --clear resets Tab A without touching Tab B.
+    expect(await handleReadCommand('console', ['--clear'], bm)).toContain('cleared');
+    await handleWriteCommand('goto', [baseUrl + '/snapshot.html'], bm);
+    await handleMetaCommand('snapshot', ['-i'], bm, shutdown);
+    const pass2Diff = await handleMetaCommand('snapshot', ['-i', '-D'], bm, shutdown);
+    expect(pass2Diff).toContain('--- previous snapshot');
+    const pass2Changes = pass2Diff.split('\n').filter(l => (l.startsWith('+') || l.startsWith('-')) && !l.startsWith('---') && !l.startsWith('+++'));
+    expect(pass2Changes).toEqual([]);
+    const pass2Errors = await handleReadCommand('console', ['--errors'], bm);
+    expect(pass2Errors).toContain('(no console errors)');
+    expect(pass2Errors).not.toContain('pass1-uncaught-pageerror');
+    expect(pass2Errors).not.toContain('pass1-step2-console-error');
+
+    // Tab B still has its own error intact.
+    bm.switchTab(tabB);
+    const tabBErrors = await handleReadCommand('console', ['--errors'], bm);
+    expect(tabBErrors).toContain('background-tab-error');
+
+    await bm.closeTab(tabB);
+    bm.switchTab(tabA);
+  });
+
+  test('snapshot -i -s <selector> scopes cursor-interactive scan to the selected subtree', async () => {
+    await handleWriteCommand('goto', [baseUrl + '/basic.html'], bm);
+    await handleReadCommand('js', [
+      `document.body.innerHTML = '<div id="cart"></div><div id="outside" style="cursor:pointer" onclick="window.__x=1">Outside Help</div>';`,
+    ], bm);
+    const emptyCart = await handleMetaCommand('snapshot', ['-i', '-s', '#cart'], bm, shutdown);
+    expect(emptyCart).toContain('(no accessible elements found)');
+    expect(emptyCart).not.toContain('Outside Help');
+
+    // Mutating the sibling outside #cart must produce zero diff on #cart.
+    await handleReadCommand('js', [`document.getElementById('outside').textContent = 'Changed Help';`], bm);
+    const cartDiff = await handleMetaCommand('snapshot', ['-i', '-s', '#cart', '-D'], bm, shutdown);
+    expect(cartDiff).toContain('--- previous snapshot');
+    const cartDelta = cartDiff.split('\n').filter(l => (l.startsWith('+') || l.startsWith('-')) && !l.startsWith('---') && !l.startsWith('+++'));
+    expect(cartDelta).toEqual([]);
+
+    // Adding a cursor-pointer div inside #cart IS found by snapshot -i -s '#cart' without leaking the sibling.
+    await handleReadCommand('js', [`document.getElementById('cart').innerHTML = '<div style="cursor:pointer">Buy Now</div>';`], bm);
+    const withInside = await handleMetaCommand('snapshot', ['-i', '-s', '#cart', '-D'], bm, shutdown);
+    expect(withInside).toContain('Buy Now');
+    expect(withInside).not.toContain('Changed Help');
+  });
 });
 
 // ─── Annotated Screenshots ─────────────────────────────────────

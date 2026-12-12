@@ -1,22 +1,37 @@
 #!/usr/bin/env bash
 # gstack-design-doc-find — print the design doc a plan review should read.
 #
-# Usage: gstack-design-doc-find <slug> <branch>
+# Usage: gstack-design-doc-find [--include-drafts] <slug> <branch>
 #
 # Prints one absolute path, or nothing when no design doc exists. Exit 0 either
 # way; exit 2 on a usage error.
 #
 # Precedence:
-#   1. newest $GSTACK_STATE_ROOT/projects/<slug>/*-<branch>-design-*.md
-#   2. else newest $GSTACK_STATE_ROOT/projects/<slug>/*-design-*.md
-#      Neither step returns an office-hours decision memo (*-memo-*) or a
+#   1. Exact raw `Branch:` header match for <branch> (when <branch> matches
+#      the sanitized form of git HEAD's branch name, resolve the raw git branch
+#      name automatically so slash branches like feature/cart stay exact).
+#   2. Unambiguous legacy filename match (<user>-<branch>-design-*.md with a
+#      single-token username, no Branch: header, and no slash sanitization loss).
+#   3. Ambiguous legacy fallback (legacy sanitized Branch: metadata or suffix
+#      filename match), disclosed on stderr.
+#   4. Any other valid design doc in $GSTACK_STATE_ROOT/projects/<slug>,
+#      disclosed on stderr ("from branch ...").
+#      Never returns an office-hours decision memo (*-memo-*) or a
 #      /design-review audit summary (*-design-audit-*), unless "design-" follows
 #      that word because the branch name holds it (#4615).
-#   3. the newest repo doc under $TOP/docs/designs/ wins when no state-root doc
-#      exists or it is newer than the state-root doc. A root DESIGN.md is the
-#      design system /design-consultation writes, never a design doc (#2839).
-#      office-hours writes both copies; the committed copy is what teammates
-#      see, but a stale repo doc never shadows a newer private session.
+#   Repo docs under $TOP/docs/designs/*.md: exact-branch repo docs compete in
+#   tier 1; branch-unscoped repo docs win over a state-root doc when newer;
+#   explicitly off-branch repo docs never displace a branch-matched local doc.
+#   A root DESIGN.md is the design system /design-consultation writes, never a
+#   design doc (#2839).
+#
+# Status precedence (approved-first by default):
+#   Within the winning branch tier, non-draft docs (Status: APPROVED or legacy
+#   docs without a Status: line) beat Status: DRAFT docs by default. When a
+#   newer Status: DRAFT would win under --include-drafts, a one-line stderr note
+#   names it. When only a Status: DRAFT exists in the winning tier, it is
+#   returned with a one-line stderr note labelling it as DRAFT. Pass
+#   --include-drafts to rank drafts solely by branch match and freshness.
 #
 # Host plan copy (#542): /office-hours in host plan mode records the plan file
 # that holds its doc in <state-root doc>.plan-copy. When that file exists this
@@ -26,48 +41,337 @@
 # the source of truth; edits in the plan copy are written through to it.
 set -u
 
-if [ "$#" -ne 2 ] || [ -z "$1" ]; then
-  echo "usage: gstack-design-doc-find <slug> <branch>" >&2
+sanitize_branch() {
+  local out
+  out=$(printf '%s' "$1" | tr '/' '-' | LC_ALL=C tr -cd 'a-zA-Z0-9._-')
+  printf '%s' "${out:-unknown}"
+}
+
+GIT_RAW_BRANCH=$(git symbolic-ref --short HEAD 2>/dev/null || git rev-parse --abbrev-ref HEAD 2>/dev/null || true)
+GIT_RAW_SLUG=""
+[ -n "$GIT_RAW_BRANCH" ] && GIT_RAW_SLUG=$(sanitize_branch "$GIT_RAW_BRANCH")
+
+INCLUDE_DRAFTS=0
+POS_COUNT=0
+SLUG=""
+BRANCH_ARG=""
+END_OPTS=0
+
+while [ "$#" -gt 0 ]; do
+  if [ "$END_OPTS" -eq 0 ]; then
+    case "$1" in
+      --include-drafts) INCLUDE_DRAFTS=1; shift; continue ;;
+      --) END_OPTS=1; shift; continue ;;
+      -*)
+        if [ "$POS_COUNT" -eq 1 ] && [ -n "$GIT_RAW_SLUG" ] && [ "$1" = "$GIT_RAW_SLUG" ]; then
+          :
+        else
+          echo "usage: gstack-design-doc-find [--include-drafts] <slug> <branch>" >&2
+          exit 2
+        fi
+        ;;
+    esac
+  fi
+  POS_COUNT=$((POS_COUNT + 1))
+  if [ "$POS_COUNT" -eq 1 ]; then
+    SLUG=$1
+  elif [ "$POS_COUNT" -eq 2 ]; then
+    BRANCH_ARG=$1
+  fi
+  shift
+done
+
+if [ "$POS_COUNT" -ne 2 ] || [ -z "$SLUG" ]; then
+  echo "usage: gstack-design-doc-find [--include-drafts] <slug> <branch>" >&2
   exit 2
 fi
-SLUG=$1
-BRANCH=$2
 
 eval "$("$(dirname "$0")/gstack-paths")"; : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
 
-newest() {
-  ls -t "$@" 2>/dev/null | head -1
+clean_stderr_token() {
+  printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177'
 }
 
-newest_design() {
-  ls -t "$@" 2>/dev/null | while IFS= read -r f; do
-    b=${f##*/}
-    case "${b##*-memo-}" in "$b"|*design-*) ;; *) continue ;; esac
-    case "${b##*-design-audit-}" in "$b"|*design-*) printf '%s\n' "$f"; break ;; esac
-  done
+parse_doc_meta() {
+  awk '
+    BEGIN {
+      in_fence = 0
+      title_seen = 0
+      branch = ""
+      seen_approved = 0
+      seen_draft = 0
+    }
+    {
+      sub(/\r$/, "")
+      if ($0 ~ /^[[:space:]]*```/ || $0 ~ /^[[:space:]]*~~~/) {
+        in_fence = !in_fence
+        next
+      }
+      if (in_fence) next
+      trimmed = $0
+      sub(/^[[:space:]]*/, "", trimmed)
+      if (trimmed ~ /^#+[[:space:]]+/) {
+        if (!title_seen && trimmed ~ /^#[[:space:]]+/) {
+          title_seen = 1
+          next
+        }
+        exit
+      }
+      line = $0
+      gsub(/\*\*/, "", line)
+      low = tolower(line)
+      if (branch == "" && low ~ /^[[:space:]]*branch[[:space:]]*:/) {
+        val = line
+        sub(/^[[:space:]]*[Bb][Rr][Aa][Nn][Cc][Hh][[:space:]]*:[[:space:]]*/, "", val)
+        sub(/[[:space:]]*$/, "", val)
+        branch = val
+      }
+      if (low ~ /^[[:space:]]*status[[:space:]]*:/) {
+        val = low
+        sub(/^[[:space:]]*status[[:space:]]*:[[:space:]]*/, "", val)
+        sub(/[[:space:]]*$/, "", val)
+        if (val ~ /^approved([[:space:]]|$)/) seen_approved = 1
+        else if (val ~ /^draft([[:space:]]|$)/) seen_draft = 1
+      }
+    }
+    END {
+      if (seen_draft) st = "DRAFT"
+      else if (seen_approved) st = "APPROVED"
+      else st = "UNSPECIFIED"
+      printf "%s\n%s\n", st, branch
+    }
+  ' "$1" 2>/dev/null || printf 'UNSPECIFIED\n\n'
+}
+
+is_valid_local_design() {
+  local b=${1##*/}
+  case "${b##*-memo-}" in "$b"|*design-*) ;; *) return 1 ;; esac
+  case "${b##*-design-audit-}" in "$b"|*design-*) return 0 ;; *) return 1 ;; esac
+}
+
+TARGET_BRANCH=$BRANCH_ARG
+if [ -n "$GIT_RAW_BRANCH" ] && [ "$GIT_RAW_SLUG" = "$BRANCH_ARG" ]; then
+  TARGET_BRANCH=$GIT_RAW_BRANCH
+fi
+TARGET_SLUG=""
+[ -n "$TARGET_BRANCH" ] && TARGET_SLUG=$(sanitize_branch "$TARGET_BRANCH")
+
+CAND_COUNT=0
+CAND_PATH=()
+CAND_SOURCE=()
+CAND_TIER=()
+CAND_STATUS=()
+CAND_BRANCH=()
+
+add_candidate() {
+  local f=$1 src=$2
+  local doc_status="" doc_branch=""
+  { IFS= read -r doc_status; IFS= read -r doc_branch; } < <(parse_doc_meta "$f")
+  [ -n "$doc_status" ] || doc_status="UNSPECIFIED"
+
+  local tier=4
+  if [ "$src" = "local" ]; then
+    local b=${f##*/}
+    if [ -n "$TARGET_BRANCH" ] && [ -n "$doc_branch" ] && [ "$doc_branch" = "$TARGET_BRANCH" ]; then
+      tier=1
+    elif [ -n "$TARGET_BRANCH" ] && [ -z "$doc_branch" ] && [ -n "$TARGET_SLUG" ]; then
+      local prefix=${b%%-*}
+      local rest=${b#*-}
+      if [ "$TARGET_BRANCH" = "$TARGET_SLUG" ] && [ -n "$prefix" ] && [ "$rest" != "$b" ]; then
+        case "$rest" in
+          "${TARGET_SLUG}-design-"*) tier=2 ;;
+          *)
+            case "$b" in
+              *-"${TARGET_SLUG}-design-"*) tier=3 ;;
+            esac
+            ;;
+        esac
+      else
+        case "$b" in
+          *-"${TARGET_SLUG}-design-"*) tier=3 ;;
+        esac
+      fi
+    elif [ -n "$TARGET_BRANCH" ] && [ -n "$doc_branch" ] && [ -n "$TARGET_SLUG" ] && [ "$TARGET_BRANCH" != "$TARGET_SLUG" ] && [ "$doc_branch" = "$TARGET_SLUG" ]; then
+      tier=3
+    fi
+  else
+    # Repo docs under docs/designs/*.md:
+    # 1 = exact Branch: match, 2 = branch-unscoped generic repo doc,
+    # 3 = ambiguous sanitized Branch: match, 4 = explicitly off-branch repo doc
+    if [ -n "$TARGET_BRANCH" ] && [ -n "$doc_branch" ] && [ "$doc_branch" = "$TARGET_BRANCH" ]; then
+      tier=1
+    elif [ -z "$doc_branch" ]; then
+      tier=2
+    elif [ -n "$TARGET_BRANCH" ] && [ -n "$TARGET_SLUG" ] && [ "$TARGET_BRANCH" != "$TARGET_SLUG" ] && [ "$doc_branch" = "$TARGET_SLUG" ]; then
+      tier=3
+    else
+      tier=4
+    fi
+  fi
+
+  CAND_PATH[$CAND_COUNT]=$f
+  CAND_SOURCE[$CAND_COUNT]=$src
+  CAND_TIER[$CAND_COUNT]=$tier
+  CAND_STATUS[$CAND_COUNT]=$doc_status
+  CAND_BRANCH[$CAND_COUNT]=$doc_branch
+  CAND_COUNT=$((CAND_COUNT + 1))
 }
 
 PROJECT_DIR="$GSTACK_STATE_ROOT/projects/$SLUG"
-LOCALDOC=$(newest_design "$PROJECT_DIR"/*-"$BRANCH"-design-*.md)
-[ -z "$LOCALDOC" ] && LOCALDOC=$(newest_design "$PROJECT_DIR"/*-design-*.md)
+for f in "$PROJECT_DIR"/*-design-*.md; do
+  [ -f "$f" ] || continue
+  is_valid_local_design "$f" || continue
+  add_candidate "$f" "local"
+done
 
-REPODOC=""
 TOP=$(git rev-parse --show-toplevel 2>/dev/null || true)
-[ -n "$TOP" ] && REPODOC=$(newest "$TOP"/docs/designs/*.md)
-
-DESIGN="$LOCALDOC"
-if [ -n "$REPODOC" ] && { [ -z "$LOCALDOC" ] || [ "$REPODOC" -nt "$LOCALDOC" ]; }; then
-  DESIGN="$REPODOC"
+if [ -n "$TOP" ]; then
+  for f in "$TOP"/docs/designs/*.md; do
+    [ -f "$f" ] || continue
+    add_candidate "$f" "repo"
+  done
 fi
-[ -n "$DESIGN" ] && printf '%s\n' "$DESIGN"
 
-COPY=""
-[ -n "$LOCALDOC" ] && COPY=$(head -1 "$LOCALDOC.plan-copy" 2>/dev/null)
-case "$COPY" in /*.md) ;; *) COPY="" ;; esac
-if [ -n "$COPY" ] && [ -f "$COPY" ]; then
-  echo "DESIGN_PLAN_COPY: $COPY is the host plan-mode copy of $LOCALDOC, which stays the source of truth. After your last edit to the copy, write it through: cp \"$COPY\" \"$LOCALDOC\"" >&2
-  if [ "$COPY" -nt "$DESIGN" ] && ! cmp -s "$COPY" "$DESIGN"; then
-    echo "STALE_DESIGN_DOC: the plan copy is newer than $DESIGN. Write it through now, then read $LOCALDOC: cp \"$COPY\" \"$LOCALDOC\"" >&2
+is_better_in_pool() {
+  local ci=$1 bi=$2 inc=$3
+  [ "$bi" -lt 0 ] && return 0
+  local ct=${CAND_TIER[$ci]} bt=${CAND_TIER[$bi]}
+  if [ "$ct" -lt "$bt" ]; then return 0; fi
+  if [ "$ct" -gt "$bt" ]; then return 1; fi
+  if [ "$inc" -eq 0 ]; then
+    local cd=0 bd=0
+    [ "${CAND_STATUS[$ci]}" = "DRAFT" ] && cd=1
+    [ "${CAND_STATUS[$bi]}" = "DRAFT" ] && bd=1
+    if [ "$cd" -lt "$bd" ]; then return 0; fi
+    if [ "$cd" -gt "$bd" ]; then return 1; fi
+  fi
+  local cp=${CAND_PATH[$ci]} bp=${CAND_PATH[$bi]}
+  if [ "$cp" -nt "$bp" ]; then return 0; fi
+  if [ "$bp" -nt "$cp" ]; then return 1; fi
+  [[ "$cp" > "$bp" ]]
+}
+
+PICK_WIN=-1
+PICK_LOCAL=-1
+pick_design() {
+  local inc=$1
+  local li=-1 ri=-1 i=0
+  while [ "$i" -lt "$CAND_COUNT" ]; do
+    if [ "${CAND_SOURCE[$i]}" = "local" ]; then
+      if is_better_in_pool "$i" "$li" "$inc"; then li=$i; fi
+    else
+      if is_better_in_pool "$i" "$ri" "$inc"; then ri=$i; fi
+    fi
+    i=$((i + 1))
+  done
+
+  PICK_LOCAL=$li
+  if [ "$li" -lt 0 ]; then
+    PICK_WIN=$ri
+  elif [ "$ri" -lt 0 ]; then
+    PICK_WIN=$li
+  else
+    local lt=${CAND_TIER[$li]} rt=${CAND_TIER[$ri]}
+    local ls_d=0 rs_d=0
+    [ "${CAND_STATUS[$li]}" = "DRAFT" ] && ls_d=1
+    [ "${CAND_STATUS[$ri]}" = "DRAFT" ] && rs_d=1
+    if [ "$rt" -eq 1 ] && [ "$lt" -gt 1 ]; then
+      PICK_WIN=$ri
+    elif [ "$rt" -eq 4 ] && [ "$lt" -lt 4 ]; then
+      PICK_WIN=$li
+    elif [ "$rt" -eq 3 ] && [ "$lt" -lt 3 ]; then
+      PICK_WIN=$li
+    elif [ "$lt" -eq 4 ] && [ "$rt" -eq 3 ]; then
+      PICK_WIN=$ri
+    elif [ "$inc" -eq 0 ] && [ "$ls_d" -eq 0 ] && [ "$rs_d" -eq 1 ]; then
+      PICK_WIN=$li
+    elif [ "$inc" -eq 0 ] && [ "$lt" -ge "$rt" ] && [ "$ls_d" -eq 1 ] && [ "$rs_d" -eq 0 ]; then
+      PICK_WIN=$ri
+    elif [ "${CAND_PATH[$ri]}" -nt "${CAND_PATH[$li]}" ]; then
+      PICK_WIN=$ri
+    else
+      PICK_WIN=$li
+    fi
+  fi
+}
+
+pick_design 0
+APPR_WIN=$PICK_WIN
+APPR_LOCAL=$PICK_LOCAL
+
+pick_design 1
+WD_WIN=$PICK_WIN
+WD_LOCAL=$PICK_LOCAL
+
+if [ "$INCLUDE_DRAFTS" -eq 1 ]; then
+  WIN_INDEX=$WD_WIN
+  LOCAL_INDEX=$WD_LOCAL
+else
+  WIN_INDEX=$APPR_WIN
+  LOCAL_INDEX=$APPR_LOCAL
+fi
+
+DESIGN=""
+LOCALDOC=""
+[ "$WIN_INDEX" -ge 0 ] && DESIGN=${CAND_PATH[$WIN_INDEX]}
+[ "$LOCAL_INDEX" -ge 0 ] && LOCALDOC=${CAND_PATH[$LOCAL_INDEX]}
+
+if [ -n "$DESIGN" ]; then
+  printf '%s\n' "$DESIGN"
+
+  SAFE_TARGET=$(clean_stderr_token "${TARGET_BRANCH:-unknown}")
+  WIN_TIER=${CAND_TIER[$WIN_INDEX]}
+  WIN_STATUS=${CAND_STATUS[$WIN_INDEX]}
+
+  if [ "$INCLUDE_DRAFTS" -eq 0 ]; then
+    if [ "$WD_WIN" -ge 0 ] && [ "$WD_WIN" -ne "$WIN_INDEX" ] && [ "${CAND_STATUS[$WD_WIN]}" = "DRAFT" ]; then
+      if [ "$WIN_STATUS" = "APPROVED" ]; then
+        echo "Newer draft design doc exists (${CAND_PATH[$WD_WIN]}); returning approved $DESIGN (pass --include-drafts to include drafts)" >&2
+      else
+        echo "Newer draft design doc exists (${CAND_PATH[$WD_WIN]}); returning $DESIGN (pass --include-drafts to include drafts)" >&2
+      fi
+    elif [ "$WIN_STATUS" = "DRAFT" ]; then
+      echo "Design doc is Status: DRAFT ($DESIGN); no approved design doc found for branch ${SAFE_TARGET:-unknown} (confirm before treating as direction)" >&2
+    fi
+  fi
+
+  if [ "$WIN_TIER" -eq 3 ]; then
+    SAFE_FROM=$(clean_stderr_token "${CAND_BRANCH[$WIN_INDEX]:-none}")
+    echo "Design doc found via ambiguous legacy fallback (recorded branch ${SAFE_FROM:-none}, requested ${SAFE_TARGET:-unknown}): $DESIGN" >&2
+  elif [ "$WIN_TIER" -eq 4 ]; then
+    SAFE_FROM=$(clean_stderr_token "${CAND_BRANCH[$WIN_INDEX]:-unknown}")
+    echo "Design doc found (from branch ${SAFE_FROM:-unknown}, not ${SAFE_TARGET:-unknown}): $DESIGN" >&2
+  fi
+fi
+
+emit_plan_copy() {
+  local doc=$1 cmp_target=$2 seen_copy=$3
+  local copy=""
+  [ -n "$doc" ] && copy=$(head -1 "$doc.plan-copy" 2>/dev/null)
+  case "$copy" in /*.md) ;; *) copy="" ;; esac
+  if [ -n "$copy" ] && [ -f "$copy" ] && [ "$copy" != "$seen_copy" ]; then
+    LAST_PLAN_COPY=$copy
+    echo "DESIGN_PLAN_COPY: $copy is the host plan-mode copy of $doc, which stays the source of truth. After your last edit to the copy, write it through: cp \"$copy\" \"$doc\"" >&2
+    if [ "$copy" -nt "$doc" ] && [ "$copy" -nt "$cmp_target" ] && ! cmp -s "$copy" "$cmp_target"; then
+      echo "STALE_DESIGN_DOC: the plan copy is newer than $cmp_target. Write it through now, then read $doc: cp \"$copy\" \"$doc\"" >&2
+    fi
+  fi
+}
+
+LAST_PLAN_COPY=""
+if [ "$WIN_INDEX" -ge 0 ]; then
+  WIN_SRC=${CAND_SOURCE[$WIN_INDEX]}
+  WIN_T=${CAND_TIER[$WIN_INDEX]}
+  if [ "$INCLUDE_DRAFTS" -eq 0 ] && [ "$WD_LOCAL" -ge 0 ] && [ "$WD_LOCAL" -ne "$LOCAL_INDEX" ]; then
+    if [ "$WIN_SRC" != "repo" ] || [ "${CAND_TIER[$WD_LOCAL]}" -le "$WIN_T" ]; then
+      WD_LOCALDOC=${CAND_PATH[$WD_LOCAL]}
+      emit_plan_copy "$WD_LOCALDOC" "$WD_LOCALDOC" ""
+    fi
+  fi
+  if [ "$LOCAL_INDEX" -ge 0 ]; then
+    if [ "$WIN_SRC" != "repo" ] || [ "${CAND_TIER[$LOCAL_INDEX]}" -le "$WIN_T" ]; then
+      emit_plan_copy "$LOCALDOC" "$DESIGN" "$LAST_PLAN_COPY"
+    fi
   fi
 fi
 exit 0

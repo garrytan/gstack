@@ -2,19 +2,23 @@
  * {{DESIGN_DOC_DISCOVERY}} — the canonical design-doc discovery block.
  *
  * One invocation of bin/gstack-design-doc-find, which owns the precedence
- * (newest branch-scoped doc in the state root's project directory, then the
- * newest project-scoped doc, then the newest repo-local docs/designs/*.md when
- * it is at least as fresh; a root DESIGN.md is the design system, never the doc) and resolves the state root through
+ * (exact raw Branch: metadata match before freshness, approved/non-draft docs
+ * before Status: DRAFT with a one-line stderr note naming any newer draft and
+ * --include-drafts override, disclosed legacy/off-branch fallbacks, and
+ * repo-local docs/designs/*.md when at least as fresh; a root DESIGN.md is the
+ * design system, never the doc) and resolves the state root through
  * bin/gstack-paths. Plan reviews, autoplan and the prerequisite-skill re-check
  * in spec-review.ts all render this one block, so they agree on which doc wins.
  *
  * The fragment carries no code fences — the {{DESIGN_DOC_DISCOVERY}} token
  * sits inside each caller's ```bash block. Callers must set $SLUG and
- * $BRANCH first; the block sets $DESIGN and prints "Design doc found: ..." or
- * "No design doc found". When /office-hours recorded a host plan-mode copy of
- * the doc, the helper also prints DESIGN_PLAN_COPY (and STALE_DESIGN_DOC when
- * the copy is newer) on stderr with the write-through command (#542), so this
- * block stays the same size in every caller.
+ * $BRANCH first; gstack-design-doc-find automatically resolves the raw git
+ * branch name when $BRANCH holds gstack-slug's sanitized form (so feature/cart
+ * stays distinct from feature-cart). The block sets $DESIGN and prints
+ * "Design doc found: ..." or "No design doc found". Stderr carries any
+ * newer-draft note, legacy/off-branch disclosure, and DESIGN_PLAN_COPY /
+ * STALE_DESIGN_DOC write-through lines (#542), keeping this block compact in
+ * every caller.
  */
 
 import type { TemplateContext } from './types';

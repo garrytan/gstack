@@ -21,7 +21,8 @@ import { hermeticChildEnv } from './hermetic-env';
 import { extractSkillSections } from './skill-fixture';
 import { killProcessGroup } from '../../scripts/test-strict-output';
 import { CODEX_FRONTIER_MODEL } from '../../scripts/resolvers/constants';
-import { estimateCostUsd, hasPricing } from '../../lib/pricing';
+import { codexCatalogOverrideArgs } from '../../lib/codex-model-catalog';
+import { openaiResponsesUsageCostUsd } from '../../lib/pricing';
 
 // --- Interfaces ---
 
@@ -69,13 +70,18 @@ export function addCodexTurnUsage(total: CodexTokenUsage, usage: Record<string, 
 
 /**
  * A session's cost at lib/pricing.ts rates: cache reads at the cached-input
- * rate, all other input (cache writes included) at the input rate, output at
+ * rate, cache writes at cache_write_per_mtok (e.g. $10/MTok for gpt-6.3-astra)
+ * when set else the input rate, uncached input at the input rate, output at
  * the output rate. Null when the model has no price row.
  */
 export function codexUsageCostUsd(usage: CodexTokenUsage, model: string | undefined): number | null {
-  if (!hasPricing(model)) return null;
-  const cached = Math.min(usage.cached_input, usage.input);
-  return estimateCostUsd({ input: usage.input - cached, cached, output: usage.output }, model);
+  const usd = openaiResponsesUsageCostUsd({
+    input_tokens: usage.input,
+    cached_input_tokens: usage.cached_input,
+    cache_write_input_tokens: usage.cache_write_input,
+    output_tokens: usage.output,
+  }, model);
+  return usd ?? null;
 }
 
 /** Existing pipe-drain allowance, separate from the model's work budget. */
@@ -486,13 +492,8 @@ export async function runCodexSkill(opts: {
     // non-git directory ("Not inside a trusted directory and
     // --skip-git-repo-check was not specified") — our temp skill dirs are
     // exactly that. Empirically verified against codex on this machine.
-    const args = ['exec', '--json', '-s', sandbox, '--skip-git-repo-check'];
-    if (ignoreUserConfig) args.push('--ignore-user-config');
-    const sessionModel = model ?? process.env.GSTACK_CODEX_MODEL ?? CODEX_FRONTIER_MODEL;
-    args.push('--model', sessionModel);
-    for (const override of configOverrides) args.push('-c', override);
-    args.push(prompt);
-
+    const tempTmpDir = path.join(tempHome, 'tmp');
+    fs.mkdirSync(tempTmpDir, { recursive: true });
     // Spawn codex with temp HOME so it discovers our installed skill.
     // Hermetic scrub (test/helpers/hermetic-env.ts) with codex's auth surface
     // re-admitted: codex auths from $HOME/.codex (copied into tempHome above)
@@ -505,14 +506,22 @@ export async function runCodexSkill(opts: {
     // Codex refuses to create its PATH aliases (codex-linux-sandbox among
     // them) when CODEX_HOME sits under its temp dir, so the child gets a temp
     // dir beside CODEX_HOME instead of the shard TMPDIR that holds tempHome.
-    const tempTmpDir = path.join(tempHome, 'tmp');
-    fs.mkdirSync(tempTmpDir, { recursive: true });
+    const childEnv = hermeticChildEnv(
+      { HOME: tempHome, CODEX_HOME: tempCodexDir, TMPDIR: tempTmpDir },
+      { extraAllow: ['OPENAI_API_KEY', 'CODEX_*'] },
+    );
+
+    const args = ['exec', '--json', '-s', sandbox, '--skip-git-repo-check'];
+    if (ignoreUserConfig) args.push('--ignore-user-config');
+    const sessionModel = model ?? process.env.GSTACK_CODEX_MODEL ?? CODEX_FRONTIER_MODEL;
+    args.push('--model', sessionModel);
+    for (const override of configOverrides) args.push('-c', override);
+    args.push(...codexCatalogOverrideArgs({ model: sessionModel, args, env: childEnv }));
+    args.push(prompt);
+
     const result = await execCodex(args, {
       cwd: cwd || skillDir, startTime, deadline, signal,
-      env: hermeticChildEnv(
-        { HOME: tempHome, CODEX_HOME: tempCodexDir, TMPDIR: tempTmpDir },
-        { extraAllow: ['OPENAI_API_KEY', 'CODEX_*'] },
-      ),
+      env: childEnv,
     }).catch((error: unknown) => {
       if (error instanceof CodexHarnessError && error.result) error.result.model = sessionModel;
       throw error;

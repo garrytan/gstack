@@ -25,6 +25,7 @@ fs.writeFileSync(FAKE, `
 import { appendFileSync, writeFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 if (args[0] === 'sandbox') process.exit(0);
+if (args[0] === 'debug') process.exit(1);
 if (args[0] === '--version') { console.log('codex-cli 0.160.0'); process.exit(0); }
 const probe = args.includes('reply OK');
 appendFileSync(process.env.CALLS!, JSON.stringify({ probe, model: args.find(a => a.startsWith('model=')) ?? null }) + '\\n');
