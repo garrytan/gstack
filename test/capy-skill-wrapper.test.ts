@@ -764,7 +764,8 @@ describe('capy skill: factory.md, the auto-loaded "how we work" page', () => {
     // bounded new-app vertical slice (point 18), and plain notes/ + 10-line Owner Card starter (point 21).
     // 7,375 for point 13's optional ux_design/design role and ux_design_model preference with cross-family review guidance.
     // 7,625 for point 22's clear writing, fewer moving parts, and deterministic code checks rule (ETHOS.md Principle 10).
-    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(7625);
+    // 8,125 for point 13's task-class routing defaults (routine Neon xhigh, bounded Codex-host Astra high with host-gap fallback, and complementary parallel implementer/breaker split on hard problems).
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(8125);
     expect(text).toMatch(/^# How we work/);
     expect(citationProblems(text)).toEqual([]);
   });
