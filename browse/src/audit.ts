@@ -22,6 +22,7 @@
  */
 
 import { ALL_COMMANDS, canonicalizeCommand } from './commands';
+import { isAlreadyRedactedRunCodeArgs, redactRunCodeArgsForLog } from './run-code-constants';
 import { appendSecureFile } from './file-permissions';
 
 export interface AuditEntry {
@@ -134,6 +135,9 @@ export function redactCommandArgs(rawCmd: string, args: string[]): RedactedArgs 
     }
     case 'chain':
       return redactChain(args[0]);
+    case 'run-code':
+      if (isAlreadyRedactedRunCodeArgs(args)) return { args: [...args], secrets: [] };
+      return { args: redactRunCodeArgsForLog(args), secrets: args };
     default:
       return { args, secrets: [] };
   }

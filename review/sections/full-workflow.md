@@ -124,8 +124,8 @@ the core review.
 Search for relevant learnings from previous sessions:
 
 ```bash
-_CROSS_PROJ=$(~/.claude/skills/gstack/bin/gstack-config get cross_project_learnings 2>/dev/null || echo "unset")
-echo "CROSS_PROJECT: $_CROSS_PROJ"
+_CROSS_PROJ=$(~/.claude/skills/gstack/bin/gstack-config get cross_project_learnings 2>/dev/null || :)
+echo "CROSS_PROJECT: ${_CROSS_PROJ:-unset}"
 if [ "$_CROSS_PROJ" = "true" ]; then
   { _LE=$(~/.claude/skills/gstack/bin/gstack-learnings-search --limit 10 --cross-project 2>&1 >&3 3>&-); _LR=$?; } 3>&1
 else
@@ -397,19 +397,23 @@ its fingerprint starts `shared-libs:`, or it has `evidence_paths` / `helper_targ
 Missing legacy metadata requires revalidation, not fallback to a line fingerprint.
 
 For each JSONL entry that has a `findings` array, for ordinary findings only:
-1. Collect all fingerprints where `action: "skipped"`
-2. Note the `commit` field from that entry
+1. Collect explicit `action: "skipped"` findings and their prior evidence, honoring later user decisions (never `fixed`, `auto-fixed`, or unanswered questions).
+2. Note the `commit` field from that entry; if it is missing or unresolvable (or `git diff` fails), treat prior evidence as unknown and reopen for a fresh decision.
 
-If skipped fingerprints exist, get the list of files changed since that review:
+If skipped fingerprints exist, shortlist files changed in committed, staged, and unstaged work since that review:
 
 ```bash
-git diff --name-only <prior-review-commit> HEAD
+git diff --name-only <prior-review-commit>
 ```
 
 For every combined finding, including core, specialist, exploratory QA, edge-case audit and valid actionable Greptile findings, check:
-- Does its fingerprint match a previously skipped finding?
-- Is the finding's file path NOT in the changed-files set?
-- Is it the same advisory/defect kind? Never use a skipped advisory to suppress a real defect, including a defect with a colliding supplied fingerprint.
+- Does its fingerprint match a previously skipped finding, with the same advisory/defect kind and scope? Never use a skipped advisory to suppress a real defect, including a defect with a colliding supplied fingerprint.
+- Compare supporting source and finding evidence with the saved decision, including
+  committed, staged, unstaged and non-ignored untracked source, not just HEAD.
+  For ordinary history, use `git diff --name-only <prior-review-commit>` as a
+  shortlist, not proof. Changed inputs, proposal, behavior, risk or new evidence
+  reopen the finding; unrelated edits do not. Missing proof or unknown comparisons
+  require a fresh decision, not suppression.
 
 Suppress only when all conditions hold: the user skipped the same unchanged finding.
 

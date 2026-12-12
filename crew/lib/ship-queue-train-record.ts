@@ -9,6 +9,7 @@
  * effect that depends on it.
  */
 import { spawnSync } from '../../lib/spawn-sync';
+import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { redactFindingSpans } from '../../lib/redact-engine';
@@ -127,7 +128,7 @@ export interface ReadyReceipt {
   gate_dispositions?: ApprovalRow[];
 }
 /** One release-gate bisect round (crew/lib/release-gate.ts): the prefixes it dispatched on release-gate/<id> and what each case did there. */
-export interface ReleaseBisectRound { nonce: string; ref: string; run: { id: number; url: string } | null; prefixes: Array<{ sha: string; results: Record<string, PrefixResult> }> }
+export interface ReleaseBisectRound { nonce: string; ref: string; run: { id: number; url: string } | null; prefixes: Array<{ sha: string; results: Record<string, PrefixResult> }>; created_at?: string }
 /** A red release gate's bisect over the first-parent commits after the last green gate: first_bad once good and bad are adjacent. */
 export interface ReleaseBisect {
   cases: string[]; good: string | null; bad: string; first_bad: string | null; spend_cap: number; spent_usd: number;
@@ -137,6 +138,10 @@ export interface ReleaseBisect {
 export interface ReleaseRecord {
   schema: 1; kind: 'release'; repo_key: string; sha: string; tree: string; branch: string; stable: string | null; since: string | null;
   nonce: string; attempts: number; run: { id: number; url: string } | null; verdict: 'PENDING' | 'GREEN' | 'RED' | 'INCOMPLETE';
+  /** ISO timestamp when gh workflow run accepted this nonce; absent or null while a pre-dispatch send is unconfirmed. */
+  dispatched_at?: string | null;
+  /** Set to 'dispatch_unconfirmed' past the confirmation window; excluded from automatic re-dispatch while still followed for late verdicts. */
+  incomplete_reason?: 'dispatch_unconfirmed' | null;
   red_cases: string[]; flaky: string[]; cost_usd: number | null; detail: string; bisect: ReleaseBisect | null; created_at: string; updated_at: string;
 }
 /** What `land --pin` merged (docs/ship-policy.md#land-direct): the pin, the base it landed on and the verified merge commit. */
@@ -327,6 +332,167 @@ export function persist(repoRoot: string, records: AnyRecord[], opts: { push?: b
     if (!f.ok) return { pushed: false, detail: f.detail };
   }
   return { pushed: false, detail: `git push ${NOTES_REF} failed after 3 tries: ${last}` };
+}
+
+/**
+ * Atomically claim a release record transition on `remote`'s `NOTES_REF` using
+ * compare-and-swap (`--force-with-lease`): fetches the remote notes tip, verifies
+ * the remote note for `rec` still satisfies `expected(remoteRec)`, applies `rec`
+ * onto the fetched tip, and pushes conditionally. Retries up to 3 times if an
+ * unrelated note moved the ref; returns `conflict` if another writer already
+ * mutated `rec`'s own note so concurrent CLI runs never double-dispatch.
+ */
+export function persistExclusive(
+  repoRoot: string,
+  rec: ReleaseRecord,
+  opts: { remote?: string; expected: (remoteRec: ReleaseRecord | null) => boolean },
+): { status: 'claimed' | 'conflict' | 'error'; detail: string; remoteRec?: ReleaseRecord | null } {
+  const remote = opts.remote ?? 'origin';
+  const blob = git(repoRoot, ['hash-object', '-w', '--stdin'], undefined, noteName(rec));
+  if (!blob.ok || !blob.out) return { status: 'error', detail: 'could not hash note target locally' };
+  const suffix = `${process.pid}-${randomBytes(6).toString('hex')}`;
+  const tempRef = `refs/notes/gstack-claim-${suffix}`;
+  const tempRemoteRef = `refs/notes/gstack-claim-remote-${suffix}`;
+  let last = '';
+  try {
+    for (let i = 0; i < 3; i++) {
+      const f = git(repoRoot, ['fetch', '--no-tags', '-q', remote, `+${NOTES_REF}:${tempRemoteRef}`]);
+      const absent = !f.ok && /couldn't find remote ref|no such ref/i.test(f.err);
+      if (!f.ok && !absent) return { status: 'error', detail: `git fetch ${NOTES_REF} failed: ${f.err.slice(0, 160)}` };
+      const remoteTip = absent ? '' : git(repoRoot, ['rev-parse', '--verify', '--quiet', tempRemoteRef]).out;
+      let remoteRec: ReleaseRecord | null = null;
+      if (remoteTip) {
+        const listed = git(repoRoot, ['notes', `--ref=${tempRemoteRef}`, 'list', blob.out]);
+        if (listed.ok && listed.out) {
+          const shown = git(repoRoot, ['cat-file', 'blob', listed.out]);
+          if (!shown.ok) return { status: 'error', detail: `cannot read remote release note ${listed.out.slice(0, 12)}` };
+          try {
+            const parsed = JSON.parse(shown.out) as { kind?: unknown };
+            if (parsed && parsed.kind === 'release') remoteRec = parsed as ReleaseRecord;
+          } catch {
+            return { status: 'error', detail: `corrupt remote release note for ${rec.sha.slice(0, 12)}` };
+          }
+        } else if (!listed.ok && listed.err && !/no note found/i.test(listed.err)) {
+          return { status: 'error', detail: `git notes list failed: ${listed.err.slice(0, 160)}` };
+        }
+      }
+      if (!opts.expected(remoteRec)) {
+        return { status: 'conflict', detail: 'another writer already updated this release record on remote', remoteRec };
+      }
+      if (remoteTip) {
+        const upd = git(repoRoot, ['update-ref', tempRef, remoteTip]);
+        if (!upd.ok) return { status: 'error', detail: `cannot prepare private claim ref ${tempRef}` };
+      } else {
+        git(repoRoot, ['update-ref', '-d', tempRef]);
+      }
+      if (!git(repoRoot, ['notes', `--ref=${tempRef}`, 'add', '-f', '-F', '-', blob.out], notesEnv(), JSON.stringify(rec)).ok) {
+        return { status: 'error', detail: 'could not stage the release note on private ref' };
+      }
+      const candidateOid = git(repoRoot, ['rev-parse', '--verify', '--quiet', tempRef]).out;
+      if (!candidateOid) return { status: 'error', detail: 'could not resolve staged release note commit' };
+      const p = git(repoRoot, ['push', '-q', `--force-with-lease=${NOTES_REF}:${remoteTip}`, remote, `${candidateOid}:${NOTES_REF}`]);
+      if (!p.ok) { last = p.err.slice(0, 160); continue; }
+      const vf = git(repoRoot, ['fetch', '--no-tags', '-q', remote, `+${NOTES_REF}:${tempRemoteRef}`]);
+      if (!vf.ok) { last = `could not verify remote ${NOTES_REF} after push: ${vf.err.slice(0, 160)}`; continue; }
+      const verifiedTip = git(repoRoot, ['rev-parse', '--verify', '--quiet', tempRemoteRef]).out;
+      if (!verifiedTip || (verifiedTip !== candidateOid && !git(repoRoot, ['merge-base', '--is-ancestor', candidateOid, verifiedTip]).ok)) {
+        last = `the push exited 0 but ${remote} ${NOTES_REF} is ${verifiedTip.slice(0, 12) || 'absent'}, which does not hold ${candidateOid.slice(0, 12)}`;
+        continue;
+      }
+      writeJsonAtomic(recordPath(rec), rec);
+      const localTip = git(repoRoot, ['rev-parse', '--verify', '--quiet', NOTES_REF]).out;
+      if (!localTip || localTip === remoteTip || git(repoRoot, ['merge-base', '--is-ancestor', localTip, verifiedTip]).ok) {
+        git(repoRoot, ['update-ref', NOTES_REF, verifiedTip]);
+      } else if (!git(repoRoot, ['merge-base', '--is-ancestor', verifiedTip, localTip]).ok) {
+        git(repoRoot, ['notes', `--ref=${NOTES_REF}`, 'merge', '-q', '-s', 'theirs', tempRemoteRef], notesEnv());
+      }
+      return { status: 'claimed', detail: `notes claimed on ${remote} ${NOTES_REF}` };
+    }
+    return { status: 'error', detail: `exclusive push to ${NOTES_REF} failed after 3 tries: ${last}` };
+  } finally {
+    git(repoRoot, ['update-ref', '-d', tempRef]);
+    git(repoRoot, ['update-ref', '-d', tempRemoteRef]);
+  }
+}
+
+function canonicalJson(v: unknown): string {
+  if (Array.isArray(v)) return '[' + v.map(canonicalJson).join(',') + ']';
+  if (v && typeof v === 'object') {
+    const entries = Object.entries(v as Record<string, unknown>)
+      .filter(([, val]) => val !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b));
+    return '{' + entries.map(([k, val]) => `${JSON.stringify(k)}:${canonicalJson(val)}`).join(',') + '}';
+  }
+  return JSON.stringify(v);
+}
+
+/** Semantic equality for two READY receipts, ignoring timestamps (ready_at, updated_at). */
+export function sameReadyPayload(a: ReadyReceipt, b: ReadyReceipt): boolean {
+  const payload = (r: ReadyReceipt) => ({
+    schema: r.schema, kind: r.kind, repo_key: r.repo_key, pr: r.pr, head: r.head, base_sha: r.base_sha, screen: r.screen,
+    ...(r.base_red ? { base_red: r.base_red } : {}),
+    ...(r.fixes_base_red ? { fixes_base_red: r.fixes_base_red } : {}),
+    ...(r.plan ? { plan: r.plan } : {}),
+    ...(r.gate_dispositions ? { gate_dispositions: r.gate_dispositions } : {}),
+  });
+  return canonicalJson(payload(a)) === canonicalJson(payload(b));
+}
+
+function readRemoteReadyNote(repoRoot: string, remote: string, receipt: ReadyReceipt): ReadyReceipt | null {
+  const f = git(repoRoot, ['fetch', '--no-tags', '-q', remote, `+${NOTES_REF}:${NOTES_REMOTE_REF}`]);
+  if (!f.ok) return null;
+  const target = git(repoRoot, ['hash-object', '--stdin'], undefined, noteName(receipt));
+  if (!target.ok || !target.out.trim()) return null;
+  const listed = git(repoRoot, ['notes', `--ref=${NOTES_REMOTE_REF}`, 'list', target.out.trim()]);
+  if (!listed.ok || !listed.out.trim()) return null;
+  const blob = git(repoRoot, ['cat-file', 'blob', listed.out.trim()]);
+  if (!blob.ok) return null;
+  const parsed = parseNote(blob.out);
+  return parsed?.kind === 'ready' ? parsed : null;
+}
+
+/** Compare-and-swap fast-forward of the local notes ref; fails closed if a concurrent writer moved the ref. */
+export function tryFastForwardNotesRef(repoRoot: string, remoteTip: string, expectedLocalTip: string): boolean {
+  const expectedOld = expectedLocalTip || '0'.repeat(remoteTip.length);
+  return git(repoRoot, ['update-ref', NOTES_REF, remoteTip, expectedOld]).ok;
+}
+
+/**
+ * Idempotently persist a READY receipt: when the remote already holds an equivalent READY note for (pr, head)
+ * with the same semantic payload and the local notes ref has no unpushed or diverged commits, preserve the
+ * recorded timestamps and skip redundant git notes commits and pushes. When the local notes ref has diverged
+ * (for example, a prior rejected local edit or unrelated pending notes), fall through to persist() with the
+ * canonical remote payload so this PR's local note is reconciled without dropping unrelated pending notes.
+ */
+export function persistReadyReceipt(
+  repoRoot: string,
+  repoKeys: RepoKeys,
+  receipt: ReadyReceipt,
+  opts: { push?: boolean; remote?: string } = {},
+): { pushed: boolean; unchanged: boolean; detail: string; receipt: ReadyReceipt } {
+  const remote = opts.remote ?? 'origin';
+  const prior = loadReady(repoKeys, receipt.pr, receipt.head);
+  const remoteRec = opts.push === false ? null : readRemoteReadyNote(repoRoot, remote, receipt);
+  if (remoteRec && sameReadyPayload(remoteRec, receipt)) {
+    const localTip = git(repoRoot, ['rev-parse', '--verify', '--quiet', NOTES_REF]).out.trim();
+    const remoteTip = git(repoRoot, ['rev-parse', '--verify', '--quiet', NOTES_REMOTE_REF]).out.trim();
+    const localMatchesOrBehind = !localTip || (!!remoteTip && git(repoRoot, ['merge-base', '--is-ancestor', localTip, remoteTip]).ok);
+    if (localMatchesOrBehind) {
+      const refSynced = !remoteTip || localTip === remoteTip || tryFastForwardNotesRef(repoRoot, remoteTip, localTip);
+      if (refSynced) {
+        const file = recordPath(remoteRec);
+        const localText = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+        const expectedText = JSON.stringify(remoteRec, null, 2) + '\n';
+        if (localText !== expectedText) writeJsonAtomic(file, remoteRec);
+        return { pushed: true, unchanged: true, detail: `notes current on ${remote} ${NOTES_REF}; already recorded`, receipt: remoteRec };
+      }
+    }
+    const p = persist(repoRoot, [remoteRec], opts);
+    return { ...p, unchanged: false, receipt: remoteRec };
+  }
+  const next: ReadyReceipt = { ...receipt, ready_at: prior?.ready_at ?? remoteRec?.ready_at ?? receipt.ready_at };
+  const p = persist(repoRoot, [next], opts);
+  return { ...p, unchanged: false, receipt: next };
 }
 
 /**

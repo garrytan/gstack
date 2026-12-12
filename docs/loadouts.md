@@ -1,6 +1,6 @@
 # Module loadouts
 
-gstack can render a smaller or larger set of its instructions for a given model. Each toggleable piece is a **module** with an id. A **loadout** is a named set of modules, and `modules/loadouts.json` maps each model **rung** to a loadout. Every rung defaults to `lean`, which pulls the 23 KB shared preamble off the hot path into a compact startup stub (<= 1,400 bytes / ~350–360 estimated tokens on Claude; <= 1,800 bytes on fresh-shell external hosts including the runtime-root prelude) pointing to `references/preamble-full.md` on demand.
+gstack can render a smaller or larger set of its instructions for a given model. Each toggleable piece is a **module** with an id. A **loadout** is a named set of modules, and `modules/loadouts.json` maps each model **rung** to a loadout. Every rung defaults to `lean`, which pulls the 23 KB shared preamble off the hot path into a compact startup stub (<= 1,400 bytes / ~350–360 estimated tokens on Claude; <= 1,800 bytes on fresh-shell external hosts including the runtime-root prelude; Gemini CLI also appends its Gemini model overlay, <= 3,000 bytes) pointing to `references/preamble-full.md` on demand.
 
 Every model rung, and any model gstack is not told about, defaults to `lean` (`models` in `modules/loadouts.json` is `{}` by default). The `lite` and legacy 23 KB `full` hot-path preambles stay available as explicit opt-ins via `./setup --loadout lite`, `./setup --loadout full`, or `bin/gstack-modules render --loadout <name>`. `bin/gstack-modules render` also produces any loadout as a byte-exact tree with a lock file for evals.
 
@@ -40,7 +40,7 @@ bin/gstack-modules install --full-root "$HOME/.claude/skills" --model claude-opu
 
 ## Opt-in `lite` and `full` loadouts
 
-`lean` is the default for every model rung (frontier, strong, mid, light, unknown) and replaces the 23 KB eager `sections/preamble.md` with a lean hot-path stub (<= 1,400 bytes on Claude, <= 1,800 bytes on fresh-shell external hosts; token counts are estimates) pointing to `references/preamble-full.md` on demand.
+`lean` is the default for every model rung (frontier, strong, mid, light, unknown) and replaces the 23 KB eager `sections/preamble.md` with a lean hot-path stub (<= 1,400 bytes on Claude, <= 1,800 bytes on fresh-shell external hosts, <= 3,000 bytes on Gemini CLI with its model overlay; token counts are estimates) pointing to `references/preamble-full.md` on demand.
 
 `lite` is an opt-in middle loadout (`./setup --loadout lite`): `full` minus ten coaching pieces of the shared preamble (voice, writing style, completeness, confusion, context health, question tuning, search before building, repo mode, brain health and context recovery), keeping the full inline sections for Ground Rules, Claims Need Evidence, upgrade check and brain sync. `full` (`./setup --loadout full`) restores the complete 23 KB eager preamble. Two skills point at a preamble section `lite` drops: office-hours and plan-ceo-review name ETHOS.md through the "Search Before Building" section, so under `lite` they find ETHOS.md in the gstack checkout instead.
 

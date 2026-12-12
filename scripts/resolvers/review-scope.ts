@@ -42,6 +42,15 @@ ${isShip ? `4. Output before Step 9:
 
 // ─── Cross-Review Finding Dedup ──────────────────────────────────────
 
+const ORDINARY_SKIP_EVIDENCE_LINES = [
+  'Compare supporting source and finding evidence with the saved decision, including',
+  'committed, staged, unstaged and non-ignored untracked source, not just HEAD.',
+  'For ordinary history, use `git diff --name-only <prior-review-commit>` as a',
+  'shortlist, not proof. Changed inputs, proposal, behavior, risk or new evidence',
+  'reopen the finding; unrelated edits do not. Missing proof or unknown comparisons',
+  'require a fresh decision, not suppression.',
+];
+
 export function generateCrossReviewDedup(ctx: TemplateContext): string {
   if (ctx.skillName === 'ship') return `### Step 9.3: Cross-review finding dedup
 
@@ -57,12 +66,7 @@ Apply this procedure to checklist, specialist, exploratory QA and queued Steps
    qualify, never \`fixed\`, \`auto-fixed\` or unanswered questions.
    If both history and the invocation action list lack decisions, classify normally.
 3. **Match evidence.** Require the same fingerprint, advisory/defect kind and scope.
-   Compare supporting source and finding evidence with the saved decision, including
-   committed, staged, unstaged and non-ignored untracked source, not just HEAD.
-   For ordinary history, use \`git diff --name-only <prior-review-commit>\` as a
-   shortlist, not proof. Changed inputs, proposal, behavior, risk or new evidence
-   reopen the finding; unrelated edits do not. Missing proof or unknown comparisons
-   require a fresh decision, not suppression.
+   ${ORDINARY_SKIP_EVIDENCE_LINES.join('\n   ')}
 4. **Match shared-code structurally.** A \`shared-libs\` category, \`shared-libs:\`
    fingerprint or \`evidence_paths\`/\`helper_target\` requires re-reading all callers
    (including indirect callers) and the helper destination, with unchanged identity,
@@ -98,19 +102,18 @@ its fingerprint starts \`shared-libs:\`, or it has \`evidence_paths\` / \`helper
 Missing legacy metadata requires revalidation, not fallback to a line fingerprint.
 
 For each JSONL entry that has a \`findings\` array, for ordinary findings only:
-1. Collect all fingerprints where \`action: "skipped"\`
-2. Note the \`commit\` field from that entry
+1. Collect explicit \`action: "skipped"\` findings and their prior evidence, honoring later user decisions (never \`fixed\`, \`auto-fixed\`, or unanswered questions).
+2. Note the \`commit\` field from that entry; if it is missing or unresolvable (or \`git diff\` fails), treat prior evidence as unknown and reopen for a fresh decision.
 
-If skipped fingerprints exist, get the list of files changed since that review:
+If skipped fingerprints exist, shortlist files changed in committed, staged, and unstaged work since that review:
 
 \`\`\`bash
-git diff --name-only <prior-review-commit> HEAD
+git diff --name-only <prior-review-commit>
 \`\`\`
 
 For every combined finding, including core, specialist, exploratory QA, edge-case audit and valid actionable Greptile findings, check:
-- Does its fingerprint match a previously skipped finding?
-- Is the finding's file path NOT in the changed-files set?
-- Is it the same advisory/defect kind? Never use a skipped advisory to suppress a real defect, including a defect with a colliding supplied fingerprint.
+- Does its fingerprint match a previously skipped finding, with the same advisory/defect kind and scope? Never use a skipped advisory to suppress a real defect, including a defect with a colliding supplied fingerprint.
+- ${ORDINARY_SKIP_EVIDENCE_LINES.join('\n  ')}
 
 Suppress only when all conditions hold: the user skipped the same unchanged finding.
 

@@ -24,6 +24,7 @@
 import { spawnSync } from '../lib/spawn-sync';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { detectGitHost, parseGitHost, parseRemoteUrl, readHostFlag, type GitHost } from '../lib/git-host';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { lineSources, mentionsIn, ownRepoMentions, promotionCandidates, receiptIssues, relatedPrs, renderIssueLines, resolveLinks, selectFlakes, type ClosingPr, type FlakeLink, type IssueMention, type IssueRow } from '../lib/issue-links';
 import { resultLine, resultLineWithDocs } from '../lib/result-codes';
@@ -40,7 +41,8 @@ const HELP = `gstack-issue-links — Fixes only on explicit closure intent; ever
   --no-auto-links     no Related lookup (open PRs by other authors closing a fixed issue)
   --author <login>    this PR's author for that lookup (default: the gh viewer; for an app viewer, the HEAD commit's
                       GitHub user, else a user-owned repository's owner)
-  --repo <owner/repo> repository for gh (default: the current remote)
+  --host github|gitlab repository host (default: detected from origin remote)
+  --repo <owner/repo> repository for gh/glab (default: the current remote)
   --out <file>        write the issues object (fixes, refs, flakes, related) for gstack-ship-receipt write --issues @file
   --json              JSON only on stdout
 
@@ -61,17 +63,17 @@ function git(args: string[], cwd: string): string | undefined {
   return r.status === 0 ? r.stdout : undefined;
 }
 
-/** gh calls whose failures are reported once as ISSUE_LOOKUP_FAILED and collected for --json. */
-function ghLookups(cwd: string) {
+/** gh/glab calls whose failures are reported once as ISSUE_LOOKUP_FAILED and collected for --json. */
+function cliLookups(cwd: string) {
   const unavailable: string[] = [];
   const failed = (what: string, why: string) => {
     unavailable.push(`${what}: ${why}`);
     process.stderr.write(resultLineWithDocs('gstack-issue-links', 'ISSUE_LOOKUP_FAILED', `${what}: ${why}`) + '\n');
   };
-  function json<T>(what: string, args: string[]): T | undefined {
-    const r = spawnSync('gh', args, { cwd, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
-    if (r.status !== 0) { failed(what, (r.stderr ?? '').trim().split('\n')[0] || `gh exited ${r.status}`); return undefined; }
-    try { return JSON.parse(r.stdout) as T; } catch { failed(what, 'gh returned no JSON'); return undefined; }
+  function json<T>(cmd: 'gh' | 'glab', what: string, args: string[]): T | undefined {
+    const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024, windowsHide: true });
+    if (r.status !== 0) { failed(what, (r.stderr ?? '').trim().split('\n')[0] || r.error?.message || `${cmd} exited ${r.status}`); return undefined; }
+    try { return JSON.parse(r.stdout) as T; } catch { failed(what, `${cmd} returned no JSON`); return undefined; }
   }
   return { unavailable, failed, json };
 }
@@ -79,7 +81,7 @@ function ghLookups(cwd: string) {
 type ClosingPage = { data?: { viewer?: { login?: string }; repository?: { issue?: { closedByPullRequestsReferences?: { nodes?: ClosingPr[]; pageInfo?: { hasNextPage?: boolean; endCursor?: string } } } } } };
 
 /** Every open PR closing each fixed issue, page by page; undefined when any page fails. */
-function closingPrs(gh: ReturnType<typeof ghLookups>, repo: string, fixes: number[]): { closing: Map<number, ClosingPr[]>; viewer: string } | undefined {
+function closingPrs(lookups: ReturnType<typeof cliLookups>, repo: string, fixes: number[]): { closing: Map<number, ClosingPr[]>; viewer: string } | undefined {
   const [owner, name] = repo.split('/');
   const closing = new Map<number, ClosingPr[]>();
   let viewer = '';
@@ -88,11 +90,11 @@ function closingPrs(gh: ReturnType<typeof ghLookups>, repo: string, fixes: numbe
     const prs: ClosingPr[] = [];
     let after: string | undefined;
     for (let page = 1; ; page++) {
-      if (page > MAX_PAGES) { gh.failed(what, `more than ${MAX_PAGES} pages`); return undefined; }
-      const res = gh.json<ClosingPage>(what, ['api', 'graphql', '-f', `query=${CLOSING_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${issue}`, ...(after ? ['-f', `after=${after}`] : [])]);
+      if (page > MAX_PAGES) { lookups.failed(what, `more than ${MAX_PAGES} pages`); return undefined; }
+      const res = lookups.json<ClosingPage>('gh', what, ['api', 'graphql', '-f', `query=${CLOSING_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${issue}`, ...(after ? ['-f', `after=${after}`] : [])]);
       if (!res) return undefined;
       const conn = res.data?.repository?.issue?.closedByPullRequestsReferences;
-      if (!conn) { gh.failed(what, 'the reply has no closedByPullRequestsReferences'); return undefined; }
+      if (!conn) { lookups.failed(what, 'the reply has no closedByPullRequestsReferences'); return undefined; }
       viewer ||= res.data?.viewer?.login ?? '';
       prs.push(...(conn.nodes ?? []));
       if (!conn.pageInfo?.hasNextPage || !conn.pageInfo.endCursor) break;
@@ -112,16 +114,16 @@ type AuthorReply = { data?: { repository?: { owner?: { __typename?: string; logi
  * owner of a user-owned repository. With none, the app viewer stays and the
  * gap is reported, since the owner's own PRs would then be listed as Related.
  */
-function prAuthor(gh: ReturnType<typeof ghLookups>, repo: string, viewer: string, explicit: string | undefined, head: string | undefined): { login: string; source: string } {
+function prAuthor(lookups: ReturnType<typeof cliLookups>, repo: string, viewer: string, explicit: string | undefined, head: string | undefined): { login: string; source: string } {
   if (explicit) return { login: explicit, source: '--author' };
   if (!/\[bot\]$/.test(viewer)) return { login: viewer, source: 'gh viewer' };
   const [owner, name] = repo.split('/');
-  const res = head ? gh.json<AuthorReply>('this PR\'s author', ['api', 'graphql', '-f', `query=${AUTHOR_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-f', `head=${head}`]) : undefined;
+  const res = head ? lookups.json<AuthorReply>('gh', 'this PR\'s author', ['api', 'graphql', '-f', `query=${AUTHOR_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-f', `head=${head}`]) : undefined;
   const commitUser = res?.data?.repository?.object?.author?.user?.login;
   if (commitUser) return { login: commitUser, source: 'HEAD commit author' };
   const repoOwner = res?.data?.repository?.owner;
   if (repoOwner?.__typename === 'User' && repoOwner.login) return { login: repoOwner.login, source: 'repository owner' };
-  if (res) gh.failed('this PR\'s author', `gh runs as ${viewer} and neither the HEAD commit nor the repository owner names a user; pass --author <login>`);
+  if (res) lookups.failed('this PR\'s author', `gh runs as ${viewer} and neither the HEAD commit nor the repository owner names a user; pass --author <login>`);
   return { login: viewer, source: 'gh viewer' };
 }
 
@@ -139,6 +141,12 @@ function main(argv: string[]): number {
   if (runs.some(r => !/^[A-Za-z0-9_.-]{1,64}$/.test(r))) { process.stderr.write('gstack-issue-links: --ci-run ids are alphanumeric\n'); return EXIT.usage; }
   const confirmed = { supersedes: flags(argv, '--supersedes'), credit: flags(argv, '--credit') };
   if ([...confirmed.supersedes, ...confirmed.credit].some(r => !/^\d+$/.test(r))) { process.stderr.write('gstack-issue-links: --supersedes and --credit take a PR number\n'); return EXIT.usage; }
+  const hostFlag = readHostFlag(argv);
+  if (hostFlag.present && !parseGitHost(hostFlag.value)) {
+    process.stderr.write('gstack-issue-links: --host must be github or gitlab\n');
+    return EXIT.usage;
+  }
+  const explicitHost = parseGitHost(hostFlag.value);
   const autoLinks = !argv.includes('--no-auto-links');
   const binDir = path.dirname(Bun.fileURLToPath(import.meta.url));
 
@@ -150,27 +158,71 @@ function main(argv: string[]): number {
     if (nl < 0) continue;
     named.push(...mentionsIn(entry.slice(nl + 1), `commit ${entry.slice(0, nl).trim().slice(0, 12)}`));
   }
+  const detected = detectGitHost(repoRoot, explicitHost);
+  const host: GitHost | 'unknown' = detected.host ?? (detected.hosted ? 'unknown' : 'github');
+  const unknownHostMsg = `cannot tell whether ${detected.hostname ?? 'origin'} is GitHub or GitLab; pass --host github|gitlab`;
+  const lookups = cliLookups(repoRoot);
+  let unknownReported = false;
+  const reportUnknown = (what: string) => {
+    if (!unknownReported) { lookups.failed(what, unknownHostMsg); unknownReported = true; }
+  };
+  const explicitRepo = flags(argv, '--repo')[0];
   const readable = (issue: number): boolean => {
-    const r = runScriptSync(path.join(binDir, 'gstack-issue-guard'), ['issue', String(issue)], { cwd: repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
+    if (host === 'unknown') { reportUnknown(`issue #${issue}`); return false; }
+    const guardArgs = ['issue', String(issue), '--host', host, ...(explicitRepo ? ['--repo', explicitRepo] : [])];
+    const r = runScriptSync(path.join(binDir, 'gstack-issue-guard'), guardArgs, { cwd: repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
     return r.status === 0 && r.stdout.length > 0;
   };
-  const gh = ghLookups(repoRoot);
-  const needRepo = runs.length > 0 || explicit.length > 0 || named.some(m => m.repo?.includes('/')) || (autoLinks && named.some(m => m.intent === 'fixes'));
-  const repo = flags(argv, '--repo')[0] ?? (needRepo ? gh.json<{ nameWithOwner?: string }>('repository', ['repo', 'view', '--json', 'nameWithOwner'])?.nameWithOwner : undefined);
-  const mentions = ownRepoMentions(named, repo);
+  const hasQualifiedMention = named.some(m => m.repo?.includes('/'));
+  const needRepo = host === 'gitlab'
+    ? hasQualifiedMention
+    : runs.length > 0 || explicit.length > 0 || hasQualifiedMention || (autoLinks && named.some(m => m.intent === 'fixes' && (!m.githubOnly || host === 'github')));
+  let repo: string | undefined = explicitRepo;
+  if (!repo && needRepo) {
+    if (host === 'github') {
+      repo = lookups.json<{ nameWithOwner?: string }>('gh', 'repository', ['repo', 'view', '--json', 'nameWithOwner'])?.nameWithOwner;
+    } else if (host === 'gitlab') {
+      const proj = lookups.json<{ path_with_namespace?: string; web_url?: string }>('glab', 'repository', ['repo', 'view', '--output', 'json']);
+      if (proj) {
+        const fromUrl = typeof proj.web_url === 'string' ? parseRemoteUrl(proj.web_url) : undefined;
+        repo = (typeof proj.path_with_namespace === 'string' && proj.path_with_namespace)
+          || (fromUrl?.hosted ? fromUrl.repoPath : undefined);
+        if (!repo) lookups.failed('repository', 'glab repo view returned no path_with_namespace');
+      }
+    } else {
+      reportUnknown('repository');
+    }
+  }
+  const mentionHost = detected.hostname ?? (host === 'gitlab' ? 'gitlab.com' : 'github.com');
+  const mentions = ownRepoMentions(named, repo, mentionHost);
 
   const flakes: FlakeLink[] = [];
   const rejectedFlakes: Array<{ issue: number; run: string; reason: string }> = [];
-  for (const run of repo ? runs : []) {
-    const rows = gh.json<IssueRow[]>(`flake issues naming run ${run}`, ['issue', 'list', '--repo', repo!, '--state', 'open', '--search', `"${run}" in:body`, '--limit', '100', '--json', 'number,title,body,author']);
-    if (!rows) continue;
-    const picked = selectFlakes(run, repo!, rows);
-    for (const f of picked.flakes) if (!flakes.some(x => x.issue === f.issue)) flakes.push(f);
-    rejectedFlakes.push(...picked.rejected.map(x => ({ ...x, run })));
+  if (host === 'gitlab') {
+    for (const run of runs) lookups.failed(`flake issues naming run ${run}`, 'flake-issue lookup is not supported on GitLab (GitHub Actions only)');
+  } else if (host === 'github') {
+    for (const run of repo ? runs : []) {
+      const rows = lookups.json<IssueRow[]>('gh', `flake issues naming run ${run}`, ['issue', 'list', '--repo', repo!, '--state', 'open', '--search', `"${run}" in:body`, '--limit', '100', '--json', 'number,title,body,author']);
+      if (!rows) continue;
+      const picked = selectFlakes(run, repo!, rows);
+      for (const f of picked.flakes) if (!flakes.some(x => x.issue === f.issue)) flakes.push(f);
+      rejectedFlakes.push(...picked.rejected.map(x => ({ ...x, run })));
+    }
+  } else if (explicitRepo && runs.length) {
+    reportUnknown(`flake issues naming run ${runs[0]}`);
   }
-  const links = resolveLinks(mentions, explicit, readable, flakes);
-  const found = autoLinks && repo && links.fixes.length ? closingPrs(gh, repo, links.fixes) : undefined;
-  const author = found ? prAuthor(gh, repo!, found.viewer, flags(argv, '--author')[0], git(['rev-parse', 'HEAD'], repoRoot)?.trim()) : undefined;
+  const links = resolveLinks(mentions, explicit, readable, flakes, [], host);
+  let found: { closing: Map<number, ClosingPr[]>; viewer: string } | undefined;
+  if (autoLinks && links.fixes.length) {
+    if (host === 'github') {
+      if (repo) found = closingPrs(lookups, repo, links.fixes);
+    } else if (host === 'gitlab') {
+      lookups.failed('open MRs closing fixed issues', 'auto-links lookup is not supported on GitLab (pass --no-auto-links to skip)');
+    } else if (explicitRepo) {
+      reportUnknown('open PRs/MRs closing fixed issues');
+    }
+  }
+  const author = found ? prAuthor(lookups, repo!, found.viewer, flags(argv, '--author')[0], git(['rev-parse', 'HEAD'], repoRoot)?.trim()) : undefined;
   if (found && author) {
     const related = relatedPrs(found.closing, { repo: repo!, viewer: author.login, branch: git(['branch', '--show-current'], repoRoot)?.trim() || undefined });
     if (related.length) links.related = related;
@@ -187,12 +239,14 @@ function main(argv: string[]): number {
   const lines = renderIssueLines(links);
   const out = flags(argv, '--out')[0];
   if (out) { fs.mkdirSync(path.dirname(out), { recursive: true }); fs.writeFileSync(out, JSON.stringify(receiptIssues(links), null, 2) + '\n'); }
-  if (json) process.stdout.write(JSON.stringify({ ...receiptIssues(links), cross: links.cross, unreadable: links.unreadable, candidates, flake_tests: links.flakes, rejected_flakes: rejectedFlakes, ...(author ? { author } : {}), unavailable: gh.unavailable, lines }) + '\n');
+  if (json) process.stdout.write(JSON.stringify({ ...receiptIssues(links), cross: links.cross, unreadable: links.unreadable, candidates, flake_tests: links.flakes, rejected_flakes: rejectedFlakes, ...(author ? { author } : {}), unavailable: lookups.unavailable, lines }) + '\n');
   else {
     process.stdout.write(lines.length ? lines.join('\n') + '\n' : 'ISSUE_LINKS: none\n');
     for (const m of mentions) {
-      const promote = candidates.some(c => c.issue === m.issue) && m.intent === 'refs' && !m.repo ? ` (promote: fix #${m.issue})` : '';
-      process.stderr.write(`  ${m.intent === 'fixes' ? 'closure' : 'reference'} ${m.repo ? `${m.repo}#` : '#'}${m.issue} ← ${m.source}${promote}\n`);
+      const ghCross = Boolean(m.githubOnly && host !== 'github');
+      const promote = candidates.some(c => c.issue === m.issue) && m.intent === 'refs' && !m.repo && !m.githubOnly ? ` (promote: fix #${m.issue})` : '';
+      const label = m.repo ? `${m.repo}#${m.issue}` : ghCross ? `GH-${m.issue}` : `#${m.issue}`;
+      process.stderr.write(`  ${m.intent === 'fixes' && !ghCross ? 'closure' : 'reference'} ${label} ← ${m.source}${promote}\n`);
     }
     if (author && author.source !== 'gh viewer') process.stderr.write(`  Related excludes @${author.login} (${author.source})\n`);
     for (const line of lineSources(links)) process.stderr.write(`  ${line}\n`);

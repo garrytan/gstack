@@ -1504,6 +1504,146 @@ the same tab, then repeat the touch command.
 
 **Fixed in.** The first release after v1.92.61.0 (#3058).
 
+<a id="browse-run-code-no-script"></a>
+### ``RUN_CODE_NO_SCRIPT``
+
+**Meaning.** `$B run-code` was called with no inline script, `--file`, or `-` stdin input (or stdin was empty / a TTY). Bare `$B run-code` never reads stdin implicitly so non-TTY pipes do not hang.
+
+**Fix.** Pass inline JavaScript (`$B run-code 'return page.title()'`), pipe stdin explicitly with `$B run-code -`, or pass `--file <path>`.
+
+<a id="browse-run-code-usage"></a>
+### ``RUN_CODE_USAGE``
+
+**Meaning.** An unsupported flag, out-of-range `--timeout` (must be `1000`–`120000` ms), unsafe `--out` path, or unreadable `--file` was passed to `$B run-code`.
+
+**Fix.** Pass valid flags (`--timeout 30000`, `--out /tmp/qa`, `--json`) and exactly one script input.
+
+<a id="browse-run-code-nested"></a>
+### ``RUN_CODE_NESTED``
+
+**Meaning.** `run-code` cannot be nested inside `chain`, `tab-each`, or `POST /batch` so exit codes and retry-safety semantics cannot be masked.
+
+**Fix.** Invoke `$B run-code` directly outside `chain`, `tab-each`, or `/batch`.
+
+<a id="browse-run-code-syntax"></a>
+### ``RUN_CODE_SYNTAX``
+
+**Meaning.** The script failed JavaScript compilation before execution started (`safe_to_retry: true`).
+
+**Fix.** Fix the syntax error at the reported `script:LINE:COL` and re-run.
+
+<a id="browse-run-code-script-error"></a>
+### ``RUN_CODE_SCRIPT_ERROR``
+
+**Meaning.** The script threw a runtime or Playwright locator exception after execution started (`safe_to_retry: false`).
+
+**Fix.** Inspect the overlay and visible-control diagnostics, check actual tab state with `$B snapshot -i --tab-id <N>` / `$B url --tab-id <N>`, and refine your Playwright locator before retrying.
+
+<a id="browse-run-code-timeout"></a>
+### ``RUN_CODE_TIMEOUT``
+
+**Meaning.** The run exceeded its daemon-owned wall-clock deadline (default 30s, max 120s), so the worker was fenced and terminated (`safe_to_retry: false`).
+
+**Fix.** Inspect actual tab state with `$B snapshot -i --tab-id <N>`, split the flow into shorter steps, or raise `--timeout` up to `120000` ms.
+
+<a id="browse-run-code-memory"></a>
+### ``RUN_CODE_MEMORY``
+
+**Meaning.** The worker process exceeded the fixed 512 MB RSS ceiling and was killed (`safe_to_retry: false`).
+
+**Fix.** Reduce in-memory buffers inside the script or write large payloads via `saveArtifact`.
+
+<a id="browse-run-code-busy"></a>
+### ``RUN_CODE_BUSY``
+
+**Meaning.** All 4 concurrent `run-code` worker slots are currently occupied (`safe_to_retry: true`, `Retry-After: 2`).
+
+**Fix.** Wait 2 seconds and retry up to 3 times, or fall back to discrete `$B` verbs.
+
+<a id="browse-run-code-tab-busy"></a>
+### ``RUN_CODE_TAB_BUSY``
+
+**Meaning.** The target tab already holds an active `run-code` lease (`safe_to_retry: true`, `Retry-After: 2`).
+
+**Fix.** Wait 2 seconds for the in-flight run to finish or target another tab with `--tab-id <N>`.
+
+<a id="browse-run-code-tab-not-found"></a>
+### ``RUN_CODE_TAB_NOT_FOUND``
+
+**Meaning.** The explicit `--tab-id` does not exist; `run-code` refuses instead of silently falling back to another tab.
+
+**Fix.** Run `$B tabs` to list open tabs and pass an existing `--tab-id <N>`.
+
+<a id="browse-run-code-tab-closed"></a>
+### ``RUN_CODE_TAB_CLOSED``
+
+**Meaning.** The target tab was closed while `run-code` was executing (`safe_to_retry: false`).
+
+**Fix.** Open a new tab with `$B newtab <url>` and verify whether side effects occurred before retrying.
+
+<a id="browse-run-code-tab-quarantined"></a>
+### ``RUN_CODE_TAB_QUARANTINED``
+
+**Meaning.** The tab failed its post-termination responsiveness check and was quarantined to protect subsequent commands.
+
+**Fix.** Close and recreate the tab with `$B closetab <N> && $B newtab <url>`.
+
+<a id="browse-run-code-denied"></a>
+### ``RUN_CODE_DENIED``
+
+**Meaning.** `$B run-code` is restricted in v1 to local root headless sessions on authorized origins (denied over `--tunnel`, paired tokens, `$B skill run` tokens, watch mode, or disallowed cookie-import origins).
+
+**Fix.** Use discrete `$B` verbs (`$B snapshot -i`) for scoped/tunnel callers, or run from an authorized local root headless session.
+
+<a id="browse-run-code-headed-unsupported"></a>
+### ``RUN_CODE_HEADED_UNSUPPORTED``
+
+**Meaning.** `$B run-code` is disabled on headed user browser profiles in v1.
+
+**Fix.** Use discrete `$B` verbs in headed mode or run against a headless local daemon.
+
+<a id="browse-run-code-windows-unsupported"></a>
+### ``RUN_CODE_WINDOWS_UNSUPPORTED``
+
+**Meaning.** `$B run-code` worker execution is not supported on Windows in v1 (minimal support tier).
+
+**Fix.** Use discrete `$B` verbs (`$B goto`, `$B snapshot -i`, `$B click`, `$B fill`) on Windows.
+
+<a id="browse-run-code-content-blocked"></a>
+### ``RUN_CODE_CONTENT_BLOCKED``
+
+**Meaning.** Content security filters blocked the serialized output after the script already ran (`safe_to_retry: false`).
+
+**Fix.** Verify actual tab state with `$B snapshot -i --tab-id <N>` / `$B url --tab-id <N>` and do not blindly replay mutations.
+
+<a id="browse-run-code-artifact-limit"></a>
+### ``RUN_CODE_ARTIFACT_LIMIT``
+
+**Meaning.** Saved artifacts or bridged downloads exceeded the 20-file / 50 MB ceiling or failed while copying to `--out`.
+
+**Fix.** Reconcile the confirmed saved paths listed in the error and keep artifacts within 20 files and 50 MB per run.
+
+<a id="browse-run-code-worker-failed"></a>
+### ``RUN_CODE_WORKER_FAILED``
+
+**Meaning.** The worker process failed to spawn, failed to attach over scoped CDP, or crashed unexpectedly. A sanitized trace is written under `$GSTACK_STATE_ROOT/browse/run-code/`.
+
+**Fix.** Inspect the printed trace file, check `$B status`, and verify Bun/Playwright setup with `./setup`.
+
+<a id="browse-run-code-ipc-backpressure"></a>
+### ``RUN_CODE_IPC_BACKPRESSURE``
+
+**Meaning.** Worker IPC exceeded the 16 MB inbound frame or 32 MB outbound queue limit and the worker was killed (`safe_to_retry: false`).
+
+**Fix.** Verify tab state, reduce high-frequency DOM/network output, and split the flow.
+
+<a id="browse-run-code-outcome-unknown"></a>
+### ``RUN_CODE_OUTCOME_UNKNOWN``
+
+**Meaning.** The CLI lost its transport reply after dispatching `run-code` (socket close, `fetch failed`, timeout, or post-send 401), so the request was NOT replayed (`safe_to_retry: false`). A local trace is saved under `$GSTACK_STATE_ROOT/browse/run-code/`.
+
+**Fix.** Verify actual state with `$B snapshot -i --tab-id <N>` / `$B url --tab-id <N>`, inspect the trace file, and retry at most once only after proving no effect.
+
 ---
 
 ## Windows

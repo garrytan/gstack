@@ -180,18 +180,40 @@ export function gateVerdict(gh: Gh, repo: string, sha: string, o: GateOptions = 
   return { green: true, via };
 }
 
-export interface TrainNotes { error: string | null; freeze: string | null; evidence: TrainEvidence }
+export type TrainNotes =
+  | { ok: true; error: null; freeze: string | null; evidence: TrainEvidence }
+  | { ok: false; error: string; freeze: null; evidence: TrainEvidence };
 interface NoteRecord {
   kind?: string; state?: string; nonce?: string; merged?: Array<{ sha?: string; tree?: string }>; cleared_at?: string | null; reason?: string; train?: string;
   sha?: string; verdict?: string; run?: { id?: number } | null; red_cases?: string[]; main?: { sha?: string } | null;
+}
+type NoteRecordsResult = { ok: true; records: NoteRecord[] } | { ok: false; error: string };
+
+function readNoteRecords(git: Git, localRef: string, label: string): NoteRecordsResult {
+  const listed = git(['notes', `--ref=${localRef}`, 'list']);
+  if (!listed.ok) return { ok: false, error: `cannot list ${label}: ${listed.out.replace(/\s+/g, ' ').trim().slice(0, 160) || 'git notes list failed'}` };
+  if (!listed.out.trim()) return { ok: true, records: [] };
+  const records: NoteRecord[] = [];
+  for (const line of listed.out.split('\n')) {
+    const blob = line.trim().split(/\s+/)[0];
+    if (!blob) continue;
+    const cat = git(['cat-file', 'blob', blob]);
+    if (!cat.ok) return { ok: false, error: `cannot read note ${blob.slice(0, 12)} in ${label}: ${cat.out.replace(/\s+/g, ' ').trim().slice(0, 160) || 'git cat-file failed'}` };
+    let parsed: unknown;
+    try { parsed = JSON.parse(cat.out); } catch { continue; }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+    records.push(parsed as NoteRecord);
+  }
+  return { ok: true, records };
 }
 
 /**
  * One read of the trains notes ref (fetched from origin): the active freeze
  * record (kind freeze, cleared_at null) and the train evidence (lib/
  * ship-queue-train-record.ts TrainRecord: kind train, state green, merging or
- * merged, merged[].sha and .tree). A fetch failure other than a missing ref is
- * an error; a missing ref holds nothing. Release-gate records (kind release,
+ * merged, merged[].sha and .tree). A fetch failure other than a missing ref,
+ * or a failed git notes list or cat-file read after fetching, is an error; a
+ * missing or empty ref holds nothing. Release-gate records (kind release,
  * crew/lib/release-gate.ts) add evidence when GREEN, and a RED one with no GREEN
  * record on a later commit that contains it is the hold: it refuses the cut
  * like a freeze (a train freeze, when both exist, is the one named). A backstop
@@ -200,44 +222,40 @@ interface NoteRecord {
  * clears it itself.
  */
 export function readTrainNotes(git: Git, notesRef = NOTES_REF): TrainNotes {
-  const notes: TrainNotes = { error: null, freeze: null, evidence: { bySha: new Map(), byTree: new Map() } };
+  const empty = (): TrainEvidence => ({ bySha: new Map(), byTree: new Map() });
   const f = git(['fetch', '--no-tags', '-q', 'origin', `+${notesRef}:${NOTES_LOCAL}`]);
   if (!f.ok) {
-    if (!/couldn't find remote ref|no such ref/i.test(f.out)) notes.error = `cannot fetch ${notesRef}: ${f.out.slice(0, 160)}`;
-    return notes;
+    if (!/couldn't find remote ref|no such ref/i.test(f.out)) return { ok: false, error: `cannot fetch ${notesRef}: ${f.out.slice(0, 160) || 'git fetch failed'}`, freeze: null, evidence: empty() };
+    return { ok: true, error: null, freeze: null, evidence: empty() };
   }
-  const listed = git(['notes', `--ref=${NOTES_LOCAL}`, 'list']);
-  if (!listed.ok || !listed.out.trim()) return notes;
+  const read = readNoteRecords(git, NOTES_LOCAL, notesRef);
+  if (!read.ok) return { ok: false, error: read.error, freeze: null, evidence: empty() };
+  if (read.records.length === 0) return { ok: true, error: null, freeze: null, evidence: empty() };
+  const evidence: TrainEvidence = { bySha: new Map(), byTree: new Map(), release: new Map() };
+  let freeze: string | null = null;
   const gates: Array<{ sha: string; verdict: string; red: string[] }> = [];
   let backstopMain: string | null = null;
-  notes.evidence.release = new Map();
-  for (const line of listed.out.split('\n')) {
-    const blob = line.split(' ')[0];
-    if (!blob) continue;
-    let parsed: unknown;
-    try { parsed = JSON.parse(git(['cat-file', 'blob', blob]).out); } catch { continue; }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
-    const r = parsed as NoteRecord;
+  for (const r of read.records) {
     if (r.kind === 'freeze' && !r.cleared_at) {
-      notes.freeze = `queue frozen since train ${r.train ?? '?'}: ${r.reason ?? 'red backstop'}`;
+      freeze = `queue frozen since train ${r.train ?? '?'}: ${r.reason ?? 'red backstop'}`;
       backstopMain = r.train === 'backstop' && typeof r.main?.sha === 'string' && /^[0-9a-f]{40}$/.test(r.main.sha) ? r.main.sha : null;
     }
     if (r.kind === 'release' && typeof r.sha === 'string' && /^[0-9a-f]{40}$/.test(r.sha)) {
       gates.push({ sha: r.sha, verdict: String(r.verdict), red: Array.isArray(r.red_cases) ? r.red_cases.filter(c => typeof c === 'string') : [] });
-      if (r.verdict === 'GREEN') notes.evidence.release.set(r.sha, String(r.run?.id ?? '?'));
+      if (r.verdict === 'GREEN') evidence.release!.set(r.sha, String(r.run?.id ?? '?'));
     }
     if (r.kind !== 'train' || typeof r.nonce !== 'string' || !r.nonce || !['green', 'merging', 'merged'].includes(r.state ?? '')) continue;
     for (const m of Array.isArray(r.merged) ? r.merged : []) {
       if (!m || typeof m !== 'object') continue;
-      if (typeof m.sha === 'string' && m.sha) notes.evidence.bySha.set(m.sha, r.nonce);
-      if (typeof m.tree === 'string' && m.tree) notes.evidence.byTree.set(m.tree, r.nonce);
+      if (typeof m.sha === 'string' && m.sha) evidence.bySha.set(m.sha, r.nonce);
+      if (typeof m.tree === 'string' && m.tree) evidence.byTree.set(m.tree, r.nonce);
     }
   }
   const main = backstopMain;
-  if (main && gates.some(g => g.verdict === 'GREEN' && git(['merge-base', '--is-ancestor', main, g.sha]).ok)) notes.freeze = null;
+  if (main && gates.some(g => g.verdict === 'GREEN' && git(['merge-base', '--is-ancestor', main, g.sha]).ok)) freeze = null;
   const held = gates.find(red => red.verdict === 'RED' && !gates.some(g => g.verdict === 'GREEN' && g.sha !== red.sha && git(['merge-base', '--is-ancestor', red.sha, g.sha]).ok));
-  if (held && !notes.freeze) notes.freeze = `release gate red on ${held.sha.slice(0, 12)} (${held.red.join(', ') || 'red cases not recorded'}) and no gate on a later commit is green; land the revert or fix-forward, then run gstack-release-gate run --ignore-cadence`;
-  return notes;
+  if (held && !freeze) freeze = `release gate red on ${held.sha.slice(0, 12)} (${held.red.join(', ') || 'red cases not recorded'}) and no gate on a later commit is green; land the revert or fix-forward, then run gstack-release-gate run --ignore-cadence`;
+  return { ok: true, error: null, freeze, evidence };
 }
 
 /** A verified floor exception (a security or a regression cut): the sanitized reason and what tied it to the released commits. */
@@ -253,7 +271,7 @@ const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z')
  * yet (a half-done cut, whose tag may predate the stable push); a release that
  * cannot be read leaves the move undated.
  */
-export function stableMovedAt(git: Git, gh: Gh, repo: string, stable: string): { at: number; tag: string; published: boolean } | { at: null; why: string } {
+export function stableMovedAt(git: Git, gh: Gh, repo: string, stable: string): { at: number; tag: string; published: boolean } | { at: null; why: string; unreadable?: boolean } {
   const version = git(['show', stable + ':VERSION']);
   const tag = 'v' + (version.ok ? version.out.trim() : '<VERSION>');
   const listed = version.ok ? git(['for-each-ref', '--points-at=' + stable, '--format=%(objecttype)%09%(creatordate:unix)', 'refs/tags/' + tag]) : null;
@@ -263,7 +281,7 @@ export function stableMovedAt(git: Git, gh: Gh, repo: string, stable: string): {
   const view = gh(['release', 'view', tag, '--repo', repo, '--json', 'publishedAt']);
   if (view.status !== 0) {
     if (/not found|HTTP 404/i.test(view.stderr)) return { tag, at, published: false };
-    return { at: null, why: 'cannot read the release for ' + tag + ' (' + (view.stderr.trim().slice(0, 120) || 'gh exit ' + view.status) + '), so its last move cannot be dated' };
+    return { at: null, unreadable: true, why: 'cannot read the release for ' + tag + ' (' + (view.stderr.trim().slice(0, 120) || 'gh exit ' + view.status) + '), so its last move cannot be dated' };
   }
   const published = Date.parse(parseJson<{ publishedAt?: string }>(view)?.publishedAt ?? '');
   return { tag, at: Number.isFinite(published) ? Math.max(at, published) : at, published: true };
@@ -430,8 +448,8 @@ export function planRelease(o: PlanOptions): PlanResult {
   const stable = git(['rev-parse', '--verify', '-q', 'refs/remotes/origin/stable^{commit}']);
   const prevStable = stable.ok ? stable.out : null;
   const trains = readTrainNotes(git, o.notesRef);
-  const frozen = trains.error ?? trains.freeze;
-  if (frozen) return { ok: false, code: 'REFUSED', message: frozen };
+  if (!trains.ok) return { ok: false, code: 'REFUSED', message: trains.error };
+  if (trains.freeze) return { ok: false, code: 'REFUSED', message: trains.freeze };
   const gate: GateOptions = {
     requiredCheck: o.requiredCheck, backstopCheck: o.backstopCheck, evidence: trains.evidence,
     treeOf: (sha) => { const t = git(['rev-parse', sha + '^{tree}']); return t.ok ? t.out : null; },
@@ -445,13 +463,22 @@ export function planRelease(o: PlanOptions): PlanResult {
     if (!fp.out.split('\n').includes(r.out)) return { ok: false, code: 'REFUSED', message: '--ref ' + r.out.slice(0, 12) + " is not on main's first-parent history; a release is always a merge commit of main" };
     candidates = [r.out];
   } else {
-    const since = new Date((o.now?.() ?? Date.now()) - windowDays * 86_400_000).toISOString();
-    const list = git(['rev-list', '--first-parent', '--max-count=' + (o.windowCommits ?? WINDOW_COMMITS), '--since=' + since, 'refs/remotes/origin/main']);
-    candidates = list.ok && list.out ? list.out.split('\n') : [];
-    if (candidates.length === 0) return { ok: false, code: 'NOTHING_NEW', message: 'no commit on origin/main in the last ' + windowDays + ' days' };
-    // A cut that moved stable but never published its release is finished before stable moves again.
+    // A cut that moved stable but never published its release is finished before stable moves again,
+    // even after the 7-day commit scan window has passed with no new commits on main.
     const moved = prevStable ? stableMovedAt(git, gh, repo, prevStable) : null;
-    if (prevStable && moved && moved.at !== null && !moved.published) candidates = [prevStable];
+    if (prevStable && moved && moved.at !== null && !moved.published) {
+      candidates = [prevStable];
+    } else {
+      const since = new Date((o.now?.() ?? Date.now()) - windowDays * 86_400_000).toISOString();
+      const list = git(['rev-list', '--first-parent', '--max-count=' + (o.windowCommits ?? WINDOW_COMMITS), '--since=' + since, 'refs/remotes/origin/main']);
+      candidates = list.ok && list.out ? list.out.split('\n') : [];
+      if (candidates.length === 0) {
+        if (prevStable && moved && moved.at === null && moved.unreadable) {
+          return { ok: false, code: 'FLOOR_UNKNOWN', message: moved.why + '; cannot verify whether stable has an unpublished release', next: 'once the release for stable can be read' };
+        }
+        return { ok: false, code: 'NOTHING_NEW', message: 'no commit on origin/main in the last ' + windowDays + ' days' };
+      }
+    }
   }
 
   // stable itself stays a candidate so a cut that stopped half-way (tag and

@@ -12,6 +12,7 @@
  */
 import * as path from 'node:path';
 import { resolveClaudeCommand, type ClaudeCommand } from '../../lib/claude-bin';
+import { codexCatalogOverrideArgs } from '../../lib/codex-model-catalog';
 import {
   CrewValidationError,
   validateModelId,
@@ -436,6 +437,14 @@ export function buildLaunchSpec(opts: LaunchBuildOptions): LaunchSpec {
     '-c', 'mcp_servers={}',
     ...(model ? [`--model=${model}`] : []),
   ];
+  args.push(...codexCatalogOverrideArgs({
+    model: model ?? undefined,
+    fallbackConfigModel: true,
+    args,
+    env,
+    codexBin: cmd.command,
+    codexArgsPrefix: cmd.argsPrefix,
+  }));
   assertSafeLaunchArgs('codex', args);
   return {
     harness: 'codex',

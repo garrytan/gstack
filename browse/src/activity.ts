@@ -15,6 +15,7 @@
  */
 
 import { CircularBuffer } from './buffers';
+import { redactRunCodeArgsForLog } from './run-code-constants';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -89,6 +90,17 @@ export function filterArgs(command: string, args: string[]): string[] {
   // type: always redact (could be a password field)
   if (command === 'type') {
     return ['[REDACTED]'];
+  }
+
+  // run-code: never emit script source into the activity feed (including nested chain/tab-each)
+  if (command === 'run-code') {
+    return redactRunCodeArgsForLog(args);
+  }
+  if (command === 'tab-each' && args[0] === 'run-code') {
+    return ['run-code', ...redactRunCodeArgsForLog(args.slice(1))];
+  }
+  if (command === 'chain' && args.some(a => /\brun-code\b/.test(a))) {
+    return ['[REDACTED:run-code]'];
   }
 
   // URL args: redact sensitive query params

@@ -146,6 +146,11 @@ function pad(s: string, n: number): string {
 }
 
 function fmtTokens(tokens: TokenUsage): string {
+  if (tokens.cacheWrite) {
+    return tokens.cached === undefined
+      ? `${tokens.input}+${tokens.cacheWrite}w→${tokens.output}`
+      : `${tokens.input}+${tokens.cacheWrite}w+${tokens.cached}→${tokens.output}`;
+  }
   return tokens.cached === undefined
     ? `${tokens.input}→${tokens.output}`
     : `${tokens.input}+${tokens.cached}→${tokens.output}`;
