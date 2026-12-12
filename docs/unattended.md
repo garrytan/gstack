@@ -481,7 +481,8 @@ checks its prompt.
    gstack-gate parse <dir>/gate.json --reply "rec except d3b" --gate-rev 1 --json
    gstack-gate decisions <dir>/gate.json --reply "rec except d3b" --gate-rev 1 >> <dir>/decisions.jsonl
    ```
-   A stale revision is `GATE_REV_STALE` and a reply with unparsed tokens is
+   A stale revision is `GATE_REV_STALE` and a reply with unparsed tokens, or
+   a truncated `except` with no tokens after it (`rec except`), is
    `GATE_REPLY_UNPARSED`; both exit `1` and write nothing.
 5. **Read findings and tasks without the prose.**
    ```bash
