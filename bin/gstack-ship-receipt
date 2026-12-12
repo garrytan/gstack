@@ -444,6 +444,16 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       process.stderr.write(s.line + '\n');
       if (typeof s.finding === 'string') clearedFingerprints.add(s.finding);
     }
+    for (const b of loopOpen) {
+      if (b && typeof b === 'object') {
+        const id = typeof (b as any).id === 'string' ? (b as any).id : '';
+        const fp = typeof (b as any).fingerprint === 'string' ? (b as any).fingerprint : '';
+        if ((id && clearedFingerprints.has(id)) || (fp && clearedFingerprints.has(fp))) {
+          if (id) clearedFingerprints.add(id);
+          if (fp) clearedFingerprints.add(fp);
+        }
+      }
+    }
     const ruledOpen = unruledOpenBlockers(loopRaw, [...ruledNotes, ...shifted], onHead);
     const at = headSha ?? head, baseRef = `origin/${base.replace(/^origin\//, '')}`, run = flag(rest, '--run'), pr = Number(flag(rest, '--pr'));
     const blockers = loopOpen.filter((b: any) => ruledOpen.includes(typeof b === 'string' ? b : b?.id)) as Array<string | { id: string; fingerprint: string }>;

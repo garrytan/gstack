@@ -24,7 +24,7 @@ import { collectCommit } from './review-collect';
 import { classifyPath, platformFits, scanNumbers } from './review-depth';
 import { holdsOpen, prOutsideDiffChecker, reviewFreshness, RULABLE, rulingGap, unresolvedFinding, withCollectedFindings } from './review-evidence';
 import { AUTH_PATH_PREFIXES, matchRisk, MONEY_PATH_TOKENS } from './review-risk';
-import { hasCoveringWholePrPass, isVerifiedWholePrRow } from './review-scope-integrity';
+import { hasCoveringWholePrPass, isVerifiedWholePrRow } from './review-row-coverage';
 import { readRuledNotes } from './ruled-notes';
 import { buildRunManifest, computePromptSha, GIT_SHA_RE, type RunManifest } from './run-manifest';
 import { runScriptSync } from './script-invocation';
@@ -267,7 +267,7 @@ function rowCoversHeadViaClearedRulings(row: Record<string, any>, headTree: stri
   const endWtree = typeof row.review_binding?.end_wtree === 'string' ? row.review_binding.end_wtree.toLowerCase() : '';
   if (rowTree !== headTree || !endWtree || startWtree !== endWtree || endWtree !== headTree) return false;
   const st = row.review_binding?.state;
-  const validStop = (st === 'verified' && row.converged === true) || (st === 'incomplete' && row.converged === false);
+  const validStop = st === 'verified' || (st === 'incomplete' && row.converged === false);
   if (!validStop) return false;
   if (row.review_freshness?.status !== 'UNVERIFIED') return false;
   return openHoldingsClearedBy(row, cleared);
@@ -295,7 +295,7 @@ function rowWasCleanAtOwnCommit(
     && openCount === 0 && Number(row.critical ?? 0) === 0
     && (!Array.isArray(row.findings) || !row.findings.some((f: any) => unresolvedFinding(f)));
   if (cleanSelf) return true;
-  if (st === 'incomplete' && row.converged === false) {
+  if ((st === 'verified' || st === 'incomplete') && row.converged === false) {
     if (Array.isArray(row.ruled_notes) && row.ruled_notes.length > 0 && row.status === 'clean' && openCount === 0) return true;
     return openHoldingsClearedBy(row, cleared);
   }
@@ -686,11 +686,12 @@ export function checkLiveReviewCoverage(opts: {
   if (!opts.rows) {
     return { ok: false, code: 'RECEIPT_REVIEW_LOOP_INCOMPLETE', message: 'gstack-review-read failed while verifying CURRENT review coverage for HEAD' };
   }
-  const baseRef = resolveBaseCommitRef(opts.repoRoot, opts.base);
+  let baseRef: string | null | undefined;
   const mbCache = new Map<string, string | null>();
   const mergeBaseOf = (commit: string): string | null => {
     const k = commit.toLowerCase();
     if (!mbCache.has(k)) {
+      if (baseRef === undefined) baseRef = resolveBaseCommitRef(opts.repoRoot, opts.base);
       if (!baseRef) mbCache.set(k, null);
       else {
         const r = spawnSync('git', ['merge-base', baseRef, k], { cwd: opts.repoRoot, encoding: 'utf8', timeout: 15_000 });

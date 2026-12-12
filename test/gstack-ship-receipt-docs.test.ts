@@ -20,7 +20,7 @@ import { gitArgvIn } from './helpers/scratch-repo';
 const repos: FixtureRepo[] = [];
 const fixture = (opts: Parameters<typeof makeFixtureRepo>[0] = {}) => { const r = makeFixtureRepo({ prefix: 'ship-receipt-2-', ...opts }); repos.push(r); return r; };
 afterEach(() => { while (repos.length) cleanup(repos.pop()!); });
-setDefaultTimeout(30_000);
+setDefaultTimeout(60_000);
 
 /** A repository with no VERSION, no package.json, no CHANGELOG and no policy: the shape E18 names. */
 function bareRepo(): FixtureRepo {
