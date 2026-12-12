@@ -214,6 +214,12 @@ describe('/captain skill', () => {
     // 7,317 for /ship's new name, /gstack-ship (Garry's "do it" of 2026-11-24 on GST-3654: Claude Code keeps the name ship for
     // its own built-in, #4775).
     expect(Buffer.byteLength(card)).toBeLessThanOrEqual(7317);
+    for (const entry of [
+      'tools.issue.read({ issue })',
+      'tools.issue.update({ link })',
+      'tools.subagent.create({ tasks })',
+      'tools.drive.history({ location })',
+    ]) expect(card, entry).toContain(entry);
     const doc = read('crew/docs/captain.md').replace(/\s+/g, ' ');
     for (const s of ['`duration_seconds: 240`', 'stops re-issuing the timer', 'The controller never warm-waits', '4k characters or less', 'twice the crew\'s median lane spend', '`handoffs/<code>/next.md`']) expect(doc, s).toContain(s);
     expect(read('captain/templates/brief.md')).toMatch(/^Read: <[^>]+>$/m);
