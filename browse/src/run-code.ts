@@ -33,6 +33,7 @@ import {
   createArtifactBudget,
   formatRunCodeMetaSummary,
   parseRunCodeArgs,
+  parseStrictPositiveTabId,
   runCodeDocAnchor,
 } from './run-code-constants';
 import {
@@ -86,7 +87,16 @@ export async function runCodeServerAdapter(
       message: 'run-code cannot be nested inside chain or tab-each.',
       fix: 'Run $B run-code directly outside chain/tab-each.',
       jsonMode: args.includes('--json'), safeToRetry: true, durationMs: 0,
-      dispatchedOps: 0, tabId: body.tabId ?? null, scriptBytes: 0, timeoutMs: 0,
+      dispatchedOps: 0, tabId: typeof body.tabId === 'number' ? body.tabId : null, scriptBytes: 0, timeoutMs: 0,
+    });
+  }
+  if (body.tabId !== undefined && parseStrictPositiveTabId(body.tabId) === null) {
+    return buildErrorResult({
+      status: 400, code: 'RUN_CODE_USAGE',
+      message: `Invalid tabId ${JSON.stringify(body.tabId)}: expected a positive integer tab ID.`,
+      fix: 'Run $B tabs and pass an exact positive integer --tab-id <N>.',
+      jsonMode: args.includes('--json'), safeToRetry: true, durationMs: 0,
+      dispatchedOps: 0, tabId: null, scriptBytes: 0, timeoutMs: 0,
     });
   }
   const parsed = parseRunCodeArgs(args);
@@ -136,7 +146,7 @@ export async function runCodeServerAdapter(
   return cr;
 }
 
-const RUN_CODE_LEASE_BLOCKED_COMMANDS = new Set(['cdp', 'js', 'eval', 'diff', 'chain', 'tab-each']);
+const RUN_CODE_LEASE_BLOCKED_COMMANDS = new Set(['cdp', 'js', 'eval', 'diff', 'chain', 'tab-each', 'responsive']);
 
 /** Return true when a command can mutate or interfere with a tab holding an active run-code lease. */
 export function isBlockedByRunCodeLease(command: string, isWrite: boolean): boolean {
@@ -292,23 +302,8 @@ export async function handleRunCode(input: HandleRunCodeInput): Promise<RunCodeC
     });
   }
 
-  // Pre-run origin & frame URL validation (current document + all existing frames)
-  const navPolicy = buildNavigationPolicy(input.bm);
-  const frameUrls = new Set<string>([page.url(), ...page.frames().map((f) => f.url())]);
-  for (const frameUrl of frameUrls) {
-    const blocked = await navPolicy.checkUrl(frameUrl);
-    if (blocked) {
-      return buildErrorResult({
-        status: 403, code: 'RUN_CODE_DENIED',
-        message: `Pre-run origin/navigation check blocked tab ${tabId}: ${blocked}`,
-        fix: 'Navigate to an authorized origin (matching imported cookie domains if any) or run without restricted cookies.',
-        jsonMode: json, safeToRetry: true, durationMs: Date.now() - startTime,
-        dispatchedOps: 0, tabId, scriptBytes, timeoutMs,
-      });
-    }
-  }
-
-  // Global 4-worker cap + dedicated per-tab run-code lease (atomic rollback)
+  // Global 4-worker cap + dedicated per-tab run-code lease acquired BEFORE async
+  // pre-run frame checks to close any concurrent navigation check-then-act gap.
   const maxConcurrent = getRunCodeTestHooks()?.maxConcurrent ?? RUN_CODE_MAX_CONCURRENT;
   if (activeWorkerCount >= maxConcurrent) {
     return buildErrorResult({
@@ -325,7 +320,7 @@ export async function handleRunCode(input: HandleRunCodeInput): Promise<RunCodeC
     activeWorkerCount--;
     return buildErrorResult({
       status: 409, code: 'RUN_CODE_TAB_BUSY',
-      message: `Tab ${tabId} already has an active run-code execution in flight.`,
+      message: `Tab ${tabId} already has an active run-code or mutating command in flight.`,
       fix: `Wait 2 seconds and retry up to 3 times on tab ${tabId}, or target a different tab with --tab-id <N>.`,
       jsonMode: json, safeToRetry: true, durationMs: Date.now() - startTime,
       dispatchedOps: 0, tabId, scriptBytes, timeoutMs,
@@ -333,7 +328,13 @@ export async function handleRunCode(input: HandleRunCodeInput): Promise<RunCodeC
     });
   }
 
+  const navPolicy = buildNavigationPolicy(input.bm);
   try {
+    const preCheckErr = await checkPreRunFramesWithinDeadline({
+      page, navPolicy, deadlineAt: startTime + timeoutMs,
+      tabId, json, startTime, scriptBytes, timeoutMs,
+    });
+    if (preCheckErr) return preCheckErr;
     return await executeRunCodeLeased({
       runId, script, scriptBytes, timeoutMs, outDir, json,
       tabId, page, session, bm: input.bm, navPolicy, startTime,
@@ -342,6 +343,61 @@ export async function handleRunCode(input: HandleRunCodeInput): Promise<RunCodeC
     input.bm.releaseRunCodeLease(tabId, runId);
     activeWorkerCount = Math.max(0, activeWorkerCount - 1);
   }
+}
+
+function isLocalNonNavigableFrameUrl(url: string): boolean {
+  return !url || url === 'about:blank' || url === 'about:srcdoc'
+    || url.startsWith('chrome-error://') || url.startsWith('data:') || url.startsWith('blob:');
+}
+
+async function checkPreRunFramesWithinDeadline(ctx: {
+  page: Page;
+  navPolicy: NavigationPolicyCheck;
+  deadlineAt: number;
+  tabId: number;
+  json: boolean;
+  startTime: number;
+  scriptBytes: number;
+  timeoutMs: number;
+}): Promise<RunCodeCommandResult | null> {
+  const frameUrls = new Set<string>([ctx.page.url(), ...ctx.page.frames().map((f) => f.url())]);
+  for (const frameUrl of frameUrls) {
+    if (isLocalNonNavigableFrameUrl(frameUrl)) continue;
+    const remainingMs = ctx.deadlineAt - Date.now() - RUN_CODE_DIAG_RESERVE_MS;
+    if (remainingMs <= 0) {
+      return buildErrorResult({
+        status: 500, code: 'RUN_CODE_TIMEOUT',
+        message: `Pre-run origin validation exceeded timeout limit (${Date.now() - ctx.startTime} ms >= ${ctx.timeoutMs} ms).`,
+        fix: 'Retry with a higher --timeout or verify DNS responsiveness for the target tab.',
+        jsonMode: ctx.json, safeToRetry: true, durationMs: Date.now() - ctx.startTime,
+        dispatchedOps: 0, tabId: ctx.tabId, scriptBytes: ctx.scriptBytes, timeoutMs: ctx.timeoutMs,
+      });
+    }
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const result = await Promise.race([
+      ctx.navPolicy.checkUrl(frameUrl).then((blocked) => ({ timedOut: false as const, blocked })),
+      new Promise<{ timedOut: true }>((resolve) => { timer = setTimeout(() => resolve({ timedOut: true }), remainingMs); }),
+    ]).finally(() => { if (timer) clearTimeout(timer); });
+    if (result.timedOut) {
+      return buildErrorResult({
+        status: 500, code: 'RUN_CODE_TIMEOUT',
+        message: `Pre-run origin validation exceeded timeout limit (${Date.now() - ctx.startTime} ms >= ${ctx.timeoutMs} ms).`,
+        fix: 'Retry with a higher --timeout or verify DNS responsiveness for the target tab.',
+        jsonMode: ctx.json, safeToRetry: true, durationMs: Date.now() - ctx.startTime,
+        dispatchedOps: 0, tabId: ctx.tabId, scriptBytes: ctx.scriptBytes, timeoutMs: ctx.timeoutMs,
+      });
+    }
+    if (result.blocked) {
+      return buildErrorResult({
+        status: 403, code: 'RUN_CODE_DENIED',
+        message: `Pre-run origin/navigation check blocked tab ${ctx.tabId}: ${result.blocked}`,
+        fix: 'Navigate to an authorized origin (matching imported cookie domains if any) or run without restricted cookies.',
+        jsonMode: ctx.json, safeToRetry: true, durationMs: Date.now() - ctx.startTime,
+        dispatchedOps: 0, tabId: ctx.tabId, scriptBytes: ctx.scriptBytes, timeoutMs: ctx.timeoutMs,
+      });
+    }
+  }
+  return null;
 }
 
 function buildNavigationPolicy(bm: BrowserManager): NavigationPolicyCheck {
@@ -400,7 +456,17 @@ async function executeRunCodeLeased(ctx: {
     let dispatchedOps = 0;
     let backpressureReason: string | null = null;
     const artifactBudget = createArtifactBudget(RUN_CODE_MAX_ARTIFACT_COUNT, RUN_CODE_MAX_ARTIFACT_BYTES);
-    const initTimeoutMs = Math.max(500, ctx.timeoutMs - (Date.now() - ctx.startTime) - RUN_CODE_DIAG_RESERVE_MS);
+    const remainingBeforeInit = (ctx.startTime + ctx.timeoutMs) - Date.now() - RUN_CODE_DIAG_RESERVE_MS;
+    if (remainingBeforeInit <= 0) {
+      return buildErrorResult({
+        status: 500, code: 'RUN_CODE_TIMEOUT',
+        message: `Run deadline expired before CDP relay init (${Date.now() - ctx.startTime} ms >= ${ctx.timeoutMs} ms).`,
+        fix: 'Retry with a higher --timeout or check target tab responsiveness.',
+        jsonMode: ctx.json, safeToRetry: true, durationMs: Date.now() - ctx.startTime,
+        dispatchedOps: 0, tabId: ctx.tabId, scriptBytes: ctx.scriptBytes, timeoutMs: ctx.timeoutMs,
+      });
+    }
+    const initTimeoutMs = remainingBeforeInit;
     try {
       await withScopedCdpProxy({
         page: ctx.page,
@@ -435,7 +501,7 @@ async function executeRunCodeLeased(ctx: {
           proxy.fence();
           await proxy.terminateRenderer();
         }
-        await proxy.drainDownloads(1_000);
+        await proxy.finalizeDownloads(1_000);
         proxyDownloads = proxy.getDownloads().map((d) => ({
           name: d.suggestedFilename, tempPath: d.tempPath, bytes: d.bytes, kind: 'download',
         }));
@@ -453,9 +519,12 @@ async function executeRunCodeLeased(ctx: {
       }
     }
 
+    let daemonBlockedNav: string | null = null;
     if (outcome.executionStarted) {
       ctx.session.clearRefs();
-      await ctx.bm.failIfNavigationBlocked(ctx.page, Promise.resolve()).catch(() => {});
+      await ctx.bm.failIfNavigationBlocked(ctx.page, Promise.resolve()).catch((err: any) => {
+        daemonBlockedNav = err?.message || String(err);
+      });
     }
 
     if (outcome.killReason && outcome.killReason.code !== 'RUN_CODE_TAB_CLOSED' && !ctx.page.isClosed()) {
@@ -467,7 +536,7 @@ async function executeRunCodeLeased(ctx: {
     }
 
     return await finalizeRunCodeOutcome({
-      ...ctx, outcome, proxyDownloads, proxyBlockedNav, proxyArtifactLimit, tabQuarantined,
+      ...ctx, outcome, proxyDownloads, proxyBlockedNav, daemonBlockedNav, proxyArtifactLimit, tabQuarantined,
     });
   } finally {
     fs.rmSync(workTmpDir, { recursive: true, force: true });

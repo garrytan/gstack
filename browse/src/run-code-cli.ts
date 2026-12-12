@@ -12,6 +12,7 @@ import { resolveStateRoot } from '../../lib/state-root';
 import {
   computeRunCodeHttpTimeoutMs,
   parseRunCodeArgs,
+  parseStrictPositiveTabId,
   runCodeDocAnchor,
   RUN_CODE_DEFAULT_TIMEOUT_MS,
   type RunCodeErrorCode,
@@ -96,7 +97,8 @@ export function preflightRunCodeCli(
   const readStdin = env.readStdin ?? (() => fs.readFileSync(0, 'utf8'));
   const readFile = env.readFile ?? ((p: string) => fs.readFileSync(p, 'utf8'));
 
-  // Preserve --tab-id and --session flags so sendCommand routes them normally.
+  // Preserve and strictly validate --tab-id and --session flags before dispatch.
+  const jsonFlag = rawArgs.includes('--json');
   const preservedPrefix: string[] = [];
   const rcArgs: string[] = [];
   for (let i = 0; i < rawArgs.length; i++) {
@@ -105,18 +107,41 @@ export function preflightRunCodeCli(
       rcArgs.push(...rawArgs.slice(i));
       break;
     }
-    if ((a === '--tab-id' || a === '--session') && i + 1 < rawArgs.length) {
-      preservedPrefix.push(a, rawArgs[++i]!);
+    if (a === '--tab-id' || a.startsWith('--tab-id=')) {
+      const rawVal = a === '--tab-id' ? rawArgs[++i] : a.slice('--tab-id='.length);
+      const parsedTab = parseStrictPositiveTabId(rawVal);
+      if (parsedTab === null) {
+        return {
+          ok: false, exitCode: 2, code: 'RUN_CODE_USAGE',
+          stderrText: formatCliPreflightError({
+            code: 'RUN_CODE_USAGE',
+            message: `Invalid --tab-id value ${JSON.stringify(rawVal ?? '')}: expected a positive integer tab ID.`,
+            fix: 'Run $B tabs and pass an exact positive integer: --tab-id <N>.',
+            json: jsonFlag,
+          }),
+        };
+      }
+      preservedPrefix.push('--tab-id', String(parsedTab));
       continue;
     }
-    if (a.startsWith('--session=')) {
-      preservedPrefix.push(a);
+    if (a === '--session' || a.startsWith('--session=')) {
+      const rawSession = a === '--session' ? rawArgs[++i] : a.slice('--session='.length);
+      if (!rawSession) {
+        return {
+          ok: false, exitCode: 2, code: 'RUN_CODE_USAGE',
+          stderrText: formatCliPreflightError({
+            code: 'RUN_CODE_USAGE',
+            message: 'Missing session name for --session.',
+            fix: 'Pass a non-empty session name: --session <name>.',
+            json: jsonFlag,
+          }),
+        };
+      }
+      preservedPrefix.push('--session', rawSession);
       continue;
     }
     rcArgs.push(a);
   }
-
-  const jsonFlag = rcArgs.includes('--json');
 
   if (platform === 'win32') {
     return {

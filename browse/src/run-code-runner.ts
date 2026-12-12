@@ -52,10 +52,17 @@ export function getRunCodeTestHooks(): RunCodeTestHooks | null {
   return testHooks;
 }
 
+function killWorkerProcessGroup(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (process.platform !== 'win32' && typeof child.pid === 'number' && child.pid > 1) {
+    try { process.kill(-child.pid, signal); return; } catch {}
+  }
+  try { child.kill(signal); } catch {}
+}
+
 /** Kill every active run-code worker cleanly during daemon shutdown. */
 export function killAllRunCodeWorkers(): void {
   for (const child of liveWorkerProcs) {
-    try { child.kill('SIGKILL'); } catch {}
+    killWorkerProcessGroup(child, 'SIGKILL');
   }
   liveWorkerProcs.clear();
 }
@@ -92,6 +99,14 @@ export function readProcessRssBytes(pid: number): number | null {
   if (testHooks?.readRssBytes) return testHooks.readRssBytes(pid);
   if (process.platform === 'linux') {
     try {
+      const status = fs.readFileSync(`/proc/${pid}/status`, 'utf8');
+      const m = status.match(/^VmRSS:\s+(\d+)\s+kB/m);
+      if (m) {
+        const kb = Number(m[1]);
+        if (Number.isFinite(kb) && kb > 0) return kb * 1024;
+      }
+    } catch {}
+    try {
       const statm = fs.readFileSync(`/proc/${pid}/statm`, 'utf8').trim().split(/\s+/);
       const pages = Number(statm[1]);
       return Number.isFinite(pages) && pages > 0 ? pages * 4096 : null;
@@ -113,15 +128,38 @@ export function readProcessRssBytes(pid: number): number | null {
   return null;
 }
 
+/** Non-blocking RSS read used by the watchdog interval so macOS never stalls the event loop. */
+async function readProcessRssBytesAsync(pid: number): Promise<number | null> {
+  if (testHooks?.readRssBytes || process.platform !== 'darwin') {
+    return readProcessRssBytes(pid);
+  }
+  return new Promise<number | null>((resolve) => {
+    let out = '';
+    let settled = false;
+    const done = (val: number | null) => { if (!settled) { settled = true; resolve(val); } };
+    const p = spawn('ps', ['-o', 'rss=', '-p', String(pid)], {
+      stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
+    });
+    const timer = setTimeout(() => { try { p.kill('SIGKILL'); } catch {} done(null); }, 1_000);
+    p.stdout?.on('data', (c: Buffer) => { if (out.length < 64) out += c.toString('utf8'); });
+    p.once('error', () => { clearTimeout(timer); done(null); });
+    p.once('close', () => {
+      clearTimeout(timer);
+      const kb = Number(out.trim());
+      done(Number.isFinite(kb) && kb > 0 ? kb * 1024 : null);
+    });
+  });
+}
+
 export async function terminateChild(child: ChildProcess): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return;
-  try { child.kill('SIGTERM'); } catch {}
+  killWorkerProcessGroup(child, 'SIGTERM');
   await Promise.race([
     new Promise<void>((r) => child.once('exit', () => r())),
     new Promise<void>((r) => setTimeout(r, 500)),
   ]);
   if (child.exitCode === null && child.signalCode === null) {
-    try { child.kill('SIGKILL'); } catch {}
+    killWorkerProcessGroup(child, 'SIGKILL');
     await Promise.race([
       new Promise<void>((r) => child.once('exit', () => r())),
       new Promise<void>((r) => setTimeout(r, 300)),
@@ -237,6 +275,37 @@ function attachBoundedStdoutReader(
   });
 }
 
+function awaitChildExitOrClose(
+  child: ChildProcess,
+  outcome: WorkerOutcome,
+  triggerKill: (reason: NonNullable<WorkerOutcome['killReason']>) => void,
+): Promise<void> {
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    let closeFallback: ReturnType<typeof setTimeout> | null = null;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      if (closeFallback) clearTimeout(closeFallback);
+      resolve();
+    };
+    child.once('error', (err) => {
+      triggerKill({ code: 'RUN_CODE_WORKER_FAILED', phase: 'spawn', message: err.message });
+      done();
+    });
+    child.once('exit', (code, signal) => {
+      outcome.exitCode = code;
+      outcome.exitSignal = signal;
+      closeFallback = setTimeout(done, 250);
+    });
+    child.once('close', (code, signal) => {
+      if (outcome.exitCode === null) outcome.exitCode = code;
+      if (outcome.exitSignal === null) outcome.exitSignal = signal;
+      done();
+    });
+  });
+}
+
 export async function runWorkerSubprocess(ctx: {
   workerScript: string;
   workTmpDir: string;
@@ -256,9 +325,20 @@ export async function runWorkerSubprocess(ctx: {
     killReason: null, stderrText: '', exitCode: null, exitSignal: null,
   };
 
+  const deadlineAt = ctx.startTime + ctx.timeoutMs;
+  const remainingBeforeSpawn = deadlineAt - Date.now() - RUN_CODE_DIAG_RESERVE_MS;
+  if (remainingBeforeSpawn <= 0) {
+    outcome.killReason = {
+      code: 'RUN_CODE_TIMEOUT',
+      message: `Run deadline expired before worker start (${Date.now() - ctx.startTime} ms >= ${ctx.timeoutMs} ms).`,
+    };
+    return outcome;
+  }
+
   const child = spawn(resolveBunExe(), ['run', ...bunChildFlags(), ctx.workerScript], {
     cwd: ctx.workTmpDir,
     stdio: ['pipe', 'pipe', 'pipe'],
+    detached: process.platform !== 'win32',
     windowsHide: true,
     env: {
       PATH: process.env.PATH || '',
@@ -273,7 +353,7 @@ export async function runWorkerSubprocess(ctx: {
   ctx.onSpawn(child);
   liveWorkerProcs.add(child);
 
-  const deadlineBudgetMs = Math.max(500, ctx.timeoutMs - (Date.now() - ctx.startTime) - RUN_CODE_DIAG_RESERVE_MS);
+  const deadlineBudgetMs = Math.max(1, deadlineAt - Date.now() - RUN_CODE_DIAG_RESERVE_MS);
   const maxRssBytes = testHooks?.maxRssBytes ?? RUN_CODE_MAX_RSS_BYTES;
 
   const triggerKill = (reason: NonNullable<WorkerOutcome['killReason']>) => {
@@ -290,15 +370,18 @@ export async function runWorkerSubprocess(ctx: {
     });
   }, deadlineBudgetMs);
 
+  let rssInFlight = false;
   const rssInterval = setInterval(() => {
-    if (!child.pid) return;
-    const rss = readProcessRssBytes(child.pid);
-    if (rss !== null && rss > maxRssBytes) {
-      triggerKill({
-        code: 'RUN_CODE_MEMORY',
-        message: `Worker RSS exceeded memory limit (${Math.round(rss / (1024 * 1024))} MB > ${Math.round(maxRssBytes / (1024 * 1024))} MB).`,
-      });
-    }
+    if (!child.pid || rssInFlight) return;
+    rssInFlight = true;
+    void readProcessRssBytesAsync(child.pid).then((rss) => {
+      if (rss !== null && rss > maxRssBytes) {
+        triggerKill({
+          code: 'RUN_CODE_MEMORY',
+          message: `Worker RSS exceeded memory limit (${Math.round(rss / (1024 * 1024))} MB > ${Math.round(maxRssBytes / (1024 * 1024))} MB).`,
+        });
+      }
+    }).finally(() => { rssInFlight = false; });
   }, RUN_CODE_RSS_POLL_MS);
 
   const onPageClose = () => triggerKill({
@@ -322,9 +405,17 @@ export async function runWorkerSubprocess(ctx: {
       if (msg.kind === 'cdp') {
         ctx.proxy.handleInboundMessage(msg.payload);
       } else if (msg.kind === 'ready' && !ctx.proxy.isFenced() && child.stdin?.writable) {
+        const remainingForScript = deadlineAt - Date.now() - RUN_CODE_DIAG_RESERVE_MS;
+        if (remainingForScript <= 0) {
+          triggerKill({
+            code: 'RUN_CODE_TIMEOUT',
+            message: `Run deadline expired before script dispatch (${Date.now() - ctx.startTime} ms >= ${ctx.timeoutMs} ms).`,
+          });
+          return;
+        }
         child.stdin.write(JSON.stringify({
           kind: 'run', script: ctx.script,
-          timeoutMs: Math.max(250, ctx.timeoutMs - (Date.now() - ctx.startTime) - RUN_CODE_DIAG_RESERVE_MS),
+          timeoutMs: remainingForScript,
           maxResultBytes: RUN_CODE_MAX_RESULT_BYTES, maxLogBytes: RUN_CODE_MAX_LOG_BYTES,
           maxArtifactBytes: RUN_CODE_MAX_ARTIFACT_BYTES, maxArtifactCount: RUN_CODE_MAX_ARTIFACT_COUNT,
           artifactsDir: ctx.artifactsDir,
@@ -349,17 +440,7 @@ export async function runWorkerSubprocess(ctx: {
     },
   );
 
-  await new Promise<void>((resolve) => {
-    child.once('error', (err) => {
-      triggerKill({ code: 'RUN_CODE_WORKER_FAILED', phase: 'spawn', message: err.message });
-      resolve();
-    });
-    child.once('exit', (code, signal) => {
-      outcome.exitCode = code;
-      outcome.exitSignal = signal;
-      resolve();
-    });
-  });
+  await awaitChildExitOrClose(child, outcome, triggerKill);
 
   clearTimeout(timeoutTimer);
   clearInterval(rssInterval);
@@ -477,6 +558,7 @@ export async function finalizeRunCodeOutcome(ctx: {
   outcome: WorkerOutcome;
   proxyDownloads: StagedArtifactInput[];
   proxyBlockedNav: { url: string; reason: string } | null;
+  daemonBlockedNav?: string | null;
   proxyArtifactLimit: string | null;
   tabQuarantined: boolean;
 }): Promise<RunCodeCommandResult> {
@@ -556,9 +638,17 @@ export async function finalizeRunCodeOutcome(ctx: {
     return buildScriptFailureResult({ ...ctx, durationMs, originUrl, done, confirmedArtifacts, logs });
   }
 
+  const warnings: string[] = [];
+  if (ctx.proxyBlockedNav) {
+    warnings.push(`Blocked navigation during run-code (${ctx.proxyBlockedNav.url}): ${ctx.proxyBlockedNav.reason}`);
+  }
+  if (ctx.daemonBlockedNav) {
+    warnings.push(`Blocked navigation during run-code: ${ctx.daemonBlockedNav}`);
+  }
   return buildSuccessResult({
     resultValue: done.result, logs, artifacts: confirmedArtifacts, jsonMode: ctx.json,
     durationMs, dispatchedOps: outcome.dispatchedOps, originUrl, tabId: ctx.tabId,
     scriptBytes: ctx.scriptBytes, timeoutMs: ctx.timeoutMs, executionStarted: outcome.executionStarted,
+    warnings,
   });
 }

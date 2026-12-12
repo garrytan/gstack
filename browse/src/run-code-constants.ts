@@ -350,3 +350,65 @@ export function formatTargetRecoveryGuidance(tabId: number | null, extraPrefix?:
   const prefix = extraPrefix ? `${extraPrefix} ` : '';
   return `${prefix}Verify actual state with $B snapshot -i${tabFlag} / $B url${tabFlag}; if target or outcome cannot be confirmed, stop and ask; retry at most once only after proving no effect.`;
 }
+
+/** Strictly parse a positive integer tab ID (rejects "typo", "3x", "0", "-1", floats). */
+export function parseStrictPositiveTabId(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    return Number.isSafeInteger(raw) && raw >= 1 ? raw : null;
+  }
+  if (typeof raw === 'string' && /^[1-9]\d*$/.test(raw)) {
+    const n = Number(raw);
+    return Number.isSafeInteger(n) && n >= 1 ? n : null;
+  }
+  return null;
+}
+
+function tokenizePipeChainSegment(segment: string): string[] {
+  const tokens: string[] = [];
+  let cur = '';
+  let quote: string | null = null;
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i]!;
+    if (quote) {
+      if (ch === '\\' && i + 1 < segment.length) { cur += segment[++i]!; continue; }
+      if (ch === quote) { quote = null; continue; }
+      cur += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (cur) { tokens.push(cur); cur = ''; }
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur) tokens.push(cur);
+  return tokens;
+}
+
+/** Recursively detect nested run-code inside chain, tab-each, or /batch structures before step 0. */
+export function containsNestedRunCode(
+  command: string,
+  args: string[] | undefined,
+  canonicalize: (name: string) => string,
+  depth = 0,
+): boolean {
+  if (depth > 8 || typeof command !== 'string') return false;
+  const canonical = canonicalize(command);
+  if (canonical === 'run-code') return true;
+  if (!Array.isArray(args) || args.length === 0) return false;
+  if (canonical === 'tab-each') {
+    return containsNestedRunCode(args[0]!, args.slice(1), canonicalize, depth + 1);
+  }
+  if (canonical === 'chain') {
+    const raw = args[0] ?? '';
+    let subcommands: string[][] = [];
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) subcommands = parsed.filter((c): c is string[] => Array.isArray(c) && c.length > 0);
+    } catch {
+      subcommands = raw.split(' | ').map((s) => tokenizePipeChainSegment(s.trim())).filter((c) => c.length > 0);
+    }
+    return subcommands.some((c) => containsNestedRunCode(String(c[0]), c.slice(1).map(String), canonicalize, depth + 1));
+  }
+  return false;
+}

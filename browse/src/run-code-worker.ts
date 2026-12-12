@@ -149,19 +149,37 @@ function extractFailedSelector(message: string): string | undefined {
   return undefined;
 }
 
+function sanitizeForJson(value: unknown, ancestors: Set<object>): unknown {
+  if (typeof value === 'bigint') return value.toString();
+  if (value === null || typeof value !== 'object') return value;
+  const obj = value as any;
+  if (typeof obj.toJSON === 'function') {
+    const converted = obj.toJSON();
+    if (converted !== value) return sanitizeForJson(converted, ancestors);
+  }
+  if (ancestors.has(obj)) return '[Circular]';
+  ancestors.add(obj);
+  try {
+    if (Array.isArray(obj)) {
+      return obj.map((item) => sanitizeForJson(item, ancestors));
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(obj)) {
+      if (v !== undefined && typeof v !== 'function' && typeof v !== 'symbol') {
+        out[k] = sanitizeForJson(v, ancestors);
+      }
+    }
+    return out;
+  } finally {
+    ancestors.delete(obj);
+  }
+}
+
 function serializeResultBounded(value: unknown, maxBytes: number): { value: unknown; truncated: boolean } {
   if (value === undefined) return { value: null, truncated: false };
-  const seen = new WeakSet<object>();
   let jsonStr: string;
   try {
-    jsonStr = JSON.stringify(value, (_k, v) => {
-      if (typeof v === 'bigint') return v.toString();
-      if (v && typeof v === 'object') {
-        if (seen.has(v)) return '[Circular]';
-        seen.add(v);
-      }
-      return v;
-    });
+    jsonStr = JSON.stringify(sanitizeForJson(value, new Set()));
   } catch {
     jsonStr = JSON.stringify(String(value));
   }
@@ -205,6 +223,10 @@ function wrapElementHandleFactory(proto: any, method: string): void {
     } else if (res && typeof res === 'object') {
       const el = typeof res.asElement === 'function' ? res.asElement() : res;
       if (el && typeof el === 'object') patchPrototypeScreenshot(Object.getPrototypeOf(el), 'elementHandle');
+      const resProto = Object.getPrototypeOf(res);
+      if (resProto && typeof resProto.evaluateHandle === 'function') {
+        wrapElementHandleFactory(resProto, 'evaluateHandle');
+      }
     }
     return res;
   };
@@ -239,14 +261,15 @@ function hardenPlaywrightPage(page: Page, context: BrowserContext): void {
   // can never bypass the path-write guard.
   const locProto = Object.getPrototypeOf(page.locator('body'));
   patchPrototypeScreenshot(locProto, 'locator');
-  wrapElementHandleFactory(locProto, 'elementHandle');
-  wrapElementHandleFactory(locProto, 'elementHandles');
+  for (const m of ['elementHandle', 'elementHandles', 'evaluateHandle']) {
+    wrapElementHandleFactory(locProto, m);
+  }
   const frameProto = Object.getPrototypeOf(page.mainFrame());
-  for (const m of ['$', '$$', 'waitForSelector', 'evaluateHandle', 'frameElement']) {
+  for (const m of ['$', '$$', 'waitForSelector', 'evaluateHandle', 'frameElement', 'addScriptTag', 'addStyleTag']) {
     wrapElementHandleFactory(frameProto, m);
   }
   const pageProto = Object.getPrototypeOf(page);
-  for (const m of ['$', '$$', 'waitForSelector', 'evaluateHandle']) {
+  for (const m of ['$', '$$', 'waitForSelector', 'evaluateHandle', 'addScriptTag', 'addStyleTag']) {
     wrapElementHandleFactory(pageProto, m);
   }
 
@@ -392,7 +415,7 @@ function createWorkerStdinTransport(): {
       try { msg = JSON.parse(line); } catch { continue; }
       if (msg.kind === 'cdp') {
         setImmediate(() => {
-          try { transport.onmessage?.(msg.payload); } catch {}
+          try { Promise.resolve(transport.onmessage?.(msg.payload)).catch(() => {}); } catch {}
         });
       } else if (msg.kind === 'run') {
         setImmediate(() => runResolve(msg as WorkerRunMessage));

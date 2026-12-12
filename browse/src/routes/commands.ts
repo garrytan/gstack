@@ -7,7 +7,7 @@
 
 import { type RouteEntry, jsonError } from './table';
 import { canonicalizeCommand } from '../commands';
-import { computeRunCodeServerTimeoutSec, parseRunCodeArgs, RUN_CODE_DEFAULT_TIMEOUT_MS, runCodeDocAnchor } from '../run-code-constants';
+import { computeRunCodeServerTimeoutSec, containsNestedRunCode, parseRunCodeArgs, parseStrictPositiveTabId, RUN_CODE_DEFAULT_TIMEOUT_MS, runCodeDocAnchor } from '../run-code-constants';
 import { hasOutArg } from '../read-commands';
 import { parseScreenshotArgs } from '../meta-commands';
 import { parseSnapshotArgs } from '../snapshot';
@@ -96,7 +96,7 @@ export const commandRoutes: RouteEntry[] = [
       const { commands } = body;
       if (!Array.isArray(commands) || commands.length === 0) return jsonError(400, '"commands" must be a non-empty array');
       if (commands.length > 50) return jsonError(400, 'Max 50 commands per batch');
-      if (commands.some((c: any) => c && typeof c.command === 'string' && canonicalizeCommand(c.command) === 'run-code')) {
+      if (commands.some((c: any) => c && typeof c.command === 'string' && containsNestedRunCode(c.command, Array.isArray(c.args) ? c.args : undefined, canonicalizeCommand))) {
         return jsonError(400, 'RUN_CODE_NESTED: run-code cannot be nested inside /batch. Run $B run-code directly outside /batch.', {
           code: 'RUN_CODE_NESTED',
           safe_to_retry: true,
@@ -191,6 +191,13 @@ export const commandRoutes: RouteEntry[] = [
         });
       }
       if (body && typeof body.command === 'string' && canonicalizeCommand(body.command) === 'run-code') {
+        if (body.tabId !== undefined && parseStrictPositiveTabId(body.tabId) === null) {
+          return jsonError(400, `RUN_CODE_USAGE: Invalid tabId ${JSON.stringify(body.tabId)}: expected a positive integer tab ID.`, {
+            code: 'RUN_CODE_USAGE',
+            safe_to_retry: true,
+            doc: runCodeDocAnchor('RUN_CODE_USAGE'),
+          });
+        }
         const parsed = Array.isArray(body.args) ? parseRunCodeArgs(body.args) : null;
         const workerMs = parsed?.ok ? parsed.parsed.timeoutMs : RUN_CODE_DEFAULT_TIMEOUT_MS;
         setRequestTimeout?.(computeRunCodeServerTimeoutSec(workerMs));

@@ -443,7 +443,10 @@ describe('sandboxed headless $B run-code (end-to-end integration)', () => {
           try { await page.request.get('http://127.0.0.1'); } catch (e) { out.requestErr = e.message; }
           try { await page.screenshot({ path: '/tmp/forbidden.png' }); } catch (e) { out.screenshotPathErr = e.message; }
           try { await page.locator('a').first().screenshot({ path: '/tmp/chained.png' }); } catch (e) { out.chainedShotErr = e.message; }
+          try { const lh = await page.locator('h1').evaluateHandle((el) => el); if (lh.asElement()) await lh.asElement().screenshot({ path: '/tmp/evalhandle.png' }); } catch (e) { out.evalHandleShotErr = e.message; }
           try { const h = await page.$('h1'); if (h) await h.screenshot({ path: '/tmp/handle.png' }); } catch (e) { out.handleShotErr = e.message; }
+          const shared = { id: 1 };
+          out.dag = [shared, shared];
           return out;
         `],
         requestedTabId: tabId,
@@ -459,7 +462,9 @@ describe('sandboxed headless $B run-code (end-to-end integration)', () => {
       expect(data.requestErr).toMatch(/disabled/i);
       expect(data.screenshotPathErr).toMatch(/saveArtifact/i);
       expect(data.chainedShotErr).toMatch(/saveArtifact/i);
+      expect(data.evalHandleShotErr).toMatch(/saveArtifact/i);
       expect(data.handleShotErr).toMatch(/saveArtifact/i);
+      expect(data.dag).toEqual([{ id: 1 }, { id: 1 }]);
     } finally {
       await bm.closeTab(tabId).catch(() => {});
     }
@@ -863,4 +868,54 @@ describe('sandboxed headless $B run-code (end-to-end integration)', () => {
       await bm.closeTab(tabId).catch(() => {});
     }
   }, 25_000);
+
+  test('13. Reusing --out preserves prior files without overwrite, srcdoc iframe allowed, dialog dismiss honored, and invalid HTTP tabId rejected', async () => {
+    const tabId = await bm.newTab(app.baseUrl + '/portal');
+    const sharedOut = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-rc-shared-out-'));
+    try {
+      // Inject an <iframe srcdoc> and confirm pre-run frame check allows it
+      await bm.getSession(tabId).getPage().evaluate(() => {
+        const ifr = document.createElement('iframe');
+        ifr.srcdoc = '<p>inline widget</p>';
+        document.body.appendChild(ifr);
+      });
+
+      const first = await handleRunCode({
+        args: ['--out', sharedOut, '--json', '--', 'await saveArtifact("invoice.txt", "run-1"); return "ok1";'],
+        requestedTabId: tabId, tokenInfo: ROOT_TOKEN, bm,
+      });
+      expect(first.status).toBe(200);
+      const second = await handleRunCode({
+        args: ['--out', sharedOut, '--json', '--', 'await saveArtifact("invoice.txt", "run-2"); return "ok2";'],
+        requestedTabId: tabId, tokenInfo: ROOT_TOKEN, bm,
+      });
+      expect(second.status).toBe(200);
+      const p1 = JSON.parse(first.result).artifacts[0].path;
+      const p2 = JSON.parse(second.result).artifacts[0].path;
+      expect(p1).not.toBe(p2);
+      expect(fs.readFileSync(p1, 'utf8')).toBe('run-1');
+      expect(fs.readFileSync(p2, 'utf8')).toBe('run-2');
+
+      // Script dialog handler dismisses confirm() without daemon auto-accept winning
+      const dlg = await handleRunCode({
+        args: ['--json', '--', `
+          page.once('dialog', (d) => d.dismiss());
+          return await page.evaluate(() => confirm('Delete item?'));
+        `],
+        requestedTabId: tabId, tokenInfo: ROOT_TOKEN, bm,
+      });
+      expect(dlg.status).toBe(200);
+      expect(JSON.parse(dlg.result).result).toBe(false);
+
+      // Malformed explicit HTTP tabId rejected fail-closed with 400 RUN_CODE_USAGE
+      const badTab = await runCodeServerAdapter({
+        args: ['--json', '--', 'return 1'], tabId: 'typo' as any,
+      }, bm, ROOT_TOKEN);
+      expect(badTab.status).toBe(400);
+      expect(JSON.parse(badTab.result).code).toBe('RUN_CODE_USAGE');
+    } finally {
+      await bm.closeTab(tabId).catch(() => {});
+      fs.rmSync(sharedOut, { recursive: true, force: true });
+    }
+  }, 20_000);
 });

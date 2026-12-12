@@ -1568,11 +1568,22 @@ export class BrowserManager {
   private tabLocks: Map<number, Promise<void>> = new Map();
   private globalCdpLockTail: Promise<void> = Promise.resolve();
   private runCodeLeases: Map<number, string> = new Map();
+  private activeTabMutations: Map<number, number> = new Map();
   private quarantinedTabs: Map<number, string> = new Map();
 
-  /** Acquire the dedicated per-tab run-code lease (non-blocking, does not hold tabLocks/globalCdpLock). */
+  beginTabMutation(tabId: number): void {
+    this.activeTabMutations.set(tabId, (this.activeTabMutations.get(tabId) ?? 0) + 1);
+  }
+
+  endTabMutation(tabId: number): void {
+    const next = (this.activeTabMutations.get(tabId) ?? 0) - 1;
+    if (next <= 0) this.activeTabMutations.delete(tabId);
+    else this.activeTabMutations.set(tabId, next);
+  }
+
+  /** Acquire the dedicated per-tab run-code lease (non-blocking, refuses if another run-code or mutation is in flight). */
   acquireRunCodeLease(tabId: number, runId: string): boolean {
-    if (this.runCodeLeases.has(tabId)) return false;
+    if (this.runCodeLeases.has(tabId) || (this.activeTabMutations.get(tabId) ?? 0) > 0) return false;
     this.runCodeLeases.set(tabId, runId);
     return true;
   }
@@ -2552,6 +2563,20 @@ export class BrowserManager {
 
     // ─── Dialog auto-handling (prevents browser lockup) ─────
     page.on('dialog', async (dialog) => {
+      let owningTabId: number | null = null;
+      for (const [id, p] of this.pages.entries()) {
+        if (p === page) { owningTabId = id; break; }
+      }
+      if (owningTabId !== null && this.isTabBusyWithRunCode(owningTabId)) {
+        addDialogEntry({
+          timestamp: Date.now(),
+          type: dialog.type(),
+          message: dialog.message(),
+          defaultValue: dialog.defaultValue() || undefined,
+          action: 'delegated',
+        });
+        return;
+      }
       const entry: DialogEntry = {
         timestamp: Date.now(),
         type: dialog.type(),

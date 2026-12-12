@@ -95,19 +95,32 @@ export function persistRunCodeArtifacts(
   const confirmed: RunCodeArtifactRecord[] = [];
   const used = new Set<string>();
   for (const item of staged) {
-    const finalName = sanitizeDestName(item.name, used);
-    const destPath = path.join(targetDir, finalName);
-    try {
-      validateOutputPath(destPath);
-      fs.copyFileSync(item.tempPath, destPath);
-      const stat = fs.statSync(destPath);
-      confirmed.push({ name: finalName, path: destPath, bytes: stat.size, kind: item.kind });
-    } catch (err: any) {
+    let writtenRecord: RunCodeArtifactRecord | null = null;
+    let lastName = item.name;
+    let lastErr: any = null;
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const candidate = sanitizeDestName(item.name, used);
+      lastName = candidate;
+      const destPath = path.join(targetDir, candidate);
+      try {
+        validateOutputPath(destPath);
+        fs.copyFileSync(item.tempPath, destPath, fs.constants.COPYFILE_EXCL);
+        const stat = fs.statSync(destPath);
+        writtenRecord = { name: candidate, path: destPath, bytes: stat.size, kind: item.kind };
+        break;
+      } catch (err: any) {
+        if (err?.code === 'EEXIST') continue;
+        lastErr = err;
+        break;
+      }
+    }
+    if (!writtenRecord) {
       return {
         confirmed,
-        failed: { name: finalName, error: err?.message || String(err) },
+        failed: { name: lastName, error: lastErr?.message || 'Unable to allocate unique artifact filename in output directory' },
       };
     }
+    confirmed.push(writtenRecord);
   }
   return { confirmed };
 }
@@ -293,6 +306,7 @@ export function buildSuccessResult(opts: {
   scriptBytes: number;
   timeoutMs: number;
   executionStarted: boolean;
+  warnings?: string[];
 }): RunCodeCommandResult {
   const renderedResult = typeof opts.resultValue === 'string'
     ? opts.resultValue
@@ -325,11 +339,12 @@ export function buildSuccessResult(opts: {
     artifactCount: opts.artifacts.length,
   };
 
+  const allWarnings = [...(opts.warnings ?? []), ...filterResult.warnings];
   if (opts.jsonMode) {
     const envelope: RunCodeJsonEnvelope = {
       ok: true,
       untrusted: true,
-      warnings: filterResult.warnings,
+      warnings: allWarnings,
       result: opts.resultValue,
       ...(opts.logs.length > 0 ? { logs: opts.logs } : {}),
       artifacts: opts.artifacts,
@@ -346,8 +361,8 @@ export function buildSuccessResult(opts: {
   }
 
   const sections: string[] = [];
-  if (filterResult.warnings.length > 0) {
-    sections.push(`CONTENT WARNINGS: ${filterResult.warnings.join('; ')}`);
+  if (allWarnings.length > 0) {
+    sections.push(`CONTENT WARNINGS: ${allWarnings.join('; ')}`);
   }
   if (opts.logs.length > 0) {
     sections.push(opts.logs.join('\n'));

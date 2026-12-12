@@ -1085,7 +1085,8 @@ async function handleCommandInternalImpl(
   // Capture authorized tab/session/frame synchronously before any await so error
   // diagnostics never probe a different client's tab after a concurrent tab switch.
   const preTabId = (() => { try { return browserManager.getActiveTabId(); } catch { return null; } })();
-  if (isBlockedByRunCodeLease(command, isWriteInvocation(command, args)) && preTabId !== null && browserManager.isTabBusyWithRunCode(preTabId)) return buildTabBusyWithRunCodeResult(preTabId);
+  const tracksTabMutation = preTabId !== null && isBlockedByRunCodeLease(command, isWriteInvocation(command, args));
+  if (tracksTabMutation && browserManager.isTabBusyWithRunCode(preTabId!)) return buildTabBusyWithRunCodeResult(preTabId!);
   const preSession = (() => { try { return preTabId !== null && browserManager.hasTab(preTabId) ? browserManager.getSession(preTabId) : null; } catch { return null; } })();
   const preTarget = (() => { try { return preSession?.getActiveFrameOrPage() ?? null; } catch { return null; } })();
 
@@ -1133,8 +1134,8 @@ async function handleCommandInternalImpl(
     });
   };
 
-  try {
-    let result: string;
+  if (tracksTabMutation) browserManager.beginTabMutation(preTabId!);
+  try { let result: string;
 
     const tabWarning = await browserManager.ensureCommandTab(command);
 
@@ -1321,7 +1322,7 @@ async function handleCommandInternalImpl(
     const hint = browserManager.getFailureHint();
     if (hint) errorMsg += '\n' + hint;
     return { status: /^RUN_CODE_NESTED:/.test(err?.message || '') ? 400 : 500, result: JSON.stringify({ error: errorMsg, ...(/^RUN_CODE_NESTED:/.test(err?.message || '') ? { code: 'RUN_CODE_NESTED', safe_to_retry: true } : {}) }), json: true, didNotReachPage };
-  }
+  } finally { if (tracksTabMutation) browserManager.endTabMutation(preTabId!); }
 }
 
 /**

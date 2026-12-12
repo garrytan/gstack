@@ -103,6 +103,7 @@ export interface ScopedCdpProxyHandle {
   getArtifactLimitError(): string | null;
   terminateRenderer(): Promise<void>;
   drainDownloads(timeoutMs?: number): Promise<void>;
+  finalizeDownloads(timeoutMs?: number): Promise<void>;
 }
 
 interface ProxyLimits {
@@ -193,6 +194,7 @@ async function installPreDispatchGuards(
   };
   guardCdp.on('Fetch.requestPaused', onRequestPaused);
 
+  const knownExistingPages = new Set<Page>(page.context().pages());
   const onPopup = (popup: Page) => { popup.close().catch(() => {}); };
   page.on('popup', onPopup);
   const routeHandler = async (route: Route) => {
@@ -205,6 +207,14 @@ async function installPreDispatchGuards(
       const reason = (await checkUrl(reqUrl)) ?? `Popups are not supported in single-tab run-code (blocked ${reqUrl}).`;
       recordBlock(reqUrl, reason);
       return route.abort('blockedbyclient');
+    }
+    if (reqPage !== page && !knownExistingPages.has(reqPage)) {
+      const opener = await reqPage.opener().catch(() => null);
+      if (opener === page) {
+        const reason = (await checkUrl(reqUrl)) ?? `Popups are not supported in single-tab run-code (blocked ${reqUrl}).`;
+        recordBlock(reqUrl, reason);
+        return route.abort('blockedbyclient');
+      }
     }
     if (reqPage === page) {
       const reason = await checkUrl(reqUrl);
@@ -380,21 +390,24 @@ async function initProxySession(
       if (pendingDownloads.size === 0) return;
       await Promise.race([Promise.allSettled([...pendingDownloads]), new Promise<void>((r) => setTimeout(r, timeoutMs))]);
     },
+    async finalizeDownloads(timeoutMs = 1_000) {
+      opts.page.off('download', onDownload);
+      if (!fenced) await handle.drainDownloads(timeoutMs);
+      fenced = true;
+      if (activeDownloads.size > 0) {
+        const unsettled = activeDownloads.size;
+        cancelActiveDownloads();
+        await handle.drainDownloads(500);
+        if (!artifactLimitError) {
+          artifactLimitError = `${unsettled} download(s) did not finish before run teardown and were cancelled.`;
+        }
+      }
+    },
   };
 
   const cleanup = async () => {
-    opts.page.off('download', onDownload);
     upstreamCdp.off('event', onUpstreamEvent);
-    if (!fenced) await handle.drainDownloads(1_000);
-    fenced = true;
-    if (activeDownloads.size > 0) {
-      const unsettled = activeDownloads.size;
-      cancelActiveDownloads();
-      await handle.drainDownloads(500);
-      if (!artifactLimitError) {
-        artifactLimitError = `${unsettled} download(s) did not finish before run teardown and were cancelled.`;
-      }
-    }
+    await handle.finalizeDownloads(1_000);
     await cleanupGuards();
   };
 
@@ -609,12 +622,16 @@ async function streamDownloadBounded(
   destPath: string,
   budget: RunCodeArtifactBudget,
   isFenced: () => boolean,
-): Promise<{ ok: true; bytes: number } | { ok: false; limitExceeded?: { actual: number; limit: number } }> {
+): Promise<{ ok: true; bytes: number } | { ok: false; limitExceeded?: { actual: number; limit: number }; streamError?: string }> {
   const readStream = await download.createReadStream();
-  if (!readStream) return { ok: false };
+  if (!readStream) {
+    budget.releaseFile(0);
+    return { ok: false, streamError: 'Download stream was unavailable or failed before data arrived.' };
+  }
   const writeStream = fs.createWriteStream(destPath, { mode: 0o600 });
   let written = 0;
   let limitExceeded: { actual: number; limit: number } | undefined;
+  let streamError: string | undefined;
   let aborted = false;
 
   await new Promise<void>((resolve) => {
@@ -645,16 +662,16 @@ async function streamDownloadBounded(
       }
     });
     readStream.once('end', () => { if (!aborted) writeStream.end(); });
-    readStream.once('error', () => { aborted = true; writeStream.destroy(); finish(); });
+    readStream.once('error', (err: any) => { if (!aborted) streamError = err?.message || 'Download read stream error'; aborted = true; writeStream.destroy(); finish(); });
     writeStream.once('finish', finish);
     writeStream.once('close', finish);
-    writeStream.once('error', () => { aborted = true; readStream.destroy(); finish(); });
+    writeStream.once('error', (err: any) => { if (!aborted) streamError = err?.message || 'Download write stream error'; aborted = true; readStream.destroy(); finish(); });
   });
 
   if (aborted || isFenced()) {
     budget.releaseFile(written);
     fs.rmSync(destPath, { force: true });
-    return { ok: false, limitExceeded };
+    return { ok: false, limitExceeded, streamError };
   }
   return { ok: true, bytes: written };
 }
@@ -682,6 +699,8 @@ async function handleBridgedDownload(ctx: {
           res.limitExceeded.actual,
           res.limitExceeded.limit,
         );
+      } else if (res.streamError && !isFenced()) {
+        ctx.onLimit(`Download failed while streaming: ${res.streamError}`, 0, 0);
       }
       return;
     }

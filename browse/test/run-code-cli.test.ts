@@ -15,6 +15,7 @@ import * as path from 'node:path';
 import {
   computeRunCodeHttpTimeoutMs,
   computeRunCodeServerTimeoutSec,
+  containsNestedRunCode,
   parseRunCodeArgs,
   redactRunCodeArgsForLog,
   runCodeDocAnchor,
@@ -358,5 +359,25 @@ describe('run-code static architectural & opt-in routing invariants', () => {
     const skillTmpl = fs.readFileSync(path.join(REPO_ROOT, 'browse/SKILL.md.tmpl'), 'utf8');
     expect(skillTmpl).toContain('discrete `$B` verbs remain the default fallback recipe');
     expect(skillTmpl).toContain('Opt-in multi-step headless script: `$B run-code');
+  });
+
+  test('strict --tab-id validation, --session= normalization, and recursive nested run-code preflight', () => {
+    for (const bad of ['typo', '3x', '0', '-2']) {
+      const r = preflightRunCodeCli(['--tab-id', bad, 'return 1'], { platform: 'linux', isTTY: true });
+      expect(r.ok).toBe(false);
+      if (!r.ok) {
+        expect(r.exitCode).toBe(2);
+        expect(r.code).toBe('RUN_CODE_USAGE');
+      }
+    }
+    const eqSession = preflightRunCodeCli(['--session=qa', '--tab-id=7', 'return 1'], { platform: 'linux', isTTY: true });
+    expect(eqSession.ok).toBe(true);
+    if (eqSession.ok) {
+      expect(eqSession.rewrittenArgs.slice(0, 4)).toEqual(['--session', 'qa', '--tab-id', '7']);
+    }
+    const id = (c: string) => c;
+    expect(containsNestedRunCode('chain', ['fill @e1 foo | tab-each run-code "return 1"'], id)).toBe(true);
+    expect(containsNestedRunCode('chain', ['[["fill","@e1","foo"],["tab-each","run-code","return 1"]]'], id)).toBe(true);
+    expect(containsNestedRunCode('chain', ['fill @e1 foo | text'], id)).toBe(false);
   });
 });
