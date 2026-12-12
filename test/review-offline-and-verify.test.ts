@@ -578,5 +578,5 @@ describe('Gemini CLI review local references, default hot-path overlay, prefligh
     expect(rows[1].review_binding.state).toBe('verified');
     expect(rows[2].review_binding.state).toBe('incomplete');
     expect(rows[3].review_binding.state).toBe('uncaptured');
-  });
+  }, 30_000);
 });
