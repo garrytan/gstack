@@ -11,7 +11,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
-import { LAND_KEY_VERSION, MERGE_KEY_VERSION, RELEASE_GATE_KEY_VERSION, validatePolicy } from '../lib/ship-policy';
+import { DEFAULT_POLICY, LAND_KEY_VERSION, MERGE_KEY_VERSION, RELEASE_GATE_KEY_VERSION, validatePolicy } from '../lib/ship-policy';
+import { stampedFiles } from '../lib/ship-queue-land-direct';
 import { LAND_MERGE_COMMIT_PATHS_KEY_VERSION } from '../lib/ship-policy-keys';
 import { BASE_POLICY, cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 import { shippedBody } from './helpers/ship-queue-train-fixture';
@@ -1707,4 +1708,193 @@ describe('land --pin and verify --pin accept owner gate dispositions (GST-2491)'
     expect([r.failure?.code, r.failure?.message]).toEqual(['QUEUE_GATE_DISPOSITION', expect.stringContaining('this clone is shallow')]);
     expect(r.failure?.message).toContain('deepen the clone (git fetch --unshallow)');
   }, 180_000);
+});
+
+describe('land --pin: repositories with no version source (#5296)', () => {
+  const MINIMAL_POLICY = { merge: 'direct', changelog_fragments: { dir: 'changelog.d' }, min_gstack_version: MERGE_KEY_VERSION };
+
+  /** A merge: direct fixture matching docs/ship-policy.md's "smallest policy that works": no VERSION and no .gstack/version-path. */
+  function setupUnversioned(opts: { keepPackageJson?: boolean; keepChangelog?: boolean; extraFiles?: Record<string, string>; policy?: Record<string, unknown> } = {}): Fx {
+    const fx = setup(opts.policy ?? MINIMAL_POLICY);
+    fx.write(d => { d.defaultChecks = ['ci']; });
+    const { repo } = fx;
+    repo.git('fetch', '-q', 'origin');
+    repo.git('checkout', '-q', '--detach', 'origin/main');
+    const drop = ['VERSION', 'gen.js', 'generated/digest.md', 'package-lock.json', ...(opts.keepPackageJson ? [] : ['package.json']), ...(opts.keepChangelog ? [] : ['CHANGELOG.md'])];
+    for (const rel of drop) fs.rmSync(path.join(repo.work, rel), { force: true });
+    for (const [rel, body] of Object.entries(opts.extraFiles ?? {})) {
+      fs.mkdirSync(path.join(repo.work, path.dirname(rel)), { recursive: true });
+      fs.writeFileSync(path.join(repo.work, rel), body);
+    }
+    repo.git('add', '-A');
+    repo.git('commit', '-q', '-m', 'remove version files for unversioned fixture');
+    repo.git('push', '-q', 'origin', 'HEAD:refs/heads/main');
+    return fx;
+  }
+
+  // Value: protects=an unversioned merge: direct repo matching docs/ship-policy.md's smallest policy passes ready and lands end-to-end;
+  //   fails_when=stampedFiles calls versionAtRef unconditionally and fails closed with VERSION does not exist; seam=bin/gstack-ship-queue ready + land
+  test('happy path: minimal unversioned merge: direct repo runs ready and land --pin end-to-end, and package.json dependency edits still land', () => {
+    const fx = setupUnversioned();
+    const base = remote(fx, 'main');
+    const pin = openPr(fx, '501', { ready: false });
+    fx.write(d => { d.prs['501'].body = shippedBody('501', pin, { version: 'none' }); });
+    fx.repo.git('checkout', '-q', 'pr-501');
+    const pregate = path.join(fx.repo.root, 'pregate-501.json');
+    fs.writeFileSync(pregate, JSON.stringify({ schema_version: 1, tree: runBin(fx.repo, 'gstack-wtree', []).out.trim(), head: pin, verdict: 'pass', checks: FULL_CHECKS }));
+    const ready = runBin(fx.repo, 'gstack-ship-queue', ['ready', '--pr', '501', '--pregate', pregate, '--base', 'main'], fx.env);
+    expect(ready.status, ready.out + ready.err).toBe(EXIT.ok);
+    expect(ready.out).toContain('STAMP_VERSION=unstamped');
+    fx.repo.git('checkout', '-q', '--detach', 'origin/main');
+
+    const r = land(fx, '501', pin);
+    expect(r.err).toBe('');
+    expect(r.status).toBe(EXIT.ok);
+    const main = remote(fx, 'main');
+    expect(fx.repo.git('rev-parse', main + '^1')).toBe(base);
+    expect(r.out).toContain('MERGED: #501 as ' + main);
+    expect(r.out).toMatch(/^LANDED: /m);
+    expect(show(fx, main + ':pr-501.txt')).toBe('501');
+    expect(show(fx, main + ':changelog.d/pr-501.md')).toBe('- #501 change');
+    expect(fx.repo.git('ls-tree', '-z', main, '--', 'VERSION', '.gstack/version-path')).toBe('');
+    expect(landNotes(fx)).toHaveLength(1);
+
+    const fxPkg = setupUnversioned({ keepPackageJson: true });
+    const pinPkg = openPr(fxPkg, '502', {
+      edit: w => {
+        const pkg = JSON.parse(fs.readFileSync(path.join(w, 'package.json'), 'utf8'));
+        pkg.dependencies['left-pad'] = '1.3.0';
+        fs.writeFileSync(path.join(w, 'package.json'), JSON.stringify(pkg, null, 2) + '\n');
+      },
+    });
+    const rPkg = land(fxPkg, '502', pinPkg);
+    expect(rPkg.err).toBe('');
+    expect(rPkg.status).toBe(EXIT.ok);
+  }, 120_000);
+
+  // Value: protects=an unversioned merge: direct repo still enforces package.json#version and policy.changelog guards;
+  //   fails_when=skipping VERSION skips package.json or CHANGELOG checks; seam=lib/ship-queue-land-direct.ts stampedFiles via land
+  test('invariant 1: unversioned repos still refuse package.json#version bumps/additions and CHANGELOG additions/edits with QUEUE_LAND_STAMPED', () => {
+    const fxPkg = setupUnversioned({ keepPackageJson: true });
+    const bumpPkg = openPr(fxPkg, '503', {
+      edit: w => {
+        const pkg = JSON.parse(fs.readFileSync(path.join(w, 'package.json'), 'utf8'));
+        pkg.version = '2.0.0';
+        fs.writeFileSync(path.join(w, 'package.json'), JSON.stringify(pkg, null, 2) + '\n');
+      },
+    });
+    const r1 = land(fxPkg, '503', bumpPkg);
+    expect(r1.status).not.toBe(EXIT.ok);
+    expect(r1.err).toContain('(QUEUE_LAND_STAMPED)');
+    expect(r1.err).toContain('package.json version');
+    expect(fxPkg.read().mergeArgs).toBeUndefined();
+
+    const fxBare = setupUnversioned();
+    const addPkgAndCl = openPr(fxBare, '504', {
+      edit: w => {
+        fs.writeFileSync(path.join(w, 'package.json'), JSON.stringify({ name: 'app', version: '0.1.0' }, null, 2) + '\n');
+        fs.writeFileSync(path.join(w, 'CHANGELOG.md'), '# Changelog\n\n## [0.1.0]\n');
+      },
+    });
+    const r2 = land(fxBare, '504', addPkgAndCl);
+    expect(r2.status).not.toBe(EXIT.ok);
+    expect(r2.err).toContain('(QUEUE_LAND_STAMPED)');
+    expect(r2.err).toContain('package.json version');
+    expect(r2.err).toContain('CHANGELOG.md');
+    expect(fxBare.read().mergeArgs).toBeUndefined();
+
+    const fxCl = setupUnversioned({ keepChangelog: true });
+    const editCl = openPr(fxCl, '505', { edit: w => fs.appendFileSync(path.join(w, 'CHANGELOG.md'), '\n- direct edit\n') });
+    const r3 = land(fxCl, '505', editCl);
+    expect(r3.status).not.toBe(EXIT.ok);
+    expect(r3.err).toContain('(QUEUE_LAND_STAMPED)');
+    expect(r3.err).toContain('CHANGELOG.md');
+    expect(fxCl.read().mergeArgs).toBeUndefined();
+  }, 120_000);
+
+  // Value: protects=a non-release PR cannot silently add or remove VERSION or .gstack/version-path on either side;
+  //   fails_when=one-sided absence is treated as unversioned; seam=lib/ship-queue-land-direct.ts stampedFiles via land
+  test('invariant 2: non-release PRs that add or remove VERSION or .gstack/version-path are still refused', () => {
+    const fxBare = setupUnversioned({ keepPackageJson: true });
+    const addVer = openPr(fxBare, '506', { edit: w => fs.writeFileSync(path.join(w, 'VERSION'), '0.1.0\n') });
+    const rAddVer = land(fxBare, '506', addVer);
+    expect(rAddVer.status).not.toBe(EXIT.ok);
+    expect(rAddVer.err).toContain('(QUEUE_LAND_STAMPED)');
+    expect(rAddVer.err).toContain('VERSION');
+    expect(rAddVer.err).toContain('git rm VERSION');
+    expect(fxBare.read().mergeArgs).toBeUndefined();
+
+    const addBadVer = openPr(fxBare, '507', { edit: w => fs.writeFileSync(path.join(w, 'VERSION'), 'not-a-version\n') });
+    const rBadVer = land(fxBare, '507', addBadVer);
+    expect(rBadVer.status).not.toBe(EXIT.ok);
+    expect(rBadVer.err).toContain('(QUEUE_NOT_READY)');
+    expect(rBadVer.err).toContain('holds no parsable version');
+    expect(fxBare.read().mergeArgs).toBeUndefined();
+
+    const addPin = openPr(fxBare, '508', {
+      edit: w => {
+        fs.mkdirSync(path.join(w, '.gstack'), { recursive: true });
+        fs.writeFileSync(path.join(w, '.gstack', 'version-path'), 'package.json\n');
+      },
+    });
+    const rAddPin = land(fxBare, '508', addPin);
+    expect(rAddPin.status).not.toBe(EXIT.ok);
+    expect(rAddPin.err).toContain('(QUEUE_LAND_STAMPED)');
+    expect(rAddPin.err).toContain('.gstack/version-path');
+    expect(fxBare.read().mergeArgs).toBeUndefined();
+
+    const fxVer = setup();
+    const rmVer = openPr(fxVer, '509', { edit: w => fs.rmSync(path.join(w, 'VERSION')) });
+    const rRmVer = land(fxVer, '509', rmVer);
+    expect(rRmVer.status).not.toBe(EXIT.ok);
+    expect(rRmVer.err).toContain('(QUEUE_LAND_STAMPED)');
+    expect(rRmVer.err).toContain('VERSION');
+    expect(rRmVer.err).toContain('git checkout $(git merge-base origin/main HEAD) -- VERSION');
+    expect(fxVer.read().mergeArgs).toBeUndefined();
+
+    const fxPinned = setupUnversioned({ keepPackageJson: true, extraFiles: { '.gstack/version-path': 'package.json\n' } });
+    const rmPin = openPr(fxPinned, '510', { edit: w => fs.rmSync(path.join(w, '.gstack', 'version-path')) });
+    const rRmPin = land(fxPinned, '510', rmPin);
+    expect(rRmPin.status).not.toBe(EXIT.ok);
+    expect(rRmPin.err).toContain('(QUEUE_LAND_STAMPED)');
+    expect(rRmPin.err).toContain('.gstack/version-path');
+    expect(fxPinned.read().mergeArgs).toBeUndefined();
+  }, 150_000);
+
+  // Value: protects=configured .gstack/version-path with a missing, unreadable, escaping, or blank target still fails closed;
+  //   fails_when=missing pinned version target is misclassified as an unversioned repo; seam=lib/ship-queue-land-direct.ts stampedFiles
+  test('invariant 3: configured .gstack/version-path pointing to missing, unreadable, escaping, or blank targets fails closed with QUEUE_NOT_READY', () => {
+    const cases: Array<[string, Record<string, string>, string]> = [
+      ['missing target', { '.gstack/version-path': 'missing/VERSION\n' }, 'missing/VERSION does not exist'],
+      ['unreadable directory target', { '.gstack/version-path': 'ver\n', 'ver/keep': '' }, 'holds no parsable version'],
+      ['blank version-path with no VERSION', { '.gstack/version-path': '   \n' }, 'VERSION does not exist'],
+      ['escaping version-path', { '.gstack/version-path': '../outside\n' }, 'escapes the repository'],
+    ];
+    for (const [idx, [, extraFiles, wantErr]] of cases.entries()) {
+      const fx = setupUnversioned({ extraFiles });
+      const pr = String(520 + idx);
+      const pin = openPr(fx, pr);
+      const r = land(fx, pr, pin);
+      expect(r.status).not.toBe(EXIT.ok);
+      expect(r.err).toContain('(QUEUE_NOT_READY)');
+      expect(r.err).toContain(wantErr);
+      expect(fx.read().mergeArgs).toBeUndefined();
+    }
+
+    const fxBare = setupUnversioned();
+    const addBrokenPin = openPr(fxBare, '525', {
+      edit: w => {
+        fs.mkdirSync(path.join(w, '.gstack'), { recursive: true });
+        fs.writeFileSync(path.join(w, '.gstack', 'version-path'), 'missing/VERSION\n');
+      },
+    });
+    const rBroken = land(fxBare, '525', addBrokenPin);
+    expect(rBroken.status).not.toBe(EXIT.ok);
+    expect(rBroken.err).toContain('(QUEUE_NOT_READY)');
+    expect(rBroken.err).toContain('missing/VERSION does not exist');
+    expect(fxBare.read().mergeArgs).toBeUndefined();
+
+    const invalidRef = stampedFiles(fxBare.repo.work, DEFAULT_POLICY, '0'.repeat(40), 'HEAD');
+    expect(invalidRef).toEqual({ error: expect.stringContaining('unknown ref') });
+  }, 150_000);
 });
