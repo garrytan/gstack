@@ -280,7 +280,14 @@ _RESOLVED_ROOT_REAL="$(_real "$RESOLVED_ROOT")"
 _STATE_DIR_REAL="$(_real "$STATE_DIR")"
 
 _has_generated_banner() {
-  [ -f "$1" ] && grep -qF '<!-- AUTO-GENERATED from' "$1" 2>/dev/null
+  local _head
+  [ -f "$1" ] && [ ! -L "$1" ] || return 1
+  _head="$(head -c 8192 "$1" 2>/dev/null)" || return 1
+  case "$_head" in
+    *'<!-- AUTO-GENERATED from '*'<!-- Regenerate: bun run gen:skill-docs -->'*) return 0 ;;
+    *'<!-- AUTO-GENERATED from '*'SKILL.md.tmpl'*) return 0 ;;
+  esac
+  return 1
 }
 
 _is_safe_root() {
@@ -441,7 +448,10 @@ _claude_dir_is_gstack_only() {
         continue
       fi
       if [ "$_mode" = "copy" ]; then
-        if [ "$_rel" = "SKILL.md" ] || _has_generated_banner "$_e" || { [ -n "$_CLAUDE_SKILL_SRC" ] && [ -f "$_CLAUDE_SKILL_SRC/$_rel" ]; }; then
+        if [ -n "$_CLAUDE_SKILL_SRC" ] && [ -f "$_CLAUDE_SKILL_SRC/$_rel" ] && cmp -s "$_e" "$_CLAUDE_SKILL_SRC/$_rel"; then
+          continue
+        fi
+        if _has_generated_banner "$_e"; then
           continue
         fi
       fi
@@ -587,14 +597,14 @@ _host_runtime_root_is_gstack_only() {
     fi
     if [ -f "$_e" ]; then
       case "$_rel" in
-        SKILL.md|.source-path|.gstack-owned|ETHOS.md|VERSION|agents/openai.yaml)
+        .source-path|.gstack-owned|agents/openai.yaml)
           continue
           ;;
       esac
-      if _has_generated_banner "$_e"; then
+      if [ -n "$_src_root" ] && [ -f "$_src_root/$_rel" ] && cmp -s "$_e" "$_src_root/$_rel"; then
         continue
       fi
-      if [ -n "$_src_root" ] && [ -f "$_src_root/$_rel" ]; then
+      if _has_generated_banner "$_e"; then
         continue
       fi
       return 1
@@ -669,6 +679,24 @@ _plan_prune_parent() {
   _PLAN_PRUNE_PARENTS+=("$_dir")
 }
 
+_claude_root_is_gstack() {
+  local _dir="$1" _scope="${2:-local}"
+  [ -d "$_dir" ] && [ ! -L "$_dir" ] || return 1
+  if _has_generated_banner "$_dir/SKILL.md" \
+    || [ -f "$_dir/bin/gstack-uninstall" ] \
+    || [ -f "$_dir/bin/gstack-config" ] \
+    || [ -f "$_dir/bin/gstack-relink" ] \
+    || [ -f "$_dir/.gstack-owned" ] \
+    || [ -f "$_dir/.source-path" ] \
+    || { [ -f "$_dir/VERSION" ] && [ -f "$_dir/setup" ]; }; then
+    return 0
+  fi
+  if [ "$_scope" = "global" ] && _is_safe_root "$_GSTACK_DIR_REAL" && [ "$(_real "$_dir")" = "$_GSTACK_DIR_REAL" ]; then
+    return 0
+  fi
+  return 1
+}
+
 _plan_claude_skills_dir() {
   local _skills_dir="$1" _scope="$2" _has_root=0 _local_root="" _entry _name _act
   [ -d "$_skills_dir" ] || return 0
@@ -702,16 +730,22 @@ _plan_claude_skills_dir() {
     esac
   done
   if [ "$_has_root" -eq 1 ]; then
-    if [ "$_scope" = "global" ]; then
-      _plan_add claude_root "$_skills_dir/gstack" "~/.claude/skills/gstack" "$_skills_dir/gstack" "none" ""
-    elif [ -L "$_skills_dir/gstack" ]; then
+    if [ -L "$_skills_dir/gstack" ]; then
       if _symlink_points_to_gstack "$_skills_dir/gstack" 1; then
-        _plan_add unlink "$_skills_dir/gstack" "$_skills_dir/gstack" "$_skills_dir/gstack (project-local symlink)" "host_link" ""
+        if [ "$_scope" = "global" ]; then
+          _plan_add unlink "$_skills_dir/gstack" "~/.claude/skills/gstack" "$_skills_dir/gstack (symlink)" "host_link" ""
+        else
+          _plan_add unlink "$_skills_dir/gstack" "$_skills_dir/gstack" "$_skills_dir/gstack (project-local symlink)" "host_link" ""
+        fi
       else
         _plan_skip "$_skills_dir/gstack"
       fi
-    elif [ -e "$_skills_dir/gstack/SKILL.md" ] || [ -f "$_skills_dir/gstack/bin/gstack-uninstall" ] || [ -f "$_skills_dir/gstack/bin/gstack-config" ] || [ -f "$_skills_dir/gstack/setup" ] || [ -f "$_skills_dir/gstack/VERSION" ] || [ -f "$_skills_dir/gstack/.gstack-owned" ] || [ -f "$_skills_dir/gstack/.source-path" ]; then
-      _plan_add rmdir_tree "$_skills_dir/gstack" "$_skills_dir/gstack" "$_skills_dir/gstack (project-local)" "none" ""
+    elif _claude_root_is_gstack "$_skills_dir/gstack" "$_scope"; then
+      if [ "$_scope" = "global" ]; then
+        _plan_add claude_root "$_skills_dir/gstack" "~/.claude/skills/gstack" "$_skills_dir/gstack" "claude_global_root" ""
+      else
+        _plan_add rmdir_tree "$_skills_dir/gstack" "$_skills_dir/gstack" "$_skills_dir/gstack (project-local)" "claude_local_root" ""
+      fi
     else
       _plan_skip "$_skills_dir/gstack"
     fi
@@ -901,8 +935,15 @@ _reverify_plan_ownership() {
       host_dir)
         [ "$(_host_entry_action "$_path")" = "delete" ] || _refusals="$_refusals""gstack-uninstall: refusing to delete $_path: it is no longer a gstack-only directory"$'\n'
         ;;
+      claude_global_root)
+        _claude_root_is_gstack "$_path" "global" || _refusals="$_refusals""gstack-uninstall: refusing to delete $_path: it is no longer a gstack install directory"$'\n'
+        ;;
+      claude_local_root)
+        _claude_root_is_gstack "$_path" "local" || _refusals="$_refusals""gstack-uninstall: refusing to delete $_path: it is no longer a gstack install directory"$'\n'
+        ;;
       opencode_cmd)
-        { [ -f "$_path" ] && [ ! -L "$_path" ] && grep -qF '<!-- gstack-managed command' "$_path" 2>/dev/null; }           || _refusals="$_refusals""gstack-uninstall: refusing to delete $_path: it is no longer a gstack-managed command"$'\n'
+        { [ -f "$_path" ] && [ ! -L "$_path" ] && grep -qF '<!-- gstack-managed command' "$_path" 2>/dev/null; } \
+          || _refusals="$_refusals""gstack-uninstall: refusing to delete $_path: it is no longer a gstack-managed command"$'\n'
         ;;
     esac
   done
@@ -920,7 +961,7 @@ _reverify_plan_ownership() {
 # .gstack-worktrees/ are left to _check_project_keep, which honors
 # --force-worktrees. $1, when set, is printed before the fix line.
 _check_deletion_targets() {
-  local _i=0 _kind _target _treal _kept _dotgit _repo _lanes="" _risk _refusals=""
+  local _i=0 _kind _target _treal _kept _skip _skip_loc _dotgit _repo _lanes="" _risk _refusals=""
   local _parent _parent_real _enc_repo _enc_real _target_in_enc _rel _enc_status _enc_tracked
   local _last_parent="" _last_enc_repo="" _last_enc_real=""
   local -a _keeps=()
@@ -947,6 +988,11 @@ _check_deletion_targets() {
       for _kept in ${_keeps[@]+"${_keeps[@]}"}; do
         [ -e "$_kept" ] && _is_at_or_above "$_treal" "$(_real "$_kept")" || continue
         _refusals="$_refusals""gstack-uninstall: refusing to delete $_target: it holds $_kept, which this uninstall keeps"$'\n'
+      done
+      for _skip in ${_PLAN_SKIPPED[@]+"${_PLAN_SKIPPED[@]}"}; do
+        _skip_loc="$(_path_id "$_skip")"
+        [ -n "$_skip_loc" ] && _is_at_or_above "$_treal" "$_skip_loc" || continue
+        _refusals="$_refusals""gstack-uninstall: refusing to delete $_target: it contains $_skip, which is left in place"$'\n'
       done
       while IFS= read -r -d '' _dotgit; do
         _repo="${_dotgit%/.git}"
@@ -1212,9 +1258,7 @@ while [ "$_i" -lt "${#_PLAN_PATH[@]}" ]; do
       REMOVED+=("$_LABEL")
       ;;
     claude_root)
-      if [ -L "$CLAUDE_SKILLS/gstack" ]; then
-        rm -f "$CLAUDE_SKILLS/gstack"
-      elif [ -d "$CLAUDE_SKILLS/gstack" ]; then
+      if [ -d "$CLAUDE_SKILLS/gstack" ] && [ ! -L "$CLAUDE_SKILLS/gstack" ]; then
         rm -rf "$CLAUDE_SKILLS/gstack"
       else
         continue
