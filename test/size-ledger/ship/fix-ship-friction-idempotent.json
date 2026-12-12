@@ -1,4 +1,4 @@
 {
-  "bytes": -39,
-  "why": "Restore contracted ship/SKILL.md opening lines while keeping light fan-out, anti-polling, and idempotency directives"
+  "bytes": 1,
+  "why": "Restore contracted unverified/unavailable outside-review missing-coverage sentence in ship/SKILL.md.tmpl"
 }
