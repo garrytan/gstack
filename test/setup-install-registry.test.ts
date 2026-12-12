@@ -5,7 +5,7 @@
  */
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { cleanupFixtures, cleanupSeed, makeFixture, makeSource, put, registryRows, ROOT, runSetup, setVersion, tree } from './helpers/install-fixture';
 
@@ -188,10 +188,12 @@ describe.skipIf(process.platform === 'win32')('install ownership rules', () => {
     expect(status.stdout).toMatch(/codex\s+full\s+global\s+current\s+1\.91\.16\.0\s+~\/codex-personal\/skills/);
   }, 180_000);
 
-  test('--refresh-registered refreshes both default ~/.codex and a custom CODEX_HOME even when CODEX_HOME is exported', () => {
+  test('--refresh-registered refreshes both default ~/.codex and a custom CODEX_HOME without clobbering the default model profile', () => {
     const f = makeFixture();
     const src = makeSource(f, join(f.home, 'gstack'), '1.91.12.0');
     const codexCustom = join(f.home, 'codex-custom');
+    put(join(f.home, '.codex/config.toml'), 'model = "gpt-6.3-astra"\n');
+    put(join(codexCustom, 'config.toml'), 'model = "gpt-5.6-sol"\n');
 
     expect(runSetup(f, join(src, 'setup'), ['--host', 'codex']).status).toBe(0);
     expect(runSetup(f, join(src, 'setup'), ['--host', 'codex'], { env: { CODEX_HOME: codexCustom } }).status).toBe(0);
@@ -209,6 +211,40 @@ describe.skipIf(process.platform === 'win32')('install ownership rules', () => {
     ]);
     expect(rows[0][8]).toBe('committed');
     expect(rows[1][8]).not.toBe('committed');
+    // Refreshing codex-custom last must not rewrite shared .agents/skills to gpt-5.6-sol.
+    expect(readFileSync(join(f.home, '.codex/skills/gstack-review/SKILL.md'), 'utf8')).toContain('--skill "review" --model "gpt-6-astra"');
+    expect(readFileSync(join(codexCustom, 'skills/gstack-review/SKILL.md'), 'utf8')).toContain('--skill "review" --model "gpt-5.6-sol"');
+  }, 120_000);
+
+  test('--refresh-registered failure reports the registered CODEX_HOME destination and retry command', () => {
+    const f = makeFixture();
+    const src = makeSource(f, join(f.home, 'gstack'), '1.91.12.0');
+    const codexCustom = join(f.home, 'codex-work');
+    expect(runSetup(f, join(src, 'setup'), ['--host', 'codex'], { env: { CODEX_HOME: codexCustom } }).status).toBe(0);
+
+    // Mid-install failure (child writes its own summary row via _setup_exit_summary)
+    chmodSync(join(codexCustom, 'skills'), 0o555);
+    let midFail;
+    try {
+      midFail = runSetup(f, join(src, 'setup'), ['--refresh-registered']);
+    } finally {
+      chmodSync(join(codexCustom, 'skills'), 0o755);
+    }
+    expect(midFail.status).toBe(1);
+    expect(midFail.stdout).toMatch(/codex\s+full\s+global\s+failed.*~\/codex-work\/skills/);
+    expect(midFail.stdout).toContain(`Retry: cd ${realpathSync(src)} && CODEX_HOME="${codexCustom}" ./setup --host codex --global`);
+
+    // Pre-install failure (parent synthesizes the failed summary row)
+    chmodSync(join(src, 'browse/dist/browse'), 0o644);
+    let preFail;
+    try {
+      preFail = runSetup(f, join(src, 'setup'), ['--refresh-registered']);
+    } finally {
+      chmodSync(join(src, 'browse/dist/browse'), 0o755);
+    }
+    expect(preFail.status).toBe(1);
+    expect(preFail.stdout).toMatch(/codex\s+full\s+global\s+failed.*~\/codex-work\/skills/);
+    expect(preFail.stdout).toContain(`Retry: cd ${realpathSync(src)} && CODEX_HOME="${codexCustom}" ./setup --host codex --global`);
   }, 120_000);
 
   test('an uninstalled host is dropped from the registry and an upgrade does not resurrect it', () => {
