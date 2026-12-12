@@ -8,6 +8,18 @@ const HEX_SHA = /^[0-9a-f]{40,64}$/i;
 export const VERSIONED_MANIFEST_BASENAMES = new Set(['package.json', 'package-lock.json', 'npm-shrinkwrap.json']);
 
 /**
+ * When a review-log row's pass started: the logger's own `review_binding.started_at`
+ * first, and the writer-typed `timestamp` only when the logger stamped nothing.
+ */
+export function rowTime(row: Record<string, any>): number {
+  for (const value of [row.review_binding?.started_at, row.timestamp]) {
+    const ms = typeof value === 'string' ? Date.parse(value) : NaN;
+    if (Number.isFinite(ms)) return ms;
+  }
+  return NaN;
+}
+
+/**
  * True when `rel` is a versioned npm manifest or lockfile whose `before` -> `after` JSON
  * differs only in top-level `version` and/or `packages[""].version` (matching gstack-version-bump
  * and versionOnlyEdit). Refuses created/deleted files, invalid JSON, and dependency/script edits.

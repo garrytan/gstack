@@ -17,6 +17,7 @@
 import * as path from 'node:path';
 import { SPECIALISTS } from './review-depth';
 import { quarantinedIds, rank, readLedger, roleOf, type LedgerBlocker } from './review-ledger';
+import { rowTime } from './review-row-coverage';
 import { claimedCleanConflicts, countDedupedDispatches, ledgerDispatchedRoles } from './review-scope-integrity';
 import { holdsVoicesFindings, isWellFormedBareLedgerId, parsePassQualifiedLedgerId, positivePassNumber } from './review-ledger-id';
 import { isSecurityFinding, opaqueFindingId, REDACTED_REASON } from './security-findings';
@@ -258,19 +259,7 @@ export interface ReviewLoopSummary {
 }
 
 /** Review-log rows of one /ship invocation (skill review, via ship, at or after `since`) → the loop summary. */
-/**
- * When a review-log row's pass started: the logger's own `review_binding.started_at`
- * first, and the writer-typed `timestamp` only when the logger stamped nothing. The
- * writer fills `timestamp` by hand, so a date-only or guessed value could otherwise
- * sort a real pass before `--since` and leave the receipt without a loop to record.
- */
-export function rowTime(row: Record<string, any>): number {
-  for (const value of [row.review_binding?.started_at, row.timestamp]) {
-    const ms = typeof value === 'string' ? Date.parse(value) : NaN;
-    if (Number.isFinite(ms)) return ms;
-  }
-  return NaN;
-}
+export { rowTime };
 
 /** A repeated logger command writes the same row twice (#3911: one fix-check counted as two): rows that record their head dedupe by kind, pass, head and finding ids. Legacy bare ledger_ids include finding identity (or row time and action when no identity exists) so distinct findings never collapse. */
 export const reviewRowKey = (r: Record<string, any>) => JSON.stringify([r.skill, r.pass ?? null, r.commit_full ?? r.commit ?? '', (Array.isArray(r.findings) ? r.findings : []).map((f: any) => {
