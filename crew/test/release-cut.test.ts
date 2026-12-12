@@ -316,11 +316,12 @@ describe('release-cut: planning', () => {
 
     if (process.platform !== 'win32') {
       const realGit = execFileSync('which', ['git'], { encoding: 'utf8', timeout: 10_000 }).trim();
+      const origPath = (process.env.PATH ?? '').replace(/'/g, "'\\''");
       const shim = path.join(f.base, 'shim-notes-err');
       fs.mkdirSync(shim);
       fs.writeFileSync(path.join(shim, 'gh'), '#!/usr/bin/env bash\ncase "$*" in\n' + ciShimCases(GREEN) + '  *) exit 1 ;;\nesac\n', { mode: 0o755 });
       const runCli = (gitBody: string, ...args: string[]) => {
-        fs.writeFileSync(path.join(shim, 'git'), '#!/usr/bin/env bash\n' + gitBody + '\nexec "' + realGit + '" "$@"\n', { mode: 0o755 });
+        fs.writeFileSync(path.join(shim, 'git'), '#!/usr/bin/env bash\n' + gitBody + "\nPATH='" + origPath + "' exec \"" + realGit + '" "$@"\n', { mode: 0o755 });
         return spawnSync(process.execPath, [...bunIsolationArgs(), 'run', path.join(path.resolve(import.meta.dir, '..', '..'), 'crew', 'scripts', 'release-cut.ts'), '--repo', f.repo, ...args],
           { cwd: f.work, encoding: 'utf8', timeout: 60_000, env: cliEnv(shim) });
       };
@@ -350,7 +351,7 @@ describe('release-cut: planning', () => {
     const unrelatedRead = readTrainNotes(f.git);
     expect([unrelatedRead.ok, unrelatedRead.error, unrelatedRead.freeze]).toEqual([true, null, null]);
     expect(planRelease({ repo: f.repo, git: f.git, gh: f.gh }).ok).toBe(true);
-  });
+  }, 30_000);
 
   test('GST-1133: a backstop freeze left from before release_gate stands until a GREEN release gate on a commit that contains its main; a train freeze ignores the gate', () => {
     const f = fixture();

@@ -287,12 +287,13 @@ describe('release gate: run', () => {
 
     if (process.platform !== 'win32') {
       const realGit = execFileSync('which', ['git'], { encoding: 'utf8', timeout: 10_000 }).trim();
+      const origPath = (process.env.PATH ?? '').replace(/'/g, "'\\''");
       const shim = path.join(f.root, 'shim-gate-notes-err');
       fs.mkdirSync(shim);
       const policyFile = path.join(f.root, 'policy.json');
       fs.writeFileSync(policyFile, JSON.stringify({ min_gstack_version: RELEASE_GATE_KEY_VERSION, release_gate: GATE }));
       const runBin = (gitBody: string, cmd: string[]) => {
-        fs.writeFileSync(path.join(shim, 'git'), '#!/usr/bin/env bash\n' + gitBody + '\nexec "' + realGit + '" "$@"\n', { mode: 0o755 });
+        fs.writeFileSync(path.join(shim, 'git'), '#!/usr/bin/env bash\n' + gitBody + "\nPATH='" + origPath + "' exec \"" + realGit + '" "$@"\n', { mode: 0o755 });
         return spawnSync('bun', [...bunIsolationArgs(), path.join(ROOT, 'crew/bin/gstack-release-gate'), ...cmd, '--repo', 'o/r', '--policy', policyFile],
           { cwd: f.work, encoding: 'utf8', timeout: 60_000, env: { ...process.env, PATH: shim + path.delimiter + process.env.PATH } });
       };
@@ -326,7 +327,7 @@ describe('release gate: run', () => {
     const unrelatedStatus = gateStatus(envFor(g, fakeAfter.gh), { gate: GATE, label: 'test' });
     expect(unrelatedStatus.action).toBe('skipped');
     expect(releaseRecords(gitIn(g.work), gKey)).toEqual({ ok: true, records: [] });
-  });
+  }, 30_000);
 
   // Value: protects=an open gate is finished even after release-cut moved stable onto its commit, and an open gate older than OPEN_GATE_CADENCES
   // cadences stops holding up main's head; fails_when=an open record on stable's commit skips forever, or an unresolvable run blocks every later gate;
