@@ -56,4 +56,32 @@ describe('receipt write keeps the PR\'s earlier runs in a freshly composed body 
     expect(out.err).toContain("RECEIPT_RUNS: PR #4700's earlier runs were not read");
     expect(receiptRuns(fs.readFileSync(body, 'utf8'))).toEqual([]);
   }, 120_000);
+
+  test('retrying write on a fresh body at the same head and run keeps prior heads without duplicating the current head', () => {
+    const repo = makeFixtureRepo(); repos.push(repo);
+    repo.git('checkout', '-q', 'feature');
+    const write = (args: string[], env: Record<string, string> = {}) => runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '4701', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...args], env);
+    const b1 = path.join(repo.root, 'b1.md');
+    expect(write(['--run', 'run-1', '--body', b1]).status).toBe(EXIT.ok);
+    const first = repo.git('rev-parse', 'HEAD');
+    commit(repo, { 'src/second.js': 'module.exports = 2;\n' }, 'feat: second head');
+    const second = repo.git('rev-parse', 'HEAD');
+    const stub = path.join(repo.root, 'stub');
+    fs.mkdirSync(stub);
+    const json = path.join(repo.root, 'live.json');
+    fs.writeFileSync(path.join(stub, 'gh'), `#!/bin/sh\ncat '${json}'\n`, { mode: 0o755 });
+    const ghEnv = { PATH: `${stub}${path.delimiter}${process.env.PATH}` };
+    fs.writeFileSync(json, JSON.stringify({ body: fs.readFileSync(b1, 'utf8') }));
+    const b2 = path.join(repo.root, 'b2.md');
+    fs.writeFileSync(b2, 'Second head prose.\n');
+    expect(write(['--run', 'run-2', '--calls', '10', '--body', b2], ghEnv).status).toBe(EXIT.ok);
+    fs.writeFileSync(json, JSON.stringify({ body: fs.readFileSync(b2, 'utf8') }));
+    const b2Retry = path.join(repo.root, 'b2-retry.md');
+    fs.writeFileSync(b2Retry, 'Second head prose tweaked.\n');
+    const retry = write(['--run', 'run-2', '--calls', '12', '--body', b2Retry], ghEnv);
+    expect(retry.status, retry.err).toBe(EXIT.ok);
+    const finalText = fs.readFileSync(b2Retry, 'utf8');
+    expect(extractReceipt(finalText).receipt).toMatchObject({ head: second, run: 'run-2', calls: 12 });
+    expect(receiptRuns(finalText).map(r => r.head)).toEqual([first]);
+  }, 120_000);
 });

@@ -22,9 +22,11 @@ const FILES = 700;
 const name = (i: number, tag = 'x') => `test/big/${tag.padEnd(186, 'x')}${String(i).padStart(4, '0')}.test.js`;
 const RUNNER = [
   "if (process.argv.slice(2).some(f => f.includes('yodd'))) { console.log('done'); process.exit(0); }",
-  "const files = process.argv.slice(2).filter(f => !f.includes('zskip'));",
+  "const argv = process.argv.slice(2);",
+  "const skipped = argv.filter(f => f.includes('ywskip')).length;",
+  "const files = argv.filter(f => !f.includes('zskip') && !f.includes('ywskip'));",
   "const failed = files.filter(f => f.includes('fail')).length;",
-  "console.log(`ℹ tests ${files.length}\\nℹ pass ${files.length - failed}\\nℹ fail ${failed}`);",
+  "console.log(`ℹ tests ${files.length + skipped}\\nℹ pass ${files.length - failed}\\nℹ fail ${failed}\\nℹ skipped ${skipped}`);",
   'process.exit(failed ? 1 : 0);',
 ].join('\n');
 
@@ -69,6 +71,48 @@ describe.skipIf(process.platform === 'win32')('a local lane whose file list is o
     const odd = await lanesOver(Array.from({ length: FILES }, (_, i) => name(i, i < FILES / 2 ? 'yodd' : 'zskip')));
     expect(odd).toMatchObject({ status: 'fail', code: 'PREGATE_LANE_FAILED' });
     expect(odd.detail).toStartWith('ZERO-RUN: the runner reported 0 tests');
+  }, 120_000);
+
+  // Value: protects=a chunk or serial file reporting 0 executed + N skipped inside an otherwise-executing lane passes
+  //   with clear skip disclosure, whereas an all-skipped lane (total executed=0) fails ZERO-RUN;
+  //   fails_when=partial skip fails the whole lane, hides skips, or all-skipped passes; seam=runPregate --only lanes
+  test('partial-skip chunk and serial file disclose skips without failing the lane; all-skipped fails ZERO-RUN', async () => {
+    const baseFiles = Array.from({ length: FILES }, (_, i) => name(i));
+    const chunks = argChunks(baseFiles, argBudget('node scripts/count.js {files}', process.env, process.platform));
+    expect(chunks.length).toBeGreaterThanOrEqual(2);
+    const firstChunk = chunks[0]!.length;
+    const skippedCount = FILES - firstChunk;
+    const partialFiles = Array.from({ length: FILES }, (_, i) => name(i, i < firstChunk ? 'x' : 'ywskip'));
+    const partial = await lanesOver(partialFiles);
+    expect(partial.status).toBe('pass');
+    expect(partial.detail).toContain(`${firstChunk} tests ran in ${FILES} file(s), exit 0; ${skippedCount} skipped`);
+    expect((partial.lines ?? []).some(l => l.includes(`skipped-only run (${skippedCount} skipped, 0 executed):`))).toBe(true);
+
+    const allSkipped = await lanesOver(Array.from({ length: FILES }, (_, i) => name(i, 'ywskip')));
+    expect(allSkipped).toMatchObject({ status: 'fail', code: 'PREGATE_LANE_FAILED' });
+    expect(allSkipped.detail).toStartWith('ZERO-RUN: the runner reported 0 tests');
+    expect(allSkipped.detail).toContain(`${FILES} skipped, 0 executed`);
+
+    // Serial file reporting 0 executed + N skipped alongside an executing unit file in the same group.
+    const repo = makeFixtureRepo({
+      pregate: {
+        ...BASE_PREGATE,
+        runner: 'node --test {files}',
+        serial_patterns: ['test/serial-*.test.js'],
+        dependencies: { ...BASE_PREGATE.dependencies, 'lib/util.js': ['test/util.test.js', 'test/serial-skip.test.js'] },
+      },
+      baseFiles: {
+        'test/serial-skip.test.js': "const test = require('node:test');\ntest.skip('platform only', () => {});\ntest.skip('second skip', () => {});\n",
+      },
+    });
+    repos.push(repo);
+    commit(repo, { 'lib/util.js': 'exports.add = (a, b) => b + a;\n' }, 'touch util');
+    const loaded = buildContext({ repoRoot: repo.work, base: 'main', policyFrom: 'base', allowRepoCommands: true, env: { ...process.env, ...repo.env }, progress: () => {}, cores: 64, testBackend: 'local' });
+    if (!('ctx' in loaded)) throw new Error('fixture context refused');
+    const serialLane = (await runPregate(loaded.ctx, { stage: 'tests', only: ['lanes'] })).checks.find(c => c.id === 'lanes')!;
+    expect(serialLane.status).toBe('pass');
+    expect(serialLane.detail).toContain('1 tests ran in 2 file(s) (1 serial), exit 0; 2 skipped');
+    expect((serialLane.lines ?? []).some(l => l.includes('skipped-only run (2 skipped, 0 executed): test/serial-skip.test.js'))).toBe(true);
   }, 120_000);
 });
 

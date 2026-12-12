@@ -92,6 +92,8 @@ export interface RouteRequest {
   surface: Surface;
   /** TokenInfo resolved by a 'scoped' gate; null for every other kind. */
   tokenInfo: TokenInfo | null;
+  /** Optional request-local Bun server.timeout(req, seconds) setter (no-op for non-Bun embedders). */
+  setRequestTimeout?: (seconds: number) => void;
 }
 
 export type RouteHandler = (req: Request, r: RouteRequest, ctx: RouteContext) => Promise<Response> | Response;
@@ -174,9 +176,10 @@ export async function dispatchRoute(
   url: URL,
   surface: Surface,
   ctx: RouteContext,
+  setRequestTimeout?: (seconds: number) => void,
 ): Promise<Response> {
   const entry = findRoute(routes, req.method, url.pathname, surface) ?? UNMATCHED_ROUTE;
   const gate = checkRouteAuth(entry.auth, req, ctx);
   if (gate instanceof Response) return gate;
-  return entry.handler(req, { url, surface, tokenInfo: gate.tokenInfo }, ctx);
+  return entry.handler(req, { url, surface, tokenInfo: gate.tokenInfo, setRequestTimeout }, ctx);
 }

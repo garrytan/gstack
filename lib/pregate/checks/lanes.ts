@@ -41,6 +41,7 @@ import { selectLanes, type Selection } from '../lane-selection';
 import { playwrightSpec } from '../playwright-spec';
 import { launchRuntime } from '../runtime';
 import { cargoModel, type CargoModel } from '../rust';
+import { parseSummary, type RunnerSummary } from '../summary';
 import { adapterFor, PIPEFAIL, readFailureExcerpt, readRange, STALL_IDLE, supervise, type Counter, type Supervised } from '../supervise';
 import { ranFiles, runChanged, runReceiptFields, verifyFromRun, type RunProfile } from '../../run-evidence';
 import { WINDOWS_BASH_ARG_MAX } from '../../script-invocation';
@@ -308,58 +309,9 @@ function planGap(ctx: PregateContext, plan: RunPlan, total: number): Pick<CheckR
   return { code: 'PREGATE_INCOMPLETE', detail, fix };
 }
 
-export interface RunnerSummary { ran: number | null; failed: number | null }
+export { parseSummary, type RunnerSummary };
 
-/** bats: the pretty `N tests, M failures` line or the TAP plan `1..N`. */
-function parseBats(output: string): RunnerSummary | null {
-  let m: RegExpExecArray | null;
-  if ((m = /^\s*(\d+)\s+tests?,\s+(\d+)\s+failures?/m.exec(output))) return { ran: Number(m[1]), failed: Number(m[2]) };
-  if ((m = /^1\.\.(\d+)\s*$/m.exec(output))) return { ran: Number(m[1]), failed: (output.match(/^not ok\b/gm) ?? []).length };
-  return null;
-}
-
-/** dart/flutter test: the last `+passed ~skipped -failed: …` verdict line (`All tests skipped.` is +0, so zero-run); progress lines carry no verdict. */
-function parseDart(output: string): RunnerSummary | null {
-  const d = [...output.matchAll(/\+(\d+)(?: ~\d+)?(?: -(\d+))?: (?:All tests passed!|All tests skipped\.|Some tests failed\.)/g)].pop();
-  return d ? { ran: Number(d[1]) + Number(d[2] ?? 0), failed: Number(d[2] ?? 0) } : null;
-}
-
-/** cargo test: one `test result: ok|FAILED. N passed; M failed; …` line per test binary (unit tests, each integration test, doc-tests), summed; ignored and filtered-out tests did not run. */
-function parseCargo(output: string): RunnerSummary | null {
-  const lines = [...output.matchAll(/^test result: \w+\. (\d+) passed; (\d+) failed;/gm)];
-  if (!lines.length) return null;
-  const failed = lines.reduce((n, m) => n + Number(m[2]), 0);
-  return { ran: lines.reduce((n, m) => n + Number(m[1]), 0) + failed, failed };
-}
-
-/** playwright test: the last `N failed`, `N interrupted`, `N flaky`, `N passed` and `N skipped` lines (its closing summary, with test names between them; a test's own output earlier does not count); skipped tests did not run. */
-function parsePlaywright(output: string): RunnerSummary | null {
-  if (!/^\s*\d+ (?:passed|failed|flaky|interrupted|skipped)\b/m.test(output)) return null;
-  const count = (word: string) => Number([...output.matchAll(new RegExp(`^\\s*(\\d+) ${word}\\b`, 'gm'))].pop()?.[1] ?? 0);
-  const failed = count('failed') + count('interrupted');
-  return { ran: count('passed') + count('flaky') + failed, failed };
-}
-
-/** The runner's own summary line: bun, node --test, vitest, jest, pytest, bats, dart/flutter test, cargo test, playwright test. A bats, dart/flutter, playwright or cargo runner's summary is tried first (cargo's only there: its `N passed` lines would misread as another runner's); for any other runner the bats and dart formats are a last resort. `ran: null` when not recognised. Colour codes are dropped and a carriage return ends a line, so a coloured or redrawn verdict still reads. */
-export function parseSummary(raw: string, runner = ''): RunnerSummary {
-  const output = raw.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, '\n');
-  if (/(?<![\w-])cargo\s+test(?![\w-])/.test(runner)) return parseCargo(output) ?? { ran: null, failed: null };
-  if (/(?<![\w-])bats(?![\w-])/.test(runner)) { const b = parseBats(output); if (b) return b; }
-  if (/(?<![\w-])playwright\s+test(?![\w-])/.test(runner)) { const p = parsePlaywright(output); if (p) return p; }
-  const dartRun = /(?<![\w-])(?:dart|flutter)(?![\w-])/.test(runner);
-  if (dartRun) { const d = parseDart(output); if (d) return d; }
-  let m: RegExpExecArray | null;
-  if ((m = /^\s*(?:#|ℹ)\s*tests\s+(\d+)/m.exec(output))) return { ran: Number(m[1]), failed: Number(/^\s*(?:#|ℹ)\s*fail\s+(\d+)/m.exec(output)?.[1] ?? 0) };
-  if ((m = /Ran\s+(\d+)\s+tests?\s+across/m.exec(output))) return { ran: Number(m[1]), failed: Number(/^\s*(\d+)\s+fail\b/m.exec(output)?.[1] ?? 0) };
-  if ((m = /^\s*(\d+)\s+pass\s*$/m.exec(output))) return { ran: Number(m[1]) + Number(/^\s*(\d+)\s+fail\s*$/m.exec(output)?.[1] ?? 0), failed: Number(/^\s*(\d+)\s+fail\s*$/m.exec(output)?.[1] ?? 0) };
-  if ((m = /Tests:\s+(?:(\d+)\s+failed,\s+)?(?:(\d+)\s+passed,\s+)?(\d+)\s+total/.exec(output))) return { ran: Number(m[3]), failed: Number(m[1] ?? 0) };
-  if ((m = /Tests\s+(?:(\d+)\s+failed\s*\|\s*)?(\d+)\s+passed/.exec(output))) return { ran: Number(m[2]) + Number(m[1] ?? 0), failed: Number(m[1] ?? 0) };
-  if (/no tests ran/i.test(output) || /No tests found/i.test(output)) return { ran: 0, failed: 0 };
-  if ((m = /(?:(\d+)\s+failed,?\s*)?(\d+)\s+passed/.exec(output))) return { ran: Number(m[2]) + Number(m[1] ?? 0), failed: Number(m[1] ?? 0) };
-  return (dartRun ? null : parseDart(output)) ?? parseBats(output) ?? { ran: null, failed: null };
-}
-
-interface LocalRun { exit: number | null; outcome: Supervised['outcome']; signal: string | null; observedStart: boolean; ran: number | null; failed: number | null; tail: string[]; start: number; end: number; runner: string; command: string; files: string[]; lastFile: string | null; ms: number; error?: string; noBrowsers?: string }
+interface LocalRun { exit: number | null; outcome: Supervised['outcome']; signal: string | null; observedStart: boolean; executed: number | null; skipped: number | null; failed: number | null; emptyZero?: boolean; zeroCommand?: string; skippedParts?: Array<{ files: string[]; skipped: number }>; tail: string[]; start: number; end: number; runner: string; command: string; files: string[]; lastFile: string | null; ms: number; error?: string; noBrowsers?: string }
 
 const quote = (f: string) => `'${f.replace(/'/g, `'\\''`)}'`;
 
@@ -405,13 +357,19 @@ async function runOnce(ctx: PregateContext, env: NodeJS.ProcessEnv, g: RunGroup,
     const output = readRange(log, r.start, r.end);
     const summary = parseSummary(output, g.runner);
     const noBrowsers = /(?<![\w-])playwright\s+test(?![\w-])/.test(g.runner) ? PLAYWRIGHT_NO_BROWSERS.exec(output)?.[0].trim().slice(0, 200) : undefined;
-    parts.push({ ...(noBrowsers ? { noBrowsers } : {}), exit: r.exit, outcome: r.outcome, signal: r.signal, observedStart: r.observedStart, ...summary, tail: readFailureExcerpt(log, r.start, r.end, 25), start: r.start, end: r.end, runner: g.runner, command: g.cwd ? `(cd ${quote(g.cwd)} && ${run})` : run, files: shown, lastFile: r.lastFile && g.cwd ? `${g.cwd}/${r.lastFile}` : r.lastFile, ms: r.ms, ...(r.error ? { error: r.error } : {}) });
+    const cmd = g.cwd ? `(cd ${quote(g.cwd)} && ${run})` : run;
+    const emptyZero = summary.executed === 0 && (summary.skipped ?? 0) === 0;
+    const skippedParts = summary.executed === 0 && (summary.skipped ?? 0) > 0 ? [{ files: shown, skipped: summary.skipped! }] : undefined;
+    parts.push({ ...(noBrowsers ? { noBrowsers } : {}), exit: r.exit, outcome: r.outcome, signal: r.signal, observedStart: r.observedStart, ...summary, ...(emptyZero ? { emptyZero: true, zeroCommand: cmd } : {}), ...(skippedParts ? { skippedParts } : {}), tail: readFailureExcerpt(log, r.start, r.end, 25), start: r.start, end: r.end, runner: g.runner, command: cmd, files: shown, lastFile: r.lastFile && g.cwd ? `${g.cwd}/${r.lastFile}` : r.lastFile, ms: r.ms, ...(r.error ? { error: r.error } : {}) });
     if (r.exit === null) break;
   }
   if (parts.length === 1) return parts[0]!;
-  const bad = parts.find(p => p.exit === null) ?? parts.find(p => p.exit !== 0) ?? parts.find(p => p.ran === 0) ?? parts.at(-1)!;
-  const sum = (k: 'ran' | 'failed') => (k === 'ran' && parts.some(p => p.ran === 0) ? 0 : parts.some(p => p[k] === null) ? null : parts.reduce((n, p) => n + (p[k] as number), 0));
-  return { ...(parts.every(p => p.noBrowsers) ? { noBrowsers: parts[0]!.noBrowsers } : {}), exit: bad.exit, outcome: bad.outcome, signal: bad.signal, observedStart: parts.some(p => p.observedStart), ran: sum('ran'), failed: sum('failed'), tail: bad.tail, start: bad.start, end: bad.end, runner: g.runner, command: parts.map(p => p.command).join(' && '), files: parts.flatMap(p => p.files), lastFile: bad.lastFile, ms: parts.reduce((n, p) => n + p.ms, 0), ...(bad.error ? { error: bad.error } : {}) };
+  const emptyZeroPart = parts.find(p => p.emptyZero);
+  const bad = parts.find(p => p.exit === null) ?? parts.find(p => p.exit !== 0) ?? emptyZeroPart ?? parts.at(-1)!;
+  const sum = (k: 'executed' | 'failed') => (parts.some(p => p[k] === null) ? null : parts.reduce((n, p) => n + (p[k] as number), 0));
+  const skipped = parts.some(p => p.skipped !== null) ? parts.reduce((n, p) => n + (p.skipped ?? 0), 0) : null;
+  const skippedParts = parts.flatMap(p => p.skippedParts ?? []);
+  return { ...(parts.every(p => p.noBrowsers) ? { noBrowsers: parts[0]!.noBrowsers } : {}), exit: bad.exit, outcome: bad.outcome, signal: bad.signal, observedStart: parts.some(p => p.observedStart), executed: emptyZeroPart ? 0 : sum('executed'), skipped, failed: sum('failed'), ...(emptyZeroPart ? { emptyZero: true, zeroCommand: emptyZeroPart.zeroCommand ?? emptyZeroPart.command } : {}), ...(skippedParts.length ? { skippedParts } : {}), tail: bad.tail, start: bad.start, end: bad.end, runner: g.runner, command: parts.map(p => p.command).join(' && '), files: parts.flatMap(p => p.files), lastFile: bad.lastFile, ms: parts.reduce((n, p) => n + p.ms, 0), ...(bad.error ? { error: bad.error } : {}) };
 }
 
 /**
@@ -431,18 +389,25 @@ async function runLocal(ctx: PregateContext, env: NodeJS.ProcessEnv, groups: Run
   fs.writeFileSync(log, '', { mode: 0o600 });
   const counter: Counter = { done: 0, total: groups.reduce((n, g) => n + g.files.length, 0) };
   const runs: LocalRun[] = [];
+  const groupRuns: LocalRun[][] = [];
   let serialCount = 0;
   for (const g of groups) {
     const serial = g.files.filter(f => matchesAny(ctx.config.serial_patterns, g.cwd ? `${g.cwd}/${f}` : f));
     const unit = g.files.filter(f => !serial.includes(f));
     serialCount += serial.length;
-    for (const files of [...(unit.length ? [unit] : []), ...serial.map(f => [f])]) runs.push(await runOnce(ctx, env, g, files, log, counter));
+    const gRuns: LocalRun[] = [];
+    for (const files of [...(unit.length ? [unit] : []), ...serial.map(f => [f])]) { const r = await runOnce(ctx, env, g, files, log, counter); runs.push(r); gRuns.push(r); }
+    groupRuns.push(gRuns);
   }
   const bad = runs.find(r => r.exit === null) ?? runs.find(r => r.exit !== 0);
-  const sum = (k: 'ran' | 'failed') => (runs.some(r => r[k] === null) ? null : runs.reduce((n, r) => n + (r[k] as number), 0));
-  const zero = runs.find(r => r.ran === 0);
+  const sum = (list: LocalRun[], k: 'executed' | 'failed') => (list.some(r => r[k] === null) ? null : list.reduce((n, r) => n + (r[k] as number), 0));
+  const emptyZero = runs.find(r => r.emptyZero);
+  const zeroGroup = !emptyZero ? groupRuns.find(g => sum(g, 'executed') === 0) : undefined;
+  const zero = emptyZero ?? zeroGroup?.find(r => r.executed === 0);
+  const skipped = runs.some(r => r.skipped !== null) ? runs.reduce((n, r) => n + (r.skipped ?? 0), 0) : null;
+  const skippedParts = runs.flatMap(r => r.skippedParts ?? []);
   const chosen = bad ?? zero ?? runs[runs.length - 1]!;
-  return { runs, bad, exit: bad ? bad.exit : 0, ran: zero ? 0 : sum('ran'), zero: zero?.command, failed: sum('failed'), log, range: { start: chosen.start, end: chosen.end }, tail: chosen.tail, command: runs.map(r => r.command).join(' && '), serial: serialCount };
+  return { runs, bad, exit: bad ? bad.exit : 0, executed: zero ? 0 : sum(runs, 'executed'), skipped, skippedParts, zero: zero?.zeroCommand ?? zero?.command, zeroSkipped: zeroGroup ? zeroGroup.reduce((n, r) => n + (r.skipped ?? 0), 0) : 0, failed: sum(runs, 'failed'), log, range: { start: chosen.start, end: chosen.end }, tail: chosen.tail, command: runs.map(r => r.command).join(' && '), serial: serialCount };
 }
 
 /** Why the local lane did not finish: a stall, a runner process past --timeout or a launch failure, with the last file started. */
@@ -619,12 +584,14 @@ async function runSelected(ctx: PregateContext, sel: Selection, base: CheckResul
   }
   if (!ctx.allowRepoCommands) return { ...base, status: 'incomplete', code: 'REPO_COMMANDS_NOT_ALLOWED', detail: `${sel.localTests.length} local test file(s) selected but not run (pass --allow-repo-commands)`, fix: 'rerun with --allow-repo-commands (what /ship passes)' };
   const tier = sel.declaredTier.reduce((n, d) => n + d.tests.length, 0);
-  if (sel.localTests.length === 0) return { ...base, status: sel.remote.length ? 'requires-remote' : 'pass', detail: `no local lane; ${sel.remote.length} requires-remote obligation(s)${tier ? `; ${tier} test file(s) in declared test trees not run here` : ''}` };
+  const tierNames = sel.declaredTier.map(d => d.glob).join(', ');
+  const tierNote = tier ? `; ${tier} test file(s) in declared test trees not run here (CI tier: ${tierNames})` : '';
+  if (sel.localTests.length === 0) return { ...base, status: sel.remote.length ? 'requires-remote' : 'pass', detail: `no local lane; ${sel.remote.length} requires-remote obligation(s)${tierNote}` };
   // Runnable groups run even when other files are unclaimed: a real failure is reported as one, and an all-green run is still incomplete.
   const plan = planRuns(ctx, sel.localTests);
   const gap = plan.unclaimed.length ? planGap(ctx, plan, sel.localTests.length) : null;
   const dropped = plan.dropped ? `${plan.dropped.length} selected file(s) the declared runner cannot run (not run, not counted as covered): ${plan.dropped.join(' ')}` : '';
-  if (!plan.groups.length && dropped) return { ...base, status: sel.remote.length ? 'requires-remote' : 'pass', detail: `no selected file is one the declared runner can run; ${dropped}` };
+  if (!plan.groups.length && dropped) return { ...base, status: sel.remote.length ? 'requires-remote' : 'pass', detail: `no selected file is one the declared runner can run; ${dropped}${tierNote}` };
   if (!plan.groups.length) return { ...base, status: 'incomplete', ...gap, ...(gap?.environment ? { lines: [...lines, environmentLine(gap.environment)] } : {}) };
   const { groups } = plan;
   const total = groups.reduce((n, g) => n + g.files.length, 0);
@@ -632,8 +599,9 @@ async function runSelected(ctx: PregateContext, sel: Selection, base: CheckResul
   if (runtime.refusal) return { ...base, ...runtime.refusal, cause: 'environment', environment: launchCause('runtime', runtime.refusal.detail), lines: [`runtime: ${runtime.label}`, environmentLine(launchCause('runtime', runtime.refusal.detail))] };
   const r = await runLocal(ctx, runtime.env, groups);
   const adapters = [...new Set(groups.map(g => adapterFor(g.runner)).filter(Boolean))];
-  const runLines = [...lines, ...(dropped ? [`not run: ${dropped}`] : []), `runtime: ${runtime.label}`, `progress: ${adapters.join(', ') || 'none (no progress adapter for this runner; serial files and heartbeats only)'}`, `ran: ${r.command.length > 200 ? `${r.command.slice(0, 200)}…` : r.command}`, `log: ${r.log}`, ...r.tail.map(l => `  ${l}`)];
-  const withRun: CheckResult = { ...base, log: r.log, ...(r.exit !== 0 || r.ran === 0 ? { logRange: r.range } : {}), lines: runLines, inputs: { ...inputs, command: sha256(r.command), runtime: runtime.label } };
+  const skipNotes = r.executed !== 0 ? r.skippedParts.map(p => `skipped-only run (${p.skipped} skipped, 0 executed): ${p.files.slice(0, 8).join(' ')}${p.files.length > 8 ? ' …' : ''}`) : [];
+  const runLines = [...lines, ...(dropped ? [`not run: ${dropped}`] : []), ...skipNotes, `runtime: ${runtime.label}`, `progress: ${adapters.join(', ') || 'none (no progress adapter for this runner; serial files and heartbeats only)'}`, `ran: ${r.command.length > 200 ? `${r.command.slice(0, 200)}…` : r.command}`, `log: ${r.log}`, ...r.tail.map(l => `  ${l}`)];
+  const withRun: CheckResult = { ...base, log: r.log, ...(r.exit !== 0 || r.executed === 0 ? { logRange: r.range } : {}), lines: runLines, inputs: { ...inputs, command: sha256(r.command), runtime: runtime.label } };
   if (r.exit === null) {
     const why = unfinished(ctx, r, total);
     return why.environment ? environmentResult(withRun, why.environment, why.detail!) : { ...withRun, status: 'incomplete', ...why };
@@ -643,15 +611,15 @@ async function runSelected(ctx: PregateContext, sel: Selection, base: CheckResul
     // starting a test file (a test that exits the process before the summary cannot relabel itself), is read from its raw output; exit 127 counts
     // only when the runner's binary is off PATH.
     const rawTail = r.bad ? readRange(r.log, r.bad.start, r.bad.end).trim().split('\n').slice(-25).join('\n') : '';
-    const environment = r.ran === null && r.bad && !r.bad.observedStart ? classifyCommandEnvironment(r.bad.runner, rawTail, r.exit, runtime.env) : null;
+    const environment = r.executed === null && r.bad && !r.bad.observedStart ? classifyCommandEnvironment(r.bad.runner, rawTail, r.exit, runtime.env) : null;
     if (environment) return environmentResult(withRun, environment, `the runner exited ${r.exit} before any test was counted (${total} files): ${environment.evidence}`);
     // Playwright counts a test whose browser is not installed as failed; when every test of every failed run failed and Playwright says so, the machine lacks the browsers.
     const failedRuns = r.runs.filter(x => x.exit !== 0);
-    if (failedRuns.every(x => x.noBrowsers && x.failed !== null && x.failed === x.ran)) return environmentResult(withRun, { kind: 'missing-binary', evidence: `Playwright browsers not installed (npx playwright install): ${failedRuns[0]!.noBrowsers}`, proof: 'output' }, `every Playwright test failed to launch its browser (${r.failed} of ${r.ran}; ${total} files)`);
-    return { ...withRun, status: 'fail', cause: 'diff', code: 'PREGATE_LANE_FAILED', detail: `local lane exited ${r.exit} (${r.failed ?? '?'} failed of ${r.ran ?? '?'} ran; ${total} files; pipefail)`, fix: `read ${r.log}, fix the in-branch failure, rerun gstack-pregate --stage tests` };
+    if (failedRuns.every(x => x.noBrowsers && x.failed !== null && x.failed === x.executed)) return environmentResult(withRun, { kind: 'missing-binary', evidence: `Playwright browsers not installed (npx playwright install): ${failedRuns[0]!.noBrowsers}`, proof: 'output' }, `every Playwright test failed to launch its browser (${r.failed} of ${r.executed}; ${total} files)`);
+    return { ...withRun, status: 'fail', cause: 'diff', code: 'PREGATE_LANE_FAILED', detail: `local lane exited ${r.exit} (${r.failed ?? '?'} failed of ${r.executed ?? '?'} ran; ${total} files; pipefail)`, fix: `read ${r.log}, fix the in-branch failure, rerun gstack-pregate --stage tests` };
   }
-  if (r.ran === 0) return { ...withRun, status: 'fail', cause: 'diff', code: 'PREGATE_LANE_FAILED', detail: `ZERO-RUN: the runner reported 0 tests${r.zero ? ` in ${r.zero}` : ''} (${total} selected file(s))`, fix: 'a bad selector, a missing file or a skipped describe; exit 0 is not a pass' };
-  const detail = `${r.ran ?? 'count unavailable'} tests ran in ${total} file(s)${r.serial ? ` (${r.serial} serial)` : ''}, exit 0${dropped ? `; ${dropped}` : ''}${sel.remote.length ? `; ${sel.remote.length} requires-remote obligation(s)` : ''}`;
+  if (r.executed === 0) return { ...withRun, status: 'fail', cause: 'diff', code: 'PREGATE_LANE_FAILED', detail: `ZERO-RUN: the runner reported 0 tests${r.zero ? ` in ${r.zero}` : ''} (${total} selected file(s)${r.zeroSkipped ? `; ${r.zeroSkipped} skipped, 0 executed` : ''})`, fix: 'a bad selector, a missing file or a skipped describe; exit 0 is not a pass' };
+  const detail = `${r.executed ?? 'count unavailable'} tests ran in ${total} file(s)${r.serial ? ` (${r.serial} serial)` : ''}, exit 0${r.skipped ? `; ${r.skipped} skipped` : ''}${dropped ? `; ${dropped}` : ''}${sel.remote.length ? `; ${sel.remote.length} requires-remote obligation(s)` : ''}${tierNote}`;
   if (gap) return { ...withRun, status: 'incomplete', ...gap, detail: `${detail}; ${gap.detail}`, ...(gap.environment ? { lines: [...runLines, environmentLine(gap.environment)] } : {}) };
   return { ...withRun, status: sel.remote.length ? 'requires-remote' : 'pass', detail };
 }
@@ -693,7 +661,9 @@ async function run(ctx: PregateContext): Promise<CheckResult> {
   const inputs = baseInputs(ctx, { selection: sha256(sel.tests.join('\n')), localTests: sha256(sel.localTests.join('\n')), remote: sha256(sel.remote.map(r => `${r.lane}:${r.tests.join(',')}`).join('\n')) });
   const declared = ctx.configKind !== 'none' && ctx.policyDeclaresLanes !== false;
   const mode: NoLaneMode = !declared ? 'no-policy' : ctx.config.warn.includes('lanes') ? 'warned' : 'strict';
-  const base: CheckResult = { id: 'lanes', stage: 'tests', status: 'pass', inputs, lines: describe(ctx, sel, mode), remote: sel.remote };
+  const deferred = sel.declaredTier.map(d => d.glob);
+  const deferredOnly = sel.localTests.length === 0 && (deferred.length > 0 || sel.remote.length > 0);
+  const base: CheckResult = { id: 'lanes', stage: 'tests', status: 'pass', inputs, lines: describe(ctx, sel, mode), remote: sel.remote, ...(deferred.length ? { deferred } : {}), ...(deferredOnly ? { deferredOnly: true } : {}) };
   const docs = docsOnlyLane(ctx, base);
   if (docs) return docs;
   const lost = new Set(sel.removed.flatMap(r => r.lostCoverage)).size;

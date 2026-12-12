@@ -329,6 +329,86 @@ export function persist(repoRoot: string, records: AnyRecord[], opts: { push?: b
   return { pushed: false, detail: `git push ${NOTES_REF} failed after 3 tries: ${last}` };
 }
 
+function canonicalJson(v: unknown): string {
+  if (Array.isArray(v)) return '[' + v.map(canonicalJson).join(',') + ']';
+  if (v && typeof v === 'object') {
+    const entries = Object.entries(v as Record<string, unknown>)
+      .filter(([, val]) => val !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b));
+    return '{' + entries.map(([k, val]) => `${JSON.stringify(k)}:${canonicalJson(val)}`).join(',') + '}';
+  }
+  return JSON.stringify(v);
+}
+
+/** Semantic equality for two READY receipts, ignoring timestamps (ready_at, updated_at). */
+export function sameReadyPayload(a: ReadyReceipt, b: ReadyReceipt): boolean {
+  const payload = (r: ReadyReceipt) => ({
+    schema: r.schema, kind: r.kind, repo_key: r.repo_key, pr: r.pr, head: r.head, base_sha: r.base_sha, screen: r.screen,
+    ...(r.base_red ? { base_red: r.base_red } : {}),
+    ...(r.fixes_base_red ? { fixes_base_red: r.fixes_base_red } : {}),
+    ...(r.plan ? { plan: r.plan } : {}),
+    ...(r.gate_dispositions ? { gate_dispositions: r.gate_dispositions } : {}),
+  });
+  return canonicalJson(payload(a)) === canonicalJson(payload(b));
+}
+
+function readRemoteReadyNote(repoRoot: string, remote: string, receipt: ReadyReceipt): ReadyReceipt | null {
+  const f = git(repoRoot, ['fetch', '--no-tags', '-q', remote, `+${NOTES_REF}:${NOTES_REMOTE_REF}`]);
+  if (!f.ok) return null;
+  const target = git(repoRoot, ['hash-object', '--stdin'], undefined, noteName(receipt));
+  if (!target.ok || !target.out.trim()) return null;
+  const listed = git(repoRoot, ['notes', `--ref=${NOTES_REMOTE_REF}`, 'list', target.out.trim()]);
+  if (!listed.ok || !listed.out.trim()) return null;
+  const blob = git(repoRoot, ['cat-file', 'blob', listed.out.trim()]);
+  if (!blob.ok) return null;
+  const parsed = parseNote(blob.out);
+  return parsed?.kind === 'ready' ? parsed : null;
+}
+
+/** Compare-and-swap fast-forward of the local notes ref; fails closed if a concurrent writer moved the ref. */
+export function tryFastForwardNotesRef(repoRoot: string, remoteTip: string, expectedLocalTip: string): boolean {
+  const expectedOld = expectedLocalTip || '0'.repeat(remoteTip.length);
+  return git(repoRoot, ['update-ref', NOTES_REF, remoteTip, expectedOld]).ok;
+}
+
+/**
+ * Idempotently persist a READY receipt: when the remote already holds an equivalent READY note for (pr, head)
+ * with the same semantic payload and the local notes ref has no unpushed or diverged commits, preserve the
+ * recorded timestamps and skip redundant git notes commits and pushes. When the local notes ref has diverged
+ * (for example, a prior rejected local edit or unrelated pending notes), fall through to persist() with the
+ * canonical remote payload so this PR's local note is reconciled without dropping unrelated pending notes.
+ */
+export function persistReadyReceipt(
+  repoRoot: string,
+  repoKeys: RepoKeys,
+  receipt: ReadyReceipt,
+  opts: { push?: boolean; remote?: string } = {},
+): { pushed: boolean; unchanged: boolean; detail: string; receipt: ReadyReceipt } {
+  const remote = opts.remote ?? 'origin';
+  const prior = loadReady(repoKeys, receipt.pr, receipt.head);
+  const remoteRec = opts.push === false ? null : readRemoteReadyNote(repoRoot, remote, receipt);
+  if (remoteRec && sameReadyPayload(remoteRec, receipt)) {
+    const localTip = git(repoRoot, ['rev-parse', '--verify', '--quiet', NOTES_REF]).out.trim();
+    const remoteTip = git(repoRoot, ['rev-parse', '--verify', '--quiet', NOTES_REMOTE_REF]).out.trim();
+    const localMatchesOrBehind = !localTip || (!!remoteTip && git(repoRoot, ['merge-base', '--is-ancestor', localTip, remoteTip]).ok);
+    if (localMatchesOrBehind) {
+      const refSynced = !remoteTip || localTip === remoteTip || tryFastForwardNotesRef(repoRoot, remoteTip, localTip);
+      if (refSynced) {
+        const file = recordPath(remoteRec);
+        const localText = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+        const expectedText = JSON.stringify(remoteRec, null, 2) + '\n';
+        if (localText !== expectedText) writeJsonAtomic(file, remoteRec);
+        return { pushed: true, unchanged: true, detail: `notes current on ${remote} ${NOTES_REF}; already recorded`, receipt: remoteRec };
+      }
+    }
+    const p = persist(repoRoot, [remoteRec], opts);
+    return { ...p, unchanged: false, receipt: remoteRec };
+  }
+  const next: ReadyReceipt = { ...receipt, ready_at: prior?.ready_at ?? remoteRec?.ready_at ?? receipt.ready_at };
+  const p = persist(repoRoot, [next], opts);
+  return { ...p, unchanged: false, receipt: next };
+}
+
 /**
  * QUEUE_READY_NOTE_UNPUSHED: `land --pin` reads the READY note on the remote, so a READY receipt written only here is
  * not READY (reports/GSTA-461.md item 19). The train and plain ready paths both refuse with it.

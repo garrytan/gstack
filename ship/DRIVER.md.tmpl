@@ -17,7 +17,7 @@ up front. A STOP or decision this file does not cover: read `ship/SKILL.md` at t
 
 **Waits.** No call waits past 200 s: a program returns what still runs 200 s after its first line; the next
 call resumes the poll. Lanes, pregate, `finish` run in background; after a restart, rerun the same command. Never end the turn while
-readers run. A small waiting child saves nothing. Past 100 minutes: `STOP: past 100 minutes` (`stop.json`). Returns:
+readers run. Never hand-poll subagent_list/subagent_get/pr_get_checks across turns: use one wait for ops/CI or the pass program. A small waiting child saves nothing. Past 100 minutes: `STOP: past 100 minutes` (`stop.json`). Returns:
 ≤32 KB per program; split longer reads at headings, each byte once, before first use: phase programs
 end with `gstack-ship-parts next --run <run dir> --phase <n+1> --room <32000 - its output>`; on
 `NEXT: parts` run it alone.

@@ -29,17 +29,19 @@
 # repository, or an ancestor of either.
 # Docs: https://github.com/garrytan/gstack/blob/main/docs/state-root.md
 #
-# What gets REMOVED:
+# What gets REMOVED (only provably gstack-managed entries; preview, preflight,
+# and removal all iterate the same computed plan, and ambiguous or mixed
+# entries are left in place and reported):
 #   ~/.claude/skills/gstack       — global Claude skill install (git clone or vendored)
-#   ~/.claude/skills/{skill}      — per-skill symlinks created by setup
-#   ~/.codex/skills/gstack*       — Codex skill install + per-skill symlinks
-#   ~/.factory/skills/gstack*     — Factory Droid skill install + per-skill symlinks
-#   ~/.kiro/skills/gstack*        — Kiro skill install + per-skill symlinks
-#   ~/.cursor/skills/gstack*      — Cursor skill install + per-skill symlinks
-#   ~/.config/opencode/skills/gstack* — OpenCode skill install + per-skill symlinks
-#   ~/.copilot/skills/gstack*     — GitHub Copilot CLI skill install + per-skill symlinks
-#   ~/.gemini/antigravity-cli/skills/gstack* — Antigravity CLI skill install + per-skill symlinks
-#   ~/.gemini/skills/gstack*      — Gemini CLI skill install + per-skill symlinks (gstack-managed only)
+#   ~/.claude/skills/{skill}      — gstack-owned per-skill links, dirs, and aliases
+#   ${CODEX_HOME:-~/.codex}/skills/gstack* — gstack-managed Codex skills
+#   ~/.factory/skills/gstack*     — gstack-managed Factory Droid skills
+#   ~/.kiro/skills/gstack*        — gstack-managed Kiro skills
+#   ~/.cursor/skills/gstack*      — gstack-managed Cursor skills
+#   ~/.config/opencode/skills/gstack* — gstack-managed OpenCode skills + commands
+#   ~/.copilot/skills/gstack*     — gstack-managed GitHub Copilot CLI skills
+#   ~/.gemini/antigravity-cli/skills/gstack* — gstack-managed Antigravity CLI skills
+#   ~/.gemini/skills/gstack*      — gstack-managed Gemini CLI skills
 #   harness registrations         — every file gstack-harness wrote into OpenClaw,
 #                                   Hermes, a Dot or another harness (from its
 #                                   ledger; edited files move to a backup), and
@@ -47,13 +49,14 @@
 #   installs.tsv rows             — install registry rows for removed installs
 #   ~/.gstack/                    — global state (config, analytics, sessions, projects,
 #                                   repos, installation-id, browse error logs)
-#   .claude/skills/gstack*        — project-local skill install (--local installs)
+#   .claude/skills/{gstack,skill} — project-local gstack-managed Claude skills + aliases
 #   .gstack/                      — per-project browse state (in current git repo;
 #                                   git-tracked files are kept)
 #   .gstack-worktrees/            — per-project test worktrees (in current git repo;
 #                                   dirty ones need --force-worktrees)
-#   .agents/skills/gstack*        — Codex/Gemini sidecar (in current git repo)
-#   .cursor/skills/gstack*        — project-local Cursor skills (in current git repo)
+#   .agents/skills/gstack*        — project-local gstack-managed Codex/Agents skills
+#   .factory/skills/gstack*       — project-local gstack-managed Factory skills
+#   .cursor/skills/gstack*        — project-local gstack-managed Cursor skills
 #   Running browse daemons        — stopped via SIGTERM before cleanup
 #
 # What is NOT REMOVED:
@@ -84,6 +87,13 @@ gstack_state_root_select
 RESOLVED_ROOT="$_gstack_sr_root"
 RESOLVED_VAR="$_gstack_sr_var"
 _GIT_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+CLAUDE_SKILLS="$HOME/.claude/skills"
+CODEX_ROOT="${CODEX_HOME:-$HOME/.codex}"
+while [ "$CODEX_ROOT" != "/" ] && [ "${CODEX_ROOT%/}" != "$CODEX_ROOT" ]; do
+  CODEX_ROOT="${CODEX_ROOT%/}"
+done
+CODEX_SKILLS="$CODEX_ROOT/skills"
+CODEX_HOOKS_FILE="$CODEX_ROOT/hooks.json"
 
 # ─── Parse flags ─────────────────────────────────────────────
 FORCE=0
@@ -261,15 +271,672 @@ _worktree_refusals() {
   done < <(_project_worktrees)
 }
 _WORKTREES_FIX="fix: commit the work to a branch or stash it, unlock a locked worktree with git worktree unlock <path>, re-run with --keep-state to keep every worktree, or re-run with --force-worktrees to delete the unlocked ones anyway"
+# ─── Ownership verification & unified deletion plan ──────────
+_HOME_REAL="$(_real "$HOME")"
+_GSTACK_DIR_REAL="$(_real "$GSTACK_DIR")"
+_GIT_REAL=""
+[ -n "$_GIT_ROOT" ] && _GIT_REAL="$(_real "$_GIT_ROOT")"
+_RESOLVED_ROOT_REAL="$(_real "$RESOLVED_ROOT")"
+_STATE_DIR_REAL="$(_real "$STATE_DIR")"
+
+_has_generated_banner() {
+  local _head
+  [ -f "$1" ] && [ ! -L "$1" ] || return 1
+  _head="$(head -c 8192 "$1" 2>/dev/null)" || return 1
+  case "$_head" in
+    *'<!-- AUTO-GENERATED from '*'<!-- Regenerate: bun run gen:skill-docs -->'*) return 0 ;;
+    *'<!-- AUTO-GENERATED from '*'SKILL.md.tmpl'*) return 0 ;;
+  esac
+  return 1
+}
+
+_is_os_metadata_file() {
+  case "${1##*/}" in .DS_Store|Thumbs.db|desktop.ini) return 0 ;; esac
+  return 1
+}
+
+_is_safe_root() {
+  [ -n "${1:-}" ] && [ "$1" != "/" ] && [ "$1" != "$HOME" ] && [ "$1" != "$_HOME_REAL" ]
+}
+
+_link_target_abs() {
+  local _link="$1" _dest _dir _base _dreal
+  _dest="$(readlink "$_link" 2>/dev/null || true)"
+  [ -n "$_dest" ] || return 1
+  while [ "$_dest" != "/" ] && [ "${_dest%/}" != "$_dest" ]; do _dest="${_dest%/}"; done
+  case "$_dest" in
+    /*) ;;
+    *) _dest="$(dirname "$_link")/$_dest" ;;
+  esac
+  _dir="${_dest%/*}"
+  _base="${_dest##*/}"
+  if [ -n "$_dir" ] && _dreal="$(_real "$_dir")" && [ -n "$_dreal" ]; then
+    printf '%s/%s\n' "${_dreal%/}" "$_base"
+  else
+    printf '%s\n' "$_dest"
+  fi
+}
+
+_gstack_path_segment_is_ours() {
+  local _cand="$1" _depth="${2:-0}"
+  [ -n "$_cand" ] && [ "$_depth" -lt 2 ] || return 1
+  if [ -e "$_cand" ] || [ -L "$_cand" ]; then
+    if [ -L "$_cand" ]; then
+      _symlink_points_to_gstack "$_cand" 1 "" $(( _depth + 1 ))
+      return $?
+    fi
+    _claude_root_has_markers "$_cand" "global"
+    return $?
+  fi
+  # Dangling link whose gstack root was already deleted: only trust standard skills/gstack locations.
+  case "$_cand" in
+    */skills/gstack) return 0 ;;
+  esac
+  return 1
+}
+
+_symlink_points_to_gstack() {
+  local _link="$1" _allow_banner="${2:-0}" _extra="${3:-}" _depth="${4:-0}" _raw _abs _extra_real _root _cand _ldir
+  _raw="$(readlink "$_link" 2>/dev/null || true)"
+  [ -n "$_raw" ] || return 1
+  _abs="$(_link_target_abs "$_link" 2>/dev/null || true)"
+  _ldir="$(dirname "$_link")"
+  case "$_raw" in
+    gstack/*|./gstack/*)
+      _gstack_path_segment_is_ours "$_ldir/gstack" "$_depth" && return 0
+      ;;
+    ../gstack/*)
+      _gstack_path_segment_is_ours "$(dirname "$_ldir")/gstack" "$_depth" && return 0
+      ;;
+    */gstack/*)
+      _cand="${_raw%%/gstack/*}/gstack"
+      case "$_cand" in /*) ;; *) _cand="$_ldir/$_cand" ;; esac
+      _gstack_path_segment_is_ours "$_cand" "$_depth" && return 0
+      ;;
+  esac
+  case "$_abs" in
+    */.gstack/render/*) return 0 ;;
+    */gstack/*)
+      _cand="${_abs%/gstack/*}/gstack"
+      _gstack_path_segment_is_ours "$_cand" "$_depth" && return 0
+      ;;
+  esac
+  if _is_safe_root "$GSTACK_DIR" && _is_at_or_above "$GSTACK_DIR" "$_abs"; then return 0; fi
+  if _is_safe_root "$_GSTACK_DIR_REAL" && _is_at_or_above "$_GSTACK_DIR_REAL" "$_abs"; then return 0; fi
+  if [ -n "$_extra" ]; then
+    _extra_real="$(_real "$_extra")"
+    if _is_safe_root "$_extra" && _is_at_or_above "$_extra" "$_abs"; then return 0; fi
+    if _is_safe_root "$_extra_real" && _is_at_or_above "$_extra_real" "$_abs"; then return 0; fi
+  fi
+  if _is_safe_root "$RESOLVED_ROOT" && _is_at_or_above "$RESOLVED_ROOT/render" "$_abs"; then return 0; fi
+  if _is_safe_root "$_RESOLVED_ROOT_REAL" && _is_at_or_above "$_RESOLVED_ROOT_REAL/render" "$_abs"; then return 0; fi
+  if _is_safe_root "$STATE_DIR" && _is_at_or_above "$STATE_DIR/render" "$_abs"; then return 0; fi
+  if _is_safe_root "$_STATE_DIR_REAL" && _is_at_or_above "$_STATE_DIR_REAL/render" "$_abs"; then return 0; fi
+  for _root in "${_abs%/*/SKILL.md}" "${_abs%/.agents/skills/*}" "${_abs%/.factory/skills/*}" "${_abs%/.cursor/skills/*}" \
+    "${_abs%/.opencode/skills/*}" "${_abs%/.copilot/skills/*}" "${_abs%/.agy/skills/*}" "${_abs%/.gemini-cli/skills/*}" "${_abs%/.kiro/skills/*}"; do
+    if [ "$_root" != "$_abs" ] && [ -f "$_root/VERSION" ] && [ -f "$_root/setup" ] && [ -f "$_root/bin/gstack-relink" ]; then
+      return 0
+    fi
+  done
+  if [ "$_allow_banner" -eq 1 ]; then
+    if [ -d "$_link" ] && { _has_generated_banner "$_link/SKILL.md" || [ -f "$_link/.gstack-owned" ] || [ -f "$_link/.source-path" ] || { [ -f "$_link/VERSION" ] && [ -f "$_link/setup" ] && [ -f "$_link/bin/gstack-relink" ]; }; }; then
+      return 0
+    fi
+    if [ -f "$_link" ] && [ ! -d "$_link" ] && _has_generated_banner "$_link"; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+# Skill-name inventory: every name setup could have installed — each source
+# skill's directory name, its frontmatter name, their gstack-prefixed variants,
+# and the alias dirs (_gstack-command, connect-chrome, gstack-connect-chrome).
+_INVENTORY=" _gstack-command connect-chrome gstack-connect-chrome "
+_scan_inventory_root() {
+  local _root="$1" _src _src_name _fm_name _n
+  [ -d "$_root" ] || return 0
+  for _src in "$_root"/*/; do
+    [ -f "$_src/SKILL.md" ] || continue
+    _src_name=${_src%/}; _src_name=${_src_name##*/}
+    gstack_skill_md_name "$_src/SKILL.md"; _fm_name=$GSTACK_SKILL_NAME
+    for _n in "$_src_name" "$_fm_name"; do
+      [ -n "$_n" ] || continue
+      case "$_INVENTORY" in *" $_n "*) ;; *) _INVENTORY="$_INVENTORY$_n gstack-$_n " ;; esac
+    done
+  done
+}
+_read_owned_source_root() {
+  local _marker="$1/.gstack-owned" _src=""
+  [ -f "$_marker" ] && [ ! -L "$_marker" ] || return 1
+  IFS= read -r _src < "$_marker" 2>/dev/null || return 1
+  [ -n "$_src" ] && [ -d "$_src" ] && [ -f "$_src/VERSION" ] && [ -f "$_src/setup" ] && [ -f "$_src/bin/gstack-relink" ] || return 1
+  printf '%s' "$_src"
+}
+_scan_owned_roots_in() {
+  local _dir="$1" _entry _src _seen=" "
+  [ -d "$_dir" ] || return 0
+  for _entry in "$_dir"/*; do
+    [ -d "$_entry" ] && [ ! -L "$_entry" ] && [ -f "$_entry/.gstack-owned" ] || continue
+    _src="$(_read_owned_source_root "$_entry" 2>/dev/null || true)"
+    [ -n "$_src" ] || continue
+    case "$_seen" in *" $_src "*) continue ;; esac
+    _seen="$_seen$_src "
+    _scan_inventory_root "$_src"
+  done
+}
+_claude_root_has_markers() {
+  local _dir="$1" _scope="${2:-local}"
+  if [ -L "$_dir" ]; then
+    _symlink_points_to_gstack "$_dir" 1
+    return $?
+  fi
+  [ -d "$_dir" ] || return 1
+  if _has_generated_banner "$_dir/SKILL.md" \
+    || [ -f "$_dir/bin/gstack-uninstall" ] \
+    || [ -f "$_dir/bin/gstack-config" ] \
+    || [ -f "$_dir/bin/gstack-relink" ] \
+    || [ -f "$_dir/.gstack-owned" ] \
+    || [ -f "$_dir/.source-path" ] \
+    || { [ -f "$_dir/VERSION" ] && [ -f "$_dir/setup" ]; }; then
+    return 0
+  fi
+  if [ "$_scope" = "global" ] && _is_safe_root "$_GSTACK_DIR_REAL" && [ "$(_real "$_dir")" = "$_GSTACK_DIR_REAL" ]; then
+    return 0
+  fi
+  return 1
+}
+_scan_inventory_root "$GSTACK_DIR"
+if [ "$CLAUDE_SKILLS/gstack" != "$GSTACK_DIR" ] && _claude_root_has_markers "$CLAUDE_SKILLS/gstack" "global"; then
+  _scan_inventory_root "$CLAUDE_SKILLS/gstack"
+fi
+if [ -n "$_GIT_ROOT" ] && [ "$_GIT_ROOT/.claude/skills/gstack" != "$GSTACK_DIR" ] && [ "$_GIT_ROOT/.claude/skills/gstack" != "$CLAUDE_SKILLS/gstack" ] && _claude_root_has_markers "$_GIT_ROOT/.claude/skills/gstack" "local"; then
+  _scan_inventory_root "$_GIT_ROOT/.claude/skills/gstack"
+fi
+_scan_owned_roots_in "$CLAUDE_SKILLS"
+[ -n "$_GIT_ROOT" ] && _scan_owned_roots_in "$_GIT_ROOT/.claude/skills"
+for _render_dir in "$RESOLVED_ROOT/render/installs"/claude-* "$STATE_DIR/render/installs"/claude-*; do
+  [ -d "$_render_dir" ] && _scan_inventory_root "$_render_dir"
+done
+_in_skill_inventory() { case "$_INVENTORY" in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+
+_CLAUDE_SKILL_SRC=""
+_find_claude_skill_source() {
+  local _name="$1" _extra="${2:-}" _base="${1#gstack-}" _root _src _fm
+  _CLAUDE_SKILL_SRC=""
+  for _root in "$_extra" "$GSTACK_DIR" "$CLAUDE_SKILLS/gstack"; do
+    [ -n "$_root" ] && [ -d "$_root" ] || continue
+    if [ -f "$_root/$_name/SKILL.md" ]; then _CLAUDE_SKILL_SRC="$_root/$_name"; return 0; fi
+    if [ -f "$_root/$_base/SKILL.md" ]; then _CLAUDE_SKILL_SRC="$_root/$_base"; return 0; fi
+    for _src in "$_root"/*/; do
+      [ -f "$_src/SKILL.md" ] || continue
+      gstack_skill_md_name "$_src/SKILL.md"; _fm=$GSTACK_SKILL_NAME
+      if [ "$_fm" = "$_name" ] || [ "$_fm" = "$_base" ]; then
+        _CLAUDE_SKILL_SRC="${_src%/}"
+        return 0
+      fi
+    done
+  done
+  return 1
+}
+
+# Succeeds only when every entry inside a Claude per-skill directory (excluding
+# .git, which preflight inspects separately) is provably gstack-managed. Any
+# user file or foreign link marks the directory as mixed and leaves it in place.
+_claude_dir_is_gstack_only() {
+  local _dir="$1" _mode="$2" _extra="${3:-}" _name="${1##*/}" _e _rel
+  [ -r "$_dir" ] && [ -x "$_dir" ] || return 1
+  if [ "$_mode" = "copy" ]; then
+    _find_claude_skill_source "$_name" "$_extra" || true
+  else
+    _CLAUDE_SKILL_SRC=""
+  fi
+  while IFS= read -r -d '' _e; do
+    _rel="${_e#"$_dir"/}"
+    if [ -L "$_e" ]; then
+      _symlink_points_to_gstack "$_e" 0 "$_extra" || return 1
+    elif [ -d "$_e" ]; then
+      [ -r "$_e" ] && [ -x "$_e" ] || return 1
+      if [ "$_mode" = "copy" ] && [ -n "$_CLAUDE_SKILL_SRC" ] && [ -d "$_CLAUDE_SKILL_SRC/$_rel" ]; then
+        continue
+      fi
+      case "$_rel" in
+        sections|sections/*|references|references/*|templates|templates/*|specialists|specialists/*|assets|assets/*|bin|bin/*|migrations|migrations/*|scripts|scripts/*|checklists|checklists/*) ;;
+        *) return 1 ;;
+      esac
+    elif [ -f "$_e" ]; then
+      if [ "$_rel" = ".gstack-owned" ] || _is_os_metadata_file "$_e"; then
+        continue
+      fi
+      if [ "$_mode" = "copy" ]; then
+        if [ -n "$_CLAUDE_SKILL_SRC" ] && [ -f "$_CLAUDE_SKILL_SRC/$_rel" ] && cmp -s "$_e" "$_CLAUDE_SKILL_SRC/$_rel"; then
+          continue
+        fi
+        if _has_generated_banner "$_e"; then
+          continue
+        fi
+      fi
+      return 1
+    else
+      return 1
+    fi
+  done < <(find "$_dir" -mindepth 1 \( -name .git -prune \) -o -print0 2>/dev/null)
+  return 0
+}
+
+# Prints what uninstall does with a Claude skills entry $1: unlink, delete,
+# keep (listed in "left in place"), or nothing. Works identically for global
+# (~/.claude/skills) and project-local (<repo>/.claude/skills).
+_claude_entry_action() {
+  local _entry="$1" _has_root="${2:-1}" _extra="${3:-}" _name="${1##*/}" _owned_src=""
+  [ "$_name" = "gstack" ] && return 0
+  if [ -z "$_extra" ] && [ -d "$_entry" ] && [ ! -L "$_entry" ]; then
+    _owned_src="$(_read_owned_source_root "$_entry" 2>/dev/null || true)"
+    [ -n "$_owned_src" ] && _extra="$_owned_src"
+  fi
+  if [ -L "$_entry" ]; then
+    if _symlink_points_to_gstack "$_entry" 0 "$_extra"; then
+      echo unlink
+    else
+      case "$_name" in gstack*) echo keep ;; esac
+    fi
+  elif [ -d "$_entry" ] && { [ -f "$_entry/SKILL.md" ] || [ -L "$_entry/SKILL.md" ]; }; then
+    if [ -L "$_entry/SKILL.md" ]; then
+      if _in_skill_inventory "$_name" && _symlink_points_to_gstack "$_entry/SKILL.md" 0 "$_extra"; then
+        if _claude_dir_is_gstack_only "$_entry" "symlink" "$_extra"; then
+          echo delete
+        else
+          echo keep
+        fi
+      elif [ "$_has_root" -eq 1 ] || _in_skill_inventory "$_name" || _symlink_points_to_gstack "$_entry/SKILL.md" 0 "$_extra"; then
+        echo keep
+      else
+        case "$_name" in gstack*) echo keep ;; esac
+      fi
+    elif _in_skill_inventory "$_name" && _has_generated_banner "$_entry/SKILL.md"; then
+      if _claude_dir_is_gstack_only "$_entry" "copy" "$_extra"; then
+        echo delete
+      else
+        echo keep
+      fi
+    elif _in_skill_inventory "$_name" || _has_generated_banner "$_entry/SKILL.md" || [ -f "$_entry/.gstack-owned" ]; then
+      echo keep
+    else
+      case "$_name" in gstack*) echo keep ;; esac
+    fi
+  elif [ ! -d "$_entry" ] && [ -e "$_entry" ]; then
+    case "$_name" in gstack*) echo keep ;; esac
+  fi
+}
+
+# Succeeds only when a non-Claude host per-skill real directory (gstack-*) is
+# provably gstack-managed and contains no user-authored extra files or dirs.
+_host_skill_dir_is_gstack_only() {
+  local _dir="$1" _e _rel
+  [ -d "$_dir" ] && [ ! -L "$_dir" ] && [ -r "$_dir" ] && [ -x "$_dir" ] || return 1
+  if [ -L "$_dir/SKILL.md" ]; then
+    _symlink_points_to_gstack "$_dir/SKILL.md" 1 || return 1
+  elif [ -f "$_dir/SKILL.md" ]; then
+    _has_generated_banner "$_dir/SKILL.md" || return 1
+  else
+    return 1
+  fi
+  while IFS= read -r -d '' _e; do
+    _rel="${_e#"$_dir"/}"
+    if [ -L "$_e" ]; then
+      _symlink_points_to_gstack "$_e" 1 || return 1
+    elif [ -d "$_e" ]; then
+      [ -r "$_e" ] && [ -x "$_e" ] || return 1
+      case "$_rel" in
+        sections|sections/*|references|references/*|templates|templates/*|assets|assets/*|agents) ;;
+        *) return 1 ;;
+      esac
+    elif [ -f "$_e" ]; then
+      if _is_os_metadata_file "$_e"; then
+        continue
+      fi
+      case "$_rel" in
+        SKILL.md|.gstack-owned|agents/openai.yaml) ;;
+        *) _has_generated_banner "$_e" || return 1 ;;
+      esac
+    else
+      return 1
+    fi
+  done < <(find "$_dir" -mindepth 1 \( -name .git -prune \) -o -print0 2>/dev/null)
+  return 0
+}
+
+# Succeeds only when a non-Claude host runtime root (…/skills/gstack) is
+# provably gstack-managed and contains no unowned user files or subdirectories
+# at the top level or nested inside allowlisted real subdirectories.
+_host_runtime_root_is_gstack_only() {
+  local _dir="$1" _e _rel _top _src_root="" _cand _sp
+  [ -d "$_dir" ] && [ ! -L "$_dir" ] && [ -r "$_dir" ] && [ -x "$_dir" ] || return 1
+  if [ -L "$_dir/SKILL.md" ]; then
+    _symlink_points_to_gstack "$_dir/SKILL.md" 1 || return 1
+  elif [ -f "$_dir/SKILL.md" ]; then
+    _has_generated_banner "$_dir/SKILL.md" || return 1
+  else
+    if [ ! -f "$_dir/.source-path" ] && [ ! -f "$_dir/.gstack-owned" ] && ! { [ -L "$_dir/bin" ] && _symlink_points_to_gstack "$_dir/bin" 1; }; then
+      return 1
+    fi
+  fi
+  for _sp in "$_dir/.source-path" "$_dir/.gstack-owned"; do
+    if [ -f "$_sp" ] && [ ! -L "$_sp" ]; then
+      IFS= read -r _cand < "$_sp" 2>/dev/null || _cand=""
+      if [ -n "$_cand" ] && [ -d "$_cand" ] && [ -f "$_cand/VERSION" ] && [ -f "$_cand/setup" ] && [ -f "$_cand/bin/gstack-relink" ]; then
+        _src_root="$_cand"
+        break
+      fi
+    fi
+  done
+  if [ -z "$_src_root" ] && [ -d "$GSTACK_DIR" ] && [ -f "$GSTACK_DIR/VERSION" ] && [ -f "$GSTACK_DIR/setup" ] && [ -f "$GSTACK_DIR/bin/gstack-relink" ]; then
+    _src_root="$GSTACK_DIR"
+  fi
+  while IFS= read -r -d '' _e; do
+    _rel="${_e#"$_dir"/}"
+    _top="${_rel%%/*}"
+    if [ -L "$_e" ]; then
+      _symlink_points_to_gstack "$_e" 1 "$_src_root" || return 1
+      continue
+    fi
+    # A git-clone host install with a top-level .gstack git repo must pass
+    # ownership planning so _check_project_keep / _check_deletion_targets can
+    # refuse with exit 2. Any non-git .gstack or nested */.gstack fails closed.
+    if [ -e "$_dir/.git" ] && [ -e "$_dir/.gstack/.git" ]; then
+      case "$_rel" in
+        .gstack|.gstack/*) continue ;;
+      esac
+    fi
+    if [ -d "$_e" ]; then
+      [ -r "$_e" ] && [ -x "$_e" ] || return 1
+      if [ -n "$_src_root" ] && [ -d "$_src_root/$_rel" ]; then
+        continue
+      fi
+      if _has_generated_banner "$_dir/$_top/SKILL.md" || { [ -L "$_dir/$_top/SKILL.md" ] && _symlink_points_to_gstack "$_dir/$_top/SKILL.md" 1 "$_src_root"; }; then
+        if [ "$_rel" = "$_top" ]; then
+          continue
+        fi
+        case "$_rel" in
+          */sections|*/sections/*|*/references|*/references/*|*/templates|*/templates/*|*/assets|*/assets/*|*/agents|*/bin|*/migrations|*/specialists|*/specialists/*|*/scripts|*/scripts/*|*/checklists|*/checklists/*)
+            continue
+            ;;
+        esac
+      fi
+      case "$_top" in
+        bin|lib|browse|careful|crew|design|design-html|digital-twin|docs|document-release|extension|freeze|gstack-upgrade|hosts|make-pdf|office-hours|packs|plan-design-review|plan-devex-review|qa|references|review|scripts|supabase|agents|sections|templates)
+          if [ "$_rel" = "$_top" ]; then
+            continue
+          fi
+          case "$_rel" in
+            */sections|*/sections/*|*/references|*/references/*|*/templates|*/templates/*|*/assets|*/assets/*|*/agents|*/bin|*/migrations)
+              continue
+              ;;
+          esac
+          ;;
+      esac
+      return 1
+    fi
+    if [ -f "$_e" ]; then
+      if _is_os_metadata_file "$_e"; then
+        continue
+      fi
+      case "$_rel" in
+        .source-path|.gstack-owned|agents/openai.yaml)
+          continue
+          ;;
+      esac
+      if [ -n "$_src_root" ] && [ -f "$_src_root/$_rel" ] && cmp -s "$_e" "$_src_root/$_rel"; then
+        continue
+      fi
+      if _has_generated_banner "$_e"; then
+        continue
+      fi
+      return 1
+    fi
+    return 1
+  done < <(find "$_dir" -mindepth 1 \( -name .git -prune \) -o -print0 2>/dev/null)
+  return 0
+}
+
+# Unified ownership action for every non-Claude host skills candidate (gstack*):
+# unlink (gstack-owned symlink), delete (gstack-only dir), or keep (left in place).
+_host_entry_action() {
+  local _item="$1" _name="${1##*/}"
+  if [ -L "$_item" ]; then
+    if _symlink_points_to_gstack "$_item" 1; then echo unlink; else echo keep; fi
+  elif [ ! -d "$_item" ]; then
+    echo keep
+  elif [ "$_name" = "gstack" ]; then
+    if _host_runtime_root_is_gstack_only "$_item"; then echo delete; else echo keep; fi
+  else
+    if _host_skill_dir_is_gstack_only "$_item"; then echo delete; else echo keep; fi
+  fi
+}
+
+# Unified deletion plan arrays (populated once by _build_plan and consumed
+# identically by _git_root_in_install, preflight, confirmation preview, and
+# removal so unlisted deletions are structurally impossible).
+_PLAN_KIND=()
+_PLAN_PATH=()
+_PLAN_LABEL=()
+_PLAN_PREVIEW=()
+_PLAN_VERIFY=()
+_PLAN_EXTRA=()
+_PLAN_SEEN=()
+_PLAN_PRUNE_PARENTS=()
+_PLAN_SKIPPED=()
+_PLAN_SKIPPED_SEEN=()
+
+_path_id() {
+  local _p="$1" _d _b _dr
+  while [ "$_p" != "/" ] && [ "${_p%/}" != "$_p" ]; do _p="${_p%/}"; done
+  _d="$(dirname "$_p")"
+  _b="${_p##*/}"
+  _dr="$(_real "$_d")"
+  if [ -n "$_dr" ]; then printf '%s/%s' "${_dr%/}" "$_b"; else printf '%s' "$_p"; fi
+}
+
+_plan_add() {
+  local _kind="$1" _path="$2" _label="$3" _preview="$4" _verify="${5:-none}" _extra="${6:-}" _pid
+  _pid="$(_path_id "$_path")"
+  _in_list "$_pid" ${_PLAN_SEEN[@]+"${_PLAN_SEEN[@]}"} && return 0
+  _PLAN_SEEN+=("$_pid")
+  _PLAN_KIND+=("$_kind")
+  _PLAN_PATH+=("$_path")
+  _PLAN_LABEL+=("$_label")
+  _PLAN_PREVIEW+=("$_preview")
+  _PLAN_VERIFY+=("$_verify")
+  _PLAN_EXTRA+=("$_extra")
+}
+
+_plan_skip() {
+  local _path="$1" _pid
+  _pid="$(_path_id "$_path")"
+  _in_list "$_pid" ${_PLAN_SKIPPED_SEEN[@]+"${_PLAN_SKIPPED_SEEN[@]}"} && return 0
+  _PLAN_SKIPPED_SEEN+=("$_pid")
+  _PLAN_SKIPPED+=("$_path")
+}
+
+_plan_prune_parent() {
+  local _dir="$1"
+  _in_list "$_dir" ${_PLAN_PRUNE_PARENTS[@]+"${_PLAN_PRUNE_PARENTS[@]}"} && return 0
+  _PLAN_PRUNE_PARENTS+=("$_dir")
+}
+
+_claude_root_is_gstack() {
+  local _dir="$1" _scope="${2:-local}"
+  [ -d "$_dir" ] && [ ! -L "$_dir" ] || return 1
+  _claude_root_has_markers "$_dir" "$_scope" || return 1
+  # Git-clone roots are verified by _repo_risk (status --untracked-files=all).
+  # Non-git vendored roots (outside the active global GSTACK_DIR checkout) must
+  # contain only provably gstack-managed files so personal files survive.
+  if [ ! -e "$_dir/.git" ]; then
+    if [ "$_scope" != "global" ] || ! { _is_safe_root "$_GSTACK_DIR_REAL" && [ "$(_real "$_dir")" = "$_GSTACK_DIR_REAL" ]; }; then
+      _host_runtime_root_is_gstack_only "$_dir" || return 1
+    fi
+  fi
+  return 0
+}
+
+_plan_claude_skills_dir() {
+  local _skills_dir="$1" _scope="$2" _has_root=0 _root_is_ours=0 _local_root="" _entry _name _act
+  [ -d "$_skills_dir" ] || return 0
+  if [ -L "$_skills_dir/gstack" ]; then
+    _has_root=1
+    if _symlink_points_to_gstack "$_skills_dir/gstack" 1; then
+      _root_is_ours=1
+      _local_root="$_skills_dir/gstack"
+    fi
+  elif [ -d "$_skills_dir/gstack" ]; then
+    _has_root=1
+    if _claude_root_is_gstack "$_skills_dir/gstack" "$_scope"; then
+      _root_is_ours=1
+      _local_root="$_skills_dir/gstack"
+    fi
+  fi
+  for _entry in "$_skills_dir"/*; do
+    [ -e "$_entry" ] || [ -L "$_entry" ] || continue
+    _name="${_entry##*/}"
+    [ "$_name" = "gstack" ] && continue
+    _act="$(_claude_entry_action "$_entry" "$_root_is_ours" "$_local_root")"
+    case "$_act" in
+      unlink)
+        if [ "$_scope" = "global" ]; then
+          _plan_add unlink "$_entry" "claude/$_name" "$_entry (symlink)" "claude_link:$_root_is_ours" "$_local_root"
+        else
+          _plan_add unlink "$_entry" "local claude/$_name" "$_entry (project-local symlink)" "claude_link:$_root_is_ours" "$_local_root"
+        fi
+        ;;
+      delete)
+        if [ "$_scope" = "global" ]; then
+          _plan_add rmdir_tree "$_entry" "claude/$_name" "$_entry" "claude_dir:$_root_is_ours" "$_local_root"
+        else
+          _plan_add rmdir_tree "$_entry" "local claude/$_name" "$_entry (project-local)" "claude_dir:$_root_is_ours" "$_local_root"
+        fi
+        ;;
+      keep)
+        _plan_skip "$_entry"
+        ;;
+    esac
+  done
+  if [ "$_has_root" -eq 1 ]; then
+    if [ -L "$_skills_dir/gstack" ]; then
+      if [ "$_root_is_ours" -eq 1 ]; then
+        if [ "$_scope" = "global" ]; then
+          _plan_add unlink "$_skills_dir/gstack" "~/.claude/skills/gstack" "$_skills_dir/gstack (symlink)" "host_link" ""
+        else
+          _plan_add unlink "$_skills_dir/gstack" "$_skills_dir/gstack" "$_skills_dir/gstack (project-local symlink)" "host_link" ""
+        fi
+      else
+        _plan_skip "$_skills_dir/gstack"
+      fi
+    elif [ "$_root_is_ours" -eq 1 ]; then
+      if [ "$_scope" = "global" ]; then
+        _plan_add claude_root "$_skills_dir/gstack" "~/.claude/skills/gstack" "$_skills_dir/gstack" "claude_global_root" ""
+      else
+        _plan_add rmdir_tree "$_skills_dir/gstack" "$_skills_dir/gstack" "$_skills_dir/gstack (project-local)" "claude_local_root" ""
+      fi
+    else
+      _plan_skip "$_skills_dir/gstack"
+    fi
+  fi
+}
+
+_plan_host_skills_dir() {
+  local _skills_dir="$1" _prefix="$2" _prune_self="${3:-0}" _prune_grand="${4:-0}" _item _name _act _planned_any=0
+  [ -d "$_skills_dir" ] || return 0
+  for _item in "$_skills_dir"/gstack*; do
+    [ -e "$_item" ] || [ -L "$_item" ] || continue
+    _name="${_item##*/}"
+    _act="$(_host_entry_action "$_item")"
+    case "$_act" in
+      unlink)
+        _plan_add unlink "$_item" "$_prefix/$_name" "$_item (symlink)" "host_link" ""
+        _planned_any=1
+        ;;
+      delete)
+        _plan_add rmdir_tree "$_item" "$_prefix/$_name" "$_item" "host_dir" ""
+        _planned_any=1
+        ;;
+      keep)
+        _plan_skip "$_item"
+        ;;
+    esac
+  done
+  if [ "$_planned_any" -eq 1 ]; then
+    [ "$_prune_self" -eq 1 ] && _plan_prune_parent "$_skills_dir"
+    [ "$_prune_grand" -eq 1 ] && _plan_prune_parent "$(dirname "$_skills_dir")"
+  fi
+}
+
+_build_plan() {
+  local _item _tmp
+  _plan_claude_skills_dir "$CLAUDE_SKILLS" "global"
+  if [ -n "$_GIT_ROOT" ] && [ "$_GIT_REAL" != "$_HOME_REAL" ]; then
+    _plan_claude_skills_dir "$_GIT_ROOT/.claude/skills" "local"
+  fi
+
+  _plan_host_skills_dir "$CODEX_SKILLS" "codex"
+  _plan_host_skills_dir "$HOME/.factory/skills" "factory"
+  _plan_host_skills_dir "$HOME/.kiro/skills" "kiro"
+  _plan_host_skills_dir "$HOME/.config/opencode/skills" "opencode"
+  _plan_host_skills_dir "$HOME/.cursor/skills" "cursor"
+
+  if [ -n "$_GIT_ROOT" ] && [ "$_GIT_REAL" != "$_HOME_REAL" ]; then
+    _plan_host_skills_dir "$_GIT_ROOT/.agents/skills" "agents" 1 1
+    _plan_host_skills_dir "$_GIT_ROOT/.factory/skills" "factory" 1 1
+    # Never rmdir .cursor itself — Cursor IDE stores rules and other user config there.
+    _plan_host_skills_dir "$_GIT_ROOT/.cursor/skills" "cursor" 1 0
+  fi
+
+  # OpenCode slash commands setup wrote: only files with the managed marker.
+  if [ -d "$HOME/.config/opencode/commands" ]; then
+    for _item in "$HOME/.config/opencode/commands"/gstack-*.md; do
+      [ -e "$_item" ] || [ -L "$_item" ] || continue
+      if [ -f "$_item" ] && [ ! -L "$_item" ] && grep -qF '<!-- gstack-managed command' "$_item" 2>/dev/null; then
+        _plan_add rmfile "$_item" "opencode/commands/${_item##*/}" "$_item" "opencode_cmd" ""
+      else
+        _plan_skip "$_item"
+      fi
+    done
+  fi
+
+  _plan_host_skills_dir "$HOME/.copilot/skills" "copilot"
+  _plan_host_skills_dir "$HOME/.gemini/antigravity-cli/skills" "agy"
+  _plan_host_skills_dir "$HOME/.gemini/skills" "gemini"
+
+  if [ -n "$_GIT_ROOT" ] && [ "$KEEP_STATE" -eq 0 ]; then
+    if [ -d "$_GIT_ROOT/.gstack" ] && [ "$(_path_id "$_GIT_ROOT/.gstack")" != "$(_path_id "$STATE_DIR")" ]; then
+      _plan_add proj_state "$_GIT_ROOT/.gstack" "$_GIT_ROOT/.gstack/" "$_GIT_ROOT/.gstack/ (browse state + reports; git-tracked files are kept)" "none" ""
+    fi
+    if [ -d "$_GIT_ROOT/.gstack-worktrees" ] || [ -L "$_GIT_ROOT/.gstack-worktrees" ]; then
+      _plan_add proj_worktrees "$_GIT_ROOT/.gstack-worktrees" "$_GIT_ROOT/.gstack-worktrees/" "$_GIT_ROOT/.gstack-worktrees/" "none" ""
+    fi
+  fi
+
+  if [ "$KEEP_STATE" -eq 0 ] && [ -d "$STATE_DIR" ]; then
+    _plan_add state_dir "$STATE_DIR" "$STATE_DIR" "$STATE_DIR" "none" ""
+  fi
+
+  for _tmp in /tmp/gstack-latest-version /tmp/gstack-sketch-*.html /tmp/gstack-sketch.png /tmp/gstack-sync-*; do
+    if [ -f "$_tmp" ] && [ ! -L "$_tmp" ]; then
+      _plan_add temp_file "$_tmp" "${_tmp##*/}" "$_tmp" "none" ""
+    fi
+  done
+}
+
 # Succeeds when the current repository sits inside a gstack install this
 # uninstall deletes, so nothing in it can be kept by keeping one folder.
 _git_root_in_install() {
-  local _install _root
+  local _i=0 _kind _install _root
   _root="$(_real "$_GIT_ROOT")"
-  for _install in "$HOME/.claude/skills/gstack" "$HOME"/.codex/skills/gstack* "$HOME"/.factory/skills/gstack* "$HOME"/.kiro/skills/gstack* \
-    "$HOME"/.cursor/skills/gstack* "$HOME"/.config/opencode/skills/gstack* "$HOME"/.copilot/skills/gstack* \
-    "$HOME"/.gemini/antigravity-cli/skills/gstack* "$HOME"/.gemini/skills/gstack*; do
-    [ -d "$_install" ] || continue
+  while [ "$_i" -lt "${#_PLAN_PATH[@]}" ]; do
+    _kind="${_PLAN_KIND[$_i]}"
+    _install="${_PLAN_PATH[$_i]}"
+    _i=$(( _i + 1 ))
+    case "$_kind" in claude_root|rmdir_tree) ;; *) continue ;; esac
+    [ -d "$_install" ] && [ ! -L "$_install" ] || continue
     _is_at_or_above "$(_real "$_install")" "$_root" && return 0
   done
   return 1
@@ -295,114 +962,7 @@ _check_project_keep() {
     exit 2
   fi
 }
-# ─── Deletion inventory ──────────────────────────────────────
-CLAUDE_SKILLS="$HOME/.claude/skills"
 
-# Skill-name inventory (#2563 gate a): every name setup could have installed —
-# each source skill's directory name, its frontmatter name, their gstack-
-# prefixed variants, and the alias dirs. Built BEFORE the install root is
-# removed. A real directory in ~/.claude/skills is only deletable when its
-# name is in this inventory AND its SKILL.md carries the generated banner.
-# The seed names below are the alias dirs setup's _install_alias_skill_md
-# creates (setup: link_claude_root_skill_alias + the connect-chrome call
-# sites) — keep in sync with setup if an alias is added or renamed there.
-_INVENTORY=" _gstack-command connect-chrome gstack-connect-chrome "
-if [ -d "$GSTACK_DIR" ]; then
-  for _SRC in "$GSTACK_DIR"/*/; do
-    [ -f "$_SRC/SKILL.md" ] || continue
-    _SRC_NAME=${_SRC%/}; _SRC_NAME=${_SRC_NAME##*/}
-    gstack_skill_md_name "$_SRC/SKILL.md"; _FM_NAME=$GSTACK_SKILL_NAME
-    for _N in "$_SRC_NAME" "$_FM_NAME"; do
-      [ -n "$_N" ] || continue
-      case "$_INVENTORY" in *" $_N "*) ;; *) _INVENTORY="$_INVENTORY$_N gstack-$_N " ;; esac
-    done
-  done
-fi
-_in_skill_inventory() { case "$_INVENTORY" in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
-
-# Prints what the removal step does with ~/.claude/skills entry $1: unlink,
-# delete, keep (listed, not provably gstack-managed), or nothing. Per-skill
-# entries created by setup come in three shapes:
-#   1. symlink entry                      (oldest installs)
-#   2. real dir + SYMLINKED SKILL.md      (standard Unix install)
-#   3. real dir + REAL-FILE SKILL.md      (Windows copy install, #2563)
-# Shape 3 was skipped entirely — gstack-uninstall exited 0 and reported
-# success while leaving ~52 gstack-* directories behind on Windows.
-_claude_entry_action() {
-  local _name="${1##*/}" _target
-  [ "$_name" = "gstack" ] && return 0
-  if [ -L "$1" ]; then
-    _target="$(readlink "$1" 2>/dev/null || true)"
-    case "$_target" in gstack/*|*/gstack/*) echo unlink ;; esac
-  elif [ -d "$1" ] && { [ -f "$1/SKILL.md" ] || [ -L "$1/SKILL.md" ]; }; then
-    if [ -L "$1/SKILL.md" ]; then
-      # Shape 2: provenance readable from the symlink target itself.
-      # Gate 1: the name must be in gstack's skill inventory (parity with
-      # shape 3). Gate 2: the target must contain "gstack" as an ANCHORED
-      # path segment (gstack/*|*/gstack/*, same pattern as shape 1) — a
-      # bare *gstack* substring match would wipe a user's own skill whose
-      # SKILL.md merely lives under e.g. ~/tools/gstack-fork/.
-      _target="$(readlink "$1/SKILL.md" 2>/dev/null || true)"
-      if _in_skill_inventory "$_name"; then
-        case "$_target" in gstack/*|*/gstack/*) echo delete ;; *) echo keep ;; esac
-      else
-        echo keep
-      fi
-    elif _in_skill_inventory "$_name" && grep -q '<!-- AUTO-GENERATED from' "$1/SKILL.md" 2>/dev/null; then
-      # Shape 3: delete ONLY when BOTH gates pass (F8) — the name is in
-      # gstack's skill inventory AND the SKILL.md carries the existing
-      # generated banner. ENG-OV10: the banner IS the provenance marker —
-      # every pre-v1.67 copy already carries it; inventing a new marker
-      # would refuse to delete legitimate old installs, recreating #2563.
-      echo delete
-    else
-      # A real dir we cannot prove is gstack-managed (name collision with a
-      # user's own skill, or a hand-written SKILL.md): NEVER delete — list.
-      echo keep
-    fi
-  fi
-}
-
-# Cursor installs are rendered REAL directories, so a bare gstack* glob could
-# sweep a user's own dir that merely starts with "gstack" (e.g.
-# ~/.cursor/skills/gstack-fork-notes). Provenance gate: a real dir is only
-# deleted when its SKILL.md carries the generated banner; anything else is
-# listed, never deleted. Symlinks stay ungated — removing a link never
-# destroys user content. OpenCode, Copilot, Antigravity and Gemini share it.
-_cursor_item_is_gstack_managed() {
-  # Symlinks and plain files are safe to remove; real dirs need the banner.
-  if [ -L "$1" ] || [ ! -d "$1" ]; then return 0; fi
-  grep -q '<!-- AUTO-GENERATED from' "$1/SKILL.md" 2>/dev/null
-}
-
-# Every real directory the removal steps below delete recursively,
-# NUL-separated. A symlink is only unlinked, so it is not listed.
-_deletion_targets() {
-  local _item
-  if [ -d "$CLAUDE_SKILLS/gstack" ] || [ -L "$CLAUDE_SKILLS/gstack" ]; then
-    printf '%s\0' "$CLAUDE_SKILLS/gstack"
-    for _item in "$CLAUDE_SKILLS"/*; do
-      [ "$(_claude_entry_action "$_item")" = delete ] && printf '%s\0' "$_item"
-    done
-  fi
-  for _item in "$HOME"/.codex/skills/gstack* "$HOME"/.factory/skills/gstack* "$HOME"/.kiro/skills/gstack*; do
-    printf '%s\0' "$_item"
-  done
-  for _item in "$HOME"/.config/opencode/skills/gstack* "$HOME"/.cursor/skills/gstack* "$HOME"/.copilot/skills/gstack* \
-    "$HOME"/.gemini/antigravity-cli/skills/gstack* "$HOME"/.gemini/skills/gstack*; do
-    _cursor_item_is_gstack_managed "$_item" && printf '%s\0' "$_item"
-  done
-  if [ -n "$_GIT_ROOT" ]; then
-    printf '%s\0' "$_GIT_ROOT/.claude/skills/gstack"
-    for _item in "$_GIT_ROOT"/.agents/skills/gstack* "$_GIT_ROOT"/.factory/skills/gstack*; do
-      printf '%s\0' "$_item"
-    done
-    for _item in "$_GIT_ROOT"/.cursor/skills/gstack*; do
-      _cursor_item_is_gstack_managed "$_item" && printf '%s\0' "$_item"
-    done
-  fi
-  [ "$KEEP_STATE" -eq 1 ] || printf '%s\0' "$STATE_DIR"
-}
 # Prints the FETCH_HEAD commits of checkout $1 that a fetch from one of its
 # remotes wrote. Remote URLs come from git remote get-url (url.insteadOf
 # applied) and are normalized the way git writes FETCH_HEAD (credentials
@@ -440,13 +1000,61 @@ _repo_risk() {
     esac
   done < <(_worktree_list _wt_git "$1")
 }
-# Exits 2, before anything is removed, when a deletion target holds state this
-# run keeps (--keep-state, or a state root left in place) or a git checkout
-# whose work would be lost. Checkouts under this repository's .gstack-worktrees/
-# are left to _check_project_keep, which honors --force-worktrees. $1, when
-# set, is printed before the fix line.
+
+# Re-verifies ownership of every planned skill/command entry after an
+# interactive prompt so a file added while the prompt waited cannot be deleted.
+_reverify_plan_ownership() {
+  local _i=0 _path _verify _extra _act _refusals=""
+  while [ "$_i" -lt "${#_PLAN_PATH[@]}" ]; do
+    _path="${_PLAN_PATH[$_i]}"
+    _verify="${_PLAN_VERIFY[$_i]}"
+    _extra="${_PLAN_EXTRA[$_i]}"
+    _i=$(( _i + 1 ))
+    { [ -e "$_path" ] || [ -L "$_path" ]; } || continue
+    case "$_verify" in
+      claude_link:*)
+        _act="$(_claude_entry_action "$_path" "${_verify#claude_link:}" "$_extra")"
+        [ "$_act" = "unlink" ] || _refusals="$_refusals""gstack-uninstall: refusing to delete $_path: it is no longer a gstack-managed symlink"$'\n'
+        ;;
+      claude_dir:*)
+        _act="$(_claude_entry_action "$_path" "${_verify#claude_dir:}" "$_extra")"
+        [ "$_act" = "delete" ] || _refusals="$_refusals""gstack-uninstall: refusing to delete $_path: it is no longer a gstack-only directory"$'\n'
+        ;;
+      host_link)
+        [ "$(_host_entry_action "$_path")" = "unlink" ] || _refusals="$_refusals""gstack-uninstall: refusing to delete $_path: it is no longer a gstack-managed symlink"$'\n'
+        ;;
+      host_dir)
+        [ "$(_host_entry_action "$_path")" = "delete" ] || _refusals="$_refusals""gstack-uninstall: refusing to delete $_path: it is no longer a gstack-only directory"$'\n'
+        ;;
+      claude_global_root)
+        _claude_root_is_gstack "$_path" "global" || _refusals="$_refusals""gstack-uninstall: refusing to delete $_path: it is no longer a gstack install directory"$'\n'
+        ;;
+      claude_local_root)
+        _claude_root_is_gstack "$_path" "local" || _refusals="$_refusals""gstack-uninstall: refusing to delete $_path: it is no longer a gstack install directory"$'\n'
+        ;;
+      opencode_cmd)
+        { [ -f "$_path" ] && [ ! -L "$_path" ] && grep -qF '<!-- gstack-managed command' "$_path" 2>/dev/null; } \
+          || _refusals="$_refusals""gstack-uninstall: refusing to delete $_path: it is no longer a gstack-managed command"$'\n'
+        ;;
+    esac
+  done
+  [ -n "$_refusals" ] || return 0
+  printf '%s' "$_refusals" >&2
+  [ -z "${1:-}" ] || echo "$1" >&2
+  echo "fix: inspect the changed path, move any personal files out of it, and re-run gstack-uninstall" >&2
+  exit 2
+}
+
+# Exits 2, before anything is removed, when any planned deletion target holds
+# state this run keeps (--keep-state, or a state root left in place), contains
+# a git checkout whose work would be lost, or has tracked/staged/uncommitted
+# files inside an enclosing git repository. Checkouts under this repository's
+# .gstack-worktrees/ are left to _check_project_keep, which honors
+# --force-worktrees. $1, when set, is printed before the fix line.
 _check_deletion_targets() {
-  local _target _treal _kept _dotgit _repo _lanes="" _risk _refusals=""
+  local _i=0 _kind _target _treal _kept _skip _skip_loc _dotgit _repo _lanes="" _risk _refusals=""
+  local _parent _parent_real _enc_repo _enc_real _target_in_enc _rel _enc_status _enc_tracked
+  local _last_parent="" _last_enc_repo="" _last_enc_real=""
   local -a _keeps=()
   [ -z "$_LEAVE_ROOT" ] || _keeps+=("$_LEAVE_ROOT")
   if [ "$KEEP_STATE" -eq 1 ]; then
@@ -457,26 +1065,76 @@ _check_deletion_targets() {
   if [ -n "$_GIT_ROOT" ] && [ "$KEEP_STATE" -eq 0 ] && [ -d "$_GIT_ROOT/.gstack-worktrees" ] && [ ! -L "$_GIT_ROOT/.gstack-worktrees" ]; then
     _lanes="$(_real "$_GIT_ROOT/.gstack-worktrees")"
   fi
-  while IFS= read -r -d '' _target; do
-    [ -d "$_target" ] && [ ! -L "$_target" ] || continue
-    _treal="$(_real "$_target")"
-    for _kept in ${_keeps[@]+"${_keeps[@]}"}; do
-      [ -e "$_kept" ] && _is_at_or_above "$_treal" "$(_real "$_kept")" || continue
-      _refusals="$_refusals""gstack-uninstall: refusing to delete $_target: it holds $_kept, which this uninstall keeps"$'\n'
-    done
-    while IFS= read -r -d '' _dotgit; do
-      _repo="${_dotgit%/.git}"
-      [ -n "$_lanes" ] && _is_at_or_above "$_lanes" "$(_real "$_repo")" && continue
-      _risk="$(_repo_risk "$_repo" "$_target")"
-      [ -z "$_risk" ] || _refusals="$_refusals""gstack-uninstall: refusing to delete $_target: $_repo $_risk"$'\n'
-    done < <(find "$_target" -name .git -prune -print0 2>/dev/null)
-  done < <(_deletion_targets)
+  while [ "$_i" -lt "${#_PLAN_PATH[@]}" ]; do
+    _kind="${_PLAN_KIND[$_i]}"
+    _target="${_PLAN_PATH[$_i]}"
+    _i=$(( _i + 1 ))
+    [ "$_kind" = "temp_file" ] && continue
+    { [ -e "$_target" ] || [ -L "$_target" ]; } || continue
+    # 1a. Every recursive deletion target (including proj_state and
+    # proj_worktrees) must refuse if it contains an entry left in place.
+    if [ -d "$_target" ] && [ ! -L "$_target" ]; then
+      _treal="$(_real "$_target")"
+      for _skip in ${_PLAN_SKIPPED[@]+"${_PLAN_SKIPPED[@]}"}; do
+        _skip_loc="$(_path_id "$_skip")"
+        [ -n "$_skip_loc" ] && _is_at_or_above "$_treal" "$_skip_loc" || continue
+        _refusals="$_refusals""gstack-uninstall: refusing to delete $_target: it contains $_skip, which is left in place"$'\n'
+      done
+    fi
+    case "$_kind" in
+      proj_state|proj_worktrees) continue ;;
+    esac
+    # 1b. Kept-state containment and nested git repositories.
+    if [ -d "$_target" ] && [ ! -L "$_target" ]; then
+      for _kept in ${_keeps[@]+"${_keeps[@]}"}; do
+        [ -e "$_kept" ] && _is_at_or_above "$_treal" "$(_real "$_kept")" || continue
+        _refusals="$_refusals""gstack-uninstall: refusing to delete $_target: it holds $_kept, which this uninstall keeps"$'\n'
+      done
+      while IFS= read -r -d '' _dotgit; do
+        _repo="${_dotgit%/.git}"
+        [ -n "$_lanes" ] && _is_at_or_above "$_lanes" "$(_real "$_repo")" && continue
+        _risk="$(_repo_risk "$_repo" "$_target")"
+        [ -z "$_risk" ] || _refusals="$_refusals""gstack-uninstall: refusing to delete $_target: $_repo $_risk"$'\n'
+      done < <(find "$_target" -name .git -prune -print0 2>/dev/null)
+    fi
+    # 2. Enclosing git repository strictly above $_target: refuse if tracked,
+    # staged, or modified in the enclosing repo.
+    _parent="$(dirname "$_target")"
+    _parent_real="$(_real "$_parent")"
+    if [ -n "$_parent_real" ]; then
+      if [ "$_parent_real" != "$_last_parent" ]; then
+        _last_parent="$_parent_real"
+        _last_enc_repo="$(_wt_git "$_parent_real" rev-parse --show-toplevel 2>/dev/null || true)"
+        _last_enc_real=""
+        [ -n "$_last_enc_repo" ] && _last_enc_real="$(_real "$_last_enc_repo")"
+      fi
+      _enc_repo="$_last_enc_repo"
+      _enc_real="$_last_enc_real"
+      _target_in_enc="${_parent_real%/}/${_target##*/}"
+      if [ -n "$_enc_real" ] && [ "$_target_in_enc" != "$_enc_real" ] && _is_at_or_above "$_enc_real" "$_parent_real"; then
+        _rel="${_target_in_enc#"${_enc_real%/}/"}"
+        if [ -n "$_rel" ] && [ "$_rel" != "$_target_in_enc" ]; then
+          if ! _enc_status="$(_wt_git "$_enc_repo" status --porcelain --untracked-files=no -- ":(literal)$_rel" 2>/dev/null)"; then
+            _refusals="$_refusals""gstack-uninstall: refusing to delete $_target: git cannot read its status in enclosing git repository $_enc_repo"$'\n'
+          elif [ -n "$_enc_status" ]; then
+            _refusals="$_refusals""gstack-uninstall: refusing to delete $_target: it has staged or uncommitted changes in enclosing git repository $_enc_repo"$'\n'
+          elif ! _enc_tracked="$(_wt_git "$_enc_repo" ls-files -- ":(literal)$_rel" 2>/dev/null)"; then
+            _refusals="$_refusals""gstack-uninstall: refusing to delete $_target: git cannot list tracked files for it in enclosing git repository $_enc_repo"$'\n'
+          elif [ -n "$_enc_tracked" ]; then
+            _refusals="$_refusals""gstack-uninstall: refusing to delete $_target: it has git-tracked files in enclosing git repository $_enc_repo"$'\n'
+          fi
+        fi
+      fi
+    fi
+  done
   [ -n "$_refusals" ] || return 0
   printf '%s' "$_refusals" >&2
   [ -z "${1:-}" ] || echo "$1" >&2
-  echo "fix: commit and push that work or move it out of the folder being deleted, unlock a locked worktree with git worktree unlock <path>, or run gstack-uninstall from outside an install it deletes; then re-run gstack-uninstall" >&2
+  echo "fix: commit and push that work or move it out of the folder being deleted, untrack cleanly tracked files with git rm --cached <path> (or remove them by hand), unlock a locked worktree with git worktree unlock <path>, or run gstack-uninstall from outside an install it deletes; then re-run gstack-uninstall" >&2
   exit 2
 }
+
+_build_plan
 _check_project_keep
 _check_deletion_targets
 
@@ -491,32 +1149,24 @@ _report_left_root() {
 # ─── Confirmation ────────────────────────────────────────────
 if [ "$FORCE" -eq 0 ]; then
   echo "This will remove gstack from your system:"
-  { [ -d "$HOME/.claude/skills/gstack" ] || [ -L "$HOME/.claude/skills/gstack" ]; } && echo "  ~/.claude/skills/gstack (+ per-skill symlinks)"
-  [ -d "$HOME/.codex/skills" ] && echo "  ~/.codex/skills/gstack*"
-  [ -d "$HOME/.factory/skills" ] && echo "  ~/.factory/skills/gstack*"
-  [ -d "$HOME/.kiro/skills" ] && echo "  ~/.kiro/skills/gstack*"
-  [ -d "$HOME/.cursor/skills" ] && echo "  ~/.cursor/skills/gstack*"
-  [ -d "$HOME/.config/opencode/skills" ] && echo "  ~/.config/opencode/skills/gstack*"
-  [ -d "$HOME/.copilot/skills" ] && echo "  ~/.copilot/skills/gstack*"
-  [ -d "$HOME/.gemini/antigravity-cli/skills" ] && echo "  ~/.gemini/antigravity-cli/skills/gstack*"
-  [ -d "$HOME/.gemini/skills" ] && echo "  ~/.gemini/skills/gstack*"
-  [ "$KEEP_STATE" -eq 0 ] && [ -d "$STATE_DIR" ] && echo "  $STATE_DIR"
+  _i=0
+  while [ "$_i" -lt "${#_PLAN_PATH[@]}" ]; do
+    echo "  ${_PLAN_PREVIEW[$_i]}"
+    _i=$(( _i + 1 ))
+  done
   [ -n "$_LEAVE_ROOT" ] && echo "  (kept) $_LEAVE_ROOT: state root selected by $RESOLVED_VAR; left in place"
-
-  if [ -n "$_GIT_ROOT" ]; then
-    [ -d "$_GIT_ROOT/.claude/skills/gstack" ] && echo "  $_GIT_ROOT/.claude/skills/gstack (project-local)"
-    if [ "$KEEP_STATE" -eq 0 ]; then
-      [ -d "$_GIT_ROOT/.gstack" ] && echo "  $_GIT_ROOT/.gstack/ (browse state + reports; git-tracked files are kept)"
-      [ -d "$_GIT_ROOT/.gstack-worktrees" ] && echo "  $_GIT_ROOT/.gstack-worktrees/"
-    fi
-    [ -d "$_GIT_ROOT/.agents/skills" ] && echo "  $_GIT_ROOT/.agents/skills/gstack*"
-    [ -d "$_GIT_ROOT/.cursor/skills" ] && echo "  $_GIT_ROOT/.cursor/skills/gstack*"
-  fi
 
   # Preview running daemons
   if [ -n "$_GIT_ROOT" ] && [ -f "$_GIT_ROOT/.gstack/browse.json" ]; then
     _PREVIEW_PID="$(awk -F'[:,]' '/"pid"/ { for(i=1;i<=NF;i++) if($i ~ /"pid"/) { gsub(/[^0-9]/, "", $(i+1)); print $(i+1); exit } }' "$_GIT_ROOT/.gstack/browse.json" 2>/dev/null || true)"
     [ -n "$_PREVIEW_PID" ] && kill -0 "$_PREVIEW_PID" 2>/dev/null && echo "  browse daemon (PID $_PREVIEW_PID) will be stopped"
+  fi
+
+  if [ ${#_PLAN_SKIPPED[@]} -gt 0 ]; then
+    echo "Left in place (not provably gstack-managed):"
+    for _D in "${_PLAN_SKIPPED[@]}"; do
+      echo "  $_D"
+    done
   fi
 
   printf "\nContinue? [y/N] "
@@ -526,6 +1176,7 @@ if [ "$FORCE" -eq 0 ]; then
     *) echo "Aborted."; exit 0 ;;
   esac
   _check_project_keep "nothing was removed: a checkout changed while the prompt waited"
+  _reverify_plan_ownership "nothing was removed: a planned entry changed while the prompt waited"
   _check_deletion_targets "nothing was removed: a checkout changed while the prompt waited"
 fi
 
@@ -617,7 +1268,7 @@ fi
 # being removed (~/.claude/skills/gstack/bin on a global install), so after
 # that rm -rf this cleanup would silently skip. Only gstack's own matcher groups
 # go (the KNOWN_HOOKS rows marked host codex); the user's groups stay as they are.
-CODEX_HOOKS_FILE="${CODEX_HOME:-$HOME/.codex}/hooks.json"
+# CODEX_HOOKS_FILE is resolved from CODEX_HOME (defaulting to ~/.codex) at the top.
 # A gstack group that the user's own groups follow becomes an empty group, so
 # their trust positions hold. When gstack-settings-hook still refuses (one of
 # the user's handlers sits inside gstack's group), say so: its message names
@@ -655,141 +1306,9 @@ $(GSTACK_STATE_ROOT="$RESOLVED_ROOT"; . "$(dirname "$0")/gstack-harness-ledger.s
 EOF
 fi
 
-# ─── Remove global Claude skills ────────────────────────────
-_SKIPPED_DIRS=()
-if [ -d "$CLAUDE_SKILLS/gstack" ] || [ -L "$CLAUDE_SKILLS/gstack" ]; then
-  for _ENTRY in "$CLAUDE_SKILLS"/*; do
-    _NAME="$(basename "$_ENTRY")"
-    case "$(_claude_entry_action "$_ENTRY")" in
-      unlink) rm -f "$_ENTRY"; REMOVED+=("claude/$_NAME") ;;
-      delete) rm -rf "$_ENTRY"; REMOVED+=("claude/$_NAME") ;;
-      keep) _SKIPPED_DIRS+=("$_ENTRY") ;;
-    esac
-  done
-
-  rm -rf "$CLAUDE_SKILLS/gstack"
-  REMOVED+=("~/.claude/skills/gstack")
-fi
-
-# ─── Remove project-local Claude skills (--local installs) ──
-if [ -n "$_GIT_ROOT" ] && [ -d "$_GIT_ROOT/.claude/skills" ]; then
-  for _LINK in "$_GIT_ROOT/.claude/skills"/*; do
-    [ -L "$_LINK" ] || continue
-    _TARGET="$(readlink "$_LINK" 2>/dev/null || true)"
-    case "$_TARGET" in
-      gstack/*|*/gstack/*) rm -f "$_LINK"; REMOVED+=("local claude/$(basename "$_LINK")") ;;
-    esac
-  done
-  if [ -d "$_GIT_ROOT/.claude/skills/gstack" ] || [ -L "$_GIT_ROOT/.claude/skills/gstack" ]; then
-    rm -rf "$_GIT_ROOT/.claude/skills/gstack"
-    REMOVED+=("$_GIT_ROOT/.claude/skills/gstack")
-  fi
-fi
-
-# ─── Remove Codex skills ────────────────────────────────────
-CODEX_SKILLS="$HOME/.codex/skills"
-if [ -d "$CODEX_SKILLS" ]; then
-  for _ITEM in "$CODEX_SKILLS"/gstack*; do
-    [ -e "$_ITEM" ] || [ -L "$_ITEM" ] || continue
-    rm -rf "$_ITEM"
-    REMOVED+=("codex/$(basename "$_ITEM")")
-  done
-fi
-
-# ─── Remove Factory Droid skills ────────────────────────────
-FACTORY_SKILLS="$HOME/.factory/skills"
-if [ -d "$FACTORY_SKILLS" ]; then
-  for _ITEM in "$FACTORY_SKILLS"/gstack*; do
-    [ -e "$_ITEM" ] || [ -L "$_ITEM" ] || continue
-    rm -rf "$_ITEM"
-    REMOVED+=("factory/$(basename "$_ITEM")")
-  done
-fi
-
-# ─── Remove Kiro skills ─────────────────────────────────────
-KIRO_SKILLS="$HOME/.kiro/skills"
-if [ -d "$KIRO_SKILLS" ]; then
-  for _ITEM in "$KIRO_SKILLS"/gstack*; do
-    [ -e "$_ITEM" ] || [ -L "$_ITEM" ] || continue
-    rm -rf "$_ITEM"
-    REMOVED+=("kiro/$(basename "$_ITEM")")
-  done
-fi
-
-# ─── Remove Cursor skills ───────────────────────────────────
-# Provenance gate: _cursor_item_is_gstack_managed, with the deletion inventory.
-
-# ─── Remove OpenCode skills (same provenance gate as Cursor) ────────────────
-OPENCODE_SKILLS="$HOME/.config/opencode/skills"
-if [ -d "$OPENCODE_SKILLS" ]; then
-  for _ITEM in "$OPENCODE_SKILLS"/gstack*; do
-    [ -e "$_ITEM" ] || [ -L "$_ITEM" ] || continue
-    if _cursor_item_is_gstack_managed "$_ITEM"; then
-      rm -rf "$_ITEM"
-      REMOVED+=("opencode/$(basename "$_ITEM")")
-    else
-      _SKIPPED_DIRS+=("$_ITEM")
-    fi
-  done
-fi
-
-CURSOR_SKILLS="$HOME/.cursor/skills"
-if [ -d "$CURSOR_SKILLS" ]; then
-  for _ITEM in "$CURSOR_SKILLS"/gstack*; do
-    [ -e "$_ITEM" ] || [ -L "$_ITEM" ] || continue
-    if _cursor_item_is_gstack_managed "$_ITEM"; then
-      rm -rf "$_ITEM"
-      REMOVED+=("cursor/$(basename "$_ITEM")")
-    else
-      _SKIPPED_DIRS+=("$_ITEM")
-    fi
-  done
-fi
-
-# ─── Remove per-project .agents/ sidecar ─────────────────────
-if [ -n "$_GIT_ROOT" ] && [ -d "$_GIT_ROOT/.agents/skills" ]; then
-  for _ITEM in "$_GIT_ROOT/.agents/skills"/gstack*; do
-    [ -e "$_ITEM" ] || [ -L "$_ITEM" ] || continue
-    rm -rf "$_ITEM"
-    REMOVED+=("agents/$(basename "$_ITEM")")
-  done
-
-  rmdir "$_GIT_ROOT/.agents/skills" 2>/dev/null || true
-  rmdir "$_GIT_ROOT/.agents" 2>/dev/null || true
-fi
-
-# ─── Remove per-project .factory/ sidecar ────────────────────
-if [ -n "$_GIT_ROOT" ] && [ -d "$_GIT_ROOT/.factory/skills" ]; then
-  for _ITEM in "$_GIT_ROOT/.factory/skills"/gstack*; do
-    [ -e "$_ITEM" ] || [ -L "$_ITEM" ] || continue
-    rm -rf "$_ITEM"
-    REMOVED+=("factory/$(basename "$_ITEM")")
-  done
-
-  rmdir "$_GIT_ROOT/.factory/skills" 2>/dev/null || true
-  rmdir "$_GIT_ROOT/.factory" 2>/dev/null || true
-fi
-
-# ─── Remove per-project .cursor/skills/gstack* ──────────────
-# Never rmdir .cursor itself — Cursor IDE stores rules and other user config there.
-# Same provenance gate as the global cursor block above.
-if [ -n "$_GIT_ROOT" ] && [ -d "$_GIT_ROOT/.cursor/skills" ]; then
-  for _ITEM in "$_GIT_ROOT/.cursor/skills"/gstack*; do
-    [ -e "$_ITEM" ] || [ -L "$_ITEM" ] || continue
-    if _cursor_item_is_gstack_managed "$_ITEM"; then
-      rm -rf "$_ITEM"
-      REMOVED+=("cursor/$(basename "$_ITEM")")
-    else
-      _SKIPPED_DIRS+=("$_ITEM")
-    fi
-  done
-
-  rmdir "$_GIT_ROOT/.cursor/skills" 2>/dev/null || true
-fi
-
-# ─── Remove per-project state ───────────────────────────────
-# --keep-state keeps both folders. Otherwise a folder holding git-tracked files
-# loses only what git ignores; dirty worktrees were refused above unless
+# ─── Execute unified deletion plan ──────────────────────────
+# --keep-state keeps project folders. Otherwise a folder holding git-tracked
+# files loses only what git ignores; dirty worktrees were refused above unless
 # --force-worktrees was given.
 _remove_project_dir() {
   local _dir="$_GIT_ROOT/$1" _tracked
@@ -811,101 +1330,72 @@ _remove_project_dir() {
   REMOVED+=("$_dir/ (git-ignored files)")
   echo "kept git-tracked files in $_dir/ (and any untracked file git does not ignore)" >&2
 }
-if [ -n "$_GIT_ROOT" ] && [ "$KEEP_STATE" -eq 0 ]; then
-  _remove_project_dir .gstack
-  if [ -L "$_GIT_ROOT/.gstack-worktrees" ] && [ -d "$_GIT_ROOT/.gstack-worktrees" ]; then
-    rm -f -- "$_GIT_ROOT/.gstack-worktrees"
-    REMOVED+=("$_GIT_ROOT/.gstack-worktrees (link only)")
-  elif [ -d "$_GIT_ROOT/.gstack-worktrees" ]; then
-    _WTS=()
-    _WT_REALS=()
-    while IFS= read -r -d '' _WT; do
-      [ -n "$_WT" ] || continue
-      _WTS+=("$_WT")
-      _WT_REALS+=("$(_real "$_WT")")
-    done < <(_project_worktrees)
-    for _WT in ${_WTS[@]+"${_WTS[@]}"}; do
-      rm -rf "$_WT"
-    done
-    for _WT_REAL in ${_WT_REALS[@]+"${_WT_REALS[@]}"}; do
-      [ -n "$_WT_REAL" ] && [ ! -e "$_WT_REAL" ] && git -C "$_GIT_ROOT" worktree remove --force "$_WT_REAL" >/dev/null 2>&1 || true
-    done
-    _remove_project_dir .gstack-worktrees
-  fi
-fi
 
-# ─── Remove global state ────────────────────────────────────
-if [ "$KEEP_STATE" -eq 0 ] && [ -d "$STATE_DIR" ]; then
-  rm -rf "$STATE_DIR"
-  REMOVED+=("$STATE_DIR")
-fi
-
-# ─── Clean up temp files ────────────────────────────────────
-for _TMP in /tmp/gstack-latest-version /tmp/gstack-sketch-*.html /tmp/gstack-sketch.png /tmp/gstack-sync-*; do
-  if [ -e "$_TMP" ]; then
-    rm -f "$_TMP"
-    REMOVED+=("$(basename "$_TMP")")
-  fi
+_i=0
+while [ "$_i" -lt "${#_PLAN_PATH[@]}" ]; do
+  _KIND="${_PLAN_KIND[$_i]}"
+  _PATH="${_PLAN_PATH[$_i]}"
+  _LABEL="${_PLAN_LABEL[$_i]}"
+  _i=$(( _i + 1 ))
+  case "$_KIND" in
+    unlink)
+      [ -L "$_PATH" ] || continue
+      rm -f -- "$_PATH"
+      REMOVED+=("$_LABEL")
+      ;;
+    rmfile|temp_file)
+      [ -f "$_PATH" ] && [ ! -L "$_PATH" ] || continue
+      rm -f -- "$_PATH"
+      REMOVED+=("$_LABEL")
+      ;;
+    rmdir_tree)
+      [ -d "$_PATH" ] && [ ! -L "$_PATH" ] || continue
+      rm -rf -- "$_PATH"
+      REMOVED+=("$_LABEL")
+      ;;
+    claude_root)
+      if [ -d "$CLAUDE_SKILLS/gstack" ] && [ ! -L "$CLAUDE_SKILLS/gstack" ]; then
+        rm -rf "$CLAUDE_SKILLS/gstack"
+      else
+        continue
+      fi
+      REMOVED+=("$_LABEL")
+      ;;
+    proj_state)
+      _remove_project_dir .gstack
+      ;;
+    proj_worktrees)
+      if [ -L "$_GIT_ROOT/.gstack-worktrees" ]; then
+        rm -f -- "$_GIT_ROOT/.gstack-worktrees"
+        REMOVED+=("$_GIT_ROOT/.gstack-worktrees (link only)")
+      elif [ -d "$_GIT_ROOT/.gstack-worktrees" ]; then
+        _WTS=()
+        _WT_REALS=()
+        while IFS= read -r -d '' _WT; do
+          [ -n "$_WT" ] || continue
+          _WTS+=("$_WT")
+          _WT_REALS+=("$(_real "$_WT")")
+        done < <(_project_worktrees)
+        for _WT in ${_WTS[@]+"${_WTS[@]}"}; do
+          rm -rf "$_WT"
+        done
+        for _WT_REAL in ${_WT_REALS[@]+"${_WT_REALS[@]}"}; do
+          [ -n "$_WT_REAL" ] && [ ! -e "$_WT_REAL" ] && git -C "$_GIT_ROOT" worktree remove --force "$_WT_REAL" >/dev/null 2>&1 || true
+        done
+        _remove_project_dir .gstack-worktrees
+      fi
+      ;;
+    state_dir)
+      [ -d "$STATE_DIR" ] || continue
+      rm -rf "$STATE_DIR"
+      REMOVED+=("$STATE_DIR")
+      ;;
+  esac
 done
 
-# OpenCode slash commands setup wrote (#2629): only files with the managed marker.
-if [ -d "$HOME/.config/opencode/commands" ]; then
-  for _ITEM in "$HOME/.config/opencode/commands"/gstack-*.md; do
-    [ -f "$_ITEM" ] || continue
-    if grep -qF '<!-- gstack-managed command' "$_ITEM" 2>/dev/null; then
-      rm -f "$_ITEM"
-      REMOVED+=("opencode/commands/$(basename "$_ITEM")")
-    fi
-  done
-fi
-
-# ─── Remove GitHub Copilot skills ───────────────────────────
-# Same provenance gate as Cursor: ~/.copilot/skills is Copilot's personal
-# skill namespace, so a real gstack* dir goes only when it carries the banner.
-COPILOT_SKILLS="$HOME/.copilot/skills"
-if [ -d "$COPILOT_SKILLS" ]; then
-  for _ITEM in "$COPILOT_SKILLS"/gstack*; do
-    [ -e "$_ITEM" ] || [ -L "$_ITEM" ] || continue
-    if _cursor_item_is_gstack_managed "$_ITEM"; then
-      rm -rf "$_ITEM"
-      REMOVED+=("copilot/$(basename "$_ITEM")")
-    else
-      _SKIPPED_DIRS+=("$_ITEM")
-    fi
-  done
-fi
-
-# ─── Remove Antigravity CLI skills ──────────────────────────
-# Same provenance gate. Only gstack* entries under antigravity-cli/skills go:
-# the rest of ~/.gemini belongs to Antigravity and Gemini CLI.
-ANTIGRAVITY_SKILLS="$HOME/.gemini/antigravity-cli/skills"
-if [ -d "$ANTIGRAVITY_SKILLS" ]; then
-  for _ITEM in "$ANTIGRAVITY_SKILLS"/gstack*; do
-    [ -e "$_ITEM" ] || [ -L "$_ITEM" ] || continue
-    if _cursor_item_is_gstack_managed "$_ITEM"; then
-      rm -rf "$_ITEM"
-      REMOVED+=("agy/$(basename "$_ITEM")")
-    else
-      _SKIPPED_DIRS+=("$_ITEM")
-    fi
-  done
-fi
-
-# ─── Remove Gemini CLI skills ───────────────────────────────
-# Same provenance gate. ~/.gemini/skills also holds the user's own skills, so
-# only gstack-managed gstack* entries go.
-GEMINI_SKILLS="$HOME/.gemini/skills"
-if [ -d "$GEMINI_SKILLS" ]; then
-  for _ITEM in "$GEMINI_SKILLS"/gstack*; do
-    [ -e "$_ITEM" ] || [ -L "$_ITEM" ] || continue
-    if _cursor_item_is_gstack_managed "$_ITEM"; then
-      rm -rf "$_ITEM"
-      REMOVED+=("gemini/$(basename "$_ITEM")")
-    else
-      _SKIPPED_DIRS+=("$_ITEM")
-    fi
-  done
-fi
+for _PRUNE_DIR in ${_PLAN_PRUNE_PARENTS[@]+"${_PLAN_PRUNE_PARENTS[@]}"}; do
+  rmdir "$_PRUNE_DIR" 2>/dev/null || true
+done
 
 # ─── Reconcile the install registry ─────────────────────────
 # A registry that survives (--keep-state, or a state root selected by an env
@@ -922,11 +1412,11 @@ fi
 _report_left_root
 
 # ─── Skipped-entry report ───────────────────────────────────
-# Everything any provenance gate refused to delete (Claude shapes 2/3,
-# cursor real dirs) — listed once, at the end, so nothing is silent.
-if [ ${#_SKIPPED_DIRS[@]} -gt 0 ]; then
+# Everything any ownership gate refused to delete (unowned entries and mixed
+# directories across all hosts) — listed once, at the end, so nothing is silent.
+if [ ${#_PLAN_SKIPPED[@]} -gt 0 ]; then
   echo "left in place (not provably gstack-managed — remove by hand if they are yours):" >&2
-  for _D in "${_SKIPPED_DIRS[@]}"; do
+  for _D in "${_PLAN_SKIPPED[@]}"; do
     echo "  $_D" >&2
   done
 fi

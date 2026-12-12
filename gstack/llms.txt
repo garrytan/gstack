@@ -133,6 +133,7 @@ Run with `browse <command> [args]`. Full reference: `browse/SKILL.md`.
 - `domain-skill save|list|show|edit|promote-to-global|rollback|rm <host?>`: Per-site notes the agent writes for itself.
 - `frame <sel|@ref|--name n|--url pattern|main>`: Switch command context to an iframe, or `main` to return to the top page.
 - `inbox [--clear]`: List sidebar inbox messages from the visible browser extension as JSON/text; --clear removes them after reading.
+- `run-code [--timeout <ms>] [--out <dir>] [--json] [--file <path> | - | <js>]`: Run a short Playwright script (`async (page, { saveArtifact, snapshot, sleep, settle }) => { ...
 - `skill list|show|run|test|rm <name?> [--arg k=v]... [--timeout=Ns]`: Run a browser-skill: deterministic Playwright script that drives the daemon over loopback HTTP.
 - `watch [stop]`: Start passive observation mode: records periodic snapshots while the user browses and blocks mutation commands.
 

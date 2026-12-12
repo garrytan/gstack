@@ -11,7 +11,11 @@ import { bunIsolationArgs } from '../lib/bun-isolation';
 import { checkContract, lookupContract, parseTranscript, type Contract } from '../lib/skill-contract';
 import { codexPreflight } from '../scripts/resolvers/constants';
 import { generateModelOverlay, readOverlay } from '../scripts/resolvers/model-overlay';
-import { outsideVoicePreflight } from '../scripts/resolvers/outside-voice';
+import { parsePreflightHost } from '../lib/review-precision';
+import { GEMINI_REVIEW_LOCAL_REFS } from '../scripts/gen-skill-docs';
+import { generateReviewInlineOutsidePreflight, outsideVoicePreflight } from '../scripts/resolvers/outside-voice';
+import { HOT_PATH_GEMINI_OVERLAY_MAX_BYTES, HOT_PATH_PREAMBLE_MAX_BYTES, shouldAppendHotPathOverlay } from '../scripts/resolvers/preamble/generate-hot-path-stub';
+import { PRELUDE_BYTE_BUDGET } from '../scripts/resolvers/runtime-root';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 import { result, say, slash, tool } from './helpers/skill-contract-fixture';
 
@@ -388,4 +392,191 @@ describe('generated /review docs, checklist, and Gemini overlay carry pre-clean 
       expect(text, label).toContain('edge cases and caller contracts');
     }
   });
+});
+
+describe('Gemini CLI review local references, default hot-path overlay, preflight host, and inline edge-case binding', () => {
+  const geminiOut = fs.mkdtempSync(path.join(TEMP, 'gemini-render-'));
+  const geminiGen = spawnSync(
+    process.execPath,
+    [...bunIsolationArgs(), path.join(ROOT, 'scripts', 'gen-skill-docs.ts'), '--host', 'gemini', '--out-dir', geminiOut],
+    { cwd: ROOT, encoding: 'utf8', timeout: 60_000 },
+  );
+  if (geminiGen.status !== 0) {
+    throw new Error(`gen-skill-docs --host gemini failed: ${geminiGen.stderr || geminiGen.stdout}`);
+  }
+
+  const geminiInstallRootOut = fs.mkdtempSync(path.join(TEMP, 'gemini-install-root-'));
+  const geminiInstallGen = spawnSync(
+    process.execPath,
+    [...bunIsolationArgs(), path.join(ROOT, 'scripts', 'gen-skill-docs.ts'), '--host', 'gemini', '--install-root', '/opt/gstack', '--out-dir', geminiInstallRootOut],
+    { cwd: ROOT, encoding: 'utf8', timeout: 60_000 },
+  );
+  if (geminiInstallGen.status !== 0) {
+    throw new Error(`gen-skill-docs --host gemini --install-root failed: ${geminiInstallGen.stderr || geminiInstallGen.stdout}`);
+  }
+
+  test('Gemini gstack-review emits skill-local references/checklist.md and sibling refs with zero out-of-skill escapes', () => {
+    for (const [label, outRoot] of [['default', geminiOut], ['install-root', geminiInstallRootOut]] as const) {
+      const reviewDir = path.join(outRoot, '.gemini-cli', 'skills', 'gstack-review');
+      const skillMd = fs.readFileSync(path.join(reviewDir, 'SKILL.md'), 'utf8');
+      const secondaryFlows = fs.readFileSync(path.join(reviewDir, 'references', 'secondary-flows.md'), 'utf8');
+      const checklistRef = fs.readFileSync(path.join(reviewDir, 'references', 'checklist.md'), 'utf8');
+
+      for (const file of ['blocker-gate.md', 'secondary-flows.md', 'specialist-dispatch.md', ...GEMINI_REVIEW_LOCAL_REFS]) {
+        expect(fs.existsSync(path.join(reviewDir, 'references', file)), `${label}: missing references/${file}`).toBe(true);
+      }
+
+      expect(skillMd, label).toContain('Read `references/checklist.md`');
+      expect(skillMd, label).toContain('`references/greptile-triage.md`');
+      expect(skillMd, label).not.toContain('~/.gemini/skills/gstack/review/checklist.md');
+      expect(skillMd, label).not.toContain('/opt/gstack/review/checklist.md');
+      expect(skillMd, label).not.toContain('~/.gemini/skills/gstack/review/greptile-triage.md');
+      expect(skillMd, label).not.toContain('/opt/gstack/review/greptile-triage.md');
+
+      expect(checklistRef, label).toContain('Sentinel & edge types');
+      expect(checklistRef, label).toContain('`references/gate-integrity.md`');
+      expect(checklistRef, label).not.toContain('~/.claude/skills/gstack');
+
+      for (const file of GEMINI_REVIEW_LOCAL_REFS) {
+        expect(secondaryFlows, `${label}: ${file}`).toContain(`\`references/${file}\``);
+        expect(secondaryFlows, `${label}: ${file}`).not.toContain(`\`review/${file}\``);
+      }
+      expect(secondaryFlows, label).toContain('`sections/full-workflow.md`');
+      expect(secondaryFlows, label).not.toContain('`review/sections/');
+    }
+
+    // Other hosts keep their original checklist path intact
+    const claudeSkill = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf8');
+    expect(claudeSkill).toContain('Read `~/.claude/skills/gstack/review/checklist.md`');
+  });
+
+  test('default --host gemini without --model emits model-overlays/gemini.md on the hot path within budget', () => {
+    const reviewPreamble = fs.readFileSync(path.join(geminiOut, '.gemini-cli', 'skills', 'gstack-review', 'sections', 'preamble.md'), 'utf8');
+    const browseSkill = fs.readFileSync(path.join(geminiOut, '.gemini-cli', 'skills', 'gstack-browse', 'SKILL.md'), 'utf8');
+
+    for (const [label, doc] of [['gstack-review/sections/preamble.md', reviewPreamble], ['gstack-browse/SKILL.md', browseSkill]] as const) {
+      expect(doc, label).toContain('## Model-Specific Behavioral Patch (gemini)');
+      expect(doc, label).toContain('never overrides `/review` verification depth');
+      expect(doc, label).toContain('`findings: 0` without checking edge cases and caller contracts');
+    }
+    expect(Buffer.byteLength(reviewPreamble, 'utf8')).toBeLessThanOrEqual(
+      HOT_PATH_PREAMBLE_MAX_BYTES + PRELUDE_BYTE_BUDGET + HOT_PATH_GEMINI_OVERLAY_MAX_BYTES,
+    );
+
+    expect(shouldAppendHotPathOverlay({ skillName: 'review', tmplPath: 'review/SKILL.md.tmpl', host: 'gemini', paths: HOST_PATHS.gemini, model: 'gemini', explicitModel: false })).toBe(true);
+    expect(shouldAppendHotPathOverlay({ skillName: 'review', tmplPath: 'review/SKILL.md.tmpl', host: 'codex', paths: HOST_PATHS.codex, model: 'gpt', explicitModel: false })).toBe(false);
+    expect(shouldAppendHotPathOverlay({ skillName: 'review', tmplPath: 'review/SKILL.md.tmpl', host: 'claude', paths: HOST_PATHS.claude, model: 'claude', explicitModel: false })).toBe(false);
+  });
+
+  test('outside-voice.ts emits --host gemini on Gemini and gstack-review-precision preflight --host gemini exits 0', () => {
+    expect(parsePreflightHost('gemini')).toBe('gemini');
+    expect(parsePreflightHost('claude')).toBe('claude');
+    expect(parsePreflightHost('codex')).toBe('codex');
+    expect(parsePreflightHost('bogus')).toBeNull();
+
+    const geminiPreflight = generateReviewInlineOutsidePreflight({
+      skillName: 'review',
+      tmplPath: 'review/SKILL.md.tmpl',
+      host: 'gemini',
+      paths: HOST_PATHS.gemini,
+    });
+    expect(geminiPreflight).toContain('gstack-review-precision preflight --host gemini');
+    expect(geminiPreflight).not.toContain('--host claude');
+
+    const geminiSkill = fs.readFileSync(path.join(geminiOut, '.gemini-cli', 'skills', 'gstack-review', 'SKILL.md'), 'utf8');
+    expect(geminiSkill).toContain('gstack-review-precision preflight --host gemini');
+    expect(geminiSkill).not.toContain('gstack-review-precision preflight --host claude');
+
+    const state = makeCleanState();
+    const run = (args: string[], extra: Record<string, string>) =>
+      spawnSync(process.execPath, [...bunIsolationArgs(), PRECISION_BIN, 'preflight', ...args], {
+        cwd: ROOT,
+        env: cleanEnv({ HOME: state, GSTACK_STATE_ROOT: state, ...extra }),
+        encoding: 'utf8',
+        timeout: 15_000,
+      });
+
+    const offlineRes = run(['--host', 'gemini'], { GSTACK_OFFLINE: '1', GSTACK_ACTIVE_HOST: 'gemini' });
+    expect(offlineRes.status).toBe(0);
+    expect(offlineRes.stdout.trim()).toBe('CODEX_MODE: offline');
+
+    const eqRes = run(['--host=gemini'], { GSTACK_OFFLINE: '1' });
+    expect(eqRes.status).toBe(0);
+    expect(eqRes.stdout.trim()).toBe('CODEX_MODE: offline');
+
+    const disabledRes = run(['--host', 'gemini'], { GSTACK_NO_VOICE: '1' });
+    expect(disabledRes.status).toBe(0);
+    expect(disabledRes.stdout.trim()).toBe('CODEX_MODE: disabled');
+
+    const underCodexRes = run(['--host', 'gemini'], { GSTACK_ACTIVE_HOST: 'codex' });
+    expect(underCodexRes.status).toBe(0);
+    expect(underCodexRes.stdout.trim()).toBe('CODEX_MODE: under_codex');
+
+    const missingCliRes = run(['--host', 'gemini'], { PATH: state, GSTACK_ACTIVE_HOST: 'gemini' });
+    expect(missingCliRes.status).toBe(0);
+    expect(missingCliRes.stdout.trim()).toBe('CODEX_MODE: not_installed');
+
+    const invalidRes = run(['--host', 'invalid-host'], {});
+    expect(invalidRes.status).toBe(2);
+  });
+
+  test.skipIf(IS_WIN32)('inline /review instructs separate --start/--finish + completed/converged for edge-case-audit and binds verified', () => {
+    const claudeSkill = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf8');
+    const geminiSkill = fs.readFileSync(path.join(geminiOut, '.gemini-cli', 'skills', 'gstack-review', 'SKILL.md'), 'utf8');
+    for (const [label, doc] of [['claude', claudeSkill], ['gemini', geminiSkill]] as const) {
+      expect(doc, label).toContain('`gstack-review-log --start review` & `--start edge-case-audit`');
+      expect(doc, label).toContain('`edge-case-audit`: same+`"source":"in-host"`+own `--finish`');
+    }
+
+    const repo = fs.mkdtempSync(path.join(TEMP, 's4-repo-'));
+    const state = fs.mkdtempSync(path.join(TEMP, 's4-state-'));
+    const git = (args: string[]) => {
+      const res = spawnSync('git', args, { cwd: repo, encoding: 'utf8', timeout: 10_000 });
+      if (res.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${res.stderr}`);
+    };
+    git(['init', '-q', '-b', 'main']);
+    git(['config', 'user.email', 'test@example.com']);
+    git(['config', 'user.name', 'Test User']);
+    fs.writeFileSync(path.join(repo, 'app.ts'), 'export const x = 1;\n', 'utf8');
+    git(['add', 'app.ts']);
+    git(['commit', '-q', '-m', 'init']);
+    git(['checkout', '-q', '-b', 'feat']);
+    fs.writeFileSync(path.join(repo, 'app.ts'), 'export const x = 2;\n', 'utf8');
+    git(['commit', '-qam', 'change']);
+
+    const reviewLogBin = path.join(ROOT, 'bin', 'gstack-review-log');
+    const logEnv = cleanEnv({ HOME: state, GSTACK_STATE_ROOT: state, GSTACK_SESSION_KIND: 'unattended' });
+    const runLog = (args: string[]) =>
+      spawnSync('bash', [reviewLogBin, ...args], { cwd: repo, env: logEnv, encoding: 'utf8', timeout: 15_000 });
+
+    const rStart = runLog(['--start', 'review']);
+    const eStart = runLog(['--start', 'edge-case-audit']);
+    const eStart2 = runLog(['--start', 'edge-case-audit']);
+    expect(rStart.status).toBe(0);
+    expect(eStart.status).toBe(0);
+    expect(eStart2.status).toBe(0);
+
+    const rFinish = runLog(['{"skill":"review","status":"clean","critical":0,"findings":[],"completed":true,"converged":true}', '--finish', rStart.stdout.trim()]);
+    const eFinishOk = runLog(['{"skill":"edge-case-audit","status":"clean","source":"in-host","critical":0,"findings":[],"completed":true,"converged":true}', '--finish', eStart.stdout.trim()]);
+    const eFinishIncomplete = runLog(['{"skill":"edge-case-audit","status":"clean","source":"in-host"}', '--finish', eStart2.stdout.trim()]);
+    const eFinishUncaptured = runLog(['{"skill":"edge-case-audit","status":"clean","source":"in-host","completed":true,"converged":true}']);
+    expect(rFinish.status).toBe(0);
+    expect(eFinishOk.status).toBe(0);
+    expect(eFinishIncomplete.status).toBe(0);
+    expect(eFinishUncaptured.status).toBe(0);
+
+    const projectsDir = path.join(state, 'projects');
+    const slugDir = fs.readdirSync(projectsDir)[0]!;
+    const rows = fs.readFileSync(path.join(projectsDir, slugDir, 'feat-reviews.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line));
+    expect(rows).toHaveLength(4);
+    expect(rows[0].skill).toBe('review');
+    expect(rows[0].review_binding.state).toBe('verified');
+    expect(rows[1].skill).toBe('edge-case-audit');
+    expect(rows[1].review_binding.state).toBe('verified');
+    expect(rows[2].review_binding.state).toBe('incomplete');
+    expect(rows[3].review_binding.state).toBe('uncaptured');
+  }, 30_000);
 });
