@@ -341,6 +341,8 @@ describe('parity with the measured prototype', () => {
     'lib/careful-prefilter.ts': 'hosts/claude/hooks/destructive-guard-hook.ts imports it (plain read-only commands answered without check-careful.sh), so it reaches every consumer of that hook and of the Codex hook that wraps it',
     'lib/freeze-path.ts': 'hosts/codex/hooks/codex-freeze-hook.ts and hosts/claude/hooks/freeze-precheck.ts import it (the path resolver moved out of the Codex hook), so it reaches every consumer of the freeze hooks',
     'lib/review-ledger-id.ts': 'lib/review-evidence.ts, lib/review-scope.ts, lib/ruled-notes.ts, lib/review-trailer-clearing.ts and bin/gstack-review-scope import it (pass-qualified ledger_id parser), so it reaches every consumer of gstack-review-log, gstack-review-read, gstack-review-scope and gstack-ship-receipt',
+    'bin/gstack-slug': 'browse/src/project-slug.ts imports lib/bin-context.ts, which shares the v3 slug-cache and .repo-identity contract with bin/gstack-slug, so it reaches every consumer of browse project slugs',
+    'bin/gstack-remote-identity.sh': 'bin/gstack-slug sources bin/gstack-remote-identity.sh for canonical remote identity and collision hashing, so it shares the same browse consumer closure',
   };
 
   test('the shipped map equals or is a reviewed superset of the prototype map on this checkout', () => {

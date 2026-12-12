@@ -26,23 +26,61 @@ eval "$("$_BIN/gstack-slug" 2>/dev/null)" 2>/dev/null || true
 _BRANCH=$(git branch --show-current 2>/dev/null | tr -cd 'a-zA-Z0-9._/-')
 _BRANCH=${_BRANCH:-unknown}
 _PROJ="$_GH/projects/${SLUG:-unknown}"
-[ -d "$_PROJ" ] || exit 0
+
+# Ignore ownership/migration metadata files when checking whether private
+# project state exists, so an empty project bucket with only .repo-identity
+# prints nothing.
+_HAS_PRIV=0
+if [ -d "$_PROJ" ]; then
+  for _pf in "$_PROJ"/* "$_PROJ"/.[!.]* "$_PROJ"/..?*; do
+    [ -e "$_pf" ] || [ -L "$_pf" ] || continue
+    _pb="${_pf##*/}"
+    case "$_pb" in .repo-identity|.repo-identity.*|.former-slugs|.former-slugs.*) continue ;; esac
+    _HAS_PRIV=1
+    break
+  done
+fi
+
+_HAS_PRIV_DEC=0
+if [ -f "$_PROJ/decisions.active.json" ] || [ -f "$_PROJ/decisions.jsonl" ]; then
+  _HAS_PRIV_DEC=1
+fi
+
+_HAS_REPO_DEC=0
+_REPO_TOP=$(git rev-parse --show-toplevel 2>/dev/null || true)
+if [ -n "$_REPO_TOP" ] && [ -d "$_REPO_TOP/.gstack" ] && [ ! -L "$_REPO_TOP/.gstack" ] && [ -f "$_REPO_TOP/.gstack/decisions.jsonl" ] && [ ! -L "$_REPO_TOP/.gstack/decisions.jsonl" ]; then
+  _HAS_REPO_DEC=1
+fi
+
+[ "$_HAS_PRIV" -eq 1 ] || [ "$_HAS_REPO_DEC" -eq 1 ] || exit 0
+
+_DEC_OUT=""
+if [ "$_HAS_PRIV_DEC" -eq 1 ] || [ "$_HAS_REPO_DEC" -eq 1 ]; then
+  _DEC_OUT=$("$_BIN/gstack-decision-search" --recent 5 2>/dev/null || true)
+fi
+
+if [ "$_HAS_PRIV" -eq 0 ] && [ -z "$_DEC_OUT" ]; then
+  exit 0
+fi
+
 {
   echo "--- RECENT ARTIFACTS ---"
-  find "$_PROJ/ceo-plans" "$_PROJ/checkpoints" -type f -name "*.md" -print0 2>/dev/null | xargs -0 -r ls -t -- 2>/dev/null | head -3
-  [ -f "$_PROJ/${BRANCH:-unknown}-reviews.jsonl" ] && echo "REVIEWS: $(wc -l < "$_PROJ/${BRANCH:-unknown}-reviews.jsonl" | tr -d ' ') entries"
-  if [ -f "$_PROJ/timeline.jsonl" ]; then
-    tail -5 "$_PROJ/timeline.jsonl"
-    _LAST=$(grep "\"branch\":\"${_BRANCH}\"" "$_PROJ/timeline.jsonl" 2>/dev/null | grep '"event":"completed"' | tail -1)
-    [ -n "$_LAST" ] && echo "LAST_SESSION: $_LAST"
-    _RECENT_SKILLS=$(grep "\"branch\":\"${_BRANCH}\"" "$_PROJ/timeline.jsonl" 2>/dev/null | grep '"event":"completed"' | tail -3 | grep -o '"skill":"[^"]*"' | sed 's/"skill":"//;s/"//' | tr '\n' ',')
-    [ -n "$_RECENT_SKILLS" ] && echo "RECENT_PATTERN: $_RECENT_SKILLS"
+  if [ "$_HAS_PRIV" -eq 1 ]; then
+    find "$_PROJ/ceo-plans" "$_PROJ/checkpoints" -type f -name "*.md" -print0 2>/dev/null | xargs -0 -r ls -t -- 2>/dev/null | head -3
+    [ -f "$_PROJ/${BRANCH:-unknown}-reviews.jsonl" ] && echo "REVIEWS: $(wc -l < "$_PROJ/${BRANCH:-unknown}-reviews.jsonl" | tr -d ' ') entries"
+    if [ -f "$_PROJ/timeline.jsonl" ]; then
+      tail -5 "$_PROJ/timeline.jsonl"
+      _LAST=$(grep "\"branch\":\"${_BRANCH}\"" "$_PROJ/timeline.jsonl" 2>/dev/null | grep '"event":"completed"' | tail -1)
+      [ -n "$_LAST" ] && echo "LAST_SESSION: $_LAST"
+      _RECENT_SKILLS=$(grep "\"branch\":\"${_BRANCH}\"" "$_PROJ/timeline.jsonl" 2>/dev/null | grep '"event":"completed"' | tail -3 | grep -o '"skill":"[^"]*"' | sed 's/"skill":"//;s/"//' | tr '\n' ',')
+      [ -n "$_RECENT_SKILLS" ] && echo "RECENT_PATTERN: $_RECENT_SKILLS"
+    fi
+    _LATEST_CP=$(find "$_PROJ/checkpoints" -name "*.md" -type f -print0 2>/dev/null | xargs -0 -r ls -t -- 2>/dev/null | head -1)
+    [ -n "$_LATEST_CP" ] && printf 'LATEST_CHECKPOINT: %s\n' "$_LATEST_CP"
   fi
-  _LATEST_CP=$(find "$_PROJ/checkpoints" -name "*.md" -type f -print0 2>/dev/null | xargs -0 -r ls -t -- 2>/dev/null | head -1)
-  [ -n "$_LATEST_CP" ] && printf 'LATEST_CHECKPOINT: %s\n' "$_LATEST_CP"
-  if [ -f "$_PROJ/decisions.active.json" ]; then
+  if [ "$_HAS_PRIV_DEC" -eq 1 ] || [ -n "$_DEC_OUT" ]; then
     echo "--- ACTIVE DECISIONS (recent, scope-relevant) ---"
-    "$_BIN/gstack-decision-search" --recent 5 2>/dev/null
+    [ -n "$_DEC_OUT" ] && printf '%s\n' "$_DEC_OUT"
     echo "--- END DECISIONS ---"
   fi
   echo "--- END ARTIFACTS ---"

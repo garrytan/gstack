@@ -114,4 +114,79 @@ describe('gstack-context-recovery', () => {
       }
     });
   }
+
+  test('loads committed .gstack/decisions.jsonl even when no private state exists', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-cr-a17-'));
+    try {
+      const repo = path.join(tmp, 'team-repo');
+      const state = path.join(tmp, 'state');
+      fs.mkdirSync(repo, { recursive: true });
+      fs.mkdirSync(state, { recursive: true });
+      expect(spawnSync('git', ['init', '-q', '-b', 'main', repo], { timeout: 30_000 }).status).toBe(0);
+      const logBin = path.join(path.resolve(import.meta.dir, '..'), 'bin', 'gstack-decision-log');
+      const logRes = spawnSync(
+        'bun',
+        [logBin, '--repo', JSON.stringify({ decision: 'Use Postgres JSONB for settings', scope: 'repo', source: 'user' })],
+        { cwd: repo, encoding: 'utf-8', timeout: 30_000, env: { PATH: process.env.PATH ?? '', HOME: tmp, GSTACK_HOME: state } },
+      );
+      expect(logRes.status, logRes.stderr).toBe(0);
+
+      // Fresh checkout: zero private project artifacts in state root before recovery runs.
+      expect(fs.existsSync(path.join(state, 'projects'))).toBe(false);
+
+      const result = recover(repo, { HOME: tmp, GSTACK_HOME: state });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain('--- RECENT ARTIFACTS ---');
+      expect(result.stdout).toContain('--- ACTIVE DECISIONS (recent, scope-relevant) ---');
+      expect(result.stdout).toContain('Use Postgres JSONB for settings');
+      expect(result.stdout).toContain('[repo]');
+      expect(result.stdout).toContain('--- END DECISIONS ---');
+      expect(result.stdout).toContain('--- END ARTIFACTS ---');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('empty-state control: fresh repo without committed decisions or private state prints nothing even after .repo-identity is created', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-cr-a17-empty-'));
+    try {
+      const repo = path.join(tmp, 'clean-repo');
+      const state = path.join(tmp, 'state');
+      fs.mkdirSync(repo, { recursive: true });
+      fs.mkdirSync(state, { recursive: true });
+      expect(spawnSync('git', ['init', '-q', '-b', 'main', repo], { timeout: 30_000 }).status).toBe(0);
+
+      // No GSTACK_PROJECT_SLUG override: gstack-slug creates projects/clean-repo/.repo-identity,
+      // yet context-recovery must still treat the project as having no state and print nothing.
+      const first = recover(repo, { HOME: tmp, GSTACK_HOME: state });
+      expect(first.status, first.stderr).toBe(0);
+      expect(first.stdout).toBe('');
+      expect(fs.existsSync(path.join(state, 'projects', 'clean-repo', '.repo-identity'))).toBe(true);
+
+      // Second run (warm v3 cache hit with .repo-identity present) also prints nothing.
+      const second = recover(repo, { HOME: tmp, GSTACK_HOME: state });
+      expect(second.status, second.stderr).toBe(0);
+      expect(second.stdout).toBe('');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('committed .gstack/decisions.jsonl with only invalid lines and no private state prints nothing', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-cr-a17-bad-'));
+    try {
+      const repo = path.join(tmp, 'bad-dec-repo');
+      const state = path.join(tmp, 'state');
+      fs.mkdirSync(path.join(repo, '.gstack'), { recursive: true });
+      fs.mkdirSync(state, { recursive: true });
+      expect(spawnSync('git', ['init', '-q', '-b', 'main', repo], { timeout: 30_000 }).status).toBe(0);
+      fs.writeFileSync(path.join(repo, '.gstack', 'decisions.jsonl'), 'not valid json\n');
+
+      const result = recover(repo, { HOME: tmp, GSTACK_HOME: state });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toBe('');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

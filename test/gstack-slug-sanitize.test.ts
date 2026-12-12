@@ -100,8 +100,9 @@ describe('slug cache hygiene', () => {
         timeout: 30_000,
       });
       expect(r.exitCode).toBe(0);
-      const entries = fs.readdirSync(path.join(home, 'slug-cache'));
-      expect(entries.length).toBe(1);
+      const entries = fs.readdirSync(path.join(home, 'slug-cache'), { withFileTypes: true });
+      expect(entries.filter(e => e.isFile()).length).toBe(1);
+      expect(fs.readdirSync(path.join(home, 'slug-cache', 'v3')).length).toBe(1);
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }

@@ -314,14 +314,32 @@ function hermeticArtifactReadArgs(cwd: string, childEnv: Record<string, string>,
   for (const directory of [dirs.runRoot, dirs.gstackHome, path.join(fixture, '.git')]) {
     if (!fs.lstatSync(directory).isDirectory()) throw new Error(`${label} artifact Read refuses substituted directories`);
   }
-  // Use the same native slug resolver before granting anything; never allow
-  // an ancestor project or a foreign remote to redirect this fixture's scope.
-  const resolved = execFileSync('bash', [path.join(repoRoot(), 'bin', 'gstack-slug')], {
-    cwd: fixture, env: childEnv, encoding: 'utf8', timeout: 10_000,
-  }).match(/^SLUG=([^\r\n]+)$/m)?.[1];
-  if (resolved !== slug) throw new Error(`${label} artifact Read requires the exact fixture project slug`);
   const project = path.join(dirs.gstackHome, 'projects', slug);
   const scope = path.join(project, artifactDirectory);
+  for (const directory of [path.dirname(project), project, scope]) {
+    const existing = fs.lstatSync(directory, { throwIfNoEntry: false });
+    if (existing && !existing.isDirectory()) throw new Error(`${label} artifact Read refuses substituted directories`);
+  }
+  // Probe in a throwaway state root first so a rejected foreign remote cannot
+  // create a bucket inside dirs.gstackHome; only claim real ownership once
+  // the fixture's exact slug is verified.
+  const probeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-slug-probe-'));
+  let resolved: string | undefined;
+  try {
+    resolved = execFileSync('bash', [path.join(repoRoot(), 'bin', 'gstack-slug')], {
+      cwd: fixture,
+      env: { ...childEnv, GSTACK_HOME: probeHome, GSTACK_STATE_ROOT: probeHome },
+      encoding: 'utf8',
+      timeout: 10_000,
+    }).match(/^SLUG=([^\r\n]+)$/m)?.[1];
+  } finally {
+    fs.rmSync(probeHome, { recursive: true, force: true });
+  }
+  if (resolved !== slug) throw new Error(`${label} artifact Read requires the exact fixture project slug`);
+  const liveResolved = execFileSync('bash', [path.join(repoRoot(), 'bin', 'gstack-slug')], {
+    cwd: fixture, env: childEnv, encoding: 'utf8', timeout: 10_000,
+  }).match(/^SLUG=([^\r\n]+)$/m)?.[1];
+  if (liveResolved !== slug) throw new Error(`${label} artifact Read requires the exact fixture project slug`);
   for (const directory of [path.dirname(project), project, scope]) {
     const existing = fs.lstatSync(directory, { throwIfNoEntry: false });
     if (existing && !existing.isDirectory()) throw new Error(`${label} artifact Read refuses substituted directories`);

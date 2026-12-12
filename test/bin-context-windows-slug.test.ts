@@ -64,17 +64,24 @@ describe("native slug fallback mirrors bin/gstack-slug", () => {
     expect(slugFromEnvironment(path.join(tmp, "home"), cwd)).toBe("cached-wins");
   });
 
-  test("step 2: derives owner-repo from the git remote, https and ssh alike", () => {
-    for (const [url, want] of [
-      ["https://github.com/acme/Widget.git", "acme-Widget"],
-      ["git@github.com:acme/Widget.git", "acme-Widget"],
-      ["https://gitlab.com/acme/Widget", "acme-Widget"],
-    ] as const) {
+  test("step 2: derives owner-repo from the git remote, https and ssh alike, isolating cross-host collisions", () => {
+    // Same canonical remote (https + ssh on github.com) shares one bucket.
+    for (const url of [
+      "https://github.com/acme/Widget.git",
+      "git@github.com:acme/Widget.git",
+    ]) {
       const cwd = fs.mkdtempSync(path.join(tmp, "repo-"));
       spawnSync("git", ["init", "-q"], { cwd, timeout: 30_000 });
       spawnSync("git", ["remote", "add", "origin", url], { cwd, timeout: 30_000 });
-      expect(slugFromEnvironment(path.join(tmp, "home2"), cwd)).toBe(want);
+      expect(slugFromEnvironment(path.join(tmp, "home2"), cwd)).toBe("acme-Widget");
     }
+    // A different host with the same owner/repo gets acme-Widget in a fresh home,
+    // and disambiguates to acme-Widget-<8hex> when sharing a home with github.com/acme/Widget.
+    const glCwd = fs.mkdtempSync(path.join(tmp, "repo-gl-"));
+    spawnSync("git", ["init", "-q"], { cwd: glCwd, timeout: 30_000 });
+    spawnSync("git", ["remote", "add", "origin", "https://gitlab.com/acme/Widget"], { cwd: glCwd, timeout: 30_000 });
+    expect(slugFromEnvironment(path.join(tmp, "home2-gl"), glCwd)).toBe("acme-Widget");
+    expect(slugFromEnvironment(path.join(tmp, "home2"), glCwd)).toMatch(/^acme-Widget-[0-9a-f]{8}$/);
   });
 
   test("step 3: falls back to the sanitized directory name", () => {

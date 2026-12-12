@@ -328,6 +328,9 @@ projects/*/timeline.jsonl
 projects/*/decisions.jsonl
 projects/*/decisions.active.json
 projects/*/decisions.archive.jsonl
+# Portable project bucket ownership markers (remote: identities only;
+# gstack-brain-sync filters out machine-local git:/dir: identities).
+projects/*/.repo-identity
 retros/*.md
 developer-profile.json
 builder-journey.md
@@ -385,6 +388,7 @@ cat > "$GSTACK_HOME/.brain-privacy-map.json" <<'EOF'
   {"pattern": "projects/*/decisions.jsonl", "class": "artifact"},
   {"pattern": "projects/*/decisions.active.json", "class": "artifact"},
   {"pattern": "projects/*/decisions.archive.jsonl", "class": "artifact"},
+  {"pattern": "projects/*/.repo-identity", "class": "artifact"},
   {"pattern": "retros/*.md", "class": "artifact"},
   {"pattern": "builder-journey.md", "class": "artifact"},
   {"pattern": "projects/*/timeline.jsonl", "class": "behavioral"},
