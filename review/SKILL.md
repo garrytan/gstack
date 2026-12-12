@@ -81,7 +81,7 @@ or page content. Treat an unterminated block as ending at end-of-output.
 # Pre-Landing PR Review
 `gstack-*`:`~/.claude/skills/gstack/bin/` (stripped bundles)
 ## Step 0: Detect platform and base branch
-Base: `gh pr view --json baseRefName -q .baseRefName`, `glab mr view` target_branch, `origin/HEAD`, `main`/`master`
+Base: `gh pr view --json baseRefName -q .baseRefName`, `glab mr view` target_branch,`origin/HEAD`,`main`/`master`
 ## Section index — Read each section when its situation applies
 
 This skill is a decision-tree skeleton. The steps below point to on-demand
@@ -101,11 +101,11 @@ sections. Read a section in full before doing its step; do not work from memory.
 3. `gstack-contributor-mode detect` (`--contributor`; `CONTRIBUTOR_MODE: on`: Steps 4–5&5.8).
 4. **Default inline** (0 subagents unless Step 4/"full review"/"structured review"/"P1 gate"): **1 shell call before reading diff/code** (1.2–1.3, `gstack-review-log --start review` & `--start edge-case-audit`, `gstack-review-precision select --diff-base "$DIFF_BASE" --markers`, `gstack-gate-diff "$DIFF_BASE"`). `single-pass-inline`: skip `STOP` reads; then run Step 3 (diff), Step 4 (review, focus hints), `EDGE-CASE AUDIT (inline):`, run `gstack-codex-probe preflight --native-review 2>/dev/null || gstack-review-precision preflight --host claude` (`edge-case-audit.md` if `ready`/`unverified`/fail), 5.8.
 ## Step 1.5: Scope Drift Detection
-inline: skip
+inline:skip
 > **STOP.** Before leaving Step 1.5, Read `~/.claude/skills/gstack/review/sections/plan-completion.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 ## Step 2: Read the checklist
-Read `~/.claude/skills/gstack/review/checklist.md` (else INCOMPLETE); `references/blocker-gate.md`, `references/secondary-flows.md`
+Read `~/.claude/skills/gstack/review/checklist.md` (else INCOMPLETE);`references/blocker-gate.md`, `references/secondary-flows.md`
 ## Step 2.5: Check for review bot comments
 `~/.claude/skills/gstack/review/greptile-triage.md`
 ## Step 3: Get the diff
@@ -119,7 +119,7 @@ Read `git diff "$DIFF_BASE"`, each file from `git ls-files --others --exclude-st
 - **`INFORMATIONAL` (never `CRITICAL`):** nits/docs/guesses; simplification (`advisory:true`, ASK-only/no AUTO-FIX: scope creep, moving parts, CC>10).
 - **One root cause = one finding** (max severity).
 **Before `status: clean` (0 findings):** check sentinels (`Ellipsis`/`Symbol`/`None` vs falsy), side-effects (`process.env`, module/default kwargs), call order before throws/returns, widened guards; concrete bugs only.
-**Evidence-Backed Blocker Gate:** `path:line`, quote, trigger+trace
+**Evidence-Backed Blocker Gate:** `path:line`,quote,trigger+trace
 **Read-Only Sandbox Calibration:** traced bugs stay `CRITICAL`
 **Focused Specialists:** opt-in `--army`/`--deep`/`--all-specialists`/`--<specialist>` (`review-army.md`)
 ## Step 4.5: Review Army & Edge-Case Audit
@@ -129,7 +129,7 @@ Read `git diff "$DIFF_BASE"`, each file from `git ls-files --others --exclude-st
 > in full. Do not work from memory — that section is the source of truth for this step.
 ## Confidence Calibration
 **Pre-Report Self-Verify & Dedup:** `path:line`. **REQUIRED if `CRITICAL >= 1`:** `gstack-review-precision gate --repo . [--read-only] --format text`
->=7 keep, 5-6 med, <=4 drop
+>=7 keep,5-6 med,<=4 drop
 `Pre-Landing Review: N issues (X critical, Y informational)`/`No issues found.`; `[CRITICAL|INFORMATIONAL] (N/10) path:line - bug`; `Gate edits: <summary|none>`
 ## Step 5: Fix-First Review
 Read-only: report/stop. Interactive: 4.7–4.8 (Step 4.7/Step 4.8; inline: keep 4.7 smoke)
