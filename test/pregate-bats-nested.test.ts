@@ -40,23 +40,23 @@ describe('bats tests (#3161)', () => {
   });
 
   test('parseSummary reads the bats TAP plan and the pretty summary', () => {
-    expect(parseSummary('1..1\nok 1 x')).toEqual({ ran: 1, failed: 0 });
-    expect(parseSummary('1..0')).toEqual({ ran: 0, failed: 0 });
-    expect(parseSummary('1..2\nok 1 a\nnot ok 2 b')).toEqual({ ran: 2, failed: 1 });
-    expect(parseSummary('3 tests, 1 failure')).toEqual({ ran: 3, failed: 1 });
-    expect(parseSummary('1 test, 0 failures')).toEqual({ ran: 1, failed: 0 });
+    expect(parseSummary('1..1\nok 1 x')).toEqual({ executed: 1, skipped: 0, failed: 0 });
+    expect(parseSummary('1..0')).toEqual({ executed: 0, skipped: 0, failed: 0 });
+    expect(parseSummary('1..2\nok 1 a\nnot ok 2 b')).toEqual({ executed: 2, skipped: 0, failed: 1 });
+    expect(parseSummary('3 tests, 1 failure')).toEqual({ executed: 3, skipped: 0, failed: 1 });
+    expect(parseSummary('1 test, 0 failures')).toEqual({ executed: 1, skipped: 0, failed: 0 });
     // A bats-looking line inside output that ends with another runner's summary must not mask it.
-    expect(parseSummary('1..0\n===== 1 passed in 0.1s =====')).toEqual({ ran: 1, failed: 0 });
-    expect(parseSummary('0 tests, 0 failures\n===== 1 passed in 0.1s =====')).toEqual({ ran: 1, failed: 0 });
-    expect(parseSummary('1..0\n===== 1 passed in 0.1s =====', 'pytest {files}')).toEqual({ ran: 1, failed: 0 });
+    expect(parseSummary('1..0\n===== 1 passed in 0.1s =====')).toEqual({ executed: 1, skipped: 0, failed: 0 });
+    expect(parseSummary('0 tests, 0 failures\n===== 1 passed in 0.1s =====')).toEqual({ executed: 1, skipped: 0, failed: 0 });
+    expect(parseSummary('1..0\n===== 1 passed in 0.1s =====', 'pytest {files}')).toEqual({ executed: 1, skipped: 0, failed: 0 });
     // With a bats runner the bats summary wins over stray words from test output.
     for (const runner of ['bats {files}', 'CI=1 bats {files}', './node_modules/.bin/bats {files}']) {
-      expect(parseSummary('1..1\n# No tests found\nok 1 works', runner)).toEqual({ ran: 1, failed: 0 });
-      expect(parseSummary('1..0\n# 1 passed', runner)).toEqual({ ran: 0, failed: 0 });
+      expect(parseSummary('1..1\n# No tests found\nok 1 works', runner)).toEqual({ executed: 1, skipped: 0, failed: 0 });
+      expect(parseSummary('1..0\n# 1 passed', runner)).toEqual({ executed: 0, skipped: 0, failed: 0 });
     }
-    for (const runner of ['npx bats {files}', 'pnpm exec bats {files}', 'bats {files}', 'CI=1 bats {files}', './node_modules/.bin/bats {files}', 'make bats']) expect(parseSummary('1..1\nok 1 No tests found', runner)).toEqual({ ran: 1, failed: 0 });
+    for (const runner of ['npx bats {files}', 'pnpm exec bats {files}', 'bats {files}', 'CI=1 bats {files}', './node_modules/.bin/bats {files}', 'make bats']) expect(parseSummary('1..1\nok 1 No tests found', runner)).toEqual({ executed: 1, skipped: 0, failed: 0 });
     // Runners that merely contain the letters keep the generic behaviour.
-    for (const runner of ['bats-core {files}', 'node scripts/run-bats.js {files}', 'pytest {files}']) expect(parseSummary('1..1\nok 1 No tests found', runner)).toEqual({ ran: 0, failed: 0 });
+    for (const runner of ['bats-core {files}', 'node scripts/run-bats.js {files}', 'pytest {files}']) expect(parseSummary('1..1\nok 1 No tests found', runner)).toEqual({ executed: 0, skipped: 0, failed: 0 });
   });
 
   test('end to end: a declared dependency selects the .bats file and runs it with the bats runner; a runner reporting 0 tests is ZERO-RUN', () => {

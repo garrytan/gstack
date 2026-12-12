@@ -47,6 +47,7 @@ export const META_COMMANDS = new Set([
   'skill',
   'cdp',
   'memory',
+  'run-code',
 ]);
 
 export const ALL_COMMANDS = new Set([...READ_COMMANDS, ...WRITE_COMMANDS, ...META_COMMANDS]);
@@ -334,6 +335,8 @@ export const COMMAND_DESCRIPTIONS: Record<string, { category: string; descriptio
   'skill':        { category: 'Meta', description: 'Run a browser-skill: deterministic Playwright script that drives the daemon over loopback HTTP. 3-tier lookup (project > global > bundled). Spawned scripts get a per-spawn scoped token (read+write only) — never the daemon root token.', usage: 'skill list|show|run|test|rm <name?> [--arg k=v]... [--timeout=Ns]' },
   // CDP escape hatch (deny-default; see browse/src/cdp-allowlist.ts)
   'cdp':          { category: 'Inspection', description: 'Raw Chrome DevTools Protocol method dispatch. Deny-default: only methods enumerated in `browse/src/cdp-allowlist.ts` (CDP_ALLOWLIST const) are reachable; any other method 403s. Each allowlist entry declares scope (tab vs browser) and output (trusted vs untrusted) — untrusted methods (data-exfil-shaped, e.g. Network.getResponseBody) get UNTRUSTED-envelope wrapped output. To discover allowed methods: read `browse/src/cdp-allowlist.ts`. Example: `$B cdp Page.getLayoutMetrics`.', usage: 'cdp <Domain.method> [json-params]' },
+  // Sandboxed local headless Playwright script over single-tab scoped CDP
+  'run-code':     { category: 'Meta', description: 'Run a short Playwright script (`async (page, { saveArtifact, snapshot, sleep, settle }) => { ... }` or top-level body) in an isolated local worker against the authorized headless tab over single-tab scoped CDP. Local root headless sessions only (denied over tunnel, paired/skill tokens, headed profiles, and Windows). Use `-` for stdin or `--file <path>`; persist screenshots/downloads with `--out <dir>` and `saveArtifact`; structured output with `--json`.', usage: 'run-code [--timeout <ms>] [--out <dir>] [--json] [--file <path> | - | <js>]' },
 };
 
 // Load-time validation: descriptions must cover exactly the command sets

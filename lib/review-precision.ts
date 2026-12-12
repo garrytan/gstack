@@ -9,6 +9,13 @@ export const REVIEW_EXCL_PREAMBLE_BYTE_BUDGET = 8_000;
 export const LEAN_PREAMBLE_BYTE_ALLOWANCE = 1_400;
 export const REVIEW_BODY_BYTE_BUDGET = REVIEW_SKILL_BYTE_BUDGET - LEAN_PREAMBLE_BYTE_ALLOWANCE;
 
+export const PREFLIGHT_HOSTS = ['claude', 'codex', 'gemini'] as const;
+export type PreflightHost = (typeof PREFLIGHT_HOSTS)[number];
+
+export function parsePreflightHost(raw: string | undefined): PreflightHost | null {
+  return raw === 'claude' || raw === 'codex' || raw === 'gemini' ? raw : null;
+}
+
 export const GATE_JSONL_SCHEMA_EXAMPLE =
   '{"path":"src/file.ts","line":42,"severity":"CRITICAL","summary":"...","quote":"<verbatim line>","trigger":"<reachable input>","executionTrace":"<step-by-step path>","caller_guard_checked":true,"confidence":9}';
 export const GATE_JSONL_SCHEMA_HINT =

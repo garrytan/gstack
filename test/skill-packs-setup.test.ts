@@ -715,4 +715,53 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
     expect(fs.existsSync(path.join(codexSkillsDir, 'gstack-digital-twin', 'SKILL.md'))).toBe(true);
   }, 120_000);
 
+  test('/office-hours handoff filters offers by installed availability across Core-10, --add-include plan-design-review, and design pack', () => {
+    const f = makeSetupFixture();
+    const handoff = fs.readFileSync(path.join(ROOT, 'office-hours', 'sections', 'design-and-handoff.md'), 'utf-8');
+    const nextSkillSection = handoff.slice(
+      handoff.indexOf('### Next-skill recommendations'),
+      handoff.indexOf('## Before telemetry:'),
+    );
+
+    // Core-10 installs plan-eng-review and plan-ceo-review, NOT plan-design-review.
+    const rCore = f.runSetup();
+    expect(rCore.status, rCore.stdout + rCore.stderr).toBe(0);
+    expect(f.linkedSkills()).toContain('plan-eng-review');
+    expect(f.linkedSkills()).toContain('plan-ceo-review');
+    expect(f.linkedSkills()).not.toContain('plan-design-review');
+
+    // Rendered handoff prose gates offers on installed availability, provides installed alternatives,
+    // and offers --add-include plan-design-review without replacing saved packs.
+    expect(nextSkillSection).toContain('Filter by installed availability first.');
+    expect(nextSkillSection).toContain('never offer to launch or invoke a skill');
+    expect(nextSkillSection).toContain('./setup --add-include plan-design-review');
+    expect(nextSkillSection).toContain('without replacing');
+    expect(nextSkillSection).not.toContain('--pack design');
+    expect(nextSkillSection).toContain('On "Not now"');
+    expect(nextSkillSection).toMatch(/visual\/UX-heavy.*if `\/plan-design-review` is installed.*Otherwise.*\/plan-eng-review/);
+    expect(nextSkillSection).toContain('C) Run /plan-design-review now (only when `/plan-design-review` is installed');
+
+    // Saving a non-default pack (ops) and running --add-include plan-design-review installs
+    // plan-design-review without replacing the saved ops pack.
+    const rOps = f.runSetup(['--pack', 'ops']);
+    expect(rOps.status, rOps.stdout + rOps.stderr).toBe(0);
+    expect(f.runConfig(['get', 'skill_packs']).stdout.trim()).toBe('ops');
+    expect(f.linkedSkills()).not.toContain('plan-design-review');
+
+    const rAdd = f.runSetup(['--add-include', 'plan-design-review']);
+    expect(rAdd.status, rAdd.stdout + rAdd.stderr).toBe(0);
+    expect(f.runConfig(['get', 'skill_packs']).stdout.trim()).toBe('ops');
+    expect(f.runConfig(['get', 'skill_includes']).stdout.trim()).toBe('plan-design-review');
+    expect(f.linkedSkills()).toContain('plan-design-review');
+    expect(f.linkedSkills()).toContain('retro');
+
+    // Installing the design pack enables plan-design-review alongside Core-10's plan-eng-review and plan-ceo-review.
+    expect(f.runConfig(['unset', 'skill_includes']).status).toBe(0);
+    const rDesign = f.runSetup(['--pack', 'design']);
+    expect(rDesign.status, rDesign.stdout + rDesign.stderr).toBe(0);
+    for (const offeredSkill of ['plan-eng-review', 'plan-ceo-review', 'plan-design-review']) {
+      expect(f.linkedSkills(), offeredSkill).toContain(offeredSkill);
+    }
+  }, 120_000);
+
 });

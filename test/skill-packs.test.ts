@@ -19,8 +19,10 @@ import {
 } from '../lib/skill-packs';
 import {
   FULL_PREAMBLE_REFERENCE_PATH,
+  HOT_PATH_GEMINI_OVERLAY_MAX_BYTES,
   HOT_PATH_PREAMBLE_MAX_BYTES,
   generateHotPathPreambleStub,
+  shouldAppendHotPathOverlay,
 } from '../scripts/resolvers/preamble/generate-hot-path-stub';
 import { ALL_HOST_CONFIGS } from '../hosts';
 import { PRELUDE_BYTE_BUDGET } from '../scripts/resolvers/runtime-root';
@@ -191,7 +193,7 @@ describe('lean hot-path preamble stub and full reference (Item 2a)', () => {
       { base: ROOT, cap: HOT_PATH_PREAMBLE_MAX_BYTES },
       ...ALL_HOST_CONFIGS.filter(h => h.name !== 'claude').map(h => ({
         base: path.join(ROOT, h.hostSubdir, 'skills'),
-        cap: HOT_PATH_PREAMBLE_MAX_BYTES + (h.usesEnvVars ? PRELUDE_BYTE_BUDGET : 0),
+        cap: HOT_PATH_PREAMBLE_MAX_BYTES + (h.usesEnvVars ? PRELUDE_BYTE_BUDGET : 0) + (h.name === 'gemini' ? HOT_PATH_GEMINI_OVERLAY_MAX_BYTES : 0),
       })),
     ];
     let checked = 0;
@@ -387,5 +389,24 @@ describe('lean hot-path preamble stub and full reference (Item 2a)', () => {
       explicitModel: true,
     });
     expect(fableClaude).toContain('Model-Specific Behavioral Patch (fable-5)');
+
+    // Default --host gemini (explicitModel=false) inherently runs Gemini models and emits
+    // the Gemini overlay on the hot path within the combined base + Gemini overlay cap.
+    const defaultGeminiCtx: TemplateContext = {
+      skillName: 'review',
+      tmplPath: 'review/SKILL.md.tmpl',
+      host: 'gemini',
+      paths: HOST_PATHS.gemini,
+      preambleTier: 3,
+      model: 'gemini',
+      explicitModel: false,
+    };
+    expect(shouldAppendHotPathOverlay(defaultGeminiCtx)).toBe(true);
+    const defaultGemini = generateSharedPreambleFile(defaultGeminiCtx);
+    expect(defaultGemini).toContain('Model-Specific Behavioral Patch (gemini)');
+    expect(defaultGemini).toContain('never overrides `/review` verification depth');
+    expect(Buffer.byteLength(defaultGemini, 'utf-8')).toBeLessThanOrEqual(
+      HOT_PATH_PREAMBLE_MAX_BYTES + HOT_PATH_GEMINI_OVERLAY_MAX_BYTES,
+    );
   });
 });
