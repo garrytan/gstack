@@ -6,13 +6,14 @@
  * defense-in-depth so ICNS bytes never reach the converter.
  */
 import { describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import * as zlib from "node:zlib";
 
 import { guardDocxImages } from "../src/docx-images";
 import { generate } from "../src/orchestrator";
+import { listZipEntries, readZipEntry } from "./helpers/zip";
 
 const FIXTURES = path.join(import.meta.dir, "fixtures", "docx-images");
 const EMU_PER_PX = 9525;
@@ -31,10 +32,6 @@ function icnsLoop(): Buffer {
   return buf;
 }
 
-function unzip(args: string[]): Buffer {
-  return execFileSync("unzip", args, { timeout: 30_000, maxBuffer: 16 * 1024 * 1024 });
-}
-
 describe("make-pdf --to docx image sizing", () => {
   test("embeds every image at its pixel size, matching the image-size 1.x output", async () => {
     const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "make-pdf-docx-images-"));
@@ -42,15 +39,15 @@ describe("make-pdf --to docx image sizing", () => {
       const out = path.join(workDir, "out.docx");
       await generate({ input: path.join(FIXTURES, "doc.md"), output: out, to: "docx", quiet: true });
 
-      const xml = unzip(["-p", out, "word/document.xml"]).toString("utf8");
+      const xml = readZipEntry(out, "word/document.xml").toString("utf8");
       const extents = [...xml.matchAll(/<wp:extent cx="(\d+)" cy="(\d+)"\/>/g)].map(m => [Number(m[1]), Number(m[2])]);
       expect(extents).toEqual(IMAGES.map(img => [img.width * EMU_PER_PX, img.height * EMU_PER_PX]));
 
-      const media = unzip(["-Z1", out]).toString("utf8").split("\n").filter(name => /^word\/media\/.+/.test(name));
+      const media = listZipEntries(out).filter(name => /^word\/media\/.+/.test(name));
       expect(media).toHaveLength(IMAGES.length);
       for (const [i, img] of IMAGES.entries()) {
-        expect(media[i].endsWith(`.${img.ext}`)).toBe(true);
-        expect(unzip(["-p", out, media[i]]).equals(fs.readFileSync(path.join(FIXTURES, img.file)))).toBe(true);
+        expect(media[i]!.endsWith(`.${img.ext}`)).toBe(true);
+        expect(readZipEntry(out, media[i]!).equals(fs.readFileSync(path.join(FIXTURES, img.file)))).toBe(true);
       }
 
       const normalized = xml.replace(/image-[0-9a-f]{32}\.(png|jpeg|gif)/g, "image-ID.$1");
@@ -130,7 +127,7 @@ await generate({ input: ${JSON.stringify(path.join(workDir, "doc.md"))}, output:
       expect(warnRun.exitCode).toBe(0);
       expect(warnRun.stderr.toString()).toContain("docx: dropped an unreadable or unsupported inline image");
       expect(warnRun.stderr.toString()).not.toContain(b64);
-      expect(unzip(["-p", out, "word/document.xml"]).toString("utf8")).not.toContain("<w:drawing>");
+      expect(readZipEntry(out, "word/document.xml").toString("utf8")).not.toContain("<w:drawing>");
 
       // Default (non-strict, quiet): succeeds, drops damaged images, zero stderr output.
       const quietScript = `import { generate } from ${JSON.stringify(path.join(import.meta.dir, "..", "src", "orchestrator.ts"))};
@@ -138,7 +135,7 @@ await generate({ input: ${JSON.stringify(path.join(workDir, "doc.md"))}, output:
       const quietRun = Bun.spawnSync([process.execPath, "-e", quietScript], { timeout: 30_000, stdout: "pipe", stderr: "pipe" });
       expect(quietRun.exitCode).toBe(0);
       expect(quietRun.stderr.toString()).toBe("");
-      expect(unzip(["-p", out, "word/document.xml"]).toString("utf8")).not.toContain("<w:drawing>");
+      expect(readZipEntry(out, "word/document.xml").toString("utf8")).not.toContain("<w:drawing>");
 
       // Strict + quiet: fails with StrictModeError and never echoes base64 bytes to stderr or message.
       const strictScript = `import { generate } from ${JSON.stringify(path.join(import.meta.dir, "..", "src", "orchestrator.ts"))};
@@ -191,7 +188,7 @@ await generate({ input: ${JSON.stringify(path.join(workDir, "wrapped.md"))}, out
       const wrappedRun = Bun.spawnSync([process.execPath, "-e", wrappedScript], { timeout: 30_000, stdout: "pipe", stderr: "pipe" });
       expect(wrappedRun.exitCode).toBe(0);
       expect(wrappedRun.stderr.toString()).toBe("");
-      expect(unzip(["-p", wrappedOut, "word/document.xml"]).toString("utf8")).toContain("<w:drawing>");
+      expect(readZipEntry(wrappedOut, "word/document.xml").toString("utf8")).toContain("<w:drawing>");
 
       fs.writeFileSync(
         path.join(workDir, "bad.md"),
@@ -203,7 +200,7 @@ await generate({ input: ${JSON.stringify(path.join(workDir, "bad.md"))}, output:
       const badRun = Bun.spawnSync([process.execPath, "-e", badScript], { timeout: 30_000, stdout: "pipe", stderr: "pipe" });
       expect(badRun.exitCode).toBe(0);
       expect(badRun.stderr.toString()).toBe("");
-      expect(unzip(["-p", badOut, "word/document.xml"]).toString("utf8")).not.toContain("<w:drawing>");
+      expect(readZipEntry(badOut, "word/document.xml").toString("utf8")).not.toContain("<w:drawing>");
     } finally {
       fs.rmSync(workDir, { recursive: true, force: true });
     }
@@ -260,7 +257,7 @@ await generate({ input: ${JSON.stringify(path.join(workDir, "bad.md"))}, output:
       const offlineOut = path.join(workDir, "offline.docx");
       await generate({ input: unquotedMd, output: offlineOut, to: "docx", quiet: true });
       expect(hits).toBe(0);
-      expect(unzip(["-p", offlineOut, "word/document.xml"]).toString("utf8")).not.toContain("<w:drawing>");
+      expect(readZipEntry(offlineOut, "word/document.xml").toString("utf8")).not.toContain("<w:drawing>");
 
       // Obfuscated unquoted remote <img> with '>' in alt fails closed in offline mode with ZERO requests.
       expect(() => guardDocxImages(`<p><img alt=">" src=${baseUrl}/good.png></p>`, () => {})).toThrow("hides a remote image");
@@ -284,7 +281,7 @@ await generate({ input: ${JSON.stringify(path.join(workDir, "bad.md"))}, output:
 await generate({ input: ${JSON.stringify(goodMd)}, output: ${JSON.stringify(goodOut)}, to: "docx", allowNetwork: true, quiet: true, strict: true });`);
       expect(goodRun.exitCode).toBe(0);
       expect(goodRun.stderr).toBe("");
-      expect(unzip(["-p", goodOut, "word/document.xml"]).toString("utf8")).toContain("<w:drawing>");
+      expect(readZipEntry(goodOut, "word/document.xml").toString("utf8")).toContain("<w:drawing>");
 
       // 3. --allow-network with a signed URL returning an HTML error page:
       //    - verbose warns with redacted URL (no signing query!)
@@ -336,9 +333,122 @@ await generate({ input: ${JSON.stringify(path.join(workDir, "doc.md"))}, output:
       expect(run.exitCode).toBe(0);
       expect(stderr).toContain("not a recognized image (png, jpeg, gif, webp, svg): evil.png");
       expect(stderr.match(/docx: dropped an ICNS image/g)).toHaveLength(1);
-      expect(unzip(["-p", out, "word/document.xml"]).toString("utf8")).not.toContain("<w:drawing>");
+      expect(readZipEntry(out, "word/document.xml").toString("utf8")).not.toContain("<w:drawing>");
     } finally {
       fs.rmSync(workDir, { recursive: true, force: true });
     }
+  });
+
+  test("pure-TypeScript zip reader handles deflated, data-descriptor, ZIP64, and corrupt entries", () => {
+    const buildZip = (items: Array<{ name: string; data: Buffer; method: 0 | 8; dataDescriptor?: boolean; zip64?: boolean; corruptCrc?: boolean }>): Buffer => {
+      const locals: Buffer[] = [];
+      const centrals: Buffer[] = [];
+      let offset = 0;
+      for (const item of items) {
+        const nameBuf = Buffer.from(item.name, "utf8");
+        const payload = item.method === 8 ? zlib.deflateRawSync(item.data) : item.data;
+        const crc = ((zlib.crc32(item.data) >>> 0) ^ (item.corruptCrc ? 1 : 0)) >>> 0;
+        const flags = 0x0800 | (item.dataDescriptor ? 0x0008 : 0);
+
+        const local = Buffer.alloc(30);
+        local.writeUInt32LE(0x04034b50, 0);
+        local.writeUInt16LE(item.zip64 ? 45 : 20, 4);
+        local.writeUInt16LE(flags, 6);
+        local.writeUInt16LE(item.method, 8);
+        local.writeUInt32LE(item.dataDescriptor ? 0 : crc, 14);
+        local.writeUInt32LE(item.dataDescriptor ? 0 : payload.length, 18);
+        local.writeUInt32LE(item.dataDescriptor ? 0 : item.data.length, 22);
+        local.writeUInt16LE(nameBuf.length, 26);
+
+        let desc = Buffer.alloc(0);
+        if (item.dataDescriptor) {
+          desc = Buffer.alloc(16);
+          desc.writeUInt32LE(0x08074b50, 0);
+          desc.writeUInt32LE(crc, 4);
+          desc.writeUInt32LE(payload.length, 8);
+          desc.writeUInt32LE(item.data.length, 12);
+        }
+
+        let extra = Buffer.alloc(0);
+        if (item.zip64) {
+          extra = Buffer.alloc(28);
+          extra.writeUInt16LE(0x0001, 0);
+          extra.writeUInt16LE(24, 2);
+          extra.writeBigUInt64LE(BigInt(item.data.length), 4);
+          extra.writeBigUInt64LE(BigInt(payload.length), 12);
+          extra.writeBigUInt64LE(BigInt(offset), 20);
+        }
+
+        const central = Buffer.alloc(46);
+        central.writeUInt32LE(0x02014b50, 0);
+        central.writeUInt16LE(item.zip64 ? 45 : 20, 4);
+        central.writeUInt16LE(item.zip64 ? 45 : 20, 6);
+        central.writeUInt16LE(flags, 8);
+        central.writeUInt16LE(item.method, 10);
+        central.writeUInt32LE(crc, 16);
+        central.writeUInt32LE(item.zip64 ? 0xffffffff : payload.length, 20);
+        central.writeUInt32LE(item.zip64 ? 0xffffffff : item.data.length, 24);
+        central.writeUInt16LE(nameBuf.length, 28);
+        central.writeUInt16LE(extra.length, 30);
+        central.writeUInt32LE(item.zip64 ? 0xffffffff : offset, 42);
+
+        locals.push(local, nameBuf, payload, desc);
+        centrals.push(central, nameBuf, extra);
+        offset += local.length + nameBuf.length + payload.length + desc.length;
+      }
+
+      const cdSize = centrals.reduce((sum, b) => sum + b.length, 0);
+      const useZip64Eocd = items.some(i => i.zip64);
+      const parts: Buffer[] = [...locals, ...centrals];
+      if (useZip64Eocd) {
+        const z64Offset = offset + cdSize;
+        const z64 = Buffer.alloc(56);
+        z64.writeUInt32LE(0x06064b50, 0);
+        z64.writeBigUInt64LE(44n, 4);
+        z64.writeUInt16LE(45, 12);
+        z64.writeUInt16LE(45, 14);
+        z64.writeBigUInt64LE(BigInt(items.length), 24);
+        z64.writeBigUInt64LE(BigInt(items.length), 32);
+        z64.writeBigUInt64LE(BigInt(cdSize), 40);
+        z64.writeBigUInt64LE(BigInt(offset), 48);
+        const loc = Buffer.alloc(20);
+        loc.writeUInt32LE(0x07064b50, 0);
+        loc.writeBigUInt64LE(BigInt(z64Offset), 8);
+        loc.writeUInt32LE(1, 16);
+        const eocd = Buffer.alloc(22);
+        eocd.writeUInt32LE(0x06054b50, 0);
+        eocd.writeUInt16LE(0xffff, 8);
+        eocd.writeUInt16LE(0xffff, 10);
+        eocd.writeUInt32LE(0xffffffff, 12);
+        eocd.writeUInt32LE(0xffffffff, 16);
+        parts.push(z64, loc, eocd);
+      } else {
+        const eocd = Buffer.alloc(22);
+        eocd.writeUInt32LE(0x06054b50, 0);
+        eocd.writeUInt16LE(items.length, 8);
+        eocd.writeUInt16LE(items.length, 10);
+        eocd.writeUInt32LE(cdSize, 12);
+        eocd.writeUInt32LE(offset, 16);
+        parts.push(eocd);
+      }
+      return Buffer.concat(parts);
+    };
+
+    const archive = buildZip([
+      { name: "word/stored.txt", data: Buffer.from("stored-body"), method: 0 },
+      { name: "word/deflated.xml", data: Buffer.from("<w:document>hello deflated</w:document>"), method: 8, dataDescriptor: true },
+      { name: "word/empty.xml", data: Buffer.alloc(0), method: 8 },
+      { name: "word/zip64.txt", data: Buffer.from("zip64-entry"), method: 8, zip64: true },
+    ]);
+    expect(listZipEntries(archive)).toEqual(["word/stored.txt", "word/deflated.xml", "word/empty.xml", "word/zip64.txt"]);
+    expect(readZipEntry(archive, "word/stored.txt").toString("utf8")).toBe("stored-body");
+    expect(readZipEntry(archive, "word/deflated.xml").toString("utf8")).toBe("<w:document>hello deflated</w:document>");
+    expect(readZipEntry(archive, "word/empty.xml").length).toBe(0);
+    expect(readZipEntry(archive, "word/zip64.txt").toString("utf8")).toBe("zip64-entry");
+    expect(() => readZipEntry(archive, "word/missing.xml")).toThrow(/zip entry not found/);
+
+    const badCrc = buildZip([{ name: "bad.txt", data: Buffer.from("payload"), method: 8, corruptCrc: true }]);
+    expect(() => readZipEntry(badCrc, "bad.txt")).toThrow(/CRC mismatch/);
+    expect(() => listZipEntries(Buffer.from("not-a-zip"))).toThrow(/corrupt zip/);
   });
 });

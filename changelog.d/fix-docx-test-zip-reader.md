@@ -1,0 +1,1 @@
+- Replaced external `unzip` subprocess calls in `make-pdf/test/` DOCX tests (`docx-image-size.test.ts`, `style-swiss.test.ts`, and `e2e/format-gate.test.ts`) with a pure TypeScript `node:zlib` ZIP reader (`make-pdf/test/helpers/zip.ts`), fixing deterministic Windows test failures when `unzip` is not on `PATH`.
