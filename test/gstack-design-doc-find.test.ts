@@ -301,6 +301,34 @@ describe('exact Branch: metadata ranking and approved-first discovery', () => {
     expect(r2.status).toBe(0);
     expect(r2.stdout).toBe(approvedLocal);
     expect(r2.stderr).toContain(newerUnscopedRepoDraft);
+    // A newer off-branch (tier 4) or ambiguous (tier 3) local Status: DRAFT must NOT shadow
+    // an older branch-unscoped APPROVED repo doc (tier 2).
+    const fWorse = fixture();
+    const repoApproved = fWorse.write(
+      path.join(fWorse.repo, 'docs/designs/a.md'),
+      500,
+      '# Design: Repo Approved\n\nStatus: APPROVED\n',
+    );
+    fWorse.write(
+      path.join(fWorse.home, '.gstack/projects/proj/user-other-design-1.md'),
+      10,
+      '# Design: Other Draft\n\nBranch: other-branch\nStatus: DRAFT\n',
+    );
+    const rOff = fWorse.run({}, ['proj', 'feat-x']);
+    expect(rOff.status).toBe(0);
+    expect(fs.realpathSync(rOff.stdout)).toBe(fs.realpathSync(repoApproved));
+    expect(rOff.stderr).not.toContain('no approved design doc found');
+
+    // Tier-3 ambiguous local DRAFT also loses to an older tier-2 APPROVED repo doc.
+    fWorse.write(
+      path.join(fWorse.home, '.gstack/projects/proj/jane-doe-feat-x-design-20261201-100000.md'),
+      5,
+      '# Design: Ambiguous Draft\n\nStatus: DRAFT\n',
+    );
+    const rAmb = fWorse.run({}, ['proj', 'feat-x']);
+    expect(rAmb.status).toBe(0);
+    expect(fs.realpathSync(rAmb.stdout)).toBe(fs.realpathSync(repoApproved));
+    expect(rAmb.stderr).not.toContain('no approved design doc found');
   });
 
   test('approved-first ranking preserves #542 DESIGN_PLAN_COPY and STALE_DESIGN_DOC warnings for a newer draft plan copy', () => {

@@ -273,10 +273,10 @@ pick_design() {
       PICK_WIN=$li
     elif [ "$lt" -eq 4 ] && [ "$rt" -eq 3 ]; then
       PICK_WIN=$ri
-    elif [ "$inc" -eq 0 ] && [ "$lt" -eq "$rt" ] && [ "$ls_d" -ne "$rs_d" ]; then
-      if [ "$ls_d" -eq 0 ]; then PICK_WIN=$li; else PICK_WIN=$ri; fi
     elif [ "$inc" -eq 0 ] && [ "$ls_d" -eq 0 ] && [ "$rs_d" -eq 1 ]; then
       PICK_WIN=$li
+    elif [ "$inc" -eq 0 ] && [ "$lt" -ge "$rt" ] && [ "$ls_d" -eq 1 ] && [ "$rs_d" -eq 0 ]; then
+      PICK_WIN=$ri
     elif [ "${CAND_PATH[$ri]}" -nt "${CAND_PATH[$li]}" ]; then
       PICK_WIN=$ri
     else
