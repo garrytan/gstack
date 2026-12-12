@@ -8,6 +8,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
+import { verify } from '../lib/review-ledger';
 import { extractReceipt } from '../lib/ship-receipt';
 import { writeVerifiedPassLedger } from './helpers/review-loop-fixture';
 import { RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
@@ -20,11 +21,14 @@ afterEach(() => { while (fxs.length) fxs.pop()!.cleanup(); });
 const OWNER_REF = 'APPROVAL-1:2026-12-01T10:00:00Z';
 
 function writeLedgerPass(dir: string, readers: Array<[string, string]>): string {
-  return writeVerifiedPassLedger(
+  const res = writeVerifiedPassLedger(
     path.dirname(dir),
     path.basename(dir),
     readers.map(([reader, output]) => ({ reader, output })),
-  ).ledger;
+  );
+  expect(verify(res.ledger).clean).toBe(true);
+  expect(fs.existsSync(res.judged)).toBe(true);
+  return res.ledger;
 }
 
 function makeEnvRun(f: ShipFx) {
