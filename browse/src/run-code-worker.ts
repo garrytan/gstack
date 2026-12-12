@@ -11,7 +11,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vm from 'node:vm';
-import { chromium, type BrowserContext, type Page } from 'playwright-core';
+import { chromium, type BrowserContext, type Page } from 'playwright';
 import { settleAfterAction, type SettleAfterActionOptions } from './action-settle';
 import {
   RUN_CODE_MAX_ARTIFACT_BYTES,
@@ -181,6 +181,36 @@ function serializeResultBounded(value: unknown, maxBytes: number): { value: unkn
  * context.request, path-writing screenshot/pdf, multi-tab lifecycle methods)
  * while leaving the full Page/Locator API surface intact.
  */
+function patchPrototypeScreenshot(proto: any, label: string): void {
+  if (!proto || proto.__gstackScreenshotPatched || typeof proto.screenshot !== 'function') return;
+  const orig = proto.screenshot;
+  proto.screenshot = async function patchedScreenshot(this: any, opts?: any) {
+    if (opts && typeof opts === 'object' && opts.path !== undefined) {
+      throw new Error(`${label}.screenshot({ path }) is disabled in $B run-code; call saveArtifact("elem.png", await ${label}.screenshot()) instead.`);
+    }
+    return orig.call(this, opts);
+  };
+  proto.__gstackScreenshotPatched = true;
+}
+
+function wrapElementHandleFactory(proto: any, method: string): void {
+  if (!proto || typeof proto[method] !== 'function' || proto[`__gstackWrap_${method}`]) return;
+  const orig = proto[method];
+  proto[method] = async function wrappedElFactory(this: any, ...args: any[]) {
+    const res = await orig.apply(this, args);
+    if (Array.isArray(res)) {
+      for (const item of res) {
+        if (item && typeof item === 'object') patchPrototypeScreenshot(Object.getPrototypeOf(item), 'elementHandle');
+      }
+    } else if (res && typeof res === 'object') {
+      const el = typeof res.asElement === 'function' ? res.asElement() : res;
+      if (el && typeof el === 'object') patchPrototypeScreenshot(Object.getPrototypeOf(el), 'elementHandle');
+    }
+    return res;
+  };
+  proto[`__gstackWrap_${method}`] = true;
+}
+
 function hardenPlaywrightPage(page: Page, context: BrowserContext): void {
   const blockRequest = () => {
     throw new Error('page.request / context.request are disabled in $B run-code; use page.evaluate(() => fetch(...)) inside the browser tab instead.');
@@ -204,26 +234,20 @@ function hardenPlaywrightPage(page: Page, context: BrowserContext): void {
     return origPdf(opts);
   };
 
-  const wrapLocator = (loc: any): any => {
-    if (!loc || typeof loc !== 'object' || loc.__gstackWrapped) return loc;
-    const origLocShot = typeof loc.screenshot === 'function' ? loc.screenshot.bind(loc) : null;
-    if (origLocShot) {
-      loc.screenshot = async (opts?: any) => {
-        if (opts && typeof opts === 'object' && opts.path !== undefined) {
-          throw new Error('locator.screenshot({ path }) is disabled in $B run-code; call saveArtifact("elem.png", await locator.screenshot()) instead.');
-        }
-        return origLocShot(opts);
-      };
-    }
-    loc.__gstackWrapped = true;
-    return loc;
-  };
-
-  for (const method of ['locator', 'getByRole', 'getByText', 'getByLabel', 'getByPlaceholder', 'getByAltText', 'getByTitle', 'getByTestId'] as const) {
-    const orig = (page as any)[method]?.bind(page);
-    if (typeof orig === 'function') {
-      (page as any)[method] = (...a: any[]) => wrapLocator(orig(...a));
-    }
+  // Patch Locator.prototype and wrap ElementHandle-returning methods synchronously
+  // (zero extra CDP calls during connect) so chained locators and element handles
+  // can never bypass the path-write guard.
+  const locProto = Object.getPrototypeOf(page.locator('body'));
+  patchPrototypeScreenshot(locProto, 'locator');
+  wrapElementHandleFactory(locProto, 'elementHandle');
+  wrapElementHandleFactory(locProto, 'elementHandles');
+  const frameProto = Object.getPrototypeOf(page.mainFrame());
+  for (const m of ['$', '$$', 'waitForSelector', 'evaluateHandle', 'frameElement']) {
+    wrapElementHandleFactory(frameProto, m);
+  }
+  const pageProto = Object.getPrototypeOf(page);
+  for (const m of ['$', '$$', 'waitForSelector', 'evaluateHandle']) {
+    wrapElementHandleFactory(pageProto, m);
   }
 
   (page as any).close = async () => {
@@ -269,6 +293,7 @@ function buildHelpers(ctx: {
       fs.writeFileSync(tempPath, buf, { mode: 0o600 });
       ctx.addArtifactBytes(buf.length);
       ctx.artifacts.push({ name: safeName, tempPath, bytes: buf.length });
+      writeIpc({ kind: 'artifact', name: safeName, tempPath, bytes: buf.length });
       return { name: safeName, bytes: buf.length };
     },
     async snapshot(pageOrOpts?: any, maybeOpts?: any) {
@@ -365,13 +390,20 @@ function createWorkerStdinTransport(): {
       if (!line) continue;
       let msg: any;
       try { msg = JSON.parse(line); } catch { continue; }
-      if (msg.kind === 'cdp') Promise.resolve(transport.onmessage?.(msg.payload)).catch(() => {});
-      else if (msg.kind === 'run') runResolve(msg as WorkerRunMessage);
+      if (msg.kind === 'cdp') {
+        setImmediate(() => {
+          try { transport.onmessage?.(msg.payload); } catch {}
+        });
+      } else if (msg.kind === 'run') {
+        setImmediate(() => runResolve(msg as WorkerRunMessage));
+      }
     }
   });
   process.stdin.on('end', () => {
-    transport.onclose?.('stdin eof');
-    process.exit(0);
+    setImmediate(() => {
+      transport.onclose?.('stdin eof');
+      process.exit(0);
+    });
   });
   return { transport, runMsgPromise };
 }
@@ -474,7 +506,8 @@ async function runWorkerMain(): Promise<void> {
     });
   } catch (err: any) {
     const loc = parseScriptLocation(err, compiled.wrapperPrefixLines);
-    const msg = err?.message || String(err);
+    const rawMsg = String(err?.message || err || 'Script error');
+    const msg = rawMsg.length > 16_384 ? rawMsg.slice(0, 16_384) + ' [error message truncated]' : rawMsg;
     const phase = err?.code === 'RUN_CODE_ARTIFACT_LIMIT' ? 'artifact_limit' : 'script';
     writeIpc({
       kind: 'done',

@@ -271,7 +271,55 @@ export interface RunCodeAuditMeta {
  * before emitting activity events or writing audit entries. Never retains
  * script source, return payload, or raw error text.
  */
+export interface RunCodeArtifactBudget {
+  readonly maxCount: number;
+  readonly maxBytes: number;
+  tryReserveFile(): { ok: true; count: number } | { ok: false; actual: number; limit: number };
+  tryReserveBytes(delta: number): { ok: true; totalBytes: number } | { ok: false; actual: number; limit: number };
+  releaseFile(bytesToRelease?: number): void;
+  usedCount(): number;
+  usedBytes(): number;
+}
+
+/** Shared daemon-owned per-run artifact & download budget (20 files / 50 MB combined). */
+export function createArtifactBudget(
+  maxCount = RUN_CODE_MAX_ARTIFACT_COUNT,
+  maxBytes = RUN_CODE_MAX_ARTIFACT_BYTES,
+): RunCodeArtifactBudget {
+  let count = 0;
+  let bytes = 0;
+  return {
+    maxCount,
+    maxBytes,
+    tryReserveFile() {
+      if (count + 1 > maxCount) return { ok: false, actual: count + 1, limit: maxCount };
+      count++;
+      return { ok: true, count };
+    },
+    tryReserveBytes(delta: number) {
+      const add = Math.max(0, delta);
+      if (bytes + add > maxBytes) return { ok: false, actual: bytes + add, limit: maxBytes };
+      bytes += add;
+      return { ok: true, totalBytes: bytes };
+    },
+    releaseFile(bytesToRelease = 0) {
+      count = Math.max(0, count - 1);
+      bytes = Math.max(0, bytes - Math.max(0, bytesToRelease));
+    },
+    usedCount: () => count,
+    usedBytes: () => bytes,
+  };
+}
+
+const ALREADY_REDACTED_RC_TOKEN = /^(?:scriptBytes=\d+|timeoutMs=\d+|code=[A-Z0-9_]+)$/;
+
+/** Recognize pre-redacted run-code operational metadata so activity/audit never double-redact it. */
+export function isAlreadyRedactedRunCodeArgs(args: string[]): boolean {
+  return args.length > 0 && args.every((a) => ALREADY_REDACTED_RC_TOKEN.test(a));
+}
+
 export function redactRunCodeArgsForLog(args: string[]): string[] {
+  if (isAlreadyRedactedRunCodeArgs(args)) return [...args];
   const parsed = parseRunCodeArgs(args);
   if (parsed.ok) {
     const scriptBytes = parsed.parsed.script ? Buffer.byteLength(parsed.parsed.script, 'utf8') : 0;

@@ -40,6 +40,7 @@ import {
   __setRunCodeTestHooks,
   buildTabBusyWithRunCodeResult,
   handleRunCode,
+  isBlockedByRunCodeLease,
   runCodeServerAdapter,
 } from '../src/run-code';
 import type { TokenInfo } from '../src/token-registry';
@@ -441,6 +442,8 @@ describe('sandboxed headless $B run-code (end-to-end integration)', () => {
           try { await helpers.closeTab(); } catch (e) { out.closeTabErr = e.message; }
           try { await page.request.get('http://127.0.0.1'); } catch (e) { out.requestErr = e.message; }
           try { await page.screenshot({ path: '/tmp/forbidden.png' }); } catch (e) { out.screenshotPathErr = e.message; }
+          try { await page.locator('a').first().screenshot({ path: '/tmp/chained.png' }); } catch (e) { out.chainedShotErr = e.message; }
+          try { const h = await page.$('h1'); if (h) await h.screenshot({ path: '/tmp/handle.png' }); } catch (e) { out.handleShotErr = e.message; }
           return out;
         `],
         requestedTabId: tabId,
@@ -455,6 +458,8 @@ describe('sandboxed headless $B run-code (end-to-end integration)', () => {
       expect(data.closeTabErr).toMatch(/single-tab/i);
       expect(data.requestErr).toMatch(/disabled/i);
       expect(data.screenshotPathErr).toMatch(/saveArtifact/i);
+      expect(data.chainedShotErr).toMatch(/saveArtifact/i);
+      expect(data.handleShotErr).toMatch(/saveArtifact/i);
     } finally {
       await bm.closeTab(tabId).catch(() => {});
     }
@@ -500,6 +505,13 @@ describe('sandboxed headless $B run-code (end-to-end integration)', () => {
       const auditText = fs.readFileSync(auditPath, 'utf8');
       expect(auditText.length).toBeGreaterThan(0);
       expect(auditText).not.toContain(secret);
+      // Verify real metadata is preserved without double-redaction mangling
+      const auditLines = auditText.trim().split('\n').map((l) => JSON.parse(l));
+      const rcLines = auditLines.filter((e: any) => e.cmd === 'run-code');
+      expect(rcLines.some((e: any) => typeof e.args === 'string' && e.args.includes('code=OK'))).toBe(true);
+      expect(rcLines.some((e: any) => typeof e.args === 'string' && e.args.includes('code=RUN_CODE_SCRIPT_ERROR'))).toBe(true);
+      expect(rcLines.some((e: any) => typeof e.args === 'string' && e.args.includes('code=RUN_CODE_DENIED'))).toBe(true);
+      expect(rcLines.every((e: any) => !String(e.error || '').includes('"[REDACTED]"'))).toBe(true);
     } finally {
       await bm.closeTab(tabId).catch(() => {});
     }
@@ -575,7 +587,14 @@ describe('sandboxed headless $B run-code (end-to-end integration)', () => {
       expect(busyA.headers?.['Retry-After']).toBe('2');
       expect(JSON.parse(busyA.result).code).toBe('RUN_CODE_TAB_BUSY');
 
-      // Concurrent non-closetab write check on Tab A -> immediate 409 RUN_CODE_TAB_BUSY
+      // Concurrent non-closetab write & js/eval/diff/cdp lease checks -> immediate 409 RUN_CODE_TAB_BUSY
+      expect(isBlockedByRunCodeLease('js', false)).toBe(true);
+      expect(isBlockedByRunCodeLease('eval', false)).toBe(true);
+      expect(isBlockedByRunCodeLease('diff', false)).toBe(true);
+      expect(isBlockedByRunCodeLease('cdp', false)).toBe(true);
+      expect(isBlockedByRunCodeLease('click', true)).toBe(true);
+      expect(isBlockedByRunCodeLease('closetab', true)).toBe(false);
+      expect(isBlockedByRunCodeLease('tabs', false)).toBe(false);
       const busyWrite = buildTabBusyWithRunCodeResult(tabA);
       expect(busyWrite.status).toBe(409);
       expect(busyWrite.headers?.['Retry-After']).toBe('2');
@@ -760,10 +779,37 @@ describe('sandboxed headless $B run-code (end-to-end integration)', () => {
       expect(attaches).toBeGreaterThan(0);
       expect(attaches).toBe(detaches);
       expect(bm.isTabBusyWithRunCode(tabId)).toBe(false);
+
+      // Completed saveArtifact survives subsequent worker timeout & --out existing file is rejected pre-run
+      __setRunCodeTestHooks(null);
+      const existingFile = path.join(tmpRoot, 'existing-file.txt');
+      fs.writeFileSync(existingFile, 'not-a-dir', 'utf8');
+      const badOut = await handleRunCode({
+        args: ['--out', existingFile, '--json', '--', 'return 1'], requestedTabId: tabId, tokenInfo: ROOT_TOKEN, bm,
+      });
+      expect(badOut.status).toBe(400);
+      expect(JSON.parse(badOut.result).code).toBe('RUN_CODE_USAGE');
+
+      const surviveOut = path.join(tmpRoot, 'survive-out');
+      const savedThenTimeout = await handleRunCode({
+        args: ['--out', surviveOut, '--timeout', '1500', '--json', '--', `
+          await helpers.saveArtifact('before-timeout.json', JSON.stringify({ step: 1 }));
+          await helpers.sleep(5000);
+        `],
+        requestedTabId: tabId,
+        tokenInfo: ROOT_TOKEN,
+        bm,
+      });
+      expect(savedThenTimeout.status).toBe(500);
+      const survEnv = JSON.parse(savedThenTimeout.result);
+      expect(survEnv.code).toBe('RUN_CODE_TIMEOUT');
+      expect(survEnv.artifacts.length).toBe(1);
+      expect(survEnv.artifacts[0].name).toBe('before-timeout.json');
+      expect(fs.existsSync(survEnv.artifacts[0].path)).toBe(true);
     } finally {
       await bm.closeTab(tabId).catch(() => {});
     }
-  }, 20_000);
+  }, 25_000);
 
   test('12. Renderer infinite-loop timeout terminates execution, balances CDP attach/detach, and preserves health or quarantines tab', async () => {
     const tabId = await bm.newTab(app.baseUrl + '/portal');

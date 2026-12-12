@@ -7,8 +7,8 @@
  */
 
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
+import { resolveStateRoot } from '../../lib/state-root';
 import { wrapUntrustedContent } from './commands';
 import { runContentFilters } from './content-security';
 import { validateOutputPath } from './path-security';
@@ -85,8 +85,12 @@ export function persistRunCodeArtifacts(
 ): PersistArtifactsOutcome {
   if (staged.length === 0) return { confirmed: [] };
   const targetDir = outDir ? path.resolve(outDir) : path.join(TEMP_DIR, `browse-artifacts-${runId}`);
-  validateOutputPath(targetDir);
-  fs.mkdirSync(targetDir, { recursive: true });
+  try {
+    validateOutputPath(targetDir);
+    fs.mkdirSync(targetDir, { recursive: true });
+  } catch (err: any) {
+    return { confirmed: [], failed: { name: '(output-dir)', error: err?.message || String(err) } };
+  }
 
   const confirmed: RunCodeArtifactRecord[] = [];
   const used = new Set<string>();
@@ -114,7 +118,7 @@ export function writeWorkerFailureTrace(
   info: { phase: string; cause: string; bunVersion: string; playwrightVersion: string; tabId: number | null },
 ): string | null {
   try {
-    const stateRoot = process.env.GSTACK_STATE_ROOT || process.env.GSTACK_HOME || path.join(os.homedir(), '.gstack');
+    const stateRoot = resolveStateRoot();
     const traceDir = path.join(stateRoot, 'browse', 'run-code');
     fs.mkdirSync(traceDir, { recursive: true, mode: 0o700 });
     const tracePath = path.join(traceDir, `${runId}.log`);

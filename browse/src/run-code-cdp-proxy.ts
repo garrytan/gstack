@@ -38,6 +38,8 @@ import {
   RUN_CODE_MAX_OUTBOUND_QUEUE_BYTES,
   RUN_CODE_SCOPED_CONTEXT_ID,
   RUN_CODE_SCOPED_SESSION_ID,
+  createArtifactBudget,
+  type RunCodeArtifactBudget,
 } from './run-code-constants';
 
 export {
@@ -86,6 +88,8 @@ export interface ScopedCdpProxyOptions {
   maxArtifactBytes?: number;
   maxArtifactCount?: number;
   detachTimeoutMs?: number;
+  initTimeoutMs?: number;
+  artifactBudget?: RunCodeArtifactBudget;
   sessionHooks?: { onAttach?: () => void; onDetach?: () => void };
 }
 
@@ -158,7 +162,7 @@ export async function withScopedCdpProxy<T>(
 
   return withBoundedCdpSession(opts.page, async (guardCdp) => {
     return withBoundedCdpSession(opts.page, async (upstreamCdp) => {
-      const state = await initProxySession(opts, upstreamCdp, guardCdp, checkUrl, limits);
+      const state = await initProxySessionWithTimeout(opts, upstreamCdp, guardCdp, checkUrl, limits);
       try {
         return await fn(state.handle);
       } finally {
@@ -222,6 +226,45 @@ async function installPreDispatchGuards(
   };
 }
 
+async function initProxySessionWithTimeout(
+  opts: ScopedCdpProxyOptions,
+  upstreamCdp: any,
+  guardCdp: any,
+  checkUrl: (url: string) => Promise<string | null>,
+  limits: ProxyLimits,
+): Promise<{ handle: ScopedCdpProxyHandle; cleanup: () => Promise<void> }> {
+  if (!opts.initTimeoutMs || opts.initTimeoutMs <= 0) {
+    return initProxySession(opts, upstreamCdp, guardCdp, checkUrl, limits);
+  }
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let timedOut = false;
+  const initPromise = initProxySession(opts, upstreamCdp, guardCdp, checkUrl, limits);
+  try {
+    return await Promise.race([
+      initPromise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          const err: any = new Error(`Scoped CDP proxy initialization exceeded timeout (${opts.initTimeoutMs} ms).`);
+          err.code = 'RUN_CODE_TIMEOUT';
+          reject(err);
+        }, opts.initTimeoutMs);
+      }),
+    ]);
+  } catch (err) {
+    if (timedOut) {
+      await Promise.race([
+        guardCdp.send('Runtime.terminateExecution').catch(() => {}),
+        new Promise<void>((r) => setTimeout(r, 500)),
+      ]);
+      void initPromise.then((s) => s.cleanup()).catch(() => {});
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function initProxySession(
   opts: ScopedCdpProxyOptions,
   upstreamCdp: any,
@@ -238,8 +281,9 @@ async function initProxySession(
   let fenced = false;
   let blockedNav: { url: string; reason: string } | null = null;
   let artifactLimitError: string | null = null;
-  let downloadedBytes = 0;
+  const budget = opts.artifactBudget ?? createArtifactBudget(limits.maxArtCount, limits.maxArtBytes);
   const downloads: BridgedDownload[] = [];
+  const activeDownloads = new Set<Download>();
   const pendingDownloads = new Set<Promise<void>>();
   const issuedIoHandles = new Set<string>();
 
@@ -266,20 +310,16 @@ async function initProxySession(
 
   const cleanupGuards = await installPreDispatchGuards(opts.page, guardCdp, checkUrl, recordBlock);
 
-  const onDownload = (download: Download) => {
-    const task = handleBridgedDownload({
-      download, artifactsDir: opts.artifactsDir, mainFrameId, limits,
-      getCurrentCount: () => downloads.length,
-      getCurrentBytes: () => downloadedBytes,
-      onSaved: (record) => { downloadedBytes += record.bytes; downloads.push(record); },
-      onLimit: (reason, actual, limit) => {
-        if (!artifactLimitError) artifactLimitError = reason;
-        opts.onArtifactLimit?.(reason, actual, limit);
-      },
-      emitGuarded,
-    }).finally(() => { pendingDownloads.delete(task); });
-    pendingDownloads.add(task);
-  };
+  const cancelActiveDownloads = () => { for (const dl of activeDownloads) void dl.cancel().catch(() => {}); };
+  const onDownload = createDownloadListener({
+    artifactsDir: opts.artifactsDir, mainFrameId, budget, activeDownloads, pendingDownloads,
+    isFenced: () => fenced, emitGuarded,
+    onSaved: (record) => { downloads.push(record); },
+    onLimit: (reason, actual, limit) => {
+      if (!artifactLimitError) artifactLimitError = reason;
+      opts.onArtifactLimit?.(reason, actual, limit);
+    },
+  });
   opts.page.on('download', onDownload);
 
   const onUpstreamEvent = (ev: { method: string; params?: Record<string, any> }) => {
@@ -325,7 +365,7 @@ async function initProxySession(
       try { handleInboundMessage(JSON.parse(line) as CdpMessage); } catch {}
     },
     handleInboundMessage,
-    fence() { fenced = true; },
+    fence() { fenced = true; cancelActiveDownloads(); },
     isFenced() { return fenced; },
     getDownloads() { return [...downloads]; },
     getBlockedNavigation() { return blockedNav; },
@@ -343,10 +383,18 @@ async function initProxySession(
   };
 
   const cleanup = async () => {
-    fenced = true;
     opts.page.off('download', onDownload);
     upstreamCdp.off('event', onUpstreamEvent);
-    await handle.drainDownloads(1_000);
+    if (!fenced) await handle.drainDownloads(1_000);
+    fenced = true;
+    if (activeDownloads.size > 0) {
+      const unsettled = activeDownloads.size;
+      cancelActiveDownloads();
+      await handle.drainDownloads(500);
+      if (!artifactLimitError) {
+        artifactLimitError = `${unsettled} download(s) did not finish before run teardown and were cancelled.`;
+      }
+    }
     await cleanupGuards();
   };
 
@@ -524,55 +572,132 @@ async function validateTabCommandGate(
   return null;
 }
 
+function createDownloadListener(ctx: {
+  artifactsDir: string;
+  mainFrameId: string;
+  budget: RunCodeArtifactBudget;
+  activeDownloads: Set<Download>;
+  pendingDownloads: Set<Promise<void>>;
+  isFenced: () => boolean;
+  emitGuarded: (frame: CdpMessage) => void;
+  onSaved: (record: BridgedDownload) => void;
+  onLimit: (reason: string, actual: number, limit: number) => void;
+}): (download: Download) => void {
+  return (download: Download) => {
+    if (ctx.isFenced()) { void download.cancel().catch(() => {}); return; }
+    const slot = ctx.budget.tryReserveFile();
+    if (!slot.ok) {
+      ctx.onLimit(`Download artifact count exceeded limit (${slot.actual} > ${slot.limit} files).`, slot.actual, slot.limit);
+      void download.cancel().catch(() => {});
+      return;
+    }
+    ctx.activeDownloads.add(download);
+    const task = handleBridgedDownload({
+      download, artifactsDir: ctx.artifactsDir, mainFrameId: ctx.mainFrameId, slotIndex: slot.count,
+      budget: ctx.budget, isFenced: ctx.isFenced,
+      onSaved: ctx.onSaved, onLimit: ctx.onLimit, emitGuarded: ctx.emitGuarded,
+    }).finally(() => {
+      ctx.activeDownloads.delete(download);
+      ctx.pendingDownloads.delete(task);
+    });
+    ctx.pendingDownloads.add(task);
+  };
+}
+
+async function streamDownloadBounded(
+  download: Download,
+  destPath: string,
+  budget: RunCodeArtifactBudget,
+  isFenced: () => boolean,
+): Promise<{ ok: true; bytes: number } | { ok: false; limitExceeded?: { actual: number; limit: number } }> {
+  const readStream = await download.createReadStream();
+  if (!readStream) return { ok: false };
+  const writeStream = fs.createWriteStream(destPath, { mode: 0o600 });
+  let written = 0;
+  let limitExceeded: { actual: number; limit: number } | undefined;
+  let aborted = false;
+
+  await new Promise<void>((resolve) => {
+    const finish = () => resolve();
+    readStream.on('data', (chunk: Buffer | string) => {
+      if (aborted) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      if (isFenced()) {
+        aborted = true;
+        readStream.destroy();
+        writeStream.destroy();
+        void download.cancel().catch(() => {});
+        return;
+      }
+      const res = budget.tryReserveBytes(buf.length);
+      if (!res.ok) {
+        aborted = true;
+        limitExceeded = { actual: res.actual, limit: res.limit };
+        readStream.destroy();
+        writeStream.destroy();
+        void download.cancel().catch(() => {});
+        return;
+      }
+      written += buf.length;
+      if (!writeStream.write(buf)) {
+        readStream.pause();
+        writeStream.once('drain', () => { if (!aborted) readStream.resume(); });
+      }
+    });
+    readStream.once('end', () => { if (!aborted) writeStream.end(); });
+    readStream.once('error', () => { aborted = true; writeStream.destroy(); finish(); });
+    writeStream.once('finish', finish);
+    writeStream.once('close', finish);
+    writeStream.once('error', () => { aborted = true; readStream.destroy(); finish(); });
+  });
+
+  if (aborted || isFenced()) {
+    budget.releaseFile(written);
+    fs.rmSync(destPath, { force: true });
+    return { ok: false, limitExceeded };
+  }
+  return { ok: true, bytes: written };
+}
+
 async function handleBridgedDownload(ctx: {
   download: Download;
   artifactsDir: string;
   mainFrameId: string;
-  limits: ProxyLimits;
-  getCurrentCount: () => number;
-  getCurrentBytes: () => number;
+  slotIndex: number;
+  budget: RunCodeArtifactBudget;
+  isFenced: () => boolean;
   onSaved: (record: BridgedDownload) => void;
   onLimit: (reason: string, actual: number, limit: number) => void;
   emitGuarded: (frame: CdpMessage) => void;
 }): Promise<void> {
-  const { download, artifactsDir, mainFrameId, limits } = ctx;
-  const nextCount = ctx.getCurrentCount() + 1;
-  if (nextCount > limits.maxArtCount) {
-    ctx.onLimit(
-      `Download artifact count exceeded limit (${nextCount} > ${limits.maxArtCount} files).`,
-      nextCount,
-      limits.maxArtCount,
-    );
-    await download.cancel().catch(() => {});
-    return;
-  }
+  const { download, artifactsDir, mainFrameId, slotIndex, budget, isFenced } = ctx;
   const guid = crypto.randomUUID();
   const destPath = path.join(artifactsDir, guid);
   try {
-    await download.saveAs(destPath);
-    const stat = fs.statSync(destPath);
-    const nextBytes = ctx.getCurrentBytes() + stat.size;
-    if (nextBytes > limits.maxArtBytes) {
-      fs.rmSync(destPath, { force: true });
-      ctx.onLimit(
-        `Download artifact bytes exceeded limit (${nextBytes} > ${limits.maxArtBytes} bytes).`,
-        nextBytes,
-        limits.maxArtBytes,
-      );
+    const res = await streamDownloadBounded(download, destPath, budget, isFenced);
+    if (!res.ok) {
+      if (res.limitExceeded) {
+        ctx.onLimit(
+          `Download artifact bytes exceeded limit (${res.limitExceeded.actual} > ${res.limitExceeded.limit} bytes).`,
+          res.limitExceeded.actual,
+          res.limitExceeded.limit,
+        );
+      }
       return;
     }
-    const suggestedFilename = download.suggestedFilename() || `download-${nextCount}`;
+    const suggestedFilename = download.suggestedFilename() || `download-${slotIndex}`;
     const url = download.url();
-    ctx.onSaved({ guid, suggestedFilename, url, tempPath: destPath, bytes: stat.size });
+    ctx.onSaved({ guid, suggestedFilename, url, tempPath: destPath, bytes: res.bytes });
     ctx.emitGuarded({
       method: 'Browser.downloadWillBegin',
       params: { frameId: mainFrameId, guid, url, suggestedFilename },
     });
     ctx.emitGuarded({
       method: 'Browser.downloadProgress',
-      params: { guid, totalBytes: stat.size, receivedBytes: stat.size, state: 'completed' },
+      params: { guid, totalBytes: res.bytes, receivedBytes: res.bytes, state: 'completed' },
     });
   } catch {
+    budget.releaseFile(0);
     fs.rmSync(destPath, { force: true });
   }
 }

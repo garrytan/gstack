@@ -7,8 +7,8 @@
 
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
+import { resolveStateRoot } from '../../lib/state-root';
 import {
   computeRunCodeHttpTimeoutMs,
   parseRunCodeArgs,
@@ -231,7 +231,7 @@ export function writeClientTransportTrace(
   runId: string,
   info: { port: number; tabId?: number; elapsedMs: number; cause: string; stateRoot?: string },
 ): string {
-  const root = info.stateRoot || process.env.GSTACK_STATE_ROOT || process.env.GSTACK_HOME || path.join(os.homedir(), '.gstack');
+  const root = info.stateRoot || resolveStateRoot();
   const dir = path.join(root, 'browse', 'run-code');
   const tracePath = path.join(dir, `${runId}.client.log`);
   try {

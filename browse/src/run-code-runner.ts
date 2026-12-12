@@ -3,7 +3,8 @@
  * and outcome finalization for headless `$B run-code`.
  */
 
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { spawnSync } from '../../lib/spawn-sync';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Page } from 'playwright';
@@ -15,11 +16,13 @@ import {
   RUN_CODE_DIAG_RESERVE_MS,
   RUN_CODE_MAX_ARTIFACT_BYTES,
   RUN_CODE_MAX_ARTIFACT_COUNT,
+  RUN_CODE_MAX_INBOUND_FRAME_BYTES,
   RUN_CODE_MAX_LOG_BYTES,
   RUN_CODE_MAX_RESULT_BYTES,
   RUN_CODE_MAX_RSS_BYTES,
   RUN_CODE_RSS_POLL_MS,
   formatTargetRecoveryGuidance,
+  type RunCodeArtifactBudget,
 } from './run-code-constants';
 import {
   buildErrorResult,
@@ -143,6 +146,8 @@ export interface WorkerOutcome {
   doneMsg: any | null;
   executionStarted: boolean;
   dispatchedOps: number;
+  savedArtifacts: StagedArtifactInput[];
+  artifactLimitError: string | null;
   killReason: null | {
     code: 'RUN_CODE_TIMEOUT' | 'RUN_CODE_MEMORY' | 'RUN_CODE_IPC_BACKPRESSURE' | 'RUN_CODE_TAB_CLOSED' | 'RUN_CODE_WORKER_FAILED';
     message: string;
@@ -151,6 +156,85 @@ export interface WorkerOutcome {
   stderrText: string;
   exitCode: number | null;
   exitSignal: string | null;
+}
+
+function createWorkerArtifactRegistrar(
+  artifactsDir: string,
+  budget: RunCodeArtifactBudget,
+  outcome: WorkerOutcome,
+): (a: any) => void {
+  const seen = new Set<string>();
+  const resolvedRoot = path.resolve(artifactsDir) + path.sep;
+  return (a: any) => {
+    if (!a || typeof a.name !== 'string' || typeof a.tempPath !== 'string' || seen.has(a.tempPath)) return;
+    const resolvedTemp = path.resolve(a.tempPath);
+    if (!resolvedTemp.startsWith(resolvedRoot)) return;
+    seen.add(a.tempPath);
+    const actualBytes = (() => { try { return fs.statSync(resolvedTemp).size; } catch { return Number(a.bytes) || 0; } })();
+    const slot = budget.tryReserveFile();
+    if (!slot.ok) {
+      if (!outcome.artifactLimitError) {
+        outcome.artifactLimitError = `Combined artifact count exceeded limit (${slot.actual} > ${slot.limit} files).`;
+      }
+      return;
+    }
+    const byteRes = budget.tryReserveBytes(actualBytes);
+    if (!byteRes.ok) {
+      budget.releaseFile(0);
+      if (!outcome.artifactLimitError) {
+        outcome.artifactLimitError = `Combined artifact byte limit exceeded (${byteRes.actual} > ${byteRes.limit} bytes).`;
+      }
+      return;
+    }
+    outcome.savedArtifacts.push({ name: a.name, tempPath: resolvedTemp, bytes: actualBytes, kind: 'artifact' });
+  };
+}
+
+/** O(chunk) pre-parse bounded NDJSON line reader that kills the worker before buffering past maxBytes. */
+function attachBoundedStdoutReader(
+  stream: NodeJS.ReadableStream | null,
+  maxLineBytes: number,
+  onLine: (line: string) => void,
+  onOversize: (bytes: number) => void,
+): void {
+  if (!stream) return;
+  const parts: Buffer[] = [];
+  let pendingBytes = 0;
+  let dead = false;
+
+  stream.on('data', (raw: Buffer | string) => {
+    if (dead) return;
+    const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw, 'utf8');
+    let offset = 0;
+    while (offset < chunk.length) {
+      const nl = chunk.indexOf(0x0a, offset);
+      if (nl === -1) {
+        const rem = chunk.subarray(offset);
+        pendingBytes += rem.length;
+        if (pendingBytes > maxLineBytes) {
+          dead = true;
+          parts.length = 0;
+          onOversize(pendingBytes);
+          return;
+        }
+        parts.push(rem);
+        return;
+      }
+      const seg = chunk.subarray(offset, nl);
+      const lineBytes = pendingBytes + seg.length;
+      if (lineBytes > maxLineBytes) {
+        dead = true;
+        parts.length = 0;
+        onOversize(lineBytes);
+        return;
+      }
+      const lineBuf = parts.length > 0 ? Buffer.concat([...parts, seg], lineBytes) : seg;
+      parts.length = 0;
+      pendingBytes = 0;
+      offset = nl + 1;
+      if (lineBuf.length > 0) onLine(lineBuf.toString('utf8'));
+    }
+  });
 }
 
 export async function runWorkerSubprocess(ctx: {
@@ -162,11 +246,13 @@ export async function runWorkerSubprocess(ctx: {
   timeoutMs: number;
   startTime: number;
   page: Page;
+  artifactBudget: RunCodeArtifactBudget;
   onSpawn: (child: ChildProcess) => void;
   onStarted?: () => void;
 }): Promise<WorkerOutcome> {
   const outcome: WorkerOutcome = {
     doneMsg: null, executionStarted: false, dispatchedOps: 0,
+    savedArtifacts: [], artifactLimitError: null,
     killReason: null, stderrText: '', exitCode: null, exitSignal: null,
   };
 
@@ -225,19 +311,16 @@ export async function runWorkerSubprocess(ctx: {
     if (outcome.stderrText.length < 4096) outcome.stderrText += chunk.toString('utf8');
   });
 
-  let stdoutBuf = '';
-  child.stdout?.setEncoding('utf8');
-  child.stdout?.on('data', (chunk: string) => {
-    stdoutBuf += chunk;
-    let nl: number;
-    while ((nl = stdoutBuf.indexOf('\n')) !== -1) {
-      const line = stdoutBuf.slice(0, nl);
-      stdoutBuf = stdoutBuf.slice(nl + 1);
-      if (!line) continue;
+  const registerWorkerArtifact = createWorkerArtifactRegistrar(ctx.artifactsDir, ctx.artifactBudget, outcome);
+
+  attachBoundedStdoutReader(
+    child.stdout,
+    RUN_CODE_MAX_INBOUND_FRAME_BYTES,
+    (line) => {
       let msg: any;
-      try { msg = JSON.parse(line); } catch { continue; }
+      try { msg = JSON.parse(line); } catch { return; }
       if (msg.kind === 'cdp') {
-        ctx.proxy.handleInboundRawLine(JSON.stringify(msg.payload));
+        ctx.proxy.handleInboundMessage(msg.payload);
       } else if (msg.kind === 'ready' && !ctx.proxy.isFenced() && child.stdin?.writable) {
         child.stdin.write(JSON.stringify({
           kind: 'run', script: ctx.script,
@@ -249,11 +332,22 @@ export async function runWorkerSubprocess(ctx: {
       } else if (msg.kind === 'started') {
         outcome.executionStarted = true;
         ctx.onStarted?.();
+      } else if (msg.kind === 'artifact') {
+        registerWorkerArtifact(msg);
       } else if (msg.kind === 'done') {
+        if (Array.isArray(msg.artifacts)) {
+          for (const a of msg.artifacts) registerWorkerArtifact(a);
+        }
         outcome.doneMsg = msg;
       }
-    }
-  });
+    },
+    (bytes) => {
+      triggerKill({
+        code: 'RUN_CODE_IPC_BACKPRESSURE',
+        message: `Inbound worker IPC frame exceeded ${Math.round(RUN_CODE_MAX_INBOUND_FRAME_BYTES / (1024 * 1024))} MB limit (${Math.round(bytes / (1024 * 1024))} MB received).`,
+      });
+    },
+  );
 
   await new Promise<void>((resolve) => {
     child.once('error', (err) => {
@@ -390,10 +484,7 @@ export async function finalizeRunCodeOutcome(ctx: {
   const durationMs = Date.now() - ctx.startTime;
   const originUrl = (() => { try { return ctx.page.isClosed() ? '' : ctx.page.url(); } catch { return ''; } })();
 
-  const workerStaged: StagedArtifactInput[] = Array.isArray(outcome.doneMsg?.artifacts)
-    ? outcome.doneMsg.artifacts.map((a: any) => ({ name: a.name, tempPath: a.tempPath, bytes: a.bytes, kind: 'artifact' as const }))
-    : [];
-  const persist = persistRunCodeArtifacts([...workerStaged, ...ctx.proxyDownloads], ctx.outDir, ctx.runId);
+  const persist = persistRunCodeArtifacts([...outcome.savedArtifacts, ...ctx.proxyDownloads], ctx.outDir, ctx.runId);
   const confirmedArtifacts = persist.confirmed;
 
   if (persist.failed) {
@@ -450,9 +541,10 @@ export async function finalizeRunCodeOutcome(ctx: {
   const done = outcome.doneMsg;
   const logs: string[] = Array.isArray(done.logs) ? done.logs : [];
 
-  if (ctx.proxyArtifactLimit) {
+  const combinedArtifactLimit = ctx.proxyArtifactLimit || outcome.artifactLimitError;
+  if (combinedArtifactLimit) {
     return buildErrorResult({
-      status: 400, code: 'RUN_CODE_ARTIFACT_LIMIT', message: ctx.proxyArtifactLimit,
+      status: 400, code: 'RUN_CODE_ARTIFACT_LIMIT', message: combinedArtifactLimit,
       fix: formatTargetRecoveryGuidance(ctx.tabId, 'Keep total downloads/artifacts within 20 files and 50 MB per run.'),
       jsonMode: ctx.json, safeToRetry: !outcome.executionStarted, durationMs,
       dispatchedOps: outcome.dispatchedOps, tabId: ctx.tabId,

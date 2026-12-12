@@ -24,9 +24,13 @@ import {
   type NavigationPolicyCheck,
 } from './run-code-cdp-proxy';
 import {
+  RUN_CODE_DIAG_RESERVE_MS,
   RUN_CODE_HEALTH_PROBE_MS,
+  RUN_CODE_MAX_ARTIFACT_BYTES,
+  RUN_CODE_MAX_ARTIFACT_COUNT,
   RUN_CODE_MAX_CONCURRENT,
   RUN_CODE_RETRY_AFTER_SEC,
+  createArtifactBudget,
   formatRunCodeMetaSummary,
   parseRunCodeArgs,
   runCodeDocAnchor,
@@ -96,7 +100,18 @@ export async function runCodeServerAdapter(
       url: bm.getCurrentUrl(), tabs: bm.getTabCount(), mode: bm.getConnectionMode(), clientId: tokenInfo?.clientId,
     });
   }
-  const cr = await handleRunCode({ args, requestedTabId: body.tabId, runId: body.runId, tokenInfo, bm });
+  let cr: RunCodeCommandResult;
+  try {
+    cr = await handleRunCode({ args, requestedTabId: body.tabId, runId: body.runId, tokenInfo, bm });
+  } catch (err: any) {
+    cr = buildErrorResult({
+      status: 500, code: 'RUN_CODE_WORKER_FAILED',
+      message: `Unexpected run-code error: ${err?.message || String(err)}`,
+      fix: 'Run $B status and inspect the target tab state before retrying.',
+      jsonMode: args.includes('--json'), safeToRetry: false, durationMs: 0,
+      dispatchedOps: 0, tabId: body.tabId ?? null, scriptBytes: 0, timeoutMs: 0,
+    });
+  }
   const summary = cr.runCodeMeta
     ? formatRunCodeMetaSummary(cr.runCodeMeta)
     : JSON.stringify({ code: cr.status === 200 ? 'OK' : 'ERROR', status: cr.status === 200 ? 'ok' : 'error' });
@@ -121,7 +136,14 @@ export async function runCodeServerAdapter(
   return cr;
 }
 
-/** Immediate 409 response when a tab has an active run-code lease (non-closetab writes & cdp). */
+const RUN_CODE_LEASE_BLOCKED_COMMANDS = new Set(['cdp', 'js', 'eval', 'diff', 'chain', 'tab-each']);
+
+/** Return true when a command can mutate or interfere with a tab holding an active run-code lease. */
+export function isBlockedByRunCodeLease(command: string, isWrite: boolean): boolean {
+  return command !== 'closetab' && (isWrite || RUN_CODE_LEASE_BLOCKED_COMMANDS.has(command));
+}
+
+/** Immediate 409 response when a tab has an active run-code lease (non-closetab writes, js/eval/diff/cdp). */
 export function buildTabBusyWithRunCodeResult(tabId: number): RunCodeCommandResult {
   const doc = runCodeDocAnchor('RUN_CODE_TAB_BUSY');
   return {
@@ -202,7 +224,14 @@ function validateEligibilityAndArgs(
   const scriptBytes = Buffer.byteLength(script, 'utf8');
   if (outDir) {
     try {
-      validateOutputPath(path.resolve(outDir));
+      const resolvedOut = path.resolve(outDir);
+      validateOutputPath(resolvedOut);
+      if (fs.existsSync(resolvedOut) && !fs.statSync(resolvedOut).isDirectory()) {
+        return fail(400, 'RUN_CODE_USAGE',
+          `Invalid --out directory: ${JSON.stringify(outDir)} already exists and is not a directory.`,
+          'Pass a directory path for --out (e.g. --out /tmp/qa).',
+          { jsonMode: json, scriptBytes, timeoutMs });
+      }
     } catch (err: any) {
       return fail(400, 'RUN_CODE_USAGE',
         `Invalid --out directory: ${err?.message || String(err)}`,
@@ -370,44 +399,59 @@ async function executeRunCodeLeased(ctx: {
     let executionStarted = false;
     let dispatchedOps = 0;
     let backpressureReason: string | null = null;
-    await withScopedCdpProxy({
-      page: ctx.page,
-      artifactsDir,
-      navigationPolicy: ctx.navPolicy,
-      sessionHooks: getRunCodeTestHooks()?.sessionHooks,
-      sendFrame: (frame) => {
-        if (childRef && !childRef.killed && childRef.stdin?.writable) {
-          childRef.stdin.write(JSON.stringify({ kind: 'cdp', payload: frame }) + '\n');
+    const artifactBudget = createArtifactBudget(RUN_CODE_MAX_ARTIFACT_COUNT, RUN_CODE_MAX_ARTIFACT_BYTES);
+    const initTimeoutMs = Math.max(500, ctx.timeoutMs - (Date.now() - ctx.startTime) - RUN_CODE_DIAG_RESERVE_MS);
+    try {
+      await withScopedCdpProxy({
+        page: ctx.page,
+        artifactsDir,
+        navigationPolicy: ctx.navPolicy,
+        artifactBudget,
+        initTimeoutMs,
+        sessionHooks: getRunCodeTestHooks()?.sessionHooks,
+        sendFrame: (frame) => {
+          if (childRef && !childRef.killed && childRef.stdin?.writable) {
+            childRef.stdin.write(JSON.stringify({ kind: 'cdp', payload: frame }) + '\n');
+          }
+        },
+        getBufferedOutboundBytes: () => childRef?.stdin?.writableLength ?? 0,
+        onBackpressure: (reason) => {
+          if (!backpressureReason) backpressureReason = reason;
+          if (childRef) void terminateChild(childRef);
+        },
+        onDispatchedOp: () => { if (executionStarted) dispatchedOps++; },
+      }, async (proxy) => {
+        outcome = await runWorkerSubprocess({
+          workerScript, workTmpDir, artifactsDir, proxy, artifactBudget,
+          script: ctx.script, timeoutMs: ctx.timeoutMs, startTime: ctx.startTime,
+          page: ctx.page, onSpawn: (c) => { childRef = c; }, onStarted: () => { executionStarted = true; },
+        });
+        outcome.dispatchedOps = dispatchedOps;
+        if (backpressureReason && !outcome.killReason) {
+          outcome.killReason = { code: 'RUN_CODE_IPC_BACKPRESSURE', message: backpressureReason };
         }
-      },
-      getBufferedOutboundBytes: () => childRef?.stdin?.writableLength ?? 0,
-      onBackpressure: (reason) => {
-        if (!backpressureReason) backpressureReason = reason;
-        if (childRef) void terminateChild(childRef);
-      },
-      onDispatchedOp: () => { if (executionStarted) dispatchedOps++; },
-    }, async (proxy) => {
-      outcome = await runWorkerSubprocess({
-        workerScript, workTmpDir, artifactsDir, proxy,
-        script: ctx.script, timeoutMs: ctx.timeoutMs, startTime: ctx.startTime,
-        page: ctx.page, onSpawn: (c) => { childRef = c; }, onStarted: () => { executionStarted = true; },
+        const needsRendererStop = outcome.killReason !== null && outcome.killReason.code !== 'RUN_CODE_TAB_CLOSED';
+        if (needsRendererStop) {
+          proxy.fence();
+          await proxy.terminateRenderer();
+        }
+        await proxy.drainDownloads(1_000);
+        proxyDownloads = proxy.getDownloads().map((d) => ({
+          name: d.suggestedFilename, tempPath: d.tempPath, bytes: d.bytes, kind: 'download',
+        }));
+        proxyBlockedNav = proxy.getBlockedNavigation();
+        proxyArtifactLimit = proxy.getArtifactLimitError();
       });
-      outcome.dispatchedOps = dispatchedOps;
-      if (backpressureReason && !outcome.killReason) {
-        outcome.killReason = { code: 'RUN_CODE_IPC_BACKPRESSURE', message: backpressureReason };
+    } catch (err: any) {
+      if (err?.code === 'RUN_CODE_TIMEOUT') {
+        outcome = {
+          doneMsg: null, executionStarted: false, dispatchedOps, savedArtifacts: [], artifactLimitError: null,
+          killReason: { code: 'RUN_CODE_TIMEOUT', message: err.message }, stderrText: '', exitCode: null, exitSignal: null,
+        };
+      } else {
+        throw err;
       }
-      const needsRendererStop = outcome.killReason !== null && outcome.killReason.code !== 'RUN_CODE_TAB_CLOSED';
-      if (needsRendererStop) {
-        proxy.fence();
-        await proxy.terminateRenderer();
-      }
-      await proxy.drainDownloads(1_000);
-      proxyDownloads = proxy.getDownloads().map((d) => ({
-        name: d.suggestedFilename, tempPath: d.tempPath, bytes: d.bytes, kind: 'download',
-      }));
-      proxyBlockedNav = proxy.getBlockedNavigation();
-      proxyArtifactLimit = proxy.getArtifactLimitError();
-    });
+    }
 
     if (outcome.executionStarted) {
       ctx.session.clearRefs();

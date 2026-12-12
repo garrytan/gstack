@@ -39,7 +39,7 @@ import {
 import { emitActivity } from './activity';
 import { initAuditLog, writeAuditEntry } from './audit';
 import { detachSession } from './cdp-inspector';
-import { runCodeServerAdapter, buildTabBusyWithRunCodeResult, killAllRunCodeWorkers } from './run-code';
+import { runCodeServerAdapter, buildTabBusyWithRunCodeResult, isBlockedByRunCodeLease, killAllRunCodeWorkers } from './run-code';
 // Bun.spawn used instead of child_process.spawn (compiled bun binaries
 // fail posix_spawn on all executables including /bin/bash)
 import { safeUnlink, safeUnlinkQuiet, safeKill } from './error-handling';
@@ -1085,7 +1085,7 @@ async function handleCommandInternalImpl(
   // Capture authorized tab/session/frame synchronously before any await so error
   // diagnostics never probe a different client's tab after a concurrent tab switch.
   const preTabId = (() => { try { return browserManager.getActiveTabId(); } catch { return null; } })();
-  if (command !== 'closetab' && (isWriteInvocation(command, args) || command === 'cdp') && preTabId !== null && browserManager.isTabBusyWithRunCode(preTabId)) return buildTabBusyWithRunCodeResult(preTabId);
+  if (isBlockedByRunCodeLease(command, isWriteInvocation(command, args)) && preTabId !== null && browserManager.isTabBusyWithRunCode(preTabId)) return buildTabBusyWithRunCodeResult(preTabId);
   const preSession = (() => { try { return preTabId !== null && browserManager.hasTab(preTabId) ? browserManager.getSession(preTabId) : null; } catch { return null; } })();
   const preTarget = (() => { try { return preSession?.getActiveFrameOrPage() ?? null; } catch { return null; } })();
 
