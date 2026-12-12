@@ -33,7 +33,7 @@ import { FINDING_ORIGIN, RULING_ORIGIN, carriedFindings, openEarlier, previousRe
 import { lineText } from './autoplan-owner-text';
 import { blockingProposal, confirmDirectionItem, dayOneItems, directionIsOwners, gateOwnerWords, heaviestChanges, narrowedQuoteOf, ownerApprovedEarlier, ownerContext, ownerQuoteOf, ownerSettled, proposalItem, type ChallengeRow, type NewItem } from './autoplan-gate-items';
 import { phaseClose } from './autoplan-timing';
-import { agentWords, ANSWERED_BY_RE, applyReply, autoDefault, decisionId, decisionRows, keepDirection, legacyRecHash, parseReply, pendingHint, recHash, replyShape, validateGateList, type GateChoice, type GateItem, type GateList, type GateOption, type ParsedReply } from './gate-list';
+import { agentWords, ANSWERED_BY_RE, applyReply, autoDefault, decisionId, decisionRows, keepDirection, legacyRecHash, parseReply, parseReplyDetail, pendingHint, recHash, replyShape, validateGateList, type GateChoice, type GateItem, type GateList, type GateOption, type ParsedReply } from './gate-list';
 import { choiceMismatch } from './choice-page';
 import { expectedChoiceId, resolveGateReply } from './owner-brief-choice';
 import type { DecisionRow, FindingRow } from './headless-artifacts';
@@ -458,6 +458,9 @@ export function amendmentSteps(state: RunState, out: string): string {
 /** The owner's words must not contradict the relayed tokens: when they parse, both must resolve to the same choices. Returns the owner's parse. */
 function checkOwnerReply(list: GateList, gateRev: number, prior: Record<string, string>, relayed: ParsedReply, ownerReply: string): ParsedReply {
   const owner = parseReply(ownerReply, list, gateRev, prior);
+  if (owner.incomplete) {
+    throw new RunError('GATE_REPLY_UNPARSED', `the owner's reply ${JSON.stringify(ownerReply)} has an ${parseReplyDetail(owner)}; nothing was applied`);
+  }
   if (!owner.valid) return owner;
   const choices = (p: ParsedReply) => JSON.stringify(p.choices.map(c => [c.id, c.chosen]).sort());
   if (choices(owner) !== choices(relayed) || owner.pending.join() !== relayed.pending.join()) {
@@ -490,7 +493,7 @@ export function answerGate(state: RunState, gateRev: number, reply: string, answ
   if (o.recHash === undefined && [reply, o.ownerReply].some(t => t !== undefined && resolved(t).bound)) o = { ...o, recHash: recHash(list) };
   const parsed = parseReply(resolve(reply), list, gateRev, prior);
   if (parsed.error === 'GATE_REV_STALE') throw new RunError('GATE_REV_STALE', `reply names gate_rev=${gateRev}, current gate_rev=${list.gate_rev}`, 3);
-  if (!parsed.valid) throw new RunError('GATE_REPLY_UNPARSED', parsed.error === 'GATE_EMPTY' ? 'empty reply' : `unparsed: ${parsed.unparsed.join(', ')}`);
+  if (!parsed.valid) throw new RunError('GATE_REPLY_UNPARSED', parseReplyDetail(parsed));
   const currentHash = recHash(list);
   const legacy = list.rec_hash_v === undefined && o.recHash !== undefined && o.recHash === legacyRecHash(list);
   if (o.recHash !== undefined && o.recHash !== currentHash && !legacy) throw new RunError('GATE_REC_STALE', `--rec-hash ${o.recHash} is not this gate's: it was rendered before the recommendations changed, or for another run; current rec_hash=${currentHash} (run ${list.run})`, 3);

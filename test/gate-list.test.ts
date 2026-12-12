@@ -166,13 +166,15 @@ describe('reply grammar', () => {
       `${base} but:`,
     ]);
     const rows = decisionRows(approvalGate);
-    for (const reply of [...dangling, 'REC EXCEPT:', 'do it: except:', 'except', 'but']) {
+    for (const reply of [...dangling, 'REC EXCEPT:', 'do it: except:', 'rec except...', 'do it but...', 'except', 'but']) {
       const parsed = parseReply(reply, approvalGate, 1);
       expect(parsed.valid, reply).toBe(false);
       expect(parsed.error, reply).toBe('GATE_REPLY_UNPARSED');
+      expect(parsed.incomplete, reply).toBe(true);
       expect(parsed.choices, reply).toEqual([]);
       expect(parsed.pending, reply).toEqual([]);
       expect(parsed.unparsed.length, reply).toBeGreaterThan(0);
+      expect(parsed.unparsed.every(t => !t.includes('(')), reply).toBe(true);
       const after = applyReply(rows, parsed, '2026-12-12T00:00:00Z');
       expect(after, reply).toEqual(rows);
       expect(after.every(r => r.status === 'pending' && r.chosen === undefined), reply).toBe(true);
@@ -596,16 +598,52 @@ describe('end-to-end resolveGateReply and answerGate reject dangling except/but 
       expect(state.status, raw).toBe('gate_pending');
     }
 
-    // Relayed agent answer with choice-id-prefixed dangling except also fails closed before writing.
-    let agentThrown: unknown;
-    try {
-      answerGate(state, gate.gate_rev, `${choiceId}: rec except:`, 'agent:relay', { ownerReply: `${choiceId}: rec except:` });
-    } catch (e) {
-      agentThrown = e;
+    // Relayed agent answer fails closed when --owner-reply is truncated, even if --reply carries valid tokens (as-is / rec / explicit).
+    const truncatedOwnerReplies = [
+      'rec except',
+      'rec except:',
+      'rec except...',
+      'do it except',
+      'do it except:',
+      'all as-is except:',
+      'defaults except',
+      'rec but',
+      'do it but:',
+      `${choiceId}: rec except:`,
+      `${choiceId}: do it except`,
+      `${choiceId}: all as-is except:`,
+      `${choiceId}: do it\nexcept:`,
+      `${choiceId}: do it\nbut`,
+    ];
+    for (const ownerReply of truncatedOwnerReplies) {
+      for (const relayed of ['as-is', 'rec', 'uc1a p1b']) {
+        let agentThrown: unknown;
+        try {
+          answerGate(state, gate.gate_rev, relayed, 'agent:relay', { ownerReply, recHash: recHash(gate) });
+        } catch (e) {
+          agentThrown = e;
+        }
+        expect(agentThrown, `${relayed} / ${ownerReply}`).toBeInstanceOf(RunError);
+        expect((agentThrown as RunError).code, `${relayed} / ${ownerReply}`).toBe('GATE_REPLY_UNPARSED');
+        expect((agentThrown as RunError).exit, `${relayed} / ${ownerReply}`).toBe(1);
+        expect(fs.readFileSync(decisionsPath, 'utf8'), `${relayed} / ${ownerReply}`).toBe(beforeDecisions);
+        expect(fs.readFileSync(runPath, 'utf8'), `${relayed} / ${ownerReply}`).toBe(beforeRun);
+        expect(state.status, `${relayed} / ${ownerReply}`).toBe('gate_pending');
+      }
     }
-    expect(agentThrown).toBeInstanceOf(RunError);
-    expect((agentThrown as RunError).code).toBe('GATE_REPLY_UNPARSED');
-    expect(fs.readFileSync(decisionsPath, 'utf8')).toBe(beforeDecisions);
+
+    // Positive control: genuine free-form English prose with words after `but` still parses as prose (not incomplete syntax).
+    expect(parseReply('do it, but keep the plan direction on uc1', gate, gate.gate_rev).incomplete).toBeUndefined();
+    expect(parseReply('keep the plan as written', gate, gate.gate_rev).incomplete).toBeUndefined();
+    const proseDir = path.join(tmp, 'answer-gate-prose');
+    fs.mkdirSync(proseDir, { recursive: true });
+    const proseCtx = makePendingGate(proseDir);
+    const proseApplied = answerGate(proseCtx.state, proseCtx.gate.gate_rev, 'rec except uc1a', 'agent:relay', {
+      ownerReply: 'do it, but keep the plan direction on uc1',
+      recHash: recHash(proseCtx.gate),
+    });
+    expect(proseApplied.applied).toBe(true);
+    expect(proseApplied.outcome).toBe('complete');
 
     // Positive controls: valid override replies resolve and apply cleanly (both with and without choice ID).
     for (const valid of ['rec except uc1a', 'rec except: uc1a', `${choiceId}: rec except uc1a`, `${choiceId}: do it except A2`]) {
