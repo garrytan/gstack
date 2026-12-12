@@ -286,8 +286,19 @@ V3_CACHE_DIR="$CACHE_DIR/v3"
 _REPO_ID_FILE=".repo-identity"
 
 _slug_msys_path() {
-  local p="$1" d
-  p="${p//\\//}"
+  local p="$1" d cp=""
+  case "${OSTYPE:-}" in
+    msys*|cygwin*)
+      p="${p//\\//}"
+      case "$p" in
+        /[A-Za-z]|/[A-Za-z]/*|[A-Za-z]:*) ;;
+        /*)
+          if command -v cygpath >/dev/null 2>&1; then
+            cp=$(cygpath -m "$p" 2>/dev/null) && [[ -n "$cp" ]] && p="$cp"
+          fi ;;
+      esac ;;
+  esac
+  case "$p" in [A-Za-z]:\\*) p="${p//\\//}" ;; esac
   case "$p" in
     [A-Z]:/*|[A-Z]:)
       d=$(printf '%s' "${p:0:1}" | tr 'A-Z' 'a-z')
@@ -314,16 +325,20 @@ _slug_v3_key() {
   fi
 }
 
+_slug_msys_path "$PROJECT_DIR"; NORM_LEGACY_CACHE_FILE="${CACHE_DIR}/${_smp_out//\//_}"
 _slug_v3_key "$PROJECT_DIR"; V3_LEGACY_CACHE_FILE="$V3_CACHE_DIR/$_sv3k_out"
 V3_CACHE_FILE="$V3_LEGACY_CACHE_FILE"
 V3_MAIN_CACHE_FILE=""
 if [[ -n "$GIT_COMMON_DIR" ]]; then
+  _slug_msys_path "$GIT_COMMON_DIR"; NORM_CACHE_FILE="${CACHE_DIR}/${_smp_out//\//_}"
   _slug_v3_key "$GIT_COMMON_DIR"; V3_CACHE_FILE="$V3_CACHE_DIR/$_sv3k_out"
   _slug_basename "$GIT_COMMON_DIR"
   if [[ "$_sb_out" == .git ]]; then
     _slug_dirname "$GIT_COMMON_DIR"
     _slug_v3_key "$_sd_out"; V3_MAIN_CACHE_FILE="$V3_CACHE_DIR/$_sv3k_out"
   fi
+else
+  NORM_CACHE_FILE="$NORM_LEGACY_CACHE_FILE"
 fi
 
 _is_valid_identity() {
@@ -363,34 +378,119 @@ _bucket_has_user_files() { # $1 bucket_path -> 0 if any user file/symlink exists
   return 1
 }
 
-_parse_v3_entry() { # $1 file -> sets _pv3_slug, _pv3_id, _pv3_legacy; 0 ok, 1 invalid
-  local l1="" l2="" l3=""
-  _pv3_slug="" _pv3_id="" _pv3_legacy=""
+_parse_v3_entry() { # $1 file -> sets _pv3_slug, _pv3_id, _pv3_cfg, _pv3_legacy; 0 ok, 1 invalid
+  local line="" n=0 v=""
+  _pv3_slug="" _pv3_id="" _pv3_cfg="" _pv3_legacy=""
   [[ -f "$1" && ! -L "$1" ]] || return 1
-  {
-    IFS= read -r l1 || true
-    IFS= read -r l2 || true
-    IFS= read -r l3 || true
-  } < "$1" 2>/dev/null || return 1
-  l1="${l1%$'\r'}"; l2="${l2%$'\r'}"; l3="${l3%$'\r'}"
-  [[ "$l1" == v3:* && "$l2" == id:* ]] || return 1
-  _slug_clean "${l1#v3:}"; _pv3_slug="$_sc_out"
-  case "$_pv3_slug" in ""|.|..) _pv3_slug=""; return 1 ;; esac
-  _pv3_id="${l2#id:}"
-  _is_valid_identity "$_pv3_id" || { _pv3_slug=""; _pv3_id=""; return 1; }
-  if [[ "$l3" == legacy:* ]]; then
-    _slug_clean "${l3#legacy:}"; _pv3_legacy="$_sc_out"
-    case "$_pv3_legacy" in .|..) _pv3_legacy="" ;; esac
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    n=$((n + 1)); [[ $n -le 6 ]] || break
+    line="${line%$'\r'}"
+    [[ -n "$line" ]] || continue
+    case "$line" in
+      v3:*)
+        if [[ -z "$_pv3_slug" ]]; then
+          _slug_clean "${line#v3:}"; _pv3_slug="$_sc_out"
+        fi ;;
+      id:*)
+        if [[ -z "$_pv3_id" ]]; then
+          _pv3_id="${line#id:}"
+        fi ;;
+      cfg:*)
+        if [[ -z "$_pv3_cfg" ]]; then
+          v="${line#cfg:}"
+          if [[ "$v" == "none" || "$v" =~ ^[0-9a-f]{16}$ ]]; then _pv3_cfg="$v"; fi
+        fi ;;
+      legacy:*)
+        if [[ -z "$_pv3_legacy" ]]; then
+          _slug_clean "${line#legacy:}"; _pv3_legacy="$_sc_out"
+          case "$_pv3_legacy" in .|..) _pv3_legacy="" ;; esac
+        fi ;;
+    esac
+  done < "$1" 2>/dev/null || return 1
+  case "$_pv3_slug" in ""|.|..) _pv3_slug=""; _pv3_id=""; _pv3_cfg=""; _pv3_legacy=""; return 1 ;; esac
+  _is_valid_identity "$_pv3_id" || { _pv3_slug=""; _pv3_id=""; _pv3_cfg=""; _pv3_legacy=""; return 1; }
+  return 0
+}
+
+_format_v3_entry() { # $1 slug, $2 id, $3 cfg, $4 legacy -> sets _fv3_out
+  _fv3_out="v3:$1"$'\n'"id:$2"
+  if [[ -n "${3:-}" ]]; then _fv3_out="${_fv3_out}"$'\n'"cfg:$3"; fi
+  if [[ -n "${4:-}" ]]; then _fv3_out="${_fv3_out}"$'\n'"legacy:$4"; fi
+  return 0
+}
+
+# Pure-bash zero-git-spawn outermost origin lookup for warm-hit validation & live v2 resolution.
+# Sets _foo_root, _foo_url, _foo_complex (0|1).
+_fast_outermost_origin() { # $1 dir, $2 marker_root
+  local dir="$1" mroot="${2:-}" depth=0 parent="" cdir=""
+  _foo_root="" _foo_url="" _foo_complex=0
+  if [[ -n "$mroot" ]]; then
+    if [[ -e "$mroot/.git" ]]; then
+      _git_common_dir_into "$mroot"; cdir="$_gcd_out"
+      if [[ -n "$cdir" ]]; then
+        gstack_git_config_origin "$cdir"
+        if [[ "$_gri_cfg_status" == "complex" ]]; then
+          _foo_root="$mroot"; _foo_complex=1; return 0
+        elif [[ "$_gri_cfg_status" == "ok" ]]; then
+          _foo_root="$mroot"; _foo_url="$_gri_cfg_origin"
+        fi
+      fi
+    fi
+    return 0
+  fi
+  while [[ -n "$dir" && "$dir" != "/" && $depth -lt 64 ]]; do
+    if [[ -e "$dir/.git" ]]; then
+      _git_common_dir_into "$dir"; cdir="$_gcd_out"
+      if [[ -n "$cdir" ]]; then
+        gstack_git_config_origin "$cdir"
+        if [[ "$_gri_cfg_status" == "complex" ]]; then
+          _foo_root="$dir"; _foo_url=""; _foo_complex=1; return 0
+        elif [[ "$_gri_cfg_status" == "ok" ]]; then
+          _foo_root="$dir"; _foo_url="$_gri_cfg_origin"
+        fi
+      fi
+    fi
+    _slug_dirname "$dir"; parent="$_sd_out"
+    [[ "$parent" == "$dir" ]] && break
+    dir="$parent"; depth=$((depth + 1))
+  done
+  return 0
+}
+
+_effective_origin_cfg_fp() { # $1 dir, $2 marker_root -> sets _eocf_out
+  _eocf_out=""
+  _fast_outermost_origin "$1" "${2:-}"
+  if [[ "$_foo_complex" -eq 1 ]]; then return 0; fi
+  if [[ -n "$_foo_url" ]]; then
+    _eocf_out=$(gstack_sha256_16 "$_foo_url")
+  else
+    _eocf_out="none"
   fi
   return 0
 }
 
-_format_v3_entry() { # $1 slug, $2 id, $3 legacy -> sets _fv3_out
-  if [[ -n "${3:-}" ]]; then
-    _fv3_out=$(printf 'v3:%s\nid:%s\nlegacy:%s\n' "$1" "$2" "$3")
+_v3_config_agrees() { # $1 v3_id, $2 v3_cfg, $3 dir, $4 marker_root -> 0 agrees, 1 disagrees
+  local v3_id="$1" v3_cfg="$2" fp="" phys_r=""
+  _fast_outermost_origin "$3" "${4:-}"
+  [[ "$_foo_complex" -eq 1 ]] && return 1
+  if [[ -n "$_foo_url" ]]; then
+    fp=$(gstack_sha256_16 "$_foo_url")
   else
-    _fv3_out=$(printf 'v3:%s\nid:%s\n' "$1" "$2")
+    fp="none"
   fi
+  if [[ -n "$v3_cfg" ]]; then
+    [[ "$fp" == "$v3_cfg" ]] && return 0
+    return 1
+  fi
+  case "$v3_id" in
+    remote:*)
+      [[ -n "$_foo_url" ]] || return 1
+      phys_r=$(cd "$_foo_root" 2>/dev/null && pwd -P) || phys_r="$_foo_root"
+      gstack_remote_identity "$_foo_url" "$phys_r"
+      [[ "$_gri_identity" == "$v3_id" ]] && return 0
+      return 1 ;;
+  esac
+  return 0
 }
 
 _v2_agrees_with_v3() { # $1 v2_file, $2 v3_slug, $3 v3_id -> 0 agrees, 1 disagrees
@@ -405,12 +505,12 @@ _v2_agrees_with_v3() { # $1 v2_file, $2 v3_slug, $3 v3_id -> 0 agrees, 1 disagre
   [[ -n "$_rri_out" && "$_rri_out" != "$3" ]]
 }
 
-_write_v2_safe() { # $1 v2_file, $2 slug, $3 own_id
-  local cur="" other=""
+_write_v2_safe() { # $1 v2_file, $2 slug, $3 own_id, $4 force_replace (0|1)
+  local cur="" other="" force="${4:-0}"
   if [[ -f "$1" ]]; then
     _slug_read1 "$1"; cur="${_sr_out%$'\r'}"
     [[ "$cur" == "v2:$2" ]] && return 0
-    if [[ "$cur" == v2:* ]]; then
+    if [[ "$force" -eq 0 && "$cur" == v2:* ]]; then
       _slug_clean "${cur#v2:}"; other="$_sc_out"
       if [[ -n "$other" && "$other" != "$2" ]]; then
         _read_repo_identity "$other"
@@ -421,17 +521,18 @@ _write_v2_safe() { # $1 v2_file, $2 slug, $3 own_id
   _write_cache_entry "$1" "v2:$2"
 }
 
-_write_v3_if_changed() { # $1 v3_file, $2 slug, $3 id, $4 legacy
+_write_v3_if_changed() { # $1 v3_file, $2 slug, $3 id, $4 cfg, $5 legacy
   local want=""
-  _format_v3_entry "$2" "$3" "${4:-}"; want="$_fv3_out"
+  _format_v3_entry "$2" "$3" "${4:-}" "${5:-}"; want="$_fv3_out"
   if [[ -f "$1" ]]; then
-    _parse_v3_entry "$1" && [[ "$_pv3_slug" == "$2" && "$_pv3_id" == "$3" && "$_pv3_legacy" == "${4:-}" ]] && return 0
+    _parse_v3_entry "$1" && [[ "$_pv3_slug" == "$2" && "$_pv3_id" == "$3" && "$_pv3_cfg" == "${4:-}" && "$_pv3_legacy" == "${5:-}" ]] && return 0
   fi
   _write_cache_entry "$1" "${want}"$'\n'
 }
 
 _OWN_ID_COMPUTED=0
 OWN_PRIMARY_ID=""
+OWN_CFG_FP=""
 OWN_LOCAL_ID=""
 OWN_CANON_REMOTE=""
 OWN_HASHED_REMOTE_SLUG=""
@@ -495,6 +596,8 @@ _ensure_own_identity() {
   OWN_PRIMARY_ID="$OWN_LOCAL_ID"
   OWN_CANON_REMOTE=""
   OWN_HASHED_REMOTE_SLUG=""
+  _effective_origin_cfg_fp "$PROJECT_DIR" "${MARKER_ROOT:-}"
+  OWN_CFG_FP="$_eocf_out"
   if [[ -n "$REMOTE_URL" ]]; then
     gstack_remote_slug "$REMOTE_URL"
     case "$_gri_slug" in
@@ -562,9 +665,132 @@ _is_subdir_v2_key() { # $1 root, $2 rest -> 0 if rest is a subdir under root
   return 1
 }
 
-_has_competing_cache_entry() { # $1 candidate -> 0 if another repo has a cache entry for candidate
-  local cand="$1" dir f name raw val own_mk="" r pref rest is_own
-  # 1. v3 entries (repo + marker)
+# Bounded backtracking resolver from an underscore-encoded v2 key to live paths on disk.
+# Appends unique existing paths (newline-separated) into _v2lp_out.
+_v2lp_walk() { # $1 dir, $2 rem
+  local dir="$1" rem="$2" p0="" rest="" entry="" base="" full=""
+  [[ $_v2lp_vis -lt 64 && $_v2lp_cnt -lt 8 ]] || return 0
+  _v2lp_vis=$((_v2lp_vis + 1))
+  if [[ -z "$rem" ]]; then
+    if [[ -e "$dir" ]]; then
+      case $'\n'"$_v2lp_out" in *$'\n'"$dir"$'\n'*) ;; *) _v2lp_out="${_v2lp_out}${dir}"$'\n'; _v2lp_cnt=$((_v2lp_cnt + 1)) ;; esac
+    fi
+    return 0
+  fi
+  case "$rem" in
+    *_*)
+      p0="${rem%%_*}"
+      rest="${rem#*_}"
+      if [[ -n "$p0" ]]; then
+        full="${dir%/}/$p0"
+        if [[ -e "$full" ]]; then _v2lp_walk "$full" "$rest"; fi
+      fi
+      # Check only entries sharing prefix "${p0}_" (O(1) on normal directories).
+      for entry in "${dir%/}/${p0}"_*; do
+        [[ $_v2lp_vis -lt 64 && $_v2lp_cnt -lt 8 ]] || break
+        [[ -e "$entry" ]] || continue
+        base="${entry##*/}"
+        if [[ "$rem" == "$base" ]]; then
+          case $'\n'"$_v2lp_out" in *$'\n'"$entry"$'\n'*) ;; *) _v2lp_out="${_v2lp_out}${entry}"$'\n'; _v2lp_cnt=$((_v2lp_cnt + 1)) ;; esac
+        elif [[ "$rem" == "${base}_"* ]]; then
+          _v2lp_walk "$entry" "${rem#"${base}_"}"
+        fi
+      done
+      ;;
+    *)
+      full="${dir%/}/$rem"
+      if [[ -e "$full" ]]; then
+        case $'\n'"$_v2lp_out" in *$'\n'"$full"$'\n'*) ;; *) _v2lp_out="${_v2lp_out}${full}"$'\n'; _v2lp_cnt=$((_v2lp_cnt + 1)) ;; esac
+      fi
+      ;;
+  esac
+}
+
+_v2_key_live_paths() { # $1 encoded_key -> sets _v2lp_out (newline-separated)
+  local key="$1" rest0=""
+  _v2lp_out="" _v2lp_vis=0 _v2lp_cnt=0
+  [[ "$key" == _* ]] || return 0
+  rest0="${key#_}"
+  [[ -n "$rest0" ]] || return 0
+  _v2lp_walk "/" "$rest0"
+}
+
+# Check whether a live path decoded from a v2 key belongs to a DIFFERENT repository
+# than (OWN_PRIMARY_ID, OWN_LOCAL_ID). Returns 0 if different (competing), 1 if same/gone.
+_live_path_differs_from_own() { # $1 live_path
+  local lp="$1" phys="" probe="" known_common="" proj_root="" anchor="" anchor_common="" live_local="" live_fp="" rroot="" rurl="" phys_r=""
+  [[ -e "$lp" ]] || return 1
+  if [[ -d "$lp" ]]; then
+    phys=$(cd "$lp" 2>/dev/null && pwd -P) || phys="$lp"
+    probe="$phys"
+    if [[ -f "$phys/HEAD" && -f "$phys/config" ]]; then
+      known_common="$phys"
+      _slug_basename "$phys"
+      if [[ "$_sb_out" == .git ]]; then
+        _slug_dirname "$phys"; probe="$_sd_out"
+      fi
+    fi
+  else
+    _slug_dirname "$lp"
+    phys=$(cd "$_sd_out" 2>/dev/null && pwd -P) || phys="$_sd_out"
+    probe="$phys"
+  fi
+  _outermost_project_root "$probe"; proj_root="$_opr_out"
+  anchor="${proj_root:-$probe}"
+  anchor_common="$known_common"
+  if [[ -z "$anchor_common" && -e "$anchor/.git" ]]; then
+    _git_common_dir_into "$anchor"; anchor_common="$_gcd_out"
+  fi
+  if [[ -z "$anchor_common" ]]; then
+    _git_common_dir_into "$probe"; anchor_common="$_gcd_out"
+  fi
+  if [[ -n "$anchor_common" ]]; then
+    _gri_norm_path "$anchor_common"; live_local="git:$_gri_np"
+  else
+    phys_r=$(cd "$anchor" 2>/dev/null && pwd -P) || phys_r="$anchor"
+    _gri_norm_path "$phys_r"; live_local="dir:$_gri_np"
+  fi
+  _identity_matches "$live_local" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" && return 1
+
+  _fast_outermost_origin "$probe" ""
+  if [[ "$_foo_complex" -eq 0 && -n "$_foo_url" ]]; then
+    live_fp=$(gstack_sha256_16 "$_foo_url")
+    if [[ -n "$OWN_CFG_FP" && "$OWN_CFG_FP" != "none" && "$live_fp" == "$OWN_CFG_FP" ]]; then
+      return 1
+    fi
+    gstack_remote_slug "$_foo_url"
+    case "$_gri_slug" in
+      ""|.|..|*/*) ;;
+      *)
+        phys_r=$(cd "$_foo_root" 2>/dev/null && pwd -P) || phys_r="$_foo_root"
+        gstack_remote_identity "$_foo_url" "$phys_r"
+        _identity_matches "$_gri_identity" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" && return 1
+        ;;
+    esac
+  fi
+  if [[ "$_foo_complex" -eq 1 || -n "$_foo_url" || -n "$anchor_common" ]]; then
+    rroot=$(_outermost_remote_repo "$probe")
+    if [[ -n "$rroot" ]]; then
+      rurl=$(git -C "$rroot" remote get-url origin 2>/dev/null) || rurl=""
+      if [[ -n "$rurl" ]]; then
+        gstack_remote_slug "$rurl"
+        case "$_gri_slug" in
+          ""|.|..|*/*) ;;
+          *)
+            phys_r=$(cd "$rroot" 2>/dev/null && pwd -P) || phys_r="$rroot"
+            gstack_remote_identity "$rurl" "$phys_r"
+            _identity_matches "$_gri_identity" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" && return 1
+            ;;
+        esac
+      fi
+    fi
+  fi
+  return 0
+}
+
+_has_competing_cache_entry() { # $1 candidate -> 0 if another live repo has a cache entry for candidate
+  local cand="$1" dir f name raw val own_mk="" lp
+  # 1. v3 entries (repo + marker) — exact recorded identity.
   for dir in "$V3_CACHE_DIR" "$V3_CACHE_DIR/marker"; do
     [[ -d "$dir" ]] || continue
     for f in "$dir"/*; do
@@ -575,7 +801,7 @@ _has_competing_cache_entry() { # $1 candidate -> 0 if another repo has a cache e
       return 0
     done
   done
-  # 2. v2 marker entries
+  # 2. v2 marker entries.
   if [[ -n "${MARKER_ROOT:-}" ]]; then
     _slug_msys_path "$MARKER_ROOT"
     own_mk="${_smp_out//%/%25}"; own_mk="${own_mk//_/%5f}"; own_mk="${own_mk//\//_}"
@@ -591,7 +817,9 @@ _has_competing_cache_entry() { # $1 candidate -> 0 if another repo has a cache e
       return 0
     done
   fi
-  # 3. v2 top-level entries
+  # 3. v2 top-level entries: resolve live paths on disk so stale worktrees and
+  #    sibling clones of the same remote never veto, while ambiguous underscore
+  #    collisions (/a_b/c vs /a/b_c) and distinct live repos DO compete.
   if [[ -d "$CACHE_DIR" ]]; then
     for f in "$CACHE_DIR"/*; do
       [[ -f "$f" && ! -L "$f" ]] || continue
@@ -599,53 +827,48 @@ _has_competing_cache_entry() { # $1 candidate -> 0 if another repo has a cache e
       _slug_read1 "$f"; raw="${_sr_out%$'\r'}"
       _slug_clean "${raw#v2:}"; val="$_sc_out"
       [[ "$val" == "$cand" ]] || continue
-      [[ "$OWN_V2_EXACT_NL" == *$'\n'"$name"$'\n'* ]] && continue
-      is_own=0
-      while IFS= read -r r; do
-        [[ -n "$r" ]] || continue
-        _slug_msys_path "$r"; pref="${_smp_out//\//_}_"
-        case "$name" in
-          "$pref"*)
-            rest="${name#"$pref"}"
-            if _is_subdir_v2_key "$r" "$rest"; then is_own=1; break; fi
-            ;;
-        esac
-      done <<< "$OWN_V2_ROOTS_NL"
-      [[ "$is_own" -eq 1 ]] && continue
-      return 0
+      _v2_key_live_paths "$name"
+      [[ -n "$_v2lp_out" ]] || continue
+      while IFS= read -r lp; do
+        [[ -n "$lp" ]] || continue
+        if _live_path_differs_from_own "$lp"; then
+          return 0
+        fi
+      done <<< "$_v2lp_out"
     done
   fi
   return 1
 }
 
-# Prints "<remote>\037<project_root>" from the file's leading frontmatter only.
-_checkpoint_fields() {
-  awk 'NR == 1 { if ($0 != "---") exit; next }
-       $0 == "---" { exit }
-       /^remote:/ && !r { v = $0; sub(/^remote:[ \t]*/, "", v); sub(/[ \t\r]+$/, "", v); rem = v; r = 1 }
-       /^project_root:/ && !p { v = $0; sub(/^project_root:[ \t]*/, "", v); sub(/[ \t\r]+$/, "", v); root = v; p = 1 }
-       END { printf "%s\037%s\n", rem, root }' "$1" 2>/dev/null || true
-}
-
-_inspect_legacy_checkpoints() { # $1 bucket -> sets _lcp_matches, _lcp_foreign
-  local cpdir="$1/checkpoints" f fields r root phys_root
+_inspect_legacy_checkpoints() { # $1 bucket_path -> sets _lcp_matches, _lcp_foreign
+  local cpdir="$1/checkpoints" f line r root norm_r phys_r
   _lcp_matches=0 _lcp_foreign=0
   [[ -d "$cpdir" && ! -L "$cpdir" ]] || return 0
   for f in "$cpdir"/*.md; do
     [[ -f "$f" && ! -L "$f" ]] || continue
-    fields=$(_checkpoint_fields "$f")
-    r="${fields%%$'\037'*}"
-    root="${fields#*$'\037'}"
+    r="" root=""
+    {
+      IFS= read -r line || continue
+      [[ "${line%$'\r'}" == "---" ]] || continue
+      while IFS= read -r line; do
+        line="${line%$'\r'}"
+        [[ "$line" == "---" ]] && break
+        case "$line" in
+          remote:*)
+            [[ -z "$r" ]] && r="${line#remote:}" && r="${r#"${r%%[! ]*}"}" && r="${r%"${r##*[! ]}"}" ;;
+          project_root:*)
+            [[ -z "$root" ]] && root="${line#project_root:}" && root="${root#"${root%%[! ]*}"}" && root="${root%"${root##*[! ]}"}" ;;
+        esac
+      done
+    } < "$f"
     if [[ -n "$OWN_CANON_REMOTE" && -n "$r" ]]; then
       if [[ "$r" == "$OWN_CANON_REMOTE" ]]; then _lcp_matches=$((_lcp_matches + 1))
-      else _lcp_foreign=$((_lcp_foreign + 1))
-      fi
+      else _lcp_foreign=$((_lcp_foreign + 1)); fi
     elif [[ -n "$root" ]]; then
-      _gri_norm_path "$root"
-      phys_root=$(cd "$root" 2>/dev/null && pwd -P) || phys_root=""
-      if [[ "$OWN_ROOTS_NL" == *$'\n'"$_gri_np"$'\n'* ]]; then
-        _lcp_matches=$((_lcp_matches + 1))
-      elif [[ -n "$phys_root" ]] && { _gri_norm_path "$phys_root"; [[ "$OWN_ROOTS_NL" == *$'\n'"$_gri_np"$'\n'* ]]; }; then
+      _gri_norm_path "$root"; norm_r="$_gri_np"
+      phys_r=$(cd "$root" 2>/dev/null && pwd -P) || phys_r=""
+      [[ -n "$phys_r" ]] && _gri_norm_path "$phys_r" && phys_r="$_gri_np"
+      if [[ "$OWN_ROOTS_NL" == *$'\n'"$norm_r"$'\n'* ]] || { [[ -n "$phys_r" ]] && [[ "$OWN_ROOTS_NL" == *$'\n'"$phys_r"$'\n'* ]]; }; then
         _lcp_matches=$((_lcp_matches + 1))
       else
         _lcp_foreign=$((_lcp_foreign + 1))
@@ -657,7 +880,7 @@ _inspect_legacy_checkpoints() { # $1 bucket -> sets _lcp_matches, _lcp_foreign
 }
 
 _atomic_claim_repo_identity() { # $1 slug -> sets _claim_status (owned|foreign|readonly), _claimed_id
-  local slug="$1" bucket="$GSTACK_STATE_ROOT/projects/$1" id_file tmp lock locked=0 i=0
+  local slug="$1" bucket="$GSTACK_STATE_ROOT/projects/$1" id_file tmp
   id_file="$bucket/$_REPO_ID_FILE"
   _claim_status="" _claimed_id=""
   if [[ -L "$bucket" ]] || { [[ -e "$bucket" ]] && [[ ! -d "$bucket" ]]; }; then
@@ -686,33 +909,13 @@ _atomic_claim_repo_identity() { # $1 slug -> sets _claim_status (owned|foreign|r
     _claim_status=owned; _claimed_id="$OWN_PRIMARY_ID"
     return 0
   fi
-  if [[ -e "$id_file" || -L "$id_file" ]]; then
-    rm -f "$tmp" 2>/dev/null || true
-    _read_repo_identity "$slug"
-    if _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID"; then
-      _claim_status=owned; _claimed_id="$_rri_out"
-    else
-      _claim_status=foreign
+  rm -f "$tmp" 2>/dev/null || true
+  # Fallback when hard links are unsupported (e.g. FUSE/FAT): kernel-atomic O_CREAT|O_EXCL via noclobber.
+  if [[ ! -e "$id_file" && ! -L "$id_file" ]]; then
+    if ( set -o noclobber; printf '%s\n' "$OWN_PRIMARY_ID" > "$id_file" ) 2>/dev/null; then
+      _claim_status=owned; _claimed_id="$OWN_PRIMARY_ID"
+      return 0
     fi
-    return 0
-  fi
-  # Hard links unsupported on this filesystem: fall back to atomic mkdir lock + mv.
-  lock="$bucket/.repo-identity.lock"
-  while [[ $i -lt 60 ]]; do
-    if mkdir "$lock" 2>/dev/null; then locked=1; break; fi
-    if [[ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]]; then rmdir "$lock" 2>/dev/null || true; fi
-    sleep 0.02 2>/dev/null || sleep 1
-    i=$((i + 1))
-  done
-  if [[ "$locked" -eq 1 ]]; then
-    if [[ ! -e "$id_file" && ! -L "$id_file" ]]; then
-      mv "$tmp" "$id_file" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
-    else
-      rm -f "$tmp" 2>/dev/null || true
-    fi
-    rmdir "$lock" 2>/dev/null || true
-  else
-    rm -f "$tmp" 2>/dev/null || true
   fi
   _read_repo_identity "$slug"
   if _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID"; then
@@ -770,7 +973,7 @@ _claim_or_disambiguate_bucket() { # $1 base_slug, $2 seeded_from_v2 -> sets _res
   case "$_tc_status" in
     owned) _res_slug="$base"; _res_claimed_id="$_tc_id"; return 0 ;;
     readonly) _res_slug="$base"; _res_readonly=1; return 0 ;;
-    ambiguous) [[ "$seeded" -eq 1 ]] && _res_contested_legacy="$base" ;;
+    ambiguous) _res_contested_legacy="$base" ;;
   esac
   while [[ $attempt -lt 64 ]]; do
     gstack_collision_slug "$base" "$OWN_PRIMARY_ID" "$attempt"
@@ -783,11 +986,11 @@ _claim_or_disambiguate_bucket() { # $1 base_slug, $2 seeded_from_v2 -> sets _res
     esac
     attempt=$((attempt + 1))
   done
-  gstack_collision_slug "$base" "$OWN_PRIMARY_ID" 0
+  gstack_collision_slug "$base" "$OWN_PRIMARY_ID" 64
   _res_slug="$_gri_collision_slug"; _res_readonly=1
 }
 
-_bucket_has_foreign_owner() { # $1 slug -> 0 if foreign-owned, 1 otherwise
+_bucket_has_foreign_owner() { # $1 slug -> 0 if foreign-owned or contested by another live repo, 1 otherwise
   local slug="$1" bucket="$GSTACK_STATE_ROOT/projects/$1" id_file dir f
   id_file="$bucket/$_REPO_ID_FILE"
   _ensure_own_identity
@@ -804,10 +1007,11 @@ _bucket_has_foreign_owner() { # $1 slug -> 0 if foreign-owned, 1 otherwise
     for f in "$dir"/*; do
       [[ -f "$f" && ! -L "$f" ]] || continue
       _parse_v3_entry "$f" || continue
-      [[ "$_pv3_slug" == "$slug" ]] || continue
+      [[ "$_pv3_slug" == "$slug" || "$_pv3_legacy" == "$slug" ]] || continue
       _identity_matches "$_pv3_id" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" || return 0
     done
   done
+  _has_competing_cache_entry "$slug" && return 0
   return 1
 }
 
@@ -823,8 +1027,9 @@ if [[ -n "${GSTACK_PROJECT_SLUG:-}" ]]; then
   # Per-invocation escape hatch, never a durable identity: persisting it
   # would rebind THIS cwd's slug for every later env-less run (observed: a
   # test exporting GSTACK_PROJECT_SLUG from the repo root rebound the whole
-  # repo's session state to the test's slug).
-  SLUG_FROM_ENV=1
+  # repo's session state to the test's slug). Only activate when sanitized
+  # pin is actually usable so invalid pins like ".." still run ownership checks.
+  if [[ -n "$SLUG" ]]; then SLUG_FROM_ENV=1; fi
 fi
 
 # 1. Walk up from pwd, tracking the OUTERMOST ancestor with a canonical
@@ -1041,17 +1246,24 @@ if [[ -n "$MARKER_ROOT" ]]; then
   _mk_v2="${_smp_out//%/%25}"; _mk_v2="${_mk_v2//_/%5f}"; _mk_v2="${_mk_v2//\//_}"
   MARKER_CACHE="$CACHE_DIR/marker/$_mk_v2"
   _slug_v3_key "$MARKER_ROOT"; MARKER_V3_CACHE="$V3_CACHE_DIR/marker/$_sv3k_out"
+  _m_old_v3_id=""
   if [[ -f "$MARKER_V3_CACHE" ]] && _parse_v3_entry "$MARKER_V3_CACHE"; then
+    _m_old_v3_id="$_pv3_id"
     _read_repo_identity "$_pv3_slug"
-    if [[ -n "$_rri_out" && "$_rri_out" == "$_pv3_id" ]] && _v2_agrees_with_v3 "$MARKER_CACHE" "$_pv3_slug" "$_pv3_id"; then
+    if [[ -n "$_rri_out" && "$_rri_out" == "$_pv3_id" ]] && _v2_agrees_with_v3 "$MARKER_CACHE" "$_pv3_slug" "$_pv3_id" && _v3_config_agrees "$_pv3_id" "$_pv3_cfg" "$PROJECT_DIR" "$MARKER_ROOT"; then
       SLUG="$_pv3_slug"
       CONTESTED_LEGACY="$_pv3_legacy"
       _WARM_V3_HIT=1
     fi
   fi
   if [[ -z "$SLUG" ]]; then
+    _ensure_own_identity
+    _m_v3_replaced=0
+    case "$_m_old_v3_id" in
+      remote:*) _identity_matches "$_m_old_v3_id" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" || _m_v3_replaced=1 ;;
+    esac
     _m_seed=""; _m_seeded=0
-    if [[ -f "$MARKER_CACHE" ]]; then
+    if [[ "$_m_v3_replaced" -eq 0 && -f "$MARKER_CACHE" ]]; then
       _slug_read1 "$MARKER_CACHE"; _m="${_sr_out%$'\r'}"
       if [[ "$_m" == v2:* ]]; then
         _slug_clean "${_m#v2:}"; _m_seed="$_sc_out"
@@ -1074,7 +1286,7 @@ if [[ -n "$MARKER_ROOT" ]]; then
       SLUG="$_res_slug"
       CONTESTED_LEGACY="$_res_contested_legacy"
       if [[ "$_res_readonly" -eq 0 && -n "$_res_claimed_id" ]]; then
-        _write_v3_if_changed "$MARKER_V3_CACHE" "$SLUG" "$_res_claimed_id" "$CONTESTED_LEGACY"
+        _write_v3_if_changed "$MARKER_V3_CACHE" "$SLUG" "$_res_claimed_id" "$OWN_CFG_FP" "$CONTESTED_LEGACY"
         _write_cache_entry "$MARKER_CACHE" "v2:$SLUG"
       fi
       if [[ "$_m_seeded" -eq 0 ]]; then
@@ -1115,7 +1327,7 @@ _CACHE_V2=0
 _SEEDED_FROM_V2=0
 LEGACY_NOTICE_SLUG=""
 _ENTRY_FILE=""
-for _f in "$CACHE_FILE" "$MAIN_CACHE_FILE" "$LEGACY_CACHE_FILE"; do
+for _f in "$CACHE_FILE" "$NORM_CACHE_FILE" "$MAIN_CACHE_FILE" "$LEGACY_CACHE_FILE" "$NORM_LEGACY_CACHE_FILE"; do
   if [[ -n "$_f" && -f "$_f" ]]; then _ENTRY_FILE="$_f"; break; fi
 done
 
@@ -1136,33 +1348,56 @@ _is_bug_shape() { # $1 candidate -> 0 if old-bug or degraded-ancestor stray-repo
   return 1
 }
 
-# 1a. Warm v3 cache hit: verified against bucket .repo-identity and consistent with v2.
+# 1a. Warm v3 cache hit: verified against bucket .repo-identity, v2, and current checkout config.
 _V3_CLAIMED_ID=""
+_V3_CFG_FP=""
+_V3_OLD_ID=""
+_V3_REPLACED=0
 if [[ -z "$SLUG" ]]; then
   _v3_idx=0
   for _v3f in "$V3_CACHE_FILE" "$V3_MAIN_CACHE_FILE" "$V3_LEGACY_CACHE_FILE"; do
     case "$_v3_idx" in
-      0) _v2f="$CACHE_FILE" ;;
-      1) _v2f="$MAIN_CACHE_FILE" ;;
-      2) _v2f="$LEGACY_CACHE_FILE" ;;
+      0) _v2f="$CACHE_FILE"; _v2f_alt="$NORM_CACHE_FILE" ;;
+      1) _v2f="$MAIN_CACHE_FILE"; _v2f_alt="" ;;
+      2) _v2f="$LEGACY_CACHE_FILE"; _v2f_alt="$NORM_LEGACY_CACHE_FILE" ;;
     esac
     _v3_idx=$((_v3_idx + 1))
     [[ -n "$_v3f" && -f "$_v3f" ]] || continue
-    if _parse_v3_entry "$_v3f" && ! _is_bug_shape "$_pv3_slug"; then
-      _read_repo_identity "$_pv3_slug"
-      if [[ -n "$_rri_out" && "$_rri_out" == "$_pv3_id" ]] && _v2_agrees_with_v3 "$_v2f" "$_pv3_slug" "$_pv3_id"; then
-        SLUG="$_pv3_slug"
-        _V3_CLAIMED_ID="$_pv3_id"
-        CONTESTED_LEGACY="$_pv3_legacy"
-        _WARM_V3_HIT=1
+    if _parse_v3_entry "$_v3f"; then
+      _V3_OLD_ID="$_pv3_id"
+      if ! _is_bug_shape "$_pv3_slug"; then
+        _read_repo_identity "$_pv3_slug"
+        if [[ -n "$_rri_out" && "$_rri_out" == "$_pv3_id" ]] \
+          && { _v2_agrees_with_v3 "$_v2f" "$_pv3_slug" "$_pv3_id" || { [[ -n "$_v2f_alt" ]] && _v2_agrees_with_v3 "$_v2f_alt" "$_pv3_slug" "$_pv3_id"; }; } \
+          && _v3_config_agrees "$_pv3_id" "$_pv3_cfg" "$PROJECT_DIR" ""; then
+          SLUG="$_pv3_slug"
+          _V3_CLAIMED_ID="$_pv3_id"
+          _V3_CFG_FP="$_pv3_cfg"
+          if [[ -z "$_V3_CFG_FP" ]]; then
+            _effective_origin_cfg_fp "$PROJECT_DIR" ""
+            _V3_CFG_FP="$_eocf_out"
+          fi
+          CONTESTED_LEGACY="$_pv3_legacy"
+          _WARM_V3_HIT=1
+        fi
       fi
     fi
     break
   done
 fi
 
-# 1b. Cold / migration path: seed from v2/unversioned entry if valid (preserving #2212 stickiness).
-if [[ -z "$SLUG" && -n "$_ENTRY_FILE" ]]; then
+if [[ -z "$SLUG" && -n "$_V3_OLD_ID" ]]; then
+  case "$_V3_OLD_ID" in
+    remote:*)
+      _ensure_own_identity
+      _identity_matches "$_V3_OLD_ID" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" || _V3_REPLACED=1
+      ;;
+  esac
+fi
+
+# 1b. Cold / migration path: seed from v2/unversioned entry if valid (preserving #2212 stickiness),
+#     unless an existing v3 entry at this path recorded a DIFFERENT remote: identity (replaced checkout).
+if [[ -z "$SLUG" && "$_V3_REPLACED" -eq 0 && -n "$_ENTRY_FILE" ]]; then
   _slug_read1 "$_ENTRY_FILE"; _RAW_CACHE="${_sr_out%$'\r'}"
   if [[ "$_RAW_CACHE" == v2:* ]]; then
     _CACHE_V2=1
@@ -1171,9 +1406,17 @@ if [[ -z "$SLUG" && -n "$_ENTRY_FILE" ]]; then
   _slug_clean "$_RAW_CACHE"; _CACHED="$_sc_out"
   case "$_CACHED" in .|..) _CACHED="" ;; esac
   if [[ -n "$_CACHED" ]] && ! _is_bug_shape "$_CACHED"; then
-    SLUG="$_CACHED"
-    _SEEDED_FROM_V2=1
-    if [[ "$_CACHE_V2" -eq 0 ]]; then
+    _seed_foreign=0
+    _read_repo_identity "$_CACHED"
+    if [[ -n "$_rri_out" ]]; then
+      _ensure_own_identity
+      _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" || _seed_foreign=1
+    fi
+    if [[ "$_seed_foreign" -eq 0 ]]; then
+      SLUG="$_CACHED"
+      _SEEDED_FROM_V2=1
+    fi
+    if [[ -n "$SLUG" && "$_CACHE_V2" -eq 0 ]]; then
       # Unversioned (pre-#3003) entry: recompute once. Keep the sticky value
       # unless it is exactly the old last-two slug of a 3+-segment remote.
       _resolve_remote
@@ -1259,13 +1502,14 @@ fi
 # 5. Publish v3 cache and v2-compatible companion cache ONLY after ownership is
 #    durably recorded in projects/<slug>/.repo-identity.
 if [[ -n "$SLUG" && "$SLUG_FROM_ENV" -eq 0 && -z "$MARKER_ROOT" && "$_RES_READONLY" -eq 0 && -n "$_V3_CLAIMED_ID" ]]; then
+  _pub_cfg="${_V3_CFG_FP:-$OWN_CFG_FP}"
   for _v3f in "$V3_CACHE_FILE" "$V3_LEGACY_CACHE_FILE"; do
-    _write_v3_if_changed "$_v3f" "$SLUG" "$_V3_CLAIMED_ID" "$CONTESTED_LEGACY"
+    _write_v3_if_changed "$_v3f" "$SLUG" "$_V3_CLAIMED_ID" "$_pub_cfg" "$CONTESTED_LEGACY"
     [[ "$V3_CACHE_FILE" == "$V3_LEGACY_CACHE_FILE" ]] && break
   done
-  for _f in "$CACHE_FILE" "$LEGACY_CACHE_FILE"; do
-    _write_v2_safe "$_f" "$SLUG" "$_V3_CLAIMED_ID"
-    [[ "$CACHE_FILE" == "$LEGACY_CACHE_FILE" ]] && break
+  for _f in "$CACHE_FILE" "$NORM_CACHE_FILE" "$LEGACY_CACHE_FILE" "$NORM_LEGACY_CACHE_FILE"; do
+    [[ -n "$_f" ]] || continue
+    _write_v2_safe "$_f" "$SLUG" "$_V3_CLAIMED_ID" "$_V3_REPLACED"
   done
 fi
 
@@ -1343,7 +1587,7 @@ if [[ "$MODE" == "adopt-from" ]]; then
   [[ "$MODE_ARG" != "$SLUG" ]] || { echo "gstack-slug: projects/$MODE_ARG is this project's own bucket." >&2; exit 2; }
   [[ -d "$FROM_BUCKET" && ! -L "$FROM_BUCKET" ]] || { echo "gstack-slug: no bucket at $FROM_BUCKET." >&2; exit 1; }
   if _bucket_has_foreign_owner "$MODE_ARG"; then
-    echo "gstack-slug: refused --adopt-legacy --from $MODE_ARG: projects/$MODE_ARG belongs to another project (foreign identity)." >&2
+    echo "gstack-slug: refused --adopt-legacy --from $MODE_ARG: projects/$MODE_ARG belongs to or is contested by another project (foreign identity; inspect files individually with --adopt-legacy --copy)." >&2
     exit 1
   fi
   mkdir -p "$TO_BUCKET" || exit 1

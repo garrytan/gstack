@@ -462,8 +462,8 @@ describe('G2: linked worktrees share the main checkout identity', () => {
 });
 
 
-// ── A05: v3 cross-repo slug isolation, ownership & v2 compatibility ──────────
-describe('A05: v3 cross-repo slug isolation, ownership & v2 compatibility', () => {
+// ── v3 cross-repo slug isolation, ownership & v2 compatibility ───────────────
+describe('v3 cross-repo slug isolation, ownership & v2 compatibility', () => {
   const ROOT_DIR = path.resolve(import.meta.dir, '..');
   const GSTACK_SLUG = path.join(ROOT_DIR, 'bin', 'gstack-slug');
   const LEARN_LOG = path.join(ROOT_DIR, 'bin', 'gstack-learnings-log');
@@ -481,7 +481,7 @@ describe('A05: v3 cross-repo slug isolation, ownership & v2 compatibility', () =
     isoHome = path.join(isoTmp, 'home');
     isoState = path.join(isoHome, '.gstack');
     fs.mkdirSync(isoState, { recursive: true });
-    // Explicitly disable cross-project sharing to reproduce the A05 audit setup.
+    // Explicitly disable cross-project sharing to test strict project isolation.
     fs.writeFileSync(path.join(isoState, 'config.yaml'), 'cross_project_learnings: false\n');
   });
 
@@ -881,5 +881,151 @@ describe('A05: v3 cross-repo slug isolation, ownership & v2 compatibility', () =
       );
     expect(probeFast(repoA).stdout).toBe('app');
     expect(probeFast(repoB).stdout).toBe('');
+  });
+
+  test('stale removed-worktree v2 entries and sibling clones of the same remote never trigger spurious relocation', async () => {
+    const { slugFromEnvironment } = await import('../lib/bin-context');
+    const url = 'https://example.com/acme/keep-bucket.git';
+    const clone1 = makeGitRepo('same-rem/clone1/keep-bucket', url);
+    const clone2 = makeGitRepo('same-rem/clone2/keep-bucket', url);
+
+    // Pre-upgrade v2 state: bucket has pregate.json & learnings, plus a stale removed worktree cache entry.
+    const cacheDir = path.join(isoState, 'slug-cache');
+    const bucket = path.join(isoState, 'projects', 'acme-keep-bucket');
+    fs.mkdirSync(cacheDir, { recursive: true });
+    fs.mkdirSync(bucket, { recursive: true });
+    fs.writeFileSync(path.join(bucket, 'pregate.json'), '{"lanes":[]}\n');
+    fs.writeFileSync(path.join(bucket, 'learnings.jsonl'), '{"keep":true}\n');
+    fs.writeFileSync(path.join(cacheDir, path.join(clone1, '.git').replace(/\//g, '_')), 'v2:acme-keep-bucket');
+    fs.writeFileSync(path.join(cacheDir, path.join(clone2, '.git').replace(/\//g, '_')), 'v2:acme-keep-bucket');
+    fs.writeFileSync(path.join(cacheDir, '_nonexistent_deleted_worktree_keep-bucket_.git'), 'v2:acme-keep-bucket');
+
+    // Both clones claim acme-keep-bucket without relocating to acme-keep-bucket-<8hex>, in both Bash and TS.
+    expect(bashSlugIn(clone1).slug).toBe('acme-keep-bucket');
+    expect(slugFromEnvironment(isoState, clone1)).toBe('acme-keep-bucket');
+    expect(bashSlugIn(clone2).slug).toBe('acme-keep-bucket');
+    expect(slugFromEnvironment(isoState, clone2)).toBe('acme-keep-bucket');
+    expect(fs.readFileSync(path.join(bucket, '.repo-identity'), 'utf8').trim()).toBe('remote:example.com/acme/keep-bucket');
+    expect(fs.readFileSync(path.join(bucket, 'pregate.json'), 'utf8')).toContain('"lanes"');
+  });
+
+  test('reused checkout path with changed origin invalidates warm v3/fast caches, and warm v3 hit spawns zero git processes', async () => {
+    const { slugFromEnvironment, readVersionedSlugCache } = await import('../lib/bin-context');
+    const work = makeGitRepo('reuse/work', 'https://example.com/org-a/widget.git');
+    expect(bashSlugIn(work).slug).toBe('org-a-widget');
+    expect(slugFromEnvironment(isoState, work)).toBe('org-a-widget');
+
+    // Warm hit with a poisoned git binary on PATH must spawn ZERO git processes.
+    const poisonBin = path.join(path.dirname(isoState), 'poison-git-bin');
+    fs.mkdirSync(poisonBin, { recursive: true });
+    fs.writeFileSync(path.join(poisonBin, 'git'), '#!/bin/sh\necho "UNEXPECTED_GIT_SPAWN" >&2\nexit 99\n', { mode: 0o755 });
+    const warmBash = spawnSync('bash', [GSTACK_SLUG], {
+      cwd: work,
+      env: { ...isoEnv(), PATH: `${poisonBin}:${process.env.PATH ?? '/usr/bin:/bin'}` },
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(warmBash.status, warmBash.stderr).toBe(0);
+    expect(warmBash.stdout).toContain('SLUG=org-a-widget');
+    expect(warmBash.stderr).not.toContain('UNEXPECTED_GIT_SPAWN');
+
+    // Now wipe and re-clone the exact same path to a DIFFERENT repository (org-b/widget).
+    fs.rmSync(work, { recursive: true, force: true });
+    makeGitRepo('reuse/work', 'https://example.com/org-b/widget.git');
+
+    // Hook reader and fast-path helper must NOT return org-a-widget for the replaced checkout.
+    expect(readVersionedSlugCache(isoState, work)).toBeUndefined();
+    const fastProbe = spawnSync(
+      'bash',
+      [
+        '-c',
+        `. ${JSON.stringify(GIT_FAST)}; gstack_fast_git_discover; gstack_fast_cached_slug ${JSON.stringify(isoState)} "$_gg_common" "$_gg_root"; printf '%s' "$_gg_slug"`,
+      ],
+      { cwd: work, env: isoEnv(), encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(fastProbe.stdout).toBe('');
+
+    // Full resolvers (Bash & TS) must move to org-b-widget and never enter org-a-widget.
+    expect(bashSlugIn(work).slug).toBe('org-b-widget');
+    expect(slugFromEnvironment(isoState, work)).toBe('org-b-widget');
+    expect(fs.readFileSync(path.join(isoState, 'projects', 'org-a-widget', '.repo-identity'), 'utf8').trim()).toBe('remote:example.com/org-a/widget');
+    expect(fs.readFileSync(path.join(isoState, 'projects', 'org-b-widget', '.repo-identity'), 'utf8').trim()).toBe('remote:example.com/org-b/widget');
+  });
+
+  test('underscore-ambiguous v2 paths (/a_b/c/app vs /a/b_c/app) detect competition via bounded backtracking', async () => {
+    const { slugFromEnvironment } = await import('../lib/bin-context');
+    const repo1 = makeGitRepo('ucol/a_b/c/app');
+    const repo2 = makeGitRepo('ucol/a/b_c/app');
+
+    // Both paths encode to the exact same legacy v2 cache filename!
+    const v2Key1 = path.join(repo1, '.git').replace(/\//g, '_');
+    const v2Key2 = path.join(repo2, '.git').replace(/\//g, '_');
+    expect(v2Key1).toBe(v2Key2);
+
+    const cacheDir = path.join(isoState, 'slug-cache');
+    const legacyBucket = path.join(isoState, 'projects', 'app');
+    fs.mkdirSync(cacheDir, { recursive: true });
+    fs.mkdirSync(legacyBucket, { recursive: true });
+    fs.writeFileSync(path.join(cacheDir, v2Key1), 'v2:app');
+    fs.writeFileSync(path.join(legacyBucket, 'learnings.jsonl'), '{"legacy":true}\n');
+
+    // Neither repo may silently claim the contested unowned legacy bucket.
+    const s1Bash = bashSlugIn(repo1).slug;
+    const s1Ts = slugFromEnvironment(isoState, repo1);
+    expect(s1Bash).toMatch(/^app-[0-9a-f]{8}$/);
+    expect(s1Ts).toBe(s1Bash);
+    const s2Bash = bashSlugIn(repo2).slug;
+    const s2Ts = slugFromEnvironment(isoState, repo2);
+    expect(s2Bash).toMatch(/^app-[0-9a-f]{8}$/);
+    expect(s2Ts).toBe(s2Bash);
+    expect(s1Bash).not.toBe(s2Bash);
+    expect(fs.existsSync(path.join(legacyBucket, '.repo-identity'))).toBe(false);
+  });
+
+  test('invalid GSTACK_PROJECT_SLUG=".." still enforces ownership isolation, and unseeded unowned bucket records CONTESTED_LEGACY and blocks --adopt-legacy --from', async () => {
+    const { slugFromEnvironment } = await import('../lib/bin-context');
+    const repoA = makeGitRepo('envpin/a/app');
+    const repoB = makeGitRepo('envpin/b/app');
+    expect(bashSlugIn(repoA).slug).toBe('app');
+
+    // With GSTACK_PROJECT_SLUG="..", repoB must NOT bypass ownership checks into repoA's "app" bucket.
+    const rPin = spawnSync('bash', [GSTACK_SLUG], {
+      cwd: repoB,
+      env: isoEnv({ GSTACK_PROJECT_SLUG: '..' }),
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(rPin.status, rPin.stderr).toBe(0);
+    const slugB = rPin.stdout.match(/^SLUG=(.+)$/m)?.[1] ?? '';
+    expect(slugB).toMatch(/^app-[0-9a-f]{8}$/);
+
+    // Unowned non-empty bucket with NO v2 seed sets CONTESTED_LEGACY (v3 legacy: line) for both repos
+    // and refuses whole-bucket --adopt-legacy --from once another repo also contests it.
+    const subState = path.join(path.dirname(isoState), 'contested-no-seed');
+    fs.mkdirSync(path.join(subState, 'projects', 'sharedbox'), { recursive: true });
+    fs.writeFileSync(path.join(subState, 'projects', 'sharedbox', 'learnings.jsonl'), '{"who":"unknown"}\n');
+    const c1 = makeGitRepo('contested/one/sharedbox');
+    const c2 = makeGitRepo('contested/two/sharedbox');
+    const s1 = slugFromEnvironment(subState, c1);
+    const r1 = spawnSync('bash', [GSTACK_SLUG], { cwd: c1, env: isoEnv({ GSTACK_HOME: subState }), encoding: 'utf8', timeout: 30_000 });
+    expect(r1.status, r1.stderr).toBe(0);
+    expect(r1.stdout.match(/^SLUG=(.+)$/m)?.[1]).toBe(s1);
+    expect(s1).toMatch(/^sharedbox-[0-9a-f]{8}$/);
+    const v3Dir = path.join(subState, 'slug-cache', 'v3');
+    const v3Text = fs.readdirSync(v3Dir).map(f => fs.readFileSync(path.join(v3Dir, f), 'utf8')).join('\n');
+    expect(v3Text).toContain('legacy:sharedbox');
+
+    // Second repo resolves to its own isolated slug; attempting --adopt-legacy --from sharedbox is refused
+    // because c1's v3 entry records legacy:sharedbox.
+    const r2 = spawnSync('bash', [GSTACK_SLUG], { cwd: c2, env: isoEnv({ GSTACK_HOME: subState }), encoding: 'utf8', timeout: 30_000 });
+    expect(r2.status, r2.stderr).toBe(0);
+    const adoptContested = spawnSync('bash', [GSTACK_SLUG, '--adopt-legacy', '--from', 'sharedbox'], {
+      cwd: c2,
+      env: isoEnv({ GSTACK_HOME: subState }),
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(adoptContested.status).toBe(1);
+    expect(adoptContested.stderr).toContain('foreign identity');
   });
 });

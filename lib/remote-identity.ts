@@ -16,7 +16,8 @@
  * last-two parse byte-for-byte, so no 2-segment (GitHub) bucket moves.
  */
 import { createHash } from "crypto";
-import { resolve } from "path";
+import { existsSync, readFileSync } from "fs";
+import { join, resolve } from "path";
 
 export interface CanonicalRemote {
   canonical: string;
@@ -148,4 +149,65 @@ export function collisionSlug(baseSlug: string, identity: string, attempt = 0): 
   const digest = createHash("sha256").update(identity).digest("hex").slice(0, 16);
   const suffix = attempt <= 0 ? digest.slice(0, 8) : attempt === 1 ? digest : `${digest}-${attempt}`;
   return `${baseSlug}-${suffix}`.replace(SLUG_ALPHABET, "");
+}
+
+export interface GitConfigOrigin {
+  status: "ok" | "none" | "complex";
+  url: string;
+}
+
+/**
+ * Pure-file reader for [remote "origin"] url in <commonDir>/config (zero git
+ * spawns). Returns status="complex" when config.worktree or [include]/[includeIf]
+ * is present so warm cache checks fail closed to full resolution.
+ * Twin of bin/gstack-remote-identity.sh's gstack_git_config_origin.
+ */
+export function readGitConfigOrigin(commonDir: string): GitConfigOrigin {
+  if (!commonDir) return { status: "none", url: "" };
+  try {
+    if (existsSync(join(commonDir, "config.worktree"))) {
+      return { status: "complex", url: "" };
+    }
+    const cfgPath = join(commonDir, "config");
+    if (!existsSync(cfgPath)) return { status: "none", url: "" };
+    const text = readFileSync(cfgPath, "utf8");
+    let inOrigin = false;
+    let url = "";
+    let found = false;
+    for (const rawLine of text.split(/\r?\n/)) {
+      const trimmed = rawLine.trim();
+      if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) continue;
+      if (trimmed.startsWith("[")) {
+        if (/^\[\s*include(?:if)?\b/i.test(trimmed)) {
+          return { status: "complex", url: "" };
+        }
+        inOrigin = /^\[\s*remote\s+"origin"\s*\]/i.test(trimmed);
+        continue;
+      }
+      if (!inOrigin) continue;
+      const m = trimmed.match(/^url\s*=\s*(.*)$/i);
+      if (m) {
+        let val = m[1].trim();
+        // Strip unquoted trailing inline comment (# or ;)
+        if (!val.startsWith('"')) {
+          val = val.replace(/\s+[#;].*$/, "").trim();
+        } else if (val.length >= 2 && val.endsWith('"')) {
+          val = val.slice(1, -1);
+        }
+        url = val;
+        found = val.length > 0;
+      }
+    }
+    return found ? { status: "ok", url } : { status: "none", url: "" };
+  } catch {
+    return { status: "complex", url: "" };
+  }
+}
+
+/** Credential-free 16-hex fingerprint of a checkout's raw origin config URL, or "none" / "". */
+export function originConfigFingerprint(commonDir: string): string {
+  const res = readGitConfigOrigin(commonDir);
+  if (res.status === "complex") return "";
+  if (res.status === "none") return "none";
+  return createHash("sha256").update(res.url).digest("hex").slice(0, 16);
 }

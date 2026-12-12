@@ -79,6 +79,7 @@ beforeAll(() => {
           if (dir !== path.join(projects, slug)) fs.renameSync(path.join(projects, slug), dir);
           for (const file of fs.readdirSync(dir, { recursive: true, withFileTypes: true })) if (file.isFile()) rebindFile(path.join(file.parentPath, file.name), tpl, copy);
         }
+        fs.rmSync(path.join(copy, 'home', 'slug-cache'), { recursive: true, force: true });
         fs.rmSync(path.join(copy, 'home', '.capy'), { recursive: true, force: true });
       },
     });

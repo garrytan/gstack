@@ -327,3 +327,18 @@ If you run a custom or third-party native plugin where `CLAUDE_PLUGIN_ROOT`
 contains `gstack` and `CLAUDE_PLUGIN_DATA` is left set, gstack still honors
 step 4 of the chain (`CLAUDE_PLUGIN_DATA`); set `GSTACK_HOME` or unset those
 variables to share state with `~/.gstack`. Full cross-environment bridging
+(a pointer from `~/.gstack` to `CLAUDE_PLUGIN_DATA`) remains deferred until a
+native plugin distribution exists.
+
+## For contributors
+
+- Bash: executables source `bin/gstack-state-root.sh` beside them and call
+  `gstack_state_root_select` (sets `$_gstack_sr_root`), or `eval` gstack-paths
+  with the guard above. Hooks must source the twin; never spawn gstack-paths
+  from a hook.
+- TypeScript: `resolveStateRoot()` and `readConfigKey()` from
+  `lib/state-root.ts`.
+- `test/state-root-ratchet.test.ts` fails on a hand-rolled chain, an
+  executable `~/.gstack` in a template bash block, an unguarded gstack-paths
+  eval or `export GSTACK_STATE_ROOT` in prose. Its allowlist
+  (`test/state-root-ratchet.allowlist.json`) needs a reason per entry.

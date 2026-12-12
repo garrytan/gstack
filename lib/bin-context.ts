@@ -16,7 +16,6 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
-  rmdirSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -28,6 +27,7 @@ import {
   collisionSlug,
   legacyRemoteSlug,
   normalizeIdentityPath,
+  readGitConfigOrigin,
   remoteIdentity,
   remoteSlug,
 } from "./remote-identity";
@@ -240,7 +240,6 @@ export const SLUG_CACHE_VERSION_PREFIX = "v2:";
 /** v3 cache entries live under slug-cache/v3/ with ownership identity verification. */
 export const SLUG_CACHE_V3_PREFIX = "v3:";
 const REPO_IDENTITY_FILE = ".repo-identity";
-const LOCK_SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
 
 /** Unambiguous v3 cache filename encoding (% -> %25, _ -> %5f, / -> _, hashed if >200 chars). */
 export function slugCacheV3Key(p: string): string {
@@ -365,6 +364,7 @@ function bucketHasUserFiles(bucket: string, depth = 0): boolean {
 interface ParsedV3Entry {
   slug: string;
   id: string;
+  cfg: string;
   legacy: string;
 }
 
@@ -377,47 +377,43 @@ function parseV3Entry(file: string): ParsedV3Entry | undefined {
     return undefined;
   }
   const lines = raw.split(/\r?\n/);
-  const l1 = lines[0] || "";
-  const l2 = lines[1] || "";
-  const l3 = lines[2] || "";
-  if (!l1.startsWith(SLUG_CACHE_V3_PREFIX) || !l2.startsWith("id:")) return undefined;
-  const slug = sanitizeSlug(l1.slice(SLUG_CACHE_V3_PREFIX.length).trim());
-  const id = l2.slice(3).trim();
-  if (!slug || slug === "." || slug === ".." || !isValidIdentity(id)) return undefined;
-  const legacy = l3.startsWith("legacy:") ? sanitizeSlug(l3.slice(7).trim()) : "";
-  return { slug, id, legacy: legacy === "." || legacy === ".." ? "" : legacy };
-}
-
-function formatV3Entry(slug: string, id: string, legacy = ""): string {
-  return legacy ? `${SLUG_CACHE_V3_PREFIX}${slug}\nid:${id}\nlegacy:${legacy}\n` : `${SLUG_CACHE_V3_PREFIX}${slug}\nid:${id}\n`;
-}
-
-function readGitConfigOriginUrl(commonDir: string): string {
-  try {
-    const text = readFileSync(join(commonDir, "config"), "utf-8");
-    let inOrigin = false;
-    for (const rawLine of text.split(/\r?\n/)) {
-      const trimmed = rawLine.trim();
-      if (trimmed.startsWith("[")) {
-        inOrigin = trimmed.startsWith('[remote "origin"]');
-        continue;
-      }
-      if (!inOrigin) continue;
-      const m = trimmed.match(/^url\s*=\s*(.+)$/);
-      if (m && m[1].trim()) return m[1].trim();
+  let slug = "";
+  let id = "";
+  let cfg = "";
+  let legacy = "";
+  for (const line of lines.slice(0, 6)) {
+    if (!line) continue;
+    if (!slug && line.startsWith(SLUG_CACHE_V3_PREFIX)) {
+      slug = sanitizeSlug(line.slice(SLUG_CACHE_V3_PREFIX.length).trim());
+    } else if (!id && line.startsWith("id:")) {
+      id = line.slice(3).trim();
+    } else if (!cfg && line.startsWith("cfg:")) {
+      const v = line.slice(4).trim();
+      if (v === "none" || /^[0-9a-f]{16}$/.test(v)) cfg = v;
+    } else if (!legacy && line.startsWith("legacy:")) {
+      const v = sanitizeSlug(line.slice(7).trim());
+      if (v && v !== "." && v !== "..") legacy = v;
     }
-  } catch {
-    // unreadable or absent config
   }
-  return "";
+  if (!slug || slug === "." || slug === ".." || !isValidIdentity(id)) return undefined;
+  return { slug, id, cfg, legacy };
 }
 
-/** Zero-git-spawn outermost origin lookup for readVersionedSlugCache verification. */
-function fastOutermostOrigin(cwd: string, markerRoot: string): { root: string; url: string } {
+function formatV3Entry(slug: string, id: string, cfg = "", legacy = ""): string {
+  const parts = [`${SLUG_CACHE_V3_PREFIX}${slug}`, `id:${id}`];
+  if (cfg) parts.push(`cfg:${cfg}`);
+  if (legacy) parts.push(`legacy:${legacy}`);
+  return `${parts.join("\n")}\n`;
+}
+
+/** Zero-git-spawn outermost origin lookup for warm-hit verification and fast reads. */
+function fastOutermostOrigin(cwd: string, markerRoot: string): { root: string; url: string; complex: boolean } {
   if (markerRoot) {
     const common = existsSync(join(markerRoot, ".git")) ? gitCommonDir(markerRoot) : "";
-    const url = common ? readGitConfigOriginUrl(common) : "";
-    return url ? { root: markerRoot, url } : { root: "", url: "" };
+    if (!common) return { root: "", url: "", complex: false };
+    const res = readGitConfigOrigin(common);
+    if (res.status === "complex") return { root: markerRoot, url: "", complex: true };
+    return res.status === "ok" ? { root: markerRoot, url: res.url, complex: false } : { root: "", url: "", complex: false };
   }
   let dir = cwd;
   let root = "";
@@ -425,17 +421,45 @@ function fastOutermostOrigin(cwd: string, markerRoot: string): { root: string; u
   for (let depth = 0; dir && dir !== "/" && depth < 64; depth++) {
     if (existsSync(join(dir, ".git"))) {
       const common = gitCommonDir(dir);
-      const u = common ? readGitConfigOriginUrl(common) : "";
-      if (u) {
-        root = dir;
-        url = u;
+      if (common) {
+        const res = readGitConfigOrigin(common);
+        if (res.status === "complex") return { root: dir, url: "", complex: true };
+        if (res.status === "ok") {
+          root = dir;
+          url = res.url;
+        }
       }
     }
     const parent = dirname(dir);
     if (parent === dir) break;
     dir = parent;
   }
-  return { root, url };
+  return { root, url, complex: false };
+}
+
+function effectiveOriginConfigFp(cwd: string, markerRoot: string): string {
+  const fo = fastOutermostOrigin(cwd, markerRoot);
+  if (fo.complex) return "";
+  if (!fo.url) return "none";
+  return createHash("sha256").update(fo.url).digest("hex").slice(0, 16);
+}
+
+/**
+ * Verify a warm v3 entry still matches the checkout currently on disk (zero git spawns).
+ * Catches a deleted checkout replaced at the same path by a different remote repo,
+ * while preserving warm hits under insteadOf proxies (via cfg fingerprint) and allowing
+ * local-to-first-remote repos to refresh once cleanly on cold path.
+ */
+function v3ConfigAgreesWithCheckout(v3: ParsedV3Entry, cwd: string, markerRoot: string): boolean {
+  const fo = fastOutermostOrigin(cwd, markerRoot);
+  if (fo.complex) return false;
+  const fp = fo.url ? createHash("sha256").update(fo.url).digest("hex").slice(0, 16) : "none";
+  if (v3.cfg) return fp === v3.cfg;
+  if (v3.id.startsWith("remote:")) {
+    if (!fo.url) return false;
+    return remoteIdentity(fo.url, safeRealpath(fo.root)) === v3.id;
+  }
+  return true;
 }
 
 function localIdentityFor(anchor: string): { localId: string; anchorCommon: string; mainRoot: string } {
@@ -502,6 +526,125 @@ function collectOwnV2Keys(cwd: string, commonDir: string, projectRoot: string, m
   return { exact, roots };
 }
 
+/**
+ * Resolve an underscore-encoded top-level v2 cache key (e.g. `_work_a_b_c_app_.git`)
+ * back to all matching live paths currently on disk using bounded backtracking.
+ * Returns [] when the cached checkout/worktree no longer exists on disk.
+ */
+function resolveLivePathsForV2Key(encodedKey: string): string[] {
+  if (!encodedKey.startsWith("_")) return [];
+  const rest0 = encodedKey.slice(1);
+  if (!rest0) return [];
+  const starts: Array<{ dir: string; rem: string }> = [];
+  if (process.platform === "win32" && /^[A-Za-z]_/.test(rest0)) {
+    starts.push({ dir: `${rest0[0].toUpperCase()}:/`, rem: rest0.slice(2) });
+  } else {
+    starts.push({ dir: "/", rem: rest0 });
+  }
+  const matches: string[] = [];
+  let visited = 0;
+  const MAX_STATES = 64;
+  const MAX_MATCHES = 8;
+
+  const walk = (dir: string, rem: string): void => {
+    if (visited >= MAX_STATES || matches.length >= MAX_MATCHES) return;
+    visited++;
+    if (!rem) {
+      if (existsSync(dir)) matches.push(dir);
+      return;
+    }
+    const idx = rem.indexOf("_");
+    if (idx === -1) {
+      const direct = join(dir, rem);
+      if (existsSync(direct)) matches.push(direct);
+      return;
+    }
+    const p0 = rem.slice(0, idx);
+    if (p0) {
+      const direct = join(dir, p0);
+      if (existsSync(direct)) walk(direct, rem.slice(idx + 1));
+    }
+    let entries: string[];
+    try {
+      entries = readdirSync(dir);
+    } catch {
+      return;
+    }
+    const wantPrefix = `${p0}_`;
+    for (const entry of entries) {
+      if (visited >= MAX_STATES || matches.length >= MAX_MATCHES) break;
+      if (!entry.startsWith(wantPrefix)) continue;
+      if (rem === entry) {
+        const full = join(dir, entry);
+        if (existsSync(full)) matches.push(full);
+      } else if (rem.startsWith(`${entry}_`)) {
+        walk(join(dir, entry), rem.slice(entry.length + 1));
+      }
+    }
+  };
+
+  for (const st of starts) walk(st.dir, st.rem);
+  return [...new Set(matches)];
+}
+
+/**
+ * Determine whether a live path decoded from a v2 cache key belongs to a DIFFERENT
+ * repository than (primaryId, localId). Same remote (e.g. second clone of same GitHub repo)
+ * or same git common dir (linked worktree / subdir) returns false; deleted paths return false.
+ */
+function livePathDiffersFromOwn(
+  livePath: string,
+  primaryId: string,
+  localId: string,
+  ownCfgFp: string,
+  allowGitSpawn: boolean,
+): boolean {
+  let st;
+  try {
+    st = statSync(livePath);
+  } catch {
+    return false;
+  }
+  const phys = safeRealpath(livePath);
+  let probeDir = phys;
+  let knownCommon = "";
+  if (st.isDirectory() && isFile(join(phys, "HEAD")) && isFile(join(phys, "config"))) {
+    knownCommon = phys;
+    probeDir = basename(phys) === ".git" ? dirname(phys) : phys;
+  } else if (!st.isDirectory()) {
+    probeDir = dirname(phys);
+  }
+  const projRoot = outermostProjectRoot(probeDir);
+  const anchor = projRoot || probeDir;
+  const anchorCommon = knownCommon || (existsSync(join(anchor, ".git")) ? gitCommonDir(anchor) : "") || gitCommonDir(probeDir);
+  const liveLocalId = anchorCommon
+    ? `git:${normalizeIdentityPath(anchorCommon)}`
+    : `dir:${normalizeIdentityPath(safeRealpath(anchor))}`;
+  if (identityMatches(liveLocalId, primaryId, localId)) return false;
+
+  const fo = fastOutermostOrigin(probeDir, "");
+  if (!fo.complex && fo.url) {
+    const liveFp = createHash("sha256").update(fo.url).digest("hex").slice(0, 16);
+    if (ownCfgFp && ownCfgFp !== "none" && liveFp === ownCfgFp) return false;
+    const cand = remoteSlug(fo.url);
+    if (cand && cand !== "." && cand !== ".." && !cand.includes("/")) {
+      const liveRemoteId = remoteIdentity(fo.url, safeRealpath(fo.root));
+      if (identityMatches(liveRemoteId, primaryId, localId)) return false;
+    }
+  }
+  if (allowGitSpawn && (fo.complex || fo.url || anchorCommon)) {
+    const remote = outermostRemoteRepo(probeDir);
+    if (remote.url) {
+      const cand = remoteSlug(remote.url);
+      if (cand && cand !== "." && cand !== ".." && !cand.includes("/")) {
+        const liveRemoteId = remoteIdentity(remote.url, safeRealpath(remote.root));
+        if (identityMatches(liveRemoteId, primaryId, localId)) return false;
+      }
+    }
+  }
+  return true;
+}
+
 function hasCompetingCacheEntry(
   stateRoot: string,
   candidate: string,
@@ -509,6 +652,8 @@ function hasCompetingCacheEntry(
   localId: string,
   ownV2: { exact: Set<string>; roots: string[] },
   markerRoot: string,
+  ownCfgFp = "",
+  allowGitSpawn = true,
 ): boolean {
   const cacheDir = join(stateRoot, "slug-cache");
   // 1. Check v3 entries (both repo and marker namespaces) — exact identity comparison.
@@ -547,7 +692,10 @@ function hasCompetingCacheEntry(
   } catch {
     // no marker dir
   }
-  // 3. Check v2 top-level cache entries.
+  // 3. Check v2 top-level cache entries by resolving live paths on disk:
+  //    - stale entries (removed worktrees/Conductor workspaces with 0 live paths) never compete
+  //    - sibling clones / worktrees resolving to the same remote or common dir never compete
+  //    - colliding live paths (including underscore-ambiguous /a_b/c vs /a/b_c sharing our own v2 key!) DO compete
   try {
     for (const name of readdirSync(cacheDir)) {
       if (name.startsWith(".") || name === "v3" || name === "marker") continue;
@@ -557,13 +705,19 @@ function hasCompetingCacheEntry(
         const raw = readFileSync(full, "utf-8");
         const val = sanitizeSlug((raw.startsWith(SLUG_CACHE_VERSION_PREFIX) ? raw.slice(SLUG_CACHE_VERSION_PREFIX.length) : raw).trim());
         if (val !== candidate) continue;
+        const livePaths = resolveLivePathsForV2Key(name);
+        if (livePaths.length === 0) continue; // stale entry from removed worktree/clone
+        for (const lp of livePaths) {
+          if (livePathDiffersFromOwn(lp, primaryId, localId, ownCfgFp, allowGitSpawn)) {
+            return true;
+          }
+        }
         if (ownV2.exact.has(name)) continue;
         const isOwnSubdir = ownV2.roots.some((r) => {
           const prefix = `${toMsysPath(r).replace(/\//g, "_")}_`;
           return name.startsWith(prefix) && isSubdirV2Key(r, name.slice(prefix.length));
         });
         if (isOwnSubdir) continue;
-        return true;
       } catch {
         continue;
       }
@@ -663,45 +817,13 @@ function atomicClaimRepoIdentity(
   } catch {
     // Either EEXIST (raced) or hard links unsupported on this filesystem.
   }
-  let existsNow = false;
+  try { unlinkSync(tmp); } catch {}
+  // Fallback when hard links are unsupported (e.g. FUSE/FAT): kernel-atomic O_CREAT | O_EXCL ("wx").
   try {
-    lstatSync(idFile);
-    existsNow = true;
+    writeFileSync(idFile, `${primaryId}\n`, { encoding: "utf-8", flag: "wx" });
+    return { status: "owned", claimedId: primaryId };
   } catch {
-    existsNow = false;
-  }
-  if (existsNow) {
-    try { unlinkSync(tmp); } catch {}
-    const owner = readRepoIdentity(stateRoot, slug);
-    return identityMatches(owner, primaryId, localId) ? { status: "owned", claimedId: owner } : { status: "foreign" };
-  }
-  // Fallback when hard links are unsupported: atomic mkdir lock + rename.
-  const lock = join(bucket, `${REPO_IDENTITY_FILE}.lock`);
-  let locked = false;
-  for (let i = 0; i < 60; i++) {
-    try {
-      mkdirSync(lock);
-      locked = true;
-      break;
-    } catch {
-      try {
-        if (Date.now() - statSync(lock).mtimeMs > 30_000) rmdirSync(lock);
-      } catch {}
-      Atomics.wait(LOCK_SLEEP_BUF, 0, 0, 15);
-    }
-  }
-  try {
-    if (locked && !existsSync(idFile)) {
-      renameSync(tmp, idFile);
-    } else {
-      try { unlinkSync(tmp); } catch {}
-    }
-  } catch {
-    try { unlinkSync(tmp); } catch {}
-  } finally {
-    if (locked) {
-      try { rmdirSync(lock); } catch {}
-    }
+    // Lost race or read-only filesystem.
   }
   const owner = readRepoIdentity(stateRoot, slug);
   if (identityMatches(owner, primaryId, localId)) return { status: "owned", claimedId: owner };
@@ -719,6 +841,7 @@ function claimOrDisambiguateBucket(
   markerRoot: string,
   seededFromV2: boolean,
   isHashedRemoteSlug = false,
+  ownCfgFp = "",
 ): { slug: string; claimedId: string; readonly: boolean; contestedLegacy: string } {
   const tryCandidate = (
     slug: string,
@@ -746,7 +869,7 @@ function claimOrDisambiguateBucket(
     }
     const hasFiles = bucketHasUserFiles(bucket);
     if (!hasFiles) {
-      if (isBase && hasCompetingCacheEntry(stateRoot, slug, primaryId, localId, ownV2, markerRoot)) {
+      if (isBase && hasCompetingCacheEntry(stateRoot, slug, primaryId, localId, ownV2, markerRoot, ownCfgFp, true)) {
         return { status: "foreign" };
       }
       return atomicClaimRepoIdentity(stateRoot, slug, primaryId, localId);
@@ -754,7 +877,7 @@ function claimOrDisambiguateBucket(
     // Non-empty legacy bucket without .repo-identity: claim ONLY with independent ownership evidence.
     const cp = inspectLegacyCheckpoints(bucket, canonRemote, ownRoots);
     if (cp.foreign > 0) return { status: "ambiguous" };
-    if (hasCompetingCacheEntry(stateRoot, slug, primaryId, localId, ownV2, markerRoot)) return { status: "ambiguous" };
+    if (hasCompetingCacheEntry(stateRoot, slug, primaryId, localId, ownV2, markerRoot, ownCfgFp, true)) return { status: "ambiguous" };
     if (cp.matches === 0 && !(isBase && (seededFromV2 || isHashedRemoteSlug))) return { status: "ambiguous" };
     return atomicClaimRepoIdentity(stateRoot, slug, primaryId, localId);
   };
@@ -762,7 +885,7 @@ function claimOrDisambiguateBucket(
   const first = tryCandidate(baseSlug, true);
   if (first.status === "owned") return { slug: baseSlug, claimedId: first.claimedId, readonly: false, contestedLegacy: "" };
   if (first.status === "readonly") return { slug: baseSlug, claimedId: "", readonly: true, contestedLegacy: "" };
-  const contestedLegacy = first.status === "ambiguous" && seededFromV2 ? baseSlug : "";
+  const contestedLegacy = first.status === "ambiguous" ? baseSlug : "";
 
   for (let attempt = 0; attempt < 64; attempt++) {
     const candidate = collisionSlug(baseSlug, primaryId, attempt);
@@ -771,7 +894,7 @@ function claimOrDisambiguateBucket(
     if (res.status === "owned") return { slug: candidate, claimedId: res.claimedId, readonly: false, contestedLegacy };
     if (res.status === "readonly") return { slug: candidate, claimedId: "", readonly: true, contestedLegacy };
   }
-  return { slug: collisionSlug(baseSlug, primaryId, 0), claimedId: "", readonly: true, contestedLegacy };
+  return { slug: collisionSlug(baseSlug, primaryId, 64), claimedId: "", readonly: true, contestedLegacy };
 }
 
 /**
@@ -917,17 +1040,14 @@ function markerSlug(stateRoot: string, cwd: string, root: string): string {
   const v2File = markerCacheFile(stateRoot, root);
   const v3File = markerCacheV3File(stateRoot, root);
   const v3 = parseV3Entry(v3File);
-  if (v3 && readRepoIdentity(stateRoot, v3.slug) === v3.id && v2AgreesWithV3(stateRoot, v2File, v3)) {
+  if (
+    v3 &&
+    readRepoIdentity(stateRoot, v3.slug) === v3.id &&
+    v2AgreesWithV3(stateRoot, v2File, v3) &&
+    v3ConfigAgreesWithCheckout(v3, cwd, root)
+  ) {
     return v3.slug;
   }
-  let v2Seed = "";
-  try {
-    const raw = readFileSync(v2File, "utf-8");
-    if (raw.startsWith(SLUG_CACHE_VERSION_PREFIX)) v2Seed = sanitizeSlug(raw.slice(SLUG_CACHE_VERSION_PREFIX.length).trim());
-  } catch {
-    // miss
-  }
-  if (v2Seed === "." || v2Seed === "..") v2Seed = "";
 
   const { localId, anchorCommon, mainRoot } = localIdentityFor(root);
   let url = "";
@@ -940,6 +1060,20 @@ function markerSlug(stateRoot: string, cwd: string, root: string): string {
   }
   const primaryId = derivedRemote ? remoteIdentity(url, root) || localId : localId;
   const canonRemote = derivedRemote ? canonicalRemote(url).canonical : "";
+  const cfgFp = effectiveOriginConfigFp(cwd, root);
+
+  const v3Replaced = Boolean(v3 && v3.id.startsWith("remote:") && !identityMatches(v3.id, primaryId, localId));
+  let v2Seed = "";
+  if (!v3Replaced) {
+    try {
+      const raw = readFileSync(v2File, "utf-8");
+      if (raw.startsWith(SLUG_CACHE_VERSION_PREFIX)) v2Seed = sanitizeSlug(raw.slice(SLUG_CACHE_VERSION_PREFIX.length).trim());
+    } catch {
+      // miss
+    }
+    if (v2Seed === "." || v2Seed === "..") v2Seed = "";
+  }
+
   const baseSlug = v2Seed || derivedRemote || sanitizeSlug(basename(root));
   if (!baseSlug || baseSlug === "." || baseSlug === "..") return "";
 
@@ -957,9 +1091,10 @@ function markerSlug(stateRoot: string, cwd: string, root: string): string {
     root,
     v2Seed !== "",
     isHashedRemote,
+    cfgFp,
   );
   if (!claim.readonly && claim.claimedId) {
-    writeCacheEntry(v3File, formatV3Entry(claim.slug, claim.claimedId, claim.contestedLegacy));
+    writeCacheEntry(v3File, formatV3Entry(claim.slug, claim.claimedId, cfgFp, claim.contestedLegacy));
     writeCacheEntry(v2File, `${SLUG_CACHE_VERSION_PREFIX}${claim.slug}`);
   }
   return claim.slug;
@@ -977,17 +1112,21 @@ export function readVersionedSlugCache(stateRoot: string, cwd: string, opts: { s
   const marker = opts.scope === "repository" ? "" : projectMarkerRoot(cwd);
   const pairs = marker ? [{ v3: markerCacheV3File(stateRoot, marker), v2: markerCacheFile(stateRoot, marker) }] : slugCachePairs(stateRoot, cwd);
 
-  // 1. Prefer v3 cache when present, matching .repo-identity, and consistent with its v2 companion.
+  // 1. Prefer v3 cache when present, matching .repo-identity, consistent with v2, and matching checkout config.
   const v3Pair = pairs.find((p) => existsSync(p.v3));
   if (v3Pair) {
     const parsed = parseV3Entry(v3Pair.v3);
     if (parsed) {
       const owner = readRepoIdentity(stateRoot, parsed.slug);
-      if (owner && owner === parsed.id && v2AgreesWithV3(stateRoot, v3Pair.v2, parsed)) {
+      if (
+        owner &&
+        owner === parsed.id &&
+        v2AgreesWithV3(stateRoot, v3Pair.v2, parsed) &&
+        v3ConfigAgreesWithCheckout(parsed, cwd, marker)
+      ) {
         return parsed.slug;
       }
-      if (owner && owner !== parsed.id) return undefined;
-      if (!owner) return undefined;
+      return undefined;
     }
   }
 
@@ -1008,6 +1147,8 @@ export function readVersionedSlugCache(stateRoot: string, cwd: string, opts: { s
   const projectRoot = marker || outermostProjectRoot(cwd);
   const { localId, anchorCommon, mainRoot } = localIdentityFor(projectRoot || cwd);
   const fastOrigin = fastOutermostOrigin(cwd, marker);
+  if (fastOrigin.complex) return undefined;
+  const fastCfgFp = fastOrigin.url ? createHash("sha256").update(fastOrigin.url).digest("hex").slice(0, 16) : "none";
   const fastRemoteCand = fastOrigin.url ? remoteSlug(fastOrigin.url) : "";
   const fastRemoteValid = fastRemoteCand !== "" && fastRemoteCand !== "." && fastRemoteCand !== ".." && !fastRemoteCand.includes("/");
   const fastPrimaryId = fastRemoteValid ? remoteIdentity(fastOrigin.url, safeRealpath(fastOrigin.root)) || localId : localId;
@@ -1018,7 +1159,7 @@ export function readVersionedSlugCache(stateRoot: string, cwd: string, opts: { s
   }
   const common = anchorCommon || gitCommonDir(cwd);
   const ownV2 = collectOwnV2Keys(cwd, common, projectRoot, mainRoot);
-  if (hasCompetingCacheEntry(stateRoot, slug, fastPrimaryId, localId, ownV2, marker)) {
+  if (hasCompetingCacheEntry(stateRoot, slug, fastPrimaryId, localId, ownV2, marker, fastCfgFp, false)) {
     return undefined;
   }
   return slug;
@@ -1074,35 +1215,49 @@ export function slugFromEnvironment(
     return false;
   };
 
-  // 1a. Warm v3 cache hit: verified against bucket .repo-identity and consistent with v2.
+  // 1a. Warm v3 cache hit: verified against bucket .repo-identity, v2, and current checkout config.
   const v3Hit = pairs.find((p) => existsSync(p.v3));
-  if (v3Hit) {
-    const parsed = parseV3Entry(v3Hit.v3);
-    if (
-      parsed &&
-      !isBugShape(parsed.slug) &&
-      readRepoIdentity(home, parsed.slug) === parsed.id &&
-      v2AgreesWithV3(home, v3Hit.v2, parsed)
-    ) {
-      const v3Body = formatV3Entry(parsed.slug, parsed.id, parsed.legacy);
-      for (const target of writeV3Targets) writeCacheEntry(target, v3Body);
-      for (const target of writeV2Targets) {
-        // Never clobber a different repo's v2 cache if two paths collide on the v2 filename.
-        let existingV2 = "";
-        try { existingV2 = readFileSync(target, "utf-8"); } catch {}
-        if (existingV2.startsWith(SLUG_CACHE_VERSION_PREFIX)) {
-          const otherSlug = sanitizeSlug(existingV2.slice(SLUG_CACHE_VERSION_PREFIX.length).trim());
-          const otherOwner = otherSlug && otherSlug !== parsed.slug ? readRepoIdentity(home, otherSlug) : "";
-          if (otherOwner && otherOwner !== parsed.id) continue;
-        }
-        writeCacheEntry(target, `${SLUG_CACHE_VERSION_PREFIX}${parsed.slug}`);
+  const v3Parsed = v3Hit ? parseV3Entry(v3Hit.v3) : undefined;
+  if (
+    v3Hit &&
+    v3Parsed &&
+    !isBugShape(v3Parsed.slug) &&
+    readRepoIdentity(home, v3Parsed.slug) === v3Parsed.id &&
+    v2AgreesWithV3(home, v3Hit.v2, v3Parsed) &&
+    v3ConfigAgreesWithCheckout(v3Parsed, cwd, "")
+  ) {
+    const cfgFp = v3Parsed.cfg || effectiveOriginConfigFp(cwd, "");
+    const v3Body = formatV3Entry(v3Parsed.slug, v3Parsed.id, cfgFp, v3Parsed.legacy);
+    for (const target of writeV3Targets) writeCacheEntry(target, v3Body);
+    for (const target of writeV2Targets) {
+      let existingV2 = "";
+      try { existingV2 = readFileSync(target, "utf-8"); } catch {}
+      if (existingV2.startsWith(SLUG_CACHE_VERSION_PREFIX)) {
+        const otherSlug = sanitizeSlug(existingV2.slice(SLUG_CACHE_VERSION_PREFIX.length).trim());
+        const otherOwner = otherSlug && otherSlug !== v3Parsed.slug ? readRepoIdentity(home, otherSlug) : "";
+        if (otherOwner && otherOwner !== v3Parsed.id) continue;
       }
-      return parsed.slug;
+      writeCacheEntry(target, `${SLUG_CACHE_VERSION_PREFIX}${v3Parsed.slug}`);
     }
+    return v3Parsed.slug;
   }
 
-  // 1b. Cold / migration path: seed from existing v2/unversioned entry if valid (preserving #2212 stickiness).
-  const cacheFile = readOrder.find((f) => existsSync(f));
+  // 1b. Compute current identity first so a replaced checkout at the same path
+  //     (whose stale v3 entry recorded a DIFFERENT remote: identity) never inherits
+  //     the previous repo's v2 sticky slug.
+  const { url: remoteUrl, root: remoteRoot } = resolveRemote();
+  const remoteCand = remoteUrl ? remoteSlug(remoteUrl) : "";
+  const validRemote = remoteCand !== "" && remoteCand !== "." && remoteCand !== ".." && !remoteCand.includes("/");
+  const { localId, anchorCommon, mainRoot } = localIdentityFor(projectRoot || cwd);
+  const common = anchorCommon || gitCommonDir(cwd);
+  const physRemoteRoot = remoteRoot ? safeRealpath(remoteRoot) : "";
+  const primaryId = validRemote ? remoteIdentity(remoteUrl, physRemoteRoot) || localId : localId;
+  const canonRemote = validRemote ? canonicalRemote(remoteUrl).canonical : "";
+  const cfgFp = effectiveOriginConfigFp(cwd, "");
+  const v3Replaced = Boolean(v3Parsed && v3Parsed.id.startsWith("remote:") && !identityMatches(v3Parsed.id, primaryId, localId));
+
+  // Seed from existing v2/unversioned entry if valid (preserving #2212 stickiness).
+  const cacheFile = !v3Replaced ? readOrder.find((f) => existsSync(f)) : undefined;
   let baseSlug = "";
   let seededFromV2 = false;
   if (cacheFile) {
@@ -1111,17 +1266,19 @@ export function slugFromEnvironment(
       const versioned = raw.startsWith(SLUG_CACHE_VERSION_PREFIX);
       const cached = sanitizeSlug((versioned ? raw.slice(SLUG_CACHE_VERSION_PREFIX.length) : raw).trim());
       if (cached && cached !== "." && cached !== ".." && !isBugShape(cached)) {
-        baseSlug = cached;
-        seededFromV2 = true;
-        if (!versioned) {
-          const { url } = resolveRemote();
-          if (url) {
-            const upgraded = remoteSlug(url);
-            const legacy = legacyRemoteSlug(url);
-            if (upgraded && upgraded !== legacy && cached === legacy) {
-              baseSlug = upgraded;
-              seededFromV2 = false;
-            }
+        const seedOwner = readRepoIdentity(home, cached);
+        if (!seedOwner || identityMatches(seedOwner, primaryId, localId)) {
+          baseSlug = cached;
+          seededFromV2 = true;
+        }
+      }
+      if (baseSlug) {
+        if (!versioned && remoteUrl) {
+          const upgraded = remoteSlug(remoteUrl);
+          const legacy = legacyRemoteSlug(remoteUrl);
+          if (upgraded && upgraded !== legacy && cached === legacy) {
+            baseSlug = upgraded;
+            seededFromV2 = false;
           }
         }
       }
@@ -1130,22 +1287,14 @@ export function slugFromEnvironment(
     }
   }
 
-  // 2. Resolve canonical remote identity + fallback candidate slug.
-  const { url: remoteUrl, root: remoteRoot } = resolveRemote();
-  const remoteCand = remoteUrl ? remoteSlug(remoteUrl) : "";
-  const validRemote = remoteCand !== "" && remoteCand !== "." && remoteCand !== ".." && !remoteCand.includes("/");
+  // 2. Fallback candidate slug from canonical remote, project root, or cwd basename.
   if (!baseSlug && validRemote) baseSlug = remoteCand;
   if (!baseSlug && projectRoot) baseSlug = sanitizeSlug(basename(projectRoot));
   if (!baseSlug) baseSlug = sanitizeSlug(basename(cwd));
   baseSlug = sanitizeSlug(baseSlug);
   if (!baseSlug || baseSlug === "." || baseSlug === "..") return "unknown";
 
-  // 3. Compute canonical ownership identity and claim / disambiguate bucket BEFORE cache publication.
-  const { localId, anchorCommon, mainRoot } = localIdentityFor(projectRoot || cwd);
-  const common = anchorCommon || gitCommonDir(cwd);
-  const physRemoteRoot = remoteRoot ? safeRealpath(remoteRoot) : "";
-  const primaryId = validRemote ? remoteIdentity(remoteUrl, physRemoteRoot) || localId : localId;
-  const canonRemote = validRemote ? canonicalRemote(remoteUrl).canonical : "";
+  // 3. Claim or disambiguate bucket BEFORE cache publication.
   const ownRoots = new Set<string>(
     [
       physRemoteRoot ? normalizeIdentityPath(physRemoteRoot) : "",
@@ -1167,19 +1316,22 @@ export function slugFromEnvironment(
     "",
     seededFromV2,
     isHashedRemote,
+    cfgFp,
   );
 
   // 4. Publish v3 cache and v2-compatible cache ONLY after ownership is durably recorded.
   if (!claim.readonly && claim.claimedId) {
-    const v3Body = formatV3Entry(claim.slug, claim.claimedId, claim.contestedLegacy);
+    const v3Body = formatV3Entry(claim.slug, claim.claimedId, cfgFp, claim.contestedLegacy);
     for (const target of writeV3Targets) writeCacheEntry(target, v3Body);
     for (const target of writeV2Targets) {
-      let existingV2 = "";
-      try { existingV2 = readFileSync(target, "utf-8"); } catch {}
-      if (existingV2.startsWith(SLUG_CACHE_VERSION_PREFIX)) {
-        const otherSlug = sanitizeSlug(existingV2.slice(SLUG_CACHE_VERSION_PREFIX.length).trim());
-        const otherOwner = otherSlug && otherSlug !== claim.slug ? readRepoIdentity(home, otherSlug) : "";
-        if (otherOwner && otherOwner !== claim.claimedId) continue;
+      if (!v3Replaced) {
+        let existingV2 = "";
+        try { existingV2 = readFileSync(target, "utf-8"); } catch {}
+        if (existingV2.startsWith(SLUG_CACHE_VERSION_PREFIX)) {
+          const otherSlug = sanitizeSlug(existingV2.slice(SLUG_CACHE_VERSION_PREFIX.length).trim());
+          const otherOwner = otherSlug && otherSlug !== claim.slug ? readRepoIdentity(home, otherSlug) : "";
+          if (otherOwner && otherOwner !== claim.claimedId) continue;
+        }
       }
       writeCacheEntry(target, `${SLUG_CACHE_VERSION_PREFIX}${claim.slug}`);
     }

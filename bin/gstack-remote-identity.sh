@@ -151,7 +151,17 @@ gstack_remote_slug() {
 _gri_norm_path() {
   _gri_np="$1"
   [ -n "$_gri_np" ] || return 0
-  case "${OSTYPE:-}" in msys*|cygwin*) _gri_np="${_gri_np//\\//}" ;; esac
+  case "${OSTYPE:-}" in
+    msys*|cygwin*)
+      _gri_np="${_gri_np//\\//}"
+      case "$_gri_np" in
+        /[A-Za-z]|/[A-Za-z]/*|[A-Za-z]:*) ;;
+        /*)
+          if command -v cygpath >/dev/null 2>&1; then
+            _gri_cp=$(cygpath -m "$_gri_np" 2>/dev/null) && [ -n "$_gri_cp" ] && _gri_np="$_gri_cp"
+          fi ;;
+      esac ;;
+  esac
   case "$_gri_np" in [A-Za-z]:\\*) _gri_np="${_gri_np//\\//}" ;; esac
   if [[ "$_gri_np" =~ ^([A-Za-z]):(/.*)$ ]]; then
     _gri_np="/$(_gri_lower "${BASH_REMATCH[1]}")${BASH_REMATCH[2]}"
@@ -223,5 +233,77 @@ gstack_collision_slug() {
     raw="${base}-${h}-${att}"
   fi
   _gri_collision_slug=$(printf '%s' "$raw" | LC_ALL=C tr -cd 'a-zA-Z0-9._-')
+  return 0
+}
+
+# gstack_git_config_origin <common_dir> — pure-bash reader for [remote "origin"]
+# url in <common_dir>/config (zero git spawns). Sets _gri_cfg_status (ok|none|complex)
+# and _gri_cfg_origin. Twin of lib/remote-identity.ts's readGitConfigOrigin.
+gstack_git_config_origin() {
+  local cdir="$1" line="" trimmed="" lower="" in_origin=0 val=""
+  _gri_cfg_status="none"; _gri_cfg_origin=""
+  [ -n "$cdir" ] || return 0
+  if [ -f "$cdir/config.worktree" ]; then
+    _gri_cfg_status="complex"; return 0
+  fi
+  [ -f "$cdir/config" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    trimmed="${line#"${line%%[![:space:]]*}"}"
+    trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+    case "$trimmed" in ""|"#"*|";"*) continue ;; esac
+    case "$trimmed" in
+      "["*)
+        lower=$(_gri_lower "$trimmed")
+        case "$lower" in
+          "[include]"*|"[include "*|"[includeif "*|"[includeif	"*)
+            _gri_cfg_status="complex"; _gri_cfg_origin=""; return 0 ;;
+        esac
+        # Match [remote "origin"] (case-insensitive section name, exact "origin").
+        if [[ "$trimmed" =~ ^\[[[:space:]]*[Rr][Ee][Mm][Oo][Tt][Ee][[:space:]]+\"origin\"[[:space:]]*\] ]]; then
+          in_origin=1
+        else
+          in_origin=0
+        fi
+        continue ;;
+    esac
+    [ "$in_origin" -eq 1 ] || continue
+    if [[ "$trimmed" =~ ^[Uu][Rr][Ll][[:space:]]*=[[:space:]]*(.*)$ ]]; then
+      val="${BASH_REMATCH[1]}"
+      val="${val#"${val%%[![:space:]]*}"}"
+      val="${val%"${val##*[![:space:]]}"}"
+      case "$val" in
+        \"*)
+          if [[ "${#val}" -ge 2 && "$val" == *\" ]]; then
+            val="${val#\"}"
+            val="${val%\"}"
+          fi ;;
+        *)
+          val="${val%%[[:space:]]#*}"
+          val="${val%%[[:space:]];*}"
+          val="${val%"${val##*[![:space:]]}"}" ;;
+      esac
+      if [ -n "$val" ]; then
+        _gri_cfg_origin="$val"
+        _gri_cfg_status="ok"
+      else
+        _gri_cfg_origin=""
+        _gri_cfg_status="none"
+      fi
+    fi
+  done < "$cdir/config"
+  return 0
+}
+
+# gstack_origin_cfg_fp <common_dir> — sets _gri_cfg_fp to 16-hex sha256 of raw
+# origin url, "none", or "" when config is complex/unreadable.
+gstack_origin_cfg_fp() {
+  _gri_cfg_fp=""
+  gstack_git_config_origin "$1"
+  case "$_gri_cfg_status" in
+    none) _gri_cfg_fp="none" ;;
+    ok) _gri_cfg_fp=$(gstack_sha256_16 "$_gri_cfg_origin") ;;
+    *) _gri_cfg_fp="" ;;
+  esac
   return 0
 }

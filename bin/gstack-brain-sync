@@ -569,6 +569,23 @@ def group_of(path):
                 return spec, [x.replace("*", m.group(1), 1) for x in spec["members"]]
     return None, []
 
+def is_repo_identity_path(rel):
+    parts = rel.split("/")
+    return len(parts) == 3 and parts[0] == "projects" and parts[1] not in ("", ".", "..") and parts[2] == ".repo-identity"
+
+def is_portable_repo_identity(full_path):
+    if not os.path.isfile(full_path) or os.path.islink(full_path):
+        return False
+    try:
+        with open(full_path, "r", encoding="utf-8") as f:
+            lines = [ln.strip() for ln in f.read().splitlines() if ln.strip()]
+    except OSError:
+        return False
+    if len(lines) != 1:
+        return False
+    val = lines[0]
+    return val.startswith("remote:") and len(val) > len("remote:") and "@" not in val and not any(ch.isspace() for ch in val)
+
 final = []
 groups = {}
 classified = {"retained": [], "dropped": {"skipped": [], "invalid": [], "unmatched": [], "missing": []}}
@@ -609,8 +626,14 @@ for p in sorted(queue_paths):
         classified["retained"].append(p)
         continue
     # Must exist on disk — can't stage what isn't there.
-    if not os.path.exists(os.path.join(gstack_home, p)):
+    full_p = os.path.join(gstack_home, p)
+    if not os.path.exists(full_p):
         classified["dropped"]["missing"].append(p)
+        continue
+    # Only portable canonical remote: .repo-identity files sync across machines;
+    # machine-local git:/dir: identities stay local.
+    if is_repo_identity_path(p) and not is_portable_repo_identity(full_p):
+        classified["dropped"]["skipped"].append(p)
         continue
     siblings = [m for m in members if m != p
                 and path_matches_any(m, allowlist_globs)
@@ -621,6 +644,16 @@ for p in sorted(queue_paths):
     for m in [p] + siblings:
         if m not in final:
             final.append(m)
+    # Companion portable .repo-identity travels with project artifacts so another
+    # machine restoring this bucket recognizes canonical remote ownership.
+    parts = p.split("/")
+    if len(parts) >= 3 and parts[0] == "projects" and parts[1] not in ("", ".", "..") and parts[2] != ".repo-identity":
+        id_rel = f"projects/{parts[1]}/.repo-identity"
+        if (id_rel not in final and id_rel not in skip_lines
+                and path_matches_any(id_rel, allowlist_globs)
+                and mode_allows(privacy_class(id_rel, privacy_map), mode)
+                and is_portable_repo_identity(os.path.join(gstack_home, id_rel))):
+            final.append(id_rel)
     if spec:
         groups.setdefault(members[0], {"name": spec["name"], "check": spec.get("check", ""),
                                        "members": members, "staged": []})
@@ -2265,6 +2298,18 @@ for root, dirs, files in os.walk(gstack_home):
             continue
         if rel in skip:
             continue
+        # Only discover portable remote: .repo-identity files (never local git:/dir: paths).
+        rel_parts = rel.split("/")
+        if len(rel_parts) == 3 and rel_parts[0] == "projects" and rel_parts[2] == ".repo-identity":
+            if os.path.islink(full):
+                continue
+            try:
+                with open(full, "r", encoding="utf-8") as idf:
+                    id_lines = [ln.strip() for ln in idf.read().splitlines() if ln.strip()]
+            except OSError:
+                continue
+            if len(id_lines) != 1 or not id_lines[0].startswith("remote:") or len(id_lines[0]) <= 7 or "@" in id_lines[0] or any(ch.isspace() for ch in id_lines[0]):
+                continue
         try:
             st = os.stat(full)
             key = f"{int(st.st_mtime)}:{st.st_size}"

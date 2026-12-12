@@ -1327,7 +1327,7 @@ describe("Final Astra #1-#7 hardening regressions", () => {
 });
 
 
-describe("A17: gstack-context-recovery loads committed team decisions", () => {
+describe("gstack-context-recovery loads committed team decisions", () => {
   const RECOVERY = path.join(ROOT, "bin", "gstack-context-recovery");
 
   test("fresh clone with empty state root surfaces committed decisions via context-recovery and respects local --redact", () => {

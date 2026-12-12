@@ -115,7 +115,7 @@ describe('gstack-context-recovery', () => {
     });
   }
 
-  test('A17: loads committed .gstack/decisions.jsonl even when no private state exists', () => {
+  test('loads committed .gstack/decisions.jsonl even when no private state exists', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-cr-a17-'));
     try {
       const repo = path.join(tmp, 'team-repo');
@@ -147,7 +147,7 @@ describe('gstack-context-recovery', () => {
     }
   });
 
-  test('A17 empty-state control: fresh repo without committed decisions or private state prints nothing even after .repo-identity is created', () => {
+  test('empty-state control: fresh repo without committed decisions or private state prints nothing even after .repo-identity is created', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-cr-a17-empty-'));
     try {
       const repo = path.join(tmp, 'clean-repo');
@@ -172,7 +172,7 @@ describe('gstack-context-recovery', () => {
     }
   });
 
-  test('A17: committed .gstack/decisions.jsonl with only invalid lines and no private state prints nothing', () => {
+  test('committed .gstack/decisions.jsonl with only invalid lines and no private state prints nothing', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-cr-a17-bad-'));
     try {
       const repo = path.join(tmp, 'bad-dec-repo');

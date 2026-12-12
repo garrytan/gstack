@@ -128,21 +128,33 @@ gstack_fast_cached_slug() {
   # Linked worktrees and symlinked cwds defer to gstack-slug so main-checkout
   # .gstack-project markers, .former-slugs migration, and logical PWD match.
   [ "$_gg_local" = "$common" ] && [ "$_gg_phys_pwd" = "$PWD" ] || return 0
-  # Require a verified v3 entry whose identity matches projects/<slug>/.repo-identity
-  # and whose paired v2 entry agrees; long keys (>200 chars) defer to gstack-slug.
-  local v3k="${common//%/%25}"
+  # Require a verified v3 entry whose identity matches projects/<slug>/.repo-identity,
+  # whose paired v2 entry agrees, and whose checkout config matches cfg: (zero git spawns);
+  # long keys (>200 chars) or complex git configs defer to gstack-slug.
+  local v3k="$common"
+  case "${OSTYPE:-}" in
+    msys*|cygwin*)
+      case "$v3k" in
+        /[A-Za-z]|/[A-Za-z]/*) ;;
+        /*) return 0 ;;
+      esac ;;
+  esac
+  v3k="${v3k//%/%25}"
   v3k="${v3k//_/%5f}"
   v3k="${v3k//\//_}"
   [ "${#v3k}" -le 200 ] || return 0
-  local v3c="$gh/slug-cache/v3/$v3k" v3l1="" v3l2="" c="" v3id=""
+  local v3c="$gh/slug-cache/v3/$v3k" ln="" c="" v3id="" v3cfg="" n=0
   [ -f "$v3c" ] && [ ! -L "$v3c" ] || return 0
-  {
-    IFS= read -r v3l1 || true
-    IFS= read -r v3l2 || true
-  } < "$v3c" 2>/dev/null || return 0
-  v3l1="${v3l1%$'\r'}"; v3l2="${v3l2%$'\r'}"
-  case "$v3l1" in v3:?*) c="${v3l1#v3:}" ;; *) return 0 ;; esac
-  case "$v3l2" in id:remote:?*|id:git:?*|id:dir:?*) v3id="${v3l2#id:}" ;; *) return 0 ;; esac
+  while IFS= read -r ln || [ -n "$ln" ]; do
+    n=$((n + 1)); [ "$n" -le 6 ] || break
+    ln="${ln%$'\r'}"
+    case "$ln" in
+      v3:?*) [ -z "$c" ] && c="${ln#v3:}" ;;
+      id:remote:?*|id:git:?*|id:dir:?*) [ -z "$v3id" ] && v3id="${ln#id:}" ;;
+      cfg:none|cfg:[0-9a-f]*) [ -z "$v3cfg" ] && v3cfg="${ln#cfg:}" ;;
+    esac
+  done < "$v3c" 2>/dev/null || return 0
+  [ -n "$c" ] && [ -n "$v3id" ] || return 0
   gstack_fast_clean_id "$c"; c="$_gf_id"
   case "$c" in ''|.|..) return 0 ;; esac
   local idf="$gh/projects/$c/.repo-identity" owner=""
@@ -150,6 +162,51 @@ gstack_fast_cached_slug() {
   IFS= read -r owner < "$idf" 2>/dev/null || true
   owner="${owner%$'\r'}"
   [ "$owner" = "$v3id" ] || return 0
+  # Verify current checkout's [remote "origin"] config still matches v3 cfg: (zero git spawns).
+  [ -n "$v3cfg" ] || return 0
+  [ ! -f "$common/config.worktree" ] || return 0
+  local _gfc_url="" _gfc_in=0 _gfc_line="" _gfc_tr="" _gfc_low="" _gfc_fp="none"
+  if [ -f "$common/config" ]; then
+    while IFS= read -r _gfc_line || [ -n "$_gfc_line" ]; do
+      _gfc_line="${_gfc_line%$'\r'}"
+      _gfc_tr="${_gfc_line#"${_gfc_line%%[![:space:]]*}"}"
+      _gfc_tr="${_gfc_tr%"${_gfc_tr##*[![:space:]]}"}"
+      case "$_gfc_tr" in ""|"#"*|";"*) continue ;; esac
+      case "$_gfc_tr" in
+        "["*)
+          _gfc_low=$(printf '%s' "$_gfc_tr" | LC_ALL=C tr 'A-Z' 'a-z')
+          case "$_gfc_low" in "[include]"*|"[include "*|"[includeif "*|"[includeif	"*) return 0 ;; esac
+          if [[ "$_gfc_tr" =~ ^\[[[:space:]]*[Rr][Ee][Mm][Oo][Tt][Ee][[:space:]]+\"origin\"[[:space:]]*\] ]]; then
+            _gfc_in=1
+          else
+            _gfc_in=0
+          fi
+          continue ;;
+      esac
+      [ "$_gfc_in" -eq 1 ] || continue
+      if [[ "$_gfc_tr" =~ ^[Uu][Rr][Ll][[:space:]]*=[[:space:]]*(.*)$ ]]; then
+        _gfc_url="${BASH_REMATCH[1]}"
+        _gfc_url="${_gfc_url#"${_gfc_url%%[![:space:]]*}"}"
+        _gfc_url="${_gfc_url%"${_gfc_url##*[![:space:]]}"}"
+        case "$_gfc_url" in
+          \"*) [ "${#_gfc_url}" -ge 2 ] && [ "${_gfc_url%\"}" != "$_gfc_url" ] && _gfc_url="${_gfc_url#\"}" && _gfc_url="${_gfc_url%\"}" ;;
+          *) _gfc_url="${_gfc_url%%[[:space:]]#*}"; _gfc_url="${_gfc_url%%[[:space:]];*}"; _gfc_url="${_gfc_url%"${_gfc_url##*[![:space:]]}"}" ;;
+        esac
+      fi
+    done < "$common/config"
+  fi
+  if [ -n "$_gfc_url" ]; then
+    if command -v sha256sum >/dev/null 2>&1; then
+      _gfc_fp=$(printf '%s' "$_gfc_url" | sha256sum 2>/dev/null | LC_ALL=C tr -cd '0-9a-f' | cut -c1-16)
+    elif command -v shasum >/dev/null 2>&1; then
+      _gfc_fp=$(printf '%s' "$_gfc_url" | shasum -a 256 2>/dev/null | LC_ALL=C tr -cd '0-9a-f' | cut -c1-16)
+    elif command -v openssl >/dev/null 2>&1; then
+      _gfc_fp=$(printf '%s' "$_gfc_url" | openssl dgst -sha256 -r 2>/dev/null | LC_ALL=C tr -cd '0-9a-f' | cut -c1-16)
+    else
+      return 0
+    fi
+  fi
+  [ "$_gfc_fp" = "$v3cfg" ] || return 0
   local sc="$gh/slug-cache/${common//\//_}" sv=""
   [ -f "$sc" ] || return 0
   IFS= read -r sv < "$sc" 2>/dev/null || true
