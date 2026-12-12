@@ -84,15 +84,126 @@ export const PAGE_CONTENT_COMMANDS = new Set([
 export function isPageContentInvocation(command: string, args: string[] = []): boolean {
   if (!PAGE_CONTENT_COMMANDS.has(command)) return false;
   if (command === 'network') {
-    return args[0] !== '--clear' && args[0] !== '--capture' && args[0] !== '--export';
+    return !args.includes('--clear') && !args.includes('--capture') && !args.includes('--export');
   }
   if (command === 'storage') {
     return !(args[0] === 'set' && Boolean(args[1]));
   }
   if (command === 'console' || command === 'dialog') {
-    return args[0] !== '--clear';
+    return !args.includes('--clear');
   }
   return true;
+}
+
+const IDEMPOTENT_NO_ARG_COMMANDS = new Set([
+  'links', 'forms', 'accessibility', 'cookies', 'perf',
+  'tabs', 'status', 'url', 'ux-audit', 'help',
+]);
+const IDEMPOTENT_CONSOLE_FLAGS = new Set(['--errors', '--all-tabs']);
+const IDEMPOTENT_NETWORK_FLAGS = new Set(['--all-tabs', '--bodies']);
+const IDEMPOTENT_DIALOG_FLAGS = new Set(['--all-tabs']);
+const IDEMPOTENT_MEMORY_FLAGS = new Set(['--json']);
+const IDEMPOTENT_MEDIA_FLAGS = new Set(['--images', '--videos', '--audio']);
+const IDEMPOTENT_DATA_FLAGS = new Set(['--jsonld', '--og', '--meta', '--twitter']);
+const IDEMPOTENT_INSPECT_FLAGS = new Set(['--all', '--history']);
+const IDEMPOTENT_SNAPSHOT_BOOL_FLAGS = new Set([
+  '-i', '--interactive',
+  '-c', '--compact',
+  '-C', '--cursor-interactive',
+]);
+const IDEMPOTENT_SNAPSHOT_VALUE_FLAGS = new Set([
+  '-d', '--depth',
+  '-s', '--selector',
+]);
+
+/**
+ * Strict allowlist of command + flag combinations that are provably read-only
+ * and safe to replay automatically after an uncertain transport failure
+ * (e.g., ECONNRESET or unclassified fetch failure where the server may already
+ * have executed the request).
+ *
+ * Anything not explicitly allowlisted returns false — including all write
+ * verbs, js, eval, chain, tab-each, cdp, diff, snapshot -D/-a/-o/-H,
+ * storage set, --clear, network --capture/--export, and any unknown flags.
+ */
+export function isIdempotentRetry(command: string, args: string[] = []): boolean {
+  const cmd = canonicalizeCommand(command);
+  const cleanArgs: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--tab-id' || arg === '--session') {
+      if (i + 1 >= args.length) return false;
+      i++;
+      continue;
+    }
+    cleanArgs.push(arg);
+  }
+
+  if (IDEMPOTENT_NO_ARG_COMMANDS.has(cmd)) {
+    return cleanArgs.length === 0;
+  }
+
+  switch (cmd) {
+    case 'text':
+    case 'html':
+      return cleanArgs.length <= 1 && (cleanArgs.length === 0 || !cleanArgs[0].startsWith('--'));
+    case 'attrs':
+      return cleanArgs.length === 1 && !cleanArgs[0].startsWith('--');
+    case 'css':
+    case 'is':
+      return cleanArgs.length === 2 && !cleanArgs[0].startsWith('--') && !cleanArgs[1].startsWith('--');
+    case 'storage':
+      return cleanArgs.length === 0;
+    case 'console':
+      return cleanArgs.every(a => IDEMPOTENT_CONSOLE_FLAGS.has(a));
+    case 'network':
+      return cleanArgs.every(a => IDEMPOTENT_NETWORK_FLAGS.has(a));
+    case 'dialog':
+      return cleanArgs.every(a => IDEMPOTENT_DIALOG_FLAGS.has(a));
+    case 'memory':
+      return cleanArgs.every(a => IDEMPOTENT_MEMORY_FLAGS.has(a));
+    case 'data':
+      return cleanArgs.every(a => IDEMPOTENT_DATA_FLAGS.has(a));
+    case 'media': {
+      let positional = 0;
+      for (const a of cleanArgs) {
+        if (a.startsWith('--')) {
+          if (!IDEMPOTENT_MEDIA_FLAGS.has(a)) return false;
+        } else {
+          positional++;
+          if (positional > 1) return false;
+        }
+      }
+      return true;
+    }
+    case 'inspect': {
+      let positional = 0;
+      for (const a of cleanArgs) {
+        if (a.startsWith('-')) {
+          if (!IDEMPOTENT_INSPECT_FLAGS.has(a)) return false;
+        } else {
+          positional++;
+          if (positional > 1) return false;
+        }
+      }
+      return true;
+    }
+    case 'snapshot': {
+      for (let i = 0; i < cleanArgs.length; i++) {
+        const a = cleanArgs[i];
+        if (IDEMPOTENT_SNAPSHOT_BOOL_FLAGS.has(a)) continue;
+        if (IDEMPOTENT_SNAPSHOT_VALUE_FLAGS.has(a)) {
+          if (i + 1 >= cleanArgs.length) return false;
+          i++;
+          continue;
+        }
+        return false;
+      }
+      return true;
+    }
+    default:
+      return false;
+  }
 }
 
 /**

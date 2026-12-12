@@ -7,7 +7,7 @@
 
 import type { TabSession } from './tab-session';
 import type { BrowserManager } from './browser-manager';
-import { consoleBuffer, networkBuffer, dialogBuffer } from './buffers';
+import { consoleBuffer, networkBuffer, dialogBuffer, formatNetworkEntryLine } from './buffers';
 import type { Page, Frame } from 'playwright';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -311,6 +311,46 @@ function assertJsOriginAllowed(bm: BrowserManager, pageUrl: string): void {
   }
 }
 
+function resolveCurrentTabId(bm: BrowserManager | undefined, page: Page): number | undefined {
+  if (!bm) return undefined;
+  if (typeof bm.getTabIdForPage === 'function') {
+    const pageTabId = bm.getTabIdForPage(page);
+    if (pageTabId !== undefined) return pageTabId;
+  }
+  if (typeof bm.getActiveTabId === 'function') {
+    const active = bm.getActiveTabId();
+    if (active > 0) return active;
+  }
+  return undefined;
+}
+
+function isEntryForActiveTab(entryTabId: number | undefined, activeTabId: number | undefined): boolean {
+  return entryTabId === undefined || (activeTabId !== undefined && entryTabId === activeTabId);
+}
+
+function formatOtherTabsFooter(otherTabCount: number): string {
+  const noun = otherTabCount === 1 ? 'entry' : 'entries';
+  return `${otherTabCount} ${noun} on other tabs; pass --all-tabs`;
+}
+
+function filterEntriesByTab<T extends { tabId?: number }>(
+  allEntries: T[],
+  activeTabId: number | undefined,
+  allTabs: boolean,
+): { entries: T[]; otherTabCount: number } {
+  if (allTabs) return { entries: allEntries, otherTabCount: 0 };
+  const entries: T[] = [];
+  let otherTabCount = 0;
+  for (const e of allEntries) {
+    if (isEntryForActiveTab(e.tabId, activeTabId)) {
+      entries.push(e);
+    } else {
+      otherTabCount++;
+    }
+  }
+  return { entries, otherTabCount };
+}
+
 export async function handleReadCommand(
   command: string,
   args: string[],
@@ -474,22 +514,40 @@ export async function handleReadCommand(
     }
 
     case 'console': {
-      if (args[0] === '--clear') {
-        consoleBuffer.clear();
+      const flags = new Set(args);
+      const allTabs = flags.has('--all-tabs');
+      const activeTabId = resolveCurrentTabId(bm, page);
+      if (flags.has('--clear')) {
+        if (allTabs) {
+          consoleBuffer.clear();
+        } else {
+          consoleBuffer.deleteWhere(e => isEntryForActiveTab(e.tabId, activeTabId));
+        }
         return 'Console buffer cleared.';
       }
-      const entries = args[0] === '--errors'
+      const errorsOnly = flags.has('--errors');
+      const baseEntries = errorsOnly
         ? consoleBuffer.toArray().filter(e => e.level === 'error' || e.level === 'warning')
         : consoleBuffer.toArray();
-      if (entries.length === 0) return args[0] === '--errors' ? '(no console errors)' : '(no console messages)';
-      return entries.map(e =>
-        `[${new Date(e.timestamp).toISOString()}] [${e.level}] ${e.text}`
-      ).join('\n');
+      const { entries, otherTabCount } = filterEntriesByTab(baseEntries, activeTabId, allTabs);
+      const body = entries.length === 0
+        ? (errorsOnly ? '(no console errors)' : '(no console messages)')
+        : entries.map(e =>
+            `[${new Date(e.timestamp).toISOString()}] [${e.level}] ${e.text}`
+          ).join('\n');
+      return otherTabCount > 0 ? `${body}\n${formatOtherTabsFooter(otherTabCount)}` : body;
     }
 
     case 'network': {
-      if (args[0] === '--clear') {
-        networkBuffer.clear();
+      const flags = new Set(args);
+      const allTabs = flags.has('--all-tabs');
+      const activeTabId = resolveCurrentTabId(bm, page);
+      if (flags.has('--clear')) {
+        if (allTabs) {
+          networkBuffer.clear();
+        } else {
+          networkBuffer.deleteWhere(e => isEntryForActiveTab(e.tabId, activeTabId));
+        }
         return 'Network buffer cleared.';
       }
 
@@ -530,27 +588,38 @@ export async function handleReadCommand(
         return `Exported ${count} captured responses to ${exportPath}`;
       }
 
-      if (args[0] === '--bodies') {
+      if (flags.has('--bodies')) {
         const { getCaptureBuffer } = await import('./network-capture');
         return getCaptureBuffer().summary();
       }
 
-      // Default: show request metadata
-      if (networkBuffer.length === 0) return '(no network requests)';
-      return networkBuffer.toArray().map(e =>
-        `${e.method} ${e.url} → ${e.status || 'pending'} (${e.duration || '?'}ms, ${e.size || '?'}B)`
-      ).join('\n');
+      // Default: show request metadata (active tab + untagged, or all tabs with --all-tabs)
+      const { entries, otherTabCount } = filterEntriesByTab(networkBuffer.toArray(), activeTabId, allTabs);
+      const body = entries.length === 0
+        ? '(no network requests)'
+        : entries.map(e => formatNetworkEntryLine(e)).join('\n');
+      return otherTabCount > 0 ? `${body}\n${formatOtherTabsFooter(otherTabCount)}` : body;
     }
 
     case 'dialog': {
-      if (args[0] === '--clear') {
-        dialogBuffer.clear();
+      const flags = new Set(args);
+      const allTabs = flags.has('--all-tabs');
+      const activeTabId = resolveCurrentTabId(bm, page);
+      if (flags.has('--clear')) {
+        if (allTabs) {
+          dialogBuffer.clear();
+        } else {
+          dialogBuffer.deleteWhere(e => isEntryForActiveTab(e.tabId, activeTabId));
+        }
         return 'Dialog buffer cleared.';
       }
-      if (dialogBuffer.length === 0) return '(no dialogs captured)';
-      return dialogBuffer.toArray().map(e =>
-        `[${new Date(e.timestamp).toISOString()}] [${e.type}] "${e.message}" → ${e.action}${e.response ? ` "${e.response}"` : ''}`
-      ).join('\n');
+      const { entries, otherTabCount } = filterEntriesByTab(dialogBuffer.toArray(), activeTabId, allTabs);
+      const body = entries.length === 0
+        ? '(no dialogs captured)'
+        : entries.map(e =>
+            `[${new Date(e.timestamp).toISOString()}] [${e.type}] "${e.message}" → ${e.action}${e.response ? ` "${e.response}"` : ''}`
+          ).join('\n');
+      return otherTabCount > 0 ? `${body}\n${formatOtherTabsFooter(otherTabCount)}` : body;
     }
 
     case 'is': {

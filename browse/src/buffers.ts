@@ -77,7 +77,29 @@ export class CircularBuffer<T> {
     // Don't reset totalAdded — flush cursor depends on it
   }
 
-  /** Get entry by index (0 = oldest) — used by network response matching */
+  /** Remove entries matching predicate while preserving order and totalAdded. */
+  deleteWhere(predicate: (entry: T) => boolean): number {
+    const kept: T[] = [];
+    let removed = 0;
+    for (let i = 0; i < this._size; i++) {
+      const entry = this.buffer[(this.head + i) % this.capacity] as T;
+      if (predicate(entry)) {
+        removed++;
+      } else {
+        kept.push(entry);
+      }
+    }
+    if (removed === 0) return 0;
+    this.buffer = new Array(this.capacity);
+    for (let i = 0; i < kept.length; i++) {
+      this.buffer[i] = kept[i];
+    }
+    this.head = 0;
+    this._size = kept.length;
+    return removed;
+  }
+
+  /** Get entry by index (0 = oldest) */
   get(index: number): T | undefined {
     if (index < 0 || index >= this._size) return undefined;
     return this.buffer[(this.head + index) % this.capacity];
@@ -96,6 +118,7 @@ export interface LogEntry {
   timestamp: number;
   level: string;
   text: string;
+  tabId?: number;
 }
 
 export interface NetworkEntry {
@@ -105,6 +128,8 @@ export interface NetworkEntry {
   status?: number;
   duration?: number;
   size?: number;
+  failure?: string;
+  tabId?: number;
 }
 
 export interface DialogEntry {
@@ -114,6 +139,7 @@ export interface DialogEntry {
   defaultValue?: string;
   action: string;      // 'accepted' | 'dismissed'
   response?: string;   // text provided for prompt
+  tabId?: number;
 }
 
 // ─── Buffer Instances ───────────────────────────────────────
@@ -138,9 +164,23 @@ export function addDialogEntry(entry: DialogEntry) {
   dialogBuffer.push(entry);
 }
 
+/** Render status or failure text for a network entry. */
+export function formatNetworkStatus(e: NetworkEntry): string {
+  if (e.failure) {
+    const failLabel = e.failure === 'failed' ? 'FAILED' : `FAILED (${e.failure})`;
+    return e.status !== undefined ? `${e.status} ${failLabel}` : failLabel;
+  }
+  return e.status !== undefined ? String(e.status) : 'pending';
+}
+
+/** Render one network metadata line (preserving 0ms and 0B values). */
+export function formatNetworkEntryLine(e: NetworkEntry, url: string = e.url): string {
+  return `${e.method} ${url} → ${formatNetworkStatus(e)} (${e.duration ?? '?'}ms, ${e.size ?? '?'}B)`;
+}
+
 /** One browse-network.log line. The URL goes through redactUrl, so its query values, userinfo and fragment never reach disk. */
 export function formatNetworkLogLine(e: NetworkEntry): string {
-  return `[${new Date(e.timestamp).toISOString()}] ${e.method} ${redactUrl(e.url)} → ${e.status || 'pending'} (${e.duration || '?'}ms, ${e.size || '?'}B)`;
+  return `[${new Date(e.timestamp).toISOString()}] ${formatNetworkEntryLine(e, redactUrl(e.url))}`;
 }
 
 /** One browse-dialog.log line. The prompt response is text the agent typed (dialog-accept), so it never reaches disk. */

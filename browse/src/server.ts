@@ -423,6 +423,7 @@ async function openTunnel(opts: {
     boundTunnel = Bun.serve({
       port: 0,
       hostname: '127.0.0.1',
+      idleTimeout: 120,
       fetch: opts.fetchHandler,
     });
   } catch (err: any) {
@@ -1978,6 +1979,7 @@ export async function start() {
   const server = Bun.serve({
     port,
     hostname: '127.0.0.1',
+    idleTimeout: 120,
     fetch: handle.fetchLocal,
   });
 
@@ -2161,6 +2163,7 @@ export async function start() {
       const boundTunnel = Bun.serve({
         port: 0,
         hostname: '127.0.0.1',
+        idleTimeout: 120,
         fetch: handle.fetchTunnel,
       });
       tunnelServer = boundTunnel;
