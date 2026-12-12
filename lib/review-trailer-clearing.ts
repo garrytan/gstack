@@ -7,6 +7,7 @@
  * which blockers are open. The granted fix-check route that shared this module was removed in GST-3562 part 4.
  */
 import { spawnSync } from './spawn-sync';
+import { rowFindingMatchesOpenId } from './review-ledger-id';
 import { parseFixTrailers, rowTime } from './review-scope';
 import { traceFinding } from './ruled-notes';
 import { isSecurityFinding } from './security-findings';
@@ -43,7 +44,7 @@ function cleanReviewOf(cwd: string, rows: readonly Row[], after: number, fix: st
 /** The rows that hold blocker `b` open, each with its finding. */
 const raisedBy = (rows: readonly Row[], b: OpenBlocker) => {
   const id = nameOf(b), fp = typeof b === 'string' ? b : b.fingerprint;
-  return rows.flatMap(r => findingsOf(r).filter(f => f.action === 'open' && (f.ledger_id === id || (f.ledger_id === undefined && f.fingerprint === fp))).map(f => ({ r, f })));
+  return rows.flatMap(r => findingsOf(r).filter(f => f.action === 'open' && rowFindingMatchesOpenId(r, f, id, fp)).map(f => ({ r, f })));
 };
 
 /**

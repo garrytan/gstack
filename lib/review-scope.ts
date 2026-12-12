@@ -17,7 +17,7 @@
 import * as path from 'node:path';
 import { SPECIALISTS } from './review-depth';
 import { quarantinedIds, rank, readLedger, roleOf, type LedgerBlocker } from './review-ledger';
-import { isWellFormedBareLedgerId, parsePassQualifiedLedgerId } from './review-ledger-id';
+import { isWellFormedBareLedgerId, parsePassQualifiedLedgerId, positivePassNumber } from './review-ledger-id';
 import { isSecurityFinding, opaqueFindingId, REDACTED_REASON } from './security-findings';
 import { parseSpecialistOutput } from './state-matrix';
 import { TEST_PATH_ERE } from './frontend-scope';
@@ -358,11 +358,20 @@ export function rowTime(row: Record<string, any>): number {
   return NaN;
 }
 
-/** A repeated logger command writes the same row twice (#3911: one fix-check counted as two): rows that record their head dedupe by kind, pass, head and finding ids. Legacy bare ledger_ids include finding identity so distinct findings never collapse. */
+function hasUnidentifiedBareLedgerId(r: Record<string, any>): boolean {
+  return Array.isArray(r.findings) && r.findings.some((f: any) =>
+    f && typeof f === 'object' && typeof f.ledger_id === 'string' && f.ledger_id && !parsePassQualifiedLedgerId(f.ledger_id) && !concreteFindingIdentity(f) && rowLocus(f) === null);
+}
+
+/** A repeated logger command writes the same row twice (#3911: one fix-check counted as two): rows that record their head dedupe by kind, pass, head and finding ids. Legacy bare ledger_ids include finding identity (or row time) and action so distinct findings never collapse. */
 export const reviewRowKey = (r: Record<string, any>) => JSON.stringify([r.skill, r.pass ?? null, r.commit_full ?? r.commit ?? '', (Array.isArray(r.findings) ? r.findings : []).map((f: any) => {
   if (!f || typeof f !== 'object') return '';
   if (typeof f.ledger_id === 'string' && f.ledger_id) {
-    return parsePassQualifiedLedgerId(f.ledger_id) ? f.ledger_id : `${f.ledger_id}\0${findingIdentity(f)}`;
+    if (parsePassQualifiedLedgerId(f.ledger_id)) return f.ledger_id;
+    const ident = concreteFindingIdentity(f) ?? rowLocus(f);
+    return ident
+      ? `${f.ledger_id}\0${ident}\0${typeof f.action === 'string' ? f.action : ''}`
+      : `${f.ledger_id}\0${r.review_binding?.started_at ?? r.timestamp ?? ''}\0${typeof f.action === 'string' ? f.action : ''}`;
   }
   return findingIdentity(f);
 }).sort()]);
@@ -473,10 +482,7 @@ interface LedgerCandidate {
 
 type BareResolution = { kind: 'bound'; key: string } | { kind: 'unbound'; reason: string };
 
-function positivePass(value: unknown): number | undefined {
-  const n = typeof value === 'number' ? value : typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : NaN;
-  return Number.isInteger(n) && n > 0 ? n : undefined;
-}
+const positivePass = positivePassNumber;
 
 function concreteFindingIdentity(f: ScopeFinding): string | undefined {
   if (typeof f.fingerprint === 'string' && f.fingerprint) return f.fingerprint;
@@ -597,6 +603,7 @@ function applyFixTrailer(
   t: FixTrailer,
   seen: ReadonlyMap<string, SeenFinding>,
   ledgerOnlyKeys: Array<{ key: string; id: string; fixed: boolean }>,
+  entriesByBareId: ReadonlyMap<string, readonly LedgerCandidate[]>,
   fixed: Set<string>,
   unbound: string[],
 ): void {
@@ -609,20 +616,25 @@ function applyFixTrailer(
   const onlyExact = ledgerOnlyKeys.filter(l => l.key === t.finding);
   if (onlyExact.length === 1) { onlyExact[0]!.fixed = true; return; }
   if (!parsePassQualifiedLedgerId(t.finding)) {
+    const ledgerCands = entriesByBareId.get(t.finding) ?? [];
     const seenBare = [...seen].filter(([, s]) => s.ledgerId && parsePassQualifiedLedgerId(s.ledgerId)?.bareId === t.finding);
     const seenUnboundBare = [...seen].filter(([, s]) => s.bareLedgerId === t.finding);
     const onlyBare = ledgerOnlyKeys.filter(l => l.id === t.finding);
-    const total = seenBare.length + seenUnboundBare.length + onlyBare.length;
-    if (total === 1 && seenUnboundBare.length === 0) {
+    const distinctKeys = new Set<string>([
+      ...ledgerCands.map(c => c.key),
+      ...seenBare.map(([, s]) => s.ledgerId!),
+      ...onlyBare.map(l => l.key),
+    ]);
+    const total = distinctKeys.size + seenUnboundBare.length;
+    if (total === 1 && seenUnboundBare.length === 0 && seenBare.length + onlyBare.length === 1) {
       if (seenBare.length === 1) { seenBare[0]![1].disposed = true; fixed.add(seenBare[0]![0]); }
       else onlyBare[0]!.fixed = true;
       return;
     }
-    if (total > 0) {
+    if (total > 1 || seenUnboundBare.length > 0) {
       const names = [
-        ...seenBare.map(([, s]) => s.ledgerId!),
+        ...distinctKeys,
         ...seenUnboundBare.map(([k, s]) => s.fingerprint ?? s.fallbackLabel ?? k),
-        ...onlyBare.map(l => l.key),
       ];
       unbound.push(`trailer ${t.commit.slice(0, 12)} Review-Finding: ${t.finding} reader=${t.reader}: bare finding id ${total > 1 ? `matches multiple findings (${names.join(', ')})` : `cannot bind to unbound finding (${names[0]})`}`);
       return;
@@ -637,7 +649,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   const inRun = (r: Record<string, any>) => r && r.via === 'ship' && Number.isFinite(rowTime(r)) && (!Number.isFinite(sinceMs) || rowTime(r) >= sinceMs);
   const unbound: string[] = rows.filter(r => r && r.via === 'ship' && loopSkill(r) && !Number.isFinite(rowTime(r)))
     .map(r => `row ${String(r.skill)} pass=${String(r.pass ?? '?')}: no start token and no readable timestamp, so it cannot be placed in this run`);
-  const loopRows = [...new Map(rows.filter(r => inRun(r) && loopSkill(r)).map((r, i) => [r.commit_full || r.commit ? reviewRowKey(r) : `#${i}`, r] as const)).values()];
+  const loopRows = [...new Map(rows.filter(r => inRun(r) && loopSkill(r)).map((r, i) => [(r.commit_full || r.commit) && !hasUnidentifiedBareLedgerId(r) ? reviewRowKey(r) : `#${i}`, r] as const)).values()];
   const passes = loopRows.filter(r => r.skill === 'review');
   const named = (dir: string) => { const n = /^p(\d+)$/.exec(dir)?.[1]; return loopRows.some(r => (n !== undefined && r.skill === 'review' && String(r.pass) === n) || (Array.isArray(r.findings) && r.findings.some((f: any) => typeof f?.ledger_id === 'string' && f.ledger_id.startsWith(`${dir}/`)))); };
   const passNo = (p: LedgerPass) => (p.fixCheck ? undefined : Number(/^p(\d+)$/.exec(p.name ?? '')?.[1] ?? NaN));
@@ -725,7 +737,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
     }
   }
   for (const [id, n] of lastPaired) if (followed(n)) followedIds.add(id);
-  for (const t of trailers) applyFixTrailer(t, seen, ledgerOnlyKeys, fixed, unbound);
+  for (const t of trailers) applyFixTrailer(t, seen, ledgerOnlyKeys, entriesByBareId, fixed, unbound);
   const blockers = [...seen].filter(([k, s]) => s.blocks || (pairedIds.has(k) && !s.classified));
   for (const [k, s] of blockers) if (!s.disposed && followedIds.has(k)) { s.disposed = true; fixed.add(k); }
   const ledgerOnlyFixed = ledgerOnlyKeys.filter(l => l.fixed).length;

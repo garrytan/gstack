@@ -406,4 +406,34 @@ describe('pass-scoped ledger_id validation and legacy collision handling', () =>
     expect(unboundOnly.fixed).toBe(0);
     expect(unboundOnly.unbound?.some(u => /trailer eeeeeeeeeeee.*cannot bind to unbound finding/.test(u))).toBe(true);
   });
+
+  test('two legacy voice rows on the same commit with bare ledger_id and no path or fingerprint are not dropped by row dedupe', () => {
+    const rows = [
+      row('review', 1, [], { pass: 1, commit: 'aaaaaaa' }),
+      row('adversarial-review', 10, [{ severity: 'CRITICAL', action: 'open', blocking: true, raised_by: 'adversarial-native', ledger_id: 'adversarial-native#1' }], { commit: 'aaaaaaa' }),
+      row('adversarial-review', 20, [{ severity: 'CRITICAL', action: 'fixed', blocking: true, raised_by: 'adversarial-native', ledger_id: 'adversarial-native#1' }], { commit: 'aaaaaaa' }),
+    ];
+    const s = summarizeReviewLoop(rows, SINCE);
+    expect(s.blocking_found).toBe(2);
+    expect(s.fixed).toBe(1);
+    expect(s.open).toEqual(['unbound:r2:adversarial-native#1']);
+    expect(s.unbound?.length).toBe(2);
+  });
+
+  test('bare Review-Finding trailer fails closed when pass 1 paired by locus to an id-less row and pass 2 holds the same bare id', () => {
+    const p1 = { ...pass(0, ['p1/outside-voice#1']), name: 'p1', judged: true };
+    const p2 = { ...pass(20, ['p2/outside-voice#1']), name: 'p2', judged: true };
+    const l1 = [blocker('p1', 'outside-voice#1', 'src/a.ts:10')];
+    const l2 = [blocker('p2', 'outside-voice#1', 'src/b.ts:20')];
+    const rows = [
+      row('review', 5, [{ fingerprint: 'src/a.ts:10:outside-voice', severity: 'CRITICAL', action: 'fixed', blocking: true, raised_by: 'outside-voice' }], { pass: 1, commit: '1111111' }),
+      row('review', 25, [], { pass: 2, commit: '2222222' }),
+    ];
+    const trailers = parseFixTrailers('deadbeef1234567890', ['outside-voice#1 reader=outside-voice']);
+    const s = summarizeReviewLoop(rows, SINCE, [l1, l2], [p1, p2], trailers);
+    expect(s.blocking_found).toBe(2);
+    expect(s.fixed).toBe(1);
+    expect(s.unrecorded).toBe(1);
+    expect(s.unbound?.some(u => u.includes('trailer deadbeef1234') && u.includes('p1/outside-voice#1') && u.includes('p2/outside-voice#1'))).toBe(true);
+  });
 });

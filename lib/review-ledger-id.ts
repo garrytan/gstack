@@ -18,6 +18,7 @@ const LEDGER_READER_ROLES = new Set([
 ]);
 
 const PASS_DIR_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const VOICES_OR_DEFER_SKILLS = new Set(['adversarial-review', 'edge-case-audit', 'review-late-defer']);
 
 export interface ParsedLedgerId {
   passDir: string;
@@ -57,4 +58,42 @@ export function isWellFormedBareLedgerId(raw: string): boolean {
   if (raw.startsWith('/') || raw.endsWith('/') || raw.includes('//')) return false;
   if (raw.split('/').some(p => !p || p === '.' || p === '..')) return false;
   return parsePassQualifiedLedgerId(raw) === null;
+}
+
+/** Parse a positive pass number from either a number or a base-10 digit string. */
+export function positivePassNumber(value: unknown): number | undefined {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : NaN;
+  return Number.isInteger(n) && n > 0 ? n : undefined;
+}
+
+/** Whether a legacy row's skill and pass number match a pass-qualified ledger directory (`pN`, `pN-voices`, `fc*`, `fix-check`). */
+export function bareLedgerIdMatchesPassDir(passDir: string, row: { skill?: unknown; pass?: unknown }): boolean {
+  if (row.skill === 'review-fix-check') return /^(?:fc\d*|fix-check)$/.test(passDir);
+  const rowPass = positivePassNumber(row.pass);
+  if (rowPass === undefined) return false;
+  if (passDir === `p${rowPass}`) return true;
+  return typeof row.skill === 'string' && VOICES_OR_DEFER_SKILLS.has(row.skill) && passDir === `p${rowPass}-voices`;
+}
+
+/**
+ * Whether a review-log row finding matches an open blocker `(id, fp)` emitted by
+ * `summarizeReviewLoop`, covering pass-qualified ids, id-less findings, unbound
+ * legacy bare findings (`id === fp`), and bound legacy bare findings normalized to
+ * `<pass dir>/<bareId>`.
+ */
+export function rowFindingMatchesOpenId(
+  row: { skill?: unknown; pass?: unknown },
+  finding: { ledger_id?: unknown; fingerprint?: unknown },
+  id: string,
+  fp: string,
+): boolean {
+  if (finding.ledger_id === id) return true;
+  if (finding.ledger_id === undefined) return finding.fingerprint === fp;
+  if (typeof finding.ledger_id !== 'string' || parsePassQualifiedLedgerId(finding.ledger_id)) return false;
+  if (id === fp) return finding.fingerprint === fp;
+  const parsed = parsePassQualifiedLedgerId(id);
+  return parsed !== null
+    && finding.ledger_id === parsed.bareId
+    && bareLedgerIdMatchesPassDir(parsed.passDir, row)
+    && (finding.fingerprint === undefined || finding.fingerprint === fp);
 }

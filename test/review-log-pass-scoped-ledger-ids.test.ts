@@ -396,4 +396,147 @@ describe('pass-scoped ledger_id CLI enforcement and end-to-end receipt agreement
     expect(written.status, written.stderr).toBe(EXIT.ok);
     expect(written.stderr).toContain('RULED_SHIFT: p2/specialist-batched#1 is src/b.ts:20:skipped-transition');
   });
+
+  test('shifted-line ruling matches legacy bare-ID blockers in p1-voices and numeric-string passes', () => {
+    const f = shipFixture(
+      { 'src/a.ts': padLines(25, 'a0'), 'src/b.ts': padLines(25, 'b0') },
+      { 'src/a.ts': padLines(25, 'a1'), 'src/b.ts': padLines(25, 'b1') },
+    );
+    fxs.push(f);
+    const run = makeEnvRun(f);
+    const since = new Date(Date.now() - 5_000).toISOString();
+    const runDir = path.join(f.root, 'shifted-voices-run');
+
+    const commit1 = f.git('rev-parse', 'HEAD').stdout.trim();
+    const tree1 = f.git('rev-parse', 'HEAD^{tree}').stdout.trim();
+
+    expect(run('gstack-approvals', ['rule', '--finding', 'src/a.ts:20:outside-voice', '--head', commit1, '--reason', 'accepted voice tradeoff', '--words', 'note', '--by', 'owner', '--owner-ref', OWNER_REF]).status).toBe(0);
+    expect(run('gstack-approvals', ['rule', '--finding', 'src/b.ts:20:skipped-transition', '--head', commit1, '--reason', 'accepted string-pass tradeoff', '--words', 'note', '--by', 'owner', '--owner-ref', OWNER_REF]).status).toBe(0);
+
+    // Shift both files down by 2 lines at commit2.
+    f.write({
+      'src/a.ts': ['// s1', '// s2', ...padLines(25, 'a1').split('\n')].join('\n'),
+      'src/b.ts': ['// s1', '// s2', ...padLines(25, 'b1').split('\n')].join('\n'),
+    });
+    f.git('add', '-A');
+    f.git('commit', '-qm', 'shift lines above ruled findings');
+    const commit2 = f.git('rev-parse', 'HEAD').stdout.trim();
+    const tree2 = f.git('rev-parse', 'HEAD^{tree}').stdout.trim();
+
+    writeLedgerPass(path.join(runDir, 'p1-voices'), [['outside-voice', 'src/a.ts:22 voice note. Severity: Critical. Blocks: yes']]);
+    writeLedgerPass(path.join(runDir, 'p2'), [['specialist-batched', '[CRITICAL] src/b.ts:22 skipped state transition']]);
+
+    const t0 = Date.parse(since);
+    const ts = (sec: number) => new Date(t0 + sec * 1000).toISOString();
+    const legacyRows = [
+      {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: ts(1),
+        commit: commit1.slice(0, 7), commit_full: commit1, tree: tree1, wtree: tree1,
+        completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, informational: 0,
+        review_binding: { state: 'verified', start_wtree: tree1, end_wtree: tree1, started_at: ts(1) },
+        findings: [],
+      },
+      {
+        skill: 'adversarial-review', via: 'ship', pass: 1, timestamp: ts(2),
+        commit: commit2.slice(0, 7), commit_full: commit2, tree: tree2,
+        completed: true, converged: false, status: 'issues_found', source: 'outside-voice', phase: 'adversarial', gate: 'informational',
+        review_binding: { state: 'incomplete', start_wtree: tree2, end_wtree: tree2, started_at: ts(2) },
+        findings: [{ fingerprint: 'src/a.ts:22:outside-voice', severity: 'CRITICAL', blocking: true, action: 'open', raised_by: 'outside-voice', ledger_id: 'outside-voice#1' }],
+      },
+      {
+        skill: 'review', via: 'ship', pass: '2', review_scope: 'frozen', timestamp: ts(3),
+        commit: commit2.slice(0, 7), commit_full: commit2, tree: tree2,
+        completed: true, converged: false, status: 'issues_found', issues_found: 1, critical: 1, informational: 0,
+        review_binding: { state: 'incomplete', start_wtree: tree2, end_wtree: tree2, started_at: ts(3) },
+        findings: [{ fingerprint: 'src/b.ts:22:skipped-transition', severity: 'CRITICAL', blocking: true, action: 'open', raised_by: 'specialist', ledger_id: 'specialist-batched#1' }],
+      },
+    ];
+    fs.writeFileSync(logFileOf(f, run), legacyRows.map(r => JSON.stringify(r) + '\n').join(''));
+
+    const loopFile = path.join(f.root, 'shifted-voices-loop.json');
+    const sum = run('gstack-review-scope', ['summary', '--since', since, '--run', runDir, '--out', loopFile]);
+    expect(sum.status, sum.stderr).toBe(EXIT.ok);
+    const loop = JSON.parse(fs.readFileSync(loopFile, 'utf8'));
+    expect(loop.unbound).toBeUndefined();
+    expect(loop.open).toEqual([
+      { id: 'p1-voices/outside-voice#1', fingerprint: 'src/a.ts:22:outside-voice' },
+      { id: 'p2/specialist-batched#1', fingerprint: 'src/b.ts:22:skipped-transition' },
+    ]);
+
+    const body = path.join(f.root, 'body.md');
+    fs.writeFileSync(body, `Shifts lines above ruled findings.\n\n${run('gstack-approvals', ['rulings']).stdout.trim()}\n`);
+    const written = run('gstack-ship-receipt', ['write', '--pr', '12', '--run', 'r1', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '@' + loopFile, '--body', body]);
+    expect(written.status, written.stderr).toBe(EXIT.ok);
+    expect(written.stderr).toContain('RULED_SHIFT: p1-voices/outside-voice#1 is src/a.ts:20:outside-voice');
+    expect(written.stderr).toContain('RULED_SHIFT: p2/specialist-batched#1 is src/b.ts:20:skipped-transition');
+  });
+
+  test('legacy bare-ID open blocker still clears via clearByReview and clearByTrailer after verified repair', () => {
+    const f = shipFixture(
+      { 'src/a.ts': padLines(15, 'a0'), 'src/b.ts': padLines(15, 'b0') },
+      { 'src/a.ts': padLines(15, 'a1'), 'src/b.ts': padLines(15, 'b1') },
+    );
+    fxs.push(f);
+    const run = makeEnvRun(f);
+    const since = new Date(Date.now() - 5_000).toISOString();
+    const runDir = path.join(f.root, 'legacy-repair-run');
+
+    writeLedgerPass(path.join(runDir, 'p1'), [
+      ['outside-voice', 'src/a.ts:10 missing check. Severity: Critical. Blocks: yes'],
+      ['specialist-batched', '[CRITICAL] src/b.ts:10 missing guard'],
+    ]);
+    const commit1 = f.git('rev-parse', 'HEAD').stdout.trim();
+    const tree1 = f.git('rev-parse', 'HEAD^{tree}').stdout.trim();
+
+    // Fix src/a.ts:10 without a trailer (clearByReview path) and fix src/b.ts:10 with a fingerprint trailer (clearByTrailer path).
+    const linesA = padLines(15, 'a1').split('\n');
+    linesA[9] = 'export const fixedLine10 = true;';
+    f.write({ 'src/a.ts': linesA.join('\n') + '\n', 'src/b.ts': padLines(15, 'b2') });
+    f.git('add', '-A');
+    f.git('commit', '-qm', 'fix legacy blockers\n\nReview-Finding: src/b.ts:10:missing-guard reader=specialist');
+    const commit2 = f.git('rev-parse', 'HEAD').stdout.trim();
+    const tree2 = f.git('rev-parse', 'HEAD^{tree}').stdout.trim();
+
+    writeLedgerPass(path.join(runDir, 'p2'), [['specialist-batched', 'NO FINDINGS']]);
+
+    const t0 = Date.parse(since);
+    const ts = (sec: number) => new Date(t0 + sec * 1000).toISOString();
+    const legacyRows = [
+      {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: ts(1),
+        commit: commit1.slice(0, 7), commit_full: commit1, tree: tree1, wtree: tree1,
+        completed: true, converged: false, status: 'issues_found', issues_found: 2, critical: 2, informational: 0,
+        review_binding: { state: 'verified', start_wtree: tree1, end_wtree: tree1, started_at: ts(1) },
+        findings: [
+          { fingerprint: 'src/a.ts:10:outside-voice', severity: 'CRITICAL', blocking: true, action: 'open', raised_by: 'outside-voice', ledger_id: 'outside-voice#1' },
+          { fingerprint: 'src/b.ts:10:missing-guard', severity: 'CRITICAL', blocking: true, action: 'open', raised_by: 'specialist', ledger_id: 'specialist-batched#1' },
+        ],
+      },
+      {
+        skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', range_base: null, timestamp: ts(2),
+        commit: commit2.slice(0, 7), commit_full: commit2, tree: tree2, wtree: tree2,
+        completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, informational: 0,
+        review_binding: { state: 'verified', start_wtree: tree2, end_wtree: tree2, started_at: ts(2) },
+        findings: [],
+      },
+    ];
+    fs.writeFileSync(logFileOf(f, run), legacyRows.map(r => JSON.stringify(r) + '\n').join(''));
+
+    const loopFile = path.join(f.root, 'legacy-repair-loop.json');
+    const sum = run('gstack-review-scope', ['summary', '--since', since, '--run', runDir, '--out', loopFile]);
+    expect(sum.status, sum.stderr).toBe(EXIT.ok);
+    const loop = JSON.parse(fs.readFileSync(loopFile, 'utf8'));
+    expect(loop.unbound).toBeUndefined();
+    expect(loop.open).toEqual([
+      { id: 'p1/outside-voice#1', fingerprint: 'src/a.ts:10:outside-voice' },
+      { id: 'p1/specialist-batched#1', fingerprint: 'src/b.ts:10:missing-guard' },
+    ]);
+
+    const body = path.join(f.root, 'body.md');
+    fs.writeFileSync(body, 'Fixes legacy blockers.\n');
+    const written = run('gstack-ship-receipt', ['write', '--pr', '12', '--run', 'r1', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '@' + loopFile, '--body', body]);
+    expect(written.status, written.stderr).toBe(EXIT.ok);
+    expect(written.stderr).toContain('REVIEW_CLEAR: p1/outside-voice#1');
+    expect(written.stderr).toContain('TRAILER_CLEAR: p1/specialist-batched#1');
+  });
 });
