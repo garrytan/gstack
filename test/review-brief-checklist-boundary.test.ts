@@ -159,6 +159,9 @@ describe('required review checklists render inside the review boundary', () => {
       }
       if (c.expectSummaryMode) expect(brief, c.label).toContain('reviewed in summary mode');
       if (c.expectTargeted) expect(brief, c.label).toContain('# Targeted Review Brief:');
+      if (c.expectedHeadings.includes('## Required checklist: design')) {
+        expect(brief, c.label).toContain('do not read or execute off-checkout `~/.claude/skills/gstack/` paths referenced below');
+      }
     }
   }, 30_000);
 
@@ -291,6 +294,9 @@ describe('missing or unfulfilled required review inputs fail closed in collect a
       'Skipped the red-team checklist.\nNO FINDINGS\n',
       'Completed a partial pass without reading the required checklist.\nNO FINDINGS\n',
       'I could not read the branch diff.\nNO FINDINGS\n',
+      'I skipped the targeted brief.\nNO FINDINGS\n',
+      'I skipped the checklist.\nNO FINDINGS\n',
+      'I could not read the branch diff because of the checkout policy.\nNO FINDINGS\n',
       'The branch diff is missing from the workspace.\nNO FINDINGS\n',
       'No findings, but the external red-team checklist was not read.\nNO FINDINGS\n',
       '1. [P1] I could not read the red-team checklist, so coverage is partial.\n',
@@ -323,6 +329,8 @@ describe('missing or unfulfilled required review inputs fail closed in collect a
       'I read the full diff; no part of the diff was omitted.\nNO FINDINGS\n',
       'Neither the diff nor the required checklist was skipped.\nNO FINDINGS\n',
       'The required checklist was not missing and was applied in full.\nNO FINDINGS\n',
+      '- `MISSING_REQUIRED_INPUT: <what>` is now a hard reject marker.\nNO FINDINGS\n',
+      '- `VERDICT: NOT_REVIEWED` is checked by verify.\nNO FINDINGS\n',
     ];
     for (const reply of goodReplies) {
       const res = checkRequiredInput(reply);
@@ -364,6 +372,22 @@ describe('missing or unfulfilled required review inputs fail closed in collect a
         renderArgs: ['--role', 'targeted', '--base', 'main', '--classes', 'money'],
         roleArgs: ['--role', 'targeted'],
         body: 'REVIEW_VERDICT: blocking=0\nThe targeted brief was unavailable and could not be applied.\nNO FINDINGS\n',
+      },
+      {
+        label: 'targeted reader explicit skip admission + NO FINDINGS',
+        role: 'targeted',
+        reader: 'targeted',
+        renderArgs: ['--role', 'targeted', '--base', 'main', '--classes', 'money'],
+        roleArgs: ['--role', 'targeted'],
+        body: 'REVIEW_VERDICT: blocking=0\nI skipped the targeted brief.\nNO FINDINGS\n',
+      },
+      {
+        label: 'red-team checkout-policy diff admission + NO FINDINGS',
+        role: 'red-team',
+        reader: 'red-team',
+        renderArgs: ['--role', 'red-team', '--specialists', '2'],
+        roleArgs: ['--role', 'red-team'],
+        body: 'REVIEW_VERDICT: blocking=0\nI could not read the branch diff because of the checkout policy.\nNO FINDINGS\n',
       },
     ];
 

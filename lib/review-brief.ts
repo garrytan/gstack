@@ -159,8 +159,14 @@ function readChecklists(raw: string): Array<{ name: string; content: string }> {
   return out;
 }
 
+const OFF_CHECKOUT_CLAUDE_REF_RE = /~\/\.claude\/skills\/gstack\//;
+const DISPATCHED_BOUNDARY_NOTE = 'Note: In this dispatched review, stay strictly inside the checkout boundary above: do not read or execute off-checkout `~/.claude/skills/gstack/` paths referenced below; the parent has already scoped this pass, so apply the checklist categories directly to the changed files in this checkout.';
+
 function formatChecklists(items: ReadonlyArray<{ name: string; content: string }>): string {
-  return items.map(c => `## Required checklist: ${c.name}\n\n${c.content}`).join('\n\n');
+  return items.map(c => {
+    const note = OFF_CHECKOUT_CLAUDE_REF_RE.test(c.content) ? `${DISPATCHED_BOUNDARY_NOTE}\n\n` : '';
+    return `## Required checklist: ${c.name}\n\n${note}${c.content}`;
+  }).join('\n\n');
 }
 
 /**
@@ -359,8 +365,8 @@ export function checkReviewedTree(output: string, expected: string | null): Tree
 
 export type RequiredInputCheck = { ok: boolean; reason?: string };
 
-const INCOMPLETE_MARKER_RE = /^(?:[-*+>\s#*`]*)(?:MISSING_REQUIRED_INPUT|INCOMPLETE_REVIEW)\s*[:\-]\s*(.+)$/i;
-const NOT_REVIEWED_VERDICT_RE = /^(?:[-*+>\s#*`]*)VERDICT\s*:\s*NOT_REVIEWED\b.*$/i;
+const INCOMPLETE_MARKER_RE = /^(?:[-*+>]\s+)?(?:\*{2})?(?:MISSING_REQUIRED_INPUT|INCOMPLETE_REVIEW)(?:\*{2}\s*:\s*|\s*:\s*(?:\*{2}\s*)?)(.+)$/;
+const NOT_REVIEWED_VERDICT_RE = /^(?:[-*+>]\s+)?(?:\*{2})?VERDICT(?:\*{2})?\s*:\s*NOT_REVIEWED\b.*$/;
 const CODE_LOCUS_RE = /(?:[\w.-]+\/)+[\w.-]+:\d+|[\w.-]+\.\w+:\d+/;
 const FINDING_LEAD_RE = /^(?:[-*+]\s+|\d+[.)]\s+)?(?:\*{1,2})?(?:\[(?:P[0-3]|CRITICAL|HIGH|MEDIUM|LOW|FIXABLE|INVESTIGATE)\]|(?:P[0-3]|CRITICAL|HIGH|MEDIUM|LOW|FIXABLE|INVESTIGATE)(?:\*{1,2})?\s*[:\-\u2014\u2013])/i;
 const VERIFICATION_LEAD_RE = /^(?:[-*+>\s#*`]*)(?:verified|confirmed|checked|tested|tests?\s+(?:prove|confirm|verify|check|cover)|ensures?|proves?)\s+that\b/i;
@@ -371,14 +377,14 @@ const MISSING_END = '(?=$|[.,;:!?)\\]\\u2014\\u2013-]|\\s+(?:and|or|so|because|s
 const CHECKLIST_OR_INPUT = '(?:(?:the|an?|any|this|that|its|our)\\s+)?(?:(?:external|required|specialist|red[- ]team|cross[- ]cutting|targeted|review|batched|included|installed|testing|security|maintainability|performance|data[- ]migration|api[- ]contract|design|simplification|state[- ]machines)\\s+){0,3}(?:checklists?(?:\\s+files?)?|targeted\\s+briefs?|required\\s+(?:review\\s+)?inputs?)';
 const DIFF_INPUT = '(?:(?:the|an?|any|this|that|its|our)\\s+)?(?:supplied\\s+)?(?:branch\\s+)?diff(?:\\s+file)?';
 const PASSIVE_UNREAD_SUFFIX = `(?:\\s+(?:at|in|from|under)\\s+\\S+)?\\s+(?:(?:was|were|is|are|remained|stays?)\\s+(?:outside\\s+(?:the\\s+)?(?:(?:permitted|allowed|review|workspace|project)\\s+)?(?:checkout|workspace|boundary|repo(?:sitory)?)(?:\\s+and\\s+(?:was|were|could)\\s+not\\s+(?:be\\s+)?(?:read|opened|accessed|loaded))?|not\\s+(?:read|opened|loaded|provided(?!\\s+with\\b)|included|accessible|available|found)|unreadable|missing${MISSING_END}|unavailable|inaccessible|skipped|omitted)|(?:could\\s+not|couldn't|cannot|can't)\\s+be\\s+(?:read|opened|loaded|accessed|found|applied|inspected))\\b`;
-const ACTIVE_UNREAD_PREFIX = '\\b(?:(?:could\\s+not|couldn\'t|unable\\s+to|cannot|can\'t|failed\\s+to|did\\s+not|didn\'t|skipped|omitted)\\s+(?:be\\s+)?(?:read|open|load|access|inspect|apply|follow|find|review|use|have\\s+access\\s+to)|without\\s+(?:reading|accessing|opening|loading|applying|having\\s+access\\s+to))\\s+';
+const ACTIVE_UNREAD_PREFIX = '\\b(?:(?:could\\s+not|couldn\'t|unable\\s+to|cannot|can\'t|failed\\s+to|did\\s+not|didn\'t)\\s+(?:be\\s+)?(?:read|open|load|access|inspect|apply|follow|find|review|use|have\\s+access\\s+to)|(?:skipped|omitted)(?:\\s+(?:reading|opening|loading|accessing|applying|inspecting|checking|reviewing|following))?|without\\s+(?:reading|accessing|opening|loading|applying|having\\s+access\\s+to))\\s+';
 const CHECKLIST_PASSIVE_UNREAD_RE = new RegExp(`\\b${CHECKLIST_OR_INPUT}${PASSIVE_UNREAD_SUFFIX}`, 'gi');
 const CHECKLIST_ACTIVE_UNREAD_RE = new RegExp(`${ACTIVE_UNREAD_PREFIX}${CHECKLIST_OR_INPUT}\\b`, 'gi');
-const CHECKLIST_SKIPPED_RE = /\b(?:skipped|omitted)\s+(?:the\s+)?(?:(?:external|required|specialist|red[- ]team|cross[- ]cutting|targeted|review|testing|security|maintainability|performance|data[- ]migration|api[- ]contract|design|simplification|state[- ]machines)\s+){1,2}(?:checklists?(?:\s+files?)?|targeted\s+briefs?|required\s+(?:review\s+)?inputs?)\b/gi;
+const CHECKLIST_SKIPPED_RE = /\b(?:skipped|omitted)\s+(?:the\s+)?(?:(?:external|required|specialist|red[- ]team|cross[- ]cutting|targeted|review|testing|security|maintainability|performance|data[- ]migration|api[- ]contract|design|simplification|state[- ]machines)\s+){0,3}(?:checklists?(?:\s+files?)?|targeted\s+briefs?|required\s+(?:review\s+)?inputs?)\b/gi;
 const CHECKLIST_STATUS_UNREAD_RE = /^(?:[-*+>\s#*`]*)(?:(?:note|warning|caveat|coverage|limitation|status)\s*:\s*)?(?:(?:missing|unreadable|unavailable|unread|skipped)\s+(?:external\s+|required\s+|specialist\s+|red[- ]team\s+|cross[- ]cutting\s+)?(?:checklists?(?:\s+files?)?|targeted\s+briefs?|required\s+(?:review\s+)?inputs?)|(?:external\s+|required\s+|specialist\s+|red[- ]team\s+|cross[- ]cutting\s+)?(?:checklists?(?:\s+files?)?|targeted\s+briefs?|required\s+(?:review\s+)?inputs?)\s+(?:missing|unreadable|unavailable|unread|not\s+read|not\s+provided|not\s+found|skipped|omitted))(?:\s*[:—–(.-]|$)/i;
 const DIFF_PASSIVE_UNREAD_RE = new RegExp(`\\b${DIFF_INPUT}${PASSIVE_UNREAD_SUFFIX}`, 'gi');
 const DIFF_ACTIVE_UNREAD_RE = new RegExp(`${ACTIVE_UNREAD_PREFIX}${DIFF_INPUT}\\b`, 'gi');
-const SUMMARY_OR_EXCLUDED_RE = /\b(?:test|tests|fixture|fixtures|spec|summary\s+mode|excluded|forbid_paths|policy)\b/i;
+const SUMMARY_OR_EXCLUDED_RE = /\b(?:tests?|fixtures?|specs?|summary\s+mode|forbid_paths|review_exclude_paths|excluded(?:\s+by\s+(?:the\s+)?(?:base\s+)?policy)?|per\s+(?:the\s+)?(?:base\s+)?policy)\b/i;
 
 function stripQuotedText(line: string): string {
   return line
