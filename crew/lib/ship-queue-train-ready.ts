@@ -30,7 +30,7 @@ import { recordVerdict, screenVerdict, verdictLines, type ScreenOutcome } from '
 import { execFor, prInfo, repoSlug } from './ship-queue-train-github';
 import { bindTrainReceipt } from './ship-queue-train-gate';
 import { extractReceipt } from '../../lib/ship-receipt';
-import { loadReady, nowIso, persist, readyNoteUnpushed, readyPath, rebuildFromNotes, type ReadyReceipt, type ScreenChoice } from './ship-queue-train-record';
+import { loadReady, nowIso, persist, persistReadyReceipt, readyNoteUnpushed, readyPath, rebuildFromNotes, type ReadyReceipt, type ScreenChoice } from './ship-queue-train-record';
 import { baseOverlap, fetchBase, mergeCommit, outOk, outPending, outRefused, trainEnv, type TrainEnv, type TrainOut } from './ship-queue-train';
 import { checkWavePin } from './ship-queue-wave';
 import { finishPlanLine, readyPlan } from '../../lib/plan-record';
@@ -181,7 +181,7 @@ async function dispatchScreen(env: TrainEnv, o: ReadyOptions, slug: string | nul
  */
 function recordReceipt(env: TrainEnv, receipt: ReadyReceipt, lines: string[], again: string): TrainOut | null {
   const file = readyPath(env.repo.key, receipt.pr, receipt.head);
-  const p = persist(env.ctx.repoRoot, [receipt], { remote: env.remote });
+  const p = persistReadyReceipt(env.ctx.repoRoot, env.repo.keys, receipt, { remote: env.remote });
   lines.push(`READY_RECEIPT: ${file} (${p.detail})`);
   if (p.pushed) return null;
   return outRefused(readyNoteUnpushed(receipt.pr, receipt.head, env.remote, p.detail), lines, `fix the notes push to ${env.remote}, then ${again}`, file);

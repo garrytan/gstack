@@ -34,6 +34,7 @@ interface CallCounters {
 function makeFakeReq(url: string, responseBodySize: number, counters: CallCounters) {
   return {
     url: () => url,
+    isNavigationRequest: () => false,
     sizes: async () => {
       counters.sizes++;
       return {
@@ -90,24 +91,18 @@ describe('memory-leak reproducer: requestfinished does not materialize bodies', 
     wirePageEvents(page);
 
     // Seed networkBuffer with 200 request entries via the existing
-    // page.on('request') handler so the requestfinished backward-scan
-    // has something to match against.
+    // page.on('request') handler using the same Request objects that
+    // Playwright delivers to 'requestfinished'.
     const startLen = networkBuffer.length;
-    for (let i = 0; i < 200; i++) {
-      page.emit('request', {
-        url: () => `https://example.invalid/asset/${i}`,
-        method: () => 'GET',
-        isNavigationRequest: () => false,
-      });
-    }
-
-    // Fire 200 requestfinished events concurrently. Each notional response
-    // is 1 MB — pre-fix this would allocate 200 MB of Buffer. With the fix,
-    // not one byte of body content is allocated.
     const counters: CallCounters = { sizes: 0, body: 0 };
     const reqs = Array.from({ length: 200 }, (_, i) =>
       makeFakeReq(`https://example.invalid/asset/${i}`, 1024 * 1024, counters),
     );
+    for (const req of reqs) page.emit('request', req);
+
+    // Fire 200 requestfinished events concurrently. Each notional response
+    // is 1 MB — pre-fix this would allocate 200 MB of Buffer. With the fix,
+    // not one byte of body content is allocated.
     for (const req of reqs) page.emit('requestfinished', req);
 
     // Drain the async handler chain — wirePageEvents.requestfinished is

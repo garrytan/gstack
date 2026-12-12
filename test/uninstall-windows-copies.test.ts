@@ -60,6 +60,7 @@ function runUninstall(): { status: number | null; stdout: string; stderr: string
     env: {
       ...process.env,
       HOME: mockHome,
+      CODEX_HOME: '',
       GSTACK_DIR: installRoot,
       GSTACK_STATE_DIR: path.join(mockHome, '.gstack'),
     },

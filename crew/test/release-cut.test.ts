@@ -265,6 +265,94 @@ describe('release-cut: planning', () => {
     if (thawed.ok) expect(thawed.plan.via).toBe('train ok1');
   });
 
+  // Value: protects=failed git notes list or cat-file blob after a successful fetch refuses the release cut (nonzero in CLI, zero release advancement)
+  // instead of returning empty records and silently dropping an active RED release hold, while empty refs and unrelated notes still pass;
+  // fails_when=notes list error or cat-file blob error falls through as no freeze and admits a commit via main-backstop;
+  // why_new=the existing readTrainNotes test breaks fetch only and tests junk JSON blobs whose cat-file succeeded; seam=wrapped Git runner and CLI git/gh PATH shims; no_claim=real git object corruption
+  test('readTrainNotes: failed git notes list or cat-file blob after a successful fetch refuses the cut; empty refs and unrelated notes still pass', () => {
+    const f = fixture();
+    const redRecord = { schema: 1, kind: 'release', repo_key: 'k', sha: f.shas['1.0.2']!, verdict: 'RED', run: { id: 41, url: 'u' }, red_cases: ['case-a'], created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' };
+    git(f.seed, 'notes', '--ref=' + NOTES_REF, 'add', '-f', '-m', JSON.stringify(redRecord), f.shas['1.0.2']!);
+    git(f.seed, 'notes', '--ref=' + NOTES_REF, 'add', '-f', '-m', JSON.stringify({ kind: 'unrelated', note: 'hello' }), f.shas['1.0.1']!);
+    git(f.seed, 'push', '-q', '-f', 'origin', NOTES_REF);
+    const redBlob = git(f.seed, 'notes', '--ref=' + NOTES_REF, 'list', f.shas['1.0.2']!);
+
+    const baseline = planRelease({ repo: f.repo, git: f.git, gh: f.gh });
+    expect(baseline.ok).toBe(false);
+    if (!baseline.ok) { expect(baseline.code).toBe('REFUSED'); expect(baseline.message).toContain('release gate red on ' + f.shas['1.0.2']!.slice(0, 12)); }
+
+    let listFetches = 0;
+    const failList: Git = (args) => {
+      if (args[0] === 'fetch') { const r = f.git(args); if (r.ok) listFetches++; return r; }
+      if (args[0] === 'notes' && args.includes('list')) return { ok: false, out: 'fatal: corrupt notes tree' };
+      return f.git(args);
+    };
+    const listedErr = readTrainNotes(failList);
+    expect(listFetches).toBe(1);
+    expect(listedErr.ok).toBe(false);
+    expect(listedErr.freeze).toBeNull();
+    expect(listedErr.error).toBe('cannot list ' + NOTES_REF + ': fatal: corrupt notes tree');
+    const refusedList = planRelease({ repo: f.repo, git: failList, gh: f.gh });
+    expect(refusedList).toEqual({ ok: false, code: 'REFUSED', message: 'cannot list ' + NOTES_REF + ': fatal: corrupt notes tree' });
+    expect(git(f.origin, 'for-each-ref', 'refs/heads/stable')).toBe('');
+    expect(f.state.calls.some(c => c[0] === 'release' && c[1] === 'create')).toBe(false);
+
+    let catFetches = 0;
+    const failCat: Git = (args) => {
+      if (args[0] === 'fetch') { const r = f.git(args); if (r.ok) catFetches++; return r; }
+      if (args[0] === 'cat-file' && args[1] === 'blob' && args[2] === redBlob) return { ok: false, out: 'fatal: missing blob object ' + redBlob };
+      return f.git(args);
+    };
+    const catErr = readTrainNotes(failCat);
+    expect(catFetches).toBe(1);
+    expect(catErr.ok).toBe(false);
+    expect(catErr.freeze).toBeNull();
+    expect(catErr.error).toContain('cannot read note ' + redBlob.slice(0, 12) + ' in ' + NOTES_REF + ': fatal: missing blob object');
+    const refusedCat = planRelease({ repo: f.repo, git: failCat, gh: f.gh });
+    expect(refusedCat.ok).toBe(false);
+    if (!refusedCat.ok) { expect(refusedCat.code).toBe('REFUSED'); expect(refusedCat.message).toContain('cannot read note ' + redBlob.slice(0, 12)); }
+    expect(git(f.origin, 'for-each-ref', 'refs/heads/stable')).toBe('');
+    expect(f.state.calls.some(c => c[0] === 'release' && c[1] === 'create')).toBe(false);
+
+    if (process.platform !== 'win32') {
+      const realGit = execFileSync('which', ['git'], { encoding: 'utf8', timeout: 10_000 }).trim();
+      const origPath = (process.env.PATH ?? '').replace(/'/g, "'\\''");
+      const shim = path.join(f.base, 'shim-notes-err');
+      fs.mkdirSync(shim);
+      fs.writeFileSync(path.join(shim, 'gh'), '#!/usr/bin/env bash\ncase "$*" in\n' + ciShimCases(GREEN) + '  *) exit 1 ;;\nesac\n', { mode: 0o755 });
+      const runCli = (gitBody: string, ...args: string[]) => {
+        fs.writeFileSync(path.join(shim, 'git'), '#!/usr/bin/env bash\n' + gitBody + "\nPATH='" + origPath + "' exec \"" + realGit + '" "$@"\n', { mode: 0o755 });
+        return spawnSync(process.execPath, [...bunIsolationArgs(), 'run', path.join(path.resolve(import.meta.dir, '..', '..'), 'crew', 'scripts', 'release-cut.ts'), '--repo', f.repo, ...args],
+          { cwd: f.work, encoding: 'utf8', timeout: 60_000, env: cliEnv(shim) });
+      };
+      const cliList = runCli('if [ "$1" = "notes" ] && [ "$3" = "list" ]; then echo "fatal: corrupt notes tree" >&2; exit 128; fi');
+      expect(cliList.status, cliList.stdout + cliList.stderr).toBe(1);
+      expect(cliList.stdout.split('\n')[0]).toBe('REFUSED: cannot list ' + NOTES_REF + ': fatal: corrupt notes tree');
+      const cliListDry = runCli('if [ "$1" = "notes" ] && [ "$3" = "list" ]; then echo "fatal: corrupt notes tree" >&2; exit 128; fi', '--dry-run');
+      expect(cliListDry.status, cliListDry.stdout + cliListDry.stderr).toBe(1);
+      const cliCat = runCli('if [ "$1" = "cat-file" ] && [ "$2" = "blob" ] && [ "$3" = "' + redBlob + '" ]; then echo "fatal: missing blob object" >&2; exit 128; fi');
+      expect(cliCat.status, cliCat.stdout + cliCat.stderr).toBe(1);
+      expect(cliCat.stdout.split('\n')[0]).toContain('REFUSED: cannot read note ' + redBlob.slice(0, 12));
+      expect(git(f.origin, 'for-each-ref', 'refs/heads/stable')).toBe('');
+      expect(git(f.origin, 'for-each-ref', 'refs/tags')).toBe('');
+    }
+
+    // Benign controls: an existing empty notes ref (fetch ok, notes list ok + empty) and unrelated/non-JSON notes still pass.
+    git(f.seed, 'notes', '--ref=' + NOTES_REF, 'remove', f.shas['1.0.2']!);
+    git(f.seed, 'notes', '--ref=' + NOTES_REF, 'remove', f.shas['1.0.1']!);
+    git(f.seed, 'push', '-q', '-f', 'origin', NOTES_REF);
+    const emptyRead = readTrainNotes(f.git);
+    expect([emptyRead.ok, emptyRead.error, emptyRead.freeze]).toEqual([true, null, null]);
+    expect(planRelease({ repo: f.repo, git: f.git, gh: f.gh }).ok).toBe(true);
+
+    git(f.seed, 'notes', '--ref=' + NOTES_REF, 'add', '-f', '-m', 'plain text note', f.shas['1.0.0']!);
+    git(f.seed, 'notes', '--ref=' + NOTES_REF, 'add', '-f', '-m', JSON.stringify({ kind: 'unrelated', value: 1 }), f.shas['1.0.1']!);
+    git(f.seed, 'push', '-q', '-f', 'origin', NOTES_REF);
+    const unrelatedRead = readTrainNotes(f.git);
+    expect([unrelatedRead.ok, unrelatedRead.error, unrelatedRead.freeze]).toEqual([true, null, null]);
+    expect(planRelease({ repo: f.repo, git: f.git, gh: f.gh }).ok).toBe(true);
+  }, 30_000);
+
   test('GST-1133: a backstop freeze left from before release_gate stands until a GREEN release gate on a commit that contains its main; a train freeze ignores the gate', () => {
     const f = fixture();
     const add = (record: unknown, on: string) => { git(f.seed, 'notes', '--ref=' + NOTES_REF, 'add', '-f', '-m', JSON.stringify(record), on); git(f.seed, 'push', '-q', '-f', 'origin', NOTES_REF); };
