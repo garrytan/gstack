@@ -10,11 +10,12 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
-import { VERDICT_BASIS_VERSION, declaredVerify, healthStack, isOfflineEnv, ledgerPath, manifestChecks, quickLine, readLedger, testVerdict, type Outcome } from '../lib/checks';
+import { HEALTH_STACK_FILES, VERDICT_BASIS_VERSION, declaredVerify, detectChecks, detectLocalTestRunner, findHealthStackFile, healthDimensions, healthStack, isOfflineEnv, ledgerPath, manifestChecks, quickLine, readLedger, testVerdict, type Outcome } from '../lib/checks';
 import { mergeTestOutcomes } from '../lib/checks-fallback';
+import { runScriptSync } from '../lib/script-invocation';
 import { parseSummary } from '../lib/pregate/summary';
 import type { CheckResult } from '../lib/pregate/types';
-import { BASE_PREGATE, ROOT, cleanup, commit, makeFixtureRepo, runBin, write, type FixtureRepo } from './helpers/pregate-fixture';
+import { BASE_PREGATE, BIN, ROOT, cleanup, commit, makeFixtureRepo, runBin, write, type FixtureRepo } from './helpers/pregate-fixture';
 
 const repos: FixtureRepo[] = [];
 const dirs: string[] = [];
@@ -98,6 +99,199 @@ describe('detection', () => {
     expect(manifestChecks(py)).toEqual([]);
     fs.writeFileSync(path.join(py, 'pyproject.toml'), '[tool.ruff]\nline-length = 100\n[tool.mypy]\nstrict = true\n');
     expect(manifestChecks(py).map(c => c.command)).toEqual(['ruff check .', 'mypy .']);
+  });
+
+  // Value: protects=Health Stack discovery reads AGENTS.md and GEMINI.md as well as CLAUDE.md in deterministic
+  //   CLAUDE.md > AGENTS.md > GEMINI.md precedence across healthDimensions, detectChecks, detectLocalTestRunner,
+  //   and the real bin/gstack-checks detect --for health CLI; fails_when=AGENTS.md-only repos detect 0/3 commands,
+  //   CLAUDE.md control regresses, multi-file precedence drifts, or unrelated AGENTS.md blocks fallback;
+  //   why_new=multi-host Health Stack discovery; seam=real bin/gstack-checks detect --for health + lib/checks helpers
+  test('Health Stack discovers AGENTS.md and GEMINI.md with CLAUDE.md > AGENTS.md > GEMINI.md precedence', () => {
+    expect(HEALTH_STACK_FILES).toEqual(['CLAUDE.md', 'AGENTS.md', 'GEMINI.md']);
+    const bareHome = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-checks-home-'));
+    dirs.push(bareHome);
+    const cliEnv = { ...process.env, HOME: bareHome };
+    const mk = (prefix: string, files: Record<string, string>) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+      dirs.push(dir);
+      for (const [rel, body] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+        fs.writeFileSync(path.join(dir, rel), body);
+      }
+      return dir;
+    };
+    const healthCli = (cwd: string) => {
+      const r = runScriptSync(BIN('gstack-checks'), ['detect', '--for', 'health'], { cwd, env: cliEnv, encoding: 'utf8', timeout: 60_000 });
+      expect(r.status, r.stderr).toBe(0);
+      return (r.stdout ?? '').split(/\r?\n/).filter(Boolean);
+    };
+
+    const customStack = '# Project\n\n## Health Stack\n\n- typecheck: bun run typecheck\n- lint: bun run lint\n- test: bun test\n';
+
+    // 1. AGENTS.md-only repo detects all 3/3 commands (and handles CRLF line endings).
+    const agentsOnly = mk('gstack-checks-agents-only-', { 'AGENTS.md': customStack });
+    const agentsHealth = healthDimensions(agentsOnly, { PATH: '', HOME: bareHome });
+    expect(agentsHealth.checks).toEqual([
+      { dimension: 'typecheck', command: 'bun run typecheck', source: 'AGENTS.md Health Stack' },
+      { dimension: 'lint', command: 'bun run lint', source: 'AGENTS.md Health Stack' },
+      { dimension: 'test', command: 'bun test', source: 'AGENTS.md Health Stack' },
+    ]);
+    expect(agentsHealth.missing).toEqual([
+      { dimension: 'deadcode', reason: 'not in the AGENTS.md Health Stack section' },
+      { dimension: 'shell', reason: 'not in the AGENTS.md Health Stack section' },
+      { dimension: 'gbrain', reason: 'not in the AGENTS.md Health Stack section' },
+    ]);
+    const agentsLines = healthCli(agentsOnly);
+    expect(agentsLines).toEqual([
+      'DIMENSION typecheck bun run typecheck  (AGENTS.md Health Stack)',
+      'DIMENSION lint bun run lint  (AGENTS.md Health Stack)',
+      'DIMENSION test bun test  (AGENTS.md Health Stack)',
+      'DIMENSION deadcode none  (not in the AGENTS.md Health Stack section)',
+      'DIMENSION shell none  (not in the AGENTS.md Health Stack section)',
+      'DIMENSION gbrain none  (not in the AGENTS.md Health Stack section)',
+    ]);
+    expect(detectChecks(agentsOnly)).toEqual([
+      { name: 'typecheck', command: 'bun run typecheck', source: 'AGENTS.md Health Stack' },
+      { name: 'lint', command: 'bun run lint', source: 'AGENTS.md Health Stack' },
+    ]);
+    expect(detectLocalTestRunner(agentsOnly)).toEqual({
+      command: 'bun test',
+      source: 'AGENTS.md Health Stack',
+      kind: 'manifest-script',
+    });
+
+    const agentsCrlf = mk('gstack-checks-agents-crlf-', { 'AGENTS.md': customStack.replace(/\n/g, '\r\n') });
+    expect(healthDimensions(agentsCrlf, { PATH: '', HOME: bareHome }).checks).toEqual(agentsHealth.checks);
+
+    // 2. CLAUDE.md-only control detects all 3/3 commands identically with CLAUDE.md Health Stack source.
+    const claudeOnly = mk('gstack-checks-claude-only-', { 'CLAUDE.md': customStack });
+    const claudeHealth = healthDimensions(claudeOnly, { PATH: '', HOME: bareHome });
+    expect(claudeHealth.checks).toEqual([
+      { dimension: 'typecheck', command: 'bun run typecheck', source: 'CLAUDE.md Health Stack' },
+      { dimension: 'lint', command: 'bun run lint', source: 'CLAUDE.md Health Stack' },
+      { dimension: 'test', command: 'bun test', source: 'CLAUDE.md Health Stack' },
+    ]);
+    expect(claudeHealth.missing).toEqual([
+      { dimension: 'deadcode', reason: 'not in the CLAUDE.md Health Stack section' },
+      { dimension: 'shell', reason: 'not in the CLAUDE.md Health Stack section' },
+      { dimension: 'gbrain', reason: 'not in the CLAUDE.md Health Stack section' },
+    ]);
+    expect(healthCli(claudeOnly)).toEqual([
+      'DIMENSION typecheck bun run typecheck  (CLAUDE.md Health Stack)',
+      'DIMENSION lint bun run lint  (CLAUDE.md Health Stack)',
+      'DIMENSION test bun test  (CLAUDE.md Health Stack)',
+      'DIMENSION deadcode none  (not in the CLAUDE.md Health Stack section)',
+      'DIMENSION shell none  (not in the CLAUDE.md Health Stack section)',
+      'DIMENSION gbrain none  (not in the CLAUDE.md Health Stack section)',
+    ]);
+    expect(detectChecks(claudeOnly).map(c => [c.name, c.source])).toEqual([
+      ['typecheck', 'CLAUDE.md Health Stack'],
+      ['lint', 'CLAUDE.md Health Stack'],
+    ]);
+    expect(detectLocalTestRunner(claudeOnly)?.source).toBe('CLAUDE.md Health Stack');
+
+    // 3. GEMINI.md-only repo detects commands when neither CLAUDE.md nor AGENTS.md has Health Stack.
+    const geminiOnly = mk('gstack-checks-gemini-only-', { 'GEMINI.md': customStack });
+    expect(healthDimensions(geminiOnly, { PATH: '', HOME: bareHome }).checks).toEqual([
+      { dimension: 'typecheck', command: 'bun run typecheck', source: 'GEMINI.md Health Stack' },
+      { dimension: 'lint', command: 'bun run lint', source: 'GEMINI.md Health Stack' },
+      { dimension: 'test', command: 'bun test', source: 'GEMINI.md Health Stack' },
+    ]);
+
+    // 4. Precedence when multiple files exist: CLAUDE.md > AGENTS.md > GEMINI.md.
+    const bothHaveStack = mk('gstack-checks-both-stack-', {
+      'CLAUDE.md': '## Health Stack\n- typecheck: tsc --noEmit\n- test: npm test\n',
+      'AGENTS.md': '## Health Stack\n- typecheck: bun run typecheck\n- lint: bun run lint\n- test: bun test\n',
+      'GEMINI.md': '## Health Stack\n- lint: ruff check .\n',
+    });
+    expect(healthDimensions(bothHaveStack, { PATH: '', HOME: bareHome }).checks).toEqual([
+      { dimension: 'typecheck', command: 'tsc --noEmit', source: 'CLAUDE.md Health Stack' },
+      { dimension: 'test', command: 'npm test', source: 'CLAUDE.md Health Stack' },
+    ]);
+    expect(healthCli(bothHaveStack).slice(0, 2)).toEqual([
+      'DIMENSION typecheck tsc --noEmit  (CLAUDE.md Health Stack)',
+      'DIMENSION test npm test  (CLAUDE.md Health Stack)',
+    ]);
+    expect(detectChecks(bothHaveStack)).toEqual([
+      { name: 'typecheck', command: 'tsc --noEmit', source: 'CLAUDE.md Health Stack' },
+    ]);
+    expect(detectLocalTestRunner(bothHaveStack)).toEqual({
+      command: 'npm test',
+      source: 'CLAUDE.md Health Stack',
+      kind: 'manifest-script',
+    });
+
+    const agentsOverGemini = mk('gstack-checks-agents-over-gemini-', {
+      'AGENTS.md': '## Health Stack\n- lint: eslint .\n',
+      'GEMINI.md': '## Health Stack\n- lint: ruff check .\n',
+    });
+    expect(healthDimensions(agentsOverGemini, { PATH: '', HOME: bareHome }).checks).toEqual([
+      { dimension: 'lint', command: 'eslint .', source: 'AGENTS.md Health Stack' },
+    ]);
+
+    // When CLAUDE.md exists without a Health Stack section, fall through to AGENTS.md's Health Stack.
+    const claudeWithoutStack = mk('gstack-checks-claude-no-stack-', {
+      'CLAUDE.md': '# Project notes\n\n## Architecture\n- Keep it simple.\n',
+      'AGENTS.md': customStack,
+    });
+    expect(healthDimensions(claudeWithoutStack, { PATH: '', HOME: bareHome }).checks).toEqual(agentsHealth.checks);
+    expect(detectChecks(claudeWithoutStack).map(c => c.source)).toEqual(['AGENTS.md Health Stack', 'AGENTS.md Health Stack']);
+    expect(detectLocalTestRunner(claudeWithoutStack)?.source).toBe('AGENTS.md Health Stack');
+
+    // An explicit empty Health Stack in CLAUDE.md still wins over AGENTS.md and disables auto-detection.
+    const claudeEmptyStack = mk('gstack-checks-claude-empty-stack-', {
+      'CLAUDE.md': '## Health Stack\n\nNo health tools configured.\n',
+      'AGENTS.md': customStack,
+      'tsconfig.json': '{}',
+    });
+    const claudeEmptyRes = healthDimensions(claudeEmptyStack, { PATH: '', HOME: bareHome });
+    expect(claudeEmptyRes.checks).toEqual([]);
+    expect(claudeEmptyRes.missing[0].reason).toBe('the CLAUDE.md Health Stack section has no "- key: command" rows');
+
+    // CLAUDE.md gstack:verify: keeps top authority over AGENTS.md Health Stack in detectChecks / detectLocalTestRunner.
+    const claudeVerifyWithAgents = mk('gstack-checks-verify-over-agents-', {
+      'CLAUDE.md': '<!-- gstack:verify: npm run verify -->\n',
+      'AGENTS.md': customStack,
+    });
+    expect(detectChecks(claudeVerifyWithAgents)).toEqual([
+      { name: 'verify', command: 'npm run verify', source: 'CLAUDE.md gstack:verify:' },
+    ]);
+    expect(detectLocalTestRunner(claudeVerifyWithAgents)).toBeNull();
+
+    // 5. Empty or unrelated AGENTS.md without Health Stack falls through cleanly to auto-detection / manifests.
+    for (const [label, body] of [
+      ['empty', ''],
+      ['unrelated', '# Agents\n\n## Conventions\n- Run tests before pushing.\n'],
+      ['split-heading', '## \nHealth Stack\n- lint: nope\n'],
+    ] as const) {
+      const fallthrough = mk(`gstack-checks-agents-${label}-`, {
+        'AGENTS.md': body,
+        'tsconfig.json': '{}',
+        'package.json': JSON.stringify({ scripts: { lint: 'eslint .', test: 'vitest run' } }),
+      });
+      expect(findHealthStackFile(fallthrough)).toBeNull();
+      const h = healthDimensions(fallthrough, { PATH: '', HOME: bareHome });
+      expect(h.checks).toEqual([
+        { dimension: 'typecheck', command: 'tsc --noEmit', source: 'tsconfig.json' },
+        { dimension: 'test', command: 'vitest run', source: 'package.json' },
+      ]);
+      expect(detectChecks(fallthrough).map(c => [c.name, c.source])).toEqual([['lint', 'package.json']]);
+      expect(detectLocalTestRunner(fallthrough)).toEqual({
+        command: 'npm run test',
+        source: 'package.json',
+        body: 'vitest run',
+        kind: 'manifest-script',
+      });
+    }
+
+    // Empty Health Stack section in AGENTS.md turns auto-detection off and names AGENTS.md in the reason.
+    const agentsEmptyStack = mk('gstack-checks-agents-empty-stack-', {
+      'AGENTS.md': '## Health Stack\n\nNo tools configured.\n',
+      'tsconfig.json': '{}',
+    });
+    const agentsEmptyRes = healthDimensions(agentsEmptyStack, { PATH: '', HOME: bareHome });
+    expect(agentsEmptyRes.checks).toEqual([]);
+    expect(agentsEmptyRes.missing[0].reason).toBe('the AGENTS.md Health Stack section has no "- key: command" rows');
   });
 });
 
