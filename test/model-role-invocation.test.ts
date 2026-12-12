@@ -30,6 +30,7 @@ fs.writeFileSync(FAKE, `
 import { appendFileSync, writeFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 if (args[0] === 'sandbox') process.exit(0);
+if (args[0] === 'debug') process.exit(1);
 if (args[0] === '--version') { if (process.env.FAKE_VERSION_IGNORE_TERM) process.on('SIGTERM', () => {}); if (process.env.FAKE_VERSION_SLEEP) Bun.sleepSync(Number(process.env.FAKE_VERSION_SLEEP) * 1000); console.log('codex-cli ' + (process.env.FAKE_CODEX_VERSION ?? '0.160.0')); process.exit(0); }
 const claude = process.env.FAKE_AS === 'claude';
 const probe = !claude && args.includes('reply OK');
