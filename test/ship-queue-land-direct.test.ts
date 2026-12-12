@@ -1810,7 +1810,38 @@ describe('land --pin: repositories with no version source (#5296)', () => {
     expect(r3.err).toContain('(QUEUE_LAND_STAMPED)');
     expect(r3.err).toContain('CHANGELOG.md');
     expect(fxCl.read().mergeArgs).toBeUndefined();
-  }, 120_000);
+
+    const fxBom = setupUnversioned({ extraFiles: { 'package.json': '\uFEFF' + JSON.stringify({ name: 'bom-app', version: '1.0.0', dependencies: { a: '1.0.0' } }, null, 2) + '\n' } });
+    const bumpBom = openPr(fxBom, '511', {
+      edit: w => fs.writeFileSync(path.join(w, 'package.json'), '\uFEFF' + JSON.stringify({ name: 'bom-app', version: '2.0.0', dependencies: { a: '1.0.0' } }, null, 2) + '\n'),
+    });
+    const rBom = land(fxBom, '511', bumpBom);
+    expect(rBom.status).not.toBe(EXIT.ok);
+    expect(rBom.err).toContain('(QUEUE_LAND_STAMPED)');
+    expect(rBom.err).toContain('package.json version');
+    expect(fxBom.read().mergeArgs).toBeUndefined();
+
+    const depBom = openPr(fxBom, '512', {
+      edit: w => fs.writeFileSync(path.join(w, 'package.json'), '\uFEFF' + JSON.stringify({ name: 'bom-app', version: '1.0.0', dependencies: { a: '2.0.0' } }, null, 2) + '\n'),
+    });
+    const rDepBom = land(fxBom, '512', depBom);
+    expect(rDepBom.err).toBe('');
+    expect(rDepBom.status).toBe(EXIT.ok);
+
+    const badJson = openPr(fxBom, '513', { edit: w => fs.writeFileSync(path.join(w, 'package.json'), '{ broken json\n') });
+    const rBadJson = land(fxBom, '513', badJson);
+    expect(rBadJson.status).not.toBe(EXIT.ok);
+    expect(rBadJson.err).toContain('(QUEUE_NOT_READY)');
+    expect(rBadJson.err).toContain('is not valid JSON');
+
+    const fxSpaced = setupUnversioned({ policy: { ...MINIMAL_POLICY, changelog: 'Release Notes.md' } });
+    const addSpaced = openPr(fxSpaced, '514', { edit: w => fs.writeFileSync(path.join(w, 'Release Notes.md'), '# Notes\n') });
+    const rSpaced = land(fxSpaced, '514', addSpaced);
+    expect(rSpaced.status).not.toBe(EXIT.ok);
+    expect(rSpaced.err).toContain('(QUEUE_LAND_STAMPED)');
+    expect(rSpaced.err).toContain("git rm -- 'Release Notes.md'");
+    expect(fxSpaced.read().mergeArgs).toBeUndefined();
+  }, 150_000);
 
   // Value: protects=a non-release PR cannot silently add or remove VERSION or .gstack/version-path on either side;
   //   fails_when=one-sided absence is treated as unversioned; seam=lib/ship-queue-land-direct.ts stampedFiles via land
@@ -1821,7 +1852,7 @@ describe('land --pin: repositories with no version source (#5296)', () => {
     expect(rAddVer.status).not.toBe(EXIT.ok);
     expect(rAddVer.err).toContain('(QUEUE_LAND_STAMPED)');
     expect(rAddVer.err).toContain('VERSION');
-    expect(rAddVer.err).toContain('git rm VERSION');
+    expect(rAddVer.err).toContain('git rm -- VERSION');
     expect(fxBare.read().mergeArgs).toBeUndefined();
 
     const addBadVer = openPr(fxBare, '507', { edit: w => fs.writeFileSync(path.join(w, 'VERSION'), 'not-a-version\n') });

@@ -119,6 +119,24 @@ function refVersion(root: string, ref: string): RefVersion {
   return ls.ok && ls.out === '' ? { state: 'absent' } : { state: 'error', error: at.error };
 }
 
+/** The `version` field of `package.json` at `ref`: null when absent, or an error when present but unreadable or invalid JSON. Strips a leading UTF-8 BOM so Bun's JSON.parse matches Node. */
+function packageVersionAt(root: string, ref: string): { version: unknown } | { error: string } {
+  const ls = git(root, ['--literal-pathspecs', 'ls-tree', '-z', `${ref}^{tree}`, '--', 'package.json']);
+  if (!ls.ok) return { error: `cannot inspect package.json at ${ref}` };
+  if (ls.out === '') return { version: null };
+  const r = git(root, ['show', `${ref}:package.json`]);
+  if (!r.ok) return { error: `cannot read package.json at ${ref}` };
+  try {
+    const parsed = JSON.parse(r.out.replace(/^\uFEFF/, ''));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { error: `package.json at ${ref} is not a JSON object` };
+    return { version: (parsed as Record<string, unknown>).version ?? null };
+  } catch {
+    return { error: `package.json at ${ref} is not valid JSON` };
+  }
+}
+
+const shArg = (p: string) => (/^[A-Za-z0-9._/@+][A-Za-z0-9._/@+-]*$/.test(p) ? p : `'${p.replace(/'/g, "'\\''")}'`);
+
 /** Release files the pin changed since its merge base: the version file, the manifest version and the CHANGELOG; an unreadable version is an error, never a pass. When neither ref has `.gstack/version-path` or `VERSION`, the version file is cleanly absent. */
 export function stampedFiles(root: string, policy: ShipPolicy, mergeBase: string, pin: string): string[] | { error: string } {
   const out: string[] = [];
@@ -130,10 +148,13 @@ export function stampedFiles(root: string, policy: ShipPolicy, mergeBase: string
     const present = now.state === 'present' ? now : (was as { state: 'present'; rel: string; version: string });
     if (present.rel !== 'package.json' && !git(root, ['--literal-pathspecs', 'diff', '--quiet', mergeBase, pin, '--', present.rel]).ok) out.push(present.rel);
   }
-  const npm = (rev: string) => { const r = git(root, ['show', `${rev}:package.json`]); try { return r.ok ? JSON.parse(r.out).version ?? null : null; } catch { return null; } };
-  if (!(was.state === 'present' && now.state === 'present' && now.rel === 'package.json') && npm(mergeBase) !== npm(pin)) out.push('package.json version');
-  if (policy.changelog && git(root, ['diff', '--quiet', mergeBase, pin, '--', policy.changelog]).ok === false) out.push(policy.changelog);
-  if (!git(root, ['diff', '--quiet', mergeBase, pin, '--', '.gstack/version-path']).ok) out.push('.gstack/version-path');
+  if (!(was.state === 'present' && now.state === 'present' && now.rel === 'package.json') && !git(root, ['--literal-pathspecs', 'diff', '--quiet', mergeBase, pin, '--', 'package.json']).ok) {
+    const [wasPkg, nowPkg] = [packageVersionAt(root, mergeBase), packageVersionAt(root, pin)];
+    if ('error' in wasPkg || 'error' in nowPkg) return { error: 'error' in wasPkg ? wasPkg.error : (nowPkg as { error: string }).error };
+    if (wasPkg.version !== nowPkg.version) out.push('package.json version');
+  }
+  if (policy.changelog && git(root, ['--literal-pathspecs', 'diff', '--quiet', mergeBase, pin, '--', policy.changelog]).ok === false) out.push(policy.changelog);
+  if (!git(root, ['--literal-pathspecs', 'diff', '--quiet', mergeBase, pin, '--', '.gstack/version-path']).ok) out.push('.gstack/version-path');
   return out;
 }
 
@@ -365,8 +386,8 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
     const existed = (f: string) => { const r = git(root, ['--literal-pathspecs', 'ls-tree', '-z', `${mergeBase}^{tree}`, '--', f]); return !r.ok || r.out !== ''; };
     const toRestore = files.filter(existed);
     const toRemove = files.filter(f => !existed(f));
-    const restore = toRestore.length ? `git checkout $(git merge-base origin/${ctx.base} HEAD) -- ${toRestore.join(' ')}` : '';
-    const remove = toRemove.length ? `git rm ${toRemove.join(' ')}` : '';
+    const restore = toRestore.length ? `git checkout $(git merge-base origin/${ctx.base} HEAD) -- ${toRestore.map(shArg).join(' ')}` : '';
+    const remove = toRemove.length ? `git rm -- ${toRemove.map(shArg).join(' ')}` : '';
     const npm = stamped.includes('package.json version') ? 'set package.json "version" back to its merge base value' : '';
     return fail(lines, { code: 'QUEUE_LAND_STAMPED', message: `#${o.pr} changes ${stamped.join(', ')}; under merge: direct the release sets versions and the CHANGELOG, a PR carries only its changelog fragment`, fix: `${[restore, remove, npm].filter(Boolean).join(' and ')}, keep (or add) the changelog.d fragment, commit, then /gstack-ship and ready at the new head` });
   }
