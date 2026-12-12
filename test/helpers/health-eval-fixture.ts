@@ -1,6 +1,7 @@
 /** Isolated fixtures and assertions for the single periodic /health capture. */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { extractSkillSections } from './skill-fixture';
 import type { SkillTestResult } from './session-runner';
 import type { EvalTestEntry } from './eval-store';
@@ -66,6 +67,13 @@ export function createHealthEvalFixture(dir: string, repoRoot: string): HealthEv
     const projectDir = path.join(dir, project);
     fs.mkdirSync(projectDir);
     fs.writeFileSync(path.join(projectDir, '.project.yaml'), `name: ${project}\n`);
+    const slugRes = spawnSync('bash', [path.join(dir, 'bin', 'gstack-slug')], {
+      cwd: projectDir,
+      env: { ...process.env, GSTACK_HOME: gstackHome, GSTACK_STATE_ROOT: gstackHome },
+      encoding: 'utf-8',
+      timeout: 15_000,
+    });
+    if (slugRes.status !== 0) throw new Error(`gstack-slug failed for ${project}: ${slugRes.stderr}`);
     const historyDir = path.join(gstackHome, 'projects', project);
     fs.mkdirSync(historyDir, { recursive: true });
     fs.writeFileSync(path.join(historyDir, 'health-history.jsonl'), PRIOR_HISTORY);

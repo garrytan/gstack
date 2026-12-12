@@ -2929,8 +2929,10 @@ unaffected; only the sync holds files.
 <a id="skill-start-former-bucket"></a>
 ### `gstack: earlier data for this project is in projects/<slug> (a worktree's old bucket). Merge it: ...`
 
-**Meaning.** Linked worktrees now share the main checkout's project identity.
-Learnings and checkpoints a worktree wrote under its own old bucket still exist.
+**Meaning.** Earlier learnings, decisions, or checkpoints exist in a previous bucket
+that is no longer this checkout's active bucket — for example, a linked worktree's
+old bucket, the bucket used before a checkout's remote URL changed, or an unowned
+legacy bucket left aside during fresh-machine isolation.
 
 **Fix.** Merge them (logs are de-duplicated, conflicts listed, nothing overwritten):
 

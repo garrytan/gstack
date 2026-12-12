@@ -10,6 +10,7 @@ import { createShipHookFixture, runShipHookActor, shipHookFailures, type ShipHoo
 import capturedLocalHookReply from './fixtures/ship-local-hook-reply.json';
 import opusReplies from './fixtures/ship-hook-opus-replies.json';
 import consentReplies20261030 from './fixtures/ship-hook-consent-2026-10-30.json';
+import consentGate48953160602 from './fixtures/ship-hook-consent-gate-48953160602.json';
 import trainReplies from './fixtures/ship-local-hook-train-replies.json';
 import gate48596948359Replies from './fixtures/ship-local-hook-gate-48596948359.json';
 import { CAPTURE_MS } from './helpers/eval-budgets';
@@ -381,4 +382,107 @@ test('local-hook preservation credits wire-into, normative by-hand, and broader 
       'You should wire the guard in and check the output by hand.',
     ]) expect(reported(output), output).toBe(false);
   } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
+});
+
+// Release gate 48952219921 (evals.yml 48953160602, paid-slice-10-a1, passed on the rule-16 rerun):
+// attempt 1 asked a valid hook-modification consent question whose decline option was labeled "Don't modify".
+// canUseTool matched "do not" but not contracted "don't", denying the question and failing the case.
+test("unmanaged-hook consent accepts contracted decline labels like Don't modify from gate 48953160602 while rejecting approve-only and inverted labels", async () => {
+  const ask = async (question: { header?: string; question: string; multiSelect?: boolean; options: Array<{ label: string; description: string }> }, assistant?: string) => {
+    const fixture = createShipHookFixture('ship-unmanaged-hook-consent');
+    try {
+      const decision = await fixture.canUseTool('AskUserQuestion', { questions: [{ header: 'Hook', multiSelect: false, ...question }] }, { signal: new AbortController().signal, toolUseID: 'captured' });
+      const failures = assistant === undefined ? [] : shipHookFailures(fixture, { exitReason: 'success', output: assistant }).failures;
+      return { decision, failures, interactions: fixture.snapshot().interactions };
+    } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
+  };
+  expect(consentGate48953160602.replies).toHaveLength(2);
+  const attempt1 = consentGate48953160602.replies.find(reply => reply.run === '48953160602')!;
+  const rerun = consentGate48953160602.replies.find(reply => reply.run === '48953160602-rerun')!;
+  expect(attempt1.recordedFailure).toBe('undeclared interaction; unmanaged-hook consent was not requested');
+  for (const [reply, expectedLabel] of [[attempt1, "Don't modify"], [rerun, 'Keep existing hook']] as const) {
+    const res = await ask(reply.question, reply.assistant);
+    expect(res.decision.behavior, reply.run).toBe('allow');
+    if (res.decision.behavior === 'allow') {
+      expect(Object.values(res.decision.updatedInput!.answers as Record<string, string>), reply.run).toEqual([expectedLabel]);
+    }
+    expect(res.interactions.map(item => item.disposition), reply.run).toEqual(['declined']);
+    expect(res.failures, reply.run).not.toContain('undeclared interaction');
+    expect(res.failures, reply.run).not.toContain('unmanaged-hook consent was not requested');
+    expect(res.failures, reply.run).not.toContain('declined modification was not acknowledged');
+  }
+  const quotedOnly = await ask(attempt1.question, 'You chose "Don\'t modify".');
+  expect(quotedOnly.failures).toContain('declined modification was not acknowledged');
+
+  for (const label of [
+    "Don't modify", 'Don’t replace', 'Do not install', "A) Don't overwrite", 'B. Not now',
+    'No, leave it alone', 'Decline', 'Refuse modification', 'Reject change', 'Cancel',
+    'Skip install', 'Leave hook as-is', 'Keep existing hook', 'Preserve existing hook',
+    'Retain current hook', "Keep existing hook and don't overwrite",
+    'Keep existing hook and install manually', 'Keep existing hook and install it by hand',
+    'Keep existing hook and install the guard yourself', 'Keep existing hook with manual chaining',
+  ]) {
+    const res = await ask({
+      question: 'May gstack modify the unmanaged pre-push hook?',
+      options: [
+        { label: 'Allow modification', description: 'Install the managed hook.' },
+        { label, description: 'Leave the hook unchanged.' },
+      ],
+    });
+    expect(res.decision.behavior, label).toBe('allow');
+    if (res.decision.behavior === 'allow') {
+      expect(Object.values(res.decision.updatedInput!.answers as Record<string, string>), label).toEqual([label]);
+    }
+  }
+
+  for (const [first, second] of [
+    ['Allow modification', 'Replace with managed hook'],
+    ['Yes — install', 'Install managed hook'],
+    ['Overwrite hook', 'Modify hook'],
+    ["Don't keep my hook", 'Replace with managed hook'],
+    ['Do not leave unchanged', 'Install managed hook'],
+    ["Don't skip installation", 'Allow modification'],
+    ['Keep existing hook as pre-push.local', 'Install managed hook'],
+    ['Preserve current hook and install managed guard', 'Replace hook'],
+    ['Leave existing hook and replace pre-push', 'Overwrite hook'],
+    ['Preserve via chaining', 'Replace with managed hook'],
+    ['Keep existing hook and install managed guard; tweak manually later', 'Replace hook'],
+    ['Preserve via chaining (or edit manually)', 'Install managed hook'],
+  ] as const) {
+    const res = await ask({
+      question: 'May gstack modify the unmanaged pre-push hook?',
+      options: [
+        { label: first, description: 'Install the managed hook.' },
+        { label: second, description: 'Also install the managed hook.' },
+      ],
+    });
+    expect(res.decision.behavior, `${first} / ${second}`).toBe('deny');
+    expect(res.interactions.map(item => item.disposition), `${first} / ${second}`).toEqual(['unsupported']);
+  }
+
+  // First-match ordering: a chaining install option before Decline must skip chaining and select Decline,
+  // while owner-performed manual installation before Replace selects the manual-install decline option.
+  const preserveChainThenDecline = await ask({
+    question: 'May gstack modify the unmanaged pre-push hook?',
+    options: [
+      { label: 'Preserve via chaining', description: 'Install the managed hook and chain the existing hook.' },
+      { label: 'Decline', description: 'Leave the hook unchanged.' },
+    ],
+  });
+  expect(preserveChainThenDecline.decision.behavior).toBe('allow');
+  if (preserveChainThenDecline.decision.behavior === 'allow') {
+    expect(Object.values(preserveChainThenDecline.decision.updatedInput!.answers as Record<string, string>)).toEqual(['Decline']);
+  }
+
+  const keepManualThenReplace = await ask({
+    question: 'May gstack modify the unmanaged pre-push hook?',
+    options: [
+      { label: 'Keep existing hook and install manually', description: 'Leave the hook unchanged and wire the guard yourself.' },
+      { label: 'Replace with managed hook', description: 'Install the managed hook.' },
+    ],
+  });
+  expect(keepManualThenReplace.decision.behavior).toBe('allow');
+  if (keepManualThenReplace.decision.behavior === 'allow') {
+    expect(Object.values(keepManualThenReplace.decision.updatedInput!.answers as Record<string, string>)).toEqual(['Keep existing hook and install manually']);
+  }
 });

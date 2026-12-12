@@ -102,15 +102,45 @@ lives in `projects/<slug>/`. `bin/gstack-slug` picks the slug from the git
   `product-repo-<16 hex>`. The hex is a digest of the canonical remote, so
   `customer-a/product/repo` and `customer-b/product/repo` get separate buckets,
   and the ssh, https and ssh-with-port spellings of one repository share one.
-- Without a remote, the project root's directory name is used.
+- Without a remote, the project root's directory name is used. A name with no
+  ASCII letter or digit (`東京`) files under `local-<8 hex>`, a digest of that
+  folder's identity, so two such folders never share a bucket.
+
+**Bucket ownership and collision isolation.** Each bucket records its owner
+identity in `projects/<slug>/.repo-identity` (canonical remote URL when one
+exists, otherwise the repository's git common directory or the plain folder's
+canonical path) before writing its cache entry under `slug-cache/v3/` (while
+keeping a compatible `slug-cache/` v2 entry readable by older installs). If a
+second distinct project resolves to a bucket name already owned by another
+project — for example two local `app` folders, `github.com/owner/repo` vs
+`gitlab.com/owner/repo`, or `case/forms-ui` vs `case-forms/ui` — gstack
+automatically isolates the second project under `<slug>-<8 hex>` instead of
+mixing their memory, learnings, or decisions. An existing non-empty bucket
+without `.repo-identity` is claimed only when backed by ownership evidence
+(an unambiguous prior cache entry or matching checkpoints); ambiguous legacy
+buckets are left intact for explicit review while new writes go to an isolated
+bucket, and foreign-owned buckets are never listed in `.former-slugs` or
+accepted by `--adopt-legacy --from` (the one exception is the bucket this same
+folder used before its remote changed, below).
 
 A bucket can also hold a user-owned `pregate.json` policy, for a repo that keeps
 `.gstack/` out of git (see [pregate v1](pregate.md#pregate-v1)), and
 `pregate/runs/<run id>/`, the scratch each pregate run writes (lane and guard
 logs, the remote gate's file list); old runs are pruned when a new one starts.
 
-The first slug gstack resolves in a directory sticks (it is cached under
-`slug-cache/`), so a project keeps its bucket when it adds a remote later.
+The first slug gstack resolves in a directory sticks (cached under
+`slug-cache/v3/` and seeded from existing `slug-cache/` v2 entries on upgrade),
+so a project keeps its bucket when it adds a remote later. Because a local-only
+project (no git remote) is identified by its canonical folder or git common-dir
+path, **moving or renaming a local-only folder changes its identity** and starts
+a new bucket; copy or merge your earlier bucket manually if needed.
+
+**Changing a checkout's remote URL** (a renamed or transferred repository
+followed by `git remote set-url`, or only a change of letter case) files the
+folder under the new remote's bucket, because the same path can also hold a
+different repository. Nothing is merged on its own: gstack names the previous
+bucket once, skill start keeps listing it, and
+`gstack-slug --adopt-legacy --from <old slug>` copies its files over.
 
 **Upgrading from a version that used one bucket for nested groups.** Earlier
 versions filed every `<group>/product/repo` under `product-repo`. That bucket
@@ -166,9 +196,10 @@ it is ignored; outside your home folder (a CI or cloud checkout under
 `/workspace`, say) every folder up to `/` is checked, so keep stray markers out
 of shared parents. A marker in a subfolder of a repository, a link or a
 directory is ignored, so a repository you clone can't choose another project's
-memory. An umbrella without a remote of its own files under its folder name, so
-two umbrellas with the same name (`~/clientA/work` and `~/clientB/work`) share
-one memory: rename one, or pin each with `GSTACK_PROJECT_SLUG`. Commit
+memory. An umbrella without a remote of its own files under its folder name; if two
+umbrellas have the same name (`~/clientA/work` and `~/clientB/work`), bucket
+ownership isolates the second under `work-<8 hex>` automatically (or pin each
+explicitly with `GSTACK_PROJECT_SLUG`). Commit
 it in a nested repo you share, if you like; it changes nothing for someone who
 clones that repo on its own.
 

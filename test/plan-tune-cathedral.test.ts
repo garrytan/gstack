@@ -86,6 +86,14 @@ function scaffoldFixture(workDir: string): { workDir: string; stateRoot: string;
   delete env.CONDUCTOR_PORT;
   delete env.OPENCLAW_SESSION;
   delete env.GSTACK_SESSION_KIND;
+  // Establish bucket ownership (.repo-identity) before scenarios seed project files.
+  const initSlug = spawnSync(path.join(binDir, 'gstack-slug'), [], {
+    cwd: workDir,
+    env: { ...env, GSTACK_STATE_ROOT: stateRoot },
+    encoding: 'utf-8',
+    timeout: 30_000,
+  });
+  if (initSlug.status !== 0) throw new Error(`scaffoldFixture gstack-slug failed: ${initSlug.stderr}`);
   return { workDir, stateRoot, slug, env };
 }
 

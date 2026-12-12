@@ -12,6 +12,8 @@
 #   - ~/.gstack/.git already exists with a DIFFERENT remote
 #   - ~/.gstack/ contains non-allowlisted, non-gitignored user files
 #     that would be clobbered by restore
+#   - a projects/<slug>/ bucket here belongs to a different repository than
+#     the backup bucket of the same name (checked on every restore)
 #
 # What it does:
 #   1. Clone the remote to a staging directory
@@ -123,38 +125,189 @@ EOF
   exit 1
 fi
 
-# ---- validate target ~/.gstack/ has no non-gitignored user files ----
+# ---- validate target ~/.gstack/: bucket ownership (every restore) and
+# ---- clobbered files (first restore only) ----
 mkdir -p "$GSTACK_HOME"
-if [ ! -d "$GSTACK_HOME/.git" ]; then
-  # No existing git → check if we'd clobber anything allowlisted.
-  # Read the new allowlist globs and see if any existing files would collide.
-  CLOBBER_RISK=$(python3 - "$GSTACK_HOME" "$STAGING/repo/.brain-allowlist" <<'PYEOF'
-import sys, os, fnmatch
-home, allowlist_path = sys.argv[1:3]
-try:
-    with open(allowlist_path) as f:
-        globs = [l.strip() for l in f if l.strip() and not l.lstrip().startswith('#')]
-except FileNotFoundError:
-    globs = []
+RESTORE_REPEAT=0
+[ -d "$GSTACK_HOME/.git" ] && RESTORE_REPEAT=1
+# Git runs here, not in Python: target.z lists the backup's tracked files,
+# head.z what the artifacts repo on this machine already tracks, and base.z what
+# the newest commit both histories share tracks (buckets already shared).
+PF_DIR="$STAGING/preflight"
+mkdir -p "$PF_DIR"
+: > "$PF_DIR/head.z"
+: > "$PF_DIR/base.z"
+if ! git -C "$STAGING/repo" ls-tree -r -z --name-only HEAD > "$PF_DIR/target.z" 2>/dev/null; then
+  echo "gstack-brain-restore: git ls-tree failed while checking restore safety; refusing to overwrite $GSTACK_HOME" >&2
+  exit 1
+fi
+if [ "$RESTORE_REPEAT" -eq 1 ] && git -C "$GSTACK_HOME" rev-parse -q --verify HEAD >/dev/null 2>&1; then
+  if ! git -C "$GSTACK_HOME" ls-tree -r -z --name-only HEAD -- projects > "$PF_DIR/head.z" 2>/dev/null; then
+    echo "gstack-brain-restore: git ls-tree failed for the local artifacts repo while checking restore safety; refusing to overwrite $GSTACK_HOME" >&2
+    exit 1
+  fi
+  RESTORE_BASE=$(git -C "$GSTACK_HOME" rev-list HEAD 2>/dev/null \
+    | git -C "$STAGING/repo" cat-file --batch-check 2>/dev/null \
+    | awk '$2 == "commit" && !found { print $1; found = 1 }') || RESTORE_BASE=""
+  if [ -n "$RESTORE_BASE" ] \
+    && ! git -C "$GSTACK_HOME" ls-tree -r -z --name-only "$RESTORE_BASE" -- projects > "$PF_DIR/base.z" 2>/dev/null; then
+    echo "gstack-brain-restore: git ls-tree failed for the shared history while checking restore safety; refusing to overwrite $GSTACK_HOME" >&2
+    exit 1
+  fi
+fi
+CLOBBER_RC=0
+CLOBBER_RISK=$(python3 - "$GSTACK_HOME" "$STAGING/repo" "$PF_DIR" "$RESTORE_REPEAT" <<'PYEOF'
+import sys, os
+home, repo, pf_dir, repeat_flag = sys.argv[1:5]
+repeat = repeat_flag == "1"
+
+def read_z_paths(name):
+    with open(os.path.join(pf_dir, name), "rb") as f:
+        raw = f.read()
+    return [p for p in raw.decode("utf-8", "surrogateescape").split("\0") if p]
+
+def slug_of(rel):
+    parts = rel.split("/")
+    if len(parts) >= 3 and parts[0] == "projects" and parts[1] not in ("", ".", ".."):
+        return parts[1]
+    return None
+
+tracked = read_z_paths("target.z")
+tracked_set = set(tracked)
+head_set = set(read_z_paths("head.z"))
+base_slugs = {s for s in (slug_of(p) for p in read_z_paths("base.z")) if s}
+
+def is_bucket_meta(name):
+    return (
+        name == ".repo-identity"
+        or name.startswith(".repo-identity.")
+        or name == ".former-slugs"
+        or name.startswith(".former-slugs.")
+    )
+
+# Same rule as the gstack-brain-sync preflight: .repo-identity* and
+# .former-slugs* at the top level of a bucket are metadata, every other file
+# and any symlink is a user file. Paths in known are not counted.
+def bucket_has_files_beyond(slug, known):
+    bucket = os.path.join(home, "projects", slug)
+    if os.path.islink(bucket):
+        return True
+    if not os.path.isdir(bucket):
+        return False
+    for root, dirs, files in os.walk(bucket):
+        top = os.path.relpath(root, bucket) == "."
+        for dname in list(dirs):
+            if top and is_bucket_meta(dname):
+                dirs.remove(dname)
+                continue
+            if os.path.islink(os.path.join(root, dname)):
+                return True
+        for fname in files:
+            if top and is_bucket_meta(fname):
+                continue
+            frel = os.path.relpath(os.path.join(root, fname), home).replace(os.sep, "/")
+            if frel not in known:
+                return True
+    return False
+
+def bucket_has_local_user_files(slug):
+    for rel in head_set:
+        parts = rel.split("/")
+        if len(parts) >= 3 and parts[1] == slug and not is_bucket_meta(parts[2]):
+            return True
+    return bucket_has_files_beyond(slug, set())
+
+def is_regular(path):
+    return os.path.isfile(path) and not os.path.islink(path)
+
+def read_identity(path):
+    if not is_regular(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            lines = [ln.strip() for ln in f.read().splitlines() if ln.strip()]
+    except (OSError, UnicodeDecodeError):
+        return None
+    return lines[0] if len(lines) == 1 else None
+
+# A bucket that holds only a regular .repo-identity (gstack-slug writes one the
+# first time any skill runs in a project) has nothing to lose: restore adopts
+# the backup files and marker instead of refusing.
+def is_metadata_only_bucket(slug):
+    bucket = os.path.join(home, "projects", slug)
+    return (
+        os.path.isdir(bucket)
+        and not os.path.islink(bucket)
+        and is_regular(os.path.join(bucket, ".repo-identity"))
+        and not bucket_has_local_user_files(slug)
+    )
+
 risks = []
-for root, dirs, files in os.walk(home):
-    dirs[:] = [d for d in dirs if d != '.git']
-    for name in files:
-        full = os.path.join(root, name)
-        rel = os.path.relpath(full, home)
-        for g in globs:
-            if fnmatch.fnmatchcase(rel, g):
-                risks.append(rel)
-                break
+for rel in tracked:
+    slug = slug_of(rel)
+    if repeat and (not slug or rel in head_set):
+        continue
+    dst = os.path.join(home, rel)
+    src = os.path.join(repo, rel)
+    if not os.path.lexists(dst):
+        continue
+    try:
+        if is_regular(dst) and os.path.isfile(src):
+            with open(dst, "rb") as fd, open(src, "rb") as fs:
+                if fd.read() == fs.read():
+                    continue
+    except OSError:
+        pass
+    if slug and rel == f"projects/{slug}/.repo-identity":
+        if is_metadata_only_bucket(slug):
+            continue
+        local_id = read_identity(dst)
+        backup_id = read_identity(src)
+        if local_id is not None and backup_id is not None and local_id == backup_id:
+            continue
+    risks.append(rel)
+
+backup_slugs = sorted({s for s in (slug_of(p) for p in tracked) if s})
+for slug in backup_slugs:
+    local_dir = os.path.join(home, "projects", slug)
+    if os.path.islink(local_dir):
+        risks.append(f"projects/{slug}/ (symlink)")
+        continue
+    if not os.path.isdir(local_dir):
+        continue
+    id_rel = f"projects/{slug}/.repo-identity"
+    local_id_path = os.path.join(home, id_rel)
+    has_local_id_entry = os.path.lexists(local_id_path)
+    local_id = read_identity(local_id_path) if has_local_id_entry else None
+    has_backup_id = id_rel in tracked_set
+    backup_id = read_identity(os.path.join(repo, id_rel)) if has_backup_id else None
+    if has_local_id_entry:
+        if not has_backup_id:
+            if slug not in base_slugs and bucket_has_local_user_files(slug):
+                risks.append(f"projects/{slug}/ (local bucket has .repo-identity; backup has none)")
+        elif local_id is not None and backup_id is not None and local_id == backup_id:
+            pass
+        elif not is_metadata_only_bucket(slug):
+            if id_rel not in risks:
+                risks.append(f"projects/{slug}/ (.repo-identity mismatch)")
+    elif has_backup_id:
+        # A bucket already in the shared history belongs to the same project
+        # across machines, so local untracked state (e.g. checkpoints/) does
+        # not block taking the backup's .repo-identity (any differing untracked
+        # file at an incoming path is already refused above). Non-base buckets
+        # stay strictly fail-closed.
+        if slug not in base_slugs and bucket_has_local_user_files(slug):
+            risks.append(f"projects/{slug}/ (unowned local files would merge into backup bucket with .repo-identity)")
+
 for r in risks[:5]:
     print(r)
 if len(risks) > 5:
     print(f"...and {len(risks) - 5} more")
 sys.exit(0 if not risks else 2)
 PYEOF
-  ) || true
-  if [ -n "$CLOBBER_RISK" ]; then
-    cat >&2 <<EOF
+) || CLOBBER_RC=$?
+if [ "$CLOBBER_RC" -eq 2 ] || [ -n "$CLOBBER_RISK" ]; then
+  cat >&2 <<EOF
 gstack-brain-restore: ~/.gstack/ has existing allowlisted files that would
 be clobbered by restore:
 
@@ -165,8 +318,10 @@ Back these up first, or run this command on a machine with an empty
 machine, you probably want to run gstack-brain-init instead (to create a
 new brain repo with this machine's state).
 EOF
-    exit 1
-  fi
+  exit 1
+elif [ "$CLOBBER_RC" -ne 0 ]; then
+  echo "gstack-brain-restore: restore safety preflight failed (exit $CLOBBER_RC); refusing to overwrite $GSTACK_HOME" >&2
+  exit 1
 fi
 
 # ---- copy tracked files in ----
