@@ -382,7 +382,7 @@ describe('SpendTracker pricing, dedup, transient error handling and chunked reco
     expect(tracker.terminalError).toEqual({ kind: 'failed', detail: 'sandbox denied' });
   });
 
-  test('prices Codex lanes with unset or unpriced models conservatively at gpt-6.2-astra rates', () => {
+  test('prices Codex lanes with unset or unpriced models conservatively at gpt-6.3-astra rates', () => {
     const unset = new SpendTracker('codex', undefined, 0);
     unset.ingestLine(JSON.stringify({
       type: 'turn.completed',

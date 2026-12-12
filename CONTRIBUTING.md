@@ -185,7 +185,7 @@ never touches a symlinked or non-gstack directory.
 
 ## Testing & evals
 
-Codex evals and the GPT benchmark adapter default to `gpt-6.2-astra`:
+Codex evals and the GPT benchmark adapter default to `gpt-6.3-astra`:
 explicit model > `GSTACK_CODEX_MODEL` > default. The Claude model under test
 (capture) defaults to `claude-opus-5-5` and the judge to `claude-fable-5-2`,
 resolved through `lib/eval-model.ts`. Both are the newest model of their family

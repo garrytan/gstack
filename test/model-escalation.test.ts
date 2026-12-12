@@ -82,7 +82,7 @@ describe('Google families and escalation catalog', () => {
     expect(newestModel('carbon')).toBe('gemini-4-carbon');
     expect(newestModel('opus')).toBe('claude-opus-5-5');
     expect(newestModel('fable')).toBe('claude-fable-5-2');
-    expect(newestModel('astra')).toBe('gpt-6.2-astra');
+    expect(newestModel('astra')).toBe('gpt-6.3-astra');
     expect(newestModel('sol')).toBe('gpt-6.2-sol');
     expect(FRONTIER_MODELS).toEqual(['claude-opus-5-5', 'gemini-4-neon']);
     expect(MODEL_FAMILIES.find(f => f.family === 'neon')).toEqual({ family: 'neon', provider: 'google', model: 'gemini-4-neon' });
@@ -208,11 +208,11 @@ describe('provider-aware fallback and Carbon-never-in-build invariant', () => {
     expect(multi).toMatchObject({
       escalate: true,
       provider_mode: 'multi_provider',
-      audit_models: ['claude-fable-5-2', 'gpt-6.2-astra', 'gemini-4-carbon'],
+      audit_models: ['claude-fable-5-2', 'gpt-6.3-astra', 'gemini-4-carbon'],
       build_model: 'claude-fable-5-2',
       parallel_slice_model: 'gemini-4-neon',
       parallel_slice_reasoning: 'xhigh',
-      review_model: 'gpt-6.2-astra',
+      review_model: 'gpt-6.3-astra',
       audit_budget_usd: 5,
     });
 
@@ -220,10 +220,10 @@ describe('provider-aware fallback and Carbon-never-in-build invariant', () => {
     expect(claudeCodex).toMatchObject({
       escalate: true,
       provider_mode: 'claude_codex',
-      audit_models: ['claude-fable-5-2', 'gpt-6.2-astra'],
+      audit_models: ['claude-fable-5-2', 'gpt-6.3-astra'],
       build_model: 'claude-fable-5-2',
       parallel_slice_model: null,
-      review_model: 'gpt-6.2-astra',
+      review_model: 'gpt-6.3-astra',
     });
 
     const claudeOnly = classifyEscalation({ tags: ['hard'], providers: ['anthropic'] }, { env });
@@ -241,10 +241,10 @@ describe('provider-aware fallback and Carbon-never-in-build invariant', () => {
     expect(codexOnly).toMatchObject({
       escalate: true,
       provider_mode: 'codex_only',
-      audit_models: ['gpt-6.2-astra'],
-      build_model: 'gpt-6.2-astra',
+      audit_models: ['gpt-6.3-astra'],
+      build_model: 'gpt-6.3-astra',
       parallel_slice_model: null,
-      review_model: 'gpt-6.2-astra',
+      review_model: 'gpt-6.3-astra',
     });
   });
 
@@ -374,7 +374,7 @@ describe('guardrails: max_hops, cap_usd, auto_escalate, and eval-subject immunit
     expect(decision).toMatchObject({
       escalate: true,
       provider_mode: 'claude_codex',
-      review_model_id: 'openai/gpt-6.2-astra',
+      review_model_id: 'openai/gpt-6.3-astra',
       review_cross_family: true,
     });
   });
@@ -502,10 +502,10 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
       auto_escalate: 'off',
       auto_escalate_source: 'default',
       provider_mode: 'multi_provider',
-      audit_models: ['claude-fable-5-2', 'gpt-6.2-astra', 'gemini-4-carbon'],
+      audit_models: ['claude-fable-5-2', 'gpt-6.3-astra', 'gemini-4-carbon'],
       build_model: 'claude-fable-5-2',
       parallel_slice_model: 'gemini-4-neon',
-      review_model: 'gpt-6.2-astra',
+      review_model: 'gpt-6.3-astra',
       max_hops: 2,
     });
   });
@@ -594,7 +594,7 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
       review_model: 'gemini-4-carbon',
       review_model_id: 'google/gemini-4-carbon',
       review_cross_family: true,
-      audit_model_ids: ['anthropic/claude-fable-5-2', 'openai/gpt-6.2-astra', 'google/gemini-4-carbon'],
+      audit_model_ids: ['anthropic/claude-fable-5-2', 'openai/gpt-6.3-astra', 'google/gemini-4-carbon'],
       cap_usd: 25.75,
       next_hops: 1,
     });
@@ -609,7 +609,7 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
       escalate: true,
       provider_mode: 'claude_codex',
       build_model_id: 'anthropic/claude-fable-5-2',
-      review_model_id: 'openai/gpt-6.2-astra',
+      review_model_id: 'openai/gpt-6.3-astra',
       review_cross_family: true,
     });
     expect(codexDual.review_model_id?.split('/')[0]).not.toBe(codexDual.build_model_id?.split('/')[0]);
@@ -815,8 +815,8 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
     expect(ogGoogle).toMatchObject({
       escalate: true,
       provider_mode: 'openai_google',
-      build_model_id: 'openai/gpt-6.2-astra',
-      review_model_id: 'openai/gpt-6.2-astra',
+      build_model_id: 'openai/gpt-6.3-astra',
+      review_model_id: 'openai/gpt-6.3-astra',
       review_cross_family: false,
     });
 
@@ -993,7 +993,7 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
       trigger: 'split_routing:multi_file_code_review',
       tag: 'escalated:hard',
       build_model_id: 'anthropic/claude-fable-5-2',
-      review_model_id: 'openai/gpt-6.2-astra',
+      review_model_id: 'openai/gpt-6.3-astra',
       review_cross_family: true,
     });
 

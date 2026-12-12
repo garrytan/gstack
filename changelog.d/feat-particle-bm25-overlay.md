@@ -1,0 +1,1 @@
+Added `lib/skill-router-bm25.ts`, a zero-dependency calibrated BM25F lexical skill router library strictly gated to the Particle model family (`particle-1`) for Particle host pre-turn integration (fails closed for all frontier models), and added a compact structured `/review` checklist to `model-overlays/particle.md` for bounded diff reviews.

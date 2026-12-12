@@ -37,6 +37,7 @@
 - No confirmation before destructive actions
 - Inconsistent interaction patterns across pages
 - Dead ends (no way back, no next action)
+- Transient text disappearing too fast (banners, toasts, captions, temporary cards, timed reveals visible shorter than `max(4s, wordCount * 400ms + 2s)`, plus full audio duration and a brief breathing beat when voiced, without explicit manual user advance)
 
 ### 4. Content
 - Typos and grammar errors
@@ -79,7 +80,7 @@ For each page visited during a QA session:
 2. **Interactive elements** — Click every button, link, and control. Does each do what it says?
 3. **Forms** — Fill and submit (non-local target: consent first — browser rule 3). Test empty submission, invalid data, edge cases (long text, special characters).
 4. **Navigation** — Check all paths in/out. Breadcrumbs, back button, deep links, mobile menu.
-5. **States** — Check empty state, loading state, error state, full/overflow state.
+5. **States** — Check empty, loading, error, full/overflow, and transient text dwell times (banners, toasts, captions, temporary cards, timed reveals).
 6. **Console** — Print `CONSOLE_ERRORS=` after interactions. Any new JS errors or failed requests?
 7. **Responsiveness** — If relevant, check mobile and tablet viewports.
 8. **Auth boundaries** — Never sign the user out or switch accounts yourself. If the signed-out or other-role view matters, ask the user to sign out / switch in Aside and re-run the page scripts.
