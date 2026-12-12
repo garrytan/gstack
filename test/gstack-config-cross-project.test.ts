@@ -67,3 +67,75 @@ describe("cross_project_learnings set domain (#2673)", () => {
     expect(cfg(["get", "cross_project_learnings"]).out).toBe("true");
   });
 });
+
+describe("rendered LEARNINGS_SEARCH CROSS_PROJECT normalization", () => {
+  const ROOT = path.resolve(import.meta.dir, "..");
+  const preflight = fs.readFileSync(path.join(ROOT, "office-hours", "sections", "preflight.md"), "utf8");
+  const startIdx = preflight.indexOf("_CROSS_PROJ=$(");
+  const endIdx = preflight.indexOf("\n```", startIdx);
+  const renderedBlock = preflight.slice(startIdx, endIdx);
+
+  function runRenderedLearnings(opts: { brokenConfig?: boolean } = {}) {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gstack-learnings-xproj-"));
+    try {
+      const binDir = path.join(tmp, "bin");
+      fs.mkdirSync(binDir, { recursive: true });
+      const argsLog = path.join(tmp, "search-args.log");
+      if (opts.brokenConfig) {
+        fs.writeFileSync(path.join(binDir, "gstack-config"), "#!/usr/bin/env bash\nexit 1\n", { mode: 0o755 });
+      } else {
+        for (const f of ["gstack-config", "gstack-state-root.sh"]) {
+          fs.copyFileSync(path.join(ROOT, "bin", f), path.join(binDir, f));
+          fs.chmodSync(path.join(binDir, f), 0o755);
+        }
+      }
+      fs.writeFileSync(
+        path.join(binDir, "gstack-learnings-search"),
+        `#!/usr/bin/env bash\nprintf '%s\\n' "$*" > "${argsLog}"\necho "SEARCH_OK"\n`,
+        { mode: 0o755 },
+      );
+      const script = renderedBlock.replaceAll("~/.claude/skills/gstack/bin", binDir);
+      const r = spawnSync("bash", ["-euo", "pipefail", "-c", script], {
+        timeout: 30_000,
+        encoding: "utf8",
+        env: { ...process.env, GSTACK_STATE_ROOT: stateRoot },
+      });
+      const searchArgs = fs.existsSync(argsLog) ? fs.readFileSync(argsLog, "utf8").trim() : "";
+      return { code: r.status ?? -1, out: r.stdout ?? "", err: r.stderr ?? "", searchArgs };
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+
+  test("fresh unset config normalizes to CROSS_PROJECT: unset without changing the empty default", () => {
+    const r = runRenderedLearnings();
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).toContain("CROSS_PROJECT: unset\n");
+    expect(r.searchArgs).toBe("--limit 10");
+    // Underlying gstack-config default remains empty.
+    expect(cfg(["get", "cross_project_learnings"])).toEqual({ code: 0, out: "", err: "" });
+  });
+
+  test("cross_project_learnings=true prints true and passes --cross-project", () => {
+    expect(cfg(["set", "cross_project_learnings", "true"]).code).toBe(0);
+    const r = runRenderedLearnings();
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).toContain("CROSS_PROJECT: true\n");
+    expect(r.searchArgs).toBe("--limit 10 --cross-project");
+  });
+
+  test("cross_project_learnings=false prints false and stays project-scoped", () => {
+    expect(cfg(["set", "cross_project_learnings", "false"]).code).toBe(0);
+    const r = runRenderedLearnings();
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).toContain("CROSS_PROJECT: false\n");
+    expect(r.searchArgs).toBe("--limit 10");
+  });
+
+  test("failing gstack-config falls back to CROSS_PROJECT: unset even under set -e", () => {
+    const r = runRenderedLearnings({ brokenConfig: true });
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).toContain("CROSS_PROJECT: unset\n");
+    expect(r.searchArgs).toBe("--limit 10");
+  });
+});

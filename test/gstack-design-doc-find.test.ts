@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -21,16 +21,20 @@ function fixture() {
   fs.mkdirSync(repo, { recursive: true });
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo, timeout: 10_000 });
   const baseEnv = { PATH: process.env.PATH!, HOME: home, GIT_CEILING_DIRECTORIES: dir };
-  const write = (file: string, ageSeconds: number) => {
+  const write = (file: string, ageSeconds: number, body = '# Design\n') => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, '# Design\n');
+    fs.writeFileSync(file, body);
     const t = Date.now() / 1000 - ageSeconds;
     fs.utimesSync(file, t, t);
     return file;
   };
+  const run = (env: Record<string, string> = {}, args = ['proj', 'feat-x']) => {
+    const r = spawnSync(BIN, args, { cwd: repo, env: { ...baseEnv, ...env }, encoding: 'utf8', timeout: 10_000 });
+    return { status: r.status ?? -1, stdout: (r.stdout ?? '').trim(), stderr: (r.stderr ?? '').trim() };
+  };
   const find = (env: Record<string, string> = {}, args = ['proj', 'feat-x']) =>
     execFileSync(BIN, args, { cwd: repo, env: { ...baseEnv, ...env }, encoding: 'utf8', timeout: 10_000 }).trim();
-  return { dir, home, repo, write, find };
+  return { dir, home, repo, baseEnv, write, run, find };
 }
 
 describe('gstack-design-doc-find', () => {
@@ -152,5 +156,266 @@ describe('rendered Design Doc Check block', () => {
     expect(f.find({}, args)).toBe('');
     const doc = f.write(path.join(f.home, '.gstack/projects/proj/user-fix-design-audit-design-20261101-100000.md'), 1000);
     expect(f.find({}, args)).toBe(doc);
+  });
+});
+
+describe('exact Branch: metadata ranking and approved-first discovery', () => {
+  test('checkout beats a newer feature-checkout design (both with Branch: metadata and legacy filenames)', () => {
+    const f = fixture();
+    const checkout = f.write(
+      path.join(f.home, '.gstack/projects/proj/user-checkout-design-20261201-100000.md'),
+      500,
+      '# Design: Checkout\n\nBranch: checkout\nStatus: APPROVED\n',
+    );
+    f.write(
+      path.join(f.home, '.gstack/projects/proj/user-feature-checkout-design-20261202-100000.md'),
+      10,
+      '# Design: Feature Checkout\n\nBranch: feature-checkout\nStatus: APPROVED\n',
+    );
+    const r = f.run({}, ['proj', 'checkout']);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe(checkout);
+    expect(r.stderr).toBe('');
+
+    // Legacy files without Branch: headers also prefer exact single-token prefix over suffix matches.
+    const fLegacy = fixture();
+    const legacyCheckout = fLegacy.write(
+      path.join(fLegacy.home, '.gstack/projects/proj/user-checkout-design-20261201-100000.md'),
+      500,
+    );
+    fLegacy.write(
+      path.join(fLegacy.home, '.gstack/projects/proj/user-feature-checkout-design-20261202-100000.md'),
+      10,
+    );
+    const rLegacy = fLegacy.run({}, ['proj', 'checkout']);
+    expect(rLegacy.status).toBe(0);
+    expect(rLegacy.stdout).toBe(legacyCheckout);
+    expect(rLegacy.stderr).toBe('');
+  });
+
+  test('feature/cart and feature-cart stay distinct via raw Branch: metadata', () => {
+    const f = fixture();
+    const slashDoc = f.write(
+      path.join(f.home, '.gstack/projects/proj/user-feature-cart-design-20261201-100000.md'),
+      500,
+      '# Design: Slash Cart\n\nBranch: feature/cart\nStatus: APPROVED\n',
+    );
+    const dashDoc = f.write(
+      path.join(f.home, '.gstack/projects/proj/user-feature-cart-design-20261202-100000.md'),
+      10,
+      '# Design: Dash Cart\n\nBranch: feature-cart\nStatus: APPROVED\n',
+    );
+    const rSlash = f.run({}, ['proj', 'feature/cart']);
+    expect(rSlash).toEqual({ status: 0, stdout: slashDoc, stderr: '' });
+    const rDash = f.run({}, ['proj', 'feature-cart']);
+    expect(rDash).toEqual({ status: 0, stdout: dashDoc, stderr: '' });
+  });
+
+  test('discloses ambiguous legacy fallback when only a sanitized or suffix match exists', () => {
+    const f = fixture();
+    const sanitized = f.write(
+      path.join(f.home, '.gstack/projects/proj/user-feature-cart-design-20261201-100000.md'),
+      100,
+      '# Design: Legacy\n\nBranch: feature-cart\nStatus: APPROVED\n',
+    );
+    const rSan = f.run({}, ['proj', 'feature/cart']);
+    expect(rSan.status).toBe(0);
+    expect(rSan.stdout).toBe(sanitized);
+    expect(rSan.stderr).toContain('ambiguous legacy fallback');
+    expect(rSan.stderr).toContain('feature-cart');
+    expect(rSan.stderr).toContain('feature/cart');
+
+    const fSuffix = fixture();
+    const suffix = fSuffix.write(
+      path.join(fSuffix.home, '.gstack/projects/proj/jane-doe-checkout-design-20261201-100000.md'),
+      100,
+    );
+    const rSuffix = fSuffix.run({}, ['proj', 'checkout']);
+    expect(rSuffix.status).toBe(0);
+    expect(rSuffix.stdout).toBe(suffix);
+    expect(rSuffix.stderr).toContain('ambiguous legacy fallback');
+  });
+
+  test('returns newest Status: APPROVED over a newer Status: DRAFT with a one-line stderr note, and --include-drafts picks the draft', () => {
+    const f = fixture();
+    const approved = f.write(
+      path.join(f.home, '.gstack/projects/proj/user-checkout-design-20261201-100000.md'),
+      500,
+      '# Design: Checkout v1\n\nBranch: checkout\nStatus: APPROVED\n',
+    );
+    const draft = f.write(
+      path.join(f.home, '.gstack/projects/proj/user-checkout-design-20261202-100000.md'),
+      10,
+      '# Design: Checkout v2\n\nBranch: checkout\nStatus: DRAFT\n',
+    );
+
+    const def = f.run({}, ['proj', 'checkout']);
+    expect(def.status).toBe(0);
+    expect(def.stdout).toBe(approved);
+    expect(def.stderr.split('\n')).toHaveLength(1);
+    expect(def.stderr).toContain(draft);
+    expect(def.stderr).toContain('--include-drafts');
+
+    const inc = f.run({}, ['--include-drafts', 'proj', 'checkout']);
+    expect(inc).toEqual({ status: 0, stdout: draft, stderr: '' });
+
+    // An older draft never triggers a newer-draft warning.
+    const newerApproved = f.write(
+      path.join(f.home, '.gstack/projects/proj/user-checkout-design-20261203-100000.md'),
+      1,
+      '# Design: Checkout v3\n\nBranch: checkout\nStatus: APPROVED\n',
+    );
+    expect(f.run({}, ['proj', 'checkout'])).toEqual({ status: 0, stdout: newerApproved, stderr: '' });
+  });
+
+  test('a newer repo Status: DRAFT does not shadow an approved state-root doc unless --include-drafts is passed', () => {
+    const f = fixture();
+    const approved = f.write(
+      path.join(f.home, '.gstack/projects/proj/user-checkout-design-20261201-100000.md'),
+      500,
+      '# Design: Checkout\n\nBranch: checkout\nStatus: APPROVED\n',
+    );
+    const repoDraft = f.write(
+      path.join(f.repo, 'docs/designs/checkout-restart.md'),
+      10,
+      '# Design: Checkout Restart\n\nBranch: checkout\nStatus: DRAFT\n',
+    );
+    const def = f.run({}, ['proj', 'checkout']);
+    expect(def.status).toBe(0);
+    expect(def.stdout).toBe(approved);
+    expect(def.stderr).toContain(repoDraft);
+    expect(def.stderr).toContain('--include-drafts');
+
+    const inc = f.run({}, ['proj', 'checkout', '--include-drafts']);
+    expect(inc.status).toBe(0);
+    expect(fs.realpathSync(inc.stdout)).toBe(fs.realpathSync(repoDraft));
+    expect(inc.stderr).toBe('');
+  });
+
+  test('a draft-only branch labels the draft on stderr; fenced or conflicting Status lines cannot promote a draft', () => {
+    const f = fixture();
+    const draftOnly = f.write(
+      path.join(f.home, '.gstack/projects/proj/user-checkout-design-20261201-100000.md'),
+      100,
+      '# Design: Draft Only\n\nBranch: checkout\nStatus: DRAFT\n```markdown\nStatus: APPROVED\n```\n\n## Body\nStatus: APPROVED\n',
+    );
+    const r = f.run({}, ['proj', 'checkout']);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe(draftOnly);
+    expect(r.stderr).toContain('Status: DRAFT');
+
+    const conflicting = f.write(
+      path.join(f.home, '.gstack/projects/proj/user-checkout-design-20261202-100000.md'),
+      10,
+      '# Design: Conflicting\n\nBranch: checkout\nStatus: DRAFT\nStatus: APPROVED\n',
+    );
+    const r2 = f.run({}, ['proj', 'checkout']);
+    expect(r2.status).toBe(0);
+    expect(r2.stdout).toBe(conflicting);
+    expect(r2.stderr).toContain('Status: DRAFT');
+  });
+
+  test('an explicitly off-branch repo doc never shadows an exact-branch state-root doc', () => {
+    const f = fixture();
+    const checkout = f.write(
+      path.join(f.home, '.gstack/projects/proj/user-checkout-design-20261201-100000.md'),
+      500,
+      '# Design: Checkout\n\nBranch: checkout\nStatus: APPROVED\n',
+    );
+    f.write(
+      path.join(f.repo, 'docs/designs/feature-checkout.md'),
+      10,
+      '# Design: Feature Checkout\n\nBranch: feature-checkout\nStatus: APPROVED\n',
+    );
+    expect(f.run({}, ['proj', 'checkout'])).toEqual({ status: 0, stdout: checkout, stderr: '' });
+  });
+
+  test('unknown flags exit 2', () => {
+    const f = fixture();
+    const r = f.run({}, ['--unknown-flag', 'proj', 'checkout']);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('usage:');
+  });
+
+  test('direct /plan-*-review discovery and /office-hours Phase 5 agree on raw slash branch and approved-first selection', () => {
+    const f = fixture();
+    const installed = path.join(f.home, '.claude/skills/gstack/bin');
+    fs.mkdirSync(installed, { recursive: true });
+    for (const bin of ['gstack-design-doc-find', 'gstack-paths', 'gstack-state-root.sh', 'gstack-slug', 'gstack-remote-identity.sh']) {
+      fs.copyFileSync(path.join(ROOT, 'bin', bin), path.join(installed, bin));
+      fs.chmodSync(path.join(installed, bin), 0o755);
+    }
+
+    // Seed one commit so feature/cart and feature-cart are real Git branches, and verify /office-hours Phase 5 records RAW_BRANCH separately from BRANCH_SLUG.
+    execFileSync('git', ['commit', '-q', '--allow-empty', '-m', 'init'], {
+      cwd: f.repo,
+      env: { ...f.baseEnv, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.com' },
+      timeout: 10_000,
+    });
+    execFileSync('git', ['checkout', '-q', '-b', 'feature/cart'], { cwd: f.repo, timeout: 10_000 });
+    const handoff = fs.readFileSync(path.join(ROOT, 'office-hours/sections/design-and-handoff.md'), 'utf8');
+    const phase5Fence = handoff.slice(handoff.indexOf('## Phase 5: Design Doc')).match(/```bash\n([\s\S]*?)\n```/)![1]!;
+    const phase5Out = spawnSync('bash', ['-c', phase5Fence], {
+      cwd: f.repo,
+      env: { ...f.baseEnv, GSTACK_PROJECT_SLUG: 'proj' },
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+    expect(phase5Out.status, phase5Out.stderr).toBe(0);
+    expect(phase5Out.stdout).toContain('BRANCH_SLUG=feature-cart RAW_BRANCH=feature/cart');
+    expect(handoff).toContain('Branch: {RAW_BRANCH}');
+
+    const approvedSlash = f.write(
+      path.join(f.home, '.gstack/projects/proj/user-feature-cart-design-20261201-100000.md'),
+      500,
+      '# Design: Slash Cart Approved\n\nBranch: feature/cart\nStatus: APPROVED\n',
+    );
+    const newerDraftSlash = f.write(
+      path.join(f.home, '.gstack/projects/proj/user-feature-cart-design-20261202-100000.md'),
+      20,
+      '# Design: Slash Cart Draft\n\nBranch: feature/cart\nStatus: DRAFT\n',
+    );
+    // Newer approved doc on colliding dash branch must NOT win while on feature/cart.
+    f.write(
+      path.join(f.home, '.gstack/projects/proj/user-feature-cart-design-20261203-100000.md'),
+      10,
+      '# Design: Dash Cart Approved\n\nBranch: feature-cart\nStatus: APPROVED\n',
+    );
+
+    const renderedSkills = [
+      'plan-ceo-review/sections/review-sections.md',
+      'plan-eng-review/SKILL.md',
+      'autoplan/sections/intake-and-preflight.md',
+    ];
+    for (const rel of renderedSkills) {
+      const text = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      const start = text.indexOf('DESIGN=$(~/.claude/skills/gstack/bin/gstack-design-doc-find');
+      expect(start, rel).toBeGreaterThan(-1);
+      const discoveryBlock = text.slice(start).split('\n').slice(0, 2).join('\n');
+      expect(discoveryBlock, rel).toContain('gstack-design-doc-find "$SLUG" "$BRANCH"');
+
+      const res = spawnSync(
+        'bash',
+        ['-c', `SLUG=proj; BRANCH=$(~/.claude/skills/gstack/bin/gstack-slug --get BRANCH); ${discoveryBlock}`],
+        { cwd: f.repo, env: f.baseEnv, encoding: 'utf8', timeout: 10_000 },
+      );
+      expect(res.status, `${rel}: ${res.stderr}`).toBe(0);
+      expect(res.stdout.trim(), rel).toBe(`Design doc found: ${approvedSlash}`);
+      expect(res.stderr.trim(), rel).toContain(newerDraftSlash);
+      expect(res.stderr.trim(), rel).toContain('--include-drafts');
+    }
+
+    // Switching to feature-cart finds the dash doc instead of the slash doc.
+    execFileSync('git', ['checkout', '-q', '-b', 'feature-cart'], { cwd: f.repo, timeout: 10_000 });
+    const ceoText = fs.readFileSync(path.join(ROOT, 'plan-ceo-review/sections/review-sections.md'), 'utf8');
+    const block = ceoText.slice(ceoText.indexOf('DESIGN=$(~/.claude/skills/gstack/bin/gstack-design-doc-find')).split('\n').slice(0, 2).join('\n');
+    const dashRes = spawnSync(
+      'bash',
+      ['-c', `SLUG=proj; BRANCH=$(~/.claude/skills/gstack/bin/gstack-slug --get BRANCH); ${block}`],
+      { cwd: f.repo, env: f.baseEnv, encoding: 'utf8', timeout: 10_000 },
+    );
+    expect(dashRes.status, dashRes.stderr).toBe(0);
+    expect(dashRes.stdout.trim()).toBe(`Design doc found: ${path.join(f.home, '.gstack/projects/proj/user-feature-cart-design-20261203-100000.md')}`);
+    expect(dashRes.stderr.trim()).toBe('');
   });
 });
