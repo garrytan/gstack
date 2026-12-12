@@ -2560,6 +2560,65 @@ describe('relocated state roots nested inside project .gstack/ or .gstack-worktr
     expect(saved).not.toBeNull();
     assertCheckpointIntact(saved!.filePath, saved!.savedBytes, env);
   });
+
+  test('~/.gstack compatibility symlink pointing to nested GSTACK_HOME inside .gstack/ still refuses (exit 2) before any mutation', () => {
+    const nestedRoot = path.join(proj, '.gstack', 'personal');
+    const env = { GSTACK_HOME: nestedRoot };
+    const { filePath, savedBytes } = saveAndVerifyCheckpoint(env);
+
+    fs.rmSync(defaultState, { recursive: true, force: true });
+    fs.symlinkSync(nestedRoot, defaultState);
+
+    const r = runUninstall(['--force'], { env });
+    expect(r.status, r.stderr).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${path.join(proj, '.gstack')}`);
+    expect(r.stderr).toContain(nestedRoot);
+    expect(r.stderr).toContain('GSTACK_HOME');
+    expect(r.stderr).toMatch(/^fix: .*--keep-state.*relocate/m);
+    expect(fs.lstatSync(defaultState).isSymbolicLink()).toBe(true);
+    expect(fs.lstatSync(reviewLink).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(path.join(install, 'SKILL.md'))).toBe(true);
+    assertCheckpointIntact(filePath, savedBytes, env);
+  });
+
+  test('~/.gstack compatibility symlink pointing to external GSTACK_HOME unlinks ~/.gstack only and keeps external checkpoints', () => {
+    const externalRoot = path.join(tmp, 'external-compat');
+    const env = { GSTACK_HOME: externalRoot };
+    const { filePath, savedBytes } = saveAndVerifyCheckpoint(env);
+
+    fs.rmSync(defaultState, { recursive: true, force: true });
+    fs.symlinkSync(externalRoot, defaultState);
+
+    const r = runUninstall(['--force'], { env });
+    expect(r.status, r.stderr).toBe(0);
+    expect(() => fs.lstatSync(defaultState)).toThrow();
+    expect(fs.existsSync(path.join(proj, '.gstack'))).toBe(false);
+    expect(r.stderr).toContain(`left in place: ${externalRoot}`);
+    assertCheckpointIntact(filePath, savedBytes, env);
+  });
+
+  test('chained symlink GSTACK_HOME -> .gstack/personal where .gstack -> external volume refuses (exit 2) so GSTACK_HOME does not dangle', () => {
+    const volumeState = path.join(tmp, 'volume-state');
+    fs.mkdirSync(path.join(volumeState, 'personal'), { recursive: true });
+    fs.rmSync(path.join(proj, '.gstack'), { recursive: true, force: true });
+    fs.symlinkSync(volumeState, path.join(proj, '.gstack'));
+
+    const homeStateLink = path.join(home, 'state');
+    fs.symlinkSync(path.join(proj, '.gstack', 'personal'), homeStateLink);
+
+    const env = { GSTACK_HOME: homeStateLink };
+    const { filePath, savedBytes } = saveAndVerifyCheckpoint(env);
+
+    const r = runUninstall(['--force'], { env });
+    expect(r.status, r.stderr).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${path.join(proj, '.gstack')}`);
+    expect(r.stderr).toContain(homeStateLink);
+    expect(fs.lstatSync(path.join(proj, '.gstack')).isSymbolicLink()).toBe(true);
+    expect(fs.lstatSync(homeStateLink).isSymbolicLink()).toBe(true);
+    expect(fs.lstatSync(reviewLink).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(path.join(install, 'SKILL.md'))).toBe(true);
+    assertCheckpointIntact(filePath, savedBytes, env);
+  });
 });
 
 

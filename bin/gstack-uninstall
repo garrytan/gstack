@@ -180,7 +180,7 @@ _refresh_leave_root() {
   if [ "$KEEP_STATE" -eq 0 ] && { [ -e "$RESOLVED_ROOT" ] || [ -L "$RESOLVED_ROOT" ]; }; then
     _RESOLVED_REAL="$(_real "$RESOLVED_ROOT")"
     _DEFAULT_REAL="$(_real "$STATE_DIR")"
-    if [ "$RESOLVED_ROOT" != "$STATE_DIR" ] && [ "$(_path_id "$RESOLVED_ROOT")" != "$(_path_id "$STATE_DIR")" ] && { [ -z "$_RESOLVED_REAL" ] || [ "$_RESOLVED_REAL" != "$_DEFAULT_REAL" ]; }; then
+    if [ "$RESOLVED_ROOT" != "$STATE_DIR" ] && [ "$(_path_id "$RESOLVED_ROOT")" != "$(_path_id "$STATE_DIR")" ] && { [ -L "$STATE_DIR" ] || [ -z "$_RESOLVED_REAL" ] || [ "$_RESOLVED_REAL" != "$_DEFAULT_REAL" ]; }; then
       _LEAVE_ROOT="$RESOLVED_ROOT"
     fi
   fi
@@ -1077,8 +1077,8 @@ _KEPT_CHECK_PATH=()
 _KEPT_HIT_IDXS=()
 
 _collect_kept_roots() {
-  local _kept _kreal _cur _next _loc _idx=0
-  local -a _raw_keeps=()
+  local _kept _kreal _cur _next _loc _link_target _qidx _hops _idx=0
+  local -a _raw_keeps=() _queue=() _visited=()
   _refresh_leave_root
   _KEPT_ROOTS=()
   _KEPT_IS_LEAVE=()
@@ -1113,26 +1113,50 @@ _collect_kept_roots() {
       /*) ;;
       *) _cur="$(pwd -L)/$_cur" ;;
     esac
-    while :; do
-      while [ "$_cur" != "/" ]; do
-        if [ "${_cur%/}" != "$_cur" ]; then
-          _cur="${_cur%/}"
-        elif [ "${_cur%/.}" != "$_cur" ]; then
-          _cur="${_cur%/.}"
-          [ -n "$_cur" ] || _cur="/"
-        else
-          break
+    _queue=("$_cur")
+    _visited=()
+    _qidx=0
+    _hops=0
+    while [ "$_qidx" -lt "${#_queue[@]}" ] && [ "$_hops" -lt 40 ]; do
+      _cur="${_queue[$_qidx]}"
+      _qidx=$(( _qidx + 1 ))
+      while :; do
+        while [ "$_cur" != "/" ]; do
+          if [ "${_cur%/}" != "$_cur" ]; then
+            _cur="${_cur%/}"
+          elif [ "${_cur%/.}" != "$_cur" ]; then
+            _cur="${_cur%/.}"
+            [ -n "$_cur" ] || _cur="/"
+          else
+            break
+          fi
+        done
+        _loc="$(_path_id "$_cur")"
+        if [ -n "$_loc" ]; then
+          if [ "$_loc" != "$_kreal" ] && ! _in_list "$_loc" ${_visited[@]+"${_visited[@]}"}; then
+            _KEPT_CHECK_IDX+=("$_idx")
+            _KEPT_CHECK_PATH+=("$_loc")
+          fi
+          if ! _in_list "$_loc" ${_visited[@]+"${_visited[@]}"}; then
+            _visited+=("$_loc")
+            if [ -L "$_loc" ] && [ "$_hops" -lt 40 ]; then
+              _link_target="$(readlink "$_loc" 2>/dev/null || true)"
+              if [ -n "$_link_target" ]; then
+                case "$_link_target" in
+                  /*) ;;
+                  *) _link_target="$(dirname "$_loc")/$_link_target" ;;
+                esac
+                _queue+=("$_link_target")
+                _hops=$(( _hops + 1 ))
+              fi
+            fi
+          fi
         fi
+        [ "$_cur" = "/" ] && break
+        _next="$(dirname "$_cur")"
+        [ "$_next" = "$_cur" ] && break
+        _cur="$_next"
       done
-      _loc="$(_path_id "$_cur")"
-      if [ -n "$_loc" ] && [ "$_loc" != "$_kreal" ]; then
-        _KEPT_CHECK_IDX+=("$_idx")
-        _KEPT_CHECK_PATH+=("$_loc")
-      fi
-      [ "$_cur" = "/" ] && break
-      _next="$(dirname "$_cur")"
-      [ "$_next" = "$_cur" ] && break
-      _cur="$_next"
     done
     _idx=$(( _idx + 1 ))
   done
@@ -1148,6 +1172,7 @@ _target_kept_hits() {
     _tcheck="$(_path_id "$_target")"
   elif [ -d "$_target" ]; then
     _tcheck="$(_real "$_target")"
+    [ -n "$_tcheck" ] || _tcheck="$(_path_id "$_target")"
   else
     _tcheck="$(_path_id "$_target")"
   fi
@@ -1450,15 +1475,21 @@ fi
 # --keep-state keeps project folders. Otherwise a folder holding git-tracked
 # files loses only what git ignores; dirty worktrees were refused above unless
 # --force-worktrees was given.
-_remove_project_dir() {
-  local _dir="$_GIT_ROOT/$1" _tracked _kidx
-  { [ -d "$_dir" ] || [ -L "$_dir" ]; } || return 0
+_guard_project_kept() {
+  local _dir="$1" _kidx
   _collect_kept_roots
   if _target_kept_hits "$_dir"; then
     _kidx="${_KEPT_HIT_IDXS[0]}"
-    echo "kept $_dir/: it holds ${_KEPT_ROOTS[$_kidx]}, which this uninstall keeps" >&2
+    echo "kept $_dir: it holds ${_KEPT_ROOTS[$_kidx]}, which this uninstall keeps" >&2
     return 0
   fi
+  return 1
+}
+
+_remove_project_dir() {
+  local _dir="$_GIT_ROOT/$1" _tracked
+  { [ -d "$_dir" ] || [ -L "$_dir" ]; } || return 0
+  _guard_project_kept "$_dir" && return 0
   if ! _tracked="$(git -C "$_GIT_ROOT" ls-files -- "$1" 2>/dev/null)"; then
     echo "kept $_dir/: git could not list its tracked files" >&2
     return 0
@@ -1521,19 +1552,11 @@ while [ "$_i" -lt "${#_PLAN_PATH[@]}" ]; do
       ;;
     proj_worktrees)
       if [ -L "$_GIT_ROOT/.gstack-worktrees" ]; then
-        _collect_kept_roots
-        if _target_kept_hits "$_GIT_ROOT/.gstack-worktrees"; then
-          echo "kept $_GIT_ROOT/.gstack-worktrees: it holds ${_KEPT_ROOTS[${_KEPT_HIT_IDXS[0]}]}, which this uninstall keeps" >&2
-          continue
-        fi
+        _guard_project_kept "$_GIT_ROOT/.gstack-worktrees" && continue
         rm -f -- "$_GIT_ROOT/.gstack-worktrees"
         REMOVED+=("$_GIT_ROOT/.gstack-worktrees (link only)")
       elif [ -d "$_GIT_ROOT/.gstack-worktrees" ]; then
-        _collect_kept_roots
-        if _target_kept_hits "$_GIT_ROOT/.gstack-worktrees"; then
-          echo "kept $_GIT_ROOT/.gstack-worktrees/: it holds ${_KEPT_ROOTS[${_KEPT_HIT_IDXS[0]}]}, which this uninstall keeps" >&2
-          continue
-        fi
+        _guard_project_kept "$_GIT_ROOT/.gstack-worktrees" && continue
         _WTS=()
         _WT_REALS=()
         while IFS= read -r -d '' _WT; do
@@ -1551,9 +1574,15 @@ while [ "$_i" -lt "${#_PLAN_PATH[@]}" ]; do
       fi
       ;;
     state_dir)
-      [ -d "$STATE_DIR" ] || continue
-      rm -rf "$STATE_DIR"
-      REMOVED+=("$STATE_DIR")
+      if [ -L "$STATE_DIR" ]; then
+        rm -f -- "$STATE_DIR"
+        REMOVED+=("$STATE_DIR")
+      elif [ -d "$STATE_DIR" ]; then
+        rm -rf "$STATE_DIR"
+        REMOVED+=("$STATE_DIR")
+      else
+        continue
+      fi
       ;;
   esac
 done
