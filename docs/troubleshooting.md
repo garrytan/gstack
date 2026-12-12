@@ -4449,6 +4449,12 @@ Fix: commit and push that checkout's work, or move the checkout out of `<folder>
 
 Fix: re-run with `--keep-state`, run `gstack-uninstall` from outside `<folder>` (for example `cd ~ && ~/.claude/skills/gstack/bin/gstack-uninstall --keep-state`), or move `<path>` out of `<folder>` first. [docs/uninstall.md](uninstall.md#option-1-run-the-uninstall-script)
 
+### `gstack-uninstall: refusing to delete <folder>: registered <host> install at <destination> still depends on it (...)`
+
+`gstack-uninstall` removes only the active Codex profile (`${CODEX_HOME:-~/.codex}`) and never sweeps other profiles. Before deleting a shared checkout (such as `~/.claude/skills/gstack`) or state root (`~/.gstack`), it checks surviving rows in `$GSTACK_STATE_ROOT/installs.tsv` for real on-disk dependencies (symlinks or `.source-path` pointing into `<folder>`) and stops with exit 2 before modifying anything so the other profile is not left with broken runtime links.
+
+Fix: follow the printed recovery command — either pass `CODEX_HOME=<profile>` to uninstall that profile in the same run, pass `--keep-state` when only rendered state under `~/.gstack` is shared, or move the shared checkout out first (for example `mv <folder> ~/gstack`) and re-register each surviving install from the new checkout path before re-running `gstack-uninstall`. [docs/uninstall.md](uninstall.md#option-1-run-the-uninstall-script)
+
 ---
 
 ## Moved crew and automation anchors
