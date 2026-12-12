@@ -177,15 +177,24 @@ function parseVitest(output: string): RunnerSummary | null {
   return vitest.length ? sumTokens(vitest) : null;
 }
 
-/** pytest: standard `=== ... in Ns ===` or quiet (`pytest -q`) `N failed[, M passed] in Ns` summary lines. */
+/** pytest: standard `=== ... in Ns ===` and quiet (`pytest -q`) `N failed[, M passed] in Ns` summary lines. */
 function parsePytest(output: string): RunnerSummary | null {
   const bordered = [...output.matchAll(/={2,}\s+([^=\n]+?)\s+in\s+[\d.]+s\b[^=\n]*={2,}/g)].map(m => m[1]!);
-  if (bordered.length) {
-    const pt = sumTokens(bordered);
-    if (pt) return pt;
-  }
   const quiet = [...output.matchAll(/^\s*((?:\d+\s+(?:passed|xpassed|failed|errors?|skipped|todo|pending|xfailed|warnings?|deselected)\b[,\s]*)+)\s+in\s+[\d.]+s(?:\s*\([^)]*\))?\s*$/gm)].map(m => m[1]!);
-  return quiet.length ? sumTokens(quiet) : null;
+  const parts = [...bordered, ...quiet];
+  return parts.length ? sumTokens(parts) : null;
+}
+
+/** Combine recognized summaries from multiple explicitly invoked runners in one compound command. */
+function combineSummaries(list: readonly RunnerSummary[]): RunnerSummary {
+  return list.reduce(
+    (acc, s) => ({
+      executed: (acc.executed ?? 0) + (s.executed ?? 0),
+      skipped: (acc.skipped ?? 0) + (s.skipped ?? 0),
+      failed: (acc.failed ?? 0) + (s.failed ?? 0),
+    }),
+    { executed: 0, skipped: 0, failed: 0 },
+  );
 }
 
 /**
@@ -208,9 +217,10 @@ export function parseSummary(raw: string, runner = ''): RunnerSummary {
     [/(?<![\w-])vitest(?![\w-])/.test(runner), parseVitest],
     [/(?<![\w-])jest(?![\w-])/.test(runner), parseJest],
   ].filter(([ok]) => ok) as Array<[boolean, (s: string) => RunnerSummary | null]>;
-  if (named.length === 1) {
-    const matched = named[0]![1](output);
-    if (matched) return matched;
+  if (named.length) {
+    const matched = named.map(([, parse]) => parse(output)).filter((s): s is RunnerSummary => s !== null);
+    if (matched.length === 1) return matched[0]!;
+    if (matched.length > 1) return combineSummaries(matched);
   }
   const nodeOrBun = parseNode(output) ?? parseBun(output);
   if (nodeOrBun) return nodeOrBun;

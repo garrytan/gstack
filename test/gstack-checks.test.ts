@@ -180,6 +180,9 @@ describe('parseSummary skipped vs executed', () => {
     expect(parseSummary('1 error in 0.02s', 'python3 -m pytest -q {files}')).toEqual({ executed: 1, skipped: 0, failed: 1 });
     expect(parseSummary(' 0 pass\n 1 fail\nRan 1 test across 1 file.\n======= 1 passed in 0.10s =======', 'pytest -s {files}')).toEqual({ executed: 1, skipped: 0, failed: 0 });
     expect(parseSummary('1 failed in 0.01s\n 1 pass\n 0 fail\nRan 1 test across 1 file.', 'bun test {files}')).toEqual({ executed: 1, skipped: 0, failed: 0 });
+    // Compound runners combine all explicitly named suites, and bordered pytest blocks never suppress outer quiet footers.
+    expect(parseSummary(' 0 pass\n 1 fail\nRan 1 test across 1 file.\nℹ tests 1\nℹ pass 1\nℹ fail 0\nℹ skipped 0', 'bun test {files}; node --test test/extra.test.cjs; echo done')).toEqual({ executed: 2, skipped: 0, failed: 1 });
+    expect(parseSummary('==== 1 passed in 0.03s ====\n1 failed in 0.02s\nteardown', 'pytest -q {files}; echo teardown')).toEqual({ executed: 2, skipped: 0, failed: 1 });
   });
 });
 
