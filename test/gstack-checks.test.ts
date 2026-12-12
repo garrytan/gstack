@@ -292,6 +292,13 @@ describe('detection', () => {
     const agentsEmptyRes = healthDimensions(agentsEmptyStack, { PATH: '', HOME: bareHome });
     expect(agentsEmptyRes.checks).toEqual([]);
     expect(agentsEmptyRes.missing[0].reason).toBe('the AGENTS.md Health Stack section has no "- key: command" rows');
+
+    // /health Step 1 recognizes any host's '<file> Health Stack' source rather than hardcoding CLAUDE.md Health Stack.
+    for (const rel of ['health/SKILL.md.tmpl', 'health/SKILL.md']) {
+      const skill = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      expect(skill).toContain("no line's source ends with `Health Stack`");
+      expect(skill).not.toContain("no line's source is `CLAUDE.md Health Stack`");
+    }
   });
 });
 
