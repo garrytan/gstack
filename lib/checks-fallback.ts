@@ -206,13 +206,14 @@ export function planLocalFallbackTests(ctx: PregateContext, runner: LocalTestRun
 }
 
 const VERDICT_RANK: Record<Verdict, number> = {
-  FAIL: 7,
-  TIMEOUT: 6,
-  INCOMPLETE: 5,
-  ZERO_RUN: 4,
-  ENV: 3,
-  UNMAPPED: 2,
-  TOO_BROAD: 1,
+  FAIL: 8,
+  TIMEOUT: 7,
+  INCOMPLETE: 6,
+  ZERO_RUN: 5,
+  ENV: 4,
+  UNMAPPED: 3,
+  TOO_BROAD: 2,
+  DEFERRED: 1,
   PASS: 0,
 };
 
@@ -224,6 +225,15 @@ export function mergeTestOutcomes(a: Outcome, b: Outcome, maxFailLines: number):
   const nc = notCovered.length ? { notCovered } : {};
   if (rankA === 0 && rankB === 0) {
     return { name: TESTS, verdict: 'PASS', ms, detail: a.detail === b.detail ? a.detail : `${a.detail}; ${b.detail}`, lines: [], ...(a.log ? { log: a.log } : b.log ? { log: b.log } : {}), ...nc };
+  }
+  if (a.verdict === 'DEFERRED' && b.verdict === 'DEFERRED') {
+    return { name: TESTS, verdict: 'DEFERRED', ms, detail: a.detail === b.detail ? a.detail : `${a.detail}; ${b.detail}`, lines: boundFailureLines([...a.lines, ...b.lines], maxFailLines), ...nc };
+  }
+  if (a.verdict === 'PASS' && b.verdict === 'DEFERRED') {
+    return { ...a, ms, detail: b.detail ? `${a.detail}; ${b.detail}` : a.detail, ...nc };
+  }
+  if (b.verdict === 'PASS' && a.verdict === 'DEFERRED') {
+    return { ...b, ms, detail: a.detail ? `${b.detail}; ${a.detail}` : b.detail, ...nc };
   }
   const worst = rankA >= rankB ? a : b;
   const other = rankA >= rankB ? b : a;
@@ -246,21 +256,26 @@ async function runSingleFallbackStep(
   const effectiveCmd = step.body ?? step.command;
   const summary = parseSummary(raw, effectiveCmd);
   if (r.outcome === 'exited' && r.exit === 0) {
-    if (summary.failed !== null && summary.failed > 0) return { name: TESTS, ms: r.ms, log, verdict: 'FAIL', detail: `${summary.failed} failed of ${summary.ran ?? '?'} ran (runner exited 0)`, lines: readFailureExcerpt(log, r.start, r.end, maxFailLines) };
-    if (summary.ran === 0 || isGoZeroRun(raw, effectiveCmd) || isMakeNoOp(raw, effectiveCmd)) {
-      const detail = isMakeNoOp(raw, effectiveCmd) ? 'ZERO-RUN: make reported the target up to date with no recipe run' : 'ZERO-RUN: the runner reported 0 tests';
+    if (summary.failed !== null && summary.failed > 0) return { name: TESTS, ms: r.ms, log, verdict: 'FAIL', detail: `${summary.failed} failed of ${summary.executed ?? '?'} ran (runner exited 0)`, lines: readFailureExcerpt(log, r.start, r.end, maxFailLines) };
+    if (summary.executed === 0 || isGoZeroRun(raw, effectiveCmd) || isMakeNoOp(raw, effectiveCmd)) {
+      const detail = isMakeNoOp(raw, effectiveCmd)
+        ? 'ZERO-RUN: make reported the target up to date with no recipe run'
+        : summary.executed === 0 && summary.skipped
+          ? `ZERO-RUN: the runner reported 0 tests (${summary.skipped} skipped, 0 executed)`
+          : 'ZERO-RUN: the runner reported 0 tests';
       return { name: TESTS, ms: r.ms, log, verdict: 'ZERO_RUN', detail, lines: readFailureExcerpt(log, r.start, r.end, maxFailLines) };
     }
-    return { name: TESTS, ms: r.ms, log, verdict: 'PASS', detail: summary.ran !== null ? `${summary.ran} tests ran, exit 0` : 'exit 0', lines: [] };
+    const skipNote = summary.skipped ? `; ${summary.skipped} skipped` : '';
+    return { name: TESTS, ms: r.ms, log, verdict: 'PASS', detail: summary.executed !== null ? `${summary.executed} tests ran, exit 0${skipNote}` : 'exit 0', lines: [] };
   }
   const base = { name: TESTS, ms: r.ms, log, lines: readFailureExcerpt(log, r.start, r.end, maxFailLines) };
   if (r.outcome === 'timeout' || r.outcome === 'stalled') return { ...base, verdict: 'TIMEOUT', detail: r.outcome === 'stalled' ? `no output for ${ctx.stallTimeoutMs / 1000} s` : `over ${timeoutMs / 1000} s` };
   if (r.outcome === 'spawn-failed') return { ...base, verdict: 'ENV', detail: r.error ?? 'could not start' };
   const rawTail = raw.trim().split('\n').slice(-25).join('\n');
-  const missingPytest = summary.ran === null && step.command === 'python3 -m pytest' && /No module named ['"]?pytest['"]?/i.test(rawTail)
+  const missingPytest = summary.executed === null && step.command === 'python3 -m pytest' && /No module named ['"]?pytest['"]?/i.test(rawTail)
     ? { kind: 'missing-binary' as const, evidence: 'pytest module not importable by python3' }
     : null;
-  const envCause = missingPytest ?? (summary.ran === null ? classifyCommandEnvironment(step.command, rawTail, r.exit, ctx.env) : null);
+  const envCause = missingPytest ?? (summary.executed === null ? classifyCommandEnvironment(step.command, rawTail, r.exit, ctx.env) : null);
   const detail = r.exit === null ? `killed by ${r.signal ?? 'a signal'}` : `exit ${r.exit}`;
   return envCause ? { ...base, verdict: 'ENV', detail: `${envCause.kind}: ${envCause.evidence}` } : { ...base, verdict: 'FAIL', detail };
 }

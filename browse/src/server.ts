@@ -424,6 +424,7 @@ async function openTunnel(opts: {
     boundTunnel = Bun.serve({
       port: 0,
       hostname: '127.0.0.1',
+      idleTimeout: 120,
       fetch: opts.fetchHandler,
     });
   } catch (err: any) {
@@ -664,29 +665,23 @@ async function flushBuffers() {
 
   try {
     // Console buffer
-    const newConsoleCount = consoleBuffer.totalAdded - lastConsoleFlushed;
-    if (newConsoleCount > 0) {
-      const entries = consoleBuffer.last(Math.min(newConsoleCount, consoleBuffer.length));
-      const lines = entries.map(e =>
-        `[${new Date(e.timestamp).toISOString()}] [${e.level}] ${e.text}`
-      ).join('\n') + '\n';
-      appendSecureFile(CONSOLE_LOG_PATH, lines);
+    if (consoleBuffer.totalAdded > lastConsoleFlushed) {
+      const entries = consoleBuffer.since(lastConsoleFlushed);
+      if (entries.length) appendSecureFile(CONSOLE_LOG_PATH, entries.map(e => `[${new Date(e.timestamp).toISOString()}] [${e.level}] ${e.text}`).join('\n') + '\n');
       lastConsoleFlushed = consoleBuffer.totalAdded;
     }
 
     // Network buffer
-    const newNetworkCount = networkBuffer.totalAdded - lastNetworkFlushed;
-    if (newNetworkCount > 0) {
-      const entries = networkBuffer.last(Math.min(newNetworkCount, networkBuffer.length));
-      appendSecureFile(NETWORK_LOG_PATH, entries.map(formatNetworkLogLine).join('\n') + '\n');
+    if (networkBuffer.totalAdded > lastNetworkFlushed) {
+      const entries = networkBuffer.since(lastNetworkFlushed);
+      if (entries.length) appendSecureFile(NETWORK_LOG_PATH, entries.map(formatNetworkLogLine).join('\n') + '\n');
       lastNetworkFlushed = networkBuffer.totalAdded;
     }
 
     // Dialog buffer
-    const newDialogCount = dialogBuffer.totalAdded - lastDialogFlushed;
-    if (newDialogCount > 0) {
-      const entries = dialogBuffer.last(Math.min(newDialogCount, dialogBuffer.length));
-      appendSecureFile(DIALOG_LOG_PATH, entries.map(formatDialogLogLine).join('\n') + '\n');
+    if (dialogBuffer.totalAdded > lastDialogFlushed) {
+      const entries = dialogBuffer.since(lastDialogFlushed);
+      if (entries.length) appendSecureFile(DIALOG_LOG_PATH, entries.map(formatDialogLogLine).join('\n') + '\n');
       lastDialogFlushed = dialogBuffer.totalAdded;
     }
   } catch (err: any) {
@@ -1983,6 +1978,7 @@ export async function start() {
   const server = Bun.serve({
     port,
     hostname: '127.0.0.1',
+    idleTimeout: 120,
     fetch: handle.fetchLocal,
   });
 
@@ -2166,6 +2162,7 @@ export async function start() {
       const boundTunnel = Bun.serve({
         port: 0,
         hostname: '127.0.0.1',
+        idleTimeout: 120,
         fetch: handle.fetchTunnel,
       });
       tunnelServer = boundTunnel;

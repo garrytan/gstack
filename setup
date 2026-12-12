@@ -1276,9 +1276,9 @@ if [ "$REFRESH_REGISTERED" -eq 1 ] && [ -z "${GSTACK_SETUP_REFRESH_CHILD:-}" ]; 
     case "$1" in openclaw|hermes) return 0 ;; esac
     case "
 $_RF_TARGETS" in *"
-$1	$2	$3
+$1	$2	$3	$4
 "*) return 0 ;; esac
-    _RF_TARGETS="$_RF_TARGETS$1	$2	$3
+    _RF_TARGETS="$_RF_TARGETS$1	$2	$3	$4
 "
   }
   while IFS='	' read -r _rf_host _rf_scope _rf_project _rf_dest _rf_root _rf_src _rf_ver _rf_rest; do
@@ -1296,7 +1296,7 @@ $1	$2	$3
            continue ;;
       esac
     fi
-    _rf_add "$_rf_host" "$_rf_scope" "$_rf_root"
+    _rf_add "$_rf_host" "$_rf_scope" "$_rf_dest" "$_rf_root"
   done <<EOF
 $(gstack_install_registry_rows)
 EOF
@@ -1308,7 +1308,7 @@ EOF
       _rf_src="$(_gstack_install_source "$_rf_root")"
       [ -n "$_rf_src" ] || continue
       if [ "$_rf_src" = "$SOURCE_GSTACK_DIR" ]; then
-        _rf_add "$_rf_host" "$_rf_scope" "$_rf_root"
+        _rf_add "$_rf_host" "$_rf_scope" "$_rf_dest" "$_rf_root"
       elif [ "$_rf_scope" = global ]; then
         _RF_SKIPPED="$_RF_SKIPPED$_rf_host	$_rf_scope	$_rf_src	$_rf_dest	-	$(cat "$_rf_src/VERSION" 2>/dev/null || echo -)	skipped	pre-registry install owned by another checkout; choose: refresh it there (cd $_rf_src && ./setup --host $_rf_host) or move it to this checkout (./setup --host $_rf_host --global)
 "
@@ -1320,7 +1320,7 @@ EOF
 $_RF_TARGETS" in
     *"
 $HOST	"*) ;;
-    *) if [ "$HOST_FLAG_SET" -eq 1 ] || [ -z "$_RF_TARGETS" ]; then _rf_add "$HOST" global -; fi ;;
+    *) if [ "$HOST_FLAG_SET" -eq 1 ] || [ -z "$_RF_TARGETS" ]; then _rf_add "$HOST" global - -; fi ;;
   esac
   # Validate Claude-only flags before persisting any config so a refused run changes nothing.
   if [ "$LOADOUT_SET" -eq 1 ]; then
@@ -1349,7 +1349,7 @@ claude	"*) ;;
   printf '%s' "$_RF_SKIPPED" > "$_RF_SUMMARY"
   _RF_FAILED=0
   log "Refreshing registered gstack installs from source: $SOURCE_GSTACK_DIR (v$SETUP_VERSION)"
-  while IFS='	' read -r _rf_host _rf_scope _rf_root; do
+  while IFS='	' read -r _rf_host _rf_scope _rf_dest _rf_root; do
     [ -n "$_rf_host" ] || continue
     _rf_setup="$SOURCE_GSTACK_DIR/setup"
     for _rf_try in "$_rf_root" "$(dirname "$(dirname "$(dirname "$_rf_root")")")/.claude/skills/gstack"; do
@@ -1362,15 +1362,45 @@ claude	"*) ;;
     if [ "$PACK_SET" -eq 1 ]; then _rf_args+=(--pack "$PACK_ARG"); fi
     if [ "$INCLUDE_SET" -eq 1 ]; then _rf_args+=(--include "$INCLUDE_ARG"); fi
     if [ "$QUIET" -eq 1 ]; then _rf_args+=(-q); fi
+    _rf_codex_dest=""
+    _rf_codex_home=""
+    if [ "$_rf_host" = codex ] && [ "$_rf_scope" = global ] && [ -n "$_rf_dest" ] && [ "$_rf_dest" != "-" ]; then
+      _rf_codex_dest="$_rf_dest"
+      if [ "$(basename -- "$_rf_dest")" = "skills" ]; then
+        _rf_codex_home="$(dirname -- "$_rf_dest")"
+      fi
+    fi
     log ""
-    log "── $_rf_host ($_rf_scope) ← $_rf_setup"
+    if [ -n "$_rf_codex_dest" ]; then
+      log "── $_rf_host ($_rf_scope: $_rf_codex_dest) ← $_rf_setup"
+    else
+      log "── $_rf_host ($_rf_scope) ← $_rf_setup"
+    fi
     _rf_before="$(wc -l < "$_RF_SUMMARY" | tr -d ' ')"
-    if ! ( unset GSTACK_SKILL_PACKS GSTACK_SKILL_INCLUDES; GSTACK_SETUP_REFRESH_CHILD=1 GSTACK_SETUP_SUMMARY_FILE="$_RF_SUMMARY" bash "$_rf_setup" "${_rf_args[@]}" </dev/null ); then
+    if ! (
+      unset GSTACK_SKILL_PACKS GSTACK_SKILL_INCLUDES GSTACK_SETUP_CODEX_SKILLS
+      export GSTACK_SETUP_CALLER_CODEX_HOME="${CODEX_HOME:-}"
+      if [ -n "$_rf_codex_dest" ]; then
+        if [ -n "$_rf_codex_home" ]; then
+          export CODEX_HOME="$_rf_codex_home"
+        else
+          unset CODEX_HOME
+        fi
+        export GSTACK_SETUP_CODEX_SKILLS="$_rf_codex_dest"
+      fi
+      GSTACK_SETUP_REFRESH_CHILD=1 GSTACK_SETUP_SUMMARY_FILE="$_RF_SUMMARY" bash "$_rf_setup" "${_rf_args[@]}" </dev/null
+    ); then
       _RF_FAILED=1
       if [ "$(wc -l < "$_RF_SUMMARY" | tr -d ' ')" = "$_rf_before" ]; then
-        printf '%s	%s	%s	%s	-	%s	failed	setup exited non-zero before installing; its previous install was left in place. Retry: cd %s && ./setup --host %s
+        _rf_fail_dest="$_rf_dest"
+        [ -n "$_rf_fail_dest" ] && [ "$_rf_fail_dest" != "-" ] || _rf_fail_dest="${_rf_root:--}"
+        _rf_retry="$(printf 'cd %q && ./setup --host %s' "$SOURCE_GSTACK_DIR" "$_rf_host")"
+        if [ -n "$_rf_codex_home" ] && { [ "$_rf_codex_home" != "$HOME/.codex" ] || { [ -n "${CODEX_HOME:-}" ] && [ "$CODEX_HOME" != "$HOME/.codex" ]; }; }; then
+          _rf_retry="$(printf 'cd %q && CODEX_HOME=%q ./setup --host %s --global' "$SOURCE_GSTACK_DIR" "$_rf_codex_home" "$_rf_host")"
+        fi
+        printf '%s	%s	%s	%s	-	%s	failed	setup exited non-zero before installing; its previous install was left in place. Retry: %s
 ' \
-          "$_rf_host" "$_rf_scope" "$SOURCE_GSTACK_DIR" "${_rf_root:--}" "$SETUP_VERSION" "$SOURCE_GSTACK_DIR" "$_rf_host" >> "$_RF_SUMMARY"
+          "$_rf_host" "$_rf_scope" "$SOURCE_GSTACK_DIR" "$_rf_fail_dest" "$SETUP_VERSION" "$_rf_retry" >> "$_RF_SUMMARY"
       fi
     fi
   done <<EOF
@@ -1400,8 +1430,12 @@ EOF
 fi
 INSTALL_SKILLS_DIR="$(dirname "$INSTALL_GSTACK_DIR")"
 BROWSE_BIN="$SOURCE_GSTACK_DIR/browse/dist/browse"
-CODEX_SKILLS="${CODEX_HOME:-$HOME/.codex}/skills"
-CODEX_GSTACK="$CODEX_SKILLS/gstack"
+if [ -n "${GSTACK_SETUP_REFRESH_CHILD:-}" ] && [ -n "${GSTACK_SETUP_CODEX_SKILLS:-}" ]; then
+  CODEX_SKILLS="$GSTACK_SETUP_CODEX_SKILLS"
+else
+  CODEX_SKILLS="${CODEX_HOME:-$HOME/.codex}/skills"
+fi
+CODEX_GSTACK="${CODEX_SKILLS%/}/gstack"
 FACTORY_SKILLS="$HOME/.factory/skills"
 FACTORY_GSTACK="$FACTORY_SKILLS/gstack"
 OPENCODE_SKILLS="$HOME/.config/opencode/skills"
@@ -2060,7 +2094,15 @@ _setup_row() {
 "
 }
 _setup_retry_command() {
-  printf 'cd %s && ./setup --host %s' "$SOURCE_GSTACK_DIR" "$1"
+  local host="$1" scope="${2:-}" dest="${3:-}" codex_home="" caller_codex_home="${GSTACK_SETUP_CALLER_CODEX_HOME-${CODEX_HOME:-}}"
+  if [ "$host" = codex ] && [ "$scope" = global ] && [ -n "$dest" ] && [ "$dest" != "-" ] && [ "$(basename -- "$dest")" = "skills" ]; then
+    codex_home="$(dirname -- "$dest")"
+    if [ "$codex_home" != "$HOME/.codex" ] || { [ -n "$caller_codex_home" ] && [ "$caller_codex_home" != "$HOME/.codex" ]; }; then
+      printf 'cd %q && CODEX_HOME=%q ./setup --host %s --global' "$SOURCE_GSTACK_DIR" "$codex_home" "$host"
+      return 0
+    fi
+  fi
+  printf 'cd %q && ./setup --host %s' "$SOURCE_GSTACK_DIR" "$host"
 }
 _setup_arm_begin() { _SETUP_ARM="$1	$2	$3"; _SETUP_ARM_ROOT=""; }
 _setup_arm_publish() {
@@ -2068,7 +2110,7 @@ _setup_arm_publish() {
   old="$(gstack_install_registry_rows | awk -F '\t' -v h="$host" -v d="$dest" '$1 == h && $4 == d { v = $7 } END { print v }')"
   _SETUP_ARM=""
   if ! gstack_install_registry_upsert "$host" "$scope" "$project" "$dest" "$root" "$SOURCE_GSTACK_DIR" "$SETUP_VERSION" "$prefix" "$render"; then
-    _setup_row "$host" "$scope" "$dest" "${old:--}" "$SETUP_VERSION" failed "installed, but the registry write failed, so upgrades will not refresh it; retry: $(_setup_retry_command "$host")"
+    _setup_row "$host" "$scope" "$dest" "${old:--}" "$SETUP_VERSION" failed "installed, but the registry write failed, so upgrades will not refresh it; retry: $(_setup_retry_command "$host" "$scope" "$dest")"
     return 0
   fi
   if [ -z "$old" ]; then
@@ -2124,7 +2166,7 @@ EOF
       _setup_row "$host" "$scope" "$dest" - "$SETUP_VERSION" failed "$_SETUP_REFUSED"
     elif [ -f "$SOURCE_GSTACK_DIR/setup" ] && [ -d "$dest" ] \
       && { [ -z "${_SETUP_ARM_ROOT:-}" ] || [ -e "$_SETUP_ARM_ROOT" ] || [ -L "$_SETUP_ARM_ROOT" ]; }; then
-      _setup_row "$host" "$scope" "$dest" - "$SETUP_VERSION" failed "setup stopped (exit $rc) while installing $host; its previous install was left in place. Retry: $(_setup_retry_command "$host")"
+      _setup_row "$host" "$scope" "$dest" - "$SETUP_VERSION" failed "setup stopped (exit $rc) while installing $host; its previous install was left in place. Retry: $(_setup_retry_command "$host" "$scope" "$dest")"
     else
       _setup_row "$host" "$scope" "$dest" - "$SETUP_VERSION" failed "setup stopped (exit $rc) while installing $host, and its install could not be verified (checkout $SOURCE_GSTACK_DIR, runtime root ${_SETUP_ARM_ROOT:-unknown}). Reinstall from a fresh clone: git clone --depth 1 https://github.com/garrytan/gstack.git ~/gstack && cd ~/gstack && ./setup --host $host"
     fi
@@ -2974,18 +3016,45 @@ fi
 # Always regenerate: generation is fast (<2s) and mtime-based staleness checks are fragile
 # (miss stale files when timestamps match after clone/checkout/upgrade). A
 # checkout with no Codex install renders none (#1694).
+_is_default_codex_root() {
+  local root="$1" default="$HOME/.codex/skills/gstack" got=""
+  [ "$root" = "$default" ] && return 0
+  got="$(cd "$(dirname "$root")" 2>/dev/null && pwd -P)" || return 1
+  [ -n "$got" ] && [ "$(basename "$root")" = gstack ] \
+    && [ "$got" = "$(cd "$(dirname "$default")" 2>/dev/null && pwd -P)" ]
+}
 AGENTS_DIR="$SOURCE_GSTACK_DIR/.agents/skills"
 NEEDS_AGENTS_GEN=0
 if [ "$INSTALL_CODEX" -eq 1 ] || gstack_render_hosts_has "$SOURCE_GSTACK_DIR" codex; then NEEDS_AGENTS_GEN=1; fi
 
 if [ "$NEEDS_AGENTS_GEN" -eq 1 ]; then
+  _SHARED_AGENTS_MODEL="$CODEX_GENERATION_MODEL"
+  _SHARED_AGENTS_IMPLICIT_ARG="$_CODEX_IMPLICIT_MODEL_ARG"
+  _IS_CUSTOM_CODEX_GLOBAL=0
+  if [ "$CODEX_REPO_LOCAL" -eq 0 ] && ! _is_default_codex_root "$CODEX_GSTACK"; then
+    _IS_CUSTOM_CODEX_GLOBAL=1
+    _DEFAULT_CODEX_MODEL_OUTPUT="$(cd "$SOURCE_GSTACK_DIR" && bun_cmd run scripts/resolve-codex-generation-model.ts --codex-home "$HOME/.codex")"
+    IFS=$'\t' read -r _SHARED_AGENTS_MODEL _SHARED_AGENTS_SOURCE <<< "$_DEFAULT_CODEX_MODEL_OUTPUT"
+    if [ -z "$_SHARED_AGENTS_MODEL" ]; then
+      echo "gstack setup failed: Codex model resolver returned no model" >&2
+      exit 1
+    fi
+    _SHARED_AGENTS_IMPLICIT_ARG=""
+    case "$_SHARED_AGENTS_SOURCE" in
+      "default ("*) _SHARED_AGENTS_IMPLICIT_ARG="--implicit-model" ;;
+    esac
+  fi
   log "Generating .agents/ skill docs..."
   (
     cd "$SOURCE_GSTACK_DIR"
     install_runtime_deps
-    bun_cmd run gen:skill-docs --host codex --model "$CODEX_GENERATION_MODEL" ${_CODEX_IMPLICIT_MODEL_ARG:+"$_CODEX_IMPLICIT_MODEL_ARG"} ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"}
+    bun_cmd run gen:skill-docs --host codex --model "$_SHARED_AGENTS_MODEL" ${_SHARED_AGENTS_IMPLICIT_ARG:+"$_SHARED_AGENTS_IMPLICIT_ARG"} ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"}
   )
-  _prune_stale_generated "$SOURCE_GSTACK_DIR" "$AGENTS_DIR" "$CODEX_SKILLS"
+  if [ "$_IS_CUSTOM_CODEX_GLOBAL" -eq 1 ]; then
+    _prune_stale_generated "$SOURCE_GSTACK_DIR" "$AGENTS_DIR"
+  else
+    _prune_stale_generated "$SOURCE_GSTACK_DIR" "$AGENTS_DIR" "$CODEX_SKILLS"
+  fi
 fi
 
 # 1c-1g: a build (NEEDS_BUILD=1) already rendered these hosts, but without
@@ -4724,8 +4793,13 @@ if [ "$INSTALL_CODEX" -eq 1 ]; then
   # per-install render whose runtime root names this install. Repo-local
   # installs resolve their root at run time and keep the committed render.
   _CODEX_RENDER_ROOT=""
-  if [ "$CODEX_REPO_LOCAL" -eq 0 ] && _render_install codex "$CODEX_GSTACK" && [ -n "$_INSTALL_RENDER" ]; then
-    _CODEX_RENDER_ROOT="$_INSTALL_RENDER"
+  if [ "$CODEX_REPO_LOCAL" -eq 0 ]; then
+    if _render_install codex "$CODEX_GSTACK" && [ -n "$_INSTALL_RENDER" ]; then
+      _CODEX_RENDER_ROOT="$_INSTALL_RENDER"
+    elif ! _is_default_codex_root "$CODEX_GSTACK" && [ "${_SHARED_AGENTS_MODEL:-$CODEX_GENERATION_MODEL}" != "$CODEX_GENERATION_MODEL" ]; then
+      echo "gstack setup failed: cannot activate custom CODEX_HOME ($CODEX_SKILLS) with model $CODEX_GENERATION_MODEL because its per-install render failed and shared .agents/skills targets $_SHARED_AGENTS_MODEL" >&2
+      exit 1
+    fi
   fi
   if [ "$CODEX_RUNTIME_IN_PLACE" -eq 0 ]; then
     if [ "$CODEX_REPO_LOCAL" -eq 1 ] && _sidecar_root_user_owned "$CODEX_GSTACK"; then

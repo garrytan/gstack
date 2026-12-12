@@ -184,7 +184,8 @@ describe('variant G: the call plan, observe budget, waits and audit readers (GST
   test('waits return 200 s after a program starts and never end the turn while readers run, in the driver and the Capy skill', () => {
     const waits = flat(doc.slice(doc.indexOf('**Waits.**'), doc.indexOf('\n\n', doc.indexOf('**Waits.**'))));
     for (const s of ['No call waits past 200 s', '200 s after its first line', 'the next call resumes the poll', 'run in background', 'after a restart, rerun the same command', 'Never end the turn while readers run',
-      'A small waiting child saves nothing', 'Past 100 minutes']) expect(waits).toContain(s);
+      'A small waiting child saves nothing', 'Past 100 minutes', 'Never hand-poll subagent_list/subagent_get/pr_get_checks across turns']) expect(waits).toContain(s);
+    expect(read('ship/SKILL.md')).toContain('Never hand-poll `subagent_list`, `subagent_get`, or `pr_get_checks` in a loop');
     const capy = flat(read('capy/skill/gstack/SKILL.md'));
     for (const s of ['never let 5 minutes pass between calls', 'While readers run, never end the turn on `wait`', '`duration_seconds: 200`', 'one `tools.subagent.list` per ~20 s tick',
       'returning 200 s after the program\'s first line', 'under `rejected` with `tools.subagent.start`', 'A small waiting child saves nothing']) expect(capy).toContain(s);

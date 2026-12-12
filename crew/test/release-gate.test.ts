@@ -97,7 +97,9 @@ function envFor(f: ReturnType<typeof fixture>, gh: (args: string[]) => { status:
 }
 const records = (f: ReturnType<typeof fixture>) => {
   git(f.work, 'fetch', '-q', 'origin', '+' + NOTES_REF + ':' + NOTES_REF);
-  return releaseRecords(gitIn(f.work), repoIdentity(f.work).key);
+  const r = releaseRecords(gitIn(f.work), repoIdentity(f.work).key);
+  expect(r.ok, r.ok ? '' : r.error).toBe(true);
+  return r.ok ? r.records : [];
 };
 
 describe('release gate: run', () => {
@@ -228,6 +230,104 @@ describe('release gate: run', () => {
     expect(out.lines.at(-1)).toContain('nothing dispatched');
     expect(fake.dispatches).toHaveLength(0);
   });
+
+  // Value: protects=failed git notes list or cat-file blob after a successful fetch refuses runGate, bisectGate, and gateStatus with zero dispatches
+  // and nonzero CLI exit rather than returning [] and dropping an active RED release hold, while missing/empty refs and unrelated notes still pass;
+  // fails_when=notes list or cat-file error silently returns [] and dispatches a duplicate gate or reports HOLD: none;
+  // why_new=existing tests only exercised readable notes and pre-receive push failures; seam=wrapped Git runner and CLI git PATH shim; no_claim=real git object corruption
+  test('failed git notes list or cat-file blob after a successful fetch refuses with zero dispatch; empty refs and unrelated notes still pass', () => {
+    const f = fixture();
+    const seedFake = fakeGh(() => ({ conclusion: 'failure', artifacts: report('RED', ['case-a  rule  FAIL  VERDICT']) }));
+    const seeded = runGate(envFor(f, seedFake.gh), { gate: { ...GATE, bisect_spend_cap_usd: 0 }, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(seeded.action).toBe('held');
+    git(f.seed, 'fetch', '-q', 'origin', '+' + NOTES_REF + ':' + NOTES_REF);
+    git(f.seed, 'notes', '--ref=' + NOTES_REF, 'add', '-f', '-m', 'plain text note', f.c[0]!);
+    git(f.seed, 'notes', '--ref=' + NOTES_REF, 'add', '-f', '-m', JSON.stringify({ kind: 'unrelated', ok: true }), f.c[1]!);
+    git(f.seed, 'push', '-q', '-f', 'origin', NOTES_REF);
+    f.commit('c6');
+
+    const key = repoIdentity(f.work).key;
+    const baseGit = gitIn(f.work);
+    const control = records(f);
+    expect(control).toHaveLength(1);
+    expect(control[0]).toMatchObject({ sha: f.c[4], verdict: 'RED' });
+
+    const noteLines = git(f.work, 'notes', '--ref=' + NOTES_REF, 'list').split('\n').filter(Boolean);
+    const redBlob = noteLines.map(l => l.split(' ')[0]!).find(b => git(f.work, 'cat-file', 'blob', b).includes('"kind":"release"'))!;
+    expect(redBlob).toMatch(/^[0-9a-f]{40}$/);
+
+    const failList = (args: string[]) => (args[0] === 'notes' && args.includes('list') ? { ok: false, out: 'fatal: corrupt notes tree' } : baseGit(args));
+    expect(releaseRecords(failList, key)).toEqual({ ok: false, error: 'cannot list ' + NOTES_REF + ': fatal: corrupt notes tree' });
+    const fakeAfter = fakeGh(() => green());
+    const listEnv: GateEnv = { ...envFor(f, fakeAfter.gh), git: failList };
+    const runList = runGate(listEnv, { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(runList.action).toBe('failed');
+    expect(runList.sha).toBeNull();
+    expect(runList.lines[0]).toContain('cannot read refs/notes/gstack-trains (cannot list ' + NOTES_REF + ': fatal: corrupt notes tree); nothing dispatched');
+    expect(bisectGate(listEnv, { gate: GATE, label: 'test', dryRun: false }).action).toBe('failed');
+    const statusList = gateStatus(listEnv, { gate: GATE, label: 'test' });
+    expect(statusList.action).toBe('failed');
+    expect(statusList.lines.some(l => l.startsWith('HOLD: none'))).toBe(false);
+    expect(fakeAfter.dispatches).toHaveLength(0);
+
+    const failCat = (args: string[]) => (args[0] === 'cat-file' && args[1] === 'blob' && args[2] === redBlob ? { ok: false, out: 'fatal: missing blob object' } : baseGit(args));
+    expect(releaseRecords(failCat, key)).toEqual({ ok: false, error: 'cannot read note ' + redBlob.slice(0, 12) + ' in ' + NOTES_REF + ': fatal: missing blob object' });
+    const catEnv: GateEnv = { ...envFor(f, fakeAfter.gh), git: failCat };
+    const runCat = runGate(catEnv, { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(runCat.action).toBe('failed');
+    expect(runCat.sha).toBeNull();
+    expect(runCat.lines[0]).toContain('cannot read note ' + redBlob.slice(0, 12));
+    expect(runCat.lines[0]).toContain('nothing dispatched');
+    expect(bisectGate(catEnv, { gate: GATE, label: 'test', dryRun: false }).action).toBe('failed');
+    const statusCat = gateStatus(catEnv, { gate: GATE, label: 'test' });
+    expect(statusCat.action).toBe('failed');
+    expect(statusCat.lines.some(l => l.startsWith('HOLD: none'))).toBe(false);
+    expect(fakeAfter.dispatches).toHaveLength(0);
+    expect(git(f.seed, 'ls-remote', 'origin', 'refs/heads/stable').split('\t')[0]).toBe(f.base);
+
+    if (process.platform !== 'win32') {
+      const realGit = execFileSync('which', ['git'], { encoding: 'utf8', timeout: 10_000 }).trim();
+      const origPath = (process.env.PATH ?? '').replace(/'/g, "'\\''");
+      const shim = path.join(f.root, 'shim-gate-notes-err');
+      fs.mkdirSync(shim);
+      const policyFile = path.join(f.root, 'policy.json');
+      fs.writeFileSync(policyFile, JSON.stringify({ min_gstack_version: RELEASE_GATE_KEY_VERSION, release_gate: GATE }));
+      const runBin = (gitBody: string, cmd: string[]) => {
+        fs.writeFileSync(path.join(shim, 'git'), '#!/usr/bin/env bash\n' + gitBody + "\nPATH='" + origPath + "' exec \"" + realGit + '" "$@"\n', { mode: 0o755 });
+        return spawnSync('bun', [...bunIsolationArgs(), path.join(ROOT, 'crew/bin/gstack-release-gate'), ...cmd, '--repo', 'o/r', '--policy', policyFile],
+          { cwd: f.work, encoding: 'utf8', timeout: 60_000, env: { ...process.env, PATH: shim + path.delimiter + process.env.PATH } });
+      };
+      const cliList = runBin('if [ "$1" = "notes" ] && [ "$3" = "list" ]; then echo "fatal: corrupt notes tree" >&2; exit 128; fi', ['status']);
+      expect(cliList.status, cliList.stdout + cliList.stderr).toBe(1);
+      expect(cliList.stdout).toContain('cannot list ' + NOTES_REF);
+      const cliCat = runBin('if [ "$1" = "cat-file" ] && [ "$2" = "blob" ] && [ "$3" = "' + redBlob + '" ]; then echo "fatal: missing blob object" >&2; exit 128; fi', ['run', '--ignore-cadence']);
+      expect(cliCat.status, cliCat.stdout + cliCat.stderr).toBe(1);
+      expect(cliCat.stdout).toContain('cannot read note ' + redBlob.slice(0, 12));
+      expect(cliCat.stdout).toContain('nothing dispatched');
+    }
+
+    // Benign controls: missing notes ref, empty notes ref, and unrelated/non-JSON notes still pass cleanly.
+    const g = fixture();
+    const gKey = repoIdentity(g.work).key;
+    expect(releaseRecords(gitIn(g.work), gKey)).toEqual({ ok: true, records: [] });
+    const missingStatus = gateStatus(envFor(g, fakeAfter.gh), { gate: GATE, label: 'test' });
+    expect(missingStatus.action).toBe('skipped');
+    expect(missingStatus.lines.some(l => l === 'HOLD: none')).toBe(true);
+
+    git(g.seed, 'notes', '--ref=' + NOTES_REF, 'add', '-f', '-m', 'temp', g.c[0]!);
+    git(g.seed, 'notes', '--ref=' + NOTES_REF, 'remove', g.c[0]!);
+    git(g.seed, 'push', '-q', '-f', 'origin', NOTES_REF);
+    const emptyStatus = gateStatus(envFor(g, fakeAfter.gh), { gate: GATE, label: 'test' });
+    expect(emptyStatus.action).toBe('skipped');
+    expect(releaseRecords(gitIn(g.work), gKey)).toEqual({ ok: true, records: [] });
+
+    git(g.seed, 'notes', '--ref=' + NOTES_REF, 'add', '-f', '-m', 'not json', g.c[0]!);
+    git(g.seed, 'notes', '--ref=' + NOTES_REF, 'add', '-f', '-m', JSON.stringify({ kind: 'other', x: 1 }), g.c[1]!);
+    git(g.seed, 'push', '-q', '-f', 'origin', NOTES_REF);
+    const unrelatedStatus = gateStatus(envFor(g, fakeAfter.gh), { gate: GATE, label: 'test' });
+    expect(unrelatedStatus.action).toBe('skipped');
+    expect(releaseRecords(gitIn(g.work), gKey)).toEqual({ ok: true, records: [] });
+  }, 30_000);
 
   // Value: protects=an open gate is finished even after release-cut moved stable onto its commit, and an open gate older than OPEN_GATE_CADENCES
   // cadences stops holding up main's head; fails_when=an open record on stable's commit skips forever, or an unresolvable run blocks every later gate;

@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { createHash } from 'crypto';
 import { spawnSync } from 'child_process';
-import { runGeneration, type GeneratedArtifact, type GenerationResult } from '../scripts/gen-skill-docs';
+import { GEMINI_REVIEW_LOCAL_REFS, runGeneration, type GeneratedArtifact, type GenerationResult } from '../scripts/gen-skill-docs';
 import { includesSkill } from '../scripts/discover-skills';
 import { getHostConfig, ALL_HOST_NAMES } from '../hosts/index';
 import { checkGeneratedFreshness, validateGeneratedArtifact } from '../scripts/skill-check';
@@ -64,7 +64,7 @@ describe('generator artifact and dry-run contract', () => {
         kind: 'asset' as const, host,
       })),
       ...ALL_HOST_NAMES.filter(host => host !== 'claude' && includesSkill(getHostConfig(host), 'review')).flatMap(host =>
-        ['blocker-gate.md', 'secondary-flows.md', 'specialist-dispatch.md'].map(file => ({
+        ['blocker-gate.md', 'secondary-flows.md', 'specialist-dispatch.md', ...(host === 'gemini' ? GEMINI_REVIEW_LOCAL_REFS : [])].map(file => ({
           relativePath: `${getHostConfig(host).hostSubdir}/skills/gstack-review/references/${file}`,
           kind: 'asset' as const, host,
         })),

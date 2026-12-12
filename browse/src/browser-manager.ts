@@ -17,9 +17,9 @@
 
 import type { ChildProcess } from 'node:child_process';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type Page, type Locator, type Cookie } from 'playwright';
+import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type Page, type Request, type Locator, type Cookie } from 'playwright';
 import { writeSecureFile, mkdirSecure } from './file-permissions';
-import { addConsoleEntry, addNetworkEntry, addDialogEntry, networkBuffer, type DialogEntry } from './buffers';
+import { addConsoleEntry, addNetworkEntry, addDialogEntry, type DialogEntry, type NetworkEntry } from './buffers';
 import { emitActivity } from './activity';
 import { validateNavigationUrl, blockedNavigationReason } from './url-validation';
 import { TabSession, type DeviceProfile, type RefEntry } from './tab-session';
@@ -369,6 +369,7 @@ export class BrowserManager {
   /** Public-only with the guard as Chromium's proxy (a SOCKS5 server there is always the guard), not a trusted HTTP(S) upstream. */
   private publicOnlyGuarded = false;
   private pages: Map<number, Page> = new Map();
+  private pendingPageTabIds: WeakMap<Page, number> = new WeakMap();
   private tabSessions: Map<number, TabSession> = new Map();
   private activeTabId: number = 0;
   /**
@@ -1402,6 +1403,13 @@ export class BrowserManager {
     return this.pages.has(tabId);
   }
 
+  getTabIdForPage(page: Page): number | undefined {
+    for (const [id, p] of this.pages) {
+      if (p === page) return id;
+    }
+    return this.pendingPageTabIds.get(page);
+  }
+
   tabsOwnedBy(owner: string): number[] {
     return [...this.tabOwnership].filter(([id, o]) => o === owner && this.pages.has(id)).map(([id]) => id).sort((a, b) => a - b);
   }
@@ -1910,14 +1918,17 @@ export class BrowserManager {
     this.activeTabId = activeBefore;
     const session = new TabSession(page);
     if (listenerId === undefined) this.wirePageEvents(page);
+    this.pendingPageTabIds.set(page, tabId);
     try {
       if (loaded) await session.setTabContent(loaded.html, { waitUntil: loaded.waitUntil });
       else if (url !== 'about:blank') await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 });
     } catch (err) {
+      this.pendingPageTabIds.delete(page);
       await page.close().catch(() => {});
       throw err;
     }
     this.pages.set(tabId, page);
+    this.pendingPageTabIds.delete(page);
     this.tabSessions.set(tabId, session);
     await pinned.close().catch(() => {});
     await page.bringToFront().catch(() => {});
@@ -2550,10 +2561,34 @@ export class BrowserManager {
   // ─── Console/Network/Dialog/Ref Wiring ────────────────────
   private wirePageEvents(page: Page) {
     const pages = this.pages;
+    const pendingPageTabIds = this.pendingPageTabIds;
     const tabSessions = this.tabSessions;
+    const pendingRequests = new Map<Request, NetworkEntry>();
+    const getPageTabId = (): number | undefined => {
+      for (const [id, p] of pages) {
+        if (p === page) return id;
+      }
+      return pendingPageTabIds.get(page);
+    };
+    const formatPageError = (err: unknown): string => {
+      if (err instanceof Error) {
+        if (err.name && err.message && !err.message.startsWith(err.name)) {
+          return `${err.name}: ${err.message}`;
+        }
+        return err.message || err.name || String(err);
+      }
+      if (err && typeof err === 'object' && typeof (err as { message?: unknown }).message === 'string') {
+        const name = typeof (err as { name?: unknown }).name === 'string' ? (err as { name: string }).name : '';
+        const msg = (err as { message: string }).message;
+        return name && msg && !msg.startsWith(name) ? `${name}: ${msg}` : (msg || name);
+      }
+      return String(err);
+    };
     this.guardNavigations(page);
     // Track tab close — remove from pages and sessions maps, switch to another tab
     page.on('close', () => {
+      pendingPageTabIds.delete(page);
+      pendingRequests.clear();
       for (const [id, p] of pages) {
         if (p === page) {
           pages.delete(id);
@@ -2612,6 +2647,7 @@ export class BrowserManager {
         defaultValue: dialog.defaultValue() || undefined,
         action: this.dialogAutoAccept ? 'accepted' : 'dismissed',
         response: this.dialogAutoAccept ? (this.dialogPromptText ?? undefined) : undefined,
+        tabId: getPageTabId(),
       };
       addDialogEntry(entry);
 
@@ -2631,28 +2667,40 @@ export class BrowserManager {
         timestamp: Date.now(),
         level: msg.type(),
         text: msg.text(),
+        tabId: getPageTabId(),
+      });
+    });
+
+    page.on('pageerror', (err) => {
+      addConsoleEntry({
+        timestamp: Date.now(),
+        level: 'error',
+        text: `[pageerror] ${formatPageError(err)}`,
+        tabId: getPageTabId(),
       });
     });
 
     page.on('request', (req) => {
-      addNetworkEntry({
+      const entry: NetworkEntry = {
         timestamp: Date.now(),
         method: req.method(),
         url: req.url(),
-      });
+        tabId: getPageTabId(),
+      };
+      pendingRequests.set(req, entry);
+      if (pendingRequests.size > 50_000) {
+        const oldest = pendingRequests.keys().next().value;
+        if (oldest !== undefined) pendingRequests.delete(oldest);
+      }
+      addNetworkEntry(entry);
     });
 
     page.on('response', (res) => {
-      // Find matching request entry and update it (backward scan)
-      const url = res.url();
-      const status = res.status();
-      for (let i = networkBuffer.length - 1; i >= 0; i--) {
-        const entry = networkBuffer.get(i);
-        if (entry && entry.url === url && !entry.status) {
-          networkBuffer.set(i, { ...entry, status, duration: Date.now() - entry.timestamp });
-          break;
-        }
-      }
+      const req = typeof res.request === 'function' ? res.request() : undefined;
+      const entry = req ? pendingRequests.get(req) : undefined;
+      if (!entry) return;
+      entry.status = res.status();
+      entry.duration = Date.now() - entry.timestamp;
     });
 
     // Capture response sizes via requestfinished — but DO NOT call
@@ -2670,23 +2718,26 @@ export class BrowserManager {
     // stretch goal — would reduce per-page listener count from N to 1
     // via Target.setAutoAttach) is deferred. TODOS.md tracks it.
     page.on('requestfinished', async (req) => {
+      const entry = pendingRequests.get(req);
       try {
         const sizes = await req.sizes().catch(() => null);
-        if (!sizes) return;
-        const url = req.url();
-        const size = sizes.responseBodySize ?? 0;
-        for (let i = networkBuffer.length - 1; i >= 0; i--) {
-          const entry = networkBuffer.get(i);
-          if (entry && entry.url === url && !entry.size) {
-            networkBuffer.set(i, { ...entry, size });
-            break;
-          }
-        }
+        if (!sizes || !entry) return;
+        entry.size = sizes.responseBodySize ?? 0;
       } catch {
         // Best-effort: requestfinished fires for aborted/cached requests too,
         // where sizes() is unavailable. Missing size is acceptable; an
         // unbounded throw would noise the console for every cache hit.
+      } finally {
+        pendingRequests.delete(req);
       }
+    });
+
+    page.on('requestfailed', (req) => {
+      const entry = pendingRequests.get(req);
+      pendingRequests.delete(req);
+      if (!entry) return;
+      entry.duration = Date.now() - entry.timestamp;
+      entry.failure = (typeof req.failure === 'function' ? req.failure()?.errorText : undefined) || 'failed';
     });
   }
 }
