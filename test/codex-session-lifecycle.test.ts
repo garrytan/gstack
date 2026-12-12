@@ -37,6 +37,7 @@ async function withFakeCodex(
   fs.writeFileSync(script, `
 import * as fs from 'node:fs';
 import { spawn } from 'node:child_process';
+if (process.argv[2] === 'debug') process.exit(1);
 const pidsFile = ${JSON.stringify(pidsFile)};
 fs.writeFileSync(pidsFile, JSON.stringify([process.pid]));
 fs.writeFileSync(${JSON.stringify(homeFile)}, process.env.HOME!);

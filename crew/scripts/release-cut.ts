@@ -271,7 +271,7 @@ const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z')
  * yet (a half-done cut, whose tag may predate the stable push); a release that
  * cannot be read leaves the move undated.
  */
-export function stableMovedAt(git: Git, gh: Gh, repo: string, stable: string): { at: number; tag: string; published: boolean } | { at: null; why: string } {
+export function stableMovedAt(git: Git, gh: Gh, repo: string, stable: string): { at: number; tag: string; published: boolean } | { at: null; why: string; unreadable?: boolean } {
   const version = git(['show', stable + ':VERSION']);
   const tag = 'v' + (version.ok ? version.out.trim() : '<VERSION>');
   const listed = version.ok ? git(['for-each-ref', '--points-at=' + stable, '--format=%(objecttype)%09%(creatordate:unix)', 'refs/tags/' + tag]) : null;
@@ -281,7 +281,7 @@ export function stableMovedAt(git: Git, gh: Gh, repo: string, stable: string): {
   const view = gh(['release', 'view', tag, '--repo', repo, '--json', 'publishedAt']);
   if (view.status !== 0) {
     if (/not found|HTTP 404/i.test(view.stderr)) return { tag, at, published: false };
-    return { at: null, why: 'cannot read the release for ' + tag + ' (' + (view.stderr.trim().slice(0, 120) || 'gh exit ' + view.status) + '), so its last move cannot be dated' };
+    return { at: null, unreadable: true, why: 'cannot read the release for ' + tag + ' (' + (view.stderr.trim().slice(0, 120) || 'gh exit ' + view.status) + '), so its last move cannot be dated' };
   }
   const published = Date.parse(parseJson<{ publishedAt?: string }>(view)?.publishedAt ?? '');
   return { tag, at: Number.isFinite(published) ? Math.max(at, published) : at, published: true };
@@ -463,13 +463,22 @@ export function planRelease(o: PlanOptions): PlanResult {
     if (!fp.out.split('\n').includes(r.out)) return { ok: false, code: 'REFUSED', message: '--ref ' + r.out.slice(0, 12) + " is not on main's first-parent history; a release is always a merge commit of main" };
     candidates = [r.out];
   } else {
-    const since = new Date((o.now?.() ?? Date.now()) - windowDays * 86_400_000).toISOString();
-    const list = git(['rev-list', '--first-parent', '--max-count=' + (o.windowCommits ?? WINDOW_COMMITS), '--since=' + since, 'refs/remotes/origin/main']);
-    candidates = list.ok && list.out ? list.out.split('\n') : [];
-    if (candidates.length === 0) return { ok: false, code: 'NOTHING_NEW', message: 'no commit on origin/main in the last ' + windowDays + ' days' };
-    // A cut that moved stable but never published its release is finished before stable moves again.
+    // A cut that moved stable but never published its release is finished before stable moves again,
+    // even after the 7-day commit scan window has passed with no new commits on main.
     const moved = prevStable ? stableMovedAt(git, gh, repo, prevStable) : null;
-    if (prevStable && moved && moved.at !== null && !moved.published) candidates = [prevStable];
+    if (prevStable && moved && moved.at !== null && !moved.published) {
+      candidates = [prevStable];
+    } else {
+      const since = new Date((o.now?.() ?? Date.now()) - windowDays * 86_400_000).toISOString();
+      const list = git(['rev-list', '--first-parent', '--max-count=' + (o.windowCommits ?? WINDOW_COMMITS), '--since=' + since, 'refs/remotes/origin/main']);
+      candidates = list.ok && list.out ? list.out.split('\n') : [];
+      if (candidates.length === 0) {
+        if (prevStable && moved && moved.at === null && moved.unreadable) {
+          return { ok: false, code: 'FLOOR_UNKNOWN', message: moved.why + '; cannot verify whether stable has an unpublished release', next: 'once the release for stable can be read' };
+        }
+        return { ok: false, code: 'NOTHING_NEW', message: 'no commit on origin/main in the last ' + windowDays + ' days' };
+      }
+    }
   }
 
   // stable itself stays a candidate so a cut that stopped half-way (tag and

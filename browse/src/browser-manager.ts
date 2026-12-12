@@ -22,7 +22,7 @@ import { writeSecureFile, mkdirSecure } from './file-permissions';
 import { addConsoleEntry, addNetworkEntry, addDialogEntry, type DialogEntry, type NetworkEntry } from './buffers';
 import { emitActivity } from './activity';
 import { validateNavigationUrl, blockedNavigationReason } from './url-validation';
-import { TabSession, type DeviceProfile, type RefEntry } from './tab-session';
+import { TabSession, type DeviceProfile, type RefEntry, type SnapshotBaseline } from './tab-session';
 import { resolveChromiumProfile, cleanSingletonLocks, resolveConfig } from './config';
 import { ensureProjectProfile } from './chromium-profiles';
 import { launchWithXProtectHeal } from './xprotect-heal';
@@ -1292,6 +1292,8 @@ export class BrowserManager {
     this.pages.delete(tabId);
     this.tabSessions.delete(tabId);
     this.tabOwnership.delete(tabId);
+    this.runCodeLeases.delete(tabId);
+    this.quarantinedTabs.delete(tabId);
 
     // Switch to another tab if we closed the active one. A scoped request moves
     // only its own scope, to another tab of the same owner when there is one.
@@ -1573,6 +1575,72 @@ export class BrowserManager {
 
   private tabLocks: Map<number, Promise<void>> = new Map();
   private globalCdpLockTail: Promise<void> = Promise.resolve();
+  private runCodeLeases: Map<number, string> = new Map();
+  private runCodeActiveWorkers: Set<number> = new Set();
+  private activeTabMutations: Map<number, number> = new Map();
+  private activeContextReplacements = 0;
+  private quarantinedTabs: Map<number, string> = new Map();
+
+  beginTabMutation(tabId: number): void {
+    this.activeTabMutations.set(tabId, (this.activeTabMutations.get(tabId) ?? 0) + 1);
+  }
+
+  endTabMutation(tabId: number): void {
+    const next = (this.activeTabMutations.get(tabId) ?? 0) - 1;
+    if (next <= 0) this.activeTabMutations.delete(tabId);
+    else this.activeTabMutations.set(tabId, next);
+  }
+
+  beginContextReplacement(): void {
+    this.activeContextReplacements += 1;
+  }
+
+  endContextReplacement(): void {
+    this.activeContextReplacements = Math.max(0, this.activeContextReplacements - 1);
+  }
+
+  hasAnyRunCodeLease(): boolean {
+    return this.runCodeLeases.size > 0;
+  }
+
+  getFirstRunCodeLeaseTabId(): number | null {
+    return this.runCodeLeases.keys().next().value ?? null;
+  }
+
+  /** Acquire the dedicated per-tab run-code lease (non-blocking, refuses if another run-code, mutation, or context rebuild is in flight). */
+  acquireRunCodeLease(tabId: number, runId: string): boolean {
+    if (this.runCodeLeases.has(tabId) || (this.activeTabMutations.get(tabId) ?? 0) > 0 || this.activeContextReplacements > 0) return false;
+    this.runCodeLeases.set(tabId, runId);
+    return true;
+  }
+
+  releaseRunCodeLease(tabId: number, runId: string): void {
+    if (this.runCodeLeases.get(tabId) === runId) {
+      this.runCodeLeases.delete(tabId);
+      this.runCodeActiveWorkers.delete(tabId);
+    }
+  }
+
+  setRunCodeWorkerActive(tabId: number, active: boolean): void {
+    if (active) this.runCodeActiveWorkers.add(tabId);
+    else this.runCodeActiveWorkers.delete(tabId);
+  }
+
+  isRunCodeWorkerActive(tabId: number): boolean {
+    return this.runCodeActiveWorkers.has(tabId);
+  }
+
+  isTabBusyWithRunCode(tabId: number): boolean {
+    return this.runCodeLeases.has(tabId);
+  }
+
+  quarantineTab(tabId: number, reason: string): void {
+    this.quarantinedTabs.set(tabId, reason);
+  }
+
+  getTabQuarantineReason(tabId: number): string | null {
+    return this.quarantinedTabs.get(tabId) ?? null;
+  }
 
   /**
    * Acquire the per-tab CDP lock with a timeout. Returns a release fn.
@@ -1778,11 +1846,11 @@ export class BrowserManager {
   }
 
   // ─── Snapshot Diffing (delegates to active session) ─────────
-  setLastSnapshot(text: string | null) {
-    this.getActiveSession().setLastSnapshot(text);
+  setLastSnapshot(snapshot: SnapshotBaseline | null) {
+    this.getActiveSession().setLastSnapshot(snapshot);
   }
 
-  getLastSnapshot(): string | null {
+  getLastSnapshot(): SnapshotBaseline | null {
     return this.getActiveSession().getLastSnapshot();
   }
 
@@ -2525,6 +2593,8 @@ export class BrowserManager {
         if (p === page) {
           pages.delete(id);
           tabSessions.delete(id);
+          this.runCodeLeases.delete(id);
+          this.quarantinedTabs.delete(id);
           console.log(`[browse] Tab closed (id=${id}, remaining=${pages.size})`);
           // If the closed tab was active, switch to another
           const remaining = [...pages.keys()];
@@ -2556,6 +2626,20 @@ export class BrowserManager {
 
     // ─── Dialog auto-handling (prevents browser lockup) ─────
     page.on('dialog', async (dialog) => {
+      let owningTabId: number | null = null;
+      for (const [id, p] of this.pages.entries()) {
+        if (p === page) { owningTabId = id; break; }
+      }
+      if (owningTabId !== null && this.isRunCodeWorkerActive(owningTabId)) {
+        addDialogEntry({
+          timestamp: Date.now(),
+          type: dialog.type(),
+          message: dialog.message(),
+          defaultValue: dialog.defaultValue() || undefined,
+          action: 'delegated',
+        });
+        return;
+      }
       const entry: DialogEntry = {
         timestamp: Date.now(),
         type: dialog.type(),
