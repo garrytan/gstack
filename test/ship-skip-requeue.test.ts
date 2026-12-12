@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ALL_HOST_CONFIGS } from '../hosts';
@@ -119,20 +119,22 @@ describe('full /review rendered Step 5.0 shortlist command against a real git wo
   );
   const diffCmdMatch = step50.match(/```bash\r?\n(git diff [^\r\n]+)\r?\n```/);
 
-  function seedRepo() {
+  function seedRepo(baseEnv: NodeJS.ProcessEnv = process.env) {
     const dir = mkdtempSync(join(tmpdir(), 'gstack-review-skip-reval-'));
     tempDirs.push(dir);
     const gitconfig = join(dir, 'gitconfig');
     writeFileSync(gitconfig, '[commit]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n');
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      GIT_AUTHOR_NAME: 'test',
-      GIT_AUTHOR_EMAIL: 'test@example.com',
-      GIT_COMMITTER_NAME: 'test',
-      GIT_COMMITTER_EMAIL: 'test@example.com',
-      GIT_CONFIG_GLOBAL: gitconfig,
-      GIT_CONFIG_NOSYSTEM: '1',
-    };
+    const env: NodeJS.ProcessEnv = {};
+    for (const [key, value] of Object.entries(baseEnv)) {
+      if (!key.startsWith('GIT_')) env[key] = value;
+    }
+    env.GIT_AUTHOR_NAME = 'test';
+    env.GIT_AUTHOR_EMAIL = 'test@example.com';
+    env.GIT_COMMITTER_NAME = 'test';
+    env.GIT_COMMITTER_EMAIL = 'test@example.com';
+    env.GIT_CONFIG_GLOBAL = gitconfig;
+    env.GIT_CONFIG_NOSYSTEM = '1';
+    env.GIT_CONFIG_COUNT = '0';
     const git = (args: string[]) => spawnSync('git', args, { cwd: dir, env, encoding: 'utf8', timeout: 10_000 });
     const mustGit = (args: string[]) => {
       const r = git(args);
@@ -196,6 +198,22 @@ describe('full /review rendered Step 5.0 shortlist command against a real git wo
     const flatStep50 = compact(step50);
     expect(flatStep50).toContain('missing or unresolvable');
     expect(flatStep50).toContain('Missing proof or unknown comparisons require a fresh decision, not suppression.');
+  });
+
+  test('fixture strips ambient Git routing variables so external indexes cannot be modified', () => {
+    const outsideDir = mkdtempSync(join(tmpdir(), 'gstack-review-skip-outside-'));
+    tempDirs.push(outsideDir);
+    const externalIndex = join(outsideDir, 'external.index');
+    const { prior, git } = seedRepo({
+      ...process.env,
+      GIT_DIR: join(outsideDir, '.git'),
+      GIT_WORK_TREE: outsideDir,
+      GIT_INDEX_FILE: externalIndex,
+      GIT_COMMON_DIR: join(outsideDir, '.git'),
+      GIT_OBJECT_DIRECTORY: join(outsideDir, 'objects'),
+    });
+    expect(existsSync(externalIndex)).toBe(false);
+    expect(runRenderedShortlist(git, prior).files).toEqual([]);
   });
 });
 
