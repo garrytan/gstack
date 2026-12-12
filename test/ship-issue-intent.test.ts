@@ -10,6 +10,8 @@ import * as path from 'node:path';
 import { splitAgentNotes } from '../lib/agent-notes';
 import { EXIT } from '../lib/headless-artifacts';
 import { lineSources, mentionsIn, ownRepoMentions, promotionCandidates, relatedPrs, renderIssueLines, resolveLinks, selectFlakes, type ClosingPr, type IssueRow } from '../lib/issue-links';
+import { spawnSync } from 'node:child_process';
+import { createGlabShim, installGlabSpy } from './helpers/glab-shim';
 import { cleanup, commit, ghShim, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/pregate-fixture';
 
 const repos: FixtureRepo[] = [];
@@ -324,5 +326,118 @@ describe('gstack-issue-links (bin): this PR\'s author when gh runs as an app', (
     expect(r.status).toBe(EXIT.ok);
     expect(JSON.parse(r.out)).toMatchObject({ lines: ['Fixes #14', 'Related: #7 (@alice)', 'Related: #8 (@garrytan)'], author: { login: 'capy-ai[bot]', source: 'gh viewer' } });
     expect(JSON.parse(r.out).unavailable).toEqual(['this PR\'s author: gh runs as capy-ai[bot] and neither the HEAD commit nor the repository owner names a user; pass --author <login>']);
+  });
+});
+
+describe('gstack-issue-links: GitLab host routing and strict glab contract', () => {
+  const setOrigin = (repo: FixtureRepo, url: string) => {
+    const r = spawnSync('git', ['remote', 'set-url', 'origin', url], { cwd: repo.work, encoding: 'utf8', timeout: 30_000 });
+    expect(r.status).toBe(0);
+  };
+
+  // Value: protects=GitLab subgroup references (group/sub/repo#N) parse as qualified repo mentions and strip to same-repo issues when matching path_with_namespace;
+  //   fails_when=nested GitLab subgroup paths drop parent segments or misclassify own-repo fixes as cross-repo Refs; seam=mentionsIn, ownRepoMentions
+  test('parses nested GitLab subgroup references and recognizes own-repo subgroups', () => {
+    const m = mentionsIn('Fixes acme/platform/core#27\nRefs other/sub/tool#9\n');
+    expect(m.map(x => [x.repo ?? '', x.issue, x.intent])).toEqual([
+      ['acme/platform/core', 27, 'fixes'],
+      ['other/sub/tool', 9, 'refs'],
+    ]);
+    const own = ownRepoMentions(m, 'ACME/Platform/Core');
+    expect(own.map(x => [x.repo ?? '', x.issue, x.intent])).toEqual([
+      ['', 27, 'fixes'],
+      ['other/sub/tool', 9, 'refs'],
+    ]);
+  });
+
+  // Value: protects=on a GitLab origin, gstack-issue-links reads closure issues through gstack-issue-guard -> glab issue view --comments --output json, downgrades missing issues to Refs, resolves subgroup repos via glab repo view --output json, and reports unsupported GitLab enrichments explicitly with 0 gh calls;
+  //   fails_when=GitLab issue linking shells out to gh, passes GitHub-only flags to glab, or downgrades readable GitLab issues to Refs;
+  //   seam=bin/gstack-issue-links, bin/gstack-issue-guard, lib/git-host.ts; no_claim=live GitLab server behavior
+  test('routes readable/missing GitLab issues, subgroup repo lookup, and unsupported enrichments with zero gh calls', () => {
+    const repo = fixture();
+    setOrigin(repo, 'https://gitlab.com/acme/sub/app.git');
+    commit(repo, { 'lib/util.js': 'exports.add = (a, b) => a + b + 0;\n' }, 'fix widget\n\nFixes acme/sub/app#27\nCloses #28\nRefs other/sub/repo#9\n');
+
+    const shim = createGlabShim(path.join(repo.root, 'glab-shim'), {
+      repo: { path_with_namespace: 'acme/sub/app', web_url: 'https://gitlab.com/acme/sub/app', default_branch: 'main' },
+      issues: {
+        '27': { iid: 27, title: 'Readable GitLab issue', description: 'details', Notes: [] },
+        '29': { iid: 29, title: 'Explicit issue', description: '', Notes: [] },
+      },
+    });
+    const env = { PATH: shim.pathEnv };
+
+    const withAuto = runBin(repo, 'gstack-issue-links', ['--base', 'main', '--issue', '29', '--ci-run', '123456', '--json'], env);
+    expect(withAuto.status).toBe(EXIT.fail);
+    const parsed = JSON.parse(withAuto.out);
+    expect(parsed.fixes).toEqual([27, 29]);
+    expect(parsed.refs).toEqual([28]);
+    expect(parsed.unreadable).toEqual([28]);
+    expect(parsed.cross).toEqual(['other/sub/repo#9']);
+    expect(parsed.lines).toEqual([
+      'Fixes #27',
+      'Fixes #29',
+      'Refs #28 (unreadable through gstack-issue-guard; not auto-closed)',
+      'Refs other/sub/repo#9',
+    ]);
+    expect(parsed.unavailable).toEqual([
+      'flake issues naming run 123456: flake-issue lookup is not supported on GitLab (GitHub Actions only)',
+      'open MRs closing fixed issues: auto-links lookup is not supported on GitLab (pass --no-auto-links to skip)',
+    ]);
+    expect(withAuto.err).toContain('ISSUE_UNREADABLE');
+    expect(withAuto.err).toContain('ISSUE_LOOKUP_FAILED');
+    expect(shim.ghCalls()).toEqual([]);
+    expect(shim.glabCalls()).toEqual([
+      ['repo', 'view', '--output', 'json'],
+      ['issue', 'view', '29', '--comments', '--output', 'json'],
+      ['issue', 'view', '27', '--comments', '--output', 'json'],
+      ['issue', 'view', '28', '--comments', '--output', 'json'],
+    ]);
+
+    // With --no-auto-links and only readable issue: exit 0, empty unavailable, zero gh calls
+    const cleanRepo = fixture();
+    setOrigin(cleanRepo, 'https://gitlab.com/acme/sub/app.git');
+    commit(cleanRepo, { 'lib/util.js': 'exports.add = (a, b) => a + b + 1;\n' }, 'fix bug\n\nFixes #27\n');
+    const cleanShim = createGlabShim(path.join(cleanRepo.root, 'glab-clean'), {
+      issues: { '27': { iid: 27, title: 'Ok', description: 'body', Notes: [] } },
+    });
+    const clean = runBin(cleanRepo, 'gstack-issue-links', ['--base', 'main', '--no-auto-links', '--json'], { PATH: cleanShim.pathEnv });
+    expect(clean.status, clean.err).toBe(EXIT.ok);
+    expect(JSON.parse(clean.out)).toMatchObject({ fixes: [27], refs: [], unreadable: [], unavailable: [], lines: ['Fixes #27'] });
+    expect(cleanShim.ghCalls()).toEqual([]);
+    expect(cleanShim.glabCalls()).toEqual([['issue', 'view', '27', '--comments', '--output', 'json']]);
+  });
+
+  test('GitHub control whose repo path mentions gitlab stays on gh (0 glab calls); custom domain accepts --host gitlab and rejects bad --host', () => {
+    const ghRepo = fixture();
+    setOrigin(ghRepo, 'https://github.com/acme/gitlab-tools.git');
+    commit(ghRepo, { 'lib/util.js': 'exports.add = (a, b) => a + b + 0;\n' }, 'fix\n\nFixes #27\n');
+    const ghEnv = ghShim(ghRepo, { repo: 'acme/gitlab-tools', issues: { '27': { title: 't', body: 'b', comments: [] } }, closing: { '27': [[]] } });
+    const glabSpy = installGlabSpy(path.join(ghRepo.root, 'gh-shim'));
+    const ghRes = runBin(ghRepo, 'gstack-issue-links', ['--base', 'main', '--json'], ghEnv);
+    expect(ghRes.status, ghRes.err).toBe(EXIT.ok);
+    expect(JSON.parse(ghRes.out)).toMatchObject({ fixes: [27], unavailable: [], lines: ['Fixes #27'] });
+    expect(glabSpy.calls()).toEqual([]);
+
+    const customRepo = fixture();
+    setOrigin(customRepo, 'https://code.corp.example/team/app.git');
+    commit(customRepo, { 'lib/util.js': 'exports.add = (a, b) => a + b + 0;\n' }, 'fix\n\nFixes #5\n');
+    const customShim = createGlabShim(path.join(customRepo.root, 'glab-custom'), {
+      repo: null,
+      issues: { '5': { iid: 5, title: 'Custom', description: 'ok', Notes: [] } },
+    });
+    const byFlag = runBin(customRepo, 'gstack-issue-links', ['--base', 'main', '--host', 'gitlab', '--no-auto-links', '--json'], { PATH: customShim.pathEnv, GH_HOST: '', GITLAB_HOST: '' });
+    expect(byFlag.status, byFlag.err).toBe(EXIT.ok);
+    expect(JSON.parse(byFlag.out)).toMatchObject({ fixes: [5], unavailable: [], lines: ['Fixes #5'] });
+    expect(customShim.ghCalls()).toEqual([]);
+
+    const unknown = runBin(customRepo, 'gstack-issue-links', ['--base', 'main', '--no-auto-links', '--json'], { PATH: customShim.pathEnv, GH_HOST: '', GITLAB_HOST: '' });
+    expect(unknown.status).toBe(EXIT.fail);
+    expect(JSON.parse(unknown.out)).toMatchObject({ fixes: [], refs: [5], unreadable: [5] });
+    expect(JSON.parse(unknown.out).unavailable[0]).toContain('cannot tell whether code.corp.example is GitHub or GitLab');
+
+    const badHost = runBin(customRepo, 'gstack-issue-links', ['--base', 'main', '--host', 'bitbucket'], { PATH: customShim.pathEnv });
+    expect(badHost.status).toBe(EXIT.usage);
+    expect(badHost.err).toContain('--host must be github or gitlab');
   });
 });

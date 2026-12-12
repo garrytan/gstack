@@ -9,7 +9,10 @@ import * as path from 'node:path';
 import { finishPlanLine } from '../lib/plan-record';
 import { RESULT_CODES } from '../lib/result-codes';
 import { BUMP_NEVER_KEY_VERSION } from '../lib/ship-policy';
-import { lineOf, RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
+import { placeRunEntry } from '../lib/pr-review-history';
+import { readRunRecord } from '../lib/ship-run-record';
+import { createGlabShim, installGlabSpy } from './helpers/glab-shim';
+import { lineOf, PREFLIGHT, RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
 
 setDefaultTimeout(60_000);
 const fixtures: ShipFx[] = [];
@@ -597,5 +600,180 @@ describe('push: the pre-push housekeeping guards (GST-1138)', () => {
     expect(lineOf(reused.stdout, 'GUARDS')).toMatch(/^GUARDS: pass \(reused from pregate-finish-preflight\.json at tree /);
     expect(runs()).toBe('');
     expect(lineOf(reused.stdout, 'PUSH')).toMatch(/^PUSH: pushed /);
+  });
+});
+
+describe('gstack-ship-release: GitLab host routing and strict glab contract', () => {
+  const readyPrompted = (f: ShipFx) => {
+    fs.mkdirSync(f.state, { recursive: true });
+    fs.writeFileSync(path.join(f.state, '.redact-prepush-prompted'), '');
+  };
+
+  // Value: protects=push --gate-open routes GitLab origins to strict `glab mr list --source-branch <branch> --output json` (0 gh calls), allows draft/work_in_progress MRs, stops on ready MRs unless --gate-open-approved, fails closed on glab errors/malformed JSON/missing iid, and never executes shell metacharacters in branch names;
+  //   fails_when=GitLab push calls gh, passes GitHub-only flags (--state/--head/--json) to glab, allows a ready MR through without approval, or treats invalid JSON as no open MR;
+  //   seam=lib/ship-release.ts pushOnce, lib/ship-bin-common.ts openReadyReviewNumber, lib/git-host.ts
+  test('push --gate-open on GitLab allows draft/WIP MRs, stops on ready MRs, fails closed on bad output, and makes zero gh calls', () => {
+    const fDraft = fx();
+    readyPrompted(fDraft);
+    fDraft.setOriginUrl('https://gitlab.com/acme/sub/app.git');
+    const draftShim = createGlabShim(fDraft.stubDir, {
+      mrs: [{ iid: 7, title: 'Draft: wip', draft: true, source_branch: 'feat', state: 'opened' }],
+    });
+    const draftRes = fDraft.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '2']);
+    expect(draftRes.status, draftRes.stdout + draftRes.stderr).toBe(0);
+    expect(lineOf(draftRes.stdout, 'PUSH')).toMatch(/^PUSH: pushed remote=origin ref=feat head=/);
+    expect(draftShim.ghCalls()).toEqual([]);
+    expect(draftShim.glabCalls()).toEqual([['mr', 'list', '--source-branch', 'feat', '--output', 'json']]);
+
+    // Legacy GitLab work_in_progress: true is also treated as draft
+    const fWip = fx();
+    readyPrompted(fWip);
+    fWip.setOriginUrl('https://gitlab.com/acme/sub/app.git');
+    const wipShim = createGlabShim(fWip.stubDir, {
+      mrs: [{ iid: 8, title: 'WIP: old gitlab', work_in_progress: true, source_branch: 'feat', state: 'opened' }],
+    });
+    const wipRes = fWip.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '1']);
+    expect(wipRes.status, wipRes.stdout + wipRes.stderr).toBe(0);
+    expect(wipShim.ghCalls()).toEqual([]);
+
+    // Ready MR stops without --gate-open-approved, proceeds with --gate-open-approved
+    const fReady = fx();
+    readyPrompted(fReady);
+    fReady.setOriginUrl('https://gitlab.com/acme/sub/app.git');
+    const readyShim = createGlabShim(fReady.stubDir, {
+      mrs: [
+        { iid: 7, title: 'Draft: other', draft: true, source_branch: 'feat', state: 'opened' },
+        { iid: 14, title: 'Ready MR', draft: false, source_branch: 'feat', state: 'opened' },
+      ],
+    });
+    const blocked = fReady.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '2']);
+    expect(blocked.status).toBe(3);
+    expect(blocked.stdout).toContain('STOP: 2 open gate finding(s) and ready MR !14');
+    expect(lineOf(blocked.stdout, 'PUSH')).toBe('PUSH: failed reason=PUSH_REFUSED');
+    const approved = fReady.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '2', '--gate-open-approved']);
+    expect(approved.status, approved.stdout + approved.stderr).toBe(0);
+    expect(readyShim.ghCalls()).toEqual([]);
+    expect(readyShim.glabCalls()).toEqual([
+      ['mr', 'list', '--source-branch', 'feat', '--output', 'json'],
+      ['mr', 'list', '--source-branch', 'feat', '--output', 'json'],
+    ]);
+
+    // Fail closed on glab failure, invalid JSON, non-array JSON, missing iid, and non-boolean draft
+    for (const [label, cfg] of [
+      ['cli error', { fail: { 'mr list': '401 Unauthorized' } }],
+      ['invalid json', { rawOutput: { 'mr list': 'not-json' } }],
+      ['non-array json', { rawOutput: { 'mr list': '{"iid":1}' } }],
+      ['missing iid', { mrs: [{ title: 'No iid', draft: false, source_branch: 'feat', state: 'opened' }] }],
+      ['bad draft type', { mrs: [{ iid: 9, draft: 'false', source_branch: 'feat', state: 'opened' }] }],
+    ] as const) {
+      const fBad = fx();
+      readyPrompted(fBad);
+      fBad.setOriginUrl('https://gitlab.com/acme/sub/app.git');
+      const badShim = createGlabShim(fBad.stubDir, cfg);
+      const r = fBad.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '1']);
+      expect(r.status, label).toBe(3);
+      expect(r.stdout, label).toContain('open-MR lookup failed');
+      expect(lineOf(r.stdout, 'PUSH'), label).toBe('PUSH: failed reason=PUSH_REFUSED');
+      expect(badShim.ghCalls(), label).toEqual([]);
+    }
+
+    // Shell metacharacters in branch name on GitLab are passed as argv, never executed
+    const fShell = fx();
+    readyPrompted(fShell);
+    fShell.setOriginUrl('https://gitlab.com/acme/sub/app.git');
+    const nasty = 'x$(touch${IFS}PWNED)';
+    expect(fShell.git('checkout', '-qb', nasty).status).toBe(0);
+    const shellShim = createGlabShim(fShell.stubDir, {
+      mrs: [{ iid: 21, draft: false, source_branch: nasty, state: 'opened' }],
+    });
+    const shellRes = fShell.run(RELEASE, ['push', '--branch', nasty, '--gate-open', '1']);
+    expect(shellRes.status).toBe(3);
+    expect(fs.existsSync(path.join(fShell.work, 'PWNED'))).toBe(false);
+    expect(shellShim.ghCalls()).toEqual([]);
+    expect(shellShim.glabCalls()).toEqual([['mr', 'list', '--source-branch', nasty, '--output', 'json']]);
+  });
+
+  test('push --host validation, custom domain routing, and GitHub control (0 glab calls)', () => {
+    const f = fx();
+    readyPrompted(f);
+    expect(f.run(RELEASE, ['push', '--branch', 'feat', '--host', 'bitbucket']).status).toBe(2);
+    expect(f.run(RELEASE, ['version', '--base', 'main', '--host', 'gitlab']).status).toBe(2);
+
+    // GitHub origin whose repo name contains "gitlab" still calls gh (0 glab calls)
+    f.setOriginUrl('https://github.com/acme/gitlab-tools.git');
+    f.gh('echo 12');
+    const glabSpy = installGlabSpy(f.stubDir);
+    const ghGate = f.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '2']);
+    expect(ghGate.status).toBe(3);
+    expect(ghGate.stdout).toContain('STOP: 2 open gate finding(s) and ready PR #12');
+    expect(glabSpy.calls()).toEqual([]);
+
+    // Custom domain fails closed without --host, routes to glab with --host gitlab (0 gh calls)
+    const fCustom = fx();
+    readyPrompted(fCustom);
+    fCustom.setOriginUrl('https://code.corp.example/team/app.git');
+    createGlabShim(fCustom.stubDir, {
+      repo: null,
+      mrs: [{ iid: 31, draft: false, source_branch: 'feat', state: 'opened' }],
+    });
+    const unknown = fCustom.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '1'], { GH_HOST: '', GITLAB_HOST: '' });
+    expect(unknown.status).toBe(3);
+    expect(unknown.stdout).toContain('cannot tell whether code.corp.example is GitHub or GitLab');
+
+    const explicitShim = createGlabShim(fCustom.stubDir, {
+      mrs: [{ iid: 31, draft: false, source_branch: 'feat', state: 'opened' }],
+    });
+    const byFlag = fCustom.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '1', '--host', 'gitlab'], { GH_HOST: '', GITLAB_HOST: '' });
+    expect(byFlag.status).toBe(3);
+    expect(byFlag.stdout).toContain('STOP: 1 open gate finding(s) and ready MR !31');
+    expect(explicitShim.ghCalls()).toEqual([]);
+  });
+
+  // Value: protects=finish removes or retains the active /ship run record on GitLab by reading the open MR description through strict `glab mr list --source-branch <branch> --output json` with zero gh calls, keeping the record on unrelated runs, CLI failures, or malformed JSON;
+  //   fails_when=finish calls gh on a GitLab repo or drops a run record when glab fails or returns corrupt JSON;
+  //   seam=lib/ship-release.ts finish, lib/ship-bin-common.ts openReviewBody
+  test('finish checks open MR description via glab for run-record cleanup with zero gh calls', () => {
+    const f = fx({ '.gstack/pregate.json': JSON.stringify({ dependencies: { '**': [] } }) + '\n' });
+    expect(f.run(PREFLIGHT, ['--base', 'main', '--run', 'run-gl-1']).status).toBe(0);
+    expect(readRunRecord(f.work)).toMatchObject({ kind: 'record', record: { run: 'run-gl-1' } });
+    f.setOriginUrl('https://gitlab.com/acme/sub/app.git');
+    const reviewed = wtree(f);
+    const post = snapshot(f);
+    const runFinish = (glabCfg: Parameters<typeof createGlabShim>[1]) => {
+      const shim = createGlabShim(f.stubDir, glabCfg);
+      const r = f.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--docs-post', post, '--no-lanes-approved']);
+      return { shim, r };
+    };
+
+    // MR description names a different run -> record kept, 0 gh calls
+    const otherBody = placeRunEntry('Fixes widget.\n', { head: 'b'.repeat(40), run: 'run-other', review_loop: { passes: 1, blocking_found: 0, deferred: 0 } });
+    const keptOther = runFinish({ mrs: [{ iid: 41, description: otherBody, source_branch: 'feat', state: 'opened' }] });
+    expect(keptOther.r.status, keptOther.r.stdout + keptOther.r.stderr).toBe(0);
+    expect(keptOther.r.stdout).toContain('RUN_RECORD: kept');
+    expect(readRunRecord(f.work)).toMatchObject({ kind: 'record', record: { run: 'run-gl-1' } });
+    expect(keptOther.shim.ghCalls()).toEqual([]);
+    expect(keptOther.shim.glabCalls()).toEqual([['mr', 'list', '--source-branch', 'feat', '--output', 'json']]);
+
+    // glab mr list error -> record kept (fail closed), 0 gh calls
+    const keptErr = runFinish({ fail: { 'mr list': '500 Internal Server Error' } });
+    expect(keptErr.r.status, keptErr.r.stdout + keptErr.r.stderr).toBe(0);
+    expect(keptErr.r.stdout).toContain('RUN_RECORD: kept (glab mr list failed');
+    expect(readRunRecord(f.work)).toMatchObject({ kind: 'record', record: { run: 'run-gl-1' } });
+    expect(keptErr.shim.ghCalls()).toEqual([]);
+
+    // malformed JSON -> record kept (fail closed), 0 gh calls
+    const keptBadJson = runFinish({ rawOutput: { 'mr list': '{not-an-array}' } });
+    expect(keptBadJson.r.status, keptBadJson.r.stdout + keptBadJson.r.stderr).toBe(0);
+    expect(keptBadJson.r.stdout).toContain('RUN_RECORD: kept (glab mr list returned');
+    expect(readRunRecord(f.work)).toMatchObject({ kind: 'record', record: { run: 'run-gl-1' } });
+    expect(keptBadJson.shim.ghCalls()).toEqual([]);
+
+    // MR description names our run -> record removed, 0 gh calls
+    const ownBody = placeRunEntry('Fixes widget.\n', { head: 'a'.repeat(40), run: 'run-gl-1', review_loop: { passes: 1, blocking_found: 0, deferred: 0 } });
+    const matched = runFinish({ mrs: [{ iid: 40, description: ownBody, source_branch: 'feat', state: 'opened' }] });
+    expect(matched.r.status, matched.r.stdout + matched.r.stderr).toBe(0);
+    expect(readRunRecord(f.work).kind).toBe('none');
+    expect(matched.shim.ghCalls()).toEqual([]);
+    expect(matched.shim.glabCalls()).toEqual([['mr', 'list', '--source-branch', 'feat', '--output', 'json']]);
   });
 });
