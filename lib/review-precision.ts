@@ -761,7 +761,11 @@ export function evaluateBlockerGate(
   }
 
   const causeValid = finding.cause !== undefined && isValidCauseAnchor(finding.cause, diffHunks, reader);
-  if (causeValid && finding.cause!.line !== undefined) {
+  const causeInDiff =
+    diffHunks !== null &&
+    causeValid &&
+    locusOf({ cause: finding.cause }, diffHunks, null, diffContext) !== 'outside';
+  if (causeInDiff && finding.cause!.line !== undefined) {
     const causeAnchor: PathLineAnchor = { path: finding.cause!.path, line: finding.cause!.line, role: 'secondary' };
     const causeKey = formatAnchor(causeAnchor);
     if (!anchors.some((a) => formatAnchor(a) === causeKey)) {
@@ -774,9 +778,6 @@ export function evaluateBlockerGate(
     const secondaryInDiff =
       !reasons.includes('invalid_secondary_line_anchor') &&
       anchors.slice(1).some((sec) => locusOf({ path: sec.path, line: sec.line }, diffHunks, null, diffContext) !== 'outside');
-    const causeInDiff =
-      causeValid &&
-      locusOf({ cause: finding.cause }, diffHunks, null, diffContext) !== 'outside';
     if (!primaryInDiff && !secondaryInDiff && !causeInDiff) {
       reasons.push('outside_diff_preexisting');
     }
@@ -1099,7 +1100,7 @@ export function verifyAndDeduplicateFindings(
   const nonBlocking = canonicals.filter((f) => !f.blocking && f.severity !== 'CRITICAL').sort(byOrder);
   if (opts.dismissals !== undefined || opts.dismissalPath !== undefined) {
     const memoryResult = applyDismissalMemory({ acceptedBlockers, needsEvidence, nonBlocking }, opts);
-    // Preserve findings whose file-only in-diff cause (e.g. deleted file) was not itself dismissed
+    // Preserve findings whose file-only cause (e.g. deleted or modified config file) changed in the diff
     if (memoryResult.suppressed.length > 0 && fileOnlyInDiffCause.size > 0) {
       const stillSuppressed: SuppressedFinding[] = [];
       let restored = false;
@@ -1111,7 +1112,7 @@ export function verifyAndDeduplicateFindings(
             finding_line: s.finding.line,
             dismissal_id: s.dismissal_id,
             reason: 'caller_modified',
-            detail: `validated in-diff cause at ${causePath} is not dismissed`,
+            detail: `validated file-only cause at ${causePath} changed in diff`,
           });
           if (s.finding.blocking) {
             memoryResult.acceptedBlockers.push(s.finding);

@@ -824,6 +824,46 @@ describe('review hardening regressions', () => {
     );
     expect(fileOnly.suppressed).toHaveLength(0);
     expect(fileOnly.acceptedBlockers).toHaveLength(1);
+
+    // Negative control: unchanged line-anchored cause (either outside diff or with no diff) must NOT defeat dismissal
+    const unrelatedDiff = [
+      'diff --git a/src/other.ts b/src/other.ts',
+      '--- a/src/other.ts',
+      '+++ b/src/other.ts',
+      '@@ -1,1 +1,1 @@',
+      '-export const X = 1;',
+      '+export const X = 2;',
+      '',
+    ].join('\n');
+    const unchangedCauseWithDiff = verifyAndDeduplicateFindings(
+      [
+        makeBlocker({
+          path: 'src/calc.ts',
+          line: 2,
+          quote: 'return x / RATE;',
+          cause: { path: 'src/config.ts', line: 1 },
+          summary: 'calc divides by RATE',
+        }),
+      ],
+      { readFile: reader, diffText: unrelatedDiff, dismissals: [dismissal], now: fixedNow },
+    );
+    expect(unchangedCauseWithDiff.suppressed).toHaveLength(1);
+    expect(unchangedCauseWithDiff.acceptedBlockers).toHaveLength(0);
+
+    const unchangedCauseNoDiff = verifyAndDeduplicateFindings(
+      [
+        makeBlocker({
+          path: 'src/calc.ts',
+          line: 2,
+          quote: 'return x / RATE;',
+          cause: { path: 'src/config.ts', line: 1 },
+          summary: 'calc divides by RATE',
+        }),
+      ],
+      { readFile: reader, dismissals: [dismissal], now: fixedNow },
+    );
+    expect(unchangedCauseNoDiff.suppressed).toHaveLength(1);
+    expect(unchangedCauseNoDiff.acceptedBlockers).toHaveLength(0);
   });
 
   test('parseHunks ignores +++ / --- lines inside active hunks and handles Object.prototype filenames like constructor', () => {
