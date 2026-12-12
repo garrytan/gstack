@@ -2682,6 +2682,11 @@ describe('portable .repo-identity cross-machine sync and restore hardening', () 
     }
     expect(run(['gstack-brain-restore', bareRemote], { env: { GSTACK_HOME: machineB } }).status).toBe(0);
     expect(run(['gstack-config', 'set', 'artifacts_sync_mode', 'full'], { env: { GSTACK_HOME: machineB } }).status).toBe(0);
+    // The retry merge commits with the ambient identity; a CI runner has none.
+    expect(git(['config', 'user.name', 'fixture'], machineA).status).toBe(0);
+    expect(git(['config', 'user.email', 'fixture@example.com'], machineA).status).toBe(0);
+    expect(git(['config', 'user.name', 'fixture'], machineB).status).toBe(0);
+    expect(git(['config', 'user.email', 'fixture@example.com'], machineB).status).toBe(0);
   }
 
   test('tracked .repo-identity add/add and content conflicts resolve deterministically to origin', () => {
