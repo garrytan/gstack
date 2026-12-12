@@ -281,6 +281,12 @@ function cmdSummary(rest: string[], json: boolean): number {
     const rt = headTreeNow ?? (typeof currentRow.tree === 'string' ? currentRow.tree.toLowerCase() : undefined);
     if (rt && /^[0-9a-f]{40,64}$/i.test(rt)) summary.reviewed_tree = rt;
     if (typeof currentRow.commit_full === 'string') summary.reviewed_commit = currentRow.commit_full;
+    if (retainedFiles.length && currentRow.skill === 'review' && Number.isInteger(currentRow.pass) && currentRow.pass >= 1 && rowTime(currentRow) >= sinceMs) {
+      const pName = `p${currentRow.pass}`;
+      if (!retainedPasses.some(p => p.name === pName)) {
+        summary.ledger_verify_dirty = [...(summary.ledger_verify_dirty ?? []), `pass ${pName}: covering review row has no dispatch ledger under --run`];
+      }
+    }
   }
   for (const v of summary.voided ?? []) process.stderr.write(`REVIEW_SCOPE_VOIDED: ${v}\n`);
   const line = reviewLoopLine(summary);

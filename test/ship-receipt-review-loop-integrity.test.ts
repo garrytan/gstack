@@ -18,12 +18,13 @@ import { summarizeReviewLoop, ledgerPass } from '../lib/review-scope';
 import { ledgerBlockers } from '../lib/review-ledger';
 import { promptHash } from '../lib/review-brief';
 import { checkReceiptProse, proseLine } from '../lib/ship-receipt-prose';
-import { bindShippedReceipt } from '../lib/ship-receipt-depth';
+import { bindShippedReceipt, receiptReviewAtHead } from '../lib/ship-receipt-depth';
 import { REVIEW_POLICY_KEY_VERSION } from '../lib/ship-policy';
 import { carryReceipt, extractReceipt, orderReceipt, placeReceipt, renderReceiptBlock } from '../lib/ship-receipt';
 import { reviewFreshness } from '../lib/review-evidence';
-import { inspectLedgerIntegrity, ledgerRawBlockerCountByPass } from '../lib/review-scope-integrity';
-import { REVIEW_LOOP_ENFORCE_VERSION, findCurrentFullReviewRow, isLegacyReceipt, readLiveReviewRows, reviewLoopProblems } from '../lib/ship-receipt-loop';
+import { claimedCleanConflicts, inspectLedgerIntegrity, ledgerRawBlockerCountByPass } from '../lib/review-scope-integrity';
+import { hasCoveringWholePrPass } from '../lib/review-row-coverage';
+import { REVIEW_LOOP_ENFORCE_VERSION, findCurrentFullReviewRow, isLegacyReceipt, readLiveReviewRows, requiresReviewLoop, reviewLoopProblems } from '../lib/ship-receipt-loop';
 import { spawnSync } from '../lib/spawn-sync';
 import { bindTrainReceipt } from '../crew/lib/ship-queue-train-gate';
 import { BASE_POLICY, cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
@@ -1201,5 +1202,344 @@ describe('9. Post-review commits, fix-first Pass 1, empty ledgers, numeric docs,
     expect(carriedRec.carry?.trees?.length).toBeLessThanOrEqual(20);
     expect(carriedRec.carry?.trees).toContain(treeA);
     expect(reviewLoopProblems(carriedRec).ok).toBe(true);
+  });
+});
+
+describe('10. Multi-ledger flags, light zero-runtime done, dirty tree, voice stage, 3-pass chain, context-reviewed, excluded numbers, and exempt reads', () => {
+  test('gstack-review-read splits repeated --ledger flags on real newlines', () => {
+    const repo = makeCodeBranch('rl-multi-ledger-', { 'src/m.ts': 'export const m = 1;\n' });
+    logVerifiedReview(repo, { pass: 1 });
+    logVerifiedReview(repo, { pass: 2, range_base: null });
+
+    const runDir = path.join(repo.root, 'multi-run');
+    const l1 = writeCleanPassLedger(runDir, 'p1', 1);
+    const l2Clean = writeCleanPassLedger(runDir, 'p2', 3);
+    const cleanRead = runBin(repo, 'gstack-review-read', ['--ledger', l1, '--ledger', l2Clean]);
+    expect(cleanRead.status, cleanRead.err).toBe(EXIT.ok);
+    const cleanRows = cleanRead.out.split('---CONFIG---')[0]!.trim().split('\n').map(l => JSON.parse(l));
+    expect(cleanRows.at(-1).review_freshness?.status).toBe('CURRENT');
+
+    const blockerRunDir = path.join(repo.root, 'multi-run-dirty');
+    const lb1 = writeCleanPassLedger(blockerRunDir, 'p1', 1);
+    const p2Dir = path.join(blockerRunDir, 'p2');
+    fs.mkdirSync(p2Dir, { recursive: true });
+    const merged2 = path.join(p2Dir, 'merged.jsonl');
+    const judged2 = path.join(p2Dir, 'judged.jsonl');
+    const blockerLine = JSON.stringify({ id: 'F-1', severity: 'CRITICAL', blocking: true, file: 'src/m.ts', line: 1, category: 'correctness', summary: 'broken invariant' }) + '\n';
+    fs.writeFileSync(merged2, blockerLine);
+    fs.writeFileSync(judged2, blockerLine);
+    const lb2 = writeLedger(blockerRunDir, 'p2', [
+      { event: 'output', at: at(3), reader: 'specialist-batched', ids: ['F-1'], review: true, merged: merged2 },
+      { event: 'judge', at: at(4), ok: true, merged: merged2, judged: judged2, judged_sha256: promptHash(blockerLine), merged_ids: ['F-1'], dropped: [], downgraded: [], added: 0, promoted: 0, folded: 0 },
+    ]);
+    const dirtyRead = runBin(repo, 'gstack-review-read', ['--ledger', lb1, '--ledger', lb2]);
+    expect(dirtyRead.status, dirtyRead.err).toBe(EXIT.ok);
+    const dirtyRows = dirtyRead.out.split('---CONFIG---')[0]!.trim().split('\n').map(l => JSON.parse(l));
+    expect(dirtyRows.at(-1).review_freshness?.status).toBe('UNVERIFIED');
+  });
+
+  test('light-depth below-floor 0-runtime fix commit passes write, while code edit, blocking fix, or standard depth refuse', () => {
+    // Positive: light depth, Pass 1 fixed only below-floor informational item, followed by test-only commit.
+    const repo = makeCodeBranch('rl-light-done-', {
+      'src/tiny.ts': 'export const tiny = (x: number) => x + 1;\n',
+      'test/tiny.test.ts': 'export const ok = true;\n',
+    });
+    const runDir = path.join(repo.root, 'light-run');
+    writeCleanPassLedger(runDir, 'p1', 1);
+    logVerifiedReview(repo, {
+      pass: 1,
+      status: 'issues_found',
+      converged: false,
+      issues_found: 1,
+      critical: 0,
+      informational: 1,
+      findings: [{ fingerprint: 'test/tiny.test.ts:1:style', severity: 'INFORMATIONAL', blocking: false, action: 'fixed', locus: 'diff' }],
+    });
+    fs.writeFileSync(path.join(repo.work, 'test/tiny.test.ts'), 'export const ok = true;\nexport const extra = 1;\n');
+    repo.git('add', 'test/tiny.test.ts');
+    repo.git('commit', '-qm', 'test: tighten assertion');
+
+    const loopFile = path.join(repo.root, 'light-loop.json');
+    const sum = runBin(repo, 'gstack-review-scope', ['summary', '--since', SINCE, '--run', runDir, '--out', loopFile, '--json']);
+    expect(sum.status, sum.err).toBe(EXIT.ok);
+    const body = path.join(repo.root, 'light-body.md');
+    fs.writeFileSync(body, '## Summary\n');
+    const okWrite = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '61', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '@' + loopFile, '--body', body]);
+    expect(okWrite.status, okWrite.err).toBe(EXIT.ok);
+    const parsed = extractReceipt(fs.readFileSync(body, 'utf8'));
+    expect(parsed.receipt?.review_loop?.reviewed_tree).toBe(repo.git('rev-parse', 'HEAD^{tree}'));
+
+    // Negative A: runtime code edit after light Pass 1 refuses.
+    fs.writeFileSync(path.join(repo.work, 'src/tiny.ts'), 'export const tiny = (x: number) => x + 2;\n');
+    repo.git('add', 'src/tiny.ts');
+    repo.git('commit', '-qm', 'fix: unreviewed runtime change');
+    const badCodeWrite = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '61', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '@' + loopFile, '--body', body]);
+    expect(badCodeWrite.status).toBe(EXIT.refused);
+    expect(badCodeWrite.err).toContain('RECEIPT_REVIEW_LOOP_INCOMPLETE');
+
+    // Negative B: Pass 1 fixed a blocking finding -> test-only commit still refuses without Pass 2.
+    const repoBlock = makeCodeBranch('rl-light-blocking-', {
+      'src/tiny.ts': 'export const tiny = 1;\n',
+      'test/tiny.test.ts': 'export const ok = true;\n',
+    });
+    const runBlock = path.join(repoBlock.root, 'block-run');
+    writeCleanPassLedger(runBlock, 'p1', 1);
+    logVerifiedReview(repoBlock, {
+      pass: 1,
+      status: 'issues_found',
+      converged: false,
+      issues_found: 1,
+      critical: 0,
+      findings: [{ fingerprint: 'src/tiny.ts:1:correctness', severity: 'HIGH', blocking: true, action: 'fixed', locus: 'diff' }],
+    });
+    fs.writeFileSync(path.join(repoBlock.work, 'test/tiny.test.ts'), 'export const ok = 2;\n');
+    repoBlock.git('add', 'test/tiny.test.ts');
+    repoBlock.git('commit', '-qm', 'test: follow-up');
+    const loopBlock = path.join(repoBlock.root, 'block-loop.json');
+    expect(runBin(repoBlock, 'gstack-review-scope', ['summary', '--since', SINCE, '--run', runBlock, '--out', loopBlock]).status).toBe(EXIT.ok);
+    const bodyBlock = path.join(repoBlock.root, 'block-body.md');
+    fs.writeFileSync(bodyBlock, '## Summary\n');
+    const badBlockWrite = runBin(repoBlock, 'gstack-ship-receipt', ['write', '--pr', '62', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '@' + loopBlock, '--body', bodyBlock]);
+    expect(badBlockWrite.status).toBe(EXIT.refused);
+
+    // Negative C: full-depth (gate class) PR refuses test-only fix after below-floor Pass 1.
+    const repoStd = makeCodeBranch('rl-full-not-light-', {
+      'bin/gstack-gate': '#!/usr/bin/env bash\necho gate\n',
+      'test/big.test.ts': 'export const ok = true;\n',
+    });
+    const runStd = path.join(repoStd.root, 'std-run');
+    writeCleanPassLedger(runStd, 'p1', 1);
+    logVerifiedReview(repoStd, {
+      pass: 1,
+      status: 'issues_found',
+      converged: false,
+      issues_found: 1,
+      critical: 0,
+      informational: 1,
+      findings: [{ fingerprint: 'test/big.test.ts:1:style', severity: 'INFORMATIONAL', blocking: false, action: 'fixed', locus: 'diff' }],
+    });
+    fs.writeFileSync(path.join(repoStd.work, 'test/big.test.ts'), 'export const ok = false;\n');
+    repoStd.git('add', 'test/big.test.ts');
+    repoStd.git('commit', '-qm', 'test: follow-up on standard PR');
+    const loopStd = path.join(repoStd.root, 'std-loop.json');
+    expect(runBin(repoStd, 'gstack-review-scope', ['summary', '--since', SINCE, '--run', runStd, '--out', loopStd]).status).toBe(EXIT.ok);
+    const bodyStd = path.join(repoStd.root, 'std-body.md');
+    fs.writeFileSync(bodyStd, '## Summary\n');
+    const badStdWrite = runBin(repoStd, 'gstack-ship-receipt', ['write', '--pr', '63', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '@' + loopStd, '--body', bodyStd]);
+    expect(badStdWrite.status).toBe(EXIT.refused);
+  });
+
+  test('dirty working-tree review cannot certify committed HEAD tree, while clean committed review stays valid with untracked files', () => {
+    const repo = makeCodeBranch('rl-dirty-tree-', { 'src/app.ts': 'export const v = 1;\n' });
+    const runDir = path.join(repo.root, 'dirty-run');
+    writeCleanPassLedger(runDir, 'p1', 1);
+
+    // Dirty working tree edited WITHOUT committing, then reviewed while dirty.
+    fs.writeFileSync(path.join(repo.work, 'src/app.ts'), 'export const v = 2; // uncommitted fix\n');
+    logVerifiedReview(repo, { pass: 1 });
+    const loopDirty = path.join(repo.root, 'dirty-loop.json');
+    const sumDirty = runBin(repo, 'gstack-review-scope', ['summary', '--since', SINCE, '--run', runDir, '--out', loopDirty, '--json']);
+    expect(sumDirty.status, sumDirty.err).toBe(EXIT.ok);
+    expect(JSON.parse(sumDirty.out).reviewed_tree).toBeUndefined();
+
+    const bodyDirty = path.join(repo.root, 'dirty-body.md');
+    fs.writeFileSync(bodyDirty, '## Summary\n');
+    const wDirty = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '64', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '@' + loopDirty, '--body', bodyDirty]);
+    expect(wDirty.status).toBe(EXIT.refused);
+    expect(wDirty.err).toContain('RECEIPT_REVIEW_LOOP_INCOMPLETE');
+
+    // Now commit cleanly, review cleanly, drop an untracked scratch file, and verify write succeeds on committed HEAD.
+    repo.git('add', 'src/app.ts');
+    repo.git('commit', '-qm', 'fix: commit change');
+    const runClean = path.join(repo.root, 'clean-run');
+    writeCleanPassLedger(runClean, 'p1', 5);
+    logVerifiedReview(repo, { pass: 1, timestamp: at(15) });
+    fs.writeFileSync(path.join(repo.work, 'scratch-notes.tmp'), 'untracked note\n');
+    const loopClean = path.join(repo.root, 'clean-loop.json');
+    expect(runBin(repo, 'gstack-review-scope', ['summary', '--since', at(4), '--run', runClean, '--out', loopClean]).status).toBe(EXIT.ok);
+    const wClean = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '64', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '@' + loopClean, '--body', bodyDirty]);
+    expect(wClean.status, wClean.err).toBe(EXIT.ok);
+  });
+
+  test('Step 11 adversarial-native/targeted voice blockers avoid false conflict when recorded and still flag when omitted', () => {
+    const repo = makeCodeBranch('rl-voice-stage-', { 'src/v.ts': 'export const v = 1;\n' });
+    const runDir = path.join(repo.root, 'voice-run');
+    const p1Dir = path.join(runDir, 'p1');
+    fs.mkdirSync(p1Dir, { recursive: true });
+    const merged = path.join(p1Dir, 'merged.jsonl');
+    const judged = path.join(p1Dir, 'judged.jsonl');
+    const voiceBlocker = JSON.stringify({ id: 'adversarial-native-1', reader: 'adversarial-native', severity: 'CRITICAL', blocking: true, file: 'src/v.ts', line: 1, category: 'correctness', summary: 'edge case', raw: 'Blocks: yes\nSeverity: CRITICAL\n' }) + '\n';
+    fs.writeFileSync(merged, voiceBlocker);
+    fs.writeFileSync(judged, voiceBlocker);
+    const ledger = writeLedger(runDir, 'p1', [
+      { event: 'output', at: at(1), reader: 'specialist-batched', ids: [], review: true, merged },
+      { event: 'output', at: at(2), reader: 'adversarial-native', ids: ['adversarial-native-1'], review: true, merged },
+      { event: 'judge', at: at(3), ok: true, merged, judged, judged_sha256: promptHash(voiceBlocker), merged_ids: ['adversarial-native-1'], dropped: [], downgraded: [], added: 0, promoted: 0, folded: 0 },
+    ]);
+
+    const keyOf = (id: string) => `p1/${id}`;
+    const ledgers = [ledgerBlockers(ledger).map(b => ({ ...b, key: keyOf(b.id) }))];
+    const lPasses = [ledgerPass(ledger, keyOf)];
+    const cleanStep9 = { skill: 'review', via: 'ship', pass: 1, status: 'clean', status_source: 'claimed', issues_found: 0, critical: 0, completed: true, converged: true };
+    // Negative: NO adversarial-review row -> MUST flag claimed_clean_conflict.
+    expect(claimedCleanConflicts([cleanStep9], ledgers, lPasses, [cleanStep9]).length).toBeGreaterThan(0);
+
+    // Positive: adversarial-review row records the voice finding -> ZERO claimed_clean_conflict.
+    const voiceRow = {
+      skill: 'adversarial-review', via: 'ship', pass: 1, status: 'issues_found', issues_found: 1, critical: 1,
+      findings: [{ ledger_id: 'p1/adversarial-native-1', severity: 'CRITICAL', blocking: true, action: 'fixed' }],
+    };
+    expect(claimedCleanConflicts([cleanStep9], ledgers, lPasses, [cleanStep9, voiceRow])).toEqual([]);
+  });
+
+  test('3-pass chained range_base review is accepted when anchored to whole-PR Pass 1 and refused without anchor', () => {
+    const mb = '0'.repeat(40);
+    const c1 = '1'.repeat(40);
+    const c2 = '2'.repeat(40);
+    const c3 = '3'.repeat(40);
+    const t1 = 'a'.repeat(40);
+    const t2 = 'b'.repeat(40);
+    const t3 = 'c'.repeat(40);
+    const order = [mb, c1, c2, c3];
+    const isAnc = (a: string, b: string) => {
+      const ia = order.indexOf(a);
+      const ib = order.indexOf(b);
+      return ia >= 0 && ib >= 0 && ia <= ib;
+    };
+    const p1 = { skill: 'review', via: 'ship', pass: 1, completed: true, converged: false, commit_full: c1, tree: t1, range_base: mb, review_binding: { state: 'verified', start_wtree: t1, end_wtree: t1 }, review_freshness: { status: 'STALE', reason: 'stale' } };
+    const p2 = { skill: 'review', via: 'ship', pass: 2, completed: true, converged: false, commit_full: c2, tree: t2, range_base: c1, review_binding: { state: 'verified', start_wtree: t2, end_wtree: t2 }, review_freshness: { status: 'STALE', reason: 'stale' } };
+    const p3 = { skill: 'review', via: 'ship', pass: 3, completed: true, converged: true, commit_full: c3, tree: t3, range_base: c2, review_binding: { state: 'verified', start_wtree: t3, end_wtree: t3 }, review_freshness: { status: 'CURRENT', reason: 'clean' } };
+
+    expect(hasCoveringWholePrPass([p1, p2, p3], c2, mb, isAnc)).toBe(true);
+    expect(findCurrentFullReviewRow([p1, p2, p3], mb, isAnc, { headCommit: c3, headTree: t3 }).row).toBe(p3);
+    // Negative: unanchored P2 + P3 without P1 whole-PR pass MUST refuse.
+    expect(hasCoveringWholePrPass([p2, p3], c2, mb, isAnc)).toBe(false);
+    expect(findCurrentFullReviewRow([p2, p3], mb, isAnc, { headCommit: c3, headTree: t3 }).row).toBeNull();
+  });
+
+  test('--context-reviewed carries spliced base-merge hunks and never bypasses unreviewed direct edits', () => {
+    const repo = makeFixtureRepo({ prefix: 'rl-ctx-reviewed-' });
+    repos.push(repo);
+    const sharedAbs = path.join(repo.work, 'src/shared.ts');
+    fs.mkdirSync(path.dirname(sharedAbs), { recursive: true });
+    fs.writeFileSync(sharedAbs, 'export const top = 0;\nexport const mid1 = 1;\nexport const mid2 = 2;\nexport const mid3 = 3;\nexport const bot = 4;\n');
+    repo.git('add', 'src/shared.ts');
+    repo.git('commit', '-qm', 'seed shared.ts');
+    repo.git('push', '-q', 'origin', 'main');
+
+    repo.git('checkout', '-qb', 'feat');
+    fs.writeFileSync(sharedAbs, 'export const top = 0;\nexport const mid1 = 1;\nexport const mid2 = 2;\nexport const mid3 = 3;\nexport const bot = 40;\n');
+    repo.git('add', 'src/shared.ts');
+    repo.git('commit', '-qm', 'feat: update bot');
+    const runDir = path.join(repo.root, 'ctx-run');
+    writeCleanPassLedger(runDir, 'p1', 1);
+    logVerifiedReview(repo, { pass: 1 });
+
+    // Base branch edits a non-overlapping line in the same file -> merge into feat splices hunks.
+    repo.git('checkout', '-q', 'main');
+    fs.writeFileSync(sharedAbs, 'export const top = 99;\nexport const mid1 = 1;\nexport const mid2 = 2;\nexport const mid3 = 3;\nexport const bot = 4;\n');
+    repo.git('add', 'src/shared.ts');
+    repo.git('commit', '-qm', 'main: update top');
+    repo.git('push', '-q', 'origin', 'main');
+
+    repo.git('checkout', '-q', 'feat');
+    repo.git('merge', '--no-edit', '-q', 'origin/main');
+
+    const headTree = repo.git('rev-parse', 'HEAD^{tree}');
+    const scopedFile = path.join(repo.root, 'context-reviewed.json');
+    fs.writeFileSync(scopedFile, JSON.stringify({ tree: headTree, paths: ['src/shared.ts'], verdict: 'clean', reviewer: 'opus-5-5' }));
+    const loopFile = path.join(repo.root, 'ctx-loop.json');
+    expect(runBin(repo, 'gstack-review-scope', ['summary', '--since', SINCE, '--run', runDir, '--out', loopFile]).status).toBe(EXIT.ok);
+    const body = path.join(repo.root, 'ctx-body.md');
+    fs.writeFileSync(body, '## Summary\n');
+
+    // Positive: valid --context-reviewed allows spliced base-merge file.
+    const okWrite = runBin(repo, 'gstack-ship-receipt', [
+      'write', '--pr', '65', '--base', 'main', '--session-kind', 'unattended',
+      '--review-loop', '@' + loopFile, '--context-reviewed', scopedFile, '--body', body,
+    ]);
+    expect(okWrite.status, okWrite.err).toBe(EXIT.ok);
+
+    // Negative: WITHOUT a base merge, --context-reviewed must NOT allow an unreviewed product edit.
+    const repoDirect = makeCodeBranch('rl-ctx-direct-', { 'src/direct.ts': 'export const d = 1;\n' });
+    const runDirect = path.join(repoDirect.root, 'direct-run');
+    writeCleanPassLedger(runDirect, 'p1', 1);
+    logVerifiedReview(repoDirect, { pass: 1 });
+    fs.writeFileSync(path.join(repoDirect.work, 'src/direct.ts'), 'export const d = 2;\n');
+    repoDirect.git('add', 'src/direct.ts');
+    repoDirect.git('commit', '-qm', 'feat: unreviewed direct edit');
+    const directTree = repoDirect.git('rev-parse', 'HEAD^{tree}');
+    const directScoped = path.join(repoDirect.root, 'direct-scoped.json');
+    fs.writeFileSync(directScoped, JSON.stringify({ tree: directTree, paths: ['src/direct.ts'], verdict: 'clean', reviewer: 'opus-5-5' }));
+    const directLoop = path.join(repoDirect.root, 'direct-loop.json');
+    expect(runBin(repoDirect, 'gstack-review-scope', ['summary', '--since', SINCE, '--run', runDirect, '--out', directLoop]).status).toBe(EXIT.ok);
+    const directBody = path.join(repoDirect.root, 'direct-body.md');
+    fs.writeFileSync(directBody, '## Summary\n');
+    const badDirect = runBin(repoDirect, 'gstack-ship-receipt', [
+      'write', '--pr', '66', '--base', 'main', '--session-kind', 'unattended',
+      '--review-loop', '@' + directLoop, '--context-reviewed', directScoped, '--body', directBody,
+    ]);
+    expect(badDirect.status).toBe(EXIT.refused);
+  });
+
+  test('publishes_numbers requires review_loop in inline mode, excluded paths do not trigger publishes_numbers, and exempt read-side receipts stay accepted', () => {
+    const shaA = 'a'.repeat(40);
+    const shaB = 'b'.repeat(40);
+    const treeA = '1'.repeat(40);
+    const treeB = '2'.repeat(40);
+
+    // Fix #7b: lean light/docs receipt with publishes_numbers: true STILL requires review_loop.
+    expect(requiresReviewLoop({
+      schema_version: 1, head: shaA, head_tree: treeA, gstack_version: REVIEW_LOOP_ENFORCE_VERSION,
+      review_depth: depthObj(shaA, shaB, { depth: 'light', class: 'docs', mode: 'lean', runtime_lines: 0, publishes_numbers: true }),
+    }, undefined, { freshWrite: true })).toBe(true);
+    expect(requiresReviewLoop({
+      schema_version: 1, head: shaA, head_tree: treeA, gstack_version: REVIEW_LOOP_ENFORCE_VERSION,
+      review_depth: depthObj(shaA, shaB, { depth: 'light', class: 'docs', mode: 'lean', runtime_lines: 0 }),
+    }, undefined, { freshWrite: true })).toBe(false);
+
+    // Fix #7a: numeric prose inside an excluded review_exclude_paths file does NOT set publishes_numbers.
+    const repoExcl = makeCodeBranch('rl-excl-num-', {
+      'generated/report.txt': 'Benchmark pass rate improved to 98.4% (n = 500) at p < 0.01.\n',
+      'docs/plain.md': 'Plain documentation note without metrics.\n',
+    }, {
+      policy: {
+        ...BASE_POLICY,
+        min_gstack_version: REVIEW_POLICY_KEY_VERSION,
+        review_exclude_paths: ['generated/report.txt'],
+      },
+    });
+    const revExcl = receiptReviewAtHead(repoExcl.work, 'main', path.resolve('bin'), repoExcl.git('rev-parse', 'HEAD'));
+    expect(revExcl.exclude.state).toBe('active');
+    if (revExcl.exclude.state === 'active') expect(revExcl.exclude.excluded.has('generated/report.txt')).toBe(true);
+    expect(revExcl.depth.publishes_numbers).toBeUndefined();
+
+    // Fix #8: legacy, base_red, conditional, and platform read-side receipts are exempt even with prior reviewed_tree or counters.
+    const staleLoop = { passes: 1, blocking_found: 0, deferred: 0, unrecorded: 1, reviewed_tree: treeB };
+    const legacy: Partial<ShipReceipt> = { schema_version: 1, head: shaA, head_tree: treeA, gstack_version: '1.109.0.0', review_depth: depthObj(shaA, shaB), review_loop: staleLoop };
+    expect(reviewLoopProblems(legacy).ok).toBe(true);
+    const baseRed = { schema_version: 1 as const, head: shaA, head_tree: treeA, gstack_version: REVIEW_LOOP_ENFORCE_VERSION, base_red: { run_id: 1 }, review_depth: depthObj(shaA, shaB), review_loop: staleLoop };
+    expect(reviewLoopProblems(baseRed as any).ok).toBe(true);
+    const conditional: Partial<ShipReceipt> = { schema_version: 1, head: shaA, head_tree: treeA, gstack_version: REVIEW_LOOP_ENFORCE_VERSION, review_depth: depthObj(shaA, shaB), review_loop: staleLoop };
+    expect(reviewLoopProblems(conditional, { conditional: true }).ok).toBe(true);
+    const platform: Partial<ShipReceipt> = {
+      schema_version: 1, head: shaA, head_tree: treeA, gstack_version: REVIEW_LOOP_ENFORCE_VERSION,
+      review_depth: depthObj(shaA, shaB, { depth: 'platform', mode: 'platform', platform_review: { id: 'pr-1' } as any }),
+      review_loop: staleLoop,
+    };
+    expect(reviewLoopProblems(platform).ok).toBe(true);
+    // Negative: non-exempt live receipt with dirty counter or mismatched reviewed_tree STILL fails.
+    expect(reviewLoopProblems(conditional).ok).toBe(false);
+
+    // Bonus cleanup: covering Pass 2 review row with missing p2 ledger under --run flags ledger_verify_dirty.
+    const repoNoP2 = makeCodeBranch('rl-missing-p2-', { 'src/x.ts': 'export const x = 1;\n' });
+    const runOnlyP1 = path.join(repoNoP2.root, 'only-p1');
+    writeCleanPassLedger(runOnlyP1, 'p1', 1);
+    logVerifiedReview(repoNoP2, { pass: 1 });
+    logVerifiedReview(repoNoP2, { pass: 2, range_base: null, timestamp: at(12) });
+    const sumNoP2 = runBin(repoNoP2, 'gstack-review-scope', ['summary', '--since', SINCE, '--run', runOnlyP1, '--json']);
+    expect(sumNoP2.status, sumNoP2.err).toBe(EXIT.ok);
+    const noP2Json = JSON.parse(sumNoP2.out);
+    expect(noP2Json.ledger_verify_dirty?.some((s: string) => s.includes('pass p2'))).toBe(true);
   });
 });

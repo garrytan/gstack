@@ -26,6 +26,21 @@ function isWholePrPassShape(
   return false;
 }
 
+/** True when a CURRENT review row bound to a clean committed tree rather than a dirty working tree. */
+export function rowBoundToCommittedTree(r: Record<string, any>, headTree: string | undefined): boolean {
+  if (!headTree) return true;
+  if (r.dirty === true) return false;
+  const rt = typeof r.tree === 'string' && HEX_SHA.test(r.tree) ? r.tree.toLowerCase() : '';
+  const wt = typeof r.wtree === 'string' && HEX_SHA.test(r.wtree) ? r.wtree.toLowerCase() : '';
+  const ew = typeof r.review_binding?.end_wtree === 'string' && HEX_SHA.test(r.review_binding.end_wtree)
+    ? r.review_binding.end_wtree.toLowerCase() : '';
+  if (wt && rt && wt !== rt) return false;
+  if (ew && rt && ew !== rt) return false;
+  if (wt && !rt && wt !== headTree) return false;
+  if (ew && !rt && ew !== headTree) return false;
+  return true;
+}
+
 export function isVerifiedWholePrRow(
   r: Record<string, any>,
   mergeBase: string | null,
@@ -37,7 +52,7 @@ export function isVerifiedWholePrRow(
 }
 
 /**
- * True when an earlier completed whole-PR review pass covers mergeBase..targetCommit.
+ * True when completed whole-PR / chained range-base review passes cover mergeBase..targetCommit.
  * Also accepts Step 9.4 fix-first Pass 1 rows (review_binding.state === 'changed') when
  * start_wtree matches targetCommit^{tree} and targetCommit is at or before commit_full.
  */
@@ -48,28 +63,41 @@ export function hasCoveringWholePrPass(
   isAncestor: (anc: string, desc: string) => boolean,
   treeOf?: (commit: string) => string | null,
   mergeBaseOf?: (commit: string) => string | null,
+  visited: Set<string> = new Set(),
 ): boolean {
   const target = targetCommit.toLowerCase();
+  if (visited.has(target)) return false;
+  visited.add(target);
   let targetTree: string | null | undefined;
   const resolveTargetTree = () => {
     if (targetTree === undefined) targetTree = treeOf?.(target)?.toLowerCase() ?? null;
     return targetTree;
   };
-  return rows.some(r => {
-    if (!isWholePrPassShape(r, mergeBase, mergeBaseOf)) return false;
+  const coversTarget = (r: Record<string, any>): boolean => {
     const commit = typeof r.commit_full === 'string' ? r.commit_full.toLowerCase() : '';
     if (!HEX_SHA.test(commit)) return false;
     const st = r.review_binding?.state;
-    if (st === 'verified' || st === 'incomplete') {
-      return commit === target || isAncestor(target, commit);
-    }
+    if (st === 'verified' || st === 'incomplete') return commit === target || isAncestor(target, commit);
     if (st === 'changed') {
       const startWtree = typeof r.review_binding?.start_wtree === 'string' ? r.review_binding.start_wtree.toLowerCase() : '';
       if (!HEX_SHA.test(startWtree)) return false;
       const tTree = resolveTargetTree();
-      if (!tTree || startWtree !== tTree) return false;
-      return commit === target || isAncestor(target, commit);
+      return !!tTree && startWtree === tTree && (commit === target || isAncestor(target, commit));
     }
     return false;
-  });
+  };
+  for (const r of rows) {
+    if (!r || r.via !== 'ship' || r.skill !== 'review' || r.completed !== true) continue;
+    if (r.scope === 'scoped' || r.scope === 'fix-range') continue;
+    if (!coversTarget(r)) continue;
+    if (isWholePrPassShape(r, mergeBase, mergeBaseOf)) return true;
+    if (typeof r.range_base === 'string' && HEX_SHA.test(r.range_base)) {
+      const rb = r.range_base.toLowerCase();
+      if (rb !== target && isAncestor(rb, target)
+        && hasCoveringWholePrPass(rows, rb, mergeBase, isAncestor, treeOf, mergeBaseOf, visited)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }

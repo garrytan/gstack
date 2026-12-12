@@ -159,8 +159,9 @@ export function claimedCleanConflicts(
     const passNum = m[1]!;
     const isVoiceBlocker = (b: LedgerBlocker) => {
       const bare = (b.id ?? '').split('/').pop() ?? '';
-      const role = bare ? roleOf(bare) : '';
-      return role === 'outside-voice' || role === 'codex' || role === 'claude-voice' || role === 'voices';
+      const role = b.reader ? roleOf(b.reader) : (bare ? roleOf(bare) : '');
+      return role === 'outside-voice' || role === 'codex' || role === 'claude-voice' || role === 'voices'
+        || role === 'adversarial-native' || role === 'adversarial' || role === 'targeted';
     };
     const nativeBlockers = blockers.filter(b => !isVoiceBlocker(b));
     const voiceBlockers = blockers.filter(isVoiceBlocker);
@@ -168,7 +169,8 @@ export function claimedCleanConflicts(
       r.skill === 'adversarial-review'
       && (String(r.pass) === passNum
         || (Array.isArray(r.findings) && r.findings.some((f: any) => typeof f?.ledger_id === 'string' && f.ledger_id.startsWith(`p${passNum}/`)))));
-    const voiceRecorded = voiceRows.some(r => !isClaimedCleanRow(r) && (Number(r.issues_found ?? 0) > 0 || Number(r.critical ?? 0) > 0 || (Array.isArray(r.findings) && r.findings.length > 0)));
+    const voiceRecorded = voiceRows.some(r => !isClaimedCleanRow(r) && (Number(r.issues_found ?? 0) > 0 || Number(r.critical ?? 0) > 0 || (Array.isArray(r.findings) && r.findings.length > 0)))
+      || (voiceBlockers.length > 0 && voiceBlockers.every(b => allRunRows.some(r => !isClaimedCleanRow(r) && Array.isArray(r.findings) && r.findings.some((f: any) => f?.ledger_id === b.id || f?.ledger_id === `p${passNum}/${b.id}`))));
     for (const r of passes.filter(r => String(r.pass) === passNum)) {
       if (!isClaimedCleanRow(r)) continue;
       if (nativeBlockers.length > 0) {

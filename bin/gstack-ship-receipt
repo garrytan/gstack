@@ -64,7 +64,7 @@ import { RISK_CLASSES, type RiskClass } from '../lib/review-risk';
 import { checkReceiptProse, proseLine } from '../lib/ship-receipt-prose';
 import { resolveStateRoot } from '../lib/state-root';
 import { readPause, receiptBaseRed } from '../lib/base-red';
-import { bodyLineText, bodyListsLine, INTERNAL_ID, keepsInternalIds, publicRuledNote, readRuledNotes, redactInternalIds, RELAYED_REF, repoRuledNotes, ruledEdits, ruledNoteText, shiftedRulings } from '../lib/ruled-notes';
+import { bodyLineText, bodyListsLine, fingerprintAliases, INTERNAL_ID, keepsInternalIds, publicRuledNote, readRuledNotes, redactInternalIds, RELAYED_REF, repoRuledNotes, ruledEdits, ruledNoteText, shiftedRulings } from '../lib/ruled-notes';
 import { renderMode, repoVisibility } from '../lib/approval-record';
 import { appliedGateDispositions, gateDispositionText, publicGateDisposition } from '../lib/gate-dispositions';
 import { securityFingerprints } from '../lib/security-findings';
@@ -435,22 +435,24 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     if (loopOpen.length && unruledOpenBlockers(loopRaw, ruledNotes, onHead).length) cachedLiveRows = readLiveReviewRows(repoRoot, base, product.head_tree);
     const rows = cachedLiveRows ?? [];
     const shifted = rows.length && ruledNotes.length ? shiftedRulings(repoRoot, loopOpen, rows, ruledNotes, onHead) : [];
+    const addCleared = (fp: string) => { for (const a of fingerprintAliases(fp)) clearedFingerprints.add(a); };
     for (const n of ruledNotes) {
       if (typeof n.finding === 'string' && !n.finding.startsWith('edit:') && typeof n.head === 'string' && onHead(n.head)) {
-        clearedFingerprints.add(n.finding);
+        addCleared(n.finding);
       }
     }
     for (const s of shifted) {
       process.stderr.write(s.line + '\n');
-      if (typeof s.finding === 'string') clearedFingerprints.add(s.finding);
+      if (typeof s.finding === 'string') addCleared(s.finding);
     }
     for (const b of loopOpen) {
       if (b && typeof b === 'object') {
         const id = typeof (b as any).id === 'string' ? (b as any).id : '';
         const fp = typeof (b as any).fingerprint === 'string' ? (b as any).fingerprint : '';
-        if ((id && clearedFingerprints.has(id)) || (fp && clearedFingerprints.has(fp))) {
-          if (id) clearedFingerprints.add(id);
-          if (fp) clearedFingerprints.add(fp);
+        if ((id && fingerprintAliases(id).some(a => clearedFingerprints.has(a)))
+          || (fp && fingerprintAliases(fp).some(a => clearedFingerprints.has(a)))) {
+          if (id) addCleared(id);
+          if (fp) addCleared(fp);
         }
       }
     }
@@ -554,7 +556,8 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       ? new Set(ruledEdits(repoRoot, [...new Set(editNotes.map(n => n.finding.slice('edit:'.length)).filter(Boolean))], receipt.head, editNotes).ruled.keys())
       : undefined;
     const excludedPaths = review.exclude.state === 'active' ? review.exclude.excluded : undefined;
-    const live = checkLiveReviewCoverage({ repoRoot, base, head: receipt.head, headTree: receipt.head_tree, rows: liveRows, loopRaw: loopRawOuter, clearedFingerprints, mergeBase: null, pregateFile, auditedDocPaths, ruledEditPaths, excludedPaths });
+    const contextReviewedPaths = scoped?.ok ? new Set(scoped.review.paths) : undefined;
+    const live = checkLiveReviewCoverage({ repoRoot, base, head: receipt.head, headTree: receipt.head_tree, rows: liveRows, loopRaw: loopRawOuter, clearedFingerprints, mergeBase: null, pregateFile, auditedDocPaths, ruledEditPaths, excludedPaths, contextReviewedPaths, receiptDepth: receipt.review_depth });
     if (!live.ok) {
       process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', live.code, `${live.message}; nothing written`) + '\n');
       return EXIT.refused;

@@ -31,14 +31,15 @@ GSTACK_HOME="$_gstack_sr_root"
 REVIEW_BASE="${GSTACK_REVIEW_BASE:-}"
 REVIEW_RUN="${GSTACK_REVIEW_RUN:-}"
 REVIEW_LEDGERS=""
+_NL=$'\n'
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --base) [ "$#" -ge 2 ] && { REVIEW_BASE="$2"; shift 2; continue; } ;;
     --base=*) REVIEW_BASE="${1#--base=}"; shift; continue ;;
     --run) [ "$#" -ge 2 ] && { REVIEW_RUN="$2"; shift 2; continue; } ;;
     --run=*) REVIEW_RUN="${1#--run=}"; shift; continue ;;
-    --ledger) [ "$#" -ge 2 ] && { REVIEW_LEDGERS="${REVIEW_LEDGERS:+${REVIEW_LEDGERS}$(printf '\n')}$2"; shift 2; continue; } ;;
-    --ledger=*) REVIEW_LEDGERS="${REVIEW_LEDGERS:+${REVIEW_LEDGERS}$(printf '\n')}${1#--ledger=}"; shift; continue ;;
+    --ledger) [ "$#" -ge 2 ] && { REVIEW_LEDGERS="${REVIEW_LEDGERS:+${REVIEW_LEDGERS}${_NL}}$2"; shift 2; continue; } ;;
+    --ledger=*) REVIEW_LEDGERS="${REVIEW_LEDGERS:+${REVIEW_LEDGERS}${_NL}}${1#--ledger=}"; shift; continue ;;
   esac
   shift
 done

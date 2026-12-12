@@ -24,7 +24,7 @@ import { collectCommit } from './review-collect';
 import { classifyPath, platformFits, scanNumbers } from './review-depth';
 import { holdsOpen, prOutsideDiffChecker, reviewFreshness, RULABLE, rulingGap, unresolvedFinding, withCollectedFindings } from './review-evidence';
 import { AUTH_PATH_PREFIXES, matchRisk, MONEY_PATH_TOKENS } from './review-risk';
-import { hasCoveringWholePrPass, isVerifiedWholePrRow } from './review-row-coverage';
+import { hasCoveringWholePrPass, isVerifiedWholePrRow, rowBoundToCommittedTree } from './review-row-coverage';
 import { readRuledNotes } from './ruled-notes';
 import { buildRunManifest, computePromptSha, GIT_SHA_RE, type RunManifest } from './run-manifest';
 import { runScriptSync } from './script-invocation';
@@ -70,7 +70,7 @@ export function isLegacyReceipt(r: Partial<ShipReceipt>): boolean {
 
 function depthRequiresLoop(rd: Partial<ReviewDepthLike> | undefined): boolean {
   if (!rd) return false;
-  if (rd.depth === 'full' || rd.depth === 'standard' || rd.class === 'gate' || (rd.risk?.length ?? 0) > 0) return true;
+  if (rd.depth === 'full' || rd.depth === 'standard' || rd.class === 'gate' || (rd.risk?.length ?? 0) > 0 || rd.publishes_numbers === true) return true;
   if (rd.mode === 'panel' && !isZeroReaderDocsDepth(rd)) return true;
   return false;
 }
@@ -134,8 +134,9 @@ export function reviewLoopProblems(r: Partial<ShipReceipt>, opts: ReviewLoopChec
   const raw = opts.loopRaw;
   const loop = parseReviewLoop(raw ?? r.review_loop);
   const reasons: string[] = [];
+  const exemptRead = !opts.freshWrite && (isLegacyReceipt(r) || Boolean(r.base_red) || Boolean(opts.conditional) || isPlatformReceipt(r));
 
-  if (loop || raw) {
+  if (!exemptRead && (loop || raw)) {
     const unrecorded = countField(raw, loop?.unrecorded, 'unrecorded');
     const missingRows = countField(raw, loop?.missing_rows, 'missing_rows');
     const unbound = countField(raw, loop?.unbound, 'unbound');
@@ -151,7 +152,7 @@ export function reviewLoopProblems(r: Partial<ShipReceipt>, opts: ReviewLoopChec
     if (reasons.length) return { ok: false, code: 'RECEIPT_REVIEW_LOOP_INCOMPLETE', message: reasons.join('; ') };
   }
 
-  if (!opts.freshWrite && loop?.reviewed_tree && HEX_TREE.test(loop.reviewed_tree)) {
+  if (!opts.freshWrite && !exemptRead && loop?.reviewed_tree && HEX_TREE.test(loop.reviewed_tree)) {
     const trees = allowedTrees(r);
     if (trees.length && !trees.includes(loop.reviewed_tree.toLowerCase())) {
       return { ok: false, code: 'RECEIPT_REVIEW_LOOP_INCOMPLETE', message: `review_loop.reviewed_tree (${loop.reviewed_tree.slice(0, 12)}) does not match receipt head tree (${trees[0]!.slice(0, 12)})` };
@@ -296,7 +297,8 @@ function rowWasCleanAtOwnCommit(
     && (!Array.isArray(row.findings) || !row.findings.some((f: any) => unresolvedFinding(f)));
   if (cleanSelf) return true;
   if ((st === 'verified' || st === 'incomplete') && row.converged === false) {
-    if (Array.isArray(row.ruled_notes) && row.ruled_notes.length > 0 && row.status === 'clean' && openCount === 0) return true;
+    if (Array.isArray(row.ruled_notes) && row.ruled_notes.length > 0 && row.status === 'clean' && openCount === 0
+      && Number(row.critical ?? 0) === 0 && (!Array.isArray(row.findings) || !row.findings.some((f: any) => unresolvedFinding(f)))) return true;
     return openHoldingsClearedBy(row, cleared);
   }
   return false;
@@ -384,6 +386,7 @@ export function postReviewNonProductOnly(opts: {
   auditedDocPaths?: ReadonlySet<string>;
   ruledEditPaths?: ReadonlySet<string>;
   excludedPaths?: ReadonlySet<string>;
+  contextReviewedPaths?: ReadonlySet<string>;
 }): boolean {
   const { repoRoot, base, reviewedCommit: R, head } = opts;
   if (!HEX_TREE.test(R) || !HEX_TREE.test(head) || R.toLowerCase() === head.toLowerCase()) return false;
@@ -425,7 +428,7 @@ export function postReviewNonProductOnly(opts: {
     }
     const cls = classByPath.get(p);
     if (cls === 'metadata' || cls === 'generated') { allowedNonBase.push(p); continue; }
-    if (opts.ruledEditPaths?.has(p) || opts.excludedPaths?.has(p)) { allowedNonBase.push(p); continue; }
+    if (opts.ruledEditPaths?.has(p) || opts.excludedPaths?.has(p) || (mbR !== mbH && opts.contextReviewedPaths?.has(p))) { allowedNonBase.push(p); continue; }
     if (cls === 'test') return false;
     if (classifyPath(p, repoRoot) !== 'docs') return false;
     const collected = getDocCollected();
@@ -443,6 +446,36 @@ export function postReviewNonProductOnly(opts: {
   return typeof beforeId === 'string' && typeof afterId === 'string' && beforeId === afterId;
 }
 
+/** Light-depth NEXT: done path (lib/review-depth.ts): Pass 1 fixed only below-floor findings and R..HEAD has 0 runtime lines. */
+function lightZeroRuntimeFixAllowed(opts: {
+  repoRoot: string;
+  head: string;
+  headTree?: string;
+  row: Record<string, any>;
+  receiptDepth?: Partial<ReviewDepthLike>;
+  isAncestor: (anc: string, desc: string) => boolean;
+  excludedPaths?: ReadonlySet<string>;
+}): boolean {
+  const rd = opts.receiptDepth;
+  if (!rd || rd.depth !== 'light' || rd.class === 'gate' || (rd.risk?.length ?? 0) > 0 || rd.publishes_numbers === true) return false;
+  const r = opts.row;
+  const st = r.review_binding?.state;
+  if (r.completed !== true || (st !== 'verified' && st !== 'incomplete' && st !== 'changed')) return false;
+  if (st !== 'changed' && r.dirty === true) return false;
+  if (Number(r.critical ?? 0) > 0) return false;
+  const findings = Array.isArray(r.findings) ? r.findings : [];
+  if (findings.some((f: any) => unresolvedFinding(f) || isCriticalFinding(f) || f?.blocking === true)) return false;
+  const R = typeof r.commit_full === 'string' && HEX_TREE.test(r.commit_full) ? r.commit_full.toLowerCase() : '';
+  const H = opts.head.toLowerCase();
+  if (!R || (R !== H && !opts.isAncestor(R, H))) return false;
+  if (R === H) return rowBoundToCommittedTree(r, opts.headTree);
+  const c = collectCommit(opts.repoRoot, R, H);
+  if (c.errors.length || !c.paths.length) return false;
+  if (!c.paths.every(p => opts.excludedPaths?.has(p) || classifyPath(p, opts.repoRoot) === 'tests' || classifyPath(p, opts.repoRoot) === 'docs')) return false;
+  if (matchRisk({ codePaths: c.paths, added: c.added, removed: c.removed, scopeAuth: true }).size > 0) return false;
+  return !scanNumbers(c.added).publishes;
+}
+
 /** Find the newest CURRENT non-scoped full review row covering HEAD and the full mergeBase..HEAD range. */
 export function findCurrentFullReviewRow(
   rows: readonly Record<string, any>[],
@@ -455,6 +488,7 @@ export function findCurrentFullReviewRow(
     treeOf?: (commit: string) => string | null;
     mergeBaseOf?: (commit: string) => string | null;
     postReviewAllowed?: (row: Record<string, any>) => boolean;
+    lightDoneAllowed?: (row: Record<string, any>) => boolean;
   } = {},
 ): { row: Record<string, any> | null; reason?: string } {
   const reviewRows = rows.filter(r => r && r.via === 'ship' && r.skill === 'review');
@@ -463,11 +497,12 @@ export function findCurrentFullReviewRow(
   const headCommit = opts.headCommit && HEX_TREE.test(opts.headCommit) ? opts.headCommit.toLowerCase() : undefined;
   const cleared = opts.clearedFingerprints ?? new Set<string>();
   const coversHead = (r: Record<string, any>): boolean => {
-    if (r.review_freshness?.status === 'CURRENT') return true;
+    if (r.review_freshness?.status === 'CURRENT' && rowBoundToCommittedTree(r, headTree)) return true;
     if (rowCoversHeadViaClearedRulings(r, headTree, cleared)) return true;
     if (opts.postReviewAllowed && r.review_freshness?.status === 'STALE' && rowWasCleanAtOwnCommit(r, opts.treeOf, cleared)) {
       return opts.postReviewAllowed(r);
     }
+    if (opts.lightDoneAllowed?.(r)) return true;
     return false;
   };
   const current = reviewRows.filter(r => r.scope !== 'scoped' && r.scope !== 'fix-range' && coversHead(r));
@@ -476,7 +511,7 @@ export function findCurrentFullReviewRow(
       const fixCheckAtHead = rows.filter(r =>
         r && r.via === 'ship' && r.skill === 'review-fix-check'
         && typeof r.tree === 'string' && r.tree.toLowerCase() === headTree
-        && ((r.completed === true && r.converged === true && r.review_freshness?.status === 'CURRENT')
+        && ((r.completed === true && r.converged === true && r.review_freshness?.status === 'CURRENT' && rowBoundToCommittedTree(r, headTree))
           || rowCoversHeadViaClearedRulings(r, headTree, cleared)));
       for (let i = fixCheckAtHead.length - 1; i >= 0; i--) {
         const fc = fixCheckAtHead[i]!;
@@ -598,15 +633,18 @@ export function readLiveReviewRows(repoRoot: string, base?: string, knownTree?: 
       catch { return null; }
     });
     withCollectedFindings(recs.filter((r): r is Record<string, any> => r !== null));
-    const tree = knownTree && HEX_TREE.test(knownTree)
-      ? knownTree
+    const hasKnownTree = Boolean(knownTree && HEX_TREE.test(knownTree));
+    const tree = hasKnownTree
+      ? knownTree!
       : (spawnSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: repoRoot, encoding: 'utf8', timeout: 15_000 }).stdout ?? '').trim();
-    const dirty = (spawnSync('git', ['status', '--porcelain'], { cwd: repoRoot, encoding: 'utf8', timeout: 15_000 }).stdout ?? '').trim();
     let now = tree || 'unknown';
-    if (dirty) {
-      const wtreeBin = path.resolve(import.meta.dir, '..', 'bin', 'gstack-wtree');
-      const wr = runScriptSync(wtreeBin, ['--review'], { cwd: repoRoot, encoding: 'utf8', timeout: 15_000 });
-      now = (wr.status === 0 ? (wr.stdout ?? '').trim() : '') || 'unknown';
+    if (!hasKnownTree) {
+      const dirty = (spawnSync('git', ['status', '--porcelain'], { cwd: repoRoot, encoding: 'utf8', timeout: 15_000 }).stdout ?? '').trim();
+      if (dirty) {
+        const wtreeBin = path.resolve(import.meta.dir, '..', 'bin', 'gstack-wtree');
+        const wr = runScriptSync(wtreeBin, ['--review'], { cwd: repoRoot, encoding: 'utf8', timeout: 15_000 });
+        now = (wr.status === 0 ? (wr.stdout ?? '').trim() : '') || 'unknown';
+      }
     }
     const hasAnyFindings = recs.some(r => r && Array.isArray(r.findings) && r.findings.length > 0);
     let dispositions: ReturnType<typeof readGateDispositions> = [];
@@ -682,6 +720,8 @@ export function checkLiveReviewCoverage(opts: {
   auditedDocPaths?: ReadonlySet<string>;
   ruledEditPaths?: ReadonlySet<string>;
   excludedPaths?: ReadonlySet<string>;
+  contextReviewedPaths?: ReadonlySet<string>;
+  receiptDepth?: Partial<ReviewDepthLike>;
 }): LiveCoverageVerdict {
   if (!opts.rows) {
     return { ok: false, code: 'RECEIPT_REVIEW_LOOP_INCOMPLETE', message: 'gstack-review-read failed while verifying CURRENT review coverage for HEAD' };
@@ -722,6 +762,10 @@ export function checkLiveReviewCoverage(opts: {
     auditedDocPaths: opts.auditedDocPaths,
     ruledEditPaths: opts.ruledEditPaths,
     excludedPaths: opts.excludedPaths,
+    contextReviewedPaths: opts.contextReviewedPaths,
+  });
+  const lightDoneAllowed = (row: Record<string, any>) => lightZeroRuntimeFixAllowed({
+    repoRoot: opts.repoRoot, head: opts.head, headTree: opts.headTree, row, receiptDepth: opts.receiptDepth, isAncestor, excludedPaths: opts.excludedPaths,
   });
 
   const found = findCurrentFullReviewRow(opts.rows, mergeBase, isAncestor, {
@@ -731,6 +775,7 @@ export function checkLiveReviewCoverage(opts: {
     treeOf,
     mergeBaseOf,
     postReviewAllowed,
+    lightDoneAllowed,
   });
   if (!found.row) {
     return { ok: false, code: 'RECEIPT_REVIEW_LOOP_INCOMPLETE', message: found.reason ?? 'no CURRENT full review covers HEAD' };
