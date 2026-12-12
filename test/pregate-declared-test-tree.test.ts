@@ -173,6 +173,21 @@ describe('declared test trees', () => {
     expect(stDef.out).toContain('not run here');
     expect(stDef.out).toContain('live-tests.yml/live');
 
+    // Unrelated prefix-sharing workflow (tests/live-legacy/) must NOT be named as clearing tests/live/**.
+    const legacyWf = 'name: Legacy\non: [workflow_dispatch]\njobs:\n  legacy:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: node --test tests/live-legacy/*.test.js\n';
+    const legacyRepo = makeFixtureRepo({
+      pregate: { ...BASE_PREGATE, dependencies: { ...BASE_PREGATE.dependencies, 'tests/live/**': [] } },
+      baseFiles: { ...BASE_FILES, '.github/workflows/legacy.yml': legacyWf },
+    });
+    repos.push(legacyRepo);
+    expect(runBin(legacyRepo, 'gstack-checks', ['trust', '--base', 'main']).status).toBe(0);
+    commit(legacyRepo, { 'tests/live/x.test.js': TIER_TEST + '// legacy boundary\n' });
+    expect(runBin(legacyRepo, 'gstack-checks', ['run', '--base', 'main']).status).toBe(0);
+    const stLeg = runBin(legacyRepo, 'gstack-checks', ['status', '--base', 'main']);
+    expect(stLeg.status).toBe(0);
+    expect(stLeg.out).not.toContain('legacy.yml/legacy');
+    expect(stLeg.out).toContain('tests/live/** CI tier');
+
     // 2. Tests-only repo (no typecheck) with tests/live/**-only diff: quick skips (never VERIFY PASS), status does not deadlock.
     const testsOnly = fixture({ 'tests/live/**': [] });
     commit(testsOnly, { 'tests/live/x.test.js': TIER_TEST + '// tests-only\n' });

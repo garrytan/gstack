@@ -45,55 +45,87 @@ function parsePlaywright(output: string): RunnerSummary | null {
   return { executed: count('passed') + count('flaky') + failed, skipped: count('skipped'), failed };
 }
 
-/** node --test: contiguous `#|ℹ` summary block starting at the last `tests N`; bare `# tests 0` (no breakdown lines) stays executed=0, skipped=0. */
+/** node --test: sum every contiguous `#|ℹ` summary block starting at `tests N`; bare `# tests 0` stays executed=0, skipped=0. */
 function parseNode(output: string): RunnerSummary | null {
   const lines = output.split('\n');
-  let idx = -1;
-  let total = 0;
+  let executed = 0;
+  let skipped = 0;
+  let failed = 0;
+  let found = false;
   for (let i = 0; i < lines.length; i++) {
-    const m = /^\s*(?:#|ℹ)\s*tests\s+(\d+)\s*$/.exec(lines[i]!);
-    if (m) { idx = i; total = Number(m[1]); }
+    const head = /^\s*(?:#|ℹ)\s*tests\s+(\d+)\s*$/.exec(lines[i]!);
+    if (!head) continue;
+    found = true;
+    const total = Number(head[1]);
+    const counts: Record<string, number> = {};
+    let j = i + 1;
+    for (; j < lines.length; j++) {
+      const m = /^\s*(?:#|ℹ)\s*(suites|pass|fail|cancelled|skipped|todo|duration_ms)\s+([\d.]+)/.exec(lines[j]!);
+      if (!m) break;
+      counts[m[1]!] = Number(m[2]);
+    }
+    i = j - 1;
+    if (!['pass', 'fail', 'cancelled', 'skipped', 'todo'].some(k => k in counts)) {
+      executed += total;
+    } else {
+      const bFail = (counts.fail ?? 0) + (counts.cancelled ?? 0);
+      executed += (counts.pass ?? 0) + bFail;
+      skipped += (counts.skipped ?? 0) + (counts.todo ?? 0);
+      failed += bFail;
+    }
   }
-  if (idx < 0) return null;
-  const counts: Record<string, number> = {};
-  for (let i = idx + 1; i < lines.length; i++) {
-    const m = /^\s*(?:#|ℹ)\s*(suites|pass|fail|cancelled|skipped|todo|duration_ms)\s+([\d.]+)/.exec(lines[i]!);
-    if (!m) break;
-    counts[m[1]!] = Number(m[2]);
-  }
-  if (!['pass', 'fail', 'cancelled', 'skipped', 'todo'].some(k => k in counts)) return { executed: total, skipped: 0, failed: 0 };
-  const failed = (counts.fail ?? 0) + (counts.cancelled ?? 0);
-  return { executed: (counts.pass ?? 0) + failed, skipped: (counts.skipped ?? 0) + (counts.todo ?? 0), failed };
+  return found ? { executed, skipped, failed } : null;
 }
 
-/** bun test: summary counts directly above the last `Ran N tests across …` line (or standalone `N pass` / `N fail` / `N skip` / `N todo` lines). */
+/** bun test: sum counts directly above every `Ran N tests across …` line (or standalone `N pass` / `N fail` / `N skip` / `N todo` lines). */
 function parseBun(output: string): RunnerSummary | null {
   const lines = output.split('\n');
-  let idx = -1;
-  let ranTotal = 0;
-  for (let i = 0; i < lines.length; i++) {
-    const m = /Ran\s+(\d+)\s+tests?\s+across\b/.exec(lines[i]!);
-    if (m) { idx = i; ranTotal = Number(m[1]); }
-  }
-  if (idx >= 0) {
+  let executed = 0;
+  let skipped = 0;
+  let failed = 0;
+  let blocks = 0;
+  for (let idx = 0; idx < lines.length; idx++) {
+    const ran = /Ran\s+(\d+)\s+tests?\s+across\b/.exec(lines[idx]!);
+    if (!ran) continue;
+    blocks++;
     const counts: Record<string, number> = {};
     for (let i = idx - 1; i >= 0; i--) {
       const m = /^\s*(\d+)\s+(pass|fail|skip|todo)\b/.exec(lines[i]!);
-      if (m) { counts[m[2]!] = Number(m[1]); continue; }
-      if (/^\s*\d+\s+(?:errors?|filtered out|expect\(\)\s+calls?|snapshots?)\b/.test(lines[i]!)) continue;
+      if (m) { if (!(m[2]! in counts)) counts[m[2]!] = Number(m[1]); continue; }
+      if (/^\s*(?:\d+\s+(?:errors?|filtered out|expect\(\)\s+calls?|snapshots?)\b|snapshots?[:\s])/i.test(lines[i]!)) continue;
       break;
     }
     if (Object.keys(counts).length) {
-      const failed = counts.fail ?? 0;
-      return { executed: (counts.pass ?? 0) + failed, skipped: (counts.skip ?? 0) + (counts.todo ?? 0), failed };
+      const bFail = counts.fail ?? 0;
+      executed += (counts.pass ?? 0) + bFail;
+      skipped += (counts.skip ?? 0) + (counts.todo ?? 0);
+      failed += bFail;
+    } else {
+      executed += Number(ran[1]);
     }
-    return { executed: ranTotal, skipped: 0, failed: 0 };
   }
-  const passM = [...output.matchAll(/^\s*(\d+)\s+pass\s*$/gm)].pop();
-  if (!passM) return null;
-  const last = (w: string) => Number([...output.matchAll(new RegExp(`^\\s*(\\d+)\\s+${w}\\s*$`, 'gm'))].pop()?.[1] ?? 0);
-  const failed = last('fail');
-  return { executed: Number(passM[1]) + failed, skipped: last('skip') + last('todo'), failed };
+  if (blocks) return { executed, skipped, failed };
+  const passAll = [...output.matchAll(/^\s*(\d+)\s+pass\s*$/gm)];
+  if (!passAll.length) return null;
+  const sumWord = (w: string) => [...output.matchAll(new RegExp(`^\\s*(\\d+)\\s+${w}\\s*$`, 'gm'))].reduce((s, m) => s + Number(m[1]), 0);
+  const f = sumWord('fail');
+  return { executed: sumWord('pass') + f, skipped: sumWord('skip') + sumWord('todo'), failed: f };
+}
+
+function sumTokens(parts: readonly string[], emptyZero = false): RunnerSummary | null {
+  let executed = 0;
+  let skipped = 0;
+  let failed = 0;
+  let matched = false;
+  for (const part of parts) {
+    const one = /no tests ran/i.test(part) ? { executed: 0, skipped: 0, failed: 0 } : parseCountTokens(part) ?? (emptyZero ? { executed: 0, skipped: 0, failed: 0 } : null);
+    if (!one || one.executed === null) continue;
+    matched = true;
+    executed += one.executed;
+    skipped += one.skipped ?? 0;
+    failed += one.failed ?? 0;
+  }
+  return matched ? { executed, skipped, failed } : null;
 }
 
 /** Tokenized summary counter shared by Jest (`Tests: ...`), Vitest (`Tests ...`), and pytest (`=== ... in Ns ===`). */
@@ -118,7 +150,7 @@ function parseCountTokens(text: string): RunnerSummary | null {
  * a carriage return ends a line, so a coloured or redrawn verdict still reads.
  */
 export function parseSummary(raw: string, runner = ''): RunnerSummary {
-  const output = raw.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, '\n');
+  const output = raw.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r\n?/g, '\n');
   if (/(?<![\w-])cargo\s+test(?![\w-])/.test(runner)) return parseCargo(output) ?? UNKNOWN_SUMMARY;
   if (/(?<![\w-])bats(?![\w-])/.test(runner)) { const b = parseBats(output); if (b) return b; }
   if (/(?<![\w-])playwright\s+test(?![\w-])/.test(runner)) { const p = parsePlaywright(output); if (p) return p; }
@@ -127,14 +159,14 @@ export function parseSummary(raw: string, runner = ''): RunnerSummary {
   if (/(?<![\w-])bun\s+test(?![\w-])/.test(runner)) { const b = parseBun(output); if (b) return b; }
   const nodeOrBun = parseNode(output) ?? parseBun(output);
   if (nodeOrBun) return nodeOrBun;
-  const jest = [...output.matchAll(/^\s*Tests:\s+([^\n]*\b\d+\s+total)\b/gm)].pop();
-  if (jest) return parseCountTokens(jest[1]!) ?? { executed: 0, skipped: 0, failed: 0 };
+  const jest = [...output.matchAll(/^\s*Tests:\s+([^\n]*\b\d+\s+total)\b/gm)].map(m => m[1]!);
+  if (jest.length) return sumTokens(jest, true) ?? { executed: 0, skipped: 0, failed: 0 };
   if (/^\s*Tests\s+no tests\s*$/im.test(output)) return { executed: 0, skipped: 0, failed: 0 };
-  const vitest = [...output.matchAll(/^\s*Tests\s+((?:\d+\s+(?:failed|passed|skipped|todo)\b(?:\s*\|\s*)?)+)(?:\s*\(\d+\))?\s*$/gm)].pop();
-  if (vitest) return parseCountTokens(vitest[1]!) ?? UNKNOWN_SUMMARY;
-  const pytest = [...output.matchAll(/={2,}\s+([^=\n]+?)\s+in\s+[\d.]+s\b[^=\n]*={2,}/g)].pop();
-  if (pytest) {
-    const pt = /no tests ran/i.test(pytest[1]!) ? { executed: 0, skipped: 0, failed: 0 } : parseCountTokens(pytest[1]!);
+  const vitest = [...output.matchAll(/^\s*Tests\s+((?:\d+\s+(?:failed|passed|skipped|todo)\b(?:\s*\|\s*)?)+)(?:\s*\(\d+\))?\s*$/gm)].map(m => m[1]!);
+  if (vitest.length) return sumTokens(vitest) ?? UNKNOWN_SUMMARY;
+  const pytest = [...output.matchAll(/={2,}\s+([^=\n]+?)\s+in\s+[\d.]+s\b[^=\n]*={2,}/g)].map(m => m[1]!);
+  if (pytest.length) {
+    const pt = sumTokens(pytest);
     if (pt) return pt;
   }
   if (/no tests ran/i.test(output) || /No tests found/i.test(output)) return { executed: 0, skipped: 0, failed: 0 };

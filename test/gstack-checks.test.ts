@@ -151,6 +151,16 @@ describe('parseSummary skipped vs executed', () => {
     expect(parseSummary('===== 1 failed, 2 passed, 3 skipped in 0.1s =====')).toEqual({ executed: 3, skipped: 3, failed: 1 });
     expect(parseSummary('===== 3 xfailed in 0.10s =====')).toEqual({ executed: 3, skipped: 0, failed: 0 });
     expect(parseSummary('===== 1 passed, 1 xfailed, 1 xpassed, 1 skipped in 0.10s =====')).toEqual({ executed: 3, skipped: 1, failed: 0 });
+    // CRLF line endings must not split summary blocks into false executed counts.
+    expect(parseSummary('ℹ tests 2\r\nℹ suites 0\r\nℹ pass 0\r\nℹ fail 0\r\nℹ cancelled 0\r\nℹ skipped 2\r\nℹ todo 0\r\n')).toEqual({ executed: 0, skipped: 2, failed: 0 });
+    expect(parseSummary(' 0 pass\r\n 1 skip\r\n 0 fail\r\nRan 1 test across 1 file. [4.00ms]\r\n', 'bun test {files}')).toEqual({ executed: 0, skipped: 1, failed: 0 });
+    // Bun snapshot summary lines must not hide pass/fail/skip counts above them.
+    expect(parseSummary(' 0 pass\n 1 skip\n 0 fail\n snapshots: +1 added\nRan 1 test across 1 file. [4.00ms]', 'bun test {files}')).toEqual({ executed: 0, skipped: 1, failed: 0 });
+    expect(parseSummary(' 1 pass\n 1 skip\n 1 todo\n 1 fail\n snapshots: +1 added\nRan 4 tests across 1 file. [4.00ms]', 'bun test {files}')).toEqual({ executed: 2, skipped: 2, failed: 1 });
+    // Multi-suite scripts combine complete summaries so a passing second suite never erases an earlier failure.
+    expect(parseSummary('ℹ tests 1\nℹ pass 0\nℹ fail 1\nℹ skipped 0\nℹ tests 1\nℹ pass 1\nℹ fail 0\nℹ skipped 0')).toEqual({ executed: 2, skipped: 0, failed: 1 });
+    expect(parseSummary('ℹ tests 1\nℹ pass 1\nℹ fail 0\nℹ skipped 0\nℹ tests 1\nℹ pass 0\nℹ fail 0\nℹ skipped 1')).toEqual({ executed: 1, skipped: 1, failed: 0 });
+    expect(parseSummary(' 0 pass\n 1 fail\nRan 1 test across 1 file.\n 1 pass\n 0 fail\nRan 1 test across 1 file.', 'bun test {files}')).toEqual({ executed: 2, skipped: 0, failed: 1 });
   });
 });
 
@@ -420,6 +430,7 @@ describe('gstack-checks on a fixture repo', () => {
     const fbMix = runBin(nodeFx.repo, 'gstack-checks', ['run', '--allow-repo-commands'], { GSTACK_OFFLINE: '1' }, fbDir);
     expect(fbMix.status).toBe(0);
     expect(fbMix.out).toContain('CHECK tests PASS');
+    expect(fbMix.out).toContain('1 skipped');
   }, 60_000);
 
   // Value: protects=upgraded verdict rules invalidate pre-upgrade same-tree PASS ledgers in status and selective reruns

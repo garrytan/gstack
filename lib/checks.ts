@@ -726,8 +726,9 @@ function deferredCiLanes(l: Loaded, notCovered: readonly string[]): string {
   return notCovered.map(tier => {
     if (l.ctx.lanes.some(lane => lane.id === tier)) return tier;
     const prefix = tier.replace(/\/\*\*?$/, '');
+    const boundary = new RegExp(`(?:^|[\\s'"=])${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:[/\\s'"*]|$)`);
     const matched = l.ctx.lanes
-      .filter(lane => lane.runsTests && (lane.commands.some(c => c.includes(prefix)) || lane.testFiles.some(f => f === prefix || f.startsWith(`${prefix}/`))))
+      .filter(lane => lane.runsTests && (lane.commands.some(c => boundary.test(c)) || lane.testFiles.some(f => f === prefix || f.startsWith(`${prefix}/`))))
       .map(lane => lane.id);
     if (matched.length) return `${matched.join(', ')} (${tier})`;
     if (l.ctx.config.remote_gate) return `pregate.json/remote_gate (${tier})`;
