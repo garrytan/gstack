@@ -1327,3 +1327,49 @@ describe("Final Astra #1-#7 hardening regressions", () => {
 });
 
 
+describe("A17: gstack-context-recovery loads committed team decisions", () => {
+  const RECOVERY = path.join(ROOT, "bin", "gstack-context-recovery");
+
+  test("fresh clone with empty state root surfaces committed decisions via context-recovery and respects local --redact", () => {
+    const repo = makeRepo("recovery-team-decisions");
+    const logRes = runBin(
+      LOG,
+      ["--repo", JSON.stringify({ id: "team-dec-1", decision: "Ship dark mode behind feature flag", scope: "repo", source: "user" })],
+      repo,
+    );
+    expect(logRes.status, logRes.stderr).toBe(0);
+    const keepRes = runBin(
+      LOG,
+      ["--repo", JSON.stringify({ id: "team-dec-2", decision: "Use Bun test runner for CI", scope: "repo", source: "user" })],
+      repo,
+    );
+    expect(keepRes.status, keepRes.stderr).toBe(0);
+    git(repo, ["add", ".gitattributes", REPO_DECISIONS_REL]);
+    git(repo, ["commit", "-q", "-m", "commit team decisions"]);
+
+    const freshState = path.join(tmpRoot, "fresh-recovery-state");
+    fs.mkdirSync(freshState, { recursive: true });
+
+    const runRecovery = (cwd: string) =>
+      spawnSync("bash", [RECOVERY], {
+        cwd,
+        encoding: "utf-8",
+        timeout: 30_000,
+        env: { ...process.env, HOME: tmpRoot, GSTACK_STATE_ROOT: freshState, GSTACK_HOME: freshState },
+      });
+
+    // Fresh checkout with empty state root sees both committed decisions via gstack-context-recovery.
+    const first = runRecovery(repo);
+    expect(first.status, first.stderr).toBe(0);
+    expect(first.stdout).toContain("--- ACTIVE DECISIONS (recent, scope-relevant) ---");
+    expect(first.stdout).toContain("Ship dark mode behind feature flag");
+    expect(first.stdout).toContain("Use Bun test runner for CI");
+
+    // Local --redact hides the redacted committed decision in gstack-context-recovery while keeping the other.
+    expect(runBin(LOG, ["--redact", "team-dec-1"], repo, freshState).status).toBe(0);
+    const afterRedact = runRecovery(repo);
+    expect(afterRedact.status, afterRedact.stderr).toBe(0);
+    expect(afterRedact.stdout).not.toContain("Ship dark mode behind feature flag");
+    expect(afterRedact.stdout).toContain("Use Bun test runner for CI");
+  });
+});
