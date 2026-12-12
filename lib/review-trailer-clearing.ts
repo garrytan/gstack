@@ -7,7 +7,7 @@
  * which blockers are open. The granted fix-check route that shared this module was removed in GST-3562 part 4.
  */
 import { spawnSync } from './spawn-sync';
-import { rowFindingMatchesOpenId } from './review-ledger-id';
+import { parsePassQualifiedLedgerId, rowFindingMatchesOpenId } from './review-ledger-id';
 import { parseFixTrailers, rowTime } from './review-scope';
 import { traceFinding } from './ruled-notes';
 import { isSecurityFinding } from './security-findings';
@@ -59,7 +59,12 @@ export function clearByTrailer(cwd: string, o: { head: string; baseRef: string; 
     const id = nameOf(b), fp = typeof b === 'string' ? b : b.fingerprint;
     const raised = raisedBy(o.rows, b);
     const alone = o.open.filter(c => (typeof c === 'string' ? c : c.fingerprint) === fp).length === 1;
-    const t = trailers.find(x => x.finding === id || (alone && x.finding === fp));
+    const bare = parsePassQualifiedLedgerId(id)?.bareId;
+    const bareOf = (v: unknown) => (typeof v === 'string' ? parsePassQualifiedLedgerId(v)?.bareId ?? v : undefined);
+    const bareAlone = !!bare && raised.some(x => x.f.ledger_id === bare)
+      && o.open.filter(c => { const n = nameOf(c); return bareOf(n) === bare || n.endsWith(':' + bare); }).length === 1
+      && !o.rows.some(r => findingsOf(r).some(f => bareOf(f.ledger_id) === bare && !rowFindingMatchesOpenId(r, f, id, fp)));
+    const t = trailers.find(x => x.finding === id || (alone && x.finding === fp) || (bareAlone && x.finding === bare));
     if (!t || !raised.length || raised.some(x => x.f.gate !== undefined) || isSecurityFinding(t.finding)) return [];
     const review = cleanReviewOf(cwd, o.rows, Math.max(...raised.map(x => rowTime(x.r))), t.commit, o.head);
     return review ? [{ id, commit: t.commit, review: review.commit_full as string }] : [];

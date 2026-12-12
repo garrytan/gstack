@@ -17,6 +17,7 @@ const LEDGER_READER_ROLES = new Set([
   'outside-voice',
   'fix-check',
   'targeted',
+  'audit',
 ]);
 
 const PASS_DIR_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;

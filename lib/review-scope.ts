@@ -469,7 +469,7 @@ export function parseFixTrailers(commit: string, values: readonly string[]): Fix
 type SeenFinding = {
   locus: string | null; raiser: string | null; classified: boolean; blocks: boolean; candidate: boolean;
   disposed: boolean; action?: string; gate: boolean; ledgerId?: string; bareLedgerId?: string;
-  fingerprint?: string; fallbackLabel?: string; /** Only legacy bare ids have named it so far: the first pass-qualified row's fingerprint replaces theirs. */ legacy?: true;
+  fingerprint?: string; fallbackLabel?: string; legacy?: { bareId: string; pass?: number; unverified: boolean };
 };
 
 interface LedgerCandidate {
@@ -477,7 +477,7 @@ interface LedgerCandidate {
   passNum?: number; voicesPassNum?: number; isFixCheck: boolean; blocker?: LedgerBlocker;
 }
 
-type BareResolution = { kind: 'bound'; key: string } | { kind: 'unbound'; reason: string };
+type BareResolution = { kind: 'bound'; key: string; unverified?: true } | { kind: 'unbound'; reason: string };
 
 const positivePass = positivePassNumber;
 
@@ -546,64 +546,46 @@ function resolveBareLedgerId(
   let passCands: readonly LedgerCandidate[];
   if (row.skill === FIX_CHECK_SKILL) {
     passCands = allCands.filter(c => c.isFixCheck);
-    if (passCands.length !== 1) {
-      return {
-        kind: 'unbound',
-        reason: `ledger_id ${rawLedgerId}${tag}: bare ledger_id on ${FIX_CHECK_SKILL} row is ambiguous (${passCands.length === 0 ? 'no fix-check ledger holds it' : `matches ${passCands.map(c => c.key).join(', ')}`})`,
-      };
-    }
+    if (passCands.length !== 1) return { kind: 'unbound', reason: `ledger_id ${rawLedgerId}${tag}: bare ledger_id on ${FIX_CHECK_SKILL} row is ambiguous (${passCands.length === 0 ? 'no fix-check ledger holds it' : `matches ${passCands.map(c => c.key).join(', ')}`})` };
   } else {
-    if (rowPass === undefined) {
-      return {
-        kind: 'unbound',
-        reason: `ledger_id ${rawLedgerId}${tag}: bare ledger_id on ${String(row.skill)} row with missing pass cannot be bound unambiguously (candidates: ${allCands.map(c => c.key).join(', ')})`,
-      };
-    }
+    if (rowPass === undefined) return { kind: 'unbound', reason: `ledger_id ${rawLedgerId}${tag}: bare ledger_id on ${String(row.skill)} row with missing pass cannot be bound unambiguously (candidates: ${allCands.map(c => c.key).join(', ')})` };
     passCands = allCands.filter(c => c.passNum === rowPass || (holdsVoicesFindings(row.skill) && c.voicesPassNum === rowPass));
-    if (passCands.length === 0) {
-      return {
-        kind: 'unbound',
-        reason: `ledger_id ${rawLedgerId}${tag}: bare ledger_id on pass ${rowPass} matches no entry in pass p${rowPass} (candidates: ${allCands.map(c => c.key).join(', ')})`,
-      };
-    }
-    if (passCands.length > 1) {
-      return {
-        kind: 'unbound',
-        reason: `ledger_id ${rawLedgerId}${tag}: bare ledger_id on pass ${rowPass} matches multiple ledger entries (${passCands.map(c => c.key).join(', ')})`,
-      };
-    }
+    if (passCands.length === 0) return { kind: 'unbound', reason: `ledger_id ${rawLedgerId}${tag}: bare ledger_id on pass ${rowPass} matches no entry in pass p${rowPass} (candidates: ${allCands.map(c => c.key).join(', ')})` };
+    if (passCands.length > 1) return { kind: 'unbound', reason: `ledger_id ${rawLedgerId}${tag}: bare ledger_id on pass ${rowPass} matches multiple ledger entries (${passCands.map(c => c.key).join(', ')})` };
   }
   const cand = passCands[0]!;
   if (cand.blocker) {
     if (cand.blocker.locus !== null) {
-      if (locus === null) {
-        return { kind: 'unbound', reason: `ledger_id ${rawLedgerId}${tag}: bare ledger_id on pass ${rowPass ?? 'fix-check'} has no locus to verify against ${cand.key} (${cand.blocker.locus})` };
-      }
-      if (locus !== cand.blocker.locus) {
-        return { kind: 'unbound', reason: `ledger_id ${rawLedgerId}${tag}: bare ledger_id on pass ${rowPass ?? 'fix-check'} conflicts with ${cand.key} locus (${locus} vs ${cand.blocker.locus})` };
-      }
+      if (locus === null) return { kind: 'unbound', reason: `ledger_id ${rawLedgerId}${tag}: bare ledger_id on pass ${rowPass ?? 'fix-check'} has no locus to verify against ${cand.key} (${cand.blocker.locus})` };
+      if (locus !== cand.blocker.locus) return { kind: 'unbound', reason: `ledger_id ${rawLedgerId}${tag}: bare ledger_id on pass ${rowPass ?? 'fix-check'} conflicts with ${cand.key} locus (${locus} vs ${cand.blocker.locus})` };
       return { kind: 'bound', key: cand.key };
     }
-    if (allCands.length > 1) {
-      return { kind: 'unbound', reason: `ledger_id ${rawLedgerId}${tag}: bare ledger_id on pass ${rowPass ?? 'fix-check'} cannot verify locus against ${cand.key} while multiple passes hold it (${allCands.map(c => c.key).join(', ')})` };
-    }
-    return { kind: 'bound', key: cand.key };
+    if (allCands.length > 1) return { kind: 'unbound', reason: `ledger_id ${rawLedgerId}${tag}: bare ledger_id on pass ${rowPass ?? 'fix-check'} cannot verify locus against ${cand.key} while multiple passes hold it (${allCands.map(c => c.key).join(', ')})` };
+    return { kind: 'bound', key: cand.key, unverified: true };
   }
-  if (allCands.length > 1) {
-    return { kind: 'unbound', reason: `ledger_id ${rawLedgerId}${tag}: bare ledger_id on pass ${rowPass ?? 'fix-check'} has no blocker locus on ${cand.key} to disambiguate across ${allCands.map(c => c.key).join(', ')}` };
-  }
-  return { kind: 'bound', key: cand.key };
+  if (allCands.length > 1) return { kind: 'unbound', reason: `ledger_id ${rawLedgerId}${tag}: bare ledger_id on pass ${rowPass ?? 'fix-check'} has no blocker locus on ${cand.key} to disambiguate across ${allCands.map(c => c.key).join(', ')}` };
+  return { kind: 'bound', key: cand.key, unverified: true };
 }
 
-/**
- * A legacy bare id joins a finding an earlier row already bound to the same ledger entry only at the same place (path:line,
- * else fingerprint, else neither row names one): a ledger entry with no path:line verifies no row, and two findings never share a key.
- */
+const findingPlace = (locus: string | null, fp?: string) => locus ?? (fp && !fp.startsWith('?:') ? fp : 'no path:line');
+/** An unverified legacy bare binding joins an entry only at the same place; a conflicting pass-qualified row demotes an earlier unverified legacy entry out of that key. */
 function sameFindingOrUnbound(res: BareResolution, held: SeenFinding | undefined, rawLedgerId: string, f: Record<string, any>): BareResolution {
-  if (res.kind !== 'bound' || !held) return res;
-  const place = (locus: string | null, fp?: string) => locus ?? (fp && !fp.startsWith('?:') ? fp : 'no path:line');
-  const fp = concreteFindingIdentity(f), mine = place(rowLocus(f), fp), theirs = place(held.locus, held.fingerprint);
+  if (res.kind !== 'bound' || !res.unverified || !held) return res;
+  const fp = concreteFindingIdentity(f), mine = findingPlace(rowLocus(f), fp), theirs = findingPlace(held.locus, held.fingerprint);
   return mine === theirs ? res : { kind: 'unbound', reason: `ledger_id ${rawLedgerId}${fp ? ` (${fp})` : ''}: bare ledger_id conflicts with the finding already bound to ${res.key} (${mine} vs ${theirs})` };
+}
+function demoteConflictingLegacy(id: string, prior: SeenFinding | undefined, f: Record<string, any>, curFp: string | undefined, seen: Map<string, SeenFinding>, sets: Set<string>[], unbound: string[], rowIdx: number, findingIdx: number): SeenFinding | undefined {
+  if (!prior?.legacy?.unverified) return prior;
+  const mine = findingPlace(rowLocus(f), curFp), theirs = findingPlace(prior.locus, prior.fingerprint);
+  if (mine === theirs) return prior;
+  const { bareId, pass } = prior.legacy, fp = prior.fingerprint && prior.fingerprint !== '?::' ? prior.fingerprint : undefined;
+  const baseKey = pass !== undefined && fp ? `bare:p${pass}:${bareId}:${fp}` : `bare:r${rowIdx}:f${findingIdx}:${bareId}`;
+  const key = seen.has(baseKey) ? `bare:r${rowIdx}:f${findingIdx}:${bareId}` : baseKey;
+  const { ledgerId: _l, legacy: _g, ...rest } = prior;
+  seen.set(key, { ...rest, bareLedgerId: bareId, ...(!fp && !rest.fallbackLabel ? { fallbackLabel: `unbound:${pass !== undefined ? `p${pass}` : `r${rowIdx + 1}`}:${bareId}` } : {}) });
+  for (const s of sets) if (s.delete(id)) s.add(key);
+  unbound.push(`ledger_id ${bareId}${fp ? ` (${fp})` : ''}: bare ledger_id conflicts with the finding already bound to ${id} (${theirs} vs ${mine})`);
+  return undefined;
 }
 
 function applyFixTrailer(
@@ -704,9 +686,10 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
         ?? (unboundBareId
           ? (rowPass !== undefined && curFp ? `bare:p${rowPass}:${unboundBareId}:${curFp}` : `bare:r${rowIdx}:f${findingIdx}:${unboundBareId}`)
           : same ?? findingIdentity(f));
-      const prior = seen.get(id);
+      const prior = qualifiedLedgerId ? demoteConflictingLegacy(id, seen.get(id), f, curFp, seen, [deferred, noted, fixed], unbound, rowIdx, findingIdx) : seen.get(id);
       const classified = typeof f.blocking === 'boolean';
-      const legacy = !qualifiedLedgerId && !!resolvedLedgerId && (!prior || !!prior.legacy);
+      const legacy = !qualifiedLedgerId && !!resolvedLedgerId && (!prior || !!prior.legacy)
+        ? (prior?.legacy ?? { bareId: rawLedgerId!, pass: rowPass, unverified: bareResolution?.kind === 'bound' && !!bareResolution.unverified }) : undefined;
       const priorFp = prior?.fingerprint && prior.fingerprint !== '?::' && !(prior.legacy && qualifiedLedgerId && curFp) ? prior.fingerprint : undefined;
       const fingerprint = priorFp ?? curFp ?? (!unboundBareId ? findingIdentity(f) : undefined);
       const fallbackLabel = unboundBareId && !fingerprint ? `unbound:${rowPass !== undefined ? `p${rowPass}` : `r${rowIdx + 1}`}:${unboundBareId}` : prior?.fallbackLabel;

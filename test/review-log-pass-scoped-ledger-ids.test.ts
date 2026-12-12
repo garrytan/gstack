@@ -649,4 +649,85 @@ describe('pass-scoped ledger_id CLI enforcement and end-to-end receipt agreement
     expect(written.status, written.stderr).toBe(EXIT.ok);
     expect(written.stderr).toContain('RULED_SHIFT: p4/fix-check#1 is src/a.ts:20:fix-check');
   });
+
+  test('unambiguous legacy bare Review-Finding trailer clears normalized pN/<bare> blocker under a repeat-range clean review, while ambiguous or post-PR rows stay closed', () => {
+    const f = shipFixture(
+      { 'src/a.ts': padLines(20, 'a0') },
+      { 'src/a.ts': padLines(20, 'a1') },
+    );
+    fxs.push(f);
+    const run = makeEnvRun(f);
+    const since = new Date(Date.now() - 5_000).toISOString();
+    const runDir = path.join(f.root, 'legacy-bare-trailer');
+
+    const commit1 = f.git('rev-parse', 'HEAD').stdout.trim();
+    const tree1 = f.git('rev-parse', 'HEAD^{tree}').stdout.trim();
+    writeLedgerPass(path.join(runDir, 'p1'), [['outside-voice', '[CRITICAL] src/a.ts:10 legacy bare finding']]);
+
+    f.write({ 'src/a.ts': padLines(20, 'a2') });
+    f.git('add', '-A');
+    f.git('commit', '-qm', 'fix legacy bare finding', '--trailer', 'Review-Finding: outside-voice#1 reader=outside-voice');
+    const commit2 = f.git('rev-parse', 'HEAD').stdout.trim();
+    const tree2 = f.git('rev-parse', 'HEAD^{tree}').stdout.trim();
+    writeLedgerPass(path.join(runDir, 'p2'), [['specialist-batched', 'NO FINDINGS']]);
+
+    const t0 = Date.parse(since);
+    const ts = (sec: number) => new Date(t0 + sec * 1000).toISOString();
+    const logPath = logFileOf(f, run);
+    const baseRows = [
+      {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: ts(1),
+        commit: commit1.slice(0, 7), commit_full: commit1, tree: tree1, wtree: tree1,
+        completed: true, converged: false, status: 'issues_found', issues_found: 1, critical: 1, informational: 0,
+        review_binding: { state: 'verified', start_wtree: tree1, end_wtree: tree1, started_at: ts(1) },
+        findings: [{ fingerprint: 'src/a.ts:10:outside-voice', severity: 'CRITICAL', blocking: true, action: 'open', raised_by: 'outside-voice', ledger_id: 'outside-voice#1' }],
+      },
+      {
+        skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', range_base: commit1, timestamp: ts(2),
+        commit: commit2.slice(0, 7), commit_full: commit2, tree: tree2, wtree: tree2,
+        completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, informational: 0,
+        review_binding: { state: 'verified', start_wtree: tree2, end_wtree: tree2, started_at: ts(2) },
+        findings: [],
+      },
+    ];
+    fs.writeFileSync(logPath, baseRows.map(r => JSON.stringify(r) + '\n').join(''));
+
+    const loopFile = path.join(f.root, 'bare-trailer-loop.json');
+    const sum = run('gstack-review-scope', ['summary', '--since', since, '--run', runDir, '--out', loopFile]);
+    expect(sum.status, sum.stderr).toBe(EXIT.ok);
+    const loop = JSON.parse(fs.readFileSync(loopFile, 'utf8'));
+    expect(loop.open).toEqual([{ id: 'p1/outside-voice#1', fingerprint: 'src/a.ts:10:outside-voice' }]);
+    expect(loop.fixed).toBe(1);
+
+    const body = path.join(f.root, 'body.md');
+    fs.writeFileSync(body, 'Fixes legacy bare trailer blocker.\n');
+    const written = run('gstack-ship-receipt', ['write', '--pr', '12', '--run', 'r1', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '@' + loopFile, '--body', body]);
+    expect(written.status, written.stderr).toBe(EXIT.ok);
+    expect(written.stderr).toContain('TRAILER_CLEAR: p1/outside-voice#1');
+
+    // Control 1: if another pass also used outside-voice#1 in the review log, a bare trailer is ambiguous and must refuse.
+    const ambiguousRows = [
+      { ...baseRows[0]!, findings: [{ fingerprint: 'src/other.ts:3:outside-voice', severity: 'CRITICAL', blocking: true, action: 'fixed', raised_by: 'outside-voice', ledger_id: 'outside-voice#1' }] },
+      { ...baseRows[0]!, pass: 2, timestamp: ts(1.5), review_binding: { state: 'verified', start_wtree: tree1, end_wtree: tree1, started_at: ts(1.5) } },
+      { ...baseRows[1]!, pass: 3, timestamp: ts(3) },
+    ];
+    fs.writeFileSync(logPath, ambiguousRows.map(r => JSON.stringify(r) + '\n').join(''));
+    fs.writeFileSync(loopFile, JSON.stringify({ passes: 3, blocking_found: 2, deferred: 0, fixed: 1, scope: 'frozen', open: [{ id: 'p2/outside-voice#1', fingerprint: 'src/a.ts:10:outside-voice' }] }));
+    fs.writeFileSync(body, 'Ambiguous bare trailer.\n');
+    const ambig = run('gstack-ship-receipt', ['write', '--pr', '12', '--run', 'r2', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '@' + loopFile, '--body', body]);
+    expect(ambig.status).toBe(EXIT.refused);
+    expect(ambig.stderr).toContain('RECEIPT_BLOCKER_OPEN');
+
+    // Control 2: a pass-qualified raising row does not accept a bare trailer alias.
+    const qualifiedRows = [
+      { ...baseRows[0]!, findings: [{ fingerprint: 'src/a.ts:10:outside-voice', severity: 'CRITICAL', blocking: true, action: 'open', raised_by: 'outside-voice', ledger_id: 'p1/outside-voice#1' }] },
+      baseRows[1]!,
+    ];
+    fs.writeFileSync(logPath, qualifiedRows.map(r => JSON.stringify(r) + '\n').join(''));
+    fs.writeFileSync(loopFile, JSON.stringify({ passes: 2, blocking_found: 1, deferred: 0, fixed: 0, scope: 'frozen', open: [{ id: 'p1/outside-voice#1', fingerprint: 'src/a.ts:10:outside-voice' }] }));
+    fs.writeFileSync(body, 'Qualified row with bare trailer.\n');
+    const qual = run('gstack-ship-receipt', ['write', '--pr', '12', '--run', 'r3', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '@' + loopFile, '--body', body]);
+    expect(qual.status).toBe(EXIT.refused);
+    expect(qual.stderr).toContain('RECEIPT_BLOCKER_OPEN');
+  });
 });

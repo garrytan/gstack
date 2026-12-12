@@ -155,6 +155,7 @@ describe('pass-scoped ledger_id validation and legacy collision handling', () =>
         'specialist/red-team#1',
         'red-team/red-team#1',
         'outside-voice/outside-voice#1',
+        'audit/perf#1',
         'src/a.ts:10:correctness',
         '',
         '   ',
@@ -515,9 +516,15 @@ describe('pass-scoped ledger_id validation and legacy collision handling', () =>
   test('a reader id whose name is also a role is bare: only a fix-check pass directory may share a role name', () => {
     // why_new=the parser took any <role>/<role> prefix for a pass directory, so the named readers targeted/targeted
     // (the targeted-only read's dispatch) and specialist/cross-cutting were logged bare and collided across passes.
-    for (const bare of ['targeted/targeted#1', 'specialist/cross-cutting#1', 'specialist/red-team#1', 'red-team/red-team#2', 'outside-voice/outside-voice#1', 'outside-voice/astra-read-only#1', 'specialist/security#1/2#1', 'adversarial-native#2#1', 'fix-check/security#1']) {
+    for (const bare of ['targeted/targeted#1', 'specialist/cross-cutting#1', 'specialist/red-team#1', 'red-team/red-team#2', 'outside-voice/outside-voice#1', 'outside-voice/astra-read-only#1', 'audit/perf#1', 'specialist/security#1/2#1', 'adversarial-native#2#1', 'fix-check/security#1']) {
       expect(parsePassQualifiedLedgerId(bare)).toBeNull();
     }
+    expect(parsePassQualifiedLedgerId('p1/audit/perf#1')).toEqual({ passDir: 'p1', bareId: 'audit/perf#1' });
+    expect(parsePassQualifiedLedgerId('fix-check/audit/perf#1')).toEqual({ passDir: 'fix-check', bareId: 'audit/perf#1' });
+    const auditLegacy = summarizeReviewLoop([
+      row('review', 5, [{ fingerprint: 'src/x.ts:5:perf', severity: 'CRITICAL', blocking: true, action: 'deferred', raised_by: 'audit', ledger_id: 'audit/perf#1' }], { pass: 1, commit: '1111111' }),
+    ], SINCE, [[blocker('p1', 'audit/perf#1', 'src/x.ts:5')]], [{ ...pass(0, ['p1/audit/perf#1']), name: 'p1', judged: true }]);
+    expect({ found: auditLegacy.blocking_found, deferred: auditLegacy.deferred, unrecorded: auditLegacy.unrecorded, unbound: auditLegacy.unbound }).toEqual({ found: 1, deferred: 1, unrecorded: undefined, unbound: undefined });
     expect(parsePassQualifiedLedgerId('p1/targeted/targeted#1')).toEqual({ passDir: 'p1', bareId: 'targeted/targeted#1' });
     expect(parsePassQualifiedLedgerId('p2/specialist/cross-cutting#1')).toEqual({ passDir: 'p2', bareId: 'specialist/cross-cutting#1' });
     expect(parsePassQualifiedLedgerId('p1-voices/outside-voice/astra-read-only#1')).toEqual({ passDir: 'p1-voices', bareId: 'outside-voice/astra-read-only#1' });
@@ -581,13 +588,55 @@ describe('pass-scoped ledger_id validation and legacy collision handling', () =>
     expect(nameless.open).toEqual(['unbound:p1:outside-voice#1']);
     expect(nameless.unbound?.length).toBe(1);
 
-    // A pass-qualified row is the record of its id: its fingerprint replaces the one a legacy bare row left on that entry.
-    const mixed = summarizeReviewLoop([
+    // Mixed bare + qualified at conflicting places under a locationless ledger never silently erase an open blocker in either order.
+    const openA = { ...fixedA, action: 'open' };
+    const fixedBQual = { ...openB, action: 'fixed', ledger_id: 'p1/outside-voice#1' };
+    const bareThenQual = summarizeReviewLoop([
+      row('adversarial-review', 5, [openA], { pass: 1, commit: '1111111' }),
+      row('review', 10, [fixedBQual], { pass: 1, commit: '2222222' }),
+    ], SINCE, [l1], [p1]);
+    const qualThenBare = summarizeReviewLoop([
+      row('review', 5, [fixedBQual], { pass: 1, commit: '1111111' }),
+      row('adversarial-review', 10, [openA], { pass: 1, commit: '2222222' }),
+    ], SINCE, [l1], [p1]);
+    expect({ found: bareThenQual.blocking_found, fixed: bareThenQual.fixed, open: bareThenQual.open, unbound: bareThenQual.unbound })
+      .toEqual({ found: qualThenBare.blocking_found, fixed: qualThenBare.fixed, open: qualThenBare.open, unbound: qualThenBare.unbound });
+    expect(bareThenQual.open).toEqual(['src/a.ts:10:outside-voice']);
+    expect(bareThenQual.unbound?.length).toBe(1);
+
+    // An unclassified open legacy bare row demoted by a conflicting pass-qualified row still stays open.
+    const unclOpenA = { fingerprint: 'src/a.ts:10:outside-voice', severity: 'High', action: 'open', raised_by: 'outside-voice', ledger_id: 'outside-voice#1' };
+    const unclDemoted = summarizeReviewLoop([
+      row('adversarial-review', 5, [unclOpenA], { pass: 1, commit: '1111111' }),
+      row('review', 10, [fixedBQual], { pass: 1, commit: '2222222' }),
+    ], SINCE, [l1], [p1]);
+    expect(unclDemoted.open).toEqual(['src/a.ts:10:outside-voice']);
+    expect(unclDemoted.unbound?.length).toBe(1);
+
+    // Fixed bare at A followed by open qualified at B also isolates the conflicting bare row rather than merging two files.
+    const mixedConflict = summarizeReviewLoop([
       row('review', 5, [fixedA], { pass: 1, commit: '1111111' }),
       row('review', 10, [{ ...openB, ledger_id: 'p1/outside-voice#1' }], { pass: 1, commit: '2222222' }),
     ], SINCE, [l1], [p1]);
-    expect(mixed.open).toEqual([{ id: 'p1/outside-voice#1', fingerprint: 'src/b.ts:20:outside-voice' }]);
-    expect(mixed.unbound).toBeUndefined();
+    expect(mixedConflict.open).toEqual([{ id: 'p1/outside-voice#1', fingerprint: 'src/b.ts:20:outside-voice' }]);
+    expect(mixedConflict.fixed).toBe(1);
+    expect(mixedConflict.unbound?.length).toBe(1);
+
+    // At the same place, a pass-qualified row merges cleanly and its fingerprint replaces the legacy bare row's fingerprint.
+    const mixedSamePlace = summarizeReviewLoop([
+      row('review', 5, [{ ...fixedA, fingerprint: 'src/a.ts:10:legacy-cat' }], { pass: 1, commit: '1111111' }),
+      row('review', 10, [{ ...openA, ledger_id: 'p1/outside-voice#1' }], { pass: 1, commit: '2222222' }),
+    ], SINCE, [l1], [p1]);
+    expect(mixedSamePlace.open).toEqual([{ id: 'p1/outside-voice#1', fingerprint: 'src/a.ts:10:outside-voice' }]);
+    expect(mixedSamePlace.unbound).toBeUndefined();
+
+    // Control: when the ledger carries a concrete locus that verified the bare row, a shifted pass-qualified fix row still closes it.
+    const locatedLedger = [blocker('p1', 'outside-voice#1', 'src/a.ts:10')];
+    const shifted = summarizeReviewLoop([
+      row('adversarial-review', 5, [openA], { pass: 1, commit: '1111111' }),
+      row('review', 10, [{ ...fixedA, fingerprint: 'src/a.ts:15:outside-voice', ledger_id: 'p1/outside-voice#1' }], { pass: 1, commit: '2222222' }),
+    ], SINCE, [locatedLedger], [p1]);
+    expect({ found: shifted.blocking_found, fixed: shifted.fixed, open: shifted.open, unbound: shifted.unbound }).toEqual({ found: 1, fixed: 1, open: undefined, unbound: undefined });
 
     // Control: the same finding re-logged at the same place still merges (open, then fixed).
     const same = summarizeReviewLoop([
