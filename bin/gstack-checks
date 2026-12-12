@@ -15,7 +15,7 @@ const USAGE = `Usage: gstack-checks <detect|trust|run|status|quick> [options]
                          selection manifest commands); any change to one of them needs trust again
   run [--only a,b] [--allow-repo-commands] [--timeout <s>]
                          run the checks and the tests pregate selects for the change; one line per check:
-                         CHECK <name> PASS|FAIL|ZERO_RUN|UNMAPPED|TOO_BROAD|ENV|TIMEOUT|INCOMPLETE <secs>
+                         CHECK <name> PASS|DEFERRED|FAIL|ZERO_RUN|UNMAPPED|TOO_BROAD|ENV|TIMEOUT|INCOMPLETE <secs>
   status                 READY_FOR_SHIP when the last run passed every check at this tree (or READY_LOCAL
                          under local-fallback without remote base policy), else NOT_READY; runs nothing
   quick [--timeout <s>]  the pre-commit pass: run's checks and tests with no consent prompt, ending with one line,
@@ -133,11 +133,12 @@ async function main(argv: string[]): Promise<number> {
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => { cancelActive(); process.exit(signal === 'SIGINT' ? 130 : 143); });
   const { outcomes, ledger } = await runChecks(l, { root, only, timeoutMs: timeoutS * 1000, maxFailLines: MAX_FAIL_LINES });
   for (const o of outcomes) {
-    process.stdout.write(`CHECK ${o.name} ${o.verdict} ${(o.ms / 1000).toFixed(1)}s${o.verdict === 'PASS' ? '' : `  ${o.detail}`}\n`);
+    const passNote = o.verdict === 'PASS' ? (o.detail && /\b\d+\s+skipped\b/.test(o.detail) ? `  ${o.detail}` : '') : `  ${o.detail}`;
+    process.stdout.write(`CHECK ${o.name} ${o.verdict} ${(o.ms / 1000).toFixed(1)}s${passNote}\n`);
     if (o.verdict !== 'PASS') { for (const line of (o.lines.length > MAX_FAIL_LINES ? boundFailureLines(o.lines, MAX_FAIL_LINES) : o.lines)) process.stdout.write(`  | ${line}\n`); if (o.log) process.stdout.write(`  log: ${o.log}\n`); }
   }
-  if (ledger.notCovered.length) process.stdout.write(`NOT_COVERED ${ledger.notCovered.join(' ')} (platform lanes /ship's pregate owns)\n`);
-  if (outcomes.every(o => o.verdict === 'PASS')) return 0;
+  if (ledger.notCovered.length) process.stdout.write(`NOT_COVERED ${ledger.notCovered.join(' ')} (not run here; deferred/platform CI tiers /ship's pregate owns)\n`);
+  if (outcomes.every(o => o.verdict === 'PASS' || o.verdict === 'DEFERRED')) return 0;
   return outcomes.some(o => o.verdict === 'FAIL' || o.verdict === 'ZERO_RUN' || o.verdict === 'UNMAPPED' || o.verdict === 'TOO_BROAD' || o.verdict === 'INCOMPLETE') ? 1 : 2;
 }
 

@@ -22,7 +22,9 @@ import {
   isPureDocsDiff,
   measureDiffLineSplit,
   normalizeForcedSpecialist,
+  parsePreflightHost,
   REVIEW_BODY_BYTE_BUDGET,
+  type PreflightHost,
   REVIEW_EXCL_PREAMBLE_BYTE_BUDGET,
   REVIEW_SKILL_TOKEN_BUDGET,
   selectDiffTriggeredSpecialists,
@@ -37,7 +39,7 @@ function usage(stream: NodeJS.WriteStream = process.stderr, code = 2): never {
       '  gstack-review-precision gate [--repo <dir>] [--read-only] [--format text|json] [--dismissals <path>] [--diff-base <rev>]\n' +
       '  gstack-review-precision dismiss (--file <path> --line <n> [--reason <text>] [--expires-after-days <n>] | --list) [--repo <dir>] [--dismissals <path>]\n' +
       '  gstack-review-precision select (--diff-base <rev> [--repo <dir>] | --diff-lines <n> [--prod-diff-lines <n>] [--test-diff-lines <n>] --paths <p1,p2,...>) [--scope KEY=VAL ...] [--force <name> ...] [--all-specialists] [--army] [--deep] [--markers]\n' +
-      '  gstack-review-precision preflight [--host claude|codex]\n' +
+      '  gstack-review-precision preflight [--host claude|codex|gemini]\n' +
       '  gstack-review-precision budget [--root <dir>]\n' +
       'Gate JSONL ' + GATE_JSONL_SCHEMA_HINT + '\n',
   );
@@ -500,13 +502,17 @@ function isExecutableCommand(cmd: string): boolean {
 }
 
 function runPreflight(args: string[]): void {
-  let host: 'claude' | 'codex' = 'claude';
+  let host: PreflightHost = 'claude';
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
-    if (arg === '--host' && (args[i + 1] === 'claude' || args[i + 1] === 'codex')) {
-      host = args[++i] as 'claude' | 'codex';
-    } else if (arg === '--host=claude' || arg === '--host=codex') {
-      host = arg.slice('--host='.length) as 'claude' | 'codex';
+    if (arg === '--host') {
+      const parsed = parsePreflightHost(args[++i]);
+      if (!parsed) usage();
+      host = parsed;
+    } else if (arg.startsWith('--host=')) {
+      const parsed = parsePreflightHost(arg.slice('--host='.length));
+      if (!parsed) usage();
+      host = parsed;
     } else {
       usage();
     }

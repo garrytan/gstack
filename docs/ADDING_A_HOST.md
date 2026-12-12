@@ -32,7 +32,9 @@ and the exact command to proceed.
 3. **Upgrades refresh exactly the registered installs.** Every install setup
    activates is recorded in the install registry. Upgrades run
    `./setup --refresh-registered`, which runs setup once per registered host
-   of that checkout (printing the source first) and nothing else. Installs
+   of that checkout (printing the source first) and nothing else. Each global
+   Codex install keeps its own destination: a custom `CODEX_HOME` is refreshed
+   in place, not redirected to `~/.codex`. Installs
    owned by another checkout, and project installs of another project, are
    listed with the command that refreshes them there; they are never repointed
    (#1925).
