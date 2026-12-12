@@ -12,6 +12,7 @@ import { EXIT } from '../lib/headless-artifacts';
 import { lineSources, mentionsIn, ownRepoMentions, promotionCandidates, relatedPrs, renderIssueLines, resolveLinks, selectFlakes, type ClosingPr, type IssueRow } from '../lib/issue-links';
 import { spawnSync } from 'node:child_process';
 import { createGlabShim, installGlabSpy } from './helpers/glab-shim';
+import { seedCleanReviewLoop, seedRepoReviewLoop } from './helpers/review-loop-fixture';
 import { cleanup, commit, ghShim, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/pregate-fixture';
 
 const repos: FixtureRepo[] = [];
@@ -104,7 +105,7 @@ describe('gstack-issue-links (bin)', () => {
     expect(r.err).toContain('(ISSUE_UNREADABLE)');
     expect(r.err).toContain('closure #14 ← commit ');
     expect(JSON.parse(fs.readFileSync(out, 'utf8'))).toEqual({ fixes: [14, 16], refs: [12, 13, 15], flakes: [{ issue: 40, run: '123456' }] });
-    const receipt = runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'interactive', '--issues', `@${out}`, '--json'], env);
+    const receipt = runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'interactive', ...seedRepoReviewLoop(repo, env), '--issues', `@${out}`, '--json'], env);
     expect(receipt.status).toBe(EXIT.ok);
     expect(JSON.parse(receipt.out).issues).toEqual({ fixes: [14, 16], refs: [12, 13, 15], flakes: [{ issue: 40, run: '123456' }] });
   });
@@ -287,7 +288,7 @@ describe('gstack-issue-links (bin): related PRs, flake validation, lookup failur
     expect(runBin(repo, 'gstack-issue-links', ['--base', 'main', '--out', out], env).status).toBe(EXIT.ok);
     const body = path.join(repo.root, 'body.md');
     fs.writeFileSync(body, '## Summary\nx\n\n## Issues\nFixes #14\nRefs #30 (a context mention)\n');
-    const args = ['write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'interactive', '--issues', `@${out}`, '--body', body, '--json'];
+    const args = ['write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'interactive', ...seedRepoReviewLoop(repo, env), '--issues', `@${out}`, '--body', body, '--json'];
     const refused = runBin(repo, 'gstack-ship-receipt', args, env);
     expect(refused.status).toBe(EXIT.fail);
     expect(refused.err).toContain(`— ${body} lacks "Related: #7 (@alice)"; fix: `);

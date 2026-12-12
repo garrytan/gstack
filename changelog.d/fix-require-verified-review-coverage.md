@@ -1,0 +1,1 @@
+- Ship receipts and the merge queue now require complete, tree-bound review-loop evidence and refuse omitted, inline, unrecorded, or unlogged review passes.

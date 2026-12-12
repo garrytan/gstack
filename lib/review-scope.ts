@@ -17,6 +17,8 @@
 import * as path from 'node:path';
 import { SPECIALISTS } from './review-depth';
 import { quarantinedIds, rank, readLedger, roleOf, type LedgerBlocker } from './review-ledger';
+import { rowTime } from './review-row-coverage';
+import { claimedCleanConflicts, countDedupedDispatches, ledgerDispatchedRoles } from './review-scope-integrity';
 import { holdsVoicesFindings, isWellFormedBareLedgerId, parsePassQualifiedLedgerId, positivePassNumber } from './review-ledger-id';
 import { isSecurityFinding, opaqueFindingId, REDACTED_REASON } from './security-findings';
 import { parseSpecialistOutput } from './state-matrix';
@@ -245,22 +247,19 @@ export interface ReviewLoopSummary {
   unbound?: string[];
   /** Abandoned passes left out of every count, each named (GBEV-3). */
   voided?: string[];
+  missing_rows?: string[];
+  claimed_clean_conflict?: string[];
+  ledger_verify_dirty?: string[];
+  diff_base_mismatch?: string[];
+  reviewed_tree?: string;
+  reviewed_commit?: string;
+  since?: string;
+  ledger_mode?: 'ledgers' | 'no-ledger';
+  source?: 'gstack-review-scope';
 }
 
 /** Review-log rows of one /ship invocation (skill review, via ship, at or after `since`) → the loop summary. */
-/**
- * When a review-log row's pass started: the logger's own `review_binding.started_at`
- * first, and the writer-typed `timestamp` only when the logger stamped nothing. The
- * writer fills `timestamp` by hand, so a date-only or guessed value could otherwise
- * sort a real pass before `--since` and leave the receipt without a loop to record.
- */
-export function rowTime(row: Record<string, any>): number {
-  for (const value of [row.review_binding?.started_at, row.timestamp]) {
-    const ms = typeof value === 'string' ? Date.parse(value) : NaN;
-    if (Number.isFinite(ms)) return ms;
-  }
-  return NaN;
-}
+export { rowTime };
 
 /** A repeated logger command writes the same row twice (#3911: one fix-check counted as two): rows that record their head dedupe by kind, pass, head and finding ids. Legacy bare ledger_ids include finding identity (or row time and action when no identity exists) so distinct findings never collapse. */
 export const reviewRowKey = (r: Record<string, any>) => JSON.stringify([r.skill, r.pass ?? null, r.commit_full ?? r.commit ?? '', (Array.isArray(r.findings) ? r.findings : []).map((f: any) => {
@@ -330,7 +329,9 @@ export interface LedgerPass {
   started: number; fixCheck: boolean; ids?: string[]; /** The ledger's pass directory (p1, p2, fc): a pN with no review row of pass N is named unbound. */ name?: string;
   /** Every reader it collected was the targeted reader: the targeted-only read after the loop or a ruled edit (gstack-review-plan NEXT: targeted), which is not a review round, so no review row of its pass number backs it (GSTA-876 on #4853). */
   targetedOnly?: true;
-  /** Whether judge ran on it at all (a rejected judgment counts): a pN pass never judged that no row names, replaced by a later judged or named pass that is not targetedOnly, was abandoned (voided) and counts nothing (GBEV-3); a fix-check ledger and the last pass are never voided. */ judged?: boolean;
+  /** Whether judge ran on it at all (a rejected judgment counts): a pN pass never judged that holds zero raw blockers and no row names, replaced by a later judged or named pass that is not targetedOnly, was abandoned (voided); a pass holding raw blockers is never silently voided. */ judged?: boolean;
+  empty?: true;
+  dispatchedRoles?: string[];
 }
 export function ledgerPass(ledger: string, key = (id: string) => id): LedgerPass {
   const events = readLedger(ledger);
@@ -339,8 +340,10 @@ export function ledgerPass(ledger: string, key = (id: string) => id): LedgerPass
   const gone = quarantinedIds(events);
   const ids = events.flatMap(e => (e.event === 'output' && Array.isArray(e.ids) ? (e.ids as string[]).filter(id => !gone.has(id)) : e.event === 'judgment' && e.kind === 'added' && typeof e.id === 'string' ? [e.id] : [])).map(key);
   const readers = events.filter(e => e.event === 'rendered' || e.event === 'sent' || e.event === 'output');
+  const empty = !events.some(e => e.event === 'rendered' || e.event === 'output');
   const targetedOnly = readers.some(e => e.event === 'output') && readers.every(e => typeof e.reader === 'string' && roleOf(e.reader) === 'targeted');
-  return { started: Number.isFinite(started) ? started : NaN, fixCheck, ids, name: path.basename(path.dirname(path.resolve(ledger))), judged: events.some(e => e.event === 'judge'), ...(targetedOnly ? { targetedOnly: true as const } : {}) };
+  const dispatchedRoles = ledgerDispatchedRoles(ledger);
+  return { started: Number.isFinite(started) ? started : NaN, fixCheck, ids, name: path.basename(path.dirname(path.resolve(ledger))), judged: events.some(e => e.event === 'judge'), ...(targetedOnly ? { targetedOnly: true as const } : {}), ...(empty ? { empty: true as const } : {}), ...(dispatchedRoles.length ? { dispatchedRoles } : {}) };
 }
 
 /** A fix commit's `Review-Finding: <ledger_id or fingerprint> reader=<role>` trailer (receipt attribution): the finding that commit fixed. */
@@ -536,6 +539,12 @@ function applyFixTrailer(
   unbound.push(`trailer ${t.commit.slice(0, 12)} Review-Finding: ${t.finding} reader=${t.reader}: names no finding this run's rows or ledgers hold`);
 }
 
+export function voidedLedgerIndices(loopRows: readonly Record<string, any>[], allLedgers: readonly (readonly LedgerBlocker[])[], allPasses: readonly LedgerPass[]): Set<number> {
+  const named = (dir: string) => { const n = /^p(\d+)$/.exec(dir)?.[1]; return loopRows.some(r => (n !== undefined && r.skill === 'review' && String(r.pass) === n) || (Array.isArray(r.findings) && r.findings.some((f: any) => typeof f?.ledger_id === 'string' && f.ledger_id.startsWith(`${dir}/`)))); };
+  const passNo = (p: LedgerPass) => (p.fixCheck ? undefined : Number(/^p(\d+)$/.exec(p.name ?? '')?.[1] ?? NaN));
+  const replaced = (n: number) => allPasses.some(q => (passNo(q) ?? NaN) > n && !q.targetedOnly && (q.judged !== false || named(q.name!)));
+  return new Set(allPasses.flatMap((p, i) => { const n = passNo(p); return n !== undefined && Number.isFinite(n) && p.judged === false && p.ids?.length && (allLedgers[i]?.length ?? 0) === 0 && !named(p.name!) && replaced(n) ? [i] : []; }));
+}
 export function summarizeReviewLoop(rows: readonly Record<string, any>[], since: string, allLedgers: readonly (readonly LedgerBlocker[])[] = [], allPasses: readonly LedgerPass[] = [], trailers: readonly FixTrailer[] = []): ReviewLoopSummary {
   const sinceMs = Date.parse(since);
   const loopSkill = (r: Record<string, any>) => r.skill === 'review' || r.skill === LATE_DEFER_SKILL || r.skill === FIX_CHECK_SKILL || VOICES_SKILLS.includes(r.skill);
@@ -550,10 +559,8 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   }
   const loopRows = [...dedupedRows.values()];
   const passes = loopRows.filter(r => r.skill === 'review');
-  const named = (dir: string) => { const n = /^p(\d+)$/.exec(dir)?.[1]; return loopRows.some(r => (n !== undefined && r.skill === 'review' && String(r.pass) === n) || (Array.isArray(r.findings) && r.findings.some((f: any) => typeof f?.ledger_id === 'string' && f.ledger_id.startsWith(`${dir}/`)))); };
   const passNo = (p: LedgerPass) => (p.fixCheck ? undefined : Number(/^p(\d+)$/.exec(p.name ?? '')?.[1] ?? NaN));
-  const replaced = (n: number) => allPasses.some(q => (passNo(q) ?? NaN) > n && !q.targetedOnly && (q.judged !== false || named(q.name!)));
-  const voidedAt = new Set(allPasses.flatMap((p, i) => { const n = passNo(p); return n !== undefined && Number.isFinite(n) && p.judged === false && p.ids?.length && !named(p.name!) && replaced(n) ? [i] : []; }));
+  const voidedAt = voidedLedgerIndices(loopRows, allLedgers, allPasses);
   const voided = [...voidedAt].map(i => `pass ${allPasses[i]!.name}: its ledger was never judged and no review-log row names it (an abandoned pass), so its ${allPasses[i]!.ids!.length} collected findings are left out`);
   const ledgers = allLedgers.filter((_, i) => !voidedAt.has(i));
   const ledgerPasses = allPasses.filter((_, i) => !voidedAt.has(i));
@@ -653,7 +660,8 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   const open = blockers.filter(([, s]) => !s.gate && s.action === 'open')
     .map(([k, s]) => s.ledgerId && s.fingerprint && s.ledgerId !== s.fingerprint ? { id: s.ledgerId, fingerprint: s.fingerprint } : s.ledgerId ?? s.fingerprint ?? s.fallbackLabel ?? k);
   if (open.length) out.open = open;
-  if (ledgers.length) out.ledgers_read = ledgers.length;
+  const countedLedgers = ledgers.filter((_, i) => !ledgerPasses[i]?.empty).length;
+  if (countedLedgers) out.ledgers_read = countedLedgers;
   if (unbound.length) out.unbound = unbound;
   if (voided.length) out.voided = voided;
   const fixChecks = Math.max(rowFixChecks, fixCheckStarts.length);
@@ -661,13 +669,9 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   out.rounds = passes.length;
   const scopedPasses = passes.filter(r => r.scope === 'scoped').length;
   if (scopedPasses) out.scoped = scopedPasses;
-  const byRole: Record<string, number> = {};
-  let bytes = 0; let measured = false;
-  for (const row of rows.filter(r => inRun(r) && DISPATCH_SKILLS.includes(r.skill))) {
-    for (const d of rowDispatches(row)) { byRole[d.role] = (byRole[d.role] ?? 0) + 1; if (d.bytes !== null) { bytes += d.bytes; measured = true; } }
-  }
-  if (Object.keys(byRole).length) out.dispatches = byRole;
-  if (measured) out.est_input_tokens = Math.round(bytes / 4);
+  const claimed = claimedCleanConflicts(passes, ledgers, ledgerPasses, rows.filter(inRun));
+  if (claimed.length) out.claimed_clean_conflict = claimed;
+  Object.assign(out, countDedupedDispatches(rows, inRun, DISPATCH_SKILLS, rowDispatches, ledgerPasses));
   return out;
 }
 
@@ -678,6 +682,6 @@ export function dispatchTotal(d: Record<string, number> | undefined): number | u
 export function reviewLoopLine(s: ReviewLoopSummary): string {
   const total = dispatchTotal(s.dispatches);
   return `REVIEW_LOOP: passes=${s.passes} blocking_found=${s.blocking_found} deferred=${s.deferred} noted=${s.noted} fixed=${s.fixed} scope=${s.scope}`
-    + (s.unrecorded ? ` unrecorded=${s.unrecorded}` : '') + (s.open?.length ? ` open=${s.open.length}` : '') + (s.unbound?.length ? ` unbound=${s.unbound.length}` : '') + (s.ledgers_read ? ` ledgers_read=${s.ledgers_read}` : '')
+    + (s.unrecorded ? ` unrecorded=${s.unrecorded}` : '') + (s.open?.length ? ` open=${s.open.length}` : '') + (s.unbound?.length ? ` unbound=${s.unbound.length}` : '') + (s.missing_rows?.length ? ` missing_rows=${s.missing_rows.length}` : '') + (s.ledgers_read ? ` ledgers_read=${s.ledgers_read}` : '')
     + (s.fix_checks ? ` fix_checks=${s.fix_checks}` : '') + (total !== undefined ? ` dispatches=${total}` : '') + (s.est_input_tokens !== undefined ? ` est_input_tokens=${s.est_input_tokens}` : '');
 }

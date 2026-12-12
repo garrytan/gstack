@@ -16,6 +16,7 @@ import { comparePath } from '../lib/ship-patch';
 import { bindReceipt, CARRY_NAMED_PATHS, extractReceipt, placeReceipt, planCarry } from '../lib/ship-receipt';
 import { RECHECK_RANGE_DIFF_CAP } from '../crew/lib/ship-recheck';
 import { lineOf, RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
+import { seedRepoReviewLoop } from './helpers/review-loop-fixture';
 
 setDefaultTimeout(120_000);
 const BIN = path.dirname(RELEASE);
@@ -42,7 +43,7 @@ function reviewedBranch(base: Record<string, string>, feat: Record<string, strin
   const reviewedBase = f.git('merge-base', 'origin/main', 'HEAD').stdout.trim();
   const body = path.join(f.root, 'body.md');
   fs.writeFileSync(body, '## Summary\n');
-  const w = f.run(RECEIPT, ['write', '--pr', '5', '--base', 'main', '--body', body], UNATTENDED);
+  const w = f.run(RECEIPT, ['write', '--pr', '5', '--base', 'main', ...seedRepoReviewLoop(f, UNATTENDED), '--body', body], UNATTENDED);
   expect([w.status, w.stderr.slice(0, 400)]).toEqual([EXIT.ok, expect.any(String)]);
   expect(extractReceipt(fs.readFileSync(body, 'utf8')).receipt!.review_depth).toBeDefined();
   const carry = (extra: string[] = []) => f.run(RECEIPT, ['carry', '--body', body, '--base', 'main', ...extra], UNATTENDED);
@@ -238,7 +239,8 @@ describe('a receipt that records only what binding needs (GST-3562 H)', () => {
     const x = reviewedBranch({ [VESTING]: vesting() }, { [VESTING]: vesting(BRANCH_VESTING) });
     const body = fs.readFileSync(x.body, 'utf8');
     const slim = extractReceipt(body).receipt!;
-    expect(['review_loop', 'calls', 'spend_usd', 'docs_audit_read'].filter(k => k in slim)).toEqual([]);
+    expect(['calls', 'spend_usd', 'docs_audit_read'].filter(k => k in slim)).toEqual([]);
+    expect(slim.review_loop).toBeDefined();
     expect(bindReceipt(body, '5', [x.from], { base: 'main' })).toMatchObject({ ok: true, head: x.from });
     const older = placeReceipt('## Summary\n', { ...slim, review_loop: { passes: 2, blocking_found: 1, deferred: 1, fixed: 1, rounds: 2 }, calls: 14, spend_usd: 3.25, docs_audit_read: { paths: ['README.md'], reviewer: READER, packet_sha256: 'a'.repeat(64) } } as any);
     expect(bindReceipt(older, '5', [x.from], { base: 'main' })).toMatchObject({ ok: true, head: x.from });

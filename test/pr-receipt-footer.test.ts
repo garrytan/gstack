@@ -37,6 +37,7 @@ import { extractReceipt, placeReceipt, type ReceiptRun } from '../lib/ship-recei
 import { checkReceiptProse } from '../lib/ship-receipt-prose';
 import { openingLines } from '../lib/squash-message';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+import { seedCleanReviewLoop, seedRepoReviewLoop } from './helpers/review-loop-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const CONFIG_BIN = path.join(ROOT, 'bin', 'gstack-config');
@@ -471,7 +472,7 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-ship-receipt CLI integ
     // 1. write strips any stale footer and never appends one even when opted in.
     const w = runBin(repo, 'gstack-ship-receipt', [
       'write', '--pr', '11', '--base', 'main', '--run', 'run-p3',
-      '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}',
+      ...seedRepoReviewLoop(repo, { GSTACK_STATE_ROOT: stateOn, GSTACK_HOME: stateOn }),
       '--outside-voice', '{"status":"completed","provider":"host-subagent","model":"openai/gpt-6.2-sol","family":"openai","native_family":"anthropic"}',
       '--ci', '{"checks":{"pass":4,"fail":0,"pending":0}}',
       '--body', bodyFile,

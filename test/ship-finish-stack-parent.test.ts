@@ -12,6 +12,7 @@ import { EXIT } from '../lib/headless-artifacts';
 import { extractReceipt } from '../lib/ship-receipt';
 import { cleanup, commit, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/pregate-fixture';
 import { lineOf, RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
+import { seedRepoReviewLoop } from './helpers/review-loop-fixture';
 
 setDefaultTimeout(90_000);
 const BIN = path.dirname(RELEASE);
@@ -302,7 +303,7 @@ describe('receipt carry after main edits a landed parent\'s lines (GST-1399)', (
     repo.git('reset', '-q', '--hard', parent);
     const child = commit(repo, { 'lib/retry.js': 'exports.MAX_RETRIES = 4;\n' }, 'child: four retries');
     const body = path.join(repo.root, 'body.md');
-    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '8', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body]).status).toBe(EXIT.ok);
+    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '8', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedRepoReviewLoop(repo), '--body', body]).status).toBe(EXIT.ok);
     repo.git('checkout', '-q', 'main');
     commit(repo, { 'lib/util.js': SUB }, 'squash: parent (#7)');
     commit(repo, { 'lib/util.js': SUB.replace('a - b;', 'Number(a) - Number(b);') }, 'main edits the parent\'s line');

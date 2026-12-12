@@ -1486,8 +1486,7 @@ or check `prompt_sha` with zero side effects, and `gstack-ship-receipt verify
 (--pr <n> | --body <file>) [--skill-file <path> [--overlay <path>...] [--root
 <dir>]] [--json]` to check manifest integrity, PR/head binding (when `--pr` is
 passed, also verifying PR number presence and the PR's live `headRefOid`), and
-optional on-disk prompt bytes; legacy receipts without `run_manifest` pass
-`verify` cleanly. `gstack-telemetry-log` accepts the matching optional flags
+optional on-disk prompt bytes; live unattended panel receipts automatically attach `run_manifest` at write time and require it on `verify` and `gstack-ship-queue`, while pre-fix historical, `interactive`, `platform`, and `base_red` receipts without `run_manifest` keep passing `verify` as legacy. `gstack-telemetry-log` accepts the matching optional flags
 (`--prompt-sha`, `--resolved-model`, `--base-sha`, `--cost-usd`,
 `--issue-id`, `--pr`, `--head`), keeps `skill-usage.jsonl` strictly
 anonymous (none of those 7 fields are written to `skill-usage.jsonl`), and when
@@ -2401,6 +2400,8 @@ blocking_found, deferred, noted, fixed, scope }`, plus `fix_checks`, `dispatches
 `est_input_tokens`, `unrecorded` and `ledgers_read` when the run recorded them, printed on the receipt summary
 line as `passes=<n> blocking_found=<k> deferred=<m>`, so a scorecard can track
 passes per PR.
+
+Prospective enforcement: fresh `gstack-ship-receipt write` runs require `--review-loop` backed by a `CURRENT` full review (or a verified whole-PR review followed only by valid Steps 12–16 release metadata / audited plain-docs commits with an unchanged product patch) on every panel, `standard`, `full`, `gate`, risk-class, or numeric-claim docs diff (exempting only `--base-red`, verified `--platform-review`, and zero-reader plain docs diffs with no numeric claims), and live unattended panel runs also require dispatch ledgers (`--run <run dir>`, refusing `--no-ledger` and hand-composed inline JSON) and `run_manifest`. `write`, `verify`, `carry`, and `gstack-ship-queue` all refuse `unrecorded > 0`, `missing_rows > 0` (`REVIEW_ROWS_MISSING`), `unbound > 0`, claimed-clean rows contradicting raw ledger blockers, dirty ledger verification, and unbound `reviewed_tree` ([`RECEIPT_REVIEW_LOOP_MISSING`](../crew/docs/troubleshooting.md#receipt-review-loop-missing), [`RECEIPT_REVIEW_LOOP_INCOMPLETE`](../crew/docs/troubleshooting.md#receipt-review-loop-incomplete)). `read --check-prose` also catches prose claims naming review-loop counters when `review_loop` is absent (`receipt=absent`). Historical `read` and `census`, pre-depth receipts lacking both `review_depth` and `gstack_version`, and pre-fix receipts stamped strictly below `1.111.1.0` (`REVIEW_LOOP_ENFORCE_VERSION`) stay readable without retroactive rejection.
 
 The floor and the pass structure are stated once, in
 [review-policy.md](review-policy.md); this section documents the knob.

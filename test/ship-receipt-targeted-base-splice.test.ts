@@ -15,6 +15,7 @@ import { EXIT } from '../lib/headless-artifacts';
 import { TARGETED_RULES, targetedBriefSha } from '../lib/review-targeted';
 import { baseMovedSince, targetedClassesSince } from '../lib/ship-receipt-depth';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+import { seedRepoReviewLoop } from './helpers/review-loop-fixture';
 
 setDefaultTimeout(180_000);
 const repos: FixtureRepo[] = [];
@@ -36,7 +37,7 @@ const put = (repo: FixtureRepo, files: Record<string, string>) => {
   for (const [p, text] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(repo.work, p)), { recursive: true }); fs.writeFileSync(path.join(repo.work, p), text); }
 };
 const commit = (repo: FixtureRepo, files: Record<string, string>, msg: string) => { put(repo, files); repo.git('add', '-A'); repo.git('commit', '-q', '-m', msg); return repo.git('rev-parse', 'HEAD'); };
-const write = (repo: FixtureRepo, args: string[]) => runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'unattended', ...args, '--json'], ENV);
+const write = (repo: FixtureRepo, args: string[]) => runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'unattended', ...seedRepoReviewLoop(repo, ENV), ...args, '--json'], ENV);
 
 /**
  * GBRA-939's sequence: the PR adds `--dry-run` to the table's money row and the targeted reader reads that head; main then adds

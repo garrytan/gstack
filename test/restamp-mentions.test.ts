@@ -9,7 +9,8 @@
  * version moves only on lines the branch added), and the negative control
  * (a base-side quoted row carrying that version stays).
  */
-import { afterAll, afterEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
+setDefaultTimeout(60_000);
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
@@ -17,6 +18,7 @@ import { rewriteStamps, tentativeMentions } from '../lib/restamp';
 import { STAMP_PLACEHOLDERS_KEY_VERSION } from '../lib/ship-policy';
 import { extractReceipt } from '../lib/ship-receipt';
 import type { GitFixtureTemplate } from './helpers/git-fixture-template';
+import { seedCleanReviewLoop, seedRepoReviewLoop } from './helpers/review-loop-fixture';
 import { BASE_POLICY, cleanup, cloneFixture, fixtureTemplate, makePr, mergeMain, mergeToMain, readFile, restamp, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
 const repos: FixtureRepo[] = [];
@@ -371,7 +373,7 @@ describe('a branch-added row left at the fork version after the base moved (GST-
     repo.git('commit', '-qam', 'mine: claims 1.2.4.0 with a row at the fork version');
     const body = path.join(repo.root, 'body.md');
     fs.writeFileSync(body, '## Summary\n');
-    const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '3', '--base', 'main', '--session-kind', 'x', '--body', body]);
+    const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '3', '--base', 'main', '--session-kind', 'x', ...seedRepoReviewLoop(repo), '--body', body]);
     expect(w.status, w.err).toBe(EXIT.ok);
     expect(restamp(repo, ['--version', '1.2.5.0']).status).toBe(EXIT.ok);
     expect(readFile(repo, NOTICE)).toBe(notice([row('1.2.3.0', 'base_row'), '', row('1.2.5.0', 'mine')]));
@@ -399,7 +401,7 @@ describe('a branch-added row left at the fork version after the base moved (GST-
     repo.git('commit', '-qam', 'mine: a row of its own');
     const body = path.join(repo.root, 'body.md');
     fs.writeFileSync(body, '## Summary\n');
-    const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '3', '--base', 'main', '--session-kind', 'x', '--body', body]);
+    const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '3', '--base', 'main', '--session-kind', 'x', ...seedRepoReviewLoop(repo), '--body', body]);
     expect(w.status, w.err).toBe(EXIT.ok);
     expect(restamp(repo, ['--version', '1.2.5.0']).status).toBe(EXIT.ok);
     expect(readFile(repo, NOTICE)).toBe(notice(stamped));
@@ -502,7 +504,7 @@ describe('declared placeholders and the receipt carry (GST-1026, GST-1030)', () 
     repo.git('add', '-A'); repo.git('commit', '-qm', 'mine');
     const body = path.join(repo.root, 'body.md');
     fs.writeFileSync(body, '## Summary\n');
-    const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '3', '--base', 'main', '--session-kind', 'x', '--body', body]);
+    const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '3', '--base', 'main', '--session-kind', 'x', ...seedRepoReviewLoop(repo), '--body', body]);
     expect(w.status, w.err).toBe(EXIT.ok);
     expect(restamp(repo, ['--version', '1.2.5.0']).status).toBe(EXIT.ok);
     return { repo, body };

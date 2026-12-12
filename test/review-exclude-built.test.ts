@@ -471,6 +471,7 @@ describe('review_exclude_paths with review_built', () => {
     try { fs.rmSync(markerFile, { force: true }); } catch {}
 
     const receiptBody = (rec: Record<string, unknown>) => shippedBody('99', pin, {
+      gstack_version: REVIEW_BUILT_KEY_VERSION,
       review_depth: { depth: 'full', class: 'code', base: 'main', registry: null, reasons: ['runtime=10'], runtime_lines: 10, rules: 'r', gate_scan: { tagged: 0, head: pin } },
       review_exclude: rec as never,
     });
@@ -585,6 +586,7 @@ describe('review_exclude_paths with review_built', () => {
     fs.rmSync(hookPath, { force: true });
 
     const body = shippedBody('101', pin, {
+      gstack_version: REVIEW_BUILT_KEY_VERSION,
       review_depth: { depth: 'full', class: 'code', base: 'main', registry: null, reasons: ['runtime=10'], runtime_lines: 10, rules: 'r', gate_scan: { tagged: 0, head: pin } },
       review_exclude: exclPlan as never,
     });
@@ -750,6 +752,7 @@ describe('review_exclude_paths with review_built', () => {
     fs.rmSync(probeReport, { force: true });
 
     const body = shippedBody('103', pin, {
+      gstack_version: REVIEW_BUILT_KEY_VERSION,
       review_depth: { depth: 'full', class: 'code', base: 'main', registry: null, reasons: ['runtime=10'], runtime_lines: 10, rules: 'r', gate_scan: { tagged: 0, head: pin } },
       review_exclude: exclPlan as never,
     });

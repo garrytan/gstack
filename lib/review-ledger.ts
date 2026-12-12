@@ -549,7 +549,7 @@ const realPath = (f: string) => { try { return fs.realpathSync(f); } catch { ret
  * included) so the summary can find its row.
  * A ledger, merged file or judged set it cannot read, or a judged set changed since judge, throws: the count is never a guess.
  */
-export interface LedgerBlocker { id: string; locus: string | null; /** The run-unique `<pass dir>/<id>` a row's ledger_id and a fix trailer name (GST-1168); the caller sets it. */ key?: string }
+export interface LedgerBlocker { id: string; locus: string | null; reader?: string; /** The run-unique `<pass dir>/<id>` a row's ledger_id and a fix trailer name (GST-1168); the caller sets it. */ key?: string }
 function lineLocus(raw: string): string | null {
   try {
     const o = JSON.parse(raw);
@@ -595,7 +595,7 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
       if (!loci.has(j.id)) loci.set(j.id, lineLocus(j.reason ?? ''));
     }
   }
-  return [...ranks].filter(([id, r]) => r >= 4 && !(r <= (unblocking.get(id) ?? -1))).map(([id]) => ({ id, locus: loci.get(id) ?? null }));
+  return [...ranks].filter(([id, r]) => r >= 4 && !(r <= (unblocking.get(id) ?? -1))).map(([id]) => ({ id, locus: loci.get(id) ?? null, ...(readers.has(id) ? { reader: readers.get(id)! } : {}) }));
 }
 
 /**
@@ -621,7 +621,7 @@ const collectedIds = (events: LedgerEvent[]) => {
   return events.filter(e => e.event === 'output').flatMap(idsOf).filter(id => !gone.has(id));
 };
 
-export interface VerifyRow { kind: 'BRIEF' | 'OUTPUT' | 'JUDGE' | 'FETCH' | 'VERDICT' | 'SLICE' | 'OUTSIDE'; reader: string; status: string; detail: string }
+export interface VerifyRow { kind: 'BRIEF' | 'OUTPUT' | 'JUDGE' | 'FETCH' | 'VERDICT' | 'SLICE' | 'OUTSIDE' | 'DIFF_BASE'; reader: string; status: string; detail: string }
 
 /** Replay every check from a finished run's ledger: briefs dispatched as rendered, outputs merged as returned, judgment without loss. */
 export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; briefs: number; voided: number; unavailable: number; verdicts: { asked: number; agree: number } } {
@@ -666,6 +666,9 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
     // A fetch violation quarantined this dispatch; it counts only once a later render of the same reader replaced it.
     const quarantine = inside.some(({ e }) => e.event === 'quarantined') ? (p.next < events.length ? 'SUPERSEDED' : 'QUARANTINED') : null;
     rows.push({ kind: 'BRIEF', reader: p.label, status: quarantine ?? (tampered ? 'MISMATCH' : status), detail: `rendered=${short(r.sha256)} sent=${sent.map(({ e }) => short(e.sha256)).join(',') || '-'}${epVoided ? ` voided=${epVoided}` : ''}${outputs.length && !collected && !unavailable ? ' not_reviewed' : ''}${tampered}${quarantine ? ' quarantined' : ''}` });
+    if (r.read_only === true && typeof r.merge_base === 'string' && typeof r.diff_base === 'string' && r.diff_base !== r.merge_base) {
+      rows.push({ kind: 'DIFF_BASE', reader: p.label, status: 'MISMATCH', detail: `diff_base=${short(r.diff_base)} merge_base=${short(r.merge_base)} (read-only final review must read merge_base)` });
+    }
   }
   for (const [i, o] of events.entries()) {
     if (o.event !== 'output') continue;

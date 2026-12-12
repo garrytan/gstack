@@ -14,12 +14,13 @@ import { CARRY_NAMED_PATHS, extractReceipt, planCarry, stampOnlyText } from '../
 import { checkDocsCaps, docsCapLine, docsExceptionLine, parseReceiptDocs } from '../lib/ship-receipt-docs';
 import { DOCS_CAPS_KEY_VERSION, validatePolicy } from '../lib/ship-policy';
 import { BASE_POLICY, cleanup, makeFixtureRepo, makePr, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+import { seedRepoReviewLoop } from './helpers/review-loop-fixture';
 import { gitArgvIn } from './helpers/scratch-repo';
 
 const repos: FixtureRepo[] = [];
 const fixture = (opts: Parameters<typeof makeFixtureRepo>[0] = {}) => { const r = makeFixtureRepo({ prefix: 'ship-receipt-2-', ...opts }); repos.push(r); return r; };
 afterEach(() => { while (repos.length) cleanup(repos.pop()!); });
-setDefaultTimeout(30_000);
+setDefaultTimeout(60_000);
 
 /** A repository with no VERSION, no package.json, no CHANGELOG and no policy: the shape E18 names. */
 function bareRepo(): FixtureRepo {
@@ -38,7 +39,7 @@ describe('E18: a repository without a version source or CHANGELOG', () => {
     const head = repo.git('rev-parse', 'HEAD');
     const body = path.join(repo.root, 'body.md');
     fs.writeFileSync(body, '## Summary\n');
-    const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '5', '--base', 'main', '--session-kind', 'unattended', '--body', body]);
+    const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '5', '--base', 'main', '--session-kind', 'unattended', ...seedRepoReviewLoop(repo), '--body', body]);
     expect(w.status).toBe(EXIT.ok);
     expect(w.err.trim()).toContain(`head=${head.slice(0, 12)} version=none base=main`);
     const parsed = extractReceipt(w.out);
@@ -64,7 +65,7 @@ describe('E18: a repository without a version source or CHANGELOG', () => {
     makePr(repo, 'pr-unversioned');
     const body = path.join(repo.root, 'body.md');
     fs.writeFileSync(body, '## Summary\n');
-    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '3', '--base', 'main', '--session-kind', 'x', '--version', '2.0.0', '--body', body]).status).toBe(EXIT.ok);
+    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '3', '--base', 'main', '--session-kind', 'x', '--version', '2.0.0', ...seedRepoReviewLoop(repo), '--body', body]).status).toBe(EXIT.ok);
     fs.mkdirSync(path.join(repo.work, 'test'), { recursive: true });
     fs.writeFileSync(path.join(repo.work, 'test', 'a.test.ts'), 'test a\n');
     repo.git('add', '-A'); repo.git('commit', '-qm', 'a test-only change');
@@ -75,18 +76,18 @@ describe('E18: a repository without a version source or CHANGELOG', () => {
 
   test('a repository with a version source keeps its version, and one with only a CHANGELOG records no version rather than "none"', () => {
     const repo = fixture();
-    const w = runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'x', '--json']);
+    const w = runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'x', ...seedRepoReviewLoop(repo), '--json']);
     expect(JSON.parse(w.out).version).toBe('1.2.3.0');
     for (const f of ['VERSION', 'package.json', 'package-lock.json']) fs.rmSync(path.join(repo.work, f));
     repo.git('add', '-A');
     repo.git('commit', '-qm', 'drop the version files, keep the changelog');
-    const only = runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'x', '--json']);
+    const only = runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'x', ...seedRepoReviewLoop(repo), '--json']);
     expect(only.status).toBe(EXIT.ok);
     expect('version' in JSON.parse(only.out)).toBe(false);
   });
 
   test('"none" means absent: a package.json version is used, and a malformed VERSION, a policy stamp file or an unreadable base keep the no-version path', () => {
-    const version = (repo: FixtureRepo, args: string[] = []) => JSON.parse(runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'x', '--json', ...args]).out).version;
+    const version = (repo: FixtureRepo, args: string[] = []) => JSON.parse(runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'x', ...seedRepoReviewLoop(repo), '--json', ...args]).out).version;
     const manifest = bareRepo();
     fs.writeFileSync(path.join(manifest.work, 'package.json'), JSON.stringify({ name: 'x', version: '4.5.6' }) + '\n');
     manifest.git('add', '-A');
@@ -141,12 +142,12 @@ describe('E11: the documentation audit record and the doc caps', () => {
     expect(noLine.err).toContain('does not carry the exception line verbatim');
     expect(noLine.err).toContain('"Documentation exception: accepted by owner 2026-10-26 via PR #9 review: removed page republished in the next release"');
     fs.appendFileSync(body, 'Documentation exception: accepted by owner 2026-10-26 via PR #9 review: removed page republished in the next release\n');
-    const ok = runBin(repo, 'gstack-ship-receipt', [...common, '--docs', '@' + docsFile, '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}']);
-    expect(ok.status).toBe(EXIT.ok);
+    const ok = runBin(repo, 'gstack-ship-receipt', [...common, '--docs', '@' + docsFile, ...seedRepoReviewLoop(repo)]);
+    expect(ok.status, ok.err).toBe(EXIT.ok);
     const receipt = extractReceipt(fs.readFileSync(body, 'utf8'));
     expect(receipt.errors).toEqual([]);
     expect((receipt.receipt as any).docs).toEqual({ status: 'blocked', scope: 'docs/', exception: { accepted_by: 'owner', date: '2026-10-26', via: 'PR #9 review', reason: 'removed page republished in the next release' } });
-    expect(Object.keys(receipt.receipt!).slice(-3)).toEqual(['docs', 'review_loop', 'gate_dispositions']);
+    expect(Object.keys(receipt.receipt!).slice(-4)).toEqual(['docs', 'review_loop', 'gate_dispositions', 'run_manifest']);
     expect(runBin(repo, 'gstack-ship-receipt', ['read', '--body', body]).status).toBe(EXIT.ok);
     const malformed = runBin(repo, 'gstack-ship-receipt', [...common, '--docs', '{"status":"done","scope":"docs/"}']);
     expect(malformed.status).toBe(EXIT.fail);
@@ -326,7 +327,7 @@ describe('carry follow-ups: git floor, named refusal, branch-touched walk, digit
     makePr(repo, 'pr-patchid', { expects: '1.2.4.0' });
     const body = path.join(repo.root, 'body.md');
     fs.writeFileSync(body, '## Summary\n');
-    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '5', '--base', 'main', '--session-kind', 'x', '--body', body]).status).toBe(EXIT.ok);
+    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '5', '--base', 'main', '--session-kind', 'x', ...seedRepoReviewLoop(repo), '--body', body]).status).toBe(EXIT.ok);
     fs.writeFileSync(path.join(repo.work, 'src.test.ts'), 'export const t = 1;\n');
     repo.git('add', 'src.test.ts');
     repo.git('commit', '-qm', 'test-only change');

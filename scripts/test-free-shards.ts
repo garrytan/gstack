@@ -2276,7 +2276,7 @@ async function main(): Promise<number> {
   // so their shared process or filesystem state cannot interfere with readers.
   const exclusive = files.filter((f) => f in TREE_MUTATING);
   const readers = files.filter((f) => !(f in TREE_MUTATING));
-  const durations = loadFreeTestDurations();
+  const durations = !process.env.GSTACK_FREE_TEST_DURATIONS && (options.windowsOnly || process.platform === 'win32') ? loadWindowsFreeTestDurations() : loadFreeTestDurations();
   if (durations) warnUnseededFreeFiles(files, durations);
   const packed = durations ? packShardsByDuration(readers, jobs, durations) : null;
   const shards = packed ? packed.shards : assignFilesToShards(readers, jobs);

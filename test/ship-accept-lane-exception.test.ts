@@ -15,6 +15,7 @@ import { EXIT } from '../lib/headless-artifacts';
 import { extractReceipt } from '../lib/ship-receipt';
 import { testLaneExceptionRow } from '../lib/test-lane-exception';
 import { fakeGhScript, type FakeWorld } from './helpers/fake-gh-runs';
+import { seedCleanReviewLoop, seedRepoReviewLoop } from './helpers/review-loop-fixture';
 import { lineOf, RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
 
 setDefaultTimeout(120_000);
@@ -101,7 +102,7 @@ describe('an owner-granted test-lane exception (GST-1595)', () => {
     expect(lineOf(ok.stdout, 'EVIDENCE')).toMatch(/^EVIDENCE: FRESH label=free /);
 
     const body = path.join(f.root, 'body.md');
-    const write = () => f.run(path.join(BIN, 'gstack-ship-receipt'), ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body], NO_MIRROR);
+    const write = () => f.run(path.join(BIN, 'gstack-ship-receipt'), ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedRepoReviewLoop(f, NO_MIRROR), '--body', body], NO_MIRROR);
     fs.writeFileSync(body, '## Summary\n\nAdds b.\n');
     const short = write();
     expect([short.status, short.stderr]).toEqual([EXIT.fail, expect.stringContaining(`does not list ${JSON.stringify(bodyLine)}`)]);

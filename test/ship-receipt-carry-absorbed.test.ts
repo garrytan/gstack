@@ -12,6 +12,7 @@ import { EXIT } from '../lib/headless-artifacts';
 import { absorbedByBase, comparePath } from '../lib/ship-patch';
 import { extractReceipt } from '../lib/ship-receipt';
 import { RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
+import { seedRepoReviewLoop } from './helpers/review-loop-fixture';
 
 setDefaultTimeout(120_000);
 const BIN = path.dirname(RELEASE);
@@ -35,7 +36,7 @@ function absorbed(baseList: string[], resolved?: Record<string, string>) {
   const reviewedBase = f.git('merge-base', 'origin/main', 'HEAD').stdout.trim();
   const body = path.join(f.root, 'body.md');
   fs.writeFileSync(body, '## Summary\n');
-  const w = f.run(RECEIPT, ['write', '--pr', '5', '--base', 'main', '--body', body], UNATTENDED);
+  const w = f.run(RECEIPT, ['write', '--pr', '5', '--base', 'main', ...seedRepoReviewLoop(f, UNATTENDED), '--body', body], UNATTENDED);
   expect([w.status, w.stderr.slice(0, 400)]).toEqual([EXIT.ok, expect.any(String)]);
   f.advanceBase({ [LIST]: list(baseList) });
   f.git('fetch', '-q', 'origin');

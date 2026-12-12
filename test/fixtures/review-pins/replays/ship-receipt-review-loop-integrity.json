@@ -1,0 +1,4 @@
+{
+  "replay": "ship-receipt-review-loop-integrity",
+  "justification": "Deterministic no-loss replay verification for replacing --no-ledger with --run <run dir> on the receipt stub line in ship/sections/review-army.md. Every pinned reviewer brief body under brief-bodies/* cut from ship/sections/* stays 100% byte-identical to main (the edited stub command lies outside every reviewer brief cut span), and review/checklist.md, review/design-checklist.md, review/gate-integrity.md, review/sections/*, review/specialists/*, lib/review-depth.ts, and lib/review-risk.ts are byte-identical to main."
+}

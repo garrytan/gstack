@@ -12,6 +12,7 @@ import { discoverLanes } from '../lib/pregate/workflows';
 import { clearDecision, clearObligation, runPregate, verifyPregate, type RunCheck } from '../lib/pregate/index';
 import type { ApiJob, ApiRun, RunDeps, RunProfile } from '../lib/run-evidence';
 import { BASE_PREGATE, cleanup, commit, makeFixtureRepo, readFile, runBin, type FixtureRepo } from './helpers/pregate-fixture';
+import { seedCleanReviewLoop, seedRepoReviewLoop } from './helpers/review-loop-fixture';
 
 const repos: FixtureRepo[] = [];
 afterEach(() => { while (repos.length) cleanup(repos.pop()!); });
@@ -97,7 +98,7 @@ describe.skipIf(process.platform === 'win32')('clear --run: Actions runs as remo
     const out = path.join(repo.work, '.gstack/tmp/pregate.json');
     fs.mkdirSync(path.dirname(out), { recursive: true });
     fs.writeFileSync(out, JSON.stringify(cleared));
-    const bound = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'interactive', '--pregate', out, '--json']);
+    const bound = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'interactive', ...seedRepoReviewLoop(repo), '--pregate', out, '--json']);
     expect([bound.status, bound.err]).toEqual([EXIT.ok, expect.any(String)]);
     expect(bound.out).toContain(d.receipt);
   }, 120_000);
@@ -494,7 +495,7 @@ describe.skipIf(process.platform === 'win32')('clear --run: Actions runs as remo
     const out = path.join(repo.work, '.gstack/tmp/pregate.json');
     fs.mkdirSync(path.dirname(out), { recursive: true });
     fs.writeFileSync(out, JSON.stringify(cleared));
-    const bound = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'interactive', '--pregate', out, '--json']);
+    const bound = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'interactive', ...seedRepoReviewLoop(repo), '--pregate', out, '--json']);
     expect([bound.status, bound.out.includes(d.receipt)]).toEqual([EXIT.ok, true]);
 
     const gateFile: PregateFile = { ...base };

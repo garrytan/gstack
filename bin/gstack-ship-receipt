@@ -64,7 +64,7 @@ import { RISK_CLASSES, type RiskClass } from '../lib/review-risk';
 import { checkReceiptProse, proseLine } from '../lib/ship-receipt-prose';
 import { resolveStateRoot } from '../lib/state-root';
 import { readPause, receiptBaseRed } from '../lib/base-red';
-import { bodyLineText, bodyListsLine, INTERNAL_ID, keepsInternalIds, publicRuledNote, readRuledNotes, redactInternalIds, RELAYED_REF, repoRuledNotes, ruledNoteText, shiftedRulings } from '../lib/ruled-notes';
+import { bodyLineText, bodyListsLine, fingerprintAliases, INTERNAL_ID, keepsInternalIds, publicRuledNote, readRuledNotes, redactInternalIds, RELAYED_REF, repoRuledNotes, ruledEdits, ruledNoteText, shiftedRulings } from '../lib/ruled-notes';
 import { renderMode, repoVisibility } from '../lib/approval-record';
 import { appliedGateDispositions, gateDispositionText, publicGateDisposition } from '../lib/gate-dispositions';
 import { securityFingerprints } from '../lib/security-findings';
@@ -77,6 +77,7 @@ import { readMechanicalLines } from '../lib/ship-mechanical';
 import { patchId, productPatchAgainstBase, productRules, productSpec, verifiedOutputs } from '../lib/ship-receipt-patch';
 import { runCalls } from '../lib/ship-clock';
 import { computePromptSha, findMissingFlagOperands, runManifestFromCli, verifyReceiptManifestBinding, verifyRunManifest, type RunManifest } from '../lib/run-manifest';
+import { autoRunManifestFor, checkLiveReviewCoverage, readLiveReviewRows, requiresReviewLoop, requiresRunManifest, reviewLoopProblems, verifiedDocsPostPaths } from '../lib/ship-receipt-loop';
 
 const HELP = `gstack-ship-receipt — the \`\`\`gstack-ship-receipt\`\`\` block (docs/ship-policy.md#ship-receipt)
 
@@ -417,16 +418,44 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   }
   if (approval.kind === 'ok' && approval.note) process.stderr.write(approval.note + '\n');
   let input: Partial<ShipReceipt> & { docs?: unknown; run_manifest?: RunManifest };
+  let loopRawOuter: Record<string, unknown> | undefined;
+  let reviewLoopInline = false;
+  let cachedLiveRows: Record<string, any>[] | null | undefined;
+  const clearedFingerprints = new Set<string>();
   try {
     const issuesFile = jsonArg(flag(rest, '--issues'));
-    const loopRaw = jsonArg(flag(rest, '--review-loop'));
+    const rawLoopFlag = flag(rest, '--review-loop');
+    reviewLoopInline = typeof rawLoopFlag === 'string' && !rawLoopFlag.startsWith('@');
+    const loopRaw = jsonArg(rawLoopFlag);
+    loopRawOuter = loopRaw;
     const reviewLoop = loopRaw ? parseReviewLoop(loopRaw) : undefined;
     if (loopRaw && !reviewLoop) throw new Error('--review-loop needs integer passes, blocking_found and deferred (gstack-review-scope summary --out <file>, then @<file>)');
     const onHead = (ruledHead: string) => spawnSync('git', ['merge-base', '--is-ancestor', ruledHead, headSha ?? head], { cwd: repoRoot, timeout: 30_000 }).status === 0;
     const loopOpen: unknown[] = Array.isArray(loopRaw?.open) ? loopRaw.open : [];
-    const rows = loopOpen.length && unruledOpenBlockers(loopRaw, ruledNotes, onHead).length ? reviewRows(repoRoot, base) ?? [] : [];
+    if (loopOpen.length && unruledOpenBlockers(loopRaw, ruledNotes, onHead).length) cachedLiveRows = readLiveReviewRows(repoRoot, base, product.head_tree);
+    const rows = cachedLiveRows ?? [];
     const shifted = rows.length && ruledNotes.length ? shiftedRulings(repoRoot, loopOpen, rows, ruledNotes, onHead) : [];
-    for (const s of shifted) process.stderr.write(s.line + '\n');
+    const addCleared = (fp: string) => { for (const a of fingerprintAliases(fp)) clearedFingerprints.add(a); };
+    for (const n of ruledNotes) {
+      if (typeof n.finding === 'string' && !n.finding.startsWith('edit:') && typeof n.head === 'string' && onHead(n.head)) {
+        addCleared(n.finding);
+      }
+    }
+    for (const s of shifted) {
+      process.stderr.write(s.line + '\n');
+      if (typeof s.finding === 'string') addCleared(s.finding);
+    }
+    for (const b of loopOpen) {
+      if (b && typeof b === 'object') {
+        const id = typeof (b as any).id === 'string' ? (b as any).id : '';
+        const fp = typeof (b as any).fingerprint === 'string' ? (b as any).fingerprint : '';
+        if ((id && fingerprintAliases(id).some(a => clearedFingerprints.has(a)))
+          || (fp && fingerprintAliases(fp).some(a => clearedFingerprints.has(a)))) {
+          if (id) addCleared(id);
+          if (fp) addCleared(fp);
+        }
+      }
+    }
     const ruledOpen = unruledOpenBlockers(loopRaw, [...ruledNotes, ...shifted], onHead);
     const at = headSha ?? head, baseRef = `origin/${base.replace(/^origin\//, '')}`, run = flag(rest, '--run'), pr = Number(flag(rest, '--pr'));
     const blockers = loopOpen.filter((b: any) => ruledOpen.includes(typeof b === 'string' ? b : b?.id)) as Array<string | { id: string; fingerprint: string }>;
@@ -448,7 +477,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       throw new Error(`${missingManifestOperands.join(', ')} requires a value`);
     }
     const resolvedHead = headSha ?? head;
-    const runManifest = runManifestFromCli({
+    const explicitManifest = runManifestFromCli({
       promptSha: flag(rest, '--prompt-sha'),
       skillFile: flag(rest, '--skill-file'),
       overlays: flags(rest, '--overlay'),
@@ -462,6 +491,15 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       pr: typeof prVal === 'number' && Number.isInteger(prVal) && prVal >= 1 ? prVal : undefined,
       head: resolvedHead,
     });
+    const manifestCandidate: Partial<ShipReceipt> = {
+      session_kind: sessionKind,
+      review_depth: reviewDepth,
+      gstack_version: installedGstackVersion(),
+      base_red: pause ? receiptBaseRed(pause) : undefined,
+    };
+    const runManifest = explicitManifest ?? (requiresRunManifest(manifestCandidate, { freshWrite: true })
+      ? autoRunManifestFor({ repoRoot, base, head: resolvedHead, pr: typeof prVal === 'number' && Number.isInteger(prVal) && prVal >= 1 ? prVal : undefined, spendVal })
+      : undefined);
     input = {
       schema_version: 1, pr: prVal, head: resolvedHead,
       version: flag(rest, '--version') ?? receiptVersion(repoRoot, head, base), base,
@@ -505,6 +543,37 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     process.stderr.write(`${targetedVerdict.line}\n${resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `${targetedVerdict.message}; run the targeted reader on HEAD and pass its record (--review-targeted @<gstack-review-dispatch verify --targeted-out file>); nothing written`)}\n`);
     return EXIT.fail;
   }
+  const loopCheck = reviewLoopProblems(receipt, { loopRaw: loopRawOuter, freshWrite: true, reviewLoopInline });
+  if (!loopCheck.ok) {
+    process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', loopCheck.code, `${loopCheck.message}; nothing written`) + '\n');
+    return EXIT.refused;
+  }
+  if (requiresReviewLoop(receipt, undefined, { freshWrite: true })) {
+    const liveRows = cachedLiveRows !== undefined ? cachedLiveRows : readLiveReviewRows(repoRoot, base, receipt.head_tree);
+    const auditedDocPaths = verifiedDocsPostPaths(repoRoot, receipt.head, flag(rest, '--docs-post'), excludeBound.read?.paths);
+    const editNotes = ruledNotes.filter(n => n.finding.startsWith('edit:'));
+    const ruledEditPaths = editNotes.length
+      ? new Set(ruledEdits(repoRoot, [...new Set(editNotes.map(n => n.finding.slice('edit:'.length)).filter(Boolean))], receipt.head, editNotes).ruled.keys())
+      : undefined;
+    const excludedPaths = review.exclude.state === 'active' ? review.exclude.excluded : undefined;
+    const contextReviewedPaths = scoped?.ok ? new Set(scoped.review.paths) : undefined;
+    const live = checkLiveReviewCoverage({ repoRoot, base, head: receipt.head, headTree: receipt.head_tree, rows: liveRows, loopRaw: loopRawOuter, clearedFingerprints, mergeBase: null, pregateFile, auditedDocPaths, ruledEditPaths, excludedPaths, contextReviewedPaths, receiptDepth: receipt.review_depth });
+    if (!live.ok) {
+      process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', live.code, `${live.message}; nothing written`) + '\n');
+      return EXIT.refused;
+    }
+    if (live.reviewedTree && receipt.review_loop) {
+      receipt.review_loop.reviewed_tree = live.reviewedTree;
+    }
+  } else if (receipt.review_loop?.reviewed_tree && receipt.head_tree && receipt.review_loop.reviewed_tree.toLowerCase() !== receipt.head_tree.toLowerCase()) {
+    const liveRows = cachedLiveRows !== undefined ? cachedLiveRows : readLiveReviewRows(repoRoot, base, receipt.head_tree);
+    const live = checkLiveReviewCoverage({ repoRoot, base, head: receipt.head, headTree: receipt.head_tree, rows: liveRows, loopRaw: loopRawOuter, clearedFingerprints, mergeBase: null, pregateFile, receiptDepth: receipt.review_depth });
+    if (!live.ok) {
+      process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', live.code, `${live.message}; nothing written`) + '\n');
+      return EXIT.refused;
+    }
+    if (live.reviewedTree) receipt.review_loop.reviewed_tree = live.reviewedTree;
+  }
   const body = bodyFile;
   const missing = body && receipt.issues ? missingIssueLines(fs.existsSync(body) ? fs.readFileSync(body, 'utf8') : '', receipt.issues) : [];
   if (missing.length) {
@@ -547,8 +616,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
 
 /** The branch's review-log rows as gstack-review-read prints them, or null when it fails. */
 function reviewRows(repoRoot: string, base?: string): Record<string, any>[] | null {
-  const log = runScriptSync(path.join(path.dirname(Bun.fileURLToPath(import.meta.url)), 'gstack-review-read'), base ? ['--base', base] : [], { cwd: repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
-  return log.status !== 0 ? null : (log.stdout ?? '').split('\n---CONFIG---')[0]!.split('\n').flatMap(l => { try { const v = JSON.parse(l); return v && typeof v === 'object' ? [v] : []; } catch { return []; } });
+  return readLiveReviewRows(repoRoot, base);
 }
 
 function cmdRead(rest: string[], json: boolean): number {
@@ -1050,6 +1118,7 @@ function cmdCarry(rest: string[], json: boolean): number {
   if (!pregateResolved.ok) return refused('RECEIPT_CARRY_PREGATE_STALE', pregateResolved.message);
   const pregateField = pregateResolved.field;
   let depthField: Partial<ShipReceipt> = {};
+  let carryNeed: ReceiptDepth | undefined;
   const problems = exceptionProblems(body, receipt);
   if (problems.length) return refused('RECEIPT_CARRY_REFUSED', `the receipt's owner exception does not stand: ${problems.join('; ')}; run /gstack-ship on ${head.slice(0, 12)}`);
   if (receipt.review_depth || receipt.gstack_version) {
@@ -1058,6 +1127,7 @@ function cmdCarry(rest: string[], json: boolean): number {
     if (checkedOut !== head) return refused('RECEIPT_CARRY_REFUSED', `--head ${head.slice(0, 12)} is not the checked-out HEAD ${(checkedOut ?? 'none').slice(0, 12)}; the gate scan reads the checkout, so check out ${head.slice(0, 12)} and carry there`);
     const review = receiptReviewAtHead(repoRoot, base, path.dirname(Bun.fileURLToPath(import.meta.url)), head);
     const now = review.depth;
+    carryNeed = now;
     if (review.exclude.state === 'refused') return refused('RECEIPT_CARRY_REFUSED', `${review.exclude.lines.join('; ')}; run /gstack-ship on ${head.slice(0, 12)} once the base policy reads`);
     const digest = review.exclude.state === 'active' ? review.exclude.record.digest : 'none';
     if (!carryExcludeBinds(review.exclude, receipt)) return refused('RECEIPT_CARRY_REFUSED', `review_exclude changed: recorded=${receipt.review_exclude?.digest ?? 'none'} now=${digest} source=${review.exclude.state === 'active' ? review.exclude.record.source : `${base} (no review_exclude_paths)`}; the receipt's digest is the --review-exclude argument write was given, and it names another selection than HEAD ${head.slice(0, 12)} has under the base policy and the two give the PR's files different selections (carry compares those, not the review ledger), so carry does not apply; run /gstack-ship on ${head.slice(0, 12)}`);
@@ -1072,6 +1142,8 @@ function cmdCarry(rest: string[], json: boolean): number {
   const carried = carryReceipt(rebound, head, plan.carry, { tree: headTree, fromTree, productPatchId: headPatch });
   const errors = validateReceipt(carried);
   if (errors.length) return refused('RECEIPT_CARRY_REFUSED', `the carried receipt does not validate: ${errors[0]!.message} at ${errors[0]!.path}`);
+  const carryLoop = reviewLoopProblems(carried, { need: carryNeed });
+  if (!carryLoop.ok) return refused('RECEIPT_CARRY_REFUSED', `${carryLoop.message} (${carryLoop.code}); run /gstack-ship on ${head.slice(0, 12)}`);
   const placedBody = syncPlainShipReceiptLine(placeReceipt(body, carried), carried, [from, ...(receipt.carry?.from ? [receipt.carry.from] : [])]);
   const footerSync = syncReceiptFooter(placedBody, carried, { expectedHead: head, enabled: isReceiptFooterEnabled(), preserveExisting: true });
   const newBody = footerSync.body;
@@ -1641,6 +1713,11 @@ function cmdVerify(rest: string[], json: boolean): number {
     if (skillFile !== undefined) {
       legacyMismatches.push({ field: 'run_manifest', expected: 'present', actual: undefined, reason: 'receipt has no run_manifest to verify against --skill-file' });
     }
+    const verifyLoopNoManifest = reviewLoopProblems(ex.receipt);
+    if (!verifyLoopNoManifest.ok) {
+      const isManifestErr = verifyLoopNoManifest.message.includes('run_manifest');
+      legacyMismatches.push({ field: isManifestErr ? 'run_manifest' : 'review_loop', expected: isManifestErr ? 'present' : 'valid', actual: undefined, reason: `${verifyLoopNoManifest.message} (${verifyLoopNoManifest.code})` });
+    }
     if (legacyMismatches.length > 0) {
       for (const m of legacyMismatches) process.stderr.write(resultLine('gstack-ship-receipt verify', 'RECEIPT_INVALID', `${m.field}: ${m.reason}`) + '\n');
       if (json) process.stdout.write(JSON.stringify({ ok: false, found: true, legacy: true, receipt: ex.receipt, mismatches: legacyMismatches, errors: [] }) + '\n');
@@ -1651,7 +1728,9 @@ function cmdVerify(rest: string[], json: boolean): number {
   }
   const verified = verifyRunManifest(manifest, { skillPath: skillFile, overlayPaths: overlays, rootDir });
   const bindingMismatches = verifyReceiptManifestBinding(receiptObj, { pr: requestedPr });
-  const allMismatches = [...verified.mismatches, ...bindingMismatches, ...liveHeadMismatch];
+  const verifyLoop = reviewLoopProblems(ex.receipt);
+  const loopMismatches = verifyLoop.ok ? [] : [{ field: 'review_loop', expected: 'valid', actual: ex.receipt.review_loop, reason: `${verifyLoop.message} (${verifyLoop.code})` }];
+  const allMismatches = [...verified.mismatches, ...bindingMismatches, ...liveHeadMismatch, ...loopMismatches];
   const ok = allMismatches.length === 0 && nonManifestErrors.length === 0;
   if (!ok) {
     for (const e of nonManifestErrors) process.stderr.write(resultLine('gstack-ship-receipt verify', 'RECEIPT_INVALID', `${e.message} at ${e.path}`) + '\n');

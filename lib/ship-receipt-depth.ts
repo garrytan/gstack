@@ -41,6 +41,7 @@ import { bindReceipt, type ReceiptBindingCode } from './ship-receipt';
 import { READ_REASONS, docsAuditPacket, readDocsAuditRead, type DocsAuditRead } from './docs-audit-read';
 import { carriedAudits, docsExceptionLine, parseReceiptDocs, sameRun, type CarriedAudit } from './ship-receipt-docs';
 import { readRuledNotes, ruledEdits, type RuledNote } from './ruled-notes';
+import { reviewLoopQueueVerdict, type ReviewDepthLike, type ReviewLoopCode } from './ship-receipt-loop';
 export type ReceiptDepth = NonNullable<ShipReceipt['review_depth']>;
 const RANK: Record<Depth | 'platform', number> = { platform: -1, light: 0, standard: 1, full: 2 };
 const text = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0 && !/[\x00-\x1f\x7f]/.test(v);
@@ -130,7 +131,8 @@ export function receiptReviewAtHead(repoRoot: string, base: string, binDir: stri
   const exclude = exclusionAt(repoRoot, ref, sha, head, c, paths, 'gstack-ship-receipt');
   if (c.mergeBase) hydrateRemoved(repoRoot, [c.mergeBase, head], c, exclude.state === 'active' ? exclude.excluded : undefined);
   const d = depthOfCommitInput({ ...c, scope, gateTagged: tagged, ...riskPathsOf(review), declared, ...(exclude.state === 'active' ? { excluded: exclude.excluded } : {}) });
-  return { depth: { depth: d.depth, class: d.class, runtime_lines: d.runtimeLines, rules: d.rules, base: baseRev, registry: c.registry.sha, gate_scan: { tagged, head }, reasons: d.reasons.slice(0, 12), risk: d.risk, mode: modeFor(d.depth, review), ...(d.declared.length ? { declared: d.declared, detected: d.detected } : {}) }, exclude, tagged: paths, frontend: scope.SCOPE_FRONTEND === 'true' };
+  const keptAdded = (a: Record<string, string[]>, ex?: ReadonlySet<string>) => ex?.size ? Object.fromEntries(Object.entries(a).filter(([p]) => !ex.has(p))) : a;
+  return { depth: { depth: d.depth, class: d.class, runtime_lines: d.runtimeLines, rules: d.rules, base: baseRev, registry: c.registry.sha, gate_scan: { tagged, head }, reasons: d.reasons.slice(0, 12), risk: d.risk, mode: modeFor(d.depth, review), ...(d.declared.length ? { declared: d.declared, detected: d.detected } : {}), ...(scanNumbers(keptAdded(c.added, exclude.state === 'active' ? exclude.excluded : undefined)).publishes ? { publishes_numbers: true } : {}) }, exclude, tagged: paths, frontend: scope.SCOPE_FRONTEND === 'true' };
 }
 
 /**
@@ -213,7 +215,7 @@ export function parseReviewTargeted(value: unknown, productPatchId: string, prod
   return { ok: true, targeted: { classes, rules: v.rules as string, brief_sha: v.brief_sha, product_patch_id: productPatchId, status: v.status as ReviewTargeted['status'], findings: v.findings, raised_by: (v.raised_by as string).trim(), ...(ruled ? { read: v.head, ruled_edits: ruled.map(n => ({ path: n.finding.slice('edit:'.length), approval: n.approval, by: n.by })) } : {}) } };
 }
 
-export interface DepthVerdict { ok: boolean; line: string; message?: string }
+export interface DepthVerdict { ok: boolean; line: string; message?: string; need?: Partial<ReviewDepthLike> }
 
 /**
  * The classes the head needs against the classes a done targeted pass covered; a required class left uncovered (no pass,
@@ -498,13 +500,7 @@ const boundScan = (r: ShipReceipt, head: string): number | null => {
   return g && g.tagged !== null && /^[0-9a-f]{40,64}$/.test(g.head) && g.head === head.toLowerCase() ? g.tagged : null;
 };
 
-/**
- * The depth the bound head needs against `baseRef`, recomputed from git
- * objects; the recorded gate scan counts only when it names the receipt's
- * head, otherwise the scan is unavailable and the head needs full. A receipt
- * with no review_depth and no gstack_version predates depth receipts and is
- * accepted as legacy; one from a writer that records depth but lacks it is not.
- */
+/** Depth the bound head needs against baseRef; pre-depth receipts lacking review_depth and gstack_version pass as legacy. */
 export function receiptDepthVerdict(root: string, baseRef: string, r: ShipReceipt, head: string, at?: HeadInputs): DepthVerdict {
   const rd = r.review_depth;
   if (!rd && !r.gstack_version) return { ok: true, line: 'REVIEW_DEPTH: legacy receipt (written before receipts recorded review_depth); accepted' };
@@ -523,16 +519,17 @@ export function receiptDepthVerdict(root: string, baseRef: string, r: ShipReceip
     if (ok) return { ok: true, line: `${line} platform_review=${pr!.id}@${pr!.head.slice(0, 12)}` };
     return { ok: false, line, message: `the receipt records the platform depth, but ${review.platform !== 'on' ? `the base policy has review.platform ${review.platform}` : !fits ? `head ${head.slice(0, 12)} needs ${need.depth} review of a diff the platform depth does not cover` : `its platform review is not at head ${head.slice(0, 12)}`}; the receipt is unchanged; run /gstack-ship on ${head.slice(0, 12)}` };
   }
-  if (have && !depthBelow(have, need.depth)) return { ok: true, line };
+  const needSummary: Partial<ReviewDepthLike> = { depth: need.depth, class: need.class, runtime_lines: need.runtimeLines, risk: need.risk, mode: modeFor(need.depth, review), ...(scanNumbers(x.state === 'active' && x.excluded.size ? Object.fromEntries(Object.entries(c.added).filter(([p]) => !x.excluded.has(p))) : c.added).publishes ? { publishes_numbers: true } : {}) };
+  if (have && !depthBelow(have, need.depth)) return { ok: true, line, need: needSummary };
   const why = have ? `was reviewed at ${have} depth` : 'records no review_depth though its writer records one';
   const errs = need.errors.map(e => `${e.code} (${e.input})`).join('; ');
   return { ok: false, line, message: `the receipt ${why}, but head ${head.slice(0, 12)} needs ${need.depth} (${need.reasons.join(', ')}${errs ? `; ${errs}` : ''}); the receipt is unchanged; run /gstack-ship on ${head.slice(0, 12)}` };
 }
 
 /** bindReceipt plus the owner exceptions, the review depth and the targeted pass: what READY, train build and land accept. A base that already contains the head refuses (BASE_CONTAINS_HEAD, GST-774) before any depth is computed, except for a PR GitHub already merged (`merged`: land resuming after a merge-only true merge), whose depth then reads the range with diff-scope's `--merged` and whose exclusion digest is not recomputed over that emptied range. */
-export function bindShippedReceipt(root: string, baseRef: string, body: string, pr: string | undefined, accepted: readonly string[], merged = false):
+export function bindShippedReceipt(root: string, baseRef: string, body: string, pr: string | undefined, accepted: readonly string[], merged = false, conditional = false):
   | { ok: true; receipt: ShipReceipt; head: string; line: string; depthLine: string; targetedLine: string }
-  | { ok: false; code: ReceiptBindingCode | 'BASE_CONTAINS_HEAD' | 'QUEUE_RECEIPT_DEPTH_RAISED' | 'QUEUE_RECEIPT_EXCEPTION_INVALID' | 'RECEIPT_INVALID' | 'QUEUE_RECEIPT_TARGETED_MISSING' | Extract<Exclusion, { state: 'refused' }>['code']; message: string; line: string; depthLine?: string; targetedLine?: string } {
+  | { ok: false; code: ReceiptBindingCode | ReviewLoopCode | 'BASE_CONTAINS_HEAD' | 'QUEUE_RECEIPT_DEPTH_RAISED' | 'QUEUE_RECEIPT_EXCEPTION_INVALID' | 'RECEIPT_INVALID' | 'QUEUE_RECEIPT_TARGETED_MISSING' | Extract<Exclusion, { state: 'refused' }>['code']; message: string; line: string; depthLine?: string; targetedLine?: string } {
   const b = bindReceipt(body, pr, accepted);
   if (!b.ok) return b;
   const self = merged ? null : baseContainsHead(root, baseRef, b.head);
@@ -550,6 +547,8 @@ export function bindShippedReceipt(root: string, baseRef: string, body: string, 
   const t = receiptTargetedVerdict(targetedAt(at, gateTagged).classes, b.receipt);
   if (!d.ok) return { ok: false, code: 'QUEUE_RECEIPT_DEPTH_RAISED', message: d.message!, line: b.line, depthLine: d.line, targetedLine: t.line };
   if (!t.ok) return { ok: false, code: 'QUEUE_RECEIPT_TARGETED_MISSING', message: `${t.message}; the receipt is unchanged; run /gstack-ship on ${b.head.slice(0, 12)}`, line: b.line, depthLine: d.line, targetedLine: t.line };
+  const l = reviewLoopQueueVerdict(b.receipt, d.need, { conditional });
+  if (!l.ok) return { ok: false, code: l.code, message: `${l.message}; the receipt is unchanged; run /gstack-ship on ${b.head.slice(0, 12)}`, line: b.line, depthLine: d.line, targetedLine: t.line };
   return { ...b, depthLine: d.line, targetedLine: t.line };
 }
 

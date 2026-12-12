@@ -12,6 +12,7 @@ import { buildRow } from '../lib/approval-record';
 import { ruledNotes, ruledNoteText } from '../lib/ruled-notes';
 import { extractReceipt } from '../lib/ship-receipt';
 import { lineOf, RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
+import { seedRepoReviewLoop } from './helpers/review-loop-fixture';
 
 setDefaultTimeout(90_000);
 const BIN = path.dirname(RELEASE);
@@ -85,7 +86,8 @@ describe('finish with owner-ruled notes (GST-1537)', () => {
     const lines = listed.stdout.trim().split('\n');
     expect(lines).toEqual([expect.stringMatching(new RegExp(`^Ruled note: ${RACE} at ${passHead.slice(0, 12)} ruled by `)), expect.stringMatching(new RegExp(`^Ruled note: ${AMBIENT} at ${passHead.slice(0, 12)} ruled by `))]);
     const body = path.join(f.root, 'body.md');
-    const write = () => f.run(path.join(BIN, 'gstack-ship-receipt'), ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body], { GSTACK_APPROVALS_MIRROR: '0' });
+    const loopArgs = seedRepoReviewLoop(f, { GSTACK_APPROVALS_MIRROR: '0' });
+    const write = () => f.run(path.join(BIN, 'gstack-ship-receipt'), ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...loopArgs, '--body', body], { GSTACK_APPROVALS_MIRROR: '0' });
     fs.writeFileSync(body, `## Pre-Landing Review\n\n${lines[0]}\n`);
     const short = write();
     expect([short.status, short.stderr]).toEqual([EXIT.fail, expect.stringContaining(`does not list ruled note ${JSON.stringify(lines[1])}`)]);
@@ -150,7 +152,7 @@ describe('a ruling relayed into an open /ship run (GBRA-108, gbrain #9762)', () 
     fs.rmSync(marker);
     const body = path.join(f.root, 'relayed-body.md');
     fs.writeFileSync(body, `## Pre-Landing Review\n\n${line}\n`);
-    const write = f.run(path.join(BIN, 'gstack-ship-receipt'), ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body], { GSTACK_APPROVALS_MIRROR: '0' });
+    const write = f.run(path.join(BIN, 'gstack-ship-receipt'), ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedRepoReviewLoop(f, { GSTACK_APPROVALS_MIRROR: '0' }), '--body', body], { GSTACK_APPROVALS_MIRROR: '0' });
     expect(write.status, write.stderr).toBe(0);
     expect(fs.readFileSync(body, 'utf8')).toContain('"relayed": "GBRA-108:2026-11-19T12:29:59Z"');
   });

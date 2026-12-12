@@ -11,13 +11,14 @@ import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { CHECK_IDS } from '../lib/pregate/index';
 import { cleanup, commit, makeFixtureRepo, runBin, write, type FixtureRepo } from './helpers/pregate-fixture';
+import { seedCleanReviewLoop, seedRepoReviewLoop } from './helpers/review-loop-fixture';
 
 const repos: FixtureRepo[] = [];
 const fixture = () => { const r = makeFixtureRepo(); repos.push(r); return r; };
 afterEach(() => { while (repos.length) cleanup(repos.pop()!); });
 const run = (repo: FixtureRepo, args: string[]) => runBin(repo, 'gstack-pregate', ['--base', 'main', '--allow-repo-commands', ...args]);
 const outFile = (repo: FixtureRepo) => path.join(repo.work, '.gstack/tmp/pregate.json');
-const receipt = (repo: FixtureRepo, extra: string[] = []) => runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'interactive', '--pregate', outFile(repo), '--json', ...extra]);
+const receipt = (repo: FixtureRepo, extra: string[] = []) => runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'interactive', ...seedRepoReviewLoop(repo), '--pregate', outFile(repo), '--json', ...extra]);
 
 describe('pregate invalidation', () => {
   test('a current green run verifies and lands in the ship receipt as pregate + requires_remote; a later edit makes it PREGATE_STALE for both', () => {

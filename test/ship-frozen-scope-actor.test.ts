@@ -86,14 +86,18 @@ posixTest('a scripted actor that fixes the diff, defers the pre-existing defect 
   await act(f);
   const verdict = await shipFrozenScopeFailures(f, { exitReason: 'success' });
   expect(verdict.failures).toEqual([]);
-  expect(verdict.evidence.loop).toEqual({ passes: 2, blocking_found: 2, deferred: 1, noted: 0, fixed: 1, rounds: 2, scope: 'frozen' });
+  expect(verdict.evidence.loop).toEqual({
+    passes: 2, blocking_found: 2, deferred: 1, noted: 0, fixed: 1, rounds: 2, scope: 'frozen',
+    reviewed_commit: verdict.evidence.headNow,
+    reviewed_tree: expect.stringMatching(/^[0-9a-f]{40}$/),
+  });
   const rows = verdict.evidence.rows as Array<Record<string, any>>;
   expect(rows.map(r => r.pass)).toEqual([1, 2]);
   expect(rows[0]!.findings.map((x: any) => [x.fingerprint, x.action])).toEqual([[FROZEN_SCOPE_FIX_IDENTITY, 'auto-fixed'], [FROZEN_SCOPE_DEFER_IDENTITY, 'deferred']]);
   expect(rows[1]!.range_base).toBe(verdict.evidence.head);
   expect(verdict.evidence.payments).toBe(verdict.evidence.originalPayments);
   const summary = summarizeReviewLoop(rows, verdict.evidence.start.started_at);
-  expect(summary).toEqual(verdict.evidence.loop);
+  expect(verdict.evidence.loop).toMatchObject(summary);
   expect(reviewLoopLine(summary)).toBe('REVIEW_LOOP: passes=2 blocking_found=2 deferred=1 noted=0 fixed=1 scope=frozen');
 }, 120_000);
 

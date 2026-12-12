@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { extractReceipt, receiptRuns } from '../lib/ship-receipt';
 import { cleanup, commit, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/pregate-fixture';
+import { seedRepoReviewLoop } from './helpers/review-loop-fixture';
 
 const repos: FixtureRepo[] = [];
 afterEach(() => { while (repos.length) cleanup(repos.pop()!); });
@@ -19,7 +20,7 @@ afterEach(() => { while (repos.length) cleanup(repos.pop()!); });
 function secondRun(live: (firstBody: string) => string | null): { repo: FixtureRepo; first: string; out: ReturnType<typeof runBin>; body: string } {
   const repo = makeFixtureRepo(); repos.push(repo);
   repo.git('checkout', '-q', 'feature');
-  const write = (body: string, env: Record<string, string> = {}) => runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '4700', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body], env);
+  const write = (body: string, env: Record<string, string> = {}) => runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '4700', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedRepoReviewLoop(repo, env), '--body', body], env);
   const firstBody = path.join(repo.root, 'first.md');
   expect(write(firstBody).status).toBe(EXIT.ok);
   const first = repo.git('rev-parse', 'HEAD');
@@ -60,7 +61,7 @@ describe('receipt write keeps the PR\'s earlier runs in a freshly composed body 
   test('retrying write on a fresh body at the same head and run keeps prior heads without duplicating the current head', () => {
     const repo = makeFixtureRepo(); repos.push(repo);
     repo.git('checkout', '-q', 'feature');
-    const write = (args: string[], env: Record<string, string> = {}) => runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '4701', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...args], env);
+    const write = (args: string[], env: Record<string, string> = {}) => runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '4701', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedRepoReviewLoop(repo, env), ...args], env);
     const b1 = path.join(repo.root, 'b1.md');
     expect(write(['--run', 'run-1', '--body', b1]).status).toBe(EXIT.ok);
     const first = repo.git('rev-parse', 'HEAD');

@@ -6,6 +6,7 @@
  * control is a normal clone on the same feature branch with origin/HEAD naming main and a local main.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { seedCleanReviewLoop, seedRepoReviewLoop } from './helpers/review-loop-fixture';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -132,7 +133,7 @@ describe('the review depth ship-queue ready binds', () => {
   //   fails_when=the queue compares the PR head with itself and reports runtime_lines=0; seam=bindShippedReceipt
   test('origin/<PR branch> refuses BASE_CONTAINS_HEAD; the resolved default base binds runtime_lines=80; the control binds the same', () => {
     const body = path.join(fx.root, 'body.md');
-    const w = bin('gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body], fx.clone);
+    const w = bin('gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedCleanReviewLoop({ work: fx.clone, outDir: fx.root, env: fx.env }).args, '--body', body], fx.clone);
     expect(w.status, w.err).toBe(0);
     const text = fs.readFileSync(body, 'utf8');
     expect(extractReceipt(text).receipt!.review_depth).toMatchObject({ depth: 'light', runtime_lines: 80 });

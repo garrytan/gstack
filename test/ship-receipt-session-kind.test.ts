@@ -13,6 +13,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { runScriptSync } from '../lib/script-invocation';
+import { seedCleanReviewLoop } from './helpers/review-loop-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 
@@ -47,7 +48,8 @@ test('write without a session kind records what gstack-session-kind prints (#354
   expect(kind.status, kind.stderr).toBe(0);
   const body = path.join(tmp, 'body.md');
   fs.writeFileSync(body, '## Summary\n');
-  const w = runScriptSync(path.join(ROOT, 'bin', 'gstack-ship-receipt'), ['write', '--pr', '1', '--base', 'main', '--body', body, '--json'], {
+  const loopArgs = seedCleanReviewLoop({ work: repo, outDir: tmp, env }).args;
+  const w = runScriptSync(path.join(ROOT, 'bin', 'gstack-ship-receipt'), ['write', '--pr', '1', '--base', 'main', ...loopArgs, '--body', body, '--json'], {
     cwd: repo, env, encoding: 'utf8', timeout: 120_000,
   });
   expect(w.error).toBeUndefined();

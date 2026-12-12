@@ -11,9 +11,10 @@ unattended run may do is docs/unattended.md#what-an-unattended-session-may-do.
    section does, then (with its Issue links flags; ask nothing):
    ```bash
    ~/.claude/skills/gstack/bin/gstack-issue-links --base <base> --out .gstack/tmp/issues.json
-   ~/.claude/skills/gstack/bin/gstack-ship-receipt write --base <base> --gate @.gstack/tmp/ship-gate.json --issues @.gstack/tmp/issues.json --out .gstack/tmp/ship-receipt.md
+   ~/.claude/skills/gstack/bin/gstack-review-scope summary --since "$REVIEW_SINCE" --run "<run-dir>" --out .gstack/tmp/review-loop.json && \
+   ~/.claude/skills/gstack/bin/gstack-ship-receipt write --base <base> --gate @.gstack/tmp/ship-gate.json --issues @.gstack/tmp/issues.json --review-loop @.gstack/tmp/review-loop.json --out .gstack/tmp/ship-receipt.md
    ```
-   When Step 11 saved `.gstack/tmp/targeted.json`, add `--review-targeted @.gstack/tmp/targeted.json` to that write.
+   Zero-dispatch exempt runs (`--platform-review`, plain zero-reader docs, `--base-red`) omit the summary and `--review-loop` (non-dispatch interactive runs use `--no-ledger`). When Step 11 saved `.gstack/tmp/targeted.json`, add `--review-targeted @.gstack/tmp/targeted.json` to that write.
 2. Send the completion message, identifiers first, in this order: the `SHIP_RECEIPT:`
    line and receipt block; `branch:` and `sha:` (`git rev-parse HEAD`),
    pushed or `not pushed`; `inputs:` the plan or issue, the base SHA and the spend

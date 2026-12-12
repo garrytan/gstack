@@ -10,6 +10,7 @@ import { pregateMirrorPath, readPregateFile, verifyPregate } from '../lib/pregat
 import { RELEASE_RESULT_CODES } from '../lib/result-codes-release';
 import { extractReceipt } from '../lib/ship-receipt';
 import { cleanup, commit, makeFixtureRepo, runBin, write, type FixtureRepo } from './helpers/pregate-fixture';
+import { seedRepoReviewLoop } from './helpers/review-loop-fixture';
 
 const repos: FixtureRepo[] = [];
 afterEach(() => { while (repos.length) cleanup(repos.pop()!); });
@@ -24,7 +25,7 @@ describe('carry with a recorded pregate', () => {
     const reviewed = commit(repo, { 'lib/util.js': "exports.add = (a, b) => a + b + 0;\n" });
     expect(pregate(repo).status).toBe(EXIT.ok);
     const body = path.join(repo.root, 'body.md');
-    const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--pregate', outFile(repo), '--body', body]);
+    const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedRepoReviewLoop(repo), '--pregate', outFile(repo), '--body', body]);
     expect(w.status).toBe(EXIT.ok);
     const oldPregate = fs.readFileSync(outFile(repo), 'utf8');
     repo.git('checkout', '-q', 'main');
@@ -69,7 +70,7 @@ describe('carry with a recorded pregate', () => {
     const reviewed = commit(repo, { 'lib/util.js': "exports.add = (a, b) => a + b + 0;\n" });
     expect(pregate(repo).status).toBe(EXIT.ok);
     const body = path.join(repo.root, 'body.md');
-    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--pregate', outFile(repo), '--body', body]).status).toBe(EXIT.ok);
+    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedRepoReviewLoop(repo), '--pregate', outFile(repo), '--body', body]).status).toBe(EXIT.ok);
     const target = commit(repo, { 'test/util.test.js': "require('node:assert').strictEqual(1, 2);\n" });
     repo.git('checkout', '-q', reviewed);
     expect(pregate(repo).status).toBe(EXIT.ok);
@@ -86,7 +87,7 @@ describe('carry with a recorded pregate', () => {
     const reviewed = commit(repo, { 'lib/util.js': "exports.add = (a, b) => a + b + 0;\n" });
     expect(pregate(repo).status).toBe(EXIT.ok);
     const body = path.join(repo.root, 'body.md');
-    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--pregate', outFile(repo), '--body', body]).status).toBe(EXIT.ok);
+    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedRepoReviewLoop(repo), '--pregate', outFile(repo), '--body', body]).status).toBe(EXIT.ok);
     repo.git('checkout', '-q', 'main');
     write(repo.work, 'docs/README.md', '# docs moved on main\n');
     repo.git('commit', '-qam', 'main: docs'); repo.git('push', '-q', 'origin', 'main');
@@ -107,7 +108,7 @@ describe('carry with a recorded pregate', () => {
     const reviewed = commit(repo, { 'lib/util.js': "exports.add = (a, b) => a + b + 0;\n" });
     expect(pregate(repo).status).toBe(EXIT.ok);
     const body = path.join(repo.root, 'body.md');
-    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--pregate', outFile(repo), '--body', body]).status).toBe(EXIT.ok);
+    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedRepoReviewLoop(repo), '--pregate', outFile(repo), '--body', body]).status).toBe(EXIT.ok);
     repo.git('checkout', '-q', 'main');
     write(repo.work, 'docs/README.md', '# docs moved on main\n');
     repo.git('commit', '-qam', 'main: docs'); repo.git('push', '-q', 'origin', 'main');
@@ -151,7 +152,7 @@ describe('carry with a recorded pregate', () => {
       expect(pregate(repo).status).toBe(EXIT.ok);
       const bodyFile = path.join(repo.root, 'body.md');
       // Write a receipt WITHOUT --run
-      expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--pregate', outFile(repo), '--body', bodyFile]).status).toBe(EXIT.ok);
+      expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedRepoReviewLoop(repo), '--pregate', outFile(repo), '--body', bodyFile]).status).toBe(EXIT.ok);
       const initialBody = fs.readFileSync(bodyFile, 'utf8');
       expect(extractReceipt(initialBody).receipt!.run).toBeUndefined();
 
@@ -218,7 +219,7 @@ describe('carry with a recorded pregate', () => {
     expect(pregate(repo).status).toBe(EXIT.ok);
     const validSample = JSON.parse(fs.readFileSync(outFile(repo), 'utf8'));
     const body = path.join(repo.root, 'body.md');
-    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--pregate', outFile(repo), '--body', body]).status).toBe(EXIT.ok);
+    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedRepoReviewLoop(repo), '--pregate', outFile(repo), '--body', body]).status).toBe(EXIT.ok);
 
     // 1. On a passing base-merge HEAD with a head-policy mirror, carry rejects reuse and refreshes under base policy
     repo.git('checkout', '-q', 'main');
@@ -263,7 +264,7 @@ describe('carry with a recorded pregate', () => {
     const reviewed = commit(repo, { 'lib/util.js': "exports.add = (a, b) => a + b + 0;\n" });
     expect(pregate(repo).status).toBe(EXIT.ok);
     const body = path.join(repo.root, 'body.md');
-    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--pregate', outFile(repo), '--body', body]).status).toBe(EXIT.ok);
+    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedRepoReviewLoop(repo), '--pregate', outFile(repo), '--body', body]).status).toBe(EXIT.ok);
     const initialBody = fs.readFileSync(body, 'utf8');
 
     repo.git('checkout', '-q', 'main');
@@ -340,7 +341,7 @@ describe('carry with a recorded pregate', () => {
     const reviewed = commit(repo, { 'lib/util.js': "exports.add = (a, b) => a + b + 0;\n" });
     expect(pregate(repo).status).toBe(EXIT.ok);
     const bodyFile = path.join(repo.root, 'body.md');
-    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--pregate', outFile(repo), '--body', bodyFile]).status).toBe(EXIT.ok);
+    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedRepoReviewLoop(repo), '--pregate', outFile(repo), '--body', bodyFile]).status).toBe(EXIT.ok);
     const initialBody = fs.readFileSync(bodyFile, 'utf8');
 
     repo.git('checkout', '-q', 'main');
@@ -386,7 +387,7 @@ describe('carry with a recorded pregate', () => {
     expect(pregate(repo).status).toBe(EXIT.ok);
     const validSample = JSON.parse(fs.readFileSync(outFile(repo), 'utf8'));
     const body = path.join(repo.root, 'body.md');
-    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--pregate', outFile(repo), '--body', body]).status).toBe(EXIT.ok);
+    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedRepoReviewLoop(repo), '--pregate', outFile(repo), '--body', body]).status).toBe(EXIT.ok);
 
     // Failing test that simulates another checkout publishing a green mirror clearance mid-run before this run fails
     const concurrentMirrorTest = [

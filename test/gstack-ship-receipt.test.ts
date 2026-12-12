@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { bindReceipt, classifyCarryPath, computeCensus, extractReceipt, parseReviewLoop, placeReceipt, planCarry, receiptSummaryLine, renderReceiptBlock, stampOnlyText } from '../lib/ship-receipt';
 import { cleanup, ghShim, makeFixtureRepo, makePr, recordAndBundle, restamp, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+import { seedCleanReviewLoop, seedRepoReviewLoop } from './helpers/review-loop-fixture';
 
 const repos: FixtureRepo[] = [];
 const fixture = () => { const r = makeFixtureRepo({ prefix: 'ship-receipt-' }); repos.push(r); return r; };
@@ -40,16 +41,17 @@ describe('gstack-ship-receipt write', () => {
       '--preregistration', 'none (no preregistration_shas)', '--history', 'squash-ok', '--body', body, '--out', path.join(repo.root, 'receipt.md')]);
     expect(w.status).toBe(EXIT.usage);
     fs.writeFileSync(path.join(repo.root, 'ci.json'), '{"checks":{"pass":3,"fail":0,"pending":0}}');
+    const loopArgs = seedRepoReviewLoop(repo);
     const ok = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '42', '--base', 'main', '--receipt', treeReceipt,
       '--gate', '{"tests":{"pass":1,"fail":0,"skip":0}}', '--ci', '@' + path.join(repo.root, 'ci.json'), '--spend-usd', '0.42',
       '--session-kind', 'unattended', '--artifacts-consumed', '2/3', '--run', 'run-1', '--thread', 'jam_1', '--queue-mode', 'stamp-at-merge',
-      '--preregistration', 'none (no preregistration_shas)', '--history', 'squash-ok', '--body', body, '--out', path.join(repo.root, 'receipt.md')], ghShim(repo, { 42: { body: '' } }, [], 'PRIVATE'));
-    expect(ok.status).toBe(EXIT.ok);
-    expect(ok.err.trim()).toBe(`SHIP_RECEIPT: pr=42 head=${head.slice(0, 12)} version=1.2.4.0 base=main gated_tree=${repo.git('rev-parse', 'HEAD^{tree}').slice(0, 12)} tree=same-modulo-stamps gate-reuse=eligible (reusable: tests; rerun: -) predecessor=${'b'.repeat(12)} session_kind=unattended artifacts_consumed=2/3 depth=light`);
+      '--preregistration', 'none (no preregistration_shas)', '--history', 'squash-ok', ...loopArgs, '--body', body, '--out', path.join(repo.root, 'receipt.md')], ghShim(repo, { 42: { body: '' } }, [], 'PRIVATE'));
+    expect(ok.status, ok.err).toBe(EXIT.ok);
+    expect(ok.err.trim()).toBe(`SHIP_RECEIPT: pr=42 head=${head.slice(0, 12)} version=1.2.4.0 base=main gated_tree=${repo.git('rev-parse', 'HEAD^{tree}').slice(0, 12)} tree=same-modulo-stamps gate-reuse=eligible (reusable: tests; rerun: -) predecessor=${'b'.repeat(12)} session_kind=unattended artifacts_consumed=2/3 depth=light passes=1 blocking_found=0 deferred=0 rounds=1`);
     const parsed = extractReceipt(ok.out);
     expect(parsed.found).toBe(true);
     expect(parsed.errors).toEqual([]);
-    expect(Object.keys(parsed.receipt!)).toEqual(['schema_version', 'pr', 'head', 'version', 'base', 'gated_tree', 'predecessor', 'tree', 'gate_reuse', 'gate', 'ci', 'spend_usd', 'session_kind', 'artifacts_consumed', 'run', 'thread', 'policy', 'queue_mode', 'preregistration', 'history', 'head_tree', 'product_patch_id', 'gstack_version', 'review_depth', 'gate_dispositions']);
+    expect(Object.keys(parsed.receipt!)).toEqual(['schema_version', 'pr', 'head', 'version', 'base', 'gated_tree', 'predecessor', 'tree', 'gate_reuse', 'gate', 'ci', 'spend_usd', 'session_kind', 'artifacts_consumed', 'run', 'thread', 'policy', 'queue_mode', 'preregistration', 'history', 'head_tree', 'product_patch_id', 'gstack_version', 'review_depth', 'review_loop', 'gate_dispositions', 'run_manifest']);
     expect(parsed.receipt).toMatchObject({ schema_version: 1, pr: 42, head, version: '1.2.4.0', base: 'main', tree: 'same-modulo-stamps', spend_usd: 0.42, ci: { checks: { pass: 3 } } });
     expect(parsed.receipt!.head_tree).toBe(repo.git('rev-parse', 'HEAD^{tree}'));
     expect(parsed.receipt!.product_patch_id).toMatch(/^([0-9a-f]{40}|none)$/);
@@ -62,7 +64,7 @@ describe('gstack-ship-receipt write', () => {
     expect(art.status).not.toBe(EXIT.ok);
     fs.writeFileSync(path.join(repo.root, 'receipt.json'), JSON.stringify(parsed.receipt));
     expect(runBin(repo, 'gstack-artifact', ['validate', path.join(repo.root, 'receipt.json'), '--as', 'ship-receipt']).status).toBe(EXIT.ok);
-    const again = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '43', '--base', 'main', '--body', body, '--session-kind', 'interactive', '--json']);
+    const again = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '43', '--base', 'main', '--body', body, '--session-kind', 'interactive', ...loopArgs, '--json']);
     expect(again.status).toBe(EXIT.ok);
     const j = JSON.parse(again.out);
     expect(j).toMatchObject({ pr: 43, head, session_kind: 'interactive' });
@@ -137,11 +139,13 @@ describe('gstack-ship-receipt read', () => {
 
     const repo = fixture();
     const env = { GSTACK_SESSION_KIND: 'unattended' };
+    fs.appendFileSync(path.join(repo.work, '.git/info/exclude'), '\n.gstack/tmp/\n');
     fs.mkdirSync(path.join(repo.work, '.gstack/tmp'), { recursive: true });
     fs.writeFileSync(path.join(repo.work, '.gstack/tmp/ship-gate.json'), '{"free":{"pass":1,"fail":0,"skip":0}}');
+    seedCleanReviewLoop({ work: repo.work, outDir: repo.root, env: { ...repo.env, ...env }, loopFile: path.join(repo.work, '.gstack/tmp/review-loop.json') });
     expect(runBin(repo, 'gstack-issue-links', ['--base', 'main', '--out', '.gstack/tmp/issues.json'], env).status).toBe(EXIT.ok);
     const w = runBin(repo, 'gstack-ship-receipt', write.replace('<base>', 'main').split(' '), env);
-    expect(w.status).toBe(EXIT.ok);
+    expect(w.status, w.err).toBe(EXIT.ok);
     expect(fs.readFileSync(path.join(repo.work, out!), 'utf8')).toBe(w.out);
     const r = runBin(repo, 'gstack-ship-receipt', ['read', '--body', out!, '--json'], env);
     expect(r.status).toBe(EXIT.ok);
@@ -704,18 +708,17 @@ describe('review_loop receipt input (harness lane E: the factory scorecard count
   // 4-core machine and tripped bun's 5 s per-test default about every other run; the loop case needs no stamped tree receipt.
   test('write --review-loop records the loop counters in the receipt and the SHIP_RECEIPT line', () => {
     const repo = fixture();
-    const loopFile = path.join(repo.root, 'review-loop.json');
-    fs.writeFileSync(loopFile, JSON.stringify({ passes: 2, blocking_found: 1, deferred: 1, noted: 3, fixed: 1, scope: 'frozen' }));
+    const seeded = seedCleanReviewLoop({ work: repo.work, outDir: repo.root, env: repo.env, loopFile: path.join(repo.root, 'review-loop.json'), extraLoop: { passes: 2, blocking_found: 1, deferred: 1, noted: 3, fixed: 1, scope: 'frozen', ledgers_read: 2, rounds: 2 } });
     const loopBody = path.join(repo.root, 'body-loop.md');
     fs.writeFileSync(loopBody, '## Summary\n');
     const withLoop = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '42', '--base', 'main', '--gate', '{"tests":{"pass":1,"fail":0,"skip":0}}',
-      '--session-kind', 'unattended', '--queue-mode', 'stamp-at-merge', '--history', 'squash-ok', '--review-loop', '@' + loopFile, '--body', loopBody]);
-    expect(withLoop.status).toBe(EXIT.ok);
+      '--session-kind', 'unattended', '--queue-mode', 'stamp-at-merge', '--history', 'squash-ok', ...seeded.args, '--body', loopBody]);
+    expect(withLoop.status, withLoop.err).toBe(EXIT.ok);
     expect(withLoop.err.trim()).toContain(' passes=2 blocking_found=1 deferred=1');
     expect(extractReceipt(withLoop.out).receipt).toMatchObject({ pr: 42, review_loop: { passes: 2, blocking_found: 1, deferred: 1, noted: 3, fixed: 1, scope: 'frozen' } });
     const written = extractReceipt(fs.readFileSync(loopBody, 'utf8'));
     expect(written.errors).toEqual([]);
-    expect(Object.keys(written.receipt!).slice(-2)).toEqual(['review_loop', 'gate_dispositions']);
+    expect(Object.keys(written.receipt!).slice(-3)).toEqual(['review_loop', 'gate_dispositions', 'run_manifest']);
   });
 
   test('parseReviewLoop keeps integer counters and drops the rest; write --review-loop refuses a malformed record and writes nothing', () => {

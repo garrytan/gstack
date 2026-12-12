@@ -253,6 +253,13 @@ describe('a targeted-only read never replaces an interrupted full pass', () => {
     const s = summarizeReviewLoop(rows, since, [blocker, []], [p2, targeted]);
     expect(s.unbound).toEqual(['pass 2 (ledger p2): no review-log row, so its fixes and dispositions cannot be counted']);
     const full = ledgerPass(ledger('p3', 'red-team', '2026-11-26T19:10:00Z', [], true));
-    expect(summarizeReviewLoop(rows, since, [blocker, []], [p2, full]).unbound).toEqual(['pass 3 (ledger p3): no review-log row, so its fixes and dispositions cannot be counted']);
+    // Unjudged p2 holding raw CRITICAL blockers is never silently voided even when full p3 follows.
+    expect(summarizeReviewLoop(rows, since, [blocker, []], [p2, full]).unbound).toEqual([
+      'pass 2 (ledger p2): no review-log row, so its fixes and dispositions cannot be counted',
+      'pass 3 (ledger p3): no review-log row, so its fixes and dispositions cannot be counted',
+    ]);
+    // When p2 holds only non-blocker findings (0 raw CRITICAL blockers), full p3 still voids it while targeted-only p3 does not.
+    expect(summarizeReviewLoop(rows, since, [[], []], [p2, targeted]).unbound).toEqual(['pass 2 (ledger p2): no review-log row, so its fixes and dispositions cannot be counted']);
+    expect(summarizeReviewLoop(rows, since, [[], []], [p2, full]).unbound).toEqual(['pass 3 (ledger p3): no review-log row, so its fixes and dispositions cannot be counted']);
   });
 });

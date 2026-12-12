@@ -12,6 +12,7 @@ import { EXIT } from '../lib/headless-artifacts';
 import { summarizeReviewLoop } from '../lib/review-scope';
 import { extractReceipt, unruledOpenBlockers } from '../lib/ship-receipt';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+import { writeVerifiedPassLedger } from './helpers/review-loop-fixture';
 
 setDefaultTimeout(60_000);
 const repos: FixtureRepo[] = [];
@@ -29,17 +30,27 @@ function branchWith(rows: object[]): FixtureRepo {
   const repo = makeFixtureRepo({ prefix: 'gst3075-' });
   repos.push(repo);
   repo.git('checkout', '-qb', 'feat');
+  const head = repo.git('rev-parse', 'HEAD');
+  const tree = repo.git('rev-parse', 'HEAD^{tree}');
   const slug = runBin(repo, 'gstack-slug', ['--get', 'SLUG']).out.trim();
   const logDir = path.join(repo.home, 'projects', slug);
   fs.mkdirSync(logDir, { recursive: true });
-  fs.writeFileSync(path.join(logDir, 'feat-reviews.jsonl'), rows.map(r => JSON.stringify(r) + '\n').join(''));
+  const enriched = rows.map((r: any) => r.skill === 'review' ? {
+    commit: head.slice(0, 7), commit_full: head, tree, wtree: tree, completed: true, converged: true,
+    issues_found: 0, critical: 0, informational: 0,
+    review_binding: { state: 'verified', start_wtree: tree, end_wtree: tree, started_at: r.timestamp },
+    ...r,
+  } : r);
+  fs.writeFileSync(path.join(logDir, 'feat-reviews.jsonl'), enriched.map(r => JSON.stringify(r) + '\n').join(''));
+  const runDir = path.join(repo.root, 'run');
+  writeVerifiedPassLedger(runDir, 'p1', [{ reader: 'specialist-batched', at: at(0) }]);
   return repo;
 }
 
-/** /ship Step 19's two commands: the summary (--no-ledger, as ship/sections/pr-body.md runs it), then write. */
+/** /ship Step 19's two commands: the summary (--run <run dir>, as ship/sections/pr-body.md runs it), then write. */
 function summaryThenWrite(repo: FixtureRepo) {
   const loopFile = path.join(repo.root, 'review-loop.json');
-  const s = runBin(repo, 'gstack-review-scope', ['summary', '--since', SINCE, '--no-ledger', '--out', loopFile]);
+  const s = runBin(repo, 'gstack-review-scope', ['summary', '--since', SINCE, '--run', path.join(repo.root, 'run'), '--out', loopFile]);
   expect(s.status).toBe(EXIT.ok);
   const body = path.join(repo.root, 'body.md');
   fs.writeFileSync(body, '## Summary\n');

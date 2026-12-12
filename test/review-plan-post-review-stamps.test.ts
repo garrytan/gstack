@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { checkoutTree } from '../lib/review-brief';
 import { BASE_POLICY, cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+import { seedCleanReviewLoop, seedRepoReviewLoop } from './helpers/review-loop-fixture';
 
 setDefaultTimeout(180_000);
 const repos: FixtureRepo[] = [];
@@ -77,7 +78,7 @@ function stamp(repo: FixtureRepo, edits: { plugin?: string; notice?: string; boo
 }
 const docsAudit = (repo: FixtureRepo, line = 'Read the overview first, then the walkthrough.') => commit(repo, { 'docs/run-order.md': `# Run order\n\n${line}\n` }, 'Step 14.5 docs audit');
 
-const write = (repo: FixtureRepo, record: string) => runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'unattended', '--review-targeted', `@${record}`, '--json']);
+const write = (repo: FixtureRepo, record: string) => runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'unattended', ...seedRepoReviewLoop(repo), '--review-targeted', `@${record}`, '--json']);
 const dispatches = (out: string) => out.split('\n').filter(l => l.startsWith('DISPATCH: '));
 
 describe('GST-1702: release stamps and a docs-audit edit after the targeted read carry its record', () => {

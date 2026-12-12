@@ -65,13 +65,28 @@ describe('review loop counts bind by finding id (GST-1168)', () => {
     ]);
   });
 
-  test('GBEV-3: a voided pass (its ledger never judged, no row names it) is left out by name, and the restarted pass counts alone', () => {
+  test('GBEV-3: an empty unjudged abandoned pass is voided, while an unjudged pass holding raw blockers is never silently voided', () => {
     const rows = [row('review', 30, [{ fingerprint: 'src/a.ts:10:correctness', severity: 'CRITICAL', action: 'fixed', blocking: true, raised_by: 'red-team', ledger_id: 'p2/red-team#1' }], { pass: 2 })];
-    const ledgers = [[blocker('p1', 'red-team#1', 'src/a.ts:10'), blocker('p1', 'red-team#2', 'src/c.ts:5')], [blocker('p2', 'red-team#1', 'src/a.ts:10')]];
-    const passes = [{ ...pass(0, ['p1/red-team#1', 'p1/red-team#2']), name: 'p1', judged: false }, { ...pass(20, ['p2/red-team#1']), name: 'p2', judged: true }];
-    const s = summarizeReviewLoop(rows, SINCE, ledgers, passes);
-    expect({ found: s.blocking_found, fixed: s.fixed, unrecorded: s.unrecorded, unbound: s.unbound }).toEqual({ found: 1, fixed: 1, unrecorded: undefined, unbound: undefined });
-    expect(s.voided).toEqual(['pass p1: its ledger was never judged and no review-log row names it (an abandoned pass), so its 2 collected findings are left out']);
+    // Unjudged pass p1 holding only non-blocker (informational) findings (0 raw CRITICAL blockers) is safely voided when p2 replaces it.
+    const emptyVoided = summarizeReviewLoop(
+      rows,
+      SINCE,
+      [[], [blocker('p2', 'red-team#1', 'src/a.ts:10')]],
+      [{ ...pass(0, ['p1/red-team#1']), name: 'p1', judged: false }, { ...pass(20, ['p2/red-team#1']), name: 'p2', judged: true }],
+    );
+    expect({ found: emptyVoided.blocking_found, fixed: emptyVoided.fixed, unrecorded: emptyVoided.unrecorded, unbound: emptyVoided.unbound }).toEqual({ found: 1, fixed: 1, unrecorded: undefined, unbound: undefined });
+    expect(emptyVoided.voided).toEqual(['pass p1: its ledger was never judged and no review-log row names it (an abandoned pass), so its 1 collected findings are left out']);
+    // Unjudged pass p1 holding raw blockers must NEVER be silently voided: its unrecorded blockers stay counted and unbound.
+    const withBlockers = summarizeReviewLoop(
+      rows,
+      SINCE,
+      [[blocker('p1', 'red-team#1', 'src/a.ts:10'), blocker('p1', 'red-team#2', 'src/c.ts:5')], [blocker('p2', 'red-team#1', 'src/a.ts:10')]],
+      [{ ...pass(0, ['p1/red-team#1', 'p1/red-team#2']), name: 'p1', judged: false }, { ...pass(20, ['p2/red-team#1']), name: 'p2', judged: true }],
+    );
+    expect(withBlockers.voided).toBeUndefined();
+    expect(withBlockers.blocking_found).toBe(3);
+    expect(withBlockers.unrecorded).toBe(2);
+    expect(withBlockers.unbound).toEqual(['pass 1 (ledger p1): no review-log row, so its fixes and dispositions cannot be counted']);
   });
 
   test('an unjudged fix-check ledger with no row still counts as a fix-check, never voided', () => {

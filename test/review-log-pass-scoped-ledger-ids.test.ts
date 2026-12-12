@@ -8,8 +8,8 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
-import { collect, readJsonl, recordJudgment, type JudgedLine, type MergedLine } from '../lib/review-ledger';
 import { extractReceipt } from '../lib/ship-receipt';
+import { writeVerifiedPassLedger } from './helpers/review-loop-fixture';
 import { RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
 
 setDefaultTimeout(120_000);
@@ -20,17 +20,11 @@ afterEach(() => { while (fxs.length) fxs.pop()!.cleanup(); });
 const OWNER_REF = 'APPROVAL-1:2026-12-01T10:00:00Z';
 
 function writeLedgerPass(dir: string, readers: Array<[string, string]>): string {
-  fs.mkdirSync(dir, { recursive: true });
-  const ledger = path.join(dir, 'review-ledger.jsonl');
-  const mergedFile = path.join(dir, 'merged.jsonl');
-  fs.writeFileSync(mergedFile, '');
-  for (const [reader, output] of readers) expect(collect(ledger, reader, output, mergedFile).review).toBe(true);
-  const merged = readJsonl<MergedLine>(mergedFile);
-  const judged: JudgedLine[] = merged.map(m => ({ id: m.id, severity: m.label }));
-  const judgedFile = path.join(dir, 'judged.jsonl');
-  fs.writeFileSync(judgedFile, judged.map(j => JSON.stringify(j) + '\n').join(''));
-  expect(recordJudgment(ledger, merged, judged, judgedFile, mergedFile).ok).toBe(true);
-  return ledger;
+  return writeVerifiedPassLedger(
+    path.dirname(dir),
+    path.basename(dir),
+    readers.map(([reader, output]) => ({ reader, output })),
+  ).ledger;
 }
 
 function makeEnvRun(f: ShipFx) {

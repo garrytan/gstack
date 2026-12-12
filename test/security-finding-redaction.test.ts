@@ -16,6 +16,7 @@ import { deferredRecord, renderDeferredSection } from '../lib/review-scope';
 import { ruledNoteRow, ruledNoteText, type RuledNote } from '../lib/ruled-notes';
 import { REDACTED_REASON, securityFingerprints } from '../lib/security-findings';
 import { RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
+import { seedRepoReviewLoop } from './helpers/review-loop-fixture';
 
 setDefaultTimeout(90_000);
 const BIN = path.dirname(RELEASE);
@@ -99,7 +100,8 @@ describe('a security ruling on a public repository', () => {
     expect(leaks(rendered, 'src/x.ts:1', SECRET_REASON)).toEqual([false, false]);
     expect(leaks(run('gstack-approvals', ['list']).stdout, 'src/x.ts:1:security', SECRET_REASON)).toEqual([true, true]);
     const body = path.join(f.root, 'body.md');
-    const write = () => f.run(path.join(BIN, 'gstack-ship-receipt'), ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body], { GSTACK_APPROVALS_MIRROR: '0' });
+    const loopArgs = seedRepoReviewLoop(f, { GSTACK_APPROVALS_MIRROR: '0' });
+    const write = () => f.run(path.join(BIN, 'gstack-ship-receipt'), ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...loopArgs, '--body', body], { GSTACK_APPROVALS_MIRROR: '0' });
     fs.writeFileSync(body, `## Pre-Landing Review\n\n${line}\nLeft open: src/x.ts:1:security\n`);
     const pasted = write();
     expect([pasted.status, pasted.stderr]).toEqual([EXIT.fail, expect.stringContaining('src/x.ts:1:security')]);
@@ -180,7 +182,7 @@ describe('a red-team finding the owner ruled not security class (gstack-evals #3
     expect(securityFingerprints(line)).toEqual([]);
     const body = path.join(f.root, 'body.md');
     fs.writeFileSync(body, `## Pre-Landing Review\n\n${line}\n`);
-    const write = f.run(path.join(BIN, 'gstack-ship-receipt'), ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body], { GSTACK_APPROVALS_MIRROR: '0' });
+    const write = f.run(path.join(BIN, 'gstack-ship-receipt'), ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', ...seedRepoReviewLoop(f, { GSTACK_APPROVALS_MIRROR: '0' }), '--body', body], { GSTACK_APPROVALS_MIRROR: '0' });
     expect(write.status, write.stderr).toBe(EXIT.ok);
     expect(fs.readFileSync(body, 'utf8')).toContain('"not_security": true');
   });

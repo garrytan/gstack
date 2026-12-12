@@ -10,6 +10,7 @@ import { clearByReview, clearByTrailer } from '../lib/review-trailer-clearing';
 import { readRuledNotes, shiftedFinding, traceFinding } from '../lib/ruled-notes';
 import { ruledOn } from '../lib/gate-dispositions';
 import { extractReceipt } from '../lib/ship-receipt';
+import { writeVerifiedPassLedger } from './helpers/review-loop-fixture';
 import { RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
 
 setDefaultTimeout(120_000);
@@ -35,8 +36,48 @@ const rowsOf = (g: LoggedRun) => g.run('gstack-review-read', []).stdout.split('\
 
 /** /ship Step 19: the summary since the stopped run began, then write for the fix run. */
 function summaryThenWrite(g: LoggedRun, extra: string[] = []) {
+  const runDir = path.join(g.f.root, 'seed-run');
+  fs.rmSync(runDir, { recursive: true, force: true });
+  const byPass = new Map<string, Array<{ id: string; reader: string; raw: string }>>();
+  for (const r of rowsOf(g)) {
+    if (r.skill === 'review' && r.pass) {
+      const pn = `p${r.pass}`;
+      if (!byPass.has(pn)) byPass.set(pn, []);
+    }
+    for (const f of Array.isArray(r.findings) ? r.findings : []) {
+      const lid = typeof f?.ledger_id === 'string' ? f.ledger_id : '';
+      const m = /^([^/]+)\/(.+)$/.exec(lid);
+      if (!m) continue;
+      const [, pn, bare] = m;
+      const list = byPass.get(pn!) ?? [];
+      if (!list.some(x => x.id === bare)) {
+        const reader = bare!.split('#')[0] || 'outside-voice';
+        const loc = typeof f.fingerprint === 'string' ? f.fingerprint.split(':').slice(0, 2).join(':') : 'src/x.ts:1';
+        list.push({ id: bare!, reader, raw: `[CRITICAL] ${loc} ${f.fingerprint ?? bare}` });
+      }
+      byPass.set(pn!, list);
+    }
+  }
+  if (!byPass.size) byPass.set('p1', []);
+  for (const [pn, items] of byPass) {
+    const byReader = new Map<string, string[]>();
+    for (const it of items) {
+      const list = byReader.get(it.reader) ?? [];
+      list.push(it.raw);
+      byReader.set(it.reader, list);
+    }
+    const readers = byReader.size
+      ? [...byReader.entries()].map(([reader, raws]) => ({
+          reader,
+          at: g.since,
+          output: raws.join('\n') + '\n',
+          ...(reader === 'outside-voice' ? { outside: { provider: 'host-subagent', model: 'openai/gpt-6.3-astra', family: 'openai', native_model: 'anthropic/claude-opus-5-5', native_family: 'anthropic' } } : {}),
+        }))
+      : [{ reader: 'specialist-batched', at: g.since }];
+    writeVerifiedPassLedger(runDir, pn, readers);
+  }
   const loop = path.join(g.f.root, 'loop.json');
-  ok(g.run('gstack-review-scope', ['summary', '--since', g.since, '--no-ledger', '--out', loop]));
+  ok(g.run('gstack-review-scope', ['summary', '--since', g.since, '--run', runDir, '--out', loop]));
   return { loop: JSON.parse(fs.readFileSync(loop, 'utf8')), w: g.run('gstack-ship-receipt', ['write', '--pr', '7', '--run', g.fixRun, '--base', 'main', '--session-kind', 'unattended', '--review-loop', '@' + loop, '--body', g.body, ...extra]) };
 }
 

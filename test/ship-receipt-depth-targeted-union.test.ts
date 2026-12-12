@@ -13,6 +13,7 @@ import { extractReceipt } from '../lib/ship-receipt';
 import { ruledCarries } from '../lib/review-targeted-delta';
 import { parseReviewTargeted, plainDocsSince, ruledEditsSince, targetedClassesSince } from '../lib/ship-receipt-depth';
 import { BASE_POLICY, cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+import { seedRepoReviewLoop } from './helpers/review-loop-fixture';
 
 setDefaultTimeout(120_000);
 const repos: FixtureRepo[] = [];
@@ -144,7 +145,7 @@ describe('parseReviewTargeted union of plainDocsSince and ruledChangeSince', () 
     fs.writeFileSync(body, '## Summary\n\nUpdate.\n\n' + rulings.out + '\n');
     const written = runBin(repo, 'gstack-ship-receipt', [
       'write', '--pr', '7', '--base', 'main', '--version', '1.2.3.0',
-      '--session-kind', 'unattended', '--body', body,
+      '--session-kind', 'unattended', ...seedRepoReviewLoop(repo, ENV), '--body', body,
       '--review-targeted', JSON.stringify(targetedRecord(passHead)),
     ], ENV);
     expect(written.status, written.err).toBe(EXIT.ok);
