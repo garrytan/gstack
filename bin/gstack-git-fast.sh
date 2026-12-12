@@ -162,9 +162,16 @@ gstack_fast_cached_slug() {
   IFS= read -r owner < "$idf" 2>/dev/null || true
   owner="${owner%$'\r'}"
   [ "$owner" = "$v3id" ] || return 0
+  case "$v3id" in
+    git:*)
+      case "${OSTYPE:-}" in msys*|cygwin*) return 0 ;; esac
+      [ "$v3id" = "git:$common" ] || return 0
+      ;;
+    dir:*) return 0 ;;
+  esac
   # Verify current checkout's [remote "origin"] config still matches v3 cfg: (zero git spawns, <=1 hash fork).
   [ -n "$v3cfg" ] || return 0
-  local _gfc_url="" _gfc_in=0 _gfc_inc=0 _gfc_complex=0 _gfc_line="" _gfc_tr="" _gfc_fp="none" _gfc_h="" _gfc_rest="" _gfc_pv="" _gfc_t="" _gfc_ic=0
+  local _gfc_url="" _gfc_in=0 _gfc_inc=0 _gfc_complex=0 _gfc_line="" _gfc_tr="" _gfc_fp="none" _gfc_h="" _gfc_rest="" _gfc_pv="" _gfc_t="" _gfc_ic=0 _gfc_inc_re='^\[[[:space:]]*[Ii][Nn][Cc][Ll][Uu][Dd][Ee]([Ii][Ff])?[][[:space:]"]'
   local -a _gfc_incs=()
   [ -e "$common/config.worktree" ] && _gfc_complex=1
   if [ -f "$common/config" ]; then
@@ -175,7 +182,7 @@ gstack_fast_cached_slug() {
       case "$_gfc_tr" in ""|"#"*|";"*) continue ;; esac
       case "$_gfc_tr" in
         "["*)
-          if [[ "$_gfc_tr" =~ ^\[[[:space:]]*[Ii][Nn][Cc][Ll][Uu][Dd][Ee]([[:space:]\]\"]|[Ii][Ff][[:space:]\"]) ]]; then
+          if [[ "$_gfc_tr" =~ $_gfc_inc_re ]]; then
             _gfc_complex=1; _gfc_inc=1; _gfc_in=0
             continue
           fi
@@ -222,7 +229,7 @@ gstack_fast_cached_slug() {
           for _gfc_pv in "${_gfc_incs[@]+"${_gfc_incs[@]}"}"; do
             printf '\n---inc:%s---\n' "$_gfc_pv"
             case "$_gfc_pv" in
-              ("~/"*) _gfc_t="${HOME:-}/${_gfc_pv#~/}" ;;
+              ("~/"*) _gfc_t="${HOME:+${HOME%/}/${_gfc_pv:2}}" ;;
               (/*|[A-Za-z]:/*|[A-Za-z]:\\*) _gfc_t="$_gfc_pv" ;;
               (*) _gfc_t="$common/$_gfc_pv" ;;
             esac
@@ -239,7 +246,7 @@ gstack_fast_cached_slug() {
           for _gfc_pv in "${_gfc_incs[@]+"${_gfc_incs[@]}"}"; do
             printf '\n---inc:%s---\n' "$_gfc_pv"
             case "$_gfc_pv" in
-              ("~/"*) _gfc_t="${HOME:-}/${_gfc_pv#~/}" ;;
+              ("~/"*) _gfc_t="${HOME:+${HOME%/}/${_gfc_pv:2}}" ;;
               (/*|[A-Za-z]:/*|[A-Za-z]:\\*) _gfc_t="$_gfc_pv" ;;
               (*) _gfc_t="$common/$_gfc_pv" ;;
             esac

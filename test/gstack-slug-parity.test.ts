@@ -1088,4 +1088,150 @@ describe('v3 cross-repo slug isolation, ownership & v2 compatibility', () => {
     expect(s2).toMatch(/^mirror-widget-[0-9a-f]{8}$/);
     expect(s1).not.toBe(s2);
   });
+
+  test('[include] relative and ~/ paths compute identical Bash/TS cfg fingerprints and invalidate warm cache on edit', async () => {
+    const { slugFromEnvironment, readVersionedSlugCache } = await import('../lib/bin-context');
+    const { originConfigFingerprint } = await import('../lib/remote-identity');
+
+    const fakeHome = path.join(path.dirname(isoState), 'inc-home');
+    const incState = path.join(path.dirname(isoState), 'inc-state');
+    fs.mkdirSync(fakeHome, { recursive: true });
+    fs.mkdirSync(incState, { recursive: true });
+
+    const homeInc = path.join(fakeHome, '.gitinc-origin');
+    fs.writeFileSync(homeInc, '[remote "origin"]\n\turl = https://host-a.example.com/acme/alpha.git\n');
+
+    const repo = makeGitRepo('inc-repo/work');
+    expect(spawnSync('git', ['-C', repo, 'config', '--local', 'include.path', '~/.gitinc-origin'], { encoding: 'utf8', timeout: 15_000 }).status).toBe(0);
+
+    const prevHome = process.env.HOME;
+    try {
+      process.env.HOME = fakeHome;
+      const bashRes = spawnSync('bash', [GSTACK_SLUG], {
+        cwd: repo,
+        env: isoEnv({ HOME: fakeHome, GSTACK_HOME: incState }),
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      expect(bashRes.status, bashRes.stderr).toBe(0);
+      expect(bashRes.stdout.match(/^SLUG=(.+)$/m)?.[1]).toBe('acme-alpha');
+
+      // Bash and TS complex fingerprints must match byte for byte (including ~/ expansion).
+      const tsFp = originConfigFingerprint(path.join(repo, '.git'));
+      expect(tsFp).toMatch(/^c[0-9a-f]{15}$/);
+      const v3Files = fs.readdirSync(path.join(incState, 'slug-cache', 'v3'));
+      const v3Joined = v3Files.map(f => fs.readFileSync(path.join(incState, 'slug-cache', 'v3', f), 'utf8')).join('\n');
+      expect(v3Joined).toContain(`cfg:${tsFp}`);
+
+      // Warm hit in TS hot-path reader.
+      expect(readVersionedSlugCache(incState, repo)).toBe('acme-alpha');
+
+      // Editing the included file must invalidate the warm cache and pick up the new origin.
+      fs.writeFileSync(homeInc, '[remote "origin"]\n\turl = https://host-a.example.com/acme/beta.git\n');
+      expect(readVersionedSlugCache(incState, repo)).toBeUndefined();
+      expect(slugFromEnvironment(incState, repo)).toBe('acme-beta');
+      const bashAfter = spawnSync('bash', [GSTACK_SLUG], {
+        cwd: repo,
+        env: isoEnv({ HOME: fakeHome, GSTACK_HOME: incState }),
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      expect(bashAfter.status, bashAfter.stderr).toBe(0);
+      expect(bashAfter.stdout.match(/^SLUG=(.+)$/m)?.[1]).toBe('acme-beta');
+
+      // Relative [include] path (resolved relative to .git/) also agrees between Bash and TS.
+      const relRepo = makeGitRepo('inc-rel/work');
+      fs.writeFileSync(path.join(relRepo, '.git', 'rel.inc'), '[remote "origin"]\n\turl = https://host-a.example.com/acme/rel.git\n');
+      expect(spawnSync('git', ['-C', relRepo, 'config', '--local', 'include.path', 'rel.inc'], { encoding: 'utf8', timeout: 15_000 }).status).toBe(0);
+      const bashRel = spawnSync('bash', [GSTACK_SLUG], {
+        cwd: relRepo,
+        env: isoEnv({ HOME: fakeHome, GSTACK_HOME: incState }),
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      expect(bashRel.status, bashRel.stderr).toBe(0);
+      expect(bashRel.stdout.match(/^SLUG=(.+)$/m)?.[1]).toBe('acme-rel');
+      expect(readVersionedSlugCache(incState, relRepo)).toBe('acme-rel');
+    } finally {
+      if (prevHome === undefined) delete process.env.HOME;
+      else process.env.HOME = prevHome;
+    }
+  });
+
+  test('replacing a linked worktree with an unrelated local repo at the same path rejects stale cfg:none warm cache', async () => {
+    const { slugFromEnvironment, readVersionedSlugCache } = await import('../lib/bin-context');
+    const wtState = path.join(path.dirname(isoState), 'wt-replace-state');
+    fs.mkdirSync(wtState, { recursive: true });
+
+    const mainRepo = makeGitRepo('wt-replace/main-proj');
+    expect(spawnSync('git', ['-C', mainRepo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'init'], { encoding: 'utf8', timeout: 15_000 }).status).toBe(0);
+    const wtPath = path.join(path.dirname(mainRepo), 'reused-slot');
+    expect(spawnSync('git', ['-C', mainRepo, 'worktree', 'add', '-b', 'wt-branch', wtPath], { encoding: 'utf8', timeout: 15_000 }).status).toBe(0);
+
+    // Populate main checkout slug first, then populate linked worktree v3 + v2 caches (cfg:none, id:git:<main>/.git).
+    const rSeed = spawnSync('bash', [GSTACK_SLUG], { cwd: mainRepo, env: isoEnv({ GSTACK_HOME: wtState }), encoding: 'utf8', timeout: 30_000 });
+    expect(rSeed.status, rSeed.stderr).toBe(0);
+    expect(rSeed.stdout.match(/^SLUG=(.+)$/m)?.[1]).toBe('main-proj');
+    const rMain = spawnSync('bash', [GSTACK_SLUG], { cwd: wtPath, env: isoEnv({ GSTACK_HOME: wtState }), encoding: 'utf8', timeout: 30_000 });
+    expect(rMain.status, rMain.stderr).toBe(0);
+    expect(rMain.stdout.match(/^SLUG=(.+)$/m)?.[1]).toBe('main-proj');
+
+    // Remove the linked worktree and create a brand-new unrelated local repo at the exact same path.
+    fs.rmSync(wtPath, { recursive: true, force: true });
+    expect(spawnSync('git', ['-C', mainRepo, 'worktree', 'prune'], { encoding: 'utf8', timeout: 15_000 }).status).toBe(0);
+    fs.mkdirSync(wtPath, { recursive: true });
+    expect(spawnSync('git', ['init', '-q', '-b', 'main', wtPath], { encoding: 'utf8', timeout: 15_000 }).status).toBe(0);
+
+    // Hot-path cache must miss (never return main-proj); TS and Bash must both assign reused-slot with its own git: identity.
+    expect(readVersionedSlugCache(wtState, wtPath)).toBeUndefined();
+    expect(slugFromEnvironment(wtState, wtPath)).toBe('reused-slot');
+    const rNew = spawnSync('bash', [GSTACK_SLUG], { cwd: wtPath, env: isoEnv({ GSTACK_HOME: wtState }), encoding: 'utf8', timeout: 30_000 });
+    expect(rNew.status, rNew.stderr).toBe(0);
+    expect(rNew.stdout.match(/^SLUG=(.+)$/m)?.[1]).toBe('reused-slot');
+    expect(fs.readFileSync(path.join(wtState, 'projects', 'reused-slot', '.repo-identity'), 'utf8').trim()).toBe(`git:${path.join(fs.realpathSync(wtPath), '.git')}`);
+  });
+
+  test('local folder -> remote A -> remote B with same base name binds remote A and isolates remote B in Bash and TS', async () => {
+    const { slugFromEnvironment } = await import('../lib/bin-context');
+    const swapState = path.join(path.dirname(isoState), 'same-base-swap');
+    fs.mkdirSync(swapState, { recursive: true });
+
+    const repo = makeGitRepo('same-base/org-widget');
+    const r0 = spawnSync('bash', [GSTACK_SLUG], { cwd: repo, env: isoEnv({ GSTACK_HOME: swapState }), encoding: 'utf8', timeout: 30_000 });
+    expect(r0.status, r0.stderr).toBe(0);
+    expect(r0.stdout.match(/^SLUG=(.+)$/m)?.[1]).toBe('org-widget');
+
+    // Adopt remote A (host-a org/widget): stays org-widget and binds .repo-identity to remote:host-a.example.com/org/widget.
+    expect(spawnSync('git', ['-C', repo, 'remote', 'add', 'origin', 'https://host-a.example.com/org/widget.git'], { encoding: 'utf8', timeout: 15_000 }).status).toBe(0);
+    expect(slugFromEnvironment(swapState, repo)).toBe('org-widget');
+    expect(fs.readFileSync(path.join(swapState, 'projects', 'org-widget', '.repo-identity'), 'utf8').trim()).toBe('remote:host-a.example.com/org/widget');
+
+    // Swap origin to remote B (host-b org/widget, same derived base name org-widget): MUST isolate to org-widget-<8hex>.
+    expect(spawnSync('git', ['-C', repo, 'remote', 'set-url', 'origin', 'https://host-b.example.com/org/widget.git'], { encoding: 'utf8', timeout: 15_000 }).status).toBe(0);
+    const tsSlugB = slugFromEnvironment(swapState, repo);
+    expect(tsSlugB).toMatch(/^org-widget-[0-9a-f]{8}$/);
+    const rB = spawnSync('bash', [GSTACK_SLUG], { cwd: repo, env: isoEnv({ GSTACK_HOME: swapState }), encoding: 'utf8', timeout: 30_000 });
+    expect(rB.status, rB.stderr).toBe(0);
+    expect(rB.stdout.match(/^SLUG=(.+)$/m)?.[1]).toBe(tsSlugB);
+  });
+
+  test('readVersionedSlugCache returns undefined for an unowned v2 bucket whose checkpoints belong to another remote', async () => {
+    const { slugFromEnvironment, readVersionedSlugCache } = await import('../lib/bin-context');
+    const cpState = path.join(path.dirname(isoState), 'v2-foreign-cp');
+    fs.mkdirSync(path.join(cpState, 'slug-cache'), { recursive: true });
+    fs.mkdirSync(path.join(cpState, 'projects', 'me-app', 'checkpoints'), { recursive: true });
+    fs.writeFileSync(
+      path.join(cpState, 'projects', 'me-app', 'checkpoints', '20261212-000000-prev.md'),
+      '---\nbranch: main\nremote: gitlab.com/me/app\nroot: /other/me-app\n---\n# foreign\n',
+    );
+
+    const ghRepo = makeGitRepo('cp-conflict/gh-app', 'https://github.com/me/app.git');
+    const v2Key = path.join(fs.realpathSync(ghRepo), '.git').replace(/\//g, '_');
+    fs.writeFileSync(path.join(cpState, 'slug-cache', v2Key), 'v2:me-app');
+
+    // Cache reader must fail closed instead of returning me-app while the full resolver isolates to me-app-<8hex>.
+    expect(readVersionedSlugCache(cpState, ghRepo)).toBeUndefined();
+    const resolved = slugFromEnvironment(cpState, ghRepo);
+    expect(resolved).toMatch(/^me-app-[0-9a-f]{8}$/);
+  });
 });

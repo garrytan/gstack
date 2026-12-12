@@ -470,8 +470,23 @@ _effective_origin_cfg_fp() { # $1 dir, $2 marker_root -> sets _eocf_out
 }
 
 _v3_config_agrees() { # $1 v3_id, $2 v3_cfg, $3 dir, $4 marker_root -> 0 agrees, 1 disagrees
-  local v3_id="$1" v3_cfg="$2" phys_r=""
-  _fast_outermost_origin "$3" "${4:-}"
+  local v3_id="$1" v3_cfg="$2" dir="$3" mroot="${4:-}" phys_r="" anchor="" phys_anchor="" cdir="" cur_local=""
+  case "$v3_id" in
+    git:*|dir:*)
+      anchor="${mroot:-${PROJECT_ROOT:-$dir}}"
+      phys_anchor=$(cd "$anchor" 2>/dev/null && pwd -P) || phys_anchor="$anchor"
+      if [[ -e "$phys_anchor/.git" ]]; then
+        _git_common_dir_into "$phys_anchor"; cdir="$_gcd_out"
+      fi
+      if [[ -n "$cdir" ]]; then
+        _gri_norm_path "$cdir"; cur_local="git:$_gri_np"
+      else
+        _gri_norm_path "$phys_anchor"; cur_local="dir:$_gri_np"
+      fi
+      [[ "$cur_local" == "$v3_id" ]] || return 1
+      ;;
+  esac
+  _fast_outermost_origin "$dir" "$mroot"
   if [[ -n "$v3_cfg" ]]; then
     [[ -n "$_foo_fp" && "$_foo_fp" == "$v3_cfg" ]] && return 0
     return 1
@@ -873,10 +888,22 @@ _inspect_legacy_checkpoints() { # $1 bucket_path -> sets _lcp_matches, _lcp_fore
   done
 }
 
-_atomic_claim_repo_identity() { # $1 slug -> sets _claim_status (owned|foreign|readonly), _claimed_id
-  local slug="$1" bucket="$GSTACK_STATE_ROOT/projects/$1" id_file tmp
+_upgrade_repo_identity() { # $1 slug, $2 new_id -> 0 if atomically upgraded, 1 otherwise
+  local bucket="$GSTACK_STATE_ROOT/projects/$1" id_file="$GSTACK_STATE_ROOT/projects/$1/$_REPO_ID_FILE" tmp=""
+  [[ -d "$bucket" && ! -L "$bucket" && -f "$id_file" && ! -L "$id_file" ]] || return 1
+  tmp=$(mktemp "$bucket/.repo-identity.tmp.XXXXXX" 2>/dev/null) || return 1
+  if printf '%s\n' "$2" > "$tmp" 2>/dev/null && mv -f "$tmp" "$id_file" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$tmp" 2>/dev/null || true
+  return 1
+}
+
+_atomic_claim_repo_identity() { # $1 slug, [$2 allow_local (1|0)] -> sets _claim_status (owned|foreign|readonly), _claimed_id
+  local slug="$1" allow_local="${2:-1}" bucket="$GSTACK_STATE_ROOT/projects/$1" id_file tmp _retry=0 _eff_local=""
   id_file="$bucket/$_REPO_ID_FILE"
   _claim_status="" _claimed_id=""
+  [[ "$allow_local" -eq 1 ]] && _eff_local="$OWN_LOCAL_ID"
   if [[ -L "$bucket" ]] || { [[ -e "$bucket" ]] && [[ ! -d "$bucket" ]]; }; then
     _claim_status=foreign; return 0
   fi
@@ -885,8 +912,11 @@ _atomic_claim_repo_identity() { # $1 slug -> sets _claim_status (owned|foreign|r
   fi
   if [[ -f "$id_file" ]]; then
     _read_repo_identity "$slug"
-    if _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID"; then
+    if _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$_eff_local"; then
       _claim_status=owned; _claimed_id="$_rri_out"
+      if [[ "$allow_local" -eq 1 && "$OWN_PRIMARY_ID" == remote:* && "$_rri_out" == "$OWN_LOCAL_ID" ]]; then
+        _upgrade_repo_identity "$slug" "$OWN_PRIMARY_ID" && _claimed_id="$OWN_PRIMARY_ID"
+      fi
     else
       _claim_status=foreign
     fi
@@ -911,20 +941,30 @@ _atomic_claim_repo_identity() { # $1 slug -> sets _claim_status (owned|foreign|r
       return 0
     fi
   fi
+  # Re-read after losing race; if a noclobber winner just created an empty file, retry briefly before treating as foreign.
   _read_repo_identity "$slug"
-  if _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID"; then
+  while [[ -z "$_rri_out" && -f "$id_file" && ! -L "$id_file" && $_retry -lt 3 ]]; do
+    _retry=$((_retry + 1))
+    sleep 0.01 2>/dev/null || true
+    _read_repo_identity "$slug"
+  done
+  if _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$_eff_local"; then
     _claim_status=owned; _claimed_id="$_rri_out"
-  elif [[ -n "$_rri_out" ]]; then
+    if [[ "$allow_local" -eq 1 && "$OWN_PRIMARY_ID" == remote:* && "$_rri_out" == "$OWN_LOCAL_ID" ]]; then
+      _upgrade_repo_identity "$slug" "$OWN_PRIMARY_ID" && _claimed_id="$OWN_PRIMARY_ID"
+    fi
+  elif [[ -n "$_rri_out" || -e "$id_file" || -L "$id_file" ]]; then
     _claim_status=foreign
   else
     _claim_status=readonly
   fi
 }
 
-_try_claim_candidate() { # $1 candidate_slug, $2 is_base (1|0), $3 seeded_from_v2 (1|0) -> sets _tc_status, _tc_id
-  local cand="$1" is_base="$2" seeded="$3" bucket="$GSTACK_STATE_ROOT/projects/$1" id_file
+_try_claim_candidate() { # $1 candidate_slug, $2 is_base (1|0), $3 seeded_from_v2 (1|0), [$4 allow_local (1|0)] -> sets _tc_status, _tc_id
+  local cand="$1" is_base="$2" seeded="$3" allow_local="${4:-1}" bucket="$GSTACK_STATE_ROOT/projects/$1" id_file _eff_local=""
   id_file="$bucket/$_REPO_ID_FILE"
   _tc_status="" _tc_id=""
+  [[ "$allow_local" -eq 1 ]] && _eff_local="$OWN_LOCAL_ID"
   if [[ -L "$bucket" ]] || { [[ -e "$bucket" ]] && [[ ! -d "$bucket" ]]; }; then
     _tc_status=foreign; return 0
   fi
@@ -933,8 +973,11 @@ _try_claim_candidate() { # $1 candidate_slug, $2 is_base (1|0), $3 seeded_from_v
   fi
   if [[ -f "$id_file" ]]; then
     _read_repo_identity "$cand"
-    if _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID"; then
+    if _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$_eff_local"; then
       _tc_status=owned; _tc_id="$_rri_out"
+      if [[ "$allow_local" -eq 1 && "$OWN_PRIMARY_ID" == remote:* && "$_rri_out" == "$OWN_LOCAL_ID" ]]; then
+        _upgrade_repo_identity "$cand" "$OWN_PRIMARY_ID" && _tc_id="$OWN_PRIMARY_ID"
+      fi
     else
       _tc_status=foreign
     fi
@@ -944,7 +987,7 @@ _try_claim_candidate() { # $1 candidate_slug, $2 is_base (1|0), $3 seeded_from_v
     if [[ "$is_base" -eq 1 ]] && _has_competing_cache_entry "$cand"; then
       _tc_status=foreign; return 0
     fi
-    _atomic_claim_repo_identity "$cand"
+    _atomic_claim_repo_identity "$cand" "$allow_local"
     _tc_status="$_claim_status"; _tc_id="$_claimed_id"
     return 0
   fi
@@ -955,15 +998,15 @@ _try_claim_candidate() { # $1 candidate_slug, $2 is_base (1|0), $3 seeded_from_v
   if [[ "$_lcp_matches" -eq 0 && ! ( "$is_base" -eq 1 && ( "$seeded" -eq 1 || ( -n "$OWN_HASHED_REMOTE_SLUG" && "$cand" == "$OWN_HASHED_REMOTE_SLUG" ) || ( "$OWN_PRIMARY_ID" == remote:* && "$_hcce_same_id" -eq 1 ) ) ) ]]; then
     _tc_status=ambiguous; return 0
   fi
-  _atomic_claim_repo_identity "$cand"
+  _atomic_claim_repo_identity "$cand" "$allow_local"
   _tc_status="$_claim_status"; _tc_id="$_claimed_id"
 }
 
-_claim_or_disambiguate_bucket() { # $1 base_slug, $2 seeded_from_v2 -> sets _res_slug, _res_claimed_id, _res_readonly, _res_contested_legacy
-  local base="$1" seeded="$2" attempt=0 cand=""
+_claim_or_disambiguate_bucket() { # $1 base_slug, $2 seeded_from_v2, [$3 allow_local (1|0)] -> sets _res_slug, _res_claimed_id, _res_readonly, _res_contested_legacy
+  local base="$1" seeded="$2" allow_local="${3:-1}" attempt=0 cand=""
   _res_slug="$base" _res_claimed_id="" _res_readonly=0 _res_contested_legacy=""
   _ensure_own_identity
-  _try_claim_candidate "$base" 1 "$seeded"
+  _try_claim_candidate "$base" 1 "$seeded" "$allow_local"
   case "$_tc_status" in
     owned) _res_slug="$base"; _res_claimed_id="$_tc_id"; return 0 ;;
     readonly) _res_slug="$base"; _res_readonly=1; return 0 ;;
@@ -973,7 +1016,7 @@ _claim_or_disambiguate_bucket() { # $1 base_slug, $2 seeded_from_v2 -> sets _res
     gstack_collision_slug "$base" "$OWN_PRIMARY_ID" "$attempt"
     cand="$_gri_collision_slug"
     case "$cand" in ""|.|..) attempt=$((attempt + 1)); continue ;; esac
-    _try_claim_candidate "$cand" 0 "$seeded"
+    _try_claim_candidate "$cand" 0 "$seeded" "$allow_local"
     case "$_tc_status" in
       owned) _res_slug="$cand"; _res_claimed_id="$_tc_id"; return 0 ;;
       readonly) _res_slug="$cand"; _res_readonly=1; return 0 ;;
@@ -1255,7 +1298,7 @@ if [[ -n "$MARKER_ROOT" ]]; then
     _ensure_own_identity
     _m_v3_replaced=0
     case "$_m_old_v3_id" in
-      remote:*) _identity_matches "$_m_old_v3_id" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" || _m_v3_replaced=1 ;;
+      remote:*|git:*) _identity_matches "$_m_old_v3_id" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" || _m_v3_replaced=1 ;;
     esac
     if [[ "$_m_v3_replaced" -eq 0 && -n "$_m_old_v3_rem" && -n "$OWN_CANON_REMOTE" && "$OWN_CANON_REMOTE" != "$_m_old_v3_rem" ]]; then
       _m_v3_replaced=1
@@ -1280,7 +1323,7 @@ if [[ -n "$MARKER_ROOT" ]]; then
       case "$_m_base" in .|..) _m_base="" ;; esac
     fi
     if [[ -n "$_m_base" ]]; then
-      _claim_or_disambiguate_bucket "$_m_base" "$_m_seeded"
+      _claim_or_disambiguate_bucket "$_m_base" "$_m_seeded" "$((1 - _m_v3_replaced))"
       SLUG="$_res_slug"
       CONTESTED_LEGACY="$_res_contested_legacy"
       if [[ "$_res_readonly" -eq 0 && -n "$_res_claimed_id" ]]; then
@@ -1390,7 +1433,7 @@ fi
 
 if [[ -z "$SLUG" && -n "$_V3_OLD_ID" ]]; then
   case "$_V3_OLD_ID" in
-    remote:*)
+    remote:*|git:*)
       _ensure_own_identity
       _identity_matches "$_V3_OLD_ID" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" || _V3_REPLACED=1
       ;;
@@ -1485,7 +1528,7 @@ case "$SLUG" in .|..) SLUG="" ;; esac
 #     BEFORE publishing v3 or v2 cache entries.
 _RES_READONLY=0
 if [[ -n "$SLUG" && "$SLUG_FROM_ENV" -eq 0 && -z "$MARKER_ROOT" && "$_WARM_V3_HIT" -eq 0 ]]; then
-  _claim_or_disambiguate_bucket "$SLUG" "$_SEEDED_FROM_V2"
+  _claim_or_disambiguate_bucket "$SLUG" "$_SEEDED_FROM_V2" "$((1 - _V3_REPLACED))"
   SLUG="$_res_slug"
   _V3_CLAIMED_ID="$_res_claimed_id"
   _RES_READONLY="$_res_readonly"

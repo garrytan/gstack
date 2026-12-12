@@ -253,7 +253,7 @@ _gri_hash_stream_16() {
 }
 
 gstack_git_config_origin() {
-  local cdir="$1" line="" trimmed="" in_origin=0 in_inc=0 saw_complex=0 val="" pval="" inc_cnt=0 target=""
+  local cdir="$1" line="" trimmed="" in_origin=0 in_inc=0 saw_complex=0 val="" pval="" inc_cnt=0 target="" _inc_re='^\[[[:space:]]*[Ii][Nn][Cc][Ll][Uu][Dd][Ee]([Ii][Ff])?[][[:space:]"]'
   local -a inc_paths=()
   _gri_cfg_status="none"
   _gri_cfg_origin=""
@@ -272,7 +272,7 @@ gstack_git_config_origin() {
       esac
       case "$trimmed" in
         "["*)
-          if [[ "$trimmed" =~ ^\[[[:space:]]*[Ii][Nn][Cc][Ll][Uu][Dd][Ee]([[:space:]\]\"]|[Ii][Ff][[:space:]\"]) ]]; then
+          if [[ "$trimmed" =~ $_inc_re ]]; then
             saw_complex=1; in_inc=1; in_origin=0
             continue
           fi
@@ -326,7 +326,7 @@ gstack_git_config_origin() {
       for pval in "${inc_paths[@]+"${inc_paths[@]}"}"; do
         printf '\n---inc:%s---\n' "$pval"
         case "$pval" in
-          ("~/"*) target="${HOME:-}/${pval#~/}" ;;
+          ("~/"*) target="${HOME:+${HOME%/}/${pval:2}}" ;;
           (/*|[A-Za-z]:/*|[A-Za-z]:\\*) target="$pval" ;;
           (*) target="$cdir/$pval" ;;
         esac

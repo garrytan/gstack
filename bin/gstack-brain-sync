@@ -497,6 +497,7 @@ def load_privacy_map(path):
     return entries, len(entries) != len(data)
 
 allowlist_globs = load_lines(allowlist_path)
+allowlist_has_projects = any(g == "projects/*" or g.startswith("projects/") for g in allowlist_globs)
 privacy_map, privacy_corrupt = load_privacy_map(privacy_path)
 # Normalize skip entries to the POSIX form queued paths use, so a backslash
 # entry in .brain-skip.txt still matches on Windows. The drain is the safety
@@ -614,8 +615,10 @@ for p in sorted(queue_paths):
     if any(c in ("", ".", "..") for c in p.split("/")):
         classified["dropped"]["invalid"].append(p)
         continue
-    # Must match at least one allowlist glob.
-    if not path_matches_any(p, allowlist_globs):
+    # Must match at least one allowlist glob (or be a portable project identity
+    # marker on pre-upgrade installs whose .brain-allowlist predates it while
+    # still syncing project artifacts).
+    if not path_matches_any(p, allowlist_globs) and not (is_repo_identity_path(p) and allowlist_has_projects):
         classified["dropped"]["unmatched"].append(p)
         continue
     # Staged transcript pages need transcript consent; without it they stay
@@ -655,7 +658,6 @@ for p in sorted(queue_paths):
     if len(parts) >= 3 and parts[0] == "projects" and parts[1] not in ("", ".", "..") and parts[2] != ".repo-identity":
         id_rel = f"projects/{parts[1]}/.repo-identity"
         if (id_rel not in final and id_rel not in skip_lines
-                and path_matches_any(id_rel, allowlist_globs)
                 and mode_allows(privacy_class(id_rel, privacy_map), mode)
                 and is_portable_repo_identity(os.path.join(gstack_home, id_rel))):
             final.append(id_rel)
@@ -722,32 +724,65 @@ MERGE_ERR=""
 # is left to abort as before. Anything else returns 1 and the caller aborts
 # the merge, which also undoes a partial rebuild. Works without the
 # .gitattributes line, so repositories initialized before it recover too.
+is_project_repo_identity_path() {
+  local rel="$1" slug
+  case "$rel" in
+    projects/*/.repo-identity)
+      slug="${rel#projects/}"
+      slug="${slug%/.repo-identity}"
+      case "$slug" in ''|*/*|.|..) return 1 ;; esac
+      return 0
+      ;;
+    *) return 1 ;;
+  esac
+}
+
 rebuild_conflicted_snapshots() {
-  local -a lit=(git --literal-pathspecs -C "$GSTACK_HOME") slugs=()
+  local -a lit=(git --literal-pathspecs -C "$GSTACK_HOME") slugs=() identity_paths=()
   local p slug base side
   "${lit[@]}" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 || return 1
   base=$("${lit[@]}" merge-base HEAD MERGE_HEAD 2>/dev/null) || return 1
-  command -v bun >/dev/null 2>&1 || return 1
   while IFS= read -r -d '' p; do
-    case "$p" in projects/*/decisions.active.json) ;; *) return 1 ;; esac
-    slug="${p#projects/}"; slug="${slug%/decisions.active.json}"
-    case "$slug" in ''|*/*|.|..) return 1 ;; esac
-    slugs+=("$slug")
+    case "$p" in
+      projects/*/decisions.active.json)
+        slug="${p#projects/}"; slug="${slug%/decisions.active.json}"
+        case "$slug" in ''|*/*|.|..) return 1 ;; esac
+        slugs+=("$slug")
+        ;;
+      projects/*/.repo-identity)
+        is_project_repo_identity_path "$p" || return 1
+        identity_paths+=("$p")
+        ;;
+      *)
+        return 1
+        ;;
+    esac
   done < <("${lit[@]}" diff -z --name-only --diff-filter=U 2>/dev/null)
-  [ "${#slugs[@]}" -gt 0 ] || return 1
-  for slug in "${slugs[@]}"; do
-    p="projects/$slug/decisions.jsonl"
-    "${lit[@]}" cat-file -e ":0:$p" 2>/dev/null || return 1
-    "${lit[@]}" diff --quiet -- "$p" 2>/dev/null || return 1
-    if "${lit[@]}" cat-file -e "$base:$p" 2>/dev/null; then
-      for side in HEAD MERGE_HEAD; do
-        [ -z "$(LC_ALL=C comm -23 <("${lit[@]}" show "$base:$p" 2>/dev/null | LC_ALL=C sort -u) \
-          <("${lit[@]}" show "$side:$p" 2>/dev/null | LC_ALL=C sort -u))" ] || return 1
-      done
+  [ "${#slugs[@]}" -gt 0 ] || [ "${#identity_paths[@]}" -gt 0 ] || return 1
+  if [ "${#slugs[@]}" -gt 0 ]; then
+    command -v bun >/dev/null 2>&1 || return 1
+    for slug in "${slugs[@]}"; do
+      p="projects/$slug/decisions.jsonl"
+      "${lit[@]}" cat-file -e ":0:$p" 2>/dev/null || return 1
+      "${lit[@]}" diff --quiet -- "$p" 2>/dev/null || return 1
+      if "${lit[@]}" cat-file -e "$base:$p" 2>/dev/null; then
+        for side in HEAD MERGE_HEAD; do
+          [ -z "$(LC_ALL=C comm -23 <("${lit[@]}" show "$base:$p" 2>/dev/null | LC_ALL=C sort -u) \
+            <("${lit[@]}" show "$side:$p" 2>/dev/null | LC_ALL=C sort -u))" ] || return 1
+        done
+      fi
+      GSTACK_STATE_ROOT="$GSTACK_HOME" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" \
+        "$SCRIPT_DIR/gstack-decision-log" --rebuild-snapshot "$slug" >/dev/null 2>&1 || return 1
+      "${lit[@]}" add -f -- "projects/$slug/decisions.active.json" >/dev/null 2>&1 || return 1
+    done
+  fi
+  for p in "${identity_paths[@]}"; do
+    if "${lit[@]}" cat-file -e "MERGE_HEAD:$p" 2>/dev/null; then
+      "${lit[@]}" checkout MERGE_HEAD -- "$p" >/dev/null 2>&1 || return 1
+      "${lit[@]}" add -f -- "$p" >/dev/null 2>&1 || return 1
+    else
+      "${lit[@]}" rm -f -q -- "$p" >/dev/null 2>&1 || return 1
     fi
-    GSTACK_STATE_ROOT="$GSTACK_HOME" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" \
-      "$SCRIPT_DIR/gstack-decision-log" --rebuild-snapshot "$slug" >/dev/null 2>&1 || return 1
-    "${lit[@]}" add -f -- "projects/$slug/decisions.active.json" >/dev/null 2>&1 || return 1
   done
   "${lit[@]}" commit -q --no-edit >/dev/null 2>&1
 }
@@ -755,7 +790,8 @@ rebuild_conflicted_snapshots() {
 merge_origin_keeping_local_edits() {
   local branch="$1" out rc=0 p stash_before="" stash_sha=""
   local diff_base="" incoming_p="" dir_untracked="" ancestor="" next_ancestor=""
-  local -a lit=(git --literal-pathspecs -C "$GSTACK_HOME") blocking=() incoming_collisions=()
+  local id_backup_dir="" id_idx=0 id_moved=0
+  local -a lit=(git --literal-pathspecs -C "$GSTACK_HOME") blocking=() incoming_collisions=() stashed_identities=()
   # Git's ort 3-way merge ignores --no-overwrite-ignore and clobbers gitignored
   # untracked files; preflight incoming paths (including directory-to-file
   # replacements with untracked/ignored descendants) so unsynced files survive.
@@ -769,9 +805,8 @@ merge_origin_keeping_local_edits() {
         fi
       elif ! "${lit[@]}" cat-file -e ":0:$incoming_p" 2>/dev/null \
         && { [ -e "$GSTACK_HOME/$incoming_p" ] || [ -L "$GSTACK_HOME/$incoming_p" ]; }; then
-        if [[ "$incoming_p" == projects/*/.repo-identity ]] && [ -f "$GSTACK_HOME/$incoming_p" ] && [ ! -L "$GSTACK_HOME/$incoming_p" ] \
-          && cmp -s "$GSTACK_HOME/$incoming_p" <("${lit[@]}" show "origin/$branch:$incoming_p" 2>/dev/null); then
-          rm -f "$GSTACK_HOME/$incoming_p" 2>/dev/null || true
+        if is_project_repo_identity_path "$incoming_p" && [ -f "$GSTACK_HOME/$incoming_p" ] && [ ! -L "$GSTACK_HOME/$incoming_p" ]; then
+          stashed_identities+=("$incoming_p")
           continue
         fi
         incoming_collisions+=("$incoming_p")
@@ -806,11 +841,53 @@ merge_origin_keeping_local_edits() {
     stash_sha=$("${lit[@]}" rev-parse -q --verify refs/stash 2>/dev/null)
     [ "$stash_sha" != "$stash_before" ] || stash_sha=""
   fi
+  if [ "${#stashed_identities[@]}" -gt 0 ]; then
+    id_backup_dir=$(mktemp -d "${TMPDIR:-/tmp}/brain-sync-id-bak.XXXXXX" 2>/dev/null || echo "")
+    if [ -z "$id_backup_dir" ]; then
+      MERGE_ERR="could not create temporary backup dir for colliding .repo-identity files"
+      [ -n "$stash_sha" ] && "${lit[@]}" stash pop -q >/dev/null 2>&1 || true
+      return 1
+    fi
+    id_idx=0
+    while [ "$id_idx" -lt "${#stashed_identities[@]}" ]; do
+      p="${stashed_identities[$id_idx]}"
+      if ! mv -f -- "$GSTACK_HOME/$p" "$id_backup_dir/$id_idx" 2>/dev/null; then
+        while [ "$id_moved" -gt 0 ]; do
+          id_moved=$((id_moved - 1))
+          mv -f -- "$id_backup_dir/$id_moved" "$GSTACK_HOME/${stashed_identities[$id_moved]}" 2>/dev/null || true
+        done
+        rm -rf "$id_backup_dir" 2>/dev/null || true
+        MERGE_ERR="could not back up colliding local .repo-identity before merge: $p"
+        [ -n "$stash_sha" ] && "${lit[@]}" stash pop -q >/dev/null 2>&1 || true
+        return 1
+      fi
+      id_moved=$((id_moved + 1))
+      id_idx=$((id_idx + 1))
+    done
+  fi
   out=$("${lit[@]}" merge --no-edit --no-overwrite-ignore "origin/$branch" 2>&1) || rc=$?
   [ "$rc" -ne 0 ] && rebuild_conflicted_snapshots && rc=0
   if [ "$rc" -ne 0 ]; then
     MERGE_ERR=$(printf '%s\n' "$out" | grep -m1 -E '^(CONFLICT|error|fatal)' || printf '%s\n' "$out" | head -1)
     "${lit[@]}" merge --abort >/dev/null 2>&1 || true
+    if [ -n "$id_backup_dir" ]; then
+      id_idx=0
+      while [ "$id_idx" -lt "$id_moved" ]; do
+        mv -f -- "$id_backup_dir/$id_idx" "$GSTACK_HOME/${stashed_identities[$id_idx]}" 2>/dev/null || true
+        id_idx=$((id_idx + 1))
+      done
+      rm -rf "$id_backup_dir" 2>/dev/null || true
+    fi
+  elif [ -n "$id_backup_dir" ]; then
+    id_idx=0
+    while [ "$id_idx" -lt "$id_moved" ]; do
+      p="${stashed_identities[$id_idx]}"
+      if [ ! -e "$GSTACK_HOME/$p" ] && [ ! -L "$GSTACK_HOME/$p" ]; then
+        mv -f -- "$id_backup_dir/$id_idx" "$GSTACK_HOME/$p" 2>/dev/null || true
+      fi
+      id_idx=$((id_idx + 1))
+    done
+    rm -rf "$id_backup_dir" 2>/dev/null || true
   fi
   [ -n "$stash_sha" ] || return "$rc"
   out=$("${lit[@]}" stash pop -q 2>&1) && return "$rc"
@@ -1329,8 +1406,14 @@ except FileNotFoundError:
 with open(out + ".gone", "rb") as f:
     gone = {p for p in f.read().decode("utf-8", "surrogateescape").split("\0") if p}
 os.remove(out + ".gone")
+allowlist_has_projects = any(g == "projects/*" or g.startswith("projects/") for g in globs)
+def is_repo_identity_rel(p):
+    parts = p.split("/")
+    return len(parts) == 3 and parts[0] == "projects" and parts[1] not in ("", ".", "..") and parts[2] == ".repo-identity"
 def removable(p):
-    if p.split("/")[0] == "transcripts" or not any(fnmatch.fnmatchcase(p, g) for g in globs):
+    if p.split("/")[0] == "transcripts":
+        return False
+    if not any(fnmatch.fnmatchcase(p, g) for g in globs) and not (is_repo_identity_rel(p) and allowlist_has_projects):
         return False
     for spec in json.loads(coupled):
         for member in spec["members"]:
@@ -1975,18 +2058,48 @@ EOF
 
       if [ -n "$target_ref" ]; then
         before_head=$(git -C "$GSTACK_HOME" rev-parse HEAD 2>/dev/null || echo "")
+        local -a pull_stashed_ids=()
+        local pull_id_bak="" pull_id_idx=0 pull_id_moved=0 _pid=""
         while IFS= read -r -d '' _pid; do
-          case "$_pid" in
-            projects/*/.repo-identity)
-              if [ -f "$GSTACK_HOME/$_pid" ] && [ ! -L "$GSTACK_HOME/$_pid" ] \
-                && ! git --literal-pathspecs -C "$GSTACK_HOME" cat-file -e ":0:$_pid" 2>/dev/null \
-                && cmp -s "$GSTACK_HOME/$_pid" <(git --literal-pathspecs -C "$GSTACK_HOME" show "$target_ref:$_pid" 2>/dev/null); then
-                rm -f "$GSTACK_HOME/$_pid" 2>/dev/null || true
-              fi ;;
-          esac
-        done < <(git --literal-pathspecs -C "$GSTACK_HOME" diff -z --no-renames --diff-filter=A --name-only HEAD "$target_ref" 2>/dev/null)
+          if is_project_repo_identity_path "$_pid" \
+            && [ -f "$GSTACK_HOME/$_pid" ] && [ ! -L "$GSTACK_HOME/$_pid" ] \
+            && ! git --literal-pathspecs -C "$GSTACK_HOME" cat-file -e ":0:$_pid" 2>/dev/null; then
+            pull_stashed_ids+=("$_pid")
+          fi
+        done < <(git --literal-pathspecs -C "$GSTACK_HOME" diff -z --no-renames --diff-filter=d --name-only HEAD "$target_ref" 2>/dev/null)
+        if [ "${#pull_stashed_ids[@]}" -gt 0 ]; then
+          pull_id_bak=$(mktemp -d "${TMPDIR:-/tmp}/brain-sync-id-bak.XXXXXX" 2>/dev/null || echo "")
+          if [ -n "$pull_id_bak" ]; then
+            pull_id_idx=0
+            while [ "$pull_id_idx" -lt "${#pull_stashed_ids[@]}" ]; do
+              _pid="${pull_stashed_ids[$pull_id_idx]}"
+              if ! mv -f -- "$GSTACK_HOME/$_pid" "$pull_id_bak/$pull_id_idx" 2>/dev/null; then
+                while [ "$pull_id_moved" -gt 0 ]; do
+                  pull_id_moved=$((pull_id_moved - 1))
+                  mv -f -- "$pull_id_bak/$pull_id_moved" "$GSTACK_HOME/${pull_stashed_ids[$pull_id_moved]}" 2>/dev/null || true
+                done
+                rm -rf "$pull_id_bak" 2>/dev/null || true
+                pull_id_bak=""
+                break
+              fi
+              pull_id_moved=$((pull_id_moved + 1))
+              pull_id_idx=$((pull_id_idx + 1))
+            done
+          fi
+        fi
         rc=0
         git -C "$GSTACK_HOME" merge --ff-only --no-overwrite-ignore "$target_ref" >/dev/null 2>"${err_file:-/dev/null}" || rc=$?
+        if [ -n "$pull_id_bak" ]; then
+          pull_id_idx=0
+          while [ "$pull_id_idx" -lt "$pull_id_moved" ]; do
+            _pid="${pull_stashed_ids[$pull_id_idx]}"
+            if [ "$rc" -ne 0 ] || { [ ! -e "$GSTACK_HOME/$_pid" ] && [ ! -L "$GSTACK_HOME/$_pid" ]; }; then
+              mv -f -- "$pull_id_bak/$pull_id_idx" "$GSTACK_HOME/$_pid" 2>/dev/null || true
+            fi
+            pull_id_idx=$((pull_id_idx + 1))
+          done
+          rm -rf "$pull_id_bak" 2>/dev/null || true
+        fi
         if [ "$rc" -eq 0 ]; then
           ok=1
           after_head=$(git -C "$GSTACK_HOME" rev-parse HEAD 2>/dev/null || echo "")
@@ -2293,6 +2406,7 @@ def save_cursor(path, data):
         pass
 
 allowlist = load_lines(allowlist_path)
+allowlist_has_projects = any(g == "projects/*" or g.startswith("projects/") for g in allowlist)
 # Normalize skip entries to the same POSIX form as `rel` below, so a
 # backslash entry in .brain-skip.txt still matches a normalized path on Windows.
 skip = {s.replace(os.sep, "/") for s in load_lines(skip_path)}
@@ -2314,13 +2428,15 @@ for root, dirs, files in os.walk(gstack_home):
         rel = os.path.relpath(full, gstack_home).replace(os.sep, "/")
         if rel.startswith(".brain-"):
             continue
+        rel_parts = rel.split("/")
+        is_id_file = len(rel_parts) == 3 and rel_parts[0] == "projects" and rel_parts[1] not in ("", ".", "..") and rel_parts[2] == ".repo-identity"
         if not any(fnmatch.fnmatchcase(rel, pat) for pat in allowlist):
-            continue
+            if not (is_id_file and allowlist_has_projects):
+                continue
         if rel in skip:
             continue
         # Only discover portable remote: .repo-identity files (never local git:/dir: paths).
-        rel_parts = rel.split("/")
-        if len(rel_parts) == 3 and rel_parts[0] == "projects" and rel_parts[2] == ".repo-identity":
+        if is_id_file:
             if os.path.islink(full):
                 continue
             try:

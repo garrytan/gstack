@@ -463,6 +463,10 @@ function effectiveOriginConfigFp(cwd: string, markerRoot: string): string {
  * `[include]` / `config.worktree` repositories so sparse/included checkouts still hit warm.
  */
 function v3ConfigAgreesWithCheckout(v3: ParsedV3Entry, cwd: string, markerRoot: string): boolean {
+  if (v3.id.startsWith("git:") || v3.id.startsWith("dir:")) {
+    const anchor = markerRoot || outermostProjectRoot(cwd) || cwd;
+    if (localIdentityFor(anchor).localId !== v3.id) return false;
+  }
   const fo = fastOutermostOrigin(cwd, markerRoot);
   if (v3.cfg) return fo.fp !== "" && fo.fp === v3.cfg;
   if (fo.complex) return false;
@@ -795,14 +799,35 @@ function inspectLegacyCheckpoints(
   return { matches, foreign };
 }
 
+function upgradeRepoIdentity(stateRoot: string, slug: string, newId: string): boolean {
+  const bucket = join(stateRoot, "projects", slug);
+  const idFile = join(bucket, REPO_IDENTITY_FILE);
+  try {
+    if (!lstatSync(bucket).isDirectory() || !lstatSync(idFile).isFile()) return false;
+  } catch {
+    return false;
+  }
+  const tmp = join(bucket, `${REPO_IDENTITY_FILE}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`);
+  try {
+    writeFileSync(tmp, `${newId}\n`, "utf-8");
+    renameSync(tmp, idFile);
+    return true;
+  } catch {
+    try { unlinkSync(tmp); } catch {}
+    return false;
+  }
+}
+
 function atomicClaimRepoIdentity(
   stateRoot: string,
   slug: string,
   primaryId: string,
   localId: string,
+  allowLocalFallback = true,
 ): { status: "owned"; claimedId: string } | { status: "foreign" } | { status: "readonly" } {
   const bucket = join(stateRoot, "projects", slug);
   const idFile = join(bucket, REPO_IDENTITY_FILE);
+  const effLocal = allowLocalFallback ? localId : "";
   try {
     const bst = lstatSync(bucket);
     if (bst.isSymbolicLink() || !bst.isDirectory()) return { status: "foreign" };
@@ -813,7 +838,11 @@ function atomicClaimRepoIdentity(
     const ist = lstatSync(idFile);
     if (ist.isSymbolicLink() || !ist.isFile()) return { status: "foreign" };
     const owner = readRepoIdentity(stateRoot, slug);
-    return identityMatches(owner, primaryId, localId) ? { status: "owned", claimedId: owner } : { status: "foreign" };
+    if (!identityMatches(owner, primaryId, effLocal)) return { status: "foreign" };
+    if (allowLocalFallback && primaryId.startsWith("remote:") && owner === localId && upgradeRepoIdentity(stateRoot, slug, primaryId)) {
+      return { status: "owned", claimedId: primaryId };
+    }
+    return { status: "owned", claimedId: owner };
   } catch {
     // no .repo-identity yet
   }
@@ -843,9 +872,28 @@ function atomicClaimRepoIdentity(
   } catch {
     // Lost race or read-only filesystem.
   }
-  const owner = readRepoIdentity(stateRoot, slug);
-  if (identityMatches(owner, primaryId, localId)) return { status: "owned", claimedId: owner };
-  return owner ? { status: "foreign" } : { status: "readonly" };
+  let owner = readRepoIdentity(stateRoot, slug);
+  let existsAfter = false;
+  try {
+    lstatSync(idFile);
+    existsAfter = true;
+  } catch {
+    existsAfter = false;
+  }
+  if (!owner && existsAfter) {
+    const sab = new Int32Array(new SharedArrayBuffer(4));
+    for (let retry = 0; retry < 3 && !owner; retry++) {
+      Atomics.wait(sab, 0, 0, 10);
+      owner = readRepoIdentity(stateRoot, slug);
+    }
+  }
+  if (identityMatches(owner, primaryId, effLocal)) {
+    if (allowLocalFallback && primaryId.startsWith("remote:") && owner === localId && upgradeRepoIdentity(stateRoot, slug, primaryId)) {
+      return { status: "owned", claimedId: primaryId };
+    }
+    return { status: "owned", claimedId: owner };
+  }
+  return owner || existsAfter ? { status: "foreign" } : { status: "readonly" };
 }
 
 function claimOrDisambiguateBucket(
@@ -860,7 +908,9 @@ function claimOrDisambiguateBucket(
   seededFromV2: boolean,
   isHashedRemoteSlug = false,
   ownCfgFp = "",
+  allowLocalFallback = true,
 ): { slug: string; claimedId: string; readonly: boolean; contestedLegacy: string } {
+  const effLocal = allowLocalFallback ? localId : "";
   const tryCandidate = (
     slug: string,
     isBase: boolean,
@@ -883,14 +933,18 @@ function claimOrDisambiguateBucket(
     }
     if (hasIdFile) {
       const owner = readRepoIdentity(stateRoot, slug);
-      return identityMatches(owner, primaryId, localId) ? { status: "owned", claimedId: owner } : { status: "foreign" };
+      if (!identityMatches(owner, primaryId, effLocal)) return { status: "foreign" };
+      if (allowLocalFallback && primaryId.startsWith("remote:") && owner === localId && upgradeRepoIdentity(stateRoot, slug, primaryId)) {
+        return { status: "owned", claimedId: primaryId };
+      }
+      return { status: "owned", claimedId: owner };
     }
     const hasFiles = bucketHasUserFiles(bucket);
     if (!hasFiles) {
       if (isBase && hasCompetingCacheEntry(stateRoot, slug, primaryId, localId, ownV2, markerRoot, ownCfgFp, true)) {
         return { status: "foreign" };
       }
-      return atomicClaimRepoIdentity(stateRoot, slug, primaryId, localId);
+      return atomicClaimRepoIdentity(stateRoot, slug, primaryId, localId, allowLocalFallback);
     }
     // Non-empty legacy bucket without .repo-identity: claim ONLY with independent ownership evidence.
     const cp = inspectLegacyCheckpoints(bucket, canonRemote, ownRoots);
@@ -900,7 +954,7 @@ function claimOrDisambiguateBucket(
     if (cp.matches === 0 && !(isBase && (seededFromV2 || isHashedRemoteSlug || (primaryId.startsWith("remote:") && cacheInfo.sameIdentityLiveV2)))) {
       return { status: "ambiguous" };
     }
-    return atomicClaimRepoIdentity(stateRoot, slug, primaryId, localId);
+    return atomicClaimRepoIdentity(stateRoot, slug, primaryId, localId, allowLocalFallback);
   };
 
   const first = tryCandidate(baseSlug, true);
@@ -1085,7 +1139,7 @@ function markerSlug(stateRoot: string, cwd: string, root: string): string {
 
   const v3Replaced = Boolean(
     v3 &&
-      ((v3.id.startsWith("remote:") && !identityMatches(v3.id, primaryId, localId)) ||
+      (((v3.id.startsWith("remote:") || v3.id.startsWith("git:")) && !identityMatches(v3.id, primaryId, localId)) ||
         (v3.rem !== "" && canonRemote !== "" && canonRemote !== v3.rem)),
   );
   let v2Seed = "";
@@ -1117,6 +1171,7 @@ function markerSlug(stateRoot: string, cwd: string, root: string): string {
     v2Seed !== "",
     isHashedRemote,
     cfgFp,
+    !v3Replaced,
   );
   if (!claim.readonly && claim.claimedId) {
     writeCacheEntry(v3File, formatV3Entry(claim.slug, claim.claimedId, cfgFp, claim.contestedLegacy, canonRemote));
@@ -1185,6 +1240,18 @@ export function readVersionedSlugCache(stateRoot: string, cwd: string, opts: { s
   const common = anchorCommon || gitCommonDir(cwd);
   const ownV2 = collectOwnV2Keys(cwd, common, projectRoot, mainRoot);
   if (hasCompetingCacheEntry(stateRoot, slug, fastPrimaryId, localId, ownV2, marker, fastCfgFp, false)) {
+    return undefined;
+  }
+  const fastCanonRemote = fastRemoteValid ? canonicalRemote(fastOrigin.url).canonical : "";
+  const ownRoots = new Set<string>(
+    [
+      fastOrigin.root ? normalizeIdentityPath(safeRealpath(fastOrigin.root)) : "",
+      projectRoot ? normalizeIdentityPath(safeRealpath(projectRoot)) : "",
+      mainRoot ? normalizeIdentityPath(mainRoot) : "",
+      normalizeIdentityPath(safeRealpath(cwd)),
+    ].filter(Boolean),
+  );
+  if (inspectLegacyCheckpoints(join(stateRoot, "projects", slug), fastCanonRemote, ownRoots).foreign > 0) {
     return undefined;
   }
   return slug;
@@ -1281,7 +1348,7 @@ export function slugFromEnvironment(
   const cfgFp = effectiveOriginConfigFp(cwd, "");
   const v3Replaced = Boolean(
     v3Parsed &&
-      ((v3Parsed.id.startsWith("remote:") && !identityMatches(v3Parsed.id, primaryId, localId)) ||
+      (((v3Parsed.id.startsWith("remote:") || v3Parsed.id.startsWith("git:")) && !identityMatches(v3Parsed.id, primaryId, localId)) ||
         (v3Parsed.rem !== "" && canonRemote !== "" && canonRemote !== v3Parsed.rem)),
   );
 
@@ -1346,6 +1413,7 @@ export function slugFromEnvironment(
     seededFromV2,
     isHashedRemote,
     cfgFp,
+    !v3Replaced,
   );
 
   // 4. Publish v3 cache and v2-compatible cache ONLY after ownership is durably recorded.

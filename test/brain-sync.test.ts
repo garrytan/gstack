@@ -2644,3 +2644,203 @@ describe('C12 spool queue', () => {
     expect(again.stdout).toContain('queue already empty');
   });
 });
+
+describe('portable .repo-identity cross-machine sync and restore hardening', () => {
+  let machineA = '';
+  let machineB = '';
+
+  beforeEach(() => {
+    machineA = fs.mkdtempSync(path.join(os.tmpdir(), 'brain-id-machineA-'));
+    machineB = fs.mkdtempSync(path.join(os.tmpdir(), 'brain-id-machineB-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(machineA, { recursive: true, force: true });
+    fs.rmSync(machineB, { recursive: true, force: true });
+  });
+
+  function initPair(opts: { preUpgradeAllowlist?: boolean; preFixAttributes?: boolean } = {}) {
+    expect(run(['gstack-artifacts-init', '--remote', bareRemote], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    expect(run(['gstack-config', 'set', 'artifacts_sync_mode', 'full'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    if (opts.preUpgradeAllowlist) {
+      const allowPath = path.join(machineA, '.brain-allowlist');
+      const filtered = fs.readFileSync(allowPath, 'utf-8')
+        .split('\n')
+        .filter((l) => l.trim() !== 'projects/*/.repo-identity')
+        .join('\n');
+      fs.writeFileSync(allowPath, filtered);
+      expect(git(['add', '-f', '.brain-allowlist'], machineA).status).toBe(0);
+    }
+    if (opts.preFixAttributes) {
+      const attrPath = path.join(machineA, '.gitattributes');
+      fs.writeFileSync(attrPath, '*.jsonl merge=jsonl-append\n');
+      expect(git(['add', '-f', '.gitattributes'], machineA).status).toBe(0);
+    }
+    if (opts.preUpgradeAllowlist || opts.preFixAttributes) {
+      expect(git(['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', 'commit', '-q', '-m', 'seed pre-upgrade config'], machineA).status).toBe(0);
+      expect(git(['push', '-q', 'origin', 'HEAD'], machineA).status).toBe(0);
+    }
+    expect(run(['gstack-brain-restore', bareRemote], { env: { GSTACK_HOME: machineB } }).status).toBe(0);
+    expect(run(['gstack-config', 'set', 'artifacts_sync_mode', 'full'], { env: { GSTACK_HOME: machineB } }).status).toBe(0);
+  }
+
+  test('tracked .repo-identity add/add and content conflicts resolve deterministically to origin', () => {
+    initPair({ preFixAttributes: true });
+    const idRel = 'projects/acme-app/.repo-identity';
+    const learnRel = 'projects/acme-app/learnings.jsonl';
+
+    // Both machines independently commit different .repo-identity values (add/add conflict).
+    fs.mkdirSync(path.join(machineA, 'projects/acme-app'), { recursive: true });
+    fs.writeFileSync(path.join(machineA, idRel), 'remote:example.invalid/origin-org/acme-app\n');
+    fs.writeFileSync(path.join(machineA, learnRel), '{"skill":"a","ts":"2026-04-22T10:00:00Z"}\n');
+    expect(run(['gstack-brain-enqueue', learnRel], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    expect(run(['gstack-brain-sync', '--once'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+
+    fs.mkdirSync(path.join(machineB, 'projects/acme-app'), { recursive: true });
+    fs.writeFileSync(path.join(machineB, idRel), 'remote:example.invalid/other-org/acme-app\n');
+    fs.writeFileSync(path.join(machineB, learnRel), '{"skill":"b","ts":"2026-04-22T10:05:00Z"}\n');
+    expect(run(['gstack-brain-enqueue', learnRel], { env: { GSTACK_HOME: machineB } }).status).toBe(0);
+    expect(run(['gstack-brain-sync', '--once'], { env: { GSTACK_HOME: machineB } }).status).toBe(0);
+
+    const status1 = JSON.parse(fs.readFileSync(path.join(machineB, '.brain-sync-status.json'), 'utf-8'));
+    expect(status1.status).toBe('ok');
+    expect(fs.readFileSync(path.join(machineB, idRel), 'utf-8').trim()).toBe('remote:example.invalid/origin-org/acme-app');
+
+    // Now create a tracked content/content conflict on the existing .repo-identity.
+    expect(run(['gstack-brain-sync', '--pull'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    fs.writeFileSync(path.join(machineA, idRel), 'remote:example.invalid/origin-org/acme-v2\n');
+    expect(run(['gstack-brain-enqueue', idRel], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    expect(run(['gstack-brain-sync', '--once'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+
+    fs.writeFileSync(path.join(machineB, idRel), 'remote:example.invalid/local-org/acme-v2\n');
+    expect(run(['gstack-brain-enqueue', idRel], { env: { GSTACK_HOME: machineB } }).status).toBe(0);
+    expect(run(['gstack-brain-sync', '--once'], { env: { GSTACK_HOME: machineB } }).status).toBe(0);
+
+    const status2 = JSON.parse(fs.readFileSync(path.join(machineB, '.brain-sync-status.json'), 'utf-8'));
+    expect(status2.status).toBe('ok');
+    expect(fs.readFileSync(path.join(machineB, idRel), 'utf-8').trim()).toBe('remote:example.invalid/origin-org/acme-v2');
+  });
+
+  test('colliding untracked local .repo-identity does not wedge --pull or 3-way merge, and is restored on failure', () => {
+    initPair();
+    const idRel = 'projects/acme-app/.repo-identity';
+    const learnRel = 'projects/acme-app/learnings.jsonl';
+
+    // Machine A publishes portable .repo-identity + learnings.
+    fs.mkdirSync(path.join(machineA, 'projects/acme-app'), { recursive: true });
+    fs.writeFileSync(path.join(machineA, idRel), 'remote:example.invalid/acme/app\n');
+    fs.writeFileSync(path.join(machineA, learnRel), '{"skill":"a","ts":"2026-04-22T10:00:00Z"}\n');
+    expect(run(['gstack-brain-enqueue', learnRel], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    expect(run(['gstack-brain-sync', '--once'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+
+    // Case 1: Machine B has a DIFFERENT untracked .repo-identity AND another colliding untracked file -> --pull fails
+    // and MUST preserve the local untracked .repo-identity instead of deleting it before merge fails.
+    fs.mkdirSync(path.join(machineB, 'projects/acme-app'), { recursive: true });
+    fs.writeFileSync(path.join(machineB, idRel), 'git:local-only-hash-1111\n');
+    fs.writeFileSync(path.join(machineB, learnRel), 'local-untracked-collision\n');
+    const failedPull = run(['gstack-brain-sync', '--pull'], { env: { GSTACK_HOME: machineB } });
+    expect(failedPull.status).not.toBe(0);
+    expect(fs.readFileSync(path.join(machineB, idRel), 'utf-8').trim()).toBe('git:local-only-hash-1111');
+
+    // Case 2: Remove the other colliding file; now ONLY untracked .repo-identity differs -> --pull succeeds cleanly.
+    fs.unlinkSync(path.join(machineB, learnRel));
+    expect(run(['gstack-brain-sync', '--pull'], { env: { GSTACK_HOME: machineB } }).status).toBe(0);
+    expect(fs.readFileSync(path.join(machineB, idRel), 'utf-8').trim()).toBe('remote:example.invalid/acme/app');
+
+    // Case 3: Diverged 3-way merge where Machine B has an untracked colliding .repo-identity for a second project.
+    const id2 = 'projects/beta-app/.repo-identity';
+    const learn2 = 'projects/beta-app/learnings.jsonl';
+    fs.mkdirSync(path.join(machineA, 'projects/beta-app'), { recursive: true });
+    fs.writeFileSync(path.join(machineA, id2), 'remote:example.invalid/beta/app\n');
+    fs.writeFileSync(path.join(machineA, learn2), '{"skill":"a2","ts":"2026-04-22T11:00:00Z"}\n');
+    expect(run(['gstack-brain-enqueue', learn2], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    expect(run(['gstack-brain-sync', '--once'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+
+    fs.mkdirSync(path.join(machineB, 'projects/beta-app'), { recursive: true });
+    fs.writeFileSync(path.join(machineB, id2), 'remote:example.invalid/other-beta/app\n');
+    fs.mkdirSync(path.join(machineB, 'projects/gamma'), { recursive: true });
+    fs.writeFileSync(path.join(machineB, 'projects/gamma/learnings.jsonl'), '{"skill":"g","ts":"2026-04-22T11:05:00Z"}\n');
+    expect(run(['gstack-brain-enqueue', 'projects/gamma/learnings.jsonl'], { env: { GSTACK_HOME: machineB } }).status).toBe(0);
+    expect(run(['gstack-brain-sync', '--once'], { env: { GSTACK_HOME: machineB } }).status).toBe(0);
+    const st = JSON.parse(fs.readFileSync(path.join(machineB, '.brain-sync-status.json'), 'utf-8'));
+    expect(st.status).toBe('ok');
+    expect(fs.readFileSync(path.join(machineB, id2), 'utf-8').trim()).toBe('remote:example.invalid/beta/app');
+  });
+
+  test('pre-upgrade .brain-allowlist syncs companion portable remote: .repo-identity while honoring skip-list and rejecting local identities', () => {
+    initPair({ preUpgradeAllowlist: true });
+    expect(fs.readFileSync(path.join(machineA, '.brain-allowlist'), 'utf-8')).not.toContain('projects/*/.repo-identity');
+
+    // Portable remote: marker syncs as companion without needing allowlist edit.
+    fs.mkdirSync(path.join(machineA, 'projects/portable-proj'), { recursive: true });
+    fs.writeFileSync(path.join(machineA, 'projects/portable-proj/.repo-identity'), 'remote:example.invalid/org/portable\n');
+    fs.writeFileSync(path.join(machineA, 'projects/portable-proj/learnings.jsonl'), '{"skill":"p","ts":"2026-04-22T12:00:00Z"}\n');
+
+    // Local git: marker must never sync.
+    fs.mkdirSync(path.join(machineA, 'projects/local-proj'), { recursive: true });
+    fs.writeFileSync(path.join(machineA, 'projects/local-proj/.repo-identity'), 'git:deadbeef1234\n');
+    fs.writeFileSync(path.join(machineA, 'projects/local-proj/learnings.jsonl'), '{"skill":"l","ts":"2026-04-22T12:01:00Z"}\n');
+
+    // Explicitly skipped portable marker must not sync.
+    fs.mkdirSync(path.join(machineA, 'projects/skipped-proj'), { recursive: true });
+    fs.writeFileSync(path.join(machineA, 'projects/skipped-proj/.repo-identity'), 'remote:example.invalid/org/skipped\n');
+    fs.writeFileSync(path.join(machineA, 'projects/skipped-proj/learnings.jsonl'), '{"skill":"s","ts":"2026-04-22T12:02:00Z"}\n');
+    expect(run(['gstack-brain-sync', '--skip-file', 'projects/skipped-proj/.repo-identity'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+
+    expect(run(['gstack-brain-enqueue', 'projects/portable-proj/learnings.jsonl'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    expect(run(['gstack-brain-enqueue', 'projects/local-proj/learnings.jsonl'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    expect(run(['gstack-brain-enqueue', 'projects/skipped-proj/learnings.jsonl'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    expect(run(['gstack-brain-sync', '--once'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+
+    const files = spawnSync('git', ['--git-dir=' + bareRemote, 'ls-tree', '-r', '--name-only', 'main'], { encoding: 'utf-8', timeout: 30_000 }).stdout;
+    expect(files).toContain('projects/portable-proj/.repo-identity');
+    expect(files).not.toContain('projects/local-proj/.repo-identity');
+    expect(files).not.toContain('projects/skipped-proj/.repo-identity');
+  });
+
+  test('gstack-brain-restore refuses merging a markerless backup into a foreign-owned local bucket on disjoint filenames', () => {
+    // Machine A creates a markerless backup containing ONLY projects/acme-app/decisions.jsonl.
+    expect(run(['gstack-artifacts-init', '--remote', bareRemote], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    expect(run(['gstack-config', 'set', 'artifacts_sync_mode', 'full'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    fs.mkdirSync(path.join(machineA, 'projects/acme-app'), { recursive: true });
+    fs.writeFileSync(path.join(machineA, 'projects/acme-app/decisions.jsonl'), '{"id":"d1","decision":"from-A"}\n');
+    expect(run(['gstack-brain-enqueue', 'projects/acme-app/decisions.jsonl'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    expect(run(['gstack-brain-sync', '--once'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+
+    // Machine B already has a local non-git bucket owned by a different repo with disjoint files.
+    fs.mkdirSync(path.join(machineB, 'projects/acme-app'), { recursive: true });
+    fs.writeFileSync(path.join(machineB, 'projects/acme-app/.repo-identity'), 'remote:example.invalid/beta/acme-app\n');
+    fs.writeFileSync(path.join(machineB, 'projects/acme-app/learnings.jsonl'), '{"skill":"beta"}\n');
+
+    const refused = run(['gstack-brain-restore', bareRemote], { env: { GSTACK_HOME: machineB } });
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toContain('projects/acme-app/');
+    expect(fs.existsSync(path.join(machineB, 'projects/acme-app/decisions.jsonl'))).toBe(false);
+  });
+
+  test('gstack-brain-restore refuses relabeling unowned local bucket files and allows matching-identity disjoint merge', () => {
+    // Machine A publishes a bucket WITH portable .repo-identity + decisions.jsonl.
+    expect(run(['gstack-artifacts-init', '--remote', bareRemote], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    expect(run(['gstack-config', 'set', 'artifacts_sync_mode', 'full'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    fs.mkdirSync(path.join(machineA, 'projects/acme-app'), { recursive: true });
+    fs.writeFileSync(path.join(machineA, 'projects/acme-app/.repo-identity'), 'remote:example.invalid/alpha/acme-app\n');
+    fs.writeFileSync(path.join(machineA, 'projects/acme-app/decisions.jsonl'), '{"id":"d1","decision":"from-A"}\n');
+    expect(run(['gstack-brain-enqueue', 'projects/acme-app/decisions.jsonl'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+    expect(run(['gstack-brain-sync', '--once'], { env: { GSTACK_HOME: machineA } }).status).toBe(0);
+
+    // Subcase 1: Machine B has unowned local files (no .repo-identity) -> restore refuses relabeling them.
+    fs.mkdirSync(path.join(machineB, 'projects/acme-app'), { recursive: true });
+    fs.writeFileSync(path.join(machineB, 'projects/acme-app/learnings.jsonl'), '{"skill":"unowned"}\n');
+    const refused = run(['gstack-brain-restore', bareRemote], { env: { GSTACK_HOME: machineB } });
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toContain('projects/acme-app/');
+    expect(fs.existsSync(path.join(machineB, 'projects/acme-app/decisions.jsonl'))).toBe(false);
+
+    // Subcase 2: Same owner (.repo-identity matches) -> restore merges disjoint files safely.
+    fs.writeFileSync(path.join(machineB, 'projects/acme-app/.repo-identity'), 'remote:example.invalid/alpha/acme-app\n');
+    const ok = run(['gstack-brain-restore', bareRemote], { env: { GSTACK_HOME: machineB } });
+    expect(ok.status).toBe(0);
+    expect(fs.readFileSync(path.join(machineB, 'projects/acme-app/decisions.jsonl'), 'utf-8')).toContain('from-A');
+    expect(fs.readFileSync(path.join(machineB, 'projects/acme-app/learnings.jsonl'), 'utf-8')).toContain('unowned');
+  });
+});
