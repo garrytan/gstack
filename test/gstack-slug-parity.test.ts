@@ -1234,4 +1234,239 @@ describe('v3 cross-repo slug isolation, ownership & v2 compatibility', () => {
     const resolved = slugFromEnvironment(cpState, ghRepo);
     expect(resolved).toMatch(/^me-app-[0-9a-f]{8}$/);
   });
+
+  test('url.*.insteadOf does not rewrite .repo-identity or break warm cache parity in Bash and TS', async () => {
+    const { slugFromEnvironment, readVersionedSlugCache } = await import('../lib/bin-context');
+    const ioState = path.join(path.dirname(isoState), 'insteadof-state');
+    const ioHome = path.join(path.dirname(isoState), 'insteadof-home');
+    fs.mkdirSync(ioState, { recursive: true });
+    fs.mkdirSync(ioHome, { recursive: true });
+    const globalCfg = path.join(ioHome, 'gitconfig');
+    fs.writeFileSync(
+      globalCfg,
+      '[url "https://mirror.example.invalid/"]\n\tinsteadOf = https://github.com/\n',
+    );
+
+    const repo = makeGitRepo('insteadof/acme-app', 'https://github.com/acme/app.git');
+    // Also add a second URL to confirm first-URL semantics match git fetch/readGitConfigOrigin.
+    expect(
+      spawnSync('git', ['-C', repo, 'config', '--add', 'remote.origin.url', 'https://github.com/acme/backup-push.git'], {
+        encoding: 'utf8',
+        timeout: 15_000,
+      }).status,
+    ).toBe(0);
+
+    const prevGlobal = process.env.GIT_CONFIG_GLOBAL;
+    const prevNoSys = process.env.GIT_CONFIG_NOSYSTEM;
+    process.env.GIT_CONFIG_GLOBAL = globalCfg;
+    process.env.GIT_CONFIG_NOSYSTEM = '1';
+    try {
+      const envWithCfg = isoEnv({
+        GSTACK_HOME: ioState,
+        GIT_CONFIG_GLOBAL: globalCfg,
+        GIT_CONFIG_NOSYSTEM: '1',
+      });
+      const rBash = spawnSync('bash', [GSTACK_SLUG], { cwd: repo, env: envWithCfg, encoding: 'utf8', timeout: 30_000 });
+      expect(rBash.status, rBash.stderr).toBe(0);
+      expect(rBash.stdout.match(/^SLUG=(.+)$/m)?.[1]).toBe('acme-app');
+      expect(fs.readFileSync(path.join(ioState, 'projects', 'acme-app', '.repo-identity'), 'utf8').trim()).toBe(
+        'remote:github.com/acme/app',
+      );
+
+      // Warm cache hits in both TS (readVersionedSlugCache) and Bash (poisoned git on PATH) with zero git spawns.
+      expect(readVersionedSlugCache(ioState, repo)).toBe('acme-app');
+      expect(slugFromEnvironment(ioState, repo)).toBe('acme-app');
+      const poisonBin = path.join(path.dirname(isoState), 'insteadof-poison-git');
+      fs.mkdirSync(poisonBin, { recursive: true });
+      fs.writeFileSync(path.join(poisonBin, 'git'), '#!/bin/sh\necho "UNEXPECTED_GIT_SPAWN" >&2\nexit 99\n', { mode: 0o755 });
+      const warmBash = spawnSync('bash', [GSTACK_SLUG], {
+        cwd: repo,
+        env: { ...envWithCfg, PATH: `${poisonBin}:${process.env.PATH ?? '/usr/bin:/bin'}` },
+        encoding: 'utf8',
+        timeout: 15_000,
+      });
+      expect(warmBash.status, warmBash.stderr).toBe(0);
+      expect(warmBash.stdout).toContain('SLUG=acme-app');
+      expect(warmBash.stderr).not.toContain('UNEXPECTED_GIT_SPAWN');
+
+      // Fresh TS state root resolves identically without rewriting via insteadOf.
+      const ioStateTs = path.join(path.dirname(isoState), 'insteadof-state-ts');
+      fs.mkdirSync(ioStateTs, { recursive: true });
+      expect(slugFromEnvironment(ioStateTs, repo)).toBe('acme-app');
+      expect(fs.readFileSync(path.join(ioStateTs, 'projects', 'acme-app', '.repo-identity'), 'utf8').trim()).toBe(
+        'remote:github.com/acme/app',
+      );
+    } finally {
+      if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+      else process.env.GIT_CONFIG_GLOBAL = prevGlobal;
+      if (prevNoSys === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
+      else process.env.GIT_CONFIG_NOSYSTEM = prevNoSys;
+    }
+  });
+
+  test('cold cache miss reuses a unique synced remote: bucket before claiming an empty base, and stays safe when ambiguous', async () => {
+    const { slugFromEnvironment } = await import('../lib/bin-context');
+    const repo = makeGitRepo('synced-reuse/org-app', 'https://github.com/org/app.git');
+
+    // Machine B has ONLY the synced disambiguated bucket (no slug-cache and no projects/org-app).
+    const bashState = path.join(path.dirname(isoState), 'synced-reuse-bash');
+    const tsState = path.join(path.dirname(isoState), 'synced-reuse-ts');
+    for (const st of [bashState, tsState]) {
+      const syncedBucket = path.join(st, 'projects', 'org-app-12345678');
+      fs.mkdirSync(syncedBucket, { recursive: true });
+      fs.writeFileSync(path.join(syncedBucket, '.repo-identity'), 'remote:github.com/org/app\n');
+      fs.writeFileSync(path.join(syncedBucket, 'learnings.jsonl'), '{"synced":true}\n');
+    }
+
+    const rBash = spawnSync('bash', [GSTACK_SLUG], {
+      cwd: repo,
+      env: isoEnv({ GSTACK_HOME: bashState }),
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(rBash.status, rBash.stderr).toBe(0);
+    expect(rBash.stdout.match(/^SLUG=(.+)$/m)?.[1]).toBe('org-app-12345678');
+    expect(fs.existsSync(path.join(bashState, 'projects', 'org-app'))).toBe(false);
+
+    expect(slugFromEnvironment(tsState, repo)).toBe('org-app-12345678');
+    expect(fs.existsSync(path.join(tsState, 'projects', 'org-app'))).toBe(false);
+
+    // Ambiguous case: two different synced buckets carry the same remote: identity -> do not guess between them.
+    const ambBash = path.join(path.dirname(isoState), 'synced-ambig-bash');
+    const ambTs = path.join(path.dirname(isoState), 'synced-ambig-ts');
+    for (const st of [ambBash, ambTs]) {
+      for (const b of ['org-app-11111111', 'org-app-22222222']) {
+        fs.mkdirSync(path.join(st, 'projects', b), { recursive: true });
+        fs.writeFileSync(path.join(st, 'projects', b, '.repo-identity'), 'remote:github.com/org/app\n');
+      }
+    }
+    const rAmb = spawnSync('bash', [GSTACK_SLUG], {
+      cwd: repo,
+      env: isoEnv({ GSTACK_HOME: ambBash }),
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(rAmb.status, rAmb.stderr).toBe(0);
+    expect(rAmb.stdout.match(/^SLUG=(.+)$/m)?.[1]).toBe('org-app');
+    expect(slugFromEnvironment(ambTs, repo)).toBe('org-app');
+  });
+
+  test('includeIf onbranch: declines stale warm cache when switching branches in Bash and TS', async () => {
+    const { slugFromEnvironment, readVersionedSlugCache } = await import('../lib/bin-context');
+    const brState = path.join(path.dirname(isoState), 'onbranch-state');
+    fs.mkdirSync(brState, { recursive: true });
+
+    const repo = makeGitRepo('onbranch/repo');
+    expect(
+      spawnSync('git', ['-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'init'], {
+        encoding: 'utf8',
+        timeout: 15_000,
+      }).status,
+    ).toBe(0);
+    fs.writeFileSync(
+      path.join(repo, '.git', 'branch-main.gitconfig'),
+      '[remote "origin"]\n\turl = https://github.com/acme/onbranch-main.git\n',
+    );
+    fs.writeFileSync(
+      path.join(repo, '.git', 'branch-feat.gitconfig'),
+      '[remote "origin"]\n\turl = https://github.com/acme/onbranch-feat.git\n',
+    );
+    fs.appendFileSync(
+      path.join(repo, '.git', 'config'),
+      '\n[includeIf "onbranch:main"]\n\tpath = branch-main.gitconfig\n[includeIf "onbranch:feature"]\n\tpath = branch-feat.gitconfig\n',
+    );
+
+    // On main: resolves acme-onbranch-main, writes no cfg: fingerprint because onbranch: is dynamic.
+    const rMain = spawnSync('bash', [GSTACK_SLUG], {
+      cwd: repo,
+      env: isoEnv({ GSTACK_HOME: brState }),
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(rMain.status, rMain.stderr).toBe(0);
+    expect(rMain.stdout.match(/^SLUG=(.+)$/m)?.[1]).toBe('acme-onbranch-main');
+
+    // Switch to branch 'feature' -> includeIf switches origin to acme/onbranch-feat.
+    expect(spawnSync('git', ['-C', repo, 'checkout', '-q', '-b', 'feature'], { encoding: 'utf8', timeout: 15_000 }).status).toBe(0);
+
+    // Warm caches MUST decline (no stale 'repo' hit).
+    expect(readVersionedSlugCache(brState, repo)).toBeUndefined();
+    const fastProbe = spawnSync(
+      'bash',
+      [
+        '-c',
+        `. ${JSON.stringify(GIT_FAST)}; gstack_fast_git_discover; gstack_fast_cached_slug ${JSON.stringify(brState)} "$_gg_common" "$_gg_root"; printf '%s' "$_gg_slug"`,
+      ],
+      { cwd: repo, env: isoEnv({ GSTACK_HOME: brState }), encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(fastProbe.stdout).toBe('');
+
+    // Both Bash and TS resolve the new branch-conditioned remote slug.
+    const rFeat = spawnSync('bash', [GSTACK_SLUG], {
+      cwd: repo,
+      env: isoEnv({ GSTACK_HOME: brState }),
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(rFeat.status, rFeat.stderr).toBe(0);
+    expect(rFeat.stdout.match(/^SLUG=(.+)$/m)?.[1]).toBe('acme-onbranch-feat');
+    expect(slugFromEnvironment(brState, repo)).toBe('acme-onbranch-feat');
+  });
+
+  test('plain folder initialized with git init keeps its bucket and upgrades dir: .repo-identity in Bash and TS', async () => {
+    const { slugFromEnvironment } = await import('../lib/bin-context');
+
+    // Subcase A: plain folder -> git init (no remote) keeps bucket and upgrades dir: -> git:
+    const dirBash = path.join(path.dirname(isoState), 'dir-to-git-bash');
+    const dirTs = path.join(path.dirname(isoState), 'dir-to-git-ts');
+    const folderA = path.join(path.dirname(isoState), 'scratch-a');
+    const folderB = path.join(path.dirname(isoState), 'scratch-b');
+    for (const [st, fld] of [[dirBash, folderA], [dirTs, folderB]] as const) {
+      fs.mkdirSync(st, { recursive: true });
+      fs.mkdirSync(fld, { recursive: true });
+      fs.writeFileSync(path.join(fld, 'package.json'), '{"name":"scratch"}\n');
+    }
+
+    const rPreBash = spawnSync('bash', [GSTACK_SLUG], {
+      cwd: folderA,
+      env: isoEnv({ GSTACK_HOME: dirBash }),
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(rPreBash.status, rPreBash.stderr).toBe(0);
+    expect(rPreBash.stdout.match(/^SLUG=(.+)$/m)?.[1]).toBe('scratch-a');
+    fs.writeFileSync(path.join(dirBash, 'projects', 'scratch-a', 'learnings.jsonl'), '{"before":true}\n');
+    expect(fs.readFileSync(path.join(dirBash, 'projects', 'scratch-a', '.repo-identity'), 'utf8').trim()).toBe(
+      `dir:${fs.realpathSync(folderA)}`,
+    );
+
+    expect(slugFromEnvironment(dirTs, folderB)).toBe('scratch-b');
+    fs.writeFileSync(path.join(dirTs, 'projects', 'scratch-b', 'learnings.jsonl'), '{"before":true}\n');
+    expect(fs.readFileSync(path.join(dirTs, 'projects', 'scratch-b', '.repo-identity'), 'utf8').trim()).toBe(
+      `dir:${fs.realpathSync(folderB)}`,
+    );
+
+    // Run git init in both folders: bucket stays scratch-a / scratch-b and .repo-identity upgrades to git:.
+    expect(spawnSync('git', ['init', '-q', '-b', 'main', folderA], { encoding: 'utf8', timeout: 15_000 }).status).toBe(0);
+    expect(spawnSync('git', ['init', '-q', '-b', 'main', folderB], { encoding: 'utf8', timeout: 15_000 }).status).toBe(0);
+
+    const rPostBash = spawnSync('bash', [GSTACK_SLUG], {
+      cwd: folderA,
+      env: isoEnv({ GSTACK_HOME: dirBash }),
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(rPostBash.status, rPostBash.stderr).toBe(0);
+    expect(rPostBash.stdout.match(/^SLUG=(.+)$/m)?.[1]).toBe('scratch-a');
+    expect(fs.readFileSync(path.join(dirBash, 'projects', 'scratch-a', '.repo-identity'), 'utf8').trim()).toBe(
+      `git:${path.join(fs.realpathSync(folderA), '.git')}`,
+    );
+    expect(fs.readFileSync(path.join(dirBash, 'projects', 'scratch-a', 'learnings.jsonl'), 'utf8')).toContain('"before":true');
+
+    expect(slugFromEnvironment(dirTs, folderB)).toBe('scratch-b');
+    expect(fs.readFileSync(path.join(dirTs, 'projects', 'scratch-b', '.repo-identity'), 'utf8').trim()).toBe(
+      `git:${path.join(fs.realpathSync(folderB), '.git')}`,
+    );
+    expect(fs.readFileSync(path.join(dirTs, 'projects', 'scratch-b', 'learnings.jsonl'), 'utf8')).toContain('"before":true');
+  });
 });

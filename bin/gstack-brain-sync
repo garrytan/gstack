@@ -580,7 +580,7 @@ def is_portable_repo_identity(full_path):
     try:
         with open(full_path, "r", encoding="utf-8") as f:
             lines = [ln.strip() for ln in f.read().splitlines() if ln.strip()]
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return False
     if len(lines) != 1:
         return False
@@ -737,9 +737,189 @@ is_project_repo_identity_path() {
   esac
 }
 
+# Verify that merging target_ref into HEAD will not mix artifacts belonging to
+# different repositories sharing a projects/<slug>/ name.
+# Sets ID_PREFLIGHT_ERR (on failure) and ID_PREFLIGHT_STASH (array of untracked
+# local .repo-identity paths safe to move aside during merge: either matching
+# origin's identity or inside an otherwise empty local bucket).
+ID_PREFLIGHT_ERR=""
+ID_PREFLIGHT_STASH=()
+
+_in_id_preflight_stash() {
+  local want="$1" item
+  if [ "${#ID_PREFLIGHT_STASH[@]}" -gt 0 ]; then
+    for item in "${ID_PREFLIGHT_STASH[@]}"; do
+      [ "$item" = "$want" ] && return 0
+    done
+  fi
+  return 1
+}
+
+preflight_repo_identity_merge() {
+  local diff_base="$1" target_ref="$2" out="" rc=0 line=""
+  ID_PREFLIGHT_ERR=""
+  ID_PREFLIGHT_STASH=()
+  if ! command -v python3 >/dev/null 2>&1; then
+    ID_PREFLIGHT_ERR="python3 is required to verify .repo-identity ownership before merge"
+    return 1
+  fi
+  out=$(python3 - "$GSTACK_HOME" "$diff_base" "$target_ref" <<'PYEOF'
+import os, subprocess, sys
+
+home, diff_base, target_ref = sys.argv[1:4]
+git_base = ["git", "--literal-pathspecs", "-C", home]
+
+def ls_projects(ref):
+    res = subprocess.run(git_base + ["ls-tree", "-r", "-z", "--name-only", ref, "--", "projects"], capture_output=True)
+    if res.returncode != 0:
+        err = res.stderr.decode("utf-8", "replace").strip() or f"exit {res.returncode}"
+        print(f"ERR:git ls-tree failed for {ref}: {err}")
+        sys.exit(1)
+    return [p for p in res.stdout.decode("utf-8", "surrogateescape").split("\0") if p]
+
+def bucket_map(paths):
+    by_slug = {}
+    id_slugs = set()
+    for p in paths:
+        parts = p.split("/")
+        if len(parts) < 3 or parts[0] != "projects" or parts[1] in ("", ".", ".."):
+            continue
+        slug = parts[1]
+        by_slug.setdefault(slug, set()).add(p)
+        if len(parts) == 3 and parts[2] == ".repo-identity":
+            id_slugs.add(slug)
+    return by_slug, id_slugs
+
+def read_git_id(ref, rel):
+    if not ref:
+        return ("absent", None)
+    chk = subprocess.run(git_base + ["cat-file", "-e", f"{ref}:{rel}"], capture_output=True)
+    if chk.returncode != 0:
+        return ("absent", None)
+    res = subprocess.run(git_base + ["show", f"{ref}:{rel}"], capture_output=True)
+    if res.returncode != 0:
+        return ("invalid", None)
+    try:
+        text = res.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        return ("invalid", None)
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    return ("ok", lines[0]) if len(lines) == 1 else ("invalid", None)
+
+def read_disk_id(path):
+    if not os.path.lexists(path):
+        return ("absent", None)
+    if os.path.islink(path) or not os.path.isfile(path):
+        return ("invalid", None)
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            lines = [ln.strip() for ln in f.read().splitlines() if ln.strip()]
+    except (OSError, UnicodeDecodeError):
+        return ("invalid", None)
+    return ("ok", lines[0]) if len(lines) == 1 else ("invalid", None)
+
+def is_bucket_meta(name):
+    return (
+        name == ".repo-identity"
+        or name.startswith(".repo-identity.")
+        or name == ".former-slugs"
+        or name.startswith(".former-slugs.")
+    )
+
+def bucket_has_local_user_files(slug, head_files):
+    for rel in head_files:
+        parts = rel.split("/")
+        if len(parts) >= 3 and not is_bucket_meta(parts[2]):
+            return True
+    bucket = os.path.join(home, "projects", slug)
+    if os.path.islink(bucket):
+        return True
+    if not os.path.isdir(bucket):
+        return False
+    for root, dirs, files in os.walk(bucket):
+        rel_dir = os.path.relpath(root, bucket)
+        if rel_dir == ".":
+            for dname in list(dirs):
+                if is_bucket_meta(dname):
+                    dirs.remove(dname)
+                    continue
+                if os.path.islink(os.path.join(root, dname)):
+                    return True
+            for fname in files:
+                if not is_bucket_meta(fname):
+                    return True
+        else:
+            if files or any(os.path.islink(os.path.join(root, dname)) for dname in dirs):
+                return True
+    return False
+
+head_ok = subprocess.run(git_base + ["rev-parse", "-q", "--verify", "HEAD"], capture_output=True).returncode == 0
+head_paths = ls_projects("HEAD") if head_ok else []
+target_paths = ls_projects(target_ref)
+head_by_slug, head_id_slugs = bucket_map(head_paths)
+target_by_slug, target_id_slugs = bucket_map(target_paths)
+
+conflicts = []
+stash_ids = []
+
+for slug in sorted(target_id_slugs):
+    id_rel = f"projects/{slug}/.repo-identity"
+    orig_st, orig_val = read_git_id(target_ref, id_rel)
+    if slug in head_id_slugs:
+        head_st, head_val = read_git_id("HEAD", id_rel)
+        base_st, base_val = read_git_id(diff_base, id_rel)
+        if head_st == "ok" and orig_st == "ok" and head_val == orig_val:
+            continue
+        if base_st == "ok" and head_st == "ok" and base_val == head_val and orig_st == "ok":
+            continue
+        conflicts.append(f"projects/{slug}/ (.repo-identity conflict between local and origin)")
+        continue
+    disk_path = os.path.join(home, id_rel)
+    disk_st, disk_val = read_disk_id(disk_path)
+    if disk_st == "absent":
+        continue
+    if disk_st == "ok" and orig_st == "ok" and disk_val == orig_val:
+        stash_ids.append(id_rel)
+        continue
+    if (
+        not os.path.islink(disk_path)
+        and os.path.isfile(disk_path)
+        and not bucket_has_local_user_files(slug, head_by_slug.get(slug, set()))
+    ):
+        stash_ids.append(id_rel)
+        continue
+    conflicts.append(f"projects/{slug}/ (local .repo-identity differs from origin on non-empty bucket)")
+
+if conflicts:
+    shown = "; ".join(conflicts[:5])
+    if len(conflicts) > 5:
+        shown += f"; ...and {len(conflicts) - 5} more"
+    print(f"ERR:refusing to merge conflicting .repo-identity bucket(s): {shown}")
+    sys.exit(2)
+
+for rel in stash_ids:
+    print(f"STASH:{rel}")
+sys.exit(0)
+PYEOF
+  ) || rc=$?
+  while IFS= read -r line; do
+    case "$line" in
+      ERR:*) [ -z "$ID_PREFLIGHT_ERR" ] && ID_PREFLIGHT_ERR="${line#ERR:}" ;;
+      STASH:*) ID_PREFLIGHT_STASH+=("${line#STASH:}") ;;
+    esac
+  done <<EOF
+$out
+EOF
+  if [ "$rc" -ne 0 ]; then
+    [ -n "$ID_PREFLIGHT_ERR" ] || ID_PREFLIGHT_ERR="failed to verify .repo-identity ownership before merge (exit $rc)"
+    return 1
+  fi
+  return 0
+}
+
 rebuild_conflicted_snapshots() {
-  local -a lit=(git --literal-pathspecs -C "$GSTACK_HOME") slugs=() identity_paths=()
-  local p id_p slug base side
+  local -a lit=(git --literal-pathspecs -C "$GSTACK_HOME") slugs=()
+  local p slug base side
   "${lit[@]}" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 || return 1
   base=$("${lit[@]}" merge-base HEAD MERGE_HEAD 2>/dev/null) || return 1
   while IFS= read -r -d '' p; do
@@ -749,43 +929,27 @@ rebuild_conflicted_snapshots() {
         case "$slug" in ''|*/*|.|..) return 1 ;; esac
         slugs+=("$slug")
         ;;
-      projects/*/.repo-identity)
-        is_project_repo_identity_path "$p" || return 1
-        identity_paths+=("$p")
-        ;;
       *)
         return 1
         ;;
     esac
   done < <("${lit[@]}" diff -z --name-only --diff-filter=U 2>/dev/null)
-  [ "${#slugs[@]}" -gt 0 ] || [ "${#identity_paths[@]}" -gt 0 ] || return 1
-  if [ "${#slugs[@]}" -gt 0 ]; then
-    command -v bun >/dev/null 2>&1 || return 1
-    for slug in "${slugs[@]}"; do
-      p="projects/$slug/decisions.jsonl"
-      "${lit[@]}" cat-file -e ":0:$p" 2>/dev/null || return 1
-      "${lit[@]}" diff --quiet -- "$p" 2>/dev/null || return 1
-      if "${lit[@]}" cat-file -e "$base:$p" 2>/dev/null; then
-        for side in HEAD MERGE_HEAD; do
-          [ -z "$(LC_ALL=C comm -23 <("${lit[@]}" show "$base:$p" 2>/dev/null | LC_ALL=C sort -u) \
-            <("${lit[@]}" show "$side:$p" 2>/dev/null | LC_ALL=C sort -u))" ] || return 1
-        done
-      fi
-      GSTACK_STATE_ROOT="$GSTACK_HOME" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" \
-        "$SCRIPT_DIR/gstack-decision-log" --rebuild-snapshot "$slug" >/dev/null 2>&1 || return 1
-      "${lit[@]}" add -f -- "projects/$slug/decisions.active.json" >/dev/null 2>&1 || return 1
-    done
-  fi
-  if [ "${#identity_paths[@]}" -gt 0 ]; then
-    for id_p in "${identity_paths[@]}"; do
-      if "${lit[@]}" cat-file -e "MERGE_HEAD:$id_p" 2>/dev/null; then
-        "${lit[@]}" checkout MERGE_HEAD -- "$id_p" >/dev/null 2>&1 || return 1
-        "${lit[@]}" add -f -- "$id_p" >/dev/null 2>&1 || return 1
-      else
-        "${lit[@]}" rm -f -q -- "$id_p" >/dev/null 2>&1 || return 1
-      fi
-    done
-  fi
+  [ "${#slugs[@]}" -gt 0 ] || return 1
+  command -v bun >/dev/null 2>&1 || return 1
+  for slug in "${slugs[@]}"; do
+    p="projects/$slug/decisions.jsonl"
+    "${lit[@]}" cat-file -e ":0:$p" 2>/dev/null || return 1
+    "${lit[@]}" diff --quiet -- "$p" 2>/dev/null || return 1
+    if "${lit[@]}" cat-file -e "$base:$p" 2>/dev/null; then
+      for side in HEAD MERGE_HEAD; do
+        [ -z "$(LC_ALL=C comm -23 <("${lit[@]}" show "$base:$p" 2>/dev/null | LC_ALL=C sort -u) \
+          <("${lit[@]}" show "$side:$p" 2>/dev/null | LC_ALL=C sort -u))" ] || return 1
+      done
+    fi
+    GSTACK_STATE_ROOT="$GSTACK_HOME" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" \
+      "$SCRIPT_DIR/gstack-decision-log" --rebuild-snapshot "$slug" >/dev/null 2>&1 || return 1
+    "${lit[@]}" add -f -- "projects/$slug/decisions.active.json" >/dev/null 2>&1 || return 1
+  done
   "${lit[@]}" commit -q --no-edit >/dev/null 2>&1
 }
 
@@ -796,9 +960,14 @@ merge_origin_keeping_local_edits() {
   local -a lit=(git --literal-pathspecs -C "$GSTACK_HOME") blocking=() incoming_collisions=() stashed_identities=()
   # Git's ort 3-way merge ignores --no-overwrite-ignore and clobbers gitignored
   # untracked files; preflight incoming paths (including directory-to-file
-  # replacements with untracked/ignored descendants) so unsynced files survive.
+  # replacements with untracked/ignored descendants) and .repo-identity ownership
+  # so unsynced files survive and distinct repos never merge into one bucket.
   if "${lit[@]}" rev-parse -q --verify "origin/$branch" >/dev/null 2>&1; then
     diff_base=$("${lit[@]}" merge-base HEAD "origin/$branch" 2>/dev/null || echo "HEAD")
+    if ! preflight_repo_identity_merge "$diff_base" "origin/$branch"; then
+      MERGE_ERR="$ID_PREFLIGHT_ERR"
+      return 1
+    fi
     while IFS= read -r -d '' incoming_p; do
       if [ -d "$GSTACK_HOME/$incoming_p" ] && [ ! -L "$GSTACK_HOME/$incoming_p" ]; then
         if ! dir_untracked=$("${lit[@]}" ls-files --others -- "$incoming_p" 2>/dev/null) || [ -n "$dir_untracked" ]; then
@@ -807,7 +976,8 @@ merge_origin_keeping_local_edits() {
         fi
       elif ! "${lit[@]}" cat-file -e ":0:$incoming_p" 2>/dev/null \
         && { [ -e "$GSTACK_HOME/$incoming_p" ] || [ -L "$GSTACK_HOME/$incoming_p" ]; }; then
-        if is_project_repo_identity_path "$incoming_p" && [ -f "$GSTACK_HOME/$incoming_p" ] && [ ! -L "$GSTACK_HOME/$incoming_p" ]; then
+        if is_project_repo_identity_path "$incoming_p" && [ -f "$GSTACK_HOME/$incoming_p" ] && [ ! -L "$GSTACK_HOME/$incoming_p" ] \
+          && _in_id_preflight_stash "$incoming_p"; then
           stashed_identities+=("$incoming_p")
           continue
         fi
@@ -2062,54 +2232,57 @@ EOF
         before_head=$(git -C "$GSTACK_HOME" rev-parse HEAD 2>/dev/null || echo "")
         local -a pull_stashed_ids=()
         local pull_id_bak="" pull_id_idx=0 pull_id_moved=0 _pid=""
-        while IFS= read -r -d '' _pid; do
-          if is_project_repo_identity_path "$_pid" \
-            && [ -f "$GSTACK_HOME/$_pid" ] && [ ! -L "$GSTACK_HOME/$_pid" ] \
-            && ! git --literal-pathspecs -C "$GSTACK_HOME" cat-file -e ":0:$_pid" 2>/dev/null; then
-            pull_stashed_ids+=("$_pid")
+        if ! preflight_repo_identity_merge "HEAD" "$target_ref"; then
+          phase="merge"
+          rc=1
+          category="local_changes"
+          summary="$ID_PREFLIGHT_ERR"
+        else
+          if [ "${#ID_PREFLIGHT_STASH[@]}" -gt 0 ]; then
+            pull_stashed_ids=("${ID_PREFLIGHT_STASH[@]}")
           fi
-        done < <(git --literal-pathspecs -C "$GSTACK_HOME" diff -z --no-renames --diff-filter=d --name-only HEAD "$target_ref" 2>/dev/null)
-        if [ "${#pull_stashed_ids[@]}" -gt 0 ]; then
-          pull_id_bak=$(mktemp -d "${TMPDIR:-/tmp}/brain-sync-id-bak.XXXXXX" 2>/dev/null || echo "")
+          if [ "${#pull_stashed_ids[@]}" -gt 0 ]; then
+            pull_id_bak=$(mktemp -d "${TMPDIR:-/tmp}/brain-sync-id-bak.XXXXXX" 2>/dev/null || echo "")
+            if [ -n "$pull_id_bak" ]; then
+              pull_id_idx=0
+              while [ "$pull_id_idx" -lt "${#pull_stashed_ids[@]}" ]; do
+                _pid="${pull_stashed_ids[$pull_id_idx]}"
+                if ! mv -f -- "$GSTACK_HOME/$_pid" "$pull_id_bak/$pull_id_idx" 2>/dev/null; then
+                  while [ "$pull_id_moved" -gt 0 ]; do
+                    pull_id_moved=$((pull_id_moved - 1))
+                    mv -f -- "$pull_id_bak/$pull_id_moved" "$GSTACK_HOME/${pull_stashed_ids[$pull_id_moved]}" 2>/dev/null || true
+                  done
+                  rm -rf "$pull_id_bak" 2>/dev/null || true
+                  pull_id_bak=""
+                  break
+                fi
+                pull_id_moved=$((pull_id_moved + 1))
+                pull_id_idx=$((pull_id_idx + 1))
+              done
+            fi
+          fi
+          rc=0
+          git -C "$GSTACK_HOME" merge --ff-only --no-overwrite-ignore "$target_ref" >/dev/null 2>"${err_file:-/dev/null}" || rc=$?
           if [ -n "$pull_id_bak" ]; then
             pull_id_idx=0
-            while [ "$pull_id_idx" -lt "${#pull_stashed_ids[@]}" ]; do
+            while [ "$pull_id_idx" -lt "$pull_id_moved" ]; do
               _pid="${pull_stashed_ids[$pull_id_idx]}"
-              if ! mv -f -- "$GSTACK_HOME/$_pid" "$pull_id_bak/$pull_id_idx" 2>/dev/null; then
-                while [ "$pull_id_moved" -gt 0 ]; do
-                  pull_id_moved=$((pull_id_moved - 1))
-                  mv -f -- "$pull_id_bak/$pull_id_moved" "$GSTACK_HOME/${pull_stashed_ids[$pull_id_moved]}" 2>/dev/null || true
-                done
-                rm -rf "$pull_id_bak" 2>/dev/null || true
-                pull_id_bak=""
-                break
+              if [ "$rc" -ne 0 ] || { [ ! -e "$GSTACK_HOME/$_pid" ] && [ ! -L "$GSTACK_HOME/$_pid" ]; }; then
+                mv -f -- "$pull_id_bak/$pull_id_idx" "$GSTACK_HOME/$_pid" 2>/dev/null || true
               fi
-              pull_id_moved=$((pull_id_moved + 1))
               pull_id_idx=$((pull_id_idx + 1))
             done
+            rm -rf "$pull_id_bak" 2>/dev/null || true
           fi
-        fi
-        rc=0
-        git -C "$GSTACK_HOME" merge --ff-only --no-overwrite-ignore "$target_ref" >/dev/null 2>"${err_file:-/dev/null}" || rc=$?
-        if [ -n "$pull_id_bak" ]; then
-          pull_id_idx=0
-          while [ "$pull_id_idx" -lt "$pull_id_moved" ]; do
-            _pid="${pull_stashed_ids[$pull_id_idx]}"
-            if [ "$rc" -ne 0 ] || { [ ! -e "$GSTACK_HOME/$_pid" ] && [ ! -L "$GSTACK_HOME/$_pid" ]; }; then
-              mv -f -- "$pull_id_bak/$pull_id_idx" "$GSTACK_HOME/$_pid" 2>/dev/null || true
+          if [ "$rc" -eq 0 ]; then
+            ok=1
+            after_head=$(git -C "$GSTACK_HOME" rev-parse HEAD 2>/dev/null || echo "")
+            if [ -n "$remote_head" ] && [ "$after_head" = "$remote_head" ] && [ "$after_head" != "$before_head" ]; then
+              BRAIN_ADVANCE_ARMED=1
             fi
-            pull_id_idx=$((pull_id_idx + 1))
-          done
-          rm -rf "$pull_id_bak" 2>/dev/null || true
-        fi
-        if [ "$rc" -eq 0 ]; then
-          ok=1
-          after_head=$(git -C "$GSTACK_HOME" rev-parse HEAD 2>/dev/null || echo "")
-          if [ -n "$remote_head" ] && [ "$after_head" = "$remote_head" ] && [ "$after_head" != "$before_head" ]; then
-            BRAIN_ADVANCE_ARMED=1
+          else
+            phase="merge"
           fi
-        else
-          phase="merge"
         fi
       else
         local fetch_covers_branch=0 ls_rc=0
@@ -2444,7 +2617,7 @@ for root, dirs, files in os.walk(gstack_home):
             try:
                 with open(full, "r", encoding="utf-8") as idf:
                     id_lines = [ln.strip() for ln in idf.read().splitlines() if ln.strip()]
-            except OSError:
+            except (OSError, UnicodeDecodeError):
                 continue
             if len(id_lines) != 1 or not id_lines[0].startswith("remote:") or len(id_lines[0]) <= 7 or id_lines[0][7:].startswith("/") or id_lines[0][7:].startswith("file:") or "/" not in id_lines[0][7:] or "@" in id_lines[0] or any(ch.isspace() for ch in id_lines[0]):
                 continue

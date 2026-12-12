@@ -350,10 +350,23 @@ _is_valid_identity() {
   esac
 }
 
-_identity_matches() { # $1 owner, $2 primary_id, $3 local_id
+_git_raw_origin_url() { # $1 dir -> prints first non-empty configured remote.origin.url (skips url.*.insteadOf)
+  local line=""
+  while IFS= read -r line; do
+    line="${line%$'\r'}"
+    if [[ -n "$line" ]]; then
+      printf '%s' "$line"
+      return 0
+    fi
+  done < <(git -C "$1" config --get-all remote.origin.url 2>/dev/null)
+  return 1
+}
+
+_identity_matches() { # $1 owner, $2 primary_id, $3 local_id, [$4 prev_dir_id]
   [[ -n "$1" ]] || return 1
   [[ "$1" == "$2" ]] && return 0
-  [[ -n "$3" && "$1" == "$3" ]] && return 0
+  [[ -n "${3:-}" && "$1" == "$3" ]] && return 0
+  [[ -n "${4:-}" && "$1" == "$4" ]] && return 0
   return 1
 }
 
@@ -544,6 +557,7 @@ _OWN_ID_COMPUTED=0
 OWN_PRIMARY_ID=""
 OWN_CFG_FP=""
 OWN_LOCAL_ID=""
+OWN_PREV_DIR_ID=""
 OWN_CANON_REMOTE=""
 OWN_HASHED_REMOTE_SLUG=""
 OWN_MAIN_ROOT=""
@@ -589,6 +603,7 @@ _ensure_own_identity() {
   phys_anchor=$(cd "$anchor" 2>/dev/null && pwd -P) || phys_anchor="$anchor"
   OWN_ANCHOR_COMMON=""
   OWN_MAIN_ROOT=""
+  OWN_PREV_DIR_ID=""
   if [[ -e "$phys_anchor/.git" ]]; then
     _git_common_dir_into "$phys_anchor"; OWN_ANCHOR_COMMON="$_gcd_out"
   fi
@@ -597,6 +612,7 @@ _ensure_own_identity() {
     _slug_basename "$OWN_ANCHOR_COMMON"
     if [[ "$_sb_out" == .git ]]; then
       _slug_dirname "$OWN_ANCHOR_COMMON"; OWN_MAIN_ROOT="$_sd_out"
+      _gri_norm_path "$OWN_MAIN_ROOT"; OWN_PREV_DIR_ID="dir:$_gri_np"
     fi
   else
     _gri_norm_path "$phys_anchor"; OWN_LOCAL_ID="dir:$_gri_np"
@@ -760,7 +776,7 @@ _live_path_differs_from_own() { # $1 live_path
     phys_r=$(cd "$anchor" 2>/dev/null && pwd -P) || phys_r="$anchor"
     _gri_norm_path "$phys_r"; live_local="dir:$_gri_np"
   fi
-  _identity_matches "$live_local" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" && return 1
+  _identity_matches "$live_local" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" "$OWN_PREV_DIR_ID" && return 1
 
   _fast_outermost_origin "$probe" ""
   if [[ "$_foo_complex" -eq 0 && -n "$_foo_url" ]]; then
@@ -770,14 +786,14 @@ _live_path_differs_from_own() { # $1 live_path
       *)
         phys_r=$(cd "$_foo_root" 2>/dev/null && pwd -P) || phys_r="$_foo_root"
         gstack_remote_identity "$_foo_url" "$phys_r"
-        _identity_matches "$_gri_identity" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" && return 1
+        _identity_matches "$_gri_identity" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" "$OWN_PREV_DIR_ID" && return 1
         ;;
     esac
   fi
   if [[ "$_foo_complex" -eq 1 || -n "$_foo_url" || -n "$anchor_common" ]]; then
     rroot=$(_outermost_remote_repo "$probe")
     if [[ -n "$rroot" ]]; then
-      rurl=$(git -C "$rroot" remote get-url origin 2>/dev/null) || rurl=""
+      rurl=$(_git_raw_origin_url "$rroot") || rurl=""
       if [[ -n "$rurl" ]]; then
         gstack_remote_slug "$rurl"
         case "$_gri_slug" in
@@ -785,7 +801,7 @@ _live_path_differs_from_own() { # $1 live_path
           *)
             phys_r=$(cd "$rroot" 2>/dev/null && pwd -P) || phys_r="$rroot"
             gstack_remote_identity "$rurl" "$phys_r"
-            _identity_matches "$_gri_identity" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" && return 1
+            _identity_matches "$_gri_identity" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" "$OWN_PREV_DIR_ID" && return 1
             ;;
         esac
       fi
@@ -804,7 +820,7 @@ _has_competing_cache_entry() { # $1 candidate -> 0 if another live repo has a ca
       [[ -f "$f" && ! -L "$f" ]] || continue
       _parse_v3_entry "$f" || continue
       [[ "$_pv3_slug" == "$cand" || "$_pv3_legacy" == "$cand" ]] || continue
-      _identity_matches "$_pv3_id" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" && continue
+      _identity_matches "$_pv3_id" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" "$OWN_PREV_DIR_ID" && continue
       return 0
     done
   done
@@ -899,11 +915,18 @@ _upgrade_repo_identity() { # $1 slug, $2 new_id -> 0 if atomically upgraded, 1 o
   return 1
 }
 
+_should_upgrade_identity() { # $1 allow_local, $2 current_owner -> 0 if should upgrade to OWN_PRIMARY_ID
+  [[ "$1" -eq 1 && "$OWN_PRIMARY_ID" != "$2" ]] || return 1
+  [[ "$OWN_PRIMARY_ID" == remote:* && "$2" == "$OWN_LOCAL_ID" ]] && return 0
+  [[ -n "$OWN_PREV_DIR_ID" && "$2" == "$OWN_PREV_DIR_ID" ]] && return 0
+  return 1
+}
+
 _atomic_claim_repo_identity() { # $1 slug, [$2 allow_local (1|0)] -> sets _claim_status (owned|foreign|readonly), _claimed_id
-  local slug="$1" allow_local="${2:-1}" bucket="$GSTACK_STATE_ROOT/projects/$1" id_file tmp _retry=0 _eff_local=""
+  local slug="$1" allow_local="${2:-1}" bucket="$GSTACK_STATE_ROOT/projects/$1" id_file tmp _retry=0 _eff_local="" _eff_prev=""
   id_file="$bucket/$_REPO_ID_FILE"
   _claim_status="" _claimed_id=""
-  [[ "$allow_local" -eq 1 ]] && _eff_local="$OWN_LOCAL_ID"
+  if [[ "$allow_local" -eq 1 ]]; then _eff_local="$OWN_LOCAL_ID"; _eff_prev="$OWN_PREV_DIR_ID"; fi
   if [[ -L "$bucket" ]] || { [[ -e "$bucket" ]] && [[ ! -d "$bucket" ]]; }; then
     _claim_status=foreign; return 0
   fi
@@ -912,9 +935,9 @@ _atomic_claim_repo_identity() { # $1 slug, [$2 allow_local (1|0)] -> sets _claim
   fi
   if [[ -f "$id_file" ]]; then
     _read_repo_identity "$slug"
-    if _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$_eff_local"; then
+    if _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$_eff_local" "$_eff_prev"; then
       _claim_status=owned; _claimed_id="$_rri_out"
-      if [[ "$allow_local" -eq 1 && "$OWN_PRIMARY_ID" == remote:* && "$_rri_out" == "$OWN_LOCAL_ID" ]]; then
+      if _should_upgrade_identity "$allow_local" "$_rri_out"; then
         _upgrade_repo_identity "$slug" "$OWN_PRIMARY_ID" && _claimed_id="$OWN_PRIMARY_ID"
       fi
     else
@@ -948,9 +971,9 @@ _atomic_claim_repo_identity() { # $1 slug, [$2 allow_local (1|0)] -> sets _claim
     sleep 0.01 2>/dev/null || true
     _read_repo_identity "$slug"
   done
-  if _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$_eff_local"; then
+  if _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$_eff_local" "$_eff_prev"; then
     _claim_status=owned; _claimed_id="$_rri_out"
-    if [[ "$allow_local" -eq 1 && "$OWN_PRIMARY_ID" == remote:* && "$_rri_out" == "$OWN_LOCAL_ID" ]]; then
+    if _should_upgrade_identity "$allow_local" "$_rri_out"; then
       _upgrade_repo_identity "$slug" "$OWN_PRIMARY_ID" && _claimed_id="$OWN_PRIMARY_ID"
     fi
   elif [[ -n "$_rri_out" || -e "$id_file" || -L "$id_file" ]]; then
@@ -960,11 +983,36 @@ _atomic_claim_repo_identity() { # $1 slug, [$2 allow_local (1|0)] -> sets _claim
   fi
 }
 
+_find_unique_remote_bucket() { # $1 primary_id -> sets _furb_out (unique slug if count == 1, else "")
+  local want="$1" pdir="$GSTACK_STATE_ROOT/projects" d name found="" count=0
+  _furb_out=""
+  [[ "$want" == remote:* && -d "$pdir" && ! -L "$pdir" ]] || return 0
+  for d in "$pdir"/*; do
+    [[ -d "$d" && ! -L "$d" ]] || continue
+    name="${d##*/}"
+    _slug_clean "$name"
+    [[ "$_sc_out" == "$name" && -n "$name" && "$name" != "." && "$name" != ".." ]] || continue
+    [[ -f "$d/$_REPO_ID_FILE" && ! -L "$d/$_REPO_ID_FILE" ]] || continue
+    _read_repo_identity "$name"
+    if [[ "$_rri_out" == "$want" ]]; then
+      count=$((count + 1))
+      if [[ "$count" -eq 1 ]]; then
+        found="$name"
+      else
+        _furb_out=""
+        return 0
+      fi
+    fi
+  done
+  [[ "$count" -eq 1 ]] && _furb_out="$found"
+  return 0
+}
+
 _try_claim_candidate() { # $1 candidate_slug, $2 is_base (1|0), $3 seeded_from_v2 (1|0), [$4 allow_local (1|0)] -> sets _tc_status, _tc_id
-  local cand="$1" is_base="$2" seeded="$3" allow_local="${4:-1}" bucket="$GSTACK_STATE_ROOT/projects/$1" id_file _eff_local=""
+  local cand="$1" is_base="$2" seeded="$3" allow_local="${4:-1}" bucket="$GSTACK_STATE_ROOT/projects/$1" id_file _eff_local="" _eff_prev=""
   id_file="$bucket/$_REPO_ID_FILE"
   _tc_status="" _tc_id=""
-  [[ "$allow_local" -eq 1 ]] && _eff_local="$OWN_LOCAL_ID"
+  if [[ "$allow_local" -eq 1 ]]; then _eff_local="$OWN_LOCAL_ID"; _eff_prev="$OWN_PREV_DIR_ID"; fi
   if [[ -L "$bucket" ]] || { [[ -e "$bucket" ]] && [[ ! -d "$bucket" ]]; }; then
     _tc_status=foreign; return 0
   fi
@@ -973,9 +1021,9 @@ _try_claim_candidate() { # $1 candidate_slug, $2 is_base (1|0), $3 seeded_from_v
   fi
   if [[ -f "$id_file" ]]; then
     _read_repo_identity "$cand"
-    if _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$_eff_local"; then
+    if _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$_eff_local" "$_eff_prev"; then
       _tc_status=owned; _tc_id="$_rri_out"
-      if [[ "$allow_local" -eq 1 && "$OWN_PRIMARY_ID" == remote:* && "$_rri_out" == "$OWN_LOCAL_ID" ]]; then
+      if _should_upgrade_identity "$allow_local" "$_rri_out"; then
         _upgrade_repo_identity "$cand" "$OWN_PRIMARY_ID" && _tc_id="$OWN_PRIMARY_ID"
       fi
     else
@@ -1003,15 +1051,35 @@ _try_claim_candidate() { # $1 candidate_slug, $2 is_base (1|0), $3 seeded_from_v
 }
 
 _claim_or_disambiguate_bucket() { # $1 base_slug, $2 seeded_from_v2, [$3 allow_local (1|0)] -> sets _res_slug, _res_claimed_id, _res_readonly, _res_contested_legacy
-  local base="$1" seeded="$2" allow_local="${3:-1}" attempt=0 cand=""
+  local base="$1" seeded="$2" allow_local="${3:-1}" attempt=0 cand="" _eff_local="" _eff_prev="" _base_dir="$GSTACK_STATE_ROOT/projects/$1" _base_id_file="" _base_owned=0
   _res_slug="$base" _res_claimed_id="" _res_readonly=0 _res_contested_legacy=""
   _ensure_own_identity
+  if [[ "$allow_local" -eq 1 ]]; then _eff_local="$OWN_LOCAL_ID"; _eff_prev="$OWN_PREV_DIR_ID"; fi
+  _base_id_file="$_base_dir/$_REPO_ID_FILE"
+  if [[ -d "$_base_dir" && ! -L "$_base_dir" && -f "$_base_id_file" && ! -L "$_base_id_file" ]]; then
+    _read_repo_identity "$base"
+    _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$_eff_local" "$_eff_prev" && _base_owned=1
+  fi
+  if [[ "$_base_owned" -eq 0 && "$OWN_PRIMARY_ID" == remote:* ]]; then
+    if [[ -e "$_base_id_file" || -L "$_base_id_file" || -L "$_base_dir" ]] || ! _bucket_has_user_files "$_base_dir"; then
+      _find_unique_remote_bucket "$OWN_PRIMARY_ID"
+      if [[ -n "$_furb_out" ]]; then
+        _res_slug="$_furb_out"; _res_claimed_id="$OWN_PRIMARY_ID"; return 0
+      fi
+    fi
+  fi
   _try_claim_candidate "$base" 1 "$seeded" "$allow_local"
   case "$_tc_status" in
     owned) _res_slug="$base"; _res_claimed_id="$_tc_id"; return 0 ;;
     readonly) _res_slug="$base"; _res_readonly=1; return 0 ;;
     ambiguous) _res_contested_legacy="$base" ;;
   esac
+  if [[ "$OWN_PRIMARY_ID" == remote:* ]]; then
+    _find_unique_remote_bucket "$OWN_PRIMARY_ID"
+    if [[ -n "$_furb_out" ]]; then
+      _res_slug="$_furb_out"; _res_claimed_id="$OWN_PRIMARY_ID"; return 0
+    fi
+  fi
   while [[ $attempt -lt 64 ]]; do
     gstack_collision_slug "$base" "$OWN_PRIMARY_ID" "$attempt"
     cand="$_gri_collision_slug"
@@ -1035,7 +1103,7 @@ _bucket_has_foreign_owner() { # $1 slug -> 0 if foreign-owned or contested by an
   if [[ -L "$id_file" ]]; then return 0; fi
   if [[ -f "$id_file" ]]; then
     _read_repo_identity "$slug"
-    _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" || return 0
+    _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" "$OWN_PREV_DIR_ID" || return 0
   fi
   _inspect_legacy_checkpoints "$bucket"
   [[ "$_lcp_foreign" -gt 0 ]] && return 0
@@ -1045,7 +1113,7 @@ _bucket_has_foreign_owner() { # $1 slug -> 0 if foreign-owned or contested by an
       [[ -f "$f" && ! -L "$f" ]] || continue
       _parse_v3_entry "$f" || continue
       [[ "$_pv3_slug" == "$slug" || "$_pv3_legacy" == "$slug" ]] || continue
-      _identity_matches "$_pv3_id" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" || return 0
+      _identity_matches "$_pv3_id" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" "$OWN_PREV_DIR_ID" || return 0
     done
   done
   _has_competing_cache_entry "$slug" && return 0
@@ -1145,7 +1213,7 @@ _outermost_remote_repo() {
   local dir="$1"
   local outermost="" parent="" depth=0
   while [[ -n "$dir" && "$dir" != "/" && $depth -lt 64 ]]; do
-    if [[ -e "$dir/.git" ]] && git -C "$dir" remote get-url origin >/dev/null 2>&1; then
+    if [[ -e "$dir/.git" ]] && _git_raw_origin_url "$dir" >/dev/null; then
       outermost="$dir"
     fi
     _slug_dirname "$dir"; parent="$_sd_out"
@@ -1177,12 +1245,12 @@ _resolve_remote() {
   if [[ -n "${MARKER_ROOT:-}" ]]; then
     # A marked folder consults only its own remote, never an outer repo's.
     REMOTE_ROOT=""
-    [[ -e "$MARKER_ROOT/.git" ]] && git -C "$MARKER_ROOT" remote get-url origin >/dev/null 2>&1 && REMOTE_ROOT="$MARKER_ROOT"
+    [[ -e "$MARKER_ROOT/.git" ]] && _git_raw_origin_url "$MARKER_ROOT" >/dev/null && REMOTE_ROOT="$MARKER_ROOT"
   else
     REMOTE_ROOT=$(_outermost_remote_repo "$PROJECT_DIR")
   fi
   if [[ -n "$REMOTE_ROOT" ]]; then
-    REMOTE_URL=$(git -C "$REMOTE_ROOT" remote get-url origin 2>/dev/null) || REMOTE_URL=""
+    REMOTE_URL=$(_git_raw_origin_url "$REMOTE_ROOT") || REMOTE_URL=""
   fi
   return 0
 }
@@ -1298,7 +1366,7 @@ if [[ -n "$MARKER_ROOT" ]]; then
     _ensure_own_identity
     _m_v3_replaced=0
     case "$_m_old_v3_id" in
-      remote:*|git:*) _identity_matches "$_m_old_v3_id" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" || _m_v3_replaced=1 ;;
+      remote:*|git:*) _identity_matches "$_m_old_v3_id" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" "$OWN_PREV_DIR_ID" || _m_v3_replaced=1 ;;
     esac
     if [[ "$_m_v3_replaced" -eq 0 && -n "$_m_old_v3_rem" && -n "$OWN_CANON_REMOTE" && "$OWN_CANON_REMOTE" != "$_m_old_v3_rem" ]]; then
       _m_v3_replaced=1
@@ -1382,7 +1450,7 @@ _is_bug_shape() { # $1 candidate -> 0 if old-bug or degraded-ancestor stray-repo
     return 0
   fi
   if [[ -n "$PROJECT_ROOT" && "$cand" == "$root_base" && -e "$PROJECT_ROOT/.git" ]] \
-    && ! git -C "$PROJECT_ROOT" remote get-url origin >/dev/null 2>&1 \
+    && ! _git_raw_origin_url "$PROJECT_ROOT" >/dev/null \
     && { _resolve_remote; [[ -n "$REMOTE_URL" && "$REMOTE_ROOT" != "$PROJECT_ROOT" ]]; }; then
     return 0
   fi
@@ -1435,7 +1503,7 @@ if [[ -z "$SLUG" && -n "$_V3_OLD_ID" ]]; then
   case "$_V3_OLD_ID" in
     remote:*|git:*)
       _ensure_own_identity
-      _identity_matches "$_V3_OLD_ID" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" || _V3_REPLACED=1
+      _identity_matches "$_V3_OLD_ID" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" "$OWN_PREV_DIR_ID" || _V3_REPLACED=1
       ;;
   esac
   if [[ "$_V3_REPLACED" -eq 0 && -n "$_V3_OLD_REM" ]]; then
@@ -1461,7 +1529,7 @@ if [[ -z "$SLUG" && "$_V3_REPLACED" -eq 0 && -n "$_ENTRY_FILE" ]]; then
     _read_repo_identity "$_CACHED"
     if [[ -n "$_rri_out" ]]; then
       _ensure_own_identity
-      _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" || _seed_foreign=1
+      _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" "$OWN_PREV_DIR_ID" || _seed_foreign=1
     fi
     if [[ "$_seed_foreign" -eq 0 ]]; then
       SLUG="$_CACHED"
@@ -1499,7 +1567,7 @@ if [[ -z "$SLUG" ]]; then
       _here=$(dirname "$GIT_COMMON_DIR")
       _outer=$(cd "$REMOTE_ROOT" 2>/dev/null && pwd -P) || _outer=""
       if [[ -n "$_outer" && "$_here" != "$_outer" ]]; then
-        _own=$(git -C "$_here" remote get-url origin 2>/dev/null) || _own=""
+        _own=$(_git_raw_origin_url "$_here") || _own=""
         if [[ -n "$_own" ]] && gstack_remote_slug "$_own" && [[ -n "$_gri_slug" && "$_gri_slug" != "$SLUG" ]]; then
           echo "gstack: $_here has its own remote but files under projects/$SLUG (the outer repo at $_outer); to give it its own memory: touch '$_here/.gstack-project' (docs/state-root.md#nested-repos-and-umbrella-folders)" >&2
         fi
@@ -1542,9 +1610,9 @@ if [[ -n "$SLUG" && "$SLUG_FROM_ENV" -eq 0 && -z "$MARKER_ROOT" && "$_ENTRY_FILE
   _slug_read1 "$LEGACY_CACHE_FILE"; _slug_clean "${_sr_out#v2:}"; _OWN="$_sc_out"
   _FORMER_FILE="$GSTACK_STATE_ROOT/projects/$SLUG/.former-slugs"
   if [[ -n "$_OWN" && "$_OWN" != "$SLUG" && "$_OWN" != . && "$_OWN" != .. ]] \
+    && ! grep -qxF -- "$_OWN" "$_FORMER_FILE" 2>/dev/null \
     && _bucket_has_user_files "$GSTACK_STATE_ROOT/projects/$_OWN" \
-    && ! _bucket_has_foreign_owner "$_OWN" \
-    && ! grep -qxF -- "$_OWN" "$_FORMER_FILE" 2>/dev/null; then
+    && ! _bucket_has_foreign_owner "$_OWN"; then
     _slug_dirname "$_FORMER_FILE"
     mkdir -p "$_sd_out" 2>/dev/null && printf '%s\n' "$_OWN" >> "$_FORMER_FILE" 2>/dev/null || true
   fi
@@ -1712,7 +1780,7 @@ _resolve_identity() {
   if [[ -n "$ID_LEGACY" ]]; then
     _ensure_own_identity
     _read_repo_identity "$ID_LEGACY"
-    if [[ -n "$_rri_out" ]] && ! _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID"; then
+    if [[ -n "$_rri_out" ]] && ! _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" "$OWN_PREV_DIR_ID"; then
       ID_LEGACY=""
     fi
   fi

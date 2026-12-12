@@ -171,7 +171,10 @@ gstack_fast_cached_slug() {
   esac
   # Verify current checkout's [remote "origin"] config still matches v3 cfg: (zero git spawns, <=1 hash fork).
   [ -n "$v3cfg" ] || return 0
-  local _gfc_url="" _gfc_in=0 _gfc_inc=0 _gfc_complex=0 _gfc_line="" _gfc_tr="" _gfc_fp="none" _gfc_h="" _gfc_rest="" _gfc_pv="" _gfc_t="" _gfc_ic=0 _gfc_inc_re='^\[[[:space:]]*[Ii][Nn][Cc][Ll][Uu][Dd][Ee]([Ii][Ff])?[][[:space:]"]'
+  local _gfc_url="" _gfc_in=0 _gfc_inc=0 _gfc_complex=0 _gfc_line="" _gfc_tr="" _gfc_fp="none" _gfc_h="" _gfc_rest="" _gfc_pv="" _gfc_t="" _gfc_ic=0
+  local _gfc_inc_re='^\[[[:space:]]*[Ii][Nn][Cc][Ll][Uu][Dd][Ee]([Ii][Ff])?[][[:space:]"]'
+  local _gfc_incif_re='^\[[[:space:]]*[Ii][Nn][Cc][Ll][Uu][Dd][Ee][Ii][Ff][][[:space:]"]'
+  local _gfc_static_incif_re='^\[[[:space:]]*[Ii][Nn][Cc][Ll][Uu][Dd][Ee][Ii][Ff][[:space:]]+"[Gg][Ii][Tt][Dd][Ii][Rr](/[Ii])?:'
   local -a _gfc_incs=()
   [ -e "$common/config.worktree" ] && _gfc_complex=1
   if [ -f "$common/config" ]; then
@@ -183,6 +186,9 @@ gstack_fast_cached_slug() {
       case "$_gfc_tr" in
         "["*)
           if [[ "$_gfc_tr" =~ $_gfc_inc_re ]]; then
+            if [[ "$_gfc_tr" =~ $_gfc_incif_re ]] && ! [[ "$_gfc_tr" =~ $_gfc_static_incif_re ]]; then
+              return 0
+            fi
             _gfc_complex=1; _gfc_inc=1; _gfc_in=0
             continue
           fi
@@ -195,7 +201,7 @@ gstack_fast_cached_slug() {
           continue ;;
       esac
       if [ "$_gfc_inc" -eq 1 ]; then
-        if [ "$_gfc_ic" -lt 4 ] && [[ "$_gfc_tr" =~ ^[Pp][Aa][Tt][Hh][[:space:]]*=[[:space:]]*(.*)$ ]]; then
+        if [[ "$_gfc_tr" =~ ^[Pp][Aa][Tt][Hh][[:space:]]*=[[:space:]]*(.*)$ ]]; then
           _gfc_pv="${BASH_REMATCH[1]}"
           _gfc_pv="${_gfc_pv#"${_gfc_pv%%[![:space:]]*}"}"
           _gfc_pv="${_gfc_pv%"${_gfc_pv##*[![:space:]]}"}"
@@ -203,7 +209,9 @@ gstack_fast_cached_slug() {
             \"*) [ "${#_gfc_pv}" -ge 2 ] && [ "${_gfc_pv%\"}" != "$_gfc_pv" ] && _gfc_pv="${_gfc_pv#\"}" && _gfc_pv="${_gfc_pv%\"}" ;;
             *) _gfc_pv="${_gfc_pv%%[[:space:]]#*}"; _gfc_pv="${_gfc_pv%%[[:space:]];*}"; _gfc_pv="${_gfc_pv%"${_gfc_pv##*[![:space:]]}"}" ;;
           esac
-          if [ -n "$_gfc_pv" ]; then _gfc_incs+=("$_gfc_pv"); _gfc_ic=$((_gfc_ic + 1)); fi
+          if [ -n "$_gfc_pv" ]; then
+            if [ "$_gfc_ic" -lt 4 ]; then _gfc_incs+=("$_gfc_pv"); _gfc_ic=$((_gfc_ic + 1)); else return 0; fi
+          fi
         fi
         continue
       fi
@@ -220,6 +228,30 @@ gstack_fast_cached_slug() {
     done < "$common/config"
   fi
   if [ "$_gfc_complex" -eq 1 ]; then
+    local _gfc_nf="" _gfc_nl="" _gfc_nt=""
+    local -a _gfc_nfiles=()
+    [ -f "$common/config.worktree" ] && _gfc_nfiles+=("$common/config.worktree")
+    if [ "${#_gfc_incs[@]}" -gt 0 ]; then
+      for _gfc_pv in "${_gfc_incs[@]}"; do
+        case "$_gfc_pv" in
+          ("~/"*) _gfc_t="${HOME:+${HOME%/}/${_gfc_pv:2}}" ;;
+          (/*|[A-Za-z]:/*|[A-Za-z]:\\*) _gfc_t="$_gfc_pv" ;;
+          (*) _gfc_t="$common/$_gfc_pv" ;;
+        esac
+        [ -n "$_gfc_t" ] && [ -f "$_gfc_t" ] && _gfc_nfiles+=("$_gfc_t")
+      done
+    fi
+    if [ "${#_gfc_nfiles[@]}" -gt 0 ]; then
+      for _gfc_nf in "${_gfc_nfiles[@]}"; do
+        while IFS= read -r _gfc_nl || [ -n "$_gfc_nl" ]; do
+          _gfc_nl="${_gfc_nl%$'\r'}"
+          _gfc_nt="${_gfc_nl#"${_gfc_nl%%[![:space:]]*}"}"
+          _gfc_nt="${_gfc_nt%"${_gfc_nt##*[![:space:]]}"}"
+          case "$_gfc_nt" in ""|"#"*|";"*) continue ;; esac
+          [[ "$_gfc_nt" =~ $_gfc_inc_re ]] && return 0
+        done < "$_gfc_nf" 2>/dev/null
+      done
+    fi
     if command -v sha256sum >/dev/null 2>&1; then
       read -r _gfc_h _gfc_rest < <(
         {

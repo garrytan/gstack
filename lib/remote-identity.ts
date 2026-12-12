@@ -167,13 +167,33 @@ function resolveIncludeTarget(commonDir: string, rawPath: string): string {
   return join(commonDir, rawPath);
 }
 
+const INCLUDE_HEADER_RE = /^\[\s*include(?:if)?(?:\s|\]|")/i;
+const STATIC_INCLUDE_IF_RE = /^\[\s*includeif\s+"gitdir(?:\/i)?:/i;
+
+function isDynamicIncludeHeader(trimmed: string): boolean {
+  return /^\[\s*includeif(?:\s|\]|")/i.test(trimmed) && !STATIC_INCLUDE_IF_RE.test(trimmed);
+}
+
+function hasNestedIncludeDirective(buf: Buffer): boolean {
+  for (const rawLine of buf.toString("utf8").split(/\r?\n/)) {
+    const t = rawLine.trim();
+    if (!t || t.startsWith("#") || t.startsWith(";")) continue;
+    if (INCLUDE_HEADER_RE.test(t)) return true;
+  }
+  return false;
+}
+
 function hashComplexGitConfig(commonDir: string, cfgBytes: Buffer, includePaths: string[]): string {
   const h = createHash("sha256");
   h.update(cfgBytes);
   h.update("\n---worktree---\n");
   try {
     const wtPath = join(commonDir, "config.worktree");
-    if (existsSync(wtPath)) h.update(readFileSync(wtPath));
+    if (existsSync(wtPath)) {
+      const wtBytes = readFileSync(wtPath);
+      if (hasNestedIncludeDirective(wtBytes)) return "";
+      h.update(wtBytes);
+    }
   } catch {
     // unreadable worktree config still leaves marker in digest
   }
@@ -182,7 +202,11 @@ function hashComplexGitConfig(commonDir: string, cfgBytes: Buffer, includePaths:
     const target = resolveIncludeTarget(commonDir, rawInc);
     if (!target) continue;
     try {
-      if (existsSync(target)) h.update(readFileSync(target));
+      if (existsSync(target)) {
+        const incBytes = readFileSync(target);
+        if (hasNestedIncludeDirective(incBytes)) return "";
+        h.update(incBytes);
+      }
     } catch {
       // missing or unreadable include still records its raw path
     }
@@ -209,14 +233,16 @@ export function readGitConfigOrigin(commonDir: string): GitConfigOrigin {
     let inOrigin = false;
     let inInclude = false;
     let sawComplex = hasWorktree;
+    let sawDynamic = false;
     let firstUrl = "";
     const includePaths: string[] = [];
     for (const rawLine of text.split(/\r?\n/)) {
       const trimmed = rawLine.trim();
       if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) continue;
       if (trimmed.startsWith("[")) {
-        if (/^\[\s*include(?:if)?(?:\s|\]|")/i.test(trimmed)) {
+        if (INCLUDE_HEADER_RE.test(trimmed)) {
           sawComplex = true;
+          if (isDynamicIncludeHeader(trimmed)) sawDynamic = true;
           inInclude = true;
           inOrigin = false;
           continue;
@@ -231,7 +257,10 @@ export function readGitConfigOrigin(commonDir: string): GitConfigOrigin {
           let pv = pm[1].trim();
           if (!pv.startsWith('"')) pv = pv.replace(/\s+[#;].*$/, "").trim();
           else if (pv.length >= 2 && pv.endsWith('"')) pv = pv.slice(1, -1);
-          if (pv && includePaths.length < 4) includePaths.push(pv);
+          if (pv) {
+            if (includePaths.length < 4) includePaths.push(pv);
+            else sawDynamic = true;
+          }
         }
         continue;
       }
@@ -248,7 +277,7 @@ export function readGitConfigOrigin(commonDir: string): GitConfigOrigin {
       }
     }
     if (sawComplex) {
-      return { status: "complex", url: "", fp: hashComplexGitConfig(commonDir, cfgBytes, includePaths) };
+      return { status: "complex", url: "", fp: sawDynamic ? "" : hashComplexGitConfig(commonDir, cfgBytes, includePaths) };
     }
     if (firstUrl) {
       return { status: "ok", url: firstUrl, fp: createHash("sha256").update(firstUrl).digest("hex").slice(0, 16) };

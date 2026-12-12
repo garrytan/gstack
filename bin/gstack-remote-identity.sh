@@ -252,8 +252,24 @@ _gri_hash_stream_16() {
   _gri_hs_out="${h:0:16}"
 }
 
+_gri_file_has_include() {
+  local f="$1" l="" t="" _re='^\[[[:space:]]*[Ii][Nn][Cc][Ll][Uu][Dd][Ee]([Ii][Ff])?[][[:space:]"]'
+  [ -f "$f" ] || return 1
+  while IFS= read -r l || [ -n "$l" ]; do
+    l="${l%$'\r'}"
+    t="${l#"${l%%[![:space:]]*}"}"
+    t="${t%"${t##*[![:space:]]}"}"
+    case "$t" in ""|"#"*|";"*) continue ;; esac
+    [[ "$t" =~ $_re ]] && return 0
+  done < "$f" 2>/dev/null
+  return 1
+}
+
 gstack_git_config_origin() {
-  local cdir="$1" line="" trimmed="" in_origin=0 in_inc=0 saw_complex=0 val="" pval="" inc_cnt=0 target="" _inc_re='^\[[[:space:]]*[Ii][Nn][Cc][Ll][Uu][Dd][Ee]([Ii][Ff])?[][[:space:]"]'
+  local cdir="$1" line="" trimmed="" in_origin=0 in_inc=0 saw_complex=0 saw_dynamic=0 val="" pval="" inc_cnt=0 target=""
+  local _inc_re='^\[[[:space:]]*[Ii][Nn][Cc][Ll][Uu][Dd][Ee]([Ii][Ff])?[][[:space:]"]'
+  local _incif_re='^\[[[:space:]]*[Ii][Nn][Cc][Ll][Uu][Dd][Ee][Ii][Ff][][[:space:]"]'
+  local _static_incif_re='^\[[[:space:]]*[Ii][Nn][Cc][Ll][Uu][Dd][Ee][Ii][Ff][[:space:]]+"[Gg][Ii][Tt][Dd][Ii][Rr](/[Ii])?:'
   local -a inc_paths=()
   _gri_cfg_status="none"
   _gri_cfg_origin=""
@@ -274,6 +290,9 @@ gstack_git_config_origin() {
         "["*)
           if [[ "$trimmed" =~ $_inc_re ]]; then
             saw_complex=1; in_inc=1; in_origin=0
+            if [[ "$trimmed" =~ $_incif_re ]] && ! [[ "$trimmed" =~ $_static_incif_re ]]; then
+              saw_dynamic=1
+            fi
             continue
           fi
           in_inc=0
@@ -285,7 +304,7 @@ gstack_git_config_origin() {
           continue ;;
       esac
       if [ "$in_inc" -eq 1 ]; then
-        if [ "$inc_cnt" -lt 4 ] && [[ "$trimmed" =~ ^[Pp][Aa][Tt][Hh][[:space:]]*=[[:space:]]*(.*)$ ]]; then
+        if [[ "$trimmed" =~ ^[Pp][Aa][Tt][Hh][[:space:]]*=[[:space:]]*(.*)$ ]]; then
           pval="${BASH_REMATCH[1]}"
           pval="${pval#"${pval%%[![:space:]]*}"}"
           pval="${pval%"${pval##*[![:space:]]}"}"
@@ -294,8 +313,12 @@ gstack_git_config_origin() {
             *) pval="${pval%%[[:space:]]#*}"; pval="${pval%%[[:space:]];*}"; pval="${pval%"${pval##*[![:space:]]}"}" ;;
           esac
           if [ -n "$pval" ]; then
-            inc_paths+=("$pval")
-            inc_cnt=$((inc_cnt + 1))
+            if [ "$inc_cnt" -lt 4 ]; then
+              inc_paths+=("$pval")
+              inc_cnt=$((inc_cnt + 1))
+            else
+              saw_dynamic=1
+            fi
           fi
         fi
         continue
@@ -319,6 +342,23 @@ gstack_git_config_origin() {
   if [ "$saw_complex" -eq 1 ]; then
     _gri_cfg_status="complex"
     _gri_cfg_origin=""
+    if [ "$saw_dynamic" -eq 0 ] && [ -f "$cdir/config.worktree" ] && _gri_file_has_include "$cdir/config.worktree"; then
+      saw_dynamic=1
+    fi
+    if [ "$saw_dynamic" -eq 0 ] && [ "${#inc_paths[@]}" -gt 0 ]; then
+      for pval in "${inc_paths[@]}"; do
+        case "$pval" in
+          ("~/"*) target="${HOME:+${HOME%/}/${pval:2}}" ;;
+          (/*|[A-Za-z]:/*|[A-Za-z]:\\*) target="$pval" ;;
+          (*) target="$cdir/$pval" ;;
+        esac
+        if [ -n "$target" ] && _gri_file_has_include "$target"; then
+          saw_dynamic=1
+          break
+        fi
+      done
+    fi
+    [ "$saw_dynamic" -eq 1 ] && return 0
     _gri_hash_stream_16 < <(
       [ -f "$cdir/config" ] && cat "$cdir/config" 2>/dev/null || true
       printf '\n---worktree---\n'

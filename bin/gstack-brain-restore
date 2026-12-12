@@ -128,11 +128,16 @@ mkdir -p "$GSTACK_HOME"
 if [ ! -d "$GSTACK_HOME/.git" ]; then
   # No existing git → check if we'd clobber anything allowlisted.
   # Read the new allowlist globs and see if any existing files would collide.
+  CLOBBER_RC=0
   CLOBBER_RISK=$(python3 - "$GSTACK_HOME" "$STAGING/repo" <<'PYEOF'
 import sys, os, subprocess
 home, repo = sys.argv[1:3]
 res = subprocess.run(["git", "-C", repo, "ls-tree", "-r", "-z", "--name-only", "HEAD"], capture_output=True)
-tracked = [p for p in res.stdout.decode("utf-8", "surrogateescape").split("\0") if p] if res.returncode == 0 else []
+if res.returncode != 0:
+    err = res.stderr.decode("utf-8", "replace").strip() or f"exit {res.returncode}"
+    print(f"git ls-tree failed while checking restore safety: {err}", file=sys.stderr)
+    sys.exit(1)
+tracked = [p for p in res.stdout.decode("utf-8", "surrogateescape").split("\0") if p]
 tracked_set = set(tracked)
 risks = []
 for rel in tracked:
@@ -155,7 +160,7 @@ def read_identity(path):
     try:
         with open(path, "r", encoding="utf-8") as f:
             lines = [ln.strip() for ln in f.read().splitlines() if ln.strip()]
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     return lines[0] if len(lines) == 1 else None
 
@@ -185,7 +190,13 @@ for slug in backup_slugs:
                 risks.append(f"projects/{slug}/ (.repo-identity mismatch)")
     elif has_backup_id:
         extra_local = False
-        for walk_root, _dirs, walk_files in os.walk(local_dir):
+        for walk_root, walk_dirs, walk_files in os.walk(local_dir):
+            for dname in walk_dirs:
+                if os.path.islink(os.path.join(walk_root, dname)):
+                    extra_local = True
+                    break
+            if extra_local:
+                break
             for fname in walk_files:
                 frel = os.path.relpath(os.path.join(walk_root, fname), home).replace(os.sep, "/")
                 if frel not in tracked_set:
@@ -202,8 +213,8 @@ if len(risks) > 5:
     print(f"...and {len(risks) - 5} more")
 sys.exit(0 if not risks else 2)
 PYEOF
-  ) || true
-  if [ -n "$CLOBBER_RISK" ]; then
+  ) || CLOBBER_RC=$?
+  if [ "$CLOBBER_RC" -eq 2 ] || [ -n "$CLOBBER_RISK" ]; then
     cat >&2 <<EOF
 gstack-brain-restore: ~/.gstack/ has existing allowlisted files that would
 be clobbered by restore:
@@ -215,6 +226,9 @@ Back these up first, or run this command on a machine with an empty
 machine, you probably want to run gstack-brain-init instead (to create a
 new brain repo with this machine's state).
 EOF
+    exit 1
+  elif [ "$CLOBBER_RC" -ne 0 ]; then
+    echo "gstack-brain-restore: restore safety preflight failed (exit $CLOBBER_RC); refusing to overwrite $GSTACK_HOME" >&2
     exit 1
   fi
 fi

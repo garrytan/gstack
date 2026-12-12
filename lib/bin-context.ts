@@ -112,6 +112,19 @@ export function outermostProjectRoot(startDir: string): string {
  * repo's remote (outermost wins). git spawns only at `.git`-bearing ancestors
  * — typically one. Exported for the parity tests.
  */
+function gitRawOriginUrl(dir: string): string {
+  const r = spawnSync("git", ["-C", dir, "config", "--get-all", "remote.origin.url"], {
+    encoding: "utf-8",
+    timeout: 10_000,
+  });
+  if (r.status !== 0) return "";
+  for (const raw of (r.stdout || "").split(/\r?\n/)) {
+    const u = raw.trim();
+    if (u) return u;
+  }
+  return "";
+}
+
 export function outermostRemoteRepo(startDir: string): { root: string; url: string } {
   let dir = startDir;
   let root = "";
@@ -119,8 +132,7 @@ export function outermostRemoteRepo(startDir: string): { root: string; url: stri
   let depth = 0;
   while (dir && dir !== "/" && depth < 64) {
     if (existsSync(join(dir, ".git"))) {
-      const r = spawnSync("git", ["-C", dir, "remote", "get-url", "origin"], { encoding: "utf-8", timeout: 10_000 });
-      const u = r.status === 0 ? (r.stdout || "").trim() : "";
+      const u = gitRawOriginUrl(dir);
       if (u) {
         root = dir;
         url = u;
@@ -314,8 +326,53 @@ function isValidIdentity(id: string): boolean {
   return /^(remote|git|dir):.+/.test(id) && !/[\r\n]/.test(id);
 }
 
-function identityMatches(owner: string, primaryId: string, localId: string): boolean {
-  return owner !== "" && (owner === primaryId || (localId !== "" && owner === localId));
+function identityMatches(owner: string, primaryId: string, localId: string, prevDirId = ""): boolean {
+  return (
+    owner !== "" &&
+    (owner === primaryId || (localId !== "" && owner === localId) || (prevDirId !== "" && owner === prevDirId))
+  );
+}
+
+function shouldUpgradeIdentity(
+  allowLocalFallback: boolean,
+  owner: string,
+  primaryId: string,
+  localId: string,
+  prevDirId: string,
+): boolean {
+  if (!allowLocalFallback || primaryId === owner) return false;
+  if (primaryId.startsWith("remote:") && owner === localId) return true;
+  if (prevDirId !== "" && owner === prevDirId) return true;
+  return false;
+}
+
+function findUniqueRemoteBucket(stateRoot: string, primaryId: string): string {
+  if (!primaryId.startsWith("remote:")) return "";
+  const pdir = join(stateRoot, "projects");
+  try {
+    const st = lstatSync(pdir);
+    if (st.isSymbolicLink() || !st.isDirectory()) return "";
+  } catch {
+    return "";
+  }
+  let entries: string[];
+  try {
+    entries = readdirSync(pdir);
+  } catch {
+    return "";
+  }
+  let found = "";
+  let count = 0;
+  for (const name of entries) {
+    if (!name || name === "." || name === ".." || sanitizeSlug(name) !== name) continue;
+    const owner = readRepoIdentity(stateRoot, name);
+    if (owner === primaryId) {
+      count += 1;
+      if (count === 1) found = name;
+      else return "";
+    }
+  }
+  return count === 1 ? found : "";
 }
 
 function readRepoIdentity(stateRoot: string, slug: string): string {
@@ -477,14 +534,15 @@ function v3ConfigAgreesWithCheckout(v3: ParsedV3Entry, cwd: string, markerRoot: 
   return true;
 }
 
-function localIdentityFor(anchor: string): { localId: string; anchorCommon: string; mainRoot: string } {
+function localIdentityFor(anchor: string): { localId: string; prevDirId: string; anchorCommon: string; mainRoot: string } {
   const phys = safeRealpath(anchor);
   const anchorCommon = existsSync(join(phys, ".git")) ? gitCommonDir(phys) : "";
   if (anchorCommon) {
     const mainRoot = basename(anchorCommon) === ".git" ? dirname(anchorCommon) : "";
-    return { localId: `git:${normalizeIdentityPath(anchorCommon)}`, anchorCommon, mainRoot };
+    const prevDirId = mainRoot ? `dir:${normalizeIdentityPath(mainRoot)}` : "";
+    return { localId: `git:${normalizeIdentityPath(anchorCommon)}`, prevDirId, anchorCommon, mainRoot };
   }
-  return { localId: `dir:${normalizeIdentityPath(phys)}`, anchorCommon: "", mainRoot: "" };
+  return { localId: `dir:${normalizeIdentityPath(phys)}`, prevDirId: "", anchorCommon: "", mainRoot: "" };
 }
 
 function linkedWorktreeRoots(commonDir: string): string[] {
@@ -613,6 +671,7 @@ function livePathDiffersFromOwn(
   localId: string,
   ownCfgFp: string,
   allowGitSpawn: boolean,
+  prevDirId = "",
 ): boolean {
   let st;
   try {
@@ -635,14 +694,14 @@ function livePathDiffersFromOwn(
   const liveLocalId = anchorCommon
     ? `git:${normalizeIdentityPath(anchorCommon)}`
     : `dir:${normalizeIdentityPath(safeRealpath(anchor))}`;
-  if (identityMatches(liveLocalId, primaryId, localId)) return false;
+  if (identityMatches(liveLocalId, primaryId, localId, prevDirId)) return false;
 
   const fo = fastOutermostOrigin(probeDir, "");
   if (!fo.complex && fo.url) {
     const cand = remoteSlug(fo.url);
     if (cand && cand !== "." && cand !== ".." && !cand.includes("/")) {
       const liveRemoteId = remoteIdentity(fo.url, safeRealpath(fo.root));
-      if (identityMatches(liveRemoteId, primaryId, localId)) return false;
+      if (identityMatches(liveRemoteId, primaryId, localId, prevDirId)) return false;
     }
   }
   if (allowGitSpawn && (fo.complex || fo.url || anchorCommon)) {
@@ -651,7 +710,7 @@ function livePathDiffersFromOwn(
       const cand = remoteSlug(remote.url);
       if (cand && cand !== "." && cand !== ".." && !cand.includes("/")) {
         const liveRemoteId = remoteIdentity(remote.url, safeRealpath(remote.root));
-        if (identityMatches(liveRemoteId, primaryId, localId)) return false;
+        if (identityMatches(liveRemoteId, primaryId, localId, prevDirId)) return false;
       }
     }
   }
@@ -667,6 +726,7 @@ function inspectCompetingCacheEntries(
   markerRoot: string,
   ownCfgFp = "",
   allowGitSpawn = true,
+  prevDirId = "",
 ): { competing: boolean; sameIdentityLiveV2: boolean } {
   let sameIdentityLiveV2 = false;
   const cacheDir = join(stateRoot, "slug-cache");
@@ -683,7 +743,7 @@ function inspectCompetingCacheEntries(
       const parsed = parseV3Entry(join(dir, name));
       if (!parsed) continue;
       if (parsed.slug !== candidate && parsed.legacy !== candidate) continue;
-      if (!identityMatches(parsed.id, primaryId, localId)) return { competing: true, sameIdentityLiveV2 };
+      if (!identityMatches(parsed.id, primaryId, localId, prevDirId)) return { competing: true, sameIdentityLiveV2 };
     }
   }
   // 2. Check v2 marker entries (unambiguous escaped keys).
@@ -722,7 +782,7 @@ function inspectCompetingCacheEntries(
         const livePaths = resolveLivePathsForV2Key(name);
         if (livePaths.length === 0) continue; // stale entry from removed worktree/clone
         for (const lp of livePaths) {
-          if (livePathDiffersFromOwn(lp, primaryId, localId, ownCfgFp, allowGitSpawn)) {
+          if (livePathDiffersFromOwn(lp, primaryId, localId, ownCfgFp, allowGitSpawn, prevDirId)) {
             return { competing: true, sameIdentityLiveV2: false };
           }
         }
@@ -746,8 +806,9 @@ function hasCompetingCacheEntry(
   markerRoot: string,
   ownCfgFp = "",
   allowGitSpawn = true,
+  prevDirId = "",
 ): boolean {
-  return inspectCompetingCacheEntries(stateRoot, candidate, primaryId, localId, ownV2, markerRoot, ownCfgFp, allowGitSpawn).competing;
+  return inspectCompetingCacheEntries(stateRoot, candidate, primaryId, localId, ownV2, markerRoot, ownCfgFp, allowGitSpawn, prevDirId).competing;
 }
 
 function inspectLegacyCheckpoints(
@@ -824,10 +885,12 @@ function atomicClaimRepoIdentity(
   primaryId: string,
   localId: string,
   allowLocalFallback = true,
+  prevDirId = "",
 ): { status: "owned"; claimedId: string } | { status: "foreign" } | { status: "readonly" } {
   const bucket = join(stateRoot, "projects", slug);
   const idFile = join(bucket, REPO_IDENTITY_FILE);
   const effLocal = allowLocalFallback ? localId : "";
+  const effPrev = allowLocalFallback ? prevDirId : "";
   try {
     const bst = lstatSync(bucket);
     if (bst.isSymbolicLink() || !bst.isDirectory()) return { status: "foreign" };
@@ -838,8 +901,8 @@ function atomicClaimRepoIdentity(
     const ist = lstatSync(idFile);
     if (ist.isSymbolicLink() || !ist.isFile()) return { status: "foreign" };
     const owner = readRepoIdentity(stateRoot, slug);
-    if (!identityMatches(owner, primaryId, effLocal)) return { status: "foreign" };
-    if (allowLocalFallback && primaryId.startsWith("remote:") && owner === localId && upgradeRepoIdentity(stateRoot, slug, primaryId)) {
+    if (!identityMatches(owner, primaryId, effLocal, effPrev)) return { status: "foreign" };
+    if (shouldUpgradeIdentity(allowLocalFallback, owner, primaryId, localId, prevDirId) && upgradeRepoIdentity(stateRoot, slug, primaryId)) {
       return { status: "owned", claimedId: primaryId };
     }
     return { status: "owned", claimedId: owner };
@@ -887,8 +950,8 @@ function atomicClaimRepoIdentity(
       owner = readRepoIdentity(stateRoot, slug);
     }
   }
-  if (identityMatches(owner, primaryId, effLocal)) {
-    if (allowLocalFallback && primaryId.startsWith("remote:") && owner === localId && upgradeRepoIdentity(stateRoot, slug, primaryId)) {
+  if (identityMatches(owner, primaryId, effLocal, effPrev)) {
+    if (shouldUpgradeIdentity(allowLocalFallback, owner, primaryId, localId, prevDirId) && upgradeRepoIdentity(stateRoot, slug, primaryId)) {
       return { status: "owned", claimedId: primaryId };
     }
     return { status: "owned", claimedId: owner };
@@ -909,8 +972,39 @@ function claimOrDisambiguateBucket(
   isHashedRemoteSlug = false,
   ownCfgFp = "",
   allowLocalFallback = true,
+  prevDirId = "",
 ): { slug: string; claimedId: string; readonly: boolean; contestedLegacy: string } {
   const effLocal = allowLocalFallback ? localId : "";
+  const effPrev = allowLocalFallback ? prevDirId : "";
+  const baseBucket = join(stateRoot, "projects", baseSlug);
+  const baseIdFile = join(baseBucket, REPO_IDENTITY_FILE);
+  let baseOwned = false;
+  let baseHasIdEntry = false;
+  let baseIsSymlink = false;
+  try {
+    const bst = lstatSync(baseBucket);
+    baseIsSymlink = bst.isSymbolicLink();
+    if (!baseIsSymlink && bst.isDirectory()) {
+      try {
+        const ist = lstatSync(baseIdFile);
+        baseHasIdEntry = true;
+        if (!ist.isSymbolicLink() && ist.isFile()) {
+          baseOwned = identityMatches(readRepoIdentity(stateRoot, baseSlug), primaryId, effLocal, effPrev);
+        }
+      } catch {
+        baseHasIdEntry = false;
+      }
+    }
+  } catch {
+    // base bucket absent
+  }
+  if (!baseOwned && primaryId.startsWith("remote:")) {
+    if (baseHasIdEntry || baseIsSymlink || !bucketHasUserFiles(baseBucket)) {
+      const existing = findUniqueRemoteBucket(stateRoot, primaryId);
+      if (existing) return { slug: existing, claimedId: primaryId, readonly: false, contestedLegacy: "" };
+    }
+  }
+
   const tryCandidate = (
     slug: string,
     isBase: boolean,
@@ -933,34 +1027,39 @@ function claimOrDisambiguateBucket(
     }
     if (hasIdFile) {
       const owner = readRepoIdentity(stateRoot, slug);
-      if (!identityMatches(owner, primaryId, effLocal)) return { status: "foreign" };
-      if (allowLocalFallback && primaryId.startsWith("remote:") && owner === localId && upgradeRepoIdentity(stateRoot, slug, primaryId)) {
+      if (!identityMatches(owner, primaryId, effLocal, effPrev)) return { status: "foreign" };
+      if (shouldUpgradeIdentity(allowLocalFallback, owner, primaryId, localId, prevDirId) && upgradeRepoIdentity(stateRoot, slug, primaryId)) {
         return { status: "owned", claimedId: primaryId };
       }
       return { status: "owned", claimedId: owner };
     }
     const hasFiles = bucketHasUserFiles(bucket);
     if (!hasFiles) {
-      if (isBase && hasCompetingCacheEntry(stateRoot, slug, primaryId, localId, ownV2, markerRoot, ownCfgFp, true)) {
+      if (isBase && hasCompetingCacheEntry(stateRoot, slug, primaryId, localId, ownV2, markerRoot, ownCfgFp, true, prevDirId)) {
         return { status: "foreign" };
       }
-      return atomicClaimRepoIdentity(stateRoot, slug, primaryId, localId, allowLocalFallback);
+      return atomicClaimRepoIdentity(stateRoot, slug, primaryId, localId, allowLocalFallback, prevDirId);
     }
     // Non-empty legacy bucket without .repo-identity: claim ONLY with independent ownership evidence.
     const cp = inspectLegacyCheckpoints(bucket, canonRemote, ownRoots);
     if (cp.foreign > 0) return { status: "ambiguous" };
-    const cacheInfo = inspectCompetingCacheEntries(stateRoot, slug, primaryId, localId, ownV2, markerRoot, ownCfgFp, true);
+    const cacheInfo = inspectCompetingCacheEntries(stateRoot, slug, primaryId, localId, ownV2, markerRoot, ownCfgFp, true, prevDirId);
     if (cacheInfo.competing) return { status: "ambiguous" };
     if (cp.matches === 0 && !(isBase && (seededFromV2 || isHashedRemoteSlug || (primaryId.startsWith("remote:") && cacheInfo.sameIdentityLiveV2)))) {
       return { status: "ambiguous" };
     }
-    return atomicClaimRepoIdentity(stateRoot, slug, primaryId, localId, allowLocalFallback);
+    return atomicClaimRepoIdentity(stateRoot, slug, primaryId, localId, allowLocalFallback, prevDirId);
   };
 
   const first = tryCandidate(baseSlug, true);
   if (first.status === "owned") return { slug: baseSlug, claimedId: first.claimedId, readonly: false, contestedLegacy: "" };
   if (first.status === "readonly") return { slug: baseSlug, claimedId: "", readonly: true, contestedLegacy: "" };
   const contestedLegacy = first.status === "ambiguous" ? baseSlug : "";
+
+  if (primaryId.startsWith("remote:")) {
+    const existing = findUniqueRemoteBucket(stateRoot, primaryId);
+    if (existing) return { slug: existing, claimedId: primaryId, readonly: false, contestedLegacy };
+  }
 
   for (let attempt = 0; attempt < 64; attempt++) {
     const candidate = collisionSlug(baseSlug, primaryId, attempt);
@@ -1124,12 +1223,11 @@ function markerSlug(stateRoot: string, cwd: string, root: string): string {
     return v3.slug;
   }
 
-  const { localId, anchorCommon, mainRoot } = localIdentityFor(root);
+  const { localId, prevDirId, anchorCommon, mainRoot } = localIdentityFor(root);
   let url = "";
   let derivedRemote = "";
   if (existsSync(join(root, ".git"))) {
-    const r = spawnSync("git", ["-C", root, "remote", "get-url", "origin"], { encoding: "utf-8", timeout: 10_000 });
-    url = r.status === 0 ? (r.stdout || "").trim() : "";
+    url = gitRawOriginUrl(root);
     const cand = url ? remoteSlug(url) : "";
     if (cand && cand !== "." && cand !== ".." && !cand.includes("/")) derivedRemote = cand;
   }
@@ -1139,7 +1237,7 @@ function markerSlug(stateRoot: string, cwd: string, root: string): string {
 
   const v3Replaced = Boolean(
     v3 &&
-      (((v3.id.startsWith("remote:") || v3.id.startsWith("git:")) && !identityMatches(v3.id, primaryId, localId)) ||
+      (((v3.id.startsWith("remote:") || v3.id.startsWith("git:")) && !identityMatches(v3.id, primaryId, localId, prevDirId)) ||
         (v3.rem !== "" && canonRemote !== "" && canonRemote !== v3.rem)),
   );
   let v2Seed = "";
@@ -1172,6 +1270,7 @@ function markerSlug(stateRoot: string, cwd: string, root: string): string {
     isHashedRemote,
     cfgFp,
     !v3Replaced,
+    prevDirId,
   );
   if (!claim.readonly && claim.claimedId) {
     writeCacheEntry(v3File, formatV3Entry(claim.slug, claim.claimedId, cfgFp, claim.contestedLegacy, canonRemote));
@@ -1225,7 +1324,7 @@ export function readVersionedSlugCache(stateRoot: string, cwd: string, opts: { s
   if (!slug || slug === "." || slug === "..") return undefined;
 
   const projectRoot = marker || outermostProjectRoot(cwd);
-  const { localId, anchorCommon, mainRoot } = localIdentityFor(projectRoot || cwd);
+  const { localId, prevDirId, anchorCommon, mainRoot } = localIdentityFor(projectRoot || cwd);
   const fastOrigin = fastOutermostOrigin(cwd, marker);
   if (fastOrigin.complex) return undefined;
   const fastCfgFp = fastOrigin.url ? createHash("sha256").update(fastOrigin.url).digest("hex").slice(0, 16) : "none";
@@ -1235,11 +1334,11 @@ export function readVersionedSlugCache(stateRoot: string, cwd: string, opts: { s
 
   const owner = readRepoIdentity(stateRoot, slug);
   if (owner) {
-    return identityMatches(owner, fastPrimaryId, localId) ? slug : undefined;
+    return identityMatches(owner, fastPrimaryId, localId, prevDirId) ? slug : undefined;
   }
   const common = anchorCommon || gitCommonDir(cwd);
   const ownV2 = collectOwnV2Keys(cwd, common, projectRoot, mainRoot);
-  if (hasCompetingCacheEntry(stateRoot, slug, fastPrimaryId, localId, ownV2, marker, fastCfgFp, false)) {
+  if (hasCompetingCacheEntry(stateRoot, slug, fastPrimaryId, localId, ownV2, marker, fastCfgFp, false, prevDirId)) {
     return undefined;
   }
   const fastCanonRemote = fastRemoteValid ? canonicalRemote(fastOrigin.url).canonical : "";
@@ -1294,11 +1393,7 @@ export function slugFromEnvironment(
     const oldBugShape = candidate === pwdBase && projectRoot !== "" && projectRoot !== cwd;
     if (oldBugShape) return true;
     if (projectRoot !== "" && candidate === rootBase && existsSync(join(projectRoot, ".git"))) {
-      const rootOrigin = spawnSync("git", ["-C", projectRoot, "remote", "get-url", "origin"], {
-        encoding: "utf-8",
-        timeout: 10_000,
-      });
-      const rootUrl = rootOrigin.status === 0 ? (rootOrigin.stdout || "").trim() : "";
+      const rootUrl = gitRawOriginUrl(projectRoot);
       if (!rootUrl) {
         const r = resolveRemote();
         if (r.url !== "" && r.root !== projectRoot) return true;
@@ -1340,7 +1435,7 @@ export function slugFromEnvironment(
   const { url: remoteUrl, root: remoteRoot } = resolveRemote();
   const remoteCand = remoteUrl ? remoteSlug(remoteUrl) : "";
   const validRemote = remoteCand !== "" && remoteCand !== "." && remoteCand !== ".." && !remoteCand.includes("/");
-  const { localId, anchorCommon, mainRoot } = localIdentityFor(projectRoot || cwd);
+  const { localId, prevDirId, anchorCommon, mainRoot } = localIdentityFor(projectRoot || cwd);
   const common = anchorCommon || gitCommonDir(cwd);
   const physRemoteRoot = remoteRoot ? safeRealpath(remoteRoot) : "";
   const primaryId = validRemote ? remoteIdentity(remoteUrl, physRemoteRoot) || localId : localId;
@@ -1348,7 +1443,7 @@ export function slugFromEnvironment(
   const cfgFp = effectiveOriginConfigFp(cwd, "");
   const v3Replaced = Boolean(
     v3Parsed &&
-      (((v3Parsed.id.startsWith("remote:") || v3Parsed.id.startsWith("git:")) && !identityMatches(v3Parsed.id, primaryId, localId)) ||
+      (((v3Parsed.id.startsWith("remote:") || v3Parsed.id.startsWith("git:")) && !identityMatches(v3Parsed.id, primaryId, localId, prevDirId)) ||
         (v3Parsed.rem !== "" && canonRemote !== "" && canonRemote !== v3Parsed.rem)),
   );
 
@@ -1363,7 +1458,7 @@ export function slugFromEnvironment(
       const cached = sanitizeSlug((versioned ? raw.slice(SLUG_CACHE_VERSION_PREFIX.length) : raw).trim());
       if (cached && cached !== "." && cached !== ".." && !isBugShape(cached)) {
         const seedOwner = readRepoIdentity(home, cached);
-        if (!seedOwner || identityMatches(seedOwner, primaryId, localId)) {
+        if (!seedOwner || identityMatches(seedOwner, primaryId, localId, prevDirId)) {
           baseSlug = cached;
           seededFromV2 = true;
         }
@@ -1414,6 +1509,7 @@ export function slugFromEnvironment(
     isHashedRemote,
     cfgFp,
     !v3Replaced,
+    prevDirId,
   );
 
   // 4. Publish v3 cache and v2-compatible cache ONLY after ownership is durably recorded.
