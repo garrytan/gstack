@@ -1584,7 +1584,7 @@ the same tab, then repeat the touch command.
 
 **Meaning.** The tab failed its post-termination responsiveness check and was quarantined to protect subsequent commands.
 
-**Fix.** Close and recreate the tab with `$B closetab --tab-id <N> && $B newtab <url>`.
+**Fix.** Close and recreate the tab with `$B closetab <N> && $B newtab <url>`.
 
 <a id="browse-run-code-denied"></a>
 ### ``RUN_CODE_DENIED``

@@ -187,7 +187,7 @@ export interface WorkerOutcome {
   savedArtifacts: StagedArtifactInput[];
   artifactLimitError: string | null;
   killReason: null | {
-    code: 'RUN_CODE_TIMEOUT' | 'RUN_CODE_MEMORY' | 'RUN_CODE_IPC_BACKPRESSURE' | 'RUN_CODE_TAB_CLOSED' | 'RUN_CODE_WORKER_FAILED';
+    code: 'RUN_CODE_TIMEOUT' | 'RUN_CODE_MEMORY' | 'RUN_CODE_IPC_BACKPRESSURE' | 'RUN_CODE_TAB_CLOSED' | 'RUN_CODE_WORKER_FAILED' | 'RUN_CODE_ARTIFACT_LIMIT';
     message: string;
     phase?: string;
   };
@@ -331,6 +331,7 @@ export async function runWorkerSubprocess(ctx: {
   onSpawn: (child: ChildProcess) => void;
   onStarted?: () => void;
   onWorkerActiveChange?: (active: boolean) => void;
+  onRegisterAbort?: (abort: (reason: NonNullable<WorkerOutcome['killReason']>) => void) => void;
 }): Promise<WorkerOutcome> {
   const outcome: WorkerOutcome = {
     doneMsg: null, executionStarted: false, dispatchedOps: 0,
@@ -374,6 +375,7 @@ export async function runWorkerSubprocess(ctx: {
     ctx.proxy.fence();
     void terminateChild(child);
   };
+  ctx.onRegisterAbort?.(triggerKill);
 
   const timeoutTimer = setTimeout(() => {
     triggerKill({
@@ -601,15 +603,25 @@ export async function finalizeRunCodeOutcome(ctx: {
     return buildErrorResult({
       status: 500, code: 'RUN_CODE_TAB_QUARANTINED',
       message: `Tab ${ctx.tabId} stopped responding after ${outcome.killReason?.code || 'termination'} and has been quarantined.`,
-      fix: `Close and recreate tab ${ctx.tabId}: $B closetab --tab-id ${ctx.tabId} && $B newtab <url>. ${formatTargetRecoveryGuidance(ctx.tabId)}`,
+      fix: `Close and recreate tab ${ctx.tabId}: $B closetab ${ctx.tabId} && $B newtab <url>. ${formatTargetRecoveryGuidance(ctx.tabId)}`,
       jsonMode: ctx.json, safeToRetry: false, durationMs,
       dispatchedOps: outcome.dispatchedOps, tabId: ctx.tabId,
       scriptBytes: ctx.scriptBytes, timeoutMs: ctx.timeoutMs, artifacts: confirmedArtifacts,
     });
   }
 
+  const combinedArtifactLimit = ctx.proxyArtifactLimit || outcome.artifactLimitError;
   if (outcome.killReason) {
     const kr = outcome.killReason;
+    if (kr.code === 'RUN_CODE_ARTIFACT_LIMIT' || (kr.code === 'RUN_CODE_TIMEOUT' && combinedArtifactLimit)) {
+      return buildErrorResult({
+        status: 400, code: 'RUN_CODE_ARTIFACT_LIMIT', message: combinedArtifactLimit || kr.message,
+        fix: formatTargetRecoveryGuidance(ctx.tabId, 'Keep total downloads/artifacts within 20 files and 50 MB per run.'),
+        jsonMode: ctx.json, safeToRetry: !outcome.executionStarted, durationMs,
+        dispatchedOps: outcome.dispatchedOps, tabId: ctx.tabId,
+        scriptBytes: ctx.scriptBytes, timeoutMs: ctx.timeoutMs, artifacts: confirmedArtifacts,
+      });
+    }
     if (kr.code === 'RUN_CODE_WORKER_FAILED') {
       return buildWorkerFailedResult(ctx, kr.phase || 'runtime', kr.message, outcome.executionStarted, outcome.dispatchedOps);
     }
@@ -637,7 +649,6 @@ export async function finalizeRunCodeOutcome(ctx: {
   const done = outcome.doneMsg;
   const logs: string[] = Array.isArray(done.logs) ? done.logs : [];
 
-  const combinedArtifactLimit = ctx.proxyArtifactLimit || outcome.artifactLimitError;
   if (combinedArtifactLimit) {
     return buildErrorResult({
       status: 400, code: 'RUN_CODE_ARTIFACT_LIMIT', message: combinedArtifactLimit,

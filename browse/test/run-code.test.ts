@@ -854,7 +854,13 @@ describe('sandboxed headless $B run-code (end-to-end integration)', () => {
       expect(qRes.status).toBe(409);
       const qEnv = JSON.parse(qRes.result);
       expect(qEnv.code).toBe('RUN_CODE_TAB_QUARANTINED');
-      expect(qEnv.error.fix).toContain(`$B closetab --tab-id ${tabId}`);
+      expect(qEnv.error.fix).toContain(`$B closetab ${tabId}`);
+      expect(qEnv.error.fix).not.toContain('--tab-id');
+
+      // Positional closetab on a missing tab id must fail instead of closing the active tab
+      const activeBefore = bm.getActiveTabId();
+      await expect(handleMetaCommand('closetab', ['999999'], bm, async () => {})).rejects.toThrow(/Tab 999999 not found/i);
+      expect(bm.getActiveTabId()).toBe(activeBefore);
 
       // Reading normal page state on a different fresh tab works immediately (slots released!)
       const freshTab = await bm.newTab(app.baseUrl + '/portal');
@@ -947,4 +953,61 @@ describe('sandboxed headless $B run-code (end-to-end integration)', () => {
       fs.rmSync(sharedOut, { recursive: true, force: true });
     }
   }, 20_000);
+
+  test('14. Rejected download aborts waitForEvent("download") promptly with RUN_CODE_ARTIFACT_LIMIT and live POST preserves request.postDataJSON()', async () => {
+    const tabId = await bm.newTab(app.baseUrl + '/portal/invoices');
+    const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-rc-post-dl-'));
+    try {
+      // A. Live POST request over scoped CDP preserves postData / postDataJSON()
+      const postRes = await handleRunCode({
+        args: ['--json', '--', `
+          const reqPromise = page.waitForEvent('request', (r) => r.method() === 'POST' && r.url().includes('/submit-order'));
+          await page.evaluate(async () => {
+            await fetch('/submit-order', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ order: 'ORD-77', qty: 3 }),
+            });
+          });
+          const req = await reqPromise;
+          return { raw: req.postData(), parsed: req.postDataJSON() };
+        `],
+        requestedTabId: tabId, tokenInfo: ROOT_TOKEN, bm,
+      });
+      expect(postRes.status).toBe(200);
+      const postEnv = JSON.parse(postRes.result);
+      expect(postEnv.ok).toBe(true);
+      expect(postEnv.result.parsed).toEqual({ order: 'ORD-77', qty: 3 });
+      expect(postEnv.result.raw).toBe('{"order":"ORD-77","qty":3}');
+
+      // B. Exhaust 20-file budget then trigger a 21st download while awaiting waitForEvent('download')
+      //    Must abort promptly with RUN_CODE_ARTIFACT_LIMIT (NOT hang until 15s RUN_CODE_TIMEOUT)
+      //    and retain all 20 confirmed prior artifacts.
+      const t0 = Date.now();
+      const dlLimitRes = await handleRunCode({
+        args: ['--timeout', '15000', '--out', outDir, '--json', '--', `
+          for (let i = 1; i <= 20; i++) {
+            await saveArtifact('pre-' + i + '.txt', 'item-' + i);
+          }
+          const dlPromise = page.waitForEvent('download');
+          await page.locator('#dl-1').click();
+          await dlPromise;
+          return 'should-not-succeed';
+        `],
+        requestedTabId: tabId, tokenInfo: ROOT_TOKEN, bm,
+      });
+      const elapsedMs = Date.now() - t0;
+      expect(dlLimitRes.status).toBe(400);
+      const dlEnv = JSON.parse(dlLimitRes.result);
+      expect(dlEnv.code).toBe('RUN_CODE_ARTIFACT_LIMIT');
+      expect(elapsedMs).toBeLessThan(8_000);
+      expect(dlEnv.artifacts.length).toBe(20);
+      for (const a of dlEnv.artifacts) {
+        expect(fs.existsSync(a.path)).toBe(true);
+      }
+    } finally {
+      await bm.closeTab(tabId).catch(() => {});
+      fs.rmSync(outDir, { recursive: true, force: true });
+    }
+  }, 25_000);
 });

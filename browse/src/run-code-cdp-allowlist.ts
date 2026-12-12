@@ -145,13 +145,26 @@ export function scrubSensitiveHeaders(headers: unknown): Record<string, string> 
   return out;
 }
 
+function projectPostDataEntries(entries: unknown): Array<{ bytes: string }> | undefined {
+  if (!Array.isArray(entries)) return undefined;
+  const projected: Array<{ bytes: string }> = [];
+  for (const entry of entries) {
+    if (entry && typeof entry === 'object' && typeof (entry as any).bytes === 'string') {
+      projected.push({ bytes: (entry as any).bytes });
+    }
+  }
+  return projected.length > 0 ? projected : undefined;
+}
+
 export function projectNetworkRequest(req: any): Record<string, unknown> | undefined {
   if (!req || typeof req !== 'object') return undefined;
+  const postDataEntries = projectPostDataEntries(req.postDataEntries);
   return {
     url: req.url,
     method: req.method,
     headers: scrubSensitiveHeaders(req.headers) ?? {},
     ...(req.postData !== undefined ? { postData: req.postData } : {}),
+    ...(postDataEntries !== undefined ? { postDataEntries } : {}),
     ...(req.hasPostData !== undefined ? { hasPostData: req.hasPostData } : {}),
     ...(req.initialPriority !== undefined ? { initialPriority: req.initialPriority } : {}),
     ...(req.referrerPolicy !== undefined ? { referrerPolicy: req.referrerPolicy } : {}),

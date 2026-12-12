@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as vm from 'node:vm';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
 import {
   ROOT_ALLOWED_COMMANDS,
@@ -16,6 +17,8 @@ import {
   type CdpMessage,
   type ScopedCdpProxyHandle,
 } from '../src/run-code-cdp-proxy';
+import { projectNetworkRequest } from '../src/run-code-cdp-allowlist';
+import { compileUserScript } from '../src/run-code-worker';
 import { RUN_CODE_SCOPED_SESSION_ID } from '../src/run-code-constants';
 
 const REPO_ROOT = path.resolve(import.meta.dir, '..', '..');
@@ -171,7 +174,7 @@ describe('run-code scoped CDP proxy (Step-0 invariants & security)', () => {
   beforeAll(async () => {
     tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'run-code-proxy-test-'));
     servers = await startTestServers();
-    browser = await chromium.launch({ headless: true });
+    browser = await chromium.launch({ headless: true, ...(process.env.GSTACK_CHROMIUM_PATH ? { executablePath: process.env.GSTACK_CHROMIUM_PATH } : {}) });
     context = await browser.newContext();
   });
 
@@ -611,5 +614,137 @@ describe('run-code scoped CDP proxy (Step-0 invariants & security)', () => {
     });
 
     await page.close();
+  });
+
+  test('7. projectNetworkRequest preserves postDataEntries[].bytes while scrubbing sensitive headers', () => {
+    const b64 = Buffer.from(JSON.stringify({ item: 'widget', qty: 2 }), 'utf8').toString('base64');
+    const projected = projectNetworkRequest({
+      url: 'http://127.0.0.1/submit',
+      method: 'POST',
+      headers: {
+        Cookie: 'session=SECRET',
+        Authorization: 'Bearer SECRET',
+        'Content-Type': 'application/json',
+      },
+      postData: '{"item":"widget","qty":2}',
+      postDataEntries: [{ bytes: b64, unexpected: 'strip-me' }, { bytes: 123 }],
+      hasPostData: true,
+    });
+    expect(projected).toBeDefined();
+    expect(projected!.headers).toEqual({ 'Content-Type': 'application/json' });
+    expect(projected!.postDataEntries).toEqual([{ bytes: b64 }]);
+    expect(projected!.hasPostData).toBe(true);
+  });
+
+  test('8. installPreDispatchGuards rolls back popup listener and context route on both route rejection and timeout', async () => {
+    const artifactsDir = fs.mkdtempSync(path.join(tmpRoot, 'rollback-'));
+    const makeFakePage = (routeImpl: () => Promise<void>) => {
+      const popupListeners = new Set<Function>();
+      const routes: Function[] = [];
+      let unrouteCalls = 0;
+      let detachCalls = 0;
+      let fetchDisableCalls = 0;
+      const fakeCdp = () => ({
+        send: async (method: string) => {
+          if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'F1' } } };
+          if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: 'T1' } };
+          if (method === 'Browser.getVersion') return { protocolVersion: '1.3', product: 'Chrome', userAgent: 'UA' };
+          if (method === 'Fetch.disable') { fetchDisableCalls++; return {}; }
+          return {};
+        },
+        on: () => {},
+        off: () => {},
+        detach: async () => { detachCalls++; },
+      });
+      const fakeContext: any = {
+        pages: () => [],
+        newCDPSession: async () => fakeCdp(),
+        route: async (_pattern: string, handler: Function) => {
+          routes.push(handler);
+          return routeImpl();
+        },
+        unroute: async (_pattern: string, handler: Function) => {
+          unrouteCalls++;
+          const idx = routes.indexOf(handler);
+          if (idx >= 0) routes.splice(idx, 1);
+        },
+      };
+      const fakePage: any = {
+        context: () => fakeContext,
+        on: (ev: string, fn: Function) => { if (ev === 'popup') popupListeners.add(fn); },
+        off: (ev: string, fn: Function) => { if (ev === 'popup') popupListeners.delete(fn); },
+      };
+      return {
+        fakePage,
+        getStats: () => ({
+          popupListeners: popupListeners.size,
+          routes: routes.length,
+          unrouteCalls,
+          detachCalls,
+          fetchDisableCalls,
+        }),
+      };
+    };
+
+    // Case A: context.route rejects after registering route & popup listener
+    const rejected = makeFakePage(() => Promise.reject(new Error('route update failed')));
+    await expect(withScopedCdpProxy({
+      page: rejected.fakePage,
+      artifactsDir,
+      sendFrame: () => {},
+    }, async () => 'unreachable')).rejects.toThrow('route update failed');
+    const rejStats = rejected.getStats();
+    expect(rejStats.popupListeners).toBe(0);
+    expect(rejStats.routes).toBe(0);
+    expect(rejStats.unrouteCalls).toBe(1);
+    expect(rejStats.fetchDisableCalls).toBe(1);
+    expect(rejStats.detachCalls).toBe(2);
+
+    // Case B: context.route stalls indefinitely under initTimeoutMs
+    const stalled = makeFakePage(() => new Promise<void>(() => {}));
+    await expect(withScopedCdpProxy({
+      page: stalled.fakePage,
+      artifactsDir,
+      initTimeoutMs: 60,
+      sendFrame: () => {},
+    }, async () => 'unreachable')).rejects.toThrow(/exceeded timeout/);
+    const stallStats = stalled.getStats();
+    expect(stallStats.popupListeners).toBe(0);
+    expect(stallStats.routes).toBe(0);
+    expect(stallStats.unrouteCalls).toBe(1);
+    expect(stallStats.fetchDisableCalls).toBe(1);
+    expect(stallStats.detachCalls).toBe(2);
+  });
+
+  test('9. compileUserScript executes parenthesized and trailing-comment function expressions cleanly', async () => {
+    let calls = 0;
+    const mockPage: any = { title: async () => { calls++; return 'Mock Title'; } };
+    const helpers = {
+      saveArtifact: async () => {},
+      snapshot: async () => {},
+      sleep: async () => {},
+      settle: async () => {},
+      openTab: async () => {},
+      closeTab: async () => {},
+    };
+    const runExpr = async (src: string) => {
+      calls = 0;
+      const ctx = vm.createContext({ sideEffects: 0 });
+      const compiled = compileUserScript(src, ctx);
+      const out = await compiled.fn(mockPage, helpers);
+      return { out, calls, sideEffects: (ctx as any).sideEffects };
+    };
+
+    expect(await runExpr('async page => page.title(); // end of flow')).toEqual({ out: 'Mock Title', calls: 1, sideEffects: 0 });
+    expect(await runExpr('(async page => page.title())')).toEqual({ out: 'Mock Title', calls: 1, sideEffects: 0 });
+    expect(await runExpr('((async (page) => { return await page.title(); })); /* tail */')).toEqual({ out: 'Mock Title', calls: 1, sideEffects: 0 });
+    expect(await runExpr('async (page) => { const s = "a; // b"; return s + ":" + await page.title(); }; // trailing')).toEqual({ out: 'a; // b:Mock Title', calls: 1, sideEffects: 0 });
+    expect(await runExpr('function next(x) { return x + 1; }\nreturn next(41);')).toEqual({ out: 42, calls: 0, sideEffects: 0 });
+    expect(await runExpr('return await (async () => await page.title())();')).toEqual({ out: 'Mock Title', calls: 1, sideEffects: 0 });
+
+    // Comma expression starting like an arrow function must reject instead of executing twice
+    const badCtx = vm.createContext({ hits: 0 });
+    expect(() => compileUserScript('(a) => a, (hits++, 123)', badCtx)).toThrow(SyntaxError);
+    expect((badCtx as any).hits).toBe(1);
   });
 });

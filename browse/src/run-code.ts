@@ -301,7 +301,7 @@ export async function handleRunCode(input: HandleRunCodeInput): Promise<RunCodeC
     return buildErrorResult({
       status: 409, code: 'RUN_CODE_TAB_QUARANTINED',
       message: `Tab ${tabId} is quarantined after a prior unresponsive run (${quarantineReason}).`,
-      fix: `Close and recreate the tab: $B closetab --tab-id ${tabId} && $B newtab <url>.`,
+      fix: `Close and recreate the tab: $B closetab ${tabId} && $B newtab <url>.`,
       jsonMode: json, safeToRetry: true, durationMs: Date.now() - startTime,
       dispatchedOps: 0, tabId, scriptBytes, timeoutMs,
     });
@@ -457,6 +457,8 @@ async function executeRunCodeLeased(ctx: {
 
   try {
     let childRef: ChildProcess | null = null;
+    let abortWorker: ((reason: NonNullable<WorkerOutcome['killReason']>) => void) | null = null;
+    let earlyArtifactLimit: string | null = null;
     let executionStarted = false;
     let dispatchedOps = 0;
     let backpressureReason: string | null = null;
@@ -490,6 +492,10 @@ async function executeRunCodeLeased(ctx: {
           if (!backpressureReason) backpressureReason = reason;
           if (childRef) void terminateChild(childRef);
         },
+        onArtifactLimit: (reason) => {
+          if (!earlyArtifactLimit) earlyArtifactLimit = reason;
+          abortWorker?.({ code: 'RUN_CODE_ARTIFACT_LIMIT', message: reason });
+        },
         onDispatchedOp: () => { if (executionStarted) dispatchedOps++; },
       }, async (proxy) => {
         outcome = await runWorkerSubprocess({
@@ -497,12 +503,18 @@ async function executeRunCodeLeased(ctx: {
           script: ctx.script, timeoutMs: ctx.timeoutMs, startTime: ctx.startTime,
           page: ctx.page, onSpawn: (c) => { childRef = c; }, onStarted: () => { executionStarted = true; },
           onWorkerActiveChange: (active) => { ctx.bm.setRunCodeWorkerActive(ctx.tabId, active); },
+          onRegisterAbort: (abort) => {
+            abortWorker = abort;
+            if (earlyArtifactLimit) abort({ code: 'RUN_CODE_ARTIFACT_LIMIT', message: earlyArtifactLimit });
+          },
         });
         outcome.dispatchedOps = dispatchedOps;
         if (backpressureReason && !outcome.killReason) {
           outcome.killReason = { code: 'RUN_CODE_IPC_BACKPRESSURE', message: backpressureReason };
         }
-        const needsRendererStop = outcome.killReason !== null && outcome.killReason.code !== 'RUN_CODE_TAB_CLOSED';
+        const needsRendererStop = outcome.killReason !== null
+          && outcome.killReason.code !== 'RUN_CODE_TAB_CLOSED'
+          && outcome.killReason.code !== 'RUN_CODE_ARTIFACT_LIMIT';
         if (needsRendererStop) {
           proxy.fence();
           await proxy.terminateRenderer();
@@ -533,7 +545,7 @@ async function executeRunCodeLeased(ctx: {
       });
     }
 
-    if (outcome.killReason && outcome.killReason.code !== 'RUN_CODE_TAB_CLOSED' && !ctx.page.isClosed()) {
+    if (outcome.killReason && outcome.killReason.code !== 'RUN_CODE_TAB_CLOSED' && outcome.killReason.code !== 'RUN_CODE_ARTIFACT_LIMIT' && !ctx.page.isClosed()) {
       const responsive = await probeTabResponsive(ctx.page, RUN_CODE_HEALTH_PROBE_MS);
       if (!responsive) {
         ctx.bm.quarantineTab(ctx.tabId, `Unresponsive after ${outcome.killReason.code}`);

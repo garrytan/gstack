@@ -110,7 +110,7 @@ export const BROWSE_RESULT_CODES = {
   RUN_CODE_TAB_QUARANTINED: {
     anchor: 'browse-run-code-tab-quarantined',
     summary: 'the tab stopped responding after a terminated run-code execution and was quarantined',
-    fix: 'close and recreate the tab with $B closetab --tab-id <N> && $B newtab <url>',
+    fix: 'close and recreate the tab with $B closetab <N> && $B newtab <url>',
   },
   RUN_CODE_DENIED: {
     anchor: 'browse-run-code-denied',

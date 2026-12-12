@@ -171,18 +171,14 @@ export async function withScopedCdpProxy<T>(
     if (attachTimedOut) return undefined as unknown as T;
     return withBoundedCdpSession(opts.page, async (upstreamCdp) => {
       if (attachTimedOut) return undefined as unknown as T;
+      attachCompleted = true;
+      if (attachTimer) { clearTimeout(attachTimer); attachTimer = null; }
       const remainingInitMs = attachDeadlineMs > 0
         ? Math.max(1, attachDeadlineMs - (Date.now() - attachStartedAt))
         : opts.initTimeoutMs;
       const state = await initProxySessionWithTimeout(
         { ...opts, initTimeoutMs: remainingInitMs }, upstreamCdp, guardCdp, checkUrl, limits,
       );
-      if (attachTimedOut) {
-        await state.cleanup();
-        return undefined as unknown as T;
-      }
-      attachCompleted = true;
-      if (attachTimer) { clearTimeout(attachTimer); attachTimer = null; }
       try {
         return await fn(state.handle);
       } finally {
@@ -218,10 +214,8 @@ async function installPreDispatchGuards(
   guardCdp: any,
   checkUrl: (url: string) => Promise<string | null>,
   recordBlock: (url: string, reason: string) => void,
+  rollbackCleanups?: Array<() => Promise<void>>,
 ): Promise<() => Promise<void>> {
-  await guardCdp.send('Fetch.enable', {
-    patterns: [{ urlPattern: '*', resourceType: 'Document', requestStage: 'Request' }],
-  });
   const onRequestPaused = async (ev: any) => {
     const reqUrl = String(ev?.request?.url || '');
     const reason = await checkUrl(reqUrl);
@@ -232,11 +226,8 @@ async function installPreDispatchGuards(
       await guardCdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
     }
   };
-  guardCdp.on('Fetch.requestPaused', onRequestPaused);
-
   const knownExistingPages = new Set<Page>(page.context().pages());
   const onPopup = (popup: Page) => { popup.close().catch(() => {}); };
-  page.on('popup', onPopup);
   const routeHandler = async (route: Route) => {
     const req = route.request();
     if (!req.isNavigationRequest()) return route.fallback();
@@ -265,16 +256,38 @@ async function installPreDispatchGuards(
     }
     return route.fallback();
   };
-  await page.context().route('**/*', routeHandler);
 
-  return async () => {
+  let fetchEnabled = false;
+  let popupAttached = false;
+  let routeRegistered = false;
+  let cleaned = false;
+  const cleanup = async () => {
+    if (cleaned) return;
+    cleaned = true;
     await new Promise<void>((r) => setTimeout(r, 25));
-    page.off('popup', onPopup);
+    if (popupAttached) { popupAttached = false; page.off('popup', onPopup); }
     guardCdp.off('Fetch.requestPaused', onRequestPaused);
     const bounded = (p: Promise<unknown>, ms = 1_500) => Promise.race([p.catch(() => {}), new Promise<void>((r) => setTimeout(r, ms))]);
-    await bounded(page.context().unroute('**/*', routeHandler));
-    await bounded(guardCdp.send('Fetch.disable'));
+    if (routeRegistered) { routeRegistered = false; await bounded(page.context().unroute('**/*', routeHandler)); }
+    if (fetchEnabled) { fetchEnabled = false; await bounded(guardCdp.send('Fetch.disable')); }
   };
+  rollbackCleanups?.push(cleanup);
+
+  try {
+    guardCdp.on('Fetch.requestPaused', onRequestPaused);
+    fetchEnabled = true;
+    await guardCdp.send('Fetch.enable', {
+      patterns: [{ urlPattern: '*', resourceType: 'Document', requestStage: 'Request' }],
+    });
+    page.on('popup', onPopup);
+    popupAttached = true;
+    routeRegistered = true;
+    await page.context().route('**/*', routeHandler);
+    return cleanup;
+  } catch (err) {
+    await cleanup();
+    throw err;
+  }
 }
 
 async function initProxySessionWithTimeout(
@@ -284,12 +297,13 @@ async function initProxySessionWithTimeout(
   checkUrl: (url: string) => Promise<string | null>,
   limits: ProxyLimits,
 ): Promise<{ handle: ScopedCdpProxyHandle; cleanup: () => Promise<void> }> {
+  const rollbackCleanups: Array<() => Promise<void>> = [];
   if (!opts.initTimeoutMs || opts.initTimeoutMs <= 0) {
-    return initProxySession(opts, upstreamCdp, guardCdp, checkUrl, limits);
+    return initProxySession(opts, upstreamCdp, guardCdp, checkUrl, limits, rollbackCleanups);
   }
   let timer: ReturnType<typeof setTimeout> | null = null;
   let timedOut = false;
-  const initPromise = initProxySession(opts, upstreamCdp, guardCdp, checkUrl, limits);
+  const initPromise = initProxySession(opts, upstreamCdp, guardCdp, checkUrl, limits, rollbackCleanups);
   try {
     return await Promise.race([
       initPromise,
@@ -308,8 +322,9 @@ async function initProxySessionWithTimeout(
         guardCdp.send('Runtime.terminateExecution').catch(() => {}),
         new Promise<void>((r) => setTimeout(r, 500)),
       ]);
-      void initPromise.then((s) => s.cleanup()).catch(() => {});
     }
+    await Promise.allSettled(rollbackCleanups.map((fn) => fn()));
+    void initPromise.then((s) => s.cleanup()).catch(() => {});
     throw err;
   } finally {
     if (timer) clearTimeout(timer);
@@ -322,6 +337,7 @@ async function initProxySession(
   guardCdp: any,
   checkUrl: (url: string) => Promise<string | null>,
   limits: ProxyLimits,
+  rollbackCleanups?: Array<() => Promise<void>>,
 ): Promise<{ handle: ScopedCdpProxyHandle; cleanup: () => Promise<void> }> {
   const frameTree = await upstreamCdp.send('Page.getFrameTree');
   const mainFrameId: string = frameTree.frameTree.frame.id;
@@ -359,7 +375,7 @@ async function initProxySession(
     opts.sendFrame(frame);
   };
 
-  const cleanupGuards = await installPreDispatchGuards(opts.page, guardCdp, checkUrl, recordBlock);
+  const cleanupGuards = await installPreDispatchGuards(opts.page, guardCdp, checkUrl, recordBlock, rollbackCleanups);
 
   const cancelActiveDownloads = () => { for (const dl of activeDownloads) void dl.cancel().catch(() => {}); };
   const onDownload = createDownloadListener({

@@ -47,56 +47,130 @@ function writeIpc(msg: Record<string, unknown>): void {
   }
 }
 
-/**
- * Strip leading whitespace and JS comments, then deterministically classify
- * whether the script is a function expression (arrow or `function`) vs a
- * top-level async function body. Never evaluates the script.
- */
-export function isFunctionExpressionScript(script: string): boolean {
-  let i = 0;
-  const n = script.length;
+function skipLeadingTrivia(src: string, start: number): number {
+  let i = start;
+  const n = src.length;
   while (i < n) {
-    const ch = script[i]!;
+    const ch = src[i]!;
     if (/\s/.test(ch)) { i++; continue; }
-    if (ch === '/' && script[i + 1] === '/') {
+    if (ch === '/' && src[i + 1] === '/') {
       i += 2;
-      while (i < n && script[i] !== '\n') i++;
+      while (i < n && src[i] !== '\n') i++;
       continue;
     }
-    if (ch === '/' && script[i + 1] === '*') {
+    if (ch === '/' && src[i + 1] === '*') {
       i += 2;
-      while (i < n && !(script[i] === '*' && script[i + 1] === '/')) i++;
+      while (i < n && !(src[i] === '*' && src[i + 1] === '/')) i++;
       i += 2;
       continue;
     }
     break;
   }
-  let rest = script.slice(i);
-  if (/^async(?:\s+|(?=\())/.test(rest)) {
-    rest = rest.slice(5).trimStart();
+  return i;
+}
+
+function findMatchingCloseParen(src: string, openIdx: number): number {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = openIdx; i < src.length; i++) {
+    const c = src[i]!;
+    if (quote) {
+      if (c === '\\') { i++; continue; }
+      if (c === quote) quote = null;
+      continue;
+    }
+    if (c === '/' && src[i + 1] === '/') {
+      i += 2;
+      while (i < src.length && src[i] !== '\n') i++;
+      continue;
+    }
+    if (c === '/' && src[i + 1] === '*') {
+      i += 2;
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i++;
+      i++;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === '`') { quote = c; continue; }
+    if (c === '(') depth++;
+    else if (c === ')') {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function isOnlyOptionalSemicolonAndTrivia(src: string, start: number): boolean {
+  let i = skipLeadingTrivia(src, start);
+  while (i < src.length && src[i] === ';') {
+    i = skipLeadingTrivia(src, i + 1);
+  }
+  return i >= src.length;
+}
+
+function stripTrailingSemicolonsPreservingLines(src: string): string {
+  const codeIndices: number[] = [];
+  let quote: string | null = null;
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i]!;
+    if (quote) {
+      if (c === '\\') { i++; continue; }
+      if (c === quote) { quote = null; codeIndices.push(i); }
+      continue;
+    }
+    if (c === '/' && src[i + 1] === '/') {
+      i += 2;
+      while (i < src.length && src[i] !== '\n') i++;
+      continue;
+    }
+    if (c === '/' && src[i + 1] === '*') {
+      i += 2;
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i++;
+      i++;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === '`') { quote = c; continue; }
+    if (!/\s/.test(c)) codeIndices.push(i);
+  }
+  let out = src;
+  for (let k = codeIndices.length - 1; k >= 0; k--) {
+    const idx = codeIndices[k]!;
+    if (out[idx] === ';') {
+      out = out.slice(0, idx) + ' ' + out.slice(idx + 1);
+    } else {
+      break;
+    }
+  }
+  return out;
+}
+
+/**
+ * Strip leading whitespace, JS comments, and outer grouping parens, then
+ * deterministically classify whether the script is a function expression
+ * (arrow or `function`) vs a top-level async function body. Never evaluates.
+ */
+export function isFunctionExpressionScript(script: string): boolean {
+  let rest = script.slice(skipLeadingTrivia(script, 0));
+  while (rest.startsWith('(')) {
+    const closeIdx = findMatchingCloseParen(rest, 0);
+    if (closeIdx < 0) return false;
+    const afterStart = skipLeadingTrivia(rest, closeIdx + 1);
+    if (rest.slice(afterStart).startsWith('=>')) return true;
+    if (!isOnlyOptionalSemicolonAndTrivia(rest, afterStart)) return false;
+    rest = rest.slice(1, closeIdx);
+    rest = rest.slice(skipLeadingTrivia(rest, 0));
+  }
+  if (/^async(?:\s+|(?=\()|(?=\/\*))/.test(rest)) {
+    rest = rest.slice(5);
+    rest = rest.slice(skipLeadingTrivia(rest, 0));
   }
   if (/^function\b/.test(rest)) return true;
   if (/^[A-Za-z_$][\w$]*\s*=>/.test(rest)) return true;
   if (rest.startsWith('(')) {
-    let depth = 0;
-    let quote: string | null = null;
-    for (let j = 0; j < rest.length; j++) {
-      const c = rest[j]!;
-      if (quote) {
-        if (c === '\\') { j++; continue; }
-        if (c === quote) quote = null;
-        continue;
-      }
-      if (c === '"' || c === "'" || c === '`') { quote = c; continue; }
-      if (c === '(') depth++;
-      else if (c === ')') {
-        depth--;
-        if (depth === 0) {
-          const after = rest.slice(j + 1).trimStart();
-          return after.startsWith('=>');
-        }
-      }
-    }
+    const closeIdx = findMatchingCloseParen(rest, 0);
+    if (closeIdx < 0) return false;
+    const afterStart = skipLeadingTrivia(rest, closeIdx + 1);
+    return rest.slice(afterStart).startsWith('=>');
   }
   return false;
 }
@@ -107,13 +181,16 @@ export function compileUserScript(script: string, vmContext: vm.Context): {
   wrapperPrefixLines: number;
 } {
   if (isFunctionExpressionScript(script)) {
-    const exprSrc = script.replace(/;\s*$/, '');
+    const exprSrc = stripTrailingSemicolonsPreservingLines(script);
     try {
       const compiledExpr = new vm.Script(`(\n${exprSrc}\n)`, { filename: 'script.js' });
       const fn = compiledExpr.runInContext(vmContext);
       if (typeof fn === 'function') return { fn, wrapperPrefixLines: 1 };
+      throw new SyntaxError('Function-expression script did not evaluate to a function.');
     } catch (err: any) {
-      if (!(err instanceof SyntaxError)) throw err;
+      if (!(err instanceof SyntaxError) || err.message === 'Function-expression script did not evaluate to a function.') {
+        throw err;
+      }
     }
   }
   const wrapped = `(async (page, helpers) => { const { saveArtifact, snapshot, sleep, settle, openTab, closeTab } = helpers;\n${script}\n})`;
