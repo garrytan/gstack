@@ -259,17 +259,37 @@ describe('gstack-render CLI: argument guards', () => {
     expectGuard([f.html], 'no steps given');
   }, TEST_TIMEOUT);
 
-  test('numeric flags refuse non-numbers: --timeout, --wait-timeout, --width, --quality', () => {
+  test('numeric flags refuse non-numbers: --timeout, --wait-timeout, --width, --height, --quality', () => {
     expectGuard([f.html, '--timeout', 'abc', '--pdf', 'out.pdf'], '--timeout wants a number');
     expectGuard([f.html, '--wait-timeout', 'abc', '--pdf', 'out.pdf'], '--wait-timeout wants a number');
-    // --width / --quality are screenshot options: they need a --screenshot in
+    // --width / --height / --quality are screenshot options: they need a --screenshot in
     // flight first, otherwise the "option before --screenshot" guard fires.
     expectGuard([f.html, '--screenshot', 'shot.png', '--width', 'abc'], '--width wants a number');
+    expectGuard([f.html, '--screenshot', 'shot.png', '--height', 'abc'], '--height wants a number');
     expectGuard([f.html, '--screenshot', 'shot.png', '--quality', 'abc'], '--quality wants a number');
+  }, TEST_TIMEOUT);
+
+  test('--height without --width is refused before spawning a browser (exit 1, or exit 2 under --verify)', () => {
+    expectGuard([f.html, '--screenshot', 'shot.png', '--viewport-only', '--height', '360'], '--height requires --width');
+    expectGuard([f.html, '--screenshot', 'a.png', '--width', '800', '--screenshot', 'b.png', '--height', '360'], '--height requires --width');
+    const r = runCli(f, [f.html, '--verify', '--screenshot', 'shot.png', '--height', '360']);
+    expect(r.status).toBe(2);
+    expect(r.stdout).toBe('');
+    expect(r.stderrLines[0]).toContain('--height requires --width');
+    expect(r.stderrLines[1]).toContain('[--width N [--height N]]');
+    expect(argvLog(f)).toEqual([]);
+  }, TEST_TIMEOUT);
+
+  test('--width and --height must be positive numbers', () => {
+    expectGuard([f.html, '--screenshot', 'shot.png', '--width', '0'], '--width must be > 0');
+    expectGuard([f.html, '--screenshot', 'shot.png', '--width', '-100'], '--width must be > 0');
+    expectGuard([f.html, '--screenshot', 'shot.png', '--width', '800', '--height', '0'], '--height must be > 0');
+    expectGuard([f.html, '--screenshot', 'shot.png', '--width', '800', '--height', '-20'], '--height must be > 0');
   }, TEST_TIMEOUT);
 
   test('screenshot option before any --screenshot', () => {
     expectGuard([f.html, '--width', '800', '--screenshot', 'shot.png'], 'screenshot option given before --screenshot');
+    expectGuard([f.html, '--height', '360', '--screenshot', 'shot.png'], 'screenshot option given before --screenshot');
   }, TEST_TIMEOUT);
 });
 
@@ -316,6 +336,8 @@ const SUCCESS_CASES = {
   cleanPdf: { args: (f) => [f.html, '--timeout', '5000', '--pdf', path.join(f.dir, 'clean.pdf')], opts: { pageErrs: '[]' } },
   waitSelector: { args: (f) => [f.html, '--timeout', '5000', '--wait-selector', '#done', '--eval', 'document.title'] },
   serveRoot: { args: (f) => [f.html, '--timeout', '5000', '--serve-root', f.dir, '--pdf', path.join(f.dir, 'root.pdf')] },
+  widthOnlyShot: { args: (f) => [f.html, '--timeout', '5000', '--screenshot', path.join(f.dir, 'w.png'), '--width', '800'] },
+  heightBeforeWidthShot: { args: (f) => [f.html, '--timeout', '5000', '--screenshot', path.join(f.dir, 'hw.png'), '--viewport-only', '--height', '360', '--width', '1280'] },
 } satisfies Record<string, SuccessCase>;
 
 type SuccessKey = keyof typeof SUCCESS_CASES;
@@ -420,6 +442,20 @@ describe.skipIf(isWin)('gstack-render CLI: output contract through the browse fa
     expect(gotoAt).toBeGreaterThan(-1);
     expect(pollAt).toBeGreaterThan(gotoAt);
     expect(evalAt).toBeGreaterThan(pollAt);
+  }, BATCH_TIMEOUT);
+
+  test('--width alone preserves 4:3 default aspect and --height before --width applies both dimensions', async () => {
+    const wRun = (await successRuns()).widthOnlyShot;
+    expect(wRun.r.status).toBe(0);
+    expect(argvLog(wRun.f)).toContain('viewport 800x600 --tab-id 7');
+    expect(argvLog(wRun.f)).toContain('viewport 1280x720 --tab-id 7');
+
+    const hwRun = (await successRuns()).heightBeforeWidthShot;
+    expect(hwRun.r.status).toBe(0);
+    const log = argvLog(hwRun.f);
+    expect(log).toContain('viewport 1280x360 --tab-id 7');
+    expect(log.some((l) => /^screenshot --viewport \S+\/gstack-render-0\.png --tab-id 7$/.test(l))).toBe(true);
+    expect(log).toContain('viewport 1280x720 --tab-id 7');
   }, BATCH_TIMEOUT);
 
   test('a successful render exits promptly: no dangling runProc timer holds the process after its output', async () => {

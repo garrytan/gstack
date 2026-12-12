@@ -209,7 +209,23 @@ function artifactName(i: number, out: string): string {
   return `gstack-render-${i}${ext}`;
 }
 
+function validateStepSizes(steps: RenderStep[]): string | null {
+  for (const [i, step] of steps.entries()) {
+    if (step.kind === 'pdf') continue;
+    if (step.width !== undefined && (!Number.isFinite(step.width) || step.width <= 0)) {
+      return `step ${i} width must be a positive number`;
+    }
+    if (step.height !== undefined) {
+      if (!Number.isFinite(step.height) || step.height <= 0) return `step ${i} height must be a positive number`;
+      if (step.width === undefined) return `step ${i} sets height without width (height requires width)`;
+    }
+  }
+  return null;
+}
+
 export function buildRenderScript(url: string, spec: RenderSpec): string {
+  const sizeErr = validateStepSizes(spec.steps);
+  if (sizeErr) throw new Error(sizeErr);
   const L: string[] = [];
   L.push(`const HOOK = ${JSON.stringify(HOOK)};`);
   L.push(`const pg = await openTab("about:blank");`);
@@ -377,6 +393,8 @@ function openTarget(target: Exclude<PageTarget, { kind: 'error' }>): { url: stri
 async function asideRender(spec: RenderSpec): Promise<RenderResult> {
   const target = pageTarget(spec);
   if (target.kind === 'error') return { ok: false, outputs: [], evals: {}, stdout: '', error: target.error };
+  const sizeErr = validateStepSizes(spec.steps);
+  if (sizeErr) return { ok: false, outputs: [], evals: {}, stdout: '', error: sizeErr };
 
   const srv = openTarget(target);
   try {
@@ -614,6 +632,8 @@ export async function renderWithBrowse(spec: RenderSpec, bin: string | null = re
   if (!bin) return fail(`${NO_BROWSER}: ${NO_BROWSER_HELP}`);
   const target = pageTarget(spec);
   if (target.kind === 'error') return fail(target.error);
+  const sizeErr = validateStepSizes(spec.steps);
+  if (sizeErr) return fail(sizeErr);
 
   const b = browseRunner(bin, log, spec.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const run = b.run;
