@@ -576,6 +576,51 @@ gstack_install_registry_rows | wc -l`;
     expect(r.status).toBe(1);
     expect(r.stderr).toContain('contains a tab or newline');
   });
+
+  test('gstack_install_setup_command formats vendored, project-local, custom, trailing-slash, and non-skills rows cleanly', () => {
+    const f = makeFixture();
+    const home = f.home;
+    const projSrc = join(f.dir, 'my proj/.claude/skills/gstack');
+    const globalSrc = join(home, '.claude/skills/gstack');
+    const customProfile = join(f.dir, 'custom $profile');
+    const runFmt = (args: string[], codexHome?: string) => {
+      const env: Record<string, string> = { HOME: home };
+      if (codexHome !== undefined) env.CODEX_HOME = codexHome;
+      const quoted = args.map(a => `'${a.replace(/'/g, "'\\''")}'`).join(' ');
+      const script = `${codexHome === undefined ? 'unset CODEX_HOME; ' : ''}. "${helper}"; gstack_install_setup_command ${quoted}`;
+      const r = bash(script, env);
+      expect(r.status, r.stderr).toBe(0);
+      return r.stdout;
+    };
+
+    // Global Codex install served from a project-vendored checkout keeps --global.
+    expect(runFmt([projSrc, 'codex', 'global', join(home, '.codex/skills')])).toBe(
+      `cd ${f.dir}/my\\ proj/.claude/skills/gstack && ./setup --host codex --global`,
+    );
+    // Project-local Codex install preserves project scope (no --global, no CODEX_HOME).
+    expect(runFmt([projSrc, 'codex', 'project', join(f.dir, 'my proj/.agents/skills')], customProfile)).toBe(
+      `cd ${f.dir}/my\\ proj/.claude/skills/gstack && ./setup --host codex`,
+    );
+    // Trailing slash on custom Codex destination normalizes cleanly.
+    expect(runFmt([globalSrc, 'codex', 'global', `${customProfile}/skills/`])).toBe(
+      `cd ${globalSrc} && CODEX_HOME=${f.dir}/custom\\ \\$profile ./setup --host codex --global`,
+    );
+    // Default ~/.codex/skills stays concise when ambient CODEX_HOME is unset, and pins CODEX_HOME when it differs.
+    expect(runFmt([globalSrc, 'codex', 'global', join(home, '.codex/skills')])).toBe(
+      `cd ${globalSrc} && ./setup --host codex`,
+    );
+    expect(runFmt([globalSrc, 'codex', 'global', join(home, '.codex/skills')], customProfile)).toBe(
+      `cd ${globalSrc} && CODEX_HOME=${join(home, '.codex')} ./setup --host codex --global`,
+    );
+    // Non-skills destination never invents a bogus CODEX_HOME.
+    expect(runFmt([globalSrc, 'codex', 'global', join(f.dir, 'weird/custom')])).toBe(
+      `cd ${globalSrc} && ./setup --host codex`,
+    );
+    // Non-Codex host quotes source path cleanly.
+    expect(runFmt([projSrc, 'factory', 'global', join(home, '.factory/skills')])).toBe(
+      `cd ${f.dir}/my\\ proj/.claude/skills/gstack && ./setup --host factory`,
+    );
+  });
 });
 
 describe.skipIf(process.platform === 'win32')('multi-profile Codex uninstall safety and gstack-config apply hints', () => {

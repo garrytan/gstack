@@ -2091,7 +2091,11 @@ _setup_row() {
 "
 }
 _setup_retry_command() {
-  gstack_install_setup_command "$SOURCE_GSTACK_DIR" "$1" "${2:-}" "${3:-}"
+  if command -v gstack_install_setup_command >/dev/null 2>&1; then
+    gstack_install_setup_command "$SOURCE_GSTACK_DIR" "$1" "${2:-}" "${3:-}"
+  else
+    printf 'cd %q && ./setup --host %s' "$SOURCE_GSTACK_DIR" "$1"
+  fi
 }
 _setup_arm_begin() { _SETUP_ARM="$1	$2	$3"; _SETUP_ARM_ROOT=""; }
 _setup_arm_publish() {

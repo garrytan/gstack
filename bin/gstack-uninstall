@@ -1202,43 +1202,47 @@ _target_kept_hits() {
   [ "${#_KEPT_HIT_IDXS[@]}" -gt 0 ]
 }
 
-# Succeeds when symlink $1 resolves (directly or through chained links) to a
-# path at or inside canonical directory $2.
-_symlink_depends_on() {
-  local _cur="$1" _treal="$2" _hops=0 _abs _dreal
-  [ -n "$_treal" ] || return 1
+# Appends every resolved path along symlink $1's target chain (up to 20 hops)
+# into _INST_LINK_TARGETS (deduplicated).
+_INST_ROOT_REAL=""
+_INST_SRCPATH_REAL=""
+_INST_SRCPATH_ID=""
+_INST_LINK_TARGETS=()
+_collect_symlink_chain() {
+  local _cur="$1" _hops=0 _abs _dreal
   while [ -L "$_cur" ] && [ "$_hops" -lt 20 ]; do
     _abs="$(_link_target_abs "$_cur" 2>/dev/null || true)"
-    [ -n "$_abs" ] || return 1
-    _is_at_or_above "$_treal" "$_abs" && return 0
+    [ -n "$_abs" ] || break
+    if ! _in_list "$_abs" ${_INST_LINK_TARGETS[@]+"${_INST_LINK_TARGETS[@]}"}; then
+      _INST_LINK_TARGETS+=("$_abs")
+    fi
     if [ -d "$_abs" ] && [ ! -L "$_abs" ]; then
       _dreal="$(_real "$_abs")"
-      [ -n "$_dreal" ] && _is_at_or_above "$_treal" "$_dreal" && return 0
-      return 1
+      if [ -n "$_dreal" ] && [ "$_dreal" != "$_abs" ] && ! _in_list "$_dreal" ${_INST_LINK_TARGETS[@]+"${_INST_LINK_TARGETS[@]}"}; then
+        _INST_LINK_TARGETS+=("$_dreal")
+      fi
+      break
     fi
     _cur="$_abs"
     _hops=$(( _hops + 1 ))
   done
-  return 1
 }
 
-# Succeeds when registered install (HOST, DEST, ROOT) has a real on-disk
-# dependency (symlinks, .source-path, or physical containment) on TARGET_REAL.
-# Sets _DEP_REASON to a concise explanation using TARGET_RAW. When SKIP_PLANNED
-# is 1, entries in DEST already in _PLAN_SEEN are skipped so only surviving
-# links count.
-_DEP_REASON=""
-_install_depends_on_target() {
-  local _host="$1" _dest="$2" _root="$3" _treal="$4" _traw="$5" _skip_planned="${6:-1}"
-  local _has_link=0 _has_srcpath=0 _inside=0 _rreal _sp _sp_real _sp_id _l _entry _epid _root_pid
-  _DEP_REASON=""
-  [ -n "$_treal" ] || return 1
+# Scans registered install (HOST, DEST, ROOT) once and caches its physical root,
+# .source-path target, and resolved symlink targets in _INST_* so checking
+# every planned deletion target needs zero extra find calls or subshells.
+_collect_install_dep_targets() {
+  local _host="$1" _dest="$2" _root="$3" _skip_planned="${4:-1}"
+  local _sp _l _entry _epid _root_pid
+  _INST_ROOT_REAL=""
+  _INST_SRCPATH_REAL=""
+  _INST_SRCPATH_ID=""
+  _INST_LINK_TARGETS=()
 
   if [ -L "$_root" ]; then
-    _symlink_depends_on "$_root" "$_treal" && _has_link=1
+    _collect_symlink_chain "$_root"
   elif [ -d "$_root" ]; then
-    _rreal="$(_real "$_root")"
-    [ -n "$_rreal" ] && _is_at_or_above "$_treal" "$_rreal" && _inside=1
+    _INST_ROOT_REAL="$(_real "$_root")"
     if [ -f "$_root/.source-path" ] && [ ! -L "$_root/.source-path" ]; then
       IFS= read -r _sp < "$_root/.source-path" 2>/dev/null || _sp=""
       _sp="${_sp%$'\r'}"
@@ -1246,24 +1250,16 @@ _install_depends_on_target() {
         if command -v gstack_path_shell >/dev/null 2>&1; then
           _sp="$(gstack_path_shell "$_sp")"
         fi
-        _sp_real="$(_real "$_sp")"
-        _sp_id="$(_path_id "$_sp")"
-        if { [ -n "$_sp_real" ] && _is_at_or_above "$_treal" "$_sp_real"; } || { [ -n "$_sp_id" ] && _is_at_or_above "$_treal" "$_sp_id"; }; then
-          _has_srcpath=1
-        fi
+        _INST_SRCPATH_REAL="$(_real "$_sp")"
+        _INST_SRCPATH_ID="$(_path_id "$_sp")"
       fi
     fi
-    if [ "$_has_link" -eq 0 ] && [ "$_inside" -eq 0 ]; then
-      while IFS= read -r -d '' _l; do
-        if _symlink_depends_on "$_l" "$_treal"; then
-          _has_link=1
-          break
-        fi
-      done < <(find "$_root" \( -name .git -o -name node_modules \) -prune -o -type l -print0 2>/dev/null)
-    fi
+    while IFS= read -r -d '' _l; do
+      _collect_symlink_chain "$_l"
+    done < <(find "$_root" \( -name .git -o -name node_modules \) -prune -o -type l -print0 2>/dev/null)
   fi
 
-  if [ "$_has_link" -eq 0 ] && [ "$_inside" -eq 0 ] && [ -n "$_dest" ] && [ "$_dest" != "-" ] && [ -d "$_dest" ]; then
+  if [ -n "$_dest" ] && [ "$_dest" != "-" ] && [ -d "$_dest" ]; then
     _root_pid="$(_path_id "$_root")"
     if [ "$_host" = "claude" ]; then
       for _entry in "$_dest"/*; do
@@ -1274,12 +1270,11 @@ _install_depends_on_target() {
           continue
         fi
         if [ -L "$_entry" ]; then
-          if _symlink_depends_on "$_entry" "$_treal"; then _has_link=1; break; fi
+          _collect_symlink_chain "$_entry"
         elif [ -d "$_entry" ]; then
           while IFS= read -r -d '' _l; do
-            if _symlink_depends_on "$_l" "$_treal"; then _has_link=1; break; fi
+            _collect_symlink_chain "$_l"
           done < <(find "$_entry" -maxdepth 2 -type l -print0 2>/dev/null)
-          [ "$_has_link" -eq 1 ] && break
         fi
       done
     else
@@ -1291,17 +1286,43 @@ _install_depends_on_target() {
           continue
         fi
         if [ -L "$_entry" ]; then
-          if _symlink_depends_on "$_entry" "$_treal"; then _has_link=1; break; fi
+          _collect_symlink_chain "$_entry"
         elif [ -d "$_entry" ]; then
           while IFS= read -r -d '' _l; do
-            if _symlink_depends_on "$_l" "$_treal"; then _has_link=1; break; fi
+            _collect_symlink_chain "$_l"
           done < <(find "$_entry" -maxdepth 2 -type l -print0 2>/dev/null)
-          [ "$_has_link" -eq 1 ] && break
         fi
       done
     fi
   fi
+}
 
+# Pure in-memory check: succeeds when cached survivor index $1 depends on
+# canonical directory $2 (display path $3) and sets _DEP_REASON.
+_DEP_REASON=""
+_surv_depends_on_target() {
+  local _si="$1" _treal="$2" _traw="$3"
+  local _has_link=0 _has_srcpath=0 _inside=0 _li _end _rreal _sp_real _sp_id
+  _DEP_REASON=""
+  [ -n "$_treal" ] || return 1
+  _rreal="${_SURV_ROOT_REAL[$_si]}"
+  [ -n "$_rreal" ] && _is_at_or_above "$_treal" "$_rreal" && _inside=1
+  _sp_real="${_SURV_SRCPATH_REAL[$_si]}"
+  _sp_id="${_SURV_SRCPATH_ID[$_si]}"
+  if { [ -n "$_sp_real" ] && _is_at_or_above "$_treal" "$_sp_real"; } || { [ -n "$_sp_id" ] && _is_at_or_above "$_treal" "$_sp_id"; }; then
+    _has_srcpath=1
+  fi
+  if [ "$_inside" -eq 0 ]; then
+    _li="${_SURV_LINK_START[$_si]}"
+    _end="${_SURV_LINK_END[$_si]}"
+    while [ "$_li" -lt "$_end" ]; do
+      if _is_at_or_above "$_treal" "${_SURV_LINKS[$_li]}"; then
+        _has_link=1
+        break
+      fi
+      _li=$(( _li + 1 ))
+    done
+  fi
   if [ "$_inside" -eq 1 ]; then
     _DEP_REASON="it sits inside $_traw"
     return 0
@@ -1318,6 +1339,19 @@ _install_depends_on_target() {
   return 1
 }
 
+# Pure in-memory check against the last _collect_install_dep_targets result.
+_inst_cache_depends_on() {
+  local _treal="$1" _lt
+  [ -n "$_treal" ] || return 1
+  [ -n "$_INST_ROOT_REAL" ] && _is_at_or_above "$_treal" "$_INST_ROOT_REAL" && return 0
+  [ -n "$_INST_SRCPATH_REAL" ] && _is_at_or_above "$_treal" "$_INST_SRCPATH_REAL" && return 0
+  [ -n "$_INST_SRCPATH_ID" ] && _is_at_or_above "$_treal" "$_INST_SRCPATH_ID" && return 0
+  for _lt in ${_INST_LINK_TARGETS[@]+"${_INST_LINK_TARGETS[@]}"}; do
+    _is_at_or_above "$_treal" "$_lt" && return 0
+  done
+  return 1
+}
+
 _ALL_REG_HOST=()
 _ALL_REG_SCOPE=()
 _ALL_REG_DEST=()
@@ -1326,9 +1360,15 @@ _SURV_HOST=()
 _SURV_SCOPE=()
 _SURV_DEST=()
 _SURV_ROOT=()
+_SURV_ROOT_REAL=()
+_SURV_SRCPATH_REAL=()
+_SURV_SRCPATH_ID=()
+_SURV_LINK_START=()
+_SURV_LINK_END=()
+_SURV_LINKS=()
 
 _collect_registered_installs() {
-  local _rh _rs _rp _rd _rr _rrest _rpid
+  local _rh _rs _rp _rd _rr _rrest _rpid _start _lt
   _ALL_REG_HOST=()
   _ALL_REG_SCOPE=()
   _ALL_REG_DEST=()
@@ -1337,6 +1377,12 @@ _collect_registered_installs() {
   _SURV_SCOPE=()
   _SURV_DEST=()
   _SURV_ROOT=()
+  _SURV_ROOT_REAL=()
+  _SURV_SRCPATH_REAL=()
+  _SURV_SRCPATH_ID=()
+  _SURV_LINK_START=()
+  _SURV_LINK_END=()
+  _SURV_LINKS=()
   [ "$_REGISTRY_LOADED" -eq 1 ] && [ -f "$RESOLVED_ROOT/installs.tsv" ] || return 0
   while IFS='	' read -r _rh _rs _rp _rd _rr _rrest; do
     [ -n "$_rh" ] && [ -n "$_rr" ] && [ "$_rr" != "-" ] || continue
@@ -1347,10 +1393,20 @@ _collect_registered_installs() {
     _ALL_REG_ROOT+=("$_rr")
     _rpid="$(_path_id "$_rr")"
     if ! _in_list "$_rpid" ${_PLAN_SEEN[@]+"${_PLAN_SEEN[@]}"}; then
+      _collect_install_dep_targets "$_rh" "$_rd" "$_rr" 1
+      _start="${#_SURV_LINKS[@]}"
+      for _lt in ${_INST_LINK_TARGETS[@]+"${_INST_LINK_TARGETS[@]}"}; do
+        _SURV_LINKS+=("$_lt")
+      done
       _SURV_HOST+=("$_rh")
       _SURV_SCOPE+=("$_rs")
       _SURV_DEST+=("$_rd")
       _SURV_ROOT+=("$_rr")
+      _SURV_ROOT_REAL+=("$_INST_ROOT_REAL")
+      _SURV_SRCPATH_REAL+=("$_INST_SRCPATH_REAL")
+      _SURV_SRCPATH_ID+=("$_INST_SRCPATH_ID")
+      _SURV_LINK_START+=("$_start")
+      _SURV_LINK_END+=("${#_SURV_LINKS[@]}")
     fi
   done <<EOF
 $(GSTACK_STATE_ROOT="$RESOLVED_ROOT"; gstack_install_registry_rows)
@@ -1364,6 +1420,26 @@ _uninstall_rerun_cmd() {
   [ "$KEEP_STATE" -eq 1 ] && _cmd="$_cmd --keep-state"
   [ "$FORCE_WORKTREES" -eq 1 ] && _cmd="$_cmd --force-worktrees"
   printf '%s' "$_cmd"
+}
+
+# Pick the first absent destination path under $HOME for moving a shared
+# checkout out, so mv never nests the checkout inside an existing ~/gstack.
+_pick_move_dest() {
+  local _checkout_real="$1" _cand _n=2
+  for _cand in "$HOME/gstack" "$HOME/gstack-src"; do
+    if [ ! -e "$_cand" ] && [ ! -L "$_cand" ] && { [ -z "$_checkout_real" ] || ! _is_at_or_above "$_checkout_real" "$(_path_id "$_cand")"; }; then
+      printf '%s' "$_cand"
+      return 0
+    fi
+  done
+  while :; do
+    _cand="$HOME/gstack-src-$_n"
+    if [ ! -e "$_cand" ] && [ ! -L "$_cand" ] && { [ -z "$_checkout_real" ] || ! _is_at_or_above "$_checkout_real" "$(_path_id "$_cand")"; }; then
+      printf '%s' "$_cand"
+      return 0
+    fi
+    _n=$(( _n + 1 ))
+  done
 }
 
 # Builds recovery advice for surviving registered installs that depend on a
@@ -1416,9 +1492,10 @@ _shared_dep_fix_line() {
       _j=$(( _j + 1 ))
       [ "$_rhost" = "codex" ] && [ "$_rscope" = "global" ] || continue
       [ "$(_path_id "$_rroot")" = "$(_path_id "$_uroot")" ] && continue
+      _collect_install_dep_targets "$_rhost" "$_rdest" "$_rroot" 0
       _i=0
       while [ "$_i" -lt "${#_DEP_REF_TARGET[@]}" ]; do
-        if _install_depends_on_target "$_rhost" "$_rdest" "$_rroot" "$(_real "${_DEP_REF_TARGET[$_i]}")" "${_DEP_REF_TARGET[$_i]}" 0; then
+        if _inst_cache_depends_on "$(_real "${_DEP_REF_TARGET[$_i]}")"; then
           _other_codex_dep=1
           break
         fi
@@ -1437,10 +1514,7 @@ _shared_dep_fix_line() {
     return 0
   fi
 
-  _move_dest="$HOME/gstack"
-  if [ -n "$_checkout_real" ] && { _is_at_or_above "$_checkout_real" "$(_path_id "$_move_dest")" || [ "$(_real "$_move_dest")" = "$_checkout_real" ]; }; then
-    _move_dest="$HOME/gstack-src"
-  fi
+  _move_dest="$(_pick_move_dest "$_checkout_real")"
   [ "$_has_state_dir" -eq 1 ] && _keep_flag=" --keep-state"
 
   if [ "$_uscope" = "global" ]; then
@@ -1530,7 +1604,7 @@ _check_deletion_targets() {
             _si=$(( _si + 1 ))
             _slabel="$_sdest"
             [ -n "$_slabel" ] && [ "$_slabel" != "-" ] || _slabel="$_sroot"
-            if _install_depends_on_target "$_shost" "$_sdest" "$_sroot" "$_treal" "$_target" 1; then
+            if _surv_depends_on_target $(( _si - 1 )) "$_treal" "$_target"; then
               _dep_dedup="${_target}	${_sroot}"
               if ! _in_list "$_dep_dedup" ${_DEP_REF_SEEN[@]+"${_DEP_REF_SEEN[@]}"}; then
                 _DEP_REF_SEEN+=("$_dep_dedup")

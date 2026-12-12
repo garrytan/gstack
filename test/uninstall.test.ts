@@ -2958,6 +2958,28 @@ describe('shared-checkout protection for surviving registered profiles and prelo
     expect(fs.existsSync(path.join(install, 'SKILL.md'))).toBe(true);
     assertProfileExecutable(runtimeRoot);
   });
+
+  test('shared-checkout move recovery skips an existing ~/gstack and picks the first absent path', () => {
+    const existingGstack = path.join(home, 'gstack');
+    fs.mkdirSync(existingGstack, { recursive: true });
+    const customCodex = path.join(tmp, 'custom-codex-move');
+    const { skillsDir, runtimeRoot } = populateCodexProfile(customCodex, install);
+    writeRegistry([
+      ['claude', 'global', '-', path.join(home, '.claude', 'skills'), install, install, '1.111.0.0', 'false', 'committed', '2026-12-12T00:00:00Z'],
+      ['codex', 'global', '-', skillsDir, runtimeRoot, install, '1.111.0.0', '-', 'committed', '2026-12-12T00:00:00Z'],
+    ]);
+
+    const uninstallBin = path.join(install, 'bin', 'gstack-uninstall');
+    const first = runFromCheckout(uninstallBin, ['--keep-state'], { input: 'y\n' });
+    expect(first.status, first.stderr).toBe(2);
+    expect(first.stderr).toContain(`mv ${install} ${path.join(home, 'gstack-src')} `);
+    expect(first.stderr).not.toContain(`mv ${install} ${existingGstack} `);
+
+    fs.mkdirSync(path.join(home, 'gstack-src'), { recursive: true });
+    const second = runFromCheckout(uninstallBin, ['--keep-state'], { input: 'y\n' });
+    expect(second.status, second.stderr).toBe(2);
+    expect(second.stderr).toContain(`mv ${install} ${path.join(home, 'gstack-src-2')} `);
+  });
 });
 
 
