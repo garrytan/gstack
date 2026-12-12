@@ -1291,6 +1291,8 @@ export class BrowserManager {
     this.pages.delete(tabId);
     this.tabSessions.delete(tabId);
     this.tabOwnership.delete(tabId);
+    this.runCodeLeases.delete(tabId);
+    this.quarantinedTabs.delete(tabId);
 
     // Switch to another tab if we closed the active one. A scoped request moves
     // only its own scope, to another tab of the same owner when there is one.
@@ -1565,6 +1567,33 @@ export class BrowserManager {
 
   private tabLocks: Map<number, Promise<void>> = new Map();
   private globalCdpLockTail: Promise<void> = Promise.resolve();
+  private runCodeLeases: Map<number, string> = new Map();
+  private quarantinedTabs: Map<number, string> = new Map();
+
+  /** Acquire the dedicated per-tab run-code lease (non-blocking, does not hold tabLocks/globalCdpLock). */
+  acquireRunCodeLease(tabId: number, runId: string): boolean {
+    if (this.runCodeLeases.has(tabId)) return false;
+    this.runCodeLeases.set(tabId, runId);
+    return true;
+  }
+
+  releaseRunCodeLease(tabId: number, runId: string): void {
+    if (this.runCodeLeases.get(tabId) === runId) {
+      this.runCodeLeases.delete(tabId);
+    }
+  }
+
+  isTabBusyWithRunCode(tabId: number): boolean {
+    return this.runCodeLeases.has(tabId);
+  }
+
+  quarantineTab(tabId: number, reason: string): void {
+    this.quarantinedTabs.set(tabId, reason);
+  }
+
+  getTabQuarantineReason(tabId: number): string | null {
+    return this.quarantinedTabs.get(tabId) ?? null;
+  }
 
   /**
    * Acquire the per-tab CDP lock with a timeout. Returns a release fn.
@@ -2490,6 +2519,8 @@ export class BrowserManager {
         if (p === page) {
           pages.delete(id);
           tabSessions.delete(id);
+          this.runCodeLeases.delete(id);
+          this.quarantinedTabs.delete(id);
           console.log(`[browse] Tab closed (id=${id}, remaining=${pages.size})`);
           // If the closed tab was active, switch to another
           const remaining = [...pages.keys()];

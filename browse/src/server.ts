@@ -39,6 +39,7 @@ import {
 import { emitActivity } from './activity';
 import { initAuditLog, writeAuditEntry } from './audit';
 import { detachSession } from './cdp-inspector';
+import { runCodeServerAdapter, buildTabBusyWithRunCodeResult, killAllRunCodeWorkers } from './run-code';
 // Bun.spawn used instead of child_process.spawn (compiled bun binaries
 // fail posix_spawn on all executables including /bin/bash)
 import { safeUnlink, safeUnlinkQuiet, safeKill } from './error-handling';
@@ -889,7 +890,7 @@ export { READ_COMMANDS, WRITE_COMMANDS, META_COMMANDS };
  * security gates consult this.
  */
 function isWriteInvocation(command: string, args: string[]): boolean {
-  return WRITE_COMMANDS.has(command) || hasOutArg(args);
+  return WRITE_COMMANDS.has(command) || command === 'run-code' || hasOutArg(args);
 }
 
 export { getInspectorSubscriberCount };
@@ -954,7 +955,7 @@ interface CommandResult {
  *   chainDepth: recursion guard — reject nested chains (depth > 0 means inside a chain)
  */
 async function handleCommandInternalImpl(
-  body: { command: string; args?: string[] },
+  body: { command: string; args?: string[]; tabId?: number; runId?: string },
   tokenInfo?: TokenInfo | null,
   opts?: { skipRateCheck?: boolean; skipActivity?: boolean; chainDepth?: number },
 ): Promise<CommandResult> {
@@ -973,10 +974,11 @@ async function handleCommandInternalImpl(
   const command = canonicalizeCommand(rawCommand);
   const isAliased = command !== rawCommand;
 
-  // ─── Recursion guard: reject nested chains ──────────────────
+  // ─── Recursion guard: reject nested chains / run-code ───────
   if (command === 'chain' && (opts?.chainDepth ?? 0) > 0) {
     return { status: 400, result: JSON.stringify({ error: 'Nested chain commands are not allowed' }), json: true, didNotReachPage: true };
   }
+  if (command === 'run-code') return runCodeServerAdapter(body, browserManager, tokenInfo, opts);
 
   // ─── Scope check (for scoped tokens) ──────────────────────────
   if (tokenInfo && tokenInfo.clientId !== 'root') {
@@ -1083,6 +1085,7 @@ async function handleCommandInternalImpl(
   // Capture authorized tab/session/frame synchronously before any await so error
   // diagnostics never probe a different client's tab after a concurrent tab switch.
   const preTabId = (() => { try { return browserManager.getActiveTabId(); } catch { return null; } })();
+  if (command !== 'closetab' && (isWriteInvocation(command, args) || command === 'cdp') && preTabId !== null && browserManager.isTabBusyWithRunCode(preTabId)) return buildTabBusyWithRunCodeResult(preTabId);
   const preSession = (() => { try { return preTabId !== null && browserManager.hasTab(preTabId) ? browserManager.getSession(preTabId) : null; } catch { return null; } })();
   const preTarget = (() => { try { return preSession?.getActiveFrameOrPage() ?? null; } catch { return null; } })();
 
@@ -1317,7 +1320,7 @@ async function handleCommandInternalImpl(
     let errorMsg = withRefusal(diagMsg, startTime);
     const hint = browserManager.getFailureHint();
     if (hint) errorMsg += '\n' + hint;
-    return { status: 500, result: JSON.stringify({ error: errorMsg }), json: true, didNotReachPage };
+    return { status: /^RUN_CODE_NESTED:/.test(err?.message || '') ? 400 : 500, result: JSON.stringify({ error: errorMsg, ...(/^RUN_CODE_NESTED:/.test(err?.message || '') ? { code: 'RUN_CODE_NESTED', safe_to_retry: true } : {}) }), json: true, didNotReachPage };
   }
 }
 
@@ -1682,6 +1685,7 @@ export function buildFetchHandler(cfg: ServerConfig): ServerHandle {
         console.warn('[browse] Failed to stop terminal-agent; retaining its state:', err.message);
       }
     }
+    killAllRunCodeWorkers();
     try { detachSession(); } catch (err: any) {
       console.warn('[browse] Failed to detach CDP session:', err.message);
     }
@@ -1815,7 +1819,7 @@ export function buildFetchHandler(cfg: ServerConfig): ServerHandle {
     },
   };
 
-  const makeFetchHandler = (surface: Surface) => async (req: Request): Promise<Response> => {
+  const makeFetchHandler = (surface: Surface) => async (req: Request, server?: any): Promise<Response> => {
     const url = new URL(req.url);
 
     // ─── Tunnel surface filter (runs before any route dispatch) ──
@@ -1854,7 +1858,7 @@ export function buildFetchHandler(cfg: ServerConfig): ServerHandle {
       if (overlayResp) return overlayResp;
     }
 
-    return dispatchRoute(ROUTES, req, url, surface, routeCtx);
+    return dispatchRoute(ROUTES, req, url, surface, routeCtx, server?.timeout ? (s: number) => server.timeout(req, s) : undefined);
   };
 
   return {

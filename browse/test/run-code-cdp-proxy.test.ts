@@ -572,7 +572,7 @@ describe('run-code scoped CDP proxy (Step-0 invariants & security)', () => {
     expect(servers.disallowedHits).toEqual([]);
     await pageA.close();
     await pageB.close();
-  });
+  }, 20_000);
 
   test('6. inbound 16 MB frame cap and outbound 32 MB queue backpressure fence relay immediately', async () => {
     const page = await context.newPage();

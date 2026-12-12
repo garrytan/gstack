@@ -390,6 +390,10 @@ export async function handleMetaCommand(
       const innerName = canonicalizeCommand(innerRaw);
       const innerArgs = args.slice(1);
 
+      if (innerName === 'run-code') {
+        throw new Error('RUN_CODE_NESTED: run-code cannot be nested inside tab-each. Target one tab directly with $B run-code --tab-id <N>.');
+      }
+
       // Scope check the inner command before fanning out, so a single
       // permission failure aborts the whole batch instead of partially
       // mutating tabs.
@@ -658,6 +662,11 @@ export async function handleMetaCommand(
         const name = canonicalizeCommand(rawName);
         return { rawName, name, args: cmdArgs };
       });
+
+      // Preflight-reject nested run-code BEFORE executing step 0.
+      if (commands.some(c => c.name === 'run-code')) {
+        throw new Error('RUN_CODE_NESTED: run-code cannot be nested inside chain. Run $B run-code directly outside chain.');
+      }
 
       // Pre-validate ALL subcommands against the token's scope before executing any.
       // Uses canonical name so aliases don't bypass scope checks.

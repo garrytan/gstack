@@ -7,6 +7,7 @@
 
 import { type RouteEntry, jsonError } from './table';
 import { canonicalizeCommand } from '../commands';
+import { computeRunCodeServerTimeoutSec, parseRunCodeArgs, RUN_CODE_DEFAULT_TIMEOUT_MS, runCodeDocAnchor } from '../run-code-constants';
 import { hasOutArg } from '../read-commands';
 import { parseScreenshotArgs } from '../meta-commands';
 import { parseSnapshotArgs } from '../snapshot';
@@ -95,6 +96,13 @@ export const commandRoutes: RouteEntry[] = [
       const { commands } = body;
       if (!Array.isArray(commands) || commands.length === 0) return jsonError(400, '"commands" must be a non-empty array');
       if (commands.length > 50) return jsonError(400, 'Max 50 commands per batch');
+      if (commands.some((c: any) => c && typeof c.command === 'string' && canonicalizeCommand(c.command) === 'run-code')) {
+        return jsonError(400, 'RUN_CODE_NESTED: run-code cannot be nested inside /batch. Run $B run-code directly outside /batch.', {
+          code: 'RUN_CODE_NESTED',
+          safe_to_retry: true,
+          doc: runCodeDocAnchor('RUN_CODE_NESTED'),
+        });
+      }
 
       const startTime = Date.now();
       emitActivity({
@@ -170,7 +178,7 @@ export const commandRoutes: RouteEntry[] = [
   // ─── Command endpoint ───────────────────────────────────────────
   {
     method: 'POST', path: '/command', auth: 'scoped', surfaces: ['local', 'tunnel'],
-    handler: async (req, { url, surface, tokenInfo }, ctx) => {
+    handler: async (req, { url, surface, tokenInfo, setRequestTimeout }, ctx) => {
       ctx.resetIdleTimer();
       const body = await req.json() as any;
       // Tunnel surface: only commands in TUNNEL_COMMANDS are allowed.
@@ -181,6 +189,13 @@ export const commandRoutes: RouteEntry[] = [
         return jsonError(403, `Command '${body?.command}' is not allowed over the tunnel surface`, {
           hint: `Tunnel commands: ${[...TUNNEL_COMMANDS].sort().join(', ')}. Over the tunnel, goto/newtab take http(s) URLs only, screenshot needs --base64 and cannot name an output path (target an element with screenshot --base64 --selector <css>), snapshot refuses -a/--annotate, -H/--heatmap and -o, and --out is never allowed.`,
         });
+      }
+      if (body && typeof body.command === 'string' && canonicalizeCommand(body.command) === 'run-code') {
+        const parsed = Array.isArray(body.args) ? parseRunCodeArgs(body.args) : null;
+        const workerMs = parsed?.ok ? parsed.parsed.timeoutMs : RUN_CODE_DEFAULT_TIMEOUT_MS;
+        setRequestTimeout?.(computeRunCodeServerTimeoutSec(workerMs));
+        const headerRunId = req.headers.get('x-run-code-id');
+        if (headerRunId && !body.runId) body.runId = headerRunId;
       }
       return ctx.commands.handle(body, tokenInfo);
     },

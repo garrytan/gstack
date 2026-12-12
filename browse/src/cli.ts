@@ -25,6 +25,7 @@ import { profileOwner, ensureProjectProfile, runProfilesCommand } from './chromi
 // safe to pull the shared pairing default into the CLI.
 import { DEFAULT_PAIR_SCOPES } from './token-registry';
 import { chooseSession, extractSession, systemProcLookup } from './session-name';
+import { dispatchRunCodeRequest, exitCodeForRunCodeError, preflightRunCodeCli } from './run-code-cli';
 
 const config = resolveConfig();
 const IS_WINDOWS = process.platform === 'win32';
@@ -1138,6 +1139,23 @@ export async function sendCommand(state: ServerState, command: string, args: str
   const hasTab = tabId !== undefined && !isNaN(tabId);
   const { session, auto } = chooseSession({ hasTab, flag: sessionFlag.session, env: process.env, parentPid: process.ppid, lookup: systemProcLookup() });
   const body = JSON.stringify({ command, args: sessionFlag.args, ...(hasTab ? { tabId } : {}), ...(session ? { session, ...(auto ? { sessionAuto: true } : {}) } : {}) });
+
+  // Dedicated strict non-replay path for run-code: exits BEFORE all generic
+  // 401 re-dispatch, decideDaemonRestart, and resend logic.
+  if (command === 'run-code') {
+    const outcome = await dispatchRunCodeRequest({
+      port: state.port,
+      token: state.token,
+      body,
+      args: sessionFlag.args,
+      tabId: hasTab ? tabId : undefined,
+    });
+    if (outcome.stdout) process.stdout.write(outcome.stdout);
+    if (outcome.stderr) process.stderr.write(outcome.stderr);
+    if (outcome.exitCode !== 0) process.exit(outcome.exitCode);
+    return;
+  }
+
   const timeoutMs = command === 'cookie-import-browser' ? 90_000 : 30_000;
 
   try {
@@ -1169,14 +1187,16 @@ export async function sendCommand(state: ServerState, command: string, args: str
       if (!text.endsWith('\n')) process.stdout.write('\n');
     } else {
       // Try to parse as JSON error
+      let errCode: string | undefined;
       try {
         const err = JSON.parse(text);
+        errCode = err?.code;
         console.error(err.error || text);
         if (err.hint) console.error(err.hint);
       } catch {
         console.error(text);
       }
-      process.exit(1);
+      process.exit(exitCodeForRunCodeError(errCode));
     }
   } catch (err: any) {
     if (command === 'cookie-import-browser' && (isFetchTimeout(err)
@@ -1932,6 +1952,7 @@ Snapshot:       snapshot [-i] [-c] [-d N] [-s sel] [-D] [-a] [-o path] [-C]
                 -C/--cursor-interactive: find non-ARIA clickable elements
 Compare:        diff <url1> <url2>
 Multi-step:     chain (reads JSON from stdin)
+                run-code [--timeout <ms>] [--out <dir>] [--json] [--file <path> | - | <js>]
 Tabs:           tabs | tab <id> | newtab [url] | closetab [id]
                 --session <name> | BROWSE_SESSION=<name>: this caller's own tab
                 (agents get one per agent process, not on Windows;
@@ -2270,6 +2291,17 @@ Refs:           After 'snapshot', use @e1, @e2... as selectors:
   // list, so never boot one to serve these.
   if (command === 'tunnel') {
     await handleTunnel(commandArgs); // always exits
+  }
+
+  // Special case: run-code preflight runs BEFORE ensureServer() so usage errors,
+  // bare calls (no implicit stdin read), Windows, and missing --file exit 2 cleanly.
+  if (command === 'run-code') {
+    const pre = preflightRunCodeCli(commandArgs);
+    if (!pre.ok) {
+      console.error(pre.stderrText);
+      process.exit(pre.exitCode);
+    }
+    commandArgs.splice(0, commandArgs.length, ...pre.rewrittenArgs);
   }
 
   // Special case: chain reads from stdin. Synchronously: on Windows an awaited

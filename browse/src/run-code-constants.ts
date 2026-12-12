@@ -103,9 +103,31 @@ export function computeRunCodeServerTimeoutSec(workerTimeoutMs: number): number 
   return Math.min(255, Math.ceil(totalMs / 1000));
 }
 
+const RUN_CODE_DOC_ANCHORS: Record<RunCodeErrorCode, string> = {
+  RUN_CODE_NO_SCRIPT: 'docs/troubleshooting.md#browse-run-code-no-script',
+  RUN_CODE_USAGE: 'docs/troubleshooting.md#browse-run-code-usage',
+  RUN_CODE_NESTED: 'docs/troubleshooting.md#browse-run-code-nested',
+  RUN_CODE_SYNTAX: 'docs/troubleshooting.md#browse-run-code-syntax',
+  RUN_CODE_SCRIPT_ERROR: 'docs/troubleshooting.md#browse-run-code-script-error',
+  RUN_CODE_TIMEOUT: 'docs/troubleshooting.md#browse-run-code-timeout',
+  RUN_CODE_MEMORY: 'docs/troubleshooting.md#browse-run-code-memory',
+  RUN_CODE_BUSY: 'docs/troubleshooting.md#browse-run-code-busy',
+  RUN_CODE_TAB_BUSY: 'docs/troubleshooting.md#browse-run-code-tab-busy',
+  RUN_CODE_TAB_NOT_FOUND: 'docs/troubleshooting.md#browse-run-code-tab-not-found',
+  RUN_CODE_TAB_CLOSED: 'docs/troubleshooting.md#browse-run-code-tab-closed',
+  RUN_CODE_TAB_QUARANTINED: 'docs/troubleshooting.md#browse-run-code-tab-quarantined',
+  RUN_CODE_DENIED: 'docs/troubleshooting.md#browse-run-code-denied',
+  RUN_CODE_HEADED_UNSUPPORTED: 'docs/troubleshooting.md#browse-run-code-headed-unsupported',
+  RUN_CODE_WINDOWS_UNSUPPORTED: 'docs/troubleshooting.md#browse-run-code-windows-unsupported',
+  RUN_CODE_CONTENT_BLOCKED: 'docs/troubleshooting.md#browse-run-code-content-blocked',
+  RUN_CODE_ARTIFACT_LIMIT: 'docs/troubleshooting.md#browse-run-code-artifact-limit',
+  RUN_CODE_WORKER_FAILED: 'docs/troubleshooting.md#browse-run-code-worker-failed',
+  RUN_CODE_IPC_BACKPRESSURE: 'docs/troubleshooting.md#browse-run-code-ipc-backpressure',
+  RUN_CODE_OUTCOME_UNKNOWN: 'docs/troubleshooting.md#browse-run-code-outcome-unknown',
+};
+
 export function runCodeDocAnchor(code: RunCodeErrorCode): string {
-  const slug = code.toLowerCase().replace(/^run_code_/, '').replace(/_/g, '-');
-  return `docs/troubleshooting.md#browse-run-code-${slug}`;
+  return RUN_CODE_DOC_ANCHORS[code];
 }
 
 /**

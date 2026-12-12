@@ -123,6 +123,7 @@ export function didErrorNotReachPage(err: any): boolean {
   if (/^Cannot use \S+ inside a frame\./.test(msg)) return true;
   if (/^Unknown (?:read |write |meta )?command:/i.test(msg)) return true;
   if (/^Chain rejected:/i.test(msg)) return true;
+  if (/^RUN_CODE_NESTED:/i.test(msg)) return true;
 
   if (msg.includes('strict mode violation') || (msg.includes('resolved to') && msg.includes('elements'))) {
     return true;
@@ -206,7 +207,7 @@ export function extractInterceptingOverlayFromError(msg: string): string | null 
  * Any page-controlled call-log snippet is wrapped as untrusted content (or omitted
  * in scoped fallback mode where content filters cannot run).
  */
-export function wrapError(err: any, opts?: { isScoped?: boolean }): string {
+export function wrapError(err: any, opts?: { isScoped?: boolean; command?: string }): string {
   const msg = err?.message || String(err);
 
   const intercepted = extractInterceptingOverlayFromError(msg);
@@ -218,7 +219,9 @@ export function wrapError(err: any, opts?: { isScoped?: boolean }): string {
 
   if (err?.name === 'TimeoutError' || msg.includes('Timeout') || msg.includes('timeout')) {
     if (INTERACT_TIMEOUT_RE.test(msg)) {
-      return `Element not found or not interactable within timeout. Check your selector or run 'snapshot' for fresh refs.`;
+      return opts?.command === 'run-code'
+        ? `Locator not found or not interactable within timeout. Refine your Playwright locator (e.g. page.getByRole(...) or .filter({ hasText })).`
+        : `Element not found or not interactable within timeout. Check your selector or run 'snapshot' for fresh refs.`;
     }
     if (NAV_TIMEOUT_RE.test(msg)) {
       return `Page navigation timed out. The URL may be unreachable or the page may be loading slowly.`;
@@ -227,7 +230,9 @@ export function wrapError(err: any, opts?: { isScoped?: boolean }): string {
   }
 
   if (msg.includes('resolved to') && msg.includes('elements')) {
-    return `Selector matched multiple elements. Be more specific or use @refs from 'snapshot'.`;
+    return opts?.command === 'run-code'
+      ? `Locator matched multiple elements (strict mode violation). Narrow it with page.getByRole(..., { exact: true }), .filter({ hasText }), or .first().`
+      : `Selector matched multiple elements. Be more specific or use @refs from 'snapshot'.`;
   }
 
   // For scoped tokens, never return page-controlled accessible names from stale
@@ -453,7 +458,7 @@ function extractTargetSelector(command?: string, args?: string[]): string | unde
     return idx >= 0 ? args[idx + 1] : undefined;
   }
   if (command === 'wait' && args[0]?.startsWith('--')) return undefined;
-  if (['click', 'fill', 'select', 'hover', 'wait', 'is', 'attrs', 'css', 'scroll', 'upload'].includes(command)) {
+  if (['click', 'fill', 'select', 'hover', 'wait', 'is', 'attrs', 'css', 'scroll', 'upload', 'run-code'].includes(command)) {
     return args[0];
   }
   return undefined;
@@ -749,7 +754,7 @@ export async function formatErrorWithDiagnostics(
     }
 
     // 2. Missed locator / ref lookup (ref not found, stale ref, or locator timeout)
-    const baseMsg = wrapError(err, { isScoped });
+    const baseMsg = wrapError(err, { isScoped, command: ctx?.command });
     if (!canRead) return baseMsg;
 
     let target: Page | Frame | null = ctx?.target ?? null;

@@ -1,0 +1,472 @@
+/**
+ * Subprocess execution, RSS/timeout watchdogs, tab responsiveness probe,
+ * and outcome finalization for headless `$B run-code`.
+ */
+
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import type { Page } from 'playwright';
+import type { TabSession } from './tab-session';
+import { formatErrorWithDiagnostics } from './error-diagnostics';
+import { bunChildFlags } from './terminal-agent-control';
+import type { NavigationPolicyCheck, ScopedCdpProxyHandle } from './run-code-cdp-proxy';
+import {
+  RUN_CODE_DIAG_RESERVE_MS,
+  RUN_CODE_MAX_ARTIFACT_BYTES,
+  RUN_CODE_MAX_ARTIFACT_COUNT,
+  RUN_CODE_MAX_LOG_BYTES,
+  RUN_CODE_MAX_RESULT_BYTES,
+  RUN_CODE_MAX_RSS_BYTES,
+  RUN_CODE_RSS_POLL_MS,
+  formatTargetRecoveryGuidance,
+} from './run-code-constants';
+import {
+  buildErrorResult,
+  buildSuccessResult,
+  persistRunCodeArtifacts,
+  writeWorkerFailureTrace,
+  type RunCodeCommandResult,
+  type StagedArtifactInput,
+} from './run-code-format';
+
+const liveWorkerProcs = new Set<ChildProcess>();
+
+export interface RunCodeTestHooks {
+  maxRssBytes?: number;
+  maxConcurrent?: number;
+  readRssBytes?: (pid: number) => number | null;
+  navigationPolicy?: NavigationPolicyCheck;
+  sessionHooks?: { onAttach?: () => void; onDetach?: () => void };
+}
+
+let testHooks: RunCodeTestHooks | null = null;
+/** Test-only hook for deterministic RSS/concurrency/CDP-balance verification. */
+export function __setRunCodeTestHooks(hooks: RunCodeTestHooks | null): void {
+  testHooks = hooks;
+}
+export function getRunCodeTestHooks(): RunCodeTestHooks | null {
+  return testHooks;
+}
+
+/** Kill every active run-code worker cleanly during daemon shutdown. */
+export function killAllRunCodeWorkers(): void {
+  for (const child of liveWorkerProcs) {
+    try { child.kill('SIGKILL'); } catch {}
+  }
+  liveWorkerProcs.clear();
+}
+
+export function resolveWorkerScript(): string {
+  const candidates = [
+    path.resolve(import.meta.dir, 'run-code-worker.ts'),
+    path.resolve(path.dirname(process.execPath), '..', 'src', 'run-code-worker.ts'),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  throw new Error(`Cannot locate run-code-worker.ts (checked ${candidates.join(', ')})`);
+}
+
+function resolveBunExe(): string {
+  if (process.versions.bun && path.basename(process.execPath).toLowerCase().startsWith('bun')) {
+    return process.execPath;
+  }
+  return 'bun';
+}
+
+function readPlaywrightCoreVersion(): string {
+  try {
+    const pkgPath = path.resolve(import.meta.dir, '..', '..', 'node_modules', 'playwright-core', 'package.json');
+    return JSON.parse(fs.readFileSync(pkgPath, 'utf8')).version || 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+/** Read resident set size in bytes for a child PID on Linux/macOS (null if gone/unavailable). */
+export function readProcessRssBytes(pid: number): number | null {
+  if (testHooks?.readRssBytes) return testHooks.readRssBytes(pid);
+  if (process.platform === 'linux') {
+    try {
+      const statm = fs.readFileSync(`/proc/${pid}/statm`, 'utf8').trim().split(/\s+/);
+      const pages = Number(statm[1]);
+      return Number.isFinite(pages) && pages > 0 ? pages * 4096 : null;
+    } catch {
+      return null;
+    }
+  }
+  if (process.platform === 'darwin') {
+    try {
+      const out = spawnSync('ps', ['-o', 'rss=', '-p', String(pid)], {
+        encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 1_000, windowsHide: true,
+      });
+      const kb = Number((out.stdout || '').trim());
+      return Number.isFinite(kb) && kb > 0 ? kb * 1024 : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function terminateChild(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  try { child.kill('SIGTERM'); } catch {}
+  await Promise.race([
+    new Promise<void>((r) => child.once('exit', () => r())),
+    new Promise<void>((r) => setTimeout(r, 500)),
+  ]);
+  if (child.exitCode === null && child.signalCode === null) {
+    try { child.kill('SIGKILL'); } catch {}
+    await Promise.race([
+      new Promise<void>((r) => child.once('exit', () => r())),
+      new Promise<void>((r) => setTimeout(r, 300)),
+    ]);
+  }
+}
+
+export async function probeTabResponsive(page: Page, timeoutMs: number): Promise<boolean> {
+  if (page.isClosed()) return false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      page.evaluate(() => 1).then((v) => v === 1, () => false),
+      new Promise<boolean>((r) => { timer = setTimeout(() => r(false), timeoutMs); }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export interface WorkerOutcome {
+  doneMsg: any | null;
+  executionStarted: boolean;
+  dispatchedOps: number;
+  killReason: null | {
+    code: 'RUN_CODE_TIMEOUT' | 'RUN_CODE_MEMORY' | 'RUN_CODE_IPC_BACKPRESSURE' | 'RUN_CODE_TAB_CLOSED' | 'RUN_CODE_WORKER_FAILED';
+    message: string;
+    phase?: string;
+  };
+  stderrText: string;
+  exitCode: number | null;
+  exitSignal: string | null;
+}
+
+export async function runWorkerSubprocess(ctx: {
+  workerScript: string;
+  workTmpDir: string;
+  artifactsDir: string;
+  proxy: ScopedCdpProxyHandle;
+  script: string;
+  timeoutMs: number;
+  startTime: number;
+  page: Page;
+  onSpawn: (child: ChildProcess) => void;
+  onStarted?: () => void;
+}): Promise<WorkerOutcome> {
+  const outcome: WorkerOutcome = {
+    doneMsg: null, executionStarted: false, dispatchedOps: 0,
+    killReason: null, stderrText: '', exitCode: null, exitSignal: null,
+  };
+
+  const child = spawn(resolveBunExe(), ['run', ...bunChildFlags(), ctx.workerScript], {
+    cwd: ctx.workTmpDir,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true,
+    env: {
+      PATH: process.env.PATH || '',
+      HOME: ctx.workTmpDir,
+      TMPDIR: ctx.workTmpDir,
+      GSTACK_RUN_CODE_TIMEOUT_MS: String(ctx.timeoutMs),
+      GSTACK_RUN_CODE_ARTIFACTS_DIR: ctx.artifactsDir,
+      GSTACK_RUN_CODE_MAX_OUTPUT_BYTES: String(RUN_CODE_MAX_RESULT_BYTES),
+      GSTACK_RUN_CODE_PARENT_PID: String(process.pid),
+    },
+  });
+  ctx.onSpawn(child);
+  liveWorkerProcs.add(child);
+
+  const deadlineBudgetMs = Math.max(500, ctx.timeoutMs - (Date.now() - ctx.startTime) - RUN_CODE_DIAG_RESERVE_MS);
+  const maxRssBytes = testHooks?.maxRssBytes ?? RUN_CODE_MAX_RSS_BYTES;
+
+  const triggerKill = (reason: NonNullable<WorkerOutcome['killReason']>) => {
+    if (outcome.killReason) return;
+    outcome.killReason = reason;
+    ctx.proxy.fence();
+    void terminateChild(child);
+  };
+
+  const timeoutTimer = setTimeout(() => {
+    triggerKill({
+      code: 'RUN_CODE_TIMEOUT',
+      message: `Script exceeded timeout limit (${Date.now() - ctx.startTime} ms >= ${ctx.timeoutMs} ms).`,
+    });
+  }, deadlineBudgetMs);
+
+  const rssInterval = setInterval(() => {
+    if (!child.pid) return;
+    const rss = readProcessRssBytes(child.pid);
+    if (rss !== null && rss > maxRssBytes) {
+      triggerKill({
+        code: 'RUN_CODE_MEMORY',
+        message: `Worker RSS exceeded memory limit (${Math.round(rss / (1024 * 1024))} MB > ${Math.round(maxRssBytes / (1024 * 1024))} MB).`,
+      });
+    }
+  }, RUN_CODE_RSS_POLL_MS);
+
+  const onPageClose = () => triggerKill({
+    code: 'RUN_CODE_TAB_CLOSED',
+    message: 'Target tab was closed while run-code was executing.',
+  });
+  ctx.page.once('close', onPageClose);
+
+  child.stderr?.on('data', (chunk: Buffer) => {
+    if (outcome.stderrText.length < 4096) outcome.stderrText += chunk.toString('utf8');
+  });
+
+  let stdoutBuf = '';
+  child.stdout?.setEncoding('utf8');
+  child.stdout?.on('data', (chunk: string) => {
+    stdoutBuf += chunk;
+    let nl: number;
+    while ((nl = stdoutBuf.indexOf('\n')) !== -1) {
+      const line = stdoutBuf.slice(0, nl);
+      stdoutBuf = stdoutBuf.slice(nl + 1);
+      if (!line) continue;
+      let msg: any;
+      try { msg = JSON.parse(line); } catch { continue; }
+      if (msg.kind === 'cdp') {
+        ctx.proxy.handleInboundRawLine(JSON.stringify(msg.payload));
+      } else if (msg.kind === 'ready' && !ctx.proxy.isFenced() && child.stdin?.writable) {
+        child.stdin.write(JSON.stringify({
+          kind: 'run', script: ctx.script,
+          timeoutMs: Math.max(250, ctx.timeoutMs - (Date.now() - ctx.startTime) - RUN_CODE_DIAG_RESERVE_MS),
+          maxResultBytes: RUN_CODE_MAX_RESULT_BYTES, maxLogBytes: RUN_CODE_MAX_LOG_BYTES,
+          maxArtifactBytes: RUN_CODE_MAX_ARTIFACT_BYTES, maxArtifactCount: RUN_CODE_MAX_ARTIFACT_COUNT,
+          artifactsDir: ctx.artifactsDir,
+        }) + '\n');
+      } else if (msg.kind === 'started') {
+        outcome.executionStarted = true;
+        ctx.onStarted?.();
+      } else if (msg.kind === 'done') {
+        outcome.doneMsg = msg;
+      }
+    }
+  });
+
+  await new Promise<void>((resolve) => {
+    child.once('error', (err) => {
+      triggerKill({ code: 'RUN_CODE_WORKER_FAILED', phase: 'spawn', message: err.message });
+      resolve();
+    });
+    child.once('exit', (code, signal) => {
+      outcome.exitCode = code;
+      outcome.exitSignal = signal;
+      resolve();
+    });
+  });
+
+  clearTimeout(timeoutTimer);
+  clearInterval(rssInterval);
+  ctx.page.off('close', onPageClose);
+  liveWorkerProcs.delete(child);
+  return outcome;
+}
+
+export function buildWorkerFailedResult(
+  ctx: { runId: string; json: boolean; tabId: number; scriptBytes: number; timeoutMs: number; startTime: number },
+  phase: string,
+  cause: string,
+  executionStarted: boolean,
+  dispatchedOps: number,
+): RunCodeCommandResult {
+  const bunVersion = process.versions.bun || 'unknown';
+  const playwrightVersion = readPlaywrightCoreVersion();
+  const tracePath = writeWorkerFailureTrace(ctx.runId, {
+    phase, cause, bunVersion, playwrightVersion, tabId: ctx.tabId,
+  });
+  const traceNote = tracePath ? ` trace: ${tracePath}.` : '';
+  const message = `Worker failed during ${phase} (bun ${bunVersion}, playwright-core ${playwrightVersion}): ${cause}.${traceNote}`;
+  const fix = executionStarted
+    ? formatTargetRecoveryGuidance(ctx.tabId, 'Run $B status and inspect the worker trace before retrying.')
+    : 'Run $B status, verify Chromium/Bun setup (./setup), and inspect the worker trace before retrying.';
+  return buildErrorResult({
+    status: 500, code: 'RUN_CODE_WORKER_FAILED', message, fix,
+    jsonMode: ctx.json, safeToRetry: !executionStarted,
+    durationMs: Date.now() - ctx.startTime, dispatchedOps,
+    tabId: ctx.tabId, scriptBytes: ctx.scriptBytes, timeoutMs: ctx.timeoutMs,
+  });
+}
+
+async function buildScriptFailureResult(ctx: {
+  runId: string;
+  scriptBytes: number;
+  timeoutMs: number;
+  json: boolean;
+  tabId: number;
+  page: Page;
+  session: TabSession;
+  startTime: number;
+  durationMs: number;
+  originUrl: string;
+  done: any;
+  outcome: WorkerOutcome;
+  confirmedArtifacts: ReturnType<typeof persistRunCodeArtifacts>['confirmed'];
+  logs: string[];
+  proxyBlockedNav: { url: string; reason: string } | null;
+}): Promise<RunCodeCommandResult> {
+  const { done, outcome, confirmedArtifacts, logs } = ctx;
+  if (done.phase === 'connect') {
+    return buildWorkerFailedResult(ctx, 'attach', done.error?.message || 'connectOverCDP failed', false, outcome.dispatchedOps);
+  }
+  if (done.phase === 'syntax') {
+    const loc = done.error?.line ? `script:${done.error.line}${done.error.col ? `:${done.error.col}` : ''} ` : '';
+    return buildErrorResult({
+      status: 400, code: 'RUN_CODE_SYNTAX',
+      message: `${loc}${done.error?.name || 'SyntaxError'}: ${done.error?.message || 'Invalid script syntax'}`,
+      fix: 'Fix the JavaScript syntax error and re-run (script never executed).',
+      jsonMode: ctx.json, safeToRetry: true, durationMs: ctx.durationMs,
+      dispatchedOps: outcome.dispatchedOps, tabId: ctx.tabId,
+      scriptBytes: ctx.scriptBytes, timeoutMs: ctx.timeoutMs, artifacts: confirmedArtifacts, logs,
+    });
+  }
+  if (done.phase === 'artifact_limit') {
+    return buildErrorResult({
+      status: 400, code: 'RUN_CODE_ARTIFACT_LIMIT',
+      message: done.error?.message || 'Artifact limit exceeded',
+      fix: formatTargetRecoveryGuidance(ctx.tabId, 'Keep total saved artifacts within 20 files and 50 MB per run.'),
+      jsonMode: ctx.json, safeToRetry: false, durationMs: ctx.durationMs,
+      dispatchedOps: outcome.dispatchedOps, tabId: ctx.tabId,
+      scriptBytes: ctx.scriptBytes, timeoutMs: ctx.timeoutMs, artifacts: confirmedArtifacts, logs,
+    });
+  }
+
+  const rawErr = Object.assign(new Error(done.error?.message || 'Script error'), { name: done.error?.name || 'Error' });
+  const failedSelector: string | undefined = done.error?.failedSelector;
+  const failedFrame = done.error?.frameUrl
+    ? (ctx.page.frames().find((f) => f.url() === done.error.frameUrl) ?? ctx.page)
+    : ctx.page;
+  let diagMsg = rawErr.message;
+  try {
+    diagMsg = await formatErrorWithDiagnostics(rawErr, {
+      command: 'run-code', args: failedSelector ? [failedSelector] : [],
+      session: ctx.session, target: ctx.page.isClosed() ? null : failedFrame,
+      originUrl: ctx.originUrl, timeoutMs: Math.max(100, Math.min(400, RUN_CODE_DIAG_RESERVE_MS)),
+    });
+  } catch {
+    diagMsg = rawErr.message;
+  }
+  const loc = done.error?.line ? `script:${done.error.line}${done.error.col ? `:${done.error.col}` : ''}: ` : '';
+  const navNote = ctx.proxyBlockedNav ? ` (blocked navigation: ${ctx.proxyBlockedNav.reason})` : '';
+  return buildErrorResult({
+    status: 500, code: 'RUN_CODE_SCRIPT_ERROR',
+    message: `${loc}${diagMsg}${navNote}`,
+    fix: formatTargetRecoveryGuidance(ctx.tabId, 'Inspect the locator or script error above.'),
+    jsonMode: ctx.json, safeToRetry: false, durationMs: ctx.durationMs,
+    dispatchedOps: outcome.dispatchedOps, tabId: ctx.tabId,
+    scriptBytes: ctx.scriptBytes, timeoutMs: ctx.timeoutMs,
+    artifacts: confirmedArtifacts, logs, originUrl: ctx.originUrl, filterText: true,
+  });
+}
+
+export async function finalizeRunCodeOutcome(ctx: {
+  runId: string;
+  scriptBytes: number;
+  timeoutMs: number;
+  outDir: string | null;
+  json: boolean;
+  tabId: number;
+  page: Page;
+  session: TabSession;
+  startTime: number;
+  outcome: WorkerOutcome;
+  proxyDownloads: StagedArtifactInput[];
+  proxyBlockedNav: { url: string; reason: string } | null;
+  proxyArtifactLimit: string | null;
+  tabQuarantined: boolean;
+}): Promise<RunCodeCommandResult> {
+  const { outcome } = ctx;
+  const durationMs = Date.now() - ctx.startTime;
+  const originUrl = (() => { try { return ctx.page.isClosed() ? '' : ctx.page.url(); } catch { return ''; } })();
+
+  const workerStaged: StagedArtifactInput[] = Array.isArray(outcome.doneMsg?.artifacts)
+    ? outcome.doneMsg.artifacts.map((a: any) => ({ name: a.name, tempPath: a.tempPath, bytes: a.bytes, kind: 'artifact' as const }))
+    : [];
+  const persist = persistRunCodeArtifacts([...workerStaged, ...ctx.proxyDownloads], ctx.outDir, ctx.runId);
+  const confirmedArtifacts = persist.confirmed;
+
+  if (persist.failed) {
+    const retained = confirmedArtifacts.length > 0
+      ? ` Retained ${confirmedArtifacts.length} prior artifact(s): ${confirmedArtifacts.map((a) => a.path).join(', ')}.`
+      : '';
+    return buildErrorResult({
+      status: 500, code: 'RUN_CODE_ARTIFACT_LIMIT',
+      message: `Failed to persist artifact ${persist.failed.name}: ${persist.failed.error}.${retained}`,
+      fix: formatTargetRecoveryGuidance(ctx.tabId, 'Recover only missing outputs; do not blindly rerun an uncertain mutation.'),
+      jsonMode: ctx.json, safeToRetry: !outcome.executionStarted, durationMs,
+      dispatchedOps: outcome.dispatchedOps, tabId: ctx.tabId,
+      scriptBytes: ctx.scriptBytes, timeoutMs: ctx.timeoutMs, artifacts: confirmedArtifacts,
+    });
+  }
+
+  if (ctx.tabQuarantined) {
+    return buildErrorResult({
+      status: 500, code: 'RUN_CODE_TAB_QUARANTINED',
+      message: `Tab ${ctx.tabId} stopped responding after ${outcome.killReason?.code || 'termination'} and has been quarantined.`,
+      fix: `Close and recreate tab ${ctx.tabId}: $B closetab --tab-id ${ctx.tabId} && $B newtab <url>. ${formatTargetRecoveryGuidance(ctx.tabId)}`,
+      jsonMode: ctx.json, safeToRetry: false, durationMs,
+      dispatchedOps: outcome.dispatchedOps, tabId: ctx.tabId,
+      scriptBytes: ctx.scriptBytes, timeoutMs: ctx.timeoutMs, artifacts: confirmedArtifacts,
+    });
+  }
+
+  if (outcome.killReason) {
+    const kr = outcome.killReason;
+    if (kr.code === 'RUN_CODE_WORKER_FAILED') {
+      return buildWorkerFailedResult(ctx, kr.phase || 'runtime', kr.message, outcome.executionStarted, outcome.dispatchedOps);
+    }
+    const extraFix = kr.code === 'RUN_CODE_TIMEOUT'
+      ? 'Split the flow into smaller steps or raise --timeout (max 120000 ms).'
+      : kr.code === 'RUN_CODE_MEMORY'
+        ? 'Reduce buffered data in script memory or persist large buffers via saveArtifact.'
+        : kr.code === 'RUN_CODE_IPC_BACKPRESSURE'
+          ? 'Reduce high-frequency DOM/network traffic or split the run.'
+          : 'Open a new tab with $B newtab <url>.';
+    return buildErrorResult({
+      status: kr.code === 'RUN_CODE_TAB_CLOSED' ? 409 : 500, code: kr.code, message: kr.message,
+      fix: formatTargetRecoveryGuidance(ctx.tabId, extraFix),
+      jsonMode: ctx.json, safeToRetry: !outcome.executionStarted, durationMs,
+      dispatchedOps: outcome.dispatchedOps, tabId: ctx.tabId,
+      scriptBytes: ctx.scriptBytes, timeoutMs: ctx.timeoutMs, artifacts: confirmedArtifacts,
+    });
+  }
+
+  if (!outcome.doneMsg) {
+    const cause = outcome.stderrText.trim() || `worker exited unexpectedly (code=${outcome.exitCode}, signal=${outcome.exitSignal})`;
+    return buildWorkerFailedResult(ctx, 'crash', cause, outcome.executionStarted, outcome.dispatchedOps);
+  }
+
+  const done = outcome.doneMsg;
+  const logs: string[] = Array.isArray(done.logs) ? done.logs : [];
+
+  if (ctx.proxyArtifactLimit) {
+    return buildErrorResult({
+      status: 400, code: 'RUN_CODE_ARTIFACT_LIMIT', message: ctx.proxyArtifactLimit,
+      fix: formatTargetRecoveryGuidance(ctx.tabId, 'Keep total downloads/artifacts within 20 files and 50 MB per run.'),
+      jsonMode: ctx.json, safeToRetry: !outcome.executionStarted, durationMs,
+      dispatchedOps: outcome.dispatchedOps, tabId: ctx.tabId,
+      scriptBytes: ctx.scriptBytes, timeoutMs: ctx.timeoutMs, artifacts: confirmedArtifacts, logs,
+    });
+  }
+
+  if (!done.ok) {
+    return buildScriptFailureResult({ ...ctx, durationMs, originUrl, done, confirmedArtifacts, logs });
+  }
+
+  return buildSuccessResult({
+    resultValue: done.result, logs, artifacts: confirmedArtifacts, jsonMode: ctx.json,
+    durationMs, dispatchedOps: outcome.dispatchedOps, originUrl, tabId: ctx.tabId,
+    scriptBytes: ctx.scriptBytes, timeoutMs: ctx.timeoutMs, executionStarted: outcome.executionStarted,
+  });
+}
