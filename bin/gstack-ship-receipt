@@ -64,7 +64,7 @@ import { RISK_CLASSES, type RiskClass } from '../lib/review-risk';
 import { checkReceiptProse, proseLine } from '../lib/ship-receipt-prose';
 import { resolveStateRoot } from '../lib/state-root';
 import { readPause, receiptBaseRed } from '../lib/base-red';
-import { bodyLineText, bodyListsLine, INTERNAL_ID, keepsInternalIds, publicRuledNote, readRuledNotes, redactInternalIds, RELAYED_REF, repoRuledNotes, ruledNoteText, shiftedRulings } from '../lib/ruled-notes';
+import { bodyLineText, bodyListsLine, INTERNAL_ID, keepsInternalIds, publicRuledNote, readRuledNotes, redactInternalIds, RELAYED_REF, repoRuledNotes, ruledEdits, ruledNoteText, shiftedRulings } from '../lib/ruled-notes';
 import { renderMode, repoVisibility } from '../lib/approval-record';
 import { appliedGateDispositions, gateDispositionText, publicGateDisposition } from '../lib/gate-dispositions';
 import { securityFingerprints } from '../lib/security-findings';
@@ -77,7 +77,7 @@ import { readMechanicalLines } from '../lib/ship-mechanical';
 import { patchId, productPatchAgainstBase, productRules, productSpec, verifiedOutputs } from '../lib/ship-receipt-patch';
 import { runCalls } from '../lib/ship-clock';
 import { computePromptSha, findMissingFlagOperands, runManifestFromCli, verifyReceiptManifestBinding, verifyRunManifest, type RunManifest } from '../lib/run-manifest';
-import { autoRunManifestFor, checkLiveReviewCoverage, readLiveReviewRows, requiresReviewLoop, requiresRunManifest, reviewLoopProblems } from '../lib/ship-receipt-loop';
+import { autoRunManifestFor, checkLiveReviewCoverage, readLiveReviewRows, requiresReviewLoop, requiresRunManifest, reviewLoopProblems, verifiedDocsPostPaths } from '../lib/ship-receipt-loop';
 
 const HELP = `gstack-ship-receipt — the \`\`\`gstack-ship-receipt\`\`\` block (docs/ship-policy.md#ship-receipt)
 
@@ -435,6 +435,11 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     if (loopOpen.length && unruledOpenBlockers(loopRaw, ruledNotes, onHead).length) cachedLiveRows = readLiveReviewRows(repoRoot, base, product.head_tree);
     const rows = cachedLiveRows ?? [];
     const shifted = rows.length && ruledNotes.length ? shiftedRulings(repoRoot, loopOpen, rows, ruledNotes, onHead) : [];
+    for (const n of ruledNotes) {
+      if (typeof n.finding === 'string' && !n.finding.startsWith('edit:') && typeof n.head === 'string' && onHead(n.head)) {
+        clearedFingerprints.add(n.finding);
+      }
+    }
     for (const s of shifted) {
       process.stderr.write(s.line + '\n');
       if (typeof s.finding === 'string') clearedFingerprints.add(s.finding);
@@ -533,7 +538,13 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   }
   if (requiresReviewLoop(receipt, undefined, { freshWrite: true })) {
     const liveRows = cachedLiveRows !== undefined ? cachedLiveRows : readLiveReviewRows(repoRoot, base, receipt.head_tree);
-    const live = checkLiveReviewCoverage({ repoRoot, base, head: receipt.head, headTree: receipt.head_tree, rows: liveRows, loopRaw: loopRawOuter, clearedFingerprints, mergeBase: receipt.run_manifest?.base_sha ?? null });
+    const auditedDocPaths = verifiedDocsPostPaths(repoRoot, receipt.head, flag(rest, '--docs-post'), excludeBound.read?.paths);
+    const editNotes = ruledNotes.filter(n => n.finding.startsWith('edit:'));
+    const ruledEditPaths = editNotes.length
+      ? new Set(ruledEdits(repoRoot, [...new Set(editNotes.map(n => n.finding.slice('edit:'.length)).filter(Boolean))], receipt.head, editNotes).ruled.keys())
+      : undefined;
+    const excludedPaths = review.exclude.state === 'active' ? review.exclude.excluded : undefined;
+    const live = checkLiveReviewCoverage({ repoRoot, base, head: receipt.head, headTree: receipt.head_tree, rows: liveRows, loopRaw: loopRawOuter, clearedFingerprints, mergeBase: null, pregateFile, auditedDocPaths, ruledEditPaths, excludedPaths });
     if (!live.ok) {
       process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', live.code, `${live.message}; nothing written`) + '\n');
       return EXIT.refused;

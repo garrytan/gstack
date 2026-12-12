@@ -610,7 +610,11 @@ export function carryReceipt(receipt: ShipReceipt, head: string, carry: CarryRec
     ancestry: prior.ancestry === 'rewritten' ? 'rewritten' : carry.ancestry,
   };
   const fromTree = receipt.head_tree ?? at.fromTree;
-  const trees = [...new Set([...(prior?.trees ?? []), ...(fromTree ? [fromTree] : [])])].filter(t => t !== at.tree).slice(-20);
+  const reviewedTree = receipt.review_loop?.reviewed_tree;
+  const rawTrees = [...new Set([...(prior?.trees ?? []), ...(fromTree ? [fromTree] : [])])].filter(t => t !== at.tree);
+  const trimmed = rawTrees.slice(-20);
+  const pinned = reviewedTree ? rawTrees.find(t => t.toLowerCase() === reviewedTree.toLowerCase()) : undefined;
+  const trees = pinned && !trimmed.some(t => t.toLowerCase() === pinned.toLowerCase()) ? [pinned, ...trimmed.slice(1)] : trimmed;
   return orderReceipt({ ...receipt, head, head_tree: at.tree, product_patch_id: at.productPatchId || 'none', carry: { ...merged, ...(trees.length ? { trees } : {}) } });
 }
 

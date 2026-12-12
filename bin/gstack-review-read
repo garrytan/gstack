@@ -87,14 +87,17 @@ if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
       } catch (e) { console.error("gstack-review-read: base-merge check unavailable, rows read on other content stay STALE: " + e.message); }
     }
     let ledgerBlockersFor;
+    let dirtyLedgerPasses = new Map();
     const runArg = (process.env.GSTACK_REVIEW_RUN || "").trim();
     const ledgerArgs = (process.env.GSTACK_REVIEW_LEDGERS || "").split("\n").map(s => s.trim()).filter(Boolean);
     if (runArg || ledgerArgs.length) {
       try {
         const { discoverLedgers, ledgerRawBlockerCountByPass } = await import(process.env.GSTACK_INTEGRITY_LIB);
-        const counts = ledgerRawBlockerCountByPass(discoverLedgers(runArg || undefined, ledgerArgs));
-        if (counts.size) {
-          ledgerBlockersFor = rec => (rec?.skill === "review" && rec.pass !== undefined && rec.pass !== null ? (counts.get("p" + String(rec.pass)) ?? 0) : 0);
+        const res = ledgerRawBlockerCountByPass(discoverLedgers(runArg || undefined, ledgerArgs));
+        dirtyLedgerPasses = res.dirty;
+        for (const [passName, err] of dirtyLedgerPasses) console.error("gstack-review-read: ledger for " + passName + " unreadable/corrupt: " + err);
+        if (res.counts.size) {
+          ledgerBlockersFor = rec => (rec?.skill === "review" && rec.pass !== undefined && rec.pass !== null ? (res.counts.get("p" + String(rec.pass)) ?? 0) : 0);
         }
       } catch (e) { console.error("gstack-review-read: ledger blocker check unavailable: " + e.message); }
     }
@@ -121,7 +124,9 @@ if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
         const ruled = ruledOn(process.cwd(), rec, rulings);
         const ruledSet = new Set(ruled.map(n => n.finding)), gatedSet = new Set(closed.map(d => gateKey(d.finding, d.gate_id)));
         const hasEmptyPrDiff = outsideChecker?.(rec);
-        const freshness = reviewFreshness(rec, process.env.GSTACK_REVIEW_WTREE, ruledSet, gatedSet, baseMerged, hasEmptyPrDiff, ledgerBlockersFor);
+        let freshness = reviewFreshness(rec, process.env.GSTACK_REVIEW_WTREE, ruledSet, gatedSet, baseMerged, hasEmptyPrDiff, ledgerBlockersFor);
+        const dirtyErr = rec?.skill === "review" && rec.pass !== undefined && rec.pass !== null ? dirtyLedgerPasses.get("p" + String(rec.pass)) : undefined;
+        if (dirtyErr && freshness?.status === "CURRENT") freshness = { status: "UNVERIFIED", reason: "dispatch ledger for pass p" + String(rec.pass) + " is unreadable or corrupt (" + dirtyErr + ")" };
         const gap = freshness?.status === "UNVERIFIED" ? rulingGap(rec, ruledSet, gatedSet, hasEmptyPrDiff) : undefined;
         if (freshness) rec.review_freshness = gap ? { ...freshness, reason: freshness.reason + ": " + gap } : freshness;
         if (ruled.length) rec.ruled_notes = ruled.map(n => n.approval);

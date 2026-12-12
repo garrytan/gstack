@@ -131,7 +131,7 @@ export function receiptReviewAtHead(repoRoot: string, base: string, binDir: stri
   const exclude = exclusionAt(repoRoot, ref, sha, head, c, paths, 'gstack-ship-receipt');
   if (c.mergeBase) hydrateRemoved(repoRoot, [c.mergeBase, head], c, exclude.state === 'active' ? exclude.excluded : undefined);
   const d = depthOfCommitInput({ ...c, scope, gateTagged: tagged, ...riskPathsOf(review), declared, ...(exclude.state === 'active' ? { excluded: exclude.excluded } : {}) });
-  return { depth: { depth: d.depth, class: d.class, runtime_lines: d.runtimeLines, rules: d.rules, base: baseRev, registry: c.registry.sha, gate_scan: { tagged, head }, reasons: d.reasons.slice(0, 12), risk: d.risk, mode: modeFor(d.depth, review), ...(d.declared.length ? { declared: d.declared, detected: d.detected } : {}) }, exclude, tagged: paths, frontend: scope.SCOPE_FRONTEND === 'true' };
+  return { depth: { depth: d.depth, class: d.class, runtime_lines: d.runtimeLines, rules: d.rules, base: baseRev, registry: c.registry.sha, gate_scan: { tagged, head }, reasons: d.reasons.slice(0, 12), risk: d.risk, mode: modeFor(d.depth, review), ...(d.declared.length ? { declared: d.declared, detected: d.detected } : {}), ...(scanNumbers(c.added).publishes ? { publishes_numbers: true } : {}) }, exclude, tagged: paths, frontend: scope.SCOPE_FRONTEND === 'true' };
 }
 
 /**
@@ -518,7 +518,7 @@ export function receiptDepthVerdict(root: string, baseRef: string, r: ShipReceip
     if (ok) return { ok: true, line: `${line} platform_review=${pr!.id}@${pr!.head.slice(0, 12)}` };
     return { ok: false, line, message: `the receipt records the platform depth, but ${review.platform !== 'on' ? `the base policy has review.platform ${review.platform}` : !fits ? `head ${head.slice(0, 12)} needs ${need.depth} review of a diff the platform depth does not cover` : `its platform review is not at head ${head.slice(0, 12)}`}; the receipt is unchanged; run /gstack-ship on ${head.slice(0, 12)}` };
   }
-  const needSummary: Partial<ReviewDepthLike> = { depth: need.depth, class: need.class, runtime_lines: need.runtimeLines, risk: need.risk, mode: modeFor(need.depth, review) };
+  const needSummary: Partial<ReviewDepthLike> = { depth: need.depth, class: need.class, runtime_lines: need.runtimeLines, risk: need.risk, mode: modeFor(need.depth, review), ...(scanNumbers(c.added).publishes ? { publishes_numbers: true } : {}) };
   if (have && !depthBelow(have, need.depth)) return { ok: true, line, need: needSummary };
   const why = have ? `was reviewed at ${have} depth` : 'records no review_depth though its writer records one';
   const errs = need.errors.map(e => `${e.code} (${e.input})`).join('; ');

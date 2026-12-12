@@ -436,6 +436,7 @@ export interface LedgerPass {
   /** Every reader it collected was the targeted reader: the targeted-only read after the loop or a ruled edit (gstack-review-plan NEXT: targeted), which is not a review round, so no review row of its pass number backs it (GSTA-876 on #4853). */
   targetedOnly?: true;
   /** Whether judge ran on it at all (a rejected judgment counts): a pN pass never judged that holds zero raw blockers and no row names, replaced by a later judged or named pass that is not targetedOnly, was abandoned (voided); a pass holding raw blockers is never silently voided. */ judged?: boolean;
+  empty?: true;
   dispatchedRoles?: string[];
 }
 export function ledgerPass(ledger: string, key = (id: string) => id): LedgerPass {
@@ -445,9 +446,10 @@ export function ledgerPass(ledger: string, key = (id: string) => id): LedgerPass
   const gone = quarantinedIds(events);
   const ids = events.flatMap(e => (e.event === 'output' && Array.isArray(e.ids) ? (e.ids as string[]).filter(id => !gone.has(id)) : e.event === 'judgment' && e.kind === 'added' && typeof e.id === 'string' ? [e.id] : [])).map(key);
   const readers = events.filter(e => e.event === 'rendered' || e.event === 'sent' || e.event === 'output');
+  const empty = !events.some(e => e.event === 'rendered' || e.event === 'output');
   const targetedOnly = readers.some(e => e.event === 'output') && readers.every(e => typeof e.reader === 'string' && roleOf(e.reader) === 'targeted');
   const dispatchedRoles = ledgerDispatchedRoles(ledger);
-  return { started: Number.isFinite(started) ? started : NaN, fixCheck, ids, name: path.basename(path.dirname(path.resolve(ledger))), judged: events.some(e => e.event === 'judge'), ...(targetedOnly ? { targetedOnly: true as const } : {}), ...(dispatchedRoles.length ? { dispatchedRoles } : {}) };
+  return { started: Number.isFinite(started) ? started : NaN, fixCheck, ids, name: path.basename(path.dirname(path.resolve(ledger))), judged: events.some(e => e.event === 'judge'), ...(targetedOnly ? { targetedOnly: true as const } : {}), ...(empty ? { empty: true as const } : {}), ...(dispatchedRoles.length ? { dispatchedRoles } : {}) };
 }
 
 /** A fix commit's `Review-Finding: <ledger_id or fingerprint> reader=<role>` trailer (receipt attribution): the finding that commit fixed. */
@@ -643,6 +645,12 @@ function applyFixTrailer(
   unbound.push(`trailer ${t.commit.slice(0, 12)} Review-Finding: ${t.finding} reader=${t.reader}: names no finding this run's rows or ledgers hold`);
 }
 
+export function voidedLedgerIndices(loopRows: readonly Record<string, any>[], allLedgers: readonly (readonly LedgerBlocker[])[], allPasses: readonly LedgerPass[]): Set<number> {
+  const named = (dir: string) => { const n = /^p(\d+)$/.exec(dir)?.[1]; return loopRows.some(r => (n !== undefined && r.skill === 'review' && String(r.pass) === n) || (Array.isArray(r.findings) && r.findings.some((f: any) => typeof f?.ledger_id === 'string' && f.ledger_id.startsWith(`${dir}/`)))); };
+  const passNo = (p: LedgerPass) => (p.fixCheck ? undefined : Number(/^p(\d+)$/.exec(p.name ?? '')?.[1] ?? NaN));
+  const replaced = (n: number) => allPasses.some(q => (passNo(q) ?? NaN) > n && !q.targetedOnly && (q.judged !== false || named(q.name!)));
+  return new Set(allPasses.flatMap((p, i) => { const n = passNo(p); return n !== undefined && Number.isFinite(n) && p.judged === false && p.ids?.length && (allLedgers[i]?.length ?? 0) === 0 && !named(p.name!) && replaced(n) ? [i] : []; }));
+}
 export function summarizeReviewLoop(rows: readonly Record<string, any>[], since: string, allLedgers: readonly (readonly LedgerBlocker[])[] = [], allPasses: readonly LedgerPass[] = [], trailers: readonly FixTrailer[] = []): ReviewLoopSummary {
   const sinceMs = Date.parse(since);
   const loopSkill = (r: Record<string, any>) => r.skill === 'review' || r.skill === LATE_DEFER_SKILL || r.skill === FIX_CHECK_SKILL || VOICES_SKILLS.includes(r.skill);
@@ -657,10 +665,8 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   }
   const loopRows = [...dedupedRows.values()];
   const passes = loopRows.filter(r => r.skill === 'review');
-  const named = (dir: string) => { const n = /^p(\d+)$/.exec(dir)?.[1]; return loopRows.some(r => (n !== undefined && r.skill === 'review' && String(r.pass) === n) || (Array.isArray(r.findings) && r.findings.some((f: any) => typeof f?.ledger_id === 'string' && f.ledger_id.startsWith(`${dir}/`)))); };
   const passNo = (p: LedgerPass) => (p.fixCheck ? undefined : Number(/^p(\d+)$/.exec(p.name ?? '')?.[1] ?? NaN));
-  const replaced = (n: number) => allPasses.some(q => (passNo(q) ?? NaN) > n && !q.targetedOnly && (q.judged !== false || named(q.name!)));
-  const voidedAt = new Set(allPasses.flatMap((p, i) => { const n = passNo(p); return n !== undefined && Number.isFinite(n) && p.judged === false && p.ids?.length && (allLedgers[i]?.length ?? 0) === 0 && !named(p.name!) && replaced(n) ? [i] : []; }));
+  const voidedAt = voidedLedgerIndices(loopRows, allLedgers, allPasses);
   const voided = [...voidedAt].map(i => `pass ${allPasses[i]!.name}: its ledger was never judged and no review-log row names it (an abandoned pass), so its ${allPasses[i]!.ids!.length} collected findings are left out`);
   const ledgers = allLedgers.filter((_, i) => !voidedAt.has(i));
   const ledgerPasses = allPasses.filter((_, i) => !voidedAt.has(i));
@@ -760,7 +766,8 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   const open = blockers.filter(([, s]) => !s.gate && s.action === 'open')
     .map(([k, s]) => s.ledgerId && s.fingerprint && s.ledgerId !== s.fingerprint ? { id: s.ledgerId, fingerprint: s.fingerprint } : s.ledgerId ?? s.fingerprint ?? s.fallbackLabel ?? k);
   if (open.length) out.open = open;
-  if (ledgers.length) out.ledgers_read = ledgers.length;
+  const countedLedgers = ledgers.filter((_, i) => !ledgerPasses[i]?.empty).length;
+  if (countedLedgers) out.ledgers_read = countedLedgers;
   if (unbound.length) out.unbound = unbound;
   if (voided.length) out.voided = voided;
   const fixChecks = Math.max(rowFixChecks, fixCheckStarts.length);

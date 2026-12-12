@@ -26,12 +26,12 @@ import { resultLineWithDocs } from '../lib/result-codes';
 import { runScriptSync } from '../lib/script-invocation';
 import { isUnavailable, loadPolicyFromBase, policyUnavailableLine, resolveBaseBranch } from '../lib/ship-policy';
 import {
-  deferredRecord, intersectHunks, ledgerPass, parseFixTrailers, parseHunks, renderDeferredSection, reviewLoopLine, rowTime, scopeFindings, scopeLine, summarizeReviewLoop,
+  deferredRecord, intersectHunks, ledgerPass, parseFixTrailers, parseHunks, renderDeferredSection, reviewLoopLine, rowTime, scopeFindings, scopeLine, summarizeReviewLoop, voidedLedgerIndices,
   FIX_CHECK_SKILL, REVIEW_SCOPE_POLICIES, type DeferredRecord, type ReviewScopePolicy, type ScopeFinding, type ScopedFinding,
 } from '../lib/review-scope';
 import { ledgerBlockers, type LedgerBlocker } from '../lib/review-ledger';
 import { inspectLedgerIntegrity } from '../lib/review-scope-integrity';
-import { findCurrentFullReviewRow } from '../lib/ship-receipt-loop';
+import { findCurrentFullReviewRow, postReviewNonProductOnly } from '../lib/ship-receipt-loop';
 import { parsePassQualifiedLedgerId } from '../lib/review-ledger-id';
 
 const HELP = `gstack-review-scope — finding scope for /ship's review loop (docs/ship-policy.md#review-scope)
@@ -232,7 +232,10 @@ function cmdSummary(rest: string[], json: boolean): number {
   const logged = rows.filter(r => r?.via === 'ship' && rowTime(r) >= sinceMs);
   const passRows = logged.filter(r => r.skill === 'review');
   const fixCheckRows = new Set(logged.filter(r => r.skill === FIX_CHECK_SKILL).map(r => JSON.stringify([r.pass ?? null, r.commit_full ?? r.commit ?? '', r.review_binding?.started_at ?? r.timestamp ?? '', (Array.isArray(r.findings) ? r.findings : []).map((f: any) => typeof f?.ledger_id === 'string' && f.ledger_id ? (parsePassQualifiedLedgerId(f.ledger_id) ? f.ledger_id : `${f.ledger_id}\0${f?.fingerprint ?? ''}`) : (f?.fingerprint ?? '')).sort()])));
-  const ran = ledgerPasses.filter(p => !(p.started < sinceMs));
+  const voidedIdx = voidedLedgerIndices(logged, ledgers, ledgerPasses);
+  const retainedPasses = ledgerPasses.filter((_, i) => !voidedIdx.has(i));
+  const retainedFiles = files.filter((_, i) => !voidedIdx.has(i));
+  const ran = retainedPasses.filter(p => !(p.started < sinceMs));
   const fixCheckLedgers = ran.filter(p => p.fixCheck);
   const unloggedPasses = !logged.length ? ran.filter(p => !p.fixCheck) : ran.filter(p => !p.fixCheck && !p.targetedOnly && /^p\d+$/.test(p.name ?? '') && !passRows.some(r => `p${r.pass}` === p.name));
   const unlogged = [...unloggedPasses, ...(fixCheckLedgers.length > fixCheckRows.size ? fixCheckLedgers : [])];
@@ -241,16 +244,39 @@ function cmdSummary(rest: string[], json: boolean): number {
     process.stderr.write(`REVIEW_ROWS_MISSING: ${unloggedPasses.length ? 'readers ran' : 'a fix-check reader ran'} (ledger ${unlogged.map(p => p.name).join(', ')}) with no ${!logged.length ? 'review-log' : unloggedPasses.length ? 'review' : 'review-fix-check'} row from this run since ${since}: Step 9.4's persistence never ran for ${unlogged.length === 1 ? 'it' : 'them'}, so a stop, a fix-check grant or finish cannot bind ${unlogged.length === 1 ? 'it' : 'them'}; log each pass and fix-check with gstack-review-log --start/--finish, and never hand-run a reader\n`);
   }
   // ledger presence is proven by ledgers_read >= 1 and verified by gstack-ship-receipt write
-  const baseBranch = resolveBaseBranch(process.cwd()).replace(/^origin\//, '');
-  const mbRes = spawnSync('git', ['merge-base', `origin/${baseBranch}`, 'HEAD'], { encoding: 'utf8', timeout: 15_000 });
-  const mergeBase = mbRes.status === 0 ? mbRes.stdout.trim().toLowerCase() : null;
-  const isAnc = (anc: string, desc: string) => spawnSync('git', ['merge-base', '--is-ancestor', anc, desc], { timeout: 15_000 }).status === 0;
-  if (files.length) {
-    const integrity = inspectLedgerIntegrity(files, rows, mergeBase, isAnc);
+  const repoRoot = (spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', timeout: 15_000 }).stdout ?? '').trim() || process.cwd();
+  const baseBranch = resolveBaseBranch(repoRoot).replace(/^origin\//, '');
+  const baseRef = spawnSync('git', ['rev-parse', '--verify', '--quiet', `origin/${baseBranch}^{commit}`], { cwd: repoRoot, timeout: 15_000 }).status === 0 ? `origin/${baseBranch}` : baseBranch;
+  const mbCache = new Map<string, string | null>();
+  const mergeBaseOf = (commit: string): string | null => {
+    const k = commit.toLowerCase();
+    if (!mbCache.has(k)) {
+      const r = spawnSync('git', ['merge-base', baseRef, k], { cwd: repoRoot, encoding: 'utf8', timeout: 15_000 });
+      mbCache.set(k, r.status === 0 ? r.stdout.trim().toLowerCase() : null);
+    }
+    return mbCache.get(k)!;
+  };
+  const headCommit = (spawnSync('git', ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { cwd: repoRoot, encoding: 'utf8', timeout: 15_000 }).stdout ?? '').trim().toLowerCase() || undefined;
+  const mergeBase = headCommit ? mergeBaseOf(headCommit) : null;
+  const isAnc = (anc: string, desc: string) => spawnSync('git', ['merge-base', '--is-ancestor', anc, desc], { cwd: repoRoot, timeout: 15_000 }).status === 0;
+  const treeCache = new Map<string, string | null>();
+  const treeOf = (commit: string): string | null => {
+    const k = commit.toLowerCase();
+    if (!treeCache.has(k)) {
+      const r = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${k}^{tree}`], { cwd: repoRoot, encoding: 'utf8', timeout: 15_000 });
+      treeCache.set(k, r.status === 0 && r.stdout.trim() ? r.stdout.trim().toLowerCase() : null);
+    }
+    return treeCache.get(k)!;
+  };
+  if (retainedFiles.length) {
+    const integrity = inspectLedgerIntegrity(retainedFiles, rows, mergeBase, isAnc, treeOf, mergeBaseOf);
     if (integrity.ledger_verify_dirty.length) summary.ledger_verify_dirty = integrity.ledger_verify_dirty;
     if (integrity.diff_base_mismatch.length) summary.diff_base_mismatch = integrity.diff_base_mismatch;
   }
-  const currentRow = findCurrentFullReviewRow(rows, mergeBase, isAnc).row;
+  const postReviewAllowed = headCommit
+    ? (row: Record<string, any>) => typeof row.commit_full === 'string' && postReviewNonProductOnly({ repoRoot, base: baseBranch, reviewedCommit: row.commit_full, head: headCommit })
+    : undefined;
+  const currentRow = findCurrentFullReviewRow(rows, mergeBase, isAnc, { headCommit, headTree: headTreeNow, treeOf, mergeBaseOf, postReviewAllowed }).row;
   if (currentRow) {
     const rt = headTreeNow ?? (typeof currentRow.tree === 'string' ? currentRow.tree.toLowerCase() : undefined);
     if (rt && /^[0-9a-f]{40,64}$/i.test(rt)) summary.reviewed_tree = rt;

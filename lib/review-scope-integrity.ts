@@ -31,17 +31,25 @@ export function discoverLedgers(runDir?: string, ledgerFiles: readonly string[] 
   return out;
 }
 
-/** Map pass directory name (e.g. "p1") -> raw CRITICAL blocker count from its ledger. */
-export function ledgerRawBlockerCountByPass(files: readonly string[]): Map<string, number> {
-  const map = new Map<string, number>();
+export interface RawBlockerByPassResult {
+  counts: Map<string, number>;
+  dirty: Map<string, string>;
+}
+
+/** Map pass directory name (e.g. "p1") -> raw CRITICAL blocker count; unreadable/corrupt ledgers fail closed in dirty. */
+export function ledgerRawBlockerCountByPass(files: readonly string[]): RawBlockerByPassResult {
+  const counts = new Map<string, number>();
+  const dirty = new Map<string, string>();
   for (const f of files) {
     const name = path.basename(path.dirname(path.resolve(f)));
     try {
       const n = ledgerBlockers(f).length;
-      map.set(name, (map.get(name) ?? 0) + n);
-    } catch { /* skip unreadable */ }
+      counts.set(name, (counts.get(name) ?? 0) + n);
+    } catch (e: any) {
+      dirty.set(name, String(e?.message ?? e ?? 'unreadable ledger'));
+    }
   }
-  return map;
+  return { counts, dirty };
 }
 
 /** Extract deduped non-voided, non-quarantined dispatched roles from one ledger file. */
@@ -178,55 +186,109 @@ export function claimedCleanConflicts(
   return conflicts;
 }
 
-function isVerifiedWholePrRow(r: Record<string, any>, mergeBase: string | null): boolean {
+function isWholePrPassShape(r: Record<string, any>, mergeBase: string | null, mergeBaseOf?: (commit: string) => string | null): boolean {
   if (!r || r.via !== 'ship' || r.skill !== 'review') return false;
   if (r.completed !== true) return false;
   if (r.scope === 'scoped' || r.scope === 'fix-range') return false;
-  const st = r.review_binding?.state;
-  if (st !== 'verified' && st !== 'incomplete') return false;
   if (r.range_base == null) return true;
-  if (mergeBase && typeof r.range_base === 'string' && r.range_base.toLowerCase() === mergeBase.toLowerCase()) return true;
+  if (typeof r.range_base !== 'string') return false;
+  const rb = r.range_base.toLowerCase();
+  if (mergeBase && rb === mergeBase.toLowerCase()) return true;
+  const commit = typeof r.commit_full === 'string' && HEX_SHA.test(r.commit_full) ? r.commit_full.toLowerCase() : null;
+  if (commit && mergeBaseOf) {
+    const rowMb = mergeBaseOf(commit);
+    if (rowMb && rb === rowMb.toLowerCase()) return true;
+  }
   return false;
 }
 
-function hasCoveringWholePrPass(
+export function isVerifiedWholePrRow(r: Record<string, any>, mergeBase: string | null, mergeBaseOf?: (commit: string) => string | null): boolean {
+  if (!isWholePrPassShape(r, mergeBase, mergeBaseOf)) return false;
+  const st = r.review_binding?.state;
+  return st === 'verified' || st === 'incomplete';
+}
+
+/**
+ * True when an earlier completed whole-PR review pass covers mergeBase..targetCommit.
+ * Also accepts Step 9.4 fix-first Pass 1 rows (review_binding.state === 'changed') when
+ * start_wtree matches targetCommit^{tree} and targetCommit is at or before commit_full.
+ */
+export function hasCoveringWholePrPass(
   rows: readonly Record<string, any>[],
   targetCommit: string,
   mergeBase: string | null,
   isAncestor: (anc: string, desc: string) => boolean,
+  treeOf?: (commit: string) => string | null,
+  mergeBaseOf?: (commit: string) => string | null,
 ): boolean {
   const target = targetCommit.toLowerCase();
+  let targetTree: string | null | undefined;
+  const resolveTargetTree = () => {
+    if (targetTree === undefined) targetTree = treeOf?.(target)?.toLowerCase() ?? null;
+    return targetTree;
+  };
   return rows.some(r => {
-    if (!isVerifiedWholePrRow(r, mergeBase)) return false;
+    if (!isWholePrPassShape(r, mergeBase, mergeBaseOf)) return false;
     const commit = typeof r.commit_full === 'string' ? r.commit_full.toLowerCase() : '';
     if (!HEX_SHA.test(commit)) return false;
-    return commit === target || isAncestor(target, commit);
+    const st = r.review_binding?.state;
+    if (st === 'verified' || st === 'incomplete') {
+      return commit === target || isAncestor(target, commit);
+    }
+    if (st === 'changed') {
+      const startWtree = typeof r.review_binding?.start_wtree === 'string' ? r.review_binding.start_wtree.toLowerCase() : '';
+      if (!HEX_SHA.test(startWtree)) return false;
+      const tTree = resolveTargetTree();
+      if (!tTree || startWtree !== tTree) return false;
+      return commit === target || isAncestor(target, commit);
+    }
+    return false;
   });
 }
 
 /**
- * Inspect dispatch ledgers for dirty verification (e.g. judge_merged_not_collected,
- * fetch violations, same-family outside voice) and DIFF_BASE mismatches against
- * promised full / read-only passes.
+ * Inspect dispatch ledgers for dirty verification (e.g. empty/program-only ledgers,
+ * judge_merged_not_collected, fetch violations, same-family outside voice) and
+ * DIFF_BASE mismatches against promised full / read-only passes.
  */
 export function inspectLedgerIntegrity(
   files: readonly string[],
   rows: readonly Record<string, any>[],
   mergeBase: string | null,
   isAncestor: (anc: string, desc: string) => boolean,
+  treeOf?: (commit: string) => string | null,
+  mergeBaseOf?: (commit: string) => string | null,
 ): LedgerIntegrityResult {
   const dirty: string[] = [];
   const diffMismatch: string[] = [];
   const reviewRows = rows.filter(r => r && r.via === 'ship' && r.skill === 'review');
 
   for (const file of files) {
-    const passName = path.basename(path.dirname(path.resolve(file)));
+    const resolved = path.resolve(file);
+    const passDir = path.dirname(resolved);
+    const passName = path.basename(passDir);
+    try {
+      ledgerBlockers(file);
+    } catch (e: any) {
+      dirty.push(`${passName}: unreadable or tampered ledger (${String(e?.message ?? e)})`);
+      continue;
+    }
     const events = readLedger(file);
     const v = verify(file);
-    const syntheticInMemoryOutputsOnly = v.briefs === 0
+    const hasRendered = v.briefs > 0 || events.some(e => e.event === 'rendered');
+    const hasOutput = events.some(e => e.event === 'output');
+    const hasPassManifest = fs.existsSync(path.join(passDir, 'pass-manifest.json'));
+    if (!hasRendered && !hasOutput) {
+      dirty.push(`${passName}: empty or program-only dispatch ledger (no rendered briefs or collected outputs)`);
+      continue;
+    }
+    const syntheticInMemoryOutputsOnly = v.briefs === 0 && !hasPassManifest && hasOutput
       && v.rows.filter(r => r.kind === 'OUTPUT' && r.status === 'MISMATCH').every(r =>
         r.detail.includes('output_file_unrecorded')
         && !r.detail.includes('output_file_missing')
+        && !r.detail.includes('merged_unreadable')
+        && !r.detail.includes('merged_lines=')
+        && !r.detail.includes('merged_line_from_other_output')
         && !r.detail.includes('merged_count_differs')
         && !r.detail.includes('unavailable_output_has_findings')
         && !r.detail.includes('merged_line_differs'));
@@ -245,9 +307,10 @@ export function inspectLedgerIntegrity(
         diffMismatch.push(`${passName}: ${row.reader} ${row.detail}`);
       }
     }
-    if (v.briefs > 0 && !v.clean && !dirty.some(d => d.startsWith(`${passName}:`)) && !diffMismatch.some(d => d.startsWith(`${passName}:`))) {
+    const needsCleanVerify = v.briefs > 0 || hasPassManifest || !syntheticInMemoryOutputsOnly;
+    if (needsCleanVerify && !v.clean && !dirty.some(d => d.startsWith(`${passName}:`)) && !diffMismatch.some(d => d.startsWith(`${passName}:`))) {
       const bad = v.rows.filter(r => !['MATCH', 'OK', 'VOIDED', 'UNAVAILABLE', 'SUPERSEDED', 'CLEAN', 'PARTIAL', 'RESOLVED', 'AGREES'].includes(r.status)).slice(0, 2);
-      dirty.push(`${passName}: verify dirty (${bad.map(b => `${b.kind} ${b.reader} ${b.status}`).join(', ') || 'unverified'})`);
+      dirty.push(`${passName}: verify dirty (${bad.map(b => `${b.kind} ${b.reader} ${b.status}`).join(', ') || (v.briefs === 0 ? 'no rendered briefs in dispatched pass' : 'unverified')})`);
     }
 
     const passMatch = /^p(\d+)$/.exec(passName);
@@ -271,7 +334,7 @@ export function inspectLedgerIntegrity(
         diffMismatch.push(`${passName}/${String(e.reader)}: ledger used narrowed diff_base=${db.slice(0, 12)} (!= merge_base ${mb.slice(0, 12)}) while review-log row claimed range_base=null`);
         continue;
       }
-      if (!hasCoveringWholePrPass(reviewRows, db, mb, isAncestor)) {
+      if (!hasCoveringWholePrPass(reviewRows, db, mb, isAncestor, treeOf, mergeBaseOf)) {
         diffMismatch.push(`${passName}/${String(e.reader)}: narrowed diff_base=${db.slice(0, 12)} has no earlier verified whole-PR pass covering ${mb.slice(0, 12)}..${db.slice(0, 12)}`);
       }
     }

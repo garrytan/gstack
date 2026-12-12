@@ -280,13 +280,11 @@ and the last Step 14.5 audit's `--docs-post <audit-id>-post.json` and `--docs-pr
 `RECEIPT_INVALID field=review_exclude`: rerun the review, not the write, unless only the docs audit's
 files under `review_exclude_paths` changed it, which `--docs-post` binds (`REVIEW_EXCLUDE_DOCS_AUDIT:`).
 
-The summary reads this branch's review log for the invocation's passes (its
-`REVIEW_LOOP:` line is the one the Pre-Landing Review section carries). Here every
-finding reaches a row through Step 9.4 or Step 11's own row; a blocker still `open` there
-makes write refuse (`RECEIPT_BLOCKER_OPEN`). A run whose readers were collected by
-`gstack-review-dispatch` (ship/DRIVER.md) passes `--run <run dir>` instead. The `&&`
-matters: a summary that refuses (no pass matched `REVIEW_SINCE`) must not let `write`
-record a stale or empty loop file.
+The summary reads this branch's review log and `--run "<run-dir>"` dispatch ledgers (its
+`REVIEW_LOOP:` line goes in Pre-Landing Review); any still-`open` blocker refuses
+(`RECEIPT_BLOCKER_OPEN`). Non-dispatch interactive runs use `--no-ledger`; zero-dispatch
+exempt runs (verified `--platform-review`, zero-reader plain docs, or `--base-red`) omit
+the summary and `--review-loop`. The `&&` keeps a failed summary from writing.
 
 Add `--receipt .gstack/tmp/tree-receipt.json` only when Step 16 wrote it (gate-ahead).
 New PR/MR: omit `--pr`, then rerun with the number after creation and repost the body.

@@ -9,7 +9,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { collectFreeTestFiles, filesDigest, parseCliOptions, readFilesFrom } from '../scripts/test-free-shards';
+import { collectFreeTestFiles, DEFAULT_WALL_TIMEOUT_MS, filesDigest, loadWindowsFreeTestDurations, packShardsByDuration, parseCliOptions, readFilesFrom, wallTimeoutForPackedShard } from '../scripts/test-free-shards';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'free-files-from-'));
@@ -82,4 +82,12 @@ describe('--files-from planning through the CLI', () => {
     expect(r.out).toContain('1 path(s) not in the free planned set: test/not-a-real-file.test.ts');
     expect(r.out).not.toContain('Would run');
   }, 60_000);
+
+  test('Windows duration seed gives heavy Windows-safe ship-receipt files balanced shards and scaled wall timeouts', () => {
+    const winDurations = loadWindowsFreeTestDurations(ROOT);
+    const heavy = ['test/restamp-mentions.test.ts', 'test/ship-receipt-carry-squash.test.ts', 'test/ship-ruled-edit-targeted.test.ts', 'test/review-exclude-docs-audit-read.test.ts'];
+    const packed = packShardsByDuration(heavy, 2, winDurations);
+    expect(packed.predictedMs.every(ms => ms > 360_000)).toBe(true);
+    expect(packed.predictedMs.every(ms => wallTimeoutForPackedShard(ms, DEFAULT_WALL_TIMEOUT_MS, 2) > DEFAULT_WALL_TIMEOUT_MS)).toBe(true);
+  });
 });
