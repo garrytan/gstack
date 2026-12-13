@@ -154,9 +154,12 @@ caught on another crew's PRs.
    history is counted.
 2. **Runs that stop count too.** After each Step 9 pass, `gstack-ship-receipt
    stub --pr <n> --run <id> --review-loop <summary>` writes a `status: started`
-   entry, so a run that stops before its receipt still counts. The run's receipt
-   write (same `--run`) replaces its stub; `--void` marks a stub that reviewed
-   nothing.
+   entry, and `gstack-ship-receipt stop` also records the run's `review_loop`
+   counters on its stop entry so a run that stops before its receipt still
+   counts even without a separate stub. Within a run, its started stub, stop,
+   and same-head receipt coalesce without double-counting, while entries at
+   different heads after a stop stay counted if a run id is reused, and
+   `--void` marks a run that reviewed nothing.
 3. **Route.** A head whose own added and removed lines match the reviewed head's
    byte for byte (a base merge, tests, release metadata) keeps its receipt through
    carry, as before. Any other new head runs `/gstack-ship` Steps 2-16, and
@@ -178,7 +181,10 @@ caught on another crew's PRs.
    `pr_rounds=` but don't count against it. A fix at the cap gets one read-only
    full review of the final head (GST-3562 A), and a fix after that review stops
    for the lane's Captain. The stop is the lane's or Captain's call, never an owner ask
-   ([troubleshooting](../crew/docs/troubleshooting.md#pr-round-cap)).
+   ([troubleshooting](../crew/docs/troubleshooting.md#pr-round-cap)); before raising any
+   stop or follow-up escalation, audit existing receipts, prior findings (including triaged
+   or dismissed notes), CI status, and remaining commitments against the actual diff so valid
+   evidence is not discarded or re-paid.
 5. **Read-only final review.** A PR that already had two full rounds and whose
    own code changed since still gets one full review of its final head. It has
    no fix round: below-floor findings ship as notes, and a blocker (open or

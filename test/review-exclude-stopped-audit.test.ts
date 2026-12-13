@@ -88,4 +88,53 @@ describe('a re-audit carries the docs audit that stopped before its post snapsho
     expect({ status: r.noPre.status, err: r.noPre.err }).toMatchObject({ status: 1, err: expect.stringContaining('needs --pre and --run') });
     expect(r.written()).toEqual([]);
   }, 240_000);
+
+  // Value: protects=a blocked attempt-1 audit followed by a clean origin/main docs-fix merge and attempt-2 re-audit carries
+  //   via --carry-stopped and binds cleanly through gstack-ship-receipt write; fails_when=--carry-stopped refuses clean base merges
+  //   or receipt write rejects the carried empty-edit record; why_new=end-to-end receipt binding after base-merge recovery;
+  //   seam=gstack-docs-candidate snapshot --carry-stopped, then gstack-ship-receipt write; no_claim=gh
+  test('a clean base merge between the stopped audit and re-audit carries and binds the reviewed selection', () => {
+    const repo = makeFixtureRepo({ prefix: 'carry-stopped-merge-', baseFiles: { '.gstack/ship-policy.json': policyText(['docs/**']), 'docs/key-files.md': '# key files\n', 'docs/main-doc.md': '# old\n', 'lib/index.js': "exports.k = 'docs/key-files.md';\n" } });
+    repos.push(repo);
+    commit(repo, BRANCH);
+    const reviewed = JSON.parse(runBin(repo, 'gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--json']).out).review_exclude.digest as string;
+    const base1 = repo.git('rev-parse', 'origin/main');
+    const snapshot = (out: string, id: string, base: string, run: string, extra: string[] = []) =>
+      runBin(repo, 'gstack-docs-candidate', ['snapshot', '--out', out, '--audit-id', id, '--mode', 'edit', '--base', base, '--docs', 'docs', '--run', run, ...extra]);
+
+    // Attempt 1 takes Prepare on clean tree and stops blocked without editing files.
+    const a1 = path.join(repo.root, 'docs-audit-1.json');
+    expect(snapshot(a1, 'ship2-docs-1', base1, RUN_A1).status).toBe(0);
+
+    // Docs fix lands on origin/main; branch cleanly merges origin/main.
+    repo.git('checkout', '-q', 'main');
+    write(repo.work, 'docs/main-doc.md', '# fixed on main\n');
+    repo.git('add', 'docs/main-doc.md');
+    repo.git('commit', '-q', '-m', 'docs fix on main');
+    repo.git('push', '-q', 'origin', 'main');
+    repo.git('checkout', '-q', 'feature');
+    repo.git('fetch', '-q', 'origin');
+    repo.git('merge', '-q', '--no-edit', 'origin/main');
+    const base2 = repo.git('rev-parse', 'origin/main');
+
+    // Attempt 2 takes Prepare on merged clean tree, updates an excluded doc, and carries stopped a1.
+    const a2 = path.join(repo.root, 'docs-audit-2.json');
+    expect(snapshot(a2, 'ship2-docs-2', base2, RUN_A2).status).toBe(0);
+    write(repo.work, 'docs/key-files.md', '# key files\n- lib/reader.js: updated on attempt 2\n');
+    const post = path.join(repo.root, 'ship2-docs-2-post.json');
+    const carried = snapshot(post, 'ship2-docs-2', base2, RUN_A2, ['--pre', a2, '--carry-stopped', a1]);
+    expect({ status: carried.status, err: carried.err }).toMatchObject({ status: 0 });
+    expect(carried.out).toContain('earlier: ship2-docs-1');
+    const parsedPost = JSON.parse(fs.readFileSync(post, 'utf8'));
+    expect(parsedPost.earlier).toHaveLength(1);
+    expect(parsedPost.earlier[0].edited).toEqual({});
+
+    commit(repo, {}, 'docs audit attempt 2');
+    const body = path.join(repo.root, 'body.md');
+    const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '10037', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body,
+      '--review-exclude', reviewed, '--docs-post', post, '--docs-pre', a2,
+      '--review-targeted', JSON.stringify({ classes: ['money', 'gate', 'auth', 'secret'], rules: 'r', brief_sha: 'a'.repeat(64), status: 'done', findings: 0, raised_by: 'targeted', head: repo.git('rev-parse', 'HEAD') })]);
+    expect({ status: w.status, err: w.status === EXIT.ok ? '' : w.err }).toEqual({ status: EXIT.ok, err: '' });
+    expect(w.err + w.out).toContain('REVIEW_EXCLUDE_DOCS_AUDIT:');
+  }, 240_000);
 });

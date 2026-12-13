@@ -10,7 +10,7 @@ Lane: <thread code> · Controller: <CONTROLLER> · Rules: <drive>/CREW.md · Bas
 Owns: <the files and directories this lane may edit; everything else is routed through the controller>
 Do not touch: <files other live lanes own, each with its lane>
 Plan: required | approved: <autoplan run id or approval row id> | exempt: <reason from the exemption list>
-Spend cap: <focused paid runs per PR, from SPEND>
+Spend cap: <one total upfront budget covering build, review/verification, closeout and restart; paid-eval cap from SPEND>
 Read: <the files and sections this lane needs, by path; the brief names them, never pastes them>
 Context: after the install check, read the gstack skill's lane-card.md (the checkout's
    capy/skill/gstack/lane-card.md when the skill copy lacks it), not its whole SKILL.md.

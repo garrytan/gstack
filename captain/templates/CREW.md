@@ -56,8 +56,13 @@ Homes are paths in the gstack checkout the lane checked at session start.
 4. **File ownership.** Edit only what you own; the list is the digest's In progress; the
    controller routes the rest. Home: `crew/docs/captain.md` (Lane discipline).
 
-5. **Spend.** `SPEND` is the standing approval; over the cap is a fresh ask through
-   `CONTROLLER`. Home: `crew/docs/captain.md` (Approvals, shape A).
+5. **Spend.** Size one total upfront budget (build, review/verification, closeout and
+   restart); audit existing receipts, prior findings (triaged notes included), CI and
+   remaining work before stopping or asking. Routine internal budget adjustments within crew
+   share go to `CONTROLLER` (crew share gaps to the workflow/org orchestrator), never an
+   owner picker; `SPEND` holds standing paid/eval approvals, and crossing an explicit
+   owner-set cap or external spend limit is a fresh owner ask through `CONTROLLER`. Home:
+   `crew/docs/captain.md` (Approvals, shape A; Spend ceilings and self-correction sweeps).
 
 6. **Your job ends at an unstamped READY.** Send the block from `gstack-ship-queue ready
    --pr <n> --screen|--no-screen` with the full head SHA, the screen choice and its

@@ -12,7 +12,7 @@
 
 import { randomBytes } from 'crypto';
 import type { Page, Frame } from 'playwright';
-import { stripLoneSurrogates } from './sanitize';
+import { DEFAULT_TEXT_EXCLUDE_SELECTOR, extractCleanText } from './clean-text';
 
 // ─── Datamarking (Layer 1) ──────────────────────────────────────
 
@@ -163,26 +163,14 @@ export async function markHiddenElements(page: Page | Frame): Promise<string[]> 
   }, ARIA_INJECTION_PATTERNS.map(p => p.source));
 }
 
+const STRIPPED_TEXT_EXCLUDE_SELECTOR = `${DEFAULT_TEXT_EXCLUDE_SELECTOR}, [data-gstack-hidden]`;
+
 /**
  * Get clean text with hidden elements stripped (for `text` command).
- * Uses clone + remove approach: clones body, removes marked elements, returns innerText.
+ * Reads rendered live page text without mutating the DOM, excluding noise and marked hidden elements.
  */
 export async function getCleanTextWithStripping(page: Page | Frame): Promise<string> {
-  const raw = await page.evaluate(() => {
-    const body = document.body;
-    if (!body) return '';
-    const clone = body.cloneNode(true) as HTMLElement;
-    // Remove standard noise elements
-    clone.querySelectorAll('script, style, noscript, svg').forEach(el => el.remove());
-    // Remove hidden-marked elements
-    clone.querySelectorAll('[data-gstack-hidden]').forEach(el => el.remove());
-    return clone.innerText
-      .split('\n')
-      .map(line => line.trim())
-      .filter(line => line.length > 0)
-      .join('\n');
-  });
-  return stripLoneSurrogates(raw);
+  return extractCleanText(page, STRIPPED_TEXT_EXCLUDE_SELECTOR);
 }
 
 /**

@@ -28,16 +28,20 @@ by a daily pass; nothing is retried into green.
 
 ## Roles
 
-- **The owner** decides what only the owner can decide: product and behaviour, spend over
-  a cap, anything published outside the repository, thresholds and budgets, closing the
-  owner's own issue or PR, anything destructive, and shipping past a genuine review blocker
-  unless crew policy explicitly delegates that ruling. Every answer is recorded in the
-  owner's words.
+- **The owner** decides what only the owner can decide: product, UX and behaviour,
+  explicit owner-set caps or restrictions, external spend or purchases, raising the account
+  ceiling, required access or credentials, anything published outside the repository, eval
+  thresholds, eval/test gate budgets, trial counts or case kinds, closing the owner's own issue or PR, anything
+  destructive or irreversible, and shipping past a genuine review blocker unless crew policy
+  explicitly delegates that ruling. Every answer is recorded in the owner's words.
 - **The controller** (the Captain) runs the crew — and is distinct from the owner: starts
-  lanes on disjoint files, keeps the rules file, the digest and the notes, validates
-  READYs, builds and merges trains, calls slots, relays asks to the owner in the three
-  shapes, runs the flaky pass, and decides everything that needs no access, credentials,
-  spend over cap or a cited approval. At the review cap, a ruling to ship past a genuine
+  lanes on disjoint files with one total upfront budget (build, review/verification,
+  closeout and restart), keeps the rules file, the digest and the notes, validates READYs,
+  builds and merges trains, calls slots, relays owner-only asks in the three shapes, runs
+  the flaky pass, handles routine in-scope engineering budget adjustments within crew share
+  (routing crew share gaps to the workflow/org orchestrator, never an owner picker), audits
+  existing valid evidence before raising any stop or ask, and decides everything that needs
+  no access, credentials, explicit owner-set cap/external spend or cited approval. At the review cap, a ruling to ship past a genuine
   blocking finding (or anything touching owner-only boundaries) is a **cited approval** that
   the controller relays from the owner (`gstack-approvals rule` with `--words`, `--by` and
   `--owner-ref` for ordinary findings, or `gstack-approvals gate` for a gate finding carrying
@@ -156,16 +160,27 @@ only at the end (`capy/github-rate-limit-gst-1713`, "Stop gstack from hitting Gi
 limit while it waits on PRs (GST-1713)"), and its PR body keeps codes, receipts and lane
 state in the closing Agent notes section ([ship-policy.md](../../docs/ship-policy.md#plain-titles)).
 
-A lane edits only the files it was given. The controller keeps the ownership list in the
-digest's **In progress**; a lane that needs a file another live lane owns tells the
-controller, who routes it, and never edits it itself. Everything crosses the crew through
-the controller (cross-thread questions, ownership conflicts, new scope, handoffs), never
-peer to peer, so one place holds the state.
+**One integration owner, overlapped work, and exact revision binding.** Each unit of work
+has one integration owner. The lane owns implementation, checks, and review through READY,
+and the controller (or merge lane) owns integration onto the base branch. Overlap
+independent review, CI (via early push), and host preparation instead of serializing
+independent steps, and bind every check, review, and receipt to exact revisions (commit,
+tree, and head SHAs) so stale evidence never clears a newer head.
 
-A lane never stops to ask whether to continue. It comes back for new scope, a conflict
-with another owner, missing access, a mid-build finding that defeats or invalidates an
-already-approved plan's premise while scope stays unchanged, or a decision that is the
-owner's, and it brings each such decision with a plain-language explanation of every
+A lane works under outcome-level authority with one total upfront budget inside existing
+gates, surfacing only genuine owner-only exceptions. It edits only the files it was given.
+The controller keeps the ownership list in the digest's **In progress**; a lane that needs
+a file another live lane owns tells the controller, who routes it, and never edits it
+itself. Everything crosses the crew through the controller (cross-thread questions,
+ownership conflicts, new scope, handoffs), never peer to peer, so one place holds the state.
+
+A lane never stops to ask whether to continue. Before raising any stop or ask, it audits
+existing receipts, prior findings (including triaged notes), CI status and remaining
+commitments so valid work is not discarded or re-paid. It comes back to the controller for
+new scope, a conflict with another owner, missing access, routine in-scope budget
+adjustments within crew share (never an owner picker), a mid-build finding that defeats or
+invalidates an already-approved plan's premise while scope stays unchanged, or a genuine
+owner-only decision, and it brings each decision with a plain-language explanation of every
 option: what it is, why it matters, what each answer does, and what it costs. A gate code
 or a tool's result line alone is not an ask.
 
@@ -238,14 +253,20 @@ cheap:
 - **Start card.** Once the install check passes, a lane reads
   [lane-card.md](../../capy/skill/gstack/lane-card.md) instead of the rest of the gstack
   skill's SKILL.md. It still reads the SKILL.md sections on /gstack-ship before it ships.
-- **Tail check.** When a lane's spend passes twice the crew's median lane spend per merged
-  PR (about $50 at today's prices), it writes `handoffs/<code>/next.md` in the controller's
-  drive (what is done, what is left and what finishing costs) and tells the controller in
-  one line. The controller decides whether the lane continues, rotates to a fresh lane
-  that starts from that file, or parks. This sits below the crew's hard spend stop (a
-  per-PR figure in the controller's rules), where the lane stops and asks whether the PR
-  is still worth it. Spend is the
-  thread's credit meter, never a token count.
+- **Tail check and upfront budget.** Brief each lane with one total upfront budget
+  covering build, review/verification, closeout and restart rather than tiny fragmented
+  sub-caps that cause mid-flight cost escalations. When a lane's spend passes twice the
+  crew's median lane spend per merged PR, it writes `handoffs/<code>/next.md` in the
+  controller's drive (what is done, what is left and what finishing costs), audits existing
+  receipts, prior findings (including triaged notes) and CI, and tells the controller in one
+  line. The controller decides whether the lane continues, adjusts its internal cap within
+  crew share, rotates to a fresh lane starting from that file, or parks. This sits below the
+  crew's hard spend stop (a per-PR figure in the controller's rules), where the lane audits
+  what spend bought, diagnoses any waste or defect (deferring fixes that need more budget
+  until authorized resume), and asks the controller (or the workflow/org
+  orchestrator on a share gap), never an owner picker; only explicit owner-set caps, external
+  spend or the single-thread heads-up figure escalate to the owner. Spend is the thread's
+  list-price meter, never a token count.
 - **Keep the PR to the end.** A lane keeps its PR until it merges or closes and hands
   off only at that boundary, never mid-PR on a token count. When its own tokens pass
   500M, it checks in with the controller once, then carries on unless told otherwise.
@@ -864,13 +885,20 @@ adopting this starts from
 **A. The record.** Every lane keeps an `## Approvals` table in its report and PR body,
 rendered by `gstack-approvals render`: date, what was asked, the owner's exact words, who
 relayed them, what the answer covers, what is pending. Standing approvals are cited with
-their rule; a fresh ask is always needed for a product or behaviour decision, spend over
-a cap, anything published outside the repository, a threshold, budget, trial-count or
-case-kind change, closing the owner's own issue or PR, and anything destructive. Outside
-issues and PRs are triaged on arrival with no ask (see the outside-contributions section).
-Standing spend is the commonest standing approval: `SPEND` in CREW.md names what the
-owner pre-approved (train gates, screens, bisects, the backstop, focused paid cases) with
-the owner's date and words and the cap per rerun; anything over the cap is a fresh ask.
+their rule; a fresh owner ask is always needed for owner-only holds: a product, UX or
+behaviour decision, explicit owner-set caps or restrictions, external spend or purchases,
+raising the owner's account ceiling, required access or credentials, anything published
+outside the repository, an eval/test pass threshold, eval/test gate-budget, trial-count or case-kind change, closing the
+owner's own issue or PR, and anything destructive or irreversible. Treat unnecessary owner
+prompts for routine in-scope engineering cost as a workflow defect. Size one total upfront
+budget per lane, audit existing receipts, prior findings (triaged notes included), CI and
+remaining commitments before stopping or asking, and route routine internal token/dollar
+adjustments within crew share to the controller (and crew share gaps to the workflow/org
+orchestrator), never an owner picker. Outside issues and PRs are triaged on arrival with no
+ask (see the outside-contributions section). Standing spend is the commonest standing
+approval: `SPEND` in CREW.md names what the owner pre-approved (train gates, screens,
+bisects, the backstop, focused paid cases) with the owner's date and words and the explicit
+external/eval cap per rerun; crossing that explicit owner-set cap is a fresh owner ask.
 After a PR's two review rounds (`PR_ROUND_CAP`), there are no round or fix-check grants
 (GST-3562 part 4) and never an owner ask for another review round: a PR past the cap whose
 code changed gets one read-only full review of its final head, and otherwise it parks or
@@ -986,13 +1014,21 @@ into its drive and names it in `CREW.md`'s `SPEND` parameter.
 - Count the host's list-price cost per thread, archived threads included (on Capy,
   `cost.dollars`), never a billed or charged figure: a bring-your-own-key or subscription route bills little or
   nothing and hides the real spend.
-- Tell the owner at 75% and at 100% of the crew's share. At 100% the crew finishes its open
+- Size one total upfront budget per lane (build, review/verification, closeout and restart)
+  instead of fragmented sub-caps, and audit existing receipts, prior findings (including
+  triaged notes), CI and remaining work before raising any stop or budget ask. Routine
+  internal token/dollar adjustments within the crew's share are the controller's call, never
+  an owner decision prompt.
+- At 75% and at 100% of the crew's share, route status and any zero-sum share request to
+  the workflow/org orchestrator (or the owner when no orchestrator exists, for awareness rather than an owner picker for routine spend). At 100% the crew finishes its open
   PRs and starts no new threads until the week resets. Severe hotfixes (security, data
   loss, a red main, a broken install) are exempt.
-- Shares move between crews only zero-sum: one crew's share goes up only when another's
-  goes down by the same amount, and the total rises only on the owner's word.
+- Shares move between crews only zero-sum through the workflow/org orchestrator (or the owner when no orchestrator exists): one crew's
+  share goes up only when another's goes down by the same amount, and the account ceiling
+  rises only on the owner's word.
 - Give the owner a heads-up before any one thread passes the template's single-thread
-  figure; below it, nobody asks or reports.
+  figure (or before crossing an explicit owner-set cap or external spend limit); below it,
+  nobody asks the owner for routine internal engineering cost.
 - Tripwire: a model the team expected to run on a seat plan (rather than a per-token key)
   running on any other route is reported the same day, because it means a setting moved.
 
@@ -1020,7 +1056,10 @@ saves the filled template as `reports/spend-audit-<date>.md`:
 Once a week the audit adds three lines that tie spend to what users got: the self-plumbing
 share (merged PRs that changed only the team's own tooling, out of all merged PRs), the
 owner's reaction on first use of each thing shipped to them that week, and the product
-outcomes published that week.
+outcomes published that week. Crew reporting and weekly retros also track four
+observational operational metrics—**approval wait**, **repeat defects**, **time to first
+usable result**, and **owner interruptions**—to surface workflow drag without adding any
+new mandatory gate or background daemon.
 
 ### CI and runner cost audits
 

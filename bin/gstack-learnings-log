@@ -160,7 +160,20 @@ fi
 
 eval "$("$BIN_DIR/gstack-slug" 2>/dev/null)"
 mkdir -p "$GSTACK_HOME/projects/$SLUG"
-echo "$VALIDATED" >> "$GSTACK_HOME/projects/$SLUG/learnings.jsonl"
+_LEARNINGS="$GSTACK_HOME/projects/$SLUG/learnings.jsonl"
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && _LEARNINGS="$(cygpath -m -- "$_LEARNINGS")" ;;
+esac
+printf '%s' "$VALIDATED" | GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" GSTACK_LEARNINGS_FILE="$_LEARNINGS" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+const { appendJsonl } = await import(process.env.GSTACK_LIB_DIR + "/jsonl-store.ts");
+try {
+  appendJsonl(process.env.GSTACK_LEARNINGS_FILE, JSON.parse(await Bun.stdin.text()));
+} catch (err) {
+  const msg = err && typeof err === "object" && "message" in err ? String(err.message) : String(err);
+  process.stderr.write("gstack-learnings-log: could not append to " + process.env.GSTACK_LEARNINGS_FILE + " (" + msg + "), so the learning was not recorded.\n");
+  process.exit(1);
+}
+'
 
 # gbrain-sync: enqueue for cross-machine sync (no-op if sync is off).
 "$BIN_DIR/gstack-brain-enqueue" "projects/$SLUG/learnings.jsonl" 2>/dev/null &
