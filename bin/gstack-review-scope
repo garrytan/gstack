@@ -31,6 +31,7 @@ import {
 } from '../lib/review-scope';
 import { ledgerBlockers, type LedgerBlocker } from '../lib/review-ledger';
 import { parsePassQualifiedLedgerId } from '../lib/review-ledger-id';
+import { unresolvedCapStopAt } from '../lib/branch-review-rounds';
 
 const HELP = `gstack-review-scope — finding scope for /ship's review loop (docs/ship-policy.md#review-scope)
 
@@ -220,6 +221,19 @@ function cmdSummary(rest: string[], json: boolean): number {
   const trailers = log.stdout.split('\x1e').flatMap(rec => { const [sha, values] = rec.trim().split('\0'); return sha && values ? parseFixTrailers(sha, values.split('\x1f').map(v => v.trim()).filter(Boolean)) : []; });
   const ledgerPasses = files.map(f => ledgerPass(f, keyOf(f)));
   const summary = summarizeReviewLoop(rows, since, ledgers, ledgerPasses, trailers);
+  const scopeRoot = git(['rev-parse', '--show-toplevel'], process.cwd()).out.trim();
+  const scopeHead = scopeRoot ? git(['rev-parse', 'HEAD'], scopeRoot).out.trim() : '';
+  const capStop = scopeRoot && scopeHead ? unresolvedCapStopAt(scopeRoot, process.env, { head: scopeHead }) : { blocked: false as const };
+  if (capStop.blocked) {
+    process.stderr.write(`REVIEW_CAP_STOP: ${capStop.reason}\n`);
+    if (capStop.blockers.length) {
+      const existing = new Set((summary.open ?? []).map((b: any) => (typeof b === 'string' ? b : b?.fingerprint ?? b?.id)));
+      const mergedOpen = [...(summary.open ?? [])];
+      for (const id of capStop.blockers) if (!existing.has(id)) mergedOpen.push({ id, fingerprint: id });
+      summary.open = mergedOpen;
+      summary.blocking_found = Math.max(summary.blocking_found, mergedOpen.length);
+    }
+  }
   for (const u of summary.unbound ?? []) process.stderr.write(`REVIEW_SCOPE_UNBOUND: ${u}\n`);
   // HARN-109: readers that ran with no row of this run behind them leave gstack-review-read at NO_REVIEWS, so a stop, a grant or finish cannot bind them.
   const sinceMs = Date.parse(since);

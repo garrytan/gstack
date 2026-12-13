@@ -17,6 +17,7 @@ import { reviewPlanTimeoutMs } from './review-collect';
 import { classifyDiff } from './review-depth';
 import { wtreeFingerprint } from './script-invocation';
 import { audit } from './ship-audit';
+import { branchPreflightLines, readBranchRoundSummary } from './branch-review-rounds';
 import { changeRunRecord, openRun, readRunRecord, thisRunOwner } from './ship-run-record';
 import { bindPreflightLedger, endClosedRun } from './ship-run-live';
 import { resolveStateRoot } from './state-root';
@@ -126,8 +127,16 @@ function integrate(cwd: string, base: string, run: string | undefined, r: Report
   r.add(`DIFF: ${stat || 'no changes'}; commits=${commits || 0}${lines > 200 ? '; over 200 lines: recommend /plan-eng-review or /autoplan' : ''}`);
   const pr = hostedOrigin(cwd) ? gh(cwd, ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number', '--jq', '.[0].number // empty']) : null;
   const n = pr?.stdout.trim() ?? '';
-  if (!pr) r.add('PR: not checked (origin is a local path, not a hosted remote gh can map; Step 0 uses git-native commands)');
-  else if (pr.status !== 0) r.add(`CARRY: not checked (gh pr list failed: ${firstLine(pr.stderr)})`);
+  const addBranchHistory = () => {
+    try {
+      const summary = readBranchRoundSummary(cwd, process.env);
+      if (summary && summary.rounds > 0) for (const l of branchPreflightLines(summary)) r.add(l);
+    } catch (e: unknown) {
+      r.add(`PR_REVIEW_ROUTE: first (branch round ledger unreadable: ${(e as Error)?.message ?? String(e)})`);
+    }
+  };
+  if (!pr) { r.add('PR: not checked (origin is a local path, not a hosted remote gh can map; Step 0 uses git-native commands)'); addBranchHistory(); }
+  else if (pr.status !== 0) { r.add(`CARRY: not checked (gh pr list failed: ${firstLine(pr.stderr)})`); addBranchHistory(); }
   else if (/^\d+$/.test(n)) {
     if (!prSized(cwd, base, n, r)) return false;
     const carry = bin(cwd, 'gstack-ship-receipt', ['carry', '--pr', n, '--base', base, '--dry-run'], 120_000);
@@ -149,7 +158,7 @@ function integrate(cwd: string, base: string, run: string | undefined, r: Report
       r.next(`carry route (Step 1.4): the base edited context next to reviewed hunks: fix what the base merge broke (CHANGELOG, size caps), commit and push; then gstack-ship-receipt carry --pr ${n} --base ${base} writes the packet for that head; one scoped reader (not a review round) reads it; gstack-pregate --allow-repo-commands, then carry again with --scoped-review <record.json> --pregate .gstack/tmp/pregate.json; a blocking finding runs Steps 2-16`);
       return false;
     }
-  } else r.add('PR: none open');
+  } else { r.add('PR: none open'); addBranchHistory(); }
   const apple = git(cwd, ['ls-files', '--', '*.xcodeproj/*', '*.xcworkspace/*', 'Package.swift']).stdout.split('\n').filter(Boolean).map(p => p.replace(/(\.xcodeproj|\.xcworkspace)\/.*$/, '$1'));
   if (apple.length) r.add(`APPLE: ${short([...new Set(apple)], 3)}`).next('Step 0.9: for an App Store/TestFlight ask, confirm the app target and follow apple-release.md; otherwise ignore');
   const scope = bin(cwd, 'gstack-diff-scope', [`origin/${base}`], 60_000).stdout;
