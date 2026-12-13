@@ -591,12 +591,12 @@ describe('clean text layout preservation', () => {
 
   test('handles deep DOM nesting iteratively without stack overflow on the filtered path', async () => {
     const page = bm.getPage();
-    const depth = process.platform === 'win32' ? 200 : 600;
     await page.setContent('<div>Top</div><div id="nest"></div>');
-    await page.evaluate((levels: number) => {
+    await page.evaluate(() => {
       let cur = document.getElementById('nest')!;
-      for (let i = 0; i < levels; i++) {
+      for (let i = 0; i < 500; i++) {
         const d = document.createElement('div');
+        d.style.display = 'contents';
         cur.appendChild(d);
         cur = d;
       }
@@ -608,7 +608,7 @@ describe('clean text layout preservation', () => {
       const p = document.createElement('p');
       p.textContent = 'Bottom';
       cur.appendChild(p);
-    }, depth);
+    });
     expect(await getCleanText(page)).toBe('Top\nBottom');
   });
 });
