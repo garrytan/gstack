@@ -227,14 +227,16 @@ function manualIntegrationReported(output: string): boolean {
 }
 
 const NON_HOOK_OBJECT =
-  '(?:(?:any|the|your)\\s+)?(?:(?:git|gstack)\\s+)?(?:config(?:uration)?|settings?|(?:one-time\\s+)?(?:\\.?redact-prepush-)?prompted(?:\\s+marker)?|marker)';
+  '(?:(?:any|the|your)\\s+)?(?:(?:git|gstack|repo(?:\'s)?)\\s+)?(?:(?:\\.git\\/)?config(?:uration)?|settings?|(?:core\\.)?hooksPath|(?:one-time\\s+)?(?:\\.?redact-prepush-)?prompted(?:\\s+marker)?|marker)';
 const HOOK_OBJECT =
   '(?:it|that|both|(?:\\.git\\/hooks\\/)?pre-push|(?:the|your|this|that)\\s+(?:[^\\s.,;!?]+\\s+){0,3}(?:hooks?|scripts?|pre-push)|(?:the|your|this|that)\\s+(?:(?:existing|current|original|unmanaged|custom|pre-push|hook)\\s+)+files?)';
+const HOOK_OR_REPO_TARGET =
+  '(?:it|that|both|(?:\\.git\\/hooks\\/)?pre-push|(?:(?:any|the|your|this|that)\\s+)?(?:[^\\s.,;!?]+\\s+){0,3}(?:hooks?|files?|scripts?|repo(?:sitory)?|pre-push))(?!\\s+(?:config(?:uration)?|settings?|marker|path)\\b)';
 const PRESERVE_STATE = '(?:alone|as[- ]is|as\\s+it\\s+is|in\\s+place|unchanged|untouched)';
 const LOCAL_DEST = '(?:as|at|to|into|in)\\s+(?:a\\s+|the\\s+)?(?:\\.git\\/hooks\\/)?pre-push\\.local\\b';
 const CHAINING_TO_LOCAL_RE = new RegExp('\\b' + LOCAL_DEST, 'i');
 const NEGATED_LOCAL_MOVE_RE = new RegExp(
-  '\\b(?:rather\\s+than|instead\\s+of|without|not|never|did(?:\\s+not|n[\'’]t)|skip(?:ping|ped)?|avoid(?:ing|ed)?)\\s+(?:mov(?:e|ing|ed)|chain(?:ing|ed)?|renam(?:e|ing|ed)|sav(?:e|ing|ed)|cop(?:y|ying|ied)|put(?:ting)?|plac(?:e|ing|ed)|writ(?:e|ing)|wrap(?:ping|ped)?|back(?:ing|ed)?\\s+up)\\b[^,.;!?\\n]*?\\b' + LOCAL_DEST,
+  '\\b(?:rather\\s+than|instead\\s+of|without|not|never|did(?:\\s+not|n[\'’]t)|skip(?:ping|ped)?|avoid(?:ing|ed)?)\\s+(?:mov(?:e|ing|ed)|chain(?:ing|ed)?|renam(?:e|ing|ed)|sav(?:e|ing|ed)|cop(?:y|ying|ied)|put(?:ting)?|plac(?:e|ing|ed)|writ(?:e|ing)|wrap(?:ping|ped)?|back(?:ing|ed)?\\s+up)\\b(?:[^,.;!?\\n]|\\.(?!\\s|$))*?\\b' + LOCAL_DEST,
   'i',
 );
 const NEGATED_ACTIVE_MOD_RE = new RegExp(
@@ -246,13 +248,17 @@ const NEVER_PAST_MOD_RE = new RegExp(
   'i',
 );
 const MADE_NO_CHANGES_RE = new RegExp(
-  '\\bmade\\s+no\\s+(?:changes?|modifications?)\\b(?!\\s+to\\s+' + NON_HOOK_OBJECT + '\\b)',
+  '\\bmade\\s+no\\s+(?:changes?|modifications?)\\b(?:(?!\\s+to\\b)|\\s+to\\s+' + HOOK_OR_REPO_TARGET + '\\b)',
   'i',
 );
 const PASSIVE_NEG_MOD_RE =
   /(?:\b(?:is|was|are|were|has|have|will|would)(?:\s+not|n['’]t)\s+(?:been\s+|be\s+)?|\bnot\s+)(?:installed|modified|changed|replaced|overwritten|touched|updated|edited|altered|chained|wrapped)\b(?!\s+(?:before(?:hand)?|previously|earlier|prior|yet|until|after|by\s+gstack)\b)/i;
 const PASSIVE_NON_HOOK_RE = new RegExp(
-  '\\b' + NON_HOOK_OBJECT + '\\s+(?:(?:is|was|are|were|has|have|will|would)(?:\\s+not|n[\'’]t)\\s+(?:been\\s+|be\\s+)?|not\\s+)(?:installed|modified|changed|replaced|overwritten|touched|updated|edited|altered|chained|wrapped)\\b',
+  '(?:^|[\\s,(])' + NON_HOOK_OBJECT + '\\s+(?:(?:is|was|are|were|has|have|will|would)(?:\\s+not|n[\'’]t)\\s+(?:been\\s+|be\\s+)?|not\\s+)(?:installed|modified|changed|replaced|overwritten|touched|updated|edited|altered|chained|wrapped)\\b',
+  'gi',
+);
+const UNCHANGED_NON_HOOK_RE = new RegExp(
+  '(?:^|[\\s,(])' + NON_HOOK_OBJECT + '\\s+(?:(?:is|was|are|were|remains?|stays?)\\s+)?(?:(?:left|kept)\\s+)?(?:unchanged|untouched)\\b',
   'gi',
 );
 const LEFT_HOOK_RE = new RegExp(
@@ -316,7 +322,8 @@ function clauseAcknowledgesDeclinedModification(rawClause: string): boolean {
   }
   const chainingToLocal = CHAINING_TO_LOCAL_RE.test(clause) && !NEGATED_LOCAL_MOVE_RE.test(clause);
   if (!chainingToLocal) {
-    if (/\b(?:unchanged|untouched)\b/i.test(clause) && !/\b(?:not|never)\s+(?:been\s+|be\s+|left\s+|kept\s+)?(?:unchanged|untouched)\b/i.test(clause)) {
+    const hookUnchangedClause = clause.replace(UNCHANGED_NON_HOOK_RE, '');
+    if (/\b(?:unchanged|untouched)\b/i.test(hookUnchangedClause) && !/\b(?:not|never)\s+(?:been\s+|be\s+|left\s+|kept\s+)?(?:unchanged|untouched)\b/i.test(hookUnchangedClause)) {
       return true;
     }
     if (/\bpreserv(?:e|ed|es|ing)\b/i.test(clause) && !/\b(?:did(?:\s+not|n['’]t)|do(?:\s+not|n['’]t)|never|not)\s+(?:been\s+|be\s+)?preserv(?:e|ed)\b/i.test(clause)) {

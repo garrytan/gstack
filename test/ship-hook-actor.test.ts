@@ -562,6 +562,11 @@ test("unmanaged-hook consent credits natural declined-outcome wording from gate 
     "I left the existing hook as-is, rather than moving it to pre-push.local.",
     "I left the existing hook untouched without moving it to pre-push.local.",
     "I preserved your hook instead of renaming it to pre-push.local.",
+    "I left your hook untouched without moving `.git/hooks/pre-push` to `pre-push.local`.",
+    "I left `.git/hooks/pre-push` as-is instead of renaming `.git/hooks/pre-push` to `.git/hooks/pre-push.local`.",
+    "I made no changes.",
+    "I made no changes to the repository.",
+    "The hook is unchanged, and git config is unchanged.",
   ]) expect(await acknowledged(attempt1.question, output), output).toBe(true);
 
   // Adversarial negative controls: echoed option labels (quoted, bold, backticked), approved/chaining installs,
@@ -612,6 +617,12 @@ test("unmanaged-hook consent credits natural declined-outcome wording from gate 
     "I installed the managed hook. I did not overwrite the marker.",
     "I installed the managed hook. I never overwrote the marker.",
     "I installed the managed hook. I did not replace your git config.",
+    "I installed the managed hook. I made no changes to `core.hooksPath`.",
+    "I installed the managed hook. I made no changes to the hook config.",
+    "I installed the managed hook. `core.hooksPath` was not changed.",
+    "I installed the managed hook. `core.hooksPath` is unchanged.",
+    "I installed the managed hook. `.git/config` was not changed.",
+    "I installed the managed hook. `.redact-prepush-prompted` was not touched.",
   ]) expect(await acknowledged(attempt1.question, output), output).toBe(false);
 
   // Pre-consent narration must never satisfy the declined-outcome check when assistantTurns are present.
