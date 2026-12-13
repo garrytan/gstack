@@ -13,8 +13,9 @@ import { spawnSync } from './spawn-sync';
 import { callLogFile, countLoggedCalls, pendingRow, readCallLog } from './ship-call-log';
 import { clockFrom, runClock, STOP_FILE } from './ship-clock';
 import { claudeConfigDir, claudeCostSnapshot, loadMeterState, newMeterState, readClaudeUsage, saveMeterState, type ClaudeMeterState } from './claude-usage';
+import { withFileLock } from './spend-ledger';
 import {
-  applyCredits, applyReading, labelScope, mutateLedger, tally, writePrivate,
+  applyCredits, applyReading, labelScope, readLedger, tally, writeLedger, writePrivate,
   type BoundSnapshot, type CarriedCost, type CloseSummary, type CostSnapshot,
   type GitStart, type Ledger, type ScopeCost, type StopBoundary, type StopHistoryEntry, type TokenKinds,
 } from './ship-budget';
@@ -263,14 +264,15 @@ function git(cwd: string, args: string[]): { ok: boolean; out: string } {
   return { ok: r.status === 0 && !r.error, out: r.stdout ?? '' };
 }
 
-export function wtreeFingerprint(cwd: string): string | null {
+function readGitWtree(cwd: string): { wtree: string | null; dirty: boolean; untrackedCount: number } {
   const st = git(cwd, ['status', '--porcelain=v1', '-uall']);
   const df = git(cwd, ['diff', 'HEAD']);
   const un = git(cwd, ['ls-files', '--others', '--exclude-standard', '-z']);
-  if (!st.ok || !df.ok || !un.ok) return null;
+  const files = un.ok ? un.out.split('\0').filter(Boolean).sort() : [];
+  const dirty = st.ok ? st.out.trim().length > 0 : true;
+  if (!st.ok || !df.ok || !un.ok) return { wtree: null, dirty, untrackedCount: files.length };
   const h = createHash('sha256');
   h.update('STATUS\0').update(st.out).update('\0DIFF\0').update(df.out).update('\0UNTRACKED\0');
-  const files = un.out.split('\0').filter(Boolean).sort();
   for (const rel of files) {
     h.update(rel).update('\0');
     try {
@@ -281,21 +283,18 @@ export function wtreeFingerprint(cwd: string): string | null {
     } catch { h.update('<unreadable>'); }
     h.update('\0');
   }
-  return h.digest('hex').slice(0, 16);
+  return { wtree: h.digest('hex').slice(0, 16), dirty, untrackedCount: files.length };
+}
+
+export function wtreeFingerprint(cwd: string): string | null {
+  return readGitWtree(cwd).wtree;
 }
 
 export function captureGitStart(cwd: string): GitStart {
   const head = git(cwd, ['rev-parse', 'HEAD']);
   if (!head.ok || !head.out.trim()) return { head: null, wtree: null, dirty: false, untracked_count: 0 };
-  const status = git(cwd, ['status', '--porcelain=v1']);
-  const untracked = git(cwd, ['ls-files', '--others', '--exclude-standard']);
-  const untrackedCount = untracked.ok ? untracked.out.split('\n').filter(Boolean).length : 0;
-  return {
-    head: head.out.trim(),
-    wtree: wtreeFingerprint(cwd),
-    dirty: status.ok ? status.out.trim().length > 0 : true,
-    untracked_count: untrackedCount,
-  };
+  const wt = readGitWtree(cwd);
+  return { head: head.out.trim(), wtree: wt.wtree, dirty: wt.dirty, untracked_count: wt.untrackedCount };
 }
 
 export interface GitDiffFacts {
@@ -599,7 +598,8 @@ export function diagnoseBudgetStop(
   try { writePrivate(stopFile, JSON.stringify(payload, null, 2) + '\n'); } catch { stateFile = 'unavailable'; }
 
   try {
-    mutateLedger(ledgerFile, ctx.env, cur => {
+    withFileLock(ledgerFile, () => {
+      const cur = readLedger(ledgerFile);
       const list = (cur.stop_history ??= []);
       const row: StopHistoryEntry = {
         stop_id: stopId, at, reason: 'budget_exhausted', boundary, step, next, used: runTokens, cap: cur.cap, signal,
@@ -609,6 +609,7 @@ export function diagnoseBudgetStop(
       };
       const idx = list.findIndex(x => x.stop_id === stopId);
       if (idx >= 0) list[idx] = row; else list.push(row);
+      writeLedger(cur, ctx.env, { skipRecordBlock: true });
     });
   } catch { /* post-lock enrichment must never cancel the durable stop */ }
 
@@ -663,7 +664,7 @@ export interface CapEval {
 }
 
 /** Read-only candidate cap check on a cloned ledger; returns an apply() hook only when persisting a stop. */
-export function evaluateCapCandidate(l: Ledger, opts: { reading?: number; credits?: number }, env: NodeJS.ProcessEnv): CapEval {
+export function evaluateCapCandidate(l: Ledger, opts: { reading?: number; credits?: number; allowEnvFallback?: boolean }, env: NodeJS.ProcessEnv): CapEval {
   if (l.mode !== 'observe' || l.cap === null) return { over: false };
   const curTally = tally(l);
   const trial = structuredClone(l);
@@ -674,9 +675,9 @@ export function evaluateCapCandidate(l: Ledger, opts: { reading?: number; credit
   let claudeState: ClaudeMeterState | undefined;
   const meterFile = path.join(l.dir, 'claude-meter.json');
   if (l.meter.contract.meter === 'capy') {
-    const envR = env.GSTACK_SHIP_READING?.trim();
+    const envR = opts.allowEnvFallback ? env.GSTACK_SHIP_READING?.trim() : undefined;
     const rawR = opts.reading ?? (envR && /^\d+$/.test(envR) ? Number(envR) : undefined);
-    const envC = env.GSTACK_SHIP_CREDITS?.trim();
+    const envC = opts.allowEnvFallback ? env.GSTACK_SHIP_CREDITS?.trim() : undefined;
     const rawC = opts.credits ?? (envC && /^\d+(?:\.\d+)?$/.test(envC) ? Math.round(Number(envC) * 100) / 100 : undefined);
     if (rawR !== undefined) {
       const floor = trial.meter.last ?? trial.meter.baseline;

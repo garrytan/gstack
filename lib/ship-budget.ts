@@ -427,9 +427,9 @@ export function writePrivate(file: string, text: string): void {
   fs.renameSync(tmp, file);
 }
 
-export function writeLedger(ledger: Ledger, env: NodeJS.ProcessEnv = process.env): void {
+export function writeLedger(ledger: Ledger, env: NodeJS.ProcessEnv = process.env, opts?: { skipRecordBlock?: boolean }): void {
   writePrivate(ledger.file, JSON.stringify(ledger, null, 2) + '\n');
-  if (ledger.record && !ledger.superseded_by) writeRecordBlock(ledger.record, ledger);
+  if (ledger.record && !ledger.superseded_by && !opts?.skipRecordBlock) writeRecordBlock(ledger.record, ledger);
   mirrorRun(ledger, env);
 }
 

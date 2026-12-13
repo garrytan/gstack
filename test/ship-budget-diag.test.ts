@@ -826,3 +826,154 @@ describe('Fixtures 17-19: I/O fault tolerance, stop_history union, 32 KB control
     expect(noWords.err).toContain('--approved-by');
   });
 });
+
+describe('Pass 1 review regressions: non_cache_spend_majority, same_tree>=2, multi-epoch cost, claude check-cap, and isolation', () => {
+  test('non_cache_spend_majority signal and same_tree>=2 repeat_failure with distinct errors both fire positively', async () => {
+    const h1 = fresh();
+    const rec1 = h1.record();
+    const base = 1_000_000;
+    expect(h1.sb(['start', '--record', rec1, '--mode', 'observe', '--token-cap', '10M', '--reading', String(base)], costEnv(baseSnap(base))).code).toBe(0);
+    const nonCacheEnd = makeSnap({
+      tokens: base + 12_000_000, list_usd: 15.0, turns: 8,
+      fresh: 50_000 + 5_000_000, cache_read: 900_000 + 4_000_000, cache_write: 40_000 + 2_000_000, output: 10_000 + 1_000_000,
+      own_tokens: base + 12_000_000, tasks_total: 0,
+    });
+    const stop1 = h1.sb(['note', '--record', rec1, '--step', '6', '--reading', String(base + 12_000_000)], costEnv(nonCacheEnd));
+    expect(stop1.code).toBe(3);
+    expect(diagField(stop1.out, 'signal')).toBe('non_cache_spend_majority');
+    expect(stop1.out).toContain('BUDGET_NEXT:');
+    expect(stop1.out).toContain('non-cache tokens');
+
+    const h2 = fresh();
+    const rec2 = h2.record();
+    const runDir2 = path.join(h2.root, 'run-tree');
+    expect(h2.sb(['start', '--record', rec2, '--mode', 'observe', '--token-cap', '10M', '--reading', String(base)], costEnv(baseSnap(base))).code).toBe(0);
+    const ctr = path.join(h2.root, 'ctr');
+    const cmd = 'n=$(cat ' + ctr + ' 2>/dev/null || echo 0); n=$((n+1)); echo $n > ' + ctr + '; echo "AssertionError: distinct-$n"; exit 1';
+    expect((await runPhase({ dir: runDir2, phase: '2', commands: [cmd], record: rec2, cwd: h2.repo, env: { ...h2.env, GSTACK_SHIP_READING: String(base + 2_000_000) }, pollMs: 20 })).exit).toBe(3);
+    expect((await runPhase({ dir: runDir2, phase: '2', commands: [cmd], record: rec2, cwd: h2.repo, env: { ...h2.env, GSTACK_SHIP_READING: String(base + 4_000_000) }, pollMs: 20 })).exit).toBe(3);
+    const stop2 = await runPhase({
+      dir: runDir2, phase: '2', commands: [cmd], record: rec2, cwd: h2.repo,
+      env: { ...h2.env, GSTACK_SHIP_READING: String(base + 12_000_000), ...costEnv(makeSnap({ tokens: base + 12_000_000, list_usd: 5.0, turns: 5, fresh: 50_000 + 500_000, cache_read: 900_000 + 11_400_000, cache_write: 40_000, output: 10_000 + 100_000, own_tokens: base + 12_000_000, tasks_total: 0 })) },
+      pollMs: 20,
+    });
+    expect(stop2.exit).toBe(3);
+    expect(diagField(stop2.stdout.join('\n'), 'signal')).toBe('repeat_failure');
+    expect(diagField(stop2.stdout.join('\n'), 'streak')).toContain('same_tree:2,same_sig:1');
+  });
+
+  test('multi-epoch cost carries USD/tokens across resume with valid baseline and nulls mixed cost_kind', () => {
+    const h = fresh();
+    const rec = h.record();
+    expect(h.sb(['start', '--record', rec, '--mode', 'observe', '--token-cap', '10M', '--meter-source', 'jam_A', '--reading', '1000000'], costEnv(baseSnap(1_000_000))).code).toBe(0);
+    const ep1End = makeSnap({
+      tokens: 13_000_000, list_usd: 7.5, turns: 6,
+      fresh: 50_000 + 500_000, cache_read: 900_000 + 11_000_000, cache_write: 40_000 + 300_000, output: 10_000 + 200_000,
+      own_tokens: 13_000_000, tasks_total: 0,
+    });
+    expect(h.sb(['note', '--record', rec, '--step', '6', '--reading', '13000000'], costEnv(ep1End)).code).toBe(3);
+
+    const ep2Base = makeSnap({
+      tokens: 2_000_000, list_usd: 2.0, turns: 2,
+      fresh: 100_000, cache_read: 1_800_000, cache_write: 50_000, output: 50_000,
+      own_tokens: 2_000_000, tasks_total: 0,
+    });
+    expect(h.sb(['resume', '--record', rec, '--meter-source', 'jam_B', '--reading', '2000000', '--token-cap', '20M', '--approved-by', 'owner', '--words', 'continue'], costEnv(ep2Base)).code).toBe(0);
+    const ep2End = makeSnap({
+      tokens: 12_000_000, list_usd: 6.25, turns: 8,
+      fresh: 100_000 + 400_000, cache_read: 1_800_000 + 9_400_000, cache_write: 50_000 + 100_000, output: 50_000 + 100_000,
+      own_tokens: 12_000_000, tasks_total: 0,
+    });
+    const stop2 = h.sb(['note', '--record', rec, '--step', '9', '--reading', '12000000'], costEnv(ep2End));
+    expect(stop2.code).toBe(3);
+    expect(diagField(stop2.out, 'run_usd')).toBe('$10.75(thread_total=$6.25)');
+    expect(stop2.out).toContain('tokens=22000000(fresh=900000,cache_write=400000,cache_read=20400000[92.7%],output=300000)');
+
+    const hMix = fresh();
+    const recMix = hMix.record();
+    const sMix = hMix.sb(['start', '--record', recMix, '--mode', 'observe', '--token-cap', '10M', '--meter-source', 'jam_X', '--reading', '1000000'], costEnv(baseSnap(1_000_000)));
+    const ledMix = hMix.field(sMix.out, 'BUDGET_RUN', 'ledger');
+    expect(hMix.sb(['note', '--record', recMix, '--step', '6', '--reading', '12000000'], costEnv(ep1End)).code).toBe(3);
+    const ep2EstBase: CostSnapshot = { ...ep2Base, cost_kind: 'claude_est' };
+    expect(hMix.sb(['resume', '--record', recMix, '--meter-source', 'jam_Y', '--reading', '2000000', '--token-cap', '20M', '--approved-by', 'owner', '--words', 'continue'], costEnv(ep2EstBase)).code).toBe(0);
+    const ep2EstEnd: CostSnapshot = { ...ep2End, cost_kind: 'claude_est' };
+    const stopMix = hMix.sb(['note', '--record', recMix, '--step', '9', '--reading', '12000000'], costEnv(ep2EstEnd));
+    expect(stopMix.code).toBe(3);
+    expect(diagField(stopMix.out, 'run_usd')).toBe('unknown(thread_total=$6.25)');
+    expect(hMix.ledger(ledMix).stop_history?.length).toBe(2);
+  });
+
+  test('check-cap on claude-metered observe run stays read-only under cap and emits est:$X.XX + stop.json over cap', () => {
+    const h = fresh();
+    const rec = h.record();
+    const proj = path.join(h.root, 'claude', 'projects', 'p1');
+    fs.mkdirSync(proj, { recursive: true });
+    const sid = '11111111-1111-1111-1111-111111111111';
+    const jf = path.join(proj, sid + '.jsonl');
+    const writeLine = (n: number, cr: number) => JSON.stringify({
+      type: 'assistant', uuid: 'u' + n, isSidechain: false, sessionId: sid, requestId: 'r' + n,
+      message: { id: 'm' + n, model: 'claude-opus-5-5', usage: { input_tokens: 10_000, cache_creation: { ephemeral_5m_input_tokens: 10_000, ephemeral_1h_input_tokens: 0 }, cache_read_input_tokens: cr, output_tokens: 5_000 } },
+    });
+    fs.writeFileSync(jf, writeLine(1, 100_000) + '\n');
+    const s = h.sb(['start', '--record', rec, '--mode', 'observe', '--meter', 'claude', '--session', sid, '--token-cap', '1M']);
+    expect(s.code).toBe(0);
+    const ledFile = h.field(s.out, 'BUDGET_RUN', 'ledger');
+    const meterFile = path.join(path.dirname(ledFile), 'claude-meter.json');
+    const beforeMeter = fs.readFileSync(meterFile, 'utf8');
+
+    fs.appendFileSync(jf, writeLine(2, 200_000) + '\n');
+    const ok = h.sb(['check-cap', '--record', rec, '--step', '6']);
+    expect(ok.code).toBe(0);
+    expect(ok.out).toContain('verdict=continue');
+    expect(fs.readFileSync(meterFile, 'utf8')).toBe(beforeMeter);
+
+    fs.appendFileSync(jf, writeLine(3, 1_200_000) + '\n');
+    const stop = h.sb(['check-cap', '--record', rec, '--step', '9']);
+    expect(stop.code).toBe(3);
+    expect(diagField(stop.out, 'run_usd')).toMatch(/^est:\$\d+\.\d{2}\(thread_total=\$\d+\.\d{2}\)$/);
+    expect(fs.existsSync(path.join(path.dirname(ledFile), 'stop.json'))).toBe(true);
+  });
+
+  test('red-team regressions: queued drafts stay unstarted on cap stop, capStopLines survives reader failure, and child env strips ambient reading', async () => {
+    const h = fresh();
+    const rec = h.record();
+    expect(h.sb(['start', '--record', rec, '--mode', 'observe', '--token-cap', '10M', '--reading', '1000000']).code).toBe(0);
+    const standalone = h.sb(['check-cap', '--record', rec, '--step', '6'], { GSTACK_SHIP_READING: '99000000' });
+    expect(standalone.code).toBe(0);
+    expect(standalone.out).toContain('verdict=continue');
+
+    const dump = path.join(h.root, 'env-dump');
+    const runDir = path.join(h.root, 'strip-run');
+    const phaseRes = await runPhase({
+      dir: runDir, phase: '2', commands: ['echo "R=$GSTACK_SHIP_READING C=$GSTACK_SHIP_CREDITS J=$GSTACK_SHIP_COST_JSON" > ' + dump],
+      record: rec, cwd: h.repo, env: { ...h.env, GSTACK_SHIP_READING: '2000000', GSTACK_SHIP_CREDITS: '5', GSTACK_SHIP_COST_JSON: '{}' }, pollMs: 20,
+    });
+    expect(phaseRes.exit).toBe(0);
+    expect(fs.readFileSync(dump, 'utf8').trim()).toBe('R= C= J=');
+
+    const { dir: dir3, env: env3 } = passRepo();
+    const rec3 = path.join(dir3, '.state/rec3.md');
+    fs.mkdirSync(path.dirname(rec3), { recursive: true });
+    expect(spawnSync('bash', ['-c', 'gstack-ship-budget start --record "$1" --mode observe --token-cap 10M --reading 1000', '_', rec3], { cwd: dir3, env: env3, encoding: 'utf8', timeout: 60_000 }).status).toBe(0);
+    const out3 = path.join(dir3, '.state/run/pfail');
+    expect(spawnSync('bash', ['-c', 'gstack-review-dispatch pass --base main --out "$1" --pass pfail --voices -- --depth-floor full', '_', out3], { cwd: dir3, env: env3, encoding: 'utf8', timeout: 60_000 }).status).toBe(0);
+    const mf3Path = path.join(out3, 'pass-manifest.json');
+    const mf3 = JSON.parse(fs.readFileSync(mf3Path, 'utf8'));
+    const native = mf3.readers.find((r: any) => r.reader === 'adversarial-native');
+    native.state = 'created'; native.path = '1'; native.state_at = new Date().toISOString();
+    mf3.readers.push({ reader: 'queued-extra', role: 'specialist', stage: 'voices', state: 'queued', path: '2', title: 'ship pfail queued-extra', effort: 'full', state_at: new Date().toISOString() });
+    fs.writeFileSync(mf3Path, JSON.stringify(mf3, null, 2));
+    const hFail = passHost(dir3, env3, { pollsToFinish: 2, fail: (title) => title === native.title });
+    hFail.subs.set('1', { title: native.title, prompt: 'Workspace: the checkout under review is ' + dir3 + '. Your shell and file tools', status: 'working', polls: 0 });
+    hFail.subs.set('2', { title: 'ship pfail queued-extra', prompt: '', status: 'draft', polls: 0 });
+    hFail.tools.thread.get = async () => ({ cost: { tokens: 25_000_000, dollars: '$25.00' }, tasks: [], tasks_total: 2 }) as never;
+    const outFail = await runPass(hFail, {
+      base: 'main', out: out3, pass: 'pfail', stage: 'voices', planFlags: ['--depth-floor', 'full'],
+      record: rec3, jam: 'jam_fail', step: '11', models: { 'outside-voice': { model_id: 'openai/gpt-6.3-astra', reasoning_mode: 'medium' } },
+    });
+    expect(hFail.starts).toHaveLength(0);
+    expect(outFail).toContain('STOP: adversarial-native (subagent 1) failed');
+    expect(outFail).toContain('STOP: reason=budget_exhausted');
+    expect(outFail).toContain('BUDGET_DIAG:');
+  }, 180_000);
+});

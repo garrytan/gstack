@@ -342,7 +342,7 @@ export function cmdStart(argv: string[], ctx: Ctx): Outcome {
     const snap: { value: CostSnapshot | null; env: NodeJS.ProcessEnv } = { value: null, env: ctx.env };
     const call = readMeter(l, o, true, [], snap);
     if (meter === 'claude') l.meter.baseline = l.meter.last ?? 0;
-    l.git_start = captureGitStart(ctx.cwd);
+    l.git_start = gitStart;
     initCostBaseline(l, snap.value);
     const out = decide(l, '0.9', { kind: 'step', step: '1' }, call, true);
     writeLedger(l, ctx.env);
@@ -351,6 +351,7 @@ export function cmdStart(argv: string[], ctx: Ctx): Outcome {
     const note = defaultCap ? [`BUDGET_DEFAULT_CAP: ${SUBAGENT_DEFAULT_CAP / 1e6}M (a /ship run metering its own counter; --token-cap <n> or none to change it)`] : [];
     return labelScope(l, { stdout: [...superseded, `BUDGET_RUN: id=${run} ledger=${l.file}`, ...note, ...out.stdout], exit: out.exit });
   };
+  const gitStart = captureGitStart(ctx.cwd);
   for (let tries = 0; ; tries++) {
     const { file: priorFile, child: running } = recordLedger();
     child = running;
@@ -747,7 +748,7 @@ function rebuildLedger(file: string, record: string | undefined, ctx: Ctx, o: Op
 
 export interface CapCheckOpts {
   step?: string; boundary: StopBoundary; reading?: number; credits?: number;
-  phaseDir?: string; returnContinueLine?: boolean; checkTime?: { phase: string; cwd: string };
+  allowEnvFallback?: boolean; phaseDir?: string; returnContinueLine?: boolean; checkTime?: { phase: string; cwd: string };
 }
 
 /** Shared read-only-unless-stopping cap guard (used by check-cap and runPhase); diagnostics run strictly post-lock. */

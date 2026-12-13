@@ -149,7 +149,13 @@ function start(cmd: string, log: string, cwd: string, env: NodeJS.ProcessEnv): n
   try { fs.rmSync(`${log}.exit`, { force: true }); } catch { /* absent */ }
   const inv = bashCommandInvocation('( eval "$GSTACK_SHIP_PHASE_CMD" ) >"$GSTACK_SHIP_PHASE_LOG" 2>&1 </dev/null; echo $? >"$GSTACK_SHIP_PHASE_LOG.exit.tmp"; mv "$GSTACK_SHIP_PHASE_LOG.exit.tmp" "$GSTACK_SHIP_PHASE_LOG.exit"');
   if (!inv.ok) { fs.writeFileSync(log, `gstack-ship-phase: ${inv.error}\n`); fs.writeFileSync(`${log}.exit`, '127\n'); return undefined; }
-  const child = spawn(inv.cmd, inv.argv, { cwd, env: { ...env, GSTACK_SHIP_PHASE_CMD: cmd, GSTACK_SHIP_PHASE_LOG: log }, detached: true, stdio: 'ignore' });
+  const childEnv: NodeJS.ProcessEnv = { ...env, GSTACK_SHIP_PHASE_CMD: cmd, GSTACK_SHIP_PHASE_LOG: log };
+  if (!/\bgstack-ship-budget\b/.test(cmd)) {
+    delete childEnv.GSTACK_SHIP_READING;
+    delete childEnv.GSTACK_SHIP_CREDITS;
+    delete childEnv.GSTACK_SHIP_COST_JSON;
+  }
+  const child = spawn(inv.cmd, inv.argv, { cwd, env: childEnv, detached: true, stdio: 'ignore' });
   child.unref();
   return child.pid;
 }
@@ -205,7 +211,7 @@ export async function runPhase(o: RunOpts): Promise<PhaseOut> {
     const isRetry = prev?.state === 'failed' || (!!key && (j.attempts ?? []).some(a => a.cmd_key === key && a.exit !== 0));
     const guard = checkCapGuard(
       ledgerFile,
-      { boundary: isRetry ? 'phase_retry' : 'phase_start', phaseDir: phaseRoot, checkTime: { phase: o.phase, cwd: o.cwd } },
+      { boundary: isRetry ? 'phase_retry' : 'phase_start', allowEnvFallback: true, phaseDir: phaseRoot, checkTime: { phase: o.phase, cwd: o.cwd } },
       { cwd: o.cwd, env: o.env },
     );
     return guard.exit === 3 ? { stdout: [...out, ...guard.stdout], exit: 3 } : null;
@@ -248,7 +254,7 @@ export async function runPhase(o: RunOpts): Promise<PhaseOut> {
         const lf = ledgerForRecord(o.record, o.env);
         if (lf) try { mutateLedger(lf, o.env, l => { l.phase_dir = phaseRoot; }); } catch { /* best effort */ }
       }
-    } else {
+    } else if (o.record) {
       const gitNow = captureGitStart(o.cwd);
       const list = (j.attempts ??= []);
       list.push({
