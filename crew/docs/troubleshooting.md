@@ -1153,7 +1153,7 @@ removing files under a pattern, pass that run's `--docs-post <audit-id>-post.jso
 ([ship-policy.md](../../docs/ship-policy.md#review-exclude-paths), GST-1429). When the run audited twice (a re-audit after a base merge),
 pass the last audit's pair; its post snapshot must carry the earlier audit (`--carry <earlier -post.json>`, GST-1616), or the
 earlier audit's files stay in the selection and write refuses as before. An earlier audit that stopped before its post snapshot
-is carried with `--carry-stopped <its Prepare snapshot>` at the same HEAD instead (GST-3502). The last audit may have edited nothing: write still binds
+is carried with `--carry-stopped <its Prepare snapshot>` instead: at the same HEAD its edits are what changed between the two Prepare snapshots, and across clean first-parent base merges whose branch diff and patch-id are unchanged it records empty prior edits so attempt-2 recovery binds cleanly (#5358), while non-ancestor or rebased heads, extra branch commits, conflicted or edited merges, dirty Prepare working trees, or base changes affecting the branch diff still fail closed. The last audit may have edited nothing: write still binds
 through the audits it carries, ignores docs files only the merged base changed, and accepts a base policy that gained a pattern
 in that merge (GST-3260).
 

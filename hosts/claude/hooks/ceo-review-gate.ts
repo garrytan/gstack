@@ -25,8 +25,10 @@
  * marker as the reason's first line, the others ride systemMessage. Errors
  * fail open (lib/skill-gates.ts runGateHook). Docs: docs/skill-gates.md.
  */
+import * as fs from 'fs';
 import * as path from 'path';
-import { runBin, sessionKind } from './spawn-bin';
+import { sessionKind } from './spawn-bin';
+import { slugFromEnvironment } from '../../../lib/bin-context';
 import { SKILL, checkOutput } from '../../../lib/ceo-review-gate';
 import { isFinalTurn, sameSkill, skillLoads, turnEnd } from '../../../lib/skill-contract';
 import { readSkillSwitch } from '../../../lib/skill-route';
@@ -38,12 +40,22 @@ import {
 const HOOK = 'ceo-review-gate';
 const MAX_BLOCKS = 3;
 const SESSION_KIND_TIMEOUT_MS = 1000;
-const SLUG_TIMEOUT_MS = 2000;
 
 function slug(cwd: string): string {
-  const r = runBin('gstack-slug', ['--get', 'SLUG'], { cwd, encoding: 'utf8', timeout: Math.min(SLUG_TIMEOUT_MS, remainingMs()), windowsHide: true });
-  const value = String(r.stdout ?? '').trim();
-  if (r.status !== 0 || !value) throw new GateError('GATE_SLUG', `gstack-slug failed: ${String(r.stderr ?? r.error ?? '').trim().split('\n')[0] || `exit ${r.status}`}`);
+  remainingMs();
+  const resolved = path.resolve(cwd);
+  let isDir = false;
+  try { isDir = fs.statSync(resolved).isDirectory(); } catch { /* checked below */ }
+  if (!isDir) throw new GateError('GATE_SLUG', `working directory does not exist: ${resolved}`);
+  let value: string;
+  try {
+    value = slugFromEnvironment(undefined, resolved).trim();
+  } catch (e) {
+    if (e instanceof GateError) throw e;
+    throw new GateError('GATE_SLUG', `project slug resolution failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  remainingMs();
+  if (!value) throw new GateError('GATE_SLUG', 'project slug resolution returned empty');
   return value;
 }
 

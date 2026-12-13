@@ -45,7 +45,7 @@ Once a session loads /plan-ceo-review (the Skill tool, a typed `/plan-ceo-review
 1. `GSTACK_CEO_REVIEW_OUTPUT`, when set (relative paths resolve against the session's cwd).
 2. Files the run wrote with Write, Edit or MultiEdit.
 3. Markdown files in the git repository at the session's cwd that differ from HEAD or are untracked and not ignored.
-4. `$GSTACK_STATE_ROOT/projects/<slug>/ceo-plans/*.md`, with the slug from `bin/gstack-slug`.
+4. `$GSTACK_STATE_ROOT/projects/<slug>/ceo-plans/*.md`, with the project slug (`lib/bin-context.ts`, twin of `bin/gstack-slug`).
 
 Bash commands are never parsed: a review written with a heredoc or `tee` is found by the repository and ceo-plans scans.
 
@@ -116,7 +116,7 @@ A gate never blocks because it broke. On any error it writes an `error` marker w
 | <a id="gate-timeout"></a>`GATE_TIMEOUT` | the hook ran past its 5 second deadline (`GSTACK_SKILL_GATE_DEADLINE_MS` changes it, up to 20 seconds; a larger value is clamped to 20) | a very large transcript or a slow disk |
 | <a id="gate-state"></a>`GATE_STATE` | the session record could not be read or written | make `$GSTACK_STATE_ROOT` writable, or delete `skill-gates/<session id>/` |
 | <a id="gate-locked"></a>`GATE_LOCKED` | another hook held the session lock for over 3 seconds | transient; a lock older than 30 seconds is taken over |
-| <a id="gate-slug"></a>`GATE_SLUG` | /plan-ceo-review: `bin/gstack-slug` failed, so the ceo-plans directory could not be checked | run `gstack-slug` in the repository; `GSTACK_PROJECT_SLUG` pins it |
+| <a id="gate-slug"></a>`GATE_SLUG` | /plan-ceo-review: project slug resolution failed, so the ceo-plans directory could not be checked | run `gstack-slug` in the repository; `GSTACK_PROJECT_SLUG` pins it |
 | <a id="gate-unexpected"></a>`GATE_UNEXPECTED` | any other throw | report it with the trace log line |
 
 <a id="hook-timeout"></a>
