@@ -116,7 +116,8 @@ describe.skipIf(process.platform === 'win32')('Codex sessions (GST-3161)', () =>
     fs.mkdirSync(path.dirname(nested));
     fs.mkdirSync(noPs);
     fs.writeFileSync(nested, `#!/usr/bin/env bash\nbash -c '"$SK_BIN"; true'\n`, { mode: 0o755 });
-    for (const tool of ['bash', 'tr']) fs.symlinkSync(Bun.which(tool)!, path.join(noPs, tool));
+    // Pure-Bash /proc cmdline + status walk needs neither ps nor tr on Linux.
+    fs.symlinkSync(Bun.which('bash')!, path.join(noPs, 'bash'));
     const run = (args: string[]) => execFileSync(nested, args, {
       env: { PATH: noPs, SK_BIN: BIN, CODEX_THREAD_ID: 't-1', CODEX_CI: '1' },
       encoding: 'utf-8',
