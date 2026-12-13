@@ -13,6 +13,60 @@ import { SPECIALISTS } from '../lib/review-depth';
 import { ROOT, BIN, texts, SHA, spec, tmp, manifest, collectAll, writeManifestFile, repo, treeLine, host, PROGRAM, AsyncFunction, runPass, bin } from './helpers/review-pass-harness';
 
 describe('pass manifest', () => {
+  test('buildManifest and pass refuse a --ledger outside --out before writing any event; a ledger inside --out works', () => {
+    const out = tmp('rp-ledger-out-');
+    const other = tmp('rp-ledger-other-');
+    const outside = path.join(other, 'review-ledger.jsonl');
+    expect(() => manifest([spec('testing')], { out, ledger: outside })).toThrow(/outside --out/);
+    expect(() => manifest([spec('testing')], { out, ledger: path.join(out, 'sub', 'review-ledger.jsonl') })).toThrow(/outside --out/);
+    for (const reserved of ['merged.jsonl', 'pass-manifest.json', 'judged.jsonl']) {
+      expect(() => manifest([spec('testing')], { out, ledger: path.join(out, reserved) })).toThrow(/collides with pass-owned file/);
+    }
+    expect(fs.existsSync(outside)).toBe(false);
+    expect(fs.existsSync(path.join(out, 'pass-manifest.json'))).toBe(false);
+    const inside = path.join(out, 'custom-ledger.jsonl');
+    const ok = manifest([spec('testing')], { out, ledger: inside });
+    expect(ok.ledger).toBe(path.resolve(inside));
+    expect(ok.merged).toBe(path.join(path.resolve(out), 'merged.jsonl'));
+
+    const { dir, env } = repo();
+    const p1 = path.join(dir, '.state/run/p1');
+    const p1Voices = path.join(dir, '.state/run/p1-voices');
+    const p1Ledger = path.join(p1, 'review-ledger.jsonl');
+    expect(bin(dir, env, ['pass', '--base', 'main', '--out', p1, '--pass', 'p1', '--', '--depth-floor', 'full']).status).toBe(0);
+    const ledgerBefore = fs.readFileSync(p1Ledger, 'utf8');
+    const cross = bin(dir, env, ['pass', '--base', 'main', '--out', p1Voices, '--pass', 'p1v', '--voices', '--ledger', p1Ledger, '--', '--depth-floor', 'full']);
+    expect(cross.status).toBe(1);
+    expect(cross.stderr).toContain('outside --out');
+    expect(fs.existsSync(p1Voices)).toBe(false);
+    expect(fs.readFileSync(p1Ledger, 'utf8')).toBe(ledgerBefore);
+    const sameDir = path.join(dir, '.state/run/p2');
+    const sameLedger = path.join(sameDir, 'alt-ledger.jsonl');
+    const same = bin(dir, env, ['pass', '--base', 'main', '--out', sameDir, '--pass', 'p2', '--ledger', sameLedger, '--', '--depth-floor', 'full']);
+    expect(same.status, same.stdout + same.stderr).toBe(0);
+    expect(fs.existsSync(sameLedger)).toBe(true);
+    const mismatchResume = bin(dir, env, ['pass', '--base', 'main', '--out', sameDir, '--pass', 'p2', '--ledger', path.join(sameDir, 'other.jsonl'), '--', '--depth-floor', 'full']);
+    expect(mismatchResume.status).toBe(1);
+    expect(mismatchResume.stderr).toContain('uses ledger');
+    const legacyOut = path.join(dir, '.state/run/p1-legacy-voices');
+    fs.mkdirSync(legacyOut, { recursive: true });
+    const legacyManifest = JSON.parse(fs.readFileSync(path.join(p1, 'pass-manifest.json'), 'utf8'));
+    legacyManifest.pass = 'p1legacy';
+    legacyManifest.out = legacyOut;
+    legacyManifest.merged = path.join(legacyOut, 'merged.jsonl');
+    legacyManifest.voices_only = true;
+    legacyManifest.readers = [{ reader: 'adversarial-native', stage: 'voices', title: 'ship p1legacy adversarial-native', state: 'planned', role: 'adversarial-native', effort: 'full' }];
+    const legacyFile = path.join(legacyOut, 'pass-manifest.json');
+    fs.writeFileSync(legacyFile, JSON.stringify(legacyManifest, null, 2));
+    const resumedLegacy = bin(dir, env, ['pass', '--base', 'main', '--out', legacyOut, '--pass', 'p1legacy', '--voices', '--', '--depth-floor', 'full']);
+    expect(resumedLegacy.status).toBe(1);
+    expect(resumedLegacy.stderr).toContain('outside --out');
+    const stagedLegacy = bin(dir, env, ['stage', '--manifest', legacyFile, '--stage', 'voices']);
+    expect(stagedLegacy.status).toBe(1);
+    expect(stagedLegacy.stderr).toContain('outside --out');
+    expect(fs.readFileSync(p1Ledger, 'utf8')).toBe(ledgerBefore);
+  }, 180_000);
+
   test('stages follow the plan: specialists, Red Team, voices; batched light depth keeps its checklists and exclusions; a fix-check needs its files', () => {
     const m = manifest([spec('testing'), { role: 'red-team', name: 'red-team', effort: 'full', exclude: [] }, { role: 'adversarial-native', name: 'adversarial', effort: 'full', exclude: [] }, { role: 'outside-voice', name: 'outside-voice', effort: 'host', exclude: [] }]);
     expect(m.readers.map(r => [r.reader, r.stage, r.title])).toEqual([

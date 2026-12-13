@@ -21,7 +21,7 @@ import { checkRequiredInput, checkReviewedTree, isReviewedTreeLine, promptHash, 
 import { parseVerdict, withoutVerdictLines } from './review-verdict';
 import { UNPROVEN_FAMILY, unprovenCoverage, unverifiedRead, type OutsideProvenance, type OutsideVoiceRecord } from './outside-voice-record';
 
-export interface LedgerEvent { event: 'rendered' | 'sent' | 'output' | 'judgment' | 'judge' | 'program' | 'quarantined' | 'fetch-sweep'; [k: string]: unknown }
+export interface LedgerEvent { event: 'rendered' | 'sent' | 'output' | 'judgment' | 'judge' | 'program' | 'quarantined' | 'fetch-sweep' | 'cancelled'; [k: string]: unknown }
 export const readerKey = (role: string, name?: string, slice?: { index: number; total: number }) => `${name ? `${role}/${name}` : role}${slice ? `#${slice.index}/${slice.total}` : ''}`;
 /** A reader key's role: its first segment before a name (`/`) or a slice of an over-ceiling diff (`#i/k`, lib/review-slices.ts). */
 export const roleOf = (reader: string) => reader.split(/[/#]/)[0]!;
@@ -44,6 +44,40 @@ export function recordSent(ledger: string, reader: string, sentText: string): { 
   const ok = rendered === sent;
   appendEvent(ledger, { event: 'sent', reader, sha256: sent, rendered, match: ok });
   return { ok, rendered, sent };
+}
+
+/** Whether a reader's latest rendered episode was validly cancelled (terminal until a replacement render). */
+export function activeCancel(events: LedgerEvent[], reader: string): { reason: string; rendered: string } | null {
+  const at = events.reduce((last, e, i) => (e.event === 'rendered' && e.reader === reader ? i : last), -1);
+  if (at < 0) return null;
+  const rendered = typeof events[at]!.sha256 === 'string' ? events[at]!.sha256 : '';
+  if (!rendered) return null;
+  const inside = events.slice(at + 1).filter(e => e.reader === reader);
+  const idx = inside.findIndex(e => e.event === 'cancelled' && typeof e.reason === 'string' && e.reason.trim().length > 0 && e.rendered === rendered);
+  if (idx < 0) return null;
+  if (inside.slice(0, idx).some(e => e.event === 'output' || e.event === 'quarantined')) return null;
+  return { reason: String(inside[idx]!.reason).trim(), rendered };
+}
+
+/** Record an intentionally stopped brief before collection; refuses missing renders, collected outputs, duplicates and open prompt mismatches. */
+export function recordCancelled(ledger: string, reader: string, reason: string): { ok: true; rendered: string } | { ok: false; error: string } {
+  const why = reason.trim();
+  if (!why) return { ok: false, error: 'cancel requires a non-empty reason' };
+  const events = readLedger(ledger);
+  const at = events.reduce((last, e, i) => (e.event === 'rendered' && e.reader === reader ? i : last), -1);
+  if (at < 0) return { ok: false, error: `no rendered brief for ${reader} in ${ledger}` };
+  const r = events[at]!;
+  const rendered = typeof r.sha256 === 'string' ? r.sha256 : '';
+  if (!rendered) return { ok: false, error: `rendered brief for ${reader} has no sha256` };
+  const inside = events.map((e, i) => ({ e, i })).filter(({ e, i }) => i > at && e.reader === reader);
+  if (inside.some(({ e }) => e.event === 'output')) return { ok: false, error: `${reader} already has a collected output in this episode; cancelling cannot discard outputs` };
+  if (inside.some(({ e }) => e.event === 'quarantined')) return { ok: false, error: `${reader} is already quarantined in this episode` };
+  if (inside.some(({ e }) => e.event === 'cancelled')) return { ok: false, error: `${reader} is already cancelled in this episode` };
+  const sent = inside.filter(({ e }) => e.event === 'sent');
+  const mismatched = sent.some(s => s.e.sha256 !== r.sha256 && !inside.some(({ e, i }) => i > s.i && e.event === 'sent' && e.sha256 === r.sha256));
+  if (mismatched) return { ok: false, error: `${reader} has an unvoided prompt mismatch in this episode; re-send verbatim or start a fresh pass` };
+  appendEvent(ledger, { event: 'cancelled', reader, reason: why, rendered });
+  return { ok: true, rendered };
 }
 
 /** Severity ranks across the voices' vocabularies; a label with no severity (FIXABLE, INVESTIGATE) ranks 0. */
@@ -539,8 +573,20 @@ function unchangedOutput(o: LedgerEvent): string | undefined {
 const treeHolds = (render: LedgerEvent | undefined, reply: string | undefined) => !render || !('tree' in render)
   || (reply !== undefined && checkReviewedTree(reply, typeof render.tree === 'string' ? render.tree : null).ok);
 
-/** One file however its path is spelled: collect and judge may reach a run directory through a symlink. */
-const realPath = (f: string) => { try { return fs.realpathSync(f); } catch { return path.resolve(f); } };
+/** One file however its path is spelled, resolving existing ancestor symlinks even before the leaf exists. */
+export function canonicalPath(f: string): string {
+  const abs = path.resolve(f);
+  try { return fs.realpathSync(abs); } catch {
+    const parent = path.dirname(abs);
+    return parent === abs ? abs : path.join(canonicalPath(parent), path.basename(abs));
+  }
+}
+
+/** The merged.jsonl path this ledger's collected findings live in, if any output recorded findings. */
+export function collectedMergedPath(events: readonly LedgerEvent[]): string | null {
+  const hit = events.find(e => e.event === 'output' && Array.isArray(e.ids) && e.ids.length > 0 && typeof e.merged === 'string');
+  return hit ? String(hit.merged) : null;
+}
 
 /**
  * The blocking findings a run's ledger holds (GST-951): every collected line whose label ranks CRITICAL and whose reader did not state
@@ -627,7 +673,7 @@ const collectedIds = (events: LedgerEvent[]) => {
 export interface VerifyRow { kind: 'BRIEF' | 'OUTPUT' | 'JUDGE' | 'FETCH' | 'VERDICT' | 'SLICE' | 'OUTSIDE'; reader: string; status: string; detail: string }
 
 /** Replay every check from a finished run's ledger: briefs dispatched as rendered, outputs merged as returned, judgment without loss. */
-export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; briefs: number; voided: number; unavailable: number; verdicts: { asked: number; agree: number } } {
+export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; briefs: number; voided: number; unavailable: number; cancelled: number; verdicts: { asked: number; agree: number } } {
   const events = readLedger(ledger);
   const rows: VerifyRow[] = [];
   const verdicts: VerifyRow[] = [];
@@ -640,7 +686,7 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
     const nth = renders.slice(0, n + 1).filter(j => events[j]!.reader === reader).length;
     return { at, next, reader, label: nth > 1 ? `${reader}@${nth}` : reader };
   });
-  let voided = 0;
+  let voided = 0, cancelled = 0;
   const differs: string[] = [];
   for (const p of episodes) {
     const r = events[p.at]!;
@@ -661,14 +707,27 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
     const outputs = lastMatch ? inside.filter(({ e, i }) => e.event === 'output' && i > lastMatch.i) : [];
     const collected = outputs.some(({ e }) => reviewed(e, r));
     const unavailable = !collected && outputs.some(({ e }) => unavailableOutput(e));
-    const status = !sent.length ? 'NOT_SENT' : mismatched ? 'MISMATCH' : collected ? 'MATCH' : unavailable ? 'UNAVAILABLE' : 'NOT_COLLECTED';
+    const firstCancel = inside.find(({ e }) => e.event === 'cancelled' && typeof e.reason === 'string' && e.reason.trim().length > 0 && e.rendered === r.sha256);
+    const cancelValid = firstCancel !== undefined && !inside.some(({ e, i }) => i < firstCancel.i && (e.event === 'output' || e.event === 'quarantined'));
+    const lateAfterCancel = cancelValid && inside.some(({ e, i }) => i > firstCancel!.i && (e.event === 'sent' || e.event === 'output'));
+    const status = mismatched ? 'MISMATCH'
+      : cancelValid ? (lateAfterCancel ? 'CANCELLED' : (p.next < events.length ? 'SUPERSEDED' : 'CANCELLED'))
+      : collected ? 'MATCH'
+      : unavailable ? 'UNAVAILABLE'
+      : !sent.length ? 'NOT_SENT'
+      : 'NOT_COLLECTED';
     const payload = r.payload as { file?: unknown; sha256?: unknown } | undefined;
     let payloadNow: string | null = null;
     if (!overwritten && payload && typeof payload.file === 'string') { try { payloadNow = createHash('sha256').update(fs.readFileSync(payload.file)).digest('hex'); } catch { payloadNow = ''; } }
     const tampered = (fileNow && fileNow !== r.sha256 ? ' file_changed_since_render' : '') + (payloadNow !== null && payloadNow !== payload!.sha256 ? ' payload_changed_since_render' : '');
     // A fetch violation quarantined this dispatch; it counts only once a later render of the same reader replaced it.
     const quarantine = inside.some(({ e }) => e.event === 'quarantined') ? (p.next < events.length ? 'SUPERSEDED' : 'QUARANTINED') : null;
-    rows.push({ kind: 'BRIEF', reader: p.label, status: quarantine ?? (tampered ? 'MISMATCH' : status), detail: `rendered=${short(r.sha256)} sent=${sent.map(({ e }) => short(e.sha256)).join(',') || '-'}${epVoided ? ` voided=${epVoided}` : ''}${outputs.length && !collected && !unavailable ? ' not_reviewed' : ''}${tampered}${quarantine ? ' quarantined' : ''}` });
+    const finalStatus = quarantine ?? (tampered ? 'MISMATCH' : status);
+    const cancelDetail = cancelValid && !quarantine && !tampered && !mismatched
+      ? `${finalStatus === 'SUPERSEDED' ? ' cancelled' : ''} reason=${JSON.stringify(String(firstCancel!.e.reason).trim())}${lateAfterCancel ? ' late_after_cancel' : ''}`
+      : '';
+    if (cancelDetail) cancelled++;
+    rows.push({ kind: 'BRIEF', reader: p.label, status: finalStatus, detail: `rendered=${short(r.sha256)} sent=${sent.map(({ e }) => short(e.sha256)).join(',') || '-'}${epVoided ? ` voided=${epVoided}` : ''}${!cancelValid && outputs.length && !collected && !unavailable ? ' not_reviewed' : ''}${cancelDetail}${tampered}${quarantine ? ' quarantined' : ''}` });
   }
   for (const [i, o] of events.entries()) {
     if (o.event !== 'output') continue;
@@ -680,8 +739,12 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
     }
     let status = 'MATCH';
     const notes: string[] = [];
-    const lastSent = p ? events.slice(p.at + 1, i).filter(e => e.event === 'sent' && e.reader === reader).at(-1) : undefined;
+    const epBefore = p ? events.slice(p.at + 1, i).filter(e => e.reader === reader) : [];
+    const lastSent = epBefore.filter(e => e.event === 'sent').at(-1);
+    const cancelIdx = p ? epBefore.findIndex(e => e.event === 'cancelled' && typeof e.reason === 'string' && e.reason.trim().length > 0 && e.rendered === events[p.at]!.sha256) : -1;
+    const cancelledBefore = cancelIdx >= 0 && !epBefore.slice(0, cancelIdx).some(e => e.event === 'output' || e.event === 'quarantined');
     if (!p) { status = 'MISMATCH'; notes.push('brief_not_rendered'); }
+    else if (cancelledBefore) { status = 'MISMATCH'; notes.push('output_after_cancel'); }
     else if (!lastSent || lastSent.sha256 !== events[p.at]!.sha256) { status = 'MISMATCH'; notes.push('brief_not_sent_verbatim'); }
     let text: string | undefined;
     try { text = typeof o.file === 'string' ? fs.readFileSync(o.file, 'utf8') : undefined; } catch { /* missing or unreadable */ }
@@ -738,7 +801,7 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
     if (missing.length) notes.push(`merged_ids_missing=${missing.join(',')}`);
     // The judged set must come from the merged file collect wrote, holding only rows collect recorded.
     const outputs = events.slice(0, lastJudge).filter(e => e.event === 'output' && Array.isArray(e.ids) && e.ids.length);
-    if (outputs.some(e => typeof e.merged !== 'string' || realPath(e.merged) !== realPath(String(v.merged)))) notes.push('judge_merged_not_collected');
+    if (outputs.some(e => typeof e.merged !== 'string' || canonicalPath(e.merged) !== canonicalPath(String(v.merged)))) notes.push('judge_merged_not_collected');
     let rerun: Judgment | null = null;
     try {
       const judgedText = fs.readFileSync(String(v.judged), 'utf8');
@@ -768,6 +831,6 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
   }
   const clean = episodes.length > 0 && rows.every(r => ['MATCH', 'OK', 'VOIDED', 'UNAVAILABLE', 'SUPERSEDED', 'CLEAN', 'PARTIAL', 'RESOLVED'].includes(r.status));
   rows.push(...verdicts);
-  return { rows, clean, briefs: episodes.length, voided, unavailable: rows.filter(r => r.kind === 'BRIEF' && r.status === 'UNAVAILABLE').length,
+  return { rows, clean, briefs: episodes.length, voided, unavailable: rows.filter(r => r.kind === 'BRIEF' && r.status === 'UNAVAILABLE').length, cancelled,
     verdicts: { asked: verdicts.length, agree: verdicts.filter(r => r.status === 'AGREES').length } };
 }
