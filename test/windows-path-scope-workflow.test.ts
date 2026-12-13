@@ -23,7 +23,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { parseWorkflow } from '../lib/pregate/workflows';
-import { collectFreeTestFiles, curateWindowsSafe, parseCliOptions } from '../scripts/test-free-shards';
+import { collectFreeTestFiles, curateWindowsSafe, parseCliOptions, TREE_MUTATING } from '../scripts/test-free-shards';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -224,7 +224,10 @@ describe('the path-scoped Windows shard on pull requests', () => {
     expect(parsed.filesFrom).toBe('$RUNNER_TEMP/windows-scoped-files.txt');
     expect(parsed.wallTimeoutExplicit).toBe(true);
     expect(parsed.wallTimeoutMs).toBe(900_000);
-    expect(parsed.wallTimeoutMs).toBeLessThanOrEqual((shard['timeout-minutes'] - 3) * 60_000);
+    const { safe } = curateWindowsSafe(collectFreeTestFiles(ROOT), ROOT);
+    const exclusivePhases = safe.some(file => file in TREE_MUTATING) ? 1 : 0;
+    expect(exclusivePhases).toBe(0);
+    expect((2 + exclusivePhases) * parsed.wallTimeoutMs).toBeLessThanOrEqual((shard['timeout-minutes'] - 5) * 60_000);
     expect(scoped.jobs['windows-scoped-tests'].needs).toEqual(['windows-scope', 'windows-scoped-shard']);
   });
 

@@ -146,7 +146,7 @@ jobs:
     needs: windows-scope
     if: ${{ (github.event_name == 'workflow_dispatch' && inputs.files != '') || needs.windows-scope.outputs.files != '' }}
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -185,9 +185,10 @@ jobs:
       - name: Install Chromium for the Node worker smoke
         run: bunx playwright install chromium
 
-      # Run serially with a 15-minute wall-clock deadline inside the 20-minute
-      # job: --files-from otherwise packs by Linux durations across 4 concurrent
-      # shards with a 360s wall, hitting NTFS/git contention on windows-latest.
+      # Run serially with a 15-minute wall-clock deadline per shard phase inside
+      # the 35-minute job (covering the initial shard, an attributed flaky retry,
+      # and setup): --files-from otherwise packs by Linux durations across 4
+      # concurrent shards with a 360s wall floor, hitting NTFS/git contention.
       - name: Run the scoped Windows-safe test files
         env:
           FILES: ${{ inputs.files || needs.windows-scope.outputs.files }}
