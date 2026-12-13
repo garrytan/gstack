@@ -534,6 +534,204 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
     expect(report!.review_complete).toBe(true);
     expect(report!.bound.every(s => s.tree === tree2)).toBe(true);
   }, 30_000);
+
+  test('planCyberRetry replacement supersedes the refused outside-voice reader across stage-status, verify, and receipt write', () => {
+    const { dir, env } = makeFixtureRepo(
+      { 'src/server.ts': 'export const port = 3000;\n' },
+      { 'src/server.ts': 'import http from "node:http";\nexport const srv = http.createServer((_q, res) => res.end("ok"));\n' },
+    );
+    const out = path.join(dir, '.state/run/p1');
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    const mfPath = path.join(out, 'pass-manifest.json');
+    const m0 = readManifest(mfPath);
+    const tree1 = checkoutTree(dir)!;
+    const head1 = sh(dir, env, 'git rev-parse HEAD');
+
+    const spec = m0.readers.find(r => r.role === 'specialist-batched')!;
+    completeReader(dir, env, m0.ledger, m0.merged, spec.file!, spec.role!, spec.name, tree1);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'intent']).status).toBe(EXIT.ok);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'created', '--path', '2']).status).toBe(EXIT.ok);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'collected']).status).toBe(EXIT.ok);
+
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'red-team']).status).toBe(EXIT.ok);
+    const rt = readManifest(mfPath).readers.find(r => r.reader === 'red-team')!;
+    completeReader(dir, env, m0.ledger, m0.merged, rt.file!, rt.role!, rt.name, tree1);
+
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'voices']).status).toBe(EXIT.ok);
+    const mVoices = readManifest(mfPath);
+    const adv = mVoices.readers.find(r => r.reader === 'adversarial-native')!;
+    completeReader(dir, env, m0.ledger, m0.merged, adv.file!, adv.role!, adv.name, tree1);
+
+    // Refuse original outside-voice under cyber_policy, then plan bounded retry replacement.
+    const ov = mVoices.readers.find(r => r.reader === 'outside-voice')!;
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['sent', '--ledger', m0.ledger, '--role', 'outside-voice', '--sent', ov.file!]).status).toBe(EXIT.ok);
+    const errFile = path.join(out, 'ov-cyber-refused.txt');
+    fs.writeFileSync(errFile, 'OpenAI key declined the request: cyber_policy: request blocked\n');
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['collect', '--ledger', m0.ledger, '--role', 'outside-voice', '--output', errFile, '--merged', m0.merged, '--unavailable', 'cyber_policy_refused']).status).toBe(EXIT.ok);
+
+    const retryRes = runBin(dir, env, 'gstack-review-dispatch', ['retry', '--manifest', mfPath, '--reader', 'outside-voice', '--error-file', errFile]);
+    expect(retryRes.status, retryRes.stdout + retryRes.stderr).toBe(EXIT.ok);
+    expect(retryRes.stdout).toContain('RETRY: reader=outside-voice/');
+    const replacement = readManifest(mfPath).readers.find(r => r.retry_of === 'outside-voice')!;
+    expect(replacement).toBeDefined();
+
+    // Before replacement completes, superseded outside-voice is no longer required while replacement is incomplete.
+    const preStatus = runBin(dir, env, 'gstack-review-dispatch', ['stage-status', '--manifest', mfPath, '--json']);
+    expect(preStatus.status).toBe(EXIT.fail);
+    const preJson = JSON.parse(preStatus.stdout);
+    expect(preJson.incomplete.map((s: any) => s.reader)).toEqual([replacement.reader]);
+    expect(preJson.stages.some((s: any) => s.reader === 'outside-voice')).toBe(false);
+
+    // Render and complete replacement reader on exact same tree.
+    const renderRepl = runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', replacement.reader]);
+    expect(renderRepl.status, renderRepl.stdout + renderRepl.stderr).toBe(EXIT.ok);
+    const replRendered = readManifest(mfPath).readers.find(r => r.reader === replacement.reader)!;
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['sent', '--ledger', m0.ledger, '--role', replRendered.role!, '--name', replRendered.name!, '--sent', replRendered.file!]).status).toBe(EXIT.ok);
+    const replOut = path.join(out, 'repl-reply.txt');
+    fs.writeFileSync(replOut, cleanReplyFor(replRendered.role!, tree1));
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['collect', '--ledger', m0.ledger, '--role', replRendered.role!, '--name', replRendered.name!, '--output', replOut, '--merged', m0.merged, '--model', 'openai/gpt-6.3-astra', '--native-family', 'anthropic']).status).toBe(EXIT.ok);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['judge', '--ledger', m0.ledger, '--merged', m0.merged, '--judged', path.join(out, 'judged.jsonl')]).status).toBe(EXIT.ok);
+
+    // stage-status, manifest-aware verify, and receipt write all pass.
+    const postStatus = runBin(dir, env, 'gstack-review-dispatch', ['stage-status', '--manifest', mfPath, '--json']);
+    expect(postStatus.status, postStatus.stdout + postStatus.stderr).toBe(EXIT.ok);
+    const postJson = JSON.parse(postStatus.stdout);
+    expect(postJson.review_complete).toBe(true);
+    expect(postJson.bound.map((s: any) => s.reader)).toContain(replacement.reader);
+    expect(postJson.stages.some((s: any) => s.reader === 'outside-voice')).toBe(false);
+
+    const ver = runBin(dir, env, 'gstack-review-dispatch', ['verify', '--ledger', m0.ledger, '--manifest', mfPath]);
+    expect(ver.status, ver.stdout + ver.stderr).toBe(EXIT.ok);
+    expect(ver.stdout).toContain('REVIEW_STAGES: complete=yes');
+    expect(ver.stdout).toContain('VERIFY: clean');
+
+    const receiptOut = path.join(dir, '.state/retry-ok-receipt.json');
+    const wOk = runBin(dir, env, 'gstack-ship-receipt', ['write', '--pr', '104', '--head', head1, '--base', 'main', '--version', '1.0.0', '--review-ledger', m0.ledger, '--out', receiptOut]);
+    expect(wOk.status, wOk.stdout + wOk.stderr).toBe(EXIT.ok);
+    expect(fs.existsSync(receiptOut)).toBe(true);
+  }, 30_000);
+
+  test('resuming rendered NOT_SENT and NOT_COLLECTED failures retires prior episodes so verify returns clean once resumed attempts complete', () => {
+    const { dir, env } = makeFixtureRepo(
+      { 'src/server.ts': 'export const port = 3000;\n' },
+      { 'src/server.ts': 'import http from "node:http";\nexport const srv = http.createServer((_q, res) => res.end("ok"));\n' },
+    );
+    const out = path.join(dir, '.state/run/p1');
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    const mfPath = path.join(out, 'pass-manifest.json');
+    const m0 = readManifest(mfPath);
+    const tree1 = checkoutTree(dir)!;
+
+    const spec = m0.readers.find(r => r.role === 'specialist-batched')!;
+    completeReader(dir, env, m0.ledger, m0.merged, spec.file!, spec.role!, spec.name, tree1);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'intent']).status).toBe(EXIT.ok);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'created', '--path', '2']).status).toBe(EXIT.ok);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'collected']).status).toBe(EXIT.ok);
+
+    // Render red-team (leave NOT_SENT) and voices (send adversarial-native without collect -> NOT_COLLECTED; complete outside-voice).
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'red-team']).status).toBe(EXIT.ok);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'voices']).status).toBe(EXIT.ok);
+    const mStaged = readManifest(mfPath);
+    const adv0 = mStaged.readers.find(r => r.reader === 'adversarial-native')!;
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['sent', '--ledger', m0.ledger, '--role', 'adversarial-native', '--sent', adv0.file!]).status).toBe(EXIT.ok);
+    const ov0 = mStaged.readers.find(r => r.reader === 'outside-voice')!;
+    completeReader(dir, env, m0.ledger, m0.merged, ov0.file!, ov0.role!, ov0.name, tree1);
+
+    // Resume both NOT_SENT (red-team) and NOT_COLLECTED (adversarial-native) on the exact same tree.
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', 'red-team']).status).toBe(EXIT.ok);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', 'adversarial-native']).status).toBe(EXIT.ok);
+    const mResumed = readManifest(mfPath);
+    const rt1 = mResumed.readers.find(r => r.reader === 'red-team')!;
+    const adv1 = mResumed.readers.find(r => r.reader === 'adversarial-native')!;
+    completeReader(dir, env, m0.ledger, m0.merged, rt1.file!, rt1.role!, rt1.name, tree1);
+    completeReader(dir, env, m0.ledger, m0.merged, adv1.file!, adv1.role!, adv1.name, tree1);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['judge', '--ledger', m0.ledger, '--merged', m0.merged, '--judged', path.join(out, 'judged.jsonl')]).status).toBe(EXIT.ok);
+
+    const ver = runBin(dir, env, 'gstack-review-dispatch', ['verify', '--ledger', m0.ledger, '--manifest', mfPath]);
+    expect(ver.status, ver.stdout + ver.stderr).toBe(EXIT.ok);
+    expect(ver.stdout).toContain('BRIEF red-team SUPERSEDED');
+    expect(ver.stdout).toContain('BRIEF adversarial-native SUPERSEDED');
+    expect(ver.stdout).toContain('REVIEW_STAGES: complete=yes');
+    expect(ver.stdout).toContain('VERIFY: clean');
+  }, 30_000);
+
+  test('gstack-ship-receipt write --review-loop refuses a complete summary from an older tree or dirty working tree', () => {
+    const { dir, env } = makeFixtureRepo(
+      { 'src/calc.ts': 'export const add = (a: number, b: number) => a + b;\n' },
+      { 'src/calc.ts': 'export const add = (a: number, b: number) => a + b;\nexport const sub = (a: number, b: number) => a - b;\n' },
+    );
+    const tree1 = checkoutTree(dir)!;
+    const head1 = sh(dir, env, 'git rev-parse HEAD');
+    const summaryTree1 = JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, review_complete: true, review_tree: tree1 });
+
+    // Clean tree1 matches -> accepted
+    fs.mkdirSync(path.join(dir, '.state'), { recursive: true });
+    const okOut = path.join(dir, '.state/loop-ok.json');
+    const wOk = runBin(dir, env, 'gstack-ship-receipt', ['write', '--pr', '105', '--head', head1, '--base', 'main', '--version', '1.0.0', '--review-loop', summaryTree1, '--out', okOut]);
+    expect(wOk.status, wOk.stdout + wOk.stderr).toBe(EXIT.ok);
+
+    // Missing review_tree on review_complete=true -> refused
+    const noTreeOut = path.join(dir, '.state/loop-notree.json');
+    const wNoTree = runBin(dir, env, 'gstack-ship-receipt', ['write', '--pr', '105', '--head', head1, '--base', 'main', '--version', '1.0.0', '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, review_complete: true }), '--out', noTreeOut]);
+    expect(wNoTree.status).toBe(EXIT.refused);
+    expect(wNoTree.stderr).toContain('STAGE_RESUME_STALE_TREE');
+    expect(fs.existsSync(noTreeOut)).toBe(false);
+
+    // Uncommitted tracked edit -> refused
+    fs.appendFileSync(path.join(dir, 'src/calc.ts'), 'export const dirty = 1;\n');
+    const dirtyOut = path.join(dir, '.state/loop-dirty.json');
+    const wDirty = runBin(dir, env, 'gstack-ship-receipt', ['write', '--pr', '105', '--head', head1, '--base', 'main', '--version', '1.0.0', '--review-loop', summaryTree1, '--out', dirtyOut]);
+    expect(wDirty.status).toBe(EXIT.refused);
+    expect(wDirty.stderr).toContain('STAGE_RESUME_STALE_TREE');
+    expect(fs.existsSync(dirtyOut)).toBe(false);
+
+    // Commit edit (tree2) -> tree1 summary refused
+    sh(dir, env, 'git add -A && git commit -qm tree2');
+    const head2 = sh(dir, env, 'git rev-parse HEAD');
+    const staleOut = path.join(dir, '.state/loop-stale.json');
+    const wStale = runBin(dir, env, 'gstack-ship-receipt', ['write', '--pr', '105', '--head', head2, '--base', 'main', '--version', '1.0.0', '--review-loop', summaryTree1, '--out', staleOut]);
+    expect(wStale.status).toBe(EXIT.refused);
+    expect(wStale.stderr).toContain('STAGE_RESUME_STALE_TREE');
+    expect(fs.existsSync(staleOut)).toBe(false);
+  }, 30_000);
+
+  test('gstack-ship-receipt write --review-ledger without --review-manifest enforces sibling pass-manifest.json and fails closed when a pass ledger lacks a manifest', () => {
+    const { dir, env } = makeFixtureRepo(
+      { 'src/server.ts': 'export const port = 3000;\n' },
+      { 'src/server.ts': 'import http from "node:http";\nexport const srv = http.createServer((_q, res) => res.end("ok"));\n' },
+    );
+    const out = path.join(dir, '.state/run/p1');
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    const mfPath = path.join(out, 'pass-manifest.json');
+    const m0 = readManifest(mfPath);
+    const tree1 = checkoutTree(dir)!;
+    const head1 = sh(dir, env, 'git rev-parse HEAD');
+
+    // Complete and judge only specialist-batched; leave red-team and voices unrendered in pass-manifest.json.
+    const spec = m0.readers.find(r => r.role === 'specialist-batched')!;
+    completeReader(dir, env, m0.ledger, m0.merged, spec.file!, spec.role!, spec.name, tree1);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['judge', '--ledger', m0.ledger, '--merged', m0.merged, '--judged', path.join(out, 'judged.jsonl')]).status).toBe(EXIT.ok);
+
+    // Invoking write with --review-ledger alone must auto-load sibling pass-manifest.json and refuse.
+    const sibRefused = path.join(dir, '.state/sib-refused.json');
+    const wSib = runBin(dir, env, 'gstack-ship-receipt', ['write', '--pr', '106', '--head', head1, '--base', 'main', '--version', '1.0.0', '--review-ledger', m0.ledger, '--out', sibRefused]);
+    expect(wSib.status).toBe(EXIT.refused);
+    expect(wSib.stderr).toContain('RECEIPT_REVIEW_INCOMPLETE');
+    expect(wSib.stderr).toContain('red-team');
+    expect(fs.existsSync(sibRefused)).toBe(false);
+
+    // Copying the pass ledger elsewhere without pass-manifest.json must also fail closed.
+    const orphanDir = path.join(dir, '.state/orphan');
+    fs.mkdirSync(orphanDir, { recursive: true });
+    const orphanLedger = path.join(orphanDir, 'review-ledger.jsonl');
+    fs.copyFileSync(m0.ledger, orphanLedger);
+    const orphanRefused = path.join(dir, '.state/orphan-refused.json');
+    const wOrphan = runBin(dir, env, 'gstack-ship-receipt', ['write', '--pr', '106', '--head', head1, '--base', 'main', '--version', '1.0.0', '--review-ledger', orphanLedger, '--out', orphanRefused]);
+    expect(wOrphan.status).toBe(EXIT.refused);
+    expect(wOrphan.stderr).toContain('RECEIPT_REVIEW_INCOMPLETE');
+    expect(wOrphan.stderr).toContain('pass-manifest.json');
+    expect(fs.existsSync(orphanRefused)).toBe(false);
+  }, 30_000);
 });
 
 describe('4. Docs credential escalation and zero blanket resume from docs-only', () => {

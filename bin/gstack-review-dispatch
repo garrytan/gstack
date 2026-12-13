@@ -677,6 +677,22 @@ function resumeStage(): number {
   if (moved) throw new BriefError(`${moved}'s files changed since pass ${m.pass} planned its slices; start a fresh pass`);
   const over = ceiling('gstack-review-dispatch resume', m.base, m.out, [r], m.diff_base, (m.review_exclude as PlanExclude) ?? null);
   if (over) { process.stderr.write(over.line + '\n'); return over.exit; }
+  // Retire any open prior rendered episode (NOT_SENT / NOT_COLLECTED) so ledger verify() marks it SUPERSEDED once re-rendered, while preserving any collected outputs or mismatches.
+  const ledgerEvents = readLedger(m.ledger);
+  const lastRenderIdx = ledgerEvents.reduce((last, e, i) => (e.event === 'rendered' && e.reader === r.reader ? i : last), -1);
+  if (lastRenderIdx >= 0) {
+    const inside = ledgerEvents.slice(lastRenderIdx + 1).filter(e => e.reader === r.reader);
+    const hasTerminal = inside.some(e => e.event === 'cancelled' || e.event === 'quarantined')
+      || inside.some(e => e.event === 'output' && typeof e.unavailable === 'string' && e.unavailable.trim().length > 0);
+    if (!hasTerminal) {
+      const retired = withFileLock(canonicalPath(m.ledger), () =>
+        recordCancelled(m.ledger, r.reader, `stage-resume attempt=${check.attempt} tree=${check.tree}`)
+      );
+      if (!retired.ok) {
+        throw new BriefError(`cannot resume ${r.reader} without discarding prior episode state: ${retired.error}`);
+      }
+    }
+  }
   // Reset only the single incomplete target reader while preserving all already-bound stages untouched.
   delete r.file; delete r.sha256; delete r.bytes; delete r.chunks; delete r.findings_sha256; delete r.tree; delete r.path; delete r.output; delete r.error; delete r.state_at;
   r.state = 'planned';

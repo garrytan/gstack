@@ -137,7 +137,23 @@ function latestPassGroup(files: readonly string[]): string[] {
 function readSiblingManifest(ledgerFile: string): Manifest | null {
   const mf = manifestPath(path.dirname(path.resolve(ledgerFile)));
   if (!fs.existsSync(mf)) return null;
-  try { return readManifest(mf); } catch { return null; }
+  return readManifest(mf);
+}
+
+/** Readers whose superseded_by chain resolves to an active planned reader (fail closed on dangling or cyclic links). */
+function supersededCoveredReaders(byReader: ReadonlyMap<string, PassReader>, plannedByReader: ReadonlyMap<string, PassReader>): Set<string> {
+  const covered = new Set<string>();
+  for (const [reader, r] of byReader) {
+    if (!r.superseded_by) continue;
+    const seen = new Set<string>([reader]);
+    let cur: string | undefined = r.superseded_by;
+    while (cur && !seen.has(cur)) {
+      if (plannedByReader.has(cur)) { covered.add(reader); break; }
+      seen.add(cur);
+      cur = byReader.get(cur)?.superseded_by;
+    }
+  }
+  return covered;
 }
 
 function evaluateFromSources(opts: {
@@ -160,15 +176,22 @@ function evaluateFromSources(opts: {
     }
   }
 
+  const byReader = new Map<string, PassReader>();
   const plannedByReader = new Map<string, PassReader>();
   for (const m of opts.manifests) {
     for (const r of m.readers) {
-      if (r.prompt_file || r.quarantined || r.superseded_by) continue;
+      if (r.prompt_file) continue;
+      byReader.set(r.reader, r);
+      if (r.quarantined || r.superseded_by) continue;
       plannedByReader.set(r.reader, r);
     }
   }
 
-  const allReaders = new Set<string>([...plannedByReader.keys(), ...evidenceByReader.keys()]);
+  const supersededCovered = supersededCoveredReaders(byReader, plannedByReader);
+  const allReaders = new Set<string>([
+    ...plannedByReader.keys(),
+    ...[...evidenceByReader.keys()].filter(r => !supersededCovered.has(r)),
+  ]);
   const stages: StageState[] = [];
   for (const reader of allReaders) {
     const planned = plannedByReader.get(reader);
@@ -265,9 +288,10 @@ export function evaluateReviewStages(opts: {
   const workdir = opts.workdir ?? process.cwd();
   const currentTree = opts.currentTree !== undefined ? opts.currentTree : checkoutTree(workdir);
   const workdirClean = opts.workdirClean !== undefined ? opts.workdirClean : isWorkdirClean(workdir);
+  const manifest = opts.manifest ?? readSiblingManifest(opts.ledger);
   return evaluateFromSources({
     ledgers: [opts.ledger],
-    manifests: opts.manifest ? [opts.manifest] : [],
+    manifests: manifest ? [manifest] : [],
     currentTree,
     workdirClean,
   });

@@ -453,13 +453,24 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
         return EXIT.refused;
       }
     }
-    if (reviewLedgerArg !== undefined) {
-      const [{ readManifest }, { evaluateReviewStages }] = await Promise.all([
+    if (reviewLedgerArg !== undefined || reviewManifestArg !== undefined) {
+      const [{ manifestPath, readManifest }, { readLedger }, { evaluateReviewStages }] = await Promise.all([
         import('../lib/review-pass'),
+        import('../lib/review-ledger'),
         import('../lib/review-stages'),
       ]);
-      const m = reviewManifestArg ? readManifest(reviewManifestArg) : null;
-      const evaluated = evaluateReviewStages({ ledger: reviewLedgerArg, manifest: m, workdir: repoRoot, currentTree: headTree, workdirClean });
+      let m = reviewManifestArg ? readManifest(reviewManifestArg) : null;
+      const ledgerPath = reviewLedgerArg ?? m!.ledger;
+      if (!m) {
+        const sibling = manifestPath(path.dirname(path.resolve(ledgerPath)));
+        if (fs.existsSync(sibling)) {
+          m = readManifest(sibling);
+        } else if (readLedger(ledgerPath).some(e => e.event === 'rendered' && typeof e.pass === 'string' && e.pass.trim().length > 0)) {
+          process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_REVIEW_INCOMPLETE', `pass ledger ${ledgerPath} has no sibling pass-manifest.json and no --review-manifest; pass --review-manifest <file> so unrendered mandatory stages cannot be dropped; nothing written`) + '\n');
+          return EXIT.refused;
+        }
+      }
+      const evaluated = evaluateReviewStages({ ledger: ledgerPath, manifest: m, workdir: repoRoot, currentTree: headTree, workdirClean });
       const check = validateStagesForReceipt({ stages: evaluated, expectedTree: headTree, workdirClean });
       if (!check.ok) {
         process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', check.code, `${check.message}; nothing written`) + '\n');
@@ -477,6 +488,17 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
           : 'review_loop marks review_complete=false';
       process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', code, `${detail}; nothing written`) + '\n');
       return EXIT.refused;
+    }
+    if (loopRaw && (loopRaw.review_complete === true || 'review_tree' in loopRaw)) {
+      const loopTree = typeof loopRaw.review_tree === 'string' ? loopRaw.review_tree.trim() : '';
+      if (!workdirClean) {
+        process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'STAGE_RESUME_STALE_TREE', 'working tree has uncommitted tracked edits; --review-loop summary cannot bind a clean committed tree; nothing written') + '\n');
+        return EXIT.refused;
+      }
+      if (!loopTree || !headTree || loopTree !== headTree) {
+        process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'STAGE_RESUME_STALE_TREE', `--review-loop summary tree ${loopTree ? loopTree.slice(0, 12) : 'missing'} does not match HEAD^{tree} ${headTree?.slice(0, 12) ?? 'unreadable'}; rerun review on the current committed tree; nothing written`) + '\n');
+        return EXIT.refused;
+      }
     }
     const prRaw = flag(rest, '--pr');
     const prVal = prRaw !== undefined ? Number(prRaw) : undefined;
