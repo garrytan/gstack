@@ -732,7 +732,7 @@ export async function measureSite(
     const res = await measureSiteWithAside(url, outDir, { ...opts, timeoutMs }, deps);
     const errText = res.error ?? '';
     const isOriginRedirect = errText.includes('Redirected across origins');
-    const isAsideUnavailable = /^aside repl failed: (?!timed out)|_sendToTarget|openTab is not defined/.test(errText);
+    const isAsideUnavailable = /^aside repl failed: (?!timed out)|_sendToTarget|Browser protocol methods are private|openTab is not defined/.test(errText);
     if (!res.ok && pref === 'auto' && !isOriginRedirect && isAsideUnavailable) {
       const fallbackBin = opts.browseBin
         ? resolveExplicitBrowseBin(opts.browseBin, Boolean(deps.runBrowse))

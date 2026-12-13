@@ -83,13 +83,15 @@ What exists inside `aside repl` (Aside CLI 1.26, verified by running it):
 `annotatedScreenshot(pg)` → `{ base64Image }`, the page surface
 `goto/url/title/evaluate/fill/click/locator/getByRole/getByLabel/getByText/
 screenshot/pdf/waitForSelector/waitForURL/waitForLoadState/reload/goBack/content`,
-raw CDP via `pg._sendToTarget(method, params)`, locators with
+`pg.console.logs()` (console calls since the tab opened), `setViewportSize`,
+`emulateMedia`, `mouse.move`, locators with
 `click/fill/check/selectOption/press/hover/textContent/innerText/isVisible/
 count/screenshot/waitFor`, `saveArtifact` (added by `gstack-aside-repl`), and the globals `fs` (promises, session dir only),
 `path`, `Buffer`, `pwd`, `fetch` (user's cookies), `sleep`. Nothing else: no
-`process`, `require`, `import`, no viewport setter (use CDP
-`Emulation.setDeviceMetricsOverride`), no console event hook (install one
-through CDP before `goto`, as the cookbook does), and no `file://` navigation.
+`process`, `require`, `import`, raw CDP (`pg._sendToTarget` throws "Browser protocol methods are private"), no
+touch emulation, no console event hook (read `pg.console.logs()` and add error
+listeners right after `goto` commits, as the cookbook does), and no `file://`
+navigation.
 
 ### What each skill does in Aside
 

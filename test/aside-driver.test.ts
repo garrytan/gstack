@@ -139,15 +139,15 @@ describe('Aside driver contract ({{ASIDE_SETUP}})', () => {
   });
 
   test('cookbook uses only the verified Aside APIs', () => {
-    expect(section).toContain('Page.addScriptToEvaluateOnNewDocument');
-    expect(section).toContain('Emulation.setDeviceMetricsOverride');
-    // Touch and phone recipe: verified on Garry's Mac in Aside 1.26 (GSTA-227 F3, #3058).
-    expect(section).toContain('Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 }');
-    expect(section).toContain('Input.dispatchTouchEvent');
+    // Verified 2026-12-13 (Aside CLI 1.26.1107): console.logs() + a hook evaluated at commit, setViewportSize.
+    expect(section).toContain('pg.console.logs()');
+    expect(section).toContain('{ waitUntil: "commit" }');
+    expect(section).toContain('pg.setViewportSize(');
     expect(section).toContain('annotatedScreenshot(pg)');
     expect(section).toContain('snapshot(pg, { interactive: true })');
+    // Raw CDP is private ("Browser protocol methods are private"): any _sendToTarget call aborts the script.
+    expect(section).not.toMatch(/pg\._sendToTarget\(|\bt\("/);
     // Verified NOT to exist or NOT to persist across CLI calls — must never be recommended.
-    expect(section).not.toContain('setViewportSize');
     expect(section).not.toContain('pg.on("console"');
     expect(section).not.toContain('TARGET_ID=');
     // Every cookbook script ends by closing its tab and printing the sentinel.

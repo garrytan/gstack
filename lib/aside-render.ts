@@ -773,9 +773,10 @@ export async function render(spec: RenderSpec): Promise<RenderResult> {
     const r = await renderWithAside(spec);
     // Retry on gstack's own browser when Aside could not START (spawn error,
     // not a timeout of a script that was already navigating) or its private
-    // CDP bridge is gone (an Aside release renamed `_sendToTarget`). A page
+    // CDP bridge is gone (an Aside release renamed `_sendToTarget`, or made it
+    // private: "Browser protocol methods are private", 2026-12-13). A page
     // failure is the page's, on either engine.
-    if (!r.ok && /^aside repl did not run: (?!timed out)|_sendToTarget|openTab is not defined/.test(r.error ?? '')) {
+    if (!r.ok && /^aside repl did not run: (?!timed out)|_sendToTarget|Browser protocol methods are private|openTab is not defined/.test(r.error ?? '')) {
       const bin = resolveBrowseBin();
       if (bin) {
         chosen = { engine: 'browse', bin };
