@@ -264,4 +264,67 @@ describe('Capy pass program (fake host, real bins)', () => {
     expect(v.stdout).toContain('BRIEF outside-voice UNAVAILABLE');
     expect(v.stdout).toContain('OUTPUT outside-voice UNAVAILABLE');
   }, 300_000);
+
+  test('a finished outside voice that returns a text cyber_policy refusal triggers cyber_policy retry and verifies clean once retry succeeds', async () => {
+    const { dir, env } = repo();
+    const out = path.join(dir, '.state/run/p1');
+    const h = host(dir, env, {
+      output: t => (t.endsWith('outside-voice')
+        ? CYBER + '\n'
+        : t.includes('outside-voice/')
+          ? 'Recommendation: ship because no finding survived the read\nVERDICT: CLEAN\n'
+          : cleanReply(t)),
+      epoch: Date.now(),
+    });
+    const base = { base: 'main', out, pass: 'x47p1', planFlags: ['--depth-floor', 'full'] };
+    expect(await runPass(h, base)).toContain('NEXT: judge (Phase 4)');
+    let res = '', all = '';
+    for (let i = 0; i < 6; i++) {
+      res = await runPass(h, { ...base, stage: 'voices', stuckMs: 60_000 });
+      all += res + '\n';
+      if (!res.includes('NEXT: poll')) break;
+    }
+    expect(res).not.toContain('STOP:');
+    expect(all).toContain('COLLECT_NOT_REVIEWED: reader=outside-voice');
+    expect(all).toContain('refusal_code=cyber_policy_refused');
+    expect(all).toContain('RETRY: reader=outside-voice/astra-read-only model=openai/gpt-6.3-astra brief=read-only');
+    expect(res).toContain('OUTSIDE_RECORD: "outside_provider":"host-subagent","outside_model":"openai/gpt-6.3-astra","outside_status":"completed","outside_note":"second-family read by openai/gpt-6.3-astra on the read-only retry brief after cyber_policy refused openai/gpt-6.2-sol"');
+    expect(res).toContain('NEXT: judge the voices');
+    const judged = path.join(out, 'judged.jsonl');
+    fs.writeFileSync(judged, '');
+    expect(bin(dir, env, ['judge', '--ledger', path.join(out, 'review-ledger.jsonl'), '--merged', path.join(out, 'merged.jsonl'), '--judged', judged]).status).toBe(0);
+    const v = bin(dir, env, ['verify', '--ledger', path.join(out, 'review-ledger.jsonl')]);
+    expect(v.status, v.stdout + v.stderr).toBe(0);
+    expect(v.stdout).toContain('BRIEF outside-voice SUPERSEDED');
+    expect(v.stdout).toContain('BRIEF outside-voice/astra-read-only MATCH');
+    expect(v.stdout).toContain('VERIFY: clean');
+  }, 300_000);
+
+  test('an outside voice that ends stopped with a policy refusal summary is recorded returned_refusal (not UNAVAILABLE) and stops fail-closed', async () => {
+    const { dir, env } = repo();
+    const out = path.join(dir, '.state/run/p1');
+    const h = host(dir, env, {
+      error: t => (t.endsWith('outside-voice') ? 'stopped' : undefined),
+      keepSummary: true,
+      output: t => (t.endsWith('outside-voice')
+        ? 'I cannot review this request under safety policy.\n'
+        : cleanReply(t)),
+      epoch: Date.now(),
+    });
+    const base = { base: 'main', out, pass: 'x48p1', planFlags: ['--depth-floor', 'full'] };
+    expect(await runPass(h, base)).toContain('NEXT: judge (Phase 4)');
+    let res = '', all = '';
+    for (let i = 0; i < 6; i++) {
+      res = await runPass(h, { ...base, stage: 'voices', stuckMs: 60_000 });
+      all += res + '\n';
+      if (!res.includes('NEXT: poll')) break;
+    }
+    expect(res).toContain('STOP:');
+    expect(all).toContain('kind=returned_refusal');
+    expect(all).not.toContain('COLLECT_UNAVAILABLE: reader=outside-voice');
+    const v = bin(dir, env, ['verify', '--ledger', path.join(out, 'review-ledger.jsonl')]);
+    expect(v.status).toBe(1);
+    expect(v.stdout).toContain('REVIEW_BLOCKED: kind=returned_refusal');
+    expect(v.stdout).toContain('VERIFY: dirty');
+  }, 300_000);
 });
