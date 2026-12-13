@@ -12,7 +12,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { ledgerFileFor, mutateLedger, parseRecordBlock } from './ship-budget';
+import { ledgerFileFor, mutateLedger, parseRecordBlock, TREE_METER } from './ship-budget';
 import { bashCommandInvocation } from './script-invocation';
 import { timeStop } from './ship-clock';
 
@@ -29,6 +29,19 @@ const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 export function resultLines(text: string): string[] {
   const hits = text.split('\n').map(l => l.trimEnd()).filter(l => RESULT_RE.test(l)).map(l => (l.length > 2000 ? l.slice(0, 2000) + ' …' : l));
   return hits.length > MAX_LINES ? [...hits.slice(0, MAX_LINES - 1), `(${hits.length - MAX_LINES + 1} more result lines in the log)`, hits[hits.length - 1]!] : hits;
+}
+
+/** Drop stale BUDGET: readings (and an immediately following tree-meter label) when replaying a command done in an earlier call. */
+export function replayLines(lines: readonly string[]): string[] {
+  const out: string[] = [];
+  let droppedBudget = false;
+  for (const l of lines) {
+    if (l.startsWith('BUDGET: ')) { droppedBudget = true; continue; }
+    if (droppedBudget && l === TREE_METER) { droppedBudget = false; continue; }
+    droppedBudget = false;
+    out.push(l);
+  }
+  return out;
 }
 
 const alive = (pid: number | undefined) => { if (!pid) return false; try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -91,7 +104,7 @@ export async function runPhase(o: RunOpts): Promise<PhaseOut> {
     const cmd = o.commands[i]!;
     const k = `${i + 1}/${n}`;
     let e = j.entries[i];
-    if (e?.state === 'done') { out.push(`RAN: ${k} exit=0 (done earlier)`, ...(e.lines ?? [])); continue; }
+    if (e?.state === 'done') { out.push(`RAN: ${k} exit=0 (done earlier)`, ...replayLines(e.lines ?? [])); continue; }
     if (!e || e.state === 'failed' || (e.state === 'running' && !alive(e.pid) && !fs.existsSync(`${e.log}.exit`))) {
       const log = path.join(dir, `${i + 1}.log`);
       e = j.entries[i] = { sha: sha256(cmd), cmd, state: 'running', started: new Date().toISOString(), log };

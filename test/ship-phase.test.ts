@@ -12,7 +12,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { extractReceipt, orderReceipt, placeReceipt, receiptSummaryLine, validateReceipt } from '../lib/ship-receipt';
-import { resultLines } from '../lib/ship-phase';
+import { replayLines, resultLines } from '../lib/ship-phase';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -128,6 +128,44 @@ describe('gstack-ship-phase run', () => {
       .toEqual(['BUDGET: used=1', 'gstack-ship-receipt write: refused (X)', 'GSTACK_RESULT: skill=ship']);
   });
 
+  test('replayLines suppresses stale BUDGET: lines (and trailing tree-meter label) while keeping non-budget lines', () => {
+    expect(replayLines([
+      'BUDGET_RUN: id=r1 ledger=/x/budget.json',
+      'BUDGET_DEFAULT_CAP: 50M (default)',
+      'BUDGET: used=0 credits=0 reserved=0 verdict=continue',
+      'METER: tree (root counter, upper bound)',
+      'FIRST: ran',
+    ])).toEqual([
+      'BUDGET_RUN: id=r1 ledger=/x/budget.json',
+      'BUDGET_DEFAULT_CAP: 50M (default)',
+      'FIRST: ran',
+    ]);
+  });
+
+  test('done-earlier retry suppresses stale BUDGET: replay from start while preserving fresh BUDGET: emission', () => {
+    const b = box();
+    const flag = path.join(b.root, 'ready');
+    const cmdStart = `${BIN_DIR}/gstack-ship-budget start --record ${b.record} --mode observe --reading 1000 --credits 10`;
+    const cmdWork = `test -f ${flag} || { echo 'FAIL: needs fix'; exit 1; }; echo 'BUDGET: used=9000 verdict=continue'; echo 'WORK: ok'`;
+
+    // Attempt 1: command 1 executes fresh -> fresh BUDGET: line is emitted
+    const first = phase(b, ['--phase', '2'], [cmdStart, cmdWork]);
+    expect(first.status).toBe(3);
+    expect(first.stdout).toContain('RAN: 1/2 exit=0');
+    expect(first.stdout).toContain('BUDGET_RUN:');
+    expect(first.stdout).toMatch(/^BUDGET: used=0 /m);
+
+    // Attempt 2: command 1 is done earlier -> stale BUDGET: used=0 is suppressed, while fresh BUDGET: from command 2 is preserved
+    fs.writeFileSync(flag, 'ok');
+    const retry = phase(b, ['--phase', '2'], [cmdStart, cmdWork]);
+    expect(retry.status, retry.stdout + retry.stderr).toBe(0);
+    expect(retry.stdout).toContain('RAN: 1/2 exit=0 (done earlier)');
+    expect(retry.stdout).toContain('BUDGET_RUN:');
+    expect(retry.stdout).not.toMatch(/^BUDGET: used=0 /m);
+    expect(retry.stdout).toContain('BUDGET: used=9000 verdict=continue');
+    expect(retry.stdout).toContain('WORK: ok');
+  }, 60_000);
+
   test('usage errors exit 2 and run nothing', () => {
     const b = box();
     expect(bin(b, 'gstack-ship-phase', ['run', '--phase', '2', '--', 'true']).status).toBe(2);
@@ -194,6 +232,55 @@ describe('the Capy phase program', () => {
       `gstack-ship-budget start --record ${b.record} --mode observe --reading "$GSTACK_SHIP_READING" --credits "$GSTACK_SHIP_CREDITS"`] });
     expect(out).not.toContain('STOP:');
     expect(out.split('\n').find(l => l.startsWith('NOTE: 6 '))).toMatch(/^NOTE: 6 used=1000 credits=1000 calls=\d+$/);
+  });
+
+  test('absent or unparseable cost.dollars omits --credits instead of fabricating 0, while explicit $0.00 keeps credits=0', async () => {
+    // Failing input 1: start has dollars="$10.00", later note has absent or unparseable dollars (must not crash with BUDGET_READING_REJECTED)
+    const b1 = box();
+    const h1 = host(b1);
+    const readings1: Array<{ tokens: number; dollars?: unknown }> = [
+      { tokens: 2000, dollars: '$10.00' },
+      { tokens: 3000 },
+      { tokens: 4000, dollars: 'N/A' },
+      { tokens: 5000, dollars: '' },
+      { tokens: 6000, dollars: '-$5.00' },
+    ];
+    let idx1 = 0;
+    h1.tools.thread.get = async () => ({ cost: readings1[Math.min(idx1++, readings1.length - 1)] }) as never;
+    const run1 = path.join(b1.root, 'run');
+    const out1 = await h1.run({ dir: run1, phase: 2, record: b1.record, jam: 'jam_syn', step: '6', cwd: b1.repo, commands: [
+      `gstack-ship-budget start --record ${b1.record} --mode observe --reading "$GSTACK_SHIP_READING" --credits "$GSTACK_SHIP_CREDITS"`] });
+    expect(out1).not.toContain('STOP:');
+    expect(out1).not.toContain('BUDGET_READING_REJECTED');
+    expect(out1).toMatch(/^NOTE: 6 used=1000 credits=0 /m);
+    for (const [phaseNum, step] of [[3, '7'], [4, '8'], [5, '9']] as const) {
+      const nextOut = await h1.run({ dir: run1, phase: phaseNum, record: b1.record, jam: 'jam_syn', step, cwd: b1.repo, commands: [] });
+      expect(nextOut).not.toContain('STOP:');
+      expect(nextOut).not.toContain('BUDGET_READING_REJECTED');
+    }
+    expect(JSON.parse(fs.readFileSync(ledgerOf(b1), 'utf8')).credits).toEqual({ baseline: 10000, last: 10000 });
+
+    // Failing input 2: absent dollars on start leaves credits unknown (undefined), not 0
+    const b2 = box();
+    const h2 = host(b2);
+    let tok2 = 1000;
+    h2.tools.thread.get = async () => { tok2 += 1000; return { cost: { tokens: tok2 } } as never; };
+    const out2 = await h2.run({ dir: path.join(b2.root, 'run'), phase: 2, record: b2.record, jam: 'jam_syn', step: '6', cwd: b2.repo, commands: [
+      `gstack-ship-budget start --record ${b2.record} --mode observe --reading "$GSTACK_SHIP_READING" --credits "$GSTACK_SHIP_CREDITS"`] });
+    expect(out2).not.toContain('STOP:');
+    expect(out2).not.toContain('credits=');
+    expect(JSON.parse(fs.readFileSync(ledgerOf(b2), 'utf8')).credits).toBeUndefined();
+
+    // Valid control: explicit "$0.00" is preserved as genuine numeric 0
+    const b3 = box();
+    const h3 = host(b3);
+    let tok3 = 1000;
+    h3.tools.thread.get = async () => { tok3 += 1000; return { cost: { tokens: tok3, dollars: '$0.00' } } as never; };
+    const out3 = await h3.run({ dir: path.join(b3.root, 'run'), phase: 2, record: b3.record, jam: 'jam_syn', step: '6', cwd: b3.repo, commands: [
+      `gstack-ship-budget start --record ${b3.record} --mode observe --reading "$GSTACK_SHIP_READING" --credits "$GSTACK_SHIP_CREDITS"`] });
+    expect(out3).not.toContain('STOP:');
+    expect(out3.split('\n').find(l => l.startsWith('NOTE: 6 '))).toMatch(/^NOTE: 6 used=1000 credits=0 calls=\d+$/);
+    expect(JSON.parse(fs.readFileSync(ledgerOf(b3), 'utf8')).credits).toEqual({ baseline: 0, last: 0 });
   });
 
   // Value: protects=a review phase is the same one call: after its commands, the program hands the review pass program its pass input with the launch, checkout, record and jam, and returns that program's lines; a phase whose commands stop never dispatches; fails_when=the phase program dispatches after a failed command, or drops the record or jam the pass notes with;

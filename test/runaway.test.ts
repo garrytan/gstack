@@ -348,6 +348,39 @@ describe('gstack-runaway scan', () => {
     const unknownCrew = run('scan', '--thread', write('crew-unknown.json', { ...base, cost: { tokens: 300e6 } }), '--now', NOW).out;
     expect(unknownCrew).not.toContain('ROTATE');
   });
+
+  test('parses cost.dollars when cost.credits is absent, keeps $0.00 and credits=0 as 0, and prints credits=unknown when absent or unparseable', () => {
+    const base = { status: 'idle', created_at: '2026-11-03T10:00:00Z', tasks: [] };
+
+    // Failing inputs: dollars-only (current host format), absent credits/dollars, and unparseable dollars
+    const dollarsOnly = run('scan', '--thread', write('syn-dollars.json', { ...base, code: 'SYN-101', cost: { tokens: 10e6, dollars: '$12.34' } }), '--now', NOW);
+    expect(dollarsOnly.code).toBe(0);
+    expect(dollarsOnly.out).toContain('thread=SYN-101 verdict=OK own=10M(exact) total=10M credits=12340 ');
+
+    const commas = run('scan', '--thread', write('syn-commas.json', { ...base, code: 'SYN-102', cost: { tokens: 10e6, dollars: '$1,234.56' } }), '--now', NOW);
+    expect(commas.out).toContain('credits=1234560 ');
+
+    for (const [tag, cost] of [
+      ['absent', { tokens: 10e6 }],
+      ['na', { tokens: 10e6, dollars: 'N/A' }],
+      ['empty', { tokens: 10e6, dollars: '' }],
+      ['neg', { tokens: 10e6, dollars: '-$5.00' }],
+    ] as const) {
+      const r = run('scan', '--thread', write(`syn-${tag}.json`, { ...base, code: `SYN-${tag}`, cost }), '--now', NOW);
+      expect(r.code).toBe(0);
+      expect(r.out).toContain('credits=unknown ');
+    }
+
+    // Valid controls: explicit $0.00, numeric credits=0, and explicit credits taking precedence over dollars
+    const zeroDollars = run('scan', '--thread', write('syn-zero-d.json', { ...base, code: 'SYN-103', cost: { tokens: 10e6, dollars: '$0.00' } }), '--now', NOW);
+    expect(zeroDollars.out).toContain('credits=0 ');
+
+    const zeroCredits = run('scan', '--thread', write('syn-zero-c.json', { ...base, code: 'SYN-104', cost: { tokens: 10e6, credits: 0 } }), '--now', NOW);
+    expect(zeroCredits.out).toContain('credits=0 ');
+
+    const both = run('scan', '--thread', write('syn-both.json', { ...base, code: 'SYN-105', cost: { tokens: 10e6, credits: 42, dollars: '$99.00' } }), '--now', NOW);
+    expect(both.out).toContain('credits=42 ');
+  });
 });
 
 describe('/runaway-stopper skill', () => {

@@ -28,10 +28,10 @@ export const LIMITS = {
 /** A cold model call's price in warm calls: Opus 5.5 after the 5-minute prompt cache lapsed, $2.42 against $0.125 per million counted tokens (measured 2026-11-08). */
 export const COLD_CALL_PRICE = 19.4;
 
-export interface Task { label?: string; path?: string; title?: string; status?: string; cost?: { tokens?: number; credits?: number } }
+export interface Task { label?: string; path?: string; title?: string; status?: string; cost?: { tokens?: number; credits?: number; dollars?: string | number } }
 export interface ThreadDoc {
   code?: string; id?: string; title?: string | null; status?: string; created_at?: string; updated_at?: string;
-  cost?: { tokens?: number; credits?: number }; tasks?: Task[]; tasks_total?: number; captain_thread?: unknown; crew?: unknown;
+  cost?: { tokens?: number; credits?: number; dollars?: string | number }; tasks?: Task[]; tasks_total?: number; captain_thread?: unknown; crew?: unknown;
   events?: Item[]; standing?: boolean; pull_requests?: Array<{ number?: number; state?: string }>; pull_requests_total?: number;
 }
 export interface Item extends TranscriptItem {
@@ -41,7 +41,7 @@ export interface Wake { start: string; idleS: number | null; cold: boolean; call
 export interface Flag { action: 'ROTATE' | 'STOP' | 'LOOK' | 'WARN' | 'REPORT' | 'CHECK_IN'; text: string }
 export interface Verdict {
   code: string; verdict: 'OK' | 'LOOK' | 'WARN' | 'STOP' | 'ROTATE' | 'REPORT' | 'CHECK_IN' | 'DEFER'; captain: boolean;
-  own: number; ownBound: 'exact' | 'upper'; total: number; credits: number; ageDays: number; active: boolean;
+  own: number; ownBound: 'exact' | 'upper'; total: number; credits: number | null; ageDays: number; active: boolean;
   empty: { turns: number; empty: number } | null; wakes: Wake[]; rounds: ReturnType<typeof reviewRounds>;
   flags: Flag[]; defer: string[]; held: string[];
 }
@@ -52,6 +52,17 @@ const MID_SHIP = /\/ship|\bship\b|\bmerge\b|\btrain\b|\bstamp\b|pregate/i;
 const REVIEWISH = /reader|fix-check|cold.?read|panel|outside.?voice|specialist|red.?team|adversarial|review/i;
 
 export const fmtTokens = (n: number) => n >= 1e9 ? (n / 1e9).toFixed(2) + 'B' : n >= 1e6 ? Math.round(n / 1e6) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : String(Math.round(n));
+export function parseCostCredits(cost?: { credits?: number; dollars?: string | number }): number | null {
+  if (!cost || typeof cost !== 'object') return null;
+  if (typeof cost.credits === 'number' && Number.isFinite(cost.credits) && cost.credits >= 0) return cost.credits;
+  const raw = cost.dollars;
+  if (typeof raw === 'number') return Number.isFinite(raw) && raw >= 0 ? Math.round(raw * 100000) / 100 : null;
+  if (typeof raw !== 'string') return null;
+  const m = /^\$?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)$/.exec(raw.trim());
+  if (!m) return null;
+  const n = Number(m[1]!.replace(/,/g, ''));
+  return Number.isFinite(n) && n >= 0 ? Math.round(n * 100000) / 100 : null;
+}
 const tok = (t: Task) => t.cost?.tokens ?? 0;
 const pathOf = (t: Task) => t.path ?? (t.label ?? '').replace(/^Subagent\s+/, '');
 const quote = (s: string | undefined) => JSON.stringify((s ?? '').slice(0, 80));
@@ -234,7 +245,7 @@ export function assess(doc: ThreadDoc, opts: { items?: Item[]; subagents?: { tas
   const worst = (['ROTATE', 'REPORT', 'STOP', 'WARN', 'CHECK_IN', 'LOOK'] as const).find(a => flags.some(f => f.action === a));
   const holds = flags.some(f => f.action === 'ROTATE') || stopsShipping;
   const verdict: Verdict['verdict'] = holds && defer.length ? 'DEFER' : held.length && (!worst || worst === 'LOOK') ? 'DEFER' : (worst ?? 'OK');
-  return { code, verdict, captain, own, ownBound, total, credits: doc.cost?.credits ?? 0, ageDays, active, empty, wakes: ws, rounds, flags, defer, held };
+  return { code, verdict, captain, own, ownBound, total, credits: parseCostCredits(doc.cost), ageDays, active, empty, wakes: ws, rounds, flags, defer, held };
 }
 
 const pct = (x: number) => Math.round(100 * x) + '%';
@@ -243,7 +254,7 @@ export function render(v: Verdict, opts: { wakes?: boolean } = {}): string[] {
   const e = v.empty ? Math.round(100 * v.empty.empty / Math.max(1, v.empty.turns)) + '%/' + v.empty.turns : 'unmeasured';
   const c = wakeCost(v.wakes);
   const out = ['RUNAWAY: thread=' + v.code + ' verdict=' + v.verdict + (v.captain ? ' captain=yes' : '') + ' own=' + fmtTokens(v.own) + '(' + v.ownBound + ')'
-    + ' total=' + fmtTokens(v.total) + ' credits=' + Math.round(v.credits) + ' age_days=' + v.ageDays.toFixed(1) + ' active=' + (v.active ? 'yes' : 'no')
+    + ' total=' + fmtTokens(v.total) + ' credits=' + (v.credits === null ? 'unknown' : Math.round(v.credits)) + ' age_days=' + v.ageDays.toFixed(1) + ' active=' + (v.active ? 'yes' : 'no')
     + ' empty_wake=' + e + ' max_rounds=' + (v.rounds?.pr ? v.rounds.rounds + '(#' + v.rounds.pr + ')' : '0')
     + ' review_subagents=' + (v.rounds?.reviewers ?? 0) + '(unattributed ' + (v.rounds?.unattributed ?? 0) + ')'
     + ' wakes=' + (c.wakes ? c.wakes + ' cold_wakes=' + pct(c.cold) + ' empty_wakes=' + pct(c.empty) + ' cold_extra_spend=' + pct(c.coldExtra) + ' empty_spend=' + pct(c.emptySpend) : 'unmeasured')];

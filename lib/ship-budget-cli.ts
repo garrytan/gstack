@@ -18,7 +18,7 @@ import { resolveStateRoot } from './state-root';
 import { withFileLock } from './spend-ledger';
 import {
   BudgetError, DEFAULT_TAIL, SUBAGENT_DEFAULT_CAP, DELEGATE_SEGMENT_CALL, DELEGATE_START_CALL, MAX_CHAIN_DEPTH, METER_CONTRACTS, SEGMENTS, SHIP_STEPS,
-  aboveFloor, admits, applyCredits, applyReading, budgetError, creditsUsed, parseCredits, budgetLine, keepsSmallRun, labelScope, ledgerFileFor, loadCalibration, measureSettled, mintRunId, mutateLedger, newEpoch,
+  aboveFloor, admits, applyCredits, applyReading, budgetError, canonicalStep, creditsUsed, nextShipStep, parseCredits, budgetLine, keepsSmallRun, labelScope, ledgerFileFor, loadCalibration, measureSettled, mintRunId, mutateLedger, newEpoch,
   parseNext, parseRecordBlock, parseStep, parseTokens, pointMarker, projector, readLedger, reserveIn, restoreRun, reviewPaths,
   runDirFor, settleIn, stepProjection, tally, unitConstants, unreservedDispatches, usageError, writeLedger, writeRecordBlock,
   type Ledger, type MeterKind, type Next, type Note,
@@ -48,6 +48,7 @@ export function parseArgs(argv: string[], values: string[], flags: string[] = []
 
 export const str = (o: Opts, k: string) => (typeof o[k] === 'string' ? (o[k] as string) : undefined);
 export const tokensOpt = (o: Opts, k: string) => (str(o, k) === undefined ? undefined : parseTokens(str(o, k), `--${k}`));
+const creditsOpt = (o: Opts, k = 'credits') => { const v = str(o, k); return v === undefined || v === '' ? undefined : parseCredits(v, `--${k}`); };
 const meterFile = (l: Ledger) => path.join(l.dir, 'claude-meter.json');
 /** Whether this command took a fresh reading (Claude Code reads its journals on every command). */
 const freshReading = (l: Ledger, o: Opts) => l.meter.contract.meter === 'claude' || str(o, 'reading') !== undefined;
@@ -59,7 +60,8 @@ const freshReading = (l: Ledger, o: Opts) => l.meter.contract.meter === 'claude'
  * reading spans several calls, so it is ignored (call unknown) with a note.
  */
 export function readMeter(l: Ledger, o: Opts, requireReading: boolean, notes: string[] = []): number | null {
-  if (str(o, 'credits') !== undefined) applyCredits(l, parseCredits(str(o, 'credits'), '--credits'));
+  const credits = creditsOpt(o, 'credits');
+  if (credits !== undefined) applyCredits(l, credits);
   const reading = tokensOpt(o, 'reading');
   const prior = tokensOpt(o, 'prior-reading');
   const meter = l.meter.contract.meter;
@@ -110,16 +112,34 @@ function dispatchedOpt(o: Opts, lastBefore: number | null): { at: number; reader
 }
 
 /** The stop block: STOP, the resumable RECOVER line and GSTACK_RESULT incomplete; a child also writes its return. */
-export function stopLines(l: Ledger, f: { call: number | null; next: string; step: string; projected: number; reason: 'budget_exhausted' | 'context_threshold'; threshold?: number }): string[] {
+export function stopLines(l: Ledger, f: { call: number | null; next: string; step: string; projected: number; reason: 'budget_exhausted' | 'context_threshold'; threshold?: number; completed?: boolean; observed?: boolean }): string[] {
   l.stopped = { at: new Date().toISOString(), reason: f.reason, step: f.step, next: f.next };
   const t = tally(l);
   const p = projector(l);
-  const from = f.next.startsWith('dispatch:') ? f.step : f.next;
-  const tailCost = p.segment(from, '22') + p.reserve;
   const lines = [budgetLine(l, { ...f, verdict: 'stop' })];
   if (f.reason === 'budget_exhausted') {
+    const step = canonicalStep(f.step);
+    if (!step) throw usageError(`step '${f.step}' is not a ship step id; valid: ${SHIP_STEPS.join(', ')}`);
+    const from = f.completed
+      ? nextShipStep(step)
+      : f.next === '-' ? null
+      : (SHIP_STEPS as readonly string[]).includes(f.next) ? f.next
+      : step;
+    const remaining = from ? p.segment(from, '22') : 0;
+    const afterStep = f.next.startsWith('dispatch:') ? nextShipStep(step) : null;
+    const needed = f.next.startsWith('dispatch:')
+      ? f.projected + (afterStep ? p.segment(afterStep, '22') : 0)
+      : f.projected;
+    const tailCost = l.mode === 'observe'
+      ? remaining
+      : from
+        ? Math.max(remaining, needed) + p.reserve
+        : 0;
+    const detail = l.mode === 'observe' || f.observed === true
+      ? `observed used ${t.used} + unknown ${t.unknown} exceeded cap ${l.cap} ${f.completed ? `after Step ${step}` : f.next.startsWith('dispatch:') ? `before ${f.next}` : `before Step ${f.next}`}`
+      : `next ${f.next} needs ${f.projected} + reserve ${p.reserve}`;
     lines.push(`STOP: reason=budget_exhausted spent=${t.used} reserved=${t.reserved} unknown=${t.unknown} admission_cap=${l.cap} next=${f.next} projected=${f.projected}`,
-      resultLine('gstack-ship-budget', 'BUDGET_CAP_REACHED', `next ${f.next} needs ${f.projected} + reserve ${p.reserve}`),
+      resultLine('gstack-ship-budget', 'BUDGET_CAP_REACHED', detail),
       `RECOVER: /gstack-ship --resume ${l.record ?? '<record>'} --token-cap ${t.used + t.reserved + t.unknown + tailCost}`);
   } else {
     lines.push(`STOP: reason=context_threshold call=${f.call ?? 'unknown'} call_floor=${p.floor} above_floor=${aboveFloor(f.call, p.floor) ?? 'unknown'} threshold=${f.threshold ?? DELEGATE_SEGMENT_CALL} next=${f.next} (--delegate never)`,
@@ -182,10 +202,10 @@ export function decide(l: Ledger, step: string, next: Next, call: number | null,
 }
 
 /** An observe run's verdict: continue, or the hard stop once used + unknown pass the cap. Nothing is reserved. */
-function observed(l: Ledger, step: string, next: string, call: number | null, line?: string): Outcome {
+function observed(l: Ledger, step: string, next: string, call: number | null, line?: string, completed = false): Outcome {
   const t = tally(l);
   const head = line ? [line] : [];
-  if (l.cap !== null && t.used + t.unknown > l.cap) return { stdout: [...head, ...stopLines(l, { call, next, step, projected: 0, reason: 'budget_exhausted' })], exit: 3 };
+  if (l.cap !== null && t.used + t.unknown > l.cap) return { stdout: [...head, ...stopLines(l, { call, next, step, projected: 0, reason: 'budget_exhausted', completed, observed: true })], exit: 3 };
   return { stdout: [...head, budgetLine(l, { call, next, projected: 0, verdict: 'continue' })], exit: 0 };
 }
 
@@ -352,13 +372,22 @@ function reattach(l: Ledger, o: Opts, ctx: Ctx, asked: number | null | undefined
     : asked !== undefined && asked !== l.cap ? [`CAP: kept admission_cap=${l.cap ?? 'none'} (this start re-attached run ${l.run}, so --token-cap ${asked ?? 'none'} does not apply; raising or removing a cap is gstack-ship-budget resume --record ${l.record} --token-cap <n> --approved-by <who> --words <their words>)`] : [];
   if (stricter) l.cap = asked;
   let out: Outcome;
+  const noteDone = canonicalStep(l.notes?.at(-1)?.step);
+  const stepDone = canonicalStep(l.steps_done?.at(-1));
+  const doneStep = noteDone && stepDone
+    ? ((SHIP_STEPS as readonly string[]).indexOf(stepDone) > (SHIP_STEPS as readonly string[]).indexOf(noteDone) ? stepDone : noteDone)
+    : (noteDone ?? stepDone);
+  const step = doneStep ?? '1';
+  const next = doneStep ? (nextShipStep(doneStep) ?? '-') : '1';
   if (!l.stopped && lapsed(l, o, ctx.env)) {
     try { readMeter(l, o, false); } catch { /* as in lapsed */ }
     const t = tally(l);
-    const stop = l.cap !== null && t.used + t.unknown > l.cap ? stopLines(l, { call: null, next: '1', step: '1', projected: 0, reason: 'budget_exhausted' }) : timeStop(l, ctx.cwd, '1', ctx.env) ?? [];
+    const stop = l.cap !== null && t.used + t.unknown > l.cap
+      ? stopLines(l, { call: null, next, step, projected: 0, reason: 'budget_exhausted', completed: doneStep !== null, observed: true })
+      : timeStop(l, ctx.cwd, step, ctx.env) ?? [];
     out = { stdout: [...head, ...stop, `RESUME: run ${l.run} on this record was past its limit, so this start recorded its stop instead of opening a new run; a new start never lifts a stop: gstack-ship-budget resume --record ${l.record} (a cap raise needs --token-cap <n> --approved-by <who> --words <their words>)`, ...kept], exit: 3 };
   } else {
-    out = { stdout: [...head, budgetLine(l, { call: null, next: '1', projected: 0, verdict: l.stopped ? 'stop' : 'continue' }),
+    out = { stdout: [...head, budgetLine(l, { call: null, next: l.stopped?.next ?? next, projected: 0, verdict: l.stopped ? 'stop' : 'continue' }),
       ...(l.stopped ? [`STOP: reason=${l.stopped.reason} at Step ${l.stopped.step}; this record's run stopped, and a new start never lifts a stop: resume first (gstack-ship-budget resume --record ${l.record}; a cap raise needs --token-cap <n> --approved-by <who> --words <their words>)`] : []), ...kept], exit: l.stopped ? 3 : 0 };
   }
   writeLedger(l, ctx.env);
@@ -508,26 +537,27 @@ const noteText = (n: Note) => `${n.step}${n.label ? `:${n.label}` : ''} used=${n
 export function cmdNote(argv: string[], ctx: Ctx): Outcome {
   const o = parseArgs(argv, ['run', 'record', 'step', 'label', 'reading', 'credits', 'dispatched-at', 'dispatched-credits', 'readers']);
   const raw = str(o, 'step');
-  const parent = raw && !(SHIP_STEPS as readonly string[]).includes(raw) ? /^(\d+)(?:\.\d+)+$/.exec(raw)?.[1] : undefined;
-  const step = parseStep(parent && (SHIP_STEPS as readonly string[]).includes(parent) ? parent : raw);
+  const step = parseStep(canonicalStep(raw) ?? raw);
   const label = str(o, 'label') ?? (step !== raw ? raw : undefined);
   return mutateLedger(ledgerFileFor({ run: str(o, 'run'), record: str(o, 'record') }, ctx.env), ctx.env, l => {
     if (l.closed_at) throw usageError(`run ${l.run} is closed`);
     if (l.stopped) return { stdout: [budgetLine(l, { call: null, next: l.stopped.next, projected: 0, verdict: 'stop' }), `STOP: reason=${l.stopped.reason} at Step ${l.stopped.step}; resume first: gstack-ship-budget resume --record ${l.record}`, `GSTACK_RESULT: skill=ship status=incomplete run=${l.dir}`], exit: 3 };
     if (l.meter.contract.meter === 'capy' && str(o, 'reading') === undefined) throw budgetError('BUDGET_READING_MISSING', `note --step ${step}: run ${l.run} meter=capy`);
     const dispatched = dispatchedOpt(o, null);
-    const before = str(o, 'dispatched-credits') === undefined ? undefined : parseCredits(str(o, 'dispatched-credits'), '--dispatched-credits');
+    const before = creditsOpt(o, 'dispatched-credits');
     if (before !== undefined && !dispatched) throw usageError('--dispatched-credits needs --dispatched-at <the token reading taken with it>');
+    const creditsNow = creditsOpt(o, 'credits');
+    if (!l.credits && before !== undefined && creditsNow !== undefined) applyCredits(l, before);
     readMeter(l, o, true);
     const credits = creditsUsed(l);
     const readers = dispatched && l.meter.last !== null ? { n: dispatched.readers ?? 1, tokens: l.meter.last - dispatched.at,
-      ...(before !== undefined && l.credits ? { credits: Math.round((l.credits.last - before) * 100) / 100 } : {}) } : undefined;
+      ...(before !== undefined && creditsNow !== undefined && l.credits ? { credits: Math.round((l.credits.last - before) * 100) / 100 } : {}) } : undefined;
     const at = new Date().toISOString();
     const prev = l.notes?.at(-1)?.at;
     const calls = callsSince(ctx.env, prev ?? l.created_at, at, prev === undefined);
     const n: Note = { step, ...(label ? { label } : {}), at, used: tally(l).used, ...(credits === null ? {} : { credits }), ...(readers ? { readers } : {}), ...(calls === null ? {} : { calls }) };
     (l.notes ??= []).push(n);
-    const out = observed(l, step, label ?? step, null, `NOTE: ${noteText(n)}`);
+    const out = observed(l, step, nextShipStep(step) ?? '-', null, `NOTE: ${noteText(n)}`, true);
     const stop = out.exit === 0 ? timeStop(l, ctx.cwd, step, ctx.env) : null;
     return stop ? { stdout: [out.stdout[0]!, ...stop], exit: 3 } : out;
   });
@@ -578,7 +608,8 @@ export function cmdResume(argv: string[], ctx: Ctx): Outcome {
     const successor = source !== undefined && source !== l.meter.source;
     if (successor && meter === 'capy' && str(o, 'reading') === undefined) throw budgetError('BUDGET_READING_MISSING', `resume --meter-source ${source}: a successor's counter needs --reading <its cost.tokens>, the new epoch's baseline`);
     if (meter === 'capy' && meter !== l.meter.contract.meter && str(o, 'reading') === undefined) throw budgetError('BUDGET_READING_MISSING', `resume --meter capy: run ${l.run} moves from meter=${l.meter.contract.meter} to capy, and the new epoch's baseline is --reading <cost.tokens>; without it the thread's whole counter would count as this run's use`);
-    if (successor && l.credits && str(o, 'credits') === undefined) throw budgetError('BUDGET_READING_MISSING', `resume --meter-source ${source}: run ${l.run} meters credits; pass --credits <its cost.credits>, the new epoch's baseline`);
+    const resumeCredits = creditsOpt(o, 'credits');
+    if (successor && l.credits && resumeCredits === undefined) throw budgetError('BUDGET_READING_MISSING', `resume --meter-source ${source}: run ${l.run} meters credits; pass --credits <its cost.credits>, the new epoch's baseline`);
     const open = successor ? l.handoffs.filter(h => !h.reconciled_at) : [];
     if (open.length) throw budgetError('BUDGET_READING_REJECTED', `resume --meter-source ${source}: handoff ${open.map(h => `${h.sha} (steps ${h.from}-${h.to})`).join(', ')} still runs on ${l.meter.source ?? 'the previous'} counter, which the new epoch cannot see; wait for its RETURN, reconcile it with a reading of that counter (${open.map(h => `gstack-ship-budget reconcile --run ${l.run} --return ${h.return_file} --reading <its cost.tokens>`).join('; ')}), then resume. A reconcile without --return writes the child off as interrupted, and its later spend is never charged`);
     const inFlight = successor ? l.reservations.filter(r => r.kind === 'dispatch' && (r.state === 'open' || r.state === 'consumed')) : [];
@@ -587,7 +618,7 @@ export function cmdResume(argv: string[], ctx: Ctx): Outcome {
       const previous = l.meter.source ?? 'unrecorded';
       const sessions = meter === 'claude' ? bindClaude(o, ctx.env) : undefined;
       newEpoch(l, METER_CONTRACTS[meter], meter === 'capy' ? tokensOpt(o, 'reading') ?? 0 : 0,
-        successor ? { source, ...(str(o, 'credits') === undefined ? {} : { credits: parseCredits(str(o, 'credits'), '--credits') }) } : undefined);
+        successor ? { source, ...(resumeCredits === undefined ? {} : { credits: resumeCredits }) } : undefined);
       if (sessions) { l.meter.sessions = sessions; l.meter.config_dir = claudeConfigDir(ctx.env); try { fs.unlinkSync(path.join(l.dir, 'claude-meter.json')); } catch {} }
       const call = readMeter(l, { ...o, ...(meter === 'capy' ? {} : { reading: undefined as any }) }, false);
       if (meter === 'claude') { l.meter.baseline = l.meter.last ?? 0; }
@@ -644,7 +675,7 @@ function rebuildLedger(file: string, record: string | undefined, ctx: Ctx, o: Op
   const meter = b.meter as MeterKind;
   const reading = tokensOpt(o, 'reading');
   if (meter === 'capy' && reading === undefined) throw budgetError('BUDGET_READING_MISSING', 'resume --rebuild-from-record on meter=capy');
-  const credits = str(o, 'credits') === undefined ? undefined : parseCredits(str(o, 'credits'), '--credits');
+  const credits = creditsOpt(o, 'credits');
   if (b.credits !== undefined && credits === undefined) throw budgetError('BUDGET_READING_MISSING', `resume --rebuild-from-record: run ${b.run} metered credits (credits=${b.credits}); pass --credits <cost.credits>, the new epoch's baseline`);
   const num = (k: string) => Number(b[k] ?? 0) || 0;
   const l: Ledger = {
