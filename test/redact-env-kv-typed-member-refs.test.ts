@@ -86,6 +86,12 @@ describe("env.kv: typed call arguments with member references pass (negative con
       ["function f(\n  session: SessionState, auth: Record<string, unknown>\n) {}", "src/AuthClient.ts"],
       ["function f(\n  session: SessionState, auth: Awaited<ReturnType<typeof launch>>\n) {}", "src/AuthClient.ts"],
       ["function f(\n  session: SessionState, auth: auth.ApiCredential[]\n) {}", "src/AuthClient.ts"],
+      ["function f(\n  session: SessionState, credentials: string[]\n) {}", "src/AuthClient.ts"],
+      ["function f(\n  session: SessionState, credentials: string[] | null\n) {}", "src/AuthClient.ts"],
+      ["    session: result.session, apiCredential: result.tokens?.[0]", "src/AuthClient.ts"],
+      ["    session: result.session, apiCredential: result.tokens?.[0]?.accessToken})", "src/AuthClient.ts"],
+      ["    session: result.session, token: result.auth?.readToken()", "src/AuthClient.ts"],
+      ["    session: result.session, token: result.auth?.readToken?.()", "src/AuthClient.ts"],
     ]);
   });
 });
@@ -123,6 +129,8 @@ describe("env.kv: real literal secrets still flag across configs and typed sourc
       ['    session: result.session, apiCredential: result.accessToken ?? "orange_monkey_pass")', "Sources/AuthClient.swift"],
       ['    session: result.session, apiCredential: decrypt("orange_monkey_pass"))', "Sources/AuthClient.swift"],
       ['    session: result.session, apiCredential: "Qx9vL2m" + "Zp8Rt4K" + "w7Yn3Bh")', "Sources/AuthClient.swift"],
+      ['    apiKey: cfg.key, password: "Xk9m" + "Pq2vL8zRtY")', "Sources/AuthClient.swift"],
+      ['    apiKey = cfg.key, password = "Xk9m" + "Pq2vL8zRtY")', "src/AuthClient.kt"],
       ['    session: result.session, apiCredential: #"' + S + '"#)', "Sources/AuthClient.swift"],
       ['    session: result.session, other: "' + S + '")', "Sources/AuthClient.swift"],
       ["    session: result.session, apiCredential: " + S + ")", "Sources/AuthClient.swift"],
@@ -140,6 +148,8 @@ describe("env.kv: real literal secrets still flag across configs and typed sourc
       ["    apiKey: " + RAND_ALPHA + "]", "src/AuthClient.ts"],
       ['function f(\n  session: SessionState, auth: Record<string, unknown>, apiKey: "' + S + '"\n) {}', "src/AuthClient.ts"],
       ["function f(\n  session: SessionState, auth: " + RAND_ALPHA + "[]\n) {}", "src/AuthClient.ts"],
+      ['    session: result.session, apiCredential: result.tokens?.[0] ?? "orange_monkey_pass")', "src/AuthClient.ts"],
+      ['    session: result.session, token: result.auth?.readToken("orange_monkey_pass")', "src/AuthClient.ts"],
     ]);
   });
 

@@ -1546,7 +1546,8 @@ function readsAsIdentifierSegment(seg: string): boolean {
   return true;
 }
 
-const SEGMENT_SUBSCRIPT = /^([A-Za-z_$][\w$]*)(?:\[(\d{1,6}|[A-Za-z_$][\w$]*)\])?$/;
+const SEGMENT_SUBSCRIPT = /^([A-Za-z_$][\w$]*)(?:(?:\?\.)?\[(?:\d{1,6}|[A-Za-z_$][\w$]*)\])*$/;
+const SEGMENT_INDEX_ALL = /(?:\?\.)?\[([^\]]+)\]/g;
 function stripTrailingClosers(span: string): string {
   let raw = span.replace(/[,;)}]+$/, "");
   let opens = 0;
@@ -1568,12 +1569,14 @@ function isTypedMemberValue(span: string, colon: boolean): boolean {
   if (leadingDot && !colon) return false;
   const body = leadingDot ? core.slice(1) : core;
   if (!body) return false;
-  const rawSegments = body.split(/(?:\?|!{1,2})?\./);
+  const rawSegments = body.split(/(?:\?|!{1,2})?\.(?!\[)/);
   if (rawSegments.some((s) => !s)) return false;
   for (const rawSeg of rawSegments) {
     const m = SEGMENT_SUBSCRIPT.exec(rawSeg);
     if (!m || !readsAsIdentifierSegment(m[1]!)) return false;
-    if (m[2] && !/^\d+$/.test(m[2]) && !readsAsIdentifierSegment(m[2])) return false;
+    for (const idx of rawSeg.matchAll(SEGMENT_INDEX_ALL)) {
+      if (!/^\d+$/.test(idx[1]!) && !readsAsIdentifierSegment(idx[1]!)) return false;
+    }
   }
   if (rawSegments.length >= 2 || leadingDot) return true;
   if (!colon) return false;
@@ -1667,26 +1670,51 @@ function restCarriesSecret(rest: string, comment: "//" | "#", strictDelimiters: 
     const quoteIdx = m.index! + m[0].length - 1;
     const q = quotedAt(code, quoteIdx);
     if (!q || !name || !sep || !isCredentialShapedEnvName(`${name}${sep}`)) continue;
-    const lit = q.text.trim();
+    let joined = q.text;
+    let endPos = q.end;
+    while (true) {
+      CHAIN_PLUS.lastIndex = endPos;
+      if (!CHAIN_PLUS.exec(code)) break;
+      const nextIdx = CHAIN_PLUS.lastIndex;
+      if (code[nextIdx] !== '"' && code[nextIdx] !== "'") break;
+      const next = quotedAt(code, nextIdx);
+      if (!next) return strictDelimiters;
+      joined += next.text;
+      endPos = next.end;
+    }
+    const lit = joined.trim();
     const compact = lit.replace(/\s+/g, "");
     if (compact.length >= 8 && !isPlaceholderSpan(lit) && !/^\$\{?[A-Za-z_]/.test(lit) && shannonEntropy(compact) >= 3.0) {
       return true;
     }
   }
+  const REST_CALL_VALUE = /^[A-Za-z_$][\w$]*(?:(?:\?\.)?\[(?:\d{1,6}|[A-Za-z_$][\w$]*)\])?(?:(?:\?|!{1,2})?\.[A-Za-z_$][\w$]*(?:(?:\?\.)?\[(?:\d{1,6}|[A-Za-z_$][\w$]*)\])?)*(?:\?\.)?\(/;
+  const PRIMITIVE_TYPE_NAME = /^(?:string|number|boolean|bigint|symbol|unknown|any|never|void|null|undefined|object|int|float|str|bool|bytes|double|num|dynamic)$/;
   for (const m of code.matchAll(REST_CRED_UNQUOTED)) {
     if (masked[m.index!] === "\0") continue;
-    const [, , name, sep, val] = m;
-    if (!name || !sep || !val || !isCredentialShapedEnvName(`${name}${sep}`)) continue;
-    const valEnd = m.index! + m[0].length;
-    const valStart = valEnd - val.length;
-    if (CALL_SHAPED_VALUE.test(val)) {
+    const [, , name, sep, rawVal] = m;
+    if (!name || !sep || !rawVal || !isCredentialShapedEnvName(`${name}${sep}`)) continue;
+    let valEnd = m.index! + m[0].length;
+    const valStart = valEnd - rawVal.length;
+    if (rawVal.includes("[")) {
+      let bDepth = 0;
+      for (let k = valStart; k < code.length; k += 1) {
+        const ch = code[k]!;
+        if (ch === "[") { bDepth += 1; continue; }
+        if (ch === "]" && bDepth > 0) { bDepth -= 1; valEnd = k + 1; continue; }
+        if (bDepth === 0 && /[\s,;)\]}]/.test(ch)) { valEnd = k; break; }
+        valEnd = k + 1;
+      }
+    }
+    const val = code.slice(valStart, valEnd);
+    if (REST_CALL_VALUE.test(val)) {
       const callTail = expressionTail(code.slice(valStart), comment);
       if (callTail === null || carriesSecretLiteral(callTail.replace(LOOKUP_ARGUMENT, "$1("))) return true;
       continue;
     }
     if (sep === ":" && GENERIC_TYPE_HEAD.test(val) && isGenericType(code.slice(valStart))) continue;
     const arrType = sep === ":" ? /^([A-Za-z_$][\w$]*(?:(?:\??|!)\.[A-Za-z_$][\w$]*)*)(?:\[\])+/.exec(code.slice(valStart)) : null;
-    if (arrType && isTypedMemberValue(arrType[1]!, true)) {
+    if (arrType && (isTypedMemberValue(arrType[1]!, true) || (!strictDelimiters && PRIMITIVE_TYPE_NAME.test(arrType[1]!)))) {
       const afterArr = code.slice(valStart + arrType[0].length);
       const argTail = /^[ \t]*(?:[,;)}]|$)/.test(afterArr) ? "" : expressionTail(afterArr, comment);
       if (argTail !== null && !carriesSecretLiteral(argTail)) continue;
@@ -1700,7 +1728,7 @@ function restCarriesSecret(rest: string, comment: "//" | "#", strictDelimiters: 
     ) {
       return true;
     }
-    if (!/[,;)\]}]$/.test(val)) {
+    if (!/[,;)}]$/.test(val)) {
       const argTail = expressionTail(code.slice(valEnd), comment);
       if (argTail === null || carriesSecretLiteral(argTail)) return true;
     }
