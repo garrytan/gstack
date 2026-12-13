@@ -10,7 +10,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { MAX_TSCONFIG_EXTENDS, buildGraph, testsFor } from '../lib/pregate/import-graph';
+import { MAX_SOURCE_FILE_BYTES, MAX_TSCONFIG_EXTENDS, buildGraph, readRepoFile, testsFor } from '../lib/pregate/import-graph';
 import { cleanup, commit, makeFixtureRepo, type FixtureRepo } from './helpers/pregate-fixture';
 
 const repos: FixtureRepo[] = [];
@@ -329,5 +329,46 @@ describe('import graph: NodeNext specifiers written with the emitted extension (
     for (const f of ['tests/fixture.ts', 'src/mid.ts', 'src/leaf.ts', 'src/view.tsx', 'src/esm.mts', 'src/both.ts', 'src/both.js', 'src/panel.tsx', 'tests/fixtures/config.js/a.json']) expect(testsFor(g, f).tests).toEqual(['tests/app.test.ts']);
     expect(testsFor(g, 'src/both.ts').provenance).toEqual(['tests/app.test.ts ← src/both.ts (import)']);
     expect(testsFor(g, 'tests/fixtures/config.ts').tests).toEqual([]);
+  });
+});
+
+describe('import graph: bounded >1 MiB–4 MiB text sources and binary/oversize skip', () => {
+  // Value: protects=legitimate >1 MiB–4 MiB TS modules still resolve forward and transitive reverse edges to their tests while files
+  //   over MAX_SOURCE_FILE_BYTES (4 MiB) or containing binary NUL bytes are skipped cleanly;
+  //   fails_when=readRepoFile drops back to 1 MiB or buildGraph drops back to 2 MiB or reads binary NUL files as text;
+  //   why_new=no import-graph test exercised multi-MiB source files or NUL-byte rejection; seam=none; no_claim=files over 4 MiB
+  test('a ~1.06 MiB and ~2.5 MiB TS module keeps test-lane selection while >4 MiB and binary files return null', () => {
+    const repo = fixture();
+    const makeBig = (target: number, header: string) => {
+      const parts = [header];
+      let len = Buffer.byteLength(header);
+      for (let i = 0; len < target; i++) {
+        const line = `export const entry_${String(i).padStart(5, '0')} = ${i}; // ${'a'.repeat(70)}\n`;
+        parts.push(line);
+        len += Buffer.byteLength(line);
+      }
+      return parts.join('');
+    };
+    const big106 = makeBig(1_055_000, "import { helperA } from './helper-a';\nexport const runA = () => helperA();\n");
+    const big250 = makeBig(2_600_000, "import { helperB } from './helper-b';\nexport const runB = () => helperB();\n");
+    commit(repo, {
+      'src/helper-a.ts': 'export const helperA = () => 1;\n',
+      'src/helper-b.ts': 'export const helperB = () => 2;\n',
+      'src/large-module.ts': big106,
+      'src/mid-large-module.ts': big250,
+      'test/large-module.test.ts': "import { runA } from '../src/large-module';\nimport { runB } from '../src/mid-large-module';\nvoid [runA, runB];\n",
+    });
+
+    const g = buildGraph(repo.work);
+    expect(testsFor(g, 'src/large-module.ts').tests).toEqual(['test/large-module.test.ts']);
+    expect(testsFor(g, 'src/helper-a.ts').tests).toEqual(['test/large-module.test.ts']);
+    expect(testsFor(g, 'src/mid-large-module.ts').tests).toEqual(['test/large-module.test.ts']);
+    expect(testsFor(g, 'src/helper-b.ts').tests).toEqual(['test/large-module.test.ts']);
+
+    expect(readRepoFile(repo.work, 'src/large-module.ts')).toContain('helperA');
+    fs.writeFileSync(path.join(repo.work, 'src/too-big.ts'), '// ' + 'x'.repeat(MAX_SOURCE_FILE_BYTES) + '\n');
+    expect(readRepoFile(repo.work, 'src/too-big.ts')).toBeNull();
+    fs.writeFileSync(path.join(repo.work, 'src/binary.ts'), Buffer.concat([Buffer.from("import './helper-a';\n"), Buffer.from([0x00])]));
+    expect(readRepoFile(repo.work, 'src/binary.ts')).toBeNull();
   });
 });

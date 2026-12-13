@@ -78,22 +78,34 @@ export function isDeviceDart(rel: string): boolean { return rel.endsWith('.dart'
 export function isTestFile(rel: string): boolean { return TEST_FILE_RE.test(rel) && !isDeviceDart(rel); }
 
 /**
- * A repo file's text, or null when it is not a regular file, is a symlink
- * resolving outside the repo, is over `maxBytes` (default 1 MiB), or is
- * unreadable. A committed symlink to a device or FIFO, or a directory named
- * like the file, is skipped rather than read (a read could hang or exhaust memory).
+ * Default byte cap for reading repository text source files (4 MiB). Shared
+ * across pregate's import-graph and diff-guard readers so legitimate large
+ * text modules are analyzed completely while oversized or binary blobs stay
+ * bounded.
  */
-export function readRepoFile(repoRoot: string, rel: string, maxBytes = 1024 * 1024): string | null {
+export const MAX_SOURCE_FILE_BYTES = 4 * 1024 * 1024;
+
+/**
+ * A repo file's text, or null when it is not a regular file, is a symlink
+ * resolving outside the repo, is over `maxBytes` (default 4 MiB), contains a
+ * NUL byte (binary), or is unreadable. A committed symlink to a device or
+ * FIFO, or a directory named like the file, is skipped rather than read (a
+ * read could hang or exhaust memory).
+ */
+export function readRepoFile(repoRoot: string, rel: string, maxBytes = MAX_SOURCE_FILE_BYTES): string | null {
   const abs = path.join(repoRoot, rel);
   try {
-    if (fs.lstatSync(abs).isSymbolicLink()) {
+    let st = fs.lstatSync(abs);
+    if (st.isSymbolicLink()) {
       const real = fs.realpathSync(abs);
       const top = fs.realpathSync(repoRoot);
       if (real !== top && !real.startsWith(top + path.sep)) return null;
+      st = fs.statSync(abs);
     }
-    const st = fs.statSync(abs);
     if (!st.isFile() || st.size > maxBytes) return null;
-    return fs.readFileSync(abs, 'utf8');
+    const buf = fs.readFileSync(abs);
+    if (buf.byteLength > maxBytes || buf.includes(0)) return null;
+    return buf.toString('utf8');
   } catch { return null; }
 }
 
@@ -529,7 +541,7 @@ export interface BuildOptions {
   goneSources?: Map<string, string>;
 }
 
-/** The whole-repo reverse graph. Files over maxBytes (default 2 MiB) are skipped: generated bundles, not tests. */
+/** The whole-repo reverse graph. Files over maxBytes (default 4 MiB) or containing NUL bytes are skipped: generated or binary blobs, not text sources. */
 export function buildGraph(repoRoot: string, opts: BuildOptions = {}): Graph {
   const gone = new Set(opts.extraFiles ?? []);
   const all = listRepoFiles(repoRoot).filter(f => !gone.has(f));
@@ -538,13 +550,13 @@ export function buildGraph(repoRoot: string, opts: BuildOptions = {}): Graph {
   for (const f of files) { let d = path.posix.dirname(f); while (d && d !== '.') { dirs.add(d); d = path.posix.dirname(d); } }
   const aliases = pathAliasResolver(repoRoot, all);
   const graph: Graph = { files, tests: new Set(all.filter(isTestFile)), reverse: new Map(), unresolved: new Map(), aliasNotes: aliases.notes };
-  const maxBytes = opts.maxBytes ?? 2 * 1024 * 1024;
+  const maxBytes = opts.maxBytes ?? MAX_SOURCE_FILE_BYTES;
   const packages = dartPackages(repoRoot, all);
   const pySources = new Map<string, string>();
   for (const rel of all) {
     if (!SOURCE_EXT.test(rel) && !rel.startsWith('bin/')) continue;
-    let source: string;
-    try { const st = fs.statSync(path.join(repoRoot, rel)); if (!st.isFile() || st.size > maxBytes) continue; source = fs.readFileSync(path.join(repoRoot, rel), 'utf8'); } catch { continue; }
+    const source = readRepoFile(repoRoot, rel, maxBytes);
+    if (source === null) continue;
     if (rel.endsWith('.py')) pySources.set(rel, source);
     const unresolved: string[] = [];
     for (const { target, via } of referencesIn(files, dirs, rel, source, aliases.aliasesFor(rel), graph.tests.has(rel) ? unresolved : undefined, packages)) addEdge(graph, target, rel, via);

@@ -14,6 +14,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import {
+  MAX_BLOB_BYTES,
   analyzeDiffGuard,
   diffGuardCheck,
   extractCommitTrailers,
@@ -1023,11 +1024,11 @@ describe('gstack-pregate --only diff-guard (real git fixture repos)', () => {
 
     const bigRepo = makeFixtureRepo();
     repos.push(bigRepo);
-    commit(bigRepo, { 'test/util.test.js': '// ' + 'x'.repeat(1024 * 1024 + 128) + '\n' });
+    commit(bigRepo, { 'test/util.test.js': '// ' + 'x'.repeat(MAX_BLOB_BYTES + 128) + '\n' });
     const big = pregate(bigRepo, []);
     expect(big.status).toBe(EXIT.fail);
     expect(big.out).toContain('PREGATE_INCOMPLETE');
-    expect(big.out).toContain('test/util.test.js');
+    expect(big.out).toContain(`test/util.test.js (exceeds ${MAX_BLOB_BYTES} bytes)`);
 
     // Replacing a tracked test file with a symlink triggers emptied-test-file (never silent pass)
     const linkRepo = makeFixtureRepo();
@@ -1052,5 +1053,145 @@ describe('gstack-pregate --only diff-guard (real git fixture repos)', () => {
     const staleVerify = runBin(amendRepo, 'gstack-pregate', ['verify']);
     expect(staleVerify.status).not.toBe(EXIT.ok);
     expect(staleVerify.err + staleVerify.out).toContain('commit-trailer waiver');
-  });
+  }, 30_000);
+
+  const makeLargeSource = (targetBytes: number, tailLine: string) => {
+    const header = "import { helper } from './helper';\nexport const compute = (n: number): number => helper(n) + 1;\n";
+    const parts = [header];
+    let len = Buffer.byteLength(header) + Buffer.byteLength(tailLine);
+    for (let i = 0; len < targetBytes; i++) {
+      const line = `export const row_${String(i).padStart(5, '0')} = { id: ${i}, label: "synthetic entry", fn: (x: number) => x + ${i} }; // comment\n`;
+      parts.push(line);
+      len += Buffer.byteLength(line);
+    }
+    parts.push(tailLine);
+    return parts.join('');
+  };
+
+  const makeLargeTest = (targetBytes: number, tailLine: string) => {
+    const header = "import { expect, test } from 'bun:test';\nimport { compute } from '../src/large-module';\ntest('base', () => { expect(compute(1)).toBe(3); });\n";
+    const parts = [header];
+    let len = Buffer.byteLength(header) + Buffer.byteLength(tailLine);
+    for (let i = 0; len < targetBytes; i++) {
+      const line = `test("synthetic case ${String(i).padStart(5, '0')}", () => { const v = ${i} + 1; expect(v).toBe(${i} + 1); }); // filler\n`;
+      parts.push(line);
+      len += Buffer.byteLength(line);
+    }
+    parts.push(tailLine);
+    return parts.join('');
+  };
+
+  // Value: protects=legitimate >1 MiB text source and test files (up to 4 MiB) are analyzed completely at both base and head ends
+  //   instead of failing PREGATE_INCOMPLETE, while full pregate still selects and runs the dependent test lane;
+  //   fails_when=MAX_BLOB_BYTES drops back to 1 MiB or large source files lose import-graph lane selection;
+  //   why_new=existing test only exercised an oversize refusal, not a passing >1 MiB edit at both ends; seam=none; no_claim=files over 4 MiB
+  test('legitimate ~1.06 MiB TS source and test edits analyze both ends completely and pass with lane selection', () => {
+    const baseSrc = makeLargeSource(1_055_000, 'export const tail = 1;\n');
+    const headSrc = makeLargeSource(1_055_000, 'export const tail = 2;\n');
+    expect(Buffer.byteLength(baseSrc)).toBeGreaterThan(1024 * 1024);
+    expect(Buffer.byteLength(headSrc)).toBeGreaterThan(1024 * 1024);
+    const srcRepo = makeFixtureRepo({
+      pregate: { runner: 'bun test --timeout=30000 {files}', warn: [] },
+      baseFiles: {
+        'src/helper.ts': 'export const helper = (n: number): number => n + 1;\n',
+        'src/large-module.ts': baseSrc,
+        'test/large-module.test.ts': "import { expect, test } from 'bun:test';\nimport { compute, tail } from '../src/large-module';\ntest('runs large module', () => { expect(compute(1)).toBe(3); expect(tail).toBeGreaterThan(0); });\n",
+      },
+    });
+    repos.push(srcRepo);
+    commit(srcRepo, { 'src/large-module.ts': headSrc });
+    const fullRun = runBin(srcRepo, 'gstack-pregate', ['--base', 'main', '--allow-repo-commands']);
+    expect(fullRun.status).toBe(EXIT.ok);
+    expect(fullRun.out).toMatch(/^preflight {2}diff-guard pass /m);
+    expect(fullRun.out).toContain('1 tests ran in 1 file(s), exit 0');
+    expect(fullRun.out).toContain('test/large-module.test.ts');
+
+    // Base and head both > 1 MiB on a TS test file (exercises both readGitBlob and readWorkFile)
+    const baseTest = makeLargeTest(1_055_000, "test('tail', () => { expect(1 + 1).toBe(2); });\n");
+    const headTest = makeLargeTest(1_055_000, "test('tail', () => { expect(1 + 1).toBe(2); expect(2 + 2).toBe(4); });\n");
+    const testRepo = makeFixtureRepo({
+      baseFiles: { 'src/helper.ts': 'export const helper = (n: number): number => n + 1;\n', 'src/large-module.ts': baseSrc, 'test/large-module.test.ts': baseTest },
+    });
+    repos.push(testRepo);
+    commit(testRepo, { 'test/large-module.test.ts': headTest });
+    const okTest = pregate(testRepo, []);
+    expect(okTest.status).toBe(EXIT.ok);
+    expect(okTest.out).toMatch(/^preflight {2}diff-guard pass /m);
+  }, 30_000);
+
+  // Value: protects=negative control 1 — guarded defects near the tail of >1 MiB TS source and test files still fail closed with PREGATE_DIFF_GUARD;
+  //   fails_when=diff-guard skips or truncates analysis on files over 1 MiB;
+  //   why_new=proves full-file analysis runs past 1 MiB rather than bypassing; seam=none; no_claim=files over 4 MiB
+  test('guarded defects near the tail of ~1.06 MiB TS source and test files still fail closed (PREGATE_DIFF_GUARD)', () => {
+    const baseSrc = makeLargeSource(1_055_000, 'export const tail = 1;\n');
+    const badSrcRepo = makeFixtureRepo({ baseFiles: { 'src/helper.ts': 'export const helper = (n: number): number => n + 1;\n', 'src/large-module.ts': baseSrc } });
+    repos.push(badSrcRepo);
+    commit(badSrcRepo, { 'src/large-module.ts': makeLargeSource(1_055_000, '// @ts-ignore\nexport const tail = 2;\n') });
+    const badSrc = pregate(badSrcRepo, []);
+    expect(badSrc.status).toBe(EXIT.fail);
+    expect(badSrc.out).toContain('PREGATE_DIFF_GUARD');
+    expect(badSrc.out).toContain('[lint-disable/lint-disable] src/large-module.ts:');
+
+    const baseTest = makeLargeTest(1_055_000, "test('tail', () => { expect(1 + 1).toBe(2); });\n");
+    const badTestRepo = makeFixtureRepo({ baseFiles: { 'src/helper.ts': 'export const helper = (n: number): number => n + 1;\n', 'src/large-module.ts': baseSrc, 'test/large-module.test.ts': baseTest } });
+    repos.push(badTestRepo);
+    commit(badTestRepo, { 'test/large-module.test.ts': makeLargeTest(1_055_000, "test.skip('tail', () => { const x = 2; });\n") });
+    const badTest = pregate(badTestRepo, []);
+    expect(badTest.status).toBe(EXIT.fail);
+    expect(badTest.out).toContain('PREGATE_DIFF_GUARD');
+    expect(badTest.out).toContain('[test-hollowing/test-skip] test/large-module.test.ts:');
+  }, 30_000);
+
+  // Value: protects=negative control 2 — exact 4 MiB boundary, >4 MiB head and base blobs (including ENOBUFS), and binary NUL-byte files at head or base all fail closed with PREGATE_INCOMPLETE;
+  //   fails_when=hard cap is dropped, ENOBUFS surfaces a raw git error instead of exceeds-bytes, or binary NUL files silently pass under git diff --text;
+  //   why_new=proves hard cap and binary fail-closed guards at both ends; seam=none; no_claim=non-NUL binary heuristics
+  test('files above the 4 MiB hard cap (head or base) and binary NUL-byte files fail closed cleanly (PREGATE_INCOMPLETE)', () => {
+    const exactPrefix = 'export const ok = 1;\n// ';
+    const exactSrc = exactPrefix + 'a'.repeat(MAX_BLOB_BYTES - Buffer.byteLength(exactPrefix) - 1) + '\n';
+    expect(Buffer.byteLength(exactSrc)).toBe(MAX_BLOB_BYTES);
+    const boundRepo = makeFixtureRepo({ baseFiles: { 'src/exact.ts': 'export const ok = 0;\n' } });
+    repos.push(boundRepo);
+    commit(boundRepo, { 'src/exact.ts': exactSrc });
+    expect(pregate(boundRepo, []).status).toBe(EXIT.ok);
+
+    commit(boundRepo, { 'src/exact.ts': exactSrc + 'x' });
+    const overHead = pregate(boundRepo, []);
+    expect(overHead.status).toBe(EXIT.fail);
+    expect(overHead.out).toContain('PREGATE_INCOMPLETE');
+    expect(overHead.out).toContain(`src/exact.ts (exceeds ${MAX_BLOB_BYTES} bytes)`);
+
+    const overBaseRepo = makeFixtureRepo({
+      baseFiles: { 'test/huge-base.test.ts': '// ' + 'x'.repeat(MAX_BLOB_BYTES + 2 * 1024 * 1024) + '\n' },
+    });
+    repos.push(overBaseRepo);
+    commit(overBaseRepo, { 'test/huge-base.test.ts': "test('shrunk', () => { expect(1).toBe(1); });\n" });
+    const overBase = pregate(overBaseRepo, []);
+    expect(overBase.status).toBe(EXIT.fail);
+    expect(overBase.out).toContain('PREGATE_INCOMPLETE');
+    expect(overBase.out).toContain(`base:test/huge-base.test.ts (exceeds ${MAX_BLOB_BYTES} bytes)`);
+
+    const binHeadRepo = makeFixtureRepo({ baseFiles: { 'src/bin.ts': 'export const b = 1;\n' } });
+    repos.push(binHeadRepo);
+    fs.writeFileSync(path.join(binHeadRepo.work, 'src/bin.ts'), Buffer.concat([Buffer.from('export const b = 2;\n'), Buffer.from([0x00, 0x01, 0x02])]));
+    binHeadRepo.git('add', 'src/bin.ts');
+    binHeadRepo.git('commit', '-qm', 'add binary content');
+    const binHead = pregate(binHeadRepo, []);
+    expect(binHead.status).toBe(EXIT.fail);
+    expect(binHead.out).toContain('PREGATE_INCOMPLETE');
+    expect(binHead.out).toContain('src/bin.ts (binary content)');
+
+    const binBaseRepo = makeFixtureRepo();
+    repos.push(binBaseRepo);
+    binBaseRepo.git('checkout', '-q', 'main');
+    fs.writeFileSync(path.join(binBaseRepo.work, 'test/bin-base.test.ts'), Buffer.concat([Buffer.from("test('a', () => { expect(1).toBe(1); });\n"), Buffer.from([0x00])]));
+    binBaseRepo.git('add', 'test/bin-base.test.ts');
+    binBaseRepo.git('commit', '-qm', 'seed binary base test');
+    binBaseRepo.git('push', '-q', 'origin', 'main');
+    binBaseRepo.git('checkout', '-q', '-B', 'feat', 'main');
+    commit(binBaseRepo, { 'test/bin-base.test.ts': "test('a', () => { expect(1).toBe(1); });\n" });
+    const binBase = pregate(binBaseRepo, []);
+    expect(binBase.status).toBe(EXIT.fail);
+    expect(binBase.out).toContain('PREGATE_INCOMPLETE');
+    expect(binBase.out).toContain('base:test/bin-base.test.ts (binary content)');
+  }, 30_000);
 });

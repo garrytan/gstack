@@ -365,7 +365,8 @@ Two stages with separate clocks, both printed:
 **Stage 2, test execution:**
 
 - `lanes`: touched files map to tests through `lib/pregate/import-graph.ts`
-  (static imports ∪ repo-path string literals ∪ the `bin/<name>` →
+  (reading text source files up to 4 MiB / 4,194,304 bytes and skipping oversized or binary NUL-containing blobs;
+  static imports ∪ repo-path string literals ∪ the `bin/<name>` →
   `test/<name>*.test.ts` convention ∪ RSpec's `[<root>/]spec/<path>_spec.rb` →
   `[<root>/]app/<path>.rb` or `[<root>/]<path>.rb` convention, for whichever exists
   (request and system specs name no single source file and map to none) ∪ `dependencies`; Dart `import`/`export`/`part`
@@ -2587,6 +2588,12 @@ for three deterministic bypass classes:
      blocking. Set `"guardrail_mode": "fail"` on the base branch to fail closed
      unless the branch carries a `Guardrail-Change-Reason: <reason>` commit
      trailer (`>= 10` non-whitespace chars).
+
+**File size and binary bounds.** `diff-guard` reads and analyzes full text
+source and test files up to 4 MiB (`4,194,304` bytes) at both merge-base and
+working-tree ends without truncating or skipping analysis. Any in-scope file
+over 4 MiB or containing binary NUL bytes fails closed with
+`PREGATE_INCOMPLETE` (never passes).
 
 **Trust boundary.** `diff_guard` configuration (`allow`, `guardrail_globs`,
 `guardrail_mode`) and `warn` downgrades are read only from `origin/<base>` (or

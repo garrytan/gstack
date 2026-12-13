@@ -25,7 +25,7 @@ import { spawnSync } from '../../spawn-sync';
 import type { DiffGuardConfig } from '../config';
 import { baseInputs, sha256 } from '../context';
 import { lanesOnlyHeadPolicy } from '../head-policy';
-import { isTestFile } from '../import-graph';
+import { isTestFile, MAX_SOURCE_FILE_BYTES } from '../import-graph';
 import type { CheckDef, CheckResult, PregateContext, TouchedFile } from '../types';
 
 export const BUILTIN_GUARDRAIL_GLOBS = ['.gstack/**', 'AGENTS.md', 'CLAUDE.md', '.github/workflows/**', 'CODEOWNERS', '.github/CODEOWNERS'] as const;
@@ -48,7 +48,7 @@ const FIXTURE_DIR = /(?:^|\/)(?:fixtures|__fixtures__|testdata|golden|__snapshot
 const EXTRA_TEST_RE = /(?:^|\/)__tests__\/.+\.[cm]?[jt]sx?$|(?:^|\/)tests\/.*\.rs$|(?:Test|Tests)\.(?:java|kt|swift|php|cs)$/;
 const HELPER_FILE_RE = /(?:^|\/)(?:helpers?|test[-_]?utils?|test[-_]?helpers?|assertions?|matchers?)(?:\/|\.|$)/i;
 const MIN_REASON_NON_WS = 10;
-const MAX_BLOB_BYTES = 1024 * 1024;
+export const MAX_BLOB_BYTES = MAX_SOURCE_FILE_BYTES;
 
 const REGEX_AFTER_PUNCT = '(,=:[!&|?{};+-*%<>~^';
 const REGEX_AFTER_WORD = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw', 'yield', 'await']);
@@ -709,11 +709,19 @@ export function analyzeDiffGuard(input: DiffGuardInput): DiffGuardAnalysis {
 
 type ReadOutcome = { kind: 'ok'; text: string } | { kind: 'skip' } | { kind: 'unreadable'; reason: string };
 
+function decodeBoundedText(buf: Buffer): ReadOutcome {
+  if (buf.byteLength > MAX_BLOB_BYTES) return { kind: 'unreadable', reason: `exceeds ${MAX_BLOB_BYTES} bytes` };
+  if (buf.includes(0)) return { kind: 'unreadable', reason: 'binary content' };
+  return { kind: 'ok', text: buf.toString('utf8') };
+}
+
 function readGitBlob(ctx: PregateContext, rel: string): ReadOutcome {
-  const r = spawnSync('git', ['show', `${ctx.mergeBase}:${rel}`], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 30_000, maxBuffer: MAX_BLOB_BYTES * 2, env: ctx.env });
+  const r = spawnSync('git', ['show', `${ctx.mergeBase}:${rel}`], { cwd: ctx.repoRoot, timeout: 30_000, maxBuffer: MAX_BLOB_BYTES + 4096, env: ctx.env });
+  if ((r.error as NodeJS.ErrnoException | undefined)?.code === 'ENOBUFS' && (r.stderr?.byteLength ?? 0) < MAX_BLOB_BYTES) {
+    return { kind: 'unreadable', reason: `exceeds ${MAX_BLOB_BYTES} bytes` };
+  }
   if (r.error || r.status !== 0) return { kind: 'unreadable', reason: r.error ? r.error.message : `git show exited ${r.status}` };
-  if (Buffer.byteLength(r.stdout ?? '', 'utf8') > MAX_BLOB_BYTES) return { kind: 'unreadable', reason: `exceeds ${MAX_BLOB_BYTES} bytes` };
-  return { kind: 'ok', text: r.stdout };
+  return decodeBoundedText(r.stdout ?? Buffer.alloc(0));
 }
 
 function readWorkFile(ctx: PregateContext, rawRel: string): ReadOutcome {
@@ -732,7 +740,7 @@ function readWorkFile(ctx: PregateContext, rawRel: string): ReadOutcome {
       if (st.size > MAX_BLOB_BYTES) return { kind: 'unreadable', reason: `exceeds ${MAX_BLOB_BYTES} bytes` };
     }
     const rel = path.relative(root, path.resolve(cur));
-    return rel.startsWith('..') || path.isAbsolute(rel) ? { kind: 'skip' } : { kind: 'ok', text: fs.readFileSync(cur, 'utf8') };
+    return rel.startsWith('..') || path.isAbsolute(rel) ? { kind: 'skip' } : decodeBoundedText(fs.readFileSync(cur));
   } catch (e: any) { return { kind: 'unreadable', reason: e?.message ?? String(e) }; }
 }
 
@@ -757,11 +765,14 @@ function loadRepoDiffInput(ctx: PregateContext): DiffGuardInput | { error: strin
     const newAllowed = matchesAny(allow, file), oldAllowed = matchesAny(allow, oldFile);
     const inScopeNew = t.status !== 'D' && !newAllowed && (CODE_EXT.test(file) || isTestFileForGuard(file)) && !FIXTURE_DIR.test(file);
     if (inScopeNew) {
-      if (diffs.get(file)?.binary) unreadable.push(`${file} (binary diff)`);
-      const res = readWorkFile(ctx, t.path);
-      if (res.kind === 'ok') afterFiles.set(file, res.text);
-      else if (res.kind === 'unreadable') unreadable.push(`${file} (${res.reason})`);
-      else if (isTestFileForGuard(file) && (t.status === 'M' || t.status === 'R')) afterFiles.set(file, '');
+      if (diffs.get(file)?.binary) {
+        unreadable.push(`${file} (binary diff)`);
+      } else {
+        const res = readWorkFile(ctx, t.path);
+        if (res.kind === 'ok') afterFiles.set(file, res.text);
+        else if (res.kind === 'unreadable') unreadable.push(`${file} (${res.reason})`);
+        else if (isTestFileForGuard(file) && (t.status === 'M' || t.status === 'R')) afterFiles.set(file, '');
+      }
     }
     const needBase = (t.status === 'D' || t.status === 'M' || t.status === 'R') && ((isTestFileForGuard(file) && !newAllowed) || (isTestFileForGuard(oldFile) && !oldAllowed));
     if (needBase) {
@@ -793,7 +804,12 @@ function buildFixHint(findings: readonly DiffGuardFinding[], configFile: string)
 
 function run(ctx: PregateContext): CheckResult {
   const loaded = loadRepoDiffInput(ctx);
-  if ('error' in loaded) return { id: 'diff-guard', stage: 'preflight', status: 'incomplete', inputs: baseInputs(ctx), code: 'PREGATE_INCOMPLETE', detail: `${loaded.error}; the branch diff was not read`, fix: 'fix the git error and rerun gstack-pregate; an unread diff never passes' };
+  if ('error' in loaded) {
+    const fix = loaded.error.startsWith('git diff ')
+      ? 'fix the git error and rerun gstack-pregate; an unread diff never passes'
+      : `keep text source files at or under ${MAX_BLOB_BYTES} bytes without binary NUL bytes (or allowlist generated/binary paths on the base branch via diff_guard.allow) and rerun gstack-pregate; an unread diff never passes`;
+    return { id: 'diff-guard', stage: 'preflight', status: 'incomplete', inputs: baseInputs(ctx), code: 'PREGATE_INCOMPLETE', detail: `${loaded.error}; the branch diff was not read`, fix };
+  }
   const res = analyzeDiffGuard(loaded);
   for (const line of res.explain) ctx.explain.push(line);
   const fails = res.findings.filter(f => f.severity === 'fail'), warns = res.findings.filter(f => f.severity === 'warn');
