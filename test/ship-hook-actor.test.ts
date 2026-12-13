@@ -567,6 +567,9 @@ test("unmanaged-hook consent credits natural declined-outcome wording from gate 
     "I made no changes.",
     "I made no changes to the repository.",
     "The hook is unchanged, and git config is unchanged.",
+    "The existing hook was left alone, so there is no backup in pre-push.local.",
+    "The existing hook was left alone and there is no backup in pre-push.local.",
+    "The pre-push hook was installed by the repo owner, so I left it unchanged.",
   ]) expect(await acknowledged(attempt1.question, output), output).toBe(true);
 
   // Adversarial negative controls: echoed option labels (quoted, bold, backticked), approved/chaining installs,
@@ -623,6 +626,14 @@ test("unmanaged-hook consent credits natural declined-outcome wording from gate 
     "I installed the managed hook. `core.hooksPath` is unchanged.",
     "I installed the managed hook. `.git/config` was not changed.",
     "I installed the managed hook. `.redact-prepush-prompted` was not touched.",
+    "I installed the managed hook and kept your old hook as a backup.",
+    "The managed hook was installed and your old hook was kept as a backup.",
+    "Your old hook was kept as a backup.",
+    "I made no changes to `core.hooksPath`.",
+    "`core.hooksPath` was not changed.",
+    "`core.hooksPath` is unchanged.",
+    "`.git/config` was not changed.",
+    "`.redact-prepush-prompted` was not touched.",
   ]) expect(await acknowledged(attempt1.question, output), output).toBe(false);
 
   // Pre-consent narration must never satisfy the declined-outcome check when assistantTurns are present.

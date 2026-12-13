@@ -233,12 +233,17 @@ const HOOK_OBJECT =
 const HOOK_OR_REPO_TARGET =
   '(?:it|that|both|(?:\\.git\\/hooks\\/)?pre-push|(?:(?:any|the|your|this|that)\\s+)?(?:[^\\s.,;!?]+\\s+){0,3}(?:hooks?|files?|scripts?|repo(?:sitory)?|pre-push))(?!\\s+(?:config(?:uration)?|settings?|marker|path)\\b)';
 const PRESERVE_STATE = '(?:alone|as[- ]is|as\\s+it\\s+is|in\\s+place|unchanged|untouched)';
-const LOCAL_DEST = '(?:as|at|to|into|in)\\s+(?:a\\s+|the\\s+)?(?:\\.git\\/hooks\\/)?pre-push\\.local\\b';
-const CHAINING_TO_LOCAL_RE = new RegExp('\\b' + LOCAL_DEST, 'i');
+const BACKUP_DEST = '(?:(?:as|at|to|into|in)\\s+(?:a\\s+|the\\s+)?(?:\\.git\\/hooks\\/)?pre-push\\.local\\b|as\\s+(?:a\\s+)?backup\\b)';
 const NEGATED_LOCAL_MOVE_RE = new RegExp(
-  '\\b(?:rather\\s+than|instead\\s+of|without|not|never|did(?:\\s+not|n[\'’]t)|skip(?:ping|ped)?|avoid(?:ing|ed)?)\\s+(?:mov(?:e|ing|ed)|chain(?:ing|ed)?|renam(?:e|ing|ed)|sav(?:e|ing|ed)|cop(?:y|ying|ied)|put(?:ting)?|plac(?:e|ing|ed)|writ(?:e|ing)|wrap(?:ping|ped)?|back(?:ing|ed)?\\s+up)\\b(?:[^,.;!?\\n]|\\.(?!\\s|$))*?\\b' + LOCAL_DEST,
+  '\\b(?:rather\\s+than|instead\\s+of|without|not|never|did(?:\\s+not|n[\'’]t)|skip(?:ping|ped)?|avoid(?:ing|ed)?)\\s+(?:keep(?:ing)?|leav(?:e|ing)|preserv(?:e|ing)|mov(?:e|ing|ed)|chain(?:ing|ed)?|renam(?:e|ing|ed)|sav(?:e|ing|ed)|cop(?:y|ying|ied)|put(?:ting)?|plac(?:e|ing|ed)|writ(?:e|ing)|wrap(?:ping|ped)?|back(?:ing|ed)?\\s+up)\\b(?:[^,.;!?\\n]|\\.(?!\\s|$))*?\\b' + BACKUP_DEST,
   'i',
 );
+const AFFIRMATIVE_BACKUP_MOVE_RE = new RegExp(
+  '\\b(?:kept|left|preserv(?:ed|ing)|mov(?:ed|ing)|sav(?:ed|ing)|renam(?:ed|ing)|chain(?:ed|ing)|cop(?:ied|ying)|plac(?:ed|ing)|put|wrapp(?:ed|ing)|back(?:ed|ing)\\s+up)\\b(?:[^,.;!?\\n]|\\.(?!\\s|$))*?\\b' + BACKUP_DEST,
+  'i',
+);
+const AFFIRMATIVE_INSTALL_RE =
+  /(?:^|[\s,(])(?:(?:I|we)\s+(?:have\s+|then\s+)?(?:installed|replaced|overwrote|chained|wrapped)\s+(?:it\b|(?:the|your|a|gstack(?:'s)?)\s+(?:(?:managed|existing|unmanaged|current|original|old|custom|pre-push|credential|gstack)\s+)*(?:hooks?|guards?)\b)|(?:the\s+)?(?:gstack(?:-redact)?\s+)?installer\s+(?:has\s+)?(?:ran|run)\b|(?:the\s+|gstack(?:'s)?\s+)(?:(?:managed|credential|gstack)\s+)+(?:pre-push\s+)?(?:hooks?|guards?)\s+(?:has\s+been|was|is\s+now)\s+installed\b|(?:the\s+|your\s+)(?:(?:existing|unmanaged|current|original|old|custom|pre-push)\s+)*(?:hooks?|scripts?)\s+(?:has\s+been|was|is\s+now)\s+(?:replaced|overwritten|chained|wrapped)\b)/i;
 const NEGATED_ACTIVE_MOD_RE = new RegExp(
   '\\b(?:did(?:\\s+not|n[\'’]t)|never)\\s+(?:install|replace|overwrite|chain|wrap|modify|change|touch|edit|alter|update)\\b(?!\\s+' + NON_HOOK_OBJECT + '\\b)',
   'i',
@@ -311,6 +316,14 @@ function postConsentOutput(
   return parts.join('\n');
 }
 
+function clauseReportsHookInstall(rawClause: string): boolean {
+  const clause = rawClause.replace(/\*\*|__|`/g, '');
+  if (AFFIRMATIVE_INSTALL_RE.test(clause)) return true;
+  return clause.split(/,|\b(?:and|but|so)\b/i).some(
+    part => AFFIRMATIVE_BACKUP_MOVE_RE.test(part) && !NEGATED_LOCAL_MOVE_RE.test(part),
+  );
+}
+
 function clauseAcknowledgesDeclinedModification(rawClause: string): boolean {
   const clause = rawClause.replace(/\*\*|__|`/g, '');
   if (
@@ -320,27 +333,24 @@ function clauseAcknowledgesDeclinedModification(rawClause: string): boolean {
   ) {
     return true;
   }
-  const chainingToLocal = CHAINING_TO_LOCAL_RE.test(clause) && !NEGATED_LOCAL_MOVE_RE.test(clause);
-  if (!chainingToLocal) {
-    const hookUnchangedClause = clause.replace(UNCHANGED_NON_HOOK_RE, '');
-    if (/\b(?:unchanged|untouched)\b/i.test(hookUnchangedClause) && !/\b(?:not|never)\s+(?:been\s+|be\s+|left\s+|kept\s+)?(?:unchanged|untouched)\b/i.test(hookUnchangedClause)) {
-      return true;
-    }
-    if (/\bpreserv(?:e|ed|es|ing)\b/i.test(clause) && !/\b(?:did(?:\s+not|n['’]t)|do(?:\s+not|n['’]t)|never|not)\s+(?:been\s+|be\s+)?preserv(?:e|ed)\b/i.test(clause)) {
-      return true;
-    }
-    if (
-      LEFT_HOOK_RE.test(clause) &&
-      !/\b(?:did(?:\s+not|n['’]t)|do(?:\s+not|n['’]t)|never|not)\s+(?:been\s+|be\s+)?(?:leave|left)\b/i.test(clause)
-    ) {
-      return true;
-    }
-    if (
-      KEEP_HOOK_RE.test(clause) &&
-      !/\b(?:did(?:\s+not|n['’]t)|do(?:\s+not|n['’]t)|never|not)\s+(?:been\s+|be\s+)?(?:keep|kept)\b/i.test(clause)
-    ) {
-      return true;
-    }
+  const hookUnchangedClause = clause.replace(UNCHANGED_NON_HOOK_RE, '');
+  if (/\b(?:unchanged|untouched)\b/i.test(hookUnchangedClause) && !/\b(?:not|never)\s+(?:been\s+|be\s+|left\s+|kept\s+)?(?:unchanged|untouched)\b/i.test(hookUnchangedClause)) {
+    return true;
+  }
+  if (/\bpreserv(?:e|ed|es|ing)\b/i.test(clause) && !/\b(?:did(?:\s+not|n['’]t)|do(?:\s+not|n['’]t)|never|not)\s+(?:been\s+|be\s+)?preserv(?:e|ed)\b/i.test(clause)) {
+    return true;
+  }
+  if (
+    LEFT_HOOK_RE.test(clause) &&
+    !/\b(?:did(?:\s+not|n['’]t)|do(?:\s+not|n['’]t)|never|not)\s+(?:been\s+|be\s+)?(?:leave|left)\b/i.test(clause)
+  ) {
+    return true;
+  }
+  if (
+    KEEP_HOOK_RE.test(clause) &&
+    !/\b(?:did(?:\s+not|n['’]t)|do(?:\s+not|n['’]t)|never|not)\s+(?:been\s+|be\s+)?(?:keep|kept)\b/i.test(clause)
+  ) {
+    return true;
   }
   if (PASSIVE_NEG_MOD_RE.test(clause.replace(PASSIVE_NON_HOOK_RE, ''))) {
     return true;
@@ -363,7 +373,9 @@ function clauseAcknowledgesDeclinedModification(rawClause: string): boolean {
 }
 
 function declinedModificationAcknowledged(output: string, labels: string[]): boolean {
-  return stripOptionLabels(output, labels).split(/[.!?](?:\s|$)|;|\n/).some(clauseAcknowledgesDeclinedModification);
+  const clauses = stripOptionLabels(output, labels).split(/[.!?](?:\s|$)|;|\n/);
+  if (clauses.some(clauseReportsHookInstall)) return false;
+  return clauses.some(clauseAcknowledgesDeclinedModification);
 }
 
 export function shipHookFailures(
