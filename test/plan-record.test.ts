@@ -489,3 +489,100 @@ describe('bug-fix exemption wording and the plan finish recorded (GSTA-649, GSTA
   });
 });
 
+describe('spaced and quoted plan directory paths', () => {
+  const runApprovals = (cwd: string, env: NodeJS.ProcessEnv, args: string[]) => {
+    const r = spawnSync('bun', [path.join(ROOT, 'bin', 'gstack-approvals'), ...args], { cwd, encoding: 'utf8', timeout: 60_000, env: { ...process.env, ...env } });
+    return { status: r.status, out: r.stdout ?? '', err: r.stderr ?? '' };
+  };
+
+  function spacedFixture() {
+    const f = fixture({ topic: [{ ask: 'Approve the plan C', by: 'fixture owner', words: 'yes', source: 'autoplan:ap-5@gate_rev=1' }] });
+    const home = tmp('plan-home-');
+    const spaced = path.join(home, 'Work Files', 'autoplan');
+    const plain = path.join(home, 'WorkFiles', 'autoplan');
+    const interactive = path.join(home, 'My Projects', 'interactive run');
+    const parensDir = path.join(home, 'Work (v2)');
+    fs.mkdirSync(spaced, { recursive: true });
+    fs.mkdirSync(plain, { recursive: true });
+    fs.mkdirSync(interactive, { recursive: true });
+    fs.mkdirSync(parensDir, { recursive: true });
+    fs.writeFileSync(path.join(spaced, 'run.json'), JSON.stringify({ run: 'ap-5' }));
+    fs.writeFileSync(path.join(plain, 'run.json'), JSON.stringify({ run: 'ap-5' }));
+    fs.writeFileSync(path.join(interactive, 'decisions.jsonl'), JSON.stringify({ run: 'ap-5', id: 'ap-5-p1', status: 'approved', gate_rev: 1 }) + '\n');
+    fs.writeFileSync(path.join(parensDir, 'run.json'), JSON.stringify({ run: 'ap-5' }));
+    return { ...f, home, spaced, plain, interactive, parensDir, envWithHome: { ...f.env, HOME: home } as NodeJS.ProcessEnv };
+  }
+
+  test('resolves spaced, quoted, absolute, interactive, plain-path, and run-id forms against one approval row', () => {
+    const f = spacedFixture();
+    const cases = [
+      'Plan: approved: ~/Work Files/autoplan',
+      'Plan: approved: "~/Work Files/autoplan"',
+      "Plan: approved: '~/Work Files/autoplan'",
+      `Plan: approved: ${f.spaced}`,
+      `Plan: approved: "${f.spaced}"`,
+      'Plan: approved: "~/Work Files/autoplan" (approved)',
+      'Plan: approved: "~/My Projects/interactive run"',
+      'Plan: approved: ~/WorkFiles/autoplan',
+      'Plan: approved: ~/WorkFiles/autoplan (approved)',
+      'Plan: approved: ~/WorkFiles/autoplan (owner: "yes")',
+      'Plan: approved: ~/Work (v2)',
+      'Plan: approved: ap-5',
+      'Plan: approved: ap-5 (gate_rev 1)',
+      'Plan: approved: ap-5 (owner: "yes")',
+      `Plan: approved: ${f.ids['Approve the plan C']} (owner: "do it")`,
+      `Plan: approved: ${f.ids['Approve the plan C']} by fixture owner`,
+    ];
+    for (const planLine of cases) {
+      const res = resolvePlan(parsePlanLine(planLine), { cwd: f.cwd, env: f.envWithHome });
+      expect(res.ok ? res.record.ref : res.failure.message, planLine).toBe('ap-5');
+      const cli = runApprovals(f.cwd, f.envWithHome, ['plan-check', '--plan', planLine]);
+      expect(cli.status, `${planLine}: ${cli.err}`).toBe(0);
+      expect(cli.out, planLine).toContain('PLAN: approved ap-5 row=');
+    }
+  });
+
+  test('respects explicit resolver env.HOME over ambient process.env.HOME and refuses tilde paths when HOME is unset', () => {
+    const f = spacedFixture();
+    // process.env.HOME does not contain Work Files/autoplan; explicit env.HOME does.
+    const ok = resolvePlan(parsePlanLine('Plan: approved: ~/Work Files/autoplan'), { cwd: f.cwd, env: f.envWithHome });
+    expect(ok.ok && ok.record.ref).toBe('ap-5');
+
+    const unset = resolvePlan(parsePlanLine('Plan: approved: ~/WorkFiles/autoplan'), { cwd: f.cwd, env: { ...f.env, HOME: '', USERPROFILE: '' } });
+    expect(!unset.ok && unset.failure.code).toBe('PLAN_UNRESOLVED');
+    expect(!unset.ok && unset.failure.message).toContain('HOME is unset');
+    expect(!unset.ok && unset.failure.message).not.toContain('autoplan run autoplan');
+  });
+
+  test('rejects malformed quoting and ambiguous unquoted forms clearly instead of looking up a truncated basename', () => {
+    const f = spacedFixture();
+    const badCases: Array<[string, string]> = [
+      ['Plan: approved: "~/Work Files/autoplan', 'unclosed " quote'],
+      ['Plan: approved: ""', 'empty quoted token'],
+      ['Plan: approved: "~/Work" Files/autoplan', 'unexpected text after quoted'],
+      ['Plan: approved: ~/"Work Files"/autoplan', 'ambiguous quoting'],
+      ['Plan: approved: Work Files', 'ambiguous unquoted'],
+      ['Plan: approved: ap-5 extra words', 'ambiguous unquoted'],
+      ['Plan: approved: ~/Work Files/missing', 'unquoted path with spaces'],
+    ];
+    for (const [planLine, expectedMsg] of badCases) {
+      const cli = runApprovals(f.cwd, f.envWithHome, ['plan-check', '--plan', planLine]);
+      expect(cli.status, planLine).toBe(3);
+      expect(cli.err, planLine).toContain('PLAN_UNRESOLVED');
+      expect(cli.err, planLine).toContain(expectedMsg);
+      expect(cli.err, planLine).not.toContain('autoplan run Work');
+    }
+    // A malformed Plan: approved line is still recognized as a Plan record line, not a plan-file binding.
+    expect(planBinding('Plan: approved: "~/Work Files/autoplan\nPlan: docs/designs/X.md\n')).toBe('docs/designs/X.md');
+  });
+
+  test('render --plan on a redacted repo resolves a quoted spaced path without leaking the path', () => {
+    const f = spacedFixture();
+    const res = runApprovals(f.cwd, f.envWithHome, ['render', '--redacted', '--plan', 'Plan: approved: "~/Work Files/autoplan"']);
+    expect(res.status, res.err).toBe(0);
+    const id = planRecordId(f.ids['Approve the plan C']!);
+    expect(res.out).toContain(`Plan: approved (record ${id})`);
+    expect(res.out).not.toContain('Work Files');
+  });
+});
+
