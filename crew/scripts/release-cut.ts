@@ -104,7 +104,7 @@ export const NEVER_GATING_WORKFLOWS: readonly string[] = [
 export const RETIRED_NEVER_GATING_WORKFLOWS: readonly string[] = [
   '.github/workflows/trunk-flaky-tests.yml', // retired detection-only Trunk JUnit uploader; historical runs never gated a release
 ];
-export const NOTES_LOCAL = 'refs/notes/gstack-trains-release';
+const NOTES_LOCAL = 'refs/notes/gstack-trains-release';
 const RED = new Set(['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'stale']);
 export const WINDOW_DAYS = 7;
 export const WINDOW_COMMITS = 200;
@@ -132,19 +132,6 @@ interface CheckRun { id?: number; name: string; status: string; conclusion: stri
 export interface TrainEvidence { bySha: Map<string, string>; byTree: Map<string, string>; release?: Map<string, string> }
 export interface GateOptions { requiredCheck?: string; backstopCheck?: string; evidence?: TrainEvidence; treeOf?: (sha: string) => string | null }
 
-export function cutExclusions(gh: Gh, repo: string, workflows: Array<{ id?: number; path?: string }>): AsideRuns {
-  const asideWorkflows = new Set([CUT_WORKFLOW, ...NEVER_GATING_WORKFLOWS, ...RETIRED_NEVER_GATING_WORKFLOWS]);
-  const checkRunIds = new Set<number>();
-  const workflowRunIds = new Set<number>();
-  for (const w of workflows) {
-    if (!asideWorkflows.has(w.path ?? '') || typeof w.id !== 'number') continue;
-    workflowRunIds.add(w.id);
-    const jobs = parseJson<unknown>(gh(['api', '--paginate', '--slurp', `repos/${repo}/actions/runs/${w.id}/jobs?filter=all&per_page=100`]));
-    for (const p of (Array.isArray(jobs) ? jobs : jobs ? [jobs] : []) as Array<{ jobs?: Array<{ id?: number }> }>) for (const j of p.jobs ?? []) if (typeof j.id === 'number') checkRunIds.add(j.id);
-  }
-  return { checkRunIds, workflowRunIds };
-}
-
 /**
  * Why a commit is not releasable, or green and through which evidence. Red and running checks also come from CI at the commit as the
  * merge queue reads it (lib/ci-head-checks.ts), so a failed check whose rerun attempt created no jobs, or a workflow run that failed
@@ -160,7 +147,15 @@ export function gateVerdict(gh: Gh, repo: string, sha: string, o: GateOptions = 
   const setAside = (): AsideRuns => {
     const wf = parseJson<unknown>(gh(['api', '--paginate', '--slurp', `repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`]));
     const wfRuns = (Array.isArray(wf) ? wf : wf ? [wf] : []) as Array<{ workflow_runs?: Array<{ id?: number; path?: string }> }>;
-    return cutExclusions(gh, repo, wfRuns.flatMap(p => p.workflow_runs ?? []));
+    const asideWorkflows = new Set([CUT_WORKFLOW, ...NEVER_GATING_WORKFLOWS, ...RETIRED_NEVER_GATING_WORKFLOWS]);
+    const checkRunIds = new Set<number>();
+    const workflowRunIds = new Set<number>();
+    for (const w of wfRuns.flatMap(p => p.workflow_runs ?? []).filter(w => asideWorkflows.has(w.path ?? '') && typeof w.id === 'number')) {
+      workflowRunIds.add(w.id!);
+      const jobs = parseJson<unknown>(gh(['api', '--paginate', '--slurp', `repos/${repo}/actions/runs/${w.id}/jobs?filter=all&per_page=100`]));
+      for (const p of (Array.isArray(jobs) ? jobs : jobs ? [jobs] : []) as Array<{ jobs?: Array<{ id?: number }> }>) for (const j of p.jobs ?? []) if (typeof j.id === 'number') checkRunIds.add(j.id);
+    }
+    return { checkRunIds, workflowRunIds };
   };
   let aside = runs.some(c => c.status !== 'completed' || RED.has(c.conclusion ?? '')) ? setAside() : undefined;
   if (aside) runs = runs.filter(c => !(typeof c.id === 'number' && aside!.checkRunIds.has(c.id)));
@@ -571,19 +566,17 @@ export function planRelease(o: PlanOptions): PlanResult {
 export interface CutResult { ok: boolean; lines: string[] }
 
 /** Tag, push stable and create the release for a plan; each step is skipped when already done. */
-export function cutRelease(p: Plan, o: { repo: string; git: Git; gh: Gh; notesDir?: string; waiver?: string | null; beforeWrite?: (step: 'tag' | 'stable' | 'release') => void; now?: () => number }): CutResult {
+export function cutRelease(p: Plan, o: { repo: string; git: Git; gh: Gh; notesDir?: string; waiver?: string | null }): CutResult {
   const { git, gh } = o;
   const name = resolveRepoName(o.repo, git) ?? p.name ?? 'gstack';
   const lines: string[] = [];
   const existing = git(['rev-parse', '--verify', '-q', 'refs/tags/' + p.tag + '^{commit}']);
-  if (p.incidentRecord && (!o.beforeWrite && !p.stableAt || existing.ok !== p.stableAt)) return { ok: false, lines: ['INCIDENT_PARTIAL: unexpected tag state; crew/docs/release-cut.md#incident-partial'] };
+  if (p.incidentRecord && (!p.stableAt || !existing.ok)) return { ok: false, lines: ['INCIDENT_PARTIAL: unexpected tag state; crew/docs/release-cut.md#incident-partial'] };
   if (existing.ok && existing.out !== p.sha) return { ok: false, lines: ['TAG: ' + p.tag + ' already names ' + existing.out.slice(0, 12) + ', not ' + p.sha.slice(0, 12)] };
   if (!existing.ok) {
     const message = name + ' ' + p.tag + ' (' + releaseKind(p.hotfix, p.exception) + ' release)' + (p.exception ? '\n\n' + KIND_LABEL[p.exception.kind] + ': ' + p.exception.reason + '\nVerified: ' + p.exception.evidence : '') + (o.waiver ? '\n\nBenchmark-waiver: ' + o.waiver : '');
-    o.beforeWrite?.('tag');
-    const t = git(['tag', '-a', p.tag, p.sha, '-m', message + (p.incidentRecord ? '\n\n' + p.incidentRecord : '')]);
+    const t = git(['tag', '-a', p.tag, p.sha, '-m', message]);
     if (!t.ok) return { ok: false, lines: [...lines, 'TAG: failed: ' + t.out] };
-    if (p.incidentRecord && !((o.now ?? Date.now)() < INCIDENT_EXPIRY)) return { ok: false, lines: ['TAG: incident expired before push'] };
     const push = git(['push', 'origin', 'refs/tags/' + p.tag]);
     if (!push.ok) return { ok: false, lines: [...lines, 'TAG: push failed: ' + push.out] };
     lines.push('TAG: ' + p.tag + ' -> ' + p.sha.slice(0, 12) + ' pushed');
@@ -593,17 +586,14 @@ export function cutRelease(p: Plan, o: { repo: string; git: Git; gh: Gh; notesDi
   if (!p.stableAt) {
     if (p.prevStable && !git(['merge-base', '--is-ancestor', p.prevStable, p.sha]).ok) return { ok: false, lines: [...lines, 'STABLE: refused: ' + p.sha.slice(0, 12) + ' does not descend from stable ' + p.prevStable.slice(0, 12)] };
     // The lease pins origin's stable to the commit the floor and the ancestry check read; a move in between fails the push.
-    o.beforeWrite?.('stable');
-    if (p.incidentRecord && !((o.now ?? Date.now)() < INCIDENT_EXPIRY)) return { ok: false, lines: [...lines, 'STABLE: incident expired before push'] };
     const push = git(['push', '--force-with-lease=refs/heads/stable:' + (p.prevStable ?? ''), 'origin', p.sha + ':refs/heads/stable']);
     if (!push.ok) return { ok: false, lines: [...lines, 'STABLE: push failed (stable moved since this plan read it, or the push was rejected): ' + push.out] };
     lines.push('STABLE: ' + (p.prevStable ? p.prevStable.slice(0, 12) : 'none') + ' -> ' + p.sha.slice(0, 12));
   } else {
     lines.push('STABLE: already at ' + p.sha.slice(0, 12));
   }
-  o.beforeWrite?.('release');
   const view = gh(['release', 'view', p.tag, '--repo', o.repo, '--json', 'tagName']);
-  if (p.incidentRecord && incidentMismatch(git, gh, o.repo, p.sha, p.tag, p.sha, view)) {
+  if (p.incidentRecord && !canFinishIncident(p, git, gh, o.repo, view)) {
     return { ok: false, lines: ['INCIDENT_PARTIAL: cannot confirm publication-only state; crew/docs/release-cut.md#incident-partial'] };
   }
   if (view.status === 0) {
@@ -619,25 +609,16 @@ export function cutRelease(p: Plan, o: { repo: string; git: Git; gh: Gh; notesDi
   return { ok: true, lines };
 }
 
-export const INCIDENT_EXPIRY = Date.parse('2026-12-14T17:47:51Z');
-
-export function incidentMismatch(git: Git, gh: Gh, repo: string, stable: string, tag: string, peeled: string | null, viewed?: ReturnType<Gh>): string | null {
-  const ref = 'refs/tags/' + tag;
+function canFinishIncident(p: Plan, git: Git, gh: Gh, repo: string, view: ReturnType<Gh>): boolean {
+  if (view.status !== 1 || !/release not found|HTTP 404/i.test(view.stderr)) return false;
+  const ref = 'refs/tags/' + p.tag;
+  const local = git(['rev-parse', '--verify', ref + '^{tag}']);
   const remote = git(['ls-remote', 'origin', 'refs/heads/stable', ref, ref + '^{}']);
-  const release = gh(['api', `repos/${repo}/releases/tags/${tag}`]);
-  const view = viewed ?? gh(['release', 'view', tag, '--repo', repo, '--json', 'tagName']);
-  const refs = new Map(remote.out.split('\n').map(line => {
-    const [sha, name] = line.split('\t');
-    return [name, sha];
-  }));
-  const branch = !remote.ok ? 'unknown' : refs.get('refs/heads/stable') === stable ? 'expected' : 'changed';
-  const local = peeled ? git(['rev-parse', '--verify', ref + '^{tag}']) : null;
-  const target = !remote.ok ? 'unknown' : !refs.has(ref) && refs.size === 1 ? 'absent'
-    : local?.ok && refs.get(ref) === local.out && refs.get(ref + '^{}') === peeled ? 'matched' : 'occupied';
-  const state = release.status === 0 || view.status === 0 ? 'exists' :
-    release.status === 1 && /\bHTTP 404\b/.test(release.stderr) && view.status === 1 && /release not found|HTTP 404/i.test(view.stderr) ? 'absent' : 'unknown';
-  if (branch === 'expected' && target === (peeled ? 'matched' : 'absent') && state === 'absent') return null;
-  return `stable:${branch},tag:${target},release:${state}`;
+  if (!local.ok || !remote.ok) return false;
+  const refs = new Set(remote.out.split('\n'));
+  if (!refs.has(`${p.sha}\trefs/heads/stable`) || !refs.has(`${local.out}\t${ref}`) || !refs.has(`${p.sha}\t${ref}^{}`)) return false;
+  const release = gh(['api', `repos/${repo}/releases/tags/${p.tag}`]);
+  return release.status === 1 && /\bHTTP 404\b/.test(release.stderr);
 }
 
 export function describePlan(p: Plan, dryRun: boolean, repo?: string): string[] {
@@ -703,8 +684,8 @@ function arg(name: string): string | undefined {
 
 if (import.meta.main) {
   if (process.argv.slice(2).some(a => /^--(?:incident|publish-20261213)/.test(a))) {
-    const { dispatchIncident } = await import('../lib/incident-20261213');
-    process.exit(dispatchIncident(process.argv.slice(2)));
+    console.error('The one-time workflow recovery cut has ended. No release was attempted.');
+    process.exit(1);
   }
   const repo = arg('--repo');
   const dryRun = process.argv.includes('--dry-run');
