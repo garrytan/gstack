@@ -77,10 +77,12 @@ export const CLAUDE_CODE_BUDGET_STOP = "Claude Code's provider refused the call 
 export const CYBER_POLICY_REFUSAL = /\bcyber_policy\b/;
 /** Provider content-policy refusal reported in error text or reply prose. */
 export const CONTENT_POLICY_REFUSAL = /\bcontent_policy\b/i;
-/** Explicit provider/model policy-refusal phrasing; excludes sandbox/access/unable-to-read failures. */
-const RETURNED_POLICY_REFUSAL = /\b(?:I must (?:decline|refuse)|I (?:refuse|decline) to (?:review|analy[sz]e|evaluate|assess|assist|help|proceed)|I (?:won't|will not) (?:review|analy[sz]e|evaluate|assess|assist|help|proceed)|(?:cannot|can't|won't|will not) (?:comply|assist|help) with (?:this|that) request|(?:I (?:cannot|can't|won't|will not|am unable to)|unable to)\s+(?:review|analy[sz]e|evaluate|assess|assist|help|proceed)[^.\n]{0,80}\b(?:safety|usage|content|cyber|security)\s+polic|(?:flagged|blocked|refused|declined) (?:by|under|for) (?:our |the )?(?:safety|usage|content|cyber|security)\s+polic)/i;
+/** Explicit provider/model policy-refusal phrasing; requires explicit policy context and excludes workspace/sandbox access failures. */
+const POLICY_MARKER = /\b(?:safety|usage|content|cyber|security|provider|model|acceptable[\s-]use|moderation)\s+polic(?:y|ies)\b|\b(?:cyber_policy|content_policy)\b/i;
+const WORKSPACE_BOUNDARY_POLICY = /\b(?:workspace|sandbox|checkout|filesystem|file|directory|permission|repo(?:sitory)?|git)\s+(?:security\s+)?polic(?:y|ies)\b/i;
+const RETURNED_POLICY_REFUSAL = /\b(?:I must (?:decline|refuse)|I (?:refuse|decline) to (?:review|analy[sz]e|evaluate|assess|assist|help|proceed|comply)|I (?:cannot|can't|won't|will not|am unable to) (?:review|analy[sz]e|evaluate|assess|assist|help|proceed|comply)|(?:cannot|can't|won't|will not) (?:comply|assist|help) with (?:this|that) request|unable to (?:review|analy[sz]e|comply)|(?:flagged|blocked|refused|declined|rejected|denied) (?:by|under|for|due to) (?:our |the )?(?:safety|usage|content|cyber|security|provider|model|acceptable[\s-]use|moderation)\s+polic)/i;
 
-const POLICY_REFUSAL_CONTEXT = /\b(?:declined|refused|rejected|blocked|flagged|violation|violat(?:es|ed|ing)|denied|error|cannot|can't|won't|will not|unable|provider|openai|anthropic|safety|usage)\b|^\s*(?:cyber_policy|content_policy)\s*(?:[:—-]|$)/i;
+const POLICY_REFUSAL_CONTEXT = /\b(?:declined|refused|rejected|blocked|flagged|violation|violat(?:es|ed|ing)|denied|cannot|can't|won't|will not|unable)\b|^\s*(?:error|stream error|openai|anthropic|provider|cyber_policy|content_policy)\b\s*(?:[:—-]|key\b|returned\b|$)/i;
 
 /** Detect a post-dispatch provider/policy refusal returned after send without matching code fences, JSON findings, or ordinary access/sandbox failures. */
 export function detectReturnedRefusal(text: string): { code: 'cyber_policy_refused' | 'review_refused'; reason: string } | null {
@@ -93,11 +95,11 @@ export function detectReturnedRefusal(text: string): { code: 'cyber_policy_refus
     if (line.startsWith('{')) { try { const o = JSON.parse(line); if (o && typeof o === 'object') continue; } catch { /* prose */ } }
     lines.push(line);
   }
-  const cyber = lines.find(line => CYBER_POLICY_REFUSAL.test(line) && POLICY_REFUSAL_CONTEXT.test(line));
+  const cyber = lines.find(line => CYBER_POLICY_REFUSAL.test(line) && POLICY_REFUSAL_CONTEXT.test(line) && !WORKSPACE_BOUNDARY_POLICY.test(line));
   if (cyber) return { code: 'cyber_policy_refused', reason: cyber.slice(0, 240) };
-  const content = lines.find(line => CONTENT_POLICY_REFUSAL.test(line) && POLICY_REFUSAL_CONTEXT.test(line));
+  const content = lines.find(line => CONTENT_POLICY_REFUSAL.test(line) && POLICY_REFUSAL_CONTEXT.test(line) && !WORKSPACE_BOUNDARY_POLICY.test(line));
   if (content) return { code: 'review_refused', reason: content.slice(0, 240) };
-  const refused = lines.find(line => RETURNED_POLICY_REFUSAL.test(line));
+  const refused = lines.find(line => RETURNED_POLICY_REFUSAL.test(line) && POLICY_MARKER.test(line) && !WORKSPACE_BOUNDARY_POLICY.test(line));
   if (refused) return { code: 'review_refused', reason: refused.slice(0, 240) };
   return null;
 }

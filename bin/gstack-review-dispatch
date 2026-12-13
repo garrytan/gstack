@@ -596,6 +596,10 @@ function passStep(cmd: string): number {
     if (moved) throw new BriefError(`${moved}'s files changed since pass ${m.pass} planned its slices, so its slices no longer cover that reader's diff exactly; start a fresh pass under a new --pass and --out, which plans them again`);
     const over = ceiling('gstack-review-dispatch stage', m.base, m.out, pending, m.diff_base, (m.review_exclude as PlanExclude) ?? null);
     if (over) { process.stderr.write(over.line + '\n'); return over.exit; }
+    const stageWorkdir = checkoutRoot();
+    for (const r of pending) {
+      if (r.docs_only && !outsideDocsScopeAt(stageWorkdir, r.diff_base ?? m.diff_base)) delete r.docs_only;
+    }
     const done = renderStage(m, stage, sectionTextsWithDocs(ROOT), branchDiff);
     writeManifest(file, m);
     process.stdout.write([`STAGE: ${stage} rendered=${done.length}`, ...done.map(r => readerLine(m, r))].join('\n') + '\n');
@@ -819,7 +823,7 @@ function main(): number {
       const tree = unavailable === undefined && rendered && 'tree' in rendered ? checkReviewedTree(output, typeof rendered.tree === 'string' ? rendered.tree : null) : undefined;
       const inputCheck = unavailable === undefined ? checkRequiredInput(output) : undefined;
       const explicitIncomplete = !!inputCheck && !inputCheck.ok && !!inputCheck.explicit;
-      const returnedRefusal = unavailable === undefined && !explicitIncomplete && !held() && !hasCleanMarker(reader, output) ? detectReturnedRefusal(output) : null;
+      const returnedRefusal = unavailable === undefined && !explicitIncomplete && !held() ? detectReturnedRefusal(output) : null;
       const refusalWithoutTree = !!returnedRefusal && (!tree || tree.ok || tree.reported === 'none');
       if (!refusalWithoutTree && tree && !tree.ok && mayBeUnavailable(reader) && !held()) {
         const why = `reviewed another tree: reported ${tree.reported}, expected ${tree.expected}`;

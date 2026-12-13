@@ -182,13 +182,28 @@ export const stopMarker = (o: { head: string; tree: string; run: string; at?: st
   ...(o.blocked ? { blocked: o.blocked } : {}),
 });
 
-/** Latest active blocked stop marker in the PR body's runs block; only a newer completed receipt at the same head clears it (never a started stub). */
+/**
+ * Place a blocked stop marker in the runs block; if the body currently carries a receipt at the
+ * same head, archive that superseded receipt into the runs block first and strip the top receipt
+ * fence so an earlier receipt at the same head never masks a newer blocked stop.
+ */
+export function placeBlockedStop(body: string, entry: ReceiptRun): string {
+  const current = extractReceipt(body).receipt;
+  let next = body;
+  if (current && typeof current.head === 'string' && current.head.toLowerCase() === entry.head.toLowerCase()) {
+    next = placeRunEntry(next, receiptRun(current));
+    next = next.replace(/```gstack-ship-receipt[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n)?/, '');
+  }
+  return placeRunEntry(next, entry);
+}
+
+/** Latest active blocked stop marker in the PR body's runs block; only a cleared rerun or newer completed receipt at the same head clears it (never a started stub). */
 export function latestBlockedStop(body: string, head?: string): ReceiptRun | null {
   const runs = receiptRuns(body);
   for (let i = runs.length - 1; i >= 0; i--) {
     const e = runs[i]!;
     if (head && e.head.toLowerCase() !== head.toLowerCase()) continue;
-    if (e.mark === 'stop' && e.blocked) return e;
+    if (e.mark === 'stop' && e.blocked) return e.cleared_by ? null : e;
     if (!e.mark && !e.status) return null;
   }
   return null;

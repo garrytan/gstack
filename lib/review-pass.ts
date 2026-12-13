@@ -331,7 +331,8 @@ export const CYBER_RETRIES: ReadonlyArray<{ name: string; model: PassModel; read
  * an outside voice of either family; with no step left the second-family read is missing.
  */
 export function planCyberRetry(m: Manifest, refused: PassReader, taken: ReadonlyArray<string> = []): PassReader | null {
-  const step = CYBER_RETRIES.slice(CYBER_RETRIES.findIndex(x => x.name === refused.name) + 1).find(x => !taken.includes(x.model.model_id.split('/')[0]!.toLowerCase()));
+  const step = CYBER_RETRIES.slice(CYBER_RETRIES.findIndex(x => x.name === refused.name) + 1)
+    .find(x => !taken.includes(x.model.model_id.split('/')[0]!.toLowerCase()) && !(refused.docs_only && x.read_only));
   if (!step || refused.role !== 'outside-voice') return null;
   const reader = readerKey('outside-voice', step.name);
   const existing = m.readers.find(x => x.reader === reader);

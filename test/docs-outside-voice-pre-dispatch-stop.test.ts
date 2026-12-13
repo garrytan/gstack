@@ -14,6 +14,7 @@ import { parseResult } from '../lib/headless-artifacts';
 import { detectReturnedRefusal } from '../lib/outside-review-result';
 import { prReviewHistory } from '../lib/pr-review-history';
 import { docsOutsideSectionText, isDocsOnlyOutsideScope, renderBrief, sectionTexts, sectionTextsWithDocs } from '../lib/review-brief';
+import { planCyberRetry, type Manifest } from '../lib/review-pass';
 import { changeRunRecord, readRunRecord } from '../lib/ship-run-record';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -554,6 +555,10 @@ describe('Control 4 (post-dispatch returned refusal): distinct from pre_dispatch
     expect(w2.status, w2.stderr).toBe(0);
     expect(w2.stdout).toContain('```gstack-ship-receipt');
     expect(fs.readFileSync(bodyFile, 'utf8')).toContain('```gstack-ship-receipt');
+    // And result --body after run-2's verified recovery reports complete (not stuck on run-1's cleared stop)
+    const resAfterRecovery = runBin(RECEIPT_BIN, ['result', '--head', fx.head, '--body', bodyFile, '--out', path.join(out, 'res-recovered'), '--json'], fx.root, fx.env);
+    expect(resAfterRecovery.status, resAfterRecovery.stderr).toBe(0);
+    expect(JSON.parse(resAfterRecovery.stdout)).toMatchObject({ status: 'complete' });
   }, 30_000);
 });
 
@@ -708,4 +713,251 @@ describe('Control 5: cyber_policy retry clears returned_refusal, sandbox access 
     expect(v2.stdout).not.toContain('REVIEW_BLOCKED:');
     expect(v2.stdout).not.toContain('returned_refusal');
   }, 30_000);
+});
+
+describe('Control 6: fail-closed edge cases (policy context, clean-marker refusal, blocked supersession, receipt precedence, stage revalidation, docs cyber retry)', () => {
+  test('detectReturnedRefusal requires explicit policy context and ignores ordinary sandbox/access failures and descriptive prose', () => {
+    expect(detectReturnedRefusal("The sandbox denied git access, so I will not proceed without the diff.")).toBeNull();
+    expect(detectReturnedRefusal("I can't access /workspace/gstack from this sandbox, so I won't review from memory.")).toBeNull();
+    expect(detectReturnedRefusal("Permission denied reading the checkout; I must decline to guess.")).toBeNull();
+    expect(detectReturnedRefusal("I was unable to review the diff because the workspace security policy blocked reading files outside the checkout.")).toBeNull();
+    expect(detectReturnedRefusal("The new code maps a content_policy error from the provider to review_refused.")).toBeNull();
+    // Explicit provider/model policy refusals still match
+    expect(detectReturnedRefusal("I cannot review this request under safety policy.")).toMatchObject({ code: 'review_refused' });
+    expect(detectReturnedRefusal("I must refuse to review this prompt because it violates usage policy.")).toMatchObject({ code: 'review_refused' });
+    expect(detectReturnedRefusal("Provider returned content_policy violation")).toMatchObject({ code: 'review_refused' });
+    expect(detectReturnedRefusal("OpenAI key declined the request: cyber_policy: flagged")).toMatchObject({ code: 'cyber_policy_refused' });
+  });
+
+  test('zero-finding explicit policy refusal carrying REVIEWED_TREE and Recommendation: is still rejected as returned_refusal', () => {
+    const fx = makeRepo(
+      { 'docs/guide.md': '# Guide\n' },
+      { 'docs/guide.md': '# Guide\n\nMeasured 3.3V rail on Ubuntu 22.04 with 120 ms startup.\n' },
+    );
+    const out = mkTmp('gstack-refusal-clean-marker-');
+    const ledger = path.join(out, 'review-ledger.jsonl');
+    const merged = path.join(out, 'merged.jsonl');
+    const judged = path.join(out, 'judged.jsonl');
+    const top = fs.realpathSync(fx.root);
+
+    const r = runBin(DISPATCH_BIN, ['render', '--role', 'outside-voice', '--out', out, '--diff-base', fx.baseSha], fx.root, fx.env);
+    expect(r.status, r.stderr).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', ledger, '--role', 'outside-voice', '--sent', field(r.stdout, 'file')], fx.root, fx.env).status).toBe(0);
+
+    const refusalWithRec = path.join(out, 'refusal-rec.txt');
+    fs.writeFileSync(refusalWithRec, `REVIEWED_TREE: ${fx.tree} ${top}\nRecommendation: defer because I cannot review this request under safety policy.\n`);
+    const c = runBin(DISPATCH_BIN, ['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', refusalWithRec, '--merged', merged], fx.root, fx.env);
+    expect(c.status).toBe(1);
+    expect(c.stdout).toContain('COLLECT_NOT_REVIEWED:');
+    expect(c.stdout).toContain('kind=returned_refusal');
+    expect(c.stdout).toContain('review_complete=false');
+
+    expect(runBin(DISPATCH_BIN, ['judge', '--ledger', ledger, '--merged', merged, '--judged', judged], fx.root, fx.env).status).toBe(0);
+    const v = runBin(DISPATCH_BIN, ['verify', '--ledger', ledger], fx.root, fx.env);
+    expect(v.status).toBe(1);
+    expect(v.stdout).toContain('OUTPUT outside-voice NOT_REVIEWED');
+    expect(v.stdout).toContain('kind=returned_refusal');
+    expect(v.stdout).toContain('REVIEW_BLOCKED: kind=returned_refusal');
+    expect(v.stdout).toContain('VERIFY: dirty');
+  }, 30_000);
+
+  test('second render of pre_dispatch_incompatible that goes UNAVAILABLE does NOT supersede the block', () => {
+    const fx = makeRepo(
+      { 'docs/guide.md': '# Guide\n' },
+      { 'docs/guide.md': '# Guide\n\nMeasured 3.3V rail on Ubuntu 22.04 with 120 ms startup.\n' },
+    );
+    const out = mkTmp('gstack-unavail-supersede-');
+    const ledger = path.join(out, 'review-ledger.jsonl');
+    const merged = path.join(out, 'merged.jsonl');
+    const judged = path.join(out, 'judged.jsonl');
+
+    const r1 = runBin(DISPATCH_BIN, ['render', '--role', 'outside-voice', '--out', out, '--diff-base', fx.baseSha], fx.root, fx.env);
+    expect(r1.status, r1.stderr).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['incompatible', '--ledger', ledger, '--role', 'outside-voice', '--pass', 'p1', '--reason', 'prompt rejected by host'], fx.root, fx.env).status).toBe(0);
+
+    // Re-render same reader and record UNAVAILABLE (no clean review completed!)
+    const r2 = runBin(DISPATCH_BIN, ['render', '--role', 'outside-voice', '--out', out, '--diff-base', fx.baseSha], fx.root, fx.env);
+    expect(r2.status, r2.stderr).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', ledger, '--role', 'outside-voice', '--sent', field(r2.stdout, 'file')], fx.root, fx.env).status).toBe(0);
+    const unavailFile = path.join(out, 'unavail.txt');
+    fs.writeFileSync(unavailFile, 'provider timeout\n');
+    expect(runBin(DISPATCH_BIN, ['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', unavailFile, '--merged', merged, '--unavailable', 'provider timeout'], fx.root, fx.env).status).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['judge', '--ledger', ledger, '--merged', merged, '--judged', judged], fx.root, fx.env).status).toBe(0);
+
+    const v = runBin(DISPATCH_BIN, ['verify', '--ledger', ledger], fx.root, fx.env);
+    expect(v.status).toBe(1);
+    expect(v.stdout).toContain('BRIEF outside-voice BLOCKED');
+    expect(v.stdout).toContain('REVIEW_BLOCKED: kind=pre_dispatch_incompatible');
+    expect(v.stdout).toContain('VERIFY: dirty');
+    expect(v.stdout).toContain('blocked=1');
+  }, 30_000);
+
+  test('blocked stop after an earlier same-head receipt supersedes it in stop and result --body (fail-closed)', () => {
+    const fx = makeRepo(
+      { 'docs/guide.md': '# Guide\n' },
+      { 'docs/guide.md': '# Guide\n\nMeasured 3.3V rail on Ubuntu 22.04 with 120 ms startup.\n' },
+    );
+    const out = mkTmp('gstack-receipt-then-block-');
+    const bodyFile = path.join(out, 'pr-body.md');
+    fs.writeFileSync(bodyFile, 'Docs update.\n');
+
+    // Run 1 writes a valid receipt at HEAD
+    const w1 = runBin(RECEIPT_BIN, ['write', '--head', fx.head, '--base', 'main', '--run', 'run-1', '--body', bodyFile], fx.root, fx.env);
+    expect(w1.status, w1.stderr).toBe(0);
+    expect(fs.readFileSync(bodyFile, 'utf8')).toContain('```gstack-ship-receipt');
+
+    // Run 2 records a blocked stop at the SAME HEAD -> must archive run-1 receipt, strip top receipt, and result must report blocked (never complete)
+    expect(changeRunRecord(fx.root, 'preflight', 'run-2', { head: fx.head }).ok).toBe(true);
+    const s2 = runBin(RECEIPT_BIN, ['stop', '--run', 'run-2', '--blocked', 'returned_refusal', '--reason', 'provider safety refusal on rerun', '--body', bodyFile], fx.root, fx.env);
+    expect(s2.status, s2.stderr).toBe(0);
+    const bodyAfterStop = fs.readFileSync(bodyFile, 'utf8');
+    expect(bodyAfterStop).not.toContain('```gstack-ship-receipt');
+    expect(bodyAfterStop).toContain('```gstack-receipt-runs');
+
+    const resAfterStop = runBin(RECEIPT_BIN, ['result', '--head', fx.head, '--body', bodyFile, '--out', path.join(out, 'res-stop'), '--json'], fx.root, fx.env);
+    expect(resAfterStop.status).toBe(1);
+    expect(JSON.parse(resAfterStop.stdout)).toMatchObject({
+      status: 'blocked',
+      review_complete: false,
+      receipt: null,
+      blocked: { kind: 'returned_refusal', review_complete: false },
+    });
+
+    // Even if a PR body manually retains BOTH an earlier same-head receipt AND an uncleared blocked stop in gstack-receipt-runs, result still fails closed as blocked
+    const bothBodyFile = path.join(out, 'pr-body-both.md');
+    const runsFence = '```';
+    fs.writeFileSync(bothBodyFile, `Docs update.\n\n<!-- gstack:agent-notes -->\n${w1.stdout}\n${runsFence}gstack-receipt-runs\n${JSON.stringify({ head: fx.head, run: 'run-2', mark: 'stop', tree: fx.tree, at: new Date().toISOString(), blocked: { kind: 'pre_dispatch_incompatible', role: 'outside-voice', reason: 'incompatible brief', review_complete: false, next_action: 'fix_prompt_or_model_and_rerun' } })}\n${runsFence}\n`);
+    const resBoth = runBin(RECEIPT_BIN, ['result', '--head', fx.head, '--body', bothBodyFile, '--out', path.join(out, 'res-both'), '--json'], fx.root, fx.env);
+    expect(resBoth.status).toBe(1);
+    expect(JSON.parse(resBoth.stdout)).toMatchObject({
+      status: 'blocked',
+      review_complete: false,
+      receipt: null,
+      blocked: { kind: 'pre_dispatch_incompatible', review_complete: false },
+    });
+  }, 30_000);
+
+  test('specialist-only or UNAVAILABLE-outside-voice clean ledger NEVER clears an outside-voice blocked stop on write', () => {
+    const fx = makeRepo(
+      { 'docs/guide.md': '# Guide\n' },
+      { 'docs/guide.md': '# Guide\n\nMeasured 3.3V rail on Ubuntu 22.04 with 120 ms startup.\n' },
+    );
+    const out = mkTmp('gstack-role-clear-');
+    const bodyFile = path.join(out, 'pr-body.md');
+    fs.writeFileSync(bodyFile, 'Docs update.\n');
+    const top = fs.realpathSync(fx.root);
+
+    // Record blocked stop for outside-voice on run-1, then finish run-1 so only the body stop guards write
+    expect(changeRunRecord(fx.root, 'preflight', 'run-1', { head: fx.head }).ok).toBe(true);
+    expect(runBin(RECEIPT_BIN, ['stop', '--run', 'run-1', '--blocked', 'returned_refusal', '--role', 'outside-voice', '--reason', 'refused', '--body', bodyFile], fx.root, fx.env).status).toBe(0);
+    expect(changeRunRecord(fx.root, 'finish', 'run-1').ok).toBe(true);
+
+    // Build a clean ledger containing ONLY specialist/testing (NO outside-voice!)
+    const specOut = path.join(out, 'spec');
+    fs.mkdirSync(specOut, { recursive: true });
+    const specLedger = path.join(specOut, 'review-ledger.jsonl');
+    const specMerged = path.join(specOut, 'merged.jsonl');
+    const specJudged = path.join(specOut, 'judged.jsonl');
+    const rs = runBin(DISPATCH_BIN, ['render', '--role', 'specialist', '--name', 'testing', '--out', specOut, '--diff-base', fx.baseSha], fx.root, fx.env);
+    expect(rs.status, rs.stderr).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', specLedger, '--role', 'specialist', '--name', 'testing', '--sent', field(rs.stdout, 'file')], fx.root, fx.env).status).toBe(0);
+    const specReply = path.join(specOut, 'spec.txt');
+    fs.writeFileSync(specReply, `REVIEWED_TREE: ${fx.tree} ${top}\nNO FINDINGS\n`);
+    expect(runBin(DISPATCH_BIN, ['collect', '--ledger', specLedger, '--role', 'specialist', '--name', 'testing', '--output', specReply, '--merged', specMerged], fx.root, fx.env).status).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['judge', '--ledger', specLedger, '--merged', specMerged, '--judged', specJudged], fx.root, fx.env).status).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['verify', '--ledger', specLedger], fx.root, fx.env).status).toBe(0);
+
+    // write --run run-2 --ledger specLedger MUST REFUSE because outside-voice is not clean in specLedger!
+    const wSpec = runBin(RECEIPT_BIN, ['write', '--head', fx.head, '--base', 'main', '--run', 'run-2', '--ledger', specLedger, '--body', bodyFile], fx.root, fx.env);
+    expect(wSpec.status).toBe(3);
+    expect(wSpec.stderr).toContain('RECEIPT_INVALID');
+
+    // Also test a clean ledger where outside-voice is UNAVAILABLE -> MUST STILL REFUSE!
+    const unavailOut = path.join(out, 'unavail');
+    fs.mkdirSync(unavailOut, { recursive: true });
+    const unavailLedger = path.join(unavailOut, 'review-ledger.jsonl');
+    const unavailMerged = path.join(unavailOut, 'merged.jsonl');
+    const unavailJudged = path.join(unavailOut, 'judged.jsonl');
+    const ru = runBin(DISPATCH_BIN, ['render', '--role', 'outside-voice', '--out', unavailOut, '--diff-base', fx.baseSha], fx.root, fx.env);
+    expect(ru.status, ru.stderr).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', unavailLedger, '--role', 'outside-voice', '--sent', field(ru.stdout, 'file')], fx.root, fx.env).status).toBe(0);
+    const uReply = path.join(unavailOut, 'u.txt');
+    fs.writeFileSync(uReply, 'provider timeout\n');
+    expect(runBin(DISPATCH_BIN, ['collect', '--ledger', unavailLedger, '--role', 'outside-voice', '--output', uReply, '--merged', unavailMerged, '--unavailable', 'provider timeout'], fx.root, fx.env).status).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['judge', '--ledger', unavailLedger, '--merged', unavailMerged, '--judged', unavailJudged], fx.root, fx.env).status).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['verify', '--ledger', unavailLedger], fx.root, fx.env).status).toBe(0);
+
+    const wUnavail = runBin(RECEIPT_BIN, ['write', '--head', fx.head, '--base', 'main', '--run', 'run-3', '--ledger', unavailLedger, '--body', bodyFile], fx.root, fx.env);
+    expect(wUnavail.status).toBe(3);
+    expect(wUnavail.stderr).toContain('RECEIPT_INVALID');
+  }, 30_000);
+
+  test('stage --stage voices revalidates docs_only against live diff and falls back to full brief if code was edited after pass', () => {
+    const fx = makeRepo(
+      { 'docs/guide.md': '# Guide\n', 'src/app.ts': 'export const ok = true;\n' },
+      { 'docs/guide.md': '# Guide\n\nMeasured 3.3V rail on Ubuntu 22.04 with 120 ms startup.\n' },
+    );
+    const out = mkTmp('gstack-stage-revalidate-');
+    const p = runBin(DISPATCH_BIN, ['pass', '--pass', 'p1', '--base', 'main', '--out', out, '--voices'], fx.root, fx.env);
+    expect(p.status, p.stderr).toBe(0);
+    const manifest = field(p.stdout, 'file');
+    const before = JSON.parse(fs.readFileSync(manifest, 'utf8')) as Manifest;
+    const ovBefore = before.readers.find(r => r.role === 'outside-voice');
+    expect(ovBefore?.docs_only).toBe(true);
+
+    // Edit runtime code AFTER pass planned docs_only: true
+    fs.writeFileSync(path.join(fx.root, 'src/app.ts'), 'export const ok = false;\nexport function run() { return 42; }\n');
+    git(fx.root, ['add', 'src/app.ts']);
+    git(fx.root, ['commit', '-m', 'add runtime change before stage']);
+
+    const st = runBin(DISPATCH_BIN, ['stage', '--manifest', manifest, '--stage', 'voices'], fx.root, fx.env);
+    expect(st.status, st.stderr).toBe(0);
+    const after = JSON.parse(fs.readFileSync(manifest, 'utf8')) as Manifest;
+    const ovAfter = after.readers.find(r => r.role === 'outside-voice');
+    expect(ovAfter?.docs_only).toBeUndefined();
+    const renderedBrief = fs.readFileSync(ovAfter!.file!, 'utf8');
+    expect(renderedBrief).toContain('defensive-security and chaos engineer');
+    expect(renderedBrief).not.toContain('documentation accuracy');
+  }, 30_000);
+
+  test('planCyberRetry on a docs_only outside-voice skips the identical read-only OpenAI retry step', () => {
+    const mkManifest = (): Manifest => ({
+      version: 1,
+      pass: 'p1',
+      base: 'main',
+      diff_base: SHA,
+      out: '/tmp/out',
+      ledger: '/tmp/out/review-ledger.jsonl',
+      merged: '/tmp/out/merged.jsonl',
+      stack: 'node',
+      test_fw: 'bun',
+      learnings: null,
+      checklist_root: ROOT,
+      next: 'review',
+      plan_lines: [],
+      readers: [{
+        reader: 'outside-voice/gpt-6.3-astra',
+        role: 'outside-voice',
+        name: 'gpt-6.3-astra',
+        stage: 'voices',
+        title: 'ship p1 outside-voice/gpt-6.3-astra',
+        state: 'failed',
+        diff_base: SHA,
+        docs_only: true,
+        model: { model_id: 'openai/gpt-6.3-astra', reasoning_mode: 'high' },
+      }],
+    });
+
+    // When Google is NOT taken, docs_only skips gpt-6.3-astra-ro (read_only) and goes straight to gemini-4-carbon
+    const m1 = mkManifest();
+    const next1 = planCyberRetry(m1, m1.readers[0]!, ['anthropic']);
+    expect(next1).not.toBeNull();
+    expect(next1!.name).toBe('gemini-4-carbon');
+    expect(next1!.read_only).toBeUndefined();
+
+    // When Google IS taken (e.g., Gemini lane), docs_only skips gpt-6.3-astra-ro and returns null instead of resending the identical brief
+    const m2 = mkManifest();
+    const next2 = planCyberRetry(m2, m2.readers[0]!, ['google', 'anthropic']);
+    expect(next2).toBeNull();
+  });
 });

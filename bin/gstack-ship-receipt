@@ -43,7 +43,8 @@ import { ghSpawnSync } from '../lib/gh-poll';
 import { handOff, hostPublishes } from '../lib/host-publish';
 import { EXIT, exitTableHelp, NO_STOP_CLASSES, type PregateFile, type ShipReceipt } from '../lib/headless-artifacts';
 import { gateOutcomeLine } from '../lib/gate-outcomes';
-import { DEFAULT_BLOCKED_NEXT_ACTION, formatReviewBlockedLine, latestBlockedFromLedger, readLedger, verify as verifyReviewLedger } from '../lib/review-ledger';
+import { DEFAULT_BLOCKED_NEXT_ACTION, formatReviewBlockedLine, latestBlockedFromLedger, readLedger, roleOf, verify as verifyReviewLedger } from '../lib/review-ledger';
+import { verifySlices } from '../lib/review-slices';
 import { resultLine, resultLineWithDocs } from '../lib/result-codes';
 import { versionAtRef } from '../lib/restamp';
 import { branchSides } from '../lib/stamp-only';
@@ -71,7 +72,7 @@ import { renderMode, repoVisibility } from '../lib/approval-record';
 import { appliedGateDispositions, gateDispositionText, publicGateDisposition } from '../lib/gate-dispositions';
 import { securityFingerprints } from '../lib/security-findings';
 import { laneExceptionBodyLines } from '../lib/test-lane-exception';
-import { abandonMarker, historyLine, latestBlockedStop, placeRunEntry, prReviewHistory, receiptedRun, reviewRoute, runStub, stopFrom, stopMarker, stopReviewLoop } from '../lib/pr-review-history';
+import { abandonMarker, historyLine, latestBlockedStop, placeBlockedStop, placeRunEntry, prReviewHistory, receiptedRun, reviewRoute, runStub, stopFrom, stopMarker, stopReviewLoop } from '../lib/pr-review-history';
 import { changeRunRecord, readRunRecord } from '../lib/ship-run-record';
 import { splitAgentNotes, withAgentNotes } from '../lib/agent-notes';
 import { hasReceiptFooter, isReceiptFooterEnabled, removeReceiptFooter, syncReceiptFooter } from '../lib/pr-receipt-footer';
@@ -308,7 +309,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   }
   const resolvedHeadEarly = (headSha ?? head).toLowerCase();
   const ledgerArg = flag(rest, '--ledger');
-  let cleanLedgerVerified = false;
+  let verifiedCleanLedger: { verified: ReturnType<typeof verifyReviewLedger>; cleanRolesAtHeadTree: Set<string> } | null = null;
   if (ledgerArg) {
     if (!fs.existsSync(ledgerArg)) {
       process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `--ledger ${ledgerArg} does not exist; nothing written`) + '\n');
@@ -324,13 +325,32 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `review ledger ${ledgerArg} did not verify clean (briefs=${verified.briefs}); an empty or dirty ledger cannot certify a ship receipt; nothing written`) + '\n');
       return EXIT.refused;
     }
+    const ledgerEvents = readLedger(ledgerArg);
+    const badSlice = verifySlices(ledgerEvents, verified.rows).find(r => r.status !== 'MATCH');
+    if (badSlice) {
+      process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `review ledger ${ledgerArg} failed slice verification (${badSlice.reader} ${badSlice.status}: ${badSlice.detail}); nothing written`) + '\n');
+      return EXIT.refused;
+    }
     const headTreeNow = git(['rev-parse', `${resolvedHeadEarly}^{tree}`], repoRoot)?.toLowerCase() ?? '';
-    const boundToTree = !!headTreeNow && readLedger(ledgerArg).some(e => e.event === 'rendered' && typeof e.tree === 'string' && e.tree.toLowerCase().startsWith(headTreeNow + ' '));
+    const boundToTree = !!headTreeNow && ledgerEvents.some(e => e.event === 'rendered' && typeof e.tree === 'string' && e.tree.toLowerCase().startsWith(headTreeNow + ' '));
     if (!boundToTree) {
       process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `review ledger ${ledgerArg} has no rendered brief bound to HEAD's tree ${headTreeNow.slice(0, 12) || 'unknown'}; nothing written`) + '\n');
       return EXIT.refused;
     }
-    cleanLedgerVerified = true;
+    const briefRows = verified.rows.filter(r => r.kind === 'BRIEF');
+    const matchedReaders = new Set(briefRows.filter(r => r.status === 'MATCH').map(r => r.reader.replace(/@\d+$/, '')));
+    const cleanRolesAtHeadTree = new Set<string>();
+    for (const e of ledgerEvents) {
+      if (e.event === 'rendered' && typeof e.reader === 'string' && typeof e.tree === 'string'
+        && e.tree.toLowerCase().startsWith(headTreeNow + ' ') && matchedReaders.has(e.reader)) {
+        const role = roleOf(e.reader);
+        const roleRows = briefRows.filter(r => roleOf(r.reader.replace(/@\d+$/, '')) === role);
+        if (roleRows.length > 0 && roleRows.every(r => r.status === 'MATCH' || r.status === 'SUPERSEDED')) {
+          cleanRolesAtHeadTree.add(role);
+        }
+      }
+    }
+    verifiedCleanLedger = { verified, cleanRolesAtHeadTree };
   }
   const runRec = readRunRecord(repoRoot);
   if (runRec.kind === 'record' && runRec.record.state === 'stopped' && runRec.record.stop?.blocked && runRec.record.stop.head.toLowerCase() === resolvedHeadEarly) {
@@ -359,7 +379,13 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   const activeBlockedForWrite = (candidateBody: string) => {
     const stop = latestBlockedStop(candidateBody, resolvedHeadEarly);
     if (!stop?.blocked) return null;
-    if (writeRun && !sameRun(stop.run, writeRun) && cleanLedgerVerified) return null;
+    if (writeRun && !sameRun(stop.run, writeRun) && verifiedCleanLedger) {
+      const blockedRole = stop.blocked.role?.trim();
+      const roleCleared = blockedRole
+        ? verifiedCleanLedger.cleanRolesAtHeadTree.has(blockedRole)
+        : verifiedCleanLedger.verified.unavailable === 0 && verifiedCleanLedger.cleanRolesAtHeadTree.size > 0;
+      if (roleCleared) return null;
+    }
     return stop.blocked;
   };
   const bodyFile = flag(rest, '--body');
@@ -825,14 +851,15 @@ function cmdResult(rest: string[], json: boolean): number {
     const err = postBody(rest, pr, removeReceiptFooter(targetBody), { stderrHandoff: json });
     if (err) process.stderr.write(`RECEIPT_FOOTER: failed to ${label} (${err})\n`);
   };
+  const blockedStop = latestBlockedStop(body, head);
+  if (blockedStop?.blocked) {
+    if (hasReceiptFooter(body)) stripLiveFooter('remove footer on blocked stop');
+    const base = flag(rest, '--base') ?? (repoRoot ? resolveBaseBranch(repoRoot) : undefined);
+    return writeBlockedRunRecord({ blocked: blockedStop.blocked, head, pr, base, source, repoRoot, out: flag(rest, '--out'), json, incomplete });
+  }
   const bound = bindReceipt(body, pr, [head], { conditional: true });
   if (!bound.ok) {
     if (hasReceiptFooter(body)) stripLiveFooter('remove stale footer');
-    const blockedStop = latestBlockedStop(body, head);
-    if (blockedStop?.blocked) {
-      const base = flag(rest, '--base') ?? (repoRoot ? resolveBaseBranch(repoRoot) : undefined);
-      return writeBlockedRunRecord({ blocked: blockedStop.blocked, head, pr, base, source, repoRoot, out: flag(rest, '--out'), json, incomplete });
-    }
     return refused(bound.code, bound.message);
   }
   const red = bound.receipt.base_red;
@@ -851,6 +878,15 @@ function cmdResult(rest: string[], json: boolean): number {
     } else if (!live.head.toLowerCase().startsWith(head.toLowerCase())) {
       return refused('QUEUE_RECEIPT_STALE', `PR #${pr}'s head moved from ${head.slice(0, 12)} to ${live.head.slice(0, 12)} before footer update`);
     } else if (live.body !== body) {
+      const liveBlocked = latestBlockedStop(live.body, head);
+      if (liveBlocked?.blocked) {
+        if (hasReceiptFooter(live.body)) {
+          const err = postBody(rest, pr, removeReceiptFooter(live.body), { stderrHandoff: json });
+          if (err) return incomplete(`${err}; blocked PR footer was not removed`);
+        }
+        const base = flag(rest, '--base') ?? (repoRoot ? resolveBaseBranch(repoRoot) : undefined);
+        return writeBlockedRunRecord({ blocked: liveBlocked.blocked, head, pr, base, source, repoRoot, out: flag(rest, '--out'), json, incomplete });
+      }
       const liveBound = bindReceipt(live.body, pr, [head], { conditional: true });
       if (!liveBound.ok) {
         if (hasReceiptFooter(live.body)) {
@@ -1641,7 +1677,7 @@ function cmdStop(rest: string[]): number {
       const safe = keepsInternalIds(blocked.reason, process.cwd(), process.env, flag(rest, '--repo'));
       if (!safe) blocked = { ...blocked, reason: redactInternalIds(blocked.reason) };
       const marker = stopMarker({ head: headNow, tree: treeNow, run, blocked });
-      const next = removeReceiptFooter(placeRunEntry(read.body, marker));
+      const next = removeReceiptFooter(placeBlockedStop(read.body, marker));
       const leaks = [...publicReceiptLeaks({ stop: marker }), ...runsBlockLeaks(next)];
       const visibility = leaks.length ? repoVisibility(process.cwd(), process.env, flag(rest, '--repo')) : 'private';
       if (renderMode(visibility, false) !== 'full') {
