@@ -1,0 +1,1 @@
+- Fixed the `/plan-ceo-review` stop gate timing out on Windows by resolving the project slug in-process instead of spawning `bin/gstack-slug` through Git Bash.

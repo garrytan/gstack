@@ -35,7 +35,7 @@ beforeEach(() => {
   commit('seed');
 });
 afterEach(() => {
-  for (const d of [state, skills, repo, work]) fs.rmSync(d, { recursive: true, force: true });
+  for (const d of [state, skills, repo, work]) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
 function git(...args: string[]): string {
@@ -59,7 +59,7 @@ function transcript(lines: string[], name = 'transcript.jsonl'): string {
   fs.writeFileSync(file, `${lines.join('\n')}\n`);
   return file;
 }
-const baseEnv = (env: Record<string, string> = {}) => hookEnv(state, skills, { GSTACK_CEO_REVIEW_GATE: 'on', GSTACK_CEO_REVIEW_OUTPUT: '', ...env });
+const baseEnv = (env: Record<string, string> = {}) => hookEnv(state, skills, { GSTACK_CEO_REVIEW_GATE: 'on', GSTACK_CEO_REVIEW_OUTPUT: '', GSTACK_PROJECT_SLUG: '', ...env });
 function stop(lines: string[], extra: Record<string, unknown> = {}, env: Record<string, string> = {}) {
   const payload = { session_id: 'sess-1', transcript_path: transcript(lines), cwd: repo, hook_event_name: 'Stop', stop_hook_active: false, ...extra };
   return runHook(HOOK, JSON.stringify(payload), baseEnv(env));
@@ -206,6 +206,18 @@ describe('released when a candidate is met', () => {
     const out = json(stop([...LOADED, DONE], {}, { GSTACK_PROJECT_SLUG: 'ceo-fixture' }).stdout);
     expect(out.systemMessage).toContain('released session=sess-1 skill=plan-ceo-review file=2026-11-05-checkout.md');
   });
+
+  test('met via a ceo-plans file under the derived repo slug without spawning gstack-slug', () => {
+    git('remote', 'add', 'origin', 'https://github.com/acme/checkout.git');
+    const noBash = { GSTACK_GIT_BASH: path.join(work, 'missing-bash') };
+    const blocked = json(stop([...LOADED, DONE], {}, noBash).stdout);
+    expect(blocked.decision).toBe('block');
+    put(path.join(state, 'projects', 'acme-checkout', 'ceo-plans', '2026-11-05-derived.md'), RANKED);
+    const released = json(stop([...LOADED, DONE], { stop_hook_active: true }, noBash).stdout);
+    expect(released.decision).toBeUndefined();
+    expect(released.systemMessage).toContain('released session=sess-1 skill=plan-ceo-review file=2026-11-05-derived.md blocked=1');
+    expect(fs.readFileSync(HOOK, 'utf8')).not.toMatch(/runBin\(['"]gstack-slug['"]/);
+  });
 });
 
 describe('final turns only', () => {
@@ -336,6 +348,16 @@ describe('errors fail open with an error marker', () => {
     const out = json(stop([...LOADED, DONE]).stdout);
     expect(out.decision).toBeUndefined();
     expect(out.systemMessage).toMatch(/code=GATE_STATE/);
+  });
+
+  test('a missing working directory fails open with GATE_SLUG', () => {
+    const missing = path.join(work, 'deleted-repo');
+    const r = stop([...LOADED, DONE], { cwd: missing });
+    expect(r.code).toBe(0);
+    const out = json(r.stdout);
+    expect(out.decision).toBeUndefined();
+    expect(out.systemMessage).toMatch(/^GSTACK_GATE ceo-review-gate error session=sess-1 code=GATE_SLUG why=/);
+    expect(record().hooks['ceo-review-gate'].errors[0].code).toBe('GATE_SLUG');
   });
 });
 
