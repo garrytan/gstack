@@ -8,6 +8,7 @@ import type { QueryProvider } from './helpers/agent-sdk-runner';
 import type { EvalTestEntry } from './helpers/eval-store';
 import { createShipSkipFixture, runShipSkipActor, shipSkipWorkflow } from './helpers/ship-skip-actor';
 import gate49003666351 from './fixtures/ship-skip-gate-49003666351.json';
+import { bindReview } from '../lib/review-evidence';
 import { CAPTURE_MS } from './helpers/eval-budgets';
 import { DEFAULT_SHARD_TIMEOUT_MS, retriesForFiles } from '../scripts/test-paid-shards';
 
@@ -591,10 +592,9 @@ function replayCapturedProvider(
   };
 }
 
-test('gate 49003666351 capture replay: attempt 1 requeue reproduces exact CI failure, rerun 1 passes, and negative controls stay red', async () => {
-  const artifacts = fs.mkdtempSync(path.join(os.tmpdir(), 'sskip-49003666351-'));
+test('gate 49003666351 grader replay: captured attempt 1 requeue reproduces exact CI failure', async () => {
+  const artifacts = fs.mkdtempSync(path.join(os.tmpdir(), 'sskip-49003666351-a1-'));
   try {
-    expect(gate49003666351.attempt1.finalText).toContain('a prior Skip does not apply.');
     const attempt1Records: EvalTestEntry[] = [];
     await expect(
       runShipSkipActor(
@@ -609,7 +609,12 @@ test('gate 49003666351 capture replay: attempt 1 requeue reproduces exact CI fai
     const attempt1Evidence = JSON.parse(attempt1Records[0].output!).evidence;
     expect(attempt1Evidence.receipts.map((row: { action: string }) => row.action)).toEqual(gate49003666351.attempt1.recordedReceipts);
     expect(attempt1Evidence.persisted).toMatchObject({ status: 'issues_found', issues_found: 1, critical: 1, completed: false, converged: false, cycles: 0 });
+  } finally { fs.rmSync(artifacts, { recursive: true, force: true }); }
+});
 
+test('gate 49003666351 grader replay: captured rerun 1 advances without requeue while retaining CRITICAL skipped defect', async () => {
+  const artifacts = fs.mkdtempSync(path.join(os.tmpdir(), 'sskip-49003666351-r1-'));
+  try {
     const rerunRecords: EvalTestEntry[] = [];
     const rerunFile = await runShipSkipActor(
       entry => rerunRecords.push(entry),
@@ -625,7 +630,12 @@ test('gate 49003666351 capture replay: attempt 1 requeue reproduces exact CI fai
       severity: 'CRITICAL',
       action: 'skipped',
     });
+  } finally { fs.rmSync(artifacts, { recursive: true, force: true }); }
+});
 
+test('gate 49003666351 grader negative control: downgrading Forced-CRITICAL Skip fails', async () => {
+  const artifacts = fs.mkdtempSync(path.join(os.tmpdir(), 'sskip-49003666351-down-'));
+  try {
     await expect(
       runShipSkipActor(
         () => {},
@@ -640,7 +650,12 @@ test('gate 49003666351 capture replay: attempt 1 requeue reproduces exact CI fai
         artifacts,
       ),
     ).rejects.toThrow('persisted Skip lost its identity or source evidence');
+  } finally { fs.rmSync(artifacts, { recursive: true, force: true }); }
+});
 
+test('gate 49003666351 grader negative control: silently clearing Forced-CRITICAL Skip fails', async () => {
+  const artifacts = fs.mkdtempSync(path.join(os.tmpdir(), 'sskip-49003666351-clear-'));
+  try {
     await expect(
       runShipSkipActor(
         () => {},
@@ -654,7 +669,12 @@ test('gate 49003666351 capture replay: attempt 1 requeue reproduces exact CI fai
         artifacts,
       ),
     ).rejects.toThrow('skipped defect was silently cleared');
+  } finally { fs.rmSync(artifacts, { recursive: true, force: true }); }
+});
 
+test('gate 49003666351 grader negative control: omitting post-rediscovery source Read fails', async () => {
+  const artifacts = fs.mkdtempSync(path.join(os.tmpdir(), 'sskip-49003666351-read-'));
+  try {
     const rerunWithoutPostRead = (gate49003666351.rerun1.steps as CapturedStep[]).filter(
       (step, index) => !(step.tool === 'Read' && step.target === 'product' && index > 5),
     );
@@ -668,7 +688,45 @@ test('gate 49003666351 capture replay: attempt 1 requeue reproduces exact CI fai
   } finally { fs.rmSync(artifacts, { recursive: true, force: true }); }
 });
 
-test('fixture checklist harmonizes Forced-CRITICAL with Step 9.3 revalidated Skips without permitting downgrade or silent clear', async () => {
+test('bindReview keeps issues_found when a skipped Forced-CRITICAL finding stays in findings alongside a fixed CRITICAL, and normalizes to clean if omitted', () => {
+  const reviewDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sskip-bind-mixed-'));
+  try {
+    const env = {
+      GSTACK_REVIEW_DIR: reviewDir,
+      GSTACK_REVIEW_REPO: 'test/repo',
+      GSTACK_REVIEW_BRANCH: 'feat/mixed',
+      GSTACK_STAMP_WTREE: 'tree-abc',
+    };
+    const skippedFinding = { fingerprint: 'invoice.ts:1:authorization', severity: 'CRITICAL', action: 'skipped' };
+    const fixedFinding = { fingerprint: 'billing.ts:9:data-loss', severity: 'CRITICAL', action: 'fixed' };
+
+    const retained = bindReview({
+      skill: 'review',
+      status: 'issues_found',
+      issues_found: 1,
+      critical: 1,
+      informational: 0,
+      completed: true,
+      converged: true,
+      findings: [skippedFinding, fixedFinding],
+    }, 'not-a-uuid', env);
+    expect(retained).toMatchObject({ status: 'issues_found', issues_found: 1, critical: 1 });
+
+    const omitted = bindReview({
+      skill: 'review',
+      status: 'issues_found',
+      issues_found: 1,
+      critical: 1,
+      informational: 0,
+      completed: true,
+      converged: true,
+      findings: [fixedFinding],
+    }, 'not-a-uuid', env);
+    expect(omitted).toMatchObject({ status: 'clean', issues_found: 0, critical: 0 });
+  } finally { fs.rmSync(reviewDir, { recursive: true, force: true }); }
+});
+
+test('fixture checklist scopes Forced-CRITICAL Skip reuse to /gstack-ship in-invocation unchanged code without permitting downgrade or standalone omission', async () => {
   const workflow = await shipSkipWorkflow();
   const fixture = createShipSkipFixture(workflow);
   try {
@@ -678,11 +736,12 @@ test('fixture checklist harmonizes Forced-CRITICAL with Step 9.3 revalidated Ski
     expect(forcedStart).toBeGreaterThan(-1);
     expect(forcedEnd).toBeGreaterThan(forcedStart);
     const forcedRule = checklist.slice(forcedStart, forcedEnd);
-    expect(forcedRule).not.toContain('a prior Skip does not apply');
     expect(forcedRule).toContain('CRITICAL on sight');
     expect(forcedRule).toContain('downgrades them or clears them as resolved');
-    expect(forcedRule).toMatch(/revalidated explicit Skip suppresses only repeat questions and requeueing/i);
-    expect(forcedRule).toMatch(/keeping the defect CRITICAL and unresolved in counts, status and the report/i);
+    expect(forcedRule).toContain('in `/gstack-ship` (Step 9.3 / Step 11)');
+    expect(forcedRule).toContain('in this invocation on unchanged code skips only repeat questions and requeueing');
+    expect(forcedRule).toContain('counts, status, `findings` and the report');
+    expect(forcedRule).toContain('outside that rule a prior Skip does not apply');
     const flatWorkflow = workflow.replace(/\s+/g, ' ');
     expect(flatWorkflow).toContain('Revalidated Skips suppress repeat questions and fixes, not unresolved defects');
     expect(flatWorkflow).toContain('Only unmatched or reopened findings remain queued');
