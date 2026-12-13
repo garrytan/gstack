@@ -16,9 +16,19 @@ import type { RecordError } from './approval-record';
 import { spawnSync } from './spawn-sync';
 
 export type RunState = 'open' | 'stopped' | 'finished' | 'abandoned';
+export interface RunStopBlocked {
+  kind: 'pre_dispatch_incompatible' | 'returned_refusal';
+  reader?: string;
+  role?: string;
+  pass?: string;
+  brief_sha?: string;
+  reason: string;
+  review_complete: false;
+  next_action: string;
+}
 export interface RunRecord {
   v: 1; run: string; state: RunState; pr?: number; head: string; started_at: string; beat_at: string;
-  stop?: { head: string; tree: string };
+  stop?: { head: string; tree: string; blocked?: RunStopBlocked; blocked_all?: RunStopBlocked[] };
   claim?: { grant: string; stop_run?: string; stop_head: string; findings: string[]; pr?: number };
   ended_by?: string; reason?: string;
   /** The harness process preflight ran under (GST-3546): once it is provably gone, abandon takes the run at any age and it stops holding gstack upgrades. */
@@ -118,6 +128,12 @@ function invalid(o: any): string | null {
   if (!SHA.test(String(o.head)) || !Number.isFinite(Date.parse(o.started_at)) || !Number.isFinite(Date.parse(o.beat_at))) return 'head, started_at or beat_at is missing or malformed';
   if (o.pr !== undefined && !(Number.isInteger(o.pr) && o.pr > 0)) return 'pr is not a PR number';
   if (o.stop !== undefined && !(SHA.test(String(o.stop?.head)) && SHA.test(String(o.stop?.tree)))) return 'stop is not {head, tree}';
+  if (o.stop?.blocked !== undefined) {
+    const b = o.stop.blocked;
+    if (!b || typeof b !== 'object' || Array.isArray(b) || !['pre_dispatch_incompatible', 'returned_refusal'].includes(b.kind)
+      || typeof b.reason !== 'string' || !b.reason.trim() || b.review_complete !== false
+      || typeof b.next_action !== 'string' || !b.next_action.trim()) return 'stop.blocked is malformed';
+  }
   if (o.claim !== undefined && !(typeof o.claim?.grant === 'string' && SHA.test(String(o.claim.stop_head)) && Array.isArray(o.claim.findings))) return 'claim is not {grant, stop_head, findings}';
   return null;
 }
