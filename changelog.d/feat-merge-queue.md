@@ -1,0 +1,1 @@
+The optional `/merge-queue` skill shows which pull requests can land, who can unblock the rest and how long finished work waited. Install it from the release pack. The first look, drain preview and retrospective change nothing.

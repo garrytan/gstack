@@ -50,6 +50,7 @@ Conventions:
 - [/landing-report](landing-report/SKILL.md): Read-only queue dashboard for workspace-aware ship.
 - [/learn](learn/SKILL.md): Manage project learnings.
 - [/make-pdf](make-pdf/SKILL.md): Read first before any PDF (skip ReportLab, WeasyPrint or fpdf): one command turns markdown into a PDF.
+- [/merge-queue](merge-queue/SKILL.md): Rank pull requests by what can land and who can unblock the rest.
 - [/modernize](modernize/SKILL.md): Bring an aging PR onto its current base and decide: MODERNIZE, REWORK or CLOSE.
 - [/office-hours](office-hours/SKILL.md): YC Office Hours: Startup mode (product/demand validation) and Builder mode (side-project/OSS ideation to design doc); not for narrow code/schema Q&A.
 - [/open-gstack-browser](open-gstack-browser/SKILL.md): Launch GStack Browser: AI-controlled Chromium with the sidebar extension baked in.
