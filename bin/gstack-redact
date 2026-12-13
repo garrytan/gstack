@@ -28,6 +28,7 @@
  * Security note: this is a GUARDRAIL, not airtight enforcement. A determined
  * user can always bypass it (direct gh/git). It catches accidents.
  */
+import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { spawnSync } from "child_process";
@@ -51,6 +52,504 @@ const CEILING_NOTE =
 
 const MANAGED_MARKER = "# gstack-redact pre-push (managed)";
 
+const HARDLINK_UNSUPPORTED_CODES = new Set(["EXDEV", "ENOTSUP", "ENOSYS", "EINVAL"]);
+
+export interface HookIo {
+  lstatSync: (p: fs.PathLike) => fs.BigIntStats;
+  statSync: (p: fs.PathLike) => fs.Stats;
+  fstatSync: (fd: number) => fs.BigIntStats;
+  readlinkBufferSync: (p: fs.PathLike) => Buffer;
+  openSync: (p: fs.PathLike, flags: fs.OpenMode, mode?: fs.Mode) => number;
+  readFileBufferSync: (p: fs.PathOrFileDescriptor) => Buffer;
+  writeSync: (fd: number, buf: Buffer, offset: number, length: number) => number;
+  closeSync: (fd: number) => void;
+  linkSync: (existingPath: fs.PathLike, newPath: fs.PathLike) => void;
+  symlinkSync: (target: fs.PathLike, p: fs.PathLike) => void;
+  renameSync: (oldPath: fs.PathLike, newPath: fs.PathLike) => void;
+  unlinkSync: (p: fs.PathLike) => void;
+  chmodSync: (p: fs.PathLike, mode: fs.Mode) => void;
+  writeStdout: (s: string) => void;
+  writeStderr: (s: string) => void;
+}
+
+const DEFAULT_HOOK_IO: HookIo = {
+  lstatSync: (p) => fs.lstatSync(p, { bigint: true }),
+  statSync: (p) => fs.statSync(p),
+  fstatSync: (fd) => fs.fstatSync(fd, { bigint: true }),
+  readlinkBufferSync: (p) => fs.readlinkSync(p, { encoding: "buffer" }) as Buffer,
+  openSync: (p, flags, mode) => fs.openSync(p, flags, mode),
+  readFileBufferSync: (p) => fs.readFileSync(p),
+  writeSync: (fd, buf, offset, length) => fs.writeSync(fd, buf, offset, length),
+  closeSync: (fd) => fs.closeSync(fd),
+  linkSync: (existingPath, newPath) => fs.linkSync(existingPath, newPath),
+  symlinkSync: (target, p) => fs.symlinkSync(target, p),
+  renameSync: (oldPath, newPath) => fs.renameSync(oldPath, newPath),
+  unlinkSync: (p) => fs.unlinkSync(p),
+  chmodSync: (p, mode) => fs.chmodSync(p, mode),
+  writeStdout: (s) => { process.stdout.write(s); },
+  writeStderr: (s) => { process.stderr.write(s); },
+};
+
+type InspectedHook =
+  | { kind: "absent" }
+  | { kind: "error"; message: string }
+  | { kind: "symlink"; stat: fs.BigIntStats; rawTarget: Buffer; existing: string; isManaged: boolean }
+  | { kind: "file"; stat: fs.BigIntStats; existing: string; isManaged: boolean };
+
+function lstatOrNull(io: HookIo, targetPath: string): fs.BigIntStats | null {
+  try {
+    return io.lstatSync(targetPath);
+  } catch (e: unknown) {
+    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+    throw e;
+  }
+}
+
+function sameInode(a: fs.BigIntStats | null, b: fs.BigIntStats): boolean {
+  return a !== null && a.dev === b.dev && a.ino === b.ino;
+}
+
+function sameRegularSnapshot(a: fs.BigIntStats | null, b: fs.BigIntStats): boolean {
+  return (
+    a !== null &&
+    a.isFile() &&
+    a.dev === b.dev &&
+    a.ino === b.ino &&
+    a.size === b.size &&
+    a.mtimeNs === b.mtimeNs &&
+    a.mode === b.mode
+  );
+}
+
+function changedMessage(hookPath: string): string {
+  return `gstack-redact: ${hookPath} changed during install; refusing to overwrite. Rerun to try again.\n`;
+}
+
+function writeAllSync(io: HookIo, fd: number, data: Buffer): void {
+  let offset = 0;
+  while (offset < data.length) {
+    const n = io.writeSync(fd, data, offset, data.length - offset);
+    if (n <= 0) throw new Error("gstack-redact: short write (0 bytes written)");
+    offset += n;
+  }
+}
+
+function buildPrepushWrapper(prepushBin: string): string {
+  // stdin is single-consume: capture it once, feed both the chained hook and ours.
+  // The `printf x` sentinel preserves the trailing newline that `$(cat)` strips.
+  // Without it, a chained shell pre-push.local built on `while read` silently
+  // drops the final (often only) ref line and exits 0 — the guard reports
+  // success having scanned nothing, i.e. it fails OPEN.
+  return `#!/usr/bin/env bash
+${MANAGED_MARKER}
+set -euo pipefail
+_input="$(cat; printf x)"
+_input="\${_input%x}"
+_local="$(git rev-parse --git-path hooks/pre-push.local)"
+if [ -x "$_local" ]; then
+  printf '%s' "$_input" | "$_local" "$@" || exit $?
+fi
+printf '%s' "$_input" | bun "${prepushBin}" "$@"
+`;
+}
+
+function stageExecutableTemp(io: HookIo, dir: string, content: string): string {
+  const tmpPath = path.join(
+    dir,
+    `.pre-push.gstack.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`,
+  );
+  let fd: number | null = null;
+  let created = false;
+  try {
+    fd = io.openSync(tmpPath, "wx", 0o755);
+    created = true;
+    writeAllSync(io, fd, Buffer.from(content, "utf8"));
+    io.closeSync(fd);
+    fd = null;
+    io.chmodSync(tmpPath, 0o755);
+    return tmpPath;
+  } catch (e) {
+    if (fd !== null) {
+      try { io.closeSync(fd); } catch {}
+    }
+    if (created) {
+      try { io.unlinkSync(tmpPath); } catch {}
+    }
+    throw e;
+  }
+}
+
+function inspectExistingHook(io: HookIo, hookPath: string): InspectedHook {
+  const hookStat = lstatOrNull(io, hookPath);
+  if (hookStat === null) return { kind: "absent" };
+
+  if (hookStat.isSymbolicLink()) {
+    let rawTarget: Buffer;
+    try {
+      rawTarget = io.readlinkBufferSync(hookPath);
+    } catch (e: unknown) {
+      const code = (e as NodeJS.ErrnoException)?.code;
+      if (code === "ENOENT" || code === "EINVAL") {
+        return { kind: "error", message: changedMessage(hookPath) };
+      }
+      throw e;
+    }
+    let targetStat: fs.Stats;
+    try {
+      targetStat = io.statSync(hookPath);
+    } catch (e: unknown) {
+      const code = (e as NodeJS.ErrnoException)?.code ?? "UNKNOWN";
+      const reason = code === "ENOENT" ? "is a dangling symlink" : `is an unreadable symlink (${code})`;
+      return {
+        kind: "error",
+        message: `gstack-redact: ${hookPath} ${reason}; refusing to overwrite it. Remove or fix it manually, then rerun.\n`,
+      };
+    }
+    if (!targetStat.isFile()) {
+      return {
+        kind: "error",
+        message: `gstack-redact: ${hookPath} does not point to a regular file; refusing to overwrite it. Remove or fix it manually, then rerun.\n`,
+      };
+    }
+    let existing: string;
+    try {
+      existing = io.readFileBufferSync(hookPath).toString("utf8");
+    } catch (e: unknown) {
+      if ((e as NodeJS.ErrnoException)?.code === "ENOENT") {
+        return { kind: "error", message: changedMessage(hookPath) };
+      }
+      throw e;
+    }
+    const afterStat = lstatOrNull(io, hookPath);
+    let afterTarget: Buffer | null = null;
+    if (afterStat?.isSymbolicLink()) {
+      try {
+        afterTarget = io.readlinkBufferSync(hookPath);
+      } catch {}
+    }
+    if (
+      !afterStat ||
+      !afterStat.isSymbolicLink() ||
+      !sameInode(afterStat, hookStat) ||
+      afterStat.mtimeNs !== hookStat.mtimeNs ||
+      !afterTarget ||
+      Buffer.compare(afterTarget, rawTarget) !== 0
+    ) {
+      return { kind: "error", message: changedMessage(hookPath) };
+    }
+    return {
+      kind: "symlink",
+      stat: hookStat,
+      rawTarget,
+      existing,
+      isManaged: existing.split("\n").includes(MANAGED_MARKER),
+    };
+  }
+
+  if (!hookStat.isFile()) {
+    return {
+      kind: "error",
+      message: `gstack-redact: ${hookPath} is not a regular file; refusing to overwrite it. Remove or fix it manually, then rerun.\n`,
+    };
+  }
+
+  let fd: number | null = null;
+  try {
+    fd = io.openSync(hookPath, "r");
+    if (!sameRegularSnapshot(io.fstatSync(fd), hookStat)) {
+      return { kind: "error", message: changedMessage(hookPath) };
+    }
+    const existing = io.readFileBufferSync(fd).toString("utf8");
+    if (!sameRegularSnapshot(io.fstatSync(fd), hookStat)) {
+      return { kind: "error", message: changedMessage(hookPath) };
+    }
+    return {
+      kind: "file",
+      stat: hookStat,
+      existing,
+      isManaged: existing.split("\n").includes(MANAGED_MARKER),
+    };
+  } catch (e: unknown) {
+    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return { kind: "error", message: changedMessage(hookPath) };
+    }
+    throw e;
+  } finally {
+    if (fd !== null) {
+      try { io.closeSync(fd); } catch {}
+    }
+  }
+}
+
+function hookStillMatches(
+  io: HookIo,
+  hookPath: string,
+  inspected: Extract<InspectedHook, { kind: "symlink" | "file" }>,
+): boolean {
+  const liveStat = lstatOrNull(io, hookPath);
+  if (inspected.kind === "file") {
+    return sameRegularSnapshot(liveStat, inspected.stat);
+  }
+  if (
+    !liveStat ||
+    !liveStat.isSymbolicLink() ||
+    !sameInode(liveStat, inspected.stat) ||
+    liveStat.mtimeNs !== inspected.stat.mtimeNs
+  ) {
+    return false;
+  }
+  try {
+    const liveTarget = io.readlinkBufferSync(hookPath);
+    return Buffer.compare(liveTarget, inspected.rawTarget) === 0;
+  } catch (e: unknown) {
+    const code = (e as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT" || code === "EINVAL") return false;
+    throw e;
+  }
+}
+
+function copyVerifiedNoReplace(
+  io: HookIo,
+  hookPath: string,
+  inspectedStat: fs.BigIntStats,
+  localPath: string,
+): "copied" | "exists" | "changed" {
+  let srcFd: number | null = null;
+  let liveBytes: Buffer;
+  try {
+    srcFd = io.openSync(hookPath, "r");
+    if (!sameRegularSnapshot(io.fstatSync(srcFd), inspectedStat)) return "changed";
+    liveBytes = io.readFileBufferSync(srcFd);
+    if (!sameRegularSnapshot(io.fstatSync(srcFd), inspectedStat)) return "changed";
+  } catch (e: unknown) {
+    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return "changed";
+    throw e;
+  } finally {
+    if (srcFd !== null) {
+      try { io.closeSync(srcFd); } catch {}
+    }
+  }
+
+  let dstFd: number | null = null;
+  let created = false;
+  try {
+    dstFd = io.openSync(localPath, "wx", Number(inspectedStat.mode) & 0o777);
+    created = true;
+    writeAllSync(io, dstFd, liveBytes);
+    io.closeSync(dstFd);
+    dstFd = null;
+    return "copied";
+  } catch (e: unknown) {
+    const code = (e as NodeJS.ErrnoException)?.code;
+    if (
+      !created &&
+      (code === "EEXIST" ||
+        ((code === "EISDIR" || code === "EACCES" || code === "EPERM") &&
+          lstatOrNull(io, localPath) !== null))
+    ) {
+      return "exists";
+    }
+    if (dstFd !== null) {
+      try { io.closeSync(dstFd); } catch {}
+    }
+    if (created) {
+      try { io.unlinkSync(localPath); } catch {}
+    }
+    throw e;
+  }
+}
+
+function preserveExistingHookNoReplace(
+  io: HookIo,
+  hookPath: string,
+  inspected: Extract<InspectedHook, { kind: "symlink" | "file" }>,
+  localPath: string,
+): "linked" | "copied" | "exists" | "changed" {
+  if (inspected.kind === "symlink") {
+    try {
+      io.symlinkSync(inspected.rawTarget, localPath);
+      return "linked";
+    } catch (e: unknown) {
+      const code = (e as NodeJS.ErrnoException)?.code;
+      if (
+        code === "EEXIST" ||
+        ((code === "EISDIR" || code === "EACCES" || code === "EPERM") &&
+          lstatOrNull(io, localPath) !== null)
+      ) {
+        return "exists";
+      }
+      throw e;
+    }
+  }
+  try {
+    io.linkSync(hookPath, localPath);
+    return "linked";
+  } catch (e: unknown) {
+    const code = (e as NodeJS.ErrnoException)?.code;
+    if (code === "EEXIST") return "exists";
+    if (code === "ENOENT") return "changed";
+    if (
+      (code === "EPERM" || code === "EACCES" || code === "EISDIR") &&
+      lstatOrNull(io, localPath) !== null
+    ) {
+      return "exists";
+    }
+    const liveSrc = lstatOrNull(io, hookPath);
+    if (!liveSrc || !liveSrc.isFile()) return "changed";
+    if (code !== "EPERM" && !HARDLINK_UNSUPPORTED_CODES.has(code ?? "")) {
+      throw e;
+    }
+  }
+  return copyVerifiedNoReplace(io, hookPath, inspected.stat, localPath);
+}
+
+function publishAbsentHookNoReplace(
+  io: HookIo,
+  tmpPath: string,
+  hookPath: string,
+  wrapper: string,
+): "published" | "changed" {
+  try {
+    io.linkSync(tmpPath, hookPath);
+    return "published";
+  } catch (e: unknown) {
+    const code = (e as NodeJS.ErrnoException)?.code;
+    if (code === "EEXIST") return "changed";
+    if (
+      (code === "EPERM" || code === "EACCES" || code === "EISDIR") &&
+      lstatOrNull(io, hookPath) !== null
+    ) {
+      return "changed";
+    }
+    if (code !== "EPERM" && !HARDLINK_UNSUPPORTED_CODES.has(code ?? "")) {
+      throw e;
+    }
+  }
+  let fd: number | null = null;
+  let created = false;
+  try {
+    fd = io.openSync(hookPath, "wx", 0o755);
+    created = true;
+    writeAllSync(io, fd, Buffer.from(wrapper, "utf8"));
+    io.closeSync(fd);
+    fd = null;
+    io.chmodSync(hookPath, 0o755);
+    return "published";
+  } catch (e: unknown) {
+    const code = (e as NodeJS.ErrnoException)?.code;
+    if (
+      !created &&
+      (code === "EEXIST" ||
+        ((code === "EISDIR" || code === "EACCES" || code === "EPERM") &&
+          lstatOrNull(io, hookPath) !== null))
+    ) {
+      return "changed";
+    }
+    if (fd !== null) {
+      try { io.closeSync(fd); } catch {}
+    }
+    if (created) {
+      try { io.unlinkSync(hookPath); } catch {}
+    }
+    throw e;
+  }
+}
+
+export function installPrepushHookAt(
+  dir: string,
+  prepushBin: string,
+  ioOverrides: Partial<HookIo> = {},
+): { exitCode: number } {
+  const io: HookIo = { ...DEFAULT_HOOK_IO, ...ioOverrides };
+  const hookPath = path.join(dir, "pre-push");
+  const localPath = path.join(dir, "pre-push.local");
+  const wrapper = buildPrepushWrapper(prepushBin);
+
+  const inspected = inspectExistingHook(io, hookPath);
+  if (inspected.kind === "error") {
+    io.writeStderr(inspected.message);
+    return { exitCode: 1 };
+  }
+  if (inspected.kind !== "absent" && inspected.isManaged && inspected.existing === wrapper) {
+    io.writeStdout("gstack-redact: pre-push hook already installed.\n");
+    return { exitCode: 0 };
+  }
+
+  // Stage the managed wrapper before touching pre-push.local or pre-push so
+  // disk-full or permission errors never leave a stranded backup behind.
+  const tmpPath = stageExecutableTemp(io, dir, wrapper);
+  let tmpNeedsUnlink = true;
+  let createdLocal = false;
+  let published = false;
+
+  try {
+    if (inspected.kind === "absent") {
+      if (publishAbsentHookNoReplace(io, tmpPath, hookPath, wrapper) === "changed") {
+        io.writeStderr(changedMessage(hookPath));
+        return { exitCode: 1 };
+      }
+      published = true;
+      io.writeStdout(`gstack-redact: installed pre-push hook at ${hookPath}\n`);
+      return { exitCode: 0 };
+    }
+
+    if (inspected.isManaged) {
+      // A hook we already own. Returning early on any marker froze existing
+      // installs on stale wrappers (including before the `printf x` fail-open
+      // fix). Refresh when drifted while refusing if the hook changed mid-run.
+      if (!hookStillMatches(io, hookPath, inspected)) {
+        io.writeStderr(changedMessage(hookPath));
+        return { exitCode: 1 };
+      }
+      io.renameSync(tmpPath, hookPath);
+      tmpNeedsUnlink = false;
+      published = true;
+      io.writeStdout(`gstack-redact: refreshed stale managed pre-push hook at ${hookPath}\n`);
+      return { exitCode: 0 };
+    }
+
+    const preserved = preserveExistingHookNoReplace(io, hookPath, inspected, localPath);
+    if (preserved === "exists") {
+      io.writeStderr(
+        `gstack-redact: ${hookPath} is not managed by gstack and ${localPath} already exists; refusing to overwrite either. Merge them manually, then rerun.\n`,
+      );
+      return { exitCode: 1 };
+    }
+    if (preserved === "changed") {
+      io.writeStderr(changedMessage(hookPath));
+      return { exitCode: 1 };
+    }
+    createdLocal = true;
+
+    const localOk =
+      inspected.kind === "symlink" ||
+      preserved === "copied" ||
+      sameInode(lstatOrNull(io, localPath), inspected.stat);
+    if (!localOk || !hookStillMatches(io, hookPath, inspected)) {
+      io.writeStderr(changedMessage(hookPath));
+      return { exitCode: 1 };
+    }
+
+    io.renameSync(tmpPath, hookPath);
+    tmpNeedsUnlink = false;
+    published = true;
+
+    if (inspected.kind === "file") {
+      io.chmodSync(localPath, (Number(inspected.stat.mode) & 0o777) | 0o100);
+    }
+    io.writeStdout("gstack-redact: preserved existing hook as pre-push.local (chained).\n");
+    io.writeStdout(`gstack-redact: installed pre-push hook at ${hookPath}\n`);
+    return { exitCode: 0 };
+  } finally {
+    if (!published && createdLocal) {
+      try { io.unlinkSync(localPath); } catch {}
+    }
+    if (tmpNeedsUnlink) {
+      try { io.unlinkSync(tmpPath); } catch {}
+    }
+  }
+}
+
 function hooksPath(): string {
   const r = spawnSync("git", ["rev-parse", "--git-path", "hooks"], { encoding: "utf8" });
   if (r.status !== 0) {
@@ -65,61 +564,9 @@ function installPrepushHook(): void {
   // mkdirpSync, not bare mkdirSync: bun on Windows throws EEXIST from a
   // recursive mkdir when .git/hooks already exists (#2635).
   mkdirpSync(dir);
-  const hookPath = path.join(dir, "pre-push");
   const prepushBin = path.join(import.meta.dir, "gstack-redact-prepush");
-
-  // stdin is single-consume: capture it once, feed both the chained hook and ours.
-  // The `printf x` sentinel preserves the trailing newline that `$(cat)` strips.
-  // Without it, a chained shell pre-push.local built on `while read` silently
-  // drops the final (often only) ref line and exits 0 — the guard reports
-  // success having scanned nothing, i.e. it fails OPEN.
-  const wrapper = `#!/usr/bin/env bash
-${MANAGED_MARKER}
-set -euo pipefail
-_input="$(cat; printf x)"
-_input="\${_input%x}"
-_local="$(git rev-parse --git-path hooks/pre-push.local)"
-if [ -x "$_local" ]; then
-  printf '%s' "$_input" | "$_local" "$@" || exit $?
-fi
-printf '%s' "$_input" | bun "${prepushBin}" "$@"
-`;
-
-  // If a non-managed hook exists, preserve it as pre-push.local and chain it.
-  if (fs.existsSync(hookPath)) {
-    const existing = fs.readFileSync(hookPath, "utf8");
-    if (existing.split("\n").includes(MANAGED_MARKER)) {
-      // A hook we already own. Returning here unconditionally froze every
-      // existing install on whatever wrapper it first received: the `printf x`
-      // fail-open fix landed in v1.64.0.0 and still had not reached a single
-      // repo that got the hook before it, because the only writer is gated on
-      // this branch. A wrapper naming a gstack that has since been moved or
-      // removed stays pointed at that dead path for the same reason.
-      //
-      // Rewrite when the body has drifted from what this version generates;
-      // stay a no-op when it has not, so the command is still idempotent. The
-      // chained pre-push.local is never touched on either path — it is the
-      // user's, not ours.
-      if (existing === wrapper) {
-        process.stdout.write("gstack-redact: pre-push hook already installed.\n");
-        return;
-      }
-      fs.writeFileSync(hookPath, wrapper, { mode: 0o755 });
-      fs.chmodSync(hookPath, 0o755);
-      process.stdout.write(
-        `gstack-redact: refreshed stale managed pre-push hook at ${hookPath}\n`,
-      );
-      return;
-    }
-    const localPath = path.join(dir, "pre-push.local");
-    fs.renameSync(hookPath, localPath);
-    fs.chmodSync(localPath, 0o755);
-    process.stdout.write("gstack-redact: preserved existing hook as pre-push.local (chained).\n");
-  }
-
-  fs.writeFileSync(hookPath, wrapper, { mode: 0o755 });
-  fs.chmodSync(hookPath, 0o755);
-  process.stdout.write(`gstack-redact: installed pre-push hook at ${hookPath}\n`);
+  const { exitCode } = installPrepushHookAt(dir, prepushBin);
+  if (exitCode !== 0) process.exit(exitCode);
 }
 
 function uninstallPrepushHook(): void {
@@ -130,7 +577,7 @@ function uninstallPrepushHook(): void {
     process.stdout.write("gstack-redact: no managed pre-push hook to remove.\n");
     return;
   }
-  if (fs.existsSync(localPath)) {
+  if (lstatOrNull(DEFAULT_HOOK_IO, localPath) !== null) {
     fs.renameSync(localPath, hookPath); // restore the chained original
     process.stdout.write("gstack-redact: removed managed hook, restored pre-push.local.\n");
   } else {
@@ -347,4 +794,6 @@ function main() {
   process.exitCode = code;
 }
 
-main();
+if (import.meta.main) {
+  main();
+}

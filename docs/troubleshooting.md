@@ -2846,6 +2846,15 @@ file in `${TMPDIR:-/tmp}`. A sandbox that blocks it used to drop the entry silen
 
 **Fix.** `export TMPDIR=<a writable directory>` and log again.
 
+<a id="learnings-append-failed"></a>
+### `gstack-learnings-log: could not append to <file> (<reason>), so the learning was not recorded.`
+
+**Meaning.** The entry passed validation, but appending it to the project's
+`learnings.jsonl` failed (the reason in parentheses is the underlying error, such
+as a permission or disk-space error). It exits 1 and writes nothing for this entry.
+
+**Fix.** Make `<file>` and its directory writable (or free disk space), then log again.
+
 <a id="plan-tune-not-calibrated"></a>
 ### `CALIBRATION: not calibrated: no recorded signals`
 
