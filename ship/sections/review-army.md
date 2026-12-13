@@ -431,7 +431,7 @@ Output nothing else: no preamble, no summary or commentary.
 Stack context: {STACK}
 Past learnings: {learnings or 'none'}"
 
-Light reliability specialist prompt (used automatically when `REVIEW_CLASS: code`, `depth=light`, zero risk signals, and not `class=gate`):
+Light reliability specialist prompt (used automatically when `DISPATCH` carries `brief=light-reliability`: `REVIEW_CLASS: code`, `depth=light` not raised to `standard`, zero risk signals or classifier errors, not `class=gate`, no forced Security, and no targeted classes):
 "You are a specialist reliability and correctness reviewer. Read the checklist at {checklist path}, then run
 `DIFF_BASE=<diff-base> && git diff "$DIFF_BASE" <exclude>` to get the diff. Apply the checklist against the diff, focusing on correctness, edge cases, data integrity, failure modes, and regression-test coverage.
 

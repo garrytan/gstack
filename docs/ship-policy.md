@@ -1461,6 +1461,21 @@ checked-out HEAD, when the receipt records `gstack_version` without
 `review_depth`, or when an owner exception no longer stands, each as
 [`RECEIPT_CARRY_REFUSED`](../crew/docs/troubleshooting.md#receipt-carry-refused).
 
+**`review_loop` stage tracking and write refusals.** When `gstack-review-scope
+summary` reads dispatch ledgers, `review_loop` also carries decoupled exact-tree
+stage fields: `review_complete`, `review_tree`, `bound_stages`,
+`incomplete_stages`, and `stale_stages`. When `review_complete` is `false`,
+the `REVIEW_LOOP:` line appends `review_complete=no incomplete=<n> stale=<n>`.
+`gstack-ship-receipt write` refuses with
+[`RECEIPT_REVIEW_INCOMPLETE`](../crew/docs/troubleshooting.md#receipt-review-incomplete)
+or [`STAGE_RESUME_STALE_TREE`](../crew/docs/troubleshooting.md#stage-resume-stale-tree)
+whenever `--review-loop` carries `review_complete: false`, non-empty
+`incomplete_stages` or `stale_stages`, or a `review_tree` that does not match
+`HEAD^{tree}` on a clean working tree. Callers may also pass explicit stage
+inputs via `--review-stages <json|@file>`, `--review-ledger <file>`, and
+`--review-manifest <file>`, which enforce the same exact-tree refusal rules
+([review-policy.md#what-the-receipt-records](review-policy.md#what-the-receipt-records)).
+
 **`no_stop`.** The routine stops the run recorded and went on past, from
 `write --no-stop <json|@file>`: an array of `{ class, reason, evidence }`, with
 `class` one of the four no-stop defaults. /gstack-ship passes the branch's
@@ -2407,7 +2422,9 @@ reason, time, approval id and the preflight's label and test count),
 rows for this invocation and its dispatch ledgers, and writes the counters the ship receipt carries
 (`gstack-ship-receipt write … --review-loop @<file>`): `review_loop: { passes,
 blocking_found, deferred, noted, fixed, scope }`, plus `fix_checks`, `dispatches`,
-`est_input_tokens`, `unrecorded` and `ledgers_read` when the run recorded them, printed on the receipt summary
+`est_input_tokens`, `unrecorded`, `ledgers_read`, and decoupled stage fields
+(`review_complete`, `review_tree`, `bound_stages`, `incomplete_stages`,
+`stale_stages`) when the run recorded them, printed on the receipt summary
 line as `passes=<n> blocking_found=<k> deferred=<m>`, so a scorecard can track
 passes per PR.
 

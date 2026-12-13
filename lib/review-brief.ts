@@ -130,9 +130,9 @@ export function lightReliabilitySectionTexts(root: string): { specialistLight: s
   const army = read('ship/sections/review-army.md');
   const adv = read('ship/sections/adversarial.md');
   return {
-    specialistLight: unquote(between(army, 'Light reliability specialist prompt (used automatically when `REVIEW_CLASS: code`, `depth=light`, zero risk signals, and not `class=gate`):\n"', '"\n\n**Subagent configuration:**', 'light reliability specialist brief')),
-    nativeLight: unquote(between(adv, 'Light reliability native prompt (used automatically when `REVIEW_CLASS: code`, `depth=light`, zero risk signals, and not `class=gate`):\n"', '"\n\n---', 'light reliability native brief')),
-    outsideLight: unquote(between(adv, 'Light reliability outside prompt (used automatically when `REVIEW_CLASS: code`, `depth=light`, zero risk signals, and not `class=gate`):\n\n"', '"\n\n---', 'light reliability outside-voice brief')),
+    specialistLight: unquote(between(army, 'Light reliability specialist prompt (used automatically when `DISPATCH` carries `brief=light-reliability`: `REVIEW_CLASS: code`, `depth=light` not raised to `standard`, zero risk signals or classifier errors, not `class=gate`, no forced Security, and no targeted classes):\n"', '"\n\n**Subagent configuration:**', 'light reliability specialist brief')),
+    nativeLight: unquote(between(adv, 'Light reliability native prompt (used automatically when `DISPATCH` carries `brief=light-reliability`: `REVIEW_CLASS: code`, `depth=light` not raised to `standard`, zero risk signals or classifier errors, not `class=gate`, no forced Security, and no targeted classes):\n"', '"\n\n---', 'light reliability native brief')),
+    outsideLight: unquote(between(adv, 'Light reliability outside prompt (used automatically when `DISPATCH` carries `brief=light-reliability`: `REVIEW_CLASS: code`, `depth=light` not raised to `standard`, zero risk signals or classifier errors, not `class=gate`, no forced Security, and no targeted classes):\n\n"', '"\n\n---', 'light reliability outside-voice brief')),
   };
 }
 

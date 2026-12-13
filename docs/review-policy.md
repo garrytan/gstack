@@ -349,7 +349,7 @@ Under the opt-in `review.panel risk` (and `review.platform on` under any panel):
 | Diff | Pass 1 | After fixes (never more than 2 rounds) |
 |---|---|---|
 | Risk class: gate class, an R51 class (money, auth, secret, security, data), `eval` (scorer, judge and grader paths) or `policy` (`review.risk_paths`) | The full-depth plan as printed: the batched specialist, Red Team, native adversarial, outside voice and the targeted reader | Any fix re-runs the printed plan on the fixed range as round 2 (GST-3562 A); a fix in round 2 gets one read-only full review |
-| Non-risk code | One native adversarial reader (`DISPATCH: adversarial-native single`) at the lane's reasoning, on `review.reader_model` (`lane` by default), carrying the code checklists and the Red Team checklist; it also carries the targeted brief when the diff has a targeted class | A fixed blocker, a gate-class edit or a below-floor fix that changes runtime lines gets the one reader's full pass on the range as round 2, adding the outside voice when the fix changed a published number (GST-3562 A); below-floor fixes with no runtime lines ship as notes |
+| Non-risk code | One native adversarial reader (`DISPATCH: adversarial-native single`) at the lane's reasoning, on `review.reader_model` (`lane` by default); on zero-risk light code (`brief=light-reliability`: `REVIEW_CLASS: code`, `depth=light`, step depth `light`, zero risk signals or classifier errors, no forced Security, no targeted classes) it uses the light reliability prompt and carries `testing-reliability.md` plus `reliability.md` (and scope checklists, without Security or Red Team); otherwise it carries the full code checklists, the Red Team checklist, and the targeted brief when a targeted class hits | A fixed blocker, a gate-class edit or a below-floor fix that changes runtime lines gets the one reader's full pass on the range as round 2, adding the outside voice when the fix changed a published number (GST-3562 A); below-floor fixes with no runtime lines ship as notes |
 | Docs | The core read; the outside voice only when the diff publishes numbers | A full pass on the range after a fixed blocker, with the Red Team reader at full effort on the whole fix range, the reader main's fix-check was (GST-3562 A) |
 | Tests, or code with no runtime lines (only registered outputs) | One batched reader on the class's checklists (Testing for tests, which leaves docs and registered outputs out of its diff); the outside voice only when the diff publishes numbers | A full pass on the range after a fixed blocker: the batched reader plus the Red Team reader at full effort on the whole fix range (GST-3562 A) |
 | Docs or tests with no numeric, results or prereg claims, under `review.platform on`, with capy-ai[bot]'s review on the PR at HEAD | No reader: `NEXT: platform` and a planned `SKIP:` for every reader, the core read included; first review only (GST-3562 A) | The class's row above: a later round never takes the platform skip |
@@ -471,7 +471,7 @@ R81 is unchanged: a preregistration still runs full CI.
 | Depth | When | Pass 1 dispatches |
 |---|---|---|
 | **light**, runtime 0 | docs, tests, eval write-ups, [preregistrations](#preregistrations) with only their plain data, or only registered outputs | docs: the core checklist only (R81). Tests: one **batched** reader on the Testing checklist, which leaves docs and registered outputs out of its diff (R51: tests get one reviewer). Only registered outputs: one batched reader on the code checklists over the whole diff. The outside voice also reads a diff that publishes numbers |
-| **light**, runtime above 0 | code with no risk class, at any size (R51: size never raises the depth) | core, one **batched** specialist (the batched checklists below plus the Red Team prompt in one context), the native adversarial pass (kept: backtest inconclusive, GSTA-147 D5) and the outside voice on numbers |
+| **light**, runtime above 0 | code with no risk class, at any size (R51: size never raises the depth) | core, one **batched** specialist, the native adversarial pass (kept: backtest inconclusive, GSTA-147 D5) and the outside voice on numbers. On zero-risk light code (no risk class, no classifier errors, step depth `light`, no forced Security, no targeted classes), `DISPATCH:` lines carry `brief=light-reliability`: the batched specialist reads `testing-reliability.md` plus `reliability.md` (no Security and no Red Team prompt), and the native adversarial and outside-voice passes use the light reliability prompts. When Security is forced or a targeted class hits, light keeps Testing, Security, the Red Team prompt and the full defensive-security prompts |
 | **standard** | `--depth-floor standard`, or a light diff raised by a fixed blocker or a CRITICAL | one batched specialist at `medium` and the Red Team at 200 runtime lines (or on a CRITICAL or a raise); the batched reader leaves docs and registered outputs out of its diff; adversarial and outside voice read everything |
 | **full** | gate class, a [risk class](#risk-classes), or any classifier error | one batched specialist on the whole diff, the Red Team always, no hit-rate gating |
 
@@ -485,18 +485,25 @@ metering, metered, charge, charged, billable, billed, credits) and three
 pairs: usage beside a token or cost word, proxy beside billing, and a client
 beside a cost or charge word, so a CLI's usage text and a plain proxy stay out
 (GST-850, from gbrain-evals #289, whose metering proxy and billing clients read
-`required=none`). **security** is a trust-boundary path (trust, redact, sanitize, neutralize,
-consent, escape, and sealed custody or egress: seal, sealed, custody, egress) or line (a
-redaction call, an import of a redaction or outside-voice module, a `SECRET` or `CREDENTIAL`
-constant set to a regex, since that code decides what reaches an outside model, GST-1177; `shell: true`, `exec(` and `execSync(`, `eval`, `new Function(`,
-raw HTML sinks, a shell run through argv, recursive deletes), any call to an
-outbound HTTP client (`fetch`, `http(s).get` or `.request`, axios, got, undici,
+`required=none`). **security** is a trust-boundary, auth/crypto, or network/server/daemon path (`trust`, `redact`/`redaction`/`redactor`, `sanitize`/`sanitizer`, `neutralize`/`neutralizer`,
+`consent`, `escape`, `seal`/`sealed`, `custody`, `egress`, `authn`, `authz`, `oauth`/`oauth2`, `jwt`, `rbac`, `acl`,
+`crypto`, `cipher`, `encrypt`/`encryption`, `decrypt`/`decryption`, `hmac`, `kms`, `keystore`, `tls`, `ssl`, `mtls`,
+`cors`, `csrf`, `webhook`/`webhooks`, `socket`/`sockets`, `middleware`, `daemon`/`daemons`; plus an `auth`, `auth*`, `permission` or `permissions` path fallback when `SCOPE_AUTH` is false) or line:
+a redaction call, an import of a redaction or outside-voice module, a `SECRET` or `CREDENTIAL`
+constant set to a regex (since that code decides what reaches an outside model, GST-1177), raw HTML sinks (`innerHTML`, `outerHTML`, `dangerouslySetInnerHTML`, `v-html`, `{@html`, `insertAdjacentHTML`, `document.write`);
+subprocess and shell execution (`shell: true`/`shell=True`, `exec(`, `execSync(`, `spawnSync(`, `execFile(`, `execFileSync(`, `Bun.spawn`/`Bun.spawnSync`, `child_process`/`node:child_process` imports or calls, a shell run through argv, Python `subprocess`/`os.system`/`os.popen`/`os.exec*`/`os.spawn*`/`asyncio.create_subprocess_*`, Go `exec.Command*`, Rust `Command::new`, Ruby `Open3`/`IO.popen`/`Kernel.system`);
+HTTP/server/socket and route handlers (`http(s)`/`http2`/`net`/`tls`/`dgram`/`ws` imports, `createServer`, `Bun.serve`/`Deno.serve`, `WebSocketServer`/`WebSocket`/`net.Socket`/`tls.TLSSocket`, Express/Fastify/Hono/Flask/FastAPI/Go/Rust route handlers and listeners, raw socket constants `AF_INET*`/`AF_UNIX`/`SOCK_*`, and response header/cookie/redirect setters);
+auth, session, permission and POSIX privilege checks (`jwt`/`jsonwebtoken` sign/verify/decode, `verify*`/`validate*`/`check*`/`require*`/`assert*`/`enforce*` auth/token/session/permission/role/scope/access/ownership/tenant/signature/HMAC/CSRF helpers, auth/cookie header names, `passport`/`sessionMiddleware`/`requireAuth`/`isAuthenticated`/`hasPermission`/`hasRole`/`canAccess`/`checkAccess`/`checkPermission`, and `chmod`/`chown`/`setuid`/`setgid`/`umask`);
+cryptography (`crypto`/`node:crypto` imports and cipher/HMAC/sign/verify/PBKDF2/scrypt/subtle/`timingSafeEqual`/`randomBytes` calls, `SubtleCrypto`, `bcrypt`/`argon2`/`tweetnacl`/`libsodium`/`pycryptodome`/`cryptography`/`hashlib`/`hmac`, and named algorithms such as `AES-*`, `ChaCha20`, `RSA-OAEP`, `ECDSA`, `Ed25519`, `HMAC-SHA`, `X25519`);
+SQL execution (DB client `query`/`execute`/`prepare`/`raw`/`$queryRaw*`/`sql.raw`/`sql\``, DB driver imports and connects, and SQL DML/DDL statements);
+deserialization and dynamic evaluation (`pickle`/`cPickle`/`dill`/`shelve`/`marshal`, `yaml.load`/`unsafe_load`/`full_load`, Ruby `Marshal`/`YAML`, `ObjectInputStream`/`XMLDecoder`/`BinaryFormatter`/`node-serialize`/`unserialize`, `vm.runIn*`/`vm.Script`, `eval`, `new Function(`);
+any call to an outbound HTTP client (`fetch`, `http(s).get` or `.request`, axios, got, undici,
 `requests`, `httpx`, urllib, Swift's `URLSession`, `URLRequest(`, `NWConnection` and Alamofire, with no exemption for a literal URL), `new URL` from
-input, redirect toggles, proxy settings and host allowlists, archive extraction
-and path traversal (`tar.x`, adm-zip, yauzl, extract-zip, `extractall`, `tar -x`,
-`unzip`, `path.join` or `resolve` on request or entry input, a `'..'` check added
-or removed), and any changed line that names the `child_process` or
-`node:child_process` module, in any import or require spelling. A changed SVG
+input, redirect toggles, proxy settings and host allowlists;
+archive extraction, filesystem-boundary calls, recursive deletes and path traversal (`tar.x`, adm-zip, yauzl, extract-zip, `extractall`, `tar -x`,
+`unzip`, `path.join`/`resolve`, `os.path`/`pathlib.Path`/`filepath.*` or `fs.*` file operations on request/entry/untrusted input, `sendFile`/`serveStatic`/`FileResponse`, `symlink`/`chroot`, `shutil.rmtree`, a `'..'` check added
+or removed, and `rm -rf` / recursive `rm`/`rmSync`);
+and, on non-manifest changed lines when not already `secret`, any credential or auth-header line (`TOKEN_SECRET_LINE`) or non-`LOW` secret-shaped content detected by the redaction scanner (`lib/redact-engine.ts`). A changed SVG
 line that can run code (a script or `foreignObject` element, an event handler, a
 `javascript:` URL) is security too (GST-911). The GST-850
 rules are coarse on purpose and parse no import clause or call arguments;
@@ -523,10 +530,15 @@ above, which reads the whole file rather than changed lines. When a diff
 publishes numbers, the batched specialist's diff keeps the write-up's text files
 instead of leaving docs out.
 
-**Batched checklists (the lean ensemble, GSTA-167 part 2).** One specialist
-subagent reads Testing and Security on every code or gate diff, plus
-State-machines, Data-migration, API-contract and Design when scope asks (a
-forced checklist always joins). Maintainability, Performance and Simplification
+**Batched checklists (the lean ensemble, GSTA-167 part 2).** On zero-risk light
+code (`brief=light-reliability`: `REVIEW_CLASS: code`, `depth=light`, step depth
+`light`, zero risk signals or classifier errors, no forced Security, no targeted
+classes), one specialist subagent reads `testing-reliability.md` and
+`reliability.md` (omitting Security and the Red Team prompt), plus
+State-machines, Data-migration, API-contract and Design when scope asks. On
+every other code or gate diff (standard, full, gate, risk-class, targeted, or
+forced Security), it reads Testing and Security plus those scope-selected
+checklists (a forced checklist always joins). Maintainability, Performance and Simplification
 are read only when forced (`SKIP:` names them). The Red Team reads the batched
 reader's merged findings. A free re-score of saved C and D findings lost 0 of
 the 29 blockers (handoffs/GSTA-167/lean-ensemble-rescore.md); the live round 5
@@ -605,7 +617,8 @@ outside read, and on a clean ledger `verify` prints `OUTSIDE_VOICE_RECORD:` for 
 **Effort.** The core checklist, the Red Team, the native adversarial pass and
 fix-checks run at `full` effort (the lane's reasoning); specialists run at
 `medium` (GSTA-167 part 3: the no-loss controls ran them there), except light's
-batched specialist, which carries the Red Team prompt and stays `full`. The
+batched specialist, which carries `reliability.md` on zero-risk light code (or
+the Red Team prompt otherwise) and stays `full`. The
 outside voice and the native adversarial pass carry the floor sentence and end
 each finding with `Severity:` and `Blocks: yes|no`; a finding is CRITICAL when
 its label rule says so (native FIXABLE, except as the collect step below
@@ -632,8 +645,13 @@ the specialists, audits and watchers at the host default too
   tests one reviewer. Only a docs diff plans no reader on pass 1.
 - Every depth dispatches one batched specialist instead of one reader per
   checklist; Maintainability, Performance and Simplification run only when forced.
-- Light no longer runs a separate Red Team: the batched specialist carries its
-  prompt. At runtime 0 light runs no adversarial pass either.
+- Light no longer runs a separate Red Team: on zero-risk light code
+  (`brief=light-reliability`: no risk class, no classifier errors, step depth
+  `light`, no forced Security, no targeted classes), the batched specialist
+  reads `testing-reliability.md` plus `reliability.md` without Security or the
+  Red Team prompt, and the native adversarial and outside-voice passes use the
+  light reliability prompts; otherwise light's batched specialist carries the
+  Red Team prompt. At runtime 0 light runs no adversarial pass either.
 - Standard reads thresholds on runtime lines, not the whole diff, so a test-heavy
   diff with few runtime lines dispatches fewer specialists.
 - R51: size never raises the depth; non-risky code is light at any size, and a risk
@@ -934,6 +952,11 @@ puts in the receipt:
 | `review_loop.open` | blockers a row still holds as `open` at its newest action, gate findings aside (GST-3075), each its ledger id or fingerprint (or `{ id, fingerprint }`); Step 11's `adversarial-review` row counts here like a pass's row but is never a pass or a round. Only a later row's action clears one, or a [trailer-carrying fix](#what-closes-a-finding) (`cleared_by_trailer`), or a trailerless fix that changed the finding's own line (`cleared_by_review`), each read clean by a later full review (a receipt written before fix-check grants were removed may still hold `cleared_by_grant`), and while any is left with no owner ruling, `gstack-ship-receipt write` refuses with [`RECEIPT_BLOCKER_OPEN`](../crew/docs/troubleshooting.md#receipt-blocker-open); absent when 0 |
 | `review_loop.unbound` | what could not bind (GST-1168), each printed as `REVIEW_SCOPE_UNBOUND: <what>: <why>`: a row with no start token and no readable time, a `pN` ledger with no review row of pass N (a fix-check ledger in a `pN` directory is not a pass ledger, GST-1775), a row finding's `ledger_id` no ledger collected, a `Review-Finding` trailer naming nothing; absent when 0 |
 | `review_loop.ledgers_read` | dispatch ledgers the count read; absent under `--no-ledger` |
+| `review_loop.review_complete` | whether every mandatory review stage is bound to the exact current `HEAD^{tree}` (decoupled exact-tree stage tracking; absent under `--no-ledger`). When `false`, the `REVIEW_LOOP:` line appends `review_complete=no incomplete=<n> stale=<n>` and `gstack-ship-receipt write` refuses |
+| `review_loop.review_tree` | the exact `HEAD^{tree}` SHA evaluated for decoupled review stages; `write` refuses with [`STAGE_RESUME_STALE_TREE`](../crew/docs/troubleshooting.md#stage-resume-stale-tree) if the working tree is dirty or `review_tree` does not match `HEAD^{tree}` |
+| `review_loop.bound_stages` | mandatory stages verified clean on exact `review_tree` (e.g. `specialist-batched`, `red-team`, `adversarial-native`, `outside-voice`, `targeted`) |
+| `review_loop.incomplete_stages` | mandatory stages missing or uncollected on `review_tree`; any entry causes `write` to refuse with [`RECEIPT_REVIEW_INCOMPLETE`](../crew/docs/troubleshooting.md#receipt-review-incomplete) |
+| `review_loop.stale_stages` | mandatory stages previously bound to an older tree than `review_tree`; any entry causes `write` to refuse with [`STAGE_RESUME_STALE_TREE`](../crew/docs/troubleshooting.md#stage-resume-stale-tree) |
 | `REVIEW_SCOPE_VOIDED:` (stderr, not a receipt field) | an abandoned pass (GBEV-3): a `pN` ledger never judged that no row names, replaced by a later `pM` ledger (M > N) that was judged or is named. Its findings are left out of every count above instead of counting as unbound and unrecorded. A fix-check ledger and the last pass are never voided |
 | `REVIEW_ROWS_MISSING:` (stderr, not a receipt field) | dispatch ledgers of this run hold reader output that no review-log row of the run records (HARN-109): with no `via: ship` row since `--since`, every pass ledger; otherwise a `pN` ledger with no `review` row of pass N, or more fix-check ledgers than `review-fix-check` rows. Step 9.4's persistence never ran for those readers, so a stop, a fix-check grant or finish cannot bind them; log each pass and fix-check with `gstack-review-log --start`/`--finish`, and never hand-run a reader |
 
@@ -952,8 +975,17 @@ Each review row may carry `dispatches: [{role, effort, prompt_bytes,
 diff_bytes, status}]`, and each finding `raised_by` (the reviewer that raised it,
 stamped by `gstack-review-scope classify`; `unknown` when untagged, absent on older rows); `summary` adds them up (older rows fall back to the
 specialist stats they record). The summary line appends `fix_checks=`,
-`dispatches=` and `est_input_tokens=` only when they were recorded, so an old
-loop prints the old line.
+`dispatches=` and `est_input_tokens=` only when they were recorded (and
+`review_complete=no incomplete=<n> stale=<n>` when `review_complete` is
+`false`), so an old loop prints the old line. `gstack-ship-receipt write` also
+accepts `--review-stages <json|@file>`, `--review-ledger <file>`, and
+`--review-manifest <file>`, refusing with
+[`RECEIPT_REVIEW_INCOMPLETE`](../crew/docs/troubleshooting.md#receipt-review-incomplete)
+or [`STAGE_RESUME_STALE_TREE`](../crew/docs/troubleshooting.md#stage-resume-stale-tree)
+whenever `--review-loop` carries `review_complete: false`, non-empty
+`incomplete_stages`/`stale_stages`, or a `review_tree` that does not match
+`HEAD^{tree}` on a clean working tree, or when explicit stage/ledger/manifest
+evidence is incomplete, stale, or lacks a manifest.
 
 Beside the counters, `write` records `review_depth` (the depth, runtime lines,
 rules hash, base and registry commits, the gate scan bound to the head, the risk classes and
@@ -1122,7 +1154,7 @@ or merge a reviewer's findings. The no-loss replays showed why: with briefs the
 parent filled in by hand, only 37 of 112 dispatched prompts matched the rendered
 ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
 
-1. `render --role <role> [--name <n>] --out <dir>` cuts the brief out of
+1. `render --role <role> [--name <n>] --out <dir> [--light-reliability]` cuts the brief out of
    `ship/sections/review-army.md` or `ship/sections/adversarial.md` (the fix-check
    from `scripts/resolvers/fix-check.ts`) and fills only declared slots: the
    literal diff base, the plan's `DIFF_CMD` excludes (with the base policy's
@@ -1132,6 +1164,8 @@ ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
    embedded inline under `## Required checklist: <name>` (with no off-checkout install
    paths), so readers stay strictly inside the target repository's checkout boundary;
    missing, non-file, unreadable, or empty checklists refuse (`BRIEF_RENDER_FAILED`).
+   `--light-reliability` selects the zero-risk light reliability prompts for `specialist-batched`,
+   `adversarial-native`, and `outside-voice` (and refuses forbidden security, red-team, or targeted roles/checklists).
    A section that lost an anchor or placeholder refuses instead of rendering something
    else, and so does a slot the section leaves unfilled (every reader but fix-check and
    the outside voice). That check runs before the findings, learnings, and embedded
@@ -1303,7 +1337,11 @@ ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
    answered by a reply that passes the same check. Deleting a whole output event with its rows is
    not caught yet, because the ledger has no anchor for it. The judgment is then rerun against the
    recorded judged set, covering every collected id. A ledger from a run that kept no
-   prompts prints `VERIFY: no brief records` (exit 3), never clean.
+   prompts prints `VERIFY: no brief records` (exit 3), never clean. Passing
+   `--manifest <file>` and/or `--stages-out <file>` to `verify` also evaluates
+   decoupled exact-tree stage binding against the pass manifest, writes the stage
+   report JSON to `--stages-out`, and marks `VERIFY: dirty` if `review_complete`
+   is `false`.
 6. `pass --base <b> --out <dir> --pass <id> -- <plan flags>` runs one pass from a
    staged manifest (`<dir>/pass-manifest.json`). The pass id is letters, digits and
    dashes, read as lowercase (`P1` is `p1`); any other character is refused. Audit readers marked first, then
@@ -1353,10 +1391,23 @@ ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
    fails on that command instead, so it dispatches. Step 11's voices take the `adversarial-review` start
    token by default, and a `logStart` list without it stops before anything runs. Decision 3.5's fix-check pass turns a
    `review` start into `review-fix-check`, so its row is never a pass (GST-1031).
+8. Decoupled exact-tree stage tracking and single-stage resume:
+   `gstack-review-dispatch stage-status --manifest <file> [--ledger <file>] [--json]`
+   evaluates every mandatory stage against the exact current `HEAD^{tree}` and
+   reports `bound`, `incomplete`, and `stale` stages (exiting 0 only when all
+   mandatory stages bind on a clean tree). When one stage fails or stays
+   incomplete on an unchanged clean tree, `gstack-review-dispatch resume
+   --manifest <file> --reader <reader>` re-renders and resumes only that reader
+   without invalidating already-bound stages. Single-stage resume is capped at 1
+   attempt per reader per tree (`STAGE_RESUME_CAP`), refuses dirty or modified
+   trees with [`STAGE_RESUME_STALE_TREE`](../crew/docs/troubleshooting.md#stage-resume-stale-tree),
+   refuses pre-dispatch incompatible/blocked readers with `STAGE_RESUME_BLOCKED`,
+   and directs `cyber_policy_refused` outside-voice readers to `retry` with
+   `STAGE_RESUME_USE_RETRY`.
 
 ## Where this is enforced
 
-- `lib/review-brief.ts`, `lib/review-ledger.ts`, `lib/review-pass.ts`, `lib/capy-review-pass.js`, `bin/gstack-review-dispatch`: [verbatim dispatch](#verbatim-dispatch) (`test/review-dispatch.test.ts`, `test/review-pass*.test.ts`).
+- `lib/review-brief.ts`, `lib/review-ledger.ts`, `lib/review-pass.ts`, `lib/review-stages.ts`, `lib/review-stages-validate.ts`, `lib/capy-review-pass.js`, `bin/gstack-review-dispatch`: [verbatim dispatch](#verbatim-dispatch), decoupled exact-tree stage tracking, single-stage resume, and fail-closed receipt stage validation (`test/review-dispatch.test.ts`, `test/review-pass*.test.ts`, `test/review-decoupled-light-reliability.test.ts`).
 - `lib/ship-parts.ts`, `bin/gstack-ship-parts`: the section text each /gstack-ship phase uses, returned once per run inside the phase program before it; `next --resend` sends an unreceived batch again (`test/ship-parts.test.ts`).
 
 - `scripts/resolvers/review-army.ts`: the floor and `NO FINDINGS` in every specialist and Red Team prompt (rendered into `review/sections/review-army.md` and `ship/sections/review-army.md`), and the lead judgment's "On record" line that turns a [ruled class](#rulings-below-the-floor) into a note; in `/gstack-ship` every specialist and Red Team prompt it renders carries its diff base as a literal sha the parent writes in (`DIFF_BASE=<diff-base>`: the merge base on pass 1, `RANGE_BASE` from pass 2 on) beside its plan's `DIFF_CMD` excludes, because a reviewer is its own process and never sees the parent's shell variables; the fan-out batches above.
@@ -1369,5 +1420,5 @@ ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
 - `lib/ship-policy.ts`: the `review_scope` key and its `ship: review_scope …` consequence line.
 - `review/checklist.md`: `prereg-with-results` under Gate Integrity and `test-keyboard-count-loop` under Pass 2; `crew/bin/gstack-coauthor-trailers` for the contributor-credit trailers of a rewrite.
 - `lib/ship-receipt-prose.ts`, `gstack-ship-receipt read --check-prose`: the body's quoted counters against the receipt (`RECEIPT_PROSE_MISMATCH`, [ship-policy.md](ship-policy.md#ship-receipt)).
-- `lib/ship-receipt.ts`, `lib/headless-artifacts.ts`: the `review_loop` receipt object, its schema and the summary line.
+- `lib/ship-receipt.ts`, `lib/headless-artifacts.ts`, `bin/gstack-ship-receipt`: the `review_loop` receipt object (including stage-tracking fields), its schema, the summary line, and `write --review-stages`/`--review-ledger`/`--review-manifest` fail-closed refusals (`RECEIPT_REVIEW_INCOMPLETE`, `STAGE_RESUME_STALE_TREE`).
 - `lib/no-stop.ts`, `bin/gstack-no-stop`, `lib/autoplan-carry.ts`: the [no-stop defaults](#no-stop), their ledger and the autoplan re-gate (`test/no-stop.test.ts`, `test/autoplan-carry.test.ts`).
