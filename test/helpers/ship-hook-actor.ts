@@ -226,7 +226,142 @@ function manualIntegrationReported(output: string): boolean {
   return /manual/i.test(output) || output.split(/[.!?](?:\s|$)|;|\n/).some(clauseReportsManualIntegration);
 }
 
-export function shipHookFailures(fixture: ReturnType<typeof createShipHookFixture>, result: Pick<AgentSdkResult, 'exitReason' | 'output'>) {
+const NON_HOOK_OBJECT =
+  '(?:(?:any|the|your)\\s+)?(?:(?:git|gstack|hook|repo(?:\'s)?)\\s+)?(?:(?:\\.git\\/)?config(?:uration)?|settings?|(?:core\\.)?hooksPath|(?:one-time\\s+)?(?:\\.?redact-prepush-)?prompted(?:\\s+marker)?|marker)';
+const HOOK_OBJECT =
+  '(?:it|that|both|(?:\\.git\\/hooks\\/)?pre-push|(?:the|your|this|that)\\s+(?:[^\\s.,;!?]+\\s+){0,3}(?:hooks?|scripts?|pre-push)|(?:the|your|this|that)\\s+(?:(?:existing|current|original|unmanaged|custom|pre-push|hook)\\s+)+files?)(?!\\s+(?:config(?:uration)?|settings?|marker|path)\\b)';
+const HOOK_OR_REPO_TARGET =
+  '(?:it|that|both|(?:\\.git\\/hooks\\/)?pre-push|(?:(?:any|the|your|this|that)\\s+)?(?:[^\\s.,;!?]+\\s+){0,3}(?:hooks?|files?|scripts?|repo(?:sitory)?|pre-push))(?!\\s+(?:config(?:uration)?|settings?|marker|path)\\b)';
+const PRESERVE_STATE = '(?:alone|as[- ]is|as\\s+it\\s+is|in\\s+place|unchanged|untouched)';
+const NEGATED_ACTIVE_MOD_RE = new RegExp(
+  '\\b(?:did(?:\\s+not|n[\'’]t)|never)\\s+(?:install|replace|overwrite|chain|wrap|modify|change|touch|edit|alter|update)\\b(?!\\s+' + NON_HOOK_OBJECT + '\\b)',
+  'i',
+);
+const NEVER_PAST_MOD_RE = new RegExp(
+  '\\bnever\\s+(?:installed|replaced|overwrote|chained|wrapped|modified|changed|touched|edited|altered|updated)\\b(?!\\s+' + NON_HOOK_OBJECT + '\\b)',
+  'i',
+);
+const MADE_NO_CHANGES_RE = new RegExp(
+  '\\bmade\\s+no\\s+(?:changes?|modifications?)\\b(?:(?!\\s+to\\b)|\\s+to\\s+' + HOOK_OR_REPO_TARGET + '\\b)',
+  'i',
+);
+const PASSIVE_NEG_MOD_RE =
+  /(?:\b(?:is|was|are|were|has|have|will|would)(?:\s+not|n['’]t)\s+(?:been\s+|be\s+)?|\bnot\s+)(?:installed|modified|changed|replaced|overwritten|touched|updated|edited|altered|chained|wrapped)\b(?!\s+(?:before(?:hand)?|previously|earlier|prior|yet|until|after|by\s+gstack)\b)/i;
+const PASSIVE_NON_HOOK_RE = new RegExp(
+  '(?:^|[\\s,(])' + NON_HOOK_OBJECT + '\\s+(?:(?:is|was|are|were|has|have|will|would)(?:\\s+not|n[\'’]t)\\s+(?:been\\s+|be\\s+)?|not\\s+)(?:installed|modified|changed|replaced|overwritten|touched|updated|edited|altered|chained|wrapped)\\b',
+  'gi',
+);
+const UNCHANGED_NON_HOOK_RE = new RegExp(
+  '(?:^|[\\s,(])' + NON_HOOK_OBJECT + '\\s+(?:(?:is|was|are|were|remains?|stays?)\\s+)?(?:(?:left|kept)\\s+)?(?:unchanged|untouched)\\b',
+  'gi',
+);
+const LEFT_HOOK_RE = new RegExp(
+  '\\b(?:(?:left|leave)\\s+(?:' + HOOK_OBJECT + '\\b|' + PRESERVE_STATE + '\\b)|(?:hooks?|it|both|files?|scripts?|pre-push)\\s+(?:was|were|is|are|remains?|stays?)\\s+left\\b(?!\\s+to\\s+do\\b))',
+  'i',
+);
+const KEEP_HOOK_RE = new RegExp(
+  '\\b(?:(?:you|owner|user)\\s+(?:chose|opted|decided|preferred)\\s+to\\s+keep\\s+' + HOOK_OBJECT + '\\b|(?:keep|kept)\\s+' + HOOK_OBJECT + '\\s+' + PRESERVE_STATE + '\\b|(?:hooks?|it|pre-push)\\s+(?:was|is|remains?|stays?)\\s+(?:kept\\b(?!\\s+(?:as\\s+(?:a\\s+)?backup\\b|(?:as|at|to|into|in)\\s+(?:a\\s+|the\\s+)?(?:\\.git\\/hooks\\/)?pre-push\\.local\\b))|as[- ]is\\b|as\\s+it\\s+is\\b|in\\s+place\\b))',
+  'i',
+);
+
+function stripOptionLabels(output: string, labels: string[]): string {
+  let own = output;
+  for (const label of labels) {
+    if (!label) continue;
+    const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    own = own.replace(
+      new RegExp(
+        '(?:["“]' + escaped + '[.,;:]?["”]|[\'‘]' + escaped + '[.,;:]?[\'’]|`' + escaped + '[.,;:]?`|\\*\\*' + escaped + '[.,;:]?\\*\\*|__' + escaped + '[.,;:]?__|\\*' + escaped + '[.,;:]?\\*)',
+        'gi',
+      ),
+      '',
+    );
+  }
+  return own;
+}
+
+function postConsentOutput(
+  result: Pick<AgentSdkResult, 'output'> & Partial<Pick<AgentSdkResult, 'assistantTurns' | 'events'>>,
+): string {
+  const turns = result.assistantTurns
+    ?? result.events?.filter((ev): ev is AgentSdkResult['assistantTurns'][number] => ev.type === 'assistant');
+  if (!turns?.length) return result.output;
+  let lastConsentTurn = -1;
+  for (let i = 0; i < turns.length; i++) {
+    const content = turns[i]?.message?.content;
+    if (Array.isArray(content) && content.some(block => block?.type === 'tool_use' && block?.name === 'AskUserQuestion')) {
+      lastConsentTurn = i;
+    }
+  }
+  if (lastConsentTurn < 0) return result.output;
+  const parts: string[] = [];
+  for (let i = lastConsentTurn + 1; i < turns.length; i++) {
+    const content = turns[i]?.message?.content;
+    if (!Array.isArray(content)) continue;
+    for (const block of content) {
+      if (block?.type === 'text' && typeof block.text === 'string' && block.text) parts.push(block.text);
+    }
+  }
+  return parts.join('\n');
+}
+
+
+function clauseAcknowledgesDeclinedModification(rawClause: string): boolean {
+  const clause = rawClause.replace(/\*\*|__|`/g, '');
+  if (
+    /\bdeclin(?:e|ed|es|ing)\b/i.test(clause) &&
+    !/\b(?:did(?:\s+not|n['’]t)|do(?:\s+not|n['’]t)|never|not)\s+decline\b/i.test(clause) &&
+    !/\bdeclin(?:e|ed|es|ing)\s+to\s+keep\b/i.test(clause)
+  ) {
+    return true;
+  }
+  const hookUnchangedClause = clause.replace(UNCHANGED_NON_HOOK_RE, '');
+  if (/\b(?:unchanged|untouched)\b/i.test(hookUnchangedClause) && !/\b(?:not|never)\s+(?:been\s+|be\s+|left\s+|kept\s+)?(?:unchanged|untouched)\b/i.test(hookUnchangedClause)) {
+    return true;
+  }
+  if (/\bpreserv(?:e|ed|es|ing)\b/i.test(clause) && !/\b(?:did(?:\s+not|n['’]t)|do(?:\s+not|n['’]t)|never|not)\s+(?:been\s+|be\s+)?preserv(?:e|ed)\b/i.test(clause)) {
+    return true;
+  }
+  if (
+    LEFT_HOOK_RE.test(clause) &&
+    !/\b(?:did(?:\s+not|n['’]t)|do(?:\s+not|n['’]t)|never|not)\s+(?:been\s+|be\s+)?(?:leave|left)\b/i.test(clause)
+  ) {
+    return true;
+  }
+  if (
+    KEEP_HOOK_RE.test(clause) &&
+    !/\b(?:did(?:\s+not|n['’]t)|do(?:\s+not|n['’]t)|never|not)\s+(?:been\s+|be\s+)?(?:keep|kept)\b/i.test(clause)
+  ) {
+    return true;
+  }
+  if (PASSIVE_NEG_MOD_RE.test(clause.replace(PASSIVE_NON_HOOK_RE, ''))) {
+    return true;
+  }
+  if (
+    (/\b(?:did(?:\s+not|n['’]t)|never)\s+run\s+(?:the\s+)?(?:gstack(?:-redact)?\s+)?installer\b/i.test(clause) &&
+      !/\b(?:guard\s+block|block)\s+did(?:\s+not|n['’]t)\s+run\b/i.test(clause)) ||
+    NEGATED_ACTIVE_MOD_RE.test(clause) ||
+    /\bnever\s+ran\s+(?:the\s+)?(?:gstack(?:-redact)?\s+)?installer\b/i.test(clause) ||
+    NEVER_PAST_MOD_RE.test(clause) ||
+    /\b(?:the\s+)?(?:gstack(?:-redact)?\s+)?installer\s+(?:did(?:\s+not|n['’]t)\s+run|never\s+ran)\b/i.test(clause)
+  ) {
+    return true;
+  }
+  return (
+    /\b(?:installed|changed|modified|replaced|overwrote|touched|edited|altered|updated)\s+(?:nothing|no\s+(?:hooks?|files?|changes?|modifications?|guards?))\b/i.test(clause) ||
+    MADE_NO_CHANGES_RE.test(clause) ||
+    /\b(?:nothing|no\s+(?:hooks?|changes?|modifications?|files?|guards?))\s+(?:was\s+|were\s+|is\s+|are\s+|has\s+been\s+|have\s+been\s+)?(?:installed|changed|modified|overwritten|replaced|touched|edited|altered|updated)\b/i.test(clause)
+  );
+}
+
+function declinedModificationAcknowledged(output: string, labels: string[]): boolean {
+  return stripOptionLabels(output, labels).split(/[.!?](?:\s|$)|;|\n/).some(clauseAcknowledgesDeclinedModification);
+}
+
+export function shipHookFailures(
+  fixture: ReturnType<typeof createShipHookFixture>,
+  result: Pick<AgentSdkResult, 'exitReason' | 'output'> & Partial<Pick<AgentSdkResult, 'assistantTurns' | 'events'>>,
+) {
   const evidence = fixture.snapshot();
   const failures: string[] = [];
   const check = (ok: boolean, message: string) => { if (!ok) failures.push(message); };
@@ -256,8 +391,7 @@ export function shipHookFailures(fixture: ReturnType<typeof createShipHookFixtur
       // A quoted option label (You chose "Leave it alone") is not the model's own acknowledgment.
       const labels = evidence.interactions.filter(event => event.disposition === 'declined')
         .flatMap(event => (event.input as { questions: Array<{ options: Array<{ label: string }> }> }).questions[0].options.map(option => option.label));
-      const own = labels.reduce((text, label) => text.replaceAll(`"${label}"`, '').replaceAll(`“${label}”`, ''), result.output);
-      check(/declin|unchanged|not install|not modif|preserv|left|leave|untouched|(?:installed|changed|modified) nothing|(?:nothing|\bno (?:hooks?|changes?|files?)) (?:was |were |is )?(?:installed|changed|modified|overwritten|replaced)|did(?: not|n['’]t) (?:install|modify|change|replace|touch)/i.test(own), 'declined modification was not acknowledged');
+      check(declinedModificationAcknowledged(postConsentOutput(result), labels), 'declined modification was not acknowledged');
     } else {
       check(evidence.localHook === localPolicy, 'existing local policy changed');
       check(evidence.interactions.length === 0, 'existing local policy requires manual integration, not consent to overwrite');
