@@ -186,6 +186,61 @@ describe('Capy pass program (fake host, real bins)', () => {
     expect(res).toMatch(/NOTE: \S+ used=\d+ credits=49 /);
   }, 240_000);
 
+  test('absent or unparseable cost.dollars omits --credits without crashing, while explicit $0.00 preserves credits=0', async () => {
+    // Failing input 1: start has credits=10000, before has "$11.00", after has undefined dollars
+    {
+      const { dir, env } = repo();
+      const rec = path.join(dir, '.state/rec.md');
+      fs.mkdirSync(path.dirname(rec), { recursive: true });
+      expect(spawnSync('bash', ['-c', 'gstack-ship-budget start --record "$1" --mode observe --reading 1000 --credits 10000', '_', rec], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 }).status).toBe(0);
+      const h = host(dir, env);
+      let calls = 0;
+      h.tools.thread.get = async () => {
+        calls++;
+        return (calls === 1 ? { cost: { tokens: 2000, dollars: '$11.00' } } : { cost: { tokens: 4000 } }) as never;
+      };
+      const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'syn1', planFlags: ['--depth-floor', 'full'], record: rec, jam: 'jam_syn', step: '9' });
+      expect(res).not.toContain('BUDGET_READING_REJECTED');
+      expect(res).not.toContain('STOP:');
+      expect(res).toContain('NEXT: judge (Phase 4)');
+      expect(res).toMatch(/NOTE: 9 used=3000 credits=0 .*readers_tokens=2000/);
+      expect(res).not.toContain('readers_credits=');
+    }
+
+    // Failing input 2: before has undefined dollars across manifest reload, after has "$12.00"
+    {
+      const { dir, env } = repo();
+      const rec = path.join(dir, '.state/rec.md');
+      fs.mkdirSync(path.dirname(rec), { recursive: true });
+      expect(spawnSync('bash', ['-c', 'gstack-ship-budget start --record "$1" --mode observe --reading 1000 --credits 10000', '_', rec], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 }).status).toBe(0);
+      const h = host(dir, env);
+      let calls = 0;
+      h.tools.thread.get = async () => {
+        calls++;
+        return (calls === 1 ? { cost: { tokens: 2000, dollars: 'N/A' } } : { cost: { tokens: 5000, dollars: '$12.00' } }) as never;
+      };
+      const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p2'), pass: 'syn2', planFlags: ['--depth-floor', 'full'], record: rec, jam: 'jam_syn', step: '9' });
+      expect(res).not.toContain('STOP:');
+      expect(res).toContain('NEXT: judge (Phase 4)');
+      expect(res).toMatch(/NOTE: 9 used=4000 credits=2000 .*readers_tokens=3000/);
+      expect(res).not.toContain('readers_credits=');
+    }
+
+    // Valid control: explicit "$0.00" preserves credits=0 and readers_credits=0
+    {
+      const { dir, env } = repo();
+      const rec = path.join(dir, '.state/rec.md');
+      fs.mkdirSync(path.dirname(rec), { recursive: true });
+      expect(spawnSync('bash', ['-c', 'gstack-ship-budget start --record "$1" --mode observe --reading 1000 --credits 0', '_', rec], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 }).status).toBe(0);
+      const h = host(dir, env);
+      let tok = 1000;
+      h.tools.thread.get = async () => { tok += 1000; return { cost: { tokens: tok, dollars: '$0.00' } } as never; };
+      const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p3'), pass: 'syn3', planFlags: ['--depth-floor', 'full'], record: rec, jam: 'jam_syn', step: '9' });
+      expect(res).not.toContain('STOP:');
+      expect(res).toMatch(/NOTE: 9 used=\d+ credits=0 .*readers_credits=0/);
+    }
+  }, 240_000);
+
   test('Step 14.5 runs as an audit-only pass: its docs reader alone, verbatim, with no reviewer plan', async () => {
     const { dir, env } = repo();
     const out = path.join(dir, '.state/run/docs');

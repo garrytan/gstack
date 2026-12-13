@@ -1,0 +1,304 @@
+/**
+ * Regression suite for ship-budget step-range accounting, projection direction,
+ * reserve handling, and lapsed re-attach step derivation. All fixtures are synthetic.
+ */
+import { afterEach, describe, expect, test } from 'bun:test';
+import {
+  canonicalStep,
+  DEFAULT_TAIL,
+  loadCalibration,
+  nextShipStep,
+  projector,
+  segmentEstimate,
+  SHIP_STEPS,
+  shipStepSlice,
+  smallRunSegment,
+  SUBAGENT_DEFAULT_CAP,
+  unitConstants,
+} from '../lib/ship-budget';
+import { stopLines } from '../lib/ship-budget-cli';
+import { budgetHarness, type Harness } from './helpers/ship-budget-harness';
+
+const cal = loadCalibration();
+const K = unitConstants(cal, 'capy-tokens');
+const harnesses: Harness[] = [];
+const fresh = () => { const h = budgetHarness(); harnesses.push(h); return h; };
+afterEach(() => { while (harnesses.length) harnesses.pop()!.cleanup(); });
+
+function recoverCap(out: string): number {
+  const m = out.match(/^RECOVER: \/gstack-ship --resume \S+ --token-cap (\d+)$/m);
+  if (!m) throw new Error('missing RECOVER --token-cap line in:\n' + out);
+  return Number(m[1]);
+}
+
+describe('A1: canonical step resolution and guarded step slicing (under-projection fix)', () => {
+  test('invalid, sub-step, and label ids fail loudly in shipStepSlice, segment, segmentEstimate, and smallRunSegment', () => {
+    const h = fresh();
+    const s = h.sb(['start', '--record', h.record(), '--mode', 'observe', '--reading', '1000000']);
+    const l = h.ledger(h.field(s.out, 'BUDGET_RUN', 'ledger'));
+    const p = projector(l);
+
+    for (const bad of ['9.2', 'preflight', 'dispatch:specialist', '99', '']) {
+      expect(() => shipStepSlice(bad, '22')).toThrow(/not a ship step id/);
+      expect(() => p.segment(bad, '22')).toThrow(/not a ship step id/);
+      expect(() => segmentEstimate(cal, 'capy-tokens', bad, '22')).toThrow(/not a ship step id/);
+      expect(() => smallRunSegment(cal, bad, '22', 200_000)).toThrow(/not a ship step id/);
+    }
+    expect(() => shipStepSlice('6', 'bogus')).toThrow(/not a ship step id/);
+    expect(() => nextShipStep('9.2')).toThrow(/not a ship step id/);
+
+    // Valid controls
+    expect(shipStepSlice('9', '22')[0]).toBe('9');
+    expect(shipStepSlice('9', '22').at(-1)).toBe('22');
+    expect(shipStepSlice('22', '22')).toEqual(['22']);
+    expect(shipStepSlice('12', '9')).toEqual([]);
+    expect(canonicalStep('9.2')).toBe('9');
+    expect(canonicalStep('9.2.1')).toBe('9');
+    expect(canonicalStep('6.5')).toBe('6.5');
+    expect(canonicalStep('6.5.1')).toBe('6.5');
+    expect(canonicalStep('preflight')).toBeNull();
+    expect(nextShipStep('6.5')).toBe('7');
+    expect(nextShipStep('9')).toBe('10');
+    expect(nextShipStep('22')).toBeNull();
+  });
+
+  test('note --step 9.2 and note --step 6 --label preflight project remaining steps instead of collapsing to Step 22', () => {
+    const used = 77_114_490;
+    const base = 1_000_000;
+
+    // Failing inputs: sub-step 9.2 and --label preflight
+    for (const [args, wantStep, wantNext, wantFrom] of [
+      [['--step', '9.2'], '9', '10', '10'],
+      [['--step', '6', '--label', 'preflight'], '6', '6.5', '6.5'],
+    ] as const) {
+      const h = fresh();
+      const s = h.sb(['start', '--record', h.record(), '--mode', 'observe', '--reading', String(base)]);
+      const ledgerFile = h.field(s.out, 'BUDGET_RUN', 'ledger');
+      const run = h.field(s.out, 'BUDGET_RUN', 'id');
+      const p = projector(h.ledger(ledgerFile));
+      const stop = h.sb(['note', '--run', run, ...args, '--reading', String(base + used)]);
+      expect(stop.code).toBe(3);
+      expect(stop.out).toContain(`STOP: reason=budget_exhausted spent=${used} reserved=0 unknown=0 admission_cap=${SUBAGENT_DEFAULT_CAP} next=${wantNext} projected=0`);
+      const expected = used + p.segment(wantFrom, '22');
+      expect(recoverCap(stop.out)).toBe(expected);
+      expect(recoverCap(stop.out)).toBeGreaterThan(used + p.segment('22', '22'));
+      expect(h.ledger(ledgerFile).stopped).toMatchObject({ reason: 'budget_exhausted', step: wantStep, next: wantNext });
+    }
+
+    // Valid control: canonical step 10 with no label advances to 11
+    const h = fresh();
+    const s = h.sb(['start', '--record', h.record(), '--mode', 'observe', '--reading', String(base)]);
+    const ledgerFile = h.field(s.out, 'BUDGET_RUN', 'ledger');
+    const run = h.field(s.out, 'BUDGET_RUN', 'id');
+    const p = projector(h.ledger(ledgerFile));
+    const stop = h.sb(['note', '--run', run, '--step', '10', '--reading', String(base + used)]);
+    expect(stop.code).toBe(3);
+    expect(recoverCap(stop.out)).toBe(used + p.segment('11', '22'));
+
+    // Direct stopLines defense-in-depth: non-canonical next falls back to canonical step instead of slicing -1
+    const directLedger = h.ledger(ledgerFile);
+    directLedger.stopped = undefined;
+    const directOut = stopLines(directLedger, { call: null, next: 'preflight', step: '9', projected: 0, reason: 'budget_exhausted' }).join('\n');
+    expect(recoverCap(directOut)).toBe(used + p.segment('9', '22'));
+  });
+});
+
+describe('A2: completed-step advance and accurate observe-mode stop detail', () => {
+  test('note --step 22 adds 0 remaining tokens and observe stop detail reports observed totals instead of admission reserve', () => {
+    const h = fresh();
+    const base = 1_000_000;
+    const used = 77_114_490;
+    const s = h.sb(['start', '--record', h.record(), '--mode', 'observe', '--reading', String(base)]);
+    expect(s.code).toBe(0);
+    const run = h.field(s.out, 'BUDGET_RUN', 'id');
+    const stop = h.sb(['note', '--run', run, '--step', '22', '--reading', String(base + used)]);
+    expect(stop.code).toBe(3);
+    expect(stop.out).toContain(`STOP: reason=budget_exhausted spent=${used} reserved=0 unknown=0 admission_cap=${SUBAGENT_DEFAULT_CAP} next=- projected=0`);
+    expect(stop.out).toContain(`observed used ${used} + unknown 0 exceeded cap ${SUBAGENT_DEFAULT_CAP} after Step 22`);
+    expect(stop.out).not.toMatch(/needs 0 \+ reserve/);
+    expect(recoverCap(stop.out)).toBe(used);
+  });
+
+  test('note --step 6.5 advances from to Step 7 (does not re-price Step 6.5) while admit check still prices upcoming Step 6.5', () => {
+    const base = 1_000_000;
+    const used = 77_114_490;
+
+    // Failing input: observe note after Step 6.5
+    const hObs = fresh();
+    const sObs = hObs.sb(['start', '--record', hObs.record(), '--mode', 'observe', '--reading', String(base)]);
+    const ledgerObs = hObs.field(sObs.out, 'BUDGET_RUN', 'ledger');
+    const runObs = hObs.field(sObs.out, 'BUDGET_RUN', 'id');
+    const pObs = projector(hObs.ledger(ledgerObs));
+    const stopObs = hObs.sb(['note', '--run', runObs, '--step', '6.5', '--reading', String(base + used)]);
+    expect(stopObs.code).toBe(3);
+    expect(stopObs.out).toContain(`observed used ${used} + unknown 0 exceeded cap ${SUBAGENT_DEFAULT_CAP} after Step 6.5`);
+    expect(stopObs.out).not.toMatch(/needs 0 \+ reserve/);
+    expect(pObs.segment('7', '22')).toBe(129_870_000);
+    expect(recoverCap(stopObs.out)).toBe(used + 129_870_000);
+
+    // Valid control 1: observe note under cap advances next=7 and continues
+    const hUnder = fresh();
+    const sUnder = hUnder.sb(['start', '--record', hUnder.record(), '--mode', 'observe', '--reading', String(base)]);
+    const ok = hUnder.sb(['note', '--run', hUnder.field(sUnder.out, 'BUDGET_RUN', 'id'), '--step', '6.5', '--reading', String(base + 5_000_000)]);
+    expect(ok.code).toBe(0);
+    expect(hUnder.field(ok.out, 'BUDGET', 'next')).toBe('7');
+
+    // Valid control 2: admit check --step 6 --next 6.5 preserves admission-mode projection detail and prices upcoming Step 6.5
+    const hAdm = fresh();
+    const sAdm = hAdm.sb(['start', '--record', hAdm.record(), '--token-cap', '10M', '--reading', '0']);
+    const runAdm = hAdm.field(sAdm.out, 'BUDGET_RUN', 'id');
+    const ledgerAdm = hAdm.field(sAdm.out, 'BUDGET_RUN', 'ledger');
+    const stopAdm = hAdm.sb(['check', '--run', runAdm, '--step', '6', '--next', '6.5', '--reading', '6000000']);
+    expect(stopAdm.code).toBe(3);
+    const pAdm = projector(hAdm.ledger(ledgerAdm));
+    const step65 = pAdm.project({ kind: 'step', step: '6.5' }).tokens;
+    expect(stopAdm.out).toContain(`next 6.5 needs ${step65} + reserve ${pAdm.reserve}`);
+    expect(recoverCap(stopAdm.out)).toBe(6_000_000 + pAdm.segment('6.5', '22') + K.stop_overhead);
+
+    // Owner-only resume authority remains enforced
+    const noApproval = hObs.sb(['resume', '--record', hObs.ledger(ledgerObs).record!, '--token-cap', String(recoverCap(stopObs.out)), '--reading', String(base + used)]);
+    expect(noApproval.code).toBe(2);
+    expect(noApproval.err).toContain('--approved-by');
+  });
+});
+
+describe('A3: no DEFAULT_TAIL double-count in admit mode and 0 reserve in observe mode', () => {
+  test('admit mode adds only stop_overhead (not DEFAULT_TAIL) when segment covers Steps 16..22, while observe adds 0', () => {
+    // Failing input 1a (admit mode at uncalibrated prior): start past 5M cap drops exact DEFAULT_TAIL (2M) double-count
+    const hPrior = fresh();
+    const sPrior = hPrior.sb(['start', '--record', hPrior.record(), '--token-cap', '5M', '--reading', '0']);
+    expect(sPrior.code).toBe(3);
+    const pPrior = projector(hPrior.ledger(hPrior.field(sPrior.out, 'BUDGET_RUN', 'ledger')));
+    expect(pPrior.reserve).toBe(DEFAULT_TAIL + K.stop_overhead);
+    expect(recoverCap(sPrior.out)).toBe(pPrior.segment('1', '22') + K.stop_overhead);
+    expect(recoverCap(sPrior.out)).toBe(pPrior.segment('1', '22') + pPrior.reserve - DEFAULT_TAIL);
+
+    // Failing input 1b (admit mode with scaled tail): check --step 15 --next 16 drops the entire scaled tail
+    const hScaled = fresh();
+    const sScaled = hScaled.sb(['start', '--record', hScaled.record(), '--token-cap', '10M', '--reading', '0']);
+    expect(sScaled.code).toBe(0);
+    const runScaled = hScaled.field(sScaled.out, 'BUDGET_RUN', 'id');
+    const ledScaled = hScaled.field(sScaled.out, 'BUDGET_RUN', 'ledger');
+    const stopScaled = hScaled.sb(['check', '--run', runScaled, '--step', '15', '--next', '16', '--reading', '6000000']);
+    expect(stopScaled.code).toBe(3);
+    const pScaled = projector(hScaled.ledger(ledScaled));
+    expect(pScaled.reserve).toBeGreaterThan(DEFAULT_TAIL + K.stop_overhead);
+    expect(recoverCap(stopScaled.out)).toBe(6_000_000 + pScaled.segment('16', '22') + K.stop_overhead);
+
+    // Failing input 1b (admit mode with unscaled DEFAULT_TAIL via explicit --reserve): drops exact DEFAULT_TAIL (2M)
+    const hAdm = fresh();
+    const sAdm = hAdm.sb(['start', '--record', hAdm.record(), '--token-cap', '10M', '--reading', '0', '--reserve', String(DEFAULT_TAIL)]);
+    const runAdm = hAdm.field(sAdm.out, 'BUDGET_RUN', 'id');
+    const ledgerAdm = hAdm.field(sAdm.out, 'BUDGET_RUN', 'ledger');
+    const stopAdm = hAdm.sb(['check', '--run', runAdm, '--step', '15', '--next', '16', '--reading', '6000000']);
+    expect(stopAdm.code).toBe(3);
+    const pAdm = projector(hAdm.ledger(ledgerAdm));
+    const seg16to22 = pAdm.segment('16', '22');
+    expect(pAdm.reserve).toBe(DEFAULT_TAIL + K.stop_overhead);
+    expect(recoverCap(stopAdm.out)).toBe(6_000_000 + seg16to22 + K.stop_overhead);
+    expect(recoverCap(stopAdm.out)).toBe(6_000_000 + seg16to22 + pAdm.reserve - DEFAULT_TAIL);
+
+    // Failing input 2 (observe mode): note --step 15 adds 0 reserve
+    const hObs = fresh();
+    const sObs = hObs.sb(['start', '--record', hObs.record(), '--mode', 'observe', '--token-cap', '10M', '--reading', '0']);
+    const runObs = hObs.field(sObs.out, 'BUDGET_RUN', 'id');
+    const ledgerObs = hObs.field(sObs.out, 'BUDGET_RUN', 'ledger');
+    const stopObs = hObs.sb(['note', '--run', runObs, '--step', '15', '--reading', '12000000']);
+    expect(stopObs.code).toBe(3);
+    const pObs = projector(hObs.ledger(ledgerObs));
+    expect(recoverCap(stopObs.out)).toBe(12_000_000 + pObs.segment('16', '22'));
+
+    // Valid control: admit mode stopping on Step 22 still emits a RECOVER cap sufficient to admit Step 22 after resume
+    const hLast = fresh();
+    const recLast = hLast.record();
+    const sLast = hLast.sb(['start', '--record', recLast, '--token-cap', '10M', '--reading', '0']);
+    const runLast = hLast.field(sLast.out, 'BUDGET_RUN', 'id');
+    const stopLast = hLast.sb(['check', '--run', runLast, '--step', '21', '--next', '22', '--reading', '6000000']);
+    expect(stopLast.code).toBe(3);
+    const capLast = recoverCap(stopLast.out);
+    const resumed = hLast.sb(['resume', '--record', recLast, '--token-cap', String(capLast), '--approved-by', 'owner', '--words', 'finish step 22', '--reading', '6000000']);
+    expect(resumed.code, resumed.out + resumed.err).toBe(0);
+    const retry = hLast.sb(['check', '--run', runLast, '--step', '21', '--next', '22', '--reading', '6000000']);
+    expect(retry.code, retry.out + retry.err).toBe(0);
+  });
+});
+
+describe('A4: lapsed reattach derives completed step from notes or steps_done', () => {
+  test('lapsed observe reattach after note --step 15 stops at Step 15 -> next 16 instead of projecting from Step 1', async () => {
+    const { changeRunRecord } = await import('../lib/ship-run-record');
+    const h = fresh();
+    const record = h.record();
+    const base = 1_000_000;
+    const first = h.sb(['start', '--record', record, '--mode', 'observe', '--reading', String(base)]);
+    const run = h.field(first.out, 'BUDGET_RUN', 'id');
+    const ledgerFile = h.field(first.out, 'BUDGET_RUN', 'ledger');
+    expect(changeRunRecord(h.repo, 'preflight', run).ok).toBe(true);
+    expect(h.sb(['note', '--record', record, '--step', '15', '--reading', String(base + 45_000_000)]).code).toBe(0);
+
+    const used = 77_114_490;
+    const p = projector(h.ledger(ledgerFile));
+    const reattached = h.sb(['start', '--record', record, '--mode', 'observe', '--reading', String(base + used)]);
+    expect(reattached.code, reattached.out + reattached.err).toBe(3);
+    expect(h.field(reattached.out, 'BUDGET_RUN', 'id')).toBe(run);
+    expect(reattached.out).toContain(`STOP: reason=budget_exhausted spent=${used} reserved=0 unknown=0 admission_cap=${SUBAGENT_DEFAULT_CAP} next=16 projected=0`);
+    expect(reattached.out).toContain(`observed used ${used} + unknown 0 exceeded cap ${SUBAGENT_DEFAULT_CAP} after Step 15`);
+    expect(recoverCap(reattached.out)).toBe(used + p.segment('16', '22'));
+    expect(recoverCap(reattached.out)).toBeLessThan(used + p.segment('1', '22'));
+    expect(h.ledger(ledgerFile).stopped).toMatchObject({ reason: 'budget_exhausted', step: '15', next: '16' });
+  });
+
+  test('lapsed reattach falls back to steps_done when notes are empty, handles Step 22 as 0 remaining, and keeps Step 1 on fresh runs', async () => {
+    const { changeRunRecord } = await import('../lib/ship-run-record');
+    const fs = await import('node:fs');
+
+    // Failing input: ledger with steps_done=['14', '15'] and no notes
+    const hSteps = fresh();
+    const recSteps = hSteps.record();
+    const sSteps = hSteps.sb(['start', '--record', recSteps, '--mode', 'observe', '--token-cap', '10M', '--reading', '1000000']);
+    const runSteps = hSteps.field(sSteps.out, 'BUDGET_RUN', 'id');
+    const ledSteps = hSteps.field(sSteps.out, 'BUDGET_RUN', 'ledger');
+    expect(changeRunRecord(hSteps.repo, 'preflight', runSteps).ok).toBe(true);
+    const lData = hSteps.ledger(ledSteps);
+    lData.steps_done = ['14', '15'];
+    fs.writeFileSync(ledSteps, JSON.stringify(lData, null, 2));
+    const pSteps = projector(lData);
+    const rSteps = hSteps.sb(['start', '--record', recSteps, '--mode', 'observe', '--reading', '15000000']);
+    expect(rSteps.code).toBe(3);
+    expect(hSteps.ledger(ledSteps).stopped).toMatchObject({ step: '15', next: '16' });
+    expect(recoverCap(rSteps.out)).toBe(14_000_000 + pSteps.segment('16', '22'));
+
+    // Edge case: lapsed after Step 22 adds 0 remaining
+    const hDone = fresh();
+    const recDone = hDone.record();
+    const sDone = hDone.sb(['start', '--record', recDone, '--mode', 'observe', '--token-cap', '10M', '--reading', '1000000']);
+    const runDone = hDone.field(sDone.out, 'BUDGET_RUN', 'id');
+    expect(changeRunRecord(hDone.repo, 'preflight', runDone).ok).toBe(true);
+    expect(hDone.sb(['note', '--record', recDone, '--step', '22', '--reading', '5000000']).code).toBe(0);
+    const rDone = hDone.sb(['start', '--record', recDone, '--mode', 'observe', '--reading', '15000000']);
+    expect(rDone.code).toBe(3);
+    expect(recoverCap(rDone.out)).toBe(14_000_000);
+
+    // Valid control: fresh run with no notes and no steps_done still projects from Step 1
+    const hFresh = fresh();
+    const recFresh = hFresh.record();
+    const sFresh = hFresh.sb(['start', '--record', recFresh, '--mode', 'observe', '--token-cap', '10M', '--reading', '1000000']);
+    const runFresh = hFresh.field(sFresh.out, 'BUDGET_RUN', 'id');
+    const ledFresh = hFresh.field(sFresh.out, 'BUDGET_RUN', 'ledger');
+    expect(changeRunRecord(hFresh.repo, 'preflight', runFresh).ok).toBe(true);
+    const pFresh = projector(hFresh.ledger(ledFresh));
+    const rFresh = hFresh.sb(['start', '--record', recFresh, '--mode', 'observe', '--reading', '15000000']);
+    expect(rFresh.code).toBe(3);
+    expect(hFresh.ledger(ledFresh).stopped).toMatchObject({ step: '1', next: '1' });
+    expect(rFresh.out).toContain('observed used 14000000 + unknown 0 exceeded cap 10000000 before Step 1');
+    expect(recoverCap(rFresh.out)).toBe(14_000_000 + pFresh.segment('1', '22'));
+  });
+});
+
+describe('SHIP_STEPS invariant guard', () => {
+  test('every canonical step except the final step advances to the next SHIP_STEPS entry', () => {
+    for (let i = 0; i < SHIP_STEPS.length - 1; i++) {
+      expect(nextShipStep(SHIP_STEPS[i]!)).toBe(SHIP_STEPS[i + 1]!);
+    }
+    expect(nextShipStep(SHIP_STEPS.at(-1)!)).toBeNull();
+  });
+});
