@@ -340,7 +340,7 @@ describe('generated /review docs, checklist, and Gemini overlay carry pre-clean 
       expect(doc, label).toContain('widened guards');
       expect(doc, label).toContain('concrete bugs only');
       expect(doc, label).toContain('1 shell call before reading diff/code');
-      expect(doc, label).toContain('skip `STOP` reads; then run Step 3 (diff), Step 4 (review, focus hints)');
+      expect(doc, label).toContain('skip `STOP` reads; run Step 2 (checklist),Step 3 (diff),Step 4 (review,focus hints)');
       expect(doc, label).toContain('gstack-review-precision gate --repo . [--read-only] --format text');
       expect(doc, label).toContain(`gstack-review-log '{"skill":"review","status":"<clean|issues_found>","critical":<N>,"findings":[...],"completed":<B>,"converged":<B>}' --finish <tok>`);
       expect(doc, label).toContain('--findings');
@@ -579,4 +579,238 @@ describe('Gemini CLI review local references, default hot-path overlay, prefligh
     expect(rows[2].review_binding.state).toBe('incomplete');
     expect(rows[3].review_binding.state).toBe('uncaptured');
   }, 30_000);
+
+  test('Gemini review SKILL.md and core sections contain zero $(...) or <(...) shell substitutions across default and install-root renders', () => {
+    for (const [label, outRoot] of [['default', geminiOut], ['install-root', geminiInstallRootOut]] as const) {
+      const reviewDir = path.join(outRoot, '.gemini-cli', 'skills', 'gstack-review');
+      const skillMd = fs.readFileSync(path.join(reviewDir, 'SKILL.md'), 'utf8');
+      const edgeCase = fs.readFileSync(path.join(reviewDir, 'sections', 'edge-case-audit.md'), 'utf8');
+      const sharedReuse = fs.readFileSync(path.join(reviewDir, 'sections', 'shared-code-reuse.md'), 'utf8');
+      const preamble = fs.readFileSync(path.join(reviewDir, 'sections', 'preamble.md'), 'utf8');
+
+      for (const [name, text] of [
+        ['SKILL.md', skillMd],
+        ['sections/edge-case-audit.md', edgeCase],
+        ['sections/shared-code-reuse.md', sharedReuse],
+      ] as const) {
+        expect(text, `${label} ${name}: unexpected $(...) command substitution`).not.toMatch(/\$\(/);
+        expect(text, `${label} ${name}: unexpected <(...) process substitution`).not.toMatch(/<\(/);
+      }
+
+      // Check executable bash fences in preamble.md (prose line 9 mentions $(...) as a banned pattern).
+      const preambleFences = [...preamble.matchAll(/```bash\n([\s\S]*?)\n```/g)].map(m => m[1]!);
+      expect(preambleFences.length, `${label}: preamble bash fences`).toBeGreaterThan(0);
+      for (const fence of preambleFences) {
+        expect(fence, `${label}: preamble bash fence uses $(...)`).not.toMatch(/\$\(/);
+      }
+
+      const expectedPrefix = label === 'install-root' ? '/opt/gstack/bin/gstack-review-precision' : '~/.gemini/skills/gstack/bin/gstack-review-precision';
+      expect(skillMd, label).toContain(`${expectedPrefix} base-refresh <base>`);
+      expect(skillMd, label).toContain('gstack-review-precision select --base <base> --markers');
+      expect(skillMd, label).toContain('gstack-gate-diff <base>');
+      expect(skillMd, label).toContain('gstack-review-precision gate --repo . [--read-only] --format text --base <base>');
+      expect(edgeCase, label).toContain('gstack-review-precision" select --base <base> --markers');
+      expect(edgeCase, label).toContain('gstack-codex-probe" preflight --native-review 2>/dev/null || "$GSTACK_BIN/gstack-review-precision" preflight --host gemini');
+      expect(edgeCase, label).not.toContain('_OUTSIDE_TMP=');
+    }
+  });
+
+  test('inline mode gates Step 4.5/4.8 STOP, avoids triple finding repetition, forbids duplicate unavailable rows, and routes through Step 2 checklist across all hosts', () => {
+    const claudeSkill = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf8');
+    const claudeAudit = fs.readFileSync(path.join(ROOT, 'review', 'sections', 'edge-case-audit.md'), 'utf8');
+    const geminiSkill = fs.readFileSync(path.join(geminiOut, '.gemini-cli', 'skills', 'gstack-review', 'SKILL.md'), 'utf8');
+    const geminiAudit = fs.readFileSync(path.join(geminiOut, '.gemini-cli', 'skills', 'gstack-review', 'sections', 'edge-case-audit.md'), 'utf8');
+
+    for (const [label, doc] of [['claude', claudeSkill], ['gemini', geminiSkill]] as const) {
+      expect(doc, label).toContain('skip `STOP` reads; run Step 2 (checklist),Step 3 (diff),Step 4 (review,focus hints)');
+      expect(doc, label).toContain('`EDGE-CASE AUDIT (inline):`(net-new)');
+      expect(doc, label).toContain('inline:skip(unless ready/unverified/fail)');
+      expect(doc, label).toContain('> **STOP.** Before 4.8 (non-inline), Read');
+    }
+    for (const [label, audit] of [['claude', claudeAudit], ['gemini', geminiAudit]] as const) {
+      expect(audit, label).toContain('present ONLY net-new findings not already reported under `Pre-Landing Review:`');
+      expect(audit, label).toContain('do NOT append a second unstarted `status: "unavailable"` row');
+      expect(audit, label).toContain('In single-source inline mode (no outside pass completed), skip `EDGE-CASE AUDIT SYNTHESIS` completely');
+      expect(audit, label).toContain('### Cross-model synthesis');
+    }
+  });
+});
+
+describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --show without --out, and review-log defaults', () => {
+  function initRepo(name: string): { root: string; repo: string; upstream: string } {
+    const root = fs.mkdtempSync(path.join(TEMP, name));
+    const git = (cwd: string, args: string[]) => {
+      const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 10_000 });
+      if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
+      return r.stdout.trim();
+    };
+    const upstream = path.join(root, 'upstream');
+    git(root, ['init', '-q', '-b', 'main', upstream]);
+    git(upstream, ['config', 'user.email', 'test@example.com']);
+    git(upstream, ['config', 'user.name', 'Test User']);
+    git(upstream, ['config', 'commit.gpgsign', 'false']);
+    fs.writeFileSync(path.join(upstream, 'src.ts'), 'export const v = 1;\n', 'utf8');
+    git(upstream, ['add', '.']);
+    git(upstream, ['commit', '-qm', 'base']);
+
+    const repo = path.join(root, 'repo');
+    git(root, ['clone', '-q', upstream, repo]);
+    git(repo, ['config', 'user.email', 'test@example.com']);
+    git(repo, ['config', 'user.name', 'Test User']);
+    git(repo, ['config', 'commit.gpgsign', 'false']);
+    git(repo, ['checkout', '-qb', 'feature']);
+    fs.writeFileSync(path.join(repo, 'src.ts'), 'export const v = 2;\nexport const w = 3;\n', 'utf8');
+    git(repo, ['commit', '-qam', 'change']);
+    return { root, repo, upstream };
+  }
+
+  test('gstack-review-precision base-refresh handles fresh, stale, offline, no-origin, and bad-arg paths', () => {
+    const { root, repo } = initRepo('base-refresh-');
+    const runPrec = (args: string[], extraEnv: Record<string, string> = {}, cwd = repo) =>
+      spawnSync(process.execPath, [...bunIsolationArgs(), PRECISION_BIN, ...args], {
+        cwd,
+        env: cleanEnv({ GSTACK_OFFLINE: '0', ...extraEnv }),
+        encoding: 'utf8',
+        timeout: 20_000,
+      });
+
+    // Fresh fetch against real local origin
+    const fresh = runPrec(['base-refresh', 'main']);
+    expect(fresh.status, fresh.stderr).toBe(0);
+    expect(fresh.stdout).toContain('BASE_REFRESH: fresh');
+    expect(fresh.stdout).toMatch(/DIFF_BASE: [0-9a-f]{40}/);
+    expect(fresh.stdout).toMatch(/src\.ts \| 3 \+\+-/);
+
+    // Offline GSTACK_OFFLINE=1 reports stale without failing
+    const offline = runPrec(['base-refresh', 'main'], { GSTACK_OFFLINE: '1' });
+    expect(offline.status, offline.stderr).toBe(0);
+    expect(offline.stdout).toMatch(/BASE_REFRESH: stale [0-9a-f]{7,}/);
+    expect(offline.stdout).toMatch(/DIFF_BASE: [0-9a-f]{40}/);
+
+    // Broken origin remote falls back to stale cleanly
+    spawnSync('git', ['remote', 'set-url', 'origin', path.join(root, 'missing-remote')], { cwd: repo, encoding: 'utf8', timeout: 10_000 });
+    const stale = runPrec(['base-refresh', 'main']);
+    expect(stale.status, stale.stderr).toBe(0);
+    expect(stale.stdout).toMatch(/BASE_REFRESH: stale [0-9a-f]{7,}/);
+    expect(stale.stdout).toMatch(/DIFF_BASE: [0-9a-f]{40}/);
+
+    // No-origin repo falls back to local branch ref
+    const localOnly = path.join(root, 'local-only');
+    spawnSync('git', ['init', '-q', '-b', 'main', localOnly], { cwd: root, encoding: 'utf8', timeout: 10_000 });
+    spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: localOnly, encoding: 'utf8', timeout: 10_000 });
+    spawnSync('git', ['config', 'user.name', 'Test User'], { cwd: localOnly, encoding: 'utf8', timeout: 10_000 });
+    spawnSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: localOnly, encoding: 'utf8', timeout: 10_000 });
+    fs.writeFileSync(path.join(localOnly, 'a.ts'), 'export const a = 1;\n', 'utf8');
+    spawnSync('git', ['add', '.'], { cwd: localOnly, encoding: 'utf8', timeout: 10_000 });
+    spawnSync('git', ['commit', '-qm', 'init'], { cwd: localOnly, encoding: 'utf8', timeout: 10_000 });
+    spawnSync('git', ['checkout', '-qb', 'feat'], { cwd: localOnly, encoding: 'utf8', timeout: 10_000 });
+    fs.writeFileSync(path.join(localOnly, 'a.ts'), 'export const a = 2;\n', 'utf8');
+    spawnSync('git', ['commit', '-qam', 'edit'], { cwd: localOnly, encoding: 'utf8', timeout: 10_000 });
+    const noOrigin = runPrec(['base-refresh', 'main', '--repo', localOnly], {}, root);
+    expect(noOrigin.status, noOrigin.stderr).toBe(0);
+    expect(noOrigin.stdout).toMatch(/BASE_REFRESH: stale [0-9a-f]{7,}/);
+    expect(noOrigin.stdout).toMatch(/a\.ts \| 2 \+-/);
+
+    // Missing or flag-like base exits 2
+    expect(runPrec(['base-refresh']).status).toBe(2);
+    expect(runPrec(['base-refresh', '--evil']).status).toBe(2);
+  });
+
+  test('gstack-review-precision select --base and gate --base resolve merge-base and reject conflict with --diff-base', () => {
+    const { repo } = initRepo('base-flag-');
+    const runPrec = (args: string[], input?: string) =>
+      spawnSync(process.execPath, [...bunIsolationArgs(), PRECISION_BIN, ...args], {
+        cwd: repo,
+        env: cleanEnv({}),
+        input,
+        encoding: 'utf8',
+        timeout: 20_000,
+      });
+
+    const sel = runPrec(['select', '--base', 'main', '--markers']);
+    expect(sel.status, sel.stderr).toBe(0);
+    expect(sel.stdout).toContain('DIFF_LINES: 3');
+    expect(sel.stdout).toContain('CHANGED_PATHS: src.ts');
+
+    const gate = runPrec(['gate', '--repo', repo, '--format', 'text', '--base', 'main'], 'NO FINDINGS\n');
+    expect(gate.status, gate.stderr).toBe(0);
+    expect(gate.stdout).toContain('Pre-Landing Review: No issues found.');
+
+    expect(runPrec(['select', '--base', 'main', '--diff-base', 'HEAD']).status).toBe(2);
+    expect(runPrec(['gate', '--repo', repo, '--base', 'main', '--diff-base', 'HEAD'], 'NO FINDINGS\n').status).toBe(2);
+  });
+
+  test.skipIf(IS_WIN32)('gstack-outside-voice --show works without --out and cleans up its private temp dir', () => {
+    const work = fs.mkdtempSync(path.join(TEMP, 'ov-show-'));
+    const scratchTmp = path.join(work, 'tmp');
+    const fakeBin = path.join(work, 'bin');
+    const state = makeCleanState();
+    fs.mkdirSync(scratchTmp, { recursive: true });
+    fs.mkdirSync(fakeBin, { recursive: true });
+    const promptPath = path.join(work, 'prompt.md');
+    fs.writeFileSync(promptPath, 'Review this diff.\n', 'utf8');
+    fs.writeFileSync(
+      path.join(fakeBin, 'codex'),
+      '#!/usr/bin/env bash\nwhile [ "$#" -gt 0 ]; do case "$1" in -o) out="$2"; shift 2 ;; *) shift ;; esac; done\nprintf "No concrete bugs found.\nRecommendation: approve because the diff is clean.\nVERDICT: CLEAN\n" > "$out"\n',
+      { mode: 0o755 },
+    );
+    const ovBin = path.join(ROOT, 'bin', 'gstack-outside-voice');
+    const res = spawnSync(
+      process.execPath,
+      [...bunIsolationArgs(), ovBin, 'run', '--runner', 'codex-cli', '--pass', 'edge-case', '--gate', 'review', '--show', '--prompt', promptPath],
+      {
+        cwd: work,
+        env: cleanEnv({
+          PATH: `${fakeBin}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+          TMPDIR: scratchTmp,
+          HOME: state,
+          GSTACK_STATE_ROOT: state,
+          GSTACK_CODEX_NO_SANDBOX: '1',
+        }),
+        encoding: 'utf8',
+        timeout: 20_000,
+      },
+    );
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain('OUTSIDE_STATUS: completed');
+    expect(res.stdout).toContain('VERDICT: CLEAN');
+    expect(fs.readdirSync(scratchTmp).filter(n => n.startsWith('gstack-outside-'))).toEqual([]);
+
+    // Omitting both --out and --show still fails with exit 2
+    const bad = spawnSync(
+      process.execPath,
+      [...bunIsolationArgs(), ovBin, 'run', '--runner', 'codex-cli', '--pass', 'edge-case', '--gate', 'review', '--prompt', promptPath],
+      { cwd: work, env: cleanEnv({ HOME: state, GSTACK_STATE_ROOT: state }), encoding: 'utf8', timeout: 10_000 },
+    );
+    expect(bad.status).toBe(2);
+  });
+
+  test.skipIf(IS_WIN32)('gstack-review-log auto-fills UTC timestamp and short commit when omitted in a git repo', () => {
+    const { repo } = initRepo('revlog-defaults-');
+    const state = fs.mkdtempSync(path.join(TEMP, 'revlog-state-'));
+    const reviewLogBin = path.join(ROOT, 'bin', 'gstack-review-log');
+    const logEnv = cleanEnv({ HOME: state, GSTACK_STATE_ROOT: state, GSTACK_SESSION_KIND: 'unattended' });
+    const runLog = (args: string[], cwd = repo) =>
+      spawnSync('bash', [reviewLogBin, ...args], { cwd, env: logEnv, encoding: 'utf8', timeout: 15_000 });
+
+    const tok = runLog(['--start', 'edge-case-audit']);
+    expect(tok.status, tok.stderr).toBe(0);
+    const fin = runLog([
+      '{"skill":"edge-case-audit","status":"clean","source":"in-host","completed":true,"converged":true}',
+      '--finish',
+      tok.stdout.trim(),
+    ]);
+    expect(fin.status, fin.stderr).toBe(0);
+
+    const projectsDir = path.join(state, 'projects');
+    const slugDir = fs.readdirSync(projectsDir)[0]!;
+    const rows = fs.readFileSync(path.join(projectsDir, slugDir, 'feature-reviews.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line));
+    expect(rows).toHaveLength(1);
+    expect(rows[0].timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+    expect(rows[0].commit).toBe(rows[0].commit_full.slice(0, 7));
+    expect(rows[0].review_binding.state).toBe('verified');
+  });
 });

@@ -26,7 +26,7 @@
       "id": "edge-case-audit",
       "file": "edge-case-audit.md",
       "title": "Edge-case audit",
-      "trigger": "4.8 edge-case"
+      "trigger": "4.8 (non-inline)"
     },
     {
       "id": "shared-code-reuse",
