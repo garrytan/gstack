@@ -139,8 +139,9 @@ describe('gstack-ship-receipt read', () => {
     const env = { GSTACK_SESSION_KIND: 'unattended' };
     fs.mkdirSync(path.join(repo.work, '.gstack/tmp'), { recursive: true });
     fs.writeFileSync(path.join(repo.work, '.gstack/tmp/ship-gate.json'), '{"free":{"pass":1,"fail":0,"skip":0}}');
+    fs.writeFileSync(path.join(repo.work, '.gstack/tmp/review-loop.json'), '{"passes":1,"blocking_found":0,"deferred":0}');
     expect(runBin(repo, 'gstack-issue-links', ['--base', 'main', '--out', '.gstack/tmp/issues.json'], env).status).toBe(EXIT.ok);
-    const w = runBin(repo, 'gstack-ship-receipt', [...write.replace('<base>', 'main').split(' '), '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}'], env);
+    const w = runBin(repo, 'gstack-ship-receipt', write.replace('<base>', 'main').split(' '), env);
     expect(w.status).toBe(EXIT.ok);
     expect(fs.readFileSync(path.join(repo.work, out!), 'utf8')).toBe(w.out);
     const r = runBin(repo, 'gstack-ship-receipt', ['read', '--body', out!, '--json'], env);

@@ -491,7 +491,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   } catch (e: any) { process.stderr.write(`gstack-ship-receipt write: ${e.message}\n`); return EXIT.usage; }
   if (input.pr !== undefined && !Number.isInteger(input.pr)) { process.stderr.write('gstack-ship-receipt write: --pr must be an integer\n'); return EXIT.usage; }
   const receipt = orderReceipt(input);
-  const errors = validateReceipt(receipt);
+  const errors = validateReceipt(receipt, { skipReviewLoop: true });
   if (errors.length) {
     for (const e of errors) process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `${e.message} at ${e.path}`) + '\n');
     process.stderr.write('gstack-ship-receipt write: nothing written\n');

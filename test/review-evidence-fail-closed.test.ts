@@ -105,8 +105,17 @@ describe('Fix 1: required full/panel/gate receipts fail closed on missing or inv
   test('write refuses unrecorded > 0, unbound > 0, and passes: 0; light, docs-only, lean, and carried receipts remain allowed without review_loop', () => {
     const codeRepo = makeBranch({ 'lib/auth.js': 'export function check(x) { return Boolean(x); }\n' });
     const codeHead = codeRepo.git('rev-parse', 'HEAD');
+    // Omitting both --review-targeted and --review-loop on a gate diff checks targetedVerdict before review_loop.
+    const bothMissing = runBin(codeRepo, 'gstack-ship-receipt', [
+      'write', '--pr', '11', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--json',
+    ]);
+    expect(bothMissing.status).toBe(EXIT.fail);
+    expect(bothMissing.err).toContain('verdict=missing');
+    expect(bothMissing.err).toContain('--review-targeted');
+
     for (const badLoop of [
       '{"passes":0,"blocking_found":0,"deferred":0}',
+      '{"passes":1,"blocking_found":0,"deferred":0,"ledgers_read":0}',
       '{"passes":1,"blocking_found":1,"deferred":0,"unrecorded":1}',
       '{"passes":1,"blocking_found":0,"deferred":0,"unbound":["missing pass"]}',
     ]) {
@@ -117,6 +126,13 @@ describe('Fix 1: required full/panel/gate receipts fail closed on missing or inv
       expect(w.status, badLoop).toBe(EXIT.fail);
       expect(w.err).toContain('(RECEIPT_INVALID)');
     }
+
+    // Granted fix-check-only run (passes: 0, fix_checks >= 1) stays valid on write and post-cutoff validation.
+    const fcOnly = runBin(codeRepo, 'gstack-ship-receipt', [
+      'write', '--pr', '12', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended',
+      '--review-targeted', targetedAt(codeHead), '--review-loop', '{"passes":0,"fix_checks":1,"blocking_found":0,"deferred":0}', '--json',
+    ]);
+    expect(fcOnly.status, fcOnly.err).toBe(EXIT.ok);
 
     // Light code diff (<= 50 lines, no risk tokens), docs-only diff, and lean mode still write without --review-loop.
     const lightRepo = makeBranch({ 'lib/util.js': 'exports.add = (a, b) => a + b + 0;\n' });
@@ -172,12 +188,41 @@ describe('Fix 2 & Fix 3: summary fails closed on unrecorded/unbound/missing/clai
     expect(conflict.err).toContain('(REVIEW_SCOPE_LEDGER;');
     expect(fs.existsSync(outFile)).toBe(false);
 
-    // reviewFreshness also returns UNVERIFIED when a claimed clean row omits mandatory ledger blockers or reports unresolved > 0.
-    expect(reviewFreshness(cleanClaimed, tree, new Set(), new Set(), undefined, undefined, { ledgerBlockers: ['p1/red-team#1'] })?.status).toBe('UNVERIFIED');
-    expect(reviewFreshness({ ...cleanClaimed, unresolved: 1 }, tree)?.status).toBe('UNVERIFIED');
-    expect(reviewFreshness(cleanClaimed, tree, new Set(), new Set(), undefined, undefined, { ledgerBlockers: [] })?.status).toBe('CURRENT');
+    // Live bin/gstack-review-read marks clean rows with unresolved > 0 or critical_gaps > 0 as UNVERIFIED.
+    const curHead = repo.git('rev-parse', 'HEAD');
+    const curTree = repo.git('rev-parse', 'HEAD^{tree}');
+    const baseClean = { ...cleanClaimed, commit: curHead.slice(0, 7), commit_full: curHead, tree: curTree, wtree: curTree, review_binding: { state: 'verified', start_wtree: curTree, end_wtree: curTree, started_at: ts(5) } };
+    expect(reviewFreshness({ ...baseClean, unresolved: 1 }, curTree)?.status).toBe('UNVERIFIED');
+    expect(reviewFreshness({ ...baseClean, critical_gaps: 1 }, curTree)?.status).toBe('UNVERIFIED');
+    fs.writeFileSync(logFile, JSON.stringify({ ...baseClean, unresolved: 1 }) + '\n');
+    expect(runBin(repo, 'gstack-review-read', ['--json']).out).toContain('"UNVERIFIED"');
+    fs.writeFileSync(logFile, JSON.stringify(cleanClaimed) + '\n');
+
+    // Non-numbered --ledger dir matches single review pass (catches conflict without NaN); voided pass is excluded from unloggedPasses.
+    const cleanRepo = makeBranch({ 'lib/ok.js': 'export const ok = 1;\n' });
+    const cHead = cleanRepo.git('rev-parse', 'HEAD');
+    const cTree = cleanRepo.git('rev-parse', 'HEAD^{tree}');
+    const cLog = path.join(logDirFor(cleanRepo), `${cleanRepo.git('rev-parse', '--abbrev-ref', 'HEAD')}-reviews.jsonl`);
+    const cRow = { ...cleanClaimed, commit: cHead.slice(0, 7), commit_full: cHead, tree: cTree, wtree: cTree, review_binding: { state: 'verified', start_wtree: cTree, end_wtree: cTree, started_at: ts(5) } };
+    fs.writeFileSync(cLog, JSON.stringify(cRow) + '\n');
+    const customLedgerDir = path.join(cleanRepo.root, 'custom-dir');
+    writeLedger(customLedgerDir, [['red-team', '[CRITICAL] lib/ok.js:1 bad value']]);
+    const nonNum = runBin(cleanRepo, 'gstack-review-scope', ['summary', '--since', since, '--ledger', path.join(customLedgerDir, 'review-ledger.jsonl'), '--json']);
+    expect(nonNum.status).toBe(EXIT.refused);
+    expect(nonNum.err).toContain('claimed clean row (status_source=claimed) conflicts with unlogged ledger blocker(s)');
+    // Abandoned unjudged p1 superseded by judged p2 is voided and must not trigger REVIEW_ROWS_MISSING.
+    const runVoided = path.join(cleanRepo.root, 'run-voided');
+    fs.mkdirSync(path.join(runVoided, 'p1'), { recursive: true });
+    fs.writeFileSync(path.join(runVoided, 'p1', 'merged.jsonl'), '');
+    expect(collect(path.join(runVoided, 'p1', 'review-ledger.jsonl'), 'red-team', '[CRITICAL] lib/ok.js:1 abandoned', path.join(runVoided, 'p1', 'merged.jsonl')).review).toBe(true);
+    writeLedger(path.join(runVoided, 'p2'), [['red-team', 'NO FINDINGS']]);
+    fs.writeFileSync(cLog, JSON.stringify({ ...cRow, pass: 2 }) + '\n');
+    const voidedRes = runBin(cleanRepo, 'gstack-review-scope', ['summary', '--since', since, '--run', runVoided, '--json']);
+    expect(voidedRes.status, voidedRes.err).toBe(EXIT.ok);
+    expect(JSON.parse(voidedRes.out).voided?.length).toBe(1);
 
     // Missing review-fix-check row fails closed.
+    fs.writeFileSync(logFile, JSON.stringify(cleanClaimed) + '\n');
     const runMissing = path.join(repo.root, 'run-missing');
     writeLedger(path.join(runMissing, 'p1'), [['red-team', 'NO FINDINGS']]);
     writeLedger(path.join(runMissing, 'fc'), [['fix-check', 'NO FINDINGS']]);
@@ -219,10 +264,26 @@ describe('Fix 2 & Fix 3: summary fails closed on unrecorded/unbound/missing/clai
     const head2 = repo.git('rev-parse', 'HEAD');
     const tree2 = repo.git('rev-parse', 'HEAD^{tree}');
 
-    // Before Pass 2: stays open even with trailer.
+    // Before Pass 2 or after an unconverged Pass 2: stays open even with trailer.
     fs.writeFileSync(logFile, p1Rows.map(r => JSON.stringify(r) + '\n').join(''));
     const beforePass2 = JSON.parse(runBin(repo, 'gstack-review-scope', ['summary', '--since', since, '--run', runDir, '--json']).out);
     expect(beforePass2.open).toEqual([{ id: 'p1/outside-voice#1', fingerprint: 'lib/auth.js:1:outside-voice' }]);
+    const unconvergedP2 = {
+      skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', range_base: null, timestamp: ts(20),
+      commit: head2.slice(0, 7), commit_full: head2, tree: tree2, wtree: tree2,
+      completed: true, converged: false, status: 'issues_open', status_source: 'claimed',
+      issues_found: 1, critical: 1, informational: 0, findings: [],
+      review_binding: { state: 'verified', start_wtree: tree2, end_wtree: tree2, started_at: ts(20) },
+    };
+    fs.writeFileSync(logFile, [...p1Rows, unconvergedP2].map(r => JSON.stringify(r) + '\n').join(''));
+    const afterUnconverged = JSON.parse(runBin(repo, 'gstack-review-scope', ['summary', '--since', since, '--run', runDir, '--json']).out);
+    expect(afterUnconverged.open).toEqual([{ id: 'p1/outside-voice#1', fingerprint: 'lib/auth.js:1:outside-voice' }]);
+
+    // Category-security finding with non-security id never clears via trailer.
+    const secRows = [p1Rows[0], { ...p1Rows[1], findings: [{ ...p1Rows[1]!.findings[0], category: 'security' }] }, { ...unconvergedP2, converged: true, status: 'clean', issues_found: 0, critical: 0 }];
+    fs.writeFileSync(logFile, secRows.map(r => JSON.stringify(r) + '\n').join(''));
+    const afterSecClean = JSON.parse(runBin(repo, 'gstack-review-scope', ['summary', '--since', since, '--run', runDir, '--json']).out);
+    expect(afterSecClean.open).toEqual([{ id: 'p1/outside-voice#1', fingerprint: 'lib/auth.js:1:outside-voice' }]);
 
     // After Pass 2 clean: cleared from summary.open into trailer_fixed, and write verifies + binds cleanly.
     writeLedger(path.join(runDir, 'p2'), [['specialist-batched', 'NO FINDINGS']]);

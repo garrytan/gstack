@@ -376,7 +376,7 @@ type SeenFinding = {
   locus: string | null; raiser: string | null; classified: boolean; blocks: boolean; candidate: boolean;
   disposed: boolean; action?: string; gate: boolean; ledgerId?: string; bareLedgerId?: string;
   fingerprint?: string; fallbackLabel?: string; legacy?: { bareId: string; pass?: number; unverified: boolean };
-  raisedAt?: number; qualifiedRow?: boolean; bareTrailerBlocked?: boolean; trailerFinding?: string;
+  raisedAt?: number; qualifiedRow?: boolean; bareTrailerBlocked?: boolean; trailerFinding?: string; trailerMatched?: boolean; security?: boolean;
 };
 
 interface LedgerCandidate {
@@ -504,7 +504,7 @@ function applyFixTrailer(
   unbound: string[],
 ): void {
   const seenDirect = [...seen].filter(([k, s]) => k === t.finding || s.ledgerId === t.finding || s.fingerprint === t.finding);
-  if (seenDirect.length === 1) { seenDirect[0]![1].disposed = true; seenDirect[0]![1].trailerFinding = t.finding; fixed.add(seenDirect[0]![0]); return; }
+  if (seenDirect.length === 1) { seenDirect[0]![1].disposed = true; seenDirect[0]![1].trailerMatched = true; seenDirect[0]![1].trailerFinding = t.finding; fixed.add(seenDirect[0]![0]); return; }
   if (seenDirect.length > 1) {
     unbound.push(`trailer ${t.commit.slice(0, 12)} Review-Finding: ${t.finding} reader=${t.reader}: matches multiple findings (${seenDirect.map(([k, s]) => s.ledgerId ?? s.fingerprint ?? k).join(', ')})`);
     return;
@@ -525,6 +525,7 @@ function applyFixTrailer(
     if (total === 1 && seenUnboundBare.length === 0 && seenBare.length + onlyBare.length === 1) {
       if (seenBare.length === 1) {
         seenBare[0]![1].disposed = true;
+        seenBare[0]![1].trailerMatched = true;
         seenBare[0]![1].trailerFinding = t.finding;
         if (seenBare[0]![1].qualifiedRow) seenBare[0]![1].bareTrailerBlocked = true;
         fixed.add(seenBare[0]![0]);
@@ -625,6 +626,10 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
         ...(legacy ? { legacy } : {}),
         ...(raisedAt !== undefined ? { raisedAt } : {}),
         ...(qualifiedLedgerId || prior?.qualifiedRow ? { qualifiedRow: true } : {}),
+        ...(prior?.trailerMatched ? { trailerMatched: true } : {}),
+        ...(prior?.bareTrailerBlocked ? { bareTrailerBlocked: true } : {}),
+        ...(prior?.trailerFinding ? { trailerFinding: prior.trailerFinding } : {}),
+        ...(prior?.security || f.category === 'security' || raiserOf(f.raised_by) === 'security' || isSecurityFinding(id) || (!!fingerprint && isSecurityFinding(fingerprint)) ? { security: true } : {}),
       });
       if (f.action === 'deferred') deferred.add(id);
       if (f.action === 'noted') noted.add(id);
@@ -669,7 +674,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       r.status_source === 'claimed' && r.status === 'clean' && (
         p.fixCheck ? r.skill === FIX_CHECK_SKILL
           : voicesMatch ? VOICES_SKILLS.includes(r.skill) && (r.pass === undefined || String(r.pass) === voicesMatch[1])
-            : passNum !== undefined ? r.skill === 'review' && String(r.pass) === String(passNum)
+            : passNum !== undefined && Number.isFinite(passNum) ? r.skill === 'review' && String(r.pass) === String(passNum)
               : r.skill === 'review' && passes.length === 1
       ),
     );
@@ -681,13 +686,17 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   const unrecorded = ledgerOnlyKeys.length - ledgerOnlyFixed + blockers.filter(([, s]) => !s.disposed).length;
   const out: ReviewLoopSummary = { passes: passes.length, blocking_found: blockers.length + ledgerOnlyKeys.length, deferred: deferred.size, noted: noted.size, fixed: fixed.size + ledgerOnlyFixed, scope };
   if (unrecorded) out.unrecorded = unrecorded;
-  const hasLaterPass = (at: number | undefined) => at !== undefined && Number.isFinite(at) && passes.some(r =>
-    rowTime(r) > at && r.scope !== 'fix-range' && r.scope !== 'scoped' && r.completed !== false && r.review_binding?.state !== 'changed',
+  const hasLaterCleanPass = (at: number | undefined) => at !== undefined && Number.isFinite(at) && passes.some(r =>
+    rowTime(r) > at && r.scope !== 'fix-range' && r.scope !== 'scoped' && r.completed !== false && r.converged === true &&
+    r.status === 'clean' && r.review_binding?.state !== 'changed' &&
+    !(Array.isArray(r.findings) && r.findings.some((f: any) => f && f.action === 'open')),
   );
   const formatOpen = ([k, s]: [string, SeenFinding]) =>
     s.ledgerId && s.fingerprint && s.ledgerId !== s.fingerprint ? { id: s.ledgerId, fingerprint: s.fingerprint } : s.ledgerId ?? s.fingerprint ?? s.fallbackLabel ?? k;
   const isTrailerCleared = ([k, s]: [string, SeenFinding]) =>
-    fixed.has(k) && !s.bareTrailerBlocked && !isSecurityFinding(k) && !(s.fingerprint && isSecurityFinding(s.fingerprint)) && !(s.trailerFinding && isSecurityFinding(s.trailerFinding)) && hasLaterPass(s.raisedAt);
+    !!s.trailerMatched && !s.bareTrailerBlocked && !s.security && !isSecurityFinding(k) &&
+    !(s.fingerprint && isSecurityFinding(s.fingerprint)) && !(s.trailerFinding && isSecurityFinding(s.trailerFinding)) &&
+    hasLaterCleanPass(s.raisedAt);
   const openBlockers = blockers.filter(([, s]) => !s.gate && s.action === 'open');
   const open = openBlockers.filter(e => !isTrailerCleared(e)).map(formatOpen);
   const trailerFixed = openBlockers.filter(isTrailerCleared).map(formatOpen);

@@ -59,7 +59,7 @@ function reviewed(files: Record<string, string> = { 'src/app.ts': 'export const 
   const body = path.join(repo.root, 'body.md');
   fs.writeFileSync(body, '## Summary\n');
   const env = { GSTACK_STATE_ROOT: path.join(repo.root, 'state'), GSTACK_SESSION_KIND: 'unattended' };
-  const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '5', '--base', 'main', '--body', body], env);
+  const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '5', '--base', 'main', '--body', body, '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}'], env);
   expect([w.status, w.err.slice(0, 300)]).toEqual([EXIT.ok, expect.any(String)]);
   expect(extractReceipt(fs.readFileSync(body, 'utf8')).receipt!.review_depth).toBeDefined();
   const commit = (changes: Record<string, string>, msg: string) => {

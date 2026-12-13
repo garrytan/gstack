@@ -106,8 +106,8 @@ export function reviewLoopProblems(r: Partial<ShipReceipt>, opts: { enforce?: bo
     return errors;
   }
   if (!loop) return errors;
-  if (need && loop.passes < 1) {
-    errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop.passes', message: 'required receipt review_loop must record passes >= 1' });
+  if (need && loop.passes < 1 && !(typeof loop.fix_checks === 'number' && loop.fix_checks >= 1)) {
+    errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop.passes', message: 'required receipt review_loop must record passes >= 1 (or fix_checks >= 1 for a fix-check-only run)' });
   }
   if (typeof loop.ledgers_read === 'number' && loop.ledgers_read < 1) {
     errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop.ledgers_read', message: 'review_loop.ledgers_read must be >= 1 when present' });
@@ -121,7 +121,7 @@ export function reviewLoopProblems(r: Partial<ShipReceipt>, opts: { enforce?: bo
   return errors;
 }
 
-export function validateReceipt(receipt: unknown, opts: { enforceReviewLoop?: boolean } = {}): ValidationError[] {
+export function validateReceipt(receipt: unknown, opts: { enforceReviewLoop?: boolean; skipReviewLoop?: boolean } = {}): ValidationError[] {
   const errors: ValidationError[] = [];
   checkSchema(receipt, ARTIFACT_SCHEMAS['ship-receipt'], '', errors, 'ship-receipt');
   const voice = receipt && typeof receipt === 'object' ? (receipt as Record<string, unknown>).outside_voice : undefined;
@@ -136,7 +136,7 @@ export function validateReceipt(receipt: unknown, opts: { enforceReviewLoop?: bo
       errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.run_manifest', message: m.reason });
     }
   }
-  if (receipt && typeof receipt === 'object' && !Array.isArray(receipt) && !errors.some(e => e.path.includes('review_loop') || e.path.includes('review_depth'))) {
+  if (!opts.skipReviewLoop && receipt && typeof receipt === 'object' && !Array.isArray(receipt) && !errors.some(e => e.path.includes('review_loop') || e.path.includes('review_depth'))) {
     errors.push(...reviewLoopProblems(receipt as Partial<ShipReceipt>, { enforce: opts.enforceReviewLoop }));
   }
   return errors;
@@ -691,7 +691,7 @@ export function parseReviewLoop(value: unknown): ReviewLoopReceipt | undefined {
   if (n('scoped')) out.scoped = n('scoped');
   if (n('est_input_tokens') !== undefined) out.est_input_tokens = n('est_input_tokens');
   if (n('unrecorded')) out.unrecorded = n('unrecorded');
-  if (n('ledgers_read')) out.ledgers_read = n('ledgers_read');
+  if (n('ledgers_read') !== undefined) out.ledgers_read = n('ledgers_read');
   const unbound = Array.isArray(v.unbound) ? v.unbound.length : n('unbound');
   if (unbound) out.unbound = unbound;
   if (v.dispatches && typeof v.dispatches === 'object' && !Array.isArray(v.dispatches)) {
