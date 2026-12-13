@@ -11,8 +11,8 @@ import type { ResultCode } from './result-codes';
 export const BUDGET_RESULT_CODES = {
   BUDGET_CAP_REACHED: {
     anchor: 'budget-cap-reached', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the next step or dispatch would push used + open reservations + its projection + the tail and stop reserve past the admission cap, so it did not start',
-    fix: 'the run stopped status=incomplete with a resumable record; raising the cap is the owner\'s call: run the printed RECOVER line, whose resume needs --approved-by <who> --words <their words>',
+    summary: 'the next step or dispatch would push used + open reservations + its projection + the tail and stop reserve past the explicit admission cap, so it did not start',
+    fix: 'the run stopped status=incomplete with a resumable record under an explicit --token-cap; resume with the printed RECOVER line (gstack-ship-budget resume --record <record> --token-cap <n|none>)',
   },
   BUDGET_READING_MISSING: {
     anchor: 'budget-reading-missing', doc: 'crew/docs/troubleshooting.md',

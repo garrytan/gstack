@@ -36,7 +36,7 @@ import { appendLedger, notEli5Only } from './no-stop';
 import { modelFamily } from './outside-voice-runner';
 import { release, reserve, settle } from './spend-ledger';
 
-export const DEFAULT_CARRY_CHECK_CAP_USD = 5;
+export const DEFAULT_CARRY_CHECK_CAP_USD: number | null = null;
 const HIGH = ['Critical', 'High'];
 const DO_IT = /^\s*(?:(?![^:]*\bcaptain\b)[a-z]+(?: [a-z]+){0,2}:\s*)?do it[\s.!]*$/i;
 /** The owner's verbatim words are a "do it" (optionally after their name or the ask's choice id, `ui-craft-7f2a: do it`), not a Captain's words or an item token (`p3b: do it`) naming one. */
@@ -178,7 +178,7 @@ function dispatchCheck(state: RunState, prev: GateList, list: GateList, plan: Ex
   const rev = list.gate_rev;
   const cap = state.carry_check_cap_usd ?? DEFAULT_CARRY_CHECK_CAP_USD;
   const estimate = attemptEstimate(state, undefined, process.env).usd;
-  if (estimate > cap) return refuse(state, rev, prev.gate_rev, `delta check estimate ${estimate.toFixed(2)} is over the per-gate cap ${cap.toFixed(2)} (--carry-check-cap)`);
+  if (cap !== null && estimate > cap) return refuse(state, rev, prev.gate_rev, `delta check estimate ${estimate.toFixed(2)} is over the per-gate cap ${cap.toFixed(2)} (--carry-check-cap)`);
   const delta = deltaSince(state, prev.gate_rev);
   if (!delta) return refuse(state, rev, prev.gate_rev, `no copy of the plan the owner answered at gate_rev ${prev.gate_rev}`);
   const current = fs.readFileSync(state.active_plan, 'utf8');
@@ -199,7 +199,7 @@ function dispatchCheck(state: RunState, prev: GateList, list: GateList, plan: Ex
   const family = state.native_model ? `not ${modelFamily(state.native_model)}` : 'differs from the plan reviewers where available';
   return record(state, { gate_rev: rev, from_gate_rev: prev.gate_rev, verdict: 'check_pending', words: plan.source.words, under_do_it: plan.doIt.map(i => i.id), check,
     reason: `only an unreviewed post-cap delta is new (${check.items.join(',')}); one reviewer reads it first`,
-    lines: [`CARRY_CHECK: attempt=${attempt} items=${check.items.join(',')} prompt=${prompt} result=${result} model_family=${family} estimate=${estimate.toFixed(2)} cap=${cap.toFixed(2)}`,
+    lines: [`CARRY_CHECK: attempt=${attempt} items=${check.items.join(',')} prompt=${prompt} result=${result} model_family=${family} estimate=${estimate.toFixed(2)} cap=${cap === null ? 'none' : cap.toFixed(2)}`,
       `NEXT: dispatch one reviewer on the prompt, then gstack-autoplan check --out ${state.out} --attempt ${attempt} --result ${result} --model <id> (or --unavailable "<reason>" to relay the gate as today)`] });
 }
 

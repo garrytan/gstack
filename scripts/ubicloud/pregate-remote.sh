@@ -50,7 +50,7 @@ BASH_COMPAT=50
 {
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-rerun='gstack-pregate --stage tests --remote --spend-cap <usd> --allow-repo-commands'
+rerun='gstack-pregate --stage tests --remote --allow-repo-commands'
 
 say() { printf 'pregate-remote: %s\n' "$@"; }
 stop() { local code=$1 reason=$2; shift 2; say "$reason: $1"; shift; [ $# -eq 0 ] || say "$@"; say "see docs/pregate.md#remote-gate"; exit "$code"; }
@@ -118,12 +118,16 @@ case $size in
   *) stop 5 PREGATE_REMOTE_NO_PRICE "no price for UBI_SIZE=$size (priced: standard-2, -4, -8, -16, -30, -60; Ubicloud list price per minute)" "nothing created, nothing spent" ;;
 esac
 cap=${PREGATE_SPEND_CAP_USD:-}
-[[ "$cap" =~ ^[0-9]+(\.[0-9]+)?$ ]] || stop 2 PREGATE_REMOTE_USAGE "PREGATE_SPEND_CAP_USD is not a dollar amount ('$cap'); run: $rerun"
 max_min=45 min_min=20
-wall_min=$(awk -v c="$cap" -v p="$ppm" -v m="$max_min" 'BEGIN { w = int(c / p); print (w < m ? w : m) }')
 usd() { awk -v m="$1" -v p="$ppm" 'BEGIN { s = m * p; c = int(s * 100); if (c < s * 100) c++; printf "%.2f", c / 100 }'; }
-if [ "$wall_min" -lt "$min_min" ]; then
-  stop 5 PREGATE_REMOTE_CAP_TOO_LOW "worst case \$$(usd "$min_min") ($min_min min x \$$ppm/min on $size) exceeds the spend cap \$$cap" "nothing created, nothing spent" "rerun with --spend-cap $(usd "$min_min") or more"
+if [ -n "$cap" ]; then
+  [[ "$cap" =~ ^[0-9]+(\.[0-9]+)?$ ]] || stop 2 PREGATE_REMOTE_USAGE "PREGATE_SPEND_CAP_USD is not a dollar amount ('$cap'); run: $rerun"
+  wall_min=$(awk -v c="$cap" -v p="$ppm" -v m="$max_min" 'BEGIN { w = int(c / p); print (w < m ? w : m) }')
+  if [ "$wall_min" -lt "$min_min" ]; then
+    stop 5 PREGATE_REMOTE_CAP_TOO_LOW "worst case \$$(usd "$min_min") ($min_min min x \$$ppm/min on $size) exceeds the spend cap \$$cap" "nothing created, nothing spent" "rerun with --spend-cap $(usd "$min_min") or more"
+  fi
+else
+  wall_min=$max_min
 fi
 # The enclosing gstack-pregate kills this gate at its --timeout (default the
 # policy's timeout_s, else 600 s; pregate passes it as PREGATE_TIMEOUT_S)
@@ -147,7 +151,9 @@ if [ -z "$outer_s" ]; then
     pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
   done
 fi
-stop_after=$(( (wall_min - 3) * 60 )) stop_why="the cap's $wall_min min wall minus 3 min for teardown"
+stop_after=$(( (wall_min - 3) * 60 ))
+if [ -n "$cap" ]; then stop_why="the cap's $wall_min min wall minus 3 min for teardown"
+else stop_why="the $wall_min min VM wall limit minus 3 min for teardown"; fi
 if [ -n "$outer_s" ]; then
   outer_stop=$(( outer_s - ($(date +%s) - started) - 135 ))
   if [ "$outer_stop" -lt 300 ]; then
@@ -204,13 +210,26 @@ if [ -n "$attach" ]; then
   prior_min=$(( ($(date +%s) - prior_created + 59) / 60 ))
   left_s=$(( (wall_min - 3 - prior_min) * 60 ))
   if [ "$left_s" -le 0 ]; then
-    stop 5 PREGATE_REMOTE_CAP_SPENT "VM $prior_vm, created ${prior_min} min ago for this tree and planned set, has already used the cap's $wall_min min wall (\$$(usd "$prior_min") of \$$cap)" \
-      "nothing reattached; destroy it: bash scripts/ubicloud/ubi-runner.sh down $prior_vm" "or rerun with a higher --spend-cap to let it finish: $rerun"
+    if [ -n "$cap" ]; then
+      stop 5 PREGATE_REMOTE_CAP_SPENT "VM $prior_vm, created ${prior_min} min ago for this tree and planned set, has already used the cap's $wall_min min wall (\$$(usd "$prior_min") of \$$cap)" \
+        "nothing reattached; destroy it: bash scripts/ubicloud/ubi-runner.sh down $prior_vm" "or rerun with a higher --spend-cap to let it finish: $rerun"
+    else
+      stop 5 PREGATE_REMOTE_WALL_LIMIT "VM $prior_vm, created ${prior_min} min ago for this tree and planned set, has already reached the $wall_min min VM wall limit (observational cost \$$(usd "$prior_min"))" \
+        "nothing reattached; destroy it: bash scripts/ubicloud/ubi-runner.sh down $prior_vm" "then rerun: $rerun"
+    fi
   fi
-  if [ "$left_s" -lt "$stop_after" ]; then stop_after=$left_s stop_why="the cap's $wall_min min wall minus 3 min for teardown and $prior_min min already billed since $prior_vm was created"; fi
+  if [ "$left_s" -lt "$stop_after" ]; then
+    stop_after=$left_s
+    if [ -n "$cap" ]; then stop_why="the cap's $wall_min min wall minus 3 min for teardown and $prior_min min already billed since $prior_vm was created"
+    else stop_why="the $wall_min min VM wall limit minus 3 min for teardown and $prior_min min already elapsed since $prior_vm was created"; fi
+  fi
   say "reattaching to VM $prior_vm, created ${prior_min} min ago by an earlier run of this gate for the same tree and planned set"
 fi
-say "$count files on one $size VM; worst case \$$(usd "$wall_min") under the cap \$$cap; the VM is told to stop after ${stop_after}s ($stop_why)"
+if [ -n "$cap" ]; then
+  say "$count files on one $size VM; worst case \$$(usd "$wall_min") under the cap \$$cap; the VM is told to stop after ${stop_after}s ($stop_why)"
+else
+  say "$count files on one $size VM; est max \$$(usd "$wall_min") (no spend cap; observational); the VM is told to stop after ${stop_after}s ($stop_why)"
+fi
 
 # The VM run gets its own session (python3, which ubi-runner already needs, for
 # setsid on Linux and macOS): pregate's --timeout kill signals this

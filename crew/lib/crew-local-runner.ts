@@ -113,7 +113,7 @@ function buildInitialLaneRecord(p: {
   planned: string[];
   prompt: string;
   allowBash: string[];
-  spendCapUsd: number;
+  spendCapUsd: number | null;
   timeoutSeconds: number;
   supervisorDedicated: boolean;
   batchId: string | null;
@@ -312,11 +312,11 @@ export async function resumeLane(opts: LaneResumeOptions): Promise<LaneRunResult
       throw new CrewValidationError('LANE_LANDED', `lane ${id} is already landed and cannot be resumed; start a new lane instead`);
     }
     const caps = validateCaps(
-      opts.spendCapUsd ?? rec.spend_cap_usd,
+      opts.spendCapUsd === undefined ? rec.spend_cap_usd : opts.spendCapUsd,
       opts.timeoutSeconds ?? rec.timeout_seconds,
     );
     const worstCase = laneWorstCaseSpendUsd(stateDir, rec);
-    if (worstCase >= caps.spendCapUsd) {
+    if (caps.spendCapUsd !== null && worstCase >= caps.spendCapUsd) {
       throw new CrewValidationError(
         'SPEND_CAP_REACHED',
         `lane ${id} has already spent $${worstCase.toFixed(4)} (including any unknown spend) against --spend-cap $${caps.spendCapUsd.toFixed(4)}; pass a higher --spend-cap to resume`,
@@ -610,7 +610,7 @@ function assertManifestEntryShape(raw: unknown, idx: number): LaneManifestEntry 
   if (typeof e.prompt !== 'string') throw new CrewValidationError('INVALID_MANIFEST', `manifest entry[${idx}].prompt must be a string`);
   if (e.branch !== undefined && typeof e.branch !== 'string') throw new CrewValidationError('INVALID_MANIFEST', `manifest entry[${idx}].branch must be a string`);
   if (e.model !== undefined && typeof e.model !== 'string') throw new CrewValidationError('INVALID_MANIFEST', `manifest entry[${idx}].model must be a string`);
-  if (e.spend_cap !== undefined && typeof e.spend_cap !== 'number') throw new CrewValidationError('INVALID_MANIFEST', `manifest entry[${idx}].spend_cap must be a number`);
+  if (e.spend_cap !== undefined && e.spend_cap !== null && typeof e.spend_cap !== 'number') throw new CrewValidationError('INVALID_MANIFEST', `manifest entry[${idx}].spend_cap must be a number or null`);
   if (e.timeout !== undefined && typeof e.timeout !== 'number') throw new CrewValidationError('INVALID_MANIFEST', `manifest entry[${idx}].timeout must be a number`);
   if (e.planned !== undefined && (!Array.isArray(e.planned) || !e.planned.every((x) => typeof x === 'string'))) {
     throw new CrewValidationError('INVALID_MANIFEST', `manifest entry[${idx}].planned must be an array of strings`);
@@ -784,7 +784,7 @@ export function formatStatusTable(views: readonly LaneStatusView[], recovered: r
   lines.push('LANE                 HARNESS STATUS     SPENT/CAP        BRANCH                     PR     STOP_REASON');
   for (const v of views) {
     const l = v.lane;
-    const spend = `$${l.spent_usd.toFixed(2)}${l.spend_unknown ? '?' : ''}/$${l.spend_cap_usd.toFixed(2)}`;
+    const spend = `$${l.spent_usd.toFixed(2)}${l.spend_unknown ? '?' : ''}/${l.spend_cap_usd === null ? 'none' : `$${l.spend_cap_usd.toFixed(2)}`}`;
     const pr = l.pr ? `#${l.pr}` : '-';
     const reason = l.stop_reason ?? '-';
     lines.push(

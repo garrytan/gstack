@@ -79,7 +79,7 @@ export function baseMismatchFix(repoRoot: string, base: string, recorded: string
 export function substituteStampOnlyTree(repoRoot: string, base: string, gatedTree: string, headTree: string, opts: { allowRepoCommands?: boolean; head?: string } = {}): SubstitutionResult {
   const short = (t: string) => t.slice(0, 12);
   const mismatch = treeMismatch(gatedTree, headTree);
-  const rerun = `rerun the remote gate on tree ${short(headTree)} and pass its output with --receipt, or run gstack-pregate --stage tests --remote --spend-cap <usd> --allow-repo-commands`;
+  const rerun = `rerun the remote gate on tree ${short(headTree)} and pass its output with --receipt, or run gstack-pregate --stage tests --remote --allow-repo-commands`;
   for (const [label, tree] of [['gated', gatedTree], ['head', headTree]] as const) {
     if (!OBJECT_ID.test(tree)) return { problem: `${mismatch}; the ${label} tree ${JSON.stringify(tree.slice(0, 40))} is not a git object id, so it cannot be compared`, fix: rerun };
     if (git(repoRoot, ['cat-file', '-t', '--end-of-options', tree]) !== 'tree') {

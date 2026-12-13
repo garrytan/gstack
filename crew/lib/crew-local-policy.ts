@@ -6,7 +6,7 @@
  *   - `claude -p` gets a per-worktree path-scoped tool allowlist, isolated
  *     `--setting-sources ""` and explicit `--tools`, explicit `--disallowedTools`
  *     blocking merge bypasses, host file writes/reads via git flags and escapes,
- *     `dontAsk` permission mode, disabled MCP/hooks, and `--max-budget-usd`.
+ *     `dontAsk` permission mode, disabled MCP/hooks, and optional `--max-budget-usd`.
  *   - `codex exec` always runs with `--sandbox workspace-write`, `-C <worktree>`,
  *     network access off, `approval_policy="never"`, and `--json`.
  */
@@ -180,7 +180,7 @@ export interface LaunchBuildOptions {
   branch: string;
   planned: readonly string[];
   prompt: string;
-  spendCapUsd: number;
+  spendCapUsd?: number | null;
   model?: string | null;
   effort?: string | null;
   allowBash?: readonly string[];
@@ -371,9 +371,6 @@ export function assertSafeLaunchArgs(harness: LocalHarness, args: readonly strin
       if (entries.length === 0) throw new CrewValidationError('UNSAFE_LAUNCH_ARGS', 'refused: empty --allowedTools');
       for (const entry of entries) validateAllowedToolEntry(entry);
     }
-    if (flagValues(args, '--max-budget-usd').length === 0) {
-      throw new CrewValidationError('UNSAFE_LAUNCH_ARGS', 'refused: claude lane requires --max-budget-usd');
-    }
     return;
   }
 
@@ -440,7 +437,7 @@ export function buildLaunchSpec(opts: LaunchBuildOptions): LaunchSpec {
       '--strict-mcp-config',
       '--mcp-config', '{"mcpServers":{}}',
       '--settings', policy.settingsJson,
-      '--max-budget-usd', opts.spendCapUsd.toFixed(4),
+      ...(opts.spendCapUsd != null ? ['--max-budget-usd', opts.spendCapUsd.toFixed(4)] : []),
       '--append-system-prompt', boundary,
       ...(model ? [`--model=${model}`] : []),
       ...(resumeSessionId ? [`--resume=${resumeSessionId}`] : []),

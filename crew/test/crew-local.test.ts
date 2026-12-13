@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { bunIsolationArgs } from '../../lib/bun-isolation';
 import { readLedger, reserve, summarize } from '../../lib/spend-ledger';
 import {
   assertSafeLaunchArgs,
@@ -36,6 +37,7 @@ import {
 import { executePreparedLane } from '../lib/crew-local-supervise';
 import {
   CrewValidationError,
+  DEFAULT_SPEND_CAP_USD,
   generateRunId,
   parseCli,
   resolveCrewStateDir,
@@ -792,6 +794,48 @@ describe('planned file overlap, base/worktree guards, clean safety and ship-queu
     expect(landed.exit_code).toBe(0);
     expect(landed.lane.status).toBe('landed');
     expect(JSON.parse(fs.readFileSync(landCapture, 'utf8')).argv).toEqual(['land', '--pr', '99', '--pin', headSha]);
+  });
+
+  test('omitted --spend-cap defaults to null (observational), omits --max-budget-usd, and completes past $25 while keeping security args and --timeout', async () => {
+    expect(DEFAULT_SPEND_CAP_USD).toBeNull();
+    const repo = seedRepo();
+    const stateDir = mkTemp('gstack-crew-obs-state-');
+    const binDir = mkTemp('gstack-crew-obs-bin-');
+    const fakeClaude = path.join(binDir, 'fake-claude.ts');
+    const argvDump = path.join(stateDir, 'claude-argv.json');
+    fs.writeFileSync(
+      fakeClaude,
+      `import * as fs from 'node:fs';
+fs.writeFileSync(${JSON.stringify(argvDump)}, JSON.stringify(process.argv.slice(2)));
+console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'obs-sess-1' }));
+console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 25.5, result: 'done' }));
+`,
+    );
+
+    const res = await startLane({
+      repoRoot: repo,
+      stateDir,
+      id: 'obs-lane-1',
+      harness: 'claude',
+      prompt: 'implement feature',
+      planned: ['README.md'],
+      env: {
+        ...GIT_ENV,
+        GSTACK_CLAUDE_BIN: process.execPath,
+        GSTACK_CLAUDE_BIN_ARGS: JSON.stringify([...bunIsolationArgs(), fakeClaude]),
+      },
+    });
+    expect(res.lane.spend_cap_usd).toBeNull();
+    expect(res.lane.status).toBe('completed');
+    expect(res.lane.stop_reason).toBe('completed');
+    expect(res.lane.spent_usd).toBeCloseTo(25.5, 4);
+    expect(res.stopped_by_cap).toBe(false);
+
+    const args: string[] = JSON.parse(fs.readFileSync(argvDump, 'utf8'));
+    expect(args).not.toContain('--max-budget-usd');
+    expect(args).toContain('--permission-mode');
+    expect(args).toContain('dontAsk');
+    expect(args).toContain('--strict-mcp-config');
   });
 
   test('source tripwire: crew-local modules never invoke raw git merge or gh pr merge', () => {

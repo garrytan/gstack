@@ -87,8 +87,8 @@ function attachStreamSupervision(
   logStream: fs.WriteStream,
   stderrStream: fs.WriteStream,
   run: ActiveRun,
-  spendCapUsd: number,
-  remainingUsd: number,
+  spendCapUsd: number | null,
+  remainingUsd: number | null,
   triggerStop: (reason: StopReason, detail: string) => void,
 ): void {
   let stdoutBuf = '';
@@ -96,7 +96,7 @@ function attachStreamSupervision(
     logStream.write(line + '\n');
     if (!line.trim()) return;
     run.tracker.ingestLine(line);
-    if (!run.stopReason && run.tracker.attemptUsd() >= remainingUsd) {
+    if (spendCapUsd !== null && remainingUsd !== null && !run.stopReason && run.tracker.attemptUsd() >= remainingUsd) {
       const worstCaseNow = round6((spendCapUsd - remainingUsd) + run.tracker.attemptUsd());
       triggerStop(
         'spend_cap',
@@ -127,7 +127,7 @@ function claimLaneForAttempt(
   repoRoot: string,
   base: string,
   laneId: string,
-): { lane: LaneRecord; attempt: number; remainingUsd: number; priorSpentUsd: number; logOffset: number } {
+): { lane: LaneRecord; attempt: number; remainingUsd: number | null; priorSpentUsd: number; logOffset: number } {
   const now = new Date().toISOString();
   const claimed = mutateCrewState(stateDir, repoRoot, base, (s) => {
     const rec = getLane(s.lanes, laneId);
@@ -148,13 +148,16 @@ function claimLaneForAttempt(
     ) {
       throw new CrewValidationError('LANE_ALREADY_RUNNING', `lane ${laneId} is already starting (supervisor ${rec.supervisor_pid})`);
     }
-    const worstCase = laneWorstCaseSpendUsd(stateDir, rec);
-    const remainingUsd = round6(rec.spend_cap_usd - worstCase);
-    if (remainingUsd <= 0) {
-      throw new CrewValidationError(
-        'SPEND_CAP_REACHED',
-        `lane ${laneId} has already reached --spend-cap $${rec.spend_cap_usd.toFixed(4)} (worst-case spent $${worstCase.toFixed(4)}); raise --spend-cap to resume`,
-      );
+    let remainingUsd: number | null = null;
+    if (rec.spend_cap_usd !== null) {
+      const worstCase = laneWorstCaseSpendUsd(stateDir, rec);
+      remainingUsd = round6(rec.spend_cap_usd - worstCase);
+      if (remainingUsd <= 0) {
+        throw new CrewValidationError(
+          'SPEND_CAP_REACHED',
+          `lane ${laneId} has already reached --spend-cap $${rec.spend_cap_usd.toFixed(4)} (worst-case spent $${worstCase.toFixed(4)}); raise --spend-cap to resume`,
+        );
+      }
     }
     const logOffset = fs.existsSync(rec.log_file) ? fs.statSync(rec.log_file).size : 0;
     const priorSpentUsd = round6(rec.spent_usd);
@@ -179,7 +182,7 @@ function claimLaneForAttempt(
   });
 
   try {
-    reserve(spendFilePath(stateDir), attemptKey(laneId, claimed.attempt, claimed.lane.run_id), claimed.remainingUsd, {
+    reserve(spendFilePath(stateDir), attemptKey(laneId, claimed.attempt, claimed.lane.run_id), claimed.remainingUsd ?? 0, {
       label: laneLedgerLabel(laneId, claimed.lane.run_id),
     });
   } catch (err) {
@@ -296,7 +299,7 @@ function buildSpecOrFail(
   base: string,
   lane: LaneRecord,
   attempt: number,
-  remainingUsd: number,
+  remainingUsd: number | null,
   env?: NodeJS.ProcessEnv,
 ): LaunchSpec {
   try {

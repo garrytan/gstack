@@ -1,15 +1,12 @@
 # /gstack-ship token budget and fresh-context handoffs
 
-`/gstack-ship --token-cap 25M` (or `GSTACK_SHIP_TOKEN_CAP=25M`) bounds what one /gstack-ship run spends, and
-long runs hand their heavy segments to fresh-context children. The helper is
-`bin/gstack-ship-budget`; the skill's procedure is `ship/sections/budget-handoff.md`.
-There is one default cap: an observe-mode run that meters its own counter (the thread's own jam id, `--reading-from own`,
-or one row of a root thread's `tasks` with `--reading-from task`, below) and names no cap gets 50M, the line where
-/runaway-stopper stops a subagent, and prints `BUDGET_DEFAULT_CAP: 50M`; `--token-cap none` turns it off. A run that
-reads a shared counter (`--reading-from this`, `--meter-scope tree`) gets no default. Without a cap, /gstack-ship meters usage when it can and prints it, and
-nothing else changes. When briefing a crew lane, size one total upfront budget covering build,
-review/verification, closeout, and restart rather than tiny fragmented sub-caps that trigger
-mid-flight cost escalations.
+`/gstack-ship` meters token and credit usage observationally by default (`admission_cap=none`,
+no automatic spend stop). Passing an explicit `--token-cap <n>` (or `GSTACK_SHIP_TOKEN_CAP=<n>`)
+opts in to an admission cap for that run, and long admit-mode runs hand their heavy segments to
+fresh-context children. The helper is `bin/gstack-ship-budget`; the skill's procedure is
+`ship/sections/budget-handoff.md`. Without an explicit `--token-cap`, /gstack-ship meters usage
+when it can and prints `NOTE:`, `BUDGET_FINAL:`, and `BUDGET_TIMELINE:` purely observationally
+while the 100-active-minute hang clock stays active.
 
 ## What the cap guarantees
 
@@ -309,20 +306,17 @@ A stop prints
     RECOVER: /gstack-ship --resume <record> --token-cap <used + reserved + unknown + projected tail>
     GSTACK_RESULT: skill=ship status=incomplete run=<dir>
 
-Before raising a cap, audit what spend bought against existing receipts, prior findings
-(including triaged notes), CI status, and remaining commitments, and diagnose any defect or
-waste first (deferring any fix that needs additional budget until authorized resume). Under a crew, routine in-scope engineering cap adjustments within crew share belong to
-the Captain (and crew share gaps go to the workflow/org orchestrator)—never an owner picker.
-Escalate to the owner only for an explicit owner-set cap or restriction, external spend, or
-another owner-only hold (or when running without a Captain). Changing the cap through `resume --token-cap` always requires
-`--approved-by <who> --words "<their words>"` naming the authorizing Captain or owner
-(recorded in the ledger's audit trail; by policy lanes never self-approve and there is no
-bypass—even if a legacy CLI stderr message still mentions only the owner, follow this crew
-routing policy; clock restarts or handoffs without `--token-cap` keep the existing cap and
-need no new approval):
+Before raising or clearing an explicit cap, audit what spend bought against existing receipts,
+prior findings (including triaged notes), CI status, and remaining commitments, and diagnose any
+defect or runaway loop first. Cost tracking is observational by default (never an owner picker for
+routine internal spend); escalate to the owner only when an explicit owner-set cap or restriction,
+external spend, or another owner-only hold applies. `resume --token-cap <n|none>` updates or
+clears the cap directly (clock restarts or handoffs without `--token-cap` keep the existing cap);
+pass optional `--approved-by <who> --words "<their words>"` when recording an owner decision in the
+ledger's audit trail:
 
 ```bash
-gstack-ship-budget resume --record <record> --token-cap <n> --approved-by "<captain-or-owner>" --words "raise it to finish" --reading <n>
+gstack-ship-budget resume --record <record> --token-cap <n|none> --reading <n>
 ```
 
 Every command takes `--run` or `--record`; runs are never found by branch or directory, and a
@@ -334,10 +328,9 @@ stops holding gstack upgrades and never writes the record or removes the marker 
 clock (GST-4109). While the checkout's /gstack-ship run record is that ledger's and still open (preflight bound the
 ledger to its run id, or for an older ledger the record opened after it), `start` always re-attaches the run, however far it
 got: a stricter `--token-cap` (lower, or a cap where the run had none) applies and prints `CAP: lowered …`, while a higher
-cap or `none` prints `CAP: kept admission_cap=<n> …`, since only `resume --token-cap` with `--approved-by` and `--words` from the authorizing Captain or owner raises or removes
-one (GST-4132). A start never lifts a stop: on a stopped ledger it
-re-attaches, exits 3 and prints a `STOP:` line naming `resume`, which alone continues a stopped run (a cap raise with
-`--approved-by` and `--words` from the authorizing Captain or owner). Every re-attach first checks the run's limits at this start's reading (an observe
+cap or `none` prints `CAP: kept admission_cap=<n> …`, since only `resume --token-cap` raises or removes
+an explicit cap. A start never lifts a stop: on a stopped ledger it
+re-attaches, exits 3 and prints a `STOP:` line naming `resume`, which alone continues a stopped run. Every re-attach first checks the run's limits at this start's reading (an observe
 run stops only at its next note): a run past its cap, or past 100 active minutes, records the stop, exits 3 and prints a
 `RESUME:` line. A /gstack-ship that has ended is superseded untouched. In full:
 

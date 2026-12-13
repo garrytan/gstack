@@ -10,7 +10,7 @@ import * as path from 'node:path';
 import { resolveStateRoot, type StateRootEnv } from '../../lib/state-root';
 
 export const CREW_STATE_SCHEMA_VERSION = 1 as const;
-export const DEFAULT_SPEND_CAP_USD = 10;
+export const DEFAULT_SPEND_CAP_USD: number | null = null;
 export const MAX_SPEND_CAP_USD = 10_000;
 export const DEFAULT_TIMEOUT_SECONDS = 1800;
 export const MAX_TIMEOUT_SECONDS = 21_600;
@@ -55,7 +55,7 @@ export interface LaneRecord {
   planned: string[];
   prompt: string;
   allow_bash: string[];
-  spend_cap_usd: number;
+  spend_cap_usd: number | null;
   spent_usd: number;
   spend_unknown: boolean;
   timeout_seconds: number;
@@ -116,7 +116,7 @@ export interface LaneManifestEntry {
   planned?: string[];
   branch?: string;
   model?: string;
-  spend_cap?: number;
+  spend_cap?: number | null;
   timeout?: number;
   allow_bash?: string[];
 }
@@ -131,7 +131,7 @@ export interface LaneStartOptions {
   branch?: string;
   base?: string;
   model?: string;
-  spendCapUsd?: number;
+  spendCapUsd?: number | null;
   timeoutSeconds?: number;
   allowBash?: string[];
   detach?: boolean;
@@ -147,7 +147,7 @@ export interface LaneResumeOptions {
   stateDir: string;
   id: string;
   prompt?: string;
-  spendCapUsd?: number;
+  spendCapUsd?: number | null;
   timeoutSeconds?: number;
   freshSession?: boolean;
   detach?: boolean;
@@ -216,8 +216,8 @@ export function validateHarness(raw: string): LocalHarness {
   );
 }
 
-export function validateCaps(spendCapUsd: number, timeoutSeconds: number): { spendCapUsd: number; timeoutSeconds: number } {
-  if (!Number.isFinite(spendCapUsd) || spendCapUsd <= 0 || spendCapUsd > MAX_SPEND_CAP_USD) {
+export function validateCaps(spendCapUsd: number | null | undefined, timeoutSeconds: number): { spendCapUsd: number | null; timeoutSeconds: number } {
+  if (spendCapUsd !== null && spendCapUsd !== undefined && (!Number.isFinite(spendCapUsd) || spendCapUsd <= 0 || spendCapUsd > MAX_SPEND_CAP_USD)) {
     throw new CrewValidationError(
       'INVALID_SPEND_CAP',
       `--spend-cap must be a finite number > 0 and <= ${MAX_SPEND_CAP_USD}, got ${spendCapUsd}`,
@@ -230,7 +230,7 @@ export function validateCaps(spendCapUsd: number, timeoutSeconds: number): { spe
     );
   }
   return {
-    spendCapUsd: Math.round(spendCapUsd * 1e6) / 1e6,
+    spendCapUsd: spendCapUsd === null || spendCapUsd === undefined ? null : Math.round(spendCapUsd * 1e6) / 1e6,
     timeoutSeconds: Math.floor(timeoutSeconds),
   };
 }

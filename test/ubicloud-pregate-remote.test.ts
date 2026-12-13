@@ -177,7 +177,7 @@ describe('pregate-remote.sh inputs and the local tree check', () => {
     const f = fixture();
     const r = gate(f, null, KEY);
     expect(r.exit).toBe(2);
-    expect(r.out).toContain('pregate-remote: PREGATE_REMOTE_USAGE: PREGATE_FILES_FILE is not set; run: gstack-pregate --stage tests --remote --spend-cap <usd> --allow-repo-commands');
+    expect(r.out).toContain('pregate-remote: PREGATE_REMOTE_USAGE: PREGATE_FILES_FILE is not set; run: gstack-pregate --stage tests --remote --allow-repo-commands');
     expect(r.out).toContain('see docs/pregate.md#remote-gate');
     expect(r.calls).toEqual([]);
     expect(fs.existsSync(path.join(f.repo, '.context'))).toBe(false);
@@ -189,7 +189,7 @@ describe('pregate-remote.sh inputs and the local tree check', () => {
     expect(r.exit).toBe(3);
     expect(r.out).toContain(`PREGATE_REMOTE_TREE_MISMATCH: the working tree is ${f.tree.slice(0, 12)}, not the planned tree ffffffffffff`);
     expect(r.out).toContain('nothing uploaded, nothing spent');
-    expect(r.out).toContain('rerun: gstack-pregate --stage tests --remote --spend-cap <usd> --allow-repo-commands');
+    expect(r.out).toContain('rerun: gstack-pregate --stage tests --remote --allow-repo-commands');
     expect(r.calls).toEqual([]);
     expect(r.report).toBeNull();
   }, 60_000);
@@ -261,10 +261,18 @@ describe('pregate-remote.sh keyed path (stub ubi-runner)', () => {
     const unpriced = gate(f, ['test/alpha.test.ts'], { ...KEY, UBI_SIZE: 'burstable-1' });
     expect(unpriced.exit).toBe(5);
     expect(unpriced.out).toContain('PREGATE_REMOTE_NO_PRICE: no price for UBI_SIZE=burstable-1');
-    const noCap = gate(f, ['test/alpha.test.ts'], { ...KEY, PREGATE_SPEND_CAP_USD: '' });
-    expect(noCap.exit).toBe(2);
-    expect([low, big, unpriced, noCap].every(r => r.report === null)).toBe(true);
+    const badCap = gate(f, ['test/alpha.test.ts'], { ...KEY, PREGATE_SPEND_CAP_USD: 'not-a-number' });
+    expect(badCap.exit).toBe(2);
+    expect([low, big, unpriced, badCap].every(r => r.report === null)).toBe(true);
     expect(fs.existsSync(f.calls)).toBe(false);
+  }, 90_000);
+
+  test('omitting PREGATE_SPEND_CAP_USD runs observationally under the 45-min VM wall limit and reports spent=', () => {
+    const f = fixture();
+    const r = gate(f, ['test/alpha.test.ts'], { ...KEY, PREGATE_SPEND_CAP_USD: '' });
+    expect(r.exit, r.out).toBe(0);
+    expect(r.report).toEqual({ tree: f.tree, tests: 1, failed: 0, spent: '0.01' });
+    expect(r.out).toContain('est max $0.10 (no spend cap; observational); the VM is told to stop after 2520s (the 45 min VM wall limit minus 3 min for teardown)');
   }, 90_000);
 
   test('create, setup and SSH failures exit 4 with the ubi-runner message, the VM, its teardown line, the log and spent=', () => {

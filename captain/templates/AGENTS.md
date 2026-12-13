@@ -23,9 +23,10 @@ again. Append; never rewrite an owner's words.
 - A merge outside a train costs a backstop gate; none without the owner's words.
 
 ## Spend (<owner>, <date>: "<words>")
-- Pre-approved: train gates, bisects, the backstop, screens, focused paid cases. Cap per
-  rerun: <amount>. Over an explicit owner-set cap or external spend limit is a fresh owner
-  ask; routine in-scope engineering adjustments within crew share stay with the controller.
+- Cost tracking is observational: no agent-imposed dollar/token caps, crew-share stops, or
+  spend-only asks on authorized work. Track list-price cost and stop runaway loops directly.
+- Explicit owner-set caps, frozen experiment budgets, and external spend/purchases stay
+  intact; crossing one is a fresh owner ask.
 
 ## Asks to the owner (<owner>, <date>: "<words>")
 - The ask format (gstack crew/docs/captain.md), explained like I'm five: <Captain name>, then one

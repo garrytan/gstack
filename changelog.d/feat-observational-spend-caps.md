@@ -1,0 +1,1 @@
+Make internal spend caps opt-in and observational across `/gstack-ship`, `gstack-crew`, `/autoplan` carry-forward delta checks, `gstack-pregate --remote`, and `ship-measure`, and remove spend-only Capy owner prompts while keeping explicit caller-passed caps, cost telemetry, hang timeouts, review-round limits, and non-spending safety holds intact.

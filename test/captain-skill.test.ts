@@ -64,11 +64,13 @@ describe('/captain skill', () => {
     expect(doc).toMatch(/^## Spend ceilings and self-correction sweeps$/m);
     expect(doc).toMatch(/^\| 5 \| [^\n]*\(#spend-ceilings-and-self-correction-sweeps\)/m);
     const flatDoc = doc.replace(/\s+/g, ' ');
-    for (const s of ['never a billed or charged figure', 'starts no new threads until the week resets', 'zero-sum', 'never flagged for archiving']) expect(flatDoc, s).toContain(s);
+    for (const s of ['never a billed or charged figure', 'without automatically stopping useful work', 'zero-sum', 'never flagged for archiving']) expect(flatDoc, s).toContain(s);
     const ceiling = read('captain/templates/spend-ceiling.md');
     expect(ceiling, 'archived threads count toward the week').toContain('updated_since: WEEK_RESET, include_archived: true');
     expect(ceiling).toContain('BASELINE_TAKEN');
-    expect(ceiling).toContain('STOP_NEW_THREADS');
+    expect(ceiling).toContain('OBSERVATIONAL');
+    expect(ceiling).toContain('OVER_REFERENCE');
+    expect(ceiling).not.toContain('STOP_NEW_THREADS');
     expect(ceiling, 'the ceiling figure itself starts blank').toMatch(/^\| `ACCOUNT_CEILING` \| `<[^>]+>` \|$/m);
     const audit = read('captain/templates/spend-audit.md');
     expect(audit).toContain('<waste \\| fair price \\| expensive result>');
@@ -221,7 +223,7 @@ describe('/captain skill', () => {
       'tools.drive.history({ location })',
     ]) expect(card, entry).toContain(entry);
     const doc = read('crew/docs/captain.md').replace(/\s+/g, ' ');
-    for (const s of ['`duration_seconds: 240`', 'stops re-issuing the timer', 'The controller never warm-waits', '4k characters or less', 'twice the crew\'s median lane spend', '`handoffs/<code>/next.md`']) expect(doc, s).toContain(s);
+    for (const s of ['`duration_seconds: 240`', 'stops re-issuing the timer', 'The controller never warm-waits', '4k characters or less', 'Observational spend tracking and runaway hygiene', '`handoffs/<code>/next.md`']) expect(doc, s).toContain(s);
     expect(read('captain/templates/brief.md')).toMatch(/^Read: <[^>]+>$/m);
   });
 

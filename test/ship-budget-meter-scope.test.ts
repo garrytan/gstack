@@ -122,34 +122,53 @@ describe('meter scope (GST-467)', () => {
     }
   });
 
-  // Value: protects=a /ship run metering its own counter (its thread's own jam, or a task row) can't grow past R70's 50M stop-and-look line (100M before Capy's token counts halved on 2026-11-15); fails_when=an observe-mode own-counter or --reading-from task start with no cap stays uncapped, its note past 50M doesn't stop, a task-row run is labeled tree, or none, an explicit cap, admit mode, a shared "this" reading or a tree-metered run get the default;
-  //   why_new=FOUN-4's Subagent 40 reached 485M over five /ship runs in one context (GST-1279); GST-3466 moved /ship into the thread's own counter; a tree reading would count sibling lanes (autoplan review d2); seam=none; no_claim=that the lane passes the title
-  test('an observe-mode /ship run metering its own counter gets the 50M default; none, an explicit cap, a shared or tree meter does not', () => {
+  // Value: protects=an observe-mode /ship run defaults to observational telemetry (admission_cap=none) without an automatic 50M stop, while explicit --token-cap or GSTACK_SHIP_TOKEN_CAP still enforces a cap; fails_when=omitting --token-cap activates a hidden cap or passing an explicit cap fails to stop
+  test('an observe-mode /ship run defaults to observational (admission_cap=none); explicit --token-cap still enforces a stop', () => {
     const sub = ['--mode', 'observe', '--reading', '10000000', '--credits', '100', '--reading-from', 'task'];
     const h = fresh();
     const s = h.sb(['start', '--record', h.record(), ...sub]);
     expect(s.code, s.err).toBe(0);
-    expect(s.out).toContain('BUDGET_DEFAULT_CAP: 50M (a /ship run metering its own counter; --token-cap <n> or none to change it)');
+    expect(s.out).toContain('admission_cap=none');
+    expect(s.out).not.toContain('BUDGET_DEFAULT_CAP');
     expect(s.out).not.toContain(TREE);
     const run = h.field(s.out, 'BUDGET_RUN', 'id');
     expect(h.sb(['note', '--run', run, '--step', '6', '--reading', '50000000', '--credits', '150']).code).toBe(0);
-    expect(h.sb(['note', '--run', run, '--step', '9', '--reading', '62500000', '--credits', '160']).code).toBe(3);
+    expect(h.sb(['note', '--run', run, '--step', '9', '--reading', '80000000', '--credits', '180']).code).toBe(0);
+
+    // Explicit opt-in cap via CLI or env still stops past the threshold.
+    const capped = fresh();
+    const cs = capped.sb(['start', '--record', capped.record(), ...sub, '--token-cap', '50M']);
+    expect(cs.code, cs.err).toBe(0);
+    expect(cs.out).toContain('admission_cap=50000000');
+    const crun = capped.field(cs.out, 'BUDGET_RUN', 'id');
+    expect(capped.sb(['note', '--run', crun, '--step', '9', '--reading', '62500000', '--credits', '160']).code).toBe(3);
+
     const viaEnv = fresh();
-    expect(viaEnv.sb(['start', '--record', viaEnv.record(), '--mode', 'observe', '--reading', '10000000'], { GSTACK_SHIP_TASK_TITLE: 'ship #1 at abc1234 q7x2' }).out).toContain('BUDGET_DEFAULT_CAP: 50M');
-    for (const own of [['--mode', 'observe', '--reading', '1000000000'], ['--mode', 'observe', '--reading', '1000000000', '--reading-from', 'own']]) {
-      const o = fresh();
-      expect(o.sb(['start', '--record', o.record(), ...own]).out).toContain('BUDGET_DEFAULT_CAP: 50M');
-    }
-    for (const [args, env] of [[[...sub, '--token-cap', 'none'], {}], [sub, { GSTACK_SHIP_TOKEN_CAP: 'none' }], [[...sub, '--token-cap', '200M'], {}],
-      [['--mode', 'observe', '--reading', '1000000000', '--meter-scope', 'tree'], {}], [['--reading', '1000000000', '--reading-from', 'task'], {}],
-      [['--mode', 'observe', '--reading', '1000000000', '--reading-from', 'this'], {}],
-      [['--mode', 'observe', '--reading', '1000000000', '--subagent', '--reading-from', 'this'], {}]] as const) {
+    const es = viaEnv.sb(['start', '--record', viaEnv.record(), '--mode', 'observe', '--reading', '10000000'], { GSTACK_SHIP_TOKEN_CAP: '50M' });
+    expect(es.code, es.err).toBe(0);
+    expect(es.out).toContain('admission_cap=50000000');
+  }, 30_000);
+
+  test('observe-mode /ship stays observational across reading sources, scopes, and explicit --token-cap none', () => {
+    const sub = ['--mode', 'observe', '--reading', '10000000', '--credits', '100', '--reading-from', 'task'];
+    for (const [args, env] of [
+      [['--mode', 'observe', '--reading', '10000000'], {}],
+      [['--mode', 'observe', '--reading', '10000000', '--reading-from', 'own'], {}],
+      [['--mode', 'observe', '--reading', '10000000'], { GSTACK_SHIP_TASK_TITLE: 'ship #1 at abc1234 q7x2' }],
+      [[...sub, '--token-cap', 'none'], {}],
+      [sub, { GSTACK_SHIP_TOKEN_CAP: 'none' }],
+      [['--mode', 'observe', '--reading', '10000000', '--meter-scope', 'tree'], {}],
+      [['--reading', '10000000', '--reading-from', 'task'], {}],
+      [['--mode', 'observe', '--reading', '10000000', '--reading-from', 'this'], {}],
+      [['--mode', 'observe', '--reading', '10000000', '--subagent', '--reading-from', 'this'], {}],
+    ] as const) {
       const o = fresh();
       const out = o.sb(['start', '--record', o.record(), ...args], env);
       expect(out.code, out.err).toBe(0);
+      expect(out.out).toContain('admission_cap=none');
       expect(out.out).not.toContain('BUDGET_DEFAULT_CAP');
     }
-  });
+  }, 30_000);
 
   // Value: protects=every root-counter line a tree run prints is labeled once, drift and reconcile lines included; fails_when=labelScope misses BUDGET_DRIFT or RECONCILED, or labels an already-labeled line twice (adversarial, ship gst467-p1);
   //   why_new=no CLI case above prints drift or reconcile lines; seam=labelScope; no_claim=which commands print them

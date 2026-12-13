@@ -156,7 +156,7 @@ Put the lines that apply into every brief you write:
 - **Compact returns.** A program returns only the lines the next step needs; big output goes to a file under
   ~/.capy/work and you read the part you need.
 - **/gstack-ship runs in the PR's own thread.** The thread follows `ship/DRIVER.md` itself and starts only the reviewers as
-  subagents; it never starts a subagent to run /gstack-ship. Raising a brief's `--token-cap` needs the owner's words.
+  subagents; it never starts a subagent to run /gstack-ship. Cost tracking is observational unless an explicit `--token-cap` is set.
 - **Two review rounds.** Reader and review rounds stop at 2 per PR (R51), and every reader's title names the PR
   (`#<n>`) so the scan can count them.
 - **Rotate standing roles** at 250M own tokens or 3 days. An automation gets a fresh thread per run that archives

@@ -282,7 +282,7 @@ describe('a reconcile that stops the parent stops every check (replay 2, #36)', 
     const rec = h.sb(['reconcile', '--run', s.run, '--return', child.returnFile, '--reading', '5100000']);
     expect(rec.code).toBe(3);
     expect(h.field(rec.out, 'BUDGET', 'verdict')).toBe('stop');
-    expect(rec.out).toContain('Every check refuses until a regenerated child reconciles complete or the owner resumes');
+    expect(rec.out).toContain('Every check refuses until a regenerated child reconciles complete or gstack-ship-budget resume');
     for (const next of ['9', '7', 'dispatch:red-team']) {
       const c = check(h, s.run, '8', next, ['--reading', '5200000']);
       expect(c.code, next).toBe(3);

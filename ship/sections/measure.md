@@ -28,16 +28,17 @@ completed at the cap) and one failure capture, then continue the triage.
    before any paid trial. A red that is infrastructure (provider outage, runner
    loss) may skip measurement: `ship-measure skip --case <id> --reason "<why>"`
    labels it `unmeasured` in the PR body. It never counts as a pass.
-2. **Show the plan.** Print `ship-measure table` (trials, bar and budget per
-   kind, from the `ship_measure_*` gstack config keys) and the estimate:
+2. **Show the plan.** Print `ship-measure table` (trials, bar and optional
+   cap per kind, from the `ship_measure_*` gstack config keys; spend tracking
+   is observational unless an explicit cap is passed) and the estimate:
    per-trial cost from pass-rate history times trials, or "estimate unknown".
 3. **Measure.** `ship-measure measure --case <id> --round baseline [--cost-per-trial <usd>]`
    runs the case alone on the current head at its kind's count, in parallel,
    through the project's documented single-case eval command,
    `--command '<command> {case}'` (found the way Step 4 finds test commands;
    gstack needs none and accepts judge ids). With no documented command, ask
-   once and record the answer in the report. Exit 2 needs approval: ask once
-   with its reason, then rerun with `--approved`.
+   once and record the answer in the report. Exit 2 occurs only when an opt-in
+   `--ask-per-trial-usd` threshold was set: ask once, then rerun with `--approved`.
 4. **Decide by the exit code** (MEETS 9/10, MEETS-qualified 8/10 with every
    red qualifying, EXTEND 7/10; behavior 11/12, 10/12, 9/12):
    - 0: MEETS or MEETS-qualified; done.

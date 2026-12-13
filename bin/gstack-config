@@ -302,12 +302,12 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 #                           #   (12 trials; MEETS 11 of 12)
 # ship_measure_judge_outputs: 10      # judge cases: outputs per batch, each scored
 #                           #   by its median 3-sample panel (MEETS 9 of 10)
-# ship_measure_ask_per_trial_usd: 2   # ask first above this estimated cost per trial
-# ship_measure_budget_usd: 25         # estimated admission budget per red case
+# ship_measure_ask_per_trial_usd: none # opt-in: ask first above this estimated USD/trial (unset/none = no ask gate)
+# ship_measure_budget_usd: none       # opt-in: estimated admission budget per red case (unset/none = observational)
 #                           #   (baseline, extension, redispatch, repair rounds)
 # ship_measure_max_rounds: 3          # repair rounds before a named-red stop
 # ship_measure_sweep_cases: 5         # weekly off-ship sweep: cases measured (K)
-# ship_measure_sweep_budget_usd: 150  # weekly off-ship sweep: spend cap per 7 days
+# ship_measure_sweep_budget_usd: none # opt-in: weekly off-ship sweep spend cap per 7 days (unset/none = observational)
 # ship_rerun_backend: local # local | ubicloud — where free-suite flake reruns
 #                           #   run; ubicloud also needs UBICLOUD_API_KEY.
 #                           #   Invalid values are REJECTED (value kept).
@@ -417,11 +417,11 @@ lookup_default() {
     ship_measure_rule_trials) echo "10" ;;
     ship_measure_behavior_panels) echo "4" ;;
     ship_measure_judge_outputs) echo "10" ;;
-    ship_measure_ask_per_trial_usd) echo "2" ;;
-    ship_measure_budget_usd) echo "25" ;;
+    ship_measure_ask_per_trial_usd) echo "" ;;
+    ship_measure_budget_usd) echo "" ;;
     ship_measure_max_rounds) echo "3" ;;
     ship_measure_sweep_cases) echo "5" ;;
-    ship_measure_sweep_budget_usd) echo "150" ;;
+    ship_measure_sweep_budget_usd) echo "" ;;
     ship_rerun_backend) echo "local" ;; # local | ubicloud (Ubicloud spend is opt-in)
     test_backend) echo "local" ;; # local | ubicloud — full unit/E2E tiers (plan E2)
     plan_review_tier) echo "frontier" ;; # frontier | smart | host — lib/model-policy.ts reads it strictly
@@ -1029,8 +1029,8 @@ $_gstack_legacy_root"
           exit 1
         fi ;;
       ship_measure_ask_per_trial_usd|ship_measure_budget_usd|ship_measure_sweep_budget_usd)
-        if ! printf '%s' "$VALUE" | LC_ALL=C grep -qE '^([0-9]+(\.[0-9]+)?|\.[0-9]+)$' || ! printf '%s' "$VALUE" | LC_ALL=C grep -qE '[1-9]'; then
-          echo "Error: $KEY '$VALUE' is not a positive amount in USD (e.g. 25 or 2.50). Existing value left unchanged." >&2
+        if [ "$VALUE" != "none" ] && { ! printf '%s' "$VALUE" | LC_ALL=C grep -qE '^([0-9]+(\.[0-9]+)?|\.[0-9]+)$' || ! printf '%s' "$VALUE" | LC_ALL=C grep -qE '[1-9]'; }; then
+          echo "Error: $KEY '$VALUE' is not a positive amount in USD (e.g. 25 or 2.50) or 'none'. Existing value left unchanged." >&2
           exit 1
         fi ;;
       ship_greptile_early|pr_receipt_footer)

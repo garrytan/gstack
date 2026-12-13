@@ -32,7 +32,7 @@ and the Captain's drive) is the `/captain` skill and `crew/docs/captain.md` in t
   - a change to an eval/test pass threshold, eval/test gate budget, trial count, or test kind (distinct from routine ship token caps or pregate step timeouts);
   - closing the owner's own issue or PR;
   - anything destructive or irreversible.
-- **No owner prompts for routine in-scope engineering cost.** Treat an unnecessary owner picker for routine internal token or dollar spend as a workflow defect. Size one total upfront budget covering build, review/verification, closeout, and restart rather than fragmented tiny sub-caps. Before raising any stop or ask, audit existing receipts, prior findings (triaged notes included), CI status, and remaining commitments. Route routine internal budget adjustments within crew share to the Captain, and crew share gaps to the workflow/org orchestrator—never an owner picker.
+- **Observational cost tracking — no agent-imposed spend caps or spend-only prompts.** Treat an unnecessary owner picker or spend-only pause for routine internal token or dollar cost as a workflow defect. Never impose automatic dollar/token caps or crew-share stops on authorized work; track cost observationally, diagnose runaway loops directly, and audit existing receipts, prior findings (triaged notes included), CI status, and remaining commitments before stopping or escalating any genuine defect. Explicit caps stay opt-in for explicit owner-set limits, external spend/purchases, or frozen experiments.
 - **Outside issues and PRs need no ask.** Triage each on arrival: fix a valid bug, take a plainly correct
   small fix, close an irrelevant, invalid or incomplete one politely, saying what is missing, and ask only
   when in doubt.
@@ -42,8 +42,8 @@ and the Captain's drive) is the `/captain` skill and `crew/docs/captain.md` in t
   A call that changes state, reaches a live system or spends money is still an ask. Only a product or preference call
   goes up, with the observation already made. A Captain that receives an observable question sends it
   back with the check that answers it instead of relaying it.
-- **Spend.** A crew works under a weekly list-price share, and its Captain runs a daily spend audit and a blind
-  self-audit: `crew/docs/captain.md` (Spend ceilings and self-correction sweeps) in the gstack checkout.
+- **Spend.** Cost tracking is observational: a Captain tracks list-price spend via its daily spend audit and blind
+  self-audit without imposing automatic spend pauses: `crew/docs/captain.md` (Spend ceilings and self-correction sweeps) in the gstack checkout.
 - **What a gstack workflow does in Capy.** Launched with `GSTACK_SESSION_KIND=unattended`, a workflow takes
   each recommended option, writes everything else as a pending gate item, and stops. Your job is to carry
   those pending items to the Captain or person in the shape below, then feed the answer back.
@@ -199,24 +199,20 @@ controller or merge lane owns integration onto the base branch). Overlap indepen
 and host preparation instead of serializing independent steps, and bind every check, review, and receipt to exact
 revisions (commit, tree, and head SHAs).
 
-Size one total upfront lane budget (build, review/verification, closeout, and restart) under outcome-level
-authority within existing gates, surfacing only genuine owner-only exceptions. Track the lane's overall brief
-dollar/token ceiling from `tools.thread.get`, and pass `--token-cap <n>` on each fresh /gstack-ship start as that
-run's own delta allowance (deducting already-spent build tokens so prior spend is never counted twice; never pass
-a new cap on reattachment). Run /gstack-ship in your own thread, never in a subagent, and take every reading
-(start, notes, close) from your own jam id's `tools.thread.get`, which counts its reviewers too; a rerun at the
-same head is a new /gstack-ship run with a new run id. Crew reporting and retros track four observational
-operational metrics without adding any new mandatory gate or daemon: approval wait, repeat defects, time to first
-usable result, and owner interruptions. When /gstack-ship stops on the cap (`STOP:
-reason=budget_exhausted`, `status=incomplete`), the lane never raises the cap itself: first audit existing receipts,
-prior findings (triaged notes included), CI, and remaining work to verify what spend bought and diagnose any defect
-or waste, then report the BUDGET and RECOVER lines with that audit (deferring any fix that needs additional budget
-until authorized resume). Route routine in-scope engineering cap adjustments
-within crew share to the Captain (and crew share gaps to the workflow/org orchestrator), never an owner picker;
-escalate to the owner only for an explicit owner-set cap or restriction, external spend, or another owner-only gate.
-Resume only through the supported RECOVER command (`gstack-ship-budget resume --record <record> --token-cap <n>
---approved-by <who> --words "<their words>" --reading <n>`) citing the authorizing Captain or owner, and record the
-same words with `gstack-approvals add`.
+Work under outcome-level authority within existing gates, surfacing only genuine owner-only exceptions (never an
+owner picker or spend-only pause for routine internal engineering cost). `/gstack-ship` starts `--mode observe`
+with no default token cap (observational telemetry only); pass `--token-cap <n>` only when the owner or an explicit
+experiment sets a delta allowance (deducting already-spent build tokens on a fresh start; never passing a new cap on
+reattachment). Run /gstack-ship in your own thread, never in a subagent, and take every reading (start, notes, close)
+from your own jam id's `tools.thread.get`, which counts its reviewers too; a rerun at the same head is a new
+/gstack-ship run with a new run id. Crew reporting and retros track four observational operational metrics without
+adding any new mandatory gate or daemon: approval wait, repeat defects, time to first usable result, and owner
+interruptions. When an explicitly set cap stops /gstack-ship (`STOP: reason=budget_exhausted`, `status=incomplete`),
+audit existing receipts, prior findings (triaged notes included), CI, and remaining work to verify what spend bought
+and diagnose any defect or runaway loop; escalate to the owner only when an explicit owner-set cap or restriction,
+external spend, or another owner-only gate applies, and resume through the supported RECOVER command
+(`gstack-ship-budget resume --record <record> --token-cap <n|none> --reading <n>`, optionally passing
+`--approved-by <who> --words "<their words>"` when recording an owner decision).
 
 ## 5. Asks to try a build
 

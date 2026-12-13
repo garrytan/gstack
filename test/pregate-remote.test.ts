@@ -174,14 +174,25 @@ describe('gstack-pregate --remote (C-c)', () => {
   const lanes = (repo: FixtureRepo) => JSON.parse(fs.readFileSync(path.join(repo.work, '.gstack/tmp/pregate.json'), 'utf8')).checks.find((c: any) => c.id === 'lanes');
   const pregateFile = (repo: FixtureRepo) => JSON.parse(fs.readFileSync(path.join(repo.work, '.gstack/tmp/pregate.json'), 'utf8'));
 
-  test('needs --allow-repo-commands and a spend cap', () => {
+  test('needs --allow-repo-commands; --spend-cap is opt-in (observational by default) and invalid caps fail', () => {
     const repo = gated();
     expect(remote(repo, ['--remote', '--spend-cap', '5']).status).toBe(EXIT.refused);
-    const noCap = remote(repo, ['--remote', '--allow-repo-commands']);
-    expect(noCap.status).toBe(EXIT.usage);
-    expect(noCap.err).toContain('pass --spend-cap <usd> (or set GSTACK_SPEND_CAP_USD)');
     expect(remote(repo, ['--spend-cap', '5', '--allow-repo-commands']).status).toBe(EXIT.usage);
+    const badCap = remote(repo, ['--remote', '--spend-cap', '0', '--allow-repo-commands']);
+    expect(badCap.status).toBe(EXIT.usage);
+    expect(badCap.err).toContain('--spend-cap must be a positive USD amount');
     expect(fs.existsSync(path.join(repo.root, 'gate-env.json'))).toBe(false);
+
+    // Omitting --spend-cap runs observationally and clears the obligation without refusing.
+    expect(runBin(repo, 'gstack-pregate', ['--base', 'main', '--stage', 'preflight', '--allow-repo-commands']).status).toBe(EXIT.ok);
+    const noCap = remote(repo, ['--remote', '--allow-repo-commands'], { GATE_SPENT: '0.19' });
+    expect(noCap.status, noCap.err).toBe(EXIT.ok);
+    const file = pregateFile(repo);
+    expect(file.verdict).toBe('requires-remote cleared');
+    expect(lanes(repo).detail).toContain('spend: spent $0.19, reserved $0, unknown $0 (cap none)');
+    expect(noCap.err).toContain('PREGATE_REMOTE_SPEND: spent $0.19, reserved $0, unknown $0 (cap none)');
+    const env = JSON.parse(fs.readFileSync(path.join(repo.root, 'gate-env.json'), 'utf8'));
+    expect(env).toEqual({ tree: file.tree, cap: '', timeout: '600', files: 'test/util.test.js\n' });
   });
 
   test('a gate reporting the tested tree, tests > 0 and failed = 0 clears the obligation and reports its spend', () => {

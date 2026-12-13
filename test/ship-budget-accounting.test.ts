@@ -65,20 +65,21 @@ describe('A1: canonical step resolution and guarded step slicing (under-projecti
   test('note --step 9.2 and note --step 6 --label preflight project remaining steps instead of collapsing to Step 22', () => {
     const used = 77_114_490;
     const base = 1_000_000;
+    const explicitCap = 50_000_000; // pregate-literal: SUBAGENT_DEFAULT_CAP=50_000_000 explicit --token-cap 50M test input
 
-    // Failing inputs: sub-step 9.2 and --label preflight
+    // Failing inputs: sub-step 9.2 and --label preflight under an explicit cap
     for (const [args, wantStep, wantNext, wantFrom] of [
       [['--step', '9.2'], '9', '10', '10'],
       [['--step', '6', '--label', 'preflight'], '6', '6.5', '6.5'],
     ] as const) {
       const h = fresh();
-      const s = h.sb(['start', '--record', h.record(), '--mode', 'observe', '--reading', String(base)]);
+      const s = h.sb(['start', '--record', h.record(), '--mode', 'observe', '--token-cap', '50M', '--reading', String(base)]);
       const ledgerFile = h.field(s.out, 'BUDGET_RUN', 'ledger');
       const run = h.field(s.out, 'BUDGET_RUN', 'id');
       const p = projector(h.ledger(ledgerFile));
       const stop = h.sb(['note', '--run', run, ...args, '--reading', String(base + used)]);
       expect(stop.code).toBe(3);
-      expect(stop.out).toContain(`STOP: reason=budget_exhausted spent=${used} reserved=0 unknown=0 admission_cap=${SUBAGENT_DEFAULT_CAP} next=${wantNext} projected=0`);
+      expect(stop.out).toContain(`STOP: reason=budget_exhausted spent=${used} reserved=0 unknown=0 admission_cap=${explicitCap} next=${wantNext} projected=0`);
       const expected = used + p.segment(wantFrom, '22');
       expect(recoverCap(stop.out)).toBe(expected);
       expect(recoverCap(stop.out)).toBeGreaterThan(used + p.segment('22', '22'));
@@ -87,7 +88,7 @@ describe('A1: canonical step resolution and guarded step slicing (under-projecti
 
     // Valid control: canonical step 10 with no label advances to 11
     const h = fresh();
-    const s = h.sb(['start', '--record', h.record(), '--mode', 'observe', '--reading', String(base)]);
+    const s = h.sb(['start', '--record', h.record(), '--mode', 'observe', '--token-cap', '50M', '--reading', String(base)]);
     const ledgerFile = h.field(s.out, 'BUDGET_RUN', 'ledger');
     const run = h.field(s.out, 'BUDGET_RUN', 'id');
     const p = projector(h.ledger(ledgerFile));
@@ -108,13 +109,14 @@ describe('A2: completed-step advance and accurate observe-mode stop detail', () 
     const h = fresh();
     const base = 1_000_000;
     const used = 77_114_490;
-    const s = h.sb(['start', '--record', h.record(), '--mode', 'observe', '--reading', String(base)]);
+    const explicitCap = 50_000_000; // pregate-literal: SUBAGENT_DEFAULT_CAP=50_000_000 explicit --token-cap 50M test input
+    const s = h.sb(['start', '--record', h.record(), '--mode', 'observe', '--token-cap', '50M', '--reading', String(base)]);
     expect(s.code).toBe(0);
     const run = h.field(s.out, 'BUDGET_RUN', 'id');
     const stop = h.sb(['note', '--run', run, '--step', '22', '--reading', String(base + used)]);
     expect(stop.code).toBe(3);
-    expect(stop.out).toContain(`STOP: reason=budget_exhausted spent=${used} reserved=0 unknown=0 admission_cap=${SUBAGENT_DEFAULT_CAP} next=- projected=0`);
-    expect(stop.out).toContain(`observed used ${used} + unknown 0 exceeded cap ${SUBAGENT_DEFAULT_CAP} after Step 22`);
+    expect(stop.out).toContain(`STOP: reason=budget_exhausted spent=${used} reserved=0 unknown=0 admission_cap=${explicitCap} next=- projected=0`);
+    expect(stop.out).toContain(`observed used ${used} + unknown 0 exceeded cap ${explicitCap} after Step 22`);
     expect(stop.out).not.toMatch(/needs 0 \+ reserve/);
     expect(recoverCap(stop.out)).toBe(used);
   });
@@ -122,21 +124,22 @@ describe('A2: completed-step advance and accurate observe-mode stop detail', () 
   test('note --step 6.5 advances from to Step 7 (does not re-price Step 6.5) while admit check still prices upcoming Step 6.5', () => {
     const base = 1_000_000;
     const used = 77_114_490;
+    const explicitCap = 50_000_000; // pregate-literal: SUBAGENT_DEFAULT_CAP=50_000_000 explicit --token-cap 50M test input
 
-    // Failing input: observe note after Step 6.5
+    // Failing input: observe note after Step 6.5 under explicit cap
     const hObs = fresh();
-    const sObs = hObs.sb(['start', '--record', hObs.record(), '--mode', 'observe', '--reading', String(base)]);
+    const sObs = hObs.sb(['start', '--record', hObs.record(), '--mode', 'observe', '--token-cap', '50M', '--reading', String(base)]);
     const ledgerObs = hObs.field(sObs.out, 'BUDGET_RUN', 'ledger');
     const runObs = hObs.field(sObs.out, 'BUDGET_RUN', 'id');
     const pObs = projector(hObs.ledger(ledgerObs));
     const stopObs = hObs.sb(['note', '--run', runObs, '--step', '6.5', '--reading', String(base + used)]);
     expect(stopObs.code).toBe(3);
-    expect(stopObs.out).toContain(`observed used ${used} + unknown 0 exceeded cap ${SUBAGENT_DEFAULT_CAP} after Step 6.5`);
+    expect(stopObs.out).toContain(`observed used ${used} + unknown 0 exceeded cap ${explicitCap} after Step 6.5`);
     expect(stopObs.out).not.toMatch(/needs 0 \+ reserve/);
     expect(pObs.segment('7', '22')).toBe(129_870_000);
     expect(recoverCap(stopObs.out)).toBe(used + 129_870_000);
 
-    // Valid control 1: observe note under cap advances next=7 and continues
+    // Valid control 1: observe note with default observational mode (no --token-cap) never stops past 50M
     const hUnder = fresh();
     const sUnder = hUnder.sb(['start', '--record', hUnder.record(), '--mode', 'observe', '--reading', String(base)]);
     const ok = hUnder.sb(['note', '--run', hUnder.field(sUnder.out, 'BUDGET_RUN', 'id'), '--step', '6.5', '--reading', String(base + 5_000_000)]);
@@ -155,10 +158,9 @@ describe('A2: completed-step advance and accurate observe-mode stop detail', () 
     expect(stopAdm.out).toContain(`next 6.5 needs ${step65} + reserve ${pAdm.reserve}`);
     expect(recoverCap(stopAdm.out)).toBe(6_000_000 + pAdm.segment('6.5', '22') + pAdm.reserve);
 
-    // Owner-only resume authority remains enforced
-    const noApproval = hObs.sb(['resume', '--record', hObs.ledger(ledgerObs).record!, '--token-cap', String(recoverCap(stopObs.out)), '--reading', String(base + used)]);
-    expect(noApproval.code).toBe(2);
-    expect(noApproval.err).toContain('--approved-by');
+    // Resume updates an explicit cap directly without requiring --approved-by / --words
+    const directResume = hObs.sb(['resume', '--record', hObs.ledger(ledgerObs).record!, '--token-cap', String(recoverCap(stopObs.out)), '--reading', String(base + used)]);
+    expect(directResume.code, directResume.out + directResume.err).toBe(0);
   });
 });
 
@@ -216,7 +218,8 @@ describe('A4: lapsed reattach derives completed step from notes or steps_done', 
     const h = fresh();
     const record = h.record();
     const base = 1_000_000;
-    const first = h.sb(['start', '--record', record, '--mode', 'observe', '--reading', String(base)]);
+    const explicitCap = 50_000_000; // pregate-literal: SUBAGENT_DEFAULT_CAP=50_000_000 explicit --token-cap 50M test input
+    const first = h.sb(['start', '--record', record, '--mode', 'observe', '--token-cap', '50M', '--reading', String(base)]);
     const run = h.field(first.out, 'BUDGET_RUN', 'id');
     const ledgerFile = h.field(first.out, 'BUDGET_RUN', 'ledger');
     expect(changeRunRecord(h.repo, 'preflight', run).ok).toBe(true);
@@ -227,8 +230,8 @@ describe('A4: lapsed reattach derives completed step from notes or steps_done', 
     const reattached = h.sb(['start', '--record', record, '--mode', 'observe', '--reading', String(base + used)]);
     expect(reattached.code, reattached.out + reattached.err).toBe(3);
     expect(h.field(reattached.out, 'BUDGET_RUN', 'id')).toBe(run);
-    expect(reattached.out).toContain(`STOP: reason=budget_exhausted spent=${used} reserved=0 unknown=0 admission_cap=${SUBAGENT_DEFAULT_CAP} next=16 projected=0`);
-    expect(reattached.out).toContain(`observed used ${used} + unknown 0 exceeded cap ${SUBAGENT_DEFAULT_CAP} after Step 15`);
+    expect(reattached.out).toContain(`STOP: reason=budget_exhausted spent=${used} reserved=0 unknown=0 admission_cap=${explicitCap} next=16 projected=0`);
+    expect(reattached.out).toContain(`observed used ${used} + unknown 0 exceeded cap ${explicitCap} after Step 15`);
     expect(recoverCap(reattached.out)).toBe(used + p.segment('16', '22'));
     expect(recoverCap(reattached.out)).toBeLessThan(used + p.segment('1', '22'));
     expect(h.ledger(ledgerFile).stopped).toMatchObject({ reason: 'budget_exhausted', step: '15', next: '16' });

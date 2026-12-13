@@ -366,7 +366,7 @@ describe('Claude Code child launch', () => {
 });
 
 describe('stop, resume and recovery', () => {
-  test('stop prints a RECOVER line; executing it needs the owner\'s words and then the run continues', () => {
+  test('stop prints a RECOVER line; resume updates an explicit cap directly and records optional --approved-by/--words', () => {
     const h = fresh();
     const s = started(h, ['--token-cap', '20M', '--reading', '0']);
     const stop = h.sb(['check', '--run', s.run, '--step', '9', '--next', 'dispatch:specialist,red-team', '--reading', '9000000']);
@@ -374,15 +374,15 @@ describe('stop, resume and recovery', () => {
     const recover = stop.out.match(/^RECOVER: \/gstack-ship --resume (\S+) --token-cap (\d+)$/m)!;
     expect(recover[1]).toBe(s.record);
     expect(h.sb(['check', '--run', s.run, '--step', '9', '--next', '10', '--reading', '9000000']).code).toBe(3);
-    const noWords = h.sb(['resume', '--record', recover[1]!, '--token-cap', recover[2]!, '--reading', '9100000']);
-    expect(noWords.code).toBe(2);
-    expect(noWords.err).toContain('--approved-by');
-    const ok = h.sb(['resume', '--record', recover[1]!, '--token-cap', recover[2]!, '--approved-by', 'Garry', '--words', 'raise it to finish', '--reading', '9100000']);
-    expect(ok.code).toBe(0);
-    expect(ok.out).toContain('RESUMED: from=Step 9 (budget_exhausted)');
+    const direct = h.sb(['resume', '--record', recover[1]!, '--token-cap', recover[2]!, '--reading', '9100000']);
+    expect(direct.code, direct.out + direct.err).toBe(0);
+    expect(direct.out).toContain('RESUMED: from=Step 9 (budget_exhausted)');
+    const withWords = h.sb(['resume', '--record', recover[1]!, '--token-cap', String(Number(recover[2]) + 1_000_000), '--approved-by', 'owner', '--words', 'raise it to finish', '--reading', '9150000']);
+    expect(withWords.code, withWords.out + withWords.err).toBe(0);
     const go = h.sb(['check', '--run', s.run, '--step', '9', '--next', 'dispatch:specialist,red-team', '--reading', '9200000']);
     expect(go.code).toBe(0);
-    expect(h.ledger(s.ledger).cap_raises[0]).toMatchObject({ from: 20_000_000, to: Number(recover[2]), by: 'Garry', words: 'raise it to finish' });
+    expect(h.ledger(s.ledger).cap_raises[0]).toMatchObject({ from: 20_000_000, to: Number(recover[2]), by: 'resume' });
+    expect(h.ledger(s.ledger).cap_raises[1]).toMatchObject({ from: Number(recover[2]), to: Number(recover[2]) + 1_000_000, by: 'owner', words: 'raise it to finish' });
   });
 
   test('a machine change: the ledger and record come back from the checkpoint into an empty state root', () => {

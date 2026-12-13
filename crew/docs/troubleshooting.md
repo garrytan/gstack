@@ -331,16 +331,14 @@ largest prefix that fits and prints `ADMIT: k of n (remaining=<roles>)`. `gstack
 after the run stopped. The cap admits work; it cannot stop a turn already running, so the
 overshoot is bounded by the misprojection of work admitted before the stop.
 
-**Fix.** The run ended status=incomplete with a resumable record. Before resuming or asking
-for a raise, audit what spend bought against existing receipts, prior findings (including
-triaged notes), CI status, and remaining commitments, and diagnose any underlying defect
-or waste first (deferring any fix that needs additional budget until authorized resume). Under a crew, routine in-scope engineering cap adjustments within crew share
-belong to the Captain (and crew share gaps go to the workflow/org orchestrator), never an
-owner picker; escalate to the owner only for an explicit owner-set cap or restriction,
-external spend, or another owner-only hold (or when running without a Captain). Run the
-printed `RECOVER:` line through the supported resume command with
-`--approved-by <who> --words "<their words>"` naming the authorizing Captain or owner (no
-self-approval or bypass).
+**Fix.** The run ended status=incomplete with a resumable record under an explicit
+`--token-cap`. Before resuming, audit what spend bought against existing receipts, prior
+findings (including triaged notes), CI status, and remaining commitments, and diagnose any
+underlying defect or runaway loop first. Never open an owner picker for routine internal
+spend; escalate to the owner only when an explicit owner-set cap or restriction, external
+spend, or another owner-only hold applies. Run the printed `RECOVER:` line through
+`gstack-ship-budget resume --record <record> --token-cap <n|none> --reading <n>` (optionally
+passing `--approved-by <who> --words "<their words>"` to record an owner decision).
 
 <a id="budget-reading-missing"></a>
 ### `gstack-ship-budget: ... (BUDGET_READING_MISSING)`

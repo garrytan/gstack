@@ -165,7 +165,7 @@ export interface SweepReport {
   sha: string;
   dryRun: boolean;
   k: number;
-  capUsd: number;
+  capUsd: number | null;
   priorWeekUsd: number;
   /** Charged against the weekly cap by this sweep: known costs plus the estimate for trials whose cost is unknown. */
   chargedUsd: number;
@@ -206,7 +206,7 @@ export function formatSweepReport(r: SweepReport): string {
   return [
     `## ship-measure sweep${r.dryRun ? ' (dry run: nothing ran, $0)' : ''}: diagnostic measurements, not verdicts`,
     '',
-    `Ref ${r.ref} at ${r.sha.slice(0, 12)}; K=${r.k}; weekly cap $${r.capUsd} (charged earlier this week $${r.priorWeekUsd.toFixed(2)}, this sweep $${r.chargedUsd.toFixed(2)}). History: ${r.historyScope}.`,
+    `Ref ${r.ref} at ${r.sha.slice(0, 12)}; K=${r.k}; weekly cap ${r.capUsd === null ? 'none (observational)' : `$${r.capUsd}`} (charged earlier this week $${r.priorWeekUsd.toFixed(2)}, this sweep $${r.chargedUsd.toFixed(2)}). History: ${r.historyScope}.`,
     '',
     `Predicted gate all-green probability (approximation, assumes independent verdicts, over the latest census's ${r.censusVerdicts} gate verdicts): before ${prob(r.allGreenBefore)} → after ${prob(r.allGreenAfter)}${r.dryRun ? ' (no measurements yet)' : ' (measured cases use this sweep\'s rates)'}.`,
     '',
@@ -224,7 +224,7 @@ export interface SweepOptions {
   records: readonly HistoryRecord[];
   historyScope: string;
   k: number;
-  capUsd: number;
+  capUsd: number | null;
   config: MeasureConfig;
   outDir: string;
   priorDirs: string[];
@@ -272,7 +272,7 @@ export async function runSweep(o: SweepOptions): Promise<SweepReport> {
     };
     report.rows.push(row);
     if (o.dryRun) { row.note = `would measure ${n} trials at ${c.costPerTrialUsd === null ? 'an unknown cost (one calibration trial first)' : `${money(c.costPerTrialUsd)}/trial`}`; save(); continue; }
-    if (pool.spentUsd >= pool.capUsd) {
+    if (pool.capUsd !== null && pool.spentUsd >= pool.capUsd) {
       Object.assign(row, { status: 'skipped', decision: 'skipped', note: `weekly cap $${o.capUsd} exhausted ($${pool.spentUsd.toFixed(2)} charged in the last 7 days)` });
       save();
       continue;
@@ -335,8 +335,9 @@ export async function sweepMain(argv: string[], env: NodeJS.ProcessEnv = process
     if (!/^[1-9][0-9]*$/.test(raw)) throw new Error(`${flag} needs a positive integer. Received: ${raw}`);
     return Number(raw);
   };
-  const capUsd = flags['--cap-usd'] === undefined ? config.sweepBudgetUsd : Number(flags['--cap-usd']);
-  if (!Number.isFinite(capUsd) || capUsd <= 0) throw new Error(`--cap-usd needs a positive amount in USD. Received: ${flags['--cap-usd']}`);
+  const rawCap = flags['--cap-usd'];
+  const capUsd = rawCap === undefined ? config.sweepBudgetUsd : rawCap.trim().toLowerCase() === 'none' ? null : Number(rawCap);
+  if (capUsd !== null && (!Number.isFinite(capUsd) || capUsd <= 0)) throw new Error(`--cap-usd needs a positive amount in USD (or none). Received: ${flags['--cap-usd']}`);
   const repo = flags['--repo'] ?? repoSlug(ROOT);
   const history = loadPassRateHistory({ repo, workflow: 'evals-periodic.yml', branch: 'main', runsLimit: int(flags['--runs'], '--runs', 10), dirs: historyDirs, sinceDays: 60 });
   if (history.historyError) { console.error(`[ship-measure] sweep: pass-rate history unavailable (${history.historyError}); nothing measured`); return 1; }

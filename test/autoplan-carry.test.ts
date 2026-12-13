@@ -340,7 +340,7 @@ describe('the delta check before a carry', () => {
   function capped() {
     const s = overriddenAndRevised(['--max-rounds', '1']);
     expect(s.rev.stdout).toMatch(/^CAPPED: ceo used round 1 of 1/m);
-    expect(s.rev.stdout).toMatch(/^CARRY_CHECK: attempt=\S+-c2 items=uc\d+ prompt=\S+ result=\S+ model_family=not anthropic estimate=5\.00 cap=5\.00$/m);
+    expect(s.rev.stdout).toMatch(/^CARRY_CHECK: attempt=\S+-c2 items=uc\d+ prompt=\S+ result=\S+ model_family=not anthropic estimate=5\.00 cap=none$/m);
     expect(s.rev.stdout).toMatch(/^GATE: gate_rev=2 /m);
     const run = readRunJson(s.out);
     expect(run.status).toBe('gate_pending');
@@ -392,7 +392,9 @@ describe('the delta check before a carry', () => {
   // Value: protects=a delta check over --carry-check-cap or with the wrong --attempt never carries the owner's answer;
   // fails_when=the cap comparison or the attempt guard is dropped or inverted; why_new=tests above run at the default cap
   // with the right attempt only; seam=none; no_claim=real reviewer dispatch (simulated Capy host)
-  test('a check over --carry-check-cap refuses the carry; a wrong --attempt is refused', () => {
+  test('omitting --carry-check-cap runs observationally even over $5; explicit --carry-check-cap refuses over cap; a wrong --attempt is refused', () => {
+    const uncappedHigh = overriddenAndRevised(['--max-rounds', '1', '--estimate-usd', '12']);
+    expect(uncappedHigh.rev.stdout).toMatch(/^CARRY_CHECK: attempt=\S+-c2 items=uc\d+ prompt=\S+ result=\S+ model_family=not anthropic estimate=12\.00 cap=none$/m);
     const over = overriddenAndRevised(['--max-rounds', '1', '--carry-check-cap', '1']);
     expect(over.rev.stdout).toMatch(/^CARRY: no \(delta check estimate 5\.00 is over the per-gate cap 1\.00 \(--carry-check-cap\)\)$/m);
     expect(over.rev.stdout).not.toMatch(/^CARRY_CHECK:/m);

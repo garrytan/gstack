@@ -270,20 +270,20 @@ longer than `FILL_HOURS`, is the controller's next action.
 Standing approvals (the ones in the rules file, with date and words) are cited, never
 re-asked. A fresh owner ask is always needed for owner-only holds: a product, UX or
 behaviour decision, explicit owner-set caps or restrictions, external spend or purchases,
-raising the owner's account ceiling, required access or credentials, anything published
-outside the repository, any change to an eval/test pass threshold, eval/test gate budget, trial count or case kind, closing
-the owner's own issue or PR, and anything destructive or irreversible. Treat unnecessary
-owner prompts for routine in-scope engineering cost as a workflow defect. Keep one integration owner per unit of work (lane through READY, controller to base),
-overlap independent review, early-push CI, and host prep instead of serializing them, and
-bind every check, review, and receipt to exact commit/tree/head SHAs. Give lanes
-outcome-level authority within existing gates and size one total upfront budget per lane
-(build, review/verification, closeout and restart), audit existing receipts, prior findings
-(triaged notes included), CI and remaining work before stopping or asking, and handle
-routine internal adjustments within crew share yourself (routing crew share gaps to the
-workflow/org orchestrator, or the owner when no orchestrator exists), never an owner
-picker. Track four observational metrics in crew reporting and retros without adding any
-new mandatory gate or daemon: approval wait, repeat defects, time to first usable result,
-and owner interruptions. Outside
+required access or credentials, anything published outside the repository, any change to
+an eval/test pass threshold, eval/test gate budget, trial count or case kind, closing the
+owner's own issue or PR, and anything destructive or irreversible. Cost tracking is
+observational: never impose agent-invented dollar/token caps, crew-share stops, or
+spend-only prompts (never an owner picker for routine internal engineering cost). Keep one
+integration owner per unit of work (lane through READY, controller to base), overlap
+independent review, early-push CI, and host prep instead of serializing them, and bind
+every check, review, and receipt to exact commit/tree/head SHAs. Give lanes outcome-level
+authority within existing gates, diagnose runaway loops directly without inventing
+replacement spend caps, and audit existing receipts, prior findings (triaged notes
+included), CI and remaining work before stopping or escalating any genuine defect. Track
+four observational metrics in crew reporting and retros without adding any new mandatory
+gate or daemon: approval wait, repeat defects, time to first usable result, and owner
+interruptions. Outside
 issues and PRs need no ask: triage each on arrival, fix a valid bug, take a plainly correct
 small fix, close the rest politely, and ask only when in doubt. The lane-side details (record command, mirror, secret scan) are in
 `capy/skill/gstack/captain.md`; the controller enforces the shapes.
@@ -331,10 +331,9 @@ gate or train result, flaky cases). The controller's merge report links the PR a
 the key image. Template: `captain/templates/merge-ask.md`.
 
 The owner decides owner-only holds (product/UX, explicit owner-set caps or external spend,
-access/credentials, default flips, one-way doors, trust posture changes); the controller
-handles routine in-scope engineering budgets within crew share (routing share gaps to the
-workflow/org orchestrator) and decides everything else needing no access, credentials,
-explicit owner-set cap/external spend or cited approval.
+access/credentials, default flips, one-way doors, trust posture changes); cost tracking is
+observational (no agent-imposed spend pauses), and the controller decides everything else
+needing no access, credentials, explicit owner-set cap/external spend or cited approval.
 
 ## The daily flaky-fix pass
 
@@ -391,8 +390,9 @@ which local users can read directly since `/captain` installs on Capy):
   and command allowlist, `--permission-mode dontAsk`, `--disallowedTools`; note that
   allowlisted test runners execute repo code locally) or
   `codex exec --sandbox workspace-write` (network off).
-- Every worker enforces a per-lane `--spend-cap` (checked live for Claude and after each
-  turn for Codex) and wall-clock `--timeout`, persists state under `GSTACK_STATE_ROOT`
+- Every worker enforces wall-clock `--timeout` and tracks cost observationally (with an
+  opt-in per-lane `--spend-cap` checked live for Claude and after each turn for Codex when
+  explicitly passed), persists state under `GSTACK_STATE_ROOT`
   for crash recovery (`status`, `resume`, `stop`), and hands merges exclusively to
   `gstack-ship-queue` (`ready`, `land`).
 

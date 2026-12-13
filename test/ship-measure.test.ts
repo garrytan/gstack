@@ -57,7 +57,9 @@ describe('per-kind plans and the printed table (CEO-9, DX-7)', () => {
     expect(table).toContain('| rule | 10 | 9 of 10 | 8 of 10, every red qualifying | 7 of 10 (or 8 that does not qualify): 10 more on identical inputs, then 18 of 20, or 16 of 20 qualified |');
     expect(table).toContain('| behavior | 12 (4 panels of 3) | 11 of 12 | 10 of 12, every red qualifying | 9 of 12 (or 10 that does not qualify): 12 more on identical inputs, then 22 of 24, or 20 of 24 qualified |');
     expect(table).toContain('| judge | 10 outputs, each its median 3-sample panel | 9 of 10 outputs |');
-    expect(table).toContain('$25 total; asks above $2/trial');
+    expect(table).toContain('observational (no case cap); no ask gate');
+    const cappedTable = formatKindTable({ ...MEASURE_DEFAULTS, budgetUsd: 25, askPerTrialUsd: 2 });
+    expect(cappedTable).toContain('$25 total; asks above $2/trial');
     expect(table).toContain('Repair rounds: at most 3');
     expect(table).toContain('never changes a recorded verdict');
     expect(table).toMatch(/more than 30%[^\n]*void[^\n]*redispatched once/);
@@ -80,11 +82,13 @@ describe('per-kind plans and the printed table (CEO-9, DX-7)', () => {
     const config = (...args: string[]) => spawnSync('bash', [path.join(ROOT, 'bin/gstack-config'), ...args], { encoding: 'utf8', timeout: 30_000, env });
     const defaults = config('defaults').stdout;
     for (const [key, value] of [['ship_measure_rule_trials', '10'], ['ship_measure_behavior_panels', '4'], ['ship_measure_judge_outputs', '10'],
-      ['ship_measure_ask_per_trial_usd', '2'], ['ship_measure_budget_usd', '25'], ['ship_measure_max_rounds', '3'], ['ship_rerun_backend', 'local'],
-      ['ship_measure_sweep_cases', '5'], ['ship_measure_sweep_budget_usd', '150']]) {
-      expect(defaults).toMatch(new RegExp(`${key}:\\s+${value}\\n`));
+      ['ship_measure_ask_per_trial_usd', ''], ['ship_measure_budget_usd', ''], ['ship_measure_max_rounds', '3'], ['ship_rerun_backend', 'local'],
+      ['ship_measure_sweep_cases', '5'], ['ship_measure_sweep_budget_usd', '']]) {
+      expect(defaults).toMatch(new RegExp(`${key}:[ \t]*${value}\\n`));
       expect(config('get', key!).stdout.trim()).toBe(value!);
     }
+    expect(config('set', 'ship_measure_budget_usd', 'none').status).toBe(0);
+    expect(readMeasureConfig(key => config('get', key).stdout.trim()).budgetUsd).toBeNull();
     expect(config('set', 'ship_measure_budget_usd', '0').status).toBe(1);
     expect(config('set', 'ship_measure_rule_trials', '2.5').status).toBe(1);
     expect(config('set', 'ship_rerun_backend', 'cloud').status).toBe(1);
@@ -138,17 +142,23 @@ describe('per-kind batches decided by the measurement bar, with fake runners (EN
 });
 
 describe('spend, approval, rounds and artifacts', () => {
-  test('admission budget: each batch reserves every concurrent trial and stops before reserved plus spent passes the budget', async () => {
+  test('observational default runs all trials without stopping; explicit budgetUsd still enforces admission cap', async () => {
+    // Default (budgetUsd: null, askPerTrialUsd: null) never stops on spend or asks for approval.
+    const obsRun = fake(() => ({ passed: false, costUsd: 3 }));
+    const obs = await measure('rule', obsRun, { costPerTrialUsd: 3 });
+    expect(obs).toMatchObject({ status: 'measured', estimatedUsd: 30, actualUsd: 30, counted: 10 });
+
+    // Explicit opt-in budgetUsd: $25 at $3/trial with 4 parallel: 4 (12) + 4 (24), then $1 of headroom admits nothing.
+    const cappedCfg = { ...MEASURE_DEFAULTS, budgetUsd: 25 };
     const run = fake(() => ({ passed: false, costUsd: 3 }));
     const outDir = tmp('ship-measure-budget-');
-    const baseline = await measure('rule', run, { outDir, costPerTrialUsd: 3, approved: true });
-    // $25 at $3/trial with 4 parallel: 4 (12) + 4 (24), then $1 of headroom admits nothing.
+    const baseline = await measure('rule', run, { outDir, costPerTrialUsd: 3, approved: true, config: cappedCfg });
     expect(baseline).toMatchObject({ status: 'budget_exhausted', estimatedUsd: 24, actualUsd: 24 });
     expect(baseline.trials.map(t => t.batch)).toEqual([1, 1, 1, 1, 2, 2, 2, 2]);
     expect(run.maxConcurrent).toBeLessThanOrEqual(4);
     expect(baseline.reason).toContain('8 of 10 initial trials ran');
     // The budget is per red case: a repair round starts from what the baseline spent.
-    const round = await measure('rule', fake(() => ({ passed: true, costUsd: 3 })), { outDir, round: 'round-1', costPerTrialUsd: 3 });
+    const round = await measure('rule', fake(() => ({ passed: true, costUsd: 3 })), { outDir, round: 'round-1', costPerTrialUsd: 3, config: cappedCfg });
     expect(round.status).toBe('budget_exhausted');
     expect(round.trials).toHaveLength(0);
   });
@@ -160,22 +170,30 @@ describe('spend, approval, rounds and artifacts', () => {
     expect(m).toMatchObject({ status: 'measured', actualUsd: 10, estimatedUsd: 25, decision: 'MEETS' });
   });
 
-  test('asks once: no estimate or a per-trial estimate above the threshold runs nothing until approved', async () => {
+  test('opt-in askPerTrialUsd asks once; default observational mode runs without approval gate', async () => {
+    // Default (askPerTrialUsd: null): unknown estimate and high estimate run directly without needs_approval.
+    const obsUnknown = await measure('rule', fake(() => ({ passed: true, costUsd: 0.75 })), { costPerTrialUsd: null });
+    expect(obsUnknown).toMatchObject({ status: 'measured', estimatedUsd: null, actualUsd: 7.5 });
+    const obsPricey = await measure('rule', fake(() => ({ passed: true, costUsd: 5 })), { costPerTrialUsd: 5 });
+    expect(obsPricey).toMatchObject({ status: 'measured', actualUsd: 50 });
+
+    // Explicit opt-in askPerTrialUsd: asks once on unknown or over-threshold estimates.
+    const askCfg = { ...MEASURE_DEFAULTS, askPerTrialUsd: 2, budgetUsd: 25 };
     const outDir = tmp('ship-measure-ask-');
     const run = fake(() => ({ passed: true, costUsd: 0.75 }));
-    const unknown = await measure('rule', run, { outDir, costPerTrialUsd: null });
+    const unknown = await measure('rule', run, { outDir, costPerTrialUsd: null, config: askCfg });
     expect(unknown).toMatchObject({ status: 'needs_approval' });
     expect(unknown.reason).toContain('estimate unknown');
     expect(run.calls).toHaveLength(0);
     expect(fs.existsSync(path.join(outDir, 'seeded-case', 'baseline'))).toBe(false);
-    const approved = await measure('rule', run, { outDir, costPerTrialUsd: null, approved: true });
+    const approved = await measure('rule', run, { outDir, costPerTrialUsd: null, approved: true, config: askCfg });
     // No estimate: one calibration trial alone, then batches at its actual cost.
     expect(approved.trials.map(t => t.batch)).toEqual([1, 2, 2, 2, 2, 3, 3, 3, 3, 4]);
     expect(approved).toMatchObject({ status: 'measured', estimatedUsd: null, actualUsd: 7.5 });
     // The answer is recorded: the next round does not ask again.
-    const next = await measure('rule', run, { outDir, round: 'round-1', costPerTrialUsd: null });
+    const next = await measure('rule', run, { outDir, round: 'round-1', costPerTrialUsd: null, config: askCfg });
     expect(next.status).toBe('measured');
-    const pricey = await measure('rule', fake(() => ({ passed: true })), { costPerTrialUsd: 2.01 });
+    const pricey = await measure('rule', fake(() => ({ passed: true })), { costPerTrialUsd: 2.01, config: askCfg });
     expect(pricey.status).toBe('needs_approval');
     expect(pricey.reason).toContain('above $2/trial');
   });
@@ -243,7 +261,11 @@ if [ "$GSTACK_SHIP_MEASURE_TRIAL" = 2 ]; then echo "failure_cause: assertion"; e
     const trial2 = JSON.parse(fs.readFileSync(path.join(out, 'flaky-sort', 'baseline', 't02', 'trial.json'), 'utf8'));
     expect(trial2).toMatchObject({ passed: false, costUsd: 0.1, failureCause: 'assertion', failureDetail: 'order.js:3 unsorted', label: 'diagnostic' });
     expect(fs.readFileSync(path.join(out, 'flaky-sort', 'baseline', 't02', 'output.log'), 'utf8')).toContain('case=flaky-sort trial=2 label=diagnostic');
-    const ask = cli('measure', '--case', 'flaky-sort', '--round', 'round-1', '--command', './evals.sh case {case}', '--cost-per-trial', '5', '--out', path.join(project, 'other'));
+    // Without --ask-per-trial-usd, high --cost-per-trial runs observationally (exit 0).
+    const noAsk = cli('measure', '--case', 'flaky-sort', '--round', 'baseline', '--command', './evals.sh case {case}', '--cost-per-trial', '5', '--out', path.join(project, 'obs'));
+    expect(noAsk.status, noAsk.stderr).toBe(0);
+    // Explicit opt-in --ask-per-trial-usd still gates with exit 2.
+    const ask = cli('measure', '--case', 'flaky-sort', '--round', 'round-1', '--command', './evals.sh case {case}', '--cost-per-trial', '5', '--ask-per-trial-usd', '2', '--out', path.join(project, 'other'));
     expect(ask.status).toBe(2);
     expect(ask.stdout).toContain('NEEDS APPROVAL');
     const limit = cli('measure', '--case', 'flaky-sort', '--round', 'round-4', '--command', './evals.sh case {case}', '--cost-per-trial', '0.1');

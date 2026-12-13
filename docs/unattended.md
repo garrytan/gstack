@@ -254,20 +254,19 @@ them. Evidence goes in files the report points to. Waits go on operations,
 never on polling wakes, except a crew lane's warm wait under about 30 minutes
 ([captain.md](../crew/docs/captain.md#lane-context)).
 
-### Token caps and fresh-context handoffs
+### Observational cost tracking, optional token caps, and fresh-context handoffs
 
-A parent bounds a /gstack-ship run with `--token-cap <n>` (or `GSTACK_SHIP_TOKEN_CAP`).
-It is an admission cap: /gstack-ship meters usage, reserves every step and dispatch
-batch before it starts, and stops `status=incomplete` with a `RECOVER:` line
-instead of starting work that would cross the cap. Long runs hand Steps 9–11.5
-and 12–22 to fresh-context children. Size one total upfront budget covering build,
-review/verification, closeout, and restart rather than fragmented sub-caps. On a cap stop,
+By default `/gstack-ship --mode observe` tracks token and credit usage observationally
+with no automatic spend cap (`admission_cap=none`) and never opens an owner picker for
+routine internal spend. A parent or experiment can opt in to a bound with `--token-cap <n>`
+(or `GSTACK_SHIP_TOKEN_CAP`), which acts as an admission cap (or observe-mode stop) and
+stops `status=incomplete` with a `RECOVER:` line when crossed. Long admit-mode runs hand
+Steps 9–11.5 and 12–22 to fresh-context children. On an explicit cap stop or runaway loop,
 audit existing receipts, prior findings (including triaged notes), CI, and remaining work
-first; under a crew, routine in-scope cap adjustments within crew share belong to the
-Captain (share gaps to the workflow/org orchestrator) through the supported `resume
---approved-by --words` command—never an owner picker—while explicit owner-set caps, external
-spend, and other owner-only holds remain with the owner. The flow, the BUDGET line and the
-result codes are in [ship-budget.md](ship-budget.md).
+first; escalate to the owner only for explicit owner-set caps, external spend, or other
+owner-only holds, and resume with `gstack-ship-budget resume --record <record> --token-cap <n|none>`
+(with optional `--approved-by` / `--words`). The flow, the BUDGET line and the result
+codes are in [ship-budget.md](ship-budget.md).
 
 ### The outside voice on Capy
 

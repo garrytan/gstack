@@ -21,7 +21,7 @@ Homes are paths in the gstack checkout the lane checked at session start.
 | `MERGE_METHOD` | `<squash \| merge>` |
 | `STAMP_FILES` | `<VERSION, package.json, CHANGELOG.md, …>` |
 | `KNOWN_INFRA_FLAKES` | `<named jobs a lane may rerun once per PR, or none>` |
-| `SPEND` | `<pre-approved paid runs; cap per rerun>`; weekly share and checks in [spend-ceiling.md](spend-ceiling.md) |
+| `SPEND` | `<observational cost tracking; any explicit owner-set or experiment caps>`; weekly checks in [spend-ceiling.md](spend-ceiling.md) |
 | `CONTROLLER` | `<thread code or name every ask and READY goes to>` |
 | `GUARD_CHECKS` | `<the repository's cheap guards to clear before paid work: generated content, size and prompt budgets, credential scan>` |
 | `REMOTE_PREGATE` | `<the remote test-tier command and its cost, or none>` |
@@ -56,13 +56,13 @@ Homes are paths in the gstack checkout the lane checked at session start.
 4. **File ownership.** Edit only what you own; the list is the digest's In progress; the
    controller routes the rest. Home: `crew/docs/captain.md` (Lane discipline).
 
-5. **Spend.** Size one total upfront budget (build, review/verification, closeout and
-   restart); audit existing receipts, prior findings (triaged notes included), CI and
-   remaining work before stopping or asking. Routine internal budget adjustments within crew
-   share go to `CONTROLLER` (crew share gaps to the workflow/org orchestrator), never an
-   owner picker; `SPEND` holds standing paid/eval approvals, and crossing an explicit
-   owner-set cap or external spend limit is a fresh owner ask through `CONTROLLER`. Home:
-   `crew/docs/captain.md` (Approvals, shape A; Spend ceilings and self-correction sweeps).
+5. **Spend.** Cost tracking is observational: never pause, stop, or open an owner picker
+   over an agent-imposed dollar/token cap or crew-share limit. Diagnose runaway loops
+   directly and audit existing receipts, prior findings (triaged notes included), CI and
+   remaining work before escalating any genuine defect. `SPEND` holds standing paid/eval
+   notes, and crossing an explicit owner-set cap, frozen experiment budget, or external
+   spend limit is a fresh owner ask through `CONTROLLER`. Home: `crew/docs/captain.md`
+   (Approvals, shape A; Spend ceilings and self-correction sweeps).
 
 6. **Your job ends at an unstamped READY.** Send the block from `gstack-ship-queue ready
    --pr <n> --screen|--no-screen` with the full head SHA, the screen choice and its

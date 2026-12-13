@@ -344,7 +344,7 @@ async function tests(cwd: string, base: string, list: { label: string; command: 
     r.stop(`pregate ${verdict}: fix what PREGATE_DETAIL names (gstack-pregate --allow-repo-commands${policyFrom === 'head' ? ' --policy-from head' : ''}), then rerun --tests-only`);
     return;
   }
-  if (/uncleared/.test(verdict)) r.next('pregate requires-remote: gstack-pregate clear, or --remote --spend-cap <usd> under a user cap, before Step 18');
+  if (/uncleared/.test(verdict)) r.next('pregate requires-remote: gstack-pregate clear, or --remote (optional --spend-cap <usd>), before Step 18');
   r.add(run.line);
   const recordCi = mappedLanes(cwd, base, list).size ? recordCiTimeout(shipPolicy(cwd, base), base) : undefined;
   if (recordCi) r.add(recordCi.line);

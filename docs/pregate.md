@@ -196,7 +196,7 @@ The list lives in its own file, not in `pregate.json`, because older pregate rea
 
 ```
 gstack-pregate [--stage preflight|tests|guards|all] [--only <check,..>] [--allow-repo-commands] [--policy-from base|head]
-               [--timeout <s>] [--step-timeout <s>] [--stall-timeout <s>] [--remote --spend-cap <usd>] [--run <id>] [--from-run <id|url>] [--no-ci-carry] [--explain] [--json]
+               [--timeout <s>] [--step-timeout <s>] [--stall-timeout <s>] [--remote [--spend-cap <usd>]] [--run <id>] [--from-run <id|url>] [--no-ci-carry] [--explain] [--json]
 gstack-pregate verify | clear --remote <workflow.yml/job> --run-url <url> | lanes | validate | init
 ```
 
@@ -884,14 +884,15 @@ the name from the create line, it finishes the run on that VM and bills from
 the VM's original create. When it creates a new VM instead (the key changed,
 or the restart came before the runner recorded the VM), destroy the old one
 with the `down` line from its create line. Use the same line when you give up
-on the run. A reattach whose billed minutes leave the cap no room
+on the run. When an explicit `--spend-cap` is passed, a reattach whose billed minutes leave the cap no room
 refuses (`PREGATE_REMOTE_CAP_SPENT`) and prints both choices: destroy the VM,
-or rerun with a higher `--spend-cap`. The whole script is parsed before it
+or rerun with a higher `--spend-cap` (when omitted, cost tracking is observational and only the
+45-minute VM wall limit applies). The whole script is parsed before it
 runs, so editing it during a run changes nothing. `--timeout 2700` gives a
 whole-tier run room inside the 45-minute wall:
 
 ```bash
-gstack-pregate --stage tests --remote --spend-cap 2 --timeout 2700 --allow-repo-commands
+gstack-pregate --stage tests --remote --timeout 2700 --allow-repo-commands
 ```
 
 Measured (October 2026): keyed, all 1,280 free files on standard-16 took 404 s

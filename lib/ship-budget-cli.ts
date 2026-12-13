@@ -17,7 +17,7 @@ import { endClosedRun } from './ship-run-live';
 import { resolveStateRoot } from './state-root';
 import { withFileLock } from './spend-ledger';
 import {
-  BudgetError, DEFAULT_TAIL, SUBAGENT_DEFAULT_CAP, DELEGATE_SEGMENT_CALL, DELEGATE_START_CALL, MAX_CHAIN_DEPTH, METER_CONTRACTS, SEGMENTS, SHIP_STEPS,
+  BudgetError, DEFAULT_TAIL, DELEGATE_SEGMENT_CALL, DELEGATE_START_CALL, MAX_CHAIN_DEPTH, METER_CONTRACTS, SEGMENTS, SHIP_STEPS,
   aboveFloor, admits, applyCredits, applyReading, budgetError, canonicalStep, creditsUsed, nextShipStep, parseCredits, budgetLine, keepsSmallRun, labelScope, ledgerFileFor, loadCalibration, measureSettled, mintRunId, mutateLedger, newEpoch,
   parseNext, parseRecordBlock, parseStep, parseTokens, pointMarker, projector, readLedger, reserveIn, restoreRun, reviewPaths,
   runDirFor, settleIn, stepProjection, tally, unitConstants, unreservedDispatches, usageError, writeLedger, writeRecordBlock,
@@ -278,8 +278,7 @@ export function cmdStart(argv: string[], ctx: Ctx): Outcome {
   const record = str(o, 'record');
   if (!record) throw usageError('start needs --record <invocation record path>');
   const rawCap = str(o, 'token-cap') ?? ctx.env.GSTACK_SHIP_TOKEN_CAP;
-  const defaultCap = rawCap === undefined && mode === 'observe' && (from === 'task' || from === 'own' || (from === undefined && scope !== 'tree')) && tokensOpt(o, 'reading') !== undefined;
-  const cap = defaultCap ? SUBAGENT_DEFAULT_CAP : rawCap === undefined || rawCap === 'none' ? null : parseTokens(rawCap, '--token-cap');
+  const cap = rawCap === undefined || rawCap === 'none' ? null : parseTokens(rawCap, '--token-cap');
   const callFloor = tokensOpt(o, 'call-floor');
   const delegate = str(o, 'delegate') ?? 'auto';
   if (delegate !== 'auto' && delegate !== 'never') throw usageError(`--delegate '${delegate}' is not auto or never`);
@@ -338,8 +337,7 @@ export function cmdStart(argv: string[], ctx: Ctx): Outcome {
     writeLedger(l, ctx.env);
     pointMarker(l.marker, l);
     if (newer) { open!.superseded_by = run; writeLedger(open!, ctx.env); }
-    const note = defaultCap ? [`BUDGET_DEFAULT_CAP: ${SUBAGENT_DEFAULT_CAP / 1e6}M (a /ship run metering its own counter; --token-cap <n> or none to change it)`] : [];
-    return labelScope(l, { stdout: [...superseded, `BUDGET_RUN: id=${run} ledger=${l.file}`, ...note, ...out.stdout], exit: out.exit });
+    return labelScope(l, { stdout: [...superseded, `BUDGET_RUN: id=${run} ledger=${l.file}`, ...out.stdout], exit: out.exit });
   };
   for (let tries = 0; ; tries++) {
     const { file: priorFile, child: running } = recordLedger();
@@ -359,17 +357,17 @@ const sameFile = (a: string, b: string) => {
 };
 
 /**
- * Re-attach the record's open run instead of opening a new one (GST-4132): a stopped run exits 3 until resume lifts its stop, and any other
- * run is first checked against its limits at this start's reading (lapsed), so one already past its cap or 100 active minutes records that
+ * Re-attach the record's open run instead of opening a new one: a stopped run exits 3 until resume lifts its stop, and any other
+ * run is first checked against its limits at this start's reading (lapsed), so one already past its explicit cap or 100 active minutes records that
  * stop and exits 3. A re-attached run keeps its own cap unless this start asks for a stricter one (asked: the cap it asked for), which
- * applies before that check; raising or removing a cap is resume's, with the owner's words.
+ * applies before that check; raising or clearing an explicit cap is handled by resume --token-cap.
  */
 function reattach(l: Ledger, o: Opts, ctx: Ctx, asked: number | null | undefined, tree: boolean): Outcome {
   if (tree) l.meter_scope = 'tree';
   const head = [`BUDGET_RUN: id=${l.run} ledger=${l.file}`];
   const stricter = asked !== undefined && asked !== null && (l.cap === null || asked < l.cap);
-  const kept = stricter ? [`CAP: lowered admission_cap=${asked} (from ${l.cap ?? 'none'}: this start re-attached run ${l.run}, and a lower cap needs no owner's words)`]
-    : asked !== undefined && asked !== l.cap ? [`CAP: kept admission_cap=${l.cap ?? 'none'} (this start re-attached run ${l.run}, so --token-cap ${asked ?? 'none'} does not apply; raising or removing a cap is gstack-ship-budget resume --record ${l.record} --token-cap <n> --approved-by <who> --words <their words>)`] : [];
+  const kept = stricter ? [`CAP: lowered admission_cap=${asked} (from ${l.cap ?? 'none'}: this start re-attached run ${l.run})`]
+    : asked !== undefined && asked !== l.cap ? [`CAP: kept admission_cap=${l.cap ?? 'none'} (this start re-attached run ${l.run}, so --token-cap ${asked ?? 'none'} does not apply; raising or clearing a cap uses gstack-ship-budget resume --record ${l.record} --token-cap <n|none>)`] : [];
   if (stricter) l.cap = asked;
   let out: Outcome;
   const noteDone = canonicalStep(l.notes?.at(-1)?.step);
@@ -385,10 +383,10 @@ function reattach(l: Ledger, o: Opts, ctx: Ctx, asked: number | null | undefined
     const stop = l.cap !== null && t.used + t.unknown > l.cap
       ? stopLines(l, { call: null, next, step, projected: 0, reason: 'budget_exhausted', completed: doneStep !== null, observed: true })
       : timeStop(l, ctx.cwd, step, ctx.env) ?? [];
-    out = { stdout: [...head, ...stop, `RESUME: run ${l.run} on this record was past its limit, so this start recorded its stop instead of opening a new run; a new start never lifts a stop: gstack-ship-budget resume --record ${l.record} (a cap raise needs --token-cap <n> --approved-by <who> --words <their words>)`, ...kept], exit: 3 };
+    out = { stdout: [...head, ...stop, `RESUME: run ${l.run} on this record was past its limit, so this start recorded its stop instead of opening a new run; a new start never lifts a stop: gstack-ship-budget resume --record ${l.record} [--token-cap <n|none>]`, ...kept], exit: 3 };
   } else {
     out = { stdout: [...head, budgetLine(l, { call: null, next: l.stopped?.next ?? next, projected: 0, verdict: l.stopped ? 'stop' : 'continue' }),
-      ...(l.stopped ? [`STOP: reason=${l.stopped.reason} at Step ${l.stopped.step}; this record's run stopped, and a new start never lifts a stop: resume first (gstack-ship-budget resume --record ${l.record}; a cap raise needs --token-cap <n> --approved-by <who> --words <their words>)`] : []), ...kept], exit: l.stopped ? 3 : 0 };
+      ...(l.stopped ? [`STOP: reason=${l.stopped.reason} at Step ${l.stopped.step}; this record's run stopped, and a new start never lifts a stop: resume first (gstack-ship-budget resume --record ${l.record} [--token-cap <n|none>])`] : []), ...kept], exit: l.stopped ? 3 : 0 };
   }
   writeLedger(l, ctx.env);
   if (stricter) pointMarker(l.marker, l);
@@ -589,7 +587,6 @@ export function cmdResume(argv: string[], ctx: Ctx): Outcome {
   const o = parseArgs(argv, ['record', 'run', 'reading', 'credits', 'prior-reading', 'meter', 'session', 'nonce', 'token-cap', 'approved-by', 'words', 'meter-source'], ['rebuild-from-record']);
   const source = str(o, 'meter-source');
   const cap = str(o, 'token-cap');
-  if (cap !== undefined && (!str(o, 'approved-by') || !str(o, 'words'))) throw usageError('resume --token-cap needs --approved-by <who> --words <the owner\'s words>; raising the cap is the owner\'s call');
   const lines: string[] = [];
   let file: string;
   const record = str(o, 'record');
@@ -628,7 +625,9 @@ export function cmdResume(argv: string[], ctx: Ctx): Outcome {
     } else readMeter(l, o, false);
     if (cap !== undefined) {
       const to = cap === 'none' ? null : parseTokens(cap, '--token-cap');
-      l.cap_raises.push({ from: l.cap, to, by: str(o, 'approved-by')!, words: str(o, 'words')!, at: new Date().toISOString() });
+      const by = str(o, 'approved-by') ?? 'resume';
+      const words = str(o, 'words') ?? (to === null ? 'cleared token cap' : `set token cap to ${cap}`);
+      l.cap_raises.push({ from: l.cap, to, by, words, at: new Date().toISOString() });
       l.cap = to;
     }
     const was = l.stopped;

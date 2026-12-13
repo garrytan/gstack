@@ -81,7 +81,7 @@ DRIVER: ${driverFile()}
           --scaffold (first next): a plan missing one of its two sections is reviewed from <out>/plan-source.md with the heading added
           --light puts each phase's checklist in its native prompt (the unattended default); other sections are only recorded, never sent; without it an interactive kind sends no checklist
           --no-carry-forward (first next): every later gate revision goes to the owner, even one that asks nothing new
-          --carry-check-cap <usd> (first next): the most one delta check may reserve before a carry (default ${DEFAULT_CARRY_CHECK_CAP_USD.toFixed(2)})
+          --carry-check-cap <usd> (first next): opt-in cap on what one delta check may reserve before a carry (default ${DEFAULT_CARRY_CHECK_CAP_USD === null ? 'none' : DEFAULT_CARRY_CHECK_CAP_USD.toFixed(2)})
           the first next prints REVIEW_ESTIMATE: the most the review can reserve at this scope and round cap
           prepare the current phase; one ATTEMPT: line per voice; ends awaiting_result
   submit  --out <dir> --phase <p> --voice native|outside --result <file> | --record <file> [--attest <reason>]

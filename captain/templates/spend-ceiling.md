@@ -22,20 +22,20 @@ number and starts blank.
 
 1. **List price only.** Every figure here is `COST_FIELD`, never a billed or charged figure:
    a bring-your-own-key or subscription route bills little or nothing and hides real spend.
-2. **Warnings and share gaps.** Routine internal token/dollar adjustments within
-   `CREW_SHARE` belong to the controller, never an owner picker. At the first `WARN_AT`
-   figure and at 100% of `CREW_SHARE`, send one line (week's spend, share, top three
-   spenders) to the workflow/org orchestrator (or the owner when no orchestrator exists)
-   for awareness or a zero-sum share move—never an owner picker for routine spend. At 100% the crew finishes its open PRs and starts no new threads until
-   `WEEK_RESET`. Severe hotfixes (security, data loss, a red main, a broken install) are
-   exempt.
-3. **Zero-sum moves.** A share moves only zero-sum through the workflow/org orchestrator
-   (or the owner when no orchestrator exists) when another crew's share goes down by the same amount. Record each move in the table
-   below; only raising `ACCOUNT_CEILING` (or an explicit owner-set cap/external spend
-   limit) goes to the owner.
-4. **One big thread.** Give the owner a heads-up before one thread passes
-   `THREAD_HEADS_UP` all-in, subagents included. Below it, nobody asks the owner for routine
-   internal engineering cost.
+2. **Observational tracking and awareness notices.** Cost tracking is observational by
+   default: never impose agent-invented spend pauses, crew-share stops, or owner pickers
+   for routine internal spend. When `CREW_SHARE` is explicitly configured as a reference
+   benchmark, report one awareness line (week's spend, reference share, top three spenders)
+   at `WARN_AT` to surface runaway loops or waste without halting useful work. Only an
+   explicit owner-set ceiling that instructs stopping work halts new threads (severe
+   hotfixes—security, data loss, a red main, a broken install—stay exempt).
+3. **Reference share adjustments.** Reference allocations between crews adjust zero-sum
+   through the workflow/org orchestrator (or the owner when no orchestrator exists) and are
+   recorded in the table below. Only an explicit owner-set `ACCOUNT_CEILING`, external
+   spend limit, or purchase goes to the owner.
+4. **One big thread.** Give the owner a one-line heads-up (not an approval gate) before
+   one thread passes `THREAD_HEADS_UP` all-in, subagents included. Below it, nobody asks
+   the owner for routine internal engineering cost.
 5. **Tripwire.** A `SEAT_METERED` model run on any route but the seat plan is reported to
    the owner the same day: it means a route or setting moved.
 
@@ -89,7 +89,7 @@ return {
   baseline_at: snap.taken_at,
   spent_list_usd: Math.round(spent * 100) / 100,
   share_pct: CREW_SHARE ? Math.floor(1000 * spent / CREW_SHARE) / 10 : null,
-  level: !CREW_SHARE ? "NO_SHARE_SET" : spent * 100 >= CREW_SHARE * WARN_AT[1] ? "STOP_NEW_THREADS" : spent * 100 >= CREW_SHARE * WARN_AT[0] ? "WARN" : "OK",
+  level: !CREW_SHARE ? "OBSERVATIONAL" : spent * 100 >= CREW_SHARE * WARN_AT[1] ? "OVER_REFERENCE" : spent * 100 >= CREW_SHARE * WARN_AT[0] ? "WARN" : "OK",
   tripwire: [...week].flatMap(([code, t]) => (t.cost.routes ?? [])
     .filter(r => SEAT_METERED.includes(r.model) && r.route !== "subscription")
     .map(r => `${code} ${r.model} ${r.route} ${r.dollars}`)),
@@ -105,7 +105,7 @@ stay the same.
 
 | Date | Week spend (list) | Share % | Level | Tripwire | Action |
 |---|---|---|---|---|---|
-| <date> | <$> | <%> | <OK \| WARN \| STOP_NEW_THREADS> | <none \| model and figure> | <what the controller did> |
+| <date> | <$> | <%> | <OBSERVATIONAL \| OK \| WARN \| OVER_REFERENCE> | <none \| model and figure> | <what the controller did> |
 
 ## Share moves
 

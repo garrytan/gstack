@@ -35,13 +35,13 @@ by a daily pass; nothing is retried into green.
   destructive or irreversible, and shipping past a genuine review blocker unless crew policy
   explicitly delegates that ruling. Every answer is recorded in the owner's words.
 - **The controller** (the Captain) runs the crew — and is distinct from the owner: starts
-  lanes on disjoint files with one total upfront budget (build, review/verification,
-  closeout and restart), keeps the rules file, the digest and the notes, validates READYs,
-  builds and merges trains, calls slots, relays owner-only asks in the three shapes, runs
-  the flaky pass, handles routine in-scope engineering budget adjustments within crew share
-  (routing crew share gaps to the workflow/org orchestrator, never an owner picker), audits
-  existing valid evidence before raising any stop or ask, and decides everything that needs
-  no access, credentials, explicit owner-set cap/external spend or cited approval. At the review cap, a ruling to ship past a genuine
+  lanes on disjoint files under observational cost tracking (no agent-imposed spend caps,
+  crew-share stops, or spend-only prompts; never an owner picker for routine internal
+  spend), keeps the rules file, the digest and the notes, validates READYs, builds and
+  merges trains, calls slots, relays owner-only asks in the three shapes, runs the flaky
+  pass, diagnoses runaway loops directly, audits existing valid evidence before raising any
+  stop or ask, and decides everything that needs no access, credentials, explicit owner-set
+  cap/external spend or cited approval. At the review cap, a ruling to ship past a genuine
   blocking finding (or anything touching owner-only boundaries) is a **cited approval** that
   the controller relays from the owner (`gstack-approvals rule` with `--words`, `--by` and
   `--owner-ref` for ordinary findings, or `gstack-approvals gate` for a gate finding carrying
@@ -167,20 +167,21 @@ independent review, CI (via early push), and host preparation instead of seriali
 independent steps, and bind every check, review, and receipt to exact revisions (commit,
 tree, and head SHAs) so stale evidence never clears a newer head.
 
-A lane works under outcome-level authority with one total upfront budget inside existing
-gates, surfacing only genuine owner-only exceptions. It edits only the files it was given.
-The controller keeps the ownership list in the digest's **In progress**; a lane that needs
-a file another live lane owns tells the controller, who routes it, and never edits it
-itself. Everything crosses the crew through the controller (cross-thread questions,
-ownership conflicts, new scope, handoffs), never peer to peer, so one place holds the state.
+A lane works under outcome-level authority inside existing gates with observational cost
+tracking (no agent-imposed spend caps or spend-only pauses), surfacing only genuine
+owner-only exceptions. It edits only the files it was given. The controller keeps the
+ownership list in the digest's **In progress**; a lane that needs a file another live lane
+owns tells the controller, who routes it, and never edits it itself. Everything crosses the
+crew through the controller (cross-thread questions, ownership conflicts, new scope,
+handoffs), never peer to peer, so one place holds the state.
 
-A lane never stops to ask whether to continue. Before raising any stop or ask, it audits
-existing receipts, prior findings (including triaged notes), CI status and remaining
-commitments so valid work is not discarded or re-paid. It comes back to the controller for
-new scope, a conflict with another owner, missing access, routine in-scope budget
-adjustments within crew share (never an owner picker), a mid-build finding that defeats or
-invalidates an already-approved plan's premise while scope stays unchanged, or a genuine
-owner-only decision, and it brings each decision with a plain-language explanation of every
+A lane never stops to ask whether to continue and never pauses over routine internal spend
+(never an owner picker). Before raising any stop or ask, it audits existing receipts, prior
+findings (including triaged notes), CI status and remaining commitments so valid work is
+not discarded or re-paid. It comes back to the controller for new scope, a conflict with
+another owner, missing access, a runaway loop or defect that blocks progress, a mid-build
+finding that defeats or invalidates an already-approved plan's premise while scope stays
+unchanged, or a genuine owner-only decision, and it brings each decision with a plain-language explanation of every
 option: what it is, why it matters, what each answer does, and what it costs. A gate code
 or a tool's result line alone is not an ask.
 
@@ -253,20 +254,16 @@ cheap:
 - **Start card.** Once the install check passes, a lane reads
   [lane-card.md](../../capy/skill/gstack/lane-card.md) instead of the rest of the gstack
   skill's SKILL.md. It still reads the SKILL.md sections on /gstack-ship before it ships.
-- **Tail check and upfront budget.** Brief each lane with one total upfront budget
-  covering build, review/verification, closeout and restart rather than tiny fragmented
-  sub-caps that cause mid-flight cost escalations. When a lane's spend passes twice the
-  crew's median lane spend per merged PR, it writes `handoffs/<code>/next.md` in the
-  controller's drive (what is done, what is left and what finishing costs), audits existing
-  receipts, prior findings (including triaged notes) and CI, and tells the controller in one
-  line. The controller decides whether the lane continues, adjusts its internal cap within
-  crew share, rotates to a fresh lane starting from that file, or parks. This sits below the
-  crew's hard spend stop (a per-PR figure in the controller's rules), where the lane audits
-  what spend bought, diagnoses any waste or defect (deferring fixes that need more budget
-  until authorized resume), and asks the controller (or the workflow/org
-  orchestrator on a share gap), never an owner picker; only explicit owner-set caps, external
-  spend or the single-thread heads-up figure escalate to the owner. Spend is the thread's
-  list-price meter, never a token count.
+- **Observational spend tracking and runaway hygiene.** Cost tracking is observational:
+  do not impose agent-invented dollar/token caps, crew-share pauses, or spend-only asks on
+  authorized lanes (never an owner picker for routine internal spend). Track list-price
+  cost (the thread's list-price meter, never a billed figure) and use the daily spend audit
+  and `/runaway-stopper` to catch and stop genuine runaway loops directly rather than
+  halting useful work. Write `handoffs/<code>/next.md` when rotating a long thread for
+  context hygiene, and audit existing receipts, prior findings (including triaged notes) and
+  CI before stopping or escalating any genuine defect. Only explicit owner-set caps, frozen
+  experiment budgets, external spend/purchases, or the single-thread awareness heads-up
+  figure involve the owner.
 - **Keep the PR to the end.** A lane keeps its PR until it merges or closes and hands
   off only at that boundary, never mid-PR on a token count. When its own tokens pass
   500M, it checks in with the controller once, then carries on unless told otherwise.
@@ -889,12 +886,11 @@ their rule; a fresh owner ask is always needed for owner-only holds: a product, 
 behaviour decision, explicit owner-set caps or restrictions, external spend or purchases,
 raising the owner's account ceiling, required access or credentials, anything published
 outside the repository, an eval/test pass threshold, eval/test gate-budget, trial-count or case-kind change, closing the
-owner's own issue or PR, and anything destructive or irreversible. Treat unnecessary owner
-prompts for routine in-scope engineering cost as a workflow defect. Size one total upfront
-budget per lane, audit existing receipts, prior findings (triaged notes included), CI and
-remaining commitments before stopping or asking, and route routine internal token/dollar
-adjustments within crew share to the controller (and crew share gaps to the workflow/org
-orchestrator), never an owner picker. Outside issues and PRs are triaged on arrival with no
+owner's own issue or PR, and anything destructive or irreversible. Cost tracking is
+observational: treat agent-imposed spend pauses or unnecessary owner prompts for routine
+in-scope engineering cost as a workflow defect (never an owner picker). Audit existing
+receipts, prior findings (triaged notes included), CI and remaining commitments before
+stopping or escalating any genuine defect or runaway loop. Outside issues and PRs are triaged on arrival with no
 ask (see the outside-contributions section). Standing spend is the commonest standing
 approval: `SPEND` in CREW.md names what the owner pre-approved (train gates, screens,
 bisects, the backstop, focused paid cases) with the owner's date and words and the explicit
@@ -1014,21 +1010,22 @@ into its drive and names it in `CREW.md`'s `SPEND` parameter.
 - Count the host's list-price cost per thread, archived threads included (on Capy,
   `cost.dollars`), never a billed or charged figure: a bring-your-own-key or subscription route bills little or
   nothing and hides the real spend.
-- Size one total upfront budget per lane (build, review/verification, closeout and restart)
-  instead of fragmented sub-caps, and audit existing receipts, prior findings (including
-  triaged notes), CI and remaining work before raising any stop or budget ask. Routine
-  internal token/dollar adjustments within the crew's share are the controller's call, never
-  an owner decision prompt.
-- At 75% and at 100% of the crew's share, route status and any zero-sum share request to
-  the workflow/org orchestrator (or the owner when no orchestrator exists, for awareness rather than an owner picker for routine spend). At 100% the crew finishes its open
-  PRs and starts no new threads until the week resets. Severe hotfixes (security, data
-  loss, a red main, a broken install) are exempt.
-- Shares move between crews only zero-sum through the workflow/org orchestrator (or the owner when no orchestrator exists): one crew's
-  share goes up only when another's goes down by the same amount, and the account ceiling
-  rises only on the owner's word.
-- Give the owner a heads-up before any one thread passes the template's single-thread
-  figure (or before crossing an explicit owner-set cap or external spend limit); below it,
-  nobody asks the owner for routine internal engineering cost.
+- Cost tracking is observational by default: do not impose agent-invented spend caps,
+  crew-share pauses, or owner decision prompts for routine internal engineering cost (never
+  an owner picker). Audit existing receipts, prior findings (including triaged notes), CI
+  and remaining work when diagnosing waste or runaway loops.
+- When a reference share is configured in the template, report awareness lines at 75% and
+  100% to the workflow/org orchestrator (or the owner when no orchestrator exists) to
+  surface anomalies without automatically stopping useful work. Only an explicit owner-set
+  ceiling that instructs stopping halts new threads (severe hotfixes—security, data loss, a
+  red main, a broken install—stay exempt).
+- Reference shares adjust zero-sum through the workflow/org orchestrator (or the owner when
+  no orchestrator exists), and any explicit owner-set account ceiling changes only on the
+  owner's word.
+- Give the owner a one-line heads-up (not an approval gate) before any one thread passes
+  the template's single-thread figure, and ask fresh only before crossing an explicit
+  owner-set cap or external spend limit; below it, nobody asks the owner for routine
+  internal engineering cost.
 - Tripwire: a model the team expected to run on a seat plan (rather than a per-token key)
   running on any other route is reported the same day, because it means a setting moved.
 

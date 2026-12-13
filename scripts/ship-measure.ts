@@ -80,13 +80,13 @@ export const JUDGE_SAMPLES = EVAL_POLICY.judge.samples;
 
 export interface MeasureConfig {
   ruleTrials: number; behaviorPanels: number; judgeOutputs: number;
-  askPerTrialUsd: number; budgetUsd: number; maxRounds: number; rerunBackend: RerunBackend;
-  sweepCases: number; sweepBudgetUsd: number;
+  askPerTrialUsd: number | null; budgetUsd: number | null; maxRounds: number; rerunBackend: RerunBackend;
+  sweepCases: number; sweepBudgetUsd: number | null;
 }
 
 export const MEASURE_DEFAULTS: MeasureConfig = {
-  ruleTrials: 10, behaviorPanels: 4, judgeOutputs: 10, askPerTrialUsd: 2, budgetUsd: 25, maxRounds: 3, rerunBackend: 'local',
-  sweepCases: 5, sweepBudgetUsd: 150,
+  ruleTrials: 10, behaviorPanels: 4, judgeOutputs: 10, askPerTrialUsd: null, budgetUsd: null, maxRounds: 3, rerunBackend: 'local',
+  sweepCases: 5, sweepBudgetUsd: null,
 };
 
 const USD_FIELDS = new Set<keyof MeasureConfig>(['askPerTrialUsd', 'budgetUsd', 'sweepBudgetUsd']);
@@ -119,8 +119,12 @@ export function readMeasureConfig(configGet: (key: string) => string | undefined
       continue;
     }
     const usd = USD_FIELDS.has(field);
+    if (usd && value.toLowerCase() === 'none') {
+      (config as Record<string, unknown>)[field] = null;
+      continue;
+    }
     if (!(usd ? Number.isFinite(Number(value)) && Number(value) > 0 : /^[1-9][0-9]*$/.test(value))) {
-      throw new Error(`${key} '${value}' is not a ${usd ? 'positive amount in USD' : 'positive integer'}. Fix: gstack-config set ${key} ${MEASURE_DEFAULTS[field]}`);
+      throw new Error(`${key} '${value}' is not a ${usd ? 'positive amount in USD (or none)' : 'positive integer'}. Fix: gstack-config set ${key} ${MEASURE_DEFAULTS[field] ?? 'none'}`);
     }
     (config as Record<string, unknown>)[field] = Number(value);
   }
@@ -144,7 +148,9 @@ export function kindPlan(kind: MeasureKind, config: MeasureConfig): KindPlan {
 
 /** The per-kind table /ship prints before it runs anything. */
 export function formatKindTable(config: MeasureConfig): string {
-  const budget = `$${config.budgetUsd} total; asks above $${config.askPerTrialUsd}/trial or with no estimate`;
+  const capPart = config.budgetUsd === null ? 'observational (no case cap)' : `$${config.budgetUsd} total`;
+  const askPart = config.askPerTrialUsd === null ? 'no ask gate' : `asks above $${config.askPerTrialUsd}/trial or with no estimate`;
+  const budget = `${capPart}; ${askPart}`;
   const row = (kind: MeasureKind, label: string) => {
     const { trials: n, bar, pooledBar } = kindPlan(kind, config);
     const unit = kind === 'judge' ? ' outputs' : '';
@@ -221,7 +227,7 @@ export interface Measurement {
 interface Ledger { case: string; kind: MeasureKind; approved: boolean; spentUsd: number; rounds: string[] }
 
 /** A spend cap shared across cases (the sweep's weekly cap), checked beside each case's own budget. */
-export interface SpendPool { label: string; capUsd: number; spentUsd: number }
+export interface SpendPool { label: string; capUsd: number | null; spentUsd: number }
 
 export interface MeasureOptions {
   caseId: string;
@@ -328,10 +334,14 @@ export async function measureCase(o: MeasureOptions): Promise<Measurement> {
     return { ...base, status: 'round_limit', reason: `repair-round limit ${o.config.maxRounds} reached; stop with the named-red report` };
   }
   const estimate = o.costPerTrialUsd;
-  const ask = estimate === null ? 'estimate unknown' : estimate > o.config.askPerTrialUsd
-    ? `estimated $${estimate.toFixed(2)}/trial is above $${o.config.askPerTrialUsd}/trial` : null;
+  const askThreshold = o.config.askPerTrialUsd;
+  const ask = askThreshold === null
+    ? null
+    : estimate === null ? 'estimate unknown'
+    : estimate > askThreshold ? `estimated $${estimate.toFixed(2)}/trial is above $${askThreshold}/trial` : null;
   if (ask && !o.approved && !ledger.approved) {
-    return { ...base, status: 'needs_approval', reason: `${ask}; ${plan.trials} trials, budget $${o.config.budgetUsd} per red case. Ask once, then rerun with --approved.` };
+    const budgetDesc = o.config.budgetUsd === null ? 'no case cap' : `budget $${o.config.budgetUsd} per red case`;
+    return { ...base, status: 'needs_approval', reason: `${ask}; ${plan.trials} trials, ${budgetDesc}. Ask once, then rerun with --approved.` };
   }
   if (ask) ledger.approved = true;
   const roundDir = path.join(caseDir, o.round);
@@ -409,19 +419,21 @@ async function runSet(o: MeasureOptions, m: Measurement, set: TrialSet, roundDir
   });
   while (trials.length < plan.trials) {
     const remaining = plan.trials - trials.length;
-    const headroom = Math.min(o.config.budgetUsd - ledger.spentUsd, o.pool ? o.pool.capUsd - o.pool.spentUsd : Infinity);
+    const caseHeadroom = o.config.budgetUsd === null ? Infinity : o.config.budgetUsd - ledger.spentUsd;
+    const poolHeadroom = o.pool && o.pool.capUsd !== null ? o.pool.capUsd - o.pool.spentUsd : Infinity;
+    const headroom = Math.min(caseHeadroom, poolHeadroom);
     let size = Math.min(parallel, remaining);
     if (estimate === null) size = knownCosts === 0 && trials.length === 0 ? 1 : size;
-    else size = Math.min(size, Math.floor((headroom + 1e-9) / estimate));
-    if (size < 1 || headroom <= 0) {
-      const cap = o.pool && o.pool.capUsd - o.pool.spentUsd <= o.config.budgetUsd - ledger.spentUsd
+    else if (Number.isFinite(headroom)) size = Math.min(size, Math.floor((headroom + 1e-9) / estimate));
+    if (Number.isFinite(headroom) && (size < 1 || headroom <= 0)) {
+      const cap = o.pool && o.pool.capUsd !== null && poolHeadroom <= caseHeadroom
         ? `${o.pool.label} $${o.pool.capUsd}: spent $${o.pool.spentUsd.toFixed(2)}`
         : `budget $${o.config.budgetUsd} per red case: spent $${ledger.spentUsd.toFixed(2)}`;
       return done('budget_exhausted', `${cap}, next trial reserves $${(estimate ?? 0).toFixed(2)}; ${trials.length} of ${plan.trials} ${set} trials ran`);
     }
     batch += 1;
     estimatedUsd = estimate === null || estimatedUsd === null ? null : estimatedUsd + size * estimate;
-    log(`[ship-measure] ${o.caseId} ${o.round} ${set}: batch ${batch} admits ${size} trial(s)${estimate === null ? ' (calibration, no estimate)' : `, reserves $${(size * estimate).toFixed(2)}`}; spent $${ledger.spentUsd.toFixed(2)} of $${o.config.budgetUsd}`);
+    log(`[ship-measure] ${o.caseId} ${o.round} ${set}: batch ${batch} admits ${size} trial(s)${estimate === null ? ' (calibration, no estimate)' : `, reserves $${(size * estimate).toFixed(2)}`}; spent $${ledger.spentUsd.toFixed(2)}${o.config.budgetUsd === null ? ' (observational)' : ` of $${o.config.budgetUsd}`}`);
     const start = first + trials.length;
     const results = await Promise.all(Array.from({ length: size }, async (_, i) => {
       const trial = start + i + 1;
@@ -772,10 +784,21 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
   if (command === 'sweep') return (await import('./ship-measure-sweep')).sweepMain(rest, env);
   const flags: Record<string, string> = {};
   const value = (name: string) => (next: () => string | undefined) => { const v = next(); if (v === undefined) throw new Error(`${name} needs a value`); flags[name] = v; };
-  const handlers = Object.fromEntries(['--case', '--round', '--kind', '--command', '--cost-per-trial', '--fix', '--jobs', '--out', '--reason',
+  const handlers = Object.fromEntries(['--case', '--round', '--kind', '--command', '--cost-per-trial', '--budget-usd', '--ask-per-trial-usd', '--fix', '--jobs', '--out', '--reason',
     '--files', '--shard', '--reruns', '--concurrency', '--backend', '--wall-cap', '--trials', '--class', '--evidence'].map(name => [name, value(name)]));
   parseCliFlags(rest, { ...handlers, '--approved': () => { flags['--approved'] = '1'; } }, 'Usage: see the header of scripts/ship-measure.ts');
   const config = readMeasureConfig();
+  const parseOptUsd = (raw: string | undefined, flag: string): number | null | undefined => {
+    if (raw === undefined) return undefined;
+    if (raw.trim().toLowerCase() === 'none') return null;
+    const v = Number(raw);
+    if (!Number.isFinite(v) || v <= 0) throw new Error(`${flag} needs a positive amount in USD (or none). Received: ${raw}`);
+    return v;
+  };
+  const cliBudget = parseOptUsd(flags['--budget-usd'], '--budget-usd');
+  if (cliBudget !== undefined) config.budgetUsd = cliBudget;
+  const cliAsk = parseOptUsd(flags['--ask-per-trial-usd'], '--ask-per-trial-usd');
+  if (cliAsk !== undefined) config.askPerTrialUsd = cliAsk;
   const outDir = path.resolve(flags['--out'] ?? path.join(process.cwd(), '.context', 'ship-measure'));
   if (command === 'table') { console.log(formatKindTable(config)); return 0; }
   if (command === 'report') { console.log(formatReport(outDir)); return 0; }

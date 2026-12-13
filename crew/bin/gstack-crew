@@ -67,7 +67,7 @@ Usage:
                     [--repo <path>] [--state-dir <path>] [--json]
 
 Defaults:
-  --spend-cap ${DEFAULT_SPEND_CAP_USD} (USD per lane)   --timeout ${DEFAULT_TIMEOUT_SECONDS} (seconds per lane)   --concurrency ${DEFAULT_CONCURRENCY}
+  --spend-cap ${DEFAULT_SPEND_CAP_USD ?? 'none'} (opt-in USD per lane)   --timeout ${DEFAULT_TIMEOUT_SECONDS} (seconds per lane)   --concurrency ${DEFAULT_CONCURRENCY}
 `;
 
 // Flag parsing lives in crew/lib/crew-local-types.ts (parseCli).
@@ -90,6 +90,14 @@ function parseOptionalNumber(raw: string | undefined, name: string): number | un
   }
   return n;
 }
+
+function parseOptionalSpendCap(raw: string | undefined): number | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw.trim().toLowerCase() === 'none') return null;
+  return parseOptionalNumber(raw, '--spend-cap');
+}
+
+const fmtCap = (cap: number | null) => (cap === null ? 'none' : `$${cap.toFixed(4)}`);
 
 function parseGraceMs(raw: string | undefined): number | undefined {
   const n = parseOptionalNumber(raw, '--grace-ms');
@@ -184,7 +192,7 @@ async function dispatch(parsed: ParsedCliArgs): Promise<number> {
         branch: flags['--branch'],
         base: flags['--base'],
         model: flags['--model'],
-        spendCapUsd: parseOptionalNumber(flags['--spend-cap'], '--spend-cap'),
+        spendCapUsd: parseOptionalSpendCap(flags['--spend-cap']),
         timeoutSeconds: parseOptionalNumber(flags['--timeout'], '--timeout'),
         allowBash: multi['--allow-bash'] ?? [],
         detach: bools.has('--detach'),
@@ -192,7 +200,7 @@ async function dispatch(parsed: ParsedCliArgs): Promise<number> {
       });
       const summary = res.detached
         ? `STARTED_DETACHED lane=${res.lane.id} branch=${res.lane.branch} worktree=${res.lane.worktree} supervisor_pid=${res.lane.supervisor_pid}`
-        : `LANE_DONE lane=${res.lane.id} status=${res.lane.status} stop_reason=${res.lane.stop_reason ?? '-'} spent=$${res.lane.spent_usd.toFixed(4)}/$${res.lane.spend_cap_usd.toFixed(4)} worktree=${res.lane.worktree}`;
+        : `LANE_DONE lane=${res.lane.id} status=${res.lane.status} stop_reason=${res.lane.stop_reason ?? '-'} spent=$${res.lane.spent_usd.toFixed(4)}/${fmtCap(res.lane.spend_cap_usd)} worktree=${res.lane.worktree}`;
       printOut(asJson, res, summary);
       return res.detached || res.lane.status === 'completed' ? 0 : 1;
     }
@@ -209,7 +217,7 @@ async function dispatch(parsed: ParsedCliArgs): Promise<number> {
         graceMs: parseGraceMs(flags['--grace-ms']),
       });
       const lines = results.map(
-        (r) => `lane=${r.lane.id} status=${r.lane.status} stop_reason=${r.lane.stop_reason ?? '-'} spent=$${r.lane.spent_usd.toFixed(4)}/$${r.lane.spend_cap_usd.toFixed(4)}`,
+        (r) => `lane=${r.lane.id} status=${r.lane.status} stop_reason=${r.lane.stop_reason ?? '-'} spent=$${r.lane.spent_usd.toFixed(4)}/${fmtCap(r.lane.spend_cap_usd)}`,
       );
       printOut(asJson, { results }, lines.join('\n'));
       return results.length === entries.length && results.every((r) => r.lane.status === 'completed') ? 0 : 1;
@@ -229,7 +237,7 @@ async function dispatch(parsed: ParsedCliArgs): Promise<number> {
         stateDir,
         id: flags['--lane'],
         prompt: readPromptArg(flags),
-        spendCapUsd: parseOptionalNumber(flags['--spend-cap'], '--spend-cap'),
+        spendCapUsd: parseOptionalSpendCap(flags['--spend-cap']),
         timeoutSeconds: parseOptionalNumber(flags['--timeout'], '--timeout'),
         freshSession: bools.has('--fresh-session'),
         detach: bools.has('--detach'),
@@ -237,7 +245,7 @@ async function dispatch(parsed: ParsedCliArgs): Promise<number> {
       });
       const summary = res.detached
         ? `RESUMED_DETACHED lane=${res.lane.id} supervisor_pid=${res.lane.supervisor_pid}`
-        : `LANE_DONE lane=${res.lane.id} status=${res.lane.status} stop_reason=${res.lane.stop_reason ?? '-'} spent=$${res.lane.spent_usd.toFixed(4)}/$${res.lane.spend_cap_usd.toFixed(4)}`;
+        : `LANE_DONE lane=${res.lane.id} status=${res.lane.status} stop_reason=${res.lane.stop_reason ?? '-'} spent=$${res.lane.spent_usd.toFixed(4)}/${fmtCap(res.lane.spend_cap_usd)}`;
       printOut(asJson, res, summary);
       return res.detached || res.lane.status === 'completed' ? 0 : 1;
     }

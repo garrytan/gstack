@@ -409,7 +409,7 @@ export const RESULT_CODES = {
   PREGATE_RECEIPT_INVALID: {
     anchor: 'pregate-receipt-invalid', doc: 'crew/docs/troubleshooting.md',
     summary: 'the receipt offered to `gstack-pregate clear` for the remote gate obligation does not show the tested tree passing',
-    fix: 'rerun the remote gate on this tree and pass its output with `gstack-pregate clear --remote pregate.json/remote_gate --receipt <file>`, or run `gstack-pregate --stage tests --remote --spend-cap <usd> --allow-repo-commands`',
+    fix: 'rerun the remote gate on this tree and pass its output with `gstack-pregate clear --remote pregate.json/remote_gate --receipt <file>`, or run `gstack-pregate --stage tests --remote --allow-repo-commands`',
   },
   PREGATE_STALE: {
     anchor: 'pregate-stale', doc: 'crew/docs/troubleshooting.md',

@@ -14,7 +14,7 @@ import { spawnSync } from 'node:child_process';
 import { EVAL_POLICY } from '../test/helpers/periodic-exclude-data';
 import { TRIAL_OUTCOME_SCHEMA, type TrialOutcomeRecord } from '../test/helpers/eval-store';
 import { MEASURE_DEFAULTS, type TrialRequest, type TrialResult } from '../scripts/ship-measure';
-import { SWEEP_SCHEMA, measuredRedRate, planSweep, predictedAllGreen, runSweep, weeklySpent, type SweepReport } from '../scripts/ship-measure-sweep';
+import { SWEEP_SCHEMA, formatSweepReport, measuredRedRate, planSweep, predictedAllGreen, runSweep, weeklySpent, type SweepReport } from '../scripts/ship-measure-sweep';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const temps: string[] = [];
@@ -216,6 +216,30 @@ describe('ship-measure sweep CLI ($0)', () => {
       }
     }
     expect(fs.existsSync(path.join(home, '.gstack'))).toBe(false);
+  });
+
+  test('observational default (capUsd: null) runs all planned cases without weekly cap stop', async () => {
+    const outDir = tmp('sweep-obs-');
+    const report = await runSweep({
+      records: history(),
+      historyScope: 'fixture',
+      k: 2,
+      capUsd: null,
+      config: MEASURE_DEFAULTS,
+      outDir,
+      priorDirs: [],
+      dryRun: false,
+      parallel: 4,
+      ref: 'main',
+      sha: 'abc1234567890',
+      runner: async () => ({ passed: true, costUsd: 20 }),
+      preflight: () => ({ ok: true, detail: 'fixture' }),
+    });
+    expect(report.capUsd).toBeNull();
+    expect(report.rows).toHaveLength(2);
+    expect(report.rows.every(r => r.status === 'measured')).toBe(true);
+    expect(report.chargedUsd).toBeGreaterThan(150);
+    expect(formatSweepReport(report)).toContain('weekly cap none (observational)');
   });
 
   test('history that cannot be read fails closed with nothing measured', () => {

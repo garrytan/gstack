@@ -68,8 +68,8 @@ export interface PregateContext {
   fromRun?: { ref: string; check: RunSource | { error: string }; runs?: Array<{ ref: string; profile: string }> };
   /** `--no-ci-carry`: false skips the tests stage's automatic --from-run (lib/ci-carry.ts findCarry at HEAD's clean tree). */
   ciCarry?: boolean;
-  /** `--remote`: run the declared remote gate now, under this spend cap. */
-  remote: { spendCapUsd: number } | null;
+  /** `--remote`: run the declared remote gate now, under an optional explicit spend cap (null = observational). */
+  remote: { spendCapUsd: number | null } | null;
   env: NodeJS.ProcessEnv;
   /** `--explain`: checks append provenance lines here. */
   explain: string[];
