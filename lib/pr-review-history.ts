@@ -71,11 +71,6 @@ export function prReviewHistory(body: string): PrReviewHistory {
         reviewed.delete(activeStub.get(rid)!);
         activeStub.delete(rid);
       }
-      if (rid) {
-        const headKey = `run:${rid}@${e.head}`;
-        const existingAtHead = reviewed.get(headKey);
-        if (existingAtHead && isStopWithLoop(existingAtHead)) reviewed.delete(headKey);
-      }
       return;
     }
     if (e.carry_kind === 'recheck') { rechecks++; return; }
@@ -192,6 +187,83 @@ export const receiptedRun = (body: string, run: string) => entries(body).filter(
 
 /** The rows a /ship stop can follow: a full pass or a Step 11 voice (#4591 stopped on its voices); a legacy fix-check row too. */
 const STOP_READERS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review']);
+const STOP_LOOP_SKILLS = new Set(['review', 'review-late-defer', 'review-fix-check', 'adversarial-review', 'edge-case-audit']);
+const REVIEW_SCOPES = new Set(['frozen', 'diff-plus-blocking', 'all']);
+
+/**
+ * When a review-log row started: the logger's own `review_binding.started_at` first, then `timestamp`.
+ * Mirrors `rowTime` in `lib/review-scope.ts` without pulling `review-brief` -> `scripts/` into installed `lib/`.
+ */
+export function stopRowTime(row: Record<string, any>): number {
+  for (const value of [row?.review_binding?.started_at, row?.timestamp]) {
+    const ms = typeof value === 'string' ? Date.parse(value) : NaN;
+    if (Number.isFinite(ms)) return ms;
+  }
+  return NaN;
+}
+
+const stopFindingId = (f: Record<string, any>) => {
+  if (typeof f.ledger_id === 'string' && f.ledger_id) return f.ledger_id;
+  if (typeof f.fingerprint === 'string' && f.fingerprint) return f.fingerprint;
+  return `${String(f.path ?? '?')}:${String(f.line ?? '')}:${String(f.category ?? '')}`;
+};
+
+const stopRowKey = (r: Record<string, any>) => JSON.stringify([
+  r.skill,
+  r.pass ?? null,
+  r.commit_full ?? r.commit ?? '',
+  (Array.isArray(r.findings) ? r.findings : []).map((f: any) => (f && typeof f === 'object' ? stopFindingId(f) : '')).sort(),
+]);
+
+/**
+ * Pure row-based review_loop summary for `gstack-ship-receipt stop`: mirrors `summarizeReviewLoop(rows, since)`
+ * with the same `stopRowTime` boundary and row dedup, without importing `lib/review-scope.ts` (which pulls
+ * `scripts/resolvers/` unavailable in installed `~/.claude/skills/gstack/` trees).
+ */
+export function stopReviewLoop(rows: readonly Record<string, any>[], since: string): NonNullable<ShipReceipt['review_loop']> {
+  const sinceMs = Date.parse(since);
+  const inRun = (r: Record<string, any>) => r && r.via === 'ship' && STOP_LOOP_SKILLS.has(r.skill)
+    && Number.isFinite(stopRowTime(r)) && (!Number.isFinite(sinceMs) || stopRowTime(r) >= sinceMs);
+  const deduped = new Map<string, Record<string, any>>();
+  for (const [i, r] of rows.filter(inRun).entries()) {
+    const key = r.commit_full || r.commit ? stopRowKey(r) : `#${i}`;
+    if (deduped.has(key)) deduped.delete(key);
+    deduped.set(key, r);
+  }
+  const loopRows = [...deduped.values()];
+  const passes = loopRows.filter(r => r.skill === 'review');
+  const scoped = passes.filter(r => r.scope === 'scoped').length;
+  const fixChecks = loopRows.filter(r => r.skill === 'review-fix-check').length;
+  const seen = new Map<string, boolean>();
+  const deferred = new Set<string>(), noted = new Set<string>(), fixed = new Set<string>();
+  let scope: string | undefined;
+  for (const row of loopRows) {
+    if (typeof row.review_scope === 'string' && REVIEW_SCOPES.has(row.review_scope)) scope = row.review_scope;
+    for (const f of Array.isArray(row.findings) ? row.findings : []) {
+      if (!f || typeof f !== 'object') continue;
+      const id = stopFindingId(f);
+      const blocks = typeof f.blocking === 'boolean'
+        ? f.blocking
+        : seen.get(id) || (f.advisory !== true && String(f.severity ?? '').toUpperCase() === 'CRITICAL' && !/blocks:s*no/i.test(String(f.summary ?? '')));
+      seen.set(id, blocks);
+      if (f.action === 'deferred') deferred.add(id);
+      if (f.action === 'noted') noted.add(id);
+      if (f.action === 'fixed' || f.action === 'auto-fixed') fixed.add(id);
+    }
+  }
+  const blockingFound = [...seen.values()].filter(Boolean).length;
+  return {
+    passes: passes.length,
+    blocking_found: blockingFound,
+    deferred: deferred.size,
+    rounds: passes.length,
+    ...(noted.size ? { noted: noted.size } : {}),
+    ...(fixed.size ? { fixed: fixed.size } : {}),
+    ...(scope ? { scope } : {}),
+    ...(fixChecks ? { fix_checks: fixChecks } : {}),
+    ...(scoped ? { scoped } : {}),
+  };
+}
 
 /**
  * The stop record for the newest via:ship reading row of this run (at or after since): a full pass, a fix-check or a Step 11 voice,
@@ -201,7 +273,7 @@ const STOP_READERS = new Set(['review', 'review-fix-check', 'adversarial-review'
  */
 export function stopFrom(rows: readonly Record<string, any>[], since: string, o: { treeOf: (commit: string) => string | undefined; onHead: (commit: string) => boolean }): { ok: true; head: string; tree: string } | { ok: false; why: string } {
   const sinceMs = Date.parse(since);
-  const row = rows.filter(r => r && r.via === 'ship' && STOP_READERS.has(r.skill) && (!Number.isFinite(sinceMs) || Date.parse(r.timestamp) >= sinceMs)).at(-1);
+  const row = rows.filter(r => r && r.via === 'ship' && STOP_READERS.has(r.skill) && Number.isFinite(stopRowTime(r)) && (!Number.isFinite(sinceMs) || stopRowTime(r) >= sinceMs)).at(-1);
   if (!row) return { ok: false, why: `no via:ship review row at or after ${since}` };
   const b = row.review_binding, head = typeof row.commit_full === 'string' ? row.commit_full.toLowerCase() : '';
   if (row.completed !== true) return { ok: false, why: 'the stopping review is not complete (a reader is missing)' };

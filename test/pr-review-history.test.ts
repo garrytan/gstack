@@ -3,7 +3,7 @@
  * receipt-runs history the PR body already keeps (docs/review-policy.md#rounds-per-pull-request).
  */
 import { describe, expect, test } from 'bun:test';
-import { abandonMarker, historyLine, placeRunEntry, prReviewHistory, reviewRoute, runStub, stopMarker } from '../lib/pr-review-history';
+import { abandonMarker, historyLine, placeRunEntry, prReviewHistory, reviewRoute, runStub, stopFrom, stopMarker, stopReviewLoop } from '../lib/pr-review-history';
 import { mergeBodySections } from '../lib/gstack-post';
 import { orderReceipt, placeReceipt, receiptRun, receiptRuns } from '../lib/ship-receipt';
 import type { ShipReceipt } from '../lib/headless-artifacts';
@@ -229,7 +229,7 @@ describe('prReviewHistory', () => {
 
   // Value: protects=a new run writing a receipt preserves earlier stopped rounds while same-run receipt or void replaces them;
   //   fails_when=placeReceipt/mergeBodySections drops stopped rounds or double-counts same-run completion; seam=lib/pr-review-history.ts, lib/ship-receipt.ts, lib/gstack-post.ts
-  test('new run receipt preserves stopped rounds, same-run receipt supersedes stop, void clears stop, abandon keeps stop', () => {
+  test('new run receipt preserves stopped rounds, same-run receipt supersedes stop, void keeps bound stop, abandon keeps stop', () => {
     const stopped = placeRunEntry('## Summary\nprose\n', stopMarker({
       head: sha('a'),
       tree: sha('1'),
@@ -256,9 +256,9 @@ describe('prReviewHistory', () => {
     const abandoned = placeRunEntry(stopped, abandonMarker({ head: sha('a'), run: 'r1', by: 'Captain', reason: 'parked' }));
     expect(prReviewHistory(abandoned)).toMatchObject({ rounds: 2, full: 2, runs: 0, stubs: 1 });
 
-    // Voiding a stopped run at the same head clears its counts.
-    const voided = placeRunEntry(stopped, runStub({ head: sha('a'), run: 'r1', status: 'voided', loop: loop({ passes: 2, rounds: 2 }) }));
-    expect(prReviewHistory(voided)).toMatchObject({ rounds: 0, full: 0, runs: 0, stubs: 0 });
+    // A voided stub clears only started stubs, never erasing a bound stop record (so stops never resurrect later).
+    const voidedAfterStop = placeRunEntry(stopped, runStub({ head: sha('a'), run: 'r1', status: 'voided', loop: loop({ passes: 2, rounds: 2 }) }));
+    expect(prReviewHistory(voidedAfterStop)).toMatchObject({ rounds: 2, full: 2, runs: 0, stubs: 1 });
 
     // Reusing the same run id at a different head after a stop keeps the earlier stopped rounds.
     const reusedReceipt = placeReceipt(stopped, receipt(sha('b'), { passes: 1, rounds: 1 }, { run: 'r1' }));
@@ -293,6 +293,19 @@ describe('prReviewHistory', () => {
     );
     expect(prReviewHistory(voidThenRestop)).toMatchObject({ rounds: 1, full: 1, runs: 0, stubs: 1, heads: 1 });
     expect(reviewRoute(prReviewHistory(voidThenRestop)).route).toBe('final');
+  });
+
+  // Value: protects=stopFrom and stopReviewLoop apply the same rowTime (review_binding.started_at over timestamp) boundary;
+  //   fails_when=stopFrom selects a different row than stopReviewLoop when timestamp and started_at straddle --since; seam=lib/pr-review-history.ts
+  test('stopFrom and stopReviewLoop share the review_binding.started_at boundary', () => {
+    const since = '2026-12-13T01:00:00Z';
+    const rows = [
+      { skill: 'review', via: 'ship', pass: 1, timestamp: '2026-12-13T01:05:00Z', commit_full: sha('a'), tree: sha('1'), wtree: sha('1'), completed: true, review_binding: { state: 'verified', started_at: '2026-12-13T01:05:00Z', start_wtree: sha('1'), end_wtree: sha('1') }, findings: [] },
+      { skill: 'review', via: 'ship', pass: 2, timestamp: '2026-12-13', commit_full: sha('b'), tree: sha('2'), wtree: sha('2'), completed: true, review_binding: { state: 'verified', started_at: '2026-12-13T01:10:00Z', start_wtree: sha('2'), end_wtree: sha('2') }, findings: [] },
+    ];
+    const found = stopFrom(rows, since, { treeOf: c => (c === sha('a') ? sha('1') : sha('2')), onHead: () => true });
+    expect(found).toEqual({ ok: true, head: sha('b'), tree: sha('2') });
+    expect(stopReviewLoop(rows, since)).toMatchObject({ passes: 2, rounds: 2, blocking_found: 0, deferred: 0 });
   });
 });
 

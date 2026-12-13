@@ -241,9 +241,11 @@ describe('gstack-ship-receipt stop preserves review_loop rounds in history', () 
     const r = repo();
     const body = path.join(r.dir, 'body.md');
     fs.writeFileSync(body, '## Summary\n\nInitial change.\n');
-    const bad = r.run('gstack-ship-receipt', ['stop', '--body', body, '--run', 'run-bad-since', '--since', 'not-a-date']);
-    expect(bad.status).toBe(2);
-    expect(bad.stderr).toContain('--since must be a valid ISO-8601 timestamp');
+    for (const badSince of ['not-a-date', '2026-12-13T10:00:00']) {
+      const bad = r.run('gstack-ship-receipt', ['stop', '--body', body, '--run', 'run-bad-since', '--since', badSince]);
+      expect(bad.status, badSince).toBe(2);
+      expect(bad.stderr, badSince).toContain('--since must be a valid ISO-8601 timestamp');
+    }
     expect(fs.readFileSync(body, 'utf8')).toBe('## Summary\n\nInitial change.\n');
   }, 60_000);
 });
