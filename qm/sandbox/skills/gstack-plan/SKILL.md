@@ -114,6 +114,17 @@ Rejected extractions still need coverage for real duplicated-code defects.
 
 For every new codepath, branch and error path in the plan, name the test that proves it (unit, integration or end-to-end) and the regression it would catch. Missing tests become plan items.
 
+**Stateful systems (advisory — no new gate):** When the plan changes stateful
+code (locks, leases, queues, retries, caches, workflows, or persisted state),
+define externally observable invariants and a small independent code-level
+reference model before patching. Plan deterministic virtual-time interleavings
+covering, as applicable: (a) conflict + expiry, (b) cancellation + retries,
+(c) starvation under continuous traffic, and (d) restart recovery. Minimize
+failing traces into permanent regression tests that fail on the broken behavior
+and pass on the fix. On the first repeat failure class, stop spot fixes and
+switch to comparing the implementation against the small independent reference
+model.
+
 ### 4. Performance review
 Evaluate:
 * N+1 queries and database access patterns.

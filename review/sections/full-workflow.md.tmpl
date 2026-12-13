@@ -106,6 +106,17 @@ Any verified concrete behavioral defect with an on-disk `path:line`, concrete re
 2. **Moving parts:** Can a newly added wrapper, abstraction, or redundant state be inlined or deleted without losing behavior or test coverage?
 3. **Complexity hotspot (optional deterministic check):** If a modified function exceeds cyclomatic complexity 10 (or grows sharply in nesting/branching), note `path:line` and CC so the author can split or simplify cleanly — zero blocking power; always emit with `advisory:true` so Step 5a keeps it ASK-only and never auto-applies optional refactors.
 
+**Stateful changes (advisory — no new gate):** When reviewing or fixing stateful
+code (locks, leases, queues, retries, caches, workflows, or persisted state),
+define externally observable invariants and a small independent code-level
+reference model before patching. Check deterministic virtual-time interleavings
+covering, as applicable: (a) conflict + expiry, (b) cancellation + retries,
+(c) starvation under continuous traffic, and (d) restart recovery. Minimize
+failing traces into permanent regression tests proven red on broken behavior
+and green on the fix. On the first repeat failure class, stop spot fixes and
+switch to comparing the implementation against the small independent reference
+model.
+
 {{SIDEWAYS_SWEEP}}
 
 **Gate Integrity reads Step 3.5's listing.** Carry the `GATE_SUMMARY:` line and every
@@ -243,6 +254,8 @@ For an approved defect regression, write the test and prove it fails for the ori
 defect before changing product code. Then require the regression, original probe and
 adjacent happy path to pass. If that proof cannot run, report the coverage gap and do
 not claim a verified repair. Healthy uncovered contracts need no invented failing bug.
+For stateful defects, on the first repeat failure class stop spot fixes and switch to
+comparing against a small independent reference model using minimized virtual-time traces.
 After applying the approved fix, retain its `fixed` action and the original finding metadata in the invocation action list, even if the changed blocks or helper callers are subsequently removed. Approval alone is not a completed fix.
 After verifying an approved regression and repair, output:
 `[FIXED + TEST] [file:line] Problem -> fix + test at [test_path]`
