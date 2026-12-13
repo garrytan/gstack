@@ -1080,7 +1080,7 @@ describe('release-cut: dated incident', () => {
   const names: string[] = policy.changelog_fragments.required_checks;
   const sources = ['free-tests', 'windows-smoke', 'version-gate', 'quality-gate', 'skill-docs', 'actionlint', 'plain-title'];
   const ok = (v: unknown) => ({ status: 0, stdout: JSON.stringify(v), stderr: '' });
-  function setup(count = 1) {
+  function setup(count = 1, money = false) {
     const f = fixture();
     cutFirst(f);
     const baseline = f.shas['1.0.3']!;
@@ -1093,7 +1093,10 @@ describe('release-cut: dated incident', () => {
     };
     fs.mkdirSync(path.join(f.seed, '.gstack'));
     fs.writeFileSync(path.join(f.seed, '.gstack/ship-policy.json'), JSON.stringify(policy));
+    fs.mkdirSync(path.join(f.seed, '.github/workflows'), { recursive: true });
+    fs.writeFileSync(path.join(f.seed, CUT_WORKFLOW), 'incident_20261213:\n');
     const timing = commit(10);
+    if (money) fs.writeFileSync(path.join(f.seed, 'billing.ts'), 'const price_usd = 1;\n');
     const fixes = Array.from({ length: count }, (_, i) => commit(20 + i));
     const rider = commit(40);
     const ref = f.release('1.0.4', 'Workflow recovery.');
@@ -1112,8 +1115,8 @@ describe('release-cut: dated incident', () => {
     };
     add(release);
     const success = { head_sha: ref, status: 'completed', conclusion: 'success' };
-    const checks = [...names, BACKSTOP_CHECK].map((name, i) => ({ ...success, name, id: 100 + i, app: { slug: 'github-actions' }, check_suite: { id: 200 + i } }));
-    const runs = sources.map((file, i) => ({ ...success, path: `.github/workflows/${file}.yml`, id: 300 + i, run_attempt: 1, check_suite_id: 200 + i }));
+    const checks = [...names, BACKSTOP_CHECK].map((name, i) => ({ ...success, name, id: 100 + i, completed_at: published, app: { slug: 'github-actions', id: 1 }, check_suite: { id: 200 + i } }));
+    const runs = sources.map((file, i) => ({ ...success, path: `.github/workflows/${file}.yml`, id: 300 + i, event: 'pull_request', workflow_id: 400 + i, run_attempt: 1, check_suite_id: 200 + i }));
     const paid = { ...success, id: 83, path: '.github/workflows/evals.yml', event: 'workflow_dispatch', run_attempt: 1,
       head_branch: 'main', display_title: 'E2E Evals [eval-bg fixture]', updated_at: published };
     const weekly = { schema: 1, window: { start: published }, verdict: 'NO_CHANGE', candidate: { sha: ref }, stable: { sha: baseline },
@@ -1157,6 +1160,153 @@ describe('release-cut: dated incident', () => {
     const snapshot = () => [git(f.origin, 'show-ref'), [...f.state.released]];
     return { f, ctx, run, args, ref, pin, rider, checks, runs, ci, paid, weekly, release, add, preview, snapshot };
   }
+
+  const digest = (s: string) => createHash('sha256').update(s).digest('hex');
+  function withRecords() {
+    const x = setup(1, true);
+    const { f, ctx, pin } = x;
+    pin.ownerDecision = digest('fixture-owner');
+    const repo_key = repoIdentity(f.work).key;
+    const comments = new Map<number, { body: string; id: number; created_at: string; updated_at: string; user: { id: number; type: string } }[]>();
+    const prData = new Map<number, unknown>();
+    const prior = ctx.gh;
+    const pulls = [pin.policy, ...pin.fixes, pin.stamp];
+    const rows = new Map<number, typeof x.checks[number]>();
+    const prCi = new Map<string, CiAtCommit>();
+    ctx.gh = args => {
+      const url = args.at(-1)!;
+      const pull = /\/pulls\/(\d+)$/.exec(url);
+      if (pull) return ok(prData.get(Number(pull[1])));
+      const comment = /issues\/(\d+)\/comments/.exec(url);
+      if (comment) return ok([comments.get(Number(comment[1])) ?? []]);
+      const job = /actions\/runs\/(\d+)\/attempts\/1\/jobs/.exec(url);
+      if (job && rows.has(Number(job[1]))) return ok([{ total_count: 1, jobs: [rows.get(Number(job[1]))] }]);
+      const id = /(?:commits\/|head_sha=)([a-f0-9]{40})/.exec(url)?.[1];
+      return id && prCi.has(id) ? ciRest(args, prCi.get(id)!)! : prior(args);
+    };
+    for (const p of pulls) {
+      const tree = git(f.seed, 'rev-parse', p.merge + '^{tree}');
+      const parent = git(f.seed, 'rev-parse', p.merge + '^1');
+      p.head = git(f.seed, 'commit-tree', tree, '-p', parent, '-m', 'fixture PR ' + p.pr);
+      git(f.seed, 'push', '-q', 'origin', p.head + ':refs/heads/fixture-' + p.pr);
+      const noteFile = path.join(f.base, 'land');
+      fs.writeFileSync(noteFile, `gstack-trains:land:${repo_key}:${p.pr}:${p.head}`);
+      const target = git(f.seed, 'hash-object', '-w', noteFile);
+      const land = { schema: 1, kind: 'land', repo_key, pr: String(p.pr), pin: p.head, base_sha: parent, merge_sha: p.merge, tree, updated_at: published, landed_at: published };
+      git(f.seed, 'notes', '--ref=' + NOTES_REF, 'add', '-m', JSON.stringify(land), target);
+      const repo = { full_name: f.repo };
+      prData.set(p.pr, { merged: true, merged_at: published, body: '', number: p.pr, merge_commit_sha: p.merge,
+        base: { ref: 'main', repo }, head: { ref: p === pin.stamp ? 'release/1.0.4' : 'fixture', sha: p.head, repo } });
+      const checks = x.checks.slice(0, names.length).map(j => ({ ...j, head_sha: p.head, id: j.id + p.pr * 100 }));
+      const runs = x.runs.map((r, i) => {
+        const id = r.id + p.pr * 100;
+        rows.set(id, checks[i]!);
+        return { ...r, head_sha: p.head, id };
+      });
+      prCi.set(p.head, { check_runs: checks, workflow_runs: runs });
+      if (p === pin.stamp) continue;
+      const targeted = p === pin.policy ? { classes: [], status: 'not-required' } : { classes: ['money'], status: 'done', digest: digest('fixture-targeted') };
+      const record = { kind: 'owner-excluded-review-panel-only', ownerDecision: digest('fixture-owner'), repo: f.repo, pr: p.pr, head: p.head, tree,
+        parent, merge: p.merge, mergedTree: tree, ci: incidentChecks(ctx, p.head).all, plan: digest('fixture-plan'), gateTagged: 0,
+        pregate: { verdict: 'requires-remote cleared', uncleared: 0, digest: digest('fixture-pregate') },
+        docs: { status: 'current', digest: digest('fixture-docs') }, targeted, findings: { open: 0, digest: digest('fixture-findings') } };
+      const body = 'Incident-20261213 checks\n' + JSON.stringify(record);
+      p.exclusion = { comment: p.pr, digest: digest(body), classes: p === pin.policy ? [] : ['money'] };
+      comments.set(p.pr, [{ body, id: p.pr, created_at: published, updated_at: published, user: { id: pin.issuer, type: 'Bot' } }]);
+    }
+    git(f.seed, 'push', '-q', 'origin', NOTES_REF);
+    f.refresh();
+    return { ...x, comments, prCi };
+  }
+
+  test('one owner-excluded fix, policy and independent stamp verify through the real preview command, never granting publication', () => {
+    const x = withRecords();
+    const before = x.snapshot();
+    const result = x.run();
+    if (result.exit !== 0) throw new Error(result.err);
+    expect(result.out).toContain(`ref=${x.ref} writes=0`);
+    expect(result.out).toContain('INCIDENT_PREVIEW_OK');
+    expect(x.run([...x.args, '--publish-20261213']).err).toContain('latest-unedited-publication-receipt');
+    expect(x.snapshot()).toEqual(before);
+  });
+
+  test('only the single pinned, unedited checks record can replace the panel', () => {
+    const x = withRecords();
+    const before = x.snapshot();
+    const records = x.comments.get(x.pin.policy.pr)!;
+    const original = records[0]!;
+    for (const bad of [{ ...original, user: { id: 2, type: 'Bot' } }, { ...original, updated_at: isoZ(deadline - H) }, { ...original, body: original.body + ' ' }]) {
+      records[0] = bad;
+      expect(x.run().err).toContain('one-unedited-checks-record');
+    }
+    records[0] = original;
+    records.push({ ...original, body: 'Incident-20261213 checks withdrawn' });
+    expect(x.run().err).toContain('one-unedited-checks-record');
+    records.length = 0;
+    expect(x.run().err).toContain('one-unedited-checks-record');
+    expect(x.snapshot()).toEqual(before);
+  });
+
+  test('an authenticated record still needs the exact head, CI, pregate, docs and resolved findings', () => {
+    const x = withRecords();
+    const before = x.snapshot();
+    const comment = x.comments.get(x.pin.policy.pr)![0]!;
+    const original = JSON.parse(comment.body.split('\n')[1]!);
+    for (const changes of [{ ownerDecision: digest('other') }, { head: x.ref }, { mergedTree: x.pin.tree }, { ci: digest('stale') }, { pregate: { ...original.pregate, uncleared: 1 } },
+      { docs: { ...original.docs, status: 'blocked' } }, { findings: { ...original.findings, open: 1 } }]) {
+      comment.body = 'Incident-20261213 checks\n' + JSON.stringify({ ...original, ...changes });
+      x.pin.policy.exclusion!.digest = digest(comment.body);
+      expect(x.run().exit).toBe(1);
+    }
+    expect(x.snapshot()).toEqual(before);
+  });
+
+  test('omitting money from both the record and pin does not remove a targeted obligation', () => {
+    const x = withRecords();
+    const fix = x.pin.fixes[0]!;
+    const comment = x.comments.get(fix.pr)![0]!;
+    const record = JSON.parse(comment.body.split('\n')[1]!);
+    record.targeted = { classes: [], status: 'not-required' };
+    comment.body = 'Incident-20261213 checks\n' + JSON.stringify(record);
+    fix.exclusion = { comment: comment.id, digest: digest(comment.body), classes: [] };
+    expect(x.run().err).toContain('required-targeted-proof');
+  });
+
+  test('only a successful job from the same workflow and head can replace a cancellation or a jobless failure', () => {
+    const x = setup();
+    const plain = x.checks[6]!;
+    const previous = { ...x.runs[6]!, id: 17, check_suite_id: 27, conclusion: 'cancelled' };
+    const cancel = { ...plain, id: 7, check_suite: { id: 27 }, conclusion: 'cancelled' };
+    x.ci.workflow_runs!.push(previous);
+    x.ci.check_runs.push(cancel, { ...cancel, id: 6, conclusion: 'success' });
+    const check = () => incidentChecks(x.ctx, x.ref);
+    expect(check().proof.at(-1)?.check).toBe(plain.id);
+    previous.workflow_id++;
+    expect(check).toThrow('successful-replacement');
+    previous.workflow_id--;
+    previous.head_sha = x.ctx.baseline;
+    expect(check).toThrow();
+    previous.head_sha = x.ref;
+    x.ci.check_runs = [...x.checks];
+    previous.conclusion = 'failure';
+    expect(check().proof.at(-1)?.check).toBe(plain.id);
+    x.ci.workflow_runs = [previous, ...x.runs.slice(0, 6)];
+    expect(check).toThrow();
+  });
+
+  test('the workflow CLI reaches the missing-pin refusal without a write', () => {
+    const x = setup();
+    const before = x.snapshot();
+    const summary = path.join(x.f.base, 'summary');
+    const r = spawnSync(process.execPath, [...bunIsolationArgs(), '--no-install', 'run', path.resolve(import.meta.dir, '../scripts/release-cut.ts'),
+      '--repo', 'garrytan/gstack', '--summary', summary, ...x.args], {
+      cwd: x.f.work, timeout: 10_000, encoding: 'utf8', env: { ...process.env, GITHUB_RUN_ID: '7', GITHUB_RUN_ATTEMPT: '1',
+        GITHUB_REPOSITORY: 'garrytan/gstack', GITHUB_STEP_SUMMARY: summary, GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main' },
+    });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('INCIDENT_HELD expected=validated-stamp-pin actual=unavailable');
+    expect(x.snapshot()).toEqual(before);
+  });
 
   for (const n of [1, 2]) test(`preview includes the first ${n} landed fix(es) and every rider without waiting for the rest`, () => {
     const x = setup(n);

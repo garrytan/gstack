@@ -2,6 +2,10 @@ import { createHash } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 import { headCheckRows } from '../../lib/ci-head-checks';
 import { bucketClass } from '../../lib/ci-gate';
+import { latestRunPerName, replacedCancels } from '../../lib/ship-queue';
+import { classifyScopePaths } from '../../lib/diff-scope';
+import { collectCommit } from '../../lib/review-collect';
+import { targetedClasses, type TargetedClass } from '../../lib/review-targeted';
 import { bindShippedReceipt } from '../../lib/ship-receipt-depth';
 import { parseNote, repoIdentity } from './ship-queue-train-record';
 import { benchmarkGate, benchmarkStatus, readRecords } from './release-benchmark';
@@ -19,9 +23,9 @@ const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 const canonical = (value: unknown) => JSON.stringify(value, (_, v) => v && typeof v === 'object' && !Array.isArray(v)
   ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v);
 
-type Pull = { pr: number; head: string; merge: string };
+type Pull = { pr: number; head: string; merge: string; exclusion?: { comment: number; digest: string; classes: TargetedClass[] } };
 export interface Candidate {
-  policy: Pull; fixes: Pull[]; stamp: Pull; tree: string; tag: string; issuer: number;
+  policy: Pull; fixes: Pull[]; stamp: Pull; tree: string; tag: string; issuer: number; ownerDecision?: string;
 }
 const candidate: Candidate | null = null;
 interface Context {
@@ -61,13 +65,46 @@ function list<T>(c: Context, path: string, key: string): T[] {
 
 interface Run {
   id: number; head_sha: string; head_branch: string; event: string; path: string; status: string; conclusion: string;
-  run_attempt: number; check_suite_id: number; display_title: string; updated_at: string;
+  run_attempt: number; check_suite_id: number; workflow_id: number; display_title: string; updated_at: string;
 }
 interface Check {
   id: number; head_sha: string; name: string; status: string; conclusion: string;
-  app: { slug: string }; check_suite: { id: number };
+  app: { slug: string; id: number }; check_suite: { id: number }; completed_at: string;
 }
 const success = (r: Run | Check, head: string) => positive(r.id) && r.head_sha === head && r.status === 'completed' && r.conclusion === 'success';
+
+function currentChecks(c: Context, head: string, runs: Run[], checks: Check[]) {
+  const latest = latestRunPerName(checks);
+  const cancelled = replacedCancels(checks);
+  const jobs = new Map<number, Check[]>();
+  const verified = (run: Run, check: Check) => {
+    if (!success(run, head) || !positive(run.run_attempt) || !success(check, head) || run.check_suite_id !== check.check_suite.id) return false;
+    if (!jobs.has(run.id)) jobs.set(run.id, list<Check>(c, `actions/runs/${run.id}/attempts/${run.run_attempt}/jobs`, 'jobs'));
+    return jobs.get(run.id)!.some(j => j.id === check.id && j.name === check.name && success(j, head));
+  };
+  for (const r of runs) {
+    need(r.head_sha === head && r.status === 'completed' && positive(r.run_attempt), 'completed-workflows', 'pending-or-stale');
+    if (success(r, head)) continue;
+    const next = runs.filter(n => n.id > r.id && positive(r.workflow_id) && n.workflow_id === r.workflow_id &&
+      n.path === r.path && n.event === r.event).sort((a, b) => b.id - a.id)[0];
+    need(next && success(next, head), 'successful-replacement', 'unreplaced-workflow');
+    const prior = checks.filter(j => j.check_suite.id === r.check_suite_id);
+    if (!prior.length) {
+      const name = [...required].find(([, file]) => r.path === `.github/workflows/${file}.yml`)?.[0];
+      need(name && latest.some(j => j.name === name && verified(next, j)), 'replacement-job', 'jobless-workflow');
+    }
+    for (const old of prior) {
+      need(positive(old.app.id) && latest.some(j => j.name === old.name && j.app.id === old.app.id && verified(next, j)), 'replacement-job', 'different-or-missing');
+    }
+  }
+  for (const j of checks) {
+    need(j.head_sha === head && j.status === 'completed', 'completed-checks');
+    if (['success', 'neutral', 'skipped'].includes(j.conclusion)) continue;
+    need(!latest.includes(j) && (j.conclusion !== 'cancelled' || cancelled.has(j)) &&
+      runs.some(r => r.check_suite_id === j.check_suite.id && r.conclusion !== 'success'), 'verified-replacement', 'unmatched-check');
+  }
+  return { latest, verified };
+}
 
 export function incidentChecks(c: Context, head: string, main = false) {
   if (!main) {
@@ -80,34 +117,36 @@ export function incidentChecks(c: Context, head: string, main = false) {
   const checks = list<Check>(c, `commits/${head}/check-runs`, 'check_runs').filter(j => !aside?.checkRunIds.has(j.id));
   const statuses = list<{ id: number; state: string; context: string }>(c, `commits/${head}/status`, 'statuses');
   need(statuses.every(s => positive(s.id) && s.state === 'success'), 'green-statuses');
-  need(runs.every(r => success(r, head) && positive(r.run_attempt)), 'completed-workflows', 'pending-or-failed');
-  need(checks.every(j => j.head_sha === head && j.status === 'completed' && ['success', 'neutral', 'skipped'].includes(j.conclusion)), 'completed-checks');
+  const { latest, verified } = currentChecks(c, head, runs, checks);
   const names = main ? [REQUIRED_CHECK, BACKSTOP_CHECK] : [...required.keys()];
   const proof = names.map(name => {
-    const matches = checks.filter(check => check.name === name);
+    const matches = latest.filter(check => check.name === name);
     const check = matches[0];
     need(matches.length === 1 && check && success(check, head) && check.app.slug === 'github-actions', name.replaceAll(' ', '-'), 'not-one-current-success');
     if (name === BACKSTOP_CHECK) return { name, check: check.id };
     const sources = runs.filter(r => r.path === `.github/workflows/${required.get(name)}.yml`);
     const run = sources.find(r => r.check_suite_id === check.check_suite.id);
     need(run && success(run, head) && positive(run.run_attempt) && !sources.some(r => r.id > run.id), 'current-workflow', 'superseded-or-incomplete');
-    const jobs = list<Check>(c, `actions/runs/${run.id}/attempts/${run.run_attempt}/jobs`, 'jobs');
-    need(jobs.some(j => j.id === check.id && j.name === name && success(j, head)), 'current-job', 'stale-or-missing');
+    need(verified(run, check), 'current-job', 'stale-or-missing');
     return { name, check: check.id, run: run.id, attempt: run.run_attempt };
   });
   const all = hash(canonical({
     statuses: statuses.map(s => [s.id, s.context]).sort(),
-    runs: runs.map(r => [r.id, r.run_attempt, r.path]).sort(),
+    runs: runs.map(r => [r.id, r.run_attempt, r.path, r.conclusion]).sort(),
     checks: checks.map(j => [j.id, j.name, j.conclusion]).sort(),
   }));
   return { proof, all };
 }
 
-function note(c: Context, name: string) {
-  const key = repoIdentity(c.root).key;
+function noteLine(c: Context, name: string, key: string) {
   const text = `gstack-trains:${name.replace(':', `:${key}:`)}`;
   const target = createHash('sha1').update(`blob ${text.length}\0${text}`).digest('hex');
-  const line = read(c.git, 'notes', '--ref=' + NOTES_LOCAL, 'list').split('\n').find(l => l.endsWith(' ' + target));
+  return read(c.git, 'notes', '--ref=' + NOTES_LOCAL, 'list').split('\n').find(l => l.endsWith(' ' + target));
+}
+
+function note(c: Context, name: string) {
+  const key = repoIdentity(c.root).key;
+  const line = noteLine(c, name, key);
   need(line, name.split(':')[0] + '-note');
   const r = parseNote(read(c.git, 'cat-file', 'blob', line.split(' ')[0]!));
   need(r && 'repo_key' in r && r.repo_key === key, 'repository-note');
@@ -115,9 +154,47 @@ function note(c: Context, name: string) {
 }
 
 interface Metadata {
-  merged: boolean; number: number; merge_commit_sha: string; body: string;
+  merged: boolean; number: number; merge_commit_sha: string; merged_at: string; body: string;
   base: { ref: string; repo: { full_name: string } }; head: { ref: string; sha: string; repo: { full_name: string } };
 }
+interface ChecksRecord {
+  kind: string; repo: string; pr: number; head: string; tree: string; parent: string; merge: string; mergedTree: string;
+  ownerDecision: string; ci: string; plan: string; gateTagged: number;
+  pregate: { verdict: string; digest: string; uncleared: number };
+  docs: { status: string; digest: string };
+  targeted: { classes: TargetedClass[]; status: string; digest?: string };
+  findings: { open: number; digest: string };
+}
+const digestOf = (s: string) => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
+
+function exclusionProof(c: Context, pin: Candidate, p: Pull, m: Metadata, parent: string, tree: string, mergedTree: string, ci: string) {
+  const x = p.exclusion!;
+  need(p !== pin.stamp && positive(pin.issuer) && positive(x.comment) && digestOf(x.digest) && !m.body.includes('```gstack-ship-receipt') &&
+    !noteLine(c, `ready:${p.pr}:${p.head}`, repoIdentity(c.root).key), 'distinct-owner-exclusion');
+  const pages = api<Comment[][]>(c, `issues/${p.pr}/comments?per_page=100`, true);
+  const records = pages.flat().filter(r => r.user.id === pin.issuer && r.user.type === 'Bot' && r.body.startsWith('Incident-20261213 checks'));
+  const comment = records[0];
+  need(records.length === 1 && comment && comment.id === x.comment && comment.created_at === comment.updated_at &&
+    Date.parse(m.merged_at) <= Date.parse(comment.created_at) && Date.parse(comment.created_at) <= c.now() &&
+    comment.body.startsWith('Incident-20261213 checks\n') && hash(comment.body) === x.digest, 'one-unedited-checks-record', 'missing-stale-or-conflicting');
+  const r = JSON.parse(comment.body.slice(comment.body.indexOf('\n') + 1)) as ChecksRecord;
+  need(r.kind === 'owner-excluded-review-panel-only' && digestOf(r.ownerDecision) && r.ownerDecision === pin.ownerDecision &&
+    r.ownerDecision !== planDigest && r.repo === c.repo &&
+    r.pr === p.pr && r.head === p.head && r.tree === tree && r.merge === p.merge && r.parent === parent &&
+    r.mergedTree === mergedTree && read(c.git, 'merge-tree', '--write-tree', parent, p.head) === mergedTree, 'bound-landing');
+  need(r.ci === ci && r.pregate.uncleared === 0 && ['pass', 'requires-remote cleared'].includes(r.pregate.verdict) &&
+    digestOf(r.pregate.digest), 'exact-CI-and-pregate');
+  need(['current', 'updated'].includes(r.docs.status) && digestOf(r.docs.digest) && r.findings.open === 0 &&
+    digestOf(r.findings.digest), 'completed-docs-and-no-open-blockers');
+  need(digestOf(r.plan) && Number.isSafeInteger(r.gateTagged) && r.gateTagged >= 0, 'final-targeted-plan');
+  const diff = collectCommit(c.root, parent, p.head);
+  const scope = classifyScopePaths(diff.paths);
+  const t = targetedClasses({ ...diff, scope: { SCOPE_AUTH: String(scope.flags.auth) }, gateTagged: r.gateTagged });
+  need(!t.errors.length && canonical(t.classes) === canonical(x.classes) && canonical(t.classes) === canonical(r.targeted.classes) &&
+    (t.classes.length ? r.targeted.status === 'done' && digestOf(r.targeted.digest!) : r.targeted.status === 'not-required'), 'required-targeted-proof');
+  return { comment: x.comment, digest: x.digest };
+}
+
 function pullProof(c: Context, pin: Candidate, p: Pull, span: string[]) {
   const { pr, head, merge } = p;
   need(positive(pr) && sha.test(head) && span.includes(merge), 'pinned-merge-in-span');
@@ -135,16 +212,20 @@ function pullProof(c: Context, pin: Candidate, p: Pull, span: string[]) {
   const checks = incidentChecks(c, head);
   const tree = read(c.git, 'rev-parse', head + '^{tree}');
   if (p === pin.stamp) {
-    need(m.head.ref === 'release/' + pin.tag.slice(1) && tree === pin.tree && landed.tree === tree &&
+    need(!p.exclusion && m.head.ref === 'release/' + pin.tag.slice(1) && tree === pin.tree && landed.tree === tree &&
       read(c.git, 'rev-parse', head + '^1') === parent, 'validated-release-stamp');
     return { pr, checks, land: hash(canonical(landed)) };
   }
-  const ready = note(c, `ready:${pr}:${head}`);
-  need(ready.kind === 'ready' && !ready.base_red && ready.pr === String(pr) && ready.head === head, 'unconditional-ready-' + pr);
   if (p === pin.policy) {
     need(read(c.git, 'show', pin.stamp.merge + ':' + CUT_WORKFLOW).includes('incident_20261213:') &&
       c.git(['diff', '--quiet', merge, pin.stamp.merge, '--', CUT_WORKFLOW, 'crew/scripts/release-cut.ts', 'crew/lib/incident-20261213.ts']).ok, 'landed-timing-policy');
   }
+  if (p.exclusion) {
+    const exclusion = exclusionProof(c, pin, p, m, parent, tree, landed.tree, checks.all);
+    return { pr, checks, land: hash(canonical(landed)), exclusion };
+  }
+  const ready = note(c, `ready:${pr}:${head}`);
+  need(ready.kind === 'ready' && !ready.base_red && ready.pr === String(pr) && ready.head === head, 'unconditional-ready-' + pr);
   const bound = bindShippedReceipt(c.root, parent, m.body, String(pr), [head], true);
   need(bound.ok && bound.receipt.head_tree === tree && bound.receipt.review_depth &&
     (p !== pin.policy || bound.receipt.review_depth.depth === 'full'), 'review-and-receipt-' + pr);
@@ -225,7 +306,7 @@ export function publicationRecord(c: Context, pin: Candidate, preview: Preview) 
   need(latest && positive(latest.id) && latest.created_at === latest.updated_at, 'latest-unedited-publication-receipt');
   const match = /^Incident-20261213 publish (v[\d.]+) ([a-f0-9]{40}) preview=(\d+)\.(\d+) digest=([a-f0-9]{64}) receipt=([a-f0-9]{64})$/.exec(latest.body);
   need(match && match[1] === pin.tag && match[2] === pin.stamp.merge && match[5] === preview.digest &&
-    match[6] !== planDigest && match[6] !== preview.digest, 'separate-version-consent', 'stale-or-withdrawn');
+    match[6] !== planDigest && match[6] !== pin.ownerDecision && match[6] !== preview.digest, 'separate-version-consent', 'stale-or-withdrawn');
   const run = api<Run>(c, `actions/runs/${match[3]}`);
   need(String(run.id) === match[3] && String(run.run_attempt) === match[4] && run.path === CUT_WORKFLOW &&
     run.event === 'workflow_dispatch' && run.head_branch === 'main' && success(run, read(c.git, 'rev-parse', 'HEAD')) &&
