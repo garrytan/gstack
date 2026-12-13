@@ -1,4 +1,4 @@
 {
-  "bytes": 178,
-  "why": "Pass --review-loop in ship/sections/handoff.md.tmpl for unattended full/panel receipts"
+  "bytes": 457,
+  "why": "Pass --review-loop with stale-file cleanup and --no-ledger default in ship/sections/handoff.md.tmpl"
 }

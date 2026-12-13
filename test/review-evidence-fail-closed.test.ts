@@ -210,16 +210,25 @@ describe('Fix 2 & Fix 3: summary fails closed on unrecorded/unbound/missing/clai
     const nonNum = runBin(cleanRepo, 'gstack-review-scope', ['summary', '--since', since, '--ledger', path.join(customLedgerDir, 'review-ledger.jsonl'), '--json']);
     expect(nonNum.status).toBe(EXIT.refused);
     expect(nonNum.err).toContain('claimed clean row (status_source=claimed) conflicts with unlogged ledger blocker(s)');
-    // Abandoned unjudged p1 superseded by judged p2 is voided and must not trigger REVIEW_ROWS_MISSING.
-    const runVoided = path.join(cleanRepo.root, 'run-voided');
-    fs.mkdirSync(path.join(runVoided, 'p1'), { recursive: true });
-    fs.writeFileSync(path.join(runVoided, 'p1', 'merged.jsonl'), '');
-    expect(collect(path.join(runVoided, 'p1', 'review-ledger.jsonl'), 'red-team', '[CRITICAL] lib/ok.js:1 abandoned', path.join(runVoided, 'p1', 'merged.jsonl')).review).toBe(true);
-    writeLedger(path.join(runVoided, 'p2'), [['red-team', 'NO FINDINGS']]);
+    // Abandoned unjudged p1 (both with findings and zero-ID NO FINDINGS) superseded by judged p2 is voided and must not trigger REVIEW_ROWS_MISSING.
+    for (const [label, bodyText] of [['with-id', '[CRITICAL] lib/ok.js:1 abandoned'], ['zero-id', 'NO FINDINGS']] as const) {
+      const runVoided = path.join(cleanRepo.root, `run-voided-${label}`);
+      fs.mkdirSync(path.join(runVoided, 'p1'), { recursive: true });
+      fs.writeFileSync(path.join(runVoided, 'p1', 'merged.jsonl'), '');
+      expect(collect(path.join(runVoided, 'p1', 'review-ledger.jsonl'), 'red-team', bodyText, path.join(runVoided, 'p1', 'merged.jsonl')).review).toBe(true);
+      writeLedger(path.join(runVoided, 'p2'), [['red-team', 'NO FINDINGS']]);
+      fs.writeFileSync(cLog, JSON.stringify({ ...cRow, pass: 2 }) + '\n');
+      const voidedRes = runBin(cleanRepo, 'gstack-review-scope', ['summary', '--since', since, '--run', runVoided, '--json']);
+      expect(voidedRes.status, `${label}: ${voidedRes.err}`).toBe(EXIT.ok);
+      expect(JSON.parse(voidedRes.out).voided?.length).toBe(1);
+    }
+    // Unjudged zero-ID p1 with NO later replacing p2 is NOT voided and still fails closed.
+    const runSoloUnjudged = path.join(cleanRepo.root, 'run-solo-unjudged');
+    fs.mkdirSync(path.join(runSoloUnjudged, 'p1'), { recursive: true });
+    fs.writeFileSync(path.join(runSoloUnjudged, 'p1', 'merged.jsonl'), '');
+    expect(collect(path.join(runSoloUnjudged, 'p1', 'review-ledger.jsonl'), 'red-team', 'NO FINDINGS', path.join(runSoloUnjudged, 'p1', 'merged.jsonl')).review).toBe(true);
     fs.writeFileSync(cLog, JSON.stringify({ ...cRow, pass: 2 }) + '\n');
-    const voidedRes = runBin(cleanRepo, 'gstack-review-scope', ['summary', '--since', since, '--run', runVoided, '--json']);
-    expect(voidedRes.status, voidedRes.err).toBe(EXIT.ok);
-    expect(JSON.parse(voidedRes.out).voided?.length).toBe(1);
+    expect(runBin(cleanRepo, 'gstack-review-scope', ['summary', '--since', since, '--run', runSoloUnjudged, '--json']).status).toBe(EXIT.refused);
 
     // Missing review-fix-check row fails closed.
     fs.writeFileSync(logFile, JSON.stringify(cleanClaimed) + '\n');
@@ -278,6 +287,20 @@ describe('Fix 2 & Fix 3: summary fails closed on unrecorded/unbound/missing/clai
     fs.writeFileSync(logFile, [...p1Rows, unconvergedP2].map(r => JSON.stringify(r) + '\n').join(''));
     const afterUnconverged = JSON.parse(runBin(repo, 'gstack-review-scope', ['summary', '--since', since, '--run', runDir, '--json']).out);
     expect(afterUnconverged.open).toEqual([{ id: 'p1/outside-voice#1', fingerprint: 'lib/auth.js:1:outside-voice' }]);
+
+    // Clean converged Pass 2 with unresolved > 0 or critical_gaps > 0 is UNVERIFIED and must neither clear summary.open nor pass write's clearByTrailer.
+    for (const extra of [{ unresolved: 1 }, { critical_gaps: 1 }] as const) {
+      const unverifiedP2 = { ...unconvergedP2, converged: true, status: 'clean', issues_found: 0, critical: 0, ...extra };
+      fs.writeFileSync(logFile, [...p1Rows, unverifiedP2].map(r => JSON.stringify(r) + '\n').join(''));
+      const sumUnv = JSON.parse(runBin(repo, 'gstack-review-scope', ['summary', '--since', since, '--run', runDir, '--json']).out);
+      expect(sumUnv.open).toEqual([{ id: 'p1/outside-voice#1', fingerprint: 'lib/auth.js:1:outside-voice' }]);
+      expect(sumUnv.trailer_fixed).toBeUndefined();
+      const unvLoop = path.join(repo.root, `unv-${Object.keys(extra)[0]}.json`);
+      fs.writeFileSync(unvLoop, JSON.stringify(sumUnv));
+      const writeRef = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '31', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--review-targeted', targetedAt(head2), '--review-loop', '@' + unvLoop, '--json']);
+      expect(writeRef.status).toBe(EXIT.refused);
+      expect(writeRef.err).toContain('RECEIPT_BLOCKER_OPEN');
+    }
 
     // Category-security finding with non-security id never clears via trailer.
     const secRows = [p1Rows[0], { ...p1Rows[1], findings: [{ ...p1Rows[1]!.findings[0], category: 'security' }] }, { ...unconvergedP2, converged: true, status: 'clean', issues_found: 0, critical: 0 }];

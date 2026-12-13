@@ -4277,20 +4277,25 @@ rebased; /gstack-ship's own rule is to merge the base in, never rebase a reviewe
 <a id="review-scope-ledger"></a>
 ### `REVIEW_SCOPE_LEDGER`
 
-**Meaning.** `gstack-review-scope summary` could not count the review's
-dispatch ledgers, so it wrote no `REVIEW_LOOP:` line rather than a count that
-might be low (GST-951). Either no ledger was named (`--run`, `--ledger` or
-`--no-ledger`), `--run` holds no `review-ledger.jsonl`, or a ledger, the
-`merged.jsonl` it names or its judged set is unreadable, or the judged set
-changed after `judge` checked it. The ledgers hold every reader's findings
-(specialists, Red Team, both adversarial voices, targeted, fix-check) before any
-review-log row classifies them, which is why the count reads them.
+**Meaning.** `gstack-review-scope summary` could not produce a verified
+`REVIEW_LOOP` record, so it refused and skipped writing `--out` rather than
+writing a partial or contradictory summary (GST-951). This happens when no
+ledger was named (`--run`, `--ledger` or `--no-ledger`), `--run` holds no
+`review-ledger.jsonl`, a ledger / `merged.jsonl` / judged set is unreadable or
+changed after `judge`, or active (non-voided) passes have `unrecorded > 0`,
+`unbound > 0`, `REVIEW_ROWS_MISSING`, or a `status_source: "claimed"` clean row
+contradicted by unlogged dispatch-ledger blockers. The ledgers hold every
+reader's findings (specialists, Red Team, both adversarial voices, targeted,
+fix-check) before any review-log row classifies them, which is why the count
+reads them.
 
 **Fix.** Pass `--run <run dir>`, the directory the review passes wrote (on
 Capy, `ship/DRIVER.md`'s run directory), or each `--ledger <f>`. Pass
 `--no-ledger` only when no reader ran through `gstack-review-dispatch`. When a
 file moved, restore it; when a judged set changed, rerun `gstack-review-dispatch
-judge` on it.
+judge` on it; when `REVIEW_ROWS_MISSING`, `unrecorded`, `unbound`, or a
+claimed-clean conflict fired, record every pass row and finding disposition with
+`gstack-review-log` before writing a ship receipt.
 
 <a id="receipt-carry-refused"></a>
 ### `RECEIPT_CARRY_REFUSED`

@@ -229,7 +229,11 @@ for `pushed` and `already_pushed`, 3 for a stop, 2 for a usage error. Match
 ### The review loop's counters
 
 The receipt's `review_loop` object, written from `gstack-review-scope summary
---since <REVIEW_SINCE>`, is the loop's machine-readable outcome: `passes`
+--since <REVIEW_SINCE>`, is required on full/panel `code` and `gate` receipts
+(`gstack-ship-receipt write` enforces it immediately; `read`, `verify`, `carry`,
+and queue binding enforce it for `gstack_version >= 1.111.1.0` while preserving
+pre-cutoff receipts and valid light, docs-only, non-panel, fix-check-only, and
+carried receipts). It records the loop's machine-readable outcome: `passes`
 (Step 9 full passes this ship ran, 1 or 2; up to 3 under `review_scope: diff-plus-blocking` or `all`),
 `blocking_found` (every blocker the readers found, rows and dispatch ledgers
 both, [review-policy.md](review-policy.md#what-the-receipt-records)), `deferred`

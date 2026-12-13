@@ -562,8 +562,8 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   const named = (dir: string) => { const n = /^p(\d+)$/.exec(dir)?.[1]; return loopRows.some(r => (n !== undefined && r.skill === 'review' && String(r.pass) === n) || (Array.isArray(r.findings) && r.findings.some((f: any) => typeof f?.ledger_id === 'string' && f.ledger_id.startsWith(`${dir}/`)))); };
   const passNo = (p: LedgerPass) => (p.fixCheck ? undefined : Number(/^p(\d+)$/.exec(p.name ?? '')?.[1] ?? NaN));
   const replaced = (n: number) => allPasses.some(q => (passNo(q) ?? NaN) > n && !q.targetedOnly && (q.judged !== false || named(q.name!)));
-  const voidedAt = new Set(allPasses.flatMap((p, i) => { const n = passNo(p); return n !== undefined && Number.isFinite(n) && p.judged === false && p.ids?.length && !named(p.name!) && replaced(n) ? [i] : []; }));
-  const voided = [...voidedAt].map(i => `pass ${allPasses[i]!.name}: its ledger was never judged and no review-log row names it (an abandoned pass), so its ${allPasses[i]!.ids!.length} collected findings are left out`);
+  const voidedAt = new Set(allPasses.flatMap((p, i) => { const n = passNo(p); return n !== undefined && Number.isFinite(n) && p.judged === false && !named(p.name!) && replaced(n) ? [i] : []; }));
+  const voided = [...voidedAt].map(i => `pass ${allPasses[i]!.name}: its ledger was never judged and no review-log row names it (an abandoned pass), so its ${allPasses[i]!.ids?.length ?? 0} collected findings are left out`);
   const ledgers = allLedgers.filter((_, i) => !voidedAt.has(i));
   const ledgerPasses = allPasses.filter((_, i) => !voidedAt.has(i));
   const hasLedgers = ledgers.length > 0 || ledgerPasses.length > 0;
@@ -689,6 +689,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   const hasLaterCleanPass = (at: number | undefined) => at !== undefined && Number.isFinite(at) && passes.some(r =>
     rowTime(r) > at && r.scope !== 'fix-range' && r.scope !== 'scoped' && r.completed !== false && r.converged === true &&
     r.status === 'clean' && r.review_binding?.state !== 'changed' &&
+    Number(r.unresolved ?? 0) === 0 && Number(r.critical_gaps ?? 0) === 0 &&
     !(Array.isArray(r.findings) && r.findings.some((f: any) => f && f.action === 'open')),
   );
   const formatOpen = ([k, s]: [string, SeenFinding]) =>

@@ -135,12 +135,19 @@ describe('gstack-ship-receipt read', () => {
     expect(docs).toContain(`gstack-ship-receipt read --body ${out} --json`);
     expect(docs).toMatch(/read --pr <n> --json` only once a PR exists/);
 
+    const summaryLine = tmpl.match(/gstack-review-scope (summary [^\n`]*)/)![1].replace(/\s*&&\s*$/, '').trim();
+    expect(tmpl).toContain('rm .gstack/tmp/review-loop.json 2>/dev/null || true');
+    expect(tmpl).toMatch(/gstack-review-scope summary[^\n]*&&/);
     const repo = fixture();
     const env = { GSTACK_SESSION_KIND: 'unattended' };
+    const since = new Date(Date.now() - 60_000).toISOString();
+    const tok = runBin(repo, 'gstack-review-log', ['--start', 'review'], env).out.trim();
+    expect(runBin(repo, 'gstack-review-log', ['--finish', tok, JSON.stringify({ skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'clean', completed: true, converged: true, issues_found: 0, critical: 0, informational: 0, findings: [] })], env).status).toBe(EXIT.ok);
     fs.mkdirSync(path.join(repo.work, '.gstack/tmp'), { recursive: true });
     fs.writeFileSync(path.join(repo.work, '.gstack/tmp/ship-gate.json'), '{"free":{"pass":1,"fail":0,"skip":0}}');
-    fs.writeFileSync(path.join(repo.work, '.gstack/tmp/review-loop.json'), '{"passes":1,"blocking_found":0,"deferred":0}');
     expect(runBin(repo, 'gstack-issue-links', ['--base', 'main', '--out', '.gstack/tmp/issues.json'], env).status).toBe(EXIT.ok);
+    const sum = runBin(repo, 'gstack-review-scope', summaryLine.replace('"$REVIEW_SINCE"', since).split(' '), env);
+    expect(sum.status, sum.err).toBe(EXIT.ok);
     const w = runBin(repo, 'gstack-ship-receipt', write.replace('<base>', 'main').split(' '), env);
     expect(w.status).toBe(EXIT.ok);
     expect(fs.readFileSync(path.join(repo.work, out!), 'utf8')).toBe(w.out);

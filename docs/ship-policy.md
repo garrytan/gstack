@@ -2400,7 +2400,15 @@ rows for this invocation and its dispatch ledgers, and writes the counters the s
 blocking_found, deferred, noted, fixed, scope }`, plus `fix_checks`, `dispatches`,
 `est_input_tokens`, `unrecorded` and `ledgers_read` when the run recorded them, printed on the receipt summary
 line as `passes=<n> blocking_found=<k> deferred=<m>`, so a scorecard can track
-passes per PR.
+passes per PR. Full/panel `code` and `gate` receipts require `--review-loop` on
+`gstack-ship-receipt write` and reject missing, zero-pass (when `fix_checks` is
+absent or 0), zero-`ledgers_read`, `unrecorded > 0`, or `unbound > 0` records with
+`RECEIPT_INVALID` across `read`, `verify`, `carry`, and queue binding at
+`gstack_version >= 1.111.1.0` (preserving pre-cutoff receipts and valid light,
+docs-only, non-panel, fix-check-only, and carried receipts). Non-security
+blockers matched by a `Review-Finding` trailer and followed by a clean converged
+full pass move out of `summary.open` into `summary.trailer_fixed`, which
+`gstack-ship-receipt write` re-verifies for commit ancestry.
 
 The floor and the pass structure are stated once, in
 [review-policy.md](review-policy.md); this section documents the knob.

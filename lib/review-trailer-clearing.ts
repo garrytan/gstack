@@ -38,7 +38,8 @@ function cleanReviewOf(cwd: string, rows: readonly Row[], after: number, fix: st
   return rows.find(r => r?.skill === 'review' && r.via === 'ship' && r.completed === true && r.scope !== 'fix-range' && r.scope !== 'scoped' && rowTime(r) > after && (!whole || r.range_base == null)
     && r.converged === true && r.review_binding?.state === 'verified' && inRange(r.range_base) && typeof r.tree === 'string' && r.review_binding.start_wtree === r.tree && r.review_binding.end_wtree === r.tree
     && SHA.test(String(r.commit_full)) && treeOf(cwd, r.commit_full) === r.tree && ancestor(cwd, fix, r.commit_full) && ancestor(cwd, r.commit_full, head)
-    && r.status !== 'issues_found' && r.status !== 'issues_open' && Number(r.findings_open ?? 0) === 0 && !findingsOf(r).some(f => f.action === 'open'));
+    && r.status !== 'issues_found' && r.status !== 'issues_open' && Number(r.findings_open ?? 0) === 0
+    && Number(r.unresolved ?? 0) === 0 && Number(r.critical_gaps ?? 0) === 0 && !findingsOf(r).some(f => f.action === 'open'));
 }
 
 /** The rows that hold blocker `b` open, each with its finding. */
