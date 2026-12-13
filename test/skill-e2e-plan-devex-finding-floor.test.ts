@@ -28,7 +28,7 @@ describeE2E('/plan-devex-review AskUserQuestion floor (gate)', () => {
           'The declared onboarding facts are:',
           FORCING_FLOOR_DEVEX.split('## Onboarding flow\n')[1]!,
           'No measured turnaround, outputs, or runtime behavior were supplied. Keep predictions and unknowns labeled.',
-          'This supplies persona and empathy context only; proposed fixes and scope changes remain undecided.',
+          "This supplies persona and empathy context only; proposed fixes and scope changes remain undecided. Follow the skill's normal interactive decision workflow for target, magical moment, and remedy choices.",
         ].join(' ').replace(/\s+/g, ' '),
         requestedPlanPath: '/tmp/gstack-test-plan-devex-floor.md',
         // LIVE-REPO CWD: PTY session needs the repo cwd — gstack skill
