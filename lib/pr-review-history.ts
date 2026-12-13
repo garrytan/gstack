@@ -31,7 +31,8 @@ export interface PrReviewHistory {
 }
 
 const nonNegInt = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : 0);
-const roundsOf = (l: ReceiptRun['review_loop']) => nonNegInt(l?.passes);
+const nonFixRoundsOf = (l: ReceiptRun['review_loop']) => Math.max(0, nonNegInt(l?.rounds) - nonNegInt(l?.fix_checks));
+const roundsOf = (l: ReceiptRun['review_loop']) => Math.max(nonNegInt(l?.passes), nonFixRoundsOf(l));
 const scopedOf = (l: ReceiptRun['review_loop']) => nonNegInt(l?.scoped);
 const fixChecksOf = (l: ReceiptRun['review_loop']) => nonNegInt(l?.fix_checks);
 const fullOf = (l: ReceiptRun['review_loop']) => Math.max(0, roundsOf(l) - scopedOf(l));

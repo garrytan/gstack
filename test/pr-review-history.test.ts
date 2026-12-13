@@ -318,6 +318,31 @@ describe('prReviewHistory', () => {
     };
     expect(stopReviewLoop([unclassified], since)).toMatchObject({ passes: 1, rounds: 1, blocking_found: 1, noted: 2 });
   });
+
+  test('official outside-only passes with passes=0 and rounds=2 preserve cumulative 2 across receipts and stops without breaking legacy fix_checks or 0-round stops', () => {
+    const single = placeReceipt('', receipt(sha('a'), { passes: 0, blocking_found: 0, deferred: 0, rounds: 2 }, { run: 'outside-2' }));
+    expect(prReviewHistory(single)).toMatchObject({ rounds: 2, full: 2, scoped: 0, runs: 1, stubs: 0 });
+    expect(reviewRoute(prReviewHistory(single)).route).toBe('read-only');
+
+    let twoRuns = placeReceipt('', receipt(sha('a'), { passes: 0, blocking_found: 0, deferred: 0, rounds: 1 }, { run: 'outside-r1' }));
+    twoRuns = placeReceipt(twoRuns, receipt(sha('b'), { passes: 0, blocking_found: 0, deferred: 0, rounds: 1 }, { run: 'outside-r2' }));
+    expect(prReviewHistory(twoRuns)).toMatchObject({ rounds: 2, full: 2, runs: 2, stubs: 0 });
+
+    const stoppedOutside = placeRunEntry('## Summary\n', stopMarker({
+      head: sha('b'), tree: sha('c'), run: 'outside-stop',
+      review_loop: { passes: 0, blocking_found: 1, deferred: 0, rounds: 2 },
+    }));
+    expect(prReviewHistory(stoppedOutside)).toMatchObject({ rounds: 2, full: 2, stubs: 1, runs: 0 });
+
+    const legacyFixCheck = placeReceipt('', receipt(sha('a'), { passes: 1, blocking_found: 0, deferred: 0, fix_checks: 1, rounds: 2 }, { run: 'legacy-fc' }));
+    expect(prReviewHistory(legacyFixCheck)).toMatchObject({ rounds: 1, full: 1, fix_checks: 1, runs: 1 });
+
+    const zeroPreReview = placeRunEntry('## Summary\n', stopMarker({
+      head: sha('a'), tree: sha('b'), run: 'pre-review-0',
+      review_loop: { passes: 0, blocking_found: 1, deferred: 0, rounds: 0 },
+    }));
+    expect(prReviewHistory(zeroPreReview)).toMatchObject({ rounds: 0, full: 0, stubs: 0, runs: 0 });
+  });
 });
 
 describe('route (F1: the merge head gets a full review; a re-check is advice only)', () => {

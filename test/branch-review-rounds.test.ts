@@ -1122,6 +1122,71 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(String(rendLive3.stdout)).toContain('PR_ROUND_CAP:');
     expect(fs.existsSync(live3Out)).toBe(false);
     expect(readBranchRoundSummary(fLive3.dir, fLive3.env)!.rounds).toBe(2);
+
+    // C4 (R4 G3): persist failure on known 2/2 PR history (both unwritable state path and held gate lock) MUST fail closed across preflight, live runPass(planFlags:[]), and render.
+    const fLock = makeFixture('feat-live-persist-fail');
+    const { envWithGh: envLock } = wireHostedPr(fLock, '95');
+    const badStateFile = path.join(runsRoot, 'not-a-dir-state');
+    fs.writeFileSync(badStateFile, 'blocked');
+    const pfPersistFail = fLock.run('gstack-ship-preflight', ['--base', 'main'], { PATH: envLock.PATH!, GSTACK_STATE_ROOT: badStateFile });
+    expect(pfPersistFail.status).toBe(3);
+    expect(String(pfPersistFail.stdout)).toContain('could not persist PR #95 review history');
+    const rendPersistFail = fLock.run('gstack-review-dispatch', ['render', '--role', 'specialist', '--name', 'correctness', '--base', 'main', '--diff-base', fLock.mergeBase(), '--out', path.join(runsRoot, 'lock-render')], { PATH: envLock.PATH!, GSTACK_STATE_ROOT: badStateFile });
+    expect(rendPersistFail.status).toBe(3);
+    expect(String(rendPersistFail.stdout)).toContain('PR_ROUND_CAP:');
+    expect(fs.existsSync(path.join(runsRoot, 'lock-render'))).toBe(false);
+    // Simulate a held .git/gstack-gate-disposition.lock during live Capy runPass(planFlags:[]): must STILL refuse before launch.
+    const gateLockDir = path.join(fLock.dir, '.git', 'gstack-gate-disposition.lock');
+    fs.mkdirSync(gateLockDir);
+    try {
+      const hLock = host(fLock.dir, envLock);
+      const lockOut = path.join(runsRoot, 'lock-capy');
+      const capyLock = await runPass(hLock, { base: 'main', out: lockOut, pass: 'p1', planFlags: [] });
+      expect(capyLock).toContain('STOP: PR_ROUND_CAP:');
+      expect(hLock.creates).toHaveLength(0);
+      expect(fs.existsSync(path.join(lockOut, 'pass-manifest.json'))).toBe(false);
+    } finally {
+      fs.rmSync(gateLockDir, { recursive: true, force: true });
+    }
+
+    // C5 (R4 G4 + passes=0, rounds=2): persisted 1/2 PR history followed by remote cross-worker bump to 2/2 (passes=0, rounds=2) with omitted planFlags:[] MUST block without preflight.
+    const fBump = makeFixture('feat-live-cross-worker-bump');
+    const prBodyDynamic = path.join(runsRoot, 'pr-body-bump.json');
+    const outPass1Body = `## Summary\n\nOne outside-only pass.\n\n\`\`\`gstack-ship-receipt\n${JSON.stringify({ schema_version: 1, head: '1'.repeat(40), run: 'w1', review_loop: { passes: 0, blocking_found: 0, deferred: 0, rounds: 1 } })}\n\`\`\`\n`;
+    const outPass2Body = `## Summary\n\nTwo outside-only passes.\n\n\`\`\`gstack-ship-receipt\n${JSON.stringify({ schema_version: 1, head: '2'.repeat(40), run: 'w2', review_loop: { passes: 0, blocking_found: 0, deferred: 0, rounds: 2 } })}\n\`\`\`\n`;
+    fs.writeFileSync(prBodyDynamic, JSON.stringify({ body: outPass1Body }));
+    const ghUrlBump = 'https://github.com/fx/fx.git';
+    fBump.git('config', `url.${fBump.bare}.insteadOf`, ghUrlBump);
+    fBump.git('config', 'remote.origin.url', ghUrlBump);
+    const bumpStubDir = mkTmp('br-cap-gh-bump-');
+    fs.writeFileSync(path.join(bumpStubDir, 'gh'), `#!/bin/sh\ncase "$*" in *"pr view"*) cat '${prBodyDynamic}';; *"pr list"*) echo 96;; *) exit 1;; esac\n`, { mode: 0o755 });
+    const envBump = { ...fBump.env, PATH: bumpStubDir + path.delimiter + (fBump.env.PATH ?? '') };
+    const pfBump1 = fBump.run('gstack-ship-preflight', ['--base', 'main'], { PATH: envBump.PATH! });
+    expect(pfBump1.status, String(pfBump1.stderr)).toBe(0);
+    expect(String(pfBump1.stdout)).toContain('PR_REVIEW_FLAGS: --prior-rounds 1 --prior-full 1');
+    expect(readBranchRoundSummary(fBump.dir, fBump.env)!.rounds).toBe(1);
+    // Remote worker bumps PR body from 1/2 -> 2/2 (passes=0, rounds=2); this checkout skips preflight and omits planFlags:[].
+    fs.writeFileSync(prBodyDynamic, JSON.stringify({ body: outPass2Body }));
+    const hBump = host(fBump.dir, envBump);
+    const bumpOut = path.join(runsRoot, 'bump-capy');
+    const capyBump = await runPass(hBump, { base: 'main', out: bumpOut, pass: 'p1', planFlags: [] });
+    expect(capyBump).toContain('STOP: PR_ROUND_CAP:');
+    expect(hBump.creates).toHaveLength(0);
+    expect(fs.existsSync(path.join(bumpOut, 'pass-manifest.json'))).toBe(false);
+    expect(readBranchRoundSummary(fBump.dir, fBump.env)!.rounds).toBe(2);
+
+    // C6: Fresh holder reading PR body with passes=0, rounds=2 preserves cumulative 2 without double-counting and blocks 3rd dispatch.
+    const fFreshZeroPass = makeFixture('feat-fresh-passes0-rounds2');
+    const prBodyZeroPass = path.join(runsRoot, 'pr-body-passes0-rounds2.md');
+    fs.writeFileSync(prBodyZeroPass, outPass2Body);
+    const histZeroPass = fFreshZeroPass.run('gstack-ship-receipt', ['history', '--body', prBodyZeroPass, '--pr', '97']);
+    expect(histZeroPass.status).toBe(0);
+    expect(String(histZeroPass.stdout)).toMatch(/^PR_REVIEW_HISTORY: pr=#97 rounds=2 cap=2 full=2 /m);
+    expect(String(histZeroPass.stdout)).toContain('PR_REVIEW_FLAGS: --prior-rounds 2 --prior-full 2');
+    const dispZeroPass = fFreshZeroPass.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'zero-pass-try'), '--pass', 'p1', '--', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2']);
+    expect(dispZeroPass.status).toBe(3);
+    expect(String(dispZeroPass.stdout)).toContain('PR_ROUND_CAP:');
+    expect(readBranchRoundSummary(fFreshZeroPass.dir, fFreshZeroPass.env)!.rounds).toBe(2);
   }, 180_000);
 
   test('4j: Step 11 outside-only prior round (no Step 9 review row) counts as 1 cumulative round, preserves zero local Step 9, binds correction to new revision, and blocks 3rd dispatch', () => {
@@ -1202,5 +1267,159 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(dispR3.status).toBe(3);
     expect(String(dispR3.stdout)).toContain('PR_ROUND_CAP:');
     expect(fs.existsSync(path.join(outR3, 'pass-manifest.json'))).toBe(false);
+  }, 180_000);
+
+  test('4k: official voices_only dispatch pass (2->15 docs shape, manifest+ledger, skill=adversarial-review, 0 Step 9) counts 1 round and preserves passes=0/rounds=2; standalone pre-review stays 0; normal multi-row counts once', () => {
+    const runsRoot = mkTmp('br-cap-4k-');
+
+    // 1. Actual 2 -> 15 docs shape: guide with 2 numeric claims + broken relative Markdown link; zero runtime lines.
+    const f = makeFixture('feat-official-voices-2to15');
+    f.git('checkout', '-qb', 'docs-voices-2to15', 'main');
+    const c1 = f.commitFile(
+      'docs/guide.md',
+      '# Build Guide\n\n- Cold build: 12ms\n- Peak memory: 256ms\n\nSee [build evidence](docs/missing-evidence.md).\n',
+      'docs: add build guide',
+    );
+    const plan1 = f.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']);
+    expect(plan1.status, String(plan1.stderr)).toBe(0);
+    expect(String(plan1.stdout)).toContain('REVIEW_CLASS: docs');
+    expect(String(plan1.stdout)).toContain('runtime_lines=0');
+    expect(String(plan1.stdout)).toMatch(/numbers=yes\(2\)/);
+    expect(String(plan1.stdout)).toContain('DISPATCH: outside-voice ');
+    expect(String(plan1.stdout)).toContain('SKIP: specialists, red-team and adversarial-native');
+    const fp1 = /fingerprint=([0-9a-f]+)/.exec(String(plan1.stdout))?.[1];
+    expect(fp1).toBeTruthy();
+
+    // Launch actual official voices_only dispatch pass WITH manifest and ledger (zero Step 9 specialists).
+    const out1 = path.join(runsRoot, 'voices-p1');
+    const disp1 = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', out1, '--pass', 'p1', '--voices', '--', '--gate-tagged', '0']);
+    expect(disp1.status, String(disp1.stdout) + String(disp1.stderr)).toBe(0);
+    const manifest1Path = path.join(out1, 'pass-manifest.json');
+    const manifest1 = JSON.parse(fs.readFileSync(manifest1Path, 'utf8'));
+    expect(manifest1.voices_only).toBe(true);
+    expect(manifest1.round_id).toBeTruthy();
+    expect(f.run('gstack-review-dispatch', ['stage', '--manifest', manifest1Path, '--stage', 'voices']).status).toBe(0);
+    expect(fs.existsSync(path.join(out1, 'review-ledger.jsonl'))).toBe(true);
+    expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(1);
+
+    // Log ONE completed Step 11 adversarial-review row (ship/sections/adversarial.md:270 shape, verified tree, qualified ledger_id).
+    const since = new Date(Date.now() - 60_000).toISOString();
+    f.logReview({
+      status: 'issues_found',
+      source: 'codex',
+      host: 'claude',
+      outside_provider: 'codex',
+      outside_status: 'completed',
+      phase: 'adversarial',
+      tier: 'always',
+      gate: 'informational',
+      completed: true,
+      converged: false,
+      findings: [
+        { fingerprint: 'docs/guide.md:4:citation', ledger_id: 'p1/m1', severity: 'CRITICAL', blocking: true, raised_by: 'outside-voice', action: 'open' },
+      ],
+    }, 'adversarial-review');
+    const afterR1 = readBranchRoundSummary(f.dir, f.env)!;
+    expect(afterR1.rounds).toBe(1);
+    expect(afterR1.records).toHaveLength(1);
+    expect(afterR1.records[0]?.status).toBe('issues_found');
+    expect(afterR1.unresolved_blockers).toEqual(['docs/guide.md:4:citation']);
+    expect(afterR1.evidence.valid).toBe(false);
+
+    // Commit 2: second dated human build-evidence doc bringing numbers from 2 -> 15 (changed fingerprint) + inline relative Markdown link + fix trailer.
+    const measurements = Array.from({ length: 13 }, (_, i) => `- Run ${i + 1}: ${(i + 1) * 10}ms`).join('\n');
+    f.commitFile('docs/build-evidence.md', `# Build Evidence (2026-12-13)\n\n${measurements}\n`, 'docs: add dated build evidence note');
+    const c2 = f.commitFile(
+      'docs/guide.md',
+      '# Build Guide\n\n- Cold build: 12ms\n- Peak memory: 256ms\n\nSee [build evidence](docs/build-evidence.md).\n',
+      'docs: link build evidence note\n\nReview-Finding: p1/m1',
+    );
+    expect(f.run('gstack-ship-preflight', ['--base', 'main', '--run', 'docs-2to15-r2']).status).toBe(0);
+    // --pass 1 is still refused (0 local Step 9 completions), and plan charges 1 spent round independent of changed-numbers eligibility.
+    expect(f.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--last', 'full', '--pass', '1', '--range-base', c1.head, '--adversarial-ran', '--fixed-blocking']).status).toBe(2);
+    const plan2 = f.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--last', 'full', '--pass', '0', '--range-base', c1.head, '--adversarial-ran', '--fixed-blocking']);
+    expect(plan2.status, String(plan2.stderr)).toBe(0);
+    expect(String(plan2.stdout)).toMatch(/numbers=yes\(15\)/);
+    const fp2 = /fingerprint=([0-9a-f]+)/.exec(String(plan2.stdout))?.[1];
+    expect(fp2).toBeTruthy();
+    expect(fp2).not.toBe(fp1);
+    expect(String(plan2.stdout)).toContain('PASS_COUNT: finished=0 next_pass=1');
+    expect(String(plan2.stdout)).toContain(`REVIEW_EVIDENCE: none head=${c2.head} tree=${c2.tree}`);
+    expect(String(plan2.stdout)).toContain('rounds=1/2');
+
+    // Second official voices_only pass reaches 2/2 (still 0 Step 9 rows); gstack-ship-receipt stop writes passes=0, rounds=2 and blocks any 3rd send BEFORE manifest creation locally and on a fresh holder.
+    const out2 = path.join(runsRoot, 'voices-p2');
+    const disp2 = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', out2, '--pass', 'p2', '--voices', '--', '--gate-tagged', '0', '--last', 'full', '--pass', '0', '--range-base', c1.head, '--adversarial-ran', '--fixed-blocking']);
+    expect(disp2.status, String(disp2.stderr)).toBe(0);
+    expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(2);
+    f.logReview({
+      status: 'issues_found', source: 'codex', host: 'claude', outside_provider: 'codex', outside_status: 'completed',
+      phase: 'adversarial', tier: 'always', gate: 'informational', completed: true, converged: false,
+      findings: [{ fingerprint: 'docs/build-evidence.md:3:claim', ledger_id: 'p2/m1', severity: 'CRITICAL', blocking: true, raised_by: 'outside-voice', action: 'open' }],
+    }, 'adversarial-review');
+    expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(2);
+
+    // Exact CLI regression: restart via --pass p3-voices --voices WITHOUT flags on the SAME head H2 MUST block BEFORE creating any manifest.
+    const p3SameHeadOut = path.join(runsRoot, 'p3-voices-same-head');
+    const disp3VoicesSame = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', p3SameHeadOut, '--pass', 'p3-voices', '--voices']);
+    expect(disp3VoicesSame.status).toBe(3);
+    expect(String(disp3VoicesSame.stdout)).toContain('PR_ROUND_CAP:');
+    expect(fs.existsSync(path.join(p3SameHeadOut, 'pass-manifest.json'))).toBe(false);
+    expect(fs.existsSync(p3SameHeadOut)).toBe(false);
+
+    const stopBody = path.join(runsRoot, 'stop-body-2to15.md');
+    fs.writeFileSync(stopBody, '## Summary\n\nBuild guide update.\n');
+    const stopped = f.run('gstack-ship-receipt', ['stop', '--body', stopBody, '--run', 'docs-2to15-r2', '--since', since]);
+    expect(stopped.status, String(stopped.stderr)).toBe(0);
+    // Fresh worker reading stopBody sees rounds=2, full=2 despite passes=0, and blocks --pass p3-voices --voices without flags BEFORE manifest creation.
+    const freshHolder = makeFixture('feat-fresh-holder-2to15');
+    const freshHist = freshHolder.run('gstack-ship-receipt', ['history', '--body', stopBody, '--pr', '98']);
+    expect(freshHist.status, String(freshHist.stderr)).toBe(0);
+    expect(String(freshHist.stdout)).toMatch(/^PR_REVIEW_HISTORY: pr=#98 rounds=2 cap=2 full=2 /m);
+    expect(String(freshHist.stdout)).toContain('PR_REVIEW_FLAGS: --prior-rounds 2 --prior-full 2');
+    const freshPrJson = path.join(runsRoot, 'fresh-2to15-pr.json');
+    fs.writeFileSync(freshPrJson, JSON.stringify({ body: fs.readFileSync(stopBody, 'utf8') }));
+    const ghUrlFresh = 'https://github.com/fx/fx.git';
+    freshHolder.git('config', `url.${freshHolder.bare}.insteadOf`, ghUrlFresh);
+    freshHolder.git('config', 'remote.origin.url', ghUrlFresh);
+    const freshStub = mkTmp('br-cap-gh-fresh-2to15-');
+    fs.writeFileSync(path.join(freshStub, 'gh'), `#!/bin/sh\ncase "$*" in *"pr view"*) cat '${freshPrJson}';; *"pr list"*) echo 98;; *) exit 1;; esac\n`, { mode: 0o755 });
+    const freshVoicesOut = path.join(runsRoot, 'fresh-p3-voices');
+    const freshDisp3Voices = freshHolder.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', freshVoicesOut, '--pass', 'p3-voices', '--voices'], { PATH: freshStub + path.delimiter + (freshHolder.env.PATH ?? '') });
+    expect(freshDisp3Voices.status).toBe(3);
+    expect(String(freshDisp3Voices.stdout)).toContain('PR_ROUND_CAP:');
+    expect(fs.existsSync(path.join(freshVoicesOut, 'pass-manifest.json'))).toBe(false);
+    expect(fs.existsSync(freshVoicesOut)).toBe(false);
+
+    // Local 3rd send on a subsequent commit via both plain pass and --pass p3-voices --voices without flags also refuses BEFORE manifest creation.
+    f.commitFile('docs/guide.md', '# Build Guide\n\n- Cold build: 12ms\n- Peak memory: 256ms\n\nSee [build evidence](docs/build-evidence.md) (updated).\n', 'docs: follow-up tweak');
+    const p3NewHeadVoicesOut = path.join(runsRoot, 'p3-voices-new-head');
+    const disp3NewHeadVoices = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', p3NewHeadVoicesOut, '--pass', 'p3-voices', '--voices']);
+    expect(disp3NewHeadVoices.status).toBe(3);
+    expect(String(disp3NewHeadVoices.stdout)).toContain('PR_ROUND_CAP:');
+    expect(fs.existsSync(path.join(p3NewHeadVoicesOut, 'pass-manifest.json'))).toBe(false);
+    const disp3 = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'voices-p3'), '--pass', 'p3', '--', '--gate-tagged', '0']);
+    expect(disp3.status).toBe(3);
+    expect(String(disp3.stdout)).toContain('PR_ROUND_CAP:');
+    expect(fs.existsSync(path.join(runsRoot, 'voices-p3', 'pass-manifest.json'))).toBe(false);
+
+    // 2. Locked pre-review nonexecution/stop negative control: bare standalone adversarial-review with NO official dispatch stays 0 rounds.
+    const fBare = makeFixture('feat-bare-prereview-adv');
+    fBare.logReview({ status: 'issues_found', completed: true, converged: false, findings: [{ fingerprint: 'src/a.ts:1:adversarial', severity: 'CRITICAL', blocking: true, action: 'open' }] }, 'adversarial-review');
+    expect(readBranchRoundSummary(fBare.dir, fBare.env)!.rounds).toBe(0);
+
+    // 3. Normal multi-row control: Step 9 pass + Step 11 pass --voices + review + adversarial-review + codex-review on same (head, tree) counts ONCE.
+    const fMulti = makeFixture('feat-normal-multirow');
+    const mOut1 = path.join(runsRoot, 'multi-p1');
+    const mOutVoices = path.join(runsRoot, 'multi-p1-voices');
+    expect(fMulti.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', mOut1, '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(0);
+    expect(fMulti.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', mOutVoices, '--pass', 'p1v', '--voices', '--', '--gate-tagged', '0']).status).toBe(0);
+    fMulti.logReview({ pass: 1, review_scope: 'frozen', completed: true, converged: true, status: 'clean', issues_found: 0, findings: [] }, 'review');
+    fMulti.logReview({ status: 'clean', source: 'codex', outside_status: 'completed', completed: true, converged: true, findings: [] }, 'adversarial-review');
+    fMulti.logReview({ status: 'clean', completed: true, converged: true, findings: [] }, 'codex-review');
+    const multiSummary = readBranchRoundSummary(fMulti.dir, fMulti.env)!;
+    expect(multiSummary.rounds).toBe(1);
+    expect(multiSummary.records).toHaveLength(1);
+    expect(multiSummary.evidence.valid).toBe(true);
   }, 180_000);
 });

@@ -152,7 +152,8 @@ function integrate(cwd: string, base: string, run: string | undefined, r: Report
     if (flagsLine) {
       const parsedFlags = parsePlanHistoryArgs(flagsLine.slice('PR_REVIEW_FLAGS: '.length).trim().split(/\s+/));
       if (parsedFlags.priorRounds > 0 || parsedFlags.priorFull > 0) {
-        try { recordExternalPrHistory(cwd, process.env, { priorRounds: parsedFlags.priorRounds, priorFull: parsedFlags.priorFull }); } catch {}
+        const persisted = recordExternalPrHistory(cwd, process.env, { priorRounds: parsedFlags.priorRounds, priorFull: parsedFlags.priorFull });
+        if (!persisted.ok) { r.stop(`could not persist PR #${n} review history (${flagsLine.slice('PR_REVIEW_FLAGS: '.length).trim()}) into branch round ledger: ${persisted.error}`); return false; }
       }
     }
     const reused = histLines.find(l => l.startsWith('PR_REVIEW_RUN_USED: '));

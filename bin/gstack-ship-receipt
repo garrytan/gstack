@@ -592,7 +592,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   if (out && (!fs.existsSync(out) || fs.readFileSync(out, 'utf8') !== block)) fs.writeFileSync(out, block);
   if (receipt.review_loop && receipt.review_loop.passes > 0) {
     const recTree = product.head_tree ?? git(['rev-parse', '--verify', '--quiet', `${receipt.head}^{tree}`], repoRoot) ?? '';
-    if (recTree) recordBranchReceiptRounds(repoRoot, process.env, { run: receipt.run, head: receipt.head, tree: recTree, passes: receipt.review_loop.passes, base });
+    if (recTree) recordBranchReceiptRounds(repoRoot, process.env, { run: receipt.run, head: receipt.head, tree: recTree, passes: Math.max(receipt.review_loop.passes, Math.max(0, (receipt.review_loop.rounds ?? 0) - (receipt.review_loop.fix_checks ?? 0))), base });
   }
   process.stderr.write(receiptSummaryLine(receipt) + '\n');
   process.stdout.write(json ? JSON.stringify(receipt) + '\n' : block);
@@ -1696,7 +1696,9 @@ function cmdStop(rest: string[]): number {
   const headNow = git(['rev-parse', 'HEAD'], repoRoot) ?? '';
   const found = stopFrom(rows, since, { treeOf: c => git(['rev-parse', '--verify', '--quiet', `${c}^{tree}`], repoRoot), onHead: c => ancestorIn(repoRoot)(c, headNow) });
   if (!found.ok) { process.stderr.write(`${resultLine('gstack-ship-receipt stop', 'STOP_UNBOUND', `${found.why}; no stop record`)}\n`); return EXIT.refused; }
-  const loop = parseReviewLoop(stopReviewLoop(rows, since));
+  const rawStopLoop = stopReviewLoop(rows, since);
+  const preStopBranch = (() => { try { return readBranchRoundSummary(repoRoot, process.env); } catch { return null; } })();
+  const loop = parseReviewLoop(preStopBranch && preStopBranch.rounds > (rawStopLoop.rounds ?? 0) ? { ...rawStopLoop, rounds: preStopBranch.rounds } : rawStopLoop);
   const err = read?.ok ? postBody(rest, read.pr, removeReceiptFooter(placeRunEntry(read.body, stopMarker({ head: found.head, tree: found.tree, run, review_loop: loop })))) : null;
   if (err) { process.stderr.write(`gstack-ship-receipt stop: ${err}; nothing recorded\n`); return EXIT.fail; }
   const marked = changeRunRecord(repoRoot, 'stop', run, { stop: { head: found.head, tree: found.tree } });

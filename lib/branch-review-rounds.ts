@@ -14,7 +14,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { branchKey, type Env } from './approval-record';
 import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin-context';
-import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, isInFlightPass1Start, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowOpenBlockers, writeLedgerFileJson, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
+import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasVoiceRowAt, isInFlightPass1Start, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowOpenBlockers, writeLedgerFileJson, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
 export { MAX_INCOMPLETE_RETRIES, type UnconsumedReviewStart } from './branch-review-starts';
 import { gateKey, readGateDispositions, type GateDisposition } from './gate-dispositions';
 import { prReviewHistory, stopRowTime } from './pr-review-history';
@@ -40,7 +40,7 @@ export interface BranchReviewRound {
   id: string;
   round_kind: 'full' | 'scoped';
   source: 'dispatch' | 'review-log' | 'stop' | 'receipt';
-  run?: string; pass_id?: string; out?: string; ledger?: string; merged?: string;
+  run?: string; pass_id?: string; out?: string; ledger?: string; merged?: string; voices_only?: true;
   head: string; tree: string; wtree?: string; base?: string;
   started_at: string; completed_at?: string;
   status: 'in_progress' | 'clean' | 'issues_found' | 'stopped';
@@ -239,8 +239,9 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
     ...r, blocking_open: [...r.blocking_open], evidence_paths: [...r.evidence_paths],
   }));
   const matchedIdx = new Set<number>();
-
-  for (const row of readShipReviewRows(reviewLogPath)) {
+  const dispatchedCommits = new Set<string>(), dispatchedTrees = new Set<string>();
+  for (const r of baseRecords) if (r.source === 'dispatch') { dispatchedCommits.add(r.head); dispatchedCommits.add(r.head.slice(0, 7)); if (r.tree) dispatchedTrees.add(r.tree); }
+  for (const row of readShipReviewRows(reviewLogPath, { dispatchedCommits, dispatchedTrees })) {
     const rawCommit = typeof row.commit_full === 'string' && SHA40.test(row.commit_full) ? row.commit_full : String(row.commit ?? '');
     const { head: commitFull, tree } = resolveCommit(cwd, rawCommit, rev.tree);
     const wtree = typeof row.review_binding?.end_wtree === 'string' && SHA40.test(row.review_binding.end_wtree)
@@ -451,7 +452,8 @@ function checkManifestGate(
     (meta.round_id && r.id === meta.round_id)
     || (meta.out && matchesAdmittedOut(meta.out, r.out) && (!meta.pass || !r.pass_id || r.pass_id === meta.pass)),
   );
-  if (matched || meta.voices_only || meta.next === 'targeted' || summary.rounds < summary.cap) {
+  const sameStep9 = summary.records.some(r => r.head === summary.revision.head && r.tree === summary.revision.tree && !r.voices_only && r.pass_id !== 'codex-review');
+  if (matched || (meta.voices_only && sameStep9) || meta.next === 'targeted' || summary.rounds < summary.cap) {
     return { allowed: true, mode: 'resume', summary, lines: [] };
   }
   const why = `manifest ${manifestPath} is not an admitted round and branch ${summary.branch} has reached the ${summary.cap}-round cap (${summary.rounds}/${summary.cap})`;
@@ -491,28 +493,19 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   }
   if ((opts.voicesOnly || opts.nextStep === 'voices') && opts.kind !== 'stage') {
     const capRefusedHere = ledger.stops.some(s => s.source === 'cap-refusal' && s.head === rev.head && s.tree === rev.tree);
-    const sameReviewedTree = summary.records.some(r => r.head === rev.head && r.tree === rev.tree);
-    if (!capRefusedHere && (summary.rounds < summary.cap || sameReviewedTree)) {
-      return { allowed: true, mode: 'non-round', summary, lines: [] };
-    }
+    const hasStep9 = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.pass_id !== 'codex-review');
+    const voiceDone = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && (r.voices_only || r.pass_id === 'codex-review')) || hasVoiceRowAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''));
+    if (!capRefusedHere && hasStep9 && !voiceDone) return { allowed: true, mode: 'non-round', summary, lines: [] };
   }
 
-  if (opts.kind === 'render' && opts.out) {
-    const inProg = ledger.rounds.find(r => matchesAdmittedOut(opts.out, r.out) && inspectDispatchRound(r).state === 'in_progress');
-    if (inProg) return { allowed: true, mode: 'resume', summary, lines: [] };
+  if (opts.kind === 'render' && opts.out && ledger.rounds.some(r => matchesAdmittedOut(opts.out, r.out) && inspectDispatchRound(r).state === 'in_progress')) {
+    return { allowed: true, mode: 'resume', summary, lines: [] };
   }
-
   const failedSameRev = retryable.findLast(r => r.head === rev.head && r.tree === rev.tree && (!r.wtree || r.wtree === rev.wtree));
   if (failedSameRev && (opts.kind === 'pass' || opts.kind === 'plan')) {
-    return {
-      allowed: true, mode: 'retry-incomplete', summary, supersedes: failedSameRev.id,
-      lines: [`ROUND_RETRY: superseding incomplete pass ${failedSameRev.pass_id ?? failedSameRev.id} on exact ${rev.head.slice(0, 12)}/${rev.tree.slice(0, 12)} without consuming an extra round`],
-    };
+    return { allowed: true, mode: 'retry-incomplete', summary, supersedes: failedSameRev.id, lines: [`ROUND_RETRY: superseding incomplete pass ${failedSameRev.pass_id ?? failedSameRev.id} on exact ${rev.head.slice(0, 12)}/${rev.tree.slice(0, 12)} without consuming an extra round`] };
   }
-
-  if (summary.rounds < summary.cap) {
-    return { allowed: true, mode: 'normal', summary, lines: summary.rounds > 0 ? [formatEvidenceLine(summary.evidence)] : [] };
-  }
+  if (summary.rounds < summary.cap) return { allowed: true, mode: 'normal', summary, lines: summary.rounds > 0 ? [formatEvidenceLine(summary.evidence)] : [] };
 
   const lines = formatCapEscalation(summary);
   return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines };
@@ -538,23 +531,30 @@ function absorbExternalPrior(ledger: BranchRoundLedger, summary: BranchRoundSumm
   if (nextExtF > (ledger.external_prior_full ?? 0)) { ledger.external_prior_full = nextExtF; dirty = true; }
   return dirty;
 }
-export function recordExternalPrHistory(cwd: string, env: Env = process.env, opts: { priorRounds?: number; priorFull?: number; branch?: string } = {}): void {
-  if (!((opts.priorRounds ?? 0) > 0 || (opts.priorFull ?? 0) > 0)) return;
-  withGateLock(cwd, () => {
-    claimSlugForWrite(cwd, env);
-    const s = readBranchRoundSummary(cwd, env, { branch: opts.branch });
-    if (!s) return;
-    const l = readBranchRoundLedger(s.file, s.branch, s.slug);
-    if (absorbExternalPrior(l, s, opts.priorRounds, opts.priorFull)) writeBranchRoundLedger(s.file, l);
-  });
+export function recordExternalPrHistory(cwd: string, env: Env = process.env, opts: { priorRounds?: number; priorFull?: number; branch?: string } = {}): { ok: true } | { ok: false; error: string } {
+  if (!((opts.priorRounds ?? 0) > 0 || (opts.priorFull ?? 0) > 0)) return { ok: true };
+  try {
+    const held = withGateLock(cwd, () => {
+      claimSlugForWrite(cwd, env);
+      const s = readBranchRoundSummary(cwd, env, { branch: opts.branch });
+      if (!s) return { ok: false as const, error: 'unable to resolve exact branch revision' };
+      const l = readBranchRoundLedger(s.file, s.branch, s.slug);
+      if (absorbExternalPrior(l, s, opts.priorRounds, opts.priorFull)) writeBranchRoundLedger(s.file, l);
+      return { ok: true as const };
+    });
+    return 'code' in held ? { ok: false, error: `${held.code}: ${held.message}` } : held;
+  } catch (e: unknown) { return { ok: false, error: (e as Error)?.message ?? String(e) }; }
 }
-export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = process.env, opts: { priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full'; branch?: string } = {}): BranchRoundSummary | null {
+export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = process.env, opts: { priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full'; branch?: string } = {}): { summary: BranchRoundSummary | null; priorRounds: number; priorFull: number; persistError?: string } {
+  const prR = opts.priorRounds ?? 0, prF = opts.priorFull ?? 0;
   const s = readBranchRoundSummary(cwd, env, opts);
-  if (!s || (opts.priorRounds ?? 0) > 0 || (opts.priorFull ?? 0) > 0 || s.rounds >= s.cap || s.rounds > s.records.length) return s;
+  if (!s || prR > 0 || prF > 0 || s.rounds >= s.cap) return { summary: s, priorRounds: prR, priorFull: prF };
   const found = discoverOpenPrHistory(cwd, base, env);
-  if (!found) return s;
-  recordExternalPrHistory(cwd, env, { ...found, branch: opts.branch });
-  return readBranchRoundSummary(cwd, env, opts);
+  if (!found) return { summary: s, priorRounds: prR, priorFull: prF };
+  const persisted = recordExternalPrHistory(cwd, env, { ...found, branch: opts.branch });
+  const nextR = Math.max(prR, found.priorRounds), nextF = Math.max(prF, found.priorFull);
+  const summary = readBranchRoundSummary(cwd, env, { ...opts, ...(persisted.ok ? {} : { priorRounds: nextR, priorFull: nextF }) });
+  return { summary, priorRounds: nextR, priorFull: nextF, ...(persisted.ok ? {} : { persistError: persisted.error }) };
 }
 
 export function recordCapRefusal(cwd: string, env: Env = process.env, opts: { run?: string; reason?: string; branch?: string; priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full' } = {}): BranchRoundSummary | null {
@@ -619,7 +619,7 @@ export function recordDispatchedRound(
     }
 
     const round: BranchReviewRound = {
-      id: `dispatch:${outCanon}`, round_kind: 'full', source: 'dispatch',
+      id: `dispatch:${outCanon}`, round_kind: 'full', source: 'dispatch', ...(opts.voicesOnly ? { voices_only: true as const } : {}),
       ...(run ? { run } : {}), pass_id: opts.passId, out: outCanon, ledger: ledgerCanon, merged: mergedCanon,
       head: rev.head, tree: rev.tree, wtree: rev.wtree, base: opts.base,
       started_at: now, status: 'in_progress', blocking_open: [], evidence_paths: evidence,

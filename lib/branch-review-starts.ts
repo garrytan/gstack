@@ -119,7 +119,10 @@ const rowTreeKey = (r: Record<string, any>): string => {
   return '';
 };
 
-export function readShipReviewRows(reviewLogPath: string): Record<string, any>[] {
+export function readShipReviewRows(
+  reviewLogPath: string,
+  opts: { dispatchedCommits?: ReadonlySet<string>; dispatchedTrees?: ReadonlySet<string> } = {},
+): Record<string, any>[] {
   if (!fs.existsSync(reviewLogPath)) return [];
   let text = '';
   try { text = fs.readFileSync(reviewLogPath, 'utf8'); } catch { return []; }
@@ -143,6 +146,11 @@ export function readShipReviewRows(reviewLogPath: string): Record<string, any>[]
       if (deduped.has(key)) deduped.delete(key);
       deduped.set(key, r);
     } else if (r.skill === 'codex-review') {
+      voiceRows.push({ row: r, commit, tree });
+    } else if (
+      (r.skill === 'adversarial-review' || r.skill === 'edge-case-audit')
+      && (opts.dispatchedCommits?.has(commit) || opts.dispatchedCommits?.has(commit.slice(0, 7)) || (!!tree && !!opts.dispatchedTrees?.has(tree)))
+    ) {
       voiceRows.push({ row: r, commit, tree });
     }
   }
@@ -179,6 +187,27 @@ export function readShipReviewRows(reviewLogPath: string): Record<string, any>[]
     });
   }
   return out;
+}
+
+export function hasVoiceRowAt(
+  reviewLogPath: string,
+  rev: { head: string; tree: string },
+  resolveCommitFn: (commit: string) => { head: string; tree: string },
+): boolean {
+  if (!fs.existsSync(reviewLogPath)) return false;
+  let text = '';
+  try { text = fs.readFileSync(reviewLogPath, 'utf8'); } catch { return false; }
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    let r: Record<string, any>;
+    try { r = JSON.parse(line); } catch { continue; }
+    if (!r || typeof r !== 'object' || Array.isArray(r) || r.via !== 'ship' || !VOICE_START_SKILLS.has(String(r.skill ?? ''))) continue;
+    const rawCommit = typeof r.commit_full === 'string' && SHA40_RE.test(r.commit_full) ? r.commit_full : String(r.commit ?? '');
+    if (!rawCommit) continue;
+    const resolved = resolveCommitFn(rawCommit);
+    if (resolved.head === rev.head || (resolved.tree && resolved.tree === rev.tree)) return true;
+  }
+  return false;
 }
 
 export function readVoiceOpenBlockersAt(
@@ -468,7 +497,6 @@ export function discoverOpenPrHistory(
   base: string,
   env: Env = process.env,
 ): { priorRounds: number; priorFull: number } | null {
-  if (env.GSTACK_SKIP_GH_HISTORY === '1') return null;
   const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
   const origin = spawnSync('git', ['config', '--get', 'remote.origin.url'], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv });
   const url = String(origin.stdout ?? '').trim();

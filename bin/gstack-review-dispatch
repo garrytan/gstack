@@ -171,8 +171,18 @@ function render(): number {
   if (!role || !BRIEF_ROLES.includes(role) || !out) { process.stderr.write(`gstack-review-dispatch render: needs --role <${BRIEF_ROLES.join('|')}> and --out <dir>\n`); return EXIT.usage; }
   const renderRoot = checkoutRoot();
   const renderDiffBase = flag('--diff-base');
-  if (role !== 'targeted' && role !== 'audit' && !!renderDiffBase && git(['rev-parse', '--verify', '--quiet', `${renderDiffBase}^{commit}`]) !== null) hydrateExternalPrHistory(renderRoot, resolveBaseBranch(renderRoot, flag('--base')), process.env);
-  const renderGate = evaluateDispatchGate(renderRoot, process.env, { kind: 'render', out, role });
+  let renderPrior: { priorRounds?: number; priorFull?: number } = {};
+  if (role !== 'targeted' && role !== 'audit' && !!renderDiffBase && git(['rev-parse', '--verify', '--quiet', `${renderDiffBase}^{commit}`]) !== null) {
+    const hydrated = hydrateExternalPrHistory(renderRoot, resolveBaseBranch(renderRoot, flag('--base')), process.env);
+    if (hydrated.priorRounds > 0 || hydrated.priorFull > 0) renderPrior = { priorRounds: hydrated.priorRounds, priorFull: hydrated.priorFull };
+    if (hydrated.persistError) {
+      const prefix = hydrated.summary && hydrated.summary.rounds >= hydrated.summary.cap ? `PR_ROUND_CAP: branch=${hydrated.summary.branch} rounds=${hydrated.summary.rounds}/${hydrated.summary.cap} ` : 'STOP_RECORD: reason=PR_HISTORY_PERSIST_FAILED ';
+      process.stdout.write(`${prefix}(discovered PR review history could not be persisted: ${hydrated.persistError})\n`);
+      process.stderr.write(`gstack-review-dispatch render: PR_HISTORY_PERSIST_FAILED (${hydrated.persistError})\n`);
+      return EXIT.refused;
+    }
+  }
+  const renderGate = evaluateDispatchGate(renderRoot, process.env, { kind: 'render', out, role, ...renderPrior });
   if (renderGate && !renderGate.allowed) {
     recordCapRefusal(renderRoot, process.env, { run: activeRunId(renderRoot), reason: renderGate.reason });
     process.stdout.write(renderGate.lines.join('\n') + '\n');
@@ -562,11 +572,21 @@ function pass(): number {
   }
   const preRoot = git(['rev-parse', '--show-toplevel'])?.trim() ?? process.cwd();
   const preHistory = parsePlanHistoryArgs(planArgs);
-  if (!planArgs.includes('--post-review') && preHistory.priorRounds === 0 && preHistory.priorFull === 0) hydrateExternalPrHistory(preRoot, base, process.env, preHistory);
-  const text = runPlan('gstack-review-dispatch pass', base, planArgs, false);
+  let effectivePlanArgs = planArgs;
+  if (!planArgs.includes('--post-review') && preHistory.priorRounds === 0 && preHistory.priorFull === 0) {
+    const hydrated = hydrateExternalPrHistory(preRoot, base, process.env, preHistory);
+    if (hydrated.priorRounds > 0 || hydrated.priorFull > 0) effectivePlanArgs = [...planArgs, '--prior-rounds', String(hydrated.priorRounds), '--prior-full', String(hydrated.priorFull)];
+    if (hydrated.persistError) {
+      const prefix = hydrated.summary && hydrated.summary.rounds >= hydrated.summary.cap ? `PR_ROUND_CAP: branch=${hydrated.summary.branch} rounds=${hydrated.summary.rounds}/${hydrated.summary.cap} ` : 'STOP_RECORD: reason=PR_HISTORY_PERSIST_FAILED ';
+      process.stdout.write(`${prefix}(discovered PR review history could not be persisted: ${hydrated.persistError})\n`);
+      process.stderr.write(`gstack-review-dispatch pass: PR_HISTORY_PERSIST_FAILED (${hydrated.persistError})\n`);
+      return EXIT.refused;
+    }
+  }
+  const text = runPlan('gstack-review-dispatch pass', base, effectivePlanArgs, false);
   if (text.stopLine) { process.stderr.write(text.stopLine + '\n'); return EXIT.fail; }
   if (text.status !== 0) { process.stdout.write(text.stdout ?? ''); process.stderr.write(text.stderr ?? ''); return EXIT.fail; }
-  const j = runPlan('gstack-review-dispatch pass', base, planArgs, true);
+  const j = runPlan('gstack-review-dispatch pass', base, effectivePlanArgs, true);
   if (j.stopLine) { process.stderr.write(j.stopLine + '\n'); return EXIT.fail; }
   if (j.status !== 0) { process.stderr.write(j.stderr ?? ''); return EXIT.fail; }
   const p = JSON.parse(j.stdout) as PlanScopeJson & { next: { step: string; readOnly?: true }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string } | null; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders; branch_round_cap?: { blocked?: boolean; reason?: string | null; lines?: string[] } };
@@ -574,7 +594,7 @@ function pass(): number {
   const fixChecks = step === 'fix-check' ? [] : p.dispatches.filter(d => d.role === 'fix-check');
   const planLines = [...text.stdout.trimEnd().split('\n'), ...fixChecks.map(d => `FIX_CHECK: planned effort=${d.effort} (Step 3.5 runs it on its own; not in this manifest)`)];
   const root = git(['rev-parse', '--show-toplevel'])?.trim() ?? process.cwd();
-  const planHistory = parsePlanHistoryArgs(planArgs);
+  const planHistory = parsePlanHistoryArgs(effectivePlanArgs);
   if (p.branch_round_cap?.blocked) {
     recordCapRefusal(root, process.env, { run: activeRunId(root), reason: p.branch_round_cap.reason ?? 'PR_ROUND_CAP', ...planHistory });
     process.stdout.write(planLines.join('\n') + '\n');
@@ -585,7 +605,7 @@ function pass(): number {
   const passLedger = flag('--ledger') ?? path.join(out, 'review-ledger.jsonl');
   const passMerged = path.join(path.resolve(out), 'merged.jsonl');
   let admittedRound: { id: string; head: string; tree: string } | undefined;
-  if (step === 'full' || step === 'scoped') {
+  if (step === 'full' || step === 'scoped' || (step === 'voices' && own.includes('--voices'))) {
     const admitted = recordDispatchedRound(root, process.env, {
       out, passId: id, ledger: passLedger, merged: passMerged, base,
       run: activeRunId(root), voicesOnly: own.includes('--voices'), nextStep: step, ...planHistory,
