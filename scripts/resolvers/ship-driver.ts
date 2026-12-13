@@ -21,7 +21,7 @@ export const SHIP_DRIVER_STOPS: Array<{ when: string; read: string }> = [
   { when: 'plan items NOT DONE or UNVERIFIABLE', read: 'sections/plan-completion.md#gate-logic' },
   { when: '`NEXT: stop`', read: 'sections/review-army.md#decide-whether-to-repeat-step-9' },
   { when: 'a `REVIEW_SCOPE_*` refusal, the review-log row', read: 'sections/review-army.md#step-94-fix-first-and-persistence' },
-  { when: 'native adversarial incomplete, queued fixes', read: 'sections/adversarial.md#finish-the-adversarial-phase' },
+  { when: '`REVIEW_BLOCKED:`, native incomplete, queued fixes', read: 'sections/adversarial.md#finish-the-adversarial-phase' },
   { when: 'Step 11.5 mismatch', read: 'sections/release-prep.md#step-115-bind-the-reviews' },
   { when: 'a `version` STOP', read: 'sections/release-prep.md#step-12-version-bump-auto-decide' },
   { when: '`Documentation: blocked` or a `DOCS_CAP:` over', read: 'sections/documentation.md#blocked-recovery' },

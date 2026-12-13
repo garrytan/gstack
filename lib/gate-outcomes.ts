@@ -1,12 +1,13 @@
 /**
  * INV-1 gate outcome contract: every gate or outside review ends as
- * `ran` (with findings or a verdict), `not_run` (gstack chose not to run it) or
- * `unavailable` (it tried and could not). Each reason code maps to one state,
+ * `ran` (with findings or a verdict), `not_run` (gstack chose not to run it),
+ * `unavailable` (it tried and could not), or `blocked` (stopped fail-closed
+ * before dispatch with incomplete coverage). Each reason code maps to one state,
  * one stable anchor in docs/troubleshooting.md and one fix action; the
  * validator prints these lines and test/troubleshooting-anchors.test.ts checks
  * every anchor exists. Add a row here before printing a new reason anywhere.
  */
-export type GateState = 'ran' | 'not_run' | 'unavailable';
+export type GateState = 'ran' | 'not_run' | 'unavailable' | 'blocked';
 
 export interface GateOutcome {
   state: GateState;
@@ -15,6 +16,8 @@ export interface GateOutcome {
   /** What happened, in plain words; `<detail>` adds the real value (exit code, stderr line). */
   summary: string;
   fix: string;
+  /** Explicit machine-readable next action for callers handling refused or blocked outcomes. */
+  next_action?: string;
 }
 
 export const GATE_OUTCOMES = {
@@ -47,6 +50,7 @@ export const GATE_OUTCOMES = {
     state: 'unavailable', anchor: 'outside-review-refused',
     summary: 'the reviewer declined to review',
     fix: 're-run the review; if it declines again, review the change natively',
+    next_action: 'escalate_to_owner_for_refused_review',
   },
   not_reviewed: {
     state: 'unavailable', anchor: 'outside-review-not-reviewed',
@@ -57,6 +61,13 @@ export const GATE_OUTCOMES = {
     state: 'unavailable', anchor: 'outside-review-cyber-policy',
     summary: 'OpenAI declined the review under its cyber-security policy (cyber_policy)',
     fix: "do not send the same brief to another OpenAI model: rerun it on GPT-6 Astra with the read-only correctness brief, or on Gemini 4 Carbon unchanged. Capy's /ship does this once by itself; when every attempt is refused, the second-family read is missing and the PR body says so (https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#outside-review-cyber-policy)",
+    next_action: 'escalate_to_owner_for_refused_review',
+  },
+  pre_dispatch_incompatible: {
+    state: 'blocked', anchor: 'outside-review-pre-dispatch-incompatible',
+    summary: 'the rendered review brief was blocked before dispatch as incompatible with host or policy requirements',
+    fix: 'do not retry, edit, or reroute the rendered brief; record the blocked stop with gstack-ship-receipt stop --ledger <ledger> and escalate to the lane owner to update the prompt template or diff scope (https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#outside-review-pre-dispatch-incompatible)',
+    next_action: 'escalate_to_owner_for_brief_or_scope_repair',
   },
   truncated: {
     state: 'unavailable', anchor: 'outside-review-truncated',
@@ -253,5 +264,6 @@ export function gateOutcomeLine(gate: string, reason: GateReason, detail?: strin
   const what = detail ? `${outcome.summary} (${detail})` : outcome.summary;
   if (outcome.state === 'not_run') return `${gate}: not run (${what}). Fix: ${outcome.fix}.`;
   if (outcome.state === 'ran') return `${gate}: ran, verdict unverified (${what}). Fix: ${outcome.fix}.`;
+  if (outcome.state === 'blocked') return `${gate} blocked: ${what}. No review ran; mandatory review is incomplete, not a pass.${outcome.next_action ? ` Next action: ${outcome.next_action}.` : ''} Fix: ${outcome.fix}.`;
   return `${gate} unavailable: ${what}. No review ran; this is missing coverage, not a pass. Fix: ${outcome.fix}.`;
 }

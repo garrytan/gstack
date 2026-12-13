@@ -20,7 +20,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { isReviewedTreeLine } from './review-brief';
+import { isReviewedTreeLine } from './review-brief-check';
 import { parseVerdict } from './review-verdict';
 
 const SUBJECT = new Set(['proposal', 'proposals', 'propose', 'proposed', 'hold', 'holds', 'held', 'approval', 'approvals', 'pending']);
