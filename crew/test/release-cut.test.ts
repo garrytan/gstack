@@ -1393,6 +1393,51 @@ describe('release-cut: dated incident', () => {
     expect(x.snapshot()).toEqual(before);
   });
 
+  test('publication reads a preview log with terminal escapes but still requires the exact marker, attempt and head', () => {
+    const x = setup();
+    const preview = x.preview();
+    const before = x.snapshot();
+    const receipt = digest('fixture-publication');
+    const comment = { id: 12, user: { id: x.pin.issuer, type: 'Bot' }, created_at: published, updated_at: published,
+      body: `Incident-20261213 publish ${x.pin.tag} ${x.ref} preview=90.2 digest=${preview.digest} receipt=${receipt}` };
+    const run = { ...x.paid, id: 90, run_attempt: 2, path: CUT_WORKFLOW, head_sha: git(x.f.work, 'rev-parse', 'HEAD') };
+    const job = { ...x.checks[0]!, id: 91, name: 'Cut the release', head_sha: run.head_sha };
+    const logs = { status: 0, stdout: `\x1b[36mstep\x1b[0m\r\n${published} ${preview.marker}\r\n`, stderr: '' };
+    const gh: Gh = args => {
+      const url = args.at(-1);
+      if (url === `repos/${x.ctx.repo}/issues/${x.pin.stamp.pr}/comments?per_page=100`) return ok([[comment]]);
+      if (url === `repos/${x.ctx.repo}/actions/runs/90`) return ok(run);
+      if (url === `repos/${x.ctx.repo}/actions/runs/90/attempts/2/jobs?per_page=100`) return ok([{ total_count: 1, jobs: [job] }]);
+      if (url === `repos/${x.ctx.repo}/actions/jobs/91/logs`) {
+        if (logs.stdout.includes('\x1b') && !args.includes('--allow-escape-sequences')) {
+          return { status: 1, stdout: '', stderr: 'the response contains terminal escape sequences' };
+        }
+        return logs;
+      }
+      throw new Error('unexpected API request');
+    };
+    const record = () => publicationRecord({ ...x.ctx, gh }, x.pin, preview);
+    expect(record()).toContain(`preview=90.2 digest=${preview.digest} receipt=${receipt} comment=12`);
+    logs.status = 1;
+    expect(record).toThrow('positive-preview-marker');
+    logs.status = 0;
+    const valid = logs.stdout;
+    logs.stdout = '';
+    expect(record).toThrow('positive-preview-marker');
+    logs.stdout = `${published} ${preview.marker} extra`;
+    expect(record).toThrow('positive-preview-marker');
+    logs.stdout = valid;
+    run.run_attempt++;
+    expect(record).toThrow('successful-preview-run');
+    run.run_attempt--;
+    expect(run.head_sha).not.toBe(x.ref);
+    job.head_sha = x.ref;
+    expect(record).toThrow('preview-job');
+    run.head_sha = x.ref;
+    expect(record).toThrow('successful-preview-run');
+    expect(x.snapshot()).toEqual(before);
+  });
+
   test('no fix, missing merge, a later stamp or a previously consumed window never qualify', () => {
     const x = setup(0);
     const before = x.snapshot();

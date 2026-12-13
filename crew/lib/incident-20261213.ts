@@ -372,7 +372,7 @@ export function publicationRecord(c: Context, pin: Candidate, preview: Preview) 
   const jobs = list<Check>(c, `actions/runs/${run.id}/attempts/${run.run_attempt}/jobs`, 'jobs');
   const job = jobs.find(j => j.name === 'Cut the release' && success(j, run.head_sha));
   need(job, 'preview-job');
-  const logs = c.gh(['api', `repos/${c.repo}/actions/jobs/${job.id}/logs`]);
+  const logs = c.gh(['api', '--allow-escape-sequences', `repos/${c.repo}/actions/jobs/${job.id}/logs`]);
   need(logs.status === 0 && logs.stdout.split(/\r?\n/).some(l => l.replace(/^\S+Z /, '') === preview.marker), 'positive-preview-marker');
   return `Incident-20261213: ${reason} plan=${planDigest} preview=${run.id}.${run.run_attempt} digest=${preview.digest} receipt=${match[6]} comment=${latest.id} paid=${preview.evidence.paid} cut=${c.trace} notes=${hash(preview.p.notes)}`;
 }
