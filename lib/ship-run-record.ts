@@ -18,6 +18,7 @@ import { spawnSync } from './spawn-sync';
 export type RunState = 'open' | 'stopped' | 'finished' | 'abandoned';
 export interface RunStopBlocked {
   kind: 'pre_dispatch_incompatible' | 'returned_refusal';
+  reader?: string;
   role?: string;
   pass?: string;
   brief_sha?: string;
@@ -27,7 +28,7 @@ export interface RunStopBlocked {
 }
 export interface RunRecord {
   v: 1; run: string; state: RunState; pr?: number; head: string; started_at: string; beat_at: string;
-  stop?: { head: string; tree: string; blocked?: RunStopBlocked };
+  stop?: { head: string; tree: string; blocked?: RunStopBlocked; blocked_all?: RunStopBlocked[] };
   claim?: { grant: string; stop_run?: string; stop_head: string; findings: string[]; pr?: number };
   ended_by?: string; reason?: string;
   /** The harness process preflight ran under (GST-3546): once it is provably gone, abandon takes the run at any age and it stops holding gstack upgrades. */

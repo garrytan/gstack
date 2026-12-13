@@ -61,7 +61,7 @@ const KEY_ORDER: Array<keyof ShipReceipt | 'docs' | 'run_manifest'> = [
   'schema_version', 'pr', 'head', 'version', 'base', 'gated_tree', 'predecessor', 'tree', 'gate_reuse', 'gate', 'ci', 'ci_carried', 'spend_usd', 'calls',
   'session_kind', 'artifacts_consumed', 'run', 'thread', 'policy', 'queue_mode', 'preregistration', 'history',
   'head_tree', 'product_patch_id', 'gstack_version', 'review_depth', 'pregate', 'requires_remote', 'issues', 'approval', 'docs', 'review_loop',
-  'cleared_by_trailer', 'cleared_by_review', 'ruled_notes', 'gate_dispositions', 'mechanical', 'review_targeted', 'outside_voice', 'design', 'review_exclude', 'review_exclude_fallback', 'docs_audit_read', 'carry', 'base_red', 'flaky_exception', 'no_stop', 'run_manifest',
+  'cleared_by_trailer', 'cleared_by_review', 'cleared_blocked_stops', 'ruled_notes', 'gate_dispositions', 'mechanical', 'review_targeted', 'outside_voice', 'design', 'review_exclude', 'review_exclude_fallback', 'docs_audit_read', 'carry', 'base_red', 'flaky_exception', 'no_stop', 'run_manifest',
 ];
 
 /** Keys in the fixed order so identifiers lead; undefined values are dropped. */
@@ -78,6 +78,18 @@ export function validateReceipt(receipt: unknown): ValidationError[] {
   const voice = receipt && typeof receipt === 'object' ? (receipt as Record<string, unknown>).outside_voice : undefined;
   const problem = voice === undefined || errors.some(e => e.path.includes('outside_voice')) ? undefined : outsideVoiceProblem(voice);
   if (problem) errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.outside_voice', message: problem });
+  const clearedStops = receipt && typeof receipt === 'object' ? (receipt as Partial<ShipReceipt>).cleared_blocked_stops : undefined;
+  if (Array.isArray(clearedStops) && clearedStops.length && !errors.some(e => e.path.includes('cleared_blocked_stops'))) {
+    const r = receipt as Partial<ShipReceipt>;
+    if (typeof r.run !== 'string' || !r.run.trim()) errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.cleared_blocked_stops', message: 'cleared_blocked_stops requires a non-empty receipt.run' });
+    if (typeof r.head_tree !== 'string' || !r.head_tree.trim()) errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.cleared_blocked_stops', message: 'cleared_blocked_stops requires receipt.head_tree' });
+    for (let i = 0; i < clearedStops.length; i++) {
+      const c = clearedStops[i]!;
+      if (typeof r.run === 'string' && sameRun(c.run, r.run)) errors.push({ code: 'RECEIPT_INVALID', path: `ship-receipt.cleared_blocked_stops[${i}].run`, message: 'a run cannot clear its own blocked stop' });
+      if (typeof r.head_tree === 'string' && c.head_tree.toLowerCase() !== r.head_tree.toLowerCase()) errors.push({ code: 'RECEIPT_INVALID', path: `ship-receipt.cleared_blocked_stops[${i}].head_tree`, message: 'head_tree must match receipt.head_tree' });
+      if (c.role === 'outside-voice' && !hasProvenOutsideVoice(r)) errors.push({ code: 'RECEIPT_INVALID', path: `ship-receipt.cleared_blocked_stops[${i}]`, message: 'clearing an outside-voice stop requires a completed cross-family outside_voice record' });
+    }
+  }
   const manifest = receipt && typeof receipt === 'object' ? (receipt as Record<string, unknown>).run_manifest : undefined;
   if (manifest !== undefined) {
     for (const msg of validateRunManifest(manifest).errors) {
@@ -187,6 +199,7 @@ export const RUNS_RE = /```gstack-receipt-runs[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]
  */
 export interface BlockedStopRecord {
   kind: 'pre_dispatch_incompatible' | 'returned_refusal';
+  reader?: string;
   role?: string;
   pass?: string;
   brief_sha?: string;
@@ -205,7 +218,13 @@ export function receiptRuns(body: string): ReceiptRun[] {
   return m ? m[1]!.split('\n').flatMap(l => { try { const o = JSON.parse(l); return o && typeof o.head === 'string' ? [o as ReceiptRun] : []; } catch { return []; } }) : [];
 }
 
-/** All unresolved blocked stop markers at head (newest first) since the last completed receipt entry at that head. */
+function hasProvenOutsideVoice(r: Partial<ShipReceipt>): boolean {
+  const ov = r.outside_voice;
+  return !!ov && ov.status === 'completed' && !outsideVoiceProblem(ov)
+    && typeof ov.family === 'string' && typeof ov.native_family === 'string' && ov.family !== ov.native_family;
+}
+
+/** All unresolved blocked stop markers at head (newest first); resolved only by explicit verified cleared_by. */
 export function activeBlockedStops(body: string, head?: string): ReceiptRun[] {
   const runs = receiptRuns(body);
   const out: ReceiptRun[] = [];
@@ -213,13 +232,25 @@ export function activeBlockedStops(body: string, head?: string): ReceiptRun[] {
   for (let i = runs.length - 1; i >= 0; i--) {
     const e = runs[i]!;
     if (want && e.head.toLowerCase() !== want) continue;
-    if (e.mark === 'stop' && e.blocked) {
-      if (!e.cleared_by) out.push(e);
-      continue;
-    }
-    if (!e.mark && !e.status) break;
+    if (e.mark === 'stop' && e.blocked && !e.cleared_by) out.push(e);
   }
   return out;
+}
+
+function applyClearedBlockedStops(runs: ReceiptRun[], receipt: ShipReceipt): ReceiptRun[] {
+  const cleared = receipt.cleared_blocked_stops;
+  if (!cleared?.length || !receipt.run || !receipt.head_tree || receipt.carry) return runs;
+  const byRun = runId(receipt.run), head = receipt.head.toLowerCase(), tree = receipt.head_tree.toLowerCase();
+  const ovProven = hasProvenOutsideVoice(receipt);
+  return runs.map(r => {
+    if (r.mark !== 'stop' || !r.blocked || r.cleared_by || r.head.toLowerCase() !== head || sameRun(r.run, byRun)) return r;
+    if (r.tree && r.tree.toLowerCase() !== tree) return r;
+    const role = r.blocked.role?.trim() || 'outside-voice';
+    const ok = cleared.some(c => sameRun(c.run, r.run) && c.kind === r.blocked!.kind && c.role === role
+      && (!r.blocked!.reader || c.reader === r.blocked!.reader) && (!r.blocked!.brief_sha || c.brief_sha === r.blocked!.brief_sha)
+      && c.head_tree.toLowerCase() === tree && (role !== 'outside-voice' || ovProven));
+    return ok ? { ...r, cleared_by: byRun } : r;
+  });
 }
 
 /** Latest unresolved blocked stop marker in the PR body's runs block (never cleared by started stubs or reposting). */
@@ -227,32 +258,6 @@ export function latestBlockedStop(body: string, head?: string): ReceiptRun | nul
   return activeBlockedStops(body, head)[0] ?? null;
 }
 
-/**
- * Mark only those unresolved same-head blocked stops whose role was verified clean by a different
- * run's ledger as cleared_by that run; leaves placeReceipt pure for reposters and carry callers.
- */
-export function clearVerifiedBlockedStops(body: string, head: string, clearedByRun: string, clearedRoles: ReadonlySet<string>): string {
-  const runs = receiptRuns(body);
-  if (!runs.length) return body;
-  const want = head.toLowerCase();
-  const byRun = runId(clearedByRun);
-  let changed = false;
-  const nextRuns = runs.map(r => {
-    if (r.mark !== 'stop' || !r.blocked || r.cleared_by || r.head.toLowerCase() !== want) return r;
-    if (sameRun(r.run, byRun)) return r;
-    const role = r.blocked.role?.trim() || 'outside-voice';
-    if (!clearedRoles.has(role)) return r;
-    changed = true;
-    return { ...r, cleared_by: byRun };
-  });
-  if (!changed) return body;
-  const block = '```' + RUNS_FENCE + '\n' + keptRuns(nextRuns).map(r => JSON.stringify(r)).join('\n') + '\n```\n';
-  const split = splitAgentNotes(body);
-  if (split.notes !== null && RUNS_RE.test(split.notes)) {
-    return withAgentNotes(split.readable, split.notes.replace(RUNS_RE, () => block));
-  }
-  return RUNS_RE.test(body) ? body.replace(RUNS_RE, () => block) : body;
-}
 /** Whether any hop of the receipt's carry was a scoped re-check: gstack before GST-2673 let one carry a receipt across a product change, so the code it covered never got a full review, and no later carry or land takes that receipt (GST-2706). */
 export const recheckCarried = (r: ShipReceipt): boolean => !!r.carry?.reason.split(' + ').some(hop => hop.includes('scoped re-check by '));
 export function receiptRun(r: ShipReceipt): ReceiptRun {
@@ -291,7 +296,7 @@ export function placeReceipt(body: string, receipt: ShipReceipt): string {
     return true;
   });
   if (prior && typeof prior.head === 'string' && !sameRunRetry(prior, receipt)) runs.push(receiptRun(prior));
-  const kept = keptRuns(runs);
+  const kept = keptRuns(applyClearedBlockedStops(runs, receipt));
   const block = renderReceiptBlock(receipt) + (kept.length ? '\n```' + RUNS_FENCE + '\n' + kept.map(r => JSON.stringify(r)).join('\n') + '\n```\n' : '');
   if (ex.found && splitAgentNotes(body).notes === null) {
     const rest = body.replace(BLOCK_RE, '').replace(RUNS_RE, '').replace(/^\s+/, '');

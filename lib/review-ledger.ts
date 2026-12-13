@@ -1031,8 +1031,17 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
     verdicts: { asked: verdicts.length, agree: verdicts.filter(r => r.status === 'AGREES').length } };
 }
 
+/** All active blocked review records (pre_dispatch_incompatible or unreplaced returned_refusal) from a ledger, newest per reader in order. */
+export function activeBlockedFromLedger(ledger: string): ReviewBlockedRecord[] {
+  const byReader = new Map<string, ReviewBlockedRecord>();
+  for (const rec of verify(ledger).blocked) {
+    byReader.delete(rec.reader);
+    byReader.set(rec.reader, rec);
+  }
+  return [...byReader.values()];
+}
+
 /** Latest active blocked review record (pre_dispatch_incompatible or unreplaced returned_refusal) from a ledger. */
 export function latestBlockedFromLedger(ledger: string): ReviewBlockedRecord | null {
-  const v = verify(ledger);
-  return v.blocked.at(-1) ?? null;
+  return activeBlockedFromLedger(ledger).at(-1) ?? null;
 }

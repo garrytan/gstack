@@ -9,8 +9,8 @@
  */
 import type { ShipReceipt } from './headless-artifacts';
 import { withAgentNotes, splitAgentNotes } from './agent-notes';
-import { activeBlockedStops, clearVerifiedBlockedStops, extractReceipt, keptRuns, latestBlockedStop, receiptRun, receiptRuns, runId, RUNS_FENCE, RUNS_RE, sameRun, type BlockedStopRecord, type ReceiptRun } from './ship-receipt';
-export { activeBlockedStops, clearVerifiedBlockedStops, latestBlockedStop };
+import { activeBlockedStops, extractReceipt, keptRuns, latestBlockedStop, receiptRun, receiptRuns, runId, RUNS_FENCE, RUNS_RE, sameRun, type BlockedStopRecord, type ReceiptRun } from './ship-receipt';
+export { activeBlockedStops, latestBlockedStop };
 import { FULL_PASS_CAP } from './review-depth';
 
 export interface PrReviewHistory {
