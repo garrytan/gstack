@@ -174,6 +174,9 @@ if command -v gstack_hook_normalize_path >/dev/null 2>&1; then
 fi
 _CAREFUL_CWD="${_CAREFUL_CWD%/}"
 
+_USR_ON=0
+_USR_ROOTS=()
+_USR_NAMES=" "
 _TMPVARS=" "
 _SCRATCH_VAR_OK=" "
 _SCRATCH_VAR_BAD=" "
@@ -825,9 +828,89 @@ _careful_resolve_scratch() {
   return 1
 }
 
+# Opt-in scratch the user lists in careful-scratch.txt in the state root, one
+# entry per line: a folder (/path or ~/path) whose contents are scratch, or a
+# bare folder name (.superpowers) that is scratch, with all it holds, wherever
+# it appears in a path. The file can only widen what a delete may remove
+# without asking; the HIGH tier never reads it. An entry is skipped when it is
+# not plain (.., //, globs, quotes, $, spaces), names .git, is /, the home
+# folder or a folder holding it, a system or personal folder, or a folder
+# holding the session folder.
+_careful_load_user_scratch() {
+  local dir f line r h
+  if command -v gstack_hook_state_root >/dev/null 2>&1; then
+    dir="$(gstack_hook_state_root; printf x)"; dir="${dir%x}"
+  else
+    dir="${GSTACK_HOME:-$HOME/.gstack}"
+  fi
+  f="${dir%/}/careful-scratch.txt"
+  [ -f "$f" ] || return 0
+  h="${HOME:-}"; h="${h%/}"
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line#"${line%%[![:space:]]*}"}"; line="${line%"${line##*[![:space:]]}"}"
+    case "$line" in ''|'#'*) continue ;; esac
+    case "$line" in *[!A-Za-z0-9._/@+:%=,~-]*|*//*) continue ;; esac
+    case "/$line/" in */./*|*/../*) continue ;; esac
+    case "$line" in
+      /*|'~/'*)
+        r="$line"
+        case "$r" in '~/'*) [ -n "$h" ] || continue; r="$h/${r#\~/}" ;; esac
+        case "$r" in *'~'*) continue ;; esac
+        r="${r%/}"
+        [ -n "$r" ] || continue
+        [[ $r =~ $_RX_ROOT ]] && continue
+        [[ $r/ =~ $_RX_SYSDIR ]] && continue
+        case "$h/" in "$r"/*) continue ;; esac
+        case "${r#"$h"/}" in Documents|Desktop|Downloads|Library|Pictures|Movies|Music|.config|.ssh|.ssh/*|.aws|.aws/*|.gnupg|.gnupg/*|.kube|.kube/*) continue ;; esac
+        if [ -n "$_CAREFUL_CWD" ]; then case "$_CAREFUL_CWD/" in "$r"/*) continue ;; esac; fi
+        _USR_ROOTS[${#_USR_ROOTS[@]}]="$r" ;;
+      *'/'*|*'~'*|.|..|.[Gg][Ii][Tt]) continue ;;
+      *) _USR_NAMES="$_USR_NAMES$line " ;;
+    esac
+  done < "$f"
+  if [ "${#_USR_ROOTS[@]}" -gt 0 ] || [ "$_USR_NAMES" != " " ]; then _USR_ON=1; fi
+  return 0
+}
+
+# 0 when $1 is listed scratch: strictly inside a listed folder, or inside or
+# named as a folder with a listed name. A relative path counts from the folder
+# an earlier cd surely led to (_CUR_DIR), and not at all when that is unknown.
+# Never a word with $, a backtick, a quote or a .. part, never under a system
+# folder, and never a path that holds the session folder.
+_careful_user_scratch() {
+  [ "$_USR_ON" -eq 1 ] || return 1
+  local t="$1" i=0 part rest
+  case "$t" in '~/'*) [ -n "${HOME:-}" ] || return 1; t="${HOME%/}/${t#\~/}" ;; esac
+  case "$t" in ''|'~'*|-*|*'$'*|*'`'*|*\"*|*\'*) return 1 ;; esac
+  case "/$t/" in */../*) return 1 ;; esac
+  case "$t" in
+    /*) ;;
+    *) [ -n "$_CUR_DIR" ] || return 1; t="$_CUR_DIR/$t" ;;
+  esac
+  _careful_squash "$t"; t="${_SQ%/}"
+  [ -n "$t" ] || return 1
+  [[ $t/ =~ $_RX_SYSDIR ]] && return 1
+  if [ -n "$_CAREFUL_CWD" ]; then case "$_CAREFUL_CWD/" in "$t"/*) return 1 ;; esac; fi
+  while [ "$i" -lt "${#_USR_ROOTS[@]}" ]; do
+    case "$t" in "${_USR_ROOTS[$i]}"/?*) return 0 ;; esac
+    i=$((i + 1))
+  done
+  [ "$_USR_NAMES" != " " ] || return 1
+  rest="${t#/}"
+  while [ -n "$rest" ]; do
+    part="${rest%%/*}"
+    case "$rest" in */*) rest="${rest#*/}" ;; *) rest="" ;; esac
+    case "$_USR_NAMES" in *" $part "*) return 0 ;; esac
+    # A glob before the listed name could reach any folder of that name.
+    case "$part" in *[*?[{]*) return 1 ;; esac
+  done
+  return 1
+}
+
 # Scratch a recursive delete may remove without asking: /tmp and /var/tmp,
-# a mktemp variable, regenerable caches, build artifacts, and relative paths
-# after a cd into scratch. Anything with a .. component is never scratch.
+# a mktemp variable, regenerable caches, build artifacts, folders listed in
+# careful-scratch.txt, and relative paths after a cd into scratch. Anything
+# with a .. component is never scratch.
 _careful_rm_safe() {
   local t="$1"
   _RISK=""
@@ -837,6 +920,7 @@ _careful_rm_safe() {
   [[ $t =~ $_RX_CACHE ]] && return 0
   case "$t" in '$'*|'~'*) ;; *) [[ $t =~ $_RX_ARTIFACT ]] && return 0 ;; esac
   if [[ $t =~ $_RX_VAR ]] && _careful_is_tmpvar "${BASH_REMATCH[1]}"; then return 0; fi
+  _careful_user_scratch "$t" && return 0
   if [ "$_SCRATCH" -eq 1 ]; then
     case "$t" in /*|'~'*|'$'*|-*|*'`'*|*'('*|*'*'*) ;; *) return 0 ;; esac
   fi
@@ -979,6 +1063,7 @@ _careful_outside() {
   esac
   t="${t%/}"
   if [ -n "$_CAREFUL_CWD" ] && { [ "$t" = "$_CAREFUL_CWD" ] || [ "${t#"$_CAREFUL_CWD"/}" != "$t" ]; }; then return 1; fi
+  _careful_user_scratch "$t" && return 1
   [ "$_WT_GRANT" -eq 1 ] && [ "$_WT_SOLO" -eq 1 ] && _careful_in_worktree "$t" && return 1
   return 0
 }
@@ -1543,6 +1628,7 @@ _careful_pending() {
   return 0
 }
 
+_careful_load_user_scratch
 _careful_find_tmpvars
 _careful_scan
 
