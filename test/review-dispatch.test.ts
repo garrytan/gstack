@@ -1376,4 +1376,30 @@ describe('state-machines specialist clean output contract across check, collect,
     expect(check.status).toBe(1);
     expect(check.stdout).toMatch(/^STATE_MATRIX_GAP: unreported hold_add×drop /m);
   });
+
+  test('role-specific state-machines notes and role-scoped matrix skipping keep batched and merged adversarial briefs coherent', () => {
+    const t = sectionTexts(ROOT);
+    const smPath = path.join(ROOT, 'review/specialists/state-machines.md');
+    const testPath = path.join(ROOT, 'review/specialists/testing.md');
+    const slots = { diff_base: SHA, stack: 'TypeScript', test_fw: 'bun:test', name: 'state-machines', checklist: smPath, checklists: `${testPath},${smPath}` };
+
+    const single = renderBrief('specialist', slots, t);
+    expect(single).toContain('followed by `NO FINDINGS` on its own closing line');
+    expect(single).not.toContain('In this batched review');
+
+    const batched = renderBrief('specialist-batched', slots, t);
+    expect(batched).toContain('In this batched review, when this diff adds or changes one or more state machines and the entire reply has zero findings across all checklists');
+
+    const mergedAdv = renderBrief('adversarial-native', { diff_base: SHA, checklists: smPath }, t);
+    expect(mergedAdv).toContain('keep your closing `Recommendation:` line and fixture-coverage statement');
+    expect(mergedAdv).not.toContain('never omit `NO FINDINGS` on a clean diff');
+
+    // Matrix-record skip applies to specialist / specialist-batched / adversarial-native, never silently dropping lines on red-team or outside-voice
+    const matrixWithHigh = validMatrix('HIGH priority hold accepted; CRITICAL alert cleared');
+    expect(parseFindings('specialist/state-machines', matrixWithHigh)).toEqual([]);
+    expect(parseFindings('specialist-batched', matrixWithHigh)).toEqual([]);
+    expect(parseFindings('adversarial-native', matrixWithHigh)).toEqual([]);
+    expect(parseFindings('red-team', matrixWithHigh)).toHaveLength(1);
+    expect(parseFindings('outside-voice', matrixWithHigh)).toHaveLength(1);
+  });
 });

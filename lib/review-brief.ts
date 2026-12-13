@@ -162,12 +162,18 @@ function readChecklists(raw: string): Array<{ name: string; content: string }> {
 const OFF_CHECKOUT_CLAUDE_REF_RE = /~\/\.claude\/skills\/gstack\//;
 const DISPATCHED_BOUNDARY_NOTE = 'Note: In this dispatched review, stay strictly inside the checkout boundary above: do not read or execute off-checkout `~/.claude/skills/gstack/` paths referenced below; the parent has already scoped this pass, so apply the checklist categories directly to the changed files in this checkout.';
 const STATE_MACHINES_CLEAN_NOTE = 'Note: When this diff adds or changes one or more state machines and every cell is covered with zero findings, output the required matrix JSON line(s) followed by `NO FINDINGS` on its own closing line (never omit `NO FINDINGS` on a clean diff, and never output `NO FINDINGS` alongside findings).';
+const STATE_MACHINES_BATCHED_NOTE = 'Note: In this batched review, when this diff adds or changes one or more state machines and the entire reply has zero findings across all checklists, output the required matrix JSON line(s) followed by `NO FINDINGS` on its own closing line (never emit `NO FINDINGS` if any checklist in this reply reports a finding).';
+const STATE_MACHINES_MERGED_ADVERSARIAL_NOTE = 'Note: In this merged adversarial review, keep your closing `Recommendation:` line and fixture-coverage statement from the brief above; apply the state-machine checks below and report any untested cell, wrong row, or collapsed kinds as findings.';
 
-function formatChecklists(items: ReadonlyArray<{ name: string; content: string }>): string {
+function formatChecklists(items: ReadonlyArray<{ name: string; content: string }>, role?: BriefRole): string {
   return items.map(c => {
     const notes: string[] = [];
     if (OFF_CHECKOUT_CLAUDE_REF_RE.test(c.content)) notes.push(DISPATCHED_BOUNDARY_NOTE);
-    if (c.name === 'state-machines') notes.push(STATE_MACHINES_CLEAN_NOTE);
+    if (c.name === 'state-machines') {
+      if (role === 'specialist') notes.push(STATE_MACHINES_CLEAN_NOTE);
+      else if (role === 'specialist-batched') notes.push(STATE_MACHINES_BATCHED_NOTE);
+      else if (role === 'adversarial-native') notes.push(STATE_MACHINES_MERGED_ADVERSARIAL_NOTE);
+    }
     const prefix = notes.length ? `${notes.join('\n\n')}\n\n` : '';
     return `## Required checklist: ${c.name}\n\n${prefix}${c.content}`;
   }).join('\n\n');
@@ -231,7 +237,7 @@ function renderRole(role: BriefRole, slots: Slots, t: SectionTexts, hold: (key: 
       const name = need(slots, 'name');
       const item = readChecklist(need(slots, 'checklist'));
       const intro = `Read the included ${name} checklist below`;
-      const block = hold('checklists', formatChecklists([{ name, content: item.content }]));
+      const block = hold('checklists', formatChecklists([{ name, content: item.content }], role));
       if (name !== 'security') {
         const body = fill(t.specialist, [['Read the checklist at {checklist path}', intro]], role);
         return `${common(body, '')}\n\n${block}`;
@@ -247,18 +253,18 @@ function renderRole(role: BriefRole, slots: Slots, t: SectionTexts, hold: (key: 
       if (!items.length) throw new BriefError('missing slot checklists');
       const names = items.map(c => c.name).join(', ');
       const body = fill(t.specialist, [['Read the checklist at {checklist path}', `Read each included checklist below (${names}) (tag each finding's "specialist" with the name of the checklist it came from)`]], role);
-      return `${common(body, '')}\n\n${hold('checklists', formatChecklists(items))}`;
+      return `${common(body, '')}\n\n${hold('checklists', formatChecklists(items, role))}`;
     }
     case 'red-team': {
       const item = readChecklist(need(slots, 'checklist'));
       const body = fill(t.redTeam, [['{merged findings summary}', (slots.findings ?? '').trim() || '(none)'], ['by N specialists', `by ${need(slots, 'specialists')} specialists`],
         ['Read the checklist at {red-team checklist path}', `Read the included ${item.name} checklist below`], ['<diff-base>', diffBase]], role);
-      return `${fixtures(`${t.framing}\n\n${t.fixtures}\n\n${body}`)}\n\n${hold('checklists', formatChecklists([item]))}`;
+      return `${fixtures(`${t.framing}\n\n${t.fixtures}\n\n${body}`)}\n\n${hold('checklists', formatChecklists([item], role))}`;
     }
     case 'adversarial-native': {
       const native = fixtures(fill(t.native, [['DIFF_BASE=$(git merge-base origin/<base> HEAD)', `DIFF_BASE=${diffBase}`]], role));
       const items = slots.checklists?.trim() ? readChecklists(slots.checklists) : [];
-      const checklistsBlock = items.length ? `\n\n${hold('checklists', formatChecklists(items))}` : '';
+      const checklistsBlock = items.length ? `\n\n${hold('checklists', formatChecklists(items, role))}` : '';
       const merged = items.length ? `${native}\n\nIn the same read, apply each included checklist below (${items.map(c => c.name).join(', ')}) to the diff, and tag each finding's "specialist" with the name of the checklist it came from (adversarial for your own).` : native;
       if (!slots.classes) return `${merged}${checklistsBlock}`;
       const classes = parseClassList(slots.classes);

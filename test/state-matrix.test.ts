@@ -288,6 +288,42 @@ describe('gstack-state-matrix check on the captured #6792 review', () => {
     const badTestRes = run(r.work, ['check', '-'], `${header}${badTestMatrix}\nNO FINDINGS\n`);
     expect(badTestRes.status).toBe(EXIT.fail);
     expect(badTestRes.out).toMatch(/^STATE_MATRIX_GAP: test-unresolved takes_add×accept /m);
+
+    // Negative: hybrid matrix + severity record cannot silently skip coverage checks; omitted/wrong specialist or null severity also fails closed
+    const hybridRecord = JSON.stringify({
+      specialist: 'state-machines',
+      severity: 'INFORMATIONAL',
+      matrix: { machine: 'incomplete machine', kinds: ['k'], actions: ['a'], cells: [] },
+    });
+    const hybridWithoutMarker = run(r.work, ['check', '-'], `${header}${coveredMatrix}\n${hybridRecord}\n`);
+    expect(hybridWithoutMarker.status).toBe(EXIT.fail);
+    expect(hybridWithoutMarker.out).toMatch(/^STATE_MATRIX_GAP: matrix-malformed /m);
+    const hybridWithMarker = checkStateMatrix(`${header}${coveredMatrix}\n${hybridRecord}\nNO FINDINGS\n`, r.work);
+    expect(hybridWithMarker.gaps.map(g => g.code)).toEqual(['matrix-malformed', 'contradictory-no-findings']);
+
+    const missingSpecialist = JSON.stringify({
+      matrix: {
+        machine: 'proposal transitions (src/takes/proposals.ts)',
+        kinds: ['takes_add'],
+        actions: ['accept'],
+        cells: [{ kind: 'takes_add', action: 'accept', row: 'take created', test: 'test/proposals.test.ts:11' }],
+      },
+    });
+    const nullSeverity = JSON.stringify({
+      specialist: 'state-machines',
+      severity: null,
+      matrix: {
+        machine: 'proposal transitions (src/takes/proposals.ts)',
+        kinds: ['takes_add'],
+        actions: ['accept'],
+        cells: [{ kind: 'takes_add', action: 'accept', row: 'take created', test: 'test/proposals.test.ts:11' }],
+      },
+    });
+    for (const nonCanonical of [missingSpecialist, nullSeverity]) {
+      const nc = run(r.work, ['check', '-'], `${header}${nonCanonical}\nNO FINDINGS\n`);
+      expect(nc.status).toBe(EXIT.fail);
+      expect(nc.out).toMatch(/^STATE_MATRIX_GAP: matrix-malformed /m);
+    }
   });
 });
 

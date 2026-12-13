@@ -60,6 +60,13 @@ export interface MatrixCheck { machines: Array<{ machine: string; kinds: number;
 /** Matches the clean marker lib/review-ledger.ts (NO_FINDINGS) requires on zero-finding specialist replies. */
 const NO_FINDINGS_LINE = /^[\`*]*NO FINDINGS\.?[\`*]*$/;
 
+/** True for a canonical state-matrix JSON record: plain object tagged `specialist: 'state-machines'`, plain `matrix` object, and no `severity` field. */
+export function isStateMatrixRecord(obj: unknown): obj is { specialist: 'state-machines'; matrix: Record<string, unknown> } {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+  const o = obj as Record<string, unknown>;
+  return o.severity === undefined && o.specialist === 'state-machines' && !!o.matrix && typeof o.matrix === 'object' && !Array.isArray(o.matrix);
+}
+
 /**
  * Matrix records, findings and whether the output carries a clean `NO FINDINGS` marker; unparseable lines are gaps.
  * The header a dispatched reader's brief requires (lib/review-brief.ts workspaceStep: a `REVIEWED_TREE` first line,
@@ -94,10 +101,17 @@ export function parseSpecialistOutput(text: string): { matrices: Matrix[]; findi
       gaps.push({ code: 'unparsed-line', detail: line.slice(0, 120) });
       continue;
     }
-    if (obj.matrix && typeof obj.severity !== 'string') {
+    if ('matrix' in obj) {
+      if (!isStateMatrixRecord(obj)) {
+        gaps.push({ code: 'matrix-malformed', detail: 'a matrix record must have specialist "state-machines", a plain matrix object, and no severity field' });
+        if (typeof obj.severity === 'string') findings.push(obj);
+        continue;
+      }
       const m = obj.matrix;
-      const ok = m && typeof m === 'object' && !Array.isArray(m) && typeof m.machine === 'string' && Array.isArray(m.kinds) && Array.isArray(m.actions) && Array.isArray(m.cells) && m.kinds.length && m.actions.length;
-      if (!ok) { gaps.push({ code: 'matrix-malformed', detail: 'a matrix record needs machine, non-empty kinds and actions, and cells' }); continue; }
+      if (typeof m.machine !== 'string' || !Array.isArray(m.kinds) || !Array.isArray(m.actions) || !Array.isArray(m.cells) || !m.kinds.length || !m.actions.length) {
+        gaps.push({ code: 'matrix-malformed', detail: 'a matrix record needs machine, non-empty kinds and actions, and cells' });
+        continue;
+      }
       matrices.push({ machine: m.machine, kinds: m.kinds.map(String), actions: m.actions.map(String), cells: m.cells.map((c: any) => ({ kind: String(c?.kind ?? ''), action: String(c?.action ?? ''), row: typeof c?.row === 'string' ? c.row : '', test: typeof c?.test === 'string' && c.test.trim() ? c.test.trim() : null })) });
     } else findings.push(obj);
   }
