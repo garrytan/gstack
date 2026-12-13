@@ -739,6 +739,15 @@ gstack-ship-queue wave settle --wave <nonce> [--dry-run]        # after the wave
   rerun posts nothing twice; `--dry-run` shows the plan.
 
 <a id="ship-before-ready"></a>
+**Operating invariants.** Each unit of work has one integration owner (the lane through
+READY, then the controller or merge lane onto the base branch). Overlap independent review,
+CI (via early push), and host preparation instead of serializing independent steps, and
+bind every check, review, and receipt to exact revisions (commit, tree, and head SHAs).
+Lanes operate under outcome-level authority with one total upfront budget inside existing
+gates, surfacing only genuine owner-only exceptions; crew reporting and retros track
+**approval wait**, **repeat defects**, **time to first usable result**, and **owner
+interruptions** observationally without adding any new mandatory gate or daemon.
+
 **0. Lane: /gstack-ship before READY.** Every READY follows a /gstack-ship run on the branch
 at the head being READY'd, including a re-READY after a push (Garry,
 2026-10-25: "we should really be using the gstack ship skill before merging
@@ -2061,7 +2070,7 @@ a later head is a new row. Its `by` is the ruler and its `recorded_at` the time.
 **owner** and a crew's **Captain/controller** are distinct roles
 ([captain.md](../crew/docs/captain.md#roles)). Under crew policy, shipping past
 a genuine blocking finding (or anything touching owner-only boundaries such as
-product/behaviour, security exposure, or budgets) is a **cited owner approval**:
+product/behaviour, security exposure, or explicit owner-set caps and external spend) is a **cited owner approval**:
 the controller asks the owner and relays the owner's exact words (`--words`),
 names the owner (`--by`), and cites the message (`--owner-ref`) rather than
 ruling in its own voice. An automated Captain/controller may record a ruling in

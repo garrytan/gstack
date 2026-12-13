@@ -22,15 +22,20 @@ number and starts blank.
 
 1. **List price only.** Every figure here is `COST_FIELD`, never a billed or charged figure:
    a bring-your-own-key or subscription route bills little or nothing and hides real spend.
-2. **Warnings.** At the first `WARN_AT` figure, one line to the owner with the week's
-   spend, the share and the three biggest spenders. At 100% the crew finishes its open PRs
-   and starts no new threads until `WEEK_RESET`. Severe hotfixes (security, data loss, a
-   red main, a broken install) are exempt.
-3. **Zero-sum moves.** A share moves only when another crew's share goes down by the same
-   amount. Record each move in the table below; the account ceiling rises only on the
-   owner's word.
+2. **Warnings and share gaps.** Routine internal token/dollar adjustments within
+   `CREW_SHARE` belong to the controller, never an owner picker. At the first `WARN_AT`
+   figure and at 100% of `CREW_SHARE`, send one line (week's spend, share, top three
+   spenders) to the workflow/org orchestrator (or the owner when no orchestrator exists)
+   for awareness or a zero-sum share move—never an owner picker for routine spend. At 100% the crew finishes its open PRs and starts no new threads until
+   `WEEK_RESET`. Severe hotfixes (security, data loss, a red main, a broken install) are
+   exempt.
+3. **Zero-sum moves.** A share moves only zero-sum through the workflow/org orchestrator
+   (or the owner when no orchestrator exists) when another crew's share goes down by the same amount. Record each move in the table
+   below; only raising `ACCOUNT_CEILING` (or an explicit owner-set cap/external spend
+   limit) goes to the owner.
 4. **One big thread.** Give the owner a heads-up before one thread passes
-   `THREAD_HEADS_UP` all-in, subagents included. Below it, nobody asks or reports.
+   `THREAD_HEADS_UP` all-in, subagents included. Below it, nobody asks the owner for routine
+   internal engineering cost.
 5. **Tripwire.** A `SEAT_METERED` model run on any route but the seat plan is reported to
    the owner the same day: it means a route or setting moved.
 

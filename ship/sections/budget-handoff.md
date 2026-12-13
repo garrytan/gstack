@@ -48,11 +48,14 @@ start and right after the last one settles, then `gstack-ship-budget settle --ru
 program (no `--dispatched-at`), `--finish` or a step change settles without measuring.
 
 **verdict=stop.** Print the STOP, RECOVER and GSTACK_RESULT lines as your last output and
-end status=incomplete. Raising the cap is the owner's call: `/gstack-ship --resume <record>
---token-cap <n>` runs `gstack-ship-budget resume --record <record> --token-cap <n>
---approved-by <who> --words "<their words>" --reading <n>`. After a machine change,
-`resume --run <id>` restores the ledger and record from the Drive checkpoint; a
-corrupt ledger takes `--rebuild-from-record`.
+end status=incomplete. Audit existing receipts, prior findings (triaged notes included), CI,
+and remaining work first to verify what spend bought and diagnose any defect (deferring metered fixes until resume). Under a crew, route
+routine in-scope cap adjustments within crew share to the Captain (share gaps to the workflow
+orchestrator), never an owner picker; escalate to the owner only for explicit owner-set
+caps/restrictions, external spend, or other owner-only holds (or with no Captain). Follow the printed RECOVER command for the stop reason; cap-raising resumes (`--token-cap <n>`)
+run `gstack-ship-budget resume --record <record> --token-cap <n> --approved-by <who> --words "<their words>" --reading <n>`
+citing the authorizing Captain or owner. After a machine change, `resume --run <id>` restores the
+ledger and record from the Drive checkpoint; a corrupt ledger takes `--rebuild-from-record`.
 
 **verdict=delegate.** The next segment (Steps 9–11.5, 12–22, or 1–22 at start) runs in a
 fresh child; you wait and advance only after reconciling it. Steps 7–8 stay with the parent: the
@@ -73,7 +76,7 @@ Steps 9–11.5 child reads review-army.md and adversarial.md and takes their res
 4. `gstack-ship-budget reconcile --run <id> --return <RETURN_FILE> --reading <n>` charges the return's own-counter `used=`. Read the
    record, never the child's transcript. Exit 3 (refused, incomplete or interrupted):
    regenerate the handoff or stop; every check refuses until a regenerated child reconciles
-   complete or the owner resumes.
+   complete or the authorizing Captain or owner resumes.
 
 **--resume <record>** and **--continue <handoff>** (you are the child) attach to the existing
 record and ledger instead of a fresh Step 1: keep the attempt counts and start tokens; under
