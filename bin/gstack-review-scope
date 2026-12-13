@@ -30,6 +30,7 @@ import {
   FIX_CHECK_SKILL, REVIEW_SCOPE_POLICIES, type DeferredRecord, type ReviewScopePolicy, type ScopeFinding, type ScopedFinding,
 } from '../lib/review-scope';
 import { ledgerBlockers, type LedgerBlocker } from '../lib/review-ledger';
+import { evaluateRunStages, formatStageStatusLines } from '../lib/review-stages';
 import { parsePassQualifiedLedgerId } from '../lib/review-ledger-id';
 
 const HELP = `gstack-review-scope — finding scope for /ship's review loop (docs/ship-policy.md#review-scope)
@@ -220,6 +221,25 @@ function cmdSummary(rest: string[], json: boolean): number {
   const trailers = log.stdout.split('\x1e').flatMap(rec => { const [sha, values] = rec.trim().split('\0'); return sha && values ? parseFixTrailers(sha, values.split('\x1f').map(v => v.trim()).filter(Boolean)) : []; });
   const ledgerPasses = files.map(f => ledgerPass(f, keyOf(f)));
   const summary = summarizeReviewLoop(rows, since, ledgers, ledgerPasses, trailers);
+  const runStages = files.length ? evaluateRunStages({ ledgers: files, workdir: process.cwd() }) : null;
+  if (runStages) {
+    summary.review_complete = runStages.review_complete;
+    summary.review_tree = runStages.tree;
+    summary.bound_stages = runStages.bound.map(s => s.reader);
+    if (runStages.incomplete.length) {
+      summary.incomplete_stages = runStages.incomplete.map(s => ({
+        reader: s.reader, lane: s.lane, reason: s.reason ?? 'incomplete', owner: s.owner ?? 'lane', action: s.action ?? '',
+      }));
+    }
+    if (runStages.stale.length) {
+      summary.stale_stages = runStages.stale.map(s => ({
+        reader: s.reader, lane: s.lane, recorded_tree: s.tree, current_tree: runStages.tree, reason: s.reason ?? 'tree_changed',
+      }));
+    }
+    if (!runStages.review_complete) {
+      for (const l of formatStageStatusLines(runStages)) process.stderr.write(l + '\n');
+    }
+  }
   for (const u of summary.unbound ?? []) process.stderr.write(`REVIEW_SCOPE_UNBOUND: ${u}\n`);
   // HARN-109: readers that ran with no row of this run behind them leave gstack-review-read at NO_REVIEWS, so a stop, a grant or finish cannot bind them.
   const sinceMs = Date.parse(since);

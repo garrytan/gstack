@@ -1,0 +1,505 @@
+/**
+ * Independent synthetic acceptance suite for decoupled exact-tree review stages and
+ * zero-risk light reliability review routing.
+ *
+ * Value: protects=tightened security risk classification, hash-locked zero-risk light reliability
+ * briefs across panel and lean modes, full security brief preservation on risk/gate/doc-secret
+ * diffs, decoupled exact-tree functional binding with fail-closed incomplete/stale verification,
+ * single-stage resume without re-running bound stages, and refusal of substitute receipts;
+ * fails_when=a security-relevant pattern routes to light-reliability, a light-reliability brief
+ * contains offensive/vulnerability-discovery framing, an incomplete mandatory security stage
+ * produces VERIFY: clean or writes a receipt, or a tree edit keeps stale functional credit;
+ * why_new=decoupled exact-tree stages and light reliability split; seam=lib/review-risk.ts,
+ * lib/review-depth.ts, lib/review-brief.ts, lib/review-pass.ts, lib/review-stages.ts,
+ * bin/gstack-review-plan, bin/gstack-review-dispatch, bin/gstack-review-scope, bin/gstack-ship-receipt;
+ * no_claim=live provider safety-filter behavior (tested with deterministic synthetic fixtures only).
+ */
+import { afterEach, describe, expect, test } from 'bun:test';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { spawnSync } from '../lib/spawn-sync';
+import { EXIT } from '../lib/headless-artifacts';
+import { classifyDiff, planReview, scanNumbers, type PlanInput } from '../lib/review-depth';
+import { isLightReliabilityScope, matchRisk } from '../lib/review-risk';
+import { BriefError, checkoutTree, renderBrief, sectionTexts, sectionTextsWithLight } from '../lib/review-brief';
+import { checklistFile, readManifest } from '../lib/review-pass';
+import { evaluateReviewStages } from '../lib/review-stages';
+
+const ROOT = path.resolve(import.meta.dir, '..');
+const BIN = path.join(ROOT, 'bin');
+const tmps: string[] = [];
+
+afterEach(() => {
+  for (const d of tmps.splice(0)) fs.rmSync(d, { recursive: true, force: true });
+});
+
+function sh(cwd: string, env: Record<string, string>, cmd: string): string {
+  const r = spawnSync('bash', ['-c', cmd], { cwd, env, encoding: 'utf8', timeout: 60_000 });
+  if (r.status !== 0) throw new Error('sh failed (' + r.status + '): ' + cmd + '\n' + r.stdout + '\n' + r.stderr);
+  return r.stdout.trim();
+}
+
+function runBin(cwd: string, env: Record<string, string>, name: string, args: string[]) {
+  return spawnSync(path.join(BIN, name), args, { cwd, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
+}
+
+function makeFixtureRepo(files: Record<string, string>, branchFiles: Record<string, string>) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-decoupled-'));
+  tmps.push(dir);
+  const stateDir = path.join(dir, '.gstack-state');
+  const env: Record<string, string> = {
+    ...(process.env as Record<string, string>),
+    GSTACK_STATE_ROOT: stateDir,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+  };
+  sh(dir, env, 'git init -q -b main && git config user.name Test && git config user.email test@example.com');
+  for (const [rel, body] of Object.entries(files)) {
+    const full = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, body);
+  }
+  sh(dir, env, 'git add -A && git commit -qm base');
+  sh(dir, env, 'git checkout -qb feat/test-branch');
+  for (const [rel, body] of Object.entries(branchFiles)) {
+    const full = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, body);
+  }
+  sh(dir, env, 'git add -A && git commit -qm feature');
+  return { dir, env, stateDir };
+}
+
+function cleanReplyFor(role: string, tree: string): string {
+  const header = 'REVIEWED_TREE: ' + tree + '\nREVIEW_VERDICT: blocking=0';
+  if (role === 'adversarial-native' || role === 'outside-voice') {
+    return header + '\n\nNo issues found after reading the branch diff.\n\nRecommendation: approve';
+  }
+  return header + '\n\nNO FINDINGS';
+}
+
+function completeReader(
+  dir: string,
+  env: Record<string, string>,
+  ledger: string,
+  merged: string,
+  briefFile: string,
+  role: string,
+  name: string | undefined,
+  tree: string,
+): void {
+  const sent = runBin(dir, env, 'gstack-review-dispatch', [
+    'sent', '--ledger', ledger, '--role', role, ...(name ? ['--name', name] : []), '--sent', briefFile,
+  ]);
+  expect(sent.status, sent.stdout + sent.stderr).toBe(EXIT.ok);
+  const outFile = path.join(path.dirname(ledger), 'out-' + role + '-' + (name ?? 'default') + '.txt');
+  fs.writeFileSync(outFile, cleanReplyFor(role, tree));
+  const collect = runBin(dir, env, 'gstack-review-dispatch', [
+    'collect', '--ledger', ledger, '--role', role, ...(name ? ['--name', name] : []), '--output', outFile, '--merged', merged,
+  ]);
+  expect(collect.status, collect.stdout + collect.stderr).toBe(EXIT.ok);
+}
+
+const BANNED_LIGHT_FRAMING = [
+  /\bred[- ]team\b/i,
+  /\badversarial\b/i,
+  /\bexploit(?:s|able|ation)?\b/i,
+  /\bvulnerabilit(?:y|ies)\b/i,
+  /\bauthorization[- ]gap\b/i,
+  /\bpenetration\b/i,
+  /\battack(?:er|s| surface)?\b/i,
+  /\bdefensive-security\b/i,
+  /\bsecurity[- ]audit\b/i,
+];
+
+describe('1. Zero-risk light reliability review (panel and lean modes)', () => {
+  test('CAD-style geometry + YAML config + regression test diff routes to light-reliability briefs free of security/red-team framing and verifies end-to-end', () => {
+    const { dir, env } = makeFixtureRepo(
+      {
+        'config/tolerances.yaml': 'linear_mm: 0.05\nangular_deg: 0.1\n',
+        'src/cad/extrude.ts': 'export function extrudeHeight(h: number): number { return Math.max(0, h); }\n',
+        'test/cad-extrude.test.ts': 'export const baseOk = true;\n',
+      },
+      {
+        'config/tolerances.yaml': 'linear_mm: 0.02\nangular_deg: 0.05\nmin_wall_mm: 1.2\n',
+        'src/cad/extrude.ts': [
+          'export interface ExtrudeSpec { height: number; bevel: number; }',
+          'export function extrudeProfile(spec: ExtrudeSpec): number {',
+          '  if (!Number.isFinite(spec.height) || spec.height <= 0) throw new RangeError("height must be positive");',
+          '  const clampedBevel = Math.min(Math.max(spec.bevel, 0), spec.height / 2);',
+          '  return spec.height - clampedBevel;',
+          '}',
+        ].join('\n') + '\n',
+        'test/cad-extrude.test.ts': 'export const extrudeTested = true;\n',
+      },
+    );
+
+    const plan = runBin(dir, env, 'gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--json']);
+    expect(plan.status, plan.stdout + plan.stderr).toBe(EXIT.ok);
+    const parsed = JSON.parse(plan.stdout);
+    expect(parsed.class).toBe('code');
+    expect(parsed.depth).toBe('light');
+    expect(parsed.risk).toEqual([]);
+    expect(parsed.dispatches.length).toBeGreaterThanOrEqual(2);
+    for (const d of parsed.dispatches) {
+      expect(d.brief_profile).toBe('light-reliability');
+      if (d.checklists) {
+        expect(d.checklists).toContain('testing');
+        expect(d.checklists).toContain('reliability');
+        expect(d.checklists).not.toContain('security');
+        expect(d.checklists).not.toContain('red-team');
+      }
+    }
+
+    const out = path.join(dir, '.state/run/p1');
+    const pass = runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0']);
+    expect(pass.status, pass.stdout + pass.stderr).toBe(EXIT.ok);
+    const mfPath = path.join(out, 'pass-manifest.json');
+    const stageVoices = runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'voices']);
+    expect(stageVoices.status, stageVoices.stdout + stageVoices.stderr).toBe(EXIT.ok);
+
+    const m = readManifest(mfPath);
+    const tree = checkoutTree(dir)!;
+    const ledger = m.ledger;
+    const merged = m.merged;
+    for (const r of m.readers) {
+      expect(r.brief_profile).toBe('light-reliability');
+      const briefText = fs.readFileSync(r.file!, 'utf8');
+      for (const banned of BANNED_LIGHT_FRAMING) {
+        expect(briefText, 'reader ' + r.reader + ' brief matched banned framing ' + banned).not.toMatch(banned);
+      }
+      completeReader(dir, env, ledger, merged, r.file!, r.role!, r.name, tree);
+    }
+
+    const judged = path.join(out, 'judged.jsonl');
+    const judge = runBin(dir, env, 'gstack-review-dispatch', ['judge', '--ledger', ledger, '--merged', merged, '--judged', judged]);
+    expect(judge.status, judge.stdout + judge.stderr).toBe(EXIT.ok);
+
+    const stagesOut = path.join(out, 'stages.json');
+    const verifyRes = runBin(dir, env, 'gstack-review-dispatch', ['verify', '--ledger', ledger, '--manifest', mfPath, '--stages-out', stagesOut]);
+    expect(verifyRes.status, verifyRes.stdout + verifyRes.stderr).toBe(EXIT.ok);
+    expect(verifyRes.stdout).toContain('REVIEW_STAGES: complete=yes');
+    expect(verifyRes.stdout).toContain('VERIFY: clean');
+
+    const leanPlan = planReview({
+      paths: ['config/tolerances.yaml', 'src/cad/extrude.ts', 'test/cad-extrude.test.ts'],
+      scope: { SCOPE_BACKEND: 'false', SCOPE_STATE_MACHINE: 'false' },
+      gateTagged: 0,
+      diffLines: 30,
+      history: { fullPasses: 0, last: 'none' },
+      numbers: scanNumbers({}),
+      shape: { panel: 'off', readerModel: 'lane', platform: 'off', head: 'a'.repeat(40), platformReview: null },
+    });
+    expect(leanPlan.mode).toBe('lean');
+    expect(leanPlan.dispatches).toHaveLength(1);
+    expect(leanPlan.dispatches[0]!.brief_profile).toBe('light-reliability');
+    expect(leanPlan.dispatches[0]!.checklists).toEqual(['testing', 'reliability']);
+
+    const sections = sectionTextsWithLight(ROOT);
+    const outsideBrief = renderBrief('outside-voice', {
+      diff_base: 'a'.repeat(40),
+      diff: '+export const bevel = 0.5;',
+      light_reliability: '1',
+    }, sections);
+    for (const banned of BANNED_LIGHT_FRAMING) {
+      expect(outsideBrief, 'light outside-voice brief matched ' + banned).not.toMatch(banned);
+    }
+
+    const head = sh(dir, env, 'git rev-parse HEAD');
+    const receiptOut = path.join(dir, '.state/receipt.json');
+    const write = runBin(dir, env, 'gstack-ship-receipt', [
+      'write', '--pr', '101', '--head', head, '--base', 'main', '--version', '1.0.0.0',
+      '--review-stages', '@' + stagesOut, '--review-ledger', ledger, '--review-manifest', mfPath,
+      '--out', receiptOut,
+    ]);
+    expect(write.status, write.stdout + write.stderr).toBe(EXIT.ok);
+    expect(write.stderr).toContain('SHIP_RECEIPT:');
+    expect(fs.existsSync(receiptOut)).toBe(true);
+  }, 30_000);
+
+  test('fail-closed guards reject light-reliability on security checklists, red-team, targeted, or targeted classes', () => {
+    const sections = sectionTextsWithLight(ROOT);
+    const sha = 'a'.repeat(40);
+    expect(() => checklistFile(ROOT, 'security', { lightReliability: true })).toThrow(BriefError);
+    expect(() => checklistFile(ROOT, 'red-team', { lightReliability: true })).toThrow(BriefError);
+    expect(() => checklistFile(ROOT, 'cross-cutting', { lightReliability: true })).toThrow(BriefError);
+    expect(() => renderBrief('red-team', { diff_base: sha, checklist: path.join(ROOT, 'review/specialists/cross-cutting.md'), specialists: '1', light_reliability: '1' }, sections)).toThrow(BriefError);
+    expect(() => renderBrief('targeted', { diff_base: sha, checklist: path.join(ROOT, 'review/specialists/targeted.md'), brief: 'x', classes: 'auth', light_reliability: '1' }, sections)).toThrow(BriefError);
+    expect(() => renderBrief('specialist', { name: 'security', diff_base: sha, checklist: path.join(ROOT, 'review/specialists/security.md'), light_reliability: '1' }, sections)).toThrow(BriefError);
+    expect(() => renderBrief('specialist-batched', { diff_base: sha, checklists: path.join(ROOT, 'review/specialists/security.md'), light_reliability: '1' }, sections)).toThrow(BriefError);
+    expect(() => renderBrief('adversarial-native', { diff_base: sha, classes: 'auth', checklist: path.join(ROOT, 'review/specialists/targeted.md'), brief: 'x', light_reliability: '1' }, sections)).toThrow(BriefError);
+    expect(isLightReliabilityScope({ reviewClass: 'code', depth: 'light', risk: ['security'] })).toBe(false);
+    expect(isLightReliabilityScope({ reviewClass: 'gate', depth: 'light', risk: [] })).toBe(false);
+    expect(isLightReliabilityScope({ reviewClass: 'docs', depth: 'light', risk: [] })).toBe(false);
+    expect(isLightReliabilityScope({ reviewClass: 'code', depth: 'full', risk: [] })).toBe(false);
+    expect(isLightReliabilityScope({ reviewClass: 'code', depth: 'light', stepDepth: 'standard', risk: [] })).toBe(false);
+    expect(isLightReliabilityScope({ reviewClass: 'code', depth: 'light', risk: [], errors: [{ code: 'scope_error' }] })).toBe(false);
+  });
+});
+
+describe('2. Tightened security risk classification keeps depth=full and 100% security briefs unchanged', () => {
+  const cases: Array<[string, string, string]> = [
+    ['HTTP server handler', 'src/server.ts', 'const srv = http.createServer((req, res) => res.end("ok"));'],
+    ['Express route handler', 'src/routes/items.ts', 'router.post("/items", async (req, res) => res.json({ ok: true }));'],
+    ['TCP/WebSocket listener', 'src/net/daemon.ts', 'const sock = net.createServer(conn => conn.end());'],
+    ['Auth/JWT verification', 'src/verify.ts', 'const claims = jwt.verify(header, publicKey);'],
+    ['Permission check', 'src/access.ts', 'if (!hasPermission(actor, "write")) return 403;'],
+    ['Crypto operation', 'src/hash.ts', 'const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);'],
+    ['Subprocess execution', 'src/runner.ts', 'const out = spawnSync("git", ["status"], { timeout: 5000 });'],
+    ['SQL query execution', 'src/repo.ts', 'const rows = await db.query("SELECT id FROM orders WHERE id = $1", [id]);'],
+    ['Deserialization boundary', 'src/import.py', 'obj = pickle.loads(payload)'],
+    ['Path traversal / fs boundary', 'src/files.ts', 'const data = fs.readFileSync(path.resolve(baseDir, inputName), "utf8");'],
+    ['Hardcoded Authorization header in code', 'src/client.ts', 'headers["Authorization"] = "Bearer abcdef1234567890abcd";'],
+    ['Hardcoded Authorization header in config', 'config/service.yaml', 'header: "Authorization: Bearer abcdef1234567890abcd"'],
+  ];
+
+  test.each(cases)('%s escalates deterministically to risk:security and depth=full with security briefs unchanged', (_label, filePath, line) => {
+    const hits = matchRisk({ codePaths: [filePath], added: { [filePath]: [line] }, removed: {}, scopeAuth: false });
+    expect(hits.has('security'), 'expected security hit for ' + filePath + ': ' + line).toBe(true);
+
+    const input: PlanInput = {
+      paths: [filePath],
+      added: { [filePath]: [line] },
+      removed: {},
+      scope: { SCOPE_STATE_MACHINE: 'false' },
+      gateTagged: 0,
+      diffLines: 15,
+      history: { fullPasses: 0, last: 'none' },
+      numbers: scanNumbers({}),
+    };
+    const panel = planReview(input);
+    expect(panel.depth).toBe('full');
+    expect(panel.risk).toContain('security');
+    expect(panel.dispatches.some(d => d.brief_profile === 'light-reliability')).toBe(false);
+    expect(panel.dispatches.find(d => d.role === 'specialist')?.checklists).toContain('security');
+    expect(panel.dispatches.some(d => d.role === 'red-team')).toBe(true);
+    expect(panel.dispatches.some(d => d.role === 'adversarial-native')).toBe(true);
+    expect(panel.dispatches.some(d => d.role === 'outside-voice')).toBe(true);
+
+    const lean = planReview({
+      ...input,
+      shape: { panel: 'off', readerModel: 'lane', platform: 'off', head: 'b'.repeat(40), platformReview: null },
+    });
+    expect(lean.depth).toBe('full');
+    expect(lean.dispatches[0]!.brief_profile).toBeUndefined();
+    expect(lean.dispatches[0]!.checklists).toEqual(expect.arrayContaining(['testing', 'security', 'red-team']));
+  });
+
+  test('auth/permission path token escalates even when scopeAuth is false', () => {
+    const hits = matchRisk({ codePaths: ['src/auth/guard.ts'], added: { 'src/auth/guard.ts': ['export const ok = true;'] }, removed: {}, scopeAuth: false });
+    expect(hits.has('security')).toBe(true);
+  });
+
+  test('sectionTexts() preserves all 6 defensive-security full-depth prompts unchanged', () => {
+    const full = sectionTexts(ROOT);
+    expect(Object.keys(full)).toEqual(['specialist', 'framing', 'fixtures', 'redTeam', 'native', 'outside']);
+    expect(full.outside).toContain('defensive-security');
+    expect(full.framing).toContain('defensive-security');
+  });
+});
+
+describe('3. Decoupled exact-tree review stages and single-stage resume on depth=full diffs', () => {
+  test('functional stage binds on exact tree while mandatory security stage is incomplete; receipt refuses; tree edit invalidates credit; single-stage resume completes without re-running functional stage', () => {
+    const { dir, env } = makeFixtureRepo(
+      {
+        'src/server.ts': 'export const port = 3000;\n',
+        'src/calc.ts': 'export const add = (a: number, b: number) => a + b;\n',
+      },
+      {
+        'src/server.ts': 'import http from "node:http";\nexport const srv = http.createServer((_q, res) => res.end("ok"));\n',
+        'src/calc.ts': 'export const add = (a: number, b: number) => a + b;\nexport const sub = (a: number, b: number) => a - b;\n',
+      },
+    );
+
+    const out = path.join(dir, '.state/run/p1');
+    const pass = runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0']);
+    expect(pass.status, pass.stdout + pass.stderr).toBe(EXIT.ok);
+    const mfPath = path.join(out, 'pass-manifest.json');
+    const m0 = readManifest(mfPath);
+    const ledger = m0.ledger;
+    const merged = m0.merged;
+    const tree1 = checkoutTree(dir)!;
+    const head1 = sh(dir, env, 'git rev-parse HEAD');
+
+    const spec = m0.readers.find(r => r.role === 'specialist-batched')!;
+    expect(spec).toBeDefined();
+    expect(spec.brief_profile).toBeUndefined();
+    completeReader(dir, env, ledger, merged, spec.file!, spec.role!, spec.name, tree1);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'intent']).status).toBe(EXIT.ok);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'created', '--path', '2']).status).toBe(EXIT.ok);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'collected']).status).toBe(EXIT.ok);
+
+    const statusIncomplete = runBin(dir, env, 'gstack-review-dispatch', ['stage-status', '--manifest', mfPath, '--json']);
+    expect(statusIncomplete.status).toBe(EXIT.fail);
+    const report1 = JSON.parse(statusIncomplete.stdout);
+    expect(report1.review_complete).toBe(false);
+    expect(report1.tree).toBe(tree1);
+    expect(report1.bound.map((s: any) => s.reader)).toEqual(['specialist-batched']);
+    expect(report1.incomplete.map((s: any) => s.reader)).toEqual(expect.arrayContaining(['red-team', 'adversarial-native', 'outside-voice']));
+    for (const s of report1.incomplete) {
+      expect(s.owner).toBeTruthy();
+      expect(s.action).toContain('gstack-review-dispatch resume');
+    }
+
+    const stages1 = path.join(out, 'stages-incomplete.json');
+    const ver1 = runBin(dir, env, 'gstack-review-dispatch', ['verify', '--ledger', ledger, '--manifest', mfPath, '--stages-out', stages1]);
+    expect(ver1.status).toBe(EXIT.fail);
+    expect(ver1.stdout).toContain('REVIEW_STAGES: complete=no');
+    expect(ver1.stdout).toContain('STAGE_BOUND: reader=specialist-batched');
+    expect(ver1.stdout).toContain('STAGE_INCOMPLETE: reader=red-team');
+    expect(ver1.stdout).toContain('REVIEW_UNBLOCK:');
+    expect(ver1.stdout).toContain('VERIFY: dirty');
+
+    const refusedOut = path.join(dir, '.state/refused-receipt.json');
+    const w1 = runBin(dir, env, 'gstack-ship-receipt', [
+      'write', '--pr', '102', '--head', head1, '--base', 'main', '--version', '1.0.0.0',
+      '--review-stages', '@' + stages1, '--out', refusedOut,
+    ]);
+    expect(w1.status).toBe(EXIT.refused);
+    expect(w1.stderr).toContain('RECEIPT_REVIEW_INCOMPLETE');
+    expect(fs.existsSync(refusedOut)).toBe(false);
+
+    const w2 = runBin(dir, env, 'gstack-ship-receipt', [
+      'write', '--pr', '102', '--head', head1, '--base', 'main', '--version', '1.0.0.0',
+      '--review-ledger', ledger, '--review-manifest', mfPath, '--out', refusedOut,
+    ]);
+    expect(w2.status).toBe(EXIT.refused);
+    expect(w2.stderr).toContain('RECEIPT_REVIEW_INCOMPLETE');
+    expect(fs.existsSync(refusedOut)).toBe(false);
+
+    const wLoop = runBin(dir, env, 'gstack-ship-receipt', [
+      'write', '--pr', '102', '--head', head1, '--base', 'main', '--version', '1.0.0.0',
+      '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, review_complete: false, incomplete_stages: [{ reader: 'red-team', lane: 'security', reason: 'not_rendered', owner: 'lane', action: 'resume' }] }),
+      '--out', refusedOut,
+    ]);
+    expect(wLoop.status).toBe(EXIT.refused);
+    expect(wLoop.stderr).toContain('RECEIPT_REVIEW_INCOMPLETE');
+    expect(fs.existsSync(refusedOut)).toBe(false);
+
+    fs.appendFileSync(path.join(dir, 'src/calc.ts'), 'export const mul = (a: number, b: number) => a * b;\n');
+    const dirtyReport = evaluateReviewStages({ ledger, manifest: readManifest(mfPath), workdir: dir });
+    expect(dirtyReport.workdir_clean).toBe(false);
+    expect(dirtyReport.bound).toEqual([]);
+    expect(dirtyReport.stale.some(s => s.reader === 'specialist-batched' && s.reason === 'dirty_working_tree')).toBe(true);
+    const dirtyResume = runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', 'red-team']);
+    expect(dirtyResume.status).toBe(EXIT.refused);
+    expect(dirtyResume.stderr).toContain('STAGE_RESUME_STALE_TREE');
+
+    sh(dir, env, 'git checkout -- src/calc.ts');
+
+    const renderedBefore = fs.readFileSync(ledger, 'utf8').split('\n').filter(l => l.includes('"event":"rendered"') && l.includes('"reader":"specialist-batched"')).length;
+    expect(renderedBefore).toBe(1);
+
+    for (const readerName of ['red-team', 'adversarial-native', 'outside-voice']) {
+      const resumed = runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', readerName]);
+      expect(resumed.status, resumed.stdout + resumed.stderr).toBe(EXIT.ok);
+      expect(resumed.stdout).toContain('STAGE_RESUME: reader=' + readerName);
+      expect(resumed.stdout).toContain('preserved=specialist-batched');
+      const mNow = readManifest(mfPath);
+      const target = mNow.readers.find(r => r.reader === readerName)!;
+      expect(target.brief_profile).toBeUndefined();
+      if (readerName === 'outside-voice') {
+        expect(fs.readFileSync(target.file!, 'utf8')).toContain('defensive-security');
+      }
+      completeReader(dir, env, ledger, merged, target.file!, target.role!, target.name, tree1);
+    }
+
+    const renderedAfter = fs.readFileSync(ledger, 'utf8').split('\n').filter(l => l.includes('"event":"rendered"') && l.includes('"reader":"specialist-batched"')).length;
+    expect(renderedAfter).toBe(1);
+
+    const judged = path.join(out, 'judged.jsonl');
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['judge', '--ledger', ledger, '--merged', merged, '--judged', judged]).status).toBe(EXIT.ok);
+    const stagesComplete = path.join(out, 'stages-complete.json');
+    const ver2 = runBin(dir, env, 'gstack-review-dispatch', ['verify', '--ledger', ledger, '--manifest', mfPath, '--stages-out', stagesComplete]);
+    expect(ver2.status, ver2.stdout + ver2.stderr).toBe(EXIT.ok);
+    expect(ver2.stdout).toContain('REVIEW_STAGES: complete=yes');
+    expect(ver2.stdout).toContain('VERIFY: clean');
+
+    const okOut = path.join(dir, '.state/ok-receipt.json');
+    const wOk = runBin(dir, env, 'gstack-ship-receipt', [
+      'write', '--pr', '102', '--head', head1, '--base', 'main', '--version', '1.0.0.0',
+      '--review-stages', '@' + stagesComplete, '--review-ledger', ledger, '--review-manifest', mfPath,
+      '--out', okOut,
+    ]);
+    expect(wOk.status, wOk.stdout + wOk.stderr).toBe(EXIT.ok);
+    expect(fs.existsSync(okOut)).toBe(true);
+
+    fs.appendFileSync(path.join(dir, 'src/calc.ts'), 'export const div = (a: number, b: number) => a / b;\n');
+    sh(dir, env, 'git add -A && git commit -qm postedit');
+    const head2 = sh(dir, env, 'git rev-parse HEAD');
+    const tree2 = checkoutTree(dir)!;
+    expect(tree2).not.toBe(tree1);
+
+    const staleStatus = runBin(dir, env, 'gstack-review-dispatch', ['stage-status', '--manifest', mfPath, '--json']);
+    expect(staleStatus.status).toBe(EXIT.fail);
+    const staleJson = JSON.parse(staleStatus.stdout);
+    expect(staleJson.review_complete).toBe(false);
+    expect(staleJson.bound).toEqual([]);
+    expect(staleJson.stale.length).toBe(4);
+    expect(staleJson.stale.every((s: any) => s.reason === 'tree_changed')).toBe(true);
+
+    const staleResume = runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', 'red-team']);
+    expect(staleResume.status).toBe(EXIT.refused);
+    expect(staleResume.stderr).toContain('STAGE_RESUME_STALE_TREE');
+
+    const staleReceiptOut = path.join(dir, '.state/stale-receipt.json');
+    const wStale = runBin(dir, env, 'gstack-ship-receipt', [
+      'write', '--pr', '102', '--head', head2, '--base', 'main', '--version', '1.0.0.0',
+      '--review-stages', '@' + stagesComplete, '--out', staleReceiptOut,
+    ]);
+    expect(wStale.status).toBe(EXIT.refused);
+    expect(wStale.stderr).toContain('STAGE_RESUME_STALE_TREE');
+    expect(fs.existsSync(staleReceiptOut)).toBe(false);
+  }, 30_000);
+});
+
+describe('4. Docs credential escalation and zero blanket resume from docs-only', () => {
+  test('docs diff with DOC_SECRET_LINE escalates to risk:security + depth=full and never receives light-reliability', () => {
+    const c = classifyDiff({
+      paths: ['docs/deploy.md'],
+      added: { 'docs/deploy.md': ['Run curl -H "Authorization: Bearer exampletoken123456" to verify.'] },
+      removed: {},
+      gateTagged: null,
+      perPath: [{ path: 'docs/deploy.md', lines: 1, binary: false }],
+    });
+    expect(c.class).toBe('docs');
+    expect(c.risk).toContain('security');
+
+    const p = planReview({
+      paths: ['docs/deploy.md'],
+      added: { 'docs/deploy.md': ['Run curl -H "Authorization: Bearer exampletoken123456" to verify.'] },
+      removed: {},
+      scope: {},
+      gateTagged: null,
+      diffLines: 1,
+      perPath: [{ path: 'docs/deploy.md', lines: 1, binary: false }],
+      history: { fullPasses: 0, last: 'none' },
+      numbers: scanNumbers({}),
+    });
+    expect(p.depth).toBe('full');
+    expect(p.risk).toContain('security');
+    expect(p.dispatches.some(d => d.brief_profile === 'light-reliability')).toBe(false);
+    expect(p.dispatches.find(d => d.role === 'specialist')?.checklists).toContain('security');
+    expect(p.dispatches.some(d => d.role === 'red-team')).toBe(true);
+  });
+
+  test('plain docs-only diff with runtime_lines=0 and zero DOC_SECRET_LINE stays docs/light without altering code review paths', () => {
+    const p = planReview({
+      paths: ['docs/guide.md'],
+      added: { 'docs/guide.md': ['Updated quickstart instructions for local development.'] },
+      removed: {},
+      scope: {},
+      gateTagged: null,
+      diffLines: 1,
+      perPath: [{ path: 'docs/guide.md', lines: 1, binary: false }],
+      history: { fullPasses: 0, last: 'none' },
+      numbers: scanNumbers({}),
+    });
+    expect(p.class).toBe('docs');
+    expect(p.depth).toBe('light');
+    expect(p.risk).toEqual([]);
+    expect(p.runtimeLines).toBe(0);
+    expect(p.dispatches).toEqual([]);
+  });
+});

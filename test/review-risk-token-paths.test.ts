@@ -19,6 +19,7 @@ import { targetedClasses } from '../lib/review-targeted';
 import { asMainBeforeGst3562 } from './helpers/gst3562-replay';
 import { asMainBeforeGst4140 } from './helpers/gst4140-replay';
 import { asMainBeforeHarn92 } from './helpers/harn92-replay';
+import { asMainBeforeLightSplit } from './helpers/light-reliability-replay';
 
 const GODOT_TOKENS = ['class_name UIToken', 'extends RefCounted', 'const COLOR_PRIMARY := Color("#ff6a00")', 'const SPACING_MD := 12', 'const LABEL_PLAY := "Play"'];
 const BENIGN: Record<string, string[]> = {
@@ -475,7 +476,7 @@ describe('GST-1350 no-loss check', () => {
           if (replay.kind) gst3562[`${pick}:${replay.kind}`] = (gst3562[`${pick}:${replay.kind}`] ?? 0) + 1;
           const back = asMainBeforeGst4140(input, replay.plan);
           if (back.kind) gst4140[`${pick}:${back.kind}`] = (gst4140[`${pick}:${back.kind}`] ?? 0) + 1;
-          let p = back.plan;
+          let p = asMainBeforeLightSplit(input, back.plan).plan;
           if (pick && last === 'full' && bits === 8) {
             expect(['full', 'stop', 'voices']).toContain(p.next.step);
             const mainInput = { ...input, history: { ...history, touchedGate: false } };

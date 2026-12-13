@@ -118,10 +118,11 @@ describe('risk_paths: a repo extends the risk classes from its base policy (FOUN
 });
 
 describe('R65 lean dispatch (GSTA-258 build C): one reviewer, once', () => {
-  test('non-risk code: one native reader at the lane\'s reasoning carrying the adversarial brief, the checklists and the Red Team', () => {
+  test('non-risk code: one native reader at the lane\'s reasoning carrying the light reliability brief and checklists', () => {
     const p = planReview(base({}));
     expect([p.mode, roles(p)]).toEqual(['lean', ['adversarial-native:single:full:lane']]);
-    expect(p.dispatches[0]!.checklists).toEqual(['testing', 'security', 'red-team']);
+    expect(p.dispatches[0]!.checklists).toEqual(['testing', 'reliability']);
+    expect(p.dispatches[0]!.brief_profile).toBe('light-reliability');
     expect(p.skipped.join('\n')).toMatch(/outside-voice/);
   });
   test('non-risk code that publishes numbers keeps the native reader by default (FOUN-32 §3, ggstack#52); cross-family is a setting', () => {
