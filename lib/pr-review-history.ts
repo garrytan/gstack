@@ -54,38 +54,50 @@ function entries(body: string): ReceiptRun[] {
 
 /**
  * Sums review rounds across receipts, started stubs, and stop records that carry review_loop counts.
- * Same-run in-flight entries (started stubs and stop records) coalesce across heads without double-counting,
- * and a receipt for that run supersedes its in-flight entries; receipts at different heads always count so a
- * run id reused across completed runs never hides their rounds.
+ * Within a run, an active started stub is superseded when that run writes its stop record, receipt, or
+ * voided stub (even across heads after a fix commit). Once a run stops or writes a receipt, that terminal
+ * entry keys by (run, head), so a run id reused by a later /ship run at a different head never hides
+ * earlier stopped or receipted rounds.
  */
 export function prReviewHistory(body: string): PrReviewHistory {
   const all = entries(body).filter(e => !e.mark || isStopWithLoop(e));
   const reviewed = new Map<string, ReceiptRun>();
-  const inFlight = new Map<string, string>();
+  const activeStub = new Map<string, string>();
   const ordered: Array<ReceiptRun | string> = [];
   all.forEach((e, i) => {
     const rid = typeof e.run === 'string' && e.run ? runId(e.run) : undefined;
     if (e.status === 'voided') {
-      if (rid && inFlight.has(rid)) {
-        reviewed.delete(inFlight.get(rid)!);
-        inFlight.delete(rid);
+      if (rid && activeStub.has(rid)) {
+        reviewed.delete(activeStub.get(rid)!);
+        activeStub.delete(rid);
+      }
+      if (rid) {
+        const headKey = `run:${rid}@${e.head}`;
+        const existingAtHead = reviewed.get(headKey);
+        if (existingAtHead && isStopWithLoop(existingAtHead)) reviewed.delete(headKey);
       }
       ordered.push(e);
       return;
     }
     if (e.carry_kind || e.carried_from) { ordered.push(e); return; }
-    if (isInFlight(e)) {
+    if (e.status === 'started') {
       if (rid) {
-        const prevKey = inFlight.get(rid);
+        const headKey = `run:${rid}@${e.head}`;
+        const existingAtHead = reviewed.get(headKey);
+        if (existingAtHead) {
+          if (isStopWithLoop(existingAtHead) && supersedesLoop(e.review_loop, existingAtHead.review_loop)) {
+            reviewed.set(headKey, { ...existingAtHead, review_loop: e.review_loop });
+          }
+          return;
+        }
+        const prevKey = activeStub.get(rid);
         if (prevKey) {
           const prev = reviewed.get(prevKey)!;
           if (supersedesLoop(e.review_loop, prev.review_loop)) reviewed.set(prevKey, e);
           return;
         }
-        const headKey = `run:${rid}@${e.head}`;
-        if (reviewed.has(headKey)) return;
-        const key = `pending:${rid}#${i}`;
-        inFlight.set(rid, key);
+        const key = `stub:${rid}#${i}`;
+        activeStub.set(rid, key);
         ordered.push(key);
         reviewed.set(key, e);
         return;
@@ -95,9 +107,32 @@ export function prReviewHistory(body: string): PrReviewHistory {
       reviewed.set(key, e);
       return;
     }
-    if (rid && inFlight.has(rid)) {
-      reviewed.delete(inFlight.get(rid)!);
-      inFlight.delete(rid);
+    if (isStopWithLoop(e)) {
+      let merged: ReceiptRun = e;
+      if (rid && activeStub.has(rid)) {
+        const prevKey = activeStub.get(rid)!;
+        const prev = reviewed.get(prevKey);
+        reviewed.delete(prevKey);
+        activeStub.delete(rid);
+        if (prev && !supersedesLoop(merged.review_loop, prev.review_loop)) {
+          merged = { ...merged, review_loop: prev.review_loop };
+        }
+      }
+      const key = rid ? `run:${rid}@${e.head}` : `#${i}`;
+      const existing = reviewed.get(key);
+      if (existing) {
+        if (isStopWithLoop(existing) && supersedesLoop(merged.review_loop, existing.review_loop)) {
+          reviewed.set(key, merged);
+        }
+        return;
+      }
+      ordered.push(key);
+      reviewed.set(key, merged);
+      return;
+    }
+    if (rid && activeStub.has(rid)) {
+      reviewed.delete(activeStub.get(rid)!);
+      activeStub.delete(rid);
     }
     const key = rid ? `run:${rid}@${e.head}` : `#${i}`;
     if (!reviewed.has(key)) ordered.push(key);

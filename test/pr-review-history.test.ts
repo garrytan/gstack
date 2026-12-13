@@ -256,9 +256,24 @@ describe('prReviewHistory', () => {
     const abandoned = placeRunEntry(stopped, abandonMarker({ head: sha('a'), run: 'r1', by: 'Captain', reason: 'parked' }));
     expect(prReviewHistory(abandoned)).toMatchObject({ rounds: 2, full: 2, runs: 0, stubs: 1 });
 
-    // Voiding a stopped run clears its in-flight counts.
+    // Voiding a stopped run at the same head clears its counts.
     const voided = placeRunEntry(stopped, runStub({ head: sha('a'), run: 'r1', status: 'voided', loop: loop({ passes: 2, rounds: 2 }) }));
     expect(prReviewHistory(voided)).toMatchObject({ rounds: 0, full: 0, runs: 0, stubs: 0 });
+
+    // Reusing the same run id at a different head after a stop keeps the earlier stopped rounds.
+    const reusedReceipt = placeReceipt(stopped, receipt(sha('b'), { passes: 1, rounds: 1 }, { run: 'r1' }));
+    expect(prReviewHistory(reusedReceipt)).toMatchObject({ rounds: 3, full: 3, runs: 1, stubs: 1, heads: 2, first_full: sha('a'), last_full: sha('b') });
+    expect(reviewRoute(prReviewHistory(reusedReceipt)).route).toBe('read-only');
+
+    const reusedStub = placeRunEntry(stopped, runStub({ head: sha('b'), run: 'r1', status: 'started', loop: loop({ passes: 1, rounds: 1 }) }));
+    expect(prReviewHistory(reusedStub)).toMatchObject({ rounds: 3, full: 3, runs: 0, stubs: 2, heads: 2 });
+
+    const reusedStop = placeRunEntry(stopped, stopMarker({ head: sha('b'), tree: sha('2'), run: 'r1', at: '2026-12-13T00:05:00Z', review_loop: loop({ passes: 1, rounds: 1 }) }));
+    expect(prReviewHistory(reusedStop)).toMatchObject({ rounds: 3, full: 3, runs: 0, stubs: 2, heads: 2 });
+
+    // Voiding a later reused-id stub at head B clears only head B's stub, keeping the stopped run at head A.
+    const reusedVoided = placeRunEntry(reusedStub, runStub({ head: sha('b'), run: 'r1', status: 'voided', loop: loop({ passes: 1, rounds: 1 }) }));
+    expect(prReviewHistory(reusedVoided)).toMatchObject({ rounds: 2, full: 2, runs: 0, stubs: 1 });
   });
 });
 
