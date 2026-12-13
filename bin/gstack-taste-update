@@ -33,6 +33,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { execSync } from 'child_process';
 import { resolveStateRoot } from '../lib/state-root';
+import { atomicWriteSync } from '../lib/fs-atomic';
 
 const STATE_DIR = resolveStateRoot();
 const SCHEMA_VERSION = 1;
@@ -91,7 +92,9 @@ function emptyProfile(): TasteProfile {
   };
 }
 
-function load(slug: string): TasteProfile {
+// `forWrite` callers save the result over the file, so an unreadable profile is
+// moved aside first: the user's history is never overwritten in place.
+function load(slug: string, forWrite = false): TasteProfile {
   const p = profilePath(slug);
   if (!fs.existsSync(p)) return emptyProfile();
   try {
@@ -101,7 +104,13 @@ function load(slug: string): TasteProfile {
     }
     return raw as TasteProfile;
   } catch (err) {
-    console.error(`WARN: could not parse ${p}:`, (err as Error).message);
+    if (!forWrite) {
+      console.error(`WARN: could not parse ${p}:`, (err as Error).message);
+      return emptyProfile();
+    }
+    const kept = `${p}.corrupt-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+    fs.renameSync(p, kept);
+    console.error(`WARN: could not parse ${p}: ${(err as Error).message}; moved it to ${kept} and started a fresh profile`);
     return emptyProfile();
   }
 }
@@ -110,7 +119,7 @@ function save(slug: string, profile: TasteProfile): void {
   const p = profilePath(slug);
   fs.mkdirSync(path.dirname(p), { recursive: true });
   profile.updated_at = new Date().toISOString();
-  fs.writeFileSync(p, JSON.stringify(profile, null, 2) + '\n');
+  atomicWriteSync(p, JSON.stringify(profile, null, 2) + '\n');
 }
 
 /**
@@ -215,7 +224,7 @@ function bumpPref(list: Preference[], value: string, opposite: Preference[], act
 
 function cmdUpdate(action: 'approved' | 'rejected', variant: string, reason?: string): void {
   const slug = getSlug();
-  const profile = load(slug);
+  const profile = load(slug, true);
   const signals = extractSignals(reason);
 
   for (const dim of DIMENSIONS) {
@@ -264,7 +273,7 @@ function cmdShow(): void {
 
 function cmdMigrate(): void {
   const slug = getSlug();
-  const profile = load(slug);
+  const profile = load(slug, true);
   save(slug, profile);
   console.log(`migrated taste profile to v${SCHEMA_VERSION} at ${profilePath(slug)}`);
 }

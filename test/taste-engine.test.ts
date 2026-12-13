@@ -414,6 +414,47 @@ describe('taste-engine: resilience', () => {
     expect(p.dimensions.fonts.approved[0].value).toBe('Geist');
   });
 
+  // A truncated profile (an interrupted write, a hand edit with a stray comma)
+  // must never be overwritten in place: the user's history stays on disk.
+  const TRUNCATED = '{"version":1,"sessions":[{"ts":"a"},{"ts":"b"},{"ts":"c"}],';
+  const quarantined = () =>
+    fs.readdirSync(path.dirname(profilePath())).filter(f => f.startsWith('taste-profile.json.corrupt-'));
+
+  for (const args of [['approved', 'v9', '--reason', 'fonts: Geist'], ['migrate']]) {
+    test(`${args[0]} on an unreadable profile keeps the original aside, byte for byte`, () => {
+      const pp = profilePath();
+      fs.mkdirSync(path.dirname(pp), { recursive: true });
+      fs.writeFileSync(pp, TRUNCATED);
+      const r = run(args);
+      expect(r.status).toBe(0);
+      const kept = quarantined();
+      expect(kept).toHaveLength(1);
+      expect(fs.readFileSync(path.join(path.dirname(pp), kept[0]), 'utf-8')).toBe(TRUNCATED);
+      expect(r.stderr).toContain(kept[0]);
+      const p = readProfile();
+      expect(p.version).toBe(1);
+      expect(p.sessions).toHaveLength(args[0] === 'approved' ? 1 : 0);
+    });
+  }
+
+  test('show on an unreadable profile changes nothing on disk', () => {
+    const pp = profilePath();
+    fs.mkdirSync(path.dirname(pp), { recursive: true });
+    fs.writeFileSync(pp, TRUNCATED);
+    const r = run(['show']);
+    expect(r.status).toBe(0);
+    expect(fs.readFileSync(pp, 'utf-8')).toBe(TRUNCATED);
+    expect(fs.readdirSync(path.dirname(pp))).toEqual(['taste-profile.json']);
+  });
+
+  test('a readable profile is updated in place with no quarantine or temp file left', () => {
+    run(['approved', 'v1', '--reason', 'fonts: Geist']);
+    const r = run(['approved', 'v2', '--reason', 'fonts: Inter']);
+    expect(r.status).toBe(0);
+    expect(fs.readdirSync(path.dirname(profilePath()))).toEqual(['taste-profile.json']);
+    expect(readProfile().sessions.map(s => s.variant)).toEqual(['v1', 'v2']);
+  });
+
   test('show on nonexistent profile prints empty summary without error', () => {
     const r = run(['show']);
     expect(r.status).toBe(0);
