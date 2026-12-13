@@ -367,7 +367,7 @@ describe('gstack-docs-candidate', () => {
       expect(r.stderr).toContain('had conflicts');
     }
 
-    // 4. Side-branch merge (second parent not in base) and stale --base both fail closed.
+    // 4. Side-branch merge (second parent not in base) fails closed.
     {
       const { root, dir, snap } = cleanRepo();
       const oldBase = git(dir, 'rev-parse', 'main');
@@ -383,7 +383,23 @@ describe('gstack-docs-candidate', () => {
       expect(r.stderr).toContain('does not hold');
     }
 
-    // 5. Cross-run mismatch still fails closed across a clean base merge.
+    // 5. Real stale --base (merged newer main, passed old base SHA to a2) fails closed.
+    {
+      const { root, dir, snap } = cleanRepo();
+      const oldBase = git(dir, 'rev-parse', 'main');
+      expect(snap('a1.json', 'a1', oldBase).status).toBe(0);
+      git(dir, 'checkout', '-q', 'main');
+      fs.writeFileSync(path.join(dir, 'handbook', 'guide.md'), '# Newer main\n');
+      git(dir, 'commit', '-qam', 'main fix');
+      git(dir, 'checkout', '-q', 'feature');
+      git(dir, 'merge', '-q', '--no-edit', 'main');
+      expect(snap('a2.json', 'a2', oldBase).status).toBe(0);
+      const r = snap('a2-post.json', 'a2', oldBase, ['--pre', path.join(root, 'a2.json'), '--carry-stopped', path.join(root, 'a1.json')]);
+      expect({ status: r.status, written: fs.existsSync(path.join(root, 'a2-post.json')) }).toEqual({ status: 1, written: false });
+      expect(r.stderr).toContain('does not hold');
+    }
+
+    // 6. Cross-run mismatch still fails closed across a clean base merge.
     {
       const { root, dir, snap } = cleanRepo();
       expect(run(dir, 'snapshot', '--out', path.join(root, 'other.json'), '--audit-id', 'a1', '--mode', 'edit', '--base', 'main', '--docs', 'handbook', '--run', 'r-other').status).toBe(0);
@@ -397,7 +413,7 @@ describe('gstack-docs-candidate', () => {
       expect({ status: r.status, written: fs.existsSync(path.join(root, 'a2-post.json')) }).toEqual({ status: 1, written: false });
       expect(r.stderr).toContain('another /ship run');
     }
-  });
+  }, 60_000);
 
   // Value: protects=--carry-stopped fails closed on non-ancestor/rebased heads, dirty working trees at prepare or pre,
   //   tampered hashes, and base changes that alter the branch's own patch; fails_when=rebase, dirty state or altered branch diff passes;
@@ -467,5 +483,64 @@ describe('gstack-docs-candidate', () => {
       expect({ status: r.status, written: fs.existsSync(path.join(root, 'a2-post.json')) }).toEqual({ status: 1, written: false });
       expect(r.stderr).toContain('own patch changed');
     }
-  });
+
+    // 4. Base merge absorbing a branch-added file changes own diff paths -> fails closed.
+    {
+      const { root, dir, snap } = cleanRepo();
+      fs.writeFileSync(path.join(dir, 'shared.ts'), 'export const s = 1;\n');
+      git(dir, 'add', 'shared.ts'); git(dir, 'commit', '-qm', 'branch adds shared.ts');
+      expect(snap('a1.json', 'a1', 'main').status).toBe(0);
+      git(dir, 'checkout', '-q', 'main');
+      fs.writeFileSync(path.join(dir, 'shared.ts'), 'export const s = 1;\n');
+      git(dir, 'add', 'shared.ts'); git(dir, 'commit', '-qm', 'main adds identical shared.ts');
+      git(dir, 'checkout', '-q', 'feature');
+      git(dir, 'merge', '-q', '--no-edit', 'main');
+      expect(snap('a2.json', 'a2', 'main').status).toBe(0);
+      const r = snap('a2-post.json', 'a2', 'main', ['--pre', path.join(root, 'a2.json'), '--carry-stopped', path.join(root, 'a1.json')]);
+      expect({ status: r.status, written: fs.existsSync(path.join(root, 'a2-post.json')) }).toEqual({ status: 1, written: false });
+      expect(r.stderr).toContain('own diff paths changed');
+    }
+
+    // 5. Reverse merge (prepare.head reachable only via second parent), non-ancestor prepare.base, missing index, and invalid head SHA fail closed.
+    {
+      const { root, dir, snap } = cleanRepo();
+      expect(snap('a1.json', 'a1', 'main').status).toBe(0);
+      git(dir, 'checkout', '-qb', 'alt', 'main');
+      fs.writeFileSync(path.join(dir, 'handbook', 'guide.md'), '# Alt\n');
+      git(dir, 'commit', '-qam', 'alt commit');
+      git(dir, 'merge', '-q', '--no-edit', '--no-ff', 'feature');
+      expect(snap('a2.json', 'a2', 'main').status).toBe(0);
+      const rev = snap('rev.json', 'a2', 'main', ['--pre', path.join(root, 'a2.json'), '--carry-stopped', path.join(root, 'a1.json')]);
+      expect({ status: rev.status, written: fs.existsSync(path.join(root, 'rev.json')) }).toEqual({ status: 1, written: false });
+      expect(rev.stderr).toContain('first-parent history does not run back');
+
+      // Switch back to feature with a clean base merge to test forged prepare.base, missing index, and invalid head SHA.
+      git(dir, 'checkout', '-q', 'main');
+      fs.writeFileSync(path.join(dir, 'handbook', 'extra.md'), '# Extra\n');
+      git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'main extra');
+      git(dir, 'checkout', '-q', 'feature');
+      git(dir, 'merge', '-q', '--no-edit', 'main');
+      expect(snap('a3.json', 'a3', 'main').status).toBe(0);
+
+      const a1Obj = JSON.parse(fs.readFileSync(path.join(root, 'a1.json'), 'utf8'));
+      const badBase = path.join(root, 'a1-bad-base.json');
+      fs.writeFileSync(badBase, JSON.stringify({ ...a1Obj, base: git(dir, 'rev-parse', 'alt') }));
+      const badBaseRes = snap('bad-base.json', 'a3', 'main', ['--pre', path.join(root, 'a3.json'), '--carry-stopped', badBase]);
+      expect({ status: badBaseRes.status, written: fs.existsSync(path.join(root, 'bad-base.json')) }).toEqual({ status: 1, written: false });
+      expect(badBaseRes.stderr).toContain('not an ancestor of base');
+
+      const noIndex = path.join(root, 'a1-no-index.json');
+      const { index: _omit, ...withoutIndex } = a1Obj;
+      fs.writeFileSync(noIndex, JSON.stringify(withoutIndex));
+      const noIdxRes = snap('no-idx.json', 'a3', 'main', ['--pre', path.join(root, 'a3.json'), '--carry-stopped', noIndex]);
+      expect({ status: noIdxRes.status, written: fs.existsSync(path.join(root, 'no-idx.json')) }).toEqual({ status: 1, written: false });
+      expect(noIdxRes.stderr).toContain('missing working-tree state');
+
+      const badHead = path.join(root, 'a1-bad-head.json');
+      fs.writeFileSync(badHead, JSON.stringify({ ...a1Obj, head: 'not-a-sha' }));
+      const badHeadRes = snap('bad-head.json', 'a3', 'main', ['--pre', path.join(root, 'a3.json'), '--carry-stopped', badHead]);
+      expect({ status: badHeadRes.status, written: fs.existsSync(path.join(root, 'bad-head.json')) }).toEqual({ status: 1, written: false });
+      expect(badHeadRes.stderr).toContain('not a commit in this repository');
+    }
+  }, 60_000);
 });
