@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.111.2.0] - 2026-12-13
+
+Scoped `/gstack-ship` outside-voice briefs for docs-only diffs and added a fail-closed pre-dispatch incompatibility stop path. Pure documentation diffs (`REVIEW_CLASS: docs`, `runtime_lines=0`, no security or doc-credential triggers) now receive a hash-locked technical-documentation verification prompt while keeping mandatory cross-family review intact and leaving code and security-triggered diffs on the full defensive-security prompt. Pre-dispatch prompt incompatibility is now tracked distinctly from post-dispatch returned refusals across `gstack-review-dispatch` and `gstack-ship-receipt`, leaving review incomplete, refusing valid ship receipts, and recording local blocked stops with an explicit `next_action` instead of failing with `STOP_UNBOUND`.
+
+Stable release can preview a one-time shorter wait for verified workflow fixes. The path stays inactive without a pinned release and still requires separate approval to publish.
+
 ## [1.111.1.0] - 2026-12-13
 
 - **Codex Persistent-mode safety guard and unattended worker effort pin:** Unattended `gstack-crew` Codex workers now pass `-c model_reasoning_effort="high"` (replacing any inherited effort in `~/.codex/config.toml`) and refuse `persistent`, and Codex host test runners default to `high` while rejecting `persistent` without explicit opt-in. In interactive Codex `0.177.3+` sessions actively running `gpt-6.3-astra` in Persistent mode, `bin/gstack-skill-start` emits a concise per-thread safety notice (with a stricter pre-gate warning for `/gstack-ship`, `/land-and-deploy`, and `/canary`) and adds zero static bytes to generated `SKILL.md` files. Disable the notice with `gstack-config set persistent_guard off`. `gstack-config set codex_effort persistent` and `gstack-codex-probe` now explain why Persistent mode is unsupported for read-only outside reviews.
