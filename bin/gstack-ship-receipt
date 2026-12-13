@@ -356,16 +356,10 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   if (typeof pause === 'string') { process.stderr.write(`gstack-ship-receipt write: --base-red: ${pause}; nothing written\n`); return EXIT.usage; }
   const base = flag(rest, '--base') ?? resolveBaseBranch(repoRoot);
   const writeRun = runFlag(rest);
-  const freshRunOpen = !!writeRun && runRec.kind === 'record' && runRec.record.state === 'open' && sameRun(runRec.record.run, writeRun);
-  let earlyLoopPasses = 0;
-  try {
-    const lr = jsonArg(flag(rest, '--review-loop'));
-    if (lr && !lr.blocked && lr.review_complete !== false) earlyLoopPasses = parseReviewLoop(lr)?.passes ?? 0;
-  } catch { /* full parse runs below */ }
   const activeBlockedForWrite = (candidateBody: string) => {
     const stop = latestBlockedStop(candidateBody, resolvedHeadEarly);
     if (!stop?.blocked) return null;
-    if (writeRun && !sameRun(stop.run, writeRun) && (cleanLedgerVerified || (freshRunOpen && earlyLoopPasses >= 1))) return null;
+    if (writeRun && !sameRun(stop.run, writeRun) && cleanLedgerVerified) return null;
     return stop.blocked;
   };
   const bodyFile = flag(rest, '--body');

@@ -4,6 +4,7 @@
  * Zero external API calls; all git fixtures and reviewer replies are synthetic.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -12,7 +13,7 @@ import { GATE_OUTCOMES, gateOutcomeLine } from '../lib/gate-outcomes';
 import { parseResult } from '../lib/headless-artifacts';
 import { detectReturnedRefusal } from '../lib/outside-review-result';
 import { prReviewHistory } from '../lib/pr-review-history';
-import { isDocsOnlyOutsideScope, renderBrief, sectionTexts } from '../lib/review-brief';
+import { docsOutsideSectionText, isDocsOnlyOutsideScope, renderBrief, sectionTexts, sectionTextsWithDocs } from '../lib/review-brief';
 import { changeRunRecord, readRunRecord } from '../lib/ship-run-record';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -111,17 +112,30 @@ describe('unit contracts: gate outcomes, refusal detection, and docs-only outsid
     expect(isDocsOnlyOutsideScope({})).toBe(false);
   });
 
-  test('renderBrief uses outsideDocs when docs_only=1 and leaves standard defensive-security outside brief unchanged', () => {
-    const t = sectionTexts(ROOT);
+  test('renderBrief uses outsideDocs when docs_only=1, leaves 6-key sectionTexts() unchanged, and keeps standard defensive-security outside brief intact', () => {
+    const baseT = sectionTexts(ROOT);
+    expect(Object.keys(baseT)).toEqual(['specialist', 'framing', 'fixtures', 'redTeam', 'native', 'outside']);
+    const docsText = docsOutsideSectionText(ROOT);
+    expect(createHash('sha256').update(docsText).digest('hex')).toBe('6e4901f70e90f0b85814a122487f2842a1ce8aeeded7fb24c2fb7c30d4e0b9d4');
+    const t = sectionTextsWithDocs(ROOT);
     const baseSlots = { diff_base: SHA, diff_file: '/tmp/ov.diff', diff_bytes: '120', diff_sha256: 'b'.repeat(64) };
     const standard = renderBrief('outside-voice', baseSlots, t);
     const docsOnly = renderBrief('outside-voice', { ...baseSlots, docs_only: '1' }, t);
+    expect(() => renderBrief('outside-voice', { ...baseSlots, docs_only: '1' }, baseT)).toThrow(/missing outsideDocs/);
     expect(standard).toContain('defensive-security and chaos engineer');
     expect(docsOnly).not.toContain('defensive-security');
     expect(docsOnly).not.toContain('chaos engineer');
     expect(docsOnly).not.toMatch(/\bexploit\b/i);
     expect(docsOnly).toContain('read-only factual and technical accuracy check');
     expect(docsOnly).toContain('Recommendation:');
+  });
+
+  test('detectReturnedRefusal matches provider/policy refusals and excludes ordinary sandbox/access failures', () => {
+    expect(detectReturnedRefusal('OpenAI key declined the request: cyber_policy: flagged')).toMatchObject({ code: 'cyber_policy_refused' });
+    expect(detectReturnedRefusal('Provider returned content_policy violation')).toMatchObject({ code: 'review_refused' });
+    expect(detectReturnedRefusal('I must refuse to review this request under safety policy.')).toMatchObject({ code: 'review_refused' });
+    expect(detectReturnedRefusal("I can't access the repository from this sandbox, so I could not run git diff.")).toBeNull();
+    expect(detectReturnedRefusal('Unable to review because the checkout path was unreachable.')).toBeNull();
   });
 });
 
@@ -524,9 +538,120 @@ describe('Control 4 (post-dispatch returned refusal): distinct from pre_dispatch
     expect(resAfterStub.status).toBe(1);
     expect(JSON.parse(resAfterStub.stdout)).toMatchObject({ status: 'blocked', review_complete: false });
 
-    // Positive control: a fresh different run with a verified clean head-bound ledger supersedes the earlier blocked stop
+    // Negative control: a fresh open run with review-loop passes>=1 but NO verified clean ledger still refuses
     expect(changeRunRecord(fx.root, 'preflight', 'run-2', { head: fx.head }).ok).toBe(true);
-    const w2 = runBin(RECEIPT_BIN, ['write', '--head', fx.head, '--base', 'main', '--run', 'run-2', '--ledger', ledger, '--body', bodyFile], fx.root, fx.env);
-    expect(w2.stderr).not.toContain('records a blocked review stop');
+    const loopFile = path.join(out, 'loop.json');
+    fs.writeFileSync(loopFile, JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen' }));
+    const noLedgerRefused = runBin(RECEIPT_BIN, ['write', '--head', fx.head, '--base', 'main', '--run', 'run-2', '--review-loop', `@${loopFile}`, '--body', bodyFile], fx.root, fx.env);
+    expect(noLedgerRefused.status).toBe(3);
+    expect(noLedgerRefused.stderr).toContain('records a blocked review stop');
+
+    // Positive control: a fresh different run with a verified clean head-bound ledger supersedes the earlier blocked stop and writes the receipt
+    const w2 = runBin(RECEIPT_BIN, ['write', '--head', fx.head, '--base', 'main', '--run', 'run-2', '--ledger', ledger, '--review-loop', `@${loopFile}`, '--body', bodyFile], fx.root, fx.env);
+    expect(w2.status, w2.stderr).toBe(0);
+    expect(w2.stdout).toContain('```gstack-ship-receipt');
+    expect(fs.readFileSync(bodyFile, 'utf8')).toContain('```gstack-ship-receipt');
+  }, 30_000);
+});
+
+describe('Control 5: cyber_policy retry clears returned_refusal, sandbox access stays unavailable, and MISSING_REQUIRED_INPUT keeps priority', () => {
+  test('refused outside-voice followed by clean retry reader (outside-voice/astra) verifies clean with 0 blocked', () => {
+    const fx = makeRepo(
+      { 'README.md': '# Guide\n', 'lib/app.ts': 'export const n = 1;\n' },
+      { 'lib/app.ts': 'export const n = 2;\n' },
+    );
+    const out = mkTmp('gstack-retry-clear-');
+    const ledger = path.join(out, 'review-ledger.jsonl');
+    const merged = path.join(out, 'merged.jsonl');
+    const judged = path.join(out, 'judged.jsonl');
+    const top = fs.realpathSync(fx.root);
+
+    const r1 = runBin(DISPATCH_BIN, ['render', '--role', 'outside-voice', '--out', out, '--diff-base', fx.baseSha], fx.root, fx.env);
+    expect(r1.status, r1.stderr).toBe(0);
+    const r2 = runBin(DISPATCH_BIN, ['render', '--role', 'outside-voice', '--name', 'astra', '--out', out, '--diff-base', fx.baseSha], fx.root, fx.env);
+    expect(r2.status, r2.stderr).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', ledger, '--role', 'outside-voice', '--sent', field(r1.stdout, 'file')], fx.root, fx.env).status).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', ledger, '--role', 'outside-voice', '--name', 'astra', '--sent', field(r2.stdout, 'file')], fx.root, fx.env).status).toBe(0);
+
+    const refusedFile = path.join(out, 'o1.txt');
+    const cleanFile = path.join(out, 'o2.txt');
+    fs.writeFileSync(refusedFile, 'OpenAI key declined the request: cyber_policy: this request was flagged\n');
+    fs.writeFileSync(cleanFile, `REVIEWED_TREE: ${fx.tree} ${top}\nNo issues found.\nRecommendation: ship because no finding survived the read\nVERDICT: CLEAN\n`);
+
+    const c1 = runBin(DISPATCH_BIN, ['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', refusedFile, '--merged', merged], fx.root, fx.env);
+    expect(c1.status).toBe(1);
+    expect(c1.stdout).toContain('kind=returned_refusal');
+
+    const c2 = runBin(DISPATCH_BIN, ['collect', '--ledger', ledger, '--role', 'outside-voice', '--name', 'astra', '--output', cleanFile, '--merged', merged], fx.root, fx.env);
+    expect(c2.status, c2.stdout + c2.stderr).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['judge', '--ledger', ledger, '--merged', merged, '--judged', judged], fx.root, fx.env).status).toBe(0);
+
+    const v = runBin(DISPATCH_BIN, ['verify', '--ledger', ledger], fx.root, fx.env);
+    expect(v.status, v.stdout + v.stderr).toBe(0);
+    expect(v.stdout).toContain('BRIEF outside-voice SUPERSEDED');
+    expect(v.stdout).toContain('BRIEF outside-voice/astra MATCH');
+    expect(v.stdout).toContain('OUTPUT outside-voice VOIDED');
+    expect(v.stdout).toContain('replaced_by_retry');
+    expect(v.stdout).toContain('VERIFY: clean');
+    expect(v.stdout).not.toContain('REVIEW_BLOCKED:');
+  }, 30_000);
+
+  test('ordinary outside-voice sandbox/access failure stays COLLECT_UNAVAILABLE (exit 0) and VERIFY: clean', () => {
+    const fx = makeRepo(
+      { 'README.md': '# Guide\n', 'lib/app.ts': 'export const n = 1;\n' },
+      { 'lib/app.ts': 'export const n = 2;\n' },
+    );
+    const out = mkTmp('gstack-sandbox-unavail-');
+    const ledger = path.join(out, 'review-ledger.jsonl');
+    const merged = path.join(out, 'merged.jsonl');
+    const judged = path.join(out, 'judged.jsonl');
+
+    const r = runBin(DISPATCH_BIN, ['render', '--role', 'outside-voice', '--out', out, '--diff-base', fx.baseSha], fx.root, fx.env);
+    expect(r.status, r.stderr).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', ledger, '--role', 'outside-voice', '--sent', field(r.stdout, 'file')], fx.root, fx.env).status).toBe(0);
+
+    const errFile = path.join(out, 'sandbox.txt');
+    fs.writeFileSync(errFile, "I can't access the repository from this sandbox, so I could not run git diff.\n");
+    const c = runBin(DISPATCH_BIN, ['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', errFile, '--merged', merged], fx.root, fx.env);
+    expect(c.status, c.stdout + c.stderr).toBe(0);
+    expect(c.stdout).toContain('COLLECT_UNAVAILABLE:');
+    expect(c.stdout).not.toContain('returned_refusal');
+
+    expect(runBin(DISPATCH_BIN, ['judge', '--ledger', ledger, '--merged', merged, '--judged', judged], fx.root, fx.env).status).toBe(0);
+    const v = runBin(DISPATCH_BIN, ['verify', '--ledger', ledger], fx.root, fx.env);
+    expect(v.status, v.stdout + v.stderr).toBe(0);
+    expect(v.stdout).toContain('VERIFY: clean');
+    expect(v.stdout).toContain('unavailable=1');
+    expect(v.stdout).not.toContain('REVIEW_BLOCKED:');
+  }, 30_000);
+
+  test('MISSING_REQUIRED_INPUT on specialist stays missing_required_input and never classifies as returned_refusal', () => {
+    const fx = makeRepo(
+      { 'README.md': '# Guide\n', 'lib/app.ts': 'export const n = 1;\n' },
+      { 'lib/app.ts': 'export const n = 2;\n' },
+    );
+    const out = mkTmp('gstack-missing-input-');
+    const ledger = path.join(out, 'review-ledger.jsonl');
+    const merged = path.join(out, 'merged.jsonl');
+    const judged = path.join(out, 'judged.jsonl');
+    const top = fs.realpathSync(fx.root);
+
+    const r = runBin(DISPATCH_BIN, ['render', '--role', 'specialist', '--name', 'testing', '--out', out, '--diff-base', fx.baseSha], fx.root, fx.env);
+    expect(r.status, r.stderr).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', ledger, '--role', 'specialist', '--name', 'testing', '--sent', field(r.stdout, 'file')], fx.root, fx.env).status).toBe(0);
+
+    const missFile = path.join(out, 'missing.txt');
+    fs.writeFileSync(missFile, `REVIEWED_TREE: ${fx.tree} ${top}\nMISSING_REQUIRED_INPUT: I cannot access the checklist\n`);
+    const c = runBin(DISPATCH_BIN, ['collect', '--ledger', ledger, '--role', 'specialist', '--name', 'testing', '--output', missFile, '--merged', merged], fx.root, fx.env);
+    expect(c.status).toBe(1);
+    expect(c.stdout).toContain('missing_required_input=');
+    expect(c.stdout).not.toContain('returned_refusal');
+
+    expect(runBin(DISPATCH_BIN, ['judge', '--ledger', ledger, '--merged', merged, '--judged', judged], fx.root, fx.env).status).toBe(0);
+    const v = runBin(DISPATCH_BIN, ['verify', '--ledger', ledger], fx.root, fx.env);
+    expect(v.status).toBe(1);
+    expect(v.stdout).toContain('missing_required_input=');
+    expect(v.stdout).not.toContain('REVIEW_BLOCKED:');
+    expect(v.stdout).not.toContain('returned_refusal');
   }, 30_000);
 });

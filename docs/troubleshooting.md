@@ -2272,7 +2272,8 @@ provider refusal returned after `sent` (`kind=returned_refusal`, such as
 `cyber_policy_refused` or `review_refused`). In both cases mandatory review
 stays incomplete (`review_complete=false`), `gstack-review-dispatch verify`
 fails closed (`VERIFY: dirty`), and `gstack-ship-receipt write` refuses to
-stamp a receipt.
+stamp a receipt whenever the run record, PR body stop entry, or `--ledger`
+carries an unresolved blocked review.
 
 **Fix.** Do not edit the rendered brief, retry the refused operation, reroute
 to another model, or stamp a substitute receipt. Record the failure cleanly

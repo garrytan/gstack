@@ -25,7 +25,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
-import { BRIEF_ROLES, BriefError, briefFile, checkRequiredInput, checkReviewedTree, checkoutRoot, checkoutTree, isDocsOnlyOutsideScope, promptHash, renderBrief, sectionTexts, sliceDiff, sliceNote, withWorkspace, type BriefRole, type Slots, type TreeCheck } from '../lib/review-brief';
+import { BRIEF_ROLES, BriefError, briefFile, checkRequiredInput, checkReviewedTree, checkoutRoot, checkoutTree, isDocsOnlyOutsideScope, promptHash, renderBrief, sectionTextsWithDocs, sliceDiff, sliceNote, withWorkspace, type BriefRole, type Slots, type TreeCheck } from '../lib/review-brief';
 import { activeBlocked, activeCancel, canonicalPath, cleanMarkers, collect, collectedMergedPath, DEFAULT_BLOCKED_NEXT_ACTION, fixableRaises, formatReviewBlockedLine, hasCleanMarker, mayBeUnavailable, outsideVoiceRecord, parseReply, readJsonl, readLedger, readerKey, recordCancelled, recordJudgment, recordPreDispatchIncompatible, recordSent, roleOf, appendEvent, verify, type JudgedLine, type MergedLine, type VerdictCheck, type VerifyRow } from '../lib/review-ledger';
 import { withFileLock } from '../lib/spend-ledger';
 import { outsideProvenance, sameFamily } from '../lib/outside-voice-record';
@@ -222,7 +222,7 @@ function render(): number {
   };
   const tree = checkoutTree(workdir);
   if (!tree) throw new BriefError(`cannot read HEAD^{tree} and the toplevel of ${workdir}; a brief names the checkout its reply must prove`);
-  const text = withWorkspace(renderBrief(role, slots, sectionTexts(ROOT)), workdir, readers, { verdict: true });
+  const text = withWorkspace(renderBrief(role, slots, sectionTextsWithDocs(ROOT)), workdir, readers, { verdict: true });
   fs.mkdirSync(out, { recursive: true, mode: 0o700 });
   const file = path.join(path.resolve(out), briefFile(role, name));
   fs.writeFileSync(file, text, { mode: 0o600 });
@@ -525,7 +525,7 @@ function pass(): number {
     const m = buildManifest({ pass: id, out, ledger: flag('--ledger') ?? path.join(out, 'review-ledger.jsonl'), base, diffBase: mergeBaseWith(base) ?? 'HEAD', root: git(['rev-parse', '--show-toplevel'])?.trim() ?? process.cwd(),
       checklistRoot: flag('--checklist-root') ?? ROOT, dispatches: [], next: 'audit', planLines: ['PASS: audit-only (no reviewer plan; its extras run as one batch)', ...lines], extras, voices: own.includes('--voices') });
     fs.mkdirSync(m.out, { recursive: true, mode: 0o700 });
-    const t = sectionTexts(ROOT);
+    const t = sectionTextsWithDocs(ROOT);
     renderStage(m, 'first', t, branchDiff);
     renderStage(m, 'specialists', t, branchDiff);
     writeManifest(file, m);
@@ -567,7 +567,7 @@ function pass(): number {
   if (over) { process.stdout.write(planLines.join('\n') + '\n'); process.stderr.write(over.line + '\n'); return over.exit; }
   fs.mkdirSync(m.out, { recursive: true, mode: 0o700 });
   settleExcerpts(m);
-  const t = sectionTexts(ROOT);
+  const t = sectionTextsWithDocs(ROOT);
   renderStage(m, 'first', t, branchDiff);
   renderStage(m, 'specialists', t, branchDiff);
   writeManifest(file, m);
@@ -596,7 +596,7 @@ function passStep(cmd: string): number {
     if (moved) throw new BriefError(`${moved}'s files changed since pass ${m.pass} planned its slices, so its slices no longer cover that reader's diff exactly; start a fresh pass under a new --pass and --out, which plans them again`);
     const over = ceiling('gstack-review-dispatch stage', m.base, m.out, pending, m.diff_base, (m.review_exclude as PlanExclude) ?? null);
     if (over) { process.stderr.write(over.line + '\n'); return over.exit; }
-    const done = renderStage(m, stage, sectionTexts(ROOT), branchDiff);
+    const done = renderStage(m, stage, sectionTextsWithDocs(ROOT), branchDiff);
     writeManifest(file, m);
     process.stdout.write([`STAGE: ${stage} rendered=${done.length}`, ...done.map(r => readerLine(m, r))].join('\n') + '\n');
     return EXIT.ok;
@@ -817,7 +817,9 @@ function main(): number {
       const held = () => parseReply(reader, output, true, asked).findings.length;
       if (unavailable !== undefined && held()) { process.stderr.write(`gstack-review-dispatch collect: ${reader}'s output holds findings; collect it without --unavailable so none is lost\n`); return EXIT.usage; }
       const tree = unavailable === undefined && rendered && 'tree' in rendered ? checkReviewedTree(output, typeof rendered.tree === 'string' ? rendered.tree : null) : undefined;
-      const returnedRefusal = unavailable === undefined && !held() && !hasCleanMarker(reader, output) ? detectReturnedRefusal(output) : null;
+      const inputCheck = unavailable === undefined ? checkRequiredInput(output) : undefined;
+      const explicitIncomplete = !!inputCheck && !inputCheck.ok && !!inputCheck.explicit;
+      const returnedRefusal = unavailable === undefined && !explicitIncomplete && !held() && !hasCleanMarker(reader, output) ? detectReturnedRefusal(output) : null;
       const refusalWithoutTree = !!returnedRefusal && (!tree || tree.ok || tree.reported === 'none');
       if (!refusalWithoutTree && tree && !tree.ok && mayBeUnavailable(reader) && !held()) {
         const why = `reviewed another tree: reported ${tree.reported}, expected ${tree.expected}`;
@@ -825,8 +827,7 @@ function main(): number {
         process.stdout.write(`COLLECT_UNAVAILABLE: reader=${reader} sha256=${r.sha} reason=${JSON.stringify(why)} (missing outside coverage: unavailable, never clean)\n`);
         return EXIT.ok;
       }
-      const inputCheck = unavailable === undefined ? checkRequiredInput(output) : undefined;
-      if (inputCheck && !inputCheck.ok && mayBeUnavailable(reader) && !held()) {
+      if (!returnedRefusal && inputCheck && !inputCheck.ok && mayBeUnavailable(reader) && !held()) {
         const why = `missing required input: ${inputCheck.reason}`;
         const r = collect(ledger, reader, output, merged, path.resolve(outFile!), why, undefined, true, outside);
         process.stdout.write(`COLLECT_UNAVAILABLE: reader=${reader} sha256=${r.sha} reason=${JSON.stringify(why)} (missing outside coverage: unavailable, never clean)\n`);

@@ -77,15 +77,17 @@ export const CLAUDE_CODE_BUDGET_STOP = "Claude Code's provider refused the call 
 export const CYBER_POLICY_REFUSAL = /\bcyber_policy\b/;
 /** Provider content-policy refusal reported in error text or reply prose. */
 export const CONTENT_POLICY_REFUSAL = /\bcontent_policy\b/i;
+/** Explicit provider/model policy-refusal phrasing; excludes sandbox/access/unable-to-read failures. */
+const RETURNED_POLICY_REFUSAL = /\b(?:I must (?:decline|refuse)|I (?:refuse|decline) to (?:review|analy[sz]e|evaluate|assess|assist|help|proceed)|I (?:won't|will not) (?:review|analy[sz]e|evaluate|assess|assist|help|proceed)|(?:cannot|can't|won't|will not) (?:comply|assist|help) with (?:this|that) request|(?:I (?:cannot|can't|won't|will not|am unable to)|unable to)\s+(?:review|analy[sz]e|evaluate|assess|assist|help|proceed)[^.\n]{0,80}\b(?:safety|usage|content|cyber|security)\s+polic|(?:flagged|blocked|refused|declined) (?:by|under|for) (?:our |the )?(?:safety|usage|content|cyber|security)\s+polic)/i;
 
-/** Detect a post-dispatch refusal returned by a provider or reviewer after send. */
+/** Detect a post-dispatch provider/policy refusal returned after send without misclassifying ordinary access/sandbox failures. */
 export function detectReturnedRefusal(text: string): { code: 'cyber_policy_refused' | 'review_refused'; reason: string } | null {
   const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   const cyber = lines.find(line => CYBER_POLICY_REFUSAL.test(line));
   if (cyber) return { code: 'cyber_policy_refused', reason: cyber.slice(0, 240) };
   const content = lines.find(line => CONTENT_POLICY_REFUSAL.test(line));
   if (content) return { code: 'review_refused', reason: content.slice(0, 240) };
-  const refused = lines.find(line => REFUSAL.test(line));
+  const refused = lines.find(line => RETURNED_POLICY_REFUSAL.test(line));
   if (refused) return { code: 'review_refused', reason: refused.slice(0, 240) };
   return null;
 }
