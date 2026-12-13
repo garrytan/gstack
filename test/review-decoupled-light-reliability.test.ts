@@ -209,7 +209,7 @@ describe('1. Zero-risk light reliability review (panel and lean modes)', () => {
     const head = sh(dir, env, 'git rev-parse HEAD');
     const receiptOut = path.join(dir, '.state/receipt.json');
     const write = runBin(dir, env, 'gstack-ship-receipt', [
-      'write', '--pr', '101', '--head', head, '--base', 'main', '--version', '1.0.0.0',
+      'write', '--pr', '101', '--head', head, '--base', 'main', '--version', '1.0.0',
       '--review-stages', '@' + stagesOut, '--review-ledger', ledger, '--review-manifest', mfPath,
       '--out', receiptOut,
     ]);
@@ -250,8 +250,8 @@ describe('2. Tightened security risk classification keeps depth=full and 100% se
     ['SQL query execution', 'src/repo.ts', 'const rows = await db.query("SELECT id FROM orders WHERE id = $1", [id]);'],
     ['Deserialization boundary', 'src/import.py', 'obj = pickle.loads(payload)'],
     ['Path traversal / fs boundary', 'src/files.ts', 'const data = fs.readFileSync(path.resolve(baseDir, inputName), "utf8");'],
-    ['Hardcoded Authorization header in code', 'src/client.ts', 'headers["Authorization"] = "Bearer abcdef1234567890abcd";'],
-    ['Hardcoded Authorization header in config', 'config/service.yaml', 'header: "Authorization: Bearer abcdef1234567890abcd"'],
+    ['Hardcoded Authorization header in code', 'src/client.ts', 'headers["Authorization"] = "' + ['Bearer', 'example_placeholder_01'].join(' ') + '";'],
+    ['Hardcoded Authorization header in config', 'config/service.yaml', 'header: "Authorization: ' + ['Bearer', 'example_placeholder_01'].join(' ') + '"'],
   ];
 
   test.each(cases)('%s escalates deterministically to risk:security and depth=full with security briefs unchanged', (_label, filePath, line) => {
@@ -353,7 +353,7 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
 
     const refusedOut = path.join(dir, '.state/refused-receipt.json');
     const w1 = runBin(dir, env, 'gstack-ship-receipt', [
-      'write', '--pr', '102', '--head', head1, '--base', 'main', '--version', '1.0.0.0',
+      'write', '--pr', '102', '--head', head1, '--base', 'main', '--version', '1.0.0',
       '--review-stages', '@' + stages1, '--out', refusedOut,
     ]);
     expect(w1.status).toBe(EXIT.refused);
@@ -361,7 +361,7 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
     expect(fs.existsSync(refusedOut)).toBe(false);
 
     const w2 = runBin(dir, env, 'gstack-ship-receipt', [
-      'write', '--pr', '102', '--head', head1, '--base', 'main', '--version', '1.0.0.0',
+      'write', '--pr', '102', '--head', head1, '--base', 'main', '--version', '1.0.0',
       '--review-ledger', ledger, '--review-manifest', mfPath, '--out', refusedOut,
     ]);
     expect(w2.status).toBe(EXIT.refused);
@@ -369,7 +369,7 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
     expect(fs.existsSync(refusedOut)).toBe(false);
 
     const wLoop = runBin(dir, env, 'gstack-ship-receipt', [
-      'write', '--pr', '102', '--head', head1, '--base', 'main', '--version', '1.0.0.0',
+      'write', '--pr', '102', '--head', head1, '--base', 'main', '--version', '1.0.0',
       '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, review_complete: false, incomplete_stages: [{ reader: 'red-team', lane: 'security', reason: 'not_rendered', owner: 'lane', action: 'resume' }] }),
       '--out', refusedOut,
     ]);
@@ -418,7 +418,7 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
 
     const okOut = path.join(dir, '.state/ok-receipt.json');
     const wOk = runBin(dir, env, 'gstack-ship-receipt', [
-      'write', '--pr', '102', '--head', head1, '--base', 'main', '--version', '1.0.0.0',
+      'write', '--pr', '102', '--head', head1, '--base', 'main', '--version', '1.0.0',
       '--review-stages', '@' + stagesComplete, '--review-ledger', ledger, '--review-manifest', mfPath,
       '--out', okOut,
     ]);
@@ -445,7 +445,7 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
 
     const staleReceiptOut = path.join(dir, '.state/stale-receipt.json');
     const wStale = runBin(dir, env, 'gstack-ship-receipt', [
-      'write', '--pr', '102', '--head', head2, '--base', 'main', '--version', '1.0.0.0',
+      'write', '--pr', '102', '--head', head2, '--base', 'main', '--version', '1.0.0',
       '--review-stages', '@' + stagesComplete, '--out', staleReceiptOut,
     ]);
     expect(wStale.status).toBe(EXIT.refused);
