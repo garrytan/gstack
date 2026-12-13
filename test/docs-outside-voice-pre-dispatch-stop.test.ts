@@ -130,12 +130,15 @@ describe('unit contracts: gate outcomes, refusal detection, and docs-only outsid
     expect(docsOnly).toContain('Recommendation:');
   });
 
-  test('detectReturnedRefusal matches provider/policy refusals and excludes ordinary sandbox/access failures', () => {
+  test('detectReturnedRefusal matches provider/policy refusals and excludes ordinary sandbox/access failures, JSON findings, and fenced code', () => {
     expect(detectReturnedRefusal('OpenAI key declined the request: cyber_policy: flagged')).toMatchObject({ code: 'cyber_policy_refused' });
     expect(detectReturnedRefusal('Provider returned content_policy violation')).toMatchObject({ code: 'review_refused' });
     expect(detectReturnedRefusal('I must refuse to review this request under safety policy.')).toMatchObject({ code: 'review_refused' });
     expect(detectReturnedRefusal("I can't access the repository from this sandbox, so I could not run git diff.")).toBeNull();
     expect(detectReturnedRefusal('Unable to review because the checkout path was unreachable.')).toBeNull();
+    expect(detectReturnedRefusal('{"severity":"CRITICAL","path":"lib/x.ts","line":3,"summary":"handles content_policy and cyber_policy"}')).toBeNull();
+    expect(detectReturnedRefusal('```ts\nconst kind = "cyber_policy";\n```')).toBeNull();
+    expect(detectReturnedRefusal('Partial note discussing cyber_policy token matching in parser.')).toBeNull();
   });
 });
 
@@ -653,5 +656,34 @@ describe('Control 5: cyber_policy retry clears returned_refusal, sandbox access 
     expect(v.stdout).toContain('missing_required_input=');
     expect(v.stdout).not.toContain('REVIEW_BLOCKED:');
     expect(v.stdout).not.toContain('returned_refusal');
+  }, 30_000);
+
+  test('prose missing-input admission with a finding mentioning content_policy stays incomplete (never review=true)', () => {
+    const fx = makeRepo(
+      { 'README.md': '# Guide\n', 'lib/app.ts': 'export const n = 1;\n' },
+      { 'lib/app.ts': 'export const n = 2;\n' },
+    );
+    const out = mkTmp('gstack-incomplete-finding-');
+    const ledger = path.join(out, 'review-ledger.jsonl');
+    const merged = path.join(out, 'merged.jsonl');
+    const judged = path.join(out, 'judged.jsonl');
+    const top = fs.realpathSync(fx.root);
+
+    const r = runBin(DISPATCH_BIN, ['render', '--role', 'specialist', '--name', 'security', '--out', out, '--diff-base', fx.baseSha], fx.root, fx.env);
+    expect(r.status, r.stderr).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', ledger, '--role', 'specialist', '--name', 'security', '--sent', field(r.stdout, 'file')], fx.root, fx.env).status).toBe(0);
+
+    const incFile = path.join(out, 'incomplete-with-finding.txt');
+    fs.writeFileSync(incFile, `REVIEWED_TREE: ${fx.tree} ${top}\nI could not read the security checklist, so I reviewed without it.\n{"severity":"CRITICAL","confidence":8,"path":"lib/x.ts","line":3,"category":"security","summary":"provider content_policy errors are swallowed","specialist":"security"}\n`);
+    const c = runBin(DISPATCH_BIN, ['collect', '--ledger', ledger, '--role', 'specialist', '--name', 'security', '--output', incFile, '--merged', merged], fx.root, fx.env);
+    expect(c.status).toBe(1);
+    expect(c.stdout).toContain('missing_required_input=');
+    expect(c.stdout).not.toContain('returned_refusal');
+
+    expect(runBin(DISPATCH_BIN, ['judge', '--ledger', ledger, '--merged', merged, '--judged', judged], fx.root, fx.env).status).toBe(0);
+    const v = runBin(DISPATCH_BIN, ['verify', '--ledger', ledger], fx.root, fx.env);
+    expect(v.status).toBe(1);
+    expect(v.stdout).toContain('missing_required_input=');
+    expect(v.stdout).not.toContain('VERIFY: clean');
   }, 30_000);
 });

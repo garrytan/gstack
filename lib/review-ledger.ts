@@ -566,9 +566,11 @@ export function collect(ledger: string, reader: string, output: string, mergedFi
   const wrongTree = !unavailable && tree !== undefined && !tree.ok;
   const inputCheck = unavailable ? { ok: true } : checkRequiredInput(output);
   const explicitIncomplete = !inputCheck.ok && !!inputCheck.explicit;
-  const policyRefusal = !unavailable && !wrongTree && !explicitIncomplete ? detectReturnedRefusal(output) : null;
+  const parsedReply = unavailable || wrongTree || explicitIncomplete ? { findings: [] } : parseReply(reader, output, raises, lastRendered(events, reader)?.verdict === 1);
+  const noFindingsNoClean = parsedReply.findings.length === 0 && !hasCleanMarker(reader, output);
+  const policyRefusal = !unavailable && !wrongTree && !explicitIncomplete && noFindingsNoClean ? detectReturnedRefusal(output) : null;
   const incomplete = !unavailable && !wrongTree && !inputCheck.ok && !policyRefusal;
-  const reply = unavailable || wrongTree || incomplete ? { findings: [] } : parseReply(reader, output, raises, lastRendered(events, reader)?.verdict === 1);
+  const reply = incomplete ? { findings: [] } : parsedReply;
   let parsedNo = 0, addedNo = 0;
   const lines = reply.findings.map(f => {
     const s = stated(f.raw);
