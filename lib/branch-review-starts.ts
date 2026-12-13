@@ -11,6 +11,9 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Env } from './approval-record';
+import { ghSpawnSync } from './gh-poll';
+import { parseRemoteUrl } from './git-host';
+import { BIN_DIR, runScriptSync } from './script-invocation';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
 
@@ -458,4 +461,28 @@ export function formatAmbiguousStartLines(params: {
     `UNRESOLVED_BLOCKERS: ${params.blockers}`,
     'HUMAN_DISPOSITION_REQUIRED: resume the original interrupted pass with its matching pass-manifest.json and record its result via gstack-review-log --finish <token>, or park branch for human reconciliation (crew/docs/troubleshooting.md#pr-round-cap)',
   ];
+}
+
+export function discoverOpenPrHistory(
+  cwd: string,
+  base: string,
+  env: Env = process.env,
+): { priorRounds: number; priorFull: number } | null {
+  if (env.GSTACK_SKIP_GH_HISTORY === '1') return null;
+  const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
+  const origin = spawnSync('git', ['config', '--get', 'remote.origin.url'], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv });
+  const url = String(origin.stdout ?? '').trim();
+  if (origin.status !== 0 || !url || !parseRemoteUrl(url).hosted) return null;
+  const br = spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv });
+  const branch = String(br.stdout ?? '').trim();
+  if (br.status !== 0 || !branch || branch === 'HEAD' || branch === base) return null;
+  const pr = ghSpawnSync(['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number', '--jq', '.[0].number // empty'], { cwd, encoding: 'utf8', timeout: 15_000, env: gitEnv });
+  const prNum = String(pr.stdout ?? '').trim();
+  if (pr.status !== 0 || !/^\d+$/.test(prNum)) return null;
+  const hist = runScriptSync(path.join(BIN_DIR, 'gstack-ship-receipt'), ['history', '--pr', prNum, '--base', base], { cwd, encoding: 'utf8', timeout: 30_000, env: gitEnv });
+  if (hist.status !== 0) return null;
+  const flagsLine = String(hist.stdout ?? '').split('\n').find(l => l.startsWith('PR_REVIEW_FLAGS: '));
+  if (!flagsLine) return null;
+  const parsed = parsePlanHistoryArgs(flagsLine.slice('PR_REVIEW_FLAGS: '.length).trim().split(/\s+/));
+  return parsed.priorRounds > 0 || parsed.priorFull > 0 ? { priorRounds: parsed.priorRounds, priorFull: parsed.priorFull } : null;
 }

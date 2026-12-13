@@ -970,7 +970,7 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(writeUnreviewed.status).toBe(3);
   }, 180_000);
 
-  test('4i: fresh worker with PR-history-only 2/2 blocks dispatch before launch; 1-prior-round carry/restart preserves same-round completion, targeted-only passes, and exact dispatch count', () => {
+  test('4i: fresh worker with PR-history-only 2/2 blocks dispatch before launch (including omitted planFlags via live callers); 1-prior-round carry/restart preserves same-round completion, targeted-only passes, and exact dispatch count', async () => {
     const runsRoot = mkTmp('br-cap-4i-');
 
     // A. Fresh worker (absent local state) reading real PR body with 2 prior full rounds via gstack-ship-receipt history.
@@ -1004,6 +1004,23 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(bareAfter2.status).toBe(3);
     expect(fs.existsSync(path.join(runsRoot, 'fresh2-bare', 'pass-manifest.json'))).toBe(false);
     expect(readBranchRoundSummary(f2.dir, f2.env)!.rounds).toBe(2);
+
+    // Round 3 regression: an in-flight pass-1 --start review on a fresh checkout with --prior-rounds 1 stays accepted (while --prior-rounds 2 still blocks).
+    const fStart = makeFixture('feat-fresh-inflight-prior1');
+    const tok1 = fStart.run('gstack-review-log', ['--start', 'review']);
+    expect(tok1.status).toBe(0);
+    const planInFlight = fStart.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']);
+    expect(planInFlight.status, String(planInFlight.stderr)).toBe(0);
+    expect(String(planInFlight.stdout)).toContain('ACTIVE_REVIEW_START:');
+    expect(String(planInFlight.stdout)).not.toContain('AMBIGUOUS_REVIEW_START:');
+    const planCappedStart = fStart.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2']);
+    expect(planCappedStart.status).toBe(0);
+    expect(String(planCappedStart.stdout)).toContain('AMBIGUOUS_REVIEW_START:');
+    const startDispOut = path.join(runsRoot, 'inflight-prior1-unmatched');
+    const dispInFlight = fStart.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', startDispOut, '--pass', 'p1', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']);
+    expect(dispInFlight.status).toBe(3);
+    expect(String(dispInFlight.stdout)).toContain('AMBIGUOUS_REVIEW_START:');
+    expect(fs.existsSync(path.join(startDispOut, 'pass-manifest.json'))).toBe(false);
 
     // B. Fresh worker with 1 prior full round in PR history: admits round 2 once, allows same-round stage completion, blocks 3rd dispatch across old & fresh run IDs and stale/updated PR flags without double-counting.
     const f1 = makeFixture('feat-fresh-pr-1of2');
@@ -1046,6 +1063,65 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(dispT.status, String(dispT.stderr)).toBe(0);
     expect(String(dispT.stdout)).toMatch(/^NEXT: targeted /m);
     expect(readBranchRoundSummary(f1.dir, f1.env)!.rounds).toBe(2);
+
+    // C. Live callers with omitted planFlags ([]) on hosted GitHub remote with open 2/2 PR:
+    //    (C1) gstack-ship-preflight persists PR history so later runPass(planFlags:[]) / bare plan / bare dispatch stay blocked even if gh later disappears;
+    //    (C2) direct runPass(planFlags:[]) and direct render WITHOUT prior preflight still discover and persist 2/2 PR history before launching any subagent or manifest.
+    const prBodyJson = path.join(runsRoot, 'pr-body-live.json');
+    fs.writeFileSync(prBodyJson, JSON.stringify({ body: fs.readFileSync(prBody2, 'utf8') }));
+    const wireHostedPr = (fx: Fixture, prNumber: string) => {
+      const ghUrl = 'https://github.com/fx/fx.git';
+      fx.git('config', `url.${fx.bare}.insteadOf`, ghUrl);
+      fx.git('config', 'remote.origin.url', ghUrl);
+      const stubDir = mkTmp('br-cap-gh-stub-');
+      fs.writeFileSync(
+        path.join(stubDir, 'gh'),
+        `#!/bin/sh\ncase "$*" in *"pr view"*) cat '${prBodyJson}';; *"pr list"*) echo ${prNumber};; *) exit 1;; esac\n`,
+        { mode: 0o755 },
+      );
+      return { stubDir, envWithGh: { ...fx.env, PATH: stubDir + path.delimiter + (fx.env.PATH ?? '') } };
+    };
+
+    // C1: preflight -> remove gh -> live Capy runPass with planFlags:[] + bare plan + bare dispatch pass all refuse (0 subagents, 0 manifests).
+    const fLive1 = makeFixture('feat-live-preflight-omit-flags');
+    const { envWithGh: envLive1 } = wireHostedPr(fLive1, '92');
+    const pfLive = fLive1.run('gstack-ship-preflight', ['--base', 'main'], { PATH: envLive1.PATH! });
+    expect(pfLive.status, String(pfLive.stdout) + String(pfLive.stderr)).toBe(0);
+    expect(String(pfLive.stdout)).toContain('PR_REVIEW_FLAGS: --prior-rounds 2 --prior-full 2');
+    expect(readBranchRoundSummary(fLive1.dir, fLive1.env)!.rounds).toBe(2);
+    // Run live Capy pass program WITHOUT stub gh and WITH omitted planFlags: []!
+    const hLive1 = host(fLive1.dir, fLive1.env);
+    const live1Out = path.join(runsRoot, 'live1-capy-omit');
+    const capyLive1 = await runPass(hLive1, { base: 'main', out: live1Out, pass: 'p1', planFlags: [] });
+    expect(capyLive1).toContain('STOP: PR_ROUND_CAP:');
+    expect(hLive1.creates).toHaveLength(0);
+    expect(fs.existsSync(path.join(live1Out, 'pass-manifest.json'))).toBe(false);
+    expect(String(fLive1.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']).stdout)).toContain('NEXT: stop (PR_ROUND_CAP:');
+    const bareDisp1 = fLive1.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'live1-disp-omit'), '--pass', 'p2', '--', '--gate-tagged', '0']);
+    expect(bareDisp1.status).toBe(3);
+    expect(fs.existsSync(path.join(runsRoot, 'live1-disp-omit', 'pass-manifest.json'))).toBe(false);
+
+    // C2: NO prior preflight -> direct live Capy runPass with planFlags: [] discovers 2/2 PR history, persists it, and blocks (0 subagents, 0 manifests).
+    const fLive2 = makeFixture('feat-live-direct-omit-flags');
+    const { envWithGh: envLive2 } = wireHostedPr(fLive2, '93');
+    expect(readBranchRoundSummary(fLive2.dir, fLive2.env)!.rounds).toBe(0);
+    const hLive2 = host(fLive2.dir, envLive2);
+    const live2Out = path.join(runsRoot, 'live2-capy-direct');
+    const capyLive2 = await runPass(hLive2, { base: 'main', out: live2Out, pass: 'p1', planFlags: [] });
+    expect(capyLive2).toContain('STOP: PR_ROUND_CAP:');
+    expect(hLive2.creates).toHaveLength(0);
+    expect(fs.existsSync(path.join(live2Out, 'pass-manifest.json'))).toBe(false);
+    expect(readBranchRoundSummary(fLive2.dir, fLive2.env)!.rounds).toBe(2);
+
+    // C3: NO prior preflight -> direct bare gstack-review-dispatch render discovers 2/2 PR history and refuses (exit 3, 0 prompts).
+    const fLive3 = makeFixture('feat-live-direct-render');
+    const { envWithGh: envLive3 } = wireHostedPr(fLive3, '94');
+    const live3Out = path.join(runsRoot, 'live3-render');
+    const rendLive3 = fLive3.run('gstack-review-dispatch', ['render', '--role', 'specialist', '--name', 'correctness', '--base', 'main', '--diff-base', fLive3.mergeBase(), '--out', live3Out], { PATH: envLive3.PATH! });
+    expect(rendLive3.status).toBe(3);
+    expect(String(rendLive3.stdout)).toContain('PR_ROUND_CAP:');
+    expect(fs.existsSync(live3Out)).toBe(false);
+    expect(readBranchRoundSummary(fLive3.dir, fLive3.env)!.rounds).toBe(2);
   }, 180_000);
 
   test('4j: Step 11 outside-only prior round (no Step 9 review row) counts as 1 cumulative round, preserves zero local Step 9, binds correction to new revision, and blocks 3rd dispatch', () => {

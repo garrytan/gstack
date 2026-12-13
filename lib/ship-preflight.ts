@@ -17,7 +17,8 @@ import { reviewPlanTimeoutMs } from './review-collect';
 import { classifyDiff } from './review-depth';
 import { wtreeFingerprint } from './script-invocation';
 import { audit } from './ship-audit';
-import { branchPreflightLines, readBranchRoundSummary } from './branch-review-rounds';
+import { branchPreflightLines, readBranchRoundSummary, recordExternalPrHistory } from './branch-review-rounds';
+import { parsePlanHistoryArgs } from './branch-review-starts';
 import { changeRunRecord, openRun, readRunRecord, thisRunOwner } from './ship-run-record';
 import { bindPreflightLedger, endClosedRun } from './ship-run-live';
 import { resolveStateRoot } from './state-root';
@@ -147,6 +148,13 @@ function integrate(cwd: string, base: string, run: string | undefined, r: Report
     const hist = bin(cwd, 'gstack-ship-receipt', ['history', '--pr', n, '--base', base, ...(run ? ['--run', run] : [])], 120_000);
     const histLines = hist.stdout.split('\n').filter(l => /^PR_REVIEW_(HISTORY|FLAGS|ROUTE|RUN_USED): /.test(l));
     histLines.forEach(l => r.add(l));
+    const flagsLine = histLines.find(l => l.startsWith('PR_REVIEW_FLAGS: '));
+    if (flagsLine) {
+      const parsedFlags = parsePlanHistoryArgs(flagsLine.slice('PR_REVIEW_FLAGS: '.length).trim().split(/\s+/));
+      if (parsedFlags.priorRounds > 0 || parsedFlags.priorFull > 0) {
+        try { recordExternalPrHistory(cwd, process.env, { priorRounds: parsedFlags.priorRounds, priorFull: parsedFlags.priorFull }); } catch {}
+      }
+    }
     const reused = histLines.find(l => l.startsWith('PR_REVIEW_RUN_USED: '));
     if (reused) { r.stop(`${reused.slice('PR_REVIEW_RUN_USED: '.length)} in PR #${n}'s body: a run id names one /ship run, so each head's rounds count once; start this /ship with a new --run id (gstack-evals#406)`); return false; }
     if (hist.status !== 0 || !histLines.some(l => l.startsWith('PR_REVIEW_FLAGS: '))) {

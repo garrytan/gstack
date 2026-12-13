@@ -45,7 +45,7 @@ import { effectiveReaders, READERS_POLICY_DEFAULT, type EffectiveReaders } from 
 import { defaultRoots, foundLines, ignoredLines, inventory, quarantineStage, rerunBlocked, sweepResult, type Inventory } from '../lib/review-sweep';
 import { REVIEW_DIFF_MAX_BYTES, ceilingContext, disclosureDigest, disclosureLine, parseTail, readSelection, tooLargeLine, unreadableLine, type PlanExclude, type ReaderDiff, type SliceNote } from '../lib/review-exclude';
 import { logShipCall } from '../lib/ship-call-log';
-import { activeRunId, evaluateDispatchGate, recordCapRefusal, recordDispatchedRound } from '../lib/branch-review-rounds';
+import { activeRunId, evaluateDispatchGate, hydrateExternalPrHistory, recordCapRefusal, recordDispatchedRound } from '../lib/branch-review-rounds';
 import { parsePlanHistoryArgs } from '../lib/branch-review-starts';
 
 logShipCall('gstack-review-dispatch');
@@ -170,6 +170,8 @@ function render(): number {
   const out = flag('--out');
   if (!role || !BRIEF_ROLES.includes(role) || !out) { process.stderr.write(`gstack-review-dispatch render: needs --role <${BRIEF_ROLES.join('|')}> and --out <dir>\n`); return EXIT.usage; }
   const renderRoot = checkoutRoot();
+  const renderDiffBase = flag('--diff-base');
+  if (role !== 'targeted' && role !== 'audit' && !!renderDiffBase && git(['rev-parse', '--verify', '--quiet', `${renderDiffBase}^{commit}`]) !== null) hydrateExternalPrHistory(renderRoot, resolveBaseBranch(renderRoot, flag('--base')), process.env);
   const renderGate = evaluateDispatchGate(renderRoot, process.env, { kind: 'render', out, role });
   if (renderGate && !renderGate.allowed) {
     recordCapRefusal(renderRoot, process.env, { run: activeRunId(renderRoot), reason: renderGate.reason });
@@ -558,6 +560,9 @@ function pass(): number {
     process.stdout.write([...m.plan_lines, `MANIFEST: file=${file} pass=${id} readers=${m.readers.length} audit-only`, ...m.readers.map(r => readerLine(m, r))].join('\n') + '\n');
     return EXIT.ok;
   }
+  const preRoot = git(['rev-parse', '--show-toplevel'])?.trim() ?? process.cwd();
+  const preHistory = parsePlanHistoryArgs(planArgs);
+  if (!planArgs.includes('--post-review') && preHistory.priorRounds === 0 && preHistory.priorFull === 0) hydrateExternalPrHistory(preRoot, base, process.env, preHistory);
   const text = runPlan('gstack-review-dispatch pass', base, planArgs, false);
   if (text.stopLine) { process.stderr.write(text.stopLine + '\n'); return EXIT.fail; }
   if (text.status !== 0) { process.stdout.write(text.stdout ?? ''); process.stderr.write(text.stderr ?? ''); return EXIT.fail; }

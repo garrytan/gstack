@@ -14,7 +14,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { branchKey, type Env } from './approval-record';
 import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin-context';
-import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, isInFlightPass1Start, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowOpenBlockers, writeLedgerFileJson, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
+import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, isInFlightPass1Start, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowOpenBlockers, writeLedgerFileJson, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
 export { MAX_INCOMPLETE_RETRIES, type UnconsumedReviewStart } from './branch-review-starts';
 import { gateKey, readGateDispositions, type GateDisposition } from './gate-dispositions';
 import { prReviewHistory, stopRowTime } from './pr-review-history';
@@ -472,7 +472,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   if (meta && manifestFile) return checkManifestGate(cwd, summary, ledger, manifestFile, meta);
 
   if (summary.unconsumed_starts.length > 0) {
-    if (isInFlightPass1Start(summary.rounds, summary.stops.length, summary.unconsumed_starts, rev.wtree, opts)) {
+    if (summary.rounds < summary.cap && isInFlightPass1Start(summary.records.length, summary.stops.length, summary.unconsumed_starts, rev.wtree, opts)) {
       const s = summary.unconsumed_starts[0]!;
       return {
         allowed: true, mode: 'normal', summary,
@@ -527,25 +527,34 @@ function appendCapRefusalStop(ledger: BranchRoundLedger, summary: BranchRoundSum
   const rev = summary.revision;
   const last = ledger.stops.at(-1);
   if (last && last.head === rev.head && last.tree === rev.tree && last.source === 'cap-refusal') return false;
-  ledger.stops.push({
-    at: new Date().toISOString(), run, head: rev.head, tree: rev.tree,
-    rounds: summary.rounds, cap: summary.cap, reason: reason ?? 'PR_ROUND_CAP',
-    unresolved_blockers: [...summary.unresolved_blockers],
-    evidence_paths: [...summary.preserved_evidence],
-    source: 'cap-refusal',
-  });
+  ledger.stops.push({ at: new Date().toISOString(), run, head: rev.head, tree: rev.tree, rounds: summary.rounds, cap: summary.cap, reason: reason ?? 'PR_ROUND_CAP', unresolved_blockers: [...summary.unresolved_blockers], evidence_paths: [...summary.preserved_evidence], source: 'cap-refusal' });
   return true;
 }
-
 function absorbExternalPrior(ledger: BranchRoundLedger, summary: BranchRoundSummary, priorRounds?: number, priorFull?: number): boolean {
-  const localR = summary.records.length;
-  const localF = summary.records.filter(r => r.round_kind === 'full').length;
-  const nextExtR = Math.max(ledger.external_prior_rounds ?? 0, Math.max(0, (priorRounds ?? 0) - localR));
-  const nextExtF = Math.max(ledger.external_prior_full ?? 0, Math.max(0, (priorFull ?? 0) - localF));
+  const nextExtR = Math.max(ledger.external_prior_rounds ?? 0, Math.max(0, (priorRounds ?? 0) - summary.records.length));
+  const nextExtF = Math.max(ledger.external_prior_full ?? 0, Math.max(0, (priorFull ?? 0) - summary.records.filter(r => r.round_kind === 'full').length));
   let dirty = false;
   if (nextExtR > (ledger.external_prior_rounds ?? 0)) { ledger.external_prior_rounds = nextExtR; dirty = true; }
   if (nextExtF > (ledger.external_prior_full ?? 0)) { ledger.external_prior_full = nextExtF; dirty = true; }
   return dirty;
+}
+export function recordExternalPrHistory(cwd: string, env: Env = process.env, opts: { priorRounds?: number; priorFull?: number; branch?: string } = {}): void {
+  if (!((opts.priorRounds ?? 0) > 0 || (opts.priorFull ?? 0) > 0)) return;
+  withGateLock(cwd, () => {
+    claimSlugForWrite(cwd, env);
+    const s = readBranchRoundSummary(cwd, env, { branch: opts.branch });
+    if (!s) return;
+    const l = readBranchRoundLedger(s.file, s.branch, s.slug);
+    if (absorbExternalPrior(l, s, opts.priorRounds, opts.priorFull)) writeBranchRoundLedger(s.file, l);
+  });
+}
+export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = process.env, opts: { priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full'; branch?: string } = {}): BranchRoundSummary | null {
+  const s = readBranchRoundSummary(cwd, env, opts);
+  if (!s || (opts.priorRounds ?? 0) > 0 || (opts.priorFull ?? 0) > 0 || s.rounds >= s.cap || s.rounds > s.records.length) return s;
+  const found = discoverOpenPrHistory(cwd, base, env);
+  if (!found) return s;
+  recordExternalPrHistory(cwd, env, { ...found, branch: opts.branch });
+  return readBranchRoundSummary(cwd, env, opts);
 }
 
 export function recordCapRefusal(cwd: string, env: Env = process.env, opts: { run?: string; reason?: string; branch?: string; priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full' } = {}): BranchRoundSummary | null {
