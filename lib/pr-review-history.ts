@@ -234,7 +234,14 @@ export function stopReviewLoop(rows: readonly Record<string, any>[], since: stri
   const passes = loopRows.filter(r => r.skill === 'review');
   const scoped = passes.filter(r => r.scope === 'scoped').length;
   const fixChecks = loopRows.filter(r => r.skill === 'review-fix-check').length;
-  const seen = new Map<string, boolean>();
+  const isRank4 = (s: unknown) => {
+    if (typeof s !== 'string') return false;
+    const k = s.trim().replace(/^\[|\]$/g, '').toLowerCase();
+    return k === 'critical' || k === 'p0';
+  };
+  const rowBlocks = (f: Record<string, any>) =>
+    f.blocking === true || (f.blocking === undefined && f.advisory !== true && isRank4(f.severity) && String(f.stated?.blocks ?? '').toLowerCase() !== 'no');
+  const seen = new Map<string, { classified: boolean; blocks: boolean }>();
   const deferred = new Set<string>(), noted = new Set<string>(), fixed = new Set<string>();
   let scope: string | undefined;
   for (const row of loopRows) {
@@ -242,16 +249,16 @@ export function stopReviewLoop(rows: readonly Record<string, any>[], since: stri
     for (const f of Array.isArray(row.findings) ? row.findings : []) {
       if (!f || typeof f !== 'object') continue;
       const id = stopFindingId(f);
-      const blocks = typeof f.blocking === 'boolean'
-        ? f.blocking
-        : seen.get(id) || (f.advisory !== true && String(f.severity ?? '').toUpperCase() === 'CRITICAL' && !/blocks:s*no/i.test(String(f.summary ?? '')));
-      seen.set(id, blocks);
+      const prior = seen.get(id);
+      const classified = typeof f.blocking === 'boolean';
+      const blocks = classified ? f.blocking : prior?.classified ? prior.blocks : !!prior?.blocks || rowBlocks(f);
+      seen.set(id, { classified: classified || !!prior?.classified, blocks });
       if (f.action === 'deferred') deferred.add(id);
       if (f.action === 'noted') noted.add(id);
       if (f.action === 'fixed' || f.action === 'auto-fixed') fixed.add(id);
     }
   }
-  const blockingFound = [...seen.values()].filter(Boolean).length;
+  const blockingFound = [...seen.values()].filter(s => s.blocks).length;
   return {
     passes: passes.length,
     blocking_found: blockingFound,

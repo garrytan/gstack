@@ -306,6 +306,17 @@ describe('prReviewHistory', () => {
     const found = stopFrom(rows, since, { treeOf: c => (c === sha('a') ? sha('1') : sha('2')), onHead: () => true });
     expect(found).toEqual({ ok: true, head: sha('b'), tree: sha('2') });
     expect(stopReviewLoop(rows, since)).toMatchObject({ passes: 2, rounds: 2, blocking_found: 0, deferred: 0 });
+    const unclassified = {
+      ...rows[0]!,
+      pass: 3,
+      findings: [
+        { fingerprint: 'a.ts:1:p0', severity: 'P0', action: 'open' },
+        { fingerprint: 'a.ts:2:crit-no', severity: 'CRITICAL', stated: { blocks: 'no' }, action: 'noted' },
+        { fingerprint: 'a.ts:3:classified-false', severity: 'CRITICAL', blocking: false, action: 'noted' },
+        { fingerprint: 'a.ts:3:classified-false', severity: 'CRITICAL', action: 'noted' },
+      ],
+    };
+    expect(stopReviewLoop([unclassified], since)).toMatchObject({ passes: 1, rounds: 1, blocking_found: 1, noted: 2 });
   });
 });
 
