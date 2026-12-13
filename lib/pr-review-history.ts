@@ -54,16 +54,16 @@ function entries(body: string): ReceiptRun[] {
 
 /**
  * Sums review rounds across receipts, started stubs, and stop records that carry review_loop counts.
- * Within a run, an active started stub is superseded when that run writes its stop record, receipt, or
- * voided stub (even across heads after a fix commit). Once a run stops or writes a receipt, that terminal
- * entry keys by (run, head), so a run id reused by a later /ship run at a different head never hides
- * earlier stopped or receipted rounds.
+ * Within a run, an active started stub is superseded when that run writes its stop record or voided
+ * stub (even across heads after a fix commit), and placeReceipt strips a completing run's stub on
+ * write. Receipts and stop records key by (run, head), so an existing receipt never erases a newer
+ * stub at a different head and a run id reused at a different head never hides earlier rounds.
  */
 export function prReviewHistory(body: string): PrReviewHistory {
   const all = entries(body).filter(e => !e.mark || isStopWithLoop(e));
   const reviewed = new Map<string, ReceiptRun>();
   const activeStub = new Map<string, string>();
-  const ordered: Array<ReceiptRun | string> = [];
+  let rechecks = 0;
   all.forEach((e, i) => {
     const rid = typeof e.run === 'string' && e.run ? runId(e.run) : undefined;
     if (e.status === 'voided') {
@@ -76,10 +76,10 @@ export function prReviewHistory(body: string): PrReviewHistory {
         const existingAtHead = reviewed.get(headKey);
         if (existingAtHead && isStopWithLoop(existingAtHead)) reviewed.delete(headKey);
       }
-      ordered.push(e);
       return;
     }
-    if (e.carry_kind || e.carried_from) { ordered.push(e); return; }
+    if (e.carry_kind === 'recheck') { rechecks++; return; }
+    if (e.carry_kind || e.carried_from) return;
     if (e.status === 'started') {
       if (rid) {
         const headKey = `run:${rid}@${e.head}`;
@@ -98,13 +98,10 @@ export function prReviewHistory(body: string): PrReviewHistory {
         }
         const key = `stub:${rid}#${i}`;
         activeStub.set(rid, key);
-        ordered.push(key);
         reviewed.set(key, e);
         return;
       }
-      const key = `#${i}`;
-      ordered.push(key);
-      reviewed.set(key, e);
+      reviewed.set(`#${i}`, e);
       return;
     }
     if (isStopWithLoop(e)) {
@@ -126,24 +123,21 @@ export function prReviewHistory(body: string): PrReviewHistory {
         }
         return;
       }
-      ordered.push(key);
       reviewed.set(key, merged);
       return;
     }
     if (rid && activeStub.has(rid)) {
-      reviewed.delete(activeStub.get(rid)!);
-      activeStub.delete(rid);
+      const prevKey = activeStub.get(rid)!;
+      if (reviewed.get(prevKey)?.head === e.head) {
+        reviewed.delete(prevKey);
+        activeStub.delete(rid);
+      }
     }
     const key = rid ? `run:${rid}@${e.head}` : `#${i}`;
-    if (!reviewed.has(key)) ordered.push(key);
     reviewed.set(key, e);
   });
-  const h: PrReviewHistory = { runs: 0, rounds: 0, full: 0, scoped: 0, fix_checks: 0, rechecks: 0, stubs: 0, heads: new Set(all.map(e => e.head)).size, first_full: null, last_full: null, source: 'pr-body' };
-  for (const item of ordered) {
-    const e = typeof item === 'string' ? reviewed.get(item) : item;
-    if (!e || e.status === 'voided') continue;
-    if (e.carry_kind === 'recheck') { h.rechecks++; continue; }
-    if (e.carry_kind || e.carried_from) continue;
+  const h: PrReviewHistory = { runs: 0, rounds: 0, full: 0, scoped: 0, fix_checks: 0, rechecks, stubs: 0, heads: new Set(all.map(e => e.head)).size, first_full: null, last_full: null, source: 'pr-body' };
+  for (const e of reviewed.values()) {
     const l = e.review_loop;
     const scoped = scopedOf(l), full = fullOf(l);
     h.rounds += roundsOf(l); h.scoped += scoped; h.full += full; h.fix_checks += fixChecksOf(l);

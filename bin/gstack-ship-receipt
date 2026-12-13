@@ -1444,6 +1444,10 @@ const ancestorIn = (repoRoot: string) => (a: string, d: string) => a === d || sp
 function cmdStop(rest: string[]): number {
   const run = runFlag(rest), since = flag(rest, '--since');
   if (!run || !/^[\w.:-]{1,120}$/.test(run) || !since) { process.stderr.write('gstack-ship-receipt stop: --run <the /ship run id> and --since <REVIEW_SINCE> are required\n'); return EXIT.usage; }
+  if (!/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.test(since) || !Number.isFinite(Date.parse(since))) {
+    process.stderr.write(`gstack-ship-receipt stop: --since must be a valid ISO-8601 timestamp (got ${JSON.stringify(since)})\n`);
+    return EXIT.usage;
+  }
   const repoRoot = git(['rev-parse', '--show-toplevel']);
   if (!repoRoot) { process.stderr.write('gstack-ship-receipt stop: run it inside the git checkout\n'); return EXIT.usage; }
   const valueless = ['--pr', '--body'].filter(n => rest.includes(n) && (flag(rest, n) ?? '--').startsWith('--'));

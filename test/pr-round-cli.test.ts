@@ -234,6 +234,18 @@ describe('gstack-ship-receipt stop preserves review_loop rounds in history', () 
     expect(hist.stdout).toContain('PR_REVIEW_FLAGS: --prior-rounds 3 --prior-full 3\n');
     expect(hist.stdout).toMatch(/^PR_REVIEW_ROUTE: read-only \(/m);
   }, 120_000);
+
+  // Value: protects=cmdStop refuses malformed --since values instead of dropping the lower bound and attributing earlier runs' rounds;
+  //   fails_when=cmdStop accepts an unparseable --since string; seam=bin/gstack-ship-receipt
+  test('stop rejects an invalid --since timestamp without modifying the PR body', () => {
+    const r = repo();
+    const body = path.join(r.dir, 'body.md');
+    fs.writeFileSync(body, '## Summary\n\nInitial change.\n');
+    const bad = r.run('gstack-ship-receipt', ['stop', '--body', body, '--run', 'run-bad-since', '--since', 'not-a-date']);
+    expect(bad.status).toBe(2);
+    expect(bad.stderr).toContain('--since must be a valid ISO-8601 timestamp');
+    expect(fs.readFileSync(body, 'utf8')).toBe('## Summary\n\nInitial change.\n');
+  }, 60_000);
 });
 
 describe('a scoped re-check is advice only (G1)', () => {

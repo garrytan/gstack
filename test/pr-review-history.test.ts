@@ -274,6 +274,25 @@ describe('prReviewHistory', () => {
     // Voiding a later reused-id stub at head B clears only head B's stub, keeping the stopped run at head A.
     const reusedVoided = placeRunEntry(reusedStub, runStub({ head: sha('b'), run: 'r1', status: 'voided', loop: loop({ passes: 1, rounds: 1 }) }));
     expect(prReviewHistory(reusedVoided)).toMatchObject({ rounds: 2, full: 2, runs: 0, stubs: 1 });
+
+    // A prior receipt at head A never erases a newer stub reusing run r1 at head B (entries() places current receipt last).
+    const priorReceiptThenStub = placeRunEntry(
+      placeReceipt('## Summary\nprose\n', receipt(sha('a'), { passes: 1, rounds: 1 }, { run: 'r1' })),
+      runStub({ head: sha('b'), run: 'r1', status: 'started', loop: loop({ passes: 1, rounds: 1 }) }),
+    );
+    expect(prReviewHistory(priorReceiptThenStub)).toMatchObject({ rounds: 2, full: 2, runs: 1, stubs: 1, heads: 2 });
+    expect(reviewRoute(prReviewHistory(priorReceiptThenStub)).route).toBe('read-only');
+
+    // Stop -> void -> replacement stop at the same run and head counts the replacement once, not twice.
+    const voidThenRestop = placeRunEntry(
+      placeRunEntry(
+        placeRunEntry('## Summary\nprose\n', stopMarker({ head: sha('a'), tree: sha('1'), run: 'r1', at: '2026-12-13T00:00:00Z', review_loop: loop({ passes: 1, rounds: 1 }) })),
+        runStub({ head: sha('a'), run: 'r1', status: 'voided', loop: loop({ passes: 1, rounds: 1 }) }),
+      ),
+      stopMarker({ head: sha('a'), tree: sha('1'), run: 'r1', at: '2026-12-13T00:01:00Z', review_loop: loop({ passes: 1, rounds: 1 }) }),
+    );
+    expect(prReviewHistory(voidThenRestop)).toMatchObject({ rounds: 1, full: 1, runs: 0, stubs: 1, heads: 1 });
+    expect(reviewRoute(prReviewHistory(voidThenRestop)).route).toBe('final');
   });
 });
 
