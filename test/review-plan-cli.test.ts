@@ -113,8 +113,8 @@ describe('gstack-review-plan', () => {
   test('a below-floor fix after pass 1 plans the full pass on the range as round 2, never a fix-check (GST-3562 A)', () => {
     const r = run(repo({ 'src/a.ts': 'export const a = 1;\n' }), ['--pass', '1', '--last', 'full', '--fixed-below']);
     expect(r.stdout).toMatch(/^REVIEW_PLAN: class=code pass=2 next=full dispatches=2 .*reason="below-floor fixes changed code after round 1: round 2 is a full pass on the range, never a fix-check \(R51, GST-3562 A\)"$/m);
-    expect(r.stdout).toContain('DISPATCH: specialist batched effort=full checklists=testing,security,state-machines,red-team');
-    expect(r.stdout).toContain('DISPATCH: adversarial-native adversarial effort=full');
+    expect(r.stdout).toContain('DISPATCH: specialist batched effort=full checklists=testing,state-machines,reliability brief=light-reliability');
+    expect(r.stdout).toContain('DISPATCH: adversarial-native adversarial effort=full brief=light-reliability');
     expect(r.stdout).not.toContain('DISPATCH: fix-check');
   });
   test('untracked files count, a version-only package.json bump stays docs, and review_effort_tiers off renders audits at host effort', () => {
@@ -178,8 +178,8 @@ describe('gstack-review-plan: review depth', () => {
     const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: r.dir, encoding: 'utf8', timeout: 10_000 }).stdout.trim();
     expect(out).toMatch(/^REVIEW_DEPTH: light runtime_lines=10 rules=[0-9a-f]{16} reasons=runtime=10 codes=none$/m);
     expect(out).toContain(`GATE_SCAN: tagged=0 head=${head}`);
-    expect(out).toContain('DISPATCH: specialist batched effort=full checklists=testing,security,state-machines,red-team');
-    expect(out).toContain('DISPATCH: adversarial-native adversarial effort=full reason=backtest inconclusive (GSTA-147 D5)');
+    expect(out).toContain('DISPATCH: specialist batched effort=full checklists=testing,state-machines,reliability brief=light-reliability');
+    expect(out).toContain('DISPATCH: adversarial-native adversarial effort=full brief=light-reliability reason=backtest inconclusive (GSTA-147 D5)');
   });
   test('DIFF_CMD is shell-quoted per dispatch and excludes what the reviewer does not read; DIFF_EXCLUDE: none when empty', () => {
     const r = repo({ 'src/a.ts': code(80), 'docs/my notes*.md': '# n\n', 'test/a.test.ts': code(3) });
@@ -455,7 +455,7 @@ describe('gstack-review-plan: small non-security/non-gate bugfixes stay light wi
     expect(pass1.stdout).toMatch(/^REVIEW_DEPTH: light /m);
     expect(pass1.stdout).toMatch(/^REVIEW_PLAN: class=code pass=1 next=full dispatches=2 /m);
     expect(pass1.stdout).toContain('SKIP: outside-voice (code class, no numeric claims)');
-    expect(pass1.stdout).toContain('SKIP: red-team (light depth: the batched specialist carries the Red Team prompt)');
+    expect(pass1.stdout).toContain('SKIP: red-team (light depth, zero risk signals: the batched specialist carries the reliability checklist)');
 
     const pass2 = run(r, ['--pass', '1', '--last', 'full', '--fixed-below', '--pass1-depth', 'light', '--adversarial-ran']);
     expect(pass2.status, pass2.stderr).toBe(0);

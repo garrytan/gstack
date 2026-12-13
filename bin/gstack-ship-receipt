@@ -63,8 +63,7 @@ import { builtVerifiedAfterReviewHint } from '../lib/review-built';
 import { RISK_CLASSES, type RiskClass } from '../lib/review-risk';
 import { checkReceiptProse, proseLine } from '../lib/ship-receipt-prose';
 import { resolveStateRoot } from '../lib/state-root';
-import { readManifest } from '../lib/review-pass';
-import { evaluateReviewStages, isWorkdirClean, validateStagesForReceipt, type ReviewStagesReport } from '../lib/review-stages';
+import { isWorkdirClean, validateStagesForReceipt, type ReviewStagesReport } from '../lib/review-stages-validate';
 import { readPause, receiptBaseRed } from '../lib/base-red';
 import { bodyLineText, bodyListsLine, INTERNAL_ID, keepsInternalIds, publicRuledNote, readRuledNotes, redactInternalIds, RELAYED_REF, repoRuledNotes, ruledNoteText, shiftedRulings } from '../lib/ruled-notes';
 import { renderMode, repoVisibility } from '../lib/approval-record';
@@ -455,6 +454,10 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       }
     }
     if (reviewLedgerArg !== undefined) {
+      const [{ readManifest }, { evaluateReviewStages }] = await Promise.all([
+        import('../lib/review-pass'),
+        import('../lib/review-stages'),
+      ]);
       const m = reviewManifestArg ? readManifest(reviewManifestArg) : null;
       const evaluated = evaluateReviewStages({ ledger: reviewLedgerArg, manifest: m, workdir: repoRoot, currentTree: headTree, workdirClean });
       const check = validateStagesForReceipt({ stages: evaluated, expectedTree: headTree, workdirClean });
