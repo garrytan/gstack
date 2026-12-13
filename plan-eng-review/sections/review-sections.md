@@ -1296,7 +1296,7 @@ must pass steps 1–4 again.
    failures use the write policy's recovery.
 4. **Publish.** Display the Review Readiness Dashboard, then present the saved
    Completion summary to the user.
-5. **Choose navigation.** Use Next Steps — Review Chaining; wait for its answer.
+5. **Choose navigation.** Use Next Steps — Review Chaining; when it asks a question, wait for its answer.
    A substantive change follows
    **Recovery routing → Late change or missing work** before navigation resumes.
 6. **Finish.** Run Learning hooks, including gated Brain Calibration Write-Back;
@@ -1632,7 +1632,12 @@ Flag stale CEO/design reviews from contradictory assumptions or significant comm
 drift. If no further installed review is needed or `skip_eng_review: true`, state
 "All relevant reviews complete. Run /gstack-ship when ready."
 
-AskUserQuestion with only the applicable, installed options. This is **navigation only**:
+When at least 2 applicable, installed options remain, call AskUserQuestion with
+only those options. When fewer than 2 options remain (for example, only "Ready
+to implement" after omitting uninstalled or completed reviews), skip
+AskUserQuestion (native questions require 2–4 options), state the completion line
+above, and continue directly to the "Ready to implement" handoff below. This is
+**navigation only**:
 copy the working plan's task prerequisites, dependencies and execution order
 without adding or strengthening them in the question or descriptions. A test
 required before editing one function does not make every independent lane wait.

@@ -783,7 +783,7 @@ Evaluate:
 
 Required ASCII diagram: user flow showing screens/states and transitions.
 
-If this plan has significant UI scope, recommend: "Consider running /plan-design-review for a deep design review of this plan before implementation."
+If this plan has significant UI scope and `/plan-design-review` is installed, recommend: "Consider running /plan-design-review for a deep design review of this plan before implementation." If `/plan-design-review` is not installed, do not offer to run it; note how to add it without replacing saved packs: `{{SETUP_COMMAND}} --add-include plan-design-review`.
 
 **Post-Implementation Design Audit (if UI scope detected):** After implementation, run `/design-review` on the live site to catch visual issues that can only be evaluated with rendered output.
 **Decision gate.** Complete Analyze → Resolve → Apply above for this section before continuing.
@@ -1039,7 +1039,7 @@ After displaying the Review Readiness Dashboard, recommend the next review(s) ba
 
 **If both are needed and installed, recommend eng review first** (required gate), then design review.
 
-Use AskUserQuestion to present the next step. Include only applicable, installed options (omit any uninstalled skill and re-letter remaining options cleanly):
+When at least 2 applicable, installed options remain, use AskUserQuestion to present the next step (omit any uninstalled or opted-out skill and re-letter remaining options cleanly); when fewer than 2 options remain (for example, `skip_eng_review` is `true` and `/plan-design-review` is not applicable or not installed), skip AskUserQuestion (native questions require 2–4 options) and state that no further installed reviews apply before continuing:
 - **A)** Run /plan-eng-review next (required gate)
 - **B) Run /plan-design-review next:** only if UI scope detected and `/plan-design-review` is installed (otherwise omit and note `{{SETUP_COMMAND}} --add-include plan-design-review`)
 - **C)** Skip — I'll handle reviews manually

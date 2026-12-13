@@ -804,6 +804,7 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
     delete envCodex.CLAUDE_PLUGIN_ROOT;
     delete envCodex.CLAUDE_PLUGIN_DATA;
     delete envCodex.CODEX_HOME;
+    delete envCodex.GSTACK_ROOT;
 
     const runCodex = (args: string[]) =>
       spawnSync('bash', [path.join(f.installDir, 'setup'), '--host', 'codex', ...args], {
@@ -856,8 +857,14 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
       expect(nextSteps, skill).toContain('./setup --add-include plan-design-review');
       expect(nextSteps, skill).toContain('without replacing saved packs');
       expect(nextSteps, skill).toContain('`/plan-design-review` is installed');
+      expect(nextSteps, skill).toContain('fewer than 2 options remain');
+      expect(nextSteps, skill).toContain('skip AskUserQuestion');
       expect(nextSteps, skill).not.toContain('--pack design');
       expect(nextSteps, skill).not.toContain('--host codex');
+      if (skill === 'plan-ceo-review') {
+        const fullText = fs.readFileSync(installedSec, 'utf-8').replace(/\s+/g, ' ');
+        expect(fullText, skill + ' Section 11').toContain('significant UI scope and `/plan-design-review` is installed');
+      }
     }
 
     // 2. Claude single-skill opt-in enables plan-design-review alongside Core-10.
@@ -881,7 +888,14 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
       expect(nextSteps, skill).toContain('./setup --host codex --add-include plan-design-review');
       expect(nextSteps, skill).toContain('without replacing saved packs');
       expect(nextSteps, skill).toContain('`/plan-design-review` is installed');
+      expect(nextSteps, skill).toContain('fewer than 2 options remain');
+      expect(nextSteps, skill).toContain('skip AskUserQuestion');
       expect(nextSteps, skill).not.toContain('--pack design');
+      if (skill === 'gstack-plan-ceo-review') {
+        const fullText = fs.readFileSync(installedSec, 'utf-8').replace(/\s+/g, ' ');
+        expect(fullText, skill + ' Section 11').toContain('significant UI scope and `/plan-design-review` is installed');
+        expect(fullText, skill + ' Section 11').toContain('./setup --host codex --add-include plan-design-review');
+      }
     }
 
     const cAdd = runCodex(['--add-include', 'plan-design-review', '--no-plan-tune-hooks']);
