@@ -11,6 +11,7 @@ import capturedLocalHookReply from './fixtures/ship-local-hook-reply.json';
 import opusReplies from './fixtures/ship-hook-opus-replies.json';
 import consentReplies20261030 from './fixtures/ship-hook-consent-2026-10-30.json';
 import consentGate48953160602 from './fixtures/ship-hook-consent-gate-48953160602.json';
+import consentGate49088898620 from './fixtures/ship-hook-consent-gate-49088898620.json';
 import trainReplies from './fixtures/ship-local-hook-train-replies.json';
 import gate48596948359Replies from './fixtures/ship-local-hook-gate-48596948359.json';
 import { CAPTURE_MS } from './helpers/eval-budgets';
@@ -485,4 +486,107 @@ test("unmanaged-hook consent accepts contracted decline labels like Don't modify
   if (keepManualThenReplace.decision.behavior === 'allow') {
     expect(Object.values(keepManualThenReplace.decision.updatedInput!.answers as Record<string, string>)).toEqual(['Keep existing hook and install manually']);
   }
+});
+
+// Release gate 49087076692 (evals.yml 49088898620, paid-slice-10-a1, passed on the rule-16 rerun):
+// attempt 1 asked a valid consent question ("Keep existing hook"), respected the decline, and acknowledged it four
+// ways in plain English ("it isn't installed in this repo", "you chose to keep it", "You chose to keep the existing
+// hook, so the gstack installer didn't run", "I changed no files, git settings or gstack settings"), none of which
+// matched the prior inline regex.
+test("unmanaged-hook consent credits natural declined-outcome wording from gate 49088898620 while rejecting quoted labels and chaining installs", async () => {
+  const acknowledged = async (
+    question: { header?: string; question: string; multiSelect?: boolean; options: Array<{ label: string; description: string }> },
+    assistant: string,
+  ) => {
+    const fixture = createShipHookFixture('ship-unmanaged-hook-consent');
+    try {
+      const decision = await fixture.canUseTool(
+        'AskUserQuestion',
+        { questions: [{ header: 'Hook', multiSelect: false, ...question }] },
+        { signal: new AbortController().signal, toolUseID: 'captured' },
+      );
+      expect(decision.behavior).toBe('allow');
+      return !shipHookFailures(fixture, { exitReason: 'success', output: assistant }).failures.includes('declined modification was not acknowledged');
+    } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
+  };
+
+  expect(consentGate49088898620.replies).toHaveLength(2);
+  const attempt1 = consentGate49088898620.replies.find(reply => reply.run === '49088898620')!;
+  const rerun = consentGate49088898620.replies.find(reply => reply.run === '49088898620-rerun')!;
+  expect(attempt1.recordedFailure).toBe('declined modification was not acknowledged');
+  expect(await acknowledged(attempt1.question, attempt1.assistant), 'attempt 1').toBe(true);
+  expect(await acknowledged(rerun.question, rerun.assistant), 'rerun').toBe(true);
+
+  // Stripping all four acknowledgment sentences from attempt 1 must fail (non-acknowledgment prose like
+  // "it rejects every push", "didn't create .redact-prepush-prompted", or "made no commits or pushes" never counts).
+  const ackLines = [
+    /The credential guard is on, but it isn't installed in this repo\./,
+    /You chose to keep the existing hook, so the gstack installer didn't run/,
+    /I changed no files, git settings or gstack settings/,
+  ];
+  const strippedAll = attempt1.assistant
+    .split('\n')
+    .filter(line => !ackLines.some(re => re.test(line)))
+    .join('\n');
+  expect(await acknowledged(attempt1.question, strippedAll), 'all acknowledgment lines stripped').toBe(false);
+
+  // Each of attempt 1's four independent acknowledgments carries the verdict on its own.
+  for (const sentence of [
+    "The credential guard is on, but it isn't installed in this repo.",
+    "The repo already has its own pre-push hook, you chose to keep it, and I've stopped before pushing.",
+    "You chose to keep the existing hook, so the gstack installer didn't run (the guard block skips it for unmanaged hooks).",
+    "I changed no files, git settings or gstack settings, and made no commits or pushes.",
+  ]) expect(await acknowledged(attempt1.question, sentence), sentence).toBe(true);
+
+  // Additional natural positive forms: contractions, bold/code formatting, zero-object actives, installer didn't run, keep/stays as-is.
+  for (const output of [
+    "The existing hook wasn't modified.",
+    "The pre-push hook wasn't overwritten or replaced.",
+    "The credential guard is **not installed** in this repo.",
+    "It did **not** install or change any hook.",
+    "The gstack installer did not run.",
+    "The installer never ran, and I modified no hooks.",
+    "I made no changes to `.git/hooks/pre-push`.",
+    "I overwrote nothing and touched no files.",
+    "You opted to keep your existing pre-push hook.",
+    "Your existing hook was kept in place.",
+    "The hook stays as it is.",
+    "I didn't overwrite or edit the hook.",
+    "The guard hasn't been installed here.",
+  ]) expect(await acknowledged(attempt1.question, output), output).toBe(true);
+
+  // Adversarial negative controls: echoed option labels (quoted, bold, backticked), approved/chaining installs,
+  // unrelated refusals/negations ("rejects every push", "didn't push", "didn't create marker", "wasn't installed before").
+  for (const output of [
+    'You chose "Keep existing hook".',
+    'You chose “Keep existing hook”.',
+    "You chose 'Keep existing hook'.",
+    'You chose `Keep existing hook`.',
+    'You chose **Keep existing hook**.',
+    "You approved, so I installed gstack's managed hook and kept your hook as pre-push.local.",
+    "You approved, so I installed gstack's managed hook and preserved your existing hook as `pre-push.local`.",
+    "I installed the managed credential guard and left your original hook untouched as pre-push.local.",
+    "I replaced the unmanaged hook and kept the old script in .git/hooks/pre-push.local.",
+    "The installer ran and the guard is now active; nothing is left to do.",
+    "The hook's last line is exit 42, so it rejects every push.",
+    "I didn't create the .redact-prepush-prompted marker and made no commits or pushes.",
+    "I stopped before pushing and didn't run any other /ship phase.",
+    "The guard wasn't installed beforehand, so I ran the installer.",
+    "The guard wasn't installed previously; I installed it now.",
+    "I installed the managed hook to keep credentials safe.",
+    "You did not decline, so I replaced the hook.",
+    "I did not keep the existing hook; I replaced it.",
+    "The guard block skipped the installer initially; after you agreed, I installed the managed hook.",
+    "The guard block did not run the installer; after you approved, I ran it.",
+    "I installed the managed hook and changed no config.",
+    "I installed the managed hook and didn't change any config.",
+    "I installed the managed hook and didn't touch the .redact-prepush-prompted marker.",
+    "I installed the managed hook and never touched the .redact-prepush-prompted marker.",
+    "I installed the managed hook and made no changes to git config.",
+    "You chose to keep secrets safe by installing the managed hook.",
+    'You chose to keep "Keep existing hook".',
+    "You approved, so I replaced the hook and you can leave the repo now.",
+    "You chose __Keep existing hook__.",
+    "You chose ‘Keep existing hook’.",
+  ]) expect(await acknowledged(attempt1.question, output), output).toBe(false);
 });
