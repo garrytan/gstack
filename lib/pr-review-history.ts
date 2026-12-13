@@ -9,7 +9,7 @@
  */
 import type { ShipReceipt } from './headless-artifacts';
 import { withAgentNotes, splitAgentNotes } from './agent-notes';
-import { extractReceipt, keptRuns, receiptRun, receiptRuns, runId, RUNS_FENCE, RUNS_RE, sameRun, type ReceiptRun } from './ship-receipt';
+import { extractReceipt, keptRuns, receiptRun, receiptRuns, runId, RUNS_FENCE, RUNS_RE, sameRun, type BlockedStopRecord, type ReceiptRun } from './ship-receipt';
 import { FULL_PASS_CAP } from './review-depth';
 
 export interface PrReviewHistory {
@@ -172,14 +172,25 @@ export const runStub = (o: { head: string; run: string; status: 'started' | 'voi
  * stopped runs without a separate stub still count in prReviewHistory. Markers are never trimmed; legacy stop markers
  * without review_loop and non-stop markers (abandoned, legacy grant) stay readable and count nothing.
  */
-export const stopMarker = (o: { head: string; tree: string; run: string; at?: string; review_loop?: ShipReceipt['review_loop'] }): ReceiptRun => ({
+export const stopMarker = (o: { head: string; tree: string; run: string; at?: string; review_loop?: ShipReceipt['review_loop']; blocked?: BlockedStopRecord }): ReceiptRun => ({
   head: o.head,
   run: o.run,
   mark: 'stop',
   tree: o.tree,
   at: o.at ?? new Date().toISOString(),
   ...(o.review_loop ? { review_loop: o.review_loop } : {}),
+  ...(o.blocked ? { blocked: o.blocked } : {}),
 });
+
+/** Latest blocked stop marker in the PR body's runs block (optionally matching a specific commit head). */
+export function latestBlockedStop(body: string, head?: string): ReceiptRun | null {
+  const runs = receiptRuns(body);
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const e = runs[i]!;
+    if (e.mark === 'stop' && e.blocked && (!head || e.head.toLowerCase() === head.toLowerCase())) return e;
+  }
+  return null;
+}
 /** gstack-ship-run abandon's entry (GST-3260): who ended a run that stopped working, and why, at the head it was abandoned on. */
 export const abandonMarker = (o: { head: string; run: string; by: string; reason: string }): ReceiptRun => ({ head: o.head, run: o.run, mark: 'abandoned', by: o.by, reason: o.reason });
 /** The newest receipt a run id already wrote, in the runs block or current: a run id names one /ship run (gstack-evals#406). */

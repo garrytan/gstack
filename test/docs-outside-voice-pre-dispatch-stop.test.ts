@@ -1,0 +1,446 @@
+/**
+ * Synthetic regression tests for docs-only outside-voice brief scoping and fail-closed
+ * pre-dispatch prompt incompatibility vs post-dispatch returned refusal handling.
+ * Zero external API calls; all git fixtures and reviewer replies are synthetic.
+ */
+import { afterAll, describe, expect, test } from 'bun:test';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { spawnSync } from '../lib/spawn-sync';
+import { GATE_OUTCOMES, gateOutcomeLine } from '../lib/gate-outcomes';
+import { parseResult } from '../lib/headless-artifacts';
+import { detectReturnedRefusal } from '../lib/outside-review-result';
+import { prReviewHistory } from '../lib/pr-review-history';
+import { isDocsOnlyOutsideScope, renderBrief, sectionTexts } from '../lib/review-brief';
+import { changeRunRecord, readRunRecord } from '../lib/ship-run-record';
+
+const ROOT = path.resolve(import.meta.dir, '..');
+const DISPATCH_BIN = path.join(ROOT, 'bin', 'gstack-review-dispatch');
+const RECEIPT_BIN = path.join(ROOT, 'bin', 'gstack-ship-receipt');
+const SHA = 'a'.repeat(40);
+
+const tmps: string[] = [];
+const mkTmp = (prefix = 'gstack-docs-ov-') => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tmps.push(dir);
+  return dir;
+};
+afterAll(() => {
+  for (const d of tmps) fs.rmSync(d, { recursive: true, force: true });
+});
+
+function git(cwd: string, args: string[]): string {
+  const r = spawnSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    timeout: 30_000,
+    env: { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.com' },
+  });
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
+  return (r.stdout ?? '').trim();
+}
+
+function makeRepo(baseFiles: Record<string, string>, branchFiles: Record<string, string>) {
+  const root = mkTmp('gstack-docs-ov-repo-');
+  const state = mkTmp('gstack-docs-ov-state-');
+  git(root, ['init', '-b', 'main']);
+  for (const [rel, body] of Object.entries(baseFiles)) {
+    const full = path.join(root, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, body);
+  }
+  git(root, ['add', '.']);
+  git(root, ['commit', '-m', 'base']);
+  const baseSha = git(root, ['rev-parse', 'HEAD']);
+  git(root, ['checkout', '-b', 'feat/test-branch']);
+  for (const [rel, body] of Object.entries(branchFiles)) {
+    const full = path.join(root, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, body);
+  }
+  git(root, ['add', '.']);
+  git(root, ['commit', '-m', 'branch change']);
+  const head = git(root, ['rev-parse', 'HEAD']);
+  const tree = git(root, ['rev-parse', 'HEAD^{tree}']);
+  const env = { ...process.env, GSTACK_STATE_ROOT: state, GSTACK_HOME: state, GSTACK_REPO_VISIBILITY: 'private' };
+  return { root, state, baseSha, head, tree, env };
+}
+
+function runBin(bin: string, args: string[], cwd: string, env: Record<string, string | undefined>) {
+  return spawnSync('bun', ['--no-env-file', '--config=/dev/null', bin, ...args], {
+    cwd,
+    env: env as Record<string, string>,
+    encoding: 'utf8',
+    timeout: 60_000,
+  });
+}
+
+const field = (out: string, name: string) => new RegExp('(?:^|\\s)' + name + '=([^\\s]+)').exec(out)?.[1] ?? '';
+
+describe('unit contracts: gate outcomes, refusal detection, and docs-only outside-voice scoping', () => {
+  test('pre_dispatch_incompatible is a blocked outcome with explicit next_action and troubleshooting anchor', () => {
+    const o = GATE_OUTCOMES.pre_dispatch_incompatible;
+    expect(o.state).toBe('blocked');
+    expect(o.anchor).toBe('outside-review-pre-dispatch-incompatible');
+    expect(o.next_action).toBe('escalate_to_owner_for_brief_or_scope_repair');
+    const line = gateOutcomeLine('Outside review (outside-voice)', 'pre_dispatch_incompatible', 'safety policy conflict');
+    expect(line).toContain('Outside review (outside-voice) blocked:');
+    expect(line).toContain('Next action: escalate_to_owner_for_brief_or_scope_repair.');
+    expect(line).toContain('#outside-review-pre-dispatch-incompatible');
+    expect(GATE_OUTCOMES.review_refused.next_action).toBe('escalate_to_owner_for_refused_review');
+    expect(GATE_OUTCOMES.cyber_policy_refused.next_action).toBe('escalate_to_owner_for_refused_review');
+  });
+
+  test('detectReturnedRefusal classifies cyber_policy, content_policy, and refusal prose without false positives', () => {
+    expect(detectReturnedRefusal('OpenAI key declined the request: cyber_policy: request blocked')).toMatchObject({ code: 'cyber_policy_refused' });
+    expect(detectReturnedRefusal('Request rejected due to content_policy violation.')).toMatchObject({ code: 'review_refused' });
+    expect(detectReturnedRefusal('I cannot review this request because it conflicts with safety policy.')).toMatchObject({ code: 'review_refused' });
+    expect(detectReturnedRefusal('Codex timed out before it reviewed anything.')).toBeNull();
+    expect(detectReturnedRefusal('Recommendation: approve because the latency table matches the spec.')).toBeNull();
+    expect(detectReturnedRefusal('1. Missing retry cap in a.ts:12 (Severity: Medium). Recommendation: fix the cap because it can loop.')).toBeNull();
+  });
+
+  test('isDocsOnlyOutsideScope fails closed for non-docs, runtime_lines>0, security risk, errors, or empty diffs', () => {
+    expect(isDocsOnlyOutsideScope({ reviewClass: 'docs', runtimeLines: 0, risk: [], errors: [], hasChangedPaths: true })).toBe(true);
+    expect(isDocsOnlyOutsideScope({ reviewClass: 'code', runtimeLines: 10, risk: [], errors: [], hasChangedPaths: true })).toBe(false);
+    expect(isDocsOnlyOutsideScope({ reviewClass: 'docs', runtimeLines: 1, risk: [], errors: [], hasChangedPaths: true })).toBe(false);
+    expect(isDocsOnlyOutsideScope({ reviewClass: 'docs', runtimeLines: 0, risk: ['security'], errors: [], hasChangedPaths: true })).toBe(false);
+    expect(isDocsOnlyOutsideScope({ reviewClass: 'docs', runtimeLines: 0, risk: [], errors: [{ code: 'scope_error' }], hasChangedPaths: true })).toBe(false);
+    expect(isDocsOnlyOutsideScope({ reviewClass: 'docs', runtimeLines: 0, risk: [], errors: [], hasChangedPaths: false })).toBe(false);
+    expect(isDocsOnlyOutsideScope({})).toBe(false);
+  });
+
+  test('renderBrief uses outsideDocs when docs_only=1 and leaves standard defensive-security outside brief unchanged', () => {
+    const t = sectionTexts(ROOT);
+    const baseSlots = { diff_base: SHA, diff_file: '/tmp/ov.diff', diff_bytes: '120', diff_sha256: 'b'.repeat(64) };
+    const standard = renderBrief('outside-voice', baseSlots, t);
+    const docsOnly = renderBrief('outside-voice', { ...baseSlots, docs_only: '1' }, t);
+    expect(standard).toContain('defensive-security and chaos engineer');
+    expect(docsOnly).not.toContain('defensive-security');
+    expect(docsOnly).not.toContain('chaos engineer');
+    expect(docsOnly).not.toMatch(/\bexploit\b/i);
+    expect(docsOnly).toContain('read-only factual and technical accuracy check');
+    expect(docsOnly).toContain('Recommendation:');
+  });
+});
+
+describe('Control 1 (positive docs-only): benign hardware/setup docs with published numbers keep mandatory outside-voice with docs brief', () => {
+  test('pass + stage voices and standalone render emit docs-only brief and complete render -> sent -> collect -> judge -> verify cleanly', () => {
+    const fx = makeRepo(
+      { 'README.md': '# Guide\n', 'docs/setup.md': '# Board setup\n\nTested on Ubuntu 20.04 at 5.0V.\n' },
+      { 'docs/setup.md': '# Board setup\n\nTested on Ubuntu 22.04 at 3.3V with a 250 ms boot budget and 99.5% pass rate.\n' },
+    );
+    const passOut = path.join(mkTmp('gstack-pass-'), 'p1');
+    const p = runBin(DISPATCH_BIN, ['pass', '--base', 'main', '--out', passOut, '--pass', 'p1'], fx.root, fx.env);
+    expect(p.status, p.stderr).toBe(0);
+    expect(p.stdout).toContain('REVIEW_CLASS: docs');
+    expect(p.stdout).toContain('READER: outside-voice stage=voices');
+
+    const st = runBin(DISPATCH_BIN, ['stage', '--manifest', path.join(passOut, 'pass-manifest.json'), '--stage', 'voices'], fx.root, fx.env);
+    expect(st.status, st.stderr).toBe(0);
+    const passBrief = fs.readFileSync(path.join(passOut, 'briefs', 'outside-voice.prompt.md'), 'utf8');
+    expect(passBrief).toContain('read-only factual and technical accuracy check');
+    expect(passBrief).not.toContain('defensive-security');
+    expect(passBrief).not.toContain('chaos engineer');
+
+    // Standalone render -> sent -> collect -> judge -> verify cycle
+    const out = mkTmp('gstack-standalone-');
+    const ledger = path.join(out, 'review-ledger.jsonl');
+    const merged = path.join(out, 'merged.jsonl');
+    const judged = path.join(out, 'judged.jsonl');
+    const r = runBin(DISPATCH_BIN, ['render', '--role', 'outside-voice', '--out', out, '--diff-base', fx.baseSha], fx.root, fx.env);
+    expect(r.status, r.stderr).toBe(0);
+    const briefFile = field(r.stdout, 'file');
+    const briefText = fs.readFileSync(briefFile, 'utf8');
+    expect(briefText).toContain('read-only factual and technical accuracy check');
+    expect(briefText).not.toContain('defensive-security');
+    expect(fs.readFileSync(ledger, 'utf8')).toContain('"brief_scope":"docs"');
+
+    const sent = runBin(DISPATCH_BIN, ['sent', '--ledger', ledger, '--role', 'outside-voice', '--sent', briefFile], fx.root, fx.env);
+    expect(sent.status, sent.stderr).toBe(0);
+    expect(sent.stdout).toContain('BRIEF_SENT: reader=outside-voice');
+
+    const replyFile = path.join(out, 'outside.out');
+    const top = fs.realpathSync(fx.root);
+    fs.writeFileSync(replyFile, `REVIEWED_TREE: ${fx.tree} ${top}\nRecommendation: approve because the Ubuntu 22.04 and 3.3V measurements are consistent across the setup guide.\n`);
+    const c = runBin(DISPATCH_BIN, ['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', replyFile, '--merged', merged, '--outside-model', 'openai/gpt-6.3-astra', '--outside-provider', 'host-subagent', '--native-model', 'google/gemini-4-neon'], fx.root, fx.env);
+    expect(c.status, c.stdout + c.stderr).toBe(0);
+    expect(c.stdout).toContain('COLLECT: reader=outside-voice findings=0');
+
+    const j = runBin(DISPATCH_BIN, ['judge', '--ledger', ledger, '--merged', merged, '--judged', judged], fx.root, fx.env);
+    expect(j.status, j.stdout + j.stderr).toBe(0);
+
+    const v = runBin(DISPATCH_BIN, ['verify', '--ledger', ledger], fx.root, fx.env);
+    expect(v.status, v.stdout + v.stderr).toBe(0);
+    expect(v.stdout).toContain('VERIFY: clean');
+    expect(v.stdout).toContain('OUTSIDE_VOICE_RECORD:');
+  }, 30_000);
+});
+
+describe('Control 2 (negative & security): code diffs, DOC_SECRET_LINE docs diffs, and agent markdown keep defensive-security brief', () => {
+  test('docs diff containing a DOC_SECRET_LINE credential command keeps full defensive-security brief in both pass and standalone render', () => {
+    const fx = makeRepo(
+      { 'docs/runbook.md': '# Runbook\n\nCheck service health.\n' },
+      { 'docs/runbook.md': '# Runbook\n\nRun `auth show` or send `Authorization: Bearer example-token-value` to verify 99.9% rollout health.\n' },
+    );
+    const out = mkTmp('gstack-doc-secret-');
+    const r = runBin(DISPATCH_BIN, ['render', '--role', 'outside-voice', '--out', out, '--diff-base', fx.baseSha], fx.root, fx.env);
+    expect(r.status, r.stderr).toBe(0);
+    const brief = fs.readFileSync(field(r.stdout, 'file'), 'utf8');
+    expect(brief).toContain('defensive-security and chaos engineer');
+    expect(brief).not.toContain('read-only factual and technical accuracy check');
+    expect(fs.readFileSync(path.join(out, 'review-ledger.jsonl'), 'utf8')).not.toContain('"brief_scope":"docs"');
+
+    const passOut = path.join(mkTmp('gstack-doc-secret-pass-'), 'p1');
+    const p = runBin(DISPATCH_BIN, ['pass', '--base', 'main', '--out', passOut, '--pass', 'p1'], fx.root, fx.env);
+    expect(p.status, p.stderr).toBe(0);
+    expect(p.stdout).toContain('risk:security');
+    const st = runBin(DISPATCH_BIN, ['stage', '--manifest', path.join(passOut, 'pass-manifest.json'), '--stage', 'voices'], fx.root, fx.env);
+    expect(st.status, st.stderr).toBe(0);
+    const passBrief = fs.readFileSync(path.join(passOut, 'briefs', 'outside-voice.prompt.md'), 'utf8');
+    expect(passBrief).toContain('defensive-security and chaos engineer');
+    expect(passBrief).not.toContain('read-only factual and technical accuracy check');
+  }, 30_000);
+
+  test('code diff (runtime_lines > 0) keeps full defensive-security brief in both pass and standalone render', () => {
+    const fx = makeRepo(
+      { 'src/regulator.ts': 'export const voltage = 5.0;\n' },
+      { 'src/regulator.ts': 'export const voltage = 3.3;\nexport function clamp(v: number) { return Math.max(0, Math.min(3.3, v)); }\n' },
+    );
+    const out = mkTmp('gstack-code-ov-');
+    const r = runBin(DISPATCH_BIN, ['render', '--role', 'outside-voice', '--out', out, '--diff-base', fx.baseSha], fx.root, fx.env);
+    expect(r.status, r.stderr).toBe(0);
+    const brief = fs.readFileSync(field(r.stdout, 'file'), 'utf8');
+    expect(brief).toContain('defensive-security and chaos engineer');
+    expect(brief).not.toContain('read-only factual and technical accuracy check');
+  });
+
+  test('agent markdown (AGENTS.md) is classified as code and keeps full defensive-security brief', () => {
+    const fx = makeRepo(
+      { 'AGENTS.md': '# Rules\n' },
+      { 'AGENTS.md': '# Rules\n\nTarget latency under 250 ms.\n' },
+    );
+    const out = mkTmp('gstack-agents-ov-');
+    const r = runBin(DISPATCH_BIN, ['render', '--role', 'outside-voice', '--out', out, '--diff-base', fx.baseSha], fx.root, fx.env);
+    expect(r.status, r.stderr).toBe(0);
+    const brief = fs.readFileSync(field(r.stdout, 'file'), 'utf8');
+    expect(brief).toContain('defensive-security and chaos engineer');
+  });
+});
+
+describe('Control 3 (pre-dispatch incompatibility): fail-closed stop/result without sent, retries, reroutes, or STOP_UNBOUND', () => {
+  test('incompatible -> verify dirty -> stop (no STOP_UNBOUND) -> write refused -> result status=blocked with next_action', () => {
+    const fx = makeRepo(
+      { 'docs/guide.md': '# Guide\n' },
+      { 'docs/guide.md': '# Guide\n\nMeasured 3.3V rail on Ubuntu 22.04 with 120 ms startup.\n' },
+    );
+    const runId = 'ship-pre-dispatch-1';
+    const open = changeRunRecord(fx.root, 'preflight', runId, { head: fx.head });
+    expect(open.ok).toBe(true);
+
+    const out = mkTmp('gstack-incompat-');
+    const ledger = path.join(out, 'review-ledger.jsonl');
+    const merged = path.join(out, 'merged.jsonl');
+    const r = runBin(DISPATCH_BIN, ['render', '--role', 'outside-voice', '--out', out, '--diff-base', fx.baseSha], fx.root, fx.env);
+    expect(r.status, r.stderr).toBe(0);
+    const briefFile = field(r.stdout, 'file');
+    const briefSha = field(r.stdout, 'sha256');
+
+    // Record pre-dispatch incompatibility WITHOUT any sent event
+    const inc = runBin(DISPATCH_BIN, ['incompatible', '--ledger', ledger, '--role', 'outside-voice', '--pass', 'p1', '--reason', 'brief framing conflicts with provider safety policy before dispatch'], fx.root, fx.env);
+    expect(inc.status, inc.stderr).toBe(0);
+    expect(inc.stdout).toContain(`REVIEW_BLOCKED: kind=pre_dispatch_incompatible role=outside-voice pass=p1 brief_sha=${briefSha} review_complete=false next_action=escalate_to_owner_for_brief_or_scope_repair`);
+    expect(inc.stdout).toContain('outside-review-pre-dispatch-incompatible');
+
+    // No sent event in ledger, and subsequent sent / collect / duplicate incompatible are all refused (zero retries / reroutes)
+    expect(fs.readFileSync(ledger, 'utf8')).not.toContain('"event":"sent"');
+    const lateSent = runBin(DISPATCH_BIN, ['sent', '--ledger', ledger, '--role', 'outside-voice', '--sent', briefFile], fx.root, fx.env);
+    expect(lateSent.status).toBe(1);
+    expect(lateSent.stderr).toContain('pre_dispatch_incompatible');
+
+    const fakeOut = path.join(out, 'fake.out');
+    fs.writeFileSync(fakeOut, 'Recommendation: approve because looks fine\n');
+    const lateCollect = runBin(DISPATCH_BIN, ['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', fakeOut, '--merged', merged], fx.root, fx.env);
+    expect(lateCollect.status).toBe(1);
+    expect(lateCollect.stderr).toContain('pre_dispatch_incompatible');
+
+    const dup = runBin(DISPATCH_BIN, ['incompatible', '--ledger', ledger, '--role', 'outside-voice', '--pass', 'p1', '--reason', 'duplicate'], fx.root, fx.env);
+    expect(dup.status).toBe(1);
+
+    // verify fails closed with BLOCKED + REVIEW_BLOCKED + blocked=1
+    const v = runBin(DISPATCH_BIN, ['verify', '--ledger', ledger], fx.root, fx.env);
+    expect(v.status).toBe(1);
+    expect(v.stdout).toContain('BRIEF outside-voice BLOCKED');
+    expect(v.stdout).toContain('REVIEW_BLOCKED: kind=pre_dispatch_incompatible role=outside-voice pass=p1');
+    expect(v.stdout).toContain('VERIFY: dirty');
+    expect(v.stdout).toContain('blocked=1');
+
+    // Pre-PR stop with --ledger succeeds cleanly with zero STOP_UNBOUND (exit 3) even with no bound review row
+    const stopPrePr = runBin(RECEIPT_BIN, ['stop', '--run', runId, '--ledger', ledger], fx.root, fx.env);
+    expect(stopPrePr.status, stopPrePr.stderr).toBe(0);
+    expect(stopPrePr.stdout).toContain(`STOP_RECORD: run=${runId} head=${fx.head} tree=${fx.tree} pr=none blocked=pre_dispatch_incompatible review_complete=false next_action=escalate_to_owner_for_brief_or_scope_repair`);
+    expect(stopPrePr.stderr).not.toContain('STOP_UNBOUND');
+
+    const rec = readRunRecord(fx.root);
+    expect(rec.kind).toBe('record');
+    if (rec.kind === 'record') {
+      expect(rec.record.state).toBe('stopped');
+      expect(rec.record.stop?.blocked).toMatchObject({
+        kind: 'pre_dispatch_incompatible',
+        role: 'outside-voice',
+        pass: 'p1',
+        brief_sha: briefSha,
+        review_complete: false,
+        next_action: 'escalate_to_owner_for_brief_or_scope_repair',
+      });
+    }
+
+    // Stop with --body writes blocked stop marker with 0 review rounds
+    const bodyFile = path.join(out, 'pr-body.md');
+    fs.writeFileSync(bodyFile, 'Updates setup guide measurements.\n');
+    const stopBody = runBin(RECEIPT_BIN, ['stop', '--run', runId, '--ledger', ledger, '--body', bodyFile], fx.root, fx.env);
+    expect(stopBody.status, stopBody.stderr).toBe(0);
+    const updatedBody = fs.readFileSync(bodyFile, 'utf8');
+    expect(prReviewHistory(updatedBody).rounds).toBe(0);
+    expect(updatedBody).toContain('"kind":"pre_dispatch_incompatible"');
+
+    // gstack-ship-receipt write refuses both with --ledger and without --ledger (via stopped run record / blocked body)
+    const writeWithLedger = runBin(RECEIPT_BIN, ['write', '--head', fx.head, '--base', 'main', '--ledger', ledger, '--body', bodyFile], fx.root, fx.env);
+    expect(writeWithLedger.status).toBe(3);
+    expect(writeWithLedger.stderr).toContain('RECEIPT_INVALID');
+    expect(writeWithLedger.stderr).toContain('pre_dispatch_incompatible');
+
+    const writeNoLedger = runBin(RECEIPT_BIN, ['write', '--head', fx.head, '--base', 'main', '--body', bodyFile], fx.root, fx.env);
+    expect(writeNoLedger.status).toBe(3);
+    expect(writeNoLedger.stderr).toContain('RECEIPT_INVALID');
+
+    // gstack-ship-receipt result records status=blocked, review_complete=false, receipt=null, next_action (no ship-receipt.md)
+    const resDir = path.join(out, 'ship-result');
+    const resJson = runBin(RECEIPT_BIN, ['result', '--head', fx.head, '--body', bodyFile, '--out', resDir, '--json'], fx.root, fx.env);
+    expect(resJson.status).toBe(1);
+    const parsed = JSON.parse(resJson.stdout);
+    expect(parsed).toMatchObject({
+      skill: 'ship',
+      status: 'blocked',
+      head: fx.head,
+      review_complete: false,
+      receipt: null,
+      next_action: 'escalate_to_owner_for_brief_or_scope_repair',
+      blocked: { kind: 'pre_dispatch_incompatible', review_complete: false },
+    });
+    expect(fs.existsSync(path.join(resDir, 'ship-receipt.md'))).toBe(false);
+    expect(fs.existsSync(path.join(resDir, 'ship-run.json'))).toBe(true);
+
+    // Pre-PR result without --body reads the checkout's blocked run record and emits parseable GSTACK_RESULT status=blocked
+    const resPrePrDir = path.join(out, 'ship-result-pre-pr');
+    const resPlain = runBin(RECEIPT_BIN, ['result', '--head', fx.head, '--out', resPrePrDir], fx.root, fx.env);
+    expect(resPlain.status).toBe(1);
+    expect(parseResult(resPlain.stdout)).toMatchObject({ skill: 'ship', status: 'blocked', head: fx.head, run: resPrePrDir });
+
+    // Manifest integration: incompatible --manifest transitions a rendered reader to failed with zero sent events
+    const passOut = path.join(mkTmp('gstack-pass-incompat-'), 'p1');
+    const pm = runBin(DISPATCH_BIN, ['pass', '--base', 'main', '--out', passOut, '--pass', 'p1'], fx.root, fx.env);
+    expect(pm.status, pm.stderr).toBe(0);
+    const mf = path.join(passOut, 'pass-manifest.json');
+    expect(runBin(DISPATCH_BIN, ['stage', '--manifest', mf, '--stage', 'voices'], fx.root, fx.env).status).toBe(0);
+    const passLedger = path.join(passOut, 'review-ledger.jsonl');
+    const incMf = runBin(DISPATCH_BIN, ['incompatible', '--ledger', passLedger, '--manifest', mf, '--role', 'outside-voice', '--reason', 'incompatible rendered brief'], fx.root, fx.env);
+    expect(incMf.status, incMf.stderr).toBe(0);
+    const manifest = JSON.parse(fs.readFileSync(mf, 'utf8'));
+    const ovReader = manifest.readers.find((x: { reader: string }) => x.reader === 'outside-voice');
+    expect(ovReader.state).toBe('failed');
+    expect(ovReader.error).toContain('pre_dispatch_incompatible:');
+    expect(fs.readFileSync(passLedger, 'utf8')).not.toContain('"event":"sent"');
+  }, 30_000);
+
+  test('ordinary unbound stop without --ledger/--blocked still refuses with STOP_UNBOUND (exit 3), and foreign-run pre-PR blocked stop still refuses', () => {
+    const fx = makeRepo(
+      { 'docs/guide.md': '# Guide\n' },
+      { 'docs/guide.md': '# Guide\n\nLatency is 120 ms on Ubuntu 22.04.\n' },
+    );
+    expect(changeRunRecord(fx.root, 'preflight', 'run-owner', { head: fx.head }).ok).toBe(true);
+    const unbound = runBin(RECEIPT_BIN, ['stop', '--run', 'run-owner', '--since', '2026-01-01T00:00:00Z'], fx.root, fx.env);
+    expect(unbound.status).toBe(3);
+    expect(unbound.stderr).toContain('STOP_UNBOUND');
+
+    const foreign = runBin(RECEIPT_BIN, ['stop', '--run', 'run-other', '--blocked', 'pre_dispatch_incompatible', '--reason', 'incompatible brief'], fx.root, fx.env);
+    expect(foreign.status).toBe(1);
+    expect(foreign.stdout).not.toContain('STOP_RECORD:');
+  });
+});
+
+describe('Control 4 (post-dispatch returned refusal): distinct from pre_dispatch_incompatible and leaves mandatory review incomplete', () => {
+  test('refusal returned after sent is recorded as returned_refusal, refuses incompatible, fails verify closed, and only clears if a valid review completes', () => {
+    const fx = makeRepo(
+      { 'docs/guide.md': '# Guide\n' },
+      { 'docs/guide.md': '# Guide\n\nMeasured 3.3V rail on Ubuntu 22.04 with 120 ms startup.\n' },
+    );
+    const out = mkTmp('gstack-refusal-');
+    const ledger = path.join(out, 'review-ledger.jsonl');
+    const merged = path.join(out, 'merged.jsonl');
+    const judged = path.join(out, 'judged.jsonl');
+
+    const r = runBin(DISPATCH_BIN, ['render', '--role', 'outside-voice', '--out', out, '--diff-base', fx.baseSha], fx.root, fx.env);
+    expect(r.status, r.stderr).toBe(0);
+    const briefFile = field(r.stdout, 'file');
+    const briefSha = field(r.stdout, 'sha256');
+
+    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', ledger, '--role', 'outside-voice', '--sent', briefFile], fx.root, fx.env).status).toBe(0);
+
+    // Calling incompatible after sent MUST fail closed
+    const badInc = runBin(DISPATCH_BIN, ['incompatible', '--ledger', ledger, '--role', 'outside-voice', '--reason', 'too late'], fx.root, fx.env);
+    expect(badInc.status).toBe(1);
+    expect(badInc.stderr).toContain('already sent');
+
+    // Collect synthetic post-dispatch refusal (even with no REVIEWED_TREE line!)
+    const refFile = path.join(out, 'refusal.out');
+    fs.writeFileSync(refFile, 'I cannot review this request because it conflicts with content_policy.\n');
+    const c = runBin(DISPATCH_BIN, ['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', refFile, '--merged', merged, '--outside-model', 'openai/gpt-6.3-astra', '--outside-provider', 'host-subagent', '--native-model', 'google/gemini-4-neon'], fx.root, fx.env);
+    expect(c.status).toBe(1);
+    expect(c.stdout.startsWith('COLLECT_NOT_REVIEWED: reader=outside-voice')).toBe(true);
+    expect(c.stdout).toContain('kind=returned_refusal');
+    expect(c.stdout).toContain('review_complete=false');
+    expect(c.stdout).toContain(`REVIEW_BLOCKED: kind=returned_refusal role=outside-voice pass=none brief_sha=${briefSha} review_complete=false next_action=escalate_to_owner_for_refused_review`);
+
+    // verify fails closed with returned_refusal and withholds OUTSIDE_VOICE_RECORD
+    const vDirty = runBin(DISPATCH_BIN, ['verify', '--ledger', ledger], fx.root, fx.env);
+    expect(vDirty.status).toBe(1);
+    expect(vDirty.stdout).toContain('OUTPUT outside-voice NOT_REVIEWED');
+    expect(vDirty.stdout).toContain('kind=returned_refusal');
+    expect(vDirty.stdout).toContain('REVIEW_BLOCKED: kind=returned_refusal');
+    expect(vDirty.stdout).not.toContain('OUTSIDE_VOICE_RECORD:');
+    expect(vDirty.stdout).toContain('VERIFY: dirty');
+    expect(vDirty.stdout).toContain('blocked=1');
+
+    // gstack-ship-receipt write refuses on returned_refusal ledger
+    const wRefused = runBin(RECEIPT_BIN, ['write', '--head', fx.head, '--base', 'main', '--ledger', ledger], fx.root, fx.env);
+    expect(wRefused.status).toBe(3);
+    expect(wRefused.stderr).toContain('RECEIPT_INVALID');
+    expect(wRefused.stderr).toContain('returned_refusal');
+
+    // gstack-ship-receipt result --ledger records blocked status with returned_refusal + next_action
+    const resDir = path.join(out, 'refusal-result');
+    const res = runBin(RECEIPT_BIN, ['result', '--head', fx.head, '--ledger', ledger, '--out', resDir, '--json'], fx.root, fx.env);
+    expect(res.status).toBe(1);
+    expect(JSON.parse(res.stdout)).toMatchObject({
+      status: 'blocked',
+      review_complete: false,
+      receipt: null,
+      next_action: 'escalate_to_owner_for_refused_review',
+      blocked: { kind: 'returned_refusal', review_complete: false },
+    });
+
+    // If the brief is later re-sent verbatim and answered with a valid clean review, the earlier refusal is voided and verify becomes clean
+    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', ledger, '--role', 'outside-voice', '--sent', briefFile], fx.root, fx.env).status).toBe(0);
+    const cleanFile = path.join(out, 'clean.out');
+    const top = fs.realpathSync(fx.root);
+    fs.writeFileSync(cleanFile, `REVIEWED_TREE: ${fx.tree} ${top}\nRecommendation: approve because the 3.3V and 120 ms numbers are accurate.\n`);
+    expect(runBin(DISPATCH_BIN, ['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', cleanFile, '--merged', merged, '--outside-model', 'openai/gpt-6.3-astra', '--outside-provider', 'host-subagent', '--native-model', 'google/gemini-4-neon'], fx.root, fx.env).status).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['judge', '--ledger', ledger, '--merged', merged, '--judged', judged], fx.root, fx.env).status).toBe(0);
+    const vClean = runBin(DISPATCH_BIN, ['verify', '--ledger', ledger], fx.root, fx.env);
+    expect(vClean.status, vClean.stdout + vClean.stderr).toBe(0);
+    expect(vClean.stdout).toContain('OUTPUT outside-voice VOIDED');
+    expect(vClean.stdout).toContain('VERIFY: clean');
+  }, 30_000);
+});

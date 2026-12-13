@@ -42,6 +42,8 @@ import * as path from 'node:path';
 import { ghSpawnSync } from '../lib/gh-poll';
 import { handOff, hostPublishes } from '../lib/host-publish';
 import { EXIT, exitTableHelp, NO_STOP_CLASSES, type PregateFile, type ShipReceipt } from '../lib/headless-artifacts';
+import { gateOutcomeLine } from '../lib/gate-outcomes';
+import { DEFAULT_BLOCKED_NEXT_ACTION, formatReviewBlockedLine, latestBlockedFromLedger } from '../lib/review-ledger';
 import { resultLine, resultLineWithDocs } from '../lib/result-codes';
 import { versionAtRef } from '../lib/restamp';
 import { branchSides } from '../lib/stamp-only';
@@ -53,7 +55,7 @@ import { approvalForReceipt } from '../lib/approval-citations';
 import {
   CARRY_NAMED_PATHS,
   bindReceipt, carryReceipt, recheckCarried, classifyCarryPath, computeCensus, extractReceipt, landedStackParent, missingIssueLines, orderReceipt, parseReviewLoop, placeReceipt, planCarry, planTreeCarry,
-  publicReceiptLeaks, RUNS_FENCE, receiptIssuesFrom, receiptRuns, receiptSummaryLine, renderCensus, renderReceiptBlock, runId, sameRun, sanitizePregateReceipt, syncPlainShipReceiptLine, unruledOpenBlockers, validateReceipt, type CensusPr,
+  publicReceiptLeaks, RUNS_FENCE, receiptIssuesFrom, receiptRuns, receiptSummaryLine, renderCensus, renderReceiptBlock, runId, sameRun, sanitizePregateReceipt, syncPlainShipReceiptLine, unruledOpenBlockers, validateReceipt, type BlockedStopRecord, type CensusPr,
 } from '../lib/ship-receipt';
 import { checkDocsCaps, docsCapLine, docsExceptionLine, parseReceiptDocs } from '../lib/ship-receipt-docs';
 import { absorbedByBase, comparePath, contextPacket, PACKET_SECTION_CAP, readScopedReview, touchedPaths } from '../lib/ship-patch';
@@ -69,8 +71,8 @@ import { renderMode, repoVisibility } from '../lib/approval-record';
 import { appliedGateDispositions, gateDispositionText, publicGateDisposition } from '../lib/gate-dispositions';
 import { securityFingerprints } from '../lib/security-findings';
 import { laneExceptionBodyLines } from '../lib/test-lane-exception';
-import { abandonMarker, historyLine, placeRunEntry, prReviewHistory, receiptedRun, reviewRoute, runStub, stopFrom, stopMarker, stopReviewLoop } from '../lib/pr-review-history';
-import { changeRunRecord } from '../lib/ship-run-record';
+import { abandonMarker, historyLine, latestBlockedStop, placeRunEntry, prReviewHistory, receiptedRun, reviewRoute, runStub, stopFrom, stopMarker, stopReviewLoop } from '../lib/pr-review-history';
+import { changeRunRecord, readRunRecord } from '../lib/ship-run-record';
 import { splitAgentNotes, withAgentNotes } from '../lib/agent-notes';
 import { hasReceiptFooter, isReceiptFooterEnabled, removeReceiptFooter, syncReceiptFooter } from '../lib/pr-receipt-footer';
 import { readMechanicalLines } from '../lib/ship-mechanical';
@@ -115,8 +117,8 @@ const HELP = `gstack-ship-receipt — the \`\`\`gstack-ship-receipt\`\`\` block 
                                       run that stops still counts; the run's receipt write (same --run) replaces it; --void marks an
                                       infrastructure failure that counts nothing. stub, stop and carry with --pr edit the PR body
                                       through gh; on Capy (GSTACK_CAPY=1) they print HOST_PUBLISH: with the body file instead (GST-3183)
-  stop [--pr <n> | --body <file>] --run <id> --since <REVIEW_SINCE>
-                                      Step 9, on NEXT: stop: record the review this run stopped on (its commit, tree, and review_loop
+  stop [--pr <n> | --body <file>] --run <id> (--since <REVIEW_SINCE> | --ledger <f> | --blocked <pre_dispatch_incompatible|returned_refusal> --reason <why>)
+                                      Step 9, on NEXT: stop (or a blocked review stop with --ledger / --blocked): record the stop in the runs block and run record;
                                       counts from the branch review log since --since) as a stop record in the runs block, and print what
                                       the lane's Captain decides (STOP_RECORD:, NEXT:); the stopping row is the newest full pass or Step 11
                                       voice, so the stop is the head it read (#4591); it also marks this checkout's run record stopped at
@@ -304,6 +306,25 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `--head ${head.slice(0, 12)} is not the checked-out HEAD ${checkedOut.slice(0, 12)}; the receipt binds the reviewed tree, so check out ${head.slice(0, 12)} and write there; nothing written`) + '\n');
     return EXIT.fail;
   }
+  const resolvedHeadEarly = (headSha ?? head).toLowerCase();
+  const ledgerArg = flag(rest, '--ledger');
+  if (ledgerArg) {
+    if (!fs.existsSync(ledgerArg)) {
+      process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `--ledger ${ledgerArg} does not exist; nothing written`) + '\n');
+      return EXIT.refused;
+    }
+    const blockedLedger = latestBlockedFromLedger(ledgerArg);
+    if (blockedLedger) {
+      process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `review ledger ${ledgerArg} is blocked (${blockedLedger.kind}: ${blockedLedger.reason}; review_complete=false; next_action=${blockedLedger.next_action}); no valid ship receipt may be written; nothing written`) + '\n');
+      return EXIT.refused;
+    }
+  }
+  const runRec = readRunRecord(repoRoot);
+  if (runRec.kind === 'record' && runRec.record.state === 'stopped' && runRec.record.stop?.blocked && runRec.record.stop.head.toLowerCase() === resolvedHeadEarly) {
+    const b = runRec.record.stop.blocked;
+    process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `run ${runRec.record.run} is stopped on a blocked review at HEAD ${resolvedHeadEarly.slice(0, 12)} (${b.kind}: ${b.reason}; review_complete=false; next_action=${b.next_action}); no valid ship receipt may be written; nothing written`) + '\n');
+    return EXIT.refused;
+  }
   const receiptFile = flag(rest, '--receipt');
   const tree = receiptFile ? JSON.parse(fs.readFileSync(receiptFile, 'utf8')) : null;
   let sessionKind = flag(rest, '--session-kind') ?? process.env.GSTACK_SESSION_KIND;
@@ -322,7 +343,14 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   if (typeof pause === 'string') { process.stderr.write(`gstack-ship-receipt write: --base-red: ${pause}; nothing written\n`); return EXIT.usage; }
   const base = flag(rest, '--base') ?? resolveBaseBranch(repoRoot);
   const bodyFile = flag(rest, '--body');
-  const bodyText = bodyFile && fs.existsSync(bodyFile) ? fs.readFileSync(bodyFile, 'utf8').replace(/```gstack-ship-receipt[\s\S]*?\n```/g, '') : '';
+  const rawBodyText = bodyFile && fs.existsSync(bodyFile) ? fs.readFileSync(bodyFile, 'utf8') : '';
+  const bodyBlocked = rawBodyText ? latestBlockedStop(rawBodyText, resolvedHeadEarly) : null;
+  if (bodyBlocked?.blocked) {
+    const b = bodyBlocked.blocked;
+    process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `${bodyFile} records a blocked review stop at HEAD ${resolvedHeadEarly.slice(0, 12)} (${b.kind}: ${b.reason}; review_complete=false; next_action=${b.next_action}); no valid ship receipt may be written for a blocked head; nothing written`) + '\n');
+    return EXIT.refused;
+  }
+  const bodyText = rawBodyText ? rawBodyText.replace(/```gstack-ship-receipt[\s\S]*?\n```/g, '') : '';
   let docs: ReturnType<typeof parseReceiptDocs> | undefined;
   if (flag(rest, '--docs') !== undefined) {
     try { docs = parseReceiptDocs(jsonArg(flag(rest, '--docs'))); } catch (e: any) { process.stderr.write(`gstack-ship-receipt write: --docs: ${e.message}\n`); return EXIT.usage; }
@@ -420,6 +448,10 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   try {
     const issuesFile = jsonArg(flag(rest, '--issues'));
     const loopRaw = jsonArg(flag(rest, '--review-loop'));
+    if (loopRaw && (loopRaw.blocked || loopRaw.review_complete === false)) {
+      process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', '--review-loop reports a blocked or incomplete review (review_complete=false); no valid ship receipt may be written; nothing written') + '\n');
+      return EXIT.refused;
+    }
     const reviewLoop = loopRaw ? parseReviewLoop(loopRaw) : undefined;
     if (loopRaw && !reviewLoop) throw new Error('--review-loop needs integer passes, blocking_found and deferred (gstack-review-scope summary --out <file>, then @<file>)');
     const onHead = (ruledHead: string) => spawnSync('git', ['merge-base', '--is-ancestor', ruledHead, headSha ?? head], { cwd: repoRoot, timeout: 30_000 }).status === 0;
@@ -596,6 +628,104 @@ function cmdRead(rest: string[], json: boolean): number {
  * A missing or stale receipt is status=refused run=- (exit 3), so a parent
  * never has to parse the PR body to know whether /ship finished at this head.
  */
+const BLOCKED_KINDS = new Set<BlockedStopRecord['kind']>(['pre_dispatch_incompatible', 'returned_refusal']);
+
+function resolveBlockedInput(rest: string[], cmdName: string):
+  | { present: false }
+  | { present: true; ok: false; exit: number; message: string }
+  | { present: true; ok: true; blocked: BlockedStopRecord; source: string } {
+  const hasLedger = rest.includes('--ledger');
+  const hasBlocked = rest.includes('--blocked');
+  if (!hasLedger && !hasBlocked) return { present: false };
+  const ledger = flag(rest, '--ledger');
+  const kindFlag = flag(rest, '--blocked');
+  const reasonFlag = flag(rest, '--reason')?.trim();
+  const nextActionFlag = flag(rest, '--next-action')?.trim();
+  if (nextActionFlag !== undefined && (!nextActionFlag || /[\s\x00-\x1f\x7f]/.test(nextActionFlag))) {
+    return { present: true, ok: false, exit: EXIT.usage, message: `gstack-ship-receipt ${cmdName}: --next-action must be a single non-whitespace token` };
+  }
+  if (reasonFlag !== undefined && (!reasonFlag || /[\x00-\x1f\x7f]/.test(reasonFlag))) {
+    return { present: true, ok: false, exit: EXIT.usage, message: `gstack-ship-receipt ${cmdName}: --reason must be a single non-empty line` };
+  }
+  if (hasLedger) {
+    if (!ledger || ledger.startsWith('--')) return { present: true, ok: false, exit: EXIT.usage, message: `gstack-ship-receipt ${cmdName}: --ledger requires a review-ledger.jsonl path` };
+    if (!fs.existsSync(ledger)) return { present: true, ok: false, exit: EXIT.refused, message: `gstack-ship-receipt ${cmdName}: --ledger ${ledger} does not exist` };
+    const fromLedger = latestBlockedFromLedger(ledger);
+    if (!fromLedger) return { present: true, ok: false, exit: EXIT.refused, message: `gstack-ship-receipt ${cmdName}: --ledger ${ledger} has no active blocked review record (pre_dispatch_incompatible or returned_refusal)` };
+    if (kindFlag && kindFlag !== fromLedger.kind) {
+      return { present: true, ok: false, exit: EXIT.usage, message: `gstack-ship-receipt ${cmdName}: --blocked ${kindFlag} disagrees with ledger kind ${fromLedger.kind}` };
+    }
+    const blocked: BlockedStopRecord = {
+      kind: fromLedger.kind,
+      role: flag(rest, '--role') ?? fromLedger.role,
+      pass: flag(rest, '--pass') ?? fromLedger.pass,
+      brief_sha: flag(rest, '--brief-sha') ?? fromLedger.brief_sha,
+      reason: reasonFlag ?? fromLedger.reason,
+      review_complete: false,
+      next_action: nextActionFlag ?? fromLedger.next_action,
+    };
+    return { present: true, ok: true, blocked, source: path.resolve(ledger) };
+  }
+  if (!kindFlag || !BLOCKED_KINDS.has(kindFlag as BlockedStopRecord['kind'])) {
+    return { present: true, ok: false, exit: EXIT.usage, message: `gstack-ship-receipt ${cmdName}: --blocked must be pre_dispatch_incompatible or returned_refusal` };
+  }
+  if (!reasonFlag) {
+    return { present: true, ok: false, exit: EXIT.usage, message: `gstack-ship-receipt ${cmdName}: --blocked requires a non-empty --reason <why>` };
+  }
+  const kind = kindFlag as BlockedStopRecord['kind'];
+  const blocked: BlockedStopRecord = {
+    kind,
+    ...(flag(rest, '--role') ? { role: flag(rest, '--role') } : {}),
+    ...(flag(rest, '--pass') ? { pass: flag(rest, '--pass') } : {}),
+    ...(flag(rest, '--brief-sha') ? { brief_sha: flag(rest, '--brief-sha') } : {}),
+    reason: reasonFlag,
+    review_complete: false,
+    next_action: nextActionFlag ?? DEFAULT_BLOCKED_NEXT_ACTION[kind],
+  };
+  return { present: true, ok: true, blocked, source: 'blocked-flag' };
+}
+
+function writeBlockedRunRecord(a: {
+  blocked: BlockedStopRecord;
+  head: string;
+  pr: string | undefined;
+  base: string | undefined;
+  source: string;
+  repoRoot: string | undefined;
+  out: string | undefined;
+  json: boolean;
+  incomplete: (why: string) => number;
+}): number {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const dir = a.out ? path.resolve(a.out) : path.join(resolveStateRoot(), 'ship', 'runs', `${stamp}-${a.head.slice(0, 12)}`);
+  const run = {
+    schema_version: 1,
+    skill: 'ship',
+    status: 'blocked' as const,
+    head: a.head,
+    pr: a.pr ? Number(a.pr) : null,
+    base: a.base ?? null,
+    version: null,
+    queue_mode: null,
+    session_kind: process.env.GSTACK_SESSION_KIND ?? null,
+    review_complete: false as const,
+    receipt: null,
+    receipt_source: a.source,
+    blocked: a.blocked,
+    reason: a.blocked.reason,
+    next_action: a.blocked.next_action,
+    branch: a.repoRoot ? git(['rev-parse', '--abbrev-ref', 'HEAD'], a.repoRoot) ?? null : null,
+    created_at: new Date().toISOString(),
+  };
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'ship-run.json'), JSON.stringify(run, null, 2) + '\n');
+  } catch (e) { return a.incomplete(`cannot write ${path.join(dir, 'ship-run.json')}: ${e instanceof Error ? e.message : String(e)}`); }
+  process.stderr.write(`${formatReviewBlockedLine({ kind: a.blocked.kind, role: a.blocked.role ?? 'outside-voice', pass: a.blocked.pass ?? 'none', brief_sha: a.blocked.brief_sha ?? 'none', next_action: a.blocked.next_action, reason: a.blocked.reason })}\n`);
+  process.stdout.write(a.json ? JSON.stringify({ ...run, run: dir }) + '\n' : `GSTACK_RESULT: skill=ship status=blocked head=${a.head} run=${dir}\n`);
+  return EXIT.fail;
+}
+
 function cmdResult(rest: string[], json: boolean): number {
   const bodyFile = flag(rest, '--body');
   const prFlag = flag(rest, '--pr');
@@ -616,6 +746,12 @@ function cmdResult(rest: string[], json: boolean): number {
     process.stdout.write(json ? JSON.stringify({ skill: 'ship', status: 'incomplete', run: '-', message: why }) + '\n' : 'GSTACK_RESULT: skill=ship status=incomplete run=-\n');
     return EXIT.fail;
   };
+  const blockedInput = resolveBlockedInput(rest, 'result');
+  if (blockedInput.present) {
+    if (!blockedInput.ok) { process.stderr.write(blockedInput.message + '\n'); return blockedInput.exit; }
+    const base = flag(rest, '--base') ?? (repoRoot ? resolveBaseBranch(repoRoot) : undefined);
+    return writeBlockedRunRecord({ blocked: blockedInput.blocked, head, pr, base, source: blockedInput.source, repoRoot, out: flag(rest, '--out'), json, incomplete });
+  }
   let body: string;
   let source: string;
   if (bodyFile) {
@@ -633,7 +769,15 @@ function cmdResult(rest: string[], json: boolean): number {
       return refused('QUEUE_RECEIPT_STALE', `HEAD ${head.slice(0, 12)} is not PR #${pr}'s pushed head ${pushed.slice(0, 12)}; push it, then rerun gstack-ship-receipt result`);
     }
     source = `PR #${pr}${repo ? ` (${repo})` : ''}`;
-  } else { process.stderr.write(`gstack-ship-receipt result: --pr <n> or --body <file> is required\n${HELP}\n`); return EXIT.usage; }
+  } else {
+    const rec = repoRoot ? readRunRecord(repoRoot) : { kind: 'none' as const, file: '' };
+    if (rec.kind === 'record' && rec.record.state === 'stopped' && rec.record.stop?.blocked && rec.record.stop.head.toLowerCase() === head) {
+      const base = flag(rest, '--base') ?? (repoRoot ? resolveBaseBranch(repoRoot) : undefined);
+      return writeBlockedRunRecord({ blocked: rec.record.stop.blocked, head, pr: rec.record.pr ? String(rec.record.pr) : undefined, base, source: `run-record:${rec.record.run}`, repoRoot, out: flag(rest, '--out'), json, incomplete });
+    }
+    process.stderr.write(`gstack-ship-receipt result: --pr <n> or --body <file> is required\n${HELP}\n`);
+    return EXIT.usage;
+  }
   const readLivePr = () => {
     if (!pr) return null;
     const repo = flag(rest, '--repo');
@@ -660,6 +804,11 @@ function cmdResult(rest: string[], json: boolean): number {
   const bound = bindReceipt(body, pr, [head], { conditional: true });
   if (!bound.ok) {
     if (hasReceiptFooter(body)) stripLiveFooter('remove stale footer');
+    const blockedStop = latestBlockedStop(body, head);
+    if (blockedStop?.blocked) {
+      const base = flag(rest, '--base') ?? (repoRoot ? resolveBaseBranch(repoRoot) : undefined);
+      return writeBlockedRunRecord({ blocked: blockedStop.blocked, head, pr, base, source, repoRoot, out: flag(rest, '--out'), json, incomplete });
+    }
     return refused(bound.code, bound.message);
   }
   const red = bound.receipt.base_red;
@@ -1442,8 +1591,12 @@ const ancestorIn = (repoRoot: string) => (a: string, d: string) => a === d || sp
 /** Step 9 on NEXT: stop (GST-2968): record the review this run stopped on, in the PR body when one exists and in the run record (HARN-138: a stop before any PR records the run record only). */
 function cmdStop(rest: string[]): number {
   const run = runFlag(rest), since = flag(rest, '--since');
-  if (!run || !/^[\w.:-]{1,120}$/.test(run) || !since) { process.stderr.write('gstack-ship-receipt stop: --run <the /ship run id> and --since <REVIEW_SINCE> are required\n'); return EXIT.usage; }
-  if (!/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}))?$/.test(since) || !Number.isFinite(Date.parse(since))) {
+  const blockedInput = resolveBlockedInput(rest, 'stop');
+  if (!run || !/^[\w.:-]{1,120}$/.test(run) || (!blockedInput.present && !since)) {
+    process.stderr.write('gstack-ship-receipt stop: --run <the /ship run id> and --since <REVIEW_SINCE> (or --ledger / --blocked --reason) are required\n');
+    return EXIT.usage;
+  }
+  if (since && (!/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}))?$/.test(since) || !Number.isFinite(Date.parse(since)))) {
     process.stderr.write(`gstack-ship-receipt stop: --since must be a valid ISO-8601 timestamp with timezone (got ${JSON.stringify(since)})\n`);
     return EXIT.usage;
   }
@@ -1454,11 +1607,43 @@ function cmdStop(rest: string[]): number {
   const prePr = !rest.includes('--pr') && !rest.includes('--body');
   const read = prePr ? undefined : readBody(rest);
   if (read && !read.ok) { process.stderr.write(`gstack-ship-receipt stop: ${read.why}; fix: ${read.fix}\n`); return EXIT.fail; }
+  if (blockedInput.present) {
+    if (!blockedInput.ok) { process.stderr.write(blockedInput.message + '\n'); return blockedInput.exit; }
+    const headNow = git(['rev-parse', 'HEAD'], repoRoot)?.toLowerCase() ?? '';
+    const treeNow = git(['rev-parse', 'HEAD^{tree}'], repoRoot)?.toLowerCase() ?? '';
+    if (!headNow || !treeNow) { process.stderr.write('gstack-ship-receipt stop: cannot resolve HEAD and HEAD^{tree}; nothing recorded\n'); return EXIT.fail; }
+    let blocked = blockedInput.blocked;
+    if (read?.ok) {
+      const safe = keepsInternalIds(blocked.reason, process.cwd(), process.env, flag(rest, '--repo'));
+      if (!safe) blocked = { ...blocked, reason: redactInternalIds(blocked.reason) };
+      const marker = stopMarker({ head: headNow, tree: treeNow, run, blocked });
+      const next = removeReceiptFooter(placeRunEntry(read.body, marker));
+      const leaks = [...publicReceiptLeaks({ stop: marker }), ...runsBlockLeaks(next)];
+      const visibility = leaks.length ? repoVisibility(process.cwd(), process.env, flag(rest, '--repo')) : 'private';
+      if (renderMode(visibility, false) !== 'full') {
+        process.stderr.write(`gstack-ship-receipt stop: the runs block would hold ${leaks.join(', ')}, and the repository's visibility is ${visibility}, not private: keep home paths out of --reason; nothing recorded\n`);
+        return EXIT.refused;
+      }
+      const err = postBody(rest, read.pr, next);
+      if (err) { process.stderr.write(`gstack-ship-receipt stop: ${err}; nothing recorded\n`); return EXIT.fail; }
+    }
+    const marked = changeRunRecord(repoRoot, 'stop', run, { stop: { head: headNow, tree: treeNow, blocked }, reason: `${blocked.kind}: ${blocked.reason}` });
+    if (!read && !marked.ok) { process.stderr.write(`gstack-ship-receipt stop: the run record refused the stop (${marked.why}); with no PR nothing else holds it, so nothing is recorded\n`); return EXIT.fail; }
+    const outcome = blocked.kind === 'pre_dispatch_incompatible' ? 'pre_dispatch_incompatible' : 'review_refused';
+    process.stdout.write(
+      `STOP_RECORD: run=${run} head=${headNow} tree=${treeNow}${read ? '' : ' pr=none'} blocked=${blocked.kind} review_complete=false next_action=${blocked.next_action}\n` +
+      `${marked.ok ? '' : `RUN_RECORD: not marked stopped (${marked.why})\n`}` +
+      `${formatReviewBlockedLine({ kind: blocked.kind, role: blocked.role ?? 'outside-voice', pass: blocked.pass ?? 'none', brief_sha: blocked.brief_sha ?? 'none', next_action: blocked.next_action, reason: blocked.reason })}\n` +
+      `${gateOutcomeLine('gstack-ship-receipt stop', outcome, blocked.reason)}\n` +
+      `NEXT: ${blocked.next_action} (review_complete=false; do not retry, reroute, or write a ship receipt)\n`,
+    );
+    return EXIT.ok;
+  }
   const stopBase = flag(rest, '--base') ?? (read?.ok ? extractReceipt(read.body).receipt?.base : undefined);
   const rows = reviewRows(repoRoot, stopBase);
   if (!rows) { process.stderr.write('gstack-ship-receipt stop: gstack-review-read failed; nothing recorded\n'); return EXIT.fail; }
   const headNow = git(['rev-parse', 'HEAD'], repoRoot) ?? '';
-  const found = stopFrom(rows, since, { treeOf: c => git(['rev-parse', '--verify', '--quiet', `${c}^{tree}`], repoRoot), onHead: c => ancestorIn(repoRoot)(c, headNow) });
+  const found = stopFrom(rows, since!, { treeOf: c => git(['rev-parse', '--verify', '--quiet', `${c}^{tree}`], repoRoot), onHead: c => ancestorIn(repoRoot)(c, headNow) });
   if (!found.ok) { process.stderr.write(`${resultLine('gstack-ship-receipt stop', 'STOP_UNBOUND', `${found.why}; no stop record`)}\n`); return EXIT.refused; }
   const loop = parseReviewLoop(stopReviewLoop(rows, since));
   const err = read?.ok ? postBody(rest, read.pr, removeReceiptFooter(placeRunEntry(read.body, stopMarker({ head: found.head, tree: found.tree, run, review_loop: loop })))) : null;

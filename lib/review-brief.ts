@@ -79,7 +79,27 @@ function between(text: string, start: string, end: string, what: string): string
 /** A quoted prompt body as the reader receives it: the section escapes its inner quotes and line breaks. */
 const unquote = (s: string) => s.replace(/\\"/g, '"').replace(/\\n/g, '\n');
 
-export interface SectionTexts { specialist: string; framing: string; fixtures: string; redTeam: string; native: string; outside: string }
+export interface SectionTexts { specialist: string; framing: string; fixtures: string; redTeam: string; native: string; outside: string; outsideDocs: string }
+
+/**
+ * Whether an outside-voice brief qualifies for the docs-verification prompt:
+ * strictly REVIEW_CLASS=docs, runtime_lines=0, no security risk (including doc credential lines),
+ * no depth-classifier errors, and at least one changed path. Any unknown metadata fails closed
+ * to the full defensive-security brief.
+ */
+export function isDocsOnlyOutsideScope(scope: {
+  reviewClass?: string;
+  runtimeLines?: number | null;
+  risk?: readonly string[];
+  errors?: readonly unknown[];
+  hasChangedPaths?: boolean;
+}): boolean {
+  return scope.hasChangedPaths !== false
+    && scope.reviewClass === 'docs'
+    && scope.runtimeLines === 0
+    && !(scope.risk ?? []).includes('security')
+    && !(scope.errors?.length);
+}
 
 /** Cut every brief body out of the installed sections under root (the directory holding ship/). */
 export function sectionTexts(root: string): SectionTexts {
@@ -97,6 +117,7 @@ export function sectionTexts(root: string): SectionTexts {
     redTeam: unquote(between(army, 'fixture handling from item 4 of the specialist dispatch: "', 'don\'t cover."', 'red-team brief')) + 'don\'t cover.',
     native: unquote(between(adv, 'Subagent prompt:\n"', '"\n\nPresent findings', 'adversarial-native brief')),
     outside: unquote(between(adv, 'Outside prompt (supply repository context from the parent):\n\n"', '"\n\nWrite the **complete prompt and context**', 'outside-voice brief')),
+    outsideDocs: unquote(between(adv, 'Docs-only outside prompt (used automatically when `REVIEW_CLASS: docs`, `runtime_lines=0`, and no `risk: security` or doc-credential trigger):\n\n"', '"\n\nPre-dispatch prompt incompatibility:', 'docs-only outside-voice brief')),
   };
 }
 
@@ -273,7 +294,9 @@ function renderRole(role: BriefRole, slots: Slots, t: SectionTexts, hold: (key: 
       try { return `${hold('targeted', targetedBrief(need(slots, 'brief'), classes))}\n\n${merged}\n\nApply the targeted brief above (${targetName}: ${classes.join(', ')}) in the same read; your reply is this diff's targeted pass.${checklistsBlock}`; } catch (e) { throw e instanceof BriefError ? e : new BriefError((e as Error).message); }
     }
     case 'outside-voice': {
-      const outside = slots.read_only ? `${fill(t.outside, READ_ONLY_EDITS, 'read-only retry')}\n\n${READ_ONLY_RETRY}` : t.outside;
+      const outside = slots.docs_only === '1'
+        ? t.outsideDocs
+        : (slots.read_only ? `${fill(t.outside, READ_ONLY_EDITS, 'read-only retry')}\n\n${READ_ONLY_RETRY}` : t.outside);
       const filled = fill(outside, [['DIFF_BASE=$(git merge-base origin/<base> HEAD)', `DIFF_BASE=${diffBase}`]], role);
       const body = slots.policy_exclude ? filled.split('git diff "$DIFF_BASE".').join(`git diff "$DIFF_BASE" -- . ${slots.policy_exclude}${slots.keep ? ` and git diff "$DIFF_BASE" -- ${slots.keep}` : ''}.`) : filled;
       const head = [body, '', ...(slots.disclosure ? [slots.disclosure, ''] : []), `## Branch diff (git diff ${diffBase})`];
