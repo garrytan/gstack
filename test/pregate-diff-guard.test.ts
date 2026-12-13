@@ -989,6 +989,8 @@ describe('gstack-pregate --only diff-guard (real git fixture repos)', () => {
     const ctx = { ...loaded.ctx, mergeBase: '0'.repeat(40), config: { ...loaded.ctx.config, warn: ['diff-guard'] } };
     const direct = await diffGuardCheck.run(ctx);
     expect(direct).toMatchObject({ id: 'diff-guard', status: 'incomplete', code: 'PREGATE_INCOMPLETE' });
+    expect(direct.fix).toContain('fix the git or file read error');
+    expect(direct.fix).not.toContain('diff_guard.allow');
     const file = await runPregate(ctx, { stage: 'preflight', only: ['diff-guard'] });
     expect(file.checks.find(c => c.id === 'diff-guard')!.status).toBe('incomplete');
   });
@@ -1193,5 +1195,31 @@ describe('gstack-pregate --only diff-guard (real git fixture repos)', () => {
     expect(binBase.status).toBe(EXIT.fail);
     expect(binBase.out).toContain('PREGATE_INCOMPLETE');
     expect(binBase.out).toContain('base:test/bin-base.test.ts (binary content)');
+
+    // Non-test source files at merge-base also enforce 4 MiB and non-binary bounds (shrinking or cleaning cannot bypass)
+    const overBaseSrcRepo = makeFixtureRepo({
+      baseFiles: { 'src/huge-base.ts': '// ' + 'x'.repeat(MAX_BLOB_BYTES + 128) + '\nexport const v = 1;\n' },
+    });
+    repos.push(overBaseSrcRepo);
+    commit(overBaseSrcRepo, { 'src/huge-base.ts': 'export const v = 2;\n' });
+    const overBaseSrc = pregate(overBaseSrcRepo, []);
+    expect(overBaseSrc.status).toBe(EXIT.fail);
+    expect(overBaseSrc.out).toContain('PREGATE_INCOMPLETE');
+    expect(overBaseSrc.out).toContain(`base:src/huge-base.ts (exceeds ${MAX_BLOB_BYTES} bytes)`);
+
+    const binBaseSrcRepo = makeFixtureRepo();
+    repos.push(binBaseSrcRepo);
+    binBaseSrcRepo.git('checkout', '-q', 'main');
+    fs.mkdirSync(path.join(binBaseSrcRepo.work, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(binBaseSrcRepo.work, 'src/bin-base.ts'), Buffer.concat([Buffer.from('export const v = 1;\n'), Buffer.from([0x00])]));
+    binBaseSrcRepo.git('add', 'src/bin-base.ts');
+    binBaseSrcRepo.git('commit', '-qm', 'seed binary base source');
+    binBaseSrcRepo.git('push', '-q', 'origin', 'main');
+    binBaseSrcRepo.git('checkout', '-q', '-B', 'feat', 'main');
+    commit(binBaseSrcRepo, { 'src/bin-base.ts': 'export const v = 2;\n' });
+    const binBaseSrc = pregate(binBaseSrcRepo, []);
+    expect(binBaseSrc.status).toBe(EXIT.fail);
+    expect(binBaseSrc.out).toContain('PREGATE_INCOMPLETE');
+    expect(binBaseSrc.out).toContain('base:src/bin-base.ts (binary content)');
   }, 30_000);
 });
