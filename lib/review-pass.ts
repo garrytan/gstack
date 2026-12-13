@@ -18,7 +18,7 @@ import { AgentModelError, resolveAgentModel } from './agent-model';
 import { newestModel } from './model-families';
 import { BriefError, briefFile, checkoutRoot, checkoutTree, promptHash, renderBrief, sliceDiff, sliceNote, withWorkspace, type BriefRole, type SectionTexts, type Slots } from './review-brief';
 import { REVIEW_DIFF_MAX_BYTES, disclosureDigest } from './review-exclude';
-import { appendEvent, readerKey } from './review-ledger';
+import { appendEvent, canonicalPath, readerKey } from './review-ledger';
 import { policySelection, selectFor } from './review-selection';
 import { SPECIALISTS, diffCommand, type Dispatch } from './review-depth';
 import { TARGETED_RULES, parseClassList, targetedBriefSha, targetedRead } from './review-targeted';
@@ -134,12 +134,22 @@ const shellQuote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
 const safe = (reader: string) => reader.replace(/[^a-zA-Z0-9._-]/g, '_');
 const STAGE_OF: Record<string, Stage> = { specialist: 'specialists', 'fix-check': 'specialists', 'red-team': 'red-team', 'adversarial-native': 'voices', 'outside-voice': 'voices', targeted: 'voices' };
 
+/** Every pass keeps its ledger inside --out beside merged.jsonl so verify never sees split merged files across directories. */
+export function assertPassLedgerDir(out: string, ledger: string): void {
+  const outDir = canonicalPath(out);
+  const ledgerPath = canonicalPath(ledger);
+  if (ledgerPath === outDir || path.dirname(ledgerPath) !== outDir) {
+    throw new BriefError(`--ledger ${ledger} is outside --out ${out}; each pass keeps its ledger and merged.jsonl in --out so verify never sees split merged files (omit --ledger to use ${path.join(path.resolve(out), 'review-ledger.jsonl')})`);
+  }
+}
+
 /** The manifest for one pass from the plan's dispatches. A fix-check reader needs decision 3.5's files. `voices` keeps only Step 11's readers. */
 export function buildManifest(o: {
   pass: string; out: string; ledger: string; base: string; diffBase: string; root: string; checklistRoot: string;
   dispatches: Array<Dispatch & { excerpt?: string[] }>; next: string; planLines: string[]; learnings?: string | null; extras?: Extra[];
   targetedClasses?: readonly string[]; mergeBase?: string; rangeBase?: string; voiceBase?: string; fixCheck?: FixCheckFiles; reviewExclude?: Record<string, unknown>; disclosure?: string; readers?: EffectiveReaders; voices?: boolean;
 }): Manifest {
+  assertPassLedgerDir(o.out, o.ledger);
   if (o.voices && o.extras?.length) throw new BriefError(`Step 11's voices pass sends no audit reader, so it takes no --extras: ${o.extras.map(e => e.name).join(', ')}`);
   const readers: PassReader[] = [];
   const selection = policySelection(o.reviewExclude, o.readers);

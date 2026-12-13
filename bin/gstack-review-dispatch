@@ -5,6 +5,7 @@
  *
  *   gstack-review-dispatch render --role <role> [--name <n>] --out <dir> [slots]   write the brief, print its sha256
  *   gstack-review-dispatch sent --ledger <f> --role <role> [--name <n>] --sent <file>  the prompt actually passed; mismatch fails
+ *   gstack-review-dispatch cancel --ledger <f> --role <role> [--name <n>] --reason <why>  record a stopped brief before collection
  *   gstack-review-dispatch collect --ledger <f> --role <role> [--name <n>] --output <file> --merged <file>
  *   gstack-review-dispatch judge --ledger <f> --merged <file> --judged <file>        no drop, no downgrade
  *   gstack-review-dispatch verify --ledger <f> [--targeted-out <f>] [--outside-voice-out <f>]  replay every hash and the judgment
@@ -24,10 +25,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { BRIEF_ROLES, BriefError, briefFile, checkRequiredInput, checkReviewedTree, checkoutRoot, checkoutTree, promptHash, renderBrief, sectionTexts, sliceDiff, sliceNote, withWorkspace, type BriefRole, type Slots, type TreeCheck } from '../lib/review-brief';
-import { cleanMarkers, collect, fixableRaises, mayBeUnavailable, outsideVoiceRecord, parseReply, readJsonl, readLedger, readerKey, recordJudgment, recordSent, appendEvent, verify, type JudgedLine, type MergedLine, type VerdictCheck, type VerifyRow } from '../lib/review-ledger'
+import { canonicalPath, cleanMarkers, collect, collectedMergedPath, fixableRaises, mayBeUnavailable, outsideVoiceRecord, parseReply, readJsonl, readLedger, readerKey, recordCancelled, recordJudgment, recordSent, appendEvent, verify, type JudgedLine, type MergedLine, type VerdictCheck, type VerifyRow } from '../lib/review-ledger'
 import { outsideProvenance, sameFamily } from '../lib/outside-voice-record';
 import { SLICE_CAP, listSha, planNote, planSlices, selectionNames, sliceMembers, sliceOf, sliceSelection, verifySlices } from '../lib/review-slices';
-import { buildManifest, checklistFile, chunkCount, chunkOf, manifestPath, markReader, planCyberRetry, readManifest, renderStage, resolveLegacyChecklistPath, withAuditModel, writeManifest, STAGES, type Extra, type Manifest, type PassReader, type ReaderState, type Stage } from '../lib/review-pass';
+import { assertPassLedgerDir, buildManifest, checklistFile, chunkCount, chunkOf, manifestPath, markReader, planCyberRetry, readManifest, renderStage, resolveLegacyChecklistPath, withAuditModel, writeManifest, STAGES, type Extra, type Manifest, type PassReader, type ReaderState, type Stage } from '../lib/review-pass';
 import { classifyOutsideReview } from '../lib/outside-review-result';
 import { gateOutcomeLine } from '../lib/gate-outcomes';
 import { diffCommand, type Dispatch } from '../lib/review-depth';
@@ -62,6 +63,9 @@ const HELP = `gstack-review-dispatch — verbatim reviewer briefs and loss-free 
       BRIEF: reader=<role/name> sha256=<h> bytes=<n> file=<path>. Pass that file's content as the reader's prompt, unchanged.
   sent --ledger <f> --role <role> [--name <n>] --sent <file>
       the exact prompt a dispatch passed: BRIEF_SENT: … match, or BRIEF_MISMATCH: … (exit 1; the pass is not reviewed)
+  cancel --ledger <f> --role <role> [--name <n>] [--slice <i>/<k>] --reason <why>
+      records an intentionally stopped brief before collection (refused if outputs were collected or a prompt mismatch is open).
+      verify reports it CANCELLED (dirty, never a completed review) until a later render of the same reader replaces it (SUPERSEDED)
   collect --ledger <f> --role <role> [--name <n>] --output <file> --merged <merged.jsonl> [--manifest <f>]
           [--outside-model <id> --outside-provider <p> --native-model <id>]   (the outside voice only)
       the outside voice's provenance comes from those flags or else its reply's closing OUTSIDE_STATUS: line (model=, provider=);
@@ -97,7 +101,7 @@ const HELP = `gstack-review-dispatch — verbatim reviewer briefs and loss-free 
       the plan, MANIFEST: and one READER: line per reader. A plan whose NEXT is not full, scoped, fix-check or targeted prints
       PASS: none, except NEXT: voices under --voices.
       --voices (Step 11 on its own --out) keeps only the plan's voices, so it renders nothing its program never sends; it
-      takes no --extras, and a reviewer pass refuses to resume its manifest.
+      takes no --extras, and a reviewer pass refuses to resume its manifest. --ledger, when given, must be a file inside --out.
       <id> is letters, digits and dashes, read as lowercase (P1 is p1): the manifest, reader titles and a resume use that form.
       A fix-check reader (stage specialists) renders from decision 3.5's --fix-list, --hunks, --tests and --callers files.
       --diff-base sets every reader's base, except the targeted reader and, before Step 11 has run (no --adversarial-ran),
@@ -465,10 +469,14 @@ function pass(): number {
   const base = flag('--base'), out = flag('--out'), given = flag('--pass'), id = given?.toLowerCase();
   if (!base || !out || !id) { process.stderr.write('gstack-review-dispatch pass: needs --base <ref>, --out <dir> and --pass <id>\n'); return EXIT.usage; }
   if (!/^[a-z0-9-]+$/.test(id)) { process.stderr.write(`gstack-review-dispatch pass: --pass ${JSON.stringify(given)} is not a pass id: use letters, digits and dashes (read as lowercase, so P1 is p1)\n`); return EXIT.usage; }
+  const explicitLedger = flag('--ledger');
+  if (own.includes('--ledger') && !explicitLedger?.trim()) { process.stderr.write('gstack-review-dispatch pass: --ledger needs a file inside --out\n'); return EXIT.usage; }
+  if (explicitLedger) assertPassLedgerDir(out, explicitLedger);
   const file = manifestPath(out);
   if (fs.existsSync(file)) {
     const m = readManifest(file);
     if (m.pass !== id) throw new BriefError(`${file} belongs to pass ${m.pass}, not ${id}`);
+    if (explicitLedger && canonicalPath(explicitLedger) !== canonicalPath(m.ledger)) throw new BriefError(`${file} uses ledger ${m.ledger}, not ${explicitLedger}`);
     if (m.voices_only && !own.includes('--voices')) throw new BriefError(`${file} holds only Step 11's voices (pass --voices); a reviewer pass needs its own --out`);
     process.stdout.write([...m.plan_lines, `MANIFEST: file=${file} pass=${m.pass} readers=${m.readers.length} resumed`, ...m.readers.map(r => readerLine(m, r))].join('\n') + '\n');
     return EXIT.ok;
@@ -696,11 +704,24 @@ function main(): number {
       : `BRIEF_MISMATCH: reader=${reader} rendered=${r.rendered ?? 'none'} sent=${r.sent} (dispatch the rendered file unchanged; this reader's review does not count)\n`);
     return r.ok ? EXIT.ok : EXIT.fail;
   }
+  if (cmd === 'cancel') {
+    const reason = flag('--reason');
+    if (!reader || !reason?.trim()) { process.stderr.write('gstack-review-dispatch cancel: needs --role and a non-empty --reason <why>\n'); return EXIT.usage; }
+    const r = recordCancelled(ledger, reader, reason);
+    if (!r.ok) { process.stderr.write(`gstack-review-dispatch cancel: ${r.error}\n`); return EXIT.fail; }
+    process.stdout.write(`BRIEF_CANCELLED: reader=${reader} rendered=${r.rendered.slice(0, 12)} reason=${JSON.stringify(reason.trim())} (stopped brief recorded; verify reports CANCELLED and stays dirty until a later render of ${reader} completes)\n`);
+    return EXIT.ok;
+  }
   if (cmd === 'collect') {
     const outFile = flag('--output');
     const output = readFile(outFile, 'reader output');
     const merged = flag('--merged');
     if (!reader || output === undefined || !merged) { process.stderr.write('gstack-review-dispatch collect: needs --role, --output <file> and --merged <file>\n'); return EXIT.usage; }
+    const priorMerged = collectedMergedPath(readLedger(ledger));
+    if (priorMerged && canonicalPath(priorMerged) !== canonicalPath(merged)) {
+      process.stderr.write(`gstack-review-dispatch collect: --merged ${merged} differs from ${priorMerged}, which this ledger already collected findings into; splitting merged files across one ledger makes verify fail with judge_merged_not_collected (use --merged ${priorMerged}, or start a fresh pass with its own --out and ledger)\n`);
+      return EXIT.usage;
+    }
     const unavailable = flag('--unavailable');
     if (unavailable !== undefined && !mayBeUnavailable(reader)) { process.stderr.write(`gstack-review-dispatch collect: --unavailable is for the outside voice only; ${reader}'s missing coverage leaves the review incomplete, never clean\n`); return EXIT.usage; }
     if (unavailable !== undefined && !unavailable.trim()) { process.stderr.write('gstack-review-dispatch collect: --unavailable needs a reason\n'); return EXIT.usage; }
@@ -797,7 +818,7 @@ function main(): number {
     if (voice && flag('--outside-voice-out')) fs.rmSync(flag('--outside-voice-out')!, { force: true });
     if (voice && clean && flag('--outside-voice-out')) fs.writeFileSync(flag('--outside-voice-out')!, JSON.stringify(voice) + '\n');
     if (v.verdicts.asked) process.stdout.write(`VERIFY_VERDICT: agree=${v.verdicts.agree} asked=${v.verdicts.asked} (informational: a disagreeing count already counts its blockers; docs/review-policy.md#verdict-line)\n`);
-    process.stdout.write(`VERIFY: ${clean ? 'clean' : 'dirty'} briefs=${v.briefs} outputs=${v.rows.filter(r => r.kind === 'OUTPUT').length} voided=${v.voided}${v.unavailable ? ` unavailable=${v.unavailable}` : ''}\n`);
+    process.stdout.write(`VERIFY: ${clean ? 'clean' : 'dirty'} briefs=${v.briefs} outputs=${v.rows.filter(r => r.kind === 'OUTPUT').length} voided=${v.voided}${v.unavailable ? ` unavailable=${v.unavailable}` : ''}${v.cancelled ? ` cancelled=${v.cancelled}` : ''}\n`);
     return clean ? EXIT.ok : EXIT.fail;
   }
   process.stderr.write(`gstack-review-dispatch: unknown command ${cmd}\n${HELP}\n`);

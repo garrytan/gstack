@@ -1268,7 +1268,9 @@ ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
    as missing coverage (`COLLECT_UNAVAILABLE`); an empty reason or an output that holds findings is refused (exit 2), so a partial
    answer is collected normally and loses nothing. Verify prints its brief and output `UNAVAILABLE` and `unavailable=N` on the
    verdict line, and its coverage is logged `unavailable` in the review-log row; any other reader is refused (exit 2), because its
-   missing coverage leaves the review incomplete. Collect also records who read the outside voice (GST-4140): the model and
+   missing coverage leaves the review incomplete. A brief stopped intentionally before collection can be recorded with
+   `cancel --ledger <f> --role <role> [--name <n>] [--slice <i>/<k>] --reason <why>` (refused once any output is collected or while a prompt mismatch is open):
+   verify prints it `CANCELLED` (still dirty, never passing as a completed review, and counted in `cancelled=N`) until a later render of the same reader replaces it (`SUPERSEDED`), which must itself complete cleanly. Collect also refuses a `--merged` path that differs from an earlier finding-bearing output in the same ledger, and records who read the outside voice (GST-4140): the model and
    provider from `--outside-model` and `--outside-provider`, or else from the reply's closing `OUTSIDE_STATUS:` line, the lane's
    model from `--native-model`, and each family from its model id. A read in the native model's family is `COLLECT_SAME_FAMILY`
    (exit 1, nothing merged), and a ledger that holds one anyway prints an `OUTSIDE <reader> SAME_FAMILY` row and is dirty. A reply
@@ -1312,7 +1314,7 @@ ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
    fix-check plan renders its reader from `--fix-list`, `--hunks`, `--tests` and `--callers`,
    `--audit-only` runs just the `--extras` readers (Step 14.5's docs audit), `--voices`
    keeps only the plan's voices for Step 11 on its own `--out` (it takes no `--extras`, and a
-   reviewer pass refuses to resume that manifest, GST-1368), and the fork
+   reviewer pass refuses to resume that manifest, GST-1368), `--ledger` when given must live inside `--out` beside `merged.jsonl` so a cross-directory ledger never splits `merged` paths across passes, and the fork
    point is found against `origin/<base>` first, as preflight does.
 7. Every brief, audit readers' included, opens with a fingerprint step and ends with a
    workspace paragraph naming the checkout the bins run in (GST-482): a reader on a shared

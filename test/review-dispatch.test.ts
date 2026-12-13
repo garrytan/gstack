@@ -820,6 +820,85 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
     expect([unsent.status, unsent.stdout.includes(' NOT_REVIEWED '), unsent.stdout.includes('VERIFY: dirty')]).toEqual([1, true, true]);
   }, 30_000);
 
+  test('collect refuses splitting findings into a second merged.jsonl file on the same ledger', () => {
+    const p = pass();
+    run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--sent', p.file]);
+    const finding = p.w('spec.out', '{"severity":"HIGH","path":"a.ts","line":1,"category":"bug","summary":"null deref","specialist":"testing"}\n');
+    expect(run(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--output', finding, '--merged', p.merged]).status).toBe(0);
+    const second = field(run(['render', '--role', 'specialist', '--name', 'security', '--out', p.out, '--ledger', p.ledger, '--diff-base', SHA]).stdout, 'file');
+    run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'security', '--sent', second]);
+    const otherMerged = path.join(tmp(), 'other-merged.jsonl');
+    const beforeLedger = fs.readFileSync(p.ledger, 'utf8');
+    const secFinding = p.w('sec.out', '{"severity":"HIGH","path":"b.ts","line":2,"category":"security","summary":"missing check","specialist":"security"}\n');
+    const split = run(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'security', '--output', secFinding, '--merged', otherMerged]);
+    expect(split.status).toBe(2);
+    expect(split.stderr).toContain('judge_merged_not_collected');
+    expect(fs.existsSync(otherMerged)).toBe(false);
+    expect(fs.readFileSync(p.ledger, 'utf8')).toBe(beforeLedger);
+    // Collecting into the same merged file still succeeds and verifies clean.
+    expect(run(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'security', '--output', secFinding, '--merged', p.merged]).status).toBe(0);
+    const judged = p.w('judged.jsonl', readJsonl<MergedLine>(p.merged).map(m => JSON.stringify({ id: m.id, severity: m.label })).join('\n') + '\n');
+    expect(run(['judge', '--ledger', p.ledger, '--merged', p.merged, '--judged', judged]).status).toBe(0);
+    const v = run(['verify', '--ledger', p.ledger]);
+    expect([v.status, v.stdout.includes('VERIFY: clean briefs=2 outputs=2')]).toEqual([0, true]);
+  });
+
+  test('cancel records stopped non-outside briefs as CANCELLED (dirty) until superseded by a later completed render', () => {
+    const p = pass();
+    run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--sent', p.file]);
+    // Uncancelled active brief stays NOT_COLLECTED (control).
+    expect(run(['verify', '--ledger', p.ledger]).stdout).toMatch(/^BRIEF specialist\/testing NOT_COLLECTED /m);
+    // Missing or empty reason refused.
+    expect(run(['cancel', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--reason', '   ']).status).toBe(2);
+    // Record intentional stop.
+    const c = run(['cancel', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--reason', 'superseded by rebase']);
+    expect(c.status, c.stderr).toBe(0);
+    expect(c.stdout).toContain('BRIEF_CANCELLED: reader=specialist/testing');
+    // Duplicate cancel in the same episode is refused.
+    expect(run(['cancel', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--reason', 'again']).status).toBe(1);
+    // Verify reports CANCELLED distinctly from NOT_COLLECTED, and stays dirty (never passes as a completed review).
+    const vCancelled = run(['verify', '--ledger', p.ledger]);
+    expect(vCancelled.status).toBe(1);
+    expect(vCancelled.stdout).toMatch(/^BRIEF specialist\/testing CANCELLED .*reason="superseded by rebase"$/m);
+    expect(vCancelled.stdout).not.toContain('NOT_COLLECTED');
+    expect(vCancelled.stdout).toContain('VERIFY: dirty briefs=1 outputs=0 voided=0 cancelled=1');
+    // Re-rendering the same reader and completing cleanly supersedes the cancelled episode.
+    const second = field(run(['render', '--role', 'specialist', '--name', 'testing', '--out', p.out, '--ledger', p.ledger, '--diff-base', 'b'.repeat(40)]).stdout, 'file');
+    expect(run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--sent', second]).status).toBe(0);
+    expect(run(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--output', p.w('clean.out', 'NO FINDINGS\n'), '--merged', p.merged]).status).toBe(0);
+    expect(run(['judge', '--ledger', p.ledger, '--merged', p.merged, '--judged', p.w('judged.jsonl', '')]).status).toBe(0);
+    const vSuperseded = run(['verify', '--ledger', p.ledger]);
+    expect(vSuperseded.status, vSuperseded.stdout).toBe(0);
+    expect(vSuperseded.stdout).toMatch(/^BRIEF specialist\/testing SUPERSEDED .*cancelled reason="superseded by rebase"$/m);
+    expect(vSuperseded.stdout).toMatch(/^BRIEF specialist\/testing@2 MATCH /m);
+    expect(vSuperseded.stdout).toContain('VERIFY: clean briefs=2 outputs=1 voided=0 cancelled=1');
+    // Cancelling after an output was already collected is refused so outputs cannot be erased.
+    const afterOut = run(['cancel', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--reason', 'too late']);
+    expect(afterOut.status).toBe(1);
+    expect(afterOut.stderr).toContain('already has a collected output');
+    // Cancelling an unsent brief also works, and cancelling over an unvoided prompt mismatch is refused.
+    const q = pass();
+    expect(run(['cancel', '--ledger', q.ledger, '--role', 'specialist', '--name', 'testing', '--reason', 'aborted before send']).status).toBe(0);
+    const vUnsent = run(['verify', '--ledger', q.ledger]);
+    expect(vUnsent.status).toBe(1);
+    expect(vUnsent.stdout).toMatch(/^BRIEF specialist\/testing CANCELLED .*reason="aborted before send"$/m);
+    const m = pass();
+    const bad = m.w('bad.txt', fs.readFileSync(m.file, 'utf8').slice(0, 120));
+    expect(run(['sent', '--ledger', m.ledger, '--role', 'specialist', '--name', 'testing', '--sent', bad]).status).toBe(1);
+    const overMismatch = run(['cancel', '--ledger', m.ledger, '--role', 'specialist', '--name', 'testing', '--reason', 'hide mismatch']);
+    expect(overMismatch.status).toBe(1);
+    expect(overMismatch.stderr).toContain('unvoided prompt mismatch');
+    // Forging a cancelled event after an output cannot hide an unreviewed output or mark it clean.
+    const f = pass();
+    run(['sent', '--ledger', f.ledger, '--role', 'specialist', '--name', 'testing', '--sent', f.file]);
+    expect(run(['collect', '--ledger', f.ledger, '--role', 'specialist', '--name', 'testing', '--output', f.w('refusal.out', 'cannot read diff\n'), '--merged', f.merged]).status).toBe(1);
+    const renderedSha = readJsonl<Record<string, unknown>>(f.ledger).find(e => e.event === 'rendered')!.sha256;
+    fs.appendFileSync(f.ledger, JSON.stringify({ event: 'cancelled', reader: 'specialist/testing', reason: 'forged', rendered: renderedSha }) + '\n');
+    const vForged = run(['verify', '--ledger', f.ledger]);
+    expect(vForged.status).toBe(1);
+    expect(vForged.stdout).toMatch(/^BRIEF specialist\/testing NOT_COLLECTED /m);
+  });
+
   test('verify on a ledger that kept no prompts says so and exits 3', () => {
     const d = tmp();
     const ledger = path.join(d, 'ledger.jsonl');
