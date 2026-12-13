@@ -20,7 +20,7 @@ import {
 } from '../scripts/release-cut';
 import { changeLine, changeSources, changesIn, type NotesSources } from '../scripts/release-notes';
 import { BENCHMARK, waiverFromTag } from '../lib/release-benchmark';
-import { incidentChecks, incidentCommand, incidentSpan, previewIncident, publicationRecord, type Candidate } from '../lib/incident-20261213';
+import { incidentChecks, incidentCommand, incidentGateCount, incidentSpan, previewIncident, publicationRecord, type Candidate } from '../lib/incident-20261213';
 import { repoIdentity } from '../lib/ship-queue-train-record';
 
 const bases: string[] = [];
@@ -1080,7 +1080,7 @@ describe('release-cut: dated incident', () => {
   const names: string[] = policy.changelog_fragments.required_checks;
   const sources = ['free-tests', 'windows-smoke', 'version-gate', 'quality-gate', 'skill-docs', 'actionlint', 'plain-title'];
   const ok = (v: unknown) => ({ status: 0, stdout: JSON.stringify(v), stderr: '' });
-  function setup(count = 1, money = false) {
+  function setup(count = 1, money = false, tagged = false) {
     const f = fixture();
     cutFirst(f);
     const baseline = f.shas['1.0.3']!;
@@ -1095,7 +1095,10 @@ describe('release-cut: dated incident', () => {
     fs.writeFileSync(path.join(f.seed, '.gstack/ship-policy.json'), JSON.stringify(policy));
     fs.mkdirSync(path.join(f.seed, '.github/workflows'), { recursive: true });
     fs.writeFileSync(path.join(f.seed, CUT_WORKFLOW), 'incident_20261213:\n');
+    const skipPatch = path.resolve(import.meta.dir, '../../test/fixtures/gate-diff/rh1-skip');
+    if (tagged) git(f.seed, 'apply', skipPatch + '.base.patch');
     const timing = commit(10);
+    if (tagged) git(f.seed, 'apply', skipPatch + '.patch');
     if (money) fs.writeFileSync(path.join(f.seed, 'billing.ts'), 'const price_usd = 1;\n');
     const fixes = Array.from({ length: count }, (_, i) => commit(20 + i));
     const rider = commit(40);
@@ -1162,8 +1165,8 @@ describe('release-cut: dated incident', () => {
   }
 
   const digest = (s: string) => createHash('sha256').update(s).digest('hex');
-  function withRecords() {
-    const x = setup(1, true);
+  function withRecords(tagged = false) {
+    const x = setup(1, true, tagged);
     const { f, ctx, pin } = x;
     pin.ownerDecision = digest('fixture-owner');
     const repo_key = repoIdentity(f.work).key;
@@ -1270,6 +1273,33 @@ describe('release-cut: dated incident', () => {
     comment.body = 'Incident-20261213 checks\n' + JSON.stringify(record);
     fix.exclusion = { comment: comment.id, digest: digest(comment.body), classes: [] };
     expect(x.run().err).toContain('required-targeted-proof');
+  });
+
+  test('a pinned zero cannot hide a gate edit in the exact fix range', () => {
+    const x = withRecords(true);
+    const before = x.snapshot();
+    const result = x.run();
+    expect(result.exit).toBe(1);
+    expect(result.err).toContain('expected=matching-gate-scan');
+    expect(x.snapshot()).toEqual(before);
+  });
+
+  test('only a complete zero for the selected commit range counts as zero', () => {
+    const f = fixture();
+    const parent = f.shas['1.0.2']!, head = f.shas['1.0.3']!;
+    expect(incidentGateCount(f.work, parent, head, parent)).toBe(0);
+    expect(() => incidentGateCount(f.work, parent, head, parent, path.join(f.base, 'absent-scanner'))).toThrow('complete-gate-scan');
+    expect(() => incidentGateCount(f.work, parent, head, null)).toThrow('known-gate-range');
+    expect(() => incidentGateCount(f.work, parent, head, f.shas['1.0.1']!)).toThrow('complete-gate-scan');
+    const dir = path.join(f.seed, 'test');
+    fs.mkdirSync(dir);
+    for (let i = 0; i < 51; ++i) fs.writeFileSync(path.join(dir, `case-${i}.test.ts`), 'const n = 1;\n');
+    git(f.seed, 'add', '-A');
+    git(f.seed, 'commit', '-qm', 'add files');
+    const from = git(f.seed, 'rev-parse', 'HEAD');
+    git(f.seed, 'rm', '-qr', 'test');
+    git(f.seed, 'commit', '-qm', 'delete files');
+    expect(() => incidentGateCount(f.seed, from, git(f.seed, 'rev-parse', 'HEAD'), from)).toThrow('complete-gate-scan');
   });
 
   test('only a successful job from the same workflow and head can replace a cancellation or a jobless failure', () => {

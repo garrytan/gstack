@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { BIN_DIR, runScriptSync } from '../../lib/script-invocation';
+import { COVERAGE_TAGS } from '../../lib/gate-diff/tags';
 import { headCheckRows } from '../../lib/ci-head-checks';
 import { bucketClass } from '../../lib/ci-gate';
 import { latestRunPerName, replacedCancels } from '../../lib/ship-queue';
@@ -167,6 +170,29 @@ interface ChecksRecord {
 }
 const digestOf = (s: string) => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
 
+export function incidentGateCount(root: string, parent: string, head: string, mergeBase: string | null, scanner = join(BIN_DIR, 'gstack-gate-diff')) {
+  need(mergeBase && sha.test(mergeBase) && sha.test(parent) && sha.test(head), 'known-gate-range');
+  const scan = runScriptSync(scanner, [parent, '--head', head, '--format', 'summary'], {
+    cwd: root, encoding: 'utf8', timeout: 120_000, maxBuffer: 64 * 1024 * 1024,
+  });
+  need(scan.status === 0 && !scan.error && !scan.stderr.includes('gstack-gate-diff: unsupported'), 'complete-gate-scan', 'unavailable');
+  const [line, ...rows] = scan.stdout.trimEnd().split('\n');
+  const m = /^GATE_SUMMARY: listed=(\d+) eligible=(\d+) inspected=(\d+) unread=0 tagged=\{([^}]*)\} unmatched=\d+ coverage=(\S+) languages_unlisted=none candidate=(\S+) artifact=.+$/.exec(line!);
+  need(m && Number(m[1]) >= Number(m[2]) && m[2] === m[3] && m[5] === COVERAGE_TAGS.join(',') &&
+    m[6] === `${mergeBase.slice(0, 12)}..${head.slice(0, 12)}`, 'complete-gate-scan', 'unknown-or-unread');
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    const { tags } = JSON.parse(row);
+    need(Array.isArray(tags) && tags.length, 'known-gate-tags');
+    for (const tag of tags) {
+      need(typeof tag === 'string' && COVERAGE_TAGS.some(t => tag === t || tag === t + '?'), 'known-gate-tags');
+      counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    }
+  }
+  need([...counts].map(([tag, n]) => `${tag}:${n}`).sort().join(',') === m[4]!.split(',').sort().join(','), 'complete-gate-tags');
+  return [...counts.values()].reduce((n, v) => n + v, 0);
+}
+
 function exclusionProof(c: Context, pin: Candidate, p: Pull, m: Metadata, parent: string, tree: string, mergedTree: string, ci: string) {
   const x = p.exclusion!;
   need(p !== pin.stamp && positive(pin.issuer) && positive(x.comment) && digestOf(x.digest) && !m.body.includes('```gstack-ship-receipt') &&
@@ -188,8 +214,10 @@ function exclusionProof(c: Context, pin: Candidate, p: Pull, m: Metadata, parent
     digestOf(r.findings.digest), 'completed-docs-and-no-open-blockers');
   need(digestOf(r.plan) && Number.isSafeInteger(r.gateTagged) && r.gateTagged >= 0, 'final-targeted-plan');
   const diff = collectCommit(c.root, parent, p.head);
+  const gateTagged = incidentGateCount(c.root, parent, p.head, diff.mergeBase);
+  need(gateTagged === r.gateTagged, 'matching-gate-scan', 'count-mismatch');
   const scope = classifyScopePaths(diff.paths);
-  const t = targetedClasses({ ...diff, scope: { SCOPE_AUTH: String(scope.flags.auth) }, gateTagged: r.gateTagged });
+  const t = targetedClasses({ ...diff, scope: { SCOPE_AUTH: String(scope.flags.auth) }, gateTagged });
   need(!t.errors.length && canonical(t.classes) === canonical(x.classes) && canonical(t.classes) === canonical(r.targeted.classes) &&
     (t.classes.length ? r.targeted.status === 'done' && digestOf(r.targeted.digest!) : r.targeted.status === 'not-required'), 'required-targeted-proof');
   return { comment: x.comment, digest: x.digest };
