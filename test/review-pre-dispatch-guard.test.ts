@@ -150,10 +150,30 @@ describe('Fix 2 (Synthetic Control 2): pre-dispatch fail-closed guards before pa
     expect(blocked.stderr).toContain('prior pass ledger(s) already exist (p1)');
     expect(fs.existsSync(outP3)).toBe(false);
 
+    // Self-contradictory --pass 0 --last full next to p1 still refuses as an explicit reset.
+    const badPassZero = f.bin('gstack-review-dispatch', ['pass', '--base', 'main', '--out', outP3, '--pass', 'p3', '--', '--pass', '0', '--last', 'full', '--gate-tagged', '0']);
+    expect(badPassZero.status).toBe(2);
+    expect(fs.existsSync(outP3)).toBe(false);
+
     // Honest pass-2 continuation carrying PR_REVIEW_FLAGS (--prior-rounds 0 --prior-full 0) succeeds next to p1.
     const okNext = f.bin('gstack-review-dispatch', ['pass', '--base', 'main', '--out', outP3, '--pass', 'p2', '--', '--pass', '1', '--last', 'full', '--fixed-blocking', '--prior-rounds', '0', '--prior-full', '0', '--gate-tagged', '0']);
     expect(okNext.status, okNext.stdout + okNext.stderr).toBe(0);
     expect(fs.existsSync(path.join(outP3, 'pass-manifest.json'))).toBe(true);
+  });
+
+  test('open ship run with a logged pass refuses flagless gstack-review-dispatch pass into a fresh directory', () => {
+    const f = makeFixture();
+    writeOpenRun(f);
+    const head = f.git('rev-parse', 'HEAD');
+    const tree = f.git('rev-parse', 'HEAD^{tree}');
+    writeReviewLog(f, [
+      { skill: 'review', via: 'ship', pass: 1, status: 'clean', completed: true, converged: true, commit_full: head, tree, timestamp: new Date().toISOString() },
+    ]);
+    const freshOut = path.join(f.runDir, 'fresh-parent', 'p1');
+    const dup = f.bin('gstack-review-dispatch', ['pass', '--base', 'main', '--out', freshOut, '--pass', 'p1', '--', '--gate-tagged', '0']);
+    expect(dup.status).toBe(2);
+    expect(dup.stderr).toContain('already has 1 logged pass');
+    expect(fs.existsSync(freshOut)).toBe(false);
   });
 
   test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('unreadable review log fails closed in both gstack-review-plan and gstack-review-dispatch pass', () => {

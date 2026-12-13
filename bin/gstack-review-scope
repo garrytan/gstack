@@ -221,7 +221,9 @@ function cmdSummary(rest: string[], json: boolean): number {
   const trailers = log.stdout.split('\x1e').flatMap(rec => { const [sha, values] = rec.trim().split('\0'); return sha && values ? parseFixTrailers(sha, values.split('\x1f').map(v => v.trim()).filter(Boolean)) : []; });
   const ledgerPasses = files.map(f => ledgerPass(f, keyOf(f)));
   const repoRoot = git(['rev-parse', '--show-toplevel'], process.cwd()).out.trim() || process.cwd();
-  const artifactDirs = [...new Set([...(run ? [path.resolve(run)] : []), ...files.map(f => path.dirname(path.resolve(f)))])];
+  const realRoot = (() => { try { return fs.realpathSync(repoRoot); } catch { return path.resolve(repoRoot); } })();
+  const artifactDirs = [...new Set(files.map(f => { const d = path.dirname(path.resolve(f)); try { return fs.realpathSync(d); } catch { return d; } }))]
+    .filter(d => d !== realRoot && !realRoot.startsWith(d + path.sep));
   const verifyPostReviewClean = (row: Record<string, any>, ledgerTree: string): boolean => {
     if (typeof row.commit_full !== 'string' || !/^[0-9a-f]{40,64}$/.test(row.commit_full)) return false;
     const revTree = git(['rev-parse', '--verify', '--quiet', `${row.commit_full}^{tree}`], repoRoot);
@@ -236,7 +238,8 @@ function cmdSummary(rest: string[], json: boolean): number {
       const r = git([...args], repoRoot);
       if (!r.ok) return false;
       for (const p of r.out.split('\0').filter(Boolean)) {
-        const abs = path.resolve(repoRoot, p);
+        const rawAbs = path.resolve(realRoot, p);
+        const abs = (() => { try { return fs.realpathSync(rawAbs); } catch { return rawAbs; } })();
         if (untracked && artifactDirs.some(d => abs === d || abs.startsWith(d + path.sep))) continue;
         changed.add(p);
       }

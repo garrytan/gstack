@@ -309,7 +309,7 @@ export function inspectPassLedger(ledgerPath: string, opts?: { scope?: 'review' 
   const ledgerClean = v.briefs > 0 && briefMatch > 0 && v.clean && !mixedExclude && slices.every(r => r.status === 'MATCH');
   const treeShaOf = (v: unknown) => { const s = typeof v === 'string' ? v.trim().split(/\s+/)[0] ?? '' : ''; return HASH.test(s) ? s : undefined; };
   const trees = [...new Set(events.filter(e => e.event === 'rendered').map(e => treeShaOf(e.tree)))];
-  const treeMismatch = trees.length !== 1 || trees[0] === undefined || events.some(e => e.event === 'output' && e.tree_ok === false);
+  const treeMismatch = trees.length !== 1 || trees[0] === undefined || v.rows.some(r => r.kind === 'OUTPUT' && r.status === 'NOT_REVIEWED' && r.detail.includes('wrong_tree'));
   const tree = treeMismatch ? undefined : trees[0];
   const collectedFindings = events.reduce((n, e) => n + (e.event === 'output' && Array.isArray(e.ids) ? e.ids.length : 0), 0);
   let passNumber = dirPass, listedStages = v.briefs;
@@ -317,13 +317,14 @@ export function inspectPassLedger(ledgerPath: string, opts?: { scope?: 'review' 
   const briefStatus = (rows: typeof v.rows, reader: string) => rows.filter(r => r.kind === 'BRIEF' && (r.reader === reader || r.reader.startsWith(`${reader}@`))).at(-1)?.status;
   const mfPath = join(passDir, 'pass-manifest.json');
   if (existsSync(mfPath)) {
-    let mf: Record<string, any> | null = null;
+    let mf: unknown = undefined;
     try { mf = JSON.parse(readFileSync(mfPath, 'utf8')); } catch { errors.push(`${mfPath}: unreadable or malformed pass-manifest.json`); }
-    if (record(mf) && Array.isArray(mf.readers)) {
+    if (mf !== undefined && (!record(mf) || !Array.isArray(mf.readers))) errors.push(`${mfPath}: pass-manifest.json must be an object with a readers array`);
+    else if (record(mf) && Array.isArray(mf.readers)) {
+      if (mf.readers.some((r: unknown) => !record(r) || typeof r.reader !== 'string' || !r.reader || typeof r.stage !== 'string' || !r.stage)) errors.push(`${mfPath}: malformed reader entry in pass-manifest.json`);
       const mfPass = typeof mf.pass === 'string' ? parsePassDirNo(mf.pass) : undefined;
       if (dirPass !== undefined && mfPass !== undefined && dirPass !== mfPass) errors.push(`pass mismatch between directory ${dirName} and manifest ${mf.pass}`);
-      passNumber = mfPass ?? dirPass;
-      listedStages = mf.readers.length;
+      passNumber = mfPass ?? dirPass; listedStages = mf.readers.length;
       const superseded = new Set(mf.readers.map((r: any) => r?.retry_of).filter((x: unknown): x is string => typeof x === 'string'));
       const active = mf.readers.filter((r: any) => record(r) && typeof r.reader === 'string' && !r.prompt_file && !r.superseded_by && !superseded.has(r.reader));
       const scope = opts?.scope ?? (mf.voices_only ? 'voices' : 'full');
@@ -383,8 +384,7 @@ export function deriveFromFindings(rec: Record<string, any>, findingsPath: strin
 
 function bindShipContext(rec: Record<string, any>, env: NodeJS.ProcessEnv, findingsPath: string | undefined, startWtree: string | undefined): void {
   if (!SHIP_LOOP_SKILLS.has(rec.skill)) return;
-  const fAbs = findingsPath ? resolve(findingsPath) : undefined;
-  const fDir = fAbs ? dirname(fAbs) : undefined;
+  const fAbs = findingsPath ? resolve(findingsPath) : undefined, fDir = fAbs ? dirname(fAbs) : undefined;
   const ledgerPath = fAbs ? (basename(fAbs) === 'review-ledger.jsonl' ? fAbs : join(fDir!, 'review-ledger.jsonl')) : undefined;
   const stampShip = (derivedPass: number | undefined, why: string) => {
     if (rec.via !== undefined && rec.via !== 'ship') throw new Error(`review-log: ${why} requires via:"ship", got ${JSON.stringify(rec.via)}`);
@@ -405,8 +405,7 @@ function bindShipContext(rec: Record<string, any>, env: NodeJS.ProcessEnv, findi
     if (info.treeMismatch || (refTree && info.tree && info.tree !== refTree && info.tree !== env.GSTACK_STAMP_TREE)) throw new Error(`review-log: pass ${info.dirName} ledger tree ${info.tree ?? 'missing'} does not match reviewed checkout tree ${refTree ?? 'unknown'}`);
     return stampShip(info.passNumber, `pass ledger ${info.dirName}`);
   }
-  const run = env.GSTACK_REVIEW_REPO ? readRunRecord(env.GSTACK_REVIEW_REPO) : null;
-  const openRun = run && (run.kind === 'legacy' || (run.kind === 'record' && run.record.state === 'open')) ? run : null;
+  const run = env.GSTACK_REVIEW_REPO ? readRunRecord(env.GSTACK_REVIEW_REPO) : null, openRun = run && (run.kind === 'legacy' || (run.kind === 'record' && run.record.state === 'open')) ? run : null;
   const runStartMs = openRun?.kind === 'record' ? Date.parse(openRun.record.started_at) : NaN;
   const siblingShip = !!(env.GSTACK_REVIEW_LOG && existsSync(env.GSTACK_REVIEW_LOG) && readFileSync(env.GSTACK_REVIEW_LOG, 'utf8').split('\n').some(line => {
     try {

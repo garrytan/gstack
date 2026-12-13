@@ -46,7 +46,7 @@ import { REVIEW_DIFF_MAX_BYTES, ceilingContext, disclosureDigest, disclosureLine
 import { logShipCall } from '../lib/ship-call-log';
 import { readRunRecord } from '../lib/ship-run-record';
 import { reviewPaths } from '../lib/ship-budget';
-import { findUnboundReviewRows, ledgerPass } from '../lib/review-scope';
+import { findUnboundReviewRows, ledgerPass, summarizeReviewLoop } from '../lib/review-scope';
 
 logShipCall('gstack-review-dispatch');
 
@@ -526,10 +526,17 @@ function pass(): number {
         process.stderr.write(`gstack-review-dispatch pass: refusing before dispatch because ${unbound.length} unbound review finish row(s) exist in this branch's review log (${sample}); bind or resolve them before staging another pass\n`);
         return EXIT.usage;
       }
+      const planFlag0 = (name: string) => { const i = planArgs.indexOf(name); return i >= 0 ? planArgs[i + 1] : undefined; };
+      const planLast0 = planFlag0('--last') ?? 'none';
+      const loggedPasses = activeRun ? summarizeReviewLoop(logRows, activeRun.started_at).passes : 0;
+      if (activeRun !== null && planLast0 === 'none' && loggedPasses > 0) {
+        process.stderr.write(`gstack-review-dispatch pass: refusing to stage ${id} with --last none while /ship run ${activeRun.run} already has ${loggedPasses} logged pass${loggedPasses === 1 ? '' : 'es'}; pass --pass ${loggedPasses} --last full instead of restarting at pass 1\n`);
+        return EXIT.usage;
+      }
     }
     const planFlag = (name: string) => { const i = planArgs.indexOf(name); return i >= 0 ? planArgs[i + 1] : undefined; };
     const planLast = planFlag('--last') ?? 'none';
-    const explicitReset = planLast === 'none' && (planFlag('--last') === 'none' || planFlag('--prior-rounds') === '0' || planFlag('--pass') === '0');
+    const explicitReset = planFlag('--pass') === '0' || (planLast === 'none' && (planFlag('--last') === 'none' || planFlag('--prior-rounds') === '0'));
     const parentDir = path.dirname(path.resolve(out)), selfDir = path.basename(path.resolve(out));
     const priorLedgers = fs.existsSync(parentDir) ? fs.readdirSync(parentDir, { withFileTypes: true }).filter(d => d.isDirectory() && d.name !== selfDir && /^p\d+$/i.test(d.name)).map(d => ({ name: d.name, ledger: path.join(parentDir, d.name, 'review-ledger.jsonl') })).filter(x => {
       if (!fs.existsSync(x.ledger)) return false;

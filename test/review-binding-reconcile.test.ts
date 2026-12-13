@@ -398,4 +398,78 @@ describe('Fix 3 (Synthetic Control 1): read-only reconciliation of verified deri
     expect(ambiguous.summary.status).toBe(1);
     expect(ambiguous.summary.stderr).not.toContain('REVIEW_SCOPE_RECONCILED');
   });
+
+  test('negative controls: invalid manifest shape, unlisted sibling voices ledger, and --run overlapping checkout root all fail closed', () => {
+    // 1. Structurally invalid pass-manifest.json ({} missing readers array) fails closed.
+    const f1 = makeFixture();
+    const since1 = new Date(Date.now() - 60_000).toISOString();
+    const p1 = buildPassDir(f1, {
+      passName: 'p1',
+      readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', complete: true }],
+    });
+    fs.writeFileSync(path.join(p1.dir, 'pass-manifest.json'), JSON.stringify({ v: 1, pass: 'p1' }));
+    const ff1 = path.join(p1.dir, 'findings.jsonl');
+    fs.writeFileSync(ff1, '');
+    const tok1 = f1.bin('gstack-review-log', ['--start', 'review']).stdout.trim();
+    const badMf = f1.bin('gstack-review-log', [JSON.stringify({ skill: 'review', completed: true, converged: true }), '--finish', tok1, '--findings', ff1]);
+    expect(badMf.status).toBe(1);
+    expect(badMf.stderr).toContain('readers array');
+
+    // 2. --ledger p1/review-ledger.jsonl alone does NOT silently pull unlisted p1-voices off disk.
+    const f2 = makeFixture();
+    const since2 = new Date(Date.now() - 60_000).toISOString();
+    const p1Main = buildPassDir(f2, {
+      passName: 'p1',
+      readers: [
+        { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', complete: true },
+        { reader: 'adversarial-native', role: 'adversarial-native', stage: 'voices', complete: false, state: 'planned' },
+      ],
+    });
+    buildPassDir(f2, {
+      passName: 'p1-voices',
+      voicesOnly: true,
+      readers: [{ reader: 'adversarial-native', role: 'adversarial-native', stage: 'voices', complete: true }],
+    });
+    const ff2 = path.join(p1Main.dir, 'findings.jsonl');
+    fs.writeFileSync(ff2, '');
+    const lp2 = reviewLogPath(f2);
+    fs.mkdirSync(path.dirname(lp2), { recursive: true });
+    fs.writeFileSync(lp2, JSON.stringify({
+      skill: 'review', timestamp: new Date().toISOString(), completed: true, converged: true, status: 'clean',
+      unresolved: 0, issues_found: 0, critical_gaps: 0, findings_total: 0, findings_open: 0, findings_resolved: 0,
+      status_source: 'derived', findings_file: ff2, commit_full: p1Main.head, tree: p1Main.tree, wtree: p1Main.tree,
+      dirty: false, review_binding: { state: 'verified', start_wtree: p1Main.tree, end_wtree: p1Main.tree, started_at: new Date().toISOString() },
+    }) + '\n');
+    const unlisted = f2.bin('gstack-review-scope', ['summary', '--since', since2, '--ledger', p1Main.ledger, '--json']);
+    expect(unlisted.status).toBe(1);
+    expect(unlisted.stderr).not.toContain('REVIEW_SCOPE_RECONCILED');
+    // Including both ledgers via --run accounts for both and reconciles cleanly.
+    const listed = f2.bin('gstack-review-scope', ['summary', '--since', since2, '--run', f2.runDir, '--json']);
+    expect(listed.status, listed.stderr).toBe(0);
+    expect(listed.stderr).toContain('REVIEW_SCOPE_RECONCILED: pass=p1');
+
+    // 3. --run overlapping checkout root does NOT exempt untracked runtime files outside pass dirs.
+    const f3 = makeFixture();
+    const since3 = new Date(Date.now() - 60_000).toISOString();
+    f3.runDir = f3.work;
+    const p1InRepo = buildPassDir(f3, {
+      passName: 'p1',
+      readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', complete: true }],
+    });
+    const ff3 = path.join(p1InRepo.dir, 'findings.jsonl');
+    fs.writeFileSync(ff3, '');
+    const lp3 = reviewLogPath(f3);
+    fs.mkdirSync(path.dirname(lp3), { recursive: true });
+    fs.writeFileSync(lp3, JSON.stringify({
+      skill: 'review', timestamp: new Date().toISOString(), completed: true, converged: true, status: 'clean',
+      unresolved: 0, issues_found: 0, critical_gaps: 0, findings_total: 0, findings_open: 0, findings_resolved: 0,
+      status_source: 'derived', findings_file: ff3, commit_full: p1InRepo.head, tree: p1InRepo.tree, wtree: p1InRepo.tree,
+      dirty: false, review_binding: { state: 'verified', start_wtree: p1InRepo.tree, end_wtree: p1InRepo.tree, started_at: new Date().toISOString() },
+    }) + '\n');
+    fs.writeFileSync(path.join(f3.work, 'src', 'untracked.ts'), 'export const sneaky = 1;\n');
+    const overlap = f3.bin('gstack-review-scope', ['summary', '--since', since3, '--run', '.', '--json']);
+    expect(overlap.status).toBe(1);
+    expect(overlap.stderr).not.toContain('REVIEW_SCOPE_RECONCILED');
+    expect(since1).toBeTruthy();
+  }, 30_000);
 });

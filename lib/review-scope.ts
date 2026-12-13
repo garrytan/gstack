@@ -736,8 +736,8 @@ export function reconcileDerivedRows(opts: {
     if (pass === undefined || existingPasses.has(pass)) continue;
     const lp = ledgerPass(f);
     if (lp.fixCheck || lp.targetedOnly || lp.started < sinceMs) continue;
-    const sibVoices = voicesByPass.get(pass) ?? path.join(path.dirname(dir), `p${pass}-voices`, 'review-ledger.jsonl');
-    const info = inspectPassLedger(f, { scope: 'full', siblingVoicesLedger: fs.existsSync(sibVoices) ? sibVoices : undefined });
+    const sibVoices = voicesByPass.get(pass);
+    const info = inspectPassLedger(f, { scope: 'full', siblingVoicesLedger: sibVoices && fs.existsSync(sibVoices) ? sibVoices : undefined });
     if (info.ok && info.passNumber === pass && info.tree) candidates.push({ file: f, pass, tree: info.tree, collectedFindings: info.collectedFindings });
   }
   if (!candidates.length) return { rows: [...opts.rows], reconciled: [] };
