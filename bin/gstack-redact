@@ -28,6 +28,7 @@
  * Security note: this is a GUARDRAIL, not airtight enforcement. A determined
  * user can always bypass it (direct gh/git). It catches accidents.
  */
+import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { spawnSync } from "child_process";
@@ -56,6 +57,84 @@ function lstatOrNull(targetPath: string): fs.Stats | null {
     return fs.lstatSync(targetPath);
   } catch (e: unknown) {
     if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+    throw e;
+  }
+}
+
+function writeAllSync(fd: number, data: Buffer): void {
+  let offset = 0;
+  while (offset < data.length) {
+    const n = fs.writeSync(fd, data, offset, data.length - offset);
+    if (n <= 0) throw new Error("gstack-redact: short write (0 bytes written)");
+    offset += n;
+  }
+}
+
+function writeExecutableAtomic(dir: string, targetPath: string, content: string): void {
+  const tmpPath = path.join(
+    dir,
+    `.pre-push.gstack.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`,
+  );
+  let fd: number | null = null;
+  let created = false;
+  try {
+    fd = fs.openSync(tmpPath, "wx", 0o755);
+    created = true;
+    writeAllSync(fd, Buffer.from(content, "utf8"));
+    fs.closeSync(fd);
+    fd = null;
+    fs.chmodSync(tmpPath, 0o755);
+    fs.renameSync(tmpPath, targetPath);
+    created = false;
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch {}
+    }
+    if (created) {
+      try { fs.unlinkSync(tmpPath); } catch {}
+    }
+  }
+}
+
+function preserveExistingHookNoReplace(
+  linkTarget: string | null,
+  existingBytes: Buffer,
+  localPath: string,
+): "preserved" | "exists" {
+  if (linkTarget !== null) {
+    try {
+      fs.symlinkSync(linkTarget, localPath);
+      return "preserved";
+    } catch (e: unknown) {
+      if ((e as NodeJS.ErrnoException)?.code === "EEXIST") return "exists";
+      throw e;
+    }
+  }
+  let fd: number | null = null;
+  let created = false;
+  try {
+    fd = fs.openSync(localPath, "wx", 0o755);
+    created = true;
+    writeAllSync(fd, existingBytes);
+    fs.closeSync(fd);
+    fd = null;
+    fs.chmodSync(localPath, 0o755);
+    return "preserved";
+  } catch (e: unknown) {
+    const code = (e as NodeJS.ErrnoException)?.code;
+    if (
+      !created &&
+      (code === "EEXIST" || ((code === "EISDIR" || code === "EACCES") && lstatOrNull(localPath) !== null))
+    ) {
+      return "exists";
+    }
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch {}
+      fd = null;
+    }
+    if (created) {
+      try { fs.unlinkSync(localPath); } catch {}
+    }
     throw e;
   }
 }
@@ -95,16 +174,25 @@ printf '%s' "$_input" | bun "${prepushBin}" "$@"
 `;
 
   const hookStat = lstatOrNull(hookPath);
-  if (hookStat?.isSymbolicLink() && !fs.existsSync(hookPath)) {
-    process.stderr.write(
-      `gstack-redact: ${hookPath} is a dangling symlink; refusing to overwrite it. Remove or fix it manually, then rerun.\n`,
-    );
-    process.exit(1);
+  let linkTarget: string | null = null;
+  if (hookStat?.isSymbolicLink()) {
+    linkTarget = fs.readlinkSync(hookPath);
+    try {
+      fs.statSync(hookPath);
+    } catch (e: unknown) {
+      const code = (e as NodeJS.ErrnoException)?.code ?? "UNKNOWN";
+      const reason = code === "ENOENT" ? "is a dangling symlink" : `is an unreadable symlink (${code})`;
+      process.stderr.write(
+        `gstack-redact: ${hookPath} ${reason}; refusing to overwrite it. Remove or fix it manually, then rerun.\n`,
+      );
+      process.exit(1);
+    }
   }
 
-  // If a non-managed hook exists, preserve it as pre-push.local and chain it.
-  if (fs.existsSync(hookPath)) {
-    const existing = fs.readFileSync(hookPath, "utf8");
+  // If a non-managed hook exists, preserve it atomically as pre-push.local and chain it.
+  if (hookStat !== null) {
+    const existingBytes = fs.readFileSync(hookPath);
+    const existing = existingBytes.toString("utf8");
     if (existing.split("\n").includes(MANAGED_MARKER)) {
       // A hook we already own. Returning here unconditionally froze every
       // existing install on whatever wrapper it first received: the `printf x`
@@ -121,27 +209,23 @@ printf '%s' "$_input" | bun "${prepushBin}" "$@"
         process.stdout.write("gstack-redact: pre-push hook already installed.\n");
         return;
       }
-      fs.writeFileSync(hookPath, wrapper, { mode: 0o755 });
-      fs.chmodSync(hookPath, 0o755);
+      writeExecutableAtomic(dir, hookPath, wrapper);
       process.stdout.write(
         `gstack-redact: refreshed stale managed pre-push hook at ${hookPath}\n`,
       );
       return;
     }
     const localPath = path.join(dir, "pre-push.local");
-    if (lstatOrNull(localPath) !== null) {
+    if (preserveExistingHookNoReplace(linkTarget, existingBytes, localPath) === "exists") {
       process.stderr.write(
         `gstack-redact: ${hookPath} is not managed by gstack and ${localPath} already exists; refusing to overwrite either. Merge them manually, then rerun.\n`,
       );
       process.exit(1);
     }
-    fs.renameSync(hookPath, localPath);
-    fs.chmodSync(localPath, 0o755);
     process.stdout.write("gstack-redact: preserved existing hook as pre-push.local (chained).\n");
   }
 
-  fs.writeFileSync(hookPath, wrapper, { mode: 0o755 });
-  fs.chmodSync(hookPath, 0o755);
+  writeExecutableAtomic(dir, hookPath, wrapper);
   process.stdout.write(`gstack-redact: installed pre-push hook at ${hookPath}\n`);
 }
 

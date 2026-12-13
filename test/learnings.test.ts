@@ -488,4 +488,16 @@ describe('gstack-learnings-log newline boundary', () => {
     expect(search.stdout).toContain('[k1]');
     expect(search.stdout).toContain('[k2]');
   });
+
+  test('failed append exits non-zero with a clean one-line error instead of a stack trace', () => {
+    log('k1');
+    const f = findLearningsFile()!;
+    fs.rmSync(f);
+    fs.mkdirSync(f);
+    const r = runViaBash('gstack-learnings-log', [entry('k2')]);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('gstack-learnings-log: could not append to');
+    expect(r.stderr).toContain('so the learning was not recorded');
+    expect(r.stderr).not.toContain('at appendJsonl');
+  });
 });

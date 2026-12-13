@@ -166,7 +166,13 @@ case "$(uname -s)" in
 esac
 printf '%s' "$VALIDATED" | GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" GSTACK_LEARNINGS_FILE="$_LEARNINGS" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
 const { appendJsonl } = await import(process.env.GSTACK_LIB_DIR + "/jsonl-store.ts");
-appendJsonl(process.env.GSTACK_LEARNINGS_FILE, JSON.parse(await Bun.stdin.text()));
+try {
+  appendJsonl(process.env.GSTACK_LEARNINGS_FILE, JSON.parse(await Bun.stdin.text()));
+} catch (err) {
+  const msg = err && typeof err === "object" && "message" in err ? String(err.message) : String(err);
+  process.stderr.write("gstack-learnings-log: could not append to " + process.env.GSTACK_LEARNINGS_FILE + " (" + msg + "), so the learning was not recorded.\n");
+  process.exit(1);
+}
 '
 
 # gbrain-sync: enqueue for cross-machine sync (no-op if sync is off).

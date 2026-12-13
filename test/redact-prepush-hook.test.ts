@@ -623,6 +623,90 @@ describe("install / chaining", () => {
     expect(rHook.stderr).toContain("dangling symlink; refusing to overwrite it");
     expect(fs.readlinkSync(hook)).toBe(missingHookTarget);
     expect(fs.existsSync(missingHookTarget)).toBe(false);
+
+    fs.unlinkSync(hook);
+    fs.symlinkSync(hook, hook);
+    const rLoop = spawnSync("bun", [REDACT, "install-prepush-hook"], { cwd: repo, encoding: "utf8", timeout: 30_000, env: gitEnv() });
+    expect(rLoop.status).toBe(1);
+    expect(rLoop.stderr).toContain("unreadable symlink (ELOOP); refusing to overwrite it");
+    expect(fs.readlinkSync(hook)).toBe(hook);
+  });
+
+  test("concurrent installs never overwrite pre-push.local or create a self-chaining wrapper", async () => {
+    const hookDir = path.join(repo, ".git", "hooks");
+    fs.mkdirSync(hookDir, { recursive: true });
+    const hook = path.join(hookDir, "pre-push");
+    const local = path.join(hookDir, "pre-push.local");
+    const marker = path.join(repo, "concurrent-seen.txt");
+    const userHook = `#!/usr/bin/env bash\necho USER-HOOK-A >> ${JSON.stringify(marker)}\nexit 0\n`;
+    fs.writeFileSync(hook, userHook, { mode: 0o755 });
+
+    const procs = Array.from({ length: 4 }, () =>
+      Bun.spawn(["bun", REDACT, "install-prepush-hook"], {
+        cwd: repo,
+        env: gitEnv(),
+        stdout: "pipe",
+        stderr: "pipe",
+      }),
+    );
+    const results = await Promise.all(
+      procs.map(async (p) => ({
+        status: await p.exited,
+        stderr: await new Response(p.stderr).text(),
+      })),
+    );
+
+    expect(results.some((r) => r.status === 0)).toBe(true);
+    for (const r of results) {
+      if (r.status !== 0) {
+        expect(r.status).toBe(1);
+        expect(r.stderr).toContain("already exists; refusing to overwrite either");
+      }
+    }
+    expect(fs.readFileSync(local, "utf8")).toBe(userHook);
+    expect(fs.readFileSync(local, "utf8")).not.toContain("gstack-redact pre-push (managed)");
+    expect(fs.readFileSync(hook, "utf8")).toContain("gstack-redact pre-push (managed)");
+
+    // Execute the installed hook to verify it chains to USER-HOOK-A without recursing.
+    const run = spawnSync("bash", [hook], {
+      cwd: repo,
+      input: Buffer.from(`refs/heads/main ${"d".repeat(40)} refs/heads/main ${ZERO}\n`),
+      encoding: "utf8",
+      env: gitEnv({ GSTACK_REDACT_PREPUSH: "skip", GSTACK_HOME: stateHome }),
+      timeout: 15_000,
+    });
+    expect(run.status).toBe(0);
+    expect(fs.readFileSync(marker, "utf8").trim()).toBe("USER-HOOK-A");
+  });
+
+  test.skipIf(process.platform === "win32")("a valid unmanaged symlink at pre-push is preserved as a symlink without rewriting its target", () => {
+    const hookDir = path.join(repo, ".git", "hooks");
+    fs.mkdirSync(hookDir, { recursive: true });
+    const hook = path.join(hookDir, "pre-push");
+    const local = path.join(hookDir, "pre-push.local");
+    const extTarget = path.join(repo, "external-hook.sh");
+    const extBody = "#!/usr/bin/env bash\necho EXTERNAL-SYMLINK-HOOK\n";
+    fs.writeFileSync(extTarget, extBody, { mode: 0o755 });
+    fs.symlinkSync(extTarget, hook);
+
+    const first = spawnSync("bun", [REDACT, "install-prepush-hook"], { cwd: repo, encoding: "utf8", timeout: 30_000, env: gitEnv() });
+    expect(first.status).toBe(0);
+    expect(fs.lstatSync(local).isSymbolicLink()).toBe(true);
+    expect(fs.readlinkSync(local)).toBe(extTarget);
+    expect(fs.lstatSync(hook).isSymbolicLink()).toBe(false);
+    expect(fs.readFileSync(hook, "utf8")).toContain("gstack-redact pre-push (managed)");
+    expect(fs.readFileSync(extTarget, "utf8")).toBe(extBody);
+
+    // Replacing pre-push with another symlink while pre-push.local exists refuses cleanly.
+    const otherTarget = path.join(repo, "other-hook.sh");
+    fs.writeFileSync(otherTarget, "#!/usr/bin/env bash\necho OTHER\n", { mode: 0o755 });
+    fs.unlinkSync(hook);
+    fs.symlinkSync(otherTarget, hook);
+    const second = spawnSync("bun", [REDACT, "install-prepush-hook"], { cwd: repo, encoding: "utf8", timeout: 30_000, env: gitEnv() });
+    expect(second.status).toBe(1);
+    expect(second.stderr).toContain("already exists; refusing to overwrite either");
+    expect(fs.readlinkSync(local)).toBe(extTarget);
+    expect(fs.readlinkSync(hook)).toBe(otherTarget);
   });
 
   // Regression: `_input="$(cat)"` strips the trailing newline, so a chained
