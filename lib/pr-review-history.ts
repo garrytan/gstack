@@ -36,8 +36,10 @@ const roundsOf = (l: ReceiptRun['review_loop']) => Math.max(nonNegInt(l?.passes)
 const scopedOf = (l: ReceiptRun['review_loop']) => nonNegInt(l?.scoped);
 const fixChecksOf = (l: ReceiptRun['review_loop']) => nonNegInt(l?.fix_checks);
 const fullOf = (l: ReceiptRun['review_loop']) => Math.max(0, roundsOf(l) - scopedOf(l));
+export const PRIOR_HISTORY_RUN = 'prior-branch-history';
 const hasLoopActivity = (l: ReceiptRun['review_loop']) => roundsOf(l) > 0 || fixChecksOf(l) > 0;
 const isStopWithLoop = (e: ReceiptRun) => e.mark === 'stop' && hasLoopActivity(e.review_loop);
+const isPriorWithLoop = (e: ReceiptRun) => e.mark === 'prior' && hasLoopActivity(e.review_loop);
 const isInFlight = (e: ReceiptRun) => e.status === 'started' || isStopWithLoop(e);
 const supersedesLoop = (next: ReceiptRun['review_loop'], prev: ReceiptRun['review_loop']) => {
   const dr = roundsOf(next) - roundsOf(prev);
@@ -53,15 +55,8 @@ function entries(body: string): ReceiptRun[] {
   return [...receiptRuns(body), ...(current && typeof current.head === 'string' ? [receiptRun(current)] : [])];
 }
 
-/**
- * Sums review rounds across receipts, started stubs, and stop records that carry review_loop counts.
- * Within a run, an active started stub is superseded when that run writes its stop record or voided
- * stub (even across heads after a fix commit), and placeReceipt strips a completing run's stub on
- * write. Receipts and stop records key by (run, head), so an existing receipt never erases a newer
- * stub at a different head and a run id reused at a different head never hides earlier rounds.
- */
-export function prReviewHistory(body: string): PrReviewHistory {
-  const all = entries(body).filter(e => !e.mark || isStopWithLoop(e));
+function reviewedEntries(body: string): { all: ReceiptRun[]; reviewed: Map<string, ReceiptRun>; rechecks: number } {
+  const all = entries(body).filter(e => !e.mark || isStopWithLoop(e) || isPriorWithLoop(e));
   const reviewed = new Map<string, ReceiptRun>();
   const activeStub = new Map<string, string>();
   let rechecks = 0;
@@ -76,6 +71,12 @@ export function prReviewHistory(body: string): PrReviewHistory {
     }
     if (e.carry_kind === 'recheck') { rechecks++; return; }
     if (e.carry_kind || e.carried_from) return;
+    if (isPriorWithLoop(e)) {
+      const key = `prior:${rid ?? PRIOR_HISTORY_RUN}`;
+      const existing = reviewed.get(key);
+      if (!existing || supersedesLoop(e.review_loop, existing.review_loop)) reviewed.set(key, e);
+      return;
+    }
     if (e.status === 'started') {
       if (rid) {
         const headKey = `run:${rid}@${e.head}`;
@@ -132,6 +133,61 @@ export function prReviewHistory(body: string): PrReviewHistory {
     const key = rid ? `run:${rid}@${e.head}` : `#${i}`;
     reviewed.set(key, e);
   });
+  return { all, reviewed, rechecks };
+}
+
+export interface PrPriorTotals {
+  rounds: number;
+  full: number;
+  byHead: Map<string, number>;
+  priorMarkRounds: number;
+  priorMarkFull: number;
+}
+
+export function otherPrPriorRounds(body: string, excludeRun?: string): PrPriorTotals {
+  const out: PrPriorTotals = { rounds: 0, full: 0, byHead: new Map(), priorMarkRounds: 0, priorMarkFull: 0 };
+  if (!body) return out;
+  const { reviewed } = reviewedEntries(body);
+  for (const e of reviewed.values()) {
+    if (!isPriorWithLoop(e) && excludeRun && sameRun(e.run, excludeRun)) continue;
+    const r = roundsOf(e.review_loop);
+    const f = fullOf(e.review_loop);
+    if (r <= 0) continue;
+    out.rounds += r;
+    out.full += f;
+    if (isPriorWithLoop(e)) {
+      out.priorMarkRounds += r;
+      out.priorMarkFull += f;
+    } else if (typeof e.head === 'string' && e.head) {
+      const h = e.head.toLowerCase();
+      out.byHead.set(h, (out.byHead.get(h) ?? 0) + r);
+    }
+  }
+  return out;
+}
+
+export const priorMarker = (o: { head: string; rounds: number; full?: number; run?: string }): ReceiptRun => {
+  const rounds = Math.max(0, Math.floor(o.rounds));
+  const full = Math.min(rounds, Math.max(0, Math.floor(o.full ?? rounds)));
+  const scoped = Math.max(0, rounds - full);
+  return {
+    head: o.head,
+    run: o.run ?? PRIOR_HISTORY_RUN,
+    mark: 'prior',
+    review_loop: { passes: 0, blocking_found: 0, deferred: 0, rounds, ...(scoped ? { scoped } : {}) },
+  };
+};
+
+/**
+ * Sums review rounds across receipts, started stubs, stop records, and unreceipted prior-history
+ * markers that carry review_loop counts. Within a run, an active started stub is superseded when
+ * that run writes its stop record or voided stub (even across heads after a fix commit), and
+ * placeReceipt strips a completing run's stub on write. Receipts and stop records key by
+ * (run, head), so an existing receipt never erases a newer stub at a different head and a run id
+ * reused at a different head never hides earlier rounds.
+ */
+export function prReviewHistory(body: string): PrReviewHistory {
+  const { all, reviewed, rechecks } = reviewedEntries(body);
   const h: PrReviewHistory = { runs: 0, rounds: 0, full: 0, scoped: 0, fix_checks: 0, rechecks, stubs: 0, heads: new Set(all.map(e => e.head)).size, first_full: null, last_full: null, source: 'pr-body' };
   for (const e of reviewed.values()) {
     const l = e.review_loop;
@@ -144,11 +200,15 @@ export function prReviewHistory(body: string): PrReviewHistory {
 }
 
 /**
- * Put one entry in the runs block: a stub replaces the same run's earlier stub, and any other entry is appended.
+ * Put one entry in the runs block: a stub replaces the same run's earlier stub, a prior marker
+ * replaces the matching prior singleton, and any other entry is appended.
  * The receipt, when there is one, is unchanged; a body without one gets the block in its Agent notes section.
  */
 export function placeRunEntry(body: string, entry: ReceiptRun): string {
-  const runs = receiptRuns(body).filter(r => !(entry.status && r.status && sameRun(r.run, entry.run)));
+  const runs = receiptRuns(body).filter(r =>
+    !(entry.status && r.status && sameRun(r.run, entry.run))
+    && !(entry.mark === 'prior' && r.mark === 'prior' && sameRun(r.run ?? PRIOR_HISTORY_RUN, entry.run ?? PRIOR_HISTORY_RUN))
+  );
   const [placed] = keptRuns([JSON.parse(JSON.stringify(entry)) as ReceiptRun]);
   if (entry.mark && keptRuns(runs).some(r => JSON.stringify(r) === JSON.stringify(placed))) return body;
   const kept = keptRuns([...runs, placed!]);

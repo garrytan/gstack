@@ -36,7 +36,8 @@
  */
 import { spawnSync } from '../lib/spawn-sync';
 import { gitPath } from '../lib/git-path';
-import { formatCapEscalation, readBranchRoundSummary, recordBranchReceiptRounds, recordBranchStop, unresolvedCapStopAt } from '../lib/branch-review-rounds';
+import { formatCapEscalation, readBranchRoundSummary, recordBranchReceiptRounds, recordBranchStop, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
+import { countRunLocalVoicesForWrite, partitionBranchRecordsForStop, priorLocalRecordsForWrite, resolvePriorMarkNeeds } from '../lib/branch-review-starts';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -73,7 +74,7 @@ import { renderMode, repoVisibility } from '../lib/approval-record';
 import { appliedGateDispositions, gateDispositionText, publicGateDisposition } from '../lib/gate-dispositions';
 import { securityFingerprints } from '../lib/security-findings';
 import { laneExceptionBodyLines } from '../lib/test-lane-exception';
-import { abandonMarker, historyLine, placeRunEntry, prReviewHistory, receiptedRun, reviewRoute, runStub, stopFrom, stopMarker, stopReviewLoop } from '../lib/pr-review-history';
+import { abandonMarker, historyLine, otherPrPriorRounds, placeRunEntry, priorMarker, prReviewHistory, receiptedRun, reviewRoute, runStub, stopFrom, stopMarker, stopReviewLoop } from '../lib/pr-review-history';
 import { changeRunRecord, readRunRecord, type RunStopBlocked } from '../lib/ship-run-record';
 import { splitAgentNotes, withAgentNotes } from '../lib/agent-notes';
 import { hasReceiptFooter, isReceiptFooterEnabled, removeReceiptFooter, syncReceiptFooter } from '../lib/pr-receipt-footer';
@@ -468,8 +469,30 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', '--review-loop reports a blocked or incomplete review (review_complete=false); no valid ship receipt may be written; nothing written') + '\n');
       return EXIT.refused;
     }
-    const reviewLoop = loopRaw ? parseReviewLoop(loopRaw) : undefined;
+    const priorRoundsRaw = flag(rest, '--prior-rounds');
+    const priorFullRaw = flag(rest, '--prior-full');
+    const cliPriorR = priorRoundsRaw === undefined ? 0 : Number(priorRoundsRaw);
+    const cliPriorF = priorFullRaw === undefined ? 0 : Number(priorFullRaw);
+    if (!Number.isInteger(cliPriorR) || cliPriorR < 0 || !Number.isInteger(cliPriorF) || cliPriorF < 0) {
+      throw new Error('--prior-rounds and --prior-full must be non-negative integers');
+    }
+    let reviewLoop = loopRaw ? parseReviewLoop(loopRaw) : undefined;
     if (loopRaw && !reviewLoop) throw new Error('--review-loop needs integer passes, blocking_found and deferred (gstack-review-scope summary --out <file>, then @<file>)');
+    const preWriteBranch = (() => { try { return readBranchRoundSummary(repoRoot, process.env); } catch { return null; } })();
+    const preWriteExtR = preWriteBranch ? Math.max(0, preWriteBranch.rounds - preWriteBranch.records.length) : 0;
+    const preWriteExtF = preWriteBranch ? Math.max(0, preWriteBranch.full - preWriteBranch.records.filter(r => r.round_kind === 'full').length) : 0;
+    if (reviewLoop && preWriteBranch) {
+      const existingRawBody = bodyFile && fs.existsSync(bodyFile) ? fs.readFileSync(bodyFile, 'utf8') : '';
+      const runVoices = countRunLocalVoicesForWrite(preWriteBranch.records, {
+        run: flag(rest, '--run'), head: headSha ?? head, tree: product.head_tree,
+        extR: preWriteExtR, otherPriors: otherPrPriorRounds(existingRawBody, flag(rest, '--run')),
+      });
+      const baseNonFix = Math.max(reviewLoop.passes, Math.max(0, (reviewLoop.rounds ?? 0) - (reviewLoop.fix_checks ?? 0)));
+      const targetRounds = reviewLoop.passes + runVoices;
+      if (runVoices > 0 && targetRounds > baseNonFix) {
+        reviewLoop = { ...reviewLoop, rounds: targetRounds + (reviewLoop.fix_checks ?? 0) };
+      }
+    }
     const onHead = (ruledHead: string) => spawnSync('git', ['merge-base', '--is-ancestor', ruledHead, headSha ?? head], { cwd: repoRoot, timeout: 30_000 }).status === 0;
     const loopOpen: unknown[] = Array.isArray(loopRaw?.open) ? loopRaw.open : [];
     const rows = loopOpen.length && unruledOpenBlockers(loopRaw, ruledNotes, onHead).length ? reviewRows(repoRoot, base) ?? [] : [];
@@ -576,6 +599,25 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       if (!live.ok) process.stderr.write(`RECEIPT_RUNS: PR #${pr}'s earlier runs were not read (${live.why}), so ${body} keeps only this run; fix: ${live.fix}\n`);
       else if (prior || runs.length) text = withAgentNotes(text, [(splitAgentNotes(text).notes ?? '').trim(), prior ? renderReceiptBlock(prior) : '', runs.length ? '```' + RUNS_FENCE + '\n' + runs.map(r => JSON.stringify(r)).join('\n') + '\n```\n' : ''].filter(Boolean).join('\n\n'));
     }
+    const preWriteBranchForBody = (() => { try { return readBranchRoundSummary(repoRoot, process.env); } catch { return null; } })();
+    const bodyExtR = preWriteBranchForBody ? Math.max(0, preWriteBranchForBody.rounds - preWriteBranchForBody.records.length) : 0;
+    const bodyExtF = preWriteBranchForBody ? Math.max(0, preWriteBranchForBody.full - preWriteBranchForBody.records.filter(r => r.round_kind === 'full').length) : 0;
+    const bodyCliPriorR = flag(rest, '--prior-rounds') === undefined ? 0 : Number(flag(rest, '--prior-rounds'));
+    const bodyCliPriorF = flag(rest, '--prior-full') === undefined ? 0 : Number(flag(rest, '--prior-full'));
+    const thisReceiptRounds = receipt.review_loop
+      ? Math.max(receipt.review_loop.passes, Math.max(0, (receipt.review_loop.rounds ?? 0) - (receipt.review_loop.fix_checks ?? 0)))
+      : 0;
+    const otherPriorsForWrite = otherPrPriorRounds(text, receipt.run);
+    const priorLocalForWrite = preWriteBranchForBody
+      ? priorLocalRecordsForWrite(preWriteBranchForBody.records, { run: receipt.run, thisReceiptRounds })
+      : [];
+    const priorNeed = resolvePriorMarkNeeds({
+      extR: bodyExtR, extF: bodyExtF, cliPriorR: bodyCliPriorR, cliPriorF: bodyCliPriorF,
+      priorLocal: priorLocalForWrite, otherPriors: otherPriorsForWrite,
+    });
+    if (priorNeed.shouldWrite) {
+      text = placeRunEntry(text, priorMarker({ head: priorLocalForWrite[0]?.head ?? receipt.head, rounds: priorNeed.neededRounds, full: priorNeed.neededFull }));
+    }
     const notes = splitAgentNotes(text).notes ?? '';
     const lines = closed.filter(l => !notes.includes(l));
     const next = placeReceipt(lines.length ? withAgentNotes(text, [notes.trim(), ...lines].filter(Boolean).join('\n\n')) : text, receipt);
@@ -590,9 +632,17 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   }
   const out = flag(rest, '--out');
   if (out && (!fs.existsSync(out) || fs.readFileSync(out, 'utf8') !== block)) fs.writeFileSync(out, block);
-  if (receipt.review_loop && receipt.review_loop.passes > 0) {
+  const writeCliPriorR = flag(rest, '--prior-rounds') === undefined ? 0 : Number(flag(rest, '--prior-rounds'));
+  const writeCliPriorF = flag(rest, '--prior-full') === undefined ? 0 : Number(flag(rest, '--prior-full'));
+  if (writeCliPriorR > 0 || writeCliPriorF > 0) {
+    recordExternalPrHistory(repoRoot, process.env, { priorRounds: writeCliPriorR, priorFull: writeCliPriorF });
+  }
+  const receiptRounds = receipt.review_loop
+    ? Math.max(receipt.review_loop.passes, Math.max(0, (receipt.review_loop.rounds ?? 0) - (receipt.review_loop.fix_checks ?? 0)))
+    : 0;
+  if (receiptRounds > 0) {
     const recTree = product.head_tree ?? git(['rev-parse', '--verify', '--quiet', `${receipt.head}^{tree}`], repoRoot) ?? '';
-    if (recTree) recordBranchReceiptRounds(repoRoot, process.env, { run: receipt.run, head: receipt.head, tree: recTree, passes: Math.max(receipt.review_loop.passes, Math.max(0, (receipt.review_loop.rounds ?? 0) - (receipt.review_loop.fix_checks ?? 0))), base });
+    if (recTree) recordBranchReceiptRounds(repoRoot, process.env, { run: receipt.run, head: receipt.head, tree: recTree, passes: receiptRounds, base });
   }
   process.stderr.write(receiptSummaryLine(receipt) + '\n');
   process.stdout.write(json ? JSON.stringify(receipt) + '\n' : block);
@@ -1696,10 +1746,32 @@ function cmdStop(rest: string[]): number {
   const headNow = git(['rev-parse', 'HEAD'], repoRoot) ?? '';
   const found = stopFrom(rows, since, { treeOf: c => git(['rev-parse', '--verify', '--quiet', `${c}^{tree}`], repoRoot), onHead: c => ancestorIn(repoRoot)(c, headNow) });
   if (!found.ok) { process.stderr.write(`${resultLine('gstack-ship-receipt stop', 'STOP_UNBOUND', `${found.why}; no stop record`)}\n`); return EXIT.refused; }
+  const stopPriorR = flag(rest, '--prior-rounds') === undefined ? 0 : Number(flag(rest, '--prior-rounds'));
+  const stopPriorF = flag(rest, '--prior-full') === undefined ? 0 : Number(flag(rest, '--prior-full'));
+  if (!Number.isInteger(stopPriorR) || stopPriorR < 0 || !Number.isInteger(stopPriorF) || stopPriorF < 0) {
+    process.stderr.write('gstack-ship-receipt stop: --prior-rounds and --prior-full must be non-negative integers\n');
+    return EXIT.usage;
+  }
   const rawStopLoop = stopReviewLoop(rows, since);
   const preStopBranch = (() => { try { return readBranchRoundSummary(repoRoot, process.env); } catch { return null; } })();
-  const loop = parseReviewLoop(preStopBranch && preStopBranch.rounds > (rawStopLoop.rounds ?? 0) ? { ...rawStopLoop, rounds: preStopBranch.rounds } : rawStopLoop);
-  const err = read?.ok ? postBody(rest, read.pr, removeReceiptFooter(placeRunEntry(read.body, stopMarker({ head: found.head, tree: found.tree, run, review_loop: loop })))) : null;
+  const stopExtR = preStopBranch ? Math.max(0, preStopBranch.rounds - preStopBranch.records.length) : 0;
+  const stopExtF = preStopBranch ? Math.max(0, preStopBranch.full - preStopBranch.records.filter(r => r.round_kind === 'full').length) : 0;
+  const stopOtherPriors = otherPrPriorRounds(read?.ok ? read.body : '', run);
+  const stopPart = preStopBranch
+    ? partitionBranchRecordsForStop(preStopBranch.records, { run, since, extR: stopExtR, otherPriors: stopOtherPriors })
+    : { runLocal: [], priorLocal: [] };
+  const rawStopBase = Math.max(rawStopLoop.passes, Math.max(0, (rawStopLoop.rounds ?? 0) - (rawStopLoop.fix_checks ?? 0)));
+  const runLocalStopRounds = Math.max(rawStopBase, stopPart.runLocal.length);
+  const loop = parseReviewLoop(runLocalStopRounds > rawStopBase ? { ...rawStopLoop, rounds: runLocalStopRounds + (rawStopLoop.fix_checks ?? 0) } : rawStopLoop);
+  const stopPriorNeed = resolvePriorMarkNeeds({
+    extR: stopExtR, extF: stopExtF, cliPriorR: stopPriorR, cliPriorF: stopPriorF,
+    priorLocal: stopPart.priorLocal, otherPriors: stopOtherPriors,
+  });
+  let nextStopBody = read?.ok ? read.body : '';
+  if (read?.ok && stopPriorNeed.shouldWrite) {
+    nextStopBody = placeRunEntry(nextStopBody, priorMarker({ head: stopPart.priorLocal[0]?.head ?? found.head, rounds: stopPriorNeed.neededRounds, full: stopPriorNeed.neededFull }));
+  }
+  const err = read?.ok ? postBody(rest, read.pr, removeReceiptFooter(placeRunEntry(nextStopBody, stopMarker({ head: found.head, tree: found.tree, run, review_loop: loop })))) : null;
   if (err) { process.stderr.write(`gstack-ship-receipt stop: ${err}; nothing recorded\n`); return EXIT.fail; }
   const marked = changeRunRecord(repoRoot, 'stop', run, { stop: { head: found.head, tree: found.tree } });
   if (!read && !marked.ok) { process.stderr.write(`gstack-ship-receipt stop: the run record refused the stop (${marked.why}); with no PR nothing else holds it, so nothing is recorded\n`); return EXIT.fail; }
@@ -1716,8 +1788,11 @@ function cmdStop(rest: string[]): number {
       if (blocks && (!act || act === 'open')) stopOpen.add(String(f.fingerprint || f.ledger_id || `${f.path ?? '?'}:${f.line ?? ''}:${f.category ?? ''}`));
     }
   }
+  if (stopPriorR > 0 || stopPriorF > 0) {
+    recordExternalPrHistory(repoRoot, process.env, { priorRounds: stopPriorR, priorFull: stopPriorF });
+  }
   const branchAfterStop = recordBranchStop(repoRoot, process.env, {
-    run, head: found.head, tree: found.tree, passes: loop?.passes ?? 0,
+    run, head: found.head, tree: found.tree, passes: runLocalStopRounds,
     unresolvedBlockers: [...stopOpen], reason: 'PR_ROUND_CAP',
   });
   const extraEscalation = branchAfterStop && (branchAfterStop.rounds >= branchAfterStop.cap || branchAfterStop.unresolved_blockers.length > 0)

@@ -3,8 +3,9 @@
  * receipt-runs history the PR body already keeps (docs/review-policy.md#rounds-per-pull-request).
  */
 import { describe, expect, test } from 'bun:test';
-import { abandonMarker, historyLine, placeRunEntry, prReviewHistory, reviewRoute, runStub, stopFrom, stopMarker, stopReviewLoop } from '../lib/pr-review-history';
+import { abandonMarker, historyLine, otherPrPriorRounds, placeRunEntry, priorMarker, prReviewHistory, reviewRoute, runStub, stopFrom, stopMarker, stopReviewLoop } from '../lib/pr-review-history';
 import { mergeBodySections } from '../lib/gstack-post';
+import { isReceiptBlocked } from '../lib/pr-receipt-footer';
 import { orderReceipt, placeReceipt, receiptRun, receiptRuns } from '../lib/ship-receipt';
 import type { ShipReceipt } from '../lib/headless-artifacts';
 
@@ -342,6 +343,31 @@ describe('prReviewHistory', () => {
       review_loop: { passes: 0, blocking_found: 1, deferred: 0, rounds: 0 },
     }));
     expect(prReviewHistory(zeroPreReview)).toMatchObject({ rounds: 0, full: 0, stubs: 0, runs: 0 });
+  });
+
+  test('priorMarker preserves unreceipted prior rounds as a singleton without blocking receipts or colliding with same-head runs', () => {
+    const r2 = receipt(sha('b'), { passes: 1, blocking_found: 0, deferred: 0, rounds: 1 }, { run: 'run-2' });
+    let body = placeRunEntry('## Summary\n', priorMarker({ head: sha('b'), rounds: 1, full: 1 }));
+    body = placeReceipt(body, r2);
+    expect(prReviewHistory(body)).toMatchObject({ rounds: 2, full: 2, scoped: 0, runs: 2, stubs: 0 });
+    expect(reviewRoute(prReviewHistory(body)).route).toBe('read-only');
+    expect(isReceiptBlocked(r2, receiptRuns(body))).toBeNull();
+
+    // Repeated placement replaces the singleton instead of duplicating it.
+    body = placeRunEntry(body, priorMarker({ head: sha('b'), rounds: 1, full: 1 }));
+    expect(receiptRuns(body).filter(r => r.mark === 'prior')).toHaveLength(1);
+    expect(prReviewHistory(body)).toMatchObject({ rounds: 2, full: 2, runs: 2, stubs: 0 });
+
+    // otherPrPriorRounds separates mark:prior from receipt/stop priors and excludes the active run.
+    const forRun2 = otherPrPriorRounds(body, 'run-2');
+    expect(forRun2).toMatchObject({ rounds: 1, full: 1, priorMarkRounds: 1, priorMarkFull: 1 });
+    const forRun3 = otherPrPriorRounds(body, 'run-3');
+    expect(forRun3).toMatchObject({ rounds: 2, full: 2, priorMarkRounds: 1, priorMarkFull: 1 });
+    expect(forRun3.byHead.get(sha('b'))).toBe(1);
+
+    // Zero-round prior marker contributes nothing.
+    const emptyPrior = placeRunEntry('## Summary\n', priorMarker({ head: sha('a'), rounds: 0, full: 0 }));
+    expect(prReviewHistory(emptyPrior)).toMatchObject({ rounds: 0, full: 0, runs: 0, stubs: 0 });
   });
 });
 

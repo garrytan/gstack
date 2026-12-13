@@ -687,7 +687,7 @@ export function recordBranchReceiptRounds(
     const head = opts.head.toLowerCase();
     const tree = opts.tree.toLowerCase();
     const now = new Date().toISOString();
-    const already = summary.rounds;
+    const already = summary.records.length;
     if (already >= opts.passes) return;
     for (let i = already + 1; i <= opts.passes; i++) {
       ledger.rounds.push({

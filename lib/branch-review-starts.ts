@@ -13,7 +13,9 @@ import * as path from 'node:path';
 import type { Env } from './approval-record';
 import { ghSpawnSync } from './gh-poll';
 import { parseRemoteUrl } from './git-host';
+import type { PrPriorTotals } from './pr-review-history';
 import { BIN_DIR, runScriptSync } from './script-invocation';
+import { sameRun } from './ship-receipt';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
 
@@ -513,4 +515,114 @@ export function discoverOpenPrHistory(
   if (!flagsLine) return null;
   const parsed = parsePlanHistoryArgs(flagsLine.slice('PR_REVIEW_FLAGS: '.length).trim().split(/\s+/));
   return parsed.priorRounds > 0 || parsed.priorFull > 0 ? { priorRounds: parsed.priorRounds, priorFull: parsed.priorFull } : null;
+}
+
+export interface PersistedRoundLike {
+  source: 'dispatch' | 'review-log' | 'stop' | 'receipt';
+  round_kind: 'full' | 'scoped';
+  run?: string;
+  voices_only?: true;
+  head: string;
+  tree: string;
+  started_at: string;
+  completed_at?: string;
+}
+
+const persistedRoundTimeMs = (r: PersistedRoundLike): number => {
+  const s = Date.parse(r.started_at);
+  return Number.isFinite(s) ? s : Date.parse(r.completed_at ?? '');
+};
+
+export function partitionBranchRecordsForStop(
+  records: readonly PersistedRoundLike[],
+  opts: { run: string; since: string; extR: number; otherPriors: PrPriorTotals },
+): { runLocal: PersistedRoundLike[]; priorLocal: PersistedRoundLike[] } {
+  const execs = records.filter(r => r.source === 'dispatch' || r.source === 'review-log');
+  const sinceMs = Date.parse(opts.since);
+  const priorLocal: PersistedRoundLike[] = [];
+  const candidates: PersistedRoundLike[] = [];
+  for (const r of execs) {
+    const isOtherRun = Boolean(r.run && !sameRun(r.run, opts.run));
+    const rMs = persistedRoundTimeMs(r);
+    const isBeforeSince = Number.isFinite(sinceMs) && (!Number.isFinite(rMs) || rMs < sinceMs);
+    if (isOtherRun || isBeforeSince) priorLocal.push(r);
+    else candidates.push(r);
+  }
+  const receiptOrStopOtherR = Math.max(0, opts.otherPriors.rounds - opts.otherPriors.priorMarkRounds);
+  let remainingLocalPriors = Math.max(0, receiptOrStopOtherR - opts.extR - priorLocal.length);
+  const byHead = new Map(opts.otherPriors.byHead);
+  const runLocal: PersistedRoundLike[] = [];
+  for (const r of candidates) {
+    if (!r.run && remainingLocalPriors > 0) {
+      const h = r.head.toLowerCase();
+      const countAtHead = byHead.get(h) ?? 0;
+      if (countAtHead > 0) {
+        byHead.set(h, countAtHead - 1);
+        remainingLocalPriors--;
+        priorLocal.push(r);
+        continue;
+      }
+    }
+    runLocal.push(r);
+  }
+  return { runLocal, priorLocal };
+}
+
+export function countRunLocalVoicesForWrite(
+  records: readonly PersistedRoundLike[],
+  opts: { run?: string; head: string; tree?: string; extR: number; otherPriors: PrPriorTotals },
+): number {
+  const head = opts.head.toLowerCase();
+  const tree = opts.tree?.toLowerCase();
+  const execs = records.filter(r => r.source === 'dispatch' && r.voices_only === true);
+  const receiptOrStopOtherR = Math.max(0, opts.otherPriors.rounds - opts.otherPriors.priorMarkRounds);
+  const excludedOtherRun = records.filter(r => (r.source === 'dispatch' || r.source === 'review-log') && r.run && opts.run && !sameRun(r.run, opts.run)).length;
+  let remainingLocalPriors = Math.max(0, receiptOrStopOtherR - opts.extR - excludedOtherRun);
+  const byHead = new Map(opts.otherPriors.byHead);
+  let count = 0;
+  for (const r of execs) {
+    if (r.run) {
+      if (opts.run && sameRun(r.run, opts.run)) count++;
+      continue;
+    }
+    const h = r.head.toLowerCase();
+    if (h !== head || (tree && r.tree.toLowerCase() !== tree)) continue;
+    if (remainingLocalPriors > 0 && (byHead.get(h) ?? 0) > 0) {
+      byHead.set(h, (byHead.get(h) ?? 0) - 1);
+      remainingLocalPriors--;
+      continue;
+    }
+    count++;
+  }
+  return count;
+}
+
+export function priorLocalRecordsForWrite(
+  records: readonly PersistedRoundLike[],
+  opts: { run?: string; thisReceiptRounds: number },
+): PersistedRoundLike[] {
+  const execs = records.filter(r => r.source === 'dispatch' || r.source === 'review-log');
+  const excess = Math.max(0, execs.length - Math.max(0, opts.thisReceiptRounds));
+  if (excess === 0) return [];
+  const otherRun = opts.run ? execs.filter(r => r.run && !sameRun(r.run, opts.run)) : [];
+  const rest = execs.filter(r => !otherRun.includes(r));
+  return [...otherRun, ...rest].slice(0, excess);
+}
+
+export function resolvePriorMarkNeeds(opts: {
+  extR: number;
+  extF: number;
+  cliPriorR?: number;
+  cliPriorF?: number;
+  priorLocal: readonly PersistedRoundLike[];
+  otherPriors: PrPriorTotals;
+}): { neededRounds: number; neededFull: number; shouldWrite: boolean } {
+  const receiptOrStopOtherR = Math.max(0, opts.otherPriors.rounds - opts.otherPriors.priorMarkRounds);
+  const receiptOrStopOtherF = Math.max(0, opts.otherPriors.full - opts.otherPriors.priorMarkFull);
+  const knownPriorR = Math.max(opts.extR + opts.priorLocal.length, opts.cliPriorR ?? 0, opts.cliPriorF ?? 0);
+  const knownPriorF = Math.max(opts.extF + opts.priorLocal.filter(r => r.round_kind === 'full').length, opts.cliPriorF ?? 0);
+  const neededRounds = Math.max(opts.otherPriors.priorMarkRounds, knownPriorR - receiptOrStopOtherR);
+  const neededFull = Math.min(neededRounds, Math.max(opts.otherPriors.priorMarkFull, knownPriorF - receiptOrStopOtherF));
+  const shouldWrite = neededRounds > opts.otherPriors.priorMarkRounds || neededFull > opts.otherPriors.priorMarkFull;
+  return { neededRounds, neededFull, shouldWrite };
 }

@@ -551,6 +551,10 @@ export const KNOWN_WINDOWS_INCOMPATIBLE: Array<{ file: string; reason: string }>
     reason: 'runs bin/gstack-review-dispatch, gstack-review-plan, gstack-ship-preflight, gstack-ship-receipt, gstack-review-scope, and gstack-review-log (shebangs) and bash git fixtures through test/helpers/review-pass-harness.ts, like the other review-pass files',
   },
   {
+    file: 'test/branch-review-round-history.test.ts',
+    reason: 'split from test/branch-review-rounds.test.ts: runs bin/gstack-review-dispatch, gstack-review-plan, gstack-ship-preflight, gstack-ship-receipt, and gstack-review-log (shebangs) with POSIX gh shims, like the other review-pass files',
+  },
+  {
     file: 'browse/test/address-guard.test.ts',
     reason: 'Bun crashes on windows-latest (bun.report, KERNEL32) while the public-only guard relays its SOCKS5 test connections (PR #4888 windows-scoped-shard, run 46198225599); public-only mode targets Linux and macOS like its e2e file, which skips Windows',
   },
