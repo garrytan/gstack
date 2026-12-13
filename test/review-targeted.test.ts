@@ -326,7 +326,7 @@ describe('the targeted role end to end on a fixture repository', () => {
     repo.git('reset', '-q', '--hard', head);
 
     const body = path.join(repo.root, 'body.md');
-    const write = runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'unattended', '--review-targeted', `@${record}`, '--body', body, '--json']);
+    const write = runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}', '--review-targeted', `@${record}`, '--body', body, '--json']);
     expect(write.status, write.err).toBe(0);
     const receipt = extractReceipt(fs.readFileSync(body, 'utf8')).receipt!;
     expect(receipt.review_targeted).toEqual({ classes: ['money'], rules: TARGETED_RULES, brief_sha: targetedBriefSha(), product_patch_id: receipt.product_patch_id!, status: 'done', findings: 1, raised_by: 'targeted' });
@@ -375,7 +375,7 @@ describe('a targeted record across a docs-only delta (GST-1195, TRUT-26)', () =>
     repo.git('add', '-A'); repo.git('commit', '-q', '-m', 'charge');
     const head = repo.git('rev-parse', 'HEAD');
     const record = JSON.stringify({ classes: ['money'], rules: TARGETED_RULES, brief_sha: targetedBriefSha(), status: 'done', findings: 0, raised_by: 'targeted', head });
-    const write = () => runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'unattended', '--review-targeted', record, '--json']);
+    const write = () => runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}', '--review-targeted', record, '--json']);
     const docsCommit = (files: Record<string, string>) => {
       repo.git('reset', '-q', '--hard', head);
       for (const [p, text] of Object.entries(files)) fs.writeFileSync(path.join(repo.work, p), text);
@@ -451,7 +451,7 @@ describe('the /ship commands carry the targeted record to the receipt (GST-464)'
     const args = expand();
     expect(args).toEqual(['--review-targeted', `@${recordPath}`]);
     expect(repo.git('ls-files', '--others', '--exclude-standard')).toBe('');
-    const write = runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'unattended', ...args, '--json']);
+    const write = runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}', ...args, '--json']);
     expect(write.status, write.err).toBe(0);
     const receipt = JSON.parse(write.out) as ShipReceipt;
     expect(receiptTargetedVerdict(['money'], receipt).line).toBe('REVIEW_TARGETED: required=money receipt=money verdict=ok');

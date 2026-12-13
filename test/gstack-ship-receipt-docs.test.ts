@@ -38,7 +38,7 @@ describe('E18: a repository without a version source or CHANGELOG', () => {
     const head = repo.git('rev-parse', 'HEAD');
     const body = path.join(repo.root, 'body.md');
     fs.writeFileSync(body, '## Summary\n');
-    const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '5', '--base', 'main', '--session-kind', 'unattended', '--body', body]);
+    const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '5', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}', '--body', body]);
     expect(w.status).toBe(EXIT.ok);
     expect(w.err.trim()).toContain(`head=${head.slice(0, 12)} version=none base=main`);
     const parsed = extractReceipt(w.out);
@@ -75,18 +75,18 @@ describe('E18: a repository without a version source or CHANGELOG', () => {
 
   test('a repository with a version source keeps its version, and one with only a CHANGELOG records no version rather than "none"', () => {
     const repo = fixture();
-    const w = runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'x', '--json']);
+    const w = runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'x', '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}', '--json']);
     expect(JSON.parse(w.out).version).toBe('1.2.3.0');
     for (const f of ['VERSION', 'package.json', 'package-lock.json']) fs.rmSync(path.join(repo.work, f));
     repo.git('add', '-A');
     repo.git('commit', '-qm', 'drop the version files, keep the changelog');
-    const only = runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'x', '--json']);
+    const only = runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'x', '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}', '--json']);
     expect(only.status).toBe(EXIT.ok);
     expect('version' in JSON.parse(only.out)).toBe(false);
   });
 
   test('"none" means absent: a package.json version is used, and a malformed VERSION, a policy stamp file or an unreadable base keep the no-version path', () => {
-    const version = (repo: FixtureRepo, args: string[] = []) => JSON.parse(runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'x', '--json', ...args]).out).version;
+    const version = (repo: FixtureRepo, args: string[] = []) => JSON.parse(runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'x', '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}', '--json', ...args]).out).version;
     const manifest = bareRepo();
     fs.writeFileSync(path.join(manifest.work, 'package.json'), JSON.stringify({ name: 'x', version: '4.5.6' }) + '\n');
     manifest.git('add', '-A');
@@ -128,7 +128,7 @@ describe('E11: the documentation audit record and the doc caps', () => {
     const repo = fixture();
     const body = path.join(repo.root, 'body.md');
     fs.writeFileSync(body, '## Documentation\n\nAudit blocked on docs/removed.md.\n');
-    const common = ['write', '--pr', '9', '--base', 'main', '--session-kind', 'unattended', '--body', body];
+    const common = ['write', '--pr', '9', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}', '--body', body];
     const blocked = runBin(repo, 'gstack-ship-receipt', [...common, '--docs', '{"status":"blocked","scope":"docs/"}']);
     expect(blocked.status).toBe(EXIT.refused);
     expect(blocked.err).toContain('DOCS_AUDIT_BLOCKED');

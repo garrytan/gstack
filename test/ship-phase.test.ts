@@ -370,7 +370,7 @@ describe('calls per phase and calls= in the receipt', () => {
     fs.writeFileSync(record, '# record\n');
     expect(runBin(repo, 'gstack-ship-budget', ['start', '--record', record, '--mode', 'observe', '--reading', '1000', '--credits', '1'], env).status).toBe(0);
     expect(runBin(repo, 'gstack-ship-budget', ['note', '--record', record, '--step', '2', '--reading', '2000', '--credits', '2'], env).status).toBe(0);
-    const write = (extra: string[]) => runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '9', '--base', 'main', '--session-kind', 'unattended', ...extra], env);
+    const write = (extra: string[]) => runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '9', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}', ...extra], env);
     const counted = write(['--budget-record', record]);
     expect(counted.status, counted.err).toBe(0);
     expect(counted.err).toMatch(/^SHIP_RECEIPT: pr=9 .* calls=[1-9]\d*( |$)/m);

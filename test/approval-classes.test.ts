@@ -298,15 +298,16 @@ describe('gstack-ship-receipt write enforces declared classes (APPROVAL_CITATION
   test('no origin: the receipt records approval status unavailable and the summary says approval=unchecked; report-only migrations are recorded without a citation', () => {
     const repo = classRepo(null);
     commit(repo, { 'db/migrate/0250_x.sql': 'CREATE TABLE y (id int);\n' });
-    const w = write(repo, '');
+    const loopArg = ['--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}'];
+    const w = write(repo, '', loopArg);
     expect(w.status, w.err).toBe(EXIT.ok);
     expect(JSON.parse(w.out).approval).toEqual({ source: expect.stringMatching(/^origin\/main@[0-9a-f]{12}:/), status: 'checked', classes: [], report_only: ['migrations db/migrate/0250_x.sql:1 (added)'] });
-    expect(w.err).toMatch(/approval=none$/m);
+    expect(w.err).toMatch(/approval=none\b/m);
     repo.git('remote', 'remove', 'origin');
-    const gone = write(repo, '');
+    const gone = write(repo, '', loopArg);
     expect(gone.status, gone.err).toBe(EXIT.ok);
     expect(gone.err).toMatch(/^APPROVAL_CLASSES: unavailable \(origin\/main is not a resolvable commit\); approval classes were not checked$/m);
-    expect(gone.err).toMatch(/approval=unchecked$/m);
+    expect(gone.err).toMatch(/approval=unchecked\b/m);
     expect(JSON.parse(gone.out).approval).toMatchObject({ status: 'unavailable', classes: [] });
   }, 30_000);
 });

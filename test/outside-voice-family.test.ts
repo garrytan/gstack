@@ -156,7 +156,7 @@ describe('gstack-ship-receipt write: outside_voice (GST-4140)', () => {
     git('switch', '-q', '-c', 'feat');
     return t;
   };
-  const write = (voice: string) => runScriptSync(RECEIPT, ['write', '--base', 'main', '--json', '--outside-voice', voice], { cwd: repo, env, encoding: 'utf8', timeout: 60_000 });
+  const write = (voice: string) => runScriptSync(RECEIPT, ['write', '--base', 'main', '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}', '--json', '--outside-voice', voice], { cwd: repo, env, encoding: 'utf8', timeout: 60_000 });
   // Value: protects=the receipt names the second-model read and its family, and a same-family completed read never binds; fails_when=write drops
   //   outside_voice, accepts a same-family or unknown-family completed read, or refuses honest unavailable or skipped coverage; seam=the bin and validateReceipt
   test('records a cross-family completed read, explicit unavailable and skipped coverage; refuses a same-family or unrecognized completed read', () => {

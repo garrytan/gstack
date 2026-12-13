@@ -35,7 +35,7 @@ function repinned(resolve: (merged: string) => Record<string, string>, linkPin =
   commit(repo, { [FILE]: [...LINES.slice(0, 2), "  'mutation.yml',", ...LINES.slice(2)].join('\n') }, 'feat: add a free-only workflow');
   commit(repo, { [PIN]: pin(blob(), BRANCH_REASON) }, 'feat: re-pin as non-behavioral');
   const body = path.join(repo.root, 'body.md');
-  expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '4652', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body]).status).toBe(EXIT.ok);
+  expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '4652', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}', '--body', body]).status).toBe(EXIT.ok);
   repo.git('checkout', '-q', 'main');
   commit(repo, { [FILE]: [...LINES.slice(0, -1), '// shared harness list', ''].join('\n') }, 'main: comment');
   commit(repo, { [PIN]: pin(blob(), 'main adds a comment') }, 'main: re-pin');
@@ -66,7 +66,7 @@ function repinnedHelper(): { body: string; repo: FixtureRepo; pinPath: string } 
   commit(repo, { [helper]: '// retry budget\nexport const RETRIES = 1;\n' }, 'feat: comment the helper');
   commit(repo, { [pinPath]: pin(blob(), 'a comment only, so no case verdict can change') }, 'feat: re-pin as non-behavioral');
   const body = path.join(repo.root, 'body.md');
-  expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '4652', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body]).status).toBe(EXIT.ok);
+  expect(runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '4652', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}', '--body', body]).status).toBe(EXIT.ok);
   commit(repo, { [helper]: '// retry budget\nexport const RETRIES = 5;\n' }, 'feat: retry more');
   commit(repo, { [pinPath]: pin(blob(), 'a comment only, so no case verdict can change') }, 'feat: re-pin');
   return { body, repo, pinPath };

@@ -57,14 +57,15 @@ describe('a Review-Finding trailer plus a later clean full round closes the find
     expect(before.w.status).toBe(3);
     logRow(g, 'review', { pass: 2, ...CLEAN });
     const { loop, w } = summaryThenWrite(g);
-    expect(loop.open).toEqual([{ id: ID, fingerprint: FP }]);
+    expect(loop.open).toBeUndefined();
+    expect(loop.trailer_fixed).toEqual([{ id: ID, fingerprint: FP }]);
     expect(w.status, w.stderr).toBe(0);
     expect(w.stderr).toContain('TRAILER_CLEAR: ' + ID + ' (fixed by ' + headOf(f).slice(0, 12));
     expect(extractReceipt(fs.readFileSync(g.body, 'utf8')).receipt?.cleared_by_trailer).toEqual([{ id: ID, commit: headOf(f), review: headOf(f) }]);
     // Value: protects=a later round that left anything open never clears by trailer, even with its findings in a findings file;
     //   fails_when=a round-2 row whose status says issues remain closes the trailer's finding; seam=clearByTrailer
     const rows = rowsOf(g), pass2 = rows.filter(r => r.skill === 'review').at(-1)!;
-    const byTrailer = (r2: Record<string, unknown>) => clearByTrailer(f.work, { head: headOf(f), baseRef: 'origin/main', rows: [...rows.filter(r => r !== pass2), r2], open: loop.open });
+    const byTrailer = (r2: Record<string, unknown>) => clearByTrailer(f.work, { head: headOf(f), baseRef: 'origin/main', rows: [...rows.filter(r => r !== pass2), r2], open: loop.trailer_fixed });
     expect(byTrailer(pass2)).toHaveLength(1);
     expect(byTrailer({ ...pass2, status: 'issues_found', findings_open: 1, findings_file: '/tmp/f.jsonl', status_source: 'derived' })).toEqual([]);
     expect(byTrailer({ ...pass2, findings: [{ fingerprint: 'src/x.ts:9:style', severity: 'INFORMATIONAL', action: 'open' }] })).toEqual([]);

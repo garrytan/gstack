@@ -47,7 +47,7 @@ test('write without a session kind records what gstack-session-kind prints (#354
   expect(kind.status, kind.stderr).toBe(0);
   const body = path.join(tmp, 'body.md');
   fs.writeFileSync(body, '## Summary\n');
-  const w = runScriptSync(path.join(ROOT, 'bin', 'gstack-ship-receipt'), ['write', '--pr', '1', '--base', 'main', '--body', body, '--json'], {
+  const w = runScriptSync(path.join(ROOT, 'bin', 'gstack-ship-receipt'), ['write', '--pr', '1', '--base', 'main', '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}', '--body', body, '--json'], {
     cwd: repo, env, encoding: 'utf8', timeout: 120_000,
   });
   expect(w.error).toBeUndefined();

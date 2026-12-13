@@ -640,7 +640,8 @@ export function rulingGap(
  */
 export function reviewFreshness(rec: Record<string, any>, currentWtree: string, ruled: ReadonlySet<string> = new Set(), gated: ReadonlySet<string> = new Set(),
   baseMerged?: (rec: Record<string, any>, reviewedWtree: string) => { ok: true; note: string } | { ok: false; why: string },
-  hasEmptyPrDiff?: (path: string) => boolean): { status: string; reason: string } | undefined {
+  hasEmptyPrDiff?: (path: string) => boolean,
+  opts?: { ledgerBlockers?: readonly string[] }): { status: string; reason: string } | undefined {
   if (!DIFF_REVIEWS.has(rec.skill)) return;
   if (rec.skill === 'ship') return { status: 'UNVERIFIED', reason: 'ship telemetry is not a review pass' };
   const binding = rec.review_binding;
@@ -669,9 +670,19 @@ export function reviewFreshness(rec: Record<string, any>, currentWtree: string, 
   rec = cleared;
   const open = typeof rec.findings_open === 'number' ? rec.findings_open : rec.issues_found;
   if (rec.status !== 'clean' || open > 0 || rec.critical > 0 ||
+      Number(rec.unresolved ?? 0) > 0 || Number(rec.critical_gaps ?? 0) > 0 ||
       (rec.skill === 'codex-review' && rec.findings > (rec.findings_fixed ?? 0)) ||
       (Array.isArray(rec.findings) && rec.findings.some(f => unresolvedFinding(f, rowOutsideDiff)))) {
     return { status: 'UNVERIFIED', reason: 'review has unresolved findings or did not finish clean' };
+  }
+  if (rec.status_source === 'claimed' && opts?.ledgerBlockers?.length) {
+    const listed = new Set((Array.isArray(rec.findings) ? rec.findings : [])
+      .filter(f => record(f) && typeof f.ledger_id === 'string' && f.ledger_id)
+      .map(f => f.ledger_id as string));
+    const missing = opts.ledgerBlockers.filter(id => !listed.has(id));
+    if (missing.length) {
+      return { status: 'UNVERIFIED', reason: `claimed clean row (status_source=claimed) conflicts with review ledger blocker(s): ${missing.slice(0, 5).join(', ')}` };
+    }
   }
   return { status: 'CURRENT', reason: merged ? `completed clean pass; ${merged}` : 'completed clean pass on unchanged content' };
 }

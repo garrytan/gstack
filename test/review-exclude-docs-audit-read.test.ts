@@ -39,7 +39,7 @@ function auditedAfterReview(lines = ['A token is read from the store and retried
   commit(repo, {}, 'docs audit');
   const head = repo.git('rev-parse', 'HEAD');
   const body = path.join(repo.root, 'body.md');
-  const writeReceipt = (extra: string[] = []) => runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '10059', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body,
+  const writeReceipt = (extra: string[] = []) => runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '10059', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}', '--body', body,
     '--review-exclude', reviewed, '--docs-post', post, '--docs-pre', pre,
     '--review-targeted', JSON.stringify({ classes: ['money', 'gate', 'auth', 'secret'], rules: 'r', brief_sha: 'a'.repeat(64), status: 'done', findings: 0, raised_by: 'targeted', head }), ...extra]);
   const record = (over: Record<string, unknown>) => { const f = path.join(repo.root, 'docs-read.json'); fs.writeFileSync(f, JSON.stringify({ head, paths: [DOC], reviewer: 'claude-opus-5-5', verdict: 'clean', ...over })); return f; };
@@ -210,7 +210,7 @@ describe('gstack-ship-receipt write binds review_exclude when only verified rule
     const post = path.join(s.repo.root, 'ship-docs-1-post.json');
     const pre = path.join(s.repo.root, 'docs-audit.json');
     const writeAtHead = (extra: string[] = []) => runBin(s.repo, 'gstack-ship-receipt', [
-      'write', '--pr', '10059', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', s.body,
+      'write', '--pr', '10059', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}', '--body', s.body,
       '--review-exclude', s.reviewed, '--docs-post', post, '--docs-pre', pre,
       '--review-targeted', JSON.stringify({ classes: ['money', 'gate', 'auth', 'secret'], rules: 'r', brief_sha: 'a'.repeat(64), status: 'done', findings: 0, raised_by: 'targeted', head }),
       ...extra,

@@ -77,7 +77,7 @@ function stamp(repo: FixtureRepo, edits: { plugin?: string; notice?: string; boo
 }
 const docsAudit = (repo: FixtureRepo, line = 'Read the overview first, then the walkthrough.') => commit(repo, { 'docs/run-order.md': `# Run order\n\n${line}\n` }, 'Step 14.5 docs audit');
 
-const write = (repo: FixtureRepo, record: string) => runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'unattended', '--review-targeted', `@${record}`, '--json']);
+const write = (repo: FixtureRepo, record: string) => runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}', '--review-targeted', `@${record}`, '--json']);
 const dispatches = (out: string) => out.split('\n').filter(l => l.startsWith('DISPATCH: '));
 
 describe('GST-1702: release stamps and a docs-audit edit after the targeted read carry its record', () => {

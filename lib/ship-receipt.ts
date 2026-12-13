@@ -21,6 +21,7 @@ import { stampFileKind, versionStampOnly } from './pregate/stamp-only';
 import { stampOnlyLine, type BranchSide } from './stamp-only';
 import { outsideVoiceProblem } from './outside-voice-record';
 import { validateRunManifest, verifyReceiptManifestBinding, type RunManifest } from './run-manifest';
+import { cmpVersion, parseVersion } from './version-source';
 
 export const RECEIPT_FENCE = 'gstack-ship-receipt';
 
@@ -72,7 +73,55 @@ export function orderReceipt(input: Partial<ShipReceipt> & { docs?: unknown; run
   return { schema_version: 1, ...out } as ShipReceipt;
 }
 
-export function validateReceipt(receipt: unknown): ValidationError[] {
+export const REVIEW_LOOP_REQUIRED_VERSION = '1.111.1.0';
+
+export function requiresReviewLoop(r: Pick<ShipReceipt, 'base_red' | 'review_depth'>): boolean {
+  if (r.base_red) return false;
+  const rd = r.review_depth;
+  if (!rd) return false;
+  if (rd.depth === 'platform' || rd.mode === 'platform' || rd.mode === 'lean') return false;
+  if (rd.depth === 'light' || (rd.class === 'docs' && !rd.risk?.length)) return false;
+  return rd.depth === 'full' || rd.class === 'gate';
+}
+
+export function isPreCutoffReviewLoopReceipt(r: Pick<ShipReceipt, 'gstack_version'>): boolean {
+  if (r.gstack_version === undefined) return true;
+  if (typeof r.gstack_version !== 'string') return false;
+  const parsed = parseVersion(r.gstack_version);
+  const cutoff = parseVersion(REVIEW_LOOP_REQUIRED_VERSION)!;
+  return parsed !== null && cmpVersion(parsed, cutoff) < 0;
+}
+
+export function reviewLoopProblems(r: Partial<ShipReceipt>, opts: { enforce?: boolean } = {}): ValidationError[] {
+  if (!opts.enforce && isPreCutoffReviewLoopReceipt(r)) return [];
+  const errors: ValidationError[] = [];
+  const loop = r.review_loop;
+  const need = requiresReviewLoop(r);
+  if (need && !loop) {
+    errors.push({
+      code: 'RECEIPT_INVALID',
+      path: 'ship-receipt.review_loop',
+      message: `required ${r.review_depth?.depth ?? 'full'}/${r.review_depth?.mode ?? 'panel'}/${r.review_depth?.class ?? 'gate'} receipt is missing review_loop (pass --review-loop @<gstack-review-scope summary --out file>)`,
+    });
+    return errors;
+  }
+  if (!loop) return errors;
+  if (need && loop.passes < 1) {
+    errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop.passes', message: 'required receipt review_loop must record passes >= 1' });
+  }
+  if (typeof loop.ledgers_read === 'number' && loop.ledgers_read < 1) {
+    errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop.ledgers_read', message: 'review_loop.ledgers_read must be >= 1 when present' });
+  }
+  if (typeof loop.unrecorded === 'number' && loop.unrecorded > 0) {
+    errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop.unrecorded', message: `review_loop has unrecorded=${loop.unrecorded} undisposed blocking finding(s)` });
+  }
+  if (typeof loop.unbound === 'number' && loop.unbound > 0) {
+    errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop.unbound', message: `review_loop has unbound=${loop.unbound} unbound review record(s)` });
+  }
+  return errors;
+}
+
+export function validateReceipt(receipt: unknown, opts: { enforceReviewLoop?: boolean } = {}): ValidationError[] {
   const errors: ValidationError[] = [];
   checkSchema(receipt, ARTIFACT_SCHEMAS['ship-receipt'], '', errors, 'ship-receipt');
   const voice = receipt && typeof receipt === 'object' ? (receipt as Record<string, unknown>).outside_voice : undefined;
@@ -86,6 +135,9 @@ export function validateReceipt(receipt: unknown): ValidationError[] {
     for (const m of verifyReceiptManifestBinding(receipt as Record<string, unknown>)) {
       errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.run_manifest', message: m.reason });
     }
+  }
+  if (receipt && typeof receipt === 'object' && !Array.isArray(receipt) && !errors.some(e => e.path.includes('review_loop') || e.path.includes('review_depth'))) {
+    errors.push(...reviewLoopProblems(receipt as Partial<ShipReceipt>, { enforce: opts.enforceReviewLoop }));
   }
   return errors;
 }

@@ -322,13 +322,16 @@ describe('pass-scoped ledger_id CLI enforcement and end-to-end receipt agreement
     fs.writeFileSync(logFileOf(f, run), legacyRows.map(r => JSON.stringify(r) + '\n').join(''));
 
     const loopFile = path.join(f.root, 'ambiguous-loop.json');
-    const sum = run('gstack-review-scope', ['summary', '--since', since, '--run', runDir, '--out', loopFile]);
-    expect(sum.status, sum.stderr).toBe(EXIT.ok);
+    const sum = run('gstack-review-scope', ['summary', '--since', since, '--run', runDir, '--out', loopFile, '--json']);
+    expect(sum.status, sum.stderr).toBe(EXIT.refused);
     expect(sum.stderr).toContain('REVIEW_SCOPE_UNBOUND:');
-    const loop = JSON.parse(fs.readFileSync(loopFile, 'utf8'));
+    expect(sum.stderr).toContain('(REVIEW_SCOPE_LEDGER;');
+    expect(fs.existsSync(loopFile)).toBe(false);
+    const loop = JSON.parse(sum.stdout);
     expect(loop.open).toEqual(['src/b.ts:20:outside-voice']);
     expect(loop.unrecorded).toBe(1);
     expect(loop.unbound?.length).toBeGreaterThanOrEqual(1);
+    fs.writeFileSync(loopFile, JSON.stringify(loop));
 
     // Must refuse with RECEIPT_BLOCKER_OPEN naming src/b.ts:20:outside-voice, NEVER falsely REVIEW_CLEAR via src/a.ts's fix.
     const body = path.join(f.root, 'body.md');
@@ -376,12 +379,15 @@ describe('pass-scoped ledger_id CLI enforcement and end-to-end receipt agreement
     fs.writeFileSync(logFileOf(f, run), legacyRows.map(r => JSON.stringify(r) + '\n').join(''));
 
     const loopFile = path.join(f.root, 'unclassified-loop.json');
-    const sum = run('gstack-review-scope', ['summary', '--since', since, '--run', runDir, '--out', loopFile]);
-    expect(sum.status, sum.stderr).toBe(EXIT.ok);
+    const sum = run('gstack-review-scope', ['summary', '--since', since, '--run', runDir, '--out', loopFile, '--json']);
+    expect(sum.status, sum.stderr).toBe(EXIT.refused);
     expect(sum.stderr).toContain('REVIEW_SCOPE_UNBOUND:');
-    const loop = JSON.parse(fs.readFileSync(loopFile, 'utf8'));
+    expect(sum.stderr).toContain('(REVIEW_SCOPE_LEDGER;');
+    expect(fs.existsSync(loopFile)).toBe(false);
+    const loop = JSON.parse(sum.stdout);
     expect(loop.open).toEqual(['src/b.ts:20:outside-voice']);
     expect(loop.unrecorded).toBe(1);
+    fs.writeFileSync(loopFile, JSON.stringify(loop));
 
     const body = path.join(f.root, 'body.md');
     fs.writeFileSync(body, 'Fixes a state transition.\n');
@@ -580,6 +586,8 @@ describe('pass-scoped ledger_id CLI enforcement and end-to-end receipt agreement
     expect(loop.unbound).toBeUndefined();
     expect(loop.open).toEqual([
       { id: 'p1/outside-voice#1', fingerprint: 'src/a.ts:10:outside-voice' },
+    ]);
+    expect(loop.trailer_fixed).toEqual([
       { id: 'p1/specialist-batched#1', fingerprint: 'src/b.ts:10:missing-guard' },
     ]);
 
@@ -696,7 +704,8 @@ describe('pass-scoped ledger_id CLI enforcement and end-to-end receipt agreement
     const sum = run('gstack-review-scope', ['summary', '--since', since, '--run', runDir, '--out', loopFile]);
     expect(sum.status, sum.stderr).toBe(EXIT.ok);
     const loop = JSON.parse(fs.readFileSync(loopFile, 'utf8'));
-    expect(loop.open).toEqual([{ id: 'p1/outside-voice#1', fingerprint: 'src/a.ts:10:outside-voice' }]);
+    expect(loop.open).toBeUndefined();
+    expect(loop.trailer_fixed).toEqual([{ id: 'p1/outside-voice#1', fingerprint: 'src/a.ts:10:outside-voice' }]);
     expect(loop.fixed).toBe(1);
 
     const body = path.join(f.root, 'body.md');

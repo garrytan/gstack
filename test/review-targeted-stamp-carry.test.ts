@@ -56,7 +56,7 @@ function restampTo(repo: FixtureRepo, version = '1.2.5.0'): void {
   expect(fs.readFileSync(path.join(repo.work, 'src', 'meta.ts'), 'utf8')).toBe(`export const CHARGE_SINCE = '${version}';\n`);
 }
 
-const write = (repo: FixtureRepo, record: string) => runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'unattended', '--review-targeted', `@${record}`, '--json']);
+const write = (repo: FixtureRepo, record: string) => runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}', '--review-targeted', `@${record}`, '--json']);
 /** The plan after a clean round 2, with the documented recovery flags: the commit the reader read and its targeted patch-id. */
 const planAfter = (repo: FixtureRepo, read: string, ran: string) => runBin(repo, 'gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--range-base', read, '--targeted-ran', ran]);
 const dispatches = (out: string) => out.split('\n').filter(l => l.startsWith('DISPATCH: '));

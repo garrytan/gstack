@@ -50,7 +50,13 @@ function branchWith(rows: object[]): FixtureRepo {
   return repo;
 }
 const summary = (repo: FixtureRepo, ...args: string[]) => runBin(repo, 'gstack-review-scope', ['summary', '--since', SINCE, '--json', ...args]);
-const loop = (r: { status: number | null; out: string; err: string }) => { expect(r.err).not.toContain('(REVIEW_SCOPE_'); expect(r.status).toBe(EXIT.ok); return JSON.parse(r.out); };
+const loop = (r: { status: number | null; out: string; err: string }) => {
+  const parsed = JSON.parse(r.out);
+  const failClosed = Boolean(parsed.unrecorded || parsed.unbound?.length || r.err.includes('REVIEW_ROWS_MISSING:'));
+  if (failClosed) { expect(r.status).toBe(EXIT.refused); expect(r.err).toContain('(REVIEW_SCOPE_LEDGER;'); }
+  else { expect(r.err).not.toContain('(REVIEW_SCOPE_'); expect(r.status).toBe(EXIT.ok); }
+  return parsed;
+};
 
 const CLEAN = 'NO FINDINGS';
 const OUTSIDE_CLEAN = 'No issues found in the diff.\nRecommendation: ship because no finding reaches the floor';
@@ -135,7 +141,8 @@ describe('GST-951: the receipt counts every blocker the readers found', () => {
     const s = loop(summary(repo, '--run', run));
     expect(s).toMatchObject({ passes: 2, blocking_found: 7, noted: 11, fixed: 0, unrecorded: 7, ledgers_read: 2, rounds: 2 });
     const line = runBin(repo, 'gstack-review-scope', ['summary', '--since', SINCE, '--run', run]);
-    expect(line.out.trim()).toBe('REVIEW_LOOP: passes=2 blocking_found=7 deferred=0 noted=11 fixed=0 scope=frozen unrecorded=7 ledgers_read=2 fix_checks=3');
+    expect(line.status).toBe(EXIT.refused);
+    expect(line.err).toContain('REVIEW_LOOP: passes=2 blocking_found=7 deferred=0 noted=11 fixed=0 scope=frozen unrecorded=7 ledgers_read=2 fix_checks=3');
     expect(parseReviewLoop(s)).toMatchObject({ blocking_found: 7, unrecorded: 7, ledgers_read: 2, rounds: 2 });
   });
 

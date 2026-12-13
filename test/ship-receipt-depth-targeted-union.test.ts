@@ -144,7 +144,7 @@ describe('parseReviewTargeted union of plainDocsSince and ruledChangeSince', () 
     fs.writeFileSync(body, '## Summary\n\nUpdate.\n\n' + rulings.out + '\n');
     const written = runBin(repo, 'gstack-ship-receipt', [
       'write', '--pr', '7', '--base', 'main', '--version', '1.2.3.0',
-      '--session-kind', 'unattended', '--body', body,
+      '--session-kind', 'unattended', '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}', '--body', body,
       '--review-targeted', JSON.stringify(targetedRecord(passHead)),
     ], ENV);
     expect(written.status, written.err).toBe(EXIT.ok);

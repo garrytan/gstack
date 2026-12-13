@@ -53,7 +53,7 @@ import { approvalForReceipt } from '../lib/approval-citations';
 import {
   CARRY_NAMED_PATHS,
   bindReceipt, carryReceipt, recheckCarried, classifyCarryPath, computeCensus, extractReceipt, landedStackParent, missingIssueLines, orderReceipt, parseReviewLoop, placeReceipt, planCarry, planTreeCarry,
-  publicReceiptLeaks, RUNS_FENCE, receiptIssuesFrom, receiptRuns, receiptSummaryLine, renderCensus, renderReceiptBlock, runId, sameRun, sanitizePregateReceipt, syncPlainShipReceiptLine, unruledOpenBlockers, validateReceipt, type CensusPr,
+  publicReceiptLeaks, RUNS_FENCE, receiptIssuesFrom, receiptRuns, receiptSummaryLine, renderCensus, renderReceiptBlock, runId, sameRun, sanitizePregateReceipt, reviewLoopProblems, syncPlainShipReceiptLine, unruledOpenBlockers, validateReceipt, type CensusPr,
 } from '../lib/ship-receipt';
 import { checkDocsCaps, docsCapLine, docsExceptionLine, parseReceiptDocs } from '../lib/ship-receipt-docs';
 import { absorbedByBase, comparePath, contextPacket, PACKET_SECTION_CAP, readScopedReview, touchedPaths } from '../lib/ship-patch';
@@ -423,11 +423,15 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     const reviewLoop = loopRaw ? parseReviewLoop(loopRaw) : undefined;
     if (loopRaw && !reviewLoop) throw new Error('--review-loop needs integer passes, blocking_found and deferred (gstack-review-scope summary --out <file>, then @<file>)');
     const onHead = (ruledHead: string) => spawnSync('git', ['merge-base', '--is-ancestor', ruledHead, headSha ?? head], { cwd: repoRoot, timeout: 30_000 }).status === 0;
-    const loopOpen: unknown[] = Array.isArray(loopRaw?.open) ? loopRaw.open : [];
-    const rows = loopOpen.length && unruledOpenBlockers(loopRaw, ruledNotes, onHead).length ? reviewRows(repoRoot, base) ?? [] : [];
+    const loopOpen: unknown[] = [
+      ...(Array.isArray(loopRaw?.open) ? loopRaw.open : []),
+      ...(Array.isArray(loopRaw?.trailer_fixed) ? loopRaw.trailer_fixed : []),
+    ];
+    const loopForOpen = loopRaw && loopOpen.length ? { ...loopRaw, open: loopOpen } : loopRaw;
+    const rows = loopOpen.length && unruledOpenBlockers(loopForOpen, ruledNotes, onHead).length ? reviewRows(repoRoot, base) ?? [] : [];
     const shifted = rows.length && ruledNotes.length ? shiftedRulings(repoRoot, loopOpen, rows, ruledNotes, onHead) : [];
     for (const s of shifted) process.stderr.write(s.line + '\n');
-    const ruledOpen = unruledOpenBlockers(loopRaw, [...ruledNotes, ...shifted], onHead);
+    const ruledOpen = unruledOpenBlockers(loopForOpen, [...ruledNotes, ...shifted], onHead);
     const at = headSha ?? head, baseRef = `origin/${base.replace(/^origin\//, '')}`, run = flag(rest, '--run'), pr = Number(flag(rest, '--pr'));
     const blockers = loopOpen.filter((b: any) => ruledOpen.includes(typeof b === 'string' ? b : b?.id)) as Array<string | { id: string; fingerprint: string }>;
     const clearing = ruledOpen.length ? await import('../lib/review-trailer-clearing') : undefined;
@@ -503,6 +507,12 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   if (targetedVerdict.line.includes('(unchecked: ')) process.stderr.write(targetedVerdict.line + '\n');
   if (!targetedVerdict.ok) {
     process.stderr.write(`${targetedVerdict.line}\n${resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `${targetedVerdict.message}; run the targeted reader on HEAD and pass its record (--review-targeted @<gstack-review-dispatch verify --targeted-out file>); nothing written`)}\n`);
+    return EXIT.fail;
+  }
+  const loopErrors = reviewLoopProblems(receipt, { enforce: true });
+  if (loopErrors.length) {
+    for (const e of loopErrors) process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `${e.message} at ${e.path}`) + '\n');
+    process.stderr.write('gstack-ship-receipt write: nothing written\n');
     return EXIT.fail;
   }
   const body = bodyFile;

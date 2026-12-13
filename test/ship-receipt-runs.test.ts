@@ -76,7 +76,7 @@ describe('receipt runs block', () => {
     try {
       const body = path.join(repo.root, 'body.md');
       fs.writeFileSync(body, '## Summary\n\nSmall fix.\n');
-      const baseArgs = ['write', '--pr', '9', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'ship-retry', '--body', body];
+      const baseArgs = ['write', '--pr', '9', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}', '--run', 'ship-retry', '--body', body];
       const w1 = runBin(repo, 'gstack-ship-receipt', [...baseArgs, '--calls', '10', '--spend-usd', '1.5']);
       expect(w1.status, w1.err).toBe(EXIT.ok);
       const w2 = runBin(repo, 'gstack-ship-receipt', [...baseArgs, '--calls', '12', '--spend-usd', '1.8']);
@@ -132,7 +132,7 @@ describe('no_stop receipt field (K1)', () => {
       const ledger = path.join(repo.root, 'no-stop.json');
       fs.writeFileSync(ledger, JSON.stringify([{ class: 'stamp-only-carry', reason: 'restamp', evidence: 'commit abc' }, { class: 'pregate-flake-rerun', reason: 'r', evidence: 'run 1' }]));
       const body = path.join(repo.root, 'body.md');
-      const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '9', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--no-stop', `@${ledger}`, '--body', body]);
+      const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '9', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}', '--no-stop', `@${ledger}`, '--body', body]);
       expect([w.status, w.err], w.out).toEqual([EXIT.ok, expect.stringContaining('NO_STOP: dropped "stamp-only-carry"')]);
       expect(extractReceipt(fs.readFileSync(body, 'utf8')).receipt!.no_stop).toEqual([{ class: 'pregate-flake-rerun', reason: 'r', evidence: 'run 1' }]);
     } finally { cleanup(repo); }
@@ -145,7 +145,7 @@ describe('no_stop receipt field (K1)', () => {
     try {
       const body = path.join(repo.root, 'body.md');
       const rows = JSON.stringify([{ class: 'scoped-fix-check', reason: 'r', evidence: 'commit abc' }, { class: 'pregate-flake-rerun', reason: 'r', evidence: 'run 1' }]);
-      const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '9', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--no-stop', rows, '--body', body]);
+      const w = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '9', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}', '--no-stop', rows, '--body', body]);
       expect([w.status, w.err], w.out).toEqual([EXIT.ok, expect.stringContaining('NO_STOP: dropped "scoped-fix-check"')]);
       expect(extractReceipt(fs.readFileSync(body, 'utf8')).receipt!.no_stop).toEqual([{ class: 'pregate-flake-rerun', reason: 'r', evidence: 'run 1' }]);
     } finally { cleanup(repo); }
