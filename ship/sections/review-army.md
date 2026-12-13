@@ -18,9 +18,8 @@ Finish the complete review and QA before applying any fix in Step 9.4.
 **Review plan.** Pass 1 runs `~/.claude/skills/gstack/bin/gstack-review-plan
 --base <base>`, plus `--depth-floor <d>` on every plan run when the /ship prompt
 gave `--depth-floor <d>` (it only raises), and Step 1's `PR_REVIEW_FLAGS:` on every plan run (the branch/PR's
-earlier rounds; once the branch round ledger has 2/2 rounds, a third automated full dispatch stops with `PR_ROUND_CAP`
-for Captain/human disposition; only a PR-body-only `--prior-full 2` route without 2/2 local branch rounds gets one `READ_ONLY:`
-full review with no fix round, and `PR_ROUND_CAP` stops for the lane, never the owner). There are no round or fix-check grants (GST-3562 part 4); follow the plan's `NEXT:`. Add `--declare-risk <classes>` when the diff touches a risk
+earlier rounds; once 2/2 rounds are known from either the branch round ledger or PR history, a third automated full
+dispatch stops before launch with `PR_ROUND_CAP` for Captain/human disposition, never the owner). There are no round or fix-check grants (GST-3562 part 4); follow the plan's `NEXT:`. Add `--declare-risk <classes>` when the diff touches a risk
 class the plan's `REVIEW_DEPTH:` misses (spend it reserves or binds: `money`), and give Step 16's
 receipt write the same flag; a repeat uses the plan run that picked it.
 Round 2 is always a `full` pass on the range, never a scoped one: every reader it plans is in the pass's manifest.
@@ -836,9 +835,9 @@ with each flag that holds (`--fixed-blocking`, `--fixed-below`, `--blocking-open
 logged a CRITICAL, `--adversarial-ran` once Step 11's native pass ran, `--reviewed-numbers <fp>`,
 `--depth-floor <d>` when given), `--range-base $PASS_HEAD` and `--pass1-depth <pass 1's REVIEW_DEPTH>`;
 its `NEXT:` alone picks the next decision: `stop` 2, `full` 3, `done` 4, `platform` 4. `voices` 4: Step 11 runs before the stop or done.
-Any code change after round 1 gets a full round 2; once two rounds are recorded in the branch round ledger,
-a third automated full dispatch stops with `PR_ROUND_CAP` for Captain/human disposition (a PR-body-only `--prior-full 2`
-route without 2/2 local branch rounds still gets `READ_ONLY:` with no fix round); after it the PR ships with its open notes or the lane's Captain rules.
+Any code change after round 1 gets a full round 2; once two rounds are known from either the branch round ledger
+or PR history, a third automated full dispatch stops before launch with `PR_ROUND_CAP` for Captain/human disposition;
+after round 2 the PR ships with its open notes or the lane's Captain rules.
 Other scopes apply decisions 2–4 in order.
 
 1. **Dispatched reviewer output missing:** STOP and name each failed specialist or

@@ -46,6 +46,7 @@ import { defaultRoots, foundLines, ignoredLines, inventory, quarantineStage, rer
 import { REVIEW_DIFF_MAX_BYTES, ceilingContext, disclosureDigest, disclosureLine, parseTail, readSelection, tooLargeLine, unreadableLine, type PlanExclude, type ReaderDiff, type SliceNote } from '../lib/review-exclude';
 import { logShipCall } from '../lib/ship-call-log';
 import { activeRunId, evaluateDispatchGate, recordCapRefusal, recordDispatchedRound } from '../lib/branch-review-rounds';
+import { parsePlanHistoryArgs } from '../lib/branch-review-starts';
 
 logShipCall('gstack-review-dispatch');
 
@@ -568,8 +569,9 @@ function pass(): number {
   const fixChecks = step === 'fix-check' ? [] : p.dispatches.filter(d => d.role === 'fix-check');
   const planLines = [...text.stdout.trimEnd().split('\n'), ...fixChecks.map(d => `FIX_CHECK: planned effort=${d.effort} (Step 3.5 runs it on its own; not in this manifest)`)];
   const root = git(['rev-parse', '--show-toplevel'])?.trim() ?? process.cwd();
+  const planHistory = parsePlanHistoryArgs(planArgs);
   if (p.branch_round_cap?.blocked) {
-    recordCapRefusal(root, process.env, { run: activeRunId(root), reason: p.branch_round_cap.reason ?? 'PR_ROUND_CAP' });
+    recordCapRefusal(root, process.env, { run: activeRunId(root), reason: p.branch_round_cap.reason ?? 'PR_ROUND_CAP', ...planHistory });
     process.stdout.write(planLines.join('\n') + '\n');
     process.stderr.write(`gstack-review-dispatch pass: ${p.branch_round_cap.reason ?? 'PR_ROUND_CAP'}\n`);
     return EXIT.refused;
@@ -581,7 +583,7 @@ function pass(): number {
   if (step === 'full' || step === 'scoped') {
     const admitted = recordDispatchedRound(root, process.env, {
       out, passId: id, ledger: passLedger, merged: passMerged, base,
-      run: activeRunId(root), voicesOnly: own.includes('--voices'), nextStep: step,
+      run: activeRunId(root), voicesOnly: own.includes('--voices'), nextStep: step, ...planHistory,
     });
     if (!admitted.ok) {
       process.stdout.write(admitted.gate.lines.join('\n') + '\n');
@@ -591,9 +593,9 @@ function pass(): number {
     for (const l of admitted.gate.lines) if (!planLines.includes(l)) planLines.push(l);
     if (admitted.round) admittedRound = { id: admitted.round.id, head: admitted.round.head, tree: admitted.round.tree };
   } else {
-    const passGate = evaluateDispatchGate(root, process.env, { kind: 'pass', out, passId: id, voicesOnly: own.includes('--voices'), nextStep: step });
+    const passGate = evaluateDispatchGate(root, process.env, { kind: 'pass', out, passId: id, voicesOnly: own.includes('--voices'), nextStep: step, ...planHistory });
     if (passGate && !passGate.allowed) {
-      recordCapRefusal(root, process.env, { run: activeRunId(root), reason: passGate.reason });
+      recordCapRefusal(root, process.env, { run: activeRunId(root), reason: passGate.reason, ...planHistory });
       process.stdout.write(passGate.lines.join('\n') + '\n');
       process.stderr.write(`gstack-review-dispatch pass: ${passGate.reason ?? 'PR_ROUND_CAP'}\n`);
       return EXIT.refused;

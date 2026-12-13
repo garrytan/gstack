@@ -149,7 +149,14 @@ function integrate(cwd: string, base: string, run: string | undefined, r: Report
     histLines.forEach(l => r.add(l));
     const reused = histLines.find(l => l.startsWith('PR_REVIEW_RUN_USED: '));
     if (reused) { r.stop(`${reused.slice('PR_REVIEW_RUN_USED: '.length)} in PR #${n}'s body: a run id names one /ship run, so each head's rounds count once; start this /ship with a new --run id (gstack-evals#406)`); return false; }
-    if (hist.status !== 0 || !histLines.some(l => l.startsWith('PR_REVIEW_FLAGS: '))) r.add('PR_REVIEW_FLAGS: --prior-rounds 0').add(`PR_REVIEW_ROUTE: first (history unavailable: ${firstLine(hist.stderr) || `gstack-ship-receipt history exit ${hist.status}`}; the plan counts this run's rounds only)`);
+    if (hist.status !== 0 || !histLines.some(l => l.startsWith('PR_REVIEW_FLAGS: '))) {
+      const localSummary = (() => { try { return readBranchRoundSummary(cwd, process.env); } catch { return null; } })();
+      if (localSummary && (localSummary.rounds > 0 || localSummary.unconsumed_starts.length > 0)) {
+        for (const l of branchPreflightLines(localSummary)) r.add(l);
+      } else {
+        r.add('PR_REVIEW_FLAGS: --prior-rounds 0').add(`PR_REVIEW_ROUTE: first (history unavailable: ${firstLine(hist.stderr) || `gstack-ship-receipt history exit ${hist.status}`}; the plan counts this run's rounds only)`);
+      }
+    }
     if (line.startsWith('CARRY: would carry')) {
       r.next(`carry route (Step 1.4): fix what the base merge broke (CHANGELOG, size caps), commit, gstack-ship-release push --branch ${branch} --early, gstack-ci-carry wait --base ${base} (CI_CARRY: none is not a stop), gstack-pregate --allow-repo-commands, then gstack-ship-receipt carry --pr ${n} --base ${base} --pregate .gstack/tmp/pregate.json`);
       return false;

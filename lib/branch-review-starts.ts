@@ -38,12 +38,61 @@ export function classifyReviewLogRowStatus(
   open: readonly string[],
 ): 'clean' | 'issues_found' | 'stopped' {
   if (open.length > 0 || row.status === 'issues_found') return 'issues_found';
-  const bindingState = typeof row.review_binding?.state === 'string' ? row.review_binding.state.trim().toLowerCase() : undefined;
-  const incompleteBinding = bindingState !== undefined && bindingState !== 'verified';
+  const bindingState = typeof row.review_binding?.state === 'string' ? row.review_binding.state.trim().toLowerCase() : '';
   const rawStatus = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
-  const nonCleanStatus = rawStatus !== '' && rawStatus !== 'clean' && rawStatus !== 'passed';
-  if (row.completed === false || row.converged === false || incompleteBinding || nonCleanStatus) return 'stopped';
+  const cleanStatus = rawStatus === 'clean' || rawStatus === 'passed';
+  if (row.completed !== true || row.converged !== true || bindingState !== 'verified' || !cleanStatus) return 'stopped';
   return 'clean';
+}
+
+export function readLedgerFileJson<T extends { v: 1; branch: string; slug: string; updated_at: string; rounds: unknown[]; stops: unknown[]; external_prior_rounds?: number; external_prior_full?: number }>(
+  file: string,
+  branch: string,
+  slug: string,
+): T {
+  const empty = (): T => ({ v: 1, branch, slug, updated_at: new Date().toISOString(), rounds: [], stops: [] }) as unknown as T;
+  if (!fs.existsSync(file)) return empty();
+  const raw = fs.readFileSync(file, 'utf8').trim();
+  if (!raw) return empty();
+  const parsed = JSON.parse(raw) as Partial<T>;
+  if (!parsed || parsed.v !== 1 || !Array.isArray(parsed.rounds) || !Array.isArray(parsed.stops)) {
+    throw new Error(`branch review round ledger ${file} is malformed`);
+  }
+  return {
+    v: 1,
+    branch: typeof parsed.branch === 'string' ? parsed.branch : branch,
+    slug: typeof parsed.slug === 'string' ? parsed.slug : slug,
+    updated_at: typeof parsed.updated_at === 'string' ? parsed.updated_at : new Date().toISOString(),
+    rounds: parsed.rounds,
+    stops: parsed.stops,
+    ...(typeof parsed.external_prior_rounds === 'number' && parsed.external_prior_rounds > 0 ? { external_prior_rounds: parsed.external_prior_rounds } : {}),
+    ...(typeof parsed.external_prior_full === 'number' && parsed.external_prior_full > 0 ? { external_prior_full: parsed.external_prior_full } : {}),
+  } as unknown as T;
+}
+
+export function writeLedgerFileJson(file: string, ledger: { updated_at: string }): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  ledger.updated_at = new Date().toISOString();
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(ledger, null, 2) + '\n', { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+export function parsePlanHistoryArgs(args: readonly string[]): { priorRounds: number; priorFull: number; pass: number; last: 'none' | 'full' } {
+  const readInt = (flag: string): number => {
+    const i = args.indexOf(flag);
+    if (i < 0 || i + 1 >= args.length) return 0;
+    const n = Number(args[i + 1]);
+    return Number.isInteger(n) && n >= 0 ? n : 0;
+  };
+  const lastIdx = args.indexOf('--last');
+  const lastVal = lastIdx >= 0 && lastIdx + 1 < args.length ? args[lastIdx + 1] : '';
+  return {
+    priorRounds: readInt('--prior-rounds'),
+    priorFull: readInt('--prior-full'),
+    pass: readInt('--pass'),
+    last: lastVal === 'full' ? 'full' : 'none',
+  };
 }
 
 export function rowOpenBlockers(row: Record<string, any>): string[] {
@@ -56,25 +105,77 @@ export function rowOpenBlockers(row: Record<string, any>): string[] {
   return [...new Set(open)];
 }
 
+const rowCommitKey = (r: Record<string, any>): string =>
+  typeof r.commit_full === 'string' && SHA40_RE.test(r.commit_full)
+    ? r.commit_full.toLowerCase()
+    : (typeof r.commit === 'string' && HEX_COMMIT_RE.test(r.commit) ? r.commit.toLowerCase() : '');
+
+const rowTreeKey = (r: Record<string, any>): string => {
+  if (typeof r.tree === 'string' && SHA40_RE.test(r.tree)) return r.tree.toLowerCase();
+  if (typeof r.review_binding?.end_wtree === 'string' && SHA40_RE.test(r.review_binding.end_wtree)) return r.review_binding.end_wtree.toLowerCase();
+  return '';
+};
+
 export function readShipReviewRows(reviewLogPath: string): Record<string, any>[] {
   if (!fs.existsSync(reviewLogPath)) return [];
   let text = '';
   try { text = fs.readFileSync(reviewLogPath, 'utf8'); } catch { return []; }
   const deduped = new Map<string, Record<string, any>>();
+  const coveredCommits = new Set<string>();
+  const coveredTrees = new Set<string>();
+  const voiceRows: Array<{ row: Record<string, any>; commit: string; tree: string }> = [];
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     let r: Record<string, any>;
     try { r = JSON.parse(line); } catch { continue; }
-    if (!r || typeof r !== 'object' || Array.isArray(r) || r.via !== 'ship' || r.skill !== 'review') continue;
-    const commit = typeof r.commit_full === 'string' && SHA40_RE.test(r.commit_full)
-      ? r.commit_full.toLowerCase()
-      : (typeof r.commit === 'string' && HEX_COMMIT_RE.test(r.commit) ? r.commit.toLowerCase() : '');
+    if (!r || typeof r !== 'object' || Array.isArray(r) || r.via !== 'ship') continue;
+    const commit = rowCommitKey(r);
     if (!commit) continue;
-    const key = JSON.stringify([r.pass ?? null, commit, (Array.isArray(r.findings) ? r.findings : []).map((f: any) => (f && typeof f === 'object' ? findingId(f) : '')).sort()]);
-    if (deduped.has(key)) deduped.delete(key);
-    deduped.set(key, r);
+    const tree = rowTreeKey(r);
+    if (r.skill === 'review') {
+      coveredCommits.add(commit);
+      coveredCommits.add(commit.slice(0, 7));
+      if (tree) coveredTrees.add(tree);
+      const key = JSON.stringify([r.pass ?? null, commit, (Array.isArray(r.findings) ? r.findings : []).map((f: any) => (f && typeof f === 'object' ? findingId(f) : '')).sort()]);
+      if (deduped.has(key)) deduped.delete(key);
+      deduped.set(key, r);
+    } else if (r.skill === 'codex-review') {
+      voiceRows.push({ row: r, commit, tree });
+    }
   }
-  return [...deduped.values()];
+  // Standalone Step 11 voice-only rounds (no Step 9 skill=review row on the same commit/tree) count once per commit/tree without fabricating skill=review.
+  const voiceGroups = new Map<string, Record<string, any>[]>();
+  for (const { row, commit, tree } of voiceRows) {
+    if (coveredCommits.has(commit) || coveredCommits.has(commit.slice(0, 7)) || (tree && coveredTrees.has(tree))) continue;
+    const gKey = tree || commit.slice(0, 12);
+    const list = voiceGroups.get(gKey) ?? [];
+    list.push(row);
+    voiceGroups.set(gKey, list);
+  }
+  const out = [...deduped.values()];
+  for (const group of voiceGroups.values()) {
+    const latest = group.at(-1)!;
+    const findingsById = new Map<string, Record<string, any>>();
+    let anyIssues = false;
+    let allClean = true;
+    for (const r of group) {
+      const open = rowOpenBlockers(r);
+      const cls = classifyReviewLogRowStatus(r, open);
+      if (cls === 'issues_found') anyIssues = true;
+      if (cls !== 'clean') allClean = false;
+      for (const f of Array.isArray(r.findings) ? r.findings : []) {
+        if (f && typeof f === 'object') findingsById.set(findingId(f), f);
+      }
+    }
+    out.push({
+      ...latest,
+      findings: [...findingsById.values()],
+      status: anyIssues ? 'issues_found' : allClean ? 'clean' : 'stopped',
+      completed: allClean ? true : latest.completed,
+      converged: allClean ? true : latest.converged,
+    });
+  }
+  return out;
 }
 
 export function readVoiceOpenBlockersAt(

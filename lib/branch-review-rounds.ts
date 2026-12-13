@@ -14,7 +14,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { branchKey, type Env } from './approval-record';
 import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin-context';
-import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, isInFlightPass1Start, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, readLedgerEvents, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowOpenBlockers, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
+import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, isInFlightPass1Start, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowOpenBlockers, writeLedgerFileJson, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
 export { MAX_INCOMPLETE_RETRIES, type UnconsumedReviewStart } from './branch-review-starts';
 import { gateKey, readGateDispositions, type GateDisposition } from './gate-dispositions';
 import { prReviewHistory, stopRowTime } from './pr-review-history';
@@ -59,6 +59,7 @@ export interface BranchRoundStop {
 export interface BranchRoundLedger {
   v: 1; branch: string; slug: string; updated_at: string;
   rounds: BranchReviewRound[]; stops: BranchRoundStop[];
+  external_prior_rounds?: number; external_prior_full?: number;
 }
 
 export interface ExactRevisionEvidence {
@@ -89,7 +90,8 @@ export interface DispatchGateOptions {
   kind: 'plan' | 'pass' | 'stage' | 'render';
   out?: string; passId?: string; manifestPath?: string; stage?: string; role?: string;
   voicesOnly?: boolean; auditOnly?: boolean; nextStep?: string;
-  pass?: number; last?: 'none' | 'full'; blockingOpen?: boolean; branch?: string; summary?: BranchRoundSummary;
+  pass?: number; last?: 'none' | 'full'; priorRounds?: number; priorFull?: number;
+  blockingOpen?: boolean; branch?: string; summary?: BranchRoundSummary;
 }
 
 function git(cwd: string, args: string[], timeout = 15_000): string | null {
@@ -176,34 +178,9 @@ export function branchRoundsPath(cwd: string, env: Env = process.env, explicitBr
   return { file, reviewLog, branch, slug };
 }
 
-const emptyLedger = (branch: string, slug: string): BranchRoundLedger =>
-  ({ v: 1, branch, slug, updated_at: new Date().toISOString(), rounds: [], stops: [] });
-
-export function readBranchRoundLedger(file: string, branch: string, slug: string): BranchRoundLedger {
-  if (!fs.existsSync(file)) return emptyLedger(branch, slug);
-  const raw = fs.readFileSync(file, 'utf8').trim();
-  if (!raw) return emptyLedger(branch, slug);
-  const parsed = JSON.parse(raw) as Partial<BranchRoundLedger>;
-  if (!parsed || parsed.v !== 1 || !Array.isArray(parsed.rounds) || !Array.isArray(parsed.stops)) {
-    throw new Error(`branch review round ledger ${file} is malformed`);
-  }
-  return {
-    v: 1,
-    branch: typeof parsed.branch === 'string' ? parsed.branch : branch,
-    slug: typeof parsed.slug === 'string' ? parsed.slug : slug,
-    updated_at: typeof parsed.updated_at === 'string' ? parsed.updated_at : new Date().toISOString(),
-    rounds: parsed.rounds,
-    stops: parsed.stops,
-  };
-}
-
-function writeBranchRoundLedger(file: string, ledger: BranchRoundLedger): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  ledger.updated_at = new Date().toISOString();
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(ledger, null, 2) + '\n', { mode: 0o600 });
-  fs.renameSync(tmp, file);
-}
+export const readBranchRoundLedger = (file: string, branch: string, slug: string): BranchRoundLedger =>
+  readLedgerFileJson<BranchRoundLedger>(file, branch, slug);
+const writeBranchRoundLedger = (file: string, ledger: BranchRoundLedger): void => writeLedgerFileJson(file, ledger);
 
 type DispatchState = 'completed' | 'incomplete_retryable' | 'in_progress';
 
@@ -296,10 +273,10 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       if (!target.evidence_paths.includes(reviewLogPath)) target.evidence_paths.push(reviewLogPath);
     } else {
       baseRecords.push({
-        id: `review-log:${commitFull.slice(0, 12)}:${row.pass ?? 'x'}:${stopRowTime(row) || rowAt}`,
+        id: `review-log:${commitFull.slice(0, 12)}:${row.pass ?? row.skill ?? 'x'}:${stopRowTime(row) || rowAt}`,
         round_kind: row.scope === 'scoped' ? 'scoped' : 'full',
         source: 'review-log',
-        pass_id: passTag,
+        pass_id: passTag ?? (typeof row.skill === 'string' && row.skill !== 'review' ? row.skill : undefined),
         head: commitFull,
         tree,
         wtree,
@@ -322,6 +299,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
     }
     records.push(r);
   }
+  records.sort((a, b) => (Date.parse(a.started_at) || 0) - (Date.parse(b.started_at) || 0));
   return { records, retryable };
 }
 
@@ -362,7 +340,7 @@ function buildExactEvidence(
 export function readBranchRoundSummary(
   cwd: string,
   env: Env = process.env,
-  opts: { branch?: string; prBody?: string; base?: string } = {},
+  opts: { branch?: string; prBody?: string; base?: string; priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full' } = {},
 ): BranchRoundSummary | null {
   const rev = readExactRevision(cwd, env, opts.branch);
   if (!rev) return null;
@@ -370,15 +348,17 @@ export function readBranchRoundSummary(
   const ledger = readBranchRoundLedger(loc.file, rev.branch, rev.slug);
   const { records } = reconcileRounds(cwd, ledger, loc.reviewLog, rev);
 
-  let rounds = records.length;
-  let full = records.filter(r => r.round_kind === 'full').length;
-  let scoped = records.filter(r => r.round_kind === 'scoped').length;
-  if (opts.prBody) {
-    const prh = prReviewHistory(opts.prBody);
-    rounds = Math.max(rounds, prh.rounds);
-    full = Math.max(full, prh.full);
-    scoped = Math.max(scoped, prh.scoped);
-  }
+  const extR = Math.max(0, ledger.external_prior_rounds ?? 0);
+  const extF = Math.max(0, ledger.external_prior_full ?? 0);
+  const prh = opts.prBody ? prReviewHistory(opts.prBody) : null;
+  const passedInRun = opts.last === 'full' ? Math.max(0, opts.pass ?? 0) : 0;
+  const flagPriorR = Math.max(opts.priorRounds ?? 0, prh?.rounds ?? 0);
+  const flagPriorF = Math.max(opts.priorFull ?? 0, prh?.full ?? 0);
+  const fromHistR = flagPriorR > 0 ? flagPriorR + passedInRun : 0;
+  const fromHistF = flagPriorF > 0 ? flagPriorF + passedInRun : 0;
+  const rounds = Math.max(records.length + extR, fromHistR, fromHistF);
+  const full = Math.max(records.filter(r => r.round_kind === 'full').length + extF, fromHistF);
+  const scoped = Math.max(records.filter(r => r.round_kind === 'scoped').length, prh?.scoped ?? 0);
 
   const preservedSet = new Set<string>();
   for (const r of records) for (const p of r.evidence_paths) if (p) preservedSet.add(p);
@@ -479,7 +459,7 @@ function checkManifestGate(
 }
 
 export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: DispatchGateOptions): DispatchGateResult | null {
-  const summary = opts.summary ?? readBranchRoundSummary(cwd, env, { branch: opts.branch });
+  const summary = opts.summary ?? readBranchRoundSummary(cwd, env, { branch: opts.branch, priorRounds: opts.priorRounds, priorFull: opts.priorFull, pass: opts.pass, last: opts.last });
   if (!summary) return null;
   const rev = summary.revision;
   const ledger = readBranchRoundLedger(summary.file, rev.branch, rev.slug);
@@ -557,13 +537,25 @@ function appendCapRefusalStop(ledger: BranchRoundLedger, summary: BranchRoundSum
   return true;
 }
 
-export function recordCapRefusal(cwd: string, env: Env = process.env, opts: { run?: string; reason?: string; branch?: string } = {}): BranchRoundSummary | null {
+function absorbExternalPrior(ledger: BranchRoundLedger, summary: BranchRoundSummary, priorRounds?: number, priorFull?: number): boolean {
+  const localR = summary.records.length;
+  const localF = summary.records.filter(r => r.round_kind === 'full').length;
+  const nextExtR = Math.max(ledger.external_prior_rounds ?? 0, Math.max(0, (priorRounds ?? 0) - localR));
+  const nextExtF = Math.max(ledger.external_prior_full ?? 0, Math.max(0, (priorFull ?? 0) - localF));
+  let dirty = false;
+  if (nextExtR > (ledger.external_prior_rounds ?? 0)) { ledger.external_prior_rounds = nextExtR; dirty = true; }
+  if (nextExtF > (ledger.external_prior_full ?? 0)) { ledger.external_prior_full = nextExtF; dirty = true; }
+  return dirty;
+}
+
+export function recordCapRefusal(cwd: string, env: Env = process.env, opts: { run?: string; reason?: string; branch?: string; priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full' } = {}): BranchRoundSummary | null {
   const held = withGateLock(cwd, () => {
     claimSlugForWrite(cwd, env);
-    const summary = readBranchRoundSummary(cwd, env, { branch: opts.branch });
+    const summary = readBranchRoundSummary(cwd, env, { branch: opts.branch, priorRounds: opts.priorRounds, priorFull: opts.priorFull, pass: opts.pass, last: opts.last });
     if (!summary) return null;
     const ledger = readBranchRoundLedger(summary.file, summary.branch, summary.slug);
-    if (appendCapRefusalStop(ledger, summary, opts.run ?? activeRunId(cwd), opts.reason)) {
+    const extDirty = absorbExternalPrior(ledger, summary, opts.priorRounds, opts.priorFull);
+    if (appendCapRefusalStop(ledger, summary, opts.run ?? activeRunId(cwd), opts.reason) || extDirty) {
       writeBranchRoundLedger(summary.file, ledger);
     }
     return summary;
@@ -574,13 +566,14 @@ export function recordCapRefusal(cwd: string, env: Env = process.env, opts: { ru
 export function recordDispatchedRound(
   cwd: string,
   env: Env,
-  opts: { out: string; passId: string; ledger: string; merged: string; base: string; run?: string; voicesOnly?: boolean; auditOnly?: boolean; nextStep?: string; branch?: string },
+  opts: { out: string; passId: string; ledger: string; merged: string; base: string; run?: string; voicesOnly?: boolean; auditOnly?: boolean; nextStep?: string; branch?: string; priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full' },
 ): { ok: true; gate: DispatchGateResult; round?: BranchReviewRound } | { ok: false; gate: DispatchGateResult } {
   const held = withGateLock(cwd, () => {
     claimSlugForWrite(cwd, env);
     const gate = evaluateDispatchGate(cwd, env, {
       kind: 'pass', out: opts.out, passId: opts.passId,
       voicesOnly: opts.voicesOnly, auditOnly: opts.auditOnly, nextStep: opts.nextStep, branch: opts.branch,
+      priorRounds: opts.priorRounds, priorFull: opts.priorFull, pass: opts.pass, last: opts.last,
     });
     if (!gate) return null;
     const summary = gate.summary;
@@ -589,10 +582,12 @@ export function recordDispatchedRound(
     const run = opts.run ?? activeRunId(cwd);
 
     if (!gate.allowed) {
-      if (appendCapRefusalStop(ledger, summary, run, gate.reason)) writeBranchRoundLedger(summary.file, ledger);
+      const extDirty = absorbExternalPrior(ledger, summary, opts.priorRounds, opts.priorFull);
+      if (appendCapRefusalStop(ledger, summary, run, gate.reason) || extDirty) writeBranchRoundLedger(summary.file, ledger);
       return { ok: false as const, gate };
     }
     if (gate.mode === 'non-round' || gate.mode === 'resume') return { ok: true as const, gate };
+    absorbExternalPrior(ledger, summary, opts.priorRounds, opts.priorFull);
 
     const outCanon = canonicalPath(opts.out);
     const ledgerCanon = canonicalPath(opts.ledger);

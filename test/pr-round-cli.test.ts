@@ -26,13 +26,13 @@ function repo() {
 }
 
 describe('gstack-review-plan with the PR round count', () => {
-  test('two prior full rounds plan one read-only full review of HEAD; --round-grant is refused (GST-3562 part 4)', () => {
+  test('two prior full rounds stop with PR_ROUND_CAP even with no local branch state; --round-grant is refused (GST-3562 part 4)', () => {
     const r = repo();
-    const ro = r.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2', '--pr', '5']);
-    expect(ro.status).toBe(0);
-    expect(ro.stdout).toMatch(/REVIEW_PLAN: class=\S+ pass=1 pr_rounds=2 next=full /);
-    expect(ro.stdout).toContain('read-only final review (R51)');
-    expect(ro.stdout).not.toContain('for the owner');
+    const stop = r.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2', '--pr', '5']);
+    expect(stop.status).toBe(0);
+    expect(stop.stdout).toMatch(/REVIEW_PLAN: class=\S+ pass=0 pr_rounds=2 next=stop /);
+    expect(stop.stdout).toMatch(/^NEXT: stop \(PR_ROUND_CAP:/m);
+    expect(stop.stdout).not.toMatch(/^DISPATCH: /m);
     expect(r.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2', '--pr', '5', '--round-grant', 'a-0123456789ab']).status).toBe(2);
     expect(r.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--prior-full', 'x']).status).toBe(2);
   });

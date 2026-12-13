@@ -158,7 +158,7 @@ function main(): number {
   const priorFull = Number(flag('--prior-full') ?? '0');
   if (![priorRounds, priorFull].every(n => Number.isInteger(n) && n >= 0)) { process.stderr.write('gstack-review-plan: --prior-rounds and --prior-full need integers >= 0 (PR_REVIEW_FLAGS: from gstack-ship-preflight)\n'); return EXIT.usage; }
   let branchSummary: ReturnType<typeof readBranchRoundSummary>;
-  try { branchSummary = readBranchRoundSummary(root, process.env); } catch (e: unknown) {
+  try { branchSummary = readBranchRoundSummary(root, process.env, { priorRounds, priorFull, pass, last }); } catch (e: unknown) {
     process.stderr.write(`gstack-review-plan: ${(e as Error)?.message ?? String(e)}\n`);
     return EXIT.fail;
   }
@@ -300,11 +300,14 @@ function main(): number {
     return EXIT.refused;
   }
   let branchGate: DispatchGateResult | null = null;
-  const hasBranchState = !!branchSummary && (branchSummary.rounds > 0 || branchSummary.unconsumed_starts.length > 0);
+  const hasPrHistory = priorRounds > 0 || priorFull > 0;
+  const hasBranchState = !!branchSummary && (branchSummary.rounds > 0 || branchSummary.unconsumed_starts.length > 0 || hasPrHistory);
   if (hasBranchState) {
-    branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, pass, last, blockingOpen: has('--blocking-open'), summary: branchSummary });
+    branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, pass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), summary: branchSummary });
     if (branchGate && !branchGate.allowed) {
-      plan.next = { step: 'stop', reason: branchGate.reason ?? 'PR_ROUND_CAP: two-round branch review cap reached' };
+      if (plan.next.step !== 'stop' || branchSummary.unconsumed_starts.length > 0) {
+        plan.next = { step: 'stop', reason: branchGate.reason ?? 'PR_ROUND_CAP: two-round branch review cap reached' };
+      }
       plan.dispatches = [];
     }
   }

@@ -1,4 +1,4 @@
 {
-  "bytes": 360,
-  "why": "Clarify branch round ledger 2/2 PR_ROUND_CAP stop vs PR-body-only READ_ONLY: route in ship/sections/review-army.md"
+  "why": "State the hard two-round branch and PR-history dispatch cap (PR_ROUND_CAP) in ship/sections/review-army.md",
+  "bytes": 164
 }
