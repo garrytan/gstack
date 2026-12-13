@@ -1272,7 +1272,11 @@ export function resolveBaseBranchMergeBase(repoRoot: string, baseBranch: string)
   }
   const topLevel = top.stdout.trim();
   const gitOpts = { cwd: topLevel, encoding: 'utf8' as const, timeout: 30_000, maxBuffer: 64 * 1024 * 1024 };
-  const candidates = base.startsWith('origin/') ? [base] : [`origin/${base}`, base];
+  const candidates = base.startsWith('refs/')
+    ? [base]
+    : base.startsWith('origin/')
+      ? [`refs/remotes/${base}`, base]
+      : [`refs/remotes/origin/${base}`, `refs/heads/${base}`, base];
   for (const ref of candidates) {
     const verified = spawnSync('git', ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`], gitOpts);
     if (verified.error || verified.status !== 0 || !verified.stdout.trim()) continue;
@@ -1307,20 +1311,29 @@ export function refreshBaseBranch(
   }
   const topLevel = top.stdout.trim();
   let refreshStatus: 'fresh' | 'stale' = 'stale';
-  if (!isOfflineEnv(env)) {
+  let resolveTarget = base;
+  if (!isOfflineEnv(env) && !base.startsWith('refs/heads/')) {
     const remote = spawnSync('git', ['remote', 'get-url', 'origin'], { cwd: topLevel, encoding: 'utf8', timeout: 10_000, env });
     if (!remote.error && remote.status === 0) {
-      const fetchBranch = base.startsWith('origin/') ? base.slice('origin/'.length) : base;
-      const fetched = spawnSync('git', ['fetch', '-q', 'origin', '--', fetchBranch], {
+      const fetchBranch = base.startsWith('refs/remotes/origin/')
+        ? base.slice('refs/remotes/origin/'.length)
+        : base.startsWith('origin/')
+          ? base.slice('origin/'.length)
+          : base;
+      const trackingRef = `refs/remotes/origin/${fetchBranch}`;
+      const fetched = spawnSync('git', ['fetch', '-q', 'origin', '--', `+refs/heads/${fetchBranch}:${trackingRef}`], {
         cwd: topLevel,
         encoding: 'utf8',
         timeout: 30_000,
         env: { ...env, GIT_TERMINAL_PROMPT: '0' },
       });
-      if (!fetched.error && fetched.status === 0) refreshStatus = 'fresh';
+      if (!fetched.error && fetched.status === 0) {
+        refreshStatus = 'fresh';
+        resolveTarget = trackingRef;
+      }
     }
   }
-  const resolved = resolveBaseBranchMergeBase(topLevel, base);
+  const resolved = resolveBaseBranchMergeBase(topLevel, resolveTarget);
   const stat = spawnSync(
     'git',
     ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', resolved.mergeBaseSha, '--stat'],

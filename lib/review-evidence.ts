@@ -316,7 +316,7 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   if (env.GSTACK_STAMP_COMMIT_FULL) {
     rec.commit_full = env.GSTACK_STAMP_COMMIT_FULL;
     if (typeof rec.commit !== 'string' || !rec.commit.trim()) {
-      rec.commit = env.GSTACK_STAMP_COMMIT_FULL.slice(0, 7);
+      rec.commit = env.GSTACK_STAMP_COMMIT_SHORT || env.GSTACK_STAMP_COMMIT_FULL.slice(0, 7);
     }
   }
   if (env.GSTACK_STAMP_TREE) rec.tree = env.GSTACK_STAMP_TREE;

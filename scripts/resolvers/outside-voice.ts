@@ -53,7 +53,7 @@ export function outsideVoicePreflight(ctx: TemplateContext, opts: { disabledBeha
     let preflight = outsideVoiceLabels(ctx, codexPreflight({ disabledBehavior: opts.disabledBehavior, nativeReview: opts.nativeReview, role: !!opts.role, nativeDispatched: opts.nativeDispatched, nativePassName: opts.nativePassName, nativeInlineSmallLowRisk: opts.nativeInlineSmallLowRisk }));
     if (ctx.host === 'gemini' && ctx.skillName === 'review') {
       const geminiBin = toShellPath(ctx.paths.binDir);
-      const geminiCmd = `${runtimeRootPrelude(ctx)}\n"${geminiBin}/gstack-codex-probe" preflight --native-review 2>/dev/null || "${geminiBin}/gstack-review-precision" preflight --host gemini`;
+      const geminiCmd = `${runtimeRootPrelude(ctx)}\nif [ -x "${geminiBin}/gstack-codex-probe" ]; then "${geminiBin}/gstack-codex-probe" preflight --native-review; else "${geminiBin}/gstack-review-precision" preflight --host gemini; fi`;
       preflight = preflight.replace(/```bash\n[\s\S]*?\n```/, `\`\`\`bash\n${geminiCmd}\n\`\`\``);
     } else {
       preflight = preflight.replace('```bash\n', `\`\`\`bash\n${runtimeRootPrelude(ctx)}\n`);

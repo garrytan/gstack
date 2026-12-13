@@ -11,11 +11,11 @@ import { bunIsolationArgs } from '../lib/bun-isolation';
 import { checkContract, lookupContract, parseTranscript, type Contract } from '../lib/skill-contract';
 import { codexPreflight } from '../scripts/resolvers/constants';
 import { generateModelOverlay, readOverlay } from '../scripts/resolvers/model-overlay';
-import { parsePreflightHost } from '../lib/review-precision';
+import { parsePreflightHost, resolveBaseBranchMergeBase } from '../lib/review-precision';
 import { GEMINI_REVIEW_LOCAL_REFS } from '../scripts/gen-skill-docs';
 import { generateReviewInlineOutsidePreflight, outsideVoicePreflight } from '../scripts/resolvers/outside-voice';
 import { HOT_PATH_GEMINI_OVERLAY_MAX_BYTES, HOT_PATH_PREAMBLE_MAX_BYTES, shouldAppendHotPathOverlay } from '../scripts/resolvers/preamble/generate-hot-path-stub';
-import { PRELUDE_BYTE_BUDGET } from '../scripts/resolvers/runtime-root';
+import { PRELUDE_BYTE_BUDGET, runtimeRootPrelude, skillStartLines } from '../scripts/resolvers/runtime-root';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 import { result, say, slash, tool } from './helpers/skill-contract-fixture';
 
@@ -610,7 +610,14 @@ describe('Gemini CLI review local references, default hot-path overlay, prefligh
       expect(skillMd, label).toContain('gstack-gate-diff <base>');
       expect(skillMd, label).toContain('gstack-review-precision gate --repo . [--read-only] --format text --base <base>');
       expect(edgeCase, label).toContain('gstack-review-precision" select --base <base> --markers');
-      expect(edgeCase, label).toContain('gstack-codex-probe" preflight --native-review 2>/dev/null || "$GSTACK_BIN/gstack-review-precision" preflight --host gemini');
+      expect(edgeCase, label).toContain('if [ -x "$GSTACK_BIN/gstack-codex-probe" ]; then "$GSTACK_BIN/gstack-codex-probe" preflight --native-review; else "$GSTACK_BIN/gstack-review-precision" preflight --host gemini; fi');
+      expect(edgeCase, label).toContain('DIFF_LINES >= 200');
+      expect(edgeCase, label).toContain('DIFF_LINES < 200');
+      expect(edgeCase, label).not.toContain('DIFF_TOTAL');
+      expect(edgeCase, label).toContain('git diff <DIFF_BASE> -- .');
+      expect(edgeCase, label).toContain('git diff --stat <DIFF_BASE> --');
+      expect(edgeCase, label).not.toContain('"$DIFF_BASE"');
+      expect(edgeCase, label).toContain('gstack-review-precision base-refresh <base> to get DIFF_BASE, then git diff <DIFF_BASE>');
       expect(edgeCase, label).not.toContain('_OUTSIDE_TMP=');
     }
   });
@@ -714,6 +721,29 @@ describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --s
     // Missing or flag-like base exits 2
     expect(runPrec(['base-refresh']).status).toBe(2);
     expect(runPrec(['base-refresh', '--evil']).status).toBe(2);
+
+    // Single-branch feature clone: base-refresh fetches into refs/remotes/origin/main (not only FETCH_HEAD)
+    const { root: sbRoot, upstream: sbUp } = initRepo('base-refresh-single-');
+    spawnSync('git', ['checkout', '-qb', 'feature'], { cwd: sbUp, encoding: 'utf8', timeout: 10_000 });
+    fs.writeFileSync(path.join(sbUp, 'feat.ts'), 'export const f = 1;\n', 'utf8');
+    spawnSync('git', ['add', '.'], { cwd: sbUp, encoding: 'utf8', timeout: 10_000 });
+    spawnSync('git', ['commit', '-qm', 'feat'], { cwd: sbUp, encoding: 'utf8', timeout: 10_000 });
+    const sbClone = path.join(sbRoot, 'single-clone');
+    const cl = spawnSync('git', ['clone', '-q', '--single-branch', '--branch', 'feature', sbUp, sbClone], { cwd: sbRoot, encoding: 'utf8', timeout: 10_000 });
+    expect(cl.status, cl.stderr).toBe(0);
+    const sbFresh = runPrec(['base-refresh', 'main'], {}, sbClone);
+    expect(sbFresh.status, sbFresh.stderr).toBe(0);
+    expect(sbFresh.stdout).toContain('BASE_REFRESH: fresh');
+    expect(sbFresh.stdout).toMatch(/feat\.ts \| 1 \+/);
+
+    // Colliding tag named origin/main must not shadow refs/remotes/origin/main
+    const { repo: tagRepo } = initRepo('base-refresh-tag-');
+    const originMainSha = spawnSync('git', ['rev-parse', 'refs/remotes/origin/main'], { cwd: tagRepo, encoding: 'utf8', timeout: 10_000 }).stdout.trim();
+    const headSha = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: tagRepo, encoding: 'utf8', timeout: 10_000 }).stdout.trim();
+    spawnSync('git', ['tag', 'origin/main', headSha], { cwd: tagRepo, encoding: 'utf8', timeout: 10_000 });
+    const tagResolved = resolveBaseBranchMergeBase(tagRepo, 'main');
+    expect(tagResolved.baseRef).toBe('refs/remotes/origin/main');
+    expect(tagResolved.mergeBaseSha).toBe(originMainSha);
   });
 
   test('gstack-review-precision select --base and gate --base resolve merge-base and reject conflict with --diff-base', () => {
@@ -738,6 +768,53 @@ describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --s
 
     expect(runPrec(['select', '--base', 'main', '--diff-base', 'HEAD']).status).toBe(2);
     expect(runPrec(['gate', '--repo', repo, '--base', 'main', '--diff-base', 'HEAD'], 'NO FINDINGS\n').status).toBe(2);
+
+    const badGate = runPrec(['gate', '--repo', repo, '--base', 'no-such-branch'], 'NO FINDINGS\n');
+    expect(badGate.status).toBe(2);
+    expect(badGate.stderr).toContain('Unresolvable base branch');
+
+    const badSelect = runPrec(['select', '--base', 'no-such-branch']);
+    expect(badSelect.status).toBe(2);
+    expect(badSelect.stderr).toContain('Unresolvable base branch');
+
+    expect(() => resolveBaseBranchMergeBase(repo, 'a b')).toThrow(/Invalid base branch/);
+    expect(() => resolveBaseBranchMergeBase(repo, '-x')).toThrow(/Invalid base branch/);
+  });
+
+  test.skipIf(IS_WIN32)('Gemini runtime-root prelude and skill-start walk parent directories from nested subdirectories without $(...)', () => {
+    const work = fs.mkdtempSync(path.join(TEMP, 'gem-subdir-'));
+    const home = path.join(work, 'empty-home');
+    const repo = path.join(work, 'repo');
+    const nested = path.join(repo, 'packages', 'app');
+    const localRoot = path.join(repo, '.gemini', 'skills', 'gstack');
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(nested, { recursive: true });
+    fs.mkdirSync(path.join(localRoot, 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(localRoot, 'lib'), { recursive: true });
+
+    const ctx: TemplateContext = { host: 'gemini', skillName: 'review', tmplPath: '', paths: HOST_PATHS.gemini, installRoot: null };
+    const prelude = runtimeRootPrelude(ctx);
+    const start = skillStartLines(ctx);
+    expect(prelude).not.toContain('$(');
+    expect(start.lookup).not.toContain('$(');
+
+    const rPrelude = spawnSync('bash', ['-uc', `${prelude}\necho "ROOT=$GSTACK_ROOT"`], {
+      cwd: nested,
+      env: { PATH: '/usr/bin:/bin', HOME: home },
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+    expect(rPrelude.status, rPrelude.stderr).toBe(0);
+    expect(rPrelude.stdout.trim()).toBe(`ROOT=${localRoot}`);
+
+    const rStart = spawnSync('bash', ['-uc', `${start.lookup}\necho "ROOT=$GSTACK_ROOT"`], {
+      cwd: nested,
+      env: { PATH: '/usr/bin:/bin', HOME: home },
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+    expect(rStart.status, rStart.stderr).toBe(0);
+    expect(rStart.stdout.trim()).toBe(`ROOT=${localRoot}`);
   });
 
   test.skipIf(IS_WIN32)('gstack-outside-voice --show works without --out and cleans up its private temp dir', () => {
@@ -783,6 +860,15 @@ describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --s
       { cwd: work, env: cleanEnv({ HOME: state, GSTACK_STATE_ROOT: state }), encoding: 'utf8', timeout: 10_000 },
     );
     expect(bad.status).toBe(2);
+
+    // --show --json without --out is rejected so JSON never returns a deleted temp path
+    const badJson = spawnSync(
+      process.execPath,
+      [...bunIsolationArgs(), ovBin, 'run', '--runner', 'codex-cli', '--pass', 'edge-case', '--gate', 'review', '--show', '--json', '--prompt', promptPath],
+      { cwd: work, env: cleanEnv({ HOME: state, GSTACK_STATE_ROOT: state }), encoding: 'utf8', timeout: 10_000 },
+    );
+    expect(badJson.status).toBe(2);
+    expect(badJson.stderr).toContain('--json needs --out');
   });
 
   test.skipIf(IS_WIN32)('gstack-review-log auto-fills UTC timestamp and short commit when omitted in a git repo', () => {
@@ -809,8 +895,9 @@ describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --s
       .split('\n')
       .map(line => JSON.parse(line));
     expect(rows).toHaveLength(1);
+    const expectedShort = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: repo, encoding: 'utf8', timeout: 10_000 }).stdout.trim();
     expect(rows[0].timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
-    expect(rows[0].commit).toBe(rows[0].commit_full.slice(0, 7));
+    expect(rows[0].commit).toBe(expectedShort);
     expect(rows[0].review_binding.state).toBe('verified');
   });
 });
