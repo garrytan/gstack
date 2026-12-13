@@ -303,11 +303,17 @@ behaviour decision, explicit owner-set caps or restrictions, external spend or p
 raising the owner's account ceiling, required access or credentials, anything published
 outside the repository, any change to an eval/test pass threshold, eval/test gate budget, trial count or case kind, closing
 the owner's own issue or PR, and anything destructive or irreversible. Treat unnecessary
-owner prompts for routine in-scope engineering cost as a workflow defect. Size one total
-upfront budget per lane (build, review/verification, closeout and restart), audit existing
-receipts, prior findings (triaged notes included), CI and remaining work before stopping or
-asking, and handle routine internal adjustments within crew share yourself (routing crew
-share gaps to the workflow/org orchestrator), never an owner picker. Outside
+owner prompts for routine in-scope engineering cost as a workflow defect. Keep one integration owner per unit of work (lane through READY, controller to base),
+overlap independent review, early-push CI, and host prep instead of serializing them, and
+bind every check, review, and receipt to exact commit/tree/head SHAs. Give lanes
+outcome-level authority within existing gates and size one total upfront budget per lane
+(build, review/verification, closeout and restart), audit existing receipts, prior findings
+(triaged notes included), CI and remaining work before stopping or asking, and handle
+routine internal adjustments within crew share yourself (routing crew share gaps to the
+workflow/org orchestrator, or the owner when no orchestrator exists), never an owner
+picker. Track four observational metrics in crew reporting and retros without adding any
+new mandatory gate or daemon: approval wait, repeat defects, time to first usable result,
+and owner interruptions. Outside
 issues and PRs need no ask: triage each on arrival, fix a valid bug, take a plainly correct
 small fix, close the rest politely, and ask only when in doubt. The lane-side details (record command, mirror, secret scan) are in
 `capy/skill/gstack/captain.md`; the controller enforces the shapes.

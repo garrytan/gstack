@@ -739,6 +739,15 @@ gstack-ship-queue wave settle --wave <nonce> [--dry-run]        # after the wave
   rerun posts nothing twice; `--dry-run` shows the plan.
 
 <a id="ship-before-ready"></a>
+**Operating invariants.** Each unit of work has one integration owner (the lane through
+READY, then the controller or merge lane onto the base branch). Overlap independent review,
+CI (via early push), and host preparation instead of serializing independent steps, and
+bind every check, review, and receipt to exact revisions (commit, tree, and head SHAs).
+Lanes operate under outcome-level authority with one total upfront budget inside existing
+gates, surfacing only genuine owner-only exceptions; crew reporting and retros track
+**approval wait**, **repeat defects**, **time to first usable result**, and **owner
+interruptions** observationally without adding any new mandatory gate or daemon.
+
 **0. Lane: /gstack-ship before READY.** Every READY follows a /gstack-ship run on the branch
 at the head being READY'd, including a re-READY after a push (Garry,
 2026-10-25: "we should really be using the gstack ship skill before merging

@@ -194,10 +194,20 @@ every wake more than about five minutes after its last call rewrites its whole c
 warm price. The merge lane reports to the Captain only a landing, a decision or a blocker
 (`crew/docs/captain.md` in the gstack checkout, Roles).
 
-Size one total upfront budget for the lane (build, review/verification, closeout, and restart) and pass any brief
-token cap to /gstack-ship as `--token-cap <n>`. Run /gstack-ship in your own thread, never in a subagent, and
-take every reading (start, notes, close) from your own jam id's `tools.thread.get`, which counts its reviewers
-too; a rerun at the same head is a new /gstack-ship run with a new run id. When /gstack-ship stops on the cap (`STOP:
+Keep one integration owner per unit of work (the lane owns implementation, checks, and review through READY; the
+controller or merge lane owns integration onto the base branch). Overlap independent review, CI (via early push),
+and host preparation instead of serializing independent steps, and bind every check, review, and receipt to exact
+revisions (commit, tree, and head SHAs).
+
+Size one total upfront lane budget (build, review/verification, closeout, and restart) under outcome-level
+authority within existing gates, surfacing only genuine owner-only exceptions. Track the lane's overall brief
+dollar/token ceiling from `tools.thread.get`, and pass `--token-cap <n>` on each fresh /gstack-ship start as that
+run's own delta allowance (deducting already-spent build tokens so prior spend is never counted twice; never pass
+a new cap on reattachment). Run /gstack-ship in your own thread, never in a subagent, and take every reading
+(start, notes, close) from your own jam id's `tools.thread.get`, which counts its reviewers too; a rerun at the
+same head is a new /gstack-ship run with a new run id. Crew reporting and retros track four observational
+operational metrics without adding any new mandatory gate or daemon: approval wait, repeat defects, time to first
+usable result, and owner interruptions. When /gstack-ship stops on the cap (`STOP:
 reason=budget_exhausted`, `status=incomplete`), the lane never raises the cap itself: first audit existing receipts,
 prior findings (triaged notes included), CI, and remaining work to verify what spend bought and fix any defect or
 waste, then report the BUDGET and RECOVER lines with that audit. Route routine in-scope engineering cap adjustments

@@ -160,11 +160,19 @@ only at the end (`capy/github-rate-limit-gst-1713`, "Stop gstack from hitting Gi
 limit while it waits on PRs (GST-1713)"), and its PR body keeps codes, receipts and lane
 state in the closing Agent notes section ([ship-policy.md](../../docs/ship-policy.md#plain-titles)).
 
-A lane edits only the files it was given. The controller keeps the ownership list in the
-digest's **In progress**; a lane that needs a file another live lane owns tells the
-controller, who routes it, and never edits it itself. Everything crosses the crew through
-the controller (cross-thread questions, ownership conflicts, new scope, handoffs), never
-peer to peer, so one place holds the state.
+**One integration owner, overlapped work, and exact revision binding.** Each unit of work
+has one integration owner. The lane owns implementation, checks, and review through READY,
+and the controller (or merge lane) owns integration onto the base branch. Overlap
+independent review, CI (via early push), and host preparation instead of serializing
+independent steps, and bind every check, review, and receipt to exact revisions (commit,
+tree, and head SHAs) so stale evidence never clears a newer head.
+
+A lane works under outcome-level authority with one total upfront budget inside existing
+gates, surfacing only genuine owner-only exceptions. It edits only the files it was given.
+The controller keeps the ownership list in the digest's **In progress**; a lane that needs
+a file another live lane owns tells the controller, who routes it, and never edits it
+itself. Everything crosses the crew through the controller (cross-thread questions,
+ownership conflicts, new scope, handoffs), never peer to peer, so one place holds the state.
 
 A lane never stops to ask whether to continue. Before raising any stop or ask, it audits
 existing receipts, prior findings (including triaged notes), CI status and remaining
@@ -1047,7 +1055,10 @@ saves the filled template as `reports/spend-audit-<date>.md`:
 Once a week the audit adds three lines that tie spend to what users got: the self-plumbing
 share (merged PRs that changed only the team's own tooling, out of all merged PRs), the
 owner's reaction on first use of each thing shipped to them that week, and the product
-outcomes published that week.
+outcomes published that week. Crew reporting and weekly retros also track four
+observational operational metrics—**approval wait**, **repeat defects**, **time to first
+usable result**, and **owner interruptions**—to surface workflow drag without adding any
+new mandatory gate or background daemon.
 
 ### CI and runner cost audits
 

@@ -73,8 +73,28 @@ describe('budget-prompting guidance alignment', () => {
       expect(flat(rel), rel).toMatch(/eval(?:\/test)? gate[- ]budget/i);
     }
     expect(flat('capy/skill/gstack/SKILL.md')).toMatch(/delta allowance/i);
+    expect(flat('capy/skill/gstack/captain.md')).toMatch(/delta allowance/i);
+    expect(flat('capy/skill/gstack/factory.md')).toMatch(/in that repo/i);
     expect(flat('docs/ship-budget.md')).toMatch(/without `--token-cap` keep the existing cap/i);
     expect(flat('captain/templates/spend-ceiling.md')).toMatch(/when no orchestrator exists/i);
+
+    for (const rel of [
+      'capy/skill/gstack/captain.md',
+      'capy/skill/gstack/factory.md',
+      'crew/docs/captain.md',
+      'captain/SKILL.md',
+      'docs/ship-policy.md',
+    ]) {
+      const text = flat(rel);
+      expect(text, rel).toMatch(/one integration owner/i);
+      expect(text, rel).toMatch(/overlap/i);
+      expect(text, rel).toMatch(/commit\/tree\/head SHAs|commit, tree, and head SHAs/i);
+      expect(text, rel).toMatch(/outcome[- ]level authority|outcome authority/i);
+      expect(text, rel).toMatch(/approval wait/i);
+      expect(text, rel).toMatch(/repeat defects/i);
+      expect(text, rel).toMatch(/time to first usable result/i);
+      expect(text, rel).toMatch(/owner interruptions/i);
+    }
   });
 
   test('sizes one upfront budget, audits existing valid evidence first, and routes routine cost to Captain/orchestrator', () => {

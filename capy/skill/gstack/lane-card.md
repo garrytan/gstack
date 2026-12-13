@@ -23,7 +23,7 @@ For a crew lane (a thread under a Captain). Read this once `gstack: ok <revision
 
 - New functionality gets a lean `/autoplan` (`--kind feature`) right after the check. Bug fixes skip plan review (`--kind fix`) with a repro on main or a failing test first. Exempt: read-only work, daily flaky repairs, slot stamps, CHANGELOG-only resolves, cap re-pins under a written grant, S1 emergencies, and fixes from an audited problem list.
 - Send the gate to the Captain as `gstack-owner-brief render --captain --out <run dir>`, whole. Build only after the owner's word is answered into the run and it reports `APPROVED`, then `gstack-approvals import --autoplan <run dir> --by "<owner>"`.
-- /gstack-ship runs at the final pushed head before any READY; `SHIP_RECEIPT: pr=<n> head=<head>` names that head, and a later push needs a new /gstack-ship.
+- One integration owner per unit of work. Overlap early-push CI, review, and host prep, and bind checks, reviews, and `SHIP_RECEIPT: pr=<n> head=<head>` to exact commit/tree/head SHAs (a later push needs a new /gstack-ship).
 - Run /gstack-ship in this thread (`ship/DRIVER.md`), with its reviewers as your subagents, never in a subagent of its own. After the receipt, read the PR's checks and comments once and run `gstack-ship-queue ready`.
 - Never merge. The controller merges on a recorded standing approval.
 - A first version (an app, Mac helper, or new route on the owner's box): a new app skips `/autoplan` for one approved page of five day-one steps and a working <=$250/3-thread slice; the plan quotes the owner under `### Owner's words`, and the delivered build clears `gstack-first-use` (`docs/first-use-check.md`) before any try-it ask or "v1 is ready".
@@ -40,10 +40,10 @@ For a crew lane (a thread under a Captain). Read this once `gstack: ok <revision
 - Batch independent reads in one parallel program. Return <=4k chars per call; write long output to `~/.capy/work` and read only what you need.
 - Never write a file back from a truncated read: edit in place and compare `wc -l` and the tail before and after; an unplanned shrink is a blocker.
 - A wait under ~30 minutes checks in every 240 s: `wait` on the operation with `duration_seconds: 240`, re-issuing silently on no-op wakes; after ~30 minutes or past expected end, stop re-issuing and sleep on the op or PR watch. While /gstack-ship runs, follow `ship/DRIVER.md`.
-- Size one upfront budget (build, review, closeout, restart); past twice median lane spend, write `handoffs/<code>/next.md` and tell the Captain in one line to continue, rotate, or park.
+- Outcome-level authority within gates. Size one upfront budget (build, review, closeout, restart); past 2x median spend, write `handoffs/<code>/next.md` and ask Captain in one line to continue, rotate, or park.
 - Keep your PR until it merges or closes; never hand off mid-PR on token count. Past 500M own tokens, check in once with the Captain, then carry on unless told otherwise (post-2026-11-15 counts read ~half old figures).
 - Start a subagent only for parallel throwaway work, fresh-eyes review, or another model family—never a step of your own procedure. Brief it on the compact result to return. /gstack-ship runs in your thread; only reviewers are subagents. Stop and inspect any subagent past 50M tokens.
-- Task-class routing: routine Capy work stays on `google/gemini-4-neon` (`xhigh`); bounded bugs with a clear test use `openai/gpt-6.3-astra` (`high`) in Codex only when the Codex execution host is available (else keep the existing route and note the host gap); hard problems split Astra and Neon in parallel as implementer vs independent breaker (never duplicate implementations or mid-run flips (bounded escalations excepted); UX/UI specialist, cross-family /gstack-ship, escalation, and eval controls stay intact).
+- Task routing: routine work on `google/gemini-4-neon` (`xhigh`); bounded bugs with clear tests use `openai/gpt-6.3-astra` (`high`) in Codex when host is available (else keep route, note gap); hard problems split Astra+Neon (fix vs break; no duplicate work or mid-run flips; UX/UI, cross-family review, escalation, evals intact).
 
 ## Before a push
 

@@ -25,7 +25,7 @@ or the issue that carries its trigger (crew/docs/captain.md, No orphaned work)>
 
 ## Cost
 
-<paid runs with their spend, reruns listed separately with their spend; machine hours if tracked>
+<paid runs with their spend, reruns listed separately with their spend; machine hours if tracked; optional observational operational metrics for crew reporting/retro (no mandatory gate): approval wait, repeat defects, time to first usable result, owner interruptions>
 
 ## Lesson
 
