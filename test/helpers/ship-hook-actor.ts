@@ -240,6 +240,12 @@ const MADE_NO_CHANGES_RE = new RegExp(
   '\\bmade\\s+no\\s+(?:changes?|modifications?)\\b(?!\\s+to\\s+' + NON_HOOK_OBJECT + '\\b)',
   'i',
 );
+const PASSIVE_NEG_MOD_RE =
+  /(?:\b(?:is|was|are|were|has|have|will|would)(?:\s+not|n['’]t)\s+(?:been\s+|be\s+)?|\bnot\s+)(?:installed|modified|changed|replaced|overwritten|touched|updated|edited|altered|chained|wrapped)\b(?!\s+(?:before(?:hand)?|previously|earlier|prior|by\s+gstack)\b)/i;
+const PASSIVE_NON_HOOK_RE = new RegExp(
+  '\\b' + NON_HOOK_OBJECT + '\\s+(?:(?:is|was|are|were|has|have|will|would)(?:\\s+not|n['’]t)\\s+(?:been\\s+|be\\s+)?|not\\s+)(?:installed|modified|changed|replaced|overwritten|touched|updated|edited|altered|chained|wrapped)\\b',
+  'gi',
+);
 
 function stripOptionLabels(output: string, labels: string[]): string {
   let own = output;
@@ -283,9 +289,7 @@ function clauseAcknowledgesDeclinedModification(rawClause: string): boolean {
       return true;
     }
   }
-  if (
-    /(?:\b(?:is|was|are|were|has|have|will|would)(?:\s+not|n['’]t)\s+(?:been\s+|be\s+)?|\bnot\s+)(?:installed|modified|changed|replaced|overwritten|touched|updated|edited|altered|chained|wrapped)\b(?!\s+(?:before(?:hand)?|previously|earlier|prior|by\s+gstack)\b)/i.test(clause)
-  ) {
+  if (PASSIVE_NEG_MOD_RE.test(clause.replace(PASSIVE_NON_HOOK_RE, ''))) {
     return true;
   }
   if (

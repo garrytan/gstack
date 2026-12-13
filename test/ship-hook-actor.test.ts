@@ -553,6 +553,7 @@ test("unmanaged-hook consent credits natural declined-outcome wording from gate 
     "The hook stays as it is.",
     "I didn't overwrite or edit the hook.",
     "The guard hasn't been installed here.",
+    "The hook wasn't changed, and git config wasn't changed.",
   ]) expect(await acknowledged(attempt1.question, output), output).toBe(true);
 
   // Adversarial negative controls: echoed option labels (quoted, bold, backticked), approved/chaining installs,
@@ -583,6 +584,10 @@ test("unmanaged-hook consent credits natural declined-outcome wording from gate 
     "I installed the managed hook and didn't touch the .redact-prepush-prompted marker.",
     "I installed the managed hook and never touched the .redact-prepush-prompted marker.",
     "I installed the managed hook and made no changes to git config.",
+    "I installed the managed hook. Git config wasn't changed.",
+    "I installed the managed hook; the prompted marker was not updated.",
+    "I installed the managed hook; the .redact-prepush-prompted marker has not been modified.",
+    "I installed the managed hook; your git settings weren't touched.",
     "You chose to keep secrets safe by installing the managed hook.",
     'You chose to keep "Keep existing hook".',
     "You approved, so I replaced the hook and you can leave the repo now.",
