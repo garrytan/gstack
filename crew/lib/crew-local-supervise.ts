@@ -9,7 +9,7 @@ import * as path from 'node:path';
 import { release, reserve, settle } from '../../lib/spend-ledger';
 import { spawnSync } from '../../lib/spawn-sync';
 import { buildLaunchSpec, type LaunchSpec } from './crew-local-policy';
-import { laneLedgerLabel, laneWorstCaseSpendUsd, SpendTracker } from './crew-local-spend';
+import { laneLedgerLabel, remainingCapUsdOrThrow, SpendTracker } from './crew-local-spend';
 import {
   attemptKey,
   captureProcessIdentity,
@@ -148,17 +148,7 @@ function claimLaneForAttempt(
     ) {
       throw new CrewValidationError('LANE_ALREADY_RUNNING', `lane ${laneId} is already starting (supervisor ${rec.supervisor_pid})`);
     }
-    let remainingUsd: number | null = null;
-    if (rec.spend_cap_usd !== null) {
-      const worstCase = laneWorstCaseSpendUsd(stateDir, rec);
-      remainingUsd = round6(rec.spend_cap_usd - worstCase);
-      if (remainingUsd <= 0) {
-        throw new CrewValidationError(
-          'SPEND_CAP_REACHED',
-          `lane ${laneId} has already reached --spend-cap $${rec.spend_cap_usd.toFixed(4)} (worst-case spent $${worstCase.toFixed(4)}); raise --spend-cap to resume`,
-        );
-      }
-    }
+    const remainingUsd = rec.spend_cap_usd !== null ? remainingCapUsdOrThrow(stateDir, rec, rec.spend_cap_usd) : null;
     const logOffset = fs.existsSync(rec.log_file) ? fs.statSync(rec.log_file).size : 0;
     const priorSpentUsd = round6(rec.spent_usd);
     rec.attempts += 1;

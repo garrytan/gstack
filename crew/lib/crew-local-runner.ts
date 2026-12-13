@@ -8,7 +8,7 @@ import * as path from 'node:path';
 import { scriptInvocation } from '../../lib/script-invocation';
 import { settle } from '../../lib/spend-ledger';
 import { buildLaunchSpec, validateBashAllowPattern } from './crew-local-policy';
-import { laneWorstCaseSpendUsd, scanLogFileFromOffset } from './crew-local-spend';
+import { remainingCapUsdOrThrow, scanLogFileFromOffset } from './crew-local-spend';
 import {
   attemptKey,
   buildStatusViews,
@@ -315,13 +315,7 @@ export async function resumeLane(opts: LaneResumeOptions): Promise<LaneRunResult
       opts.spendCapUsd === undefined ? rec.spend_cap_usd : opts.spendCapUsd,
       opts.timeoutSeconds ?? rec.timeout_seconds,
     );
-    const worstCase = laneWorstCaseSpendUsd(stateDir, rec);
-    if (caps.spendCapUsd !== null && worstCase >= caps.spendCapUsd) {
-      throw new CrewValidationError(
-        'SPEND_CAP_REACHED',
-        `lane ${id} has already spent $${worstCase.toFixed(4)} (including any unknown spend) against --spend-cap $${caps.spendCapUsd.toFixed(4)}; pass a higher --spend-cap to resume`,
-      );
-    }
+    if (caps.spendCapUsd !== null) remainingCapUsdOrThrow(stateDir, rec, caps.spendCapUsd);
     prevSnapshot = { ...rec };
     rec.spend_cap_usd = caps.spendCapUsd;
     rec.timeout_seconds = caps.timeoutSeconds;

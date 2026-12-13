@@ -19,7 +19,7 @@ import * as fs from 'node:fs';
 import { newestModel } from '../../lib/model-families';
 import { anthropicUsageCostUsd, openaiResponsesUsageCostUsd, pricingRow, type AnthropicUsage } from '../../lib/pricing';
 import { readLedger } from '../../lib/spend-ledger';
-import { spendFilePath, type LaneRecord, type LocalHarness } from './crew-local-types';
+import { CrewValidationError, spendFilePath, type LaneRecord, type LocalHarness } from './crew-local-types';
 
 export const DEFAULT_CLAUDE_FALLBACK_MODEL = 'claude-opus-5-5';
 export const DEFAULT_CODEX_FALLBACK_MODEL = newestModel('astra');
@@ -312,7 +312,60 @@ export function laneUnknownSpendUsd(stateDir: string, laneId: string, runId?: st
   return round6(sum);
 }
 
+/**
+ * True when an uncapped attempt for this lane run has unbounded unknown spend
+ * (settled 'unknown' with reserved_usd === 0, open $0 reservation, or
+ * lane.spend_unknown with no bounded unknown reservation on file).
+ */
+export function hasUnboundedUnknownSpend(
+  stateDir: string,
+  lane: Pick<LaneRecord, 'id' | 'run_id' | 'spend_unknown'>,
+): boolean {
+  const file = spendFilePath(stateDir);
+  if (!fs.existsSync(file)) return Boolean(lane.spend_unknown);
+  const ledger = readLedger(file, null);
+  const expectedLabel = laneLedgerLabel(lane.id, lane.run_id);
+  const prefix = `${expectedLabel}#`;
+  let boundedUnknown = 0;
+  for (const row of ledger.settled) {
+    if (row.usd === 'unknown' && (row.label === expectedLabel || row.attempt.startsWith(prefix))) {
+      if (row.reserved_usd <= 0) return true;
+      boundedUnknown += row.reserved_usd;
+    }
+  }
+  for (const row of ledger.reserved) {
+    if (row.label === expectedLabel || row.attempt.startsWith(prefix)) {
+      if (row.estimate_usd <= 0) return true;
+      boundedUnknown += row.estimate_usd;
+    }
+  }
+  return Boolean(lane.spend_unknown) && boundedUnknown <= 0;
+}
+
 /** Worst-case lane spend: known spent_usd plus any unknown-settled reservations for this run_id. */
 export function laneWorstCaseSpendUsd(stateDir: string, lane: Pick<LaneRecord, 'id' | 'run_id' | 'spent_usd'>): number {
   return round6(lane.spent_usd + laneUnknownSpendUsd(stateDir, lane.id, lane.run_id));
+}
+
+/** Compute remaining USD under a finite cumulative cap; fails closed on unbounded unknown prior spend. */
+export function remainingCapUsdOrThrow(
+  stateDir: string,
+  lane: Pick<LaneRecord, 'id' | 'run_id' | 'spent_usd' | 'spend_unknown'>,
+  capUsd: number,
+): number {
+  if (hasUnboundedUnknownSpend(stateDir, lane)) {
+    throw new CrewValidationError(
+      'SPEND_UNKNOWN_UNBOUNDED',
+      `lane ${lane.id} has unbounded unknown spend from an earlier uncapped attempt and cannot verify cumulative --spend-cap $${capUsd.toFixed(4)}; resume uncapped (--spend-cap none) or start a fresh lane`,
+    );
+  }
+  const worstCase = laneWorstCaseSpendUsd(stateDir, lane);
+  const remaining = round6(capUsd - worstCase);
+  if (remaining <= 0) {
+    throw new CrewValidationError(
+      'SPEND_CAP_REACHED',
+      `lane ${lane.id} has already spent $${worstCase.toFixed(4)} (including any unknown spend) against --spend-cap $${capUsd.toFixed(4)}; pass a higher --spend-cap to resume`,
+    );
+  }
+  return remaining;
 }

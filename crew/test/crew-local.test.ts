@@ -836,6 +836,100 @@ console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false
     expect(args).toContain('--permission-mode');
     expect(args).toContain('dontAsk');
     expect(args).toContain('--strict-mcp-config');
+
+    // A known-spend uncapped lane can later opt into a cumulative cap covering remaining allowance.
+    const capRes = await resumeLane({
+      repoRoot: repo,
+      stateDir,
+      id: 'obs-lane-1',
+      spendCapUsd: 30,
+      env: {
+        ...GIT_ENV,
+        GSTACK_CLAUDE_BIN: process.execPath,
+        GSTACK_CLAUDE_BIN_ARGS: JSON.stringify([...bunIsolationArgs(), fakeClaude]),
+      },
+    });
+    expect(capRes.lane.spend_cap_usd).toBe(30);
+    const capArgs: string[] = JSON.parse(fs.readFileSync(argvDump, 'utf8'));
+    const capIdx = capArgs.indexOf('--max-budget-usd');
+    expect(capIdx).toBeGreaterThan(-1);
+    expect(Number(capArgs[capIdx + 1])).toBeCloseTo(4.5, 4);
+  });
+
+  test('uncapped attempt with unknown spend blocks later finite cumulative --spend-cap while allowing uncapped resume', async () => {
+    const repo = seedRepo();
+    const stateDir = mkTemp('gstack-crew-unbounded-state-');
+    const binDir = mkTemp('gstack-crew-unbounded-bin-');
+    const fakeCrash = path.join(binDir, 'fake-crash.ts');
+    const fakeOk = path.join(binDir, 'fake-ok.ts');
+    fs.writeFileSync(fakeCrash, 'process.exit(1);\n');
+    fs.writeFileSync(
+      fakeOk,
+      'console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, total_cost_usd: 1.25, result: "ok" }));\n',
+    );
+
+    const first = await startLane({
+      repoRoot: repo,
+      stateDir,
+      id: 'unbounded-1',
+      harness: 'claude',
+      prompt: 'first attempt',
+      planned: ['README.md'],
+      env: {
+        ...GIT_ENV,
+        GSTACK_CLAUDE_BIN: process.execPath,
+        GSTACK_CLAUDE_BIN_ARGS: JSON.stringify([...bunIsolationArgs(), fakeCrash]),
+      },
+    });
+    expect(first.lane.status).toBe('failed');
+    expect(first.lane.spend_cap_usd).toBeNull();
+    expect(first.lane.spend_unknown).toBe(true);
+
+    // Trying to enforce a finite cumulative cap over unbounded unknown spend must fail closed.
+    await expect(
+      resumeLane({
+        repoRoot: repo,
+        stateDir,
+        id: 'unbounded-1',
+        spendCapUsd: 10,
+        env: {
+          ...GIT_ENV,
+          GSTACK_CLAUDE_BIN: process.execPath,
+          GSTACK_CLAUDE_BIN_ARGS: JSON.stringify([...bunIsolationArgs(), fakeOk]),
+        },
+      }),
+    ).rejects.toThrow(/unbounded unknown spend/);
+
+    // Resuming uncapped (observational) still succeeds without inventing a cap.
+    const resumed = await resumeLane({
+      repoRoot: repo,
+      stateDir,
+      id: 'unbounded-1',
+      spendCapUsd: null,
+      env: {
+        ...GIT_ENV,
+        GSTACK_CLAUDE_BIN: process.execPath,
+        GSTACK_CLAUDE_BIN_ARGS: JSON.stringify([...bunIsolationArgs(), fakeOk]),
+      },
+    });
+    expect(resumed.lane.status).toBe('completed');
+    expect(resumed.lane.spend_cap_usd).toBeNull();
+    expect(resumed.lane.spent_usd).toBeCloseTo(1.25, 4);
+
+    // Even after a later known-spend attempt, prior unbounded unknown spend still blocks a finite cumulative cap.
+    await expect(
+      resumeLane({
+        repoRoot: repo,
+        stateDir,
+        id: 'unbounded-1',
+        spendCapUsd: 50,
+        env: {
+          ...GIT_ENV,
+          GSTACK_CLAUDE_BIN: process.execPath,
+          GSTACK_CLAUDE_BIN_ARGS: JSON.stringify([...bunIsolationArgs(), fakeOk]),
+        },
+      }),
+    ).rejects.toThrow(/unbounded unknown spend/);
   });
 
   test('source tripwire: crew-local modules never invoke raw git merge or gh pr merge', () => {
