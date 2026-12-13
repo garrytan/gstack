@@ -1121,4 +1121,112 @@ describe('Step 11 outside-voice fixes: closed check-cap, corrupt ledger fail-clo
     const wtCommit2 = wtreeFingerprint(h9.repo);
     expect(wtCommit2).not.toBe(wt1);
   });
+
+  test('Pass 3 regressions: check-cap 100m clock, voices stage filter, truncated unmatched bound, cross-poll capStopLines', async () => {
+    // 1. Replay-only review phase past 100 active minutes (under token cap) stops at check-cap before dispatching next stage
+    const { dir: d1, env: e1 } = passRepo();
+    const rec1 = path.join(d1, '.state/rec1.md');
+    fs.mkdirSync(path.dirname(rec1), { recursive: true });
+    const start1 = spawnSync('bash', ['-c', 'gstack-ship-budget start --record "$1" --mode observe --token-cap 50M --reading 1000', '_', rec1], { cwd: d1, env: e1, encoding: 'utf8', timeout: 60_000 });
+    expect(start1.status).toBe(0);
+    const led1 = /ledger=(\S+)/.exec(start1.stdout)![1]!;
+    const runDir1 = path.join(d1, '.state/run1');
+    const passOut1 = path.join(runDir1, 'p1');
+    expect((await runPhase({ dir: runDir1, phase: '3', commands: ['echo ok'], record: rec1, cwd: d1, env: { ...e1, GSTACK_SHIP_READING: '2000' }, pollMs: 20 })).exit).toBe(0);
+    const lj1 = JSON.parse(fs.readFileSync(led1, 'utf8'));
+    lj1.created_at = new Date(Date.now() - 105 * 60_000).toISOString();
+    fs.writeFileSync(led1, JSON.stringify(lj1, null, 2));
+    const h1 = passHost(d1, e1, { pollsToFinish: 1 });
+    h1.tools.thread.get = async () => ({ cost: { tokens: 2_000_000, dollars: '$2.00', own: { tokens: 2_000_000 } }, tasks: [], tasks_total: 0 }) as never;
+    const out1 = await new AsyncFunction('tools', 'sleep', 'now', 'input', PHASE_PROGRAM)(
+      h1.tools, h1.sleep, h1.now,
+      { dir: runDir1, phase: '3', commands: ['echo ok'], record: rec1, jam: 'jam_clk', cwd: d1, pass: { base: 'main', out: passOut1, pass: 'p1', planFlags: ['--depth-floor', 'full'], step: '9', laneModel: 'anthropic/claude-opus-5-5' } },
+    );
+    expect(h1.creates).toHaveLength(0);
+    expect(out1).toContain('STOP: past 100 minutes');
+    const stop1 = JSON.parse(fs.readFileSync(path.join(path.dirname(led1), 'stop.json'), 'utf8'));
+    expect(stop1.reason).toBe('past_100_minutes');
+
+    // 2. Step 11 voices pre_panel stop sharing Step 9 manifest does not double-count Step 9 readers
+    const { dir: d2, env: e2 } = passRepo();
+    const rec2 = path.join(d2, '.state/rec2.md');
+    fs.mkdirSync(path.dirname(rec2), { recursive: true });
+    const e2Base = { ...e2, GSTACK_SHIP_COST_JSON: JSON.stringify({ v: 1, tokens: 0, own: { tokens: 0 }, tasks_total: 0 }) };
+    expect(spawnSync('bash', ['-c', 'gstack-ship-budget start --record "$1" --mode observe --token-cap 50M --reading 0', '_', rec2], { cwd: d2, env: e2Base, encoding: 'utf8', timeout: 60_000 }).status).toBe(0);
+    const h2 = passHost(d2, e2, { pollsToFinish: 1 });
+    const passOut2 = path.join(d2, '.state/run2/p2');
+    let p2Call = 0;
+    h2.tools.thread.get = async () => {
+      p2Call++;
+      if (p2Call === 1) return { cost: { tokens: 5_000_000, dollars: '$5.00', own: { tokens: 5_000_000 } }, tasks: [], tasks_total: 0 } as never;
+      return { cost: { tokens: 25_000_000, dollars: '$25.00', own: { tokens: 5_000_000 } }, tasks: [{ label: 'Subagent 1', cost: { tokens: 10_000_000 } }, { label: 'Subagent 2', cost: { tokens: 10_000_000 } }], tasks_total: 2 } as never;
+    };
+    const out2Step9 = await runPass(h2, { base: 'main', out: passOut2, pass: 'p2', planFlags: ['--depth-floor', 'full'], record: rec2, jam: 'jam_s2', step: '9' });
+    expect(out2Step9).toContain('NOTE: 9');
+    // Now Step 11 voices runs on the SAME pass-manifest.json with 80M total: 10M own, 20M Step 9 readers, 50M other subagents
+    h2.tools.thread.get = async () => ({
+      cost: { tokens: 80_000_000, dollars: '$80.00', own: { tokens: 10_000_000 } },
+      tasks: [{ label: 'Subagent 1', cost: { tokens: 10_000_000 } }, { label: 'Subagent 2', cost: { tokens: 10_000_000 } }, { label: 'Subagent 3', cost: { tokens: 50_000_000 } }],
+      tasks_total: 3,
+    }) as never;
+    const out2Step11 = await runPass(h2, { base: 'main', out: passOut2, pass: 'p2', stage: 'voices', planFlags: ['--depth-floor', 'full'], record: rec2, jam: 'jam_s2', step: '11', laneModel: 'anthropic/claude-opus-5-5', models: { 'outside-voice': { model_id: 'openai/gpt-6.3-astra', reasoning_mode: 'medium' } } });
+    expect(out2Step11).toContain('STOP: reason=budget_exhausted');
+    expect(diagField(out2Step11, 'scope')).toContain('panel_readers:20000000(2)');
+    expect(diagField(out2Step11, 'scope')).toContain('other_subagents:50000000(1)');
+    expect(diagField(out2Step11, 'signal')).toBe('untracked_subagent_majority');
+
+    // 3. Truncated t.tasks (inFlightUnmatched > 0) with no prior notes never emits panel_window_upper_bound:0
+    const { dir: d3, env: e3 } = passRepo();
+    const rec3 = path.join(d3, '.state/rec3.md');
+    fs.mkdirSync(path.dirname(rec3), { recursive: true });
+    const e3Base = { ...e3, GSTACK_SHIP_COST_JSON: JSON.stringify({ v: 1, tokens: 1000, own: { tokens: 1000 }, tasks_total: 0 }) };
+    const start3 = spawnSync('bash', ['-c', 'gstack-ship-budget start --record "$1" --mode observe --token-cap 10M --reading 1000', '_', rec3], { cwd: d3, env: e3Base, encoding: 'utf8', timeout: 60_000 });
+    expect(start3.status).toBe(0);
+    const led3 = /ledger=(\S+)/.exec(start3.stdout)![1]!;
+    const h3 = passHost(d3, e3, { pollsToFinish: 1 });
+    let r3 = 0;
+    h3.tools.thread.get = async () => {
+      r3++;
+      if (r3 === 1) return { cost: { tokens: 2_000_000, dollars: '$2.00', own: { tokens: 2_000_000 } }, tasks: [], tasks_total: 0 } as never;
+      return { cost: { tokens: 22_001_000, dollars: '$10.00', own: { tokens: 2_001_000 } }, tasks: [], tasks_total: 25 } as never;
+    };
+    const out3 = await runPass(h3, { base: 'main', out: path.join(d3, '.state/run3/p3'), pass: 'p3', planFlags: ['--depth-floor', 'full'], record: rec3, jam: 'jam_s3', step: '9' });
+    expect(out3).toContain('STOP: reason=budget_exhausted');
+    expect(diagField(out3, 'scope')).toContain('panel_window_upper_bound:unknown');
+    expect(diagField(out3, 'scope')).not.toContain('panel_window_upper_bound:0');
+    const stop3 = JSON.parse(fs.readFileSync(path.join(path.dirname(led3), 'stop.json'), 'utf8'));
+    expect(stop3.scope.panel_tokens).toBeNull();
+    expect(stop3.scope.panel_kind).toBe('window_upper_bound');
+
+    // 4. Cap hit with open reader past 200s poll deadline preserves full BUDGET_DIAG/BUDGET_NEXT/RECOVER across NEXT: poll
+    const { dir: d4, env: e4 } = passRepo();
+    const rec4 = path.join(d4, '.state/rec4.md');
+    fs.mkdirSync(path.dirname(rec4), { recursive: true });
+    const e4Base = { ...e4, GSTACK_SHIP_COST_JSON: JSON.stringify({ v: 1, tokens: 1000, own: { tokens: 1000 }, tasks_total: 0 }) };
+    expect(spawnSync('bash', ['-c', 'gstack-ship-budget start --record "$1" --mode observe --token-cap 10M --reading 1000', '_', rec4], { cwd: d4, env: e4Base, encoding: 'utf8', timeout: 60_000 }).status).toBe(0);
+    const passOut4 = path.join(d4, '.state/run4/p4');
+    expect(spawnSync('bash', ['-c', 'gstack-review-dispatch pass --base main --out "$1" --pass p4 --voices -- --depth-floor full', '_', passOut4], { cwd: d4, env: e4, encoding: 'utf8', timeout: 60_000 }).status).toBe(0);
+    const mfPath4 = path.join(passOut4, 'pass-manifest.json');
+    const mf4 = JSON.parse(fs.readFileSync(mfPath4, 'utf8'));
+    const native4 = mf4.readers.find((r: any) => r.reader === 'adversarial-native');
+    native4.state = 'created'; native4.path = '1';
+    mf4.readers.push({ reader: 'queued-draft', role: 'outside-voice', stage: 'voices', state: 'queued', path: '2', title: 'ship p4 queued-draft', effort: 'host' });
+    fs.writeFileSync(mfPath4, JSON.stringify(mf4, null, 2));
+    const h4 = passHost(d4, e4, { pollsToFinish: 3 });
+    h4.subs.set('1', { title: native4.title, prompt: 'Workspace: the checkout under review is ' + d4 + '. Your shell and file tools', status: 'working', polls: 0 });
+    h4.subs.set('2', { title: 'ship p4 queued-draft', prompt: '', status: 'draft', polls: 0 });
+    h4.tools.thread.get = async () => ({ cost: { tokens: 25_000_000, dollars: '$25.00', own: { tokens: 5_000_000 } }, tasks: [{ label: 'Subagent 1', cost: { tokens: 20_000_000 } }], tasks_total: 1 }) as never;
+    const call1 = await runPass(h4, { base: 'main', out: passOut4, pass: 'p4', stage: 'voices', planFlags: ['--depth-floor', 'full'], record: rec4, jam: 'jam_s4', step: '11', budgetMs: 1000, tickMs: 1000, laneModel: 'anthropic/claude-opus-5-5', models: { 'outside-voice': { model_id: 'openai/gpt-6.3-astra', reasoning_mode: 'medium' } } });
+    expect(call1).toContain('NEXT: poll');
+    expect(h4.starts).toHaveLength(0);
+    expect(h4.creates).toHaveLength(0);
+    // Resume poll call 2: open reader finishes and full first-stop diagnostics are emitted (not the short already-stopped notice!)
+    const call2 = await runPass(h4, { base: 'main', out: passOut4, pass: 'p4', stage: 'voices', planFlags: ['--depth-floor', 'full'], record: rec4, jam: 'jam_s4', step: '11', laneModel: 'anthropic/claude-opus-5-5', models: { 'outside-voice': { model_id: 'openai/gpt-6.3-astra', reasoning_mode: 'medium' } } });
+    expect(call2).toContain('STOP: reason=budget_exhausted');
+    expect(call2).toContain('BUDGET_DIAG:');
+    expect(call2).toContain('BUDGET_NEXT:');
+    expect(call2).toContain('RECOVER:');
+    expect(call2).not.toContain('NEXT: poll');
+    expect(fs.existsSync(path.join(passOut4, 'cap-stop-voices.json'))).toBe(false);
+  }, 180_000);
 });

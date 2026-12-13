@@ -402,6 +402,7 @@ export function computeScope(l: Ledger, runTokens: number, cost: RunCost, bounda
   if (inFlightUnmatched > 0) {
     panelKind = 'window_upper_bound';
     panelReaders += inFlightUnmatched;
+    panelTokens = null;
     otherTokens = null;
   } else if (inFlightMatched && inFlightMatched.n > 0) {
     panelTokens = (panelTokens ?? 0) + inFlightMatched.tokens;
@@ -416,7 +417,7 @@ export function computeScope(l: Ledger, runTokens: number, cost: RunCost, bounda
   const ownPart = `own:${own ?? 'unknown'}`;
   let scopeStr: string;
   if (panelKind === 'window_upper_bound') {
-    scopeStr = `${ownPart},panel_window_upper_bound:${panelTokens},other_subagents:unknown(window_overlap)`;
+    scopeStr = `${ownPart},panel_window_upper_bound:${panelTokens ?? 'unknown'},other_subagents:unknown(window_overlap)`;
   } else {
     const otherPart = otherTokens !== null ? `${otherTokens}(${otherCount ?? '?'})` : 'unknown';
     scopeStr = `${ownPart},panel_readers:${panelTokens ?? 0}(${panelReaders}),other_subagents:${otherPart}`;

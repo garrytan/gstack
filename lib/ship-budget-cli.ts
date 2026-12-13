@@ -747,7 +747,7 @@ function rebuildLedger(file: string, record: string | undefined, ctx: Ctx, o: Op
   writeLedger(l, ctx.env);
 }
 
-export interface CapCheckOpts { step?: string; boundary: StopBoundary; reading?: number; credits?: number; allowEnvFallback?: boolean; phaseDir?: string; returnContinueLine?: boolean; checkTime?: { phase: string; cwd: string } }
+export interface CapCheckOpts { step?: string; boundary: StopBoundary; reading?: number; credits?: number; allowEnvFallback?: boolean; phaseDir?: string; returnContinueLine?: boolean; checkTime?: { phase: string; cwd: string; label?: string; fallbackNext?: string } }
 
 /** Read-only-unless-stopping cap guard (used by check-cap and runPhase); writes only on real state transitions. */
 export function checkCapGuard(file: string, opts: CapCheckOpts, ctx: Ctx): Outcome & { closed?: boolean } {
@@ -756,13 +756,13 @@ export function checkCapGuard(file: string, opts: CapCheckOpts, ctx: Ctx): Outco
     const l = readLedger(file);
     if (l.closed_at) return { stdout: [], exit: 0, closed: true };
     if (l.stopped) {
-      const lead = opts.checkTime ? `STOP: run ${l.run} stopped (${l.stopped.reason}) at Step ${l.stopped.step}; nothing ran` : `STOP: reason=${l.stopped.reason} at Step ${l.stopped.step}`;
-      const pre = opts.checkTime ? [] : [budgetLine(l, { call: null, next: l.stopped.next, projected: 0, verdict: 'stop' })];
+      const lead = !opts.returnContinueLine ? `STOP: run ${l.run} stopped (${l.stopped.reason}) at Step ${l.stopped.step}; nothing ran` : `STOP: reason=${l.stopped.reason} at Step ${l.stopped.step}`;
+      const pre = !opts.returnContinueLine ? [] : [budgetLine(l, { call: null, next: l.stopped.next, projected: 0, verdict: 'stop' })];
       return labelScope(l, { stdout: [...pre, `${lead}; resume first: gstack-ship-budget resume --record ${l.record}`, `GSTACK_RESULT: skill=ship status=incomplete run=${l.dir}`], exit: 3 });
     }
     const phaseChanged = !!opts.phaseDir && l.phase_dir !== opts.phaseDir;
     if (phaseChanged) l.phase_dir = opts.phaseDir;
-    const ts = opts.checkTime ? timeStop(l, opts.checkTime.cwd, `Phase ${opts.checkTime.phase}`, ctx.env, Date.now(), `resume, then rerun Phase ${opts.checkTime.phase}`) : null;
+    const ts = opts.checkTime ? timeStop(l, opts.checkTime.cwd, opts.checkTime.label ?? `Phase ${opts.checkTime.phase}`, ctx.env, Date.now(), opts.checkTime.fallbackNext ?? `resume, then rerun Phase ${opts.checkTime.phase}`) : null;
     if (ts) { writeLedger(l, ctx.env); return labelScope(l, { stdout: ts, exit: 3 }); }
     const ev = evaluateCapCandidate(l, opts, ctx.env);
     if (!ev.over) {
@@ -787,7 +787,8 @@ export function cmdCheckCap(argv: string[], ctx: Ctx): Outcome {
   const bRaw = str(o, 'boundary') ?? 'pre_panel';
   if (!(VALID_BOUNDARIES as readonly string[]).includes(bRaw)) throw usageError(`--boundary '${bRaw}' is not valid`);
   const file = ledgerFileFor({ run: str(o, 'run'), record: str(o, 'record') }, ctx.env);
-  const res = checkCapGuard(file, { step: str(o, 'step'), boundary: bRaw as StopBoundary, reading: tokensOpt(o, 'reading'), credits: creditsOpt(o, 'credits'), returnContinueLine: true }, ctx);
+  const stepOpt = str(o, 'step'), stepLbl = stepOpt ?? 'pre-panel';
+  const res = checkCapGuard(file, { step: stepOpt, boundary: bRaw as StopBoundary, reading: tokensOpt(o, 'reading'), credits: creditsOpt(o, 'credits'), returnContinueLine: true, checkTime: { phase: stepOpt ?? '-', cwd: ctx.cwd, label: stepLbl, fallbackNext: stepOpt ? `resume, then continue Step ${stepOpt}` : 'resume, then continue' } }, ctx);
   if (res.closed) throw usageError(`run is closed (${file})`);
   return { stdout: res.stdout, exit: res.exit };
 }
