@@ -54,8 +54,9 @@ describe('readers on a shared machine review the checkout the pass ships (GST-48
     const moved = await runPass(forged, { base: 'main', out: path.join(wt, '.state/run/p3'), pass: 'w0p3', cwd: wt, planFlags: ['--depth-floor', 'full'] });
     expect(moved).toMatch(/COLLECT_(WRONG_TREE|TREE_MOVED): reader=/);
     expect(moved).not.toContain('NEXT: judge');
-    const outside = host(path.dirname(wt), env);
-    expect(await runPass(outside, { base: 'main', out: path.join(wt, '.state/run/p4'), pass: 'w0p4', cwd: wt, planFlags: ['--depth-floor', 'full'] })).toContain('NEXT: judge (Phase 4)');
+    const outsideWt = worktree();
+    const outside = host(path.dirname(outsideWt.wt), outsideWt.env);
+    expect(await runPass(outside, { base: 'main', out: path.join(outsideWt.wt, '.state/run/p4'), pass: 'w0p4', cwd: outsideWt.wt, planFlags: ['--depth-floor', 'full'] })).toContain('NEXT: judge (Phase 4)');
     const reach = worktree();
     const sibling = host(reach.dir, reach.env);
     const same = await runPass(sibling, { base: 'main', out: path.join(reach.wt, '.state/run/p7'), pass: 'w0p7', cwd: reach.wt, planFlags: ['--depth-floor', 'full'], logStart: ['review'] });
