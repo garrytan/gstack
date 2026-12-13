@@ -129,7 +129,7 @@ export function stopLines(l: Ledger, f: { call: number | null; next: string; ste
     const tailCost = l.mode === 'observe'
       ? remaining
       : from
-        ? Math.max(remaining + l.stop_overhead, f.projected + p.reserve)
+        ? Math.max(remaining, f.projected) + p.reserve
         : 0;
     const detail = l.mode === 'observe' || f.observed === true
       ? `observed used ${t.used} + unknown ${t.unknown} exceeded cap ${l.cap} ${f.completed ? `after Step ${step}` : f.next.startsWith('dispatch:') ? `before ${f.next}` : `before Step ${f.next}`}`
@@ -368,7 +368,11 @@ function reattach(l: Ledger, o: Opts, ctx: Ctx, asked: number | null | undefined
     : asked !== undefined && asked !== l.cap ? [`CAP: kept admission_cap=${l.cap ?? 'none'} (this start re-attached run ${l.run}, so --token-cap ${asked ?? 'none'} does not apply; raising or removing a cap is gstack-ship-budget resume --record ${l.record} --token-cap <n> --approved-by <who> --words <their words>)`] : [];
   if (stricter) l.cap = asked;
   let out: Outcome;
-  const doneStep = canonicalStep(l.notes?.at(-1)?.step ?? l.steps_done?.at(-1));
+  const noteDone = canonicalStep(l.notes?.at(-1)?.step);
+  const stepDone = canonicalStep(l.steps_done?.at(-1));
+  const doneStep = noteDone && stepDone
+    ? ((SHIP_STEPS as readonly string[]).indexOf(stepDone) > (SHIP_STEPS as readonly string[]).indexOf(noteDone) ? stepDone : noteDone)
+    : (noteDone ?? stepDone);
   const step = doneStep ?? '1';
   const next = doneStep ? (nextShipStep(doneStep) ?? '-') : '1';
   if (!l.stopped && lapsed(l, o, ctx.env)) {
