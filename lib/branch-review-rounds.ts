@@ -13,12 +13,14 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { branchKey, type Env } from './approval-record';
-import { sanitizeSlug, slugFromEnvironment } from './bin-context';
+import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin-context';
+import { canonicalPath, formatAmbiguousStartLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, matchesAdmittedOut, matchesOriginalInterruptedManifest, readLedgerEvents, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowOpenBlockers, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
+export type { UnconsumedReviewStart } from './branch-review-starts';
 import { gateKey, readGateDispositions, type GateDisposition } from './gate-dispositions';
 import { prReviewHistory, stopRowTime } from './pr-review-history';
+import { remoteSlug } from './remote-identity';
 import { FULL_PASS_CAP } from './review-depth';
-import { canonicalPath, readLedger } from './review-ledger';
-import { readRuledNotes, type RuledNote } from './ruled-notes';
+import { readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
 import { BIN_DIR, runScriptSync } from './script-invocation';
 import { extractReceipt, receiptRuns } from './ship-receipt';
 import { readRunRecord, withGateLock } from './ship-run-record';
@@ -70,6 +72,7 @@ export interface BranchRoundSummary {
   cap: number; rounds: number; full: number; scoped: number; runs: number;
   records: BranchReviewRound[]; stops: BranchRoundStop[];
   preserved_evidence: string[]; unresolved_blockers: string[];
+  unconsumed_starts: UnconsumedReviewStart[];
   evidence: ExactRevisionEvidence;
 }
 
@@ -103,10 +106,38 @@ function isAncestor(cwd: string, ancestor: string, descendant: string): boolean 
 const sanitizeReviewBranch = (branch: string) => sanitizeSlug(branch.replace(/\//g, '-')) || 'unknown';
 
 function resolveSlug(cwd: string, env: Env): string {
-  const stateRoot = resolveStateRoot(env);
   const envSlug = sanitizeSlug((env.GSTACK_PROJECT_SLUG || '').trim());
   if (envSlug && envSlug !== '.' && envSlug !== '..') return envSlug;
-  return slugFromEnvironment(stateRoot, cwd, { scope: 'repository' }) || 'unknown';
+  const cached = readVersionedSlugCache(resolveStateRoot(env), cwd, { scope: 'repository' });
+  if (cached && cached !== '.' && cached !== '..') return cached;
+  const origin = git(cwd, ['remote', 'get-url', 'origin']);
+  if (origin) {
+    const rs = remoteSlug(origin);
+    if (rs && rs !== '.' && rs !== '..' && !rs.includes('/')) return rs;
+  }
+  const common = git(cwd, ['rev-parse', '--git-common-dir']);
+  if (common) {
+    const absCommon = path.resolve(cwd, common);
+    if (path.basename(absCommon) === '.git') {
+      const base = sanitizeSlug(path.basename(path.dirname(absCommon)));
+      if (base && base !== '.' && base !== '..') return base;
+    }
+  }
+  const top = git(cwd, ['rev-parse', '--show-toplevel']) || cwd;
+  return sanitizeSlug(path.basename(top)) || 'unknown';
+}
+
+/** Claim bucket .repo-identity BEFORE creating any file under projects/<slug>/ so gstack-slug never disambiguates later. */
+function claimSlugForWrite(cwd: string, env: Env): string {
+  const envSlug = sanitizeSlug((env.GSTACK_PROJECT_SLUG || '').trim());
+  if (envSlug && envSlug !== '.' && envSlug !== '..') return envSlug;
+  return slugFromEnvironment(resolveStateRoot(env), cwd, { scope: 'repository' }) || resolveSlug(cwd, env);
+}
+
+function hasApprovalsSource(stateRoot: string, slug: string, branch: string, env: Env): boolean {
+  if (fs.existsSync(path.join(stateRoot, 'projects', slug, 'approvals', `${branchKey(branch)}.jsonl`))) return true;
+  if (env.GSTACK_APPROVALS_DIR && fs.existsSync(path.join(env.GSTACK_APPROVALS_DIR, slug, `${branchKey(branch)}.jsonl`))) return true;
+  return env.GSTACK_CAPY === '1' && env.GSTACK_APPROVALS_MIRROR !== '0';
 }
 
 function resolveBranchName(cwd: string, explicitBranch?: string): string {
@@ -174,51 +205,6 @@ function writeBranchRoundLedger(file: string, ledger: BranchRoundLedger): void {
   fs.renameSync(tmp, file);
 }
 
-const isRank4 = (s: unknown) => typeof s === 'string' && /^(?:critical|p0)$/i.test(s.trim().replace(/^\[|\]$/g, ''));
-
-function findingId(f: Record<string, any>): string {
-  if (typeof f.fingerprint === 'string' && f.fingerprint.trim()) return f.fingerprint.trim();
-  if (typeof f.ledger_id === 'string' && f.ledger_id.trim()) return f.ledger_id.trim();
-  return `${String(f.path ?? '?')}:${String(f.line ?? '')}:${String(f.category ?? '')}`;
-}
-
-function findingBlocks(f: Record<string, any>): boolean {
-  if (f.blocking === true) return true;
-  if (f.blocking === false || f.advisory === true) return false;
-  return isRank4(f.severity) && String(f.stated?.blocks ?? '').toLowerCase() !== 'no';
-}
-
-function rowOpenBlockers(row: Record<string, any>): string[] {
-  const open: string[] = [];
-  for (const f of Array.isArray(row.findings) ? row.findings : []) {
-    if (!f || typeof f !== 'object' || !findingBlocks(f)) continue;
-    const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
-    if (!act || act === 'open') open.push(findingId(f));
-  }
-  return [...new Set(open)];
-}
-
-function readShipReviewRows(reviewLogPath: string): Record<string, any>[] {
-  if (!fs.existsSync(reviewLogPath)) return [];
-  let text = '';
-  try { text = fs.readFileSync(reviewLogPath, 'utf8'); } catch { return []; }
-  const deduped = new Map<string, Record<string, any>>();
-  for (const line of text.split('\n')) {
-    if (!line.trim()) continue;
-    let r: Record<string, any>;
-    try { r = JSON.parse(line); } catch { continue; }
-    if (!r || typeof r !== 'object' || Array.isArray(r) || r.via !== 'ship' || r.skill !== 'review') continue;
-    const commit = typeof r.commit_full === 'string' && SHA40.test(r.commit_full)
-      ? r.commit_full.toLowerCase()
-      : (typeof r.commit === 'string' && HEX_COMMIT.test(r.commit) ? r.commit.toLowerCase() : '');
-    if (!commit) continue;
-    const key = JSON.stringify([r.pass ?? null, commit, (Array.isArray(r.findings) ? r.findings : []).map((f: any) => (f && typeof f === 'object' ? findingId(f) : '')).sort()]);
-    if (deduped.has(key)) deduped.delete(key);
-    deduped.set(key, r);
-  }
-  return [...deduped.values()];
-}
-
 type DispatchState = 'completed' | 'incomplete_retryable' | 'in_progress';
 
 function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; judgedClean?: boolean } {
@@ -235,16 +221,14 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
     return { state: 'incomplete_retryable' };
   }
   if (r.ledger && fs.existsSync(r.ledger)) {
-    try {
-      const events = readLedger(r.ledger);
-      if (events.some(e => e.event === 'judge' && e.ok === true)) {
-        const mergedEmpty = !r.merged || !fs.existsSync(r.merged) || !fs.readFileSync(r.merged, 'utf8').trim();
-        return { state: 'completed', judgedClean: mergedEmpty };
-      }
-      const latestByReader = new Map<string, string>();
-      for (const e of events) if (typeof e.reader === 'string') latestByReader.set(e.reader, String(e.event));
-      if ([...latestByReader.values()].some(ev => ev === 'cancelled')) return { state: 'incomplete_retryable' };
-    } catch { /* keep manifest state */ }
+    const events = readLedgerEvents(r.ledger);
+    if (events.some(e => e.event === 'judge' && e.ok === true)) {
+      const mergedEmpty = !r.merged || !fs.existsSync(r.merged) || !fs.readFileSync(r.merged, 'utf8').trim();
+      return { state: 'completed', judgedClean: mergedEmpty };
+    }
+    const latestByReader = new Map<string, string>();
+    for (const e of events) if (typeof e.reader === 'string') latestByReader.set(e.reader, String(e.event));
+    if ([...latestByReader.values()].some(ev => ev === 'cancelled')) return { state: 'incomplete_retryable' };
   }
   if (active.length > 0 && active.every(x => x.state === 'collected')) {
     const mergedEmpty = !r.merged || !fs.existsSync(r.merged) || !fs.readFileSync(r.merged, 'utf8').trim();
@@ -254,8 +238,15 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
 }
 
 function isFindingClosed(cwd: string, head: string, finding: string, ruled: readonly RuledNote[], gated: readonly GateDisposition[]): boolean {
-  return ruled.some(n => n.finding === finding && isAncestor(cwd, n.head, head))
-    || gated.some(d => (d.finding === finding || gateKey(d.finding, d.gate_id) === finding) && isAncestor(cwd, d.head, head));
+  const fpMatch = /^(.+):[1-9]\d*:([^:\s]+)$/.exec(finding);
+  for (const n of ruled) {
+    if (!isAncestor(cwd, n.head, head)) continue;
+    if (n.finding === finding) return true;
+    if (fpMatch && n.finding.startsWith(`${fpMatch[1]}:`) && n.finding.endsWith(`:${fpMatch[2]}`) && shiftedFinding(cwd, n.finding, n.head, head) === finding) {
+      return true;
+    }
+  }
+  return gated.some(d => (d.finding === finding || gateKey(d.finding, d.gate_id) === finding) && isAncestor(cwd, d.head, head));
 }
 
 function resolveCommit(cwd: string, commit: string, fallbackTree: string): { head: string; tree: string } {
@@ -380,8 +371,6 @@ export function readBranchRoundSummary(
   const loc = branchRoundsPath(cwd, env, rev.branch);
   const ledger = readBranchRoundLedger(loc.file, rev.branch, rev.slug);
   const { records } = reconcileRounds(cwd, ledger, loc.reviewLog, rev);
-  const ruled = readRuledNotes(cwd, env);
-  const gated = readGateDispositions(cwd, env);
 
   let rounds = records.length;
   let full = records.filter(r => r.round_kind === 'full').length;
@@ -413,7 +402,16 @@ export function readBranchRoundSummary(
       && Date.parse(latestCompleted.completed_at ?? latestCompleted.started_at) >= Date.parse(stop.at);
     if (!clearedLater) for (const b of stop.unresolved_blockers) blockerCandidates.add(b);
   }
-  const unresolved_blockers = [...blockerCandidates].filter(b => !isFindingClosed(cwd, rev.head, b, ruled, gated)).sort();
+  for (const b of readVoiceOpenBlockersAt(loc.reviewLog, rev, c => resolveCommit(cwd, c, ''))) blockerCandidates.add(b);
+  const unresolved_blockers = blockerCandidates.size > 0
+    ? (() => {
+        if (!hasApprovalsSource(resolveStateRoot(env), rev.slug, rev.branch, env)) return [...blockerCandidates].sort();
+        const ruled = readRuledNotes(cwd, env);
+        const gated = readGateDispositions(cwd, env);
+        return [...blockerCandidates].filter(b => !isFindingClosed(cwd, rev.head, b, ruled, gated)).sort();
+      })()
+    : [];
+  const unconsumed_starts = readUnconsumedStarts(cwd, env, rev, ledger.rounds.map(r => r.out));
   const evidence = buildExactEvidence(rev, completed, unresolved_blockers, rounds, preserved_evidence);
 
   const runIds = new Set(records.map(r => r.run).filter((x): x is string => typeof x === 'string' && x.length > 0));
@@ -421,62 +419,56 @@ export function readBranchRoundSummary(
   return {
     branch: rev.branch, slug: rev.slug, file: loc.file, review_log: loc.reviewLog, revision: rev,
     cap: BRANCH_ROUND_CAP, rounds, full, scoped, runs: runIds.size || (records.length > 0 ? 1 : 0),
-    records, stops: ledger.stops, preserved_evidence, unresolved_blockers, evidence,
+    records, stops: ledger.stops, preserved_evidence, unresolved_blockers, unconsumed_starts, evidence,
   };
 }
 
+const formatRoundBrief = (records: readonly BranchReviewRound[]) => records.length
+  ? records.map((r, i) => `r${i + 1}[run=${r.run ?? 'none'},pass=${r.pass_id ?? 'none'},head=${r.head.slice(0, 12)},tree=${r.tree.slice(0, 12)},status=${r.status}]`).join(' ')
+  : 'none';
+
 export function formatEvidenceLine(ev: ExactRevisionEvidence): string {
-  const status = ev.valid ? 'valid' : ev.invalidated_by_tree_change ? 'invalidated' : 'none';
-  return `REVIEW_EVIDENCE: ${status} head=${ev.head} tree=${ev.tree} wtree=${ev.wtree} dirty=${ev.dirty} reviewed_head=${ev.reviewed_head ?? 'none'} reviewed_tree=${ev.reviewed_tree ?? 'none'} rounds=${ev.round_count}/${BRANCH_ROUND_CAP} (${ev.reason})`;
+  return formatEvidenceLineCore(ev, BRANCH_ROUND_CAP);
 }
 
 export function formatCapEscalation(summary: BranchRoundSummary, extraReason?: string): string[] {
   const rev = summary.revision;
-  const roundBrief = summary.records.length
-    ? summary.records.map((r, i) => `r${i + 1}[run=${r.run ?? 'none'},pass=${r.pass_id ?? 'none'},head=${r.head.slice(0, 12)},tree=${r.tree.slice(0, 12)},status=${r.status}]`).join(' ')
-    : 'none';
-  const blockers = summary.unresolved_blockers.length ? summary.unresolved_blockers.join(', ') : 'none';
-  const preserved = summary.preserved_evidence.length ? summary.preserved_evidence.join(', ') : 'none';
-  const reason = extraReason ?? (summary.evidence.valid
-    ? `branch ${summary.branch} already spent ${summary.rounds}/${summary.cap} review rounds and holds valid clean evidence on exact HEAD ${rev.head.slice(0, 12)} tree ${rev.tree.slice(0, 12)}; refusing a third automated review round`
-    : `branch ${summary.branch} reached the ${summary.cap}-round review cap (${summary.rounds}/${summary.cap}) at head ${rev.head.slice(0, 12)} tree ${rev.tree.slice(0, 12)}; refusing further automated review dispatch until human disposition`);
-  const ruleHint = summary.unresolved_blockers.length
-    ? `gstack-approvals rule --finding ${summary.unresolved_blockers[0]} --head ${rev.head} --reason '<why it ships as a note>' --words '<owner exact words>' --by '<owner>' (or gstack-approvals gate for a gate finding) | `
-    : '';
-  return [
-    `PR_ROUND_CAP: branch=${summary.branch} rounds=${summary.rounds}/${summary.cap} head=${rev.head} tree=${rev.tree} wtree=${rev.wtree} dirty=${rev.dirty} (${reason})`,
-    `STOP_RECORD: branch=${summary.branch} head=${rev.head} tree=${rev.tree} rounds=${summary.rounds} cap=${summary.cap} reason=PR_ROUND_CAP`,
-    `PRIOR_ROUNDS: ${roundBrief}`,
-    formatEvidenceLine(summary.evidence),
-    `PRESERVED_EVIDENCE: ${preserved}`,
-    `UNRESOLVED_BLOCKERS: ${blockers}`,
-    `HUMAN_DISPOSITION_REQUIRED: ${ruleHint}park branch for human review (crew/docs/troubleshooting.md#pr-round-cap)`,
-  ];
+  return formatCapEscalationLines({
+    branch: summary.branch, rounds: summary.rounds, cap: summary.cap,
+    head: rev.head, tree: rev.tree, wtree: rev.wtree, dirty: rev.dirty,
+    evidenceValid: summary.evidence.valid, roundBrief: formatRoundBrief(summary.records),
+    evidenceLine: formatEvidenceLine(summary.evidence),
+    preserved: summary.preserved_evidence.length ? summary.preserved_evidence.join(', ') : 'none',
+    unresolvedBlockers: summary.unresolved_blockers, extraReason,
+  });
 }
 
-function readManifestMeta(manifestFile?: string) {
-  if (!manifestFile || !fs.existsSync(manifestFile)) return null;
-  try {
-    return JSON.parse(fs.readFileSync(manifestFile, 'utf8')) as {
-      round_id?: string; bound_head?: string; bound_tree?: string;
-      out?: string; pass?: string; voices_only?: boolean;
-    };
-  } catch { return null; }
-}
-
-function matchesAdmittedOut(targetOut: string | undefined, roundOut: string | undefined): boolean {
-  if (!targetOut || !roundOut) return false;
-  const a = canonicalPath(targetOut);
-  const b = canonicalPath(roundOut);
-  return a === b || a.startsWith(b + path.sep);
+export function formatAmbiguousStartEscalation(summary: BranchRoundSummary, extraReason?: string): string[] {
+  const rev = summary.revision;
+  return formatAmbiguousStartLines({
+    branch: summary.branch, rounds: summary.rounds, cap: summary.cap,
+    head: rev.head, tree: rev.tree, wtree: rev.wtree, dirty: rev.dirty,
+    starts: summary.unconsumed_starts, roundBrief: formatRoundBrief(summary.records), evidenceLine: formatEvidenceLine(summary.evidence),
+    preserved: summary.preserved_evidence.length ? summary.preserved_evidence.join(', ') : 'none',
+    blockers: summary.unresolved_blockers.length ? summary.unresolved_blockers.join(', ') : 'none',
+    extraReason,
+  });
 }
 
 function checkManifestGate(
+  cwd: string,
   summary: BranchRoundSummary,
   ledger: BranchRoundLedger,
   manifestPath: string,
-  meta: NonNullable<ReturnType<typeof readManifestMeta>>,
+  meta: ManifestStartMeta,
 ): DispatchGateResult {
+  if (summary.unconsumed_starts.length > 0) {
+    if (matchesOriginalInterruptedManifest(cwd, manifestPath, meta, summary.rounds, summary.cap, summary.unconsumed_starts)) {
+      return { allowed: true, mode: 'resume', summary, lines: [] };
+    }
+    const why = `manifest ${manifestPath} does not match the unconsumed unmatched review start(s) on branch ${summary.branch} (verified rounds=${summary.rounds}/${summary.cap}); refusing unrelated manifest dispatch`;
+    return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatAmbiguousStartEscalation(summary, why) };
+  }
   const matched = ledger.rounds.find(r =>
     (meta.round_id && r.id === meta.round_id)
     || (meta.out && matchesAdmittedOut(meta.out, r.out) && (!meta.pass || !r.pass_id || r.pass_id === meta.pass)),
@@ -496,6 +488,16 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   const { retryable } = reconcileRounds(cwd, ledger, summary.review_log, rev);
 
   if (opts.auditOnly) return { allowed: true, mode: 'non-round', summary, lines: [] };
+
+  const manifestFile = opts.manifestPath ?? (opts.out && fs.existsSync(path.join(opts.out, 'pass-manifest.json')) ? path.join(opts.out, 'pass-manifest.json') : undefined);
+  const meta = readManifestMeta(manifestFile);
+  if (meta && manifestFile) return checkManifestGate(cwd, summary, ledger, manifestFile, meta);
+
+  if (summary.unconsumed_starts.length > 0) {
+    const lines = formatAmbiguousStartEscalation(summary);
+    return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines };
+  }
+
   if (opts.kind === 'plan' && (opts.nextStep === 'done' || opts.nextStep === 'targeted')) {
     return { allowed: true, mode: 'non-round', summary, lines: summary.rounds > 0 ? [formatEvidenceLine(summary.evidence)] : [] };
   }
@@ -506,9 +508,6 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       return { allowed: true, mode: 'non-round', summary, lines: [] };
     }
   }
-
-  const meta = readManifestMeta(opts.manifestPath);
-  if (meta && opts.manifestPath) return checkManifestGate(summary, ledger, opts.manifestPath, meta);
 
   if (opts.kind === 'render' && opts.out) {
     const inProg = ledger.rounds.find(r => matchesAdmittedOut(opts.out, r.out) && inspectDispatchRound(r).state === 'in_progress');
@@ -552,6 +551,7 @@ function appendCapRefusalStop(ledger: BranchRoundLedger, summary: BranchRoundSum
 
 export function recordCapRefusal(cwd: string, env: Env = process.env, opts: { run?: string; reason?: string; branch?: string } = {}): BranchRoundSummary | null {
   const held = withGateLock(cwd, () => {
+    claimSlugForWrite(cwd, env);
     const summary = readBranchRoundSummary(cwd, env, { branch: opts.branch });
     if (!summary) return null;
     const ledger = readBranchRoundLedger(summary.file, summary.branch, summary.slug);
@@ -569,6 +569,7 @@ export function recordDispatchedRound(
   opts: { out: string; passId: string; ledger: string; merged: string; base: string; run?: string; voicesOnly?: boolean; auditOnly?: boolean; nextStep?: string; branch?: string },
 ): { ok: true; gate: DispatchGateResult; round?: BranchReviewRound } | { ok: false; gate: DispatchGateResult } {
   const held = withGateLock(cwd, () => {
+    claimSlugForWrite(cwd, env);
     const gate = evaluateDispatchGate(cwd, env, {
       kind: 'pass', out: opts.out, passId: opts.passId,
       voicesOnly: opts.voicesOnly, auditOnly: opts.auditOnly, nextStep: opts.nextStep, branch: opts.branch,
@@ -632,6 +633,7 @@ export function recordBranchStop(
   opts: { run: string; head: string; tree: string; passes: number; unresolvedBlockers: string[]; evidencePaths?: string[]; reason?: string; branch?: string },
 ): BranchRoundSummary | null {
   const held = withGateLock(cwd, () => {
+    claimSlugForWrite(cwd, env);
     const summary = readBranchRoundSummary(cwd, env, { branch: opts.branch });
     if (!summary) return null;
     const ledger = readBranchRoundLedger(summary.file, summary.branch, summary.slug);
@@ -666,6 +668,7 @@ export function recordBranchReceiptRounds(
 ): void {
   if (!Number.isInteger(opts.passes) || opts.passes <= 0) return;
   withGateLock(cwd, () => {
+    claimSlugForWrite(cwd, env);
     const summary = readBranchRoundSummary(cwd, env, { branch: opts.branch });
     if (!summary) return;
     const ledger = readBranchRoundLedger(summary.file, summary.branch, summary.slug);
@@ -698,9 +701,14 @@ export function unresolvedCapStopAt(
 ): CapStopCheck {
   const head = opts.head.toLowerCase();
   const tree = (opts.tree ?? git(cwd, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`]) ?? '').toLowerCase();
-  const ruled = readRuledNotes(cwd, env);
-  const gated = readGateDispositions(cwd, env);
   const summary = readBranchRoundSummary(cwd, env, { branch: opts.branch });
+  const canReadApprovals = summary
+    ? hasApprovalsSource(resolveStateRoot(env), summary.slug, summary.branch, env)
+    : hasApprovalsSource(resolveStateRoot(env), resolveSlug(cwd, env), resolveBranchName(cwd, opts.branch), env);
+  let ruledCache: readonly RuledNote[] | null = null;
+  let gatedCache: readonly GateDisposition[] | null = null;
+  const getRuled = () => (ruledCache ??= canReadApprovals ? readRuledNotes(cwd, env) : []);
+  const getGated = () => (gatedCache ??= canReadApprovals ? readGateDispositions(cwd, env) : []);
 
   if (summary) {
     const latestStop = summary.stops.filter(s => s.head === head || (tree && s.tree === tree)).at(-1);
@@ -709,7 +717,9 @@ export function unresolvedCapStopAt(
         && Date.parse(r.completed_at ?? r.started_at) >= Date.parse(latestStop.at),
     );
     if (latestStop && !cleanAfterStop) {
-      const openFromStop = latestStop.unresolved_blockers.filter(b => !isFindingClosed(cwd, head, b, ruled, gated));
+      const openFromStop = latestStop.unresolved_blockers.length
+        ? latestStop.unresolved_blockers.filter(b => !isFindingClosed(cwd, head, b, getRuled(), getGated()))
+        : [];
       if (openFromStop.length > 0) {
         return {
           blocked: true,
@@ -727,8 +737,8 @@ export function unresolvedCapStopAt(
     }
     if (summary.rounds >= summary.cap) {
       const latestAtHead = summary.records.filter(r => r.head === head || (tree && r.tree === tree)).at(-1);
-      if (latestAtHead && latestAtHead.status !== 'clean') {
-        const openAtHead = latestAtHead.blocking_open.filter(b => !isFindingClosed(cwd, head, b, ruled, gated));
+      if (latestAtHead && latestAtHead.status !== 'clean' && latestAtHead.blocking_open.length) {
+        const openAtHead = latestAtHead.blocking_open.filter(b => !isFindingClosed(cwd, head, b, getRuled(), getGated()));
         if (openAtHead.length > 0) {
           return {
             blocked: true,
@@ -745,7 +755,7 @@ export function unresolvedCapStopAt(
     const current = extractReceipt(opts.body).receipt;
     const stopAtHead = runs.filter(r => r.mark === 'stop' && typeof r.head === 'string' && r.head.toLowerCase() === head).at(-1);
     if (stopAtHead && (stopAtHead.review_loop?.blocking_found ?? 0) > 0) {
-      const hasRuled = (current?.ruled_notes?.length ?? 0) > 0 || ruled.some(n => isAncestor(cwd, n.head, head));
+      const hasRuled = (current?.ruled_notes?.length ?? 0) > 0 || getRuled().some(n => isAncestor(cwd, n.head, head));
       const hasCleanReceiptAtHead = current && current.head.toLowerCase() === head
         && (current.review_loop?.blocking_found ?? 0) === 0 && current.run !== stopAtHead.run;
       if (!hasRuled && !hasCleanReceiptAtHead && (!summary || !summary.evidence.valid)) {
@@ -761,14 +771,20 @@ export function unresolvedCapStopAt(
 }
 
 export function branchPreflightLines(summary: BranchRoundSummary): string[] {
-  if (summary.rounds === 0) return [];
-  const route = summary.rounds >= summary.cap
-    ? `capped (branch ${summary.branch} already spent ${summary.rounds}/${summary.cap} review rounds pre-PR; further automated review dispatch is blocked until human disposition)`
-    : `final (branch ${summary.branch} already spent ${summary.rounds}/${summary.cap} review round pre-PR; 1 full review round remains)`;
-  return [
+  if (summary.rounds === 0 && summary.unconsumed_starts.length === 0) return [];
+  const route = summary.unconsumed_starts.length > 0
+    ? `blocked (branch ${summary.branch} has ${summary.unconsumed_starts.length} unconsumed unmatched review start(s); verified rounds=${summary.rounds}/${summary.cap}; refusing to assume zero prior dispatch until reconciled)`
+    : summary.rounds >= summary.cap
+      ? `capped (branch ${summary.branch} already spent ${summary.rounds}/${summary.cap} review rounds pre-PR; further automated review dispatch is blocked until human disposition)`
+      : `final (branch ${summary.branch} already spent ${summary.rounds}/${summary.cap} review round pre-PR; 1 full review round remains)`;
+  const lines = [
     `PR_REVIEW_HISTORY: pr=none branch=${summary.branch} rounds=${summary.rounds} cap=${summary.cap} full=${summary.full} scoped=${summary.scoped} fix_checks=0 rechecks=0 runs=${summary.runs} stubs=0 heads=${new Set(summary.records.map(r => r.head)).size} source=branch-ledger`,
     `PR_REVIEW_FLAGS: --prior-rounds ${summary.rounds} --prior-full ${summary.full}`,
     `PR_REVIEW_ROUTE: ${route}`,
     formatEvidenceLine(summary.evidence),
   ];
+  if (summary.unconsumed_starts.length > 0) {
+    lines.push(...formatAmbiguousStartEscalation(summary).filter(l => l.startsWith('AMBIGUOUS_REVIEW_START:') || l.startsWith('UNCONSUMED_STARTS:')));
+  }
+  return lines;
 }

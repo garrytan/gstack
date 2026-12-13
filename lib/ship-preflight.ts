@@ -130,7 +130,7 @@ function integrate(cwd: string, base: string, run: string | undefined, r: Report
   const addBranchHistory = () => {
     try {
       const summary = readBranchRoundSummary(cwd, process.env);
-      if (summary && summary.rounds > 0) for (const l of branchPreflightLines(summary)) r.add(l);
+      if (summary && (summary.rounds > 0 || summary.unconsumed_starts.length > 0)) for (const l of branchPreflightLines(summary)) r.add(l);
     } catch (e: unknown) {
       r.add(`PR_REVIEW_ROUTE: first (branch round ledger unreadable: ${(e as Error)?.message ?? String(e)})`);
     }

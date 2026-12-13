@@ -119,7 +119,7 @@ function countManifests(dir: string): number {
   return total;
 }
 
-describe('pre-PR two-round branch review cap (4a-4d)', () => {
+describe('pre-PR two-round branch review cap (4a-4f)', () => {
   test('4a: pre-PR restart with fresh --run IDs cannot bypass the 2-round cap before dispatch', async () => {
     const f = makeFixture('feat-prepr-overrun');
     const runsRoot = mkTmp('br-cap-runs-');
@@ -528,5 +528,238 @@ describe('pre-PR two-round branch review cap (4a-4d)', () => {
     const branchBPass = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'b-p1'), '--pass', 'p1', '--', '--gate-tagged', '0']);
     expect(branchBPass.status, String(branchBPass.stderr)).toBe(0);
     expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(1);
+  }, 120_000);
+
+  test('4e: ambiguous unconsumed starts fail closed without synthetic rounds, allow original matching manifest resume, and reject unrelated manifests', async () => {
+    const f = makeFixture('feat-ambig-start');
+    const runsRoot = mkTmp('br-cap-ambig-');
+
+    // 1. Pre-dispatch-only (no review start, no log, no ledger): stays strictly 0 and allows dispatch.
+    const cleanZero = readBranchRoundSummary(f.dir, f.env)!;
+    expect(cleanZero.rounds).toBe(0);
+    expect(cleanZero.unconsumed_starts).toEqual([]);
+    const planZero = f.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']);
+    expect(planZero.status).toBe(0);
+    expect(String(planZero.stdout)).toMatch(/^NEXT: full /m);
+
+    // 2. Simulate pre-upgrade interrupted pass: manifest + ledger (rendered + 4 outputs) + unconsumed start,
+    //    with NO branch round ledger and NO finished review-log row.
+    const origOut = path.join(runsRoot, 'legacy-p1');
+    const initPass = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', origOut, '--pass', 'p1', '--', '--gate-tagged', '0']);
+    expect(initPass.status, String(initPass.stderr)).toBe(0);
+    // Remove post-upgrade round ledger file to recreate authentic pre-upgrade state.
+    fs.rmSync(readBranchRoundSummary(f.dir, f.env)!.file, { force: true });
+    const startRes = f.run('gstack-review-log', ['--start', 'review']);
+    expect(startRes.status, String(startRes.stderr)).toBe(0);
+    const startToken = String(startRes.stdout).trim();
+    const origManifest = path.join(origOut, 'pass-manifest.json');
+    expect(f.run('gstack-review-dispatch', ['mark', '--manifest', origManifest, '--log-start', 'pass:review', '--token', startToken]).status).toBe(0);
+    const origLedger = path.join(origOut, 'review-ledger.jsonl');
+    for (let i = 1; i <= 4; i++) {
+      fs.appendFileSync(origLedger, JSON.stringify({ event: 'output', reader: `r${i}`, at: new Date().toISOString() }) + '\n');
+    }
+
+    // Verified rounds stays 0 (no synthetic round), unconsumed_starts surfaces the exact token.
+    const ambigSummary = readBranchRoundSummary(f.dir, f.env)!;
+    expect(ambigSummary.rounds).toBe(0);
+    expect(ambigSummary.unconsumed_starts).toHaveLength(1);
+    expect(ambigSummary.unconsumed_starts[0]!.token).toBe(startToken);
+
+    // Preflight and plan fail closed (never false-zero / first) with zero manual deletion advice.
+    const pfBlocked = f.run('gstack-ship-preflight', ['--base', 'main', '--run', 'ambig-run-1']);
+    expect(pfBlocked.status, String(pfBlocked.stderr)).toBe(0);
+    expect(String(pfBlocked.stdout)).toContain('AMBIGUOUS_REVIEW_START:');
+    expect(String(pfBlocked.stdout)).toContain('PR_REVIEW_ROUTE: blocked');
+    expect(String(pfBlocked.stdout)).not.toMatch(/\b(rm|delete|remove)\b/i);
+
+    const planBlocked = f.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']);
+    expect(planBlocked.status).toBe(0);
+    expect(String(planBlocked.stdout)).toMatch(/^NEXT: stop \(AMBIGUOUS_REVIEW_START:/m);
+    expect(String(planBlocked.stdout)).not.toMatch(/^DISPATCH:/m);
+    expect(String(planBlocked.stdout)).not.toMatch(/\b(rm|delete|remove)\b/i);
+
+    // Fresh --out pass, standalone render, and Capy pass program all refuse before dispatch.
+    const freshOut = path.join(runsRoot, 'fresh-p1');
+    const freshPass = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', freshOut, '--pass', 'p1', '--', '--gate-tagged', '0']);
+    expect(freshPass.status).toBe(3);
+    expect(String(freshPass.stdout)).toContain('AMBIGUOUS_REVIEW_START:');
+    expect(fs.existsSync(freshOut)).toBe(false);
+
+    const directOut = path.join(runsRoot, 'fresh-render');
+    const freshRender = f.run('gstack-review-dispatch', ['render', '--role', 'specialist', '--name', 'correctness', '--diff-base', f.mergeBase(), '--out', directOut]);
+    expect(freshRender.status).toBe(3);
+    expect(fs.existsSync(directOut)).toBe(false);
+
+    const h = host(f.dir, f.env);
+    const capyBlocked = await runPass(h, { base: 'main', out: path.join(runsRoot, 'capy-fresh'), pass: 'p1', planFlags: ['--gate-tagged', '0'] });
+    expect(capyBlocked).toContain('STOP: AMBIGUOUS_REVIEW_START:');
+    expect(h.creates).toHaveLength(0);
+
+    // Fresh run attempting to use an UNRELATED manifest (different token / copied dir / empty ledger) is refused.
+    const unrelatedDir = path.join(runsRoot, 'unrelated-p1');
+    fs.mkdirSync(unrelatedDir, { recursive: true });
+    const unrelatedObj = JSON.parse(fs.readFileSync(origManifest, 'utf8'));
+    unrelatedObj.out = unrelatedDir;
+    unrelatedObj.ledger = path.join(unrelatedDir, 'review-ledger.jsonl');
+    unrelatedObj.log_starts = { 'pass:review': '11111111-1111-4111-8111-111111111111' };
+    fs.writeFileSync(unrelatedObj.ledger, JSON.stringify({ event: 'rendered', reader: 'specialist/batched' }) + '\n');
+    const unrelatedManifest = path.join(unrelatedDir, 'pass-manifest.json');
+    fs.writeFileSync(unrelatedManifest, JSON.stringify(unrelatedObj));
+    expect(f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', unrelatedDir, '--pass', 'p1']).status).toBe(3);
+    expect(f.run('gstack-review-dispatch', ['stage', '--manifest', unrelatedManifest, '--stage', 'voices']).status).toBe(3);
+
+    // Copied manifest whose out !== dirname is refused even if it copied log_starts.
+    const copiedDir = path.join(runsRoot, 'copied-p1');
+    fs.mkdirSync(copiedDir, { recursive: true });
+    const copiedManifest = path.join(copiedDir, 'pass-manifest.json');
+    fs.copyFileSync(origManifest, copiedManifest);
+    expect(f.run('gstack-review-dispatch', ['stage', '--manifest', copiedManifest, '--stage', 'voices']).status).toBe(3);
+
+    // Resuming the ORIGINAL matching manifest (matching out, valid diff_base, real rendered ledger, matching token) succeeds.
+    const resumeOrig = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', origOut, '--pass', 'p1']);
+    expect(resumeOrig.status, String(resumeOrig.stdout) + String(resumeOrig.stderr)).toBe(0);
+    expect(String(resumeOrig.stdout)).toContain('resumed');
+    const stageOrig = f.run('gstack-review-dispatch', ['stage', '--manifest', origManifest, '--stage', 'voices']);
+    expect(stageOrig.status, String(stageOrig.stdout) + String(stageOrig.stderr)).toBe(0);
+
+    // Finishing the original pass consumes the start token and records verified round 1.
+    const finOrig = f.run('gstack-review-log', [
+      JSON.stringify({ skill: 'review', via: 'ship', pass: 1, completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: [] }),
+      '--finish', startToken,
+    ]);
+    expect(finOrig.status, String(finOrig.stderr)).toBe(0);
+    expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(1);
+    expect(readBranchRoundSummary(f.dir, f.env)!.unconsumed_starts).toEqual([]);
+
+    // 3. Newer timestamp or same tree alone NEVER dismisses an unmatched start after a completed round.
+    const strayStart = f.run('gstack-review-log', ['--start', 'review']);
+    expect(strayStart.status).toBe(0);
+    const strayTok = String(strayStart.stdout).trim();
+    // Even if its timestamp is backdated before Round 1 AND shares the exact same wtree, it MUST still fail closed.
+    const strayFile = readBranchRoundSummary(f.dir, f.env)!.unconsumed_starts[0]!.file;
+    const strayJson = JSON.parse(fs.readFileSync(strayFile, 'utf8'));
+    strayJson.started_at = '2020-01-01T00:00:00.000Z';
+    fs.writeFileSync(strayFile, JSON.stringify(strayJson));
+    const afterSameTree = readBranchRoundSummary(f.dir, f.env)!;
+    expect(afterSameTree.rounds).toBe(1);
+    expect(afterSameTree.unconsumed_starts.map(s => s.token)).toEqual([strayTok]);
+    expect(f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'p2-blocked'), '--pass', 'p2', '--', '--gate-tagged', '0']).status).toBe(3);
+
+    // 4. Post-upgrade legitimate start + resume on a fresh branch is NOT self-blocked.
+    f.git('checkout', '-qb', 'feat-legit-start', 'main');
+    f.commitFile('src/c.ts', 'export const c = 1;\n', 'feat: legit start');
+    const legitOut = path.join(runsRoot, 'legit-p1');
+    const legitHost = host(f.dir, f.env);
+    const legitRes = await runPass(legitHost, { base: 'main', out: legitOut, pass: 'p1', logStart: ['review'], planFlags: ['--gate-tagged', '0'] });
+    expect(legitRes).toContain('REVIEW_LOG_START: review token=');
+    expect(legitRes).toContain('NEXT: judge (Phase 4)');
+    // The pass's own start token is bound to its recorded round manifest -> NOT in unconsumed_starts, resume allowed.
+    expect(readBranchRoundSummary(f.dir, f.env)!.unconsumed_starts).toEqual([]);
+    expect(f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', legitOut, '--pass', 'p1']).status).toBe(0);
+
+    // 5. 2 finished rounds + partial unlogged pass (1 output + unmatched start on same tree) fails closed on BOTH cap & start.
+    f.git('checkout', '-qb', 'feat-two-plus-partial', 'main');
+    f.commitFile('src/d.ts', 'export const d = 1;\n', 'feat: r1');
+    f.logReview({ pass: 1, status: 'issues_found', converged: false, issues_found: 1, critical: 1, findings: [{ fingerprint: 'src/d.ts:1:bug', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
+    f.commitFile('src/d.ts', 'export const d = 2;\n', 'fix: r2');
+    f.logReview({ pass: 2, status: 'clean', converged: true, issues_found: 0, findings: [] });
+    const partialStart = f.run('gstack-review-log', ['--start', 'review']);
+    expect(partialStart.status).toBe(0);
+    const partialSummary = readBranchRoundSummary(f.dir, f.env)!;
+    expect(partialSummary.rounds).toBe(2);
+    expect(partialSummary.unconsumed_starts).toHaveLength(1);
+    const partialBlocked = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'p3-partial'), '--pass', 'p3', '--', '--gate-tagged', '0']);
+    expect(partialBlocked.status).toBe(3);
+    expect(String(partialBlocked.stdout)).toContain('PR_ROUND_CAP:');
+    expect(String(partialBlocked.stdout)).toContain('AMBIGUOUS_REVIEW_START:');
+  }, 180_000);
+
+  test('4f: historical finished branch row with same-tree adversarial rows and 4 outputs counts 1 (not 0/3/4) with no fresh-head credit', () => {
+    const f = makeFixture('feat-historical-finished');
+    const runsRoot = mkTmp('br-cap-hist-');
+    const h1 = f.head();
+    const t1 = f.tree();
+
+    // Populate historical pre-upgrade finished pass 1 on H1/T1:
+    // 1 finished skill=review row (no run ID) + 2 same-tree adversarial-review rows with issues_found + 4 outputs in --out.
+    const initial = readBranchRoundSummary(f.dir, f.env)!;
+    fs.mkdirSync(path.dirname(initial.review_log), { recursive: true });
+    const histRows = [
+      {
+        skill: 'review', via: 'ship', pass: 1, completed: true, converged: true, status: 'clean',
+        issues_found: 0, critical: 0, informational: 0, findings: [],
+        commit: h1.slice(0, 7), commit_full: h1, tree: t1, wtree: t1, timestamp: '2026-12-13T18:00:00.000Z',
+      },
+      {
+        skill: 'adversarial-review', via: 'ship', status: 'issues_found', issues_found: 2, critical: 1, informational: 1,
+        findings: [{ fingerprint: 'src/a.ts:1:issue-1', severity: 'CRITICAL', action: 'open', blocking: true }],
+        commit: h1.slice(0, 7), commit_full: h1, tree: t1, wtree: t1, timestamp: '2026-12-13T18:01:00.000Z',
+      },
+      {
+        skill: 'adversarial-review', via: 'ship', status: 'issues_found', issues_found: 2, critical: 1, informational: 1,
+        findings: [{ fingerprint: 'src/a.ts:1:issue-2', severity: 'CRITICAL', action: 'open', blocking: true }],
+        commit: h1.slice(0, 7), commit_full: h1, tree: t1, wtree: t1, timestamp: '2026-12-13T18:02:00.000Z',
+      },
+    ];
+    fs.writeFileSync(initial.review_log, histRows.map(r => JSON.stringify(r)).join('\n') + '\n');
+    const p1Out = path.join(runsRoot, 'p1');
+    fs.mkdirSync(p1Out, { recursive: true });
+    fs.writeFileSync(path.join(p1Out, 'review-ledger.jsonl'), [1, 2, 3, 4].map(i => JSON.stringify({ event: 'output', reader: `r${i}` })).join('\n') + '\n');
+
+    // At H1 itself: counts 1 (not 0, 3, or 4), zero unconsumed starts, open adversarial blockers prevent false clean credit.
+    const atH1 = readBranchRoundSummary(f.dir, f.env)!;
+    expect(atH1.rounds).toBe(1);
+    expect(atH1.full).toBe(1);
+    expect(atH1.unconsumed_starts).toEqual([]);
+    expect(atH1.evidence.valid).toBe(false);
+    expect(atH1.unresolved_blockers).toEqual(['src/a.ts:1:issue-1', 'src/a.ts:1:issue-2']);
+
+    // Advance to fresh head H2/T2: still counts 1 (not 0/3/4), zero fresh-head credit, plans round 2 of 2.
+    const rev2 = f.commitFile('src/a.ts', 'export function value(): number {\n  return 42;\n}\n', 'fix: newer head');
+    const atH2 = readBranchRoundSummary(f.dir, f.env)!;
+    expect(atH2.rounds).toBe(1);
+    expect(atH2.full).toBe(1);
+    expect(atH2.unconsumed_starts).toEqual([]);
+    expect(atH2.evidence.valid).toBe(false);
+    expect(atH2.evidence.invalidated_by_tree_change).toBe(true);
+    expect(atH2.evidence.head).toBe(rev2.head);
+    expect(atH2.evidence.tree).toBe(rev2.tree);
+    expect(atH2.evidence.reviewed_head).toBe(h1);
+    expect(atH2.evidence.reviewed_tree).toBe(t1);
+
+    const planH2 = f.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']);
+    expect(planH2.status, String(planH2.stderr)).toBe(0);
+    expect(String(planH2.stdout)).toContain('pr_rounds=1');
+    expect(String(planH2.stdout)).toContain('full round 2 of 2');
+    expect(String(planH2.stdout)).toContain('REVIEW_EVIDENCE: invalidated');
+
+    // Read-only calls on a fresh empty state root write zero slug-cache or repo-identity files into HOME/.gstack or stateRoot.
+    const emptyState = mkTmp('br-cap-readonly-');
+    const emptyHome = mkTmp('br-cap-ro-home-');
+    const roEnv = { ...f.env, GSTACK_STATE_ROOT: emptyState, HOME: emptyHome };
+    const roSummary = readBranchRoundSummary(f.dir, roEnv)!;
+    expect(roSummary.rounds).toBe(0);
+    expect(fs.readdirSync(emptyState)).toEqual([]);
+    expect(fs.existsSync(path.join(emptyHome, '.gstack'))).toBe(false);
+    const roPlan = f.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0'], { GSTACK_STATE_ROOT: emptyState, HOME: emptyHome });
+    expect(roPlan.status, String(roPlan.stderr)).toBe(0);
+    expect(fs.readdirSync(emptyState)).toEqual([]);
+    expect(fs.existsSync(path.join(emptyHome, '.gstack'))).toBe(false);
+
+    // A forged voices_only manifest cannot bypass an unconsumed review start token.
+    const revStart = f.run('gstack-review-log', ['--start', 'review']);
+    expect(revStart.status, String(revStart.stderr)).toBe(0);
+    const revTok = String(revStart.stdout).trim();
+    const forgedVoicesOut = path.join(runsRoot, 'forged-voices');
+    fs.mkdirSync(forgedVoicesOut, { recursive: true });
+    const forgedVoicesManifest = path.join(forgedVoicesOut, 'pass-manifest.json');
+    fs.writeFileSync(forgedVoicesManifest, JSON.stringify({
+      version: 1, pass: 'v1', base: 'main', root: f.dir, out: forgedVoicesOut,
+      ledger: path.join(forgedVoicesOut, 'review-ledger.jsonl'),
+      diff_base: f.mergeBase(), voices_only: true, log_starts: { 'voices:review': revTok }, readers: [],
+    }));
+    const forgedVoicesStage = f.run('gstack-review-dispatch', ['stage', '--manifest', forgedVoicesManifest, '--stage', 'voices']);
+    expect(forgedVoicesStage.status).toBe(3);
+    expect(String(forgedVoicesStage.stdout)).toContain('AMBIGUOUS_REVIEW_START:');
   }, 120_000);
 });

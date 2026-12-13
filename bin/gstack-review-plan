@@ -300,7 +300,8 @@ function main(): number {
     return EXIT.refused;
   }
   let branchGate: DispatchGateResult | null = null;
-  if (branchSummary && branchSummary.rounds > 0) {
+  const hasBranchState = !!branchSummary && (branchSummary.rounds > 0 || branchSummary.unconsumed_starts.length > 0);
+  if (hasBranchState) {
     branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, last, blockingOpen: has('--blocking-open') });
     if (branchGate && !branchGate.allowed) {
       plan.next = { step: 'stop', reason: branchGate.reason ?? 'PR_ROUND_CAP: two-round branch review cap reached' };
@@ -311,7 +312,7 @@ function main(): number {
   const selection = policySelection(active && { state: 'active', specs: active.specs, keep: active.keep, excerpt: active.excerpt }, readers);
   plan.dispatches.forEach((d, i) => { plan.dispatches[i] = selectFor(d, selection); });
   const gateScan = { tagged: gateTagged, head };
-  const branchCapJson = branchGate && branchSummary && branchSummary.rounds > 0 ? {
+  const branchCapJson = branchGate && hasBranchState ? {
     branch_round_cap: {
       branch: branchSummary.branch,
       rounds: branchSummary.rounds,
@@ -326,6 +327,7 @@ function main(): number {
       dirty: branchSummary.revision.dirty,
       preserved_evidence: branchSummary.preserved_evidence,
       unresolved_blockers: branchSummary.unresolved_blockers,
+      unconsumed_starts: branchSummary.unconsumed_starts,
       lines: branchGate.lines,
     },
     review_evidence: branchSummary.evidence,

@@ -1,0 +1,292 @@
+/**
+ * branch-review-starts — fail-closed detection and original-manifest matching for
+ * unconsumed .review-starts/<token>.json entries not bound to a counted round.
+ *
+ * Also holds pure runtime-safe canonicalPath and ledger-JSONL reader helpers so
+ * installed bin/ tools never pull lib/review-brief.ts -> ../scripts/resolvers/.
+ *
+ * Never uses timestamp ordering or same-tree matching alone to dismiss an unmatched
+ * start, never synthesizes a round, and never advises manual file deletion.
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import type { Env } from './approval-record';
+import { spawnSync } from './spawn-sync';
+import { resolveStateRoot } from './state-root';
+
+export const START_UUID = /^[0-9a-f-]{36}$/i;
+const START_SKILLS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review', 'ship']);
+const VOICE_START_SKILLS = new Set(['adversarial-review', 'edge-case-audit', 'codex-review']);
+const SHA40_RE = /^[0-9a-f]{40,64}$/i;
+const HEX_COMMIT_RE = /^[0-9a-f]{7,64}$/i;
+const isRank4 = (s: unknown) => typeof s === 'string' && /^(?:critical|p0)$/i.test(s.trim().replace(/^\[|\]$/g, ''));
+
+export function findingId(f: Record<string, any>): string {
+  if (typeof f.fingerprint === 'string' && f.fingerprint.trim()) return f.fingerprint.trim();
+  if (typeof f.ledger_id === 'string' && f.ledger_id.trim()) return f.ledger_id.trim();
+  return `${String(f.path ?? '?')}:${String(f.line ?? '')}:${String(f.category ?? '')}`;
+}
+
+export function findingBlocks(f: Record<string, any>): boolean {
+  if (f.blocking === true) return true;
+  if (f.blocking === false || f.advisory === true) return false;
+  return isRank4(f.severity) && String(f.stated?.blocks ?? '').toLowerCase() !== 'no';
+}
+
+export function rowOpenBlockers(row: Record<string, any>): string[] {
+  const open: string[] = [];
+  for (const f of Array.isArray(row.findings) ? row.findings : []) {
+    if (!f || typeof f !== 'object' || !findingBlocks(f)) continue;
+    const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
+    if (!act || act === 'open') open.push(findingId(f));
+  }
+  return [...new Set(open)];
+}
+
+export function readShipReviewRows(reviewLogPath: string): Record<string, any>[] {
+  if (!fs.existsSync(reviewLogPath)) return [];
+  let text = '';
+  try { text = fs.readFileSync(reviewLogPath, 'utf8'); } catch { return []; }
+  const deduped = new Map<string, Record<string, any>>();
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    let r: Record<string, any>;
+    try { r = JSON.parse(line); } catch { continue; }
+    if (!r || typeof r !== 'object' || Array.isArray(r) || r.via !== 'ship' || r.skill !== 'review') continue;
+    const commit = typeof r.commit_full === 'string' && SHA40_RE.test(r.commit_full)
+      ? r.commit_full.toLowerCase()
+      : (typeof r.commit === 'string' && HEX_COMMIT_RE.test(r.commit) ? r.commit.toLowerCase() : '');
+    if (!commit) continue;
+    const key = JSON.stringify([r.pass ?? null, commit, (Array.isArray(r.findings) ? r.findings : []).map((f: any) => (f && typeof f === 'object' ? findingId(f) : '')).sort()]);
+    if (deduped.has(key)) deduped.delete(key);
+    deduped.set(key, r);
+  }
+  return [...deduped.values()];
+}
+
+export function readVoiceOpenBlockersAt(
+  reviewLogPath: string,
+  rev: { head: string; tree: string },
+  resolveCommitFn: (commit: string) => { head: string; tree: string },
+): string[] {
+  if (!fs.existsSync(reviewLogPath)) return [];
+  let text = '';
+  try { text = fs.readFileSync(reviewLogPath, 'utf8'); } catch { return []; }
+  const out = new Set<string>();
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    let r: Record<string, any>;
+    try { r = JSON.parse(line); } catch { continue; }
+    if (!r || typeof r !== 'object' || Array.isArray(r) || r.via !== 'ship' || !VOICE_START_SKILLS.has(String(r.skill ?? ''))) continue;
+    const rawCommit = typeof r.commit_full === 'string' && SHA40_RE.test(r.commit_full) ? r.commit_full : String(r.commit ?? '');
+    if (!rawCommit) continue;
+    const { head, tree } = resolveCommitFn(rawCommit);
+    const rowTree = typeof r.tree === 'string' && SHA40_RE.test(r.tree) ? r.tree.toLowerCase() : tree;
+    if (head !== rev.head || rowTree !== rev.tree) continue;
+    for (const b of rowOpenBlockers(r)) out.add(b);
+  }
+  return [...out];
+}
+
+export function readManifestMeta(manifestFile?: string): ManifestStartMeta | null {
+  if (!manifestFile || !fs.existsSync(manifestFile)) return null;
+  try { return JSON.parse(fs.readFileSync(manifestFile, 'utf8')) as ManifestStartMeta; } catch { return null; }
+}
+
+export function matchesAdmittedOut(targetOut: string | undefined, roundOut: string | undefined): boolean {
+  if (!targetOut || !roundOut) return false;
+  const a = canonicalPath(targetOut);
+  const b = canonicalPath(roundOut);
+  return a === b || a.startsWith(b + path.sep);
+}
+
+export interface UnconsumedReviewStart {
+  token: string; file: string; skill: string; wtree: string; started_at: string;
+  repo?: string; branch: string;
+}
+
+export interface ManifestStartMeta {
+  round_id?: string; bound_head?: string; bound_tree?: string;
+  out?: string; pass?: string; ledger?: string; diff_base?: string;
+  voices_only?: boolean; log_starts?: Record<string, unknown>;
+}
+
+/** Canonical path resolving symlinks on the longest existing ancestor (mirrors review-ledger.ts). */
+export function canonicalPath(f: string): string {
+  const abs = path.resolve(f);
+  try { return fs.realpathSync(abs); } catch {
+    const parent = path.dirname(abs);
+    return parent === abs ? abs : path.join(canonicalPath(parent), path.basename(abs));
+  }
+}
+
+/** Read parsed JSONL objects from a review-ledger.jsonl without importing review-brief/scripts. */
+export function readLedgerEvents(file: string): Array<Record<string, unknown>> {
+  if (!file || !fs.existsSync(file)) return [];
+  let text = '';
+  try { text = fs.readFileSync(file, 'utf8'); } catch { return []; }
+  const events: Array<Record<string, unknown>> = [];
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const parsed = JSON.parse(line);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) events.push(parsed as Record<string, unknown>);
+    } catch { /* ignore malformed trailing lines */ }
+  }
+  return events;
+}
+
+function manifestLogStartTokens(manifestFile?: string): string[] {
+  if (!manifestFile || !fs.existsSync(manifestFile)) return [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(manifestFile, 'utf8')) as { log_starts?: Record<string, unknown> };
+    if (!parsed?.log_starts || typeof parsed.log_starts !== 'object') return [];
+    return Object.values(parsed.log_starts)
+      .filter((v): v is string => typeof v === 'string' && START_UUID.test(v.trim()))
+      .map(v => v.trim());
+  } catch { return []; }
+}
+
+export function readUnconsumedStarts(
+  cwd: string,
+  env: Env,
+  rev: { branch: string; slug: string },
+  recordedOuts: readonly (string | undefined)[],
+): UnconsumedReviewStart[] {
+  const startsDir = path.join(resolveStateRoot(env), 'projects', rev.slug, '.review-starts');
+  if (!fs.existsSync(startsDir)) return [];
+  const boundTokens = new Set<string>();
+  for (const out of recordedOuts) {
+    if (!out) continue;
+    for (const tok of manifestLogStartTokens(path.join(out, 'pass-manifest.json'))) boundTokens.add(tok);
+  }
+  const cwdCanon = canonicalPath(cwd);
+  let files: string[];
+  try { files = fs.readdirSync(startsDir).sort(); } catch { return []; }
+  const out: UnconsumedReviewStart[] = [];
+  for (const name of files) {
+    if (!name.endsWith('.json')) continue;
+    const token = name.slice(0, -5);
+    if (!START_UUID.test(token) || boundTokens.has(token)) continue;
+    const full = path.join(startsDir, name);
+    try {
+      const parsed = JSON.parse(fs.readFileSync(full, 'utf8')) as Record<string, unknown>;
+      const skill = typeof parsed.skill === 'string' ? parsed.skill : '';
+      const branch = typeof parsed.branch === 'string' ? parsed.branch : '';
+      const repo = typeof parsed.repo === 'string' && parsed.repo ? parsed.repo : undefined;
+      if (branch && branch !== rev.branch) continue;
+      if (repo && canonicalPath(repo) !== cwdCanon) continue;
+      if (skill && !START_SKILLS.has(skill)) continue;
+      out.push({
+        token, file: full, skill: skill || 'unknown',
+        wtree: typeof parsed.wtree === 'string' ? parsed.wtree.toLowerCase() : 'unknown',
+        started_at: typeof parsed.started_at === 'string' ? parsed.started_at : 'unknown',
+        ...(repo ? { repo } : {}), branch: branch || rev.branch,
+      });
+    } catch {
+      out.push({ token, file: full, skill: 'unreadable', wtree: 'unreadable', started_at: 'unknown', branch: rev.branch });
+    }
+  }
+  return out;
+}
+
+/**
+ * True ONLY when manifestPath is the original interrupted pass that owns EVERY unconsumed
+ * unmatched start token: exact UUID match in manifest.log_starts, matching out dir, valid
+ * diff_base commit, and either (a) non-voices manifest with real rendered events and no
+ * passing judge, or (b) voices_only manifest where every unconsumed start is a voice skill
+ * bound to manifest.log_starts and no passing judge exists yet.
+ */
+export function matchesOriginalInterruptedManifest(
+  cwd: string,
+  manifestPath: string,
+  meta: ManifestStartMeta,
+  rounds: number,
+  cap: number,
+  unconsumedStarts: readonly UnconsumedReviewStart[],
+): boolean {
+  if (rounds >= cap || unconsumedStarts.length === 0) return false;
+  if (!meta.out || canonicalPath(meta.out) !== canonicalPath(path.dirname(manifestPath))) return false;
+  if (!meta.diff_base) return false;
+  const commitOk = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${meta.diff_base}^{commit}`], { cwd, encoding: 'utf8', timeout: 15_000 }).status === 0;
+  if (!commitOk) return false;
+  if (meta.voices_only) {
+    if (!unconsumedStarts.every(s => VOICE_START_SKILLS.has(s.skill))) return false;
+    if (meta.ledger && fs.existsSync(meta.ledger)) {
+      if (readLedgerEvents(meta.ledger).some(e => e.event === 'judge' && e.ok === true)) return false;
+    }
+  } else {
+    if (!meta.ledger || !fs.existsSync(meta.ledger)) return false;
+    const events = readLedgerEvents(meta.ledger);
+    if (!events.some(e => e.event === 'rendered') || events.some(e => e.event === 'judge' && e.ok === true)) return false;
+  }
+  const manifestTokens = new Set(
+    Object.values(meta.log_starts ?? {})
+      .filter((v): v is string => typeof v === 'string' && START_UUID.test(v.trim()))
+      .map(v => v.trim()),
+  );
+  return unconsumedStarts.every(s => manifestTokens.has(s.token));
+}
+
+export interface EvidenceFormatInput {
+  valid: boolean; reason: string; head: string; tree: string; wtree: string; dirty: boolean;
+  reviewed_head: string | null; reviewed_tree: string | null; round_count: number;
+  invalidated_by_tree_change: boolean;
+}
+
+export function formatEvidenceLine(ev: EvidenceFormatInput, cap: number): string {
+  const status = ev.valid ? 'valid' : ev.invalidated_by_tree_change ? 'invalidated' : 'none';
+  return `REVIEW_EVIDENCE: ${status} head=${ev.head} tree=${ev.tree} wtree=${ev.wtree} dirty=${ev.dirty} reviewed_head=${ev.reviewed_head ?? 'none'} reviewed_tree=${ev.reviewed_tree ?? 'none'} rounds=${ev.round_count}/${cap} (${ev.reason})`;
+}
+
+export function formatCapEscalationLines(params: {
+  branch: string; rounds: number; cap: number;
+  head: string; tree: string; wtree: string; dirty: boolean;
+  evidenceValid: boolean; roundBrief: string; evidenceLine: string;
+  preserved: string; unresolvedBlockers: readonly string[]; extraReason?: string;
+}): string[] {
+  const blockers = params.unresolvedBlockers.length ? params.unresolvedBlockers.join(', ') : 'none';
+  const reason = params.extraReason ?? (params.evidenceValid
+    ? `branch ${params.branch} already spent ${params.rounds}/${params.cap} review rounds and holds valid clean evidence on exact HEAD ${params.head.slice(0, 12)} tree ${params.tree.slice(0, 12)}; refusing a third automated review round`
+    : `branch ${params.branch} reached the ${params.cap}-round review cap (${params.rounds}/${params.cap}) at head ${params.head.slice(0, 12)} tree ${params.tree.slice(0, 12)}; refusing further automated review dispatch until human disposition`);
+  const ruleHint = params.unresolvedBlockers.length
+    ? `gstack-approvals rule --finding ${params.unresolvedBlockers[0]} --head ${params.head} --reason '<why it ships as a note>' --words '<owner exact words>' --by '<owner>' (or gstack-approvals gate for a gate finding) | `
+    : '';
+  return [
+    `PR_ROUND_CAP: branch=${params.branch} rounds=${params.rounds}/${params.cap} head=${params.head} tree=${params.tree} wtree=${params.wtree} dirty=${params.dirty} (${reason})`,
+    `STOP_RECORD: branch=${params.branch} head=${params.head} tree=${params.tree} rounds=${params.rounds} cap=${params.cap} reason=PR_ROUND_CAP`,
+    `PRIOR_ROUNDS: ${params.roundBrief}`,
+    params.evidenceLine,
+    `PRESERVED_EVIDENCE: ${params.preserved}`,
+    `UNRESOLVED_BLOCKERS: ${blockers}`,
+    `HUMAN_DISPOSITION_REQUIRED: ${ruleHint}park branch for human review (crew/docs/troubleshooting.md#pr-round-cap)`,
+  ];
+}
+
+export function formatAmbiguousStartLines(params: {
+  branch: string; rounds: number; cap: number;
+  head: string; tree: string; wtree: string; dirty: boolean;
+  starts: readonly UnconsumedReviewStart[];
+  roundBrief: string; evidenceLine: string; preserved: string; blockers: string;
+  extraReason?: string;
+}): string[] {
+  const startsBrief = params.starts
+    .map(s => `${s.token}[skill=${s.skill},wtree=${s.wtree.slice(0, 12)},started_at=${s.started_at}]`)
+    .join(' ');
+  const reason = params.extraReason
+    ?? `branch ${params.branch} has ${params.starts.length} unconsumed unmatched review start(s) not bound to a recorded round (verified rounds=${params.rounds}/${params.cap}); refusing to assume zero prior dispatch or launch a new pass`;
+  const capHeader = params.rounds >= params.cap
+    ? [`PR_ROUND_CAP: branch=${params.branch} rounds=${params.rounds}/${params.cap} head=${params.head} tree=${params.tree} wtree=${params.wtree} dirty=${params.dirty} (cap reached alongside unconsumed unmatched review start(s))`]
+    : [];
+  return [
+    ...capHeader,
+    `AMBIGUOUS_REVIEW_START: branch=${params.branch} rounds=${params.rounds}/${params.cap} unconsumed_starts=${params.starts.length} head=${params.head} tree=${params.tree} wtree=${params.wtree} dirty=${params.dirty} (${reason})`,
+    `STOP_RECORD: branch=${params.branch} head=${params.head} tree=${params.tree} rounds=${params.rounds} cap=${params.cap} reason=${params.rounds >= params.cap ? 'PR_ROUND_CAP' : 'AMBIGUOUS_REVIEW_START'}`,
+    `UNCONSUMED_STARTS: ${startsBrief}`,
+    `PRIOR_ROUNDS: ${params.roundBrief}`,
+    params.evidenceLine,
+    `PRESERVED_EVIDENCE: ${params.preserved}`,
+    `UNRESOLVED_BLOCKERS: ${params.blockers}`,
+    'HUMAN_DISPOSITION_REQUIRED: resume the original interrupted pass with its matching pass-manifest.json and record its result via gstack-review-log --finish <token>, or park branch for human reconciliation (crew/docs/troubleshooting.md#pr-round-cap)',
+  ];
+}

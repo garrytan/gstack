@@ -500,6 +500,10 @@ function pass(): number {
     process.stdout.write([...m.plan_lines, `MANIFEST: file=${file} pass=${m.pass} readers=${m.readers.length} resumed`, ...m.readers.map(r => readerLine(m, r))].join('\n') + '\n');
     return EXIT.ok;
   }
+  if (own.includes('--voices') && flag('--extras')) {
+    const parsedExtras = JSON.parse(readFile(flag('--extras'), 'extras')!) as Extra[];
+    if (parsedExtras.length) throw new BriefError(`Step 11's voices pass sends no audit reader, so it takes no --extras: ${parsedExtras.map(e => e.name).join(', ')}`);
+  }
   const planArgs = args.includes('--') ? args.slice(args.indexOf('--') + 1) : [];
   if (own.includes('--audit-only')) {
     const extrasFile = flag('--extras');
