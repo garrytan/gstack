@@ -2262,6 +2262,28 @@ never as a pass.
 
 **Expected result.** `OUTSIDE_RECORD: ... "outside_status":"completed","outside_note":"second-family read by ..."`.
 
+<a id="outside-review-pre-dispatch-incompatible"></a>
+### `... blocked: the rendered review brief was blocked before dispatch as incompatible with host or policy requirements (...)`
+
+**Meaning.** A rendered review brief was determined before dispatch (`sent` was
+never recorded) to be incompatible with host or policy requirements
+(`kind=pre_dispatch_incompatible`). This is distinct from a post-dispatch
+provider refusal returned after `sent` (`kind=returned_refusal`, such as
+`cyber_policy_refused` or `review_refused`). In both cases mandatory review
+stays incomplete (`review_complete=false`), `gstack-review-dispatch verify`
+fails closed (`VERIFY: dirty`), and `gstack-ship-receipt write` refuses to
+stamp a receipt whenever the checkout run record or `--ledger` carries an
+unresolved blocked review.
+
+**Fix.** Do not edit the rendered brief, retry the refused operation, reroute
+to another model, or stamp a substitute receipt. Record the failure cleanly
+with `gstack-review-dispatch incompatible --ledger <ledger> --role <role> --pass <p> --reason "<detail>"`,
+then record the local blocked stop with `gstack-ship-receipt stop --run <run> --ledger <ledger>`
+and `gstack-ship-receipt result`, and escalate to the lane owner to update the
+prompt template or diff scope before starting a fresh review pass.
+
+**Expected result.** `REVIEW_BLOCKED: kind=pre_dispatch_incompatible ... review_complete=false next_action=escalate_to_owner_for_brief_or_scope_repair` and `GSTACK_RESULT: skill=ship status=blocked ...`, with no ship receipt written while the blocked run record or ledger remains unresolved.
+
 <a id="outside-review-truncated"></a>
 ### `... outside review unavailable: the reviewer hit its output token limit and the response is cut off (...)`
 
