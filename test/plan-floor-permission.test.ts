@@ -18,6 +18,7 @@ import {createFilePermissionRecorder, recordFilePermission, currentFilePermissio
 import captured from './fixtures/plan-floor-permission-fb10.json';
 import croppedEdit from './fixtures/plan-edit-cropped-permission-1579.json';
 import toolOnlyCreate from './fixtures/plan-ceo-floor-toolonly-create.json';
+import preambleTthwTargets from './fixtures/devex-tthw-preamble-48021235170.json';
 import {FORCING_FLOOR_CEO, FORCING_FLOOR_ENG, FORCING_FLOOR_DESIGN, FORCING_FLOOR_DEVEX} from './fixtures/forcing-finding-seeds';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -367,6 +368,20 @@ test('actual floor callback consumes the first-SDK-call target finding without a
   expect(e.sent).toEqual(['/plan-devex-review PLAN.md\r']);
   expect(e.saved.observation.pendingQuestion.answered).toBe(false);expect(e.saved.observation.pendingQuestion.answers).toBeUndefined();
 });
+test('actual floor callback consumes captured run 49048988073 attempt-1 Step 0C finding without an answer',async()=>{
+  const question=structuredClone(preambleTthwTargets.inlineTrailingCaptures[0]!.review.candidate.question);
+  const e=await exercise('finding','devex',undefined,undefined,undefined,question);
+  expect(e.result.outcome).toBe('auq_observed');expect(e.result.auqObserved).toBe(true);
+  expect(e.judgments).toHaveLength(1);expect(e.judgments[0]!.candidate).toMatchObject({transport:'native',question});
+  expect(e.saved.observation.floorAssessment).toMatchObject({
+    kind:'finding',
+    questionQuote:'What time target should the review hold this quickstart to?',
+    optionIndex:2,
+    optionQuote:'Champion (< 2 min)',
+  });
+  expect(e.sent).toEqual(['/plan-devex-review PLAN.md\r']);
+  expect(e.saved.observation.pendingQuestion.answered).toBe(false);expect(e.saved.observation.pendingQuestion.answers).toBeUndefined();
+});
 test.each(['unrelated','quoted','foreign-question','stale-question','answered-question','failed-question','mismatched-use','duplicate-use','failed-hook'] as Mode[])('%s cannot earn finding credit',async mode=>{
   const e=await exercise(mode);expect(e.result.outcome).toBe('timeout');expect(e.result.auqObserved).toBe(false);
   expect(e.sent).toEqual(['/plan-ceo-review PLAN.md\r']);
@@ -544,6 +559,7 @@ mock.module(${JSON.stringify(path.join(ROOT,'test/helpers/claude-pty-runner.ts')
     expect(opts.devexSetupContext).toContain('Confirmed persona: a hands-on developer making a first SDK call.');
     expect(opts.devexSetupContext).toContain(opts.followUpPrompt.split('## Onboarding flow\\n')[1].replace(/\\s+/g,' '));
     expect(opts.devexSetupContext).toContain('proposed fixes and scope changes remain undecided');
+    expect(opts.devexSetupContext).toContain("Follow the skill's normal interactive decision workflow for target, magical moment, and remedy choices.");
   }else expect(opts.devexSetupContext).toBeUndefined();
   fs.appendFileSync(${JSON.stringify(facts)},JSON.stringify({kind,path:opts.requestedPlanPath})+'\\n');
   if(${JSON.stringify(outcome)}==='throw')throw Error('controlled runner failure');

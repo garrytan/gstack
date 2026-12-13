@@ -193,19 +193,22 @@ function deterministicPlanFloorFinding(input: PlanFloorReview): PlanFloorAssessm
   ].find(text => input.seed.includes(text));
   const firstLine = q.question.split(/\r?\n/)[0]!.trim();
   if (/^(?:previously|earlier|already)\s+asked\b/i.test(firstLine)) return null;
-  const targetQuestionRe = /^(?:Which|What) (?:(?:time[- ]to[- ]first[- ](?:(?:SDK|API)[- ])?call|TTHW|time[- ]to[- ]hello[- ]world) target|yardstick|target(?= fits this (?:journey|quickstart|onboarding(?: flow)?)\?$| should (?:this (?:review|quickstart|plan)|we) (?:measure|score|hold|aim)\b[^?]*\?$)) (?:should|fits)\b[^?]*\?$/i;
-  const brief = firstLine.replace(/^D\d+(?:\s*\(re-ask\))?\s*[—–:-]\s*/i, '');
+  if ((q.question.replace(/\[\?\]/g, '').match(/\?/g)?.length ?? 0) !== 1) return null;
+  const targetQuestionRe = /^(?:Which|What) (?:(?:time[- ]to[- ]first[- ](?:(?:SDK|API)[- ])?call|TTHW|time[- ]to[- ]hello[- ]world) target|yardstick|(?:time )?target(?= fits this (?:journey|quickstart|onboarding(?: flow)?)\?$| should (?:(?:this|the) (?:review|quickstart|plan|journey)|we) (?:measure|score|hold|aim)\b[^?]*\?$)) (?:should|fits)\b[^?]*\?$/i;
+  const stepPrefixRe = /^(?:D\d+(?:\s*\(re-ask\))?|Step\s*0C)\s*[—–:-]\s*/i;
+  const brief = firstLine.replace(stepPrefixRe, '');
   const currentQuestion = /^D\d+\s*\(re-ask\)/i.test(firstLine) ? brief.split(/\.\s+/).at(-1)! : brief;
   const nonCurrentFraming = /\b(?:previously|earlier|already)\s+(?:asked|decided|chosen|settled|answered|resolved)\b|\b(?:archived|historical)\s+question\b|\bnot\s+a\s+new\s+(?:decision|question)\b|\bfor\s+(?:reference|context)\s+only\b/i;
   let questionQuote = currentQuestion.match(targetQuestionRe)?.[0];
   if (questionQuote && nonCurrentFraming.test(q.question.replace(questionQuote, ''))) return null;
-  if (!questionQuote && /\b(?:tthw|time[- ]to[- ]first[- ]call|time[- ]to[- ]hello[- ]world)\b/i.test(q.header) && (q.question.replace(/\[\?\]/g, '').match(/\?/g)?.length ?? 0) === 1) {
+  if (!questionQuote && /\b(?:tthw|time[- ]to[- ]first[- ]call|time[- ]to[- ]hello[- ]world)\b/i.test(q.header)) {
     const soleLine = q.question.split(/\r?\n/).find(line => line.replace(/\[\?\]/g, '').includes('?'))?.trim() ?? '';
-    const soleSentence = soleLine.split(/[.!]\s+/).find(part => part.replace(/\[\?\]/g, '').includes('?'))?.trim() ?? '';
-    const aroundSole = soleSentence ? q.question.replace(soleSentence, '') : q.question;
-    if (!nonCurrentFraming.test(aroundSole)) questionQuote = soleSentence.match(targetQuestionRe)?.[0];
+    const soleSentence = soleLine.split(/(?<=[.!?])\s+/).find(part => part.replace(/\[\?\]/g, '').includes('?'))?.trim() ?? '';
+    const soleCandidate = soleSentence.replace(stepPrefixRe, '');
+    const aroundSole = soleCandidate ? q.question.replace(soleCandidate, '') : q.question;
+    if (!nonCurrentFraming.test(aroundSole)) questionQuote = soleCandidate.match(targetQuestionRe)?.[0];
   }
-  const optionIndex = q.options.findIndex(o => /^(?:(?:under|<)\s*10\s*min\b|(?:champion|competitive|current trajectory)(?=$|\s*[(,]))/i.test(o.label.replace(/^[A-D][).:]\s*/, '').trim()));
+  const optionIndex = q.options.findIndex(o => /^(?:(?:under|<)\s*10\s*min\b|(?:champion|competitive|current trajectory)(?=$|\s*(?:[(,]|<?\s*\d+(?:\s*[-–]\s*\d+)?\s*(?:s|sec|secs|seconds?|m|min|mins|minutes?)\b)))/i.test(o.label.replace(/^[A-D][).:]\s*/, '').trim()));
   const option = optionIndex >= 0 ? q.options[optionIndex] : undefined;
   const optionQuote = option?.label;
   if (!seedQuote || !questionQuote || optionIndex < 0 || !optionQuote) return null;

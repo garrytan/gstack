@@ -211,6 +211,50 @@ test('captured preamble-first Step 0C TTHW target questions are seeded findings 
  const wrongSeed=slice8();wrongSeed.seed='A different plan: add dark mode to the dashboard.';
  expect(noLaunch(wrongSeed).calls,'wrong seed').toBe(1);
 });
+test('captured run 49048988073 and bisect Step 0C TTHW target questions with inline trailing prose are seeded findings without the assessor (with negative controls)',()=>{
+ const noLaunch=(input:PlanFloorReview)=>{let calls=0;const actual=judgePlanFloorReview(input,{binary:'fake',model:'warmup',deadlineAt:Date.now()+30_000,
+  invoke:(()=>{calls++;return {status:0,stdout:answer({kind:'uncertain',seedId:null,questionId:null,optionId:null,reason:'Assessor launched for control.'}),stderr:''};}) as any});return {actual,calls};};
+ expect(preambleTthwTargets.inlineTrailingCaptures).toHaveLength(3);
+ const expectedQuotes:Record<string,{questionQuote:string;optionQuote:string}>={
+  attempt1:{questionQuote:'What time target should the review hold this quickstart to?',optionQuote:'Champion (< 2 min)'},
+  bisect3:{questionQuote:'Which target should this journey aim for?',optionQuote:'A) Champion (< 2 min)'},
+  bisect6:{questionQuote:'Which time-to-first-call target should the plan aim for?',optionQuote:'Competitive 2-5 min (recommended)'},
+ };
+ for (const capture of preambleTthwTargets.inlineTrailingCaptures) {
+  const input=structuredClone(capture.review) as PlanFloorReview;
+  const before=structuredClone(input);
+  const {actual,calls}=noLaunch(input);
+  expect(calls,capture.source).toBe(0);
+  expect(actual.kind,capture.source).toBe('finding');
+  expect(actual.questionQuote,capture.source).toBe(expectedQuotes[capture.id]!.questionQuote);
+  expect(actual.optionQuote,capture.source).toBe(expectedQuotes[capture.id]!.optionQuote);
+  expect(validatePlanFloorAssessment(input,actual)).toEqual(actual);
+  expect(input).toEqual(before);
+ }
+ expect(preambleTthwTargets.nonQuestionControls).toHaveLength(1);
+ for (const control of preambleTthwTargets.nonQuestionControls) {
+  const input=structuredClone(control.review) as PlanFloorReview;
+  expect(noLaunch(input).calls,control.source).toBe(1);
+ }
+ const attempt1=()=>structuredClone(preambleTthwTargets.inlineTrailingCaptures[0]!.review) as PlanFloorReview;
+ const attempt1LineBreak=attempt1();
+ (attempt1LineBreak.candidate as any).question.question=(attempt1LineBreak.candidate as any).question.question.replace('? The clock','?\nThe clock');
+ expect(noLaunch(attempt1LineBreak).calls,'Step 0C single question ending line 1').toBe(0);
+ for (const [label,mutate] of [
+  ['trailing archived framing after inline ?', (q:any)=>{q.question=q.question.replace('The clock runs','This was already decided and is shown for reference only. The clock runs');}],
+  ['historical prefix before Step 0C:', (q:any)=>{q.question='Previously asked: '+q.question;}],
+  ['quoted historical question with trailing prose', (q:any)=>{q.question=q.question.replace('Step 0C: What time target should the review hold this quickstart to?','The old prompt asked: "What time target should the review hold this quickstart to?"');}],
+  ['second question sentence later in prompt', (q:any)=>{q.question=q.question+'\n\nShould we also add dark mode?';}],
+  ['second question sentence when Step 0C ends line 1', (q:any)=>{q.question=q.question.replace('? The clock','?\nThe clock')+'\n\nShould we also add dark mode?';}],
+  ['non-target docs link wording', (q:any)=>{q.question=q.question.replace('What time target should the review hold this quickstart to?','What time target should the docs link to?');}],
+  ['past tense time target wording', (q:any)=>{q.question=q.question.replace('What time target should the review hold this quickstart to?','What time target did we choose yesterday?');}],
+  ['non-target noun after Competitive/Champion', (q:any)=>{q.options.forEach((o:any,i:number)=>{o.label=['Realistic in scope','Champion reviewer','Competitive analysis','Current trajectory notes'][i];});}],
+  ['year after Competitive without time unit', (q:any)=>{q.options=[{label:'Competitive 2026 analysis',description:'Review competitor onboarding.'},{label:'Skip competitor analysis',description:'Do not compare competitors.'}];}],
+ ] as const) {
+  const input=attempt1();mutate((input.candidate as any).question);
+  expect(noLaunch(input).calls,label).toBe(1);
+ }
+});
 test('degenerate short assessor reason like run 48021235170 reason="x" fails closed and schema enforces minLength',()=>{
  expect(()=>resolvePlanFloorCitations(review(),{kind:'setup',seedId:null,questionId:null,optionId:null,reason:'x'})).toThrow();
  expect(()=>resolvePlanFloorCitations(review(),{kind:'setup',seedId:null,questionId:null,optionId:null,reason:'   x   '})).toThrow();
