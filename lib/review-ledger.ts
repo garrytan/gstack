@@ -46,6 +46,19 @@ export function recordSent(ledger: string, reader: string, sentText: string): { 
   return { ok, rendered, sent };
 }
 
+/** Whether a reader's latest rendered episode was validly cancelled (terminal until a replacement render). */
+export function activeCancel(events: LedgerEvent[], reader: string): { reason: string; rendered: string } | null {
+  const at = events.reduce((last, e, i) => (e.event === 'rendered' && e.reader === reader ? i : last), -1);
+  if (at < 0) return null;
+  const rendered = typeof events[at]!.sha256 === 'string' ? events[at]!.sha256 : '';
+  if (!rendered) return null;
+  const inside = events.slice(at + 1).filter(e => e.reader === reader);
+  const idx = inside.findIndex(e => e.event === 'cancelled' && typeof e.reason === 'string' && e.reason.trim().length > 0 && e.rendered === rendered);
+  if (idx < 0) return null;
+  if (inside.slice(0, idx).some(e => e.event === 'output' || e.event === 'quarantined')) return null;
+  return { reason: String(inside[idx]!.reason).trim(), rendered };
+}
+
 /** Record an intentionally stopped brief before collection; refuses missing renders, collected outputs, duplicates and open prompt mismatches. */
 export function recordCancelled(ledger: string, reader: string, reason: string): { ok: true; rendered: string } | { ok: false; error: string } {
   const why = reason.trim();
@@ -692,17 +705,15 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
     voided += epVoided;
     const lastMatch = [...sent].reverse().find(({ e }) => e.sha256 === r.sha256);
     const outputs = lastMatch ? inside.filter(({ e, i }) => e.event === 'output' && i > lastMatch.i) : [];
-    const anyOutput = inside.some(({ e }) => e.event === 'output');
     const collected = outputs.some(({ e }) => reviewed(e, r));
     const unavailable = !collected && outputs.some(({ e }) => unavailableOutput(e));
-    const cancelEntry = !collected && !unavailable && !anyOutput
-      ? inside.filter(({ e }) => e.event === 'cancelled' && typeof e.reason === 'string' && e.reason.trim().length > 0 && e.rendered === r.sha256).at(-1)
-      : undefined;
-    const epCancelled = cancelEntry !== undefined && !inside.some(({ e, i }) => i > cancelEntry.i && (e.event === 'sent' || e.event === 'output'));
+    const firstCancel = inside.find(({ e }) => e.event === 'cancelled' && typeof e.reason === 'string' && e.reason.trim().length > 0 && e.rendered === r.sha256);
+    const cancelValid = firstCancel !== undefined && !inside.some(({ e, i }) => i < firstCancel.i && (e.event === 'output' || e.event === 'quarantined'));
+    const lateAfterCancel = cancelValid && inside.some(({ e, i }) => i > firstCancel!.i && (e.event === 'sent' || e.event === 'output'));
     const status = mismatched ? 'MISMATCH'
+      : cancelValid ? (lateAfterCancel ? 'CANCELLED' : (p.next < events.length ? 'SUPERSEDED' : 'CANCELLED'))
       : collected ? 'MATCH'
       : unavailable ? 'UNAVAILABLE'
-      : epCancelled ? (p.next < events.length ? 'SUPERSEDED' : 'CANCELLED')
       : !sent.length ? 'NOT_SENT'
       : 'NOT_COLLECTED';
     const payload = r.payload as { file?: unknown; sha256?: unknown } | undefined;
@@ -712,11 +723,11 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
     // A fetch violation quarantined this dispatch; it counts only once a later render of the same reader replaced it.
     const quarantine = inside.some(({ e }) => e.event === 'quarantined') ? (p.next < events.length ? 'SUPERSEDED' : 'QUARANTINED') : null;
     const finalStatus = quarantine ?? (tampered ? 'MISMATCH' : status);
-    const cancelDetail = epCancelled && !quarantine && !tampered && !mismatched
-      ? `${finalStatus === 'SUPERSEDED' ? ' cancelled' : ''} reason=${JSON.stringify(String(cancelEntry!.e.reason).trim())}`
+    const cancelDetail = cancelValid && !quarantine && !tampered && !mismatched
+      ? `${finalStatus === 'SUPERSEDED' ? ' cancelled' : ''} reason=${JSON.stringify(String(firstCancel!.e.reason).trim())}${lateAfterCancel ? ' late_after_cancel' : ''}`
       : '';
     if (cancelDetail) cancelled++;
-    rows.push({ kind: 'BRIEF', reader: p.label, status: finalStatus, detail: `rendered=${short(r.sha256)} sent=${sent.map(({ e }) => short(e.sha256)).join(',') || '-'}${epVoided ? ` voided=${epVoided}` : ''}${outputs.length && !collected && !unavailable ? ' not_reviewed' : ''}${cancelDetail}${tampered}${quarantine ? ' quarantined' : ''}` });
+    rows.push({ kind: 'BRIEF', reader: p.label, status: finalStatus, detail: `rendered=${short(r.sha256)} sent=${sent.map(({ e }) => short(e.sha256)).join(',') || '-'}${epVoided ? ` voided=${epVoided}` : ''}${!cancelValid && outputs.length && !collected && !unavailable ? ' not_reviewed' : ''}${cancelDetail}${tampered}${quarantine ? ' quarantined' : ''}` });
   }
   for (const [i, o] of events.entries()) {
     if (o.event !== 'output') continue;
@@ -728,8 +739,12 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
     }
     let status = 'MATCH';
     const notes: string[] = [];
-    const lastSent = p ? events.slice(p.at + 1, i).filter(e => e.event === 'sent' && e.reader === reader).at(-1) : undefined;
+    const epBefore = p ? events.slice(p.at + 1, i).filter(e => e.reader === reader) : [];
+    const lastSent = epBefore.filter(e => e.event === 'sent').at(-1);
+    const cancelIdx = p ? epBefore.findIndex(e => e.event === 'cancelled' && typeof e.reason === 'string' && e.reason.trim().length > 0 && e.rendered === events[p.at]!.sha256) : -1;
+    const cancelledBefore = cancelIdx >= 0 && !epBefore.slice(0, cancelIdx).some(e => e.event === 'output' || e.event === 'quarantined');
     if (!p) { status = 'MISMATCH'; notes.push('brief_not_rendered'); }
+    else if (cancelledBefore) { status = 'MISMATCH'; notes.push('output_after_cancel'); }
     else if (!lastSent || lastSent.sha256 !== events[p.at]!.sha256) { status = 'MISMATCH'; notes.push('brief_not_sent_verbatim'); }
     let text: string | undefined;
     try { text = typeof o.file === 'string' ? fs.readFileSync(o.file, 'utf8') : undefined; } catch { /* missing or unreadable */ }

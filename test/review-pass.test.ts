@@ -19,6 +19,9 @@ describe('pass manifest', () => {
     const outside = path.join(other, 'review-ledger.jsonl');
     expect(() => manifest([spec('testing')], { out, ledger: outside })).toThrow(/outside --out/);
     expect(() => manifest([spec('testing')], { out, ledger: path.join(out, 'sub', 'review-ledger.jsonl') })).toThrow(/outside --out/);
+    for (const reserved of ['merged.jsonl', 'pass-manifest.json', 'judged.jsonl']) {
+      expect(() => manifest([spec('testing')], { out, ledger: path.join(out, reserved) })).toThrow(/collides with pass-owned file/);
+    }
     expect(fs.existsSync(outside)).toBe(false);
     expect(fs.existsSync(path.join(out, 'pass-manifest.json'))).toBe(false);
     const inside = path.join(out, 'custom-ledger.jsonl');
@@ -45,6 +48,23 @@ describe('pass manifest', () => {
     const mismatchResume = bin(dir, env, ['pass', '--base', 'main', '--out', sameDir, '--pass', 'p2', '--ledger', path.join(sameDir, 'other.jsonl'), '--', '--depth-floor', 'full']);
     expect(mismatchResume.status).toBe(1);
     expect(mismatchResume.stderr).toContain('uses ledger');
+    const legacyOut = path.join(dir, '.state/run/p1-legacy-voices');
+    fs.mkdirSync(legacyOut, { recursive: true });
+    const legacyManifest = JSON.parse(fs.readFileSync(path.join(p1, 'pass-manifest.json'), 'utf8'));
+    legacyManifest.pass = 'p1legacy';
+    legacyManifest.out = legacyOut;
+    legacyManifest.merged = path.join(legacyOut, 'merged.jsonl');
+    legacyManifest.voices_only = true;
+    legacyManifest.readers = [{ reader: 'adversarial-native', stage: 'voices', title: 'ship p1legacy adversarial-native', state: 'planned', role: 'adversarial-native', effort: 'full' }];
+    const legacyFile = path.join(legacyOut, 'pass-manifest.json');
+    fs.writeFileSync(legacyFile, JSON.stringify(legacyManifest, null, 2));
+    const resumedLegacy = bin(dir, env, ['pass', '--base', 'main', '--out', legacyOut, '--pass', 'p1legacy', '--voices', '--', '--depth-floor', 'full']);
+    expect(resumedLegacy.status).toBe(1);
+    expect(resumedLegacy.stderr).toContain('outside --out');
+    const stagedLegacy = bin(dir, env, ['stage', '--manifest', legacyFile, '--stage', 'voices']);
+    expect(stagedLegacy.status).toBe(1);
+    expect(stagedLegacy.stderr).toContain('outside --out');
+    expect(fs.readFileSync(p1Ledger, 'utf8')).toBe(ledgerBefore);
   }, 180_000);
 
   test('stages follow the plan: specialists, Red Team, voices; batched light depth keeps its checklists and exclusions; a fix-check needs its files', () => {

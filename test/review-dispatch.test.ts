@@ -843,6 +843,29 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
     expect([v.status, v.stdout.includes('VERIFY: clean briefs=2 outputs=2')]).toEqual([0, true]);
   });
 
+  test('concurrent first collectors targeting different merged files serialize per ledger so only one wins', async () => {
+    const p = pass();
+    const second = field(run(['render', '--role', 'specialist', '--name', 'security', '--out', p.out, '--ledger', p.ledger, '--diff-base', SHA]).stdout, 'file');
+    run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--sent', p.file]);
+    run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'security', '--sent', second]);
+    const out1 = p.w('r1.out', '{"severity":"HIGH","path":"a.ts","line":1,"category":"bug","summary":"a","specialist":"testing"}\n');
+    const out2 = p.w('r2.out', '{"severity":"HIGH","path":"b.ts","line":2,"category":"security","summary":"b","specialist":"security"}\n');
+    followBrief(out1, ROOT);
+    followBrief(out2, ROOT);
+    const [mergedA, mergedB] = [path.join(p.out, 'merged-a.jsonl'), path.join(p.out, 'merged-b.jsonl')];
+    const launch = (args: string[]) => {
+      const proc = Bun.spawn([BIN, ...args], { cwd: ROOT, env: STATE_ENV, stdout: 'pipe', stderr: 'pipe' });
+      return Promise.all([proc.exited, new Response(proc.stderr).text()]).then(([status, stderr]) => ({ status, stderr }));
+    };
+    const [a, b] = await Promise.all([
+      launch(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--output', out1, '--merged', mergedA]),
+      launch(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'security', '--output', out2, '--merged', mergedB]),
+    ]);
+    expect([a.status, b.status].sort()).toEqual([0, 2]);
+    const loser = a.status === 2 ? { res: a, file: mergedA, win: mergedB } : { res: b, file: mergedB, win: mergedA };
+    expect([loser.res.stderr.includes('judge_merged_not_collected'), fs.existsSync(loser.file), fs.existsSync(loser.win), fs.existsSync(`${p.ledger}.lock`)]).toEqual([true, false, true, false]);
+  });
+
   test('cancel records stopped non-outside briefs as CANCELLED (dirty) until superseded by a later completed render', () => {
     const p = pass();
     run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--sent', p.file]);
@@ -854,8 +877,12 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
     const c = run(['cancel', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--reason', 'superseded by rebase']);
     expect(c.status, c.stderr).toBe(0);
     expect(c.stdout).toContain('BRIEF_CANCELLED: reader=specialist/testing');
-    // Duplicate cancel in the same episode is refused.
+    // Duplicate cancel, late send, and late collect in the same episode are all refused until a replacement render.
     expect(run(['cancel', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--reason', 'again']).status).toBe(1);
+    const lateSend = run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--sent', p.file]);
+    expect([lateSend.status, lateSend.stderr.includes('was cancelled')]).toEqual([1, true]);
+    const lateCollect = run(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--output', p.w('late.out', 'NO FINDINGS\n'), '--merged', p.merged]);
+    expect([lateCollect.status, lateCollect.stderr.includes('was cancelled')]).toEqual([1, true]);
     // Verify reports CANCELLED distinctly from NOT_COLLECTED, and stays dirty (never passes as a completed review).
     const vCancelled = run(['verify', '--ledger', p.ledger]);
     expect(vCancelled.status).toBe(1);
@@ -897,6 +924,30 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
     const vForged = run(['verify', '--ledger', f.ledger]);
     expect(vForged.status).toBe(1);
     expect(vForged.stdout).toMatch(/^BRIEF specialist\/testing NOT_COLLECTED /m);
+    const t = pass();
+    run(['sent', '--ledger', t.ledger, '--role', 'specialist', '--name', 'testing', '--sent', t.file]);
+    expect(run(['cancel', '--ledger', t.ledger, '--role', 'specialist', '--name', 'testing', '--reason', 'stopped']).status).toBe(0);
+    const lateReply = t.w('late-tampered.out', 'NO FINDINGS\n');
+    fs.appendFileSync(t.ledger, JSON.stringify({ event: 'output', reader: 'specialist/testing', sha256: promptHash('NO FINDINGS\n'), file: lateReply, merged: t.merged, ids: [], review: true }) + '\n');
+    const t2 = field(run(['render', '--role', 'specialist', '--name', 'testing', '--out', t.out, '--ledger', t.ledger, '--diff-base', 'b'.repeat(40)]).stdout, 'file');
+    run(['sent', '--ledger', t.ledger, '--role', 'specialist', '--name', 'testing', '--sent', t2]);
+    run(['collect', '--ledger', t.ledger, '--role', 'specialist', '--name', 'testing', '--output', t.w('t2.out', 'NO FINDINGS\n'), '--merged', t.merged]);
+    run(['judge', '--ledger', t.ledger, '--merged', t.merged, '--judged', t.w('j.jsonl', '')]);
+    const vTampered = run(['verify', '--ledger', t.ledger]);
+    expect(vTampered.status).toBe(1);
+    expect(vTampered.stdout).toMatch(/^BRIEF specialist\/testing CANCELLED .*late_after_cancel/m);
+    expect(vTampered.stdout).toMatch(/^OUTPUT specialist\/testing MISMATCH .*output_after_cancel/m);
+    const u = pass();
+    const unrendered = run(['cancel', '--ledger', u.ledger, '--role', 'specialist', '--name', 'security', '--reason', 'missing']);
+    expect([unrendered.status, unrendered.stderr.includes('no rendered brief')]).toEqual([1, true]);
+    fs.appendFileSync(u.ledger, JSON.stringify({ event: 'quarantined', reader: 'specialist/testing' }) + '\n');
+    const quar = run(['cancel', '--ledger', u.ledger, '--role', 'specialist', '--name', 'testing', '--reason', 'after quar']);
+    expect([quar.status, quar.stderr.includes('already quarantined')]).toEqual([1, true]);
+    const slOut = tmp();
+    const slLedger = path.join(slOut, 'review-ledger.jsonl');
+    fs.writeFileSync(slLedger, JSON.stringify({ event: 'rendered', reader: 'specialist/testing#1/2', sha256: 'a'.repeat(64) }) + '\n');
+    const slCancel = run(['cancel', '--ledger', slLedger, '--role', 'specialist', '--name', 'testing', '--slice', '1/2', '--reason', 'slice stop']);
+    expect([slCancel.status, slCancel.stdout.includes('BRIEF_CANCELLED: reader=specialist/testing#1/2')]).toEqual([0, true]);
   });
 
   test('verify on a ledger that kept no prompts says so and exits 3', () => {

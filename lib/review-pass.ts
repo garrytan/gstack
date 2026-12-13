@@ -134,12 +134,18 @@ const shellQuote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
 const safe = (reader: string) => reader.replace(/[^a-zA-Z0-9._-]/g, '_');
 const STAGE_OF: Record<string, Stage> = { specialist: 'specialists', 'fix-check': 'specialists', 'red-team': 'red-team', 'adversarial-native': 'voices', 'outside-voice': 'voices', targeted: 'voices' };
 
+const PASS_RESERVED_FILES = new Set(['pass-manifest.json', 'merged.jsonl', 'judged.jsonl', 'voice-models.json', 'extras.json']);
+
 /** Every pass keeps its ledger inside --out beside merged.jsonl so verify never sees split merged files across directories. */
 export function assertPassLedgerDir(out: string, ledger: string): void {
   const outDir = canonicalPath(out);
   const ledgerPath = canonicalPath(ledger);
   if (ledgerPath === outDir || path.dirname(ledgerPath) !== outDir) {
     throw new BriefError(`--ledger ${ledger} is outside --out ${out}; each pass keeps its ledger and merged.jsonl in --out so verify never sees split merged files (omit --ledger to use ${path.join(path.resolve(out), 'review-ledger.jsonl')})`);
+  }
+  const base = path.basename(ledgerPath);
+  if (PASS_RESERVED_FILES.has(base)) {
+    throw new BriefError(`--ledger ${ledger} collides with pass-owned file ${base} inside --out ${out}; omit --ledger to use review-ledger.jsonl`);
   }
 }
 
@@ -238,6 +244,7 @@ export function checklistFile(root: string, name: string): string {
 
 /** Render every planned reader of a stage. The Red Team renders only after every earlier reader is collected. */
 export function renderStage(m: Manifest, stage: Stage, t: SectionTexts, diffFor: (base: string, r: PassReader) => string): PassReader[] {
+  assertPassLedgerDir(m.out, m.ledger);
   const open = m.readers.filter(r => (r.stage === 'first' || r.stage === 'specialists') && r.state !== 'collected');
   if (stage === 'red-team' && open.length) throw new BriefError(`the Red Team renders after every earlier reader is collected; still open: ${open.map(r => r.reader).join(', ')}`);
   const briefs = path.join(m.out, 'briefs');
