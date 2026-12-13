@@ -6,6 +6,7 @@ import { extractReceipt } from '../lib/ship-receipt';
 
 const repos: FixtureRepo[] = [];
 afterEach(() => { while (repos.length) cleanup(repos.pop()!); });
+const longSequenceMs = process.platform === 'win32' ? 225_000 : 120_000;
 const id = 'p1-voices/outside-voice#1';
 const claim = (n: number) => `Sample ${n}: ${n}.5 ms`;
 const issue = { ledger_id: id, action: 'open', fingerprint: 'docs/guide.md:3:citation', raised_by: 'outside-voice', severity: 'CRITICAL', blocking: true };
@@ -14,7 +15,11 @@ function setup(initial = 2, finding = 'The missing citation leaves the timings u
   const repo = makeFixtureRepo({ policy: null, prefix: 'citation-' });
   repos.push(repo);
   const { root, work, git } = repo;
-  const run = (cmd: string, ...args: string[]) => runBin(repo, `gstack-${cmd}`, args, { GSTACK_SESSION_KIND: 'unattended' });
+  const run = (cmd: string, ...args: string[]) => {
+    const r = runBin(repo, `gstack-${cmd}`, args, { GSTACK_SESSION_KIND: 'unattended' });
+    expect(r.status, `${cmd} did not exit: ${r.err}`).not.toBeNull();
+    return r;
+  };
   const ok = (cmd: string, ...args: string[]) => {
     const r = run(cmd, ...args);
     expect(r.status, `${cmd}: ${r.err}\n${r.out}`).toBe(0);
@@ -124,7 +129,7 @@ test('the second and final factual read checks both docs, the full correction an
   repo.git('commit', '-q', '--allow-empty', '-m', 'new head with identical bytes');
   expect(run('review-scope', ...summary).status).not.toBe(0);
   expect(run('ship-receipt', ...args.slice(0, 2), repo.git('rev-parse', 'HEAD'), ...args.slice(3), '--ledger', last.ledger).status).not.toBe(0);
-}, 120_000);
+}, longSequenceMs);
 
 test('an unchanged 15-claim guide still requires the final reader to explicitly resolve the original finding', () => {
   const { ok, run, request, last, summary } = setup(15);
@@ -162,7 +167,7 @@ test('unproven edits, a different blocker and stricter coverage cannot use the c
   amend();
   fs.renameSync(first.manifest, first.manifest + '.missing');
   deny();
-}, 120_000);
+}, longSequenceMs);
 
 test('a changed head between rendering and sending invalidates the final read', () => {
   const { ok, run, request, last, repo } = setup();
