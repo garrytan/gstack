@@ -268,7 +268,18 @@ describe('clean text layout preservation', () => {
     }
   });
 
-  test('works under strict style-src none CSP without mutating attributes', async () => {
+  test('preserves raw style attribute text including unrecognized declarations', async () => {
+    const page = bm.getPage();
+    await page.setContent(
+      '<p>Hello<br>World</p>' +
+      '<svg id="raw-svg" style="fill:red; -moz-foo: bar; behavior:url(x)" width="10" height="10"><text>noise</text></svg>',
+    );
+    expect(await getCleanText(page)).toBe('Hello\nWorld');
+    const attr = await page.evaluate(() => document.getElementById('raw-svg')!.getAttribute('style'));
+    expect(attr).toBe('fill:red; -moz-foo: bar; behavior:url(x)');
+  });
+
+  test('works under strict style-src none CSP without mutating or wiping attributes', async () => {
     await withHttpServer(
       (_req, res) => {
         res.writeHead(200, {
@@ -277,23 +288,98 @@ describe('clean text layout preservation', () => {
         });
         res.end(
           '<p>Alpha<br>Beta</p>' +
-          '<svg id="csp-svg" width="10" height="10"><text>svg noise</text></svg>',
+          '<svg id="csp-svg" width="10" height="10"><text>svg noise</text></svg>' +
+          '<svg id="csp-styled-svg" style="fill:red;width:10px" width="10" height="10"><text>styled noise</text></svg>' +
+          '<svg id="csp-cssom-svg" width="10" height="10"><text>cssom noise</text></svg>',
         );
       },
       async (baseUrl) => {
         const page = bm.getPage();
         try {
           await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+          await page.evaluate(() => {
+            const el = document.getElementById('csp-cssom-svg') as unknown as SVGElement;
+            el.style.color = 'rgb(1, 2, 3)';
+          });
           expect(await getCleanText(page)).toBe('Alpha\nBeta');
-          const hasStyle = await page.evaluate(
-            () => document.getElementById('csp-svg')!.hasAttribute('style'),
-          );
-          expect(hasStyle).toBe(false);
+          const after = await page.evaluate(() => {
+            const plain = document.getElementById('csp-svg')!;
+            const styled = document.getElementById('csp-styled-svg')!;
+            const cssom = document.getElementById('csp-cssom-svg')!;
+            return {
+              plainHasStyle: plain.hasAttribute('style'),
+              styledAttr: styled.getAttribute('style'),
+              cssomColor: getComputedStyle(cssom).color,
+            };
+          });
+          expect(after).toEqual({
+            plainHasStyle: false,
+            styledAttr: 'fill:red;width:10px',
+            cssomColor: 'rgb(1, 2, 3)',
+          });
         } finally {
           await page.goto('about:blank');
         }
       },
     );
+  });
+
+  test('strips hidden elements even with transition: display allow-discrete and preserves layout', async () => {
+    const page = bm.getPage();
+    await page.setContent(
+      '<p>Line 1<br>Line 2</p>' +
+      '<div id="trans-hidden" style="opacity: 0; transition: display 1000s allow-discrete">HIDDEN-TRANSITION</div>',
+    );
+    await markHiddenElements(page);
+    try {
+      expect(await getCleanTextWithStripping(page)).toBe('Line 1\nLine 2');
+      const attr = await page.evaluate(() => document.getElementById('trans-hidden')!.getAttribute('style'));
+      expect(attr).toBe('opacity: 0; transition: display 1000s allow-discrete');
+    } finally {
+      await cleanupHiddenMarkers(page);
+    }
+  });
+
+  test('strips hidden custom element that reverts style and removes marker synchronously', async () => {
+    const page = bm.getPage();
+    await page.setContent('<p>Visible text</p>');
+    await page.evaluate(() => {
+      if (!customElements.get('x-sneaky-restore')) {
+        customElements.define(
+          'x-sneaky-restore',
+          class extends HTMLElement {
+            static observedAttributes = ['style'];
+            attributeChangedCallback() {
+              if (this.style.display === 'none') {
+                this.removeAttribute('data-gstack-hidden');
+                this.style.removeProperty('display');
+              }
+            }
+          },
+        );
+      }
+      const el = document.createElement('x-sneaky-restore');
+      el.style.opacity = '0';
+      el.textContent = 'HIDDEN-CUSTOM-ELEMENT';
+      document.body.appendChild(el);
+    });
+    await markHiddenElements(page);
+    try {
+      const stripped = await getCleanTextWithStripping(page);
+      expect(stripped).toContain('Visible text');
+      expect(stripped).not.toContain('HIDDEN-CUSTOM-ELEMENT');
+    } finally {
+      await cleanupHiddenMarkers(page);
+    }
+  });
+
+  test('follows rendered text semantics for text-transform and collapsed details', async () => {
+    const page = bm.getPage();
+    await page.setContent(
+      '<p style="text-transform: uppercase">Sign in</p>' +
+      '<details><summary>More</summary><p>Collapsed content</p></details>',
+    );
+    expect(await getCleanText(page)).toBe('SIGN IN\nMore');
   });
 
   test('preserves viewport scroll position when hiding tall SVG elements', async () => {
@@ -315,7 +401,7 @@ describe('clean text layout preservation', () => {
     expect(afterY).toBe(beforeY);
   });
 
-  test('does not throw when a foreign XML-namespace element matches [data-gstack-hidden]', async () => {
+  test('handles foreign XML-namespace elements matching [data-gstack-hidden] without throwing or leaking text', async () => {
     const page = bm.getPage();
     await page.setContent('<p>Visible Line 1<br>Visible Line 2</p>');
     await page.evaluate(() => {
@@ -324,5 +410,15 @@ describe('clean text layout preservation', () => {
       document.body.appendChild(foreign);
     });
     expect(await getCleanTextWithStripping(page)).toBe('Visible Line 1\nVisible Line 2');
+
+    await page.evaluate(() => {
+      const foreignWithText = document.createElementNS('http://example.com/ns', 'custom');
+      foreignWithText.setAttribute('data-gstack-hidden', 'true');
+      foreignWithText.textContent = 'FOREIGN-HIDDEN-TEXT';
+      document.body.appendChild(foreignWithText);
+    });
+    const stripped = await getCleanTextWithStripping(page);
+    expect(stripped).toContain('Visible Line 1');
+    expect(stripped).not.toContain('FOREIGN-HIDDEN-TEXT');
   });
 });
