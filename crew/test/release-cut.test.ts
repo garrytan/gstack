@@ -1074,6 +1074,17 @@ function cutFirst(f: ReturnType<typeof fixture>) {
 }
 
 describe('release-cut: dated incident', () => {
+  const savedStateRoot = process.env.GSTACK_STATE_ROOT;
+  afterEach(() => {
+    if (savedStateRoot === undefined) delete process.env.GSTACK_STATE_ROOT;
+    else process.env.GSTACK_STATE_ROOT = savedStateRoot;
+  });
+  function incidentFixture() {
+    const f = fixture();
+    process.env.GSTACK_STATE_ROOT = path.join(f.base, 'state');
+    return f;
+  }
+
   const published = '2026-12-13T17:47:51Z';
   const deadline = Date.parse('2026-12-14T17:47:51Z');
   const policy = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, '../../.gstack/ship-policy.json'), 'utf8'));
@@ -1081,7 +1092,7 @@ describe('release-cut: dated incident', () => {
   const sources = ['free-tests', 'windows-smoke', 'version-gate', 'quality-gate', 'skill-docs', 'actionlint', 'plain-title'];
   const ok = (v: unknown) => ({ status: 0, stdout: JSON.stringify(v), stderr: '' });
   function setup(count = 1, money = false, tagged = false) {
-    const f = fixture();
+    const f = incidentFixture();
     cutFirst(f);
     const baseline = f.shas['1.0.3']!;
     const commit = (pr: number) => {
@@ -1285,7 +1296,7 @@ describe('release-cut: dated incident', () => {
   });
 
   test('only a complete zero for the selected commit range counts as zero', () => {
-    const f = fixture();
+    const f = incidentFixture();
     const parent = f.shas['1.0.2']!, head = f.shas['1.0.3']!;
     expect(incidentGateCount(f.work, parent, head, parent)).toBe(0);
     expect(() => incidentGateCount(f.work, parent, head, parent, path.join(f.base, 'absent-scanner'))).toThrow('complete-gate-scan');
