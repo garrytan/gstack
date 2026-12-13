@@ -255,6 +255,7 @@ describe('verification scenarios: real cap stop vs non-budget owner-hold control
     expect(out.status, out.stderr).toBe(0);
     expect(out.stdout).toContain('GSTACK_INSTRUCTION_BEGIN: capy-asks');
     expect(out.stdout).toContain('explicit owner-set caps or restrictions, external spend or purchases, required access or credentials');
-    expect(out.stdout).toContain('route routine in-scope engineering budget adjustments within crew share to your Captain (and crew share gaps to the workflow orchestrator), never an owner picker');
+    expect(out.stdout).toContain('route routine in-scope engineering budget adjustments within crew share to your Captain (and crew share gaps to the workflow orchestrator; with no Captain, ask the person), never an owner picker');
+    expect(read('crew/docs/troubleshooting.md')).toContain('the owner accepts the unreserved spend');
   });
 });

@@ -52,10 +52,9 @@ end status=incomplete. Audit existing receipts, prior findings (triaged notes in
 and remaining work first to verify what spend bought and diagnose any defect (deferring metered fixes until resume). Under a crew, route
 routine in-scope cap adjustments within crew share to the Captain (share gaps to the workflow
 orchestrator), never an owner picker; escalate to the owner only for explicit owner-set
-caps/restrictions, external spend, or other owner-only holds (or with no Captain). Resume via
-`/gstack-ship --resume <record> --token-cap <n>`, running `gstack-ship-budget resume --record
-<record> --token-cap <n> --approved-by <who> --words "<their words>" --reading <n>` citing
-the authorizing Captain or owner. After a machine change, `resume --run <id>` restores the
+caps/restrictions, external spend, or other owner-only holds (or with no Captain). Follow the printed RECOVER command for the stop reason; cap-raising resumes (`--token-cap <n>`)
+run `gstack-ship-budget resume --record <record> --token-cap <n> --approved-by <who> --words "<their words>" --reading <n>`
+citing the authorizing Captain or owner. After a machine change, `resume --run <id>` restores the
 ledger and record from the Drive checkpoint; a corrupt ledger takes `--rebuild-from-record`.
 
 **verdict=delegate.** The next segment (Steps 9–11.5, 12–22, or 1–22 at start) runs in a

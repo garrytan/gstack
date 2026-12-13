@@ -411,7 +411,7 @@ reservation before it started; one line per dispatch, and the run ends status=in
 
 **Fix.** Run `gstack-ship-budget check --run <id> --step <s> --next dispatch:<roles>` before the
 batch and pass the printed id once with `--reservation`. A reservation is never created after the
-fact: the authorizing Captain or owner accepts the unreserved spend with `close --approved-by <who> --words "<their words>"`
+fact: the owner accepts the unreserved spend with `close --approved-by <who> --words "<their words>"`
 or the dispatches rerun under reservations.
 
 <a id="handoff-pin-moved"></a>
