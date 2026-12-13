@@ -51,6 +51,15 @@ const CEILING_NOTE =
 
 const MANAGED_MARKER = "# gstack-redact pre-push (managed)";
 
+function lstatOrNull(targetPath: string): fs.Stats | null {
+  try {
+    return fs.lstatSync(targetPath);
+  } catch (e: unknown) {
+    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+    throw e;
+  }
+}
+
 function hooksPath(): string {
   const r = spawnSync("git", ["rev-parse", "--git-path", "hooks"], { encoding: "utf8" });
   if (r.status !== 0) {
@@ -85,6 +94,14 @@ fi
 printf '%s' "$_input" | bun "${prepushBin}" "$@"
 `;
 
+  const hookStat = lstatOrNull(hookPath);
+  if (hookStat?.isSymbolicLink() && !fs.existsSync(hookPath)) {
+    process.stderr.write(
+      `gstack-redact: ${hookPath} is a dangling symlink; refusing to overwrite it. Remove or fix it manually, then rerun.\n`,
+    );
+    process.exit(1);
+  }
+
   // If a non-managed hook exists, preserve it as pre-push.local and chain it.
   if (fs.existsSync(hookPath)) {
     const existing = fs.readFileSync(hookPath, "utf8");
@@ -112,6 +129,12 @@ printf '%s' "$_input" | bun "${prepushBin}" "$@"
       return;
     }
     const localPath = path.join(dir, "pre-push.local");
+    if (lstatOrNull(localPath) !== null) {
+      process.stderr.write(
+        `gstack-redact: ${hookPath} is not managed by gstack and ${localPath} already exists; refusing to overwrite either. Merge them manually, then rerun.\n`,
+      );
+      process.exit(1);
+    }
     fs.renameSync(hookPath, localPath);
     fs.chmodSync(localPath, 0o755);
     process.stdout.write("gstack-redact: preserved existing hook as pre-push.local (chained).\n");

@@ -544,6 +544,87 @@ describe("install / chaining", () => {
     expect(fs.readFileSync(path.join(hookDir, "pre-push.local"), "utf8")).toContain("echo mine");
   });
 
+  test("unmanaged pre-push next to an existing pre-push.local is refused without modifying either", () => {
+    const hookDir = path.join(repo, ".git", "hooks");
+    fs.mkdirSync(hookDir, { recursive: true });
+    const hook = path.join(hookDir, "pre-push");
+    const local = path.join(hookDir, "pre-push.local");
+    const hookBody = "#!/usr/bin/env bash\necho other-tool\n";
+    const localBody = "#!/usr/bin/env bash\necho user-hook\n";
+    fs.writeFileSync(hook, hookBody, { mode: 0o755 });
+    fs.writeFileSync(local, localBody, { mode: 0o755 });
+
+    const r = spawnSync("bun", [REDACT, "install-prepush-hook"], { cwd: repo, encoding: "utf8", timeout: 30_000, env: gitEnv() });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("already exists; refusing to overwrite either");
+    expect(fs.readFileSync(hook, "utf8")).toBe(hookBody);
+    expect(fs.readFileSync(local, "utf8")).toBe(localBody);
+  });
+
+  test("reinstall after another tool replaces pre-push preserves the originally chained pre-push.local", () => {
+    const hookDir = path.join(repo, ".git", "hooks");
+    fs.mkdirSync(hookDir, { recursive: true });
+    const hook = path.join(hookDir, "pre-push");
+    const local = path.join(hookDir, "pre-push.local");
+    const hookA = "#!/usr/bin/env bash\necho USER-HOOK-A\n";
+    const hookB = "#!/usr/bin/env bash\necho OTHER-TOOL-HOOK-B\n";
+    fs.writeFileSync(hook, hookA, { mode: 0o755 });
+
+    const first = spawnSync("bun", [REDACT, "install-prepush-hook"], { cwd: repo, encoding: "utf8", timeout: 30_000, env: gitEnv() });
+    expect(first.status).toBe(0);
+    expect(fs.readFileSync(local, "utf8")).toBe(hookA);
+
+    fs.writeFileSync(hook, hookB, { mode: 0o755 });
+    const second = spawnSync("bun", [REDACT, "install-prepush-hook"], { cwd: repo, encoding: "utf8", timeout: 30_000, env: gitEnv() });
+    expect(second.status).toBe(1);
+    expect(second.stderr).toContain("already exists; refusing to overwrite either");
+    expect(fs.readFileSync(local, "utf8")).toBe(hookA);
+    expect(fs.readFileSync(hook, "utf8")).toBe(hookB);
+  });
+
+  test("installing when pre-push is absent leaves an existing pre-push.local untouched and chains it", () => {
+    const hookDir = path.join(repo, ".git", "hooks");
+    fs.mkdirSync(hookDir, { recursive: true });
+    const hook = path.join(hookDir, "pre-push");
+    const local = path.join(hookDir, "pre-push.local");
+    const localBody = "#!/usr/bin/env bash\necho EXISTING-LOCAL\n";
+    fs.writeFileSync(local, localBody, { mode: 0o755 });
+
+    const r = spawnSync("bun", [REDACT, "install-prepush-hook"], { cwd: repo, encoding: "utf8", timeout: 30_000, env: gitEnv() });
+    expect(r.status).toBe(0);
+    expect(fs.readFileSync(hook, "utf8")).toContain("gstack-redact pre-push (managed)");
+    expect(fs.readFileSync(local, "utf8")).toBe(localBody);
+  });
+
+  test.skipIf(process.platform === "win32")("dangling symlinks at pre-push.local or pre-push are refused without overwriting", () => {
+    const hookDir = path.join(repo, ".git", "hooks");
+    fs.mkdirSync(hookDir, { recursive: true });
+    const hook = path.join(hookDir, "pre-push");
+    const local = path.join(hookDir, "pre-push.local");
+    const missingLocalTarget = path.join(repo, "nonexistent-local-target");
+    const missingHookTarget = path.join(repo, "nonexistent-hook-target");
+
+    const hookBody = "#!/usr/bin/env bash\necho unmanaged\n";
+    fs.writeFileSync(hook, hookBody, { mode: 0o755 });
+    fs.symlinkSync(missingLocalTarget, local);
+
+    const rLocal = spawnSync("bun", [REDACT, "install-prepush-hook"], { cwd: repo, encoding: "utf8", timeout: 30_000, env: gitEnv() });
+    expect(rLocal.status).toBe(1);
+    expect(rLocal.stderr).toContain("already exists; refusing to overwrite either");
+    expect(fs.readFileSync(hook, "utf8")).toBe(hookBody);
+    expect(fs.readlinkSync(local)).toBe(missingLocalTarget);
+
+    fs.unlinkSync(hook);
+    fs.unlinkSync(local);
+    fs.symlinkSync(missingHookTarget, hook);
+
+    const rHook = spawnSync("bun", [REDACT, "install-prepush-hook"], { cwd: repo, encoding: "utf8", timeout: 30_000, env: gitEnv() });
+    expect(rHook.status).toBe(1);
+    expect(rHook.stderr).toContain("dangling symlink; refusing to overwrite it");
+    expect(fs.readlinkSync(hook)).toBe(missingHookTarget);
+    expect(fs.existsSync(missingHookTarget)).toBe(false);
+  });
+
   // Regression: `_input="$(cat)"` strips the trailing newline, so a chained
   // shell hook using `while read` never entered its loop body for the final
   // (usually only) ref line — it saw zero refs and exited 0, failing OPEN.
