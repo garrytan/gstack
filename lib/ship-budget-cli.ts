@@ -126,10 +126,14 @@ export function stopLines(l: Ledger, f: { call: number | null; next: string; ste
       : (SHIP_STEPS as readonly string[]).includes(f.next) ? f.next
       : step;
     const remaining = from ? p.segment(from, '22') : 0;
+    const afterStep = f.next.startsWith('dispatch:') ? nextShipStep(step) : null;
+    const needed = f.next.startsWith('dispatch:')
+      ? f.projected + (afterStep ? p.segment(afterStep, '22') : 0)
+      : f.projected;
     const tailCost = l.mode === 'observe'
       ? remaining
       : from
-        ? Math.max(remaining, f.projected) + p.reserve
+        ? Math.max(remaining, needed) + p.reserve
         : 0;
     const detail = l.mode === 'observe' || f.observed === true
       ? `observed used ${t.used} + unknown ${t.unknown} exceeded cap ${l.cap} ${f.completed ? `after Step ${step}` : f.next.startsWith('dispatch:') ? `before ${f.next}` : `before Step ${f.next}`}`
@@ -543,6 +547,7 @@ export function cmdNote(argv: string[], ctx: Ctx): Outcome {
     const before = creditsOpt(o, 'dispatched-credits');
     if (before !== undefined && !dispatched) throw usageError('--dispatched-credits needs --dispatched-at <the token reading taken with it>');
     const creditsNow = creditsOpt(o, 'credits');
+    if (!l.credits && before !== undefined && creditsNow !== undefined) applyCredits(l, before);
     readMeter(l, o, true);
     const credits = creditsUsed(l);
     const readers = dispatched && l.meter.last !== null ? { n: dispatched.readers ?? 1, tokens: l.meter.last - dispatched.at,

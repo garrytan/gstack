@@ -298,6 +298,91 @@ describe('A4: lapsed reattach derives completed step from notes or steps_done', 
   });
 });
 
+describe('Oversized dispatch RECOVER and missing-start credits baseline', () => {
+  test('admit-mode RECOVER for an oversized dispatch keeps remaining steps after the dispatch step plus one reserve', () => {
+    // Failing input: 8-reader dispatch at Step 11 on estimate meter exceeds segment(11..22)
+    const h = fresh();
+    const rec = h.record();
+    const s = h.sb(['start', '--record', rec, '--meter', 'estimate', '--token-cap', '10M']);
+    expect(s.code).toBe(0);
+    const run = h.field(s.out, 'BUDGET_RUN', 'id');
+    const led = h.field(s.out, 'BUDGET_RUN', 'ledger');
+    const roles = Array.from({ length: 8 }, () => 'adversarial-native').join(',');
+    const stop = h.sb(['check', '--run', run, '--step', '11', '--next', `dispatch:${roles}`]);
+    expect(stop.code).toBe(3);
+    const lAfter = h.ledger(led);
+    const p = projector(lAfter);
+    const batchProj = p.project({ kind: 'dispatch', roles: Array.from({ length: 8 }, () => 'adversarial-native') }).tokens;
+    const expectedCap = lAfter.estimate_used + batchProj + p.segment('11.5', '22') + p.reserve;
+    expect(recoverCap(stop.out)).toBe(expectedCap);
+
+    // Resuming with RECOVER admits the 8-reader batch AND Step 11.5 right after it settles at projection
+    const res = h.sb(['resume', '--record', rec, '--token-cap', String(expectedCap), '--approved-by', 'owner', '--words', 'cover batch and remaining steps']);
+    expect(res.code, res.out + res.err).toBe(0);
+    const batchAdmit = h.sb(['check', '--run', run, '--step', '11', '--next', `dispatch:${roles}`]);
+    expect(batchAdmit.code, batchAdmit.out + batchAdmit.err).toBe(0);
+    const resId = h.field(batchAdmit.out, 'RESERVATION', 'id');
+    expect(h.sb(['settle', '--run', run, '--reservation', resId]).code).toBe(0);
+    const step115 = h.sb(['check', '--run', run, '--step', '11', '--next', '11.5']);
+    expect(step115.code, step115.out + step115.err).toBe(0);
+    expect(h.field(step115.out, 'BUDGET', 'verdict')).toBe('continue');
+
+    // Valid control: normal 1-reader dispatch at Step 11 stays at segment(11..22) + reserve (no double-count)
+    const hNorm = fresh();
+    const sNorm = hNorm.sb(['start', '--record', hNorm.record(), '--meter', 'estimate', '--token-cap', '10M']);
+    const runNorm = hNorm.field(sNorm.out, 'BUDGET_RUN', 'id');
+    const ledNorm = hNorm.field(sNorm.out, 'BUDGET_RUN', 'ledger');
+    const stopNorm = hNorm.sb(['check', '--run', runNorm, '--step', '11', '--next', 'dispatch:adversarial-native']);
+    expect(stopNorm.code).toBe(3);
+    const lNorm = hNorm.ledger(ledNorm);
+    const pNorm = projector(lNorm);
+    expect(recoverCap(stopNorm.out)).toBe(lNorm.estimate_used + pNorm.segment('11', '22') + pNorm.reserve);
+  });
+
+  test('note initializes a missing credits baseline from --dispatched-credits before applying --credits', () => {
+    // Failing input: start omitted credits, then review note provides both --dispatched-credits and --credits
+    const h = fresh();
+    const rec = h.record();
+    const s = h.sb(['start', '--record', rec, '--mode', 'observe', '--reading', '1000000', '--credits', '']);
+    expect(s.code).toBe(0);
+    const run = h.field(s.out, 'BUDGET_RUN', 'id');
+    const note = h.sb([
+      'note', '--run', run, '--step', '9.2',
+      '--reading', '2000000', '--dispatched-at', '1500000',
+      '--dispatched-credits', '11000', '--credits', '12000', '--readers', '2',
+    ]);
+    expect(note.code, note.out + note.err).toBe(0);
+    expect(note.out).toMatch(/^NOTE: 9:9\.2 used=1000000 credits=1000 .*readers=2 readers_tokens=500000 readers_credits=1000$/m);
+    const close = h.sb(['close', '--run', run, '--reading', '2000000', '--credits', '12000']);
+    expect(close.code).toBe(0);
+    expect(close.out).toContain('BUDGET_FINAL: used=1000000 credits=1000 ');
+
+    // Valid control 1: start already had a credits baseline (10000) -> run total stays 2000, readers stay 1000
+    const hBase = fresh();
+    const sBase = hBase.sb(['start', '--record', hBase.record(), '--mode', 'observe', '--reading', '1000000', '--credits', '10000']);
+    const runBase = hBase.field(sBase.out, 'BUDGET_RUN', 'id');
+    const noteBase = hBase.sb([
+      'note', '--run', runBase, '--step', '9.2',
+      '--reading', '2000000', '--dispatched-at', '1500000',
+      '--dispatched-credits', '11000', '--credits', '12000', '--readers', '2',
+    ]);
+    expect(noteBase.code).toBe(0);
+    expect(noteBase.out).toMatch(/^NOTE: 9:9\.2 used=1000000 credits=2000 .*readers=2 readers_tokens=500000 readers_credits=1000$/m);
+
+    // Valid control 2: inverted before > after credits is still rejected cleanly without mutating the ledger
+    const hBad = fresh();
+    const sBad = hBad.sb(['start', '--record', hBad.record(), '--mode', 'observe', '--reading', '1000000']);
+    const runBad = hBad.field(sBad.out, 'BUDGET_RUN', 'id');
+    const bad = hBad.sb([
+      'note', '--run', runBad, '--step', '9.2',
+      '--reading', '2000000', '--dispatched-at', '1500000',
+      '--dispatched-credits', '12000', '--credits', '11000', '--readers', '2',
+    ]);
+    expect(bad.code).toBe(2);
+    expect(bad.err).toContain('BUDGET_READING_REJECTED');
+  });
+});
+
 describe('SHIP_STEPS invariant guard', () => {
   test('every canonical step except the final step advances to the next SHIP_STEPS entry', () => {
     for (let i = 0; i < SHIP_STEPS.length - 1; i++) {
