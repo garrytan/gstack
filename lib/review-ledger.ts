@@ -800,9 +800,14 @@ function retriedCleanEpisodes(events: LedgerEvent[], episodes: Episode[]): Set<n
   return out;
 }
 
-function outputRefusal(reader: string, o: LedgerEvent, text: string | undefined, explicitIncomplete: boolean): { code: 'cyber_policy_refused' | 'review_refused'; reason: string } | null {
+function outputRefusal(reader: string, o: LedgerEvent, text: string | undefined, explicitIncomplete: boolean, render?: LedgerEvent): { code: 'cyber_policy_refused' | 'review_refused'; reason: string } | null {
   if (explicitIncomplete) return null;
-  if (text !== undefined) return hasCleanMarker(reader, text) ? null : detectReturnedRefusal(text);
+  if (text !== undefined) {
+    if (hasCleanMarker(reader, text)) return null;
+    if (parseReply(reader, text, o.fixable_raises !== false, render?.verdict === 1).findings.length > 0) return null;
+    return detectReturnedRefusal(text);
+  }
+  if (typeof o.incomplete_input === 'string') return null;
   if (o.blocked_kind === 'returned_refusal' && typeof o.refusal_reason === 'string') {
     return { code: o.refusal_code === 'cyber_policy_refused' ? 'cyber_policy_refused' : 'review_refused', reason: o.refusal_reason };
   }
@@ -849,7 +854,7 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
     const refusalRetried = !collected && !unavailable && retriedClean.has(p.at) && outputs.some(({ e }) => {
       const txt = unchangedOutput(e);
       const ic = txt !== undefined ? checkRequiredInput(txt) : { ok: true };
-      return !!outputRefusal(p.reader, e, txt, !ic.ok && !!ic.explicit);
+      return !!outputRefusal(p.reader, e, txt, !ic.ok && !!ic.explicit, r);
     });
     const firstBlocked = inside.find(({ e }) => e.event === 'blocked' && e.kind === 'pre_dispatch_incompatible' && typeof e.reason === 'string' && e.reason.trim().length > 0 && e.brief_sha === r.sha256);
     const blockedValid = firstBlocked !== undefined && !inside.some(({ e, i }) => i < firstBlocked.i && (e.event === 'sent' || e.event === 'output' || e.event === 'quarantined' || e.event === 'cancelled'));
@@ -951,7 +956,7 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
       const replaced = review > 0 && later.slice(0, review).some(e => e.event === 'sent' && e.reader === reader && e.sha256 === events[p!.at]!.sha256);
       const inputCheck = text !== undefined ? checkRequiredInput(text) : { ok: true };
       const explicitIncomplete = !inputCheck.ok && !!inputCheck.explicit;
-      const refusal = outputRefusal(reader, o, text, explicitIncomplete);
+      const refusal = outputRefusal(reader, o, text, explicitIncomplete, render);
       const treeMissingOrOk = treeHolds(render, text) || (text !== undefined && checkReviewedTree(text, typeof render?.tree === 'string' ? render.tree : null).reported === 'none');
       if (unavailableOutput(o)) { status = 'UNAVAILABLE'; notes.push(`reason=${JSON.stringify(o.unavailable)}`); }
       else if (replaced) { status = 'VOIDED'; voided++; notes.push('replaced_by_a_review'); }

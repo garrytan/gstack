@@ -684,6 +684,28 @@ describe('Control 5: cyber_policy retry clears returned_refusal, sandbox access 
     const v = runBin(DISPATCH_BIN, ['verify', '--ledger', ledger], fx.root, fx.env);
     expect(v.status).toBe(1);
     expect(v.stdout).toContain('missing_required_input=');
+    expect(v.stdout).not.toContain('REVIEW_BLOCKED:');
     expect(v.stdout).not.toContain('VERIFY: clean');
+
+    // Prose-finding variant: verify must match collect (missing_required_input, never returned_refusal)
+    const out2 = mkTmp('gstack-incomplete-prose-');
+    const ledger2 = path.join(out2, 'review-ledger.jsonl');
+    const merged2 = path.join(out2, 'merged.jsonl');
+    const judged2 = path.join(out2, 'judged.jsonl');
+    const r2 = runBin(DISPATCH_BIN, ['render', '--role', 'specialist', '--name', 'security', '--out', out2, '--diff-base', fx.baseSha], fx.root, fx.env);
+    expect(r2.status, r2.stderr).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', ledger2, '--role', 'specialist', '--name', 'security', '--sent', field(r2.stdout, 'file')], fx.root, fx.env).status).toBe(0);
+    const proseFile = path.join(out2, 'incomplete-prose.txt');
+    fs.writeFileSync(proseFile, `REVIEWED_TREE: ${fx.tree} ${top}\nI could not read the security checklist, so I reviewed without it.\n[CRITICAL] lib/x.ts:3 — provider content_policy errors are swallowed\n`);
+    const c2 = runBin(DISPATCH_BIN, ['collect', '--ledger', ledger2, '--role', 'specialist', '--name', 'security', '--output', proseFile, '--merged', merged2], fx.root, fx.env);
+    expect(c2.status).toBe(1);
+    expect(c2.stdout).toContain('missing_required_input=');
+    expect(c2.stdout).not.toContain('returned_refusal');
+    expect(runBin(DISPATCH_BIN, ['judge', '--ledger', ledger2, '--merged', merged2, '--judged', judged2], fx.root, fx.env).status).toBe(0);
+    const v2 = runBin(DISPATCH_BIN, ['verify', '--ledger', ledger2], fx.root, fx.env);
+    expect(v2.status).toBe(1);
+    expect(v2.stdout).toContain('missing_required_input=');
+    expect(v2.stdout).not.toContain('REVIEW_BLOCKED:');
+    expect(v2.stdout).not.toContain('returned_refusal');
   }, 30_000);
 });
