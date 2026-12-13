@@ -12,7 +12,9 @@ import { spawnSync } from '../lib/spawn-sync';
 import { GATE_OUTCOMES, gateOutcomeLine } from '../lib/gate-outcomes';
 import { parseResult } from '../lib/headless-artifacts';
 import { detectReturnedRefusal } from '../lib/outside-review-result';
+import { mergeBodySections } from '../lib/gstack-post';
 import { prReviewHistory } from '../lib/pr-review-history';
+import { bindReceipt, extractReceipt, placeReceipt } from '../lib/ship-receipt';
 import { docsOutsideSectionText, isDocsOnlyOutsideScope, renderBrief, sectionTexts, sectionTextsWithDocs } from '../lib/review-brief';
 import { planCyberRetry, type Manifest } from '../lib/review-pass';
 import { changeRunRecord, readRunRecord } from '../lib/ship-run-record';
@@ -999,5 +1001,196 @@ describe('Control 6: fail-closed edge cases (policy context, clean-marker refusa
     const incOk = runBin(DISPATCH_BIN, ['incompatible', '--ledger', incLedger, '--role', 'outside-voice', '--manifest', mfPath, '--reason', 'host rejected brief during intent'], fx.root, fx.env);
     expect(incOk.status, incOk.stderr).toBe(0);
     expect((JSON.parse(fs.readFileSync(mfPath, 'utf8')) as Manifest).readers.find(x => x.reader === 'outside-voice')?.state).toBe('failed');
+  }, 30_000);
+});
+
+describe('Control 7: pure placeReceipt/gstack-post, carry/bindReceipt blocking, run-record result parity, proven outside-voice, refusal --unavailable guard, and render diff-base range check', () => {
+  test('placeReceipt and mergeBodySections never silently clear a blocked stop, and bindReceipt fails closed on uncleared stops', () => {
+    const fx = makeRepo(
+      { 'docs/guide.md': '# Guide\n' },
+      { 'docs/guide.md': '# Guide\n\nMeasured 3.3V rail on Ubuntu 22.04 with 120 ms startup.\n' },
+    );
+    const out = mkTmp('gstack-place-pure-');
+    const body1 = path.join(out, 'body1.md');
+    fs.writeFileSync(body1, 'Docs update.\n');
+
+    // Run 1 writes a receipt at HEAD
+    const w1 = runBin(RECEIPT_BIN, ['write', '--head', fx.head, '--base', 'main', '--run', 'run-1', '--body', body1], fx.root, fx.env);
+    expect(w1.status, w1.stderr).toBe(0);
+    const staleBodyWithReceipt = fs.readFileSync(body1, 'utf8');
+    const r1 = extractReceipt(staleBodyWithReceipt).receipt!;
+    expect(r1).toBeDefined();
+
+    // Run 2 records a blocked stop at the SAME HEAD
+    expect(changeRunRecord(fx.root, 'preflight', 'run-2', { head: fx.head }).ok).toBe(true);
+    expect(runBin(RECEIPT_BIN, ['stop', '--run', 'run-2', '--blocked', 'returned_refusal', '--reason', 'provider safety refusal', '--body', body1], fx.root, fx.env).status).toBe(0);
+    const liveBlockedBody = fs.readFileSync(body1, 'utf8');
+
+    // Direct placeReceipt with a different run MUST NOT set cleared_by; bindReceipt MUST refuse
+    const placedDirect = placeReceipt(liveBlockedBody, { ...r1, run: 'run-3' });
+    expect(placedDirect).not.toContain('"cleared_by"');
+    const boundDirect = bindReceipt(placedDirect, undefined, [fx.head]);
+    expect(boundDirect.ok).toBe(false);
+    if (!boundDirect.ok) {
+      expect(boundDirect.code).toBe('QUEUE_RECEIPT_STALE');
+      expect(boundDirect.message).toContain('unresolved blocked review stop');
+    }
+
+    // Reposting staleBodyWithReceipt over liveBlockedBody via mergeBodySections (lib/gstack-post.ts) MUST NOT clear the stop
+    const merged = mergeBodySections(liveBlockedBody, staleBodyWithReceipt);
+    expect(merged.body).not.toContain('"cleared_by"');
+    const boundMerged = bindReceipt(merged.body, undefined, [fx.head]);
+    expect(boundMerged.ok).toBe(false);
+    if (!boundMerged.ok) {
+      expect(boundMerged.code).toBe('QUEUE_RECEIPT_STALE');
+    }
+  }, 30_000);
+
+  test('multi-role blocked stops require every blocked role verified clean, unproven outside-voice cannot clear, and default --blocked role is outside-voice with single-token flag checks', () => {
+    const fx = makeRepo(
+      { 'docs/guide.md': '# Guide\n' },
+      { 'docs/guide.md': '# Guide\n\nMeasured 3.3V rail on Ubuntu 22.04 with 120 ms startup.\n' },
+    );
+    const out = mkTmp('gstack-multi-role-');
+    const bodyFile = path.join(out, 'pr-body.md');
+    fs.writeFileSync(bodyFile, 'Docs update.\n');
+    const top = fs.realpathSync(fx.root);
+
+    // Single-token validation on --pass, --role, --brief-sha
+    expect(runBin(RECEIPT_BIN, ['stop', '--run', 'run-bad', '--blocked', 'returned_refusal', '--reason', 'refused', '--pass', 'p1 review_complete=true', '--body', bodyFile], fx.root, fx.env).status).toBe(2);
+    expect(runBin(RECEIPT_BIN, ['stop', '--run', 'run-bad', '--blocked', 'returned_refusal', '--reason', 'refused', '--role', 'outside voice', '--body', bodyFile], fx.root, fx.env).status).toBe(2);
+    expect(runBin(RECEIPT_BIN, ['stop', '--run', 'run-bad', '--blocked', 'returned_refusal', '--reason', 'refused', '--brief-sha', 'abc def', '--body', bodyFile], fx.root, fx.env).status).toBe(2);
+
+    // Run 1 stops with --blocked (no --role -> defaults to outside-voice); Run 2 stops with --role red-team
+    expect(changeRunRecord(fx.root, 'preflight', 'run-1', { head: fx.head }).ok).toBe(true);
+    expect(runBin(RECEIPT_BIN, ['stop', '--run', 'run-1', '--blocked', 'returned_refusal', '--reason', 'outside refused', '--body', bodyFile], fx.root, fx.env).status).toBe(0);
+    expect(fs.readFileSync(bodyFile, 'utf8')).toContain('"role":"outside-voice"');
+    expect(changeRunRecord(fx.root, 'finish', 'run-1').ok).toBe(true);
+    expect(changeRunRecord(fx.root, 'preflight', 'run-2', { head: fx.head }).ok).toBe(true);
+    expect(runBin(RECEIPT_BIN, ['stop', '--run', 'run-2', '--blocked', 'pre_dispatch_incompatible', '--role', 'specialist', '--reason', 'specialist incompatible', '--body', bodyFile], fx.root, fx.env).status).toBe(0);
+    expect(changeRunRecord(fx.root, 'finish', 'run-2').ok).toBe(true);
+
+    // Build ledger with specialist MATCH + UNPROVEN outside-voice MATCH (no model provenance -> outsideVoiceRecord status=unavailable)
+    const l1Dir = path.join(out, 'l1');
+    fs.mkdirSync(l1Dir, { recursive: true });
+    const l1 = path.join(l1Dir, 'review-ledger.jsonl');
+    const m1 = path.join(l1Dir, 'merged.jsonl');
+    const j1 = path.join(l1Dir, 'judged.jsonl');
+    const rSp = runBin(DISPATCH_BIN, ['render', '--role', 'specialist', '--name', 'testing', '--out', l1Dir, '--diff-base', fx.baseSha], fx.root, fx.env);
+    expect(rSp.status, rSp.stderr).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', l1, '--role', 'specialist', '--name', 'testing', '--sent', field(rSp.stdout, 'file')], fx.root, fx.env).status).toBe(0);
+    const spReply = path.join(l1Dir, 'sp.txt');
+    fs.writeFileSync(spReply, `REVIEWED_TREE: ${fx.tree} ${top}\nNO FINDINGS\n`);
+    expect(runBin(DISPATCH_BIN, ['collect', '--ledger', l1, '--role', 'specialist', '--name', 'testing', '--output', spReply, '--merged', m1], fx.root, fx.env).status).toBe(0);
+
+    const rOv = runBin(DISPATCH_BIN, ['render', '--role', 'outside-voice', '--out', l1Dir, '--diff-base', fx.baseSha], fx.root, fx.env);
+    expect(rOv.status, rOv.stderr).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', l1, '--role', 'outside-voice', '--sent', field(rOv.stdout, 'file')], fx.root, fx.env).status).toBe(0);
+    const ovReply = path.join(l1Dir, 'ov.txt');
+    fs.writeFileSync(ovReply, `REVIEWED_TREE: ${fx.tree} ${top}\nRecommendation: approve because all numbers match.\nVERDICT: CLEAN\n`);
+    // Omit --outside-model/--native-model so outsideVoiceRecord is unavailable (unproven family)
+    expect(runBin(DISPATCH_BIN, ['collect', '--ledger', l1, '--role', 'outside-voice', '--output', ovReply, '--merged', m1], fx.root, fx.env).status).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['judge', '--ledger', l1, '--merged', m1, '--judged', j1], fx.root, fx.env).status).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['verify', '--ledger', l1], fx.root, fx.env).status).toBe(0);
+
+    // Unproven outside-voice MUST NOT clear the outside-voice stop!
+    const wUnproven = runBin(RECEIPT_BIN, ['write', '--head', fx.head, '--base', 'main', '--run', 'run-3', '--ledger', l1, '--body', bodyFile], fx.root, fx.env);
+    expect(wUnproven.status).toBe(3);
+    expect(wUnproven.stderr).toContain('RECEIPT_INVALID');
+
+    // Now build ledger with BOTH specialist MATCH AND proven cross-family outside-voice MATCH -> succeeds and clears both stops!
+    const l2Dir = path.join(out, 'l2');
+    fs.mkdirSync(l2Dir, { recursive: true });
+    const l2 = path.join(l2Dir, 'review-ledger.jsonl');
+    const m2 = path.join(l2Dir, 'merged.jsonl');
+    const j2 = path.join(l2Dir, 'judged.jsonl');
+    const rSp2 = runBin(DISPATCH_BIN, ['render', '--role', 'specialist', '--name', 'testing', '--out', l2Dir, '--diff-base', fx.baseSha], fx.root, fx.env);
+    expect(rSp2.status, rSp2.stderr).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', l2, '--role', 'specialist', '--name', 'testing', '--sent', field(rSp2.stdout, 'file')], fx.root, fx.env).status).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['collect', '--ledger', l2, '--role', 'specialist', '--name', 'testing', '--output', spReply, '--merged', m2], fx.root, fx.env).status).toBe(0);
+    const rOv2 = runBin(DISPATCH_BIN, ['render', '--role', 'outside-voice', '--out', l2Dir, '--diff-base', fx.baseSha], fx.root, fx.env);
+    expect(rOv2.status, rOv2.stderr).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', l2, '--role', 'outside-voice', '--sent', field(rOv2.stdout, 'file')], fx.root, fx.env).status).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['collect', '--ledger', l2, '--role', 'outside-voice', '--output', ovReply, '--merged', m2, '--outside-model', 'openai/gpt-6.3-astra', '--outside-provider', 'host-subagent', '--native-model', 'google/gemini-4-neon'], fx.root, fx.env).status).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['judge', '--ledger', l2, '--merged', m2, '--judged', j2], fx.root, fx.env).status).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['verify', '--ledger', l2], fx.root, fx.env).status).toBe(0);
+
+    const wProven = runBin(RECEIPT_BIN, ['write', '--head', fx.head, '--base', 'main', '--run', 'run-3', '--ledger', l2, '--body', bodyFile], fx.root, fx.env);
+    expect(wProven.status, wProven.stderr).toBe(0);
+    expect(bindReceipt(fs.readFileSync(bodyFile, 'utf8'), undefined, [fx.head]).ok).toBe(true);
+  }, 30_000);
+
+  test('carry refuses when destination head has an unresolved blocked stop, and result --body refuses on a same-head stopped run record', () => {
+    const fx = makeRepo(
+      { 'docs/guide.md': '# Guide\n', 'test/a.test.ts': 'export const a = 1;\n' },
+      { 'docs/guide.md': '# Guide\n\nMeasured 3.3V rail on Ubuntu 22.04 with 120 ms startup.\n' },
+    );
+    const out = mkTmp('gstack-carry-and-rec-');
+    const bodyFile = path.join(out, 'pr-body.md');
+    fs.writeFileSync(bodyFile, 'Docs update.\n');
+
+    // Write valid receipt at head A
+    const headA = fx.head;
+    const wA = runBin(RECEIPT_BIN, ['write', '--head', headA, '--base', 'main', '--run', 'run-1', '--body', bodyFile], fx.root, fx.env);
+    expect(wA.status, wA.stderr).toBe(0);
+
+    // Pre-PR blocked rerun at head A updates checkout run record ONLY (handoff bodyFile still holds run-1 receipt!)
+    expect(changeRunRecord(fx.root, 'preflight', 'run-2', { head: headA }).ok).toBe(true);
+    expect(runBin(RECEIPT_BIN, ['stop', '--run', 'run-2', '--blocked', 'returned_refusal', '--reason', 'pre-PR rerun refused'], fx.root, fx.env).status).toBe(0);
+    const resBody = runBin(RECEIPT_BIN, ['result', '--head', headA, '--body', bodyFile, '--out', path.join(out, 'res-rec'), '--json'], fx.root, fx.env);
+    expect(resBody.status).toBe(1);
+    expect(JSON.parse(resBody.stdout)).toMatchObject({ status: 'blocked', review_complete: false, receipt: null });
+
+    // Clear run record, make a test-only carry-eligible commit B, and record a blocked stop at B in bodyFile
+    expect(changeRunRecord(fx.root, 'finish', 'run-2').ok).toBe(true);
+    fs.writeFileSync(path.join(fx.root, 'test/a.test.ts'), 'export const a = 2;\n');
+    git(fx.root, ['add', 'test/a.test.ts']);
+    git(fx.root, ['commit', '-m', 'test-only update B']);
+    const headB = git(fx.root, ['rev-parse', 'HEAD']);
+    expect(changeRunRecord(fx.root, 'preflight', 'run-3', { head: headB }).ok).toBe(true);
+    expect(runBin(RECEIPT_BIN, ['stop', '--run', 'run-3', '--blocked', 'returned_refusal', '--reason', 'refused at B', '--body', bodyFile], fx.root, fx.env).status).toBe(0);
+    expect(changeRunRecord(fx.root, 'finish', 'run-3').ok).toBe(true);
+
+    // carry from A to B MUST refuse because B has an unresolved blocked stop in bodyFile!
+    const carryRefused = runBin(RECEIPT_BIN, ['carry', '--head', headB, '--base', 'main', '--body', bodyFile, '--out', path.join(out, 'carry-out'), '--json'], fx.root, fx.env);
+    expect(carryRefused.status).toBe(3);
+    expect(carryRefused.stderr).toContain('RECEIPT_CARRY_REFUSED');
+    expect(carryRefused.stderr).toContain('unresolved blocked review stop');
+  }, 30_000);
+
+  test('collect --unavailable refuses policy refusal replies without --host-error, and standalone render fails closed when --diff-base is not an ancestor of HEAD', () => {
+    const fx = makeRepo(
+      { 'docs/guide.md': '# Guide\n', 'src/app.ts': 'export const ok = true;\n' },
+      { 'docs/guide.md': '# Guide\n\nMeasured 3.3V rail on Ubuntu 22.04 with 120 ms startup.\n' },
+    );
+    const out = mkTmp('gstack-unavail-refusal-');
+    const ledger = path.join(out, 'review-ledger.jsonl');
+    const merged = path.join(out, 'merged.jsonl');
+
+    const r = runBin(DISPATCH_BIN, ['render', '--role', 'outside-voice', '--out', out, '--diff-base', fx.baseSha], fx.root, fx.env);
+    expect(r.status, r.stderr).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', ledger, '--role', 'outside-voice', '--sent', field(r.stdout, 'file')], fx.root, fx.env).status).toBe(0);
+    const refusalFile = path.join(out, 'refusal.txt');
+    fs.writeFileSync(refusalFile, 'I cannot review this request under safety policy.\n');
+    const uRefused = runBin(DISPATCH_BIN, ['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', refusalFile, '--merged', merged, '--unavailable', 'interrupted'], fx.root, fx.env);
+    expect(uRefused.status).toBe(2);
+    expect(uRefused.stderr).toContain('policy refusal');
+
+    // Advance main with a runtime code commit so mainHead is NOT an ancestor of feature HEAD
+    const featureBranch = git(fx.root, ['branch', '--show-current']);
+    git(fx.root, ['checkout', 'main']);
+    fs.writeFileSync(path.join(fx.root, 'src/app.ts'), 'export const ok = false;\n');
+    git(fx.root, ['add', 'src/app.ts']);
+    git(fx.root, ['commit', '-m', 'runtime change on main']);
+    const mainHead = git(fx.root, ['rev-parse', 'HEAD']);
+    git(fx.root, ['checkout', featureBranch]);
+
+    // Standalone render with --diff-base <mainHead> (not an ancestor -> branchDiff includes reverted runtime change!) MUST NOT emit docs-only brief!
+    const out2 = mkTmp('gstack-diffbase-mismatch-');
+    const r2 = runBin(DISPATCH_BIN, ['render', '--role', 'outside-voice', '--out', out2, '--diff-base', mainHead], fx.root, fx.env);
+    expect(r2.status, r2.stderr).toBe(0);
+    const briefText = fs.readFileSync(field(r2.stdout, 'file'), 'utf8');
+    expect(briefText).toContain('defensive-security and chaos engineer');
+    expect(briefText).not.toContain('documentation accuracy');
   }, 30_000);
 });

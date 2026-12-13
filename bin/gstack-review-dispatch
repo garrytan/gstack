@@ -207,8 +207,9 @@ function render(): number {
     diffFile = { diff_file: f, diff_bytes: String(s.bytes), diff_sha256: createHash('sha256').update(s.text).digest('hex'), ...(s.sliced ? { diff_slice: sliceNote(s, REVIEW_DIFF_MAX_BYTES) } : {}) };
   }
   const workdir = checkoutRoot();
+  const planMatchesDiffBase = 'plan' in sel && !!sel.plan && !!diffBase && !!base && mergeBaseWith(base)?.toLowerCase() === diffBase.toLowerCase();
   const outsideDocsOnly = role === 'outside-voice' && !!diffBase
-    ? ('plan' in sel && sel.plan ? outsideDocsScopeFromPlan(sel.plan) : (resolvable ? outsideDocsScopeAt(workdir, diffBase) : false))
+    ? (planMatchesDiffBase ? outsideDocsScopeFromPlan(sel.plan!) : (resolvable ? outsideDocsScopeAt(workdir, diffBase) : false))
     : false;
   const slots: Slots = {
     name, diff_base: diffBase, exclude: sel.exclude, stack: flag('--stack'), test_fw: flag('--test-fw'),
@@ -469,8 +470,11 @@ function outsideDocsScopeFromPlan(p: PlanScopeJson): boolean {
   }) && !(p.targeted?.classes?.length);
 }
 function outsideDocsScopeAt(root: string, diffBase: string): boolean {
+  const diffBaseSha = git(['-C', root, 'rev-parse', '--verify', '--quiet', `${diffBase}^{commit}`])?.trim().toLowerCase() ?? '';
+  if (!diffBaseSha) return false;
   const collected = collectLive(root, diffBase);
   if (collected.errors.length || !collected.paths.length) return false;
+  if (!collected.mergeBase || collected.mergeBase.toLowerCase() !== diffBaseSha) return false;
   const c = classifyDiff({ ...collected, gateTagged: null });
   return isDocsOnlyOutsideScope({
     reviewClass: c.class,
@@ -825,6 +829,10 @@ function main(): number {
       const asked = rendered?.verdict === 1;
       const held = () => parseReply(reader, output, true, asked).findings.length;
       if (unavailable !== undefined && held()) { process.stderr.write(`gstack-review-dispatch collect: ${reader}'s output holds findings; collect it without --unavailable so none is lost\n`); return EXIT.usage; }
+      if (unavailable !== undefined && !args.includes('--host-error') && detectReturnedRefusal(output)) {
+        process.stderr.write(`gstack-review-dispatch collect: ${reader}'s output is a policy refusal; collect it without --unavailable so returned_refusal is recorded\n`);
+        return EXIT.usage;
+      }
       const tree = unavailable === undefined && rendered && 'tree' in rendered ? checkReviewedTree(output, typeof rendered.tree === 'string' ? rendered.tree : null) : undefined;
       const inputCheck = unavailable === undefined ? checkRequiredInput(output) : undefined;
       const explicitIncomplete = !!inputCheck && !inputCheck.ok && !!inputCheck.explicit;

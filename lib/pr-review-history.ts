@@ -9,7 +9,8 @@
  */
 import type { ShipReceipt } from './headless-artifacts';
 import { withAgentNotes, splitAgentNotes } from './agent-notes';
-import { extractReceipt, keptRuns, receiptRun, receiptRuns, runId, RUNS_FENCE, RUNS_RE, sameRun, type BlockedStopRecord, type ReceiptRun } from './ship-receipt';
+import { activeBlockedStops, clearVerifiedBlockedStops, extractReceipt, keptRuns, latestBlockedStop, receiptRun, receiptRuns, runId, RUNS_FENCE, RUNS_RE, sameRun, type BlockedStopRecord, type ReceiptRun } from './ship-receipt';
+export { activeBlockedStops, clearVerifiedBlockedStops, latestBlockedStop };
 import { FULL_PASS_CAP } from './review-depth';
 
 export interface PrReviewHistory {
@@ -197,17 +198,7 @@ export function placeBlockedStop(body: string, entry: ReceiptRun): string {
   return placeRunEntry(next, entry);
 }
 
-/** Latest active blocked stop marker in the PR body's runs block; only a cleared rerun or newer completed receipt at the same head clears it (never a started stub). */
-export function latestBlockedStop(body: string, head?: string): ReceiptRun | null {
-  const runs = receiptRuns(body);
-  for (let i = runs.length - 1; i >= 0; i--) {
-    const e = runs[i]!;
-    if (head && e.head.toLowerCase() !== head.toLowerCase()) continue;
-    if (e.mark === 'stop' && e.blocked) return e.cleared_by ? null : e;
-    if (!e.mark && !e.status) return null;
-  }
-  return null;
-}
+
 /** gstack-ship-run abandon's entry (GST-3260): who ended a run that stopped working, and why, at the head it was abandoned on. */
 export const abandonMarker = (o: { head: string; run: string; by: string; reason: string }): ReceiptRun => ({ head: o.head, run: o.run, mark: 'abandoned', by: o.by, reason: o.reason });
 /** The newest receipt a run id already wrote, in the runs block or current: a run id names one /ship run (gstack-evals#406). */

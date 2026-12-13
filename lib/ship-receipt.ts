@@ -164,6 +164,10 @@ export function bindReceipt(body: string, pr: string | undefined, accepted: read
     return { ok: false, code: 'QUEUE_RECEIPT_BASE_MISMATCH', message: `${subject} ship receipt was reviewed against ${was}, not ${want}, so it covers only the change since ${was}; land the parent (${was}) first, merge ${want} into this branch and push, then gstack-ship-receipt carry --pr ${pr ?? '<n>'} --base ${want} moves the receipt to ${want}`, line };
   }
   if (recheckCarried(r)) return { ok: false, code: 'QUEUE_RECEIPT_STALE', message: `${subject} ship receipt reached ${oneLine(r.head.slice(0, 12))} through a scoped re-check (carry: ${oneLine(r.carry!.reason).slice(0, 160)}), which is advice only, so the product code it covered never got a full review; run /gstack-ship on that head for its full review (GST-2673, docs/review-policy.md#rounds-per-pull-request)`, line };
+  const blockedStop = latestBlockedStop(body, head);
+  if (blockedStop?.blocked) {
+    return { ok: false, code: 'QUEUE_RECEIPT_STALE', message: `${subject} head ${oneLine(head.slice(0, 12))} has an unresolved blocked review stop (${blockedStop.blocked.kind}: ${oneLine(blockedStop.blocked.reason).slice(0, 160)}; review_complete=false; next_action=${blockedStop.blocked.next_action})`, line };
+  }
   if (r.base_red && !opts.conditional) return { ok: false, code: 'QUEUE_RECEIPT_CONDITIONAL', message: `${subject} ship receipt is paused on a red base (${oneLine(r.base_red.cases.join(', ')).slice(0, 160)} fail at ${oneLine(r.base_red.base.slice(0, 12))}); /gstack-ship --resume rewrites it once the base passes them`, line };
   return { ok: true, receipt: r, head, line };
 }
@@ -199,6 +203,55 @@ export function keptRuns(runs: readonly ReceiptRun[]): ReceiptRun[] {
 export function receiptRuns(body: string): ReceiptRun[] {
   const m = RUNS_RE.exec(receiptSource(body));
   return m ? m[1]!.split('\n').flatMap(l => { try { const o = JSON.parse(l); return o && typeof o.head === 'string' ? [o as ReceiptRun] : []; } catch { return []; } }) : [];
+}
+
+/** All unresolved blocked stop markers at head (newest first) since the last completed receipt entry at that head. */
+export function activeBlockedStops(body: string, head?: string): ReceiptRun[] {
+  const runs = receiptRuns(body);
+  const out: ReceiptRun[] = [];
+  const want = head?.toLowerCase();
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const e = runs[i]!;
+    if (want && e.head.toLowerCase() !== want) continue;
+    if (e.mark === 'stop' && e.blocked) {
+      if (!e.cleared_by) out.push(e);
+      continue;
+    }
+    if (!e.mark && !e.status) break;
+  }
+  return out;
+}
+
+/** Latest unresolved blocked stop marker in the PR body's runs block (never cleared by started stubs or reposting). */
+export function latestBlockedStop(body: string, head?: string): ReceiptRun | null {
+  return activeBlockedStops(body, head)[0] ?? null;
+}
+
+/**
+ * Mark only those unresolved same-head blocked stops whose role was verified clean by a different
+ * run's ledger as cleared_by that run; leaves placeReceipt pure for reposters and carry callers.
+ */
+export function clearVerifiedBlockedStops(body: string, head: string, clearedByRun: string, clearedRoles: ReadonlySet<string>): string {
+  const runs = receiptRuns(body);
+  if (!runs.length) return body;
+  const want = head.toLowerCase();
+  const byRun = runId(clearedByRun);
+  let changed = false;
+  const nextRuns = runs.map(r => {
+    if (r.mark !== 'stop' || !r.blocked || r.cleared_by || r.head.toLowerCase() !== want) return r;
+    if (sameRun(r.run, byRun)) return r;
+    const role = r.blocked.role?.trim() || 'outside-voice';
+    if (!clearedRoles.has(role)) return r;
+    changed = true;
+    return { ...r, cleared_by: byRun };
+  });
+  if (!changed) return body;
+  const block = '```' + RUNS_FENCE + '\n' + keptRuns(nextRuns).map(r => JSON.stringify(r)).join('\n') + '\n```\n';
+  const split = splitAgentNotes(body);
+  if (split.notes !== null && RUNS_RE.test(split.notes)) {
+    return withAgentNotes(split.readable, split.notes.replace(RUNS_RE, () => block));
+  }
+  return RUNS_RE.test(body) ? body.replace(RUNS_RE, () => block) : body;
 }
 /** Whether any hop of the receipt's carry was a scoped re-check: gstack before GST-2673 let one carry a receipt across a product change, so the code it covered never got a full review, and no later carry or land takes that receipt (GST-2706). */
 export const recheckCarried = (r: ShipReceipt): boolean => !!r.carry?.reason.split(' + ').some(hop => hop.includes('scoped re-check by '));
@@ -236,12 +289,7 @@ export function placeReceipt(body: string, receipt: ShipReceipt): string {
     if (r.status && !receipt.carry && receipt.run !== undefined && sameRun(r.run, receipt.run)) return false;
     if (!r.mark && !r.status && !r.carry_kind && !r.carried_from && !receipt.carry && receipt.run !== undefined && r.head === receipt.head && sameRun(r.run, receipt.run)) return false;
     return true;
-  }).map(r => (
-    r.mark === 'stop' && r.blocked && !r.cleared_by && !receipt.carry && receipt.run !== undefined
-    && r.head.toLowerCase() === receipt.head.toLowerCase() && !sameRun(r.run, receipt.run)
-      ? { ...r, cleared_by: runId(receipt.run) }
-      : r
-  ));
+  });
   if (prior && typeof prior.head === 'string' && !sameRunRetry(prior, receipt)) runs.push(receiptRun(prior));
   const kept = keptRuns(runs);
   const block = renderReceiptBlock(receipt) + (kept.length ? '\n```' + RUNS_FENCE + '\n' + kept.map(r => JSON.stringify(r)).join('\n') + '\n```\n' : '');
