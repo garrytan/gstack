@@ -5,7 +5,7 @@
  */
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { canRevokeWrites } from './helpers/fs-caps';
 import { cleanupFixtures, cleanupSeed, makeFixture, makeSource, put, registryRows, ROOT, runSetup, setVersion, tree } from './helpers/install-fixture';
@@ -926,4 +926,98 @@ describe.skipIf(process.platform === 'win32')('multi-profile Codex uninstall saf
     expect(existsSync(join(defaultDest, 'gstack-retro/SKILL.md'))).toBe(true);
     expect(existsSync(join(otherCodex, 'skills'))).toBe(false);
   }, 180_000);
+
+  test('gstack-config uses logical symlinked project entry for project rows and declines to emit a global command when gone', () => {
+    const f = makeFixture();
+    const state = join(f.dir, 'state');
+    const stateEnv = { GSTACK_STATE_ROOT: state };
+    const sharedCheckout = makeSource(f, join(f.dir, 'shared-src'));
+    const project = join(f.dir, 'linked-proj');
+    mkdirSync(join(project, '.claude/skills'), { recursive: true });
+    expect(spawnSync('git', ['init', '-q', project], { env: f.env, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+    const projEntry = join(project, '.claude/skills/gstack');
+    symlinkSync(sharedCheckout, projEntry);
+
+    // Install project-scoped Codex via the symlinked project entry.
+    expect(
+      runSetup(f, join(projEntry, 'setup'), ['--host', 'codex', '--pack', 'core', '--include', ''], {
+        cwd: project,
+        env: stateEnv,
+      }).status,
+    ).toBe(0);
+    const projDest = join(project, '.agents/skills');
+    const defaultDest = join(f.home, '.codex/skills');
+    expect(existsSync(join(projDest, 'gstack-retro/SKILL.md'))).toBe(false);
+
+    // gstack-config must print the logical project entry path, not the physical sharedCheckout.
+    const cfg = spawnSync('bash', [join(sharedCheckout, 'bin/gstack-config'), 'set', 'skill_includes', 'retro'], {
+      cwd: f.home,
+      env: { ...f.env, ...stateEnv },
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(cfg.status, cfg.stderr).toBe(0);
+    const prefix = `  apply to codex (${projDest}): `;
+    const line = cfg.stdout.split('\n').find(l => l.startsWith(prefix));
+    expect(line, cfg.stdout).toBeDefined();
+    const cmd = line!.slice(prefix.length);
+    expect(cmd).toContain(projEntry);
+    expect(cmd).not.toContain(sharedCheckout);
+    expect(cmd).not.toContain('--global');
+
+    // Executing the exact printed command updates the project install, NOT ~/.codex/skills.
+    const apply = spawnSync('bash', ['-c', cmd], {
+      cwd: f.home,
+      env: { ...f.env, ...stateEnv },
+      input: '',
+      encoding: 'utf8',
+      timeout: 60_000,
+    });
+    expect(apply.status, apply.stdout + apply.stderr).toBe(0);
+    expect(existsSync(join(projDest, 'gstack-retro/SKILL.md'))).toBe(true);
+    expect(existsSync(join(defaultDest, 'gstack-retro/SKILL.md'))).toBe(false);
+
+    // Removing the symlinked project entry makes gstack-config decline to emit a wrong global command.
+    rmSync(projEntry, { force: true });
+    const cfgMissing = spawnSync('bash', [join(sharedCheckout, 'bin/gstack-config'), 'set', 'skill_includes', 'retro'], {
+      cwd: f.home,
+      env: { ...f.env, ...stateEnv },
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(cfgMissing.status, cfgMissing.stderr).toBe(0);
+    const missingLine = cfgMissing.stdout.split('\n').find(l => l.startsWith(prefix));
+    expect(missingLine, cfgMissing.stdout).toBeDefined();
+    expect(missingLine).toContain('project checkout entry is missing');
+    expect(missingLine).not.toContain(sharedCheckout);
+  }, 180_000);
+
+  test('gstack_install_registry_rows and reconcile fail closed on an unreadable installs.tsv without overwriting it', () => {
+    if (typeof process.getuid === 'function' && process.getuid() === 0) return;
+    const f = makeFixture();
+    const state = join(f.dir, 'unreadable-state');
+    mkdirSync(state, { recursive: true });
+    const regFile = join(state, 'installs.tsv');
+    const content = 'codex\tglobal\t-\t/tmp/d/skills\t/tmp/d/skills/gstack\t/tmp/src\t1.0\t-\tcommitted\t2026-12-12T00:00:00Z\n';
+    writeFileSync(regFile, content, { mode: 0o600 });
+    chmodSync(regFile, 0o000);
+    try {
+      const regLib = join(ROOT, 'bin/gstack-install-registry.sh');
+      const rRows = spawnSync('bash', ['-c', `. "${regLib}" && gstack_install_registry_rows`], {
+        env: { ...f.env, GSTACK_STATE_ROOT: state },
+        encoding: 'utf8',
+        timeout: 15_000,
+      });
+      expect(rRows.status).not.toBe(0);
+      const rRec = spawnSync('bash', ['-c', `. "${regLib}" && gstack_install_registry_reconcile`], {
+        env: { ...f.env, GSTACK_STATE_ROOT: state },
+        encoding: 'utf8',
+        timeout: 15_000,
+      });
+      expect(rRec.status).not.toBe(0);
+    } finally {
+      chmodSync(regFile, 0o600);
+    }
+    expect(readFileSync(regFile, 'utf8')).toBe(content);
+  });
 });

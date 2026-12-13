@@ -1226,7 +1226,11 @@ $_gstack_legacy_root"
         ( GSTACK_STATE_ROOT="$STATE_DIR"; . "$(dirname "$0")/gstack-install-registry.sh"
           while IFS='	' read -r _h _scope _proj _dest _root _src _rest; do
             [ -n "$_h" ] && [ "$_h" != "claude" ] && [ -n "$_src" ] && [ "$_src" != "-" ] || continue
-            printf '  apply to %s (%s): %s\n' "$_h" "$_dest" "$(gstack_install_setup_command "$_src" "$_h" "$_scope" "$_dest")"
+            if _apply_cmd="$(gstack_install_setup_command "$_src" "$_h" "$_scope" "$_dest" "${GSTACK_SETUP_CALLER_CODEX_HOME-${CODEX_HOME:-}}" "$_root" "$_proj")"; then
+              printf '  apply to %s (%s): %s\n' "$_h" "$_dest" "$_apply_cmd"
+            else
+              printf '  apply to %s (%s): project checkout entry is missing; restore %s/.claude/skills/gstack and re-run ./setup --host %s\n' "$_h" "$_dest" "${_proj:-<project>}" "$_h"
+            fi
           done <<EOF
 $(gstack_install_registry_rows)
 EOF

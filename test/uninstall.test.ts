@@ -2735,9 +2735,9 @@ describe('shared-checkout protection for surviving registered profiles and prelo
     return env;
   };
 
-  const runFromCheckout = (uninstallBin: string, args: string[], opts: { env?: Record<string, string | undefined>; input?: string } = {}) =>
+  const runFromCheckout = (uninstallBin: string, args: string[], opts: { env?: Record<string, string | undefined>; input?: string; cwd?: string } = {}) =>
     spawnSync('bash', [uninstallBin, ...args], {
-      cwd: home,
+      cwd: opts.cwd ?? home,
       encoding: 'utf-8',
       timeout: 30_000,
       input: opts.input,
@@ -2979,6 +2979,184 @@ describe('shared-checkout protection for surviving registered profiles and prelo
     const second = runFromCheckout(uninstallBin, ['--keep-state'], { input: 'y\n' });
     expect(second.status, second.stderr).toBe(2);
     expect(second.stderr).toContain(`mv ${install} ${path.join(home, 'gstack-src-2')} `);
+  });
+
+  test('checks default ~/.gstack/installs.tsv even when GSTACK_HOME points to another state root', () => {
+    const defaultState = path.join(home, '.gstack');
+    const otherState = path.join(tmp, 'other-state');
+    fs.mkdirSync(defaultState, { recursive: true });
+    fs.mkdirSync(otherState, { recursive: true });
+    const customCodex = path.join(tmp, 'default-state-codex');
+    const { skillsDir, runtimeRoot } = populateCodexProfile(customCodex, install);
+    writeRegistry([
+      ['claude', 'global', '-', path.join(home, '.claude', 'skills'), install, install, '1.111.0.0', 'false', 'committed', '2026-12-12T00:00:00Z'],
+      ['codex', 'global', '-', skillsDir, runtimeRoot, install, '1.111.0.0', '-', 'committed', '2026-12-12T00:00:00Z'],
+    ], defaultState);
+
+    const r = runFromCheckout(path.join(install, 'bin', 'gstack-uninstall'), ['--force'], {
+      env: { GSTACK_STATE_ROOT: '', GSTACK_HOME: otherState },
+    });
+    expect(r.status, r.stderr).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${install}`);
+    expect(r.stderr).toContain(skillsDir);
+    expect(fs.existsSync(path.join(install, 'SKILL.md'))).toBe(true);
+    expect(fs.existsSync(defaultState)).toBe(true);
+    assertProfileExecutable(runtimeRoot, defaultState);
+  });
+
+  test('refuses to unlink a symlinked ~/.gstack when a surviving profile traverses it, and allows --keep-state', () => {
+    const externalCheckout = path.join(home, 'gstack-ext');
+    fs.rmSync(install, { recursive: true, force: true });
+    populateCheckout(externalCheckout);
+    fs.symlinkSync(externalCheckout, install);
+
+    const realState = path.join(tmp, 'external-disk-state');
+    const renderDir = path.join(realState, 'render', 'installs', 'codex-sym');
+    fs.mkdirSync(path.join(renderDir, 'gstack-review'), { recursive: true });
+    fs.writeFileSync(path.join(renderDir, 'gstack-review', 'SKILL.md'), '---\nname: gstack-review\n---\n');
+
+    const defaultState = path.join(home, '.gstack');
+    fs.symlinkSync(realState, defaultState);
+
+    // Build surviving profile with symlink traversing the literal ~/.gstack symlink path.
+    const customCodex = path.join(tmp, 'sym-state-codex');
+    const logicalRenderDir = path.join(defaultState, 'render', 'installs', 'codex-sym');
+    const { skillsDir, runtimeRoot } = populateCodexProfile(customCodex, externalCheckout, { renderDir: logicalRenderDir });
+    writeRegistry([
+      ['claude', 'global', '-', path.join(home, '.claude', 'skills'), install, externalCheckout, '1.111.0.0', 'false', 'committed', '2026-12-12T00:00:00Z'],
+      ['codex', 'global', '-', skillsDir, runtimeRoot, externalCheckout, '1.111.0.0', '-', logicalRenderDir, '2026-12-12T00:00:00Z'],
+    ], realState);
+
+    const uninstallBin = path.join(externalCheckout, 'bin', 'gstack-uninstall');
+    const refused = runFromCheckout(uninstallBin, ['--force'], { env: { GSTACK_STATE_ROOT: defaultState } });
+    expect(refused.status, refused.stderr).toBe(2);
+    expect(refused.stderr).toContain(`refusing to delete ${defaultState}`);
+    expect(refused.stderr).toContain(skillsDir);
+    expect(fs.lstatSync(defaultState).isSymbolicLink()).toBe(true);
+
+    const kept = runFromCheckout(uninstallBin, ['--force', '--keep-state'], { env: { GSTACK_STATE_ROOT: defaultState } });
+    expect(kept.status, kept.stderr).toBe(0);
+    expect(fs.lstatSync(defaultState).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(path.join(realState, 'installs.tsv.lock'))).toBe(false);
+    assertProfileExecutable(runtimeRoot, defaultState);
+  });
+
+  test('refuses to delete a clean worktree under .gstack-worktrees when a surviving registered profile depends on it', () => {
+    const repo = path.join(tmp, 'repo-wt');
+    fs.mkdirSync(repo, { recursive: true });
+    const git = (args: string[], cwd = repo) =>
+      spawnSync('git', args, { cwd, env: makeEnv(), encoding: 'utf8', timeout: 30_000 });
+    expect(git(['init', '-q']).status).toBe(0);
+    expect(git(['config', 'user.email', 'test@example.com']).status).toBe(0);
+    expect(git(['config', 'user.name', 'Test']).status).toBe(0);
+    fs.writeFileSync(path.join(repo, 'README.md'), 'hi\n');
+    expect(git(['add', 'README.md']).status).toBe(0);
+    expect(git(['commit', '-q', '-m', 'init']).status).toBe(0);
+
+    const wtDir = path.join(repo, '.gstack-worktrees', 'lane-1');
+    fs.mkdirSync(path.dirname(wtDir), { recursive: true });
+    expect(git(['worktree', 'add', '-q', '-b', 'lane-1', wtDir]).status).toBe(0);
+    populateCheckout(wtDir);
+    expect(git(['add', '.'], wtDir).status).toBe(0);
+    expect(git(['commit', '-q', '-m', 'gstack files'], wtDir).status).toBe(0);
+
+    const customCodex = path.join(tmp, 'wt-codex');
+    const { skillsDir, runtimeRoot } = populateCodexProfile(customCodex, wtDir);
+    writeRegistry([
+      ['codex', 'global', '-', skillsDir, runtimeRoot, wtDir, '1.111.0.0', '-', 'committed', '2026-12-12T00:00:00Z'],
+    ]);
+
+    const r = runFromCheckout(path.join(install, 'bin', 'gstack-uninstall'), ['--force'], { cwd: repo });
+    expect(r.status, r.stderr).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${wtDir}`);
+    expect(r.stderr).toContain(skillsDir);
+    expect(fs.existsSync(wtDir)).toBe(true);
+    assertProfileExecutable(runtimeRoot);
+  });
+
+  test('refuses before mutation and preserves installs.tsv when the registry file is unreadable', () => {
+    if (typeof process.getuid === 'function' && process.getuid() === 0) return;
+    const customCodex = path.join(tmp, 'unreadable-codex');
+    const { skillsDir, runtimeRoot } = populateCodexProfile(customCodex, install);
+    writeRegistry([
+      ['claude', 'global', '-', path.join(home, '.claude', 'skills'), install, install, '1.111.0.0', 'false', 'committed', '2026-12-12T00:00:00Z'],
+      ['codex', 'global', '-', skillsDir, runtimeRoot, install, '1.111.0.0', '-', 'committed', '2026-12-12T00:00:00Z'],
+    ]);
+    const regFile = path.join(stateRoot, 'installs.tsv');
+    fs.chmodSync(regFile, 0o000);
+    try {
+      const r = runFromCheckout(path.join(install, 'bin', 'gstack-uninstall'), ['--force', '--keep-state']);
+      expect(r.status, r.stderr).toBe(2);
+      expect(r.stderr).toContain(`cannot read install registry ${regFile}`);
+      expect(fs.existsSync(path.join(install, 'SKILL.md'))).toBe(true);
+      assertProfileExecutable(runtimeRoot);
+    } finally {
+      fs.chmodSync(regFile, 0o600);
+    }
+    expect(readRegistry().length).toBe(2);
+  });
+
+  test('serializes --force removal with the registry lock so a concurrent setup registration causes refusal before deletion', async () => {
+    const customCodex = path.join(tmp, 'lock-race-codex');
+    writeRegistry([
+      ['claude', 'global', '-', path.join(home, '.claude', 'skills'), install, install, '1.111.0.0', 'false', 'committed', '2026-12-12T00:00:00Z'],
+    ]);
+    const lockDir = path.join(stateRoot, 'installs.tsv.lock');
+    fs.mkdirSync(lockDir, { recursive: true });
+    // Keep a live helper process holding the lock briefly while registering a new Codex profile.
+    const holder = spawn('sleep', ['10'], { stdio: 'ignore' });
+    fs.writeFileSync(path.join(lockDir, 'pid'), `${holder.pid}\n`);
+
+    let skillsDir = '';
+    let runtimeRoot = '';
+    const releaseTimer = setTimeout(() => {
+      const created = populateCodexProfile(customCodex, install);
+      skillsDir = created.skillsDir;
+      runtimeRoot = created.runtimeRoot;
+      writeRegistry([
+        ['claude', 'global', '-', path.join(home, '.claude', 'skills'), install, install, '1.111.0.0', 'false', 'committed', '2026-12-12T00:00:00Z'],
+        ['codex', 'global', '-', skillsDir, runtimeRoot, install, '1.111.0.0', '-', 'committed', '2026-12-12T00:00:00Z'],
+      ]);
+      fs.rmSync(lockDir, { recursive: true, force: true });
+      holder.kill();
+    }, 350);
+
+    try {
+      const child = spawn('bash', [path.join(install, 'bin', 'gstack-uninstall'), '--force', '--keep-state'], {
+        cwd: home,
+        timeout: 30_000,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: makeEnv(),
+      });
+      let stderr = '';
+      child.stderr.on('data', (d) => { stderr += d; });
+      const status = await new Promise<number | null>((resolve) => child.on('close', resolve));
+      expect(status, stderr).toBe(2);
+      expect(stderr).toContain(skillsDir);
+      expect(fs.existsSync(path.join(install, 'SKILL.md'))).toBe(true);
+      assertProfileExecutable(runtimeRoot);
+    } finally {
+      clearTimeout(releaseTimer);
+      holder.kill();
+      fs.rmSync(lockDir, { recursive: true, force: true });
+    }
+  });
+
+  test('move recovery lists setup commands for every surviving global profile when multiple profiles share the checkout', () => {
+    const codexA = path.join(tmp, 'multi-a');
+    const codexB = path.join(tmp, 'multi-b');
+    const profA = populateCodexProfile(codexA, install);
+    const profB = populateCodexProfile(codexB, install);
+    writeRegistry([
+      ['claude', 'global', '-', path.join(home, '.claude', 'skills'), install, install, '1.111.0.0', 'false', 'committed', '2026-12-12T00:00:00Z'],
+      ['codex', 'global', '-', profA.skillsDir, profA.runtimeRoot, install, '1.111.0.0', '-', 'committed', '2026-12-12T00:00:00Z'],
+      ['codex', 'global', '-', profB.skillsDir, profB.runtimeRoot, install, '1.111.0.0', '-', 'committed', '2026-12-12T00:00:00Z'],
+    ]);
+
+    const r = runFromCheckout(path.join(install, 'bin', 'gstack-uninstall'), ['--force', '--keep-state']);
+    expect(r.status, r.stderr).toBe(2);
+    expect(r.stderr).toContain(`CODEX_HOME=${codexA} ./setup --host codex --global`);
+    expect(r.stderr).toContain(`CODEX_HOME=${codexB} ./setup --host codex --global`);
   });
 });
 
