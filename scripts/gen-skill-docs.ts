@@ -713,11 +713,27 @@ function rewriteGeminiReviewLocalRefs(content: string): string {
  * review/SKILL.md's Step 1–4 shell snippets with substitution-free CLI calls
  * (Claude and Codex keep the template commands untouched).
  */
-function rewriteGeminiReviewShellCommands(content: string): string {
+/**
+ * Replace $(git rev-parse --show-toplevel) in Gemini /review fences and skill-start
+ * blocks with a .git-bounded parent walk (no $(...) substitution, no traversal past .git).
+ */
+export function rewriteGeminiReviewRuntimeRoot(content: string): string {
   return content
+    .replaceAll(
+      '[ -d "${GSTACK_ROOT:-/-}/lib" ]&&[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)/.gemini/skills/gstack\n[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=~/.gemini/skills/gstack',
+      '_r=$PWD\nuntil [ ! "$_r" -o -e "$_r/.git" ];do _r=${_r%/*};done\n[ -d "${GSTACK_ROOT:-/-}/lib" ]&&[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT="${_r:+$_r/.gemini/skills/gstack}"\n[ -d "${GSTACK_ROOT:-/-}/bin" ]||GSTACK_ROOT=~/.gemini/skills/gstack',
+    )
+    .replaceAll(
+      '_r=$(git rev-parse --show-toplevel 2>/dev/null)/.gemini/skills/gstack;[ -d "$_r/bin" ]||_r=~/.gemini/skills/gstack;',
+      '_d=.gemini/skills/gstack;_r=$PWD;until [[ ! $_r||-e $_r/.git ]];do _r=${_r%/*};done;[[ $_r&&-d $_r/$_d/bin ]]&&_r+=/$_d||_r=~/$_d;',
+    );
+}
+
+function rewriteGeminiReviewShellCommands(content: string): string {
+  return rewriteGeminiReviewRuntimeRoot(content)
     .replace(
       '`[ "${GSTACK_OFFLINE:-0}" = 0 ] && git remote get-url origin >/dev/null 2>&1 && git fetch -q origin <base> && echo "BASE_REFRESH: fresh" || echo "BASE_REFRESH: stale $(git rev-parse --short origin/<base> 2>/dev/null || git rev-parse --short <base>)"` (offline: `GSTACK_OFFLINE=1`); `DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD) && git diff "$DIFF_BASE" --stat`',
-      '`~/.gemini/skills/gstack/bin/gstack-review-precision base-refresh <base>` (offline: `GSTACK_OFFLINE=1`; prints `BASE_REFRESH:`, `DIFF_BASE:`, and `git diff --stat`)',
+      '`~/.gemini/skills/gstack/bin/gstack-review-precision base-refresh <base>` (offline: `GSTACK_OFFLINE=1`) — prints `BASE_REFRESH:`, `DIFF_BASE:`, and `git diff --stat`',
     )
     .replaceAll('gstack-review-precision select --diff-base "$DIFF_BASE" --markers', 'gstack-review-precision select --base <base> --markers')
     .replaceAll('gstack-gate-diff "$DIFF_BASE"', 'gstack-gate-diff <base>')
@@ -903,7 +919,9 @@ function renderSharedPreamble(ctx: TemplateContext, hostConfig: HostConfig, opti
   let content = generateSharedPreambleFile(ctx);
   const preambleRefLinkRoot = (!options.operationalLearnings || !options.planMode) ? options.explicitLinkRoot : null;
   content = ctx.host === 'claude' ? rewriteSectionBase(content, options.contentLinkRoot, preambleRefLinkRoot) : applyHostRewrites(content, hostConfig);
-  content = rewriteInstallRoot(insertRuntimePreludes(rewriteCarvedSectionRefs(content, ctx), ctx), hostConfig, options.installRoot);
+  content = insertRuntimePreludes(rewriteCarvedSectionRefs(content, ctx), ctx);
+  if (ctx.host === 'gemini' && ctx.skillName === 'review') content = rewriteGeminiReviewRuntimeRoot(content);
+  content = rewriteInstallRoot(content, hostConfig, options.installRoot);
   const finalContent = GENERATED_HEADER.replace('{{SOURCE}}', 'scripts/resolvers/preamble-hoist.ts') + content;
   if (isLeanPreamble(ctx) && !ctx.explicitModel && !options.installRoot && !options.contentLinkRoot) {
     const overlayBudget = ctx.host === 'gemini' && shouldAppendHotPathOverlay(ctx) ? HOT_PATH_GEMINI_OVERLAY_MAX_BYTES : 0;
@@ -1070,7 +1088,7 @@ function processSectionTemplate(
   }
   content = insertRuntimePreludes(rewriteCarvedSectionRefs(content, ctx), ctx);
   if (host === 'gemini' && skillDir === 'review') {
-    content = rewriteGeminiReviewLocalRefs(content);
+    content = rewriteGeminiReviewRuntimeRoot(rewriteGeminiReviewLocalRefs(content));
   }
   content = rewriteInstallRoot(content, hostConfig, options.installRoot);
 

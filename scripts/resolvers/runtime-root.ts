@@ -46,10 +46,6 @@ function resolveRoot(ctx: TemplateContext): string {
   if (ctx.installRoot) {
     return `${exported}{ GSTACK_ROOT="${ctx.installRoot.replace(/\/+$/, '')}";[ -d "$GSTACK_ROOT/bin" ]||{ echo "gstack: no install found (tried $GSTACK_ROOT). ${fix}">&2;exit 1;};}`;
   }
-  // Gemini CLI blocks $(...) shell command substitution; walk up from $PWD without $(...).
-  if (host.name === 'gemini') {
-    return exported + '{ _d=/' + host.localSkillRoot + ';_r=$PWD;until [ ! "$_r" -o -O "$_r$_d/bin" ];do _r=${_r%/*};done;_r="${_r:-$HOME}$_d";[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). ' + fix + '">&2;exit 1;};GSTACK_ROOT=$_r;}';
-  }
   return `${exported}{ _r=$(git rev-parse --show-toplevel 2>/dev/null)/${host.localSkillRoot};[ -d "$_r/bin" ]||_r=${globalRoot(ctx)};[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). ${fix}">&2;exit 1;};GSTACK_ROOT=$_r;}`;
 }
 
@@ -76,21 +72,9 @@ export function skillStartLines(ctx: TemplateContext): { lookup: string; command
       command: `"${root}/bin/gstack-skill-start"`,
     };
   }
-  const host = getHostConfig(ctx.host);
-  if (host.name === 'gemini') {
-    return {
-      lookup: [
-        '_r=$PWD',
-        'until [ ! "$_r" -o -O "$_r/' + host.localSkillRoot + '/bin" ];do _r=${_r%/*};done',
-        '[ -d "${GSTACK_ROOT:-/-}/lib" ]&&[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT="${_r:-$HOME}/' + host.localSkillRoot + '"',
-        '[ -d "$GSTACK_ROOT/bin" ]||echo "gstack: no install found (tried $GSTACK_ROOT). ' + fix + '">&2',
-      ].join('\n'),
-      command: '"$GSTACK_ROOT/bin/gstack-skill-start"',
-    };
-  }
   return {
     lookup: [
-      `[ -d "\${GSTACK_ROOT:-/-}/lib" ]&&[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)/${host.localSkillRoot}`,
+      `[ -d "\${GSTACK_ROOT:-/-}/lib" ]&&[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)/${getHostConfig(ctx.host).localSkillRoot}`,
       `[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=${globalRoot(ctx)}`,
       `[ -d "$GSTACK_ROOT/bin" ]||echo "gstack: no install found (tried $GSTACK_ROOT). ${fix}">&2`,
     ].join('\n'),

@@ -1,7 +1,8 @@
 import { spawnSync } from './spawn-sync';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { isOfflineEnv } from './default-base';
+import { baseContainsHead, defaultBaseBranch, isOfflineEnv, noDefaultBaseLine } from './default-base';
+import { sha256Hex, writeReceipt } from './egress-receipt';
 import { applyDismissalMemory, type DismissalRecord, type StaleInvalidation, type SuppressedFinding } from './review-dismissal-memory';
 import {
   breaksTest,
@@ -1272,11 +1273,19 @@ export function resolveBaseBranchMergeBase(repoRoot: string, baseBranch: string)
   }
   const topLevel = top.stdout.trim();
   const gitOpts = { cwd: topLevel, encoding: 'utf8' as const, timeout: 30_000, maxBuffer: 64 * 1024 * 1024 };
-  const candidates = base.startsWith('refs/')
-    ? [base]
-    : base.startsWith('origin/')
-      ? [`refs/remotes/${base}`, base]
-      : [`refs/remotes/origin/${base}`, `refs/heads/${base}`, base];
+  const explicitRev =
+    base === 'HEAD' ||
+    base === '@' ||
+    /^(?:HEAD|@)[~^]/.test(base) ||
+    base.includes('@{') ||
+    /[~^:]/.test(base) ||
+    /^[0-9a-f]{7,64}$/i.test(base);
+  const candidates =
+    base.startsWith('refs/') || explicitRev
+      ? [base]
+      : base.startsWith('origin/')
+        ? [`refs/remotes/${base}`, base]
+        : [`refs/remotes/origin/${base}`, `refs/heads/${base}`, base];
   for (const ref of candidates) {
     const verified = spawnSync('git', ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`], gitOpts);
     if (verified.error || verified.status !== 0 || !verified.stdout.trim()) continue;
@@ -1301,7 +1310,7 @@ export function refreshBaseBranch(
   env: NodeJS.ProcessEnv = process.env,
 ): BaseRefreshResult {
   const base = baseBranch.trim();
-  if (!base || base.startsWith('-') || /[\s\0*?\[\\~^:@]/.test(base) || base.includes('..')) {
+  if (!base || base.startsWith('-') || /[\s\0*?\[\\]/.test(base) || base.includes('..') || base === '@' || base.includes('@{')) {
     throw new Error(`Invalid base branch: ${JSON.stringify(baseBranch)}`);
   }
   const probeOpts = { cwd: repoRoot, encoding: 'utf8' as const, timeout: 30_000, maxBuffer: 64 * 1024 * 1024 };
@@ -1312,38 +1321,68 @@ export function refreshBaseBranch(
   const topLevel = top.stdout.trim();
   let refreshStatus: 'fresh' | 'stale' = 'stale';
   let resolveTarget = base;
-  if (!isOfflineEnv(env) && !base.startsWith('refs/heads/')) {
+  if (base === 'origin/HEAD' || base === 'refs/remotes/origin/HEAD') {
+    const def = defaultBaseBranch(topLevel, ['origin'], env);
+    if (def.branch) {
+      resolveTarget = def.branch;
+    } else if (def.skipped) {
+      throw new Error(noDefaultBaseLine(def.skipped));
+    }
+  }
+  const explicitRev =
+    resolveTarget === 'HEAD' ||
+    /^(?:HEAD|@)[~^]/.test(resolveTarget) ||
+    /[~^:]/.test(resolveTarget) ||
+    /^[0-9a-f]{7,64}$/i.test(resolveTarget);
+  if (explicitRev) refreshStatus = 'fresh';
+  const fetchableRef = !explicitRev && (!resolveTarget.startsWith('refs/') || resolveTarget.startsWith('refs/remotes/origin/'));
+  if (!isOfflineEnv(env) && fetchableRef) {
     const remote = spawnSync('git', ['remote', 'get-url', 'origin'], { cwd: topLevel, encoding: 'utf8', timeout: 10_000, env });
     if (!remote.error && remote.status === 0) {
-      let fetchBranch = base.startsWith('refs/remotes/origin/')
-        ? base.slice('refs/remotes/origin/'.length)
-        : base.startsWith('origin/')
-          ? base.slice('origin/'.length)
-          : base;
-      if (fetchBranch === 'HEAD') {
-        const sym = spawnSync('git', ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], { cwd: topLevel, encoding: 'utf8', timeout: 10_000, env });
-        const symTarget = !sym.error && sym.status === 0 ? sym.stdout.trim() : '';
-        fetchBranch = symTarget.startsWith('origin/') ? symTarget.slice('origin/'.length) : '';
-      }
-      if (fetchBranch) {
-        const validRef = spawnSync('git', ['check-ref-format', `refs/heads/${fetchBranch}`], { cwd: topLevel, encoding: 'utf8', timeout: 10_000, env });
-        if (!validRef.error && validRef.status === 0) {
-          const trackingRef = `refs/remotes/origin/${fetchBranch}`;
-          const fetched = spawnSync('git', ['fetch', '-q', 'origin', '--', `+refs/heads/${fetchBranch}:${trackingRef}`], {
-            cwd: topLevel,
-            encoding: 'utf8',
-            timeout: 30_000,
-            env: { ...env, GIT_TERMINAL_PROMPT: '0' },
+      const fetchBranch = resolveTarget.startsWith('refs/remotes/origin/')
+        ? resolveTarget.slice('refs/remotes/origin/'.length)
+        : resolveTarget.startsWith('origin/')
+          ? resolveTarget.slice('origin/'.length)
+          : resolveTarget;
+      const validRef = fetchBranch && fetchBranch !== 'HEAD'
+        ? spawnSync('git', ['check-ref-format', `refs/heads/${fetchBranch}`], { cwd: topLevel, encoding: 'utf8', timeout: 10_000, env })
+        : null;
+      if (validRef && !validRef.error && validRef.status === 0) {
+        const remoteUrl = remote.stdout.trim();
+        const hostMatch = /^(?:[a-z][a-z0-9+.-]*:\/\/(?:[^@/\s]+@)?([^:/\s]+(?::\d+)?)|[^@/\s]+@([^:/\s]+):)/i.exec(remoteUrl);
+        const remoteHost = hostMatch ? (hostMatch[1] || hostMatch[2] || 'local') : 'local';
+        try {
+          writeReceipt({
+            sink: 'review-base-refresh',
+            host: remoteHost,
+            payloadClass: 'base-branch-fetch',
+            bytes: 0,
+            sha256: sha256Hex(fetchBranch),
+            consent: 'user invoked /review base-refresh to update origin/<base> before computing the diff',
+            env,
           });
-          if (!fetched.error && fetched.status === 0) {
-            refreshStatus = 'fresh';
-            resolveTarget = trackingRef;
-          }
+        } catch (err) {
+          process.stderr.write(`[review-base-refresh] egress receipt could not be written (${(err as Error).message}); proceeding (fail-open)\n`);
+        }
+        const trackingRef = `refs/remotes/origin/${fetchBranch}`;
+        const fetched = spawnSync('git', ['fetch', '-q', 'origin', '--', `+refs/heads/${fetchBranch}:${trackingRef}`], {
+          cwd: topLevel,
+          encoding: 'utf8',
+          timeout: 30_000,
+          env: { ...env, GIT_TERMINAL_PROMPT: '0' },
+        });
+        if (!fetched.error && fetched.status === 0) {
+          refreshStatus = 'fresh';
+          resolveTarget = trackingRef;
         }
       }
     }
   }
   const resolved = resolveBaseBranchMergeBase(topLevel, resolveTarget);
+  if (!explicitRev) {
+    const selfCompare = baseContainsHead(topLevel, resolved.baseRef, 'HEAD', env);
+    if (selfCompare) throw new Error(selfCompare);
+  }
   const stat = spawnSync(
     'git',
     ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', resolved.mergeBaseSha, '--stat'],

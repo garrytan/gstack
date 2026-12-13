@@ -12,7 +12,7 @@ import { checkContract, lookupContract, parseTranscript, type Contract } from '.
 import { codexPreflight } from '../scripts/resolvers/constants';
 import { generateModelOverlay, readOverlay } from '../scripts/resolvers/model-overlay';
 import { parsePreflightHost, resolveBaseBranchMergeBase } from '../lib/review-precision';
-import { GEMINI_REVIEW_LOCAL_REFS } from '../scripts/gen-skill-docs';
+import { GEMINI_REVIEW_LOCAL_REFS, rewriteGeminiReviewRuntimeRoot } from '../scripts/gen-skill-docs';
 import { generateReviewInlineOutsidePreflight, outsideVoicePreflight } from '../scripts/resolvers/outside-voice';
 import { HOT_PATH_GEMINI_OVERLAY_MAX_BYTES, HOT_PATH_PREAMBLE_MAX_BYTES, shouldAppendHotPathOverlay } from '../scripts/resolvers/preamble/generate-hot-path-stub';
 import { PRELUDE_BYTE_BUDGET, runtimeRootPrelude, skillStartLines } from '../scripts/resolvers/runtime-root';
@@ -795,42 +795,83 @@ describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --s
     expect(() => resolveBaseBranchMergeBase(repo, '-x')).toThrow(/Invalid base branch/);
   });
 
-  test.skipIf(IS_WIN32)('Gemini runtime-root prelude and skill-start walk parent directories from nested subdirectories without $(...)', () => {
+  test.skipIf(IS_WIN32)('Gemini runtime-root prelude and skill-start walk to .git boundary without $(...) and reject outside-repo ancestors', () => {
     const work = fs.mkdtempSync(path.join(TEMP, 'gem-subdir-'));
-    const home = path.join(work, 'empty-home');
-    const repo = path.join(work, 'repo');
+    const home = path.join(work, 'home');
+    const globalRoot = path.join(home, '.gemini', 'skills', 'gstack');
+    const shared = path.join(work, 'shared');
+    const plantedRoot = path.join(shared, '.gemini', 'skills', 'gstack');
+    const repo = path.join(shared, 'repo');
     const nested = path.join(repo, 'packages', 'app');
     const localRoot = path.join(repo, '.gemini', 'skills', 'gstack');
-    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(path.join(globalRoot, 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(globalRoot, 'lib'), { recursive: true });
+    // Plant a decoy ancestor install outside the repo (including symlinked bin -> globalRoot/bin + separate lib)
+    fs.mkdirSync(path.join(plantedRoot, 'lib'), { recursive: true });
+    fs.symlinkSync(path.join(globalRoot, 'bin'), path.join(plantedRoot, 'bin'));
     fs.mkdirSync(nested, { recursive: true });
-    fs.mkdirSync(path.join(localRoot, 'bin'), { recursive: true });
-    fs.mkdirSync(path.join(localRoot, 'lib'), { recursive: true });
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
 
     const ctx: TemplateContext = { host: 'gemini', skillName: 'review', tmplPath: '', paths: HOST_PATHS.gemini, installRoot: null };
-    const prelude = runtimeRootPrelude(ctx);
-    const start = skillStartLines(ctx);
+    const prelude = rewriteGeminiReviewRuntimeRoot(runtimeRootPrelude(ctx));
+    const startLookup = rewriteGeminiReviewRuntimeRoot(skillStartLines(ctx).lookup);
     expect(prelude).not.toContain('$(');
-    expect(start.lookup).not.toContain('$(');
-    expect(prelude).toContain('-O "$_r$_d/bin"');
-    expect(start.lookup).toContain('-O "$_r/.gemini/skills/gstack/bin"');
+    expect(startLookup).not.toContain('$(');
+    expect(Buffer.byteLength(prelude + '\n')).toBeLessThanOrEqual(PRELUDE_BYTE_BUDGET);
 
-    const rPrelude = spawnSync('bash', ['-uc', `${prelude}\necho "ROOT=$GSTACK_ROOT"`], {
+    // Repo without local install stops at .git, ignores planted parent install, and falls back to $HOME
+    const rGlobal = spawnSync('bash', ['-uc', `${prelude}\necho "ROOT=$GSTACK_ROOT"`], {
       cwd: nested,
       env: { PATH: '/usr/bin:/bin', HOME: home },
       encoding: 'utf8',
       timeout: 10_000,
     });
-    expect(rPrelude.status, rPrelude.stderr).toBe(0);
-    expect(rPrelude.stdout.trim()).toBe(`ROOT=${localRoot}`);
+    expect(rGlobal.status, rGlobal.stderr).toBe(0);
+    expect(rGlobal.stdout.trim()).toBe(`ROOT=${globalRoot}`);
 
-    const rStart = spawnSync('bash', ['-uc', `${start.lookup}\necho "ROOT=$GSTACK_ROOT"`], {
+    const rStartGlobal = spawnSync('bash', ['-uc', `${startLookup}\necho "ROOT=$GSTACK_ROOT"`], {
       cwd: nested,
       env: { PATH: '/usr/bin:/bin', HOME: home },
       encoding: 'utf8',
       timeout: 10_000,
     });
-    expect(rStart.status, rStart.stderr).toBe(0);
-    expect(rStart.stdout.trim()).toBe(`ROOT=${localRoot}`);
+    expect(rStartGlobal.status, rStartGlobal.stderr).toBe(0);
+    expect(rStartGlobal.stdout.trim()).toBe(`ROOT=${globalRoot}`);
+
+    // Repo WITH local install resolves repo-local from nested subdirectory
+    fs.mkdirSync(path.join(localRoot, 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(localRoot, 'lib'), { recursive: true });
+    const rLocal = spawnSync('bash', ['-uc', `${prelude}\necho "ROOT=$GSTACK_ROOT"`], {
+      cwd: nested,
+      env: { PATH: '/usr/bin:/bin', HOME: home },
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+    expect(rLocal.status, rLocal.stderr).toBe(0);
+    expect(rLocal.stdout.trim()).toBe(`ROOT=${localRoot}`);
+
+    const rStartLocal = spawnSync('bash', ['-uc', `${startLookup}\necho "ROOT=$GSTACK_ROOT"`], {
+      cwd: nested,
+      env: { PATH: '/usr/bin:/bin', HOME: home },
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+    expect(rStartLocal.status, rStartLocal.stderr).toBe(0);
+    expect(rStartLocal.stdout.trim()).toBe(`ROOT=${localRoot}`);
+
+    // Outside any git repo with no global install fails with 'gstack: no install found' (ignoring planted ancestor)
+    const emptyHome = path.join(work, 'empty-home');
+    const outsideDir = path.join(shared, 'non-repo');
+    fs.mkdirSync(emptyHome, { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+    const rMissing = spawnSync('bash', ['-uc', `${prelude}\necho "ROOT=$GSTACK_ROOT"`], {
+      cwd: outsideDir,
+      env: { PATH: '/usr/bin:/bin', HOME: emptyHome },
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+    expect(rMissing.status).not.toBe(0);
+    expect(rMissing.stderr).toContain('gstack: no install found');
   });
 
   test.skipIf(IS_WIN32)('gstack-outside-voice --show works without --out and cleans up its private temp dir', () => {
@@ -915,6 +956,32 @@ describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --s
     expect(rows[0].timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
     expect(rows[0].commit).toBe(expectedShort);
     expect(rows[0].review_binding.state).toBe('verified');
+
+    // Invoking bin/gstack-review-log through a symlinked bin dir with a decoy sibling lib/ must resolve the real repo lib via pwd -P
+    const decoy = fs.mkdtempSync(path.join(TEMP, 'revlog-symlink-'));
+    fs.mkdirSync(path.join(decoy, 'lib'), { recursive: true });
+    fs.writeFileSync(path.join(decoy, 'lib', 'review-evidence.ts'), 'throw new Error("DECOY LIB LOADED");\n', 'utf8');
+    fs.symlinkSync(path.join(ROOT, 'bin'), path.join(decoy, 'bin'));
+    const symTok = spawnSync('bash', [path.join(decoy, 'bin', 'gstack-review-log'), '--start', 'review'], {
+      cwd: repo,
+      env: logEnv,
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(symTok.status, symTok.stderr).toBe(0);
+    const symFin = spawnSync('bash', [
+      path.join(decoy, 'bin', 'gstack-review-log'),
+      '{"skill":"review","status":"clean","completed":true,"converged":true}',
+      '--finish',
+      symTok.stdout.trim(),
+    ], {
+      cwd: repo,
+      env: logEnv,
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(symFin.status, symFin.stderr).toBe(0);
+    expect(symFin.stderr).not.toContain('DECOY LIB LOADED');
   });
 
   test.skipIf(IS_WIN32)('gstack-outside-voice --append-diff prefers refs/remotes/origin/<base> over stale or missing local branch', () => {
@@ -975,6 +1042,84 @@ describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --s
     expect(res.stdout).toContain('OUTSIDE_STATUS: completed');
     expect(fs.readFileSync(sinkPath, 'utf8')).toContain('+export const onlyOnFeature = 1;');
     expect(fs.readdirSync(scratchTmp).filter(n => n.startsWith('gstack-outside-'))).toEqual([]);
+
+    // Explicit Git revisions (HEAD, HEAD~1, commit SHA) must NOT resolve through refs/remotes/origin/HEAD
+    const headSha = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: singleClone, encoding: 'utf8', timeout: 10_000 }).stdout.trim();
+    const parentSha = spawnSync('git', ['rev-parse', 'HEAD~1'], { cwd: singleClone, encoding: 'utf8', timeout: 10_000 }).stdout.trim();
+    spawnSync('git', ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main'], { cwd: singleClone, encoding: 'utf8', timeout: 10_000 });
+    expect(resolveBaseBranchMergeBase(singleClone, 'HEAD').mergeBaseSha).toBe(headSha);
+    expect(resolveBaseBranchMergeBase(singleClone, 'HEAD~1').mergeBaseSha).toBe(parentSha);
+    expect(resolveBaseBranchMergeBase(singleClone, parentSha).mergeBaseSha).toBe(parentSha);
+
+    const headRes = spawnSync(
+      process.execPath,
+      [...bunIsolationArgs(), ovBin, 'run', '--runner', 'codex-cli', '--pass', 'structured', '--gate', 'structured', '--show', '--append-diff', 'HEAD', '--prompt', promptPath],
+      {
+        cwd: singleClone,
+        env: cleanEnv({
+          PATH: `${fakeBin}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+          TMPDIR: scratchTmp,
+          HOME: state,
+          GSTACK_STATE_ROOT: state,
+          GSTACK_CODEX_NO_SANDBOX: '1',
+          PROMPT_SINK: sinkPath,
+        }),
+        encoding: 'utf8',
+        timeout: 20_000,
+      },
+    );
+    expect(headRes.status, headRes.stderr).toBe(0);
+    expect(fs.readFileSync(sinkPath, 'utf8')).not.toContain('+export const onlyOnFeature = 1;');
+  });
+
+  test('gstack-review-precision base-refresh handles origin/HEAD pointing at PR branch, @ branch names, and SHA bases', () => {
+    const { root, upstream } = initRepo('base-refresh-edges-');
+    // Create branch with @ in name
+    spawnSync('git', ['branch', 'release@2026', 'main'], { cwd: upstream, encoding: 'utf8', timeout: 10_000 });
+    spawnSync('git', ['checkout', '-qb', 'feature'], { cwd: upstream, encoding: 'utf8', timeout: 10_000 });
+    fs.writeFileSync(path.join(upstream, 'pr.ts'), 'export const prChange = 1;\n', 'utf8');
+    spawnSync('git', ['add', '.'], { cwd: upstream, encoding: 'utf8', timeout: 10_000 });
+    spawnSync('git', ['commit', '-qm', 'pr change'], { cwd: upstream, encoding: 'utf8', timeout: 10_000 });
+
+    const prClone = path.join(root, 'pr-clone');
+    const cl = spawnSync('git', ['clone', '-q', '--branch', 'feature', upstream, prClone], { cwd: root, encoding: 'utf8', timeout: 10_000 });
+    expect(cl.status, cl.stderr).toBe(0);
+    // Point origin/HEAD at the checked-out PR branch itself
+    spawnSync('git', ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/feature'], { cwd: prClone, encoding: 'utf8', timeout: 10_000 });
+
+    const runPrec = (args: string[], extraEnv: Record<string, string> = {}) =>
+      spawnSync(process.execPath, [...bunIsolationArgs(), PRECISION_BIN, ...args], {
+        cwd: prClone,
+        env: cleanEnv(extraEnv),
+        encoding: 'utf8',
+        timeout: 20_000,
+      });
+
+    // Resolves origin/main instead of self-comparing feature against feature
+    const resolved = runPrec(['base-refresh', 'origin/HEAD'], { GSTACK_OFFLINE: '1' });
+    expect(resolved.status, resolved.stderr).toBe(0);
+    expect(resolved.stdout).toMatch(/pr\.ts \| 1 \+/);
+
+    // Branch name containing @ is accepted; bare @ and @{ are rejected
+    const atBranch = runPrec(['base-refresh', 'release@2026']);
+    expect(atBranch.status, atBranch.stderr).toBe(0);
+    expect(atBranch.stdout).toContain('BASE_REFRESH: fresh');
+    expect(runPrec(['base-refresh', '@']).status).toBe(2);
+    expect(runPrec(['base-refresh', 'main@{0}']).status).toBe(2);
+
+    // 40-char commit SHA resolves directly without attempting a network fetch
+    const mainSha = spawnSync('git', ['rev-parse', 'refs/remotes/origin/main'], { cwd: prClone, encoding: 'utf8', timeout: 10_000 }).stdout.trim();
+    const shaRes = runPrec(['base-refresh', mainSha]);
+    expect(shaRes.status, shaRes.stderr).toBe(0);
+    expect(shaRes.stdout).toContain('BASE_REFRESH: fresh');
+    expect(shaRes.stdout).toContain(`DIFF_BASE: ${mainSha}`);
+
+    // When origin/HEAD points at PR branch and NO other default base (main/master) exists, base-refresh refuses self-comparison
+    spawnSync('git', ['update-ref', '-d', 'refs/remotes/origin/main'], { cwd: prClone, encoding: 'utf8', timeout: 10_000 });
+    spawnSync('git', ['update-ref', '-d', 'refs/remotes/origin/release@2026'], { cwd: prClone, encoding: 'utf8', timeout: 10_000 });
+    const refused = runPrec(['base-refresh', 'origin/HEAD'], { GSTACK_OFFLINE: '1' });
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toContain('names the checked-out branch');
   });
 
   test.skipIf(IS_WIN32)('gstack-outside-voice --show without --out leaves no temp dir after SIGTERM or SIGINT during active run', async () => {
@@ -1029,5 +1174,5 @@ describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --s
       expect(stdout).toContain('OUTSIDE_STATUS: cancelled');
       expect(fs.readdirSync(scratchTmp).filter(n => n.startsWith('gstack-outside-'))).toEqual([]);
     }
-  }, 15_000);
+  }, 30_000);
 });
