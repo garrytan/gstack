@@ -1018,7 +1018,7 @@ function isCallExpression(span: string, match: RegExpExecArray): boolean {
  * Without a known source path nothing is exempt.
  */
 const CODE_SOURCE = /\.(?:[cm]?tsx?|jsx|dart|pyi?)$/i;
-const CODE_NAME_CHAIN = /^[A-Za-z_$][\w$]*(?:(?:\??|!)\.[A-Za-z_$][\w$]*)+!?$|^[A-Za-z_$][\w$]*(?:<[\w$.,\s<>[\]|]*>)?(?:\[\])*$/;
+const CODE_NAME_CHAIN = /^[A-Za-z_$][\w$]*(?:(?:\??|!)\.[A-Za-z_$][\w$]*)+!?$|^[A-Za-z_$][\w$]*(?:(?:\??|!)\.[A-Za-z_$][\w$]*)*(?:<[\w$.,\s<>[\]|]*>)?(?:\[\])*$/;
 const PY_DART_SOURCE = /\.(?:dart|pyi?)$/i;
 const TYPED_MEMBER_SOURCE = /\.(?:swift|kts?)$/i;
 
@@ -1229,6 +1229,7 @@ function ktExprEnd(text: string, j: number, depth: number, spans: Spans): number
     if (text.startsWith("//", j)) { j = commentEnd(text, j, "kt"); continue; }
     if (text.startsWith("/*", j)) { const end = commentEnd(text, j, "kt"); spans.push([j, end]); j = end; continue; }
     if (d === "'") { j = skipCharLiteral(text, j); continue; }
+    if (d === "`") { j = skipKtBacktick(text, j); continue; }
     if (d === "$") {
       let s = j;
       while (s < n && text[s] === "$") s += 1;
@@ -1280,10 +1281,53 @@ function ktStringAt(text: string, i: number, interpDollars: number, depth: numbe
   return text.startsWith(close, end) ? end + close.length : end;
 }
 
+const SWIFT_REGEX_PRECEDER = /[=(,:[{!&|?;+\-*~<>]/;
+const SWIFT_REGEX_KEYWORDS = /(?:^|[^\w$])(?:return|case|in|where|try|await|throw|yield)$/;
+function canStartSwiftBareRegex(text: string, slashIdx: number): boolean {
+  const next = text[slashIdx + 1];
+  if (!next || next === "/" || next === "*" || next === " " || next === "\t" || next === "\n" || next === "\r") return false;
+  let p = slashIdx - 1;
+  while (p >= 0 && (text[p] === " " || text[p] === "\t")) p -= 1;
+  if (p < 0 || text[p] === "\n" || text[p] === "\r") return true;
+  if (SWIFT_REGEX_PRECEDER.test(text[p]!)) return true;
+  return SWIFT_REGEX_KEYWORDS.test(text.slice(Math.max(0, p - 12), p + 1));
+}
+function swiftRegexEnd(text: string, slashIdx: number, hashes: number): number | null {
+  const n = text.length;
+  if (hashes > 0) {
+    const close = "/" + "#".repeat(hashes);
+    for (let j = slashIdx + 1; j < n; ) {
+      if (text[j] === "\\") { j += 2; continue; }
+      if (text.startsWith(close, j)) return j + close.length;
+      j += 1;
+    }
+    return null;
+  }
+  if (!canStartSwiftBareRegex(text, slashIdx)) return null;
+  let inClass = false;
+  for (let j = slashIdx + 1; j < n; ) {
+    const c = text[j]!;
+    if (c === "\n" || c === "\r") return null;
+    if (c === "\\") { j += 2; continue; }
+    if (c === "[") { inClass = true; j += 1; continue; }
+    if (c === "]" && inClass) { inClass = false; j += 1; continue; }
+    if (!inClass && c === "/") return j + 1;
+    j += 1;
+  }
+  return null;
+}
+function skipKtBacktick(text: string, i: number): number {
+  const close = text.indexOf("`", i + 1);
+  const nl = text.indexOf("\n", i + 1);
+  return close >= 0 && (nl < 0 || close < nl) ? close + 1 : i + 1;
+}
+
 function stringSpans(text: string, lang: "py" | "dart" | "swift" | "kt"): Spans {
   if (stringSpansCache?.text === text && stringSpansCache.lang === lang) return stringSpansCache.spans;
   const spans: Spans = [];
   const n = text.length;
+  let noBareRegexUntil = 0;
+  const unclosedHashRegex = new Set<number>();
   for (let i = 0; i < n; ) {
     const c = text[i]!;
     if (lang === "py" ? c === "#" : text.startsWith("//", i)) {
@@ -1300,8 +1344,24 @@ function stringSpans(text: string, lang: "py" | "dart" | "swift" | "kt"): Spans 
       if (c === "#") {
         let h = i;
         while (h < n && text[h] === "#") h += 1;
-        if (text[h] === '"') { i = swiftStringAt(text, h, h - i, 0, spans); continue; }
+        const hashes = h - i;
+        if (text[h] === '"') { i = swiftStringAt(text, h, hashes, 0, spans); continue; }
+        if (text[h] === "/" && !unclosedHashRegex.has(hashes)) {
+          const end = swiftRegexEnd(text, h, hashes);
+          if (end !== null) { i = end; continue; }
+          unclosedHashRegex.add(hashes);
+        }
         i = h;
+        continue;
+      }
+      if (c === "/" && i >= noBareRegexUntil) {
+        const end = swiftRegexEnd(text, i, 0);
+        if (end !== null) { i = end; continue; }
+        if (canStartSwiftBareRegex(text, i)) {
+          const nl = text.indexOf("\n", i + 1);
+          noBareRegexUntil = nl < 0 ? n : nl;
+        }
+        i += 1;
         continue;
       }
       if (c === '"') { i = swiftStringAt(text, i, 0, 0, spans); continue; }
@@ -1310,6 +1370,7 @@ function stringSpans(text: string, lang: "py" | "dart" | "swift" | "kt"): Spans 
     }
     if (lang === "kt") {
       if (c === "'") { i = skipCharLiteral(text, i); continue; }
+      if (c === "`") { i = skipKtBacktick(text, i); continue; }
       if (c === "$") {
         let s = i;
         while (s < n && text[s] === "$") s += 1;
@@ -1623,6 +1684,13 @@ function restCarriesSecret(rest: string, comment: "//" | "#", strictDelimiters: 
       if (callTail === null || carriesSecretLiteral(callTail.replace(LOOKUP_ARGUMENT, "$1("))) return true;
       continue;
     }
+    if (sep === ":" && GENERIC_TYPE_HEAD.test(val) && isGenericType(code.slice(valStart))) continue;
+    const arrType = sep === ":" ? /^([A-Za-z_$][\w$]*(?:(?:\??|!)\.[A-Za-z_$][\w$]*)*)(?:\[\])+/.exec(code.slice(valStart)) : null;
+    if (arrType && isTypedMemberValue(arrType[1]!, true)) {
+      const afterArr = code.slice(valStart + arrType[0].length);
+      const argTail = /^[ \t]*(?:[,;)}]|$)/.test(afterArr) ? "" : expressionTail(afterArr, comment);
+      if (argTail !== null && !carriesSecretLiteral(argTail)) continue;
+    }
     if (
       !isPlaceholderSpan(val) &&
       !/^\$\{?[A-Za-z_]/.test(val) &&
@@ -1657,7 +1725,11 @@ function restCarriesSecret(rest: string, comment: "//" | "#", strictDelimiters: 
  */
 function isTypedMemberReference(span: string, match: RegExpExecArray, sourcePath: string | undefined): boolean {
   if (!sourcePath || !TYPED_MEMBER_SOURCE.test(sourcePath)) return false;
-  const afterBlockComment = match.index >= 2 && match.input.slice(match.index - 2, match.index) === "*/" && /^[ \t]/.test(match[0]);
+  const afterBlockComment =
+    match.index >= 2 &&
+    match.input.slice(match.index - 2, match.index) === "*/" &&
+    /^[ \t]/.test(match[0]) &&
+    insideString(match.input, match.index - 1, sourcePath);
   if (match.index > 0 && match.input[match.index - 1] !== "\n" && !afterBlockComment) return false;
   const { start, end } = spanBounds(match);
   const before = match.input[start - 1];

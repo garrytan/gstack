@@ -81,6 +81,11 @@ describe("env.kv: typed call arguments with member references pass (negative con
       ["    apiCredential: result.accessToken!)", "src/AuthClient.ts"],
       ["    session: result.session, apiCredential: result.accessToken})", "src/AuthClient.ts"],
       ['    session: result.session, pattern: /"/,', "src/AuthClient.ts"],
+      ["interface Options {\n  credentials: auth.ApiCredential[];\n}", "src/AuthClient.ts"],
+      ["interface Options {\n  apiKey: Prisma.UserSession[];\n}", "src/AuthClient.ts"],
+      ["function f(\n  session: SessionState, auth: Record<string, unknown>\n) {}", "src/AuthClient.ts"],
+      ["function f(\n  session: SessionState, auth: Awaited<ReturnType<typeof launch>>\n) {}", "src/AuthClient.ts"],
+      ["function f(\n  session: SessionState, auth: auth.ApiCredential[]\n) {}", "src/AuthClient.ts"],
     ]);
   });
 });
@@ -133,6 +138,8 @@ describe("env.kv: real literal secrets still flag across configs and typed sourc
       ["    password: Tr0ub4dor!", "src/AuthClient.ts"],
       ["    apiKey: " + RAND_ALPHA + "}", "src/AuthClient.ts"],
       ["    apiKey: " + RAND_ALPHA + "]", "src/AuthClient.ts"],
+      ['function f(\n  session: SessionState, auth: Record<string, unknown>, apiKey: "' + S + '"\n) {}', "src/AuthClient.ts"],
+      ["function f(\n  session: SessionState, auth: " + RAND_ALPHA + "[]\n) {}", "src/AuthClient.ts"],
     ]);
   });
 
@@ -144,6 +151,11 @@ describe("env.kv: real literal secrets still flag across configs and typed sourc
       ['let cfg = """\n\\(x // ) """\n)\n    session: result.session\n"""', "Sources/Config.swift"],
       ["/* outer /* inner */ still comment\n    session: result.session\n*/", "Sources/Config.swift"],
       ["/* outer /* inline */ " + "api" + "Credential: result.accessToken */", "Sources/Config.swift"],
+      ["// see *" + "/ " + "pass" + "word: Hunter2Pass.wordXy\n", "Sources/Config.swift"],
+      ['let r = /"""/\nlet cfg = """\npassword: CorrectHorseBatteryStaple\n"""\n', "Sources/Config.swift"],
+      ['let r = #/"""/#\nlet cfg = """\npassword: CorrectHorseBatteryStaple\n"""\n', "Sources/Config.swift"],
+      ['fun `parses """ blocks`() {}\nval cfg = """\npassword: CorrectHorseBatteryStaple\n"""\n', "src/Config.kt"],
+      ['fun `it\'s a test`() {}\nval cfg = """\npassword: CorrectHorseBatteryStaple\n"""\n', "src/Config.kt"],
       ["    a/" + "token=result.session", "Sources/Config.swift"],
       ['val cfg = """\n    session = result.session\n"""', "src/Config.kt"],
       ['val cfg = """\n    session: result.session, apiCredential: result.accessToken)\n"""', "src/Config.kt"],
@@ -171,11 +183,15 @@ describe("env.kv: real literal secrets still flag across configs and typed sourc
     const swiftDense = "    session: result.session, apiCredential: result.accessToken)\n".repeat(400);
     const ktDense = "    session = result.session, apiCredential = result.accessToken)\n".repeat(400);
     const hashRun = "#".repeat(40_000) + "\n    session: result.session\n";
+    const hashRegexRun = "#/".repeat(20_000) + "\n    session: result.session\n";
+    const bareSlashRun = "= /" + "a".repeat(40_000) + "\n    session: result.session\n";
     const dollarRun = "$".repeat(40_000) + "\n    session = result.session\n";
     for (const [text, file] of [
       [swiftDense, "Sources/Dense.swift"],
       [ktDense, "src/Dense.kt"],
       [hashRun, "Sources/Hashes.swift"],
+      [hashRegexRun, "Sources/HashRegex.swift"],
+      [bareSlashRun, "Sources/BareSlash.swift"],
       [dollarRun, "src/Dollars.kt"],
     ] as const) {
       const started = performance.now();
