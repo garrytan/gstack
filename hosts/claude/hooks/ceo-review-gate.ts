@@ -54,6 +54,7 @@ function slug(cwd: string): string {
     if (e instanceof GateError) throw e;
     throw new GateError('GATE_SLUG', `project slug resolution failed: ${e instanceof Error ? e.message : String(e)}`);
   }
+  remainingMs();
   if (!value) throw new GateError('GATE_SLUG', 'project slug resolution returned empty');
   return value;
 }

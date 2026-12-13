@@ -207,14 +207,16 @@ describe('released when a candidate is met', () => {
     expect(out.systemMessage).toContain('released session=sess-1 skill=plan-ceo-review file=2026-11-05-checkout.md');
   });
 
-  test('met via a ceo-plans file under the derived repo slug when GSTACK_PROJECT_SLUG is unset', () => {
+  test('met via a ceo-plans file under the derived repo slug without spawning gstack-slug', () => {
     git('remote', 'add', 'origin', 'https://github.com/acme/checkout.git');
-    const blocked = json(stop([...LOADED, DONE]).stdout);
+    const noBash = { GSTACK_GIT_BASH: path.join(work, 'missing-bash') };
+    const blocked = json(stop([...LOADED, DONE], {}, noBash).stdout);
     expect(blocked.decision).toBe('block');
     put(path.join(state, 'projects', 'acme-checkout', 'ceo-plans', '2026-11-05-derived.md'), RANKED);
-    const released = json(stop([...LOADED, DONE], { stop_hook_active: true }).stdout);
+    const released = json(stop([...LOADED, DONE], { stop_hook_active: true }, noBash).stdout);
     expect(released.decision).toBeUndefined();
     expect(released.systemMessage).toContain('released session=sess-1 skill=plan-ceo-review file=2026-11-05-derived.md blocked=1');
+    expect(fs.readFileSync(HOOK, 'utf8')).not.toMatch(/runBin\(['"]gstack-slug['"]/);
   });
 });
 
