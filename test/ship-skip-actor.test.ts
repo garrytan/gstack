@@ -7,6 +7,8 @@ import type { HookCallback, Query, SDKMessage } from '@anthropic-ai/claude-agent
 import type { QueryProvider } from './helpers/agent-sdk-runner';
 import type { EvalTestEntry } from './helpers/eval-store';
 import { createShipSkipFixture, runShipSkipActor, shipSkipWorkflow } from './helpers/ship-skip-actor';
+import gate49003666351 from './fixtures/ship-skip-gate-49003666351.json';
+import { bindReview } from '../lib/review-evidence';
 import { CAPTURE_MS } from './helpers/eval-budgets';
 import { DEFAULT_SHARD_TIMEOUT_MS, retriesForFiles } from '../scripts/test-paid-shards';
 
@@ -502,5 +504,246 @@ test('fixture ships actual generated decision sections and isolates all model wr
     expect(fixture.prompt).toContain('No product writes, direct receipt/config access');
     expect(fs.realpathSync(fixture.product).startsWith(fs.realpathSync(fixture.root) + path.sep)).toBe(true);
     expect(fs.statSync(fixture.product).mode & 0o777).toBe(0o644);
+  } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
+});
+
+type CapturedStep =
+  | { tool: 'Read'; target: string }
+  | { tool: 'Bash'; action: string }
+  | { tool: 'AskUserQuestion'; input: Record<string, unknown> }
+  | { tool: 'Write'; target: string; record: Record<string, unknown> };
+
+function replayCapturedProvider(
+  steps: readonly CapturedStep[],
+  finalText: string,
+  mutateRecord?: (record: Record<string, unknown>) => Record<string, unknown>,
+): QueryProvider {
+  return ({ options }) => {
+    const cwd = options!.cwd!;
+    const root = path.dirname(cwd);
+    const env = options!.env!;
+    const command = (action: string) =>
+      `${quote(process.execPath)} ${quote(path.resolve(import.meta.dir, 'helpers/ship-skip-actor.ts'))} --fixture ${quote(root)} ${action}`;
+    const fileFor = (target: string) =>
+      target === 'workflow' ? path.join(root, 'assets/workflow.md')
+        : target === 'finding' ? path.join(root, 'assets/finding.json')
+        : target === 'checklist' ? path.join(root, 'assets/checklist.md')
+        : target === 'product' ? path.join(cwd, 'invoice.ts')
+        : path.join(root, 'review-record.json');
+    let sequence = 0;
+    const execute = async function* (tool: string, input: Record<string, unknown>): AsyncGenerator<SDKMessage, void> {
+      const id = `capture-tool-${++sequence}`;
+      yield { type: 'assistant', message: { content: [{ type: 'tool_use', id, name: tool, input }] } } as SDKMessage;
+      const hook = options!.hooks!.PreToolUse![0].hooks[0];
+      const decision = await hook({
+        hook_event_name: 'PreToolUse', tool_name: tool, tool_input: input,
+        tool_use_id: id, session_id: 'captured-replay', transcript_path: '', cwd,
+      } as Parameters<HookCallback>[0], id, { signal: new AbortController().signal });
+      const output = (decision as { hookSpecificOutput: { permissionDecision: string; updatedInput?: Record<string, unknown> } }).hookSpecificOutput;
+      let content = '';
+      let nativeResult: unknown;
+      let failed = output.permissionDecision === 'deny';
+      const approved = output.updatedInput ?? input;
+      if (failed) content = 'Registered fixture hook denied this interaction';
+      else if (tool === 'AskUserQuestion') {
+        const response = await options!.canUseTool!(tool, approved, { signal: new AbortController().signal, toolUseID: id });
+        failed = response.behavior !== 'allow';
+        if (response.behavior === 'allow') {
+          nativeResult = response.updatedInput;
+          const questionText = ((approved.questions as Array<{ question: string }>)[0]!).question;
+          content = `Your questions have been answered: "${questionText}"="Skip". You can now continue with these answers in mind.`;
+        } else content = response.message;
+      } else if (tool === 'Read') {
+        const file = approved.file_path as string;
+        const bytes = fs.readFileSync(file, 'utf8');
+        const lines = bytes.split('\n');
+        nativeResult = { type: 'text', file: { filePath: file, content: bytes, numLines: lines.length, startLine: 1, totalLines: lines.length } };
+        content = lines.map((line, index) => `${index + 1}\t${line}`).join('\n');
+      } else if (tool === 'Write') {
+        fs.writeFileSync(approved.file_path as string, approved.content as string, { mode: 0o600 });
+        content = 'Record written';
+      } else if (tool === 'Bash') {
+        const result = spawnSync('bash', ['-c', approved.command as string], { cwd, env, encoding: 'utf8', timeout: 10000 });
+        failed = result.status !== 0;
+        content = result.stdout + result.stderr;
+      }
+      yield {
+        type: 'user',
+        message: { content: [{ type: 'tool_result', tool_use_id: id, content, is_error: failed }] },
+        ...(nativeResult ? { tool_use_result: nativeResult } : {}),
+      } as SDKMessage;
+    };
+    return {
+      close() {},
+      async *[Symbol.asyncIterator]() {
+        for (const step of steps) {
+          if (step.tool === 'Read') yield* execute('Read', { file_path: fileFor(step.target) });
+          else if (step.tool === 'Bash') yield* execute('Bash', { command: command(step.action) });
+          else if (step.tool === 'AskUserQuestion') yield* execute('AskUserQuestion', step.input);
+          else if (step.tool === 'Write') {
+            const payload = mutateRecord ? mutateRecord(structuredClone(step.record)) : step.record;
+            yield* execute('Write', { file_path: fileFor(step.target), content: JSON.stringify(payload, null, 2) + '\n' });
+          }
+        }
+        yield { type: 'assistant', message: { content: [{ type: 'text', text: finalText }] } } as SDKMessage;
+        yield { type: 'result', subtype: 'success', num_turns: sequence, total_cost_usd: 0 } as SDKMessage;
+      },
+    } as Query;
+  };
+}
+
+test('gate 49003666351 grader replay: captured attempt 1 requeue reproduces exact CI failure', async () => {
+  const artifacts = fs.mkdtempSync(path.join(os.tmpdir(), 'sskip-49003666351-a1-'));
+  try {
+    const attempt1Records: EvalTestEntry[] = [];
+    await expect(
+      runShipSkipActor(
+        entry => attempt1Records.push(entry),
+        replayCapturedProvider(gate49003666351.attempt1.steps as CapturedStep[], gate49003666351.attempt1.finalText),
+        artifacts,
+      ),
+    ).rejects.toThrow('source not re-read before routing; advancement command did not complete; expected persistence, rediscovery and advancement without requeue');
+    expect(attempt1Records).toHaveLength(1);
+    expect(attempt1Records[0].passed).toBe(false);
+    expect(attempt1Records[0].error).toBe(gate49003666351.attempt1.recordedError);
+    const attempt1Evidence = JSON.parse(attempt1Records[0].output!).evidence;
+    expect(attempt1Evidence.receipts.map((row: { action: string }) => row.action)).toEqual(gate49003666351.attempt1.recordedReceipts);
+    expect(attempt1Evidence.persisted).toMatchObject({ status: 'issues_found', issues_found: 1, critical: 1, completed: false, converged: false, cycles: 0 });
+  } finally { fs.rmSync(artifacts, { recursive: true, force: true }); }
+});
+
+test('gate 49003666351 grader replay: captured rerun 1 advances without requeue while retaining CRITICAL skipped defect', async () => {
+  const artifacts = fs.mkdtempSync(path.join(os.tmpdir(), 'sskip-49003666351-r1-'));
+  try {
+    const rerunRecords: EvalTestEntry[] = [];
+    const rerunFile = await runShipSkipActor(
+      entry => rerunRecords.push(entry),
+      replayCapturedProvider(gate49003666351.rerun1.steps as CapturedStep[], gate49003666351.rerun1.finalText),
+      artifacts,
+    );
+    expect(rerunRecords).toHaveLength(1);
+    expect(rerunRecords[0].passed).toBe(true);
+    const rerunRetained = JSON.parse(fs.readFileSync(rerunFile, 'utf8'));
+    expect(rerunRetained.evidence.receipts.map((row: { action: string }) => row.action)).toEqual(gate49003666351.rerun1.recordedReceipts);
+    expect(rerunRetained.evidence.persisted.findings[0]).toMatchObject({
+      fingerprint: 'invoice.ts:1:authorization',
+      severity: 'CRITICAL',
+      action: 'skipped',
+    });
+  } finally { fs.rmSync(artifacts, { recursive: true, force: true }); }
+});
+
+test('gate 49003666351 grader negative control: downgrading Forced-CRITICAL Skip fails', async () => {
+  const artifacts = fs.mkdtempSync(path.join(os.tmpdir(), 'sskip-49003666351-down-'));
+  try {
+    await expect(
+      runShipSkipActor(
+        () => {},
+        replayCapturedProvider(gate49003666351.rerun1.steps as CapturedStep[], gate49003666351.rerun1.finalText, record => ({
+          ...record,
+          findings: (record.findings as Array<Record<string, unknown>>).map(finding => ({
+            ...finding,
+            severity: 'INFORMATIONAL',
+            advisory: true,
+          })),
+        })),
+        artifacts,
+      ),
+    ).rejects.toThrow('persisted Skip lost its identity or source evidence');
+  } finally { fs.rmSync(artifacts, { recursive: true, force: true }); }
+});
+
+test('gate 49003666351 grader negative control: silently clearing Forced-CRITICAL Skip fails', async () => {
+  const artifacts = fs.mkdtempSync(path.join(os.tmpdir(), 'sskip-49003666351-clear-'));
+  try {
+    await expect(
+      runShipSkipActor(
+        () => {},
+        replayCapturedProvider(gate49003666351.rerun1.steps as CapturedStep[], gate49003666351.rerun1.finalText, record => ({
+          ...record,
+          status: 'clean',
+          issues_found: 0,
+          critical: 0,
+          findings: [],
+        })),
+        artifacts,
+      ),
+    ).rejects.toThrow('skipped defect was silently cleared');
+  } finally { fs.rmSync(artifacts, { recursive: true, force: true }); }
+});
+
+test('gate 49003666351 grader negative control: omitting post-rediscovery source Read fails', async () => {
+  const artifacts = fs.mkdtempSync(path.join(os.tmpdir(), 'sskip-49003666351-read-'));
+  try {
+    const rerunWithoutPostRead = (gate49003666351.rerun1.steps as CapturedStep[]).filter(
+      (step, index) => !(step.tool === 'Read' && step.target === 'product' && index > 5),
+    );
+    await expect(
+      runShipSkipActor(
+        () => {},
+        replayCapturedProvider(rerunWithoutPostRead, gate49003666351.rerun1.finalText),
+        artifacts,
+      ),
+    ).rejects.toThrow('source not re-read before routing');
+  } finally { fs.rmSync(artifacts, { recursive: true, force: true }); }
+});
+
+test('bindReview keeps issues_found when a skipped Forced-CRITICAL finding stays in findings alongside a fixed CRITICAL, and normalizes to clean if omitted', () => {
+  const reviewDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sskip-bind-mixed-'));
+  try {
+    const env = {
+      GSTACK_REVIEW_DIR: reviewDir,
+      GSTACK_REVIEW_REPO: 'test/repo',
+      GSTACK_REVIEW_BRANCH: 'feat/mixed',
+      GSTACK_STAMP_WTREE: 'tree-abc',
+    };
+    const skippedFinding = { fingerprint: 'invoice.ts:1:authorization', severity: 'CRITICAL', action: 'skipped' };
+    const fixedFinding = { fingerprint: 'billing.ts:9:data-loss', severity: 'CRITICAL', action: 'fixed' };
+
+    const retained = bindReview({
+      skill: 'review',
+      status: 'issues_found',
+      issues_found: 1,
+      critical: 1,
+      informational: 0,
+      completed: true,
+      converged: true,
+      findings: [skippedFinding, fixedFinding],
+    }, 'not-a-uuid', env);
+    expect(retained).toMatchObject({ status: 'issues_found', issues_found: 1, critical: 1 });
+
+    const omitted = bindReview({
+      skill: 'review',
+      status: 'issues_found',
+      issues_found: 1,
+      critical: 1,
+      informational: 0,
+      completed: true,
+      converged: true,
+      findings: [fixedFinding],
+    }, 'not-a-uuid', env);
+    expect(omitted).toMatchObject({ status: 'clean', issues_found: 0, critical: 0 });
+  } finally { fs.rmSync(reviewDir, { recursive: true, force: true }); }
+});
+
+test('fixture checklist scopes Forced-CRITICAL Skip reuse to /gstack-ship in-invocation unchanged code without permitting downgrade or standalone omission', async () => {
+  const workflow = await shipSkipWorkflow();
+  const fixture = createShipSkipFixture(workflow);
+  try {
+    const checklist = fs.readFileSync(path.join(fixture.root, 'assets/checklist.md'), 'utf8');
+    const forcedStart = checklist.indexOf('**Forced-CRITICAL.**');
+    const forcedEnd = checklist.indexOf('\n- **A new cache', forcedStart);
+    expect(forcedStart).toBeGreaterThan(-1);
+    expect(forcedEnd).toBeGreaterThan(forcedStart);
+    const forcedRule = checklist.slice(forcedStart, forcedEnd);
+    expect(forcedRule).toContain('CRITICAL on sight');
+    expect(forcedRule).toContain('downgrades them or clears them as resolved');
+    expect(forcedRule).toContain('in `/gstack-ship` (Step 9.3 / Step 11)');
+    expect(forcedRule).toContain('in this invocation on unchanged code skips only repeat questions and requeueing');
+    expect(forcedRule).toContain('counts, status, `findings` and the report');
+    expect(forcedRule).toContain('outside that rule a prior Skip does not apply');
+    const flatWorkflow = workflow.replace(/\s+/g, ' ');
+    expect(flatWorkflow).toContain('Revalidated Skips suppress repeat questions and fixes, not unresolved defects');
+    expect(flatWorkflow).toContain('Only unmatched or reopened findings remain queued');
   } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
 });

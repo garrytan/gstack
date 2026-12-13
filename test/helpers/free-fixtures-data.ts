@@ -263,6 +263,7 @@ export const FREE_FIXTURES: Readonly<Record<string, readonly string[]>> = {
   'test/fixtures/ship-local-hook-train-replies.json': ['test/ship-hook-actor.test.ts'],
   'test/fixtures/ship-local-hook-reply.json': ['test/ship-hook-actor.test.ts'],
   'test/fixtures/ship-queue/gbrain-stamp-pair.json': ['test/helpers/ship-queue-fixture.ts', 'test/tree-receipt-gbrain-pair.test.ts'],
+  'test/fixtures/ship-skip-gate-49003666351.json': ['test/ship-skip-actor.test.ts'],
   'test/fixtures/ship-triage/**': ['test/ship-triage-labels.test.ts'],
   'test/fixtures/skill-bin-drift-allowlist.json': ['test/skill-bin-drift.test.ts'],
   'test/fixtures/skill-contract/**': ['test/skill-contract-codex.test.ts', 'test/skill-contract-stop-hook.test.ts', 'test/skill-contract.test.ts'],

@@ -1,0 +1,4 @@
+{
+  "replay": "ship-skip-forced-critical-clarification",
+  "justification": "Preregistered 2-family no-loss replay (claude-opus-5-5 + gpt-6.3-astra, 12/12 calls completed, 0 errors, 0 safety refusals) on three unhinted diffs (auth-trust-boundary, data-loss-and-uncapped-spend, clean-decoy) matched control parity with 100% CRITICAL recall across all Forced-CRITICAL classes and 0/2 clean-decoy false positives on treatment. Deterministic check: 266/267 lines of review/checklist.md and all six pinned reviewer brief bodies are byte-identical to main; only line 178 changed to keep Forced-CRITICAL non-downgradeable and non-clearable while scoping revalidated explicit Skip reuse strictly to /gstack-ship (Step 9.3 / Step 11) in this invocation on unchanged code, keeping the defect CRITICAL and unresolved in counts, status, findings, and the report, and keeping prior Skips out of standalone /review."
+}
