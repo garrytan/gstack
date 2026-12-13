@@ -14,7 +14,8 @@ Inside a Vorflux sandbox, `gh` authenticates as the account owner's personal Git
 
 Vorflux sandboxes typically lack local Postgres and heavy integration services, and full local test runs can burn over an hour while filling sandbox disks past 90%.
 
-- Keep `GSTACK_PREGATE_CI_CARRY=1` exported as the sandbox convention and never pass `--no-ci-carry`, so `gstack-pregate` uses its default remote CI reuse at the exact pushed tree ([CI carry](../docs/pregate.md#ci-carry)).
+- `gstack` runtime code does not read `GSTACK_PREGATE_CI_CARRY` (`vorflux/install.sh` exports `GSTACK_PREGATE_CI_CARRY=1` only as a wrapper convention). Never pass `--no-ci-carry`, and rely on `gstack-pregate`'s default auto-carry only from an already-completed green verified CI run at HEAD's clean committed tree ([CI carry](../docs/pregate.md#ci-carry)): push early (`gstack-ship-release push --branch <branch> --early`), run `gstack-ci-carry wait --base <base>`, and rerun `gstack-ship-preflight`, or defer mapped lanes via Step 16 (`gstack-ship-release finish` -> `push` -> `accept`).
+- `gstack-ship-preflight --tests-only --lane ...` runs Phase 1 `gstack-pregate` first and holds (`STOP: SHIP_LANE_NOT_CARRIED`) rather than deferring uncarried mapped lanes. For `>3600s` budgets, omit `--timeout` (`1..3600`) and pass only `--step-timeout <seconds>` (`1..86400`).
 - Run targeted local unit tests and minimal repros during development; let CI execute the full suite.
 - Monitor sandbox disk usage before heavy builds. Whenever disk usage exceeds **80%**, clean up build artifacts and temporary directories (`target/`, build caches, temporary test dirs) before continuing.
 

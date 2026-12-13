@@ -1,7 +1,7 @@
 # gstack for Vorflux Sandboxes
 
 **Takeaways:**
-- Set `GSTACK_HOST=vorflux` and `GSTACK_PREGATE_CI_CARRY=1` in every Vorflux sandbox: `gstack-pregate` reuses green remote CI by default (disabled only via `--no-ci-carry`), and `GSTACK_HOST=vorflux` blocks personal-login GitHub PR coordination comments.
+- Set `GSTACK_HOST=vorflux` in every Vorflux sandbox to block personal-login GitHub PR coordination comments (`vorflux/install.sh` also exports `GSTACK_PREGATE_CI_CARRY=1` as a wrapper convention, though `gstack` runtime code does not read it: `gstack-pregate` auto-carries by default only from an already-completed green verified CI run at HEAD's clean committed tree, disabled only via `--no-ci-carry`).
 - Run `sh vorflux/install.sh` at session start to keep `garrytan/gstack` on `main`, upgrade stale sandbox Bun runtimes (`>=1.4.2`), and refuse dirty or diverged checkouts cleanly.
 - Rotate long coding sessions at the next clean PR or push boundary once input:output ratio hits `>=250:1` or cumulative input reaches `>=500M` tokens.
 
@@ -35,7 +35,7 @@ sh vorflux/install.sh --check
 | Checkout freshness | Clones `garrytan/gstack` on `main` or fast-forwards clean checkouts whose root and `origin` match `--repo` (auto-refreshing checkouts >24h old). Refuses subdirectories of enclosing repos, mismatched origins, and dirty, detached, or diverged checkouts cleanly. |
 | Bun runtime | Checks installed `bun --version` against `.bun-version` and `package.json` `engines.bun` (`>=1.4.2`). Keeps and prefers any existing `>= floor` Bun on `PATH`, `$BUN_INSTALL/bin`, `$HOME/.bun/bin`, or `$HOME/.local/bin` (selecting the highest valid existing runtime and never prepending an older managed fallback ahead of a newer `PATH` binary). Only installs or prepends the SHA-256-verified fallback archive in `~/.local/share/gstack-bun/<version>/bun` (or runs an explicit `GSTACK_BUN_UPGRADE_CMD`) when Bun is missing or below the required floor. |
 | Bun config isolation | Uses `--no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}"` so audited repositories cannot inject `.env` or `bunfig.toml` preloads into `gstack`. |
-| Sandbox env defaults | Exports `GSTACK_HOST=vorflux` and `GSTACK_PREGATE_CI_CARRY=1`. |
+| Sandbox env defaults | Exports `GSTACK_HOST=vorflux` (read by `gstack` runtime guards) and `GSTACK_PREGATE_CI_CARRY=1` (a wrapper-script convention only; `gstack` runtime code does not read it). |
 
 ## Host-aware PR coordination guard (`GSTACK_HOST=vorflux`)
 
@@ -55,7 +55,13 @@ Callers parse `VORFLUX_COORD_EVENT:` and deliver coordination through the Vorflu
 
 ## CI-carry & disk hygiene
 
-`gstack-pregate` reuses green remote CI by default (unless `--no-ci-carry` is passed), and `vorflux/install.sh` exports `GSTACK_PREGATE_CI_CARRY=1` to record that sandbox convention explicitly for wrapper scripts. Run targeted local repros and unit tests, then reuse green remote CI through [`gstack-pregate`](../docs/pregate.md#ci-carry) rather than running full local test suites that consume hours and fill sandbox disks. When sandbox disk usage passes 80%, clear build/target caches before running another build.
+`gstack` runtime code does not read `GSTACK_PREGATE_CI_CARRY`; `vorflux/install.sh` exports `GSTACK_PREGATE_CI_CARRY=1` solely as a wrapper-script convention. Instead, `gstack-pregate` auto-carries by default (unless `--no-ci-carry` is passed) only from an already-completed green verified CI run at HEAD's clean committed tree ([`gstack-pregate`](../docs/pregate.md#ci-carry)). Run targeted local repros and unit tests during development rather than full local test suites that consume hours and fill sandbox disks, then use one of the two supported carry routes:
+
+- **Pre-push carry:** Push your clean committed tree early (`gstack-ship-release push --branch <branch> --early`), wait for CI with `gstack-ci-carry wait --base <base>`, and rerun `gstack-ship-preflight`. Note that `gstack-ship-preflight --tests-only --lane ...` runs Phase 1 `gstack-pregate` first and then holds with `STOP: SHIP_LANE_NOT_CARRIED` ([troubleshooting](../docs/troubleshooting.md#ship-lane-not-carried)) rather than deferring uncarried mapped lanes.
+- **Step 16 deferral:** Let `gstack-ship-release finish` defer uncarried mapped lanes (`EVIDENCE: DEFERRED`), then run `gstack-ship-release push` followed by `gstack-ship-release accept` once CI is green.
+- **Timeout budgets over `3600` seconds:** `gstack-ship-preflight --timeout` accepts only `1..3600` seconds and caps each runner process. For `>3600s` budgets, omit `--timeout` and pass only `--step-timeout <seconds>` (`1..86400`), which raises both the step budget and the per-runner timeout.
+
+When sandbox disk usage passes 80%, clear build/target caches before running another build.
 
 ## Clean-boundary session rotation
 
