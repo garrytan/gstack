@@ -293,6 +293,80 @@ feature that misbehaves, say) waits for the floor; an affected install can
 follow main meanwhile (`gstack-config set update_channel main`) and the next
 scheduled cut brings it back.
 
+## One early cut for workflow recovery
+
+The `incident_20261213` input is **inactive** until a checked change pins the
+first eligible release stamp. It can shorten the wait once, not change a
+test result. Leave it empty for every ordinary cut. There is no second turn
+for later fixes. The window closes on the first stable move or at
+**2026-12-14 17:47:51 UTC**, whichever comes first.
+
+1. Land each independently verified fix as soon as it is ready. Once the
+   timing change and at least one fix are on main, stamp without waiting for
+   the others. Pin that first stamp's merge, tree and tag, the public PR
+   numbers, final heads and merges of the timing change, every included fix
+   and the stamp, and the publishing bot's numeric account ID. The pin is
+   reviewed code, never dispatch input. Keep the pin absent if anything is
+   unknown. Only v1.111.1.0 at its original published commit can be the start.
+2. Use **Stable release** from `main`, `incident_20261213=workflow-recovery`,
+   `ref` equal to the stamp's full lowercase commit ID and `dry_run=true`.
+   No daily check, security or regression reason, or benchmark waiver.
+   Expect the ordinary `REFUSED_FLOOR`, the complete span, check identities,
+   paid run, notes and proposed effects, then
+   `INCIDENT_PREVIEW_OK <sha256> ref=<stamp-merge> writes=0`.
+   Exit zero alone isn't a preview. Check every rider in the span.
+3. For each fix and the timing PR the cut checks the final review and ship
+   receipt, pregate, READY and pinned landing. It checks the separate stamp's
+   version gate, branch, base, landed tree and pinned landing. At every PR
+   head including the stamp, require green GitHub checks and statuses, with
+   `free-tests`, `windows-smoke`, `Check VERSION is not stale vs queue`,
+   `quality`, `check-freshness`, `actionlint` and `Plain title` completed
+   successfully in the current Actions attempts. At the stamp merge require
+   `free-tests` and `main-backstop` success, the exact GREEN release note and
+   matching successful paid run. The usual exclusions, freezes and red holds
+   still apply. The weekly benchmark must be clear, not absent or unreadable.
+4. Obtain a **separate publication decision** for this version, span and
+   preview. Keep the decision text, ID and timestamp private. The designated
+   bot records only the tag, commit, preview run and attempt, preview digest
+   and distinct decision receipt digest in an unedited stamp PR comment.
+   The bot reports the decision; it does not grant it. Withhold or withdraw
+   by posting a newer withdrawal there before use. Only the latest unedited
+   bot comment counts. A live run (`dry_run=false`) verifies the successful
+   preview job's marker and recomputes the evidence before writing. The
+   summary, annotated tag and release notes keep the public audit line.
+
+### incident-invalid
+
+`INCIDENT_INVALID` means a bad selector, ref or combination. Correct the
+input and preview again. No writes. All three errors exit nonzero, report
+expected and actual state, effects and a run/attempt trace, and retry zero
+times. Never paste private approval text into a workflow input.
+
+### incident-held
+
+`INCIDENT_HELD` means no eligible pin, expired time, missing or changed proof,
+or stale, withdrawn or missing consent. No writes. Restore the evidence and
+preview again; renew consent for any changed preview. After expiry use the
+ordinary schedule.
+
+### incident-partial
+
+`INCIDENT_PARTIAL` means remote state differs, cannot be read or a write
+may already have happened. **Stop. Do not repeat the incident cut.** Compare
+the run and attempt logs, ref history, peeled tag, stable and Release. A tag
+alone can mean a rollback or a push that never happened. Neither permits a
+retry. A timeout does not prove a write failed. Never retag. Only if stable
+and the annotated tag already match the stamp and the Release is absent may
+the ordinary finish-only path publish the same notes, even after expiry.
+It must not move stable again.
+
+After use, verify the peeled tag, stable and stamp agree, inspect the Release
+and notes, compare all five synchronized skill files by SHA-256 and confirm
+the installed revisions and resumed tasks. For a bad release use
+[rollback and fix-forward](#rolling-stable-back); installs do not downgrade.
+Remove the input, pin and timing branch by checked PR on use or expiry.
+Resolve any partial state before removing the tag recovery checks.
+
 ## Security releases
 
 A security fix is one of the two exceptions to the floor (the other is a
