@@ -31,7 +31,7 @@ by a daily pass; nothing is retried into green.
 - **The owner** decides what only the owner can decide: product, UX and behaviour,
   explicit owner-set caps or restrictions, external spend or purchases, raising the account
   ceiling, required access or credentials, anything published outside the repository, eval
-  thresholds, trial counts or case kinds, closing the owner's own issue or PR, anything
+  thresholds, gate budgets, trial counts or case kinds, closing the owner's own issue or PR, anything
   destructive or irreversible, and shipping past a genuine review blocker unless crew policy
   explicitly delegates that ruling. Every answer is recorded in the owner's words.
 - **The controller** (the Captain) runs the crew — and is distinct from the owner: starts
@@ -879,7 +879,7 @@ relayed them, what the answer covers, what is pending. Standing approvals are ci
 their rule; a fresh owner ask is always needed for owner-only holds: a product, UX or
 behaviour decision, explicit owner-set caps or restrictions, external spend or purchases,
 raising the owner's account ceiling, required access or credentials, anything published
-outside the repository, an eval threshold, trial-count or case-kind change, closing the
+outside the repository, an eval/test threshold, gate-budget, trial-count or case-kind change, closing the
 owner's own issue or PR, and anything destructive or irreversible. Treat unnecessary owner
 prompts for routine in-scope engineering cost as a workflow defect. Size one total upfront
 budget per lane, audit existing receipts, prior findings (triaged notes included), CI and

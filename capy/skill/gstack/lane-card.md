@@ -32,7 +32,7 @@ For a crew lane (a thread under a Captain). Read this once `gstack: ok <revision
 ## Under a Captain
 
 - Asks go to the Captain as a needs-you report, never to the person. Cite a standing approval instead of asking again.
-- Owner-only asks: product/UX/behaviour, explicit owner-set caps/restrictions, external spend, access/credentials, public posts/releases, eval thresholds/trials/kinds, closing owner's issue/PR, destructive actions. Audit receipts, prior findings, and CI first; route routine internal cap adjustments to Captain (share gaps to orchestrator), never an owner picker. Triage outside issues/PRs; ask in doubt.
+- Owner-only asks: product/UX/behaviour, owner-set caps/restrictions, external spend, access/credentials, public posts/releases, eval thresholds/gate budgets/trials/kinds, closing owner's issue/PR, destructive actions. Audit receipts, prior findings, and CI first; route routine internal cap adjustments to Captain (share gaps to orchestrator), never an owner picker. Triage outside issues/PRs; ask in doubt.
 - Record answers with `gstack-approvals add` or `gstack-approvals import`; `gstack-approvals render` prints the report/PR table. Full guide: [captain.md](captain.md).
 
 ## Keep context cheap

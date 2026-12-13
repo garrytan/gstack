@@ -54,13 +54,23 @@ describe('budget-prompting guidance alignment', () => {
     'bin/gstack-skill-start',
   ] as const;
 
-  test('removes unconditional owner-prompting clauses for routine internal budgets', () => {
+  test('removes unconditional owner-prompting clauses for routine internal budgets while keeping eval gate budgets owner-only', () => {
     for (const rel of GUIDANCE_FILES) {
       const text = flat(rel);
       expect(text, rel).not.toMatch(/Raising the cap is the owner's call/i);
       expect(text, rel).not.toMatch(/spend over a stated cap/i);
       expect(text, rel).not.toMatch(/spend over a cap/i);
       expect(text, rel).not.toMatch(/a (?:change to a )?threshold, budget(?:,| or) trial/i);
+    }
+    for (const rel of [
+      'capy/skill/gstack/SKILL.md',
+      'capy/skill/gstack/captain.md',
+      'capy/skill/gstack/lane-card.md',
+      'captain/SKILL.md',
+      'crew/docs/captain.md',
+      'bin/gstack-skill-start',
+    ]) {
+      expect(flat(rel), rel).toMatch(/gate[- ]budget/i);
     }
   });
 

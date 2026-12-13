@@ -29,7 +29,7 @@ and the Captain's drive) is the `/captain` skill and `crew/docs/captain.md` in t
   - explicit owner-set caps or restrictions, external spend or purchases, or raising the owner's account ceiling;
   - required access or credentials;
   - anything published outside the repository (advisories, releases, posts);
-  - a change to an eval threshold, trial count, or test kind;
+  - a change to an eval/test threshold, gate budget/timeout, trial count, or test kind;
   - closing the owner's own issue or PR;
   - anything destructive or irreversible.
 - **No owner prompts for routine in-scope engineering cost.** Treat an unnecessary owner picker for routine internal token or dollar spend as a workflow defect. Size one total upfront budget covering build, review/verification, closeout, and restart rather than fragmented tiny sub-caps. Before raising any stop or ask, audit existing receipts, prior findings (triaged notes included), CI status, and remaining commitments. Route routine internal budget adjustments within crew share to the Captain, and crew share gaps to the workflow/org orchestrator—never an owner picker.

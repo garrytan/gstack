@@ -316,7 +316,7 @@ the Captain (and crew share gaps go to the workflow/org orchestrator)—never an
 Escalate to the owner only for an explicit owner-set cap or restriction, external spend, or
 another owner-only hold (or when running without a Captain). The supported resume command
 always requires `--approved-by <who> --words "<their words>"` naming the authorizing Captain
-or owner (never self-approved and no bypass):
+or owner (recorded in the ledger's audit trail; lanes never self-approve and there is no bypass):
 
 ```bash
 gstack-ship-budget resume --record <record> --token-cap <n> --approved-by "<captain-or-owner>" --words "raise it to finish" --reading <n>
