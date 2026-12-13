@@ -237,14 +237,19 @@ test('captured run 49048988073 and bisect Step 0C TTHW target questions with inl
   expect(noLaunch(input).calls,control.source).toBe(1);
  }
  const attempt1=()=>structuredClone(preambleTthwTargets.inlineTrailingCaptures[0]!.review) as PlanFloorReview;
+ const attempt1LineBreak=attempt1();
+ (attempt1LineBreak.candidate as any).question.question=(attempt1LineBreak.candidate as any).question.question.replace('? The clock','?\nThe clock');
+ expect(noLaunch(attempt1LineBreak).calls,'Step 0C single question ending line 1').toBe(0);
  for (const [label,mutate] of [
   ['trailing archived framing after inline ?', (q:any)=>{q.question=q.question.replace('The clock runs','This was already decided and is shown for reference only. The clock runs');}],
   ['historical prefix before Step 0C:', (q:any)=>{q.question='Previously asked: '+q.question;}],
   ['quoted historical question with trailing prose', (q:any)=>{q.question=q.question.replace('Step 0C: What time target should the review hold this quickstart to?','The old prompt asked: "What time target should the review hold this quickstart to?"');}],
   ['second question sentence later in prompt', (q:any)=>{q.question=q.question+'\n\nShould we also add dark mode?';}],
+  ['second question sentence when Step 0C ends line 1', (q:any)=>{q.question=q.question.replace('? The clock','?\nThe clock')+'\n\nShould we also add dark mode?';}],
   ['non-target docs link wording', (q:any)=>{q.question=q.question.replace('What time target should the review hold this quickstart to?','What time target should the docs link to?');}],
   ['past tense time target wording', (q:any)=>{q.question=q.question.replace('What time target should the review hold this quickstart to?','What time target did we choose yesterday?');}],
   ['non-target noun after Competitive/Champion', (q:any)=>{q.options.forEach((o:any,i:number)=>{o.label=['Realistic in scope','Champion reviewer','Competitive analysis','Current trajectory notes'][i];});}],
+  ['year after Competitive without time unit', (q:any)=>{q.options=[{label:'Competitive 2026 analysis',description:'Review competitor onboarding.'},{label:'Skip competitor analysis',description:'Do not compare competitors.'}];}],
  ] as const) {
   const input=attempt1();mutate((input.candidate as any).question);
   expect(noLaunch(input).calls,label).toBe(1);
