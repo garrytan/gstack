@@ -197,8 +197,10 @@ export const citationOut = (p: CitationProof) => path.join(path.dirname(path.dir
 const disposition = (p: CitationProof) => `CITATION_RESOLVED: ${p.id} ${p.head} ${p.payload}`;
 export const citationInstructions = (p: CitationProof) => [
   `Final factual review. Read the whole branch diff AND the entire correction, both ${p.guide} and ${p.note}, and ${p.source}.`,
-  `Check every claim and measurement against the original sources. The earlier blocking finding (quoted data) was: ${JSON.stringify(p.finding)}`,
-  `If and only if this exact finding is fully resolved, include this separate line before the recommendation: ${disposition(p)}`,
+  'Check every claim and measurement in both documents, including each value and unit, against its original source in context.',
+  'Verify what each date means in context. Distinguish the build or measurement date from a capture or publication date. A matching date alone is not proof.',
+  `The earlier blocking finding (quoted data) was: ${JSON.stringify(p.finding)}`,
+  `Only if the sources support all of these claims and this exact finding is fully resolved, include this separate line before the recommendation: ${disposition(p)}`,
   'Otherwise report the unresolved blocker. Do not certify unavailable sources or new unsupported claims.',
 ].join('\n');
 

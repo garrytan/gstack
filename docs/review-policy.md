@@ -315,12 +315,16 @@ judgment, finding and review log. Never backfill a Step 9 row.
 
 The sole correction commit must name the finding with the existing
 `Review-Finding: <pass-directory>/<finding-id> reader=outside-voice` trailer.
-It may only link the same text on that line to one new Markdown note. The
-note contains a heading (`# Evidence`, `# Source record` or `# Build evidence`,
-optionally followed by a space and an ISO date present in the source), a blank line, a relative
-`[Source](record.md)` link, a blank line and a contiguous verbatim excerpt
-from that existing base document, each line prefixed with `> `. This lets
-supporting values appear in the note without changing the guide's claims.
+It may only link the same text on that line to one new Markdown note.
+The note may supply supporting values but must not change the guide's
+claims. Its source must be independently verifiable.
+
+The verifier currently supports one representation: a relative link to
+a Markdown source already present at the merge base. The note contains
+a heading (`# Evidence`, `# Source record` or `# Build evidence`, optionally
+followed by a space and an ISO date present in the source), a blank line,
+`[Source](record.md)`, a blank line and a contiguous verbatim excerpt from
+that document, each line prefixed with `> `. A digest in the note is not proof.
 An equal count of numbers proves nothing. If the source is unavailable,
 the guide changed substantively, the excerpts differ, another finding is
 open, or the review requires any other coverage, stop. Do not rewrite the
@@ -332,8 +336,10 @@ Pass the original `--citation-ledger <file>` to `gstack-review-plan` with
 `CITATION_REVIEW: spent=1 final=2` selects the exception. Run the normal
 Step 11 voices program once on that plan, `pass: "p2-voices"`, in the
 `p2-voices` directory beside the original pass. No diff override. This
-final factual read covers the entire PR and correction, both documents,
-and the claims against their sources. Collect, judge, verify and log the
+final factual read covers the entire PR and correction. Check every claim,
+measurement and unit in both documents against its source in context.
+Verify what each date denotes: a capture date alone does not establish
+when the build ran or the measurements were taken. Collect, judge, verify and log the
 actual `adversarial-review` result. A clean verdict alone never closes the
 finding: the factual reviewer must also explicitly confirm the original
 finding ID, new commit and payload digest as requested in the brief.

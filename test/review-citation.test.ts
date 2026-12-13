@@ -10,7 +10,7 @@ const id = 'p1-voices/outside-voice#1';
 const claim = (n: number) => `Sample ${n}: ${n}.5 ms`;
 const issue = { ledger_id: id, action: 'open', fingerprint: 'docs/guide.md:3:citation', raised_by: 'outside-voice', severity: 'CRITICAL', blocking: true };
 
-function setup(initial = 2, finding = 'The missing citation leaves the timings unsupported.') {
+function setup(initial = 2, finding = 'The missing citation leaves the timings unsupported.', date = '2026-01-02') {
   const repo = makeFixtureRepo({ policy: null, prefix: 'citation-' });
   repos.push(repo);
   const { root, work, git } = repo;
@@ -27,7 +27,7 @@ function setup(initial = 2, finding = 'The missing citation leaves the timings u
     return git('rev-parse', 'HEAD');
   };
   const measurements = Array.from({ length: 15 }, (_, n) => claim(n + 1));
-  write('docs/record.md', `# Observations 2026-01-02\n\nPreviously measured values.\n${measurements.join('\n')}\n`);
+  write('docs/record.md', `# Observations 2026-01-02\n\nBuild measured on 2026-01-02. Report captured on 2026-01-03.\nPreviously measured values.\n${measurements.join('\n')}\n`);
   commit('archive sample measurements');
   git('update-ref', 'refs/remotes/origin/main', 'HEAD');
   git('checkout', '-qb', 'guide');
@@ -44,20 +44,20 @@ function setup(initial = 2, finding = 'The missing citation leaves the timings u
     const reader = ['--ledger', ledger, '--role', 'outside-voice'];
     const brief = path.join(out, 'briefs/outside-voice.prompt.md');
     const sent = ['sent', ...reader, '--sent', brief];
-    const execute = (reply: string) => {
+    const execute = (reply: string, blocker = n === 1 ? issue : undefined) => {
       const token = ok('review-log', '--start', 'adversarial-review');
       ok('review-dispatch', ...sent);
       const output = path.join(out, 'example.txt'), merged = path.join(out, 'merged.jsonl'), judged = path.join(out, 'judged.jsonl');
       fs.writeFileSync(output, `REVIEWED_TREE: ${git('rev-parse', 'HEAD^{tree}')} ${fs.realpathSync(work)}\n${reply}\n`);
       ok('review-dispatch', 'collect', ...reader, '--output', output, '--merged', merged, '--manifest', manifest,
         '--outside-model', 'openai/gpt-6.3-astra', '--native-model', 'google/gemini-4-neon', '--outside-provider', 'host-subagent');
-      if (n === 1) fs.writeFileSync(judged, JSON.stringify({ id: 'outside-voice#1', severity: 'CRITICAL' }) + '\n');
+      if (blocker) fs.writeFileSync(judged, JSON.stringify({ id: 'outside-voice#1', severity: 'CRITICAL' }) + '\n');
       ok('review-dispatch', 'judge', '--ledger', ledger, '--merged', merged, '--judged', judged);
       ok('review-dispatch', 'verify', '--ledger', ledger, '--outside-voice-out', path.join(out, 'voice.json'));
       ok('review-log', '--finish', token, '--payload', JSON.stringify({
-        skill: 'adversarial-review', via: 'ship', timestamp: new Date().toISOString(), status: n === 1 ? 'issues_found' : 'clean',
+        skill: 'adversarial-review', via: 'ship', timestamp: new Date().toISOString(), status: blocker ? 'issues_found' : 'clean',
         source: 'host-subagent', outside_status: 'completed', outside_provider: 'host-subagent', outside_model: 'openai/gpt-6.3-astra',
-        completed: true, converged: true, dispatches: [{ role: 'outside-voice' }], findings: n === 1 ? [issue] : [],
+        completed: true, converged: true, dispatches: [{ role: 'outside-voice' }], findings: blocker ? [blocker] : [],
       }));
     };
     return { start, stage, ledger, brief, sent, execute, out, manifest };
@@ -68,7 +68,7 @@ function setup(initial = 2, finding = 'The missing citation leaves the timings u
   first.execute(`- docs/guide.md:3: ${finding} Severity: Critical. Blocks: yes\nRecommendation: fix the guide because the timings cannot be checked.\nVERDICT: FINDINGS`);
   const corrected = guide.replace('missing.md', 'evidence.md');
   const quote = initial === 2 ? measurements.slice(2) : ['Previously measured values.'];
-  const evidence = `# Build evidence 2026-01-02\n\n[Source](record.md)\n\n${quote.map(l => `> ${l}\n`).join('')}`;
+  const evidence = `# Build evidence ${date}\n\n[Source](record.md)\n\n${quote.map(l => `> ${l}\n`).join('')}`;
   write('docs/guide.md', corrected);
   write('docs/evidence.md', evidence);
   const message = `cite the original sample measurements\n\nReview-Finding: ${id} reader=outside-voice`;
@@ -149,7 +149,7 @@ test('unproven edits, a different blocker and stricter coverage cannot use the c
   const amend = (msg = message) => { repo.git('add', '-A'); repo.git('commit', '--amend', '-qm', msg); };
   amend('no trailer'); deny();
   amend(message.replace('#1', '#2')); deny();
-  write('docs/evidence.md', evidence.replace('2026-01-02', '2026-01-03')); amend(); deny();
+  write('docs/evidence.md', evidence.replace('2026-01-02', '2026-02-04')); amend(); deny();
   write('docs/evidence.md', evidence.replace('3.5 ms', '3.9 ms')); amend(); deny();
   write('docs/evidence.md', evidence + '\nNew timing: 4.2 ms.\n'); amend(); deny();
   write('docs/evidence.md', evidence);
@@ -187,4 +187,20 @@ test('explicit clearance on the prior revision does not close the blocker on thi
   const resolution = brief.match(/CITATION_RESOLVED: .+$/m)![0].replace(head, from);
   last.execute(`${resolution}\nRecommendation: approve because the guide reads well.\nVERDICT: CLEAN`);
   expect(run('review-scope', ...summary).err).toContain('did not explicitly resolve');
+}, 90_000);
+
+test('a date in the source is not clearance when the note confuses capture with measurement', () => {
+  const { ok, run, request, last, summary } = setup(2, undefined, '2026-01-03');
+  ok('review-dispatch', ...last.start, '--', ...request);
+  ok('review-dispatch', ...last.stage);
+  const brief = fs.readFileSync(last.brief, 'utf8');
+  expect(brief).toMatch(/every claim and measurement.*unit.*source/i);
+  expect(brief).toMatch(/each date.*context.*measurement.*capture/i);
+  expect(brief).toMatch(/matching date alone.*not/i);
+  const payload = fs.readFileSync(path.join(last.out, 'briefs/outside-voice.diff'), 'utf8');
+  expect(payload).toContain('Build measured on 2026-01-02. Report captured on 2026-01-03.');
+  expect(payload).toContain('# Build evidence 2026-01-03');
+  last.execute('- docs/evidence.md:1: The note uses the capture date as the measurement date. Severity: Critical. Blocks: yes\nRecommendation: hold because the source dates the build a day earlier.\nVERDICT: FINDINGS',
+    { ...issue, ledger_id: 'p2-voices/outside-voice#1', fingerprint: 'docs/evidence.md:1:date' });
+  expect(run('review-scope', ...summary).status).not.toBe(0);
 }, 90_000);
