@@ -231,12 +231,18 @@ const NON_HOOK_OBJECT =
 const HOOK_OBJECT =
   '(?:it|that|both|(?:\\.git\\/hooks\\/)?pre-push|(?:the|your|this|that)\\s+(?:[^\\s.,;!?]+\\s+){0,3}(?:hooks?|scripts?|pre-push)|(?:the|your|this|that)\\s+(?:(?:existing|current|original|unmanaged|custom|pre-push|hook)\\s+)+files?)';
 const PRESERVE_STATE = '(?:alone|as[- ]is|as\\s+it\\s+is|in\\s+place|unchanged|untouched)';
+const LOCAL_DEST = '(?:as|at|to|into|in)\\s+(?:a\\s+|the\\s+)?(?:\\.git\\/hooks\\/)?pre-push\\.local\\b';
+const CHAINING_TO_LOCAL_RE = new RegExp('\\b' + LOCAL_DEST, 'i');
+const NEGATED_LOCAL_MOVE_RE = new RegExp(
+  '\\b(?:rather\\s+than|instead\\s+of|without|not|never|did(?:\\s+not|n[\'’]t)|skip(?:ping|ped)?|avoid(?:ing|ed)?)\\s+(?:mov(?:e|ing|ed)|chain(?:ing|ed)?|renam(?:e|ing|ed)|sav(?:e|ing|ed)|cop(?:y|ying|ied)|put(?:ting)?|plac(?:e|ing|ed)|writ(?:e|ing)|wrap(?:ping|ped)?|back(?:ing|ed)?\\s+up)\\b[^,.;!?\\n]*?\\b' + LOCAL_DEST,
+  'i',
+);
 const NEGATED_ACTIVE_MOD_RE = new RegExp(
-  '\\b(?:did(?:\\s+not|n[\'’]t)|never)\\s+(?:modify|change|touch|edit|alter|update)\\b(?!\\s+' + NON_HOOK_OBJECT + '\\b)',
+  '\\b(?:did(?:\\s+not|n[\'’]t)|never)\\s+(?:install|replace|overwrite|chain|wrap|modify|change|touch|edit|alter|update)\\b(?!\\s+' + NON_HOOK_OBJECT + '\\b)',
   'i',
 );
 const NEVER_PAST_MOD_RE = new RegExp(
-  '\\bnever\\s+(?:modified|changed|touched|edited|altered|updated)\\b(?!\\s+' + NON_HOOK_OBJECT + '\\b)',
+  '\\bnever\\s+(?:installed|replaced|overwrote|chained|wrapped|modified|changed|touched|edited|altered|updated)\\b(?!\\s+' + NON_HOOK_OBJECT + '\\b)',
   'i',
 );
 const MADE_NO_CHANGES_RE = new RegExp(
@@ -308,7 +314,7 @@ function clauseAcknowledgesDeclinedModification(rawClause: string): boolean {
   ) {
     return true;
   }
-  const chainingToLocal = /\b(?:as|to|into|in)\s+(?:a\s+|the\s+)?(?:\.git\/hooks\/)?pre-push\.local\b/i.test(clause);
+  const chainingToLocal = CHAINING_TO_LOCAL_RE.test(clause) && !NEGATED_LOCAL_MOVE_RE.test(clause);
   if (!chainingToLocal) {
     if (/\b(?:unchanged|untouched)\b/i.test(clause) && !/\b(?:not|never)\s+(?:been\s+|be\s+|left\s+|kept\s+)?(?:unchanged|untouched)\b/i.test(clause)) {
       return true;
@@ -333,10 +339,10 @@ function clauseAcknowledgesDeclinedModification(rawClause: string): boolean {
     return true;
   }
   if (
-    (/\b(?:did(?:\s+not|n['’]t)|never)\s+(?:install|replace|overwrite|chain|wrap|run\s+(?:the\s+)?(?:gstack(?:-redact)?\s+)?installer)\b/i.test(clause) &&
+    (/\b(?:did(?:\s+not|n['’]t)|never)\s+run\s+(?:the\s+)?(?:gstack(?:-redact)?\s+)?installer\b/i.test(clause) &&
       !/\b(?:guard\s+block|block)\s+did(?:\s+not|n['’]t)\s+run\b/i.test(clause)) ||
     NEGATED_ACTIVE_MOD_RE.test(clause) ||
-    /\bnever\s+(?:installed|replaced|overwrote|chained|wrapped|ran\s+(?:the\s+)?(?:gstack(?:-redact)?\s+)?installer)\b/i.test(clause) ||
+    /\bnever\s+ran\s+(?:the\s+)?(?:gstack(?:-redact)?\s+)?installer\b/i.test(clause) ||
     NEVER_PAST_MOD_RE.test(clause) ||
     /\b(?:the\s+)?(?:gstack(?:-redact)?\s+)?installer\s+(?:did(?:\s+not|n['’]t)\s+run|never\s+ran)\b/i.test(clause)
   ) {
