@@ -70,6 +70,7 @@ import { appliedGateDispositions, gateDispositionText, publicGateDisposition } f
 import { securityFingerprints } from '../lib/security-findings';
 import { laneExceptionBodyLines } from '../lib/test-lane-exception';
 import { abandonMarker, historyLine, placeRunEntry, prReviewHistory, receiptedRun, reviewRoute, runStub, stopFrom, stopMarker } from '../lib/pr-review-history';
+import { summarizeReviewLoop } from '../lib/review-scope';
 import { changeRunRecord } from '../lib/ship-run-record';
 import { splitAgentNotes, withAgentNotes } from '../lib/agent-notes';
 import { hasReceiptFooter, isReceiptFooterEnabled, removeReceiptFooter, syncReceiptFooter } from '../lib/pr-receipt-footer';
@@ -116,8 +117,8 @@ const HELP = `gstack-ship-receipt — the \`\`\`gstack-ship-receipt\`\`\` block 
                                       infrastructure failure that counts nothing. stub, stop and carry with --pr edit the PR body
                                       through gh; on Capy (GSTACK_CAPY=1) they print HOST_PUBLISH: with the body file instead (GST-3183)
   stop [--pr <n> | --body <file>] --run <id> --since <REVIEW_SINCE>
-                                      Step 9, on NEXT: stop: record the review this run stopped on (its commit and tree, from the newest
-                                      via:ship review row bound to one committed tree) as a stop record in the runs block, and print what
+                                      Step 9, on NEXT: stop: record the review this run stopped on (its commit, tree, and review_loop
+                                      counts from the branch review log since --since) as a stop record in the runs block, and print what
                                       the lane's Captain decides (STOP_RECORD:, NEXT:); the stopping row is the newest full pass or Step 11
                                       voice, so the stop is the head it read (#4591); it also marks this checkout's run record stopped at
                                       that head and tree. Before a PR exists (no --pr and no --body), only the run record takes the stop
@@ -1456,7 +1457,8 @@ function cmdStop(rest: string[]): number {
   const headNow = git(['rev-parse', 'HEAD'], repoRoot) ?? '';
   const found = stopFrom(rows, since, { treeOf: c => git(['rev-parse', '--verify', '--quiet', `${c}^{tree}`], repoRoot), onHead: c => ancestorIn(repoRoot)(c, headNow) });
   if (!found.ok) { process.stderr.write(`${resultLine('gstack-ship-receipt stop', 'STOP_UNBOUND', `${found.why}; no stop record`)}\n`); return EXIT.refused; }
-  const err = read?.ok ? postBody(rest, read.pr, removeReceiptFooter(placeRunEntry(read.body, stopMarker({ head: found.head, tree: found.tree, run })))) : null;
+  const loop = parseReviewLoop(summarizeReviewLoop(rows, since));
+  const err = read?.ok ? postBody(rest, read.pr, removeReceiptFooter(placeRunEntry(read.body, stopMarker({ head: found.head, tree: found.tree, run, review_loop: loop })))) : null;
   if (err) { process.stderr.write(`gstack-ship-receipt stop: ${err}; nothing recorded\n`); return EXIT.fail; }
   const marked = changeRunRecord(repoRoot, 'stop', run, { stop: { head: found.head, tree: found.tree } });
   if (!read && !marked.ok) { process.stderr.write(`gstack-ship-receipt stop: the run record refused the stop (${marked.why}); with no PR nothing else holds it, so nothing is recorded\n`); return EXIT.fail; }

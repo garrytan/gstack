@@ -30,7 +30,21 @@ export interface PrReviewHistory {
   source: 'pr-body';
 }
 
-const roundsOf = (l: ReceiptRun['review_loop']) => l?.passes ?? 0;
+const nonNegInt = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : 0);
+const roundsOf = (l: ReceiptRun['review_loop']) => nonNegInt(l?.passes);
+const scopedOf = (l: ReceiptRun['review_loop']) => nonNegInt(l?.scoped);
+const fixChecksOf = (l: ReceiptRun['review_loop']) => nonNegInt(l?.fix_checks);
+const fullOf = (l: ReceiptRun['review_loop']) => Math.max(0, roundsOf(l) - scopedOf(l));
+const hasLoopActivity = (l: ReceiptRun['review_loop']) => roundsOf(l) > 0 || fixChecksOf(l) > 0;
+const isStopWithLoop = (e: ReceiptRun) => e.mark === 'stop' && hasLoopActivity(e.review_loop);
+const isInFlight = (e: ReceiptRun) => e.status === 'started' || isStopWithLoop(e);
+const supersedesLoop = (next: ReceiptRun['review_loop'], prev: ReceiptRun['review_loop']) => {
+  const dr = roundsOf(next) - roundsOf(prev);
+  if (dr !== 0) return dr > 0;
+  const df = fullOf(next) - fullOf(prev);
+  if (df !== 0) return df > 0;
+  return fixChecksOf(next) >= fixChecksOf(prev);
+};
 
 /** Every entry the body records, oldest first: the runs block, then the current receipt. */
 function entries(body: string): ReceiptRun[] {
@@ -39,29 +53,66 @@ function entries(body: string): ReceiptRun[] {
 }
 
 /**
- * A run's stub and its own receipt at the same head count once (the newer entry stands); entries at different heads always count,
- * so a run id reused across /ship runs never hides their rounds (gstack-evals#406: three receipts of ship-406 read rounds=1).
+ * Sums review rounds across receipts, started stubs, and stop records that carry review_loop counts.
+ * Same-run in-flight entries (started stubs and stop records) coalesce across heads without double-counting,
+ * and a receipt for that run supersedes its in-flight entries; receipts at different heads always count so a
+ * run id reused across completed runs never hides their rounds.
  */
 export function prReviewHistory(body: string): PrReviewHistory {
-  const all = entries(body).filter(e => !e.mark);
+  const all = entries(body).filter(e => !e.mark || isStopWithLoop(e));
   const reviewed = new Map<string, ReceiptRun>();
+  const inFlight = new Map<string, string>();
   const ordered: Array<ReceiptRun | string> = [];
   all.forEach((e, i) => {
-    if (e.status === 'voided' || e.carry_kind || e.carried_from) { ordered.push(e); return; }
-    const key = typeof e.run === 'string' && e.run ? `run:${runId(e.run)}@${e.head}` : `#${i}`;
+    const rid = typeof e.run === 'string' && e.run ? runId(e.run) : undefined;
+    if (e.status === 'voided') {
+      if (rid && inFlight.has(rid)) {
+        reviewed.delete(inFlight.get(rid)!);
+        inFlight.delete(rid);
+      }
+      ordered.push(e);
+      return;
+    }
+    if (e.carry_kind || e.carried_from) { ordered.push(e); return; }
+    if (isInFlight(e)) {
+      if (rid) {
+        const prevKey = inFlight.get(rid);
+        if (prevKey) {
+          const prev = reviewed.get(prevKey)!;
+          if (supersedesLoop(e.review_loop, prev.review_loop)) reviewed.set(prevKey, e);
+          return;
+        }
+        const headKey = `run:${rid}@${e.head}`;
+        if (reviewed.has(headKey)) return;
+        const key = `pending:${rid}#${i}`;
+        inFlight.set(rid, key);
+        ordered.push(key);
+        reviewed.set(key, e);
+        return;
+      }
+      const key = `#${i}`;
+      ordered.push(key);
+      reviewed.set(key, e);
+      return;
+    }
+    if (rid && inFlight.has(rid)) {
+      reviewed.delete(inFlight.get(rid)!);
+      inFlight.delete(rid);
+    }
+    const key = rid ? `run:${rid}@${e.head}` : `#${i}`;
     if (!reviewed.has(key)) ordered.push(key);
     reviewed.set(key, e);
   });
   const h: PrReviewHistory = { runs: 0, rounds: 0, full: 0, scoped: 0, fix_checks: 0, rechecks: 0, stubs: 0, heads: new Set(all.map(e => e.head)).size, first_full: null, last_full: null, source: 'pr-body' };
   for (const item of ordered) {
-    const e = typeof item === 'string' ? reviewed.get(item)! : item;
-    if (e.status === 'voided') continue;
+    const e = typeof item === 'string' ? reviewed.get(item) : item;
+    if (!e || e.status === 'voided') continue;
     if (e.carry_kind === 'recheck') { h.rechecks++; continue; }
     if (e.carry_kind || e.carried_from) continue;
     const l = e.review_loop;
-    const scoped = l?.scoped ?? 0, full = Math.max(0, (l?.passes ?? 0) - scoped);
-    h.rounds += roundsOf(l); h.scoped += scoped; h.full += full; h.fix_checks += l?.fix_checks ?? 0;
-    if (e.status === 'started') h.stubs++; else h.runs++;
+    const scoped = scopedOf(l), full = fullOf(l);
+    h.rounds += roundsOf(l); h.scoped += scoped; h.full += full; h.fix_checks += fixChecksOf(l);
+    if (isInFlight(e)) h.stubs++; else h.runs++;
     if (full > 0) { h.first_full ??= e.head; h.last_full = e.head; }
   }
   return h;
@@ -92,11 +143,19 @@ export const runStub = (o: { head: string; run: string; status: 'started' | 'voi
   ({ head: o.head, run: o.run, status: o.status, review_loop: o.loop });
 
 /**
- * A stop record (GST-2968): the review a /ship run stopped on, written by gstack-ship-receipt stop when the plan prints NEXT: stop.
- * head is the commit that review read, tree its tree; the review row bound to it (lib/ship-stop.ts). Markers count no round and
- * are never trimmed; a grant marker from a run before GST-3562 part 4 (a claimed round grant) stays readable and counts nothing.
+ * A stop record: the review a /ship run stopped on, written by gstack-ship-receipt stop when the plan prints NEXT: stop.
+ * head is the commit that review read, tree its tree, and review_loop preserves the run's review counts when present so
+ * stopped runs without a separate stub still count in prReviewHistory. Markers are never trimmed; legacy stop markers
+ * without review_loop and non-stop markers (abandoned, legacy grant) stay readable and count nothing.
  */
-export const stopMarker = (o: { head: string; tree: string; run: string; at?: string }): ReceiptRun => ({ head: o.head, run: o.run, mark: 'stop', tree: o.tree, at: o.at ?? new Date().toISOString() });
+export const stopMarker = (o: { head: string; tree: string; run: string; at?: string; review_loop?: ShipReceipt['review_loop'] }): ReceiptRun => ({
+  head: o.head,
+  run: o.run,
+  mark: 'stop',
+  tree: o.tree,
+  at: o.at ?? new Date().toISOString(),
+  ...(o.review_loop ? { review_loop: o.review_loop } : {}),
+});
 /** gstack-ship-run abandon's entry (GST-3260): who ended a run that stopped working, and why, at the head it was abandoned on. */
 export const abandonMarker = (o: { head: string; run: string; by: string; reason: string }): ReceiptRun => ({ head: o.head, run: o.run, mark: 'abandoned', by: o.by, reason: o.reason });
 /** The newest receipt a run id already wrote, in the runs block or current: a run id names one /ship run (gstack-evals#406). */
