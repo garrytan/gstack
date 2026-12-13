@@ -589,7 +589,7 @@ export function cmdNote(argv: string[], ctx: Ctx): Outcome {
     const pm = snap.value?.panel_matched;
     const readers = dispatched && l.meter.last !== null ? { n: dispatched.readers ?? 1, tokens: l.meter.last - dispatched.at,
       ...(before !== undefined && creditsNow !== undefined && l.credits ? { credits: Math.round((l.credits.last - before) * 100) / 100 } : {}),
-      ...(pm ? { matched_tokens: pm.tokens, matched_n: pm.n } : {}) } : undefined;
+      ...(pm ? { matched_tokens: pm.tokens, matched_n: pm.n } : {}), ...(ctx.env.GSTACK_SHIP_NOTE_KEY?.trim() ? { key: ctx.env.GSTACK_SHIP_NOTE_KEY.trim() } : {}) } : undefined;
     const at = new Date().toISOString();
     const prev = l.notes?.at(-1)?.at;
     const calls = callsSince(ctx.env, prev ?? l.created_at, at, prev === undefined);
@@ -762,10 +762,15 @@ export function checkCapGuard(file: string, opts: CapCheckOpts, ctx: Ctx): Outco
     }
     const phaseChanged = !!opts.phaseDir && l.phase_dir !== opts.phaseDir;
     if (phaseChanged) l.phase_dir = opts.phaseDir;
-    const ts = opts.checkTime ? timeStop(l, opts.checkTime.cwd, opts.checkTime.label ?? `Phase ${opts.checkTime.phase}`, ctx.env, Date.now(), opts.checkTime.fallbackNext ?? `resume, then rerun Phase ${opts.checkTime.phase}`) : null;
-    if (ts) { writeLedger(l, ctx.env); return labelScope(l, { stdout: ts, exit: 3 }); }
     const ev = evaluateCapCandidate(l, opts, ctx.env);
     if (!ev.over) {
+      const nowMs = Date.now();
+      const ct = opts.checkTime;
+      if (ct && l.mode === 'observe' && runClock(l, ctx.env, nowMs).active > TIME_LIMIT_MIN) {
+        ev.apply?.(l);
+        const ts = timeStop(l, ct.cwd, ct.label ?? `Phase ${ct.phase}`, ctx.env, nowMs, ct.fallbackNext ?? `resume, then rerun Phase ${ct.phase}`);
+        if (ts) { writeLedger(l, ctx.env); return labelScope(l, { stdout: [...(ev.warn ? [ev.warn] : []), ...ts], exit: 3 }); }
+      }
       if (phaseChanged) writeLedger(l, ctx.env, { skipRecordBlock: true });
       return labelScope(l, { stdout: opts.returnContinueLine ? [...(ev.warn ? [ev.warn] : []), budgetLine(l, { call: null, next: opts.step ?? '-', projected: 0, verdict: 'continue' })] : [], exit: 0 });
     }
@@ -784,11 +789,10 @@ export function checkCapGuard(file: string, opts: CapCheckOpts, ctx: Ctx): Outco
 const VALID_BOUNDARIES: readonly StopBoundary[] = ['phase_start', 'phase_retry', 'pre_panel', 'note', 'reattach'];
 export function cmdCheckCap(argv: string[], ctx: Ctx): Outcome {
   const o = parseArgs(argv, ['run', 'record', 'step', 'reading', 'credits', 'boundary']);
-  const bRaw = str(o, 'boundary') ?? 'pre_panel';
+  const bRaw = str(o, 'boundary') ?? 'pre_panel', stepOpt = str(o, 'step');
   if (!(VALID_BOUNDARIES as readonly string[]).includes(bRaw)) throw usageError(`--boundary '${bRaw}' is not valid`);
   const file = ledgerFileFor({ run: str(o, 'run'), record: str(o, 'record') }, ctx.env);
-  const stepOpt = str(o, 'step'), stepLbl = stepOpt ?? 'pre-panel';
-  const res = checkCapGuard(file, { step: stepOpt, boundary: bRaw as StopBoundary, reading: tokensOpt(o, 'reading'), credits: creditsOpt(o, 'credits'), returnContinueLine: true, checkTime: { phase: stepOpt ?? '-', cwd: ctx.cwd, label: stepLbl, fallbackNext: stepOpt ? `resume, then continue Step ${stepOpt}` : 'resume, then continue' } }, ctx);
+  const res = checkCapGuard(file, { step: stepOpt, boundary: bRaw as StopBoundary, reading: tokensOpt(o, 'reading'), credits: creditsOpt(o, 'credits'), returnContinueLine: true, checkTime: { phase: stepOpt ?? '-', cwd: ctx.cwd, label: stepOpt ?? 'pre-panel', fallbackNext: stepOpt ? `resume, then continue Step ${stepOpt}` : 'resume, then continue' } }, ctx);
   if (res.closed) throw usageError(`run is closed (${file})`);
   return { stdout: res.stdout, exit: res.exit };
 }

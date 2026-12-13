@@ -335,7 +335,7 @@ describe('Fixtures 8-12: alive poll, git diff controls, retry loops, cosmetic ch
     expect(h.sb(['start', '--record', rec, '--mode', 'observe', '--token-cap', '50M', '--reading', String(base)], costEnv(baseSnap(base))).code).toBe(0);
 
     const script = path.join(h.root, 'runner.sh');
-    fs.writeFileSync(script, '#!/bin/sh\nidx=$(cat "$1")\nif [ "$idx" = "2" ]; then\n  echo "(fail) case B [41ms]"\n  echo "(fail) case A [12ms]"\nelse\n  echo "(fail) case A [18ms]"\n  echo "(fail) case B [29ms]"\nfi\nexit 1\n', { mode: 0o755 });
+    fs.writeFileSync(script, '#!/bin/sh\nif [ "$1" = "--tests-only" ]; then shift; fi\nidx=$(cat "$1")\nif [ "$idx" = "2" ]; then\n  echo "(fail) case B [41ms]"\n  echo "(fail) case A [12ms]"\nelse\n  echo "(fail) case A [18ms]"\n  echo "(fail) case B [29ms]"\nfi\nexit 1\n', { mode: 0o755 });
     const seq = path.join(h.root, 'seq.txt');
 
     for (let attempt = 1; attempt <= 3; attempt++) {
@@ -893,13 +893,14 @@ describe('Pass 1 review regressions: non_cache_spend_majority, same_tree>=2, mul
     const recMix = hMix.record();
     const sMix = hMix.sb(['start', '--record', recMix, '--mode', 'observe', '--token-cap', '10M', '--meter-source', 'jam_X', '--reading', '1000000'], costEnv(baseSnap(1_000_000)));
     const ledMix = hMix.field(sMix.out, 'BUDGET_RUN', 'ledger');
-    expect(hMix.sb(['note', '--record', recMix, '--step', '6', '--reading', '12000000'], costEnv(ep1End)).code).toBe(3);
+    expect(hMix.sb(['note', '--record', recMix, '--step', '6', '--reading', '13000000'], costEnv(ep1End)).code).toBe(3);
     const ep2EstBase: CostSnapshot = { ...ep2Base, cost_kind: 'claude_est' };
     expect(hMix.sb(['resume', '--record', recMix, '--meter-source', 'jam_Y', '--reading', '2000000', '--token-cap', '20M', '--approved-by', 'owner', '--words', 'continue'], costEnv(ep2EstBase)).code).toBe(0);
     const ep2EstEnd: CostSnapshot = { ...ep2End, cost_kind: 'claude_est' };
     const stopMix = hMix.sb(['note', '--record', recMix, '--step', '9', '--reading', '12000000'], costEnv(ep2EstEnd));
     expect(stopMix.code).toBe(3);
     expect(diagField(stopMix.out, 'run_usd')).toBe('unknown(thread_total=$6.25)');
+    expect(stopMix.out).toContain('tokens=22000000(fresh=900000,cache_write=400000,cache_read=20400000[92.7%],output=300000)');
     expect(hMix.ledger(ledMix).stop_history?.length).toBe(2);
   });
 
@@ -1228,5 +1229,133 @@ describe('Step 11 outside-voice fixes: closed check-cap, corrupt ledger fail-clo
     expect(call2).toContain('RECOVER:');
     expect(call2).not.toContain('NEXT: poll');
     expect(fs.existsSync(path.join(passOut4, 'cap-stop-voices.json'))).toBe(false);
+  }, 180_000);
+
+  test('Run 2 regressions: simultaneous time+cap preserves spend, v1 claude upgrade keeps vanished child keys, successor handoff closing note, idempotent reopened note, and stale cap-stop cleared on resume', async () => {
+    // 1. Simultaneous 100m + over-cap evaluates token cap first & persists 60M; under-cap 100m persists 30M before timeStop
+    const h1 = fresh();
+    const rec1 = h1.record();
+    const s1 = h1.sb(['start', '--record', rec1, '--mode', 'observe', '--token-cap', '50M', '--reading', '10000000']);
+    const led1 = h1.field(s1.out, 'BUDGET_RUN', 'ledger');
+    const l1 = h1.ledger(led1);
+    l1.created_at = new Date(Date.now() - 110 * 60_000).toISOString();
+    fs.writeFileSync(led1, JSON.stringify(l1, null, 2));
+    const both = h1.sb(['check-cap', '--record', rec1, '--step', '9', '--reading', '70000000']);
+    expect(both.code).toBe(3);
+    expect(both.out).toContain('STOP: reason=budget_exhausted');
+    expect(both.out).toContain('BUDGET_DIAG:');
+    expect(h1.ledger(led1).meter.last).toBe(70_000_000);
+    // Under-cap time stop still persists fresh reading (30M -> used=20M) so successor handoff carries it
+    const h1b = fresh();
+    const rec1b = h1b.record();
+    const s1b = h1b.sb(['start', '--record', rec1b, '--mode', 'observe', '--token-cap', '50M', '--meter-source', 'thread_A', '--reading', '10000000']);
+    const led1b = h1b.field(s1b.out, 'BUDGET_RUN', 'ledger');
+    const l1b = h1b.ledger(led1b);
+    l1b.created_at = new Date(Date.now() - 110 * 60_000).toISOString();
+    fs.writeFileSync(led1b, JSON.stringify(l1b, null, 2));
+    const timeOnly = h1b.sb(['check-cap', '--record', rec1b, '--step', '9', '--reading', '40000000']);
+    expect(timeOnly.code).toBe(3);
+    expect(timeOnly.out).toContain('STOP: past 100 minutes');
+    expect(h1b.ledger(led1b).meter.last).toBe(40_000_000);
+    expect(h1b.ledger(led1b).stop_history!.at(-1)!.used).toBe(30_000_000);
+    const res1b = h1b.sb(['resume', '--record', rec1b, '--meter-source', 'thread_B', '--reading', '1000']);
+    expect(res1b.code).toBe(0);
+    expect(res1b.out).toContain('used=30000000');
+
+    // 2. Upgrading v1 claude-meter.json when a child subagent JSONL vanished preserves child charges & marks attribution unknown
+    const cRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gst-cl-v1-'));
+    const proj = path.join(cRoot, 'projects', 'p1');
+    fs.mkdirSync(proj, { recursive: true });
+    const sid = '22222222-2222-2222-2222-222222222222';
+    const rootFile = path.join(proj, sid + '.jsonl');
+    const mkLine = (id: string, inp: number, cr: number, out: number) => JSON.stringify({
+      type: 'assistant', uuid: id, isSidechain: false, sessionId: sid, requestId: 'req-' + id,
+      message: { id, model: 'claude-opus-5-5', usage: { input_tokens: inp, cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 0 }, cache_read_input_tokens: cr, output_tokens: out } },
+    });
+    fs.writeFileSync(rootFile, mkLine('m1', 1000, 500, 500) + '\n' + mkLine('m2', 5000, 4000, 1000) + '\n');
+    const v1State: any = {
+      schema_version: 1, config_dir: cRoot, sessions: [sid],
+      files: {}, keys: { 'm1|req-m1': [1000, 0, 500, 500], 'm_child|req-c1': [4000, 0, 3000, 1000] },
+      last_key: 'm1|req-m1',
+    };
+    const u = readClaudeUsage(v1State);
+    expect(u.total).toBe(20_000);
+    const csnap = claudeCostSnapshot(v1State);
+    expect(csnap.tokens).toBe(20_000);
+    expect(csnap.list_usd).toBeNull();
+    expect(csnap.own).toBeNull();
+    expect(csnap.tasks_total).toBeNull();
+    fs.rmSync(cRoot, { recursive: true, force: true });
+
+    // 3. Successor handoff after pre_panel stop between Stage 1 and Stage 2 closes without BUDGET_READING_REJECTED
+    const { dir: d3, env: e3 } = passRepo();
+    const rec3 = path.join(d3, '.state/rec3.md');
+    fs.mkdirSync(path.dirname(rec3), { recursive: true });
+    expect(spawnSync('bash', ['-c', 'gstack-ship-budget start --record "$1" --mode observe --token-cap 10M --meter-source thread_A --reading 1000000', '_', rec3], { cwd: d3, env: e3, encoding: 'utf8', timeout: 60_000 }).status).toBe(0);
+    const passOut3 = path.join(d3, '.state/run3/p3');
+    const h3 = passHost(d3, e3, { pollsToFinish: 1 });
+    let r3c = 0;
+    h3.tools.thread.get = async () => {
+      r3c++;
+      if (r3c === 1) return { cost: { tokens: 15_000_000, dollars: '$15.00', own: { tokens: 15_000_000 } }, tasks: [], tasks_total: 0 } as never;
+      return { cost: { tokens: 20_000_000, dollars: '$20.00', own: { tokens: 15_000_000 } }, tasks: [{ label: 'Subagent 1', cost: { tokens: 5_000_000 } }], tasks_total: 1 } as never;
+    };
+    // Run on thread_A: Stage 1 runs, pre_panel stops before Stage 2 (before = 15M saved on manifest)
+    const stop3 = await runPass(h3, { base: 'main', out: passOut3, pass: 'p3', planFlags: ['--depth-floor', 'full'], record: rec3, jam: 'thread_A', step: '9' });
+    expect(stop3).toContain('STOP: reason=budget_exhausted');
+    // Hand off to successor thread_B whose counter starts at 1M (well below thread_A's 15M before!)
+    const res3 = spawnSync('bash', ['-c', 'gstack-ship-budget resume --record "$1" --meter-source thread_B --reading 1000000 --credits 1000 --token-cap 100M --approved-by owner --words handoff', '_', rec3], { cwd: d3, env: e3, encoding: 'utf8', timeout: 60_000 });
+    expect(res3.status, res3.stderr).toBe(0);
+    h3.tools.thread.get = async () => ({ cost: { tokens: 3_000_000, dollars: '$3.00', own: { tokens: 1_500_000 } }, tasks: [{ label: 'Subagent 2', cost: { tokens: 1_500_000 } }], tasks_total: 1 }) as never;
+    const succ3 = await runPass(h3, { base: 'main', out: passOut3, pass: 'p3', planFlags: ['--depth-floor', 'full'], record: rec3, jam: 'thread_B', step: '9' });
+    expect(succ3).not.toContain('BUDGET_READING_REJECTED');
+    expect(succ3).toContain('NOTE: 9');
+    expect(succ3).toContain('NEXT: judge');
+
+    // 4. Reopening a completed manifest is idempotent (no duplicate reader note, no double-counted panel_readers)
+    const { dir: d4, env: e4 } = passRepo();
+    const rec4 = path.join(d4, '.state/rec4.md');
+    fs.mkdirSync(path.dirname(rec4), { recursive: true });
+    const s4 = spawnSync('bash', ['-c', 'gstack-ship-budget start --record "$1" --mode observe --token-cap 40M --reading 0', '_', rec4], { cwd: d4, env: { ...e4, GSTACK_SHIP_COST_JSON: JSON.stringify({ v: 1, tokens: 0, own: { tokens: 0 }, tasks_total: 0 }) }, encoding: 'utf8', timeout: 60_000 });
+    expect(s4.status).toBe(0);
+    const led4 = /ledger=(\S+)/.exec(s4.stdout)![1]!;
+    const passOut4 = path.join(d4, '.state/run4/p4');
+    const h4 = passHost(d4, e4, { pollsToFinish: 1 });
+    let r4c = 0;
+    h4.tools.thread.get = async () => {
+      r4c++;
+      if (r4c <= 2) return { cost: { tokens: 5_000_000, dollars: '$5.00', own: { tokens: 5_000_000 } }, tasks: [], tasks_total: 0 } as never;
+      return { cost: { tokens: 60_000_000, dollars: '$60.00', own: { tokens: 10_000_000 } }, tasks: [{ label: 'Subagent 1', cost: { tokens: 25_000_000 } }, { label: 'Subagent 2', cost: { tokens: 25_000_000 } }], tasks_total: 2 } as never;
+    };
+    const first4 = await runPass(h4, { base: 'main', out: passOut4, pass: 'p4', planFlags: ['--depth-floor', 'full'], record: rec4, jam: 'thread_4', step: '9' });
+    expect(first4).toContain('STOP: gstack-ship-budget note exited 3');
+    const notesAfterFirst = JSON.parse(fs.readFileSync(led4, 'utf8')).notes.length;
+    expect(spawnSync('bash', ['-c', 'gstack-ship-budget resume --record "$1" --token-cap 100M --approved-by owner --words "raise"', '_', rec4], { cwd: d4, env: e4, encoding: 'utf8', timeout: 60_000 }).status).toBe(0);
+    const second4 = await runPass(h4, { base: 'main', out: passOut4, pass: 'p4', planFlags: ['--depth-floor', 'full'], record: rec4, jam: 'thread_4', step: '9' });
+    expect(second4).toContain('NEXT: judge');
+    const notesAfterSecond = JSON.parse(fs.readFileSync(led4, 'utf8')).notes;
+    expect(notesAfterSecond.length).toBe(notesAfterFirst);
+    // And even if a duplicate keyed note were appended directly, computeScope deduplicates by key
+    const ledger4 = JSON.parse(fs.readFileSync(led4, 'utf8'));
+    ledger4.notes.push(structuredClone(ledger4.notes[0]));
+    fs.writeFileSync(led4, JSON.stringify(ledger4, null, 2));
+    const stopAfter4 = spawnSync('bash', ['-c', 'gstack-ship-budget check-cap --record "$1" --step 11 --reading 105000000', '_', rec4], { cwd: d4, env: { ...e4, GSTACK_SHIP_COST_JSON: JSON.stringify({ v: 1, tokens: 105_000_000, own: { tokens: 10_000_000 }, tasks_total: 3 }) }, encoding: 'utf8', timeout: 60_000 });
+    expect(stopAfter4.status).toBe(3);
+    expect(diagField(stopAfter4.stdout, 'scope')).toContain('panel_readers:50000000(2)');
+
+    // 5. Stale cap-stop-<stage>.json is dropped when owner resumed with higher cap
+    const { dir: d5, env: e5 } = passRepo();
+    const rec5 = path.join(d5, '.state/rec5.md');
+    fs.mkdirSync(path.dirname(rec5), { recursive: true });
+    expect(spawnSync('bash', ['-c', 'gstack-ship-budget start --record "$1" --mode observe --token-cap 50M --reading 1000', '_', rec5], { cwd: d5, env: e5, encoding: 'utf8', timeout: 60_000 }).status).toBe(0);
+    const passOut5 = path.join(d5, '.state/run5/p5');
+    fs.mkdirSync(passOut5, { recursive: true });
+    fs.writeFileSync(path.join(passOut5, 'cap-stop-pass.json'), JSON.stringify(['STOP: reason=budget_exhausted stale']));
+    const h5 = passHost(d5, e5, { pollsToFinish: 1 });
+    h5.tools.thread.get = async () => ({ cost: { tokens: 2_000_000, dollars: '$2.00', own: { tokens: 2_000_000 } }, tasks: [], tasks_total: 0 }) as never;
+    const out5 = await runPass(h5, { base: 'main', out: passOut5, pass: 'p5', planFlags: ['--depth-floor', 'full'], record: rec5, jam: 'thread_5', step: '9' });
+    expect(out5).not.toContain('stale');
+    expect(out5).toContain('NEXT: judge');
+    expect(fs.existsSync(path.join(passOut5, 'cap-stop-pass.json'))).toBe(false);
   }, 180_000);
 });

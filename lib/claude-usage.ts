@@ -43,6 +43,7 @@ export interface ClaudeMeterState {
   root_turns?: number;
   subagent_files?: number;
   by_model?: Record<string, ModelUsageTotals>;
+  attribution_incomplete?: boolean;
 }
 
 export const claudeConfigDir = (env: NodeJS.ProcessEnv = process.env) => env.CLAUDE_CONFIG_DIR || path.join(env.HOME || os.homedir(), '.claude');
@@ -170,6 +171,7 @@ function resetAggregates(state: ClaudeMeterState): void {
   state.root_totals = [0, 0, 0, 0];
   state.root_turns = 0;
   state.by_model = {};
+  state.attribution_incomplete = false;
 }
 
 /** The meter reading: every charge of the bound sessions, and the last root call's charge. */
@@ -177,8 +179,25 @@ export function readClaudeUsage(state: ClaudeMeterState): { total: number; lastC
   const files = state.sessions.flatMap((s, i) => sessionFiles(state.config_dir, s).map((f, j) => ({ f, root: i === 0 && j === 0 })));
   const upgradedV1 = !Array.isArray(state.root_totals) || state.root_totals.length !== 4 || typeof state.root_turns !== 'number' || !state.by_model;
   if (upgradedV1) {
+    const priorKeys: Record<string, number[]> = {};
+    for (const [k, v] of Object.entries(state.keys ?? {})) priorKeys[k] = [...v];
+    const priorLastKey = state.last_key;
     resetAggregates(state);
     for (const again of files) readIncrement(state, again.f, again.root);
+    let lost = false;
+    for (const [k, prev] of Object.entries(priorKeys)) {
+      const cur = state.keys[k];
+      if (!cur) {
+        state.keys[k] = prev;
+        lost = true;
+      } else {
+        for (let i = 0; i < 4; i++) {
+          if ((prev[i] ?? 0) > (cur[i] ?? 0)) { cur[i] = prev[i]!; lost = true; }
+        }
+      }
+    }
+    if (!state.last_key && priorLastKey && state.keys[priorLastKey]) state.last_key = priorLastKey;
+    if (lost) state.attribution_incomplete = true;
   } else {
     for (const { f, root } of files) {
       if (readIncrement(state, f, root)) continue;
@@ -216,18 +235,19 @@ export function claudeCostSnapshot(state: ClaudeMeterState): CostSnapshot {
     if (cost === undefined) { estUsd = null; break; }
     estUsd += cost;
   }
+  const incomplete = state.attribution_incomplete === true;
   return {
     v: 1,
     tokens,
-    list_usd: estUsd === null ? null : +estUsd.toFixed(6),
-    turns: state.root_turns ?? null,
+    list_usd: incomplete || estUsd === null ? null : +estUsd.toFixed(6),
+    turns: incomplete ? null : (state.root_turns ?? null),
     token_kinds: { uncached_input: u, cache_write: cw, cache_read: cr, output: o },
-    own: ownTokens <= tokens ? {
+    own: !incomplete && ownTokens <= tokens ? {
       tokens: ownTokens,
       turns: state.root_turns ?? null,
       token_kinds: { uncached_input: rt[0], cache_write: rt[1], cache_read: rt[2], output: rt[3] },
     } : null,
-    tasks_total: state.subagent_files ?? 0,
+    tasks_total: incomplete ? null : (state.subagent_files ?? 0),
     cost_kind: 'claude_est',
   };
 }

@@ -97,7 +97,7 @@ export interface CloseSummary {
 /** One observation: the run's totals at a program's end, and the readers it dispatched when it measured them. */
 export interface Note {
   step: string; label?: string; at: string; used: number; credits?: number;
-  readers?: { n: number; tokens: number; credits?: number; matched_tokens?: number; matched_n?: number };
+  readers?: { n: number; tokens: number; credits?: number; matched_tokens?: number; matched_n?: number; key?: string };
   calls?: number; cost?: { run_list_usd: number | null; cost_kind?: 'host' | 'claude_est' };
 }
 export interface Sample { id: string; kind: 'step' | 'dispatch'; epoch: number; prior: number; projected: number; actual: number }

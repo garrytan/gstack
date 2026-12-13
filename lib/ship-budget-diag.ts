@@ -377,7 +377,10 @@ export function computeScope(l: Ledger, runTokens: number, cost: RunCost, bounda
   }
   const own = cost.own_tokens;
   const totalSub = own !== null && runTokens >= own ? runTokens - own : null;
-  const readerNotes = (l.notes ?? []).filter(n => n.readers);
+  const rawReaderNotes = (l.notes ?? []).filter(n => n.readers);
+  const keyIdx = new Map<string, number>();
+  rawReaderNotes.forEach((n, idx) => { if (n.readers?.key) keyIdx.set(n.readers.key, idx); });
+  const readerNotes = rawReaderNotes.filter((n, idx) => !n.readers?.key || keyIdx.get(n.readers.key) === idx);
   const lastSnap = boundary === 'pre_panel' && l.cost_snapshot?.last?.epoch === l.meter.epoch ? l.cost_snapshot.last.snapshot : null;
   const inFlightMatched = lastSnap?.panel_matched ?? null;
   const inFlightUnmatched = lastSnap?.panel_unmatched ?? 0;
@@ -698,7 +701,7 @@ export interface CapEval {
 
 /** Read-only candidate cap check on a cloned ledger; returns an apply() hook only when persisting a stop. */
 export function evaluateCapCandidate(l: Ledger, opts: { reading?: number; credits?: number; allowEnvFallback?: boolean }, env: NodeJS.ProcessEnv): CapEval {
-  if (l.mode !== 'observe' || l.cap === null) return { over: false };
+  if (l.mode !== 'observe') return { over: false };
   const curTally = tally(l);
   const trial = structuredClone(l);
   let warn: string | undefined;
@@ -728,19 +731,14 @@ export function evaluateCapCandidate(l: Ledger, opts: { reading?: number; credit
     if (u.total >= (trial.meter.last ?? trial.meter.baseline)) { applyReading(trial, u.total, 'host'); candReading = u.total; candSnap = claudeCostSnapshot(claudeState); }
   }
   const candTally = tally(trial);
-  const over = curTally.used + curTally.unknown > l.cap || candTally.used + candTally.unknown > l.cap;
-  if (!over) return { over: false, ...(warn ? { warn } : {}) };
-  return {
-    over: true,
-    ...(warn ? { warn } : {}),
-    apply: (target: Ledger) => {
-      if (candReading === undefined) return;
-      if (target.meter.contract.meter === 'claude' && claudeState) saveMeterState(meterFile, claudeState);
-      applyReading(target, candReading, target.meter.contract.meter === 'capy' ? 'flag' : 'host');
-      if (candCredits !== undefined) applyCredits(target, candCredits);
-      updateCostLast(target, candSnap);
-    },
-  };
+  const over = l.cap !== null && (curTally.used + curTally.unknown > l.cap || candTally.used + candTally.unknown > l.cap);
+  const apply = candReading !== undefined ? (target: Ledger) => {
+    if (target.meter.contract.meter === 'claude' && claudeState) saveMeterState(meterFile, claudeState);
+    applyReading(target, candReading!, target.meter.contract.meter === 'capy' ? 'flag' : 'host');
+    if (candCredits !== undefined) applyCredits(target, candCredits);
+    updateCostLast(target, candSnap);
+  } : undefined;
+  return { over, ...(warn ? { warn } : {}), ...(apply ? { apply } : {}) };
 }
 
 /** Passive close summary stored in mirrored budget.json for both hit and non-hit runs. */
