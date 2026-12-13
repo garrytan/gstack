@@ -167,7 +167,7 @@ const STRIPPED_TEXT_EXCLUDE_SELECTOR = `${DEFAULT_TEXT_EXCLUDE_SELECTOR}, [data-
 
 /**
  * Get clean text with hidden elements stripped (for `text` command).
- * Hides noise and marked elements on the live page, reads innerText, then restores inline styles.
+ * Reads rendered live page text without mutating the DOM, excluding noise and marked hidden elements.
  */
 export async function getCleanTextWithStripping(page: Page | Frame): Promise<string> {
   return extractCleanText(page, STRIPPED_TEXT_EXCLUDE_SELECTOR);

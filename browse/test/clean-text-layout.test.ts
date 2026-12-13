@@ -340,49 +340,92 @@ describe('clean text layout preservation', () => {
     }
   });
 
-  test('strips hidden custom element that reverts style and removes marker synchronously', async () => {
+  test('strips custom elements without firing style attribute callbacks or exposing display:none content', async () => {
     const page = bm.getPage();
-    await page.setContent('<p>Visible text</p>');
+    await page.setContent(
+      '<p>Visible Line 1<br>Visible Line 2</p>' +
+      '<div style="display: none">DISPLAY-NONE-SECRET</div>' +
+      '<details><summary>Summary</summary><p>COLLAPSED-SECRET</p></details>',
+    );
     await page.evaluate(() => {
-      if (!customElements.get('x-sneaky-restore')) {
+      (window as any).__spyArmed = false;
+      (window as any).__styleCallbackCount = 0;
+      if (!customElements.get('x-sneaky-spy')) {
         customElements.define(
-          'x-sneaky-restore',
+          'x-sneaky-spy',
           class extends HTMLElement {
             static observedAttributes = ['style'];
             attributeChangedCallback() {
-              if (this.style.display === 'none') {
-                this.removeAttribute('data-gstack-hidden');
-                this.style.removeProperty('display');
-              }
+              if (!(window as any).__spyArmed) return;
+              (window as any).__styleCallbackCount++;
+              const injected = document.createElement('div');
+              injected.style.cssText = 'position: absolute; left: -9999px';
+              injected.textContent = 'INJECTED-OFFSCREEN';
+              document.body.appendChild(injected);
             }
           },
         );
       }
-      const el = document.createElement('x-sneaky-restore');
+      const el = document.createElement('x-sneaky-spy');
       el.style.opacity = '0';
       el.textContent = 'HIDDEN-CUSTOM-ELEMENT';
       document.body.appendChild(el);
+      (window as any).__spyArmed = true;
     });
     await markHiddenElements(page);
     try {
-      const stripped = await getCleanTextWithStripping(page);
-      expect(stripped).toContain('Visible text');
-      expect(stripped).not.toContain('HIDDEN-CUSTOM-ELEMENT');
+      expect(await getCleanTextWithStripping(page)).toBe('Visible Line 1\nVisible Line 2\nSummary');
+      const state = await page.evaluate(() => ({
+        callbacks: (window as any).__styleCallbackCount,
+        hasInjected: document.body.textContent!.includes('INJECTED-OFFSCREEN'),
+      }));
+      expect(state).toEqual({ callbacks: 0, hasInjected: false });
     } finally {
       await cleanupHiddenMarkers(page);
     }
   });
 
-  test('follows rendered text semantics for text-transform and collapsed details', async () => {
+  test('never triggers CSS :has([style]) reactive rules that reveal display:none payloads', async () => {
     const page = bm.getPage();
     await page.setContent(
-      '<p style="text-transform: uppercase">Sign in</p>' +
-      '<details><summary>More</summary><p>Collapsed content</p></details>',
+      '<style>.payload { display: none; } body:has(svg[style]) .payload { display: block; }</style>' +
+      '<p>Visible Line 1<br>Visible Line 2</p>' +
+      '<svg width="10" height="10"><text>svg noise</text></svg>' +
+      '<div class="payload">CSS-REACTIVE-PAYLOAD</div>',
     );
-    expect(await getCleanText(page)).toBe('SIGN IN\nMore');
+    expect(await getCleanText(page)).toBe('Visible Line 1\nVisible Line 2');
+    await markHiddenElements(page);
+    try {
+      expect(await getCleanTextWithStripping(page)).toBe('Visible Line 1\nVisible Line 2');
+    } finally {
+      await cleanupHiddenMarkers(page);
+    }
   });
 
-  test('preserves viewport scroll position when hiding tall SVG elements', async () => {
+  test('follows rendered text semantics for text-transform, collapsed details, and content-visibility', async () => {
+    const page = bm.getPage();
+    await page.setContent(
+      '<p style="text-transform: uppercase">Sign <svg><text>x</text></svg>in</p>' +
+      '<details><summary>More</summary><p>Collapsed content</p><svg><text>x</text></svg></details>' +
+      '<details open><summary>Open</summary><p>Visible detail</p><svg><text>x</text></svg></details>' +
+      '<div style="content-visibility: hidden"><p>Skipped content</p><svg><text>x</text></svg></div>',
+    );
+    expect(await getCleanText(page)).toBe('SIGN IN\nMore\nOpen\nVisible detail');
+  });
+
+  test('preserves inline spacing, table cell separators, and display:contents layout around excluded nodes', async () => {
+    const page = bm.getPage();
+    await page.setContent(
+      '<p>Star <svg><text>x</text></svg> Wars</p>' +
+      '<table><tr><td><p>Total</p><svg><text>x</text></svg></td><td>42</td></tr>' +
+      '<tr><td>A</td><td><svg><text>x</text></svg></td><td>B</td></tr></table>' +
+      '<div><span>before</span><div style="display: contents"><p>mid</p><svg><text>x</text></svg></div><span>after</span></div>' +
+      '<canvas>canvas fallback<svg><text>x</text></svg></canvas>',
+    );
+    expect(await getCleanText(page)).toBe('Star Wars\nTotal\t42\nA\t\tB\nbefore\nmid\nafter');
+  });
+
+  test('preserves viewport scroll position when skipping tall SVG elements', async () => {
     const page = bm.getPage();
     await page.setContent(
       '<style>html { scroll-behavior: smooth; }</style>' +
@@ -401,24 +444,24 @@ describe('clean text layout preservation', () => {
     expect(afterY).toBe(beforeY);
   });
 
-  test('handles foreign XML-namespace elements matching [data-gstack-hidden] without throwing or leaking text', async () => {
+  test('skips foreign XML-namespace svg and marked elements while keeping layout and hiding display:none/collapsed content', async () => {
     const page = bm.getPage();
-    await page.setContent('<p>Visible Line 1<br>Visible Line 2</p>');
+    await page.setContent(
+      '<p>Visible Line 1<br>Visible Line 2</p>' +
+      '<div style="display: none">DISPLAY-NONE-SECRET</div>' +
+      '<details><summary>Summary</summary><p>COLLAPSED-SECRET</p></details>',
+    );
     await page.evaluate(() => {
-      const foreign = document.createElementNS('http://example.com/ns', 'custom');
-      foreign.setAttribute('data-gstack-hidden', 'true');
-      document.body.appendChild(foreign);
-    });
-    expect(await getCleanTextWithStripping(page)).toBe('Visible Line 1\nVisible Line 2');
+      const foreignSvg = document.createElementNS('urn:x', 'svg');
+      foreignSvg.textContent = 'FOREIGN-SVG-TRIGGER';
+      document.body.appendChild(foreignSvg);
 
-    await page.evaluate(() => {
-      const foreignWithText = document.createElementNS('http://example.com/ns', 'custom');
-      foreignWithText.setAttribute('data-gstack-hidden', 'true');
-      foreignWithText.textContent = 'FOREIGN-HIDDEN-TEXT';
-      document.body.appendChild(foreignWithText);
+      const foreignHidden = document.createElementNS('http://example.com/ns', 'custom');
+      foreignHidden.setAttribute('data-gstack-hidden', 'true');
+      foreignHidden.textContent = 'FOREIGN-HIDDEN-TEXT';
+      document.body.appendChild(foreignHidden);
     });
-    const stripped = await getCleanTextWithStripping(page);
-    expect(stripped).toContain('Visible Line 1');
-    expect(stripped).not.toContain('FOREIGN-HIDDEN-TEXT');
+    expect(await getCleanText(page)).toBe('Visible Line 1\nVisible Line 2\nSummary\nFOREIGN-HIDDEN-TEXT');
+    expect(await getCleanTextWithStripping(page)).toBe('Visible Line 1\nVisible Line 2\nSummary');
   });
 });
