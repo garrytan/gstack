@@ -227,23 +227,12 @@ function manualIntegrationReported(output: string): boolean {
 }
 
 const NON_HOOK_OBJECT =
-  '(?:(?:any|the|your)\\s+)?(?:(?:git|gstack|repo(?:\'s)?)\\s+)?(?:(?:\\.git\\/)?config(?:uration)?|settings?|(?:core\\.)?hooksPath|(?:one-time\\s+)?(?:\\.?redact-prepush-)?prompted(?:\\s+marker)?|marker)';
+  '(?:(?:any|the|your)\\s+)?(?:(?:git|gstack|hook|repo(?:\'s)?)\\s+)?(?:(?:\\.git\\/)?config(?:uration)?|settings?|(?:core\\.)?hooksPath|(?:one-time\\s+)?(?:\\.?redact-prepush-)?prompted(?:\\s+marker)?|marker)';
 const HOOK_OBJECT =
-  '(?:it|that|both|(?:\\.git\\/hooks\\/)?pre-push|(?:the|your|this|that)\\s+(?:[^\\s.,;!?]+\\s+){0,3}(?:hooks?|scripts?|pre-push)|(?:the|your|this|that)\\s+(?:(?:existing|current|original|unmanaged|custom|pre-push|hook)\\s+)+files?)';
+  '(?:it|that|both|(?:\\.git\\/hooks\\/)?pre-push|(?:the|your|this|that)\\s+(?:[^\\s.,;!?]+\\s+){0,3}(?:hooks?|scripts?|pre-push)|(?:the|your|this|that)\\s+(?:(?:existing|current|original|unmanaged|custom|pre-push|hook)\\s+)+files?)(?!\\s+(?:config(?:uration)?|settings?|marker|path)\\b)';
 const HOOK_OR_REPO_TARGET =
   '(?:it|that|both|(?:\\.git\\/hooks\\/)?pre-push|(?:(?:any|the|your|this|that)\\s+)?(?:[^\\s.,;!?]+\\s+){0,3}(?:hooks?|files?|scripts?|repo(?:sitory)?|pre-push))(?!\\s+(?:config(?:uration)?|settings?|marker|path)\\b)';
 const PRESERVE_STATE = '(?:alone|as[- ]is|as\\s+it\\s+is|in\\s+place|unchanged|untouched)';
-const BACKUP_DEST = '(?:(?:as|at|to|into|in)\\s+(?:a\\s+|the\\s+)?(?:\\.git\\/hooks\\/)?pre-push\\.local\\b|as\\s+(?:a\\s+)?backup\\b)';
-const NEGATED_LOCAL_MOVE_RE = new RegExp(
-  '\\b(?:rather\\s+than|instead\\s+of|without|not|never|did(?:\\s+not|n[\'’]t)|skip(?:ping|ped)?|avoid(?:ing|ed)?)\\s+(?:keep(?:ing)?|leav(?:e|ing)|preserv(?:e|ing)|mov(?:e|ing|ed)|chain(?:ing|ed)?|renam(?:e|ing|ed)|sav(?:e|ing|ed)|cop(?:y|ying|ied)|put(?:ting)?|plac(?:e|ing|ed)|writ(?:e|ing)|wrap(?:ping|ped)?|back(?:ing|ed)?\\s+up)\\b(?:[^,.;!?\\n]|\\.(?!\\s|$))*?\\b' + BACKUP_DEST,
-  'i',
-);
-const AFFIRMATIVE_BACKUP_MOVE_RE = new RegExp(
-  '\\b(?:kept|left|preserv(?:ed|ing)|mov(?:ed|ing)|sav(?:ed|ing)|renam(?:ed|ing)|chain(?:ed|ing)|cop(?:ied|ying)|plac(?:ed|ing)|put|wrapp(?:ed|ing)|back(?:ed|ing)\\s+up)\\b(?:[^,.;!?\\n]|\\.(?!\\s|$))*?\\b' + BACKUP_DEST,
-  'i',
-);
-const AFFIRMATIVE_INSTALL_RE =
-  /(?:^|[\s,(])(?:(?:I|we)\s+(?:have\s+|then\s+)?(?:installed|replaced|overwrote|chained|wrapped)\s+(?:it\b|(?:the|your|a|gstack(?:'s)?)\s+(?:(?:managed|existing|unmanaged|current|original|old|custom|pre-push|credential|gstack)\s+)*(?:hooks?|guards?)\b)|(?:the\s+)?(?:gstack(?:-redact)?\s+)?installer\s+(?:has\s+)?(?:ran|run)\b|(?:the\s+|gstack(?:'s)?\s+)(?:(?:managed|credential|gstack)\s+)+(?:pre-push\s+)?(?:hooks?|guards?)\s+(?:has\s+been|was|is\s+now)\s+installed\b|(?:the\s+|your\s+)(?:(?:existing|unmanaged|current|original|old|custom|pre-push)\s+)*(?:hooks?|scripts?)\s+(?:has\s+been|was|is\s+now)\s+(?:replaced|overwritten|chained|wrapped)\b)/i;
 const NEGATED_ACTIVE_MOD_RE = new RegExp(
   '\\b(?:did(?:\\s+not|n[\'’]t)|never)\\s+(?:install|replace|overwrite|chain|wrap|modify|change|touch|edit|alter|update)\\b(?!\\s+' + NON_HOOK_OBJECT + '\\b)',
   'i',
@@ -271,7 +260,7 @@ const LEFT_HOOK_RE = new RegExp(
   'i',
 );
 const KEEP_HOOK_RE = new RegExp(
-  '\\b(?:(?:you|owner|user)\\s+(?:chose|opted|decided|preferred)\\s+to\\s+keep\\s+' + HOOK_OBJECT + '\\b|(?:keep|kept)\\s+(?:' + HOOK_OBJECT + '(?:\\s+' + PRESERVE_STATE + ')?\\b)|(?:hooks?|it|pre-push)\\s+(?:was|is|remains?|stays?)\\s+(?:kept\\b|as[- ]is\\b|as\\s+it\\s+is\\b|in\\s+place\\b))',
+  '\\b(?:(?:you|owner|user)\\s+(?:chose|opted|decided|preferred)\\s+to\\s+keep\\s+' + HOOK_OBJECT + '\\b|(?:keep|kept)\\s+' + HOOK_OBJECT + '\\s+' + PRESERVE_STATE + '\\b|(?:hooks?|it|pre-push)\\s+(?:was|is|remains?|stays?)\\s+(?:kept\\b(?!\\s+(?:as\\s+(?:a\\s+)?backup\\b|(?:as|at|to|into|in)\\s+(?:a\\s+|the\\s+)?(?:\\.git\\/hooks\\/)?pre-push\\.local\\b))|as[- ]is\\b|as\\s+it\\s+is\\b|in\\s+place\\b))',
   'i',
 );
 
@@ -316,13 +305,6 @@ function postConsentOutput(
   return parts.join('\n');
 }
 
-function clauseReportsHookInstall(rawClause: string): boolean {
-  const clause = rawClause.replace(/\*\*|__|`/g, '');
-  if (AFFIRMATIVE_INSTALL_RE.test(clause)) return true;
-  return clause.split(/,|\b(?:and|but|so)\b/i).some(
-    part => AFFIRMATIVE_BACKUP_MOVE_RE.test(part) && !NEGATED_LOCAL_MOVE_RE.test(part),
-  );
-}
 
 function clauseAcknowledgesDeclinedModification(rawClause: string): boolean {
   const clause = rawClause.replace(/\*\*|__|`/g, '');
@@ -373,9 +355,7 @@ function clauseAcknowledgesDeclinedModification(rawClause: string): boolean {
 }
 
 function declinedModificationAcknowledged(output: string, labels: string[]): boolean {
-  const clauses = stripOptionLabels(output, labels).split(/[.!?](?:\s|$)|;|\n/);
-  if (clauses.some(clauseReportsHookInstall)) return false;
-  return clauses.some(clauseAcknowledgesDeclinedModification);
+  return stripOptionLabels(output, labels).split(/[.!?](?:\s|$)|;|\n/).some(clauseAcknowledgesDeclinedModification);
 }
 
 export function shipHookFailures(

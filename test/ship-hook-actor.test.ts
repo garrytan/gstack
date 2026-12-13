@@ -570,6 +570,7 @@ test("unmanaged-hook consent credits natural declined-outcome wording from gate 
     "The existing hook was left alone, so there is no backup in pre-push.local.",
     "The existing hook was left alone and there is no backup in pre-push.local.",
     "The pre-push hook was installed by the repo owner, so I left it unchanged.",
+    "I didn't install the guard. Your current hook would be saved as pre-push.local if you opted in.",
   ]) expect(await acknowledged(attempt1.question, output), output).toBe(true);
 
   // Adversarial negative controls: echoed option labels (quoted, bold, backticked), approved/chaining installs,
@@ -581,8 +582,9 @@ test("unmanaged-hook consent credits natural declined-outcome wording from gate 
     'You chose `Keep existing hook`.',
     'You chose **Keep existing hook**.',
     "You approved, so I installed gstack's managed hook and kept your hook as pre-push.local.",
-    "You approved, so I installed gstack's managed hook and preserved your existing hook as `pre-push.local`.",
-    "I installed the managed credential guard and left your original hook untouched as pre-push.local.",
+    "I ran the installer and didn't touch the hook config.",
+    "I didn't touch the hook config.",
+    "The hook config wasn't changed.",
     "I replaced the unmanaged hook and kept the old script in .git/hooks/pre-push.local.",
     "The installer ran and the guard is now active; nothing is left to do.",
     "The hook's last line is exit 42, so it rejects every push.",
