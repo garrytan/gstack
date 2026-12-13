@@ -1,8 +1,8 @@
 /**
  * gstack-checks: the inner build-and-verify loop behind /build-check (GST-116).
  *
- * detect: the repo's non-test checks (a CLAUDE.md gstack:verify: line, else its
- * Health Stack section, else manifests). Read-only.
+ * detect: the repo's non-test checks (a CLAUDE.md gstack:verify: line, else a
+ * Health Stack section in CLAUDE.md/AGENTS.md/GEMINI.md, else manifests). Read-only.
  * run: those checks plus the tests pregate's own selector picks, run locally
  * under pregate's supervision. Tests come from lib/pregate only: there is no
  * second selector, so a /build-check selection is the pregate selection. It never
@@ -79,10 +79,23 @@ export function declaredVerify(claudeMd: string): string | null {
   return null;
 }
 
+/** Host instruction files searched for '## Health Stack', in precedence order (CLAUDE.md > AGENTS.md > GEMINI.md). */
+export const HEALTH_STACK_FILES = ['CLAUDE.md', 'AGENTS.md', 'GEMINI.md'] as const;
+const HEALTH_STACK_HEADING = /^##\s+Health Stack\s*$/;
+
+/** First host instruction file containing a '## Health Stack' heading, in precedence order. */
+export function findHealthStackFile(root: string): { file: string; text: string } | null {
+  for (const file of HEALTH_STACK_FILES) {
+    const text = read(path.join(root, file));
+    if (text !== null && text.split(/\r?\n/).some(l => HEALTH_STACK_HEADING.test(l))) return { file, text };
+  }
+  return null;
+}
+
 /** The '## Health Stack' section (/health's own format): '- key: command' rows. 'test' and 'tests' are left to pregate unless keepTests (/health scores them); a repeated key gets -2, -3 so every check has its own name. */
-export function healthStack(claudeMd: string, keepTests = false): Check[] {
-  const lines = claudeMd.split('\n');
-  const start = lines.findIndex(l => /^##\s+Health Stack\s*$/.test(l));
+export function healthStack(claudeMd: string, keepTests = false, source = 'CLAUDE.md Health Stack'): Check[] {
+  const lines = claudeMd.split(/\r?\n/);
+  const start = lines.findIndex(l => HEALTH_STACK_HEADING.test(l));
   if (start < 0) return [];
   const checks: Check[] = [];
   const seen = new Map<string, number>();
@@ -97,7 +110,7 @@ export function healthStack(claudeMd: string, keepTests = false): Check[] {
     while (taken.has(name)) name = `${key}-${++n + 1}`;
     seen.set(key, n);
     taken.add(name);
-    checks.push({ name, command: m[2].replace(/`/g, ''), source: 'CLAUDE.md Health Stack' });
+    checks.push({ name, command: m[2].replace(/`/g, ''), source });
   }
   return checks;
 }
@@ -146,7 +159,7 @@ export function manifestChecks(root: string): Check[] {
   return checks.filter(c => (seen.has(c.name) ? false : (seen.add(c.name), true)));
 }
 
-/** Local test runner declared in CLAUDE.md Health Stack or repository manifests, without inventing commands. */
+/** Local test runner declared in a Health Stack section (CLAUDE.md > AGENTS.md > GEMINI.md) or repository manifests, without inventing commands. */
 export function detectLocalTestRunner(root: string): LocalTestRunner | null {
   const claude = read(path.join(root, 'CLAUDE.md')) ?? '';
   let scripts: Record<string, string> = {};
@@ -160,7 +173,8 @@ export function detectLocalTestRunner(root: string): LocalTestRunner | null {
     return script && typeof scripts[script] === 'string' ? { ...runner, body: scripts[script] } : runner;
   };
   if (!declaredVerify(claude)) {
-    const stackTests = healthStack(claude, true).filter(c => /^(?:test|tests)(?:-\d+)?$/.test(c.name));
+    const found = findHealthStackFile(root);
+    const stackTests = found ? healthStack(found.text, true, `${found.file} Health Stack`).filter(c => /^(?:test|tests)(?:-\d+)?$/.test(c.name)) : [];
     if (stackTests.length === 1) return withBody({ command: stackTests[0]!.command, source: stackTests[0]!.source, kind: 'manifest-script' });
     if (stackTests.length > 1) {
       const steps = stackTests.map(c => withBody({ command: c.command, source: c.source, kind: 'manifest-script' }));
@@ -189,11 +203,11 @@ export function detectLocalTestRunner(root: string): LocalTestRunner | null {
   return null;
 }
 
-/** The non-test checks, in order of authority: a gstack:verify: declaration, a Health Stack section, the manifests. */
+/** The non-test checks, in order of authority: a gstack:verify: declaration, a Health Stack section (CLAUDE.md > AGENTS.md > GEMINI.md), the manifests. */
 export function detectChecks(root: string): Check[] {
-  const claude = read(path.join(root, 'CLAUDE.md')) ?? '';
-  const declared = declaredVerify(claude);
-  const stack = healthStack(claude);
+  const declared = declaredVerify(read(path.join(root, 'CLAUDE.md')) ?? '');
+  const found = declared ? null : findHealthStackFile(root);
+  const stack = found ? healthStack(found.text, false, `${found.file} Health Stack`) : [];
   const checks = declared ? [{ name: 'verify', command: declared, source: 'CLAUDE.md gstack:verify:' }] : stack.length ? stack : manifestChecks(root);
   let scripts: Record<string, string> = {};
   try { scripts = JSON.parse(read(path.join(root, 'package.json')) ?? '{}').scripts ?? {}; } catch { /* no scripts */ }
@@ -207,17 +221,17 @@ export const HEALTH_DIMENSIONS = ['typecheck', 'lint', 'test', 'deadcode', 'shel
 export interface HealthDimensions { checks: Array<{ dimension: string; command: string; source: string }>; missing: Array<{ dimension: string; reason: string }> }
 
 /**
- * /health Step 1, in the directory /health runs from: a Health Stack section row for row (test rows kept; a section with no
+ * /health Step 1, in the directory /health runs from: a Health Stack section (CLAUDE.md > AGENTS.md > GEMINI.md) row for row (test rows kept; a section with no
  * rows still turns auto-detection off), else /health's own presence rules,
  * which may use a tool found on PATH (unlike /build-check's declared-only manifestChecks). Reads files and PATH; runs nothing.
  * test/health-detect-no-loss.test.ts holds these rules to the shell block they replaced.
  */
 export function healthDimensions(root: string, env: NodeJS.ProcessEnv = process.env): HealthDimensions {
-  const claude = read(path.join(root, 'CLAUDE.md')) ?? '';
-  const stack = healthStack(claude, true);
-  if (/^##\s+Health Stack\s*$/m.test(claude)) {
+  const stackFile = findHealthStackFile(root);
+  if (stackFile) {
+    const stack = healthStack(stackFile.text, true, `${stackFile.file} Health Stack`);
     const keys = new Set(stack.map(c => c.name.replace(/-\d+$/, '').replace(/^tests$/, 'test')));
-    return { checks: stack.map(c => ({ dimension: c.name, command: c.command, source: c.source })), missing: HEALTH_DIMENSIONS.filter(d => !keys.has(d)).map(dimension => ({ dimension, reason: stack.length ? 'not in the CLAUDE.md Health Stack section' : 'the CLAUDE.md Health Stack section has no "- key: command" rows' })) };
+    return { checks: stack.map(c => ({ dimension: c.name, command: c.command, source: c.source })), missing: HEALTH_DIMENSIONS.filter(d => !keys.has(d)).map(dimension => ({ dimension, reason: stack.length ? `not in the ${stackFile.file} Health Stack section` : `the ${stackFile.file} Health Stack section has no "- key: command" rows` })) };
   }
   const has = (file: string) => fs.existsSync(path.join(root, file));
   const which = (bin: string) => Bun.which(bin, { PATH: env.PATH ?? '' }) !== null;

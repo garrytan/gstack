@@ -36,7 +36,7 @@ export const EXEMPT_REASONS = ['bug fix', 's1', 'flaky', 'stamp', 'changelog-res
 
 export type PlanDecl =
   | { kind: 'required'; line: string }
-  | { kind: 'approved'; line: string; token: string }
+  | { kind: 'approved'; line: string; token: string; unquotedSpaced?: true; fallbackToken?: string; syntaxError?: string }
   | { kind: 'exempt'; line: string; reason: string };
 export interface PlanRecord { line: string; state: 'approved' | 'exempt'; ref?: string; row_id?: string; row_sha256?: string; reason?: string; resolver: number; from?: 'finish' }
 export interface PlanFailure { code: ResultCodeName; message: string; fix: string }
@@ -46,6 +46,8 @@ const NOT_PLAN_ROW = /\b(ruled_note|gate_disposition|review_loop_grant|review_lo
 const ROW_ID = /^a-[0-9a-f]{12}$/;
 const RECORD_ID = /^r-[0-9a-f]{12}$/;
 const LOCAL_SOURCE = 'state-root config';
+const QUOTED_TAIL = /^(?:\([^)]*\))?[),.;]*$/;
+const PATH_LIKE = /[\\/]/;
 
 /** The opaque id a public Plan line names instead of a run or row id: one approval row, stable as later rows are added. */
 export const planRecordId = (rowId: string) => 'r-' + createHash('sha256').update(`plan-record\0${rowId}`).digest('hex').slice(0, 12);
@@ -87,6 +89,50 @@ export function parsePlanLine(body: string): PlanDecl | null {
   return planLineIn(notes) ?? (notes === body ? null : planLineIn(body));
 }
 
+/** Parse the token after `Plan: approved`, supporting quoted and spaced directory paths and rejecting ambiguous forms. */
+function parseApprovedToken(raw: string): { token: string; unquotedSpaced?: true; fallbackToken?: string; syntaxError?: string } {
+  if (raw[0] === '"' || raw[0] === "'") {
+    const quote = raw[0];
+    const close = raw.indexOf(quote, 1);
+    if (close === -1) {
+      return { token: '', syntaxError: `unclosed ${quote} quote in Plan: approved token; wrap a spaced path in matching quotes or cite the autoplan run id` };
+    }
+    const inner = raw.slice(1, close);
+    const tail = raw.slice(close + 1).trim();
+    if (!inner.trim()) {
+      return { token: '', syntaxError: 'empty quoted token in Plan: approved; pass a run id, row id, or quoted run directory path' };
+    }
+    if (tail && !QUOTED_TAIL.test(tail)) {
+      return { token: '', syntaxError: `unexpected text after quoted Plan: approved token (${tail}); quote the full path or cite the autoplan run id` };
+    }
+    return { token: inner };
+  }
+  if (!/\s/.test(raw)) {
+    if (raw.includes('"') || raw.endsWith("'")) {
+      return { token: '', syntaxError: `unbalanced or embedded quote in Plan: approved token "${raw}"; wrap the whole path in matching quotes or cite the autoplan run id` };
+    }
+    const token = raw.replace(/[),.;]+$/, '');
+    return token ? { token } : { token: '', syntaxError: `invalid Plan: approved token "${raw}"; pass a run id, row id, or quoted run directory path` };
+  }
+  const paren = /^(\S+)\s+\([^)]*\)[),.;]*$/.exec(raw);
+  if (paren) {
+    const head = paren[1]!.replace(/[),.;]+$/, '');
+    if (head && !head.includes('"') && !/(?:^|[\\/])'/.test(head) && !head.endsWith("'")) {
+      if (!PATH_LIKE.test(head)) return { token: head };
+      return { token: raw, unquotedSpaced: true, fallbackToken: head };
+    }
+  }
+  const first = raw.split(/\s+/, 1)[0]!.replace(/[),.;]+$/, '');
+  if (ROW_ID.test(first) || RECORD_ID.test(first)) return { token: first };
+  if (raw.includes('"') || /(?:^|[\\/])'/.test(raw) || raw.endsWith("'")) {
+    return { token: '', syntaxError: `ambiguous quoting in Plan: approved value "${raw}"; wrap the entire path in matching quotes (e.g. Plan: approved: "~/Work Files/autoplan") or cite the autoplan run id` };
+  }
+  if (PATH_LIKE.test(raw)) {
+    return { token: raw, unquotedSpaced: true };
+  }
+  return { token: '', syntaxError: `ambiguous unquoted Plan: approved value "${raw}"; cite one run id, row id, or a quoted run directory path` };
+}
+
 /** The first Plan line in the text, outside code fences. */
 function planLineIn(text: string): PlanDecl | null {
   let fenced = false;
@@ -100,8 +146,8 @@ function planLineIn(text: string): PlanDecl | null {
     if (!/^(approved|exempt|required)(?=[\s:(]|$)/i.test(rest)) continue;
     const record = /^approved\s*\(\s*record\s+(r-[0-9a-f]{12})\s*\)/i.exec(rest);
     if (record) return { kind: 'approved', line, token: record[1]!.toLowerCase() };
-    const approved = /^approved\s*:?\s*(\S+)/i.exec(rest);
-    if (approved) return { kind: 'approved', line, token: approved[1]!.replace(/[),.;]+$/, '') };
+    const approved = /^approved(?:\s*:\s*|\s+)(.+)$/i.exec(rest);
+    if (approved) return { kind: 'approved', line, ...parseApprovedToken(approved[1]!.trim()) };
     const exempt = /^exempt\s*:?\s*(.+)$/i.exec(rest);
     if (exempt) return { kind: 'exempt', line, reason: exempt[1]!.trim() };
     return { kind: 'required', line };
@@ -144,17 +190,49 @@ export function readStore(cwd: string, env: Env): { rows: ApprovalRow[]; dirs: s
 const agentWorded = (r: ApprovalRow & { words_by?: string }) => !!r.words_by || /its own decision \(not the owner's words\)/.test(r.by);
 const rowSha = (r: ApprovalRow) => createHash('sha256').update(JSON.stringify(r)).digest('hex');
 
-function runIdFor(token: string, cwd: string): string {
-  const dir = path.resolve(cwd, token.replace(/^~(?=\/)/, process.env.HOME ?? '~'));
-  if (!token.includes('/')) return token;
+type TokenLookup =
+  | { kind: 'run'; run: string }
+  | { kind: 'none' }
+  | { kind: 'error'; message: string; fix: string };
+
+function resolveRunToken(decl: Extract<PlanDecl, { kind: 'approved' }>, cwd: string, env: Env): TokenLookup {
+  const { token } = decl;
+  if (!/[\\/]/.test(token)) return { kind: 'run', run: token };
+  let expanded = token;
+  if (/^~[\\/]/.test(token)) {
+    const home = env.HOME || (process.platform === 'win32' ? env.USERPROFILE : undefined);
+    if (!home) {
+      return {
+        kind: 'error',
+        message: `${decl.line}: cannot expand "~" in "${token}" because HOME is unset`,
+        fix: 'set HOME, pass an expanded path, or cite the autoplan run id',
+      };
+    }
+    expanded = home + token.slice(1);
+  }
+  const dir = path.resolve(cwd, expanded);
   let run: Record<string, any> = {};
   try { run = JSON.parse(fs.readFileSync(path.join(dir, 'run.json'), 'utf8')); } catch {}
-  if (run.run ?? run.id) return String(run.run ?? run.id);
+  if (run.run ?? run.id) return { kind: 'run', run: String(run.run ?? run.id) };
   const file = path.join(dir, 'decisions.jsonl');
-  if (!fs.existsSync(file)) return path.basename(dir);
-  let runs: Set<string>;
-  try { runs = new Set(fs.readFileSync(file, 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l)?.run).filter((r): r is string => typeof r === 'string' && !!r)); } catch { return ''; }
-  return runs.size === 1 ? [...runs][0]! : runs.size ? '' : path.basename(dir);
+  if (fs.existsSync(file)) {
+    let runs: Set<string>;
+    try { runs = new Set(fs.readFileSync(file, 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l)?.run).filter((r): r is string => typeof r === 'string' && !!r)); } catch { return { kind: 'none' }; }
+    if (runs.size === 1) return { kind: 'run', run: [...runs][0]! };
+    if (runs.size > 1) return { kind: 'none' };
+    return { kind: 'run', run: path.basename(dir) };
+  }
+  if (decl.fallbackToken) {
+    return resolveRunToken({ ...decl, token: decl.fallbackToken, unquotedSpaced: undefined, fallbackToken: undefined }, cwd, env);
+  }
+  if (decl.unquotedSpaced) {
+    return {
+      kind: 'error',
+      message: `${decl.line}: unquoted path with spaces "${token}" did not match a run directory (missing run.json or decisions.jsonl)`,
+      fix: 'wrap a spaced path in matching quotes (e.g. Plan: approved: "~/Work Files/autoplan") or cite the autoplan run id',
+    };
+  }
+  return { kind: 'run', run: path.basename(dir) };
 }
 
 /** Resolve a Plan line against the approval store; `changedOnly` lists the PR's changed paths for the changelog-only exemption. */
@@ -197,6 +275,16 @@ function gateState(rows: ApprovalRow[], run: string): { row: ApprovalRow } | { c
 
 /** The approved branch of resolvePlan: a row id or a run id against the store. */
 function resolveApproved(decl: Extract<PlanDecl, { kind: 'approved' }>, o: { cwd: string; env: Env }): PlanResolution {
+  if (decl.syntaxError) {
+    return {
+      ok: false,
+      failure: {
+        code: 'PLAN_UNRESOLVED',
+        message: `${decl.line}: ${decl.syntaxError}`,
+        fix: 'cite one run id, row id, or a quoted run directory path (e.g. Plan: approved: "~/Work Files/autoplan")',
+      },
+    };
+  }
   const store = readStore(o.cwd, o.env);
   if (!store) return { ok: false, failure: { code: 'PLAN_STORE_UNAVAILABLE', message: `${decl.line}: no approval store on this machine (the state root's approvals and every mirror are missing)`, fix: 'run this where the plan was approved, or gstack-approvals sync on the lane machine, then rerun' } };
   let row: ApprovalRow | undefined;
@@ -208,7 +296,14 @@ function resolveApproved(decl: Extract<PlanDecl, { kind: 'approved' }>, o: { cwd
     if (!row) return { ok: false, failure: { code: 'PLAN_UNRESOLVED', message: `${decl.line}: no approval row ${decl.token} in ${store.dirs.join(', ')}`, fix: 'record the owner\'s words with gstack-approvals add (or import --autoplan), then cite the row id it prints' } };
     if (NOT_PLAN_ROW.test(row.ask) || NOT_PLAN_ROW.test(row.scope)) return { ok: false, failure: { code: 'PLAN_UNRESOLVED', message: `${decl.line}: row ${byRecord ? `behind ${decl.token}` : row.id} is a ruling or grant, not a plan approval`, fix: 'cite the row that recorded the owner\'s plan approval' } };
   }
-  const run = row ? /^autoplan:(.+)@gate_rev=\d+$/.exec(row.source)?.[1] : runIdFor(decl.token, o.cwd);
+  let run: string | undefined;
+  if (row) {
+    run = /^autoplan:(.+)@gate_rev=\d+$/.exec(row.source)?.[1];
+  } else {
+    const looked = resolveRunToken(decl, o.cwd, o.env);
+    if (looked.kind === 'error') return { ok: false, failure: { code: 'PLAN_UNRESOLVED', message: looked.message, fix: looked.fix } };
+    if (looked.kind === 'run') run = looked.run;
+  }
   if (run) {
     const gate = gateState(store.rows, run);
     const where = byRecord ? `record ${decl.token}` : `autoplan run ${run}`;

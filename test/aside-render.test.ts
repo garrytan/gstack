@@ -102,6 +102,37 @@ describe('aside-render: generated script follows the Aside contract', () => {
     expect(tail[0]).toBe('await closeTab(pg);');
     expect(tail[1]).toBe(`console.log(${JSON.stringify(RENDER_SENTINEL)});`);
   });
+
+  test('rejects height without width and non-positive viewport dimensions while preserving width-only 4:3 and explicit WxH', () => {
+    expect(() => buildRenderScript('http://127.0.0.1:1/x.html', {
+      file: '/x.html',
+      steps: [{ kind: 'screenshot', out: '/tmp/h.png', height: 360 }],
+    })).toThrow('height requires width');
+    expect(() => buildRenderScript('http://127.0.0.1:1/x.html', {
+      file: '/x.html',
+      steps: [{ kind: 'eval', expression: '1', height: 360 }],
+    })).toThrow('height requires width');
+    expect(() => buildRenderScript('http://127.0.0.1:1/x.html', {
+      file: '/x.html',
+      steps: [{ kind: 'screenshot', out: '/tmp/w0.png', width: 0 }],
+    })).toThrow('width must be a positive number');
+    expect(() => buildRenderScript('http://127.0.0.1:1/x.html', {
+      file: '/x.html',
+      steps: [{ kind: 'screenshot', out: '/tmp/h0.png', width: 800, height: 0 }],
+    })).toThrow('height must be a positive number');
+
+    const widthOnly = buildRenderScript('http://127.0.0.1:1/x.html', {
+      file: '/x.html',
+      steps: [{ kind: 'screenshot', out: '/tmp/w.png', width: 800 }],
+    });
+    expect(widthOnly).toContain('"width":800,"height":600');
+
+    const explicit = buildRenderScript('http://127.0.0.1:1/x.html', {
+      file: '/x.html',
+      steps: [{ kind: 'screenshot', out: '/tmp/wh.png', width: 800, height: 360 }],
+    });
+    expect(explicit).toContain('"width":800,"height":360');
+  });
 });
 
 /** The same spec both engines must satisfy: PDF, sized JPEG, eval-to-file (200KB string + data URL), inline eval. */
@@ -250,6 +281,20 @@ describe('aside-render: browse fallback — command builders (pure)', () => {
     expect(r.engine).toBe('browse');
     expect(r.error?.startsWith(NO_BROWSER)).toBe(true);
     expect(r.error).toContain('./setup');
+  });
+
+  test('renderWithAside refuses height without width before spawning Aside', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aside-height-only-'));
+    const html = path.join(dir, 'doc.html');
+    fs.writeFileSync(html, '<!doctype html><title>Doc</title>');
+    try {
+      const r = await renderWithAside({ file: html, steps: [{ kind: 'screenshot', out: path.join(dir, 'h.png'), height: 360 }] });
+      expect(r.ok).toBe(false);
+      expect(r.engine).toBe('aside');
+      expect(r.error).toContain('height requires width');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -879,6 +924,19 @@ describe.skipIf(!HERMETIC)('aside-render: renderWithBrowse — daemon CLI contra
     expect(lines.filter((l) => l.startsWith('screenshot ')), dump).toEqual(lines.filter((l) => /^screenshot --viewport \S+\/gstack-render-0\.jpg --tab-id 7$/.test(l)));
     expect(lines.filter((l) => l.startsWith('screenshot ')).length, dump).toBe(1);
     expect(lines.indexOf(`viewport 1280x720 ${T}`), dump).toBeGreaterThan(lines.indexOf(`viewport 375x600 --scale 2 ${T}`));
+  });
+
+  test('height without width fails fast before spawning browse (both screenshot and eval steps)', async () => {
+    for (const step of [
+      { kind: 'screenshot' as const, out: path.join(outDir, 'h.png'), fullPage: false, height: 360 },
+      { kind: 'eval' as const, expression: 'document.title', height: 360 },
+    ]) {
+      const r = await renderWithBrowse({ file: doc, steps: [step] }, fake());
+      expect(r.ok).toBe(false);
+      expect(r.engine).toBe('browse');
+      expect(r.error).toContain('height requires width');
+      expect(readLines(log)).toEqual([]);
+    }
   });
 
   test('a cold daemon ("Unable to connect" on the first newtab) is retried once and the render proceeds', async () => {

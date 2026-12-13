@@ -80,15 +80,16 @@ C="$HOME/.claude/skills/gstack/bin/gstack-checks"; "$C" detect --for health
 ```
 
 It reads files and PATH only and runs nothing. A `## Health Stack` section in
-CLAUDE.md wins: its rows come back as they are, and auto-detection is skipped.
-Each `DIMENSION <name> <command>  (<source>)` line is a tool to run in Step 2.
-`DIMENSION <name> none  (<reason>)` means that category is unavailable: record it
-as `SKIPPED` with the reason. A `gbrain` command keeps its `timeout 5s`.
+the repo's instruction file (such as CLAUDE.md; checked in order across Claude,
+Agents, and Gemini files) wins: its rows come back as they are, and auto-detection
+is skipped. Each `DIMENSION <name> <command>  (<source>)` line is a tool to run in
+Step 2. `DIMENSION <name> none  (<reason>)` means that category is unavailable:
+record it as `SKIPPED` with the reason. A `gbrain` command keeps its `timeout 5s`.
 
 Use Glob to search for shell scripts:
 - `**/*.sh` (shell scripts in the repo)
 
-After auto-detection (no line's source is `CLAUDE.md Health Stack`), present the detected tools via AskUserQuestion:
+After auto-detection (no line's source ends with `Health Stack`), present the detected tools via AskUserQuestion:
 
 "I detected these health check tools for this project:
 

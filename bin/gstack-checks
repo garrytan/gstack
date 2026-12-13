@@ -10,7 +10,7 @@ const USAGE = `Usage: gstack-checks <detect|trust|run|status|quick> [options]
 
   detect                 list the checks run would execute and whether they are trusted (reads files only)
   detect --for health    /health's dimensions: DIMENSION <name> <command>  (<source>), or DIMENSION <name> none
-                         (<reason>); a CLAUDE.md Health Stack section wins (reads files and PATH only)
+                         (<reason>); a Health Stack section in CLAUDE.md, AGENTS.md, or GEMINI.md wins (reads files and PATH only)
   trust                  trust the current command set for this repo (checks, the pregate runner and its
                          selection manifest commands); any change to one of them needs trust again
   run [--only a,b] [--allow-repo-commands] [--timeout <s>]
