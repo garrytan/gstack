@@ -1,0 +1,1 @@
+- Clarified the Forced-CRITICAL checklist rule so revalidated explicit Skips in `/gstack-ship` (this invocation, unchanged code) skip only repeat questions and requeueing while keeping the defect CRITICAL and unresolved in counts, status, `findings`, and the report (and keeping prior Skips out of standalone `/review`), fixing the `ship-skipped-queued-finding` flake.
