@@ -178,7 +178,10 @@ caught on another crew's PRs.
    `pr_rounds=` but don't count against it. A fix at the cap gets one read-only
    full review of the final head (GST-3562 A), and a fix after that review stops
    for the lane's Captain. The stop is the lane's or Captain's call, never an owner ask
-   ([troubleshooting](../crew/docs/troubleshooting.md#pr-round-cap)).
+   ([troubleshooting](../crew/docs/troubleshooting.md#pr-round-cap)); before raising any
+   stop or follow-up escalation, audit existing receipts, prior findings (including triaged
+   or dismissed notes), CI status, and remaining commitments against the actual diff so valid
+   evidence is not discarded or re-paid.
 5. **Read-only final review.** A PR that already had two full rounds and whose
    own code changed since still gets one full review of its final head. It has
    no fix round: below-floor findings ship as notes, and a blocker (open or

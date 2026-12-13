@@ -331,9 +331,16 @@ largest prefix that fits and prints `ADMIT: k of n (remaining=<roles>)`. `gstack
 after the run stopped. The cap admits work; it cannot stop a turn already running, so the
 overshoot is bounded by the misprojection of work admitted before the stop.
 
-**Fix.** The run ended status=incomplete with a resumable record. Raising the cap is the
-owner's call: run the printed `RECOVER:` line; its resume needs
-`--approved-by <who> --words "<their words>"`.
+**Fix.** The run ended status=incomplete with a resumable record. Before resuming or asking
+for a raise, audit what spend bought against existing receipts, prior findings (including
+triaged notes), CI status, and remaining commitments, and fix any underlying defect or
+waste first. Under a crew, routine in-scope engineering cap adjustments within crew share
+belong to the Captain (and crew share gaps go to the workflow/org orchestrator), never an
+owner picker; escalate to the owner only for an explicit owner-set cap or restriction,
+external spend, or another owner-only hold (or when running without a Captain). Run the
+printed `RECOVER:` line through the supported resume command with
+`--approved-by <who> --words "<their words>"` naming the authorizing Captain or owner (no
+self-approval or bypass).
 
 <a id="budget-reading-missing"></a>
 ### `gstack-ship-budget: ... (BUDGET_READING_MISSING)`
@@ -417,7 +424,7 @@ and actual value. Main moving alone keeps the merge base and never refuses. Exit
 wrote its return with status=refused.
 
 **Fix.** The parent reconciles the refusal and regenerates the handoff at the current tree
-(`gstack-ship-budget handoff ...`) or stops. The reconcile stops the run (`reason=child_refused`): every check refuses until a regenerated child reconciles complete or the owner runs `gstack-ship-budget resume`.
+(`gstack-ship-budget handoff ...`) or stops. The reconcile stops the run (`reason=child_refused`): every check refuses until a regenerated child reconciles complete or the authorizing Captain or owner runs `gstack-ship-budget resume`.
 
 ## Unattended runs and artifacts
 

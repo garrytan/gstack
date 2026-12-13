@@ -2061,7 +2061,7 @@ a later head is a new row. Its `by` is the ruler and its `recorded_at` the time.
 **owner** and a crew's **Captain/controller** are distinct roles
 ([captain.md](../crew/docs/captain.md#roles)). Under crew policy, shipping past
 a genuine blocking finding (or anything touching owner-only boundaries such as
-product/behaviour, security exposure, or budgets) is a **cited owner approval**:
+product/behaviour, security exposure, or explicit owner-set caps and external spend) is a **cited owner approval**:
 the controller asks the owner and relays the owner's exact words (`--words`),
 names the owner (`--by`), and cites the message (`--owner-ref`) rather than
 ruling in its own voice. An automated Captain/controller may record a ruling in
