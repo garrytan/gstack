@@ -1,0 +1,1 @@
+- **Prevent `windows-scoped-tests` timeouts on Windows pull requests:** The scoped Windows CI shard now runs its changed test files serially (`GSTACK_FREE_JOBS=1`) with a 15-minute wall-clock timeout (`--wall-timeout 900`), avoiding 4-way NTFS and git contention and premature 360-second kills inside the 20-minute job.
