@@ -464,4 +464,150 @@ describe('clean text layout preservation', () => {
     expect(await getCleanText(page)).toBe('Visible Line 1\nVisible Line 2\nSummary\nFOREIGN-HIDDEN-TEXT');
     expect(await getCleanTextWithStripping(page)).toBe('Visible Line 1\nVisible Line 2\nSummary');
   });
+
+  test('preserves block boundaries inside inline wrappers on both icon-svg and filtered paths', async () => {
+    const page = bm.getPage();
+    for (const svg of ['<svg></svg>', '<svg><text>DROP</text></svg>']) {
+      await page.setContent(
+        '<a href="#a"><div>Apple</div></a><a href="#b"><div>Banana</div></a>' + svg,
+      );
+      expect(await getCleanText(page)).toBe('Apple\nBanana');
+
+      await page.setContent(
+        '<div>' + svg + '<span><div>Title</div></span>Body</div>',
+      );
+      expect(await getCleanText(page)).toBe('Title\nBody');
+
+      await page.setContent(
+        '<div>' + svg + '<p style="display: inline-block">First</p><p style="display: inline-block">Second</p></div>',
+      );
+      expect(await getCleanText(page)).toBe('First\nSecond');
+
+      await page.setContent(
+        '<a href="#a"><span>Before</span><svg style="display: block"></svg></a>After' + svg,
+      );
+      expect(await getCleanText(page)).toBe('Before\nAfter');
+    }
+  });
+
+  test('ignores formatting whitespace between table cells when rows contain excluded elements', async () => {
+    const page = bm.getPage();
+    for (const svg of ['<svg></svg>', '<svg><text>DROP</text></svg>']) {
+      await page.setContent(
+        '<table>\n  <tbody>\n    <tr>\n      <td>Total' + svg + '</td>\n      <td>42</td>\n    </tr>\n    <tr>\n      <td>Tax</td>\n      <td>3</td>\n    </tr>\n  </tbody>\n</table>',
+      );
+      expect(await getCleanText(page)).toBe('Total\t42\nTax\t3');
+
+      await page.setContent(
+        '<table><tr><td>A' + svg + '</td>\n  <td style="visibility: hidden">H</td>\n  <td>B</td></tr></table>',
+      );
+      expect(await getCleanText(page)).toBe('A\tB');
+
+      await page.setContent(
+        '<div style="display: table-cell">Left</div>\n  <div style="display: table-cell">Right</div>' + svg,
+      );
+      expect(await getCleanText(page)).toBe('Left\tRight');
+    }
+  });
+
+  test('preserves layout separation created by flex, grid, and block-level excluded elements', async () => {
+    const page = bm.getPage();
+    for (const svg of ['<svg></svg>', '<svg><text>DROP</text></svg>']) {
+      await page.setContent(
+        '<div style="display: flex; flex-direction: column">Price' + svg + '$10</div>',
+      );
+      expect(await getCleanText(page)).toBe('Price\n$10');
+
+      await page.setContent(
+        '<div style="display: grid">Price' + svg + '$10</div>',
+      );
+      expect(await getCleanText(page)).toBe('Price\n$10');
+
+      const inner = svg === '<svg></svg>' ? '' : '<text>DROP</text>';
+      await page.setContent(
+        '<p>Price<svg style="display: block">' + inner + '</svg>$10</p>',
+      );
+      expect(await getCleanText(page)).toBe('Price\n$10');
+    }
+
+    await page.setContent(
+      '<div style="display: flex; flex-direction: column">Price<span style="opacity: 0">HIDDEN</span>$10</div>',
+    );
+    await markHiddenElements(page);
+    try {
+      expect(await getCleanTextWithStripping(page)).toBe('Price\n$10');
+    } finally {
+      await cleanupHiddenMarkers(page);
+    }
+  });
+
+  test('keeps visible <object> fallback content while omitting loaded <object> fallback children', async () => {
+    const page = bm.getPage();
+    for (const svg of ['<svg></svg>', '<svg><text>DROP</text></svg>']) {
+      await page.setContent('<object><p>Fallback text</p></object>' + svg);
+      expect(await getCleanText(page)).toBe('Fallback text');
+
+      await page.setContent('<object><p>Fallback' + svg + ' text</p></object>');
+      expect(await getCleanText(page)).toBe('Fallback text');
+
+      await page.setContent(
+        '<object type="image/svg+xml" data="data:image/svg+xml,<svg xmlns=http://www.w3.org/2000/svg></svg>"><p>Unrendered' +
+          svg +
+          '</p></object>',
+      );
+      await page.waitForTimeout(80);
+      expect(await getCleanText(page)).toBe('');
+    }
+  });
+
+  test('preserves word boundaries for text-transform: capitalize and locale-aware casing', async () => {
+    const page = bm.getPage();
+    for (const svg of ['<svg></svg>', '<svg><text>DROP</text></svg>']) {
+      await page.setContent(
+        '<p style="text-transform: capitalize"><b>head</b>phones' + svg + '</p>' +
+        '<p style="text-transform: capitalize"><b>head</b><span>phones</span>' + svg + '</p>' +
+        '<p style="text-transform: capitalize"><b>don</b>\x27t stop' + svg + '</p>' +
+        '<p lang="tr" style="text-transform: uppercase">istanbul' + svg + '</p>' +
+        '<p lang="tr" style="text-transform: lowercase">İSTANBUL I' + svg + '</p>' +
+        '<p lang="tr" style="text-transform: capitalize">istanbul' + svg + '</p>',
+      );
+      expect(await getCleanText(page)).toBe(
+        'Headphones\nHeadphones\nDon\x27t Stop\nİSTANBUL\nistanbul ı\nİstanbul',
+      );
+    }
+  });
+
+  test('omits hidden <br> breaks while keeping visible <br> inside hidden ancestors', async () => {
+    const page = bm.getPage();
+    for (const svg of ['<svg></svg>', '<svg><text>DROP</text></svg>']) {
+      await page.setContent(
+        '<p>a<br style="visibility: hidden">b' + svg + '</p>' +
+        '<p>c<br style="visibility: collapse">d' + svg + '</p>' +
+        '<div style="visibility: hidden"><span style="visibility: visible">e<br>f</span>' + svg + '</div>',
+      );
+      expect(await getCleanText(page)).toBe('ab\ncd\ne\nf');
+    }
+  });
+
+  test('handles deep DOM nesting iteratively without stack overflow on the filtered path', async () => {
+    const page = bm.getPage();
+    await page.setContent('<div>Top</div><div id="nest"></div>');
+    await page.evaluate(() => {
+      let cur = document.getElementById('nest')!;
+      for (let i = 0; i < 600; i++) {
+        const d = document.createElement('div');
+        cur.appendChild(d);
+        cur = d;
+      }
+      const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      t.textContent = 'DROP';
+      s.appendChild(t);
+      cur.appendChild(s);
+      const p = document.createElement('p');
+      p.textContent = 'Bottom';
+      cur.appendChild(p);
+    });
+    expect(await getCleanText(page)).toBe('Top\nBottom');
+  });
 });
