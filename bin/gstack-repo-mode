@@ -161,7 +161,7 @@ if [ -f "$CACHE_FILE" ]; then
 fi
 
 _rm_has_ref() {
-  local _ref="$1" _val="" _pr_sha="" _pr_ref=""
+  local _ref="$1" _val=""
   if [ -L "$_RM_COMMON_DIR/$_ref" ]; then
     git rev-parse --verify "$_ref" &>/dev/null
     return
@@ -176,13 +176,8 @@ _rm_has_ref() {
     return
   fi
   if [ -f "$_RM_COMMON_DIR/packed-refs" ]; then
-    while IFS=' ' read -r _pr_sha _pr_ref; do
-      case "$_pr_sha" in '#'*|'^'*|'') continue ;; esac
-      if [ "$_pr_ref" = "$_ref" ]; then
-        [[ "$_pr_sha" =~ ^[0-9a-f]{40}$ || "$_pr_sha" =~ ^[0-9a-f]{64}$ ]]
-        return
-      fi
-    done < "$_RM_COMMON_DIR/packed-refs" 2>/dev/null || true
+    git rev-parse --verify "$_ref" &>/dev/null
+    return
   fi
   return 1
 }
