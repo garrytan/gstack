@@ -40,8 +40,9 @@
  * (GST-1616); a snapshot of another run, one without `edited`, or one whose
  * HEAD is not an ancestor of HEAD is refused. --carry-stopped <the Prepare
  * snapshot of an audit of this run that stopped before its post snapshot>, at
- * this audit's HEAD, adds that audit with its edits read as what changed
- * between the two Prepare snapshots (GST-3502).
+ * this audit's HEAD or across clean base merges with an unchanged branch diff
+ * and clean working trees, adds that audit with its edits read as what changed
+ * between the two Prepare snapshots (empty across a clean base merge).
  *
  * compare re-reads the same state and prints one JSON object: whether HEAD or
  * the index changed, which recorded paths' content changed or disappeared, and
@@ -71,6 +72,7 @@
 import { spawnSync } from '../lib/spawn-sync';
 import { isWtreeCachePath } from '../lib/wtree-cache';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { baseContainsHead } from '../lib/default-base';
 import { baseArg } from '../lib/gate-diff/git';
@@ -220,16 +222,222 @@ function carried(prior: Record<string, any>, file: string, post: { audit_id: str
   return [...(Array.isArray(prior.earlier) ? prior.earlier : []), { run_id: prior.run_id, audit_id: prior.audit_id, head: prior.head, edited: prior.edited }];
 }
 
+const shortSha = (rev: unknown) => String(rev ?? '').slice(0, 12);
+const isSha = (rev: unknown): rev is string => typeof rev === 'string' && /^[0-9a-f]{40,64}$/.test(rev);
+const gitEnv = () => ({ ...process.env, GIT_OPTIONAL_LOCKS: '0' });
+
+function isCommit(rev: unknown): rev is string {
+  if (!isSha(rev)) return false;
+  const r = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${rev}^{commit}`], { encoding: 'utf8', env: gitEnv(), timeout: 60_000 });
+  return r.status === 0 && r.stdout.trim() === rev;
+}
+
+function isAncestor(ancestor: string, descendant: string): boolean {
+  return spawnSync('git', ['merge-base', '--is-ancestor', ancestor, descendant], { env: gitEnv(), timeout: 60_000 }).status === 0;
+}
+
+type TreeEntry = { mode: string; sha: string };
+type SymlinkTarget =
+  | { kind: 'entry'; path: string; entry: TreeEntry }
+  | { kind: 'dir' }
+  | { kind: 'loop' }
+  | { kind: 'notdir' }
+  | { kind: 'missing'; path: string }
+  | { kind: 'external'; viaSymlink: boolean };
+
+function isIgnored(p: string): boolean {
+  if (!p || path.isAbsolute(p) || p.split('/').some(s => !s || s === '.' || s === '..') || p === '.git' || p.startsWith('.git/')) return false;
+  return spawnSync('git', ['check-ignore', '--no-index', '-q', '--', p], { env: gitEnv(), timeout: 60_000 }).status === 0;
+}
+
+function coreSymlinksEnabled(): boolean {
+  const r = spawnSync('git', ['config', '--type=bool', 'core.symlinks'], { encoding: 'utf8', env: gitEnv(), timeout: 60_000 });
+  return r.status !== 0 || r.stdout.trim() !== 'false';
+}
+
+function resolveTreeSymlink(tree: Map<string, TreeEntry>, startPath: string, symlinks: boolean): SymlinkTarget {
+  const queue = startPath.split('/');
+  const resolved: string[] = [];
+  let hops = 0;
+  while (queue.length > 0) {
+    const seg = queue.shift()!;
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      if (!resolved.length) return { kind: 'external', viaSymlink: hops > 0 };
+      resolved.pop();
+      continue;
+    }
+    resolved.push(seg);
+    const cur = resolved.join('/');
+    const entry = tree.get(cur);
+    if (symlinks && entry?.mode === '120000') {
+      if (++hops > 40) return { kind: 'loop' };
+      const blob = spawnSync('git', ['cat-file', 'blob', entry.sha], { encoding: 'utf8', env: gitEnv(), timeout: 60_000, maxBuffer: 1024 * 1024 });
+      if (blob.status !== 0) return { kind: 'external', viaSymlink: true };
+      const target = blob.stdout;
+      if (!target || target.startsWith('/') || target.includes('\0')) return { kind: 'external', viaSymlink: true };
+      if (target.endsWith('/') && queue.length === 0) return { kind: 'dir' };
+      resolved.pop();
+      queue.unshift(...target.split('/'));
+      continue;
+    }
+    if (entry && queue.length > 0) {
+      return entry.mode === '160000' ? { kind: 'external', viaSymlink: hops > 0 } : { kind: 'notdir' };
+    }
+  }
+  const finalPath = resolved.join('/');
+  if (!finalPath) return { kind: 'dir' };
+  const finalEntry = tree.get(finalPath);
+  if (finalEntry) return { kind: 'entry', path: finalPath, entry: finalEntry };
+  const prefix = finalPath + '/';
+  for (const k of tree.keys()) if (k.startsWith(prefix)) return { kind: 'dir' };
+  return { kind: 'missing', path: finalPath };
+}
+
+function holdsBlob(rev: string, p: string, entry: TreeEntry, want: unknown): boolean {
+  if (entry.mode === '160000') return want === null;
+  if (entry.sha === want) return true;
+  if (typeof want !== 'string') return false;
+  const out = spawnSync('git', ['cat-file', '--filters', `${rev}:${p}`], { env: gitEnv(), timeout: 60_000, maxBuffer: 256 * 1024 * 1024 });
+  return out.status === 0 && new Bun.CryptoHasher('sha1').update(`blob ${out.stdout.length}\0`).update(out.stdout).digest('hex') === want;
+}
+
+function holdsAtCommit(rev: string, tree: Map<string, TreeEntry>, p: string, want: unknown, otherHashes: Record<string, unknown>, symlinks: boolean): boolean {
+  if (want !== null && !isSha(want)) return false;
+  if (!p || path.isAbsolute(p) || p.split('/').includes('..')) return false;
+  const entry = tree.get(p);
+  if (entry && entry.mode !== '120000') return holdsBlob(rev, p, entry, want);
+  if (entry && !symlinks) return want === entry.sha;
+  const target = resolveTreeSymlink(tree, p, symlinks);
+  if (target.kind === 'entry') return holdsBlob(rev, target.path, target.entry, want);
+  if (target.kind === 'dir' || target.kind === 'loop' || target.kind === 'notdir') return want === null;
+  if (want === null) return true;
+  if (target.kind === 'missing') return isIgnored(target.path) && Object.hasOwn(otherHashes, p) && otherHashes[p] === want;
+  return target.viaSymlink && Object.hasOwn(otherHashes, p) && otherHashes[p] === want;
+}
+
+function assertCleanSnapshot(snap: Record<string, any>, other: Record<string, any>, label: string, rev: string, file: string, symlinks: boolean): void {
+  const list = (v: unknown): v is string[] => Array.isArray(v) && v.every(p => typeof p === 'string');
+  if (!list(snap.index) || !list(snap.staged) || !list(snap.unstaged) || !list(snap.untracked)) {
+    throw new Error(`--carry-stopped ${file}: ${label} at HEAD ${shortSha(rev)} is missing working-tree state (index, staged, unstaged, untracked)`);
+  }
+  if (snap.staged.length || snap.unstaged.length || snap.untracked.length) {
+    throw new Error(`--carry-stopped ${file}: ${label} at HEAD ${shortSha(rev)} was taken on a dirty working tree (staged=${snap.staged.length} unstaged=${snap.unstaged.length} untracked=${snap.untracked.length}): carrying a stopped audit across a base merge requires a clean working tree (do not reset or clean; stop and escalate)`);
+  }
+  const tree = new Map<string, TreeEntry>();
+  for (const line of nul(git(['ls-tree', '-r', '-z', rev]))) {
+    const tab = line.indexOf('\t');
+    if (tab < 0) continue;
+    const [mode, , sha] = line.slice(0, tab).split(' ');
+    if (mode && sha) tree.set(line.slice(tab + 1), { mode, sha });
+  }
+  const seen = new Set<string>();
+  if (snap.index.length !== tree.size || snap.index.some(line => {
+    const tab = line.indexOf('\t');
+    if (tab < 0) return true;
+    const [mode, sha, stage] = line.slice(0, tab).split(' ');
+    const p = line.slice(tab + 1);
+    const entry = tree.get(p);
+    if (stage !== '0' || !entry || entry.mode !== mode || entry.sha !== sha || seen.has(p)) return true;
+    seen.add(p);
+    return false;
+  })) {
+    throw new Error(`--carry-stopped ${file}: ${label} at HEAD ${shortSha(rev)} recorded an index HEAD does not hold: carrying a stopped audit across a base merge requires a clean working tree (do not reset or clean; stop and escalate)`);
+  }
+  for (const [p, want] of Object.entries(snap.hashes)) {
+    if (!holdsAtCommit(rev, tree, p, want, other.hashes, symlinks)) {
+      throw new Error(`--carry-stopped ${file}: ${label} at HEAD ${shortSha(rev)} recorded ${p} with content HEAD does not hold (or an unverified/changed non-tracked or symlink target): carrying a stopped audit across a base merge requires a clean working tree with no unrecorded edits (do not reset or clean; stop and escalate)`);
+    }
+  }
+}
+
+function wholePatchId(from: string, to: string): string | null {
+  const env = gitEnv();
+  const diff = spawnSync('git', ['-c', 'core.quotepath=off', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--binary', '--full-index', '--unified=3', from, to], { env, timeout: 120_000, maxBuffer: 256 * 1024 * 1024 });
+  if (diff.status !== 0) return null;
+  if (!diff.stdout.length) return '';
+  const pid = spawnSync('git', ['patch-id', '--verbatim'], { input: diff.stdout, encoding: 'utf8', env, timeout: 120_000, maxBuffer: 16 * 1024 * 1024 });
+  if (pid.status !== 0) return null;
+  const id = pid.stdout.trim().split(/\s+/)[0] ?? '';
+  return id || null;
+}
+
 /**
- * An audit of this run that stopped (blocked) before its post snapshot (GST-3502), from its Prepare snapshot: its edits are what changed
- * between that snapshot and this re-audit's Prepare snapshot at the same HEAD, so receipt write resets them like a carried audit's.
+ * Verify that moving from a stopped audit's Prepare HEAD to the re-audit's Prepare HEAD added only clean base merge(s)
+ * with clean working trees at both snapshots and zero change to the branch's own diff against base.
  */
-function stoppedAudit(prepare: Record<string, any>, file: string, post: { audit_id: string; run_id?: string; head: string }, pre: Record<string, any>): { run_id: string; audit_id: string; head: string; edited: Edited } {
+function verifyCleanBaseMerge(prepare: Record<string, any>, pre: Record<string, any>, postBase: string, file: string): void {
+  const from = prepare.head;
+  const to = pre.head;
+  if (!isCommit(from)) throw new Error(`--carry-stopped ${file} was taken at HEAD ${shortSha(from)}, which is not a commit in this repository`);
+  if (!isCommit(to)) throw new Error(`--carry-stopped ${file}: this audit's HEAD ${shortSha(to)} is not a commit in this repository`);
+  if (!isAncestor(from, to)) throw new Error(`--carry-stopped ${file} was taken at HEAD ${shortSha(from)}, which is not an ancestor of this audit's HEAD ${shortSha(to)}`);
+  if (!isCommit(prepare.base) || !isCommit(pre.base)) throw new Error(`--carry-stopped ${file}: missing or invalid base commit in Prepare snapshot`);
+  if (!isAncestor(prepare.base, postBase)) throw new Error(`--carry-stopped ${file} was taken against base ${shortSha(prepare.base)}, which is not an ancestor of base ${shortSha(postBase)}`);
+  const chain = git(['rev-list', '--first-parent', '--parents', `${from}..${to}`]).split('\n').filter(Boolean).map(l => l.split(' '));
+  if (!chain.length || chain.at(-1)![1] !== from) throw new Error(`--carry-stopped ${file}: HEAD ${shortSha(to)}'s first-parent history does not run back to the stopped audit's HEAD ${shortSha(from)}`);
+  const objectsDir = path.resolve(git(['rev-parse', '--git-path', 'objects']).trim());
+  const tmpObj = fs.mkdtempSync(path.join(os.tmpdir(), 'docs-candidate-merge-'));
+  const existingAlt = process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
+  const mergeEnv = {
+    ...gitEnv(),
+    GIT_OBJECT_DIRECTORY: tmpObj,
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: existingAlt ? `${objectsDir}${path.delimiter}${existingAlt}` : objectsDir,
+  };
+  try {
+    for (const [commit, ...parents] of chain) {
+      const c = shortSha(commit);
+      if (parents.length !== 2) throw new Error(`--carry-stopped ${file}: commit ${c} after the stopped audit's HEAD ${shortSha(from)} is not a base merge`);
+      const missingBase = !isAncestor(parents[1]!, postBase) ? postBase : !isAncestor(parents[1]!, pre.base) ? pre.base : null;
+      if (missingBase) {
+        throw new Error(`--carry-stopped ${file}: merge ${c} after HEAD ${shortSha(from)} brings in ${shortSha(parents[1]!)}, which base ${shortSha(missingBase)} does not hold`);
+      }
+      const replay = spawnSync('git', ['merge-tree', '--write-tree', '--no-messages', parents[0]!, parents[1]!], { encoding: 'utf8', env: mergeEnv, timeout: 120_000 });
+      if (replay.status === 1) throw new Error(`--carry-stopped ${file}: merge ${c} after HEAD ${shortSha(from)} had conflicts, so its resolution cannot be carried`);
+      if (replay.status !== 0) {
+        const detail = (replay.stderr || '').trim().split('\n')[0];
+        throw new Error(`--carry-stopped ${file}: git merge-tree --write-tree could not replay merge ${c} after HEAD ${shortSha(from)} (git 2.39 or later${detail ? `: ${detail}` : ''})`);
+      }
+      const tree = git(['rev-parse', `${commit}^{tree}`]).trim();
+      if (replay.stdout.split('\n')[0]!.trim() !== tree) throw new Error(`--carry-stopped ${file}: merge ${c} after HEAD ${shortSha(from)} holds edits outside a clean base merge`);
+    }
+  } finally {
+    fs.rmSync(tmpObj, { recursive: true, force: true });
+  }
+  const symlinks = coreSymlinksEnabled();
+  assertCleanSnapshot(prepare, pre, 'the stopped Prepare snapshot', from, file, symlinks);
+  assertCleanSnapshot(pre, prepare, "this audit's Prepare snapshot", to, file, symlinks);
+  const mb = (rev: string): string | null => {
+    const r = spawnSync('git', ['merge-base', '--all', postBase, rev], { encoding: 'utf8', env: gitEnv(), timeout: 60_000 });
+    const bases = r.status === 0 ? r.stdout.trim().split('\n').filter(Boolean) : [];
+    return bases.length === 1 ? bases[0]! : null;
+  };
+  const [fromBase, toBase] = [mb(from), mb(to)];
+  if (!fromBase || !toBase) throw new Error(`--carry-stopped ${file}: cannot resolve a unique merge base with ${shortSha(postBase)} for HEAD ${shortSha(from)} and HEAD ${shortSha(to)}`);
+  const ownBefore = nul(git(['diff', '--name-only', '-z', '--no-renames', fromBase, from])).sort();
+  const ownAfter = nul(git(['diff', '--name-only', '-z', '--no-renames', toBase, to])).sort();
+  if (ownBefore.length !== ownAfter.length || ownBefore.some((p, i) => p !== ownAfter[i])) {
+    throw new Error(`--carry-stopped ${file}: the branch's own diff paths changed between HEAD ${shortSha(from)} and HEAD ${shortSha(to)}`);
+  }
+  const [beforePid, afterPid] = [wholePatchId(fromBase, from), wholePatchId(toBase, to)];
+  if (beforePid === null || afterPid === null) throw new Error(`--carry-stopped ${file}: could not compute the branch's patch-id between HEAD ${shortSha(from)} and HEAD ${shortSha(to)} (git 2.39 or later required for patch-id --verbatim)`);
+  if (beforePid !== afterPid) throw new Error(`--carry-stopped ${file}: the branch's own patch changed between HEAD ${shortSha(from)} and HEAD ${shortSha(to)}`);
+}
+
+/**
+ * An audit of this run that stopped (blocked) before its post snapshot, from its Prepare snapshot: at the same HEAD,
+ * its edits are what changed between that snapshot and this re-audit's Prepare snapshot; across clean base merge(s)
+ * with clean working trees and an unchanged branch diff, its edits are empty so attempt-2 recovery can carry it.
+ */
+function stoppedAudit(prepare: Record<string, any>, file: string, post: { audit_id: string; run_id?: string; head: string; base: string }, pre: Record<string, any>): { run_id: string; audit_id: string; head: string; edited: Edited } {
   if (!sameRun(prepare.run_id, post.run_id)) throw new Error(`--carry-stopped ${file} is audit ${prepare.audit_id} of another /ship run (${prepare.run_id ?? 'no --run'}), not ${post.run_id}`);
   if (prepare.audit_id === post.audit_id) throw new Error(`--carry-stopped ${file} is this audit (${post.audit_id}), not an earlier one`);
   if (prepare.edited !== undefined || prepare.earlier !== undefined) throw new Error(`--carry-stopped ${file} is a post snapshot: carry it with --carry`);
-  if (prepare.head !== pre.head) throw new Error(`--carry-stopped ${file} was taken at HEAD ${String(prepare.head).slice(0, 12)}, not this audit's HEAD ${String(pre.head).slice(0, 12)}: a stopped audit is carried only at the HEAD the re-audit read`);
-  return { run_id: prepare.run_id, audit_id: prepare.audit_id, head: prepare.head, edited: auditEdits({ ...prepare, audit_id: post.audit_id, run_id: post.run_id }, file, { ...post, hashes: pre.hashes }).edited };
+  if (prepare.head === pre.head) {
+    return { run_id: prepare.run_id, audit_id: prepare.audit_id, head: prepare.head, edited: auditEdits({ ...prepare, audit_id: post.audit_id, run_id: post.run_id }, file, { ...post, hashes: pre.hashes }).edited };
+  }
+  verifyCleanBaseMerge(prepare, pre, post.base, file);
+  return { run_id: prepare.run_id, audit_id: prepare.audit_id, head: prepare.head, edited: {} };
 }
 
 /** Each field compare needs that the record lacks or types wrongly; empty for a valid record. */
