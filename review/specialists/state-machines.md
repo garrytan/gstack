@@ -1,7 +1,7 @@
 # State Machine Round-Trip Specialist Review Checklist
 
 Scope: When SCOPE_STATE_MACHINE=true (`gstack-state-matrix detect`: the diff adds or changes a proposal, hold or approval state machine)
-Output: one matrix record per state machine, then one finding per gap, each a JSON object on its own line.
+Output: one matrix record per state machine, then either one finding per gap (each a JSON object on its own line) or, when every cell is covered with zero findings, literal `NO FINDINGS` on its own closing line.
 
 Matrix record (not a finding; the parent checks it with `gstack-state-matrix check`):
 {"specialist":"state-machines","matrix":{"machine":"name (path)","kinds":["kind",...],"actions":["accept","drop",...],"cells":[{"kind":"kind","action":"accept","row":"the resulting rows after the action","test":"path/to/test:LINE"}]}}
@@ -10,6 +10,7 @@ Use `"test":null` for a cell no test covers.
 Finding schema:
 {"severity":"CRITICAL","confidence":N,"path":"file","line":N,"category":"state-matrix","summary":"untested cell: <kind> × <action> → <row>","fix":"...","fingerprint":"path:state-matrix:<kind>:<action>","specialist":"state-machines","cell":{"kind":"<kind>","action":"<action>"}}
 Optional: test_stub, evidence.
+If the diff adds or changes at least one state machine and every cell is covered with zero findings: output the matrix record(s) followed by `NO FINDINGS` on its own closing line (never output `NO FINDINGS` alongside findings).
 If the diff adds or changes no proposal, hold or approval state machine: output `NO FINDINGS` and nothing else.
 
 ---
@@ -59,4 +60,4 @@ that proves it, so the untested cells are named before merge.
 - Never mark a cell covered because a sibling kind's test passes through the same
   function.
 - Never drop a kind or action from the lists to shrink the matrix.
-- Never output prose; the parent parses JSON lines only.
+- Never output prose; the parent parses JSON lines plus an optional closing `NO FINDINGS` line when there are zero findings.

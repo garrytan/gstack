@@ -1238,3 +1238,142 @@ describe('the REVIEWED_TREE line as GBRA-218 readers wrote it (GST-776)', () => 
     expect(right.stdout).toStartWith('COLLECT: reader=specialist/testing findings=0 ');
   });
 });
+
+describe('state-machines specialist clean output contract across check, collect, and verify', () => {
+  const STATE_MATRIX_BIN = path.join(ROOT, 'bin', 'gstack-state-matrix');
+
+  function makeStateMachineSession(outputText: string) {
+    const out = tmp();
+    const ledger = path.join(out, 'review-ledger.jsonl');
+    const merged = path.join(out, 'merged.jsonl');
+    const renderRes = run(['render', '--role', 'specialist', '--name', 'state-machines', '--out', out, '--diff-base', SHA]);
+    expect(renderRes.status, renderRes.stderr).toBe(0);
+    const briefFile = field(renderRes.stdout, 'file');
+    const brief = fs.readFileSync(briefFile, 'utf8');
+    expect(brief).toContain('followed by `NO FINDINGS` on its own closing line');
+    const sentRes = run(['sent', '--ledger', ledger, '--role', 'specialist', '--name', 'state-machines', '--sent', briefFile]);
+    expect(sentRes.status, sentRes.stderr).toBe(0);
+    const replyFile = path.join(out, 'state-machines.out');
+    fs.writeFileSync(replyFile, outputText);
+    const col = spawnSync(BIN, ['collect', '--ledger', ledger, '--role', 'specialist', '--name', 'state-machines', '--output', replyFile, '--merged', merged], { cwd: ROOT, env: STATE_ENV, encoding: 'utf8', timeout: 60_000 });
+    if (fs.existsSync(merged) && fs.readFileSync(merged, 'utf8').trim() === '') {
+      const judged = path.join(out, 'judged.jsonl');
+      const j = spawnSync(BIN, ['judge', '--ledger', ledger, '--merged', merged, '--judged', judged], { cwd: ROOT, env: STATE_ENV, encoding: 'utf8', timeout: 60_000 });
+      expect(j.status, j.stdout + j.stderr).toBe(0);
+    }
+    const ver = spawnSync(BIN, ['verify', '--ledger', ledger], { cwd: ROOT, env: STATE_ENV, encoding: 'utf8', timeout: 60_000 });
+    const check = spawnSync(STATE_MATRIX_BIN, ['check', replyFile, '--repo', ROOT], { cwd: ROOT, env: STATE_ENV, encoding: 'utf8', timeout: 60_000 });
+    return { col, ver, check, merged };
+  }
+
+  const validMatrix = (rowText = 'hold created; target active') => JSON.stringify({
+    specialist: 'state-machines',
+    matrix: {
+      machine: 'approval holds (lib/state-matrix.ts)',
+      kinds: ['hold_add'],
+      actions: ['accept', 'drop'],
+      cells: [
+        { kind: 'hold_add', action: 'accept', row: rowText, test: 'test/state-matrix.test.ts:1' },
+        { kind: 'hold_add', action: 'drop', row: 'no hold created; proposal dropped', test: 'test/state-matrix.test.ts:1' },
+      ],
+    },
+  });
+
+  test('positive: valid state-matrix JSON + trailing NO FINDINGS passes check, collect, and verify', () => {
+    const reply = `${treeLineOf(ROOT)}REVIEW_VERDICT: blocking=0\n${validMatrix('HIGH priority hold accepted; CRITICAL alert cleared')}\nNO FINDINGS\n`;
+    const { col, ver, check, merged } = makeStateMachineSession(reply);
+    expect(check.status, check.stdout + check.stderr).toBe(0);
+    expect(check.stdout).toMatch(/^STATE_MATRIX_CHECK: ok machines=1$/m);
+    expect(col.status, col.stdout + col.stderr).toBe(0);
+    expect(col.stdout).toContain('COLLECT: reader=specialist/state-machines findings=0');
+    expect(ver.status, ver.stdout + ver.stderr).toBe(0);
+    expect(ver.stdout).toContain('VERIFY: clean briefs=1 outputs=1');
+    expect(fs.readFileSync(merged, 'utf8').trim()).toBe('');
+  });
+
+  test('negative 1: valid state-matrix JSON without NO FINDINGS fails collect/verify as no_finding_no_clean_marker even with HIGH/CRITICAL in cell text', () => {
+    for (const rowText of [
+      'hold accepted; target row kept',
+      'HIGH priority hold accepted; CRITICAL escalation cleared',
+    ]) {
+      const reply = `${treeLineOf(ROOT)}REVIEW_VERDICT: blocking=0\n${validMatrix(rowText)}\n`;
+      const { col, ver, check, merged } = makeStateMachineSession(reply);
+      expect(check.status, check.stdout + check.stderr).toBe(0);
+      expect(col.status).toBe(1);
+      expect(col.stdout).toContain('COLLECT_NOT_REVIEWED: reader=specialist/state-machines');
+      expect(ver.status).toBe(1);
+      expect(ver.stdout).toContain('no_finding_no_clean_marker');
+      expect(ver.stdout).toContain('VERIFY: dirty');
+      expect(fs.readFileSync(merged, 'utf8').trim()).toBe('');
+    }
+  });
+
+  test('negative 2: valid state-matrix JSON + finding + NO FINDINGS fails state-matrix check as contradictory-no-findings and preserves the finding in merged.jsonl', () => {
+    const finding = JSON.stringify({
+      severity: 'CRITICAL',
+      confidence: 95,
+      path: 'lib/state-matrix.ts',
+      line: 10,
+      category: 'state-matrix',
+      summary: 'wrong row: hold_add × accept deletes target instead of keeping it',
+      fix: 'Keep target row active on accept.',
+      fingerprint: 'lib/state-matrix.ts:state-matrix:wrong-row:hold_add:accept',
+      specialist: 'state-machines',
+      cell: { kind: 'hold_add', action: 'accept' },
+    });
+    const reply = `${treeLineOf(ROOT)}REVIEW_VERDICT: blocking=0\n${validMatrix()}\n${finding}\nNO FINDINGS\n`;
+    const { col, check, merged } = makeStateMachineSession(reply);
+    expect(check.status).toBe(1);
+    expect(check.stdout).toMatch(/^STATE_MATRIX_GAP: contradictory-no-findings /m);
+    expect(col.status).toBe(0);
+    expect(col.stdout).toContain('COLLECT: reader=specialist/state-machines findings=1');
+    const lines = readJsonl<MergedLine>(merged);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]!.label).toBe('CRITICAL');
+    expect(lines[0]!.raw).toContain('wrong row: hold_add × accept');
+  });
+
+  test('negative 3: NO FINDINGS + valid matrix + MISSING_REQUIRED_INPUT still fails closed across collect, verify, and state-matrix check', () => {
+    const reply = `${treeLineOf(ROOT)}REVIEW_VERDICT: blocking=0\n${validMatrix()}\nMISSING_REQUIRED_INPUT: branch diff unreadable\nNO FINDINGS\n`;
+    const { col, ver, check } = makeStateMachineSession(reply);
+    expect(check.status).toBe(1);
+    expect(check.stdout).toMatch(/^STATE_MATRIX_GAP: unparsed-line /m);
+    expect(col.status).toBe(1);
+    expect(col.stdout).toContain('COLLECT_NOT_REVIEWED: reader=specialist/state-machines');
+    expect(col.stdout).toContain('missing_required_input=');
+    expect(ver.status).toBe(1);
+    expect(ver.stdout).toContain('missing_required_input');
+    expect(ver.stdout).toContain('VERIFY: dirty');
+  });
+
+  test('negative 4: empty body (REVIEW_VERDICT blocking=0 alone) fails both state-matrix check (empty-output) and collect/verify (no_finding_no_clean_marker)', () => {
+    const reply = `${treeLineOf(ROOT)}REVIEW_VERDICT: blocking=0\n`;
+    const { col, ver, check } = makeStateMachineSession(reply);
+    expect(check.status).toBe(1);
+    expect(check.stdout).toMatch(/^STATE_MATRIX_GAP: empty-output /m);
+    expect(col.status).toBe(1);
+    expect(col.stdout).toContain('COLLECT_NOT_REVIEWED: reader=specialist/state-machines');
+    expect(ver.status).toBe(1);
+    expect(ver.stdout).toContain('no_finding_no_clean_marker');
+    expect(ver.stdout).toContain('VERIFY: dirty');
+  });
+
+  test('negative 5: untested or invalid matrix cell + NO FINDINGS still fails state-matrix check', () => {
+    const untestedMatrix = JSON.stringify({
+      specialist: 'state-machines',
+      matrix: {
+        machine: 'approval holds (lib/state-matrix.ts)',
+        kinds: ['hold_add'],
+        actions: ['accept', 'drop'],
+        cells: [
+          { kind: 'hold_add', action: 'accept', row: 'hold created; target active', test: 'test/state-matrix.test.ts:1' },
+          { kind: 'hold_add', action: 'drop', row: 'no hold created; proposal dropped', test: null },
+        ],
+      },
+    });
+    const reply = `${treeLineOf(ROOT)}REVIEW_VERDICT: blocking=0\n${untestedMatrix}\nNO FINDINGS\n`;
+    const { check } = makeStateMachineSession(reply);
+    expect(check.status).toBe(1);
+    expect(check.stdout).toMatch(/^STATE_MATRIX_GAP: unreported hold_add×drop /m);
+  });
+});

@@ -161,11 +161,15 @@ function readChecklists(raw: string): Array<{ name: string; content: string }> {
 
 const OFF_CHECKOUT_CLAUDE_REF_RE = /~\/\.claude\/skills\/gstack\//;
 const DISPATCHED_BOUNDARY_NOTE = 'Note: In this dispatched review, stay strictly inside the checkout boundary above: do not read or execute off-checkout `~/.claude/skills/gstack/` paths referenced below; the parent has already scoped this pass, so apply the checklist categories directly to the changed files in this checkout.';
+const STATE_MACHINES_CLEAN_NOTE = 'Note: When this diff adds or changes one or more state machines and every cell is covered with zero findings, output the required matrix JSON line(s) followed by `NO FINDINGS` on its own closing line (never omit `NO FINDINGS` on a clean diff, and never output `NO FINDINGS` alongside findings).';
 
 function formatChecklists(items: ReadonlyArray<{ name: string; content: string }>): string {
   return items.map(c => {
-    const note = OFF_CHECKOUT_CLAUDE_REF_RE.test(c.content) ? `${DISPATCHED_BOUNDARY_NOTE}\n\n` : '';
-    return `## Required checklist: ${c.name}\n\n${note}${c.content}`;
+    const notes: string[] = [];
+    if (OFF_CHECKOUT_CLAUDE_REF_RE.test(c.content)) notes.push(DISPATCHED_BOUNDARY_NOTE);
+    if (c.name === 'state-machines') notes.push(STATE_MACHINES_CLEAN_NOTE);
+    const prefix = notes.length ? `${notes.join('\n\n')}\n\n` : '';
+    return `## Required checklist: ${c.name}\n\n${prefix}${c.content}`;
   }).join('\n\n');
 }
 

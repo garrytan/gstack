@@ -332,6 +332,7 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean): 
       try {
         const o = JSON.parse(t) as Record<string, unknown>;
         if (typeof o.severity === 'string') { current = push(o.severity, t, [], o.severity); continue; }
+        if (o && typeof o === 'object' && !Array.isArray(o) && o.severity === undefined && o.specialist === 'state-machines' && o.matrix && typeof o.matrix === 'object' && !Array.isArray(o.matrix)) { current = null; continue; }
       } catch { /* prose that starts with a brace */ }
     }
     const detail = listItem && /^[-*+]\s/.test(t) && !locus && !label && !section && !!current && !current.list && !current.fields.size;
