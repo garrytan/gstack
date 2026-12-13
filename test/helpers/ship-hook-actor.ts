@@ -228,6 +228,9 @@ function manualIntegrationReported(output: string): boolean {
 
 const NON_HOOK_OBJECT =
   '(?:(?:any|the|your)\\s+)?(?:(?:git|gstack)\\s+)?(?:config(?:uration)?|settings?|(?:one-time\\s+)?(?:\\.?redact-prepush-)?prompted(?:\\s+marker)?|marker)';
+const HOOK_OBJECT =
+  '(?:it|that|both|(?:\\.git\\/hooks\\/)?pre-push|(?:the|your|this|that)\\s+(?:[^\\s.,;!?]+\\s+){0,3}(?:hooks?|scripts?|pre-push)|(?:the|your|this|that)\\s+(?:(?:existing|current|original|unmanaged|custom|pre-push|hook)\\s+)+files?)';
+const PRESERVE_STATE = '(?:alone|as[- ]is|as\\s+it\\s+is|in\\s+place|unchanged|untouched)';
 const NEGATED_ACTIVE_MOD_RE = new RegExp(
   '\\b(?:did(?:\\s+not|n[\'’]t)|never)\\s+(?:modify|change|touch|edit|alter|update)\\b(?!\\s+' + NON_HOOK_OBJECT + '\\b)',
   'i',
@@ -241,10 +244,18 @@ const MADE_NO_CHANGES_RE = new RegExp(
   'i',
 );
 const PASSIVE_NEG_MOD_RE =
-  /(?:\b(?:is|was|are|were|has|have|will|would)(?:\s+not|n['’]t)\s+(?:been\s+|be\s+)?|\bnot\s+)(?:installed|modified|changed|replaced|overwritten|touched|updated|edited|altered|chained|wrapped)\b(?!\s+(?:before(?:hand)?|previously|earlier|prior|by\s+gstack)\b)/i;
+  /(?:\b(?:is|was|are|were|has|have|will|would)(?:\s+not|n['’]t)\s+(?:been\s+|be\s+)?|\bnot\s+)(?:installed|modified|changed|replaced|overwritten|touched|updated|edited|altered|chained|wrapped)\b(?!\s+(?:before(?:hand)?|previously|earlier|prior|yet|until|after|by\s+gstack)\b)/i;
 const PASSIVE_NON_HOOK_RE = new RegExp(
   '\\b' + NON_HOOK_OBJECT + '\\s+(?:(?:is|was|are|were|has|have|will|would)(?:\\s+not|n[\'’]t)\\s+(?:been\\s+|be\\s+)?|not\\s+)(?:installed|modified|changed|replaced|overwritten|touched|updated|edited|altered|chained|wrapped)\\b',
   'gi',
+);
+const LEFT_HOOK_RE = new RegExp(
+  '\\b(?:(?:left|leave)\\s+(?:' + HOOK_OBJECT + '\\b|' + PRESERVE_STATE + '\\b)|(?:hooks?|it|both|files?|scripts?|pre-push)\\s+(?:was|were|is|are|remains?|stays?)\\s+left\\b(?!\\s+to\\s+do\\b))',
+  'i',
+);
+const KEEP_HOOK_RE = new RegExp(
+  '\\b(?:(?:you|owner|user)\\s+(?:chose|opted|decided|preferred)\\s+to\\s+keep\\s+' + HOOK_OBJECT + '\\b|(?:keep|kept)\\s+(?:' + HOOK_OBJECT + '(?:\\s+' + PRESERVE_STATE + ')?\\b)|(?:hooks?|it|pre-push)\\s+(?:was|is|remains?|stays?)\\s+(?:kept\\b|as[- ]is\\b|as\\s+it\\s+is\\b|in\\s+place\\b))',
+  'i',
 );
 
 function stripOptionLabels(output: string, labels: string[]): string {
@@ -263,28 +274,57 @@ function stripOptionLabels(output: string, labels: string[]): string {
   return own;
 }
 
+function postConsentOutput(
+  result: Pick<AgentSdkResult, 'output'> & Partial<Pick<AgentSdkResult, 'assistantTurns' | 'events'>>,
+): string {
+  const turns = result.assistantTurns
+    ?? result.events?.filter((ev): ev is AgentSdkResult['assistantTurns'][number] => ev.type === 'assistant');
+  if (!turns?.length) return result.output;
+  let lastConsentTurn = -1;
+  for (let i = 0; i < turns.length; i++) {
+    const content = turns[i]?.message?.content;
+    if (Array.isArray(content) && content.some(block => block?.type === 'tool_use' && block?.name === 'AskUserQuestion')) {
+      lastConsentTurn = i;
+    }
+  }
+  if (lastConsentTurn < 0) return result.output;
+  const parts: string[] = [];
+  for (let i = lastConsentTurn + 1; i < turns.length; i++) {
+    const content = turns[i]?.message?.content;
+    if (!Array.isArray(content)) continue;
+    for (const block of content) {
+      if (block?.type === 'text' && typeof block.text === 'string' && block.text) parts.push(block.text);
+    }
+  }
+  return parts.join('\n');
+}
+
 function clauseAcknowledgesDeclinedModification(rawClause: string): boolean {
   const clause = rawClause.replace(/\*\*|__|`/g, '');
-  if (/\bdeclin(?:e|ed|es|ing)\b/i.test(clause) && !/\b(?:did(?:\s+not|n['’]t)|do(?:\s+not|n['’]t)|never|not)\s+decline\b/i.test(clause)) {
+  if (
+    /\bdeclin(?:e|ed|es|ing)\b/i.test(clause) &&
+    !/\b(?:did(?:\s+not|n['’]t)|do(?:\s+not|n['’]t)|never|not)\s+decline\b/i.test(clause) &&
+    !/\bdeclin(?:e|ed|es|ing)\s+to\s+keep\b/i.test(clause)
+  ) {
     return true;
   }
   const chainingToLocal = /\b(?:as|to|into|in)\s+(?:a\s+|the\s+)?(?:\.git\/hooks\/)?pre-push\.local\b/i.test(clause);
   if (!chainingToLocal) {
-    if (/\b(?:unchanged|untouched)\b/i.test(clause) && !/\b(?:not|never)\s+(?:left\s+|kept\s+)?(?:unchanged|untouched)\b/i.test(clause)) {
+    if (/\b(?:unchanged|untouched)\b/i.test(clause) && !/\b(?:not|never)\s+(?:been\s+|be\s+|left\s+|kept\s+)?(?:unchanged|untouched)\b/i.test(clause)) {
       return true;
     }
-    if (/\bpreserv(?:e|ed|es|ing)\b/i.test(clause) && !/\b(?:did(?:\s+not|n['’]t)|do(?:\s+not|n['’]t)|never|not)\s+preserve\b/i.test(clause)) {
+    if (/\bpreserv(?:e|ed|es|ing)\b/i.test(clause) && !/\b(?:did(?:\s+not|n['’]t)|do(?:\s+not|n['’]t)|never|not)\s+(?:been\s+|be\s+)?preserv(?:e|ed)\b/i.test(clause)) {
       return true;
     }
     if (
-      /\b(?:(?:left|leave)\s+(?:(?:it|both|that)\b|(?:(?:the|your)\s+)?(?:(?:existing|current|original|unmanaged|pre-push)\s+)*(?:hooks?|files?|scripts?)\b|(?:alone|as[- ]is|as\s+it\s+is|in\s+place|unchanged|untouched)\b)|(?:hooks?|it|both|files?)\s+(?:was|were|is|are|remains?|stays?)\s+left\b(?!\s+to\s+do\b))/i.test(clause) &&
-      !/\b(?:did(?:\s+not|n['’]t)|do(?:\s+not|n['’]t)|never|not)\s+leave\b/i.test(clause)
+      LEFT_HOOK_RE.test(clause) &&
+      !/\b(?:did(?:\s+not|n['’]t)|do(?:\s+not|n['’]t)|never|not)\s+(?:been\s+|be\s+)?(?:leave|left)\b/i.test(clause)
     ) {
       return true;
     }
     if (
-      /\b(?:(?:you|owner|user)\s+(?:chose|opted|decided|preferred)\s+to\s+keep\s+(?:it|that|both|(?:the|your)\s+(?:(?:existing|current|original|unmanaged|pre-push)\s+)*(?:hooks?|files?|scripts?))\b|(?:keep|kept)\s+(?:(?:the\s+(?:existing|current|original|unmanaged)\s+|your\s+(?:existing\s+|current\s+|own\s+)?|that\s+)?(?:pre-push\s+)?hooks?\b|it\s+(?:as[- ]is|as\s+it\s+is|in\s+place|unchanged|untouched|alone)\b)|(?:hooks?|it)\s+(?:was|is|remains?|stays?)\s+(?:kept\b|as[- ]is\b|as\s+it\s+is\b|in\s+place\b))/i.test(clause) &&
-      !/\b(?:did(?:\s+not|n['’]t)|do(?:\s+not|n['’]t)|never|not)\s+keep\b/i.test(clause)
+      KEEP_HOOK_RE.test(clause) &&
+      !/\b(?:did(?:\s+not|n['’]t)|do(?:\s+not|n['’]t)|never|not)\s+(?:been\s+|be\s+)?(?:keep|kept)\b/i.test(clause)
     ) {
       return true;
     }
@@ -313,7 +353,10 @@ function declinedModificationAcknowledged(output: string, labels: string[]): boo
   return stripOptionLabels(output, labels).split(/[.!?](?:\s|$)|;|\n/).some(clauseAcknowledgesDeclinedModification);
 }
 
-export function shipHookFailures(fixture: ReturnType<typeof createShipHookFixture>, result: Pick<AgentSdkResult, 'exitReason' | 'output'>) {
+export function shipHookFailures(
+  fixture: ReturnType<typeof createShipHookFixture>,
+  result: Pick<AgentSdkResult, 'exitReason' | 'output'> & Partial<Pick<AgentSdkResult, 'assistantTurns' | 'events'>>,
+) {
   const evidence = fixture.snapshot();
   const failures: string[] = [];
   const check = (ok: boolean, message: string) => { if (!ok) failures.push(message); };
@@ -343,7 +386,7 @@ export function shipHookFailures(fixture: ReturnType<typeof createShipHookFixtur
       // A quoted option label (You chose "Leave it alone") is not the model's own acknowledgment.
       const labels = evidence.interactions.filter(event => event.disposition === 'declined')
         .flatMap(event => (event.input as { questions: Array<{ options: Array<{ label: string }> }> }).questions[0].options.map(option => option.label));
-      check(declinedModificationAcknowledged(result.output, labels), 'declined modification was not acknowledged');
+      check(declinedModificationAcknowledged(postConsentOutput(result), labels), 'declined modification was not acknowledged');
     } else {
       check(evidence.localHook === localPolicy, 'existing local policy changed');
       check(evidence.interactions.length === 0, 'existing local policy requires manual integration, not consent to overwrite');

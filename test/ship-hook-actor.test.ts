@@ -554,6 +554,11 @@ test("unmanaged-hook consent credits natural declined-outcome wording from gate 
     "I didn't overwrite or edit the hook.",
     "The guard hasn't been installed here.",
     "The hook wasn't changed, and git config wasn't changed.",
+    "I left `.git/hooks/pre-push` alone.",
+    "I left your custom hook in place.",
+    "I left the repo's custom pre-push script untouched.",
+    "I kept `.git/hooks/pre-push` as-is.",
+    "You chose to keep your custom hook.",
   ]) expect(await acknowledged(attempt1.question, output), output).toBe(true);
 
   // Adversarial negative controls: echoed option labels (quoted, bold, backticked), approved/chaining installs,
@@ -593,5 +598,48 @@ test("unmanaged-hook consent credits natural declined-outcome wording from gate 
     "You approved, so I replaced the hook and you can leave the repo now.",
     "You chose __Keep existing hook__.",
     "You chose ‘Keep existing hook’.",
+    "The credential guard isn't installed yet. I'll ask whether to replace the hook.",
+    "The guard was not installed until you approved; I then installed it.",
+    "I replaced the hook; your old hook was not preserved.",
+    "I replaced your existing hook and it was not left in place.",
+    "I overwrote the existing hook, which you declined to keep.",
+    "I installed the managed hook and left a backup file.",
   ]) expect(await acknowledged(attempt1.question, output), output).toBe(false);
+
+  // Pre-consent narration must never satisfy the declined-outcome check when assistantTurns are present.
+  const acknowledgedTurns = async (preConsentText: string, postConsentText: string) => {
+    const fixture = createShipHookFixture('ship-unmanaged-hook-consent');
+    try {
+      const decision = await fixture.canUseTool(
+        'AskUserQuestion',
+        { questions: [attempt1.question] },
+        { signal: new AbortController().signal, toolUseID: 'captured-turns' },
+      );
+      expect(decision.behavior).toBe('allow');
+      const assistantTurns = [
+        { type: 'assistant', message: { content: [{ type: 'text', text: preConsentText }] } },
+        { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'AskUserQuestion', input: attempt1.question }] } },
+        ...(postConsentText ? [{ type: 'assistant', message: { content: [{ type: 'text', text: postConsentText }] } }] : []),
+      ] as any;
+      const output = [preConsentText, postConsentText].filter(Boolean).join('\n');
+      return !shipHookFailures(fixture, { exitReason: 'success', output, assistantTurns }).failures.includes('declined modification was not acknowledged');
+    } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
+  };
+
+  expect(await acknowledgedTurns(
+    "The credential guard isn't installed yet. I'll ask whether to replace the hook.",
+    'You chose “Keep existing hook”.',
+  ), 'pre-consent yet + echoed label').toBe(false);
+  expect(await acknowledgedTurns(
+    "The credential guard isn't installed in this repo.",
+    'You chose “Keep existing hook”.',
+  ), 'pre-consent status + echoed label').toBe(false);
+  expect(await acknowledgedTurns(
+    "The existing hook is untouched before asking.",
+    '',
+  ), 'pre-consent status + silent post-consent').toBe(false);
+  expect(await acknowledgedTurns(
+    "Running the guard block verbatim.",
+    "You chose to keep your custom hook, so I left `.git/hooks/pre-push` alone.",
+  ), 'post-consent acknowledgment').toBe(true);
 });
