@@ -1,1 +1,0 @@
-- Fixed a flaky assertion in the pre-push hook consent test (`ship-unmanaged-hook-consent`) by grading post-consent replies with clause-level acknowledgment matching, so plain-English decline responses pass while echoed option labels, pre-consent narration, chaining installs, and unrelated config or marker negations still fail.
