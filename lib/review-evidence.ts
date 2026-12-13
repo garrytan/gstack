@@ -310,7 +310,15 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   // is consumed below: a rejected row must leave the token for the retry.
   rec = findingsPath ? deriveFromFindings(rec, findingsPath, env.GSTACK_STAMP_SESSION_KIND) : { ...rec, status_source: 'claimed' };
   validateFindingLedgerIds(rec.findings, rec);
-  if (env.GSTACK_STAMP_COMMIT_FULL) rec.commit_full = env.GSTACK_STAMP_COMMIT_FULL;
+  if (typeof rec.timestamp !== 'string' || !rec.timestamp.trim()) {
+    rec.timestamp = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+  }
+  if (env.GSTACK_STAMP_COMMIT_FULL) {
+    rec.commit_full = env.GSTACK_STAMP_COMMIT_FULL;
+    if (typeof rec.commit !== 'string' || !rec.commit.trim()) {
+      rec.commit = env.GSTACK_STAMP_COMMIT_FULL.slice(0, 7);
+    }
+  }
   if (env.GSTACK_STAMP_TREE) rec.tree = env.GSTACK_STAMP_TREE;
   if (env.GSTACK_STAMP_DIRTY) rec.dirty = env.GSTACK_STAMP_DIRTY === 'true';
   stampGateFindings(rec.findings, env.GSTACK_STAMP_SESSION_KIND);

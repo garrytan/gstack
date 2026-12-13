@@ -1,6 +1,7 @@
 import { spawnSync } from './spawn-sync';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { isOfflineEnv } from './default-base';
 import { applyDismissalMemory, type DismissalRecord, type StaleInvalidation, type SuppressedFinding } from './review-dismissal-memory';
 import {
   breaksTest,
@@ -1250,6 +1251,85 @@ function resolveGitDiffBase(repoRoot: string, diffBase: string): { topLevel: str
     throw new Error(`Unresolvable diff base ref: ${rev}`);
   }
   return { topLevel, baseSha: verified.stdout.trim() };
+}
+
+export interface ResolvedBaseBranch {
+  topLevel: string;
+  baseRef: string;
+  mergeBaseSha: string;
+  shortRev: string;
+}
+
+export function resolveBaseBranchMergeBase(repoRoot: string, baseBranch: string): ResolvedBaseBranch {
+  const base = baseBranch.trim();
+  if (!base || base.startsWith('-') || /[\s\0]/.test(base)) {
+    throw new Error(`Invalid base branch: ${JSON.stringify(baseBranch)}`);
+  }
+  const probeOpts = { cwd: repoRoot, encoding: 'utf8' as const, timeout: 30_000, maxBuffer: 64 * 1024 * 1024 };
+  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], probeOpts);
+  if (top.error || top.status !== 0 || !top.stdout.trim()) {
+    throw new Error(`Unable to resolve git repository root from: ${repoRoot}`);
+  }
+  const topLevel = top.stdout.trim();
+  const gitOpts = { cwd: topLevel, encoding: 'utf8' as const, timeout: 30_000, maxBuffer: 64 * 1024 * 1024 };
+  const candidates = base.startsWith('origin/') ? [base] : [`origin/${base}`, base];
+  for (const ref of candidates) {
+    const verified = spawnSync('git', ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`], gitOpts);
+    if (verified.error || verified.status !== 0 || !verified.stdout.trim()) continue;
+    const commitSha = verified.stdout.trim();
+    const mb = spawnSync('git', ['merge-base', commitSha, 'HEAD'], gitOpts);
+    if (mb.error || mb.status !== 0 || !mb.stdout.trim()) continue;
+    const short = spawnSync('git', ['rev-parse', '--short', commitSha], gitOpts);
+    const shortRev = !short.error && short.status === 0 && short.stdout.trim() ? short.stdout.trim() : commitSha.slice(0, 7);
+    return { topLevel, baseRef: ref, mergeBaseSha: mb.stdout.trim(), shortRev };
+  }
+  throw new Error(`Unresolvable base branch: ${base}`);
+}
+
+export interface BaseRefreshResult extends ResolvedBaseBranch {
+  refreshStatus: 'fresh' | 'stale';
+  diffStat: string;
+}
+
+export function refreshBaseBranch(
+  repoRoot: string,
+  baseBranch: string,
+  env: NodeJS.ProcessEnv = process.env,
+): BaseRefreshResult {
+  const base = baseBranch.trim();
+  if (!base || base.startsWith('-') || /[\s\0]/.test(base)) {
+    throw new Error(`Invalid base branch: ${JSON.stringify(baseBranch)}`);
+  }
+  const probeOpts = { cwd: repoRoot, encoding: 'utf8' as const, timeout: 30_000, maxBuffer: 64 * 1024 * 1024 };
+  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], probeOpts);
+  if (top.error || top.status !== 0 || !top.stdout.trim()) {
+    throw new Error(`Unable to resolve git repository root from: ${repoRoot}`);
+  }
+  const topLevel = top.stdout.trim();
+  let refreshStatus: 'fresh' | 'stale' = 'stale';
+  if (!isOfflineEnv(env)) {
+    const remote = spawnSync('git', ['remote', 'get-url', 'origin'], { cwd: topLevel, encoding: 'utf8', timeout: 10_000, env });
+    if (!remote.error && remote.status === 0) {
+      const fetchBranch = base.startsWith('origin/') ? base.slice('origin/'.length) : base;
+      const fetched = spawnSync('git', ['fetch', '-q', 'origin', '--', fetchBranch], {
+        cwd: topLevel,
+        encoding: 'utf8',
+        timeout: 30_000,
+        env: { ...env, GIT_TERMINAL_PROMPT: '0' },
+      });
+      if (!fetched.error && fetched.status === 0) refreshStatus = 'fresh';
+    }
+  }
+  const resolved = resolveBaseBranchMergeBase(topLevel, base);
+  const stat = spawnSync(
+    'git',
+    ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', resolved.mergeBaseSha, '--stat'],
+    { cwd: topLevel, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 },
+  );
+  if (stat.error || stat.status !== 0) {
+    throw new Error(`git diff --stat failed for ${resolved.mergeBaseSha}`);
+  }
+  return { ...resolved, refreshStatus, diffStat: stat.stdout };
 }
 
 const STATE_MACHINE_NON_CODE_PATH =

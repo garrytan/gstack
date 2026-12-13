@@ -46,7 +46,11 @@ function resolveRoot(ctx: TemplateContext): string {
   if (ctx.installRoot) {
     return `${exported}{ GSTACK_ROOT="${ctx.installRoot.replace(/\/+$/, '')}";[ -d "$GSTACK_ROOT/bin" ]||{ echo "gstack: no install found (tried $GSTACK_ROOT). ${fix}">&2;exit 1;};}`;
   }
-  return `${exported}{ _r=$(git rev-parse --show-toplevel 2>/dev/null)/${host.localSkillRoot};[ -d "$_r/bin" ]||_r=${globalRoot(ctx)};[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). ${fix}">&2;exit 1;};GSTACK_ROOT=$_r;}`;
+  // Gemini CLI blocks $(...) shell command substitution; probe $PWD directly instead of $(git rev-parse ...).
+  const localRoot = host.name === 'gemini'
+    ? `"$PWD/${host.localSkillRoot}"`
+    : `$(git rev-parse --show-toplevel 2>/dev/null)/${host.localSkillRoot}`;
+  return `${exported}{ _r=${localRoot};[ -d "$_r/bin" ]||_r=${globalRoot(ctx)};[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). ${fix}">&2;exit 1;};GSTACK_ROOT=$_r;}`;
 }
 
 const installFix = (ctx: TemplateContext) => `Fix: ./setup --host ${getHostConfig(ctx.host).name} from your gstack checkout; ./setup --status shows it.`;
@@ -72,9 +76,13 @@ export function skillStartLines(ctx: TemplateContext): { lookup: string; command
       command: `"${root}/bin/gstack-skill-start"`,
     };
   }
+  const host = getHostConfig(ctx.host);
+  const localRoot = host.name === 'gemini'
+    ? `"$PWD/${host.localSkillRoot}"`
+    : `$(git rev-parse --show-toplevel 2>/dev/null)/${host.localSkillRoot}`;
   return {
     lookup: [
-      `[ -d "\${GSTACK_ROOT:-/-}/lib" ]&&[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)/${getHostConfig(ctx.host).localSkillRoot}`,
+      `[ -d "\${GSTACK_ROOT:-/-}/lib" ]&&[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=${localRoot}`,
       `[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=${globalRoot(ctx)}`,
       `[ -d "$GSTACK_ROOT/bin" ]||echo "gstack: no install found (tried $GSTACK_ROOT). ${fix}">&2`,
     ].join('\n'),

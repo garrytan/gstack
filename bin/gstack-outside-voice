@@ -37,7 +37,7 @@ import { clampOutsideTimeoutMs } from '../lib/time-budget';
 
 const HELP = `gstack-outside-voice — one outside voice, three runners (docs/unattended.md)
 
-  run --runner <r> --prompt <file> --out <file> [--model <id>] [--result <file>] [--native-model <id>]
+  run --runner <r> --prompt <file> [--out <file>] [--model <id>] [--result <file>] [--native-model <id>]
       [--fallback <r>] [--gate review|structured|spec|proposal|autoplan] [--timeout-ms N] [--max-tokens N] [--cwd <dir>]
       [--pass <name>] [--effort <level>] [--append-diff <base>] [--respect-deadline] [--show] [--json]
   runners [--model <id>] [--json]        the runner table: id, capabilities, available here
@@ -154,6 +154,14 @@ async function initCodexWindowsContainment(outFile: string, json: boolean): Prom
   }
 }
 
+function resolveOutTarget(outFile: string | undefined, show: boolean): { outFile: string; autoTmpDir: string | null } | null {
+  if (outFile) return { outFile, autoTmpDir: null };
+  if (!show) return null;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-outside-'));
+  if (process.platform !== 'win32') fs.chmodSync(dir, 0o700);
+  return { outFile: path.join(dir, 'review.md'), autoTmpDir: dir };
+}
+
 async function main(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
   const json = rest.includes('--json');
@@ -180,12 +188,15 @@ async function main(argv: string[]): Promise<number> {
   const effort = flag(rest, '--effort');
   if (effort !== undefined && !EFFORT.test(effort)) return usage('--effort must be minimal, low, medium, high, xhigh, max or ultra');
   const promptFile = flag(rest, '--prompt');
-  const outFile = flag(rest, '--out');
+  const show = rest.includes('--show');
   if (!isRunner(requested)) return usage(`--runner must be one of ${RUNNER_IDS.join(', ')}`);
-  if (!promptFile || !outFile) return usage('run needs --prompt <file> --out <file>');
+  const rawOut = flag(rest, '--out');
+  if (!promptFile || (!rawOut && !show)) return usage('run needs --prompt <file> --out <file> (or --show)');
   if (!fs.existsSync(promptFile)) return usage(`prompt file not found: ${promptFile}`);
-  const clash = promptOutputClash(promptFile, outFile);
-  if (clash) return usage(clash);
+  if (rawOut) { const clash = promptOutputClash(promptFile, rawOut); if (clash) return usage(clash); }
+  const outTarget = resolveOutTarget(rawOut, show)!;
+  const outFile = outTarget.outFile;
+  try {
   const gate = (flag(rest, '--gate') ?? (fs.readFileSync(promptFile, 'utf8').includes(RESULT_FORMAT_HEADER) ? 'autoplan' : 'review')) as OutsideGate;
   if (!['review', 'structured', 'spec', 'proposal', 'autoplan'].includes(gate)) return usage('--gate must be review, structured, spec, proposal or autoplan');
   const maxTokensText = flag(rest, '--max-tokens');
@@ -281,6 +292,9 @@ async function main(argv: string[]): Promise<number> {
   if (result.status === 'completed' || result.status === 'unverified') return EXIT.ok;
   if (result.reason || result.detail) process.stderr.write(`gstack-outside-voice run: ${result.runner} ${result.status}${result.reason ? ` (${result.reason})` : ''}${result.detail ? `: ${result.detail}` : ''}\n`);
   return EXIT.fail;
+  } finally {
+    if (outTarget.autoTmpDir) fs.rmSync(outTarget.autoTmpDir, { recursive: true, force: true });
+  }
 }
 
 try {
