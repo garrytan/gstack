@@ -310,8 +310,8 @@ A stop prints
     GSTACK_RESULT: skill=ship status=incomplete run=<dir>
 
 Before raising a cap, audit what spend bought against existing receipts, prior findings
-(including triaged notes), CI status, and remaining commitments, and fix any defect or waste
-first. Under a crew, routine in-scope engineering cap adjustments within crew share belong to
+(including triaged notes), CI status, and remaining commitments, and diagnose any defect or
+waste first (deferring any fix that needs additional budget until authorized resume). Under a crew, routine in-scope engineering cap adjustments within crew share belong to
 the Captain (and crew share gaps go to the workflow/org orchestrator)—never an owner picker.
 Escalate to the owner only for an explicit owner-set cap or restriction, external spend, or
 another owner-only hold (or when running without a Captain). Changing the cap through `resume --token-cap` always requires

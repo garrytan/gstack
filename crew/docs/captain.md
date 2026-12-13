@@ -262,7 +262,8 @@ cheap:
   line. The controller decides whether the lane continues, adjusts its internal cap within
   crew share, rotates to a fresh lane starting from that file, or parks. This sits below the
   crew's hard spend stop (a per-PR figure in the controller's rules), where the lane audits
-  what spend bought, fixes any waste or defect, and asks the controller (or the workflow/org
+  what spend bought, diagnoses any waste or defect (deferring fixes that need more budget
+  until authorized resume), and asks the controller (or the workflow/org
   orchestrator on a share gap), never an owner picker; only explicit owner-set caps, external
   spend or the single-thread heads-up figure escalate to the owner. Spend is the thread's
   list-price meter, never a token count.

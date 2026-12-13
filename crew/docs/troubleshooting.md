@@ -333,8 +333,8 @@ overshoot is bounded by the misprojection of work admitted before the stop.
 
 **Fix.** The run ended status=incomplete with a resumable record. Before resuming or asking
 for a raise, audit what spend bought against existing receipts, prior findings (including
-triaged notes), CI status, and remaining commitments, and fix any underlying defect or
-waste first. Under a crew, routine in-scope engineering cap adjustments within crew share
+triaged notes), CI status, and remaining commitments, and diagnose any underlying defect
+or waste first (deferring any fix that needs additional budget until authorized resume). Under a crew, routine in-scope engineering cap adjustments within crew share
 belong to the Captain (and crew share gaps go to the workflow/org orchestrator), never an
 owner picker; escalate to the owner only for an explicit owner-set cap or restriction,
 external spend, or another owner-only hold (or when running without a Captain). Run the
@@ -411,7 +411,7 @@ reservation before it started; one line per dispatch, and the run ends status=in
 
 **Fix.** Run `gstack-ship-budget check --run <id> --step <s> --next dispatch:<roles>` before the
 batch and pass the printed id once with `--reservation`. A reservation is never created after the
-fact: the owner accepts the unreserved spend with `close --approved-by <who> --words "<their words>"`
+fact: the authorizing Captain or owner accepts the unreserved spend with `close --approved-by <who> --words "<their words>"`
 or the dispatches rerun under reservations.
 
 <a id="handoff-pin-moved"></a>

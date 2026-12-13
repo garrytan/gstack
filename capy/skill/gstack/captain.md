@@ -209,8 +209,9 @@ same head is a new /gstack-ship run with a new run id. Crew reporting and retros
 operational metrics without adding any new mandatory gate or daemon: approval wait, repeat defects, time to first
 usable result, and owner interruptions. When /gstack-ship stops on the cap (`STOP:
 reason=budget_exhausted`, `status=incomplete`), the lane never raises the cap itself: first audit existing receipts,
-prior findings (triaged notes included), CI, and remaining work to verify what spend bought and fix any defect or
-waste, then report the BUDGET and RECOVER lines with that audit. Route routine in-scope engineering cap adjustments
+prior findings (triaged notes included), CI, and remaining work to verify what spend bought and diagnose any defect
+or waste, then report the BUDGET and RECOVER lines with that audit (deferring any fix that needs additional budget
+until authorized resume). Route routine in-scope engineering cap adjustments
 within crew share to the Captain (and crew share gaps to the workflow/org orchestrator), never an owner picker;
 escalate to the owner only for an explicit owner-set cap or restriction, external spend, or another owner-only gate.
 Resume only through the supported RECOVER command (`gstack-ship-budget resume --record <record> --token-cap <n>
