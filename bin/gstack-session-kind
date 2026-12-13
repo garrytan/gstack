@@ -100,7 +100,7 @@ _codex_noninteractive_ancestor() {
     if [ -r "/proc/$pid/cmdline" ]; then
       while IFS= read -r -d '' tok || [ -n "$tok" ]; do
         _codex_scan_tok "$tok" || break
-      done < "/proc/$pid/cmdline" 2>/dev/null || true
+      done 2>/dev/null < "/proc/$pid/cmdline" || true
     else
       while IFS= read -r tok; do
         _codex_scan_tok "$tok" || break
@@ -113,7 +113,7 @@ _codex_noninteractive_ancestor() {
       next_pid=""
       while read -r tok sub; do
         if [ "$tok" = "PPid:" ]; then next_pid="$sub"; break; fi
-      done < "/proc/$pid/status" 2>/dev/null || true
+      done 2>/dev/null < "/proc/$pid/status" || true
       pid="$next_pid"
     else
       pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ') || return 1

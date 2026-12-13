@@ -162,6 +162,10 @@ fi
 
 _rm_has_ref() {
   local _ref="$1" _val="" _pr_sha="" _pr_ref=""
+  if [ -L "$_RM_COMMON_DIR/$_ref" ]; then
+    git rev-parse --verify "$_ref" &>/dev/null
+    return
+  fi
   if [ -f "$_RM_COMMON_DIR/$_ref" ]; then
     IFS= read -r _val < "$_RM_COMMON_DIR/$_ref" 2>/dev/null || true
     _val="${_val%$'\r'}"
@@ -187,7 +191,10 @@ _rm_has_ref() {
 # Use default branch (not HEAD) to avoid feature-branch sampling bias
 DEFAULT_BRANCH=""
 if [ -n "${_RM_COMMON_DIR:-}" ] && [ ! -d "$_RM_COMMON_DIR/reftable" ]; then
-  if [ -f "$_RM_COMMON_DIR/refs/remotes/origin/HEAD" ]; then
+  if [ -L "$_RM_COMMON_DIR/refs/remotes/origin/HEAD" ]; then
+    DEFAULT_BRANCH=$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null || true)
+    DEFAULT_BRANCH="${DEFAULT_BRANCH#refs/remotes/}"
+  elif [ -f "$_RM_COMMON_DIR/refs/remotes/origin/HEAD" ]; then
     _rm_oh=""
     IFS= read -r _rm_oh < "$_RM_COMMON_DIR/refs/remotes/origin/HEAD" 2>/dev/null || true
     _rm_oh="${_rm_oh%$'\r'}"
@@ -206,7 +213,8 @@ if [ -n "${_RM_COMMON_DIR:-}" ] && [ ! -d "$_RM_COMMON_DIR/reftable" ]; then
     fi
   fi
 else
-  DEFAULT_BRANCH=$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|refs/remotes/||' || true)
+  DEFAULT_BRANCH=$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null || true)
+  DEFAULT_BRANCH="${DEFAULT_BRANCH#refs/remotes/}"
   # Fallback: try origin/main, then origin/master, then HEAD
   if [ -z "$DEFAULT_BRANCH" ]; then
     if git rev-parse --verify origin/main &>/dev/null; then

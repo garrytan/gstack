@@ -2144,6 +2144,10 @@ describe('fork-diet fast-path parity and execve budget', () => {
         const loader = path.join(ROOT, 'bin', 'gstack-skill-load');
         const warm = spawnSync(loader, ['start', '--skill', 'review'], { cwd: ROOT, env: codexHighEnv, encoding: 'utf-8', timeout: 30_000 });
         expect(warm.status).toBe(0);
+        const bashHasSrandom = spawnSync('bash', ['-c', 'test -n "${SRANDOM:-}"'], {
+          env: { PATH: directBunPath },
+          timeout: 5_000,
+        }).status === 0;
         const traced = traceSucceededExecs(loader, ['start', '--skill', 'review'], { cwd: ROOT, env: codexHighEnv });
         const claimedTrace = traceSucceededExecs(loader, ['start', '--skill', 'review'], { cwd: ROOT, env: { ...baseEnv, PATH: directBunPath } });
         if (!traced.ptraceBlocked && !claimedTrace.ptraceBlocked) {
@@ -2152,14 +2156,20 @@ describe('fork-diet fast-path parity and execve budget', () => {
           expect(claimedTrace.status).toBe(0);
           expect(claimedTrace.execs.some((l) => l.includes('gstack-codex-persistent-check'))).toBe(false);
           expect(traced.execs.length).toBeLessThanOrEqual(40);
-          expect(traced.execs.some((l) => l.includes('/tr"'))).toBe(false);
+          expect(traced.execs.some((l) => l.includes('/tr"') && l.includes('\\0'))).toBe(false);
+          if (bashHasSrandom) expect(traced.execs.some((l) => l.includes('/tr"'))).toBe(false);
           expect(traced.execs.some((l) => l.includes('/find"'))).toBe(false);
           expect(traced.execs.filter((l) => l.includes('gstack-codex-persistent-check')).length).toBe(1);
 
           // Shallow 1-commit checkout (<5 commits: repo-mode.json stays uncached, matching CI fetch-depth=1)
           const shallowRepo = path.join(tmp, 'shallow-repo');
           fs.mkdirSync(shallowRepo, { recursive: true });
-          const gitEnv = { ...process.env, HOME: tmp, GIT_CONFIG_NOSYSTEM: '1' };
+          const gitEnv: Record<string, string> = {
+            PATH: process.env.PATH!,
+            HOME: tmp,
+            GIT_CONFIG_NOSYSTEM: '1',
+            GIT_CONFIG_GLOBAL: '/dev/null',
+          };
           const sg = (args: string[]) => {
             const r = spawnSync('git', args, { cwd: shallowRepo, env: gitEnv, encoding: 'utf-8', timeout: 15_000 });
             expect(r.status, r.stderr).toBe(0);
@@ -2184,7 +2194,8 @@ describe('fork-diet fast-path parity and execve budget', () => {
             expect(shallowTraced.status).toBe(0);
             expect(shallowTraced.stdout).toContain('REPO_MODE: unknown');
             expect(shallowTraced.execs.length).toBeLessThanOrEqual(40);
-            expect(shallowTraced.execs.some((l) => l.includes('/tr"'))).toBe(false);
+            expect(shallowTraced.execs.some((l) => l.includes('/tr"') && l.includes('\\0'))).toBe(false);
+            if (bashHasSrandom) expect(shallowTraced.execs.some((l) => l.includes('/tr"'))).toBe(false);
             expect(shallowTraced.execs.some((l) => l.includes('/find"'))).toBe(false);
             expect(shallowTraced.execs.some((l) => l.includes('/awk"'))).toBe(false);
             expect(shallowTraced.execs.some((l) => l.includes('/sed"'))).toBe(false);
