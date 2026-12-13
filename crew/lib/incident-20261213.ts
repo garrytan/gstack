@@ -30,7 +30,37 @@ type Pull = { pr: number; head: string; merge: string; exclusion?: { comment: nu
 export interface Candidate {
   policy: Pull; fixes: Pull[]; stamp: Pull; tree: string; tag: string; issuer: number; ownerDecision?: string;
 }
-const candidate: Candidate | null = null;
+const candidate: Candidate | null = {
+  policy: {
+    pr: 5375,
+    head: '8726062c51e8dff812387e3fd571c8dc808174fe',
+    merge: '942eec113e253d8351eb894fc3f93508bb9811b7',
+    exclusion: {
+      comment: 7680256744,
+      digest: '145843f3074b7d6fa54c648a06a1c64ca5abd7496d4ae3679b2d101452c4ee05',
+      classes: [],
+    },
+  },
+  fixes: [{
+    pr: 5376,
+    head: 'f3b3238fde0de2a04d82c63fa83d2d7ec8ca9884',
+    merge: '80e5e83843ba60d6c93741c0217d59d25098689a',
+    exclusion: {
+      comment: 7680257779,
+      digest: '6ef141a7ab931b03164c4b0357c8c5a87a60fb7a635cf98e6bc9702f914348ff',
+      classes: ['money'],
+    },
+  }],
+  stamp: {
+    pr: 5379,
+    head: 'f553733aa9ee0b8ba36fa10dbc4696eb1ac4b62a',
+    merge: 'a3f7389b675ded2cd8de088c7cf67f5f03cdb193',
+  },
+  tree: '70c104367fe44a40d30e7d42840a582beb5ace9d',
+  tag: 'v1.111.2.0',
+  issuer: 230910855,
+  ownerDecision: '0b41acf92297e72fbe90729318d49989881e5aeec1b6c709b00c27fa29ef8f96',
+};
 interface Context {
   repo: string; root: string; git: Git; gh: Gh; now: () => number;
   baseline: string; previous: string; published: string; trace: string;

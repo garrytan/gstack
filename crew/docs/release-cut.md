@@ -295,9 +295,10 @@ scheduled cut brings it back.
 
 ## One early cut for workflow recovery
 
-The `incident_20261213` input is **inactive** until a checked change pins the
-first eligible release stamp. It can shorten the wait once, not change a
-test result. Leave it empty for every ordinary cut. There is no second turn
+The `incident_20261213` input is pinned to **v1.111.2.0** only, at
+`a3f7389b675ded2cd8de088c7cf67f5f03cdb193` (stamp #5379, timing change #5375,
+workflow fix #5376). The pin is not approval to publish. It can shorten the
+wait once, not change a test result. Leave it empty for every ordinary cut. There is no second turn
 for later fixes. The window closes on the first stable move or at
 **2026-12-14 17:47:51 UTC**, whichever comes first.
 
@@ -361,7 +362,7 @@ keep private evidence out of the comment.
 | --- | --- |
 | `kind`, `ownerDecision` | `owner-excluded-review-panel-only`, decision digest |
 | `repo`, `pr`, `head`, `tree`, `parent`, `merge`, `mergedTree` | Repository slug, PR number, full Git IDs of the PR head and tree, merge parent, landed commit and its tree |
-| `ci`, `plan`, `gateTagged` | `incidentChecks`'s `all` digest at that head, final plan digest, tagged hunk count |
+| `ci`, `plan`, `gateTagged` | `incidentChecks`'s `all` digest at that head, final plan digest, total tag occurrences from `GATE_SCAN: tagged=` |
 | `pregate` | `verdict` of `pass` or `requires-remote cleared`, `uncleared` equal to zero, `digest` |
 | `docs`, `findings` | Documentation `status` of `current` or `updated` and `digest`; findings `open` equal to zero and `digest` |
 | `targeted` | Required `classes`, `status` of `done` with result `digest`, or `not-required` only for an empty list |
