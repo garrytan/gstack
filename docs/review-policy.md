@@ -303,6 +303,48 @@ The same floor and the same `NO FINDINGS` rule apply to `/review` on its own;
 its re-review loop keeps its three-cycle fix cap (`CYCLES`), and a pass that
 applies no edits is its exit too.
 
+<a id="citation-correction"></a>
+### Citation correction after a factual read
+
+One narrow exception to the fixed-blocker rows above applies to a numeric
+guide for people. A completed, verified Step 11 outside-only manifest found
+one missing or broken citation that blocks the guide, identified by
+`file:line:` in the finding. There is no Step 9 row.
+That review spent one round, not zero. Preserve its manifest, ledger,
+judgment, finding and review log. Never backfill a Step 9 row.
+
+The sole correction commit must name the finding with the existing
+`Review-Finding: <pass-directory>/<finding-id> reader=outside-voice` trailer.
+It may only link the same text on that line to one new Markdown note. The
+note contains a heading (`# Evidence`, `# Source record` or `# Build evidence`,
+optionally followed by a space and an ISO date present in the source), a blank line, a relative
+`[Source](record.md)` link, a blank line and a contiguous verbatim excerpt
+from that existing base document, each line prefixed with `> `. This lets
+supporting values appear in the note without changing the guide's claims.
+An equal count of numbers proves nothing. If the source is unavailable,
+the guide changed substantively, the excerpts differ, another finding is
+open, or the review requires any other coverage, stop. Do not rewrite the
+evidence to qualify. The ordinary requirements still apply.
+
+Pass the original `--citation-ledger <file>` to `gstack-review-plan` with
+`--last full --pass 0 --pass1-depth light --fixed-blocking --adversarial-ran
+--range-base <original-head>` and the actual prior-round flags. Only
+`CITATION_REVIEW: spent=1 final=2` selects the exception. Run the normal
+Step 11 voices program once on that plan, `pass: "p2-voices"`, in the
+`p2-voices` directory beside the original pass. No diff override. This
+final factual read covers the entire PR and correction, both documents,
+and the claims against their sources. Collect, judge, verify and log the
+actual `adversarial-review` result. A clean verdict alone never closes the
+finding: the factual reviewer must also explicitly confirm the original
+finding ID, new commit and payload digest as requested in the brief.
+
+Run `gstack-review-scope summary` from the original start time with both
+`--ledger` files. It keeps `passes=0`, `rounds=2` and the open finding
+for `gstack-ship-receipt write` to verify. Supply the summary as
+`--review-loop`, the final `--ledger` and the verified `--outside-voice`
+record alongside all normal gates. Any missing proof, unavailable reviewer,
+changed head or unresolved blocker stops the workflow. No third review.
+
 <a id="no-stop"></a>
 ### No-stop defaults (K1)
 
@@ -533,7 +575,7 @@ the 29 blockers (handoffs/GSTA-167/lean-ensemble-rescore.md); the live round 5
 replay passed (L∘G1 found 24 of 29 blockers against the control's 21,
 handoffs/GSTA-167/noloss5-results.md).
 
-A fixed blocking finding, a CRITICAL or an open blocker raises a light diff to
+A fixed blocking finding (except the [verified citation correction](#citation-correction)), a CRITICAL or an open blocker raises a light diff to
 standard for the next step (`step=standard`): its specialists read at least 50 lines
 and the Red Team runs, so a raise never dispatches less than light did. A fix-check
 is the same at every depth.

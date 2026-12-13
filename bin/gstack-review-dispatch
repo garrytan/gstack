@@ -28,6 +28,7 @@ import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { BRIEF_ROLES, BriefError, briefFile, checkRequiredInput, checkReviewedTree, checkoutRoot, checkoutTree, isDocsOnlyOutsideScope, promptHash, renderBrief, sectionTextsWithDocs, sliceDiff, sliceNote, withWorkspace, type BriefRole, type Slots, type TreeCheck } from '../lib/review-brief';
 import { activeBlocked, activeCancel, canonicalPath, cleanMarkers, collect, collectedMergedPath, DEFAULT_BLOCKED_NEXT_ACTION, fixableRaises, formatReviewBlockedLine, hasCleanMarker, mayBeUnavailable, outsideVoiceRecord, parseReply, readJsonl, readLedger, readerKey, recordCancelled, recordJudgment, recordPreDispatchIncompatible, recordSent, roleOf, appendEvent, verify, type JudgedLine, type MergedLine, type VerdictCheck, type VerifyRow } from '../lib/review-ledger';
 import { withFileLock } from '../lib/spend-ledger';
+import { citationOut, citationSend, recheckCitation, type CitationProof } from '../lib/review-citation';
 import { outsideProvenance, sameFamily } from '../lib/outside-voice-record';
 import { SLICE_CAP, listSha, planNote, planSlices, selectionNames, sliceMembers, sliceOf, sliceSelection, verifySlices } from '../lib/review-slices';
 import { assertPassLedgerDir, buildManifest, checklistFile, chunkCount, chunkOf, manifestPath, markReader, planCyberRetry, readManifest, renderStage, resolveLegacyChecklistPath, withAuditModel, writeManifest, STAGES, type Extra, type Manifest, type PassReader, type ReaderState, type Stage } from '../lib/review-pass';
@@ -459,7 +460,7 @@ function runPlan(context: string, base: string, tail: string[], json: boolean) {
  * from gstack-review-plan --json (only when the base may declare one), merged into --exclude and --keep by selectFor, and its
  * disclosure line unless --disclosure names one. A plan that fails stops the render: no brief without its selection.
  */
-type PlanScopeJson = { class?: string; runtime_lines?: number | null; risk?: string[]; errors?: unknown[]; path_counts?: { total?: number }; paths?: string[]; targeted?: { classes?: string[] } };
+type PlanScopeJson = { citation?: CitationProof; class?: string; runtime_lines?: number | null; risk?: string[]; errors?: unknown[]; path_counts?: { total?: number }; paths?: string[]; targeted?: { classes?: string[] } };
 function outsideDocsScopeFromPlan(p: PlanScopeJson): boolean {
   return isDocsOnlyOutsideScope({
     reviewClass: p.class,
@@ -512,8 +513,15 @@ function pass(): number {
   if (own.includes('--ledger') && !explicitLedger?.trim()) { process.stderr.write('gstack-review-dispatch pass: --ledger needs a file inside --out\n'); return EXIT.usage; }
   if (explicitLedger) assertPassLedgerDir(out, explicitLedger);
   const file = manifestPath(out);
+  const planArgs = args.includes('--') ? args.slice(args.indexOf('--') + 1) : [];
   if (fs.existsSync(file)) {
     const m = readManifest(file);
+    if (m.citation || planArgs.includes('--citation-ledger')) {
+      if (!m.citation || base !== m.base || path.resolve(out) !== citationOut(m.citation) ||
+        !planArgs.includes('--citation-ledger') || fs.realpathSync(planArgs[planArgs.indexOf('--citation-ledger') + 1]!) !== m.citation.original)
+        throw new BriefError('citation follow-up does not match the saved manifest');
+      recheckCitation(checkoutRoot(), m.citation);
+    }
     if (m.pass !== id) throw new BriefError(`${file} belongs to pass ${m.pass}, not ${id}`);
     assertPassLedgerDir(out, m.ledger);
     if (explicitLedger && canonicalPath(explicitLedger) !== canonicalPath(m.ledger)) throw new BriefError(`${file} uses ledger ${m.ledger}, not ${explicitLedger}`);
@@ -521,7 +529,6 @@ function pass(): number {
     process.stdout.write([...m.plan_lines, `MANIFEST: file=${file} pass=${m.pass} readers=${m.readers.length} resumed`, ...m.readers.map(r => readerLine(m, r))].join('\n') + '\n');
     return EXIT.ok;
   }
-  const planArgs = args.includes('--') ? args.slice(args.indexOf('--') + 1) : [];
   if (own.includes('--audit-only')) {
     const extrasFile = flag('--extras');
     if (!extrasFile) { process.stderr.write('gstack-review-dispatch pass --audit-only: needs --extras (the audit readers, e.g. Step 14.5\'s docs reader)\n'); return EXIT.usage; }
@@ -544,6 +551,9 @@ function pass(): number {
   if (j.status !== 0) { process.stderr.write(j.stderr ?? ''); return EXIT.fail; }
   const p = JSON.parse(j.stdout) as PlanScopeJson & { next: { step: string; readOnly?: true }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string } | null; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders };
   const step = p.next.step;
+  if (p.citation && (!own.includes('--voices') || id !== 'p2-voices' || path.resolve(out) !== citationOut(p.citation) || !outsideDocsScopeFromPlan(p) ||
+    explicitLedger || flag('--extras') || flag('--diff-base') || fs.existsSync(out)))
+    throw new BriefError('citation correction needs one new p2-voices beside the original pass, with no overrides');
   const fixChecks = step === 'fix-check' ? [] : p.dispatches.filter(d => d.role === 'fix-check');
   const planLines = [...text.stdout.trimEnd().split('\n'), ...fixChecks.map(d => `FIX_CHECK: planned effort=${d.effort} (Step 3.5 runs it on its own; not in this manifest)`)];
   if (step !== 'full' && step !== 'scoped' && step !== 'fix-check' && step !== 'targeted' && !(step === 'voices' && own.includes('--voices'))) { process.stdout.write([...planLines, `PASS: none next=${step} (no reviewer pass; follow NEXT)`].join('\n') + '\n'); return EXIT.ok; }
@@ -569,6 +579,11 @@ function pass(): number {
     ...planExclude(p.review_exclude), ...(p.readers ? { readers: p.readers } : {}), voices: own.includes('--voices'), outsideDocsOnly: outsideDocsScopeFromPlan(p) });
   const over = sliceManifest('gstack-review-dispatch pass', base, m, (m.review_exclude as PlanExclude) ?? null) ?? ceiling('gstack-review-dispatch pass', base, m.out, m.readers, m.diff_base, (m.review_exclude as PlanExclude) ?? null);
   if (over) { process.stdout.write(planLines.join('\n') + '\n'); process.stderr.write(over.line + '\n'); return over.exit; }
+  if (p.citation) {
+    if (m.diff_base !== p.citation.base || m.readers.length !== 1 || !m.readers[0]?.docs_only) throw new BriefError('citation correction lost mandatory full coverage');
+    m.citation = p.citation;
+    fs.mkdirSync(m.out, { mode: 0o700 });
+  }
   fs.mkdirSync(m.out, { recursive: true, mode: 0o700 });
   settleExcerpts(m);
   const t = sectionTextsWithDocs(ROOT);
@@ -610,6 +625,7 @@ function passStep(cmd: string): number {
     return EXIT.ok;
   }
   if (cmd === 'retry') {
+    if (m.citation) throw new BriefError('citation correction is the final review; no retry');
     const r = m.readers.find(x => x.reader === flag('--reader'));
     if (r?.role !== 'outside-voice' || !flag('--error-file')) { process.stderr.write('gstack-review-dispatch retry: --manifest <f> --reader <an outside voice> --error-file <its host error>\n'); return EXIT.usage; }
     const checked = classifyOutsideReview({ text: '', gate: 'review', exit: 1, providerError: readFile(flag('--error-file'), 'host error') });
@@ -745,6 +761,7 @@ function main(): number {
     if (!reader || sent === undefined) { process.stderr.write('gstack-review-dispatch sent: needs --role and --sent <file>\n'); return EXIT.usage; }
     return withFileLock(canonicalPath(ledger), () => {
       const ledgerEvents = readLedger(ledger);
+      if (ledgerEvents.some(e => e.event === 'rendered' && e.citation)) citationSend(checkoutRoot(), ledger, ledgerEvents);
       const blocked = activeBlocked(ledgerEvents, reader);
       if (blocked) {
         process.stderr.write(`gstack-review-dispatch sent: ${reader}'s latest brief is blocked (pre_dispatch_incompatible: ${JSON.stringify(blocked.reason)}); do not send or retry it (${blocked.next_action})\n`);

@@ -45,6 +45,7 @@ import { RISK_CLASSES, type RiskClass } from '../lib/review-risk';
 import { readRuledNotes, ruledEditLine, ruledEdits } from '../lib/ruled-notes';
 import { readRunRecord } from '../lib/ship-run-record';
 import { reviewPaths } from '../lib/ship-budget';
+import { citationPlan, type CitationProof } from '../lib/review-citation';
 import { summarizeReviewLoop } from '../lib/review-scope';
 import { compactPlanPaths } from '../lib/review-plan-json';
 
@@ -56,6 +57,7 @@ const HELP = `gstack-review-plan — the review depth of the next /ship step (do
                             run, --last full refuses (exit 2) a --pass other than the passes this branch's review log holds for it
   --last none|full          the step that just finished (default none: plan pass 1)
   --fixed-blocking          the finished step fixed a blocking finding (raises light to standard)
+  --citation-ledger <file>  prove a human guide's citation-only correction for its final full factual read (docs/review-policy.md#citation-correction)
   --fixed-below             the finished step fixed findings below the floor
   --blocking-open           a blocking finding is still open in fix scope
   --touched-gate            a fix touched a gate-class path
@@ -289,6 +291,21 @@ function main(): number {
   const targetedDeltaOut = delta?.state === 'dispatch' ? { range_base: delta.range_base, paths: delta.paths, classes: targeted.classes } : null;
   const selection = policySelection(active && { state: 'active', specs: active.specs, keep: active.keep, excerpt: active.excerpt }, readers);
   plan.dispatches.forEach((d, i) => { plan.dispatches[i] = selectFor(d, selection); });
+  let citation: CitationProof | undefined;
+  if (has('--citation-ledger')) {
+    try {
+      citation = citationPlan(plan, pass === 0 && last === 'full' && pass1Depth === 'light' &&
+        has('--fixed-blocking') && has('--adversarial-ran') && !!rangeBase && fixRange?.runtime_lines === 0 &&
+        !fixRange.touched_gate && !ruledAll && !targeted.classes.length && !active && gateTagged === 0 &&
+        !readers.forbid_paths.length && priorRounds <= 1 && priorFull <= 1 &&
+        !['--force', '--critical-found', '--fixed-below', '--blocking-open', '--touched-gate', '--post-review', '--gated', '--gate-tagged'].some(has),
+        root, flag('--citation-ledger') ?? '', rangeBase ?? '', diffBase, review.risk_paths);
+      Object.assign(plan, { citation });
+    } catch (e) {
+      process.stderr.write(`gstack-review-plan: cannot verify citation correction: ${(e as Error).message}\n`);
+      return EXIT.refused;
+    }
+  }
   const gateScan = { tagged: gateTagged, head };
   if (has('--json') || jsonOutPath) {
     const { runtimeLines, stepDepth, depthReasons, ...rest } = plan;
@@ -321,7 +338,8 @@ function main(): number {
   if (targetedDeltaOut) out.push(`TARGETED_DELTA: range_base=${targetedDeltaOut.range_base} paths=${targetedDeltaOut.paths.join(',')} classes=${classList(targetedDeltaOut.classes)}`);
   const another = plan.next.step === 'full' || plan.next.step === 'scoped';
   out.push(reviewPlanLine(plan, pass + (another ? 1 : 0), priorRounds), `NEXT: ${plan.next.step} (${plan.next.reason})`);
-  out.push(`PASS_COUNT: finished=${pass}${another ? ` next_pass=${pass + 1} (after pass ${pass + 1} finishes, plan again with --pass ${pass + 1} --last full)` : ''}`);
+  if (citation) out.push(`CITATION_REVIEW: spent=1 final=2 head=${citation.head} from=${citation.from} finding=${citation.id}`);
+  out.push(`PASS_COUNT: finished=${pass}${another && !citation ? ` next_pass=${pass + 1} (after pass ${pass + 1} finishes, plan again with --pass ${pass + 1} --last full)` : ''}`);
   for (const e of plan.errors) out.push(`DEPTH_ERROR: ${e.code} input=${e.input} detail=${e.detail}; fix: ${e.repair}${e.result ? ` (${e.result})` : ''}`);
   for (const d of plan.dispatches) {
     const key = d.name.split(' ')[0];
