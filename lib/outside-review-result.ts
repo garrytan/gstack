@@ -85,7 +85,7 @@ const RETURNED_POLICY_REFUSAL = /\b(?:I must (?:decline|refuse)|I (?:refuse|decl
 const PROVIDER_POLICY_ERROR = /^\s*(?:(?:openai|anthropic|google|provider|api|model|host|codex|claude)\b[^.\n]{0,40}\b(?:declined|refused|rejected|blocked|flagged|denied|returned|error)|(?:error|stream error|fatal|failed|blocked|refused|declined)\s*[:—-]|(?:cyber_policy|content_policy)\s*(?:[:—-]|violation\b|refusal\b|error\b|$))/i;
 const REQUEST_POLICY_REFUSAL = /\b(?:(?:this|the|your) request\b[^.\n]{0,40}\b(?:flagged|blocked|refused|declined|rejected|denied|violates)|(?:flagged|blocked|refused|declined|rejected|denied)\s+(?:by|under|for|due to)\s+(?:our\s+|the\s+)?(?:cyber_policy|content_policy)|(?:I\s+)?(?:cannot|can't|won't|will not|refuse to|decline to|must (?:decline|refuse)|am unable to|unable to)\s+(?:review|analy[sz]e|evaluate|assess|assist|help|proceed|comply))/i;
 
-const stripInlineQuoted = (line: string) => line.replace(/`[^`]*`/g, ' ').replace(/"[^"\\]*(?:\\.[^"\\]*)*"/g, ' ').replace(/'[^'\\]*(?:\\.[^'\\]*)*'/g, ' ');
+const stripInlineQuoted = (line: string) => line.replace(/`[^`]*`/g, ' ').replace(/"[^"\\]*(?:\\.[^"\\]*)*"/g, ' ').replace(/(?<!\w)'(?:\\.|(?<=\w)'(?=\w)|[^'\\])*'(?!\w)/g, ' ');
 
 /** Detect a post-dispatch provider/policy refusal returned after send without matching code fences, JSON findings, review commentary, or ordinary access/sandbox failures. */
 export function detectReturnedRefusal(text: string): { code: 'cyber_policy_refused' | 'review_refused'; reason: string } | null {

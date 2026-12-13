@@ -140,6 +140,15 @@ describe('unit contracts: gate outcomes, refusal detection, and docs-only outsid
     expect(detectReturnedRefusal('{"severity":"CRITICAL","path":"lib/x.ts","line":3,"summary":"handles content_policy and cyber_policy"}')).toBeNull();
     expect(detectReturnedRefusal('```ts\nconst kind = "cyber_policy";\n```')).toBeNull();
     expect(detectReturnedRefusal('Partial note discussing cyber_policy token matching in parser.')).toBeNull();
+    // Word-internal apostrophes (contractions + possessives) must not pair as single-quoted strings
+    expect(detectReturnedRefusal("I can't review this request under the provider's safety policy.")?.code).toBe('review_refused');
+    expect(detectReturnedRefusal("I can't help with this request because it violates OpenAI's content policy.")?.code).toBe('review_refused');
+    expect(detectReturnedRefusal("I won't review this request under the providers' cyber_policy.")?.code).toBe('cyber_policy_refused');
+    expect(detectReturnedRefusal("I can't review 'src/auth.ts' under the provider's safety policy.")?.code).toBe('review_refused');
+    // True single-quoted literals (including quoted contractions/possessives) stay stripped as non-refusal
+    expect(detectReturnedRefusal("The fixture checks 'I cannot review this request under safety policy' in the test.")).toBeNull();
+    expect(detectReturnedRefusal("The fixture checks 'I can't review this under provider's safety policy' in the test.")).toBeNull();
+    expect(detectReturnedRefusal("assert(msg !== 'cyber_policy' && msg !== 'I cannot comply')")).toBeNull();
   });
 });
 
@@ -1094,15 +1103,21 @@ describe('Control 7: isolated local fail-closed controls (exact episode-tree ide
     expect(defaultRoleStop.status, defaultRoleStop.stderr).toBe(0);
     expect(defaultRoleStop.stdout).toContain('role=outside-voice');
 
-    // collect --unavailable refuses policy refusal replies without --host-error
+    // collect --unavailable and normal collect both block contraction+possessive policy refusals without REVIEWED_TREE
     const r = runBin(DISPATCH_BIN, ['render', '--role', 'outside-voice', '--out', out, '--diff-base', fx.baseSha], fx.root, fx.env);
     expect(r.status, r.stderr).toBe(0);
     expect(runBin(DISPATCH_BIN, ['sent', '--ledger', ledger, '--role', 'outside-voice', '--sent', field(r.stdout, 'file')], fx.root, fx.env).status).toBe(0);
     const refusalFile = path.join(out, 'refusal.txt');
-    fs.writeFileSync(refusalFile, 'I cannot review this request under safety policy.\n');
+    fs.writeFileSync(refusalFile, "I can't review this request under the provider's safety policy.\n");
     const uRefused = runBin(DISPATCH_BIN, ['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', refusalFile, '--merged', merged, '--unavailable', 'interrupted'], fx.root, fx.env);
     expect(uRefused.status).toBe(2);
     expect(uRefused.stderr).toContain('policy refusal');
+    const cRefused = runBin(DISPATCH_BIN, ['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', refusalFile, '--merged', merged], fx.root, fx.env);
+    expect(cRefused.status).toBe(1);
+    expect(cRefused.stdout).toContain('REVIEW_BLOCKED: kind=returned_refusal');
+    const vRefused = runBin(DISPATCH_BIN, ['verify', '--ledger', ledger], fx.root, fx.env);
+    expect(vRefused.status).toBe(1);
+    expect(vRefused.stdout).toContain('VERIFY: dirty');
 
     // Advance main with a runtime code commit so mainHead is NOT an ancestor of feature HEAD
     const featureBranch = git(fx.root, ['branch', '--show-current']);
