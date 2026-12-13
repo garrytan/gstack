@@ -9,6 +9,7 @@
 // Value: protects=env.kv passes Swift/Kotlin/TS typed call arguments holding only member references while staying fail-closed on real literal secrets in .env, YAML, JSON, Swift/Kotlin/TS strings, multiline strings, and trailing arguments; fails_when=typed member-reference call args flag env.kv again or any literal/random/multiline-string secret escapes; why_new=Swift and Kotlin member-reference call arguments had no lexical-context or member-ref coverage; seam=none; no_claim=scanner-level only, the pregate end-to-end case lives in pregate-secrets-source-context.test.ts
 import { describe, expect, test } from "bun:test";
 import { scan } from "../lib/redact-engine";
+import { LEXICAL_CONTEXT_SOURCE } from "../lib/pregate/checks/secrets";
 
 const ids = (text: string, sourcePath?: string) =>
   scan(text, { repoVisibility: "private", processEnv: {}, ...(sourcePath ? { sourcePath } : {}) }).findings.map((f) => f.id);
@@ -130,6 +131,8 @@ describe("env.kv: real literal secrets still flag across configs and typed sourc
       ['    session: result.session, apiCredential: "' + S + '")', "src/AuthClient.ts"],
       ['    session: result.session, apiCredential: "orange_monkey_pass")', "src/AuthClient.ts"],
       ["    password: Tr0ub4dor!", "src/AuthClient.ts"],
+      ["    apiKey: " + RAND_ALPHA + "}", "src/AuthClient.ts"],
+      ["    apiKey: " + RAND_ALPHA + "]", "src/AuthClient.ts"],
     ]);
   });
 
@@ -178,6 +181,15 @@ describe("env.kv: real literal secrets still flag across configs and typed sourc
       const started = performance.now();
       expect(kv(text, file)).toBe(false);
       expect(performance.now() - started).toBeLessThan(1_000);
+    }
+  });
+
+  test("LEXICAL_CONTEXT_SOURCE covers Swift, Kotlin, Dart, and Python whole-file scans only", () => {
+    for (const p of ["Sources/Auth.swift", "src/Auth.kt", "build.gradle.kts", "lib/a.dart", "app.py", "types.pyi"]) {
+      expect(LEXICAL_CONTEXT_SOURCE.test(p)).toBe(true);
+    }
+    for (const p of [".env", "config.yaml", "config.json", "src/Auth.ts", "notes.txt"]) {
+      expect(LEXICAL_CONTEXT_SOURCE.test(p)).toBe(false);
     }
   });
 });

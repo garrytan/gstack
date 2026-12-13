@@ -1438,7 +1438,13 @@ function isSourceExpression(span: string, match: RegExpExecArray, sourcePath: st
     const head = match[0].slice(0, match[0].length - span.length).trimEnd();
     const separator = head.slice(-1);
     if (separator !== ":") return false;
-    const stripped = span.replace(/[,;)=|}\]]+$/, "");
+    const noClose = span.replace(/[,;)=|]+$/, "");
+    const stripped = /[}\]]$/.test(noClose)
+      ? (() => {
+          const trimmed = span.replace(/[,;)=|}\]]+$/, "");
+          return trimmed.includes(".") && isTypedMemberValue(trimmed, true) ? trimmed : noClose;
+        })()
+      : noClose;
     if (!CODE_NAME_CHAIN.test(stripped)) return GENERIC_TYPE_HEAD.test(span) && isGenericType(match.input.slice(start).split("\n", 1)[0]!) && !insideString(match.input, start, sourcePath);
     const nl = match.input.indexOf("\n", end);
     const rest = (span.endsWith("=") ? "=" : "") + match.input.slice(end, nl < 0 ? match.input.length : nl).replace(/\r$/, "");

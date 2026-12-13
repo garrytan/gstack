@@ -390,8 +390,6 @@ describe('pregate secrets: source context and diff integrity', () => {
     expect(r.detail).toContain(`in ${BINARY_ASSETS.length} files (${BINARY_ASSETS.length} binary)`);
   });
 
-  // Value: protects=a diff git could not produce in full never reads as a clean scan; fails_when=a failed, killed or truncated merge-base diff passes as "no added lines";
-  //   why_new=the pre-push hook fails closed here (#1946) and pregate did not; seam=check run on a real repo with an unreadable merge base; no_claim=the 60 s timeout itself
   // Value: protects=pregate secrets passes Swift/Kotlin typed call arguments holding only member references while still failing Swift/Kotlin string literals, multiline string blocks, YAML, JSON, and .env secrets;
   //   fails_when=member-reference call args block pregate or any real literal or multiline-string credential passes it; why_new=Swift and Kotlin files lacked pregate lexical-context and member-reference tests; seam=fixture repo; no_claim=languages outside Swift/Kotlin/TS/Dart/Python
   test('Swift and Kotlin member-reference call arguments pass pregate while literals, multiline strings, and config secrets still fail', () => {
@@ -441,6 +439,8 @@ describe('pregate secrets: source context and diff integrity', () => {
     }
   }, 60_000);
 
+  // Value: protects=a diff git could not produce in full never reads as a clean scan; fails_when=a failed, killed or truncated merge-base diff passes as "no added lines";
+  //   why_new=the pre-push hook fails closed here (#1946) and pregate did not; seam=check run on a real repo with an unreadable merge base; no_claim=the 60 s timeout itself
   test('a merge-base diff git could not finish is PREGATE_ENVIRONMENT, never a clean scan (GST-2195)', async () => {
     const f = repo({ 'a.txt': `token ${PAT}\n` });
     const scratch = path.join(f.root, 'scratch');
