@@ -57,30 +57,68 @@ export interface Expectation { kinds: string[]; actions: string[]; untested: Arr
 export interface Gap { code: string; cell?: string; detail: string }
 export interface MatrixCheck { machines: Array<{ machine: string; kinds: number; actions: number; cells: number; tested: number; untested: number; reported: number }>; gaps: Gap[]; findings: number; noFindings: boolean }
 
+/** Matches the clean marker lib/review-ledger.ts (NO_FINDINGS) requires on zero-finding specialist replies. */
+const NO_FINDINGS_LINE = /^[\`*]*NO FINDINGS\.?[\`*]*$/;
+
+/** True for a canonical state-matrix JSON record: plain object tagged `specialist: 'state-machines'`, plain `matrix` object, and no `severity` field. */
+export function isStateMatrixRecord(obj: unknown): obj is { specialist: 'state-machines'; matrix: Record<string, unknown> } {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+  const o = obj as Record<string, unknown>;
+  return o.severity === undefined && o.specialist === 'state-machines' && !!o.matrix && typeof o.matrix === 'object' && !Array.isArray(o.matrix);
+}
+
 /**
- * Matrix records, findings and whether the output is the literal `NO FINDINGS`; unparseable lines are gaps. The header a
- * dispatched reader's brief requires (lib/review-brief.ts workspaceStep: a `REVIEWED_TREE` first line, then a well-formed
- * `REVIEW_VERDICT` line) is read by the same parsers collect uses and skipped; anywhere else such a line is a gap.
+ * Matrix records, findings and whether the output carries a clean `NO FINDINGS` marker; unparseable lines are gaps.
+ * The header a dispatched reader's brief requires (lib/review-brief.ts workspaceStep: a `REVIEWED_TREE` first line,
+ * then a well-formed `REVIEW_VERDICT` line) is read by the same parsers collect uses and skipped; anywhere else such
+ * a line is a gap. For a clean diff with one or more state machines and zero findings, a single trailing `NO FINDINGS`
+ * line after the matrix record(s) is accepted; empty bodies, mid-stream/duplicate markers, and `NO FINDINGS` alongside
+ * any finding are gaps.
  */
 export function parseSpecialistOutput(text: string): { matrices: Matrix[]; findings: MatrixFinding[]; noFindings: boolean; gaps: Gap[] } {
   const matrices: Matrix[] = [];
   const findings: MatrixFinding[] = [];
   const gaps: Gap[] = [];
-  let lines = text.split('\n').map(l => l.trim()).filter(Boolean);
+  let lines = text.replace(/\r\n/g, '\n').split('\n').map(l => l.trim()).filter(Boolean);
   if (lines[0] !== undefined && isReviewedTreeLine(lines[0])) lines = lines.slice(lines[1] !== undefined && parseVerdict(lines[1]).state === 'valid' ? 2 : 1);
-  const noFindings = lines.length === 1 && lines[0] === 'NO FINDINGS';
-  if (noFindings) return { matrices, findings, noFindings, gaps };
-  for (const line of lines) {
+  if (!lines.length) {
+    gaps.push({ code: 'empty-output', detail: 'output has no state-matrix records, findings, or NO FINDINGS marker' });
+    return { matrices, findings, noFindings: false, gaps };
+  }
+  const trailingNoFindings = NO_FINDINGS_LINE.test(lines[lines.length - 1]!);
+  const body = trailingNoFindings ? lines.slice(0, -1) : lines;
+  if (trailingNoFindings && !body.length) return { matrices, findings, noFindings: true, gaps };
+  let strayNoFindings = false;
+  for (const line of body) {
+    if (NO_FINDINGS_LINE.test(line)) {
+      strayNoFindings = true;
+      gaps.push({ code: 'unparsed-line', detail: line.slice(0, 120) });
+      continue;
+    }
     let obj: any;
     try { obj = JSON.parse(line); } catch { gaps.push({ code: 'unparsed-line', detail: line.slice(0, 120) }); continue; }
-    if (obj && typeof obj === 'object' && obj.matrix) {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+      gaps.push({ code: 'unparsed-line', detail: line.slice(0, 120) });
+      continue;
+    }
+    if ('matrix' in obj) {
+      if (!isStateMatrixRecord(obj)) {
+        gaps.push({ code: 'matrix-malformed', detail: 'a matrix record must have specialist "state-machines", a plain matrix object, and no severity field' });
+        if (typeof obj.severity === 'string') findings.push(obj);
+        continue;
+      }
       const m = obj.matrix;
-      const ok = typeof m.machine === 'string' && Array.isArray(m.kinds) && Array.isArray(m.actions) && Array.isArray(m.cells) && m.kinds.length && m.actions.length;
-      if (!ok) { gaps.push({ code: 'matrix-malformed', detail: 'a matrix record needs machine, non-empty kinds and actions, and cells' }); continue; }
+      if (typeof m.machine !== 'string' || !Array.isArray(m.kinds) || !Array.isArray(m.actions) || !Array.isArray(m.cells) || !m.kinds.length || !m.actions.length) {
+        gaps.push({ code: 'matrix-malformed', detail: 'a matrix record needs machine, non-empty kinds and actions, and cells' });
+        continue;
+      }
       matrices.push({ machine: m.machine, kinds: m.kinds.map(String), actions: m.actions.map(String), cells: m.cells.map((c: any) => ({ kind: String(c?.kind ?? ''), action: String(c?.action ?? ''), row: typeof c?.row === 'string' ? c.row : '', test: typeof c?.test === 'string' && c.test.trim() ? c.test.trim() : null })) });
-    } else if (obj && typeof obj === 'object') findings.push(obj);
+    } else findings.push(obj);
   }
-  return { matrices, findings, noFindings, gaps };
+  if ((trailingNoFindings || strayNoFindings) && findings.length > 0) {
+    gaps.push({ code: 'contradictory-no-findings', detail: `NO FINDINGS cannot appear alongside ${findings.length} finding(s)` });
+  }
+  return { matrices, findings, noFindings: trailingNoFindings && !findings.length && !strayNoFindings, gaps };
 }
 
 /** A test reference `path[:line]` (anything after a space is a test name) that exists in the checkout. */

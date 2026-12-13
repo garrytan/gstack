@@ -1206,8 +1206,12 @@ ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
    A phantom finding costs a fold; a lost one costs the gate.
    A reply with no finding counts as a review only with the clean marker its own brief asks for: `NO FINDINGS` alone on a
    line for the specialists, the batched specialist, the targeted reader, the Red Team and fix-check, the `Recommendation:`
-   line for the outside voice, either for the native adversarial voice. Without one (a refusal, an empty reply, a reader
-   that never saw the diff) collect records `review: false`, prints `COLLECT_NOT_REVIEWED` and exits 1.
+   line for the outside voice, either for the native adversarial voice. For the `state-machines` specialist when one or more
+   state machines changed and every cell is covered with zero findings, output the matrix JSON record line(s) followed by
+   `NO FINDINGS` on its own closing line (`gstack-state-matrix check` accepts that trailing marker while still rejecting empty
+   bodies, `NO FINDINGS` alongside findings, and matrix gaps; `collect` and `verify` still require the clean marker and never
+   accept matrix JSON alone as a clean review). Without one (a refusal, an empty reply, a reader that never saw the diff)
+   collect records `review: false`, prints `COLLECT_NOT_REVIEWED` and exits 1.
    The same applies when a reader reports a missing or unreadable required review input (`MISSING_REQUIRED_INPUT: <what>`,
    `INCOMPLETE_REVIEW:`, `VERDICT: NOT_REVIEWED`, or prose stating that a required checklist, targeted brief, or branch diff
    was missing, unreadable, outside the permitted checkout, or skipped): even alongside `NO FINDINGS` or partial findings,

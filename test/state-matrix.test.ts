@@ -180,6 +180,151 @@ describe('gstack-state-matrix check on the captured #6792 review', () => {
     const [tree, verdict] = header.trim().split('\n');
     expect(gaps(`${verdict}\n${tree}\n` + CAPTURED)).toEqual([verdict, tree].map(l => `unparsed-line: ${l}`));
   });
+
+  test('clean state-machine output with valid matrix JSON and single trailing NO FINDINGS passes; empty, stray, untested, and contradictory outputs fail closed', () => {
+    const r = repos[0] ?? repo();
+    const header = briefHeader(r.work);
+    const coveredMatrix = JSON.stringify({
+      specialist: 'state-machines',
+      matrix: {
+        machine: 'proposal transitions (src/takes/proposals.ts)',
+        kinds: ['takes_add', 'takes_remove'],
+        actions: ['accept', 'drop'],
+        cells: [
+          { kind: 'takes_add', action: 'accept', row: 'take created; proposal accepted', test: 'test/proposals.test.ts:11' },
+          { kind: 'takes_add', action: 'drop', row: 'no take created; proposal dropped', test: 'test/proposals.test.ts:18' },
+          { kind: 'takes_remove', action: 'accept', row: 'take deleted; proposal accepted', test: 'test/proposals.test.ts:18' },
+          { kind: 'takes_remove', action: 'drop', row: 'take unchanged; proposal dropped', test: 'test/proposals.test.ts:25' },
+        ],
+      },
+    });
+
+    // Positive: valid matrix + single trailing NO FINDINGS (plain and markdown-formatted matching review-ledger NO_FINDINGS)
+    for (const marker of ['NO FINDINGS', '`NO FINDINGS`', '**NO FINDINGS.**']) {
+      const ok = run(r.work, ['check', '-'], `${header}${coveredMatrix}\n${marker}\n`);
+      expect(ok.status, ok.out + ok.err).toBe(EXIT.ok);
+      expect(ok.out).toMatch(/^STATE_MATRIX_CHECK: ok machines=1$/m);
+      expect(ok.out).not.toContain('STATE_MATRIX_GAP');
+      expect(checkStateMatrix(`${header}${coveredMatrix}\n${marker}\n`, r.work).noFindings).toBe(true);
+    }
+
+    // Multiple valid matrices + trailing NO FINDINGS
+    const secondMatrix = JSON.stringify({
+      specialist: 'state-machines',
+      matrix: {
+        machine: 'approval holds (src/takes/proposals.ts)',
+        kinds: ['hold_create'],
+        actions: ['release'],
+        cells: [
+          { kind: 'hold_create', action: 'release', row: 'hold released; target unchanged', test: 'test/proposals.test.ts:33' },
+        ],
+      },
+    });
+    const multi = run(r.work, ['check', '-'], `${header}${coveredMatrix}\n${secondMatrix}\nNO FINDINGS\n`);
+    expect(multi.status, multi.out + multi.err).toBe(EXIT.ok);
+    expect(multi.out).toMatch(/^STATE_MATRIX_CHECK: ok machines=2$/m);
+
+    // Negative: contradictory NO FINDINGS alongside any finding
+    const finding = JSON.stringify({
+      severity: 'CRITICAL',
+      confidence: 95,
+      path: 'src/takes/proposals.ts',
+      line: 40,
+      category: 'state-matrix',
+      summary: 'wrong row: takes_remove × accept leaves stale row',
+      fix: 'Delete target row on accept.',
+      fingerprint: 'src/takes/proposals.ts:state-matrix:wrong-row:takes_remove:accept',
+      specialist: 'state-machines',
+      cell: { kind: 'takes_remove', action: 'accept' },
+    });
+    const contradictory = run(r.work, ['check', '-'], `${header}${coveredMatrix}\n${finding}\nNO FINDINGS\n`);
+    expect(contradictory.status).toBe(EXIT.fail);
+    expect(contradictory.out).toMatch(/^STATE_MATRIX_GAP: contradictory-no-findings /m);
+    expect(contradictory.err).toMatch(/\(STATE_MATRIX_INCOMPLETE\)$/m);
+
+    // Negative: duplicate, leading, mid-stream, or inline-prose NO FINDINGS
+    expect(checkStateMatrix(`${header}${coveredMatrix}\nNO FINDINGS\nNO FINDINGS\n`, r.work).gaps.map(g => g.code)).toEqual(['unparsed-line']);
+    expect(checkStateMatrix(`${header}NO FINDINGS\n${coveredMatrix}\n`, r.work).gaps.map(g => g.code)).toEqual(['unparsed-line']);
+    expect(checkStateMatrix(`${header}${coveredMatrix}\nNO FINDINGS\n${secondMatrix}\nNO FINDINGS\n`, r.work).gaps.map(g => g.code)).toEqual(['unparsed-line']);
+    expect(checkStateMatrix(`${header}${coveredMatrix}\nNO FINDINGS — all covered\n`, r.work).gaps.map(g => g.code)).toEqual(['unparsed-line']);
+    expect(checkStateMatrix(`${header}${coveredMatrix}\nMISSING_REQUIRED_INPUT: diff unreadable\nNO FINDINGS\n`, r.work).gaps.map(g => g.code)).toEqual(['unparsed-line']);
+
+    // Negative: empty body (header with blocking=0 alone, or empty input) fails closed with empty-output
+    for (const empty of [header, header.split('\n')[0] + '\n', '', '   \n\n']) {
+      const res = run(r.work, ['check', '-'], empty);
+      expect(res.status).toBe(EXIT.fail);
+      expect(res.out).toMatch(/^STATE_MATRIX_GAP: empty-output /m);
+      expect(res.err).toMatch(/\(STATE_MATRIX_INCOMPLETE\)$/m);
+    }
+
+    // Negative: invalid or untested matrix cell with trailing NO FINDINGS still fails closed
+    const untestedMatrix = JSON.stringify({
+      specialist: 'state-machines',
+      matrix: {
+        machine: 'proposal transitions (src/takes/proposals.ts)',
+        kinds: ['takes_add'],
+        actions: ['accept', 'drop'],
+        cells: [
+          { kind: 'takes_add', action: 'accept', row: 'take created; proposal accepted', test: 'test/proposals.test.ts:11' },
+          { kind: 'takes_add', action: 'drop', row: 'no take created; proposal dropped', test: null },
+        ],
+      },
+    });
+    const untestedRes = run(r.work, ['check', '-'], `${header}${untestedMatrix}\nNO FINDINGS\n`);
+    expect(untestedRes.status).toBe(EXIT.fail);
+    expect(untestedRes.out).toMatch(/^STATE_MATRIX_GAP: unreported takes_add×drop /m);
+
+    const badTestMatrix = JSON.stringify({
+      specialist: 'state-machines',
+      matrix: {
+        machine: 'proposal transitions (src/takes/proposals.ts)',
+        kinds: ['takes_add'],
+        actions: ['accept'],
+        cells: [
+          { kind: 'takes_add', action: 'accept', row: 'take created; proposal accepted', test: 'test/does-not-exist.test.ts:5' },
+        ],
+      },
+    });
+    const badTestRes = run(r.work, ['check', '-'], `${header}${badTestMatrix}\nNO FINDINGS\n`);
+    expect(badTestRes.status).toBe(EXIT.fail);
+    expect(badTestRes.out).toMatch(/^STATE_MATRIX_GAP: test-unresolved takes_add×accept /m);
+
+    // Negative: hybrid matrix + severity record cannot silently skip coverage checks; omitted/wrong specialist or null severity also fails closed
+    const hybridRecord = JSON.stringify({
+      specialist: 'state-machines',
+      severity: 'INFORMATIONAL',
+      matrix: { machine: 'incomplete machine', kinds: ['k'], actions: ['a'], cells: [] },
+    });
+    const hybridWithoutMarker = run(r.work, ['check', '-'], `${header}${coveredMatrix}\n${hybridRecord}\n`);
+    expect(hybridWithoutMarker.status).toBe(EXIT.fail);
+    expect(hybridWithoutMarker.out).toMatch(/^STATE_MATRIX_GAP: matrix-malformed /m);
+    const hybridWithMarker = checkStateMatrix(`${header}${coveredMatrix}\n${hybridRecord}\nNO FINDINGS\n`, r.work);
+    expect(hybridWithMarker.gaps.map(g => g.code)).toEqual(['matrix-malformed', 'contradictory-no-findings']);
+
+    const missingSpecialist = JSON.stringify({
+      matrix: {
+        machine: 'proposal transitions (src/takes/proposals.ts)',
+        kinds: ['takes_add'],
+        actions: ['accept'],
+        cells: [{ kind: 'takes_add', action: 'accept', row: 'take created', test: 'test/proposals.test.ts:11' }],
+      },
+    });
+    const nullSeverity = JSON.stringify({
+      specialist: 'state-machines',
+      severity: null,
+      matrix: {
+        machine: 'proposal transitions (src/takes/proposals.ts)',
+        kinds: ['takes_add'],
+        actions: ['accept'],
+        cells: [{ kind: 'takes_add', action: 'accept', row: 'take created', test: 'test/proposals.test.ts:11' }],
+      },
+    });
+    for (const nonCanonical of [missingSpecialist, nullSeverity]) {
+      const nc = run(r.work, ['check', '-'], `${header}${nonCanonical}\nNO FINDINGS\n`);
+      expect(nc.status).toBe(EXIT.fail);
+      expect(nc.out).toMatch(/^STATE_MATRIX_GAP: matrix-malformed /m);
+    }
+  });
 });
 
 describe('gstack-specialist-stats', () => {
