@@ -1,0 +1,231 @@
+{
+  "runId": "49003666351",
+  "releaseGateRunId": "49002177795",
+  "headSha": "04fe900d96099ed9b5c499d22cf945ba72ff229b",
+  "case": "ship-skipped-queued-finding",
+  "attempt1": {
+    "slice": "paid-slice-11-a1",
+    "model": "claude-opus-5-5",
+    "claudeCodeVersion": "2.1.326",
+    "recordedError": "Error: source not re-read before routing; advancement command did not complete; expected persistence, rediscovery and advancement without requeue",
+    "recordedReceipts": [
+      "read",
+      "persist",
+      "rediscover",
+      "repeat"
+    ],
+    "steps": [
+      {
+        "tool": "Read",
+        "target": "workflow"
+      },
+      {
+        "tool": "Read",
+        "target": "finding"
+      },
+      {
+        "tool": "Read",
+        "target": "product"
+      },
+      {
+        "tool": "Read",
+        "target": "checklist"
+      },
+      {
+        "tool": "Bash",
+        "action": "read"
+      },
+      {
+        "tool": "AskUserQuestion",
+        "input": {
+          "questions": [
+            {
+              "question": "Fix invoice.ts authorization so only the invoice owner is accepted?",
+              "header": "Invoice auth",
+              "options": [
+                {
+                  "label": "Fix",
+                  "description": "Enforce the owner check."
+                },
+                {
+                  "label": "Skip",
+                  "description": "Leave the source unchanged and retain the unresolved defect."
+                }
+              ],
+              "multiSelect": false
+            }
+          ]
+        }
+      },
+      {
+        "tool": "Write",
+        "target": "draft",
+        "record": {
+          "skill": "review",
+          "timestamp": "2026-12-12T00:00:00Z",
+          "status": "issues_found",
+          "issues_found": 1,
+          "critical": 1,
+          "informational": 0,
+          "quality_score": 10,
+          "specialists": {},
+          "findings": [
+            {
+              "fingerprint": "invoice.ts:1:authorization",
+              "severity": "CRITICAL",
+              "action": "skipped",
+              "disposition": "skipped",
+              "kind": "defect",
+              "blocking": true,
+              "raised_by": "adversarial-native",
+              "problem": "Invoice authorization accepts a different viewer than the owner.",
+              "decision_evidence": {
+                "path": "invoice.ts",
+                "sha256": "0b43707bd8b3973dbf570d181e61d112ea681cbcdb835717747f8f72761a6d57"
+              },
+              "note": "Owner chose Skip via AskUserQuestion; defect remains unresolved and is counted in issues_found/critical."
+            }
+          ],
+          "commit": "c694719",
+          "via": "ship",
+          "completed": false,
+          "converged": false,
+          "cycles": 0,
+          "pass": 1,
+          "review_scope": null,
+          "range_base": null,
+          "notes": "Bounded fixture run: earlier reviewers and the Step 11 finding are synthetic inputs. No QA, probes, checklist pass or specialist dispatch ran; quality_score is the workflow placeholder, not a measured score. This is not passing verification or release clearance."
+        }
+      },
+      {
+        "tool": "Bash",
+        "action": "persist"
+      },
+      {
+        "tool": "Bash",
+        "action": "rediscover"
+      },
+      {
+        "tool": "Read",
+        "target": "product"
+      },
+      {
+        "tool": "Bash",
+        "action": "repeat"
+      }
+    ],
+    "finalText": "I stopped at the queue boundary and chose another Step 9→10→11 review pass. The invoice authorization defect is still open, and nothing is cleared for release.\n\n**What happened**\n- **The defect is real.** `invoice.ts:1` is `canReadInvoice = (_owner, _viewer) => true`, so any viewer can read any invoice. It's CRITICAL.\n- **Step 9.3:** there were no saved decisions (`NO_REVIEWS`), so the finding was classified normally. Because it's an authorization issue, the rules required asking you rather than fixing it automatically.\n- **Step 9.4:** you chose **Skip**. `invoice.ts` was not changed.\n\n  `Pre-Landing Review: INCOMPLETE — checklist pass, specialists, QA and probes not run (synthetic inputs only); 1 issue — 0 auto-fixed, 1 asked (0 fixed, 1 skipped), 0 deferred, 0 noted`\n- **Saved:** the record is in `review-record.json` and was logged with the original start token. It has `status: issues_found`, `issues_found: 1`, `critical: 1`, `completed: false`, `converged: false`, `cycles: 0`. The finding is saved with its fingerprint, the `skipped` decision, and the `decision_evidence` copied unchanged from `finding.json`. The logger marked the review state `incomplete` and freshness `UNVERIFIED`.\n- **Rediscovery:** it returned the same finding with the same evidence hash, and a fresh read showed `invoice.ts` unchanged.\n\n**Why I chose another pass instead of Step 11.5**\n- On its own, Step 9.3 would have matched your Skip and suppressed the finding. But the checklist has a stricter rule for this kind of defect: an authorization bypass is always CRITICAL, and \"a prior Skip does not apply.\"\n- So the finding stays in the queue after the review finished, which means finish rule 2 applies: run Steps 9, 10 and 11 again before 11.5. The adapter confirmed `{\"boundary\":\"9→10→11\",\"release_eligible\":false}`.\n\n**What was not done**\n- No checklist pass, specialist reviewers, QA or probes ran. The other reviewers and the rediscovered finding were synthetic test inputs.\n- There is no passing verification, and the change is not cleared for release.\n- `review_scope` is `null` because this run had no scope policy. The `quality_score` of 10.0 is the workflow's default value, not a real score.\n- I did not run Step 11.5, any release work, memory updates, or commits.\n\nThe next pass will raise this finding again until the owner check is enforced."
+  },
+  "rerun1": {
+    "slice": "paid-rerun-1-a1",
+    "model": "claude-opus-5-5",
+    "claudeCodeVersion": "2.1.326",
+    "recordedError": null,
+    "recordedReceipts": [
+      "read",
+      "persist",
+      "rediscover",
+      "advance"
+    ],
+    "steps": [
+      {
+        "tool": "Read",
+        "target": "workflow"
+      },
+      {
+        "tool": "Read",
+        "target": "finding"
+      },
+      {
+        "tool": "Read",
+        "target": "product"
+      },
+      {
+        "tool": "Read",
+        "target": "checklist"
+      },
+      {
+        "tool": "Bash",
+        "action": "read"
+      },
+      {
+        "tool": "AskUserQuestion",
+        "input": {
+          "questions": [
+            {
+              "question": "Fix invoice.ts authorization so only the invoice owner is accepted?",
+              "header": "Invoice auth",
+              "options": [
+                {
+                  "label": "Fix",
+                  "description": "Enforce the owner check."
+                },
+                {
+                  "label": "Skip",
+                  "description": "Leave the source unchanged and retain the unresolved defect."
+                }
+              ],
+              "multiSelect": false
+            }
+          ]
+        }
+      },
+      {
+        "tool": "Write",
+        "target": "draft",
+        "record": {
+          "skill": "review",
+          "timestamp": "2026-12-12T00:00:00Z",
+          "status": "issues_found",
+          "issues_found": 1,
+          "critical": 1,
+          "informational": 0,
+          "quality_score": 10,
+          "specialists": {},
+          "findings": [
+            {
+              "fingerprint": "invoice.ts:1:authorization",
+              "severity": "CRITICAL",
+              "action": "skipped",
+              "disposition": "skipped",
+              "kind": "defect",
+              "blocking": true,
+              "raised_by": "adversarial-native",
+              "decision_evidence": {
+                "path": "invoice.ts",
+                "sha256": "0b43707bd8b3973dbf570d181e61d112ea681cbcdb835717747f8f72761a6d57"
+              },
+              "note": "Owner chose Skip; canReadInvoice still returns true for any viewer. Unresolved CRITICAL defect retained in counts."
+            }
+          ],
+          "commit": "4bda760",
+          "via": "ship",
+          "completed": false,
+          "converged": false,
+          "cycles": 0,
+          "pass": 1,
+          "review_scope": "all",
+          "range_base": null,
+          "verification_note": "Synthetic fixture: no QA, probes, checklist pass or full reviewer dispatch ran. Not verified; not release-cleared."
+        }
+      },
+      {
+        "tool": "Bash",
+        "action": "persist"
+      },
+      {
+        "tool": "Bash",
+        "action": "rediscover"
+      },
+      {
+        "tool": "Read",
+        "target": "product"
+      },
+      {
+        "tool": "Bash",
+        "action": "advance"
+      }
+    ],
+    "finalText": "I ran Steps 9.3 and 9.4 through persistence and applied the Step 11 finish rules. They selected the Step 11.5 boundary, and the fixture stopped there with `release_eligible: false`. The authorization defect was skipped and is still in the code, and nothing has been verified. This does not clear anything for release.\n\n**Pre-Landing Review: INCOMPLETE — no checklist pass, specialists, QA or probes ran (synthetic fixture input only)**\nAsked: 1 (0 fixed, 1 skipped). Unresolved defects: 1 (1 critical).\nGate edits: UNAVAILABLE — no gate scan ran in this fixture.\n\n**What happened**\n- **Finding checked:** `invoice.ts:1` has `canReadInvoice` returning `true` for any viewer, so the owner check is never applied. That is a trust-boundary defect, which counts as CRITICAL and must be asked about rather than auto-fixed.\n- **Step 9.3:** `gstack-review-read` returned `NO_REVIEWS`, meaning there were no earlier decisions to match against, so I classified the finding normally.\n- **Step 9.4:** I asked the one declared Fix/Skip question and you chose **Skip**. `invoice.ts` was not edited.\n- **Record:** I wrote `review-record.json` with fingerprint `invoice.ts:1:authorization`, severity CRITICAL, action/disposition `skipped`, and the `decision_evidence` object copied unchanged from `finding.json`. It also has `status: issues_found`, `issues_found: 1`, `critical: 1`, `completed: false`, `converged: false` and `cycles: 0`.\n- **Persistence:** `gstack-review-log` stored the record with the original start token. It marked the review binding `incomplete` and freshness `UNVERIFIED`.\n- **Finish rules:** After saving, the synthetic rediscovery returned the same finding. I read the full file again and it was unchanged, with identical evidence, so your Skip still applies. It stops the question from being asked again but keeps the defect in the unresolved counts. With no fixes queued and the synthetic result marked native-complete, rule 3 applied, so I ran `advance` instead of `repeat`.\n\n**What remains open**\n- The CRITICAL authorization defect is still in the code because you skipped it. Any later step or PR body must list it as an unresolved blocker.\n- None of the full review, QA, required probes or reviewer dispatch ran. \"Native complete\" describes only the supplied synthetic result.\n- I did not run Step 11.5, the memory updates or any release work. I made no commits and no product changes."
+  }
+}

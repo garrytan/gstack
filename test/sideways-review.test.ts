@@ -64,6 +64,12 @@ describe('rendered review', () => {
     }
     for (const cls of FORCED_CRITICAL) expect(sweep.toLowerCase()).toContain(cls);
     expect(sweep).toContain('P(fail | regression)');
+    const forced = between(sweep, '**Forced-CRITICAL.**', '**A new cache');
+    expect(forced).toContain('downgrades them or clears them as resolved');
+    expect(forced).toContain('in `/gstack-ship` (Step 9.3 / Step 11)');
+    expect(forced).toContain('in this invocation on unchanged code skips only repeat questions and requeueing');
+    expect(forced).toContain('counts, status, `findings` and the report');
+    expect(forced).toContain('outside that rule a prior Skip does not apply');
     const severity = between(checklist, '## Severity Classification', '## Fix-First Heuristic');
     expect(severity).toContain('Forced-CRITICAL (Sideways sweep)');
     expect(severity).toMatch(/└─ Gate Integrity/);
