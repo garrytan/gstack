@@ -507,7 +507,16 @@ function pass(): number {
     const activeRun = openRun?.kind === 'record' && openRun.record.state === 'open' ? openRun.record : null;
     if (repoRoot) {
       let logText = '';
-      try { logText = fs.readFileSync(reviewPaths(repoRoot, process.env).reviewLog, 'utf8'); } catch (e: any) { if (e?.code !== 'ENOENT') logText = ''; }
+      let reviewLogPath: string | null = null;
+      try { reviewLogPath = reviewPaths(repoRoot, process.env).reviewLog; } catch { reviewLogPath = null; }
+      if (reviewLogPath) {
+        try { logText = fs.readFileSync(reviewLogPath, 'utf8'); } catch (e: any) {
+          if (e?.code !== 'ENOENT') {
+            process.stderr.write(`gstack-review-dispatch pass: refusing before dispatch because review log ${reviewLogPath} cannot be read (${e?.code ?? e?.message})\n`);
+            return EXIT.usage;
+          }
+        }
+      }
       const logRows = logText.split('\n').flatMap(l => { try { return [JSON.parse(l) as Record<string, any>]; } catch { return []; } });
       const headNow = git(['rev-parse', 'HEAD'])?.trim() || undefined;
       const headTree = git(['rev-parse', 'HEAD^{tree}'])?.trim() || undefined;
@@ -519,8 +528,8 @@ function pass(): number {
       }
     }
     const planFlag = (name: string) => { const i = planArgs.indexOf(name); return i >= 0 ? planArgs[i + 1] : undefined; };
-    const explicitReset = planFlag('--last') === 'none' || planFlag('--prior-rounds') === '0' || planFlag('--pass') === '0';
     const planLast = planFlag('--last') ?? 'none';
+    const explicitReset = planLast === 'none' && (planFlag('--last') === 'none' || planFlag('--prior-rounds') === '0' || planFlag('--pass') === '0');
     const parentDir = path.dirname(path.resolve(out)), selfDir = path.basename(path.resolve(out));
     const priorLedgers = fs.existsSync(parentDir) ? fs.readdirSync(parentDir, { withFileTypes: true }).filter(d => d.isDirectory() && d.name !== selfDir && /^p\d+$/i.test(d.name)).map(d => ({ name: d.name, ledger: path.join(parentDir, d.name, 'review-ledger.jsonl') })).filter(x => {
       if (!fs.existsSync(x.ledger)) return false;

@@ -150,9 +150,28 @@ describe('Fix 2 (Synthetic Control 2): pre-dispatch fail-closed guards before pa
     expect(blocked.stderr).toContain('prior pass ledger(s) already exist (p1)');
     expect(fs.existsSync(outP3)).toBe(false);
 
-    // Honest continuation with --pass 1 --last full --fixed-blocking succeeds.
-    const okNext = f.bin('gstack-review-dispatch', ['pass', '--base', 'main', '--out', outP3, '--pass', 'p2', '--', '--pass', '1', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0']);
+    // Honest pass-2 continuation carrying PR_REVIEW_FLAGS (--prior-rounds 0 --prior-full 0) succeeds next to p1.
+    const okNext = f.bin('gstack-review-dispatch', ['pass', '--base', 'main', '--out', outP3, '--pass', 'p2', '--', '--pass', '1', '--last', 'full', '--fixed-blocking', '--prior-rounds', '0', '--prior-full', '0', '--gate-tagged', '0']);
     expect(okNext.status, okNext.stdout + okNext.stderr).toBe(0);
     expect(fs.existsSync(path.join(outP3, 'pass-manifest.json'))).toBe(true);
+  });
+
+  test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('unreadable review log fails closed in both gstack-review-plan and gstack-review-dispatch pass', () => {
+    const f = makeFixture();
+    const logPath = writeReviewLog(f, [{ skill: 'review', via: 'ship', pass: 1, status: 'clean', timestamp: new Date().toISOString() }]);
+    fs.chmodSync(logPath, 0o000);
+    try {
+      const plan = f.bin('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']);
+      expect(plan.status).toBe(2);
+      expect(plan.stderr).toContain('cannot be read');
+
+      const outP2 = path.join(f.runDir, 'p2');
+      const disp = f.bin('gstack-review-dispatch', ['pass', '--base', 'main', '--out', outP2, '--pass', 'p2', '--', '--gate-tagged', '0']);
+      expect(disp.status).toBe(2);
+      expect(disp.stderr).toContain('cannot be read');
+      expect(fs.existsSync(outP2)).toBe(false);
+    } finally {
+      fs.chmodSync(logPath, 0o600);
+    }
   });
 });
