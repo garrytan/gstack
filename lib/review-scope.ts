@@ -697,7 +697,7 @@ export function findUnboundReviewRows(rows: readonly Record<string, any>[], opts
     return sameHead;
   });
   const hasShipRow = inWindow.some(r => r.via === 'ship' || r.skill === 'ship');
-  return inWindow.filter(r => UNBOUND_SKILLS.has(r.skill) && (r.via !== 'ship' || (r.skill === 'review' && positivePassNumber(r.pass) === undefined)) && (opts.sinceMs !== undefined || hasShipRow || hasOpenCounts(r)));
+  return inWindow.filter(r => UNBOUND_SKILLS.has(r.skill) && r.status !== 'skipped' && (r.via !== 'ship' || (r.skill === 'review' && positivePassNumber(r.pass) === undefined)) && (opts.sinceMs !== undefined || hasShipRow || hasOpenCounts(r)));
 }
 
 export interface ReconciledPass { pass: number; ledger: string; tree: string }

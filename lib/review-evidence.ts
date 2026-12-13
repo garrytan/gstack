@@ -406,18 +406,9 @@ function bindShipContext(rec: Record<string, any>, env: NodeJS.ProcessEnv, findi
     return stampShip(info.passNumber, `pass ledger ${info.dirName}`);
   }
   const run = env.GSTACK_REVIEW_REPO ? readRunRecord(env.GSTACK_REVIEW_REPO) : null, openRun = run && (run.kind === 'legacy' || (run.kind === 'record' && run.record.state === 'open')) ? run : null;
-  const runStartMs = openRun?.kind === 'record' ? Date.parse(openRun.record.started_at) : NaN;
-  const siblingShip = !!(env.GSTACK_REVIEW_LOG && existsSync(env.GSTACK_REVIEW_LOG) && readFileSync(env.GSTACK_REVIEW_LOG, 'utf8').split('\n').some(line => {
-    try {
-      const r = JSON.parse(line);
-      if (!record(r) || (r.via !== 'ship' && r.skill !== 'ship')) return false;
-      const t = Date.parse(String(r.review_binding?.started_at ?? r.timestamp ?? ''));
-      return (Number.isFinite(runStartMs) && Number.isFinite(t) && t >= runStartMs) || (!!env.GSTACK_STAMP_COMMIT_FULL && r.commit_full === env.GSTACK_STAMP_COMMIT_FULL) || (!!env.GSTACK_STAMP_TREE && r.tree === env.GSTACK_STAMP_TREE);
-    } catch { return false; }
-  }));
   const fileRows = fAbs && basename(fAbs) !== 'review-ledger.jsonl' ? readJsonl(fAbs).rows : [];
   const idPasses = [...new Set([...(Array.isArray(rec.findings) ? rec.findings : []), ...fileRows].flatMap((f: any) => { const p = typeof f?.ledger_id === 'string' ? parsePassQualifiedLedgerId(f.ledger_id) : null; return p ? [parsePassDirNo(p.passDir)] : []; }).filter((n): n is number => n !== undefined))];
-  if (openRun || siblingShip || idPasses.length > 0) stampShip(idPasses.length === 1 ? idPasses[0] : undefined, 'active ship context');
+  if (openRun || idPasses.length > 0) stampShip(idPasses.length === 1 ? idPasses[0] : undefined, 'active ship context');
 }
 
 export function bindReview(rec: Record<string, any>, token: string, env = process.env, findingsPath?: string): Record<string, any> {

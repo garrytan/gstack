@@ -176,6 +176,31 @@ describe('Fix 2 (Synthetic Control 2): pre-dispatch fail-closed guards before pa
     expect(fs.existsSync(freshOut)).toBe(false);
   });
 
+  test('status:skipped rows from --skip-record never trigger unbound-row refusals (with or without an open run)', () => {
+    const f = makeFixture();
+    const head = f.git('rev-parse', 'HEAD');
+    const tree = f.git('rev-parse', 'HEAD^{tree}');
+    const ts = new Date().toISOString();
+    writeReviewLog(f, [{ skill: 'ship', status: 'clean', commit_full: head, tree, timestamp: ts }]);
+    expect(f.bin('gstack-review-log', ['--skip-record', '--skill', 'review', '--reason', 'time-budget']).status).toBe(0);
+
+    // Without an open run, a skip record beside a ship row at HEAD does not block plan or dispatch.
+    const planNoRun = f.bin('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']);
+    expect(planNoRun.status, planNoRun.stderr).toBe(0);
+    const out1 = path.join(f.runDir, 'skip-ok-1');
+    const dispNoRun = f.bin('gstack-review-dispatch', ['pass', '--base', 'main', '--out', out1, '--pass', 'p1', '--', '--gate-tagged', '0']);
+    expect(dispNoRun.status, dispNoRun.stderr).toBe(0);
+
+    // Inside an open ship run, a skip record in the window still does not block planning or pass 1 dispatch.
+    writeOpenRun(f);
+    expect(f.bin('gstack-review-log', ['--skip-record', '--skill', 'review', '--reason', 'time-budget']).status).toBe(0);
+    const planOpen = f.bin('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']);
+    expect(planOpen.status, planOpen.stderr).toBe(0);
+    const out2 = path.join(f.runDir, 'skip-ok-2');
+    const dispOpen = f.bin('gstack-review-dispatch', ['pass', '--base', 'main', '--out', out2, '--pass', 'p1', '--', '--gate-tagged', '0']);
+    expect(dispOpen.status, dispOpen.stderr).toBe(0);
+  });
+
   test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('unreadable review log fails closed in both gstack-review-plan and gstack-review-dispatch pass', () => {
     const f = makeFixture();
     const logPath = writeReviewLog(f, [{ skill: 'review', via: 'ship', pass: 1, status: 'clean', timestamp: new Date().toISOString() }]);

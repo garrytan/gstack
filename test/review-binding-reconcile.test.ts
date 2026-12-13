@@ -210,6 +210,24 @@ describe('Fix 1: write-time via:ship/pass binding and fail-closed validation', (
     expect(row).toMatchObject({ skill: 'review', via: 'ship', pass: 1, unresolved: 7 });
   });
 
+  test('standalone /review after a finished /ship at the same HEAD logs cleanly when no /ship run is open', () => {
+    const f = makeFixture();
+    const tShip = f.bin('gstack-review-log', ['--start', 'ship']).stdout.trim();
+    expect(f.bin('gstack-review-log', [JSON.stringify({ skill: 'ship', status: 'clean' }), '--finish', tShip]).status).toBe(0);
+    const tPrev = f.bin('gstack-review-log', ['--start', 'review']).stdout.trim();
+    expect(f.bin('gstack-review-log', [JSON.stringify({ skill: 'review', via: 'ship', pass: 1, status: 'clean', completed: true, converged: true }), '--finish', tPrev]).status).toBe(0);
+
+    // No open gstack-ship-run record: standalone /review at the same HEAD must succeed without via/pass.
+    const tStandalone = f.bin('gstack-review-log', ['--start', 'review']).stdout.trim();
+    const standalone = f.bin('gstack-review-log', [JSON.stringify({ skill: 'review', status: 'issues_found', critical: 1, findings: [{ severity: 'CRITICAL', summary: 'standalone finding' }], completed: true, converged: true }), '--finish', tStandalone]);
+    expect(standalone.status, standalone.stderr).toBe(0);
+    const rows = fs.readFileSync(reviewLogPath(f), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    const last = rows.at(-1);
+    expect(last.skill).toBe('review');
+    expect(last.via).toBeUndefined();
+    expect(last.pass).toBeUndefined();
+  });
+
   test('distinguishes optional audit slots from missing required readers (5 listed/4 verified vs 4 listed/3 collected) and rejects raw merged counts (2 vs 13 -> 13/13)', () => {
     const f = makeFixture();
     // 4 listed required readers, only 3 collected (red-team missing): MUST refuse at write time.
