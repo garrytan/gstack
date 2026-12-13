@@ -209,11 +209,11 @@ caught on another crew's PRs.
    closed across `gstack-review-scope summary` (`REVIEW_CAP_STOP`),
    `gstack-ship-receipt write`/`verify`, and `gstack-ship-queue ready`
    (`CAP_STOP`) until human or Captain disposition (ruled note/edit, gate
-   disposition, or parking). No third automated full review dispatches after 2
-   rounds (pinned `lib/review-depth.ts` and `ship/sections/review-army.md` keep
-   their legacy `read-only` transition metadata unchanged for existing replay
-   compatibility, while the branch dispatch gate blocks a third full dispatch at
-   runtime).
+   disposition, or parking). Once the branch round ledger has 2 recorded rounds,
+   no third automated full review dispatches; only a stateless PR-body-only
+   `--prior-full 2` invocation whose local branch ledger holds fewer than 2
+   rounds still routes through `lib/review-depth.ts`'s `READ_ONLY:` final
+   review (whole-PR diff, no `--diff-base`, no fix round).
 6. **No round grants** (GST-3562 part 4 removed them, with `gstack-approvals
    round-grant`, `gstack-ship-receipt claim` and the `--round-grant`/`--stop` flags).
    After round 2 the PR parks or ships only with explicit disposition: a blocker
@@ -224,8 +224,9 @@ caught on another crew's PRs.
 <a id="what-closes-a-finding"></a>
 ### What closes a finding (GST-3260)
 
-A finding closes by a fix that a later full round or the read-only final review
-reads clean, a `Review-Finding` trailer, or the Captain's ruled note. Fix-checks
+A finding closes by a fix that a later full round (or a PR-body-only `READ_ONLY:`
+final review where admitted without 2/2 local branch rounds) reads clean, a
+`Review-Finding` trailer, or the Captain's ruled note. Fix-checks
 and the grants that bought them are gone (GST-3562 part 4), and so is the
 `cleared_by_grant` closure; a receipt written before keeps the field.
 
@@ -241,8 +242,8 @@ A fix commit with no trailer closes its finding the same way (`cleared_by_review
 GSKI-1 #4) when that commit changed the finding's own line after every review-log
 row that holds the finding open (the `path:line:category` line does not map
 unchanged through it), and a later complete full review that read the whole PR
-(a pass 1 or the read-only final review, never a repeat round that read only its
-range) read it clean. This never closes a finding with no line in its fingerprint,
+(a pass 1, or a PR-body-only `READ_ONLY:` final review where admitted, never a
+repeat round that read only its range) read it clean. This never closes a finding with no line in its fingerprint,
 a finding whose raising row has no commit, a gate or security finding, a commit
 that changed only other lines of the file, a change made only before the finding
 was raised, or one a later round left open, so a real blocker the lane never
@@ -609,8 +610,10 @@ PR never ships with no second-model read of the code its fixes changed:
   (`rangeReaders`, a range with runtime lines). A fix range with no runtime lines
   keeps the earlier outside read (`SKIP: outside-voice (run once per invocation: the
   fix range changes no runtime lines)`), and changed published numbers still add it.
-- **Code or gate class, the read-only final review** (R51's one full review of the
-  whole PR diff at the final head): both voices are listed again.
+- **Code or gate class, the read-only final review** (when admitted on a
+  PR-body-only `--prior-full 2` route with fewer than 2 local branch rounds;
+  blocked with `PR_ROUND_CAP` once the branch ledger has 2/2): both voices are
+  listed again.
 - **Docs or tests class, and light depth:** unchanged. The voices are not listed
   again (`run once per invocation`); the outside voice reruns only when a published
   number changes.
@@ -1065,7 +1068,7 @@ larger edit still refuse; a finding goes to the lane's Captain
 
 | Value | Pass 1 | Blocking finding in unchanged code | Pass 2+ | Cap |
 |---|---|---|---|---|
-| `frozen` (default) | the diff | listed as deferred in the PR body | the range since the previous pass, blocking only | 2 full rounds per PR, then the read-only final review if code changed |
+| `frozen` (default) | the diff | listed as deferred in the PR body | the range since the previous pass, blocking only | 2 full rounds per branch/PR (`PR_ROUND_CAP` hard stop once the branch ledger has 2/2; PR-body-only `--prior-full 2` without 2/2 local branch rounds routes `READ_ONLY:` with no fix round) |
 | `diff-plus-blocking` | the diff | fixed in this PR | the range since the previous pass, blocking only | 3 fix cycles (Step 9.4 runs the review plan's two-round cap only under `frozen`) |
 | `all` | everything | fixed in this PR | the whole diff, every finding | 3 fix cycles |
 
@@ -1341,7 +1344,7 @@ ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
    create whose result was lost by its title and never starts a reader twice; a
    missing or doubled title stops the pass. On Capy the pass runs as one call to the
    checked-in program `lib/capy-review-pass.js`, served by `program` and loaded
-   unchanged by the gstack Capy skill. A full repeat pass takes `--diff-base` (RANGE_BASE; the read-only final review, none), a
+   unchanged by the gstack Capy skill. A full repeat pass takes `--diff-base` (RANGE_BASE; a PR-history `READ_ONLY:` final review, when admitted, takes none), a
    fix-check plan renders its reader from `--fix-list`, `--hunks`, `--tests` and `--callers`,
    `--audit-only` runs just the `--extras` readers (Step 14.5's docs audit), `--voices`
    keeps only the plan's voices for Step 11 on its own `--out` (it takes no `--extras`, and a

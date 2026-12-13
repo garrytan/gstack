@@ -874,4 +874,86 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(afterT.rounds).toBe(2);
     expect(afterT.stops).toEqual([]);
   }, 180_000);
+
+  test('4h: incomplete review rows never earn clean credit, ruled cap-refusals unblock receipt/queue, and multi-head receipt writes do not double-count rounds', () => {
+    const f = makeFixture('feat-round1-fixes');
+    const runsRoot = mkTmp('br-cap-r1-');
+
+    // 1. Unavailable/incomplete or unverified-binding review-log rows with 0 open findings NEVER earn clean credit.
+    f.logReview({ pass: 1, review_scope: 'frozen', completed: false, converged: false, status: 'unavailable', issues_found: 0, critical: 0, findings: [] });
+    const afterUnavail = readBranchRoundSummary(f.dir, f.env)!;
+    expect(afterUnavail.rounds).toBe(1);
+    expect(afterUnavail.records[0]?.status).toBe('stopped');
+    expect(afterUnavail.evidence.valid).toBe(false);
+    f.git('checkout', '-qb', 'feat-unverified-binding', 'main');
+    f.commitFile('src/u.ts', 'export const u = 1;\n', 'feat: u1');
+    // Unbound write without --finish produces a non-verified review_binding from gstack-review-log itself.
+    const unboundLog = f.run('gstack-review-log', [JSON.stringify({ skill: 'review', timestamp: new Date().toISOString(), via: 'ship', pass: 1, review_scope: 'frozen', completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: [] })]);
+    expect(unboundLog.status, String(unboundLog.stderr)).toBe(0);
+    const afterUnver = readBranchRoundSummary(f.dir, f.env)!;
+    expect(afterUnver.records[0]?.status).toBe('stopped');
+    expect(afterUnver.evidence.valid).toBe(false);
+
+    // 2. Multi-head 1-pass + stamp commit receipt write does not double-count into 2 rounds.
+    f.git('checkout', '-qb', 'feat-receipt-count', 'main');
+    f.commitFile('src/r.ts', 'export const r = 1;\n', 'feat: r1');
+    expect(f.run('gstack-ship-preflight', ['--base', 'main', '--run', 'rc-run-1']).status).toBe(0);
+    expect(f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'rc-p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(0);
+    f.logReview({ pass: 1, review_scope: 'frozen', completed: true, converged: true, status: 'clean', issues_found: 0, findings: [] });
+    f.commitFile('docs/note.md', '# Note\n', 'chore: stamp');
+    const body1 = path.join(runsRoot, 'body-rc1.md');
+    fs.writeFileSync(body1, '## Summary\n\nOne-pass change.\n');
+    expect(f.run('gstack-ship-receipt', [
+      'write', '--pr', '88', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended',
+      '--run', 'rc-run-1', '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, rounds: 1, open: [] }),
+      '--body', body1,
+    ]).status).toBe(0);
+    expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(1);
+
+    // 3. Round 2 with open blocker -> attempted 3rd dispatch writes cap-refusal -> owner rules every blocker -> receipt write/verify unblock.
+    const f3 = makeFixture('feat-cap-refusal-ruled');
+    f3.commitFile('src/k.ts', 'export const k = 1;\n', 'feat: k1');
+    expect(f3.run('gstack-ship-preflight', ['--base', 'main', '--run', 'cr-run-1']).status).toBe(0);
+    expect(f3.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'cr-p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(0);
+    f3.logReview({ pass: 1, review_scope: 'frozen', completed: true, converged: false, status: 'issues_found', issues_found: 1, critical: 1, findings: [{ fingerprint: 'src/k.ts:1:bug', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
+    const kRev1 = f3.head();
+    const kRev2 = f3.commitFile('src/k.ts', 'export const k = 2;\n', 'fix: k2');
+    expect(f3.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'cr-p2'), '--pass', 'p2', '--', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', kRev1]).status).toBe(0);
+    f3.logReview({ pass: 2, review_scope: 'frozen', completed: true, converged: false, status: 'issues_found', issues_found: 1, critical: 1, findings: [{ fingerprint: 'src/k.ts:1:bug', severity: 'CRITICAL', action: 'open', blocking: true }] });
+
+    // Attempt 3rd dispatch BEFORE recording owner ruling -> persists source='cap-refusal' stop.
+    const capRef = f3.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'cr-p3'), '--pass', 'p3', '--', '--gate-tagged', '0']);
+    expect(capRef.status).toBe(3);
+    expect(readBranchRoundSummary(f3.dir, f3.env)!.stops.some(s => s.source === 'cap-refusal')).toBe(true);
+
+    // Owner rules the blocker via gstack-approvals rule -> receipt write & verify unblock cleanly.
+    const ruled = f3.run('gstack-approvals', [
+      'rule', '--finding', 'src/k.ts:1:bug', '--head', kRev2.head,
+      '--reason', 'accepted after cap refusal', '--words', 'ship with ruled note', '--by', 'Owner',
+      '--owner-ref', 'PR-89:issuecomment-2001',
+    ]);
+    expect(ruled.status, String(ruled.stderr)).toBe(0);
+    const rulingLine = String(f3.run('gstack-approvals', ['rulings']).stdout).trim();
+    const bodyRuled = path.join(runsRoot, 'body-cr-ruled.md');
+    fs.writeFileSync(bodyRuled, `## Summary\n\nChange.\n\n${rulingLine}\n`);
+    const writeAfterCapRefusal = f3.run('gstack-ship-receipt', [
+      'write', '--pr', '89', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended',
+      '--run', 'cr-run-2', '--review-loop', JSON.stringify({ passes: 2, blocking_found: 1, deferred: 0, rounds: 2, open: ['src/k.ts:1:bug'] }),
+      '--body', bodyRuled,
+    ]);
+    expect(writeAfterCapRefusal.status, String(writeAfterCapRefusal.stderr)).toBe(0);
+    expect(f3.run('gstack-ship-receipt', ['verify', '--body', bodyRuled]).status).toBe(0);
+    // Multi-head 2-pass receipt write at H2 does not double-count into 3 rounds.
+    expect(readBranchRoundSummary(f3.dir, f3.env)!.rounds).toBe(2);
+
+    // Negative control: an unreviewed edit H3 after cap-refusal stays blocked even though H2's blocker was ruled.
+    f3.commitFile('src/k.ts', 'export const k = 3;\n', 'feat: unreviewed k3');
+    expect(f3.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'cr-p4'), '--pass', 'p4', '--', '--gate-tagged', '0']).status).toBe(3);
+    const writeUnreviewed = f3.run('gstack-ship-receipt', [
+      'write', '--pr', '89', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended',
+      '--run', 'cr-run-3', '--review-loop', JSON.stringify({ passes: 2, blocking_found: 0, deferred: 0, rounds: 2, open: [] }),
+      '--body', bodyRuled,
+    ]);
+    expect(writeUnreviewed.status).toBe(3);
+  }, 180_000);
 });

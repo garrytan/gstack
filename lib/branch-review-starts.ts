@@ -33,6 +33,19 @@ export function findingBlocks(f: Record<string, any>): boolean {
   return isRank4(f.severity) && String(f.stated?.blocks ?? '').toLowerCase() !== 'no';
 }
 
+export function classifyReviewLogRowStatus(
+  row: Record<string, any>,
+  open: readonly string[],
+): 'clean' | 'issues_found' | 'stopped' {
+  if (open.length > 0 || row.status === 'issues_found') return 'issues_found';
+  const bindingState = typeof row.review_binding?.state === 'string' ? row.review_binding.state.trim().toLowerCase() : undefined;
+  const incompleteBinding = bindingState !== undefined && bindingState !== 'verified';
+  const rawStatus = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
+  const nonCleanStatus = rawStatus !== '' && rawStatus !== 'clean' && rawStatus !== 'passed';
+  if (row.completed === false || row.converged === false || incompleteBinding || nonCleanStatus) return 'stopped';
+  return 'clean';
+}
+
 export function rowOpenBlockers(row: Record<string, any>): string[] {
   const open: string[] = [];
   for (const f of Array.isArray(row.findings) ? row.findings : []) {
@@ -293,6 +306,29 @@ export function formatCapEscalationLines(params: {
     `UNRESOLVED_BLOCKERS: ${blockers}`,
     `HUMAN_DISPOSITION_REQUIRED: ${ruleHint}park branch for human review (crew/docs/troubleshooting.md#pr-round-cap)`,
   ];
+}
+
+export function formatBranchPreflightLines(p: {
+  branch: string; rounds: number; cap: number; full: number; scoped: number;
+  runs: number; heads: number; unconsumedCount: number;
+  evidenceLine: string; ambiguousLines: string[];
+}): string[] {
+  if (p.rounds === 0 && p.unconsumedCount === 0) return [];
+  const route = p.unconsumedCount > 0
+    ? `blocked (branch ${p.branch} has ${p.unconsumedCount} unconsumed unmatched review start(s); verified rounds=${p.rounds}/${p.cap}; refusing to assume zero prior dispatch until reconciled)`
+    : p.rounds >= p.cap
+      ? `capped (branch ${p.branch} already spent ${p.rounds}/${p.cap} review rounds pre-PR; further automated review dispatch is blocked until human disposition)`
+      : `final (branch ${p.branch} already spent ${p.rounds}/${p.cap} review round pre-PR; 1 full review round remains)`;
+  const lines = [
+    `PR_REVIEW_HISTORY: pr=none branch=${p.branch} rounds=${p.rounds} cap=${p.cap} full=${p.full} scoped=${p.scoped} fix_checks=0 rechecks=0 runs=${p.runs} stubs=0 heads=${p.heads} source=branch-ledger`,
+    `PR_REVIEW_FLAGS: --prior-rounds ${p.rounds} --prior-full ${p.full}`,
+    `PR_REVIEW_ROUTE: ${route}`,
+    p.evidenceLine,
+  ];
+  if (p.unconsumedCount > 0) {
+    lines.push(...p.ambiguousLines.filter(l => l.startsWith('AMBIGUOUS_REVIEW_START:') || l.startsWith('UNCONSUMED_STARTS:')));
+  }
+  return lines;
 }
 
 export function formatAmbiguousStartLines(params: {

@@ -14,7 +14,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { branchKey, type Env } from './approval-record';
 import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin-context';
-import { canRetryIncompleteRound, canonicalPath, formatAmbiguousStartLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, isInFlightPass1Start, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, readLedgerEvents, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowOpenBlockers, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
+import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, isInFlightPass1Start, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, readLedgerEvents, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowOpenBlockers, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
 export { MAX_INCOMPLETE_RETRIES, type UnconsumedReviewStart } from './branch-review-starts';
 import { gateKey, readGateDispositions, type GateDisposition } from './gate-dispositions';
 import { prReviewHistory, stopRowTime } from './pr-review-history';
@@ -270,7 +270,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       ? row.review_binding.end_wtree.toLowerCase()
       : (typeof row.wtree === 'string' && SHA40.test(row.wtree) ? row.wtree.toLowerCase() : tree);
     const open = rowOpenBlockers(row);
-    const status: BranchReviewRound['status'] = open.length > 0 || row.status === 'issues_found' ? 'issues_found' : 'clean';
+    const status = classifyReviewLogRowStatus(row, open);
     const rowAt = typeof row.timestamp === 'string' ? row.timestamp : new Date().toISOString();
     const passTag = typeof row.pass === 'number' ? `p${row.pass}` : undefined;
 
@@ -683,9 +683,7 @@ export function recordBranchReceiptRounds(
     const head = opts.head.toLowerCase();
     const tree = opts.tree.toLowerCase();
     const now = new Date().toISOString();
-    const already = opts.run
-      ? ledger.rounds.filter(r => r.run === opts.run && r.head === head).length
-      : ledger.rounds.filter(r => r.head === head).length;
+    const already = summary.rounds;
     if (already >= opts.passes) return;
     for (let i = already + 1; i <= opts.passes; i++) {
       ledger.rounds.push({
@@ -735,7 +733,10 @@ export function unresolvedCapStopAt(
           blockers: openFromStop, head, tree, evidence_paths: summary.preserved_evidence,
         };
       }
-      if (latestStop.source === 'cap-refusal' && !summary.evidence.valid) {
+      const allStopBlockersDispositioned = latestStop.unresolved_blockers.length > 0 && openFromStop.length === 0
+        && summary.unresolved_blockers.length === 0 && !summary.revision.dirty
+        && summary.records.some(r => r.head === head && (!tree || r.tree === tree) && (r.status === 'clean' || r.status === 'issues_found'));
+      if (latestStop.source === 'cap-refusal' && !summary.evidence.valid && !allStopBlockersDispositioned) {
         return {
           blocked: true,
           reason: `branch ${summary.branch} hit the ${latestStop.cap}-round cap at ${head.slice(0, 12)}/${tree.slice(0, 12)} with no valid clean review on this exact revision; park for human review`,
@@ -779,20 +780,10 @@ export function unresolvedCapStopAt(
 }
 
 export function branchPreflightLines(summary: BranchRoundSummary): string[] {
-  if (summary.rounds === 0 && summary.unconsumed_starts.length === 0) return [];
-  const route = summary.unconsumed_starts.length > 0
-    ? `blocked (branch ${summary.branch} has ${summary.unconsumed_starts.length} unconsumed unmatched review start(s); verified rounds=${summary.rounds}/${summary.cap}; refusing to assume zero prior dispatch until reconciled)`
-    : summary.rounds >= summary.cap
-      ? `capped (branch ${summary.branch} already spent ${summary.rounds}/${summary.cap} review rounds pre-PR; further automated review dispatch is blocked until human disposition)`
-      : `final (branch ${summary.branch} already spent ${summary.rounds}/${summary.cap} review round pre-PR; 1 full review round remains)`;
-  const lines = [
-    `PR_REVIEW_HISTORY: pr=none branch=${summary.branch} rounds=${summary.rounds} cap=${summary.cap} full=${summary.full} scoped=${summary.scoped} fix_checks=0 rechecks=0 runs=${summary.runs} stubs=0 heads=${new Set(summary.records.map(r => r.head)).size} source=branch-ledger`,
-    `PR_REVIEW_FLAGS: --prior-rounds ${summary.rounds} --prior-full ${summary.full}`,
-    `PR_REVIEW_ROUTE: ${route}`,
-    formatEvidenceLine(summary.evidence),
-  ];
-  if (summary.unconsumed_starts.length > 0) {
-    lines.push(...formatAmbiguousStartEscalation(summary).filter(l => l.startsWith('AMBIGUOUS_REVIEW_START:') || l.startsWith('UNCONSUMED_STARTS:')));
-  }
-  return lines;
+  return formatBranchPreflightLines({
+    branch: summary.branch, rounds: summary.rounds, cap: summary.cap, full: summary.full, scoped: summary.scoped,
+    runs: summary.runs, heads: new Set(summary.records.map(r => r.head)).size,
+    unconsumedCount: summary.unconsumed_starts.length, evidenceLine: formatEvidenceLine(summary.evidence),
+    ambiguousLines: summary.unconsumed_starts.length > 0 ? formatAmbiguousStartEscalation(summary) : [],
+  });
 }
