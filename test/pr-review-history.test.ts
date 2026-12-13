@@ -3,7 +3,7 @@
  * receipt-runs history the PR body already keeps (docs/review-policy.md#rounds-per-pull-request).
  */
 import { describe, expect, test } from 'bun:test';
-import { historyLine, placeRunEntry, prReviewHistory, reviewRoute } from '../lib/pr-review-history';
+import { abandonMarker, historyLine, placeRunEntry, prReviewHistory, reviewRoute, runStub, stopFrom, stopMarker, stopReviewLoop } from '../lib/pr-review-history';
 import { mergeBodySections } from '../lib/gstack-post';
 import { orderReceipt, placeReceipt, receiptRun, receiptRuns } from '../lib/ship-receipt';
 import type { ShipReceipt } from '../lib/headless-artifacts';
@@ -133,6 +133,190 @@ describe('prReviewHistory', () => {
     expect(receiptRun(carried(r1, sha('b'), 'test-only change + scoped re-check by x (range-diff 3 lines)')).carry_kind).toBe('recheck');
     expect(receiptRun(carried(r1, sha('b'), 'scoped re-check by x (range-diff 3 lines) + base merge')).carry_kind).toBe('carry');
     expect(receiptRun(r1).carry_kind).toBeUndefined();
+  });
+
+  // Value: protects=stopped runs without a prior stub keep exact round counts and read-only routing instead of resetting to first;
+  //   fails_when=prReviewHistory strips mark:stop entries that carry review_loop counts; seam=lib/pr-review-history.ts
+  test('a stop marker carrying review_loop preserves rounds/full without a prior stub and routes to read-only', () => {
+    const body = placeRunEntry('## Summary\nprose\n', stopMarker({
+      head: sha('b'),
+      tree: sha('1'),
+      run: 'r1',
+      at: '2026-12-13T00:00:00Z',
+      review_loop: loop({ passes: 3, blocking_found: 1, deferred: 0, fixed: 2, rounds: 3 }),
+    }));
+    const h = prReviewHistory(body);
+    expect(h).toMatchObject({ rounds: 3, full: 3, scoped: 0, fix_checks: 0, runs: 0, stubs: 1, heads: 1, first_full: sha('b'), last_full: sha('b') });
+    expect(reviewRoute(h).route).toBe('read-only');
+
+    const scopedBody = placeRunEntry('## Summary\nprose\n', stopMarker({
+      head: sha('c'),
+      tree: sha('2'),
+      run: 'r2',
+      at: '2026-12-13T00:00:00Z',
+      review_loop: loop({ passes: 2, scoped: 1, fix_checks: 1, rounds: 2 }),
+    }));
+    expect(prReviewHistory(scopedBody)).toMatchObject({ rounds: 2, full: 1, scoped: 1, fix_checks: 1, runs: 0, stubs: 1 });
+  });
+
+  // Value: protects=same-run started stub + stop marker never double-count across same head, later head, or path-vs-basename run ids;
+  //   fails_when=stub and stop for the same run both add their rounds; seam=lib/pr-review-history.ts
+  test('stub + stop on the same run coalesces without double-counting', () => {
+    const stopSame = stopMarker({ head: sha('b'), tree: sha('1'), run: 'r1', at: '2026-12-13T00:01:00Z', review_loop: loop({ passes: 2, rounds: 2 }) });
+    const sameHead = [
+      runStub({ head: sha('b'), run: 'r1', status: 'started', loop: loop({ passes: 2, rounds: 2 }) }),
+      stopSame,
+    ].reduce((b, e) => placeRunEntry(b, e), '## Summary\nprose\n');
+    expect(prReviewHistory(sameHead)).toMatchObject({ rounds: 2, full: 2, stubs: 1, runs: 0 });
+    expect(reviewRoute(prReviewHistory(sameHead)).route).toBe('read-only');
+
+    // Stub written at head A after pass 1, then stop written at head B after pass 2 for the same run.
+    const acrossHeads = [
+      runStub({ head: sha('a'), run: '/home/user/.capy/work/r1', status: 'started', loop: loop({ passes: 1, rounds: 1 }) }),
+      stopSame,
+    ].reduce((b, e) => placeRunEntry(b, e), '## Summary\nprose\n');
+    expect(prReviewHistory(acrossHeads)).toMatchObject({ rounds: 2, full: 2, stubs: 1, runs: 0, first_full: sha('b'), last_full: sha('b') });
+
+    // Legacy stop marker without review_loop never wipes out an earlier started stub on the same run.
+    const legacyStopAfterStub = [
+      runStub({ head: sha('b'), run: 'r1', status: 'started', loop: loop({ passes: 2, rounds: 2 }) }),
+      stopMarker({ head: sha('b'), tree: sha('1'), run: 'r1', at: '2026-12-13T00:01:00Z' }),
+    ].reduce((b, e) => placeRunEntry(b, e), '## Summary\nprose\n');
+    expect(prReviewHistory(legacyStopAfterStub)).toMatchObject({ rounds: 2, full: 2, stubs: 1, runs: 0 });
+
+    // Duplicate stop markers on the same run count once.
+    const dupStops = [
+      stopMarker({ head: sha('b'), tree: sha('1'), run: 'r1', at: '2026-12-13T00:01:00Z', review_loop: loop({ passes: 2, rounds: 2 }) }),
+      stopMarker({ head: sha('b'), tree: sha('1'), run: 'r1', at: '2026-12-13T00:02:00Z', review_loop: loop({ passes: 2, rounds: 2 }) }),
+    ].reduce((b, e) => placeRunEntry(b, e), '## Summary\nprose\n');
+    expect(prReviewHistory(dupStops)).toMatchObject({ rounds: 2, full: 2, stubs: 1, runs: 0 });
+
+    // A later stop with fewer rounds never drops an earlier stub's higher round count.
+    const lowerStop = [
+      runStub({ head: sha('b'), run: 'r1', status: 'started', loop: loop({ passes: 2, rounds: 2 }) }),
+      stopMarker({ head: sha('b'), tree: sha('1'), run: 'r1', at: '2026-12-13T00:02:00Z', review_loop: loop({ passes: 1, rounds: 1 }) }),
+    ].reduce((b, e) => placeRunEntry(b, e), '## Summary\nprose\n');
+    expect(prReviewHistory(lowerStop)).toMatchObject({ rounds: 2, full: 2, stubs: 1, runs: 0 });
+  });
+
+  // Value: protects=0-round pre-review stops and legacy stops stay at 0 rounds / first route;
+  //   fails_when=stop without passes inflates rounds or stubs; seam=lib/pr-review-history.ts
+  test('0-round pre-review stop and legacy stop stay at 0 rounds and first route', () => {
+    const zeroLoop = placeRunEntry('## Summary\nprose\n', stopMarker({
+      head: sha('a'),
+      tree: sha('1'),
+      run: 'r0',
+      at: '2026-12-13T00:00:00Z',
+      review_loop: loop({ passes: 0, blocking_found: 1, deferred: 0, rounds: 0 }),
+    }));
+    expect(prReviewHistory(zeroLoop)).toMatchObject({ rounds: 0, full: 0, scoped: 0, fix_checks: 0, runs: 0, stubs: 0, heads: 0, first_full: null, last_full: null });
+    expect(reviewRoute(prReviewHistory(zeroLoop)).route).toBe('first');
+
+    const legacy = placeRunEntry('## Summary\nprose\n', stopMarker({ head: sha('a'), tree: sha('1'), run: 'r-old', at: '2026-12-13T00:00:00Z' }));
+    expect(prReviewHistory(legacy)).toMatchObject({ rounds: 0, full: 0, runs: 0, stubs: 0, heads: 0 });
+    expect(reviewRoute(prReviewHistory(legacy)).route).toBe('first');
+
+    // Malformed hand-edited non-integer or negative review_loop values never produce NaN or negative counts.
+    const malformed = placeRunEntry('## Summary\nprose\n', stopMarker({
+      head: sha('a'),
+      tree: sha('1'),
+      run: 'r-bad',
+      at: '2026-12-13T00:00:00Z',
+      review_loop: { passes: -2 as any, blocking_found: 0, deferred: 0, scoped: '1' as any },
+    }));
+    expect(prReviewHistory(malformed)).toMatchObject({ rounds: 0, full: 0, scoped: 0, runs: 0, stubs: 0 });
+  });
+
+  // Value: protects=a new run writing a receipt preserves earlier stopped rounds while same-run receipt or void replaces them;
+  //   fails_when=placeReceipt/mergeBodySections drops stopped rounds or double-counts same-run completion; seam=lib/pr-review-history.ts, lib/ship-receipt.ts, lib/gstack-post.ts
+  test('new run receipt preserves stopped rounds, same-run receipt supersedes stop, void keeps bound stop, abandon keeps stop', () => {
+    const stopped = placeRunEntry('## Summary\nprose\n', stopMarker({
+      head: sha('a'),
+      tree: sha('1'),
+      run: 'r1',
+      at: '2026-12-13T00:00:00Z',
+      review_loop: loop({ passes: 2, rounds: 2 }),
+    }));
+
+    // Subsequent new run writes a receipt: stopped rounds are preserved alongside the new receipt.
+    const withNewRun = placeReceipt(stopped, receipt(sha('b'), { passes: 1, rounds: 1 }, { run: 'r2' }));
+    expect(prReviewHistory(withNewRun)).toMatchObject({ rounds: 3, full: 3, runs: 1, stubs: 1, heads: 2, first_full: sha('a'), last_full: sha('b') });
+    expect(reviewRoute(prReviewHistory(withNewRun)).route).toBe('read-only');
+
+    // Publishing a fresh body via mergeBodySections also preserves the live stopped run's rounds.
+    const freshBody = placeReceipt('## Summary\nupdated\n', receipt(sha('b'), { passes: 1, rounds: 1 }, { run: 'r2' }));
+    const merged = mergeBodySections(stopped, freshBody).body;
+    expect(prReviewHistory(merged)).toMatchObject({ rounds: 3, full: 3, runs: 1, stubs: 1, first_full: sha('a'), last_full: sha('b') });
+
+    // Same run completing with a receipt after stop counts once (receipt supersedes stop).
+    const resumedSameRun = placeReceipt(stopped, receipt(sha('a'), { passes: 2, rounds: 2 }, { run: 'r1' }));
+    expect(prReviewHistory(resumedSameRun)).toMatchObject({ rounds: 2, full: 2, runs: 1, stubs: 0, heads: 1 });
+
+    // Abandoning a stopped run preserves the rounds it already consumed.
+    const abandoned = placeRunEntry(stopped, abandonMarker({ head: sha('a'), run: 'r1', by: 'Captain', reason: 'parked' }));
+    expect(prReviewHistory(abandoned)).toMatchObject({ rounds: 2, full: 2, runs: 0, stubs: 1 });
+
+    // A voided stub clears only started stubs, never erasing a bound stop record (so stops never resurrect later).
+    const voidedAfterStop = placeRunEntry(stopped, runStub({ head: sha('a'), run: 'r1', status: 'voided', loop: loop({ passes: 2, rounds: 2 }) }));
+    expect(prReviewHistory(voidedAfterStop)).toMatchObject({ rounds: 2, full: 2, runs: 0, stubs: 1 });
+
+    // Reusing the same run id at a different head after a stop keeps the earlier stopped rounds.
+    const reusedReceipt = placeReceipt(stopped, receipt(sha('b'), { passes: 1, rounds: 1 }, { run: 'r1' }));
+    expect(prReviewHistory(reusedReceipt)).toMatchObject({ rounds: 3, full: 3, runs: 1, stubs: 1, heads: 2, first_full: sha('a'), last_full: sha('b') });
+    expect(reviewRoute(prReviewHistory(reusedReceipt)).route).toBe('read-only');
+
+    const reusedStub = placeRunEntry(stopped, runStub({ head: sha('b'), run: 'r1', status: 'started', loop: loop({ passes: 1, rounds: 1 }) }));
+    expect(prReviewHistory(reusedStub)).toMatchObject({ rounds: 3, full: 3, runs: 0, stubs: 2, heads: 2 });
+
+    const reusedStop = placeRunEntry(stopped, stopMarker({ head: sha('b'), tree: sha('2'), run: 'r1', at: '2026-12-13T00:05:00Z', review_loop: loop({ passes: 1, rounds: 1 }) }));
+    expect(prReviewHistory(reusedStop)).toMatchObject({ rounds: 3, full: 3, runs: 0, stubs: 2, heads: 2 });
+
+    // Voiding a later reused-id stub at head B clears only head B's stub, keeping the stopped run at head A.
+    const reusedVoided = placeRunEntry(reusedStub, runStub({ head: sha('b'), run: 'r1', status: 'voided', loop: loop({ passes: 1, rounds: 1 }) }));
+    expect(prReviewHistory(reusedVoided)).toMatchObject({ rounds: 2, full: 2, runs: 0, stubs: 1 });
+
+    // A prior receipt at head A never erases a newer stub reusing run r1 at head B (entries() places current receipt last).
+    const priorReceiptThenStub = placeRunEntry(
+      placeReceipt('## Summary\nprose\n', receipt(sha('a'), { passes: 1, rounds: 1 }, { run: 'r1' })),
+      runStub({ head: sha('b'), run: 'r1', status: 'started', loop: loop({ passes: 1, rounds: 1 }) }),
+    );
+    expect(prReviewHistory(priorReceiptThenStub)).toMatchObject({ rounds: 2, full: 2, runs: 1, stubs: 1, heads: 2 });
+    expect(reviewRoute(prReviewHistory(priorReceiptThenStub)).route).toBe('read-only');
+
+    // Stop -> void -> replacement stop at the same run and head counts the replacement once, not twice.
+    const voidThenRestop = placeRunEntry(
+      placeRunEntry(
+        placeRunEntry('## Summary\nprose\n', stopMarker({ head: sha('a'), tree: sha('1'), run: 'r1', at: '2026-12-13T00:00:00Z', review_loop: loop({ passes: 1, rounds: 1 }) })),
+        runStub({ head: sha('a'), run: 'r1', status: 'voided', loop: loop({ passes: 1, rounds: 1 }) }),
+      ),
+      stopMarker({ head: sha('a'), tree: sha('1'), run: 'r1', at: '2026-12-13T00:01:00Z', review_loop: loop({ passes: 1, rounds: 1 }) }),
+    );
+    expect(prReviewHistory(voidThenRestop)).toMatchObject({ rounds: 1, full: 1, runs: 0, stubs: 1, heads: 1 });
+    expect(reviewRoute(prReviewHistory(voidThenRestop)).route).toBe('final');
+  });
+
+  // Value: protects=stopFrom and stopReviewLoop apply the same rowTime (review_binding.started_at over timestamp) boundary;
+  //   fails_when=stopFrom selects a different row than stopReviewLoop when timestamp and started_at straddle --since; seam=lib/pr-review-history.ts
+  test('stopFrom and stopReviewLoop share the review_binding.started_at boundary', () => {
+    const since = '2026-12-13T01:00:00Z';
+    const rows = [
+      { skill: 'review', via: 'ship', pass: 1, timestamp: '2026-12-13T01:05:00Z', commit_full: sha('a'), tree: sha('1'), wtree: sha('1'), completed: true, review_binding: { state: 'verified', started_at: '2026-12-13T01:05:00Z', start_wtree: sha('1'), end_wtree: sha('1') }, findings: [] },
+      { skill: 'review', via: 'ship', pass: 2, timestamp: '2026-12-13', commit_full: sha('b'), tree: sha('2'), wtree: sha('2'), completed: true, review_binding: { state: 'verified', started_at: '2026-12-13T01:10:00Z', start_wtree: sha('2'), end_wtree: sha('2') }, findings: [] },
+    ];
+    const found = stopFrom(rows, since, { treeOf: c => (c === sha('a') ? sha('1') : sha('2')), onHead: () => true });
+    expect(found).toEqual({ ok: true, head: sha('b'), tree: sha('2') });
+    expect(stopReviewLoop(rows, since)).toMatchObject({ passes: 2, rounds: 2, blocking_found: 0, deferred: 0 });
+    const unclassified = {
+      ...rows[0]!,
+      pass: 3,
+      findings: [
+        { fingerprint: 'a.ts:1:p0', severity: 'P0', action: 'open' },
+        { fingerprint: 'a.ts:2:crit-no', severity: 'CRITICAL', stated: { blocks: 'no' }, action: 'noted' },
+        { fingerprint: 'a.ts:3:classified-false', severity: 'CRITICAL', blocking: false, action: 'noted' },
+        { fingerprint: 'a.ts:3:classified-false', severity: 'CRITICAL', action: 'noted' },
+      ],
+    };
+    expect(stopReviewLoop([unclassified], since)).toMatchObject({ passes: 1, rounds: 1, blocking_found: 1, noted: 2 });
   });
 });
 
