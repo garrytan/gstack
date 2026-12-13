@@ -761,6 +761,7 @@ function loadRepoDiffInput(ctx: PregateContext): DiffGuardInput | { error: strin
   }
   const afterFiles = new Map<string, string>(), baseFiles = new Map<string, string>();
   for (const t of ctx.touched) {
+    const rawOld = t.renamedFrom ?? t.path;
     const file = normPath(t.path), oldFile = t.renamedFrom ? normPath(t.renamedFrom) : file;
     const newAllowed = matchesAny(allow, file), oldAllowed = matchesAny(allow, oldFile);
     const inScopeNew = t.status !== 'D' && !newAllowed && (CODE_EXT.test(file) || isTestFileForGuard(file)) && !FIXTURE_DIR.test(file);
@@ -776,11 +777,12 @@ function loadRepoDiffInput(ctx: PregateContext): DiffGuardInput | { error: strin
       }
     }
     const needBaseTest = (t.status === 'D' || t.status === 'M' || t.status === 'R') && ((isTestFileForGuard(file) && !newAllowed) || (isTestFileForGuard(oldFile) && !oldAllowed));
-    const needBase = needBaseTest || (inScopeNew && inScopeOld);
+    const needBaseSource = (t.status === 'M' || t.status === 'R') && (inScopeOld || inScopeNew);
+    const needBase = needBaseTest || needBaseSource;
     if (needBase) {
-      const res = readGitBlob(ctx, oldFile);
+      const res = readGitBlob(ctx, rawOld);
       if (res.kind === 'ok') { if (needBaseTest) baseFiles.set(oldFile, res.text); }
-      else if (res.kind === 'unreadable') unreadable.push({ label: `base:${oldFile} (${res.reason})`, bound: !!res.bound });
+      else if (res.kind === 'unreadable') unreadable.push({ label: `base:${rawOld} (${res.reason})`, bound: !!res.bound });
     }
   }
   if (unreadable.length) {

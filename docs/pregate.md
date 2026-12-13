@@ -2590,10 +2590,12 @@ for three deterministic bypass classes:
      trailer (`>= 10` non-whitespace chars).
 
 **File size and binary bounds.** `diff-guard` reads and analyzes full text
-source and test files up to 4 MiB (`4,194,304` bytes) at both merge-base and
-working-tree ends without truncating or skipping analysis. Any in-scope file
-over 4 MiB or containing binary NUL bytes fails closed with
-`PREGATE_INCOMPLETE` (never passes).
+source and test files up to 4 MiB (`4,194,304` bytes) at working-tree head
+and, for modified or renamed in-scope files (plus deleted test files), at the
+merge base without truncating or skipping analysis. Any such file over 4 MiB
+or containing binary NUL bytes fails closed with `PREGATE_INCOMPLETE` (never
+passes). Deleting a non-test source file (`D`) is not blocked on merge-base
+size or binary bytes because no added lines or test removals are introduced.
 
 **Trust boundary.** `diff_guard` configuration (`allow`, `guardrail_globs`,
 `guardrail_mode`) and `warn` downgrades are read only from `origin/<base>` (or

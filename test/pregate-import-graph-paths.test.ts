@@ -370,13 +370,19 @@ describe('import graph: bounded >1 MiB–4 MiB text sources and binary/oversize 
     expect(readRepoFile(repo.work, 'src/too-big.ts')).toBeNull();
     fs.writeFileSync(path.join(repo.work, 'src/binary.ts'), Buffer.concat([Buffer.from("import './helper-a';\n"), Buffer.from([0x00])]));
     expect(readRepoFile(repo.work, 'src/binary.ts')).toBeNull();
+  });
 
-    // Symlink resolving outside the repo is skipped by buildGraph (via readRepoFile)
+  test.skipIf(process.platform === 'win32')('a source symlink resolving outside the repo is skipped by buildGraph', () => {
+    const repo = fixture();
+    commit(repo, {
+      'src/helper-a.ts': 'export const helperA = () => 1;\n',
+      'test/helper-a.test.ts': "import { helperA } from '../src/helper-a';\nvoid helperA;\n",
+    });
     const outside = path.join(repo.root, 'outside-graph.ts');
     fs.writeFileSync(outside, "import './helper-a';\nexport const leaked = 1;\n");
     fs.symlinkSync(outside, path.join(repo.work, 'src/ext-link.ts'));
     commit(repo, { 'test/ext-link.test.ts': "import '../src/ext-link';\n" });
-    const g2 = buildGraph(repo.work);
-    expect(testsFor(g2, 'src/helper-a.ts').tests).toEqual(['test/large-module.test.ts']);
+    const g = buildGraph(repo.work);
+    expect(testsFor(g, 'src/helper-a.ts').tests).toEqual(['test/helper-a.test.ts']);
   });
 });

@@ -1221,5 +1221,36 @@ describe('gstack-pregate --only diff-guard (real git fixture repos)', () => {
     expect(binBaseSrc.status).toBe(EXIT.fail);
     expect(binBaseSrc.out).toContain('PREGATE_INCOMPLETE');
     expect(binBaseSrc.out).toContain('base:src/bin-base.ts (binary content)');
+
+    // Renaming an oversized base source file out of scope (.ts -> .txt) still checks base bounds and fails closed
+    const renameOutRepo = makeFixtureRepo({
+      baseFiles: { 'src/huge-base.ts': '// ' + 'x'.repeat(MAX_BLOB_BYTES + 128) + '\nexport const v = 1;\n' },
+    });
+    repos.push(renameOutRepo);
+    renameOutRepo.git('mv', 'src/huge-base.ts', 'src/huge-base.txt');
+    renameOutRepo.git('commit', '-qm', 'rename oversized source out of code extension');
+    const renameOut = pregate(renameOutRepo, []);
+    expect(renameOut.status).toBe(EXIT.fail);
+    expect(renameOut.out).toContain('PREGATE_INCOMPLETE');
+    expect(renameOut.out).toContain(`base:src/huge-base.ts (exceeds ${MAX_BLOB_BYTES} bytes)`);
+
+    // Deleting an oversized non-test source file (status D) stays allowed (introduces no added lines or test removals)
+    const delSrcRepo = makeFixtureRepo({
+      baseFiles: { 'src/huge-base.ts': '// ' + 'x'.repeat(MAX_BLOB_BYTES + 128) + '\nexport const v = 1;\n' },
+    });
+    repos.push(delSrcRepo);
+    delSrcRepo.git('rm', '-q', 'src/huge-base.ts');
+    delSrcRepo.git('commit', '-qm', 'delete oversized non-test source');
+    const delSrc = pregate(delSrcRepo, []);
+    expect(delSrc.status).toBe(EXIT.ok);
+
+    // On POSIX, a tracked filename containing a literal backslash reads its raw merge-base blob without normPath mangling
+    if (process.platform !== 'win32') {
+      const bsRepo = makeFixtureRepo({ baseFiles: { 'src/a\\b.ts': 'export const v = 1;\n' } });
+      repos.push(bsRepo);
+      commit(bsRepo, { 'src/a\\b.ts': 'export const v = 2;\n' });
+      const bsRes = pregate(bsRepo, []);
+      expect(bsRes.status).toBe(EXIT.ok);
+    }
   }, 30_000);
 });
