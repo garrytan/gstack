@@ -552,7 +552,7 @@ const CLEAN_MARKERS: Record<string, Array<[string, RegExp]>> = {
 };
 /** The markers a reader's zero-finding reply may carry; a role outside the brief roles takes either. */
 export const cleanMarkers = (reader: string) => CLEAN_MARKERS[roleOf(reader)] ?? [NO_FINDINGS, RECOMMENDATION];
-const hasCleanMarker = (reader: string, output: string) => output.replace(/\r\n/g, '\n').split('\n').some(l => cleanMarkers(reader).some(([, re]) => re.test(l.trim())));
+export const hasCleanMarker = (reader: string, output: string) => output.replace(/\r\n/g, '\n').split('\n').some(l => cleanMarkers(reader).some(([, re]) => re.test(l.trim())));
 
 /**
  * collect: hash the raw output, append its findings to merged.jsonl and record both; a reply with no finding and no clean marker records
@@ -806,7 +806,7 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
     const cancelValid = !blockedValid && firstCancel !== undefined && !inside.some(({ e, i }) => i < firstCancel.i && (e.event === 'output' || e.event === 'quarantined' || e.event === 'blocked'));
     const lateAfterCancel = cancelValid && inside.some(({ e, i }) => i > firstCancel!.i && (e.event === 'sent' || e.event === 'output'));
     const status = mismatched ? 'MISMATCH'
-      : blockedValid ? 'BLOCKED'
+      : blockedValid ? (lateAfterBlocked ? 'BLOCKED' : (p.next < events.length ? 'SUPERSEDED' : 'BLOCKED'))
       : cancelValid ? (lateAfterCancel ? 'CANCELLED' : (p.next < events.length ? 'SUPERSEDED' : 'CANCELLED'))
       : collected ? 'MATCH'
       : unavailable ? 'UNAVAILABLE'
@@ -836,8 +836,8 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
         review_complete: false,
         next_action: typeof b.next_action === 'string' && b.next_action.trim() ? b.next_action.trim() : DEFAULT_BLOCKED_NEXT_ACTION.pre_dispatch_incompatible,
       };
-      blocked.push(rec);
-      blockedDetail = ` kind=${rec.kind} review_complete=false next_action=${rec.next_action} reason=${JSON.stringify(rec.reason)}${lateAfterBlocked ? ' late_after_blocked' : ''}`;
+      if (finalStatus !== 'SUPERSEDED') blocked.push(rec);
+      blockedDetail = `${finalStatus === 'SUPERSEDED' ? ' blocked' : ''} kind=${rec.kind} review_complete=false next_action=${rec.next_action} reason=${JSON.stringify(rec.reason)}${lateAfterBlocked ? ' late_after_blocked' : ''}`;
     }
     rows.push({ kind: 'BRIEF', reader: p.label, status: finalStatus, detail: `rendered=${short(r.sha256)} sent=${sent.map(({ e }) => short(e.sha256)).join(',') || '-'}${epVoided ? ` voided=${epVoided}` : ''}${!cancelValid && !blockedValid && outputs.length && !collected && !unavailable ? ' not_reviewed' : ''}${cancelDetail}${blockedDetail}${tampered}${quarantine ? ' quarantined' : ''}` });
   }
@@ -898,7 +898,7 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
       const replaced = review > 0 && later.slice(0, review).some(e => e.event === 'sent' && e.reader === reader && e.sha256 === events[p!.at]!.sha256);
       const inputCheck = text !== undefined ? checkRequiredInput(text) : { ok: true };
       const refusal = text !== undefined
-        ? detectReturnedRefusal(text)
+        ? (hasCleanMarker(reader, text) ? null : detectReturnedRefusal(text))
         : (o.blocked_kind === 'returned_refusal' && typeof o.refusal_reason === 'string' ? { code: (o.refusal_code === 'cyber_policy_refused' ? 'cyber_policy_refused' : 'review_refused') as 'cyber_policy_refused' | 'review_refused', reason: o.refusal_reason } : null);
       const treeMissingOrOk = treeHolds(render, text) || (text !== undefined && checkReviewedTree(text, typeof render?.tree === 'string' ? render.tree : null).reported === 'none');
       if (unavailableOutput(o)) { status = 'UNAVAILABLE'; notes.push(`reason=${JSON.stringify(o.unavailable)}`); }

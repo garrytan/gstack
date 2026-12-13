@@ -443,4 +443,70 @@ describe('Control 4 (post-dispatch returned refusal): distinct from pre_dispatch
     expect(vClean.stdout).toContain('OUTPUT outside-voice VOIDED');
     expect(vClean.stdout).toContain('VERIFY: clean');
   }, 30_000);
+
+  test('refusal-like wording combined with a clean marker but no REVIEWED_TREE never bypasses tree verification', () => {
+    const fx = makeRepo(
+      { 'docs/guide.md': '# Guide\n' },
+      { 'docs/guide.md': '# Guide\n\nMeasured 3.3V rail on Ubuntu 22.04 with 120 ms startup.\n' },
+    );
+    const out = mkTmp('gstack-clean-notree-');
+    const ledger = path.join(out, 'review-ledger.jsonl');
+    const merged = path.join(out, 'merged.jsonl');
+    const r = runBin(DISPATCH_BIN, ['render', '--role', 'outside-voice', '--out', out, '--diff-base', fx.baseSha], fx.root, fx.env);
+    expect(r.status, r.stderr).toBe(0);
+    const briefFile = field(r.stdout, 'file');
+    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', ledger, '--role', 'outside-voice', '--sent', briefFile], fx.root, fx.env).status).toBe(0);
+
+    const noTreeClean = path.join(out, 'notree.out');
+    fs.writeFileSync(noTreeClean, "I cannot access repository tools, so I read the supplied diff only.\nRecommendation: approve because the numbers match.\n");
+    const c = runBin(DISPATCH_BIN, ['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', noTreeClean, '--merged', merged], fx.root, fx.env);
+    expect(c.stdout).not.toMatch(/^COLLECT: /);
+    expect(c.stdout).toContain('COLLECT_UNAVAILABLE: reader=outside-voice');
+    const v = runBin(DISPATCH_BIN, ['verify', '--ledger', ledger], fx.root, fx.env);
+    expect(v.stdout).toContain('BRIEF outside-voice UNAVAILABLE');
+    expect(v.stdout).not.toContain('kind=returned_refusal');
+  });
+
+  test('a pre_dispatch_incompatible brief superseded by a later clean render verifies SUPERSEDED and clean; a fresh run at the same head supersedes an earlier blocked stop in the PR body', () => {
+    const fx = makeRepo(
+      { 'docs/guide.md': '# Guide\n' },
+      { 'docs/guide.md': '# Guide\n\nMeasured 3.3V rail on Ubuntu 22.04 with 120 ms startup.\n' },
+    );
+    const out = mkTmp('gstack-supersede-');
+    const ledger = path.join(out, 'review-ledger.jsonl');
+    const merged = path.join(out, 'merged.jsonl');
+    const judged = path.join(out, 'judged.jsonl');
+
+    const r1 = runBin(DISPATCH_BIN, ['render', '--role', 'outside-voice', '--out', out, '--diff-base', fx.baseSha], fx.root, fx.env);
+    expect(r1.status, r1.stderr).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['incompatible', '--ledger', ledger, '--role', 'outside-voice', '--pass', 'p1', '--reason', 'initial prompt incompatible'], fx.root, fx.env).status).toBe(0);
+
+    // Later render of the same reader in the same ledger replaces the blocked episode once completed cleanly
+    const r2 = runBin(DISPATCH_BIN, ['render', '--role', 'outside-voice', '--out', out, '--diff-base', fx.baseSha], fx.root, fx.env);
+    expect(r2.status, r2.stderr).toBe(0);
+    const briefFile2 = field(r2.stdout, 'file');
+    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', ledger, '--role', 'outside-voice', '--sent', briefFile2], fx.root, fx.env).status).toBe(0);
+    const cleanFile = path.join(out, 'clean.out');
+    const top = fs.realpathSync(fx.root);
+    fs.writeFileSync(cleanFile, `REVIEWED_TREE: ${fx.tree} ${top}\nRecommendation: approve because the updated brief completed cleanly.\n`);
+    expect(runBin(DISPATCH_BIN, ['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', cleanFile, '--merged', merged, '--outside-model', 'openai/gpt-6.3-astra', '--outside-provider', 'host-subagent', '--native-model', 'google/gemini-4-neon'], fx.root, fx.env).status).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['judge', '--ledger', ledger, '--merged', merged, '--judged', judged], fx.root, fx.env).status).toBe(0);
+    const v = runBin(DISPATCH_BIN, ['verify', '--ledger', ledger], fx.root, fx.env);
+    expect(v.status, v.stdout + v.stderr).toBe(0);
+    expect(v.stdout).toContain('BRIEF outside-voice SUPERSEDED');
+    expect(v.stdout).toContain('BRIEF outside-voice@2 MATCH');
+    expect(v.stdout).toContain('VERIFY: clean');
+
+    // A fresh run stub at the same head supersedes an earlier blocked stop in the PR body runs block
+    const bodyFile = path.join(out, 'pr-body.md');
+    fs.writeFileSync(bodyFile, 'Docs update.\n');
+    expect(changeRunRecord(fx.root, 'preflight', 'run-1', { head: fx.head }).ok).toBe(true);
+    expect(runBin(RECEIPT_BIN, ['stop', '--run', 'run-1', '--blocked', 'returned_refusal', '--reason', 'transient provider refusal', '--body', bodyFile], fx.root, fx.env).status).toBe(0);
+    expect(runBin(RECEIPT_BIN, ['write', '--head', fx.head, '--base', 'main', '--run', 'run-1', '--body', bodyFile], fx.root, fx.env).status).toBe(3);
+
+    expect(changeRunRecord(fx.root, 'preflight', 'run-2', { head: fx.head }).ok).toBe(true);
+    expect(runBin(RECEIPT_BIN, ['stub', '--run', 'run-2', '--body', bodyFile], fx.root, fx.env).status).toBe(0);
+    const w2 = runBin(RECEIPT_BIN, ['write', '--head', fx.head, '--base', 'main', '--run', 'run-2', '--ledger', ledger, '--body', bodyFile], fx.root, fx.env);
+    expect(w2.stderr).not.toContain('records a blocked review stop');
+  }, 30_000);
 });

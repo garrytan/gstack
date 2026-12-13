@@ -342,12 +342,20 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   const pause = flag(rest, '--base-red') ? readPause(flag(rest, '--base-red')!) : undefined;
   if (typeof pause === 'string') { process.stderr.write(`gstack-ship-receipt write: --base-red: ${pause}; nothing written\n`); return EXIT.usage; }
   const base = flag(rest, '--base') ?? resolveBaseBranch(repoRoot);
+  const writeRun = runFlag(rest);
+  const freshRunOpen = !!writeRun && runRec.kind === 'record' && runRec.record.state === 'open' && sameRun(runRec.record.run, writeRun);
+  const cleanLedgerVerified = !!ledgerArg;
+  const activeBlockedForWrite = (candidateBody: string) => {
+    const stop = latestBlockedStop(candidateBody, resolvedHeadEarly);
+    if (!stop?.blocked) return null;
+    if (writeRun && !sameRun(stop.run, writeRun) && (freshRunOpen || cleanLedgerVerified)) return null;
+    return stop.blocked;
+  };
   const bodyFile = flag(rest, '--body');
   const rawBodyText = bodyFile && fs.existsSync(bodyFile) ? fs.readFileSync(bodyFile, 'utf8') : '';
-  const bodyBlocked = rawBodyText ? latestBlockedStop(rawBodyText, resolvedHeadEarly) : null;
-  if (bodyBlocked?.blocked) {
-    const b = bodyBlocked.blocked;
-    process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `${bodyFile} records a blocked review stop at HEAD ${resolvedHeadEarly.slice(0, 12)} (${b.kind}: ${b.reason}; review_complete=false; next_action=${b.next_action}); no valid ship receipt may be written for a blocked head; nothing written`) + '\n');
+  const bodyBlocked = rawBodyText ? activeBlockedForWrite(rawBodyText) : null;
+  if (bodyBlocked) {
+    process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `${bodyFile} records a blocked review stop at HEAD ${resolvedHeadEarly.slice(0, 12)} (${bodyBlocked.kind}: ${bodyBlocked.reason}; review_complete=false; next_action=${bodyBlocked.next_action}); no valid ship receipt may be written for a blocked head; nothing written`) + '\n');
     return EXIT.refused;
   }
   const bodyText = rawBodyText ? rawBodyText.replace(/```gstack-ship-receipt[\s\S]*?\n```/g, '') : '';
@@ -557,6 +565,11 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       const runs = live.ok ? receiptRuns(live.body) : [];
       if (!live.ok) process.stderr.write(`RECEIPT_RUNS: PR #${pr}'s earlier runs were not read (${live.why}), so ${body} keeps only this run; fix: ${live.fix}\n`);
       else if (prior || runs.length) text = withAgentNotes(text, [(splitAgentNotes(text).notes ?? '').trim(), prior ? renderReceiptBlock(prior) : '', runs.length ? '```' + RUNS_FENCE + '\n' + runs.map(r => JSON.stringify(r)).join('\n') + '\n```\n' : ''].filter(Boolean).join('\n\n'));
+    }
+    const mergedBlocked = activeBlockedForWrite(text);
+    if (mergedBlocked) {
+      process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `${body}'s live PR runs block records a blocked review stop at HEAD ${resolvedHeadEarly.slice(0, 12)} (${mergedBlocked.kind}: ${mergedBlocked.reason}; review_complete=false; next_action=${mergedBlocked.next_action}); no valid ship receipt may be written for a blocked head; nothing written`) + '\n');
+      return EXIT.refused;
     }
     const notes = splitAgentNotes(text).notes ?? '';
     const lines = closed.filter(l => !notes.includes(l));
