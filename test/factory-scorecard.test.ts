@@ -623,6 +623,18 @@ describe('factory-scorecard: pieces', () => {
     const body = '```gstack-ship-receipt\n' + JSON.stringify({ schema_version: 1, ...JSON.parse(run('c', 'r3')) }) + '\n```\n\n```gstack-receipt-runs\n' + run('a', 'r1') + '\n' + run('b', 'r2') + '\n```\n';
     expect(receiptRounds(body)).toBe(6);
     expect(receiptRounds('passes=2')).toBeNull();
+
+    const missingLoop = '```gstack-ship-receipt\n' + JSON.stringify({ schema_version: 1, head: 'd'.repeat(40), run: 'r4' }) + '\n```\n';
+    expect(receiptRounds(missingLoop)).toBeNull();
+    const mixedUncounted = '```gstack-ship-receipt\n' + JSON.stringify({ schema_version: 1, ...JSON.parse(run('c', 'r3')) }) + '\n```\n\n```gstack-receipt-runs\n' + JSON.stringify({ head: 'a'.repeat(40), run: 'r1' }) + '\n```\n';
+    expect(receiptRounds(mixedUncounted)).toBeNull();
+    const brokenRuns = '```gstack-ship-receipt\n' + JSON.stringify({ schema_version: 1, ...JSON.parse(run('c', 'r3')) }) + '\n```\n\n```gstack-receipt-runs\n{broken\n```\n';
+    expect(receiptRounds(brokenRuns)).toBeNull();
+    const unclosedReceipt = '```gstack-ship-receipt\n{"schema_version":1,"head":"' + 'a'.repeat(40) + '"}\n';
+    expect(receiptRounds(unclosedReceipt)).toBeNull();
+
+    const withExempt = '```gstack-ship-receipt\n' + JSON.stringify({ schema_version: 1, ...JSON.parse(run('c', 'r3')) }) + '\n```\n\n```gstack-receipt-runs\n' + JSON.stringify({ head: 'a'.repeat(40), run: 'r1', depth: 'platform' }) + '\n' + JSON.stringify({ head: 'b'.repeat(40), run: 'r2', base_red: true }) + '\n```\n';
+    expect(receiptRounds(withExempt)).toBe(2);
   });
 
   test('verdict cost reads collector-outcomes.json and ignores an unreadable one; flake records skip torn lines and unknown rerun cost', () => {

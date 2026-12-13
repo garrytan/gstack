@@ -268,6 +268,38 @@ describe('gstack-ship-preflight', () => {
     expect(r.stdout).not.toMatch(/--recheck|drift_lines|recheck_blocked/);
   });
 
+  // Value: protects=preflight stops fail-closed before merging base when PR review history is held (uncounted receipt or malformed JSON),
+  //   reserving --prior-rounds 0 fallback strictly for source=unavailable transport failures;
+  //   fails_when=preflight resets held history to first or merges base; seam=lib/ship-preflight.ts, bin/gstack-ship-receipt history
+  test('an open PR with uncounted or malformed review history stops preflight fail-closed before merging; source=unavailable still falls back', () => {
+    const f = fx();
+    f.git('checkout', '-q', 'main');
+    fs.writeFileSync(path.join(f.work, 'upstream.txt'), 'moved\n');
+    f.git('add', 'upstream.txt');
+    f.git('commit', '-qm', 'move main');
+    f.git('push', '-q', 'origin', 'main');
+    f.git('checkout', '-q', 'feat');
+    const headBefore = f.git('rev-parse', 'HEAD').stdout.trim();
+
+    const body = '## Summary\n\n```gstack-ship-receipt\n' + JSON.stringify({ schema_version: 1, head: 'a'.repeat(40), run: 'r1', review_depth: { depth: 'full' } }) + '\n```\n';
+    fs.writeFileSync(path.join(f.root, 'body.json'), JSON.stringify({ body }));
+    f.gh(`case "$*" in *"pr view"*) cat '${path.join(f.root, 'body.json')}';; *) echo 7;; esac`);
+    const held = f.run(PREFLIGHT, ['--base', 'main']);
+    expect(held.status).toBe(3);
+    expect(lineOf(held.stdout, 'PR_REVIEW_HISTORY')).toMatch(/^PR_REVIEW_HISTORY: pr=#7 rounds=0 cap=2 full=0 .* uncounted=1 /);
+    expect(lineOf(held.stdout, 'PR_REVIEW_FLAGS')).toBe('');
+    expect(lineOf(held.stdout, 'PR_REVIEW_ROUTE')).toMatch(/^PR_REVIEW_ROUTE: held \(/);
+    expect(lineOf(held.stdout, 'STOP')).toContain('PR_REVIEW_HISTORY_UNCOUNTED');
+    expect(held.stdout).toContain('PR_REVIEW_HISTORY_UNCOUNTED');
+    expect(f.git('rev-parse', 'HEAD').stdout.trim()).toBe(headBefore);
+
+    f.gh(`case "$*" in *"pr view"*) echo "network error" >&2; exit 1;; *) echo 7;; esac`);
+    const unavail = f.run(PREFLIGHT, ['--base', 'main']);
+    expect(lineOf(unavail.stdout, 'PR_REVIEW_HISTORY')).toBe('PR_REVIEW_HISTORY: pr=#7 source=unavailable');
+    expect(lineOf(unavail.stdout, 'PR_REVIEW_FLAGS')).toBe('PR_REVIEW_FLAGS: --prior-rounds 0');
+    expect(lineOf(unavail.stdout, 'PR_REVIEW_ROUTE')).toMatch(/^PR_REVIEW_ROUTE: first \(history unavailable:/);
+  });
+
   // Value: protects=the branch name reaches gh as one argv item, never through a shell; fails_when=a branch named with $(...) runs a command on the shipper's machine;
   //   why_new=GSTA-167 /ship review of #3633 (security, CRITICAL); seam=gh; no_claim=gh's own handling of the name
   test('a branch name with shell syntax is never executed', () => {

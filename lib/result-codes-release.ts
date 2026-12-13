@@ -455,6 +455,11 @@ export const RELEASE_RESULT_CODES = {
     summary: 'the product diff against the base changed between the receipt\'s head and HEAD (a product file differs beyond a base merge, a test-only fix, release metadata or a regenerated output), so the reviewed verdict does not cover HEAD',
     fix: 'run /gstack-ship on the new head; the receipt carries only when every changed path is a test, release metadata, a registered output the pregate regen check proved, or the base merge, and the product patch-id is unchanged; base context next to unchanged reviewed hunks carries as the base merge, and a hunk the base merge spliced is RECEIPT_CARRY_SCOPED_REVIEW instead (one scoped reader, no /gstack-ship)',
   },
+  PR_REVIEW_HISTORY_UNCOUNTED: {
+    anchor: 'pr-review-history-uncounted', doc: 'crew/docs/troubleshooting.md',
+    summary: 'pull-request review history has an uncounted receipt or malformed receipt/runs JSON and is held instead of resetting to first',
+    fix: 'inspect the PR body receipt and gstack-receipt-runs block and resolve the held history with the lane Captain before running another review pass',
+  },
   STOP_UNBOUND: {
     anchor: 'stop-unbound', doc: 'crew/docs/troubleshooting.md',
     summary: 'gstack-ship-receipt stop found no review of this run bound to one committed tree, so it recorded no stop record',

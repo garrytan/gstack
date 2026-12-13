@@ -142,10 +142,16 @@ caught on another crew's PRs.
    `fix_checks=`; a run listed twice counts once) and prints `PR_REVIEW_HISTORY:`, the flag line `PR_REVIEW_FLAGS:
    --prior-rounds <rounds> --prior-full <full rounds>` and `PR_REVIEW_ROUTE:`.
    `/gstack-ship` Step 1 prints all three. A re-check that carried a receipt before
-   this rule adds no round. The count fails open when the history can't be
-   read (no `gh`, an unreadable body): Step 1 prints `PR_REVIEW_FLAGS:
-   --prior-rounds 0` and `PR_REVIEW_ROUTE: first (history unavailable: …)`, so
-   the plan counts this run's rounds only (`lib/ship-preflight.ts`). Every
+   this rule adds no round. Any non-`platform`, non-`base_red` receipt missing
+   a countable `review_loop`, or malformed receipt/runs JSON, fails closed
+   instead of resetting to `first`: `history` reports `uncounted=N`,
+   `PR_REVIEW_ROUTE: held`, omits `PR_REVIEW_FLAGS:`, exits 3
+   ([`PR_REVIEW_HISTORY_UNCOUNTED`](../crew/docs/troubleshooting.md#pr-review-history-uncounted)),
+   and Step 1 stops before merging the base. Fail-open is reserved strictly for
+   `source=unavailable` transport errors (no `gh`, an unreadable body): Step 1
+   then prints `PR_REVIEW_FLAGS: --prior-rounds 0` and `PR_REVIEW_ROUTE: first
+   (history unavailable: …)`, so the plan counts this run's rounds only
+   (`lib/ship-preflight.ts`). Every
    run still reviews its head in full; what's lost is the cap on earlier
    runs, so check the PR body by hand when that line shows. A `/gstack-ship` body
    post keeps the live `gstack-receipt-runs` block (`lib/gstack-post.ts`), so

@@ -4627,6 +4627,24 @@ anything touching owner-only boundaries) requires a cited owner approval relayed
 with `--words`, `--by` and `--owner-ref`
 ([ruled notes](../../docs/ship-policy.md#ruled-notes), [captain.md](captain.md#roles)).
 
+<a id="pr-review-history-uncounted"></a>
+### `PR_REVIEW_HISTORY_UNCOUNTED`
+
+**Meaning.** `gstack-ship-receipt history` found one or more non-`platform`,
+non-`base_red` receipts in the PR body or `gstack-receipt-runs` block missing
+a countable `review_loop`, or malformed receipt/runs JSON. Instead of
+silently reporting `rounds=0 full=0` and `PR_REVIEW_ROUTE: first`, it prints
+`uncounted=N`, `PR_REVIEW_ROUTE: held`, omits `PR_REVIEW_FLAGS:`, and exits
+3 so `gstack-ship-preflight` stops fail-closed before merging the base or
+planning a fresh review round.
+
+**Fix.** Inspect the PR body's `gstack-ship-receipt` and
+`gstack-receipt-runs` blocks (archived receipts carry `receipt_sha256` and
+`voided` entries remain intact for audit) and resolve the held history with
+the lane's Captain before starting another review pass. Fail-open fallback to
+`--prior-rounds 0` is reserved strictly for `source=unavailable` transport
+errors.
+
 <a id="stop-unbound"></a>
 ### `STOP_UNBOUND`
 

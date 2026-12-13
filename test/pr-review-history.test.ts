@@ -343,6 +343,139 @@ describe('route (F1: the merge head gets a full review; a re-check is advice onl
   test('the history line carries no drift or re-check-blocker fields', () => {
     const line = historyLine('7', prReviewHistory(placeReceipt('', receipt(sha('a'), { passes: 1, rounds: 1 }))));
     expect(line).toStartWith('PR_REVIEW_HISTORY: pr=#7 rounds=1 cap=2 full=1 ');
+    expect(line).toContain(' uncounted=0 ');
     expect(line).not.toMatch(/drift|recheck_blocked/);
+  });
+});
+
+describe('fail-closed hold on uncounted or malformed review history', () => {
+  const withoutLoop = (head: string, extra: Partial<ShipReceipt> = {}): ShipReceipt =>
+    orderReceipt({ schema_version: 1, head, base: 'main', version: '1.0.0.0', ...extra });
+  const depth = (d: 'platform' | 'full' | 'light') =>
+    ({ depth: d, class: d === 'platform' ? 'docs' as const : 'gate' as const, runtime_lines: 10, rules: 'r', base: 'b', registry: null, gate_scan: { tagged: 0, head: 'h' }, reasons: [] });
+
+  test('a non-platform, non-base_red receipt missing review_loop holds instead of resetting to first', () => {
+    const currentMissing = placeReceipt('## Summary\nprose\n', withoutLoop(sha('a'), { run: 'r1', review_depth: depth('full') }));
+    const hCurrent = prReviewHistory(currentMissing);
+    expect(hCurrent).toMatchObject({ rounds: 0, full: 0, runs: 0, uncounted: 1, malformed: 0 });
+    expect(reviewRoute(hCurrent).route).toBe('held');
+    expect(historyLine('11', hCurrent)).toContain('uncounted=1');
+
+    const archivedMissing = placeReceipt(currentMissing, receipt(sha('b'), { passes: 1, rounds: 1 }, { run: 'r2' }));
+    const hArchived = prReviewHistory(archivedMissing);
+    expect(hArchived).toMatchObject({ rounds: 1, full: 1, runs: 1, uncounted: 1, malformed: 0 });
+    expect(reviewRoute(hArchived).route).toBe('held');
+  });
+
+  test('invalid review_loop values on a receipt fail closed as uncounted', () => {
+    const badLoop = placeReceipt('## Summary\nprose\n', orderReceipt({
+      schema_version: 1, head: sha('a'), base: 'main', version: '1.0.0.0', run: 'r1',
+      review_loop: { passes: -1 as any, blocking_found: 0, deferred: 0 },
+    }));
+    expect(prReviewHistory(badLoop)).toMatchObject({ rounds: 0, uncounted: 1, malformed: 0 });
+    expect(reviewRoute(prReviewHistory(badLoop)).route).toBe('held');
+
+    const badScoped = placeReceipt('## Summary\nprose\n', orderReceipt({
+      schema_version: 1, head: sha('b'), base: 'main', version: '1.0.0.0', run: 'r2',
+      review_loop: { passes: 1, scoped: '1' as any, blocking_found: 0, deferred: 0 },
+    }));
+    expect(prReviewHistory(badScoped)).toMatchObject({ rounds: 0, uncounted: 1, malformed: 0 });
+    expect(reviewRoute(prReviewHistory(badScoped)).route).toBe('held');
+  });
+
+  test('platform and base_red receipts without review_loop stay exempt from uncounted hold', () => {
+    const platformBody = placeReceipt('## Summary\nprose\n', withoutLoop(sha('a'), { run: 'r-plat', review_depth: depth('platform') }));
+    expect(prReviewHistory(platformBody)).toMatchObject({ rounds: 0, full: 0, uncounted: 0, malformed: 0 });
+    expect(reviewRoute(prReviewHistory(platformBody)).route).toBe('first');
+
+    const baseRedMeta = { base: sha('9'), lane: 'free', cases: ['test/x.test.ts'], files: ['test/x.test.ts'], expires_at: '2026-12-31T00:00:00Z' };
+    const baseRedCurrent = placeReceipt('## Summary\nprose\n', withoutLoop(sha('b'), { run: 'r-red', base_red: baseRedMeta, review_depth: depth('full') }));
+    expect(prReviewHistory(baseRedCurrent)).toMatchObject({ rounds: 0, full: 0, uncounted: 0, malformed: 0 });
+    expect(reviewRoute(prReviewHistory(baseRedCurrent)).route).toBe('first');
+
+    const baseRedArchived = placeReceipt(baseRedCurrent, receipt(sha('c'), { passes: 1, rounds: 1 }, { run: 'r2' }));
+    expect(receiptRuns(baseRedArchived)[0]?.base_red).toBe(true);
+    expect(prReviewHistory(baseRedArchived)).toMatchObject({ rounds: 1, full: 1, runs: 1, uncounted: 0, malformed: 0 });
+    expect(reviewRoute(prReviewHistory(baseRedArchived)).route).toBe('final');
+
+    const spoofedBaseRed = placeReceipt('## Summary\nprose\n', withoutLoop(sha('d'), { run: 'r-spoof', base_red: {} as any }));
+    expect(prReviewHistory(spoofedBaseRed)).toMatchObject({ rounds: 0, uncounted: 1, malformed: 0 });
+    expect(reviewRoute(prReviewHistory(spoofedBaseRed)).route).toBe('held');
+  });
+
+  test('malformed receipt JSON, missing head, malformed runs lines, and unclosed fences hold fail-closed', () => {
+    const brokenReceipt = '## Summary\n\n<!-- gstack:agent-notes -->\n<details>\n<summary>Agent notes</summary>\n\n```gstack-ship-receipt\n{broken\n```\n\n</details>\n';
+    expect(prReviewHistory(brokenReceipt)).toMatchObject({ uncounted: 1, malformed: 1 });
+    expect(reviewRoute(prReviewHistory(brokenReceipt)).route).toBe('held');
+
+    const noHeadReceipt = '## Summary\n\n```gstack-ship-receipt\n{"schema_version":1}\n```\n';
+    expect(prReviewHistory(noHeadReceipt)).toMatchObject({ uncounted: 1, malformed: 1 });
+    expect(reviewRoute(prReviewHistory(noHeadReceipt)).route).toBe('held');
+
+    const unclosedReceipt = '## Summary\n\n```gstack-ship-receipt\n{"schema_version":1,"head":"' + sha('a') + '"}\n';
+    expect(prReviewHistory(unclosedReceipt)).toMatchObject({ uncounted: 1, malformed: 1 });
+    expect(reviewRoute(prReviewHistory(unclosedReceipt)).route).toBe('held');
+
+    const withBrokenRuns = '## Summary\n\n```gstack-ship-receipt\n' + JSON.stringify(receipt(sha('a'), { passes: 1, rounds: 1 }, { run: 'r1' })) + '\n```\n\n```gstack-receipt-runs\n{bad-json\n{"missing":"head"}\n```\n';
+    expect(prReviewHistory(withBrokenRuns)).toMatchObject({ rounds: 1, runs: 1, uncounted: 2, malformed: 2 });
+    expect(reviewRoute(prReviewHistory(withBrokenRuns)).route).toBe('held');
+
+    const unclosedRuns = '## Summary\n\n```gstack-ship-receipt\n' + JSON.stringify(receipt(sha('a'), { passes: 1, rounds: 1 }, { run: 'r1' })) + '\n```\n\n```gstack-receipt-runs\n' + JSON.stringify({ head: sha('b'), run: 'r0' }) + '\n';
+    expect(prReviewHistory(unclosedRuns)).toMatchObject({ rounds: 1, runs: 1, uncounted: 1, malformed: 1 });
+    expect(reviewRoute(prReviewHistory(unclosedRuns)).route).toBe('held');
+  });
+
+  test('same run@head anti-shadowing preserves countable rounds and never self-clears uncounted history', () => {
+    const stubThenMissing = '## Summary\n\n```gstack-ship-receipt\n'
+      + JSON.stringify(withoutLoop(sha('a'), { run: 'r1', review_depth: depth('full') }))
+      + '\n```\n\n```gstack-receipt-runs\n'
+      + JSON.stringify(runStub({ head: sha('a'), run: 'r1', status: 'started', loop: loop({ passes: 2, rounds: 2 }) }))
+      + '\n```\n';
+    expect(prReviewHistory(stubThenMissing)).toMatchObject({ rounds: 2, full: 2, stubs: 1, uncounted: 1 });
+    expect(reviewRoute(prReviewHistory(stubThenMissing)).route).toBe('held');
+
+    const missingThenCounted = placeReceipt(
+      placeReceipt('## Summary\n', withoutLoop(sha('a'), { run: 'r1', review_depth: depth('full') })),
+      receipt(sha('a'), { passes: 1, rounds: 1 }, { run: 'r1', review_depth: depth('full') }),
+    );
+    expect(receiptRuns(missingThenCounted)).toHaveLength(1);
+    expect(prReviewHistory(missingThenCounted)).toMatchObject({ rounds: 1, full: 1, runs: 1, uncounted: 1 });
+    expect(reviewRoute(prReviewHistory(missingThenCounted)).route).toBe('held');
+
+    const countedThenPlatform = placeReceipt(
+      placeReceipt('## Summary\n', receipt(sha('a'), { passes: 2, rounds: 2 }, { run: 'r1', review_depth: depth('full') })),
+      withoutLoop(sha('a'), { run: 'r1', review_depth: depth('platform') }),
+    );
+    expect(prReviewHistory(countedThenPlatform)).toMatchObject({ rounds: 2, full: 2, runs: 1, uncounted: 0 });
+    expect(reviewRoute(prReviewHistory(countedThenPlatform)).route).toBe('read-only');
+
+    const stubNoLoop = placeRunEntry('## Summary\n', { head: sha('a'), run: 'r1', status: 'started' });
+    expect(prReviewHistory(stubNoLoop)).toMatchObject({ rounds: 0, stubs: 1, uncounted: 1 });
+    expect(reviewRoute(prReviewHistory(stubNoLoop)).route).toBe('held');
+    const stubSuperseded = placeReceipt(stubNoLoop, receipt(sha('a'), { passes: 1, rounds: 1 }, { run: 'r1' }));
+    expect(prReviewHistory(stubSuperseded)).toMatchObject({ rounds: 1, stubs: 0, runs: 1, uncounted: 0 });
+    expect(reviewRoute(prReviewHistory(stubSuperseded)).route).toBe('final');
+  });
+
+  test('orphaned carries missing review_loop hold fail-closed, while carries of a present platform receipt stay exempt', () => {
+    const orphanCarry = placeReceipt('## Summary\n', carried(withoutLoop(sha('a'), { run: 'r1', review_depth: depth('full') }), sha('b'), 'test-only change'));
+    expect(prReviewHistory(orphanCarry)).toMatchObject({ rounds: 0, uncounted: 1, malformed: 0 });
+    expect(reviewRoute(prReviewHistory(orphanCarry)).route).toBe('held');
+
+    const orphanRecheck = placeReceipt('## Summary\n', carried(withoutLoop(sha('a'), { run: 'r1' }), sha('b'), 'scoped re-check by reviewer (range-diff 5 lines)'));
+    expect(prReviewHistory(orphanRecheck)).toMatchObject({ rechecks: 1, uncounted: 1, malformed: 0 });
+    expect(reviewRoute(prReviewHistory(orphanRecheck)).route).toBe('held');
+
+    const platformOrig = withoutLoop(sha('a'), { run: 'r1', review_depth: depth('platform') });
+    const platformCarry = placeReceipt(placeReceipt('## Summary\n', platformOrig), carried(platformOrig, sha('b'), 'base merge'));
+    expect(prReviewHistory(platformCarry)).toMatchObject({ rounds: 0, uncounted: 0, malformed: 0 });
+    expect(reviewRoute(prReviewHistory(platformCarry)).route).toBe('first');
+  });
+
+  test('placeRunEntry preserves voided audit rows when a later started stub lands for the same run', () => {
+    let body = placeRunEntry('## Summary\n', runStub({ head: sha('a'), run: 'r1', status: 'voided', loop: loop({ passes: 1, rounds: 1 }) }));
+    body = placeRunEntry(body, runStub({ head: sha('b'), run: 'r1', status: 'started', loop: loop({ passes: 1, rounds: 1 }) }));
+    expect(receiptRuns(body).map(r => `${r.status}@${r.head[0]}`)).toEqual(['voided@a', 'started@b']);
+    expect(prReviewHistory(body)).toMatchObject({ rounds: 1, full: 1, stubs: 1, uncounted: 0 });
   });
 });

@@ -40,7 +40,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { prReviewHistory } from './pr-review-history';
 import { globToRegExp } from './ship-policy';
-import { extractReceipt } from './ship-receipt';
+import { extractReceipt, hasUnclosedReceiptBlock, parseReceiptRuns } from './ship-receipt';
 import {
   GH_CLIENT, createdFilter, downloadRunArtifacts, filesUnder, historyFetcher, listWorkflowRuns, readFlakeLedgerDir, reuseChecker, unavailableReason,
   type GhClient,
@@ -258,10 +258,11 @@ export function selfPlumbingPrs(source: ScorecardSource, repo: string, prs: Merg
   }).map(pr => pr.number);
 }
 
-/** R51 rounds summed across a PR body's receipt and its runs block (GST-2673), null when no receipt records a review run. */
+/** Review rounds summed across a PR body's receipt and its runs block, null when uncounted or no receipt records a review run. */
 export function receiptRounds(body: string): number | null {
-  if (!extractReceipt(body).found) return null;
+  if (!extractReceipt(body).found && !parseReceiptRuns(body).found && !hasUnclosedReceiptBlock(body)) return null;
   const h = prReviewHistory(body);
+  if (h.uncounted > 0) return null;
   return h.runs + h.stubs > 0 ? h.rounds : null;
 }
 

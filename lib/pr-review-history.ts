@@ -9,28 +9,33 @@
  */
 import type { ShipReceipt } from './headless-artifacts';
 import { withAgentNotes, splitAgentNotes } from './agent-notes';
-import { extractReceipt, keptRuns, receiptRun, receiptRuns, runId, RUNS_FENCE, RUNS_RE, sameRun, type ReceiptRun } from './ship-receipt';
+import { extractReceipt, hasUnclosedReceiptBlock, isBaseRed, keptRuns, parseReceiptRuns, receiptRun, receiptRuns, runId, RUNS_FENCE, RUNS_RE, sameRun, type ReceiptRun } from './ship-receipt';
 import { FULL_PASS_CAP } from './review-depth';
 
 export interface PrReviewHistory {
   /** /ship runs that reviewed (stubs and carries excluded). */
   runs: number;
-  /** R51 rounds: full and scoped passes, every run and started stub; a fix-check is no round (fix_checks counts it). */
+  /** Review rounds: full and scoped passes, every run and started stub; a fix-check is no round (fix_checks counts it). */
   rounds: number;
   full: number;
   scoped: number;
   fix_checks: number;
-  /** Scoped re-checks that carried the receipt to a new head before GST-2673 made them advice only. */
+  /** Scoped re-checks that carried the receipt to a new head before they became advice only. */
   rechecks: number;
   /** Runs that started and wrote no receipt yet. */
   stubs: number;
+  /** Receipts or history blocks/lines that could not be counted (missing/invalid review_loop or malformed JSON). */
+  uncounted: number;
+  /** Malformed receipt or runs JSON blocks/lines (included in uncounted). */
+  malformed: number;
   heads: number;
   first_full: string | null;
   last_full: string | null;
   source: 'pr-body';
 }
 
-const nonNegInt = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : 0);
+const isNonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+const nonNegInt = (v: unknown) => (isNonNegInt(v) ? v : 0);
 const roundsOf = (l: ReceiptRun['review_loop']) => nonNegInt(l?.passes);
 const scopedOf = (l: ReceiptRun['review_loop']) => nonNegInt(l?.scoped);
 const fixChecksOf = (l: ReceiptRun['review_loop']) => nonNegInt(l?.fix_checks);
@@ -38,7 +43,20 @@ const fullOf = (l: ReceiptRun['review_loop']) => Math.max(0, roundsOf(l) - scope
 const hasLoopActivity = (l: ReceiptRun['review_loop']) => roundsOf(l) > 0 || fixChecksOf(l) > 0;
 const isStopWithLoop = (e: ReceiptRun) => e.mark === 'stop' && hasLoopActivity(e.review_loop);
 const isInFlight = (e: ReceiptRun) => e.status === 'started' || isStopWithLoop(e);
+const isExemptWithoutLoop = (e: ReceiptRun) => e.depth === 'platform' || isBaseRed(e.base_red);
+
+function hasCountableLoop(l: unknown): l is NonNullable<ReceiptRun['review_loop']> {
+  if (!l || typeof l !== 'object' || Array.isArray(l)) return false;
+  const v = l as Record<string, unknown>;
+  if (!isNonNegInt(v.passes)) return false;
+  if (v.scoped !== undefined && !isNonNegInt(v.scoped)) return false;
+  if (v.fix_checks !== undefined && !isNonNegInt(v.fix_checks)) return false;
+  return true;
+}
+
 const supersedesLoop = (next: ReceiptRun['review_loop'], prev: ReceiptRun['review_loop']) => {
+  if (!hasCountableLoop(next)) return false;
+  if (!hasCountableLoop(prev)) return true;
   const dr = roundsOf(next) - roundsOf(prev);
   if (dr !== 0) return dr > 0;
   const df = fullOf(next) - fullOf(prev);
@@ -46,24 +64,48 @@ const supersedesLoop = (next: ReceiptRun['review_loop'], prev: ReceiptRun['revie
   return fixChecksOf(next) >= fixChecksOf(prev);
 };
 
+/** Every entry the body records, oldest first: the runs block, then the current receipt, plus malformed JSON counts. */
+function inspectEntries(body: string): { list: ReceiptRun[]; malformed: number } {
+  const parsedRuns = parseReceiptRuns(body);
+  let malformed = parsedRuns.malformed + (parsedRuns.unclosed ? 1 : 0);
+  const ex = extractReceipt(body);
+  const list = [...parsedRuns.runs];
+  if (ex.found) {
+    const cur = ex.receipt;
+    if (cur && typeof cur === 'object' && !Array.isArray(cur) && typeof cur.head === 'string' && cur.head.trim()) {
+      list.push(receiptRun(cur));
+    } else malformed++;
+  } else if (hasUnclosedReceiptBlock(body)) {
+    malformed++;
+  }
+  return { list, malformed };
+}
+
 /** Every entry the body records, oldest first: the runs block, then the current receipt. */
 function entries(body: string): ReceiptRun[] {
-  const current = extractReceipt(body).receipt;
-  return [...receiptRuns(body), ...(current && typeof current.head === 'string' ? [receiptRun(current)] : [])];
+  return inspectEntries(body).list;
 }
 
 /**
  * Sums review rounds across receipts, started stubs, and stop records that carry review_loop counts.
+ * Non-platform, non-base_red receipts missing a countable review_loop and malformed receipt/runs JSON
+ * increment uncounted so callers hold fail-closed instead of resetting rounds to first.
  * Within a run, an active started stub is superseded when that run writes its stop record or voided
- * stub (even across heads after a fix commit), and placeReceipt strips a completing run's stub on
- * write. Receipts and stop records key by (run, head), so an existing receipt never erases a newer
- * stub at a different head and a run id reused at a different head never hides earlier rounds.
+ * stub (even across heads after a fix commit), and a review_loop-less entry sharing run@head never
+ * shadows an entry that carries review_loop.
  */
 export function prReviewHistory(body: string): PrReviewHistory {
-  const all = entries(body).filter(e => !e.mark || isStopWithLoop(e));
+  const { list, malformed } = inspectEntries(body);
+  const all = list.filter(e => !e.mark || isStopWithLoop(e));
+  const carriedHeads = new Set(all.filter(x => !x.carry_kind && !x.carried_from && !x.mark && x.status !== 'voided').map(x => x.head));
   const reviewed = new Map<string, ReceiptRun>();
   const activeStub = new Map<string, string>();
+  const uncountedKeys = new Set<string>();
   let rechecks = 0;
+  let uncounted = malformed;
+  const markUncounted = (key: string) => {
+    if (!uncountedKeys.has(key)) { uncountedKeys.add(key); uncounted++; }
+  };
   all.forEach((e, i) => {
     const rid = typeof e.run === 'string' && e.run ? runId(e.run) : undefined;
     if (e.status === 'voided') {
@@ -73,14 +115,28 @@ export function prReviewHistory(body: string): PrReviewHistory {
       }
       return;
     }
-    if (e.carry_kind === 'recheck') { rechecks++; return; }
-    if (e.carry_kind || e.carried_from) return;
+    if (e.carry_kind === 'recheck') {
+      rechecks++;
+      if (!hasCountableLoop(e.review_loop) && !isExemptWithoutLoop(e) && (!e.carried_from || !carriedHeads.has(e.carried_from))) {
+        markUncounted(rid ? `run:${rid}@${e.head}` : `#${i}`);
+      }
+      return;
+    }
+    if (e.carry_kind || e.carried_from) {
+      if (!hasCountableLoop(e.review_loop) && !isExemptWithoutLoop(e) && (!e.carried_from || !carriedHeads.has(e.carried_from))) {
+        markUncounted(rid ? `run:${rid}@${e.head}` : `#${i}`);
+      }
+      return;
+    }
     if (e.status === 'started') {
       if (rid) {
         const headKey = `run:${rid}@${e.head}`;
         const existingAtHead = reviewed.get(headKey);
         if (existingAtHead) {
-          if (isStopWithLoop(existingAtHead) && supersedesLoop(e.review_loop, existingAtHead.review_loop)) {
+          if (hasCountableLoop(e.review_loop) && !hasCountableLoop(existingAtHead.review_loop)) {
+            activeStub.set(rid, headKey);
+            reviewed.set(headKey, e);
+          } else if (isStopWithLoop(existingAtHead) && supersedesLoop(e.review_loop, existingAtHead.review_loop)) {
             reviewed.set(headKey, { ...existingAtHead, review_loop: e.review_loop });
           }
           return;
@@ -106,14 +162,16 @@ export function prReviewHistory(body: string): PrReviewHistory {
         const prev = reviewed.get(prevKey);
         reviewed.delete(prevKey);
         activeStub.delete(rid);
-        if (prev && !supersedesLoop(merged.review_loop, prev.review_loop)) {
+        if (prev && hasCountableLoop(prev.review_loop) && !supersedesLoop(merged.review_loop, prev.review_loop)) {
           merged = { ...merged, review_loop: prev.review_loop };
         }
       }
       const key = rid ? `run:${rid}@${e.head}` : `#${i}`;
       const existing = reviewed.get(key);
       if (existing) {
-        if (isStopWithLoop(existing) && supersedesLoop(merged.review_loop, existing.review_loop)) {
+        if (!hasCountableLoop(existing.review_loop)) {
+          reviewed.set(key, merged);
+        } else if (isStopWithLoop(existing) && supersedesLoop(merged.review_loop, existing.review_loop)) {
           reviewed.set(key, merged);
         }
         return;
@@ -121,18 +179,46 @@ export function prReviewHistory(body: string): PrReviewHistory {
       reviewed.set(key, merged);
       return;
     }
+    const key = rid ? `run:${rid}@${e.head}` : `#${i}`;
+    if (!hasCountableLoop(e.review_loop)) {
+      if (!isExemptWithoutLoop(e)) markUncounted(key);
+      const prevKey = rid ? activeStub.get(rid) : undefined;
+      const prevStub = prevKey ? reviewed.get(prevKey) : undefined;
+      if (prevKey && prevStub && prevStub.head === e.head) {
+        if (hasCountableLoop(prevStub.review_loop)) return;
+        reviewed.delete(prevKey);
+        activeStub.delete(rid!);
+      }
+      const existing = reviewed.get(key);
+      if (existing && hasCountableLoop(existing.review_loop)) return;
+      reviewed.set(key, e);
+      return;
+    }
+    let mergedReceipt: ReceiptRun = e;
     if (rid && activeStub.has(rid)) {
       const prevKey = activeStub.get(rid)!;
-      if (reviewed.get(prevKey)?.head === e.head) {
+      const prevStub = reviewed.get(prevKey);
+      if (prevStub?.head === e.head) {
+        if (hasCountableLoop(prevStub.review_loop) && !supersedesLoop(mergedReceipt.review_loop, prevStub.review_loop)) {
+          mergedReceipt = { ...mergedReceipt, review_loop: prevStub.review_loop };
+        }
         reviewed.delete(prevKey);
         activeStub.delete(rid);
       }
     }
-    const key = rid ? `run:${rid}@${e.head}` : `#${i}`;
-    reviewed.set(key, e);
+    const existing = reviewed.get(key);
+    if (existing && hasCountableLoop(existing.review_loop) && !supersedesLoop(mergedReceipt.review_loop, existing.review_loop)) {
+      reviewed.set(key, { ...mergedReceipt, review_loop: existing.review_loop });
+      return;
+    }
+    reviewed.set(key, mergedReceipt);
   });
-  const h: PrReviewHistory = { runs: 0, rounds: 0, full: 0, scoped: 0, fix_checks: 0, rechecks, stubs: 0, heads: new Set(all.map(e => e.head)).size, first_full: null, last_full: null, source: 'pr-body' };
+  const h: PrReviewHistory = { runs: 0, rounds: 0, full: 0, scoped: 0, fix_checks: 0, rechecks, stubs: 0, uncounted, malformed, heads: new Set(all.map(e => e.head)).size, first_full: null, last_full: null, source: 'pr-body' };
   for (const e of reviewed.values()) {
+    if (!hasCountableLoop(e.review_loop)) {
+      if (e.status === 'started') { h.uncounted++; h.stubs++; }
+      continue;
+    }
     const l = e.review_loop;
     const scoped = scopedOf(l), full = fullOf(l);
     h.rounds += roundsOf(l); h.scoped += scoped; h.full += full; h.fix_checks += fixChecksOf(l);
@@ -143,11 +229,12 @@ export function prReviewHistory(body: string): PrReviewHistory {
 }
 
 /**
- * Put one entry in the runs block: a stub replaces the same run's earlier stub, and any other entry is appended.
- * The receipt, when there is one, is unchanged; a body without one gets the block in its Agent notes section.
+ * Put one entry in the runs block: a stub replaces the same run's earlier started stub (keeping voided audit rows),
+ * and any other entry is appended. The receipt, when there is one, is unchanged; a body without one gets the block
+ * in its Agent notes section.
  */
 export function placeRunEntry(body: string, entry: ReceiptRun): string {
-  const runs = receiptRuns(body).filter(r => !(entry.status && r.status && sameRun(r.run, entry.run)));
+  const runs = receiptRuns(body).filter(r => !(entry.status && sameRun(r.run, entry.run) && (r.status === 'started' || (entry.status === 'voided' && r.status === 'voided' && r.head === entry.head))));
   const [placed] = keptRuns([JSON.parse(JSON.stringify(entry)) as ReceiptRun]);
   if (entry.mark && keptRuns(runs).some(r => JSON.stringify(r) === JSON.stringify(placed))) return body;
   const kept = keptRuns([...runs, placed!]);
@@ -290,16 +377,30 @@ export function stopFrom(rows: readonly Record<string, any>[], since: string, o:
   return { ok: true, head, tree: row.tree };
 }
 
-export type Route = { route: 'first' | 'final' | 'read-only'; reason: string };
+export type Route = { route: 'first' | 'final' | 'read-only' | 'held'; reason: string };
 
 /**
  * What review a head of the PR gets when carry can't keep its receipt (the PR's own lines changed; a head that only
- * merges in the base keeps it). Before any full round: the first review, as today. Below the cap: a fresh full review
- * of this head, the PR's last before merge. At the cap: one read-only full review of the final head, with no fix round,
- * whose blocker goes to the lane's Captain as a decision.
- * A scoped re-check is advice only and never stands in (GST-2673).
+ * merges in the base keeps it). When any non-platform, non-base_red receipt lacks a countable review_loop or the
+ * receipt/runs JSON is malformed, the PR is held instead of resetting to first. Before any full round: the first
+ * review. Below the cap: a fresh full review of this head, the PR's last before merge. At the cap: one read-only
+ * full review of the final head, with no fix round, whose blocker goes to the lane's Captain as a decision.
  */
-export function reviewRoute(h: Pick<PrReviewHistory, 'full'>): Route {
+export function reviewRoute(h: Pick<PrReviewHistory, 'full'> & Partial<Pick<PrReviewHistory, 'uncounted' | 'malformed'>>): Route {
+  const uncounted = h.uncounted ?? 0;
+  const malformed = h.malformed ?? 0;
+  if (uncounted > 0 || malformed > 0) {
+    const missing = Math.max(0, uncounted - malformed);
+    const parts = [
+      ...(missing > 0 ? [`${missing} receipt${missing === 1 ? '' : 's'} without review_loop`] : []),
+      ...(malformed > 0 ? [`${malformed} malformed receipt/runs JSON ${malformed === 1 ? 'entry' : 'entries'}`] : []),
+    ];
+    const detail = parts.length ? parts.join(' and ') : `${uncounted} uncounted history ${uncounted === 1 ? 'entry' : 'entries'}`;
+    return {
+      route: 'held',
+      reason: `review history has ${detail}; cannot reset to first — resolve the held history before running another review pass`,
+    };
+  }
   if (!h.full) return { route: 'first', reason: 'no full review round on this PR yet' };
   if (h.full < FULL_PASS_CAP) return { route: 'final', reason: `the PR had ${h.full} full review round${h.full === 1 ? '' : 's'}; this head gets a fresh full review, the PR's round ${h.full + 1} of ${FULL_PASS_CAP} and its last before merge (R51)` };
   return { route: 'read-only', reason: `the PR had ${h.full} full review rounds; this head gets one read-only full review: no fix round, a blocker goes to the lane's Captain as a decision, and the count does not reopen (R51)` };
@@ -308,5 +409,5 @@ export function reviewRoute(h: Pick<PrReviewHistory, 'full'>): Route {
 const s12 = (s: string | null) => (s ? s.slice(0, 12) : 'none');
 
 export function historyLine(pr: string, h: PrReviewHistory): string {
-  return `PR_REVIEW_HISTORY: pr=#${pr} rounds=${h.rounds} cap=${FULL_PASS_CAP} full=${h.full} scoped=${h.scoped} fix_checks=${h.fix_checks} rechecks=${h.rechecks} runs=${h.runs} stubs=${h.stubs} heads_reviewed=${h.heads} first_full=${s12(h.first_full)} last_full=${s12(h.last_full)} source=${h.source}`;
+  return `PR_REVIEW_HISTORY: pr=#${pr} rounds=${h.rounds} cap=${FULL_PASS_CAP} full=${h.full} scoped=${h.scoped} fix_checks=${h.fix_checks} rechecks=${h.rechecks} runs=${h.runs} stubs=${h.stubs} uncounted=${h.uncounted} heads_reviewed=${h.heads} first_full=${s12(h.first_full)} last_full=${s12(h.last_full)} source=${h.source}`;
 }

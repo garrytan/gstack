@@ -338,6 +338,7 @@ gstack_result_anchor() {
     CI_CARRY_RERUN_MALFORMED) printf '%s' 'ci-carry-rerun-malformed' ;;
     RECEIPT_CARRY_TREE_MISMATCH) printf '%s' 'receipt-carry-tree-mismatch' ;;
     RECEIPT_CARRY_PRODUCT_CHANGED) printf '%s' 'receipt-carry-product-changed' ;;
+    PR_REVIEW_HISTORY_UNCOUNTED) printf '%s' 'pr-review-history-uncounted' ;;
     STOP_UNBOUND) printf '%s' 'stop-unbound' ;;
     GRANT_SPENT) printf '%s' 'grant-spent' ;;
     SHIP_RUN_ABANDON_REFUSED) printf '%s' 'ship-run-abandon-refused' ;;
@@ -833,6 +834,7 @@ gstack_result_doc() {
     CI_CARRY_RERUN_MALFORMED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     RECEIPT_CARRY_TREE_MISMATCH) printf '%s' 'crew/docs/troubleshooting.md' ;;
     RECEIPT_CARRY_PRODUCT_CHANGED) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    PR_REVIEW_HISTORY_UNCOUNTED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     STOP_UNBOUND) printf '%s' 'crew/docs/troubleshooting.md' ;;
     GRANT_SPENT) printf '%s' 'crew/docs/troubleshooting.md' ;;
     SHIP_RUN_ABANDON_REFUSED) printf '%s' 'crew/docs/troubleshooting.md' ;;

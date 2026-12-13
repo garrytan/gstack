@@ -89,6 +89,73 @@ describe('gstack-ship-receipt history and stub', () => {
     expect(h.stdout).toContain('source=unavailable');
     expect(h.stderr).toContain('fix:');
   });
+
+  // Value: protects=a previously issued non-platform, non-base_red gate receipt missing review_loop holds fail-closed
+  //   with exit 3, PR_REVIEW_HISTORY_UNCOUNTED, uncounted=1, no PR_REVIEW_FLAGS:, and survives a same-run rewrite with
+  //   receipt_sha256 plus preserved voided audit rows; fails_when=history resets to first or a rewrite erases the uncounted receipt;
+  //   seam=bin/gstack-ship-receipt history|write, lib/ship-receipt.ts, lib/pr-review-history.ts
+  test('missing-review_loop gate receipt holds fail-closed (exit 3) across history, --json, and same-run rewrite while preserving receipt_sha256 and voided rows', () => {
+    const r = repo();
+    const body = path.join(r.dir, 'body.md');
+    const priorReceipt = {
+      schema_version: 1,
+      head: r.head,
+      base: 'main',
+      version: '1.0.0',
+      run: 'run-legacy',
+      review_depth: { depth: 'full', class: 'gate', runtime_lines: 10, rules: 'r', base: 'b', registry: null, gate_scan: { tagged: 0, head: r.head }, reasons: [] },
+    };
+    const voidedRow = { head: 'b'.repeat(40), run: 'run-legacy', status: 'voided', review_loop: { passes: 1, blocking_found: 0, deferred: 0, rounds: 1 } };
+    fs.writeFileSync(
+      body,
+      '## Summary\n\nChange.\n\n```gstack-ship-receipt\n' + JSON.stringify(priorReceipt, null, 2)
+        + '\n```\n\n```gstack-receipt-runs\n' + JSON.stringify(voidedRow) + '\n```\n',
+    );
+
+    const h = r.run('gstack-ship-receipt', ['history', '--body', body, '--pr', '42']);
+    expect(h.status).toBe(3);
+    expect(h.stdout).toMatch(/^PR_REVIEW_HISTORY: pr=#42 rounds=0 cap=2 full=0 .* uncounted=1 /m);
+    expect(h.stdout).not.toContain('PR_REVIEW_FLAGS:');
+    expect(h.stdout).toMatch(/^PR_REVIEW_ROUTE: held \(/m);
+    expect(h.stderr).toContain('PR_REVIEW_HISTORY_UNCOUNTED');
+    expect(h.stderr).toContain('crew/docs/troubleshooting.md#pr-review-history-uncounted');
+
+    const hj = r.run('gstack-ship-receipt', ['history', '--body', body, '--pr', '42', '--json']);
+    expect(hj.status).toBe(3);
+    const parsed = JSON.parse(hj.stdout);
+    expect(parsed).toMatchObject({ pr: '42', rounds: 0, uncounted: 1, malformed: 0, code: 'PR_REVIEW_HISTORY_UNCOUNTED', route: { route: 'held' } });
+
+    const w = r.run('gstack-ship-receipt', [
+      'write', '--pr', '42', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended',
+      '--run', 'run-legacy', '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, rounds: 1 }), '--body', body,
+    ]);
+    expect(w.status, w.stderr).toBe(0);
+    const updatedBody = fs.readFileSync(body, 'utf8');
+    expect(updatedBody).toContain('"status":"voided"');
+    expect(updatedBody).toMatch(/"receipt_sha256":"[0-9a-f]{64}"/);
+
+    const afterRewrite = r.run('gstack-ship-receipt', ['history', '--body', body, '--pr', '42']);
+    expect(afterRewrite.status).toBe(3);
+    expect(afterRewrite.stdout).toMatch(/^PR_REVIEW_HISTORY: pr=#42 rounds=1 cap=2 full=1 .* uncounted=1 /m);
+    expect(afterRewrite.stdout).not.toContain('PR_REVIEW_FLAGS:');
+    expect(afterRewrite.stdout).toMatch(/^PR_REVIEW_ROUTE: held \(/m);
+
+    const platBody = path.join(r.dir, 'plat.md');
+    fs.writeFileSync(platBody, '## Summary\n\n```gstack-ship-receipt\n' + JSON.stringify({ schema_version: 1, head: r.head, run: 'r-plat', review_depth: { depth: 'platform' } }) + '\n```\n');
+    const hp = r.run('gstack-ship-receipt', ['history', '--body', platBody, '--pr', '43']);
+    expect(hp.status, hp.stderr).toBe(0);
+    expect(hp.stdout).toContain(' uncounted=0 ');
+    expect(hp.stdout).toContain('PR_REVIEW_FLAGS: --prior-rounds 0 --prior-full 0\n');
+    expect(hp.stdout).toMatch(/^PR_REVIEW_ROUTE: first \(/m);
+
+    const redBody = path.join(r.dir, 'red.md');
+    fs.writeFileSync(redBody, '## Summary\n\n```gstack-ship-receipt\n' + JSON.stringify({ schema_version: 1, head: r.head, run: 'r-red', base_red: { base: '9'.repeat(40), lane: 'free', cases: ['test/x.test.ts'], files: ['test/x.test.ts'], expires_at: '2026-12-31T00:00:00Z' } }) + '\n```\n');
+    const hr = r.run('gstack-ship-receipt', ['history', '--body', redBody, '--pr', '44']);
+    expect(hr.status, hr.stderr).toBe(0);
+    expect(hr.stdout).toContain(' uncounted=0 ');
+    expect(hr.stdout).toContain('PR_REVIEW_FLAGS: --prior-rounds 0 --prior-full 0\n');
+    expect(hr.stdout).toMatch(/^PR_REVIEW_ROUTE: first \(/m);
+  }, 120_000);
 });
 
 describe('gstack-ship-receipt stop preserves review_loop rounds in history', () => {

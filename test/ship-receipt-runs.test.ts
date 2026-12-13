@@ -3,7 +3,7 @@
  * schema carries K1's no_stop records for L5.
  */
 import { describe, expect, test } from 'bun:test';
-import { extractReceipt, orderReceipt, placeReceipt, readyTailLines, receiptRuns, RECEIPT_RUNS_KEPT, validateReceipt } from '../lib/ship-receipt';
+import { extractReceipt, orderReceipt, placeReceipt, readyTailLines, receiptRun, receiptRuns, receiptSha256, RECEIPT_RUNS_KEPT, validateReceipt } from '../lib/ship-receipt';
 import { EXIT, type ShipReceipt } from '../lib/headless-artifacts';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -69,6 +69,45 @@ describe('receipt runs block', () => {
     const otherHead = orderReceipt({ ...receipt('b'.repeat(40)), run: 'ship-1' });
     const twoHeads = placeReceipt(body, otherHead);
     expect(receiptRuns(twoHeads).map(r => r.head)).toEqual(['9'.repeat(40), h]);
+  });
+
+  test('receiptRun records receipt_sha256 and base_red, narrowed sameRunRetry archives verdict changes, and voided audit rows survive', () => {
+    const h = 'a'.repeat(40);
+    const noLoop = orderReceipt({ schema_version: 1, head: h, base: 'main', version: '1.94.1.0', run: 'ship-1' });
+    const entry = receiptRun(noLoop);
+    expect(entry.receipt_sha256).toBe(receiptSha256(noLoop));
+    expect(entry.receipt_sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(entry.base_red).toBeUndefined();
+
+    const baseRed = orderReceipt({ ...noLoop, base_red: { base: '9'.repeat(40), lane: 'free', cases: ['test/x.test.ts'], files: ['test/x.test.ts'], expires_at: '2026-12-31T00:00:00Z' } });
+    expect(receiptRun(baseRed).base_red).toBe(true);
+
+    const withLoop = orderReceipt({ ...receipt(h, { passes: 1, blocking_found: 0, deferred: 0 }), run: 'ship-1' });
+    const archivedMissing = placeReceipt(placeReceipt('## Summary\nprose\n', noLoop), withLoop);
+    expect(receiptRuns(archivedMissing)).toHaveLength(1);
+    expect(receiptRuns(archivedMissing)[0]).toMatchObject({ head: h, run: 'ship-1', receipt_sha256: receiptSha256(noLoop) });
+    expect(receiptRuns(archivedMissing)[0]?.review_loop).toBeUndefined();
+
+    const sameVerdictRetry = placeReceipt(archivedMissing, orderReceipt({ ...withLoop, calls: 20, review_loop: { passes: 1, rounds: 1, blocking_found: 0, deferred: 0 } }));
+    expect(receiptRuns(sameVerdictRetry)).toHaveLength(1);
+    expect(receiptRuns(sameVerdictRetry)[0]?.receipt_sha256).toBe(receiptSha256(noLoop));
+
+    const pass2 = orderReceipt({ ...receipt(h, { passes: 2, blocking_found: 0, deferred: 0 }), run: 'ship-1' });
+    const archivedPass1 = placeReceipt(placeReceipt('## Summary\n', withLoop), pass2);
+    expect(receiptRuns(archivedPass1)).toHaveLength(1);
+    expect(receiptRuns(archivedPass1)[0]?.review_loop?.passes).toBe(1);
+
+    const ovClean = orderReceipt({ ...withLoop, outside_voice: { status: 'completed', provider: 'openai', model: 'gpt-6.3-astra', family: 'openai' } });
+    const ovUnavailable = orderReceipt({ ...withLoop, outside_voice: { status: 'unavailable', provider: 'openai', model: 'gpt-6.3-astra', family: 'openai', reason: 'timeout' } });
+    const archivedOv = placeReceipt(placeReceipt('## Summary\n', ovClean), ovUnavailable);
+    expect(receiptRuns(archivedOv)).toHaveLength(1);
+    expect(receiptRuns(archivedOv)[0]?.receipt_sha256).toBe(receiptSha256(ovClean));
+
+    const withStubs = '## Summary\n\n```gstack-receipt-runs\n'
+      + JSON.stringify({ head: h, run: 'ship-1', status: 'voided', review_loop: { passes: 1, blocking_found: 0, deferred: 0 } }) + '\n'
+      + JSON.stringify({ head: h, run: 'ship-1', status: 'started', review_loop: { passes: 1, blocking_found: 0, deferred: 0 } }) + '\n```\n';
+    const afterWrite = placeReceipt(withStubs, withLoop);
+    expect(receiptRuns(afterWrite).map(r => r.status)).toEqual(['voided']);
   });
 
   test('gstack-ship-receipt write CLI is idempotent on retries at the same head and run', () => {
