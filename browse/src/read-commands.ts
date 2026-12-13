@@ -268,13 +268,31 @@ export async function getCleanText(page: Page | Frame): Promise<string> {
   const raw = await page.evaluate(() => {
     const body = document.body;
     if (!body) return '';
-    const clone = body.cloneNode(true) as HTMLElement;
-    clone.querySelectorAll('script, style, noscript, svg').forEach(el => el.remove());
-    return clone.innerText
-      .split('\n')
-      .map(line => line.trim())
-      .filter(line => line.length > 0)
-      .join('\n');
+    // innerText only keeps layout line breaks on rendered nodes: a detached
+    // clone reads like textContent ("a<br>b" -> "ab"). Hide the noise in place,
+    // read the live body, then put every inline style back.
+    const hidden = Array.from(body.querySelectorAll<HTMLElement | SVGElement>('script, style, noscript, svg'))
+      .map(el => ({ el, original: el.getAttribute('style') }));
+    try {
+      for (const { el } of hidden) el.style.setProperty('display', 'none', 'important');
+      return body.innerText
+        .split('\n')
+        .map(line => line.trim())
+        .filter(line => line.length > 0)
+        .join('\n');
+    } finally {
+      for (const { el, original } of hidden) {
+        if (original === null) {
+          // Chromium syncs the attribute lazily after a CSSOM write; read it
+          // first or removeAttribute leaves an empty style="" behind.
+          el.getAttribute('style');
+          el.removeAttribute('style');
+        } else {
+          // CSSOM, not setAttribute: a strict style-src CSP blocks the latter.
+          el.style.cssText = original;
+        }
+      }
+    }
   });
   return stripLoneSurrogates(raw);
 }
