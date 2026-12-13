@@ -244,8 +244,9 @@ async function runGate(args: string[]): Promise<void> {
     try {
       diffBase = resolveBaseBranchMergeBase(repoRoot, baseBranch).mergeBaseSha;
     } catch (err) {
-      process.stderr.write(`gstack-review-precision gate error: ${err instanceof Error ? err.message : String(err)}\n`);
-      process.exit(2);
+      process.stderr.write(
+        `gstack-review-precision: --base ${baseBranch} could not be resolved (${err instanceof Error ? err.message : String(err)}); diff-locus scoping failed open\n`,
+      );
     }
   }
   const stdin = await Bun.stdin.text();

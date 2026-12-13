@@ -1301,7 +1301,7 @@ export function refreshBaseBranch(
   env: NodeJS.ProcessEnv = process.env,
 ): BaseRefreshResult {
   const base = baseBranch.trim();
-  if (!base || base.startsWith('-') || /[\s\0]/.test(base)) {
+  if (!base || base.startsWith('-') || /[\s\0*?\[\\~^:@]/.test(base) || base.includes('..')) {
     throw new Error(`Invalid base branch: ${JSON.stringify(baseBranch)}`);
   }
   const probeOpts = { cwd: repoRoot, encoding: 'utf8' as const, timeout: 30_000, maxBuffer: 64 * 1024 * 1024 };
@@ -1315,21 +1315,31 @@ export function refreshBaseBranch(
   if (!isOfflineEnv(env) && !base.startsWith('refs/heads/')) {
     const remote = spawnSync('git', ['remote', 'get-url', 'origin'], { cwd: topLevel, encoding: 'utf8', timeout: 10_000, env });
     if (!remote.error && remote.status === 0) {
-      const fetchBranch = base.startsWith('refs/remotes/origin/')
+      let fetchBranch = base.startsWith('refs/remotes/origin/')
         ? base.slice('refs/remotes/origin/'.length)
         : base.startsWith('origin/')
           ? base.slice('origin/'.length)
           : base;
-      const trackingRef = `refs/remotes/origin/${fetchBranch}`;
-      const fetched = spawnSync('git', ['fetch', '-q', 'origin', '--', `+refs/heads/${fetchBranch}:${trackingRef}`], {
-        cwd: topLevel,
-        encoding: 'utf8',
-        timeout: 30_000,
-        env: { ...env, GIT_TERMINAL_PROMPT: '0' },
-      });
-      if (!fetched.error && fetched.status === 0) {
-        refreshStatus = 'fresh';
-        resolveTarget = trackingRef;
+      if (fetchBranch === 'HEAD') {
+        const sym = spawnSync('git', ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], { cwd: topLevel, encoding: 'utf8', timeout: 10_000, env });
+        const symTarget = !sym.error && sym.status === 0 ? sym.stdout.trim() : '';
+        fetchBranch = symTarget.startsWith('origin/') ? symTarget.slice('origin/'.length) : '';
+      }
+      if (fetchBranch) {
+        const validRef = spawnSync('git', ['check-ref-format', `refs/heads/${fetchBranch}`], { cwd: topLevel, encoding: 'utf8', timeout: 10_000, env });
+        if (!validRef.error && validRef.status === 0) {
+          const trackingRef = `refs/remotes/origin/${fetchBranch}`;
+          const fetched = spawnSync('git', ['fetch', '-q', 'origin', '--', `+refs/heads/${fetchBranch}:${trackingRef}`], {
+            cwd: topLevel,
+            encoding: 'utf8',
+            timeout: 30_000,
+            env: { ...env, GIT_TERMINAL_PROMPT: '0' },
+          });
+          if (!fetched.error && fetched.status === 0) {
+            refreshStatus = 'fresh';
+            resolveTarget = trackingRef;
+          }
+        }
       }
     }
   }

@@ -48,7 +48,7 @@ function resolveRoot(ctx: TemplateContext): string {
   }
   // Gemini CLI blocks $(...) shell command substitution; walk up from $PWD without $(...).
   if (host.name === 'gemini') {
-    return exported + '{ _d=/' + host.localSkillRoot + ';_r=$PWD;until [ ! "$_r" -o -d "$_r$_d/bin" ];do _r=${_r%/*};done;_r="${_r:-$HOME}$_d";[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). ' + fix + '">&2;exit 1;};GSTACK_ROOT=$_r;}';
+    return exported + '{ _d=/' + host.localSkillRoot + ';_r=$PWD;until [ ! "$_r" -o -O "$_r$_d/bin" ];do _r=${_r%/*};done;_r="${_r:-$HOME}$_d";[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). ' + fix + '">&2;exit 1;};GSTACK_ROOT=$_r;}';
   }
   return `${exported}{ _r=$(git rev-parse --show-toplevel 2>/dev/null)/${host.localSkillRoot};[ -d "$_r/bin" ]||_r=${globalRoot(ctx)};[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). ${fix}">&2;exit 1;};GSTACK_ROOT=$_r;}`;
 }
@@ -81,7 +81,7 @@ export function skillStartLines(ctx: TemplateContext): { lookup: string; command
     return {
       lookup: [
         '_r=$PWD',
-        'until [ ! "$_r" -o -d "$_r/' + host.localSkillRoot + '/bin" ];do _r=${_r%/*};done',
+        'until [ ! "$_r" -o -O "$_r/' + host.localSkillRoot + '/bin" ];do _r=${_r%/*};done',
         '[ -d "${GSTACK_ROOT:-/-}/lib" ]&&[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT="${_r:-$HOME}/' + host.localSkillRoot + '"',
         '[ -d "$GSTACK_ROOT/bin" ]||echo "gstack: no install found (tried $GSTACK_ROOT). ' + fix + '">&2',
       ].join('\n'),

@@ -3,7 +3,7 @@
  * inline gstack-review-log finish example, and pre-clean 4-class verification guard.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -718,9 +718,22 @@ describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --s
     expect(noOrigin.stdout).toMatch(/BASE_REFRESH: stale [0-9a-f]{7,}/);
     expect(noOrigin.stdout).toMatch(/a\.ts \| 2 \+-/);
 
-    // Missing or flag-like base exits 2
+    // Missing, flag-like, or glob base exits 2
     expect(runPrec(['base-refresh']).status).toBe(2);
     expect(runPrec(['base-refresh', '--evil']).status).toBe(2);
+    expect(runPrec(['base-refresh', '*']).status).toBe(2);
+
+    // Symbolic origin/HEAD resolves to the remote default branch before fetching
+    const { repo: symRepo } = initRepo('base-refresh-sym-');
+    const symSet = spawnSync('git', ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main'], {
+      cwd: symRepo,
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+    expect(symSet.status, symSet.stderr).toBe(0);
+    const symFresh = runPrec(['base-refresh', 'origin/HEAD'], {}, symRepo);
+    expect(symFresh.status, symFresh.stderr).toBe(0);
+    expect(symFresh.stdout).toContain('BASE_REFRESH: fresh');
 
     // Single-branch feature clone: base-refresh fetches into refs/remotes/origin/main (not only FETCH_HEAD)
     const { root: sbRoot, upstream: sbUp } = initRepo('base-refresh-single-');
@@ -769,9 +782,10 @@ describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --s
     expect(runPrec(['select', '--base', 'main', '--diff-base', 'HEAD']).status).toBe(2);
     expect(runPrec(['gate', '--repo', repo, '--base', 'main', '--diff-base', 'HEAD'], 'NO FINDINGS\n').status).toBe(2);
 
-    const badGate = runPrec(['gate', '--repo', repo, '--base', 'no-such-branch'], 'NO FINDINGS\n');
-    expect(badGate.status).toBe(2);
-    expect(badGate.stderr).toContain('Unresolvable base branch');
+    const badGate = runPrec(['gate', '--repo', repo, '--format', 'text', '--base', 'no-such-branch'], 'NO FINDINGS\n');
+    expect(badGate.status, badGate.stderr).toBe(0);
+    expect(badGate.stderr).toContain('diff-locus scoping failed open');
+    expect(badGate.stdout).toContain('Pre-Landing Review: No issues found.');
 
     const badSelect = runPrec(['select', '--base', 'no-such-branch']);
     expect(badSelect.status).toBe(2);
@@ -797,6 +811,8 @@ describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --s
     const start = skillStartLines(ctx);
     expect(prelude).not.toContain('$(');
     expect(start.lookup).not.toContain('$(');
+    expect(prelude).toContain('-O "$_r$_d/bin"');
+    expect(start.lookup).toContain('-O "$_r/.gemini/skills/gstack/bin"');
 
     const rPrelude = spawnSync('bash', ['-uc', `${prelude}\necho "ROOT=$GSTACK_ROOT"`], {
       cwd: nested,
@@ -900,4 +916,118 @@ describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --s
     expect(rows[0].commit).toBe(expectedShort);
     expect(rows[0].review_binding.state).toBe('verified');
   });
+
+  test.skipIf(IS_WIN32)('gstack-outside-voice --append-diff prefers refs/remotes/origin/<base> over stale or missing local branch', () => {
+    const { root, upstream } = initRepo('ov-append-origin-');
+    spawnSync('git', ['checkout', '-qb', 'feature'], { cwd: upstream, encoding: 'utf8', timeout: 10_000 });
+    fs.writeFileSync(path.join(upstream, 'feat.ts'), 'export const onlyOnFeature = 1;\n', 'utf8');
+    spawnSync('git', ['add', '.'], { cwd: upstream, encoding: 'utf8', timeout: 10_000 });
+    spawnSync('git', ['commit', '-qm', 'feat'], { cwd: upstream, encoding: 'utf8', timeout: 10_000 });
+
+    const singleClone = path.join(root, 'single-clone');
+    const cl = spawnSync('git', ['clone', '-q', '--single-branch', '--branch', 'feature', upstream, singleClone], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+    expect(cl.status, cl.stderr).toBe(0);
+    const refreshed = spawnSync(process.execPath, [...bunIsolationArgs(), PRECISION_BIN, 'base-refresh', 'main'], {
+      cwd: singleClone,
+      env: cleanEnv({}),
+      encoding: 'utf8',
+      timeout: 20_000,
+    });
+    expect(refreshed.status, refreshed.stderr).toBe(0);
+
+    const fakeBin = path.join(root, 'bin');
+    const scratchTmp = path.join(root, 'tmp');
+    const sinkPath = path.join(root, 'prompt-sent.txt');
+    const promptPath = path.join(root, 'prompt.md');
+    const state = makeCleanState();
+    fs.mkdirSync(fakeBin, { recursive: true });
+    fs.mkdirSync(scratchTmp, { recursive: true });
+    fs.writeFileSync(promptPath, 'Structured review prompt.\n', 'utf8');
+    fs.writeFileSync(
+      path.join(fakeBin, 'codex'),
+      '#!/usr/bin/env bash\ncat > "$PROMPT_SINK"\nwhile [ "$#" -gt 0 ]; do case "$1" in -o) out="$2"; shift 2 ;; *) shift ;; esac; done\nprintf "No issues.\nVERDICT: CLEAN\n" > "$out"\n',
+      { mode: 0o755 },
+    );
+
+    const ovBin = path.join(ROOT, 'bin', 'gstack-outside-voice');
+    const res = spawnSync(
+      process.execPath,
+      [...bunIsolationArgs(), ovBin, 'run', '--runner', 'codex-cli', '--pass', 'structured', '--gate', 'structured', '--show', '--append-diff', 'main', '--prompt', promptPath],
+      {
+        cwd: singleClone,
+        env: cleanEnv({
+          PATH: `${fakeBin}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+          TMPDIR: scratchTmp,
+          HOME: state,
+          GSTACK_STATE_ROOT: state,
+          GSTACK_CODEX_NO_SANDBOX: '1',
+          PROMPT_SINK: sinkPath,
+        }),
+        encoding: 'utf8',
+        timeout: 20_000,
+      },
+    );
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain('OUTSIDE_STATUS: completed');
+    expect(fs.readFileSync(sinkPath, 'utf8')).toContain('+export const onlyOnFeature = 1;');
+    expect(fs.readdirSync(scratchTmp).filter(n => n.startsWith('gstack-outside-'))).toEqual([]);
+  });
+
+  test.skipIf(IS_WIN32)('gstack-outside-voice --show without --out leaves no temp dir after SIGTERM or SIGINT during active run', async () => {
+    const ovBin = path.join(ROOT, 'bin', 'gstack-outside-voice');
+    for (const sig of ['SIGTERM', 'SIGINT'] as const) {
+      const work = fs.mkdtempSync(path.join(TEMP, `ov-sig-${sig.toLowerCase()}-`));
+      const scratchTmp = path.join(work, 'tmp');
+      const fakeBin = path.join(work, 'bin');
+      const readyFile = path.join(work, 'ready');
+      const promptPath = path.join(work, 'prompt.md');
+      const state = makeCleanState();
+      fs.mkdirSync(scratchTmp, { recursive: true });
+      fs.mkdirSync(fakeBin, { recursive: true });
+      fs.writeFileSync(promptPath, 'Review this diff.\n', 'utf8');
+      fs.writeFileSync(
+        path.join(fakeBin, 'codex'),
+        `#!/usr/bin/env bash\ntouch "${readyFile}"\nexec sleep 30\n`,
+        { mode: 0o755 },
+      );
+
+      const child = spawn(
+        process.execPath,
+        [...bunIsolationArgs(), ovBin, 'run', '--runner', 'codex-cli', '--pass', 'edge-case', '--gate', 'review', '--show', '--prompt', promptPath],
+        {
+          cwd: work,
+          env: cleanEnv({
+            PATH: `${fakeBin}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+            TMPDIR: scratchTmp,
+            HOME: state,
+            GSTACK_STATE_ROOT: state,
+            GSTACK_CODEX_NO_SANDBOX: '1',
+          }),
+          stdio: ['ignore', 'pipe', 'pipe'],
+        },
+      );
+
+      let stdout = '';
+      child.stdout?.on('data', (d) => { stdout += String(d); });
+
+      const deadline = Date.now() + 10_000;
+      while (!fs.existsSync(readyFile) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(fs.existsSync(readyFile)).toBe(true);
+      child.kill(sig);
+
+      const exitCode = await new Promise<number | null>((resolve, reject) => {
+        const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`timed out waiting after ${sig}`)); }, 10_000);
+        child.once('exit', (code) => { clearTimeout(timer); resolve(code); });
+      });
+      expect(exitCode).not.toBe(0);
+      expect(stdout).toContain('OUTSIDE_STATUS: cancelled');
+      expect(fs.readdirSync(scratchTmp).filter(n => n.startsWith('gstack-outside-'))).toEqual([]);
+    }
+  }, 15_000);
 });
