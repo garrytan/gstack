@@ -626,8 +626,8 @@ export function cmdResume(argv: string[], ctx: Ctx): Outcome {
     if (cap !== undefined) {
       const to = cap === 'none' ? null : parseTokens(cap, '--token-cap');
       const by = str(o, 'approved-by') ?? 'resume';
-      const words = str(o, 'words') ?? (to === null ? 'cleared token cap' : `set token cap to ${cap}`);
-      l.cap_raises.push({ from: l.cap, to, by, words, at: new Date().toISOString() });
+      const words = str(o, 'words');
+      l.cap_raises.push({ from: l.cap, to, by, ...(words !== undefined ? { words } : {}), at: new Date().toISOString() });
       l.cap = to;
     }
     const was = l.stopped;

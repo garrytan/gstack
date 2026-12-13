@@ -374,6 +374,10 @@ describe('F1 permission allowlists, setting isolation and sandbox flags', () => 
       '-p', '--permission-mode', 'dontAsk', '--setting-sources', '', '--tools', CLAUDE_ALLOWED_BUILTIN_TOOLS,
       '--allowedTools', 'Write(//tmp/wt*/**)', '--max-budget-usd', '1',
     ])).toThrow(CrewValidationError);
+    expect(() => assertSafeLaunchArgs('claude', [
+      '-p', '--permission-mode', 'dontAsk', '--setting-sources', '', '--tools', CLAUDE_ALLOWED_BUILTIN_TOOLS,
+      '--allowedTools', 'Read(//tmp/wt/**)',
+    ], { requireSpendCap: true })).toThrow(/--max-budget-usd/);
     expect(() => assertSafeLaunchArgs('codex', ['exec', '--sandbox=danger-full-access'])).toThrow(/workspace-write/);
     expect(() => assertSafeLaunchArgs('codex', ['exec', '--sandbox', 'workspace-write'])).toThrow(/network access/);
     expect(() => assertSafeLaunchArgs('codex', ['exec', '--sandbox', 'workspace-write', '-c', 'sandbox_workspace_write.network_access=false'])).toThrow(/mcp_servers/);

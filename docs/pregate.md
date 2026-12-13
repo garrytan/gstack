@@ -732,12 +732,13 @@ the supervision above. Close the obligation one of four ways:
   pregate.json/remote_gate --run <id|url> [--run …] --allow-repo-commands`, one
   verified GitHub Actions run per `remote_gate_runs` profile (see
   [run evidence](#run-evidence)); or
-- `gstack-pregate --stage tests --remote --spend-cap <usd> --allow-repo-commands`,
+- `gstack-pregate --stage tests --remote [--spend-cap <usd>] --allow-repo-commands`,
   which runs the declared `remote_gate` now (under `--policy-from head`, still the trusted copy's gate;
   a `test_backend` without `remote_gate` cannot be run this way). The gate runs
   in the repository root with `PREGATE_TREE` (the working-tree fingerprint
   being tested), `PREGATE_FILES_FILE` (the selected files, one per line),
-  `PREGATE_SPEND_CAP_USD` and `PREGATE_TIMEOUT_S` (this run's per-process
+  `PREGATE_SPEND_CAP_USD` (empty when no cap is set — remote gates treat an empty
+  value as uncapped/observational) and `PREGATE_TIMEOUT_S` (this run's per-process
   timeout in whole seconds), and must print
   `PREGATE_REMOTE: tree=<tree> tests=<n> failed=<n> [spent=<usd>]`, reporting the
   tree it actually tested. The obligation clears only when that tree is
@@ -746,10 +747,10 @@ the supervision above. Close the obligation one of four ways:
   or reaches the timeout (`--timeout`, else `timeout_s`, else 600 s); the stall
   timer does not apply, and each 60 s heartbeat names the gate's last output
   line, so a gate that prints what it is waiting on (a CI run id and its
-  status) shows it. The cap defaults to
-  `$GSTACK_SPEND_CAP_USD`; there is no default spend. Spend prints as
-  `spent, reserved, unknown`: a gate that prints no `spent=` is `unknown`,
-  counted at the cap.
+  status) shows it. `--spend-cap` is opt-in (defaults to `$GSTACK_SPEND_CAP_USD`,
+  or uncapped/observational when unset). Spend prints as
+  `spent, reserved, unknown`: when a cap is set, a gate that prints no `spent=`
+  is `unknown`, counted at the cap.
 
 <a id="remote-gate-stamp-only"></a>
 ### A receipt from a stamp-only predecessor tree (gate ahead of the stamp)
@@ -913,7 +914,8 @@ Every refusal line starts with a reason code:
 | `PREGATE_REMOTE_VM_TREE` | 3 | the VM's unpacked tree or planned file set differs from what was checked locally |
 | `PREGATE_REMOTE_NO_RESULT` | 1 | test-free-shards printed no result (a rejected file list) |
 | `PREGATE_REMOTE_PAID_ONLY` | 0 | every selected file is a paid test file; `tests=0` cannot clear |
-| `PREGATE_REMOTE_CAP_TOO_LOW` | 5 | the cap cannot buy a 20-minute run at the size's price; nothing created |
+| `PREGATE_REMOTE_CAP_TOO_LOW` | 5 | the explicit cap cannot buy a 20-minute run at the size's price; nothing created |
+| `PREGATE_REMOTE_WALL_LIMIT` | 5 | an uncapped rerun reached the 45-minute VM wall limit |
 | `PREGATE_REMOTE_NO_PRICE` | 5 | `UBI_SIZE` has no list price in the script |
 | `PREGATE_REMOTE_TIMEOUT_TOO_SHORT` | 5 | pregate's deadline leaves the VM under 300 s after the 135 s teardown reserve; nothing created |
 | `PREGATE_REMOTE_OWNER_REQUIRED` | 2 | `UBI_OWNER` is unset; nothing created (every VM must name its owner) |

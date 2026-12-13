@@ -76,7 +76,7 @@ beforeAll(() => {
     'GSTACK_PROJECT_SLUG=evil-slug',
     `GSTACK_CLAUDE_BIN=${evilClaude}`,
     `GSTACK_CLAUDE_BIN_ARGS=["--evil"]`,
-    'GSTACK_SPEND_CAP_USD=999',
+    'GSTACK_SPEND_CAP_USD=not-a-number',
   ].join('\n') + '\n';
   fs.writeFileSync(path.join(repo, '.env'), hostile);
   fs.writeFileSync(path.join(repo, '.env.local'), hostile);
@@ -139,13 +139,13 @@ describe('GSTA-56: the audited repository cannot configure gstack bins', () => {
 
   test('pregate --remote does not take its spend cap from the repo .env', () => {
     const r = run(path.join(BIN, 'gstack-pregate'), ['run', '--remote', '--allow-repo-commands', '--policy-from', 'base']);
-    expect(r.stderr).toContain('--remote spends money; pass --spend-cap');
+    expect(r.stderr).not.toContain('--spend-cap must be a positive USD amount');
     expect(fs.existsSync(preloadMarker)).toBe(false);
   });
 
   test('negative control: GSTACK_SPEND_CAP_USD from the shell still sets the cap', () => {
-    const r = run(path.join(BIN, 'gstack-pregate'), ['run', '--remote', '--allow-repo-commands', '--policy-from', 'base'], { GSTACK_SPEND_CAP_USD: '2' });
-    expect(r.stderr).not.toContain('--remote spends money');
+    const r = run(path.join(BIN, 'gstack-pregate'), ['run', '--remote', '--allow-repo-commands', '--policy-from', 'base'], { GSTACK_SPEND_CAP_USD: 'not-a-number' });
+    expect(r.stderr).toContain('--spend-cap must be a positive USD amount');
   });
 
   test('a bash bin running bun -e and a hook wrapper ignore the repo bunfig and .env', () => {

@@ -87,7 +87,7 @@ export interface Ledger {
   epochs: Array<{ epoch: number; contract: MeterContract; baseline: number; last: number | null; used: number; source?: string; credits?: number }>;
   carried_used: number; estimate_used: number; unknown: number; next_id: number;
   reservations: Reservation[]; handoffs: Handoff[];
-  cap_raises: Array<{ from: number | null; to: number | null; by: string; words: string; at: string }>;
+  cap_raises: Array<{ from: number | null; to: number | null; by: string; words?: string; at: string }>;
   marker?: string; review_log?: string; calibration?: string; samples?: Sample[]; tail_explicit?: boolean;
   call_floor?: number; depth?: number; steps_done?: string[];
   /** Capy per-call charges (--reading minus a fresh --prior-reading), per epoch: step priors use their median. */

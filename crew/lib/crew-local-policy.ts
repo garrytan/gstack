@@ -343,7 +343,7 @@ function validateAllowedToolEntry(entry: string): void {
 }
 
 /** Fail-closed invariant check on constructed argv before spawning any local worker. */
-export function assertSafeLaunchArgs(harness: LocalHarness, args: readonly string[]): void {
+export function assertSafeLaunchArgs(harness: LocalHarness, args: readonly string[], opts?: { requireSpendCap?: boolean }): void {
   if (harness === 'claude') {
     for (const tok of args) {
       if (tok === '--dangerously-skip-permissions' || tok.startsWith('--dangerously-skip-permissions=') || tok === 'bypassPermissions' || tok === '--permission-mode=bypassPermissions') {
@@ -370,6 +370,12 @@ export function assertSafeLaunchArgs(harness: LocalHarness, args: readonly strin
       const entries = spec.split(',');
       if (entries.length === 0) throw new CrewValidationError('UNSAFE_LAUNCH_ARGS', 'refused: empty --allowedTools');
       for (const entry of entries) validateAllowedToolEntry(entry);
+    }
+    if (opts?.requireSpendCap) {
+      const budgets = flagValues(args, '--max-budget-usd');
+      if (budgets.length === 0 || budgets.some((b) => !(Number(b) > 0 && Number.isFinite(Number(b))))) {
+        throw new CrewValidationError('UNSAFE_LAUNCH_ARGS', 'refused: capped claude lane must pass positive --max-budget-usd');
+      }
     }
     return;
   }
@@ -442,7 +448,7 @@ export function buildLaunchSpec(opts: LaunchBuildOptions): LaunchSpec {
       ...(model ? [`--model=${model}`] : []),
       ...(resumeSessionId ? [`--resume=${resumeSessionId}`] : []),
     ];
-    assertSafeLaunchArgs('claude', args);
+    assertSafeLaunchArgs('claude', args, { requireSpendCap: opts.spendCapUsd != null });
     return {
       harness: 'claude',
       command: cmd.command,

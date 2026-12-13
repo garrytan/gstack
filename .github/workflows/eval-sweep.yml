@@ -4,8 +4,9 @@ name: Eval sweep
 # probability most (eval:pass-rates history on main) and measures the top K
 # alone at their kind's N on this ref's head, with /ship's runner and
 # measurement bar. Every trial is diagnostic: no verdict, no pass-rate
-# history. The weekly spend cap (ship_measure_sweep_budget_usd, $150) is shared
-# with every sweep report of the last 7 days, downloaded before the sweep runs.
+# history. An optional weekly spend cap (cap_usd input or ship_measure_sweep_budget_usd) is
+# shared with every sweep report of the last 7 days, downloaded before the sweep runs;
+# unset runs observationally while still reporting total spend.
 # This workflow only reads: it never pushes, commits or opens a pull request;
 # an agent fixes from the uploaded report. Pinned by
 # test/eval-sweep-workflow.test.ts.
@@ -19,7 +20,7 @@ on:
         type: string
         default: ''
       cap_usd:
-        description: 'Weekly spend cap in USD, shared with the last 7 days of sweeps (default: ship_measure_sweep_budget_usd, 150)'
+        description: 'Optional weekly spend cap in USD, shared with the last 7 days of sweeps (default: ship_measure_sweep_budget_usd, observational when unset)'
         type: string
         default: ''
       dry_run:
