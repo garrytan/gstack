@@ -4603,19 +4603,31 @@ diff-only re-check caught none of 8 real faults that full rounds had caught
 <a id="pr-round-cap"></a>
 ### `PR_ROUND_CAP`
 
-**Meaning.** `gstack-review-plan --prior-full <n>` found that this pull
-request already had its two full review rounds (R51), counted across every head and
-`/gstack-ship` run from the PR body's receipt history, so it planned no new round with a fix
-round. A PR at the cap whose own code changed gets one read-only full review of its
-final head; this stop then means that review found a blocker or a gate-class edit.
-`/gstack-ship` Step 1 prints the count as `PR_REVIEW_HISTORY:` and passes it on from
-`PR_REVIEW_FLAGS:`. Below-floor findings that review leaves unfixed ship as
-notes; a fix applied after it, even below the floor, stops for the lane's
-Captain (GST-3562 A).
+**Meaning.** The durable branch round ledger
+(`<state root>/projects/<slug>/review-rounds/<branch>.json`, reconciled with
+`<branch>-reviews.jsonl`) and/or PR receipt history found that this branch
+already used its two review rounds (R51), counted across every head, pre-PR
+restart, fresh `--run` ID, and `/gstack-ship` run. `gstack-review-plan`,
+`gstack-review-dispatch` (`pass`, `render`, `stage`), and
+`lib/capy-review-pass.js` mechanically refuse any third automated full review
+round before dispatch and print `PR_ROUND_CAP`, `HUMAN_DISPOSITION_REQUIRED`,
+and exact-revision `REVIEW_EVIDENCE:` status. Related branch-cap signals:
+`AMBIGUOUS_REVIEW_START` / `UNCONSUMED_STARTS` (an unconsumed unmatched
+`.review-starts/<token>.json` token blocks new dispatches and unrelated
+manifests while allowing only the original matching pass manifest to resume;
+standalone read-only pass-1 `gstack-review-plan` on an unchanged tree at 0
+rounds prints `ACTIVE_REVIEW_START`), `ROUND_RETRY` (at most one retry of an
+incomplete failed/cancelled pass on the exact same `HEAD`/`HEAD^{tree}`/`wtree`
+without consuming an extra round), `REVIEW_CAP_STOP` (`gstack-review-scope
+summary` fail-closed stop), and `CAP_STOP` (`gstack-ship-queue ready`
+fail-closed stop). `/gstack-ship` Step 1 prints `PR_REVIEW_HISTORY:` (including
+`pr=none branch=…` before a PR exists), `PR_REVIEW_FLAGS:`, and
+`PR_REVIEW_ROUTE: first|final|capped|blocked`.
 
-**Fix.** The lane's Captain decides whether to park, keep the fix and run
-/gstack-ship again for one more read-only full review of the final head, or ship
-with the open notes listed. There are no round grants (GST-3562 part 4), so this
+**Fix.** Do not restart `/gstack-ship` with a fresh `--run` ID or edit files
+to bypass the cap: editing after review invalidates exact-revision clean credit
+without resetting round counts. Escalate to the lane's Captain or owner to
+decide whether to park or ship with explicit disposition. There are no round grants (GST-3562 part 4), so this
 never triggers an owner ask for another review round
 ([review-policy.md](../../docs/review-policy.md#rounds-per-pull-request)). An open non-gate blocking finding still needs a ruled note via
 `gstack-approvals rule` to ship (a gate finding carrying a `gate_id` is never

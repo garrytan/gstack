@@ -899,10 +899,11 @@ ask (see the outside-contributions section). Standing spend is the commonest sta
 approval: `SPEND` in CREW.md names what the owner pre-approved (train gates, screens,
 bisects, the backstop, focused paid cases) with the owner's date and words and the explicit
 external/eval cap per rerun; crossing that explicit owner-set cap is a fresh owner ask.
-After a PR's two review rounds (`PR_ROUND_CAP`), there are no round or fix-check grants
-(GST-3562 part 4) and never an owner ask for another review round: a PR past the cap whose
-code changed gets one read-only full review of its final head, and otherwise it parks or
-ships with its open notes listed
+After a branch's two review rounds (`PR_ROUND_CAP`), there are no round or fix-check grants
+(GST-3562 part 4) and never an owner ask for another review round: the durable branch
+dispatch gate mechanically refuses any third automated full review round across pre-PR and
+retry/resume runs (`HUMAN_DISPOSITION_REQUIRED`), so the branch parks or ships only with
+explicit Captain/owner disposition
 ([rounds per pull request](../../docs/review-policy.md#rounds-per-pull-request)). Any open non-gate
 blocking finding still needs a ruled note via `gstack-approvals rule`
 ([ship-policy.md](../../docs/ship-policy.md#ruled-notes); a gate finding carrying a `gate_id`

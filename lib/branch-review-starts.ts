@@ -105,10 +105,21 @@ export interface UnconsumedReviewStart {
   repo?: string; branch: string;
 }
 
+export const MAX_INCOMPLETE_RETRIES = 1;
+
 export interface ManifestStartMeta {
   round_id?: string; bound_head?: string; bound_tree?: string;
-  out?: string; pass?: string; ledger?: string; diff_base?: string;
+  out?: string; pass?: string; next?: string; ledger?: string; diff_base?: string;
   voices_only?: boolean; log_starts?: Record<string, unknown>;
+}
+
+/** True only when an incomplete/failed round may be retried without counting: exact same revision and retry budget left. */
+export function canRetryIncompleteRound(
+  r: { head: string; tree: string; wtree?: string; superseded_attempts?: readonly unknown[] },
+  rev: { head: string; tree: string; wtree: string },
+): boolean {
+  const sameRev = r.head === rev.head && r.tree === rev.tree && (!r.wtree || r.wtree === rev.wtree);
+  return sameRev && (r.superseded_attempts?.length ?? 0) < MAX_INCOMPLETE_RETRIES;
 }
 
 /** Canonical path resolving symlinks on the longest existing ancestor (mirrors review-ledger.ts). */

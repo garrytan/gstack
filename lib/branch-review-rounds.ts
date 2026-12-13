@@ -14,8 +14,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { branchKey, type Env } from './approval-record';
 import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin-context';
-import { canonicalPath, formatAmbiguousStartLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, isInFlightPass1Start, matchesAdmittedOut, matchesOriginalInterruptedManifest, readLedgerEvents, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowOpenBlockers, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
-export type { UnconsumedReviewStart } from './branch-review-starts';
+import { canRetryIncompleteRound, canonicalPath, formatAmbiguousStartLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, isInFlightPass1Start, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, readLedgerEvents, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowOpenBlockers, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
+export { MAX_INCOMPLETE_RETRIES, type UnconsumedReviewStart } from './branch-review-starts';
 import { gateKey, readGateDispositions, type GateDisposition } from './gate-dispositions';
 import { prReviewHistory, stopRowTime } from './pr-review-history';
 import { remoteSlug } from './remote-identity';
@@ -317,10 +317,8 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
   for (const r of baseRecords) {
     if (r.source === 'dispatch') {
       const inspected = inspectDispatchRound(r);
-      if (inspected.state === 'incomplete_retryable') { retryable.push(r); continue; }
-      if (inspected.state === 'completed' && r.status === 'in_progress' && inspected.judgedClean) {
-        r.status = 'clean';
-      }
+      if (inspected.state === 'incomplete_retryable' && canRetryIncompleteRound(r, rev)) { retryable.push(r); continue; }
+      if (inspected.state === 'completed' && r.status === 'in_progress' && inspected.judgedClean) r.status = 'clean';
     }
     records.push(r);
   }
@@ -473,7 +471,7 @@ function checkManifestGate(
     (meta.round_id && r.id === meta.round_id)
     || (meta.out && matchesAdmittedOut(meta.out, r.out) && (!meta.pass || !r.pass_id || r.pass_id === meta.pass)),
   );
-  if (matched || meta.voices_only || summary.rounds < summary.cap) {
+  if (matched || meta.voices_only || meta.next === 'targeted' || summary.rounds < summary.cap) {
     return { allowed: true, mode: 'resume', summary, lines: [] };
   }
   const why = `manifest ${manifestPath} is not an admitted round and branch ${summary.branch} has reached the ${summary.cap}-round cap (${summary.rounds}/${summary.cap})`;
@@ -505,8 +503,11 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines };
   }
 
-  if (opts.kind === 'plan' && (opts.nextStep === 'done' || opts.nextStep === 'targeted')) {
+  if ((opts.kind === 'plan' || opts.kind === 'pass') && (opts.nextStep === 'done' || opts.nextStep === 'targeted')) {
     return { allowed: true, mode: 'non-round', summary, lines: summary.rounds > 0 ? [formatEvidenceLine(summary.evidence)] : [] };
+  }
+  if (opts.kind === 'render' && opts.role === 'targeted' && !ledger.stops.some(s => s.source === 'cap-refusal' && s.head === rev.head && s.tree === rev.tree)) {
+    return { allowed: true, mode: 'non-round', summary, lines: [] };
   }
   if ((opts.voicesOnly || opts.nextStep === 'voices') && opts.kind !== 'stage') {
     const capRefusedHere = ledger.stops.some(s => s.source === 'cap-refusal' && s.head === rev.head && s.tree === rev.tree);

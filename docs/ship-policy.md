@@ -2023,10 +2023,14 @@ construction:
    is otherwise a cited owner approval relayed in the owner's words with
    `--owner-ref` (and a gate finding always requires the owner's words via
    `gstack-approvals gate`).
-   A fix applied in the last allowed round gets one read-only full review of the
-   final head with no fix round (GST-3562 A); a fix after it stops for a
-   [ruled edit](#ruled-edits) or another read-only full review. There are no
-   fix-check or round grants (GST-3562 part 4).
+   Once two full rounds are recorded in the branch round ledger or PR history,
+   the branch dispatch gate refuses any third automated full review round
+   (`PR_ROUND_CAP`) across pre-PR and retry/resume runs; an edit after the cap
+   stops for Captain/human disposition via a [ruled edit](#ruled-edits) or
+   parking, and unresolved blockers fail closed across `gstack-review-scope
+   summary` (`REVIEW_CAP_STOP`), `gstack-ship-receipt write`/`verify`, and
+   `gstack-ship-queue ready` (`CAP_STOP`). There are no fix-check or round
+   grants (GST-3562 part 4).
 
 <a id="what-ends-a-run"></a>
 **What ends a /gstack-ship run (GST-3260).** Preflight opens the run in the checkout's
@@ -2165,10 +2169,11 @@ An own edit, a conflict resolution, an edit inside a merge, base context moved
 beside the branch's hunks or an uncommitted change reads `STALE` and says which.
 
 <a id="ruled-edits"></a>
-**Ruled edits after the final review (GST-3775).** An edit after the read-only
-final review stops finish (`behavior, tests or build inputs changed since review`),
-and `gstack-review-plan --post-review` then stops for the owner: ship the edit as
-a ruled note, or keep it and run /gstack-ship again for one more read-only full review.
+**Ruled edits after the final review (GST-3775).** An edit after the final
+capped review stops finish (`behavior, tests or build inputs changed since review`),
+and `gstack-review-plan --post-review` then stops with `PR_ROUND_CAP` for
+Captain/owner disposition: ship the edit as a ruled note or park the branch (the
+branch dispatch gate refuses a third automated full review).
 The owner's "ship it with the note" is a ruling per changed path (a deleted path
 and both paths of a rename included), with `edit:<path>` as the finding and the stop
 head as the head; the stop line prints the changed paths and the head:
@@ -2533,9 +2538,10 @@ that doesn't carry each of those lines word for word.
 STOP tells the lane to plan the inserted Step 9 with `gstack-review-plan
 --post-review` (plus `--pass` and `--last` as the loop left
 them). Edits after the review bound plan as a fix to a gate-class path, never
-as a note. Below the round cap that's a full pass on the range. At the cap it
-gets one read-only full review of the whole PR diff (GST-3562 A), never `done`;
-any other edit after review costs the next round.
+as a note. Below the round cap that's a full pass on the range. At the cap the branch
+dispatch gate refuses a third full review (`PR_ROUND_CAP`), never `done`, and
+escalates for Captain/owner disposition; any other edit after review below the
+cap costs the next round.
 
 <a id="fix-check-chain"></a><a id="fix-check-docs-bridge"></a>**Chained fix-checks** (GST-1627) and
 their docs bridge were removed with fix-checks and their grants in GST-3562 part 4.

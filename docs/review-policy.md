@@ -97,10 +97,11 @@ incomplete coverage, which blocks until the reviewer is rerun.
    finishes with its open notes listed in the PR body and receipt (an owner-ruled
    note is closed and listed: [ruled notes](ship-policy.md#ruled-notes)), or stops for
    the lane's Captain when a blocking finding is open, naming it (path, severity,
-   problem); a round-2 fix first gets one read-only full review of the final
-   head: the dispatcher stages it on the merge base whatever `--diff-base` it is
-   given, prints `READ_ONLY:`, and no fix round follows it. A fix after that
-   review stops for the Captain. The cap limits fix rounds, not Step 11's voices: on gate
+   problem). The durable branch dispatch gate (`lib/branch-review-rounds.ts`)
+   mechanically refuses any third automated full review round before dispatch once
+   two rounds are recorded on the branch — across pre-PR restarts, fresh `--run`
+   IDs, and retries — emitting `PR_ROUND_CAP` / `HUMAN_DISPOSITION_REQUIRED`
+   instead of launching another full review. The cap limits fix rounds, not Step 11's voices: on gate
    class a stop waits for Step 11's adversarial, outside and targeted voices
    (`NEXT: voices`), so gate code never reaches "ship with open notes" without
    them (GST-967), and so does a loop that is done (HARN-92): a clean pass before
@@ -124,11 +125,14 @@ incomplete coverage, which blocks until the reviewer is rerun.
 <a id="rounds-per-pull-request"></a>
 ### Rounds per pull request (R51, GST-2673)
 
-The two-round cap is per pull request, counted across every head, every `/gstack-ship`
-run and every reader. Each run used to start its own count, so a PR pushed five
-times could be reviewed ten times. The count now lives where every host can read
-it: the PR body, which already keeps each run's `review_loop` in the receipt and
-the `gstack-receipt-runs` block.
+The two-round cap is per branch and pull request, counted across every head,
+every `/gstack-ship` run (pre-PR and post-PR), fresh `--run` IDs, and every
+reader. Each run used to start its own count before a PR existed, so a branch
+restarted pre-PR could run three or more review rounds. The count now combines
+two durable sources by taking the maximum of both: the durable per-branch ledger
+at `<state root>/projects/<slug>/review-rounds/<branch>.json` (reconciled with
+`<state root>/projects/<slug>/<branch>-reviews.jsonl`) and the PR body's
+`review_loop` / `gstack-receipt-runs` history when a PR exists.
 
 The PR's last review before merge is a full review of its final head. A scoped
 re-check that reads only what changed since the last reviewed head is advice
@@ -137,69 +141,85 @@ behind this rule ([prereg](evals/pr-round-count-prereg.md)), a diff-only re-chec
 caught 22 of 24 planted faults but none of 8 real faults that full rounds had
 caught on another crew's PRs.
 
-1. **Count.** `gstack-ship-receipt history --pr <n>` adds up the rounds the body
-   records (full and scoped passes; a fix-check is no round and shows as
-   `fix_checks=`; a run listed twice counts once) and prints `PR_REVIEW_HISTORY:`, the flag line `PR_REVIEW_FLAGS:
-   --prior-rounds <rounds> --prior-full <full rounds>` and `PR_REVIEW_ROUTE:`.
-   `/gstack-ship` Step 1 prints all three. A re-check that carried a receipt before
-   this rule adds no round. The count fails open when the history can't be
-   read (no `gh`, an unreadable body): Step 1 prints `PR_REVIEW_FLAGS:
-   --prior-rounds 0` and `PR_REVIEW_ROUTE: first (history unavailable: …)`, so
-   the plan counts this run's rounds only (`lib/ship-preflight.ts`). Every
-   run still reviews its head in full; what's lost is the cap on earlier
-   runs, so check the PR body by hand when that line shows. A `/gstack-ship` body
-   post keeps the live `gstack-receipt-runs` block (`lib/gstack-post.ts`), so
-   earlier runs and started stubs stay countable. Any runs block the posted
-   body brings in its own Agent notes is dropped first, so only the live
-   history is counted.
+1. **Count.** `gstack-ship-receipt history --pr <n>` adds up the rounds the PR
+   body records (full and scoped passes; a fix-check is no round and shows as
+   `fix_checks=`; a run listed twice counts once) while `lib/branch-review-rounds.ts`
+   reads the durable per-branch ledger reconciled with `<branch>-reviews.jsonl`
+   and takes `max(branch_rounds, pr_rounds)`. `/gstack-ship` Step 1 prints
+   `PR_REVIEW_HISTORY:` (using `PR_REVIEW_HISTORY: pr=none branch=<b_name> …`
+   before a PR exists or when PR history is unavailable, never silently resetting
+   a branch with recorded rounds to zero), `PR_REVIEW_FLAGS: --prior-rounds <n>
+   --prior-full <n>`, and `PR_REVIEW_ROUTE:`. `gstack-review-plan --json` also
+   exposes `branch_round_cap` and `review_evidence`. A re-check that carried a
+   receipt before this rule adds no round. A `/gstack-ship` body post keeps the
+   live `gstack-receipt-runs` block (`lib/gstack-post.ts`), so earlier runs and
+   started stubs stay countable. Any runs block the posted body brings in its own
+   Agent notes is dropped first, so only the live history is counted.
 2. **Runs that stop count too.** After each Step 9 pass, `gstack-ship-receipt
    stub --pr <n> --run <id> --review-loop <summary>` writes a `status: started`
    entry, and `gstack-ship-receipt stop` also records the run's `review_loop`
-   counters on its stop entry so a run that stops before its receipt still
-   counts even without a separate stub. Within a run, its started stub, stop,
-   and same-head receipt coalesce without double-counting, while entries at
-   different heads after a stop stay counted if a run id is reused, and
-   `--void` marks a run that reviewed nothing.
+   counters on its stop entry and in the branch round ledger so a run that stops
+   before its receipt still counts even without a separate stub. Within a run,
+   its started stub, stop, and same-head receipt coalesce without double-counting,
+   while entries at different heads after a stop stay counted if a run id is
+   reused, and `--void` marks a run that reviewed nothing.
 3. **Route.** A head whose own added and removed lines match the reviewed head's
    byte for byte (a base merge, tests, release metadata) keeps its receipt through
    carry, as before. Any other new head runs `/gstack-ship` Steps 2-16, and
-   `PR_REVIEW_ROUTE:` names the review it gets: `first` on a PR with no full
-   round, `final` after one (a fresh full review of this head, the PR's last
-   before merge), and `read-only` after two. Carry may still print `RECHECK:
-   advisory … packet=<file>`: one reader may read that packet for advice, but
-   its verdict never rebinds the receipt, and `carry --recheck` is refused
+   `PR_REVIEW_ROUTE:` names the route: `first` with 0 recorded rounds, `final`
+   after 1 round (the branch's last full review before merge), `capped` once the
+   branch has reached 2 recorded rounds, and `blocked` when an unconsumed
+   unmatched `.review-starts/<token>.json` start blocks new dispatch
+   (`AMBIGUOUS_REVIEW_START`; `read-only` remains in `lib/pr-review-history.ts`
+   for PR-body-only history calls). Carry may still print `RECHECK: advisory …
+   packet=<file>`: one reader may read that packet for advice, but its verdict
+   never rebinds the receipt, and `carry --recheck` is refused
    ([scoped re-check](../crew/docs/troubleshooting.md#receipt-carry-recheck)). A receipt an
    older gstack carried through a re-check (its `carry.reason` names `scoped
    re-check by`) carries no further, not even through a base merge or a stamp,
    and `gstack-ship-queue` won't bind it (`QUEUE_RECEIPT_STALE`): the code that
    hop covered never got a full review, so the head runs `/gstack-ship` until a fresh
    full review replaces that receipt.
-4. **Stop rule.** `gstack-review-plan --prior-full <n>` adds the PR's earlier
-   full rounds to this run's full passes, and `--prior-rounds` is printed as
-   `pr_rounds=`. The per-PR cap counts full passes only, by design
-   (`lib/review-depth.ts` `prCapped`): earlier runs' scoped passes show in
-   `pr_rounds=` but don't count against it. A fix at the cap gets one read-only
-   full review of the final head (GST-3562 A), and a fix after that review stops
-   for the lane's Captain. The stop is the lane's or Captain's call, never an owner ask
+4. **Stop rule & pre-dispatch enforcement.** `gstack-review-plan --prior-full <n>`
+   adds earlier full rounds to this run's full passes, and `--prior-rounds` is
+   printed as `pr_rounds=`. Before any full review round dispatches,
+   `gstack-review-plan`, `gstack-review-dispatch` (`pass`, `render`, `stage`),
+   and `lib/capy-review-pass.js` evaluate the branch round ledger: once
+   `rounds >= 2`, any third automated full dispatch is refused before launching
+   readers (`PR_ROUND_CAP`, `HUMAN_DISPOSITION_REQUIRED`). Incomplete interrupted
+   passes with failed/cancelled readers may retry at most once on the exact same
+   `(HEAD, HEAD^{tree}, wtree)` via `ROUND_RETRY` without consuming an extra
+   round; a second failure or any subsequent commit counts the round toward the
+   cap. Non-round steps (`done`, `targeted`, `--audit-only`, and Step 11
+   `voices` on the reviewed tree) do not consume a round. Unconsumed unmatched
+   `.review-starts/<token>.json` files fail closed (`AMBIGUOUS_REVIEW_START`,
+   `UNCONSUMED_STARTS`) on new dispatches and unrelated manifests while allowing
+   only the original matching pass manifest to resume (standalone read-only
+   pass-1 `gstack-review-plan` on an unchanged tree at 0 rounds prints
+   `ACTIVE_REVIEW_START`). The stop is the lane's or Captain's call, never an
+   owner ask for another round
    ([troubleshooting](../crew/docs/troubleshooting.md#pr-round-cap)); before raising any
    stop or follow-up escalation, audit existing receipts, prior findings (including triaged
    or dismissed notes), CI status, and remaining commitments against the actual diff so valid
    evidence is not discarded or re-paid.
-5. **Read-only final review.** A PR that already had two full rounds and whose
-   own code changed since still gets one full review of its final head. It has
-   no fix round: below-floor findings ship as notes, and a blocker (open or
-   fixed) or a gate-class edit stops with `PR_ROUND_CAP` for the lane's Captain
-   to decide: ship with the note, park, or keep the fix and run /gstack-ship again for
-   one more read-only full review of the final head. A below-floor fix applied
-   after that review also stops for the Captain (GST-3562 A). The count does not
-   reopen. A new /gstack-ship run on such a PR plans this review as its pass 1, with the
-   same `READ_ONLY:` staging and no fix round as the in-run case.
+5. **Exact-revision evidence & hard cap escalation.** Valid clean review evidence
+   binds strictly to exact `HEAD`, `HEAD^{tree}`, and `gstack-wtree --review`.
+   Editing after a clean review invalidates prior clean credit without resetting
+   the cumulative branch round count, and unresolved blockers or cap stops fail
+   closed across `gstack-review-scope summary` (`REVIEW_CAP_STOP`),
+   `gstack-ship-receipt write`/`verify`, and `gstack-ship-queue ready`
+   (`CAP_STOP`) until human or Captain disposition (ruled note/edit, gate
+   disposition, or parking). No third automated full review dispatches after 2
+   rounds (pinned `lib/review-depth.ts` and `ship/sections/review-army.md` keep
+   their legacy `read-only` transition metadata unchanged for existing replay
+   compatibility, while the branch dispatch gate blocks a third full dispatch at
+   runtime).
 6. **No round grants** (GST-3562 part 4 removed them, with `gstack-approvals
    round-grant`, `gstack-ship-receipt claim` and the `--round-grant`/`--stop` flags).
-   After round 2 the PR ships with its open notes or its Captain rules: a blocker
-   ships only as a [ruled note](ship-policy.md#ruled-notes). A PR whose code
-   changed after the cap gets the read-only full review in item 5. gstack never
-   grants a round.
+   After round 2 the PR parks or ships only with explicit disposition: a blocker
+   ships only as a [ruled note](ship-policy.md#ruled-notes) (or [gate
+   disposition](ship-policy.md#gate-dispositions) for a gate finding). gstack
+   never grants a third review round.
 
 <a id="what-closes-a-finding"></a>
 ### What closes a finding (GST-3260)
@@ -251,9 +271,9 @@ rows, `claim`) was removed in GST-3562 part 4.
 | a full pass whose fix touched a gate-class path, below the cap | full pass on the range |
 | a full pass that fixed only below-floor findings | full pass on the range (round 2; GST-3562 A plans no new fix-check) |
 | a light pass 1 whose below-floor fixes change no runtime lines | done |
-| round 2 that fixed anything, blocking or below the floor | one read-only full review of the final head, with no fix round (R51) |
+| round 2 that fixed anything, blocking or below the floor | stop at the branch dispatch gate (`PR_ROUND_CAP`, `HUMAN_DISPOSITION_REQUIRED`): no third automated full round dispatches; escalate for Captain/human disposition (ruled note/edit or park; stateless `lib/review-depth.ts` retains its pinned `read-only` row for replay compatibility) |
 | round 2 on a light diff whose below-floor fixes change no runtime lines | done: notes in the PR body |
-| a fix after that read-only review | stop: the lane's Captain rules it a note (one `gstack-approvals rule --finding edit:<path>` per changed path, deletions included, which finish then routes as `RULED_EDIT`: [ruled edits](ship-policy.md#ruled-edits)), or the fix goes to a new /gstack-ship run's read-only full review |
+| a fix after the 2-round cap | stop: the lane's Captain rules it a note (one `gstack-approvals rule --finding edit:<path>` per changed path, deletions included, which finish then routes as `RULED_EDIT`: [ruled edits](ship-policy.md#ruled-edits)) or parks the branch |
 | a full pass that leaves a blocking finding open (fixed or not) | stop: name it for the owner |
 | a stop (any row above) on gate class before Step 11's voices ran | Step 11's voices (adversarial, outside, targeted), then ask again with `--adversarial-ran` |
 | done (any row above) on gate class before Step 11's voices ran | Step 11's voices (adversarial, outside, targeted), then ask again with `--adversarial-ran`, which plans done (HARN-92) |
@@ -348,7 +368,7 @@ Under the opt-in `review.panel risk` (and `review.platform on` under any panel):
 
 | Diff | Pass 1 | After fixes (never more than 2 rounds) |
 |---|---|---|
-| Risk class: gate class, an R51 class (money, auth, secret, security, data), `eval` (scorer, judge and grader paths) or `policy` (`review.risk_paths`) | The full-depth plan as printed: the batched specialist, Red Team, native adversarial, outside voice and the targeted reader | Any fix re-runs the printed plan on the fixed range as round 2 (GST-3562 A); a fix in round 2 gets one read-only full review |
+| Risk class: gate class, an R51 class (money, auth, secret, security, data), `eval` (scorer, judge and grader paths) or `policy` (`review.risk_paths`) | The full-depth plan as printed: the batched specialist, Red Team, native adversarial, outside voice and the targeted reader | Any fix re-runs the printed plan on the fixed range as round 2 (GST-3562 A); past 2 rounds the branch dispatch gate refuses a third full round (`PR_ROUND_CAP`) and escalates for disposition |
 | Non-risk code | One native adversarial reader (`DISPATCH: adversarial-native single`) at the lane's reasoning, on `review.reader_model` (`lane` by default), carrying the code checklists and the Red Team checklist; it also carries the targeted brief when the diff has a targeted class | A fixed blocker, a gate-class edit or a below-floor fix that changes runtime lines gets the one reader's full pass on the range as round 2, adding the outside voice when the fix changed a published number (GST-3562 A); below-floor fixes with no runtime lines ship as notes |
 | Docs | The core read; the outside voice only when the diff publishes numbers | A full pass on the range after a fixed blocker, with the Red Team reader at full effort on the whole fix range, the reader main's fix-check was (GST-3562 A) |
 | Tests, or code with no runtime lines (only registered outputs) | One batched reader on the class's checklists (Testing for tests, which leaves docs and registered outputs out of its diff); the outside voice only when the diff publishes numbers | A full pass on the range after a fixed blocker: the batched reader plus the Red Team reader at full effort on the whole fix range (GST-3562 A) |
@@ -637,9 +657,10 @@ the specialists, audits and watchers at the host default too
 - Standard reads thresholds on runtime lines, not the whole diff, so a test-heavy
   diff with few runtime lines dispatches fewer specialists.
 - R51: size never raises the depth; non-risky code is light at any size, and a risk
-  class makes it full. Two rounds is the cap: a fix made in round 2 gets one
-  read-only full review of the whole PR diff with no fix round (GST-3562 A), and a
-  light pass whose below-floor fixes change no runtime lines is done.
+  class makes it full. Two rounds is the hard cap: the durable branch round ledger
+  mechanically refuses any third automated full dispatch (`PR_ROUND_CAP`) and
+  escalates for Captain/human disposition, while a light pass whose below-floor
+  fixes change no runtime lines is done.
 - A JSON, CSV, TSV or raster data file no code names is docs, not runtime (GSTA-167
   part 4a). A binary image no code names is no longer a `binary_code_path` error
   that forces full depth; one that code names still is.

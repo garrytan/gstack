@@ -788,4 +788,90 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(forgedVoicesStage.status).toBe(3);
     expect(String(forgedVoicesStage.stdout)).toContain('AMBIGUOUS_REVIEW_START:');
   }, 120_000);
+
+  test('4g: incomplete retries are bounded to 1 on the exact revision, edits after a failed pass count toward the cap, and post-loop targeted passes stay admitted at 2/2', () => {
+    const f = makeFixture('feat-retry-bounds');
+    const runsRoot = mkTmp('br-cap-bounds-');
+
+    // Round 1 completes.
+    expect(f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(0);
+    f.logReview({ pass: 1, review_scope: 'frozen', converged: false, status: 'issues_found', issues_found: 1, critical: 1, findings: [{ fingerprint: 'src/a.ts:1:bug', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
+    const rev1 = f.head();
+    f.commitFile('src/a.ts', 'export function value(): number {\n  return 20;\n}\n', 'fix: r1');
+
+    // Round 2 starts, then fails a specialist reader.
+    const p2Out = path.join(runsRoot, 'p2');
+    expect(f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', p2Out, '--pass', 'p2', '--', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', rev1]).status).toBe(0);
+    const failFirstSpecialist = (outDir: string) => {
+      const mf = path.join(outDir, 'pass-manifest.json');
+      const m = JSON.parse(fs.readFileSync(mf, 'utf8'));
+      const spec = m.readers.find((r: any) => r.stage === 'specialists');
+      expect(spec).toBeDefined();
+      expect(f.run('gstack-review-dispatch', ['mark', '--manifest', mf, '--reader', spec.reader, '--state', 'intent']).status).toBe(0);
+      expect(f.run('gstack-review-dispatch', ['mark', '--manifest', mf, '--reader', spec.reader, '--state', 'created', '--path', '1']).status).toBe(0);
+      expect(f.run('gstack-review-dispatch', ['mark', '--manifest', mf, '--reader', spec.reader, '--state', 'failed', '--error', 'crash']).status).toBe(0);
+    };
+    failFirstSpecialist(p2Out);
+
+    // First retry on the exact same revision is admitted (ROUND_RETRY).
+    const p2r1Out = path.join(runsRoot, 'p2-retry-1');
+    const r1 = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', p2r1Out, '--pass', 'p2r1', '--', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', rev1]);
+    expect(r1.status, String(r1.stdout) + String(r1.stderr)).toBe(0);
+    expect(String(r1.stdout)).toContain('ROUND_RETRY:');
+
+    // If that retry ALSO fails, retry budget (MAX_INCOMPLETE_RETRIES=1) is exhausted: Round 2 now counts (2/2) and a 2nd retry is REFUSED.
+    failFirstSpecialist(p2r1Out);
+    expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(2);
+    const p2r2Out = path.join(runsRoot, 'p2-retry-2');
+    const r2 = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', p2r2Out, '--pass', 'p2r2', '--', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', rev1]);
+    expect(r2.status).toBe(3);
+    expect(String(r2.stdout)).toContain('PR_ROUND_CAP:');
+    expect(fs.existsSync(p2r2Out)).toBe(false);
+
+    // Separate branch: failing Round 2 then committing a new edit counts failed Round 2 (2/2) and refuses a fresh normal round.
+    f.git('checkout', '-qb', 'feat-fail-then-edit', 'main');
+    f.commitFile('src/e.ts', 'export const e = 1;\n', 'feat: e1');
+    expect(f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'e-p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(0);
+    f.logReview({ pass: 1, review_scope: 'frozen', converged: false, status: 'issues_found', issues_found: 1, critical: 1, findings: [{ fingerprint: 'src/e.ts:1:bug', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
+    const eRev1 = f.head();
+    f.commitFile('src/e.ts', 'export const e = 2;\n', 'fix: e2');
+    const eP2Out = path.join(runsRoot, 'e-p2');
+    expect(f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', eP2Out, '--pass', 'p2', '--', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', eRev1]).status).toBe(0);
+    failFirstSpecialist(eP2Out);
+    // Commit a small edit instead of retrying on the same revision -> failed Round 2 now counts as 2/2.
+    f.commitFile('src/e.ts', 'export const e = 3;\n', 'chore: tweak after fail');
+    expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(2);
+    const eP3Out = path.join(runsRoot, 'e-p3');
+    const eP3 = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', eP3Out, '--pass', 'p3', '--', '--gate-tagged', '0']);
+    expect(eP3.status).toBe(3);
+    expect(String(eP3.stdout)).toContain('PR_ROUND_CAP:');
+    expect(fs.existsSync(eP3Out)).toBe(false);
+
+    // Separate branch at 2/2 clean rounds: a post-loop docs-only edit triggering NEXT: targeted dispatches without cap refusal or extra rounds.
+    f.git('checkout', '-qb', 'feat-targeted-at-cap', 'main');
+    f.commitFile('lib/billing.ts', 'export function charge(cents: number) { return cents * 100; }\n', 'feat: billing');
+    f.logReview({ pass: 1, status: 'issues_found', converged: false, issues_found: 1, critical: 1, findings: [{ fingerprint: 'lib/billing.ts:1:money', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
+    f.commitFile('lib/billing.ts', 'export function charge(cents: number) { return cents; }\n', 'fix: billing');
+    const cleanHead = f.head();
+    const cleanPlan = f.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--json']);
+    expect(cleanPlan.status, String(cleanPlan.stderr)).toBe(0);
+    const ranPatch = JSON.parse(String(cleanPlan.stdout)).targeted.targeted_patch_id as string;
+    f.logReview({ pass: 2, status: 'clean', converged: true, issues_found: 0, findings: [] });
+    f.commitFile('docs/billing.md', '# Billing\n\ncharge() now caps spend at $30 per run.\n', 'docs: clarify billing cap');
+    const planT = f.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--range-base', cleanHead, '--targeted-ran', ranPatch]);
+    expect(planT.status, String(planT.stderr)).toBe(0);
+    expect(String(planT.stdout)).toMatch(/^NEXT: targeted /m);
+    const tOut = path.join(runsRoot, 'targeted-at-cap');
+    const passT = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', tOut, '--pass', 't1', '--', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--range-base', cleanHead, '--targeted-ran', ranPatch]);
+    expect(passT.status, String(passT.stdout) + String(passT.stderr)).toBe(0);
+    expect(String(passT.stdout)).toContain('MANIFEST: file=');
+    // Resuming and staging that targeted manifest at 2/2 also succeeds, and rounds/stops remain clean.
+    expect(f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', tOut, '--pass', 't1']).status).toBe(0);
+    expect(f.run('gstack-review-dispatch', ['stage', '--manifest', path.join(tOut, 'pass-manifest.json'), '--stage', 'voices']).status).toBe(0);
+    const renderT = f.run('gstack-review-dispatch', ['render', '--role', 'targeted', '--classes', 'money', '--base', 'main', '--diff-base', f.mergeBase(), '--out', path.join(runsRoot, 'render-targeted')]);
+    expect(renderT.status, String(renderT.stdout) + String(renderT.stderr)).toBe(0);
+    const afterT = readBranchRoundSummary(f.dir, f.env)!;
+    expect(afterT.rounds).toBe(2);
+    expect(afterT.stops).toEqual([]);
+  }, 180_000);
 });
