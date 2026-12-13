@@ -147,7 +147,9 @@ caught on another crew's PRs.
    instead of resetting to `first`: `history` reports `uncounted=N`,
    `PR_REVIEW_ROUTE: held`, omits `PR_REVIEW_FLAGS:`, exits 3
    ([`PR_REVIEW_HISTORY_UNCOUNTED`](../crew/docs/troubleshooting.md#pr-review-history-uncounted)),
-   and Step 1 stops before merging the base. Fail-open is reserved strictly for
+   and Step 1 stops before merging or carrying. Held history has no automated
+   self-clear or CLI override: inspect the PR body with the lane's Captain to
+   repair or replace the PR. Fail-open is reserved strictly for
    `source=unavailable` transport errors (no `gh`, an unreadable body): Step 1
    then prints `PR_REVIEW_FLAGS: --prior-rounds 0` and `PR_REVIEW_ROUTE: first
    (history unavailable: …)`, so the plan counts this run's rounds only

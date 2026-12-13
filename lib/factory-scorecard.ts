@@ -199,11 +199,13 @@ export function readMergedPrs(source: ScorecardSource, o: ScorecardOptions, w: S
       const author = String(pr.user?.login ?? '');
       const association = String(pr.author_association ?? 'NONE');
       const comments = readComments(source, o.repo, Number(pr.number), { readyMarker: o.readyMarker, passMarker: o.passMarker, mergedAt });
-      const bodyPasses = receiptRounds(String(pr.body ?? '')) ?? passCount(String(pr.body ?? ''), o.passMarker);
+      const bodyStr = String(pr.body ?? '');
+      const held = receiptHistoryHeld(bodyStr);
+      const bodyPasses = held ? null : (receiptRounds(bodyStr) ?? passCount(bodyStr, o.passMarker));
       out.push({ number: Number(pr.number), author, association, title: String(pr.title ?? ''),
         crew: crewLogins ? crewLogins.has(author.toLowerCase()) : CREW_ASSOCIATIONS.has(association),
         createdAt: String(pr.created_at), mergedAt, readyAt: comments.readyAt, commentCostUsd: comments.costUsd,
-        passes: bodyPasses === null ? comments.passes : Math.max(bodyPasses, comments.passes ?? 0) });
+        passes: held ? null : (bodyPasses === null ? comments.passes : Math.max(bodyPasses, comments.passes ?? 0)) });
     }
     const oldest = pulls[pulls.length - 1]?.updated_at;
     if (pulls.length < PAGE || (typeof oldest === 'string' && oldest < w.start)) break;
@@ -256,6 +258,14 @@ export function selfPlumbingPrs(source: ScorecardSource, repo: string, prs: Merg
     const substantive = files.filter(file => !neutral.some(n => n.test(file)));
     return substantive.length > 0 && substantive.every(file => patterns.some(p => p.test(file)));
   }).map(pr => pr.number);
+}
+
+/** Whether a PR body carries receipt/runs history that is held due to uncounted or malformed entries. */
+export function receiptHistoryHeld(body: string): boolean {
+  const ex = extractReceipt(body), runs = parseReceiptRuns(body);
+  if (!ex.found && !runs.found && !hasUnclosedReceiptBlock(body)) return false;
+  if (!runs.found && ex.receipt && typeof ex.receipt.head !== 'string' && typeof (ex.receipt as unknown as Record<string, unknown>).passes === 'number') return false;
+  return prReviewHistory(body).uncounted > 0;
 }
 
 /** Review rounds summed across a PR body's receipt and its runs block, null when uncounted or no receipt records a review run. */

@@ -478,4 +478,42 @@ describe('fail-closed hold on uncounted or malformed review history', () => {
     expect(receiptRuns(body).map(r => `${r.status}@${r.head[0]}`)).toEqual(['voided@a', 'started@b']);
     expect(prReviewHistory(body)).toMatchObject({ rounds: 1, full: 1, stubs: 1, uncounted: 0 });
   });
+
+  test('stop with passes and invalid optional counter holds, incomplete carry does not throw, empty runs block is valid, and writers retain malformed lines', () => {
+    // Stop carrying passes=2 with malformed optional scoped='0' holds instead of resetting to first.
+    const badStop = placeRunEntry('## Summary\n', stopMarker({
+      head: sha('a'), tree: sha('1'), run: 'r1', at: '2026-12-13T00:00:00Z',
+      review_loop: { passes: 2, blocking_found: 0, deferred: 0, scoped: '0' as any },
+    }));
+    expect(prReviewHistory(badStop)).toMatchObject({ uncounted: 1, stubs: 1 });
+    expect(reviewRoute(prReviewHistory(badStop)).route).toBe('held');
+
+    // Receipt with incomplete carry (missing reason) does not throw and counts as malformed.
+    const badCarry = '## Summary\n\n```gstack-ship-receipt\n' + JSON.stringify({ schema_version: 1, head: sha('b'), carry: { from: sha('a') } }) + '\n```\n';
+    expect(prReviewHistory(badCarry)).toMatchObject({ uncounted: 1, malformed: 1 });
+    expect(reviewRoute(prReviewHistory(badCarry)).route).toBe('held');
+
+    // Empty closed runs block is not misclassified as unclosed.
+    const emptyRuns = '## Summary\n\n```gstack-receipt-runs\n```\n';
+    expect(prReviewHistory(emptyRuns)).toMatchObject({ uncounted: 0, malformed: 0, rounds: 0 });
+    expect(reviewRoute(prReviewHistory(emptyRuns)).route).toBe('first');
+
+    // placeRunEntry (e.g. abandonMarker) and placeReceipt retain malformed lines verbatim so a held PR cannot self-clear.
+    const withMalformedRun = '## Summary\n\n```gstack-receipt-runs\n{broken-json\n' + JSON.stringify(runStub({ head: sha('a'), run: 'r1', status: 'started', loop: loop({ passes: 1, rounds: 1 }) })) + '\n```\n';
+    const afterAbandon = placeRunEntry(withMalformedRun, abandonMarker({ head: sha('a'), run: 'r1', by: 'Lead', reason: 'parked' }));
+    expect(afterAbandon).toContain('{broken-json');
+    expect(prReviewHistory(afterAbandon)).toMatchObject({ malformed: 1, uncounted: 1 });
+    expect(reviewRoute(prReviewHistory(afterAbandon)).route).toBe('held');
+
+    const afterPlaceReceipt = placeReceipt(withMalformedRun, receipt(sha('a'), { passes: 1, rounds: 1 }, { run: 'r1' }));
+    expect(afterPlaceReceipt).toContain('{broken-json');
+    expect(prReviewHistory(afterPlaceReceipt)).toMatchObject({ malformed: 1, uncounted: 1 });
+    expect(reviewRoute(prReviewHistory(afterPlaceReceipt)).route).toBe('held');
+
+    // Replacing a malformed receipt block via placeReceipt preserves a malformed marker in runs so history stays held.
+    const brokenReceiptBody = '## Summary\n\n```gstack-ship-receipt\n{broken\n```\n';
+    const replacedBroken = placeReceipt(brokenReceiptBody, receipt(sha('c'), { passes: 1, rounds: 1 }, { run: 'r2' }));
+    expect(prReviewHistory(replacedBroken)).toMatchObject({ rounds: 1, malformed: 1, uncounted: 1 });
+    expect(reviewRoute(prReviewHistory(replacedBroken)).route).toBe('held');
+  });
 });

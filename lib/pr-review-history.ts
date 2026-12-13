@@ -9,7 +9,7 @@
  */
 import type { ShipReceipt } from './headless-artifacts';
 import { withAgentNotes, splitAgentNotes } from './agent-notes';
-import { extractReceipt, hasUnclosedReceiptBlock, isBaseRed, keptRuns, parseReceiptRuns, receiptRun, receiptRuns, runId, RUNS_FENCE, RUNS_RE, sameRun, type ReceiptRun } from './ship-receipt';
+import { EMPTY_RUNS_RE, extractReceipt, hasUnclosedReceiptBlock, isBaseRed, isCountableLoop, keptRuns, parseReceiptRuns, receiptRun, runId, RUNS_FENCE, RUNS_RE, sameRun, type ReceiptRun } from './ship-receipt';
 import { FULL_PASS_CAP } from './review-depth';
 
 export interface PrReviewHistory {
@@ -45,14 +45,12 @@ const isStopWithLoop = (e: ReceiptRun) => e.mark === 'stop' && hasLoopActivity(e
 const isInFlight = (e: ReceiptRun) => e.status === 'started' || isStopWithLoop(e);
 const isExemptWithoutLoop = (e: ReceiptRun) => e.depth === 'platform' || isBaseRed(e.base_red);
 
-function hasCountableLoop(l: unknown): l is NonNullable<ReceiptRun['review_loop']> {
-  if (!l || typeof l !== 'object' || Array.isArray(l)) return false;
-  const v = l as Record<string, unknown>;
-  if (!isNonNegInt(v.passes)) return false;
-  if (v.scoped !== undefined && !isNonNegInt(v.scoped)) return false;
-  if (v.fix_checks !== undefined && !isNonNegInt(v.fix_checks)) return false;
-  return true;
-}
+const hasCountableLoop = isCountableLoop;
+const isValidCarry = (c: unknown): boolean => c === undefined || Boolean(
+  c && typeof c === 'object' && !Array.isArray(c)
+  && typeof (c as any).from === 'string' && (c as any).from.trim().length > 0
+  && typeof (c as any).reason === 'string',
+);
 
 const supersedesLoop = (next: ReceiptRun['review_loop'], prev: ReceiptRun['review_loop']) => {
   if (!hasCountableLoop(next)) return false;
@@ -72,7 +70,7 @@ function inspectEntries(body: string): { list: ReceiptRun[]; malformed: number }
   const list = [...parsedRuns.runs];
   if (ex.found) {
     const cur = ex.receipt;
-    if (cur && typeof cur === 'object' && !Array.isArray(cur) && typeof cur.head === 'string' && cur.head.trim()) {
+    if (cur && typeof cur === 'object' && !Array.isArray(cur) && typeof cur.head === 'string' && cur.head.trim() && isValidCarry(cur.carry)) {
       list.push(receiptRun(cur));
     } else malformed++;
   } else if (hasUnclosedReceiptBlock(body)) {
@@ -89,7 +87,8 @@ function entries(body: string): ReceiptRun[] {
 /**
  * Sums review rounds across receipts, started stubs, and stop records that carry review_loop counts.
  * Non-platform, non-base_red receipts missing a countable review_loop and malformed receipt/runs JSON
- * increment uncounted so callers hold fail-closed instead of resetting rounds to first.
+ * increment uncounted so callers hold fail-closed instead of resetting rounds to first (intentionally
+ * hold-only with no automated self-clear or override).
  * Within a run, an active started stub is superseded when that run writes its stop record or voided
  * stub (even across heads after a fix commit), and a review_loop-less entry sharing run@head never
  * shadows an entry that carries review_loop.
@@ -216,7 +215,7 @@ export function prReviewHistory(body: string): PrReviewHistory {
   const h: PrReviewHistory = { runs: 0, rounds: 0, full: 0, scoped: 0, fix_checks: 0, rechecks, stubs: 0, uncounted, malformed, heads: new Set(all.map(e => e.head)).size, first_full: null, last_full: null, source: 'pr-body' };
   for (const e of reviewed.values()) {
     if (!hasCountableLoop(e.review_loop)) {
-      if (e.status === 'started') { h.uncounted++; h.stubs++; }
+      if (e.status === 'started' || isStopWithLoop(e)) { h.uncounted++; h.stubs++; }
       continue;
     }
     const l = e.review_loop;
@@ -234,12 +233,14 @@ export function prReviewHistory(body: string): PrReviewHistory {
  * in its Agent notes section.
  */
 export function placeRunEntry(body: string, entry: ReceiptRun): string {
-  const runs = receiptRuns(body).filter(r => !(entry.status && sameRun(r.run, entry.run) && (r.status === 'started' || (entry.status === 'voided' && r.status === 'voided' && r.head === entry.head))));
+  const parsed = parseReceiptRuns(body);
+  const runs = parsed.runs.filter(r => !(entry.status && sameRun(r.run, entry.run) && (r.status === 'started' || (entry.status === 'voided' && r.status === 'voided' && r.head === entry.head))));
   const [placed] = keptRuns([JSON.parse(JSON.stringify(entry)) as ReceiptRun]);
   if (entry.mark && keptRuns(runs).some(r => JSON.stringify(r) === JSON.stringify(placed))) return body;
-  const kept = keptRuns([...runs, placed!]);
-  const block = '```' + RUNS_FENCE + '\n' + kept.map(r => JSON.stringify(r)).join('\n') + '\n```\n';
+  const lines = [...keptRuns([...runs, placed!]).map(r => JSON.stringify(r)), ...parsed.malformedLines];
+  const block = '```' + RUNS_FENCE + '\n' + lines.join('\n') + '\n```\n';
   if (RUNS_RE.test(body)) return body.replace(RUNS_RE, () => block);
+  if (EMPTY_RUNS_RE.test(body)) return body.replace(EMPTY_RUNS_RE, () => block);
   if (extractReceipt(body).found) {
     const end = /```gstack-ship-receipt[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$)/.exec(body)!;
     const at = end.index + end[0].length;

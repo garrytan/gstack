@@ -4638,12 +4638,15 @@ silently reporting `rounds=0 full=0` and `PR_REVIEW_ROUTE: first`, it prints
 3 so `gstack-ship-preflight` stops fail-closed before merging the base or
 planning a fresh review round.
 
-**Fix.** Inspect the PR body's `gstack-ship-receipt` and
-`gstack-receipt-runs` blocks (archived receipts carry `receipt_sha256` and
-`voided` entries remain intact for audit) and resolve the held history with
-the lane's Captain before starting another review pass. Fail-open fallback to
-`--prior-rounds 0` is reserved strictly for `source=unavailable` transport
-errors.
+**Fix.** This hold is intentionally fail-closed with no automated self-clear
+or CLI override: rewriting a receipt at the same run and head archives the
+uncounted entry with `receipt_sha256`, malformed lines and `voided` entries
+remain intact in `gstack-receipt-runs`, and preflight stops before merging or
+carrying. Inspect the PR body's `gstack-ship-receipt` and
+`gstack-receipt-runs` blocks with the lane's Captain to decide whether to
+repair or replace the PR before starting another review pass. Fail-open
+fallback to `--prior-rounds 0` is reserved strictly for `source=unavailable`
+transport errors.
 
 <a id="stop-unbound"></a>
 ### `STOP_UNBOUND`

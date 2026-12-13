@@ -108,6 +108,26 @@ describe('receipt runs block', () => {
       + JSON.stringify({ head: h, run: 'ship-1', status: 'started', review_loop: { passes: 1, blocking_found: 0, deferred: 0 } }) + '\n```\n';
     const afterWrite = placeReceipt(withStubs, withLoop);
     expect(receiptRuns(afterWrite).map(r => r.status)).toEqual(['voided']);
+
+    // Writing a lower-round or loopless receipt over a stronger started stub keeps the stub instead of erasing rounds.
+    const twoPassStub = '## Summary\n\n```gstack-receipt-runs\n' + JSON.stringify({ head: h, run: 'ship-1', status: 'started', review_loop: { passes: 2, blocking_found: 0, deferred: 0, rounds: 2 } }) + '\n```\n';
+    const regressiveWrite = placeReceipt(twoPassStub, withLoop);
+    expect(receiptRuns(regressiveWrite).map(r => [r.status, r.review_loop?.passes])).toEqual([['started', 2]]);
+    const looplessWrite = placeReceipt(twoPassStub, noLoop);
+    expect(receiptRuns(looplessWrite).map(r => [r.status, r.review_loop?.passes])).toEqual([['started', 2]]);
+
+    // Invalid null counter (scoped: null) is not treated as equal to omitted scoped on same-run retry.
+    const nullScoped = orderReceipt({ ...withLoop, review_loop: { passes: 1, blocking_found: 0, deferred: 0, scoped: null as any } });
+    const retryOmitted = placeReceipt(placeReceipt('## Summary\n', nullScoped), withLoop);
+    expect(receiptRuns(retryOmitted)).toHaveLength(1);
+    expect(receiptRuns(retryOmitted)[0]?.receipt_sha256).toBe(receiptSha256(nullScoped));
+
+    // Voided audit rows never evict real review runs from RECEIPT_RUNS_KEPT.
+    let manyBody = '## Summary\n\n```gstack-receipt-runs\n' + JSON.stringify({ head: '0'.repeat(40), run: 'v1', status: 'voided', review_loop: { passes: 1, blocking_found: 0, deferred: 0 } }) + '\n```\n';
+    for (let i = 0; i <= RECEIPT_RUNS_KEPT; i++) manyBody = placeReceipt(manyBody, receipt((i + 1).toString(16).padStart(40, '0')));
+    const finalRuns = receiptRuns(manyBody);
+    expect(finalRuns.filter(r => r.status === 'voided')).toHaveLength(1);
+    expect(finalRuns.filter(r => r.status !== 'voided')).toHaveLength(RECEIPT_RUNS_KEPT);
   });
 
   test('gstack-ship-receipt write CLI is idempotent on retries at the same head and run', () => {

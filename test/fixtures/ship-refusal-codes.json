@@ -135,6 +135,7 @@
   ],
   "codes": {
     "PREGATE_DIFF_GUARD": "R56: safety guard (exempt from evidence): Tier-1 pregate diff-guard catches test hollowing/skipping, weakened lint/type disables, and unwaived guardrail edits from base-commit policy, verified by a 100-diff corpus (>=95% catch, <=2% FP)",
-    "PREGATE_PIN_REFUSED": "R56: a security guard (exempt from evidence): gstack-pregate pin refuses to print a pin for bytes the secrets check could not trust, for a configured credential's value, or for a provider-format key not named with --accept (GST-4446)"
+    "PREGATE_PIN_REFUSED": "R56: a security guard (exempt from evidence): gstack-pregate pin refuses to print a pin for bytes the secrets check could not trust, for a configured credential's value, or for a provider-format key not named with --accept (GST-4446)",
+    "PR_REVIEW_HISTORY_UNCOUNTED": "R56: safety guard (exempt from evidence): fail-closed hold when a non-platform, non-base_red receipt lacks a countable review_loop or receipt/runs JSON is malformed, preventing silent review-round resets to first."
   }
 }

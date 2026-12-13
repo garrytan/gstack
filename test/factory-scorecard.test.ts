@@ -11,7 +11,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
-  BENCHMARKS, DEFAULT_PLUMBING_PATHS, DEFAULTS, NEUTRAL_PLUMBING_PATHS, bisectCost, bisectCostAccounting, classifyGate, collectScorecard, fixtureSource, flakeRecords, fmtHours, gateOutcome, inWindow, parsePlumbingPaths, passCount, percentile, readComments, receiptRounds, renderCsv,
+  BENCHMARKS, DEFAULT_PLUMBING_PATHS, DEFAULTS, NEUTRAL_PLUMBING_PATHS, bisectCost, bisectCostAccounting, classifyGate, collectScorecard, fixtureSource, flakeRecords, fmtHours, gateOutcome, inWindow, parsePlumbingPaths, passCount, percentile, readComments, readMergedPrs, receiptHistoryHeld, receiptRounds, renderCsv,
   renderMarkdown, scorecardRows, searchRange, verdictCost, type FixtureFile, type ScorecardOptions,
 } from '../lib/factory-scorecard';
 
@@ -635,6 +635,22 @@ describe('factory-scorecard: pieces', () => {
 
     const withExempt = '```gstack-ship-receipt\n' + JSON.stringify({ schema_version: 1, ...JSON.parse(run('c', 'r3')) }) + '\n```\n\n```gstack-receipt-runs\n' + JSON.stringify({ head: 'a'.repeat(40), run: 'r1', depth: 'platform' }) + '\n' + JSON.stringify({ head: 'b'.repeat(40), run: 'r2', base_red: true }) + '\n```\n';
     expect(receiptRounds(withExempt)).toBe(2);
+    expect(receiptHistoryHeld(withExempt)).toBe(false);
+    expect(receiptHistoryHeld(mixedUncounted)).toBe(true);
+    expect(receiptHistoryHeld('passes=2')).toBe(false);
+
+    // Held history suppresses legacy passCount body and comment fallbacks in readMergedPrs.
+    const heldPrBody = mixedUncounted + '\npasses=1\n';
+    const fakeSource = {
+      getJson(p: string) {
+        if (p.includes('/pulls?')) return [{ number: 99, merged_at: '2026-10-21T12:00:00Z', created_at: '2026-10-21T10:00:00Z', updated_at: '2026-10-21T12:00:00Z', user: { login: 'dev' }, author_association: 'MEMBER', title: 'held', body: heldPrBody }];
+        if (p.includes('/issues/99/comments')) return [{ created_at: '2026-10-21T11:00:00Z', body: 'passes=1' }];
+        return [];
+      },
+      downloadZip() { throw new Error('unused'); },
+    };
+    const merged = readMergedPrs(fakeSource as any, { repo: 'o/r', base: 'main', readyMarker: new RegExp(DEFAULTS.readyMarker, 'm'), passMarker: new RegExp(DEFAULTS.passMarker, 'm') } as any, { start: '2026-10-19T00:00:00Z', end: '2026-10-26T00:00:00Z' });
+    expect(merged[0]?.passes).toBeNull();
   });
 
   test('verdict cost reads collector-outcomes.json and ignores an unreadable one; flake records skip torn lines and unknown rerun cost', () => {
