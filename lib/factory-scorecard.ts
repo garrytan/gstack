@@ -263,14 +263,15 @@ export function selfPlumbingPrs(source: ScorecardSource, repo: string, prs: Merg
 /** Whether a PR body carries receipt/runs history that is held due to uncounted or malformed entries. */
 export function receiptHistoryHeld(body: string): boolean {
   const ex = extractReceipt(body), runs = parseReceiptRuns(body);
-  if (!ex.found && !runs.found && !hasUnclosedReceiptBlock(body)) return false;
-  if (!runs.found && ex.receipt && typeof ex.receipt.head !== 'string' && typeof (ex.receipt as unknown as Record<string, unknown>).passes === 'number') return false;
+  if (!ex.found && !runs.found && !runs.unclosed && !hasUnclosedReceiptBlock(body)) return false;
+  if (!runs.found && !runs.unclosed && ex.receipt && typeof ex.receipt.head !== 'string' && typeof (ex.receipt as unknown as Record<string, unknown>).passes === 'number') return false;
   return prReviewHistory(body).uncounted > 0;
 }
 
 /** Review rounds summed across a PR body's receipt and its runs block, null when uncounted or no receipt records a review run. */
 export function receiptRounds(body: string): number | null {
-  if (!extractReceipt(body).found && !parseReceiptRuns(body).found && !hasUnclosedReceiptBlock(body)) return null;
+  const runs = parseReceiptRuns(body);
+  if (!extractReceipt(body).found && !runs.found && !runs.unclosed && !hasUnclosedReceiptBlock(body)) return null;
   const h = prReviewHistory(body);
   if (h.uncounted > 0) return null;
   return h.runs + h.stubs > 0 ? h.rounds : null;

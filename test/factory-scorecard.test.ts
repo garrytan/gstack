@@ -651,6 +651,21 @@ describe('factory-scorecard: pieces', () => {
     };
     const merged = readMergedPrs(fakeSource as any, { repo: 'o/r', base: 'main', readyMarker: new RegExp(DEFAULTS.readyMarker, 'm'), passMarker: new RegExp(DEFAULTS.passMarker, 'm') } as any, { start: '2026-10-19T00:00:00Z', end: '2026-10-26T00:00:00Z' });
     expect(merged[0]?.passes).toBeNull();
+
+    // Truncated runs-only body (runs.found=false, runs.unclosed=true) also holds and suppresses fallback pass counts.
+    const unclosedRunsOnly = '## Summary\n\n```gstack-receipt-runs\n{"head":"' + 'a'.repeat(40) + '","run":"r1","review_loop":{"passes":1}}\npasses=1\n';
+    expect(receiptHistoryHeld(unclosedRunsOnly)).toBe(true);
+    expect(receiptRounds(unclosedRunsOnly)).toBeNull();
+    const truncatedSource = {
+      getJson(p: string) {
+        if (p.includes('/pulls?')) return [{ number: 100, merged_at: '2026-10-21T12:00:00Z', created_at: '2026-10-21T10:00:00Z', updated_at: '2026-10-21T12:00:00Z', user: { login: 'dev' }, author_association: 'MEMBER', title: 'trunc', body: unclosedRunsOnly }];
+        if (p.includes('/issues/100/comments')) return [{ created_at: '2026-10-21T11:00:00Z', body: 'passes=1' }];
+        return [];
+      },
+      downloadZip() { throw new Error('unused'); },
+    };
+    const mergedTrunc = readMergedPrs(truncatedSource as any, { repo: 'o/r', base: 'main', readyMarker: new RegExp(DEFAULTS.readyMarker, 'm'), passMarker: new RegExp(DEFAULTS.passMarker, 'm') } as any, { start: '2026-10-19T00:00:00Z', end: '2026-10-26T00:00:00Z' });
+    expect(mergedTrunc[0]?.passes).toBeNull();
   });
 
   test('verdict cost reads collector-outcomes.json and ignores an unreadable one; flake records skip torn lines and unknown rerun cost', () => {

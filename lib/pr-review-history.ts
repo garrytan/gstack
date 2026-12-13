@@ -9,7 +9,7 @@
  */
 import type { ShipReceipt } from './headless-artifacts';
 import { withAgentNotes, splitAgentNotes } from './agent-notes';
-import { EMPTY_RUNS_RE, extractReceipt, hasUnclosedReceiptBlock, isBaseRed, isCountableLoop, keptRuns, parseReceiptRuns, receiptRun, runId, RUNS_FENCE, RUNS_RE, sameRun, type ReceiptRun } from './ship-receipt';
+import { extractReceipt, hasUnclosedReceiptBlock, isBaseRed, isCountableLoop, isValidReceiptCarry, keptRuns, mergeCountableLoops, parseReceiptRuns, receiptRun, runId, RUNS_FENCE, RUNS_RE, sameRun, unclosedBlockMarker, UNCLOSED_RUNS_TAIL_RE, type ReceiptRun } from './ship-receipt';
 import { FULL_PASS_CAP } from './review-depth';
 
 export interface PrReviewHistory {
@@ -46,21 +46,6 @@ const isInFlight = (e: ReceiptRun) => e.status === 'started' || isStopWithLoop(e
 const isExemptWithoutLoop = (e: ReceiptRun) => e.depth === 'platform' || isBaseRed(e.base_red);
 
 const hasCountableLoop = isCountableLoop;
-const isValidCarry = (c: unknown): boolean => c === undefined || Boolean(
-  c && typeof c === 'object' && !Array.isArray(c)
-  && typeof (c as any).from === 'string' && (c as any).from.trim().length > 0
-  && typeof (c as any).reason === 'string',
-);
-
-const supersedesLoop = (next: ReceiptRun['review_loop'], prev: ReceiptRun['review_loop']) => {
-  if (!hasCountableLoop(next)) return false;
-  if (!hasCountableLoop(prev)) return true;
-  const dr = roundsOf(next) - roundsOf(prev);
-  if (dr !== 0) return dr > 0;
-  const df = fullOf(next) - fullOf(prev);
-  if (df !== 0) return df > 0;
-  return fixChecksOf(next) >= fixChecksOf(prev);
-};
 
 /** Every entry the body records, oldest first: the runs block, then the current receipt, plus malformed JSON counts. */
 function inspectEntries(body: string): { list: ReceiptRun[]; malformed: number } {
@@ -70,7 +55,7 @@ function inspectEntries(body: string): { list: ReceiptRun[]; malformed: number }
   const list = [...parsedRuns.runs];
   if (ex.found) {
     const cur = ex.receipt;
-    if (cur && typeof cur === 'object' && !Array.isArray(cur) && typeof cur.head === 'string' && cur.head.trim() && isValidCarry(cur.carry)) {
+    if (cur && typeof cur === 'object' && !Array.isArray(cur) && typeof cur.head === 'string' && cur.head.trim() && isValidReceiptCarry(cur.carry)) {
       list.push(receiptRun(cur));
     } else malformed++;
   } else if (hasUnclosedReceiptBlock(body)) {
@@ -99,6 +84,7 @@ export function prReviewHistory(body: string): PrReviewHistory {
   const carriedHeads = new Set(all.filter(x => !x.carry_kind && !x.carried_from && !x.mark && x.status !== 'voided').map(x => x.head));
   const reviewed = new Map<string, ReceiptRun>();
   const activeStub = new Map<string, string>();
+  const supersededStub = new Map<string, string>();
   const uncountedKeys = new Set<string>();
   let rechecks = 0;
   let uncounted = malformed;
@@ -128,6 +114,13 @@ export function prReviewHistory(body: string): PrReviewHistory {
       return;
     }
     if (e.status === 'started') {
+      if (rid && e.superseded_by) {
+        const supKey = `sup:${rid}@${e.superseded_by}`;
+        const prev = reviewed.get(supKey);
+        reviewed.set(supKey, prev ? { ...e, review_loop: mergeCountableLoops(prev.review_loop, e.review_loop) } : e);
+        supersededStub.set(`${rid}@${e.superseded_by}`, supKey);
+        return;
+      }
       if (rid) {
         const headKey = `run:${rid}@${e.head}`;
         const existingAtHead = reviewed.get(headKey);
@@ -135,15 +128,15 @@ export function prReviewHistory(body: string): PrReviewHistory {
           if (hasCountableLoop(e.review_loop) && !hasCountableLoop(existingAtHead.review_loop)) {
             activeStub.set(rid, headKey);
             reviewed.set(headKey, e);
-          } else if (isStopWithLoop(existingAtHead) && supersedesLoop(e.review_loop, existingAtHead.review_loop)) {
-            reviewed.set(headKey, { ...existingAtHead, review_loop: e.review_loop });
+          } else if (isStopWithLoop(existingAtHead) && hasCountableLoop(e.review_loop)) {
+            reviewed.set(headKey, { ...existingAtHead, review_loop: mergeCountableLoops(existingAtHead.review_loop, e.review_loop) });
           }
           return;
         }
         const prevKey = activeStub.get(rid);
         if (prevKey) {
           const prev = reviewed.get(prevKey)!;
-          if (supersedesLoop(e.review_loop, prev.review_loop)) reviewed.set(prevKey, e);
+          reviewed.set(prevKey, { ...e, review_loop: mergeCountableLoops(prev.review_loop, e.review_loop) });
           return;
         }
         const key = `stub:${rid}#${i}`;
@@ -161,18 +154,15 @@ export function prReviewHistory(body: string): PrReviewHistory {
         const prev = reviewed.get(prevKey);
         reviewed.delete(prevKey);
         activeStub.delete(rid);
-        if (prev && hasCountableLoop(prev.review_loop) && !supersedesLoop(merged.review_loop, prev.review_loop)) {
-          merged = { ...merged, review_loop: prev.review_loop };
+        if (prev && hasCountableLoop(prev.review_loop)) {
+          merged = { ...merged, review_loop: mergeCountableLoops(prev.review_loop, merged.review_loop) };
         }
       }
       const key = rid ? `run:${rid}@${e.head}` : `#${i}`;
       const existing = reviewed.get(key);
       if (existing) {
-        if (!hasCountableLoop(existing.review_loop)) {
-          reviewed.set(key, merged);
-        } else if (isStopWithLoop(existing) && supersedesLoop(merged.review_loop, existing.review_loop)) {
-          reviewed.set(key, merged);
-        }
+        if (!hasCountableLoop(existing.review_loop)) reviewed.set(key, merged);
+        else if (isStopWithLoop(existing)) reviewed.set(key, { ...merged, review_loop: mergeCountableLoops(existing.review_loop, merged.review_loop) });
         return;
       }
       reviewed.set(key, merged);
@@ -181,6 +171,9 @@ export function prReviewHistory(body: string): PrReviewHistory {
     const key = rid ? `run:${rid}@${e.head}` : `#${i}`;
     if (!hasCountableLoop(e.review_loop)) {
       if (!isExemptWithoutLoop(e)) markUncounted(key);
+      const supKey = rid ? supersededStub.get(`${rid}@${e.head}`) : undefined;
+      const supStub = supKey ? reviewed.get(supKey) : undefined;
+      if (supKey && supStub && hasCountableLoop(supStub.review_loop)) return;
       const prevKey = rid ? activeStub.get(rid) : undefined;
       const prevStub = prevKey ? reviewed.get(prevKey) : undefined;
       if (prevKey && prevStub && prevStub.head === e.head) {
@@ -194,20 +187,27 @@ export function prReviewHistory(body: string): PrReviewHistory {
       return;
     }
     let mergedReceipt: ReceiptRun = e;
-    if (rid && activeStub.has(rid)) {
-      const prevKey = activeStub.get(rid)!;
-      const prevStub = reviewed.get(prevKey);
-      if (prevStub?.head === e.head) {
-        if (hasCountableLoop(prevStub.review_loop) && !supersedesLoop(mergedReceipt.review_loop, prevStub.review_loop)) {
-          mergedReceipt = { ...mergedReceipt, review_loop: prevStub.review_loop };
+    if (rid) {
+      const supKey = supersededStub.get(`${rid}@${e.head}`);
+      if (supKey) {
+        const supStub = reviewed.get(supKey);
+        if (supStub && hasCountableLoop(supStub.review_loop)) mergedReceipt = { ...mergedReceipt, review_loop: mergeCountableLoops(supStub.review_loop, mergedReceipt.review_loop) };
+        reviewed.delete(supKey);
+        supersededStub.delete(`${rid}@${e.head}`);
+      }
+      if (activeStub.has(rid)) {
+        const prevKey = activeStub.get(rid)!;
+        const prevStub = reviewed.get(prevKey);
+        if (prevStub?.head === e.head) {
+          if (hasCountableLoop(prevStub.review_loop)) mergedReceipt = { ...mergedReceipt, review_loop: mergeCountableLoops(prevStub.review_loop, mergedReceipt.review_loop) };
+          reviewed.delete(prevKey);
+          activeStub.delete(rid);
         }
-        reviewed.delete(prevKey);
-        activeStub.delete(rid);
       }
     }
     const existing = reviewed.get(key);
-    if (existing && hasCountableLoop(existing.review_loop) && !supersedesLoop(mergedReceipt.review_loop, existing.review_loop)) {
-      reviewed.set(key, { ...mergedReceipt, review_loop: existing.review_loop });
+    if (existing && hasCountableLoop(existing.review_loop)) {
+      reviewed.set(key, { ...mergedReceipt, review_loop: mergeCountableLoops(existing.review_loop, mergedReceipt.review_loop) });
       return;
     }
     reviewed.set(key, mergedReceipt);
@@ -234,20 +234,27 @@ export function prReviewHistory(body: string): PrReviewHistory {
  */
 export function placeRunEntry(body: string, entry: ReceiptRun): string {
   const parsed = parseReceiptRuns(body);
-  const runs = parsed.runs.filter(r => !(entry.status && sameRun(r.run, entry.run) && (r.status === 'started' || (entry.status === 'voided' && r.status === 'voided' && r.head === entry.head))));
+  const runs = parsed.runs.filter(r => !(entry.status && sameRun(r.run, entry.run) && ((r.status === 'started' && !r.superseded_by) || (entry.status === 'voided' && r.status === 'voided' && r.head === entry.head))));
   const [placed] = keptRuns([JSON.parse(JSON.stringify(entry)) as ReceiptRun]);
-  if (entry.mark && keptRuns(runs).some(r => JSON.stringify(r) === JSON.stringify(placed))) return body;
-  const lines = [...keptRuns([...runs, placed!]).map(r => JSON.stringify(r)), ...parsed.malformedLines];
+  if (entry.mark && !parsed.unclosed && keptRuns(runs).some(r => JSON.stringify(r) === JSON.stringify(placed))) return body;
+  const unclosed = unclosedBlockMarker(body, 'runs');
+  const lines = [...keptRuns([...runs, placed!]).map(r => JSON.stringify(r)), ...parsed.malformedLines, ...(unclosed ? [unclosed] : [])];
   const block = '```' + RUNS_FENCE + '\n' + lines.join('\n') + '\n```\n';
+  const notes = splitAgentNotes(body).notes;
+  if (notes !== null) {
+    const nextNotes = RUNS_RE.test(notes) ? notes.replace(RUNS_RE, () => block)
+      : unclosed ? ((notes.replace(UNCLOSED_RUNS_TAIL_RE, '').trim() ? notes.replace(UNCLOSED_RUNS_TAIL_RE, '').trim() + '\n\n' : '') + block)
+      : ((notes.trim() ? notes.trim() + '\n\n' : '') + block);
+    return withAgentNotes(body.replace(/^\s+/, ''), nextNotes);
+  }
   if (RUNS_RE.test(body)) return body.replace(RUNS_RE, () => block);
-  if (EMPTY_RUNS_RE.test(body)) return body.replace(EMPTY_RUNS_RE, () => block);
+  if (unclosed) return body.replace(UNCLOSED_RUNS_TAIL_RE, () => block);
   if (extractReceipt(body).found) {
     const end = /```gstack-ship-receipt[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$)/.exec(body)!;
     const at = end.index + end[0].length;
     return body.slice(0, at) + '\n' + block + body.slice(at);
   }
-  const notes = (splitAgentNotes(body).notes ?? '').trim();
-  return withAgentNotes(body.replace(/^\s+/, ''), (notes ? notes + '\n\n' : '') + block);
+  return withAgentNotes(body.replace(/^\s+/, ''), block);
 }
 
 /** A started (or voided) stub for a /ship run that has not written its receipt yet. */

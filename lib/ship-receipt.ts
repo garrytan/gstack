@@ -97,7 +97,7 @@ export function renderReceiptBlock(receipt: ShipReceipt): string {
 
 const BLOCK_RE = /```gstack-ship-receipt[ \t]*\r?\n([\s\S]*?)\r?\n```/;
 /** A legacy receipt that opens the body, with the runs block right after it, as /ship posted before the Agent notes section. */
-const LEGACY_TOP_RE = /^\s*```gstack-ship-receipt[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$)(?:\s*```gstack-receipt-runs[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$))?/;
+const LEGACY_TOP_RE = /^\s*```gstack-ship-receipt[ \t]*\r?\n(?:(?!```[ \t]*(?:\r?\n|$))[^\n]*\r?\n)*```[ \t]*(?:\r?\n|$)(?:\s*```gstack-receipt-runs[ \t]*\r?\n(?:(?!```[ \t]*(?:\r?\n|$))[^\n]*\r?\n)*```[ \t]*(?:\r?\n|$))?/;
 
 /**
  * Where the receipt and its runs are read: the Agent notes section when it holds a receipt, else a legacy receipt that
@@ -169,46 +169,68 @@ export function bindReceipt(body: string, pr: string | undefined, accepted: read
   return { ok: true, receipt: r, head, line };
 }
 
-/**
- * Every /ship run's receipt (GSTA-258 L4, receipt attribution): when a write or carry replaces a different receipt, the old one's
- * identifiers and counters move to an append-only `gstack-receipt-runs` block (one JSON line per run, oldest first, the
- * newest RECEIPT_RUNS_KEPT kept) right after the current block, so a later replay sees each run's review loop, not only the last.
- */
+/** Append-only `gstack-receipt-runs` block keeping prior runs, markers, bounded voids, and uncounted entries. */
 export const RUNS_FENCE = 'gstack-receipt-runs';
-export const RECEIPT_RUNS_KEPT = 30;
-export const RUNS_RE = /```gstack-receipt-runs[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]*(?:\r?\n|$)/;
-/**
- * carry_kind (GST-2673): `recheck` when the latest carry hop was a scoped re-check (old receipts only: a re-check no longer
- * carries), `carry` for any other hop. status: a /ship run that
- * started and wrote no receipt yet (`started`, its counters so far) or ended on an infrastructure failure (`voided`).
- */
-export type ReceiptRun = Pick<ShipReceipt, 'head' | 'version' | 'gstack_version' | 'run' | 'review_loop'> & { depth?: string; carried_from?: string; carry_kind?: 'carry' | 'recheck'; base_red?: true; receipt_sha256?: string; status?: 'started' | 'voided'; mark?: 'stop' | 'grant' | 'abandoned'; tree?: string; grant?: string; by?: string; reason?: string; at?: string };
+export const RECEIPT_RUNS_KEPT = 30, RECEIPT_VOIDS_KEPT = 30;
+export const RUNS_RE = /```gstack-receipt-runs[ \t]*\r?\n((?:(?!```[ \t]*(?:\r?\n|$))[^\n]*\r?\n)*)```[ \t]*(?:\r?\n|$)/;
+export type ReceiptRun = Pick<ShipReceipt, 'head' | 'version' | 'gstack_version' | 'run' | 'review_loop'> & { depth?: string; carried_from?: string; carry_kind?: 'carry' | 'recheck'; base_red?: true; receipt_sha256?: string; superseded_by?: string; status?: 'started' | 'voided'; mark?: 'stop' | 'grant' | 'abandoned'; tree?: string; grant?: string; by?: string; reason?: string; at?: string };
 export const EMPTY_RUNS_RE = /```gstack-receipt-runs[ \t]*\r?\n```[ \t]*(?:\r?\n|$)/;
-const RECEIPT_OPEN_RE = /(?:^|\r?\n)```gstack-ship-receipt[ \t]*(?:\r?\n|$)/;
-const RUNS_OPEN_RE = /(?:^|\r?\n)```gstack-receipt-runs[ \t]*(?:\r?\n|$)/;
+const RECEIPT_OPEN_RE = /(?:^|\r?\n)```gstack-ship-receipt[ \t]*(?:\r?\n|$)/, RUNS_OPEN_RE = /(?:^|\r?\n)```gstack-receipt-runs[ \t]*(?:\r?\n|$)/;
+export const UNCLOSED_RUNS_TAIL_RE = /```gstack-receipt-runs[ \t]*(?:\r?\n|$)[\s\S]*$/;
+const UNCLOSED_RECEIPT_TAIL_RE = /```gstack-ship-receipt[ \t]*(?:\r?\n|$)[\s\S]*$/;
 const isNonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
-export const isCountableLoop = (l: unknown): l is NonNullable<ShipReceipt['review_loop']> => Boolean(
-  l && typeof l === 'object' && !Array.isArray(l) && isNonNegInt((l as any).passes)
-  && ((l as any).scoped === undefined || isNonNegInt((l as any).scoped))
-  && ((l as any).fix_checks === undefined || isNonNegInt((l as any).fix_checks)),
-);
-export function loopCovers(next: unknown, prev: unknown): boolean {
-  if (!isCountableLoop(prev)) return isCountableLoop(next);
-  if (!isCountableLoop(next)) return false;
-  return next.passes >= prev.passes && Math.max(0, next.passes - (next.scoped ?? 0)) >= Math.max(0, prev.passes - (prev.scoped ?? 0)) && (next.fix_checks ?? 0) >= (prev.fix_checks ?? 0);
+export const isValidReceiptCarry = (c: unknown): boolean => c === undefined || Boolean(c && typeof c === 'object' && !Array.isArray(c) && typeof (c as any).from === 'string' && (c as any).from.trim().length > 0 && typeof (c as any).reason === 'string');
+export const isCountableLoop = (l: unknown): l is NonNullable<ShipReceipt['review_loop']> => Boolean(l && typeof l === 'object' && !Array.isArray(l) && isNonNegInt((l as any).passes) && ((l as any).scoped === undefined || isNonNegInt((l as any).scoped)) && ((l as any).fix_checks === undefined || isNonNegInt((l as any).fix_checks)));
+export const loopCovers = (next: unknown, prev: unknown): boolean => !isCountableLoop(prev) ? isCountableLoop(next) : isCountableLoop(next) && next.passes >= prev.passes && Math.max(0, next.passes - (next.scoped ?? 0)) >= Math.max(0, prev.passes - (prev.scoped ?? 0)) && (next.fix_checks ?? 0) >= (prev.fix_checks ?? 0);
+export function mergeCountableLoops(prev: ShipReceipt['review_loop'], next: ShipReceipt['review_loop']): ShipReceipt['review_loop'] {
+  if (!isCountableLoop(prev)) return next; if (!isCountableLoop(next)) return prev;
+  if (loopCovers(next, prev)) return next; if (loopCovers(prev, next)) return prev;
+  const full = Math.max(Math.max(0, prev.passes - (prev.scoped ?? 0)), Math.max(0, next.passes - (next.scoped ?? 0)));
+  const scoped = Math.max(prev.scoped ?? 0, next.scoped ?? 0), fix_checks = Math.max(prev.fix_checks ?? 0, next.fix_checks ?? 0), passes = Math.max(prev.passes, next.passes, full + scoped);
+  return { ...next, passes, ...(next.rounds !== undefined ? { rounds: Math.max(next.rounds, passes) } : {}), ...(scoped > 0 ? { scoped } : {}), ...(fix_checks > 0 ? { fix_checks } : {}) };
 }
-/** Keeps the newest RECEIPT_RUNS_KEPT run entries plus every marker and voided audit row, in order. */
+export function unclosedBlockMarker(body: string, kind: 'runs' | 'receipt'): string | null {
+  const src = receiptSource(body); if (kind === 'runs' ? RUNS_RE.test(src) : BLOCK_RE.test(src)) return null;
+  const m = (kind === 'runs' ? RUNS_OPEN_RE : RECEIPT_OPEN_RE).exec(src); if (!m) return null;
+  return JSON.stringify({ [kind === 'runs' ? 'malformed_runs' : 'malformed_receipt']: true, reason: 'unclosed', raw_sha256: crypto.createHash('sha256').update(src.slice(m.index)).digest('hex') });
+}
+/** Keeps markers, bounded voided/uncounted rows, and up to RECEIPT_RUNS_KEPT originals (never evicted by carries or retries). */
 export function keptRuns(runs: readonly ReceiptRun[]): ReceiptRun[] {
-  const keep = new Set(runs.filter(r => !r.mark && r.status !== 'voided').slice(-RECEIPT_RUNS_KEPT));
-  return runs.filter(r => r.mark || r.status === 'voided' || keep.has(r)).map(r => typeof r.run === 'string' && r.run !== runId(r.run) ? { ...r, run: runId(r.run) } : r);
+  const norm = runs.map(r => typeof r.run === 'string' && r.run !== runId(r.run) ? { ...r, run: runId(r.run) } : r);
+  const isCarry = (r: ReceiptRun) => Boolean(r.carry_kind || r.carried_from);
+  const origHeads = new Set(norm.filter(r => !r.mark && r.status !== 'voided' && !isCarry(r)).map(r => r.head));
+  const isUnc = (r: ReceiptRun) => !r.mark && r.status !== 'voided' && !isCountableLoop(r.review_loop) && r.depth !== 'platform' && !isBaseRed(r.base_red) && (!isCarry(r) || !r.carried_from || !origHeads.has(r.carried_from));
+  const voids = new Set(norm.filter(r => r.status === 'voided').slice(-RECEIPT_VOIDS_KEPT));
+  const uncSeen = new Set<string>(), uncRows: ReceiptRun[] = [];
+  for (const r of norm) { if (!isUnc(r)) continue; const k = r.receipt_sha256 ?? `${r.run ?? ''}@${r.head}:${r.status ?? ''}:${r.carry_kind ?? ''}`; if (!uncSeen.has(k)) { uncSeen.add(k); uncRows.push(r); } }
+  const keepUnc = new Set(uncRows.slice(-RECEIPT_RUNS_KEPT));
+  let origs = norm.filter(r => !r.mark && r.status !== 'voided' && !isUnc(r) && !isCarry(r));
+  const compactedMap = new Map<string, ReceiptRun>();
+  if (origs.length > RECEIPT_RUNS_KEPT) {
+    const next: ReceiptRun[] = [];
+    for (const r of origs) {
+      if (r.run && !r.status && isCountableLoop(r.review_loop)) {
+        const k = `${r.run}@${r.head}`, prev = compactedMap.get(k);
+        if (prev) { prev.review_loop = mergeCountableLoops(prev.review_loop, r.review_loop); continue; }
+        const copy = { ...r }; compactedMap.set(k, copy); next.push(copy);
+      } else next.push(r);
+    }
+    origs = next;
+  }
+  const keepOrig = new Set(origs.slice(-RECEIPT_RUNS_KEPT));
+  const keepCarries = new Set(norm.filter(r => !r.mark && r.status !== 'voided' && !isUnc(r) && isCarry(r)).slice(-Math.max(0, RECEIPT_RUNS_KEPT - keepOrig.size)));
+  const out: ReceiptRun[] = [], emitted = new Set<string>();
+  for (const r of norm) {
+    if (r.mark || voids.has(r) || keepUnc.has(r) || keepCarries.has(r) || keepOrig.has(r)) { out.push(r); continue; }
+    const k = !isCarry(r) && r.run && !r.status && isCountableLoop(r.review_loop) ? `${r.run}@${r.head}` : '', merged = k ? compactedMap.get(k) : undefined;
+    if (merged && keepOrig.has(merged) && !emitted.has(k)) { emitted.add(k); out.push(merged); }
+  }
+  return out;
 }
 /** Parse the runs block while retaining raw malformed lines for fail-closed review history checks. */
 export function parseReceiptRuns(body: string): { found: boolean; runs: ReceiptRun[]; malformed: number; malformedLines: string[]; unclosed: boolean } {
-  const src = receiptSource(body);
-  const m = RUNS_RE.exec(src);
-  if (!m) return EMPTY_RUNS_RE.test(src)
-    ? { found: true, runs: [], malformed: 0, malformedLines: [], unclosed: false }
-    : { found: false, runs: [], malformed: 0, malformedLines: [], unclosed: RUNS_OPEN_RE.test(src) };
+  const src = receiptSource(body), m = RUNS_RE.exec(src);
+  if (!m) return { found: false, runs: [], malformed: 0, malformedLines: [], unclosed: RUNS_OPEN_RE.test(src) };
   const runs: ReceiptRun[] = [], malformedLines: string[] = [];
   for (const raw of m[1]!.split(/\r?\n/)) {
     const line = raw.trim();
@@ -248,39 +270,23 @@ export function receiptRun(r: ShipReceipt): ReceiptRun {
   return JSON.parse(JSON.stringify({ head, version, gstack_version, run, review_loop, depth: r.review_depth?.depth, carried_from: r.carry?.from, carry_kind, ...(isBaseRed(r.base_red) ? { base_red: true as const } : {}), receipt_sha256: receiptSha256(r) }));
 }
 /** Every receipt and runs block (including empty runs blocks) with the blank lines after it. */
-const STRIP_RE = /```gstack-(?:ship-receipt|receipt-runs)[ \t]*\r?\n(?:[\s\S]*?\r?\n)?```[ \t]*(?:\r?\n|$)(?:[ \t]*\r?\n)*/g;
-
+const STRIP_RE = /```gstack-(?:ship-receipt|receipt-runs)[ \t]*\r?\n(?:(?!```[ \t]*(?:\r?\n|$))[^\n]*\r?\n)*```[ \t]*(?:\r?\n|$)(?:[ \t]*\r?\n)*/g;
 function sameReviewLoopVerdict(a: ShipReceipt['review_loop'], b: ShipReceipt['review_loop']): boolean {
-  if (Boolean(a) !== Boolean(b)) return false;
-  if (!a || !b) return true;
-  if (!isCountableLoop(a) || !isCountableLoop(b)) return JSON.stringify(a) === JSON.stringify(b);
-  if ((a.unrecorded !== undefined && !isNonNegInt(a.unrecorded)) || (b.unrecorded !== undefined && !isNonNegInt(b.unrecorded))
-    || (a.unbound !== undefined && !isNonNegInt(a.unbound)) || (b.unbound !== undefined && !isNonNegInt(b.unbound))) {
-    return JSON.stringify(a) === JSON.stringify(b);
-  }
-  return a.passes === b.passes && (a.rounds ?? a.passes) === (b.rounds ?? b.passes) && a.blocking_found === b.blocking_found
-    && (a.scoped ?? 0) === (b.scoped ?? 0) && (a.fix_checks ?? 0) === (b.fix_checks ?? 0)
-    && (a.unrecorded ?? 0) === (b.unrecorded ?? 0) && (a.unbound ?? 0) === (b.unbound ?? 0);
+  if (Boolean(a) !== Boolean(b)) return false; if (!a || !b) return true;
+  if (!isCountableLoop(a) || !isCountableLoop(b) || [a.unrecorded, b.unrecorded, a.unbound, b.unbound].some(v => v !== undefined && !isNonNegInt(v))) return JSON.stringify(a) === JSON.stringify(b);
+  return a.passes === b.passes && (a.rounds ?? a.passes) === (b.rounds ?? b.passes) && a.blocking_found === b.blocking_found && (a.scoped ?? 0) === (b.scoped ?? 0) && (a.fix_checks ?? 0) === (b.fix_checks ?? 0) && (a.unrecorded ?? 0) === (b.unrecorded ?? 0) && (a.unbound ?? 0) === (b.unbound ?? 0);
 }
 
-function sameRunEntryVerdict(r: ReceiptRun, receipt: ShipReceipt): boolean {
-  return sameReviewLoopVerdict(r.review_loop, receipt.review_loop)
-    && r.depth === receipt.review_depth?.depth
-    && isBaseRed(r.base_red) === isBaseRed(receipt.base_red);
-}
-
+const sameRunEntryVerdict = (r: ReceiptRun, receipt: ShipReceipt): boolean =>
+  sameReviewLoopVerdict(r.review_loop, receipt.review_loop) && r.depth === receipt.review_depth?.depth && isBaseRed(r.base_red) === isBaseRed(receipt.base_red);
 /** Whether a replacement receipt retries the same run at the same head without changing review verdict or review_loop presence. */
 function sameRunRetry(prior: ShipReceipt, receipt: ShipReceipt): boolean {
   if (JSON.stringify(orderReceipt(prior)) === JSON.stringify(orderReceipt(receipt))) return true;
-  if (prior.head !== receipt.head) return false;
-  if (prior.head_tree && receipt.head_tree && prior.head_tree !== receipt.head_tree) return false;
-  if (prior.carry || receipt.carry || prior.run === undefined || receipt.run === undefined || !sameRun(prior.run, receipt.run)) return false;
-  if (!sameReviewLoopVerdict(prior.review_loop, receipt.review_loop)) return false;
-  if (prior.review_depth?.depth !== receipt.review_depth?.depth) return false;
-  if (isBaseRed(prior.base_red) !== isBaseRed(receipt.base_red)) return false;
-  if (prior.outside_voice?.status !== receipt.outside_voice?.status) return false;
-  if (prior.review_targeted?.status !== receipt.review_targeted?.status) return false;
-  return true;
+  return prior.head === receipt.head && (!prior.head_tree || !receipt.head_tree || prior.head_tree === receipt.head_tree)
+    && !prior.carry && !receipt.carry && prior.run !== undefined && receipt.run !== undefined && sameRun(prior.run, receipt.run)
+    && sameReviewLoopVerdict(prior.review_loop, receipt.review_loop) && prior.review_depth?.depth === receipt.review_depth?.depth
+    && isBaseRed(prior.base_red) === isBaseRed(receipt.base_red) && prior.outside_voice?.status === receipt.outside_voice?.status
+    && prior.review_targeted?.status === receipt.review_targeted?.status;
 }
 
 /**
@@ -294,22 +300,27 @@ function sameRunRetry(prior: ShipReceipt, receipt: ShipReceipt): boolean {
  */
 export function placeReceipt(body: string, receipt: ShipReceipt): string {
   const ex = extractReceipt(body), prior = ex.receipt, parsed = parseReceiptRuns(body);
-  const runs = parsed.runs.filter(r => {
-    if (r.status === 'started' && !receipt.carry && receipt.run !== undefined && sameRun(r.run, receipt.run) && (!isCountableLoop(r.review_loop) || loopCovers(receipt.review_loop, r.review_loop))) return false;
-    if (!r.mark && !r.status && !r.carry_kind && !r.carried_from && !r.receipt_sha256 && !receipt.carry && receipt.run !== undefined && r.head === receipt.head && sameRun(r.run, receipt.run) && sameRunEntryVerdict(r, receipt)) return false;
-    return true;
+  const runs = parsed.runs.flatMap(r => {
+    if (r.status === 'started' && !r.superseded_by && !receipt.carry && receipt.run !== undefined && sameRun(r.run, receipt.run)) {
+      return (!isCountableLoop(r.review_loop) || loopCovers(receipt.review_loop, r.review_loop)) ? [] : [{ ...r, superseded_by: receipt.head }];
+    }
+    if (!r.mark && !r.status && !r.carry_kind && !r.carried_from && !r.receipt_sha256 && !receipt.carry && receipt.run !== undefined && r.head === receipt.head && sameRun(r.run, receipt.run) && sameRunEntryVerdict(r, receipt)) return [];
+    return [r];
   });
-  const malformedLines = [...parsed.malformedLines];
-  if (prior && typeof prior.head === 'string' && prior.head.trim()) { if (!sameRunRetry(prior, receipt)) runs.push(receiptRun(prior)); }
+  const malformedLines = [...parsed.malformedLines], uncRuns = unclosedBlockMarker(body, 'runs'), uncRec = unclosedBlockMarker(body, 'receipt');
+  if (uncRuns) malformedLines.push(uncRuns);
+  if (prior && typeof prior.head === 'string' && prior.head.trim() && isValidReceiptCarry(prior.carry)) { if (!sameRunRetry(prior, receipt)) runs.push(receiptRun(prior)); }
   else if (ex.found) malformedLines.push(JSON.stringify({ malformed_receipt: true, raw_sha256: crypto.createHash('sha256').update(ex.raw ?? '').digest('hex') }));
+  else if (uncRec) malformedLines.push(uncRec);
   const lines = [...keptRuns(runs).map(r => JSON.stringify(r)), ...malformedLines];
   const block = renderReceiptBlock(receipt) + (lines.length ? '\n```' + RUNS_FENCE + '\n' + lines.join('\n') + '\n```\n' : '');
+  const stripUnc = (s: string) => (uncRuns ? s.replace(UNCLOSED_RUNS_TAIL_RE, '') : s).replace(uncRec ? UNCLOSED_RECEIPT_TAIL_RE : /$^/, '');
   if (ex.found && splitAgentNotes(body).notes === null) {
-    const rest = body.replace(BLOCK_RE, '').replace(RUNS_RE, '').replace(EMPTY_RUNS_RE, '').replace(/^\s+/, '');
+    const rest = stripUnc(body.replace(BLOCK_RE, '').replace(RUNS_RE, '')).replace(/^\s+/, '');
     return block + (rest ? '\n' + rest : '');
   }
   const rest = body.replace(LEGACY_TOP_RE, '');
-  const notes = (splitAgentNotes(rest).notes ?? '').replace(STRIP_RE, '').trim();
+  const notes = stripUnc((splitAgentNotes(rest).notes ?? '').replace(STRIP_RE, '')).trim();
   return withAgentNotes(rest.replace(/^\s+/, ''), (notes ? notes + '\n\n' : '') + block);
 }
 

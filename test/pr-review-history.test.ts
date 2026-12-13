@@ -516,4 +516,62 @@ describe('fail-closed hold on uncounted or malformed review history', () => {
     expect(prReviewHistory(replacedBroken)).toMatchObject({ rounds: 1, malformed: 1, uncounted: 1 });
     expect(reviewRoute(prReviewHistory(replacedBroken)).route).toBe('held');
   });
+
+  test('unclosed runs/receipt blocks, malformed carries, empty runs before code blocks, compaction, cross-head stubs, and component-wise loop merge stay fail-closed and exact', () => {
+    // 1. Unclosed runs block stays held after abandonMarker and placeReceipt (no hold clearing).
+    const unclosedBody = '## Summary\n\n```gstack-ship-receipt\n' + JSON.stringify(receipt(sha('a'), { passes: 1, rounds: 1 }, { run: 'r1' })) + '\n```\n\n```gstack-receipt-runs\n' + JSON.stringify({ head: sha('0'), run: 'r0' }) + '\n';
+    expect(reviewRoute(prReviewHistory(unclosedBody)).route).toBe('held');
+    const abandonedUnclosed = placeRunEntry(unclosedBody, abandonMarker({ head: sha('a'), run: 'r1', by: 'Lead', reason: 'parked' }));
+    expect(prReviewHistory(abandonedUnclosed)).toMatchObject({ malformed: 1, uncounted: 1 });
+    expect(reviewRoute(prReviewHistory(abandonedUnclosed)).route).toBe('held');
+    const placedUnclosed = placeReceipt(unclosedBody, receipt(sha('b'), { passes: 1, rounds: 1 }, { run: 'r2' }));
+    expect(prReviewHistory(placedUnclosed)).toMatchObject({ malformed: 1, uncounted: 1 });
+    expect(reviewRoute(prReviewHistory(placedUnclosed)).route).toBe('held');
+
+    // 2. Receipt with valid review_loop but malformed carry (missing reason) stays malformed after placeReceipt.
+    const badCarryValidLoop = '## Summary\n\n```gstack-ship-receipt\n' + JSON.stringify({ schema_version: 1, head: sha('b'), base: 'main', run: 'r1', review_loop: loop({ passes: 1, rounds: 1 }), carry: { from: sha('a') } }) + '\n```\n';
+    expect(prReviewHistory(badCarryValidLoop)).toMatchObject({ malformed: 1, uncounted: 1 });
+    const replacedBadCarry = placeReceipt(badCarryValidLoop, receipt(sha('c'), { passes: 1, rounds: 1 }, { run: 'r2' }));
+    expect(prReviewHistory(replacedBadCarry)).toMatchObject({ malformed: 1, uncounted: 1 });
+    expect(reviewRoute(prReviewHistory(replacedBadCarry)).route).toBe('held');
+
+    // 3. Compaction preserves uncounted receipts, originals behind >30 carries, distinct runs behind >30 same-run retries, and bounds voided rows.
+    let uncBody = placeReceipt('## Summary\n', withoutLoop(sha('0'), { run: 'r-unc' }));
+    for (let i = 1; i <= 32; i++) uncBody = placeReceipt(uncBody, receipt(i.toString(16).padStart(40, '0'), { passes: 1, rounds: 1 }, { run: `r-${i}` }));
+    expect(prReviewHistory(uncBody).uncounted).toBeGreaterThanOrEqual(1);
+    expect(reviewRoute(prReviewHistory(uncBody)).route).toBe('held');
+
+    const orig = receipt(sha('1'), { passes: 1, rounds: 1 }, { run: 'r-orig' });
+    let carryBody = placeReceipt('## Summary\n', orig);
+    for (let i = 2; i <= 34; i++) carryBody = placeReceipt(carryBody, carried(orig, i.toString(16).padStart(40, '0'), `carry ${i}`));
+    expect(prReviewHistory(carryBody)).toMatchObject({ full: 1, rounds: 1, runs: 1, uncounted: 0 });
+    expect(reviewRoute(prReviewHistory(carryBody)).route).toBe('final');
+
+    let retryBody = placeReceipt('## Summary\n', receipt(sha('a'), { passes: 1, rounds: 1 }, { run: 'runA' }));
+    retryBody = placeReceipt(retryBody, receipt(sha('b'), { passes: 1, rounds: 1 }, { run: 'runB' }));
+    for (let i = 0; i < 32; i++) retryBody = placeReceipt(retryBody, receipt(sha('c'), { passes: 1, rounds: 1, blocking_found: i % 2 }, { run: 'runC' }));
+    expect(prReviewHistory(retryBody)).toMatchObject({ full: 3, runs: 3, uncounted: 0 });
+    expect(reviewRoute(prReviewHistory(retryBody)).route).toBe('read-only');
+
+    let voidBody = '## Summary\n';
+    for (let i = 0; i < 50; i++) voidBody = placeRunEntry(voidBody, runStub({ head: i.toString(16).padStart(40, '0'), run: `v-${i}`, status: 'voided', loop: loop({ passes: 1, rounds: 1 }) }));
+    expect(receiptRuns(voidBody).filter(r => r.status === 'voided')).toHaveLength(30);
+
+    // 4. Stronger started stub at head A coalesces with completing receipt at head B for the same run without double-counting.
+    const stubA = placeRunEntry('## Summary\n', runStub({ head: sha('a'), run: 'r1', status: 'started', loop: loop({ passes: 1, fix_checks: 1, rounds: 1 }) }));
+    const doneB = placeReceipt(stubA, receipt(sha('b'), { passes: 1, rounds: 1 }, { run: 'r1' }));
+    expect(prReviewHistory(doneB)).toMatchObject({ runs: 1, stubs: 0, full: 1, rounds: 1, fix_checks: 1, uncounted: 0 });
+    expect(reviewRoute(prReviewHistory(doneB)).route).toBe('final');
+
+    // 5. Same-run, same-head rewrite from 2 full passes to (3 passes, 2 scoped = 1 full) never lowers full below 2.
+    const twoFull = placeReceipt('## Summary\n', receipt(sha('a'), { passes: 2, rounds: 2 }, { run: 'r1' }));
+    const threeWithScoped = placeReceipt(twoFull, receipt(sha('a'), { passes: 3, scoped: 2, rounds: 3 }, { run: 'r1' }));
+    expect(prReviewHistory(threeWithScoped)).toMatchObject({ full: 2, scoped: 2, runs: 1, uncounted: 0 });
+    expect(reviewRoute(prReviewHistory(threeWithScoped)).route).toBe('read-only');
+
+    // 6. Empty closed runs block followed by a heading and another code fence never consumes the next fence.
+    const emptyBeforeCode = '## Summary\n\n```gstack-receipt-runs\n```\n\n## Test plan\n\n```sh\nbun test\n```\n';
+    expect(prReviewHistory(emptyBeforeCode)).toMatchObject({ rounds: 0, malformed: 0, uncounted: 0 });
+    expect(reviewRoute(prReviewHistory(emptyBeforeCode)).route).toBe('first');
+  });
 });
