@@ -314,9 +314,12 @@ Before raising a cap, audit what spend bought against existing receipts, prior f
 first. Under a crew, routine in-scope engineering cap adjustments within crew share belong to
 the Captain (and crew share gaps go to the workflow/org orchestrator)—never an owner picker.
 Escalate to the owner only for an explicit owner-set cap or restriction, external spend, or
-another owner-only hold (or when running without a Captain). The supported resume command
-always requires `--approved-by <who> --words "<their words>"` naming the authorizing Captain
-or owner (recorded in the ledger's audit trail; lanes never self-approve and there is no bypass):
+another owner-only hold (or when running without a Captain). Changing the cap through `resume --token-cap` always requires
+`--approved-by <who> --words "<their words>"` naming the authorizing Captain or owner
+(recorded in the ledger's audit trail; by policy lanes never self-approve and there is no
+bypass—even if a legacy CLI stderr message still mentions only the owner, follow this crew
+routing policy; clock restarts or handoffs without `--token-cap` keep the existing cap and
+need no new approval):
 
 ```bash
 gstack-ship-budget resume --record <record> --token-cap <n> --approved-by "<captain-or-owner>" --words "raise it to finish" --reading <n>

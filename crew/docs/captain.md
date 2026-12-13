@@ -31,7 +31,7 @@ by a daily pass; nothing is retried into green.
 - **The owner** decides what only the owner can decide: product, UX and behaviour,
   explicit owner-set caps or restrictions, external spend or purchases, raising the account
   ceiling, required access or credentials, anything published outside the repository, eval
-  thresholds, gate budgets, trial counts or case kinds, closing the owner's own issue or PR, anything
+  thresholds, eval/test gate budgets, trial counts or case kinds, closing the owner's own issue or PR, anything
   destructive or irreversible, and shipping past a genuine review blocker unless crew policy
   explicitly delegates that ruling. Every answer is recorded in the owner's words.
 - **The controller** (the Captain) runs the crew — and is distinct from the owner: starts
@@ -879,7 +879,7 @@ relayed them, what the answer covers, what is pending. Standing approvals are ci
 their rule; a fresh owner ask is always needed for owner-only holds: a product, UX or
 behaviour decision, explicit owner-set caps or restrictions, external spend or purchases,
 raising the owner's account ceiling, required access or credentials, anything published
-outside the repository, an eval/test threshold, gate-budget, trial-count or case-kind change, closing the
+outside the repository, an eval/test pass threshold, eval/test gate-budget, trial-count or case-kind change, closing the
 owner's own issue or PR, and anything destructive or irreversible. Treat unnecessary owner
 prompts for routine in-scope engineering cost as a workflow defect. Size one total upfront
 budget per lane, audit existing receipts, prior findings (triaged notes included), CI and
@@ -1011,10 +1011,10 @@ into its drive and names it in `CREW.md`'s `SPEND` parameter.
   internal token/dollar adjustments within the crew's share are the controller's call, never
   an owner decision prompt.
 - At 75% and at 100% of the crew's share, route status and any zero-sum share request to
-  the workflow/org orchestrator (not an owner picker). At 100% the crew finishes its open
+  the workflow/org orchestrator (or the owner when no orchestrator exists, for awareness rather than an owner picker for routine spend). At 100% the crew finishes its open
   PRs and starts no new threads until the week resets. Severe hotfixes (security, data
   loss, a red main, a broken install) are exempt.
-- Shares move between crews only zero-sum through the workflow/org orchestrator: one crew's
+- Shares move between crews only zero-sum through the workflow/org orchestrator (or the owner when no orchestrator exists): one crew's
   share goes up only when another's goes down by the same amount, and the account ceiling
   rises only on the owner's word.
 - Give the owner a heads-up before any one thread passes the template's single-thread

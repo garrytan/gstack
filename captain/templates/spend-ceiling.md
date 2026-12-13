@@ -25,12 +25,12 @@ number and starts blank.
 2. **Warnings and share gaps.** Routine internal token/dollar adjustments within
    `CREW_SHARE` belong to the controller, never an owner picker. At the first `WARN_AT`
    figure and at 100% of `CREW_SHARE`, send one line (week's spend, share, top three
-   spenders) to the workflow/org orchestrator for awareness or a zero-sum share move—never
-   an owner prompt. At 100% the crew finishes its open PRs and starts no new threads until
+   spenders) to the workflow/org orchestrator (or the owner when no orchestrator exists)
+   for awareness or a zero-sum share move—never an owner picker for routine spend. At 100% the crew finishes its open PRs and starts no new threads until
    `WEEK_RESET`. Severe hotfixes (security, data loss, a red main, a broken install) are
    exempt.
 3. **Zero-sum moves.** A share moves only zero-sum through the workflow/org orchestrator
-   when another crew's share goes down by the same amount. Record each move in the table
+   (or the owner when no orchestrator exists) when another crew's share goes down by the same amount. Record each move in the table
    below; only raising `ACCOUNT_CEILING` (or an explicit owner-set cap/external spend
    limit) goes to the owner.
 4. **One big thread.** Give the owner a heads-up before one thread passes

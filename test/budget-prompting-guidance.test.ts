@@ -70,8 +70,11 @@ describe('budget-prompting guidance alignment', () => {
       'crew/docs/captain.md',
       'bin/gstack-skill-start',
     ]) {
-      expect(flat(rel), rel).toMatch(/gate[- ]budget/i);
+      expect(flat(rel), rel).toMatch(/eval(?:\/test)? gate[- ]budget/i);
     }
+    expect(flat('capy/skill/gstack/SKILL.md')).toMatch(/delta allowance/i);
+    expect(flat('docs/ship-budget.md')).toMatch(/without `--token-cap` keep the existing cap/i);
+    expect(flat('captain/templates/spend-ceiling.md')).toMatch(/when no orchestrator exists/i);
   });
 
   test('sizes one upfront budget, audits existing valid evidence first, and routes routine cost to Captain/orchestrator', () => {
@@ -213,6 +216,8 @@ describe('verification scenarios: real cap stop vs non-budget owner-hold control
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-capy-asks-'));
     temps.push(tmp);
     const state = path.join(tmp, 'state');
+    fs.mkdirSync(state, { recursive: true });
+    fs.writeFileSync(path.join(state, 'config.yaml'), 'update_check: false\n');
     const out = spawnSync('bash', [path.join(ROOT, 'bin', 'gstack-skill-start'), '--skill', 'ship'], {
       cwd: tmp,
       encoding: 'utf8',
@@ -224,6 +229,7 @@ describe('verification scenarios: real cap stop vs non-budget owner-hold control
         GSTACK_STATE_ROOT: state,
         GSTACK_LEASE_DIR: path.join(state, 'leases'),
         GSTACK_CAPY: '1',
+        GSTACK_CAPY_ASKS: '1',
       },
     });
     expect(out.status, out.stderr).toBe(0);

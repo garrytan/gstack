@@ -24,7 +24,8 @@ again. Append; never rewrite an owner's words.
 
 ## Spend (<owner>, <date>: "<words>")
 - Pre-approved: train gates, bisects, the backstop, screens, focused paid cases. Cap per
-  rerun: <amount>. Over the cap is a fresh ask.
+  rerun: <amount>. Over an explicit owner-set cap or external spend limit is a fresh owner
+  ask; routine in-scope engineering adjustments within crew share stay with the controller.
 
 ## Asks to the owner (<owner>, <date>: "<words>")
 - The ask format (gstack crew/docs/captain.md), explained like I'm five: <Captain name>, then one
