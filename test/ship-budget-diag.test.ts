@@ -11,8 +11,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { claudeCostSnapshot, newMeterState, readClaudeUsage } from '../lib/claude-usage';
-import { SUBAGENT_DEFAULT_CAP, type CostSnapshot } from '../lib/ship-budget';
-import { parseCostSnapshot } from '../lib/ship-budget-diag';
+import { parseRecordBlock, SUBAGENT_DEFAULT_CAP, type CostSnapshot } from '../lib/ship-budget';
+import { diagnoseBudgetStop, parseCostSnapshot, wtreeFingerprint } from '../lib/ship-budget-diag';
 import { cmdKey, failSig, runPhase } from '../lib/ship-phase';
 import { changeRunRecord } from '../lib/ship-run-record';
 import { budgetHarness, type Harness } from './helpers/ship-budget-harness';
@@ -976,4 +976,149 @@ describe('Pass 1 review regressions: non_cache_spend_majority, same_tree>=2, mul
     expect(outFail).toContain('STOP: reason=budget_exhausted');
     expect(outFail).toContain('BUDGET_DIAG:');
   }, 180_000);
+});
+
+describe('Step 11 outside-voice fixes: closed check-cap, corrupt ledger fail-closed, per-spawn guard, replay-only poll, queued reconciliation, stage-1 attribution, observe cmdCheck, stale stop.json guard, and HEAD^{tree} hash', () => {
+  test('1, 2, 3, 7: closed check-cap keeps active record, corrupt ledger fails closed, per-spawn guard stops cmd 2, and observe cmdCheck emits BUDGET_DIAG + stop.json', async () => {
+    // #1: closed check-cap --run A does not overwrite active run B on the same record
+    const h1 = fresh();
+    const rec1 = h1.record();
+    const sA = h1.sb(['start', '--record', rec1, '--mode', 'observe', '--token-cap', '10M', '--reading', '1000']);
+    const runA = h1.field(sA.out, 'BUDGET_RUN', 'id');
+    expect(h1.sb(['close', '--record', rec1, '--reading', '2000']).code).toBe(0);
+    const sB = h1.sb(['start', '--record', rec1, '--mode', 'observe', '--token-cap', '10M', '--reading', '3000']);
+    const runB = h1.field(sB.out, 'BUDGET_RUN', 'id');
+    expect(runB).not.toBe(runA);
+    const badCheck = h1.sb(['check-cap', '--run', runA, '--step', '6', '--reading', '4000']);
+    expect(badCheck.code).toBe(2);
+    expect(parseRecordBlock(rec1)?.run).toBe(runB);
+
+    // #2: corrupt ledger fails closed in runPhase instead of running unchecked
+    const h2 = fresh();
+    const rec2 = h2.record();
+    const s2 = h2.sb(['start', '--record', rec2, '--mode', 'observe', '--token-cap', '10M', '--reading', '1000']);
+    const led2 = h2.field(s2.out, 'BUDGET_RUN', 'ledger');
+    fs.writeFileSync(led2, '{corrupt json');
+    const marker2 = path.join(h2.root, 'should-not-run-2');
+    const corruptRun = await runPhase({ dir: path.join(h2.root, 'r2'), phase: '2', commands: ['touch ' + marker2], record: rec2, cwd: h2.repo, env: h2.env, pollMs: 20 });
+    expect(corruptRun.exit).toBe(3);
+    expect(corruptRun.stdout.join('\n')).toContain('cannot read budget ledger');
+    expect(fs.existsSync(marker2)).toBe(false);
+
+    // #3: per-spawn guard stops command 2 when command 1 causes a stop on the ledger
+    const h3 = fresh();
+    const rec3 = h3.record();
+    expect(h3.sb(['start', '--record', rec3, '--mode', 'observe', '--token-cap', '10M', '--reading', '1000']).code).toBe(0);
+    const marker3 = path.join(h3.root, 'should-not-run-3');
+    const stopViaNote = BIN_DIR + '/gstack-ship-budget note --record ' + rec3 + ' --step 6 --reading 20000000 || true';
+    const perSpawn = await runPhase({ dir: path.join(h3.root, 'r3'), phase: '2', commands: [stopViaNote, 'touch ' + marker3], record: rec3, cwd: h3.repo, env: h3.env, pollMs: 20 });
+    expect(perSpawn.exit).toBe(3);
+    expect(fs.existsSync(marker3)).toBe(false);
+
+    // #7: observe-mode cmdCheck stop emits BUDGET_DIAG + stop.json + stop_history[]
+    const h7 = fresh();
+    const rec7 = h7.record();
+    const s7 = h7.sb(['start', '--record', rec7, '--mode', 'observe', '--token-cap', '10M', '--reading', '1000'], costEnv(baseSnap(1000)));
+    const led7 = h7.field(s7.out, 'BUDGET_RUN', 'ledger');
+    const end7 = makeSnap({ tokens: 15_001_000, list_usd: 12.0, turns: 6, fresh: 50_000 + 1_000_000, cache_read: 900_000 + 13_000_000, cache_write: 40_000, output: 10_000 + 1_000_000, own_tokens: 15_001_000, tasks_total: 0 });
+    const chk7 = h7.sb(['check', '--record', rec7, '--step', '6', '--next', '6.5', '--reading', '15001000'], costEnv(end7));
+    expect(chk7.code).toBe(3);
+    expect(chk7.out).toContain('BUDGET_DIAG:');
+    expect(chk7.out).toContain('BUDGET_NEXT:');
+    expect(fs.existsSync(path.join(path.dirname(led7), 'stop.json'))).toBe(true);
+    expect(h7.ledger(led7).stop_history?.length).toBe(1);
+  });
+
+  test('4, 5, 6: replay-only phase lets running readers collect, non-draft queued reader reconciles before cap stop, and stage-1 readers are attributed on pre-panel stop', async () => {
+    // #4 + #5: completed phase command + resumed voices pass with a non-draft queued reader (lost mark) and a true draft queued reader + rendered reader
+    const { dir, env } = passRepo();
+    const rec = path.join(dir, '.state/rec45.md');
+    fs.mkdirSync(path.dirname(rec), { recursive: true });
+    expect(spawnSync('bash', ['-c', 'gstack-ship-budget start --record "$1" --mode observe --token-cap 10M --reading 1000', '_', rec], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 }).status).toBe(0);
+    const runDir = path.join(dir, '.state/run45');
+    // Complete phase command 1 under cap first
+    expect((await runPhase({ dir: runDir, phase: '3', commands: ['echo ok'], record: rec, cwd: dir, env: { ...env, GSTACK_SHIP_READING: '2000' }, pollMs: 20 })).exit).toBe(0);
+    const passOut = path.join(runDir, 'pv');
+    expect(spawnSync('bash', ['-c', 'gstack-review-dispatch pass --base main --out "$1" --pass pv --voices -- --depth-floor full', '_', passOut], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 }).status).toBe(0);
+    const mfPath = path.join(passOut, 'pass-manifest.json');
+    const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8'));
+    // adversarial-native is still 'queued' in manifest (lost reply after start), but host says 'working'!
+    const native = mf.readers.find((r: any) => r.reader === 'adversarial-native');
+    native.state = 'queued'; native.path = '1'; native.state_at = new Date().toISOString();
+    // queued-draft is genuinely still a draft on the host
+    mf.readers.push({ reader: 'queued-draft', role: 'specialist', stage: 'voices', state: 'queued', path: '2', title: 'ship pv queued-draft', effort: 'full', state_at: new Date().toISOString() });
+    fs.writeFileSync(mfPath, JSON.stringify(mf, null, 2));
+    const h = passHost(dir, env, { pollsToFinish: 2 });
+    h.subs.set('1', { title: native.title, prompt: 'Workspace: the checkout under review is ' + dir + '. Your shell and file tools', status: 'working', polls: 0 });
+    h.subs.set('2', { title: 'ship pv queued-draft', prompt: '', status: 'draft', polls: 0 });
+    h.tools.thread.get = async () => ({ cost: { tokens: 25_000_000, dollars: '$25.00', own: { tokens: 5_000_000 } }, tasks: [{ label: 'Subagent 1', cost: { tokens: 20_000_000 } }], tasks_total: 1 }) as never;
+    const out45 = await new AsyncFunction('tools', 'sleep', 'now', 'input', PHASE_PROGRAM)(
+      h.tools, h.sleep, h.now,
+      { dir: runDir, phase: '3', commands: ['echo ok'], record: rec, jam: 'jam_45', cwd: dir, pass: { base: 'main', out: passOut, pass: 'pv', stage: 'voices', planFlags: ['--depth-floor', 'full'], step: '11', laneModel: 'anthropic/claude-opus-5-5', models: { 'outside-voice': { model_id: 'openai/gpt-6.3-astra', reasoning_mode: 'medium' } } } },
+    );
+    // Replay-only phase did NOT stop before capy-review-pass; non-draft queued reader was reconciled & collected; draft queued reader & rendered outside-voice were NOT started!
+    expect(h.starts).toHaveLength(0);
+    expect(h.creates).toHaveLength(0);
+    expect(out45).toContain('STOP: reason=budget_exhausted');
+    expect(out45).toContain('BUDGET_DIAG:');
+    expect(out45).not.toContain('NEXT: poll');
+    const mfAfter = JSON.parse(fs.readFileSync(mfPath, 'utf8'));
+    expect(mfAfter.readers.find((r: any) => r.reader === 'adversarial-native').state).toBe('collected');
+    expect(mfAfter.readers.find((r: any) => r.reader === 'outside-voice').state).toBe('planned');
+    expect(mfAfter.readers.find((r: any) => r.reader === 'queued-draft').state).toBe('queued');
+
+    // #6: stage-1 specialist spend attributed to panel_readers on pre-panel stop before Red Team (both untruncated & truncated)
+    const { dir: dir6, env: env6 } = passRepo();
+    const rec6 = path.join(dir6, '.state/rec6.md');
+    fs.mkdirSync(path.dirname(rec6), { recursive: true });
+    const env6Base = { ...env6, GSTACK_SHIP_COST_JSON: JSON.stringify({ v: 1, tokens: 1000, own: { tokens: 1000 }, tasks_total: 0 }) };
+    expect(spawnSync('bash', ['-c', 'gstack-ship-budget start --record "$1" --mode observe --token-cap 10M --reading 1000', '_', rec6], { cwd: dir6, env: env6Base, encoding: 'utf8', timeout: 60_000 }).status).toBe(0);
+    const h6 = passHost(dir6, env6, { pollsToFinish: 1 });
+    let r6 = 0;
+    h6.tools.thread.get = async () => {
+      r6++;
+      if (r6 === 1) return { cost: { tokens: 2_000_000, dollars: '$2.00', own: { tokens: 2_000_000 } }, tasks: [], tasks_total: 0 } as never;
+      // Stage 1 specialist (path 1) spent 20M of 22M total tokens -> NOT untracked_subagent_majority!
+      return { cost: { tokens: 22_001_000, dollars: '$10.00', own: { tokens: 2_001_000 } }, tasks: [{ label: 'Subagent 1', cost: { tokens: 20_000_000 } }], tasks_total: 1 } as never;
+    };
+    const out6 = await runPass(h6, { base: 'main', out: path.join(dir6, '.state/run6/p6'), pass: 'p6', planFlags: ['--depth-floor', 'full'], record: rec6, jam: 'jam_6', step: '9' });
+    expect(out6).toContain('STOP: reason=budget_exhausted');
+    expect(diagField(out6, 'signal')).not.toBe('untracked_subagent_majority');
+    expect(diagField(out6, 'scope')).toContain('panel_readers:20000000(1)');
+    expect(diagField(out6, 'scope')).toContain('other_subagents:0(0)');
+  }, 180_000);
+
+  test('8, 9: stale stop diagnostics never overwrite newer stop.json or mutate historical cap; HEAD^{tree} separates distinct clean commits', () => {
+    // #8: stale diagnoseBudgetStop for stop A after resume + cap raise + stop B leaves stop B stop.json intact and preserves stop A cap
+    const h = fresh();
+    const rec = h.record();
+    const s = h.sb(['start', '--record', rec, '--mode', 'observe', '--token-cap', '10M', '--reading', '1000']);
+    const ledFile = h.field(s.out, 'BUDGET_RUN', 'ledger');
+    expect(h.sb(['note', '--record', rec, '--step', '6', '--reading', '12000000']).code).toBe(3);
+    const snapA = structuredClone(h.ledger(ledFile));
+    const stopIdA = snapA.stop_history![0]!.stop_id;
+    expect(h.sb(['resume', '--record', rec, '--token-cap', '30M', '--approved-by', 'owner', '--words', 'raise cap']).code).toBe(0);
+    expect(h.sb(['note', '--record', rec, '--step', '9', '--reading', '35000000']).code).toBe(3);
+    const stopBFile = path.join(path.dirname(ledFile), 'stop.json');
+    const stopBBefore = JSON.parse(fs.readFileSync(stopBFile, 'utf8'));
+    expect(stopBBefore.cap).toBe(30_000_000);
+    // Replay late diagnostics for stop A
+    diagnoseBudgetStop(ledFile, snapA, stopIdA, 'note', '6', '6.5', { cwd: h.repo, env: h.env });
+    const stopBAfter = JSON.parse(fs.readFileSync(stopBFile, 'utf8'));
+    expect(stopBAfter.stop_id).toBe(stopBBefore.stop_id);
+    expect(stopBAfter.cap).toBe(30_000_000);
+    const rowA = h.ledger(ledFile).stop_history!.find((x: any) => x.stop_id === stopIdA)!;
+    expect(rowA.cap).toBe(10_000_000);
+
+    // #9: HEAD^{tree} distinguishes two different clean commits while keeping empty commits identical
+    const h9 = fresh();
+    const wt1 = wtreeFingerprint(h9.repo);
+    expect(spawnSync('git', ['commit', '--allow-empty', '-m', 'empty'], { cwd: h9.repo, env: h9.env, timeout: 15_000 }).status).toBe(0);
+    const wtEmpty = wtreeFingerprint(h9.repo);
+    expect(wtEmpty).toBe(wt1);
+    fs.writeFileSync(path.join(h9.repo, 'app.ts'), 'export const x = 99;\n');
+    expect(spawnSync('git', ['commit', '-am', 'substantive'], { cwd: h9.repo, env: h9.env, timeout: 15_000 }).status).toBe(0);
+    const wtCommit2 = wtreeFingerprint(h9.repo);
+    expect(wtCommit2).not.toBe(wt1);
+  });
 });

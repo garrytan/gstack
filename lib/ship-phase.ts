@@ -160,13 +160,14 @@ function start(cmd: string, log: string, cwd: string, env: NodeJS.ProcessEnv): n
   return child.pid;
 }
 
-function ledgerForRecord(record: string | undefined, env: NodeJS.ProcessEnv): string | null {
-  if (!record || !parseRecordBlock(record)?.ledger) return null;
-  try { return ledgerFileFor({ record }, env); } catch { return null; }
+function ledgerForRecord(record: string | undefined, env: NodeJS.ProcessEnv): { file: string | null; error?: string } {
+  if (!record || !parseRecordBlock(record)?.ledger) return { file: null };
+  try { return { file: ledgerFileFor({ record }, env) }; }
+  catch (e: any) { return { file: null, error: e?.message ?? String(e) }; }
 }
 
 function readEpoch(record: string | undefined, env: NodeJS.ProcessEnv): number | null {
-  const file = ledgerForRecord(record, env);
+  const { file } = ledgerForRecord(record, env);
   if (!file) return null;
   try { return readLedger(file).meter.epoch; } catch { return null; }
 }
@@ -197,29 +198,24 @@ export async function runPhase(o: RunOpts): Promise<PhaseOut> {
     j.entries.length = firstChanged;
   }
 
-  const hasPendingStart = o.commands.some((c, i) => BUDGET_START_RE.test(c) && j.entries[i]?.state !== 'done');
-  const firstPending = o.commands.findIndex((_, i) => j.entries[i]?.state !== 'done');
-  const firstEntry = firstPending >= 0 ? j.entries[firstPending] : undefined;
-  const activePoll = firstEntry?.state === 'running' && (alive(firstEntry.pid) || fs.existsSync(`${firstEntry.log}.exit`));
-  let capChecked = false;
   const runCapCheck = (idx: number): PhaseOut | null => {
-    const ledgerFile = ledgerForRecord(o.record, o.env);
-    if (!ledgerFile) return null;
-    capChecked = true;
+    const resolved = ledgerForRecord(o.record, o.env);
+    if (resolved.error) return { stdout: [...out, `STOP: phase ${o.phase}: cannot read budget ledger (${resolved.error}); fix or rebuild the ledger before running commands`], exit: 3 };
+    if (!resolved.file) return null;
     const prev = idx >= 0 ? j.entries[idx] : undefined;
     const key = idx >= 0 && o.commands[idx] ? cmdKey(o.commands[idx]!) : '';
     const isRetry = prev?.state === 'failed' || (!!key && (j.attempts ?? []).some(a => a.cmd_key === key && a.exit !== 0));
-    const guard = checkCapGuard(
-      ledgerFile,
-      { boundary: isRetry ? 'phase_retry' : 'phase_start', allowEnvFallback: true, phaseDir: phaseRoot, checkTime: { phase: o.phase, cwd: o.cwd } },
-      { cwd: o.cwd, env: o.env },
-    );
-    return guard.exit === 3 ? { stdout: [...out, ...guard.stdout], exit: 3 } : null;
+    try {
+      const guard = checkCapGuard(
+        resolved.file,
+        { boundary: isRetry ? 'phase_retry' : 'phase_start', allowEnvFallback: true, phaseDir: phaseRoot, checkTime: { phase: o.phase, cwd: o.cwd } },
+        { cwd: o.cwd, env: o.env },
+      );
+      return guard.exit === 3 ? { stdout: [...out, ...guard.stdout], exit: 3 } : null;
+    } catch (e: any) {
+      return { stdout: [...out, `STOP: phase ${o.phase}: cannot read budget ledger (${e?.message ?? String(e)}); fix or rebuild the ledger before running commands`], exit: 3 };
+    }
   };
-  if (!hasPendingStart && !activePoll) {
-    const blocked = runCapCheck(firstPending);
-    if (blocked) return blocked;
-  }
 
   for (let i = 0; i < n; i++) {
     const cmd = o.commands[i]!;
@@ -227,7 +223,7 @@ export async function runPhase(o: RunOpts): Promise<PhaseOut> {
     let e = j.entries[i];
     if (e?.state === 'done') { out.push(`RAN: ${k} exit=0 (done earlier)`, ...replayLines(e.lines ?? [])); continue; }
     if (!e || e.state === 'failed' || (e.state === 'running' && !alive(e.pid) && !fs.existsSync(`${e.log}.exit`))) {
-      if (!capChecked && !BUDGET_START_RE.test(cmd)) {
+      if (!BUDGET_START_RE.test(cmd)) {
         const blocked = runCapCheck(i);
         if (blocked) return blocked;
       }
@@ -251,7 +247,7 @@ export async function runPhase(o: RunOpts): Promise<PhaseOut> {
     e.exit = code; e.ended = new Date().toISOString(); e.lines = resultLines(text); e.state = code === 0 ? 'done' : 'failed';
     if (BUDGET_START_RE.test(cmd)) {
       if (code === 0) {
-        const lf = ledgerForRecord(o.record, o.env);
+        const { file: lf } = ledgerForRecord(o.record, o.env);
         if (lf) try { mutateLedger(lf, o.env, l => { l.phase_dir = phaseRoot; }); } catch { /* best effort */ }
       }
     } else if (o.record) {

@@ -8,6 +8,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import * as crypto from 'node:crypto';
 import { createHash } from 'node:crypto';
 import { spawnSync } from './spawn-sync';
 import { callLogFile, countLoggedCalls, pendingRow, readCallLog } from './ship-call-log';
@@ -110,6 +111,10 @@ export function parseCostSnapshot(raw: string | undefined, expectedReading?: num
     const pm = o.panel_matched as Record<string, unknown>;
     if (!isNonNegInt(pm.n) || !isNonNegInt(pm.tokens) || pm.tokens > o.tokens) return null;
     snap.panel_matched = { n: pm.n, tokens: pm.tokens };
+  }
+  if (o.panel_unmatched !== undefined && o.panel_unmatched !== null) {
+    if (!isNonNegInt(o.panel_unmatched)) return null;
+    snap.panel_unmatched = o.panel_unmatched;
   }
   return snap;
 }
@@ -265,14 +270,15 @@ function git(cwd: string, args: string[]): { ok: boolean; out: string } {
 }
 
 function readGitWtree(cwd: string): { wtree: string | null; dirty: boolean; untrackedCount: number } {
+  const tree = git(cwd, ['rev-parse', 'HEAD^{tree}']);
   const st = git(cwd, ['status', '--porcelain=v1', '-uall']);
   const df = git(cwd, ['diff', 'HEAD']);
   const un = git(cwd, ['ls-files', '--others', '--exclude-standard', '-z']);
   const files = un.ok ? un.out.split('\0').filter(Boolean).sort() : [];
   const dirty = st.ok ? st.out.trim().length > 0 : true;
-  if (!st.ok || !df.ok || !un.ok) return { wtree: null, dirty, untrackedCount: files.length };
+  if (!tree.ok || !st.ok || !df.ok || !un.ok) return { wtree: null, dirty, untrackedCount: files.length };
   const h = createHash('sha256');
-  h.update('STATUS\0').update(st.out).update('\0DIFF\0').update(df.out).update('\0UNTRACKED\0');
+  h.update('TREE\0').update(tree.out.trim()).update('\0STATUS\0').update(st.out).update('\0DIFF\0').update(df.out).update('\0UNTRACKED\0');
   for (const rel of files) {
     h.update(rel).update('\0');
     try {
@@ -361,7 +367,7 @@ export interface ScopeFacts {
   scope_str: string;
 }
 
-export function computeScope(l: Ledger, runTokens: number, cost: RunCost): ScopeFacts {
+export function computeScope(l: Ledger, runTokens: number, cost: RunCost, boundary?: StopBoundary): ScopeFacts {
   if (l.meter_scope === 'tree') {
     return {
       mode: 'tree', own_tokens: null, panel_tokens: null, panel_readers: 0, panel_kind: 'none',
@@ -372,6 +378,9 @@ export function computeScope(l: Ledger, runTokens: number, cost: RunCost): Scope
   const own = cost.own_tokens;
   const totalSub = own !== null && runTokens >= own ? runTokens - own : null;
   const readerNotes = (l.notes ?? []).filter(n => n.readers);
+  const lastSnap = boundary === 'pre_panel' && l.cost_snapshot?.last?.epoch === l.meter.epoch ? l.cost_snapshot.last.snapshot : null;
+  const inFlightMatched = lastSnap?.panel_matched ?? null;
+  const inFlightUnmatched = lastSnap?.panel_unmatched ?? 0;
   let panelKind: ScopeFacts['panel_kind'] = 'none';
   let panelTokens: number | null = 0;
   let panelReaders = 0;
@@ -388,6 +397,18 @@ export function computeScope(l: Ledger, runTokens: number, cost: RunCost): Scope
       panelTokens = readerNotes.reduce((s, n) => s + n.readers!.tokens, 0);
       panelReaders = readerNotes.reduce((s, n) => s + n.readers!.n, 0);
       otherTokens = null;
+    }
+  }
+  if (inFlightUnmatched > 0) {
+    panelKind = 'window_upper_bound';
+    panelReaders += inFlightUnmatched;
+    otherTokens = null;
+  } else if (inFlightMatched && inFlightMatched.n > 0) {
+    panelTokens = (panelTokens ?? 0) + inFlightMatched.tokens;
+    panelReaders += inFlightMatched.n;
+    if (panelKind !== 'window_upper_bound') {
+      panelKind = 'matched';
+      otherTokens = totalSub !== null && totalSub >= panelTokens ? totalSub - panelTokens : null;
     }
   }
   const otherCount = panelKind === 'window_upper_bound' || cost.tasks_delta === null ? null : Math.max(0, cost.tasks_delta - panelReaders);
@@ -532,7 +553,7 @@ export function diagnoseBudgetStop(
   const t = tally(l);
   const runTokens = t.used;
   const cost = computeRunCost(l);
-  const scope = computeScope(l, runTokens, cost);
+  const scope = computeScope(l, runTokens, cost, boundary);
   const streak = inspectPhaseJournals(l);
   const diff = computeGitDiff(ctx.cwd, l.git_start);
   const activeMin = Math.floor(runClock(l, ctx.env, nowMs).active);
@@ -594,15 +615,19 @@ export function diagnoseBudgetStop(
     attribution: { kind: 'run_aggregate_only', per_test: 'unknown' },
   };
 
+  const payloadJson = JSON.stringify(payload, null, 2) + '\n';
   let stateFile = stopFile;
-  try { writePrivate(stopFile, JSON.stringify(payload, null, 2) + '\n'); } catch { stateFile = 'unavailable'; }
-
   try {
     withFileLock(ledgerFile, () => {
       const cur = readLedger(ledgerFile);
       const list = (cur.stop_history ??= []);
+      const latest = list.at(-1);
+      const isCurrent = (!latest || latest.stop_id === stopId) && cur.stopped?.reason === 'budget_exhausted';
+      if (isCurrent) {
+        try { writePrivate(stopFile, payloadJson); } catch { stateFile = 'unavailable'; }
+      }
       const row: StopHistoryEntry = {
-        stop_id: stopId, at, reason: 'budget_exhausted', boundary, step, next, used: runTokens, cap: cur.cap, signal,
+        stop_id: stopId, at, reason: 'budget_exhausted', boundary, step, next, used: runTokens, cap: l.cap, signal,
         run_list_usd: cost.list_usd, cost_kind: cost.cost_kind, cache_read_pct: cacheReadPct,
         other_subagents_pct: scope.other_subagents_pct, non_cache_pct: nonCachePct,
         same_tree_failures: streak.same_tree, same_sig_failures: streak.same_sig, active_min: activeMin,
@@ -611,7 +636,7 @@ export function diagnoseBudgetStop(
       if (idx >= 0) list[idx] = row; else list.push(row);
       writeLedger(cur, ctx.env, { skipRecordBlock: true });
     });
-  } catch { /* post-lock enrichment must never cancel the durable stop */ }
+  } catch { stateFile = 'unavailable'; }
 
   const runUsdStr = formatUsd(cost.list_usd, cost.cost_kind);
   const threadUsdStr = cost.thread_total_usd !== null ? `$${cost.thread_total_usd.toFixed(2)}` : 'unknown';
@@ -623,6 +648,13 @@ export function diagnoseBudgetStop(
   const diagLine = `BUDGET_DIAG: signal=${signal} run_usd=${runUsdStr}(thread_total=${threadUsdStr}) tokens=${tokStr} scope=${scope.scope_str} streak=${streakStr} last_verified=${lastVerified} diff=${diffStr} active_min=${activeMin} idle_gaps=${idleGaps ?? 'unknown'} attribution=run_aggregate_only(per_test=unknown) state=${stateFile}`;
   const nextLine = `BUDGET_NEXT: ${nextAdvice(signal, streak, scope, cacheReadPct, nonCachePct, lastVerified, stateFile === 'unavailable' ? 'the ledger' : stateFile)}`;
   return { diagLine, nextLine, stateFile };
+}
+
+export interface PendingDiag { file: string; snapshot: Ledger; stopId: string; boundary: StopBoundary; step: string; next: string }
+export function recordBudgetStop(l: Ledger, boundary: StopBoundary, step: string, next: string): string {
+  const stopId = `stop-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+  (l.stop_history ??= []).push({ stop_id: stopId, at: l.stopped?.at ?? new Date().toISOString(), reason: 'budget_exhausted', boundary, step, next, used: tally(l).used, cap: l.cap });
+  return stopId;
 }
 
 /** Splice post-lock BUDGET_DIAG and BUDGET_NEXT lines into a stop output block, preserving TREE_METER and GSTACK_RESULT placement. */

@@ -76,7 +76,7 @@ export interface ScopeCost { tokens: number; list_usd?: number | null; charged_u
 export interface CostSnapshot {
   v: 1; tokens: number; list_usd?: number | null; charged_usd?: number | null; turns?: number | null;
   token_kinds?: TokenKinds | null; own?: ScopeCost | null; tasks_total?: number | null;
-  panel_matched?: { n: number; tokens: number } | null; cost_kind?: 'host' | 'claude_est';
+  panel_matched?: { n: number; tokens: number } | null; panel_unmatched?: number; cost_kind?: 'host' | 'claude_est';
 }
 export interface BoundSnapshot { epoch: number; source?: string; reading: number; snapshot: CostSnapshot }
 export interface CarriedCost { list_usd: number | null; charged_usd: number | null; turns: number | null; token_kinds: TokenKinds | null; own_tokens: number | null; tasks_delta: number | null; cost_kind?: 'host' | 'claude_est' }

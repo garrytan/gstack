@@ -27,7 +27,7 @@ import { callLogFile, countLoggedCalls, loggedCallsLine, readCallLog } from './s
 import { callsLine, countCalls } from './ship-calls';
 import { callsSince, gitToplevel, runClock, STOP_FILE, TIME_LIMIT_MIN, timeStop } from './ship-clock';
 import { claudeConfigDir, claudeCostSnapshot, loadMeterState, newMeterState, nonceSessions, readClaudeUsage, saveMeterState, sessionJournals } from './claude-usage';
-import { attachBudgetDiag, buildCloseSummary, captureGitStart, closeCostEpoch, computeRunCost, evaluateCapCandidate, initCostBaseline, parseCostSnapshot, updateCostLast } from './ship-budget-diag';
+import { attachBudgetDiag, buildCloseSummary, captureGitStart, closeCostEpoch, computeRunCost, evaluateCapCandidate, initCostBaseline, parseCostSnapshot, recordBudgetStop, updateCostLast, type PendingDiag } from './ship-budget-diag';
 
 export type Opts = Record<string, string | true>;
 export interface Outcome { stdout: string[]; exit: number }
@@ -378,13 +378,6 @@ const sameFile = (a: string, b: string) => {
  * stop and exits 3. A re-attached run keeps its own cap unless this start asks for a stricter one (asked: the cap it asked for), which
  * applies before that check; raising or removing a cap is resume's, with the owner's words.
  */
-interface PendingDiag { file: string; snapshot: Ledger; stopId: string; boundary: StopBoundary; step: string; next: string }
-function recordBudgetStop(l: Ledger, boundary: StopBoundary, step: string, next: string): string {
-  const stopId = `stop-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
-  (l.stop_history ??= []).push({ stop_id: stopId, at: l.stopped?.at ?? new Date().toISOString(), reason: 'budget_exhausted', boundary, step, next, used: tally(l).used, cap: l.cap });
-  return stopId;
-}
-
 function reattach(l: Ledger, o: Opts, ctx: Ctx, asked: number | null | undefined, tree: boolean, onDiag?: (d: PendingDiag) => void): Outcome {
   if (tree) l.meter_scope = 'tree';
   const head = [`BUDGET_RUN: id=${l.run} ledger=${l.file}`];
@@ -474,7 +467,8 @@ export function cmdCheck(argv: string[], ctx: Ctx): Outcome {
   const step = parseStep(str(o, 'step'));
   const next = parseNext(str(o, 'next'));
   const returned = (str(o, 'returned') ?? '').split(',').filter(Boolean);
-  return mutateLedger(ledgerFileFor({ run: str(o, 'run'), record: str(o, 'record') }, ctx.env), ctx.env, l => {
+  let pendingDiag: PendingDiag | undefined;
+  const res = mutateLedger(ledgerFileFor({ run: str(o, 'run'), record: str(o, 'record') }, ctx.env), ctx.env, l => {
     if (l.closed_at) throw usageError(`run ${l.run} is closed`);
     if (l.stopped) return { stdout: [budgetLine(l, { call: null, next: l.stopped.next, projected: 0, verdict: 'stop' }), `STOP: reason=${l.stopped.reason} at Step ${l.stopped.step}; resume first: gstack-ship-budget resume --record ${l.record}`, `GSTACK_RESULT: skill=ship status=incomplete run=${l.dir}`], exit: 3 };
     const back = returned.map(id => l.reservations.find(r => r.id === id && r.kind === 'dispatch'));
@@ -484,7 +478,9 @@ export function cmdCheck(argv: string[], ctx: Ctx): Outcome {
     const notes: string[] = [];
     const lastBefore = l.meter.last;
     const dispatched = dispatchedOpt(o, lastBefore);
-    const call = readMeter(l, o, true, notes);
+    const snap: { value: CostSnapshot | null; env: NodeJS.ProcessEnv } = { value: null, env: ctx.env };
+    const call = readMeter(l, o, true, notes, snap);
+    updateCostLast(l, snap.value);
     const fresh = freshReading(l, o);
     for (const r of l.reservations) {
       const done = r.kind === 'step' ? r.state === 'open' : r.kind === 'dispatch' && (back.includes(r) || (next.kind === 'step' && r.state === 'consumed'));
@@ -493,8 +489,13 @@ export function cmdCheck(argv: string[], ctx: Ctx): Outcome {
     const drift = fresh ? measureSettled(l, next.kind === 'step') : [];
     if (l.parent && next.kind === 'step' && SHIP_STEPS.indexOf(step as any) >= SHIP_STEPS.indexOf(l.parent.from as any)) l.steps_done = [...new Set([...(l.steps_done ?? []), step])];
     const out = decide(l, step, next, call, false, runtimeRaw === undefined ? undefined : Number(runtimeRaw));
+    const st = (l as Ledger).stopped;
+    if (out.exit === 3 && l.mode === 'observe' && st?.reason === 'budget_exhausted') {
+      pendingDiag = { file: l.file, snapshot: structuredClone(l), stopId: recordBudgetStop(l, 'note', step, st.next), boundary: 'note', step, next: st.next };
+    }
     return { stdout: [...notes, ...drift, ...out.stdout], exit: out.exit };
   });
+  return pendingDiag ? { ...res, stdout: attachBudgetDiag(pendingDiag.file, pendingDiag.snapshot, pendingDiag.stopId, pendingDiag.boundary, pendingDiag.step, pendingDiag.next, res.stdout, ctx) } : res;
 }
 
 export function cmdSettle(argv: string[], ctx: Ctx, release = false): Outcome {
@@ -746,42 +747,37 @@ function rebuildLedger(file: string, record: string | undefined, ctx: Ctx, o: Op
   writeLedger(l, ctx.env);
 }
 
-export interface CapCheckOpts {
-  step?: string; boundary: StopBoundary; reading?: number; credits?: number;
-  allowEnvFallback?: boolean; phaseDir?: string; returnContinueLine?: boolean; checkTime?: { phase: string; cwd: string };
-}
+export interface CapCheckOpts { step?: string; boundary: StopBoundary; reading?: number; credits?: number; allowEnvFallback?: boolean; phaseDir?: string; returnContinueLine?: boolean; checkTime?: { phase: string; cwd: string } }
 
-/** Shared read-only-unless-stopping cap guard (used by check-cap and runPhase); diagnostics run strictly post-lock. */
+/** Read-only-unless-stopping cap guard (used by check-cap and runPhase); writes only on real state transitions. */
 export function checkCapGuard(file: string, opts: CapCheckOpts, ctx: Ctx): Outcome & { closed?: boolean } {
   let pendingDiag: PendingDiag | undefined;
-  let closed = false;
-  const res = mutateLedger(file, ctx.env, l => {
-    if (l.closed_at) { closed = true; return { stdout: [], exit: 0 }; }
+  const res = withFileLock(file, (): Outcome & { closed?: boolean } => {
+    const l = readLedger(file);
+    if (l.closed_at) return { stdout: [], exit: 0, closed: true };
     if (l.stopped) {
-      const stdout = opts.checkTime
-        ? [`STOP: run ${l.run} stopped (${l.stopped.reason}) at Step ${l.stopped.step}; nothing ran; resume first: gstack-ship-budget resume --record ${l.record}`, `GSTACK_RESULT: skill=ship status=incomplete run=${l.dir}`]
-        : [budgetLine(l, { call: null, next: l.stopped.next, projected: 0, verdict: 'stop' }), `STOP: reason=${l.stopped.reason} at Step ${l.stopped.step}; resume first: gstack-ship-budget resume --record ${l.record}`, `GSTACK_RESULT: skill=ship status=incomplete run=${l.dir}`];
-      return { stdout, exit: 3 };
+      const lead = opts.checkTime ? `STOP: run ${l.run} stopped (${l.stopped.reason}) at Step ${l.stopped.step}; nothing ran` : `STOP: reason=${l.stopped.reason} at Step ${l.stopped.step}`;
+      const pre = opts.checkTime ? [] : [budgetLine(l, { call: null, next: l.stopped.next, projected: 0, verdict: 'stop' })];
+      return labelScope(l, { stdout: [...pre, `${lead}; resume first: gstack-ship-budget resume --record ${l.record}`, `GSTACK_RESULT: skill=ship status=incomplete run=${l.dir}`], exit: 3 });
     }
-    if (opts.phaseDir) l.phase_dir = opts.phaseDir;
-    if (opts.checkTime) {
-      const ts = timeStop(l, opts.checkTime.cwd, `Phase ${opts.checkTime.phase}`, ctx.env, Date.now(), `resume, then rerun Phase ${opts.checkTime.phase}`);
-      if (ts) return { stdout: ts, exit: 3 };
-    }
+    const phaseChanged = !!opts.phaseDir && l.phase_dir !== opts.phaseDir;
+    if (phaseChanged) l.phase_dir = opts.phaseDir;
+    const ts = opts.checkTime ? timeStop(l, opts.checkTime.cwd, `Phase ${opts.checkTime.phase}`, ctx.env, Date.now(), `resume, then rerun Phase ${opts.checkTime.phase}`) : null;
+    if (ts) { writeLedger(l, ctx.env); return labelScope(l, { stdout: ts, exit: 3 }); }
     const ev = evaluateCapCandidate(l, opts, ctx.env);
-    if (!ev.over) return { stdout: opts.returnContinueLine ? [...(ev.warn ? [ev.warn] : []), budgetLine(l, { call: null, next: opts.step ?? '-', projected: 0, verdict: 'continue' })] : [], exit: 0 };
+    if (!ev.over) {
+      if (phaseChanged) writeLedger(l, ctx.env, { skipRecordBlock: true });
+      return labelScope(l, { stdout: opts.returnContinueLine ? [...(ev.warn ? [ev.warn] : []), budgetLine(l, { call: null, next: opts.step ?? '-', projected: 0, verdict: 'continue' })] : [], exit: 0 });
+    }
     ev.apply?.(l);
-    const noteDone = canonicalStep(l.notes?.at(-1)?.step), stepDone = canonicalStep(l.steps_done?.at(-1));
-    const doneStep = noteDone && stepDone ? ((SHIP_STEPS as readonly string[]).indexOf(stepDone) > (SHIP_STEPS as readonly string[]).indexOf(noteDone) ? stepDone : noteDone) : (noteDone ?? stepDone);
-    const optStep = canonicalStep(opts.step);
-    const step = optStep ?? doneStep ?? '1';
-    const next = optStep ?? (doneStep ? (nextShipStep(doneStep) ?? '-') : '1');
+    const nDone = canonicalStep(l.notes?.at(-1)?.step), sDone = canonicalStep(l.steps_done?.at(-1));
+    const done = nDone && sDone ? ((SHIP_STEPS as readonly string[]).indexOf(sDone) > (SHIP_STEPS as readonly string[]).indexOf(nDone) ? sDone : nDone) : (nDone ?? sDone);
+    const opt = canonicalStep(opts.step), step = opt ?? done ?? '1', next = opt ?? (done ? (nextShipStep(done) ?? '-') : '1');
     const lines = stopLines(l, { call: null, next, step, projected: 0, reason: 'budget_exhausted', completed: false, observed: true });
-    const stopId = recordBudgetStop(l, opts.boundary, step, next);
-    pendingDiag = { file: l.file, snapshot: structuredClone(l), stopId, boundary: opts.boundary, step, next };
-    return { stdout: [...(ev.warn ? [ev.warn] : []), ...lines], exit: 3 };
+    pendingDiag = { file: l.file, snapshot: structuredClone(l), stopId: recordBudgetStop(l, opts.boundary, step, next), boundary: opts.boundary, step, next };
+    writeLedger(l, ctx.env);
+    return labelScope(l, { stdout: [...(ev.warn ? [ev.warn] : []), ...lines], exit: 3 });
   });
-  if (closed) return { stdout: [], exit: 0, closed: true };
   return pendingDiag ? { ...res, stdout: attachBudgetDiag(pendingDiag.file, pendingDiag.snapshot, pendingDiag.stopId, pendingDiag.boundary, pendingDiag.step, pendingDiag.next, res.stdout, ctx) } : res;
 }
 
