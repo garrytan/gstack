@@ -1,15 +1,19 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from './spawn-sync';
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { deriveReviewStatus, isCriticalFinding, isOpenByAction, isOpenFinding, readJsonl } from './headless-artifacts';
 import { resultLine, type ResultCodeName } from './result-codes';
 import { recordFinishProof } from './review-finish-proof';
-import { isWellFormedBareLedgerId, parsePassQualifiedLedgerId } from './review-ledger-id';
-import { thisRunOwner } from './ship-run-record';
+import { ledgerBlockers, readLedger, verify } from './review-ledger';
+import { isWellFormedBareLedgerId, parsePassQualifiedLedgerId, positivePassNumber } from './review-ledger-id';
+import { verifySlices } from './review-slices';
+import { readRunRecord, thisRunOwner } from './ship-run-record';
 
 const EDGE_CASE_AUDIT_SKILLS = new Set(['adversarial-review', 'edge-case-audit']);
 const DIFF_REVIEWS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review', 'design-review-lite', 'ship']);
+const SHIP_LOOP_SKILLS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'review-late-defer']);
+const LEDGER_EVENT_KINDS = new Set(['rendered', 'sent', 'output', 'judgment', 'judge', 'program', 'quarantined', 'fetch-sweep', 'cancelled']);
 const isEdgeCaseAuditSkill = (skill: unknown): boolean => typeof skill === 'string' && EDGE_CASE_AUDIT_SKILLS.has(skill);
 const sameReviewSkill = (a: unknown, b: unknown): boolean => (typeof a === 'string' && a === b) || (isEdgeCaseAuditSkill(a) && isEdgeCaseAuditSkill(b));
 const SHARED_LIBS_COVERAGE_VERSION = 1;
@@ -282,34 +286,152 @@ export function validateFindingLedgerIds(findings: unknown, rec?: { skill?: unkn
   );
 }
 
-/**
- * B7: derive status/unresolved/issues_found/critical_gaps from a findings file
- * (lib/headless-artifacts.ts `findings` rows or review findings with
- * severity + disposition/action). A claimed value that disagrees rejects the
- * row with REVIEW_STATUS_MISMATCH; the file is the record, never the claim.
- */
+export const isLedgerEventRow = (row: unknown): boolean => record(row) && typeof row.event === 'string' && LEDGER_EVENT_KINDS.has(row.event);
+export const isRawMergedRow = (row: unknown): boolean => record(row) && typeof row.id === 'string' && typeof row.reader === 'string' &&
+  typeof row.label === 'string' && typeof row.raw === 'string' && typeof row.output_sha256 === 'string' &&
+  row.action === undefined && row.disposition === undefined && row.status === undefined;
+
+const parsePassDirNo = (name: string): number | undefined => { const m = /^p(\d+)(?:-voices)?$/i.exec(name); return m ? positivePassNumber(Number(m[1])) : undefined; };
+
+export interface PassLedgerInspection {
+  passDir: string; dirName: string; passNumber?: number; isVoicesDir: boolean; ledgerClean: boolean;
+  tree?: string; treeMismatch: boolean; listedStages: number; requiredReaders: string[]; verifiedReaders: string[];
+  missingReaders: string[]; collectedFindings: number; errors: string[]; ok: boolean;
+}
+
+export function inspectPassLedger(ledgerPath: string, opts?: { scope?: 'review' | 'voices' | 'full'; siblingVoicesLedger?: string }): PassLedgerInspection {
+  const abs = resolve(ledgerPath), passDir = dirname(abs), dirName = basename(passDir);
+  const dirPass = parsePassDirNo(dirName), isVoicesDir = /-voices$/i.test(dirName), errors: string[] = [];
+  const events = readLedger(abs), v = verify(abs), slices = verifySlices(events, v.rows);
+  const newestExcl = new Map(events.filter(e => e.event === 'rendered' && e.role && e.role !== 'fix-check').map(e => [String(e.reader), typeof e.exclude === 'string' ? e.exclude : 'none'] as const));
+  const exclVals = [...new Set(newestExcl.values())], mixedExclude = exclVals.some(d => d !== 'none') && exclVals.length > 1;
+  const briefMatch = v.rows.filter(r => r.kind === 'BRIEF' && r.status === 'MATCH').length;
+  const ledgerClean = v.briefs > 0 && briefMatch > 0 && v.clean && !mixedExclude && slices.every(r => r.status === 'MATCH');
+  const treeShaOf = (v: unknown) => { const s = typeof v === 'string' ? v.trim().split(/\s+/)[0] ?? '' : ''; return HASH.test(s) ? s : undefined; };
+  const trees = [...new Set(events.filter(e => e.event === 'rendered').map(e => treeShaOf(e.tree)))];
+  const treeMismatch = trees.length !== 1 || trees[0] === undefined || events.some(e => e.event === 'output' && e.tree_ok === false);
+  const tree = treeMismatch ? undefined : trees[0];
+  const collectedFindings = events.reduce((n, e) => n + (e.event === 'output' && Array.isArray(e.ids) ? e.ids.length : 0), 0);
+  let passNumber = dirPass, listedStages = v.briefs;
+  const requiredReaders: string[] = [], verifiedReaders: string[] = [], missingReaders: string[] = [];
+  const briefStatus = (rows: typeof v.rows, reader: string) => rows.filter(r => r.kind === 'BRIEF' && (r.reader === reader || r.reader.startsWith(`${reader}@`))).at(-1)?.status;
+  const mfPath = join(passDir, 'pass-manifest.json');
+  if (existsSync(mfPath)) {
+    let mf: Record<string, any> | null = null;
+    try { mf = JSON.parse(readFileSync(mfPath, 'utf8')); } catch { errors.push(`${mfPath}: unreadable or malformed pass-manifest.json`); }
+    if (record(mf) && Array.isArray(mf.readers)) {
+      const mfPass = typeof mf.pass === 'string' ? parsePassDirNo(mf.pass) : undefined;
+      if (dirPass !== undefined && mfPass !== undefined && dirPass !== mfPass) errors.push(`pass mismatch between directory ${dirName} and manifest ${mf.pass}`);
+      passNumber = mfPass ?? dirPass;
+      listedStages = mf.readers.length;
+      const superseded = new Set(mf.readers.map((r: any) => r?.retry_of).filter((x: unknown): x is string => typeof x === 'string'));
+      const active = mf.readers.filter((r: any) => record(r) && typeof r.reader === 'string' && !r.prompt_file && !r.superseded_by && !superseded.has(r.reader));
+      const scope = opts?.scope ?? (mf.voices_only ? 'voices' : 'full');
+      const stages = new Set<string>(scope === 'voices' || mf.voices_only ? ['voices'] : ['specialists', 'red-team']);
+      if (scope === 'full' || (scope === 'review' && (mf.next === 'targeted' || mf.next === 'fix-check' || active.some((r: any) => r.stage === 'voices' && r.state !== 'planned') || events.some(e => active.some((r: any) => r.stage === 'voices' && e.reader === r.reader))))) stages.add('voices');
+      const sib = scope === 'full' && opts?.siblingVoicesLedger && existsSync(opts.siblingVoicesLedger) && tree ? inspectPassLedger(opts.siblingVoicesLedger, { scope: 'voices' }) : null;
+      const sibRows = sib && sib.ledgerClean && !sib.treeMismatch && sib.tree === tree ? verify(opts!.siblingVoicesLedger!).rows : undefined;
+      for (const r of active.filter((x: any) => stages.has(String(x.stage)))) {
+        requiredReaders.push(r.reader);
+        const st = r.state === 'failed' ? 'FAILED' : (briefStatus(v.rows, r.reader) ?? (r.stage === 'voices' && sibRows ? briefStatus(sibRows, r.reader) : undefined));
+        (st === 'MATCH' || (r.role === 'outside-voice' && st === 'UNAVAILABLE') ? verifiedReaders : missingReaders).push(r.reader);
+      }
+    }
+  } else {
+    for (const reader of [...new Set(v.rows.filter(r => r.kind === 'BRIEF').map(r => r.reader.split('@')[0]!))]) {
+      requiredReaders.push(reader);
+      const st = briefStatus(v.rows, reader);
+      (st === 'MATCH' || (reader.startsWith('outside-voice') && st === 'UNAVAILABLE') ? verifiedReaders : missingReaders).push(reader);
+    }
+  }
+  if (!v.briefs) errors.push('dispatch ledger has no rendered briefs');
+  else if (!briefMatch) errors.push('dispatch ledger has no verified MATCH reader');
+  if (!ledgerClean) errors.push('dispatch ledger failed verify (dirty, unjudged, or mismatched brief/output/slice)');
+  if (treeMismatch) errors.push('dispatch ledger briefs have missing or mismatched git tree');
+  if (missingReaders.length) errors.push(`missing required reader(s): ${missingReaders.join(', ')} (${verifiedReaders.length}/${requiredReaders.length} required verified, ${listedStages} listed)`);
+  return { passDir, dirName, passNumber, isVoicesDir, ledgerClean, tree, treeMismatch, listedStages, requiredReaders, verifiedReaders, missingReaders, collectedFindings, errors, ok: errors.length === 0 };
+}
+
+function checkDerivedMismatches(rec: Record<string, any>, derived: ReturnType<typeof deriveReviewStatus>): void {
+  const mismatches = DERIVED_KEYS.filter(key => rec[key] !== undefined && rec[key] !== derived[key]).map(key => `claimed ${key} ${JSON.stringify(rec[key])}, findings file has ${JSON.stringify(derived[key])}`);
+  if (mismatches.length) throw new ReviewLogError('REVIEW_STATUS_MISMATCH', `review-log: status mismatch: ${mismatches.join('; ')} (${derived.findings_open} open of ${derived.findings_total}) (REVIEW_STATUS_MISMATCH)`);
+}
+
 export function deriveFromFindings(rec: Record<string, any>, findingsPath: string, sessionKind?: string): Record<string, any> {
   let read;
   try { read = readJsonl(findingsPath); }
   catch (e: any) { throw new ReviewLogError('ARTIFACT_MISSING', resultLine('review-log', 'ARTIFACT_MISSING', `${findingsPath}: ${e.message}`)); }
   if (read.errors.length) throw new ReviewLogError('ARTIFACT_MALFORMED_JSONL', resultLine('review-log', 'ARTIFACT_MALFORMED_JSONL', `${read.errors[0]!.path}: ${read.errors[0]!.message}`));
+  const abs = resolve(findingsPath), name = basename(abs);
+  if (read.rows.some(isRawMergedRow) || (name === 'merged.jsonl' && read.rows.length > 0 && read.rows.every(r => record(r) && r.action === undefined && r.disposition === undefined && r.status === undefined))) {
+    throw new ReviewLogError('REVIEW_STATUS_MISMATCH', `review-log: --findings ${findingsPath} holds raw collected merged.jsonl lines (${read.rows.length}), not adjudicated findings with dispositions; classify and adjudicate findings before logging (REVIEW_STATUS_MISMATCH)`);
+  }
+  if (name === 'review-ledger.jsonl' || (read.rows.length > 0 && read.rows.every(isLedgerEventRow))) {
+    const info = inspectPassLedger(abs, { scope: isEdgeCaseAuditSkill(rec.skill) ? 'voices' : 'review' });
+    if (!info.ok) throw new Error(`review-log: dispatch ledger ${findingsPath} is incomplete or unverified: ${info.errors.join('; ')}`);
+    if (info.collectedFindings > 0 || ledgerBlockers(abs).length > 0) throw new ReviewLogError('REVIEW_STATUS_MISMATCH', `review-log: --findings ${findingsPath} is a dispatch ledger with ${info.collectedFindings} collected finding(s), not an adjudicated findings JSONL; adjudicate findings with pass-qualified ledger_ids before logging (REVIEW_STATUS_MISMATCH)`);
+    const derived = { status: 'clean' as const, unresolved: 0, issues_found: 0, critical_gaps: 0, findings_total: 0, findings_open: 0, findings_resolved: 0 };
+    checkDerivedMismatches(rec, derived);
+    return { ...rec, ...derived, status_source: 'derived', findings_file: abs };
+  }
   validateFindingLedgerIds(read.rows, rec);
   stampGateFindings(read.rows, sessionKind);
   const derived = deriveReviewStatus(read.rows);
-  const mismatches = DERIVED_KEYS.filter(key => rec[key] !== undefined && rec[key] !== derived[key])
-    .map(key => `claimed ${key} ${JSON.stringify(rec[key])}, findings file has ${JSON.stringify(derived[key])}`);
-  if (mismatches.length) {
-    throw new ReviewLogError('REVIEW_STATUS_MISMATCH', `review-log: status mismatch: ${mismatches.join('; ')} (${derived.findings_open} open of ${derived.findings_total}) (REVIEW_STATUS_MISMATCH)`);
+  checkDerivedMismatches(rec, derived);
+  return { ...rec, ...derived, status_source: 'derived', findings_file: abs };
+}
+
+function bindShipContext(rec: Record<string, any>, env: NodeJS.ProcessEnv, findingsPath: string | undefined, startWtree: string | undefined): void {
+  if (!SHIP_LOOP_SKILLS.has(rec.skill)) return;
+  const fAbs = findingsPath ? resolve(findingsPath) : undefined;
+  const fDir = fAbs ? dirname(fAbs) : undefined;
+  const ledgerPath = fAbs ? (basename(fAbs) === 'review-ledger.jsonl' ? fAbs : join(fDir!, 'review-ledger.jsonl')) : undefined;
+  const stampShip = (derivedPass: number | undefined, why: string) => {
+    if (rec.via !== undefined && rec.via !== 'ship') throw new Error(`review-log: ${why} requires via:"ship", got ${JSON.stringify(rec.via)}`);
+    const reqPass = rec.pass !== undefined ? positivePassNumber(rec.pass) : undefined;
+    if (rec.pass !== undefined && reqPass === undefined) throw new Error(`review-log: pass must be a positive integer, got ${JSON.stringify(rec.pass)}`);
+    if (reqPass !== undefined && derivedPass !== undefined && reqPass !== derivedPass) throw new Error(`review-log: pass=${reqPass} contradicts ${why} (pass ${derivedPass})`);
+    const pass = derivedPass ?? reqPass;
+    if (rec.skill === 'review' && pass === undefined) throw new Error(`review-log: refusing to write an unbound ship review row without a positive integer pass (${why}; pass --findings .../p<N>/... or pass:<N> with via:"ship")`);
+    rec.via = 'ship';
+    if (pass !== undefined) rec.pass = pass;
+  };
+  if (fDir && (existsSync(ledgerPath!) || existsSync(join(fDir, 'pass-manifest.json')))) {
+    if (!existsSync(ledgerPath!)) throw new Error(`review-log: pass directory ${fDir} has pass-manifest.json but no review-ledger.jsonl; cannot bind ship finish row`);
+    const info = inspectPassLedger(ledgerPath!, { scope: isEdgeCaseAuditSkill(rec.skill) ? 'voices' : 'review' });
+    if (rec.completed === true && info.missingReaders.length) throw new Error(`review-log: pass ${info.dirName} is incomplete: ${info.errors.join('; ')}`);
+    if (rec.completed === true && rec.converged === true && !info.ok) throw new Error(`review-log: pass ${info.dirName} cannot log a clean converged finish: ${info.errors.join('; ')}`);
+    const refTree = startWtree ?? env.GSTACK_STAMP_TREE;
+    if (info.treeMismatch || (refTree && info.tree && info.tree !== refTree && info.tree !== env.GSTACK_STAMP_TREE)) throw new Error(`review-log: pass ${info.dirName} ledger tree ${info.tree ?? 'missing'} does not match reviewed checkout tree ${refTree ?? 'unknown'}`);
+    return stampShip(info.passNumber, `pass ledger ${info.dirName}`);
   }
-  return { ...rec, ...derived, status_source: 'derived', findings_file: resolve(findingsPath) };
+  const run = env.GSTACK_REVIEW_REPO ? readRunRecord(env.GSTACK_REVIEW_REPO) : null;
+  const openRun = run && (run.kind === 'legacy' || (run.kind === 'record' && run.record.state === 'open')) ? run : null;
+  const runStartMs = openRun?.kind === 'record' ? Date.parse(openRun.record.started_at) : NaN;
+  const siblingShip = !!(env.GSTACK_REVIEW_LOG && existsSync(env.GSTACK_REVIEW_LOG) && readFileSync(env.GSTACK_REVIEW_LOG, 'utf8').split('\n').some(line => {
+    try {
+      const r = JSON.parse(line);
+      if (!record(r) || (r.via !== 'ship' && r.skill !== 'ship')) return false;
+      const t = Date.parse(String(r.review_binding?.started_at ?? r.timestamp ?? ''));
+      return (Number.isFinite(runStartMs) && Number.isFinite(t) && t >= runStartMs) || (!!env.GSTACK_STAMP_COMMIT_FULL && r.commit_full === env.GSTACK_STAMP_COMMIT_FULL) || (!!env.GSTACK_STAMP_TREE && r.tree === env.GSTACK_STAMP_TREE);
+    } catch { return false; }
+  }));
+  const fileRows = fAbs && basename(fAbs) !== 'review-ledger.jsonl' ? readJsonl(fAbs).rows : [];
+  const idPasses = [...new Set([...(Array.isArray(rec.findings) ? rec.findings : []), ...fileRows].flatMap((f: any) => { const p = typeof f?.ledger_id === 'string' ? parsePassQualifiedLedgerId(f.ledger_id) : null; return p ? [parsePassDirNo(p.passDir)] : []; }).filter((n): n is number => n !== undefined))];
+  if (openRun || siblingShip || idPasses.length > 0) stampShip(idPasses.length === 1 ? idPasses[0] : undefined, 'active ship context');
 }
 
 export function bindReview(rec: Record<string, any>, token: string, env = process.env, findingsPath?: string): Record<string, any> {
   for (const key of ['commit_full', 'tree', 'wtree', 'dirty', 'review_binding', 'review_freshness', 'finish_wtree', 'shared_libs_coverage_version', 'status_source', 'findings_total', 'findings_open', 'findings_resolved', 'findings_file', 'scope', 'fix_base']) delete rec[key];
-  // The findings file and ledger_id formats are validated BEFORE the start token
-  // is consumed below: a rejected row must leave the token for the retry.
+  let startPreview: Record<string, any> | undefined;
+  if (/^[0-9a-f-]{36}$/.test(token) && env.GSTACK_REVIEW_DIR) {
+    try { const p = JSON.parse(readFileSync(join(env.GSTACK_REVIEW_DIR, '.review-starts', `${token}.json`), 'utf8')); if (sameReviewSkill(p.skill, rec.skill) && p.repo === env.GSTACK_REVIEW_REPO && p.branch === env.GSTACK_REVIEW_BRANCH && p.wtree) startPreview = p; } catch { /* handled on consume */ }
+  }
+  // The findings file, ledger_id formats and ship binding are validated BEFORE the
+  // start token is consumed below: a rejected row must leave the token for the retry.
   rec = findingsPath ? deriveFromFindings(rec, findingsPath, env.GSTACK_STAMP_SESSION_KIND) : { ...rec, status_source: 'claimed' };
   validateFindingLedgerIds(rec.findings, rec);
+  bindShipContext(rec, env, findingsPath, startPreview?.wtree);
   if (env.GSTACK_STAMP_COMMIT_FULL) rec.commit_full = env.GSTACK_STAMP_COMMIT_FULL;
   if (env.GSTACK_STAMP_TREE) rec.tree = env.GSTACK_STAMP_TREE;
   if (env.GSTACK_STAMP_DIRTY) rec.dirty = env.GSTACK_STAMP_DIRTY === 'true';

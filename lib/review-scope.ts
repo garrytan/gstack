@@ -14,9 +14,12 @@
  *
  * Pure functions here; bin/gstack-review-scope runs git.
  */
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { SPECIALISTS } from './review-depth';
-import { quarantinedIds, rank, readLedger, roleOf, type LedgerBlocker } from './review-ledger';
+import { deriveReviewStatus, readJsonl } from './headless-artifacts';
+import { inspectPassLedger, isLedgerEventRow, isRawMergedRow } from './review-evidence';
+import { ledgerBlockers, quarantinedIds, rank, readLedger, roleOf, type LedgerBlocker } from './review-ledger';
 import { holdsVoicesFindings, isWellFormedBareLedgerId, parsePassQualifiedLedgerId, positivePassNumber } from './review-ledger-id';
 import { isSecurityFinding, opaqueFindingId, REDACTED_REASON } from './security-findings';
 import { parseSpecialistOutput } from './state-matrix';
@@ -680,4 +683,96 @@ export function reviewLoopLine(s: ReviewLoopSummary): string {
   return `REVIEW_LOOP: passes=${s.passes} blocking_found=${s.blocking_found} deferred=${s.deferred} noted=${s.noted} fixed=${s.fixed} scope=${s.scope}`
     + (s.unrecorded ? ` unrecorded=${s.unrecorded}` : '') + (s.open?.length ? ` open=${s.open.length}` : '') + (s.unbound?.length ? ` unbound=${s.unbound.length}` : '') + (s.ledgers_read ? ` ledgers_read=${s.ledgers_read}` : '')
     + (s.fix_checks ? ` fix_checks=${s.fix_checks}` : '') + (total !== undefined ? ` dispatches=${total}` : '') + (s.est_input_tokens !== undefined ? ` est_input_tokens=${s.est_input_tokens}` : '');
+}
+
+const RECONCILE_DERIVED_KEYS = ['status', 'unresolved', 'issues_found', 'critical_gaps', 'findings_total', 'findings_open', 'findings_resolved'] as const;
+const UNBOUND_SKILLS = new Set(['review', FIX_CHECK_SKILL, ...VOICES_SKILLS]);
+const hasOpenCounts = (r: Record<string, any>) => Number(r.unresolved ?? 0) > 0 || Number(r.findings_open ?? 0) > 0 || r.status === 'issues_open' || r.status === 'issues_found';
+
+export function findUnboundReviewRows(rows: readonly Record<string, any>[], opts: { sinceMs?: number; head?: string; headTree?: string }): Record<string, any>[] {
+  const inWindow = rows.filter(r => {
+    if (!r || typeof r !== 'object') return false;
+    const sameHead = (!!opts.head && r.commit_full === opts.head) || (!!opts.headTree && (r.tree === opts.headTree || r.wtree === opts.headTree || r.review_binding?.end_wtree === opts.headTree));
+    if (opts.sinceMs !== undefined && Number.isFinite(opts.sinceMs)) { const t = rowTime(r); return (Number.isFinite(t) && t >= opts.sinceMs) || (!Number.isFinite(t) && sameHead); }
+    return sameHead;
+  });
+  const hasShipRow = inWindow.some(r => r.via === 'ship' || r.skill === 'ship');
+  return inWindow.filter(r => UNBOUND_SKILLS.has(r.skill) && (r.via !== 'ship' || (r.skill === 'review' && positivePassNumber(r.pass) === undefined)) && (opts.sinceMs !== undefined || hasShipRow || hasOpenCounts(r)));
+}
+
+export interface ReconciledPass { pass: number; ledger: string; tree: string }
+
+function findingsFileMatchesClean(row: Record<string, any>, ledgerFile: string, collectedFindings: number): boolean {
+  if (typeof row.findings_file !== 'string' || !fs.existsSync(row.findings_file)) return false;
+  let read;
+  try { read = readJsonl(row.findings_file); } catch { return false; }
+  if (read.errors.length || read.rows.some(isRawMergedRow)) return false;
+  let derived: ReturnType<typeof deriveReviewStatus>;
+  if (path.basename(path.resolve(row.findings_file)) === 'review-ledger.jsonl' || (read.rows.length > 0 && read.rows.every(isLedgerEventRow))) {
+    if (path.resolve(row.findings_file) !== path.resolve(ledgerFile) || collectedFindings > 0) return false;
+    try { if (ledgerBlockers(ledgerFile).length > 0) return false; } catch { return false; }
+    derived = { status: 'clean', unresolved: 0, issues_found: 0, critical_gaps: 0, findings_total: 0, findings_open: 0, findings_resolved: 0 };
+  } else derived = deriveReviewStatus(read.rows);
+  return derived.status === 'clean' && derived.findings_open === 0 && derived.unresolved === 0 &&
+    RECONCILE_DERIVED_KEYS.every(k => row[k] === undefined || row[k] === derived[k]);
+}
+
+export function reconcileDerivedRows(opts: {
+  rows: readonly Record<string, any>[]; since: string; ledgerFiles: readonly string[];
+  verifyPostReviewClean: (row: Record<string, any>, ledgerTree: string) => boolean;
+}): { rows: Record<string, any>[]; reconciled: ReconciledPass[] } {
+  const sinceMs = Date.parse(opts.since);
+  const existingPasses = new Set(opts.rows.filter(r => r?.via === 'ship' && r.skill === 'review' && rowTime(r) >= sinceMs && positivePassNumber(r.pass) !== undefined).map(r => positivePassNumber(r.pass)!));
+  const voicesByPass = new Map<number, string>();
+  for (const f of opts.ledgerFiles) {
+    const m = /^p(\d+)-voices$/i.exec(path.basename(path.dirname(path.resolve(f))));
+    if (m) voicesByPass.set(Number(m[1]), f);
+  }
+  const candidates: Array<{ file: string; pass: number; tree: string; collectedFindings: number }> = [];
+  for (const f of opts.ledgerFiles) {
+    const dir = path.dirname(path.resolve(f)), name = path.basename(dir), m = /^p(\d+)$/i.exec(name);
+    if (!m) continue;
+    const pass = positivePassNumber(Number(m[1]));
+    if (pass === undefined || existingPasses.has(pass)) continue;
+    const lp = ledgerPass(f);
+    if (lp.fixCheck || lp.targetedOnly || lp.started < sinceMs) continue;
+    const sibVoices = voicesByPass.get(pass) ?? path.join(path.dirname(dir), `p${pass}-voices`, 'review-ledger.jsonl');
+    const info = inspectPassLedger(f, { scope: 'full', siblingVoicesLedger: fs.existsSync(sibVoices) ? sibVoices : undefined });
+    if (info.ok && info.passNumber === pass && info.tree) candidates.push({ file: f, pass, tree: info.tree, collectedFindings: info.collectedFindings });
+  }
+  if (!candidates.length) return { rows: [...opts.rows], reconciled: [] };
+  const rowMatches = new Map<number, typeof candidates>();
+  const candMatches = new Map<number, number[]>();
+  for (let i = 0; i < opts.rows.length; i++) {
+    const row = opts.rows[i];
+    if (!row || row.skill !== 'review' || !(rowTime(row) >= sinceMs)) continue;
+    if (row.via !== undefined && row.via !== 'ship') continue;
+    if (row.via === 'ship' && positivePassNumber(row.pass) !== undefined) continue;
+    if (row.status_source !== 'derived' || row.status_error !== undefined || row.review_binding?.state !== 'verified') continue;
+    if (row.completed !== true || row.converged !== true || row.status !== 'clean' || Number(row.findings_open ?? 0) !== 0 || Number(row.unresolved ?? 0) !== 0) continue;
+    const rowPass = row.pass !== undefined ? positivePassNumber(row.pass) : undefined;
+    if (row.pass !== undefined && rowPass === undefined) continue;
+    const fDirMatch = typeof row.findings_file === 'string' ? /^p(\d+)(?:-voices)?$/i.exec(path.basename(path.dirname(path.resolve(row.findings_file)))) : null;
+    const fDirPass = fDirMatch ? positivePassNumber(Number(fDirMatch[1])) : undefined;
+    for (let c = 0; c < candidates.length; c++) {
+      const cand = candidates[c]!;
+      if (rowPass !== undefined && rowPass !== cand.pass) continue;
+      if (fDirPass !== undefined && fDirPass !== cand.pass) continue;
+      if (row.tree !== cand.tree || row.review_binding.start_wtree !== cand.tree || row.review_binding.end_wtree !== cand.tree) continue;
+      if (!findingsFileMatchesClean(row, cand.file, cand.collectedFindings) || !opts.verifyPostReviewClean(row, cand.tree)) continue;
+      rowMatches.set(i, [...(rowMatches.get(i) ?? []), cand]);
+      candMatches.set(c, [...(candMatches.get(c) ?? []), i]);
+    }
+  }
+  const out = [...opts.rows], reconciled: ReconciledPass[] = [];
+  for (let c = 0; c < candidates.length; c++) {
+    const rowsForCand = candMatches.get(c);
+    if (!rowsForCand || rowsForCand.length !== 1) continue;
+    const rowIdx = rowsForCand[0]!;
+    if ((rowMatches.get(rowIdx)?.length ?? 0) !== 1) continue;
+    const cand = candidates[c]!;
+    out[rowIdx] = { ...opts.rows[rowIdx], via: 'ship', pass: cand.pass };
+    reconciled.push({ pass: cand.pass, ledger: cand.file, tree: cand.tree });
+  }
+  return { rows: out, reconciled };
 }

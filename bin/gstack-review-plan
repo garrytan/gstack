@@ -45,7 +45,7 @@ import { RISK_CLASSES, type RiskClass } from '../lib/review-risk';
 import { readRuledNotes, ruledEditLine, ruledEdits } from '../lib/ruled-notes';
 import { readRunRecord } from '../lib/ship-run-record';
 import { reviewPaths } from '../lib/ship-budget';
-import { summarizeReviewLoop } from '../lib/review-scope';
+import { findUnboundReviewRows, summarizeReviewLoop } from '../lib/review-scope';
 import { compactPlanPaths } from '../lib/review-plan-json';
 
 const HELP = `gstack-review-plan — the review depth of the next /ship step (docs/review-policy.md#review-depth)
@@ -116,16 +116,21 @@ const list = (n: string) => (flag(n) ?? '').split(',').map(s => s.trim()).filter
 const git = (a: string[]) => { const r = spawnSync('git', ['-c', 'core.quotePath=false', ...a], { encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 }); return r.status === 0 ? r.stdout : null; };
 
 /**
- * The full passes the checkout's open /ship run already logged, counted the way the receipt counts them: gstack-review-scope's
- * summarizeReviewLoop over this branch's review log since the run record started. Null when no run is open or the log cannot be read.
+ * Inspect the branch's review log unfiltered (not only via:"ship") for the open /ship run or current HEAD/tree.
+ * Returns logged via:"ship" passes alongside any unbound review finish rows so a retry cannot silently restart at pass 1.
  */
-function loggedPasses(root: string): { passes: number; run: string } | null {
+function inspectReviewLog(root: string, head: string | undefined, headTree: string | undefined): { passes: number; run: string | null; unbound: Record<string, any>[] } | null {
   const read = readRunRecord(root);
-  if (read.kind !== 'record' || read.record.state !== 'open') return null;
+  const open = read.kind === 'record' && read.record.state === 'open' ? read.record : null;
   let text = '';
   try { text = fs.readFileSync(reviewPaths(root, process.env).reviewLog, 'utf8'); } catch (e: any) { if (e?.code !== 'ENOENT') return null; }
   const rows = text.split('\n').flatMap(line => { try { return [JSON.parse(line) as Record<string, any>]; } catch { return []; } });
-  return { passes: summarizeReviewLoop(rows, read.record.started_at).passes, run: read.record.run };
+  const sinceMs = open ? Date.parse(open.started_at) : undefined;
+  return {
+    passes: open ? summarizeReviewLoop(rows, open.started_at).passes : 0,
+    run: open ? open.run : null,
+    unbound: findUnboundReviewRows(rows, { sinceMs, head, headTree }),
+  };
 }
 
 function main(): number {
@@ -156,8 +161,19 @@ function main(): number {
   const priorRounds = Number(flag('--prior-rounds') ?? '0');
   const priorFull = Number(flag('--prior-full') ?? '0');
   if (![priorRounds, priorFull].every(n => Number.isInteger(n) && n >= 0)) { process.stderr.write('gstack-review-plan: --prior-rounds and --prior-full need integers >= 0 (PR_REVIEW_FLAGS: from gstack-ship-preflight)\n'); return EXIT.usage; }
-  const logged = last === 'full' ? loggedPasses(root) : null;
-  if (logged && logged.passes !== pass) { process.stderr.write(`gstack-review-plan: --pass ${pass} says ${pass} full pass${pass === 1 ? '' : 'es'} finished, but the review log holds ${logged.passes} for /ship run ${logged.run}; --pass counts the passes already finished, not the pass about to run, so rerun with --pass ${logged.passes} (GSTA-891)\n`); return EXIT.usage; }
+  const headNow = git(['rev-parse', 'HEAD'])?.trim() || undefined;
+  const headTree = git(['rev-parse', 'HEAD^{tree}'])?.trim() || undefined;
+  const logState = inspectReviewLog(root, headNow, headTree);
+  if (logState && logState.unbound.length > 0) {
+    const sample = logState.unbound.slice(0, 3).map(r => `${String(r.skill)}(via=${String(r.via ?? 'missing')},pass=${String(r.pass ?? 'missing')}${Number(r.unresolved ?? r.findings_open ?? 0) > 0 ? `,unresolved=${Number(r.unresolved ?? r.findings_open)}` : ''})`).join(', ');
+    process.stderr.write(`gstack-review-plan: refusing to plan before resolving ${logState.unbound.length} unbound review finish row(s) in this branch's review log (${sample}); bind or resolve existing review rows instead of restarting a duplicate pass\n`);
+    return EXIT.usage;
+  }
+  if (logState?.run && last === 'full' && logState.passes !== pass) { process.stderr.write(`gstack-review-plan: --pass ${pass} says ${pass} full pass${pass === 1 ? '' : 'es'} finished, but the review log holds ${logState.passes} for /ship run ${logState.run}; --pass counts the passes already finished, not the pass about to run, so rerun with --pass ${logState.passes} (GSTA-891)\n`); return EXIT.usage; }
+  if (logState?.run && logState.passes > 0 && last === 'none' && (has('--last') || has('--prior-rounds') || has('--pass'))) {
+    process.stderr.write(`gstack-review-plan: --last none (--pass ${pass}, --prior-rounds ${priorRounds}) contradicts ${logState.passes} full pass${logState.passes === 1 ? '' : 'es'} already logged for /ship run ${logState.run}; rerun with --pass ${logState.passes} --last full instead of restarting at pass 1\n`);
+    return EXIT.usage;
+  }
   const collected = collectLive(root, base, { deferExcludedDeletes: true });
   if (collected.errors.length) {
     for (const e of collected.errors) process.stderr.write(`gstack-review-plan: git could not list the diff (${e.input}: ${e.detail}); fix: ${e.repair}; no plan is safer than a plan for an empty diff\n`);

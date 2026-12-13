@@ -44,6 +44,9 @@ import { effectiveReaders, READERS_POLICY_DEFAULT, type EffectiveReaders } from 
 import { defaultRoots, foundLines, ignoredLines, inventory, quarantineStage, rerunBlocked, sweepResult, type Inventory } from '../lib/review-sweep';
 import { REVIEW_DIFF_MAX_BYTES, ceilingContext, disclosureDigest, disclosureLine, parseTail, readSelection, tooLargeLine, unreadableLine, type PlanExclude, type ReaderDiff, type SliceNote } from '../lib/review-exclude';
 import { logShipCall } from '../lib/ship-call-log';
+import { readRunRecord } from '../lib/ship-run-record';
+import { reviewPaths } from '../lib/ship-budget';
+import { findUnboundReviewRows, ledgerPass } from '../lib/review-scope';
 
 logShipCall('gstack-review-dispatch');
 
@@ -497,6 +500,39 @@ function pass(): number {
     writeManifest(file, m);
     process.stdout.write([...m.plan_lines, `MANIFEST: file=${file} pass=${id} readers=${m.readers.length} audit-only`, ...m.readers.map(r => readerLine(m, r))].join('\n') + '\n');
     return EXIT.ok;
+  }
+  if (!own.includes('--voices')) {
+    const repoRoot = git(['rev-parse', '--show-toplevel'])?.trim();
+    const openRun = repoRoot ? readRunRecord(repoRoot) : null;
+    const activeRun = openRun?.kind === 'record' && openRun.record.state === 'open' ? openRun.record : null;
+    if (repoRoot) {
+      let logText = '';
+      try { logText = fs.readFileSync(reviewPaths(repoRoot, process.env).reviewLog, 'utf8'); } catch (e: any) { if (e?.code !== 'ENOENT') logText = ''; }
+      const logRows = logText.split('\n').flatMap(l => { try { return [JSON.parse(l) as Record<string, any>]; } catch { return []; } });
+      const headNow = git(['rev-parse', 'HEAD'])?.trim() || undefined;
+      const headTree = git(['rev-parse', 'HEAD^{tree}'])?.trim() || undefined;
+      const unbound = findUnboundReviewRows(logRows, { sinceMs: activeRun ? Date.parse(activeRun.started_at) : undefined, head: headNow, headTree });
+      if (unbound.length > 0) {
+        const sample = unbound.slice(0, 3).map(r => `${String(r.skill)}(via=${String(r.via ?? 'missing')},pass=${String(r.pass ?? 'missing')}${Number(r.unresolved ?? r.findings_open ?? 0) > 0 ? `,unresolved=${Number(r.unresolved ?? r.findings_open)}` : ''})`).join(', ');
+        process.stderr.write(`gstack-review-dispatch pass: refusing before dispatch because ${unbound.length} unbound review finish row(s) exist in this branch's review log (${sample}); bind or resolve them before staging another pass\n`);
+        return EXIT.usage;
+      }
+    }
+    const planFlag = (name: string) => { const i = planArgs.indexOf(name); return i >= 0 ? planArgs[i + 1] : undefined; };
+    const explicitReset = planFlag('--last') === 'none' || planFlag('--prior-rounds') === '0' || planFlag('--pass') === '0';
+    const planLast = planFlag('--last') ?? 'none';
+    const parentDir = path.dirname(path.resolve(out)), selfDir = path.basename(path.resolve(out));
+    const priorLedgers = fs.existsSync(parentDir) ? fs.readdirSync(parentDir, { withFileTypes: true }).filter(d => d.isDirectory() && d.name !== selfDir && /^p\d+$/i.test(d.name)).map(d => ({ name: d.name, ledger: path.join(parentDir, d.name, 'review-ledger.jsonl') })).filter(x => {
+      if (!fs.existsSync(x.ledger)) return false;
+      const evs = readLedger(x.ledger);
+      if (!evs.some(e => e.event === 'output' || e.event === 'judge')) return false;
+      const lp = ledgerPass(x.ledger);
+      return !lp.fixCheck && !lp.targetedOnly;
+    }) : [];
+    if (priorLedgers.length > 0 && (explicitReset || (activeRun !== null && planLast === 'none'))) {
+      process.stderr.write(`gstack-review-dispatch pass: refusing to stage ${id} with --last ${planLast} (${explicitReset ? 'explicit zero/none retry' : `open /ship run ${activeRun?.run}`}) while prior pass ledger(s) already exist (${priorLedgers.map(p => p.name).join(', ')}); pass the completed pass count with --pass <n> --last full instead of restarting at pass 1\n`);
+      return EXIT.usage;
+    }
   }
   const text = runPlan('gstack-review-dispatch pass', base, planArgs, false);
   if (text.stopLine) { process.stderr.write(text.stopLine + '\n'); return EXIT.fail; }

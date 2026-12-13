@@ -25,8 +25,9 @@ import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { resultLineWithDocs } from '../lib/result-codes';
 import { runScriptSync } from '../lib/script-invocation';
 import { isUnavailable, loadPolicyFromBase, policyUnavailableLine, resolveBaseBranch } from '../lib/ship-policy';
+import { classifyPath, isGatePath } from '../lib/review-depth';
 import {
-  deferredRecord, intersectHunks, ledgerPass, parseFixTrailers, parseHunks, renderDeferredSection, reviewLoopLine, rowTime, scopeFindings, scopeLine, summarizeReviewLoop,
+  deferredRecord, intersectHunks, ledgerPass, parseFixTrailers, parseHunks, reconcileDerivedRows, renderDeferredSection, reviewLoopLine, rowTime, scopeFindings, scopeLine, summarizeReviewLoop,
   FIX_CHECK_SKILL, REVIEW_SCOPE_POLICIES, type DeferredRecord, type ReviewScopePolicy, type ScopeFinding, type ScopedFinding,
 } from '../lib/review-scope';
 import { ledgerBlockers, type LedgerBlocker } from '../lib/review-ledger';
@@ -219,11 +220,36 @@ function cmdSummary(rest: string[], json: boolean): number {
   if (log.status !== 0) return refuse('summary', 'REVIEW_SCOPE_INPUT', `git log for Review-Finding trailers failed: ${(log.stderr ?? '').trim().split('\n')[0] ?? ''}`);
   const trailers = log.stdout.split('\x1e').flatMap(rec => { const [sha, values] = rec.trim().split('\0'); return sha && values ? parseFixTrailers(sha, values.split('\x1f').map(v => v.trim()).filter(Boolean)) : []; });
   const ledgerPasses = files.map(f => ledgerPass(f, keyOf(f)));
-  const summary = summarizeReviewLoop(rows, since, ledgers, ledgerPasses, trailers);
+  const repoRoot = git(['rev-parse', '--show-toplevel'], process.cwd()).out.trim() || process.cwd();
+  const artifactDirs = [...new Set([...(run ? [path.resolve(run)] : []), ...files.map(f => path.dirname(path.resolve(f)))])];
+  const verifyPostReviewClean = (row: Record<string, any>, ledgerTree: string): boolean => {
+    if (typeof row.commit_full !== 'string' || !/^[0-9a-f]{40,64}$/.test(row.commit_full)) return false;
+    const revTree = git(['rev-parse', '--verify', '--quiet', `${row.commit_full}^{tree}`], repoRoot);
+    if (!revTree.ok || revTree.out.trim() !== ledgerTree) return false;
+    if (!git(['merge-base', '--is-ancestor', row.commit_full, 'HEAD'], repoRoot).ok) return false;
+    const changed = new Set<string>();
+    for (const [args, untracked] of [
+      [['diff', '--no-renames', '-z', '--name-only', row.commit_full, 'HEAD'], false],
+      [['diff', '--no-renames', '-z', '--name-only', 'HEAD'], false],
+      [['ls-files', '-z', '--others', '--exclude-standard'], true],
+    ] as const) {
+      const r = git([...args], repoRoot);
+      if (!r.ok) return false;
+      for (const p of r.out.split('\0').filter(Boolean)) {
+        const abs = path.resolve(repoRoot, p);
+        if (untracked && artifactDirs.some(d => abs === d || abs.startsWith(d + path.sep))) continue;
+        changed.add(p);
+      }
+    }
+    return [...changed].every(p => classifyPath(p, repoRoot) === 'docs' && !isGatePath(p));
+  };
+  const { rows: effectiveRows, reconciled } = reconcileDerivedRows({ rows, since, ledgerFiles: files, verifyPostReviewClean });
+  for (const r of reconciled) process.stderr.write(`REVIEW_SCOPE_RECONCILED: pass=p${r.pass} tree=${r.tree.slice(0, 12)} ledger=${r.ledger} (read-only reconciliation of verified derived row; log file unchanged)\n`);
+  const summary = summarizeReviewLoop(effectiveRows, since, ledgers, ledgerPasses, trailers);
   for (const u of summary.unbound ?? []) process.stderr.write(`REVIEW_SCOPE_UNBOUND: ${u}\n`);
   // HARN-109: readers that ran with no row of this run behind them leave gstack-review-read at NO_REVIEWS, so a stop, a grant or finish cannot bind them.
   const sinceMs = Date.parse(since);
-  const logged = rows.filter(r => r?.via === 'ship' && rowTime(r) >= sinceMs);
+  const logged = effectiveRows.filter(r => r?.via === 'ship' && rowTime(r) >= sinceMs);
   const passRows = logged.filter(r => r.skill === 'review');
   const fixCheckRows = new Set(logged.filter(r => r.skill === FIX_CHECK_SKILL).map(r => JSON.stringify([r.pass ?? null, r.commit_full ?? r.commit ?? '', r.review_binding?.started_at ?? r.timestamp ?? '', (Array.isArray(r.findings) ? r.findings : []).map((f: any) => typeof f?.ledger_id === 'string' && f.ledger_id ? (parsePassQualifiedLedgerId(f.ledger_id) ? f.ledger_id : `${f.ledger_id}\0${f?.fingerprint ?? ''}`) : (f?.fingerprint ?? '')).sort()])));
   const ran = ledgerPasses.filter(p => !(p.started < sinceMs));
