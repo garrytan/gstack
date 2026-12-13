@@ -1018,7 +1018,9 @@ function isCallExpression(span: string, match: RegExpExecArray): boolean {
  * Without a known source path nothing is exempt.
  */
 const CODE_SOURCE = /\.(?:[cm]?tsx?|jsx|dart|pyi?)$/i;
-const CODE_NAME_CHAIN = /^[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)*(?:<[\w$.,\s<>[\]|]*>)?(?:\[\])*$/;
+const CODE_NAME_CHAIN = /^[A-Za-z_$][\w$]*(?:(?:\??|!)\.[A-Za-z_$][\w$]*)+!?$|^[A-Za-z_$][\w$]*(?:<[\w$.,\s<>[\]|]*>)?(?:\[\])*$/;
+const PY_DART_SOURCE = /\.(?:dart|pyi?)$/i;
+const TYPED_MEMBER_SOURCE = /\.(?:swift|kts?)$/i;
 
 /**
  * #3418: a `password:` pair inside a string is text in an embedded config,
@@ -1035,7 +1037,7 @@ const CODE_NAME_CHAIN = /^[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)*(?:<[\w$.,\s
  * whole, and the pre-push hook, which scans added lines alone, passes them
  * without their path.
  */
-const STRING_SPAN_SOURCE = /\.(?:dart|pyi?)$/i;
+const STRING_SPAN_SOURCE = /\.(?:dart|pyi?|swift|kts?)$/i;
 let stringSpansCache: { text: string; lang: string; spans: Array<[number, number]> } | null = null;
 
 /** Drops the cached text once a scan ends, so a long-lived process holds no scanned input. */
@@ -1044,8 +1046,8 @@ export function clearStringSpanCache(): void {
   codeLineCache = null;
 }
 
-/** The index after the comment at `i`: a line comment ends at its newline, a Dart block comment at its matching `*\/` (they nest). */
-function commentEnd(text: string, i: number, lang: "py" | "dart"): number {
+/** The index after the comment at `i`: a line comment ends at its newline, a Dart/Swift/Kotlin block comment at its matching `*\/` (they nest). */
+function commentEnd(text: string, i: number, lang: "py" | "dart" | "swift" | "kt"): number {
   if (lang === "py" || !text.startsWith("/*", i)) {
     const eol = text.indexOf("\n", i);
     return eol < 0 ? text.length : eol;
@@ -1153,7 +1155,132 @@ function stringAt(text: string, i: number, lang: "py" | "dart", depth: number, s
   return end + close.length;
 }
 
-function stringSpans(text: string, lang: "py" | "dart"): Spans {
+/** Skips a single-line Kotlin character literal (`'a'`, `'"'`, `'\\''`) so a quote inside it opens no string. */
+function skipCharLiteral(text: string, i: number): number {
+  let j = i + 1;
+  while (j < text.length && text[j] !== "'" && text[j] !== "\n") j += text[j] === "\\" && text[j + 1] !== "\n" ? 2 : 1;
+  return text[j] === "'" ? j + 1 : j;
+}
+
+/** The index after a Swift `\(…)` / `\#(…)` interpolation expression starting at `j`. */
+function swiftExprEnd(text: string, j: number, depth: number, spans: Spans): number {
+  const n = text.length;
+  if (depth > MAX_INTERPOLATION_DEPTH) return n;
+  let open = 1;
+  while (j < n && open > 0) {
+    const d = text[j]!;
+    if (text.startsWith("//", j)) { j = commentEnd(text, j, "swift"); continue; }
+    if (text.startsWith("/*", j)) { const end = commentEnd(text, j, "swift"); spans.push([j, end]); j = end; continue; }
+    if (d === "#") {
+      let h = j;
+      while (h < n && text[h] === "#") h += 1;
+      if (text[h] === '"') { j = swiftStringAt(text, h, h - j, depth, spans); continue; }
+      j = h;
+      continue;
+    }
+    if (d === '"') { j = swiftStringAt(text, j, 0, depth, spans); continue; }
+    if (d === "(") open += 1;
+    else if (d === ")") open -= 1;
+    j += 1;
+  }
+  return open > 0 ? n : Math.min(j, n);
+}
+
+/** Records text spans of a Swift string (`"…"`, `"""…"""`, `#"…"#`, `#"""…"""#`) whose opening quote is at `i`. */
+function swiftStringAt(text: string, i: number, hashes: number, depth: number, spans: Spans): number {
+  const n = text.length;
+  const multiline = text.startsWith('"""', i);
+  const quotes = multiline ? '"""' : '"';
+  const pad = "#".repeat(hashes);
+  const close = quotes + pad;
+  const esc = "\\" + pad;
+  const interp = esc + "(";
+  let j = i + quotes.length;
+  let from = j;
+  while (j < n && !text.startsWith(close, j) && (multiline || text[j] !== "\n")) {
+    if (text.startsWith(interp, j)) {
+      if (from < j) spans.push([from, j]);
+      const field = j;
+      const mark = spans.length;
+      j = swiftExprEnd(text, j + interp.length, depth + 1, spans);
+      if (j >= n) { spans.length = mark; from = field; break; }
+      from = j;
+      continue;
+    }
+    if (text.startsWith(esc, j)) {
+      if (!multiline && text[j + esc.length] === "\n") { j += esc.length; break; }
+      j += esc.length + 1;
+      continue;
+    }
+    j += 1;
+  }
+  const end = Math.min(j, n);
+  if (from < end) spans.push([from, end]);
+  return text.startsWith(close, end) ? end + close.length : end;
+}
+
+/** The index after a Kotlin `${…}` / `$$${…}` interpolation expression starting at `j`. */
+function ktExprEnd(text: string, j: number, depth: number, spans: Spans): number {
+  const n = text.length;
+  if (depth > MAX_INTERPOLATION_DEPTH) return n;
+  let open = 1;
+  while (j < n && open > 0) {
+    const d = text[j]!;
+    if (text.startsWith("//", j)) { j = commentEnd(text, j, "kt"); continue; }
+    if (text.startsWith("/*", j)) { const end = commentEnd(text, j, "kt"); spans.push([j, end]); j = end; continue; }
+    if (d === "'") { j = skipCharLiteral(text, j); continue; }
+    if (d === "$") {
+      let s = j;
+      while (s < n && text[s] === "$") s += 1;
+      if (text[s] === '"') { j = ktStringAt(text, s, s - j, depth, spans); continue; }
+      j = s;
+      continue;
+    }
+    if (d === '"') { j = ktStringAt(text, j, 1, depth, spans); continue; }
+    if (d === "{") open += 1;
+    else if (d === "}") open -= 1;
+    j += 1;
+  }
+  return open > 0 ? n : Math.min(j, n);
+}
+
+/** Records text spans of a Kotlin string (`"…"`, `"""…"""`, multi-dollar `$$"""…"""`) whose opening quote is at `i`. */
+function ktStringAt(text: string, i: number, interpDollars: number, depth: number, spans: Spans): number {
+  const n = text.length;
+  const raw = text.startsWith('"""', i);
+  const close = raw ? '"""' : '"';
+  const interp = "$".repeat(interpDollars) + "{";
+  let j = i + close.length;
+  let from = j;
+  while (j < n) {
+    if (!raw && text[j] === "\n") break;
+    if (raw && text.startsWith('"""', j)) {
+      while (j + 3 < n && text[j + 3] === '"') j += 1;
+      break;
+    }
+    if (!raw && text[j] === '"') break;
+    if (!raw && text[j] === "\\") {
+      if (text[j + 1] === "\n") { j += 1; break; }
+      j += 2;
+      continue;
+    }
+    if (text.startsWith(interp, j)) {
+      if (from < j) spans.push([from, j]);
+      const field = j;
+      const mark = spans.length;
+      j = ktExprEnd(text, j + interp.length, depth + 1, spans);
+      if (j >= n) { spans.length = mark; from = field; break; }
+      from = j;
+      continue;
+    }
+    j += 1;
+  }
+  const end = Math.min(j, n);
+  if (from < end) spans.push([from, end]);
+  return text.startsWith(close, end) ? end + close.length : end;
+}
+
+function stringSpans(text: string, lang: "py" | "dart" | "swift" | "kt"): Spans {
   if (stringSpansCache?.text === text && stringSpansCache.lang === lang) return stringSpansCache.spans;
   const spans: Spans = [];
   const n = text.length;
@@ -1163,10 +1290,35 @@ function stringSpans(text: string, lang: "py" | "dart"): Spans {
       i = commentEnd(text, i, lang);
       continue;
     }
-    if (lang === "dart" && text.startsWith("/*", i)) {
+    if (lang !== "py" && text.startsWith("/*", i)) {
       const end = commentEnd(text, i, lang);
       spans.push([i, end]);
       i = end;
+      continue;
+    }
+    if (lang === "swift") {
+      if (c === "#") {
+        let h = i;
+        while (h < n && text[h] === "#") h += 1;
+        if (text[h] === '"') { i = swiftStringAt(text, h, h - i, 0, spans); continue; }
+        i = h;
+        continue;
+      }
+      if (c === '"') { i = swiftStringAt(text, i, 0, 0, spans); continue; }
+      i += 1;
+      continue;
+    }
+    if (lang === "kt") {
+      if (c === "'") { i = skipCharLiteral(text, i); continue; }
+      if (c === "$") {
+        let s = i;
+        while (s < n && text[s] === "$") s += 1;
+        if (text[s] === '"') { i = ktStringAt(text, s, s - i, 0, spans); continue; }
+        i = s;
+        continue;
+      }
+      if (c === '"') { i = ktStringAt(text, i, 1, 0, spans); continue; }
+      i += 1;
       continue;
     }
     if (c !== '"' && c !== "'") { i += 1; continue; }
@@ -1223,7 +1375,8 @@ function inSpans(spans: Spans, offset: number): boolean {
 
 function insideString(text: string, offset: number, sourcePath: string): boolean {
   if (!STRING_SPAN_SOURCE.test(sourcePath)) return false;
-  return inSpans(stringSpans(text, /\.dart$/i.test(sourcePath) ? "dart" : "py"), offset);
+  const lang = /\.dart$/i.test(sourcePath) ? "dart" : /\.swift$/i.test(sourcePath) ? "swift" : /\.kts?$/i.test(sourcePath) ? "kt" : "py";
+  return inSpans(stringSpans(text, lang), offset);
 }
 
 /** The rest of a name's expression on its line, up to the comma, semicolon, bracket or comment that ends it; null when it continues on the next line. */
@@ -1241,7 +1394,7 @@ function expressionTail(line: string, comment: string): string | null {
     else if (")]}".includes(c)) { if (--depth < 0) return rest.slice(0, i); }
     else if ((c === "," || c === ";") && depth === 0) return rest.slice(0, i);
   }
-  return depth > 0 || /(?:[=+\\]|\?\?|\|\||&&|\b(?:or|and))\s*$/.test(rest) ? null : rest;
+  return depth > 0 || /(?:[=+\\]|\?\?|\?:|\|\||&&|\b(?:or|and))\s*$/.test(rest) ? null : rest;
 }
 
 /**
@@ -1285,13 +1438,245 @@ function isSourceExpression(span: string, match: RegExpExecArray, sourcePath: st
     const head = match[0].slice(0, match[0].length - span.length).trimEnd();
     const separator = head.slice(-1);
     if (separator !== ":") return false;
-    if (!CODE_NAME_CHAIN.test(span.replace(/[,;)=|]+$/, ""))) return GENERIC_TYPE_HEAD.test(span) && isGenericType(match.input.slice(start).split("\n", 1)[0]!) && !insideString(match.input, start, sourcePath);
-    const rest = (span.endsWith("=") ? "=" : "") + match.input.slice(end).split("\n", 1)[0];
+    const stripped = span.replace(/[,;)=|}\]]+$/, "");
+    if (!CODE_NAME_CHAIN.test(stripped)) return GENERIC_TYPE_HEAD.test(span) && isGenericType(match.input.slice(start).split("\n", 1)[0]!) && !insideString(match.input, start, sourcePath);
+    const nl = match.input.indexOf("\n", end);
+    const rest = (span.endsWith("=") ? "=" : "") + match.input.slice(end, nl < 0 ? match.input.length : nl).replace(/\r$/, "");
+    const comment = /\.pyi?$/i.test(sourcePath) ? "#" : "//";
     if (!/[,;]$/.test(span)) {
-      const tail = expressionTail(rest, /\.pyi?$/i.test(sourcePath) ? "#" : "//");
+      const tail = expressionTail(rest, comment);
       if (tail === null || carriesSecretLiteral(tail)) return false;
+    } else if (restCarriesSecret(rest, comment, false)) {
+      return false;
     }
   }
+  return !insideString(match.input, start, sourcePath);
+}
+
+/** True when `seg` reads as a human-written identifier rather than a secret prefix, hex digest, or random mixed token. */
+function readsAsIdentifierSegment(seg: string): boolean {
+  if (!/^[A-Za-z_$][\w$]*$/.test(seg)) return false;
+  if (KNOWN_SECRET_PREFIX.test(seg) && isSecretRun(seg)) return false;
+  if (seg.length >= 12 && /^[0-9a-f]+$/i.test(seg) && /[a-f]/i.test(seg) && /\d/.test(seg)) return false;
+  const parts = seg.replace(/^\$+|\$+$/g, "").split("_").filter(Boolean);
+  if (parts.length === 0) return false;
+  for (const part of parts) {
+    const digitRuns = part.match(/\d+/g) ?? [];
+    if (digitRuns.length > 1) return false;
+    if (digitRuns.length === 1) {
+      if (digitRuns[0]!.length > 5) return false;
+      if (/^[a-z]+\d+[a-z]+$/.test(part) && part.length > 5) return false;
+      if (/^[A-Z]+\d+[A-Z]+$/.test(part) && part.length > 5) return false;
+    }
+    const words = part.match(/[A-Z]+(?![a-z])|[A-Z]?[a-z]+/g) ?? [];
+    if (words.some((w) => w.length > 20)) return false;
+    const upperRuns = part.match(/[A-Z]+/g) ?? [];
+    if (part.length >= 12 && words.length >= 3 && words.join("").length < 3 * words.length) return false;
+    if (digitRuns.length >= 1 && upperRuns.length >= 3 && part.length < 12 && words.join("").length < 3 * words.length) return false;
+    if (part.length >= 8 && upperRuns.length >= 4 && words.join("").length < 3 * words.length) return false;
+    if (words.length === 1 && part.length >= 16 && shannonEntropy(part) >= 3.5) return false;
+  }
+  return true;
+}
+
+const SEGMENT_SUBSCRIPT = /^([A-Za-z_$][\w$]*)(?:\[(\d{1,6}|[A-Za-z_$][\w$]*)\])?$/;
+function stripTrailingClosers(span: string): string {
+  let raw = span.replace(/[,;)}]+$/, "");
+  let opens = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    if (raw[i] === "[") opens += 1;
+    else if (raw[i] === "]") opens -= 1;
+  }
+  while (opens < 0 && raw.endsWith("]")) { raw = raw.slice(0, -1); opens += 1; }
+  return raw.replace(/[,;)}]+$/, "");
+}
+function isTypedMemberValue(span: string, colon: boolean): boolean {
+  const raw = stripTrailingClosers(span);
+  if (!raw) return false;
+  const closed = raw.length < span.length && /[,)]/.test(span.slice(raw.length));
+  const core = raw.replace(/(?:\?|!{1,2})$/, "");
+  if (!core) return false;
+  if (KNOWN_SECRET_PREFIX.test(core) && isSecretRun(core)) return false;
+  const leadingDot = core.startsWith(".");
+  if (leadingDot && !colon) return false;
+  const body = leadingDot ? core.slice(1) : core;
+  if (!body) return false;
+  const rawSegments = body.split(/(?:\?|!{1,2})?\./);
+  if (rawSegments.some((s) => !s)) return false;
+  for (const rawSeg of rawSegments) {
+    const m = SEGMENT_SUBSCRIPT.exec(rawSeg);
+    if (!m || !readsAsIdentifierSegment(m[1]!)) return false;
+    if (m[2] && !/^\d+$/.test(m[2]) && !readsAsIdentifierSegment(m[2])) return false;
+  }
+  if (rawSegments.length >= 2 || leadingDot) return true;
+  if (!colon) return false;
+  const single = rawSegments[0]!.replace(/\[.*$/, "");
+  if (/^[A-Z0-9_$]+$/.test(single) || single.includes("_")) return false;
+  return (/[A-Z]/.test(single) && /[a-z]/.test(single)) || (closed && single.length < 16);
+}
+
+/** Strips a trailing line comment and balanced inline block comments outside quoted literals; returns null on unclosed delimiters when `strictDelimiters` is set. */
+function codeBeforeLineComment(line: string, comment: "//" | "#", strictDelimiters: boolean): string | null {
+  let quote = "";
+  let blockDepth = 0;
+  let out = "";
+  for (let i = 0; i < line.length; ) {
+    const c = line[i]!;
+    if (blockDepth > 0) {
+      if (line.startsWith("/*", i)) { blockDepth += 1; i += 2; }
+      else if (line.startsWith("*/", i)) { blockDepth -= 1; i += 2; }
+      else i += 1;
+    } else if (quote) {
+      out += c;
+      if (c === "\\" && i + 1 < line.length) { out += line[i + 1]!; i += 2; }
+      else if (c === quote) { quote = ""; i += 1; }
+      else i += 1;
+    } else if (line.startsWith(comment, i)) {
+      break;
+    } else if (comment === "//" && line.startsWith("/*", i)) {
+      blockDepth = 1;
+      out += " ";
+      i += 2;
+    } else if (c === '"' || c === "'") {
+      if (strictDelimiters && line.startsWith(c.repeat(3), i)) return null;
+      quote = c;
+      out += c;
+      i += 1;
+    } else {
+      out += c;
+      i += 1;
+    }
+  }
+  if (strictDelimiters && (quote || blockDepth > 0)) return null;
+  return out;
+}
+
+const REST_CRED_QUOTED_HEAD =
+  /(?<![A-Za-z0-9_.-])(["']?)([A-Za-z0-9_.-]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|DSN|AUTH|COOKIE|SESSION|PRIVATE))\1[ \t]*([:=])[ \t]*(?:#+)?(["'])/gi;
+const REST_CRED_UNQUOTED =
+  /(?<![A-Za-z0-9_.-])(["']?)([A-Za-z0-9_.-]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|DSN|AUTH|COOKIE|SESSION|PRIVATE))\1[ \t]*([:=])[ \t]*([^\s'"`\0]{8,})/gi;
+
+/** True when later arguments or expressions on the same line carry a secret literal, secret-shaped token, or credential-named non-member value. */
+function restCarriesSecret(rest: string, comment: "//" | "#", strictDelimiters: boolean): boolean {
+  const code = codeBeforeLineComment(rest, comment, strictDelimiters);
+  if (code === null) return true;
+  if (strictDelimiters && (code.includes('"""') || code.includes("`"))) return true;
+  // Build a 1:1 index-aligned mask where string interiors become NUL bytes so
+  // outer argument regexes never match inside string prose while offsets index directly into `code`.
+  let masked = "";
+  for (let i = 0; i < code.length; ) {
+    const c = code[i]!;
+    if (c === '"' || c === "'") {
+      const first = quotedAt(code, i);
+      if (!first) return strictDelimiters;
+      if (first.text.split(/\s+/).some(isSecretShapedValue)) return true;
+      masked += c + "\0".repeat(first.end - i - 2) + c;
+      let joined = first.text;
+      let endPos = first.end;
+      let pieces = 1;
+      while (true) {
+        CHAIN_PLUS.lastIndex = endPos;
+        if (!CHAIN_PLUS.exec(code)) break;
+        const nextIdx = CHAIN_PLUS.lastIndex;
+        if (code[nextIdx] !== '"' && code[nextIdx] !== "'") break;
+        const next = quotedAt(code, nextIdx);
+        if (!next) return strictDelimiters;
+        if (next.text.split(/\s+/).some(isSecretShapedValue)) return true;
+        masked += code.slice(endPos, nextIdx) + code[nextIdx]! + "\0".repeat(next.end - nextIdx - 2) + code[nextIdx]!;
+        joined += next.text;
+        endPos = next.end;
+        pieces += 1;
+      }
+      if (pieces > 1 && joined.split(/\s+/).some(isSecretShapedValue)) return true;
+      i = endPos;
+    } else {
+      masked += c;
+      i += 1;
+    }
+  }
+  for (const m of code.matchAll(REST_CRED_QUOTED_HEAD)) {
+    if (masked[m.index!] === "\0") continue;
+    const [, , name, sep] = m;
+    const quoteIdx = m.index! + m[0].length - 1;
+    const q = quotedAt(code, quoteIdx);
+    if (!q || !name || !sep || !isCredentialShapedEnvName(`${name}${sep}`)) continue;
+    const lit = q.text.trim();
+    const compact = lit.replace(/\s+/g, "");
+    if (compact.length >= 8 && !isPlaceholderSpan(lit) && !/^\$\{?[A-Za-z_]/.test(lit) && shannonEntropy(compact) >= 3.0) {
+      return true;
+    }
+  }
+  for (const m of code.matchAll(REST_CRED_UNQUOTED)) {
+    if (masked[m.index!] === "\0") continue;
+    const [, , name, sep, val] = m;
+    if (!name || !sep || !val || !isCredentialShapedEnvName(`${name}${sep}`)) continue;
+    const valEnd = m.index! + m[0].length;
+    const valStart = valEnd - val.length;
+    if (CALL_SHAPED_VALUE.test(val)) {
+      const callTail = expressionTail(code.slice(valStart), comment);
+      if (callTail === null || carriesSecretLiteral(callTail.replace(LOOKUP_ARGUMENT, "$1("))) return true;
+      continue;
+    }
+    if (
+      !isPlaceholderSpan(val) &&
+      !/^\$\{?[A-Za-z_]/.test(val) &&
+      !ENV_READ_SPAN.test(val) &&
+      !isTypedMemberValue(val, sep === ":") &&
+      shannonEntropy(val) >= 3.0
+    ) {
+      return true;
+    }
+    if (!/[,;)\]}]$/.test(val)) {
+      const argTail = expressionTail(code.slice(valEnd), comment);
+      if (argTail === null || carriesSecretLiteral(argTail)) return true;
+    }
+  }
+  for (const tok of masked.match(/[^\s,;()[\]{}:="'\0]+/g) ?? []) {
+    if ((tok.length >= 16 || KNOWN_SECRET_PREFIX.test(tok)) && !isTypedMemberValue(tok, true) && isSecretShapedValue(tok)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * In Swift and Kotlin source files, an unquoted member reference or identifier
+ * expression in a named call/initializer argument or type annotation
+ * (`session: result.session, apiCredential: result.accessToken)`,
+ * `session = result.session`) reads a value at runtime and holds no literal
+ * secret. Exempt only when the match starts its line outside strings and block
+ * comments (insideString), the value reads as a clean member/identifier chain
+ * (rejecting secret prefixes, hex digests, and random tokens), and the rest of
+ * the line carries no secret literal or secret-shaped token.
+ */
+function isTypedMemberReference(span: string, match: RegExpExecArray, sourcePath: string | undefined): boolean {
+  if (!sourcePath || !TYPED_MEMBER_SOURCE.test(sourcePath)) return false;
+  const afterBlockComment = match.index >= 2 && match.input.slice(match.index - 2, match.index) === "*/" && /^[ \t]/.test(match[0]);
+  if (match.index > 0 && match.input[match.index - 1] !== "\n" && !afterBlockComment) return false;
+  const { start, end } = spanBounds(match);
+  const before = match.input[start - 1];
+  if (before === '"' || before === "'" || before === "`") return false;
+  const head = match[0].slice(0, match[0].length - span.length).trimEnd();
+  const separator = head.slice(-1);
+  if (separator !== ":" && separator !== "=") return false;
+  const lhs = head.slice(0, -1).replace(/^(?:[ +-]?\+|[ +-]?-(?! [^ \t]))?[ \t]*/, "").trimEnd();
+  if (/^export[ \t]/i.test(lhs)) return false;
+  if (separator === "=" && (/^["']/.test(lhs) || /["']$/.test(lhs))) return false;
+  const colon = separator === ":";
+  const nl = match.input.indexOf("\n", end);
+  const rest = (span.endsWith("=") ? "=" : "") + match.input.slice(end, nl < 0 ? match.input.length : nl).replace(/\r$/, "");
+  if (!isTypedMemberValue(span, colon)) {
+    if (!colon || !GENERIC_TYPE_HEAD.test(span)) return false;
+    const lineNl = match.input.indexOf("\n", start);
+    const line = match.input.slice(start, lineNl < 0 ? match.input.length : lineNl).replace(/\r$/, "");
+    if (!isGenericType(line) || restCarriesSecret(line, "//", true)) return false;
+    return !insideString(match.input, start, sourcePath);
+  }
+  if (!/[,;)\]}]$/.test(span)) {
+    const tail = expressionTail(rest, "//");
+    if (tail === null || carriesSecretLiteral(tail) || tail.includes("`")) return false;
+  }
+  if (restCarriesSecret(rest, "//", true)) return false;
   return !insideString(match.input, start, sourcePath);
 }
 
@@ -1375,7 +1760,7 @@ function isRustTypeAnnotation(span: string, match: RegExpExecArray, sourcePath: 
 const ATTRIBUTE_SEGMENT = /^_*(?:[a-z][a-z0-9]*(?:_+[a-z0-9]+)*|[A-Z][A-Z0-9]*(?:_+[A-Z0-9]+)*|[A-Za-z][a-z0-9]*(?:[A-Z][a-z0-9]+)*)_*$/;
 const CONSTANT_SEGMENT = /^_*[A-Z][A-Z0-9]*(?:_+[A-Z0-9]+)*_*$/;
 function isAttributeReference(span: string, match: RegExpExecArray, sourcePath: string | undefined): boolean {
-  if (!sourcePath || !STRING_SPAN_SOURCE.test(sourcePath)) return false;
+  if (!sourcePath || !PY_DART_SOURCE.test(sourcePath)) return false;
   const read = span.replace(/[,;)]+$/, "");
   const chain = read.split(".");
   if (chain.length < 2 || !chain.every((segment) => ATTRIBUTE_SEGMENT.test(segment))) return false;
@@ -2108,6 +2493,7 @@ export const PATTERNS: RedactPattern[] = [
           !isBareEnvRead(span, match) &&
           !isCallExpression(span, match) &&
           !isSourceExpression(span, match, opts?.sourcePath) &&
+          !isTypedMemberReference(span, match, opts?.sourcePath) &&
           !isRustTypeAnnotation(span, match, opts?.sourcePath) &&
           !isAttributeReference(span, match, opts?.sourcePath) &&
           !isDottedFieldPath(span, match, opts?.sourcePath) &&

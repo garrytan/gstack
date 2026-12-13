@@ -392,6 +392,55 @@ describe('pregate secrets: source context and diff integrity', () => {
 
   // Value: protects=a diff git could not produce in full never reads as a clean scan; fails_when=a failed, killed or truncated merge-base diff passes as "no added lines";
   //   why_new=the pre-push hook fails closed here (#1946) and pregate did not; seam=check run on a real repo with an unreadable merge base; no_claim=the 60 s timeout itself
+  // Value: protects=pregate secrets passes Swift/Kotlin typed call arguments holding only member references while still failing Swift/Kotlin string literals, multiline string blocks, YAML, JSON, and .env secrets;
+  //   fails_when=member-reference call args block pregate or any real literal or multiline-string credential passes it; why_new=Swift and Kotlin files lacked pregate lexical-context and member-reference tests; seam=fixture repo; no_claim=languages outside Swift/Kotlin/TS/Dart/Python
+  test('Swift and Kotlin member-reference call arguments pass pregate while literals, multiline strings, and config secrets still fail', () => {
+    const token = ['Qx9vL2mZ', 'p8Rt4Kw7', 'Yn3Bh2Jd'].join('');
+    const stripe = ['sk', 'live', token].join('_');
+    const envRand = ['aB3cD4eF', '5gH6iJ7k', 'L8mN9oP0'].join('');
+    const cleanSwift = [
+      'struct AuthClient {',
+      '    func connect(result: AuthResult) -> Connection {',
+      '        return Connection(',
+      '            session: result.session, apiCredential: result.accessToken)',
+      '    }',
+      '}',
+      '',
+    ].join('\n');
+    const cleanKotlin = [
+      'fun connect(result: AuthResult): Connection = Connection(',
+      '    session = result.session, apiCredential = result.accessToken)',
+      '',
+    ].join('\n');
+    expect(repo({ 'Sources/AuthClient.swift': cleanSwift, 'src/AuthClient.kt': cleanKotlin }).secrets()).toMatchObject({ status: 'pass', lines: [] });
+
+    const dirty = repo({
+      'Sources/AuthClient.swift': cleanSwift + 'let bad = Connection(\n    apiCredential: "' + stripe + '")\n',
+      '.env': 'API_TOKEN=' + PAT + '\nSECRET_KEY=' + envRand + '\n',
+      'config.yaml': 'session: result.session, apiCredential: result.accessToken)\n',
+      'config.json': '{\n  "apiCredential": "' + token + '"\n}\n',
+    }).secrets();
+    expect(dirty.status).toBe('fail');
+    const joined = dirty.lines.join('\n');
+    expect(joined).toContain('Sources/AuthClient.swift');
+    expect(joined).toContain('.env, added line 1');
+    expect(joined).toContain('.env, added line 2');
+    expect(joined).toContain('config.yaml, added line 1');
+    expect(joined).toContain('config.json, added line 2');
+
+    // A line added inside an existing Swift or Kotlin multiline string block still fails.
+    for (const [file, decl] of [['Sources/Fixture.swift', 'let cfg = """'], ['src/Fixture.kt', 'val cfg = """']] as const) {
+      const base = decl + '\nhost: db\n"""\n';
+      const fx: FixtureRepo = makeFixtureRepo({ pregate: BASE_PREGATE, baseFiles: { [file]: base } });
+      try {
+        commit(fx, { [file]: decl + '\nhost: db\nsession: result.session, apiCredential: result.accessToken)\n"""\n' });
+        const check = JSON.parse(runBin(fx, 'gstack-pregate', ['--base', 'main', '--only', 'secrets', '--json']).out).checks.find((c: { id: string }) => c.id === 'secrets');
+        expect({ file, status: check.status }).toEqual({ file, status: 'fail' });
+        expect((check.lines as string[]).some((l) => l.includes('env.kv') && l.includes(file + ', line 3)'))).toBe(true);
+      } finally { cleanup(fx); }
+    }
+  }, 60_000);
+
   test('a merge-base diff git could not finish is PREGATE_ENVIRONMENT, never a clean scan (GST-2195)', async () => {
     const f = repo({ 'a.txt': `token ${PAT}\n` });
     const scratch = path.join(f.root, 'scratch');

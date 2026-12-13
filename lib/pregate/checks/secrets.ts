@@ -138,8 +138,8 @@ export function scannableReadings(text: string): string[] {
   return [...new Set([combined, ...readings.map(reading => reading.join('\n'))])];
 }
 
-/** Files whose source-syntax exemption needs the whole file: a line added inside an existing `'''`/`"""` block is a literal (#3630). */
-export const LEXICAL_CONTEXT_SOURCE = /\.(?:dart|pyi?)$/i;
+/** Files whose source-syntax exemption needs the whole file: a line added inside an existing multi-line string block is a literal (#3630). */
+export const LEXICAL_CONTEXT_SOURCE = /\.(?:dart|pyi?|swift|kts?)$/i;
 
 /**
  * The scratch names a part is scanned under. The scanner reads the file type
