@@ -112,8 +112,14 @@ sha256 of its text. A command a restart killed runs again; a changed list stops 
 
 On Capy one call runs a whole phase: `gstack-ship-phase program` prints the checked-in program
 `lib/capy-ship-phase.js`, loaded like the review pass program. It reads this jam's counter into
-`$GSTACK_SHIP_READING` and `$GSTACK_SHIP_CREDITS` for the commands, runs `gstack-ship-phase run`, then either the
+`$GSTACK_SHIP_READING`, `$GSTACK_SHIP_CREDITS`, and a compact numeric-only `$GSTACK_SHIP_COST_JSON` snapshot
+(<= 2 KB, zero titles or prose) for the commands, runs `gstack-ship-phase run`, then either the
 review pass program (`input.pass`) or the closing `note` with a fresh reading, then the next phase's section parts.
+Once `start` has selected the active observe-mode run, `gstack-ship-phase run` checks the cap before spawning any new
+or retried command (never interrupting an alive `NEXT: rerun` poll), and `lib/capy-review-pass.js` runs
+`gstack-ship-budget check-cap` before dispatching any remaining `rendered` reader (always letting already-running
+readers settle and collect). Both wrappers preserve the complete trailing `STOP:`..`GSTACK_RESULT:` control block
+ahead of ordinary output under the 32 KB return cap.
 
 **Waits priced by length.** A warm keep-alive at a conductor's average 231k-token context costs about $0.05 and a
 cold re-cache about $1.16, so they break even at about 80 minutes of waiting (estimated). Keep the 200 s keep-alive
@@ -301,13 +307,40 @@ cannot pay for one. Without the flag the rule above applies unchanged.
 
 ## Stop and resume
 
-A stop prints
+In admission mode (`--mode admit`), a stop prints
 
     STOP: reason=budget_exhausted spent=<n> reserved=<n> unknown=<n> admission_cap=<n> next=<id> projected=<n>
     RECOVER: /gstack-ship --resume <record> --token-cap <used + reserved + unknown + projected tail>
     GSTACK_RESULT: skill=ship status=incomplete run=<dir>
 
-Raising the cap is the owner's call; the resume journals who raised it and their words:
+In observe mode (`--mode observe`), a `budget_exhausted` stop adds zero-LLM facts-first diagnostics computed outside
+the ledger lock (so git, journal, or artifact I/O errors can never cancel the exit-3 stop), omits uncalibrated numeric
+`--token-cap` projections, writes `<ledger dir>/stop.json` atomically (mode `0600`, discriminated by
+`reason: "budget_exhausted" | "past_100_minutes"`), and records compact `stop_history[]` and `close_summary`
+snapshots inside mirrored `budget.json`:
+
+    STOP: reason=budget_exhausted spent=<n> reserved=0 unknown=<n> admission_cap=<n> next=<id> projected=0
+    BUDGET_DIAG: signal=<signal> run_usd=<$X.XX|est:$X.XX|unknown>(thread_total=<$X.XX|unknown>) tokens=<used>(...) scope=<...> streak=<...> last_verified=<...> diff=<...> active_min=<m> idle_gaps=<g|unknown> attribution=run_aggregate_only(per_test=unknown) state=<ledger dir>/stop.json|unavailable
+    BUDGET_NEXT: <one factual observation naming the specific log/file to inspect before any cap raise>
+    ESTIMATE_REMAINING: unknown (observe mode has no per-step calibration; not projecting a token cap)
+    RECOVER: inspect BUDGET_DIAG and <ledger dir>/stop.json first; fix any cause shown before retrying; if the owner authorizes raising the cap: /gstack-ship --resume <record> --token-cap <owner-cap> (resume needs --approved-by <who> --words <owner's words>)
+    GSTACK_RESULT: skill=ship status=incomplete run=<dir>
+
+`BUDGET_DIAG` reports exact run-aggregate spend (`est:$X.XX` on Claude Code when every model is priced and all cache
+writes have explicit 5m/1h TTL splits, else `unknown`), token buckets, parent vs. manifest-matched review panel
+(`panel_window_upper_bound` with `other_subagents:unknown(window_overlap)` when task attribution is truncated),
+the current unresolved command retry streak, and attempt-bound git diff lines. Advisory signals fire only for
+material factual conditions: `repeat_failure`, `untracked_subagent_majority`, `non_cache_spend_majority`,
+`verified_progress_warm_cache`, or `inspect_required`.
+
+**Recovery workflow:**
+- **Under a Captain (Capy):** report `BUDGET_DIAG:` and `stop.json` to your Captain. Fix any cause shown (retry loop,
+  stray subagent, or cache miss) first; if a cap raise is justified for remaining phases, the Captain proposes an
+  explicit cap from `stop.json`'s observed spend and remaining phases to the owner.
+- **Solo runs (Claude Code):** inspect `BUDGET_DIAG:` and `stop.json` directly, fix any root cause first, and pass
+  your explicit `--token-cap <n> --approved-by <who> --words <words>` to `resume`.
+
+Raising the cap is always the owner's call; the resume journals who raised it and their words:
 
 ```bash
 gstack-ship-budget resume --record <record> --token-cap <n> --approved-by Garry --words "raise it to finish" --reading <n>

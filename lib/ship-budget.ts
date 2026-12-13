@@ -71,8 +71,35 @@ export interface Reservation {
   /** Every review-log start this reservation admitted: one per role (token and started_at keep the first). */
   starts?: Array<{ token: string; at: string }>;
 }
+export interface TokenKinds { uncached_input: number; cache_read: number; cache_write: number; output: number; reasoning?: number }
+export interface ScopeCost { tokens: number; list_usd?: number | null; charged_usd?: number | null; turns?: number | null; token_kinds?: TokenKinds | null }
+export interface CostSnapshot {
+  v: 1; tokens: number; list_usd?: number | null; charged_usd?: number | null; turns?: number | null;
+  token_kinds?: TokenKinds | null; own?: ScopeCost | null; tasks_total?: number | null;
+  panel_matched?: { n: number; tokens: number } | null; cost_kind?: 'host' | 'claude_est';
+}
+export interface BoundSnapshot { epoch: number; source?: string; reading: number; snapshot: CostSnapshot }
+export interface CarriedCost { list_usd: number | null; charged_usd: number | null; turns: number | null; token_kinds: TokenKinds | null; own_tokens: number | null; tasks_delta: number | null; cost_kind?: 'host' | 'claude_est' }
+export interface GitStart { head: string | null; wtree: string | null; dirty: boolean; untracked_count: number }
+export type StopBoundary = 'phase_start' | 'phase_retry' | 'pre_panel' | 'note' | 'reattach' | 'time';
+export interface StopHistoryEntry {
+  stop_id: string; at: string; reason: 'budget_exhausted' | 'past_100_minutes'; boundary?: StopBoundary; step: string; next: string;
+  used?: number; cap?: number | null; signal?: string; run_list_usd?: number | null; cost_kind?: 'host' | 'claude_est' | null;
+  cache_read_pct?: number | null; other_subagents_pct?: number | null; non_cache_pct?: number | null;
+  same_tree_failures?: number | null; same_sig_failures?: number | null; active_min?: number | null;
+}
+export interface CloseSummary {
+  at: string; used: number; cap: number | null; run_list_usd: number | null; cost_kind: 'host' | 'claude_est' | null;
+  token_kinds: TokenKinds | null; cache_read_pct: number | null; non_cache_pct: number | null;
+  own_tokens: number | null; panel_tokens: number | null; panel_kind: 'matched' | 'window_upper_bound' | 'none';
+  other_subagents_tokens: number | null; tasks_delta: number | null; active_min: number; idle_gaps: number | null; stops: number;
+}
 /** One observation: the run's totals at a program's end, and the readers it dispatched when it measured them. */
-export interface Note { step: string; label?: string; at: string; used: number; credits?: number; readers?: { n: number; tokens: number; credits?: number }; calls?: number }
+export interface Note {
+  step: string; label?: string; at: string; used: number; credits?: number;
+  readers?: { n: number; tokens: number; credits?: number; matched_tokens?: number; matched_n?: number };
+  calls?: number; cost?: { run_list_usd: number | null; cost_kind?: 'host' | 'claude_est' };
+}
 export interface Sample { id: string; kind: 'step' | 'dispatch'; epoch: number; prior: number; projected: number; actual: number }
 export interface Handoff {
   n: number; sha: string; file: string; from: string; to: string; sub_cap: number; reservation: string; reading_at: number | null;
@@ -112,6 +139,13 @@ export interface Ledger {
   superseded_by?: string;
   /** The /ship run id whose preflight opened the checkout's run record right after this ledger's start (GST-4132, lib/ship-run-live.ts bindPreflightLedger). */
   ship_run?: string;
+  /** Endpoint-bound host/Claude cost snapshots for first-cap-hit diagnostics and passive close summaries. */
+  cost_snapshot?: { baseline?: BoundSnapshot; last?: BoundSnapshot; carried_ok?: boolean; carried?: CarriedCost; last_closed_epoch?: number };
+  git_start?: GitStart;
+  phase_dir?: string;
+  resumed_at?: string;
+  stop_history?: StopHistoryEntry[];
+  close_summary?: CloseSummary;
 }
 
 /** A refusal: exit 2 for usage and validation (stderr), exit 3 for a stop. */
@@ -386,7 +420,7 @@ export function readLedger(file: string): Ledger {
   return parsed as Ledger;
 }
 
-function writePrivate(file: string, text: string): void {
+export function writePrivate(file: string, text: string): void {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   fs.writeFileSync(tmp, text, { mode: 0o600 });
@@ -414,7 +448,7 @@ export const TREE_METER = 'METER: tree (root counter, upper bound)';
 /** A tree-scoped run never prints a cost line without TREE_METER on the line after it. */
 export function labelScope<T>(l: Ledger, out: T): T {
   if (l.meter_scope !== 'tree') return out;
-  const label = (lines: string[]) => lines.flatMap((line, i) => /^(BUDGET|BUDGET_FINAL|BUDGET_TIMELINE|BUDGET_DRIFT|NOTE|RECONCILED):/.test(line) && lines[i + 1] !== TREE_METER ? [line, TREE_METER] : [line]);
+  const label = (lines: string[]) => lines.flatMap((line, i) => /^(BUDGET|BUDGET_DIAG|BUDGET_FINAL|BUDGET_TIMELINE|BUDGET_DRIFT|NOTE|RECONCILED):/.test(line) && lines[i + 1] !== TREE_METER ? [line, TREE_METER] : [line]);
   if (Array.isArray(out)) return label(out) as T;
   const o = out as { stdout?: unknown };
   if (Array.isArray(o?.stdout)) o.stdout = label(o.stdout);
@@ -520,6 +554,7 @@ export function newEpoch(l: Ledger, contract: MeterContract, baseline: number, s
   l.carried_used += metered;
   l.estimate_used = 0;
   const source = successor?.source ?? l.meter.source;
+  if (l.cost_snapshot && l.cost_snapshot.last_closed_epoch !== l.meter.epoch) { l.cost_snapshot.carried_ok = false; delete l.cost_snapshot.baseline; delete l.cost_snapshot.last; }
   l.meter = { contract, epoch: l.meter.epoch + 1, baseline, last: baseline, ...(source ? { source } : {}) };
   if (credits !== null && successor?.credits !== undefined) l.credits = { baseline: successor.credits, last: successor.credits, carried: credits };
 }

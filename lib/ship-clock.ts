@@ -15,7 +15,7 @@
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { ledgerFileFor, readLedger, type Ledger } from './ship-budget';
+import { ledgerFileFor, readLedger, tally, writePrivate, type Ledger } from './ship-budget';
 import { callLogFile, countLoggedCalls, pendingRow, readCallLog } from './ship-call-log';
 
 export const TIME_LIMIT_MIN = 100;
@@ -116,11 +116,12 @@ export function timeStop(l: Ledger, cwd: string, step: string, env: NodeJS.Proce
   const next = nextAct(l.record) ?? fallbackNext;
   const calls = callsSince(env, l.created_at, at, true);
   const file = path.join(l.dir, STOP_FILE);
-  const state = { schema_version: 1, kind: 'gstack-ship-stop', reason: 'past_100_minutes', run: l.run, record: l.record ?? null, at,
+  const stopId = `stop-${now}-time-${(l.stop_history?.length ?? 0) + 1}`;
+  const state = { schema_version: 1, kind: 'gstack-ship-stop', reason: 'past_100_minutes', stop_id: stopId, run: l.run, record: l.record ?? null, at,
     clock_from: clockFrom(l), elapsed_min: Math.floor(clock.wall), active_min: Math.floor(min), parked_min: Math.floor(clock.parked), clock_source: clock.source, step, head, rounds, next, calls };
-  fs.mkdirSync(l.dir, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(file, JSON.stringify(state, null, 2) + '\n', { mode: 0o600 });
+  writePrivate(file, JSON.stringify(state, null, 2) + '\n');
   l.stopped = { at, reason: 'past_100_minutes', step, next };
+  (l.stop_history ??= []).push({ stop_id: stopId, at, reason: 'past_100_minutes', boundary: 'time', step, next, used: tally(l).used, cap: l.cap, active_min: Math.floor(min) });
   return [
     `STOP: past 100 minutes (${Math.floor(min)} active min since ${clockFrom(l)}, ${Math.floor(clock.parked)} min parked) head=${head.slice(0, 12)} rounds=${rounds} calls=${calls ?? 'unknown'} next=${oneLine(next)} state=${file}`,
     `RECOVER: hand ${file} to the next session; it runs gstack-ship-budget resume --record ${l.record ?? '<record>'} (the clock restarts), then reruns the phase that stopped`,

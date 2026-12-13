@@ -30,6 +30,13 @@ function recoverCap(out: string): number {
   if (!m) throw new Error('missing RECOVER --token-cap line in:\n' + out);
   return Number(m[1]);
 }
+function expectObserveNonAnchoring(out: string): void {
+  expect(out).toContain('ESTIMATE_REMAINING: unknown');
+  expect(out).toContain('BUDGET_DIAG:');
+  expect(out).toContain('BUDGET_NEXT:');
+  expect(out).toMatch(/^RECOVER: inspect BUDGET_DIAG and .+ first; .*--token-cap <owner-cap>/m);
+  expect(out).not.toMatch(/^RECOVER:.*--token-cap \d+/m);
+}
 
 describe('A1: canonical step resolution and guarded step slicing (under-projection fix)', () => {
   test('invalid, sub-step, and label ids fail loudly in shipStepSlice, segment, segmentEstimate, and smallRunSegment', () => {
@@ -67,21 +74,18 @@ describe('A1: canonical step resolution and guarded step slicing (under-projecti
     const base = 1_000_000;
 
     // Failing inputs: sub-step 9.2 and --label preflight
-    for (const [args, wantStep, wantNext, wantFrom] of [
-      [['--step', '9.2'], '9', '10', '10'],
-      [['--step', '6', '--label', 'preflight'], '6', '6.5', '6.5'],
+    for (const [args, wantStep, wantNext] of [
+      [['--step', '9.2'], '9', '10'],
+      [['--step', '6', '--label', 'preflight'], '6', '6.5'],
     ] as const) {
       const h = fresh();
       const s = h.sb(['start', '--record', h.record(), '--mode', 'observe', '--reading', String(base)]);
       const ledgerFile = h.field(s.out, 'BUDGET_RUN', 'ledger');
       const run = h.field(s.out, 'BUDGET_RUN', 'id');
-      const p = projector(h.ledger(ledgerFile));
       const stop = h.sb(['note', '--run', run, ...args, '--reading', String(base + used)]);
       expect(stop.code).toBe(3);
       expect(stop.out).toContain(`STOP: reason=budget_exhausted spent=${used} reserved=0 unknown=0 admission_cap=${SUBAGENT_DEFAULT_CAP} next=${wantNext} projected=0`);
-      const expected = used + p.segment(wantFrom, '22');
-      expect(recoverCap(stop.out)).toBe(expected);
-      expect(recoverCap(stop.out)).toBeGreaterThan(used + p.segment('22', '22'));
+      expectObserveNonAnchoring(stop.out);
       expect(h.ledger(ledgerFile).stopped).toMatchObject({ reason: 'budget_exhausted', step: wantStep, next: wantNext });
     }
 
@@ -93,13 +97,15 @@ describe('A1: canonical step resolution and guarded step slicing (under-projecti
     const p = projector(h.ledger(ledgerFile));
     const stop = h.sb(['note', '--run', run, '--step', '10', '--reading', String(base + used)]);
     expect(stop.code).toBe(3);
-    expect(recoverCap(stop.out)).toBe(used + p.segment('11', '22'));
+    expect(stop.out).toContain(`STOP: reason=budget_exhausted spent=${used} reserved=0 unknown=0 admission_cap=${SUBAGENT_DEFAULT_CAP} next=11 projected=0`);
+    expectObserveNonAnchoring(stop.out);
 
-    // Direct stopLines defense-in-depth: non-canonical next falls back to canonical step instead of slicing -1
+    // Direct stopLines defense-in-depth in admit mode: non-canonical next falls back to canonical step instead of slicing -1
     const directLedger = h.ledger(ledgerFile);
+    directLedger.mode = 'admit';
     directLedger.stopped = undefined;
     const directOut = stopLines(directLedger, { call: null, next: 'preflight', step: '9', projected: 0, reason: 'budget_exhausted' }).join('\n');
-    expect(recoverCap(directOut)).toBe(used + p.segment('9', '22'));
+    expect(recoverCap(directOut)).toBe(used + p.segment('9', '22') + p.reserve);
   });
 });
 
@@ -116,7 +122,7 @@ describe('A2: completed-step advance and accurate observe-mode stop detail', () 
     expect(stop.out).toContain(`STOP: reason=budget_exhausted spent=${used} reserved=0 unknown=0 admission_cap=${SUBAGENT_DEFAULT_CAP} next=- projected=0`);
     expect(stop.out).toContain(`observed used ${used} + unknown 0 exceeded cap ${SUBAGENT_DEFAULT_CAP} after Step 22`);
     expect(stop.out).not.toMatch(/needs 0 \+ reserve/);
-    expect(recoverCap(stop.out)).toBe(used);
+    expectObserveNonAnchoring(stop.out);
   });
 
   test('note --step 6.5 advances from to Step 7 (does not re-price Step 6.5) while admit check still prices upcoming Step 6.5', () => {
@@ -134,7 +140,7 @@ describe('A2: completed-step advance and accurate observe-mode stop detail', () 
     expect(stopObs.out).toContain(`observed used ${used} + unknown 0 exceeded cap ${SUBAGENT_DEFAULT_CAP} after Step 6.5`);
     expect(stopObs.out).not.toMatch(/needs 0 \+ reserve/);
     expect(pObs.segment('7', '22')).toBe(129_870_000);
-    expect(recoverCap(stopObs.out)).toBe(used + 129_870_000);
+    expectObserveNonAnchoring(stopObs.out);
 
     // Valid control 1: observe note under cap advances next=7 and continues
     const hUnder = fresh();
@@ -156,7 +162,7 @@ describe('A2: completed-step advance and accurate observe-mode stop detail', () 
     expect(recoverCap(stopAdm.out)).toBe(6_000_000 + pAdm.segment('6.5', '22') + pAdm.reserve);
 
     // Owner-only resume authority remains enforced
-    const noApproval = hObs.sb(['resume', '--record', hObs.ledger(ledgerObs).record!, '--token-cap', String(recoverCap(stopObs.out)), '--reading', String(base + used)]);
+    const noApproval = hObs.sb(['resume', '--record', hObs.ledger(ledgerObs).record!, '--token-cap', '100000000', '--reading', String(base + used)]);
     expect(noApproval.code).toBe(2);
     expect(noApproval.err).toContain('--approved-by');
   });
@@ -173,7 +179,7 @@ describe('A3: 0 admission reserve in observe mode while preserving end-to-end ad
     expect(stopObs.code).toBe(3);
     const pObs = projector(hObs.ledger(ledgerObs));
     expect(pObs.reserve).toBe(DEFAULT_TAIL + K.stop_overhead);
-    expect(recoverCap(stopObs.out)).toBe(12_000_000 + pObs.segment('16', '22'));
+    expectObserveNonAnchoring(stopObs.out);
 
     // Regression guard (admit mode): resuming at next=20 with the printed RECOVER cap admits steps 20, 21, and 22 at steady per-step spend
     const hAdm = fresh();
@@ -223,14 +229,12 @@ describe('A4: lapsed reattach derives completed step from notes or steps_done', 
     expect(h.sb(['note', '--record', record, '--step', '15', '--reading', String(base + 45_000_000)]).code).toBe(0);
 
     const used = 77_114_490;
-    const p = projector(h.ledger(ledgerFile));
     const reattached = h.sb(['start', '--record', record, '--mode', 'observe', '--reading', String(base + used)]);
     expect(reattached.code, reattached.out + reattached.err).toBe(3);
     expect(h.field(reattached.out, 'BUDGET_RUN', 'id')).toBe(run);
     expect(reattached.out).toContain(`STOP: reason=budget_exhausted spent=${used} reserved=0 unknown=0 admission_cap=${SUBAGENT_DEFAULT_CAP} next=16 projected=0`);
     expect(reattached.out).toContain(`observed used ${used} + unknown 0 exceeded cap ${SUBAGENT_DEFAULT_CAP} after Step 15`);
-    expect(recoverCap(reattached.out)).toBe(used + p.segment('16', '22'));
-    expect(recoverCap(reattached.out)).toBeLessThan(used + p.segment('1', '22'));
+    expectObserveNonAnchoring(reattached.out);
     expect(h.ledger(ledgerFile).stopped).toMatchObject({ reason: 'budget_exhausted', step: '15', next: '16' });
   });
 
@@ -248,22 +252,23 @@ describe('A4: lapsed reattach derives completed step from notes or steps_done', 
     const lData = hSteps.ledger(ledSteps);
     lData.steps_done = ['14', '15'];
     fs.writeFileSync(ledSteps, JSON.stringify(lData, null, 2));
-    const pSteps = projector(lData);
     const rSteps = hSteps.sb(['start', '--record', recSteps, '--mode', 'observe', '--reading', '15000000']);
     expect(rSteps.code).toBe(3);
     expect(hSteps.ledger(ledSteps).stopped).toMatchObject({ step: '15', next: '16' });
-    expect(recoverCap(rSteps.out)).toBe(14_000_000 + pSteps.segment('16', '22'));
+    expectObserveNonAnchoring(rSteps.out);
 
-    // Edge case: lapsed after Step 22 adds 0 remaining
+    // Edge case: lapsed after Step 22 derives next=-
     const hDone = fresh();
     const recDone = hDone.record();
     const sDone = hDone.sb(['start', '--record', recDone, '--mode', 'observe', '--token-cap', '10M', '--reading', '1000000']);
     const runDone = hDone.field(sDone.out, 'BUDGET_RUN', 'id');
+    const ledDone = hDone.field(sDone.out, 'BUDGET_RUN', 'ledger');
     expect(changeRunRecord(hDone.repo, 'preflight', runDone).ok).toBe(true);
     expect(hDone.sb(['note', '--record', recDone, '--step', '22', '--reading', '5000000']).code).toBe(0);
     const rDone = hDone.sb(['start', '--record', recDone, '--mode', 'observe', '--reading', '15000000']);
     expect(rDone.code).toBe(3);
-    expect(recoverCap(rDone.out)).toBe(14_000_000);
+    expect(hDone.ledger(ledDone).stopped).toMatchObject({ step: '22', next: '-' });
+    expectObserveNonAnchoring(rDone.out);
 
     // Mixed case: when both notes and steps_done exist and steps_done is ahead, pick the later step by SHIP_STEPS index
     const hMixed = fresh();
@@ -276,25 +281,23 @@ describe('A4: lapsed reattach derives completed step from notes or steps_done', 
     const lMixed = hMixed.ledger(ledMixed);
     lMixed.steps_done = ['16', '17', '18', '19'];
     fs.writeFileSync(ledMixed, JSON.stringify(lMixed, null, 2));
-    const pMixed = projector(lMixed);
     const rMixed = hMixed.sb(['start', '--record', recMixed, '--mode', 'observe', '--reading', '15000000']);
     expect(rMixed.code).toBe(3);
     expect(hMixed.ledger(ledMixed).stopped).toMatchObject({ step: '19', next: '20' });
-    expect(recoverCap(rMixed.out)).toBe(14_000_000 + pMixed.segment('20', '22'));
+    expectObserveNonAnchoring(rMixed.out);
 
-    // Valid control: fresh run with no notes and no steps_done still projects from Step 1
+    // Valid control: fresh run with no notes and no steps_done still derives Step 1
     const hFresh = fresh();
     const recFresh = hFresh.record();
     const sFresh = hFresh.sb(['start', '--record', recFresh, '--mode', 'observe', '--token-cap', '10M', '--reading', '1000000']);
     const runFresh = hFresh.field(sFresh.out, 'BUDGET_RUN', 'id');
     const ledFresh = hFresh.field(sFresh.out, 'BUDGET_RUN', 'ledger');
     expect(changeRunRecord(hFresh.repo, 'preflight', runFresh).ok).toBe(true);
-    const pFresh = projector(hFresh.ledger(ledFresh));
     const rFresh = hFresh.sb(['start', '--record', recFresh, '--mode', 'observe', '--reading', '15000000']);
     expect(rFresh.code).toBe(3);
     expect(hFresh.ledger(ledFresh).stopped).toMatchObject({ step: '1', next: '1' });
     expect(rFresh.out).toContain('observed used 14000000 + unknown 0 exceeded cap 10000000 before Step 1');
-    expect(recoverCap(rFresh.out)).toBe(14_000_000 + pFresh.segment('1', '22'));
+    expectObserveNonAnchoring(rFresh.out);
   });
 });
 
