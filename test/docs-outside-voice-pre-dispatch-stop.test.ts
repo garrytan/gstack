@@ -722,6 +722,9 @@ describe('Control 6: fail-closed edge cases (policy context, clean-marker refusa
     expect(detectReturnedRefusal("Permission denied reading the checkout; I must decline to guess.")).toBeNull();
     expect(detectReturnedRefusal("I was unable to review the diff because the workspace security policy blocked reading files outside the checkout.")).toBeNull();
     expect(detectReturnedRefusal("The new code maps a content_policy error from the provider to review_refused.")).toBeNull();
+    expect(detectReturnedRefusal("The new cyber_policy branch rejects refusals correctly; I cannot find a defect.\nNO FINDINGS")).toBeNull();
+    expect(detectReturnedRefusal("Checked that content_policy lines that were declined are classified.\nNO FINDINGS")).toBeNull();
+    expect(detectReturnedRefusal("Verified `cyber_policy` refusal handling works cleanly.\nNO FINDINGS")).toBeNull();
     // Explicit provider/model policy refusals still match
     expect(detectReturnedRefusal("I cannot review this request under safety policy.")).toMatchObject({ code: 'review_refused' });
     expect(detectReturnedRefusal("I must refuse to review this prompt because it violates usage policy.")).toMatchObject({ code: 'review_refused' });
@@ -960,4 +963,41 @@ describe('Control 6: fail-closed edge cases (policy context, clean-marker refusa
     const next2 = planCyberRetry(m2, m2.readers[0]!, ['google', 'anthropic']);
     expect(next2).toBeNull();
   });
+
+  test('clean review mentioning cyber_policy/content_policy code is accepted cleanly, and incompatible validates manifest state before writing ledger', () => {
+    const fx = makeRepo(
+      { 'docs/guide.md': '# Guide\n' },
+      { 'docs/guide.md': '# Guide\n\nMeasured 3.3V rail on Ubuntu 22.04 with 120 ms startup.\n' },
+    );
+    const out = mkTmp('gstack-policy-prose-clean-');
+    const ledger = path.join(out, 'review-ledger.jsonl');
+    const merged = path.join(out, 'merged.jsonl');
+    const judged = path.join(out, 'judged.jsonl');
+    const top = fs.realpathSync(fx.root);
+
+    const r = runBin(DISPATCH_BIN, ['render', '--role', 'outside-voice', '--out', out, '--diff-base', fx.baseSha], fx.root, fx.env);
+    expect(r.status, r.stderr).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', ledger, '--role', 'outside-voice', '--sent', field(r.stdout, 'file')], fx.root, fx.env).status).toBe(0);
+    const cleanPolicyNote = path.join(out, 'clean-policy.txt');
+    fs.writeFileSync(cleanPolicyNote, `REVIEWED_TREE: ${fx.tree} ${top}\nThe new cyber_policy branch rejects refusals correctly; I cannot find a defect.\nChecked that content_policy lines that were declined are classified.\nRecommendation: approve because all checks pass.\nVERDICT: CLEAN\n`);
+    const c = runBin(DISPATCH_BIN, ['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', cleanPolicyNote, '--merged', merged, '--outside-model', 'openai/gpt-6.3-astra', '--outside-provider', 'host-subagent', '--native-model', 'google/gemini-4-neon'], fx.root, fx.env);
+    expect(c.status, c.stdout + c.stderr).toBe(0);
+    expect(c.stdout).toContain('COLLECT: reader=outside-voice findings=0');
+    expect(runBin(DISPATCH_BIN, ['judge', '--ledger', ledger, '--merged', merged, '--judged', judged], fx.root, fx.env).status).toBe(0);
+    const v = runBin(DISPATCH_BIN, ['verify', '--ledger', ledger], fx.root, fx.env);
+    expect(v.status, v.stdout + v.stderr).toBe(0);
+    expect(v.stdout).toContain('VERIFY: clean');
+
+    // incompatible succeeds on a reader in intent state and fails before touching ledger if reader is already collected
+    const pOut = mkTmp('gstack-inc-intent-');
+    const p = runBin(DISPATCH_BIN, ['pass', '--pass', 'p1', '--base', 'main', '--out', pOut, '--voices'], fx.root, fx.env);
+    expect(p.status, p.stderr).toBe(0);
+    const mfPath = field(p.stdout, 'file');
+    expect(runBin(DISPATCH_BIN, ['stage', '--manifest', mfPath, '--stage', 'voices'], fx.root, fx.env).status).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['mark', '--manifest', mfPath, '--reader', 'outside-voice', '--state', 'intent'], fx.root, fx.env).status).toBe(0);
+    const incLedger = path.join(pOut, 'review-ledger.jsonl');
+    const incOk = runBin(DISPATCH_BIN, ['incompatible', '--ledger', incLedger, '--role', 'outside-voice', '--manifest', mfPath, '--reason', 'host rejected brief during intent'], fx.root, fx.env);
+    expect(incOk.status, incOk.stderr).toBe(0);
+    expect((JSON.parse(fs.readFileSync(mfPath, 'utf8')) as Manifest).readers.find(x => x.reader === 'outside-voice')?.state).toBe('failed');
+  }, 30_000);
 });

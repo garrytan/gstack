@@ -8,7 +8,7 @@
  *                             [--receipt <tree-receipt.json>] [--policy <label>] [--preregistration <text>] [--history <text>]
  *                             [--pregate <pregate.json>] [--issues <json|@file>] [--approval <line>]... [--approval-run <dir>]...
  *                             [--base-red <pause.json>] [--outside-voice <OUTSIDE_VOICE_RECORD json|@file>]
- *                             [--out <file>] [--body <pr-body.md>] [--json]
+ *                             [--ledger <review-ledger.jsonl>] [--out <file>] [--body <pr-body.md>] [--json]
  *   gstack-ship-receipt read --pr <n> [--repo <owner/repo>] [--check-prose] [--json]
  *   gstack-ship-receipt read --body <file> [--json]
  *   gstack-ship-receipt result (--pr <n> [--repo <owner/repo>] | --body <file>) [--head <sha>] [--out <dir>] [--json]
@@ -84,6 +84,7 @@ import { computePromptSha, findMissingFlagOperands, runManifestFromCli, verifyRe
 const HELP = `gstack-ship-receipt — the \`\`\`gstack-ship-receipt\`\`\` block (docs/ship-policy.md#ship-receipt)
 
   write [flags]                       compose, validate and print the block; --body <file> puts it in that PR body's Agent notes;
+                                      --ledger <review-ledger.jsonl> checks for blocked/unverified reviews and clears an earlier run's same-head blocked stop when clean;
                                       --base-red <pause.json> makes it conditional (gstack-base-red classify --pause)
   read --pr <n> [--repo <r>]          parse the block from the PR body through gh (RECEIPT_MISSING / RECEIPT_INVALID)
   read --body <file>                  parse the block from a file

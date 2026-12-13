@@ -2283,7 +2283,7 @@ then record the blocked stop with `gstack-ship-receipt stop --run <run> --ledger
 `gstack-ship-receipt result`, and escalate to the lane owner to update the
 prompt template or diff scope before starting a fresh review pass.
 
-**Expected result.** `REVIEW_BLOCKED: kind=pre_dispatch_incompatible ... review_complete=false next_action=escalate_to_owner_for_brief_or_scope_repair` and `GSTACK_RESULT: skill=ship status=blocked ...`, with no ship receipt written until a fresh pass verifies clean.
+**Expected result.** `REVIEW_BLOCKED: kind=pre_dispatch_incompatible ... review_complete=false next_action=escalate_to_owner_for_brief_or_scope_repair` and `GSTACK_RESULT: skill=ship status=blocked ...`, with no ship receipt written until a fresh pass verifies clean (on a fresh run at the same head, pass `--ledger <clean-review-ledger.jsonl>` to `gstack-ship-receipt write`, or advance to a new head commit).
 
 <a id="outside-review-truncated"></a>
 ### `... outside review unavailable: the reviewer hit its output token limit and the response is cut off (...)`

@@ -772,10 +772,15 @@ function main(): number {
     if (!reader || !reason?.trim()) { process.stderr.write('gstack-review-dispatch incompatible: needs --role and a non-empty --reason <why>\n'); return EXIT.usage; }
     const mf = flag('--manifest');
     const plan = mf ? readManifest(mf) : undefined;
+    const planReader = plan?.readers.find(x => x.reader === reader);
+    if (planReader && !['rendered', 'intent', 'queued'].includes(planReader.state)) {
+      process.stderr.write(`gstack-review-dispatch incompatible: reader ${reader} is already in state ${planReader.state} in ${mf}; cannot record pre-dispatch incompatibility\n`);
+      return EXIT.fail;
+    }
     return withFileLock(canonicalPath(ledger), () => {
       const r = recordPreDispatchIncompatible(ledger, reader, { pass: flag('--pass') ?? plan?.pass, reason, nextAction: flag('--next-action') });
       if (!r.ok) { process.stderr.write(`gstack-review-dispatch incompatible: ${r.error}\n`); return EXIT.fail; }
-      if (mf && plan && plan.readers.some(x => x.reader === reader)) {
+      if (mf && plan && planReader) {
         markReader(plan, reader, 'failed', { error: `pre_dispatch_incompatible: ${r.record.reason}` });
         writeManifest(mf, plan);
       }
@@ -854,11 +859,12 @@ function main(): number {
       }
       if (unavailable !== undefined) { process.stdout.write(`COLLECT_UNAVAILABLE: reader=${reader} sha256=${r.sha} reason=${JSON.stringify(unavailable)} (missing outside coverage: unavailable, never clean)\n`); return EXIT.ok; }
       if (!r.review && r.returnedRefusal) {
-        if (mf && plan) { markReader(plan, reader, 'failed', { output: outFile, error: `returned_refusal: ${r.returnedRefusal.reason}` }); writeManifest(mf, plan); }
+        const errPrefix = r.returnedRefusal.code === 'cyber_policy_refused' ? 'returned_refusal (refused under cyber_policy)' : 'returned_refusal';
+        if (mf && plan) { markReader(plan, reader, 'failed', { output: outFile, error: `${errPrefix}: ${r.returnedRefusal.reason}` }); writeManifest(mf, plan); }
         const nextAction = DEFAULT_BLOCKED_NEXT_ACTION.returned_refusal;
         const passId = typeof rendered?.pass === 'string' && rendered.pass.trim() ? rendered.pass.trim() : (plan?.pass ?? 'none');
         const briefSha = typeof rendered?.sha256 === 'string' ? rendered.sha256 : 'none';
-        process.stdout.write(`COLLECT_NOT_REVIEWED: reader=${reader} findings=0 sha256=${r.sha} kind=returned_refusal review_complete=false next_action=${nextAction} reason=${JSON.stringify(r.returnedRefusal.reason)} (returned refusal is not a review; mandatory review remains incomplete)\n`);
+        process.stdout.write(`COLLECT_NOT_REVIEWED: reader=${reader} findings=0 sha256=${r.sha} kind=returned_refusal refusal_code=${r.returnedRefusal.code} review_complete=false next_action=${nextAction} reason=${JSON.stringify(r.returnedRefusal.reason)} (returned refusal is not a review; mandatory review remains incomplete)\n`);
         process.stdout.write(`${formatReviewBlockedLine({ kind: 'returned_refusal', role: roleOf(reader), pass: passId, brief_sha: briefSha, next_action: nextAction, reason: r.returnedRefusal.reason })}\n`);
         return EXIT.fail;
       }
