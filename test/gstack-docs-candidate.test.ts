@@ -380,7 +380,7 @@ describe('gstack-docs-candidate', () => {
       expect(snap('a2.json', 'a2', oldBase).status).toBe(0);
       const r = snap('a2-post.json', 'a2', oldBase, ['--pre', path.join(root, 'a2.json'), '--carry-stopped', path.join(root, 'a1.json')]);
       expect({ status: r.status, written: fs.existsSync(path.join(root, 'a2-post.json')) }).toEqual({ status: 1, written: false });
-      expect(r.stderr).toContain('does not hold');
+      expect(r.stderr).toMatch(/brings in [0-9a-f]+, which base [0-9a-f]+ does not hold/);
     }
 
     // 5. Real stale --base (merged newer main, passed old base SHA to a2) fails closed.
@@ -396,7 +396,7 @@ describe('gstack-docs-candidate', () => {
       expect(snap('a2.json', 'a2', oldBase).status).toBe(0);
       const r = snap('a2-post.json', 'a2', oldBase, ['--pre', path.join(root, 'a2.json'), '--carry-stopped', path.join(root, 'a1.json')]);
       expect({ status: r.status, written: fs.existsSync(path.join(root, 'a2-post.json')) }).toEqual({ status: 1, written: false });
-      expect(r.stderr).toContain('does not hold');
+      expect(r.stderr).toMatch(/brings in [0-9a-f]+, which base [0-9a-f]+ does not hold/);
     }
 
     // 6. Cross-run mismatch still fails closed across a clean base merge.
@@ -541,6 +541,108 @@ describe('gstack-docs-candidate', () => {
       const badHeadRes = snap('bad-head.json', 'a3', 'main', ['--pre', path.join(root, 'a3.json'), '--carry-stopped', badHead]);
       expect({ status: badHeadRes.status, written: fs.existsSync(path.join(root, 'bad-head.json')) }).toEqual({ status: 1, written: false });
       expect(badHeadRes.stderr).toContain('not a commit in this repository');
+    }
+  }, 60_000);
+
+  // Value: protects=--carry-stopped recovers across clean base merges when --docs names unchanged ignored generated outputs or tracked symlinks,
+  //   while failing closed when an ignored output, symlink target, or forged untracked path changes between Prepare snapshots;
+  //   fails_when=unchanged ignored --docs outputs are falsely refused or mutated symlink/ignored targets slip through as edited: {};
+  //   why_new=covers ignored generated outputs and tracked symlink target integrity across clean base merges;
+  //   seam=gstack-docs-candidate snapshot --carry-stopped; no_claim=-
+  test('--carry-stopped handles ignored --docs outputs and tracked symlink targets across clean base merges', () => {
+    // 1. Unchanged git-ignored generated output passed to --docs succeeds; modified, omitted, or non-ignored forged outputs fail closed.
+    {
+      const { root, dir } = cleanRepo();
+      fs.writeFileSync(path.join(dir, '.gitignore'), 'dist/\n');
+      git(dir, 'add', '.gitignore'); git(dir, 'commit', '-qm', 'ignore dist');
+      fs.mkdirSync(path.join(dir, 'dist'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'dist', 'generated.md'), '# Generated v1\n');
+
+      const snapDocs = (out: string, id: string, docs: string, extra: string[] = []) =>
+        run(dir, 'snapshot', '--out', path.join(root, out), '--audit-id', id, '--mode', 'edit', '--base', 'main', '--docs', docs, '--run', 'r1', ...extra);
+
+      expect(snapDocs('a1.json', 'a1', 'handbook,dist/generated.md').status).toBe(0);
+      git(dir, 'checkout', '-q', 'main');
+      fs.writeFileSync(path.join(dir, 'handbook', 'guide.md'), '# Guide from main\n');
+      git(dir, 'commit', '-qam', 'main doc update');
+      git(dir, 'checkout', '-q', 'feature');
+      git(dir, 'merge', '-q', '--no-edit', 'main');
+
+      // Unchanged ignored output succeeds.
+      expect(snapDocs('a2-same.json', 'a2', 'handbook,dist/generated.md').status).toBe(0);
+      const ok = snapDocs('a2-post-ok.json', 'a2', 'handbook,dist/generated.md', ['--pre', path.join(root, 'a2-same.json'), '--carry-stopped', path.join(root, 'a1.json')]);
+      expect(ok.status, ok.stderr).toBe(0);
+      const saved = JSON.parse(fs.readFileSync(path.join(root, 'a2-post-ok.json'), 'utf8'));
+      expect(saved.earlier).toHaveLength(1);
+      expect(saved.earlier[0].edited).toEqual({});
+
+      // Modified ignored output fails closed.
+      fs.writeFileSync(path.join(dir, 'dist', 'generated.md'), '# Generated v2 (mutated)\n');
+      expect(snapDocs('a2-changed.json', 'a2', 'handbook,dist/generated.md').status).toBe(0);
+      const changed = snapDocs('a2-post-changed.json', 'a2', 'handbook,dist/generated.md', ['--pre', path.join(root, 'a2-changed.json'), '--carry-stopped', path.join(root, 'a1.json')]);
+      expect({ status: changed.status, written: fs.existsSync(path.join(root, 'a2-post-changed.json')) }).toEqual({ status: 1, written: false });
+      expect(changed.stderr).toContain('dist/generated.md');
+
+      // Omitted ignored output in attempt 2 fails closed (cannot verify unchanged).
+      expect(snapDocs('a2-omitted.json', 'a2', 'handbook').status).toBe(0);
+      const omitted = snapDocs('a2-post-omitted.json', 'a2', 'handbook', ['--pre', path.join(root, 'a2-omitted.json'), '--carry-stopped', path.join(root, 'a1.json')]);
+      expect({ status: omitted.status, written: fs.existsSync(path.join(root, 'a2-post-omitted.json')) }).toEqual({ status: 1, written: false });
+      expect(omitted.stderr).toContain('dist/generated.md');
+
+      // Forged non-ignored untracked file with identical hashes in both snapshots still fails closed.
+      const a1Obj = JSON.parse(fs.readFileSync(path.join(root, 'a1.json'), 'utf8'));
+      const a2Obj = JSON.parse(fs.readFileSync(path.join(root, 'a2-same.json'), 'utf8'));
+      const fakeSha = 'a'.repeat(40);
+      a1Obj.hashes['untracked-forged.md'] = fakeSha;
+      a2Obj.hashes['untracked-forged.md'] = fakeSha;
+      fs.writeFileSync(path.join(root, 'a1-forged-untracked.json'), JSON.stringify(a1Obj));
+      fs.writeFileSync(path.join(root, 'a2-forged-untracked.json'), JSON.stringify(a2Obj));
+      const forgedUntracked = snapDocs('a2-post-forged.json', 'a2', 'handbook,dist/generated.md', ['--pre', path.join(root, 'a2-forged-untracked.json'), '--carry-stopped', path.join(root, 'a1-forged-untracked.json')]);
+      expect({ status: forgedUntracked.status, written: fs.existsSync(path.join(root, 'a2-post-forged.json')) }).toEqual({ status: 1, written: false });
+      expect(forgedUntracked.stderr).toContain('untracked-forged.md');
+    }
+
+    // 2. Tracked symlinks: tracked target updated by base merge succeeds; mutated ignored symlink target fails closed.
+    if (process.platform !== 'win32') {
+      const { root, dir } = cleanRepo();
+      fs.writeFileSync(path.join(dir, '.gitignore'), 'dist/\n');
+      fs.mkdirSync(path.join(dir, 'dist'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'dist', 'gen.md'), '# Ignored target v1\n');
+      fs.symlinkSync('guide.md', path.join(dir, 'handbook', 'tracked-link.md'));
+      fs.symlinkSync('../dist/gen.md', path.join(dir, 'handbook', 'ignored-link.md'));
+      git(dir, 'add', '.gitignore', 'handbook/tracked-link.md', 'handbook/ignored-link.md');
+      git(dir, 'commit', '-qm', 'add tracked symlinks');
+
+      const snapDocs = (out: string, id: string, extra: string[] = []) =>
+        run(dir, 'snapshot', '--out', path.join(root, out), '--audit-id', id, '--mode', 'edit', '--base', 'main', '--docs', 'handbook', '--run', 'r1', ...extra);
+
+      expect(snapDocs('a1.json', 'a1').status).toBe(0);
+      git(dir, 'checkout', '-q', 'main');
+      fs.writeFileSync(path.join(dir, 'handbook', 'guide.md'), '# Guide updated on main\n');
+      git(dir, 'commit', '-qam', 'main updates tracked symlink target');
+      git(dir, 'checkout', '-q', 'feature');
+      git(dir, 'merge', '-q', '--no-edit', 'main');
+
+      // Base merge updated guide.md (target of tracked-link.md) while ignored-link.md's target stayed unchanged -> succeeds.
+      expect(snapDocs('a2-ok.json', 'a2').status).toBe(0);
+      const ok = snapDocs('a2-post-ok.json', 'a2', ['--pre', path.join(root, 'a2-ok.json'), '--carry-stopped', path.join(root, 'a1.json')]);
+      expect(ok.status, ok.stderr).toBe(0);
+      expect(JSON.parse(fs.readFileSync(path.join(root, 'a2-post-ok.json'), 'utf8')).earlier[0].edited).toEqual({});
+
+      // Mutating ignored symlink target between Prepare snapshots leaves git clean, but MUST fail closed instead of recording edited: {}.
+      fs.writeFileSync(path.join(dir, 'dist', 'gen.md'), '# Ignored target v2 (unrecorded edit)\n');
+      expect(snapDocs('a2-mutated.json', 'a2').status).toBe(0);
+      const mutated = snapDocs('a2-post-mutated.json', 'a2', ['--pre', path.join(root, 'a2-mutated.json'), '--carry-stopped', path.join(root, 'a1.json')]);
+      expect({ status: mutated.status, written: fs.existsSync(path.join(root, 'a2-post-mutated.json')) }).toEqual({ status: 1, written: false });
+      expect(mutated.stderr).toContain('handbook/ignored-link.md');
+
+      // Forged hash on tracked symlink (different from commit's target blob) fails closed even if unchanged across snapshots.
+      const a1Obj = JSON.parse(fs.readFileSync(path.join(root, 'a1.json'), 'utf8'));
+      a1Obj.hashes['handbook/tracked-link.md'] = 'b'.repeat(40);
+      fs.writeFileSync(path.join(root, 'a1-forged-link.json'), JSON.stringify(a1Obj));
+      const forgedLink = snapDocs('a2-post-forged-link.json', 'a2', ['--pre', path.join(root, 'a2-ok.json'), '--carry-stopped', path.join(root, 'a1-forged-link.json')]);
+      expect({ status: forgedLink.status, written: fs.existsSync(path.join(root, 'a2-post-forged-link.json')) }).toEqual({ status: 1, written: false });
+      expect(forgedLink.stderr).toContain('handbook/tracked-link.md');
     }
   }, 60_000);
 });

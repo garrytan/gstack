@@ -236,24 +236,95 @@ function isAncestor(ancestor: string, descendant: string): boolean {
   return spawnSync('git', ['merge-base', '--is-ancestor', ancestor, descendant], { env: gitEnv(), timeout: 60_000 }).status === 0;
 }
 
-function holdsAtCommit(rev: string, p: string, entry: { mode: string; sha: string } | undefined, want: unknown): boolean {
-  if (!entry || entry.mode === '160000') return want === null;
-  if (entry.mode === '120000') return want === null || isSha(want);
+type TreeEntry = { mode: string; sha: string };
+type SymlinkTarget =
+  | { kind: 'entry'; path: string; entry: TreeEntry }
+  | { kind: 'dir' }
+  | { kind: 'loop' }
+  | { kind: 'notdir' }
+  | { kind: 'missing'; path: string }
+  | { kind: 'external'; viaSymlink: boolean };
+
+function isIgnored(p: string): boolean {
+  if (!p || path.isAbsolute(p) || p.split('/').some(s => !s || s === '.' || s === '..') || p === '.git' || p.startsWith('.git/')) return false;
+  return spawnSync('git', ['check-ignore', '--no-index', '-q', '--', p], { env: gitEnv(), timeout: 60_000 }).status === 0;
+}
+
+function coreSymlinksEnabled(): boolean {
+  const r = spawnSync('git', ['config', '--type=bool', 'core.symlinks'], { encoding: 'utf8', env: gitEnv(), timeout: 60_000 });
+  return r.status !== 0 || r.stdout.trim() !== 'false';
+}
+
+function resolveTreeSymlink(tree: Map<string, TreeEntry>, startPath: string, symlinks: boolean): SymlinkTarget {
+  const queue = startPath.split('/');
+  const resolved: string[] = [];
+  let hops = 0;
+  while (queue.length > 0) {
+    const seg = queue.shift()!;
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      if (!resolved.length) return { kind: 'external', viaSymlink: hops > 0 };
+      resolved.pop();
+      continue;
+    }
+    resolved.push(seg);
+    const cur = resolved.join('/');
+    const entry = tree.get(cur);
+    if (symlinks && entry?.mode === '120000') {
+      if (++hops > 40) return { kind: 'loop' };
+      const blob = spawnSync('git', ['cat-file', 'blob', entry.sha], { encoding: 'utf8', env: gitEnv(), timeout: 60_000, maxBuffer: 1024 * 1024 });
+      if (blob.status !== 0) return { kind: 'external', viaSymlink: true };
+      const target = blob.stdout;
+      if (!target || target.startsWith('/') || target.includes('\0')) return { kind: 'external', viaSymlink: true };
+      if (target.endsWith('/') && queue.length === 0) return { kind: 'dir' };
+      resolved.pop();
+      queue.unshift(...target.split('/'));
+      continue;
+    }
+    if (entry && queue.length > 0) {
+      return entry.mode === '160000' ? { kind: 'external', viaSymlink: hops > 0 } : { kind: 'notdir' };
+    }
+  }
+  const finalPath = resolved.join('/');
+  if (!finalPath) return { kind: 'dir' };
+  const finalEntry = tree.get(finalPath);
+  if (finalEntry) return { kind: 'entry', path: finalPath, entry: finalEntry };
+  const prefix = finalPath + '/';
+  for (const k of tree.keys()) if (k.startsWith(prefix)) return { kind: 'dir' };
+  return { kind: 'missing', path: finalPath };
+}
+
+function holdsBlob(rev: string, p: string, entry: TreeEntry, want: unknown): boolean {
+  if (entry.mode === '160000') return want === null;
   if (entry.sha === want) return true;
   if (typeof want !== 'string') return false;
   const out = spawnSync('git', ['cat-file', '--filters', `${rev}:${p}`], { env: gitEnv(), timeout: 60_000, maxBuffer: 256 * 1024 * 1024 });
   return out.status === 0 && new Bun.CryptoHasher('sha1').update(`blob ${out.stdout.length}\0`).update(out.stdout).digest('hex') === want;
 }
 
-function assertCleanSnapshot(snap: Record<string, any>, label: string, rev: string, file: string): void {
+function holdsAtCommit(rev: string, tree: Map<string, TreeEntry>, p: string, want: unknown, otherHashes: Record<string, unknown>, symlinks: boolean): boolean {
+  if (want !== null && !isSha(want)) return false;
+  if (!p || path.isAbsolute(p) || p.split('/').includes('..')) return false;
+  const entry = tree.get(p);
+  if (entry && entry.mode !== '120000') return holdsBlob(rev, p, entry, want);
+  if (entry && !symlinks) return want === entry.sha;
+  const target = resolveTreeSymlink(tree, p, symlinks);
+  if (target.kind === 'entry') return holdsBlob(rev, target.path, target.entry, want);
+  if (target.kind === 'dir' || target.kind === 'loop' || target.kind === 'notdir') return want === null;
+  if (want === null) return true;
+  if (target.kind === 'missing') return isIgnored(target.path) && Object.hasOwn(otherHashes, p) && otherHashes[p] === want;
+  return target.viaSymlink && Object.hasOwn(otherHashes, p) && otherHashes[p] === want;
+}
+
+function assertCleanSnapshot(snap: Record<string, any>, other: Record<string, any>, label: string, rev: string, file: string, symlinks: boolean): void {
   const list = (v: unknown): v is string[] => Array.isArray(v) && v.every(p => typeof p === 'string');
   if (!list(snap.index) || !list(snap.staged) || !list(snap.unstaged) || !list(snap.untracked)) {
     throw new Error(`--carry-stopped ${file}: ${label} at HEAD ${shortSha(rev)} is missing working-tree state (index, staged, unstaged, untracked)`);
   }
   if (snap.staged.length || snap.unstaged.length || snap.untracked.length) {
-    throw new Error(`--carry-stopped ${file}: ${label} at HEAD ${shortSha(rev)} was taken on a dirty working tree (staged=${snap.staged.length} unstaged=${snap.unstaged.length} untracked=${snap.untracked.length}): carrying a stopped audit across a base merge requires a clean working tree`);
+    throw new Error(`--carry-stopped ${file}: ${label} at HEAD ${shortSha(rev)} was taken on a dirty working tree (staged=${snap.staged.length} unstaged=${snap.unstaged.length} untracked=${snap.untracked.length}): carrying a stopped audit across a base merge requires a clean working tree (do not reset or clean; stop and escalate)`);
   }
-  const tree = new Map<string, { mode: string; sha: string }>();
+  const tree = new Map<string, TreeEntry>();
   for (const line of nul(git(['ls-tree', '-r', '-z', rev]))) {
     const tab = line.indexOf('\t');
     if (tab < 0) continue;
@@ -271,11 +342,11 @@ function assertCleanSnapshot(snap: Record<string, any>, label: string, rev: stri
     seen.add(p);
     return false;
   })) {
-    throw new Error(`--carry-stopped ${file}: ${label} at HEAD ${shortSha(rev)} recorded an index HEAD does not hold: carrying a stopped audit across a base merge requires a clean working tree`);
+    throw new Error(`--carry-stopped ${file}: ${label} at HEAD ${shortSha(rev)} recorded an index HEAD does not hold: carrying a stopped audit across a base merge requires a clean working tree (do not reset or clean; stop and escalate)`);
   }
   for (const [p, want] of Object.entries(snap.hashes)) {
-    if (!holdsAtCommit(rev, p, tree.get(p), want)) {
-      throw new Error(`--carry-stopped ${file}: ${label} at HEAD ${shortSha(rev)} recorded ${p} with content HEAD does not hold: carrying a stopped audit across a base merge requires a clean working tree`);
+    if (!holdsAtCommit(rev, tree, p, want, other.hashes, symlinks)) {
+      throw new Error(`--carry-stopped ${file}: ${label} at HEAD ${shortSha(rev)} recorded ${p} with content HEAD does not hold (or an unverified/changed non-tracked or symlink target): carrying a stopped audit across a base merge requires a clean working tree with no unrecorded edits (do not reset or clean; stop and escalate)`);
     }
   }
 }
@@ -323,15 +394,19 @@ function verifyCleanBaseMerge(prepare: Record<string, any>, pre: Record<string, 
       }
       const replay = spawnSync('git', ['merge-tree', '--write-tree', '--no-messages', parents[0]!, parents[1]!], { encoding: 'utf8', env: mergeEnv, timeout: 120_000 });
       if (replay.status === 1) throw new Error(`--carry-stopped ${file}: merge ${c} after HEAD ${shortSha(from)} had conflicts, so its resolution cannot be carried`);
-      if (replay.status !== 0) throw new Error(`--carry-stopped ${file}: git merge-tree --write-tree could not replay merge ${c} after HEAD ${shortSha(from)}`);
+      if (replay.status !== 0) {
+        const detail = (replay.stderr || '').trim().split('\n')[0];
+        throw new Error(`--carry-stopped ${file}: git merge-tree --write-tree could not replay merge ${c} after HEAD ${shortSha(from)} (git 2.39 or later${detail ? `: ${detail}` : ''})`);
+      }
       const tree = git(['rev-parse', `${commit}^{tree}`]).trim();
       if (replay.stdout.split('\n')[0]!.trim() !== tree) throw new Error(`--carry-stopped ${file}: merge ${c} after HEAD ${shortSha(from)} holds edits outside a clean base merge`);
     }
   } finally {
     fs.rmSync(tmpObj, { recursive: true, force: true });
   }
-  assertCleanSnapshot(prepare, 'the stopped Prepare snapshot', from, file);
-  assertCleanSnapshot(pre, "this audit's Prepare snapshot", to, file);
+  const symlinks = coreSymlinksEnabled();
+  assertCleanSnapshot(prepare, pre, 'the stopped Prepare snapshot', from, file, symlinks);
+  assertCleanSnapshot(pre, prepare, "this audit's Prepare snapshot", to, file, symlinks);
   const mb = (rev: string): string | null => {
     const r = spawnSync('git', ['merge-base', '--all', postBase, rev], { encoding: 'utf8', env: gitEnv(), timeout: 60_000 });
     const bases = r.status === 0 ? r.stdout.trim().split('\n').filter(Boolean) : [];
@@ -345,7 +420,7 @@ function verifyCleanBaseMerge(prepare: Record<string, any>, pre: Record<string, 
     throw new Error(`--carry-stopped ${file}: the branch's own diff paths changed between HEAD ${shortSha(from)} and HEAD ${shortSha(to)}`);
   }
   const [beforePid, afterPid] = [wholePatchId(fromBase, from), wholePatchId(toBase, to)];
-  if (beforePid === null || afterPid === null) throw new Error(`--carry-stopped ${file}: could not compute the branch's patch-id between HEAD ${shortSha(from)} and HEAD ${shortSha(to)}`);
+  if (beforePid === null || afterPid === null) throw new Error(`--carry-stopped ${file}: could not compute the branch's patch-id between HEAD ${shortSha(from)} and HEAD ${shortSha(to)} (git 2.39 or later required for patch-id --verbatim)`);
   if (beforePid !== afterPid) throw new Error(`--carry-stopped ${file}: the branch's own patch changed between HEAD ${shortSha(from)} and HEAD ${shortSha(to)}`);
 }
 
