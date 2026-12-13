@@ -504,8 +504,28 @@ describe('Control 4 (post-dispatch returned refusal): distinct from pre_dispatch
     expect(runBin(RECEIPT_BIN, ['stop', '--run', 'run-1', '--blocked', 'returned_refusal', '--reason', 'transient provider refusal', '--body', bodyFile], fx.root, fx.env).status).toBe(0);
     expect(runBin(RECEIPT_BIN, ['write', '--head', fx.head, '--base', 'main', '--run', 'run-1', '--body', bodyFile], fx.root, fx.env).status).toBe(3);
 
-    expect(changeRunRecord(fx.root, 'preflight', 'run-2', { head: fx.head }).ok).toBe(true);
+    // Negative controls: re-stubbing run-1 or stubbing run-2 or passing an empty ledger NEVER clears a blocked stop
+    expect(runBin(RECEIPT_BIN, ['stub', '--run', 'run-1', '--body', bodyFile], fx.root, fx.env).status).toBe(0);
     expect(runBin(RECEIPT_BIN, ['stub', '--run', 'run-2', '--body', bodyFile], fx.root, fx.env).status).toBe(0);
+    const emptyLedger = path.join(out, 'empty-ledger.jsonl');
+    fs.writeFileSync(emptyLedger, '');
+    const emptyRefused = runBin(RECEIPT_BIN, ['write', '--head', fx.head, '--base', 'main', '--run', 'run-3', '--ledger', emptyLedger, '--body', bodyFile], fx.root, fx.env);
+    expect(emptyRefused.status).toBe(3);
+    expect(emptyRefused.stderr).toContain('RECEIPT_INVALID');
+
+    // Without a verified clean ledger or a fresh open run with completed passes, stubbing run-2 still refuses (even with run record cleared)
+    expect(changeRunRecord(fx.root, 'finish', 'run-1').ok).toBe(true);
+    const stubOnlyRefused = runBin(RECEIPT_BIN, ['write', '--head', fx.head, '--base', 'main', '--run', 'run-2', '--body', bodyFile], fx.root, fx.env);
+    expect(stubOnlyRefused.status).toBe(3);
+    expect(stubOnlyRefused.stderr).toContain('records a blocked review stop');
+
+    // result --body still reports status=blocked despite trailing started stubs
+    const resAfterStub = runBin(RECEIPT_BIN, ['result', '--head', fx.head, '--body', bodyFile, '--out', path.join(out, 'res-after-stub'), '--json'], fx.root, fx.env);
+    expect(resAfterStub.status).toBe(1);
+    expect(JSON.parse(resAfterStub.stdout)).toMatchObject({ status: 'blocked', review_complete: false });
+
+    // Positive control: a fresh different run with a verified clean head-bound ledger supersedes the earlier blocked stop
+    expect(changeRunRecord(fx.root, 'preflight', 'run-2', { head: fx.head }).ok).toBe(true);
     const w2 = runBin(RECEIPT_BIN, ['write', '--head', fx.head, '--base', 'main', '--run', 'run-2', '--ledger', ledger, '--body', bodyFile], fx.root, fx.env);
     expect(w2.stderr).not.toContain('records a blocked review stop');
   }, 30_000);

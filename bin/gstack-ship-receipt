@@ -43,7 +43,7 @@ import { ghSpawnSync } from '../lib/gh-poll';
 import { handOff, hostPublishes } from '../lib/host-publish';
 import { EXIT, exitTableHelp, NO_STOP_CLASSES, type PregateFile, type ShipReceipt } from '../lib/headless-artifacts';
 import { gateOutcomeLine } from '../lib/gate-outcomes';
-import { DEFAULT_BLOCKED_NEXT_ACTION, formatReviewBlockedLine, latestBlockedFromLedger } from '../lib/review-ledger';
+import { DEFAULT_BLOCKED_NEXT_ACTION, formatReviewBlockedLine, latestBlockedFromLedger, readLedger, verify as verifyReviewLedger } from '../lib/review-ledger';
 import { resultLine, resultLineWithDocs } from '../lib/result-codes';
 import { versionAtRef } from '../lib/restamp';
 import { branchSides } from '../lib/stamp-only';
@@ -308,16 +308,29 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   }
   const resolvedHeadEarly = (headSha ?? head).toLowerCase();
   const ledgerArg = flag(rest, '--ledger');
+  let cleanLedgerVerified = false;
   if (ledgerArg) {
     if (!fs.existsSync(ledgerArg)) {
       process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `--ledger ${ledgerArg} does not exist; nothing written`) + '\n');
       return EXIT.refused;
     }
-    const blockedLedger = latestBlockedFromLedger(ledgerArg);
+    const verified = verifyReviewLedger(ledgerArg);
+    const blockedLedger = verified.blocked.at(-1) ?? null;
     if (blockedLedger) {
       process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `review ledger ${ledgerArg} is blocked (${blockedLedger.kind}: ${blockedLedger.reason}; review_complete=false; next_action=${blockedLedger.next_action}); no valid ship receipt may be written; nothing written`) + '\n');
       return EXIT.refused;
     }
+    if (!verified.clean || verified.briefs === 0) {
+      process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `review ledger ${ledgerArg} did not verify clean (briefs=${verified.briefs}); an empty or dirty ledger cannot certify a ship receipt; nothing written`) + '\n');
+      return EXIT.refused;
+    }
+    const headTreeNow = git(['rev-parse', `${resolvedHeadEarly}^{tree}`], repoRoot)?.toLowerCase() ?? '';
+    const boundToTree = !!headTreeNow && readLedger(ledgerArg).some(e => e.event === 'rendered' && typeof e.tree === 'string' && e.tree.toLowerCase().startsWith(headTreeNow + ' '));
+    if (!boundToTree) {
+      process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `review ledger ${ledgerArg} has no rendered brief bound to HEAD's tree ${headTreeNow.slice(0, 12) || 'unknown'}; nothing written`) + '\n');
+      return EXIT.refused;
+    }
+    cleanLedgerVerified = true;
   }
   const runRec = readRunRecord(repoRoot);
   if (runRec.kind === 'record' && runRec.record.state === 'stopped' && runRec.record.stop?.blocked && runRec.record.stop.head.toLowerCase() === resolvedHeadEarly) {
@@ -344,11 +357,15 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   const base = flag(rest, '--base') ?? resolveBaseBranch(repoRoot);
   const writeRun = runFlag(rest);
   const freshRunOpen = !!writeRun && runRec.kind === 'record' && runRec.record.state === 'open' && sameRun(runRec.record.run, writeRun);
-  const cleanLedgerVerified = !!ledgerArg;
+  let earlyLoopPasses = 0;
+  try {
+    const lr = jsonArg(flag(rest, '--review-loop'));
+    if (lr && !lr.blocked && lr.review_complete !== false) earlyLoopPasses = parseReviewLoop(lr)?.passes ?? 0;
+  } catch { /* full parse runs below */ }
   const activeBlockedForWrite = (candidateBody: string) => {
     const stop = latestBlockedStop(candidateBody, resolvedHeadEarly);
     if (!stop?.blocked) return null;
-    if (writeRun && !sameRun(stop.run, writeRun) && (freshRunOpen || cleanLedgerVerified)) return null;
+    if (writeRun && !sameRun(stop.run, writeRun) && (cleanLedgerVerified || (freshRunOpen && earlyLoopPasses >= 1))) return null;
     return stop.blocked;
   };
   const bodyFile = flag(rest, '--body');

@@ -182,14 +182,14 @@ export const stopMarker = (o: { head: string; tree: string; run: string; at?: st
   ...(o.blocked ? { blocked: o.blocked } : {}),
 });
 
-/** Latest active blocked stop marker in the PR body's runs block; superseded by a newer receipt, started stub, or non-blocked stop at the same head. */
+/** Latest active blocked stop marker in the PR body's runs block; only a newer completed receipt at the same head clears it (never a started stub). */
 export function latestBlockedStop(body: string, head?: string): ReceiptRun | null {
   const runs = receiptRuns(body);
   for (let i = runs.length - 1; i >= 0; i--) {
     const e = runs[i]!;
     if (head && e.head.toLowerCase() !== head.toLowerCase()) continue;
     if (e.mark === 'stop' && e.blocked) return e;
-    if ((!e.mark && !e.status) || e.status === 'started' || (e.mark === 'stop' && !e.blocked)) return null;
+    if (!e.mark && !e.status) return null;
   }
   return null;
 }
