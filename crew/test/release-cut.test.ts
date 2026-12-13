@@ -1335,17 +1335,39 @@ describe('release-cut: dated incident', () => {
     expect(check).toThrow();
   });
 
-  test('the workflow CLI reaches the missing-pin refusal without a write', () => {
-    const x = setup();
-    const before = x.snapshot();
+  function workflowCli(x: ReturnType<typeof setup>, preload?: string) {
     const summary = path.join(x.f.base, 'summary');
-    const r = spawnSync(process.execPath, [...bunIsolationArgs(), '--no-install', 'run', path.resolve(import.meta.dir, '../scripts/release-cut.ts'),
-      '--repo', 'garrytan/gstack', '--summary', summary, ...x.args], {
+    return spawnSync(process.execPath, [...bunIsolationArgs(), '--no-install', 'run', ...(preload ? ['--preload', preload] : []),
+      path.resolve(import.meta.dir, '../scripts/release-cut.ts'), '--repo', 'garrytan/gstack', '--summary', summary, ...x.args], {
       cwd: x.f.work, timeout: 10_000, encoding: 'utf8', env: { ...process.env, GITHUB_RUN_ID: '7', GITHUB_RUN_ATTEMPT: '1',
         GITHUB_REPOSITORY: 'garrytan/gstack', GITHUB_STEP_SUMMARY: summary, GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main' },
     });
+  }
+
+  test('the workflow CLI reaches the missing-pin refusal without a write', () => {
+    const x = setup();
+    const before = x.snapshot();
+    const preload = path.join(x.f.base, 'unpinned.ts');
+    fs.writeFileSync(preload, String.raw`
+      Bun.plugin({ name: 'unpinned', setup(build) {
+        build.onLoad({ filter: /incident-20261213\.ts$/ }, async ({ path }) => ({
+          loader: 'ts',
+          contents: (await Bun.file(path).text()).replace(/^const candidate: Candidate \| null = \{[\s\S]*?^\};/m, 'const candidate = null;'),
+        }));
+      } });
+    `);
+    const r = workflowCli(x, preload);
     expect(r.status).toBe(1);
     expect(r.stderr).toContain('INCIDENT_HELD expected=validated-stamp-pin actual=unavailable');
+    expect(x.snapshot()).toEqual(before);
+  });
+
+  test('the pinned workflow CLI rejects another stamp before it reads proof or writes', () => {
+    const x = setup();
+    const before = x.snapshot();
+    const r = workflowCli(x);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('INCIDENT_INVALID expected=exact-stamp-ref actual=mismatch effects=none');
     expect(x.snapshot()).toEqual(before);
   });
 
