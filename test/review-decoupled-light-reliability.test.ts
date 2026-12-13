@@ -24,7 +24,7 @@ import { classifyDiff, planReview, scanNumbers, type PlanInput } from '../lib/re
 import { isLightReliabilityScope, matchRisk } from '../lib/review-risk';
 import { BriefError, checkoutTree, renderBrief, sectionTexts, sectionTextsWithLight } from '../lib/review-brief';
 import { checklistFile, readManifest } from '../lib/review-pass';
-import { evaluateReviewStages } from '../lib/review-stages';
+import { evaluateReviewStages, evaluateRunStages } from '../lib/review-stages';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -451,6 +451,88 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
     expect(wStale.status).toBe(EXIT.refused);
     expect(wStale.stderr).toContain('STAGE_RESUME_STALE_TREE');
     expect(fs.existsSync(staleReceiptOut)).toBe(false);
+  }, 30_000);
+
+  test('resume enforces bounded attempt cap per reader per tree and refuses cyber_policy_refused outside-voice readers', () => {
+    const { dir, env } = makeFixtureRepo(
+      { 'src/server.ts': 'export const port = 3000;\n' },
+      { 'src/server.ts': 'import http from "node:http";\nexport const srv = http.createServer((_q, res) => res.end("ok"));\n' },
+    );
+    const out = path.join(dir, '.state/run/p1');
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    const mfPath = path.join(out, 'pass-manifest.json');
+    const m0 = readManifest(mfPath);
+    const tree1 = checkoutTree(dir)!;
+    const spec = m0.readers.find(r => r.role === 'specialist-batched')!;
+    completeReader(dir, env, m0.ledger, m0.merged, spec.file!, spec.role!, spec.name, tree1);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'intent']).status).toBe(EXIT.ok);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'created', '--path', '2']).status).toBe(EXIT.ok);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'collected']).status).toBe(EXIT.ok);
+
+    // First resume succeeds (attempt=1)
+    const first = runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', 'red-team']);
+    expect(first.status, first.stdout + first.stderr).toBe(EXIT.ok);
+    expect(first.stdout).toContain('attempt=1');
+
+    // Second resume of the same unbound reader on the same tree refuses (prevents uncapped paid retry loop)
+    const second = runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', 'red-team']);
+    expect(second.status).toBe(EXIT.refused);
+    expect(second.stderr).toContain('STAGE_RESUME_CAP');
+
+    // cyber_policy_refused outside-voice refuses resume and directs to bounded retry chain
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'voices']).status).toBe(EXIT.ok);
+    const ov = readManifest(mfPath).readers.find(r => r.reader === 'outside-voice')!;
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['sent', '--ledger', m0.ledger, '--role', 'outside-voice', '--sent', ov.file!]).status).toBe(EXIT.ok);
+    const errFile = path.join(out, 'ov-refused.txt');
+    fs.writeFileSync(errFile, 'provider refused under policy\n');
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['collect', '--ledger', m0.ledger, '--role', 'outside-voice', '--output', errFile, '--merged', m0.merged, '--unavailable', 'cyber_policy_refused']).status).toBe(EXIT.ok);
+
+    const status = runBin(dir, env, 'gstack-review-dispatch', ['stage-status', '--manifest', mfPath, '--json']);
+    const report = JSON.parse(status.stdout);
+    const ovRow = report.incomplete.find((s: any) => s.reader === 'outside-voice');
+    expect(ovRow?.reason).toBe('provider_refused');
+    expect(ovRow?.action).toContain('gstack-review-dispatch retry');
+
+    const refusedOv = runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', 'outside-voice']);
+    expect(refusedOv.status).toBe(EXIT.refused);
+    expect(refusedOv.stderr).toContain('STAGE_RESUME_USE_RETRY');
+  }, 30_000);
+
+  test('evaluateRunStages selects only the latest pN pass group when p1 and p2 ran on different trees', () => {
+    const { dir, env } = makeFixtureRepo(
+      { 'src/calc.ts': 'export const add = (a: number, b: number) => a + b;\n' },
+      { 'src/calc.ts': 'export const add = (a: number, b: number) => a + b;\nexport const sub = (a: number, b: number) => a - b;\n' },
+    );
+    const p1Out = path.join(dir, '.state/run/p1');
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', p1Out, '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    const m1 = readManifest(path.join(p1Out, 'pass-manifest.json'));
+    const tree1 = checkoutTree(dir)!;
+    const spec1 = m1.readers.find(r => r.role === 'specialist-batched')!;
+    completeReader(dir, env, m1.ledger, m1.merged, spec1.file!, spec1.role!, spec1.name, tree1);
+
+    // Fix commit moves HEAD^{tree} before pass 2
+    fs.appendFileSync(path.join(dir, 'src/calc.ts'), 'export const mul = (a: number, b: number) => a * b;\n');
+    sh(dir, env, 'git add -A && git commit -qm fix-round');
+    const tree2 = checkoutTree(dir)!;
+    expect(tree2).not.toBe(tree1);
+
+    const p2Out = path.join(dir, '.state/run/p2');
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', p2Out, '--pass', 'p2', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    const m2 = readManifest(path.join(p2Out, 'pass-manifest.json'));
+    const spec2 = m2.readers.find(r => r.role === 'specialist-batched')!;
+    completeReader(dir, env, m2.ledger, m2.merged, spec2.file!, spec2.role!, spec2.name, tree2);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', path.join(p2Out, 'pass-manifest.json'), '--stage', 'voices']).status).toBe(EXIT.ok);
+    for (const v of readManifest(path.join(p2Out, 'pass-manifest.json')).readers.filter(r => r.stage === 'voices')) {
+      completeReader(dir, env, m2.ledger, m2.merged, v.file!, v.role!, v.name, tree2);
+    }
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['judge', '--ledger', m2.ledger, '--merged', m2.merged, '--judged', path.join(p2Out, 'judged.jsonl')]).status).toBe(EXIT.ok);
+
+    const report = evaluateRunStages({ ledgers: [m1.ledger, m2.ledger], workdir: dir, currentTree: tree2, workdirClean: true });
+    expect(report).not.toBeNull();
+    expect(report!.stale).toEqual([]);
+    expect(report!.incomplete).toEqual([]);
+    expect(report!.review_complete).toBe(true);
+    expect(report!.bound.every(s => s.tree === tree2)).toBe(true);
   }, 30_000);
 });
 

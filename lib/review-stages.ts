@@ -46,11 +46,17 @@ function guidanceFor(stage: Pick<StageState, 'reader' | 'lane' | 'status' | 'rea
         : `tree changed since binding (zero stale credit); start a fresh review pass on tree ${shortTree}`,
     };
   }
+  if (stage.reason === 'provider_refused' && stage.lane === 'voices' && stage.reader.startsWith('outside-voice')) {
+    return {
+      owner: 'lane-or-captain',
+      action: `route refused outside-voice ${stage.reader} through the bounded retry chain via gstack-review-dispatch retry --manifest <manifest> --reader ${stage.reader} --error-file <error-file>, or escalate to Captain if the chain is exhausted`,
+    };
+  }
   const providerBlocked = stage.reason === 'unavailable' || stage.reason === 'provider_refused' || stage.reason === 'cancelled';
   if (providerBlocked && (stage.lane === 'security' || stage.lane === 'voices')) {
     return {
       owner: 'lane-or-captain',
-      action: `resume mandatory stage ${stage.reader} on unchanged tree ${shortTree} via gstack-review-dispatch resume --manifest <manifest> --reader ${stage.reader}, or escalate to Captain if all eligible reviewers are blocked`,
+      action: `resume mandatory stage ${stage.reader} once on unchanged tree ${shortTree} via gstack-review-dispatch resume --manifest <manifest> --reader ${stage.reader}, or escalate to Captain if all eligible reviewers are blocked`,
     };
   }
   return {
@@ -93,7 +99,7 @@ function collectLedgerEvidence(ledgerFile: string): Map<string, ReaderEvidence> 
     const output = v.rows.filter(r => r.kind === 'OUTPUT' && r.reader === label).at(-1);
     const insideOutputs = events.slice(at + 1, next).filter(e => e.event === 'output' && e.reader === reader);
     const lastOut = insideOutputs.at(-1);
-    const outsideReason = typeof lastOut?.outside_reason === 'string' ? lastOut.outside_reason : undefined;
+    const outsideReason = typeof lastOut?.unavailable === 'string' ? lastOut.unavailable : typeof lastOut?.outside_reason === 'string' ? lastOut.outside_reason : undefined;
     const passName = typeof render.pass === 'string' ? render.pass : undefined;
     const stageName = typeof render.stage === 'string' ? render.stage : undefined;
     const fetchViolation = !!passName && !!stageName && [...fetchViolations].some(k => k.startsWith(`${passName}/${stageName}#`));
@@ -116,7 +122,7 @@ function latestPassGroup(files: readonly string[]): string[] {
   if (!withRenders.length) return [];
   const passNum = (f: string): number | null => {
     const dir = path.basename(path.dirname(path.resolve(f)));
-    const m = /^p(d+)(?:-voices)?$/.exec(dir);
+    const m = /^p(\d+)(?:-voices)?$/.exec(dir);
     return m ? Number(m[1]) : null;
   };
   const nums = withRenders.map(passNum).filter((n): n is number => n !== null);
@@ -206,7 +212,7 @@ function evaluateFromSources(opts: {
 
     const reason = ev.fetchViolation ? 'fetch_violation'
       : ev.sameFamily ? 'same_family_outside_voice'
-      : briefStatus === 'UNAVAILABLE' ? (ev.outsideReason === 'cyber_policy_refused' ? 'provider_refused' : 'unavailable')
+      : briefStatus === 'UNAVAILABLE' ? (/cyber_policy/i.test(ev.outsideReason ?? '') ? 'provider_refused' : 'unavailable')
       : briefStatus === 'CANCELLED' ? 'cancelled'
       : briefStatus === 'NOT_SENT' ? 'not_sent'
       : briefStatus === 'NOT_COLLECTED' ? 'not_collected'
@@ -306,10 +312,12 @@ export function formatStageStatusLines(report: ReviewStagesReport): string[] {
   return lines;
 }
 
+export const STAGE_RESUME_MAX_ATTEMPTS = 1;
+
 export type ResumePlanResult =
   | { ok: true; alreadyBound: true; reader: PassReader; tree: string; preserved: string[] }
-  | { ok: true; alreadyBound: false; reader: PassReader; tree: string; preserved: string[] }
-  | { ok: false; code: 'STAGE_RESUME_STALE_TREE'; message: string; report: ReviewStagesReport }
+  | { ok: true; alreadyBound: false; reader: PassReader; tree: string; preserved: string[]; attempt: number }
+  | { ok: false; code: 'STAGE_RESUME_STALE_TREE' | 'STAGE_RESUME_CAP' | 'STAGE_RESUME_USE_RETRY'; message: string; report: ReviewStagesReport }
   | { ok: false; invalidReader: true; message: string; report: ReviewStagesReport };
 
 /**
@@ -369,7 +377,28 @@ export function validateStageResume(opts: {
   if (preserved.includes(target.reader)) {
     return { ok: true, alreadyBound: true, reader: target, tree: currentTree, preserved };
   }
-  return { ok: true, alreadyBound: false, reader: target, tree: currentTree, preserved };
+  const stageRow = report.stages.find(s => s.reader === target.reader);
+  if (target.role === 'outside-voice' && stageRow?.reason === 'provider_refused') {
+    return {
+      ok: false,
+      code: 'STAGE_RESUME_USE_RETRY',
+      message: `${target.reader} ended with cyber_policy_refused; refusing resume to the same model/brief (use gstack-review-dispatch retry --manifest <manifest> --reader ${target.reader} --error-file <file> for the bounded retry chain)`,
+      report,
+    };
+  }
+  const ledgerResumes = readLedger(opts.manifest.ledger)
+    .filter(e => e.event === 'stage-resumed' && e.reader === target.reader && e.tree === currentTree)
+    .length;
+  const attemptsUsed = Math.max(ledgerResumes, target.resume_attempts ?? 0);
+  if (attemptsUsed >= STAGE_RESUME_MAX_ATTEMPTS) {
+    return {
+      ok: false,
+      code: 'STAGE_RESUME_CAP',
+      message: `${target.reader} already used ${attemptsUsed}/${STAGE_RESUME_MAX_ATTEMPTS} allowed single-stage resume attempt(s) on tree ${currentTree.slice(0, 12)}; refusing unbounded retry loop`,
+      report,
+    };
+  }
+  return { ok: true, alreadyBound: false, reader: target, tree: currentTree, preserved, attempt: attemptsUsed + 1 };
 }
 
 

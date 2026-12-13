@@ -8,7 +8,9 @@
  *   gstack-review-dispatch cancel --ledger <f> --role <role> [--name <n>] --reason <why>  record a stopped brief before collection
  *   gstack-review-dispatch collect --ledger <f> --role <role> [--name <n>] --output <file> --merged <file>
  *   gstack-review-dispatch judge --ledger <f> --merged <file> --judged <file>        no drop, no downgrade
- *   gstack-review-dispatch verify --ledger <f> [--targeted-out <f>] [--outside-voice-out <f>]  replay every hash and the judgment
+ *   gstack-review-dispatch verify --ledger <f> [--targeted-out <f>] [--outside-voice-out <f>] [--manifest <f>] [--stages-out <f>]  replay every hash and the judgment
+ *   gstack-review-dispatch stage-status --manifest <f> [--ledger <f>] [--json]        exact-tree bound/incomplete/stale stage report
+ *   gstack-review-dispatch resume --manifest <f> --reader <r>                         single-stage resume on an unchanged clean tree (capped at 1 per reader per tree)
  *   gstack-review-dispatch pass --base <b> --out <dir> --pass <id> [-- plan flags]  the pass's staged manifest
  *   gstack-review-dispatch show|stage|chunk|mark|retry --manifest <f> ...            one manifest step
  *   gstack-review-dispatch program [--ledger <f>]                                    the checked-in Capy pass program
@@ -86,7 +88,11 @@ const HELP = `gstack-review-dispatch — verbatim reviewer briefs and loss-free 
       duplicate folds into one at least as severe); added and promoted findings need a reason. JUDGMENT: ok …, or
       JUDGMENT_REJECTED: dropped=… downgraded=… (exit 1). An empty merged.jsonl needs no judged file: judge writes an
       empty one and prints JUDGMENT: ok nothing to judge; a merge with findings and no judged file is refused (exit 2)
-  verify --ledger <f> [--targeted-out <file>] [--outside-voice-out <file>]
+  stage-status --manifest <file> [--ledger <file>] [--json]
+      prints exact-tree bound, incomplete, and stale stage status (exits 0 only when all mandatory stages are bound on a clean tree)
+  resume --manifest <file> --reader <reader>
+      single-stage resume of one incomplete reader on an exact unchanged clean tree (capped at 1 resume per reader per tree; refuses STAGE_RESUME_STALE_TREE on tree edits and refuses cyber_policy_refused outside-voice readers)
+  verify --ledger <f> [--targeted-out <file>] [--outside-voice-out <file>] [--manifest <file>] [--stages-out <file>]
       on a clean ledger prints OUTSIDE_VOICE_RECORD: {"status","provider","model","family"[,"native_family"][,"reason"]} for the last
       collected outside voice, and --outside-voice-out writes it as JSON (a ledger with no outside voice leaves the file alone; one with an outside voice removes it first and writes it only when clean; gstack-ship-receipt write --outside-voice takes it; completed only for a recognized family beside a
       different recognized native family, else unavailable with the reason); a dirty ledger prints OUTSIDE_VOICE_RECORD_WITHHELD
@@ -656,6 +662,10 @@ function resumeStage(): number {
       process.stderr.write(resultLineWithDocs('gstack-review-dispatch resume', 'STAGE_RESUME_STALE_TREE', check.message) + '\n');
       return EXIT.refused;
     }
+    if ('code' in check && (check.code === 'STAGE_RESUME_CAP' || check.code === 'STAGE_RESUME_USE_RETRY')) {
+      process.stderr.write(`gstack-review-dispatch resume: ${check.code}: ${check.message}\n`);
+      return EXIT.refused;
+    }
     throw new BriefError(check.message);
   }
   if (check.alreadyBound) {
@@ -670,11 +680,12 @@ function resumeStage(): number {
   // Reset only the single incomplete target reader while preserving all already-bound stages untouched.
   delete r.file; delete r.sha256; delete r.bytes; delete r.chunks; delete r.findings_sha256; delete r.tree; delete r.path; delete r.output; delete r.error; delete r.state_at;
   r.state = 'planned';
-  appendEvent(m.ledger, { event: 'stage-resumed', pass: m.pass, reader: r.reader, stage: r.stage, tree: check.tree, preserved: check.preserved });
+  r.resume_attempts = check.attempt;
+  appendEvent(m.ledger, { event: 'stage-resumed', pass: m.pass, reader: r.reader, stage: r.stage, tree: check.tree, attempt: check.attempt, preserved: check.preserved });
   renderReader(m, r, sectionTextsWithLight(ROOT), branchDiff);
   writeManifest(file, m);
   process.stdout.write([
-    `STAGE_RESUME: reader=${r.reader} stage=${r.stage} tree=${check.tree} preserved=${check.preserved.join(',') || 'none'}`,
+    `STAGE_RESUME: reader=${r.reader} stage=${r.stage} attempt=${check.attempt} tree=${check.tree} preserved=${check.preserved.join(',') || 'none'}`,
     readerLine(m, r),
     `BRIEF: reader=${r.reader} sha256=${r.sha256} bytes=${r.bytes} file=${r.file}`,
   ].join('\n') + '\n');

@@ -53,6 +53,8 @@ export interface PassReader {
   fetch_audit?: { policy_digest: string; events: number; events_sha256: string; hits: FetchHit[]; verdict: 'clean' | 'violation'; enforced: boolean };
   /** A stage rerun after a fetch violation (lib/review-sweep.ts): attempt 2 of the slot, and the reader it replaced points at it. */
   attempt?: number; superseded_by?: string;
+  /** Number of single-stage resume attempts recorded for this reader on the current tree (bounded by STAGE_RESUME_MAX_ATTEMPTS). */
+  resume_attempts?: number;
   /** An outside voice retried after a cyber_policy refusal (R95, planCyberRetry): the reader it retries, and whether it gets the read-only brief. */
   retry_of?: string; read_only?: true;
   /** Set when the stage's sweep found a fetch: the reply's new home under <out>/quarantine/; it is never merged, judged or returned. */
