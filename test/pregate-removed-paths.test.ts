@@ -1061,8 +1061,8 @@ describe('removed paths in lanes (#3529)', () => {
       expect(r.lines).toContain('docs/no-tests (empty lane): notes/plan.md');
     });
 
-    test('a deleted test whose merge-base text cannot be read (over 1 MiB) fails closed', () => {
-      const big = "const test = require('node:test');\nrequire('../lib/util.js');\n// " + 'x'.repeat(1024 * 1024) + '\n';
+    test('a deleted test whose merge-base text cannot be read (over 4 MiB) fails closed', () => {
+      const big = "const test = require('node:test');\nrequire('../lib/util.js');\n// " + 'x'.repeat(4 * 1024 * 1024) + '\n';
       const repo = fixture({ baseFiles: { 'test/big.test.js': big } });
       commit(repo, { 'test/big.test.js': null });
       const r = lanes(repo);

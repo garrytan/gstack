@@ -1867,7 +1867,7 @@ that still name it, and a deleted test runs its owning suite or says
 `coverage removed: <file> has no remaining test`. These are still this error:
 a removed test that remaining code imports or that a file with no test still
 names, a removed test that a symlink the branch keeps still points at, a deleted or renamed Go or Ruby test, a deleted test whose merge-base
-text cannot be read (a symlink, invalid UTF-8, over 1 MiB), any other removed
+text cannot be read (a symlink, invalid UTF-8, over 4 MiB), any other removed
 path (a renamed source file's old name included), and a modified file whose
 only test the branch deleted. `--explain` prints the reason as `<path>:
 removed, but …` (`<path>: removed test whose merge-base text could not be

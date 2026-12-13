@@ -431,7 +431,7 @@ Two stages with separate clocks, both printed:
   their last test` in the detail). Every other removal owes what an edit
   owes, as before: a deleted or renamed Go or Ruby test (it may define
   helpers its package still uses), a deleted test whose merge-base text
-  cannot be read (a symlink, invalid UTF-8, over 1 MiB), and any removed
+  cannot be read (a symlink, invalid UTF-8, over 4 MiB), and any removed
   non-test path, a renamed source file's old name included, are still
   `PREGATE_NO_LANE` until a test or a `dependencies` entry covers them. A
   modified file whose only test the branch deleted still has no lane, and a

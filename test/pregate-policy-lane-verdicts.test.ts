@@ -138,6 +138,18 @@ describe('a [] declaration does not skip a deleted test\'s owning suite (GST-775
     expect(r.ran).toContain('test/util-v2.test.js');
   });
 
+  // Value: protects=deleting a 1-4 MiB test under "**": [] still reads its merge-base imports and runs its owning suite instead of clearing via [];
+  //   fails_when=removed-test reads stay capped at the 1 MiB stamp cap and drop imports; why_new=guards the 4 MiB removed-test reader; seam=none; no_claim=none
+  test('deleting a >1 MiB (<=4 MiB) test under "**": [] still runs its owning suite', () => {
+    const bigTest = "const test = require('node:test');\nconst { add } = require('../lib/util.js');\ntest('big', () => { if (add(1, 2) !== 3) throw new Error('bad'); });\n// " + 'x'.repeat(1_055_000) + '\n';
+    const repo = fixture({ pregate: catchAll, baseFiles: { 'test/util.test.js': bigTest, 'test/util-v2.test.js': UTIL_V2 } });
+    commit(repo, { 'test/util.test.js': null });
+    const r = lanes(repo);
+    expect(r.row.status).toBe('pass');
+    expect(r.removed).toEqual(['removed (no lane owed): test/util.test.js — owning suite runs: test/util-v2.test.js']);
+    expect(r.ran).toContain('test/util-v2.test.js');
+  });
+
   // Value: protects=a file naming the deleted test that [] declares needs no lane (a durations manifest) does not stop the suite;
   //   fails_when=the namer reads as uncovered and the removal is cleared without its suite; why_new=new; seam=none; no_claim=none
   test('a curation file that names the deleted test and is declared [] does not stop the owning suite', () => {

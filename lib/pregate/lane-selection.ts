@@ -16,7 +16,7 @@ import { PREGATE_CONFIG_PATH } from './config';
 import { isDocsEmptyLane, isInertNoTests, isProtectedTree } from './docs-lane';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { buildGraph, isTestFile, listRepoFiles, testsFor, type Graph } from './import-graph';
+import { MAX_SOURCE_FILE_BYTES, buildGraph, isTestFile, listRepoFiles, testsFor, type Graph } from './import-graph';
 import { extractMarkdownLinkTargets, hasSpecialLinkSite, resolveMarkdownTarget } from './markdown-links';
 import { playwrightOwned } from './playwright-spec';
 import { stampFileKind, versionStampOnly } from './stamp-only';
@@ -112,17 +112,17 @@ export function laneFileSet(ctx: PregateContext, lane: Lane): string[] | '?' | '
 }
 
 const STAMP_FILE_CAP = 1024 * 1024;
-/** Strict UTF-8 text of `bytes`, BOM kept as content, or null when invalid (two different invalid bytes would otherwise both decode to U+FFFD and compare equal) or over the cap. */
-function strictText(bytes: Buffer | null | undefined): string | null {
-  if (!bytes || bytes.length > STAMP_FILE_CAP) return null;
+/** Strict UTF-8 text of `bytes`, BOM kept as content, or null when invalid (two different invalid bytes would otherwise both decode to U+FFFD and compare equal) or over `capBytes`. */
+function strictText(bytes: Buffer | null | undefined, capBytes = STAMP_FILE_CAP): string | null {
+  if (!bytes || bytes.length > capBytes) return null;
   try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); } catch { return null; }
 }
-/** The file's text at the merge base when it is a regular blob there of one of `modes` (null when absent, a symlink or submodule, another mode, unreadable, invalid UTF-8 or over 1 MiB). */
-function readAtMergeBase(ctx: PregateContext, rel: string, modes: readonly string[]): string | null {
+/** The file's text at the merge base when it is a regular blob there of one of `modes` (null when absent, a symlink or submodule, another mode, unreadable, invalid UTF-8 or over `capBytes`). */
+function readAtMergeBase(ctx: PregateContext, rel: string, modes: readonly string[], capBytes = STAMP_FILE_CAP): string | null {
   const ls = spawnSync('git', ['ls-tree', ctx.mergeBase, '--', rel], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 60_000, env: ctx.env });
   if (ls.status !== 0 || !modes.some(mode => (ls.stdout ?? '').startsWith(`${mode} blob `))) return null;
-  const r = spawnSync('git', ['show', `${ctx.mergeBase}:${rel}`], { cwd: ctx.repoRoot, timeout: 60_000, maxBuffer: STAMP_FILE_CAP + 1, env: ctx.env });
-  return r.status === 0 ? strictText(r.stdout as Buffer) : null;
+  const r = spawnSync('git', ['show', `${ctx.mergeBase}:${rel}`], { cwd: ctx.repoRoot, timeout: 60_000, maxBuffer: capBytes + 1, env: ctx.env });
+  return r.status === 0 ? strictText(r.stdout as Buffer, capBytes) : null;
 }
 /** The working-tree file's text and git mode under the same rules (a regular file only; a symlink or a mode change is not a stamp). */
 function readWorkingTree(repoRoot: string, rel: string): { text: string | null; mode: string } {
@@ -552,7 +552,7 @@ function removedPath(ctx: PregateContext, graph: Graph, gone: ReadonlySet<string
   const renamedTo = ctx.touched.find(t => t.renamedFrom === file)?.path;
   if (renamedTo && isTestFile(renamedTo)) return { removed: { file, note: [`old name of ${renamedTo}`, namerNote].filter(Boolean).join('; '), lostCoverage: [] }, suite: namerSuite };
   const subjects = graph.goneSubjects?.get(file);
-  if (!subjects) return { refused: 'removed test whose merge-base text could not be read (not a regular file there, invalid UTF-8 or over 1 MiB)', suite: namerSuite };
+  if (!subjects) return { refused: 'removed test whose merge-base text could not be read (not a regular file there, invalid UTF-8 or over 4 MiB)', suite: namerSuite };
   if (!subjects.length) return { removed: { file, note: ['it exercised no file still in the tree', namerNote].filter(Boolean).join('; '), lostCoverage: [] }, suite: namerSuite };
   const suite = new Set<string>();
   const lostCoverage: string[] = [];
@@ -576,7 +576,7 @@ export function selectLanes(ctx: PregateContext): Selection {
   for (const t of touched) {
     const removedTest = t.status === 'D' && isTestFile(t.path) ? t.path : t.renamedFrom && isTestFile(t.renamedFrom) && !isTestFile(t.path) ? t.renamedFrom : null;
     if (!removedTest) continue;
-    const text = readAtMergeBase(ctx, removedTest, ['100644', '100755']);
+    const text = readAtMergeBase(ctx, removedTest, ['100644', '100755'], MAX_SOURCE_FILE_BYTES);
     if (text !== null) goneSources.set(removedTest, text);
   }
   const graph: Graph = buildGraph(ctx.repoRoot, { declarations: ctx.config.dependencies, extraFiles: gone, goneSources });
