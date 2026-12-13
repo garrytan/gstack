@@ -753,14 +753,14 @@ Rejected extractions still need coverage for real duplicated-code defects.
 
 **Stateful systems (advisory — no new gate):** When the plan changes stateful
 code (locks, leases, queues, retries, caches, workflows, or persisted state),
-define externally observable invariants and a small independent code-level
-reference model before patching. Plan deterministic virtual-time interleavings
-covering, as applicable: (a) conflict + expiry, (b) cancellation + retries,
-(c) starvation under continuous traffic, and (d) restart recovery. Minimize
-failing traces into permanent regression tests that fail on the broken behavior
-and pass on the fix. On the first repeat failure class, stop spot fixes and
-switch to comparing the implementation against the small independent reference
-model.
+require the plan to define externally observable invariants and a small
+independent code-level reference model before patching, plan deterministic
+virtual-time interleavings covering (a) conflict + expiry, (b) cancellation +
+retries, (c) starvation under continuous traffic, and (d) restart recovery as
+applicable, minimize failing traces into permanent regression tests that fail on
+broken behavior and pass on the fix, and switch from spot fixes to comparing
+against the reference model on the first repeat failure class (the same
+invariant failing again after a fix).
 
 Coverage goal: every changed behavior is protected by a test that would catch a real regression. Test count is not a goal. Identify the tests each planned codepath needs. Add required proof for an exact approved behavior without asking again; take new policies or optional verification depth through the decision gate before treating their tests as accepted work. Review the requirements here; do not build the proposed tests.
 

@@ -116,14 +116,14 @@ For every new codepath, branch and error path in the plan, name the test that pr
 
 **Stateful systems (advisory — no new gate):** When the plan changes stateful
 code (locks, leases, queues, retries, caches, workflows, or persisted state),
-define externally observable invariants and a small independent code-level
-reference model before patching. Plan deterministic virtual-time interleavings
-covering, as applicable: (a) conflict + expiry, (b) cancellation + retries,
-(c) starvation under continuous traffic, and (d) restart recovery. Minimize
-failing traces into permanent regression tests that fail on the broken behavior
-and pass on the fix. On the first repeat failure class, stop spot fixes and
-switch to comparing the implementation against the small independent reference
-model.
+require the plan to define externally observable invariants and a small
+independent code-level reference model before patching, plan deterministic
+virtual-time interleavings covering (a) conflict + expiry, (b) cancellation +
+retries, (c) starvation under continuous traffic, and (d) restart recovery as
+applicable, minimize failing traces into permanent regression tests that fail on
+broken behavior and pass on the fix, and switch from spot fixes to comparing
+against the reference model on the first repeat failure class (the same
+invariant failing again after a fix).
 
 ### 4. Performance review
 Evaluate:

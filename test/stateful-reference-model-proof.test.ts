@@ -1,12 +1,13 @@
 /**
+ * Value: protects=rendered stateful-testing guidance across plan-eng-review, review, test-audit, and QM edition, plus executable red/green proof of the four fault classes; fails_when=a rendered consumer skill drops/weakens a clause or any named fault class fails to reproduce RED on broken and GREEN on fixed; why_new=first deterministic consumer-path and virtual-time reference-model proof suite; seam=none; no_claim=Part 2 exercises a self-contained keyless virtual-time lease model (no production library callers) as an executable worked proof of the four fault classes, trace minimization, and repeat-switch rule
+ *
  * Executable keyless proof for shared stateful engineering/testing skill guidance:
- *   1. Rendered consumer-path verification across Claude, Codex (.agents/skills),
- *      and QM edition outputs (ensuring all executable clauses render cleanly and
- *      pinned specialist briefs remain untouched).
+ *   1. Rendered consumer-path verification scoped strictly to the stateful guidance
+ *      section across Claude, Codex (.agents/skills), and QM edition outputs.
  *   2. Lightweight code-level independent reference model + deterministic virtual-time
  *      interleaving generator + trace minimizer proving minimized permanent regression
- *      traces fail (RED) on deliberately broken implementations and pass (GREEN) on
- *      the corrected implementation across all four fault classes:
+ *      traces reproduce the exact named observable failure (RED) on deliberately broken
+ *      implementations and pass (GREEN) on the corrected implementation across:
  *        (a) conflict + expiry
  *        (b) cancellation + retries
  *        (c) starvation under continuous traffic
@@ -24,9 +25,10 @@ import { bunIsolationArgs } from '../lib/bun-isolation';
 const ROOT = path.resolve(import.meta.dir, '..');
 const readText = (absPath: string) => fs.readFileSync(absPath, 'utf8').replace(/\r\n/g, '\n');
 
-// ─── Part 1: Rendered consumer-path verification ────────────────────────────
+// ─── Part 1: Scoped rendered consumer-path verification ─────────────────────
 
 const REQUIRED_CLAUSES: ReadonlyArray<{ name: string; pattern: RegExp }> = [
+  { name: 'advisory with no new gate', pattern: /advisory — no new gate/i },
   { name: 'observable invariants', pattern: /externally observable invariants/i },
   { name: 'independent reference model', pattern: /small independent code-level reference model/i },
   { name: 'virtual-time interleavings', pattern: /deterministic virtual-time interleavings/i },
@@ -35,12 +37,35 @@ const REQUIRED_CLAUSES: ReadonlyArray<{ name: string; pattern: RegExp }> = [
   { name: 'starvation under continuous traffic', pattern: /\(c\) starvation under continuous traffic/i },
   { name: 'restart recovery', pattern: /\(d\) restart recovery/i },
   { name: 'minimized permanent regression traces', pattern: /minimize failing traces into permanent regression tests/i },
-  { name: 'red on broken, green on fix', pattern: /fail on the broken behavior and pass on the fix|red on broken behavior(?:,| and) green on (?:the )?fix/i },
-  { name: 'switch on first repeat failure class', pattern: /first repeat failure class, stop spot fixes and switch to/i },
-  { name: 'advisory framing', pattern: /advisory/i },
+  {
+    name: 'red on broken, green on fix',
+    pattern: /fail on broken behavior and pass on the fix|red on broken(?: behavior)?(?:,| and) green on (?:the )?fix/i,
+  },
+  {
+    name: 'switch on first repeat failure class',
+    pattern: /first repeat failure class \((?:the )?same invariant failing(?: again)? after a fix\)/i,
+  },
+  {
+    name: 'reference-model comparison on switch',
+    pattern: /switch (?:from spot fixes )?to (?:comparing against the reference model|reference-model comparison)/i,
+  },
 ];
 
 const INTERNAL_CODE_LEAK = /\b(?:GST|GSTA|FOUN|ENGFLOW|GEVA|GBRA)-\d+\b/;
+
+function extractStatefulSection(content: string, startMarker: string): string {
+  const start = content.indexOf(startMarker);
+  expect(start, `missing stateful section marker "${startMarker}"`).toBeGreaterThan(-1);
+  const rest = content.slice(start);
+  const nextHeading = rest.indexOf('\n## ', startMarker.length);
+  const nextPlaceholder = rest.indexOf('\n{{', startMarker.length);
+  const nextBlankAfterPara = startMarker.startsWith('## ')
+    ? rest.indexOf('\n\n## ', startMarker.length)
+    : rest.indexOf('\n\n', startMarker.length);
+  const candidates = [nextHeading, nextPlaceholder, nextBlankAfterPara].filter(i => i > 0);
+  const end = candidates.length > 0 ? Math.min(...candidates) : rest.length;
+  return rest.slice(0, end).replace(/\s+/g, ' ').trim();
+}
 
 describe('rendered consumer-path stateful testing guidance', () => {
   let renderedCodexDir = '';
@@ -55,45 +80,88 @@ describe('rendered consumer-path stateful testing guidance', () => {
     if (gen.status !== 0) {
       throw new Error(`gen-skill-docs --host codex failed: ${gen.stderr || gen.stdout}`);
     }
-  });
+  }, 60_000);
 
   afterAll(() => {
     if (renderedCodexDir) fs.rmSync(renderedCodexDir, { recursive: true, force: true });
   });
 
-  test('plan-eng-review, review, test-audit, and QM edition render all executable clauses across Claude and Codex', () => {
-    const consumerPaths = [
-      { label: 'plan-eng-review template', file: path.join(ROOT, 'plan-eng-review/sections/review-sections.md.tmpl') },
-      { label: 'plan-eng-review Claude', file: path.join(ROOT, 'plan-eng-review/sections/review-sections.md') },
-      { label: 'plan-eng-review Codex', file: path.join(renderedCodexDir, '.agents/skills/gstack-plan-eng-review/sections/review-sections.md') },
-      { label: 'plan-eng-review QM', file: path.join(ROOT, 'qm/sandbox/skills/gstack-plan/SKILL.md') },
-      { label: 'review template', file: path.join(ROOT, 'review/sections/full-workflow.md.tmpl') },
-      { label: 'review Claude', file: path.join(ROOT, 'review/sections/full-workflow.md') },
-      { label: 'review Codex', file: path.join(renderedCodexDir, '.agents/skills/gstack-review/sections/full-workflow.md') },
-      { label: 'test-audit template', file: path.join(ROOT, 'test-audit/SKILL.md.tmpl') },
-      { label: 'test-audit Claude', file: path.join(ROOT, 'test-audit/SKILL.md') },
-      { label: 'test-audit Codex', file: path.join(renderedCodexDir, '.agents/skills/gstack-test-audit/SKILL.md') },
+  test('plan-eng-review, review, test-audit, and QM edition render all clauses inside the stateful section itself', () => {
+    const consumerPaths: Array<{ label: string; file: string; marker: string }> = [
+      {
+        label: 'plan-eng-review template',
+        file: path.join(ROOT, 'plan-eng-review/sections/review-sections.md.tmpl'),
+        marker: '**Stateful systems (advisory — no new gate):**',
+      },
+      {
+        label: 'plan-eng-review Claude',
+        file: path.join(ROOT, 'plan-eng-review/sections/review-sections.md'),
+        marker: '**Stateful systems (advisory — no new gate):**',
+      },
+      {
+        label: 'plan-eng-review Codex',
+        file: path.join(renderedCodexDir, '.agents/skills/gstack-plan-eng-review/sections/review-sections.md'),
+        marker: '**Stateful systems (advisory — no new gate):**',
+      },
+      {
+        label: 'plan-eng-review QM',
+        file: path.join(ROOT, 'qm/sandbox/skills/gstack-plan/SKILL.md'),
+        marker: '**Stateful systems (advisory — no new gate):**',
+      },
+      {
+        label: 'review template',
+        file: path.join(ROOT, 'review/sections/full-workflow.md.tmpl'),
+        marker: '**Stateful changes (advisory — no new gate):**',
+      },
+      {
+        label: 'review Claude',
+        file: path.join(ROOT, 'review/sections/full-workflow.md'),
+        marker: '**Stateful changes (advisory — no new gate):**',
+      },
+      {
+        label: 'review Codex',
+        file: path.join(renderedCodexDir, '.agents/skills/gstack-review/sections/full-workflow.md'),
+        marker: '**Stateful changes (advisory — no new gate):**',
+      },
+      {
+        label: 'test-audit template',
+        file: path.join(ROOT, 'test-audit/SKILL.md.tmpl'),
+        marker: '## Stateful test guidance (advisory — no new gate)',
+      },
+      {
+        label: 'test-audit Claude',
+        file: path.join(ROOT, 'test-audit/SKILL.md'),
+        marker: '## Stateful test guidance (advisory — no new gate)',
+      },
+      {
+        label: 'test-audit Codex',
+        file: path.join(renderedCodexDir, '.agents/skills/gstack-test-audit/SKILL.md'),
+        marker: '## Stateful test guidance (advisory — no new gate)',
+      },
     ];
 
-    for (const { label, file } of consumerPaths) {
+    for (const { label, file, marker } of consumerPaths) {
       expect(fs.existsSync(file), `missing rendered consumer file: ${label} (${file})`).toBe(true);
-      const flat = readText(file).replace(/\s+/g, ' ');
+      const section = extractStatefulSection(readText(file), marker);
       for (const clause of REQUIRED_CLAUSES) {
-        expect(flat, `${label}: missing clause "${clause.name}"`).toMatch(clause.pattern);
+        expect(section, `${label}: missing clause "${clause.name}" in stateful section`).toMatch(clause.pattern);
       }
-      expect(flat, `${label}: leaked internal tracking code`).not.toMatch(INTERNAL_CODE_LEAK);
+      expect(section, `${label}: leaked internal tracking code`).not.toMatch(INTERNAL_CODE_LEAK);
     }
   });
 
-  test('review/sections/full-workflow.md reinforces switch-on-first-repeat during Step 5d fix cycles', () => {
+  test('review keeps read-only posture in Step 4 and reinforces switch-on-first-repeat in Step 5d', () => {
     for (const file of [
       path.join(ROOT, 'review/sections/full-workflow.md'),
       path.join(renderedCodexDir, '.agents/skills/gstack-review/sections/full-workflow.md'),
     ]) {
       const content = readText(file);
-      const step5d = content.slice(content.indexOf('### Step 5d: Apply user-approved fixes'));
-      expect(step5d.replace(/\s+/g, ' ')).toMatch(
-        /first repeat failure class stop spot fixes and switch to comparing against a small independent reference model/i,
+      const step4Stateful = extractStatefulSection(content, '**Stateful changes (advisory — no new gate):**');
+      expect(step4Stateful).toMatch(/Wait for Step 5d approval before writing tests/i);
+
+      const step5d = content.slice(content.indexOf('### Step 5d: Apply user-approved fixes')).replace(/\s+/g, ' ');
+      expect(step5d).toMatch(
+        /first repeat failure class \(the same invariant failing again after a fix\), stop spot fixes and switch to comparing against a small independent reference model/i,
       );
     }
   });
@@ -131,12 +199,15 @@ interface LeaseEntry {
   expiresAt: number;
 }
 
+/**
+ * Strictly externally observable surface (no internal tombstone sets or raw
+ * queue internals): cancelled tombstones and queue fairness are observed solely
+ * through operation return values and external invariants.
+ */
 interface ObservableSnapshot {
   now: number;
-  queuedIds: string[];
   activeLeases: Array<{ jobId: string; resource: string; fence: number; expiresAt: number }>;
   completedIds: string[];
-  cancelledIds: string[];
 }
 
 interface LeaseQueueSubject {
@@ -155,6 +226,13 @@ interface PersistedState {
 }
 
 type FaultMode = 'none' | 'conflict_expiry' | 'cancellation_retries' | 'starvation' | 'restart';
+
+type NamedFailureKind =
+  | 'stale_complete_after_expiry'
+  | 'cancelled_job_resurrected_on_retry'
+  | 'starvation_unbounded_wait'
+  | 'post_restart_state_loss'
+  | 'other_divergence';
 
 /**
  * Small independent reference model (~65 lines): pure specification of a
@@ -261,12 +339,10 @@ class ReferenceLeaseModel implements LeaseQueueSubject {
     this.reapExpired();
     return {
       now: this.now,
-      queuedIds: this.queue.map(q => q.jobId),
       activeLeases: [...this.active.values()]
         .map(({ jobId, resource, fence, expiresAt }) => ({ jobId, resource, fence, expiresAt }))
         .sort((a, b) => a.jobId.localeCompare(b.jobId)),
       completedIds: [...this.completed].sort(),
-      cancelledIds: [...this.cancelled].sort(),
     };
   }
 }
@@ -292,7 +368,7 @@ class DurableLeaseQueue implements LeaseQueueSubject {
   private persist(): void {
     const payload: PersistedState = {
       now: this.now,
-      // Deliberate restart bug: omits durable fence counter and cancelled tombstones.
+      // Deliberate restart bug: omits durable fence counter and cancelled/expired tombstones.
       nextFence: this.fault === 'restart' ? 1 : this.nextFence,
       queue: this.queue.map(q => ({ ...q })),
       active: [...this.active.values()].map(l => ({ ...l })),
@@ -443,35 +519,44 @@ class DurableLeaseQueue implements LeaseQueueSubject {
     if (this.fault !== 'conflict_expiry') this.reapExpired();
     return {
       now: this.now,
-      queuedIds: this.queue.map(q => q.jobId),
       activeLeases: [...this.active.values()]
         .filter(l => this.now < l.expiresAt)
         .map(({ jobId, resource, fence, expiresAt }) => ({ jobId, resource, fence, expiresAt }))
         .sort((a, b) => a.jobId.localeCompare(b.jobId)),
       completedIds: [...this.completed].sort(),
-      cancelledIds: [...this.cancelled].sort(),
     };
   }
 }
 
 interface DifferentialFailure {
   step: number;
-  op: Op;
+  op: ConcreteOp;
+  faultKind: NamedFailureKind;
   reason: string;
 }
 
 /**
  * Checks externally observable invariants AND step-by-step equivalence between
  * the implementation under test and the small independent reference model.
+ *
+ * For starvation detection under continuous traffic, tracks how many newer
+ * arrivals overtake an already-queued unlocked job (bypassCount >= 2 triggers
+ * `starvation_unbounded_wait`).
  */
 function checkAgainstReferenceModel(
   makeSubject: () => LeaseQueueSubject,
   trace: readonly Op[],
+  opts: { allowOrderBypassUntilStarvation?: boolean } = {},
 ): DifferentialFailure | null {
   const model = new ReferenceLeaseModel();
   const subject = makeSubject();
   let highestFence = 0;
+  let restarted = false;
   const lastIssuedFence = new Map<string, number>();
+
+  // Track queued jobs' arrival index and how many newer jobs overtake them while unlocked.
+  let arrivalSeq = 0;
+  const waitingArrival = new Map<string, { seq: number; resource: string; bypassedByNewer: number }>();
 
   for (let i = 0; i < trace.length; i++) {
     const rawOp = trace[i]!;
@@ -479,18 +564,40 @@ function checkAgainstReferenceModel(
       rawOp.kind === 'complete' && rawOp.fence === 'last_issued'
         ? { kind: 'complete', jobId: rawOp.jobId, fence: lastIssuedFence.get(rawOp.jobId) ?? 1 }
         : (rawOp as ConcreteOp);
+
+    if (op.kind === 'restart') restarted = true;
+
     const expected = model.apply(op);
     const actual = subject.apply(op);
+
     if (expected.kind === 'acquire' && expected.result.ok) {
       lastIssuedFence.set(expected.result.jobId, expected.result.fence);
     }
 
-    if (JSON.stringify(actual) !== JSON.stringify(expected)) {
-      return {
-        step: i,
-        op,
-        reason: `result mismatch: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`,
-      };
+    // Track external continuous-traffic starvation: an unlocked waiting job overtaken >= 2 times by newer arrivals.
+    if (actual.kind === 'submit' && actual.status === 'queued' && op.kind === 'submit') {
+      waitingArrival.set(op.jobId, { seq: arrivalSeq++, resource: op.resource, bypassedByNewer: 0 });
+    } else if (actual.kind === 'cancel' && actual.status === 'cancelled' && op.kind === 'cancel') {
+      waitingArrival.delete(op.jobId);
+    } else if (actual.kind === 'acquire' && actual.result.ok) {
+      const picked = waitingArrival.get(actual.result.jobId);
+      waitingArrival.delete(actual.result.jobId);
+      const lockedAfter = new Set(subject.observe().activeLeases.map(l => l.resource));
+      if (picked) {
+        for (const [waitingId, info] of waitingArrival) {
+          if (info.seq < picked.seq && !lockedAfter.has(info.resource)) {
+            info.bypassedByNewer += 1;
+            if (info.bypassedByNewer >= 2) {
+              return {
+                step: i,
+                op,
+                faultKind: 'starvation_unbounded_wait',
+                reason: `job ${waitingId} starved under continuous traffic (overtaken by ${info.bypassedByNewer} newer arrivals)`,
+              };
+            }
+          }
+        }
+      }
     }
 
     if (actual.kind === 'acquire' && actual.result.ok) {
@@ -498,10 +605,38 @@ function checkAgainstReferenceModel(
         return {
           step: i,
           op,
+          faultKind: restarted ? 'post_restart_state_loss' : 'other_divergence',
           reason: `fence monotonicity violated: ${actual.result.fence} <= ${highestFence}`,
         };
       }
       highestFence = actual.result.fence;
+    }
+
+    if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+      if (
+        opts.allowOrderBypassUntilStarvation &&
+        actual.kind === 'acquire' &&
+        expected.kind === 'acquire' &&
+        actual.result.ok &&
+        expected.result.ok
+      ) {
+        // Defer pure pick-order difference until continuous arrivals prove starvation (bypass >= 2).
+        continue;
+      }
+
+      let faultKind: NamedFailureKind = 'other_divergence';
+      if (op.kind === 'complete' && expected.kind === 'complete' && expected.status === 'expired' && actual.kind === 'complete' && actual.status === 'completed') {
+        faultKind = 'stale_complete_after_expiry';
+      } else if (op.kind === 'submit' && expected.kind === 'submit' && expected.status === 'rejected_cancelled' && actual.kind === 'submit' && actual.status === 'queued') {
+        faultKind = restarted ? 'post_restart_state_loss' : 'cancelled_job_resurrected_on_retry';
+      }
+
+      return {
+        step: i,
+        op,
+        faultKind,
+        reason: `result mismatch: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`,
+      };
     }
 
     const expectedObs = model.observe();
@@ -511,15 +646,21 @@ function checkAgainstReferenceModel(
     const seenResources = new Set<string>();
     for (const lease of actualObs.activeLeases) {
       if (seenResources.has(lease.resource)) {
-        return { step: i, op, reason: `mutual exclusion violated on resource ${lease.resource}` };
+        return {
+          step: i,
+          op,
+          faultKind: 'other_divergence',
+          reason: `mutual exclusion violated on resource ${lease.resource}`,
+        };
       }
       seenResources.add(lease.resource);
     }
 
-    if (JSON.stringify(actualObs) !== JSON.stringify(expectedObs)) {
+    if (!opts.allowOrderBypassUntilStarvation && JSON.stringify(actualObs) !== JSON.stringify(expectedObs)) {
       return {
         step: i,
         op,
+        faultKind: 'other_divergence',
         reason: `observable state diverged: expected ${JSON.stringify(expectedObs)}, got ${JSON.stringify(actualObs)}`,
       };
     }
@@ -527,9 +668,22 @@ function checkAgainstReferenceModel(
   return null;
 }
 
+const EXPECTED_FAULT_KIND: Record<Exclude<FaultMode, 'none'>, NamedFailureKind> = {
+  conflict_expiry: 'stale_complete_after_expiry',
+  cancellation_retries: 'cancelled_job_resurrected_on_retry',
+  starvation: 'starvation_unbounded_wait',
+  restart: 'post_restart_state_loss',
+};
+
+function runNamedFaultCheck(faultClass: Exclude<FaultMode, 'none'>, trace: readonly Op[]): DifferentialFailure | null {
+  return checkAgainstReferenceModel(() => new DurableLeaseQueue(faultClass), trace, {
+    allowOrderBypassUntilStarvation: faultClass === 'starvation',
+  });
+}
+
 /**
- * 1-minimal trace minimizer: strips irrelevant steps until removing any single
- * remaining operation stops reproducing the reference-model divergence.
+ * 1-minimal trace minimizer: strips irrelevant steps while strictly preserving
+ * the exact named observable failure predicate.
  */
 function minimizeTrace(trace: readonly Op[], fails: (candidate: readonly Op[]) => boolean): Op[] {
   let current = [...trace];
@@ -616,7 +770,6 @@ const MINIMIZED_REGRESSION_TRACES: Record<Exclude<FaultMode, 'none'>, readonly O
   ],
   cancellation_retries: [
     { kind: 'submit', jobId: 'j1', resource: 'rA' },
-    { kind: 'acquire', workerId: 'w1', ttlMs: 50 },
     { kind: 'cancel', jobId: 'j1' },
     { kind: 'submit', jobId: 'j1', resource: 'rA' },
   ],
@@ -629,7 +782,6 @@ const MINIMIZED_REGRESSION_TRACES: Record<Exclude<FaultMode, 'none'>, readonly O
   ],
   restart: [
     { kind: 'submit', jobId: 'j1', resource: 'rA' },
-    { kind: 'acquire', workerId: 'w1', ttlMs: 50 },
     { kind: 'cancel', jobId: 'j1' },
     { kind: 'restart' },
     { kind: 'submit', jobId: 'j1', resource: 'rA' },
@@ -645,20 +797,22 @@ describe('stateful reference-model red/green regression proof (keyless, virtual-
   ];
 
   for (const faultClass of faultClasses) {
-    test(`minimized permanent regression trace for ${faultClass}: RED on broken, GREEN on corrected`, () => {
+    test(`minimized permanent regression trace for ${faultClass}: RED with named fault on broken, GREEN on corrected`, () => {
       const trace = MINIMIZED_REGRESSION_TRACES[faultClass];
 
-      // Prove RED on deliberately broken implementation
-      const brokenFailure = checkAgainstReferenceModel(() => new DurableLeaseQueue(faultClass), trace);
+      // Prove RED on deliberately broken implementation with the exact named observable failure
+      const brokenFailure = runNamedFaultCheck(faultClass, trace);
       expect(brokenFailure, `expected ${faultClass} trace to fail on broken impl`).not.toBeNull();
+      expect(brokenFailure!.faultKind).toBe(EXPECTED_FAULT_KIND[faultClass]);
+      expect(brokenFailure!.step).toBe(trace.length - 1);
 
-      // Prove GREEN on corrected implementation
+      // Prove GREEN on corrected implementation (strict mode: zero mismatches, zero starvation)
       const fixedFailure = checkAgainstReferenceModel(() => new DurableLeaseQueue('none'), trace);
       expect(fixedFailure, `expected ${faultClass} trace to pass on corrected impl`).toBeNull();
     });
   }
 
-  test('trace minimizer shrinks noisy virtual-time interleavings into 1-minimal reproducers across all 4 fault classes', () => {
+  test('trace minimizer shrinks noisy virtual-time interleavings into 1-minimal reproducers preserving each named fault', () => {
     const noisyPrefix: Op[] = [
       { kind: 'submit', jobId: 'bg1', resource: 'rBg1' },
       { kind: 'tick', deltaMs: 10 },
@@ -678,22 +832,22 @@ describe('stateful reference-model red/green regression proof (keyless, virtual-
     for (const faultClass of faultClasses) {
       const core = MINIMIZED_REGRESSION_TRACES[faultClass];
       const noisy: Op[] = [...noisyPrefix, ...core, ...noisySuffix];
-      const failsOnBroken = (candidate: readonly Op[]) =>
-        checkAgainstReferenceModel(() => new DurableLeaseQueue(faultClass), candidate) !== null;
+      const reproducesNamedFault = (candidate: readonly Op[]) =>
+        runNamedFaultCheck(faultClass, candidate)?.faultKind === EXPECTED_FAULT_KIND[faultClass];
 
-      expect(failsOnBroken(noisy)).toBe(true);
-      const shrunk = minimizeTrace(noisy, failsOnBroken);
+      expect(reproducesNamedFault(noisy)).toBe(true);
+      const shrunk = minimizeTrace(noisy, reproducesNamedFault);
 
-      // Strictly smaller than the noisy trace, still reproduces RED on broken, passes GREEN on fixed.
+      // Strictly smaller than noisy trace, matches exact minimal length, preserves named fault on broken, GREEN on fixed.
       expect(shrunk.length).toBeLessThan(noisy.length);
-      expect(shrunk.length).toBeLessThanOrEqual(core.length);
-      expect(failsOnBroken(shrunk)).toBe(true);
+      expect(shrunk.length).toBe(core.length);
+      expect(reproducesNamedFault(shrunk)).toBe(true);
       expect(checkAgainstReferenceModel(() => new DurableLeaseQueue('none'), shrunk)).toBeNull();
 
-      // Verify 1-minimality: dropping any single step no longer reproduces the failure.
+      // Verify 1-minimality: dropping any single step stops reproducing the named fault.
       for (let i = 0; i < shrunk.length; i++) {
         const oneLess = [...shrunk.slice(0, i), ...shrunk.slice(i + 1)];
-        expect(oneLess.length === 0 || !failsOnBroken(oneLess)).toBe(true);
+        expect(oneLess.length === 0 || !reproducesNamedFault(oneLess)).toBe(true);
       }
     }
   });
