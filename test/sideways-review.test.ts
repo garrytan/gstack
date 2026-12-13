@@ -64,6 +64,11 @@ describe('rendered review', () => {
     }
     for (const cls of FORCED_CRITICAL) expect(sweep.toLowerCase()).toContain(cls);
     expect(sweep).toContain('P(fail | regression)');
+    const forced = between(sweep, '**Forced-CRITICAL.**', '**A new cache');
+    expect(forced).toContain('downgrades them or clears them as resolved');
+    expect(forced).not.toContain('a prior Skip does not apply');
+    expect(forced).toMatch(/revalidated explicit Skip suppresses only repeat questions and requeueing/i);
+    expect(forced).toMatch(/keeping the defect CRITICAL and unresolved/i);
     const severity = between(checklist, '## Severity Classification', '## Fix-First Heuristic');
     expect(severity).toContain('Forced-CRITICAL (Sideways sweep)');
     expect(severity).toMatch(/└─ Gate Integrity/);
