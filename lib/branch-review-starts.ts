@@ -197,6 +197,27 @@ export function readUnconsumedStarts(
  * passing judge, or (b) voices_only manifest where every unconsumed start is a voice skill
  * bound to manifest.log_starts and no passing judge exists yet.
  */
+/**
+ * True ONLY for a read-only Pass-1 gstack-review-plan call when the current unchanged
+ * Step-9 pass has already taken its single REVIEW_START token before reading the plan
+ * (zero recorded rounds, zero prior stops, pass=0/last=none, exactly one skill=review
+ * start bound to the exact current working tree). Never applies to dispatch/render/stage,
+ * preflight, multiple starts, stale trees, or branches with >= 1 completed round.
+ */
+export function isInFlightPass1Start(
+  rounds: number,
+  stopsCount: number,
+  unconsumedStarts: readonly UnconsumedReviewStart[],
+  currentWtree: string,
+  opts: { kind: string; pass?: number; last?: string },
+): boolean {
+  if (opts.kind !== 'plan' || rounds !== 0 || stopsCount !== 0) return false;
+  if ((opts.pass ?? 0) !== 0 || (opts.last && opts.last !== 'none')) return false;
+  if (unconsumedStarts.length !== 1) return false;
+  const s = unconsumedStarts[0]!;
+  return s.skill === 'review' && s.wtree === currentWtree;
+}
+
 export function matchesOriginalInterruptedManifest(
   cwd: string,
   manifestPath: string,

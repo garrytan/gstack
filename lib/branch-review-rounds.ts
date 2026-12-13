@@ -14,7 +14,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { branchKey, type Env } from './approval-record';
 import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin-context';
-import { canonicalPath, formatAmbiguousStartLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, matchesAdmittedOut, matchesOriginalInterruptedManifest, readLedgerEvents, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowOpenBlockers, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
+import { canonicalPath, formatAmbiguousStartLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, isInFlightPass1Start, matchesAdmittedOut, matchesOriginalInterruptedManifest, readLedgerEvents, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowOpenBlockers, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
 export type { UnconsumedReviewStart } from './branch-review-starts';
 import { gateKey, readGateDispositions, type GateDisposition } from './gate-dispositions';
 import { prReviewHistory, stopRowTime } from './pr-review-history';
@@ -89,7 +89,7 @@ export interface DispatchGateOptions {
   kind: 'plan' | 'pass' | 'stage' | 'render';
   out?: string; passId?: string; manifestPath?: string; stage?: string; role?: string;
   voicesOnly?: boolean; auditOnly?: boolean; nextStep?: string;
-  last?: 'none' | 'full'; blockingOpen?: boolean; branch?: string;
+  pass?: number; last?: 'none' | 'full'; blockingOpen?: boolean; branch?: string; summary?: BranchRoundSummary;
 }
 
 function git(cwd: string, args: string[], timeout = 15_000): string | null {
@@ -149,9 +149,9 @@ function resolveBranchName(cwd: string, explicitBranch?: string): string {
 }
 
 function reviewWtree(cwd: string, env: Env, headTree: string): string {
-  const r = runScriptSync(path.join(BIN_DIR, 'gstack-wtree'), ['--review'], {
-    cwd, encoding: 'utf8', timeout: 30_000, env: { ...env, GIT_OPTIONAL_LOCKS: '0' },
-  });
+  const clean = spawnSync('git', ['status', '--porcelain', '--untracked-files=normal'], { cwd, encoding: 'utf8', timeout: 10_000, env: { ...env, GIT_OPTIONAL_LOCKS: '0' } });
+  if (clean.status === 0 && !(clean.stdout ?? '').trim()) return headTree;
+  const r = runScriptSync(path.join(BIN_DIR, 'gstack-wtree'), ['--review'], { cwd, encoding: 'utf8', timeout: 30_000, env: { ...env, GIT_OPTIONAL_LOCKS: '0' } });
   const out = (r.stdout ?? '').trim().toLowerCase();
   if (r.status === 0 && SHA40.test(out)) return out;
   return spawnSync('git', ['diff', '--quiet', 'HEAD', '--'], { cwd, timeout: 10_000 }).status !== 0 ? 'dirty' : headTree;
@@ -481,7 +481,7 @@ function checkManifestGate(
 }
 
 export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: DispatchGateOptions): DispatchGateResult | null {
-  const summary = readBranchRoundSummary(cwd, env, { branch: opts.branch });
+  const summary = opts.summary ?? readBranchRoundSummary(cwd, env, { branch: opts.branch });
   if (!summary) return null;
   const rev = summary.revision;
   const ledger = readBranchRoundLedger(summary.file, rev.branch, rev.slug);
@@ -494,6 +494,13 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   if (meta && manifestFile) return checkManifestGate(cwd, summary, ledger, manifestFile, meta);
 
   if (summary.unconsumed_starts.length > 0) {
+    if (isInFlightPass1Start(summary.rounds, summary.stops.length, summary.unconsumed_starts, rev.wtree, opts)) {
+      const s = summary.unconsumed_starts[0]!;
+      return {
+        allowed: true, mode: 'normal', summary,
+        lines: [`ACTIVE_REVIEW_START: ${s.token}[skill=${s.skill},wtree=${s.wtree.slice(0, 12)},started_at=${s.started_at}] (in-flight pass-1 start on unchanged tree; dispatch commands still require matching manifest or finished token)`],
+      };
+    }
     const lines = formatAmbiguousStartEscalation(summary);
     return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines };
   }

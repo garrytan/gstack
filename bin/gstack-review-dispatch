@@ -552,12 +552,12 @@ function pass(): number {
     }
     for (const l of admitted.gate.lines) if (!planLines.includes(l)) planLines.push(l);
     if (admitted.round) admittedRound = { id: admitted.round.id, head: admitted.round.head, tree: admitted.round.tree };
-  } else if (step === 'voices' && own.includes('--voices')) {
-    const voicesGate = evaluateDispatchGate(root, process.env, { kind: 'pass', out, passId: id, voicesOnly: true, nextStep: step });
-    if (voicesGate && !voicesGate.allowed) {
-      recordCapRefusal(root, process.env, { run: activeRunId(root), reason: voicesGate.reason });
-      process.stdout.write(voicesGate.lines.join('\n') + '\n');
-      process.stderr.write(`gstack-review-dispatch pass: ${voicesGate.reason ?? 'PR_ROUND_CAP'}\n`);
+  } else {
+    const passGate = evaluateDispatchGate(root, process.env, { kind: 'pass', out, passId: id, voicesOnly: own.includes('--voices'), nextStep: step });
+    if (passGate && !passGate.allowed) {
+      recordCapRefusal(root, process.env, { run: activeRunId(root), reason: passGate.reason });
+      process.stdout.write(passGate.lines.join('\n') + '\n');
+      process.stderr.write(`gstack-review-dispatch pass: ${passGate.reason ?? 'PR_ROUND_CAP'}\n`);
       return EXIT.refused;
     }
   }

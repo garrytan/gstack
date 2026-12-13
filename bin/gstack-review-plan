@@ -302,7 +302,7 @@ function main(): number {
   let branchGate: DispatchGateResult | null = null;
   const hasBranchState = !!branchSummary && (branchSummary.rounds > 0 || branchSummary.unconsumed_starts.length > 0);
   if (hasBranchState) {
-    branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, last, blockingOpen: has('--blocking-open') });
+    branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, pass, last, blockingOpen: has('--blocking-open'), summary: branchSummary });
     if (branchGate && !branchGate.allowed) {
       plan.next = { step: 'stop', reason: branchGate.reason ?? 'PR_ROUND_CAP: two-round branch review cap reached' };
       plan.dispatches = [];

@@ -572,11 +572,23 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(String(pfBlocked.stdout)).toContain('PR_REVIEW_ROUTE: blocked');
     expect(String(pfBlocked.stdout)).not.toMatch(/\b(rm|delete|remove)\b/i);
 
-    const planBlocked = f.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']);
-    expect(planBlocked.status).toBe(0);
-    expect(String(planBlocked.stdout)).toMatch(/^NEXT: stop \(AMBIGUOUS_REVIEW_START:/m);
-    expect(String(planBlocked.stdout)).not.toMatch(/^DISPATCH:/m);
-    expect(String(planBlocked.stdout)).not.toMatch(/\b(rm|delete|remove)\b/i);
+    // Standalone read-only pass-1 plan does not self-block an in-flight single skill=review start on the exact unchanged tree,
+    // while surfacing ACTIVE_REVIEW_START; if the tree moved or a 2nd start exists, plan itself immediately stops fail-closed.
+    const planActive = f.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']);
+    expect(planActive.status).toBe(0);
+    expect(String(planActive.stdout)).toContain(`ACTIVE_REVIEW_START: ${startToken}`);
+    expect(String(planActive.stdout)).toMatch(/^NEXT: full /m);
+    expect(String(planActive.stdout)).not.toMatch(/\b(rm|delete|remove)\b/i);
+
+    // Moving the working tree makes that unconsumed start stale -> plan fails closed with zero DISPATCH lines.
+    const origSrcA = fs.readFileSync(path.join(f.dir, 'src', 'a.ts'), 'utf8');
+    fs.writeFileSync(path.join(f.dir, 'src', 'a.ts'), origSrcA + '// drift\n');
+    const planDrifted = f.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']);
+    fs.writeFileSync(path.join(f.dir, 'src', 'a.ts'), origSrcA);
+    expect(planDrifted.status).toBe(0);
+    expect(String(planDrifted.stdout)).toMatch(/^NEXT: stop \(AMBIGUOUS_REVIEW_START:/m);
+    expect(String(planDrifted.stdout)).not.toMatch(/^DISPATCH:/m);
+    expect(String(planDrifted.stdout)).not.toMatch(/\b(rm|delete|remove)\b/i);
 
     // Fresh --out pass, standalone render, and Capy pass program all refuse before dispatch.
     const freshOut = path.join(runsRoot, 'fresh-p1');
@@ -643,6 +655,10 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     const afterSameTree = readBranchRoundSummary(f.dir, f.env)!;
     expect(afterSameTree.rounds).toBe(1);
     expect(afterSameTree.unconsumed_starts.map(s => s.token)).toEqual([strayTok]);
+    const planAfterRound1 = f.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']);
+    expect(planAfterRound1.status).toBe(0);
+    expect(String(planAfterRound1.stdout)).toMatch(/^NEXT: stop \(AMBIGUOUS_REVIEW_START:/m);
+    expect(String(planAfterRound1.stdout)).not.toMatch(/^DISPATCH:/m);
     expect(f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'p2-blocked'), '--pass', 'p2', '--', '--gate-tagged', '0']).status).toBe(3);
 
     // 4. Post-upgrade legitimate start + resume on a fresh branch is NOT self-blocked.
@@ -672,6 +688,16 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(partialBlocked.status).toBe(3);
     expect(String(partialBlocked.stdout)).toContain('PR_ROUND_CAP:');
     expect(String(partialBlocked.stdout)).toContain('AMBIGUOUS_REVIEW_START:');
+
+    // Non-dispatch audit-only passes (Step 14.5 docs audit) are never blocked by the review round cap or unconsumed review starts.
+    const auditPrompt = path.join(runsRoot, 'docs-audit-prompt.md');
+    const auditExtras = path.join(runsRoot, 'docs-audit-extras.json');
+    fs.writeFileSync(auditPrompt, 'Audit docs freshness only.\n');
+    fs.writeFileSync(auditExtras, JSON.stringify([{ name: 'docs', prompt_file: auditPrompt }]));
+    const auditPass = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'docs-audit'), '--pass', 'd1', '--audit-only', '--extras', auditExtras]);
+    expect(auditPass.status, String(auditPass.stderr)).toBe(0);
+    expect(String(auditPass.stdout)).toContain('PASS: audit-only');
+    expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(2);
   }, 180_000);
 
   test('4f: historical finished branch row with same-tree adversarial rows and 4 outputs counts 1 (not 0/3/4) with no fresh-head credit', () => {
