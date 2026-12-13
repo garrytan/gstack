@@ -71,18 +71,17 @@ on the `READ_ONLY:` final review, which reads the whole PR and takes no fix); `d
 ## 5. Voices, bind and version: Steps 11, 11.5, 12
 
 Judge the voices; missing outside coverage is `unavailable`, never clean; queued fixes rerun Phases
-3-4. Then `gstack-review-dispatch verify` (`VERIFY: clean`) and `gstack-review-read`: the final Step 9 and 11 native rows (or `CURRENT` freshness
+3-4. On `REVIEW_BLOCKED:`: `stop --ledger <f>` + `result` (no receipt). Then `gstack-review-dispatch verify` (`VERIFY: clean`) and `gstack-review-read`: Step 9 and 11 native rows (or `CURRENT` freshness
 after a planned skip) agree on one tree; save it (or `--stop`'s) and base `<b>`. Then
 `gstack-ship-release version --base <base> [--bump micro|patch] --why '<line>'`; MINOR, MAJOR, `BUMP_ANSWER_REQUIRED`:
 approvals; `VERSION: skipped|kept`: no write.
 
 ## 6. Notes and documentation: Steps 13, 14, 14.5
 
-Step 13: one user-facing entry from the commits file where `NEXT:` says;
+Step 13: user-facing entry where `NEXT:` says;
 `gstack-prose-lint <it> --base origin/<base> --gate` until `PROSE_LINT: ok`. Step 14 is skipped (L). Step 14.5, every ship: read `sections/documentation.md` and run its audit as written, as
 one program (above), then `gstack-ship-receipt docs-caps --base <base>`; print `Documentation:`.
-One re-audit at most. It edits the docs discovery finds, never a `SKILL.md` or
-`SKILL.md.tmpl`; a skill edit after review costs the next round.
+One re-audit at most. Edit discovered docs only, never `SKILL.md`/`SKILL.md.tmpl` (costs next round).
 
 ## 7. Release: Steps 15, 16, 17
 
@@ -114,7 +113,7 @@ repo gates run with CI. Unattended, push defers the pre-push offer; else its STO
 - plan items NOT DONE or UNVERIFIABLE: `sections/plan-completion.md#gate-logic`
 - `NEXT: stop`: `sections/review-army.md#decide-whether-to-repeat-step-9`
 - a `REVIEW_SCOPE_*` refusal, the review-log row: `sections/review-army.md#step-94-fix-first-and-persistence`
-- native adversarial incomplete, queued fixes: `sections/adversarial.md#finish-the-adversarial-phase`
+- `REVIEW_BLOCKED:`, native incomplete, queued fixes: `sections/adversarial.md#finish-the-adversarial-phase`
 - Step 11.5 mismatch: `sections/release-prep.md#step-115-bind-the-reviews`
 - a `version` STOP: `sections/release-prep.md#step-12-version-bump-auto-decide`
 - `Documentation: blocked` or a `DOCS_CAP:` over: `sections/documentation.md#blocked-recovery`

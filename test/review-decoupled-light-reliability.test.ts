@@ -22,7 +22,7 @@ import { spawnSync } from '../lib/spawn-sync';
 import { EXIT } from '../lib/headless-artifacts';
 import { classifyDiff, planReview, scanNumbers, type PlanInput } from '../lib/review-depth';
 import { isLightReliabilityScope, matchRisk } from '../lib/review-risk';
-import { BriefError, checkoutTree, renderBrief, sectionTexts, sectionTextsWithLight } from '../lib/review-brief';
+import { BriefError, checkoutTree, renderBrief, sectionTexts, sectionTextsAll, sectionTextsWithLight } from '../lib/review-brief';
 import { checklistFile, readManifest } from '../lib/review-pass';
 import { evaluateReviewStages, evaluateRunStages } from '../lib/review-stages';
 
@@ -485,7 +485,7 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
     expect(runBin(dir, env, 'gstack-review-dispatch', ['sent', '--ledger', m0.ledger, '--role', 'outside-voice', '--sent', ov.file!]).status).toBe(EXIT.ok);
     const errFile = path.join(out, 'ov-refused.txt');
     fs.writeFileSync(errFile, 'provider refused under policy\n');
-    expect(runBin(dir, env, 'gstack-review-dispatch', ['collect', '--ledger', m0.ledger, '--role', 'outside-voice', '--output', errFile, '--merged', m0.merged, '--unavailable', 'cyber_policy_refused']).status).toBe(EXIT.ok);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['collect', '--ledger', m0.ledger, '--role', 'outside-voice', '--output', errFile, '--merged', m0.merged, '--unavailable', 'cyber_policy_refused', '--host-error']).status).toBe(EXIT.ok);
 
     const status = runBin(dir, env, 'gstack-review-dispatch', ['stage-status', '--manifest', mfPath, '--json']);
     const report = JSON.parse(status.stdout);
@@ -567,7 +567,7 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
     expect(runBin(dir, env, 'gstack-review-dispatch', ['sent', '--ledger', m0.ledger, '--role', 'outside-voice', '--sent', ov.file!]).status).toBe(EXIT.ok);
     const errFile = path.join(out, 'ov-cyber-refused.txt');
     fs.writeFileSync(errFile, 'OpenAI key declined the request: cyber_policy: request blocked\n');
-    expect(runBin(dir, env, 'gstack-review-dispatch', ['collect', '--ledger', m0.ledger, '--role', 'outside-voice', '--output', errFile, '--merged', m0.merged, '--unavailable', 'cyber_policy_refused']).status).toBe(EXIT.ok);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['collect', '--ledger', m0.ledger, '--role', 'outside-voice', '--output', errFile, '--merged', m0.merged, '--unavailable', 'cyber_policy_refused', '--host-error']).status).toBe(EXIT.ok);
 
     const retryRes = runBin(dir, env, 'gstack-review-dispatch', ['retry', '--manifest', mfPath, '--reader', 'outside-voice', '--error-file', errFile]);
     expect(retryRes.status, retryRes.stdout + retryRes.stderr).toBe(EXIT.ok);
@@ -782,4 +782,107 @@ describe('4. Docs credential escalation and zero blanket resume from docs-only',
     expect(p.runtimeLines).toBe(0);
     expect(p.dispatches).toEqual([]);
   });
+});
+
+describe('5. Cross-PR integration with factual docs-only prompt and fail-closed blocked stops', () => {
+  test('sectionTextsAll loads both docs-only and light-reliability briefs, and renderBrief refuses combining docs_only with light_reliability', () => {
+    const all = sectionTextsAll(ROOT);
+    expect(all.outsideDocs.length).toBeGreaterThan(50);
+    expect(all.specialistLight.length).toBeGreaterThan(50);
+    expect(all.nativeLight.length).toBeGreaterThan(50);
+    expect(all.outsideLight.length).toBeGreaterThan(50);
+
+    const diffBase = 'abcdef1';
+    const docsPrompt = renderBrief('outside-voice', { diff_base: diffBase, diff: 'diff --git a/README.md b/README.md', docs_only: '1' }, all);
+    expect(docsPrompt).toContain('documentation');
+    expect(docsPrompt.toLowerCase()).not.toContain('defensive-security and chaos engineer');
+
+    const lightPrompt = renderBrief('outside-voice', { diff_base: diffBase, diff: 'diff --git a/src/a.ts b/src/a.ts', light_reliability: '1' }, all);
+    expect(lightPrompt.toLowerCase()).not.toContain('defensive-security and chaos engineer');
+
+    expect(() => renderBrief('outside-voice', { diff_base: diffBase, diff: 'diff --git a/a b/a', docs_only: '1', light_reliability: '1' }, all)).toThrow(BriefError);
+  });
+
+  test('gstack-review-dispatch resume refuses a pre_dispatch_incompatible blocked reader while preserving bound functional stages', () => {
+    const { dir, env } = makeFixtureRepo(
+      { 'src/server.ts': 'export const port = 3000;\n' },
+      { 'src/server.ts': 'import http from "node:http";\nexport const srv = http.createServer((_q, res) => res.end("ok"));\n' },
+    );
+    const out = path.join(dir, '.state/run/p1');
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    const mfPath = path.join(out, 'pass-manifest.json');
+    const m0 = readManifest(mfPath);
+    const tree1 = checkoutTree(dir)!;
+
+    const spec = m0.readers.find(r => r.role === 'specialist-batched')!;
+    completeReader(dir, env, m0.ledger, m0.merged, spec.file!, spec.role!, spec.name, tree1);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'intent']).status).toBe(EXIT.ok);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'created', '--path', '2']).status).toBe(EXIT.ok);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'collected']).status).toBe(EXIT.ok);
+
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'red-team']).status).toBe(EXIT.ok);
+    const inc = runBin(dir, env, 'gstack-review-dispatch', ['incompatible', '--ledger', m0.ledger, '--role', 'red-team', '--pass', 'p1', '--reason', 'brief framing conflicts with provider safety policy']);
+    expect(inc.status, inc.stdout + inc.stderr).toBe(EXIT.ok);
+
+    const st = runBin(dir, env, 'gstack-review-dispatch', ['stage-status', '--manifest', mfPath, '--json']);
+    expect(st.status).toBe(EXIT.fail);
+    const report = JSON.parse(st.stdout);
+    expect(report.review_complete).toBe(false);
+    expect(report.bound.map((s: any) => s.reader)).toContain('specialist-batched');
+    const rtRow = report.incomplete.find((s: any) => s.reader === 'red-team');
+    expect(rtRow?.reason).toBe('pre_dispatch_incompatible');
+    expect(rtRow?.owner).toBe('owner');
+
+    const res = runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', 'red-team']);
+    expect(res.status).toBe(EXIT.refused);
+    expect(res.stderr).toContain('STAGE_RESUME_BLOCKED');
+
+    const ver = runBin(dir, env, 'gstack-review-dispatch', ['verify', '--ledger', m0.ledger, '--manifest', mfPath]);
+    expect(ver.status).toBe(EXIT.fail);
+    expect(ver.stdout).toContain('blocked=1');
+    expect(ver.stdout).toContain('incomplete_stages=');
+  }, 30_000);
+
+  test('gstack-ship-receipt write --review-loop preserves exact refusal codes for blocked, bare review_complete=false, incomplete_stages, and stale_stages', () => {
+    const { dir, env } = makeFixtureRepo(
+      { 'src/calc.ts': 'export const add = (a: number, b: number) => a + b;\n' },
+      { 'src/calc.ts': 'export const add = (a: number, b: number) => a + b;\nexport const sub = (a: number, b: number) => a - b;\n' },
+    );
+    const head1 = sh(dir, env, 'git rev-parse HEAD');
+    fs.mkdirSync(path.join(dir, '.state'), { recursive: true });
+    const outFile = path.join(dir, '.state/out.json');
+
+    const wBlocked = runBin(dir, env, 'gstack-ship-receipt', [
+      'write', '--pr', '107', '--head', head1, '--base', 'main', '--version', '1.0.0',
+      '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, review_complete: false, blocked: { kind: 'pre_dispatch_incompatible' } }),
+      '--out', outFile,
+    ]);
+    expect(wBlocked.status).toBe(EXIT.refused);
+    expect(wBlocked.stderr).toContain('RECEIPT_INVALID');
+
+    const wBareFalse = runBin(dir, env, 'gstack-ship-receipt', [
+      'write', '--pr', '107', '--head', head1, '--base', 'main', '--version', '1.0.0',
+      '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, review_complete: false }),
+      '--out', outFile,
+    ]);
+    expect(wBareFalse.status).toBe(EXIT.refused);
+    expect(wBareFalse.stderr).toContain('RECEIPT_INVALID');
+
+    const wInc = runBin(dir, env, 'gstack-ship-receipt', [
+      'write', '--pr', '107', '--head', head1, '--base', 'main', '--version', '1.0.0',
+      '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, review_complete: false, incomplete_stages: [{ reader: 'red-team', lane: 'security', reason: 'not_rendered', owner: 'lane', action: 'resume' }] }),
+      '--out', outFile,
+    ]);
+    expect(wInc.status).toBe(EXIT.refused);
+    expect(wInc.stderr).toContain('RECEIPT_REVIEW_INCOMPLETE');
+
+    const wStale = runBin(dir, env, 'gstack-ship-receipt', [
+      'write', '--pr', '107', '--head', head1, '--base', 'main', '--version', '1.0.0',
+      '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, review_complete: false, stale_stages: [{ reader: 'specialist-batched', reason: 'tree_changed' }] }),
+      '--out', outFile,
+    ]);
+    expect(wStale.status).toBe(EXIT.refused);
+    expect(wStale.stderr).toContain('STAGE_RESUME_STALE_TREE');
+    expect(fs.existsSync(outFile)).toBe(false);
+  }, 30_000);
 });

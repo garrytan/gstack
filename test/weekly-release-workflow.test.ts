@@ -40,7 +40,7 @@ describe('weekly-release.yml', () => {
     expect(wf.on.workflow_dispatch.inputs.regression).toMatchObject({ type: 'string', default: '' });
     expect(wf.on.workflow_dispatch.inputs.dry_run).toMatchObject({ type: 'boolean', default: true });
     expect(wf.on.workflow_dispatch.inputs.ref).toMatchObject({ type: 'string', default: '' });
-    expect(wf.on.pull_request).toEqual({ paths: ['.github/workflows/weekly-release.yml', 'crew/scripts/release-cut.ts', 'crew/scripts/release-notes.ts', 'crew/scripts/release-cadence.ts', 'lib/changelog-fragments.ts', 'crew/lib/release-benchmark.ts'] });
+    expect(wf.on.pull_request).toEqual({ paths: ['.github/workflows/weekly-release.yml', 'crew/scripts/release-cut.ts', 'crew/scripts/release-notes.ts', 'crew/scripts/release-cadence.ts', 'lib/changelog-fragments.ts', 'crew/lib/release-benchmark.ts', 'crew/lib/incident-20261213.ts'] });
     expect(wf.on.workflow_dispatch.inputs.benchmark_waiver).toMatchObject({ type: 'string', default: '' });
     expect(wf.concurrency).toEqual({ group: "weekly-release-${{ github.event.pull_request.number || 'cut' }}", 'cancel-in-progress': false });
     expect(wf.permissions).toEqual({});
@@ -50,7 +50,7 @@ describe('weekly-release.yml', () => {
   test('the cut job runs only off main for a schedule or dispatch, writes contents, reads checks, and rejects a ref that is not a 40-hex SHA', () => {
     const cut = wf.jobs.cut!;
     expect(cut.if).toBe("github.event_name != 'pull_request' && github.ref == 'refs/heads/main'");
-    expect(cut.permissions).toEqual({ contents: 'write', checks: 'read', actions: 'read', issues: 'read', 'pull-requests': 'read' });
+    expect(cut.permissions).toEqual({ contents: 'write', checks: 'read', statuses: 'read', actions: 'read', issues: 'read', 'pull-requests': 'read' });
     expect(cut.steps.find(s => s.uses?.startsWith('actions/checkout@'))!.with).toEqual({ 'fetch-depth': 0 });
     const plan = cut.steps.find(s => s.name === 'Plan and cut')!;
     expect(plan.env!.GH_TOKEN).toBe('${{ github.token }}');
@@ -77,6 +77,18 @@ describe('weekly-release.yml', () => {
     expect(plan.run).not.toContain('inputs.benchmark_waiver');
     expect(plan.run).not.toContain('inputs.daily');
     expect(cut.steps.find(s => s.name === 'Fetch stable and the tags')!.run).toContain("git fetch --quiet origin '+refs/heads/stable:refs/remotes/origin/stable'");
+  });
+
+  test('only a dispatch can select the dated preview, and only explicit publication asks for writes', () => {
+    expect(wf.on.workflow_dispatch.inputs.incident_20261213).toMatchObject({ type: 'string', default: '' });
+    const step = wf.jobs.cut!.steps.find(s => s.name === 'Plan and cut')!;
+    expect(step.env!.INCIDENT_20261213).toBe("${{ github.event_name == 'workflow_dispatch' && inputs.incident_20261213 || '' }}");
+    expect(step.run).not.toContain('inputs.incident_20261213');
+    expect(step.run).toContain('--incident-20261213 "$INCIDENT_20261213" --ref "$RELEASE_REF"');
+    expect(step.run).toContain('[ "$DRY_RUN" = false ] && args+=(--publish-20261213)');
+    expect(step.run).toContain('[ -n "$SECURITY_REASON$REGRESSION_REASON$BENCHMARK_WAIVER" ] && args+=(--mixed)');
+    expect(step.run).toContain('exec ' + BUN_RUN + ' "${args[@]}"');
+    expect(JSON.stringify(wf.jobs['dry-run'])).not.toContain('20261213');
   });
 
   test('the pull-request dry run is read-only, keeps no credentials, and always passes --dry-run', () => {

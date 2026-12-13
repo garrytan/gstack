@@ -15,7 +15,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { checkoutTree } from './review-brief';
-import { readLedger, roleOf, verify, type LedgerEvent, type VerifyRow } from './review-ledger';
+import { activeBlocked, readLedger, roleOf, verify, type LedgerEvent, type ReviewBlockedRecord, type VerifyRow } from './review-ledger';
 import { manifestPath, readManifest, type Manifest, type PassReader } from './review-pass';
 import { isWorkdirClean, validateStagesForReceipt, type ReviewStagesReport, type StageLane, type StageState, type StageStatus } from './review-stages-validate';
 
@@ -46,6 +46,14 @@ function guidanceFor(stage: Pick<StageState, 'reader' | 'lane' | 'status' | 'rea
         : `tree changed since binding (zero stale credit); start a fresh review pass on tree ${shortTree}`,
     };
   }
+  if (stage.reason === 'pre_dispatch_incompatible' || stage.reason === 'returned_refusal') {
+    return {
+      owner: 'owner',
+      action: stage.reason === 'pre_dispatch_incompatible'
+        ? 'escalate to owner for brief or scope repair (do not edit, retry, or reroute)'
+        : 'escalate to owner for refused review (do not edit, retry, or reroute)',
+    };
+  }
   if (stage.reason === 'provider_refused' && stage.lane === 'voices' && stage.reader.startsWith('outside-voice')) {
     return {
       owner: 'lane-or-captain',
@@ -69,6 +77,7 @@ interface ReaderEvidence {
   render: LedgerEvent;
   brief?: VerifyRow;
   output?: VerifyRow;
+  blocked?: ReviewBlockedRecord;
   outsideReason?: string;
   fetchViolation: boolean;
   sameFamily: boolean;
@@ -85,6 +94,8 @@ function collectLedgerEvidence(ledgerFile: string): Map<string, ReaderEvidence> 
   const judgeRow = v.rows.find(r => r.kind === 'JUDGE');
   const judgeBad = !!judgeRow && (judgeRow.status === 'REJECTED' || judgeRow.status === 'MISMATCH');
   const judgeMissing = !!judgeRow && judgeRow.status === 'MISSING';
+  const blockedByReader = new Map<string, ReviewBlockedRecord>();
+  for (const b of v.blocked) blockedByReader.set(b.reader, b);
 
   const renders = events.flatMap((e, i) => (e.event === 'rendered' ? [i] : []));
   const byReader = new Map<string, ReaderEvidence>();
@@ -97,6 +108,7 @@ function collectLedgerEvidence(ledgerFile: string): Map<string, ReaderEvidence> 
     const label = nth > 1 ? `${reader}@${nth}` : reader;
     const brief = v.rows.filter(r => r.kind === 'BRIEF' && r.reader === label).at(-1);
     const output = v.rows.filter(r => r.kind === 'OUTPUT' && r.reader === label).at(-1);
+    const blocked = blockedByReader.get(reader);
     const insideOutputs = events.slice(at + 1, next).filter(e => e.event === 'output' && e.reader === reader);
     const lastOut = insideOutputs.at(-1);
     const outsideReason = typeof lastOut?.unavailable === 'string' ? lastOut.unavailable : typeof lastOut?.outside_reason === 'string' ? lastOut.outside_reason : undefined;
@@ -107,6 +119,7 @@ function collectLedgerEvidence(ledgerFile: string): Map<string, ReaderEvidence> 
       render,
       brief,
       output,
+      ...(blocked ? { blocked } : {}),
       outsideReason,
       fetchViolation,
       sameFamily: sameFamilyReaders.has(reader),
@@ -224,7 +237,7 @@ function evaluateFromSources(opts: {
 
     const briefStatus = ev.brief?.status ?? 'NOT_SENT';
     const outStatus = ev.output?.status;
-    if (briefStatus === 'MATCH' && outStatus === 'MATCH' && !ev.fetchViolation && !ev.sameFamily) {
+    if (briefStatus === 'MATCH' && outStatus === 'MATCH' && !ev.fetchViolation && !ev.sameFamily && !ev.blocked) {
       stages.push({
         reader, stage, role, lane, mandatory: true, status: 'bound', tree: renderTree,
         ...(briefProfile ? { brief_profile: briefProfile } : {}),
@@ -233,8 +246,10 @@ function evaluateFromSources(opts: {
       continue;
     }
 
-    const reason = ev.fetchViolation ? 'fetch_violation'
+    const reason = ev.blocked ? ev.blocked.kind
+      : ev.fetchViolation ? 'fetch_violation'
       : ev.sameFamily ? 'same_family_outside_voice'
+      : briefStatus === 'BLOCKED' ? 'pre_dispatch_incompatible'
       : briefStatus === 'UNAVAILABLE' ? (/cyber_policy/i.test(ev.outsideReason ?? '') ? 'provider_refused' : 'unavailable')
       : briefStatus === 'CANCELLED' ? 'cancelled'
       : briefStatus === 'NOT_SENT' ? 'not_sent'
@@ -341,7 +356,7 @@ export const STAGE_RESUME_MAX_ATTEMPTS = 1;
 export type ResumePlanResult =
   | { ok: true; alreadyBound: true; reader: PassReader; tree: string; preserved: string[] }
   | { ok: true; alreadyBound: false; reader: PassReader; tree: string; preserved: string[]; attempt: number }
-  | { ok: false; code: 'STAGE_RESUME_STALE_TREE' | 'STAGE_RESUME_CAP' | 'STAGE_RESUME_USE_RETRY'; message: string; report: ReviewStagesReport }
+  | { ok: false; code: 'STAGE_RESUME_STALE_TREE' | 'STAGE_RESUME_CAP' | 'STAGE_RESUME_USE_RETRY' | 'STAGE_RESUME_BLOCKED'; message: string; report: ReviewStagesReport }
   | { ok: false; invalidReader: true; message: string; report: ReviewStagesReport };
 
 /**
@@ -402,6 +417,16 @@ export function validateStageResume(opts: {
     return { ok: true, alreadyBound: true, reader: target, tree: currentTree, preserved };
   }
   const stageRow = report.stages.find(s => s.reader === target.reader);
+  const ledgerEvents = readLedger(opts.manifest.ledger);
+  if (stageRow?.reason === 'pre_dispatch_incompatible' || stageRow?.reason === 'returned_refusal' || activeBlocked(ledgerEvents, target.reader)) {
+    const kind = stageRow?.reason === 'returned_refusal' ? 'returned_refusal' : 'pre_dispatch_incompatible';
+    return {
+      ok: false,
+      code: 'STAGE_RESUME_BLOCKED',
+      message: `${target.reader} is blocked (${kind}); refusing resume/retry/reroute — escalate to owner for brief or scope repair`,
+      report,
+    };
+  }
   if (target.role === 'outside-voice' && stageRow?.reason === 'provider_refused') {
     return {
       ok: false,
@@ -410,7 +435,7 @@ export function validateStageResume(opts: {
       report,
     };
   }
-  const ledgerResumes = readLedger(opts.manifest.ledger)
+  const ledgerResumes = ledgerEvents
     .filter(e => e.event === 'stage-resumed' && e.reader === target.reader && e.tree === currentTree)
     .length;
   const attemptsUsed = Math.max(ledgerResumes, target.resume_attempts ?? 0);

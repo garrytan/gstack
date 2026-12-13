@@ -139,6 +139,7 @@
     "RECEIPT_REVIEW_INCOMPLETE": "R56: safety guard (exempt from evidence): gstack-ship-receipt write refuses to emit a substitute receipt when decoupled exact-tree review stages show any mandatory stage incomplete on HEAD^{tree}",
     "STAGE_RESUME_STALE_TREE": "R56: safety guard (exempt from evidence): gstack-review-dispatch resume and gstack-ship-receipt write fail closed with zero stale credit when HEAD^{tree} moved or tracked working-tree edits exist since prior review stages were bound",
     "STAGE_RESUME_CAP": "R56: a safety guard (exempt from evidence): single-stage resume enforces a bounded attempt cap per reader per tree to prevent uncapped paid retry loops.",
-    "STAGE_RESUME_USE_RETRY": "R56: a safety guard (exempt from evidence): single-stage resume refuses outside-voice readers that ended with cyber_policy_refused and routes them through the bounded retry chain."
+    "STAGE_RESUME_USE_RETRY": "R56: a safety guard (exempt from evidence): single-stage resume refuses outside-voice readers that ended with cyber_policy_refused and routes them through the bounded retry chain.",
+    "STAGE_RESUME_BLOCKED": "R56: a safety guard (exempt from evidence): single-stage resume refuses blocked readers (pre_dispatch_incompatible or returned_refusal) so blocked reviews escalate to owner rather than retry or reroute."
   }
 }
