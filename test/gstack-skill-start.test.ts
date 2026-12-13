@@ -1805,6 +1805,37 @@ describe('fork-diet fast-path parity and execve budget', () => {
     }
   });
 
+  function traceSucceededExecs(
+    cmd: string,
+    args: string[],
+    opts: { cwd: string; env: Record<string, string>; timeout?: number },
+  ): { status: number | null; stdout: string; stderr: string; ptraceBlocked: boolean; execs: string[] } {
+    const traceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-strace-'));
+    try {
+      // -ff writes one trace file per PID so concurrent children never split
+      // execve lines across <unfinished ...> / <... execve resumed> pairs.
+      const r = spawnSync('strace', ['-ff', '-s', '256', '-e', 'trace=execve', '-o', path.join(traceDir, 't'), cmd, ...args], {
+        cwd: opts.cwd,
+        env: opts.env,
+        encoding: 'utf-8',
+        timeout: opts.timeout ?? 30_000,
+      });
+      const ptraceBlocked = r.status !== 0 && /Operation not permitted|ptrace/i.test(r.stderr ?? '');
+      const execs: string[] = [];
+      if (!ptraceBlocked) {
+        for (const name of fs.readdirSync(traceDir).sort()) {
+          const content = fs.readFileSync(path.join(traceDir, name), 'utf-8');
+          for (const line of content.split('\n')) {
+            if (line.includes('execve(') && line.endsWith(' = 0')) execs.push(line);
+          }
+        }
+      }
+      return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', ptraceBlocked, execs };
+    } finally {
+      fs.rmSync(traceDir, { recursive: true, force: true });
+    }
+  }
+
   test.skipIf(process.platform !== 'linux')('warm gstack-skill-load start stays within the <=40 succeeded execve budget', () => {
     const hasStrace = spawnSync('strace', ['--version'], { encoding: 'utf-8', timeout: 5_000 }).status === 0;
     if (!hasStrace) return;
@@ -1824,17 +1855,14 @@ describe('fork-diet fast-path parity and execve budget', () => {
       // Warmup run populates slug-cache and repo-mode.json
       const warm = spawnSync(loader, ['start', '--skill', 'review'], { cwd: ROOT, env, encoding: 'utf-8', timeout: 30_000 });
       expect(warm.status).toBe(0);
-      const traced = spawnSync('strace', ['-f', '-e', 'trace=execve', loader, 'start', '--skill', 'review'], {
-        cwd: ROOT, env, encoding: 'utf-8', timeout: 30_000,
-      });
+      const traced = traceSucceededExecs(loader, ['start', '--skill', 'review'], { cwd: ROOT, env });
       // Skip cleanly if container ptrace is blocked
-      if (traced.status !== 0 && /Operation not permitted|ptrace/i.test(traced.stderr)) return;
+      if (traced.ptraceBlocked) return;
       expect(traced.status).toBe(0);
       expect(traced.stdout).toContain('SKILL_START_PROTO: 1');
       expect(traced.stdout).toMatch(/^SESSION_ID: /m);
-      const okExecs = traced.stderr.split('\n').filter(l => l.includes('execve(') && l.endsWith(' = 0'));
-      expect(okExecs.length).toBeGreaterThan(0);
-      expect(okExecs.length).toBeLessThanOrEqual(40);
+      expect(traced.execs.length).toBeGreaterThan(0);
+      expect(traced.execs.length).toBeLessThanOrEqual(40);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -2103,8 +2131,10 @@ describe('fork-diet fast-path parity and execve budget', () => {
         expect(rVeto.stdout, label).not.toContain('codex-persistent-guard');
       }
 
-      // 4. Linux strace execve budget: <= 40 on warm Codex non-persistent start, 0 find subprocesses,
-      // and 0 persistent-check subprocesses on already-claimed threads.
+      // 4. Linux strace execve budget: <= 40 total succeeded execves on warm Codex
+      // non-persistent start (including shallow <5-commit checkouts where repo-mode
+      // stays uncached), 0 find/tr subprocesses, and 0 persistent-check subprocesses
+      // on already-claimed threads.
       if (process.platform === 'linux' && spawnSync('strace', ['--version'], { encoding: 'utf-8', timeout: 5_000 }).status === 0) {
         const highRaw = fs.readFileSync(path.join(ROOT, 'test', 'fixtures', 'codex-persistent', 'tui-high.jsonl'), 'utf-8');
         const highTid = JSON.parse(highRaw.split('\n')[0]!).payload.id as string;
@@ -2114,27 +2144,65 @@ describe('fork-diet fast-path parity and execve budget', () => {
         const loader = path.join(ROOT, 'bin', 'gstack-skill-load');
         const warm = spawnSync(loader, ['start', '--skill', 'review'], { cwd: ROOT, env: codexHighEnv, encoding: 'utf-8', timeout: 30_000 });
         expect(warm.status).toBe(0);
-        const traced = spawnSync('strace', ['-f', '-s', '256', '-e', 'trace=execve', loader, 'start', '--skill', 'review'], {
-          cwd: ROOT, env: codexHighEnv, encoding: 'utf-8', timeout: 30_000,
-        });
-        const claimedTrace = spawnSync('strace', ['-f', '-s', '256', '-e', 'trace=execve', loader, 'start', '--skill', 'review'], {
-          cwd: ROOT, env: { ...baseEnv, PATH: directBunPath }, encoding: 'utf-8', timeout: 30_000,
-        });
-        if (
-          !(traced.status !== 0 && /Operation not permitted|ptrace/i.test(traced.stderr))
-          && !(claimedTrace.status !== 0 && /Operation not permitted|ptrace/i.test(claimedTrace.stderr))
-        ) {
+        const bashHasSrandom = spawnSync('bash', ['-c', 'test -n "${SRANDOM:-}"'], {
+          env: { PATH: directBunPath },
+          timeout: 5_000,
+        }).status === 0;
+        const traced = traceSucceededExecs(loader, ['start', '--skill', 'review'], { cwd: ROOT, env: codexHighEnv });
+        const claimedTrace = traceSucceededExecs(loader, ['start', '--skill', 'review'], { cwd: ROOT, env: { ...baseEnv, PATH: directBunPath } });
+        if (!traced.ptraceBlocked && !claimedTrace.ptraceBlocked) {
           expect(traced.status).toBe(0);
           expect(traced.stdout).not.toContain('codex-persistent-guard');
           expect(claimedTrace.status).toBe(0);
-          expect(claimedTrace.stderr).not.toContain('gstack-codex-persistent-check');
-          const okExecs = traced.stderr.split('\n').filter((l) => l.includes('execve(') && l.endsWith(' = 0'));
-          // Exclude ancestor-PID tr forks inside gstack-session-kind (depth varies across CI runners)
-          // while enforcing the <= 40 fork-diet ceiling on all other execves including the Bun check.
-          const nonTrExecs = okExecs.filter((l) => !l.includes('/tr"'));
-          expect(nonTrExecs.length).toBeLessThanOrEqual(40);
-          expect(okExecs.some((l) => l.includes('/find"'))).toBe(false);
-          expect(okExecs.filter((l) => l.includes('gstack-codex-persistent-check')).length).toBe(1);
+          expect(claimedTrace.execs.some((l) => l.includes('gstack-codex-persistent-check'))).toBe(false);
+          expect(traced.execs.length).toBeLessThanOrEqual(40);
+          expect(traced.execs.some((l) => l.includes('/tr"') && l.includes('\\0'))).toBe(false);
+          if (bashHasSrandom) expect(traced.execs.some((l) => l.includes('/tr"'))).toBe(false);
+          expect(traced.execs.some((l) => l.includes('/find"'))).toBe(false);
+          expect(traced.execs.filter((l) => l.includes('gstack-codex-persistent-check')).length).toBe(1);
+
+          // Shallow 1-commit checkout (<5 commits: repo-mode.json stays uncached, matching CI fetch-depth=1)
+          const shallowRepo = path.join(tmp, 'shallow-repo');
+          fs.mkdirSync(shallowRepo, { recursive: true });
+          const gitEnv: Record<string, string> = {
+            PATH: process.env.PATH!,
+            HOME: tmp,
+            GIT_CONFIG_NOSYSTEM: '1',
+            GIT_CONFIG_GLOBAL: '/dev/null',
+          };
+          const sg = (args: string[]) => {
+            const r = spawnSync('git', args, { cwd: shallowRepo, env: gitEnv, encoding: 'utf-8', timeout: 15_000 });
+            expect(r.status, r.stderr).toBe(0);
+          };
+          sg(['init', '-b', 'main']);
+          sg(['config', 'user.name', 'Test User']);
+          sg(['config', 'user.email', 'test@example.com']);
+          sg(['remote', 'add', 'origin', 'https://github.com/example/shallow-repo']);
+          fs.writeFileSync(path.join(shallowRepo, 'CLAUDE.md'), '# test\n## Skill routing\n');
+          sg(['add', 'CLAUDE.md']);
+          sg(['commit', '-m', 'shallow tip']);
+          const shallowGh = path.join(tmp, 'gh-shallow');
+          fs.mkdirSync(shallowGh, { recursive: true });
+          fs.writeFileSync(path.join(shallowGh, 'config.yaml'), 'update_check: false\n');
+          fs.writeFileSync(path.join(shallowGh, '.activated'), '');
+          const shallowEnv = { ...codexHighEnv, GSTACK_HOME: shallowGh };
+          const shallowWarm = spawnSync(loader, ['start', '--skill', 'review'], { cwd: shallowRepo, env: shallowEnv, encoding: 'utf-8', timeout: 30_000 });
+          expect(shallowWarm.status).toBe(0);
+          expect(shallowWarm.stdout).toContain('REPO_MODE: unknown');
+          const shallowTraced = traceSucceededExecs(loader, ['start', '--skill', 'review'], { cwd: shallowRepo, env: shallowEnv });
+          if (!shallowTraced.ptraceBlocked) {
+            expect(shallowTraced.status).toBe(0);
+            expect(shallowTraced.stdout).toContain('REPO_MODE: unknown');
+            expect(shallowTraced.execs.length).toBeLessThanOrEqual(40);
+            expect(shallowTraced.execs.some((l) => l.includes('/tr"') && l.includes('\\0'))).toBe(false);
+            if (bashHasSrandom) expect(shallowTraced.execs.some((l) => l.includes('/tr"'))).toBe(false);
+            expect(shallowTraced.execs.some((l) => l.includes('/find"'))).toBe(false);
+            expect(shallowTraced.execs.some((l) => l.includes('/awk"'))).toBe(false);
+            expect(shallowTraced.execs.some((l) => l.includes('/sed"'))).toBe(false);
+            expect(shallowTraced.execs.some((l) => l.includes('/head"'))).toBe(false);
+            expect(shallowTraced.execs.some((l) => l.includes('gstack-slug'))).toBe(false);
+            expect(shallowTraced.execs.filter((l) => l.includes('gstack-codex-persistent-check')).length).toBe(1);
+          }
         }
       }
     } finally {

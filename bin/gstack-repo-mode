@@ -25,7 +25,7 @@ SCRIPT_DIR="$(cd "$_RM_BIN_REL" && pwd)"
 # directly in the repo config (e.g. include/includeIf).
 _rm_find_repo() {
   local dir="" parent="" gd="" cd_dir="" gl="" line="" in_origin=0 depth=0
-  _RM_ROOT="" _RM_REMOTE=""
+  _RM_ROOT="" _RM_REMOTE="" _RM_COMMON_DIR=""
   [ -z "${GIT_DIR:-}" ] && [ -z "${GIT_WORK_TREE:-}" ] && [ -z "${GIT_CEILING_DIRECTORIES:-}" ] && [ -z "${GIT_COMMON_DIR:-}" ] && [ -z "${GIT_CONFIG_PARAMETERS:-}" ] || return 1
   dir=$(pwd -P 2>/dev/null) || dir="$PWD"
   while [ -n "$dir" ] && [ "$depth" -lt 64 ]; do
@@ -72,7 +72,7 @@ _rm_find_repo() {
               local u="${trimmed#*=}"
               u="${u#"${u%%[![:space:]]*}"}"
               u="${u%"${u##*[![:space:]]}"}"
-              if [ -n "$u" ]; then _RM_REMOTE="$u"; return 0; fi
+              if [ -n "$u" ]; then _RM_REMOTE="$u"; _RM_COMMON_DIR="$cd_dir"; return 0; fi
               ;;
           esac
         fi
@@ -116,11 +116,20 @@ if [ -n "$OVERRIDE" ] && [ "$OVERRIDE" != "null" ]; then
   exit 0
 fi
 
-# Consume the canonical cached slug from gstack-slug (no eval — branch names
-# can contain shell metacharacters). Invoke from the git root so the PWD-keyed
-# slug cache matches other gstack project-state writers.
-SLUG=$(cd "$REPO_ROOT" && "$SCRIPT_DIR/gstack-slug" --get REPO_SLUG)
-SLUG="${SLUG%%$'\n'*}"
+# Reuse a caller-verified canonical repo slug (e.g. gstack-skill-start's fast
+# path after proving no .gstack-project marker or worktree override applies);
+# otherwise consume the canonical cached slug from gstack-slug.
+if [ -z "${GSTACK_PROJECT_SLUG:-}" ] && [ -n "${GSTACK_REPO_MODE_SLUG:-}" ] \
+  && [[ "$GSTACK_REPO_MODE_SLUG" =~ ^[a-zA-Z0-9._-]+$ ]] \
+  && [ "$GSTACK_REPO_MODE_SLUG" != "." ] && [ "$GSTACK_REPO_MODE_SLUG" != ".." ]; then
+  SLUG="$GSTACK_REPO_MODE_SLUG"
+else
+  # Consume the canonical cached slug from gstack-slug (no eval — branch names
+  # can contain shell metacharacters). Invoke from the git root so the PWD-keyed
+  # slug cache matches other gstack project-state writers.
+  SLUG=$(cd "$REPO_ROOT" && "$SCRIPT_DIR/gstack-slug" --get REPO_SLUG)
+  SLUG="${SLUG%%$'\n'*}"
+fi
 [ -z "${SLUG:-}" ] && { echo "REPO_MODE=unknown"; exit 0; }
 
 # Check cache (7-day TTL)
@@ -151,29 +160,78 @@ if [ -f "$CACHE_FILE" ]; then
   fi
 fi
 
+_rm_has_ref() {
+  local _ref="$1" _val=""
+  if [ -L "$_RM_COMMON_DIR/$_ref" ]; then
+    git rev-parse --verify "$_ref" &>/dev/null
+    return
+  fi
+  if [ -f "$_RM_COMMON_DIR/$_ref" ]; then
+    IFS= read -r _val < "$_RM_COMMON_DIR/$_ref" 2>/dev/null || true
+    _val="${_val%$'\r'}"
+    case "$_val" in
+      "ref: "*) git rev-parse --verify "$_ref" &>/dev/null; return ;;
+    esac
+    [[ "$_val" =~ ^[0-9a-f]{40}$ || "$_val" =~ ^[0-9a-f]{64}$ ]]
+    return
+  fi
+  if [ -f "$_RM_COMMON_DIR/packed-refs" ]; then
+    git rev-parse --verify "$_ref" &>/dev/null
+    return
+  fi
+  return 1
+}
+
 # Compute from git history (90-day window)
 # Use default branch (not HEAD) to avoid feature-branch sampling bias
-DEFAULT_BRANCH=$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|refs/remotes/||' || true)
-# Fallback: try origin/main, then origin/master, then HEAD
-if [ -z "$DEFAULT_BRANCH" ]; then
-  if git rev-parse --verify origin/main &>/dev/null; then
-    DEFAULT_BRANCH="origin/main"
-  elif git rev-parse --verify origin/master &>/dev/null; then
-    DEFAULT_BRANCH="origin/master"
-  else
-    DEFAULT_BRANCH="HEAD"
+DEFAULT_BRANCH=""
+if [ -n "${_RM_COMMON_DIR:-}" ] && [ ! -d "$_RM_COMMON_DIR/reftable" ]; then
+  if [ -L "$_RM_COMMON_DIR/refs/remotes/origin/HEAD" ]; then
+    DEFAULT_BRANCH=$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null || true)
+    DEFAULT_BRANCH="${DEFAULT_BRANCH#refs/remotes/}"
+  elif [ -f "$_RM_COMMON_DIR/refs/remotes/origin/HEAD" ]; then
+    _rm_oh=""
+    IFS= read -r _rm_oh < "$_RM_COMMON_DIR/refs/remotes/origin/HEAD" 2>/dev/null || true
+    _rm_oh="${_rm_oh%$'\r'}"
+    case "$_rm_oh" in
+      "ref: refs/remotes/"*) DEFAULT_BRANCH="${_rm_oh#ref: refs/remotes/}" ;;
+      "ref: "*) DEFAULT_BRANCH="${_rm_oh#ref: }" ;;
+    esac
   fi
-fi
-SHORTLOG=$(git shortlog -sn --since="90 days ago" --no-merges "$DEFAULT_BRANCH" 2>/dev/null)
-if [ -z "$SHORTLOG" ]; then
-  echo "REPO_MODE=unknown"
-  exit 0
+  if [ -z "$DEFAULT_BRANCH" ]; then
+    if _rm_has_ref "refs/remotes/origin/main"; then
+      DEFAULT_BRANCH="origin/main"
+    elif _rm_has_ref "refs/remotes/origin/master"; then
+      DEFAULT_BRANCH="origin/master"
+    else
+      DEFAULT_BRANCH="HEAD"
+    fi
+  fi
+else
+  DEFAULT_BRANCH=$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null || true)
+  DEFAULT_BRANCH="${DEFAULT_BRANCH#refs/remotes/}"
+  # Fallback: try origin/main, then origin/master, then HEAD
+  if [ -z "$DEFAULT_BRANCH" ]; then
+    if git rev-parse --verify origin/main &>/dev/null; then
+      DEFAULT_BRANCH="origin/main"
+    elif git rev-parse --verify origin/master &>/dev/null; then
+      DEFAULT_BRANCH="origin/master"
+    else
+      DEFAULT_BRANCH="HEAD"
+    fi
+  fi
 fi
 
 # Compute TOTAL from ALL authors (not truncated) to avoid solo bias
-TOTAL=$(echo "$SHORTLOG" | awk '{s+=$1} END {print s}')
-TOP=$(echo "$SHORTLOG" | head -1 | awk '{print $1}')
-AUTHORS=$(echo "$SHORTLOG" | wc -l | tr -d ' ')
+TOTAL=0
+TOP=0
+AUTHORS=0
+while IFS=$' \t' read -r _cnt _author_rest || [ -n "$_cnt" ]; do
+  case "$_cnt" in ''|*[!0-9]*) continue ;; esac
+  if [ "$AUTHORS" -eq 0 ]; then TOP=$(( 10#$_cnt )); fi
+  TOTAL=$(( TOTAL + 10#$_cnt ))
+  AUTHORS=$(( AUTHORS + 1 ))
+done < <(git shortlog -sn --since="90 days ago" --no-merges "$DEFAULT_BRANCH" 2>/dev/null || true)
 
 # Minimum sample: need at least 5 commits to classify
 if [ "$TOTAL" -lt 5 ]; then

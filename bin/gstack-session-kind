@@ -77,32 +77,44 @@ fi
 #    prompt whose first word is "exec" would read as exec there. Linux also reads
 #    parent pids from /proc, so a slim image without ps still works. Elsewhere
 #    any read failure (no ps, as in Git Bash) means no signal.
-_codex_argv() {
-  if [ -r "/proc/$1/cmdline" ]; then tr '\0' '\n' < "/proc/$1/cmdline"; else ps -o args= -p "$1" 2>/dev/null | tr ' ' '\n'; fi
+_codex_scan_tok() {
+  local tok="$1"
+  i=$((i + 1))
+  if [ "$found" -eq 0 ]; then
+    [ "$i" -le 2 ] || return 1
+    case "${tok##*/}" in codex|codex.js|codex.exe) found=1 ;; esac
+    return 0
+  fi
+  if [ "$skip" -eq 1 ]; then skip=0; return 0; fi
+  case "$tok" in
+    -c|--config|-m|--model|-p|--profile|-s|--sandbox|-a|--ask-for-approval|-C|--cd|-i|--image|--add-dir|--enable|--disable|--local-provider|--remote|--remote-auth-token-env) skip=1 ;;
+    -*|'') ;;
+    *) sub=$tok; return 1 ;;
+  esac
+  return 0
 }
 _codex_noninteractive_ancestor() {
-  local pid=$PPID depth=0 tok i found skip sub
+  local pid=$PPID depth=0 tok i found skip sub next_pid
   while [ "$depth" -lt 12 ] && [ "${pid:-0}" -gt 1 ] 2>/dev/null; do
     i=0 found=0 skip=0 sub=""
-    while IFS= read -r tok; do
-      i=$((i + 1))
-      if [ "$found" -eq 0 ]; then
-        [ "$i" -le 2 ] || break
-        case "${tok##*/}" in codex|codex.js|codex.exe) found=1 ;; esac
-        continue
-      fi
-      if [ "$skip" -eq 1 ]; then skip=0; continue; fi
-      case "$tok" in
-        -c|--config|-m|--model|-p|--profile|-s|--sandbox|-a|--ask-for-approval|-C|--cd|-i|--image|--add-dir|--enable|--disable|--local-provider|--remote|--remote-auth-token-env) skip=1 ;;
-        -*|'') ;;
-        *) sub=$tok; break ;;
-      esac
-    done < <(_codex_argv "$pid")
+    if [ -r "/proc/$pid/cmdline" ]; then
+      while IFS= read -r -d '' tok || [ -n "$tok" ]; do
+        _codex_scan_tok "$tok" || break
+      done 2>/dev/null < "/proc/$pid/cmdline" || true
+    else
+      while IFS= read -r tok; do
+        _codex_scan_tok "$tok" || break
+      done < <(ps -o args= -p "$pid" 2>/dev/null | tr ' ' '\n')
+    fi
     if [ "$found" -eq 1 ]; then
       case "$sub" in exec|e|review) return 0 ;; *) return 1 ;; esac
     fi
     if [ -r "/proc/$pid/status" ]; then
-      pid=$(while read -r tok sub; do [ "$tok" = "PPid:" ] && { echo "$sub"; break; }; done < "/proc/$pid/status")
+      next_pid=""
+      while read -r tok sub; do
+        if [ "$tok" = "PPid:" ]; then next_pid="$sub"; break; fi
+      done 2>/dev/null < "/proc/$pid/status" || true
+      pid="$next_pid"
     else
       pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ') || return 1
     fi

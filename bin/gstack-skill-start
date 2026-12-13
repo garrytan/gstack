@@ -166,7 +166,7 @@ if [ "$_FAST_LIB" -eq 1 ] && [ -n "$_SS_GIT_COMMON" ]; then
   gstack_fast_cached_repo_mode "$_GH" "$_SS_GIT_COMMON" "$_CFG_LOADED" "${_gstack_cfg_b_repo_mode:-}" "$_FAST_SLUG"
   REPO_MODE="$_gg_repo_mode"
 fi
-[ -n "$REPO_MODE" ] || eval "$("$_BIN/gstack-repo-mode" 2>/dev/null)" 2>/dev/null || true
+[ -n "$REPO_MODE" ] || eval "$(GSTACK_REPO_MODE_SLUG="$_FAST_SLUG" "$_BIN/gstack-repo-mode" 2>/dev/null)" 2>/dev/null || true
 REPO_MODE=${REPO_MODE:-unknown}
 echo "REPO_MODE: $REPO_MODE"
 echo "SESSION_KIND: $_SESSION_KIND$_SESSION_KIND_NOTE"

@@ -174,4 +174,106 @@ describe('gstack-repo-mode cached slug consistency (#2212)', () => {
       fs.rmSync(project, { recursive: true, force: true });
     }
   });
+
+  test('pure-Bash ref resolution and shortlog parser handle origin/HEAD, symlink refs, packed-refs, collaborative split, and GSTACK_REPO_MODE_SLUG validation', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'grepo-home-'));
+    const project = fs.mkdtempSync(path.join(os.tmpdir(), 'grepo-refs-'));
+    const cleanBaseEnv: Record<string, string> = {
+      PATH: process.env.PATH!,
+      HOME: home,
+      GSTACK_HOME: path.join(home, '.gstack'),
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+      ...(process.env.SYSTEMROOT ? { SYSTEMROOT: process.env.SYSTEMROOT } : {}),
+      ...(process.env.COMSPEC ? { COMSPEC: process.env.COMSPEC } : {}),
+      ...(process.env.TEMP ? { TEMP: process.env.TEMP } : {}),
+      ...(process.env.TMP ? { TMP: process.env.TMP } : {}),
+    };
+    const runClean = (command: string, args: string[], extra: Record<string, string> = {}): CommandResult => {
+      const result = spawnSync(command, args, {
+        cwd: project,
+        encoding: 'utf8',
+        env: { ...cleanBaseEnv, ...extra },
+        timeout: 30_000,
+      });
+      return { stdout: result.stdout ?? '', stderr: result.stderr ?? '', status: result.status ?? -1 };
+    };
+    const gitClean = (args: string[]) => {
+      const result = runClean('git', args);
+      expect(result.status, `${result.stderr}\n${result.stdout}`).toBe(0);
+    };
+    const runWithEnv = (extra: Record<string, string>) => runClean(REPO_MODE_BIN, [], extra);
+    try {
+      gitClean(['init', '-b', 'trunk']);
+      gitClean(['config', 'user.name', 'Alice']);
+      gitClean(['config', 'user.email', 'alice@example.com']);
+      // 3 commits by Alice, 3 by Bob -> 50% top author -> collaborative
+      for (let i = 1; i <= 3; i += 1) {
+        fs.writeFileSync(path.join(project, `a-${i}.txt`), String(i));
+        gitClean(['add', '.']);
+        gitClean(['commit', '-m', `alice ${i}`]);
+      }
+      gitClean(['config', 'user.name', 'Bob']);
+      gitClean(['config', 'user.email', 'bob@example.com']);
+      for (let i = 1; i <= 3; i += 1) {
+        fs.writeFileSync(path.join(project, `b-${i}.txt`), String(i));
+        gitClean(['add', '.']);
+        gitClean(['commit', '-m', `bob ${i}`]);
+      }
+      const trunkSha = runClean('git', ['rev-parse', 'HEAD']).stdout.trim();
+      gitClean(['remote', 'add', 'origin', 'https://github.com/example/collab-repo.git']);
+      // Create refs/remotes/origin/trunk + origin/HEAD pointing to it, then switch HEAD to a divergent 5-commit solo branch
+      gitClean(['update-ref', 'refs/remotes/origin/trunk', trunkSha]);
+      gitClean(['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk']);
+      gitClean(['checkout', '--orphan', 'solo-feature']);
+      gitClean(['rm', '-rf', '.']);
+      gitClean(['config', 'user.name', 'Alice']);
+      gitClean(['config', 'user.email', 'alice@example.com']);
+      for (let i = 1; i <= 5; i += 1) {
+        fs.writeFileSync(path.join(project, `solo-${i}.txt`), String(i));
+        gitClean(['add', `solo-${i}.txt`]);
+        gitClean(['commit', '-m', `solo ${i}`]);
+      }
+
+      // 1. Loose origin/HEAD -> origin/trunk (6 commits, 50/50 -> collaborative, not feature HEAD's solo) + verified GSTACK_REPO_MODE_SLUG
+      const r1 = runWithEnv({ GSTACK_REPO_MODE_SLUG: 'verified-slug' });
+      expect(r1.status, r1.stderr).toBe(0);
+      expect(r1.stdout.trim()).toBe('REPO_MODE=collaborative');
+      expect(fs.existsSync(path.join(home, '.gstack', 'projects', 'verified-slug', 'repo-mode.json'))).toBe(true);
+
+      // 2. Symlink symbolic ref (core.preferSymlinkRefs) origin/HEAD -> origin/trunk with no origin/main or origin/master
+      if (process.platform !== 'win32') {
+        fs.rmSync(path.join(home, '.gstack', 'projects'), { recursive: true, force: true });
+        fs.rmSync(path.join(project, '.git', 'refs', 'remotes', 'origin', 'HEAD'), { force: true });
+        gitClean(['-c', 'core.preferSymlinkRefs=true', 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk']);
+        expect(fs.lstatSync(path.join(project, '.git', 'refs', 'remotes', 'origin', 'HEAD')).isSymbolicLink()).toBe(true);
+        const rSym = runWithEnv({ GSTACK_REPO_MODE_SLUG: 'symlink-slug' });
+        expect(rSym.status, rSym.stderr).toBe(0);
+        expect(rSym.stdout.trim()).toBe('REPO_MODE=collaborative');
+        expect(fs.existsSync(path.join(home, '.gstack', 'projects', 'symlink-slug', 'repo-mode.json'))).toBe(true);
+      }
+
+      // 3. Packed refs/remotes/origin/main (no loose origin/HEAD or origin/main)
+      fs.rmSync(path.join(project, '.git', 'refs', 'remotes', 'origin', 'HEAD'), { force: true });
+      fs.rmSync(path.join(project, '.git', 'refs', 'remotes', 'origin', 'trunk'), { force: true });
+      fs.writeFileSync(path.join(project, '.git', 'packed-refs'), `# pack-refs with: peeled fully-peeled sorted\n${trunkSha} refs/remotes/origin/main\n`);
+      fs.rmSync(path.join(home, '.gstack', 'projects'), { recursive: true, force: true });
+      // Traversal GSTACK_REPO_MODE_SLUG must be rejected and fall back to gstack-slug
+      const r2 = runWithEnv({ GSTACK_REPO_MODE_SLUG: '../escape' });
+      expect(r2.status, r2.stderr).toBe(0);
+      expect(r2.stdout.trim()).toBe('REPO_MODE=collaborative');
+      expect(fs.existsSync(path.join(home, '.gstack', 'projects', 'example-collab-repo', 'repo-mode.json'))).toBe(true);
+
+      // 4. GSTACK_PROJECT_SLUG overrides GSTACK_REPO_MODE_SLUG
+      fs.rmSync(path.join(home, '.gstack', 'projects'), { recursive: true, force: true });
+      const r3 = runWithEnv({ GSTACK_PROJECT_SLUG: 'pinned-slug', GSTACK_REPO_MODE_SLUG: 'ignored-slug' });
+      expect(r3.status, r3.stderr).toBe(0);
+      expect(r3.stdout.trim()).toBe('REPO_MODE=collaborative');
+      expect(fs.existsSync(path.join(home, '.gstack', 'projects', 'pinned-slug', 'repo-mode.json'))).toBe(true);
+      expect(fs.existsSync(path.join(home, '.gstack', 'projects', 'ignored-slug', 'repo-mode.json'))).toBe(false);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+      fs.rmSync(project, { recursive: true, force: true });
+    }
+  });
 });
