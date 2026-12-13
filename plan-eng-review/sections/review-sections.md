@@ -1296,7 +1296,7 @@ must pass steps 1–4 again.
    failures use the write policy's recovery.
 4. **Publish.** Display the Review Readiness Dashboard, then present the saved
    Completion summary to the user.
-5. **Choose navigation.** Use Next Steps — Review Chaining; wait for its answer.
+5. **Choose navigation.** Use Next Steps — Review Chaining; when it asks a question, wait for its answer.
    A substantive change follows
    **Recovery routing → Late change or missing work** before navigation resumes.
 6. **Finish.** Run Learning hooks, including gated Brain Calibration Write-Back;
@@ -1611,24 +1611,39 @@ explicitly, never as CLEAR. Display a fresh `clean` result as CLEAR and
 
 ## Next Steps — Review Chaining
 
-In finish step 5, offer applicable routes from the published dashboard:
+**Filter by installed availability first.** Check your available-skills list
+before recommending or offering any next skill — never offer to run a skill that
+is not installed (for example, `/plan-design-review` is in the opt-in `design`
+pack and is absent on a default Core-10 install). When UI scope is present and
+`/plan-design-review` is not installed, omit it from the options and note how to
+add it without replacing saved packs:
+`./setup --add-include plan-design-review`.
+
+In finish step 5, offer only applicable, installed routes from the published
+dashboard (omit any uninstalled skill and re-letter remaining options cleanly):
 - **A) Run /plan-design-review:** unreviewed UI scope (frontend, CSS, views or
-  interactions in the diagram/findings).
+  interactions in the diagram/findings), only when `/plan-design-review` is
+  installed (otherwise omit and note `./setup --add-include plan-design-review`).
 - **B) Run /plan-ceo-review:** optionally, an unreviewed significant product change
   (new user-facing features, changed direction or substantial scope expansion).
 - **C) Ready to implement — run /gstack-ship when done**
 
 Flag stale CEO/design reviews from contradictory assumptions or significant commit
-drift. If no further review is needed or `skip_eng_review: true`, state
+drift. If no further installed review is needed or `skip_eng_review: true`, state
 "All relevant reviews complete. Run /gstack-ship when ready."
 
-AskUserQuestion with only the applicable options. This is **navigation only**:
+When at least 2 applicable, installed options remain, call AskUserQuestion with
+only those options. When fewer than 2 options remain (for example, only "Ready
+to implement" after omitting uninstalled or completed reviews), skip
+AskUserQuestion (native questions require 2–4 options), state the completion line
+above, and continue directly to the "Ready to implement" handoff below. This is
+**navigation only**:
 copy the working plan's task prerequisites, dependencies and execution order
 without adding or strengthening them in the question or descriptions. A test
 required before editing one function does not make every independent lane wait.
 A next-step answer approves no implementation change.
 
-When the user chooses C: **Implementation model:** relay model/source from `"$HOME/.claude/skills/gstack/bin/gstack-models" resolve --role implementation --provider anthropic`. gstack cannot change this session. Recommend only; no spawn or config edits unless asked. On error, relay its repair, not a model. [Policy setup](https://github.com/garrytan/gstack/blob/main/docs/model-policy.md).
+When the user chooses "Ready to implement" (option C, or the re-lettered option when a prior option is omitted): **Implementation model:** relay model/source from `"$HOME/.claude/skills/gstack/bin/gstack-models" resolve --role implementation --provider anthropic`. gstack cannot change this session. Recommend only; no spawn or config edits unless asked. On error, relay its repair, not a model. [Policy setup](https://github.com/garrytan/gstack/blob/main/docs/model-policy.md).
 
 ## Learning hooks
 

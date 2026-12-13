@@ -411,8 +411,8 @@ That expands to the full `HostConfig` with these defaults:
   `$GSTACK_ROOT/<path>` (`bin`, `lib`, the compiled tools, `freeze/bin`, the
   review checklists and specialists, the jargon list and question registry,
   the AskUserQuestion docs, the DX Hall of Fame, the browser `extension`,
-  `VERSION`, and the office-hours, plan-design-review and document-release
-  `SKILL.md` copies). It mirrors setup's
+  `VERSION`, `BROWSER.md`, and the office-hours, plan-design-review,
+  document-release and browse `SKILL.md` copies). It mirrors setup's
   `_link_runtime_dists` and `_copy_runtime_skill_refs`;
   `test/runtime-root-assets.test.ts` checks each staged root on disk. A host
   with extra assets passes them: `sharedRuntimeRoot(['qa/templates'])`.

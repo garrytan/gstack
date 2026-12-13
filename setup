@@ -1574,7 +1574,7 @@ _link_runtime_dists() {
       _link_or_copy "$1/$d" "$2/$d"
     fi
   done
-  for f in VERSION scripts/jargon-list.json scripts/question-registry.ts \
+  for f in VERSION BROWSER.md scripts/jargon-list.json scripts/question-registry.ts \
     scripts/resolvers/fix-check.ts scripts/discover-skills.ts scripts/external-skill-names.ts scripts/lib/ci-history.ts \
     scripts/one-way-doors.ts scripts/psychographic-signals.ts \
     docs/askuserquestion-split.md docs/askuserquestion-cjk.md docs/test-value-bar.md \
@@ -1596,14 +1596,14 @@ _link_runtime_dists() {
 # runtime root, and only the SKILL.md, never the skill's source directory.
 _copy_runtime_skill_refs() {
   local s
-  for s in office-hours plan-design-review document-release; do
+  for s in office-hours plan-design-review document-release browse; do
     [ -f "$1/gstack-$s/SKILL.md" ] || continue
     mkdir -p "$2/$s"
     _copy_skill_md "$1/gstack-$s/SKILL.md" "$2/$s/SKILL.md"
   done
 }
 
-# _link_codex_skill_refs RENDER_SKILLS ROOT — the Codex form of the two copies
+# _link_codex_skill_refs RENDER_SKILLS ROOT — the Codex form of the copies
 # above plus gstack-upgrade's, which the preamble's upgrade flow reads. Codex
 # lists every real SKILL.md under its skills directory, so a real copy here is a
 # second entry beside gstack-<skill>/SKILL.md, and naming the skill then injects
@@ -1611,8 +1611,12 @@ _copy_runtime_skill_refs() {
 # links: each skill is listed once and the paths other skills read still resolve.
 _link_codex_skill_refs() {
   local s
-  for s in gstack-upgrade office-hours plan-design-review document-release; do
+  for s in gstack-upgrade office-hours plan-design-review document-release browse; do
     [ -f "$1/gstack-${s#gstack-}/SKILL.md" ] || continue
+    # On Windows _link_or_copy writes a real copy that Codex discovers, which
+    # would leak /browse on Core or duplicate it on --pack browser; /setup-browser-cookies
+    # resolves browse/SKILL.md via .source-path there instead.
+    if [ "$s" = "browse" ] && [ "$IS_WINDOWS" -eq 1 ]; then continue; fi
     mkdir -p "$2/$s"
     _link_or_copy "$1/gstack-${s#gstack-}/SKILL.md" "$2/$s/SKILL.md"
   done
