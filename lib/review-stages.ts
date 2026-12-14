@@ -15,7 +15,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { checkoutTree } from './review-brief';
-import { activeBlocked, readLedger, roleOf, verify, type LedgerEvent, type ReviewBlockedRecord, type VerifyRow } from './review-ledger';
+import { activeBlocked, readLedger, readerKey, roleOf, verify, type LedgerEvent, type ReviewBlockedRecord, type VerifyRow } from './review-ledger';
 import { manifestPath, readManifest, type Manifest, type PassReader } from './review-pass';
 import { resolveBaseBranch } from './ship-policy';
 import {
@@ -104,9 +104,66 @@ interface ReaderEvidence {
   sameFamily: boolean;
   judgeBad: boolean;
   judgeMissing: boolean;
+  episode: number;
+  quarantined: boolean;
+  priorQuarantinedAttempts: number;
+  inPassDir: boolean;
 }
 
-function collectLedgerEvidence(ledgerFile: string): Map<string, ReaderEvidence> {
+const RERUN_READER_SUFFIX = /^(.+)#([2-9]\d*)$/;
+
+function parseRerunReader(reader: string): { base: string; attempt: number } | null {
+  const m = RERUN_READER_SUFFIX.exec(reader);
+  if (!m) return null;
+  return { base: m[1]!, attempt: Number(m[2]!) };
+}
+
+function resolveReaderEvidence(
+  reader: string,
+  planned: PassReader | undefined,
+  byReader: ReadonlyMap<string, PassReader>,
+  episodesByReader: ReadonlyMap<string, readonly ReaderEvidence[]>,
+): ReaderEvidence | undefined {
+  const exact = episodesByReader.get(reader)?.at(-1);
+  if (exact) return exact;
+
+  const rerun = parseRerunReader(reader);
+  if (!rerun) return undefined;
+  const requiredAttempt = Math.max(
+    rerun.attempt,
+    typeof planned?.attempt === 'number' && Number.isInteger(planned.attempt) && planned.attempt >= 2 ? planned.attempt : 2,
+  );
+  if (planned?.role && readerKey(planned.role, planned.name, planned.slice) !== rerun.base) return undefined;
+
+  const baseEpisodes = episodesByReader.get(rerun.base);
+  if (!baseEpisodes?.length) return undefined;
+
+  const priorManifest = byReader.get(rerun.base);
+  const requirePriorQuarantine = Boolean(priorManifest?.quarantined) || baseEpisodes.some(ep => ep.quarantined);
+  const candidate = baseEpisodes.at(-1)!;
+  if (candidate.episode < requiredAttempt) return undefined;
+  if (requirePriorQuarantine && candidate.priorQuarantinedAttempts < requiredAttempt - 1) return undefined;
+  if (!requirePriorQuarantine) {
+    const earlier = baseEpisodes.slice(0, -1);
+    const priorWasVoided = earlier.some(ep =>
+      ep.brief?.status === 'SUPERSEDED'
+      || ep.brief?.status === 'CANCELLED'
+      || ep.brief?.status === 'QUARANTINED'
+      || ep.brief?.status === 'MISMATCH'
+      || ep.brief?.status === 'NOT_COLLECTED'
+      || ep.output?.status === 'VOIDED'
+      || ep.output?.status === 'SUPERSEDED'
+      || ep.output?.status === 'NOT_REVIEWED',
+    );
+    if (!priorWasVoided) return undefined;
+  }
+  if (planned?.sha256 && typeof candidate.render.sha256 === 'string' && candidate.render.sha256 !== planned.sha256) {
+    return undefined;
+  }
+  return candidate;
+}
+
+function collectLedgerEvidence(ledgerFile: string, inPassDir: boolean): Map<string, ReaderEvidence[]> {
   const events = readLedger(ledgerFile);
   if (!events.length) return new Map();
   const v = verify(ledgerFile);
@@ -119,7 +176,8 @@ function collectLedgerEvidence(ledgerFile: string): Map<string, ReaderEvidence> 
   for (const b of v.blocked) blockedByReader.set(b.reader, b);
 
   const renders = events.flatMap((e, i) => (e.event === 'rendered' ? [i] : []));
-  const byReader = new Map<string, ReaderEvidence>();
+  const byReader = new Map<string, ReaderEvidence[]>();
+  const maxQuarantinedByReader = new Map<string, number>();
   for (let n = 0; n < renders.length; n++) {
     const at = renders[n]!;
     const render = events[at]!;
@@ -130,13 +188,24 @@ function collectLedgerEvidence(ledgerFile: string): Map<string, ReaderEvidence> 
     const brief = v.rows.filter(r => r.kind === 'BRIEF' && r.reader === label).at(-1);
     const output = v.rows.filter(r => r.kind === 'OUTPUT' && r.reader === label).at(-1);
     const blocked = blockedByReader.get(reader);
-    const insideOutputs = events.slice(at + 1, next).filter(e => e.event === 'output' && e.reader === reader);
+    const inside = events.slice(at + 1, next).filter(e => e.reader === reader);
+    const insideOutputs = inside.filter(e => e.event === 'output');
     const lastOut = insideOutputs.at(-1);
     const outsideReason = typeof lastOut?.unavailable === 'string' ? lastOut.unavailable : typeof lastOut?.outside_reason === 'string' ? lastOut.outside_reason : undefined;
     const passName = typeof render.pass === 'string' ? render.pass : undefined;
     const stageName = typeof render.stage === 'string' ? render.stage : undefined;
     const fetchViolation = !!passName && !!stageName && [...fetchViolations].some(k => k.startsWith(`${passName}/${stageName}#`));
-    byReader.set(reader, {
+    const priorQuarantinedAttempts = maxQuarantinedByReader.get(reader) ?? 0;
+    const quarantineEvent = inside.find(e => e.event === 'quarantined');
+    const quarantined = !!quarantineEvent;
+    if (quarantineEvent) {
+      const qAttempt = typeof quarantineEvent.attempt === 'number' && Number.isInteger(quarantineEvent.attempt) && quarantineEvent.attempt >= 1
+        ? quarantineEvent.attempt
+        : priorQuarantinedAttempts + 1;
+      maxQuarantinedByReader.set(reader, Math.max(priorQuarantinedAttempts, qAttempt));
+    }
+    const list = byReader.get(reader) ?? [];
+    list.push({
       render,
       brief,
       output,
@@ -146,7 +215,12 @@ function collectLedgerEvidence(ledgerFile: string): Map<string, ReaderEvidence> 
       sameFamily: sameFamilyReaders.has(reader),
       judgeBad,
       judgeMissing,
+      episode: nth,
+      quarantined,
+      priorQuarantinedAttempts,
+      inPassDir,
     });
+    byReader.set(reader, list);
   }
   return byReader;
 }
@@ -197,8 +271,7 @@ function evaluateFromSources(opts: {
   workdirClean: boolean;
   carry?: StageTreeCarryContext;
 }): ReviewStagesReport {
-  const evidenceByReader = new Map<string, ReaderEvidence>();
-  const readerInPassDir = new Map<string, boolean>();
+  const episodesByReader = new Map<string, ReaderEvidence[]>();
   let anyPassDir = false;
   let anyJudgeBad = false;
   let anyJudgeMissing = false;
@@ -206,15 +279,15 @@ function evaluateFromSources(opts: {
   for (const lf of opts.ledgers) {
     const isPassDir = /^p\d+(?:-voices)?$/.test(path.basename(path.dirname(path.resolve(lf))));
     if (isPassDir) anyPassDir = true;
-    const map = collectLedgerEvidence(lf);
-    for (const [reader, ev] of map) {
-      const prev = evidenceByReader.get(reader);
+    const map = collectLedgerEvidence(lf, isPassDir);
+    for (const [reader, episodes] of map) {
+      const ev = episodes.at(-1)!;
+      const prev = episodesByReader.get(reader)?.at(-1);
       const prevMs = prev && typeof prev.render.at === 'string' ? Date.parse(prev.render.at) : NaN;
       const nextMs = typeof ev.render.at === 'string' ? Date.parse(ev.render.at) : NaN;
       const keepPrev = !!prev && Number.isFinite(prevMs) && Number.isFinite(nextMs) && prevMs > nextMs;
       if (!keepPrev) {
-        evidenceByReader.set(reader, ev);
-        readerInPassDir.set(reader, isPassDir);
+        episodesByReader.set(reader, episodes);
       }
       if (ev.judgeBad) anyJudgeBad = true;
       if (ev.judgeMissing) anyJudgeMissing = true;
@@ -234,9 +307,14 @@ function evaluateFromSources(opts: {
   }
 
   const supersededCovered = supersededCoveredReaders(byReader, plannedByReader);
+  const rerunCoveredBases = new Set<string>();
+  for (const pr of plannedByReader.keys()) {
+    const rerun = parseRerunReader(pr);
+    if (rerun && !byReader.has(rerun.base)) rerunCoveredBases.add(rerun.base);
+  }
   const allReaders = new Set<string>([
     ...plannedByReader.keys(),
-    ...[...evidenceByReader.keys()].filter(r => !supersededCovered.has(r)),
+    ...[...episodesByReader.keys()].filter(r => !supersededCovered.has(r) && !rerunCoveredBases.has(r)),
   ]);
   const stages: StageState[] = [];
   const carryCache = new Map<string, StageTreeCarryResult>();
@@ -256,7 +334,7 @@ function evaluateFromSources(opts: {
   };
   for (const reader of allReaders) {
     const planned = plannedByReader.get(reader);
-    const ev = evidenceByReader.get(reader);
+    const ev = resolveReaderEvidence(reader, planned, byReader, episodesByReader);
     const role = (planned?.role ?? (typeof ev?.render.role === 'string' ? ev.render.role : roleOf(reader)));
     const hasTargeted = Boolean(planned?.classes?.length || (Array.isArray(ev?.render.classes) && ev.render.classes.length));
     const lane = laneOfReader(reader, role, hasTargeted);
@@ -277,7 +355,7 @@ function evaluateFromSources(opts: {
       continue;
     }
 
-    const isPassReader = anyPassDir ? Boolean(readerInPassDir.get(reader)) : true;
+    const isPassReader = anyPassDir ? ev.inPassDir : true;
     if (!opts.currentTree || !renderTree || renderTree !== opts.currentTree) {
       const carried = opts.carry && opts.currentTree && renderTree ? checkCarry(renderTree, role) : null;
       if (!carried?.ok) {
