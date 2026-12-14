@@ -1947,115 +1947,124 @@ describe('release gate: unconditional open-gate reconciliation, positive stamp p
     expect(failClosed.lines.join('\n')).toContain('release_tool');
   }, 30_000);
 
-  test('state-machine matrix: pre-dispatch PENDING, RED running bisect, and dispatch_unconfirmed across --sha, --dry-run, and --skip-open-gates', () => {
-    // 1. pending_unconfirmed_pre_dispatch × (reconcile_with_sha refused & valid, dry_run, skip_open_gates)
-    {
-      const f = stampedFixture();
-      f.commitFiles('feat 1 (#601)', { 'src/f1.ts': 'export const a = 1;\n', 'changelog.d/f1.md': '---\nbump: patch\n---\n- **F1.** Ready.\n' });
-      const s1 = f.stampRelease('1.0.1.0', ['- **F1.** Ready.'], ['changelog.d/f1.md']);
-      const u1 = f.commitFiles('feat 2 (#602)', { 'src/f2.ts': 'export const b = 2;\n', 'changelog.d/f2.md': '---\nbump: patch\n---\n- **F2.** Unstamped.\n' });
-      const s2 = f.stampRelease('1.0.2.0', ['- **F2.** Unstamped.'], ['changelog.d/f2.md']);
-      const fake = fakeGh(() => green());
-      writeNote(f, makeRecord(f.work, s1, f.s0, { verdict: 'PENDING', run: null, dispatched_at: null, created_at: new Date(T0).toISOString(), updated_at: new Date(T0).toISOString() }));
+  test('state-machine matrix: pending_unconfirmed_pre_dispatch across --sha, --dry-run, and --skip-open-gates', () => {
+    const f = stampedFixture();
+    f.commitFiles('feat 1 (#601)', { 'src/f1.ts': 'export const a = 1;\n', 'changelog.d/f1.md': '---\nbump: patch\n---\n- **F1.** Ready.\n' });
+    const s1 = f.stampRelease('1.0.1.0', ['- **F1.** Ready.'], ['changelog.d/f1.md']);
+    const u1 = f.commitFiles('feat 2 (#602)', { 'src/f2.ts': 'export const b = 2;\n', 'changelog.d/f2.md': '---\nbump: patch\n---\n- **F2.** Unstamped.\n' });
+    const s2 = f.stampRelease('1.0.2.0', ['- **F2.** Unstamped.'], ['changelog.d/f2.md']);
+    const fake = fakeGh(() => green());
+    writeNote(f, makeRecord(f.work, s1, f.s0, { verdict: 'PENDING', run: null, dispatched_at: null, created_at: new Date(T0).toISOString(), updated_at: new Date(T0).toISOString() }));
 
-      // dry_run leaves PENDING untouched with 0 dispatches.
-      const dry = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', dryRun: true, ignoreCadence: true });
-      expect(dry.action).toBe('dry-run');
-      expect(dry.sha).toBe(s1);
-      expect(fake.dispatches).toHaveLength(0);
-      expect(records(f).find(r => r.sha === s1)?.verdict).toBe('PENDING');
+    // dry_run leaves PENDING untouched with 0 dispatches.
+    const dry = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', dryRun: true, ignoreCadence: true });
+    expect(dry.action).toBe('dry-run');
+    expect(dry.sha).toBe(s1);
+    expect(fake.dispatches).toHaveLength(0);
+    expect(records(f).find(r => r.sha === s1)?.verdict).toBe('PENDING');
 
-      // reconcile_with_sha with refused unstamped --sha u1 fails closed WITHOUT closing s1's PENDING record.
-      const refused = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', sha: u1, dryRun: false, ignoreCadence: true });
-      expect(refused.action).toBe('failed');
-      expect(records(f).find(r => r.sha === s1)?.verdict).toBe('PENDING');
-      expect(fake.dispatches).toHaveLength(0);
+    // reconcile_with_sha with refused unstamped --sha u1 fails closed WITHOUT closing s1's PENDING record.
+    const refused = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', sha: u1, dryRun: false, ignoreCadence: true });
+    expect(refused.action).toBe('failed');
+    expect(records(f).find(r => r.sha === s1)?.verdict).toBe('PENDING');
+    expect(fake.dispatches).toHaveLength(0);
 
-      // skip_open_gates leaves s1 PENDING and gates s2 directly.
-      const skipped = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', sha: s2, skipOpenGates: true, dryRun: false, ignoreCadence: true });
-      expect(skipped.action).toBe('gated');
-      expect(skipped.sha).toBe(s2);
-      expect(records(f).find(r => r.sha === s1)?.verdict).toBe('PENDING');
-      expect(records(f).find(r => r.sha === s2)?.verdict).toBe('GREEN');
-    }
+    // skip_open_gates leaves s1 PENDING and gates s2 directly.
+    const skipped = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', sha: s2, skipOpenGates: true, dryRun: false, ignoreCadence: true });
+    expect(skipped.action).toBe('gated');
+    expect(skipped.sha).toBe(s2);
+    expect(records(f).find(r => r.sha === s1)?.verdict).toBe('PENDING');
+    expect(records(f).find(r => r.sha === s2)?.verdict).toBe('GREEN');
 
-    // 1b. pending_unconfirmed_pre_dispatch × reconcile_with_sha with valid newer --sha closes absent pre-dispatch PENDING and gates new target
-    {
-      const f = fixture();
-      const fake = fakeGh(() => green());
-      writeNote(f, makeRecord(f.work, f.c[3]!, f.base, { verdict: 'PENDING', run: null, dispatched_at: null, created_at: new Date(T0).toISOString(), updated_at: new Date(T0).toISOString() }));
-      const moved = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', sha: f.c[4], dryRun: false, ignoreCadence: true });
-      expect(moved.action, moved.lines.join('\n')).toBe('gated');
-      expect(moved.sha).toBe(f.c[4]);
-      expect(records(f).find(r => r.sha === f.c[3])?.verdict).toBe('INCOMPLETE');
-      expect(records(f).find(r => r.sha === f.c[4])?.verdict).toBe('GREEN');
-    }
+    // reconcile_with_sha with valid newer --sha closes absent pre-dispatch PENDING and gates new target.
+    const g = fixture();
+    const gFake = fakeGh(() => green());
+    writeNote(g, makeRecord(g.work, g.c[3]!, g.base, { verdict: 'PENDING', run: null, dispatched_at: null, created_at: new Date(T0).toISOString(), updated_at: new Date(T0).toISOString() }));
+    const moved = runGate(envFor(g, gFake.gh, 1), { gate: GATE, label: 'test', sha: g.c[4], dryRun: false, ignoreCadence: true });
+    expect(moved.action, moved.lines.join('\n')).toBe('gated');
+    expect(moved.sha).toBe(g.c[4]);
+    expect(records(g).find(r => r.sha === g.c[3])?.verdict).toBe('INCOMPLETE');
+    expect(records(g).find(r => r.sha === g.c[4])?.verdict).toBe('GREEN');
+  }, 30_000);
 
-    // 2. red_bisect_running × (dry_run on matching target & moved target, reconcile_default, reconcile_with_sha, skip_open_gates)
-    {
-      const f = fixture();
-      const fake = fakeGh(() => green());
-      const runningBisect = {
-        state: 'running' as const, cases: ['case-a'], good: f.base, bad: f.c[3]!, first_bad: null,
-        spend_cap: 40, spent_usd: 0, detail: 'in progress', rounds: [],
-      };
-      writeNote(f, makeRecord(f.work, f.c[3]!, f.base, {
-        verdict: 'RED', red_cases: ['case-a'], run: { id: 910, url: 'https://github.com/o/r/actions/runs/910' },
-        dispatched_at: new Date(T0).toISOString(), bisect: runningBisect,
-      }));
+  test('state-machine matrix: red_bisect_running across reconcile_default, --sha, --dry-run, and --skip-open-gates', () => {
+    const f = fixture();
+    const fake = fakeGh(() => green());
+    const runningBisect = {
+      state: 'running' as const, cases: ['case-a'], good: f.base, bad: f.c[3]!, first_bad: null,
+      spend_cap: 40, spent_usd: 0, detail: 'in progress', rounds: [],
+    };
+    writeNote(f, makeRecord(f.work, f.c[3]!, f.base, {
+      verdict: 'RED', red_cases: ['case-a'], run: { id: 910, url: 'https://github.com/o/r/actions/runs/910' },
+      dispatched_at: new Date(T0).toISOString(), bisect: runningBisect,
+    }));
 
-      // dry_run targeting same commit c[3] returns dry-run (not skipped) and writes nothing.
-      const drySame = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', sha: f.c[3], dryRun: true, ignoreCadence: true });
-      expect(drySame.action).toBe('dry-run');
-      expect(drySame.sha).toBe(f.c[3]);
-      expect(drySame.lines.join('\n')).toContain('would resume bisect');
+    // dry_run targeting same commit c[3] returns dry-run (not skipped) and writes nothing.
+    const drySame = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', sha: f.c[3], dryRun: true, ignoreCadence: true });
+    expect(drySame.action).toBe('dry-run');
+    expect(drySame.sha).toBe(f.c[3]);
+    expect(drySame.lines.join('\n')).toContain('would resume bisect');
 
-      // dry_run targeting newer commit c[4] returns dry-run naming open gate c[3].
-      const dryMoved = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', dryRun: true, ignoreCadence: true });
-      expect(dryMoved.action).toBe('dry-run');
-      expect(dryMoved.sha).toBe(f.c[3]);
+    // dry_run targeting newer commit c[4] returns dry-run naming open gate c[3].
+    const dryMoved = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', dryRun: true, ignoreCadence: true });
+    expect(dryMoved.action).toBe('dry-run');
+    expect(dryMoved.sha).toBe(f.c[3]);
 
-      // skip_open_gates bypasses running bisect on c[3] and gates c[4] directly.
-      const bypassed = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', sha: f.c[4], skipOpenGates: true, dryRun: false, ignoreCadence: true });
-      expect(bypassed.action).toBe('gated');
-      expect(bypassed.sha).toBe(f.c[4]);
-      expect(records(f).find(r => r.sha === f.c[3])?.bisect?.state).toBe('running');
+    // skip_open_gates bypasses running bisect on c[3] and gates c[4] directly.
+    const bypassed = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', sha: f.c[4], skipOpenGates: true, dryRun: false, ignoreCadence: true });
+    expect(bypassed.action).toBe('gated');
+    expect(bypassed.sha).toBe(f.c[4]);
+    expect(records(f).find(r => r.sha === f.c[3])?.bisect?.state).toBe('running');
 
-      // reconcile_with_sha without skipOpenGates resumes bisect on c[3] first (even with --sha c[4]).
-      const resumed = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', sha: f.c[4], dryRun: false, ignoreCadence: true });
-      expect(resumed.sha).toBe(f.c[3]);
-      expect(records(f).find(r => r.sha === f.c[3])?.bisect?.state).not.toBe('running');
-    }
+    // reconcile_with_sha without skipOpenGates resumes bisect on c[3] first (even with --sha c[4]).
+    const resumed = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', sha: f.c[4], dryRun: false, ignoreCadence: true });
+    expect(resumed.sha).toBe(f.c[3]);
+    expect(records(f).find(r => r.sha === f.c[3])?.bisect?.state).not.toBe('running');
 
-    // 3. incomplete_dispatch_unconfirmed × (dry_run, reconcile_with_sha, skip_open_gates)
-    {
-      const f = fixture();
-      const fake = fakeGh(() => green());
-      const unconfirmed = makeRecord(f.work, f.c[3]!, f.base, {
-        verdict: 'INCOMPLETE', incomplete_reason: 'dispatch_unconfirmed', detail: 'dispatch confirmation timed out',
-        run: null, dispatched_at: new Date(T0).toISOString(),
-      });
-      writeNote(f, unconfirmed);
+    // reconcile_default (no --sha) resumes running bisect on c[3] before gating moved main.
+    const g = fixture();
+    const gFake = fakeGh(() => green());
+    writeNote(g, makeRecord(g.work, g.c[3]!, g.base, {
+      verdict: 'RED', red_cases: ['case-a'], run: { id: 911, url: 'https://github.com/o/r/actions/runs/911' },
+      dispatched_at: new Date(T0).toISOString(),
+      bisect: { ...runningBisect, good: g.base, bad: g.c[3]! },
+    }));
+    const resumedDefault = runGate(envFor(g, gFake.gh, 1), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(resumedDefault.sha).toBe(g.c[3]);
+    expect(records(g).find(r => r.sha === g.c[3])?.bisect?.state).not.toBe('running');
+  }, 30_000);
 
-      // dry_run with --sha c[3] reports late-run check without dispatching.
-      const dry = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', sha: f.c[3], dryRun: true, ignoreCadence: true });
-      expect(dry.action).toBe('dry-run');
-      expect(dry.sha).toBe(f.c[3]);
-      expect(fake.dispatches).toHaveLength(0);
+  test('state-machine matrix: incomplete_dispatch_unconfirmed across --sha, --dry-run, and --skip-open-gates', () => {
+    const f = fixture();
+    const fake = fakeGh(() => green());
+    const unconfirmed = makeRecord(f.work, f.c[3]!, f.base, {
+      verdict: 'INCOMPLETE', incomplete_reason: 'dispatch_unconfirmed', detail: 'dispatch confirmation timed out',
+      run: null, dispatched_at: new Date(T0).toISOString(),
+    });
+    writeNote(f, unconfirmed);
 
-      // skip_open_gates skips late-run probe on c[3] and gates c[4] directly.
-      const skipped = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', sha: f.c[4], skipOpenGates: true, dryRun: false, ignoreCadence: true });
-      expect(skipped.action).toBe('gated');
-      expect(skipped.sha).toBe(f.c[4]);
+    // dry_run with --sha c[3] reports late-run check without dispatching.
+    const dry = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', sha: f.c[3], dryRun: true, ignoreCadence: true });
+    expect(dry.action).toBe('dry-run');
+    expect(dry.sha).toBe(f.c[3]);
+    expect(fake.dispatches).toHaveLength(0);
 
-      // reconcile_with_sha adopts a late run on c[3] even when --sha c[4] is passed.
-      const lateRun: Run = { id: 920, status: 'completed', conclusion: 'success', head_sha: f.c[3]!, display_title: 'E2E Evals [eval-bg ' + unconfirmed.nonce + ']', html_url: 'https://github.com/o/r/actions/runs/920', run_attempt: 1 };
-      fake.runs.push(lateRun);
-      fake.artifacts.set(920, report('GREEN'));
-      const adopted = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', sha: f.c[4], dryRun: false, ignoreCadence: true });
-      expect(adopted.action, adopted.lines.join('\n')).toBe('gated');
-      expect(adopted.sha).toBe(f.c[3]);
-      expect(records(f).find(r => r.sha === f.c[3])?.verdict).toBe('GREEN');
-    }
+    // Make a late run available BEFORE calling skipOpenGates so skipOpenGates proves it ignores late-run adoption.
+    const lateRun: Run = { id: 920, status: 'completed', conclusion: 'success', head_sha: f.c[3]!, display_title: 'E2E Evals [eval-bg ' + unconfirmed.nonce + ']', html_url: 'https://github.com/o/r/actions/runs/920', run_attempt: 1 };
+    fake.runs.push(lateRun);
+    fake.artifacts.set(920, report('GREEN'));
+
+    // skip_open_gates skips late-run adoption on c[3] and gates c[4] directly.
+    const skipped = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', sha: f.c[4], skipOpenGates: true, dryRun: false, ignoreCadence: true });
+    expect(skipped.action).toBe('gated');
+    expect(skipped.sha).toBe(f.c[4]);
+    expect(records(f).find(r => r.sha === f.c[3])).toMatchObject({ verdict: 'INCOMPLETE', incomplete_reason: 'dispatch_unconfirmed' });
+    expect(records(f).find(r => r.sha === f.c[4])?.verdict).toBe('GREEN');
+
+    // reconcile_with_sha adopts the late run on c[3] even when --sha c[4] is passed.
+    const adopted = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', sha: f.c[4], dryRun: false, ignoreCadence: true });
+    expect(adopted.action, adopted.lines.join('\n')).toBe('gated');
+    expect(adopted.sha).toBe(f.c[3]);
+    expect(records(f).find(r => r.sha === f.c[3])?.verdict).toBe('GREEN');
   }, 30_000);
 });
