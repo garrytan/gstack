@@ -355,41 +355,29 @@ describe('round 2 after a small blocker fix is a full pass in the manifest (GST-
   }, 120_000);
 });
 
-describe('the read-only final review reads the whole PR diff (GST-3562 A)', () => {
-  // Value: protects=the read-only final review of a PR at its round cap is staged on the merge base even when the driver passes the fix range as --diff-base, and the pass says no fix round follows; fails_when=the dispatcher honors --diff-base on that plan, or prints no READ_ONLY line;
-  //   why_new=#4741 round-1 second-model finding (the driver sends RANGE_BASE on every full repeat); seam=none; no_claim=the edit guard's prose is followed
-  test('an explicit --diff-base on the fix range is ignored and the whole branch is reviewed', () => {
+describe('two-round PR history hard cap blocks a third automated full dispatch even without local branch state', () => {
+  test('1 prior full round + 1 finished pass in this run refuses a third full dispatch with PR_ROUND_CAP', () => {
     const { dir, env } = repo();
     const sh = (c: string) => { const r = spawnSync('bash', ['-c', c], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); };
-    const mergeBase = sh('git merge-base main HEAD');
     const rangeBase = sh('git rev-parse HEAD');
     sh('for i in $(seq 1 24); do echo "export const f$i = $i;" >> src/fix.ts; done && git add -A && git commit -qm "fix: pre-landing review fixes"');
     const out = path.join(dir, '.state/run/p2');
     const p = bin(dir, env, ['pass', '--base', 'main', '--out', out, '--pass', 'p2', '--diff-base', rangeBase, '--', '--prior-rounds', '1', '--prior-full', '1', '--pass', '1', '--last', 'full', '--pass1-depth', 'standard', '--fixed-blocking', '--adversarial-ran', '--range-base', rangeBase.slice(0, 7)]);
-    expect(p.status, p.stdout + p.stderr).toBe(0);
-    expect(p.stdout).toMatch(/^NEXT: full \(read-only final review \(R51\)/m);
-    expect(p.stdout).toContain(`READ_ONLY: the final review reads the whole PR diff from the merge base (--diff-base ${rangeBase} ignored); no fix round follows it`);
-    const m = JSON.parse(fs.readFileSync(path.join(out, 'pass-manifest.json'), 'utf8')) as Manifest;
-    expect(m.diff_base).toBe(mergeBase);
-    expect(m.readers.every(r => (r.diff_base ?? m.diff_base) === mergeBase)).toBe(true);
+    expect(p.status, p.stdout + p.stderr).toBe(3);
+    expect(p.stdout).toMatch(/^NEXT: stop \(PR_ROUND_CAP:/m);
+    expect(fs.existsSync(path.join(out, 'pass-manifest.json'))).toBe(false);
   }, 120_000);
 
-  // Value: protects=a new /ship run on a PR whose two full rounds are spent plans its pass 1 as the read-only final review, so the dispatcher
-  //   ignores --diff-base and prints READ_ONLY there too; fails_when=prCapped's cross-run path drops the readOnly flag;
-  //   why_new=#4741 round-2 note (prCapped's cross-run path, GST-3562 part 2); seam=none; no_claim=the edit guard's prose is followed
-  test('a new run on a PR past its round cap is read-only too, whatever --diff-base it is given', () => {
+  test('a fresh worker run on a PR whose two full rounds are already spent refuses dispatch with PR_ROUND_CAP', () => {
     const { dir, env } = repo();
     const sh = (c: string) => { const r = spawnSync('bash', ['-c', c], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); };
-    const mergeBase = sh('git merge-base main HEAD');
     const oldHead = sh('git rev-parse HEAD');
     sh('echo "export const later = 1;" >> src/fix.ts && git add -A && git commit -qm "fix: change after the last round"');
     const out = path.join(dir, '.state/run/p1');
     const p = bin(dir, env, ['pass', '--base', 'main', '--out', out, '--pass', 'p1', '--diff-base', oldHead, '--', '--prior-rounds', '2', '--prior-full', '2']);
-    expect(p.status, p.stdout + p.stderr).toBe(0);
-    expect(p.stdout).toMatch(/^NEXT: full \(read-only final review \(R51\): this PR already had 2 full review rounds/m);
-    expect(p.stdout).toContain(`READ_ONLY: the final review reads the whole PR diff from the merge base (--diff-base ${oldHead} ignored); no fix round follows it`);
-    const m = JSON.parse(fs.readFileSync(path.join(out, 'pass-manifest.json'), 'utf8')) as Manifest;
-    expect(m.diff_base).toBe(mergeBase);
+    expect(p.status, p.stdout + p.stderr).toBe(3);
+    expect(p.stdout).toMatch(/^NEXT: stop \(PR_ROUND_CAP:/m);
+    expect(fs.existsSync(path.join(out, 'pass-manifest.json'))).toBe(false);
   }, 120_000);
 });
 

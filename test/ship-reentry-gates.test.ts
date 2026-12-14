@@ -16,7 +16,7 @@ test('ship stop lines block advancement while retaining the stated repair route'
   expectMentions(entry, [['never', 'authorization', 'decisions']], 'entry');
   const review = compact(read('ship/sections/review-army.md.tmpl'));
   expect(review).toMatch(/\*\*Dispatched reviewer output missing:\*\* stop\b/i);
-  expect(review).toMatch(/\*\*Third fixing cycle reached \(`CYCLES >= 3`\):\*\* stop\b/i);
+  expect(review).toMatch(/\*\*Two-round cap reached \(`CYCLES >= 2`[^)]*\):\*\* stop\b/i);
 });
 
 test('a new ship bootstrap choice overrides only the saved decline, not framework selection', () => {
