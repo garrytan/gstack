@@ -278,13 +278,23 @@ const notesEnv = () => ({ ...process.env, ...NOTES_IDENTITY });
 
 /** Fetch origin's notes and fold them into the local notes ref (the local side wins a same-record conflict). */
 export function fetchNotes(repoRoot: string, remote = 'origin'): { ok: boolean; detail: string } {
-  const f = git(repoRoot, ['fetch', '--no-tags', '-q', remote, `+${NOTES_REF}:${NOTES_REMOTE_REF}`]);
+  const partial = Boolean(git(repoRoot, ['config', '--get', `remote.${remote}.partialclonefilter`]).out.trim())
+    || git(repoRoot, ['config', '--bool', '--get', `remote.${remote}.promisor`]).out.trim() === 'true';
+  const f = git(repoRoot, ['fetch', '--no-tags', '-q', ...(partial ? ['--no-filter'] : []), remote, `+${NOTES_REF}:${NOTES_REMOTE_REF}`]);
   if (!f.ok) {
     const absent = /couldn't find remote ref|no such ref/i.test(f.err);
     return { ok: absent, detail: absent ? `${remote} has no ${NOTES_REF} yet` : `git fetch ${NOTES_REF} failed: ${f.err.slice(0, 160)}` };
   }
-  const local = git(repoRoot, ['rev-parse', '--verify', '--quiet', NOTES_REF]).out;
   const fetched = git(repoRoot, ['rev-parse', '--verify', '--quiet', NOTES_REMOTE_REF]).out;
+  if (partial && fetched) {
+    const miss = git(repoRoot, ['rev-list', '--objects', '--missing=print', '--no-object-names', '-1', fetched]);
+    if (!miss.ok) return { ok: false, detail: `git rev-list ${NOTES_REF} failed: ${miss.err.slice(0, 160)}` };
+    if (miss.out.split('\n').some(l => l.startsWith('?'))) {
+      const rf = git(repoRoot, ['fetch', '--no-tags', '-q', '--refetch', '--no-filter', remote, `+${NOTES_REF}:${NOTES_REMOTE_REF}`]);
+      if (!rf.ok) return { ok: false, detail: `git fetch --refetch ${NOTES_REF} failed: ${rf.err.slice(0, 160)}` };
+    }
+  }
+  const local = git(repoRoot, ['rev-parse', '--verify', '--quiet', NOTES_REF]).out;
   if (!local) { git(repoRoot, ['update-ref', NOTES_REF, fetched]); return { ok: true, detail: 'notes fetched' }; }
   if (local === fetched || git(repoRoot, ['merge-base', '--is-ancestor', fetched, local]).ok) return { ok: true, detail: 'notes current' };
   const m = git(repoRoot, ['notes', `--ref=${NOTES_REF}`, 'merge', '-q', '-s', 'ours', NOTES_REMOTE_REF], notesEnv());

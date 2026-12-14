@@ -51,10 +51,21 @@ export const FULL_GATE_USD = 93.14;
 /** T1's prefix commits: `train T<i>: merge #<pr> at <sha12>` (crew/lib/ship-queue-train.ts buildChain). */
 const PREFIX_SUBJECT = /^train (?:T(\d+): merge #(\d+) at [0-9a-f]{12}|S(\d+): merge #(\d+) at [0-9a-f]{12} v[0-9.]+)$/;
 
-export type Git = (args: string[]) => { ok: boolean; out: string };
-export const gitIn = (cwd: string): Git => (args) => {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 60_000, maxBuffer: 256 * 1024 * 1024 });
-  return r.status === 0 ? { ok: true, out: (r.stdout ?? '').replace(/\n$/, '') } : { ok: false, out: (r.stderr || String(r.error ?? '')).trim() };
+export interface GitOptions { input?: string; raw?: boolean }
+export type GitResult = { ok: boolean; out: string; buf?: Buffer };
+export type Git = (args: string[], opts?: GitOptions) => GitResult;
+export const gitIn = (cwd: string): Git => (args, opts) => {
+  if (opts?.raw) {
+    const r = spawnSync('git', args, { cwd, input: opts.input, timeout: 120_000, maxBuffer: 64 * 1024 * 1024 });
+    const err = r.stderr ? r.stderr.toString('utf8').trim() : '';
+    return !r.error && r.status === 0
+      ? { ok: true, out: '', buf: r.stdout }
+      : { ok: false, out: (err || String(r.error ?? '')).trim() };
+  }
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', input: opts?.input, timeout: 60_000, maxBuffer: 256 * 1024 * 1024 });
+  return !r.error && r.status === 0
+    ? { ok: true, out: (r.stdout ?? '').replace(/\n$/, '') }
+    : { ok: false, out: (r.stderr || String(r.error ?? '')).trim() };
 };
 
 export type RunMode = 'screen' | 'train' | 'bisect' | 'dispatch';
