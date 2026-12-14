@@ -18,9 +18,11 @@ version is tagged once: if no release PR landed since the last cut, the next
 cut finds that version's tag on an older commit and refuses with
 `NO_RELEASE_PR` (a dry run reports it and exits 0). A release PR
 lands only on the main it was stamped on, so open it again if main moved. The
-cut tags the newest green commit, so a PR that lands between the release PR
-and the cut ships in that tag, and its CHANGELOG entry appears in the next
-release.
+cut rejects candidates newer than `stable` that carry unstamped
+`changelog.d/*.md` fragments fail-closed (skipping them during automatic
+scans to select an older clean, green stamped commit if one exists, or
+refusing when none exists or when `--ref` names an unstamped commit), so
+unlisted merges landing after a release PR never ride into that release.
 
 ## What a release is
 
@@ -208,8 +210,9 @@ still uses a hand-run [security](#security-releases) or
 [regression](#regression-releases) cut, which checks labels and passes the
 floor. The daily check reads each fragment at the commit that added it, so the
 release stamp folding and deleting the file does not hide it. A fragment that
-lands after the release PR was stamped still ships its code in the next cut;
-its CHANGELOG entry appears in the release after that.
+lands after the release PR was stamped is rejected as unstamped until the next
+release PR folds it, so unlisted changes never ride into an earlier stamped
+release.
 
 **The release PR.** A cut tags the VERSION it finds, so an important change
 needs a release PR after it. The daily run never stamps or opens one: the
@@ -224,8 +227,9 @@ newer that is green and gated is `STABLE_STALE`, also red: the gate or the
 checks are holding main.
 
 **How long it takes.** An important PR lands; the Captain stamps and lands the
-release PR; the [release gate](../../docs/ship-policy.md#release-gate) gates main's head
-at its next 8-hour slot (up to about 4.5 hours of run); the next 14:00 UTC run
+release PR; the [release gate](../../docs/ship-policy.md#release-gate) gates that
+stamped release commit at its next 8-hour slot (up to about 4.5 hours of run);
+the next 14:00 UTC run
 cuts once `stable` is 24 hours old. That is usually within a day and at worst
 about 40 hours (estimated, not measured). Running the daily check by hand once
 the gate is green skips the wait for 14:00:
@@ -310,8 +314,9 @@ audit line without touching either ref.
 
 A security fix is one of the two exceptions to the floor (the other is a
 regression fix, below); a cut carries one exception, never both. Run the workflow by hand
-with `ref` set to the fix commit on main and `security` set to a reason that
-names what it fixes:
+with `ref` set to the stamped fix commit on main (under `changelog_fragments`,
+stamp and land the release PR first so `ref` carries no unstamped fragments) and
+`security` set to a reason that names what it fixes:
 
 ```bash
 gh workflow run weekly-release.yml -f ref=<full sha of the fix> -f security="GHSA-xxxx-xxxx-xxxx: tar path traversal" -f dry_run=false
@@ -363,7 +368,8 @@ is broken on the current one. A maintainer declares it by putting the
 `regression` label on the issue or pull request (labelling needs triage
 access; create the label once if the repository lacks it), and the person
 running the cut names it in the `regression` input, with `ref` set to the
-fix commit on main:
+stamped fix commit on main (under `changelog_fragments`, stamp and land the
+release PR first so `ref` carries no unstamped fragments):
 
 ```bash
 gh workflow run weekly-release.yml -f ref=<full sha of the fix> -f regression="#3601: worked in v1.91.300.0: the update check stopped running" -f dry_run=false
@@ -454,8 +460,9 @@ back from there. `benchmark_waiver` is refused beside `daily`.
 A hotfix is an ordinary PR: it merges to main through a train and gets its
 version like any other change (under `merge: direct`, from the next [release
 PR](../../docs/ship-policy.md#release-stamp), which has to land before the cut). To put it on stable before the next scheduled
-cut, run the workflow by hand with the merge commit's SHA, once the 72-hour
-floor allows it (a security or regression fix uses its input instead):
+cut, run the workflow by hand with the stamped release commit's SHA (under
+`changelog_fragments`, unstamped `--ref` commits are refused fail-closed), once
+the 72-hour floor allows it (a security or regression fix uses its input instead):
 
 ```bash
 gh workflow run weekly-release.yml -f ref=<full sha on main> -f dry_run=false
@@ -544,8 +551,9 @@ dates the move by the older release's tag, so nothing holds it).
    gh workflow run weekly-release.yml -f daily=true -f dry_run=false
    ```
 
-   Or cut the fix commit itself: `gh workflow run weekly-release.yml -f
-   ref=<full sha> -f dry_run=false`. The notes list every version since
+   Or cut the stamped release PR commit itself: `gh workflow run weekly-release.yml -f
+   ref=<full sha> -f dry_run=false` (under `changelog_fragments`, `ref` must be a
+   clean stamped commit with no unstamped fragments). The notes list every version since
    `v<good version>`, the withdrawn one included.
 
 One install that must leave the bad release before the fix-forward cut can be
@@ -563,7 +571,9 @@ reset --hard 'v<good version>'`. Its next update check fast-forwards it to
 | `NO_GREEN_COMMIT: ...` with `SKIPPED:` lines | nothing in the window passed the gate; exit 1 (a dry run exits 0: the skips are its answer) |
 | `REFUSED: non-fast-forward: ...` | the candidate is behind stable; stable only moves forward |
 | `REFUSED: queue frozen since train ...` | the main backstop froze the queue; clear it first (docs/ship-policy.md) |
-| `REFUSED: release gate red on <sha> (<cases>) and no gate on a later commit is green; ...` | the release gate's hold: land the revert or fix-forward, then `gstack-release-gate run --ignore-cadence` ([docs/ship-policy.md#release-gate](../../docs/ship-policy.md#release-gate)) |
+| `REFUSED: release gate red on <sha> (<cases>) and no gate on a later commit is green; ...` | the release gate's hold: land the revert or fix-forward, stamp and land a release PR under `changelog_fragments`, then run `gstack-release-gate run --ignore-cadence` ([docs/ship-policy.md#release-gate](../../docs/ship-policy.md#release-gate)) |
+| `REFUSED: --ref/candidate <sha> carries unstamped <dir> fragment(s): ...` | the candidate still holds unstamped changelog fragments; stamp a release PR before cutting |
+| `REFUSED: stale version <v> at <sha> does not advance past stable <prevVersion>` | the candidate's VERSION is not strictly newer than `stable` (fail-closed stale-candidate guard) |
 | `REFUSED: tag v<X> already names <other sha>` | a version was stamped twice (the tag is on a commit that is not an ancestor of the candidate); needs a look before anything is cut |
 | `REFUSED_FLOOR: stable moved to v<X> at <time>, <h> h ago; ...` | inside the 72-hour floor; nothing changed. Exit 1 by hand, 0 on the schedule or a dry run |
 | `NEXT_ALLOWED: <time> for a hand-run cut; <time> for a scheduled run` | follows every `REFUSED_FLOOR` (and `FLOOR_UNKNOWN`, where it says why there is no time) |
@@ -576,7 +586,7 @@ reset --hard 'v<good version>'`. Its next update check fast-forwards it to
 | `DAILY: cut (important|forced|regular: ...)` | the daily check's trigger and floor; the plan and the cut follow |
 | `DAILY: no-op: ...`, `DAILY: wait: ...` | the daily check found no trigger, or an important change still under its 24-hour floor (`NEXT_ALLOWED:` follows); exit 0 with a notice |
 | `IMPORTANT_UNGATED: ...` | an important change landed but no green, gated commit holds it yet; informational |
-| `NO_RELEASE_PR: ...` | the candidate's VERSION is already released on an earlier commit (no release PR landed since that cut): the Captain stamps a release PR. A plain cut always reports it; the daily check reports it only when a trigger is due. Exit 1 (0, with a warning, on a dry run) |
+| `NO_RELEASE_PR: ...` | the candidate's VERSION has not moved (already released on an earlier commit, or unchanged from its parent while carrying unstamped changelog fragments): no release PR folded the changes yet, so the Captain stamps a release PR. A plain cut always reports it; the daily check reports it only when a trigger is due. Exit 1 (0, with a warning, on a dry run) |
 | `NOTES_MISSING: ...` | the CHANGELOG at the candidate has no entry for its version, or a version in the span lists no change ([Release notes](#release-notes)); nothing is tagged or published. Exit 1 |
 | `STABLE_STALE: ...` | stable is 7 days old and main moved, but nothing newer is green and gated, or the weekly benchmark holds the candidate ([Weekly benchmark](#weekly-benchmark)); exit 1 (0 on a dry run) |
 | `BENCHMARK: <verdict> <tag> ...`, `BENCHMARK: none (...)`, `stale` or `unreadable` | the weekly benchmark's reading for this cut, ending `(report only)` or `(holding)` ([Weekly benchmark](#weekly-benchmark)) |

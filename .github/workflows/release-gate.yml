@@ -1,7 +1,8 @@
 name: Release gate
 # The release gate (docs/ship-policy.md#release-gate; crew/bin/gstack-release-gate,
-# crew/lib/release-gate.ts): the full paid gate on main's head every 8 hours, only
-# when main moved since the last gate. It records the verdict as a release
+# crew/lib/release-gate.ts): reconciles open gates first, then runs the full paid
+# gate on the newest eligible release-stamp commit on main every 8 hours (or
+# main's head when no changelog_fragments policy is declared). It records the verdict as a release
 # note in refs/notes/gstack-trains, publishes the main-backstop check run on
 # the gated commit (what crew/scripts/release-cut.ts reads as gated), and bisects
 # a red gate's cases. It never writes the stable branch: release-cut is its

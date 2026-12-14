@@ -441,6 +441,110 @@ describe.skipIf(!Bun.which('jq') || !Bun.which('bash'))('the route job reads the
     expect(policyStep.run).not.toContain('bun');
     expect(route.permissions).toEqual({ contents: 'read', actions: 'read', 'pull-requests': 'read' });
   });
+
+  test('default-branch workflow_dispatch pins expected_sha across all 6 checkouts and verifies ancestry fail-closed in route', () => {
+    const pinned = 'd'.repeat(40);
+    const sim = simulate(evals, {
+      github: dispatch('main'),
+      inputs: { ...INPUTS, evals_all: true, expected_sha: pinned, nonce: 'gate.backstop-pin1' },
+      outputs: { route: { ...ROUTE, mode: 'dispatch' }, 'rerun-plan': { planned: 'true', slices: '[0]', slice_timeouts: '{}' } },
+    });
+    expect(sim.steps('route')).toContain('Verify pinned default-branch revision');
+    for (const job of ['build-image', 'plan-slices', 'eval-slices', 'rerun-plan', 'eval-rerun', 'slices-report']) {
+      expect(sim.checkout(job)?.ref, job).toBe(pinned);
+    }
+    for (const job of ['plan-slices', 'eval-slices', 'rerun-plan', 'eval-rerun', 'slices-report']) {
+      expect(sim.step(job, 'Verify the dispatched revision')?.env.EXPECTED_SHA, job).toBe(pinned);
+    }
+    expect(sim.steps('slices-report')).toContain('Record the tested revision in the verdict artifact');
+    expect(String(sim.step('slices-report', 'Upload reconciliation output for the comment job')?.with.path ?? '')).toContain('/tmp/paid-report/tested-sha.txt');
+
+    // A rejected expected_sha in route blocks build-image and every paid job.
+    const refused = simulate(evals, {
+      github: dispatch('main'),
+      inputs: { ...INPUTS, evals_all: true, expected_sha: pinned, nonce: 'gate.backstop-pin2' },
+      results: { route: 'failure' },
+    });
+    expect(refused.jobs).toEqual(['route']);
+
+    // Feature-branch dispatches do not run default-branch ancestor pinning and keep checkout.ref empty.
+    const featureSim = simulate(evals, {
+      github: dispatch('feature'),
+      inputs: { ...INPUTS, evals_all: false, expected_sha: SHA.head, nonce: 'pr-1' },
+      outputs: { route: { ...ROUTE, mode: 'dispatch' } },
+    });
+    expect(featureSim.steps('route')).not.toContain('Verify pinned default-branch revision');
+    expect(featureSim.checkout('plan-slices')?.ref).toBe('');
+
+    // Tag dispatch named like default_branch (ref_type: 'tag') must NOT pin expected_sha.
+    const tagSim = simulate(evals, {
+      github: { ...dispatch('main'), ref_type: 'tag' },
+      inputs: { ...INPUTS, evals_all: true, expected_sha: SHA.base, nonce: 'gate-tag' },
+      outputs: { route: { ...ROUTE, mode: 'dispatch' } },
+    });
+    expect(tagSim.steps('route')).not.toContain('Verify pinned default-branch revision');
+    expect(tagSim.checkout('plan-slices')?.ref).toBe('');
+
+    // slices-report reconcile runs scripts/test-paid-shards.ts with GITHUB_SHA overridden to checked-out HEAD so
+    // trial-outcomes.jsonl, report-receipts, and flake-records.jsonl attribute verdicts to the pinned revision.
+    const reconcileStep = evals.jobs['slices-report']!.steps.find(st => st.name === 'Reconcile slices against the manifest (fail-closed)')!;
+    expect(reconcileStep.run).toContain('TESTED_SHA=$(git rev-parse HEAD)');
+    expect(reconcileStep.run).toContain('GITHUB_SHA="$TESTED_SHA"');
+
+    // Validated screen dispatches keep screen_merge_sha precedence and skip default-branch expected_sha check.
+    const screenSim = simulate(evals, {
+      github: dispatch('main'),
+      inputs: { ...INPUTS, evals_all: false, expected_sha: SHA.merge, screen_pr: '42', screen_merge_sha: SHA.merge, screen_policy: 'default', nonce: 'screen-1' },
+      outputs: { route: { ...ROUTE, mode: 'screen', screen_head: SHA.screenHead, screen_base: SHA.screenBase } },
+    });
+    expect(screenSim.steps('route')).not.toContain('Verify pinned default-branch revision');
+    expect(screenSim.checkout('plan-slices')?.ref).toBe(SHA.merge);
+
+    // Execute route's real Verify pinned default-branch revision script against a real git repo.
+    const verifyStep = route.steps.find(st => st.name === 'Verify pinned default-branch revision')!;
+    expect(verifyStep?.run).toBeTruthy();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'evals-pin-verify-'));
+    const gitEnv = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x' };
+    const g = (...args: string[]) => spawnSync('git', args, { cwd: dir, encoding: 'utf8', timeout: 30_000, env: gitEnv }).stdout.trim();
+    try {
+      g('init', '-q', '-b', 'main');
+      fs.writeFileSync(path.join(dir, 'f.txt'), 'base\n');
+      g('add', '-A'); g('commit', '-q', '-m', 'base');
+      const baseSha = g('rev-parse', 'HEAD');
+      fs.writeFileSync(path.join(dir, 'f.txt'), 'stamped\n');
+      g('add', '-A'); g('commit', '-q', '-m', 'stamped');
+      const stampedSha = g('rev-parse', 'HEAD');
+      fs.writeFileSync(path.join(dir, 'f.txt'), 'later\n');
+      g('add', '-A'); g('commit', '-q', '-m', 'later');
+      const mainHead = g('rev-parse', 'HEAD');
+      g('checkout', '-q', '-b', 'unmerged', baseSha);
+      fs.writeFileSync(path.join(dir, 'f.txt'), 'unmerged\n');
+      g('add', '-A'); g('commit', '-q', '-m', 'unmerged');
+      const unmergedSha = g('rev-parse', 'HEAD');
+      g('checkout', '-q', 'main');
+
+      const execVerify = (expectedSha: string, refType = 'branch') => spawnSync('bash', ['-e', '-c', verifyStep.run!], {
+        cwd: dir, encoding: 'utf8', timeout: 30_000,
+        env: { ...process.env, EXPECTED_SHA: expectedSha, HEAD_SHA: mainHead, GITHUB_REF_NAME: 'main', GITHUB_REF_TYPE: refType, GITHUB_STEP_SUMMARY: path.join(dir, 'summary') },
+      });
+      expect(execVerify(stampedSha).status).toBe(0);
+      expect(execVerify(mainHead).status).toBe(0);
+      const tagRef = execVerify(stampedSha, 'tag');
+      expect(tagRef.status).not.toBe(0);
+      expect(tagRef.stdout + tagRef.stderr).toContain('non-branch ref');
+      const nonAnc = execVerify(unmergedSha);
+      expect(nonAnc.status).not.toBe(0);
+      expect(nonAnc.stdout + nonAnc.stderr).toContain('is not an ancestor of main');
+      const missing = execVerify('f'.repeat(40));
+      expect(missing.status).not.toBe(0);
+      expect(missing.stdout + missing.stderr).toContain('does not exist');
+      const badHex = execVerify('HEAD~1');
+      expect(badHex.status).not.toBe(0);
+      expect(badHex.stdout + badHex.stderr).toContain('not a full 40-hex commit SHA');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('evals-main-backstop.yml', () => {

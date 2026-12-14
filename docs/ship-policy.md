@@ -1204,8 +1204,11 @@ and `train build --prs <list without it>` drops a PR at any step.
 ## `release_gate`: one full gate on main every 8 hours
 
 Trains gate each batch of PRs, and the main backstop gates every push. The
-release gate replaces the backstop with one full paid gate on main's head at
-most every `cadence_hours`, and only when main moved since the last gate. It
+release gate replaces the backstop with one full paid gate at most every
+`cadence_hours` — pinned to the newest verified release-stamp commit in
+`(max(last_green, stable), main]` when `changelog_fragments` is configured
+(skipping fail-closed when none exists), or on main's head when main moved and
+`changelog_fragments` is absent. It
 feeds the stable release (docs/releases.md) and never writes `stable` itself:
 `crew/scripts/release-cut.ts` stays the only writer, with its floors (72 hours, 24
 for an important change) and its security and regression exceptions unchanged.
@@ -1238,14 +1241,26 @@ on a manual dispatch from main. Without the block it stops after a git-and-jq
 policy read, so no paid work starts and nothing is written. With the block it runs
 `gstack-release-gate run`, which:
 
-1. first finishes an open gate on an older commit (any pending gate, with or
-   without a recorded run id, a red gate's unfinished bisect, or a late run
-   found for a fresh unconfirmed dispatch), so main moving never orphans a
-   verdict; only then does it look at main's head. An open gate older than
-   three cadences stops holding up the head;
-2. skips when main has not moved since `stable` or since the last gate, or
-   when the last gate is younger than `cadence_hours` (`--ignore-cadence`
-   overrides only the age);
+1. first finishes any fresh open gate unconditionally (any pending gate, with
+   or without a recorded run id, a red gate's unfinished bisect, or a late run
+   found for a fresh unconfirmed dispatch), even when `--sha` is passed, so
+   concurrent merges never orphan a verdict or start a duplicate paid run
+   (`--skip-open-gates` is the explicit escape hatch to skip open-gate
+   reconciliation). An open gate older than three cadences stops holding up
+   subsequent candidates;
+2. when `changelog_fragments` is configured, selects the newest first-parent
+   commit in `(max(last_green, stable), main]` that positively passes release-
+   stamp verification (`classifyRelease` against its first parent: zero
+   unstamped fragments remaining in `changelog.d/`, at least one fragment
+   folded, strict `VERSION` bump, and clean stamp diff). If no eligible
+   release-stamp commit exists in that span, it skips fail-closed without
+   dispatching (so between release PRs no paid gate runs until the next stamp
+   lands, and any later bisect covers commits since the last clean green gate;
+   an explicit `--sha` that fails release-stamp verification or sits behind
+   `stable` is refused). When `changelog_fragments` is absent, it gates main's head
+   once main has moved since `stable` or the last gate. Skips when the last
+   gate is younger than `cadence_hours` (`--ignore-cadence` overrides only
+   the age);
 3. writes a `release` record (`gstack-trains:release:<repo>:<sha>`) with its
    pre-persisted nonce to `refs/notes/gstack-trains` before it dispatches, and
    records `dispatched_at` after dispatch succeeds (stopping and printing the
@@ -1255,11 +1270,21 @@ policy read, so no paid work starts and nothing is written. With the block it ru
    1,000-result filtered cap); a pending record without `dispatched_at` waits
    through a minimum indexing delay, dispatches only on a complete negative
    search, and caps repeated dispatch failures at two attempts;
-4. dispatches the full gate on that sha and reads its verdict and flake
-   records. A case that failed once and passed its one rule-16 rerun is green
+4. dispatches the full gate on `branch` with `expected_sha` pinned to the
+   selected commit and reads its verdict, `tested-sha.txt`, and flake
+   records. On a default-branch `workflow_dispatch`, `evals.yml` verifies
+   fail-closed in `route` that `expected_sha` is a full 40-hex ancestor of
+   `github.sha`, checks out exact `expected_sha` across every job
+   (`build-image`, `plan-slices`, `eval-slices`, `rerun-plan`, `eval-rerun`,
+   and `slices-report`), and records the checked-out revision in
+   `tested-sha.txt` so concurrent merges on main never hijack or abort the
+   run. A case that failed once and passed its one rule-16 rerun is green
    and is listed as flaky;
-5. records GREEN, RED or INCOMPLETE. GREEN needs the run's success and a
-   report that says GREEN, so a missing report artifact is INCOMPLETE. A
+5. records GREEN, RED or INCOMPLETE. GREEN needs the run's success, a
+   report that says GREEN, and `tested-sha.txt` matching the expected commit
+   (a missing report artifact, a revision mismatch, or a missing
+   `tested-sha.txt` while `run.head_sha` differs from the expected commit is
+   INCOMPLETE). A
    dispatched run that never appears within the confirmation window records
    `INCOMPLETE` (`dispatch_unconfirmed`) and is excluded from automatic
    re-dispatch while later runs keep following its saved nonce for late
@@ -1283,8 +1308,10 @@ policy read, so no paid work starts and nothing is written. With the block it ru
 gated, the same as a successful `main-backstop` check run. A RED record
 with no GREEN record on a later commit that contains it holds every cut, like a
 queue freeze: the `REFUSED` line names the red sha and cases. Land the revert
-or the fix-forward, then gate again with `gstack-release-gate run
---ignore-cadence` (or dispatch the workflow). Nothing else clears a hold.
+or the fix-forward (and under `changelog_fragments`, stamp and land a release
+PR with `gstack-release-stamp open` first so an eligible stamp commit exists),
+then gate again with `gstack-release-gate run --ignore-cadence` (or dispatch
+the workflow). Nothing else clears a hold.
 
 **The per-push backstop stands down.** `evals-main-backstop.yml` keeps its
 push trigger. While the block is set, its policy step reports `train=false`,
@@ -1292,7 +1319,7 @@ so a push dispatches no gate, freezes nothing and publishes no check run. Main
 is never gated twice. Trains keep running until the train lane retires them.
 
 ```bash
-gstack-release-gate run [--dry-run] [--sha <sha>] [--ignore-cadence]
+gstack-release-gate run [--dry-run] [--sha <sha>] [--ignore-cadence] [--skip-open-gates]
 gstack-release-gate status     # the newest record, the hold if any, pending commits
 gstack-release-gate bisect [--sha <sha>] [--spend-cap <usd>] [--dry-run]
 ```
@@ -3570,8 +3597,9 @@ trains. Once main's policy declares [`release_gate`](#release-gate) the
 backstop stands down and writes no freeze, so `land --pin` prints a
 `FREEZE: warn only:` line for a backstop freeze left from before and lands;
 a train's freeze still refuses. `release-cut` keeps refusing on that freeze
-until a green release gate sits on a commit that contains its main
-(`gstack-release-gate run --ignore-cadence` runs one now). Otherwise the repair goes through land:
+until a green release gate sits on a commit that contains its main (under
+`changelog_fragments`, stamp and land a release PR first, then
+`gstack-release-gate run --ignore-cadence` runs one now). Otherwise the repair goes through land:
 
 1. `gstack-ship-queue land --pr <n> --pin <sha> --repair` admits exactly one PR.
    It runs every check in the table above. Then, under the land lock and after
