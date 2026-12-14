@@ -260,7 +260,7 @@ export interface DocsCandidateCompare {
   newly_dirty: string[];
 }
 
-const FORBIDDEN_DOCS_EDIT_RE = /(?:^|\/)(?:VERSION|CHANGELOG(?:\.[^/]*)?|TODOS(?:\.[^/]*)?|package(?:-lock)?\.json|[^/]*lock[^/]*|manifest\.json)$/i;
+const FORBIDDEN_DOCS_EDIT_RE = /(?:^|\/)(?:VERSION|CHANGELOG(?:\.[^/]*)?|TODOS(?:\.[^/]*)?|package(?:-lock)?\.json|[^/]*[._-]lock(?:b|\.(?:json|yaml|yml|toml|txt|xml|cfg))?|lockfile(?:\.(?:json|yaml|yml|toml))?|manifest\.json)$/i;
 
 export function protectedDocsEdits(paths: readonly string[]): string[] {
   return [...new Set(paths.filter(p => FORBIDDEN_DOCS_EDIT_RE.test(p)))].sort();

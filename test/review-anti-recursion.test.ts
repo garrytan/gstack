@@ -19,7 +19,7 @@ import { classifyDiff, depthOfCommitInput } from '../lib/review-depth';
 import { AGENT_SKILL_PROMPT_PATH, FINANCIAL_WORDS, isMoneyPath, matchRisk, NON_BILLING_REVIEW_FILES, NON_MONEY_LEDGER_QUALIFIERS, RISK_RULES } from '../lib/review-risk';
 import { TARGETED_RULES, targetedClasses, type TargetedInput } from '../lib/review-targeted';
 import { ruledCarries, targetedDelta } from '../lib/review-targeted-delta';
-import { admitBroadAudit, DOCS_BROAD_AUDIT_CAP, DOCS_BROAD_FAILURE_CAP, DOCS_VERIFY_CAP, docsVerifyPrompt, parseDocsResultFile, withBroadLaunch, withoutPendingBroadPrepare, withVerifyLaunch, type BroadAuditState, type DocsResult } from '../lib/ship-docs-result';
+import { admitBroadAudit, DOCS_BROAD_AUDIT_CAP, DOCS_BROAD_FAILURE_CAP, DOCS_VERIFY_CAP, docsVerifyPrompt, parseDocsResultFile, protectedDocsEdits, withBroadLaunch, withoutPendingBroadPrepare, withVerifyLaunch, type BroadAuditState, type DocsResult } from '../lib/ship-docs-result';
 import { docsChangeSince, parseReviewTargeted, plainDocsSince, ruledEditsSince, targetedClassesSince } from '../lib/ship-receipt-depth';
 import { checkoutTree } from '../lib/review-brief';
 import { EXIT } from '../lib/headless-artifacts';
@@ -611,6 +611,20 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
     expect(scopeRes.out).toContain('DOCS_BROAD_CAP: not-recorded audit_id=scope-a1 reason=BROAD_STALE_OR_REJECTED');
     expect(scopeRes.out).toContain('outside permitted docs scope');
     expect(runBin(protRepo, 'gstack-docs-candidate', ['broad-cap', '--state', scopeCap, '--kind', 'broad']).status).toBe(0);
+
+    // Permitted docs whose basename contains "block"/"lock" (e.g. review/references/blocker-gate.md) are not lockfiles,
+    // while actual lockfiles remain protected.
+    expect(protectedDocsEdits([
+      'review/references/blocker-gate.md',
+      'docs/file-lock.md',
+      'docs/clock.md',
+      'bun.lock',
+      'bun.lockb',
+      'pnpm-lock.yaml',
+      'package-lock.json',
+      'Cargo.lock',
+      'nested/yarn.lock',
+    ])).toEqual(['Cargo.lock', 'bun.lock', 'bun.lockb', 'nested/yarn.lock', 'package-lock.json', 'pnpm-lock.yaml']);
   });
 
   // Value: protects=generated ship/sections/documentation.md publishes the 1-pass broad audit cap and bounded verification
