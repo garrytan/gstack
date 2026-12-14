@@ -636,6 +636,7 @@ describe('subprocess-loop-replay.v1 interface (Mode A, Mode B CLI JSON, and runt
     analyzeSubprocessLoops(req);
     const samples = Array.from({ length: 5 }, () => analyzeSubprocessLoops(req).elapsed_ms).sort((a, b) => a - b);
     const medianMs = samples[2]!;
+    // gstack-timing-ok: warm per-diff runtime overhead under 50ms is a documented detector contract
     expect(medianMs).toBeLessThan(50);
   });
 });
