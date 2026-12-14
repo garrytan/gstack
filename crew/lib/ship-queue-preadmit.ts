@@ -32,12 +32,12 @@ const READ_ONLY_GIT_FLAGS = [
   '-c', 'safe.directory=*', '-c', `core.hooksPath=${NULL_DEV}`, '-c', 'core.fsmonitor=false',
   '-c', 'core.pager=cat', '-c', 'gc.auto=0', '-c', 'core.commitGraph=false',
 ] as const;
-const MERGE_TREE_CONFIG_ENTRIES: ReadonlyArray<readonly [string, string]> = [
+export const MERGE_TREE_CONFIG_ENTRIES: ReadonlyArray<readonly [string, string]> = [
   ['merge.renormalize', 'false'], ['merge.default', ''], ['merge.conflictStyle', 'merge'],
-  ['merge.directoryRenames', 'conflict'], ['merge.renameLimit', '0'], ['core.autocrlf', 'false'],
+  ['merge.directoryRenames', 'conflict'], ['merge.renameLimit', '7000'], ['core.autocrlf', 'false'],
   ['core.attributesFile', NULL_DEV], ['core.commitGraph', 'false'], ['core.hooksPath', NULL_DEV],
   ['core.fsmonitor', 'false'], ['core.pager', 'cat'], ['gc.auto', '0'],
-  ['diff.algorithm', 'myers'], ['diff.renames', 'true'], ['diff.renameLimit', '0'], ['diff.external', ''],
+  ['diff.algorithm', 'myers'], ['diff.renames', 'true'], ['diff.renameLimit', '1000'], ['diff.external', ''],
 ];
 
 export type MergeClassification = 'clean_current' | 'mechanical_clean' | 'semantic_conflict' | 'error';
@@ -114,7 +114,7 @@ function buildScrubbedGitEnv(): NodeJS.ProcessEnv {
     HOME: os.tmpdir(), ...(process.platform === 'win32' ? { USERPROFILE: os.tmpdir() } : {}),
     LC_ALL: 'C', LANG: 'C', GIT_TERMINAL_PROMPT: '0',
     GIT_CONFIG_GLOBAL: NULL_DEV, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_COUNT: '0',
-    GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1',
+    GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1', GIT_LITERAL_PATHSPECS: '1',
   };
   for (const key of SAFE_GIT_ENV_KEYS) if (process.env[key] !== undefined) env[key] = process.env[key];
   return env;
@@ -148,8 +148,12 @@ function runGitBuffer(cwd: string, args: readonly string[], env: NodeJS.ProcessE
 const gitReadOnly = (cwd: string, args: readonly string[]): GitResult =>
   runGit(cwd, [...READ_ONLY_GIT_FLAGS, ...args], buildScrubbedGitEnv());
 
+export function isValidGitRefInput(ref: string): boolean {
+  return ref.length > 0 && ref.trim() === ref && !/[\0\r\n]/.test(ref) && !ref.startsWith('-');
+}
+
 export function resolveGitCommitRef(repoRoot: string, ref: string): string | null {
-  if (!ref || /[\0\r\n]/.test(ref) || ref.startsWith('-')) return null;
+  if (!isValidGitRefInput(ref)) return null;
   const r = gitReadOnly(repoRoot, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]);
   return r.ok ? normalizeHexSha(r.out) : null;
 }
@@ -208,24 +212,35 @@ function openMergeTreeSandbox(repoRoot: string): { ok: true; sandbox: MergeTreeS
 export function normalizeManifestDirs(dirs?: readonly string[]): string[] {
   const out = new Set<string>();
   for (const raw of dirs && dirs.length > 0 ? dirs : ['.']) {
-    if (typeof raw !== 'string' || /[\0\r\n\\]/.test(raw)) throw new Error(`invalid manifestDir ${JSON.stringify(raw)}: must be a clean relative POSIX path`);
-    const trimmed = raw.trim().replace(/^\.\/+/, '').replace(/\/+$/, '');
-    if (trimmed === '' || trimmed === '.') { out.add(''); continue; }
-    if (trimmed.startsWith('/') || /^[a-zA-Z]:/.test(trimmed)) throw new Error(`invalid manifestDir ${JSON.stringify(raw)}: must be relative to repository root`);
-    const segments = trimmed.split('/');
+    if (typeof raw !== 'string' || raw.length === 0 || raw.trim() !== raw || /[\0\r\n\\]/.test(raw)) {
+      throw new Error(`invalid manifestDir ${JSON.stringify(raw)}: must be a non-empty relative POSIX path without leading/trailing whitespace`);
+    }
+    if (raw.startsWith('/') || /^[a-zA-Z]:/.test(raw)) throw new Error(`invalid manifestDir ${JSON.stringify(raw)}: must be relative to repository root`);
+    const cleaned = raw.replace(/^\.\/+/, '').replace(/\/+$/, '');
+    if (cleaned === '' || cleaned === '.') { out.add(''); continue; }
+    const segments = cleaned.split('/');
     if (segments.some(seg => seg === '' || seg === '.' || seg === '..')) throw new Error(`invalid manifestDir ${JSON.stringify(raw)}: path traversal or empty segments are not allowed`);
     out.add(segments.join('/'));
   }
   return [...out].sort();
 }
 
-function buildManifestPaths(manifestDirs: readonly string[]): string[] {
+interface ManifestQuery { dirs: string[]; paths: string[]; ancestors: string[]; dirAncestors: Map<string, string[]> }
+
+function buildManifestQuery(manifestDirs: readonly string[]): ManifestQuery {
   const paths: string[] = [];
+  const ancestorSet = new Set<string>();
+  const dirAncestors = new Map<string, string[]>();
   for (const dir of manifestDirs) {
     const prefix = dir ? `${dir}/` : '';
     paths.push(`${prefix}package.json`, ...LOCKFILES.map(lf => `${prefix}${lf}`));
+    if (!dir) continue;
+    const segs = dir.split('/');
+    const chain = segs.map((_, i) => segs.slice(0, i + 1).join('/'));
+    chain.forEach(anc => ancestorSet.add(anc));
+    dirAncestors.set(dir, chain);
   }
-  return paths;
+  return { dirs: [...manifestDirs], paths, ancestors: [...ancestorSet].sort(), dirAncestors };
 }
 
 /** Parse `git merge-tree --write-tree --name-only --messages -z` output. */
@@ -302,22 +317,26 @@ function parsePackageDeps(entry: ManifestBlob): { kind: 'missing' } | { kind: 'i
 }
 
 function listTreeManifests(
-  sandbox: MergeTreeSandbox, treeSha: string, manifestPaths: readonly string[],
-): { ok: true; entries: Map<string, TreeEntry> } | { ok: false; error: string } {
-  const wanted = new Set(manifestPaths);
-  const ls = runGit(sandbox.sandboxDir, ['ls-tree', '-r', '-t', '-z', treeSha, '--', ...manifestPaths], sandbox.env);
+  sandbox: MergeTreeSandbox, treeSha: string, query: ManifestQuery,
+): { ok: true; entries: Map<string, TreeEntry>; invalidAncestors: Set<string> } | { ok: false; error: string } {
+  const wanted = new Set(query.paths);
+  const ancestorSet = new Set(query.ancestors);
+  const queryPaths = [...query.ancestors, ...query.paths];
+  const ls = runGit(sandbox.sandboxDir, ['--literal-pathspecs', 'ls-tree', '-z', treeSha, '--', ...queryPaths], sandbox.env);
   if (!ls.ok) return { ok: false, error: `failed reading manifests at tree ${treeSha.slice(0, 12)}: ${ls.err}` };
   const entries = new Map<string, TreeEntry>();
+  const invalidAncestors = new Set<string>();
   for (const raw of ls.rawOut.split('\0').filter(Boolean)) {
     const tab = raw.indexOf('\t');
     if (tab < 0) continue;
     const name = raw.slice(tab + 1);
-    if (!wanted.has(name)) continue;
     const [mode, type, oid] = raw.slice(0, tab).split(' ');
+    if (ancestorSet.has(name) && type !== 'tree') invalidAncestors.add(name);
+    if (!wanted.has(name)) continue;
     entries.set(name, (mode === '100644' || mode === '100755') && type === 'blob' && oid && normalizeHexSha(oid, sandbox.expectedShaLen)
       ? { kind: 'blob', oid } : { kind: 'invalid' });
   }
-  return { ok: true, entries };
+  return { ok: true, entries, invalidAncestors };
 }
 
 function readBlobsBatch(
@@ -344,17 +363,26 @@ function readBlobsBatch(
 }
 
 function probeDependencyDrift(
-  sandbox: MergeTreeSandbox, headTreeSha: string, mergedTreeSha: string, manifestPaths: readonly string[],
+  sandbox: MergeTreeSandbox, headTreeSha: string, mergedTreeSha: string, query: ManifestQuery,
 ): { ok: true; drifted: string[] } | { ok: false; error: string } {
   if (headTreeSha === mergedTreeSha) return { ok: true, drifted: [] };
-  const headList = listTreeManifests(sandbox, headTreeSha, manifestPaths);
+  const headList = listTreeManifests(sandbox, headTreeSha, query);
   if (!headList.ok) return headList;
-  const mergedList = listTreeManifests(sandbox, mergedTreeSha, manifestPaths);
+  const mergedList = listTreeManifests(sandbox, mergedTreeSha, query);
   if (!mergedList.ok) return mergedList;
 
   const drifted: string[] = [];
+  const blockedDirs = new Set<string>();
+  for (const [dir, chain] of query.dirAncestors) {
+    if (chain.some(anc => headList.invalidAncestors.has(anc) || mergedList.invalidAncestors.has(anc))) {
+      blockedDirs.add(dir);
+      drifted.push(dir);
+    }
+  }
   const toCompare: Array<{ file: string; headOid: string; mergedOid: string }> = [];
-  for (const file of manifestPaths) {
+  for (const file of query.paths) {
+    const dir = file.includes('/') ? file.slice(0, file.lastIndexOf('/')) : '';
+    if (dir && blockedDirs.has(dir)) continue;
     const h = headList.entries.get(file);
     const m = mergedList.entries.get(file);
     if (!h && !m) continue;
@@ -431,31 +459,39 @@ function makeBaseResult(options: PreadmitOptions, candidate: PreadmitCandidate, 
 }
 
 function markMoved(result: PreadmitCandidateResult, kind: 'head_moved' | 'base_moved', label: string, observed: string | null): void {
-  result.verdict = kind;
-  result.admissible = false;
-  result.needs_merged_verification = false;
-  result.route_to_owner = false;
-  result.owner_handoff = null;
-  if (kind === 'head_moved') {
-    result.observed_head_sha = observed;
-    result.detail = `candidate head moved ${label} from ${result.head_sha.slice(0, 12)} to ${(observed ?? 'missing').slice(0, 12)}`;
-  } else {
-    result.observed_base_sha = observed;
-    result.detail = `base moved ${label} from ${result.base_sha.slice(0, 12)} to ${(observed ?? 'missing').slice(0, 12)}`;
+  Object.assign(result, {
+    verdict: kind, admissible: false, needs_merged_verification: false, route_to_owner: false,
+    conflicting_files: [], conflict_details: [], conflict_messages: [], conflict_summary: null,
+    drifted_manifests: [], owner_handoff: null,
+  });
+  const isHead = kind === 'head_moved';
+  if (isHead) result.observed_head_sha = observed; else result.observed_base_sha = observed;
+  const prev = (isHead ? result.head_sha : result.base_sha).slice(0, 12);
+  result.detail = `${isHead ? 'candidate head' : 'base'} moved ${label} from ${prev} to ${(observed ?? 'missing').slice(0, 12)}`;
+}
+
+function observeRefs(
+  options: PreadmitOptions, candidate: PreadmitCandidate, stage: 'pre_probe' | 'final',
+  baseSha: string, headSha: string, resolver: (repoRoot: string, ref: string) => string | null,
+  expectedShaLen: 40 | 64, cachedBaseRef?: string | null,
+): { observedBase: string | null; observedHead: string | null } {
+  let observedBase = options.baseRef
+    ? (cachedBaseRef !== undefined ? cachedBaseRef : normalizeOptionalSha(resolver(options.repoRoot, options.baseRef), expectedShaLen))
+    : baseSha;
+  let observedHead = candidate.headRef ? normalizeOptionalSha(resolver(options.repoRoot, candidate.headRef), expectedShaLen) : headSha;
+  const custom = options.revalidate?.({ candidate, stage, baseSha, headSha });
+  if (custom) {
+    if (custom.baseSha !== undefined) observedBase = normalizeOptionalSha(custom.baseSha, expectedShaLen);
+    if (custom.headSha !== undefined) observedHead = normalizeOptionalSha(custom.headSha, expectedShaLen);
   }
+  return { observedBase, observedHead };
 }
 
 function applyPreProbeMoveGuard(
   options: PreadmitOptions, candidate: PreadmitCandidate, result: PreadmitCandidateResult,
   resolver: (repoRoot: string, ref: string) => string | null, expectedShaLen: 40 | 64,
 ): boolean {
-  let observedBase = options.baseRef ? normalizeOptionalSha(resolver(options.repoRoot, options.baseRef), expectedShaLen) : result.base_sha;
-  let observedHead = candidate.headRef ? normalizeOptionalSha(resolver(options.repoRoot, candidate.headRef), expectedShaLen) : result.head_sha;
-  const custom = options.revalidate?.({ candidate, stage: 'pre_probe', baseSha: result.base_sha, headSha: result.head_sha });
-  if (custom) {
-    if (custom.baseSha !== undefined) observedBase = normalizeOptionalSha(custom.baseSha, expectedShaLen);
-    if (custom.headSha !== undefined) observedHead = normalizeOptionalSha(custom.headSha, expectedShaLen);
-  }
+  const { observedBase, observedHead } = observeRefs(options, candidate, 'pre_probe', result.base_sha, result.head_sha, resolver, expectedShaLen);
   result.observed_base_sha = observedBase;
   result.observed_head_sha = observedHead;
   if (observedHead !== result.head_sha) { markMoved(result, 'head_moved', 'before merge-tree probe', observedHead); return true; }
@@ -486,7 +522,7 @@ function resolveCommitTreesBatch(
 }
 
 function evaluateCandidate(
-  options: PreadmitOptions, sandbox: MergeTreeSandbox, manifestPaths: readonly string[],
+  options: PreadmitOptions, sandbox: MergeTreeSandbox, manifestQuery: ManifestQuery,
   resolver: (repoRoot: string, ref: string) => string | null, commitTrees: ReadonlyMap<string, string | null>,
   candidate: PreadmitCandidate, baseSha: string,
 ): PreadmitCandidateResult {
@@ -545,7 +581,7 @@ function evaluateCandidate(
   }
   if (!parsed.ok || !parsed.mergedTreeSha) { result.verdict = 'probe_error'; result.detail = parsed.error ?? 'git merge-tree failed'; return result; }
 
-  const drift = probeDependencyDrift(sandbox, result.head_tree_sha, parsed.mergedTreeSha, manifestPaths);
+  const drift = probeDependencyDrift(sandbox, result.head_tree_sha, parsed.mergedTreeSha, manifestQuery);
   if (!drift.ok) { result.verdict = 'probe_error'; result.detail = drift.error; return result; }
   if (drift.drifted.length > 0) {
     result.merge_classification = 'mechanical_clean';
@@ -586,23 +622,15 @@ function finalizeBatchVerdicts(
     if (c.verdict === 'base_moved' || c.observed_base_sha !== baseSha) movedBaseTo = c.observed_base_sha;
   }
   if (movedBaseTo === undefined && results.some(isLiveVerdict)) {
-    if (options.baseRef) {
-      const finalBase = normalizeOptionalSha(resolver(options.repoRoot, options.baseRef), expectedShaLen);
-      if (finalBase !== baseSha) movedBaseTo = finalBase;
-    }
-    if (movedBaseTo === undefined) {
-      for (let i = 0; i < results.length; i += 1) {
-        const c = results[i]!;
-        if (!isLiveVerdict(c)) continue;
-        let obsHead = c.head_ref ? normalizeOptionalSha(resolver(options.repoRoot, c.head_ref), expectedShaLen) : c.head_sha;
-        const custom = options.revalidate?.({ candidate: options.candidates[i]!, stage: 'final', baseSha, headSha: c.head_sha });
-        if (custom?.headSha !== undefined) obsHead = normalizeOptionalSha(custom.headSha, expectedShaLen);
-        if (custom?.baseSha !== undefined) {
-          const obsBase = normalizeOptionalSha(custom.baseSha, expectedShaLen);
-          if (obsBase !== baseSha) { c.observed_head_sha = obsHead; movedBaseTo = obsBase; break; }
-        }
-        if (obsHead !== c.head_sha) markMoved(c, 'head_moved', 'during batch evaluation', obsHead);
-      }
+    const cachedBaseRef = options.baseRef ? normalizeOptionalSha(resolver(options.repoRoot, options.baseRef), expectedShaLen) : undefined;
+    for (let i = 0; i < results.length; i += 1) {
+      const c = results[i]!;
+      if (!isLiveVerdict(c)) continue;
+      const { observedBase, observedHead } = observeRefs(options, options.candidates[i]!, 'final', baseSha, c.head_sha, resolver, expectedShaLen, cachedBaseRef);
+      c.observed_base_sha = observedBase;
+      c.observed_head_sha = observedHead;
+      if (observedHead !== c.head_sha) markMoved(c, 'head_moved', 'during batch evaluation', observedHead);
+      if (observedBase !== baseSha) movedBaseTo = observedBase;
     }
   }
   if (movedBaseTo !== undefined) {
@@ -632,7 +660,7 @@ export function preadmitCandidates(options: PreadmitOptions): PreadmitBatchRepor
   const evaluatedAt = (options.now?.() ?? new Date()).toISOString();
   const repoRoot = resolveGitRepoRoot(options.repoRoot);
   if (!repoRoot) throw new Error(`not inside a git repository: ${options.repoRoot}`);
-  const manifestPaths = buildManifestPaths(normalizeManifestDirs(options.manifestDirs));
+  const manifestQuery = buildManifestQuery(normalizeManifestDirs(options.manifestDirs));
   const opened = openMergeTreeSandbox(repoRoot);
   if (!opened.ok) throw new Error(opened.error);
   const { sandbox } = opened;
@@ -660,7 +688,7 @@ export function preadmitCandidates(options: PreadmitOptions): PreadmitBatchRepor
 
     const results: PreadmitCandidateResult[] = [];
     for (const candidate of normalizedOptions.candidates) {
-      results.push(evaluateCandidate(normalizedOptions, sandbox, manifestPaths, resolver, batchTrees.commits, candidate, baseSha)); // diff-guard-ok: per-candidate merge-tree/merge-base isolation (merge-tree --stdin aborts stream on first error)
+      results.push(evaluateCandidate(normalizedOptions, sandbox, manifestQuery, resolver, batchTrees.commits, candidate, baseSha)); // diff-guard-ok: per-candidate merge-tree/merge-base isolation (merge-tree --stdin aborts stream on first error)
     }
     finalizeBatchVerdicts(normalizedOptions, baseSha, resolver, results, sandbox.expectedShaLen);
     const summary = summarizeBatch(results);
@@ -683,20 +711,36 @@ export function preadmitCandidate(
   return preadmitCandidates({ ...rest, candidates: [candidate] }).candidates[0]!;
 }
 
-/** Parse a compact CLI candidate spec: `<id>=<40-or-64-hex>[@<headRef>][#<owner>]`. */
+/** Parse compact CLI spec `<id>=<40-or-64-hex>[@<headRef>][#<owner>]` (use --candidates-json for refs containing "#"). */
 export function parseCandidateSpec(spec: string): PreadmitCandidate {
   const eq = spec.indexOf('=');
-  if (eq <= 0) throw new Error(`invalid candidate spec ${JSON.stringify(spec)}; expected <id>=<hex-sha>[@<headRef>][#<owner>]`);
-  const id = spec.slice(0, eq).trim();
-  let rest = spec.slice(eq + 1).trim();
-  let owner: string | undefined;
-  const hash = rest.indexOf('#');
-  if (hash >= 0) { owner = rest.slice(hash + 1).trim() || undefined; rest = rest.slice(0, hash); }
-  let headRef: string | undefined;
+  const id = eq > 0 ? spec.slice(0, eq).trim() : '';
+  const rest = eq > 0 ? spec.slice(eq + 1) : '';
+  if (!id || !rest.trim()) throw new Error(`invalid candidate spec ${JSON.stringify(spec)}; expected <id>=<hex-sha>[@<headRef>][#<owner>]`);
   const at = rest.indexOf('@');
-  if (at >= 0) { headRef = rest.slice(at + 1).trim() || undefined; rest = rest.slice(0, at); }
-  const headSha = normalizeHexSha(rest);
-  if (!id || !headSha) throw new Error(`invalid candidate spec ${JSON.stringify(spec)}; head SHA must be a 40- or 64-hex commit SHA`);
+  const firstHash = rest.indexOf('#');
+  if (firstHash >= 0 && at > firstHash) throw new Error(`invalid candidate spec ${JSON.stringify(spec)}; "@<headRef>" must precede "#<owner>" (use --candidates-json for refs containing "#")`);
+  const shaPart = at >= 0 ? rest.slice(0, at) : firstHash >= 0 ? rest.slice(0, firstHash) : rest;
+  let headRef: string | undefined;
+  let owner: string | undefined;
+  const parseOwner = (raw: string): string => {
+    if (!raw || raw.trim() !== raw || raw.includes('#') || raw.includes('@') || /[\0\r\n]/.test(raw)) {
+      throw new Error(`invalid candidate spec ${JSON.stringify(spec)}; invalid "#<owner>" suffix (use --candidates-json for refs containing "#")`);
+    }
+    return raw;
+  };
+  if (at >= 0) {
+    const afterAt = rest.slice(at + 1);
+    const ownerHash = afterAt.indexOf('#');
+    const refPart = ownerHash >= 0 ? afterAt.slice(0, ownerHash) : afterAt;
+    if (!isValidGitRefInput(refPart) || refPart.includes('@')) throw new Error(`invalid candidate spec ${JSON.stringify(spec)}; headRef after "@" must be a valid non-empty git ref`);
+    headRef = refPart;
+    if (ownerHash >= 0) owner = parseOwner(afterAt.slice(ownerHash + 1));
+  } else if (firstHash >= 0) {
+    owner = parseOwner(rest.slice(firstHash + 1));
+  }
+  const headSha = normalizeHexSha(shaPart);
+  if (!headSha) throw new Error(`invalid candidate spec ${JSON.stringify(spec)}; head SHA must be a 40- or 64-hex commit SHA`);
   const prMatch = /^(?:pr#?)?(\d+)$/i.exec(id);
   return { id, headSha, headRef, owner, ...(prMatch ? { pr: Number(prMatch[1]) } : {}) };
 }

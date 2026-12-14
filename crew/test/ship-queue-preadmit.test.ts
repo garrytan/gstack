@@ -4,9 +4,11 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { bunIsolationArgs } from '../../lib/bun-isolation';
 import {
   formatPreadmitReport,
+  MERGE_TREE_CONFIG_ENTRIES,
   normalizeHexSha,
   normalizeManifestDirs,
   parseCandidateSpec,
@@ -602,7 +604,7 @@ describe('ship-queue-preadmit detect-only conflict and drift probing', () => {
 
     // 2. Shallow clone missing common ancestor -> probe_error (not semantic_conflict)
     const shallowDir = makeTempDir('gstack-preadmit-shallow-');
-    const fileUrl = `file://${repo.split(path.sep).join('/')}`;
+    const fileUrl = pathToFileURL(repo).href;
     git(shallowDir, ['clone', '-q', '--depth', '1', '--no-single-branch', fileUrl, path.join(shallowDir, 'clone')]);
     const shallowRepo = path.join(shallowDir, 'clone');
     const shallowRes = preadmitCandidate({
@@ -725,5 +727,198 @@ describe('ship-queue-preadmit detect-only conflict and drift probing', () => {
     const refReject = runCli(['detect', '--repo', repo, '--base-ref', 'main', '--candidates-json', badRefJson], repo);
     expect(refReject.status).toBe(2);
     expect(refReject.stderr).toContain('headRef');
+
+    // Valid --candidates-json + repeated --candidates-json merges all files (never drops earlier blocked batch)
+    const validJsonA = path.join(jsonDir, 'batch-a.json');
+    const validJsonB = path.join(jsonDir, 'batch-b.json');
+    fs.writeFileSync(validJsonA, JSON.stringify([{ id: 'pr#10', pr: 10, owner: 'alice', headSha: badHead, headRef: 'feat-bad' }]));
+    fs.writeFileSync(validJsonB, JSON.stringify([{ id: 'pr#11', pr: 11, owner: 'bob', headSha: okHead, headRef: 'feat-ok' }]));
+    const validOnly = runCli(['detect', '--repo', repo, '--base-ref', 'main', '--candidates-json', validJsonB, '--json'], repo);
+    expect(validOnly.status).toBe(0);
+    expect(JSON.parse(validOnly.stdout).summary.admissible).toBe(1);
+
+    const repeated = runCli(['detect', '--repo', repo, '--base-ref', 'main', '--candidates-json', validJsonA, '--candidates-json', validJsonB, '--json'], repo);
+    expect(repeated.status).toBe(1);
+    const repJson = JSON.parse(repeated.stdout);
+    expect(repJson.summary.total).toBe(2);
+    expect(repJson.summary.semantic_conflict).toBe(1);
+    expect(repJson.summary.mechanical_clean).toBe(1);
+
+    // --manifest-dir forwarding detects nested drift and rejects traversal / empty with exit 2
+    git(repo, ['checkout', '-q', '-b', 'nested-base', base0]);
+    const nestedBase0 = commitFiles(repo, { 'pkg/sub/package.json': JSON.stringify({ name: 'sub', dependencies: { a: '1' } }) + '\n' }, 'nested init');
+    git(repo, ['checkout', '-q', '-b', 'nested-feat', nestedBase0]);
+    const nestedHead = commitFiles(repo, { 'src/nf.ts': 'export const nf = 1;\n' }, 'nested feat');
+    git(repo, ['checkout', '-q', 'nested-base']);
+    const nestedBase1 = commitFiles(repo, { 'pkg/sub/package.json': JSON.stringify({ name: 'sub', dependencies: { a: '2' } }) + '\n' }, 'nested bump');
+    const cliDrift = runCli(['detect', '--repo', repo, '--base-sha', nestedBase1, '--manifest-dir', 'pkg/sub', '--candidate', `pr#20=${nestedHead}`, '--json'], repo);
+    expect(cliDrift.status).toBe(1);
+    expect(JSON.parse(cliDrift.stdout).candidates[0].verdict).toBe('dependency_drift');
+    expect(runCli(['detect', '--repo', repo, '--base-ref', 'main', '--manifest-dir', '../escape', '--candidate', `pr#1=${okHead}`], repo).status).toBe(2);
+    expect(runCli(['detect', '--repo', repo, '--base-ref', 'main', '--manifest-dir', '', '--candidate', `pr#1=${okHead}`], repo).status).toBe(2);
+
+    // Duplicate single-value flags and empty/whitespace flag values exit 2
+    expect(runCli(['detect', '--repo', repo, '--repo', repo, '--base-ref', 'main', '--candidate', `pr#1=${okHead}`], repo).status).toBe(2);
+    expect(runCli(['detect', '--repo', repo, '--base-sha', base1, '--base-sha', base1, '--candidate', `pr#1=${okHead}`], repo).status).toBe(2);
+    expect(runCli(['detect', '--repo', repo, '--base-ref', 'main', '--base-ref', 'main', '--candidate', `pr#1=${okHead}`], repo).status).toBe(2);
+    expect(runCli(['detect', '--repo', '', '--base-ref', 'main', '--candidate', `pr#1=${okHead}`], repo).status).toBe(2);
+    expect(runCli(['detect', '--repo', repo, '--base-ref', '   ', '--candidate', `pr#1=${okHead}`], repo).status).toBe(2);
+    expect(runCli(['detect', '--repo', repo, '--base-ref', 'main', '--candidates-json', '', '--candidate', `pr#1=${okHead}`], repo).status).toBe(2);
+    expect(runCli(['detect', '--repo', repo, '--base-sha', 'not-a-sha', '--candidate', `pr#1=${okHead}`], repo).status).toBe(2);
+  });
+
+  test('regression: literal pathspecs, ancestor symlink/submodule fail-closed, revalidate precedence, bounded rename limits, SHA-256, and spec parsing', () => {
+    // 1. Bounded rename limits (never unlimited 0)
+    const cfg = new Map(MERGE_TREE_CONFIG_ENTRIES);
+    expect(Number(cfg.get('merge.renameLimit'))).toBeGreaterThan(0);
+    expect(Number(cfg.get('diff.renameLimit'))).toBeGreaterThan(0);
+
+    // 2. Strict parseCandidateSpec & normalizeManifestDirs validation
+    const dummySha = 'a'.repeat(40);
+    expect(() => parseCandidateSpec(`pr#1=${dummySha}@`)).toThrow(/headRef/);
+    expect(() => parseCandidateSpec(`pr#1=${dummySha}@#alice`)).toThrow(/headRef/);
+    expect(() => parseCandidateSpec(`pr#1=${dummySha}@-bad`)).toThrow(/headRef/);
+    expect(() => parseCandidateSpec(`pr#1=${dummySha}#alice@refs/heads/feat`)).toThrow(/precede/);
+    expect(() => parseCandidateSpec(`pr#1=${dummySha}#`)).toThrow(/owner/);
+    expect(() => normalizeManifestDirs([''])).toThrow(/non-empty/);
+    expect(() => normalizeManifestDirs(['  .  '])).toThrow(/whitespace/);
+
+    // 3. Colon-prefixed manifestDirs (literal pathspecs) + ancestor symlink/submodule fail-closed
+    const { repo, base0 } = initFixtureRepo();
+    git(repo, ['checkout', '-q', 'main']);
+    const colonBase0 = commitFiles(repo, {
+      'real-pkg/package.json': JSON.stringify({ name: 'real', dependencies: { a: '1' } }) + '\n',
+    }, 'add real-pkg');
+    // Add literal :dir/package.json and symlink app -> real-pkg + submodule gitlink vendor/sub via cacheinfo (portable across OSes)
+    writeFile(repo, '.tmp-colon-pkg', JSON.stringify({ name: 'colon', dependencies: { c: '1' } }) + '\n');
+    const colonBlob1 = git(repo, ['hash-object', '-w', '.tmp-colon-pkg']);
+    writeFile(repo, '.tmp-link-app', 'real-pkg');
+    const appLinkBlob = git(repo, ['hash-object', '-w', '.tmp-link-app']);
+    fs.rmSync(path.join(repo, '.tmp-colon-pkg'));
+    fs.rmSync(path.join(repo, '.tmp-link-app'));
+    git(repo, ['update-index', '--add', '--cacheinfo', `100644,${colonBlob1},:dir/package.json`]);
+    git(repo, ['update-index', '--add', '--cacheinfo', `120000,${appLinkBlob},app`]);
+    git(repo, ['update-index', '--add', '--cacheinfo', `160000,${base0},vendor/sub`]);
+    git(repo, ['commit', '-q', '-m', 'add colon dir, symlink ancestor, and submodule']);
+    const anchor = git(repo, ['rev-parse', 'HEAD']);
+
+    git(repo, ['checkout', '-q', '-b', 'feat-anc', anchor]);
+    writeFile(repo, 'src/anc.ts', 'export const anc = 1;\n');
+    git(repo, ['add', 'src/anc.ts']);
+    git(repo, ['commit', '-q', '-m', 'feature commit']);
+    const ancHead = git(repo, ['rev-parse', 'HEAD']);
+
+    // Drift :dir/package.json on main -> must be detected via --literal-pathspecs
+    git(repo, ['checkout', '-q', '-b', 'main-colon', anchor]);
+    writeFile(repo, '.tmp-colon-pkg2', JSON.stringify({ name: 'colon', dependencies: { c: '2' } }) + '\n');
+    const colonBlob2 = git(repo, ['hash-object', '-w', '.tmp-colon-pkg2']);
+    fs.rmSync(path.join(repo, '.tmp-colon-pkg2'));
+    git(repo, ['update-index', '--add', '--cacheinfo', `100644,${colonBlob2},:dir/package.json`]);
+    git(repo, ['commit', '-q', '-m', 'bump :dir/package.json']);
+    const colonBase1 = git(repo, ['rev-parse', 'HEAD']);
+    const colonRes = preadmitCandidate({ repoRoot: repo, baseSha: colonBase1, manifestDirs: [':dir'], candidate: { id: 'colon', headSha: ancHead } });
+    expect(colonRes.verdict).toBe('dependency_drift');
+    expect(colonRes.drifted_manifests).toEqual([':dir/package.json']);
+
+    // Ancestor symlink app -> real-pkg where real-pkg/package.json bumped -> fails closed as dependency_drift
+    git(repo, ['checkout', '-q', '-b', 'main-sym-anc', anchor]);
+    writeFile(repo, 'real-pkg/package.json', JSON.stringify({ name: 'real', dependencies: { a: '2' } }) + '\n');
+    git(repo, ['add', 'real-pkg/package.json']);
+    git(repo, ['commit', '-q', '-m', 'bump symlink target package.json']);
+    const symAncBase = git(repo, ['rev-parse', 'HEAD']);
+    const symAncRes = preadmitCandidate({ repoRoot: repo, baseSha: symAncBase, manifestDirs: ['app'], candidate: { id: 'sym-anc', headSha: ancHead } });
+    expect(symAncRes.verdict).toBe('dependency_drift');
+    expect(symAncRes.drifted_manifests).toEqual(['app']);
+
+    // Ancestor gitlink submodule vendor/sub bumped -> fails closed as dependency_drift
+    git(repo, ['checkout', '-q', '-b', 'main-submod', anchor]);
+    git(repo, ['update-index', '--add', '--cacheinfo', `160000,${colonBase0},vendor/sub`]);
+    git(repo, ['commit', '-q', '-m', 'bump vendor/sub gitlink']);
+    const submodBase = git(repo, ['rev-parse', 'HEAD']);
+    const submodRes = preadmitCandidate({ repoRoot: repo, baseSha: submodBase, manifestDirs: ['vendor/sub'], candidate: { id: 'submod', headSha: ancHead } });
+    expect(submodRes.verdict).toBe('dependency_drift');
+    expect(submodRes.drifted_manifests).toEqual(['vendor/sub']);
+
+    // 4. finalizeBatchVerdicts honors revalidate baseSha override when local baseRef lags, and clears stale conflict fields on final base_moved
+    git(repo, ['checkout', '-q', '-b', 'feat-conf', anchor]);
+    writeFile(repo, 'src/shared.ts', 'export const shared = 777;\n');
+    git(repo, ['add', 'src/shared.ts']);
+    git(repo, ['commit', '-q', '-m', 'conflict branch']);
+    const confHead = git(repo, ['rev-parse', 'HEAD']);
+    git(repo, ['checkout', '-q', '-b', 'main-lag', anchor]);
+    const lagBase0 = anchor;
+    writeFile(repo, 'src/shared.ts', 'export const shared = 888;\n');
+    git(repo, ['add', 'src/shared.ts']);
+    git(repo, ['commit', '-q', '-m', 'advance lag base']);
+    const lagBase1 = git(repo, ['rev-parse', 'HEAD']);
+    git(repo, ['reset', '-q', '--hard', lagBase0]); // local main-lag lags at lagBase0 while lagBase1 exists in object store
+    const stages: string[] = [];
+    const overrideRes = preadmitCandidate({
+      repoRoot: repo,
+      baseSha: lagBase1,
+      baseRef: 'main-lag',
+      candidate: { id: 'override', headSha: ancHead },
+      revalidate: ({ stage }) => { stages.push(stage); return { baseSha: lagBase1, headSha: ancHead }; },
+    });
+    expect(overrideRes.verdict).toBe('mechanical_clean');
+    expect(overrideRes.admissible).toBe(true);
+    expect(stages).toEqual(['pre_probe', 'final']);
+
+    // Final-stage base_moved demotes semantic_conflict and clears stale conflicting_files
+    const demotedConf = preadmitCandidate({
+      repoRoot: repo,
+      baseSha: lagBase1,
+      candidate: { id: 'conf', headSha: confHead },
+      revalidate: ({ stage }) => (stage === 'final' ? { baseSha: colonBase1 } : undefined),
+    });
+    expect(demotedConf.verdict).toBe('base_moved');
+    expect(demotedConf.route_to_owner).toBe(false);
+    expect(demotedConf.owner_handoff).toBeNull();
+    expect(demotedConf.conflicting_files).toEqual([]);
+    expect(demotedConf.conflict_details).toEqual([]);
+    expect(demotedConf.conflict_summary).toBeNull();
+
+    // Simultaneous head+base move at final stage prioritizes head_moved on that candidate and demotes sibling to base_moved
+    const finalBoth = preadmitCandidates({
+      repoRoot: repo,
+      baseSha: lagBase1,
+      candidates: [
+        { id: 'c1', headSha: ancHead },
+        { id: 'c2', headSha: confHead },
+      ],
+      revalidate: ({ candidate, stage }) => (stage === 'final' && candidate.id === 'c2' ? { headSha: ancHead, baseSha: colonBase1 } : undefined),
+    });
+    expect(finalBoth.candidates[0]!.verdict).toBe('base_moved');
+    expect(finalBoth.candidates[1]!.verdict).toBe('head_moved');
+    expect(finalBoth.candidates[1]!.conflicting_files).toEqual([]);
+
+    // 5. SHA-256 repository end-to-end support
+    const sha256Repo = makeTempDir('gstack-preadmit-sha256-');
+    git(sha256Repo, ['init', '-q', '--object-format=sha256', '-b', 'main']);
+    const sBase0 = commitFiles(sha256Repo, { 'a.txt': 'v1\n' }, 'init sha256');
+    expect(sBase0).toMatch(/^[0-9a-f]{64}$/);
+    git(sha256Repo, ['checkout', '-q', '-b', 'feat', sBase0]);
+    const sHead = commitFiles(sha256Repo, { 'b.txt': 'feat\n' }, 'feat sha256');
+    git(sha256Repo, ['checkout', '-q', 'main']);
+    const sBase1 = commitFiles(sha256Repo, { 'c.txt': 'main\n' }, 'main sha256');
+    const sRes = preadmitCandidate({ repoRoot: sha256Repo, baseSha: sBase1, candidate: { id: 'sha256', headSha: sHead } });
+    expect(sRes.verdict).toBe('mechanical_clean');
+    expect(sRes.merged_tree_sha).toMatch(/^[0-9a-f]{64}$/);
+
+    // 6. Colon-in-path repo exercises GIT_ALTERNATE_OBJECT_DIRECTORIES quoting on POSIX
+    if (process.platform !== 'win32') {
+      const colonParent = makeTempDir('gstack-preadmit-colonpath-');
+      const colonRepo = path.join(colonParent, 'repo:with:colons');
+      fs.mkdirSync(colonRepo, { recursive: true });
+      git(colonRepo, ['init', '-q', '-b', 'main']);
+      const cBase0 = commitFiles(colonRepo, { 'a.txt': '1\n' }, 'init');
+      git(colonRepo, ['checkout', '-q', '-b', 'feat', cBase0]);
+      const cHead = commitFiles(colonRepo, { 'b.txt': '2\n' }, 'feat');
+      git(colonRepo, ['checkout', '-q', 'main']);
+      const cBase1 = commitFiles(colonRepo, { 'c.txt': '3\n' }, 'main');
+      const cRes = preadmitCandidate({ repoRoot: colonRepo, baseSha: cBase1, candidate: { id: 'colon-path', headSha: cHead } });
+      expect(cRes.verdict).toBe('mechanical_clean');
+      expect(cRes.admissible).toBe(true);
+    }
   });
 });
