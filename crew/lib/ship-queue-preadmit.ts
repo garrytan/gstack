@@ -92,6 +92,8 @@ export interface ParsedMergeTree {
   infoMessages: string[]; error: string | null;
 }
 
+export { checkHostCheckoutBlocked, checkoutTamperMarkerPath } from './ship-queue-preadmit-isolation';
+
 export function normalizeHexSha(value: string): string | null {
   const trimmed = value.trim().toLowerCase();
   return HEX_SHA_RE.test(trimmed) ? trimmed : null;
@@ -330,7 +332,7 @@ function materializeAndVerify(
       return result;
     }
 
-    const preVerifySnapshot = snapshotWorktreeTrackedState(options.repoRoot, worktreeDir, mergedTreeSha);
+    const preVerifySnapshot = snapshotWorktreeTrackedState(worktreeDir, mergedTreeSha, cloneEnv);
     if (!preVerifySnapshot.ok) {
       result.verdict = 'worktree_error';
       result.detail = preVerifySnapshot.detail;
@@ -558,7 +560,7 @@ function finalizeBatchVerdicts(
       if (finalBase !== baseSha) movedBaseTo = finalBase;
     }
     if (movedBaseTo === undefined) {
-      for (let i = 0; i < results.length - 1; i += 1) {
+      for (let i = 0; i < results.length; i += 1) {
         const c = results[i]!;
         if (!isPassingBatchVerdict(c)) continue;
         let obsHead = c.head_ref ? normalizeOptionalSha(resolver(options.repoRoot, c.head_ref)) : c.head_sha;
@@ -601,7 +603,13 @@ function finalizeBatchVerdicts(
   }
 }
 
-/** Run proactive conflict detection and optional disposable pre-admission isolation across candidates. */
+/**
+ * Run proactive conflict detection and optional disposable pre-admission
+ * isolation across candidates. Note: on Linux, isolate mode with verifyCommands
+ * sets PR_SET_DUMPABLE=0 and PR_SET_CHILD_SUBREAPER=1 on the calling process
+ * and kills direct child strays; long-lived controllers managing sibling
+ * subprocesses should invoke crew/bin/gstack-ship-preadmit in a child process.
+ */
 export function preadmitCandidates(options: PreadmitOptions): PreadmitBatchReport {
   const blocked = checkHostCheckoutBlocked(options.repoRoot);
   if (blocked) throw new Error(blocked);

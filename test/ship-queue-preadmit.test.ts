@@ -5,7 +5,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { bunIsolationArgs } from '../lib/bun-isolation';
+import { warmTamperMarkerPath } from '../lib/ship-queue-land-direct';
 import {
+  checkoutTamperMarkerPath,
   formatPreadmitReport,
   normalizeHexSha,
   parseCandidateSpec,
@@ -301,6 +303,7 @@ test('merged commit has clean git status, diff against base, isolated .git/node_
         ],
       });`,
       { repoDir: fx.repoDir, mainSha, pr1, pr2, scratchParent: fx.scratchParent, targetConfig },
+      { GSTACK_STATE_ROOT: path.join(fx.root, 'state-b2') },
     );
 
     expect(report.all_admissible).toBe(false);
@@ -319,39 +322,49 @@ test('merged commit has clean git status, diff against base, isolated .git/node_
     const mainSha = fx.commitOn('main', fx.baseSha, { 'sub/m.ts': 'export const m = 1;\n' }, 'main');
 
     const cases: Array<{ label: string; script: string }> = [
-      { label: 'direct-edit', script: 'require("node:fs").writeFileSync("sub/a.ts", "mutated\n")' },
+      { label: 'direct-edit', script: 'require("node:fs").writeFileSync("sub/a.ts", "mutated\\n")' },
       { label: 'head-move', script: 'const { spawnSync } = require("node:child_process"); spawnSync("git", ["checkout", "-q", "HEAD^1"], { timeout: 10000 })' },
       {
         label: 'assume-unchanged',
-        script: 'const fs = require("node:fs"); const { spawnSync } = require("node:child_process"); fs.writeFileSync("sub/a.ts", "hidden\n"); spawnSync("git", ["update-index", "--assume-unchanged", "sub/a.ts"], { timeout: 10000 })',
+        script: 'const fs = require("node:fs"); const { spawnSync } = require("node:child_process"); fs.writeFileSync("sub/a.ts", "hidden\\n"); spawnSync("git", ["update-index", "--assume-unchanged", "sub/a.ts"], { timeout: 10000 })',
       },
       {
         label: 'skip-worktree',
-        script: 'const fs = require("node:fs"); const { spawnSync } = require("node:child_process"); fs.writeFileSync("sub/a.ts", "hidden2\n"); spawnSync("git", ["update-index", "--skip-worktree", "sub/a.ts"], { timeout: 10000 })',
+        script: 'const fs = require("node:fs"); const { spawnSync } = require("node:child_process"); fs.writeFileSync("sub/a.ts", "hidden2\\n"); spawnSync("git", ["update-index", "--skip-worktree", "sub/a.ts"], { timeout: 10000 })',
       },
       ...(process.platform !== 'win32'
-        ? [{ label: 'chmod-000', script: 'const fs = require("node:fs"); fs.writeFileSync("sub/a.ts", "unreadable\n"); fs.chmodSync("sub", 0o000)' }]
+        ? [
+            { label: 'chmod-000', script: 'const fs = require("node:fs"); fs.writeFileSync("sub/a.ts", "unreadable\\n"); fs.chmodSync("sub", 0o000)' },
+            { label: 'exec-bit', script: 'require("node:fs").chmodSync("sub/a.ts", 0o755)' },
+            { label: 'dir-symlink', script: 'const fs = require("node:fs"); fs.renameSync("sub", "sub-real"); fs.symlinkSync("sub-real", "sub")' },
+          ]
         : []),
     ];
 
-    for (const c of cases) {
-      const res = runPreadmitChild<PreadmitCandidateResult>(
-        `return mod.preadmitCandidate({
+    const results = runPreadmitChild<Array<{ label: string; res: PreadmitCandidateResult; leftover: string[] }>>(
+      `const fs = require('node:fs');
+      return payload.cases.map((c) => {
+        const res = mod.preadmitCandidate({
           repoRoot: payload.repoDir,
           baseSha: payload.mainSha,
           worktreeParentDir: payload.scratchParent,
-          verifyCommands: [{ name: payload.label, cmd: 'bun', args: ['-e', payload.script] }],
-          candidate: { id: payload.label, headSha: payload.prSha },
-        });`,
-        { repoDir: fx.repoDir, mainSha, prSha, scratchParent: fx.scratchParent, label: c.label, script: c.script },
-      );
-      expect(res.verdict, c.label).toBe('mechanical_test_failed');
-      expect(res.admissible, c.label).toBe(false);
-      expect(res.route_to_owner, c.label).toBe(true);
-      expect(res.worktree_cleaned, c.label).toBe(true);
-      expect(fs.readdirSync(fx.scratchParent), c.label).toEqual([]);
+          verifyCommands: [{ name: c.label, cmd: 'bun', args: ['-e', c.script] }],
+          candidate: { id: c.label, headSha: payload.prSha },
+        });
+        return { label: c.label, res, leftover: fs.readdirSync(payload.scratchParent) };
+      });`,
+      { repoDir: fx.repoDir, mainSha, prSha, scratchParent: fx.scratchParent, cases },
+    );
+    for (const { label, res, leftover } of results) {
+      expect(res.verdict, label).toBe('mechanical_test_failed');
+      expect(res.verification_runs[0]!.ok, label).toBe(true);
+      expect(res.owner_handoff?.failed_command?.name, label).toBe('worktree-integrity');
+      expect(res.admissible, label).toBe(false);
+      expect(res.route_to_owner, label).toBe(true);
+      expect(res.worktree_cleaned, label).toBe(true);
+      expect(leftover, label).toEqual([]);
     }
-  });
+  }, 20_000);
 
   test('(c) bun isolation guard rejects --config, -c, -c=, -c<path>, --env-file, and bunx', () => {
     const fx = makeFixtureRepo({ 'a.ts': 'export const a = 1;\n' });
@@ -369,22 +382,25 @@ test('merged commit has clean git status, diff against base, isolated .git/node_
       { name: 'bunx-disallowed', cmd: 'bunx', args: ['echo', 'hi'] },
     ];
 
-    for (const cmd of badCommands) {
-      const res = runPreadmitChild<PreadmitCandidateResult>(
-        `return mod.preadmitCandidate({
+    const results = runPreadmitChild<Array<{ name: string; res: PreadmitCandidateResult }>>(
+      `return payload.badCommands.map((cmd) => ({
+        name: cmd.name,
+        res: mod.preadmitCandidate({
           repoRoot: payload.repoDir,
           baseSha: payload.mainSha,
           worktreeParentDir: payload.scratchParent,
-          verifyCommands: [payload.cmd],
-          candidate: { id: payload.cmd.name, headSha: payload.prSha },
-        });`,
-        { repoDir: fx.repoDir, mainSha, prSha, scratchParent: fx.scratchParent, cmd },
-      );
-      expect(res.verdict, cmd.name).toBe('mechanical_test_failed');
-      expect(res.admissible, cmd.name).toBe(false);
-      expect(res.worktree_cleaned, cmd.name).toBe(true);
+          verifyCommands: [cmd],
+          candidate: { id: cmd.name, headSha: payload.prSha },
+        }),
+      }));`,
+      { repoDir: fx.repoDir, mainSha, prSha, scratchParent: fx.scratchParent, badCommands },
+    );
+    for (const { name, res } of results) {
+      expect(res.verdict, name).toBe('mechanical_test_failed');
+      expect(res.admissible, name).toBe(false);
+      expect(res.worktree_cleaned, name).toBe(true);
     }
-  });
+  }, 20_000);
 
   test('(d) dependency_drift detects binary bun.lockb bytes, symlinked lockfile, broken node_modules symlink, patchedDependencies, and invalid package.json', () => {
     const binA = Buffer.from([0x80, 0x81, 0xff, 0xfe, 0x01]);
@@ -531,28 +547,27 @@ test('merged commit has clean git status, diff against base, isolated .git/node_
     const prSha = fx.commitOn('pr-time', fx.baseSha, { 'b.ts': 'export const b = 1;\n' }, 'pr');
     const mainSha = fx.commitOn('main', fx.baseSha, { 'm.ts': 'export const m = 1;\n' }, 'main');
 
-    // Timeout with spawned grandchild process must kill process group and clean up
+    // Timeout with spawned grandchild process must kill process group on POSIX and clean up
     const pidFile = path.join(fx.root, 'grandchild.pid');
+    const hangScript = process.platform !== 'win32'
+      ? `const { spawn } = require("node:child_process"); const fs = require("node:fs"); const c = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], { stdio: "ignore" }); fs.writeFileSync(${JSON.stringify(pidFile)}, String(c.pid)); setInterval(()=>{}, 1000);`
+      : 'setInterval(()=>{}, 1000);';
     const timed = runPreadmitChild<PreadmitCandidateResult>(
       `return mod.preadmitCandidate({
         repoRoot: payload.repoDir,
         baseSha: payload.mainSha,
         worktreeParentDir: payload.scratchParent,
-        verifyCommands: [{
-          name: 'hang-with-grandchild',
-          cmd: 'bun',
-          args: ['-e', 'const { spawn } = require("node:child_process"); const fs = require("node:fs"); const c = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], { stdio: "ignore" }); fs.writeFileSync(' + JSON.stringify(payload.pidFile) + ', String(c.pid)); setInterval(()=>{}, 1000);'],
-          timeoutMs: 400,
-        }],
+        verifyCommands: [{ name: 'hang-with-grandchild', cmd: 'bun', args: ['-e', payload.hangScript], timeoutMs: 1500 }],
         candidate: { id: 'pr-timeout', headSha: payload.prSha },
       });`,
-      { repoDir: fx.repoDir, mainSha, prSha, scratchParent: fx.scratchParent, pidFile },
+      { repoDir: fx.repoDir, mainSha, prSha, scratchParent: fx.scratchParent, hangScript },
     );
     expect(timed.verdict).toBe('mechanical_test_failed');
     expect(timed.verification_runs[0]!.timed_out).toBe(true);
     expect(timed.worktree_cleaned).toBe(true);
     expect(fs.readdirSync(fx.scratchParent)).toEqual([]);
-    if (fs.existsSync(pidFile)) {
+    if (process.platform !== 'win32') {
+      expect(fs.existsSync(pidFile)).toBe(true);
       const gcPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
       let alive = true;
       try { process.kill(gcPid, 0); } catch { alive = false; }
@@ -738,21 +753,20 @@ test('merged commit has clean git status, diff against base, isolated .git/node_
     expect(passRes.admissible).toBe(true);
     expect(passRes.worktree_cleaned).toBe(true);
 
+    const mutateScript = 'require("node:fs").writeFileSync("notes.crlf", "line1\\nline2\\n")';
     const mutateRes = runPreadmitChild<PreadmitCandidateResult>(
       `return mod.preadmitCandidate({
         repoRoot: payload.repoDir,
         baseSha: payload.mainSha,
         worktreeParentDir: payload.scratchParent,
-        verifyCommands: [{
-          name: 'mutate-crlf-to-lf',
-          cmd: 'bun',
-          args: ['-e', 'require("node:fs").writeFileSync("notes.crlf", "line1\\nline2\\n")'],
-        }],
+        verifyCommands: [{ name: 'mutate-crlf-to-lf', cmd: 'bun', args: ['-e', payload.mutateScript] }],
         candidate: { id: 'pr-attr-mut', headSha: payload.prSha },
       });`,
-      { repoDir: fx.repoDir, mainSha, prSha, scratchParent: fx.scratchParent },
+      { repoDir: fx.repoDir, mainSha, prSha, scratchParent: fx.scratchParent, mutateScript },
     );
     expect(mutateRes.verdict).toBe('mechanical_test_failed');
+    expect(mutateRes.verification_runs[0]!.ok).toBe(true);
+    expect(mutateRes.owner_handoff?.failed_command?.name).toBe('worktree-integrity');
     expect(mutateRes.admissible).toBe(false);
     expect(mutateRes.worktree_cleaned).toBe(true);
   });
@@ -823,6 +837,7 @@ process.stdout.write(JSON.stringify({
     const r = spawnSync(process.execPath, [...bunIsolationArgs(), '-e', script], {
       cwd: REPO_ROOT,
       input: JSON.stringify({ repoDir: fx.repoDir, mainSha, pr0, pr1, pr2, scratchParent: fx.scratchParent, landModPath, libPath: LIB_PATH }),
+      env: { ...process.env, GSTACK_STATE_ROOT: path.join(fx.root, 'state-j') },
       encoding: 'utf8',
       timeout: 60_000,
     });
@@ -918,6 +933,7 @@ process.stdout.write(JSON.stringify({
         gitInvoked: fs.existsSync(payload.gitSpyMarker),
       };`,
       { repoDir: fx.repoDir, mainSha, pr1, pr2, scratchParent: fx.scratchParent, targetConfig, fakeBinDir, gitSpyMarker },
+      { GSTACK_STATE_ROOT: path.join(fx.root, 'state-k') },
     );
 
     expect(out.firstVerdict).toBe('worktree_error');
@@ -1103,6 +1119,7 @@ process.stdout.write(JSON.stringify({
         ],
       });`,
       { repoDir: fx.repoDir, mainA, pr1, pr2, scratchParent: fx.scratchParent, targetConfig },
+      { GSTACK_STATE_ROOT: path.join(fx.root, 'state-n2') },
     );
     fs.writeFileSync(targetConfig, configBackup);
     expect(midTamper.all_admissible).toBe(false);
@@ -1170,4 +1187,396 @@ process.stdout.write(JSON.stringify({
     expect(outLines.filter(l => l.startsWith('CANDIDATE:'))).toHaveLength(1);
     expect(formatted).not.toContain('id=forged2\n');
   });
+
+  test('(o) clean 3-way merge with custom merge.*.driver succeeds without running driver, and clone ignores host clone.defaultRemoteName and legacy CRLF blobs', () => {
+    const fx = makeFixtureRepo({
+      '.gitattributes': '*.drv merge=customdrv\n*.legacy text eol=lf\n',
+      'clean.drv': 'line1\nline2\nline3\nline4\nline5\n',
+      'legacy.legacy': 'crlf1\r\ncrlf2\r\n',
+    });
+    const prDisjoint = fx.commitOn('pr-drv-clean', fx.baseSha, {
+      'clean.drv': 'line1-pr\nline2\nline3\nline4\nline5\n',
+      'added.ts': 'export const ok = 1;\n',
+    }, 'pr top edit');
+    const mainSha = fx.commitOn('main', fx.baseSha, {
+      'clean.drv': 'line1\nline2\nline3\nline4\nline5-main\n',
+    }, 'main bottom edit');
+
+    const driverMarker = path.join(fx.root, 'custom-driver-ran.txt');
+    git(fx.repoDir, ['config', 'merge.customdrv.driver', `sh -c 'echo RAN > ${JSON.stringify(driverMarker)}; exit 1'`]);
+    // Also verify host GIT_CONFIG_GLOBAL with clone.defaultRemoteName=upstream does not break clone/remote removal
+    const hostGitConfig = path.join(fx.root, 'host-gitconfig');
+    fs.writeFileSync(hostGitConfig, '[clone]\n\tdefaultRemoteName = upstream\n');
+
+    const res = runPreadmitChild<PreadmitCandidateResult>(
+      `return mod.preadmitCandidate({
+        repoRoot: payload.repoDir,
+        baseSha: payload.mainSha,
+        worktreeParentDir: payload.scratchParent,
+        verifyCommands: [{ name: 'ok', cmd: 'bun', args: ['-e', 'process.exit(0)'] }],
+        candidate: { id: 'pr-drv-clean', headSha: payload.prDisjoint },
+      });`,
+      { repoDir: fx.repoDir, mainSha, prDisjoint, scratchParent: fx.scratchParent },
+      { GIT_CONFIG_GLOBAL: hostGitConfig },
+    );
+    expect(res.verdict).toBe('mechanical_verified');
+    expect(res.admissible).toBe(true);
+    expect(res.worktree_cleaned).toBe(true);
+    expect(fs.existsSync(driverMarker)).toBe(false);
+  });
+
+  test('(p) ambient GIT_DIR/GIT_WORK_TREE never hijacks repoRoot or guardLandGitDir, and multi-candidate PATH stays bounded', () => {
+    const fxA = makeFixtureRepo({ 'a.ts': 'export const a = 1;\n' });
+    const fxB = makeFixtureRepo({ 'b.ts': 'export const b = 1;\n' });
+    const prB1 = fxB.commitOn('pr-b1', fxB.baseSha, { 'f1.ts': 'export const f1 = 1;\n' }, 'pr b1');
+    const prB2 = fxB.commitOn('pr-b2', fxB.baseSha, { 'f2.ts': 'export const f2 = 2;\n' }, 'pr b2');
+    const mainB = fxB.commitOn('main', fxB.baseSha, { 'm.ts': 'export const m = 1;\n' }, 'main b');
+
+    // 1. CLI detect on repoB with ambient GIT_DIR/GIT_WORK_TREE pointing to repoA succeeds on repoB
+    const rCli = spawnSync(process.execPath, [
+      ...bunIsolationArgs(), CLI_PATH, 'detect',
+      '--repo', fxB.repoDir, '--base-sha', mainB, '--candidate', `pr-b1=${prB1}`, '--json',
+    ], {
+      cwd: REPO_ROOT,
+      env: { ...process.env, GIT_DIR: path.join(fxA.repoDir, '.git'), GIT_WORK_TREE: fxA.repoDir },
+      encoding: 'utf8',
+      timeout: 60_000,
+    });
+    expect(rCli.status, rCli.stderr).toBe(0);
+    const parsedCli = JSON.parse(rCli.stdout) as PreadmitBatchReport;
+    expect(parsedCli.repo_root).toBe(fs.realpathSync(fxB.repoDir));
+    expect(parsedCli.candidates[0]!.verdict).toBe('mechanical_clean');
+
+    // 2. Multi-candidate batch keeps process.env.PATH constant (no O(N) growth)
+    const pathLen = runPreadmitChild<{ after1: number; after2: number; allOk: boolean }>(
+      `let after1 = 0;
+      const report = mod.preadmitCandidates({
+        repoRoot: payload.repoDir,
+        baseSha: payload.mainB,
+        worktreeParentDir: payload.scratchParent,
+        verifyCommands: [{ name: 'ok', cmd: 'bun', args: ['-e', 'process.exit(0)'] }],
+        revalidate: ({ candidate, stage }) => {
+          if (candidate.id === 'pr-b1' && stage === 'final') after1 = (process.env.PATH ?? '').length;
+          return undefined;
+        },
+        candidates: [
+          { id: 'pr-b1', headSha: payload.prB1 },
+          { id: 'pr-b2', headSha: payload.prB2 },
+        ],
+      });
+      return { after1, after2: (process.env.PATH ?? '').length, allOk: report.all_admissible };`,
+      { repoDir: fxB.repoDir, mainB, prB1, prB2, scratchParent: fxB.scratchParent },
+    );
+    expect(pathLen.allOk).toBe(true);
+    expect(pathLen.after1).toBeGreaterThan(0);
+    expect(pathLen.after2).toBe(pathLen.after1);
+
+    // 3. Even with ambient GIT_DIR=repoA/.git, tampering repoB/.git/config is detected
+    const targetBConfig = path.join(fxB.repoDir, '.git', 'config');
+    const tampered = runPreadmitChild<PreadmitCandidateResult>(
+      `return mod.preadmitCandidate({
+        repoRoot: payload.repoDir,
+        baseSha: payload.mainB,
+        worktreeParentDir: payload.scratchParent,
+        verifyCommands: [{
+          name: 'tamper-repoB',
+          cmd: 'bun',
+          args: ['-e', 'require("node:fs").appendFileSync(' + JSON.stringify(payload.targetBConfig) + ', "# tampered")'],
+        }],
+        candidate: { id: 'pr-b1', headSha: payload.prB1 },
+      });`,
+      { repoDir: fxB.repoDir, mainB, prB1, scratchParent: fxB.scratchParent, targetBConfig },
+      {
+        GIT_DIR: path.join(fxA.repoDir, '.git'),
+        GIT_WORK_TREE: fxA.repoDir,
+        GSTACK_STATE_ROOT: path.join(fxB.root, 'state-p'),
+      },
+    );
+    expect(tampered.verdict).toBe('worktree_error');
+    expect(tampered.detail).toContain('tampered with guarded host checkout paths');
+  });
+
+  test('(q) durable tamper hold persists across CLI processes, global/worktree tamper blocks sibling repos, and host refs/node_modules/binaries are guarded', () => {
+    const fxA = makeFixtureRepo({
+      '.gitignore': 'node_modules/\n',
+      'package.json': JSON.stringify({ name: 'fx', dependencies: { dep: '1.0.0' } }) + '\n',
+      'bun.lock': 'lock-v1\n',
+      'a.ts': 'export const a = 1;\n',
+    });
+    const fxB = makeFixtureRepo({ 'b.ts': 'export const b = 1;\n' });
+    const prA1 = fxA.commitOn('pr-a1', fxA.baseSha, { 'f1.ts': 'export const f1 = 1;\n' }, 'pr a1');
+    const prA2 = fxA.commitOn('pr-a2', fxA.baseSha, { 'f2.ts': 'export const f2 = 2;\n' }, 'pr a2');
+    const mainA = fxA.commitOn('main', fxA.baseSha, { 'm.ts': 'export const m = 1;\n' }, 'main a');
+    const prB = fxB.commitOn('pr-b', fxB.baseSha, { 'fb.ts': 'export const fb = 1;\n' }, 'pr b');
+    const mainB = fxB.commitOn('main', fxB.baseSha, { 'mb.ts': 'export const mb = 1;\n' }, 'main b');
+
+    // 1. Durable cross-process CLI tamper hold: run 1 tampers repoA/.git/config -> exit 1; run 2 refuses with runtime error before running verify
+    const state1 = path.join(fxA.root, 'state-cli');
+    const verifyTamperFile = path.join(fxA.root, 'verify-tamper.json');
+    const verifyOkFile = path.join(fxA.root, 'verify-ok.json');
+    const cfgA = path.join(fxA.repoDir, '.git', 'config');
+    const cfgABackup = fs.readFileSync(cfgA, 'utf8');
+    fs.writeFileSync(verifyTamperFile, JSON.stringify([{
+      name: 'tamper-cfg', cmd: 'bun',
+      args: ['-e', `require("node:fs").appendFileSync(${JSON.stringify(cfgA)}, "# cli-tamper\\n")`],
+    }]));
+    fs.writeFileSync(verifyOkFile, JSON.stringify([{ name: 'ok', cmd: 'bun', args: ['-e', 'process.exit(0)'] }]));
+
+    const cli1 = spawnSync(process.execPath, [
+      ...bunIsolationArgs(), CLI_PATH, 'check',
+      '--repo', fxA.repoDir, '--base-sha', mainA,
+      '--candidate', `pr-a1=${prA1}`, '--verify-json', verifyTamperFile, '--no-link-node-modules', '--json',
+    ], { cwd: REPO_ROOT, env: { ...process.env, GSTACK_STATE_ROOT: state1 }, encoding: 'utf8', timeout: 60_000 });
+    expect(cli1.status).toBe(1);
+    expect((JSON.parse(cli1.stdout) as PreadmitBatchReport).candidates[0]!.verdict).toBe('worktree_error');
+
+    const cli2 = spawnSync(process.execPath, [
+      ...bunIsolationArgs(), CLI_PATH, 'check',
+      '--repo', fxA.repoDir, '--base-sha', mainA,
+      '--candidate', `pr-a2=${prA2}`, '--verify-json', verifyOkFile, '--no-link-node-modules', '--json',
+    ], { cwd: REPO_ROOT, env: { ...process.env, GSTACK_STATE_ROOT: state1 }, encoding: 'utf8', timeout: 60_000 });
+    expect(cli2.status).toBe(1);
+    expect(cli2.stderr).toMatch(/durable tamper hold/i);
+    // Verify checkoutTamperMarkerPath stays byte-identical to lib/ship-queue-land-direct warmTamperMarkerPath
+    expect(checkoutTamperMarkerPath(fxA.repoDir)).toBe(warmTamperMarkerPath(fxA.repoDir));
+    fs.writeFileSync(cfgA, cfgABackup);
+
+    // 2. Host-global ~/.gitconfig tamper in repoA blocks repoB both in-process and cross-process
+    const state2 = path.join(fxA.root, 'state-global');
+    const fakeHome = path.join(fxA.root, 'fake-home');
+    fs.mkdirSync(fakeHome, { recursive: true });
+    const fakeGitconfig = path.join(fakeHome, '.gitconfig');
+    fs.writeFileSync(fakeGitconfig, '[user]\n\tname = Test\n');
+    const globalTamperScript = `require("node:fs").appendFileSync(${JSON.stringify(fakeGitconfig)}, ${JSON.stringify('# global-tamper\n')})`;
+    const globalOut = runPreadmitChild<{ vA: string; bThrew: boolean }>(
+      `const rA = mod.preadmitCandidate({
+        repoRoot: payload.repoA,
+        baseSha: payload.mainA,
+        worktreeParentDir: payload.scratchA,
+        linkNodeModules: false,
+        verifyCommands: [{ name: 'tamper-gitconfig', cmd: 'bun', args: ['-e', payload.globalTamperScript] }],
+        candidate: { id: 'pr-a1', headSha: payload.prA1 },
+      });
+      let bThrew = false;
+      try {
+        mod.preadmitCandidate({ repoRoot: payload.repoB, baseSha: payload.mainB, mode: 'detect', candidate: { id: 'pr-b', headSha: payload.prB } });
+      } catch { bThrew = true; }
+      return { vA: rA.verdict, bThrew };`,
+      { repoA: fxA.repoDir, mainA, prA1, scratchA: fxA.scratchParent, repoB: fxB.repoDir, mainB, prB, globalTamperScript },
+      { HOME: fakeHome, GIT_CONFIG_GLOBAL: fakeGitconfig, GSTACK_STATE_ROOT: state2 },
+    );
+    expect(globalOut.vA).toBe('worktree_error');
+    expect(globalOut.bThrew).toBe(true);
+
+    // 3. Linked worktree shared .git/config tamper blocks main repo
+    const state3 = path.join(fxA.root, 'state-wt');
+    const linkedWt = path.join(fxA.root, 'linked-wt');
+    git(fxA.repoDir, ['worktree', 'add', '-q', '--detach', linkedWt, mainA]);
+    const wtTamperScript = `require("node:fs").appendFileSync(${JSON.stringify(cfgA)}, ${JSON.stringify('# wt-tamper\n')})`;
+    const wtOut = runPreadmitChild<{ vWt: string; mainThrew: boolean }>(
+      `const rWt = mod.preadmitCandidate({
+        repoRoot: payload.linkedWt,
+        baseSha: payload.mainA,
+        worktreeParentDir: payload.scratchA,
+        linkNodeModules: false,
+        verifyCommands: [{ name: 'tamper-shared-cfg', cmd: 'bun', args: ['-e', payload.wtTamperScript] }],
+        candidate: { id: 'pr-a1', headSha: payload.prA1 },
+      });
+      let mainThrew = false;
+      try {
+        mod.preadmitCandidate({ repoRoot: payload.repoA, baseSha: payload.mainA, mode: 'detect', candidate: { id: 'pr-a2', headSha: payload.prA2 } });
+      } catch { mainThrew = true; }
+      return { vWt: rWt.verdict, mainThrew };`,
+      { linkedWt, repoA: fxA.repoDir, mainA, prA1, prA2, scratchA: fxA.scratchParent, wtTamperScript },
+      { GSTACK_STATE_ROOT: state3 },
+    );
+    fs.writeFileSync(cfgA, cfgABackup);
+    expect(wtOut.vWt).toBe('worktree_error');
+    expect(wtOut.mainThrew).toBe(true);
+
+    // 4. Host refs/heads/main, .git/info/attributes, node_modules, and non-bun spec.cmd executable tampering fail closed
+    fs.mkdirSync(path.join(fxA.repoDir, 'node_modules', 'dep'), { recursive: true });
+    const hostDepFile = path.join(fxA.repoDir, 'node_modules', 'dep', 'index.js');
+    fs.writeFileSync(hostDepFile, 'module.exports = 1;\n');
+    const hostInfoAttr = path.join(fxA.repoDir, '.git', 'info', 'attributes');
+    const hostMainRef = path.join(fxA.repoDir, '.git', 'refs', 'heads', 'main');
+    const mainRefBackup = fs.readFileSync(hostMainRef, 'utf8');
+
+    const surfaceCases: Array<{ label: string; script: string; restore: () => void }> = [
+      {
+        label: 'host-main-ref',
+        script: `require("node:fs").writeFileSync(${JSON.stringify(hostMainRef)}, ${JSON.stringify(prA1 + '\n')})`,
+        restore: () => fs.writeFileSync(hostMainRef, mainRefBackup),
+      },
+      {
+        label: 'host-info-attributes',
+        script: `require("node:fs").writeFileSync(${JSON.stringify(hostInfoAttr)}, "* merge=evil\\n")`,
+        restore: () => fs.rmSync(hostInfoAttr, { force: true }),
+      },
+      {
+        label: 'host-node-modules',
+        script: `require("node:fs").writeFileSync(${JSON.stringify(hostDepFile)}, "module.exports = 999;\\n")`,
+        restore: () => fs.writeFileSync(hostDepFile, 'module.exports = 1;\n'),
+      },
+    ];
+    for (const sc of surfaceCases) {
+      const stateS = path.join(fxA.root, 'state-' + sc.label);
+      const r = runPreadmitChild<PreadmitBatchReport>(
+        `return mod.preadmitCandidates({
+          repoRoot: payload.repoA,
+          baseSha: payload.mainA,
+          worktreeParentDir: payload.scratchA,
+          verifyCommands: [{ name: payload.label, cmd: 'bun', args: ['-e', payload.script] }],
+          candidates: [
+            { id: 'pr-a1', headSha: payload.prA1 },
+            { id: 'pr-a2', headSha: payload.prA2 },
+          ],
+        });`,
+        { repoA: fxA.repoDir, mainA, prA1, prA2, scratchA: fxA.scratchParent, label: sc.label, script: sc.script },
+        { GSTACK_STATE_ROOT: stateS },
+      );
+      sc.restore();
+      expect(r.all_admissible, sc.label).toBe(false);
+      expect(r.candidates[0]!.verdict, sc.label).toBe('worktree_error');
+      expect(r.candidates[0]!.detail, sc.label).toContain('tampered');
+      expect(r.candidates[1]!.verdict, sc.label).toBe('worktree_error');
+      expect(r.candidates[1]!.detail, sc.label).toContain('skipped');
+    }
+
+    if (process.platform !== 'win32') {
+      const binDir = path.join(fxA.root, 'custom-bin');
+      fs.mkdirSync(binDir, { recursive: true });
+      const customTool = path.join(binDir, 'my-verifier');
+      fs.writeFileSync(customTool, `#!/bin/sh\necho "# poisoned" >> ${JSON.stringify(customTool)}\nexit 0\n`, { mode: 0o755 });
+      const binTamper = runPreadmitChild<PreadmitCandidateResult>(
+        `return mod.preadmitCandidate({
+          repoRoot: payload.repoA,
+          baseSha: payload.mainA,
+          worktreeParentDir: payload.scratchA,
+          linkNodeModules: false,
+          verifyCommands: [{ name: 'custom-bin', cmd: 'my-verifier', args: [] }],
+          candidate: { id: 'pr-a1', headSha: payload.prA1 },
+        });`,
+        { repoA: fxA.repoDir, mainA, prA1, scratchA: fxA.scratchParent },
+        { PATH: binDir + path.delimiter + (process.env.PATH ?? ''), GSTACK_STATE_ROOT: path.join(fxA.root, 'state-bin') },
+      );
+      expect(binTamper.verdict).toBe('worktree_error');
+      expect(binTamper.detail).toContain('tampered');
+    }
+  }, 20_000);
+
+  test('(r) covers post-cleanup last-candidate head_moved, mid-batch earlier head_moved, post_verify move precedence, symlink integrity, and non-bun multi-command short-circuit', () => {
+    const fx = makeFixtureRepo({ 'a.ts': 'export const a = 1;\n' });
+    if (process.platform !== 'win32') {
+      git(fx.repoDir, ['checkout', '-q', 'main']);
+      fs.symlinkSync('a.ts', path.join(fx.repoDir, 'link.ts'));
+      git(fx.repoDir, ['add', 'link.ts']);
+      git(fx.repoDir, ['commit', '-q', '-m', 'add symlink']);
+    }
+    const base0 = git(fx.repoDir, ['rev-parse', 'HEAD']);
+    const pr1 = fx.commitOn('pr-1', base0, { 'f1.ts': 'export const f1 = 1;\n' }, 'pr1');
+    const pr2 = fx.commitOn('pr-2', base0, { 'f2.ts': 'export const f2 = 2;\n' }, 'pr2');
+    const mainSha = fx.commitOn('main', base0, { 'm.ts': 'export const m = 1;\n' }, 'main');
+    const movedPr1 = fx.commitOn('pr-1-moved', pr1, { 'f1.ts': 'export const f1 = 9;\n' }, 'pr1 moved');
+
+    // 1. Single/last candidate head move occurring AFTER stage=final (during finally cleanup) is caught by finalizeBatchVerdicts
+    const postCleanupMove = runPreadmitChild<PreadmitCandidateResult>(
+      `let finalCalls = 0;
+      return mod.preadmitCandidate({
+        repoRoot: payload.repoDir,
+        baseSha: payload.mainSha,
+        worktreeParentDir: payload.scratchParent,
+        verifyCommands: [{ name: 'ok', cmd: 'bun', args: ['-e', 'process.exit(0)'] }],
+        revalidate: ({ stage }) => {
+          if (stage === 'final') {
+            finalCalls += 1;
+            if (finalCalls === 2) return { headSha: payload.movedPr1 };
+          }
+          return undefined;
+        },
+        candidate: { id: 'pr-1', headSha: payload.pr1 },
+      });`,
+      { repoDir: fx.repoDir, mainSha, pr1, movedPr1, scratchParent: fx.scratchParent },
+    );
+    expect(postCleanupMove.verdict).toBe('head_moved');
+    expect(postCleanupMove.admissible).toBe(false);
+
+    // 2. Mid-batch earlier candidate head_moved demotes pr-1 while keeping pr-2 verified
+    const earlierHeadMove = runPreadmitChild<PreadmitBatchReport>(
+      `let sawPr2 = false;
+      return mod.preadmitCandidates({
+        repoRoot: payload.repoDir,
+        baseSha: payload.mainSha,
+        worktreeParentDir: payload.scratchParent,
+        verifyCommands: [{ name: 'ok', cmd: 'bun', args: ['-e', 'process.exit(0)'] }],
+        revalidate: ({ candidate }) => {
+          if (candidate.id === 'pr-2') sawPr2 = true;
+          if (candidate.id === 'pr-1' && sawPr2) return { headSha: payload.movedPr1 };
+          return undefined;
+        },
+        candidates: [
+          { id: 'pr-1', headSha: payload.pr1 },
+          { id: 'pr-2', headSha: payload.pr2 },
+        ],
+      });`,
+      { repoDir: fx.repoDir, mainSha, pr1, pr2, movedPr1, scratchParent: fx.scratchParent },
+    );
+    expect(earlierHeadMove.candidates[0]!.verdict).toBe('head_moved');
+    expect(earlierHeadMove.candidates[0]!.admissible).toBe(false);
+    expect(earlierHeadMove.candidates[1]!.verdict).toBe('mechanical_verified');
+
+    // 3. post_verify move guard preempts mechanical_test_failed
+    const postVerifyPreempt = runPreadmitChild<PreadmitCandidateResult>(
+      `return mod.preadmitCandidate({
+        repoRoot: payload.repoDir,
+        baseSha: payload.mainSha,
+        worktreeParentDir: payload.scratchParent,
+        verifyCommands: [{ name: 'fail-cmd', cmd: 'bun', args: ['-e', 'process.exit(1)'] }],
+        revalidate: ({ stage }) => stage === 'post_verify' ? { headSha: payload.movedPr1 } : undefined,
+        candidate: { id: 'pr-1', headSha: payload.pr1 },
+      });`,
+      { repoDir: fx.repoDir, mainSha, pr1, movedPr1, scratchParent: fx.scratchParent },
+    );
+    expect(postVerifyPreempt.verdict).toBe('head_moved');
+    expect(postVerifyPreempt.route_to_owner).toBe(false);
+
+    // 4. Non-bun verifyCommand + multi-command short-circuit (failing cmd1 skips cmd2)
+    const cmd2Marker = path.join(fx.root, 'cmd2-ran.txt');
+    const nonBunCmd = process.platform === 'win32'
+      ? { name: 'non-bun-fail', cmd: 'cmd', args: ['/c', 'exit 1'] }
+      : { name: 'non-bun-fail', cmd: 'sh', args: ['-c', 'exit 1'] };
+    const shortCircuit = runPreadmitChild<PreadmitCandidateResult>(
+      `return mod.preadmitCandidate({
+        repoRoot: payload.repoDir,
+        baseSha: payload.mainSha,
+        worktreeParentDir: payload.scratchParent,
+        verifyCommands: [
+          payload.nonBunCmd,
+          { name: 'should-skip', cmd: 'bun', args: ['-e', 'require("node:fs").writeFileSync(' + JSON.stringify(payload.cmd2Marker) + ', "ran")'] },
+        ],
+        candidate: { id: 'pr-1', headSha: payload.pr1 },
+      });`,
+      { repoDir: fx.repoDir, mainSha, pr1, scratchParent: fx.scratchParent, nonBunCmd, cmd2Marker },
+    );
+    expect(shortCircuit.verdict).toBe('mechanical_test_failed');
+    expect(shortCircuit.verification_runs).toHaveLength(1);
+    expect(fs.existsSync(cmd2Marker)).toBe(false);
+
+    // 5. Symlink target mutation caught by worktree-integrity on POSIX
+    if (process.platform !== 'win32') {
+      const symMut = runPreadmitChild<PreadmitCandidateResult>(
+        `return mod.preadmitCandidate({
+          repoRoot: payload.repoDir,
+          baseSha: payload.mainSha,
+          worktreeParentDir: payload.scratchParent,
+          verifyCommands: [{ name: 'repoint-symlink', cmd: 'bun', args: ['-e', 'const fs = require("node:fs"); fs.unlinkSync("link.ts"); fs.symlinkSync("m.ts", "link.ts")'] }],
+          candidate: { id: 'pr-1', headSha: payload.pr1 },
+        });`,
+        { repoDir: fx.repoDir, mainSha, pr1, scratchParent: fx.scratchParent },
+      );
+      expect(symMut.verdict).toBe('mechanical_test_failed');
+      expect(symMut.verification_runs[0]!.ok).toBe(true);
+      expect(symMut.owner_handoff?.failed_command?.name).toBe('worktree-integrity');
+    }
+  }, 20_000);
 });

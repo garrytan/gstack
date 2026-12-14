@@ -19,6 +19,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
+  checkHostCheckoutBlocked,
   formatPreadmitReport,
   normalizeHexSha,
   parseCandidateSpec,
@@ -185,7 +186,13 @@ function main(argv: string[]): number {
   if (baseSha !== undefined && !normalizeHexSha(baseSha)) failUsage(`--base-sha must be a pinned 40-hex commit SHA, got ${baseSha}`);
   if (!baseSha && !baseRef) failUsage('requires --base-sha <40-hex> or --base-ref <ref>');
 
-  const repoRoot = resolveGitRepoRoot(repoArg ? path.resolve(repoArg) : process.cwd());
+  const targetDir = repoArg ? path.resolve(repoArg) : process.cwd();
+  const tamperHold = checkHostCheckoutBlocked(targetDir);
+  if (tamperHold) {
+    process.stderr.write(`gstack-ship-preadmit: runtime error: ${tamperHold}\n`);
+    return 1;
+  }
+  const repoRoot = resolveGitRepoRoot(targetDir);
   if (!repoRoot) failUsage(`not inside a git repository (${repoArg ?? process.cwd()})`);
 
   if (baseSha !== undefined) {
