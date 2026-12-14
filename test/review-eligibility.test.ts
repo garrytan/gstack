@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
+import { evaluateReviewRun } from '../lib/review-eligibility';
 import { DEFAULT_POLICY, MERGE_KEY_VERSION } from '../lib/ship-policy';
 import { CHECK_IDS } from '../lib/pregate';
 import { bindReceipt, extractReceipt, orderReceipt, renderReceiptBlock } from '../lib/ship-receipt';
@@ -575,6 +577,69 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
 
     expect(f.summarize(legacy).status).toBe(0);
   }, 180_000);
+
+  test('carried stage tree accepts Pass 1 at carriedFromTree and Pass 2 at currentTree after a changelog.d HTML-comment edit, while failing closed on third trees, dirty workdirs, and code changes', () => {
+    const f = fixture();
+    dispatch(f);
+    const tree1 = f.tree;
+
+    // 1-line changelog.d/ HTML-comment edit between Pass 1 (tree1) and Pass 2 (tree2).
+    const frag = path.join(f.work, 'changelog.d', `${branch}.md`);
+    fs.appendFileSync(frag, '<!-- release-note: verified wording -->\n');
+    f.repo.git('commit', '-qam', 'docs: add changelog fragment html comment');
+    const tree2 = f.repo.git('rev-parse', 'HEAD^{tree}');
+    expect(tree2).not.toBe(tree1);
+
+    // Positive 1: Pass 1 alone carried from tree1 -> tree2 still clears cleanly.
+    const carriedPass1 = f.summarize();
+    expect(carriedPass1.status, carriedPass1.err + carriedPass1.out).toBe(0);
+    expect(carriedPass1.err).toContain(`STAGE_TREE_CARRIED: recorded_tree=${tree1.slice(0, 12)} current_tree=${tree2.slice(0, 12)} mode=plain_docs`);
+    expect(carriedPass1.err).toContain('REVIEW_ELIGIBILITY: mode=strict');
+    expect(JSON.parse(carriedPass1.out)).toMatchObject({ passes: 1, review_complete: true, blocking_found: 0 });
+
+    // Positive 2 (GBRA-1543 / gbrain#11830): Pass 2 started & finished at tree2 while Pass 1 stages carried from tree1 -> tree2.
+    f.ok('review-log', '--finish', f.start(), JSON.stringify({ ...pass, pass: 2 }));
+    const carriedPass2 = f.summarize();
+    expect(carriedPass2.status, carriedPass2.err + carriedPass2.out).toBe(0);
+    expect(carriedPass2.err).toContain(`STAGE_TREE_CARRIED: recorded_tree=${tree1.slice(0, 12)} current_tree=${tree2.slice(0, 12)} mode=plain_docs`);
+    expect(carriedPass2.err).toContain('REVIEW_ELIGIBILITY: mode=strict');
+    expect(JSON.parse(carriedPass2.out)).toMatchObject({ passes: 2, review_complete: true, blocking_found: 0 });
+
+    // Negative 1: Pass 2 bound to a third stale/mutated tree (neither tree1 nor tree2) must fail closed with REVIEW_TREE_MISMATCH.
+    const logBackup = fs.readFileSync(f.log, 'utf8');
+    const thirdTree = 'c'.repeat(40);
+    const mutatedRows = lines(f.log);
+    const pass2Idx = mutatedRows.map((r: any) => r.skill === 'review' && r.pass === 2).lastIndexOf(true);
+    expect(pass2Idx).toBeGreaterThanOrEqual(0);
+    mutatedRows[pass2Idx] = {
+      ...mutatedRows[pass2Idx],
+      tree: thirdTree,
+      wtree: thirdTree,
+      review_binding: { ...mutatedRows[pass2Idx].review_binding, start_wtree: thirdTree, end_wtree: thirdTree },
+    };
+    fs.writeFileSync(f.log, mutatedRows.map((r: any) => JSON.stringify(r) + '\n').join(''));
+    const thirdRes = f.summarize();
+    expect(thirdRes.status).toBe(3);
+    expect(thirdRes.err).toContain('REVIEW_TREE_MISMATCH');
+    fs.writeFileSync(f.log, logBackup);
+
+    // Negative 2: dirty working tree must fail closed even for a plain changelog.d edit.
+    fs.appendFileSync(frag, '<!-- uncommitted edit -->\n');
+    const dirtyRes = f.summarize();
+    expect(dirtyRes.status).toBe(3);
+    expect(dirtyRes.err).toContain('REVIEW_TREE_MISMATCH');
+    expect(JSON.parse(dirtyRes.out).review_complete).toBe(false);
+    f.repo.git('checkout', '--', frag);
+
+    // Negative 3: code change between tree1 and HEAD must fail closed even alongside a changelog.d comment.
+    fs.writeFileSync(path.join(f.work, 'worker.ts'), 'export const size = 2;\n');
+    fs.appendFileSync(frag, '<!-- comment paired with code change -->\n');
+    f.repo.git('commit', '-qam', 'feat: unreviewed code change');
+    const codeRes = f.summarize();
+    expect(codeRes.status).toBe(3);
+    expect(codeRes.err).toContain('REVIEW_TREE_MISMATCH');
+    expect(JSON.parse(codeRes.out).review_complete).toBe(false);
+  }, 120_000);
 });
 
 describe('extractReceipt prior-run aggregation by run ID', () => {
@@ -803,5 +868,190 @@ describe('extractReceipt prior-run aggregation by run ID', () => {
       expect(ex.errors.length, label).toBeGreaterThan(0);
       expect(bindReceipt(body, '33', [HEAD_CUR]).ok, label).toBe(false);
     }
+  });
+});
+
+describe('evaluateReviewRun carried stage tree eligibility', () => {
+  const T0 = '0'.repeat(40);
+  const T1 = '1'.repeat(40);
+  const T2 = '2'.repeat(40);
+  const T3 = '3'.repeat(40);
+  const ROOT = '/tmp/carry-eval-repo';
+  const tempDirs: string[] = [];
+  afterEach(() => {
+    while (tempDirs.length) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  });
+
+  const makeRow = (passNum: number, tree: string, overrides: Record<string, unknown> = {}) => ({
+    skill: 'review',
+    via: 'ship',
+    pass: passNum,
+    review_scope: 'frozen',
+    completed: true,
+    converged: true,
+    tree,
+    wtree: tree,
+    review_binding: { state: 'verified', start_wtree: tree, end_wtree: tree, started_at: '2026-12-14T20:00:00Z' },
+    findings: [],
+    ...overrides,
+  });
+
+  const makeLedger = (runDir: string, dirName: string, tree: string, reportedTree = tree) => {
+    const dir = path.join(runDir, dirName);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'review-ledger.jsonl');
+    const fullTree = `${tree} ${ROOT}`;
+    const fullReported = `${reportedTree} ${ROOT}`;
+    fs.writeFileSync(file, [
+      JSON.stringify({ event: 'rendered', reader: 'specialist:batched', tree: fullTree }),
+      JSON.stringify({ event: 'output', reader: 'specialist:batched', tree: fullTree, reported_tree: fullReported, tree_ok: true }),
+    ].join('\n') + '\n');
+    return file;
+  };
+
+  const baseSummary = (overrides: Record<string, unknown> = {}) => ({
+    passes: 2,
+    blocking_found: 0,
+    deferred: 0,
+    noted: 0,
+    fixed: 0,
+    scope: 'frozen' as const,
+    review_complete: true,
+    review_tree: `${T2} ${ROOT}` as string | null | undefined,
+    ...overrides,
+  });
+
+  const baseInput = (overrides: Partial<Parameters<typeof evaluateReviewRun>[0]> = {}): Parameters<typeof evaluateReviewRun>[0] => ({
+    summary: baseSummary(),
+    rows: [makeRow(1, T1), makeRow(2, T2)],
+    files: [],
+    since: '2026-12-14T19:00:00Z',
+    base: 'main',
+    unlogged: [],
+    blockers: 0,
+    allowLegacy: false,
+    carriedFromTree: T1,
+    ...overrides,
+  });
+
+  test('accepts carried Pass 1 at carriedFromTree and Pass 2 at currentTree, including carried pass ledgers', () => {
+    const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-carry-pos-'));
+    tempDirs.push(runDir);
+    const p1Ledger = makeLedger(runDir, 'p1', T1);
+    const p2LedgerCarried = makeLedger(runDir, 'p2', T1);
+    const p1VoicesCurrent = makeLedger(runDir, 'p1-voices', T2);
+
+    // Pass 1 carried from T1 -> T2 (final pass bound to carriedFromTree).
+    expect(evaluateReviewRun(baseInput({
+      summary: baseSummary({ passes: 1 }),
+      rows: [makeRow(1, T1)],
+      files: [p1Ledger],
+    }))).toEqual({ mode: 'strict' });
+
+    // Pass 1 at T1 + Pass 2 at T2 (currentTree), with Pass 1 ledger at T1.
+    expect(evaluateReviewRun(baseInput({
+      rows: [makeRow(1, T1), makeRow(2, T2)],
+      files: [p1Ledger],
+    }))).toEqual({ mode: 'strict' });
+
+    // Pass 2 ledger rendered on T1 (carriedFromTree) while Pass 2 row logged at T2 (currentTree).
+    expect(evaluateReviewRun(baseInput({
+      rows: [makeRow(1, T1), makeRow(2, T2)],
+      files: [p1Ledger, p2LedgerCarried],
+    }))).toEqual({ mode: 'strict' });
+
+    // Pass 1 ledger at T1 + p1-voices ledger at T2 with Pass 1 row bound to T1 during active carry.
+    expect(evaluateReviewRun(baseInput({
+      summary: baseSummary({ passes: 1 }),
+      rows: [makeRow(1, T1)],
+      files: [p1Ledger, p1VoicesCurrent],
+    }))).toEqual({ mode: 'strict' });
+
+    // Earlier Pass 1 at T0 (before a code fix) + carried Pass 2 at T2 (with p2 ledger at T1) passes when Pass 1 ledger matches T0.
+    const priorRunDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-carry-prior-'));
+    tempDirs.push(priorRunDir);
+    const p1T0Ledger = makeLedger(priorRunDir, 'p1', T0);
+    const p2T1Ledger = makeLedger(priorRunDir, 'p2', T1);
+    expect(evaluateReviewRun(baseInput({
+      rows: [makeRow(1, T0, { converged: false }), makeRow(2, T2)],
+      files: [p1T0Ledger, p2T1Ledger],
+    }))).toEqual({ mode: 'strict' });
+
+    // Open-blocker summary during active carry accepts incomplete state bound cleanly to currentTree or carriedFromTree.
+    for (const openTree of [T2, T1]) {
+      expect(evaluateReviewRun(baseInput({
+        summary: baseSummary({ blocking_found: 1, open: ['worker.ts:1:check'] }),
+        rows: [makeRow(1, T1), makeRow(2, openTree, { converged: false, review_binding: { state: 'incomplete', start_wtree: openTree, end_wtree: openTree } })],
+      }))).toEqual({ mode: 'strict' });
+    }
+  });
+
+  test('fails closed on third trees, split-tree rows, absent or invalid carriedFromTree, missing currentTree, and tampered ledgers', () => {
+    const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-carry-neg-'));
+    tempDirs.push(runDir);
+    const p2T3 = makeLedger(runDir, 'p2', T3);
+
+    // 1. Third stale/mutated tree matching neither currentTree (T2) nor carriedFromTree (T1).
+    expect(evaluateReviewRun(baseInput({ rows: [makeRow(1, T1), makeRow(2, T3)] }))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+
+    // 2. Single row straddling carriedFromTree and currentTree across binding/row fields must fail closed.
+    const splitCases = [
+      makeRow(2, T2, { review_binding: { state: 'verified', start_wtree: T1, end_wtree: T2 } }),
+      makeRow(2, T2, { review_binding: { state: 'verified', start_wtree: T2, end_wtree: T1 } }),
+      makeRow(2, T2, { tree: T1 }),
+      makeRow(2, T2, { wtree: T1 }),
+    ];
+    for (const badRow of splitCases) {
+      expect(evaluateReviewRun(baseInput({ rows: [makeRow(1, T1), badRow] }))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+    }
+
+    // 3. Non-carried tree mismatch (carriedFromTree absent) refuses mismatched row AND mismatched ledger.
+    expect(evaluateReviewRun(baseInput({
+      carriedFromTree: undefined,
+      rows: [makeRow(1, T1)],
+      summary: baseSummary({ passes: 1 }),
+    }))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+    const noCarryDir = path.join(runDir, 'no-carry');
+    const p2T1NoCarry = makeLedger(noCarryDir, 'p2', T1);
+    expect(evaluateReviewRun(baseInput({
+      carriedFromTree: undefined,
+      rows: [makeRow(1, T1), makeRow(2, T2)],
+      files: [p2T1NoCarry],
+    }))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+
+    // 4. Invalid carriedFromTree fails closed even if Pass 2 matches currentTree OR matches the forged string.
+    for (const badCarry of ['', '   ', 'not-a-sha', T1.slice(0, 12), `${T1} ${ROOT}`]) {
+      expect(evaluateReviewRun(baseInput({ carriedFromTree: badCarry }))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+      expect(evaluateReviewRun(baseInput({ carriedFromTree: badCarry, rows: [makeRow(1, T1), makeRow(2, badCarry)] }))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+    }
+
+    // 5. Missing or malformed summary.review_tree fails closed even with a valid carriedFromTree.
+    for (const badCurrent of [undefined, null, '', 'not-a-sha'] as const) {
+      expect(evaluateReviewRun(baseInput({
+        summary: baseSummary({ review_tree: badCurrent }),
+      }))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+    }
+
+    // 6. Ledger event bound to a third tree T3 fails closed during an active T1 -> T2 carry.
+    expect(evaluateReviewRun(baseInput({ files: [p2T3] }))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+
+    // 7. Ledger output whose reported_tree disagrees with rendered tree fails closed even when both are in {T1, T2}.
+    const p2BadDir = path.join(runDir, 'bad-report-run');
+    const p2BadFile = makeLedger(p2BadDir, 'p2', T1, T2);
+    expect(evaluateReviewRun(baseInput({ files: [p2BadFile] }))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+
+    // 8. Earlier pass (Pass 1 at T0 before a code fix) tampered to T1 or T2 fails closed during T1 -> T2 carry.
+    const tamperRun = path.join(runDir, 'tamper-p1');
+    const tamperedP1 = makeLedger(tamperRun, 'p1', T1);
+    const legitP2 = makeLedger(tamperRun, 'p2', T1);
+    expect(evaluateReviewRun(baseInput({
+      rows: [makeRow(1, T0), makeRow(2, T2)],
+      files: [tamperedP1, legitP2],
+    }))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+
+    // 9. Unverified or incomplete Pass 2 row fails closed with REVIEW_SUBSTANTIVE_MISSING even during active carry.
+    expect(evaluateReviewRun(baseInput({
+      rows: [makeRow(1, T1), makeRow(2, T2, { review_binding: { state: 'changed', start_wtree: T2, end_wtree: T2 } })],
+    }))).toEqual({ refusal: 'REVIEW_SUBSTANTIVE_MISSING' });
   });
 });
