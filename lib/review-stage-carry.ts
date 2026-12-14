@@ -96,9 +96,10 @@ function hasDocSecretAddition(workdir: string, fromCommit: string, toCommit: str
  *   - exact tree match (with matching checkout root whenever expectedTree binds one), OR
  *   - clean working tree + resolvable base + reviewed commit on HEAD's first-parent history ahead
  *     of base + only behavior=0 pure base merge (byte-identical PR diff via ownChangeSince /
- *     baseMovedSince) and/or Step 14.5 plain-docs-only edits (docsChangeSince verdict === 'plain',
- *     excluding DOC_SECRET_LINE credential-printing doc edits, executable/symlink/shebang paths
- *     at either endpoint, bookkeeping tables, unavailable/invalid base policy, and non-stamp
+ *     baseMovedSince), release stamps (including valid post-review changelog_fragments entries when
+ *     product_patch_id matches), and/or Step 14.5 plain-docs-only edits (docsChangeSince verdict
+ *     === 'plain', excluding DOC_SECRET_LINE credential-printing doc edits, executable/symlink/shebang
+ *     paths at either endpoint, bookkeeping tables, unavailable/invalid base policy, and non-stamp
  *     VERSION/agents-digest metadata).
  * Fails closed on any runtime code, test, script, agent Markdown, config, conflict-modified diff,
  * docs claim/secret/numeric edit, spliced hunk without scoped review, dirty tree, or unrelated tree.
