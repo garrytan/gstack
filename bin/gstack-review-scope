@@ -227,7 +227,7 @@ function cmdSummary(rest: string[], json: boolean): number {
   const summary = summarizeReviewLoop(rows, since, ledgers, ledgerPasses, trailers);
   const scopeRoot = git(['rev-parse', '--show-toplevel'], process.cwd()).out.trim();
   const scopeHead = scopeRoot ? git(['rev-parse', 'HEAD'], scopeRoot).out.trim() : '';
-  const capStop = scopeRoot && scopeHead ? unresolvedCapStopAt(scopeRoot, process.env, { head: scopeHead }) : { blocked: false as const };
+  const capStop = scopeRoot && scopeHead ? unresolvedCapStopAt(scopeRoot, process.env, { head: scopeHead, base: flag(rest, '--base') }) : { blocked: false as const };
   if (capStop.blocked) {
     process.stderr.write(`REVIEW_CAP_STOP: ${capStop.reason}\n`);
     if (capStop.blockers.length) {

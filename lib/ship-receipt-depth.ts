@@ -40,6 +40,7 @@ import { mergeChangelogs } from './changelog-check';
 import { bindReceipt, type ReceiptBindingCode } from './ship-receipt';
 import { READ_REASONS, docsAuditPacket, readDocsAuditRead, type DocsAuditRead } from './docs-audit-read';
 import { carriedAudits, docsExceptionLine, parseReceiptDocs, sameRun, type CarriedAudit } from './ship-receipt-docs';
+import type { Env } from './approval-record';
 import { readRuledNotes, ruledEdits, type RuledNote } from './ruled-notes';
 export type ReceiptDepth = NonNullable<ShipReceipt['review_depth']>;
 const RANK: Record<Depth | 'platform', number> = { platform: -1, light: 0, standard: 1, full: 2 };
@@ -689,19 +690,35 @@ export function hasDocsClaimSince(root: string, from: string, head: string, base
   const c = change ? collectCommit(root, from, change.since) : null;
   return !!(c && !c.errors.length && hasTextDocsClaim(c));
 }
-/** Owner `edit:<path>` rulings matching changed paths since `from` plus any unruled remainder (null on git error, no rulings, or any docs claim). */
-export function ruledEditsSince(root: string, from: string, head: string, base: string, carried: readonly string[] = [], excluded?: ReadonlySet<string>): { ruled: RuledNote[]; unruled: string[] } | null {
-  const edits = readRuledNotes(root).filter(n => n.finding.startsWith('edit:'));
+/** Owner `edit:<path>` rulings matching changed paths since `from` plus any unruled remainder (null on git error, no rulings, or any docs claim unless allowDocsClaim). */
+export function ruledEditsSince(
+  root: string,
+  from: string,
+  head: string,
+  base: string,
+  carried: readonly string[] = [],
+  excluded?: ReadonlySet<string>,
+  opts?: { env?: Env; branch?: string; allowDocsClaim?: boolean },
+): { ruled: RuledNote[]; unruled: string[] } | null {
+  const edits = readRuledNotes(root, opts?.env, opts?.branch).filter(n => n.finding.startsWith('edit:'));
   const skip = excluded?.size ? [...new Set([...carried, ...excluded])] : carried;
   const change = edits.length ? productChangeSince(root, base, from, head, skip) : null;
   const c = change ? collectCommit(root, from, change.since) : null;
-  if (!c || c.errors.length || !c.paths.length || hasTextDocsClaim(c)) return null;
+  if (!c || c.errors.length || !c.paths.length || (!opts?.allowDocsClaim && hasTextDocsClaim(c))) return null;
   const { ruled } = ruledEdits(root, c.paths, head, edits);
   return ruled.size ? { ruled: [...ruled.values()], unruled: c.paths.filter(p => !ruled.has(p)) } : null;
 }
 /** Owner `edit:<path>` rulings when they cover every changed path since `from` (release stamps, `carried` and `excluded` aside). */
-export function ruledChangeSince(root: string, from: string, head: string, base: string, carried: readonly string[] = [], excluded?: ReadonlySet<string>): RuledNote[] | null {
-  const res = ruledEditsSince(root, from, head, base, carried, excluded);
+export function ruledChangeSince(
+  root: string,
+  from: string,
+  head: string,
+  base: string,
+  carried: readonly string[] = [],
+  excluded?: ReadonlySet<string>,
+  opts?: { env?: Env; branch?: string; allowDocsClaim?: boolean },
+): RuledNote[] | null {
+  const res = ruledEditsSince(root, from, head, base, carried, excluded, opts);
   return res && res.unruled.length === 0 ? res.ruled : null;
 }
 
