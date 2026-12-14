@@ -14,7 +14,7 @@ import type { Env } from './approval-record';
 import { ghSpawnSync } from './gh-poll';
 import { parseRemoteUrl } from './git-host';
 import { prExternalPriorRounds, type PrPriorTotals } from './pr-review-history';
-import { runId, sameRun } from './ship-receipt';
+import { extractReceipt, receiptRuns, runId, sameRun } from './ship-receipt';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
 
@@ -232,6 +232,7 @@ interface ParsedVoiceRow {
 }
 
 function reviewCoversVoice(cov: CoveringReviewEntry, v: ParsedVoiceRow): boolean {
+  if (cov.movedCommit) return false;
   if (cov.pass !== undefined && v.pass !== undefined) {
     if (cov.pass !== v.pass) return false;
     if (
@@ -243,7 +244,6 @@ function reviewCoversVoice(cov: CoveringReviewEntry, v: ParsedVoiceRow): boolean
     ) return true;
   }
   if (cov.startWtree && (v.tree === cov.startWtree || v.startWtree === cov.startWtree || v.endWtree === cov.startWtree)) return true;
-  if (cov.movedCommit) return false;
   if (cov.commit === v.commit || cov.commitShort === v.commit.slice(0, 7)) return true;
   if (v.tree && (v.tree === cov.tree || v.tree === cov.endWtree)) return true;
   if (v.startWtree && (v.startWtree === cov.tree || v.startWtree === cov.endWtree)) return true;
@@ -278,13 +278,17 @@ export function readShipReviewRows(
     if (r.skill === 'review') {
       const bindingState = typeof r.review_binding?.state === 'string' ? r.review_binding.state.trim().toLowerCase() : '';
       const movedCommit = bindingState === 'changed' && !!startWtree && !!commitTree && startWtree !== commitTree;
+      const rawStatus = typeof r.status === 'string' ? r.status.trim().toLowerCase() : '';
+      const incompleteOrStopped = rawStatus === 'stopped' || r.completed === false;
       const key = JSON.stringify([r.pass ?? null, commit, startWtree, (Array.isArray(r.findings) ? r.findings : []).map((f: any) => (f && typeof f === 'object' ? (findingId(f) || JSON.stringify(f)) : '')).sort()]);
       if (deduped.has(key)) {
         deduped.delete(key);
         coveringReviews.delete(key);
       }
       deduped.set(key, r);
-      coveringReviews.set(key, { key, commit, commitShort: commit.slice(0, 7), tree: commitTree || tree, startWtree, endWtree, pass: rowPass, movedCommit });
+      if (!incompleteOrStopped && !movedCommit) {
+        coveringReviews.set(key, { key, commit, commitShort: commit.slice(0, 7), tree: commitTree || tree, startWtree, endWtree, pass: rowPass, movedCommit });
+      }
     } else if (r.skill === 'codex-review') {
       voiceRows.push({ row: r, commit, tree, startWtree, endWtree, pass: rowPass, standaloneEligible: true });
     } else if (r.skill === 'adversarial-review' || r.skill === 'edge-case-audit') {
@@ -481,7 +485,7 @@ export interface ManifestReaderMeta {
 }
 
 export interface ManifestStartMeta {
-  round_id?: string; bound_head?: string; bound_tree?: string;
+  round_id?: string; bound_head?: string; bound_tree?: string; read_only?: boolean; retired_zero_readers?: boolean;
   out?: string; pass?: string; next?: string; ledger?: string; diff_base?: string;
   voices_only?: boolean; log_starts?: Record<string, unknown>;
   plan_lines?: string[];
@@ -489,12 +493,20 @@ export interface ManifestStartMeta {
   sweeps?: Record<string, { start?: unknown; end?: unknown; history?: unknown[] }>;
 }
 
-/** Extract the pass number from pass IDs like "p1", "p2r", "p2-cur", or "<run>-p1". */
+/** Normalize non-canonical pass IDs like "1", "pass-1", "pass_2", "pass1", or "run-pass-1" to canonical "p<N>". */
+export function normalizePassId(passId: string): string {
+  const norm = passId.trim().toLowerCase();
+  if (/^[1-9]\d*$/.test(norm)) return `p${norm}`;
+  return norm.replace(/(^|[-_])pass[-_]?([1-9]\d*)(?=$|[-_])/g, '$1p$2');
+}
+
+/** Extract the pass number from pass IDs like "1", "p1", "pass-1", "pass_2", "p2r", "p2-cur", or "<run>-p1". */
 export function extractPassNumber(passId: string | undefined): number | null {
   if (!passId) return null;
   const norm = passId.trim().toLowerCase();
+  if (/^[1-9]\d*$/.test(norm)) return Number(norm);
   let last: number | null = null;
-  const re = /(?:^|-)p([1-9]\d*)r?(?=$|-)/g;
+  const re = /(?:^|[-_])(?:p|pass[-_]?)([1-9]\d*)r?(?=$|[-_])/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(norm)) !== null) last = Number(m[1]);
   return last;
@@ -546,13 +558,17 @@ export function isSelfDeadlockCapRefusal(
     && stop.head === rev.head
     && stop.tree === rev.tree
     && stop.unresolved_blockers.length === 0
-    && /^manifest .+ already finalized round .+ is at the \d+-round cap \(\d+\/\d+\)$/.test(stop.reason);
+    && (
+      /^manifest .+ already finalized round .+ is at the \d+-round cap \(\d+\/\d+\)$/.test(stop.reason)
+      || /^PR_ROUND_CAP:/.test(stop.reason)
+    );
 }
 
 /**
  * True when a historical zero-blocker cap-refusal stop at (head, tree) is stale/superseded:
  * reconciled rounds are below cap, or a valid non-voice dispatch round was subsequently started
- * at the same (head, tree) with started_at > stop.at. Never supersedes stops with blockers.
+ * at the same (head, tree) with started_at > stop.at (for read-only verification passes, only
+ * once completed). Never supersedes stops with blockers.
  */
 export function isSupersededCapRefusal(
   stop: { source: string; head: string; tree: string; at: string; unresolved_blockers: readonly string[] },
@@ -560,7 +576,7 @@ export function isSupersededCapRefusal(
   state: {
     rounds: number;
     cap: number;
-    records: readonly { source: string; voices_only?: true; head: string; tree: string; started_at: string }[];
+    records: readonly { source: string; voices_only?: true; read_only?: true; status?: string; completed_at?: string; head: string; tree: string; started_at: string }[];
   },
 ): boolean {
   if (stop.source !== 'cap-refusal' || stop.unresolved_blockers.some(b => b && b !== '?::')) return false;
@@ -571,7 +587,8 @@ export function isSupersededCapRefusal(
   return state.records.some(r => {
     if (r.source !== 'dispatch' || r.voices_only) return false;
     if (r.head !== rev.head || r.tree !== rev.tree) return false;
-    const startMs = Date.parse(r.started_at);
+    if (r.read_only && (!r.completed_at || (r.status !== 'clean' && r.status !== 'issues_found'))) return false;
+    const startMs = Date.parse(r.read_only ? (r.completed_at ?? r.started_at) : r.started_at);
     return Number.isFinite(startMs) && startMs > stopMs;
   });
 }
@@ -820,7 +837,7 @@ export function discoverOpenPrHistory(
     passedInRun?: number;
     localRecords?: readonly { run?: string; head: string; round_kind?: 'full' | 'scoped' }[];
   } = {},
-): { priorRounds: number; priorFull: number; unmatchedRounds: number; unmatchedFull: number } | null {
+): { priorRounds: number; priorFull: number; unmatchedRounds: number; unmatchedFull: number; authoritative?: boolean; selfStubDeducted?: boolean } | null {
   const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
   const origin = spawnSync('git', ['config', '--get', 'remote.origin.url'], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv });
   const url = String(origin.stdout ?? '').trim();
@@ -842,8 +859,9 @@ export function discoverOpenPrHistory(
     return spawnSync('git', ['merge-base', '--is-ancestor', al, dl], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv }).status === 0;
   };
   const ext = prExternalPriorRounds(body, { ...opts, isAncestor: isAnc });
-  return ext.rounds > 0 || ext.full > 0 || ext.unmatchedRounds > 0 || ext.unmatchedFull > 0
-    ? { priorRounds: ext.rounds, priorFull: ext.full, unmatchedRounds: ext.unmatchedRounds, unmatchedFull: ext.unmatchedFull }
+  const hasPrHistory = receiptRuns(body).length > 0 || Boolean(extractReceipt(body).receipt);
+  return hasPrHistory || ext.rounds > 0 || ext.full > 0 || ext.unmatchedRounds > 0 || ext.unmatchedFull > 0
+    ? { priorRounds: ext.rounds, priorFull: ext.full, unmatchedRounds: ext.unmatchedRounds, unmatchedFull: ext.unmatchedFull, authoritative: hasPrHistory, selfStubDeducted: ext.selfStubDeducted }
     : null;
 }
 

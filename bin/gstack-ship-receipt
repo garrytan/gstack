@@ -36,7 +36,7 @@
  */
 import { spawnSync } from '../lib/spawn-sync';
 import { gitPath } from '../lib/git-path';
-import { formatCapEscalation, readBranchRoundSummary, recordBranchReceiptRounds, recordBranchStop, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
+import { formatCapEscalation, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchReceiptRounds, recordBranchStop, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { countRunLocalVoicesForWrite, findingId, partitionBranchRecordsForStop, priorLocalRecordsForWrite, resolvePriorMarkNeeds, stopRunUpperBoundMs } from '../lib/branch-review-starts';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -353,6 +353,18 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       const ctxEarlyArg = flag(rest, '--context-reviewed');
       const scopedEarly = ctxEarlyArg === undefined ? undefined : readScopedReview(ctxEarlyArg, { tree: headTreeNow }, []);
       const scopedEarlyPaths = scopedEarly?.ok ? scopedEarly.review.paths : undefined;
+      let targetedAtHeadEarly = false;
+      const rawTargetedEarlyArg = flag(rest, '--review-targeted');
+      if (rawTargetedEarlyArg !== undefined) {
+        try {
+          const rawT = jsonArg(rawTargetedEarlyArg) as Record<string, unknown> | null;
+          if (rawT && typeof rawT === 'object' && !Array.isArray(rawT) && rawT.status === 'done') {
+            const tHead = typeof rawT.head === 'string' ? rawT.head.toLowerCase() : '';
+            const tRead = typeof rawT.read === 'string' ? rawT.read.toLowerCase() : '';
+            targetedAtHeadEarly = (!tHead || tHead === resolvedHeadEarly) && (!tRead || tRead === resolvedHeadEarly);
+          }
+        } catch { /* full --review-targeted validation runs below and fails closed */ }
+      }
       for (const recorded of matchedEpisodeTrees(ledgerEvents, verified.rows)) {
         const carried = checkStageTreeCarry({
           workdir: repoRoot,
@@ -362,6 +374,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
           expectedTree: headTreeFullEarly,
           workdirClean: workdirCleanEarly,
           scoped: scopedEarlyPaths,
+          targetedAtHead: targetedAtHeadEarly,
         });
         if (carried.ok) {
           ledgerTreeBound = true;
@@ -1853,9 +1866,13 @@ function cmdHistory(rest: string[], json: boolean): number {
   const rawH = prReviewHistory(read.body);
   const prOnly = rest.includes('--pr-only');
   const branchSummary = !prOnly && repoRoot ? (() => { try { return readBranchRoundSummary(repoRoot, process.env); } catch { return null; } })() : null;
-  const prExt = branchSummary ? prExternalPriorRounds(read.body, { localRecords: branchSummary.records, isAncestor: repoRoot ? (a, d) => /^[0-9a-f]{40,64}$/i.test(a) && /^[0-9a-f]{40,64}$/i.test(d) && ancestorIn(repoRoot)(a, d) : undefined }) : null;
-  const mergedRounds = branchSummary ? Math.max(rawH.rounds, branchSummary.rounds, branchSummary.records.length + (prExt?.unmatchedRounds ?? 0)) : rawH.rounds;
-  const mergedFull = branchSummary ? Math.max(rawH.full, branchSummary.full, branchSummary.records.filter(r => r.round_kind === 'full').length + (prExt?.unmatchedFull ?? 0)) : rawH.full;
+  const fixRecords = branchSummary ? branchSummary.records.filter(r => !r.read_only) : [];
+  const prExt = branchSummary ? prExternalPriorRounds(read.body, { localRecords: fixRecords, isAncestor: repoRoot ? (a, d) => /^[0-9a-f]{40,64}$/i.test(a) && /^[0-9a-f]{40,64}$/i.test(d) && ancestorIn(repoRoot)(a, d) : undefined }) : null;
+  const selfHealed = Boolean(prExt?.selfStubDeducted && fixRecords.length < (branchSummary?.cap ?? 2));
+  const effBranchRounds = branchSummary ? (selfHealed ? fixRecords.length + (prExt?.unmatchedRounds ?? 0) : branchSummary.rounds) : 0;
+  const effBranchFull = branchSummary ? (selfHealed ? fixRecords.filter(r => r.round_kind === 'full').length + (prExt?.unmatchedFull ?? 0) : branchSummary.full) : 0;
+  const mergedRounds = branchSummary ? Math.max(rawH.rounds, effBranchRounds, fixRecords.length + (prExt?.unmatchedRounds ?? 0)) : rawH.rounds;
+  const mergedFull = branchSummary ? Math.max(rawH.full, effBranchFull, fixRecords.filter(r => r.round_kind === 'full').length + (prExt?.unmatchedFull ?? 0)) : rawH.full;
   const h = mergedRounds > rawH.rounds || mergedFull > rawH.full
     ? { ...rawH, rounds: mergedRounds, full: mergedFull }
     : rawH;
@@ -2009,8 +2026,19 @@ function cmdStop(rest: string[]): number {
 
 /** Step 9: this run's rounds so far, recorded before its receipt exists (a started stub), or voided. */
 function cmdStub(rest: string[]): number {
-  const run = runFlag(rest);
+  const repoRoot = git(['rev-parse', '--show-toplevel']);
+  const isVoid = rest.includes('--void');
+  const openShipRun = repoRoot ? (() => {
+    const rec = readRunRecord(repoRoot);
+    return rec.kind === 'record' && rec.record.state === 'open' ? rec.record.run : undefined;
+  })() : undefined;
+  const explicitRun = runFlag(rest);
+  const run = explicitRun ?? (!isVoid ? openShipRun : undefined);
   if (!run || !/^[\w.:-]{1,120}$/.test(run)) { process.stderr.write('gstack-ship-receipt stub: --run <the /ship run id the receipt write passes too> is required\n'); return EXIT.usage; }
+  if (!isVoid && explicitRun && openShipRun && !sameRun(explicitRun, openShipRun)) {
+    process.stderr.write(`gstack-ship-receipt stub: --run ${explicitRun} does not match the checkout's open /ship run ${openShipRun} (.git/gstack-ship-run); pass --run ${openShipRun} (or omit --run to use the active ship run, never a budget run id); nothing written\n`);
+    return EXIT.refused;
+  }
   const read = readBody(rest);
   if (!read.ok) { process.stderr.write(`gstack-ship-receipt stub: ${read.why}; fix: ${read.fix}\n`); return EXIT.fail; }
   let loop: ReturnType<typeof parseReviewLoop>;
@@ -2018,12 +2046,14 @@ function cmdStub(rest: string[]): number {
   if (!loop) { process.stderr.write('gstack-ship-receipt stub: --review-loop needs {passes, blocking_found, deferred[, fix_checks, rounds, scoped]}\n'); return EXIT.usage; }
   const head = (flag(rest, '--head') ?? git(['rev-parse', 'HEAD']))?.toLowerCase();
   if (!head || !/^[0-9a-f]{40,64}$/.test(head)) { process.stderr.write('gstack-ship-receipt stub: cannot resolve HEAD\n'); return EXIT.usage; }
-  const status = rest.includes('--void') ? 'voided' : 'started';
+  const status = isVoid ? 'voided' : 'started';
   const nextStubBody = placeRunEntry(read.body, runStub({ head, run, status, loop }));
   const err = postBody(rest, read.pr, status === 'voided' ? removeReceiptFooter(nextStubBody) : nextStubBody);
   if (err) { process.stderr.write(`gstack-ship-receipt stub: ${err}; the run is not recorded\n`); return EXIT.fail; }
-  const repoRoot = git(['rev-parse', '--show-toplevel']);
-  if (repoRoot) changeRunRecord(repoRoot, 'beat', run);
+  if (repoRoot) {
+    changeRunRecord(repoRoot, 'beat', run);
+    reconcileExternalPrHistoryFromBody(repoRoot, process.env, nextStubBody, { activeRun: openShipRun, authoritative: Boolean(read.pr) });
+  }
   process.stdout.write(`RUN_STUB: run=${run} status=${status} rounds=${loop.passes} head=${head.slice(0, 12)}\n`);
   return EXIT.ok;
 }
