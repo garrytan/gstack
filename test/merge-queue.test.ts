@@ -541,3 +541,47 @@ test('reopened work retains the original start; a merge at the cutoff is still o
   expect(r.openMinutes.median).toBe(59);
   expect(r.reconciled).toBe(true);
 });
+test('timelineItems aliases filteredCount on initial and paginated queries while unfiltered items exist', async () => {
+  const queries: string[] = [];
+  const api = new GitHub('example/app', args => {
+    const q = args.find(a => a.startsWith('query=')) ?? '';
+    queries.push(q);
+    const isFollowUp = q.includes('pullRequest(number:$pr)');
+    const items = Array.from({ length: 12 }, (_, i) => ({ __typename: 'LabeledEvent', id: `t${i}`, createdAt: '2025-04-01T00:00:00Z', label: { name: `l${i}` } }));
+    const hasAlias = q.includes('totalCount: filteredCount');
+    const tl = isFollowUp
+      ? { totalCount: hasAlias ? 12 : 25, pageInfo: { hasNextPage: false, endCursor: null }, nodes: items.slice(10) }
+      : { totalCount: hasAlias ? 12 : 25, pageInfo: { hasNextPage: true, endCursor: '10' }, nodes: items.slice(0, 10) };
+    if (isFollowUp) return { status: 0, stdout: JSON.stringify({ data: { repository: { pullRequest: { timelineItems: tl } } } }), stderr: '' };
+    const empty = { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] };
+    return {
+      status: 0,
+      stdout: JSON.stringify({ data: { repository: { pullRequests: { totalCount: 1, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{
+        number: 1, id: 'p1', headRefOid: A, headRefName: 'work1', headRepository: { nameWithOwner: 'example/app' }, baseRefName: 'main', state: 'OPEN',
+        updatedAt: '2025-04-02T00:00:00Z', mergedAt: null, mergeCommit: null, url: 'https://github.com/example/app/pull/1', createdAt: '2025-04-01T00:00:00Z',
+        author: { login: 'dev1' }, body: '', isDraft: false, isCrossRepository: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: null,
+        viewerCanAssign: true, isInMergeQueue: false, isMergeQueueEnabled: false, autoMergeRequest: null, mergeQueueEntry: null, stackEntry: null,
+        timelineItems: tl, labels: empty, assignees: empty, reviewRequests: empty, latestOpinionatedReviews: empty,
+      }] } } } }),
+      stderr: '',
+    };
+  });
+  const out: Pull[] = [];
+  api.list('main', false, out);
+  expect(out).toHaveLength(1);
+  expect(out[0].timelineItems).toHaveLength(12);
+  expect(queries).toHaveLength(2);
+  expect(queries[0]).toContain('timelineItems(itemTypes:');
+  expect(queries[0]).toContain('totalCount: filteredCount');
+  expect(queries[0]).toContain('labels(first:10) { totalCount pageInfo');
+  expect(queries[1]).toContain('timelineItems(itemTypes:');
+  expect(queries[1]).toContain('totalCount: filteredCount');
+  if (process.platform !== 'win32') {
+    const f = fixture({ timelineMany: true });
+    const res = await f.run('retro --since 2025-01-01 --until 2025-05-01 --handoff label:ready');
+    expect(res.exit).toBe(0);
+    expect(res.data.retro.flow.arrivals).toBe(1);
+    expect(res.data.retro.missingStarts).toEqual([]);
+  }
+});
+

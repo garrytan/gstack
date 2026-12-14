@@ -68,7 +68,7 @@ const nested = {
   latestOpinionatedReviews: 'id state commit { oid } author { login }',
 };
 const fields = (name: keyof typeof nested, next = false) =>
-  `${name === 'timelineItems' ? events : name + '('}first:${next ? '100,after:$cursor' : '10'}) { ${pageFields} nodes { __typename ${nested[name]} } }`;
+  `${name === 'timelineItems' ? events : name + '('}first:${next ? '100,after:$cursor' : '10'}) { ${name === 'timelineItems' ? 'totalCount: filteredCount pageInfo { hasNextPage endCursor }' : pageFields} nodes { __typename ${nested[name]} } }`;
 const pins = 'number id headRefOid headRefName headRepository { nameWithOwner } baseRefName state updatedAt mergedAt mergeCommit { oid }';
 const current = `isDraft isCrossRepository mergeable mergeStateStatus reviewDecision viewerCanAssign
   isInMergeQueue isMergeQueueEnabled autoMergeRequest(includeStack:true) { enabledAt }

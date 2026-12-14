@@ -84,7 +84,14 @@ function pull(n) {
     labels: query.includes('labels(first:100') ? page(labels, 100, 10) : page(labels, 10),
     assignees: page(applied && !queue ? [{ id: applied, login: applied }] : []), reviewRequests: page([]),
     latestOpinionatedReviews: page(old || state.census ? [{ id: 'r', state: 'APPROVED', commit: { oid: old ? 'a'.repeat(40) : state.pin } }] : []),
-    timelineItems: page(oldClosed ? [{ __typename: 'ClosedEvent', id: 'c1', createdAt: '2020-01-02T00:00:00Z' }] : []) };
+    timelineItems: (() => {
+      const items = state.timelineMany && n === 1
+        ? Array.from({ length: 12 }, (_, i) => ({ __typename: 'LabeledEvent', id: `t${i}`, createdAt: '2025-04-01T00:00:00Z', label: { name: i === 11 ? 'ready' : `t${i}` } }))
+        : (oldClosed ? [{ __typename: 'ClosedEvent', id: 'c1', createdAt: '2020-01-02T00:00:00Z' }] : []);
+      const tl = query.includes('timelineItems(') && query.includes('first:100,after:$cursor') ? page(items, 100, 10) : page(items, 10);
+      if (query.includes('timelineItems(') && !query.includes('totalCount: filteredCount')) tl.totalCount += 7;
+      return tl;
+    })() };
 }
 if (query.includes('mergeQueue(branch:')) {
   const nodes = [1, 2].map(pull).filter(p => p.mergeQueueEntry).map(p => ({ ...p.mergeQueueEntry, pullRequest: { number: p.number } }));
