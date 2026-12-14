@@ -46,7 +46,7 @@ export function formatReviewBlockedLine(r: Pick<ReviewBlockedRecord, 'kind' | 'r
   return `REVIEW_BLOCKED: kind=${r.kind} role=${r.role} pass=${r.pass} brief_sha=${r.brief_sha} review_complete=false next_action=${oneLine(r.next_action)} reason=${JSON.stringify(oneLine(r.reason))}`;
 }
 
-export interface LedgerEvent { event: 'rendered' | 'sent' | 'output' | 'judgment' | 'judge' | 'program' | 'quarantined' | 'fetch-sweep' | 'cancelled' | 'blocked'; [k: string]: unknown }
+export interface LedgerEvent { event: 'rendered' | 'sent' | 'output' | 'judgment' | 'judge' | 'program' | 'quarantined' | 'fetch-sweep' | 'cancelled' | 'blocked' | 'stage-resumed'; [k: string]: unknown }
 export const readerKey = (role: string, name?: string, slice?: { index: number; total: number }) => `${name ? `${role}/${name}` : role}${slice ? `#${slice.index}/${slice.total}` : ''}`;
 /** A reader key's role: its first segment before a name (`/`) or a slice of an over-ceiling diff (`#i/k`, lib/review-slices.ts). */
 export const roleOf = (reader: string) => reader.split(/[/#]/)[0]!;

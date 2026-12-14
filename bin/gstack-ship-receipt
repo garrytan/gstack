@@ -66,6 +66,7 @@ import { builtVerifiedAfterReviewHint } from '../lib/review-built';
 import { RISK_CLASSES, type RiskClass } from '../lib/review-risk';
 import { checkReceiptProse, proseLine } from '../lib/ship-receipt-prose';
 import { resolveStateRoot } from '../lib/state-root';
+import { isWorkdirClean, validateStagesForReceipt, type ReviewStagesReport } from '../lib/review-stages-validate';
 import { readPause, receiptBaseRed } from '../lib/base-red';
 import { bodyLineText, bodyListsLine, INTERNAL_ID, keepsInternalIds, publicRuledNote, readRuledNotes, redactInternalIds, RELAYED_REF, repoRuledNotes, ruledNoteText, shiftedRulings } from '../lib/ruled-notes';
 import { renderMode, repoVisibility } from '../lib/approval-record';
@@ -463,7 +464,11 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   try {
     const issuesFile = jsonArg(flag(rest, '--issues'));
     const loopRaw = jsonArg(flag(rest, '--review-loop'));
-    if (loopRaw && (loopRaw.blocked || loopRaw.review_complete === false)) {
+    const loopHasStageLists = Boolean(
+      (Array.isArray(loopRaw?.incomplete_stages) && loopRaw.incomplete_stages.length > 0)
+      || (Array.isArray(loopRaw?.stale_stages) && loopRaw.stale_stages.length > 0)
+    );
+    if (loopRaw && (loopRaw.blocked || (loopRaw.review_complete === false && !loopHasStageLists))) {
       process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', '--review-loop reports a blocked or incomplete review (review_complete=false); no valid ship receipt may be written; nothing written') + '\n');
       return EXIT.refused;
     }
@@ -484,6 +489,68 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     for (const t of byReview) process.stderr.write(`REVIEW_CLEAR: ${t.id} (fixed by ${t.commit.slice(0, 12)}, which changed its file after it was raised and carries no Review-Finding trailer; read clean by the full review at ${t.review.slice(0, 12)})\n`);
     const open = ruledOpen.filter(id => !byTrailer.some(t => t.id === id) && !byReview.some(t => t.id === id));
     if (open.length) { process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_BLOCKER_OPEN', `${open.join(', ')}; nothing written`) + '\n'); return EXIT.refused; }
+    // Decoupled exact-tree review stages: fail closed if any mandatory stage is incomplete or stale (zero substitute receipts).
+    const stagesArg = flag(rest, '--review-stages');
+    const reviewLedgerArg = flag(rest, '--review-ledger');
+    const reviewManifestArg = flag(rest, '--review-manifest');
+    const workdirClean = isWorkdirClean(repoRoot);
+    const headTreeSha = product.head_tree ?? git(['rev-parse', '--verify', '--quiet', `${headSha ?? head}^{tree}`], repoRoot)?.trim() ?? null;
+    const headTree = headTreeSha ? `${headTreeSha} ${fs.realpathSync(repoRoot)}` : null;
+    if (stagesArg !== undefined) {
+      const parsedStages = jsonArg(stagesArg) as ReviewStagesReport;
+      const check = validateStagesForReceipt({ stages: parsedStages, expectedTree: headTree, workdirClean });
+      if (!check.ok) {
+        process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', check.code, `${check.message}; nothing written`) + '\n');
+        return EXIT.refused;
+      }
+    }
+    if (reviewLedgerArg !== undefined || reviewManifestArg !== undefined) {
+      const [{ manifestPath, readManifest }, { readLedger }, { evaluateReviewStages }] = await Promise.all([
+        import('../lib/review-pass'),
+        import('../lib/review-ledger'),
+        import('../lib/review-stages'),
+      ]);
+      let m = reviewManifestArg ? readManifest(reviewManifestArg) : null;
+      const ledgerPath = reviewLedgerArg ?? m!.ledger;
+      if (!m) {
+        const sibling = manifestPath(path.dirname(path.resolve(ledgerPath)));
+        if (fs.existsSync(sibling)) {
+          m = readManifest(sibling);
+        } else if (readLedger(ledgerPath).some(e => e.event === 'rendered' && typeof e.pass === 'string' && e.pass.trim().length > 0)) {
+          process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_REVIEW_INCOMPLETE', `pass ledger ${ledgerPath} has no sibling pass-manifest.json and no --review-manifest; pass --review-manifest <file> so unrendered mandatory stages cannot be dropped; nothing written`) + '\n');
+          return EXIT.refused;
+        }
+      }
+      const evaluated = evaluateReviewStages({ ledger: ledgerPath, manifest: m, workdir: repoRoot, currentTree: headTree, workdirClean });
+      const check = validateStagesForReceipt({ stages: evaluated, expectedTree: headTree, workdirClean });
+      if (!check.ok) {
+        process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', check.code, `${check.message}; nothing written`) + '\n');
+        return EXIT.refused;
+      }
+    }
+    if (loopRaw && (loopRaw.review_complete === false || (Array.isArray(loopRaw.incomplete_stages) && loopRaw.incomplete_stages.length > 0) || (Array.isArray(loopRaw.stale_stages) && loopRaw.stale_stages.length > 0))) {
+      const staleList = Array.isArray(loopRaw.stale_stages) ? loopRaw.stale_stages : [];
+      const incList = Array.isArray(loopRaw.incomplete_stages) ? loopRaw.incomplete_stages : [];
+      const code = staleList.length ? 'STAGE_RESUME_STALE_TREE' : 'RECEIPT_REVIEW_INCOMPLETE';
+      const detail = staleList.length
+        ? `stale review stage(s) in --review-loop: ${staleList.map((s: any) => `${s.reader} (${s.reason})`).join(', ')}`
+        : incList.length
+          ? `incomplete mandatory stage(s) in --review-loop: ${incList.map((s: any) => `${s.reader} [${s.lane}: ${s.reason}, owner=${s.owner}]`).join('; ')}`
+          : 'review_loop marks review_complete=false';
+      process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', code, `${detail}; nothing written`) + '\n');
+      return EXIT.refused;
+    }
+    if (loopRaw && (loopRaw.review_complete === true || 'review_tree' in loopRaw)) {
+      const loopTree = typeof loopRaw.review_tree === 'string' ? loopRaw.review_tree.trim() : '';
+      if (!workdirClean) {
+        process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'STAGE_RESUME_STALE_TREE', 'working tree has uncommitted tracked edits; --review-loop summary cannot bind a clean committed tree; nothing written') + '\n');
+        return EXIT.refused;
+      }
+      if (!loopTree || !headTree || loopTree !== headTree) {
+        process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'STAGE_RESUME_STALE_TREE', `--review-loop summary tree ${loopTree ? loopTree.slice(0, 12) : 'missing'} does not match HEAD^{tree} ${headTree?.slice(0, 12) ?? 'unreadable'}; rerun review on the current committed tree; nothing written`) + '\n');
+        return EXIT.refused;
+      }
+    }
     const prRaw = flag(rest, '--pr');
     const prVal = prRaw !== undefined ? Number(prRaw) : undefined;
     const spendRaw = flag(rest, '--spend-usd');

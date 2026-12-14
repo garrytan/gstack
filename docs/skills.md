@@ -802,7 +802,7 @@ Every `/gstack-ship` run builds a code path map from your diff, searches for cor
 
 ### Review gate
 
-`/gstack-ship` displays historical review readiness in the [Review Readiness Dashboard](#review-readiness-dashboard) during preflight. A missing Eng Review is reported without an extra question; it does not replace or waive the current pre-landing review. Step 9 still runs the checklist, one batched specialist (Testing and Security, plus the checklists scope selects) and bounded exploratory QA, with its existing approval and completion gates.
+`/gstack-ship` displays historical review readiness in the [Review Readiness Dashboard](#review-readiness-dashboard) during preflight. A missing Eng Review is reported without an extra question; it does not replace or waive the current pre-landing review. Step 9 still runs the checklist, the risk-scoped specialist dispatch (`testing-reliability.md` on zero-risk light code carrying `brief=light-reliability`, adding `reliability.md` only when runtime lines are above 0; Testing and Security on every other batched code or gate diff; plus scope-selected checklists, with forced specialists dispatched individually at runtime 0 — see [review-policy.md](review-policy.md#batched-checklists)), and bounded exploratory QA, with its existing approval and completion gates.
 
 A lot of branches die when the interesting work is done and only the boring release work is left. Humans procrastinate that part. AI should not.
 

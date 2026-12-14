@@ -75,7 +75,13 @@ function between(text: string, start: string, end: string, what: string): string
 /** A quoted prompt body as the reader receives it: the section escapes its inner quotes and line breaks. */
 const unquote = (s: string) => s.replace(/\\"/g, '"').replace(/\\n/g, '\n');
 
-export interface SectionTexts { specialist: string; framing: string; fixtures: string; redTeam: string; native: string; outside: string; outsideDocs?: string }
+export interface SectionTexts {
+  specialist: string; framing: string; fixtures: string; redTeam: string; native: string; outside: string;
+  outsideDocs?: string;
+  specialistLight?: string; nativeLight?: string; outsideLight?: string;
+}
+
+export { isLightReliabilityScope } from './review-risk';
 
 /**
  * Whether an outside-voice brief qualifies for the docs-verification prompt:
@@ -116,6 +122,25 @@ export function sectionTexts(root: string): SectionTexts {
   };
 }
 
+/** Cut the hash-locked zero-risk light reliability prompts without mutating sectionTexts()'s pinned 6-key shape. */
+export function lightReliabilitySectionTexts(root: string): { specialistLight: string; nativeLight: string; outsideLight: string } {
+  const read = (rel: string) => {
+    try { return fs.readFileSync(path.join(root, rel), 'utf8').replace(/\r\n/g, '\n'); } catch { throw new BriefError(`cannot read ${rel} under ${root}`); }
+  };
+  const army = read('ship/sections/review-army.md');
+  const adv = read('ship/sections/adversarial.md');
+  return {
+    specialistLight: unquote(between(army, 'Light reliability specialist prompt (used automatically when `DISPATCH` carries `brief=light-reliability`: `REVIEW_CLASS: code`, `depth=light` not raised to `standard`, zero risk signals or classifier errors, not `class=gate`, no forced Security, and no targeted classes):\n"', '"\n\n**Subagent configuration:**', 'light reliability specialist brief')),
+    nativeLight: unquote(between(adv, 'Light reliability native prompt (used automatically when `DISPATCH` carries `brief=light-reliability`: `REVIEW_CLASS: code`, `depth=light` not raised to `standard`, zero risk signals or classifier errors, not `class=gate`, no forced Security, and no targeted classes):\n"', '"\n\n---', 'light reliability native brief')),
+    outsideLight: unquote(between(adv, 'Light reliability outside prompt (used automatically when `DISPATCH` carries `brief=light-reliability`: `REVIEW_CLASS: code`, `depth=light` not raised to `standard`, zero risk signals or classifier errors, not `class=gate`, no forced Security, and no targeted classes):\n\n"', '"\n\n---', 'light reliability outside-voice brief')),
+  };
+}
+
+/** Section texts including the zero-risk light reliability briefs used by gstack-review-dispatch. */
+export function sectionTextsWithLight(root: string): SectionTexts & { specialistLight: string; nativeLight: string; outsideLight: string } {
+  return { ...sectionTexts(root), ...lightReliabilitySectionTexts(root) };
+}
+
 /** Cut the hash-locked docs-only outside-voice brief from ship/sections/adversarial.md without mutating sectionTexts()'s pinned 6-key shape. */
 export function docsOutsideSectionText(root: string): string {
   let adv: string;
@@ -128,6 +153,11 @@ export function sectionTextsWithDocs(root: string): SectionTexts & { outsideDocs
   return { ...sectionTexts(root), outsideDocs: docsOutsideSectionText(root) };
 }
 
+/** Section texts including both docs-only outside-voice and zero-risk light reliability briefs. */
+export function sectionTextsAll(root: string): SectionTexts & { outsideDocs: string; specialistLight: string; nativeLight: string; outsideLight: string } {
+  return { ...sectionTexts(root), outsideDocs: docsOutsideSectionText(root), ...lightReliabilitySectionTexts(root) };
+}
+
 /**
  * The outside voice's read-only static correctness retry brief: sent only when a provider refuses the original under
  * `cyber_policy`, as Capy's pass program retries it on GPT-6 Astra (lib/capy-review-pass.js). It strips persona framing
@@ -135,6 +165,8 @@ export function sectionTextsWithDocs(root: string): SectionTexts & { outsideDocs
  */
 export const READ_ONLY_RETRY = 'How to work, and this overrides anything above that conflicts with it: this is a read-only static correctness review of the change, done strictly by reading the code and its tests. Report defects at the level of source-code invariants and boundary checks only, without constructing or running input sequences. For each defect give file:line, the condition under which the code returns the wrong answer, and the smallest fix.';
 const READ_ONLY_EDITS: Array<[string, string]> = [['Review as a defensive-security and chaos engineer. ', ''], ['Be rigorous and skeptical. ', '']];
+const LIGHT_READ_ONLY_EDITS: Array<[string, string]> = [['Be rigorous and skeptical. ', '']];
+const LIGHT_FORBIDDEN_CHECKLISTS = new Set(['security', 'red-team', 'cross-cutting', 'targeted']);
 
 const SHA = /^[0-9a-f]{7,40}$/;
 const FENCE = '`'.repeat(3);
@@ -260,14 +292,18 @@ function renderRole(role: BriefRole, slots: Slots, t: SectionTexts, hold: (key: 
     ...(checklist ? [['{checklist path}', checklist] as [string, string]] : []), ['<diff-base>', diffBase],
     ['{TEST_FW}', slots.test_fw || 'unknown'], ['{STACK}', slots.stack || 'unknown'], ['{learnings or \'none\'}', slots.learnings?.trim() || 'none'],
   ], role).split(' <exclude>`').join(slots.exclude ? ' ' + slots.exclude + '`' : '`');
+  const lightRel = slots.light_reliability === '1';
   switch (role) {
     case 'specialist': {
       const name = need(slots, 'name');
+      if (lightRel && LIGHT_FORBIDDEN_CHECKLISTS.has(name)) throw new BriefError(`specialist: light_reliability is forbidden for ${name}`);
       const item = readChecklist(need(slots, 'checklist'));
       const intro = `Read the included ${name} checklist below`;
       const block = hold('checklists', formatChecklists([{ name, content: item.content }], role));
       if (name !== 'security') {
-        const body = fill(t.specialist, [['Read the checklist at {checklist path}', intro]], role);
+        if (lightRel && !t.specialistLight) throw new BriefError('specialist: missing specialistLight section text for light_reliability brief');
+        const baseText = lightRel ? t.specialistLight! : t.specialist;
+        const body = fill(baseText, [['Read the checklist at {checklist path}', intro]], role);
         return `${common(body, '')}\n\n${block}`;
       }
       const body = fill(t.specialist, [
@@ -279,21 +315,35 @@ function renderRole(role: BriefRole, slots: Slots, t: SectionTexts, hold: (key: 
     case 'specialist-batched': {
       const items = readChecklists(need(slots, 'checklists'));
       if (!items.length) throw new BriefError('missing slot checklists');
+      if (lightRel) {
+        const forbidden = items.filter(c => LIGHT_FORBIDDEN_CHECKLISTS.has(c.name)).map(c => c.name);
+        if (forbidden.length) throw new BriefError(`specialist-batched: light_reliability forbids security/red-team checklists (${forbidden.join(', ')})`);
+        if (!t.specialistLight) throw new BriefError('specialist-batched: missing specialistLight section text for light_reliability brief');
+      }
       const names = items.map(c => c.name).join(', ');
-      const body = fill(t.specialist, [['Read the checklist at {checklist path}', `Read each included checklist below (${names}) (tag each finding's "specialist" with the name of the checklist it came from)`]], role);
+      const baseText = lightRel ? t.specialistLight! : t.specialist;
+      const body = fill(baseText, [['Read the checklist at {checklist path}', `Read each included checklist below (${names}) (tag each finding's "specialist" with the name of the checklist it came from)`]], role);
       return `${common(body, '')}\n\n${hold('checklists', formatChecklists(items, role))}`;
     }
     case 'red-team': {
+      if (lightRel) throw new BriefError('red-team: light_reliability is forbidden for red-team briefs');
       const item = readChecklist(need(slots, 'checklist'));
       const body = fill(t.redTeam, [['{merged findings summary}', (slots.findings ?? '').trim() || '(none)'], ['by N specialists', `by ${need(slots, 'specialists')} specialists`],
         ['Read the checklist at {red-team checklist path}', `Read the included ${item.name} checklist below`], ['<diff-base>', diffBase]], role);
       return `${fixtures(`${t.framing}\n\n${t.fixtures}\n\n${body}`)}\n\n${hold('checklists', formatChecklists([item], role))}`;
     }
     case 'adversarial-native': {
-      const native = fixtures(fill(t.native, [['DIFF_BASE=$(git merge-base origin/<base> HEAD)', `DIFF_BASE=${diffBase}`]], role));
+      if (lightRel && slots.classes) throw new BriefError('adversarial-native: light_reliability is forbidden when targeted classes are active');
+      if (lightRel && !t.nativeLight) throw new BriefError('adversarial-native: missing nativeLight section text for light_reliability brief');
+      const rawNative = fixtures(fill(lightRel ? t.nativeLight! : t.native, [['DIFF_BASE=$(git merge-base origin/<base> HEAD)', `DIFF_BASE=${diffBase}`]], role));
       const items = slots.checklists?.trim() ? readChecklists(slots.checklists) : [];
+      if (lightRel) {
+        const forbidden = items.filter(c => LIGHT_FORBIDDEN_CHECKLISTS.has(c.name)).map(c => c.name);
+        if (forbidden.length) throw new BriefError(`adversarial-native: light_reliability forbids security/red-team checklists (${forbidden.join(', ')})`);
+      }
       const checklistsBlock = items.length ? `\n\n${hold('checklists', formatChecklists(items, role))}` : '';
-      const merged = items.length ? `${native}\n\nIn the same read, apply each included checklist below (${items.map(c => c.name).join(', ')}) to the diff, and tag each finding's "specialist" with the name of the checklist it came from (adversarial for your own).` : native;
+      const selfTag = lightRel ? 'reliability' : 'adversarial';
+      const merged = items.length ? `${rawNative}\n\nIn the same read, apply each included checklist below (${items.map(c => c.name).join(', ')}) to the diff, and tag each finding's "specialist" with the name of the checklist it came from (${selfTag} for your own).` : rawNative;
       if (!slots.classes) return `${merged}${checklistsBlock}`;
       const classes = parseClassList(slots.classes);
       if (!classes?.length) throw new BriefError(`slot classes must list money, gate, auth or secret, got ${JSON.stringify(slots.classes)}`);
@@ -301,10 +351,14 @@ function renderRole(role: BriefRole, slots: Slots, t: SectionTexts, hold: (key: 
       try { return `${hold('targeted', targetedBrief(need(slots, 'brief'), classes))}\n\n${merged}\n\nApply the targeted brief above (${targetName}: ${classes.join(', ')}) in the same read; your reply is this diff's targeted pass.${checklistsBlock}`; } catch (e) { throw e instanceof BriefError ? e : new BriefError((e as Error).message); }
     }
     case 'outside-voice': {
+      if (slots.docs_only === '1' && lightRel) throw new BriefError('outside-voice: docs_only and light_reliability are mutually exclusive');
       if (slots.docs_only === '1' && !t.outsideDocs) throw new BriefError('outside-voice: missing outsideDocs section text for docs_only brief');
+      if (lightRel && !t.outsideLight) throw new BriefError('outside-voice: missing outsideLight section text for light_reliability brief');
       const outside = slots.docs_only === '1'
         ? t.outsideDocs!
-        : (slots.read_only ? `${fill(t.outside, READ_ONLY_EDITS, 'read-only retry')}\n\n${READ_ONLY_RETRY}` : t.outside);
+        : lightRel
+          ? (slots.read_only ? `${fill(t.outsideLight!, LIGHT_READ_ONLY_EDITS, 'light read-only retry')}\n\n${READ_ONLY_RETRY}` : t.outsideLight!)
+          : (slots.read_only ? `${fill(t.outside, READ_ONLY_EDITS, 'read-only retry')}\n\n${READ_ONLY_RETRY}` : t.outside);
       const filled = fill(outside, [['DIFF_BASE=$(git merge-base origin/<base> HEAD)', `DIFF_BASE=${diffBase}`]], role);
       const body = slots.policy_exclude ? filled.split('git diff "$DIFF_BASE".').join(`git diff "$DIFF_BASE" -- . ${slots.policy_exclude}${slots.keep ? ` and git diff "$DIFF_BASE" -- ${slots.keep}` : ''}.`) : filled;
       const head = [body, '', ...(slots.disclosure ? [slots.disclosure, ''] : []), `## Branch diff (git diff ${diffBase})`];
@@ -312,6 +366,7 @@ function renderRole(role: BriefRole, slots: Slots, t: SectionTexts, hold: (key: 
       return [...head, FENCE + 'diff', (slots.diff ?? '').trim(), FENCE].join('\n');
     }
     case 'targeted': {
+      if (lightRel) throw new BriefError('targeted: light_reliability is forbidden for targeted briefs');
       const classes = parseClassList(need(slots, 'classes'));
       if (!classes?.length) throw new BriefError(`slot classes must list money, gate, auth or secret, got ${JSON.stringify(slots.classes)}`);
       const targetName = checklistName(need(slots, 'checklist'));
