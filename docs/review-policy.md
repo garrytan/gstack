@@ -351,7 +351,7 @@ Under the opt-in `review.panel risk` (and `review.platform on` under any panel):
 | Risk class: gate class, an R51 class (money, auth, secret, security, data), `eval` (scorer, judge and grader paths) or `policy` (`review.risk_paths`) | The full-depth plan as printed: the batched specialist, Red Team, native adversarial, outside voice and the targeted reader | Any fix re-runs the printed plan on the fixed range as round 2 (GST-3562 A); a fix in round 2 gets one read-only full review |
 | Non-risk code | One native adversarial reader (`DISPATCH: adversarial-native single`) at the lane's reasoning, on `review.reader_model` (`lane` by default); on zero-risk light code (`brief=light-reliability`: `REVIEW_CLASS: code`, `depth=light`, step depth `light`, zero risk signals or classifier errors, no forced Security, no targeted classes) it uses the light reliability prompt and carries `testing-reliability.md` plus `reliability.md` (and scope checklists, without Security or Red Team); otherwise it carries the full code checklists, the Red Team checklist, and the targeted brief when a targeted class hits | A fixed blocker, a gate-class edit or a below-floor fix that changes runtime lines gets the one reader's full pass on the range as round 2, adding the outside voice when the fix changed a published number (GST-3562 A); below-floor fixes with no runtime lines ship as notes |
 | Docs | The core read; the outside voice only when the diff publishes numbers | A full pass on the range after a fixed blocker, with the Red Team reader at full effort on the whole fix range, the reader main's fix-check was (GST-3562 A) |
-| Tests, or code with no runtime lines (only registered outputs) | One batched reader on the class's checklists (Testing for tests, which leaves docs and registered outputs out of its diff); the outside voice only when the diff publishes numbers | A full pass on the range after a fixed blocker: the batched reader plus the Red Team reader at full effort on the whole fix range (GST-3562 A) |
+| Tests, or code with no runtime lines (only registered outputs) | Same zero-runtime specialist dispatch as [batched checklists](#batched-checklists) (Testing for tests, leaving docs and registered outputs out of its diff; for zero-runtime code, `testing-reliability.md` plus scope checklists under `brief=light-reliability` on zero-risk diffs with no Security or `reliability.md`, Testing and Security plus scope checklists when a targeted class hits without forced specialists, or each forced specialist on its own at `medium`); the outside voice only when the diff publishes numbers | A full pass on the range after a fixed blocker: the batched reader plus the Red Team reader at full effort on the whole fix range (GST-3562 A) |
 | Docs or tests with no numeric, results or prereg claims, under `review.platform on`, with capy-ai[bot]'s review on the PR at HEAD | No reader: `NEXT: platform` and a planned `SKIP:` for every reader, the core read included; first review only (GST-3562 A) | The class's row above: a later round never takes the platform skip |
 
 `review.panel all`, the default, keeps today's panel and loop on every class. `risk` is
@@ -470,7 +470,7 @@ R81 is unchanged: a preregistration still runs full CI.
 
 | Depth | When | Pass 1 dispatches |
 |---|---|---|
-| **light**, runtime 0 | docs, tests, eval write-ups, [preregistrations](#preregistrations) with only their plain data, or only registered outputs | docs: the core checklist only (R81). Tests: one **batched** reader on the Testing checklist, which leaves docs and registered outputs out of its diff (R51: tests get one reviewer). Only registered outputs: one batched reader on the code checklists over the whole diff. The outside voice also reads a diff that publishes numbers |
+| **light**, runtime 0 | docs, tests, eval write-ups, [preregistrations](#preregistrations) with only their plain data, or only registered outputs | docs: the core checklist only (R81; forced specialists still run individually at `medium`). Tests: one **batched** reader on the Testing checklist, which leaves docs and registered outputs out of its diff (R51: tests get one reviewer), or each forced specialist individually at `medium`. Only registered outputs (zero-runtime code): over the whole diff at `medium` with no `reliability.md`, Red Team, or adversarial pass — on zero-risk diffs (`brief=light-reliability`), one batched reader on `testing-reliability.md` plus scope-selected checklists (no Security); when a targeted class hits with no forced specialist, one batched reader on Testing and Security plus scope-selected checklists (plus the targeted reader in panel mode); when any specialist is forced, each forced specialist runs individually instead of the batched reader (see [batched checklists](#batched-checklists)). The outside voice also reads a diff that publishes numbers (carrying `brief=light-reliability` on zero-risk code) |
 | **light**, runtime above 0 | code with no risk class, at any size (R51: size never raises the depth) | core, one **batched** specialist, the native adversarial pass (kept: backtest inconclusive, GSTA-147 D5) and the outside voice on numbers. On zero-risk light code (no risk class, no classifier errors, step depth `light`, no forced Security, no targeted classes), `DISPATCH:` lines carry `brief=light-reliability`: the batched specialist reads `testing-reliability.md` plus `reliability.md` (no Security and no Red Team prompt), and the native adversarial and outside-voice passes use the light reliability prompts. When Security is forced or a targeted class hits, light keeps Testing, Security, the Red Team prompt and the full defensive-security prompts |
 | **standard** | `--depth-floor standard`, or a light diff raised by a fixed blocker or a CRITICAL | one batched specialist at `medium` and the Red Team at 200 runtime lines (or on a CRITICAL or a raise); the batched reader leaves docs and registered outputs out of its diff; adversarial and outside voice read everything |
 | **full** | gate class, a [risk class](#risk-classes), or any classifier error | one batched specialist on the whole diff, the Red Team always, no hit-rate gating |
@@ -524,17 +524,22 @@ above, which reads the whole file rather than changed lines. When a diff
 publishes numbers, the batched specialist's diff keeps the write-up's text files
 instead of leaving docs out.
 
+<a id="batched-checklists"></a>
 **Batched checklists (the lean ensemble, GSTA-167 part 2).** On zero-risk light
 code (`brief=light-reliability`: `REVIEW_CLASS: code`, `depth=light`, step depth
 `light`, zero risk signals or classifier errors, no forced Security, no targeted
-classes), one specialist subagent reads `testing-reliability.md` (plus
-`reliability.md` when runtime is above 0, omitting Security and the Red Team
+classes), the batched specialist reads `testing-reliability.md` (plus
+`reliability.md` only when runtime is above 0, omitting Security and the Red Team
 prompt), plus State-machines, Data-migration, API-contract and Design when scope
-asks. On
-every other code or gate diff (standard, full, gate, risk-class, targeted, or
-forced Security), it reads Testing and Security plus those scope-selected
-checklists (a forced checklist always joins). Maintainability, Performance and Simplification
-are read only when forced (`SKIP:` names them). The Red Team reads the batched
+asks. On every other batched code or gate diff (standard, full, gate, risk-class,
+targeted, or positive-runtime light with forced Security), it reads Testing and
+Security plus those scope-selected checklists (and any forced specialist joins
+at runtime above 0, standard, or full). At `light`, runtime 0 (docs, tests, or
+registered-output-only code), forcing any specialist (`--force`) dispatches each
+forced specialist individually at `medium` instead of the batched reader (keeping
+`brief=light-reliability` on zero-risk non-Security code specialists, and
+dropping it when Security is forced or a targeted class hits). Maintainability,
+Performance and Simplification are read only when forced (`SKIP:` names them). The Red Team reads the batched
 reader's merged findings. A free re-score of saved C and D findings lost 0 of
 the 29 blockers (handoffs/GSTA-167/lean-ensemble-rescore.md); the live round 5
 replay passed (L∘G1 found 24 of 29 blockers against the control's 21,
@@ -1414,8 +1419,11 @@ ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
    against `checkoutTree()` (`<HEAD^{tree} SHA> <checkout realpath>`,
    [`lib/review-stages.ts`](../lib/review-stages.ts)) and
    reports `bound`, `incomplete`, and `stale` stages (exiting 0 only when
-   `review_complete` is `true`: at least one mandatory stage bound on a clean
-   tree with collected findings cleanly judged). When one stage fails or stays
+   `review_complete` is `true`: at least one mandatory stage exists, the working
+   tree is clean, every mandatory stage is bound to that exact `checkoutTree()`
+   with no `incomplete` or `stale` stage, and collected findings are cleanly
+   judged — see [`review_loop.review_complete`](#what-the-receipt-records)).
+   When one stage fails or stays
    incomplete on an unchanged clean tree, `gstack-review-dispatch resume
    --manifest <file> --reader <reader>` re-renders and resumes only that reader
    without invalidating already-bound stages. Single-stage resume is capped at 1
