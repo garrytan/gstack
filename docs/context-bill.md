@@ -12,9 +12,9 @@ Generated deterministically by `bun --no-env-file --config=/dev/null bin/gstack-
 
 | Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body | Full run sum | Heaviest full run |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| **Core (`core`)** | 10 | 8.6 KB (~2,207 tok) | 89.4 KB (~21,936 tok) | ~2,733 tok | ~2,760 tok (`/office-hours`) | 1.2 MB (~315,857 tok) | ~94,862 tok (`/gstack-ship` (`ship`)) |
+| **Core (`core`)** | 10 | 8.6 KB (~2,207 tok) | 89.4 KB (~21,939 tok) | ~2,733 tok | ~2,760 tok (`/office-hours`) | 1.2 MB (~315,860 tok) | ~94,862 tok (`/gstack-ship` (`ship`)) |
 | **Opt-in (`opt-in`)** | 55 | 26.2 KB (~6,736 tok) | 1.1 MB (~282,682 tok) | ~4,421 tok | ~18,873 tok (`/design-review`) | 1.7 MB (~448,492 tok) | ~30,541 tok (`/plan-devex-review`) |
-| **Total shipped top-level catalog** | 65 | 34.8 KB (~8,943 tok) | 1.2 MB (~304,618 tok) | ~3,600 tok | ~18,873 tok (`/design-review`) | 2.9 MB (~764,349 tok) | ~94,862 tok (`/gstack-ship` (`ship`)) |
+| **Total shipped top-level catalog** | 65 | 34.8 KB (~8,943 tok) | 1.2 MB (~304,621 tok) | ~3,600 tok | ~18,873 tok (`/design-review`) | 2.9 MB (~764,352 tok) | ~94,862 tok (`/gstack-ship` (`ship`)) |
 
 Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 54 opt-in skills omitted), cutting passive session-start frontmatter by ~6,662 tok (74%) vs all 65 shipped top-level skills (pack membership alone: 10 core vs 65 total is ~6,736 tok, 75%).
 
@@ -118,7 +118,7 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/learn` | opt-in | 393 B (~98 tok) | 7.0 KB (~1,718 tok); +1.4 KB preamble | 17.8 KB (~4,574 tok); +1 section | ~17,180 tok | ~42,950 tok | pending counted run |
 | `/write-skill` | opt-in | 487 B (~122 tok) | 6.9 KB (~1,700 tok); +1.4 KB preamble | 10.1 KB (~2,495 tok); +1 ref | ~17,000 tok | ~42,500 tok | pending counted run |
 | `/ios-fix` | opt-in | 384 B (~96 tok) | 6.6 KB (~1,637 tok); +1.4 KB preamble | 6.6 KB (~1,637 tok) | ~16,370 tok | ~40,925 tok | pending counted run |
-| `/careful` | core | 781 B (~196 tok) | 5.4 KB (~1,307 tok) | 5.4 KB (~1,307 tok) | ~13,070 tok | ~32,675 tok | pending counted run |
+| `/careful` | core | 781 B (~196 tok) | 5.4 KB (~1,310 tok) | 5.4 KB (~1,310 tok) | ~13,100 tok | ~32,750 tok | pending counted run |
 | `/context-save` | opt-in | 327 B (~82 tok) | 4.9 KB (~1,196 tok) | 4.9 KB (~1,196 tok) | ~11,960 tok | ~29,900 tok | pending counted run |
 | `/freeze` | core | 991 B (~248 tok) | 4.3 KB (~1,057 tok) | 4.3 KB (~1,057 tok) | ~10,570 tok | ~26,425 tok | pending counted run |
 | `/guard` | opt-in | 1.4 KB (~361 tok) | 3.8 KB (~930 tok) | 3.8 KB (~930 tok) | ~9,300 tok | ~23,250 tok | pending counted run |

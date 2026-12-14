@@ -80,7 +80,7 @@ cache (`~/.cache`, `~/.npm` and the like), or a build artifact
 (`node_modules`, `dist`, `build`, `.next`, `.venv` and the like). So is a build folder of the
 repository (`build-debug`, `cmake-build-release`, `CMakeFiles`, `_build`, or anything inside a build
 or artifact folder) that git ignores and that holds no tracked file and no nested clone or worktree,
-when nothing runs before the delete. A path containing `..` is never scratch.
+when nothing runs before or beside the delete. A path containing `..` is never scratch.
 
 ## How it works
 
