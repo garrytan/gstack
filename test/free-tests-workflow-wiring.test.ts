@@ -587,17 +587,31 @@ describe('free-tests workflow wiring', () => {
     }
   });
 
-  test.skipIf(!Bun.which('bash'))('free-plan resolves the one runner and shard constant for every event, and validates dispatch overrides', () => {
+  test.skipIf(!Bun.which('bash'))('free-plan routes trusted runs to ubicloud-standard-8, forces untrusted/fork PRs to ubuntu-24.04, keeps lightweight jobs on ubuntu-24.04, and validates dispatch overrides', () => {
     const workflow = Bun.YAML.parse(source) as any;
     const planner = workflow.jobs['free-plan'];
     const plan = planner.steps.find((step: any) => step.id === 'plan');
-    expect(workflow.env.FREE_SUITE_RUNNER).toBe('ubuntu-24.04');
-    expect(workflow.jobs['quick-bun-default']['runs-on']).toBe('ubuntu-24.04');
+    expect(workflow.env.FREE_SUITE_RUNNER).toBe('ubicloud-standard-8');
+    expect(workflow.env.FREE_SUITE_JOBS).toBe('4');
+    expect(workflow.on.workflow_dispatch.inputs.free_runner).toMatchObject({ type: 'string', default: '' });
+    const lightweightJobs = ['trunk-dynamic-ci', 'reuse', 'docs-scope', 'docs-lane', 'free-plan', 'typecheck', 'quick-bun-default', 'free-tests'];
+    expect(Object.keys(workflow.jobs).sort()).toEqual([...lightweightJobs, 'free-suite', 'macos-named-regressions'].sort());
+    for (const id of lightweightJobs) {
+      expect(workflow.jobs[id]['runs-on'], id).toBe('ubuntu-24.04');
+    }
+    expect(workflow.jobs['macos-named-regressions']['runs-on']).toBe('macos-latest');
     expect(workflow.env.FREE_SUITE_SHARDS).toMatch(/^[1-9][0-9]?$/);
     expect(planner.outputs.runner).toBe('${{ steps.plan.outputs.runner }}');
     expect(workflow.jobs['free-suite']['runs-on']).toBe('${{ needs.free-plan.outputs.runner }}');
     expect(workflow.env.FREE_SUITE_JOBS).toMatch(/^[1-8]$/);
-    expect(plan.env).toEqual({ RUNNER_OVERRIDE: '${{ inputs.free_runner }}', SHARDS_OVERRIDE: '${{ inputs.free_shards }}', JOBS_OVERRIDE: '${{ inputs.free_jobs }}' });
+    expect(plan.env).toEqual({
+      RUNNER_OVERRIDE: '${{ inputs.free_runner }}',
+      SHARDS_OVERRIDE: '${{ inputs.free_shards }}',
+      JOBS_OVERRIDE: '${{ inputs.free_jobs }}',
+      EVENT_NAME: '${{ github.event_name }}',
+      PR_HEAD_REPO: '${{ github.event.pull_request.head.repo.full_name }}',
+      REPOSITORY: '${{ github.repository }}',
+    });
     expect(plan.run).not.toContain('${{');
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'free plan '));
     const bin = path.join(directory, 'bin');
@@ -606,34 +620,73 @@ describe('free-tests workflow wiring', () => {
     const toShell = (p: string) => p.split(path.sep).join('/');
     const resolve = (overrides: Record<string, string>) => {
       const output = path.join(directory, 'output');
+      const summaryFile = path.join(directory, 'summary');
       fs.writeFileSync(output, '');
+      fs.writeFileSync(summaryFile, '');
       const result = spawnSync('bash', ['-c', plan.run], {
-        env: { ...process.env, ...workflow.env, RUNNER_OVERRIDE: '', SHARDS_OVERRIDE: '', JOBS_OVERRIDE: '', ...overrides,
+        env: { ...process.env, ...workflow.env, RUNNER_OVERRIDE: '', SHARDS_OVERRIDE: '', JOBS_OVERRIDE: '',
+          EVENT_NAME: 'push', PR_HEAD_REPO: '', REPOSITORY: 'garrytan/gstack', ...overrides,
           PATH: `${toShell(bin)}:${process.env.PATH}`, RUNNER_TEMP: toShell(directory),
-          GITHUB_OUTPUT: toShell(output), GITHUB_STEP_SUMMARY: toShell(path.join(directory, 'summary')) },
+          GITHUB_OUTPUT: toShell(output), GITHUB_STEP_SUMMARY: toShell(summaryFile) },
         encoding: 'utf8', timeout: 5000,
       });
       const outputs = Object.fromEntries(fs.readFileSync(output, 'utf8').trim().split('\n').filter(Boolean).map(line => line.split(/=(.*)/s).slice(0, 2)));
+      const summary = fs.readFileSync(summaryFile, 'utf8');
       const args = fs.existsSync(path.join(directory, 'bun-args')) ? fs.readFileSync(path.join(directory, 'bun-args'), 'utf8') : '';
       fs.rmSync(path.join(directory, 'bun-args'), { force: true });
-      return { status: result.status, outputs, args };
+      return { status: result.status, outputs, args, summary };
     };
     try {
-      const unset = resolve({});
-      expect(unset.status).toBe(0);
-      expect(unset.outputs.runner).toBe(workflow.env.FREE_SUITE_RUNNER);
-      expect(unset.args).toContain(`--shards ${workflow.env.FREE_SUITE_SHARDS} --shard-jobs ${workflow.env.FREE_SUITE_JOBS}`);
-      const override = resolve({ RUNNER_OVERRIDE: 'ubicloud-standard-4', SHARDS_OVERRIDE: '16', JOBS_OVERRIDE: '3' });
+      // Trusted push to main and same-repo PR route free-suite shards to ubicloud-standard-8.
+      const pushMain = resolve({ EVENT_NAME: 'push', REPOSITORY: 'garrytan/gstack', PR_HEAD_REPO: '' });
+      expect(pushMain.status).toBe(0);
+      expect(pushMain.outputs.runner).toBe('ubicloud-standard-8');
+      expect(pushMain.args).toContain(`--shards ${workflow.env.FREE_SUITE_SHARDS} --shard-jobs ${workflow.env.FREE_SUITE_JOBS}`);
+      expect(pushMain.summary).toBe('');
+
+      const sameRepoPr = resolve({ EVENT_NAME: 'pull_request', REPOSITORY: 'garrytan/gstack', PR_HEAD_REPO: 'garrytan/gstack' });
+      expect(sameRepoPr.status).toBe(0);
+      expect(sameRepoPr.outputs.runner).toBe('ubicloud-standard-8');
+      expect(sameRepoPr.args).toContain(`--shards ${workflow.env.FREE_SUITE_SHARDS} --shard-jobs ${workflow.env.FREE_SUITE_JOBS}`);
+      expect(sameRepoPr.summary).toBe('');
+
+      // Untrusted fork PRs, deleted/null forks, empty repository, unknown events, and fork override attempts fail closed to ubuntu-24.04.
+      const untrustedCases: Array<Record<string, string>> = [
+        { EVENT_NAME: 'pull_request', REPOSITORY: 'garrytan/gstack', PR_HEAD_REPO: 'external-fork/gstack' },
+        { EVENT_NAME: 'pull_request', REPOSITORY: 'garrytan/gstack', PR_HEAD_REPO: 'garrytan/gstack-fork' },
+        { EVENT_NAME: 'pull_request', REPOSITORY: 'garrytan/gstack', PR_HEAD_REPO: '' },
+        { EVENT_NAME: 'pull_request', REPOSITORY: '', PR_HEAD_REPO: '' },
+        { EVENT_NAME: 'pull_request', REPOSITORY: 'garrytan/gstack', PR_HEAD_REPO: 'external-fork/gstack', RUNNER_OVERRIDE: 'ubicloud-standard-16' },
+        { EVENT_NAME: '', REPOSITORY: 'garrytan/gstack', PR_HEAD_REPO: 'garrytan/gstack' },
+        { EVENT_NAME: 'pull_request_target', REPOSITORY: 'garrytan/gstack', PR_HEAD_REPO: 'garrytan/gstack' },
+      ];
+      for (const untrusted of untrustedCases) {
+        const res = resolve(untrusted);
+        expect(res.status, JSON.stringify(untrusted)).toBe(0);
+        expect(res.outputs.runner, JSON.stringify(untrusted)).toBe('ubuntu-24.04');
+        expect(res.summary, JSON.stringify(untrusted)).toContain('forced to ubuntu-24.04');
+        expect(res.summary, JSON.stringify(untrusted)).not.toContain('Runner-sizing experiment');
+      }
+
+      // workflow_dispatch retains ubuntu-24.04 fallback and sizing overrides.
+      const dispatchDefault = resolve({ EVENT_NAME: 'workflow_dispatch' });
+      expect(dispatchDefault.status).toBe(0);
+      expect(dispatchDefault.outputs.runner).toBe('ubicloud-standard-8');
+
+      const ubuntuOverride = resolve({ EVENT_NAME: 'workflow_dispatch', RUNNER_OVERRIDE: 'ubuntu-24.04' });
+      expect(ubuntuOverride.status).toBe(0);
+      expect(ubuntuOverride.outputs.runner).toBe('ubuntu-24.04');
+      expect(ubuntuOverride.summary).toContain('Runner-sizing experiment');
+
+      const override = resolve({ EVENT_NAME: 'workflow_dispatch', RUNNER_OVERRIDE: 'ubicloud-standard-4', SHARDS_OVERRIDE: '16', JOBS_OVERRIDE: '3' });
       expect(override.status).toBe(0);
       expect(override.outputs.runner).toBe('ubicloud-standard-4');
       expect(override.args).toContain('--shards 16 --shard-jobs 3');
-      const ubuntuOverride = resolve({ RUNNER_OVERRIDE: 'ubuntu-24.04' });
-      expect(ubuntuOverride.status).toBe(0);
-      expect(ubuntuOverride.outputs.runner).toBe('ubuntu-24.04');
+
       const refusals: Record<string, string>[] = [{ RUNNER_OVERRIDE: 'ubuntu-latest' }, { RUNNER_OVERRIDE: 'ubicloud-standard-8 x' }, { SHARDS_OVERRIDE: '0' }, { SHARDS_OVERRIDE: '41' }, { SHARDS_OVERRIDE: '16; true' },
         { JOBS_OVERRIDE: '0' }, { JOBS_OVERRIDE: '9' }, { JOBS_OVERRIDE: '2; true' }, { JOBS_OVERRIDE: '-1' }];
       for (const bad of refusals) {
-        const refused = resolve(bad);
+        const refused = resolve({ EVENT_NAME: 'workflow_dispatch', ...bad });
         expect(refused.status, JSON.stringify(bad)).not.toBe(0);
         expect(refused.outputs.runner, JSON.stringify(bad)).toBeUndefined();
         expect(refused.args, JSON.stringify(bad)).toBe('');

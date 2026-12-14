@@ -43,7 +43,7 @@ on:
   workflow_dispatch:
     inputs:
       free_runner:
-        description: 'Runner-sizing experiments only: Linux runner for the free-suite shards (ubuntu-24.04 or ubicloud-standard-2, -4, -8 or -16; empty keeps FREE_SUITE_RUNNER). Never cite such a run as a PR or train Free Tests result.'
+        description: 'Runner-sizing experiments or fallback: Linux runner for the free-suite shards (ubuntu-24.04 or ubicloud-standard-2, -4, -8 or -16; empty keeps FREE_SUITE_RUNNER). Never cite a sizing experiment as a PR or train Free Tests result.'
         type: string
         default: ''
       free_shards:
@@ -58,8 +58,11 @@ on:
 # The one source of the free-suite runner, shard count and sub-shards per
 # shard. pull_request and push runs never see workflow_dispatch inputs, so
 # free-plan resolves these (or a dispatch override) into outputs and the plan
-# that free-suite reads. FREE_SUITE_JOBS is k in `--ci-plan --shard-jobs k`:
-# each shard runs min(k, its parallel files) sandboxed sub-shards side by side
+# that free-suite reads. Untrusted or fork pull requests (head.repo.full_name !=
+# github.repository, empty/deleted fork, or unknown event) fail closed onto free
+# GitHub-hosted ubuntu-24.04 so fork workloads never consume paid runners.
+# FREE_SUITE_JOBS is k in `--ci-plan --shard-jobs k`: each shard runs
+# min(k, its parallel files) sandboxed sub-shards side by side
 # (scripts/lib/shard-jobs.ts); the exclusive host-state shard stays one child.
 # FREE_SUITE_SETUP_SECONDS is a free-suite job's time outside the "Run free
 # suite" step. --ci-plan adds it to each shard's runner wall and flaky-retry
@@ -67,7 +70,7 @@ on:
 # before the runner can name a hung file. Measured over 110 free-suite jobs in
 # PR runs 41467261350..41478988224: p50 60 s, p90 80 s, max 142 s.
 env:
-  FREE_SUITE_RUNNER: ubuntu-24.04
+  FREE_SUITE_RUNNER: ubicloud-standard-8
   FREE_SUITE_SHARDS: '10'
   FREE_SUITE_JOBS: '4'
   FREE_SUITE_SETUP_SECONDS: '300'
@@ -258,6 +261,9 @@ jobs:
           RUNNER_OVERRIDE: ${{ inputs.free_runner }}
           SHARDS_OVERRIDE: ${{ inputs.free_shards }}
           JOBS_OVERRIDE: ${{ inputs.free_jobs }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
           runner="${RUNNER_OVERRIDE:-$FREE_SUITE_RUNNER}"
@@ -275,7 +281,23 @@ jobs:
             ''|*[!0-9]*) echo "::error::free_jobs '$jobs' is not a whole number"; exit 1 ;;
           esac
           if [ "$jobs" -lt 1 ] || [ "$jobs" -gt 8 ]; then echo "::error::free_jobs $jobs is outside 1-8"; exit 1; fi
-          if [ "$runner" != "$FREE_SUITE_RUNNER" ] || [ "$shards" != "$FREE_SUITE_SHARDS" ] || [ "$jobs" != "$FREE_SUITE_JOBS" ]; then
+          untrusted_pr=0
+          case "${EVENT_NAME:-}" in
+            push|workflow_dispatch) ;;
+            pull_request)
+              if [ -z "${REPOSITORY:-}" ] || [ -z "${PR_HEAD_REPO:-}" ] || [ "${PR_HEAD_REPO:-}" != "${REPOSITORY:-}" ]; then
+                untrusted_pr=1
+                runner="ubuntu-24.04"
+              fi
+              ;;
+            *)
+              untrusted_pr=1
+              runner="ubuntu-24.04"
+              ;;
+          esac
+          if [ "$untrusted_pr" -eq 1 ]; then
+            printf '%s\n' "- Untrusted or fork run: free-suite shards forced to ubuntu-24.04" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$runner" != "$FREE_SUITE_RUNNER" ] || [ "$shards" != "$FREE_SUITE_SHARDS" ] || [ "$jobs" != "$FREE_SUITE_JOBS" ]; then
             echo "- Runner-sizing experiment: $shards shards on $runner at $jobs sub-shards each (defaults $FREE_SUITE_SHARDS on $FREE_SUITE_RUNNER at $FREE_SUITE_JOBS); not a PR or train Free Tests result" >> "$GITHUB_STEP_SUMMARY"
           fi
           matrix=$(bun run scripts/test-free-shards.ts --ci-plan "$RUNNER_TEMP/free-plan.json" --shards "$shards" --shard-jobs "$jobs" --job-setup-seconds "$FREE_SUITE_SETUP_SECONDS")

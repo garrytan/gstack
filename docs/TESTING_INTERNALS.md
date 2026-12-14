@@ -198,10 +198,11 @@ legacy `--shards N --shard i` path keeps stable hash indices. Required CI uses
 one duration-packed `--ci-plan`, 10 ordinary `--ci-run` shards plus a separate
 exclusive-fixture shard, and a `--ci-verify` aggregate. CI shards still run on
 independent machines without ordering unrelated jobs. Three workflow-level
-constants in `free-tests.yml` set that size for every event: `FREE_SUITE_RUNNER`
-(`ubuntu-24.04`), `FREE_SUITE_SHARDS` (`'10'`) and `FREE_SUITE_JOBS`
+constants in `free-tests.yml` set that size for trusted runs: `FREE_SUITE_RUNNER`
+(`ubicloud-standard-8`), `FREE_SUITE_SHARDS` (`'10'`) and `FREE_SUITE_JOBS`
 (`'4'`, the [sub-shards](#sub-shards-inside-one-ci-job) each shard runs side by
-side), which `free-plan` resolves into the shards' runner, shard count and plan.
+side), which `free-plan` resolves into the shards' runner, shard count and plan
+while failing closed to `ubuntu-24.04` for untrusted or fork pull requests.
 GSTA-203 first chose 10 × `ubicloud-standard-8` at k = 4 by a 3-run A/B against
 20 × `ubicloud-standard-4` at k = 1 (the PR that set them has the table). GST-3303
 moved to `ubicloud-standard-16` at k = 8 once `test/review-pass.test.ts` was
@@ -215,8 +216,15 @@ In December 2026, `Free Tests` moved to GitHub-hosted `ubuntu-24.04` (4 vCPU,
 16 GB RAM, free for public repositories) at 10 shards and k = 3 (then k = 4 with
 stratified seeded/unseeded duration packing) to saturate all 4 vCPUs while
 staying inside the 20-job public concurrency cap at zero per-PR runner spend.
+When burst PR concurrency saturated that 20-job GitHub cap, only the heavy Linux
+`free-suite` shards returned to `ubicloud-standard-8` at 10 shards and k = 4
+for trusted same-repository pull requests and `main` pushes; lightweight jobs
+(`reuse`, `docs-scope`, `docs-lane`, `free-plan`, `typecheck`, `quick-bun-default`,
+`free-tests`) stay on `ubuntu-24.04`, and `free-plan` forces untrusted or fork
+pull requests (where `head.repo.full_name != github.repository`, empty/deleted
+fork, or unknown event) onto free `ubuntu-24.04`.
 A `workflow_dispatch` run may
-override them with `free_runner` (`ubuntu-24.04` or `ubicloud-standard-2`, `-4`, `-8` or `-16`),
+override them with `free_runner` (`ubuntu-24.04` as fallback, or `ubicloud-standard-2`, `-4`, `-8` or `-16`),
 `free_shards` (1–40) and `free_jobs` (1–8) for runner-sizing experiments only;
 its job summary says so, and it is never cited as a PR or train Free Tests result.
 Each `free-suite` job's GitHub timeout comes from the plan, not a fixed number
@@ -1697,8 +1705,9 @@ refresh to a maintainer.
   `windows-free-tests.yml`'s `record_durations` path, at two workers
   (`GSTACK_FREE_JOBS=2`, 120-minute job): at four, files that pass nightly failed
   under the load and the recording outran its old 30-minute job. The Linux
-  recorder runs on the same `ubuntu-24.04` image as `FREE_SUITE_RUNNER` (with a
-  75-minute timeout on 4 vCPUs). When either recording adds
+  recorder stays on free GitHub-hosted `ubuntu-24.04` (with a
+  75-minute timeout on 4 vCPUs), while trusted `free-suite` shards default to
+  `FREE_SUITE_RUNNER` (`ubicloud-standard-8`). When either recording adds
   or drops a test file, it force-updates the `bot/free-duration-seeds` branch,
   opens or refreshes one seed PR whose body states the ratchet result, and
   dispatches Free Tests, Windows Smoke and Quality gate on it. Those
