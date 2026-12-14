@@ -428,17 +428,19 @@ export async function advanceGeneric(env: TrainEnv, t: TrainRecord, lines: strin
   } finally { lease.release(); }
 }
 
-/** Settle unconfirmed workflow dispatches by nonce (found, or absent so the next build re-sends the same nonce); an interrupted command run is absent. */
+/** Settle unconfirmed workflow dispatches by nonce (found, or absent so the next build re-sends the same nonce); an interrupted command run is absent. An absent workflow attempt is re-read on later builds too: GitHub indexed dispatches late through the 2026-12-02 Actions incident, so a run that shows up late is adopted here, before the two-sends-per-prefix limit can refuse the third send. */
 function reconcile(env: TrainEnv, slug: string, t: TrainRecord): void {
   for (const a of attemptsOf(t)) {
-    if (a.state !== 'dispatching' && a.state !== 'unknown') continue;
     if (a.workflow === 'command') {
+      if (a.state !== 'dispatching' && a.state !== 'unknown') continue;
       if (commandLive(a, env.train.gates?.[a.gate ?? -1])) continue;
       a.state = 'absent'; effect(t, `command run ${a.id} was interrupted; it runs again`); save(env, t, a); continue;
     }
+    if (a.state !== 'dispatching' && a.state !== 'unknown' && a.state !== 'absent') continue;
     const runs = listDispatchRuns(a.workflow, execFor(env.ctx), slug, 100);
     if (!runs) continue;
     const hit = runForNonce(runs, a.nonce);
+    if (!hit && a.state === 'absent') continue;
     a.state = hit ? 'dispatched' : 'absent';
     a.run = hit ? { id: hit.databaseId, url: hit.url } : null;
     effect(t, `reconciled ${a.id} (nonce ${a.nonce}): ${hit ? `run ${hit.databaseId}` : 'absent'}`);

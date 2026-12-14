@@ -508,6 +508,26 @@ function gh(args: string[], timeoutMs = 60_000, encoding: 'utf8' | 'latin1' = 'u
 /** One `gh api` read on this repository's own data, receipted like every read here. */
 export function ghApiJson<T>(apiPath: string): T { return JSON.parse(gh(['api', apiPath])) as T; }
 
+/** How many newest pages of a workflow's unfiltered run list the late-index fallback walks at most (each 100 runs). */
+export const RUNS_FALLBACK_PAGES = 5;
+
+/**
+ * The head_sha filter can return total_count 0 while the unfiltered list shows the runs: GitHub indexed
+ * dispatches late through the 2026-12-02 Actions incident (githubstatus 121bhnw0ptrb). When the filtered
+ * read is empty, walk the unfiltered list's newest pages client-side until one carries the sha. Pagination
+ * is newest-first, so newer runs of the same head were already seen when the first hit page is returned;
+ * the bounded walk keeps an incident-shaped empty answer from paginating the whole run history.
+ */
+export function runsForHeadWithFallback(filtered: () => ApiRun[], recentPage: (page: number) => ApiRun[], sha: string): ApiRun[] {
+  const runs = filtered();
+  if (runs.length) return runs;
+  for (let page = 1; page <= RUNS_FALLBACK_PAGES; page++) {
+    const hits = recentPage(page).filter(r => r.head_sha === sha);
+    if (hits.length) return hits;
+  }
+  return [];
+}
+
 /** The gh- and git-backed dependencies for `repo`, reading trees in `repoRoot` (fetching a missing head from origin once). */
 export function ghRunDeps(repo: string, repoRoot: string): RunDeps {
   const json = <T>(p: string): T => JSON.parse(gh(['api', p]));
@@ -515,7 +535,11 @@ export function ghRunDeps(repo: string, repoRoot: string): RunDeps {
   const all = <T>(p: string, key: string): T[] => gh(['api', '--paginate', p, '--jq', `.${key}[]`]).split('\n').filter(Boolean).map(l => JSON.parse(l) as T);
   return {
     run: id => json<ApiRun>(`repos/${repo}/actions/runs/${id}`),
-    runsForHead: (workflow, sha) => all<ApiRun>(`repos/${repo}/actions/workflows/${workflow}/runs?head_sha=${sha}&per_page=100`, 'workflow_runs'),
+    runsForHead: (workflow, sha) => runsForHeadWithFallback(
+      () => all<ApiRun>(`repos/${repo}/actions/workflows/${workflow}/runs?head_sha=${sha}&per_page=100`, 'workflow_runs'),
+      page => JSON.parse(gh(['api', `repos/${repo}/actions/workflows/${workflow}/runs?per_page=100&page=${page}`, '--jq', '.workflow_runs[]'])) as ApiRun[],
+      sha,
+    ),
     // A long rerun attempt's 100-job page can outlast a proxy's ~10 s cutoff (GST-2215): read 50 per page, and after a 5xx read the whole list once more at 25. A failed page throws, so a partial list never counts.
     jobs: (id, attempt) => {
       const read = (n: number) => all<ApiJob>(`repos/${repo}/actions/runs/${id}/attempts/${attempt}/jobs?per_page=${n}`, 'jobs');

@@ -6,7 +6,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { ghRunDeps, parseRunReceipt, parseRunRef, runInventory, runProfileErrors, runReceiptFields, uncoveredFiles, verifyFromRun, verifyRun, type ApiJob, type ApiRun, type RunDeps, type RunProfile, type TreeRecord } from '../lib/run-evidence';
+import { ghRunDeps, parseRunReceipt, parseRunRef, runInventory, runProfileErrors, runReceiptFields, runsForHeadWithFallback, uncoveredFiles, verifyFromRun, verifyRun, type ApiJob, type ApiRun, type RunDeps, type RunProfile, type TreeRecord } from '../lib/run-evidence';
 
 const REPO = 'garrytan/gbrain';
 const HEAD = 'a'.repeat(40);
@@ -601,5 +601,30 @@ describe('a workflow_dispatch run whose gate skipped every job of a platform pro
     for (const [want, v] of cases) expect([want, outcome(v)]).toEqual([want, want]);
     const mixed = verify(skippedAll({ jobs: [{ id: 7, name: 'changes', conclusion: 'success' }, { name: 'full-suite', conclusion: 'success' }, { name: MAC, conclusion: 'skipped' }], artifact: { ...(world().artifact as TreeRecord), os: 'macOS' } }), { profile: { ...ALL, jobs: ['full-suite', MAC] } });
     expect(mixed.ok && [mixed.evidence.tests, mixed.evidence.gate_skipped]).toEqual([12, undefined]);
+  });
+});
+
+// Value: protects=record-ci and every runsForHead caller through the 2026-12-02 Actions incident (githubstatus 121bhnw0ptrb), when actions/runs?head_sha= returned total_count 0 for every commit pushed in the window while the unfiltered list showed the completed runs; fails_when=a non-empty filtered read also reads unfiltered pages, the fallback paginates past the first page carrying the sha, or a head the unfiltered list never shows counts as runs
+describe('runsForHeadWithFallback', () => {
+  const at = (id: number, sha: string): ApiRun => ({ id, run_attempt: 1, status: 'completed', conclusion: 'success', event: 'workflow_dispatch', head_sha: sha });
+  const OTHER = 'c'.repeat(40);
+
+  test('a non-empty filtered read is returned as is, with no unfiltered page read', () => {
+    const filtered = [at(2, HEAD)];
+    let pages = 0;
+    expect(runsForHeadWithFallback(() => filtered, () => { pages++; return []; }, HEAD)).toEqual(filtered);
+    expect(pages).toBe(0);
+  });
+
+  test('an empty filtered read falls back to the newest unfiltered pages and stops at the first page carrying the sha', () => {
+    const pages = [[at(5, OTHER)], [at(4, HEAD), at(3, HEAD)], [at(2, HEAD)]];
+    let read = 0;
+    const hits = runsForHeadWithFallback(() => [], () => pages[read++]!, HEAD);
+    expect(hits.map(r => r.id)).toEqual([4, 3]);
+    expect(read).toBe(2);
+  });
+
+  test('a head the unfiltered list never shows stays an empty answer', () => {
+    expect(runsForHeadWithFallback(() => [], () => [at(1, OTHER)], HEAD)).toEqual([]);
   });
 });

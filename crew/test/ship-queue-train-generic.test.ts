@@ -20,7 +20,7 @@ import { pushMatchesPrefix, workflowFacts } from '../lib/ship-queue-train-init';
 import { fixesBaseRedCases } from '../lib/ship-queue-train-cli';
 import type { TrainSlot } from '../lib/ship-queue-train-record';
 import { BASE_POLICY, cleanup } from '../../test/helpers/restamp-fixture';
-import { line, nonceOf, openPr, queue, readyReceipt, repoKey, shippedBody, trainFixture, trainJson, TRAIN_POLICY, type TrainFixture } from '../../test/helpers/ship-queue-train-fixture';
+import { dispatches, line, nonceOf, openPr, queue, readyReceipt, repoKey, shippedBody, trainFixture, trainJson, TRAIN_POLICY, type TrainFixture } from '../../test/helpers/ship-queue-train-fixture';
 import { runBin } from '../../test/helpers/restamp-fixture';
 
 const WORKFLOWS_GATE = { kind: 'workflows', workflows: ['ci.yml'], required_jobs: ['ci.yml/test', 'ci.yml/lint'] };
@@ -665,6 +665,34 @@ describe('review pass 1 voices: dispatch bound, lease, output tail, post-merge c
     const sent = fx.read().log.filter(l => l.cmd === 'workflow run').map(l => (l.inputs as any).nonce);
     expect(sent.length).toBeLessThanOrEqual(6);
     for (const n of new Set(sent)) expect(sent.filter(x => x === n).length).toBeLessThanOrEqual(2);
+  }, 300_000);
+
+  // Value: protects=a train stranded by the 2026-12-02 Actions incident (githubstatus 121bhnw0ptrb), when GitHub indexed dispatches late: the attempts were reconciled absent, the two-sends-per-prefix limit refused a third send, and nothing re-read an absent attempt; fails_when=train status re-adopts a late-indexed run, the verdicts it green with no third send, or a never-appearing run keeps the two-send bound
+  test('a dispatch GitHub indexed late is re-adopted from an absent attempt: status reconciles it and the train verdicts with no third send', () => {
+    const { fx, pins } = genericTrain();
+    fx.write(d => { d.rules['ci.yml'] = { silent: true } as never; });
+    const nonce = nonceOf(queue(fx, ['train', 'build', '--prs', pins]).out);
+    const watched = queue(fx, ['train', 'watch', '--train', nonce, '--timeout', '120']);
+    expect(watched.err, watched.out).toContain('(QUEUE_TRAIN_DISPATCH_UNKNOWN)');
+    // The runs exist on GitHub; the listing just did not show them in the window. Index them late, green on their prefix refs.
+    const sent = dispatches(fx, 'ci.yml');
+    expect(sent.length).toBeGreaterThan(0);
+    fx.write(d => {
+      for (const [i, l] of sent.entries()) {
+        d.runs.push({ databaseId: 9000 + i, workflow: 'ci.yml', headBranch: (l as any).ref,
+          headSha: fx.repo.git('--git-dir', fx.repo.origin, 'rev-parse', 'refs/heads/' + (l as any).ref),
+          status: 'completed', conclusion: 'success', url: 'https://example.invalid/runs/' + (9000 + i),
+          event: 'workflow_dispatch', displayTitle: 'E2E Evals [eval-bg ' + (l as any).inputs.nonce + ']' });
+      }
+    });
+    const status = queue(fx, ['train', 'status', '--train', nonce]);
+    expect(status.status, status.err + status.out).toBe(EXIT.ok);
+    expect(status.out.match(/state=dispatched/g)?.length).toBe(sent.length);
+    const before = fx.read().log.filter(l => l.cmd === 'workflow run').length;
+    const verdict = queue(fx, ['train', 'verdict', '--train', nonce]);
+    expect(verdict.status, verdict.err + verdict.out).toBe(EXIT.ok);
+    expect(line(verdict.out, 'VERDICT:')).toBe('VERDICT: GREEN train ' + nonce + ' landable=2/2');
+    expect(fx.read().log.filter(l => l.cmd === 'workflow run')).toHaveLength(before);
   }, 300_000);
 
   test('a held lease refuses build and verdict with nothing sent; a dead holder\'s lease is taken over', () => {

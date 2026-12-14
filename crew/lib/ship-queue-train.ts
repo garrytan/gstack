@@ -618,13 +618,20 @@ export function trainStatus(ctx: QueueContext, o: { train?: string }): TrainOut 
   for (const t of trains) {
     lines.push(...describe(t));
     for (const a of attemptsOf(t)) {
-      if (slug && a.workflow !== 'command' && (a.state === 'dispatching' || a.state === 'unknown')) {
+      // An absent workflow attempt is re-read too: GitHub indexed dispatches late through the 2026-12-02 Actions
+      // incident, so a run that shows up late is adopted here as an unknown attempt already is, and a
+      // dispatch-absent train whose gate attempt was adopted continues instead of being stranded.
+      if (slug && a.workflow !== 'command' && (a.state === 'dispatching' || a.state === 'unknown' || a.state === 'absent')) {
         const runs = listDispatchRuns(a.workflow, exec, slug, 100);
         const hit = runs ? runForNonce(runs, a.nonce) : null;
-        if (runs) {
+        if (runs && (hit || a.state !== 'absent')) {
           a.state = hit ? 'dispatched' : 'absent';
           a.run = hit ? asRun(hit) : null;
           if (t.state === 'dispatch-unknown') t.state = hit ? (a.purpose === 'bisect' ? 'red' : 'gate-pending') : 'dispatch-absent';
+          else if (t.state === 'dispatch-absent' && hit && a.purpose !== 'bisect') {
+            const gates = attemptsOf(t).filter(x => x.purpose === 'gate');
+            if (gates.at(-1) === a) t.state = 'gate-pending';
+          }
           effect(t, `status reconciled ${a.id} (nonce ${a.nonce}): ${hit ? `run ${hit.databaseId}` : 'absent'}`);
           save(env, t, a);
         }
