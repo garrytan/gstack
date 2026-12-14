@@ -1,0 +1,33 @@
+{
+  "provenance": {
+    "run": "Monday periodic census run 49225447415 (2026-12-14, main @ 48c50b7acc02, paid-slice-28-a1 plan-design-finding-floor)",
+    "note": "pending Step 0D focus menu with inline opening-sentence plan ownership (landing-page plan (PLAN.md)) instead of a Project/branch/task: line, plus a third option (Persuasion + hierarchy) whose description narrows (Focus on Pass 1 (IA/CTA/proof) and Pass 4 (slop).): floorAssessment classified it setup and pickDesignFocusAll returned null, causing a 608s timeout",
+    "floorAssessment": {
+      "kind": "setup",
+      "seedQuote": "",
+      "questionQuote": "",
+      "optionIndex": null,
+      "optionQuote": "",
+      "reason": "The current question is about review focus (all 7 dimensions versus a narrower area), which is a review-mode setup choice; it cites real layout problems but does not pose a specific defect for the user to resolve, so it is not a finding."
+    }
+  },
+  "question": {
+    "question": "I rated the landing-page plan (PLAN.md) 2/10 on design completeness. The biggest gaps: everything is center-aligned, including body copy; the h1 sits only 8px above the subhead; the CTA has the same weight as 'Learn more' next to it; and no sections, copy, proof, tokens, states, responsive behavior or accessibility are specified. Next I'll generate visual mockups, then review all 7 dimensions. Do you want me to focus on specific areas instead?\n\nRecommendation: review all 7, because the hero problems connect to type, spacing and accessibility decisions that are also missing.",
+    "header": "Focus",
+    "multiSelect": false,
+    "options": [
+      {
+        "label": "All 7 dimensions (recommended)",
+        "description": "Full review: info architecture, states, journey, AI slop, design system, responsive/a11y, unresolved decisions."
+      },
+      {
+        "label": "Hero layout only",
+        "description": "Limit the review to the three stated layout decisions."
+      },
+      {
+        "label": "Persuasion + hierarchy",
+        "description": "Focus on Pass 1 (IA/CTA/proof) and Pass 4 (slop)."
+      }
+    ]
+  }
+}

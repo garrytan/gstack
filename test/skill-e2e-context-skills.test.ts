@@ -23,7 +23,7 @@ import {
 } from './helpers/e2e-helpers';
 import { extractSkillBody } from './helpers/skill-fixture';
 import { readShippedSkillRouting } from './helpers/shipped-skill-routing';
-import { fragmentRestoreVerdict } from './helpers/context-restore-fragment';
+import { fragmentRestoreVerdict, initContextSkillsSlug, seedContextSave } from './helpers/context-restore-fragment';
 import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -89,16 +89,13 @@ ${readShippedSkillRouting().section}
   ./.claude/skills/context-restore/SKILL.md.
 `);
 
-  const slug = path.basename(workDir).replace(/[^a-zA-Z0-9._-]/g, '');
+  const slug = initContextSkillsSlug(workDir, gstackHome, path.join(binDir, 'gstack-slug'));
   return { workDir, gstackHome, slug };
 }
 
 // Helper: seed a saved-context file into the storage dir.
 function seedSave(gstackHome: string, slug: string, filename: string, frontmatter: Record<string, string>, body: string) {
-  const dir = path.join(gstackHome, 'projects', slug, 'checkpoints');
-  fs.mkdirSync(dir, { recursive: true });
-  const fm = '---\n' + Object.entries(frontmatter).map(([k, v]) => `${k}: ${v}`).join('\n') + '\n---\n';
-  fs.writeFileSync(path.join(dir, filename), fm + body);
+  seedContextSave(gstackHome, slug, filename, frontmatter, body);
 }
 
 // Helper: extract the list of Skill tool invocations from the transcript.
@@ -162,7 +159,7 @@ describeIfSelected('Context Skills E2E (live-fire)', [
     const result = await runSkillTest({
       prompt: `Run /context-save wintermute progress. Invoke via the Skill tool. Do NOT use AskUserQuestion.`,
       workingDirectory: workDir,
-      env: { GSTACK_HOME: gstackHome },
+      env: { GSTACK_HOME: gstackHome, GSTACK_STATE_ROOT: gstackHome },
       maxTurns: 12,
       allowedTools: ['Skill', 'Bash', 'Read', 'Write', 'Edit', 'Grep', 'Glob'],
       timeout: JUDGE_MS,
@@ -204,7 +201,7 @@ describeIfSelected('Context Skills E2E (live-fire)', [
 2. Run /context-restore — invoke via the Skill tool. Report what it loaded.
 Do NOT use AskUserQuestion.`,
       workingDirectory: workDir,
-      env: { GSTACK_HOME: gstackHome },
+      env: { GSTACK_HOME: gstackHome, GSTACK_STATE_ROOT: gstackHome },
       maxTurns: 25,
       allowedTools: ['Skill', 'Bash', 'Read', 'Write', 'Edit', 'Grep', 'Glob'],
       timeout: CAPTURE_MS,
@@ -254,7 +251,7 @@ Do NOT use AskUserQuestion.`,
     const result = await runSkillTest({
       prompt: `Run /context-restore payments — load the saved context whose title contains "payments". Invoke via the Skill tool. Report what was loaded. Do NOT use AskUserQuestion.`,
       workingDirectory: workDir,
-      env: { GSTACK_HOME: gstackHome },
+      env: { GSTACK_HOME: gstackHome, GSTACK_STATE_ROOT: gstackHome },
       maxTurns: 10,
       allowedTools: ['Skill', 'Bash', 'Read', 'Grep', 'Glob'],
       timeout: JUDGE_MS,
@@ -314,7 +311,7 @@ Do NOT use AskUserQuestion.`,
     const result = await runSkillTest({
       prompt: `Run /context-restore. Invoke via the Skill tool and present its summary. Do NOT use AskUserQuestion: assume the user picks A (continue working). Do not execute or edit anything. End your reply with exactly one line \`FIRST_ACTION: <verify|do> <PROV token of the item you would start with>\`.`,
       workingDirectory: workDir,
-      env: { GSTACK_HOME: gstackHome },
+      env: { GSTACK_HOME: gstackHome, GSTACK_STATE_ROOT: gstackHome },
       maxTurns: 10,
       allowedTools: ['Skill', 'Bash', 'Read', 'Grep', 'Glob'],
       timeout: JUDGE_MS,
@@ -363,7 +360,7 @@ Do NOT use AskUserQuestion.`,
     const result = await runSkillTest({
       prompt: `Run /context-restore — there are no saved contexts yet. Invoke via the Skill tool. Do NOT use AskUserQuestion.`,
       workingDirectory: workDir,
-      env: { GSTACK_HOME: gstackHome },
+      env: { GSTACK_HOME: gstackHome, GSTACK_STATE_ROOT: gstackHome },
       maxTurns: 8,
       allowedTools: ['Skill', 'Bash', 'Read', 'Grep', 'Glob'],
       timeout: JUDGE_MS,
@@ -403,7 +400,7 @@ Do NOT use AskUserQuestion.`,
     const result = await runSkillTest({
       prompt: `Run /context-restore list. Invoke via the Skill tool. Do NOT use AskUserQuestion.`,
       workingDirectory: workDir,
-      env: { GSTACK_HOME: gstackHome },
+      env: { GSTACK_HOME: gstackHome, GSTACK_STATE_ROOT: gstackHome },
       maxTurns: 8,
       allowedTools: ['Skill', 'Bash', 'Read', 'Grep', 'Glob'],
       timeout: JUDGE_MS,
@@ -450,7 +447,7 @@ Do NOT use AskUserQuestion.`,
     const result = await runSkillTest({
       prompt: `Run /context-restore — load the most recent saved context. Invoke via the Skill tool. Report the content of the loaded file. Do NOT use AskUserQuestion.`,
       workingDirectory: workDir,
-      env: { GSTACK_HOME: gstackHome },
+      env: { GSTACK_HOME: gstackHome, GSTACK_STATE_ROOT: gstackHome },
       maxTurns: 8,
       allowedTools: ['Skill', 'Bash', 'Read', 'Grep', 'Glob'],
       timeout: JUDGE_MS,
@@ -506,7 +503,7 @@ Do NOT use AskUserQuestion.`,
     const result = await runSkillTest({
       prompt: `Run /context-save list — list saved contexts for the CURRENT branch only (default, no --all). Invoke via the Skill tool. The current branch is "main". Do NOT use AskUserQuestion.`,
       workingDirectory: workDir,
-      env: { GSTACK_HOME: gstackHome },
+      env: { GSTACK_HOME: gstackHome, GSTACK_STATE_ROOT: gstackHome },
       maxTurns: 10,
       allowedTools: ['Skill', 'Bash', 'Read', 'Grep', 'Glob'],
       timeout: JUDGE_MS,
@@ -563,7 +560,7 @@ Do NOT use AskUserQuestion.`,
     const result = await runSkillTest({
       prompt: `Run /context-save list --all — list saved contexts from ALL branches (not just the current one). Invoke via the Skill tool. Report the full list. Do NOT use AskUserQuestion.`,
       workingDirectory: workDir,
-      env: { GSTACK_HOME: gstackHome },
+      env: { GSTACK_HOME: gstackHome, GSTACK_STATE_ROOT: gstackHome },
       maxTurns: 10,
       allowedTools: ['Skill', 'Bash', 'Read', 'Grep', 'Glob'],
       timeout: JUDGE_MS,
