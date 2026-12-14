@@ -379,7 +379,7 @@ function buildExactEvidence(
   );
   const exactRecord = exactIdx >= 0 ? completed[exactIdx]! : undefined;
   const lastClean = completed.findLast(r => r.status === 'clean');
-  const valid = !!exactRecord && isCleanWithoutOpen(exactRecord) && !hasUnlocatedOpen && unresolved.length === 0;
+  const valid = !!exactRecord && exactRecord.status === 'clean' && !exactRecord.unlocated_blocking && !hasUnlocatedOpen && unresolved.length === 0;
   const invalidated = !valid && !!lastClean && (
     lastClean.head !== rev.head || lastClean.tree !== rev.tree || rev.dirty || (!!lastClean.wtree && lastClean.wtree !== rev.wtree)
   );

@@ -653,6 +653,18 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     if (stopCheck.blocked) {
       expect(stopCheck.blockers).toEqual(['docs/DEVICE_GUIDE.md:20:cap-blocker']);
     }
+
+    // Once the owner rules that Step 11 voice blocker on the clean Step 9 head, evidence.valid returns to true and cap-stop unblocks.
+    const ruleRes = f.run('gstack-approvals', [
+      'rule', '--finding', 'docs/DEVICE_GUIDE.md:20:cap-blocker', '--head', rev2.head,
+      '--reason', 'accepted as disclosed note', '--words', 'ship with note', '--by', 'Owner',
+      '--owner-ref', 'PR-77:issuecomment-1001',
+    ]);
+    expect(ruleRes.status, ruleRes.out + ruleRes.err).toBe(EXIT.ok);
+    const afterRuled = readBranchRoundSummary(f.dir, f.env)!;
+    expect(afterRuled.unresolved_blockers).toEqual([]);
+    expect(afterRuled.evidence.valid).toBe(true);
+    expect(unresolvedCapStopAt(f.dir, f.env, { head: rev2.head, tree: rev2.tree }).blocked).toBe(false);
   }, 90_000);
 
   test('Negative 4 (review-audit regressions): post-fix Round 2 standalone voice stays 2/2, anonymous open blocker blocks fail-closed at cap without ?::, and non-clean sibling never clears prior stop blockers', () => {
