@@ -33,6 +33,7 @@ import { resultLine } from '../lib/result-codes';
 import { parsePlanLine, publicPlanLine, resolvePlan } from '../lib/plan-record';
 import { TEST_LANE_EXCEPTION_SCOPE, testLaneExceptionRow } from '../lib/test-lane-exception';
 import { GATE_DISPOSITION_SCOPE, GATE_SOURCE, gateDispositionRow, gateDispositions, gateDispositionText, ONE_LINE, recordGateDisposition, validGateId } from '../lib/gate-dispositions';
+import { checkOutcomeRetry, readOutcomeRows, recordOutcome } from '../lib/outcome-lifecycle';
 
 const HELP = `gstack-approvals — the per-thread approval record (capy/skill/gstack/captain.md)
 
@@ -81,6 +82,19 @@ const HELP = `gstack-approvals — the per-thread approval record (capy/skill/gs
           resolve a Plan line against every branch's approval record; PLAN: … and exit 0, or the refusal code and exit 3
   list    [--json]
   sync                            re-mirror the record (GSTACK_APPROVALS_DIR, the Captain's drive approvals/, or the project-user Drive)
+  outcome record|close|check-retry|show
+          record or verify two-level parent outcomes on a cap stop (docs/ship-policy.md#two-level-anti-shelving):
+          record:      --parent <id> --status implementation_rejected|temporarily_blocked
+                       --path path_a_ruled_finish|path_b_reproducer_retry --owner <who>
+                       --checkpoint <future ISO-8601 <= 90d> --evidence <ref>
+                       [--mechanism <text>] [--next-step <text>] [--target-head <sha>]
+                       [--stop-kind code|plan] [--stop-run <id>] [--pr <n>] [--base <ref>] [--json]
+          close:       --parent <id> --owner <who> --evidence <ref> --rationale <one line>
+                       --authority <non-gstack> --words <exact words>
+                       --dead-end empirical_falsification|two_failed_mechanisms|owner_cancelled|superseded_by:<id>
+                       [--owner-ref <thread>:<msg>] [--writeup <ref>] [--stop-kind code|plan] [--json]
+          check-retry: --parent <id> --mechanism <distinct hypothesis> --reproducer <ref> [--base <ref>] [--json]
+          show:        --parent <id> [--json]
   path                            print the record and mirror paths, and which rule chose the mirror
   Every command takes [--branch <name>] (default: the checked-out branch).
 
@@ -90,7 +104,7 @@ Example:
 
 ${exitTableHelp()}`;
 
-const VALUE_FLAGS = new Set(['--ask', '--words', '--by', '--scope', '--pending', '--outcome', '--date', '--source', '--branch', '--autoplan', '--stack', '--finding', '--reason', '--head', '--files', '--plan', '--gate-id', '--pr', '--kind', '--stop-run', '--findings', '--owner-ref']);
+const VALUE_FLAGS = new Set(['--ask', '--words', '--by', '--scope', '--pending', '--outcome', '--date', '--source', '--branch', '--autoplan', '--stack', '--finding', '--reason', '--head', '--files', '--plan', '--gate-id', '--pr', '--kind', '--stop-run', '--findings', '--owner-ref', '--parent', '--status', '--path', '--owner', '--checkpoint', '--evidence', '--mechanism', '--next-step', '--target-head', '--rationale', '--authority', '--dead-end', '--writeup', '--stop-kind', '--reproducer', '--base', '--rounds', '--cap']);
 
 function parse(args: string[]): { flags: Record<string, string>; bools: Set<string>; error?: string } {
   const flags: Record<string, string> = {};
@@ -109,9 +123,70 @@ function parse(args: string[]): { flags: Record<string, string>; bools: Set<stri
 
 function fail(cmd: string, e: RecordError): number {
   process.stderr.write(resultLine(`gstack-approvals ${cmd}`, e.code, e.message) + '\n');
-  if (e.code === 'APPROVAL_RECORD_INVALID' || e.code === 'APPROVAL_RULING_RUN_OPEN') return EXIT.usage;
+  if (e.code === 'APPROVAL_RECORD_INVALID' || e.code === 'APPROVAL_RULING_RUN_OPEN' || e.code === 'OUTCOME_RECORD_INVALID') return EXIT.usage;
   if (e.code === 'APPROVAL_RECORD_WRITE_FAILED' || e.code === 'APPROVAL_RECORD_UNAVAILABLE' || e.code === 'ARTIFACT_MALFORMED_JSONL') return EXIT.fail;
   return EXIT.refused;
+}
+
+function runOutcome(argv: string[]): number {
+  const [sub, ...rest] = argv;
+  if (!sub || sub === '--help' || sub === '-h') { process.stdout.write(HELP + '\n'); return sub ? EXIT.ok : EXIT.usage; }
+  const { flags, bools, error } = parse(rest);
+  if (error) { process.stderr.write(`gstack-approvals outcome ${sub}: ${error}\n`); return EXIT.usage; }
+  const json = bools.has('--json'), cwd = process.cwd(), env = process.env;
+  const intFlag = (k: string): number | undefined => {
+    if (flags[k] === undefined) return undefined;
+    const n = Number(flags[k]);
+    return Number.isInteger(n) && n >= 0 ? n : -1;
+  };
+  if (sub === 'record' || sub === 'close') {
+    const pr = intFlag('--pr'), rounds = intFlag('--rounds'), cap = intFlag('--cap');
+    if (pr === -1 || rounds === -1 || cap === -1) return fail(`outcome ${sub}`, { code: 'OUTCOME_RECORD_INVALID', message: '--pr, --rounds, and --cap must be non-negative integers' });
+    const stopKind = flags['--stop-kind'] as 'code' | 'plan' | undefined;
+    if (stopKind !== undefined && stopKind !== 'code' && stopKind !== 'plan') return fail(`outcome ${sub}`, { code: 'OUTCOME_RECORD_INVALID', message: '--stop-kind must be code or plan' });
+    const res = recordOutcome(cwd, env, {
+      parentId: flags['--parent'] ?? '',
+      status: sub === 'close' ? (flags['--status'] ?? 'objective_invalidated') : (flags['--status'] ?? ''),
+      path: sub === 'close' ? (flags['--path'] ?? 'path_c_abandon_supersede') : (flags['--path'] ?? ''),
+      owner: flags['--owner'] ?? '',
+      checkpoint: flags['--checkpoint'],
+      evidence: flags['--evidence'] ?? '',
+      mechanism: flags['--mechanism'],
+      nextStep: flags['--next-step'],
+      targetHead: flags['--target-head'],
+      rationale: flags['--rationale'],
+      authority: flags['--authority'],
+      words: flags['--words'],
+      ownerRef: flags['--owner-ref'],
+      deadEnd: flags['--dead-end'],
+      writeup: flags['--writeup'],
+      stopKind, stopRun: flags['--stop-run'], prNumber: pr, rounds, cap, base: flags['--base'], branch: flags['--branch'],
+    });
+    if ('code' in res) return fail(`outcome ${sub}`, res);
+    const r = res.record;
+    if (json) process.stdout.write(JSON.stringify({ record: r, skipped: res.skipped, file: res.loc.file, mirror: res.loc.mirror ?? null }) + '\n');
+    else process.stdout.write(`OUTCOME_RECORDED: id=${r.id} parent=${r.parent_outcome_id} status=${r.outcome_status} parent_state=${r.parent_state} path=${r.path} owner=${JSON.stringify(r.named_owner)}${r.next_checkpoint_utc ? ` checkpoint=${r.next_checkpoint_utc}` : ''}${res.skipped ? ' (already present)' : ''}\n`);
+    return res.mirrorError ? fail(`outcome ${sub}`, res.mirrorError) : EXIT.ok;
+  }
+  if (sub === 'check-retry') {
+    const res = checkOutcomeRetry(cwd, env, { parentId: flags['--parent'] ?? '', mechanism: flags['--mechanism'] ?? '', reproducer: flags['--reproducer'] ?? '', base: flags['--base'], branch: flags['--branch'] });
+    if ('code' in res) return fail('outcome check-retry', res);
+    if (json) process.stdout.write(JSON.stringify(res) + '\n');
+    else process.stdout.write(`OUTCOME_RETRY_ALLOWED: parent=${res.parentId} attempt=${res.attempt} prior_rejected=${res.priorRejected} mechanism=${JSON.stringify(res.mechanism)} reproducer=${JSON.stringify(res.reproducer)}\n`);
+    return EXIT.ok;
+  }
+  if (sub === 'show') {
+    const parentId = (flags['--parent'] ?? '').trim();
+    if (!parentId) return fail('outcome show', { code: 'OUTCOME_RECORD_INVALID', message: 'show needs --parent <id>' });
+    const rows = readOutcomeRows(cwd, env, parentId);
+    const latest = rows.at(-1) ?? null;
+    if (json) process.stdout.write(JSON.stringify({ parent_outcome_id: parentId, parent_state: latest?.parent_state ?? 'none', latest, rows }) + '\n');
+    else if (!latest) process.stdout.write(`OUTCOME: parent=${parentId} parent_state=none rows=0\n`);
+    else process.stdout.write(`OUTCOME: parent=${latest.parent_outcome_id} parent_state=${latest.parent_state} status=${latest.outcome_status} path=${latest.path} owner=${JSON.stringify(latest.named_owner)}${latest.next_checkpoint_utc ? ` checkpoint=${latest.next_checkpoint_utc}` : ''} evidence=${JSON.stringify(latest.preserved_evidence_ref)} rows=${rows.length}\n`);
+    return EXIT.ok;
+  }
+  process.stderr.write(`gstack-approvals outcome: unknown subcommand ${sub} (expected record|close|check-retry|show)\n`);
+  return EXIT.usage;
 }
 
 /** `import --stack`: every branch checked first, then the same rows (ids are branch-independent) written to each branch's record. */
@@ -152,6 +227,7 @@ const planText = (line: string) => (/^\s*Plan:/i.test(line) ? line.trim().replac
 function main(argv: string[]): number {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === '--help' || cmd === '-h') { process.stdout.write(HELP + '\n'); return cmd ? EXIT.ok : EXIT.usage; }
+  if (cmd === 'outcome') return runOutcome(rest);
   const { flags, bools, error } = parse(rest);
   if (error) { process.stderr.write(`gstack-approvals: ${error}\n${HELP}\n`); return EXIT.usage; }
   if (flags['--stack'] !== undefined) return importStack(cmd, flags, bools.has('--json'));

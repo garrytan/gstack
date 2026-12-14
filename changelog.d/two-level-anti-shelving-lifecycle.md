@@ -1,0 +1,3 @@
+### Added
+
+- **Two-level anti-shelving lifecycle on review-cap stops.** Added `gstack-approvals outcome` (`record`, `close`, `check-retry`, and `show`) backed by `lib/outcome-lifecycle.ts` so stopping an unsafe PR or plan at the two-round review cap keeps the parent objective open as `implementation_rejected` or `temporarily_blocked` with a named owner, bounded checkpoint, and preserved reproducer instead of silently shelving it. The review dispatch gate mechanically blocks fresh-PR cap resets carrying the same tree or patch-id, caps narrow ruled-edit finishes at one commit, and requires explicit rationale, authority, and dead-end proof before closing an objective as `objective_invalidated`.

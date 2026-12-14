@@ -330,7 +330,8 @@
     { "file": "browse/src/run-code-runner.ts", "movedFrom": "browse/src/run-code.ts (isolated worker subprocess lifecycle, deadline/RSS watchdog, health probe, and outcome finalization)" },
     { "file": "browse/src/run-code-cli.ts", "movedFrom": "(new: CLI preflight, stdin/file resolution, and strict non-replay HTTP transport for $B run-code)" },
     { "file": "lib/codex-persistent.ts", "movedFrom": "(new: fail-closed rollout-authoritative detector and atomic claim tracker for Codex Persistent mode)" },
-    { "file": "bin/gstack-codex-persistent-check.ts", "movedFrom": "(new: thin CLI entrypoint over lib/codex-persistent.ts)" }
+    { "file": "bin/gstack-codex-persistent-check.ts", "movedFrom": "(new: thin CLI entrypoint over lib/codex-persistent.ts)" },
+    { "file": "lib/outcome-lifecycle.ts", "movedFrom": "(new: two-level anti-shelving parent outcome lifecycle ledger and fresh-PR cap-reset / Path A guards)" }
   ],
   "residualFiles": [
     { "file": "scripts/test-free-shards.ts", "maxLines": 2361, "reason": "free lane policy after the shard engine took spawn, sandbox, logs, seeds and flags" },

@@ -2291,6 +2291,41 @@ class, the record read at `--range-base` (`--targeted-ran`) carries: the plan
 skips the reader and `gstack-ship-receipt write` accepts that record, printing
 `TARGETED_RULED:` and listing the rulings in `review_targeted.ruled_edits`.
 
+<a id="two-level-anti-shelving"></a>
+**Two-level anti-shelving lifecycle.** Reaching the two-round review cap stops an
+unsafe revision fail-closed (Level 1), without silently shelving the parent
+objective (Level 2). When an important PR or design plan stops at cap, record the
+parent outcome in `<state root>/projects/<slug>/outcomes/<key>.jsonl` (mirrored
+on Capy like approvals, secret-scanned, fixture-contained) via
+`gstack-approvals outcome`:
+
+- **`implementation_rejected`** (parent stays **open**): the revision failed
+  safety or correctness review, while the parent goal stays valid. Requires
+  `--parent`, non-gstack `--owner`, future ISO-8601 `--checkpoint` (`<= 90`
+  days), preserved `--evidence` (commit/reproducer/failing test), and either:
+  - **Path A (`path_a_ruled_finish`):** at most one narrow post-cap
+    [ruled-edits](#ruled-edits) finish on one exact target head. A second post-cap
+    edit head on the same branch refuses with `OUTCOME_PATH_A_EXHAUSTED`.
+  - **Path B (`path_b_reproducer_retry`):** retire the stopped PR and start a
+    fresh branch with a distinct mechanism backed by the preserved reproducer
+    (`gstack-approvals outcome check-retry`). Opening a fresh branch with the
+    same tree or patch-id (`product_patch_id` / `full_patch_id`) refuses in both
+    `check-retry` and `gstack-review-dispatch` (`OUTCOME_CAP_RESET_REFUSED`) so
+    the two-round cap is never reset.
+- **`temporarily_blocked`** (parent stays **open**): a code or `--stop-kind plan`
+  revision paused on an external dependency or architecture boundary; requires
+  owner, bounded future checkpoint, preserved evidence, and next unblock step.
+- **`objective_invalidated`** (parent closes via **Path C**
+  `path_c_abandon_supersede`): explicit abandonment or superseding via
+  `gstack-approvals outcome close`. Refuses (`OUTCOME_ABANDON_UNAPPROVED`) without
+  one-line `--rationale`, non-gstack `--authority`, exact `--words` (plus
+  `--owner-ref` during an open `/gstack-ship` run), and `--dead-end`
+  (`empirical_falsification`, `two_failed_mechanisms` requiring `>= 2` distinct
+  recorded rejections, `owner_cancelled`, or `superseded_by:<other-id>`).
+
+Level 2 outcome records never waive open blocking findings, clear
+`unresolvedCapStopAt`, reset review rounds, or override merge gates.
+
 <a id="security-findings-stay-private"></a>
 **Security findings stay private (GST-3076).** A PR body keeps every earlier
 version in its edit history, and a ruled, dispositioned, deferred or noted

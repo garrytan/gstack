@@ -5636,3 +5636,28 @@ These codes come from `scripts/ubicloud/ubi-runner.sh` (GST-1220). `RECOVERED`, 
 ### `STAGE_RESUME_STALE_TREE`
 
 **Meaning.** `HEAD^{tree}` changed or tracked working-tree edits exist since prior review stages were bound. Single-stage `gstack-review-dispatch resume` always requires the exact unchanged tree; `gstack-review-scope summary` and `gstack-ship-receipt write` carry cleanly bound stages forward only across proven `behavior=0` pure base merges (byte-identical PR diff) and/or Step 14.5 plain-docs-only updates via `lib/review-stage-carry.ts` and `lib/ship-receipt-depth.ts`, and fail closed on any other tree edit or dirty working tree. **Fix.** Commit or revert tracked working-tree changes and, while below the two-round branch cap, start a fresh review pass on the current committed tree (once two rounds are already recorded, dispatch stops with `PR_ROUND_CAP` for Captain/owner disposition).
+
+<a id="outcome-record-invalid"></a>
+### `OUTCOME_RECORD_INVALID`
+
+**Meaning.** `gstack-approvals outcome` rejected a parent-outcome record or Path B retry check because a required field is missing, malformed, a placeholder, owned by gstack, uses a past or >90-day checkpoint, or repeats an already rejected mechanism. **Fix.** Pass valid `--parent`, `--status`, `--path`, concrete non-gstack `--owner`, future ISO-8601 `--checkpoint` (<= 90 days), and preserved `--evidence` ref (see [two-level anti-shelving lifecycle](../../docs/ship-policy.md#two-level-anti-shelving)).
+
+<a id="outcome-cap-reset-refused"></a>
+### `OUTCOME_CAP_RESET_REFUSED`
+
+**Meaning.** A fresh branch or Path B retry carries the same tree or patch-id as a cap-stopped revision under this repository's outcome ledger. Opening a new PR with identical code cannot reset the two-round review cap. **Fix.** Retire the stopped PR, implement a distinct mechanism backed by the preserved reproducer, and verify eligibility with `gstack-approvals outcome check-retry --parent <id>`.
+
+<a id="outcome-path-a-exhausted"></a>
+### `OUTCOME_PATH_A_EXHAUSTED`
+
+**Meaning.** This cap-stopped branch already used its single narrow Path A ruled-edits finish on an earlier commit, so another post-cap edit on the same branch is refused. **Fix.** Retire the PR and take Path B (reproducer-first distinct mechanism on a fresh branch) or close the parent outcome explicitly via Path C (`gstack-approvals outcome close`).
+
+<a id="outcome-abandon-unapproved"></a>
+### `OUTCOME_ABANDON_UNAPPROVED`
+
+**Meaning.** Closing a parent outcome as `objective_invalidated` (Path C) lacked a concrete one-line `--rationale`, non-gstack `--authority`, authorizing `--words`, a valid `--dead-end` condition, or `--owner-ref` while a `/gstack-ship` run is open. **Fix.** Keep the parent outcome open (`implementation_rejected` or `temporarily_blocked`) or supply explicit rationale, authority, exact words, and dead-end proof.
+
+<a id="outcome-dead-end-unmet"></a>
+### `OUTCOME_DEAD_END_UNMET`
+
+**Meaning.** Either `--dead-end two_failed_mechanisms` was requested with fewer than two distinct rejected mechanisms recorded in the outcome ledger, or an open update / Path B retry targeted an already closed `objective_invalidated` parent outcome. **Fix.** Record distinct failed mechanisms (or cite `empirical_falsification`, `superseded_by:<id>`, or `owner_cancelled`) before closing, and obtain fresh owner approval before reviving a closed dead end.

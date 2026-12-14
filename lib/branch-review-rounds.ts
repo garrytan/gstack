@@ -18,6 +18,7 @@ import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin
 import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasPendingManifestVoices, hasStartedManifestVoices, hasVoiceRowAt, isGateClassManifest, isInFlightPass1Start, isSelfDeadlockCapRefusal, isSupersededCapRefusal, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, passIdMatchesRowPass, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowOpenBlockers, writeLedgerFileJson, type BranchVoiceSlot, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
 export { MAX_INCOMPLETE_RETRIES, type UnconsumedReviewStart } from './branch-review-starts';
 import { gateKey, readGateDispositions, type GateDisposition } from './gate-dispositions';
+import { checkOutcomeDispatchGuard } from './outcome-lifecycle';
 import { prExternalPriorRounds, prReviewHistory, stopRowTime } from './pr-review-history';
 import { remoteSlug } from './remote-identity';
 import { FULL_PASS_CAP } from './review-depth';
@@ -84,7 +85,7 @@ export interface DispatchGateOptions {
   out?: string; passId?: string; manifestPath?: string; stage?: string; role?: string;
   voicesOnly?: boolean; auditOnly?: boolean; isResume?: boolean; nextStep?: string;
   pass?: number; last?: 'none' | 'full'; priorRounds?: number; priorFull?: number;
-  blockingOpen?: boolean; branch?: string; summary?: BranchRoundSummary;
+  blockingOpen?: boolean; branch?: string; base?: string; summary?: BranchRoundSummary;
 }
 
 function git(cwd: string, args: string[], timeout = 15_000): string | null {
@@ -534,6 +535,9 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   const { retryable } = reconcileRounds(cwd, ledger, summary.review_log, rev);
 
   if (opts.auditOnly) return { allowed: true, mode: 'non-round', summary, lines: [] };
+
+  const outcomeGuard = checkOutcomeDispatchGuard(cwd, env, rev, { base: opts.base, nextStep: opts.nextStep });
+  if (outcomeGuard.blocked) return { allowed: false, mode: 'blocked', summary, reason: outcomeGuard.reason, lines: outcomeGuard.lines };
 
   const manifestFile = opts.manifestPath ?? (opts.out && fs.existsSync(path.join(opts.out, 'pass-manifest.json')) ? path.join(opts.out, 'pass-manifest.json') : undefined);
   const meta = readManifestMeta(manifestFile);
