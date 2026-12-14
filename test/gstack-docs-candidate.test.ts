@@ -282,8 +282,9 @@ describe('gstack-docs-candidate', () => {
     git(dir, 'checkout', '-qb', 'feature');
     fs.writeFileSync(path.join(dir, 'app.ts'), appLines.replace('a = 1', 'a = 2'));
     git(dir, 'commit', '-qam', 'branch change');
+    let snapCap = 0;
     const snap = (out: string, id: string, base: string, extra: string[] = []) =>
-      run(dir, 'snapshot', '--out', path.join(root, out), '--audit-id', id, '--mode', 'edit', '--base', base, '--docs', 'handbook', '--run', 'r1', ...extra);
+      run(dir, 'snapshot', '--out', path.join(root, out), '--audit-id', id, '--mode', 'edit', '--base', base, '--docs', 'handbook', '--run', 'r1', ...(extra.includes('--pre') ? [] : ['--broad-cap', path.join(stateDirFor(dir), `clean-cap-${++snapCap}.json`)]), ...extra);
     return { root, dir, snap };
   }
 
@@ -577,8 +578,9 @@ describe('gstack-docs-candidate', () => {
       fs.mkdirSync(path.join(dir, 'dist'), { recursive: true });
       fs.writeFileSync(path.join(dir, 'dist', 'generated.md'), '# Generated v1\n');
 
+      let docsCap = 0;
       const snapDocs = (out: string, id: string, docs: string, extra: string[] = []) =>
-        run(dir, 'snapshot', '--out', path.join(root, out), '--audit-id', id, '--mode', 'edit', '--base', 'main', '--docs', docs, '--run', 'r1', ...extra);
+        run(dir, 'snapshot', '--out', path.join(root, out), '--audit-id', id, '--mode', 'edit', '--base', 'main', '--docs', docs, '--run', 'r1', ...(extra.includes('--pre') ? [] : ['--broad-cap', path.join(stateDirFor(dir), `docs-cap-${++docsCap}.json`)]), ...extra);
 
       expect(snapDocs('a1.json', 'a1', 'handbook,dist/generated.md').status).toBe(0);
       git(dir, 'checkout', '-q', 'main');
@@ -632,8 +634,9 @@ describe('gstack-docs-candidate', () => {
       git(dir, 'add', '.gitignore', 'handbook/tracked-link.md', 'handbook/ignored-link.md');
       git(dir, 'commit', '-qm', 'add tracked symlinks');
 
+      let linkCap = 0;
       const snapDocs = (out: string, id: string, extra: string[] = []) =>
-        run(dir, 'snapshot', '--out', path.join(root, out), '--audit-id', id, '--mode', 'edit', '--base', 'main', '--docs', 'handbook', '--run', 'r1', ...extra);
+        run(dir, 'snapshot', '--out', path.join(root, out), '--audit-id', id, '--mode', 'edit', '--base', 'main', '--docs', 'handbook', '--run', 'r1', ...(extra.includes('--pre') ? [] : ['--broad-cap', path.join(stateDirFor(dir), `link-cap-${++linkCap}.json`)]), ...extra);
 
       expect(snapDocs('a1.json', 'a1').status).toBe(0);
       git(dir, 'checkout', '-q', 'main');

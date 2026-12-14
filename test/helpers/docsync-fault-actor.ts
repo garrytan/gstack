@@ -79,11 +79,11 @@ function stderrExcerpt(root: string, stderr: string): string {
  * Runs the installed `gstack-docs-candidate snapshot` (the section's Prepare helper) for the fixture selection
  * and returns the record it wrote, or throws a SnapshotFailure with a stable reason. `out` must not exist yet.
  */
-function installedSnapshot(s: DocsActorState, auditId: string, out: string): { record: DocsCandidateRecord; command: string } {
+function installedSnapshot(s: DocsActorState, auditId: string, out: string, stateRoot = path.join(s.root, '.gstack')): { record: DocsCandidateRecord; command: string } {
   const repo = path.join(s.root, 'repo');
   const argv = docsSnapshotArgv({ repo, skills: path.join(s.root, '.claude/skills/gstack'), invocation: path.join(s.root, 'ship-invocation.md') }, auditId, out);
   const run = spawnSync(argv[0]!, argv.slice(1), { cwd: repo, encoding: 'utf8', timeout: SNAPSHOT_TIMEOUT_MS,
-    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } });
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GSTACK_STATE_ROOT: stateRoot } });
   const stderr = run.stderr || '';
   if (run.error) {
     const timedOut = (run.error as NodeJS.ErrnoException).code === 'ETIMEDOUT';
@@ -101,7 +101,7 @@ function installedSnapshot(s: DocsActorState, auditId: string, out: string): { r
 /** The candidate prepare would save now, observed without touching any saved artifact. */
 function observeCandidate(s: DocsActorState, auditId: string): DocsCandidateRecord {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docs-actor-observe-'));
-  try { return installedSnapshot(s, auditId, path.join(dir, 'observed.json')).record; }
+  try { return installedSnapshot(s, auditId, path.join(dir, 'observed.json'), path.join(dir, 'state')).record; }
   finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 

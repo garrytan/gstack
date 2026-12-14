@@ -595,6 +595,9 @@ function main(argv: string[]): void {
     const verifyOfFile = verifyOfRaw === undefined ? undefined : path.resolve(verifyOfRaw);
     const broadCapOpt = optional(args, '--broad-cap');
     const [preFile, carryFile, stoppedFile] = ['--pre', '--carry', '--carry-stopped'].map(name => { const v = optional(args, name); return v === undefined ? undefined : path.resolve(v); });
+    const run = optional(args, '--run');
+    if (carryFile !== undefined && (preFile === undefined || run === undefined)) throw new Error('--carry needs --pre and --run: only a post snapshot of a named /ship run carries an earlier audit');
+    if (stoppedFile !== undefined && (preFile === undefined || run === undefined)) throw new Error('--carry-stopped needs --pre and --run: only a post snapshot of a named /ship run carries a stopped audit');
     const snapCapFile = preFile === undefined && exception === undefined
       ? (broadCapOpt && broadCapOpt !== 'auto' ? path.resolve(broadCapOpt) : defaultBroadCapPath(top))
       : null;
@@ -635,9 +638,6 @@ function main(argv: string[]): void {
     }
     const rawDocs = expand(listed, docTargets);
     const auditId = one(args, '--audit-id');
-    const run = optional(args, '--run');
-    if (carryFile !== undefined && (preFile === undefined || run === undefined)) throw new Error('--carry needs --pre and --run: only a post snapshot of a named /ship run carries an earlier audit');
-    if (stoppedFile !== undefined && (preFile === undefined || run === undefined)) throw new Error('--carry-stopped needs --pre and --run: only a post snapshot of a named /ship run carries a stopped audit');
     const preRecord = preFile === undefined ? undefined : readRecord(preFile, '--pre');
     const carryRecord = carryFile === undefined ? undefined : readRecord(carryFile, '--carry');
     const stoppedRecord = stoppedFile === undefined ? undefined : readRecord(stoppedFile, '--carry-stopped');
