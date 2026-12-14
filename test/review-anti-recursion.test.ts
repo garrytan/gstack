@@ -202,28 +202,68 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
     bState = withBroadLaunch(bState, '/r2/out:sha2', 'DOCS_RESULT_INVALID', 'same-b').state;
     expect(admitBroadAudit(bState, 'broad').allowed).toBe(false);
 
-    // Timed-out/missing-output broad launches after broad-cap init AND 2nd install refusals with attempt --broad-cap exhaust DOCS_BROAD_FAILURE_CAP
+    // 1. Direct broad snapshots WITHOUT prior broad-cap --kind broad exhaust DOCS_BROAD_FAILURE_CAP (Subagent 5 #1)
     const toRepo = makeFixtureRepo({ prefix: 'gst6852-timeout-cap-' });
     repos.push(toRepo);
     commit(toRepo, { 'docs/guide.md': '# Guide\n' }, 'seed');
     toRepo.git('push', '-q', 'origin', 'main');
     toRepo.git('checkout', '-q', '-b', 'feat-to');
     commit(toRepo, { 'docs/guide.md': '# Guide\n\nEdited.\n' }, 'edit');
-    expect(runBin(toRepo, 'gstack-docs-candidate', ['broad-cap', '--kind', 'broad']).status).toBe(0);
     expect(runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 't1.json'), '--audit-id', 't1', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md']).status).toBe(0);
     expect(runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 't2.json'), '--audit-id', 't2', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md']).status).toBe(0);
     const toRefused = runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 't3.json'), '--audit-id', 't3', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md']);
     expect(toRefused.status).toBe(3);
     expect(toRefused.out).toContain('DOCS_BROAD_AUDIT_CAP_REACHED');
 
-    const explicitCap = path.join(toRepo.root, 'explicit-cap.json');
-    const attState = path.join(toRepo.root, 'att-refusal.json');
+    // 2. Recurring install refusals across FRESH --state files cap at 1 branch-wide refund (Subagent 5 #2)
+    const refCap = path.join(toRepo.root, 'refusal-cap.json');
     const refusalOut = path.join(toRepo.root, 'refusal.txt');
     fs.writeFileSync(refusalOut, 'INSTALL: fail verdict\nGSTACK_RESULT: skill=document-release status=refused run=-\n');
-    expect(runBin(toRepo, 'gstack-docs-candidate', ['attempt', refusalOut, '--state', attState, '--broad-cap', explicitCap]).status).toBe(0);
-    const secondRefusal = runBin(toRepo, 'gstack-docs-candidate', ['attempt', refusalOut, '--state', attState, '--broad-cap', explicitCap]);
-    expect(secondRefusal.status).toBe(3);
-    expect(JSON.parse(fs.readFileSync(explicitCap, 'utf8')).broad_launches).toHaveLength(1);
+    expect(runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 'r1.json'), '--audit-id', 'r1', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', refCap]).status).toBe(0);
+    expect(runBin(toRepo, 'gstack-docs-candidate', ['attempt', refusalOut, '--state', path.join(toRepo.root, 'att-1.json'), '--broad-cap', refCap]).status).toBe(0);
+    expect(JSON.parse(fs.readFileSync(refCap, 'utf8'))).toMatchObject({ broad_launches: [], install_refusal_refunds: 1 });
+    // Fresh invocation with fresh --state file: refusal allowance already spent branch-wide -> exit 3 & counted!
+    expect(runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 'r2.json'), '--audit-id', 'r2', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', refCap]).status).toBe(0);
+    const freshRefusal = runBin(toRepo, 'gstack-docs-candidate', ['attempt', refusalOut, '--state', path.join(toRepo.root, 'att-2.json'), '--broad-cap', refCap, '--audit-id', 'r2']);
+    expect(freshRefusal.status).toBe(3);
+    expect(JSON.parse(fs.readFileSync(refCap, 'utf8')).broad_launches).toHaveLength(1);
+    expect(runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 'r3.json'), '--audit-id', 'r3', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', refCap]).status).toBe(0);
+    const refCapExhausted = runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 'r4.json'), '--audit-id', 'r4', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', refCap]);
+    expect(refCapExhausted.status).toBe(3);
+    expect(refCapExhausted.out).toContain('DOCS_BROAD_AUDIT_CAP_REACHED');
+
+    // 3. Timed-out launch Y + install-refusal-refunded launch X relaunched without snapshot cannot steal Y's prepare slot (Round 5)
+    const slotCap = path.join(toRepo.root, 'slot-cap.json');
+    expect(runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 'y.json'), '--audit-id', 'audit-Y', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', slotCap]).status).toBe(0);
+    expect(runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 'x.json'), '--audit-id', 'audit-X', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', slotCap]).status).toBe(0);
+    // X hits 1st install refusal -> refunds X only, keeping Y's slot intact
+    expect(runBin(toRepo, 'gstack-docs-candidate', ['attempt', refusalOut, '--state', path.join(toRepo.root, 'x-att.json'), '--broad-cap', slotCap]).status).toBe(0);
+    expect(JSON.parse(fs.readFileSync(slotCap, 'utf8')).broad_launches.map((e: { audit_id?: string }) => e.audit_id)).toEqual(['audit-Y']);
+    // X relaunches without a new snapshot and produces an invalid result -> must count as 2/2 (NOT bind Y's slot!)
+    const xBadOut = path.join(toRepo.root, 'x-bad.txt');
+    fs.writeFileSync(xBadOut, 'not valid json output\n');
+    expect(runBin(toRepo, 'gstack-docs-candidate', ['attempt', xBadOut, '--state', path.join(toRepo.root, 'x-att.json'), '--broad-cap', slotCap]).status).toBe(0);
+    const xRes = runBin(toRepo, 'gstack-docs-candidate', ['result', xBadOut, '--audit-id', 'audit-X', '--out-dir', path.join(toRepo.root, 'x-out'), '--broad-cap', slotCap]);
+    expect(xRes.status).toBe(1);
+    expect(xRes.out).toContain('(2/2 failed broad attempts recorded)');
+    const zRefused = runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 'z.json'), '--audit-id', 'audit-Z', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', slotCap]);
+    expect(zRefused.status).toBe(3);
+
+    // 4. Format-repairable attempt 1 + attempt + failed result --repair-of counts as 1/2 (not 2/2), preserving retry (Subagent 5 #3)
+    const repCap = path.join(toRepo.root, 'repair-cap.json');
+    expect(runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 'rep1.json'), '--audit-id', 'rep-1', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', repCap]).status).toBe(0);
+    const repOrig = path.join(toRepo.root, 'rep-orig.txt');
+    fs.writeFileSync(repOrig, JSON.stringify({ schema_version: 1, audit_id: 'rep-1', status: 'current', files_updated: [], files_reviewed: ['docs/guide.md'], blockers: [], decisions: [] }) + '\n');
+    expect(runBin(toRepo, 'gstack-docs-candidate', ['attempt', repOrig, '--state', path.join(toRepo.root, 'rep-att.json'), '--broad-cap', repCap]).status).toBe(0);
+    const repCheck = runBin(toRepo, 'gstack-docs-candidate', ['result', repOrig, '--audit-id', 'rep-1', '--out-dir', path.join(toRepo.root, 'rep-out'), '--broad-cap', repCap]);
+    expect(repCheck.status).toBe(1);
+    expect(repCheck.out).toContain('FORMAT_REPAIR:');
+    const repReply = path.join(toRepo.root, 'rep-reply.txt');
+    fs.writeFileSync(repReply, 'not json repair reply\n');
+    const repFailed = runBin(toRepo, 'gstack-docs-candidate', ['result', repReply, '--audit-id', 'rep-1', '--out-dir', path.join(toRepo.root, 'rep-out'), '--repair-of', repOrig, '--broad-cap', repCap]);
+    expect(repFailed.status).toBe(1);
+    expect(repFailed.out).toContain('(1/2 failed broad attempts recorded)');
+    expect(runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 'rep2.json'), '--audit-id', 'rep-2', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', repCap]).status).toBe(0);
   });
 
   // Value: protects=bounded verification scopes the child prompt and verify_docs to fixed paths while preserving prior

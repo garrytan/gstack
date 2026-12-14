@@ -33,7 +33,23 @@ function repo() {
   return { root, dir, record: path.join(root, 'candidate.json') };
 }
 
-const run = (cwd: string, ...args: string[]) => spawnSync(BIN, args, { cwd, encoding: 'utf8', timeout: 20_000 });
+const stateDirs = new Map<string, string>();
+function stateDirFor(cwd: string): string {
+  const key = path.dirname(cwd);
+  let dir = stateDirs.get(key);
+  if (!dir) {
+    dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'docs-candidate-state-')));
+    roots.push(dir);
+    stateDirs.set(key, dir);
+  }
+  return dir;
+}
+const run = (cwd: string, ...args: string[]) => spawnSync(BIN, args, {
+  cwd,
+  encoding: 'utf8',
+  timeout: 20_000,
+  env: { ...process.env, GSTACK_STATE_ROOT: stateDirFor(cwd) },
+});
 
 describe('gstack-docs-candidate', () => {
   test('snapshot records base, HEAD, index, NUL-safe path lists and content hashes without touching the repository', () => {
@@ -98,8 +114,10 @@ describe('gstack-docs-candidate', () => {
     const { dir, root, record } = repo();
     fs.writeFileSync(path.join(dir, 'my notes.md'), 'n\n');
     fs.writeFileSync(path.join(dir, 'a,b.md'), 'c\n');
+    let call = 0;
     const docs = (...values: string[]) => {
-      const r = run(dir, 'snapshot', '--out', record, '--audit-id', 'a1', '--mode', 'edit', '--base', 'main', ...values.flatMap(v => ['--docs', v]));
+      const cap = path.join(stateDirFor(dir), `cap-${++call}.json`);
+      const r = run(dir, 'snapshot', '--out', record, '--audit-id', 'a1', '--mode', 'edit', '--base', 'main', '--broad-cap', cap, ...values.flatMap(v => ['--docs', v]));
       expect(r.status, r.stderr).toBe(0);
       return JSON.parse(fs.readFileSync(record, 'utf8')).docs;
     };
@@ -177,7 +195,8 @@ describe('gstack-docs-candidate', () => {
   //   seam=gstack-docs-candidate snapshot; no_claim=the receipt binding (test/review-exclude.test.ts)
   test('--pre records the audit\'s edits; --carry needs --pre, --run and an earlier post snapshot that recorded them', () => {
     const { dir, root } = repo();
-    const args = (id: string, out: string, ...extra: string[]) => ['snapshot', '--out', path.join(root, out), '--audit-id', id, '--mode', 'edit', '--base', 'main', '--docs', 'handbook', '--run', 'r1', ...extra];
+    let preCap = 0;
+    const args = (id: string, out: string, ...extra: string[]) => ['snapshot', '--out', path.join(root, out), '--audit-id', id, '--mode', 'edit', '--base', 'main', '--docs', 'handbook', '--run', 'r1', ...(extra.includes('--pre') ? [] : ['--broad-cap', path.join(stateDirFor(dir), `pre-cap-${++preCap}.json`)]), ...extra];
     expect(run(dir, ...args('a1', 'a1.json')).status).toBe(0);
     fs.writeFileSync(path.join(dir, 'handbook', 'new.md'), '# New\n');
     expect(run(dir, ...args('a1', 'a1-plain.json')).status).toBe(0);
@@ -216,7 +235,7 @@ describe('gstack-docs-candidate', () => {
     const { dir, root } = repo();
     const audit = (id: string, file: string, carry?: string) => {
       const args = ['snapshot', '--audit-id', id, '--mode', 'edit', '--base', 'main', '--docs', 'handbook', '--run', 'r1'];
-      expect(run(dir, ...args, '--out', path.join(root, `${id}.json`)).status).toBe(0);
+      expect(run(dir, ...args, '--broad-cap', path.join(stateDirFor(dir), `${id}-cap.json`), '--out', path.join(root, `${id}.json`)).status).toBe(0);
       fs.writeFileSync(path.join(dir, 'handbook', file), `# ${id}\n`);
       const post = run(dir, ...args, '--out', path.join(root, `${id}-post.json`), '--pre', path.join(root, `${id}.json`), ...(carry ? ['--carry', path.join(root, carry)] : []));
       expect(post.status, post.stderr).toBe(0);

@@ -74,14 +74,14 @@
  */
 import { spawnSync } from '../lib/spawn-sync';
 import { isWtreeCachePath } from '../lib/wtree-cache';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { baseContainsHead } from '../lib/default-base';
 import { baseArg } from '../lib/gate-diff/git';
 import { resultLine } from '../lib/result-codes';
-import { admitBroadAudit, checkDocsRepair, checkDocsResult, DOCS_BROAD_FAILURE_CAP, docsRepairPrompt, docsRetryNote, docsVerifyPrompt, parseBroadCapState, parseDocsResultFile, withBroadCompleted, withBroadLaunch, withoutPendingBroadPrepare, withVerifyLaunch, type BroadAuditState, type DocsResult, type DocsResultCheck } from '../lib/ship-docs-result';
+import { admitBroadAudit, checkDocsRepair, checkDocsResult, DOCS_BROAD_FAILURE_CAP, docsRepairPrompt, docsRetryNote, docsVerifyPrompt, extractAuditIdFromOutput, parseBroadCapState, parseDocsResultFile, withBroadCompleted, withBroadLaunch, withoutPendingBroadPrepare, withVerifyLaunch, type BroadAuditState, type DocsResult, type DocsResultCheck } from '../lib/ship-docs-result';
 import { parseReceiptDocs, sameRun, type ReceiptDocs } from '../lib/ship-receipt-docs';
 import { resolveStateRoot } from '../lib/state-root';
 
@@ -660,8 +660,8 @@ function main(argv: string[]): void {
     fs.writeFileSync(out, JSON.stringify({ ...record, ...audit, ...earlier }, null, 2) + '\n', { mode: 0o600 });
     if (snapCapFile && verifyMeta) {
       writeBroadCapAtomic(snapCapFile, withVerifyLaunch(readBroadCapState(snapCapFile), auditId, verifyMeta.verify_of).state);
-    } else if (snapCapFile && !verifyMeta && (broadCapOpt !== undefined || fs.existsSync(snapCapFile))) {
-      const prepKey = `prepare:${out}:${auditId}:${Date.now()}:${process.pid}`;
+    } else if (snapCapFile && !verifyMeta) {
+      const prepKey = `prepare:${out}:${auditId}:${randomUUID()}`;
       writeBroadCapAtomic(snapCapFile, withBroadLaunch(readBroadCapState(snapCapFile), prepKey, 'SNAPSHOT_PREPARE', auditId).state);
     }
     console.log(`CANDIDATE: ${out}`);
@@ -710,11 +710,12 @@ function main(argv: string[]): void {
   if (command === 'attempt') {
     const INSTALL_FIX = 'run the Capy skill installer (scripts/install.sh --for document-release), then launch with its GSTACK_LAUNCH line';
     const [file, ...rest] = args;
-    if (!file || file.startsWith('--')) throw new Error('attempt takes the child output file, then --state <attempts.json> [--broad-cap <broad-cap.json|auto>]');
+    if (!file || file.startsWith('--')) throw new Error('attempt takes the child output file, then --state <attempts.json> [--broad-cap <broad-cap.json|auto>] [--audit-id <id>]');
     if (rest.length % 2 !== 0) throw new Error('attempt flags must be --flag <value> pairs');
-    for (let i = 0; i < rest.length; i += 2) if (!['--state', '--broad-cap'].includes(rest[i]!)) throw new Error(`unknown argument: ${rest[i]}`);
+    for (let i = 0; i < rest.length; i += 2) if (!['--state', '--broad-cap', '--audit-id'].includes(rest[i]!)) throw new Error(`unknown argument: ${rest[i]}`);
     const state = one(rest, '--state');
     const broadCapOpt = optional(rest, '--broad-cap');
+    const explicitAuditId = optional(rest, '--audit-id') !== undefined ? auditIdArg(rest) : undefined;
     const resolveAttemptCap = (): string | null => {
       if (broadCapOpt && broadCapOpt !== 'auto') return path.resolve(broadCapOpt);
       const def = defaultBroadCapPath(process.cwd());
@@ -722,6 +723,7 @@ function main(argv: string[]): void {
       return def;
     };
     const rawAttempt = fs.readFileSync(file, 'utf8');
+    const attemptAuditId = explicitAuditId ?? extractAuditIdFromOutput(rawAttempt);
     const lines = rawAttempt.split('\n').map(l => l.trim()).filter(Boolean);
     const last = lines.filter(l => l.startsWith('GSTACK_RESULT: ')).pop();
     const install = lines.find(l => /^INSTALL: fail\b/.test(l));
@@ -729,32 +731,53 @@ function main(argv: string[]): void {
     const audited = lines.some(l => { try { const v = JSON.parse(l); return !!v && typeof v === 'object' && 'schema_version' in v && !(v.status === 'blocked' && empty(v.files_reviewed) && empty(v.files_updated)); } catch { return false; } });
     if (!last || !/^GSTACK_RESULT: skill=document-release status=refused\b/.test(last) || !install || audited) {
       const capFile = resolveAttemptCap();
-      if (capFile) recordBroadCapLaunch(capFile, file, rawAttempt, 'ATTEMPT_COUNTED');
+      if (capFile && !readBroadCapState(capFile)?.broad_completed) {
+        recordBroadCapLaunch(capFile, file, rawAttempt, 'ATTEMPT_COUNTED', attemptAuditId);
+      }
       console.log('ATTEMPT: counted');
       return;
     }
+    const recordRepeatRefusal = (capFile: string | null) => {
+      if (!capFile) return;
+      if (readBroadCapState(capFile)?.broad_completed) return;
+      recordBroadCapLaunch(capFile, file, rawAttempt, 'ATTEMPT_COUNTED_INSTALL_REFUSAL', attemptAuditId);
+    };
     let seen = 0;
     try { seen = Number(JSON.parse(fs.readFileSync(state, 'utf8')).not_counted) || 0; } catch { seen = fs.existsSync(state) ? 1 : 0; }
     if (seen >= 1) {
-      const capFile = resolveAttemptCap();
-      if (capFile) recordBroadCapLaunch(capFile, file, rawAttempt, 'ATTEMPT_COUNTED_INSTALL_REFUSAL');
+      recordRepeatRefusal(resolveAttemptCap());
       console.log('ATTEMPT: counted (a second install refusal in this invocation)');
       console.log(`STOP: ${INSTALL_FIX} and confirm its gstack: ok trailer before another launch`);
       process.exit(3);
     }
+    const capFile = resolveAttemptCap();
+    const capCur = capFile ? readBroadCapState(capFile) : null;
+    if (capFile && !capCur?.broad_completed) {
+      const refund = withoutPendingBroadPrepare(capCur, explicitAuditId);
+      if (refund.capExhausted) {
+        recordRepeatRefusal(capFile);
+        console.log('ATTEMPT: counted (install refusal allowance already used for this branch)');
+        console.log(`STOP: ${INSTALL_FIX} and confirm its gstack: ok trailer before another launch`);
+        process.exit(3);
+      }
+      fs.mkdirSync(path.dirname(path.resolve(state)), { recursive: true });
+      try { fs.writeFileSync(state, JSON.stringify({ not_counted: 1 }) + '\n', { mode: 0o600, flag: 'wx' }); } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+        recordRepeatRefusal(capFile);
+        console.log('ATTEMPT: counted (another launch in this invocation already used the allowance)');
+        console.log(`STOP: ${INSTALL_FIX} and confirm its gstack: ok trailer before another launch`);
+        process.exit(3);
+      }
+      writeBroadCapAtomic(capFile, refund.state);
+      console.log('ATTEMPT: not-counted (the audit child\'s install check refused document-release)');
+      return;
+    }
     fs.mkdirSync(path.dirname(path.resolve(state)), { recursive: true });
     try { fs.writeFileSync(state, JSON.stringify({ not_counted: 1 }) + '\n', { mode: 0o600, flag: 'wx' }); } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-      const capFile = resolveAttemptCap();
-      if (capFile) recordBroadCapLaunch(capFile, file, rawAttempt, 'ATTEMPT_COUNTED_INSTALL_REFUSAL');
       console.log('ATTEMPT: counted (another launch in this invocation already used the allowance)');
       console.log(`STOP: ${INSTALL_FIX} and confirm its gstack: ok trailer before another launch`);
       process.exit(3);
-    }
-    const capFile = resolveAttemptCap();
-    if (capFile && fs.existsSync(capFile)) {
-      const refunded = withoutPendingBroadPrepare(readBroadCapState(capFile));
-      if (refunded) writeBroadCapAtomic(capFile, refunded);
     }
     console.log('ATTEMPT: not-counted (the audit child\'s install check refused document-release)');
     return;
@@ -779,10 +802,11 @@ function main(argv: string[]): void {
     const output = fs.readFileSync(file, 'utf8');
     const isFile = repoFile();
     let check: DocsResultCheck;
+    let originalOutput: string | undefined;
     if (!repairOf) check = checkDocsResult(output, auditId, isFile);
     else {
-      const original = fs.readFileSync(repairOf, 'utf8');
-      const prior = checkDocsResult(original, auditId, isFile);
+      originalOutput = fs.readFileSync(repairOf, 'utf8');
+      const prior = checkDocsResult(originalOutput, auditId, isFile);
       let first = true;
       if (!prior.ok && prior.repairable) {
         fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
@@ -791,7 +815,7 @@ function main(argv: string[]): void {
           first = false;
         }
       }
-      check = first ? checkDocsRepair(output, original, auditId, isFile)
+      check = first ? checkDocsRepair(output, originalOutput, auditId, isFile)
         : { ok: false, problems: ['a format repair was already used for this audit', ...(prior.ok ? [] : prior.problems)], trimmed: [], repairable: false, kept: {} };
     }
     if (check.trimmed.length) console.log(`KEYS_TRIMMED: ${check.trimmed.map(k => JSON.stringify(k)).join(' ')}`);
@@ -809,7 +833,7 @@ function main(argv: string[]): void {
         if (!isVerify) {
           const capFile = resolveResultCap();
           if (capFile) {
-            const count = recordBroadCapLaunch(capFile, file, output, 'DOCS_RESULT_INVALID', auditId);
+            const count = recordBroadCapLaunch(capFile, repairOf ?? file, originalOutput ?? output, 'DOCS_RESULT_INVALID', auditId);
             console.log(`DOCS_BROAD_CAP: failed-attempt audit_id=${auditId} (${count}/${DOCS_BROAD_FAILURE_CAP} failed broad attempts recorded)`);
           }
         }

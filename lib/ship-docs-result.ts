@@ -142,6 +142,8 @@ export function docsRetryNote(problems: readonly string[]): string {
 export const DOCS_BROAD_AUDIT_CAP = 1;
 /** Maximum failed/stopped broad-audit attempts across invocations before stopping (1 initial + 1 retry). */
 export const DOCS_BROAD_FAILURE_CAP = 2;
+/** Maximum branch-wide install-refusal prepare-slot refunds across invocations before counting refusals. */
+export const DOCS_BROAD_INSTALL_REFUSAL_CAP = 1;
 /** Maximum bounded direct-verification passes per PR/branch across invocations (GST-6852). */
 export const DOCS_VERIFY_CAP = 2;
 
@@ -170,6 +172,8 @@ export interface BroadAuditState {
   broad_completed?: BroadAuditRecord;
   broad_launches?: BroadLaunchRecord[];
   verify_launches?: VerifyLaunchRecord[];
+  install_refusal_refunds?: number;
+  refunded_audit_id?: string;
 }
 
 export type BroadAuditVerdict =
@@ -203,8 +207,31 @@ export function parseBroadCapState(raw: string): BroadAuditState {
     if (!Array.isArray(rec.verify_launches) || rec.verify_launches.some(x => !x || typeof x !== 'object' || typeof (x as any).audit_id !== 'string' || typeof (x as any).verify_of !== 'string' || typeof (x as any).recorded_at !== 'string')) return CORRUPT_BROAD_STATE;
     out.verify_launches = rec.verify_launches.map((x: any) => ({ audit_id: x.audit_id, verify_of: x.verify_of, recorded_at: x.recorded_at }));
   }
-  if (!out.broad_completed && !out.broad_launches && !out.verify_launches) return CORRUPT_BROAD_STATE;
+  if (rec.install_refusal_refunds !== undefined) {
+    if (typeof rec.install_refusal_refunds !== 'number' || !Number.isInteger(rec.install_refusal_refunds) || rec.install_refusal_refunds < 0) return CORRUPT_BROAD_STATE;
+    out.install_refusal_refunds = rec.install_refusal_refunds;
+  }
+  if (rec.refunded_audit_id !== undefined) {
+    if (typeof rec.refunded_audit_id !== 'string' || !rec.refunded_audit_id) return CORRUPT_BROAD_STATE;
+    out.refunded_audit_id = rec.refunded_audit_id;
+  }
+  if (!out.broad_completed && !out.broad_launches && !out.verify_launches && out.install_refusal_refunds === undefined) return CORRUPT_BROAD_STATE;
   return out;
+}
+
+/** Extract a plain valid audit_id from a child output's last JSON object line when present. */
+export function extractAuditIdFromOutput(raw: string): string | undefined {
+  const lines = raw.split('\n').map(l => l.trim()).filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i]!.startsWith('{')) continue;
+    let obj: unknown;
+    try { obj = JSON.parse(lines[i]!); } catch { continue; }
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) continue;
+    for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+      if (k.trim() === 'audit_id' && typeof v === 'string' && /^[A-Za-z0-9._-]+$/.test(v) && !v.includes('..')) return v;
+    }
+  }
+  return undefined;
 }
 
 export function withBroadCompleted(cur: BroadAuditState | null, res: DocsResult, resultFile?: string, now = new Date().toISOString()): { state: BroadAuditState; alreadyRecorded: boolean } {
@@ -215,6 +242,8 @@ export function withBroadCompleted(cur: BroadAuditState | null, res: DocsResult,
       schema_version: 1,
       ...(cur?.broad_launches?.length ? { broad_launches: cur.broad_launches } : {}),
       ...(cur?.verify_launches?.length ? { verify_launches: cur.verify_launches } : {}),
+      ...(cur?.install_refusal_refunds !== undefined ? { install_refusal_refunds: cur.install_refusal_refunds } : {}),
+      ...(cur?.refunded_audit_id ? { refunded_audit_id: cur.refunded_audit_id } : {}),
       broad_completed: { audit_id: res.audit_id, status: res.status, recorded_at: now, ...(resultFile ? { result_file: resultFile } : {}) },
     },
   };
@@ -222,37 +251,68 @@ export function withBroadCompleted(cur: BroadAuditState | null, res: DocsResult,
 
 export function withBroadLaunch(cur: BroadAuditState | null, key: string, reason: string, auditId?: string, now = new Date().toISOString()): { state: BroadAuditState; count: number; added: boolean } {
   const existing = [...(cur?.broad_launches ?? [])];
-  // Deduplicate attempt + result on the exact same child output key (never by audit_id alone across distinct outputs).
+  const base: BroadAuditState = { schema_version: 1, ...(cur ?? {}) };
+  if (reason === 'SNAPSHOT_PREPARE' && auditId && base.refunded_audit_id === auditId) delete base.refunded_audit_id;
+
+  // Deduplicate attempt + result (and --repair-of) on the exact same child output key.
   const exactIdx = existing.findIndex(e => e.key === key);
   if (exactIdx >= 0) {
     const prev = existing[exactIdx]!;
     existing[exactIdx] = { ...prev, reason, ...(auditId ? { audit_id: auditId } : {}) };
-    return { state: { schema_version: 1, ...(cur ?? {}), broad_launches: existing }, count: existing.length, added: false };
+    // If attempt recorded an unattributed/mismatched ATTEMPT_COUNTED on this exact output before result
+    // supplied the caller-verified audit_id, collapse only this audit_id's own SNAPSHOT_PREPARE slot
+    // (never another audit's slot, and never when this audit_id's prepare slot was refunded on install refusal).
+    if (reason === 'DOCS_RESULT_INVALID' && auditId && prev.reason === 'ATTEMPT_COUNTED' && prev.audit_id !== auditId && cur?.refunded_audit_id !== auditId) {
+      for (let i = existing.length - 1; i >= 0; i--) {
+        if (i !== exactIdx && existing[i]!.reason === 'SNAPSHOT_PREPARE' && existing[i]!.audit_id === auditId) {
+          existing.splice(i, 1);
+          break;
+        }
+      }
+    }
+    return { state: { ...base, broad_launches: existing }, count: existing.length, added: false };
   }
-  // If an unbound SNAPSHOT_PREPARE slot is open from Prepare, bind this outcome onto it instead of double-counting the same launch.
-  if (reason !== 'SNAPSHOT_PREPARE') {
-    const pendingIdx = auditId
-      ? existing.findIndex(e => e.reason === 'SNAPSHOT_PREPARE' && e.audit_id === auditId)
-      : existing.findIndex(e => e.reason === 'SNAPSHOT_PREPARE');
-    const bindIdx = pendingIdx >= 0 ? pendingIdx : existing.findIndex(e => e.reason === 'SNAPSHOT_PREPARE');
-    if (bindIdx >= 0) {
-      const prev = existing[bindIdx]!;
-      existing[bindIdx] = { ...prev, key, reason, ...(auditId ? { audit_id: auditId } : {}) };
-      return { state: { schema_version: 1, ...(cur ?? {}), broad_launches: existing }, count: existing.length, added: false };
+  // Bind ONLY a SNAPSHOT_PREPARE slot whose audit_id equals this outcome's audit_id (never steal another audit's slot).
+  if (reason !== 'SNAPSHOT_PREPARE' && auditId) {
+    for (let i = existing.length - 1; i >= 0; i--) {
+      if (existing[i]!.reason === 'SNAPSHOT_PREPARE' && existing[i]!.audit_id === auditId) {
+        const prev = existing[i]!;
+        existing[i] = { ...prev, key, reason, audit_id: auditId };
+        return { state: { ...base, broad_launches: existing }, count: existing.length, added: false };
+      }
     }
   }
   existing.push({ key, reason, recorded_at: now, ...(auditId ? { audit_id: auditId } : {}) });
-  return { state: { schema_version: 1, ...(cur ?? {}), broad_launches: existing }, count: existing.length, added: true };
+  return { state: { ...base, broad_launches: existing }, count: existing.length, added: true };
 }
 
-/** Take back one pending SNAPSHOT_PREPARE slot when attempt returns not-counted (install refusal before any audit ran). */
-export function withoutPendingBroadPrepare(cur: BroadAuditState | null): BroadAuditState | null {
-  if (!cur?.broad_launches?.length) return cur;
-  const idx = [...cur.broad_launches].reverse().findIndex(e => e.reason === 'SNAPSHOT_PREPARE');
-  if (idx < 0) return cur;
-  const realIdx = cur.broad_launches.length - 1 - idx;
-  const next = cur.broad_launches.filter((_, i) => i !== realIdx);
-  return { ...cur, schema_version: 1, broad_launches: next };
+/** Take back at most DOCS_BROAD_INSTALL_REFUSAL_CAP pending SNAPSHOT_PREPARE slot across the branch on install refusal. */
+export function withoutPendingBroadPrepare(
+  cur: BroadAuditState | null,
+  auditId?: string,
+): { state: BroadAuditState; refunded: boolean; capExhausted: boolean } {
+  if (cur?.broad_completed) return { state: cur, refunded: false, capExhausted: false };
+  const used = cur?.install_refusal_refunds ?? 0;
+  if (used >= DOCS_BROAD_INSTALL_REFUSAL_CAP) {
+    return { state: cur ?? { schema_version: 1, broad_launches: [], install_refusal_refunds: used }, refunded: false, capExhausted: true };
+  }
+  const launches = [...(cur?.broad_launches ?? [])];
+  let realIdx = -1;
+  for (let i = launches.length - 1; i >= 0; i--) {
+    if (launches[i]!.reason !== 'SNAPSHOT_PREPARE') continue;
+    if (auditId !== undefined && launches[i]!.audit_id !== auditId) continue;
+    realIdx = i;
+    break;
+  }
+  const removed = realIdx >= 0 ? launches.splice(realIdx, 1)[0] : undefined;
+  const next: BroadAuditState = {
+    ...(cur ?? {}),
+    schema_version: 1,
+    broad_launches: launches,
+    install_refusal_refunds: used + 1,
+    ...(removed?.audit_id ? { refunded_audit_id: removed.audit_id } : {}),
+  };
+  return { state: next, refunded: removed !== undefined, capExhausted: false };
 }
 
 export function withVerifyLaunch(cur: BroadAuditState | null, auditId: string, verifyOf: string, now = new Date().toISOString()): { state: BroadAuditState; count: number; added: boolean } {

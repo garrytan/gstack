@@ -424,10 +424,10 @@ function literalDocsCommandAllowed(text: string, fixture: ReturnType<typeof fixt
       if ((rest.length !== 4 && rest.length !== 6) || !path.isAbsolute(rest[1]) || !docsPrivateArtifact(rest[1], fixture, scripts)) return false;
       const options = new Map<string, string>();
       for (let i = 2; i < rest.length; i += 2) {
-        if (!['--state', '--broad-cap'].includes(rest[i]) || options.has(rest[i])) return false;
+        if (!['--state', '--broad-cap', '--audit-id'].includes(rest[i]) || options.has(rest[i])) return false;
         options.set(rest[i], rest[i + 1]);
       }
-      return privateJson(options.get('--state')) && (!options.has('--broad-cap') || broadCapTarget(options.get('--broad-cap')));
+      return privateJson(options.get('--state')) && (!options.has('--broad-cap') || broadCapTarget(options.get('--broad-cap'))) && (!options.has('--audit-id') || auditIdOk(options.get('--audit-id')!));
     }
     if (rest[0] === 'broad-cap') {
       if (rest.length < 3 || rest.length % 2 !== 1) return false;
