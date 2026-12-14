@@ -220,13 +220,20 @@ When burst PR concurrency saturated that 20-job GitHub cap, only the heavy Linux
 `free-suite` shards returned to `ubicloud-standard-8` at 10 shards and k = 4
 for trusted same-repository pull requests and `main` pushes; lightweight jobs
 (`reuse`, `docs-scope`, `docs-lane`, `free-plan`, `typecheck`, `quick-bun-default`,
-`free-tests`) stay on `ubuntu-24.04`, and `free-plan` forces untrusted or fork
-pull requests (where `head.repo.full_name != github.repository`, empty/deleted
-fork, or unknown event) onto free `ubuntu-24.04`.
+`free-tests`) stay on `ubuntu-24.04`, and `free-plan` resolves the runner
+before `actions/checkout` (backed by a matching guard in `free-suite`'s
+`runs-on` expression) to force unmodified untrusted or fork pull requests
+(where `head.repo.full_name != github.repository`, empty/deleted fork, or
+unknown event) onto free `ubuntu-24.04` (adversarial workflow edits remain
+gated by repository approval and runner-group ACLs).
 A `workflow_dispatch` run may
-override them with `free_runner` (`ubuntu-24.04` as fallback, or `ubicloud-standard-2`, `-4`, `-8` or `-16`),
-`free_shards` (1–40) and `free_jobs` (1–8) for runner-sizing experiments only;
-its job summary says so, and it is never cited as a PR or train Free Tests result.
+override them with `free_runner` (`ubuntu-24.04` or `ubicloud-standard-2`, `-4`, `-8` or `-16`),
+`free_shards` (1–40) and `free_jobs` (1–8) for runner-sizing experiments or
+manual diagnostic fallback runs; any override stamps `sizing_experiment: true`
+in `tested-tree/tree.json` (refused by `pregate`, `ci-carry`, `ci-tree-reuse`,
+and `land`), its job summary says so, and it is never cited as a PR or train
+Free Tests result (to move shipping runs back to `ubuntu-24.04`, change
+`FREE_SUITE_RUNNER`).
 Each `free-suite` job's GitHub timeout comes from the plan, not a fixed number
 (#3850): `--ci-plan --job-setup-seconds $FREE_SUITE_SETUP_SECONDS` emits every
 shard's `timeout_minutes` as the shard's runner wall (the packed wall above),
