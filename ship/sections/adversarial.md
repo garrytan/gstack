@@ -338,10 +338,13 @@ in order before leaving Step 11:
 2. **Fixes queued after native completion:** Keep the findings and their approvals.
    Under `review_scope frozen`, scope the queue first as Step 9.4 item 0 does; when
    nothing is `scope: fix`, run item 3.5 (defer and render) and take decision 3.
-   Otherwise insert Steps 9, 10 and 11 before the pending Step 11.5 in the work list.
+   Otherwise, if two cumulative review rounds are already spent (`PR_ROUND_CAP`:
+   `prior_rounds + PASS >= 2` or `CYCLES >= 2`), STOP for Captain/human disposition
+   instead of scheduling a third Step 9 pass. Below the two-round cap, insert Steps 9,
+   10 and 11 before the pending Step 11.5 in the work list.
    Step 9 completes full review before fixes; any further repair inserts its checks
    ahead of the remaining items. These fresh reviews after code edits are not recovery retries.
-   Returning here never resets Step 9's three-cycle fix limit (under `frozen`, the plan's cap).
+   Returning here never resets Step 9's two-round cap (`PR_ROUND_CAP` across all scopes).
 3. **Native complete with no queued fixes, or not dispatched:** Finish the memory updates below,
    then continue to Step 11.5. Never jump directly to release preparation.
 

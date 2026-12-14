@@ -122,8 +122,8 @@ describe('workflow judge excerpts', () => {
     expect(flat).toContain('**No edits in this pass:**');
     expectMentions(flat, [['only', 'continue', 'clears']], 'flat');
     expect(flat).toMatch(/\*\*Dispatched reviewer output missing:\*\* stop\b/i);
-    expect(flat).toMatch(/\*\*Third fixing cycle reached \(`CYCLES >= 3`\):\*\* stop\b[^.]*`converged:false`/i);
-    expectMentions(flat, [['do not', 'fourth', 'fixing']], 'flat');
+    expect(flat).toMatch(/\*\*Two-round cap reached \(`CYCLES >= 2`[^)]*\):\*\* stop\b[^.]*`converged:false`/i);
+    expectMentions(flat, [['do not', 'third', 'fixing']], 'flat');
     expectMentions(flat, [['block', 'failed/unavailable', 'continuation']], 'flat');
   });
 
