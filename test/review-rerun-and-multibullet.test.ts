@@ -951,5 +951,39 @@ describe('Bug B: multi-bullet FIXABLE / Blocks: no finding parsing and legacy se
       expect(verify(c.ledger).clean).toBe(true);
       expect(ledgerBlockers(c.ledger)).toEqual([]);
     }
+
+    // 4g. Pre-change saved native reply with colonless Severity Low + Blocks: no (collected as 1 CRITICAL row on base) reconciles cleanly and still rejects tampering
+    {
+      const c = mkPassDir('p1-voices');
+      const b = writeBriefAndRender(c.ledger, path.join(c.dir, 'briefs/nat.md'), 'adversarial-native', 'adversarial-native', TREE_A, 'p1-voices', 'voices');
+      expect(recordSent(c.ledger, 'adversarial-native', b.body).ok).toBe(true);
+      const raw = [
+        `REVIEWED_TREE: ${TREE_A}`,
+        'REVIEW_VERDICT: blocking=0',
+        '',
+        'FIXABLE: race in a.ts:3',
+        'Severity Low',
+        'Blocks: no',
+        '',
+        'Recommendation: Ship as-is because non-blocking.',
+      ].join('\n');
+      const outFile = path.join(c.dir, 'out/nat.txt');
+      fs.writeFileSync(outFile, raw);
+      const sha = promptHash(raw);
+      const rows: MergedLine[] = [
+        { id: 'adversarial-native#1', reader: 'adversarial-native', label: 'CRITICAL', stated: { severity: 'Low', blocks: 'no' }, raw: 'FIXABLE: race in a.ts:3 | Severity Low | Blocks: no', output_sha256: sha },
+      ];
+      fs.writeFileSync(c.merged, rows.map(r => JSON.stringify(r) + '\n').join(''));
+      appendEvent(c.ledger, { event: 'output', reader: 'adversarial-native', sha256: sha, file: path.resolve(outFile), merged: path.resolve(c.merged), ids: rows.map(r => r.id), review: true, tree: TREE_A, reported_tree: TREE_A, tree_ok: true });
+      judgeAll(c.ledger, c.merged, c.dir);
+      expect(verify(c.ledger).clean).toBe(true);
+      expect(ledgerBlockers(c.ledger)).toEqual([]);
+
+      // Tampering with that saved row must still fail closed
+      rows[0]!.label = 'Low';
+      rows[0]!.raw = 'FIXABLE: race in a.ts:3 | Severity Low | Blocks: no (edited)';
+      fs.writeFileSync(c.merged, rows.map(r => JSON.stringify(r) + '\n').join(''));
+      expect(verify(c.ledger).clean).toBe(false);
+    }
   });
 });
