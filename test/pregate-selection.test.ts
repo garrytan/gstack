@@ -17,6 +17,7 @@ import { classifyDocsOnly } from '../lib/docs-only';
 import { EXIT } from '../lib/headless-artifacts';
 import { changedLiterals, constantsIn, consumersOf, type LiteralWaiver } from '../lib/pregate/checks/literals';
 import { parseSummary, planRuns } from '../lib/pregate/checks/lanes';
+import { parseAlwaysRun } from '../lib/pregate/always-run';
 import { DEFAULT_CONFIG, validateConfig } from '../lib/pregate/config';
 import { isDocsEmptyLane } from '../lib/pregate/docs-lane';
 import { buildGraph, testsFor } from '../lib/pregate/import-graph';
@@ -597,13 +598,12 @@ describe('gstack-pregate (bin)', () => {
     expect(w.out).toMatch(/^preflight {2}strays {4}warn .*downgraded to warn by origin\/main@/m);
   });
 
-  test('root CITATION.cff passes strays and docs/no-tests empty lane while wrong-case or other root .cff files fail closed', () => {
+  test('root CITATION.cff passes strays and docs/no-tests empty lane on a strict policy', () => {
     expect(ROOT_OK.test('CITATION.cff')).toBe(true);
     for (const bad of ['NOTES.cff', 'scratch.txt', 'citation.cff', 'Citation.cff', 'CITATION.CFF', 'foo-CITATION.cff', 'CITATION.cff.bak', 'CITATION.cff.txt']) {
       expect([bad, ROOT_OK.test(bad)]).toEqual([bad, false]);
     }
 
-    // Positive 1: root CITATION.cff alone on a strict policy passes strays + lanes without PREGATE_NO_LANE or test escalation.
     const cffOnly = fixture({ pregate: { ...BASE_PREGATE, warn: [] } });
     commit(cffOnly, { 'CITATION.cff': 'cff-version: 1.2.0\nmessage: Cite this repository.\ntitle: Fixture\n' });
     const okOnly = pregate(cffOnly, ['--explain']);
@@ -614,13 +614,16 @@ describe('gstack-pregate (bin)', () => {
     expect(okOnly.out).toContain('Tiers ran: (none); requires-remote: none');
     expect(okOnly.err).not.toContain('PREGATE_STRAYS');
     expect(okOnly.err).not.toContain('PREGATE_NO_LANE');
+  });
 
-    // Positive 2: editing existing CITATION.cff alongside docs and always-run.json stays docs/no-tests and does not escalate code/always-run lanes.
+  test('editing root CITATION.cff alongside docs with valid always-run.json stays docs/no-tests without escalating tests', () => {
+    const alwaysRunJson = JSON.stringify({ tests: ['test/util.test.js'] }, null, 2) + '\n';
+    expect(parseAlwaysRun(alwaysRunJson)).toEqual(['test/util.test.js']);
     const docsPr = fixture({
       pregate: { ...BASE_PREGATE, warn: [] },
       baseFiles: {
         'CITATION.cff': 'cff-version: 1.2.0\nmessage: Cite this repository.\ntitle: Fixture\n',
-        '.gstack/always-run.json': JSON.stringify({ always_run: ['test/util.test.js'] }, null, 2) + '\n',
+        '.gstack/always-run.json': alwaysRunJson,
       },
     });
     commit(docsPr, {
@@ -637,8 +640,9 @@ describe('gstack-pregate (bin)', () => {
     expect(okDocs.out).not.toContain('test/util.test.js');
     expect(okDocs.err).not.toContain('PREGATE_STRAYS');
     expect(okDocs.err).not.toContain('PREGATE_NO_LANE');
+  });
 
-    // Positive 3: repo with no .gstack/pregate.json passes without PREGATE_NO_POLICY; init does not emit TODO for CITATION.cff.
+  test('root CITATION.cff works without a policy, skips init TODO, and runs tests that read it', () => {
     const noPolicy = fixture({ pregate: null });
     commit(noPolicy, { 'CITATION.cff': 'cff-version: 1.2.0\ntitle: No Policy\n' });
     const okNoPolicy = pregate(noPolicy, ['--explain']);
@@ -649,7 +653,7 @@ describe('gstack-pregate (bin)', () => {
     expect(initRes.status).toBe(EXIT.ok);
     expect(initRes.out).not.toContain('TODO CITATION.cff');
 
-    // Positive 4: a test that reads CITATION.cff still runs instead of becoming an empty lane.
+    // A test that reads CITATION.cff still runs instead of becoming an empty lane.
     const tested = fixture({ pregate: { ...BASE_PREGATE, warn: [] } });
     tested.git('checkout', '-q', 'main');
     write(tested.work, 'CITATION.cff', 'cff-version: 1.2.0\ntitle: Tested\n');
@@ -665,8 +669,9 @@ describe('gstack-pregate (bin)', () => {
     expect(okTested.out).toContain('test/citation-schema.test.js ← CITATION.cff');
     expect(okTested.out).toMatch(/^tests {6}lanes {5}pass .*1 tests ran in 1 file\(s\), exit 0/m);
     expect(okTested.out).not.toContain('docs/no-tests');
+  });
 
-    // Negative controls: random/wrong-case/prefixed root files still fail PREGATE_STRAYS and PREGATE_NO_LANE.
+  test('wrong-case, prefixed, arbitrary .cff and nested CITATION.cff files still fail strays or lanes', () => {
     const badRoot = fixture({ pregate: { ...BASE_PREGATE, warn: [] } });
     commit(badRoot, {
       'NOTES.cff': 'cff-version: 1.2.0\n',
@@ -690,7 +695,7 @@ describe('gstack-pregate (bin)', () => {
       expect(laneFail.out).toContain(`${bad} has no test lane`);
     }
 
-    // Negative control: nested CITATION.cff without a lane declaration still fails PREGATE_NO_LANE.
+    // Nested CITATION.cff without a lane declaration still fails PREGATE_NO_LANE.
     const nested = fixture({ pregate: { ...BASE_PREGATE, warn: [], dependencies: { 'bin/tool': ['test/tool-cli.test.js'] } } });
     commit(nested, { 'docs/CITATION.cff': 'cff-version: 1.2.0\n' });
     const nestedFail = pregate(nested, ['--only', 'lanes']);
