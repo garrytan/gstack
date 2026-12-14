@@ -262,7 +262,7 @@ describe('diff-verified locus=outside deferred CRITICAL findings', () => {
       const payload = JSON.stringify({
         skill: 'review', via: 'ship', timestamp: '2026-12-04T00:00:00Z',
         status: 'clean', issues_found: 0, critical: 0, informational: 0,
-        completed: true, converged: true, review_scope: 'frozen',
+        completed: true, converged: true, pass: 1, review_scope: 'frozen',
         findings: [outsideFinding({ path: 'src/backport-only.ts', fingerprint: 'src/backport-only.ts:1:bug' })],
       });
       expect(spawnSync(logBin, [payload, '--finish', start.stdout.trim()], { cwd: repo.work, encoding: 'utf8', timeout: 60_000, env }).status).toBe(0);
@@ -306,7 +306,7 @@ describe('diff-verified locus=outside deferred CRITICAL findings', () => {
           informational: 0,
           completed: true,
           converged: true,
-          review_scope: 'frozen',
+          pass: 1, review_scope: 'frozen',
           findings: [finding],
         });
         const fin = spawnSync(logBin, [payload, '--finish', token], { cwd: repo.work, encoding: 'utf8', timeout: 60_000, env });
@@ -322,7 +322,7 @@ describe('diff-verified locus=outside deferred CRITICAL findings', () => {
       const spoofPayload = JSON.stringify({
         skill: 'review', via: 'ship', timestamp: '2026-12-04T00:00:00Z',
         status: 'clean', issues_found: 0, critical: 0, informational: 0,
-        completed: true, converged: true, review_scope: 'frozen',
+        completed: true, converged: true, pass: 2, review_scope: 'frozen',
         base: branchName, review_base: 'HEAD',
         findings: [outsideFinding({ path: 'src/touched.ts', fingerprint: 'src/touched.ts:1:base-spoof' })],
       });
@@ -422,7 +422,7 @@ describe('diff-verified locus=outside deferred CRITICAL findings', () => {
       const payload = JSON.stringify({
         skill: 'review', via: 'ship', timestamp: '2026-12-04T00:00:00Z',
         status: 'clean', issues_found: 0, critical: 0, informational: 0,
-        completed: true, converged: true, review_scope: 'frozen',
+        completed: true, converged: true, pass: 1, review_scope: 'frozen',
         findings: [outsideFinding({ path: 'src/shared.ts', fingerprint: 'src/shared.ts:1:diff-vs-release' })],
       });
       expect(spawnSync(logBin, [payload, '--finish', start.stdout.trim()], { cwd: repo.work, encoding: 'utf8', timeout: 60_000, env }).status).toBe(0);
@@ -537,7 +537,7 @@ describe('diff-verified locus=outside deferred CRITICAL findings', () => {
       const payload = JSON.stringify({
         skill: 'review', via: 'ship', timestamp: '2026-12-05T00:00:00Z',
         status: 'clean', issues_found: 0, critical: 0, informational: 0,
-        completed: true, converged: true, review_scope: 'frozen', findings: [],
+        completed: true, converged: true, pass: 1, review_scope: 'frozen', findings: [],
       });
       expect(spawnSync(logBin, [payload, '--finish', start.stdout.trim()], { cwd: repo.work, encoding: 'utf8', timeout: 60_000, env }).status).toBe(0);
 

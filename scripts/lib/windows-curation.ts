@@ -543,6 +543,10 @@ export const KNOWN_WINDOWS_INCOMPATIBLE: Array<{ file: string; reason: string }>
     reason: 'drives bin/gstack-review-log, gstack-review-read, gstack-review-scope, gstack-approvals and gstack-ship-receipt (shebangs) through test/helpers/ship-bin-fixture.ts like test/ship-receipt-carry-absorbed.test.ts; windows-latest fails every case at the first bin spawn',
   },
   {
+    file: 'test/review-eligibility.test.ts',
+    reason: 'drives bin/gstack-review-log, gstack-review-dispatch, gstack-review-scope, gstack-ship-release and gstack-ship-receipt (shebangs) through test/helpers/restamp-fixture.ts and skips on win32',
+  },
+  {
     file: 'test/review-pass-write-tool.test.ts',
     reason: 'runs bin/gstack-review-dispatch (a shebang) and bash git fixtures through test/helpers/review-pass-harness.ts, like the other review-pass files',
   },

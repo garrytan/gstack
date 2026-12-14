@@ -323,7 +323,8 @@ describe('pass-scoped ledger_id CLI enforcement and end-to-end receipt agreement
 
     const loopFile = path.join(f.root, 'ambiguous-loop.json');
     const sum = run('gstack-review-scope', ['summary', '--since', since, '--run', runDir, '--out', loopFile]);
-    expect(sum.status, sum.stderr).toBe(EXIT.ok);
+    expect(sum.status, sum.stderr).toBe(EXIT.refused);
+    expect(sum.stderr).toContain('REVIEW_UNRECORDED_BLOCKERS');
     expect(sum.stderr).toContain('REVIEW_SCOPE_UNBOUND:');
     const loop = JSON.parse(fs.readFileSync(loopFile, 'utf8'));
     expect(loop.open).toEqual(['src/b.ts:20:outside-voice']);
@@ -377,7 +378,8 @@ describe('pass-scoped ledger_id CLI enforcement and end-to-end receipt agreement
 
     const loopFile = path.join(f.root, 'unclassified-loop.json');
     const sum = run('gstack-review-scope', ['summary', '--since', since, '--run', runDir, '--out', loopFile]);
-    expect(sum.status, sum.stderr).toBe(EXIT.ok);
+    expect(sum.status, sum.stderr).toBe(EXIT.refused);
+    expect(sum.stderr).toContain('REVIEW_UNRECORDED_BLOCKERS');
     expect(sum.stderr).toContain('REVIEW_SCOPE_UNBOUND:');
     const loop = JSON.parse(fs.readFileSync(loopFile, 'utf8'));
     expect(loop.open).toEqual(['src/b.ts:20:outside-voice']);
@@ -506,7 +508,8 @@ describe('pass-scoped ledger_id CLI enforcement and end-to-end receipt agreement
 
     const loopFile = path.join(f.root, 'shifted-voices-loop.json');
     const sum = run('gstack-review-scope', ['summary', '--since', since, '--run', runDir, '--out', loopFile]);
-    expect(sum.status, sum.stderr).toBe(EXIT.ok);
+    expect(sum.status, sum.stderr).toBe(EXIT.refused);
+    expect(sum.stderr).toContain('REVIEW_EVIDENCE_AMBIGUOUS');
     const loop = JSON.parse(fs.readFileSync(loopFile, 'utf8'));
     expect(loop.unbound).toBeUndefined();
     expect(loop.open).toEqual([
@@ -516,6 +519,11 @@ describe('pass-scoped ledger_id CLI enforcement and end-to-end receipt agreement
 
     const body = path.join(f.root, 'body.md');
     fs.writeFileSync(body, `Shifts lines above ruled findings.\n\n${run('gstack-approvals', ['rulings']).stdout.trim()}\n`);
+    const refused = run('gstack-ship-receipt', ['write', '--pr', '12', '--run', 'r1', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '@' + loopFile, '--body', body]);
+    expect(refused.status).toBe(EXIT.refused);
+    expect(refused.stderr).toContain('RULED_SHIFT: p2/specialist-batched#1 is src/b.ts:20:skipped-transition');
+    fs.writeFileSync(logFileOf(f, run), legacyRows.map(r => JSON.stringify({ ...r, pass: Number(r.pass) }) + '\n').join(''));
+    expect(run('gstack-review-scope', ['summary', '--since', since, '--run', runDir, '--out', loopFile]).status).toBe(EXIT.ok);
     const written = run('gstack-ship-receipt', ['write', '--pr', '12', '--run', 'r1', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '@' + loopFile, '--body', body]);
     expect(written.status, written.stderr).toBe(EXIT.ok);
     expect(written.stderr).toContain('RULED_SHIFT: p1-voices/outside-voice#1 is src/a.ts:20:outside-voice');

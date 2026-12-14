@@ -45,8 +45,8 @@ afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 test('summary reads the review log through gstack-review-read (#3541)', () => {
   const rows = [
-    { skill: 'review', via: 'ship', timestamp: '2026-10-26T10:00:00Z', review_scope: 'frozen', findings: [{ fingerprint: 'a:1:x', blocking: true, action: 'fixed' }] },
-    { skill: 'review', via: 'ship', timestamp: '2026-10-26T10:30:00Z', review_scope: 'frozen', findings: [] },
+    { skill: 'review', via: 'ship', pass: 1, timestamp: '2026-10-26T10:00:00Z', review_scope: 'frozen', findings: [{ fingerprint: 'a:1:x', blocking: true, action: 'fixed' }] },
+    { skill: 'review', via: 'ship', pass: 2, timestamp: '2026-10-26T10:30:00Z', review_scope: 'frozen', findings: [] },
   ];
   fs.writeFileSync(path.join(state, 'projects', SLUG, 'feat-reviews.jsonl'), rows.map(r => JSON.stringify(r)).join('\n') + '\n');
   const out = path.join(tmp, 'review-loop.json');
