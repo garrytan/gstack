@@ -298,35 +298,134 @@ export function prReviewHistory(body: string): PrReviewHistory {
 }
 
 /**
- * External PR-body review rounds prior to the current active run's already-counted in-run passes.
- * Reads only PR-body entries (never local branch ledger rounds) and excludes only the active run's
- * own in-flight `status: 'started'` stub up to `passedInRun` (never receipts, stops, other runs,
- * or unaccounted excess stub rounds).
+ * External PR-body review rounds prior to the current active run's already-counted in-run passes,
+ * plus the subset of PR-body rounds that are disjoint from `opts.localRecords` (unmatched by run id
+ * or by head for run-less local records). Reads only PR-body entries and excludes only the active
+ * open run's own non-prior in-flight `status: 'started'` full rounds up to `passedInRun` (never
+ * receipts, stops, prior markers, other runs, scoped stub rounds, or excess stub rounds).
  */
 export function prExternalPriorRounds(
   body: string,
-  opts: { activeRun?: string; passedInRun?: number } = {},
-): { rounds: number; full: number } {
+  opts: {
+    activeRun?: string;
+    passedInRun?: number;
+    localRecords?: readonly { run?: string; head: string; round_kind?: 'full' | 'scoped' }[];
+  } = {},
+): { rounds: number; full: number; unmatchedRounds: number; unmatchedFull: number } {
   const raw = prReviewHistory(body);
-  const passedInRun = Math.max(0, Math.floor(opts.passedInRun ?? 0));
-  if (!opts.activeRun || passedInRun <= 0 || raw.rounds <= 0) {
-    return { rounds: raw.rounds, full: raw.full };
+  if (raw.rounds <= 0 && raw.full <= 0) {
+    return { rounds: 0, full: 0, unmatchedRounds: 0, unmatchedFull: 0 };
   }
+  const passedInRun = Number.isFinite(opts.passedInRun) ? Math.max(0, Math.floor(opts.passedInRun!)) : 0;
   const { reviewed } = reviewedEntries(body);
-  let stubR = 0;
+  const nonPriors = [...reviewed.values()].filter(e => !isPriorWithLoop(e));
   let stubF = 0;
-  for (const e of reviewed.values()) {
-    if (e.status === 'started' && sameRun(e.run, opts.activeRun)) {
-      stubR += roundsOf(e.review_loop);
-      stubF += fullOf(e.review_loop);
+  if (opts.activeRun && passedInRun > 0) {
+    for (const e of nonPriors) {
+      if (!e.mark && e.status === 'started' && sameRun(e.run, opts.activeRun)) {
+        stubF += fullOf(e.review_loop);
+      }
     }
   }
-  if (stubR <= 0 && stubF <= 0) return { rounds: raw.rounds, full: raw.full };
-  const otherR = Math.max(0, raw.rounds - stubR);
-  const otherF = Math.max(0, raw.full - stubF);
+  const stubDeduct = opts.activeRun && passedInRun > 0 ? Math.min(stubF, passedInRun) : 0;
+  const rounds = Math.max(0, raw.rounds - stubDeduct);
+  const full = Math.max(0, raw.full - stubDeduct);
+
+  const localRecords = opts.localRecords ?? [];
+  if (!localRecords.length) {
+    return { rounds, full, unmatchedRounds: rounds, unmatchedFull: full };
+  }
+  const pool = localRecords.map(rec => ({
+    run: typeof rec.run === 'string' && rec.run ? runId(rec.run) : null,
+    head: typeof rec.head === 'string' && rec.head ? rec.head.toLowerCase() : '',
+    isFull: rec.round_kind !== 'scoped',
+    used: false,
+  }));
+  const takeMatching = (pred: (item: (typeof pool)[number]) => boolean, r: number, f: number): { r: number; f: number } => {
+    let remR = r;
+    let remF = f;
+    for (const item of pool) {
+      if (remR <= 0) break;
+      if (item.used || !pred(item)) continue;
+      if (remF > 0 && !item.isFull) continue;
+      item.used = true;
+      remR -= 1;
+      if (item.isFull && remF > 0) remF -= 1;
+    }
+    for (const item of pool) {
+      if (remR <= 0) break;
+      if (item.used || !pred(item)) continue;
+      item.used = true;
+      remR -= 1;
+      if (item.isFull && remF > 0) remF -= 1;
+    }
+    return { r: remR, f: Math.min(remR, remF) };
+  };
+
+  let remainingStubDeduct = stubDeduct;
+  let unmatchedRounds = 0;
+  let unmatchedFull = 0;
+  for (const e of nonPriors) {
+    let remR = roundsOf(e.review_loop);
+    let remF = fullOf(e.review_loop);
+    if (remR <= 0) continue;
+    const eRun = typeof e.run === 'string' && e.run ? runId(e.run) : null;
+    if (!e.mark && e.status === 'started' && opts.activeRun && sameRun(e.run, opts.activeRun) && remainingStubDeduct > 0) {
+      const d = Math.min(remF, remainingStubDeduct);
+      remainingStubDeduct -= d;
+      remR -= d;
+      remF -= d;
+      const activeKey = runId(opts.activeRun);
+      const afterRun = takeMatching(x => x.run === activeKey, d, d);
+      if (afterRun.r > 0) takeMatching(x => x.run === null, afterRun.r, afterRun.f);
+    }
+    if (remR > 0 && eRun) {
+      const eHead = typeof e.head === 'string' ? e.head.toLowerCase() : '';
+      if (eHead) {
+        const next = takeMatching(x => x.run === eRun && x.head === eHead, remR, remF);
+        remR = next.r; remF = next.f;
+      }
+      if (remR > 0) {
+        const next = takeMatching(x => x.run === eRun, remR, remF);
+        remR = next.r; remF = next.f;
+      }
+    }
+    if (remR > 0) {
+      const next = takeMatching(x => x.run === null, remR, remF);
+      remR = next.r; remF = next.f;
+    }
+    unmatchedRounds += remR;
+    unmatchedFull += Math.min(remR, remF);
+  }
+  for (const e of reviewed.values()) {
+    if (!isPriorWithLoop(e)) continue;
+    const eff = retirePriorAgainst(e, nonPriors);
+    if (eff.rounds <= 0) continue;
+    let remR = eff.rounds;
+    let remF = eff.full;
+    if (eff.coveredRuns.length > 0) {
+      for (const cid of eff.coveredRuns) {
+        if (remR <= 0) break;
+        const next = takeMatching(x => x.run === cid, 1, remF > 0 ? 1 : 0);
+        if (next.r === 0) { remR -= 1; if (next.f === 0 && remF > 0) remF -= 1; }
+      }
+    } else if (typeof e.head === 'string' && e.head) {
+      const pHead = e.head.toLowerCase();
+      const next = takeMatching(x => x.head === pHead, remR, remF);
+      remR = next.r; remF = next.f;
+    }
+    if (remR > 0) {
+      const next = takeMatching(x => x.run === null, remR, remF);
+      remR = next.r; remF = next.f;
+    }
+    unmatchedRounds += remR;
+    unmatchedFull += Math.min(remR, remF);
+  }
   return {
-    rounds: otherR + Math.max(0, stubR - passedInRun),
-    full: otherF + Math.max(0, stubF - passedInRun),
+    rounds,
+    full,
+    unmatchedRounds: Math.min(rounds, unmatchedRounds),
+    unmatchedFull: Math.min(full, unmatchedFull),
   };
 }
 

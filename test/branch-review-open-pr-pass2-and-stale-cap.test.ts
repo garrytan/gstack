@@ -7,7 +7,7 @@
  *  2. Historical zero-blocker cap-refusal stop recovery: a stale source='cap-refusal'
  *     stop with unresolved_blockers=[] at (head, tree) is superseded once reconciled
  *     rounds < cap or a valid non-voice dispatch round subsequently starts at (head, tree)
- *     with started_at >= stop.at, allowing pass, render, stage, targeted, Step 11 --voices,
+ *     with started_at > stop.at, allowing pass, render, stage, targeted, Step 11 --voices,
  *     and receipt write/verify to complete without manual ledger edits while keeping
  *     blocker-bearing and real 2/2 cap-refusal stops strictly fail-closed.
  *
@@ -26,9 +26,12 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
+import { isSupersededCapRefusal } from '../lib/branch-review-starts';
+import { prExternalPriorRounds } from '../lib/pr-review-history';
 import { checkoutTree } from '../lib/review-brief';
 import { readManifest } from '../lib/review-pass';
 import { runScriptSync } from '../lib/script-invocation';
+import { changeRunRecord } from '../lib/ship-run-record';
 import {
   readBranchRoundSummary,
   recordCapRefusal,
@@ -238,6 +241,7 @@ function logReviewRow(
     converged?: boolean;
     findings?: Array<{ id?: string; fingerprint?: string; severity: string; action: string; blocking?: boolean }>;
     token?: string;
+    timestamp?: string;
   },
   customEnv?: Record<string, string>,
 ): void {
@@ -255,7 +259,7 @@ function logReviewRow(
     completed: true,
     converged: opts.converged ?? (opts.status === 'clean'),
     commit,
-    timestamp: new Date().toISOString(),
+    timestamp: opts.timestamp ?? new Date().toISOString(),
     ...(opts.findings ? { findings: opts.findings } : {}),
   });
   const fin = runBin(f, 'gstack-review-log', ['--finish', token, payload], customEnv);
@@ -486,7 +490,7 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
     expect(afterP2Start.rounds).toBe(2);
     const r2 = afterP2Start.records.find(r => r.head === h2 && r.tree === tree2Sha && r.source === 'dispatch');
     expect(r2).toBeDefined();
-    expect(Date.parse(r2!.started_at)).toBeGreaterThanOrEqual(Date.parse(staleStop!.at));
+    expect(Date.parse(r2!.started_at)).toBeGreaterThan(Date.parse(staleStop!.at));
 
     // In-progress render (specialist inside admitted p2Out) AND render --role targeted BOTH succeed at 2/2!
     const rendInProg = runBin(f, 'gstack-review-dispatch', [
@@ -847,5 +851,161 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
     ]);
     expect(targRefused.status).toBe(EXIT.refused);
     expect(targRefused.out + targRefused.err).toContain('PR_ROUND_CAP');
+  }, 120_000);
+
+  test('Negative 3: targeted money/gate audit controls (--prior-full only, disjoint bare pass/render/history, ended-run stub, reconciled timestamp monotonicity, strict >, prBody stop check, prExternalPriorRounds edge cases)', () => {
+    // 3a. --prior-full 2 without --prior-rounds persists both external_prior_rounds and external_prior_full and stays blocked on follow-up bare pass
+    const fPf = makeFixture({ branch: 'feat/neg3-prior-full-only', kind: 'light' });
+    const pf1 = runBin(fPf, 'gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', path.join(fPf.workDir, 'run/p1'), '--pass', 'p1',
+      '--', '--gate-tagged', '0', '--prior-full', '2',
+    ]);
+    expect(pf1.status).toBe(EXIT.refused);
+    expect(pf1.out + pf1.err).toContain('PR_ROUND_CAP');
+    const pfSum = readBranchRoundSummary(fPf.dir, fPf.env)!;
+    expect(pfSum.rounds).toBe(2);
+    expect(pfSum.full).toBe(2);
+    const pfRaw = JSON.parse(fs.readFileSync(pfSum.file, 'utf8'));
+    expect(pfRaw.external_prior_rounds).toBe(2);
+    expect(pfRaw.external_prior_full).toBe(2);
+    const pf2 = runBin(fPf, 'gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', path.join(fPf.workDir, 'run/p2'), '--pass', 'p2', '--', '--gate-tagged', '0',
+    ]);
+    expect(pf2.status).toBe(EXIT.refused);
+    expect(pf2.out + pf2.err).toContain('PR_ROUND_CAP');
+    // Even if a pre-fix ledger held external_prior_full=2 with external_prior_rounds=0, readBranchRoundSummary must still report rounds=2
+    pfRaw.external_prior_rounds = 0;
+    fs.writeFileSync(pfSum.file, JSON.stringify(pfRaw, null, 2) + '\n');
+    expect(readBranchRoundSummary(fPf.dir, fPf.env)?.rounds).toBe(2);
+
+    // 3b. Disjoint external PR receipt + local round blocks bare pass, render, and cmdHistory (while overlapping same-run receipt does not double-count)
+    const fDisj = makeFixture({ branch: 'feat/neg3-disjoint-bare', kind: 'light' });
+    const leaseDirD = path.join(fDisj.workDir, 'leases');
+    const prDisj = fDisj.wireOpenPr('61', priorReceiptBody('d'.repeat(40), 'other-worker-run', 1, 1));
+    expect(runBin(fDisj, 'gstack-ship-preflight', ['--base', 'main', '--run', 'local-run-1'], { ...fDisj.env, GSTACK_LEASE_DIR: leaseDirD }).status).toBe(EXIT.ok);
+    completeStep9Only(fDisj, path.join(fDisj.workDir, 'run/p1'), 'p1');
+    logReviewRow(fDisj, 'review', { status: 'clean', pass: 1 });
+    expect(readBranchRoundSummary(fDisj.dir, fDisj.env)?.rounds).toBe(1);
+    // cmdHistory (default) reconciles disjoint PR + local -> rounds=2; --pr-only -> rounds=1
+    const hDisjDef = runBin(fDisj, 'gstack-ship-receipt', ['history', '--pr', '61', '--base', 'main', '--json'], prDisj.ghEnv);
+    expect(hDisjDef.status, hDisjDef.out + hDisjDef.err).toBe(EXIT.ok);
+    expect(JSON.parse(hDisjDef.out).rounds).toBe(2);
+    const hDisjPrOnly = runBin(fDisj, 'gstack-ship-receipt', ['history', '--pr', '61', '--base', 'main', '--pr-only', '--json'], prDisj.ghEnv);
+    expect(hDisjPrOnly.status, hDisjPrOnly.out + hDisjPrOnly.err).toBe(EXIT.ok);
+    expect(JSON.parse(hDisjPrOnly.out).rounds).toBe(1);
+    // Bare pass (omitting --pass 1 --last full) AND render both detect 2/2 and refuse PR_ROUND_CAP
+    const barePass = runBin(fDisj, 'gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', path.join(fDisj.workDir, 'run/p2-bare'), '--pass', 'p2-bare', '--', '--gate-tagged', '0',
+    ], prDisj.ghEnv);
+    expect(barePass.status).toBe(EXIT.refused);
+    expect(barePass.out + barePass.err).toContain('PR_ROUND_CAP');
+    const bareRender = runBin(fDisj, 'gstack-review-dispatch', [
+      'render', '--role', 'specialist', '--name', 'security', '--base', 'main', '--diff-base', fDisj.mergeBase(), '--out', path.join(fDisj.workDir, 'run/r-bare'),
+    ], prDisj.ghEnv);
+    expect(bareRender.status).toBe(EXIT.refused);
+    expect(bareRender.out + bareRender.err).toContain('PR_ROUND_CAP');
+    // Overlapping same-run receipt on a fresh fixture still merges to 1 (no double-count)
+    const fSame = makeFixture({ branch: 'feat/neg3-same-run', kind: 'light' });
+    const leaseDirS = path.join(fSame.workDir, 'leases');
+    expect(runBin(fSame, 'gstack-ship-preflight', ['--base', 'main', '--run', 'same-run-1'], { ...fSame.env, GSTACK_LEASE_DIR: leaseDirS }).status).toBe(EXIT.ok);
+    completeStep9Only(fSame, path.join(fSame.workDir, 'run/p1'), 'p1');
+    logReviewRow(fSame, 'review', { status: 'clean', pass: 1 });
+    const prSame = fSame.wireOpenPr('62', priorReceiptBody(fSame.head(), 'same-run-1', 1, 1));
+    const hSame = runBin(fSame, 'gstack-ship-receipt', ['history', '--pr', '62', '--base', 'main', '--json'], prSame.ghEnv);
+    expect(hSame.status, hSame.out + hSame.err).toBe(EXIT.ok);
+    expect(JSON.parse(hSame.out).rounds).toBe(1);
+
+    // 3c. Abandoned/non-open run started stub + empty local state root MUST NOT be erased by --pass 1 --last full
+    const fEnd = makeFixture({ branch: 'feat/neg3-ended-stub', kind: 'light' });
+    const leaseDirE = path.join(fEnd.workDir, 'leases');
+    const h1e = fEnd.head();
+    const prEnd = fEnd.wireOpenPr('63', '## Summary\n\nEnded run stub.\n');
+    expect(runBin(fEnd, 'gstack-ship-preflight', ['--base', 'main', '--run', 'run-old'], { ...prEnd.ghEnv, GSTACK_LEASE_DIR: leaseDirE }).status).toBe(EXIT.ok);
+    expect(runBin(fEnd, 'gstack-ship-receipt', [
+      'stub', '--body', prEnd.bodyFile, '--run', 'run-old',
+      '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, rounds: 1 }),
+    ], prEnd.ghEnv).status).toBe(EXIT.ok);
+    prEnd.setBody(fs.readFileSync(prEnd.bodyFile, 'utf8'));
+    // Even while open, an empty local state root (records=[]) caps passedInRun at 0 -> stub NOT erased -> rounds becomes 2/2
+    const ephState1 = path.join(fEnd.workDir, 'eph-open');
+    fs.mkdirSync(ephState1, { recursive: true });
+    const ephEnv1 = { ...prEnd.ghEnv, GSTACK_STATE_ROOT: ephState1, GSTACK_HOME: ephState1, GSTACK_STATE_DIR: ephState1, HOME: ephState1 };
+    fs.appendFileSync(path.join(fEnd.dir, 'src/util.ts'), 'export const eph = 1;\n');
+    fEnd.git('add', '-A');
+    fEnd.git('commit', '-qm', 'fix: after old stub');
+    const pEphOpen = runBin(fEnd, 'gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', path.join(fEnd.workDir, 'run/p-eph-open'), '--pass', 'p-eph-open',
+      '--', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', h1e,
+    ], ephEnv1);
+    expect(pEphOpen.status).not.toBe(EXIT.ok);
+    expect(readBranchRoundSummary(fEnd.dir, ephEnv1)?.rounds).toBe(2);
+    // Now abandon run-old and test fresh state root: stub MUST NOT be erased
+    const ab = changeRunRecord(fEnd.dir, 'abandon', 'run-old');
+    expect(ab.ok).toBe(true);
+    const ephState2 = path.join(fEnd.workDir, 'eph-abandoned');
+    fs.mkdirSync(ephState2, { recursive: true });
+    const ephEnv2 = { ...prEnd.ghEnv, GSTACK_STATE_ROOT: ephState2, GSTACK_HOME: ephState2, GSTACK_STATE_DIR: ephState2, HOME: ephState2 };
+    const pEphAb = runBin(fEnd, 'gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', path.join(fEnd.workDir, 'run/p-eph-ab'), '--pass', 'p-eph-ab',
+      '--', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', h1e,
+    ], ephEnv2);
+    expect(pEphAb.status).toBe(EXIT.refused);
+    expect(pEphAb.out + pEphAb.err).toContain('PR_ROUND_CAP');
+
+    // 3d. appendCapRefusalStop monotonic against reconciled review-log completed_at (future clock skew)
+    const fClk = makeFixture({ branch: 'feat/neg3-clock-skew', kind: 'light' });
+    completeStep9Only(fClk, path.join(fClk.workDir, 'run/p1'), 'p1');
+    logReviewRow(fClk, 'review', { status: 'clean', pass: 1 });
+    fs.appendFileSync(path.join(fClk.dir, 'src/util.ts'), 'export const clk = 2;\n');
+    fClk.git('add', '-A');
+    fClk.git('commit', '-qm', 'r2-clk');
+    const h2c = fClk.head();
+    const t2c = fClk.git('rev-parse', 'HEAD^{tree}');
+    completeStep9Only(fClk, path.join(fClk.workDir, 'run/p2'), 'p2');
+    const futureIso = new Date(Date.now() + 60_000).toISOString();
+    logReviewRow(fClk, 'review', { status: 'clean', pass: 2, timestamp: futureIso });
+    logReviewRow(fClk, 'adversarial-review', {
+      status: 'issues_found',
+      findings: [{ id: 'CLK-1', severity: 'CRITICAL', action: 'open', blocking: true, fingerprint: 'src/util.ts:2:clk' }],
+    });
+    recordCapRefusal(fClk.dir, fClk.env, { reason: 'PR_ROUND_CAP' });
+    const clkSum = readBranchRoundSummary(fClk.dir, fClk.env)!;
+    const clkStop = clkSum.stops.at(-1)!;
+    expect(Date.parse(clkStop.at)).toBeGreaterThan(Date.parse(futureIso));
+    expect(clkStop.unresolved_blockers.length).toBeGreaterThan(0);
+    expect(unresolvedCapStopAt(fClk.dir, fClk.env, { head: h2c, tree: t2c }).blocked).toBe(true);
+
+    // 3e. Strict startMs > stopMs in isSupersededCapRefusal AND unresolvedCapStopAt honors prBody rounds
+    const sameTs = '2026-12-14T12:00:00.000Z';
+    expect(isSupersededCapRefusal(
+      { source: 'cap-refusal', head: 'a'.repeat(40), tree: 'b'.repeat(40), at: sameTs, unresolved_blockers: [] },
+      { head: 'a'.repeat(40), tree: 'b'.repeat(40) },
+      { rounds: 2, cap: 2, records: [{ source: 'dispatch', head: 'a'.repeat(40), tree: 'b'.repeat(40), started_at: sameTs }] },
+    )).toBe(false);
+    const fPrStop = makeFixture({ branch: 'feat/neg3-prbody-stop', kind: 'light' });
+    const leaseDirP = path.join(fPrStop.workDir, 'leases');
+    expect(runBin(fPrStop, 'gstack-ship-preflight', ['--base', 'main', '--run', 'local-run-p'], { ...fPrStop.env, GSTACK_LEASE_DIR: leaseDirP }).status).toBe(EXIT.ok);
+    completeStep9Only(fPrStop, path.join(fPrStop.workDir, 'run/p1'), 'p1');
+    logReviewRow(fPrStop, 'review', { status: 'clean', pass: 1 });
+    fs.appendFileSync(path.join(fPrStop.dir, 'src/util.ts'), 'export const prb = 1;\n');
+    fPrStop.git('add', '-A');
+    fPrStop.git('commit', '-qm', 'r2-prb');
+    const h2p = fPrStop.head();
+    const t2p = fPrStop.git('rev-parse', 'HEAD^{tree}');
+    recordCapRefusal(fPrStop.dir, fPrStop.env, { reason: 'PR_ROUND_CAP' });
+    const prBodyDisjoint = priorReceiptBody('e'.repeat(40), 'other-pr-worker', 1, 1);
+    expect(unresolvedCapStopAt(fPrStop.dir, fPrStop.env, { head: h2p, tree: t2p, body: prBodyDisjoint }).blocked).toBe(true);
+
+    // 3f. prExternalPriorRounds edge cases: NaN passedInRun, mark:'prior' with status:'started', and scoped stub
+    const scopedStubBody = '## Summary\n\n```gstack-receipt-runs\n'
+      + JSON.stringify({ head: 'a'.repeat(40), run: 'run-1', status: 'started', review_loop: { passes: 0, blocking_found: 0, deferred: 0, rounds: 1, scoped: 1 } })
+      + '\n```\n';
+    expect(prExternalPriorRounds(scopedStubBody, { activeRun: 'run-1', passedInRun: 1 })).toEqual({ rounds: 1, full: 0, unmatchedRounds: 1, unmatchedFull: 0 });
+    const priorStartedBody = '## Summary\n\n```gstack-receipt-runs\n'
+      + JSON.stringify({ head: 'a'.repeat(40), run: 'run-1', mark: 'prior', status: 'started', review_loop: { passes: 1, blocking_found: 0, deferred: 0, rounds: 1 } })
+      + '\n```\n';
+    expect(prExternalPriorRounds(priorStartedBody, { activeRun: 'run-1', passedInRun: 1 })).toEqual({ rounds: 1, full: 1, unmatchedRounds: 1, unmatchedFull: 1 });
+    const receiptBody = priorReceiptBody('a'.repeat(40), 'run-1', 1, 1);
+    expect(prExternalPriorRounds(receiptBody, { activeRun: 'run-1', passedInRun: Number.NaN })).toEqual({ rounds: 1, full: 1, unmatchedRounds: 1, unmatchedFull: 1 });
   }, 120_000);
 });

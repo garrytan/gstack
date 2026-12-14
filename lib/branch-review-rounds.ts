@@ -18,12 +18,12 @@ import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin
 import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasPendingManifestVoices, hasStartedManifestVoices, hasVoiceRowAt, isGateClassManifest, isInFlightPass1Start, isSelfDeadlockCapRefusal, isSupersededCapRefusal, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, passIdMatchesRowPass, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowOpenBlockers, writeLedgerFileJson, type BranchVoiceSlot, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
 export { MAX_INCOMPLETE_RETRIES, type UnconsumedReviewStart } from './branch-review-starts';
 import { gateKey, readGateDispositions, type GateDisposition } from './gate-dispositions';
-import { prReviewHistory, stopRowTime } from './pr-review-history';
+import { prExternalPriorRounds, prReviewHistory, stopRowTime } from './pr-review-history';
 import { remoteSlug } from './remote-identity';
 import { FULL_PASS_CAP } from './review-depth';
 import { readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
 import { BIN_DIR, runScriptSync } from './script-invocation';
-import { extractReceipt, receiptRuns } from './ship-receipt';
+import { extractReceipt, receiptRuns, sameRun } from './ship-receipt';
 import { readRunRecord, withGateLock } from './ship-run-record';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
@@ -368,7 +368,7 @@ function buildExactEvidence(
 
 export function readBranchRoundSummary(
   cwd: string, env: Env = process.env,
-  opts: { branch?: string; prBody?: string; base?: string; priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full'; includeRunPasses?: boolean } = {},
+  opts: { branch?: string; prBody?: string; base?: string; priorRounds?: number; priorFull?: number; unmatchedRounds?: number; unmatchedFull?: number; pass?: number; last?: 'none' | 'full'; includeRunPasses?: boolean } = {},
 ): BranchRoundSummary | null {
   const rev = readExactRevision(cwd, env, opts.branch);
   if (!rev) return null;
@@ -379,13 +379,16 @@ export function readBranchRoundSummary(
   const extR = Math.max(0, ledger.external_prior_rounds ?? 0);
   const extF = Math.max(0, ledger.external_prior_full ?? 0);
   const prh = opts.prBody ? prReviewHistory(opts.prBody) : null;
+  const prExt = opts.prBody ? prExternalPriorRounds(opts.prBody, { localRecords: records }) : null;
+  const effExtF = Math.max(extF, prExt?.unmatchedFull ?? 0, opts.unmatchedFull ?? 0);
+  const effExtR = Math.max(extR, effExtF, prExt?.unmatchedRounds ?? 0, opts.unmatchedRounds ?? 0);
   const passedInRun = opts.last === 'full' ? Math.max(0, opts.pass ?? 0) : 0;
-  const flagPriorR = Math.max(opts.priorRounds ?? 0, prh?.rounds ?? 0);
+  const flagPriorR = Math.max(opts.priorRounds ?? 0, opts.priorFull ?? 0, prh?.rounds ?? 0);
   const flagPriorF = Math.max(opts.priorFull ?? 0, prh?.full ?? 0);
   const fromHistR = flagPriorR > 0 || opts.includeRunPasses ? flagPriorR + passedInRun : 0;
   const fromHistF = flagPriorF > 0 || opts.includeRunPasses ? flagPriorF + passedInRun : 0;
-  const rounds = Math.max(records.length + extR, fromHistR, fromHistF);
-  const full = Math.max(records.filter(r => r.round_kind === 'full').length + extF, fromHistF);
+  const full = Math.max(records.filter(r => r.round_kind === 'full').length + effExtF, fromHistF);
+  const rounds = Math.max(records.length + effExtR, full, fromHistR, fromHistF);
   const scoped = Math.max(records.filter(r => r.round_kind === 'scoped').length, prh?.scoped ?? 0);
 
   const preservedSet = new Set<string>();
@@ -602,6 +605,11 @@ export function activeRunId(cwd: string): string | undefined {
   return read.kind === 'record' ? read.record.run : read.kind === 'legacy' ? read.run : undefined;
 }
 
+function activeOpenRunId(cwd: string): string | undefined {
+  const read = readRunRecord(cwd);
+  return read.kind === 'record' && read.record.state === 'open' ? read.record.run : undefined;
+}
+
 function appendCapRefusalStop(ledger: BranchRoundLedger, summary: BranchRoundSummary, run?: string, reason?: string): boolean {
   const rev = summary.revision;
   const last = ledger.stops.at(-1);
@@ -613,8 +621,12 @@ function appendCapRefusalStop(ledger: BranchRoundLedger, summary: BranchRoundSum
     && !isSupersededCapRefusal(last, rev, summary)
     && JSON.stringify(last.unresolved_blockers) === JSON.stringify(summary.unresolved_blockers)
   ) return false;
-  const maxRoundMs = ledger.rounds.reduce((m, r) => Math.max(m, Date.parse(r.started_at) || 0, Date.parse(r.completed_at ?? '') || 0), 0);
-  const at = new Date(Math.max(Date.now(), maxRoundMs + 1)).toISOString();
+  const maxExistingMs = Math.max(
+    ledger.rounds.reduce((m, r) => Math.max(m, Date.parse(r.started_at) || 0, Date.parse(r.completed_at ?? '') || 0), 0),
+    summary.records.reduce((m, r) => Math.max(m, Date.parse(r.started_at) || 0, Date.parse(r.completed_at ?? '') || 0), 0),
+    ledger.stops.reduce((m, s) => Math.max(m, Date.parse(s.at) || 0), 0),
+  );
+  const at = new Date(Math.max(Date.now(), maxExistingMs + 1)).toISOString();
   ledger.stops.push({ at, run, head: rev.head, tree: rev.tree, rounds: summary.rounds, cap: summary.cap, reason: reason ?? 'PR_ROUND_CAP', unresolved_blockers: [...summary.unresolved_blockers], evidence_paths: [...summary.preserved_evidence], source: 'cap-refusal' });
   return true;
 }
@@ -623,42 +635,58 @@ function absorbExternalPrior(
   summary: BranchRoundSummary,
   priorRounds?: number,
   priorFull?: number,
-  runOpts?: { pass?: number; last?: 'none' | 'full' },
+  runOpts?: { pass?: number; last?: 'none' | 'full'; unmatchedRounds?: number; unmatchedFull?: number },
 ): boolean {
   const passedInRun = runOpts?.last === 'full' ? Math.max(0, runOpts.pass ?? 0) : 0;
-  const totalR = (priorRounds ?? 0) > 0 ? (priorRounds ?? 0) + passedInRun : 0;
+  const effPriorR = Math.max(priorRounds ?? 0, priorFull ?? 0);
+  const totalR = effPriorR > 0 ? effPriorR + passedInRun : 0;
   const totalF = (priorFull ?? 0) > 0 ? (priorFull ?? 0) + passedInRun : 0;
-  const nextExtR = Math.max(ledger.external_prior_rounds ?? 0, Math.max(0, totalR - summary.records.length));
-  const nextExtF = Math.max(ledger.external_prior_full ?? 0, Math.max(0, totalF - summary.records.filter(r => r.round_kind === 'full').length));
+  const localFull = summary.records.filter(r => r.round_kind === 'full').length;
+  const unmatchedF = Math.max(0, runOpts?.unmatchedFull ?? 0);
+  const unmatchedR = Math.max(0, runOpts?.unmatchedRounds ?? 0, unmatchedF);
+  const nextExtF = Math.max(ledger.external_prior_full ?? 0, Math.max(0, totalF - localFull), unmatchedF);
+  const nextExtR = Math.max(ledger.external_prior_rounds ?? 0, nextExtF, Math.max(0, totalR - summary.records.length), unmatchedR);
   let dirty = false;
   if (nextExtR > (ledger.external_prior_rounds ?? 0)) { ledger.external_prior_rounds = nextExtR; dirty = true; }
   if (nextExtF > (ledger.external_prior_full ?? 0)) { ledger.external_prior_full = nextExtF; dirty = true; }
   return dirty;
 }
-export function recordExternalPrHistory(cwd: string, env: Env = process.env, opts: { priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full'; branch?: string } = {}): { ok: true } | { ok: false; error: string } {
-  if (!((opts.priorRounds ?? 0) > 0 || (opts.priorFull ?? 0) > 0)) return { ok: true };
+export function recordExternalPrHistory(cwd: string, env: Env = process.env, opts: { priorRounds?: number; priorFull?: number; unmatchedRounds?: number; unmatchedFull?: number; pass?: number; last?: 'none' | 'full'; branch?: string } = {}): { ok: true } | { ok: false; error: string } {
+  if (!((opts.priorRounds ?? 0) > 0 || (opts.priorFull ?? 0) > 0 || (opts.unmatchedRounds ?? 0) > 0 || (opts.unmatchedFull ?? 0) > 0)) return { ok: true };
   try {
     const held = withGateLock(cwd, () => {
       claimSlugForWrite(cwd, env);
       const s = readBranchRoundSummary(cwd, env, { branch: opts.branch });
       if (!s) return { ok: false as const, error: 'unable to resolve exact branch revision' };
       const l = readBranchRoundLedger(s.file, s.branch, s.slug);
-      if (absorbExternalPrior(l, s, opts.priorRounds, opts.priorFull, { pass: opts.pass, last: opts.last })) writeBranchRoundLedger(s.file, l);
+      if (absorbExternalPrior(l, s, opts.priorRounds, opts.priorFull, { pass: opts.pass, last: opts.last, unmatchedRounds: opts.unmatchedRounds, unmatchedFull: opts.unmatchedFull })) writeBranchRoundLedger(s.file, l);
       return { ok: true as const };
     });
     return 'code' in held ? { ok: false, error: `${held.code}: ${held.message}` } : held;
   } catch (e: unknown) { return { ok: false, error: (e as Error)?.message ?? String(e) }; }
 }
 export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = process.env, opts: { priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full'; branch?: string } = {}): { summary: BranchRoundSummary | null; priorRounds: number; priorFull: number; persistError?: string } {
-  const prR = opts.priorRounds ?? 0, prF = opts.priorFull ?? 0;
+  const prR = Math.max(opts.priorRounds ?? 0, opts.priorFull ?? 0), prF = opts.priorFull ?? 0;
   const s = readBranchRoundSummary(cwd, env, opts);
   if (!s || s.rounds >= s.cap) return { summary: s, priorRounds: prR, priorFull: prF };
-  const passedInRun = opts.last === 'full' ? Math.max(0, opts.pass ?? 0) : 0;
-  const found = discoverOpenPrHistory(cwd, base, env, { activeRun: activeRunId(cwd), passedInRun });
+  const openRun = activeOpenRunId(cwd);
+  const rawPassed = opts.last === 'full' ? Math.max(0, Math.floor(opts.pass ?? 0)) : 0;
+  const localFullForOpenRun = openRun
+    ? s.records.filter(r => r.round_kind === 'full' && (!r.run || sameRun(r.run, openRun))).length
+    : 0;
+  const passedInRun = openRun ? Math.min(rawPassed, localFullForOpenRun) : 0;
+  const found = discoverOpenPrHistory(cwd, base, env, { activeRun: openRun, passedInRun, localRecords: s.records });
   if (!found) return { summary: s, priorRounds: prR, priorFull: prF };
   const nextR = Math.max(prR, found.priorRounds), nextF = Math.max(prF, found.priorFull);
-  const persisted = recordExternalPrHistory(cwd, env, { priorRounds: nextR, priorFull: nextF, pass: opts.pass, last: opts.last, branch: opts.branch });
-  const summary = readBranchRoundSummary(cwd, env, { ...opts, ...(persisted.ok ? {} : { priorRounds: nextR, priorFull: nextF }) });
+  const persisted = recordExternalPrHistory(cwd, env, {
+    priorRounds: nextR, priorFull: nextF,
+    unmatchedRounds: found.unmatchedRounds, unmatchedFull: found.unmatchedFull,
+    pass: opts.pass, last: opts.last, branch: opts.branch,
+  });
+  const summary = readBranchRoundSummary(cwd, env, {
+    ...opts,
+    ...(persisted.ok ? {} : { priorRounds: nextR, priorFull: nextF, unmatchedRounds: found.unmatchedRounds, unmatchedFull: found.unmatchedFull }),
+  });
   return { summary, priorRounds: nextR, priorFull: nextF, ...(persisted.ok ? {} : { persistError: persisted.error }) };
 }
 
@@ -722,7 +750,7 @@ export function recordDispatchedRound(
     const ledgerCanon = canonicalPath(opts.ledger);
     const mergedCanon = canonicalPath(opts.merged);
     const maxStopMs = ledger.stops.reduce((m, s) => Math.max(m, Date.parse(s.at) || 0), 0);
-    const now = new Date(Math.max(Date.now(), maxStopMs)).toISOString();
+    const now = new Date(Math.max(Date.now(), maxStopMs + 1)).toISOString();
     const evidence = [path.join(outCanon, 'pass-manifest.json'), ledgerCanon, mergedCanon];
 
     if (gate.mode === 'retry-incomplete' && gate.supersedes) {
@@ -819,7 +847,7 @@ export function unresolvedCapStopAt(
 ): CapStopCheck {
   const head = opts.head.toLowerCase();
   const tree = (opts.tree ?? git(cwd, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`]) ?? '').toLowerCase();
-  const summary = readBranchRoundSummary(cwd, env, { branch: opts.branch });
+  const summary = readBranchRoundSummary(cwd, env, { branch: opts.branch, prBody: opts.body });
   const canReadApprovals = summary
     ? hasApprovalsSource(resolveStateRoot(env), summary.slug, summary.branch, env)
     : hasApprovalsSource(resolveStateRoot(env), resolveSlug(cwd, env), resolveBranchName(cwd, opts.branch), env);

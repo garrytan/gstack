@@ -78,7 +78,7 @@ import { renderMode, repoVisibility } from '../lib/approval-record';
 import { appliedGateDispositions, gateDispositionText, publicGateDisposition } from '../lib/gate-dispositions';
 import { securityFingerprints } from '../lib/security-findings';
 import { laneExceptionBodyLines } from '../lib/test-lane-exception';
-import { abandonMarker, historyLine, otherPrPriorRounds, placeRunEntry, priorMarker, prReviewHistory, receiptedRun, retirePriorMarkInBody, reviewRoute, runStub, stopFrom, stopMarker, stopReviewLoop, stopRowTime } from '../lib/pr-review-history';
+import { abandonMarker, historyLine, otherPrPriorRounds, placeRunEntry, priorMarker, prExternalPriorRounds, prReviewHistory, receiptedRun, retirePriorMarkInBody, reviewRoute, runStub, stopFrom, stopMarker, stopReviewLoop, stopRowTime } from '../lib/pr-review-history';
 import { changeRunRecord, readRunRecord, type RunStopBlocked } from '../lib/ship-run-record';
 import { splitAgentNotes, withAgentNotes } from '../lib/agent-notes';
 import { hasReceiptFooter, isReceiptFooterEnabled, removeReceiptFooter, syncReceiptFooter } from '../lib/pr-receipt-footer';
@@ -1832,8 +1832,11 @@ function cmdHistory(rest: string[], json: boolean): number {
   const rawH = prReviewHistory(read.body);
   const prOnly = rest.includes('--pr-only');
   const branchSummary = !prOnly && repoRoot ? (() => { try { return readBranchRoundSummary(repoRoot, process.env); } catch { return null; } })() : null;
-  const h = branchSummary && (branchSummary.rounds > rawH.rounds || branchSummary.full > rawH.full)
-    ? { ...rawH, rounds: Math.max(rawH.rounds, branchSummary.rounds), full: Math.max(rawH.full, branchSummary.full) }
+  const prExt = branchSummary ? prExternalPriorRounds(read.body, { localRecords: branchSummary.records }) : null;
+  const mergedRounds = branchSummary ? Math.max(rawH.rounds, branchSummary.rounds, branchSummary.records.length + (prExt?.unmatchedRounds ?? 0)) : rawH.rounds;
+  const mergedFull = branchSummary ? Math.max(rawH.full, branchSummary.full, branchSummary.records.filter(r => r.round_kind === 'full').length + (prExt?.unmatchedFull ?? 0)) : rawH.full;
+  const h = mergedRounds > rawH.rounds || mergedFull > rawH.full
+    ? { ...rawH, rounds: mergedRounds, full: mergedFull }
     : rawH;
   const route = reviewRoute(h);
   const flagsLine = `PR_REVIEW_FLAGS: --prior-rounds ${h.rounds} --prior-full ${h.full}`;

@@ -361,7 +361,7 @@ export function isSelfDeadlockCapRefusal(
 /**
  * True when a historical zero-blocker cap-refusal stop at (head, tree) is stale/superseded:
  * reconciled rounds are below cap, or a valid non-voice dispatch round was subsequently started
- * at the same (head, tree) with started_at >= stop.at. Never supersedes stops with blockers.
+ * at the same (head, tree) with started_at > stop.at. Never supersedes stops with blockers.
  */
 export function isSupersededCapRefusal(
   stop: { source: string; head: string; tree: string; at: string; unresolved_blockers: readonly string[] },
@@ -381,7 +381,7 @@ export function isSupersededCapRefusal(
     if (r.source !== 'dispatch' || r.voices_only) return false;
     if (r.head !== rev.head || r.tree !== rev.tree) return false;
     const startMs = Date.parse(r.started_at);
-    return Number.isFinite(startMs) && startMs >= stopMs;
+    return Number.isFinite(startMs) && startMs > stopMs;
   });
 }
 
@@ -624,8 +624,12 @@ export function discoverOpenPrHistory(
   cwd: string,
   base: string,
   env: Env = process.env,
-  opts: { activeRun?: string; passedInRun?: number } = {},
-): { priorRounds: number; priorFull: number } | null {
+  opts: {
+    activeRun?: string;
+    passedInRun?: number;
+    localRecords?: readonly { run?: string; head: string; round_kind?: 'full' | 'scoped' }[];
+  } = {},
+): { priorRounds: number; priorFull: number; unmatchedRounds: number; unmatchedFull: number } | null {
   const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
   const origin = spawnSync('git', ['config', '--get', 'remote.origin.url'], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv });
   const url = String(origin.stdout ?? '').trim();
@@ -641,7 +645,9 @@ export function discoverOpenPrHistory(
   let body = '';
   try { body = String(JSON.parse(view.stdout ?? '').body ?? ''); } catch { return null; }
   const ext = prExternalPriorRounds(body, opts);
-  return ext.rounds > 0 || ext.full > 0 ? { priorRounds: ext.rounds, priorFull: ext.full } : null;
+  return ext.rounds > 0 || ext.full > 0 || ext.unmatchedRounds > 0 || ext.unmatchedFull > 0
+    ? { priorRounds: ext.rounds, priorFull: ext.full, unmatchedRounds: ext.unmatchedRounds, unmatchedFull: ext.unmatchedFull }
+    : null;
 }
 
 export interface PersistedRoundLike {
