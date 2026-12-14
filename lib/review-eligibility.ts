@@ -115,6 +115,7 @@ interface RunInput {
   blockers: number;
   allowLegacy: boolean;
   reviewedTree?: string;
+  citationVerified?: boolean;
 }
 
 function bindingProblem(row: Row, tree: string, allowOpen = false) {
@@ -264,6 +265,7 @@ export function evaluateReviewRun(input: RunInput) {
   const problem = loopRows.map(r => scalarProblem(r)).find(Boolean) ?? hardProblem(summary);
   if (problem) return { refusal: problem };
   if (!passes.length) {
+    if (input.citationVerified && !input.unlogged.length && !(summary.unbound?.length)) return { mode: 'strict' as const };
     if ((summary.fix_checks ?? 0) > 0 && !input.unlogged.length && !(summary.unbound?.length)) return { mode: 'strict' as const };
     return { refusal: missing };
   }
@@ -315,7 +317,9 @@ export function receiptReviewProblem(receipt: Row, root?: string, base?: string,
   if (loop.mode !== legacy) {
     if (loop.proof || count !== 0) return ambiguous;
     const fixCheckOnly = loop.passes === 0 && positive(loop.fix_checks) && (loop.scope === undefined || loop.scope === 'unknown');
-    if (!fixCheckOnly && (loop.scope !== undefined || loop.ledgers_read || loop.mode) && !validScope(loop.scope)) return missing;
+    const citationOnly = loop.passes === 0 && loop.rounds === 2 && !loop.fix_checks && (loop.scope === undefined || loop.scope === 'unknown')
+      && Array.isArray(receipt.cleared_by_trailer) && receipt.cleared_by_trailer.length === 1;
+    if (!fixCheckOnly && !citationOnly && (loop.scope !== undefined || loop.ledgers_read || loop.mode) && !validScope(loop.scope)) return missing;
     return;
   }
   const p = loop.proof;
@@ -384,8 +388,8 @@ export function checkReviewSummary(root: string, args: string[], expected?: Row)
 }
 
 export function checkReviewWrite(root: string, base: string, head: string, tree: string | undefined, run: string | undefined,
-  loop: Row | undefined, ledger: string | undefined, allowLegacy: boolean): string | undefined {
-  const problem = receiptReviewProblem({ review_loop: loop, head, head_tree: tree, run }, root, base);
+  loop: Row | undefined, ledger: string | undefined, allowLegacy: boolean, clearedByTrailer?: unknown[]): string | undefined {
+  const problem = receiptReviewProblem({ review_loop: loop, head, head_tree: tree, run, ...(clearedByTrailer?.length ? { cleared_by_trailer: clearedByTrailer } : {}) }, root, base);
   if (problem) return problem;
   if (loop?.mode !== legacy) return;
   if (!allowLegacy || !ledger) return `${metadata}: pass --legacy-unique-proof and the original --ledger to recheck the proof`;

@@ -48,6 +48,7 @@ import { gateOutcomeLine } from '../lib/gate-outcomes';
 import { activeBlockedFromLedger, DEFAULT_BLOCKED_NEXT_ACTION, formatReviewBlockedLine, hasMatchedEpisodeAtTree, readLedger, verify as verifyReviewLedger } from '../lib/review-ledger';
 import { verifySlices } from '../lib/review-slices';
 import { checkReviewWrite, receiptReviewProblem } from '../lib/review-eligibility';
+import { citationClearance } from '../lib/review-citation';
 import { resultLine, resultLineWithDocs } from '../lib/result-codes';
 import { versionAtRef } from '../lib/restamp';
 import { branchSides } from '../lib/stamp-only';
@@ -315,6 +316,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   }
   const resolvedHeadEarly = (headSha ?? head).toLowerCase();
   const ledgerArg = flag(rest, '--ledger');
+  let citationReview = false;
   if (rest.includes('--ledger')) {
     if (!ledgerArg || ledgerArg.startsWith('--')) {
       process.stderr.write('gstack-ship-receipt write: --ledger requires a review-ledger.jsonl path\n');
@@ -335,6 +337,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       return EXIT.refused;
     }
     const ledgerEvents = readLedger(ledgerArg);
+    citationReview = ledgerEvents.some(e => e.event === 'rendered' && e.citation);
     const badSlice = verifySlices(ledgerEvents, verified.rows).find(r => r.status !== 'MATCH');
     if (badSlice) {
       process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `review ledger ${ledgerArg} failed slice verification (${badSlice.reader} ${badSlice.status}: ${badSlice.detail}); nothing written`) + '\n');
@@ -510,6 +513,12 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     const blockers = loopOpen.filter((b: any) => ruledOpen.includes(typeof b === 'string' ? b : b?.id)) as Array<string | { id: string; fingerprint: string }>;
     const clearing = ruledOpen.length ? await import('../lib/review-trailer-clearing') : undefined;
     const byTrailer = clearing ? clearing.clearByTrailer(repoRoot, { head: at, baseRef, rows, open: blockers }) : [];
+    const voice = outsideVoiceArg(flag(rest, '--outside-voice'));
+    if (citationReview || (reviewLoop?.passes === 0 && reviewLoop.rounds === 2 && !reviewLoop.fix_checks)) {
+      if (!citationReview || !ledgerArg || reviewLoop?.rounds !== 2 || !loopRaw || byTrailer.length || ruledOpen.length !== 1)
+        throw new Error('citation correction needs both rounds, the original open blocker and the final factual ledger');
+      byTrailer.push(citationClearance(repoRoot, ledgerArg, loopRaw, at, { baseRef, voice }));
+    }
     for (const t of byTrailer) process.stderr.write(`TRAILER_CLEAR: ${t.id} (fixed by ${t.commit.slice(0, 12)}, read clean by the full review at ${t.review.slice(0, 12)})\n`);
     const byReview = clearing ? clearing.clearByReview(repoRoot, { head: at, baseRef, rows, open: blockers.filter(b => !byTrailer.some(t => t.id === (typeof b === 'string' ? b : b.id))) }) : [];
     for (const t of byReview) process.stderr.write(`REVIEW_CLEAR: ${t.id} (fixed by ${t.commit.slice(0, 12)}, which changed its file after it was raised and carries no Review-Finding trailer; read clean by the full review at ${t.review.slice(0, 12)})\n`);
@@ -579,7 +588,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
         return EXIT.refused;
       }
     }
-    const problem = checkReviewWrite(repoRoot, base, at, headTreeSha ?? undefined, runFlag(rest), loopRaw, ledgerArg, rest.includes('--legacy-unique-proof'));
+    const problem = checkReviewWrite(repoRoot, base, at, headTreeSha ?? undefined, runFlag(rest), loopRaw, ledgerArg, rest.includes('--legacy-unique-proof'), citationReview ? byTrailer : undefined);
     if (problem) {
       process.stderr.write(`gstack-ship-receipt write: ${problem}; nothing written\n`);
       return EXIT.refused;
@@ -628,7 +637,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       review_exclude_fallback: receiptExcludeFallback(review.exclude),
       docs_audit_read: excludeBound.read,
       no_stop: noStopArg(flag(rest, '--no-stop')),
-      outside_voice: outsideVoiceArg(flag(rest, '--outside-voice')),
+      outside_voice: voice,
       ...(runManifest ? { run_manifest: runManifest } : {}),
     };
   } catch (e: any) { process.stderr.write(`gstack-ship-receipt write: ${e.message}\n`); return EXIT.usage; }

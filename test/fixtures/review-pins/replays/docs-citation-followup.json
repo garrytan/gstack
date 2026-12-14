@@ -1,0 +1,4 @@
+{
+  "replay": "docs-citation-followup",
+  "justification": "Deterministic no-loss replay: test/review-citation.test.ts requires the same qualified blocker in both factual episodes, the full correction, both documents, source measurements, and a bound explicit disposition. Missing evidence, unsupported figures, mixed files, forced coverage, a late commit and another send cannot qualify. The existing review-depth suites retain ordinary fixed-blocker routing; review-packets-removed verifies the original brief bodies byte for byte."
+}
