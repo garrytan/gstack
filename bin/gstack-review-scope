@@ -292,7 +292,7 @@ function cmdSummary(rest: string[], json: boolean): number {
       } catch (e) { return refuse('summary', 'REVIEW_SCOPE_LEDGER', (e as Error).message); }
     }
   }
-  const carriedFromTree = runStages?.review_complete && runStages.carried ? runStages.carried.from_tree.split(' ')[0] : undefined;
+  const carriedFromTree = runStages?.review_complete && runStages.carried?.pass_from_tree ? runStages.carried.pass_from_tree.split(' ')[0] : undefined;
   const eligibility = evaluateReviewRun({
     summary, rows: logged, files, run, since, base: resolveBaseBranch(process.cwd(), flag(rest, '--base')),
     unlogged: unlogged.map(p => p.name ?? ''), blockers: ledgers.flat().length, allowLegacy: rest.includes('--legacy-unique-proof'),

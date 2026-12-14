@@ -20,6 +20,7 @@ import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { checkoutTree } from '../lib/review-brief';
 import { readManifest } from '../lib/review-pass';
+import { checkStageTreeCarry } from '../lib/review-stage-carry';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -573,6 +574,7 @@ describe('post-review stage-tree carry: strict fail-closed negative controls', (
       { name: 'numeric-claim', fullMatrix: true, file: 'docs/guide.md', line: 'Improves throughput by 45% in production.\n' },
       { name: 'security-money-claim', fullMatrix: true, file: 'docs/guide.md', line: 'Stores password token and payment refund cap.\n' },
       { name: 'doc-secret-line', file: 'docs/guide.md', line: 'Run curl -H "Authorization: Bearer exampletoken123456" to check.\n' },
+      { name: 'doc-secret-command', fullMatrix: true, file: 'docs/guide.md', line: 'Run `mcp get tool-name` to inspect your setup.\n' },
       { name: 'results-path', file: 'results/summary.md', line: 'Updated plain summary wording.\n' },
       { name: 'non-stamp-version', file: 'VERSION', line: '1.0.1\n' },
       { name: 'bookkeeping-table', file: 'docs/baseline.txt', line: 'item-2\n' },
@@ -691,5 +693,33 @@ describe('post-review stage-tree carry: strict fail-closed negative controls', (
     expect(wForged.status).toBe(EXIT.refused);
     expect(wForged.stderr).toContain('STAGE_RESUME_STALE_TREE');
     expect(fs.existsSync(refusedForged)).toBe(false);
+
+    // Bare 40-hex review_tree (missing checkout realpath) refuses tree_root_mismatch even on same tree SHA.
+    const bareSha = fx.tree1.split(' ')[0]!;
+    const refusedBare = path.join(fx.runDir, 'refused-bare-sha.md');
+    const wBare = runBin(fx.dir, fx.env, 'gstack-ship-receipt', [
+      'write', '--pr', '405', '--head', fx.head1, '--base', 'main', '--version', '1.0.0',
+      '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, review_complete: true, review_tree: bareSha }),
+      '--out', refusedBare,
+    ]);
+    expect(wBare.status).toBe(EXIT.refused);
+    expect(wBare.stderr).toContain('STAGE_RESUME_STALE_TREE');
+    expect(wBare.stderr).toContain('tree_root_mismatch');
+    expect(fs.existsSync(refusedBare)).toBe(false);
+
+    // Unreadable/nonexistent base ref fails closed with base_unreadable (never drops ^baseSha or skips policy checks).
+    fs.appendFileSync(path.join(fx.dir, 'docs/guide.md'), 'Plain docs line.\n');
+    sh(fx.dir, fx.env, 'git add -A && git commit -qm "docs: plain line"');
+    const plainHead = sh(fx.dir, fx.env, 'git rev-parse HEAD');
+    const plainTree = checkoutTree(fx.dir)!;
+    const badBase = checkStageTreeCarry({
+      workdir: fx.dir,
+      base: 'nonexistent-base-ref',
+      head: plainHead,
+      recordedTree: fx.tree1,
+      expectedTree: plainTree,
+      workdirClean: true,
+    });
+    expect(badBase).toEqual({ ok: false, reason: 'base_unreadable' });
   }, 60_000);
 });

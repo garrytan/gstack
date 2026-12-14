@@ -37,7 +37,7 @@ export interface ReviewStagesReport {
   stale: StageState[];
   stages: StageState[];
   unblock: string[];
-  carried?: { from_tree: string; mode: Exclude<StageTreeCarryMode, 'exact'> };
+  carried?: { from_tree: string; mode: Exclude<StageTreeCarryMode, 'exact'>; pass_from_tree?: string };
 }
 
 export interface StageTreeCarryInput {

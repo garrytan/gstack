@@ -198,13 +198,18 @@ function evaluateFromSources(opts: {
   carry?: StageTreeCarryContext;
 }): ReviewStagesReport {
   const evidenceByReader = new Map<string, ReaderEvidence>();
+  const readerInPassDir = new Map<string, boolean>();
+  let anyPassDir = false;
   let anyJudgeBad = false;
   let anyJudgeMissing = false;
   let anyOutput = false;
   for (const lf of opts.ledgers) {
+    const isPassDir = /^p\d+(?:-voices)?$/.test(path.basename(path.dirname(path.resolve(lf))));
+    if (isPassDir) anyPassDir = true;
     const map = collectLedgerEvidence(lf);
     for (const [reader, ev] of map) {
       evidenceByReader.set(reader, ev);
+      readerInPassDir.set(reader, isPassDir);
       if (ev.judgeBad) anyJudgeBad = true;
       if (ev.judgeMissing) anyJudgeMissing = true;
       if (ev.output) anyOutput = true;
@@ -230,6 +235,8 @@ function evaluateFromSources(opts: {
   const stages: StageState[] = [];
   const carryCache = new Map<string, StageTreeCarryResult>();
   let carriedMeta: ReviewStagesReport['carried'] | undefined;
+  let passCarriedFromTree: string | undefined;
+  let passHasExact = false;
   const checkCarry = (renderTree: string): StageTreeCarryResult => {
     const cached = carryCache.get(renderTree);
     if (cached) return cached;
@@ -262,6 +269,7 @@ function evaluateFromSources(opts: {
       continue;
     }
 
+    const isPassReader = anyPassDir ? Boolean(readerInPassDir.get(reader)) : true;
     if (!opts.currentTree || !renderTree || renderTree !== opts.currentTree) {
       const carried = opts.carry && opts.currentTree && renderTree ? checkCarry(renderTree) : null;
       if (!carried?.ok) {
@@ -269,9 +277,12 @@ function evaluateFromSources(opts: {
         stages.push({ ...base, ...guidanceFor(base, opts.currentTree) });
         continue;
       }
-      if (carried.mode !== 'exact' && !carriedMeta && renderTree) {
-        carriedMeta = { from_tree: renderTree, mode: carried.mode };
+      if (carried.mode !== 'exact' && renderTree) {
+        if (!carriedMeta) carriedMeta = { from_tree: renderTree, mode: carried.mode };
+        if (isPassReader && !passCarriedFromTree) passCarriedFromTree = renderTree;
       }
+    } else if (isPassReader) {
+      passHasExact = true;
     }
 
     const briefStatus = ev.brief?.status ?? 'NOT_SENT';
@@ -328,7 +339,9 @@ function evaluateFromSources(opts: {
     stale,
     stages,
     unblock,
-    ...(reviewComplete && carriedMeta ? { carried: carriedMeta } : {}),
+    ...(reviewComplete && carriedMeta
+      ? { carried: { ...carriedMeta, ...(!passHasExact && passCarriedFromTree ? { pass_from_tree: passCarriedFromTree } : {}) } }
+      : {}),
   };
 }
 

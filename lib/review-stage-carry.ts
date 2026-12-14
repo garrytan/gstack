@@ -9,6 +9,7 @@
  */
 import { spawnSync } from './spawn-sync';
 import { baseMovedSince, docsChangeSince, ownChangeSince } from './ship-receipt-depth';
+import { DOC_SECRET_LINE } from './review-risk';
 import { isUnavailable, matchesAny } from './ship-policy';
 import { loadPolicyAt } from './ship-policy-at';
 import type {
@@ -63,14 +64,31 @@ function hasExecutableOrSpecialPath(workdir: string, rev: string, paths: readonl
   return false;
 }
 
+function hasDocSecretAddition(workdir: string, fromCommit: string, toCommit: string, paths: readonly string[]): boolean {
+  if (!paths.length) return false;
+  const r = spawnSync(
+    'git',
+    ['--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '-U0', fromCommit, toCommit, '--', ...paths],
+    { cwd: workdir, encoding: 'utf8', timeout: 30_000, maxBuffer: 16 * 1024 * 1024 },
+  );
+  if (r.status !== 0) return true;
+  for (const line of (r.stdout ?? '').split('\n')) {
+    if (!line.startsWith('+') || line.startsWith('+++')) continue;
+    const added = line.slice(1);
+    if (DOC_SECRET_LINE.some(re => re.test(added))) return true;
+  }
+  return false;
+}
+
 /**
  * Determine whether a cleanly bound review tree `recordedTree` may carry forward to `expectedTree`
  * at `head` via the single source of truth in lib/ship-receipt-depth.ts:
- *   - exact tree match, OR
- *   - clean working tree + reviewed commit on HEAD's first-parent history ahead of base +
- *     only behavior=0 pure base merge (byte-identical PR diff via ownChangeSince / baseMovedSince)
- *     and/or Step 14.5 plain-docs-only edits (docsChangeSince verdict === 'plain', excluding
- *     executable/symlink/shebang paths at either endpoint, bookkeeping tables, and non-stamp
+ *   - exact tree match (with matching checkout root whenever expectedTree binds one), OR
+ *   - clean working tree + resolvable base + reviewed commit on HEAD's first-parent history ahead
+ *     of base + only behavior=0 pure base merge (byte-identical PR diff via ownChangeSince /
+ *     baseMovedSince) and/or Step 14.5 plain-docs-only edits (docsChangeSince verdict === 'plain',
+ *     excluding DOC_SECRET_LINE credential-printing doc edits, executable/symlink/shebang paths
+ *     at either endpoint, bookkeeping tables, unavailable/invalid base policy, and non-stamp
  *     VERSION/agents-digest metadata).
  * Fails closed on any runtime code, test, script, agent Markdown, config, conflict-modified diff,
  * docs claim/secret/numeric edit, spliced hunk without scoped review, dirty tree, or unrelated tree.
@@ -82,7 +100,7 @@ export function checkStageTreeCarry(opts: StageTreeCarryInput): StageTreeCarryRe
   if (!recordedSha || !expectedSha) return { ok: false, reason: 'missing_tree_binding' };
   const recRoot = treeRoot(opts.recordedTree);
   const expRoot = treeRoot(opts.expectedTree);
-  if (recRoot && expRoot && recRoot !== expRoot) return { ok: false, reason: 'tree_root_mismatch' };
+  if (expRoot && recRoot !== expRoot) return { ok: false, reason: 'tree_root_mismatch' };
   if (recordedSha === expectedSha) return { ok: true, mode: 'exact' };
 
   const headRef = opts.head?.trim() || 'HEAD';
@@ -92,8 +110,8 @@ export function checkStageTreeCarry(opts: StageTreeCarryInput): StageTreeCarryRe
   if (!headTree || headTree !== expectedSha) return { ok: false, reason: 'head_tree_mismatch' };
 
   const { ref: baseRef, sha: baseSha } = resolveBase(opts.workdir, opts.base);
-  const logArgs = ['log', '--first-parent', '--max-count=200', '--format=%H %T', headSha, ...(baseSha ? [`^${baseSha}`] : [])];
-  const logOut = gitOut(opts.workdir, logArgs);
+  if (!baseSha) return { ok: false, reason: 'base_unreadable' };
+  const logOut = gitOut(opts.workdir, ['log', '--first-parent', '--max-count=200', '--format=%H %T', headSha, `^${baseSha}`]);
   if (!logOut) return { ok: false, reason: 'unrelated_tree' };
   const matchLine = logOut.split('\n').map(l => l.trim().split(' ')).find(([, t]) => t?.toLowerCase() === recordedSha);
   const fromCommit = matchLine?.[0];
@@ -103,15 +121,14 @@ export function checkStageTreeCarry(opts: StageTreeCarryInput): StageTreeCarryRe
   if (!moved) return { ok: false, reason: 'base_diff_unreadable' };
   if (moved.uncovered.length > 0) return { ok: false, reason: `spliced_hunks_unreviewed:${moved.uncovered.join(',')}` };
 
-  const mbFrom = baseSha ? gitOut(opts.workdir, ['merge-base', baseSha, fromCommit]) : null;
-  const mbHead = baseSha ? gitOut(opts.workdir, ['merge-base', baseSha, headSha]) : null;
-  const hasBaseMove = Boolean(baseSha && mbFrom && mbHead && mbFrom !== mbHead);
+  const mbFrom = gitOut(opts.workdir, ['merge-base', baseSha, fromCommit]);
+  const mbHead = gitOut(opts.workdir, ['merge-base', baseSha, headSha]);
+  const hasBaseMove = Boolean(mbFrom && mbHead && mbFrom !== mbHead);
 
   const change = docsChangeSince(opts.workdir, fromCommit, headSha, opts.base, moved.carried);
+  const own = ownChangeSince(opts.workdir, opts.base, fromCommit, headSha, moved.carried);
   if (!change) {
-    if (!hasBaseMove) return { ok: false, reason: 'delta_unreadable' };
-    const own = ownChangeSince(opts.workdir, opts.base, fromCommit, headSha, moved.carried);
-    if (!own) return { ok: false, reason: 'delta_unreadable' };
+    if (!hasBaseMove || !own) return { ok: false, reason: 'delta_unreadable' };
     const ownTree = gitOut(opts.workdir, ['rev-parse', '--verify', '--quiet', `${own}^{tree}`])?.toLowerCase();
     if (!ownTree || ownTree !== recordedSha) return { ok: false, reason: 'non_docs_changed' };
     return { ok: true, mode: 'base_merge', fromCommit, docsPaths: [], carriedPaths: moved.carried };
@@ -119,6 +136,7 @@ export function checkStageTreeCarry(opts: StageTreeCarryInput): StageTreeCarryRe
   if (change.verdict !== 'plain') {
     return { ok: false, reason: change.verdict === 'claim' ? 'docs_claim_changed' : 'non_docs_changed' };
   }
+  if (!own) return { ok: false, reason: 'delta_unreadable' };
   const checkedPaths = [...new Set([...change.paths, ...change.stamps])];
   if (
     hasExecutableOrSpecialPath(opts.workdir, fromCommit, checkedPaths) ||
@@ -126,16 +144,18 @@ export function checkStageTreeCarry(opts: StageTreeCarryInput): StageTreeCarryRe
   ) {
     return { ok: false, reason: 'non_docs_changed' };
   }
+  if (hasDocSecretAddition(opts.workdir, fromCommit, own, checkedPaths)) {
+    return { ok: false, reason: 'docs_claim_changed' };
+  }
   if (change.paths.some(p => p === 'VERSION' || p.startsWith('agents-digest/'))) {
     return { ok: false, reason: 'non_docs_release_metadata' };
   }
-  if (baseSha && change.paths.length > 0) {
+  if (change.paths.length > 0) {
     const load = loadPolicyAt(opts.workdir, baseSha, baseRef);
-    if (!isUnavailable(load)) {
-      if (load.errors.length > 0) return { ok: false, reason: 'base_policy_invalid' };
-      if (load.policy.bookkeeping.length > 0 && change.paths.some(p => matchesAny(load.policy.bookkeeping, p))) {
-        return { ok: false, reason: 'bookkeeping_path_changed' };
-      }
+    if (isUnavailable(load)) return { ok: false, reason: 'base_policy_unavailable' };
+    if (load.errors.length > 0) return { ok: false, reason: 'base_policy_invalid' };
+    if (load.policy.bookkeeping.length > 0 && change.paths.some(p => matchesAny(load.policy.bookkeeping, p))) {
+      return { ok: false, reason: 'bookkeeping_path_changed' };
     }
   }
 
