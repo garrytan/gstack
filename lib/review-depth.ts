@@ -404,7 +404,7 @@ const startsNumAfterPrefix = (s: string, idx: number, allowCurrency: boolean): b
   return false;
 };
 const matchMultiOp = (s: string, i: number) => MULTI_OP.find(op => s.startsWith(op, i));
-const stripInlineFormat = (s: string) => s.replaceAll('`', '').replaceAll('**', '').replaceAll('__', '');
+const stripInlineFormat = (s: string) => s.replaceAll('`', '').replaceAll('__', '').replace(/(?<!\d)\*\*|\*\*(?!\d)/g, '');
 const trimWordEmphasis = (w: string): string => {
   let a = 0, b = w.length;
   while (a < b && (w[a] === '*' || w[a] === '_')) a += 1;
@@ -426,6 +426,11 @@ function lexClaimLine(rawLine: string): LexTok[] {
     if (ch === '!') { out.push({ kind: s[i + 1] === '(' ? 'op' : 'punct', text: '!' }); i += 1; continue; }
     if (HARD_PUNCT.has(ch) || ch === ',' || ch === ':' || ch === "'" || ch === '\u2019') { out.push({ kind: 'punct', text: ch }); i += 1; continue; }
     if (ch === '.' && !isDigit(s[i + 1])) { out.push({ kind: 'punct', text: '.' }); i += 1; continue; }
+    if (ch === '*' && (i === 0 || !isDigit(s[i - 1]))) {
+      let k = i;
+      while (k < s.length && s[k] === '*') k += 1;
+      if (k < s.length && (isLetter(s[k]) || CURRENCY_SYM.has(s[k]!))) { i = k; continue; }
+    }
     if (SINGLE_OP.has(ch)) {
       const startsAtom = (SIGN_CHAR.has(ch) && startsNumAfterPrefix(s, i + 1, true))
         || (CURRENCY_SYM.has(ch) && startsNumAfterPrefix(s, i + 1, false));
@@ -552,12 +557,10 @@ function hasCrossSegmentWordSwap(remToks: readonly LexTok[], addToks: readonly L
   const remSegs = segmentContentWords(remToks);
   const addSegs = segmentContentWords(addToks);
   if (remSegs.length !== addSegs.length || remSegs.length < 2) return false;
-  for (let i = 0; i < remSegs.length; i++) {
-    for (const w of remSegs[i]!) {
-      for (let j = 0; j < addSegs.length; j++) {
-        if (j !== i && !remSegs[j]!.has(w) && addSegs[j]!.has(w)) return true;
-      }
-    }
+  const remAll = new Set<string>();
+  for (const seg of remSegs) for (const w of seg) remAll.add(w);
+  for (let j = 0; j < addSegs.length; j++) {
+    for (const w of addSegs[j]!) if (!remSegs[j]!.has(w) && remAll.has(w)) return true;
   }
   return false;
 }
@@ -590,7 +593,13 @@ function blockClaimsUnchanged(block: DiffBlock, isProsePath: boolean): boolean {
   if (block.removed.length <= block.added.length) {
     const aligned = block.removed.every((rem, i) => linePairUnchanged(rem, block.added[i]!))
       && block.added.slice(block.removed.length).every(extra => !CLAIM.test(extra.replace(NOT_CLAIM, ' ')) && extractClaimSignature(extra).length === 0);
-    if (aligned) return true;
+    if (aligned) {
+      if (block.removed.length > 1 && hasCrossSegmentWordSwap(
+        lexClaimLine(block.removed.join(' ').replace(NOT_CLAIM, ' ')),
+        lexClaimLine(block.added.join(' ').replace(NOT_CLAIM, ' ')),
+      )) return false;
+      return true;
+    }
   }
   if (isProsePath && isSingleProseParagraph(block.removed) && isSingleProseParagraph(block.added)) {
     return linePairUnchanged(block.removed.join(' '), block.added.join(' '));

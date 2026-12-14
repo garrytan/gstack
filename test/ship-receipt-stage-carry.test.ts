@@ -780,13 +780,40 @@ describe('post-review stage-tree carry: unchanged pre-existing numeric claims an
     writeAndVerifyPass(fx, head2, 'pos-unchanged-numbers', 'plain_docs');
   }, 60_000);
 
-  test('Negative 1-3: modified number, newly added or duplicated number, and cross-hunk moved number fail closed with docs_claim_changed and STAGE_RESUME_STALE_TREE', () => {
-    const baseLines = styleDocLines();
+  function assertClaimRefusals(
+    baseLines: string[],
+    cases: Array<{ name: string; fullMatrix?: boolean; edit: (lines: string[]) => void }>,
+  ) {
     const fx = createReviewedFixture({
       baseFiles: { 'STYLE.md': baseLines.join('\n') + '\n' },
     });
+    for (const c of cases) {
+      sh(fx.dir, fx.env, `git reset --hard -q ${fx.head1} && git clean -fdq`);
+      const next = [...baseLines];
+      c.edit(next);
+      fs.writeFileSync(path.join(fx.dir, 'STYLE.md'), next.join('\n') + '\n');
+      sh(fx.dir, fx.env, `git add STYLE.md && git commit -qm ${JSON.stringify('docs: ' + c.name)}`);
+      const headNow = sh(fx.dir, fx.env, 'git rev-parse HEAD');
+      const treeNow = checkoutTree(fx.dir)!;
 
-    const cases: Array<{ name: string; fullMatrix?: boolean; edit: (lines: string[]) => void }> = [
+      expect(docsChangeSince(fx.dir, fx.head1, headNow, 'main')?.verdict, c.name).toBe('claim');
+      expect(checkStageTreeCarry({
+        workdir: fx.dir,
+        base: 'main',
+        head: headNow,
+        recordedTree: fx.tree1,
+        expectedTree: treeNow,
+        workdirClean: true,
+      }), c.name).toEqual({ ok: false, reason: 'docs_claim_changed' });
+
+      if (c.fullMatrix) {
+        assertAllRefuseStale(fx, headNow, c.name);
+      }
+    }
+  }
+
+  test('Negative 1-2: modified, newly added, or duplicated numbers fail closed with docs_claim_changed and STAGE_RESUME_STALE_TREE', () => {
+    assertClaimRefusals(styleDocLines(), [
       {
         name: 'neg1-modified-duration',
         fullMatrix: true,
@@ -809,6 +836,11 @@ describe('post-review stage-tree carry: unchanged pre-existing numeric claims an
         name: 'neg2-new-line-with-number',
         edit: lines => { lines.push('- Added latency target (3.0 s).'); },
       },
+    ]);
+  }, 90_000);
+
+  test('Negative 3: cross-hunk moves, swaps, operator flips, and currency lines fail closed with docs_claim_changed and STAGE_RESUME_STALE_TREE', () => {
+    assertClaimRefusals(styleDocLines(), [
       {
         name: 'neg3-moved-number-across-hunks',
         fullMatrix: true,
@@ -822,6 +854,13 @@ describe('post-review stage-tree carry: unchanged pre-existing numeric claims an
         edit: lines => {
           lines[20] = 'Parser A: 2.4 s';
           lines[21] = 'Parser B: 1.4 s';
+        },
+      },
+      {
+        name: 'neg3-cross-row-label-swap',
+        edit: lines => {
+          lines[20] = 'Parser B: 1.4 s';
+          lines[21] = 'Parser A: 2.4 s';
         },
       },
       {
@@ -848,31 +887,7 @@ describe('post-review stage-tree carry: unchanged pre-existing numeric claims an
           lines[42] = 'Parser B takes 1.4 s; Parser A takes 2.4 s.';
         },
       },
-    ];
-
-    for (const c of cases) {
-      sh(fx.dir, fx.env, `git reset --hard -q ${fx.head1} && git clean -fdq`);
-      const next = [...baseLines];
-      c.edit(next);
-      fs.writeFileSync(path.join(fx.dir, 'STYLE.md'), next.join('\n') + '\n');
-      sh(fx.dir, fx.env, `git add STYLE.md && git commit -qm ${JSON.stringify('docs: ' + c.name)}`);
-      const headNow = sh(fx.dir, fx.env, 'git rev-parse HEAD');
-      const treeNow = checkoutTree(fx.dir)!;
-
-      expect(docsChangeSince(fx.dir, fx.head1, headNow, 'main')?.verdict, c.name).toBe('claim');
-      expect(checkStageTreeCarry({
-        workdir: fx.dir,
-        base: 'main',
-        head: headNow,
-        recordedTree: fx.tree1,
-        expectedTree: treeNow,
-        workdirClean: true,
-      }), c.name).toEqual({ ok: false, reason: 'docs_claim_changed' });
-
-      if (c.fullMatrix) {
-        assertAllRefuseStale(fx, headNow, c.name);
-      }
-    }
+    ]);
   }, 90_000);
 
   test('Negative 4: ++-prefixed added doc lines (numeric claims, fenced blocks, and credential commands) are inspected inside hunks rather than skipped as +++ headers', () => {

@@ -507,6 +507,12 @@ describe('scanNumbers', () => {
       ['markdown bold keyword swap', '**Accuracy** is 95%', '**Error** is 95%'],
       ['markdown italic statistic swap', '_Median_ latency is 1.4 s', '_Maximum_ latency is 1.4 s'],
       ['markdown bold unit swap', '1.4 **GB**', '1.4 **TB**'],
+      ['markdown italic unit swap', 'Latency is 1.4 *ms*.', 'Latency is 1.4 *hours*.'],
+      ['markdown bold-italic unit swap', 'Memory is 1.4 ***GB***.', 'Memory is 1.4 ***TB***.'],
+      ['markdown italic scale swap', '1.4 *million* ops', '1.4 *billion* ops'],
+      ['markdown italic per-rate swap', '1.4 MB *per* second', '1.4 MB *per* hour'],
+      ['markdown italic a-period swap', '10% *a* month', '10% *a* day'],
+      ['double-star exponent vs literal', 'Latency is 2**10 ms.', 'Latency is 210 ms.'],
       ['backtick unit swap', '1.4 `ms`', '1.4 `hours`'],
       ['backtick number unit swap', '`1.4` ms', '`1.4` hours'],
       ['operator before backtick number', 'p < `0.05`', 'p > `0.05`'],
@@ -538,6 +544,7 @@ describe('scanNumbers', () => {
     // Multi-line swaps, table swaps, delete+reattribute, and single-claim cross-row reattributions MUST fail closed.
     const multiLineMutations: Array<[string, string[], string[]]> = [
       ['adjacent measurement swap', ['Parser A: 1.4 s', 'Parser B: 2.4 s'], ['Parser A: 2.4 s', 'Parser B: 1.4 s']],
+      ['cross-row label swap', ['Parser A: 1.4 s', 'Parser B: 2.4 s'], ['Parser B: 1.4 s', 'Parser A: 2.4 s']],
       ['table row swap', ['| Model A | 95% |', '| Model B | 40% |'], ['| Model A | 40% |', '| Model B | 95% |']],
       ['money tier table swap', ['| Free | $0 |', '| Pro | $99 |'], ['| Free | $99 |', '| Pro | $0 |']],
       ['delete row and reattribute', ['- Latency target: 1.4 s.', '- Memory target: 256 MB.'], ['- Memory target: 1.4 s.']],
@@ -573,10 +580,11 @@ describe('scanNumbers', () => {
     expect(scanNumbers({ [file]: ['(1.4 s)', '(2.4 s)'] }, { [file]: [{ removed: ['(1.4 s)'], added: ['(1.4 s)'] }] })).toMatchObject({ publishes: true, claims: 2 });
     expect(scanNumbers({ [file]: ['(2.4 s)'] }, { [file]: [{ removed: ['(1.4 s)'], added: ['(1.4 s)'] }] })).toMatchObject({ publishes: true, claims: 1 });
 
-    // Linear-time safety on 100k-char hostile inputs (including long digit runs).
-    const hostiles = ['a' + '.'.repeat(100_000) + 'b 1.4 s', '9'.repeat(100_000) + 'a 1.4 s', 'a'.repeat(100_000) + ' 1.4 s', '1,'.repeat(50_000) + ' 1.4 s', '='.repeat(100_000) + ' 1.4 s'];
+    // Linear-time safety on 100k-char hostile inputs (including long dot, digit, and multi-segment runs).
+    const hostiles = ['a' + '.'.repeat(100_000) + 'b 1.4 s', '9'.repeat(100_000) + 'a 1.4 s', 'x 1 '.repeat(25_000) + '1.4 s', 'a'.repeat(100_000) + ' 1.4 s', '1,'.repeat(50_000) + ' 1.4 s', '='.repeat(100_000) + ' 1.4 s'];
     const t0 = performance.now();
     for (const h of hostiles) expect(scanNumbers({ [file]: [h] }, { [file]: [{ removed: [h], added: [h] }] }).publishes).toBe(false);
+    // gstack-timing-ok: ReDoS and O(N) linear-time regression guard on 100k-char hostile inputs
     expect(performance.now() - t0).toBeLessThan(1_000);
   });
 });
