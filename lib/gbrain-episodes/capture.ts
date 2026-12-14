@@ -8,9 +8,12 @@
  */
 import {
   deterministicEventId,
+  isValidArtifactRef,
   isValidEventId,
   isValidHexDigest,
   isValidIsoTimestamp,
+  isValidPrNumber,
+  isValidShipId,
   isValidSourceId,
   isValidToken,
   toOpaqueHandle,
@@ -63,6 +66,11 @@ function parseOptInFlag(raw: boolean | string | undefined): "on" | "off" | "inva
   return "invalid";
 }
 
+function clampIntTimeout(raw: unknown, fallback: number, min: number, max: number): number {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return fallback;
+  return Math.max(min, Math.min(max, Math.trunc(raw)));
+}
+
 function disabledConfig(reason: string, sourceId = "", project = "", tenant = "local", room = "dev"): EpisodesAdapterConfig {
   return {
     enabled: false,
@@ -106,8 +114,8 @@ export function resolveEpisodesConfig(input: ResolveConfigInput = {}): EpisodesA
     room,
     feedPath: input.feedPath ?? env?.GSTACK_GBRAIN_EPISODES_FEED_PATH,
     verifierFeedPath: input.verifierFeedPath ?? env?.GSTACK_GBRAIN_EPISODES_VERIFIER_FEED_PATH,
-    queryTimeoutMs: Math.max(50, Math.min(10_000, input.queryTimeoutMs ?? DEFAULT_QUERY_TIMEOUT_MS)),
-    syncTimeoutMs: Math.max(50, Math.min(15_000, input.syncTimeoutMs ?? DEFAULT_SYNC_TIMEOUT_MS)),
+    queryTimeoutMs: clampIntTimeout(input.queryTimeoutMs, DEFAULT_QUERY_TIMEOUT_MS, 50, 10_000),
+    syncTimeoutMs: clampIntTimeout(input.syncTimeoutMs, DEFAULT_SYNC_TIMEOUT_MS, 50, 15_000),
     remotePublication: false,
   };
 }
@@ -175,6 +183,19 @@ function validateAndNormalizeShipInput(
   if (input.ship_status !== "verified_ship") return { ok: false, refusal: `ship_status_not_verified:${input.ship_status}` };
   if (!input.receipt_verified) return { ok: false, refusal: "ship_receipt_unverified" };
   if (!input.tests_passed) return { ok: false, refusal: "supporting_tests_not_passed" };
+  if (!isValidShipId(input.ship_id)) return { ok: false, refusal: "invalid_ship_id" };
+  if (input.producer_stream !== undefined && !isValidToken(input.producer_stream)) {
+    return { ok: false, refusal: "invalid_producer_stream" };
+  }
+  if (input.pr_number !== undefined && !isValidPrNumber(input.pr_number)) {
+    return { ok: false, refusal: "invalid_pr_number" };
+  }
+  if (input.artifact_ref !== undefined && !isValidArtifactRef(input.artifact_ref)) {
+    return { ok: false, refusal: "invalid_artifact_ref" };
+  }
+  if (input.artifact_hash !== undefined && !isValidHexDigest(input.artifact_hash)) {
+    return { ok: false, refusal: "invalid_artifact_hash" };
+  }
   const runId = toOpaqueHandle(input.run_id, "run");
   const workerId = toOpaqueHandle(input.worker_id, "worker");
   if (!runId || !workerId) return { ok: false, refusal: "invalid_run_or_worker_id" };
@@ -345,6 +366,12 @@ export function captureVerifiedShip(
   const counterId = input.counterexample ? deterministicEventId([...keyBase, "counterexample"]) : undefined;
   const correctionId = deterministicEventId([...keyBase, "correction"]);
 
+  const events = buildShipEvents(config, transport, input, checked.handles, { failureId, counterId, correctionId });
+  for (const ev of events) {
+    const v = validatePortableEvent(ev, { protocol: transport.protocol });
+    if (!v.ok) return { status: "refused", blocked: false, captured_event_ids: [], refusal_reason: v.reason };
+  }
+
   const existing = transport.query(
     { view: "event", source_id: config.sourceId, project: config.project, event: correctionId, limit: 1 },
     { timeoutMs: config.queryTimeoutMs },
@@ -352,7 +379,7 @@ export function captureVerifiedShip(
   if (
     existing.ok &&
     existing.response.items.some(
-      (it) => it.event_id === correctionId && it.source_id === config.sourceId && it.project === config.project,
+      (it) => it && typeof it === "object" && it.event_id === correctionId && it.source_id === config.sourceId && it.project === config.project,
     )
   ) {
     return {
@@ -363,12 +390,6 @@ export function captureVerifiedShip(
       counterexample_event_id: counterId,
       correction_event_id: correctionId,
     };
-  }
-
-  const events = buildShipEvents(config, transport, input, checked.handles, { failureId, counterId, correctionId });
-  for (const ev of events) {
-    const v = validatePortableEvent(ev, { protocol: transport.protocol });
-    if (!v.ok) return { status: "refused", blocked: false, captured_event_ids: [], refusal_reason: v.reason };
   }
 
   const writeRes = transport.appendAndSync({
@@ -446,8 +467,17 @@ export function recordIndependentVerification(
     !workerId ||
     !verifierId ||
     !isValidIsoTimestamp(input.occurred_at) ||
+    (input.verdict !== "supports" && input.verdict !== "contradicts") ||
     !isValidToken(input.test_id) ||
-    !isValidHexDigest(input.after_commit)
+    !isValidHexDigest(input.after_commit) ||
+    (input.verifier_stream !== undefined && !isValidToken(input.verifier_stream)) ||
+    (input.artifact_ref !== undefined && !isValidArtifactRef(input.artifact_ref)) ||
+    (input.artifact_hash !== undefined && !isValidHexDigest(input.artifact_hash)) ||
+    (input.applicability !== undefined && !isValidToken(input.applicability)) ||
+    (input.valid_until !== undefined && !isValidIsoTimestamp(input.valid_until)) ||
+    (input.reason !== undefined && !isValidToken(input.reason)) ||
+    (input.domain !== undefined && !isValidToken(input.domain)) ||
+    (input.subject !== undefined && !isValidToken(input.subject))
   ) {
     return { status: "refused", blocked: false, refusal_reason: "invalid_verification_input" };
   }
@@ -463,20 +493,8 @@ export function recordIndependentVerification(
     verifierId,
     input.verdict,
     input.after_commit,
+    input.test_id,
   ]);
-
-  const existing = transport.query(
-    { view: "event", source_id: config.sourceId, project: config.project, event: eventId, limit: 1 },
-    { timeoutMs: config.queryTimeoutMs },
-  );
-  if (
-    existing.ok &&
-    existing.response.items.some(
-      (it) => it.event_id === eventId && it.source_id === config.sourceId && it.project === config.project,
-    )
-  ) {
-    return { status: "deduplicated", blocked: false, event_id: eventId };
-  }
 
   const step2 = transport.protocol === "step2";
   const event: EpisodeEvent = {
@@ -512,6 +530,19 @@ export function recordIndependentVerification(
 
   const valid = validatePortableEvent(event, { protocol: transport.protocol });
   if (!valid.ok) return { status: "refused", blocked: false, refusal_reason: valid.reason };
+
+  const existing = transport.query(
+    { view: "event", source_id: config.sourceId, project: config.project, event: eventId, limit: 1 },
+    { timeoutMs: config.queryTimeoutMs },
+  );
+  if (
+    existing.ok &&
+    existing.response.items.some(
+      (it) => it && typeof it === "object" && it.event_id === eventId && it.source_id === config.sourceId && it.project === config.project,
+    )
+  ) {
+    return { status: "deduplicated", blocked: false, event_id: eventId };
+  }
 
   const writeRes = transport.appendAndSync({
     feedPath,
@@ -573,12 +604,16 @@ export function recordPostShipRevert(
     !isValidEventId(input.original_correction_event_id) ||
     !isValidHexDigest(input.original_ship_commit) ||
     !isValidHexDigest(input.revert_commit) ||
+    input.original_ship_commit === input.revert_commit ||
     !runId ||
     !workerId ||
     !verifierId ||
     !isValidIsoTimestamp(input.occurred_at) ||
     !isValidToken(input.test_id) ||
-    !isValidToken(reason)
+    !isValidToken(reason) ||
+    (input.verifier_stream !== undefined && !isValidToken(input.verifier_stream)) ||
+    (input.domain !== undefined && !isValidToken(input.domain)) ||
+    (input.subject !== undefined && !isValidToken(input.subject))
   ) {
     return { status: "refused", blocked: false, refusal_reason: "invalid_revert_input" };
   }
@@ -594,19 +629,6 @@ export function recordPostShipRevert(
     input.revert_commit,
     "post-ship-revert",
   ]);
-
-  const existing = transport.query(
-    { view: "event", source_id: config.sourceId, project: config.project, event: eventId, limit: 1 },
-    { timeoutMs: config.queryTimeoutMs },
-  );
-  if (
-    existing.ok &&
-    existing.response.items.some(
-      (it) => it.event_id === eventId && it.source_id === config.sourceId && it.project === config.project,
-    )
-  ) {
-    return { status: "deduplicated", blocked: false, event_id: eventId };
-  }
 
   const step2 = transport.protocol === "step2";
   const status: EpisodeStatus = step2 ? "reverted" : "failed";
@@ -641,6 +663,19 @@ export function recordPostShipRevert(
 
   const valid = validatePortableEvent(event, { protocol: transport.protocol });
   if (!valid.ok) return { status: "refused", blocked: false, refusal_reason: valid.reason };
+
+  const existing = transport.query(
+    { view: "event", source_id: config.sourceId, project: config.project, event: eventId, limit: 1 },
+    { timeoutMs: config.queryTimeoutMs },
+  );
+  if (
+    existing.ok &&
+    existing.response.items.some(
+      (it) => it && typeof it === "object" && it.event_id === eventId && it.source_id === config.sourceId && it.project === config.project,
+    )
+  ) {
+    return { status: "deduplicated", blocked: false, event_id: eventId };
+  }
 
   const writeRes = transport.appendAndSync({
     feedPath,

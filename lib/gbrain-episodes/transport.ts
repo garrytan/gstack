@@ -11,21 +11,24 @@
  *   - mode: "stub" — in-memory deterministic GBrain episodes contract fixture for $0
  *     offline tests (lives in test/fixtures/gbrain-episodes/).
  */
-import { createHash } from "node:crypto";
-import * as fs from "node:fs";
 import type { SpawnSyncReturns } from "node:child_process";
 import { isExecTimeout, spawnGbrain, type SpawnGbrainOptions } from "../gbrain-exec";
 import {
+  VALID_QUERY_VIEWS,
+  VALID_STATUSES,
   isValidEventId,
+  isValidHexDigest,
+  isValidIsoTimestamp,
+  isValidOpaqueHandle,
   isValidSourceId,
   isValidToken,
-  validatePortableEvent,
   type ContractProtocolMode,
   type EpisodeEvent,
   type EpisodeQuery,
   type EpisodeQueryResponse,
   type EpisodeSyncReceipt,
 } from "./contract";
+import { appendPortableFeedSafely } from "./feed-io";
 
 export const MAX_SYNC_ITERATIONS = 8;
 
@@ -115,15 +118,54 @@ export interface RealCliTransportOptions {
   execOverride?: GbrainSpawnFn;
 }
 
-const SINGLE_TOKEN_TERM_RE = /^[^\s\u0000-\u001f\u007f\u2028\u2029]{1,256}$/;
-const MULTI_TOKEN_TERM_RE = /^[^\u0000-\u001f\u007f\u2028\u2029]{1,256}$/;
+// Strict metachar/env-expansion/flag-injection safe allowlists (safe under
+// Windows cmd.exe shell:true in spawnGbrain and POSIX execv).
+const SAFE_SINGLE_TOKEN_TERM_RE = /^[A-Za-z0-9_.:/@][A-Za-z0-9_.:/@-]{0,255}$/;
+const SAFE_MULTI_TOKEN_TERM_RE = /^[A-Za-z0-9_.:/@][A-Za-z0-9_.:/@ -]{0,255}$/;
+const SAFE_CURSOR_RE = /^[A-Za-z0-9_.:=+/][A-Za-z0-9_.:=+/@-]{0,255}$/;
+
+export function isSafeQueryTerm(raw: unknown, protocol: ContractProtocolMode = "7da23de9"): raw is string {
+  if (typeof raw !== "string") return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  const re = protocol === "step2" ? SAFE_MULTI_TOKEN_TERM_RE : SAFE_SINGLE_TOKEN_TERM_RE;
+  return re.test(trimmed);
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === "object" && !Array.isArray(v);
+}
+
+function safeRunGbrain(
+  runGbrain: GbrainSpawnFn,
+  argv: string[],
+  opts: SpawnGbrainOptions,
+): SpawnSyncReturns<string> {
+  try {
+    const safeTimeout =
+      typeof opts.timeout === "number" && Number.isFinite(opts.timeout)
+        ? Math.max(50, Math.trunc(opts.timeout))
+        : 1_500;
+    return runGbrain(argv, { ...opts, timeout: safeTimeout });
+  } catch (err) {
+    return {
+      pid: 0,
+      output: [],
+      stdout: "",
+      stderr: (err as Error)?.message ?? String(err),
+      status: 1,
+      signal: null,
+      error: err instanceof Error ? err : new Error(String(err)),
+    };
+  }
+}
 
 export function buildEpisodesQueryArgv(
   q: EpisodeQuery,
   opts: { protocol?: ContractProtocolMode } = {},
 ): string[] | null {
   const protocol = opts.protocol ?? "7da23de9";
-  if (!isValidSourceId(q.source_id) || !isValidToken(q.project)) return null;
+  if (!isValidSourceId(q.source_id) || !isValidToken(q.project) || !VALID_QUERY_VIEWS.has(q.view)) return null;
   const argv = [
     "episodes",
     "query",
@@ -134,22 +176,45 @@ export function buildEpisodesQueryArgv(
     "--view",
     q.view,
   ];
-  if (q.run !== undefined) argv.push("--run", q.run);
+  if (q.run !== undefined) {
+    if (!isValidOpaqueHandle(q.run)) return null;
+    argv.push("--run", q.run);
+  }
   if (q.event !== undefined) {
     if (!isValidEventId(q.event)) return null;
     argv.push("--event", q.event);
   }
-  if (q.since !== undefined) argv.push("--since", q.since);
-  if (q.until !== undefined) argv.push("--until", q.until);
-  if (q.tool !== undefined) argv.push("--tool", q.tool);
-  if (q.skill !== undefined) argv.push("--skill", q.skill);
-  if (q.revision !== undefined) argv.push("--revision", q.revision);
-  if (q.outcome !== undefined) argv.push("--outcome", q.outcome);
-  if (q.experiment !== undefined) argv.push("--experiment", q.experiment);
+  if (q.since !== undefined) {
+    if (!isValidIsoTimestamp(q.since)) return null;
+    argv.push("--since", q.since);
+  }
+  if (q.until !== undefined) {
+    if (!isValidIsoTimestamp(q.until)) return null;
+    argv.push("--until", q.until);
+  }
+  if (q.tool !== undefined) {
+    if (!isValidToken(q.tool)) return null;
+    argv.push("--tool", q.tool);
+  }
+  if (q.skill !== undefined) {
+    if (!isValidToken(q.skill)) return null;
+    argv.push("--skill", q.skill);
+  }
+  if (q.revision !== undefined) {
+    if (!isValidToken(q.revision) && !isValidHexDigest(q.revision)) return null;
+    argv.push("--revision", q.revision);
+  }
+  if (q.outcome !== undefined) {
+    if (!VALID_STATUSES.has(q.outcome)) return null;
+    argv.push("--outcome", q.outcome);
+  }
+  if (q.experiment !== undefined) {
+    if (!isValidToken(q.experiment)) return null;
+    argv.push("--experiment", q.experiment);
+  }
   if (q.term !== undefined) {
-    const trimmed = q.term.trim();
-    const re = protocol === "step2" ? MULTI_TOKEN_TERM_RE : SINGLE_TOKEN_TERM_RE;
-    if (!trimmed || !re.test(trimmed)) return null;
+    const trimmed = typeof q.term === "string" ? q.term.trim() : "";
+    if (!isSafeQueryTerm(trimmed, protocol)) return null;
     argv.push("--term", trimmed);
   }
   if (protocol === "step2") {
@@ -161,10 +226,19 @@ export function buildEpisodesQueryArgv(
       if (!isValidToken(q.subject)) return null;
       argv.push("--subject", q.subject);
     }
-    if (q.eligibility !== undefined) argv.push("--eligibility", q.eligibility);
-    if (q.format !== undefined) argv.push("--format", q.format);
+    if (q.eligibility !== undefined) {
+      if (q.eligibility !== "all" && q.eligibility !== "eligible") return null;
+      argv.push("--eligibility", q.eligibility);
+    }
+    if (q.format !== undefined) {
+      if (q.format !== "compact" && q.format !== "full") return null;
+      argv.push("--format", q.format);
+    }
   }
-  if (q.cursor !== undefined) argv.push("--cursor", q.cursor);
+  if (q.cursor !== undefined) {
+    if (typeof q.cursor !== "string" || !SAFE_CURSOR_RE.test(q.cursor)) return null;
+    argv.push("--cursor", q.cursor);
+  }
   if (q.limit !== undefined) {
     if (!Number.isInteger(q.limit) || q.limit < 1 || q.limit > 100) return null;
     argv.push("--limit", String(q.limit));
@@ -206,87 +280,20 @@ function classifySpawnFailure(
   };
 }
 
-function lineDigest(serializedLine: string): string {
-  return createHash("sha256").update(serializedLine).digest("hex");
-}
-
-function readExistingLineDigests(feedPath: string): Set<string> {
-  const digests = new Set<string>();
-  const raw = fs.readFileSync(feedPath, "utf8");
-  for (const line of raw.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    digests.add(lineDigest(trimmed));
-  }
-  return digests;
-}
-
-/**
- * Append validated JSONL rows to an owner-enrolled regular non-symlink file.
- * Deduplicates strictly by exact line digest (never by bare event_id alone) so
- * a previously failed/malformed line cannot poison a corrected retry, and the
- * caller still drains `episodes sync` if an earlier sync failed after append.
- */
-function appendPortableFeedSafely(
-  feedPath: string,
-  events: readonly EpisodeEvent[],
-  protocol: ContractProtocolMode,
-): { ok: true; appended: string[]; alreadyOnDisk: string[] } | { ok: false; detail: string } {
-  try {
-    const stat = fs.lstatSync(feedPath);
-    if (stat.isSymbolicLink() || !stat.isFile()) {
-      return { ok: false, detail: "enrolled feed path must be a regular non-symlink file" };
-    }
-    const existingDigests = readExistingLineDigests(feedPath);
-    const toAppendLines: string[] = [];
-    const appended: string[] = [];
-    const alreadyOnDisk: string[] = [];
-
-    for (const ev of events) {
-      const valid = validatePortableEvent(ev, { protocol });
-      if (!valid.ok) {
-        return { ok: false, detail: `outbound event failed #11746 validation: ${valid.reason}` };
-      }
-      const serialized = JSON.stringify(ev);
-      const digest = lineDigest(serialized);
-      if (existingDigests.has(digest)) {
-        alreadyOnDisk.push(ev.event_id);
-      } else {
-        toAppendLines.push(serialized);
-        appended.push(ev.event_id);
-        existingDigests.add(digest);
-      }
-    }
-    if (toAppendLines.length > 0) {
-      const payload = toAppendLines.join("\n") + "\n";
-      const fd = fs.openSync(feedPath, fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_NOFOLLOW);
-      try {
-        fs.writeSync(fd, payload, null, "utf8");
-        fs.fsyncSync(fd);
-      } finally {
-        fs.closeSync(fd);
-      }
-    }
-    return { ok: true, appended, alreadyOnDisk };
-  } catch (err) {
-    return { ok: false, detail: (err as Error).message };
-  }
-}
-
-/**
- * Bounded multi-stream sync drain per the GBrain episodes sync contract and
- * sync.ts:144-154 (round-robin across enrolled inputs such as main + check).
- * Drains until BOTH `more !== true` AND the target producer_stream has been
- * synced (or a full round-robin cycle completes / maxIterations / timeout).
- */
 function extractBoundCliScope(
   argv: readonly string[],
 ): { source_id: string; project: string } | null {
   let sourceId: string | null = null;
   let project: string | null = null;
-  for (let i = 0; i < argv.length - 1; i++) {
-    if (argv[i] === "--source") sourceId = argv[i + 1] ?? null;
-    else if (argv[i] === "--project") project = argv[i + 1] ?? null;
+  for (let i = 2; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--json") continue;
+    if (arg.startsWith("--") && i + 1 < argv.length) {
+      const val = argv[i + 1] ?? null;
+      if (arg === "--source") sourceId = val;
+      else if (arg === "--project") project = val;
+      i += 1;
+    }
   }
   if (!sourceId || !project || !isValidSourceId(sourceId) || !isValidToken(project)) return null;
   return { source_id: sourceId, project };
@@ -310,22 +317,36 @@ function hasMismatchedEnvelopeScope(
   return false;
 }
 
+interface SyncDrainSummary {
+  ok: true;
+  receipt: EpisodeSyncReceipt;
+  capped: boolean;
+  sawNamedInput: boolean;
+  targetStreamCompleted: boolean;
+  targetInserted: number;
+  targetDuplicate: number;
+  targetConflicts: number;
+}
+
 function drainMultiStreamSync(
   runGbrain: GbrainSpawnFn,
   syncArgv: string[],
   opts: { targetStream?: string; timeoutMs: number; maxIterations: number; cwd?: string; baseEnv?: NodeJS.ProcessEnv },
-):
-  | { ok: true; receipt: EpisodeSyncReceipt; capped: boolean }
-  | { ok: false; error_kind: TransportErrorKind; error_code?: string; detail: string } {
+): SyncDrainSummary | { ok: false; error_kind: TransportErrorKind; error_code?: string; detail: string } {
   const deadline = Date.now() + opts.timeoutMs;
   let totalInserted = 0;
   let totalDuplicate = 0;
   let totalConflicts = 0;
+  let targetInserted = 0;
+  let targetDuplicate = 0;
+  let targetConflicts = 0;
   let lastSearchable: number | undefined;
   let lastReceipt: EpisodeSyncReceipt = {};
   const syncedInputs: string[] = [];
   const visitedInputs = new Set<string>();
+  let sawNamedInput = false;
   let seenTargetStream = !opts.targetStream;
+  let targetStreamCompleted = !opts.targetStream;
   let completedCleanly = false;
 
   for (let iter = 0; iter < opts.maxIterations; iter++) {
@@ -333,7 +354,7 @@ function drainMultiStreamSync(
     if (iter > 0 && remainingMs <= 0) {
       return { ok: false, error_kind: "timeout", detail: "gbrain episodes sync drain exceeded timeout budget" };
     }
-    const res = runGbrain(syncArgv, {
+    const res = safeRunGbrain(runGbrain, syncArgv, {
       timeout: Math.max(50, remainingMs),
       cwd: opts.cwd,
       baseEnv: opts.baseEnv,
@@ -341,12 +362,16 @@ function drainMultiStreamSync(
     if (res.error || res.status !== 0) {
       return { ok: false, ...classifySpawnFailure(res) };
     }
-    let parsed: EpisodeSyncReceipt;
+    let parsedRaw: unknown;
     try {
-      parsed = JSON.parse(res.stdout || "{}") as EpisodeSyncReceipt;
+      parsedRaw = JSON.parse(res.stdout || "{}");
     } catch {
       return { ok: false, error_kind: "invalid_json", detail: "gbrain episodes sync returned non-JSON stdout" };
     }
+    if (!isPlainObject(parsedRaw)) {
+      return { ok: false, error_kind: "invalid_json", detail: "gbrain episodes sync returned non-object JSON" };
+    }
+    const parsed = parsedRaw as EpisodeSyncReceipt;
     if (parsed.code && parsed.code !== "ok" && parsed.code !== "not_due") {
       return {
         ok: false,
@@ -357,13 +382,25 @@ function drainMultiStreamSync(
     }
 
     lastReceipt = parsed;
-    totalInserted += typeof parsed.inserted === "number" ? parsed.inserted : 0;
-    totalDuplicate += typeof parsed.duplicate === "number" ? parsed.duplicate : 0;
-    totalConflicts += typeof parsed.conflicts === "number" ? parsed.conflicts : 0;
-    if (typeof parsed.searchable === "number") lastSearchable = parsed.searchable;
+    const ins = typeof parsed.inserted === "number" && Number.isFinite(parsed.inserted) ? parsed.inserted : 0;
+    const dup = typeof parsed.duplicate === "number" && Number.isFinite(parsed.duplicate) ? parsed.duplicate : 0;
+    const conf = typeof parsed.conflicts === "number" && Number.isFinite(parsed.conflicts) ? parsed.conflicts : 0;
+    totalInserted += ins;
+    totalDuplicate += dup;
+    totalConflicts += conf;
+    if (typeof parsed.searchable === "number" && Number.isFinite(parsed.searchable)) lastSearchable = parsed.searchable;
 
-    if (parsed.input) syncedInputs.push(parsed.input);
-    if (opts.targetStream && parsed.input === opts.targetStream) seenTargetStream = true;
+    if (typeof parsed.input === "string" && parsed.input.length > 0) {
+      sawNamedInput = true;
+      syncedInputs.push(parsed.input);
+    }
+    const isTarget = Boolean(opts.targetStream && parsed.input === opts.targetStream);
+    if (isTarget) {
+      seenTargetStream = true;
+      targetInserted += ins;
+      targetDuplicate += dup;
+      targetConflicts += conf;
+    }
 
     if (parsed.code === "not_due") {
       completedCleanly = true;
@@ -377,6 +414,7 @@ function drainMultiStreamSync(
       continue;
     }
     if (seenTargetStream && parsed.more !== true) {
+      targetStreamCompleted = true;
       completedCleanly = true;
       break;
     }
@@ -390,6 +428,11 @@ function drainMultiStreamSync(
   return {
     ok: true,
     capped: !completedCleanly,
+    sawNamedInput,
+    targetStreamCompleted,
+    targetInserted,
+    targetDuplicate,
+    targetConflicts,
     receipt: {
       ...lastReceipt,
       contract_version: 1,
@@ -422,7 +465,7 @@ function executeScopedCliQuery(
       detail: "query argv failed authoritative --source/--project binding check",
     };
   }
-  const res = runGbrain(argv, {
+  const res = safeRunGbrain(runGbrain, argv, {
     timeout: opts.timeoutMs,
     cwd: opts.cwd,
     baseEnv: opts.baseEnv,
@@ -431,13 +474,41 @@ function executeScopedCliQuery(
     return { ok: false, mode: "real-cli-contract", ...classifySpawnFailure(res) };
   }
   try {
-    const parsed = JSON.parse(res.stdout || "null") as Partial<EpisodeQueryResponse> | null;
-    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.items)) {
+    const parsedRaw = JSON.parse(res.stdout || "null") as unknown;
+    if (!isPlainObject(parsedRaw) || !Array.isArray(parsedRaw.items)) {
       return {
         ok: false,
         mode: "real-cli-contract",
         error_kind: "invalid_json",
         detail: "gbrain episodes query stdout missing items array",
+      };
+    }
+    const parsed = parsedRaw as Partial<EpisodeQueryResponse>;
+    if (
+      (parsedRaw.contract_version !== undefined && parsedRaw.contract_version !== 1) ||
+      parsedRaw.untrusted === false
+    ) {
+      return {
+        ok: false,
+        mode: "real-cli-contract",
+        error_kind: "invalid_json",
+        detail: "gbrain episodes query envelope contract_version/untrusted invalid",
+      };
+    }
+    if (parsed.items!.some((it) => !isPlainObject(it))) {
+      return {
+        ok: false,
+        mode: "real-cli-contract",
+        error_kind: "invalid_json",
+        detail: "gbrain episodes query items contained non-object entry",
+      };
+    }
+    if (parsed.disputes !== undefined && (!Array.isArray(parsed.disputes) || parsed.disputes.some((d) => !isPlainObject(d)))) {
+      return {
+        ok: false,
+        mode: "real-cli-contract",
+        error_kind: "invalid_json",
+        detail: "gbrain episodes query disputes contained non-object entry",
       };
     }
     if (hasMismatchedEnvelopeScope(parsed, boundScope.source_id, boundScope.project)) {
@@ -465,22 +536,22 @@ function executeScopedCliQuery(
           }
         : {}),
       response: {
-        contract_version: 1,
-        untrusted: true,
+        contract_version: parsed.contract_version as 1,
+        untrusted: parsed.untrusted as true,
         ...(parsed.source_id !== undefined ? { source_id: parsed.source_id } : {}),
         ...(parsed.project !== undefined ? { project: parsed.project } : {}),
         ...(parsed.scope !== undefined ? { scope: parsed.scope } : {}),
         ...(parsed.filters !== undefined ? { filters: parsed.filters } : {}),
         format: parsed.format,
         eligibility: parsed.eligibility,
-        items: parsed.items,
+        items: parsed.items!,
         disputes: Array.isArray(parsed.disputes) ? parsed.disputes : undefined,
         excluded_counts: parsed.excluded_counts,
         partial: Boolean(parsed.partial),
-        gaps: parsed.gaps && typeof parsed.gaps === "object" ? parsed.gaps : {},
+        gaps: isPlainObject(parsed.gaps) ? (parsed.gaps as Record<string, number>) : {},
         cursor: typeof parsed.cursor === "string" ? parsed.cursor : null,
-        total: typeof parsed.total === "number" ? parsed.total : parsed.items.length,
-        coverage: parsed.coverage,
+        total: typeof parsed.total === "number" ? parsed.total : parsed.items!.length,
+        coverage: isPlainObject(parsed.coverage) ? parsed.coverage : undefined,
       },
     };
   } catch {
@@ -532,11 +603,23 @@ export function createRealCliEpisodesTransport(opts: RealCliTransportOptions = {
         };
       }
 
-      const insertedCount = drain.receipt.inserted ?? 0;
-      const duplicateCount = drain.receipt.duplicate ?? 0;
       const allIds = events.map((e) => e.event_id);
+      if ((drain.receipt.conflicts ?? 0) > 0 || drain.targetConflicts > 0) {
+        return {
+          ok: false,
+          mode: "real-cli-contract",
+          error_kind: "sync_not_ingested",
+          error_code: "sync_conflict",
+          detail: "gbrain episodes sync reported conflicting event variants",
+        };
+      }
 
-      if (insertedCount > 0) {
+      const targetStream = events[0]?.producer_stream;
+      const effectiveInserted = targetStream && drain.sawNamedInput ? drain.targetInserted : (drain.receipt.inserted ?? 0);
+      const effectiveDuplicate = targetStream && drain.sawNamedInput ? drain.targetDuplicate : (drain.receipt.duplicate ?? 0);
+      const targetVerifiedBySync = !drain.capped && (!targetStream || !drain.sawNamedInput || drain.targetStreamCompleted);
+
+      if (targetVerifiedBySync && effectiveInserted > 0) {
         return {
           ok: true,
           mode: "real-cli-contract",
@@ -545,7 +628,7 @@ export function createRealCliEpisodesTransport(opts: RealCliTransportOptions = {
           sync_receipt: drain.receipt,
         };
       }
-      if (duplicateCount > 0) {
+      if (targetVerifiedBySync && effectiveDuplicate > 0) {
         return {
           ok: true,
           mode: "real-cli-contract",
@@ -555,23 +638,26 @@ export function createRealCliEpisodesTransport(opts: RealCliTransportOptions = {
         };
       }
 
-      // Sync reported 0 inserted and 0 duplicates (e.g. not_due, already-advanced
-      // cursor, or capped multi-stream drain). Verify via scoped read-back rather
-      // than assuming persisted feed lines were ingested.
-      const primaryId = events[events.length - 1]?.event_id;
-      if (primaryId) {
-        const probe = executeScopedCliQuery(
-          runGbrain,
-          protocol,
-          { view: "event", source_id: sourceId, project, event: primaryId, limit: 1 },
-          { timeoutMs: Math.min(timeoutMs, 1_500), cwd: opts.cwd, baseEnv: opts.baseEnv },
-        );
-        if (
-          probe.ok &&
-          probe.response.items.some(
-            (it) => it.event_id === primaryId && it.source_id === sourceId && it.project === project,
-          )
-        ) {
+      // Sync did not confirm target stream ingestion (not_due, capped drain,
+      // another stream filled iterations, or already-advanced cursor). Verify
+      // every written event via scoped read-back rather than assuming ingestion.
+      if (allIds.length > 0) {
+        const probeTimeout = Math.min(timeoutMs, 1_500);
+        const allIngested = allIds.every((evId) => {
+          const probe = executeScopedCliQuery(
+            runGbrain,
+            protocol,
+            { view: "event", source_id: sourceId, project, event: evId, limit: 1 },
+            { timeoutMs: probeTimeout, cwd: opts.cwd, baseEnv: opts.baseEnv },
+          );
+          return (
+            probe.ok &&
+            probe.response.items.some(
+              (it) => it && typeof it === "object" && it.event_id === evId && it.source_id === sourceId && it.project === project,
+            )
+          );
+        });
+        if (allIngested) {
           return {
             ok: true,
             mode: "real-cli-contract",

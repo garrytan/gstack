@@ -163,6 +163,7 @@ export const FREE_FIXTURES: Readonly<Record<string, readonly string[]>> = {
   'test/fixtures/first-use/**': ['test/first-use.test.ts'],
   'test/fixtures/founder-resources-pool.txt': ['test/founder-resources-bin.test.ts'],
   'test/fixtures/free-shard-capture.ts': ['test/test-free-shards-capture.test.ts'],
+  'test/fixtures/gbrain-episodes/**': ['test/gbrain-episodes-adapter.test.ts'],
   'test/fixtures/gh-poll/**': ['test/gh-poll.test.ts'],
   'test/fixtures/golden/**': ['test/host-config.test.ts', 'test/ship-review-loop.test.ts'],
   'test/fixtures/health-detect-legacy.sh': ['test/health-detect-no-loss.test.ts'],

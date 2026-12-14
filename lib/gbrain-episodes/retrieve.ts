@@ -9,8 +9,10 @@
  */
 import {
   NON_PROMOTABLE_STATUSES,
+  PROMOTABLE_STATUSES,
   REVERT_REASON_TOKENS,
   isValidEventId,
+  isValidIsoTimestamp,
   isValidToken,
   type EpisodeItem,
   type EpisodeQuery,
@@ -22,7 +24,13 @@ import {
   type CompactEvidenceRecord,
   type CompactReversalRecord,
 } from "./render";
-import type { AuthoritativeQueryScope, EpisodesTransport, TransportErrorKind } from "./transport";
+import {
+  isSafeQueryTerm,
+  type AuthoritativeQueryScope,
+  type EpisodeQueryTransportResult,
+  type EpisodesTransport,
+  type TransportErrorKind,
+} from "./transport";
 import { DEFAULT_COMPACT_LIMIT, type EpisodesAdapterConfig } from "./capture";
 
 export interface PrePlanEvidenceRequest {
@@ -77,13 +85,14 @@ function stemSubtoken(tok: string): string {
 }
 
 export function extractSubtokens(raw: string): string[] {
+  if (typeof raw !== "string") return [];
   const parts = raw.toLowerCase().split(/[^a-z0-9]+/).filter((p) => p.length >= 3);
   const out = new Set<string>();
   for (const p of parts) {
     if (STOPWORDS.has(p)) continue;
-    out.add(p);
     const stemmed = stemSubtoken(p);
-    if (stemmed.length >= 3 && !STOPWORDS.has(stemmed)) out.add(stemmed);
+    const canonical = stemmed.length >= 3 && !STOPWORDS.has(stemmed) ? stemmed : p;
+    out.add(canonical);
   }
   return [...out];
 }
@@ -135,17 +144,72 @@ function passesDomainAndRelevance(
   return hits >= requiredHits;
 }
 
+const MAX_COMPACT_CITATIONS = 32;
+const MAX_QUERY_PAGES = 4;
+
+function isPlainRecord(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === "object" && !Array.isArray(v);
+}
+
+function asOptString(v: unknown): string | null {
+  return typeof v === "string" ? v : null;
+}
+
+function asStringArray(v: unknown, max = MAX_COMPACT_CITATIONS): string[] {
+  if (!Array.isArray(v)) return [];
+  const out: string[] = [];
+  for (const entry of v) {
+    if (typeof entry === "string") {
+      out.push(entry);
+      if (out.length >= max) break;
+    }
+  }
+  return out;
+}
+
+function hasMalformedStringFields(item: EpisodeItem): boolean {
+  const rec = item as unknown as Record<string, unknown>;
+  const optStringFields = [
+    "domain", "subject", "error_code", "hypothesis", "reason",
+    "applicability", "applicability_conditions", "counterexample", "alternative",
+    "valid_until", "applicability_valid_until", "before_commit",
+  ];
+  for (const k of optStringFields) {
+    const v = rec[k];
+    if (v !== undefined && v !== null && typeof v !== "string") return true;
+  }
+  return false;
+}
+
+function getBlockedCoverageMode(response: EpisodeQueryResponse): string | null {
+  const mode = response.coverage?.mode;
+  if (mode === undefined || mode === "enabled") return null;
+  return String(mode);
+}
+
+function isTimestampExpiredOrInvalid(raw: unknown, nowMs: number): boolean {
+  if (raw === undefined || raw === null) return false;
+  if (typeof raw !== "string" || !isValidIsoTimestamp(raw)) return true;
+  const ts = Date.parse(raw);
+  return !Number.isFinite(ts) || ts <= nowMs;
+}
+
 function isRevertedItem(item: EpisodeItem): boolean {
   if (item.reverted === true || item.status === "reverted" || item.evidence_eligibility === "reverted") return true;
   if (Array.isArray(item.reverted_by_event_ids) && item.reverted_by_event_ids.length > 0) return true;
   if (Array.isArray(item.reversal_reasons) && item.reversal_reasons.length > 0) return true;
   if (typeof item.reason === "string" && REVERT_REASON_TOKENS.has(item.reason)) return true;
-  if (Array.isArray(item.verified_by)) {
-    for (const v of item.verified_by) {
-      if (v.verdict === "contradicts" && typeof v.verifier_id === "string" && v.verifier_id.includes("revert")) {
-        return true;
-      }
-    }
+  if (
+    item.kind === "verification" &&
+    item.verdict === "contradicts" &&
+    typeof item.before_commit === "string" &&
+    typeof item.after_commit === "string" &&
+    item.before_commit !== item.after_commit
+  ) {
+    return true;
+  }
+  if (item.verdict === "contradicts" && typeof item.reason === "string" && item.reason.includes("revert")) {
+    return true;
   }
   return false;
 }
@@ -161,19 +225,19 @@ function toCompactEvidence(
     kind: item.kind,
     status: item.status,
     verification_state: item.verification_state,
-    disputed: item.disputed,
-    domain: item.domain ?? null,
-    subject: item.subject ?? null,
-    error_code: item.error_code ?? null,
-    hypothesis: item.hypothesis ?? null,
-    reason: item.reason ?? null,
-    test_id: item.test_id ?? null,
-    after_commit: item.after_commit ?? null,
-    applicability: item.applicability ?? item.applicability_conditions ?? null,
-    valid_until: item.valid_until ?? item.applicability_valid_until ?? null,
-    counterexample: item.counterexample ?? counterexampleOverride ?? item.alternative ?? null,
-    cited_event_ids: Array.isArray(item.cited_event_ids) ? [...item.cited_event_ids] : [],
-    dispute_citations: Array.isArray(item.dispute_citations) ? [...item.dispute_citations] : [],
+    disputed: Boolean(item.disputed),
+    domain: asOptString(item.domain),
+    subject: asOptString(item.subject),
+    error_code: asOptString(item.error_code),
+    hypothesis: asOptString(item.hypothesis),
+    reason: asOptString(item.reason),
+    test_id: asOptString(item.test_id),
+    after_commit: asOptString(item.after_commit),
+    applicability: asOptString(item.applicability) ?? asOptString(item.applicability_conditions),
+    valid_until: asOptString(item.valid_until) ?? asOptString(item.applicability_valid_until),
+    counterexample: asOptString(item.counterexample) ?? counterexampleOverride ?? asOptString(item.alternative),
+    cited_event_ids: asStringArray(item.cited_event_ids),
+    dispute_citations: asStringArray(item.dispute_citations),
     lookup_command: buildEventLookupCommand(sourceId, project, item.event_id),
   };
 }
@@ -248,16 +312,19 @@ function buildPrePlanQuery(
   transport: EpisodesTransport,
   request: PrePlanEvidenceRequest,
   limit: number,
+  cursor?: string,
 ): EpisodeQuery {
   if (transport.protocol !== "step2") {
     return {
       view: "timeline",
       source_id: config.sourceId,
       project: config.project,
-      limit: Math.max(limit, 25),
+      limit: Math.min(100, Math.max(limit, 100)),
+      ...(cursor ? { cursor } : {}),
     };
   }
-  const explicitTerm = request.term?.trim() || request.subject;
+  const rawCandidateTerm = request.term?.trim() || (request.subject && isValidToken(request.subject) ? request.subject : undefined);
+  const explicitTerm = rawCandidateTerm && isSafeQueryTerm(rawCandidateTerm, "step2") ? rawCandidateTerm : undefined;
   return {
     view: "search",
     source_id: config.sourceId,
@@ -268,6 +335,7 @@ function buildPrePlanQuery(
     eligibility: "eligible",
     format: "compact",
     limit: Math.max(limit, 8),
+    ...(cursor ? { cursor } : {}),
   };
 }
 
@@ -281,6 +349,7 @@ function classifyCorrectionItem(
     queryTokens: Set<string>;
     nowMs: number;
     fromDisputeSummary: boolean;
+    hasVariantCollision: boolean;
     counterByEventId: Map<string, string>;
     revertEventsByTarget: Map<string, EpisodeItem>;
     proven: CompactEvidenceRecord[];
@@ -291,7 +360,7 @@ function classifyCorrectionItem(
 ): void {
   const {
     config, response, scopeBinding, request, queryTokens, nowMs, fromDisputeSummary,
-    counterByEventId, revertEventsByTarget, proven, disputes, reverted, rejectedCounts,
+    hasVariantCollision, counterByEventId, revertEventsByTarget, proven, disputes, reverted, rejectedCounts,
   } = ctx;
 
   const item = bindAuthoritativeItemScope(rawItem, {
@@ -308,9 +377,19 @@ function classifyCorrectionItem(
     bumpRejected(rejectedCounts, "revoked_or_deleted");
     return;
   }
-  const derivedMissingCites =
-    item.provenance === "derived" && (!Array.isArray(item.cited_event_ids) || item.cited_event_ids.length === 0);
-  if (!isValidEventId(item.event_id) || !item.test_id || !item.after_commit || derivedMissingCites) {
+  const citedIds = asStringArray(item.cited_event_ids);
+  const derivedMissingCites = item.provenance === "derived" && citedIds.length === 0;
+  if (
+    !isValidEventId(item.event_id) ||
+    typeof item.test_id !== "string" ||
+    !item.test_id ||
+    typeof item.after_commit !== "string" ||
+    !item.after_commit ||
+    typeof item.status !== "string" ||
+    typeof item.verification_state !== "string" ||
+    hasMalformedStringFields(item) ||
+    derivedMissingCites
+  ) {
     bumpRejected(rejectedCounts, "malformed_or_missing_provenance");
     return;
   }
@@ -322,13 +401,16 @@ function classifyCorrectionItem(
   const linkedRevert = revertEventsByTarget.get(item.event_id);
   if (isRevertedItem(item) || linkedRevert) {
     bumpRejected(rejectedCounts, "reverted");
-    const revId = item.reverted_by_event_ids?.[0] ?? linkedRevert?.event_id ?? item.contradicting_event_ids?.[0] ?? item.event_id;
-    const revReason = item.reversal_reasons?.[0] ?? linkedRevert?.reason ?? "reason-ship-reverted";
+    const revBy = asStringArray(item.reverted_by_event_ids);
+    const revReasons = asStringArray(item.reversal_reasons);
+    const contraIds = asStringArray(item.contradicting_event_ids);
+    const revId = revBy[0] ?? asOptString(linkedRevert?.event_id) ?? contraIds[0] ?? item.event_id;
+    const revReason = revReasons[0] ?? asOptString(linkedRevert?.reason) ?? "reason-ship-reverted";
     reverted.push({
       original_event_id: item.event_id,
       reversal_event_id: revId,
       revert_reason: revReason,
-      revert_commit: linkedRevert?.after_commit ?? null,
+      revert_commit: asOptString(linkedRevert?.after_commit),
       test_id: item.test_id,
       lookup_command: buildEventLookupCommand(config.sourceId, config.project, item.event_id),
     });
@@ -337,6 +419,7 @@ function classifyCorrectionItem(
 
   const isDisputed =
     fromDisputeSummary ||
+    hasVariantCollision ||
     item.disputed === true ||
     item.conflict === true ||
     item.verification_state === "contradicted" ||
@@ -344,15 +427,18 @@ function classifyCorrectionItem(
     (Array.isArray(item.contradicting_event_ids) && item.contradicting_event_ids.length > 0);
   if (isDisputed) {
     bumpRejected(rejectedCounts, "disputed");
-    const ce = (item.cited_event_ids ?? []).map((cid) => counterByEventId.get(cid)).find(Boolean) ?? null;
-    disputes.push(toCompactEvidence(item, config.sourceId, config.project, ce));
+    const ce = citedIds.map((cid) => counterByEventId.get(cid)).find(Boolean) ?? null;
+    disputes.push(toCompactEvidence({ ...item, disputed: true }, config.sourceId, config.project, ce));
     return;
   }
 
   if (
+    !PROMOTABLE_STATUSES.has(item.status) ||
     NON_PROMOTABLE_STATUSES.has(item.status) ||
     item.tool_exit_ok === false ||
     item.task_verified_ok === false ||
+    item.has_missing_evidence === true ||
+    (item.evidence_status !== undefined && item.evidence_status !== "complete") ||
     item.verification_state !== "verified_independent" ||
     (item.evidence_eligibility !== undefined && item.evidence_eligibility !== "eligible")
   ) {
@@ -360,13 +446,16 @@ function classifyCorrectionItem(
     return;
   }
 
-  const validUntil = item.valid_until ?? item.applicability_valid_until;
-  if (item.applicability_status !== "applicable" || (validUntil ? Date.parse(validUntil) <= nowMs : false)) {
+  if (
+    item.applicability_status !== "applicable" ||
+    isTimestampExpiredOrInvalid(item.valid_until, nowMs) ||
+    isTimestampExpiredOrInvalid(item.applicability_valid_until, nowMs)
+  ) {
     bumpRejected(rejectedCounts, "expired_or_inapplicable");
     return;
   }
 
-  const ce = (item.cited_event_ids ?? []).map((cid) => counterByEventId.get(cid)).find(Boolean) ?? null;
+  const ce = citedIds.map((cid) => counterByEventId.get(cid)).find(Boolean) ?? null;
   proven.push(toCompactEvidence(item, config.sourceId, config.project, ce));
 }
 
@@ -426,6 +515,54 @@ function emptyPrePlanResult(
   };
 }
 
+interface CandidateEntry {
+  item: EpisodeItem;
+  response: EpisodeQueryResponse;
+  scopeBinding?: AuthoritativeQueryScope;
+  fromDisputeSummary: boolean;
+  hasVariantCollision: boolean;
+}
+
+function fetchPrePlanPages(
+  config: EpisodesAdapterConfig,
+  transport: EpisodesTransport,
+  request: PrePlanEvidenceRequest,
+  limit: number,
+):
+  | { ok: true; pages: Array<Extract<EpisodeQueryTransportResult, { ok: true }>> }
+  | { ok: false; failed: Extract<EpisodeQueryTransportResult, { ok: false }> } {
+  const pages: Array<Extract<EpisodeQueryTransportResult, { ok: true }>> = [];
+  const seenCursors = new Set<string>();
+  const deadline = Date.now() + config.queryTimeoutMs;
+  let cursor: string | undefined;
+
+  for (let page = 0; page < MAX_QUERY_PAGES; page++) {
+    const remainingMs = deadline - Date.now();
+    if (page > 0 && remainingMs <= 0) break;
+    const query = buildPrePlanQuery(config, transport, request, limit, cursor);
+    const res = transport.query(query, { timeoutMs: Math.max(50, remainingMs) });
+    if (!res.ok) {
+      if (page === 0) return { ok: false, failed: res };
+      break;
+    }
+    pages.push(res);
+    const nextCursor = typeof res.response.cursor === "string" && res.response.cursor.trim() ? res.response.cursor.trim() : undefined;
+    if (!nextCursor || seenCursors.has(nextCursor)) break;
+    seenCursors.add(nextCursor);
+    cursor = nextCursor;
+  }
+  return { ok: true, pages };
+}
+
+function mergeVariantPriority(existing: CandidateEntry, incoming: EpisodeItem): EpisodeItem {
+  // Never allow a later clean row to mask an earlier revoked/deleted/reverted/wrong-scope variant.
+  if (existing.item.revoked === true || existing.item.deleted === true) return existing.item;
+  if (incoming.revoked === true || incoming.deleted === true) return incoming;
+  if (isRevertedItem(existing.item)) return existing.item;
+  if (isRevertedItem(incoming)) return incoming;
+  return existing.item;
+}
+
 export function retrievePrePlanEvidence(
   config: EpisodesAdapterConfig,
   transport: EpisodesTransport,
@@ -434,8 +571,23 @@ export function retrievePrePlanEvidence(
   if (!config.enabled) {
     return emptyPrePlanResult("disabled", { detail: config.disabled_reason });
   }
+  if (request.now !== undefined && !isValidIsoTimestamp(request.now)) {
+    return emptyPrePlanResult("failed_open", {
+      error_kind: "invalid_query",
+      detail: "invalid request.now timestamp",
+    });
+  }
+  const nowIso = request.now ?? new Date().toISOString();
+  const nowMs = Date.parse(nowIso);
+  if (!Number.isFinite(nowMs)) {
+    return emptyPrePlanResult("failed_open", {
+      error_kind: "invalid_query",
+      detail: "unparseable current timestamp",
+    });
+  }
 
-  const limit = Math.max(1, Math.min(25, request.limit ?? DEFAULT_COMPACT_LIMIT));
+  const rawLimit = typeof request.limit === "number" && Number.isFinite(request.limit) ? Math.trunc(request.limit) : DEFAULT_COMPACT_LIMIT;
+  const limit = Math.max(1, Math.min(25, rawLimit));
   const queryTokens = new Set<string>([
     ...extractSubtokens(request.task_text),
     ...(request.domain ? extractSubtokens(request.domain) : []),
@@ -444,56 +596,101 @@ export function retrievePrePlanEvidence(
     ...(request.keywords ?? []).flatMap((k) => extractSubtokens(k)),
   ]);
 
-  const query = buildPrePlanQuery(config, transport, request, limit);
-  const res = transport.query(query, { timeoutMs: config.queryTimeoutMs });
-  if (!res.ok) {
+  const fetched = fetchPrePlanPages(config, transport, request, limit);
+  if (!fetched.ok) {
     return emptyPrePlanResult("failed_open", {
-      error_kind: res.error_kind,
-      error_code: res.error_code,
-      detail: res.detail,
+      error_kind: fetched.failed.error_kind,
+      error_code: fetched.failed.error_code,
+      detail: fetched.failed.detail,
     });
   }
 
-  const response = res.response;
-  if (response.coverage?.mode === "revoked" || response.coverage?.mode === "absent") {
-    return emptyPrePlanResult("failed_open", {
-      rejected_counts: { revoked_or_deleted: 1 },
-      detail: "partition mode is " + response.coverage.mode,
-    });
-  }
-
-  const nowMs = Date.parse(request.now ?? new Date().toISOString());
   const rejectedCounts: Partial<Record<EligibilityRejectionReason, number>> = {};
+  const candidateMap = new Map<string, CandidateEntry>();
 
-  const candidateMap = new Map<string, EpisodeItem>();
-  const disputeSummaryIds = new Set<string>();
-  for (const it of response.items) candidateMap.set(it.event_id, it);
-  for (const d of response.disputes ?? []) {
-    disputeSummaryIds.add(d.event_id);
-    if (!candidateMap.has(d.event_id)) candidateMap.set(d.event_id, d);
+  for (const page of fetched.pages) {
+    const response = page.response;
+    const blockedMode = getBlockedCoverageMode(response);
+    if (blockedMode) {
+      return emptyPrePlanResult("failed_open", {
+        rejected_counts: { revoked_or_deleted: 1 },
+        detail: "partition mode is " + blockedMode,
+      });
+    }
+    if (hasMismatchedResponseEnvelope(response, config)) {
+      const count = Array.isArray(response.items) ? response.items.length + (Array.isArray(response.disputes) ? response.disputes.length : 0) : 1;
+      rejectedCounts.wrong_scope = Math.max(1, count);
+      return emptyPrePlanResult("ok", {
+        rejected_counts: rejectedCounts,
+        detail: "response envelope/filter scope disagreed with configured source/project",
+      });
+    }
+    if (response.excluded_counts?.reverted && response.excluded_counts.reverted > 0) {
+      rejectedCounts.reverted = (rejectedCounts.reverted ?? 0) + response.excluded_counts.reverted;
+    }
+
+    for (const rawIt of Array.isArray(response.items) ? response.items : []) {
+      if (!isPlainRecord(rawIt)) continue;
+      const it = rawIt as unknown as EpisodeItem;
+      const id = typeof it.event_id === "string" ? it.event_id : "";
+      if (!id) {
+        bumpRejected(rejectedCounts, "malformed_or_missing_provenance");
+        continue;
+      }
+      const prev = candidateMap.get(id);
+      if (prev) {
+        prev.hasVariantCollision = true;
+        prev.item = mergeVariantPriority(prev, it);
+      } else {
+        candidateMap.set(id, {
+          item: it,
+          response,
+          scopeBinding: page.scope_binding,
+          fromDisputeSummary: false,
+          hasVariantCollision: false,
+        });
+      }
+    }
+
+    for (const rawD of Array.isArray(response.disputes) ? response.disputes : []) {
+      if (!isPlainRecord(rawD)) continue;
+      const d = rawD as unknown as EpisodeItem;
+      const id = typeof d.event_id === "string" ? d.event_id : "";
+      if (!id) continue;
+      const prev = candidateMap.get(id);
+      if (prev) {
+        prev.fromDisputeSummary = true;
+        prev.item = mergeVariantPriority(prev, d);
+      } else {
+        candidateMap.set(id, {
+          item: d,
+          response,
+          scopeBinding: page.scope_binding,
+          fromDisputeSummary: true,
+          hasVariantCollision: false,
+        });
+      }
+    }
   }
 
-  // Fail closed on any top-level response envelope/filter scope mismatch.
-  if (hasMismatchedResponseEnvelope(response, config)) {
-    rejectedCounts.wrong_scope = Math.max(1, candidateMap.size);
-    return emptyPrePlanResult("ok", {
-      rejected_counts: rejectedCounts,
-      detail: "response envelope/filter scope disagreed with configured source/project",
-    });
-  }
-
-  if (response.excluded_counts?.reverted && response.excluded_counts.reverted > 0) {
-    rejectedCounts.reverted = (rejectedCounts.reverted ?? 0) + response.excluded_counts.reverted;
-  }
-
+  // Strictly bind and verify scope + non-revoked before hydrating auxiliary maps.
   const counterByEventId = new Map<string, string>();
   const revertEventsByTarget = new Map<string, EpisodeItem>();
-  for (const it of candidateMap.values()) {
-    if (it.kind === "experiment_attempt" && it.status === "discarded" && it.alternative) {
-      counterByEventId.set(it.event_id, it.alternative);
+  for (const entry of candidateMap.values()) {
+    const scoped = bindAuthoritativeItemScope(entry.item, {
+      config,
+      response: entry.response,
+      scopeBinding: entry.scopeBinding,
+      fromDisputeSummary: entry.fromDisputeSummary,
+    });
+    if (!hasStrictMatchingScope(scoped, config) || scoped.revoked === true || scoped.deleted === true) {
+      continue;
     }
-    if (it.target_id && isRevertedItem(it)) {
-      revertEventsByTarget.set(it.target_id, it);
+    if (scoped.kind === "experiment_attempt" && scoped.status === "discarded" && typeof scoped.alternative === "string" && scoped.alternative) {
+      counterByEventId.set(scoped.event_id, scoped.alternative);
+    }
+    if (typeof scoped.target_id === "string" && scoped.target_id && isRevertedItem(scoped)) {
+      revertEventsByTarget.set(scoped.target_id, scoped);
     }
   }
 
@@ -501,16 +698,17 @@ export function retrievePrePlanEvidence(
   const disputes: CompactEvidenceRecord[] = [];
   const reverted: CompactReversalRecord[] = [];
 
-  for (const item of candidateMap.values()) {
-    if (item.kind !== "correction") continue;
-    classifyCorrectionItem(item, {
+  for (const entry of candidateMap.values()) {
+    if (entry.item.kind !== "correction") continue;
+    classifyCorrectionItem(entry.item, {
       config,
-      response,
-      scopeBinding: res.scope_binding,
+      response: entry.response,
+      scopeBinding: entry.scopeBinding,
       request,
       queryTokens,
       nowMs,
-      fromDisputeSummary: disputeSummaryIds.has(item.event_id),
+      fromDisputeSummary: entry.fromDisputeSummary,
+      hasVariantCollision: entry.hasVariantCollision,
       counterByEventId,
       revertEventsByTarget,
       proven,
@@ -577,11 +775,21 @@ export function lookupEpisodeDetail(
   if (!res.ok) {
     return { status: "failed_open", blocked: false, item: null, error_kind: res.error_kind, detail: res.detail };
   }
+  const blockedMode = getBlockedCoverageMode(res.response);
+  if (blockedMode) {
+    return { status: "not_found", blocked: false, item: null, detail: "partition mode is " + blockedMode };
+  }
   if (hasMismatchedResponseEnvelope(res.response, config)) {
     return { status: "not_found", blocked: false, item: null, detail: "response envelope scope mismatch" };
   }
-  const match = res.response.items.find((it) => it.event_id === eventId && hasStrictMatchingScope(it, config));
-  if (!match || match.revoked === true || match.deleted === true) {
+  const matching = (Array.isArray(res.response.items) ? res.response.items : []).filter(
+    (it) => isPlainRecord(it) && it.event_id === eventId,
+  );
+  if (matching.length !== 1) {
+    return { status: "not_found", blocked: false, item: null };
+  }
+  const match = matching[0];
+  if (!hasStrictMatchingScope(match, config) || match.revoked === true || match.deleted === true) {
     return { status: "not_found", blocked: false, item: null };
   }
   return { status: "ok", blocked: false, item: match };

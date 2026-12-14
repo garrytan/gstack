@@ -381,10 +381,18 @@ const VALID_KINDS = new Set<EpisodeKind>([
   "recurrence", "artifact", "test", "compaction",
 ]);
 
-const VALID_STATUSES = new Set<EpisodeStatus>([
+export const VALID_STATUSES: ReadonlySet<EpisodeStatus> = new Set<EpisodeStatus>([
   "unknown", "running", "pending", "waiting", "blocked", "ok", "error", "timeout",
   "cancelled", "crashed", "failed", "discarded", "passed", "completed", "abandoned",
   "reverted",
+]);
+
+export const PROMOTABLE_STATUSES: ReadonlySet<EpisodeStatus> = new Set<EpisodeStatus>([
+  "passed", "ok", "completed",
+]);
+
+export const VALID_QUERY_VIEWS: ReadonlySet<EpisodeQuery["view"]> = new Set<EpisodeQuery["view"]>([
+  "event", "tree", "timeline", "search", "recurrence",
 ]);
 
 const SAFE_MAP_KEYS = new Set([
@@ -400,6 +408,7 @@ export const OPAQUE_HANDLE_RE = /^(?:id-[a-f0-9]{32}|[a-z]{1,5}[0-9]{1,12})$/;
 export const EVENT_ID_RE = OPAQUE_HANDLE_RE;
 export const HEX_DIGEST_RE = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 export const ISO_UTC_RE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/;
+export const ARTIFACT_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,255}$/;
 export const MAX_NORMALIZED_EVENT_BYTES = 4096;
 
 export function isValidToken(v: unknown): v is string {
@@ -426,6 +435,18 @@ export function isValidIsoTimestamp(v: unknown): v is string {
   if (typeof v !== "string" || !ISO_UTC_RE.test(v)) return false;
   const ms = Date.parse(v);
   return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 19) === v.slice(0, 19);
+}
+
+export function isValidArtifactRef(v: unknown): v is string {
+  return typeof v === "string" && ARTIFACT_REF_RE.test(v) && !v.includes("..") && !v.startsWith("/");
+}
+
+export function isValidShipId(v: unknown): v is string {
+  return typeof v === "string" && v.length > 0 && v.length <= 128 && !/[\u0000-\u001f\u007f\u2028\u2029\s]/.test(v);
+}
+
+export function isValidPrNumber(v: unknown): v is number {
+  return typeof v === "number" && Number.isSafeInteger(v) && v >= 1;
 }
 
 /**
@@ -532,6 +553,21 @@ export function validatePortableEvent(
   }
   if (e.valid_until !== undefined && !isValidIsoTimestamp(e.valid_until)) {
     return { ok: false, reason: "invalid_valid_until" };
+  }
+  if (e.artifact_ref !== undefined && !isValidArtifactRef(e.artifact_ref)) {
+    return { ok: false, reason: "invalid_artifact_ref" };
+  }
+  if (e.pr_number !== undefined && !isValidPrNumber(e.pr_number)) {
+    return { ok: false, reason: "invalid_pr_number" };
+  }
+  if (e.verdict !== undefined && e.verdict !== "supports" && e.verdict !== "contradicts") {
+    return { ok: false, reason: "invalid_verdict" };
+  }
+  if (e.tool_exit_ok !== undefined && typeof e.tool_exit_ok !== "boolean") {
+    return { ok: false, reason: "invalid_tool_exit_ok" };
+  }
+  if (e.task_verified_ok !== undefined && typeof e.task_verified_ok !== "boolean") {
+    return { ok: false, reason: "invalid_task_verified_ok" };
   }
   for (const mapKey of ["args", "result"] as const) {
     if (e[mapKey] !== undefined) {
