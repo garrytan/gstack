@@ -866,7 +866,7 @@ describe('the receipt binds the selection the reviewers read', () => {
 
     test('another run\'s audit list is refused, at the snapshot and at write', () => {
       const a = twoAudits();
-      const otherPre = a.snapshot('a3', 'a3-other-pre.json', [], '/records/another-run.md');
+      const otherPre = a.snapshot('a3', 'a3-other-pre.json', ['--broad-cap', path.join(a.repo.root, 'other-run-cap.json')], '/records/another-run.md');
       expect({ status: otherPre.status, err: otherPre.err }).toMatchObject({ status: 0 });
       const other = a.snapshot('a3', 'a3-other.json', ['--pre', otherPre.file, '--carry', a.post1], '/records/another-run.md');
       expect({ status: other.status, written: fs.existsSync(other.file) }).toEqual({ status: 1, written: false });

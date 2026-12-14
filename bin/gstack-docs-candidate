@@ -750,6 +750,14 @@ function main(argv: string[]): void {
       console.log(`STOP: ${INSTALL_FIX} and confirm its gstack: ok trailer before another launch`);
       process.exit(3);
     }
+    fs.mkdirSync(path.dirname(path.resolve(state)), { recursive: true });
+    try { fs.writeFileSync(state, JSON.stringify({ not_counted: 1 }) + '\n', { mode: 0o600, flag: 'wx' }); } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      recordRepeatRefusal(resolveAttemptCap());
+      console.log('ATTEMPT: counted (another launch in this invocation already used the allowance)');
+      console.log(`STOP: ${INSTALL_FIX} and confirm its gstack: ok trailer before another launch`);
+      process.exit(3);
+    }
     const capFile = resolveAttemptCap();
     const capCur = capFile ? readBroadCapState(capFile) : null;
     if (capFile && !capCur?.broad_completed) {
@@ -760,24 +768,7 @@ function main(argv: string[]): void {
         console.log(`STOP: ${INSTALL_FIX} and confirm its gstack: ok trailer before another launch`);
         process.exit(3);
       }
-      fs.mkdirSync(path.dirname(path.resolve(state)), { recursive: true });
-      try { fs.writeFileSync(state, JSON.stringify({ not_counted: 1 }) + '\n', { mode: 0o600, flag: 'wx' }); } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-        recordRepeatRefusal(capFile);
-        console.log('ATTEMPT: counted (another launch in this invocation already used the allowance)');
-        console.log(`STOP: ${INSTALL_FIX} and confirm its gstack: ok trailer before another launch`);
-        process.exit(3);
-      }
       writeBroadCapAtomic(capFile, refund.state);
-      console.log('ATTEMPT: not-counted (the audit child\'s install check refused document-release)');
-      return;
-    }
-    fs.mkdirSync(path.dirname(path.resolve(state)), { recursive: true });
-    try { fs.writeFileSync(state, JSON.stringify({ not_counted: 1 }) + '\n', { mode: 0o600, flag: 'wx' }); } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-      console.log('ATTEMPT: counted (another launch in this invocation already used the allowance)');
-      console.log(`STOP: ${INSTALL_FIX} and confirm its gstack: ok trailer before another launch`);
-      process.exit(3);
     }
     console.log('ATTEMPT: not-counted (the audit child\'s install check refused document-release)');
     return;

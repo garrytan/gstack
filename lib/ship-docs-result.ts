@@ -252,28 +252,61 @@ export function withBroadCompleted(cur: BroadAuditState | null, res: DocsResult,
 export function withBroadLaunch(cur: BroadAuditState | null, key: string, reason: string, auditId?: string, now = new Date().toISOString()): { state: BroadAuditState; count: number; added: boolean } {
   const existing = [...(cur?.broad_launches ?? [])];
   const base: BroadAuditState = { schema_version: 1, ...(cur ?? {}) };
-  if (reason === 'SNAPSHOT_PREPARE' && auditId && base.refunded_audit_id === auditId) delete base.refunded_audit_id;
+  if (reason === 'SNAPSHOT_PREPARE') {
+    // Any fresh Prepare snapshot ends a prior post-refund relaunch window and opens its own slot.
+    delete base.refunded_audit_id;
+    existing.push({ key, reason, recorded_at: now, ...(auditId ? { audit_id: auditId } : {}) });
+    return { state: { ...base, broad_launches: existing }, count: existing.length, added: true };
+  }
 
-  // Deduplicate attempt + result (and --repair-of) on the exact same child output key.
-  const exactIdx = existing.findIndex(e => e.key === key);
-  if (exactIdx >= 0) {
-    const prev = existing[exactIdx]!;
-    existing[exactIdx] = { ...prev, reason, ...(auditId ? { audit_id: auditId } : {}) };
-    // If attempt recorded an unattributed/mismatched ATTEMPT_COUNTED on this exact output before result
-    // supplied the caller-verified audit_id, collapse only this audit_id's own SNAPSHOT_PREPARE slot
-    // (never another audit's slot, and never when this audit_id's prepare slot was refunded on install refusal).
-    if (reason === 'DOCS_RESULT_INVALID' && auditId && prev.reason === 'ATTEMPT_COUNTED' && prev.audit_id !== auditId && cur?.refunded_audit_id !== auditId) {
-      for (let i = existing.length - 1; i >= 0; i--) {
-        if (i !== exactIdx && existing[i]!.reason === 'SNAPSHOT_PREPARE' && existing[i]!.audit_id === auditId) {
-          existing.splice(i, 1);
-          break;
+  let lastPrepareIdx = -1;
+  for (let i = existing.length - 1; i >= 0; i--) {
+    if (existing[i]!.reason === 'SNAPSHOT_PREPARE') { lastPrepareIdx = i; break; }
+  }
+
+  // 1. Finalize an open ATTEMPT_COUNTED entry on the exact same child output key (never reopen finalized entries).
+  if (reason === 'DOCS_RESULT_INVALID') {
+    for (let i = existing.length - 1; i >= 0; i--) {
+      const prev = existing[i]!;
+      if (prev.key !== key) continue;
+      if (prev.reason === 'ATTEMPT_COUNTED') {
+        if (prev.audit_id === undefined || prev.audit_id === auditId) {
+          existing[i] = { ...prev, reason, ...(auditId ? { audit_id: auditId } : {}) };
+          return { state: { ...base, broad_launches: existing }, count: existing.length, added: false };
         }
+        // Child JSON carried a wrong audit_id during attempt: collapse ONLY this audit's own earlier SNAPSHOT_PREPARE (p < i).
+        if (auditId && cur?.refunded_audit_id !== auditId) {
+          let prepIdx = -1;
+          for (let p = i - 1; p >= 0; p--) {
+            if (existing[p]!.reason === 'SNAPSHOT_PREPARE' && existing[p]!.audit_id === auditId) { prepIdx = p; break; }
+          }
+          if (prepIdx >= 0) {
+            existing[i] = { ...prev, reason, audit_id: auditId };
+            existing.splice(prepIdx, 1);
+            return { state: { ...base, broad_launches: existing }, count: existing.length, added: false };
+          }
+        }
+        continue;
+      }
+      // Idempotent re-check of the same already-finalized DOCS_RESULT_INVALID with no newer Prepare after it.
+      if (prev.reason === 'DOCS_RESULT_INVALID' && i > lastPrepareIdx && (!auditId || prev.audit_id === auditId)) {
+        return { state: { ...base, broad_launches: existing }, count: existing.length, added: false };
       }
     }
-    return { state: { ...base, broad_launches: existing }, count: existing.length, added: false };
+  } else {
+    // ATTEMPT_COUNTED / ATTEMPT_COUNTED_INSTALL_REFUSAL: idempotent only against an identical un-superseded entry (never downgrade DOCS_RESULT_INVALID).
+    for (let i = existing.length - 1; i > lastPrepareIdx; i--) {
+      const prev = existing[i]!;
+      if (prev.key === key && prev.reason === reason && (auditId === undefined || prev.audit_id === auditId)) {
+        return { state: { ...base, broad_launches: existing }, count: existing.length, added: false };
+      }
+    }
   }
-  // Bind ONLY a SNAPSHOT_PREPARE slot whose audit_id equals this outcome's audit_id (never steal another audit's slot).
-  if (reason !== 'SNAPSHOT_PREPARE' && auditId) {
+
+  // 2. Bind an open SNAPSHOT_PREPARE slot:
+  //    - With explicit/extracted audit_id: bind ONLY a matching SNAPSHOT_PREPARE (never steal another audit's slot).
+  //    - On unattributed attempt (auditId === undefined) when no refund-relaunch window is active: bind the trailing SNAPSHOT_PREPARE while preserving its audit_id.
+  if (auditId) {
     for (let i = existing.length - 1; i >= 0; i--) {
       if (existing[i]!.reason === 'SNAPSHOT_PREPARE' && existing[i]!.audit_id === auditId) {
         const prev = existing[i]!;
@@ -281,7 +314,13 @@ export function withBroadLaunch(cur: BroadAuditState | null, key: string, reason
         return { state: { ...base, broad_launches: existing }, count: existing.length, added: false };
       }
     }
+  } else if (!cur?.refunded_audit_id && existing.length > 0 && existing[existing.length - 1]!.reason === 'SNAPSHOT_PREPARE') {
+    const idx = existing.length - 1;
+    const prev = existing[idx]!;
+    existing[idx] = { ...prev, key, reason };
+    return { state: { ...base, broad_launches: existing }, count: existing.length, added: false };
   }
+
   existing.push({ key, reason, recorded_at: now, ...(auditId ? { audit_id: auditId } : {}) });
   return { state: { ...base, broad_launches: existing }, count: existing.length, added: true };
 }

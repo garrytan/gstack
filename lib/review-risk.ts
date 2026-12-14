@@ -259,9 +259,12 @@ const hasNonBillingLedgerQualifierBefore = (words: readonly string[], idx: numbe
 export function isMoneyPath(p: string | readonly string[]): boolean {
   if (typeof p !== 'string') {
     if (namesMoney(p, MONEY_PATH_DIRECT_TOKENS)) return true;
+    if (p.some(w => w === 'ledger' || w === 'ledgers') && namesMoney(p, FINANCIAL_WORDS)) return true;
     return p.some((w, i) => (w === 'ledger' || w === 'ledgers') && !hasNonBillingLedgerQualifierBefore(p, i));
   }
-  if (namesMoney(tokens(p), MONEY_PATH_DIRECT_TOKENS)) return true;
+  const all = tokens(p);
+  if (namesMoney(all, MONEY_PATH_DIRECT_TOKENS)) return true;
+  if (all.some(w => w === 'ledger' || w === 'ledgers') && namesMoney(all, FINANCIAL_WORDS)) return true;
   for (const seg of p.split(/[\\/]/)) {
     const st = tokens(seg);
     if (st.some((w, i) => (w === 'ledger' || w === 'ledgers') && !hasNonBillingLedgerQualifierBefore(st, i))) return true;

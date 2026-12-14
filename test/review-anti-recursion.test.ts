@@ -222,15 +222,26 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
     expect(runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 'r1.json'), '--audit-id', 'r1', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', refCap]).status).toBe(0);
     expect(runBin(toRepo, 'gstack-docs-candidate', ['attempt', refusalOut, '--state', path.join(toRepo.root, 'att-1.json'), '--broad-cap', refCap]).status).toBe(0);
     expect(JSON.parse(fs.readFileSync(refCap, 'utf8'))).toMatchObject({ broad_launches: [], install_refusal_refunds: 1 });
-    // Fresh invocation with fresh --state file: refusal allowance already spent branch-wide -> exit 3 & counted!
+    // Fresh invocation with fresh --state file AND no --audit-id (matching template call shape): refusal allowance spent -> exit 3, binds P_r2 once (not double-counted!), and r3 retry still admitted before r4 refuses (Subagent 6 #2 / Round 6)
     expect(runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 'r2.json'), '--audit-id', 'r2', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', refCap]).status).toBe(0);
-    const freshRefusal = runBin(toRepo, 'gstack-docs-candidate', ['attempt', refusalOut, '--state', path.join(toRepo.root, 'att-2.json'), '--broad-cap', refCap, '--audit-id', 'r2']);
+    const freshRefusal = runBin(toRepo, 'gstack-docs-candidate', ['attempt', refusalOut, '--state', path.join(toRepo.root, 'att-2.json'), '--broad-cap', refCap]);
     expect(freshRefusal.status).toBe(3);
     expect(JSON.parse(fs.readFileSync(refCap, 'utf8')).broad_launches).toHaveLength(1);
     expect(runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 'r3.json'), '--audit-id', 'r3', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', refCap]).status).toBe(0);
     const refCapExhausted = runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 'r4.json'), '--audit-id', 'r4', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', refCap]);
     expect(refCapExhausted.status).toBe(3);
     expect(refCapExhausted.out).toContain('DOCS_BROAD_AUDIT_CAP_REACHED');
+
+    // 2b. Reused output path with identical non-JSON failure output across distinct audits hits DOCS_BROAD_FAILURE_CAP (Subagent 6 #1)
+    let reuseState: BroadAuditState | null = null;
+    const sameOutKey = '/r/out.md:deadbeef';
+    for (const id of ['d1', 'd2']) {
+      reuseState = withBroadLaunch(reuseState, `prepare:${id}`, 'SNAPSHOT_PREPARE', id).state;
+      reuseState = withBroadLaunch(reuseState, sameOutKey, 'ATTEMPT_COUNTED').state;
+      reuseState = withBroadLaunch(reuseState, sameOutKey, 'DOCS_RESULT_INVALID', id).state;
+    }
+    expect(reuseState?.broad_launches).toHaveLength(2);
+    expect(admitBroadAudit(reuseState, 'broad').allowed).toBe(false);
 
     // 3. Timed-out launch Y + install-refusal-refunded launch X relaunched without snapshot cannot steal Y's prepare slot (Round 5)
     const slotCap = path.join(toRepo.root, 'slot-cap.json');
@@ -487,7 +498,7 @@ describe('Part 2: Anti-recursion money/prose/carry classification with real corr
       added: { 'lib/branch-review-rounds.ts': pr5373Lines },
     })).classes).toEqual([]);
 
-    for (const p of ['eval/harness/ledger.ts', 'src/payments/ledger-review.ts', 'lib/spend-ledger.ts', 'lib/budget-ledger.ts', 'src/ledger.ts', 'src/accounting/ledger.ts', 'lib/review-spend-ledger.ts', 'src/billing/invoice.ts', 'lib/pricing.ts', 'lib/ship-budget.ts']) {
+    for (const p of ['eval/harness/ledger.ts', 'src/payments/ledger-review.ts', 'src/accounting/branch-ledger.ts', 'src/payments/review-ledger.ts', 'lib/spend-ledger.ts', 'lib/budget-ledger.ts', 'src/ledger.ts', 'src/accounting/ledger.ts', 'lib/review-spend-ledger.ts', 'src/billing/invoice.ts', 'lib/pricing.ts', 'lib/ship-budget.ts']) {
       expect(isMoneyPath(p), `${p} isMoneyPath`).toBe(true);
       expect(matchRisk({ codePaths: [p], added: {}, scopeAuth: false }).has('money'), `${p} must stay money`).toBe(true);
       expect(targetedClasses(targetedInput([p])).classes, `${p} targeted`).toEqual(['money']);
