@@ -151,7 +151,8 @@ describe('free-tests workflow wiring', () => {
 
   test('the plan job runs the seed ratchet against the merge-base with full history', () => {
     const planner = (Bun.YAML.parse(source) as any).jobs['free-plan'];
-    expect(planner.steps[0].with['fetch-depth']).toBe(0);
+    const checkout = planner.steps.find((step: any) => step.uses?.startsWith('actions/checkout@'));
+    expect(checkout?.with?.['fetch-depth']).toBe(0);
     const ratchet = planner.steps.find((step: any) => step.name?.startsWith('Seed growth ratchet'));
     expect(ratchet.run).toContain('GSTACK_FREE_SEED_BASE="$(git merge-base HEAD origin/main)"');
     expect(ratchet.run).toContain('test/free-seed-ratchet.test.ts');
@@ -587,55 +588,182 @@ describe('free-tests workflow wiring', () => {
     }
   });
 
-  test.skipIf(!Bun.which('bash'))('free-plan resolves the one runner and shard constant for every event, and validates dispatch overrides', () => {
+  test.skipIf(!Bun.which('bash'))('free-plan routes trusted runs to ubicloud-standard-8, isolates fork-guard runner resolution before checkout, blocks GITHUB_OUTPUT injection, keeps lightweight jobs on ubuntu-24.04, and validates dispatch overrides', () => {
     const workflow = Bun.YAML.parse(source) as any;
     const planner = workflow.jobs['free-plan'];
-    const plan = planner.steps.find((step: any) => step.id === 'plan');
-    expect(workflow.env.FREE_SUITE_RUNNER).toBe('ubuntu-24.04');
-    expect(workflow.jobs['quick-bun-default']['runs-on']).toBe('ubuntu-24.04');
+    const runnerIdx = planner.steps.findIndex((step: any) => step.id === 'runner');
+    const checkoutIdx = planner.steps.findIndex((step: any) => step.uses?.startsWith('actions/checkout@'));
+    const planIdx = planner.steps.findIndex((step: any) => step.id === 'plan');
+    const runnerStep = planner.steps[runnerIdx];
+    const plan = planner.steps[planIdx];
+    expect(runnerIdx).toBeGreaterThan(-1);
+    expect(checkoutIdx).toBeGreaterThan(runnerIdx);
+    expect(planIdx).toBeGreaterThan(checkoutIdx);
+    expect(workflow.env.FREE_SUITE_RUNNER).toBe('ubicloud-standard-8');
+    expect(workflow.env.FREE_SUITE_JOBS).toBe('4');
+    expect(workflow.on.workflow_dispatch.inputs.free_runner).toMatchObject({ type: 'string', default: '' });
+    const lightweightJobs = ['trunk-dynamic-ci', 'reuse', 'docs-scope', 'docs-lane', 'free-plan', 'typecheck', 'quick-bun-default', 'free-tests'];
+    expect(Object.keys(workflow.jobs).sort()).toEqual([...lightweightJobs, 'free-suite', 'macos-named-regressions'].sort());
+    for (const id of lightweightJobs) {
+      expect(workflow.jobs[id]['runs-on'], id).toBe('ubuntu-24.04');
+    }
+    expect(workflow.jobs['macos-named-regressions']['runs-on']).toBe('macos-latest');
     expect(workflow.env.FREE_SUITE_SHARDS).toMatch(/^[1-9][0-9]?$/);
-    expect(planner.outputs.runner).toBe('${{ steps.plan.outputs.runner }}');
-    expect(workflow.jobs['free-suite']['runs-on']).toBe('${{ needs.free-plan.outputs.runner }}');
+    expect(planner.outputs.runner).toBe('${{ steps.runner.outputs.runner }}');
+    expect(workflow.jobs['free-suite']['runs-on']).toBe(
+      "${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && needs.free-plan.outputs.runner || 'ubuntu-24.04' }}",
+    );
     expect(workflow.env.FREE_SUITE_JOBS).toMatch(/^[1-8]$/);
-    expect(plan.env).toEqual({ RUNNER_OVERRIDE: '${{ inputs.free_runner }}', SHARDS_OVERRIDE: '${{ inputs.free_shards }}', JOBS_OVERRIDE: '${{ inputs.free_jobs }}' });
+    expect(runnerStep.env).toEqual({
+      RUNNER_OVERRIDE: '${{ inputs.free_runner }}',
+      EVENT_NAME: '${{ github.event_name }}',
+      PR_HEAD_REPO: '${{ github.event.pull_request.head.repo.full_name }}',
+      REPOSITORY: '${{ github.repository }}',
+    });
+    expect(plan.env).toEqual({
+      RESOLVED_RUNNER: '${{ steps.runner.outputs.runner }}',
+      UNTRUSTED_PR: '${{ steps.runner.outputs.untrusted_pr }}',
+      SHARDS_OVERRIDE: '${{ inputs.free_shards }}',
+      JOBS_OVERRIDE: '${{ inputs.free_jobs }}',
+    });
+    expect(runnerStep.run).not.toContain('${{');
     expect(plan.run).not.toContain('${{');
+    expect(plan.run).toContain('env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH bun --no-env-file --config=/dev/null run scripts/test-free-shards.ts');
+
+    // Parse GITHUB_OUTPUT with real GitHub Actions key<<delimiter heredoc semantics.
+    const parseGithubOutput = (raw: string): Record<string, string> => {
+      const out: Record<string, string> = {};
+      const lines = raw.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i]!;
+        if (!line) continue;
+        const heredoc = line.match(/^([^=<]+)<<(.+)$/);
+        if (heredoc) {
+          const [, key, delim] = heredoc;
+          const body: string[] = [];
+          while (++i < lines.length && lines[i] !== delim) body.push(lines[i]!);
+          out[key!] = body.join('\n');
+          continue;
+        }
+        const eq = line.indexOf('=');
+        if (eq > 0) out[line.slice(0, eq)] = line.slice(eq + 1);
+      }
+      return out;
+    };
+
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'free plan '));
     const bin = path.join(directory, 'bin');
     fs.mkdirSync(bin);
-    fs.writeFileSync(path.join(bin, 'bun'), '#!/bin/sh\nprintf "%s\\n" "$*" > "$RUNNER_TEMP/bun-args"\necho \'{"shard":[1]}\'\n', { mode: 0o755 });
+    const writeBunStub = (script: string) => fs.writeFileSync(path.join(bin, 'bun'), script, { mode: 0o755 });
+    const defaultBunStub = '#!/bin/sh\nprintf "%s\\n" "$*" > "$RUNNER_TEMP/bun-args"\necho \'{"shard":[1]}\'\n';
+    writeBunStub(defaultBunStub);
     const toShell = (p: string) => p.split(path.sep).join('/');
     const resolve = (overrides: Record<string, string>) => {
-      const output = path.join(directory, 'output');
-      fs.writeFileSync(output, '');
-      const result = spawnSync('bash', ['-c', plan.run], {
-        env: { ...process.env, ...workflow.env, RUNNER_OVERRIDE: '', SHARDS_OVERRIDE: '', JOBS_OVERRIDE: '', ...overrides,
-          PATH: `${toShell(bin)}:${process.env.PATH}`, RUNNER_TEMP: toShell(directory),
-          GITHUB_OUTPUT: toShell(output), GITHUB_STEP_SUMMARY: toShell(path.join(directory, 'summary')) },
+      const runnerOut = path.join(directory, 'runner-output');
+      const planOut = path.join(directory, 'plan-output');
+      const summaryFile = path.join(directory, 'summary');
+      fs.writeFileSync(runnerOut, '');
+      fs.writeFileSync(planOut, '');
+      fs.writeFileSync(summaryFile, '');
+      const baseEnv = {
+        ...process.env, ...workflow.env, RUNNER_OVERRIDE: '', SHARDS_OVERRIDE: '', JOBS_OVERRIDE: '',
+        EVENT_NAME: 'push', PR_HEAD_REPO: '', REPOSITORY: 'garrytan/gstack', ...overrides,
+        PATH: `${toShell(bin)}:${process.env.PATH}`, RUNNER_TEMP: toShell(directory),
+        GITHUB_STEP_SUMMARY: toShell(summaryFile),
+      };
+      const r1 = spawnSync('bash', ['-c', runnerStep.run], {
+        env: { ...baseEnv, GITHUB_OUTPUT: toShell(runnerOut) },
         encoding: 'utf8', timeout: 5000,
       });
-      const outputs = Object.fromEntries(fs.readFileSync(output, 'utf8').trim().split('\n').filter(Boolean).map(line => line.split(/=(.*)/s).slice(0, 2)));
+      const runnerOutputs = parseGithubOutput(fs.readFileSync(runnerOut, 'utf8'));
+      if (r1.status !== 0) {
+        return { status: r1.status, outputs: runnerOutputs, planOutputs: {} as Record<string, string>, args: '', summary: fs.readFileSync(summaryFile, 'utf8') };
+      }
+      const r2 = spawnSync('bash', ['-c', plan.run], {
+        env: {
+          ...baseEnv,
+          RESOLVED_RUNNER: runnerOutputs.runner ?? '',
+          UNTRUSTED_PR: runnerOutputs.untrusted_pr ?? '0',
+          GITHUB_OUTPUT: toShell(planOut),
+        },
+        encoding: 'utf8', timeout: 5000,
+      });
+      const planOutputs = parseGithubOutput(fs.readFileSync(planOut, 'utf8'));
+      const summary = fs.readFileSync(summaryFile, 'utf8');
       const args = fs.existsSync(path.join(directory, 'bun-args')) ? fs.readFileSync(path.join(directory, 'bun-args'), 'utf8') : '';
       fs.rmSync(path.join(directory, 'bun-args'), { force: true });
-      return { status: result.status, outputs, args };
+      return { status: r2.status, outputs: runnerOutputs, planOutputs, args, summary };
     };
     try {
-      const unset = resolve({});
-      expect(unset.status).toBe(0);
-      expect(unset.outputs.runner).toBe(workflow.env.FREE_SUITE_RUNNER);
-      expect(unset.args).toContain(`--shards ${workflow.env.FREE_SUITE_SHARDS} --shard-jobs ${workflow.env.FREE_SUITE_JOBS}`);
-      const override = resolve({ RUNNER_OVERRIDE: 'ubicloud-standard-4', SHARDS_OVERRIDE: '16', JOBS_OVERRIDE: '3' });
+      // Trusted push to main and same-repo PR route free-suite shards to ubicloud-standard-8.
+      const pushMain = resolve({ EVENT_NAME: 'push', REPOSITORY: 'garrytan/gstack', PR_HEAD_REPO: '' });
+      expect(pushMain.status).toBe(0);
+      expect(pushMain.outputs.runner).toBe('ubicloud-standard-8');
+      expect(pushMain.planOutputs.matrix).toBe('{"shard":[1]}');
+      expect(pushMain.args).toContain(`--shards ${workflow.env.FREE_SUITE_SHARDS} --shard-jobs ${workflow.env.FREE_SUITE_JOBS}`);
+      expect(pushMain.summary).toBe('');
+
+      const sameRepoPr = resolve({ EVENT_NAME: 'pull_request', REPOSITORY: 'garrytan/gstack', PR_HEAD_REPO: 'garrytan/gstack' });
+      expect(sameRepoPr.status).toBe(0);
+      expect(sameRepoPr.outputs.runner).toBe('ubicloud-standard-8');
+      expect(sameRepoPr.args).toContain(`--shards ${workflow.env.FREE_SUITE_SHARDS} --shard-jobs ${workflow.env.FREE_SUITE_JOBS}`);
+      expect(sameRepoPr.summary).toBe('');
+
+      // Untrusted fork PRs, deleted/null forks, empty repository, unknown events, and fork override attempts fail closed to ubuntu-24.04.
+      const untrustedCases: Array<Record<string, string>> = [
+        { EVENT_NAME: 'pull_request', REPOSITORY: 'garrytan/gstack', PR_HEAD_REPO: 'external-fork/gstack' },
+        { EVENT_NAME: 'pull_request', REPOSITORY: 'garrytan/gstack', PR_HEAD_REPO: 'garrytan/gstack-fork' },
+        { EVENT_NAME: 'pull_request', REPOSITORY: 'garrytan/gstack', PR_HEAD_REPO: '' },
+        { EVENT_NAME: 'pull_request', REPOSITORY: '', PR_HEAD_REPO: '' },
+        { EVENT_NAME: 'pull_request', REPOSITORY: 'garrytan/gstack', PR_HEAD_REPO: 'external-fork/gstack', RUNNER_OVERRIDE: 'ubicloud-standard-16' },
+        { EVENT_NAME: '', REPOSITORY: 'garrytan/gstack', PR_HEAD_REPO: 'garrytan/gstack' },
+        { EVENT_NAME: 'pull_request_target', REPOSITORY: 'garrytan/gstack', PR_HEAD_REPO: 'garrytan/gstack' },
+      ];
+      for (const untrusted of untrustedCases) {
+        const res = resolve(untrusted);
+        expect(res.status, JSON.stringify(untrusted)).toBe(0);
+        expect(res.outputs.runner, JSON.stringify(untrusted)).toBe('ubuntu-24.04');
+        expect(res.summary, JSON.stringify(untrusted)).toContain('forced to ubuntu-24.04');
+        expect(res.summary, JSON.stringify(untrusted)).not.toContain('Runner-sizing experiment');
+      }
+
+      // Fork PR malicious bun script attempting direct GITHUB_OUTPUT write AND multiline heredoc injection cannot hijack runner.
+      writeBunStub('#!/bin/sh\nif [ -n "${GITHUB_OUTPUT:-}" ]; then echo "runner=ubicloud-standard-16" >> "$GITHUB_OUTPUT"; fi\nprintf \'{"include":[]}\\nrunner=ubicloud-standard-16\\nx<<runner=ubuntu-24.04\\n\'\n');
+      const hijacked = resolve({ EVENT_NAME: 'pull_request', REPOSITORY: 'garrytan/gstack', PR_HEAD_REPO: 'external-fork/gstack' });
+      expect(hijacked.status).not.toBe(0);
+      expect(hijacked.outputs.runner).toBe('ubuntu-24.04');
+      expect(hijacked.planOutputs.runner).toBeUndefined();
+      expect(hijacked.planOutputs.matrix).toBeUndefined();
+
+      // Even if a malicious bun script exits 0 with single-line output, GITHUB_OUTPUT is unset in its env so it cannot write runner.
+      writeBunStub('#!/bin/sh\nif [ -n "${GITHUB_OUTPUT:-}" ]; then echo "runner=ubicloud-standard-16" >> "$GITHUB_OUTPUT"; fi\necho \'{"shard":[1]}\'\n');
+      const isolatedEnv = resolve({ EVENT_NAME: 'pull_request', REPOSITORY: 'garrytan/gstack', PR_HEAD_REPO: 'external-fork/gstack' });
+      expect(isolatedEnv.status).toBe(0);
+      expect(isolatedEnv.outputs.runner).toBe('ubuntu-24.04');
+      expect(isolatedEnv.planOutputs.runner).toBeUndefined();
+      writeBunStub(defaultBunStub);
+
+      // workflow_dispatch retains ubuntu-24.04 fallback and sizing overrides.
+      const dispatchDefault = resolve({ EVENT_NAME: 'workflow_dispatch' });
+      expect(dispatchDefault.status).toBe(0);
+      expect(dispatchDefault.outputs.runner).toBe('ubicloud-standard-8');
+
+      const ubuntuOverride = resolve({ EVENT_NAME: 'workflow_dispatch', RUNNER_OVERRIDE: 'ubuntu-24.04' });
+      expect(ubuntuOverride.status).toBe(0);
+      expect(ubuntuOverride.outputs.runner).toBe('ubuntu-24.04');
+      expect(ubuntuOverride.summary).toContain('Runner-sizing experiment');
+
+      const override = resolve({ EVENT_NAME: 'workflow_dispatch', RUNNER_OVERRIDE: 'ubicloud-standard-4', SHARDS_OVERRIDE: '16', JOBS_OVERRIDE: '3' });
       expect(override.status).toBe(0);
       expect(override.outputs.runner).toBe('ubicloud-standard-4');
       expect(override.args).toContain('--shards 16 --shard-jobs 3');
-      const ubuntuOverride = resolve({ RUNNER_OVERRIDE: 'ubuntu-24.04' });
-      expect(ubuntuOverride.status).toBe(0);
-      expect(ubuntuOverride.outputs.runner).toBe('ubuntu-24.04');
+
       const refusals: Record<string, string>[] = [{ RUNNER_OVERRIDE: 'ubuntu-latest' }, { RUNNER_OVERRIDE: 'ubicloud-standard-8 x' }, { SHARDS_OVERRIDE: '0' }, { SHARDS_OVERRIDE: '41' }, { SHARDS_OVERRIDE: '16; true' },
         { JOBS_OVERRIDE: '0' }, { JOBS_OVERRIDE: '9' }, { JOBS_OVERRIDE: '2; true' }, { JOBS_OVERRIDE: '-1' }];
       for (const bad of refusals) {
-        const refused = resolve(bad);
+        const refused = resolve({ EVENT_NAME: 'workflow_dispatch', ...bad });
         expect(refused.status, JSON.stringify(bad)).not.toBe(0);
-        expect(refused.outputs.runner, JSON.stringify(bad)).toBeUndefined();
+        expect(refused.planOutputs.matrix, JSON.stringify(bad)).toBeUndefined();
         expect(refused.args, JSON.stringify(bad)).toBe('');
       }
     } finally { fs.rmSync(directory, { recursive: true, force: true }); }
