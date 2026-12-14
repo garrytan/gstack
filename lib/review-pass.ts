@@ -88,6 +88,7 @@ export interface Manifest {
   round_id?: string;
   bound_head?: string;
   bound_tree?: string;
+  /** True when admitted as a Captain-authorized read-only final verification pass at rounds >= cap. */
   read_only?: true;
 }
 export interface FixCheckFiles { fix_list: string; hunks: string; tests: string; callers?: string }
