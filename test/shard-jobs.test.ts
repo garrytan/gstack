@@ -14,8 +14,9 @@ import {
   type FreeCiResult, type FreeShardOutcome,
 } from '../scripts/test-free-shards';
 import {
-  assertSoloSeedSample, assignSubShards, ciRunContext, FREE_JOBS_INVALID, mergeSubShardOutcomes, parseJobsFlag, parseJunitCounts, plannedShardJobs, plannedShardJobsProblem,
-  readJunitReport, runCiShard, SLOW_UNDER_LOAD, subShardRecordProblems, subShardTimeoutText, validateJobsForShard, type CiShardDeps, type RunShardOptions,
+  assertSoloSeedSample, assignSubShards, ciRunContext, FREE_JOBS_INVALID, mergeSubShardOutcomes, p99DurationFallback, packShardsByDurationStratified,
+  parseJobsFlag, parseJunitCounts, plannedShardJobs, plannedShardJobsProblem, readJunitReport, runCiShard, SLOW_UNDER_LOAD, subShardRecordProblems,
+  subShardTimeoutText, validateJobsForShard, type CiShardDeps, type RunShardOptions,
 } from '../scripts/lib/shard-jobs';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -552,5 +553,35 @@ describe('serial lists and the duration seed', () => {
     expect(squeezed[0]).toContain('hit its 4s wall');
     expect(squeezed[4]).toContain('left this serial sub-shard 4s of the 360s shard wall');
     expect(subShardTimeoutText(2, 4, serial, [], 360_000, context, 360_000)[4]).toContain('already runs alone');
+  });
+});
+
+describe('p99DurationFallback and packShardsByDurationStratified boundaries', () => {
+  test('computes global p99, ignores non-finite/negative entries, and floors empty or all-zero maps at 1 ms', () => {
+    expect(p99DurationFallback({})).toBe(1);
+    expect(p99DurationFallback({ a: 0, b: 0 })).toBe(1);
+    expect(p99DurationFallback({ a: 500 })).toBe(500);
+    expect(p99DurationFallback({ a: -50, b: Number.NaN, c: Number.POSITIVE_INFINITY, d: 250 })).toBe(250);
+    const hundred = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`test/f${i}.test.ts`, (i + 1) * 100]));
+    expect(p99DurationFallback(hundred)).toBe(10_000);
+  });
+
+  test('ignores non-positive/non-finite fallbackMs, spreads unseeded files on all-zero durations, and supports joint LPT', () => {
+    for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const res = packShardsByDurationStratified(['test/a.test.ts', 'test/b.test.ts'], 2, { 'test/a.test.ts': 1_000 }, bad);
+      expect(res.predictedMs).toEqual([1_000, 1_000]);
+    }
+    const zeroKnown = packShardsByDurationStratified(['test/z.test.ts', 'test/u1.test.ts', 'test/u2.test.ts'], 2, { 'test/z.test.ts': 0 });
+    expect(zeroKnown.shards.map(s => s.length).sort()).toEqual([1, 2]);
+    // Order independence for unseeded files
+    const fwd = packShardsByDurationStratified(['test/a.test.ts', 'test/u1.test.ts', 'test/u2.test.ts', 'test/u3.test.ts'], 2, { 'test/a.test.ts': 10_000 }, 5_000);
+    const rev = packShardsByDurationStratified(['test/u3.test.ts', 'test/u2.test.ts', 'test/u1.test.ts', 'test/a.test.ts'], 2, { 'test/a.test.ts': 10_000 }, 5_000);
+    expect(fwd).toEqual(rev);
+    // Joint LPT (stratifyUnseeded=false) lets unseeded p99 weights displace seeded work under hard budget caps
+    const budgetFiles = [...Array.from({ length: 6 }, (_, i) => `test/s${i}.test.ts`), 'test/u1.test.ts', 'test/u2.test.ts', 'test/u3.test.ts'];
+    const budgetDur = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`test/s${i}.test.ts`, 100_000]));
+    const joint = packShardsByDurationStratified(budgetFiles, 2, budgetDur, 170_000, false);
+    const strat = packShardsByDurationStratified(budgetFiles, 2, budgetDur, 170_000, true);
+    expect(Math.max(...joint.predictedMs)).toBeLessThan(Math.max(...strat.predictedMs));
   });
 });

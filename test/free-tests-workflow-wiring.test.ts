@@ -258,8 +258,9 @@ describe('free-tests workflow wiring', () => {
       expect(steps[offline].if, name).toBe("steps.apt_cache.outputs.cache-hit == 'true'");
       expect(steps[offline].run.trim().split('\n'), name).toEqual([
         'GSTACK_APT_LOCK_FILES=/var/lib/dpkg/lock-frontend:/var/lib/dpkg/lock bash scripts/ci-apt-lock.sh wait',
-        'sudo dpkg -i --auto-deconfigure "$HOME"/.cache/gstack-apt-debs/*.deb',
+        'sudo dpkg -i --auto-deconfigure --force-unsafe-io "$HOME"/.cache/gstack-apt-debs/*.deb',
       ]);
+      expect(steps[xvfb].env, name).toEqual({ SYSTEM_PACKAGES: '${{ steps.apt_offline.outcome }}' });
       expect(steps[keep].if, name).toBe("steps.apt_cache.outputs.cache-hit != 'true'");
       expect(steps[keep].run, name).toContain('cp /var/cache/apt/archives/*.deb ~/.cache/gstack-apt-debs/');
       expect(steps[save].uses, name).toStartWith('actions/cache/save@');
@@ -269,6 +270,95 @@ describe('free-tests workflow wiring', () => {
       expect(config, name).toBeGreaterThan(-1);
       expect(xvfb, name).toBeGreaterThan(install);
       expect(keep, name).toBe(xvfb + 1);
+    }
+  });
+
+  test('free-suite restores linux-bun read-only on PRs and saves only on main push shard 1 to prevent cache eviction', () => {
+    const steps = (Bun.YAML.parse(source) as any).jobs['free-suite'].steps;
+    const restore = steps.findIndex((s: any) => s.id === 'bun_cache');
+    const install = steps.findIndex((s: any) => s.name === 'Install dependencies');
+    const save = steps.findIndex((s: any) => s.uses?.startsWith('actions/cache/save@') && s.with?.path === '~/.bun/install/cache');
+    expect(restore).toBeGreaterThan(-1);
+    expect(steps[restore].uses).toStartWith('actions/cache/restore@');
+    expect(steps[restore].with.path).toBe('~/.bun/install/cache');
+    expect(steps[restore].with.key).toBe("linux-bun-${{ hashFiles('bun.lock') }}");
+    expect(install).toBe(restore + 1);
+    expect(save).toBe(install + 1);
+    expect(steps[save].if).toBe("github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun_cache.outputs.cache-hit != 'true' && matrix.shard == 1");
+    expect(steps[save].with.key).toBe('${{ steps.bun_cache.outputs.cache-primary-key }}');
+  });
+
+  test.skipIf(process.platform !== 'linux' || !Bun.which('bash'))('cached system packages skip apt-get install only when offline dpkg succeeded and every package and binary is verified', () => {
+    const jobs = (Bun.YAML.parse(source) as any).jobs;
+    const step = jobs['free-suite'].steps.find((s: any) => s.name === 'Install Xvfb + X11 utilities + gate tools');
+    const quickStep = jobs['quick-bun-default'].steps.find((s: any) => s.name === 'Install Xvfb + X11 utilities + gate tools');
+    expect(step.run).toBe(quickStep.run);
+    const bashPath = Bun.which('bash')!;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xvfb-guard-'));
+    try {
+      const bin = path.join(dir, 'bin');
+      fs.mkdirSync(bin);
+      fs.mkdirSync(path.join(dir, 'scripts'));
+      const logFile = path.join(dir, 'calls.log');
+      const requiredBins = ['xvfb-run', 'xdpyinfo', 'pdftotext', 'pdffonts', 'pdftoppm', 'zsh'];
+      fs.writeFileSync(path.join(dir, 'scripts', 'ci-apt-lock.sh'), `#!/bin/sh\nprintf 'lock:%s\n' "$*" >> "${logFile}"\nexit 0\n`, { mode: 0o755 });
+      const makeStubs = (omitBin?: string) => {
+        for (const f of fs.readdirSync(bin)) fs.rmSync(path.join(bin, f));
+        fs.symlinkSync(bashPath, path.join(bin, 'bash'));
+        for (const b of requiredBins) {
+          if (b === omitBin) continue;
+          fs.writeFileSync(path.join(bin, b), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+        }
+        fs.writeFileSync(path.join(bin, 'sudo'), `#!/bin/sh\nprintf 'sudo:%s\n' "$*" >> "${logFile}"\nexit \${SUDO_EXIT:-0}\n`, { mode: 0o755 });
+        fs.writeFileSync(path.join(bin, 'dpkg-query'), `#!/bin/sh\npkg=""\nfor arg in "$@"; do pkg="$arg"; done\nif [ "$pkg" = "$ABSENT_PKG" ]; then exit 1; fi\nif [ "$pkg" = "$UNCONFIGURED_PKG" ]; then printf 'install ok unpacked'; exit 0; fi\nprintf 'install ok installed'\n`, { mode: 0o755 });
+      };
+      const runGuard = (envExtra: Record<string, string>, omitBin?: string) => {
+        fs.rmSync(logFile, { force: true });
+        makeStubs(omitBin);
+        const res = spawnSync(bashPath, ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run], {
+          cwd: dir,
+          env: { PATH: bin, ABSENT_PKG: '', UNCONFIGURED_PKG: '', SUDO_EXIT: '0', ...envExtra },
+          encoding: 'utf8', timeout: 5000,
+        });
+        const calls = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean) : [];
+        return { status: res.status, calls };
+      };
+      // Verified cache hit skips apt-get install completely.
+      expect(runGuard({ SYSTEM_PACKAGES: 'success' })).toEqual({ status: 0, calls: [] });
+      // Cache miss or failed offline dpkg runs apt-get install directly (playwright_install already updated apt lists).
+      expect(runGuard({ SYSTEM_PACKAGES: 'skipped' })).toEqual({
+        status: 0,
+        calls: ['sudo:apt-get install -y --no-install-recommends xvfb x11-utils poppler-utils fonts-noto-color-emoji zsh'],
+      });
+      expect(runGuard({ SYSTEM_PACKAGES: 'failure' })).toEqual({
+        status: 0,
+        calls: ['sudo:apt-get install -y --no-install-recommends xvfb x11-utils poppler-utils fonts-noto-color-emoji zsh'],
+      });
+      // Unconfigured package or absent package (dpkg-query exit 1 under -eo pipefail) acquires lock, refreshes apt lists, and installs.
+      const failClosedCases: Array<Record<string, string>> = [{ UNCONFIGURED_PKG: 'fonts-noto-color-emoji' }, { ABSENT_PKG: 'zsh' }];
+      for (const extra of failClosedCases) {
+        expect(runGuard({ SYSTEM_PACKAGES: 'success', ...extra })).toEqual({
+          status: 0,
+          calls: [
+            'lock:wait',
+            'sudo:apt-get update',
+            'sudo:apt-get install -y --no-install-recommends xvfb x11-utils poppler-utils fonts-noto-color-emoji zsh',
+          ],
+        });
+      }
+      // Missing binary despite install ok installed passes --reinstall after lock wait and apt-get update.
+      expect(runGuard({ SYSTEM_PACKAGES: 'success' }, 'xvfb-run')).toEqual({
+        status: 0,
+        calls: [
+          'lock:wait',
+          'sudo:apt-get update',
+          'sudo:apt-get install -y --reinstall --no-install-recommends xvfb x11-utils poppler-utils fonts-noto-color-emoji zsh',
+        ],
+      });
+      // Non-zero exit from sudo apt-get install propagates cleanly.
+      expect(runGuard({ SYSTEM_PACKAGES: 'skipped', SUDO_EXIT: '100' }).status).toBe(100);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 

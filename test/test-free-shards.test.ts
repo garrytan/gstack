@@ -34,6 +34,8 @@ import {
   ciPlanMatrix,
   MAX_CI_JOB_TIMEOUT_MINUTES,
   createFreeCiPlan,
+  createWindowsCiPlan,
+  loadWindowsFreeTestDurations,
   validateFreeCiPlan,
   verifyFreeCiResults,
   eligibleFreeRetryFiles,
@@ -1018,6 +1020,37 @@ describe('test-free-shards: duration-aware packing (full-suite LPT)', () => {
   test('every file lands in exactly one shard', () => {
     const { shards } = packShardsByDuration(files, 3, {});
     expect(shards.flat().sort()).toEqual([...files].sort());
+  });
+
+  test('stratified packing balances seeded load without letting unseeded p99 weights starve sibling shards', () => {
+    // 12 seeded files (total 240s = 80s per shard across 3 shards) + 4 unseeded
+    // files with a 60s outlier pushing p99 high. Naive LPT dumps unseeded
+    // phantom weights onto two shards and piles extra real work onto shard 0.
+    const seededFiles = Array.from({ length: 12 }, (_, i) => `test/seeded-${String(i).padStart(2, '0')}.test.ts`);
+    const unseededFiles = Array.from({ length: 4 }, (_, i) => `test/unseeded-${i}.test.ts`);
+    const durations: Record<string, number> = Object.fromEntries(
+      seededFiles.map((f, i) => [f, i === 0 ? 60_000 : i < 4 ? 30_000 : 11_250]),
+    );
+    const { shards, predictedMs } = packShardsByDuration([...seededFiles, ...unseededFiles], 3, durations, 45_000);
+    expect(shards.flat().sort()).toEqual([...seededFiles, ...unseededFiles].sort());
+    const seededTotals = shards.map(s => s.reduce((sum, f) => sum + (durations[f] ?? 0), 0));
+    const unseededCounts = shards.map(s => s.filter(f => durations[f] === undefined).length);
+    // Seeded work stays tight across all 3 shards and unseeded files spread 1–2 each.
+    expect(Math.max(...seededTotals) - Math.min(...seededTotals)).toBeLessThanOrEqual(15_000);
+    expect(Math.max(...unseededCounts) - Math.min(...unseededCounts)).toBeLessThanOrEqual(1);
+    // Conservative predictedMs uses the explicit global fallback override for each unseeded file.
+    shards.forEach((s, i) => {
+      expect(predictedMs[i]).toBe(seededTotals[i] + unseededCounts[i] * 45_000);
+    });
+  });
+
+  test('createWindowsCiPlan preserves joint-LPT budget headroom when unseeded files exceed shard count', () => {
+    const safe = curateWindowsSafe(collectFreeTestFiles()).safe;
+    const durations = loadWindowsFreeTestDurations();
+    const extraUnseeded = Array.from({ length: 6 }, (_, i) => `test/synthetic-new-windows-${i}.test.ts`);
+    const plan = createWindowsCiPlan([...safe, ...extraUnseeded], 8, 720_000, durations, 'rev', 1);
+    expect(plan.shards.length).toBeLessThanOrEqual(16);
+    expect(plan.shards.every(s => s.predictedMs <= 720_000)).toBe(true);
   });
 
   test('invalid shard count throws', () => {

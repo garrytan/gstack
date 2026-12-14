@@ -437,6 +437,74 @@ export async function runCiShard(input: CiShardInput, deps: CiShardDeps): Promis
   };
 }
 
+export interface PackedShards {
+  shards: string[][];
+  /** Predicted total per shard, aligned with `shards` — feeds walls + logs. */
+  predictedMs: number[];
+}
+
+/** 99th-percentile duration across finite non-negative numeric entries (floored at 1 ms). */
+export function p99DurationFallback(durations: Record<string, number>): number {
+  const known = Object.values(durations)
+    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0)
+    .sort((a, b) => a - b);
+  return known.length > 0 ? Math.max(1, known[Math.min(known.length - 1, Math.floor(known.length * 0.99))]) : 1;
+}
+
+/**
+ * Duration-aware LPT bin packing. By default (`stratifyUnseeded = true`),
+ * known-duration files are packed first by exact recorded duration (desc,
+ * path-stable tiebreak), then unseeded files (asc path) are placed onto the
+ * lightest predicted shards using conservative p99 estimates so phantom p99
+ * weights never starve sibling shards or sub-shards of real work. Pass
+ * `stratifyUnseeded = false` for budget-bounded joint LPT (e.g. Windows
+ * hard-budget plans where unseeded files should displace seeded work).
+ */
+export function packShardsByDurationStratified(
+  files: string[],
+  shardCount: number,
+  durations: Record<string, number>,
+  fallbackMs?: number,
+  stratifyUnseeded = true,
+): PackedShards {
+  if (!Number.isInteger(shardCount) || shardCount <= 0) {
+    throw new Error(`Shard count must be a positive integer. Received: ${shardCount}`);
+  }
+  const seeded: Array<{ file: string; ms: number }> = [];
+  const unseeded: string[] = [];
+  for (const file of files) {
+    const ms = durations[normalizeRelativePath(file)];
+    if (typeof ms === 'number' && Number.isFinite(ms) && ms >= 0) seeded.push({ file, ms });
+    else unseeded.push(file);
+  }
+  const known = seeded.map(entry => entry.ms).sort((a, b) => a - b);
+  const fallback = typeof fallbackMs === 'number' && Number.isFinite(fallbackMs) && fallbackMs > 0
+    ? fallbackMs
+    : (known.length > 0 ? Math.max(1, known[Math.min(known.length - 1, Math.floor(known.length * 0.99))]) : 1);
+
+  const shards = Array.from({ length: shardCount }, () => [] as string[]);
+  const loads = new Array<number>(shardCount).fill(0);
+  const place = (file: string, weight: number) => {
+    let lightest = 0;
+    for (let i = 1; i < shardCount; i += 1) {
+      if (loads[i] < loads[lightest]) lightest = i;
+    }
+    shards[lightest].push(file);
+    loads[lightest] += weight;
+  };
+  if (!stratifyUnseeded) {
+    const combined = [...seeded, ...unseeded.map(file => ({ file, ms: fallback }))];
+    combined.sort((a, b) => b.ms - a.ms || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+    for (const { file, ms } of combined) place(file, ms);
+  } else {
+    seeded.sort((a, b) => b.ms - a.ms || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+    unseeded.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    for (const { file, ms } of seeded) place(file, ms);
+    for (const file of unseeded) place(file, fallback);
+  }
+  return { shards: shards.map(s => s.sort()), predictedMs: loads };
+}
+
 /** The duration seed takes only one-file children's walls, never a sub-shard's or a shard's. */
 export function assertSoloSeedSample(file: string, outcome: Pick<FreeShardOutcome, 'files' | 'summary'>): void {
   if (outcome.files.length !== 1 || outcome.files[0] !== file || (outcome.summary?.filesRan ?? 0) > 1) {
