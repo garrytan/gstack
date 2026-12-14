@@ -80,9 +80,9 @@ function dispatch(f: Fixture, blockers = 0) {
     const merged = path.join(dir, 'merged.jsonl');
     const judged = path.join(dir, 'judged.jsonl');
     cli('pass', '--base', 'main', '--out', dir, '--pass', 'p1', ...(voices ? ['--voices'] : []),
-      '--', '--prior-rounds', '1', '--prior-full', '1', '--depth-floor', 'full', '--gate-tagged', '0');
+      '--', ...(voices ? ['--pass', '1', '--last', 'full'] : []), '--prior-rounds', '1', '--prior-full', '1', '--depth-floor', 'full', '--gate-tagged', '1');
     if (voices) cli('stage', '--manifest', manifest, '--stage', 'voices');
-    for (const [i, role] of (voices ? ['adversarial-native', 'outside-voice'] : ['specialist-batched', 'red-team']).entries()) {
+    for (const [i, role] of (voices ? ['adversarial-native', 'outside-voice', 'targeted'] : ['specialist-batched', 'red-team']).entries()) {
       if (role === 'red-team') cli('stage', '--manifest', manifest, '--stage', role);
       const reader = json(manifest).readers.find((r: any) => r.role === role);
       const mark = (state: string, ...a: string[]) => cli('mark', '--manifest', manifest, '--reader', reader.reader, '--state', state, ...a);
@@ -91,7 +91,8 @@ function dispatch(f: Fixture, blockers = 0) {
       const who = ['--ledger', ledger, '--role', role, ...(reader.name ? ['--name', reader.name] : [])];
       cli('sent', ...who, '--sent', reader.file);
       const count = role === 'specialist-batched' ? blockers : 0;
-      const findings = Array.from({ length: voices ? 2 : count }, (_, n) =>
+      const infoCount = voices && role !== 'targeted' ? 2 : count;
+      const findings = Array.from({ length: infoCount }, (_, n) =>
         `[${voices ? 'INFORMATIONAL' : 'CRITICAL'}] [F-${n + 1}] worker.ts:${n + 1} — Check size ${n + 1}\nBlocks: ${voices ? 'no' : 'yes'}\n`);
       const output = path.join(dir, `${role}.md`);
       fs.writeFileSync(output, `REVIEWED_TREE: ${tree} ${work}\nREVIEW_VERDICT: blocking=${count}\n\n${findings.join('\n') || 'NO FINDINGS'}\n`);
