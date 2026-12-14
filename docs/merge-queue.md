@@ -3,7 +3,7 @@
 `/merge-queue` checks every open pull request targeting one branch. It separates
 permission to merge from a clean diff. Start with the report, not a write.
 
-Install with `./setup --pack release` or just `./setup --add-include merge-queue`.
+Install with `./setup --add-include merge-queue` (or `./setup --pack release`, which replaces your saved pack list).
 Use GitHub.com, GitHub CLI 2.50.0 or newer and a signed-in account that can read
 the repository, checks and branch rules. The helper is `bin/gstack-merge-queue`
 in your gstack installation. You don't need a team, service or ship policy file.
