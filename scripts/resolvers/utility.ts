@@ -207,7 +207,7 @@ const HOOK = \`(() => { window.__gstackErrs = window.__gstackErrs || []; window.
 const pg = await openTab("about:blank");
 await pg.goto("<target-url>", { waitUntil: "commit" });                 // Aside keeps raw CDP private: hook in at commit, then wait for load
 await pg.evaluate(HOOK);
-await pg.waitForLoadState("load").catch(() => {});
+await pg.waitForLoadState("load");
 console.log((await snapshot(pg, { interactive: true })).tree);
 saveArtifact(flow ? "issue-001-step-1.jpg" : "initial.jpg", await pg.screenshot({ type: "jpeg", quality: 60, fullPage: !flow }));
 if (flow) {

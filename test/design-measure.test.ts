@@ -853,6 +853,7 @@ describe('site measurement URL safety, engine selection, and mocked browser runs
       ['exit0', { code: 0, stdout: 'Error: Browser protocol methods are private.\n[error | 5200ms]\n', stderr: '' }],
       ['exit1', { code: 1, stdout: '', stderr: 'Error: Browser protocol methods are private.\n[error | 5200ms]\n' }],
       ['bare', { code: 0, stdout: 'Browser protocol methods are private.\n', stderr: '' }],
+      ['split-error-first', { code: 0, stdout: '[error | 5200ms]\n', stderr: 'Error: Browser protocol methods are private.\n' }],
     ] as const) {
       const privFb = await measureSite('https://example.com', path.join(tmpRoot, 'aside-priv-fb-' + label), { settleMs: 0, mobile: false, hover: false }, {
         probeAside: () => ({ ok: true, version: '1.26.1107.24' }),

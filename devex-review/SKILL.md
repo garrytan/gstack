@@ -196,7 +196,7 @@ const HOOK = `(() => { window.__gstackErrs = window.__gstackErrs || []; window.a
 const pg = await openTab("about:blank");
 await pg.goto("<url>", { waitUntil: "commit" });                 // Aside keeps raw CDP private: hook in at commit, then wait for load
 await pg.evaluate(HOOK);
-await pg.waitForLoadState("load").catch(() => {});
+await pg.waitForLoadState("load");
 const s = await snapshot(pg, { interactive: true });
 console.log(s.tree);                                                   // refs like [ref=e12] name every interactive element
 console.log("CONSOLE_ERRORS=" + JSON.stringify((await pg.console.logs()).filter(l => l.level === "error").map(l => l.message).concat(await pg.evaluate(() => window.__gstackErrs || []))));
@@ -217,7 +217,7 @@ const HOOK = `(() => { window.__gstackErrs = window.__gstackErrs || []; window.a
 const pg = await openTab("about:blank");
 await pg.goto("<url>", { waitUntil: "commit" });                 // Aside keeps raw CDP private: hook in at commit, then wait for load
 await pg.evaluate(HOOK);
-await pg.waitForLoadState("load").catch(() => {});
+await pg.waitForLoadState("load");
 await snapshot(pg, { interactive: true });                            // establishes the baseline for .diff
 saveArtifact("issue-001-step-1.jpg", await pg.screenshot({ type: "jpeg", quality: 60 }));
 await pg.fill("#email", "qa@example.com");                           // CSS selectors work; so do refs: pg.locator("e12"), pg.getByRole("button", { name: "Save" }), pg.getByLabel("Email")
@@ -260,7 +260,7 @@ await closeTab(pg); console.log("GSTACK_STEP_OK");
 '
 ```
 
-**Touch:** Aside has no touch emulation (raw CDP is private and `pg.touchscreen` is undefined). Check touch-only behaviour on the fallback browser, which still emulates a phone.
+**Phone & touch emulation:** `pg.setViewportSize` resizes the CSS viewport without `mobile: true` viewport-meta or touch emulation (`pg.touchscreen` is undefined and raw CDP is private). Check phone-specific or touch-only behaviour on the fallback browser.
 
 **Links and their status (same-origin; on a LOCAL target each link is HEAD-checked, on a real site the user's cookies would ride every request so links are listed as `LINK ?` unfetched — consent to LOOK is not consent to hit every URL):**
 

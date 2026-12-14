@@ -223,7 +223,8 @@ const HOOK = `(() => { window.__gstackErrs = window.__gstackErrs || []; window.a
 const pg = await openTab("about:blank");
 await pg.goto("<page-url>", { waitUntil: "commit" });                 // Aside keeps raw CDP private: hook in at commit, then wait for load
 await pg.evaluate(HOOK);
-await pg.waitForLoadState("load").catch(() => {});
+await pg.waitForLoadState("load");
+if ((await pg.evaluate(() => document.readyState)) !== "complete") throw new Error("page load timed out");
 await sleep(1000);                                                     // settle: errors raised just after load count too
 console.log("CONSOLE_ERRORS=" + JSON.stringify((await pg.console.logs()).filter(l => l.level === "error").map(l => l.message).concat(await pg.evaluate(() => window.__gstackErrs || []))));
 console.log("NAV=" + await pg.evaluate(() => JSON.stringify(performance.getEntriesByType("navigation")[0])));
@@ -238,7 +239,7 @@ The `SAVED=` line is the baseline screenshot's path.
 
 Collect for each page: screenshot path, console error count (`CONSOLE_ERRORS=`), load time (`loadEventEnd` in `NAV=`), and the text snapshot between `TEXT_START` / `TEXT_END`.
 
-What `CONSOLE_ERRORS=` covers: every `console.error` from navigation on (Aside's `pg.console.logs()`), plus uncaught errors and unhandled rejections raised after the hook lands at navigation commit. Aside keeps raw browser-protocol calls (`pg._sendToTarget`) private, so an exception thrown during the first HTML parse before the hook lands is missed; never call `_sendToTarget` to close that gap because it aborts the script.
+What `CONSOLE_ERRORS=` covers: every `console.error` from navigation on (Aside's `pg.console.logs()`), plus uncaught errors and unhandled rejections raised after the hook lands at navigation commit. Aside keeps raw browser-protocol calls (`pg._sendToTarget`) private, so an exception thrown during the first HTML parse before the hook lands is missed (use the `$B` fallback browser if you need first-parse uncaught-exception capture); never call `_sendToTarget` to close that gap because it aborts the script.
 Also run Phase 3's read-only link check for each monitored page and retain the URLs whose `LINK` status is 404. Repeat the same check each monitoring round; other HEAD failures are unknown, not broken links. Compare console messages by identity, not just count, and retain the text snapshot for evidence when a page's content disappears.
 
 Save the baseline manifest to `.gstack/canary-reports/baseline.json`:
@@ -306,7 +307,8 @@ const HOOK = `(() => { window.__gstackErrs = window.__gstackErrs || []; window.a
 const pg = await openTab("about:blank");
 await pg.goto("<page-url>", { waitUntil: "commit" });                 // Aside keeps raw CDP private: hook in at commit, then wait for load
 await pg.evaluate(HOOK);
-await pg.waitForLoadState("load").catch(() => {});
+await pg.waitForLoadState("load");
+if ((await pg.evaluate(() => document.readyState)) !== "complete") throw new Error("page load timed out");
 await sleep(1000);                                                     // settle: errors raised just after load count too
 console.log("CONSOLE_ERRORS=" + JSON.stringify((await pg.console.logs()).filter(l => l.level === "error").map(l => l.message).concat(await pg.evaluate(() => window.__gstackErrs || []))));
 console.log("NAV=" + await pg.evaluate(() => JSON.stringify(performance.getEntriesByType("navigation")[0])));

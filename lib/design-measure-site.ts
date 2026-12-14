@@ -286,7 +286,8 @@ function extractAsideDiagnostic(stdout: string, stderr: string): string {
     return 'Redirected across origins: ' + sanitizePageText(Buffer.from(redirect[1], 'base64').toString('utf8'), 160);
   }
   const lines = combined.split('\n').map((l) => l.trim()).filter(Boolean);
-  const errLine = lines.find((l) => /^\[error\b|TypeError:|ReferenceError:|Error:|openTab is not defined|_sendToTarget|Browser protocol methods are private/.test(l));
+  const errLine = lines.find((l) => !/^MEASURE_/.test(l) && /openTab is not defined|_sendToTarget|Browser protocol methods are private/.test(l))
+    ?? lines.find((l) => /^\[error\b|TypeError:|ReferenceError:|Error:/.test(l));
   if (errLine) return sanitizePageText(redactUrlsInDiagnostic(errLine), 260);
   return 'Aside measurement script did not complete.';
 }

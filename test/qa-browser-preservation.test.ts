@@ -94,7 +94,7 @@ describe('compact QA bootstrap preserves native detection', () => {
   });
 });
 
-async function runRecipe(marker: string, options: { flow?: boolean; hostname?: string; response?: string } = {}) {
+async function runRecipe(marker: string, options: { flow?: boolean; hostname?: string; response?: string; rejectLoad?: boolean; dropHookAfterLoad?: boolean } = {}) {
   const scripts = [...method.matchAll(/(?:aside repl|gstack-aside-repl --out \S+) '([\s\S]*?)'\n```/g)].map(match => match[1]);
   const matches = scripts.filter(script => script.includes(marker));
   expect(matches).toHaveLength(1);
@@ -121,6 +121,11 @@ async function runRecipe(marker: string, options: { flow?: boolean; hostname?: s
     },
     waitForLoadState: async (state?: string) => {
       events.push({ name: 'load', value: state });
+      if (options.rejectLoad) throw new Error('Timeout waiting for load');
+      if (options.dropHookAfterLoad) {
+        delete window.__gstackErrs;
+        return;
+      }
       listeners.get('error')?.({ message: 'uncaught failure' });
       listeners.get('unhandledrejection')?.({ reason: { message: 'promise failure' } });
     },
@@ -302,6 +307,12 @@ describe('compact QA browser recipes retain native operations', () => {
       }
     });
   }
+
+  test('load timeout aborts before GSTACK_STEP_OK and missing __gstackErrs still emits a valid error array', async () => {
+    await expect(runRecipe('const flow = false', { rejectLoad: true })).rejects.toThrow('Timeout waiting for load');
+    const { output } = await runRecipe('const flow = false', { dropHookAfterLoad: true });
+    expect(output).toContain('CONSOLE_ERRORS=["load failure"]');
+  });
 
   for (const hostname of ['localhost', '127.0.0.1', '0.0.0.0', '[::1]', 'app.localhost', 'app.test', 'example.com', 'app.local']) {
     test(`link checks preserve local-only requests and dangerous-path exclusions (${hostname})`, async () => {

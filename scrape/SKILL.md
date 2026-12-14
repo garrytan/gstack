@@ -216,7 +216,7 @@ const HOOK = `(() => { window.__gstackErrs = window.__gstackErrs || []; window.a
 const pg = await openTab("about:blank");
 await pg.goto("<url>", { waitUntil: "commit" });                 // Aside keeps raw CDP private: hook in at commit, then wait for load
 await pg.evaluate(HOOK);
-await pg.waitForLoadState("load").catch(() => {});
+await pg.waitForLoadState("load");
 const s = await snapshot(pg, { interactive: true });
 console.log(s.tree);
 console.log("TEXT_START"); console.log((await pg.evaluate(() => document.body.innerText)).slice(0, 20000)); console.log("TEXT_END");

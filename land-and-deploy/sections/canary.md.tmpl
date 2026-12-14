@@ -25,7 +25,8 @@ const HOOK = `(() => { window.__gstackErrs = window.__gstackErrs || []; window.a
 const pg = await openTab("about:blank");
 await pg.goto("<url>", { waitUntil: "commit" });                 // Aside keeps raw CDP private: hook in at commit, then wait for load
 await pg.evaluate(HOOK);
-await pg.waitForLoadState("load").catch(() => {});
+await pg.waitForLoadState("load");
+if ((await pg.evaluate(() => document.readyState)) !== "complete") throw new Error("page load timed out");
 await sleep(1000);                                                     // settle: errors raised just after load count too
 console.log("URL=" + pg.url());
 console.log("CONSOLE_ERRORS=" + JSON.stringify((await pg.console.logs()).filter(l => l.level === "error").map(l => l.message).concat(await pg.evaluate(() => window.__gstackErrs || []))));

@@ -172,7 +172,7 @@ const HOOK = \`(() => { window.__gstackErrs = window.__gstackErrs || []; window.
 const pg = await openTab("about:blank");
 await pg.goto("<url>", { waitUntil: "commit" });                 // Aside keeps raw CDP private: hook in at commit, then wait for load
 await pg.evaluate(HOOK);
-await pg.waitForLoadState("load").catch(() => {});
+await pg.waitForLoadState("load");
 const s = await snapshot(pg, { interactive: true });
 console.log(s.tree);
 const a = await annotatedScreenshot(pg);
@@ -373,7 +373,7 @@ const HOOK = \`(() => { window.__gstackErrs = window.__gstackErrs || []; window.
 const pg = await openTab("about:blank");
 await pg.goto("<url>", { waitUntil: "commit" });                 // Aside keeps raw CDP private: hook in at commit, then wait for load
 await pg.evaluate(HOOK);
-await pg.waitForLoadState("load").catch(() => {});
+await pg.waitForLoadState("load");
 await snapshot(pg, { interactive: true });                            // baseline for .diff; refs like [ref=e3] name every control
 saveArtifact("flow-<name>-step-1.jpg", await pg.screenshot({ type: "jpeg", quality: 60 }));
 await pg.locator("e3").click();                                        // perform the action — or pg.getByRole("button", { name: "Sign Up" })

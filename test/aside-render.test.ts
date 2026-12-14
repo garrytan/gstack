@@ -1158,6 +1158,17 @@ describe.skipIf(!HERMETIC)('aside-render: render() — mid-run fallback from Asi
       expect(chosenAfter.engine).toBe('browse');
       expect(fs.readFileSync(pdfOut, 'utf8')).toBe('%PDF-1.4 fake-browse-pdf');
     }
+    // Split stdout without trailing newline ([error | ...]) + stderr private-CDP still falls back to browse.
+    const { results: [split], chosenAfter: splitChosen } = run(`printf '[error | 5200ms]'; printf 'Error: Browser protocol methods are private.\n' >&2`);
+    expectOk(split);
+    expect(split.engine).toBe('browse');
+    expect(split.stdout).toContain('Browser protocol methods are private.');
+    expect(splitChosen.engine).toBe('browse');
+    // Control lines (EVAL / PAGE_ERRORS) mentioning private-CDP text never spoof fallback on a real page error.
+    const { results: [spoof], chosenAfter: spoofChosen } = run(`echo 'PAGE_ERRORS=["Browser protocol methods are private."]'; echo '[error boom]'`);
+    expect(spoof.ok).toBe(false);
+    expect(spoof.engine).toBe('aside');
+    expect(spoofChosen.engine).toBe('aside');
   });
 
   test('an Aside script that times out was already navigating → NOT retried (the page\'s failure), Aside stays chosen', () => {
