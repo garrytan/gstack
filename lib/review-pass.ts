@@ -82,6 +82,11 @@ export interface Manifest {
   fetch_policy?: EffectiveReaders;
   /** Each stage's fetch sweep (gstack-review-dispatch sweep): the start inventory, then the end verdict. */
   sweeps?: Partial<Record<Stage, StageSweep>>;
+  /** Branch round-cap tracking metadata (lib/branch-review-rounds.ts). */
+  round_id?: string;
+  bound_head?: string;
+  bound_tree?: string;
+  read_only?: true;
 }
 export interface FixCheckFiles { fix_list: string; hunks: string; tests: string; callers?: string }
 export interface Extra { name: string; prompt_file: string; first?: boolean; model?: PassModel }

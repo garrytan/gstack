@@ -48,6 +48,26 @@ import { effectiveReaders, READERS_POLICY_DEFAULT, type EffectiveReaders } from 
 import { defaultRoots, foundLines, ignoredLines, inventory, quarantineStage, rerunBlocked, sweepResult, type Inventory } from '../lib/review-sweep';
 import { REVIEW_DIFF_MAX_BYTES, ceilingContext, disclosureDigest, disclosureLine, parseTail, readSelection, tooLargeLine, unreadableLine, type PlanExclude, type ReaderDiff, type SliceNote } from '../lib/review-exclude';
 import { logShipCall } from '../lib/ship-call-log';
+import { activeRunId, evaluateDispatchGate, hydrateExternalPrHistory, recordCapRefusal, recordDispatchedRound } from '../lib/branch-review-rounds';
+import { parsePlanHistoryArgs, withPriorPlanArgs } from '../lib/branch-review-starts';
+
+function hydrateOrRefuse(
+  cmd: string,
+  root: string,
+  base: string,
+  opts: { priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full' } = {},
+) {
+  const hydrated = hydrateExternalPrHistory(root, base, process.env, opts);
+  if (hydrated.persistError) {
+    const prefix = hydrated.summary && hydrated.summary.rounds >= hydrated.summary.cap
+      ? `PR_ROUND_CAP: branch=${hydrated.summary.branch} rounds=${hydrated.summary.rounds}/${hydrated.summary.cap} `
+      : 'STOP_RECORD: reason=PR_HISTORY_PERSIST_FAILED ';
+    process.stdout.write(`${prefix}(discovered PR review history could not be persisted: ${hydrated.persistError})\n`);
+    process.stderr.write(`gstack-review-dispatch ${cmd}: PR_HISTORY_PERSIST_FAILED (${hydrated.persistError})\n`);
+    return null;
+  }
+  return hydrated;
+}
 
 logShipCall('gstack-review-dispatch');
 
@@ -174,6 +194,21 @@ function render(): number {
   const role = flag('--role') as BriefRole | undefined;
   const out = flag('--out');
   if (!role || !BRIEF_ROLES.includes(role) || !out) { process.stderr.write(`gstack-review-dispatch render: needs --role <${BRIEF_ROLES.join('|')}> and --out <dir>\n`); return EXIT.usage; }
+  const renderRoot = checkoutRoot();
+  const renderDiffBase = flag('--diff-base');
+  let renderPrior: { priorRounds?: number; priorFull?: number } = {};
+  if (role !== 'targeted' && role !== 'audit' && ((role === 'fix-check' && !!flag('--base')) || (!!renderDiffBase && git(['rev-parse', '--verify', '--quiet', `${renderDiffBase}^{commit}`]) !== null))) {
+    const hydrated = hydrateOrRefuse('render', renderRoot, resolveBaseBranch(renderRoot, flag('--base')));
+    if (!hydrated) return EXIT.refused;
+    if (hydrated.priorRounds > 0 || hydrated.priorFull > 0) renderPrior = { priorRounds: hydrated.priorRounds, priorFull: hydrated.priorFull };
+  }
+  const renderGate = evaluateDispatchGate(renderRoot, process.env, { kind: 'render', out, role, ...renderPrior });
+  if (renderGate && !renderGate.allowed) {
+    recordCapRefusal(renderRoot, process.env, { run: activeRunId(renderRoot), reason: renderGate.reason });
+    process.stdout.write(renderGate.lines.join('\n') + '\n');
+    process.stderr.write(`gstack-review-dispatch render: ${renderGate.reason ?? 'PR_ROUND_CAP'}\n`);
+    return EXIT.refused;
+  }
   const name = flag('--name');
   const diffBase = flag('--diff-base');
   const rawChecklist = flag('--checklist');
@@ -526,8 +561,27 @@ function pass(): number {
     assertPassLedgerDir(out, m.ledger);
     if (explicitLedger && canonicalPath(explicitLedger) !== canonicalPath(m.ledger)) throw new BriefError(`${file} uses ledger ${m.ledger}, not ${explicitLedger}`);
     if (m.voices_only && !own.includes('--voices')) throw new BriefError(`${file} holds only Step 11's voices (pass --voices); a reviewer pass needs its own --out`);
+    if (own.includes('--audit-only') && m.next !== 'audit') throw new BriefError(`${file} is a ${m.next} pass, not an audit-only pass; drop --audit-only`);
+    const resumeRoot = git(['rev-parse', '--show-toplevel'])?.trim() ?? process.cwd();
+    const isAudit = m.next === 'audit';
+    const hydratedResume = isAudit ? null : hydrateOrRefuse('pass', resumeRoot, m.base);
+    if (!isAudit && !hydratedResume) return EXIT.refused;
+    const resumeGate = evaluateDispatchGate(resumeRoot, process.env, {
+      kind: 'pass', out, passId: id, manifestPath: file, voicesOnly: own.includes('--voices'), auditOnly: isAudit,
+      ...(hydratedResume ? { priorRounds: hydratedResume.priorRounds, priorFull: hydratedResume.priorFull, summary: hydratedResume.summary ?? undefined } : {}),
+    });
+    if (resumeGate && !resumeGate.allowed) {
+      recordCapRefusal(resumeRoot, process.env, { run: activeRunId(resumeRoot), reason: resumeGate.reason, ...(hydratedResume ? { priorRounds: hydratedResume.priorRounds, priorFull: hydratedResume.priorFull } : {}) });
+      process.stdout.write(resumeGate.lines.join('\n') + '\n');
+      process.stderr.write(`gstack-review-dispatch pass: ${resumeGate.reason ?? 'PR_ROUND_CAP'}\n`);
+      return EXIT.refused;
+    }
     process.stdout.write([...m.plan_lines, `MANIFEST: file=${file} pass=${m.pass} readers=${m.readers.length} resumed`, ...m.readers.map(r => readerLine(m, r))].join('\n') + '\n');
     return EXIT.ok;
+  }
+  if (own.includes('--voices') && flag('--extras')) {
+    const parsedExtras = JSON.parse(readFile(flag('--extras'), 'extras')!) as Extra[];
+    if (parsedExtras.length) throw new BriefError(`Step 11's voices pass sends no audit reader, so it takes no --extras: ${parsedExtras.map(e => e.name).join(', ')}`);
   }
   const planArgs = args.includes('--') ? args.slice(args.indexOf('--') + 1) : [];
   if (own.includes('--audit-only')) {
@@ -544,17 +598,56 @@ function pass(): number {
     process.stdout.write([...m.plan_lines, `MANIFEST: file=${file} pass=${id} readers=${m.readers.length} audit-only`, ...m.readers.map(r => readerLine(m, r))].join('\n') + '\n');
     return EXIT.ok;
   }
-  const text = runPlan('gstack-review-dispatch pass', base, planArgs, false);
+  const preRoot = git(['rev-parse', '--show-toplevel'])?.trim() ?? process.cwd();
+  const preHistory = parsePlanHistoryArgs(planArgs);
+  const hydratedPass = hydrateOrRefuse('pass', preRoot, base, preHistory);
+  if (!hydratedPass) return EXIT.refused;
+  const effectivePlanArgs = hydratedPass.priorRounds > preHistory.priorRounds || hydratedPass.priorFull > preHistory.priorFull
+    ? withPriorPlanArgs(planArgs, hydratedPass.priorRounds, hydratedPass.priorFull)
+    : planArgs;
+  const text = runPlan('gstack-review-dispatch pass', base, effectivePlanArgs, false);
   if (text.stopLine) { process.stderr.write(text.stopLine + '\n'); return EXIT.fail; }
   if (text.status !== 0) { process.stdout.write(text.stdout ?? ''); process.stderr.write(text.stderr ?? ''); return EXIT.fail; }
-  const j = runPlan('gstack-review-dispatch pass', base, planArgs, true);
+  const j = runPlan('gstack-review-dispatch pass', base, effectivePlanArgs, true);
   if (j.stopLine) { process.stderr.write(j.stopLine + '\n'); return EXIT.fail; }
   if (j.status !== 0) { process.stderr.write(j.stderr ?? ''); return EXIT.fail; }
-  const p = JSON.parse(j.stdout) as PlanScopeJson & { next: { step: string; readOnly?: true }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string } | null; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders };
+  const p = JSON.parse(j.stdout) as PlanScopeJson & { next: { step: string; readOnly?: true }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string } | null; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders; branch_round_cap?: { blocked?: boolean; reason?: string | null; lines?: string[] } };
   const step = p.next.step;
   const fixChecks = step === 'fix-check' ? [] : p.dispatches.filter(d => d.role === 'fix-check');
   const planLines = [...text.stdout.trimEnd().split('\n'), ...fixChecks.map(d => `FIX_CHECK: planned effort=${d.effort} (Step 3.5 runs it on its own; not in this manifest)`)];
+  const root = git(['rev-parse', '--show-toplevel'])?.trim() ?? process.cwd();
+  const planHistory = parsePlanHistoryArgs(effectivePlanArgs);
+  if (p.branch_round_cap?.blocked) {
+    recordCapRefusal(root, process.env, { run: activeRunId(root), reason: p.branch_round_cap.reason ?? 'PR_ROUND_CAP', ...planHistory });
+    process.stdout.write(planLines.join('\n') + '\n');
+    process.stderr.write(`gstack-review-dispatch pass: ${p.branch_round_cap.reason ?? 'PR_ROUND_CAP'}\n`);
+    return EXIT.refused;
+  }
   if (step !== 'full' && step !== 'scoped' && step !== 'fix-check' && step !== 'targeted' && !(step === 'voices' && own.includes('--voices'))) { process.stdout.write([...planLines, `PASS: none next=${step} (no reviewer pass; follow NEXT)`].join('\n') + '\n'); return EXIT.ok; }
+  const passLedger = flag('--ledger') ?? path.join(out, 'review-ledger.jsonl');
+  const passMerged = path.join(path.resolve(out), 'merged.jsonl');
+  let admittedRound: { id: string; head: string; tree: string } | undefined;
+  if (step === 'full' || step === 'scoped' || (step === 'voices' && own.includes('--voices'))) {
+    const admitted = recordDispatchedRound(root, process.env, {
+      out, passId: id, ledger: passLedger, merged: passMerged, base,
+      run: activeRunId(root), voicesOnly: own.includes('--voices'), nextStep: step, ...planHistory,
+    });
+    if (!admitted.ok) {
+      process.stdout.write(admitted.gate.lines.join('\n') + '\n');
+      process.stderr.write(`gstack-review-dispatch pass: ${admitted.gate.reason ?? 'PR_ROUND_CAP'}\n`);
+      return EXIT.refused;
+    }
+    for (const l of admitted.gate.lines) if (!planLines.includes(l)) planLines.push(l);
+    if (admitted.round) admittedRound = { id: admitted.round.id, head: admitted.round.head, tree: admitted.round.tree };
+  } else {
+    const passGate = evaluateDispatchGate(root, process.env, { kind: 'pass', out, passId: id, voicesOnly: own.includes('--voices'), nextStep: step, ...planHistory });
+    if (passGate && !passGate.allowed) {
+      recordCapRefusal(root, process.env, { run: activeRunId(root), reason: passGate.reason, ...planHistory });
+      process.stdout.write(passGate.lines.join('\n') + '\n');
+      process.stderr.write(`gstack-review-dispatch pass: ${passGate.reason ?? 'PR_ROUND_CAP'}\n`);
+      return EXIT.refused;
+    }
+  }
   const rangeBase = step === 'scoped' ? git(['rev-parse', '--verify', '--quiet', `${p.fix_range?.base ?? ''}^{commit}`])?.trim() : undefined;
   if (step === 'scoped' && !rangeBase) throw new BriefError('a scoped plan names no readable fix range base');
   const mergeBase = mergeBaseWith(base);
@@ -565,16 +658,20 @@ function pass(): number {
   if (baseMerged) planLines.push(`RANGE_BASE_MOVED: ${requested!.slice(0, 12)} predates a merge of ${base} (merge base now ${mergeBase!.slice(0, 12)}), so every reader reads the whole PR diff from the merge base and nothing that merge brought is reviewed as the PR's change`);
   const diffBase = baseMerged ? mergeBase : requested ?? mergeBase;
   if (!diffBase) throw new BriefError(`no merge base between ${base} and HEAD`);
-  const root = git(['rev-parse', '--show-toplevel'])?.trim() ?? process.cwd();
   const extrasFile = flag('--extras');
   const { extras, lines } = withAuditModel(extrasFile ? JSON.parse(readFile(extrasFile, 'extras')!) as Extra[] : []);
   planLines.push(...lines);
-  const m = buildManifest({ pass: id, out, ledger: flag('--ledger') ?? path.join(out, 'review-ledger.jsonl'), base, diffBase, root, checklistRoot: flag('--checklist-root') ?? ROOT,
+  const m = buildManifest({ pass: id, out, ledger: passLedger, base, diffBase, root, checklistRoot: flag('--checklist-root') ?? ROOT,
     dispatches: step === 'fix-check' ? p.dispatches : p.dispatches.filter(d => d.role !== 'fix-check'), next: step, planLines, learnings: readFile(flag('--learnings-file'), 'learnings') ?? null, extras,
     targetedClasses: p.targeted?.classes, mergeBase, rangeBase: flag('--diff-base') || baseMerged ? undefined : rangeBase,
     voiceBase: mergeBase && diffBase !== mergeBase && !planArgs.includes('--adversarial-ran') ? mergeBase : undefined,
     fixCheck: step === 'fix-check' && (flag('--fix-list') || flag('--hunks') || flag('--tests')) ? { fix_list: flag('--fix-list')!, hunks: flag('--hunks')!, tests: flag('--tests')!, callers: flag('--callers') } : undefined,
     ...planExclude(p.review_exclude), ...(p.readers ? { readers: p.readers } : {}), voices: own.includes('--voices'), outsideDocsOnly: outsideDocsScopeFromPlan(p) });
+  if (admittedRound) {
+    m.round_id = admittedRound.id;
+    m.bound_head = admittedRound.head;
+    m.bound_tree = admittedRound.tree;
+  }
   const over = sliceManifest('gstack-review-dispatch pass', base, m, (m.review_exclude as PlanExclude) ?? null) ?? ceiling('gstack-review-dispatch pass', base, m.out, m.readers, m.diff_base, (m.review_exclude as PlanExclude) ?? null);
   if (over) { process.stdout.write(planLines.join('\n') + '\n'); process.stderr.write(over.line + '\n'); return over.exit; }
   fs.mkdirSync(m.out, { recursive: true, mode: 0o700 });
@@ -603,6 +700,21 @@ function passStep(cmd: string): number {
   if (cmd === 'stage') {
     const stage = flag('--stage') as Stage | undefined;
     if (!stage || !STAGES.includes(stage)) { process.stderr.write(`gstack-review-dispatch stage: --stage ${STAGES.join('|')}\n`); return EXIT.usage; }
+    assertPassLedgerDir(m.out, m.ledger);
+    const stageRoot = checkoutRoot();
+    const isAudit = m.next === 'audit';
+    const hydratedStage = isAudit ? null : hydrateOrRefuse('stage', stageRoot, m.base);
+    if (!isAudit && !hydratedStage) return EXIT.refused;
+    const stageGate = evaluateDispatchGate(stageRoot, process.env, {
+      kind: 'stage', manifestPath: file, stage, auditOnly: isAudit,
+      ...(hydratedStage ? { priorRounds: hydratedStage.priorRounds, priorFull: hydratedStage.priorFull, summary: hydratedStage.summary ?? undefined } : {}),
+    });
+    if (stageGate && !stageGate.allowed) {
+      recordCapRefusal(stageRoot, process.env, { run: activeRunId(stageRoot), reason: stageGate.reason, ...(hydratedStage ? { priorRounds: hydratedStage.priorRounds, priorFull: hydratedStage.priorFull } : {}) });
+      process.stdout.write(stageGate.lines.join('\n') + '\n');
+      process.stderr.write(`gstack-review-dispatch stage: ${stageGate.reason ?? 'PR_ROUND_CAP'}\n`);
+      return EXIT.refused;
+    }
     const pending = m.readers.filter(r => r.stage === stage && r.state === 'planned');
     const moved = slicesMoved(pending);
     if (moved) throw new BriefError(`${moved}'s files changed since pass ${m.pass} planned its slices, so its slices no longer cover that reader's diff exactly; start a fresh pass under a new --pass and --out, which plans them again`);
@@ -713,6 +825,23 @@ function resumeStage(): number {
   if (check.alreadyBound) {
     process.stdout.write(`STAGE_RESUME: already_bound reader=${check.reader.reader} tree=${check.tree} preserved=${check.preserved.join(',') || 'none'}\n`);
     return EXIT.ok;
+  }
+  const resumeRoot = checkoutRoot();
+  const hydrated = hydrateOrRefuse('resume', resumeRoot, m.base);
+  if (!hydrated) return EXIT.refused;
+  const resumeGate = evaluateDispatchGate(resumeRoot, process.env, {
+    kind: 'stage',
+    manifestPath: file,
+    stage: check.reader.stage,
+    priorRounds: hydrated.priorRounds,
+    priorFull: hydrated.priorFull,
+    summary: hydrated.summary ?? undefined,
+  });
+  if (resumeGate && !resumeGate.allowed) {
+    recordCapRefusal(resumeRoot, process.env, { run: activeRunId(resumeRoot), reason: resumeGate.reason, priorRounds: hydrated.priorRounds, priorFull: hydrated.priorFull });
+    process.stdout.write(resumeGate.lines.join('\n') + '\n');
+    process.stderr.write(`gstack-review-dispatch resume: ${resumeGate.reason ?? 'PR_ROUND_CAP'}\n`);
+    return EXIT.refused;
   }
   const r = check.reader;
   const moved = slicesMoved([r]);
