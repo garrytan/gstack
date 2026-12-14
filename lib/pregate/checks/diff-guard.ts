@@ -13,7 +13,10 @@
  *       .github/workflows/**, CODEOWNERS, .github/CODEOWNERS, plus base
  *       `diff_guard.guardrail_globs`) — warns by default, fails closed when
  *       base sets `diff_guard.guardrail_mode: "fail"` without a
- *       `Guardrail-Change-Reason: <>=10 chars>` commit trailer.
+ *       `Guardrail-Change-Reason: <>=10 chars>` commit trailer;
+ *   (d) advisory subprocess-per-item loops in changed JS/TS source files
+ *       (lib/pregate/checks/subprocess-loop.ts) — always severity `warn` only,
+ *       never fails diff-guard or introduces a merge veto.
  *
  * All configuration comes from the trusted base-branch (or user-owned) policy,
  * never HEAD. Unreadable diffs return `incomplete`, never `pass`.
@@ -27,12 +30,13 @@ import { baseInputs, sha256 } from '../context';
 import { lanesOnlyHeadPolicy } from '../head-policy';
 import { isTestFile } from '../import-graph';
 import type { CheckDef, CheckResult, PregateContext, TouchedFile } from '../types';
+import { isSubprocessLoopExcludedPath, scanSubprocessLoopsInFile, type SubprocessLoopKind } from './subprocess-loop';
 
 export const BUILTIN_GUARDRAIL_GLOBS = ['.gstack/**', 'AGENTS.md', 'CLAUDE.md', '.github/workflows/**', 'CODEOWNERS', '.github/CODEOWNERS'] as const;
 
-export type DiffGuardCategory = 'test-hollowing' | 'lint-disable' | 'guardrail-edit';
-export type DiffGuardRule = 'test-skip' | 'test-only' | 'deleted-test-file' | 'emptied-test-file' | 'empty-test-body' | 'assertion-hollowing' | 'tautology-assertion' | 'lint-disable' | 'guardrail-edit';
-export interface DiffGuardFinding { category: DiffGuardCategory; rule: DiffGuardRule; severity: 'fail' | 'warn'; file: string; line?: number; detail: string; waived?: { marker: string; reason: string } }
+export type DiffGuardCategory = 'test-hollowing' | 'lint-disable' | 'guardrail-edit' | 'subprocess-loop';
+export type DiffGuardRule = 'test-skip' | 'test-only' | 'deleted-test-file' | 'emptied-test-file' | 'empty-test-body' | 'assertion-hollowing' | 'tautology-assertion' | 'lint-disable' | 'guardrail-edit' | 'subprocess-loop';
+export interface DiffGuardFinding { category: DiffGuardCategory; rule: DiffGuardRule; severity: 'fail' | 'warn'; file: string; line?: number; detail: string; symbol?: string; loop_kind?: SubprocessLoopKind; subprocess_callee?: string; batch_alternative?: string; chain?: string; waived?: { marker: string; reason: string } }
 export interface ParsedFileDiff { path: string; oldPath?: string; binary?: boolean; addedLines: Map<number, string>; removedLines: Map<number, string> }
 export interface DiffGuardTrailers { diffGuardReason?: string; guardrailChangeReason?: string }
 export interface DiffGuardInput { touched: readonly TouchedFile[]; diffs: ReadonlyMap<string, ParsedFileDiff>; afterFiles: ReadonlyMap<string, string>; baseFiles: ReadonlyMap<string, string>; trailers: DiffGuardTrailers; config: DiffGuardConfig; verifiedAdditivePregatePolicy?: boolean }
@@ -702,7 +706,27 @@ export function analyzeDiffGuard(input: DiffGuardInput): DiffGuardAnalysis {
       } else findings.push({ category: 'guardrail-edit', rule: 'guardrail-edit', severity: input.config.guardrail_mode, file: guardrailTarget, detail: `unwaived guardrail file ${action}` });
     }
     if (isTestFileForGuard(file) || (oldFile && isTestFileForGuard(oldFile))) checkTestFileHollowing(t, input, idx, findings, waived, explain, newAllowed, oldAllowed);
-    if (!newAllowed) checkAddedCodeLines(t, input, idx, findings, waived, explain);
+    if (!newAllowed) {
+      checkAddedCodeLines(t, input, idx, findings, waived, explain);
+      if (t.status !== 'D' && JS_EXT.test(file) && !FIXTURE_DIR.test(file) && !isSubprocessLoopExcludedPath(file)) {
+        const afterText = input.afterFiles.get(file);
+        if (afterText !== undefined) {
+          const diff = input.diffs.get(file);
+          const enteredLoopScope = t.status === 'R' && !!oldFile && (oldAllowed || FIXTURE_DIR.test(oldFile) || isSubprocessLoopExcludedPath(oldFile));
+          const addedLines = (t.status === 'A' || enteredLoopScope) ? null : (diff ? diff.addedLines : new Set<number>());
+          if (addedLines === null || addedLines.size > 0) {
+            const loopRes = scanSubprocessLoopsInFile({ file, source: afterText, addedLines });
+            for (const sf of loopRes.findings) {
+              findings.push({ category: 'subprocess-loop', rule: 'subprocess-loop', severity: 'warn', file: sf.file, line: sf.line, detail: sf.detail, symbol: sf.symbol, loop_kind: sf.loop_kind, subprocess_callee: sf.subprocess_callee, batch_alternative: sf.batch_alternative, chain: sf.chain });
+            }
+            for (const sw of loopRes.waived) {
+              waived.push({ category: 'subprocess-loop', rule: 'subprocess-loop', severity: 'warn', file: sw.file, line: sw.line, detail: sw.detail, symbol: sw.symbol, loop_kind: sw.loop_kind, subprocess_callee: sw.subprocess_callee, batch_alternative: sw.batch_alternative, chain: sw.chain, waived: sw.waived });
+            }
+            explain.push(...loopRes.explain);
+          }
+        }
+      }
+    }
   }
   return { findings, waived, explain };
 }
@@ -788,6 +812,7 @@ function buildFixHint(findings: readonly DiffGuardFinding[], configFile: string)
   }
   if (findings.some(f => f.category === 'lint-disable')) parts.push('fix the underlying lint/type issue instead of suppressing it, or document an intentional suppression with a diff-guard-ok: <reason> comment (>=10 chars)');
   if (findings.some(f => f.category === 'guardrail-edit')) parts.push('revert the guardrail edit or document it with a Guardrail-Change-Reason: <reason> commit trailer (>=10 chars)');
+  if (findings.some(f => f.category === 'subprocess-loop')) parts.push('batch subprocess calls outside loops (e.g. git cat-file --batch --buffer, batched CLI flags, or a single invocation), or waive an intentional bounded loop with a diff-guard-ok: <reason> comment (>=10 chars)');
   return `${parts.join('; ')}; path allowlists belong on the base branch in ${configFile} diff_guard.allow (docs/pregate.md#diff-guard)`;
 }
 
@@ -804,7 +829,14 @@ function run(ctx: PregateContext): CheckResult {
     const counts = (['test-hollowing', 'lint-disable', 'guardrail-edit'] as const).map(c => [c, fails.filter(f => f.category === c).length] as const).filter(([, n]) => n > 0).map(([c, n]) => `${n} ${c}`).join(', ');
     return { id: 'diff-guard', stage: 'preflight', status: 'fail', inputs, code: 'PREGATE_DIFF_GUARD', lines: [...fails.map(formatFindingLine), ...warns.map(formatFindingLine), summary], detail: `${fails.length} diff-guard violation(s) (${counts})${warns.length ? `; ${warns.length} warning(s)` : ''}`, fix: buildFixHint(fails, ctx.configFile) };
   }
-  if (warns.length) return { id: 'diff-guard', stage: 'preflight', status: 'warn', inputs, code: 'PREGATE_DIFF_GUARD', lines: [...warns.map(formatFindingLine), summary], detail: `${warns.length} unwaived guardrail edit(s) (guardrail_mode=${ctx.config.diff_guard.guardrail_mode})`, fix: buildFixHint(warns, ctx.configFile) };
+  if (warns.length) {
+    const guardrailWarns = warns.filter(f => f.category === 'guardrail-edit').length;
+    const loopWarns = warns.filter(f => f.category === 'subprocess-loop').length;
+    const detailParts: string[] = [];
+    if (guardrailWarns) detailParts.push(`${guardrailWarns} unwaived guardrail edit(s) (guardrail_mode=${ctx.config.diff_guard.guardrail_mode})`);
+    if (loopWarns) detailParts.push(`${loopWarns} advisory subprocess-in-loop warning(s)`);
+    return { id: 'diff-guard', stage: 'preflight', status: 'warn', inputs, code: 'PREGATE_DIFF_GUARD', lines: [...warns.map(formatFindingLine), summary], detail: detailParts.join('; ') || `${warns.length} warning(s)`, fix: buildFixHint(warns, ctx.configFile) };
+  }
   return { id: 'diff-guard', stage: 'preflight', status: 'pass', inputs, lines: res.waived.length ? [summary] : undefined, detail: `no test hollowing, lint disables or unwaived guardrail edits across ${ctx.touched.length} touched file(s)${res.waived.length ? ` (${res.waived.length} waived)` : ''}` };
 }
 
