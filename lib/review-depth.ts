@@ -363,13 +363,37 @@ export interface NumbersResult { publishes: boolean; claims: number; fingerprint
 /** Where a number is published: prose and data files. Code and test source are not publications. */
 const PUBLISHED = /\.(md|mdx|markdown|rst|txt|adoc|json|csv|tsv)$/i;
 
-type LexTok = { kind: 'num' | 'op' | 'word' | 'punct' | 'paren'; text: string };
+type LexTok = { kind: 'num' | 'op' | 'word' | 'punct' | 'paren'; text: string; start: number; end: number };
+/** Non-greedy keyword-window clone of CLAIM for cross-sentence span discovery without greedy bridging past a claim sentence's own digit. */
+const CLAIM_G = new RegExp(CLAIM.source.replace(String.raw`[^\n]{0,40}\d`, String.raw`[^\n]{0,40}?\d`), 'gi');
+const CLAUSE_CURRENCY_RE = /(?:[€£¥₩₹¢]|\$(?![A-Za-z_{]))/;
+/** Extra numeric-claim shapes caught inside backticked code spans on claim-bearing blocks (unquoted prose digits always count as claims). */
+const EXTENDED_CLAIM_RE = new RegExp([
+  String.raw`(?<![\d.,_])\d+(?:[,_]\d+)*(?:\.\d+)?\s?[*_]?(?:[KMGTPE]i?B|bytes?|bits?|[kMGT]?bps|[kMGT]?Hz|fps|ns|µs|μs|secs?|mins?|hrs?|days?|weeks?|months?|years?|px|dp|pt|rem|vh|vw|deg|rpm|ops|qps|rps|tps)\b`,
+  String.raw`\b(?:USD|EUR|GBP|CAD|AUD|JPY|CHF|CNY|INR|KRW|BRL|MXN|BTC|ETH|USDC|USDT)\s?[*_]?(?:\d|\.\d)`,
+  String.raw`(?<![\d.,_])\d+(?:[.,_]\d+)*\s?[*_]?(?:USD|EUR|GBP|CAD|AUD|JPY|CHF|CNY|INR|KRW|BRL|MXN|BTC|ETH|USDC|USDT|dollars?|euros?|pounds?|cents?|yen|rupees?|yuan|francs?)\b`,
+  String.raw`(?<![\d.,_])\d+(?:\.\d+)?(?:(?:\*\*|\^)[+\-\u2212]?\d+|e[+\-]?\d+\b|:\d+\b|°)`,
+  String.raw`(?:!==|===|!=|==|~=|≠|≡|≢|≪|≫|≮|≯|±)\s?[*_]?[+\-\u2212]?(?:\d|\.\d)`,
+  String.raw`(?<=^|[\s([{:;,=≈<>≤≥+\-\u2212$€£¥₩₹¢])\.\d+`,
+  String.raw`(?<=^|[\s([{:;,])[+\-\u2212](?:\d|\.\d)`,
+  String.raw`(?<![\d.,_])\d+(?:[.,_]\d+)*\s?[*_]?(?:hundred|thousand|million|billion|trillion)\b`,
+  String.raw`(?<![\d.,_])\d+(?:\.\d+)?[kKmMbBtT]\b`,
+  String.raw`(?<![\d.,_])\d+(?:[.,_]\d+)*\s?(?:\/|per\s)\s?[*_]?[A-Za-z]`,
+  String.raw`(?<![\d.,_])\d{1,3}(?:,\d{3})+\b`,
+  String.raw`(?<![\d.,_])\d+(?:_\d+)+\b`,
+  String.raw`\b(?:under|over|below|above|within|exceeds?|at\s+least|at\s+most|up\s+to|more\s+than|less\s+than|fewer\s+than|greater\s+than|higher\s+than|lower\s+than|better\s+than|worse\s+than|faster\s+than|slower\s+than|equal\s+to|min|minimum|max|maximum)(?:\s?:\s?|\s)[*_]?(?:\d|\.\d)`,
+].join('|'), 'i');
+const EXTENDED_CLAIM_CS_RE = /(?<![\d.,_])\d+(?:[,_]\d+)*(?:\.\d+)?\s?[*_]?(?:dB|mW|kW|mV|mA|us)\b/;
+const PURE_NUMERIC_SPAN_RE = /^[+\-\u2212]?(?:\d[\d.,_]*|\.\d+)$/;
+const PREFIX_ABBREV = new Set(['approx', 'min', 'max', 'avg', 'est', 'e.g', 'i.e', 'vs', 'ca']);
 const MULTI_OP = ['===', '!==', '<=', '>=', '!=', '==', '~='];
 const STOP_OP = new Set(['=', '≈', '~', '<', '>', '≤', '≥', '≠', '≡', '≢', '≪', '≫', '≮', '≯', '±', '×', '÷']);
 const SINGLE_OP = new Set([...STOP_OP, '*', '^', '+', '-', '\u2212', '/', '$', '€', '£', '¥', '₩', '₹', '¢', '%', '!']);
-const HARD_PUNCT = new Set(['[', ']', '{', '}', '"', '|', ';', '?', '—', '–']);
+const HARD_PUNCT = new Set(['[', ']', '{', '}', '"', '\u201c', '\u201d', '\u2018', '|', ';', '?', '—', '–']);
 const isLetter = (c: string | undefined) => !!c && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'));
+const isWordChar = (c: string | undefined) => !!c && (isLetter(c) || (c >= '0' && c <= '9') || c === '_');
 const TRAIL_PUNCT = new Set(['.', ',', ':', ';', '!', '?']);
+const CLOSING_WRAP = new Set([']', '"', '\u201d', "'", '\u2019']);
 const CURRENCY_SYM = new Set(['$', '€', '£', '¥', '₩', '₹', '¢']);
 const SIGN_CHAR = new Set(['+', '-', '\u2212']);
 const RIGHT_UNIT_OPS = new Set(['%', '$', '€', '£', '¥', '₩', '₹', '¢', '°']);
@@ -404,7 +428,6 @@ const startsNumAfterPrefix = (s: string, idx: number, allowCurrency: boolean): b
   return false;
 };
 const matchMultiOp = (s: string, i: number) => MULTI_OP.find(op => s.startsWith(op, i));
-const stripInlineFormat = (s: string) => s.replaceAll('`', '').replaceAll('__', '').replace(/(?<!\d)\*\*|\*\*(?!\d)/g, '');
 const trimWordEmphasis = (w: string): string => {
   let a = 0, b = w.length;
   while (a < b && (w[a] === '*' || w[a] === '_')) a += 1;
@@ -412,20 +435,95 @@ const trimWordEmphasis = (w: string): string => {
   return w.slice(a, b);
 };
 
+/**
+ * Strict O(N) inline-formatting normalizer that tracks matched CommonMark backtick code spans (excluding bare numbers
+ * like `10` so only multi-word non-claim UI literals can stay non-claim), prevents gluing adjacent word/digit tokens,
+ * and preserves numeric exponentiation such as 2**10 and 2**-3.
+ */
+function normalizeClaimLine(s: string): { norm: string; inCode: Uint8Array } {
+  const runs: Array<{ pos: number; len: number }> = [];
+  const byLen = new Map<number, number[]>();
+  for (let i = 0; i < s.length; ) {
+    if (s[i] !== '`') { i += 1; continue; }
+    let j = i;
+    while (j < s.length && s[j] === '`') j += 1;
+    const len = j - i;
+    const idx = runs.length;
+    runs.push({ pos: i, len });
+    const list = byLen.get(len);
+    if (list) list.push(idx); else byLen.set(len, [idx]);
+    i = j;
+  }
+  const cursors = new Map<number, number>();
+  const chars: string[] = [];
+  const flags: number[] = [];
+  const pushText = (text: string, codeFlag: number) => {
+    for (let k = 0; k < text.length; k++) { chars.push(text[k]!); flags.push(codeFlag); }
+  };
+  const emitProse = (start: number, end: number) => {
+    for (let i = start; i < end; ) {
+      if (s[i] === '_' && i + 1 < end && s[i + 1] === '_') {
+        if (isWordChar(chars[chars.length - 1]) && isWordChar(s[i + 2])) { chars.push(' '); flags.push(0); }
+        i += 2;
+        continue;
+      }
+      if (s[i] === '*' && i + 1 < end && s[i + 1] === '*') {
+        const prevDigit = i > start && isDigit(s[i - 1]);
+        const nextIdx = i + 2;
+        const nextDigit = nextIdx < end && (isDigit(s[nextIdx]) || (SIGN_CHAR.has(s[nextIdx]!) && nextIdx + 1 < end && isDigit(s[nextIdx + 1])));
+        if (!(prevDigit && nextDigit)) {
+          if (isWordChar(chars[chars.length - 1]) && isWordChar(s[nextIdx])) { chars.push(' '); flags.push(0); }
+          i += 2;
+          continue;
+        }
+      }
+      chars.push(s[i]!);
+      flags.push(0);
+      i += 1;
+    }
+  };
+  let pos = 0;
+  for (let r = 0; r < runs.length; ) {
+    const run = runs[r]!;
+    emitProse(pos, run.pos);
+    const list = byLen.get(run.len)!;
+    let cur = cursors.get(run.len) ?? 0;
+    while (cur < list.length && list[cur]! <= r) cur += 1;
+    cursors.set(run.len, cur);
+    if (cur < list.length) {
+      const closeIdx = list[cur]!;
+      const closeRun = runs[closeIdx]!;
+      const inner = s.slice(run.pos + run.len, closeRun.pos);
+      const codeFlag = PURE_NUMERIC_SPAN_RE.test(inner.trim()) ? 0 : 1;
+      if (inner.length > 0 && isWordChar(chars[chars.length - 1]) && isWordChar(inner[0])) { chars.push(' '); flags.push(0); }
+      pushText(inner, codeFlag);
+      const afterPos = closeRun.pos + closeRun.len;
+      if (inner.length > 0 && isWordChar(chars[chars.length - 1]) && isWordChar(s[afterPos])) { chars.push(' '); flags.push(0); }
+      pos = afterPos;
+      r = closeIdx + 1;
+    } else {
+      // Unmatched backticks stay non-code prose (fail closed).
+      pos = run.pos + run.len;
+      r += 1;
+    }
+  }
+  emitProse(pos, s.length);
+  return { norm: chars.join(''), inCode: Uint8Array.from(flags) };
+}
+
 /** Strict O(N) linear-time lexer for numeric-claim spans: never splits numeric atoms and never uses backtracking regexes. */
-function lexClaimLine(rawLine: string): LexTok[] {
-  const s = stripInlineFormat(rawLine);
+function lexClaimLine(s: string): LexTok[] {
   const out: LexTok[] = [];
   for (let i = 0; i < s.length; ) {
     const ch = s[i]!;
     if (ch <= ' ' && /\s/.test(ch)) { i += 1; continue; }
     if (ch > ' ' && /\s/.test(ch)) { i += 1; continue; }
     const mop = matchMultiOp(s, i);
-    if (mop) { out.push({ kind: 'op', text: mop }); i += mop.length; continue; }
-    if (ch === '(' || ch === ')') { out.push({ kind: 'paren', text: ch }); i += 1; continue; }
-    if (ch === '!') { out.push({ kind: s[i + 1] === '(' ? 'op' : 'punct', text: '!' }); i += 1; continue; }
-    if (HARD_PUNCT.has(ch) || ch === ',' || ch === ':' || ch === "'" || ch === '\u2019') { out.push({ kind: 'punct', text: ch }); i += 1; continue; }
-    if (ch === '.' && !isDigit(s[i + 1])) { out.push({ kind: 'punct', text: '.' }); i += 1; continue; }
+    if (mop) { out.push({ kind: 'op', text: mop, start: i, end: i + mop.length }); i += mop.length; continue; }
+    if (ch === '(' || ch === ')') { out.push({ kind: 'paren', text: ch, start: i, end: i + 1 }); i += 1; continue; }
+    if (ch === '!') { out.push({ kind: s[i + 1] === '(' ? 'op' : 'punct', text: '!', start: i, end: i + 1 }); i += 1; continue; }
+    if (HARD_PUNCT.has(ch) || ch === ',' || ch === ':' || ch === "'" || ch === '\u2019') { out.push({ kind: 'punct', text: ch, start: i, end: i + 1 }); i += 1; continue; }
+    if (ch === '.' && !isDigit(s[i + 1])) { out.push({ kind: 'punct', text: '.', start: i, end: i + 1 }); i += 1; continue; }
     if (ch === '*' && (i === 0 || !isDigit(s[i - 1]))) {
       let k = i;
       while (k < s.length && s[k] === '*') k += 1;
@@ -434,7 +532,7 @@ function lexClaimLine(rawLine: string): LexTok[] {
     if (SINGLE_OP.has(ch)) {
       const startsAtom = (SIGN_CHAR.has(ch) && startsNumAfterPrefix(s, i + 1, true))
         || (CURRENCY_SYM.has(ch) && startsNumAfterPrefix(s, i + 1, false));
-      if (!startsAtom) { out.push({ kind: 'op', text: ch }); i += 1; continue; }
+      if (!startsAtom) { out.push({ kind: 'op', text: ch, start: i, end: i + 1 }); i += 1; continue; }
     }
     let j = i;
     while (j < s.length) {
@@ -450,15 +548,15 @@ function lexClaimLine(rawLine: string): LexTok[] {
     const trail = s.slice(end, j);
     if (core) {
       if (/\d/.test(core)) {
-        out.push({ kind: 'num', text: core });
+        out.push({ kind: 'num', text: core, start: i, end });
       } else if ([...core].every(c => SINGLE_OP.has(c))) {
-        out.push({ kind: 'op', text: core });
+        out.push({ kind: 'op', text: core, start: i, end });
       } else {
         const w = trimWordEmphasis(core);
-        if (w) out.push({ kind: 'word', text: w });
+        if (w) out.push({ kind: 'word', text: w, start: i, end });
       }
     }
-    if (trail) out.push({ kind: 'punct', text: trail });
+    if (trail) out.push({ kind: 'punct', text: trail, start: end, end: j });
     i = j;
   }
   return out;
@@ -472,11 +570,8 @@ function pushKeywordHits(word: string, out: string[]) {
   }
 }
 
-/** Ordered claim signature for a line: captures every numeric span (left op/bound/prefix, right unit/scale/period), interior sentence breaks, and polarity/statistic keywords. */
-function extractClaimSignature(line: string, toks = lexClaimLine(line.replace(NOT_CLAIM, ' '))): string[] {
-  const stripped = line.replace(NOT_CLAIM, ' ');
-  const isClaim = CLAIM.test(stripped);
-  if (!isClaim && !toks.some(t => t.kind === 'num')) return [];
+/** Ordered claim signature for one claim-bearing sentence/clause: captures every numeric span (left op/bound/prefix, right unit/scale/period), interior breaks, and polarity/statistic keywords. */
+function extractClaimSignature(toks: readonly LexTok[], fallbackText?: string): string[] {
   const out: string[] = [];
   for (let k = 0; k < toks.length; k++) {
     const t = toks[k]!;
@@ -536,44 +631,165 @@ function extractClaimSignature(line: string, toks = lexClaimLine(line.replace(NO
     }
     out.push(`num:${parts.join(' ')}`);
   }
-  if (isClaim && !out.length) out.push(`line:${stripped.trim()}`);
+  if (!out.length && fallbackText !== undefined) out.push(`line:${fallbackText.trim()}`);
   return out;
+}
+
+interface ClauseSpan { tokStart: number; tokEnd: number; start: number; end: number }
+interface ClaimClause { sig: string[]; segs: Set<string>[] }
+interface LineAnalysis { claimClauses: ClaimClause[]; allWords: Set<string> }
+
+function isSentenceBreakTok(toks: readonly LexTok[], i: number): boolean {
+  const t = toks[i]!;
+  if (t.kind !== 'punct' || !/^[.!?]+$/.test(t.text)) return false;
+  if (t.text.length >= 2 && /^\.+$/.test(t.text)) return false;
+  if (t.text === '.' && i > 0 && toks[i - 1]!.kind === 'word' && PREFIX_ABBREV.has(toks[i - 1]!.text.toLowerCase())) return false;
+  return true;
+}
+
+/** O(N) sentence splitter over lexed prose tokens; keeps semicolons and parentheticals inside the same sentence while ignoring unmatched closing `)` list markers. */
+function splitClauses(toks: readonly LexTok[]): ClauseSpan[] {
+  const clauses: ClauseSpan[] = [];
+  let depth = 0;
+  let tokStart = 0;
+  const flush = (endExclusive: number) => {
+    if (endExclusive > tokStart) {
+      clauses.push({ tokStart, tokEnd: endExclusive, start: toks[tokStart]!.start, end: toks[endExclusive - 1]!.end });
+    }
+  };
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i]!;
+    if (t.kind === 'paren') {
+      if (t.text === '(') depth += 1;
+      else if (depth > 0) depth -= 1;
+    }
+    if (depth === 0 && isSentenceBreakTok(toks, i)) {
+      flush(i);
+      let next = i + 1;
+      let prevEnd = t.end;
+      while (next < toks.length) {
+        const nt = toks[next]!;
+        if (nt.start === prevEnd && ((nt.kind === 'punct' && CLOSING_WRAP.has(nt.text)) || (nt.kind === 'paren' && nt.text === ')'))) {
+          prevEnd = nt.end;
+          next += 1;
+        } else break;
+      }
+      tokStart = next;
+      i = next - 1;
+    }
+  }
+  flush(toks.length);
+  return clauses;
+}
+
+/** A sentence counts as claim-bearing whenever it has any unquoted prose digit (after NOT_CLAIM stripping) or any backticked numeric/currency claim. */
+function clauseHasClaim(norm: string, inCode: Uint8Array, start: number, end: number): boolean {
+  for (let i = start; i < end; i++) {
+    if (inCode[i] === 0 && isDigit(norm[i])) return true;
+  }
+  const text = norm.slice(start, end);
+  return CLAIM.test(text)
+    || (CLAUSE_CURRENCY_RE.test(text) && /\d/.test(text))
+    || EXTENDED_CLAIM_RE.test(text)
+    || EXTENDED_CLAIM_CS_RE.test(text);
+}
+
+function contentWordKey(t: LexTok): string | null {
+  if (t.kind !== 'word' || t.text === 'a') return null;
+  const lw = t.text.toLowerCase();
+  if (SEGMENT_STOPWORDS.has(lw)) return null;
+  return t.text.length === 1 ? t.text : lw;
 }
 
 function segmentContentWords(toks: readonly LexTok[]): Set<string>[] {
   const segs: Set<string>[] = [new Set()];
   for (const t of toks) {
     if (t.kind === 'num') { segs.push(new Set()); continue; }
-    if (t.kind !== 'word') continue;
-    if (t.text === 'a') continue;
-    const lw = t.text.toLowerCase();
-    if (SEGMENT_STOPWORDS.has(lw)) continue;
-    segs[segs.length - 1]!.add(t.text.length === 1 ? t.text : lw);
+    const key = contentWordKey(t);
+    if (key) segs[segs.length - 1]!.add(key);
   }
   return segs;
 }
 
-function hasCrossSegmentWordSwap(remToks: readonly LexTok[], addToks: readonly LexTok[]): boolean {
-  const remSegs = segmentContentWords(remToks);
-  const addSegs = segmentContentWords(addToks);
-  if (remSegs.length !== addSegs.length || remSegs.length < 2) return false;
-  const remAll = new Set<string>();
-  for (const seg of remSegs) for (const w of seg) remAll.add(w);
-  for (let j = 0; j < addSegs.length; j++) {
-    for (const w of addSegs[j]!) if (!remSegs[j]!.has(w) && remAll.has(w)) return true;
+/** Analyze one line into ordered claim-bearing sentences (or the whole line for data files and Markdown tables) plus all content words for swap/reattribution detection. */
+function analyzeClaimLine(line: string, isProsePath: boolean): LineAnalysis {
+  const stripped = line.replace(NOT_CLAIM, ' ');
+  const { norm, inCode } = normalizeClaimLine(stripped);
+  const toks = lexClaimLine(norm);
+  const allWords = new Set<string>();
+  for (const t of toks) {
+    const key = contentWordKey(t);
+    if (key) allWords.add(key);
+  }
+  const splitSentences = isProsePath && !/[|\t]/.test(line);
+  const rawClauses: ClauseSpan[] = splitSentences
+    ? splitClauses(toks)
+    : (toks.length ? [{ tokStart: 0, tokEnd: toks.length, start: toks[0]!.start, end: toks[toks.length - 1]!.end }] : []);
+  const rawRanges: Array<[number, number]> = [];
+  for (let i = 0; i < rawClauses.length; i++) {
+    const c = rawClauses[i]!;
+    if (clauseHasClaim(norm, inCode, c.start, c.end)) rawRanges.push([i, i]);
+  }
+  if (splitSentences && rawClauses.length > 1 && rawRanges.length < rawClauses.length && CLAIM.test(norm)) {
+    let ci = 0;
+    for (const m of norm.matchAll(CLAIM_G)) {
+      const mStart = m.index!;
+      const mEnd = mStart + m[0]!.length;
+      while (ci < rawClauses.length && rawClauses[ci]!.end <= mStart) ci += 1;
+      if (ci >= rawClauses.length) break;
+      if (rawClauses[ci]!.start >= mEnd) continue;
+      const first = ci;
+      let last = ci;
+      while (last + 1 < rawClauses.length && rawClauses[last + 1]!.start < mEnd) last += 1;
+      rawRanges.push([first, last]);
+    }
+  }
+  rawRanges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const claimRanges: Array<[number, number]> = [];
+  for (const [first, last] of rawRanges) {
+    if (claimRanges.length && first <= claimRanges[claimRanges.length - 1]![1]) {
+      claimRanges[claimRanges.length - 1]![1] = Math.max(claimRanges[claimRanges.length - 1]![1], last);
+    } else {
+      claimRanges.push([first, last]);
+    }
+  }
+  const claimClauses: ClaimClause[] = [];
+  for (const [first, last] of claimRanges) {
+    const sliceToks = toks.slice(rawClauses[first]!.tokStart, rawClauses[last]!.tokEnd);
+    const clauseText = norm.slice(rawClauses[first]!.start, rawClauses[last]!.end);
+    claimClauses.push({ sig: extractClaimSignature(sliceToks, clauseText), segs: segmentContentWords(sliceToks) });
+  }
+  if (!claimClauses.length && CLAIM.test(stripped)) {
+    claimClauses.push({ sig: extractClaimSignature(toks, stripped), segs: segmentContentWords(toks) });
+  }
+  return { claimClauses, allWords };
+}
+
+function hasCrossSegmentWordSwap(remClauses: readonly ClaimClause[], addClauses: readonly ClaimClause[], remAllWords: ReadonlySet<string>): boolean {
+  if (remClauses.length !== addClauses.length) return true;
+  for (let c = 0; c < addClauses.length; c++) {
+    const remSegs = remClauses[c]!.segs;
+    const addSegs = addClauses[c]!.segs;
+    if (remSegs.length !== addSegs.length) return true;
+    for (let j = 0; j < addSegs.length; j++) {
+      for (const w of addSegs[j]!) if (!remSegs[j]!.has(w) && remAllWords.has(w)) return true;
+    }
   }
   return false;
 }
 
 const sameSeq = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
-function linePairUnchanged(remLine: string, addLine: string): boolean {
-  const remToks = lexClaimLine(remLine.replace(NOT_CLAIM, ' '));
-  const addToks = lexClaimLine(addLine.replace(NOT_CLAIM, ' '));
-  const remSig = extractClaimSignature(remLine, remToks);
-  const addSig = extractClaimSignature(addLine, addToks);
-  if (!sameSeq(addSig, remSig)) return false;
-  if (addSig.length > 0 && hasCrossSegmentWordSwap(remToks, addToks)) return false;
+function lineAnalysesUnchanged(rem: LineAnalysis, add: LineAnalysis): boolean {
+  if (rem.claimClauses.length !== add.claimClauses.length) return false;
+  for (let c = 0; c < add.claimClauses.length; c++) {
+    if (!sameSeq(add.claimClauses[c]!.sig, rem.claimClauses[c]!.sig)) return false;
+  }
+  if (add.claimClauses.length > 0 && hasCrossSegmentWordSwap(rem.claimClauses, add.claimClauses, rem.allWords)) return false;
   return true;
+}
+
+function linePairUnchanged(remLine: string, addLine: string, isProsePath: boolean): boolean {
+  return lineAnalysesUnchanged(analyzeClaimLine(remLine, isProsePath), analyzeClaimLine(addLine, isProsePath));
 }
 
 const isSingleProseParagraph = (lines: readonly string[]): boolean => {
@@ -591,18 +807,23 @@ const isSingleProseParagraph = (lines: readonly string[]): boolean => {
 function blockClaimsUnchanged(block: DiffBlock, isProsePath: boolean): boolean {
   if (!block.removed.length) return false;
   if (block.removed.length <= block.added.length) {
-    const aligned = block.removed.every((rem, i) => linePairUnchanged(rem, block.added[i]!))
-      && block.added.slice(block.removed.length).every(extra => !CLAIM.test(extra.replace(NOT_CLAIM, ' ')) && extractClaimSignature(extra).length === 0);
+    const remAnalyses = block.removed.map(l => analyzeClaimLine(l, isProsePath));
+    const addAnalyses = block.added.slice(0, block.removed.length).map(l => analyzeClaimLine(l, isProsePath));
+    const aligned = remAnalyses.every((rem, i) => lineAnalysesUnchanged(rem, addAnalyses[i]!))
+      && block.added.slice(block.removed.length).every(extra => !CLAIM.test(extra.replace(NOT_CLAIM, ' ')) && analyzeClaimLine(extra, isProsePath).claimClauses.length === 0);
     if (aligned) {
-      if (block.removed.length > 1 && hasCrossSegmentWordSwap(
-        lexClaimLine(block.removed.join(' ').replace(NOT_CLAIM, ' ')),
-        lexClaimLine(block.added.join(' ').replace(NOT_CLAIM, ' ')),
-      )) return false;
+      if (block.removed.length > 1) {
+        const remBlockWords = new Set<string>();
+        for (const r of remAnalyses) for (const w of r.allWords) remBlockWords.add(w);
+        for (let i = 0; i < remAnalyses.length; i++) {
+          if (addAnalyses[i]!.claimClauses.length > 0 && hasCrossSegmentWordSwap(remAnalyses[i]!.claimClauses, addAnalyses[i]!.claimClauses, remBlockWords)) return false;
+        }
+      }
       return true;
     }
   }
   if (isProsePath && isSingleProseParagraph(block.removed) && isSingleProseParagraph(block.added)) {
-    return linePairUnchanged(block.removed.join(' '), block.added.join(' '));
+    return linePairUnchanged(block.removed.join(' '), block.added.join(' '), true);
   }
   return false;
 }
@@ -622,9 +843,11 @@ function blocksMatch(addedLines: readonly string[], fileBlocks: readonly DiffBlo
 /**
  * Added lines (path → lines) → whether the diff publishes numeric claims in prose or data files, and a fingerprint of
  * those claims and their files. When per-hunk change `blocks` are supplied, each block's added lines stay plain only
- * when every numeric-claim token (with its operator, bound, unit, rate, and claim keywords) matches the block's removed
- * lines in exact order without subject swaps — line-by-line or across a single reflowed prose paragraph. New, modified,
- * duplicated, swapped, reattributed, or cross-hunk-moved claims, as well as missing or mismatched `blocks`, fail closed.
+ * when every claim-bearing sentence/clause's ordered signature (numeric spans with operators, bounds, units, scale/rate,
+ * and polarity/statistic keywords) matches the block's removed lines in exact order without same-sentence or cross-clause
+ * subject swaps — line-by-line or across a single reflowed prose paragraph — while unrelated non-claim prose sentences on
+ * the same line do not invalidate an untouched claim sentence. New, modified, duplicated, swapped, reattributed, or
+ * cross-hunk-moved claims, as well as missing or mismatched `blocks`, fail closed.
  */
 export function scanNumbers(added: Record<string, readonly string[]>, blocks?: Record<string, readonly DiffBlock[]>): NumbersResult {
   const hits: string[] = [];
