@@ -1,5 +1,42 @@
 # Changelog
 
+## [1.111.3.0] - 2026-12-14
+
+**Unblocked zero-risk light code reviews with dedicated reliability prompts and decoupled exact-tree review stages.**
+
+- Fix the two-round branch review gate falsely refusing Step 11 adversarial and outside-voice continuation at round 2/2 when Step 9 and Step 11 share the same pass manifest on an unchanged reviewed tree, and stop Pass 1 post-fix review-log rows from being double-counted as two rounds when fixes commit before the pass finishes.
+
+- A verified citation fix in a human guide can now use its final review to check the whole correction against the original source. The reviewer must explicitly close the finding on the corrected commit. New claims, missing proof and risk changes do not qualify.
+
+**Keep finished reviews valid after clean base merges and plain documentation updates.**
+
+Verifying older clean reviews now accepts custom pass labels used consistently across a run and combined passes that record follow-up review judgments in their own file, while still refusing mixed labels, blocking findings, symlinks, or duplicate judge entries.
+
+- Fix Pass 2 review dispatch on open and draft pull requests falsely tripping the two-round review cap when open-PR history hydration feeds local current-run rounds back as `--prior-rounds`, and let branches recover automatically from historical zero-blocker `cap-refusal` stops once reconciled rounds are below the cap or a valid round is subsequently dispatched at the same revision.
+
+**Enforce a mechanical pre-PR two-round branch review cap, fail closed on unconsumed unmatched review starts, and keep review evidence bound to exact commit and tree hashes.**
+
+Shipping now stops when a review omits blocking findings or cannot be tied to the reviewed change. If an older clean review lost only its pass number or scope, you can verify the original evidence without running another review.
+
+- Cap Step 14.5 broad documentation audits at one pass per PR/ship cycle with bounded direct follow-up verification (`gstack-docs-candidate broad-cap`, `snapshot --verify-of`, and `verify-prompt`), and stop non-executable prose docs and non-billing review-ledger/round-cap code from falsely triggering `targeted (money)` or invalidating clean runtime targeted carries while preserving all real billing, auth, secret, security, data, and gate checks.
+
+The one-time workflow recovery window now applies only to v1.111.2.0. Publishing still requires a successful preview and separate approval.
+
+The release check can now read a preview log that contains terminal colors. It still requires the exact confirmation line from the successful preview.
+
+Removed the one-time early release option used for v1.111.2.0. The normal release schedule and waiting periods are unchanged.
+
+### Fixed
+- Unblocked zero-risk light code reviews that failed to complete under security-framed prompts by splitting zero-risk light diffs onto dedicated reliability and correctness checklists and briefs while keeping full-depth security prompts unchanged.
+- Tightened linear-time security risk detection across HTTP/server/socket handlers, auth/session/permission checks, cryptography, subprocess execution, SQL queries, deserialization, filesystem path boundaries, and hardcoded credentials so risk-bearing diffs deterministically escalate to full security review.
+
+- **Post-review stage verification across base merges and plain docs**: When all mandatory review stages verified clean on a committed tree and the branch later adds only a clean base merge (byte-identical PR diff) and/or plain human-facing documentation edits classified as `plain` by the shared `lib/ship-receipt-depth.ts` delta classifier, `gstack-review-scope summary` and `gstack-ship-receipt write` now accept the bound stages instead of refusing with `STAGE_RESUME_STALE_TREE`. Runtime code, tests, scripts, prompt/agent Markdown (`SKILL.md`, `AGENTS.md`, `*.tmpl`), configs, executable or symlinked docs, merge conflict resolutions that alter product code, docs edits with numeric/security/money/secret claims or bookkeeping tables, incomplete stages, open blockers, dirty working trees, unrelated branch trees, and single-stage `gstack-review-dispatch resume` all continue to fail closed.
+
+- **Mechanical pre-PR two-round review cap and exact-revision evidence retention**: Review dispatch (`gstack-review-plan`, `gstack-review-dispatch`, and `lib/capy-review-pass.js`) now tracks cumulative review rounds per branch in a durable ledger reconciled with the branch review log, stopping pre-PR `/gstack-ship` restarts with fresh `--run` IDs or repeated/cross-revision retries from commissioning a third automated review round without a terminal disposition (incomplete passes may retry at most once on the exact same revision, while non-round post-loop `targeted` passes stay admitted). Unconsumed review starts not bound to a recorded round fail closed (`AMBIGUOUS_REVIEW_START`) on new dispatches and unrelated manifests while allowing the original matching pass manifest to resume. Valid review evidence stays bound strictly to exact `HEAD` commit and `HEAD^{tree}` (plus working tree hash) so edits invalidate prior clean credit without resetting round counts, while unresolved blockers at the cap emit structured `PR_ROUND_CAP` / `STOP_RECORD` escalation, warn on stderr (`REVIEW_CAP_STOP:`, exit 0) while merging cap blockers in `gstack-review-scope summary`, and fail closed across `gstack-ship-receipt write`/`verify` and `gstack-ship-queue ready` until human disposition.
+
+### Added
+- Added exact-tree review stage tracking, bounded single-stage resume (`gstack-review-dispatch stage-status` and `resume`), and ship-receipt refusal on incomplete or stale mandatory stages (`RECEIPT_REVIEW_INCOMPLETE`, `STAGE_RESUME_STALE_TREE`).
+
 ## [1.111.2.0] - 2026-12-13
 
 Scoped `/gstack-ship` outside-voice briefs for docs-only diffs and added a fail-closed pre-dispatch incompatibility stop path. Pure documentation diffs (`REVIEW_CLASS: docs`, `runtime_lines=0`, no security or doc-credential triggers) now receive a hash-locked technical-documentation verification prompt while keeping mandatory cross-family review intact and leaving code and security-triggered diffs on the full defensive-security prompt. Pre-dispatch prompt incompatibility is now tracked distinctly from post-dispatch returned refusals across `gstack-review-dispatch` and `gstack-ship-receipt`, leaving review incomplete, refusing valid ship receipts, and recording local blocked stops with an explicit `next_action` instead of failing with `STOP_UNBOUND`.
