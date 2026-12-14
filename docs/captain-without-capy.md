@@ -49,7 +49,7 @@ crew/bin/gstack-crew start \
   --prompt "Add exponential backoff to token refresh and cover it with unit tests."
 ```
 
-Local `--harness codex --model gpt-6.3-astra` lanes run on a real Codex execution host with `model_reasoning_effort="high"` pinned (failing closed with `HARNESS_NOT_FOUND` when `codex` is absent rather than silently swapping), matching the bounded-bug route in [model-policy.md](model-policy.md#task-class-routing-defaults). To launch in the background so your shell returns immediately, add `--detach`:
+Local `--harness codex --model gpt-6.3-astra` lanes run on a real Codex execution host with `model_reasoning_effort="high"` pinned (failing closed with `HARNESS_NOT_FOUND` when `codex` is absent rather than silently swapping), matching the explicit local Codex execution host route in [model-policy.md](model-policy.md#task-class-routing-defaults). To launch in the background so your shell returns immediately, add `--detach`:
 
 ```bash
 crew/bin/gstack-crew start \
