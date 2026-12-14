@@ -200,7 +200,7 @@ exclusive-fixture shard, and a `--ci-verify` aggregate. CI shards still run on
 independent machines without ordering unrelated jobs. Three workflow-level
 constants in `free-tests.yml` set that size for every event: `FREE_SUITE_RUNNER`
 (`ubuntu-24.04`), `FREE_SUITE_SHARDS` (`'10'`) and `FREE_SUITE_JOBS`
-(`'3'`, the [sub-shards](#sub-shards-inside-one-ci-job) each shard runs side by
+(`'4'`, the [sub-shards](#sub-shards-inside-one-ci-job) each shard runs side by
 side), which `free-plan` resolves into the shards' runner, shard count and plan.
 GSTA-203 first chose 10 × `ubicloud-standard-8` at k = 4 by a 3-run A/B against
 20 × `ubicloud-standard-4` at k = 1 (the PR that set them has the table). GST-3303
@@ -212,8 +212,9 @@ on 16 cores, shard jobs took 2.6 min p50 against 4.4 on 8 cores, but a whole run
 only went from 6.2 to 5.8 min p50, because the macOS jobs and the final aggregate
 job set the finish, while a run's Ubicloud cost went from $0.23 to $0.31 p50.
 In December 2026, `Free Tests` moved to GitHub-hosted `ubuntu-24.04` (4 vCPU,
-16 GB RAM, free for public repositories) at 10 shards and k = 3 to stay inside
-the 20-job public concurrency cap while removing per-PR runner spend.
+16 GB RAM, free for public repositories) at 10 shards and k = 3 (then k = 4 with
+stratified seeded/unseeded duration packing) to saturate all 4 vCPUs while
+staying inside the 20-job public concurrency cap at zero per-PR runner spend.
 A `workflow_dispatch` run may
 override them with `free_runner` (`ubuntu-24.04` or `ubicloud-standard-2`, `-4`, `-8` or `-16`),
 `free_shards` (1–40) and `free_jobs` (1–8) for runner-sizing experiments only;
