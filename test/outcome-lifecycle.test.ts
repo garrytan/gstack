@@ -170,6 +170,12 @@ describe('Replay Fixture 1: high-value abstraction capped at 2/2 with blocking r
     }
     const freshGate = evaluateDispatchGate(fx.repo, fx.env, { kind: 'pass', base: 'main', nextStep: 'full' });
     expect(freshGate?.allowed).toBe(true);
+
+    // Same retired branch name carrying rejected tree/patch on a fresh machine (no review-rounds/) still blocks
+    fx.git('checkout', '-q', 'feat/relay-v1');
+    const sameBranchGuard = checkOutcomeDispatchGuard(fx.repo, fx.env, { branch: 'feat/relay-v1', head: badHead, tree: badTree }, { base: 'main' });
+    expect(sameBranchGuard.blocked).toBe(true);
+    if (sameBranchGuard.blocked) expect(sameBranchGuard.code).toBe('OUTCOME_CAP_RESET_REFUSED');
   }, 30_000);
 });
 
@@ -192,6 +198,22 @@ describe('Replay Fixture 2: planning/architecture revision blocked on boundary',
     expect(rec.record.parent_state).toBe('open');
     expect(rec.record.outcome_status).toBe('temporarily_blocked');
     expect(rec.record.revision.head).toBe('plan-only');
+
+    // A code-level temporarily_blocked outcome defaults to rounds=0 and does not falsely block resuming on a fresh branch
+    const bh = fx.commit('queue.ts', 'export const q = 1;\n', 'blocked draft');
+    const bt = fx.git('rev-parse', 'HEAD^{tree}');
+    const codeBlocked = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OUTCOME-PLAN-203',
+      status: 'temporarily_blocked',
+      path: 'path_b_reproducer_retry',
+      owner: 'Architecture Lead',
+      checkpoint: FUTURE_CP,
+      evidence: `${bh}:blocked-on-upstream-api`,
+      base: 'main',
+    }, NOW);
+    expect('code' in codeBlocked).toBe(false);
+    if (!('code' in codeBlocked)) expect(codeBlocked.record.revision.rounds).toBe(0);
+    expect(checkOutcomeDispatchGuard(fx.repo, fx.env, { branch: 'feat/resume-queue', head: bh, tree: bt }, { base: 'main' }).blocked).toBe(false);
 
     // Silent shelving without rationale/authority/words/dead-end refused
     const silentClose = recordOutcome(fx.repo, fx.env, {

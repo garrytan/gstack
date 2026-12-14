@@ -227,5 +227,10 @@ describe.skipIf(process.platform === 'win32')('gstack-approvals outcome & dispat
       'stop', '--run', 'cli-run-pa', '--since', '2026-01-01T00:00:00Z', '--parent-outcome', 'bad outcome with spaces',
     ]);
     expect(badStop.status).not.toBe(0);
+
+    // show refuses invalid/traversal --parent with exit 2 (OUTCOME_RECORD_INVALID)
+    const badShow = fx.runBin('gstack-approvals', ['outcome', 'show', '--parent', '../escape']);
+    expect(badShow.status).toBe(2);
+    expect(badShow.stderr).toContain('OUTCOME_RECORD_INVALID');
   }, 30_000);
 });

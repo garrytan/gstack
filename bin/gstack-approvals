@@ -33,7 +33,7 @@ import { resultLine } from '../lib/result-codes';
 import { parsePlanLine, publicPlanLine, resolvePlan } from '../lib/plan-record';
 import { TEST_LANE_EXCEPTION_SCOPE, testLaneExceptionRow } from '../lib/test-lane-exception';
 import { GATE_DISPOSITION_SCOPE, GATE_SOURCE, gateDispositionRow, gateDispositions, gateDispositionText, ONE_LINE, recordGateDisposition, validGateId } from '../lib/gate-dispositions';
-import { checkOutcomeRetry, readOutcomeRows, recordOutcome } from '../lib/outcome-lifecycle';
+import { checkOutcomeRetry, locateOutcome, readOutcomeRows, recordOutcome } from '../lib/outcome-lifecycle';
 
 const HELP = `gstack-approvals — the per-thread approval record (capy/skill/gstack/captain.md)
 
@@ -178,6 +178,8 @@ function runOutcome(argv: string[]): number {
   if (sub === 'show') {
     const parentId = (flags['--parent'] ?? '').trim();
     if (!parentId) return fail('outcome show', { code: 'OUTCOME_RECORD_INVALID', message: 'show needs --parent <id>' });
+    const loc = locateOutcome(cwd, env, parentId);
+    if ('code' in loc) return fail('outcome show', loc);
     const rows = readOutcomeRows(cwd, env, parentId);
     const latest = rows.at(-1) ?? null;
     if (json) process.stdout.write(JSON.stringify({ parent_outcome_id: parentId, parent_state: latest?.parent_state ?? 'none', latest, rows }) + '\n');

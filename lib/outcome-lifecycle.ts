@@ -199,7 +199,7 @@ export function recordOutcome(cwd: string, env: Env, input: OutcomeInput, now = 
   if (!evidence || PLACEHOLDER.test(evidence) || !ONE_LINE.test(evidence) || evidence.length > 300) return err('OUTCOME_RECORD_INVALID', '--evidence must name a preserved commit, reproducer, failing test, or report ref');
   const optErr = optLine('mechanism', input.mechanism) ?? optLine('next-step', input.nextStep) ?? optLine('writeup', input.writeup);
   if (optErr) return optErr;
-  const rev = captureRevisionFingerprint(cwd, { stopKind: input.stopKind, base: input.base, branch: input.branch, rounds: input.rounds, cap: input.cap, stopRun: input.stopRun, prNumber: input.prNumber });
+  const rev = captureRevisionFingerprint(cwd, { stopKind: input.stopKind, base: input.base, branch: input.branch, rounds: input.rounds ?? (status === 'temporarily_blocked' ? 0 : 2), cap: input.cap, stopRun: input.stopRun, prNumber: input.prNumber });
   if ('code' in rev) return rev;
   const existing = readOutcomeRows(cwd, env, parentId), parent_state = status === 'objective_invalidated' ? 'closed' : 'open';
   if (parent_state === 'open' && existing.at(-1)?.parent_state === 'closed') return err('OUTCOME_DEAD_END_UNMET', `parent outcome ${parentId} is closed (objective_invalidated); cannot add open states without explicit owner reopen`);
@@ -216,7 +216,7 @@ export function recordOutcome(cwd: string, env: Env, input: OutcomeInput, now = 
       if (priorA.some(r => (r.target_head ?? r.revision.head) !== target_head)) return err('OUTCOME_PATH_A_EXHAUSTED', `branch ${rev.branch} already used its single Path A surgical finish (${(priorA[0]!.target_head ?? priorA[0]!.revision.head).slice(0, 12)}); retire the PR and take Path B or Path C`);
     }
   } else { const c = validateClosure(cwd, input, existing); if ('code' in c) return c; closure = c; }
-  const secretHit = scanFields({ parentId, owner, evidence, mechanism: input.mechanism, nextStep: input.nextStep, rationale: closure?.rationale, authority: closure?.authority, words: closure?.words, writeup: input.writeup });
+  const secretHit = scanFields({ parentId, branch: rev.branch, owner, evidence, mechanism: input.mechanism, nextStep: input.nextStep, rationale: closure?.rationale, authority: closure?.authority, words: closure?.words, writeup: input.writeup });
   if (secretHit) return secretHit;
   const id = 'o-' + createHash('sha256').update([parentId, status, forkPath, owner, evidence, rev.branch, rev.head, target_head ?? '', closure?.rationale ?? '', input.mechanism ?? ''].join('\u0000')).digest('hex').slice(0, 12);
   const record: OutcomeRecord = { schema_version: 1, id, recorded_at: now.toISOString(), parent_outcome_id: parentId, outcome_status: status, parent_state, path: forkPath, named_owner: owner, ...(next_checkpoint_utc ? { next_checkpoint_utc } : {}), preserved_evidence_ref: evidence, ...(input.mechanism?.trim() ? { mechanism: input.mechanism.trim() } : {}), ...(input.nextStep?.trim() ? { next_step: input.nextStep.trim() } : {}), ...(target_head ? { target_head } : {}), ...(input.writeup?.trim() ? { writeup_ref: input.writeup.trim() } : {}), ...(closure ?? {}), revision: rev };
@@ -262,7 +262,7 @@ export function checkOutcomeDispatchGuard(cwd: string, env: Env, rev: { branch: 
       return { blocked: true, code: 'OUTCOME_PATH_A_EXHAUSTED', reason, lines: [reason, `STOP_RECORD: branch=${rev.branch} head=${rev.head} tree=${rev.tree} reason=OUTCOME_PATH_A_EXHAUSTED`, `OUTCOME_NEXT: Path B (retire PR + reproducer-first retry via gstack-approvals outcome check-retry --parent ${priorA[0]!.parent_outcome_id}) | Path C (explicit close via gstack-approvals outcome close)`] };
     }
   }
-  const otherStopped = outcomes.filter(r => r.revision.head !== 'plan-only' && r.revision.branch !== rev.branch && (r.outcome_status === 'implementation_rejected' || r.revision.rounds >= r.revision.cap));
+  const otherStopped = outcomes.filter(r => r.revision.head !== 'plan-only' && (r.outcome_status === 'implementation_rejected' || (r.outcome_status !== 'temporarily_blocked' && r.revision.rounds >= r.revision.cap)) && (r.revision.branch !== rev.branch || r.path !== 'path_a_ruled_finish'));
   let liveFp: RevisionFingerprint | null = null;
   for (const r of otherStopped) {
     let matched = SHA40.test(r.revision.tree) && r.revision.tree.toLowerCase() === rev.tree.toLowerCase();
