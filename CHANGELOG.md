@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.111.6.0] - 2026-12-14
+
+- **Faster, better-balanced Free Tests CI shards and cache hygiene.** `packShardsByDuration` now uses stratified packing for Linux/sub-shard runs (keeping joint LPT for budget-bounded Windows plans), `free-tests.yml` runs 4 sub-shards per 4-vCPU `ubuntu-24.04` runner, PR runs restore the shared `linux-bun` cache read-only (saving only on `main` pushes to avoid evicting Playwright and apt caches), offline `dpkg` installs pass `--force-unsafe-io`, and cached-package shards skip redundant `apt-get install` after verifying all required packages and binaries are present.
+
+- **Pre-gate diff guard now warns when a pull request runs a subprocess once per item in a loop:** New or edited loops and concurrent `Promise.all` / worker-pool batches that invoke a subprocess sink directly, through a 1–2 hop same-file wrapper, or via an injected `git`/`gh` runner now surface an advisory warning naming the line, call chain, and a batching alternative (such as `git cat-file --batch --buffer`) without blocking merge. Small fixed-length or retry loops, test files, batched single invocations, and lines waived with `diff-guard-ok: <reason>` pass without warnings.
+
+- **Carry post-review changelog fragments across ship receipts without version bumps**: In repositories using `changelog_fragments` where PRs do not bump a version file, adding or updating a valid flat `changelog.d/*.md` fragment after review now carries cleanly across ship receipts when the product diff is unchanged, matching `gstack-ship-release` metadata routing—while keeping secret and credential scanning active and continuing to fail closed on symlinks, executables, gitlinks, shebangs, path traversal, invalid or already-landed fragments, and accompanying code, prompt, or non-metadata docs changes.
+
+- **Decoupled scheduled release gates and release cuts from concurrent main merges.** Reconcile open release gates before selecting new work (even with `--sha`), gate only positively verified release-stamp commits when `changelog_fragments` is configured, validate and check out pinned `expected_sha` revisions across every `evals.yml` job, and reject unstamped release candidates carrying `changelog.d/*.md` fragments fail-closed in `release-cut`.
+
+- **Match quarantined review reruns and multi-bullet non-blocking notes**: Fix review stage tracking so quarantined rerun readers (`<reader>#2`) match completed attempt-2 results without accepting voided, quarantined, or missing runs; and fix multi-bullet finding parsing so non-blocking `FIXABLE` notes with `Severity: Low` and `Blocks: no` stay a single non-blocking item (including safe hash-verified reconciliation for already-saved review runs) while keeping genuine blocking findings strictly enforced.
+
+- Fix six false two-round review cap lockouts during `/gstack-ship`: allow fully ruled-dispositioned round-2 passes to advance to Step 11 voices and write a ship receipt, normalize non-canonical `--pass` IDs and deduplicate single-round stub history, avoid counting zero-reader pre-dispatch aborts or cancelled zero-reader passes, honor an explicitly authorized read-only final verification pass without adding fix-round churn, and prevent stopped or commit-moved review rows from stealing historical voice blockers.
+
 ## [1.111.5.0] - 2026-12-14
 
 - **Do not burn the one-pass broad docs audit cap on stale or uncompleted attempts**: `gstack-docs-candidate result` now verifies that a broad documentation audit echoed a spawned session marker, actually reviewed documentation when blocked, and still matches its Prepare snapshot (unchanged HEAD/index and changed paths equal to `files_updated`) before recording broad-audit completion—preventing stale-input or missing-marker attempts from falsely triggering `DOCS_BROAD_AUDIT_CAP_REACHED` or forcing Attempt 2 into narrow `--verify-of` verification instead of a fresh broad re-audit.
