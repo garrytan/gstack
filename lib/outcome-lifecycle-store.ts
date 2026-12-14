@@ -30,7 +30,7 @@ export const OUTCOME_NEXT_CUE = 'OUTCOME_NEXT: record parent disposition with gs
 
 export interface RevisionFingerprint {
   branch: string; head: string; tree: string; product_patch_id: string; full_patch_id?: string;
-  rounds: number; cap: number; stop_run?: string; pr_number?: number;
+  base_ref?: string; rounds: number; cap: number; stop_run?: string; pr_number?: number;
 }
 export interface OutcomeRecord {
   schema_version: 1; id: string; recorded_at: string; parent_outcome_id: string; outcome_status: OutcomeStatus;
@@ -38,6 +38,7 @@ export interface OutcomeRecord {
   preserved_evidence_ref: string; mechanism?: string; next_step?: string; target_head?: string; rationale?: string;
   authority?: string; words?: string; owner_ref?: string; dead_end_condition?: DeadEndCondition; writeup_ref?: string;
   revision: RevisionFingerprint;
+  stopped_revision?: RevisionFingerprint;
 }
 export interface OutcomeLocation {
   file: string; mirror?: string; read_also: string[]; dir: string; mirrorDir?: string; readAlsoDirs: string[];
@@ -45,7 +46,7 @@ export interface OutcomeLocation {
 }
 export interface OutcomeInput {
   parentId: string; status: string; path: string; owner: string; checkpoint?: string; evidence: string;
-  mechanism?: string; nextStep?: string; targetHead?: string; rationale?: string; authority?: string;
+  mechanism?: string; nextStep?: string; targetHead?: string; stoppedHead?: string; rationale?: string; authority?: string;
   words?: string; ownerRef?: string; deadEnd?: string; writeup?: string;
   stopKind?: 'code' | 'plan'; stopRun?: string; prNumber?: number; rounds?: number; cap?: number; base?: string; branch?: string;
 }
@@ -71,7 +72,8 @@ const EPOCH_SEC = '(?:1[5-9]\\d{8}|2\\d{9})';
 const SESSION_RUN_ID = new RegExp(`^\\d{1,7}-${EPOCH_SEC}-(?:[0-9a-f]{8}|\\d{1,8})$`, 'i');
 const PR_SHA_RUN_ID = /^[1-9]\d*-[0-9a-f]{7,12}$/i;
 const SHIP_DATE_RUN_ID = /^ship-[1-9]\d*-\d{8}(?:-[A-Za-z0-9]{1,16})?$/i;
-const MINTED_AUTOPLAN_ID = /^[A-Za-z0-9._-]{1,64}-(\d{14}|\d{4}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])-(?:[01]\d|2[0-3])[0-5]\d[0-5]\d)$/;
+const COMPACT_TS = '(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])(?:[01]\\d|2[0-3])[0-5]\\d[0-5]\\d';
+const MINTED_AUTOPLAN_ID = new RegExp(`^[A-Za-z0-9._-]{1,64}-(${COMPACT_TS}|(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])-(?:[01]\\d|2[0-3])[0-5]\\d[0-5]\\d)$`);
 const OWNER_REF_TIME = new RegExp(`^(?:${EPOCH_SEC}(?:\\d{3})?|\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d{1,9})?)?(?:Z|[+-]\\d{2}:?\\d{2})?)$`);
 const COMMIT_SHA_RE = /(?:(?:^|[^\w-])(?:commit|head|tree|sha|rev|revision)[=: ]+|(?:^|[\s(\[])[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@)([0-9a-f]{12,64})(?=$|[\s:,;)\]])|^([0-9a-f]{12})(?=:)|\b([0-9a-f]{40,64})\b/gi;
 const LEDGER_REPAIR_DOC = 'crew/docs/troubleshooting.md#outcome-ledger-repair';
@@ -117,7 +119,7 @@ function safeDigitSpans(field: string, v: string): SafeSpan[] {
     const m = MINTED_AUTOPLAN_ID.exec(v);
     if (m?.[1]) {
       const ts = m[1];
-      return [{ from: v.length - ts.length, to: v.length, allowCard: /^\d{14}$/.test(ts) }];
+      return [{ from: v.length - ts.length, to: v.length, allowCard: false }];
     }
   }
   if (field === 'ownerRef' && OWNER_REF.test(v)) {
@@ -181,10 +183,23 @@ const isNonEmptyStr = (v: unknown): v is string => typeof v === 'string' && v.tr
 const isOptStr = (v: unknown): boolean => v === undefined || typeof v === 'string';
 const isNonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
 
+function isValidRevisionFingerprint(v: unknown): v is RevisionFingerprint {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+  const rev = v as Record<string, unknown>;
+  if (!isNonEmptyStr(rev.branch) || !isNonEmptyStr(rev.head) || !isNonEmptyStr(rev.tree) || !isNonEmptyStr(rev.product_patch_id)) return false;
+  if (rev.head !== 'plan-only' && (!SHA40.test(rev.head) || !SHA40.test(rev.tree))) return false;
+  if (!isOptStr(rev.full_patch_id) || !isOptStr(rev.base_ref) || !isOptStr(rev.stop_run)) return false;
+  if (rev.pr_number !== undefined && !isNonNegInt(rev.pr_number)) return false;
+  if (!isNonNegInt(rev.rounds) || !isNonNegInt(rev.cap)) return false;
+  return true;
+}
+
+export const recordRevisions = (r: OutcomeRecord): RevisionFingerprint[] =>
+  r.stopped_revision && r.stopped_revision.head !== 'plan-only' ? [r.revision, r.stopped_revision] : [r.revision];
+
 export function isValidOutcomeRecord(r: unknown): r is OutcomeRecord {
   if (!r || typeof r !== 'object' || Array.isArray(r)) return false;
   const o = r as Record<string, unknown>;
-  const rev = o.revision as Record<string, unknown> | undefined;
   if (o.schema_version !== 1) return false;
   if (!isNonEmptyStr(o.id) || !isNonEmptyStr(o.recorded_at) || !isNonEmptyStr(o.parent_outcome_id)) return false;
   if (!isNonEmptyStr(o.named_owner) || !isNonEmptyStr(o.preserved_evidence_ref)) return false;
@@ -198,12 +213,8 @@ export function isValidOutcomeRecord(r: unknown): r is OutcomeRecord {
   if (!isOptStr(o.rationale) || !isOptStr(o.authority) || !isOptStr(o.words) || !isOptStr(o.owner_ref)) return false;
   if (!isOptStr(o.dead_end_condition) || !isOptStr(o.writeup_ref)) return false;
   if (typeof o.target_head === 'string' && !SHA40.test(o.target_head)) return false;
-  if (!rev || typeof rev !== 'object' || Array.isArray(rev)) return false;
-  if (!isNonEmptyStr(rev.branch) || !isNonEmptyStr(rev.head) || !isNonEmptyStr(rev.tree) || !isNonEmptyStr(rev.product_patch_id)) return false;
-  if (rev.head !== 'plan-only' && (!SHA40.test(rev.head) || !SHA40.test(rev.tree))) return false;
-  if (!isOptStr(rev.full_patch_id) || !isOptStr(rev.stop_run)) return false;
-  if (rev.pr_number !== undefined && !isNonNegInt(rev.pr_number)) return false;
-  if (!isNonNegInt(rev.rounds) || !isNonNegInt(rev.cap)) return false;
+  if (!isValidRevisionFingerprint(o.revision)) return false;
+  if (o.stopped_revision !== undefined && !isValidRevisionFingerprint(o.stopped_revision)) return false;
   return true;
 }
 
@@ -596,7 +607,7 @@ export function captureRevisionFingerprint(
   }
   return {
     branch, head, tree, product_patch_id, ...(full_patch_id ? { full_patch_id } : {}),
-    rounds: opts.rounds ?? 2, cap: opts.cap ?? 2,
+    base_ref: resolvedBase, rounds: opts.rounds ?? 2, cap: opts.cap ?? 2,
     ...(opts.stopRun ? { stop_run: opts.stopRun } : {}), ...(opts.prNumber !== undefined ? { pr_number: opts.prNumber } : {}),
   };
 }
@@ -681,4 +692,57 @@ export function isCleanBaseMergeDescendant(
   const fH = patchId(repoRoot, mbH, resolvedHead, ['.']);
   if (typeof fT !== 'string' || typeof fH !== 'string' || fT !== fH) return no('full branch patch changed across base merge');
   return { ok: true };
+}
+
+/** Read the latest cap-stopped or reviewed commit SHA for a branch from its review-rounds ledger, if present. */
+export function latestStoppedHeadOnBranch(cwd: string, env: Env, branch: string): string | undefined {
+  if (isSyntheticBranch(branch)) return undefined;
+  try {
+    const stateRoot = resolveStateRoot(env);
+    const slug = resolveOutcomeSlug(stateRoot, cwd, env, false);
+    const file = path.join(stateRoot, 'projects', slug, 'review-rounds', branchKey(branch) + '.json');
+    if (!fs.existsSync(file)) return undefined;
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as { stops?: Array<{ head?: string }>; rounds?: Array<{ head?: string }> };
+    for (const list of [raw.stops, raw.rounds]) {
+      if (!Array.isArray(list)) continue;
+      for (let i = list.length - 1; i >= 0; i--) {
+        const h = list[i]?.head?.trim();
+        if (h && SHA40.test(h)) return h.toLowerCase();
+      }
+    }
+  } catch { /* best-effort lookup */ }
+  return undefined;
+}
+
+export function resolveBaseCommitCached(repoRoot: string, baseName: string | undefined, cache: Map<string, string | undefined>): string | undefined {
+  const key = baseName ?? '__default__';
+  if (cache.has(key)) return cache.get(key);
+  const info = resolveOutcomeBase(repoRoot, baseName);
+  const commit = 'code' in info ? undefined : info.baseCommit;
+  cache.set(key, commit);
+  return commit;
+}
+
+export function guardBaseNotStopped(
+  repoRoot: string | null,
+  resolvedBase: string | undefined,
+  baseCommit: string | undefined,
+  stoppedRows: readonly OutcomeRecord[],
+  baseCache: Map<string, string | undefined>,
+): RecordError | null {
+  if (!repoRoot || !resolvedBase || !stoppedRows.length) return null;
+  for (const r of stoppedRows) {
+    if (r.revision.head === 'plan-only') continue;
+    if (r.revision.branch === resolvedBase) {
+      return outcomeErr('OUTCOME_CAP_RESET_REFUSED', `--base ${resolvedBase} names a stopped or closed branch (parent=${r.parent_outcome_id}); rebase onto the repository base instead`);
+    }
+    if (!baseCommit) continue;
+    const rBase = resolveBaseCommitCached(repoRoot, r.revision.base_ref, baseCache);
+    if (rBase && rBase === baseCommit) continue;
+    const heads = [...recordRevisions(r).map(rv => rv.head), ...(r.target_head ? [r.target_head] : [])];
+    if (heads.some(h => isUnmergedAncestor(repoRoot, rBase, h, baseCommit))) {
+      return outcomeErr('OUTCOME_CAP_RESET_REFUSED', `--base ${resolvedBase} descends from unmerged stopped/closed revision ${r.revision.head.slice(0, 12)} on ${r.revision.branch} (parent=${r.parent_outcome_id})`);
+    }
+  }
+  return null;
 }

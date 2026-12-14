@@ -9,76 +9,23 @@ import type { Env, RecordError } from './approval-record';
 import { ONE_LINE } from './gate-dispositions';
 import { isGstackActor, openShipRun, OWNER_REF, OWNER_REF_SHAPE } from './ruled-notes';
 import {
-  CAP_FORK_PATHS,
-  DEAD_END_KINDS,
-  OUTCOME_STATUSES,
-  SHA40,
-  SHA_ARG,
-  STOP_RUN_RE,
-  appendOutcomeLocal,
-  captureRevisionFingerprint,
-  effectiveLatestOutcome,
-  effectiveParentState,
-  gitOut,
-  hasRepoOutcomes,
-  isAncestorCommit,
-  isCleanBaseMergeDescendant,
-  isOutcomeClosed,
-  isSafeGitArg,
-  isSyntheticBranch,
-  isUnmergedAncestor,
-  listRepoOutcomesStrict,
-  locateOutcome,
-  locateOutcomesRoot,
-  outcomeErr,
-  outcomesDirSignature,
-  readJsonlStrict,
-  readOutcomeRowsFromLoc,
-  readOutcomeRowsStrict,
-  resolveOutcomeBase,
-  samePatchFingerprint,
-  scanOutcomeFields,
-  withOutcomeWriteLocks,
-  writeMirrorAtomic,
-  type CapForkPath,
-  type DeadEndCondition,
-  type OutcomeDispatchGuard,
-  type OutcomeDispatchGuardOpts,
-  type OutcomeInput,
-  type OutcomeLocation,
-  type OutcomeRecord,
-  type OutcomeStatus,
-  type RevisionFingerprint,
+  CAP_FORK_PATHS, DEAD_END_KINDS, OUTCOME_STATUSES, SHA40, SHA_ARG, STOP_RUN_RE,
+  appendOutcomeLocal, captureRevisionFingerprint, gitOut, guardBaseNotStopped,
+  isAncestorCommit, isCleanBaseMergeDescendant, isOutcomeClosed, isSafeGitArg,
+  isSyntheticBranch, isUnmergedAncestor, latestStoppedHeadOnBranch, listRepoOutcomesStrict,
+  locateOutcome, outcomeErr, readJsonlStrict, readOutcomeRowsFromLoc, readOutcomeRowsStrict,
+  recordRevisions, resolveBaseCommitCached, resolveOutcomeBase, samePatchFingerprint,
+  scanOutcomeFields, withOutcomeWriteLocks, writeMirrorAtomic,
+  type CapForkPath, type DeadEndCondition, type OutcomeDispatchGuard, type OutcomeDispatchGuardOpts,
+  type OutcomeInput, type OutcomeLocation, type OutcomeRecord, type OutcomeStatus, type RevisionFingerprint,
 } from './outcome-lifecycle-store';
-
 export {
-  CAP_FORK_PATHS,
-  DEAD_END_KINDS,
-  OUTCOME_NEXT_CUE,
-  OUTCOME_STATUSES,
-  captureRevisionFingerprint,
-  effectiveLatestOutcome,
-  effectiveParentState,
-  hasRepoOutcomes,
-  isCleanBaseMergeDescendant,
-  isOutcomeClosed,
-  isSyntheticBranch,
-  listRepoOutcomesStrict,
-  locateOutcome,
-  locateOutcomesRoot,
-  outcomesDirSignature,
-  readOutcomeRowsStrict,
-  resolveOutcomeBase,
-  samePatchFingerprint,
-  type CapForkPath,
-  type DeadEndCondition,
-  type OutcomeDispatchGuard,
-  type OutcomeDispatchGuardOpts,
-  type OutcomeInput,
-  type OutcomeLocation,
-  type OutcomeRecord,
-  type OutcomeStatus,
-  type RevisionFingerprint,
+  CAP_FORK_PATHS, DEAD_END_KINDS, OUTCOME_NEXT_CUE, OUTCOME_STATUSES, captureRevisionFingerprint,
+  effectiveLatestOutcome, effectiveParentState, hasRepoOutcomes, isCleanBaseMergeDescendant,
+  isOutcomeClosed, isSyntheticBranch, listRepoOutcomesStrict, locateOutcome, locateOutcomesRoot,
+  outcomesDirSignature, readOutcomeRowsStrict, recordRevisions, resolveOutcomeBase, samePatchFingerprint,
+  type CapForkPath, type DeadEndCondition, type OutcomeDispatchGuard, type OutcomeDispatchGuardOpts,
+  type OutcomeInput, type OutcomeLocation, type OutcomeRecord, type OutcomeStatus, type RevisionFingerprint,
 } from './outcome-lifecycle-store';
 
 const PLACEHOLDER = /^(none|n\/a|na|tbd|todo|unassigned|unknown|-+)$/i;
@@ -100,8 +47,14 @@ function validCheckpoint(raw: string | undefined, now: Date): string | RecordErr
   return new Date(ts).toISOString();
 }
 
-function countDistinctFailedMechanisms(existing: readonly OutcomeRecord[], closeStopKind?: 'code' | 'plan'): number {
-  const hasCodeGoal = closeStopKind !== 'plan' || existing.some(r => r.outcome_status === 'implementation_rejected' && r.revision.head !== 'plan-only');
+function countDistinctFailedMechanisms(
+  existing: readonly OutcomeRecord[],
+  closeStopKind?: 'code' | 'plan',
+  closeIsPlanOnly = false,
+): number {
+  const hasCodeGoal = closeStopKind === 'code'
+    || (!closeIsPlanOnly && closeStopKind !== 'plan')
+    || existing.some(r => r.outcome_status === 'implementation_rejected' && r.revision.head !== 'plan-only');
   const accepted: OutcomeRecord[] = [];
   const seenMechanisms = new Set<string>();
   const seenPlanEvidence = new Set<string>();
@@ -127,6 +80,7 @@ function validateClosure(
   cwd: string,
   input: OutcomeInput,
   existing: readonly OutcomeRecord[],
+  closeIsPlanOnly: boolean,
 ): RecordError | { rationale: string; authority: string; words: string; owner_ref?: string; dead_end_condition: DeadEndCondition } {
   const rationale = (input.rationale ?? '').trim(), authority = (input.authority ?? '').trim(), words = (input.words ?? '').trim(), deadEnd = (input.deadEnd ?? '').trim(), ownerRef = input.ownerRef?.trim();
   if (!rationale || PLACEHOLDER.test(rationale) || !ONE_LINE.test(rationale) || rationale.length > 500) return outcomeErr('OUTCOME_ABANDON_UNAPPROVED', 'Path C / objective_invalidated requires a concrete one-line --rationale (<= 500 chars)');
@@ -139,7 +93,7 @@ function validateClosure(
     return outcomeErr('OUTCOME_ABANDON_UNAPPROVED', `--dead-end must be ${DEAD_END_KINDS.join('|')} or superseded_by:<other-id>`);
   }
   if (deadEnd === 'two_failed_mechanisms') {
-    const distinct = countDistinctFailedMechanisms(existing, input.stopKind);
+    const distinct = countDistinctFailedMechanisms(existing, input.stopKind, closeIsPlanOnly);
     if (distinct < 2) return outcomeErr('OUTCOME_DEAD_END_UNMET', `--dead-end two_failed_mechanisms requires >= 2 distinct non-empty rejected mechanisms in the outcome ledger (found ${distinct})`);
   }
   return { rationale, authority, words, ...(ownerRef ? { owner_ref: ownerRef } : {}), dead_end_condition: deadEnd as DeadEndCondition };
@@ -158,11 +112,18 @@ function resolvePathATargetHead(cwd: string, input: OutcomeInput): string | Reco
   }
   const repoRoot = gitOut(cwd, ['rev-parse', '--show-toplevel']);
   if (!repoRoot) return outcomeErr('OUTCOME_RECORD_INVALID', 'path_a_ruled_finish must run inside a git repository');
+  const baseInfo = resolveOutcomeBase(repoRoot, input.base);
+  if ('code' in baseInfo) return baseInfo;
   const th = gitOut(repoRoot, ['rev-parse', '--verify', '--quiet', `${raw}^{commit}`])?.toLowerCase();
   if (!th || !SHA40.test(th)) {
     return outcomeErr('OUTCOME_RECORD_INVALID', `unable to resolve --target-head commit ${JSON.stringify(raw)} in this repository`);
   }
   const explicitBranch = input.branch?.trim();
+  const currentBranch = gitOut(repoRoot, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+  const branchName = explicitBranch || currentBranch;
+  if (branchName && branchName === baseInfo.resolvedBase) {
+    return outcomeErr('OUTCOME_RECORD_INVALID', `refusing Path A on base branch ${baseInfo.resolvedBase}; pass --branch <feature-branch>`);
+  }
   let branchTip: string | null = null;
   if (explicitBranch) {
     if (!isSafeGitArg(explicitBranch) || !gitOut(repoRoot, ['check-ref-format', '--branch', explicitBranch])) {
@@ -175,10 +136,69 @@ function resolvePathATargetHead(cwd: string, input: OutcomeInput): string | Reco
   } else {
     branchTip = gitOut(repoRoot, ['rev-parse', 'HEAD'])?.toLowerCase() ?? null;
   }
-  if (branchTip && branchTip !== th && !isAncestorCommit(repoRoot, branchTip, th) && !isAncestorCommit(repoRoot, th, branchTip)) {
-    return outcomeErr('OUTCOME_RECORD_INVALID', `--target-head ${th.slice(0, 12)} is unrelated to branch tip ${branchTip.slice(0, 12)}; commit ruled edits on the target branch first`);
+  if (!branchTip || !SHA40.test(branchTip)) {
+    return outcomeErr('OUTCOME_RECORD_INVALID', 'unable to resolve branch tip commit for path_a_ruled_finish');
+  }
+  const tipMb = gitOut(repoRoot, ['merge-base', baseInfo.baseRef, branchTip])?.toLowerCase();
+  if (branchTip === baseInfo.baseCommit || (tipMb && tipMb === branchTip)) {
+    return outcomeErr('OUTCOME_RECORD_INVALID', `branch tip ${branchTip.slice(0, 12)} has no commits ahead of ${baseInfo.resolvedBase}; commit ruled edits on the stopped branch first`);
+  }
+  if (branchTip !== th && !isAncestorCommit(repoRoot, th, branchTip)) {
+    return outcomeErr('OUTCOME_RECORD_INVALID', `--target-head ${th.slice(0, 12)} is not on target branch tip ${branchTip.slice(0, 12)}; commit ruled edits on the target branch first`);
+  }
+  const thMb = gitOut(repoRoot, ['merge-base', baseInfo.baseRef, th])?.toLowerCase();
+  if (th === baseInfo.baseCommit || (thMb && thMb === th)) {
+    return outcomeErr('OUTCOME_RECORD_INVALID', `--target-head ${th.slice(0, 12)} is already on base ${baseInfo.resolvedBase}`);
   }
   return th;
+}
+
+function captureStoppedRevision(
+  cwd: string,
+  env: Env,
+  input: OutcomeInput,
+  rev: RevisionFingerprint,
+  targetHead: string,
+): RevisionFingerprint | undefined | RecordError {
+  const repoRoot = gitOut(cwd, ['rev-parse', '--show-toplevel']);
+  if (!repoRoot) return undefined;
+  const baseInfo = resolveOutcomeBase(repoRoot, input.base);
+  if ('code' in baseInfo) return undefined;
+  const rawStopped = input.stoppedHead?.trim();
+  let stoppedHead: string | undefined;
+  if (rawStopped) {
+    if (!isSafeGitArg(rawStopped) || !SHA_ARG.test(rawStopped)) {
+      return outcomeErr('OUTCOME_RECORD_INVALID', `invalid --stopped-head ${JSON.stringify(rawStopped)}; expected a 7-64 hex commit SHA`);
+    }
+    const sh = gitOut(repoRoot, ['rev-parse', '--verify', '--quiet', `${rawStopped}^{commit}`])?.toLowerCase();
+    if (!sh || !SHA40.test(sh)) {
+      return outcomeErr('OUTCOME_RECORD_INVALID', `unable to resolve --stopped-head commit ${JSON.stringify(rawStopped)} in this repository`);
+    }
+    if (sh !== targetHead) {
+      if (!isAncestorCommit(repoRoot, sh, targetHead)) {
+        return outcomeErr('OUTCOME_RECORD_INVALID', `--stopped-head ${sh.slice(0, 12)} is not an ancestor of --target-head ${targetHead.slice(0, 12)}`);
+      }
+      stoppedHead = sh;
+    }
+  } else {
+    const logged = latestStoppedHeadOnBranch(cwd, env, rev.branch);
+    if (logged && logged !== targetHead && isUnmergedAncestor(repoRoot, baseInfo.baseCommit, logged, targetHead)) {
+      stoppedHead = logged;
+    } else {
+      const parent = gitOut(repoRoot, ['rev-parse', '--verify', '--quiet', `${targetHead}^1^{commit}`])?.toLowerCase();
+      if (parent && SHA40.test(parent) && parent !== targetHead && !isAncestorCommit(repoRoot, parent, baseInfo.baseCommit)) {
+        stoppedHead = parent;
+      }
+    }
+  }
+  if (!stoppedHead) return undefined;
+  const fp = captureRevisionFingerprint(cwd, {
+    base: input.base, branch: rev.branch, head: stoppedHead,
+    rounds: rev.rounds, cap: rev.cap, stopRun: rev.stop_run, prNumber: rev.pr_number,
+    needFullPatch: true, requireNonEmptyBranch: true, refuseBaseBranch: true,
+  });
+  if ('code' in fp) return rawStopped ? fp : undefined;
+  return fp;
 }
 
 function captureCloseRevision(cwd: string, input: OutcomeInput, stopRun: string | undefined): RevisionFingerprint | RecordError {
@@ -191,28 +211,37 @@ function captureCloseRevision(cwd: string, input: OutcomeInput, stopRun: string 
   const explicitBranch = input.branch?.trim();
   const baseInfo = resolveOutcomeBase(repoRoot, input.base);
   if ('code' in baseInfo && input.base !== undefined) return baseInfo;
-  if (!explicitBranch && !('code' in baseInfo)) {
+  const allowPlanDowngrade = !explicitBranch && input.stopKind !== 'code';
+  if (allowPlanDowngrade && !('code' in baseInfo)) {
     const head = gitOut(repoRoot, ['rev-parse', 'HEAD'])?.toLowerCase();
     const mb = head ? gitOut(repoRoot, ['merge-base', baseInfo.baseRef, head])?.toLowerCase() : null;
-    if (currentBranch === baseInfo.resolvedBase || (head && mb && head === mb)) {
+    const headTree = head ? gitOut(repoRoot, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`])?.toLowerCase() : null;
+    const mbTree = mb ? gitOut(repoRoot, ['rev-parse', '--verify', '--quiet', `${mb}^{tree}`])?.toLowerCase() : null;
+    if (currentBranch === baseInfo.resolvedBase || (head && mb && head === mb) || (headTree && mbTree && headTree === mbTree)) {
       return captureRevisionFingerprint(cwd, { stopKind: 'plan', rounds: input.rounds ?? 0, cap: input.cap, stopRun, prNumber: input.prNumber });
     }
   }
-  return captureRevisionFingerprint(cwd, {
+  const fp = captureRevisionFingerprint(cwd, {
     stopKind: input.stopKind, base: input.base, branch: explicitBranch,
     rounds: input.rounds ?? 0, cap: input.cap, stopRun, prNumber: input.prNumber,
-    requireNonEmptyBranch: Boolean(explicitBranch),
+    requireNonEmptyBranch: true,
   });
+  if ('code' in fp && allowPlanDowngrade && fp.message.includes('no net diff')) {
+    return captureRevisionFingerprint(cwd, { stopKind: 'plan', rounds: input.rounds ?? 0, cap: input.cap, stopRun, prNumber: input.prNumber });
+  }
+  return fp;
 }
 
 function validateRecordInputs(
   cwd: string,
+  env: Env,
   input: OutcomeInput,
   now: Date,
 ): RecordError | {
   status: OutcomeStatus; forkPath: CapForkPath; parent_state: 'open' | 'closed';
   owner: string; evidence: string; stopRun?: string; mechanism?: string; nextStep?: string;
-  writeup?: string; next_checkpoint_utc?: string; target_head?: string; rev: RevisionFingerprint;
+  writeup?: string; next_checkpoint_utc?: string; target_head?: string;
+  rev: RevisionFingerprint; stopped_rev?: RevisionFingerprint;
 } {
   const status = input.status.trim() as OutcomeStatus, forkPath = input.path.trim() as CapForkPath;
   if (!OUTCOME_STATUSES.includes(status)) return outcomeErr('OUTCOME_RECORD_INVALID', `--status must be one of ${OUTCOME_STATUSES.join('|')}`);
@@ -221,6 +250,7 @@ function validateRecordInputs(
   if (status === 'temporarily_blocked' && forkPath === 'path_a_ruled_finish') return outcomeErr('OUTCOME_RECORD_INVALID', 'temporarily_blocked cannot use path_a_ruled_finish (Path A applies only to cap-stopped implementation_rejected branches)');
   if (input.stopKind === 'plan' && forkPath === 'path_a_ruled_finish') return outcomeErr('OUTCOME_RECORD_INVALID', 'path_a_ruled_finish applies only to code branches, not --stop-kind plan');
   if (input.targetHead !== undefined && forkPath !== 'path_a_ruled_finish') return outcomeErr('OUTCOME_RECORD_INVALID', '--target-head is only valid with --path path_a_ruled_finish');
+  if (input.stoppedHead !== undefined && forkPath !== 'path_a_ruled_finish') return outcomeErr('OUTCOME_RECORD_INVALID', '--stopped-head is only valid with --path path_a_ruled_finish');
   const owner = input.owner.trim(), evidence = input.evidence.trim();
   if (!owner || PLACEHOLDER.test(owner) || !ONE_LINE.test(owner) || owner.length > 120 || isGstackActor(owner)) return outcomeErr('OUTCOME_RECORD_INVALID', '--owner must name a concrete non-gstack owner');
   if (!evidence || PLACEHOLDER.test(evidence) || !ONE_LINE.test(evidence) || evidence.length > 300) return outcomeErr('OUTCOME_RECORD_INVALID', '--evidence must name a preserved commit, reproducer, failing test, or report ref');
@@ -254,7 +284,58 @@ function validateRecordInputs(
         refuseBaseBranch: input.stopKind !== 'plan',
       });
   if ('code' in rev) return rev;
-  return { status, forkPath, parent_state, owner, evidence, stopRun, mechanism, nextStep, writeup, next_checkpoint_utc, target_head, rev };
+  let stopped_rev: RevisionFingerprint | undefined;
+  if (forkPath === 'path_a_ruled_finish' && target_head) {
+    const sr = captureStoppedRevision(cwd, env, input, rev, target_head);
+    if (sr && 'code' in sr) return sr;
+    stopped_rev = sr;
+  }
+  return { status, forkPath, parent_state, owner, evidence, stopRun, mechanism, nextStep, writeup, next_checkpoint_utc, target_head, rev, stopped_rev };
+}
+
+function guardPathARecordWrite(
+  cwd: string,
+  env: Env,
+  rev: RevisionFingerprint,
+  targetHead: string,
+): RecordError | null {
+  const repoAll = listRepoOutcomesStrict(cwd, env);
+  if (repoAll.error) return outcomeErr('APPROVAL_RECORD_UNAVAILABLE', `cannot read repo outcomes: ${repoAll.error}`);
+  const repoRoot = gitOut(cwd, ['rev-parse', '--show-toplevel']);
+  const baseCache = new Map<string, string | undefined>();
+  const closedAll = new Set(repoAll.rows.filter(r => r.parent_state === 'closed' || r.outcome_status === 'objective_invalidated').map(r => r.parent_outcome_id));
+  const codeRows = repoAll.rows.filter(r => r.revision.head !== 'plan-only');
+
+  const relatesToTarget = (r: OutcomeRecord): boolean => {
+    if (r.revision.branch === rev.branch) return true;
+    const rBase = repoRoot ? resolveBaseCommitCached(repoRoot, r.revision.base_ref, baseCache) : undefined;
+    for (const rv of recordRevisions(r)) {
+      if (repoRoot && rBase && isAncestorCommit(repoRoot, rv.head, rBase)) continue;
+      if (repoRoot && isUnmergedAncestor(repoRoot, rBase, rv.head, targetHead)) return true;
+      if (samePatchFingerprint(rev, rv)) return true;
+    }
+    if (repoRoot && r.target_head && isUnmergedAncestor(repoRoot, rBase, r.target_head, targetHead)) return true;
+    return false;
+  };
+
+  for (const r of codeRows) {
+    const isClosed = closedAll.has(r.parent_outcome_id) || r.outcome_status === 'objective_invalidated';
+    if (isClosed && relatesToTarget(r)) {
+      return outcomeErr('OUTCOME_CAP_RESET_REFUSED', `branch ${rev.branch} matches or descends from closed parent ${r.parent_outcome_id} (objective_invalidated); cannot open a new Path A finish`);
+    }
+    if (r.outcome_status === 'implementation_rejected' && r.path === 'path_b_reproducer_retry' && relatesToTarget(r)) {
+      return outcomeErr('OUTCOME_CAP_RESET_REFUSED', `branch ${rev.branch} matches or descends from branch ${r.revision.branch} already retired for Path B (parent=${r.parent_outcome_id}); cannot record Path A`);
+    }
+    if (r.outcome_status === 'implementation_rejected' && r.path === 'path_a_ruled_finish' && r.revision.branch !== rev.branch && relatesToTarget(r)) {
+      return outcomeErr('OUTCOME_CAP_RESET_REFUSED', `branch ${rev.branch} clones or descends from existing Path A branch ${r.revision.branch} (parent=${r.parent_outcome_id}); cannot open a second Path A finish on a clone`);
+    }
+  }
+  const priorA = codeRows.filter(r => r.outcome_status === 'implementation_rejected' && r.path === 'path_a_ruled_finish' && r.revision.branch === rev.branch);
+  const conflict = priorA.find(r => (r.target_head ?? r.revision.head).toLowerCase() !== targetHead.toLowerCase());
+  if (conflict) {
+    return outcomeErr('OUTCOME_PATH_A_EXHAUSTED', `branch ${rev.branch} already used its single Path A surgical finish (${(conflict.target_head ?? conflict.revision.head).slice(0, 12)}); retire the PR and take Path B or Path C`);
+  }
+  return null;
 }
 
 export function recordOutcome(
@@ -265,7 +346,7 @@ export function recordOutcome(
 ): { record: OutcomeRecord; loc: OutcomeLocation; skipped: boolean; mirrorError?: RecordError } | RecordError {
   const parentId = input.parentId.trim(), loc = locateOutcome(cwd, env, parentId, true);
   if ('code' in loc) return loc;
-  const v = validateRecordInputs(cwd, input, now);
+  const v = validateRecordInputs(cwd, env, input, now);
   if ('code' in v) return v;
 
   return withOutcomeWriteLocks(cwd, loc, (): { record: OutcomeRecord; loc: OutcomeLocation; skipped: boolean; mirrorError?: RecordError } | RecordError => {
@@ -278,23 +359,13 @@ export function recordOutcome(
     }
     let closure: { rationale: string; authority: string; words: string; owner_ref?: string; dead_end_condition: DeadEndCondition } | undefined;
     if (v.parent_state === 'closed') {
-      const c = validateClosure(cwd, input, existing);
+      const c = validateClosure(cwd, input, existing, v.rev.head === 'plan-only');
       if ('code' in c) return c;
       closure = c;
     }
     if (v.parent_state === 'open' && v.forkPath === 'path_a_ruled_finish' && v.target_head) {
-      const repoAll = listRepoOutcomesStrict(cwd, env);
-      if (repoAll.error) return outcomeErr('APPROVAL_RECORD_UNAVAILABLE', `cannot read repo outcomes: ${repoAll.error}`);
-      const closedAll = new Set(repoAll.rows.filter(r => r.parent_state === 'closed' || r.outcome_status === 'objective_invalidated').map(r => r.parent_outcome_id));
-      const priorA = repoAll.rows.filter(r => r.outcome_status === 'implementation_rejected' && r.path === 'path_a_ruled_finish' && r.revision.branch === v.rev.branch);
-      const closedPrior = priorA.find(r => closedAll.has(r.parent_outcome_id));
-      if (closedPrior) {
-        return outcomeErr('OUTCOME_CAP_RESET_REFUSED', `branch ${v.rev.branch} belongs to closed parent ${closedPrior.parent_outcome_id} (objective_invalidated); cannot open a new Path A finish on a closed branch`);
-      }
-      const conflict = priorA.find(r => (r.target_head ?? r.revision.head).toLowerCase() !== v.target_head!.toLowerCase());
-      if (conflict) {
-        return outcomeErr('OUTCOME_PATH_A_EXHAUSTED', `branch ${v.rev.branch} already used its single Path A surgical finish (${(conflict.target_head ?? conflict.revision.head).slice(0, 12)}); retire the PR and take Path B or Path C`);
-      }
+      const paErr = guardPathARecordWrite(cwd, env, v.rev, v.target_head);
+      if (paErr) return paErr;
     }
     const secretHit = scanOutcomeFields({
       parentId, branch: v.rev.branch, owner: v.owner, evidence: v.evidence, mechanism: v.mechanism,
@@ -305,7 +376,7 @@ export function recordOutcome(
     if (secretHit) return secretHit;
     const id = 'o-' + createHash('sha256').update([
       parentId, v.status, v.forkPath, v.owner, v.next_checkpoint_utc ?? '', v.evidence, v.mechanism ?? '', v.nextStep ?? '',
-      v.target_head ?? '', v.writeup ?? '', closure?.rationale ?? '', closure?.authority ?? '', closure?.words ?? '',
+      v.target_head ?? '', v.stopped_rev?.head ?? '', v.writeup ?? '', closure?.rationale ?? '', closure?.authority ?? '', closure?.words ?? '',
       closure?.owner_ref ?? '', closure?.dead_end_condition ?? '', v.rev.branch, v.rev.head, v.rev.stop_run ?? '',
       v.rev.pr_number !== undefined ? String(v.rev.pr_number) : '',
     ].join('\u0000')).digest('hex').slice(0, 12);
@@ -320,10 +391,9 @@ export function recordOutcome(
       ...(v.next_checkpoint_utc ? { next_checkpoint_utc: v.next_checkpoint_utc } : {}), preserved_evidence_ref: v.evidence,
       ...(v.mechanism ? { mechanism: v.mechanism } : {}), ...(v.nextStep ? { next_step: v.nextStep } : {}),
       ...(v.target_head ? { target_head: v.target_head } : {}), ...(v.writeup ? { writeup_ref: v.writeup } : {}),
-      ...(closure ?? {}), revision: v.rev,
+      ...(closure ?? {}), revision: v.rev, ...(v.stopped_rev ? { stopped_revision: v.stopped_rev } : {}),
     };
 
-    // Write mirror atomically BEFORE appending to local file so mirror failures/refusals never pollute local state.
     let mirrorError: RecordError | undefined;
     if (loc.mirror_refused) {
       mirrorError = outcomeErr('APPROVAL_RECORD_WRITE_FAILED', loc.mirror_refused);
@@ -338,8 +408,7 @@ export function recordOutcome(
 
     const localRead = readJsonlStrict(loc.file);
     if (localRead.error) return outcomeErr('APPROVAL_RECORD_UNAVAILABLE', `cannot read local outcome ledger: ${localRead.error}`);
-    const localHasId = localRead.rows.some(r => r.id === record.id);
-    if (!localHasId) {
+    if (!localRead.rows.some(r => r.id === record.id)) {
       const localErr = appendOutcomeLocal(loc.file, record);
       if (localErr) return localErr;
     }
@@ -375,21 +444,46 @@ export function checkOutcomeRetry(
   const allStopped = repoAll.rows.filter(r =>
     r.revision.head !== 'plan-only'
     && (r.outcome_status === 'implementation_rejected' || r.outcome_status === 'objective_invalidated' || closedAll.has(r.parent_outcome_id)));
-  const needFullPatch = allStopped.some(r => r.revision.product_patch_id === 'none' && !!r.revision.full_patch_id);
+  const needFullPatch = allStopped.some(r => recordRevisions(r).some(rv => rv.product_patch_id === 'none' && !!rv.full_patch_id));
   const cur = captureRevisionFingerprint(cwd, { base: opts.base, branch: opts.branch, needFullPatch, refuseBaseBranch: true });
   if ('code' in cur) return cur;
   const repoRoot = gitOut(cwd, ['rev-parse', '--show-toplevel']);
   const baseInfo = repoRoot ? resolveOutcomeBase(repoRoot, opts.base) : null;
   const baseCommit = baseInfo && !('code' in baseInfo) ? baseInfo.baseCommit : undefined;
+  const resolvedBase = baseInfo && !('code' in baseInfo) ? baseInfo.resolvedBase : undefined;
+  const baseCache = new Map<string, string | undefined>();
+  const baseErr = guardBaseNotStopped(repoRoot, resolvedBase, baseCommit, allStopped, baseCache);
+  if (baseErr) return baseErr;
+
+  const curHasDiff = cur.head !== baseCommit && (cur.product_patch_id !== 'none' || !!cur.full_patch_id);
+  const fpByBase = new Map<string, RevisionFingerprint | RecordError>();
+  if (resolvedBase) fpByBase.set(resolvedBase, cur);
+
   for (const r of allStopped) {
     if (r.revision.branch === cur.branch) {
       return outcomeErr('OUTCOME_CAP_RESET_REFUSED', `cannot run Path B on stopped or closed branch ${cur.branch} (parent=${r.parent_outcome_id}); retire the PR and start a fresh branch`);
     }
-    if (repoRoot && (isUnmergedAncestor(repoRoot, baseCommit, r.revision.head, cur.head) || (r.target_head ? isUnmergedAncestor(repoRoot, baseCommit, r.target_head, cur.head) : false))) {
-      return outcomeErr('OUTCOME_CAP_RESET_REFUSED', `branch ${cur.branch} descends from stopped/closed commit ${r.revision.head.slice(0, 12)} on ${r.revision.branch} (parent=${r.parent_outcome_id}); start a fresh branch from base`);
+    const rBaseCommit = repoRoot ? resolveBaseCommitCached(repoRoot, r.revision.base_ref, baseCache) : undefined;
+    for (const rv of recordRevisions(r)) {
+      if (repoRoot && (isUnmergedAncestor(repoRoot, baseCommit, rv.head, cur.head) || (rBaseCommit ? isUnmergedAncestor(repoRoot, rBaseCommit, rv.head, cur.head) : false))) {
+        return outcomeErr('OUTCOME_CAP_RESET_REFUSED', `branch ${cur.branch} descends from stopped/closed commit ${rv.head.slice(0, 12)} on ${r.revision.branch} (parent=${r.parent_outcome_id}); start a fresh branch from base`);
+      }
+      if (!curHasDiff) continue;
+      if (repoRoot && ((baseCommit && isAncestorCommit(repoRoot, rv.head, baseCommit)) || (rBaseCommit && isAncestorCommit(repoRoot, rv.head, rBaseCommit)))) continue;
+      const targetBase = r.revision.base_ref ?? resolvedBase;
+      let cmpCur: RevisionFingerprint | RecordError = cur;
+      if (targetBase && targetBase !== resolvedBase) {
+        if (!fpByBase.has(targetBase)) {
+          fpByBase.set(targetBase, captureRevisionFingerprint(cwd, { base: targetBase, branch: opts.branch, head: cur.head, needFullPatch }));
+        }
+        cmpCur = fpByBase.get(targetBase)!;
+      }
+      if (!('code' in cmpCur) && samePatchFingerprint(cmpCur, rv)) {
+        return outcomeErr('OUTCOME_CAP_RESET_REFUSED', `branch ${cur.branch} carries the same tree or patch-id as stopped/closed revision ${rv.head.slice(0, 12)} under ${r.parent_outcome_id}; opening a fresh PR with identical code cannot reset the two-round cap`);
+      }
     }
-    if (samePatchFingerprint(cur, r.revision)) {
-      return outcomeErr('OUTCOME_CAP_RESET_REFUSED', `branch ${cur.branch} carries the same tree or patch-id as stopped/closed revision ${r.revision.head.slice(0, 12)} under ${r.parent_outcome_id}; opening a fresh PR with identical code cannot reset the two-round cap`);
+    if (repoRoot && r.target_head && (isUnmergedAncestor(repoRoot, baseCommit, r.target_head, cur.head) || (rBaseCommit ? isUnmergedAncestor(repoRoot, rBaseCommit, r.target_head, cur.head) : false))) {
+      return outcomeErr('OUTCOME_CAP_RESET_REFUSED', `branch ${cur.branch} descends from Path A target ${r.target_head.slice(0, 12)} on ${r.revision.branch} (parent=${r.parent_outcome_id}); start a fresh branch from base`);
     }
   }
   return { ok: true, parentId, attempt: rejected.length + 1, priorRejected: rejected.length, mechanism, reproducer };
@@ -426,6 +520,7 @@ function guardAncestryOnOtherBranch(
   baseCommit: string | undefined,
   outcomes: OutcomeRecord[],
   closedParents: Set<string>,
+  retiredBranches: Set<string>,
   branch: string,
   rev: { head: string; tree: string },
 ): OutcomeDispatchGuard | null {
@@ -435,21 +530,30 @@ function guardAncestryOnOtherBranch(
     && (r.outcome_status === 'implementation_rejected' || r.outcome_status === 'objective_invalidated' || closedParents.has(r.parent_outcome_id)));
   for (const r of otherCode) {
     const target = r.target_head ?? r.revision.head;
-    const isOpenA = r.outcome_status === 'implementation_rejected' && r.path === 'path_a_ruled_finish' && !closedParents.has(r.parent_outcome_id);
+    const isOpenA = r.outcome_status === 'implementation_rejected'
+      && r.path === 'path_a_ruled_finish'
+      && !closedParents.has(r.parent_outcome_id)
+      && !retiredBranches.has(r.revision.branch);
+    const revs = recordRevisions(r);
     if (isOpenA) {
-      if (rev.head.toLowerCase() !== target.toLowerCase()
-        && (isUnmergedAncestor(cwd, baseCommit, target, rev.head) || isUnmergedAncestor(cwd, baseCommit, r.revision.head, rev.head))) {
+      if (rev.head.toLowerCase() !== target.toLowerCase() && isUnmergedAncestor(cwd, baseCommit, target, rev.head)) {
         return guardBlock('OUTCOME_PATH_A_EXHAUSTED',
           `OUTCOME_PATH_A_EXHAUSTED: branch ${branch} (${rev.head.slice(0, 12)}) descends from Path A target ${target.slice(0, 12)} on ${r.revision.branch} (parent=${r.parent_outcome_id}); retire the PR for Path B or close with Path C`,
           branch, rev,
           `OUTCOME_NEXT: Path B (start a fresh branch from base and verify via gstack-approvals outcome check-retry --parent ${r.parent_outcome_id}) | Path C (explicit close via gstack-approvals outcome close)`);
       }
+      const stoppedHit = revs.find(rv => rv.head.toLowerCase() !== target.toLowerCase() && isUnmergedAncestor(cwd, baseCommit, rv.head, rev.head));
+      if (stoppedHit) {
+        return guardBlock('OUTCOME_CAP_RESET_REFUSED',
+          `OUTCOME_CAP_RESET_REFUSED: branch ${branch} (${rev.head.slice(0, 12)}) descends from cap-stopped revision ${stoppedHit.head.slice(0, 12)} on ${r.revision.branch} (parent=${r.parent_outcome_id})`,
+          branch, rev);
+      }
       continue;
     }
-    if (isUnmergedAncestor(cwd, baseCommit, r.revision.head, rev.head)
-      || (r.target_head ? isUnmergedAncestor(cwd, baseCommit, r.target_head, rev.head) : false)) {
+    const ancHit = revs.find(rv => isUnmergedAncestor(cwd, baseCommit, rv.head, rev.head));
+    if (ancHit || (r.target_head ? isUnmergedAncestor(cwd, baseCommit, r.target_head, rev.head) : false)) {
       return guardBlock('OUTCOME_CAP_RESET_REFUSED',
-        `OUTCOME_CAP_RESET_REFUSED: branch ${branch} (${rev.head.slice(0, 12)}) descends from retired/closed revision ${r.revision.head.slice(0, 12)} on ${r.revision.branch} (parent=${r.parent_outcome_id})`,
+        `OUTCOME_CAP_RESET_REFUSED: branch ${branch} (${rev.head.slice(0, 12)}) descends from retired/closed revision ${(ancHit?.head ?? r.revision.head).slice(0, 12)} on ${r.revision.branch} (parent=${r.parent_outcome_id})`,
         branch, rev);
     }
   }
@@ -461,54 +565,65 @@ function guardKnownBranch(
   baseCommit: string | undefined,
   outcomes: OutcomeRecord[],
   closedParents: Set<string>,
+  retiredBranches: Set<string>,
   branch: string,
   rev: { head: string; tree: string; wtree?: string },
   opts: OutcomeDispatchGuardOpts,
   commitLocal: boolean,
-): OutcomeDispatchGuard | null {
-  const priorA = outcomes.filter(r => r.outcome_status === 'implementation_rejected' && r.path === 'path_a_ruled_finish' && r.revision.branch === branch);
-  if (priorA.length) {
-    const closedA = priorA.find(r => closedParents.has(r.parent_outcome_id));
-    if (closedA) {
-      return guardBlock('OUTCOME_CAP_RESET_REFUSED',
-        `OUTCOME_CAP_RESET_REFUSED: parent ${closedA.parent_outcome_id} was closed as objective_invalidated; its former Path A branch ${branch} cannot dispatch or ship`,
-        branch, rev);
-    }
-    const firstTarget = priorA[0]!.target_head ?? priorA[0]!.revision.head;
-    const targetCheck = isCleanBaseMergeDescendant(cwd, opts.base, firstTarget, rev.head, rev.wtree);
-    if (!targetCheck.ok) {
-      return guardBlock('OUTCOME_PATH_A_EXHAUSTED',
-        `OUTCOME_PATH_A_EXHAUSTED: branch ${branch} already used its single Path A surgical finish at ${firstTarget.slice(0, 12)} (parent=${priorA[0]!.parent_outcome_id}; ${targetCheck.why}); retire the PR for Path B or close with Path C`,
-        branch, rev,
-        `OUTCOME_NEXT: Path B (retire PR + reproducer-first retry via gstack-approvals outcome check-retry --parent ${priorA[0]!.parent_outcome_id}) | Path C (explicit close via gstack-approvals outcome close)`);
-    }
-    const badStep = pathABlockedStep(opts);
-    if (badStep) {
-      return guardBlock('OUTCOME_PATH_A_EXHAUSTED',
-        `OUTCOME_PATH_A_EXHAUSTED: branch ${branch} is pinned to a single Path A ruled-edits finish (parent=${priorA[0]!.parent_outcome_id}); step ${badStep} is refused so Path A cannot start a third automated review round`,
-        branch, rev, 'OUTCOME_NEXT: finish Path A via narrow ruled-edits (targeted/done) or retire for Path B / close via Path C');
-    }
-  }
+): { blocked: OutcomeDispatchGuard | null; matchedOpenARecordIds: Set<string> } {
+  const matchedOpenARecordIds = new Set<string>();
   const retiredB = outcomes.find(r => r.outcome_status === 'implementation_rejected' && r.path === 'path_b_reproducer_retry' && r.revision.head !== 'plan-only' && r.revision.branch === branch);
   if (retiredB) {
-    return guardBlock('OUTCOME_CAP_RESET_REFUSED',
-      `OUTCOME_CAP_RESET_REFUSED: branch ${branch} was retired for Path B under parent=${retiredB.parent_outcome_id} (rejected revision ${retiredB.revision.head.slice(0, 12)}); start a fresh branch instead of continuing on the retired branch`,
-      branch, rev,
-      `OUTCOME_NEXT: start a fresh branch with a distinct mechanism backed by the preserved reproducer (${retiredB.preserved_evidence_ref}) and verify with gstack-approvals outcome check-retry --parent ${retiredB.parent_outcome_id}`);
+    return {
+      blocked: guardBlock('OUTCOME_CAP_RESET_REFUSED',
+        `OUTCOME_CAP_RESET_REFUSED: branch ${branch} was retired for Path B under parent=${retiredB.parent_outcome_id} (rejected revision ${retiredB.revision.head.slice(0, 12)}); start a fresh branch instead of continuing on the retired branch`,
+        branch, rev,
+        `OUTCOME_NEXT: start a fresh branch with a distinct mechanism backed by the preserved reproducer (${retiredB.preserved_evidence_ref}) and verify with gstack-approvals outcome check-retry --parent ${retiredB.parent_outcome_id}`),
+      matchedOpenARecordIds,
+    };
   }
   const closedCode = outcomes.find(r =>
     r.revision.head !== 'plan-only' && r.revision.branch === branch
     && (r.outcome_status === 'objective_invalidated' || closedParents.has(r.parent_outcome_id)));
   if (closedCode) {
-    return guardBlock('OUTCOME_CAP_RESET_REFUSED',
-      `OUTCOME_CAP_RESET_REFUSED: branch ${branch} belongs to closed parent ${closedCode.parent_outcome_id} (objective_invalidated); closed code branches cannot dispatch or ship`,
-      branch, rev);
+    return {
+      blocked: guardBlock('OUTCOME_CAP_RESET_REFUSED',
+        `OUTCOME_CAP_RESET_REFUSED: branch ${branch} belongs to closed parent ${closedCode.parent_outcome_id} (objective_invalidated); closed code branches cannot dispatch or ship`,
+        branch, rev),
+      matchedOpenARecordIds,
+    };
+  }
+  const priorA = outcomes.filter(r => r.outcome_status === 'implementation_rejected' && r.path === 'path_a_ruled_finish' && r.revision.branch === branch);
+  if (priorA.length) {
+    const first = priorA[0]!;
+    const firstTarget = first.target_head ?? first.revision.head;
+    const pinnedBase = first.revision.base_ref ?? opts.base;
+    const targetCheck = isCleanBaseMergeDescendant(cwd, pinnedBase, firstTarget, rev.head, rev.wtree);
+    if (!targetCheck.ok) {
+      return {
+        blocked: guardBlock('OUTCOME_PATH_A_EXHAUSTED',
+          `OUTCOME_PATH_A_EXHAUSTED: branch ${branch} already used its single Path A surgical finish at ${firstTarget.slice(0, 12)} (parent=${first.parent_outcome_id}; ${targetCheck.why}); retire the PR for Path B or close with Path C`,
+          branch, rev,
+          `OUTCOME_NEXT: Path B (retire PR + reproducer-first retry via gstack-approvals outcome check-retry --parent ${first.parent_outcome_id}) | Path C (explicit close via gstack-approvals outcome close)`),
+        matchedOpenARecordIds,
+      };
+    }
+    const badStep = pathABlockedStep(opts);
+    if (badStep) {
+      return {
+        blocked: guardBlock('OUTCOME_PATH_A_EXHAUSTED',
+          `OUTCOME_PATH_A_EXHAUSTED: branch ${branch} is pinned to a single Path A ruled-edits finish (parent=${first.parent_outcome_id}); step ${badStep} is refused so Path A cannot start a third automated review round`,
+          branch, rev, 'OUTCOME_NEXT: finish Path A via narrow ruled-edits (targeted/done) or retire for Path B / close via Path C'),
+        matchedOpenARecordIds,
+      };
+    }
+    for (const r of priorA) matchedOpenARecordIds.add(r.id);
   }
   if (commitLocal) {
-    const ancBlock = guardAncestryOnOtherBranch(cwd, baseCommit, outcomes, closedParents, branch, rev);
-    if (ancBlock) return ancBlock;
+    const ancBlock = guardAncestryOnOtherBranch(cwd, baseCommit, outcomes, closedParents, retiredBranches, branch, rev);
+    if (ancBlock) return { blocked: ancBlock, matchedOpenARecordIds };
   }
-  return null;
+  return { blocked: null, matchedOpenARecordIds };
 }
 
 function guardUnknownBranch(
@@ -516,87 +631,111 @@ function guardUnknownBranch(
   baseCommit: string | undefined,
   outcomes: OutcomeRecord[],
   closedParents: Set<string>,
+  retiredBranches: Set<string>,
   rev: { head: string; tree: string; wtree?: string },
   opts: OutcomeDispatchGuardOpts,
   commitLocal: boolean,
-): { blocked: OutcomeDispatchGuard | null; openPathAParents: Set<string> } {
-  const openPathAParents = new Set<string>();
+): { blocked: OutcomeDispatchGuard | null; matchedOpenARecordIds: Set<string> } {
+  const matchedOpenARecordIds = new Set<string>();
   const codeScoped = outcomes.filter(r =>
     r.revision.head !== 'plan-only'
     && (r.outcome_status === 'implementation_rejected' || r.outcome_status === 'objective_invalidated' || closedParents.has(r.parent_outcome_id)));
-  if (!codeScoped.length) return { blocked: null, openPathAParents };
+  if (!codeScoped.length) return { blocked: null, matchedOpenARecordIds };
   if (!commitLocal) {
     return {
       blocked: guardBlock('OUTCOME_CAP_RESET_REFUSED',
         `OUTCOME_CAP_RESET_REFUSED: cannot verify commit ${rev.head.slice(0, 12)} without a branch name while repository outcomes exist; check out the branch or fetch the commit`,
         undefined, rev),
-      openPathAParents,
+      matchedOpenARecordIds,
     };
   }
-  const openA = codeScoped.filter(r => r.outcome_status === 'implementation_rejected' && r.path === 'path_a_ruled_finish' && !closedParents.has(r.parent_outcome_id));
+  const openA = codeScoped.filter(r =>
+    r.outcome_status === 'implementation_rejected'
+    && r.path === 'path_a_ruled_finish'
+    && !closedParents.has(r.parent_outcome_id)
+    && !retiredBranches.has(r.revision.branch));
   for (const r of openA) {
     const firstTarget = r.target_head ?? r.revision.head;
-    if (isCleanBaseMergeDescendant(cwd, opts.base, firstTarget, rev.head, rev.wtree).ok) {
+    const pinnedBase = r.revision.base_ref ?? opts.base;
+    if (isCleanBaseMergeDescendant(cwd, pinnedBase, firstTarget, rev.head, rev.wtree).ok) {
       const badStep = pathABlockedStep(opts);
       if (badStep) {
         return {
           blocked: guardBlock('OUTCOME_PATH_A_EXHAUSTED',
             `OUTCOME_PATH_A_EXHAUSTED: commit ${rev.head.slice(0, 12)} is pinned to a single Path A ruled-edits finish (parent=${r.parent_outcome_id}); step ${badStep} is refused`,
             undefined, rev),
-          openPathAParents,
+          matchedOpenARecordIds,
         };
       }
-      openPathAParents.add(r.parent_outcome_id);
-    } else if (isUnmergedAncestor(cwd, baseCommit, firstTarget, rev.head) || isUnmergedAncestor(cwd, baseCommit, r.revision.head, rev.head)) {
+      matchedOpenARecordIds.add(r.id);
+    } else if (isUnmergedAncestor(cwd, baseCommit, firstTarget, rev.head)
+      || recordRevisions(r).some(rv => isUnmergedAncestor(cwd, baseCommit, rv.head, rev.head))) {
       return {
         blocked: guardBlock('OUTCOME_PATH_A_EXHAUSTED',
-          `OUTCOME_PATH_A_EXHAUSTED: commit ${rev.head.slice(0, 12)} extends Path A target ${firstTarget.slice(0, 12)} (parent=${r.parent_outcome_id}); retire the PR for Path B or close with Path C`,
+          `OUTCOME_PATH_A_EXHAUSTED: commit ${rev.head.slice(0, 12)} extends or repeats Path A revision ${firstTarget.slice(0, 12)} (parent=${r.parent_outcome_id}); retire the PR for Path B or close with Path C`,
           undefined, rev),
-        openPathAParents,
+        matchedOpenARecordIds,
       };
     }
   }
   for (const r of codeScoped) {
-    if (openPathAParents.has(r.parent_outcome_id) && r.path === 'path_a_ruled_finish') continue;
-    if (isUnmergedAncestor(cwd, baseCommit, r.revision.head, rev.head)
-      || (r.target_head ? isUnmergedAncestor(cwd, baseCommit, r.target_head, rev.head) : false)) {
+    if (matchedOpenARecordIds.has(r.id)) continue;
+    const ancHit = recordRevisions(r).find(rv => isUnmergedAncestor(cwd, baseCommit, rv.head, rev.head));
+    if (ancHit || (r.target_head ? isUnmergedAncestor(cwd, baseCommit, r.target_head, rev.head) : false)) {
       return {
         blocked: guardBlock('OUTCOME_CAP_RESET_REFUSED',
-          `OUTCOME_CAP_RESET_REFUSED: commit ${rev.head.slice(0, 12)} descends from retired/closed revision ${r.revision.head.slice(0, 12)} on ${r.revision.branch} (parent=${r.parent_outcome_id})`,
+          `OUTCOME_CAP_RESET_REFUSED: commit ${rev.head.slice(0, 12)} descends from retired/closed revision ${(ancHit?.head ?? r.revision.head).slice(0, 12)} on ${r.revision.branch} (parent=${r.parent_outcome_id})`,
           undefined, rev),
-        openPathAParents,
+        matchedOpenARecordIds,
       };
     }
   }
-  return { blocked: null, openPathAParents };
+  return { blocked: null, matchedOpenARecordIds };
 }
 
 function guardPatchClones(
   cwd: string,
+  repoRoot: string | null,
+  baseCommit: string | undefined,
   otherStopped: OutcomeRecord[],
   branch: string | undefined,
   rev: { head: string; tree: string },
   opts: OutcomeDispatchGuardOpts,
+  baseCache: Map<string, string | undefined>,
 ): OutcomeDispatchGuard {
-  const needFullPatch = otherStopped.some(r => r.revision.product_patch_id === 'none' && !!r.revision.full_patch_id);
-  let liveFp: RevisionFingerprint | RecordError | null = null;
+  const needFullPatch = otherStopped.some(r => recordRevisions(r).some(rv => rv.product_patch_id === 'none' && !!rv.full_patch_id));
+  const fpByBase = new Map<string, RevisionFingerprint | RecordError>();
+  const getFp = (baseName: string | undefined): RevisionFingerprint | RecordError => {
+    const key = baseName ?? '__default__';
+    if (!fpByBase.has(key)) fpByBase.set(key, captureRevisionFingerprint(cwd, { base: baseName, branch, head: rev.head, needFullPatch }));
+    return fpByBase.get(key)!;
+  };
   for (const r of otherStopped) {
-    let matched = SHA40.test(r.revision.tree) && SHA40.test(rev.tree) && r.revision.tree.toLowerCase() === rev.tree.toLowerCase();
-    if (!matched && (SHA40.test(r.revision.product_patch_id) || (r.revision.product_patch_id === 'none' && !!r.revision.full_patch_id))) {
-      liveFp ??= captureRevisionFingerprint(cwd, { base: opts.base, branch, head: rev.head, needFullPatch });
-      if ('code' in liveFp) {
-        return guardBlock('OUTCOME_CAP_RESET_REFUSED',
-          `OUTCOME_CAP_RESET_REFUSED: unable to verify branch ${branch ?? 'unknown'} (${rev.head.slice(0, 12)}) against rejected revision ${r.revision.head.slice(0, 12)} (parent=${r.parent_outcome_id}): ${liveFp.message}`,
-          branch, rev,
-          `OUTCOME_NEXT: fetch the base branch or pass a valid --base so cap-reset verification can run against parent=${r.parent_outcome_id}`);
+    const rBaseName = r.revision.base_ref ?? opts.base;
+    const rBaseCommit = repoRoot ? resolveBaseCommitCached(repoRoot, r.revision.base_ref, baseCache) : undefined;
+    for (const rv of recordRevisions(r)) {
+      if (repoRoot && ((baseCommit && isAncestorCommit(repoRoot, rv.head, baseCommit)) || (rBaseCommit && isAncestorCommit(repoRoot, rv.head, rBaseCommit)))) {
+        continue;
       }
-      matched = samePatchFingerprint(liveFp, r.revision);
-    }
-    if (matched) {
-      return guardBlock('OUTCOME_CAP_RESET_REFUSED',
-        `OUTCOME_CAP_RESET_REFUSED: branch ${branch ?? 'unknown'} (${rev.head.slice(0, 12)}) matches stopped/closed revision ${r.revision.head.slice(0, 12)} on ${r.revision.branch} (parent=${r.parent_outcome_id}); fresh PRs with the same code cannot reset the two-round cap`,
-        branch, rev,
-        `OUTCOME_NEXT: implement a distinct mechanism backed by the preserved reproducer (${r.preserved_evidence_ref}) and verify with gstack-approvals outcome check-retry --parent ${r.parent_outcome_id}`);
+      if (baseCommit && rev.head.toLowerCase() === baseCommit.toLowerCase()) continue;
+      let matched = SHA40.test(rv.tree) && SHA40.test(rev.tree) && rv.tree.toLowerCase() === rev.tree.toLowerCase();
+      if (!matched && (SHA40.test(rv.product_patch_id) || (rv.product_patch_id === 'none' && !!rv.full_patch_id))) {
+        const liveFp = getFp(rBaseName);
+        if ('code' in liveFp) {
+          return guardBlock('OUTCOME_CAP_RESET_REFUSED',
+            `OUTCOME_CAP_RESET_REFUSED: unable to verify branch ${branch ?? 'unknown'} (${rev.head.slice(0, 12)}) against rejected revision ${rv.head.slice(0, 12)} (parent=${r.parent_outcome_id}): ${liveFp.message}`,
+            branch, rev,
+            `OUTCOME_NEXT: fetch the base branch or pass a valid --base so cap-reset verification can run against parent=${r.parent_outcome_id}`);
+        }
+        if (liveFp.product_patch_id === 'none' && !liveFp.full_patch_id) continue;
+        matched = samePatchFingerprint(liveFp, rv);
+      }
+      if (matched) {
+        return guardBlock('OUTCOME_CAP_RESET_REFUSED',
+          `OUTCOME_CAP_RESET_REFUSED: branch ${branch ?? 'unknown'} (${rev.head.slice(0, 12)}) matches stopped/closed revision ${rv.head.slice(0, 12)} on ${r.revision.branch} (parent=${r.parent_outcome_id}); fresh PRs with the same code cannot reset the two-round cap`,
+          branch, rev,
+          `OUTCOME_NEXT: implement a distinct mechanism backed by the preserved reproducer (${r.preserved_evidence_ref}) and verify with gstack-approvals outcome check-retry --parent ${r.parent_outcome_id}`);
+      }
     }
   }
   return { blocked: false };
@@ -617,26 +756,39 @@ export function checkOutcomeDispatchGuard(
   const outcomes = repoRead.rows;
   if (!outcomes.length) return { blocked: false };
   const closedParents = new Set(outcomes.filter(r => r.parent_state === 'closed' || r.outcome_status === 'objective_invalidated').map(r => r.parent_outcome_id));
+  const retiredBranches = new Set(outcomes.filter(r => r.outcome_status === 'implementation_rejected' && r.path === 'path_b_reproducer_retry' && r.revision.head !== 'plan-only').map(r => r.revision.branch));
   const branch = isSyntheticBranch(rev.branch) ? undefined : rev.branch!.trim();
   const commitLocal = SHA40.test(rev.head) && Boolean(gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${rev.head}^{commit}`]));
   const repoRoot = gitOut(cwd, ['rev-parse', '--show-toplevel']);
   const baseInfo = repoRoot ? resolveOutcomeBase(repoRoot, opts.base) : null;
+  if (opts.base !== undefined && baseInfo && 'code' in baseInfo) {
+    return guardBlock('OUTCOME_CAP_RESET_REFUSED',
+      `OUTCOME_CAP_RESET_REFUSED: unable to verify branch ${branch ?? 'unknown'} (${rev.head.slice(0, 12)}) against repository outcomes: ${baseInfo.message}`,
+      rev.branch, rev, 'OUTCOME_NEXT: fetch the base branch or pass a valid --base so cap-reset verification can run');
+  }
   const baseCommit = baseInfo && !('code' in baseInfo) ? baseInfo.baseCommit : undefined;
+  const resolvedBase = baseInfo && !('code' in baseInfo) ? baseInfo.resolvedBase : undefined;
+  const baseCache = new Map<string, string | undefined>();
 
-  let openPathAParents = new Set<string>();
-  if (branch) {
-    const res = guardKnownBranch(cwd, baseCommit, outcomes, closedParents, branch, rev, opts, commitLocal);
-    if (res) return res;
-  } else {
-    const res = guardUnknownBranch(cwd, baseCommit, outcomes, closedParents, rev, opts, commitLocal);
-    if (res.blocked) return res.blocked;
-    openPathAParents = res.openPathAParents;
+  const stoppedCode = outcomes.filter(r =>
+    r.revision.head !== 'plan-only'
+    && (r.outcome_status === 'implementation_rejected' || r.outcome_status === 'objective_invalidated' || closedParents.has(r.parent_outcome_id)));
+  const baseErr = guardBaseNotStopped(repoRoot, resolvedBase, baseCommit, stoppedCode, baseCache);
+  if (baseErr) {
+    return guardBlock('OUTCOME_CAP_RESET_REFUSED', `OUTCOME_CAP_RESET_REFUSED: ${baseErr.message}`, rev.branch, rev);
   }
 
-  const otherStopped = outcomes.filter(r =>
-    r.revision.head !== 'plan-only'
-    && (r.outcome_status === 'implementation_rejected' || r.outcome_status === 'objective_invalidated' || closedParents.has(r.parent_outcome_id))
-    && !(branch && r.revision.branch === branch && r.path === 'path_a_ruled_finish' && !closedParents.has(r.parent_outcome_id))
-    && !(openPathAParents.has(r.parent_outcome_id) && r.path === 'path_a_ruled_finish' && !closedParents.has(r.parent_outcome_id)));
-  return guardPatchClones(cwd, otherStopped, branch, rev, opts);
+  let matchedOpenARecordIds = new Set<string>();
+  if (branch) {
+    const res = guardKnownBranch(cwd, baseCommit, outcomes, closedParents, retiredBranches, branch, rev, opts, commitLocal);
+    if (res.blocked) return res.blocked;
+    matchedOpenARecordIds = res.matchedOpenARecordIds;
+  } else {
+    const res = guardUnknownBranch(cwd, baseCommit, outcomes, closedParents, retiredBranches, rev, opts, commitLocal);
+    if (res.blocked) return res.blocked;
+    matchedOpenARecordIds = res.matchedOpenARecordIds;
+  }
+
+  const otherStopped = stoppedCode.filter(r => !matchedOpenARecordIds.has(r.id));
+  return guardPatchClones(cwd, repoRoot, baseCommit, otherStopped, branch, rev, opts, baseCache);
 }

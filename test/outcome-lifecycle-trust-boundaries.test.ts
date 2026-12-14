@@ -1072,3 +1072,245 @@ describe('Pass 2 local-layer trust-boundary reproducers (from #5429 audit)', () 
   });
 });
 
+describe('Pass 1 review & Capy Round 1 hardening regressions (PR 1)', () => {
+  test('Capy-1: Path A preserves cap-stopped revision S separately from target_head T and blocks fresh/rebased copies of S', () => {
+    const { repo, env, git, commit } = mkRepo('feat/pa-stopped');
+    const headS = commit('src.ts', 'export const x = "stopped-impl-S";\n', 'stopped commit S');
+    const treeS = git('rev-parse', 'HEAD^{tree}');
+    const headT = commit('src.ts', 'export const x = "surgical-edit-T";\n', 'surgical edit T');
+    const treeT = git('rev-parse', 'HEAD^{tree}');
+
+    const rec = recordOutcome(repo, env, {
+      parentId: 'P-CAPY1', status: 'implementation_rejected', path: 'path_a_ruled_finish',
+      owner: 'Lead', checkpoint: FUTURE_CP, evidence: `${headS}:repro.test.ts`,
+      mechanism: 'pa-mechanism', targetHead: headT, base: 'main',
+    }, NOW);
+    expect('record' in rec).toBe(true);
+    if (!('record' in rec)) return;
+    expect(rec.record.target_head).toBe(headT);
+    expect(rec.record.stopped_revision?.head).toBe(headS);
+
+    const allowT = checkOutcomeDispatchGuard(repo, env, { branch: 'feat/pa-stopped', head: headT, tree: treeT }, { base: 'main', nextStep: 'targeted' });
+    expect(allowT.blocked).toBe(false);
+
+    // Fresh branch at exact stopped commit S is blocked by both checkOutcomeRetry and dispatch guard
+    git('checkout', '-q', '-b', 'feat/retry-at-S', headS);
+    const retryAtS = checkOutcomeRetry(repo, env, {
+      parentId: 'P-CAPY1', mechanism: 'distinct-mech-S', reproducer: 'repro.test.ts', base: 'main',
+    });
+    expect('code' in retryAtS && retryAtS.code).toBe('OUTCOME_CAP_RESET_REFUSED');
+    const guardAtS = checkOutcomeDispatchGuard(repo, env, { branch: 'feat/retry-at-S', head: headS, tree: treeS }, { base: 'main', nextStep: 'full' });
+    expect(guardAtS.blocked && guardAtS.code).toBe('OUTCOME_CAP_RESET_REFUSED');
+
+    // Rebased copy of S on a fresh branch off main is also blocked via stopped_revision patch-id
+    git('checkout', '-q', 'main');
+    commit('unrelated.txt', 'main move\n', 'main moves');
+    git('checkout', '-q', '-b', 'feat/rebased-S');
+    const headSRebased = commit('src.ts', 'export const x = "stopped-impl-S";\n', 'rebased S');
+    const treeSRebased = git('rev-parse', 'HEAD^{tree}');
+    const retryRebased = checkOutcomeRetry(repo, env, {
+      parentId: 'P-CAPY1', mechanism: 'distinct-mech-S2', reproducer: 'repro.test.ts', base: 'main',
+    });
+    expect('code' in retryRebased && retryRebased.code).toBe('OUTCOME_CAP_RESET_REFUSED');
+    const guardRebased = checkOutcomeDispatchGuard(repo, env, { branch: 'feat/rebased-S', head: headSRebased, tree: treeSRebased }, { base: 'main', nextStep: 'full' });
+    expect(guardRebased.blocked && guardRebased.code).toBe('OUTCOME_CAP_RESET_REFUSED');
+  }, 30_000);
+
+  test('SB-1 & SB-2: blocks rebased-clone second Path A on detached HEAD and blocks empty/detached main cross-branch poisoning', () => {
+    const { repo, env, git, commit } = mkRepo('feat/v1');
+    const h1 = commit('a.ts', 'export const v = 1;\n', 'v1');
+
+    git('checkout', '-q', '-b', 'feat/victim', 'main');
+    const hVictim = commit('victim.ts', 'export const victim = true;\n', 'victim');
+    const tVictim = git('rev-parse', 'HEAD^{tree}');
+
+    // SB-2: empty branch at main (and detached HEAD at main) cannot pin feat/victim commit as targetHead
+    git('checkout', '-q', '-b', 'feat/empty', 'main');
+    const poisonEmpty = recordOutcome(repo, env, {
+      parentId: 'P-POISON', status: 'implementation_rejected', path: 'path_a_ruled_finish',
+      owner: 'Lead', checkpoint: FUTURE_CP, evidence: `${hVictim}:repro.test.ts`,
+      mechanism: 'poison', targetHead: hVictim, base: 'main',
+    }, NOW);
+    expect('code' in poisonEmpty && poisonEmpty.code).toBe('OUTCOME_RECORD_INVALID');
+
+    git('checkout', '-q', '--detach', 'main');
+    const poisonDetached = recordOutcome(repo, env, {
+      parentId: 'P-POISON', status: 'implementation_rejected', path: 'path_a_ruled_finish',
+      owner: 'Lead', checkpoint: FUTURE_CP, evidence: `${hVictim}:repro.test.ts`,
+      mechanism: 'poison', targetHead: hVictim, base: 'main',
+    }, NOW);
+    expect('code' in poisonDetached && poisonDetached.code).toBe('OUTCOME_RECORD_INVALID');
+
+    expect(checkOutcomeDispatchGuard(repo, env, { branch: 'feat/victim', head: hVictim, tree: tVictim }, { base: 'main', nextStep: 'full' }).blocked).toBe(false);
+
+    // SB-1: record Path A on feat/v1, then rebase identical patch onto main as feat/v2
+    git('checkout', '-q', 'feat/v1');
+    const r1 = recordOutcome(repo, env, {
+      parentId: 'P-CLONE', status: 'implementation_rejected', path: 'path_a_ruled_finish',
+      owner: 'Lead', checkpoint: FUTURE_CP, evidence: `${h1}:repro.test.ts`,
+      mechanism: 'm1', targetHead: h1, base: 'main',
+    }, NOW);
+    expect('record' in r1).toBe(true);
+
+    git('checkout', '-q', 'main');
+    commit('m.txt', 'advance\n', 'advance main');
+    git('checkout', '-q', '-b', 'feat/v2');
+    const h2 = commit('a.ts', 'export const v = 1;\n', 'rebased v1');
+    const t2 = git('rev-parse', 'HEAD^{tree}');
+
+    const r2 = recordOutcome(repo, env, {
+      parentId: 'P-CLONE', status: 'implementation_rejected', path: 'path_a_ruled_finish',
+      owner: 'Lead', checkpoint: FUTURE_CP, evidence: `${h2}:repro.test.ts`,
+      mechanism: 'm1', targetHead: h2, base: 'main',
+    }, NOW);
+    expect('code' in r2 && r2.code).toBe('OUTCOME_CAP_RESET_REFUSED');
+
+    const detGuard = checkOutcomeDispatchGuard(repo, env, { branch: undefined, head: h2, tree: t2 }, { base: 'main', nextStep: 'targeted' });
+    expect(detGuard.blocked && detGuard.code).toBe('OUTCOME_CAP_RESET_REFUSED');
+  }, 30_000);
+
+  test('SB-3, SB-4, SB-5 & SB-7: refuses Path A on closed/retired branch, allows plan-only two_failed_mechanisms from main, and idempotent close replay', () => {
+    const { repo, env, git, commit } = mkRepo('feat/retired-first');
+    const h1 = commit('r.ts', 'export const r = 1;\n', 'r1');
+
+    // SB-4: Path B retirement blocks opening Path A on the same branch
+    const rb = recordOutcome(repo, env, {
+      parentId: 'P-RET', status: 'implementation_rejected', path: 'path_b_reproducer_retry',
+      owner: 'Lead', checkpoint: FUTURE_CP, evidence: `${h1}:repro.test.ts`, mechanism: 'm-b', base: 'main',
+    }, NOW);
+    expect('record' in rb).toBe(true);
+    const paOnRetired = recordOutcome(repo, env, {
+      parentId: 'P-RET', status: 'implementation_rejected', path: 'path_a_ruled_finish',
+      owner: 'Lead', checkpoint: FUTURE_CP, evidence: `${h1}:repro.test.ts`, mechanism: 'm-a', targetHead: h1, base: 'main',
+    }, NOW);
+    expect('code' in paOnRetired && paOnRetired.code).toBe('OUTCOME_CAP_RESET_REFUSED');
+
+    // SB-3: closing via Path B -> Path C blocks a different parent from opening Path A on that branch
+    const closed = recordOutcome(repo, env, {
+      parentId: 'P-RET', status: 'objective_invalidated', path: 'path_c_abandon_supersede',
+      owner: 'Lead', evidence: `${h1}:repro.test.ts`, rationale: 'Empirical dead end',
+      authority: 'Garry Tan', words: 'close it', deadEnd: 'empirical_falsification', base: 'main',
+    }, NOW);
+    expect('record' in closed && closed.skipped).toBe(false);
+    // SB-7c: exact identical close replay returns skipped=true without duplicating
+    const closedDup = recordOutcome(repo, env, {
+      parentId: 'P-RET', status: 'objective_invalidated', path: 'path_c_abandon_supersede',
+      owner: 'Lead', evidence: `${h1}:repro.test.ts`, rationale: 'Empirical dead end',
+      authority: 'Garry Tan', words: 'close it', deadEnd: 'empirical_falsification', base: 'main',
+    }, NOW);
+    expect('record' in closedDup && closedDup.skipped).toBe(true);
+
+    const paOnClosed = recordOutcome(repo, env, {
+      parentId: 'P-OTHER', status: 'implementation_rejected', path: 'path_a_ruled_finish',
+      owner: 'Lead', checkpoint: FUTURE_CP, evidence: `${h1}:repro.test.ts`, mechanism: 'm-new', targetHead: h1, base: 'main',
+    }, NOW);
+    expect('code' in paOnClosed && paOnClosed.code).toBe('OUTCOME_CAP_RESET_REFUSED');
+
+    // SB-5 & SB-7a: purely plan-only parent with two distinct mechanisms closes from main without --stop-kind plan
+    git('checkout', '-q', 'main');
+    expect('record' in recordOutcome(repo, env, {
+      parentId: 'P-PLAN2', status: 'implementation_rejected', path: 'path_b_reproducer_retry',
+      owner: 'Lead', checkpoint: FUTURE_CP, evidence: 'docs/plan-a.md', mechanism: 'plan-mech-1', stopKind: 'plan',
+    }, NOW)).toBe(true);
+    expect('record' in recordOutcome(repo, env, {
+      parentId: 'P-PLAN2', status: 'implementation_rejected', path: 'path_b_reproducer_retry',
+      owner: 'Lead', checkpoint: FUTURE_CP, evidence: 'docs/plan-b.md', mechanism: 'plan-mech-2', stopKind: 'plan',
+    }, NOW)).toBe(true);
+    const planClose = recordOutcome(repo, env, {
+      parentId: 'P-PLAN2', status: 'objective_invalidated', path: 'path_c_abandon_supersede',
+      owner: 'Lead', evidence: 'docs/plan-b.md', rationale: 'Both plan designs failed',
+      authority: 'Garry Tan', words: 'close plan goal', deadEnd: 'two_failed_mechanisms', base: 'main',
+    }, NOW);
+    expect('record' in planClose && planClose.record.parent_state).toBe('closed');
+  }, 30_000);
+
+  test('RT-1, RT-2, RT-3, RT-4 & RT-5: blocks --base bypasses, detached Path A->B bypass, main-merge false positive, zero-net-diff close poison, and Diners Club stopRun', () => {
+    const { repo, env, git, commit } = mkRepo('feat/stopped');
+    const hStop = commit('s.ts', 'export const s = 1;\n', 'stopped');
+    expect('record' in recordOutcome(repo, env, {
+      parentId: 'P-BASE', status: 'implementation_rejected', path: 'path_b_reproducer_retry',
+      owner: 'Lead', checkpoint: FUTURE_CP, evidence: `${hStop}:repro.test.ts`, mechanism: 'm-stop', base: 'main',
+    }, NOW)).toBe(true);
+
+    // RT-1a: --base pointing to stopped branch cannot bypass OUTCOME_CAP_RESET_REFUSED
+    git('checkout', '-q', '-b', 'feat/bypass', 'feat/stopped');
+    const hBypass = commit('b.ts', 'export const b = 1;\n', 'bypass commit');
+    const tBypass = git('rev-parse', 'HEAD^{tree}');
+    const retryBypass = checkOutcomeRetry(repo, env, {
+      parentId: 'P-BASE', mechanism: 'm-bypass', reproducer: 'repro.test.ts', base: 'feat/stopped',
+    });
+    expect('code' in retryBypass && retryBypass.code).toBe('OUTCOME_CAP_RESET_REFUSED');
+    const guardBypass = checkOutcomeDispatchGuard(repo, env, { branch: 'feat/bypass', head: hBypass, tree: tBypass }, { base: 'feat/stopped', nextStep: 'full' });
+    expect(guardBypass.blocked && guardBypass.code).toBe('OUTCOME_CAP_RESET_REFUSED');
+
+    // RT-1b: merging arbitrary local branch sneaked and passing --base sneaked cannot bypass Path A target check
+    git('checkout', '-q', '-b', 'feat/pa-base', 'main');
+    const hPa1 = commit('pa.ts', 'export const pa = 1;\n', 'pa1');
+    expect('record' in recordOutcome(repo, env, {
+      parentId: 'P-PABASE', status: 'implementation_rejected', path: 'path_a_ruled_finish',
+      owner: 'Lead', checkpoint: FUTURE_CP, evidence: `${hPa1}:repro.test.ts`, mechanism: 'm-pa', targetHead: hPa1, base: 'main',
+    }, NOW)).toBe(true);
+
+    git('checkout', '-q', '-b', 'sneaked', 'main');
+    commit('sneak.ts', 'export const sneak = 1;\n', 'sneaked');
+    git('checkout', '-q', 'feat/pa-base');
+    git('merge', '--no-edit', 'sneaked');
+    const hSneakedMerge = git('rev-parse', 'HEAD');
+    const tSneakedMerge = git('rev-parse', 'HEAD^{tree}');
+    const guardSneaked = checkOutcomeDispatchGuard(repo, env, { branch: 'feat/pa-base', head: hSneakedMerge, tree: tSneakedMerge }, { base: 'sneaked', nextStep: 'targeted' });
+    expect(guardSneaked.blocked && guardSneaked.code).toBe('OUTCOME_PATH_A_EXHAUSTED');
+
+    // RT-2 & SB-7b: Path A -> Path B retirement on descendant commit blocks detached checkout of T1 too
+    expect('record' in recordOutcome(repo, env, {
+      parentId: 'P-PABASE', status: 'implementation_rejected', path: 'path_b_reproducer_retry',
+      owner: 'Lead', checkpoint: FUTURE_CP, evidence: `${hSneakedMerge}:repro.test.ts`, mechanism: 'm-pa-retired', base: 'main',
+    }, NOW)).toBe(true);
+    const tPa1 = git('rev-parse', `${hPa1}^{tree}`);
+    const guardDetachedRetired = checkOutcomeDispatchGuard(repo, env, { branch: undefined, head: hPa1, tree: tPa1 }, { base: 'main', nextStep: 'targeted' });
+    expect(guardDetachedRetired.blocked && guardDetachedRetired.code).toBe('OUTCOME_CAP_RESET_REFUSED');
+
+    // RT-3: landing a Path A PR on main does NOT break checkOutcomeRetry on fresh branches for unrelated parents
+    const r3 = mkRepo('feat/landed-pa');
+    const hLand = r3.commit('landed.ts', 'export const landed = 1;\n', 'landed pa');
+    expect('record' in recordOutcome(r3.repo, r3.env, {
+      parentId: 'P-LAND', status: 'implementation_rejected', path: 'path_a_ruled_finish',
+      owner: 'Lead', checkpoint: FUTURE_CP, evidence: `${hLand}:repro.test.ts`, mechanism: 'm-land', targetHead: hLand, base: 'main',
+    }, NOW)).toBe(true);
+    r3.git('checkout', '-q', 'main');
+    r3.git('merge', '--ff-only', 'feat/landed-pa');
+    r3.git('checkout', '-q', '-b', 'feat/p2', 'main');
+    const hP2 = r3.commit('p2.ts', 'export const p2 = 1;\n', 'p2');
+    expect('record' in recordOutcome(r3.repo, r3.env, {
+      parentId: 'P-OTHER2', status: 'implementation_rejected', path: 'path_b_reproducer_retry',
+      owner: 'Lead', checkpoint: FUTURE_CP, evidence: `${hP2}:repro.test.ts`, mechanism: 'm-p2', base: 'main',
+    }, NOW)).toBe(true);
+    r3.git('checkout', '-q', '-b', 'feat/p2-retry', 'main');
+    const freshRetry = checkOutcomeRetry(r3.repo, r3.env, {
+      parentId: 'P-OTHER2', mechanism: 'm-p2-distinct', reproducer: 'repro.test.ts', base: 'main',
+    });
+    expect('ok' in freshRetry && freshRetry.ok).toBe(true);
+
+    // RT-4: zero-net-diff reverted branch close without --branch downgrades to plan-only instead of poisoning main^{tree}
+    r3.git('checkout', '-q', '-b', 'feat/reverted', 'main');
+    r3.commit('tmp.ts', 'export const tmp = 1;\n', 'add tmp');
+    r3.git('revert', '--no-edit', 'HEAD');
+    const revClose = recordOutcome(r3.repo, r3.env, {
+      parentId: 'P-REVCLOSE', status: 'objective_invalidated', path: 'path_c_abandon_supersede',
+      owner: 'Lead', evidence: 'report.md', rationale: 'Reverted branch invalidated',
+      authority: 'Garry Tan', words: 'close it', deadEnd: 'owner_cancelled', base: 'main',
+    }, NOW);
+    expect('record' in revClose && revClose.record.revision.head).toBe('plan-only');
+    r3.git('checkout', '-q', 'feat/p2-retry');
+    const retryAfterRevClose = checkOutcomeRetry(r3.repo, r3.env, {
+      parentId: 'P-OTHER2', mechanism: 'm-p2-distinct-2', reproducer: 'repro.test.ts', base: 'main',
+    });
+    expect('ok' in retryAfterRevClose && retryAfterRevClose.ok).toBe(true);
+
+    // RT-5: Luhn-valid 14-digit Diners Club card prefixed with run- is rejected in stopRun
+    const diners = scanOutcomeFields({ stopRun: 'run-30000000000004' });
+    expect(diners?.code).toBe('APPROVAL_RECORD_SECRET');
+    expect(scanOutcomeFields({ stopRun: 'autoplan-20261214231500' })).toBeNull();
+  }, 30_000);
+});
+
+

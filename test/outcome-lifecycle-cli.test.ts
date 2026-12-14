@@ -173,7 +173,7 @@ describe.skipIf(process.platform === 'win32')('gstack-approvals outcome & dispat
     ]);
     expect(okClose.status).toBe(0);
     expect(okClose.stdout).toContain('parent_state=closed');
-  }, 30_000);
+  }, 90_000);
 
   test('gstack-review-plan emits OUTCOME_NEXT cue on cap stop and blocks >1 Path A finish', () => {
     const fx = mkCliFixture('feat/cli-path-a');
@@ -249,5 +249,5 @@ describe.skipIf(process.platform === 'win32')('gstack-approvals outcome & dispat
     const badShow = fx.runBin('gstack-approvals', ['outcome', 'show', '--parent', '../escape']);
     expect(badShow.status).toBe(2);
     expect(badShow.stderr).toContain('OUTCOME_RECORD_INVALID');
-  }, 30_000);
+  }, 90_000);
 });

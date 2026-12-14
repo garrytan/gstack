@@ -89,6 +89,7 @@ const HELP = `gstack-approvals — the per-thread approval record (capy/skill/gs
                        --checkpoint <future ISO-8601 <= 90d> --evidence <ref>
                        [--branch <stopped-branch>] [--mechanism <text>] [--next-step <text>]
                        [--target-head <sha> (required for path_a_ruled_finish; commit narrow ruled edits first)]
+                       [--stopped-head <sha> (optional: explicit cap-stopped commit when distinct from target-head)]
                        [--stop-kind code|plan] [--stop-run <id>] [--pr <n>] [--base <ref>] [--json]
           close:       --parent <id> --owner <who> --evidence <ref> --rationale <one line>
                        --authority <non-gstack> --words <exact words>
@@ -106,7 +107,7 @@ Example:
 
 ${exitTableHelp()}`;
 
-const VALUE_FLAGS = new Set(['--ask', '--words', '--by', '--scope', '--pending', '--outcome', '--date', '--source', '--branch', '--autoplan', '--stack', '--finding', '--reason', '--head', '--files', '--plan', '--gate-id', '--pr', '--kind', '--stop-run', '--findings', '--owner-ref', '--parent', '--status', '--path', '--owner', '--checkpoint', '--evidence', '--mechanism', '--next-step', '--target-head', '--rationale', '--authority', '--dead-end', '--writeup', '--stop-kind', '--reproducer', '--base', '--rounds', '--cap']);
+const VALUE_FLAGS = new Set(['--ask', '--words', '--by', '--scope', '--pending', '--outcome', '--date', '--source', '--branch', '--autoplan', '--stack', '--finding', '--reason', '--head', '--files', '--plan', '--gate-id', '--pr', '--kind', '--stop-run', '--findings', '--owner-ref', '--parent', '--status', '--path', '--owner', '--checkpoint', '--evidence', '--mechanism', '--next-step', '--target-head', '--stopped-head', '--rationale', '--authority', '--dead-end', '--writeup', '--stop-kind', '--reproducer', '--base', '--rounds', '--cap']);
 
 function parse(args: string[]): { flags: Record<string, string>; bools: Set<string>; error?: string } {
   const flags: Record<string, string> = {};
@@ -168,6 +169,7 @@ function runOutcome(argv: string[]): number {
       mechanism: flags['--mechanism'],
       nextStep: flags['--next-step'],
       targetHead: flags['--target-head'],
+      stoppedHead: flags['--stopped-head'],
       rationale: flags['--rationale'],
       authority: flags['--authority'],
       words: flags['--words'],
