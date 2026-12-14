@@ -14,9 +14,11 @@ import * as path from 'node:path';
 import { bunIsolationArgs } from '../../lib/bun-isolation';
 import {
   CLOCK_SKEW_MARGIN_MS, DISPATCH_CONFIRMATION_WINDOW_MS, MAX_RELEASE_ATTEMPTS, MAX_RUN_PAGES, MIN_INDEXING_DELAY_MS, OPEN_GATE_CADENCES, RELEASE_TRIAL_RESERVATION_USD, RUNS_PER_PAGE,
-  activeHold, bisectGate, classifyRun, findRunByNonce, gateStatus, loadReleaseGate, narrow, parseReport, planPrefixes, releaseRecords, runGate,
+  activeHold, bisectGate, classifyRun, findRunByNonce, gateStatus, listUnstampedFragments, loadReleaseGate, loadReleaseGatePolicy, narrow, parseReport, planPrefixes, releaseRecords, runGate, verifyReleaseStampCommit,
   type GateEnv, type Run,
 } from '../lib/release-gate';
+import { BACKSTOP_CHECK, FLOOR_HOURS, REQUIRED_CHECK, cutRelease, planRelease, type Gh as CutGh } from '../scripts/release-cut';
+import { ciRest } from '../../test/helpers/ci-attempts-fixture';
 import { RELEASE_GATE_SCHEDULE_HOURS, releaseGateErrors, type ReleaseGatePolicy } from '../../lib/release-gate-policy';
 import { RELEASE_GATE_KEY_VERSION, validatePolicy } from '../../lib/ship-policy';
 import { NOTES_REF, persist, repoIdentity, type PrefixResult, type ReleaseRecord } from '../lib/ship-queue-train-record';
@@ -93,10 +95,10 @@ const report = (verdict: 'GREEN' | 'RED', failed: string[] = [], cost = '37.40')
 ].join('\n') } });
 const green = (flaky: string[] = []): Outcome => ({ conclusion: 'success', artifacts: { ...report('GREEN'), ...(flaky.length ? { 'flake-records-a1': { 'flake-records.jsonl': flaky.map(c => JSON.stringify({ schema: 1, kind: 'gate-flake', case: c })).join('\n') } } : {}) } });
 
-function envFor(f: ReturnType<typeof fixture>, gh: (args: string[]) => { status: number; stdout: string; stderr: string }, shiftHours = 0): GateEnv {
+function envFor(f: { work: string }, gh: (args: string[]) => { status: number; stdout: string; stderr: string }, shiftHours = 0): GateEnv {
   return { repo: 'o/r', repoRoot: f.work, remote: 'origin', gh, git: gitIn(f.work), now: () => Date.now() + shiftHours * 3_600_000, sleep: () => {}, random: () => 'abc123', pollMs: 1, deadline: Date.now() + 3_600_000 };
 }
-const records = (f: ReturnType<typeof fixture>) => {
+const records = (f: { work: string }) => {
   git(f.work, 'fetch', '-q', 'origin', '+' + NOTES_REF + ':' + NOTES_REF);
   const r = releaseRecords(gitIn(f.work), repoIdentity(f.work).key);
   expect(r.ok, r.ok ? '' : r.error).toBe(true);
@@ -1393,5 +1395,379 @@ describe('release gate: verdict, range and policy units', () => {
     const r = spawnSync('bun', [...bunIsolationArgs(), bin, 'run', '--repo', 'o/r', '--policy', inert], { cwd: ROOT, encoding: 'utf8', timeout: 60_000 });
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout.trim()).toBe('RELEASE: inert (' + inert + ' declares no release_gate block; the per-push main backstop gates main)');
+  });
+});
+
+describe('release gate: unconditional open-gate reconciliation, positive stamp pinning, tested-sha validation, and 3-phase concurrent-merge fixture', () => {
+  /** Realistic repository with changelog_fragments + release_gate policy, VERSION, package.json, CHANGELOG.md, and stamp helpers. */
+  function stampedFixture() {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'release-gate-stamped-'));
+    roots.push(root);
+    const origin = path.join(root, 'origin.git');
+    const seed = path.join(root, 'seed');
+    const work = path.join(root, 'work');
+    git(root, 'init', '-q', '--bare', '-b', 'main', origin);
+    fs.mkdirSync(seed);
+    git(seed, 'init', '-q', '-b', 'main');
+    git(seed, 'remote', 'add', 'origin', origin);
+
+    const policyRaw = {
+      min_gstack_version: '1.109.1.0',
+      bump: 'patch',
+      merge: 'direct',
+      changelog: 'CHANGELOG.md',
+      changelog_fragments: { dir: 'changelog.d', required_checks: ['free-tests'] },
+      release_tool: null,
+      release_outputs: [],
+      release_gate: GATE,
+    };
+    fs.mkdirSync(path.join(seed, '.gstack'), { recursive: true });
+    fs.mkdirSync(path.join(seed, 'changelog.d'), { recursive: true });
+    fs.mkdirSync(path.join(seed, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(seed, '.gstack/ship-policy.json'), JSON.stringify(policyRaw, null, 2) + '\n');
+    fs.writeFileSync(path.join(seed, 'VERSION'), '1.0.0.0\n');
+    fs.writeFileSync(path.join(seed, 'package.json'), JSON.stringify({ name: 'demo', version: '1.0.0' }, null, 2) + '\n');
+    fs.writeFileSync(path.join(seed, 'CHANGELOG.md'), '# Changelog\n\n## [1.0.0.0] - 2026-12-01\n\n- **Initial release.** Baseline build.\n');
+    fs.writeFileSync(path.join(seed, 'changelog.d/README.md'), '# Changelog fragments\n');
+    fs.writeFileSync(path.join(seed, 'src/base.ts'), 'export const base = 0;\n');
+    git(seed, 'add', '-A');
+    git(seed, 'commit', '-q', '-m', 'release 1.0.0.0');
+    const s0 = git(seed, 'rev-parse', 'HEAD');
+    git(seed, 'tag', '-a', 'v1.0.0.0', s0, '-m', 'r v1.0.0.0');
+    git(seed, 'push', '-q', 'origin', 'main', 'main:stable', 'refs/tags/v1.0.0.0');
+
+    git(root, 'clone', '-q', origin, work);
+    process.env.GSTACK_STATE_ROOT = path.join(root, 'state');
+
+    const commitFiles = (message: string, files: Record<string, string | null>) => {
+      for (const [rel, body] of Object.entries(files)) {
+        const full = path.join(seed, rel);
+        if (body === null) fs.rmSync(full, { force: true });
+        else { fs.mkdirSync(path.dirname(full), { recursive: true }); fs.writeFileSync(full, body); }
+      }
+      git(seed, 'add', '-A');
+      git(seed, 'commit', '-q', '-m', message);
+      git(seed, 'push', '-q', 'origin', 'main');
+      return git(seed, 'rev-parse', 'HEAD');
+    };
+
+    const stampRelease = (version: string, entries: string[], deleteFragments: string[], message = 'release ' + version) => {
+      const npmVer = version.split('.').slice(0, 3).join('.');
+      const prevChangelog = fs.readFileSync(path.join(seed, 'CHANGELOG.md'), 'utf8');
+      const section = '## [' + version + '] - 2026-12-14\n\n' + entries.join('\n\n') + '\n';
+      const nextChangelog = prevChangelog.replace('# Changelog\n\n', '# Changelog\n\n' + section + '\n');
+      const updates: Record<string, string | null> = {
+        VERSION: version + '\n',
+        'package.json': JSON.stringify({ name: 'demo', version: npmVer }, null, 2) + '\n',
+        'CHANGELOG.md': nextChangelog,
+      };
+      for (const frag of deleteFragments) updates[frag] = null;
+      return commitFiles(message, updates);
+    };
+
+    return { root, origin, seed, work, s0, commitFiles, stampRelease };
+  }
+
+  test('open-gate reconciliation runs unconditionally before new work even when --sha is passed; --skip-open-gates opts out', () => {
+    const f = fixture();
+    let dispatched = 0;
+    const fake = fakeGh(() => (dispatched++ === 0 ? { conclusion: 'success', status: 'in_progress', artifacts: report('GREEN') } : green()));
+    // Start an open PENDING gate on c[3] (pinned), then advance main to c[4].
+    const start = runGate({ ...envFor(f, fake.gh), deadline: 0 }, { gate: GATE, label: 'test', sha: f.c[3], dryRun: false, ignoreCadence: true });
+    expect(start.action).toBe('failed');
+    expect(records(f).find(r => r.sha === f.c[3])).toMatchObject({ verdict: 'PENDING', run: { id: 1000 } });
+
+    // Dry run with explicit --sha c[4] still prioritizes finishing the open gate on c[3].
+    const dryWithSha = runGate(envFor(f, fake.gh), { gate: GATE, label: 'test', sha: f.c[4], dryRun: true, ignoreCadence: true });
+    expect(dryWithSha.action).toBe('dry-run');
+    expect(dryWithSha.sha).toBe(f.c[3]);
+    expect(dryWithSha.lines[0]).toContain('would finish the open gate on ' + f.c[3]!.slice(0, 12));
+
+    // Live run with explicit --sha c[4] reconciles c[3] FIRST and does ZERO duplicate dispatch.
+    fake.runs[0]!.status = 'completed';
+    const reconciled = runGate(envFor(f, fake.gh), { gate: GATE, label: 'test', sha: f.c[4], dryRun: false, ignoreCadence: true });
+    expect(reconciled.action, reconciled.lines.join('\n')).toBe('gated');
+    expect(reconciled.sha).toBe(f.c[3]);
+    expect(fake.dispatches).toHaveLength(1);
+
+    // Explicit --skip-open-gates escape hatch allows targeting c[4] even while another open PENDING gate exists.
+    const g = fixture();
+    let gDisp = 0;
+    const gFake = fakeGh(() => (gDisp++ === 0 ? { conclusion: 'success', status: 'in_progress', artifacts: report('GREEN') } : green()));
+    expect(runGate({ ...envFor(g, gFake.gh), deadline: 0 }, { gate: GATE, label: 'test', sha: g.c[3], dryRun: false, ignoreCadence: true }).action).toBe('failed');
+    const bypassed = runGate(envFor(g, gFake.gh), { gate: GATE, label: 'test', sha: g.c[4], skipOpenGates: true, dryRun: false, ignoreCadence: true });
+    expect(bypassed.action, bypassed.lines.join('\n')).toBe('gated');
+    expect(bypassed.sha).toBe(g.c[4]);
+    expect(gFake.dispatches).toHaveLength(2);
+    expect(gFake.dispatches[1]!.inputs.expected_sha).toBe(g.c[4]);
+  });
+
+  test('positive release-stamp selection skips unstamped, empty-dir non-stamp, and rogue commits and refuses invalid --sha fail-closed', () => {
+    const f = stampedFixture();
+    const fake = fakeGh(() => green());
+
+    // Negative control 1: unstamped feature commit with changelog.d/feat-1.md -> skip fail-closed, 0 dispatches.
+    const f1 = f.commitFiles('add feature 1 (#101)', {
+      'src/feat1.ts': 'export const feat1 = 1;\n',
+      'changelog.d/feat-1.md': '---\nbump: patch\n---\n- **Added feature 1.** Works.\n',
+    });
+    const r1 = runGate(envFor(f, fake.gh), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(r1.action, r1.lines.join('\n')).toBe('skipped');
+    expect(r1.sha).toBeNull();
+    expect(fake.dispatches).toHaveLength(0);
+
+    // Explicit --sha on unstamped commit fails closed with 0 dispatches.
+    const badExplicit = runGate(envFor(f, fake.gh), { gate: GATE, label: 'test', sha: f1, dryRun: false, ignoreCadence: true });
+    expect(badExplicit.action).toBe('failed');
+    expect(badExplicit.sha).toBeNull();
+    expect(badExplicit.lines.join('\n')).toContain('not a valid release-stamp commit');
+    expect(fake.dispatches).toHaveLength(0);
+
+    // Negative control 2: rogue commit that folds the fragment AND bumps VERSION AND sneaks in a code file -> rejected by classifyRelease!
+    const rogue = f.commitFiles('rogue stamp with code edit', {
+      VERSION: '1.0.1.0\n',
+      'package.json': JSON.stringify({ name: 'demo', version: '1.0.1' }, null, 2) + '\n',
+      'CHANGELOG.md': '# Changelog\n\n## [1.0.1.0] - 2026-12-14\n\n- **Added feature 1.** Works.\n\n## [1.0.0.0] - 2026-12-01\n\n- **Initial release.** Baseline build.\n',
+      'changelog.d/feat-1.md': null,
+      'src/sneak.ts': 'export const sneak = true;\n',
+    });
+    const rRogue = runGate(envFor(f, fake.gh), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(rRogue.action, rRogue.lines.join('\n')).toBe('skipped');
+    expect(rRogue.sha).toBeNull();
+    expect(fake.dispatches).toHaveLength(0);
+
+    // Negative control 3: clean commit with EMPTY changelog.d/ (0 fragments) and unchanged VERSION -> NOT selected!
+    const emptyChore = f.commitFiles('docs chore with empty changelog.d', { 'README.md': '# Demo\n' });
+    expect(listUnstampedFragments(gitIn(f.seed), emptyChore, 'changelog.d')).toEqual({ ok: true, files: [] });
+    const rEmpty = runGate(envFor(f, fake.gh), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(rEmpty.action, rEmpty.lines.join('\n')).toBe('skipped');
+    expect(rEmpty.sha).toBeNull();
+    expect(fake.dispatches).toHaveLength(0);
+    expect(rogue).toBeTruthy();
+
+    // Positive control: land a new fragment F2, then canonical release stamp S (1.0.2.0), then unstamped U1 on top -> selects exact S!
+    f.commitFiles('add feature 2 (#102)', {
+      'src/feat2.ts': 'export const feat2 = 2;\n',
+      'changelog.d/feat-2.md': '---\nbump: patch\n---\n- **Added feature 2.** Cleanly stamped.\n',
+    });
+    const stamped = f.stampRelease('1.0.2.0', ['- **Added feature 2.** Cleanly stamped.'], ['changelog.d/feat-2.md']);
+    const loaded = loadReleaseGatePolicy(f.seed, { base: 'main' });
+    expect('error' in loaded).toBe(false);
+    if ('error' in loaded) return;
+    expect(verifyReleaseStampCommit({ ...envFor(f, fake.gh), repoRoot: f.seed, git: gitIn(f.seed) }, loaded.policy, stamped)).toEqual({
+      ok: true, version: '1.0.2.0', fragments: ['changelog.d/feat-2.md'],
+    });
+    f.commitFiles('unstamped follow-up (#103)', {
+      'src/u1.ts': 'export const u1 = 1;\n',
+      'changelog.d/u1.md': '---\nbump: patch\n---\n- **Unstamped follow-up.** Waits for next release.\n',
+    });
+
+    const gated = runGate(envFor(f, fake.gh), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(gated.action, gated.lines.join('\n')).toBe('gated');
+    expect(gated.sha).toBe(stamped);
+    expect(fake.dispatches).toHaveLength(1);
+    expect(fake.dispatches[0]!.inputs.expected_sha).toBe(stamped);
+
+    // Subsequent run after S is GREEN (with only unstamped commits above S) skips with 0 extra dispatches.
+    const afterGreen = runGate(envFor(f, fake.gh, 9), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(afterGreen.action, afterGreen.lines.join('\n')).toBe('skipped');
+    expect(afterGreen.sha).toBeNull();
+    expect(fake.dispatches).toHaveLength(1);
+  });
+
+  test('tested-sha.txt validation fails closed on mismatch while accepting run.head_sha on moved main when tested-sha.txt matches rec.sha', () => {
+    const f = stampedFixture();
+    f.commitFiles('add feature (#201)', {
+      'src/feat.ts': 'export const x = 1;\n',
+      'changelog.d/feat.md': '---\nbump: patch\n---\n- **Added feature.** Ready.\n',
+    });
+    const stamped = f.stampRelease('1.0.1.0', ['- **Added feature.** Ready.'], ['changelog.d/feat.md']);
+    const movedMain = f.commitFiles('concurrent merge on main (#202)', {
+      'src/u1.ts': 'export const u = 1;\n',
+      'changelog.d/u1.md': '---\nbump: patch\n---\n- **Concurrent merge.** Unstamped.\n',
+    });
+
+    // Attempt 1: GitHub reports run.head_sha = movedMain AND report artifact says tested-sha.txt = movedMain (wrong revision) -> INCOMPLETE!
+    // Attempt 2: GitHub reports run.head_sha = movedMain AND report artifact says tested-sha.txt = stamped (exact pinned revision) -> GREEN!
+    let attempt = 0;
+    const runs: Run[] = [];
+    const artifacts = new Map<number, Record<string, Record<string, string>>>();
+    const dispatches: Array<{ ref: string; inputs: Record<string, string> }> = [];
+    const gh = (args: string[]) => {
+      const ok = (out: unknown) => ({ status: 0, stdout: typeof out === 'string' ? out : JSON.stringify(out), stderr: '' });
+      if (args[0] === 'workflow' && args[1] === 'run') {
+        const ref = args[args.indexOf('--ref') + 1]!;
+        const inputs = Object.fromEntries(args.flatMap((a, i) => (args[i - 1] === '-f' ? [a.split(/=(.*)/s).slice(0, 2)] : [])));
+        dispatches.push({ ref, inputs });
+        const id = 2000 + (++attempt);
+        const tested = attempt === 1 ? movedMain : stamped;
+        runs.push({ id, status: 'completed', conclusion: 'success', head_sha: movedMain, display_title: 'E2E Evals [eval-bg ' + inputs.nonce + ']', html_url: 'https://github.com/o/r/actions/runs/' + id, run_attempt: 1 });
+        artifacts.set(id, { 'report-verdict-a1': { 'report.txt': report('GREEN')['report-verdict-a1']['report.txt'], 'tested-sha.txt': tested + '\n' } });
+        return ok('');
+      }
+      if (args[0] === 'api' && args.some(a => /\/actions\/workflows\/[^/]+\/runs$/.test(a))) return ok({ workflow_runs: [...runs].reverse() });
+      const view = args[0] === 'api' ? /actions\/runs\/(\d+)$/.exec(args[1] ?? '') : null;
+      if (view) return ok(runs.find(r => r.id === Number(view[1])));
+      if (args[0] === 'run' && args[1] === 'download') {
+        const files = artifacts.get(Number(args[2]))?.[args[args.indexOf('-n') + 1]!];
+        if (!files) return { status: 1, stdout: '', stderr: 'not found' };
+        const dir = args[args.indexOf('-D') + 1]!;
+        for (const [name, text] of Object.entries(files)) { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, name), text); }
+        return ok('');
+      }
+      return { status: 1, stdout: '', stderr: 'unexpected gh' };
+    };
+
+    const first = runGate(envFor(f, gh), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(first.action, first.lines.join('\n')).toBe('failed');
+    expect(first.sha).toBe(stamped);
+    expect(records(f)[0]).toMatchObject({ sha: stamped, verdict: 'INCOMPLETE', attempts: 1 });
+    expect(records(f)[0]!.detail).toContain('tested ' + movedMain.slice(0, 12) + ' instead of expected ' + stamped.slice(0, 12));
+
+    const second = runGate(envFor(f, gh, 9), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(second.action, second.lines.join('\n')).toBe('gated');
+    expect(second.sha).toBe(stamped);
+    expect(records(f)[0]).toMatchObject({ sha: stamped, verdict: 'GREEN', attempts: 2, run: { id: 2002 } });
+    expect(dispatches.map(d => d.inputs.expected_sha)).toEqual([stamped, stamped]);
+  });
+
+  test('3-phase concurrent-merge regression (U1 before dispatch, U2 during PENDING, U3 before INCOMPLETE retry) gates and cuts exact S with zero U1..U3 leakage', () => {
+    const f = stampedFixture();
+    f.commitFiles('add core fix (#301)', {
+      'src/core-fix.ts': 'export const fixed = true;\n',
+      'changelog.d/core-fix.md': '---\nbump: patch\n---\n- **Fixed core path.** Included in v1.0.1.0.\n',
+    });
+    const stamped = f.stampRelease('1.0.1.0', ['- **Fixed core path.** Included in v1.0.1.0.'], ['changelog.d/core-fix.md']);
+
+    // Phase (a): U1 lands on main BEFORE release-gate dispatches.
+    const u1 = f.commitFiles('concurrent merge U1 (#302)', {
+      'src/u1.ts': 'export const u1 = "unlisted-1";\n',
+      'changelog.d/u1.md': '---\nbump: patch\n---\n- **Concurrent change U1.** Must not enter v1.0.1.0.\n',
+    });
+
+    let currentMainTip = u1;
+    let attempt = 0;
+    const runs: Run[] = [];
+    const artifacts = new Map<number, Record<string, Record<string, string>>>();
+    const dispatches: Array<{ ref: string; inputs: Record<string, string> }> = [];
+    const gateGh = (args: string[]) => {
+      const ok = (out: unknown) => ({ status: 0, stdout: typeof out === 'string' ? out : JSON.stringify(out), stderr: '' });
+      if (args[0] === 'workflow' && args[1] === 'run') {
+        const ref = args[args.indexOf('--ref') + 1]!;
+        const inputs = Object.fromEntries(args.flatMap((a, i) => (args[i - 1] === '-f' ? [a.split(/=(.*)/s).slice(0, 2)] : [])));
+        dispatches.push({ ref, inputs });
+        const id = 3000 + (++attempt);
+        const isFirst = attempt === 1;
+        runs.push({
+          id,
+          status: isFirst ? 'in_progress' : 'completed',
+          conclusion: isFirst ? null : 'success',
+          head_sha: currentMainTip,
+          display_title: 'E2E Evals [eval-bg ' + inputs.nonce + ']',
+          html_url: 'https://github.com/o/r/actions/runs/' + id,
+          run_attempt: 1,
+        });
+        artifacts.set(id, isFirst
+          ? { 'report-verdict-a1': { 'report.txt': '[test:paid] VERDICT RED — infra outage\n  ✗ case-a  rule  FAIL  INFRA\n', 'tested-sha.txt': inputs.expected_sha + '\n' } }
+          : { 'report-verdict-a1': { 'report.txt': report('GREEN')['report-verdict-a1']['report.txt'], 'tested-sha.txt': inputs.expected_sha + '\n' } });
+        return ok('');
+      }
+      if (args[0] === 'api' && args.some(a => /\/actions\/workflows\/[^/]+\/runs$/.test(a))) return ok({ workflow_runs: [...runs].reverse() });
+      const view = args[0] === 'api' ? /actions\/runs\/(\d+)$/.exec(args[1] ?? '') : null;
+      if (view) return ok(runs.find(r => r.id === Number(view[1])));
+      if (args[0] === 'run' && args[1] === 'download') {
+        const files = artifacts.get(Number(args[2]))?.[args[args.indexOf('-n') + 1]!];
+        if (!files) return { status: 1, stdout: '', stderr: 'not found' };
+        const dir = args[args.indexOf('-D') + 1]!;
+        for (const [name, text] of Object.entries(files)) { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, name), text); }
+        return ok('');
+      }
+      return { status: 1, stdout: '', stderr: 'unexpected gh ' + args.join(' ') };
+    };
+
+    const phaseA = runGate({ ...envFor(f, gateGh), deadline: 0 }, { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(phaseA.action, phaseA.lines.join('\n')).toBe('failed');
+    expect(phaseA.sha).toBe(stamped);
+    expect(dispatches).toHaveLength(1);
+    expect(dispatches[0]).toMatchObject({ ref: 'main', inputs: { evals_all: 'true', expected_sha: stamped } });
+    expect(records(f)).toHaveLength(1);
+    expect(records(f)[0]).toMatchObject({ sha: stamped, verdict: 'PENDING', attempts: 1, run: { id: 3001 } });
+
+    // Phase (b): U2 lands on main WHILE S is PENDING.
+    const u2 = f.commitFiles('concurrent merge U2 (#303)', {
+      'src/u2.ts': 'export const u2 = "unlisted-2";\n',
+      'changelog.d/u2.md': '---\nbump: patch\n---\n- **Concurrent change U2.** Must not enter v1.0.1.0.\n',
+    });
+    currentMainTip = u2;
+
+    // Resuming while still in_progress (even with explicit --sha U2!) reconciles S with ZERO duplicate dispatch.
+    const midPending = runGate({ ...envFor(f, gateGh, 1), deadline: 0 }, { gate: GATE, label: 'test', sha: u2, dryRun: false, ignoreCadence: true });
+    expect(midPending.action).toBe('failed');
+    expect(midPending.sha).toBe(stamped);
+    expect(dispatches).toHaveLength(1);
+
+    // Attempt 1 concludes INCOMPLETE (INFRA failure) -> reconciles exact S with 0 new dispatches.
+    runs[0]!.status = 'completed';
+    runs[0]!.conclusion = 'failure';
+    const phaseB = runGate(envFor(f, gateGh, 2), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(phaseB.action, phaseB.lines.join('\n')).toBe('failed');
+    expect(phaseB.sha).toBe(stamped);
+    expect(dispatches).toHaveLength(1);
+    expect(records(f)).toHaveLength(1);
+    expect(records(f)[0]).toMatchObject({ sha: stamped, verdict: 'INCOMPLETE', attempts: 1, run: { id: 3001 } });
+
+    // Phase (c): U3 lands on main BEFORE S retries after INCOMPLETE.
+    const u3 = f.commitFiles('concurrent merge U3 (#304)', {
+      'src/u3.ts': 'export const u3 = "unlisted-3";\n',
+      'changelog.d/u3.md': '---\nbump: patch\n---\n- **Concurrent change U3.** Must not enter v1.0.1.0.\n',
+    });
+    currentMainTip = u3;
+
+    const phaseC = runGate(envFor(f, gateGh, 11), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: false });
+    expect(phaseC.action, phaseC.lines.join('\n')).toBe('gated');
+    expect(phaseC.sha).toBe(stamped);
+    // Exactly one logical gate record (attempts=2, GREEN on S), 2 total dispatches (attempt 1 + 1 retry), zero dispatches for U1..U3.
+    expect(dispatches).toHaveLength(2);
+    expect(dispatches.map(d => d.inputs.expected_sha)).toEqual([stamped, stamped]);
+    expect(records(f)).toHaveLength(1);
+    expect(records(f)[0]).toMatchObject({ sha: stamped, verdict: 'GREEN', attempts: 2, run: { id: 3002 } });
+
+    // End-to-end release-cut proof with origin/main at U3: even if U1..U3 also had green checks,
+    // release-cut rejects U1..U3 fail-closed, cuts exact S, and leaves zero U1..U3 files in tag or stable.
+    git(f.work, 'fetch', '-q', 'origin', '+refs/heads/*:refs/remotes/origin/*');
+    git(f.work, 'fetch', '-q', '--tags', 'origin');
+    const released = new Set<string>(['v1.0.0.0']);
+    const cutGh: CutGh = (args) => {
+      const api = args[0] === 'api' ? args[args.length - 1]! : '';
+      const m = /commits\/([0-9a-f]+)\/|head_sha=([0-9a-f]+)/.exec(api);
+      const sha = m?.[1] ?? m?.[2];
+      const checks = sha === stamped
+        ? [{ name: REQUIRED_CHECK, status: 'completed', conclusion: 'success' }]
+        : [{ name: REQUIRED_CHECK, status: 'completed', conclusion: 'success' }, { name: BACKSTOP_CHECK, status: 'completed', conclusion: 'success' }];
+      const rest = sha && ciRest(args, { check_runs: checks, workflow_runs: [] });
+      if (rest) return rest;
+      if (args[0] === 'release' && args[1] === 'view') return released.has(args[2]!) ? { status: 0, stdout: '{}', stderr: '' } : { status: 1, stdout: '', stderr: 'not found' };
+      if (args[0] === 'release' && args[1] === 'create') { released.add(args[2]!); return { status: 0, stdout: 'https://github.com/o/r/releases/tag/' + args[2], stderr: '' }; }
+      return { status: 1, stdout: '', stderr: 'unexpected cut gh ' + args.join(' ') };
+    };
+    const planned = planRelease({ repo: 'o/r', git: gitIn(f.work), gh: cutGh, now: () => Date.now() + (FLOOR_HOURS + 1) * 3_600_000 });
+    expect(planned.ok, JSON.stringify(planned)).toBe(true);
+    if (!planned.ok) return;
+    expect(planned.plan.sha).toBe(stamped);
+    expect(planned.plan.version).toBe('1.0.1.0');
+    expect(planned.plan.via).toContain('release gate run 3002');
+    expect(planned.plan.skipped.some(s => s.includes(u3.slice(0, 12)) && s.includes('unstamped changelog.d'))).toBe(true);
+    expect(planned.plan.skipped.some(s => s.includes(u2.slice(0, 12)) && s.includes('unstamped changelog.d'))).toBe(true);
+    expect(planned.plan.skipped.some(s => s.includes(u1.slice(0, 12)) && s.includes('unstamped changelog.d'))).toBe(true);
+
+    const cut = cutRelease(planned.plan, { repo: 'o/r', git: gitIn(f.work), gh: cutGh });
+    expect(cut.ok, cut.lines.join('\n')).toBe(true);
+    expect(git(f.seed, 'ls-remote', 'origin', 'refs/heads/stable').split('\t')[0]).toBe(stamped);
+    expect(git(f.seed, 'ls-remote', 'origin', 'refs/tags/v1.0.1.0^{}').split('\t')[0]).toBe(stamped);
+    // Verify core-fix.ts IS in v1.0.1.0 and zero U1..U3 files leaked into the release tag or stable.
+    expect(gitIn(f.work)(['cat-file', '-e', 'refs/tags/v1.0.1.0:src/core-fix.ts']).ok).toBe(true);
+    expect(gitIn(f.work)(['cat-file', '-e', 'refs/tags/v1.0.1.0:src/u1.ts']).ok).toBe(false);
+    expect(gitIn(f.work)(['cat-file', '-e', 'refs/tags/v1.0.1.0:src/u2.ts']).ok).toBe(false);
+    expect(gitIn(f.work)(['cat-file', '-e', 'refs/tags/v1.0.1.0:src/u3.ts']).ok).toBe(false);
   });
 });

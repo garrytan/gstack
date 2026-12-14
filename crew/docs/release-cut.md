@@ -18,9 +18,11 @@ version is tagged once: if no release PR landed since the last cut, the next
 cut finds that version's tag on an older commit and refuses with
 `NO_RELEASE_PR` (a dry run reports it and exits 0). A release PR
 lands only on the main it was stamped on, so open it again if main moved. The
-cut tags the newest green commit, so a PR that lands between the release PR
-and the cut ships in that tag, and its CHANGELOG entry appears in the next
-release.
+cut rejects candidates newer than `stable` that carry unstamped
+`changelog.d/*.md` fragments fail-closed (skipping them during automatic
+scans to select an older clean, green stamped commit if one exists, or
+refusing when none exists or when `--ref` names an unstamped commit), so
+unlisted merges landing after a release PR never ride into that release.
 
 ## What a release is
 
@@ -208,8 +210,9 @@ still uses a hand-run [security](#security-releases) or
 [regression](#regression-releases) cut, which checks labels and passes the
 floor. The daily check reads each fragment at the commit that added it, so the
 release stamp folding and deleting the file does not hide it. A fragment that
-lands after the release PR was stamped still ships its code in the next cut;
-its CHANGELOG entry appears in the release after that.
+lands after the release PR was stamped is rejected as unstamped until the next
+release PR folds it, so unlisted changes never ride into an earlier stamped
+release.
 
 **The release PR.** A cut tags the VERSION it finds, so an important change
 needs a release PR after it. The daily run never stamps or opens one: the

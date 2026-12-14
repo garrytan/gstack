@@ -6,7 +6,7 @@
  * crew/scripts/release-cut.ts is its only writer and holds every cut while the
  * newest gate is red.
  *
- *   gstack-release-gate run [--dry-run] [--sha <main sha>] [--ignore-cadence]
+ *   gstack-release-gate run [--dry-run] [--sha <main sha>] [--ignore-cadence] [--skip-open-gates]
  *   gstack-release-gate status
  *   gstack-release-gate bisect [--sha <red sha>] [--spend-cap <usd>] [--dry-run]
  *
@@ -22,11 +22,11 @@
  */
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
-import { bisectGate, gateStatus, loadReleaseGate, runGate, type GateEnv, type GateOut } from '../lib/release-gate';
+import { bisectGate, gateStatus, loadReleaseGatePolicy, runGate, type GateEnv, type GateOut } from '../lib/release-gate';
 import { runGh } from '../scripts/recover-receipts';
 import { gitIn } from '../scripts/train-gate';
 
-const USAGE = 'usage: gstack-release-gate run [--dry-run] [--sha <sha>] [--ignore-cadence] | status | bisect [--sha <sha>] [--spend-cap <usd>] [--dry-run]\n'
+const USAGE = 'usage: gstack-release-gate run [--dry-run] [--sha <sha>] [--ignore-cadence] [--skip-open-gates] | status | bisect [--sha <sha>] [--spend-cap <usd>] [--dry-run]\n'
   + '  common: [--repo <owner/name>] [--policy <file>] [--remote <name>] [--summary <file>] [--outputs <file>] [--poll-seconds <n>] [--budget-minutes <n>]';
 const [command, ...rest] = process.argv.slice(2);
 const flag = (name: string) => { const i = rest.indexOf(`--${name}`); return i >= 0 ? rest[i + 1] : undefined; };
@@ -41,7 +41,7 @@ if (spendCap !== undefined && !(spendCap >= 0)) usage('--spend-cap needs dollars
 const repoRoot = process.cwd();
 const repo = flag('repo') ?? process.env.GITHUB_REPOSITORY ?? runGh(['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner'], 60_000).stdout.trim();
 if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) usage(`cannot name the repository (${JSON.stringify(repo)}); pass --repo <owner/name>`);
-const loaded = loadReleaseGate(repoRoot, { policyFile: flag('policy') });
+const loaded = loadReleaseGatePolicy(repoRoot, { policyFile: flag('policy') });
 const env: GateEnv = {
   repo, repoRoot, remote: flag('remote') ?? 'origin', gh: runGh, git: gitIn(repoRoot), now: Date.now, sleep: ms => Bun.sleepSync(ms),
   random: () => randomBytes(3).toString('hex'), pollMs: Number(flag('poll-seconds') ?? 60) * 1000,
@@ -49,7 +49,7 @@ const env: GateEnv = {
 };
 let out: GateOut;
 if ('error' in loaded) out = { action: 'failed', sha: null, lines: [`RELEASE: policy refused: ${loaded.error}`] };
-else if (command === 'run') out = runGate(env, { ...loaded, sha, dryRun: has('dry-run'), ignoreCadence: has('ignore-cadence') });
+else if (command === 'run') out = runGate(env, { ...loaded, sha, dryRun: has('dry-run'), ignoreCadence: has('ignore-cadence'), skipOpenGates: has('skip-open-gates') });
 else if (command === 'bisect') out = bisectGate(env, { ...loaded, sha, spendCap, dryRun: has('dry-run') });
 else out = gateStatus(env, loaded);
 const summary = flag('summary');

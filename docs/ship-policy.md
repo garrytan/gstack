@@ -1238,14 +1238,24 @@ on a manual dispatch from main. Without the block it stops after a git-and-jq
 policy read, so no paid work starts and nothing is written. With the block it runs
 `gstack-release-gate run`, which:
 
-1. first finishes an open gate on an older commit (any pending gate, with or
-   without a recorded run id, a red gate's unfinished bisect, or a late run
-   found for a fresh unconfirmed dispatch), so main moving never orphans a
-   verdict; only then does it look at main's head. An open gate older than
-   three cadences stops holding up the head;
-2. skips when main has not moved since `stable` or since the last gate, or
-   when the last gate is younger than `cadence_hours` (`--ignore-cadence`
-   overrides only the age);
+1. first finishes any fresh open gate unconditionally (any pending gate, with
+   or without a recorded run id, a red gate's unfinished bisect, or a late run
+   found for a fresh unconfirmed dispatch), even when `--sha` is passed, so
+   concurrent merges never orphan a verdict or start a duplicate paid run
+   (`--skip-open-gates` is the explicit escape hatch to skip open-gate
+   reconciliation). An open gate older than three cadences stops holding up
+   subsequent candidates;
+2. when `changelog_fragments` is configured, selects the newest first-parent
+   commit in `(max(last_green, stable), main]` that positively passes release-
+   stamp verification (`classifyRelease` against its first parent: zero
+   unstamped fragments remaining in `changelog.d/`, at least one fragment
+   folded, strict `VERSION` bump, and clean stamp diff). If no eligible
+   release-stamp commit exists in that span, it skips fail-closed without
+   dispatching (and an explicit `--sha` that fails release-stamp verification
+   is refused). When `changelog_fragments` is absent, it gates main's head
+   once main has moved since `stable` or the last gate. Skips when the last
+   gate is younger than `cadence_hours` (`--ignore-cadence` overrides only
+   the age);
 3. writes a `release` record (`gstack-trains:release:<repo>:<sha>`) with its
    pre-persisted nonce to `refs/notes/gstack-trains` before it dispatches, and
    records `dispatched_at` after dispatch succeeds (stopping and printing the
@@ -1255,11 +1265,20 @@ policy read, so no paid work starts and nothing is written. With the block it ru
    1,000-result filtered cap); a pending record without `dispatched_at` waits
    through a minimum indexing delay, dispatches only on a complete negative
    search, and caps repeated dispatch failures at two attempts;
-4. dispatches the full gate on that sha and reads its verdict and flake
-   records. A case that failed once and passed its one rule-16 rerun is green
+4. dispatches the full gate on `branch` with `expected_sha` pinned to the
+   selected commit and reads its verdict, `tested-sha.txt`, and flake
+   records. On a default-branch `workflow_dispatch`, `evals.yml` verifies
+   fail-closed in `route` that `expected_sha` is a full 40-hex ancestor of
+   `github.sha`, checks out exact `expected_sha` across every job
+   (`build-image`, `plan-slices`, `eval-slices`, `rerun-plan`, `eval-rerun`,
+   and `slices-report`), and records the checked-out revision in
+   `tested-sha.txt` so concurrent merges on main never hijack or abort the
+   run. A case that failed once and passed its one rule-16 rerun is green
    and is listed as flaky;
-5. records GREEN, RED or INCOMPLETE. GREEN needs the run's success and a
-   report that says GREEN, so a missing report artifact is INCOMPLETE. A
+5. records GREEN, RED or INCOMPLETE. GREEN needs the run's success, a
+   report that says GREEN, and (when present) `tested-sha.txt` matching the
+   pinned commit, so a missing report artifact or revision mismatch is
+   INCOMPLETE. A
    dispatched run that never appears within the confirmation window records
    `INCOMPLETE` (`dispatch_unconfirmed`) and is excluded from automatic
    re-dispatch while later runs keep following its saved nonce for late
@@ -1292,7 +1311,7 @@ so a push dispatches no gate, freezes nothing and publishes no check run. Main
 is never gated twice. Trains keep running until the train lane retires them.
 
 ```bash
-gstack-release-gate run [--dry-run] [--sha <sha>] [--ignore-cadence]
+gstack-release-gate run [--dry-run] [--sha <sha>] [--ignore-cadence] [--skip-open-gates]
 gstack-release-gate status     # the newest record, the hold if any, pending commits
 gstack-release-gate bisect [--sha <sha>] [--spend-cap <usd>] [--dry-run]
 ```

@@ -323,10 +323,19 @@ describe.skipIf(process.platform === 'win32')('release-cut --daily (the workflow
 
     r.commit('fix the tar path (#4101)', { 'changelog.d/fix.md': '---\nimportant: security\n---\n- tar\n' });
     r.refresh();
+    // Unstamped commit carrying changelog.d/fix.md is rejected fail-closed rather than riding into v1.0.1.
+    const unstamped = run();
+    expect(unstamped.status, unstamped.stdout + unstamped.stderr).toBe(0);
+    expect(unstamped.stdout.split('\n')[0]).toStartWith('DAILY: no-op: nothing important since stable');
+    expect(unstamped.stdout).toContain('IMPORTANT_UNGATED: security in #4101');
+
+    // Once a release PR folds changelog.d/fix.md into v1.0.2 (still missing its CHANGELOG entry), the due cut refuses NOTES_MISSING.
+    r.commit('release 1.0.2', { VERSION: '1.0.2\n', 'changelog.d/fix.md': null });
+    r.refresh();
     const due = run();
     expect(due.status, due.stdout + due.stderr).toBe(1);
     expect(due.stdout.split('\n')[0]).toStartWith('DAILY: cut (important: security in #4101');
-    expect(due.stdout).toContain('NOTES_MISSING: CHANGELOG.md at the release has no entry for v1.0.1');
+    expect(due.stdout).toContain('NOTES_MISSING: CHANGELOG.md at the release has no entry for v1.0.2');
     expect(due.stdout).toContain('::error title=release-cut NOTES_MISSING::');
   });
 });
