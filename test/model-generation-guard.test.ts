@@ -129,7 +129,8 @@ describe('model generations', () => {
     const tier = (provider: string, t: string) => MODEL_CATALOG.find(e => e.provider === provider && e.tier === t)?.model;
     expect([tier('anthropic', 'frontier'), tier('openai', 'frontier'), tier('anthropic', 'smart'), tier('openai', 'smart')]).toEqual([NEWEST.fable, NEWEST.astra, NEWEST.opus, NEWEST.sol]);
     expect([CLAUDE_CAPTURE_EVAL_MODEL, CLAUDE_JUDGE_EVAL_MODEL, CODEX_FRONTIER_MODEL]).toEqual([NEWEST.opus, NEWEST.fable, NEWEST.astra]);
-    expect(CYBER_RETRIES.find(r => r.name === 'astra-read-only')?.model.model_id).toBe(`openai/${NEWEST.astra}`);
+    expect(CYBER_RETRIES.find(r => r.name === 'opus-read-only')?.model.model_id).toBe(`anthropic/${NEWEST.opus}`);
+    expect(CYBER_RETRIES.some(r => /astra/i.test(r.name) || /astra/i.test(r.model.model_id))).toBe(false);
     const empty = fs.mkdtempSync(path.join(fs.realpathSync(require('node:os').tmpdir()), 'gstack-gen-'));
     try {
       expect(resolveCodexRuntimeModel({ kind: 'exec', env: {}, codexHome: empty, home: empty }).model).toBe(NEWEST.astra);
