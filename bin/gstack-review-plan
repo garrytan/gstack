@@ -49,6 +49,7 @@ import { citationPlan, type CitationProof } from '../lib/review-citation';
 import { summarizeReviewLoop } from '../lib/review-scope';
 import { compactPlanPaths } from '../lib/review-plan-json';
 import { evaluateDispatchGate, readBranchRoundSummary, type DispatchGateResult } from '../lib/branch-review-rounds';
+import { hasRepoOutcomes } from '../lib/outcome-lifecycle';
 
 const HELP = `gstack-review-plan — the review depth of the next /ship step (docs/review-policy.md#review-depth)
 
@@ -303,7 +304,7 @@ function main(): number {
   }
   let branchGate: DispatchGateResult | null = null;
   const hasPrHistory = priorRounds > 0 || priorFull > 0;
-  const hasBranchState = !!branchSummary && (branchSummary.rounds > 0 || branchSummary.unconsumed_starts.length > 0 || hasPrHistory);
+  const hasBranchState = !!branchSummary && (branchSummary.rounds > 0 || branchSummary.unconsumed_starts.length > 0 || hasPrHistory || hasRepoOutcomes(root, process.env));
   if (hasBranchState) {
     branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, readOnly: plan.next.readOnly, pass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), base, excluded: active?.excluded, summary: branchSummary });
     if (branchGate && !branchGate.allowed) {
@@ -339,6 +340,7 @@ function main(): number {
       full: branchSummary.full,
       cap: branchSummary.cap,
       blocked: !branchGate.allowed,
+      outcome_blocked: Boolean(branchGate.outcomeBlocked),
       mode: branchGate.mode,
       reason: branchGate.reason ?? null,
       head: branchSummary.revision.head,

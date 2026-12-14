@@ -53,12 +53,15 @@ import { activeRunId, evaluateDispatchGate, hydrateExternalPrHistory, recordCapR
 import { normalizePassId, parsePlanHistoryArgs, withPriorPlanArgs } from '../lib/branch-review-starts';
 
 const shouldSkipCapRefusalRecord = (gate: DispatchGateResult | null | undefined): boolean => Boolean(
-  gate
-  && gate.summary.evidence.valid
-  && gate.summary.evidence.head === gate.summary.revision.head
-  && gate.summary.evidence.tree === gate.summary.revision.tree
-  && gate.summary.unresolved_blockers.length === 0
-  && !gate.summary.revision.dirty,
+  gate?.outcomeBlocked
+  || (
+    gate
+    && gate.summary.evidence.valid
+    && gate.summary.evidence.head === gate.summary.revision.head
+    && gate.summary.evidence.tree === gate.summary.revision.tree
+    && gate.summary.unresolved_blockers.length === 0
+    && !gate.summary.revision.dirty
+  ),
 );
 
 function hydrateOrRefuse(
@@ -219,7 +222,9 @@ function render(): number {
   const renderManifestPath = fs.existsSync(outManifest) ? outManifest : (ledgerManifest && fs.existsSync(ledgerManifest) ? ledgerManifest : undefined);
   const renderGate = evaluateDispatchGate(renderRoot, process.env, { kind: 'render', out, manifestPath: renderManifestPath, role, base: resolveBaseBranch(renderRoot, flag('--base')), ...renderPrior });
   if (renderGate && !renderGate.allowed) {
-    recordCapRefusal(renderRoot, process.env, { run: activeRunId(renderRoot), reason: renderGate.reason });
+    if (!shouldSkipCapRefusalRecord(renderGate)) {
+      recordCapRefusal(renderRoot, process.env, { run: activeRunId(renderRoot), reason: renderGate.reason });
+    }
     process.stdout.write(renderGate.lines.join('\n') + '\n');
     process.stderr.write(`gstack-review-dispatch render: ${renderGate.reason ?? 'PR_ROUND_CAP'}\n`);
     return EXIT.refused;
@@ -635,7 +640,7 @@ function pass(): number {
   const j = runPlan('gstack-review-dispatch pass', base, effectivePlanArgs, true);
   if (j.stopLine) { process.stderr.write(j.stopLine + '\n'); return EXIT.fail; }
   if (j.status !== 0) { process.stderr.write(j.stderr ?? ''); return EXIT.fail; }
-  const p = JSON.parse(j.stdout) as PlanScopeJson & { next: { step: string; readOnly?: true }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string } | null; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders; branch_round_cap?: { blocked?: boolean; reason?: string | null; lines?: string[]; head?: string; tree?: string; dirty?: boolean; unresolved_blockers?: string[] }; review_evidence?: { valid?: boolean; head?: string; tree?: string } };
+  const p = JSON.parse(j.stdout) as PlanScopeJson & { next: { step: string; readOnly?: true }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string } | null; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders; branch_round_cap?: { blocked?: boolean; outcome_blocked?: boolean; reason?: string | null; lines?: string[]; head?: string; tree?: string; dirty?: boolean; unresolved_blockers?: string[] }; review_evidence?: { valid?: boolean; head?: string; tree?: string } };
   const step = p.next.step;
   if (p.citation && (!own.includes('--voices') || id !== 'p2-voices' || path.resolve(out) !== citationOut(p.citation) || !outsideDocsScopeFromPlan(p) ||
     explicitLedger || flag('--extras') || flag('--diff-base') || fs.existsSync(out)))
@@ -652,7 +657,7 @@ function pass(): number {
       && (p.branch_round_cap.unresolved_blockers?.length ?? 0) === 0
       && !p.branch_round_cap.dirty,
     );
-    if (!planValidEvidence) {
+    if (!planValidEvidence && !p.branch_round_cap.outcome_blocked) {
       recordCapRefusal(root, process.env, { run: activeRunId(root), reason: p.branch_round_cap.reason ?? 'PR_ROUND_CAP', ...planHistory });
     }
     process.stdout.write(planLines.join('\n') + '\n');

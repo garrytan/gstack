@@ -195,4 +195,29 @@ export const CAPY_RESULT_CODES = {
     summary: 'the build has not cleared its first-use check or pre-handoff visual & taste gate, so no try-it message or "v1 is ready" report may go out',
     fix: 'act on each reason the line lists: fix and replay each unplayed, broken, wrong, thin day-one or needs-lookup step, rerun links within 15 minutes of sending, clear gstack-first-use visual-gate on UI platforms with zero open P0/P1 defects, add the predicted score, or start a new run for a new build or changed rows or quotes',
   },
+  OUTCOME_RECORD_INVALID: {
+    anchor: 'outcome-record-invalid', doc: 'crew/docs/troubleshooting.md',
+    summary: 'a two-level parent outcome record or retry check is missing a required field, names a placeholder or gstack owner, uses a past or >90-day checkpoint, or repeats a prior rejected mechanism',
+    fix: 'rerun gstack-approvals outcome with a valid --parent, --status, --path, concrete non-gstack --owner, future ISO-8601 --checkpoint (<= 90 days), and preserved --evidence ref (docs/ship-policy.md#two-level-anti-shelving)',
+  },
+  OUTCOME_CAP_RESET_REFUSED: {
+    anchor: 'outcome-cap-reset-refused', doc: 'crew/docs/troubleshooting.md',
+    summary: 'a fresh branch or Path B retry carries the same tree or patch-id as a cap-stopped revision, which would reset the two-round review cap without changing the implementation',
+    fix: 'retire the stopped PR, build a distinct mechanism backed by the preserved reproducer, and verify eligibility with gstack-approvals outcome check-retry --parent <id>',
+  },
+  OUTCOME_PATH_A_EXHAUSTED: {
+    anchor: 'outcome-path-a-exhausted', doc: 'crew/docs/troubleshooting.md',
+    summary: 'this cap-stopped branch already spent its single narrow Path A ruled-edits finish on an earlier commit',
+    fix: 'retire the PR and switch to Path B (reproducer-first distinct mechanism on a fresh branch) or close explicitly via Path C (gstack-approvals outcome close)',
+  },
+  OUTCOME_ABANDON_UNAPPROVED: {
+    anchor: 'outcome-abandon-unapproved', doc: 'crew/docs/troubleshooting.md',
+    summary: 'closing a parent outcome as objective_invalidated (Path C) lacked an explicit one-line rationale, non-gstack authority, exact authorizing words, a valid dead-end condition, or --owner-ref while a /gstack-ship run is open',
+    fix: 'keep the parent outcome open (implementation_rejected or temporarily_blocked) or pass --rationale, non-gstack --authority, --words, --dead-end (and --owner-ref when relayed or run-open) to gstack-approvals outcome close',
+  },
+  OUTCOME_DEAD_END_UNMET: {
+    anchor: 'outcome-dead-end-unmet', doc: 'crew/docs/troubleshooting.md',
+    summary: 'two_failed_mechanisms was requested with fewer than two distinct rejected mechanisms recorded, or a retry/open update targeted an already closed objective_invalidated parent outcome',
+    fix: 'record the distinct failed mechanisms (or cite empirical_falsification / superseded_by:<id> / owner_cancelled) before closing, and never reopen a closed objective_invalidated outcome without fresh owner approval',
+  },
 } satisfies Record<string, ResultCode>;

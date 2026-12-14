@@ -5637,3 +5637,28 @@ These codes come from `scripts/ubicloud/ubi-runner.sh` (GST-1220). `RECOVERED`, 
 ### `STAGE_RESUME_STALE_TREE`
 
 **Meaning.** `HEAD^{tree}` changed or tracked working-tree edits exist since prior review stages were bound. Single-stage `gstack-review-dispatch resume` always requires the exact unchanged tree; `gstack-review-scope summary` and `gstack-ship-receipt write` carry cleanly bound stages forward only across proven `behavior=0` pure base merges (byte-identical PR diff), release stamps (including valid post-review `changelog_fragments` entries when `product_patch_id` matches and secret/mode checks pass), and/or Step 14.5 plain-docs-only updates via `lib/review-stage-carry.ts` and `lib/ship-receipt-depth.ts`, and fail closed on any other tree edit or dirty working tree. **Fix.** Commit or revert tracked working-tree changes and, while below the two-round branch cap, start a fresh review pass on the current committed tree (once two rounds are already recorded, dispatch stops with `PR_ROUND_CAP` for Captain/owner disposition).
+
+<a id="outcome-record-invalid"></a>
+### `OUTCOME_RECORD_INVALID`
+
+**Meaning.** `gstack-approvals outcome` rejected a parent-outcome record or Path B retry check because a required field is missing, malformed, a placeholder, owned by gstack, uses a past or >90-day checkpoint, targets the base branch or an empty diff, names an unresolvable `--base`/`--branch`, omits `--next-step` on `temporarily_blocked`, or repeats an already rejected mechanism. **Fix.** Pass valid `--parent`, `--status`, `--path`, concrete non-gstack `--owner`, future ISO-8601 `--checkpoint` (<= 90 days), preserved `--evidence` ref, and `--branch <stopped-branch>` (or `--stop-kind plan`) (see [two-level anti-shelving lifecycle](../../docs/ship-policy.md#two-level-anti-shelving)).
+
+<a id="outcome-cap-reset-refused"></a>
+### `OUTCOME_CAP_RESET_REFUSED`
+
+**Meaning.** A fresh branch, Path B retry, receipt verify, or land pin carries the same tree or patch-id as a cap-stopped revision (or continues on a retired or closed branch) under this repository's outcome ledger, or the outcome ledger / base ref could not be verified fail-closed. Opening a new PR with identical code cannot reset the two-round review cap. **Fix.** Retire the stopped PR, fetch the base branch if missing, implement a distinct mechanism backed by the preserved reproducer, and verify eligibility with `gstack-approvals outcome check-retry --parent <id>`.
+
+<a id="outcome-path-a-exhausted"></a>
+### `OUTCOME_PATH_A_EXHAUSTED`
+
+**Meaning.** This cap-stopped branch already spent its single narrow Path A ruled-edits finish on an earlier commit, or attempted another full/scoped/voices automated review round under Path A. **Fix.** Finish Path A only through narrow ruled-edits (`targeted`/`done`) on the pinned target head (clean base merges carry), or retire the PR and switch to Path B (reproducer-first distinct mechanism on a fresh branch) or close explicitly via Path C (`gstack-approvals outcome close`).
+
+<a id="outcome-abandon-unapproved"></a>
+### `OUTCOME_ABANDON_UNAPPROVED`
+
+**Meaning.** Closing a parent outcome as `objective_invalidated` (Path C) lacked a concrete one-line `--rationale`, non-gstack `--authority`, authorizing `--words`, a valid `--dead-end` condition, or `--owner-ref` while a `/gstack-ship` run is open, or paired `outcome close`/`record` with mismatched `--status`/`--path`. **Fix.** Keep the parent outcome open (`implementation_rejected` or `temporarily_blocked`) or supply explicit rationale, authority, exact words, and dead-end proof to `gstack-approvals outcome close`.
+
+<a id="outcome-dead-end-unmet"></a>
+### `OUTCOME_DEAD_END_UNMET`
+
+**Meaning.** Either `--dead-end two_failed_mechanisms` was requested with fewer than two distinct non-empty rejected mechanisms recorded in the outcome ledger, or an open update, non-duplicate re-close, or Path B retry targeted an already closed `objective_invalidated` parent outcome. **Fix.** Record distinct failed mechanisms (or cite `empirical_falsification`, `superseded_by:<id>`, or `owner_cancelled`) before closing, and never mutate or reopen a closed dead end without fresh owner approval.

@@ -2330,6 +2330,48 @@ targeted record read at `--range-base` carries with the rulings, and
 `review_targeted.ruled_edits`); any unruled blocker, unruled edit path, missing
 required targeted read, dirty tree, or third full round remains fail-closed.
 
+<a id="two-level-anti-shelving"></a>
+**Two-level anti-shelving lifecycle.** Reaching the two-round review cap stops an
+unsafe revision fail-closed (Level 1), without silently shelving the parent
+objective (Level 2). When an important PR or design plan stops at cap, record the
+parent outcome in `<state root>/projects/<slug>/outcomes/<key>.jsonl` (mirrored
+on Capy like approvals, secret-scanned, fixture-contained, and lock-serialized)
+via `gstack-approvals outcome`:
+
+- **`implementation_rejected`** (parent stays **open**): the revision failed
+  safety or correctness review, while the parent goal stays valid. Requires
+  `--parent`, non-gstack `--owner`, future ISO-8601 `--checkpoint` (`<= 90`
+  days), preserved `--evidence` (commit/reproducer/failing test), a non-base
+  branch with a non-empty diff (pass `--branch <stopped-branch>` when running
+  from `main`), and either:
+  - **Path A (`path_a_ruled_finish`):** at most one narrow post-cap
+    [ruled-edits](#ruled-edits) finish on one exact target head (clean
+    base-only merges carry forward; a third `full`/`scoped`/`voices` round or a
+    second post-cap edit head on the same branch refuses with
+    `OUTCOME_PATH_A_EXHAUSTED`, and closing the parent revokes Path A).
+  - **Path B (`path_b_reproducer_retry`):** retire the stopped PR and start a
+    fresh branch with a distinct mechanism backed by the preserved reproducer
+    (`gstack-approvals outcome check-retry`). Opening a fresh branch with the
+    same tree or patch-id (`product_patch_id` / `full_patch_id`) refuses in
+    `check-retry`, `gstack-review-dispatch`, `gstack-ship-receipt`, and
+    `gstack-ship-queue ready|verify|land --pin` (`OUTCOME_CAP_RESET_REFUSED`) so
+    the two-round cap is never reset.
+- **`temporarily_blocked`** (parent stays **open**): a code or `--stop-kind plan`
+  revision paused on an external dependency or architecture boundary; requires
+  owner, bounded future checkpoint, preserved evidence, and concrete
+  `--next-step` unblock condition.
+- **`objective_invalidated`** (parent closes via **Path C**
+  `path_c_abandon_supersede`): explicit immutable abandonment or superseding via
+  `gstack-approvals outcome close`. Refuses (`OUTCOME_ABANDON_UNAPPROVED`) without
+  one-line `--rationale`, non-gstack `--authority`, exact `--words` (plus
+  `--owner-ref` during an open `/gstack-ship` run), and `--dead-end`
+  (`empirical_falsification`, `two_failed_mechanisms` requiring `>= 2` distinct
+  non-empty recorded mechanisms matching the goal kind, `owner_cancelled`, or
+  `superseded_by:<other-id>`).
+
+Level 2 outcome records never waive open blocking findings, clear
+`unresolvedCapStopAt`, reset review rounds, or override merge gates.
+
 <a id="security-findings-stay-private"></a>
 **Security findings stay private (GST-3076).** A PR body keeps every earlier
 version in its edit history, and a ruled, dispositioned, deferred or noted

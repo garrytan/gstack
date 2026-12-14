@@ -37,6 +37,8 @@
 import { spawnSync } from '../lib/spawn-sync';
 import { gitPath } from '../lib/git-path';
 import { formatCapEscalation, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchReceiptRounds, recordBranchStop, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
+import { OUTCOME_NEXT_CUE } from '../lib/outcome-lifecycle';
+import { remoteSlug } from '../lib/remote-identity';
 import { countRunLocalVoicesForWrite, findingId, partitionBranchRecordsForStop, priorLocalRecordsForWrite, resolvePriorMarkNeeds, stopRunUpperBoundMs } from '../lib/branch-review-starts';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -1928,8 +1930,13 @@ function cmdStop(rest: string[]): number {
     );
     return EXIT.ok;
   }
-  const valueless = ['--pr', '--body'].filter(n => rest.includes(n) && (flag(rest, n) ?? '--').startsWith('--'));
-  if (valueless.length) { process.stderr.write(`gstack-ship-receipt stop: ${valueless.join(' and ')} needs a value (--pr <n>, --body <file>); leave both out only before the PR exists\n`); return EXIT.usage; }
+  const valueless = ['--pr', '--body', '--parent-outcome'].filter(n => rest.includes(n) && (flag(rest, n) ?? '--').startsWith('--'));
+  if (valueless.length) { process.stderr.write(`gstack-ship-receipt stop: ${valueless.join(' and ')} needs a value (--pr <n>, --body <file>, --parent-outcome <id>); leave --pr and --body out only before the PR exists\n`); return EXIT.usage; }
+  const parentOutcome = flag(rest, '--parent-outcome')?.trim();
+  if (parentOutcome !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._#:/-]{1,119}$/.test(parentOutcome)) {
+    process.stderr.write(`gstack-ship-receipt stop: --parent-outcome must be 2-120 safe identifier chars (got ${JSON.stringify(parentOutcome)})\n`);
+    return EXIT.usage;
+  }
   const prePr = !rest.includes('--pr') && !rest.includes('--body');
   const read = prePr ? undefined : readBody(rest);
   if (read && !read.ok) { process.stderr.write(`gstack-ship-receipt stop: ${read.why}; fix: ${read.fix}\n`); return EXIT.fail; }
@@ -2020,7 +2027,8 @@ function cmdStop(rest: string[]): number {
   const extraEscalation = branchAfterStop && (branchAfterStop.rounds >= branchAfterStop.cap || branchAfterStop.unresolved_blockers.length > 0)
     ? formatCapEscalation(branchAfterStop).filter(l => !l.startsWith('STOP_RECORD: ')).join('\n') + '\n'
     : '';
-  process.stdout.write(`STOP_RECORD: run=${run} head=${found.head} tree=${found.tree}${read ? '' : ' pr=none'}\n${marked.ok ? '' : `RUN_RECORD: not marked stopped (${marked.why})\n`}${read ? '' : `STOP_RECORD: pre-PR stop recorded in branch round ledger and checkout run record\n`}${extraEscalation}NEXT: the lane's Captain decides: ship with the open findings listed as notes (a non-gate blocker only as a Ruled note via gstack-approvals rule, or a gate finding via gstack-approvals gate) or park for human disposition (crew/docs/troubleshooting.md#pr-round-cap)\n`);
+  const outcomeLine = extraEscalation.includes('OUTCOME_NEXT: ') ? '' : `${OUTCOME_NEXT_CUE}\n`;
+  process.stdout.write(`STOP_RECORD: run=${run} head=${found.head} tree=${found.tree}${read ? '' : ' pr=none'}${parentOutcome ? ` parent_outcome=${parentOutcome}` : ''}\n${marked.ok ? '' : `RUN_RECORD: not marked stopped (${marked.why})\n`}${read ? '' : `STOP_RECORD: pre-PR stop recorded in branch round ledger and checkout run record\n`}${extraEscalation}NEXT: the lane's Captain decides: ship with the open findings listed as notes (a non-gate blocker only as a Ruled note via gstack-approvals rule, or a gate finding via gstack-approvals gate) or record a two-level parent outcome (crew/docs/troubleshooting.md#pr-round-cap)\n${outcomeLine}`);
   return EXIT.ok;
 }
 
@@ -2138,6 +2146,8 @@ function cmdVerify(rest: string[], json: boolean): number {
   let body: string;
   let requestedPr: number | undefined;
   let liveHead: string | undefined;
+  let liveBranch: string | undefined;
+  const repoArg = flag(rest, '--repo');
   if (bodyFile !== undefined) {
     try { body = fs.readFileSync(bodyFile, 'utf8'); } catch (e: any) {
       process.stderr.write(`gstack-ship-receipt verify: ${bodyFile} is unreadable (${e?.message?.split('\n')[0] ?? String(e)}); fix: pass a readable --body file\n`);
@@ -2145,8 +2155,7 @@ function cmdVerify(rest: string[], json: boolean): number {
     }
   } else if (prArg !== undefined && /^[1-9]\d*$/.test(prArg)) {
     requestedPr = Number(prArg);
-    const repo = flag(rest, '--repo');
-    const r = gh(['pr', 'view', prArg, ...(repo ? ['--repo', repo] : []), '--json', 'body,headRefOid']);
+    const r = gh(['pr', 'view', prArg, ...(repoArg ? ['--repo', repoArg] : []), '--json', 'body,headRefOid,headRefName']);
     if (!r.ok) {
       process.stderr.write(`gstack-ship-receipt verify: gh pr view ${prArg} failed: ${r.err.split('\n')[0]}\n`);
       return EXIT.fail;
@@ -2159,6 +2168,9 @@ function cmdVerify(rest: string[], json: boolean): number {
         return EXIT.fail;
       }
       liveHead = parsed.headRefOid.toLowerCase();
+      if (typeof parsed.headRefName === 'string' && parsed.headRefName.trim()) {
+        liveBranch = parsed.headRefName.trim();
+      }
     } catch {
       process.stderr.write('gstack-ship-receipt verify: gh returned no JSON body\n');
       return EXIT.fail;
@@ -2219,9 +2231,15 @@ function cmdVerify(rest: string[], json: boolean): number {
       legacyMismatches.push({ field: 'run_manifest', expected: 'present', actual: undefined, reason: 'receipt has no run_manifest to verify against --skill-file' });
     }
     const verifyRoot = git(['rev-parse', '--show-toplevel']);
+    const localOrigin = verifyRoot ? git(['remote', 'get-url', 'origin'], verifyRoot) : null;
+    const localSlug = localOrigin ? remoteSlug(localOrigin) : '';
+    const targetSlug = repoArg ? remoteSlug(repoArg.includes('://') ? repoArg : `https://github.com/${repoArg}`) : '';
+    const sameRepo = !repoArg || !localSlug || !targetSlug || localSlug.toLowerCase() === targetSlug.toLowerCase();
     const recHeadStr = typeof receiptObj.head === 'string' ? receiptObj.head.toLowerCase() : '';
     const recTreeStr = typeof receiptObj.head_tree === 'string' ? receiptObj.head_tree.toLowerCase() : undefined;
-    const capStopLegacy = verifyRoot && recHeadStr ? unresolvedCapStopAt(verifyRoot, process.env, { head: recHeadStr, tree: recTreeStr, body, base: typeof receiptObj.base === 'string' ? receiptObj.base : undefined }) : { blocked: false as const };
+    const recPatchStr = typeof receiptObj.product_patch_id === 'string' ? receiptObj.product_patch_id.toLowerCase() : undefined;
+    const recTargeted = receiptObj.review_targeted && typeof receiptObj.review_targeted === 'object' ? receiptObj.review_targeted as any : undefined;
+    const capStopLegacy = verifyRoot && recHeadStr && sameRepo ? unresolvedCapStopAt(verifyRoot, process.env, { branch: liveBranch, head: recHeadStr, tree: recTreeStr, body, base: typeof receiptObj.base === 'string' ? receiptObj.base : undefined, productPatchId: recPatchStr, reviewTargeted: recTargeted, targetedReadHead: typeof recTargeted?.read === 'string' ? recTargeted.read : undefined, allowUnfetchedCommit: true }) : { blocked: false as const };
     if (capStopLegacy.blocked) {
       legacyMismatches.push({ field: 'review_loop', expected: 'all blockers dispositioned', actual: capStopLegacy.blockers, reason: capStopLegacy.reason });
     }
@@ -2236,9 +2254,15 @@ function cmdVerify(rest: string[], json: boolean): number {
   const verified = verifyRunManifest(manifest, { skillPath: skillFile, overlayPaths: overlays, rootDir });
   const bindingMismatches = verifyReceiptManifestBinding(receiptObj, { pr: requestedPr });
   const verifyRoot = git(['rev-parse', '--show-toplevel']);
+  const localOrigin = verifyRoot ? git(['remote', 'get-url', 'origin'], verifyRoot) : null;
+  const localSlug = localOrigin ? remoteSlug(localOrigin) : '';
+  const targetSlug = repoArg ? remoteSlug(repoArg.includes('://') ? repoArg : `https://github.com/${repoArg}`) : '';
+  const sameRepo = !repoArg || !localSlug || !targetSlug || localSlug.toLowerCase() === targetSlug.toLowerCase();
   const recHeadStr = typeof receiptObj.head === 'string' ? receiptObj.head.toLowerCase() : '';
   const recTreeStr = typeof receiptObj.head_tree === 'string' ? receiptObj.head_tree.toLowerCase() : undefined;
-  const capStopManifest = verifyRoot && recHeadStr ? unresolvedCapStopAt(verifyRoot, process.env, { head: recHeadStr, tree: recTreeStr, body, base: typeof receiptObj.base === 'string' ? receiptObj.base : undefined }) : { blocked: false as const };
+  const recPatchStr = typeof receiptObj.product_patch_id === 'string' ? receiptObj.product_patch_id.toLowerCase() : undefined;
+  const recTargeted = receiptObj.review_targeted && typeof receiptObj.review_targeted === 'object' ? receiptObj.review_targeted as any : undefined;
+  const capStopManifest = verifyRoot && recHeadStr && sameRepo ? unresolvedCapStopAt(verifyRoot, process.env, { branch: liveBranch, head: recHeadStr, tree: recTreeStr, body, base: typeof receiptObj.base === 'string' ? receiptObj.base : undefined, productPatchId: recPatchStr, reviewTargeted: recTargeted, targetedReadHead: typeof recTargeted?.read === 'string' ? recTargeted.read : undefined, allowUnfetchedCommit: true }) : { blocked: false as const };
   const capMismatches = capStopManifest.blocked ? [{ field: 'review_loop', expected: 'all blockers dispositioned', actual: capStopManifest.blockers, reason: capStopManifest.reason }] : [];
   const allMismatches = [...verified.mismatches, ...bindingMismatches, ...liveHeadMismatch, ...capMismatches];
   const ok = allMismatches.length === 0 && nonManifestErrors.length === 0;

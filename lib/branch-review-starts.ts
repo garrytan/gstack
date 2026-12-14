@@ -9,6 +9,7 @@
  * start, never synthesizes a round, and never advises manual file deletion.
  */
 import * as fs from 'node:fs';
+import { OUTCOME_NEXT_CUE } from './outcome-lifecycle';
 import * as path from 'node:path';
 import type { Env } from './approval-record';
 import { ghSpawnSync } from './gh-poll';
@@ -774,6 +775,7 @@ export function formatCapEscalationLines(params: {
     `PRESERVED_EVIDENCE: ${params.preserved}`,
     `UNRESOLVED_BLOCKERS: ${blockers}`,
     `HUMAN_DISPOSITION_REQUIRED: ${ruleHint}park branch for human review (crew/docs/troubleshooting.md#pr-round-cap)`,
+    OUTCOME_NEXT_CUE,
   ];
 }
 
