@@ -852,8 +852,9 @@ _careful_rm_safe() {
 # a directory inside the repository once resolved, that git ignores (git never
 # counts a folder holding a tracked file as ignored), and that holds no .git of
 # its own: no nested clone, fetched source checkout or worktree. Only a delete
-# among the command's leading rm statements qualifies, since the disk is read
-# before anything runs.
+# among the command's leading rm statements qualifies, in a command with no
+# expansion, grouping, redirect, pipe or background job, since the disk is read
+# before anything runs and nothing may run before or beside the delete.
 _RX_BUILD_NAME='^(build|build[-_.][^/]*|cmake-build-[^/]+|CMakeFiles|_build)$'
 _RX_ARTIFACT_NAME='^(node_modules|\.next|dist|__pycache__|\.cache|\.turbo|coverage|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.tox|\.nox|htmlcov|\.eggs|\.venv|venv)$'
 # Runs git as the repository on disk says, whatever GIT_* variables the session set.
@@ -866,11 +867,13 @@ _careful_plain_git() {
 _careful_build_dir() {
   local t="${1%/\*}" p real top rel rest part nested named=0
   [ "$_STMT_N" -le "$_LEAD_N" ] || return 1
+  case "$CMD" in *'`'*|*'('*|*'>'*|*'|'*) return 1 ;; esac
+  case "${CMD//&&/}" in *'&'*) return 1 ;; esac
   case "$t" in -*|*'$'*|*'`'*|*'~'*|*'*'*|*'?'*|*'['*|*'{'*|*'('*) return 1 ;; esac
   t="${t%/}"
   [ -n "$t" ] || return 1
   case "$t" in /*) p="$t" ;; *) [ -n "$_CUR_DIR" ] || return 1; p="$_CUR_DIR/$t" ;; esac
-  [ -d "$p" ] || return 1
+  [ -d "$p" ] && [ ! -L "$p" ] || return 1
   real=$(cd -P -- "$p" 2>/dev/null && pwd -P) || return 1
   top=$(_careful_plain_git -C "$_CAREFUL_CWD" rev-parse --show-toplevel) || return 1
   top=$(cd -P -- "$top" 2>/dev/null && pwd -P) || return 1

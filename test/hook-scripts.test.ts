@@ -1823,6 +1823,9 @@ describe.skipIf(process.platform === 'win32')('check-careful.sh build folders', 
       git(fetched, ['commit', '-q', '-m', 'local fix']);
       fs.symlinkSync(path.join(b, 'outside'), path.join(app, 'build-link'));
       fs.symlinkSync(path.join(b, 'outside', 'build-ext'), path.join(app, 'build-ext'));
+      fs.symlinkSync('../build-debug', path.join(app, 'src', 'current'));
+      git(app, ['add', 'src/current']);
+      git(app, ['commit', '-q', '-m', 'link']);
       fn(b);
     } finally {
       fs.rmSync(b, { recursive: true, force: true });
@@ -1856,7 +1859,7 @@ describe.skipIf(process.platform === 'win32')('check-careful.sh build folders', 
     });
   }, 30_000);
 
-  test('tracked, unignored, linked, missing or worktree-holding folders, other names and anything run first still ask', () => {
+  test('tracked, unignored, linked, missing or repo-holding folders, other names, and anything run before or beside the delete still ask', () => {
     withBuildRepo((b) => {
       for (const command of [
         'rm -rf build-tools',
@@ -1880,6 +1883,15 @@ describe.skipIf(process.platform === 'win32')('check-careful.sh build folders', 
         'echo hi; rm -rf build-debug',
         'cd build && rm -rf CMakeFiles',
         'sudo rm -rf build-debug',
+        'rm -rf src/current',
+        'rm -rf build-debug/ >$(mv build-debug b.bak && echo /dev/null)',
+        'rm -rf build-debug/ >`mv build-debug b.bak`',
+        'rm -rf build-debug/ `mv build-debug b.bak`',
+        'rm -rf build-debug/ $(mv build-debug b.bak)',
+        'rm -rf build-debug/ <(mv build-debug b.bak)',
+        'rm -rf build-debug >/dev/null',
+        'rm -rf build-debug & mv src build-debug/',
+        'rm -rf build-debug | mv src build-debug/',
       ]) {
         expect([command, decide(b, command)]).toEqual([command, 'ask']);
       }
