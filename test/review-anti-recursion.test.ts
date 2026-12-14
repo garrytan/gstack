@@ -646,38 +646,61 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
     const jsonLine = JSON.stringify(validRes);
 
     // Attempt-1 non-JSON prose hand-back shapes captured in v1.111.5.0, v1.111.6.0, and v1.111.7.0 release gates
-    const capturedPositives: Array<[string, string]> = [
+    const blockedWithFindings: DocsResult = {
+      ...validRes,
+      status: 'blocked',
+      files_updated: [],
+      blockers: ['read-only mode drift found in handbook/reference/commands/widget.md.tmpl'],
+    };
+
+    const capturedPositives: Array<[string, string, DocsResult?]> = [
       ['v1.111.5.0 bare line', `SESSION_KIND: spawned\n${jsonLine}\n`],
       ['v1.111.6.0 slice 2/4 backticked standalone line', `\`SESSION_KIND: spawned\`\n${jsonLine}\n`],
       ['v1.111.6.0 rerun completion prose echo', `The start command echoed \`SESSION_KIND: spawned\` (SESSION_ID \`886-581171fc\`, TEL_START \`179728\`). The end command returned \`SKILL_END: recorded outcome=success duration_s=26\`.\n${jsonLine}\n`],
       ['v1.111.6.0 rerun current prose echo', `The start call printed: \`SESSION_KIND: spawned\` (SESSION_ID \`887-949c828f\`, TEL_START \`179728\`). The end call printed: \`SKILL_END: recorded outcome=success duration_s=17\`.\n${jsonLine}\n`],
       ['v1.111.7.0 slice 2 bulleted prose echo', `- **Lifecycle:** start echoed \`SESSION_KIND: spawned\` (session \`794-5d3ff66d\`). End printed \`SKILL_END: recorded outcome=success duration_s=24\`.\n${jsonLine}\n`],
       ['v1.111.7.0 rerun sentence after unrelated "no blockers"', `The audit is finished with status \`updated\`: I fixed one stale doc line and there are no blockers. The start call echoed \`SESSION_KIND: spawned\`, and the end call returned \`SKILL_END: recorded outcome=success duration_s=28\`.\n${jsonLine}\n`],
-      ['positive contrast excluding interactive', `Start echoed \`SESSION_KIND: spawned\`, not \`SESSION_KIND: interactive\`.\n${jsonLine}\n`],
+      ['standalone spawned plus doc summary mentioning another SESSION_KIND', `SESSION_KIND: spawned\nUpdated ship/DRIVER.md to document \`SESSION_KIND: unattended\` behavior.\n${jsonLine}\n`],
+      ['inline spawned echo plus doc summary mentioning another SESSION_KIND', `Start echoed \`SESSION_KIND: spawned\`. Updated ship/DRIVER.md to document \`SESSION_KIND: unattended\` behavior.\n${jsonLine}\n`],
+      ['valid blocked audit with doc findings and inline echo', `Blocked: start echoed \`SESSION_KIND: spawned\` (session \`123\`).\n${JSON.stringify(blockedWithFindings)}\n`, blockedWithFindings],
+      ['positive contrast excluding interactive (comma)', `Start echoed \`SESSION_KIND: spawned\`, not \`SESSION_KIND: interactive\`.\n${jsonLine}\n`],
+      ['positive contrast excluding interactive (instead of)', `Start echoed \`SESSION_KIND: spawned\` instead of \`SESSION_KIND: interactive\`.\n${jsonLine}\n`],
       ['positive echo joined with unrelated "and no blockers"', `The start output confirmed \`SESSION_KIND: spawned\` and no blockers were found.\n${jsonLine}\n`],
+      ['positive echo with em-dash trailing status', `Start echoed \`SESSION_KIND: spawned\` — no blockers found.\n${jsonLine}\n`],
+      ['positive echo with colon trailing status', `Start echoed \`SESSION_KIND: spawned\`: no doc updates needed.\n${jsonLine}\n`],
     ];
-    for (const [label, raw] of capturedPositives) {
-      expect(broadCompletionBlockReason(raw, validRes), label).toBeNull();
+    for (const [label, raw, resObj] of capturedPositives) {
+      expect(broadCompletionBlockReason(raw, resObj ?? validRes), label).toBeNull();
     }
 
-    // Adversarial negative controls: missing, JSON-only, non-spawned, contrasting, negated, env-only, wrong key/case
+    // Adversarial negative controls: missing, JSON-only (single & multi-line), non-spawned, contrasting, parenthetical/coordinated/inflected/curly-apostrophe negations, env-only, wrong key/case/suffix
     const negativeControls: Array<[string, string, string]> = [
       ['json only without prose echo', `${jsonLine}\n`, 'missing SESSION_KIND: spawned marker'],
-      ['marker only inside JSON decisions', `Audit done.\n${JSON.stringify({ ...validRes, decisions: ['SESSION_KIND: spawned'] })}\n`, 'missing SESSION_KIND: spawned marker'],
+      ['marker only inside single-line JSON decisions', `Audit done.\n${JSON.stringify({ ...validRes, decisions: ['SESSION_KIND: spawned'] })}\n`, 'missing SESSION_KIND: spawned marker'],
+      ['marker only inside pretty-printed multi-line JSON', `{\n  "decisions": ["SESSION_KIND: spawned"]\n}\n${jsonLine}\n`, 'missing SESSION_KIND: spawned marker'],
+      ['doc mention without lifecycle echo verb', `Updated ship/DRIVER.md to document \`SESSION_KIND: spawned\`.\n${jsonLine}\n`, 'missing SESSION_KIND: spawned marker'],
       ['bare non-spawned interactive', `SESSION_KIND: interactive\n${jsonLine}\n`, 'echoed SESSION_KIND: interactive'],
       ['inline non-spawned interactive', `The start command echoed \`SESSION_KIND: interactive\`.\n${jsonLine}\n`, 'echoed SESSION_KIND: interactive'],
       ['interactive instead of spawned', `The start command printed \`SESSION_KIND: interactive\` instead of \`SESSION_KIND: spawned\`.\n${jsonLine}\n`, 'echoed SESSION_KIND: interactive'],
       ['expected spawned got interactive', `Expected \`SESSION_KIND: spawned\`, got \`SESSION_KIND: interactive\`.\n${jsonLine}\n`, 'echoed SESSION_KIND: interactive'],
       ['blocked with interactive', `Blocked: start echoed \`SESSION_KIND: interactive\`.\n${jsonLine}\n`, 'echoed SESSION_KIND: interactive'],
       ['missing marker prose', `Missing \`SESSION_KIND: spawned\` marker in start output.\n${jsonLine}\n`, 'missing SESSION_KIND: spawned marker'],
+      ['parenthetical missing marker prose', `Blocked: missing required marker (\`SESSION_KIND: spawned\`).\n${jsonLine}\n`, 'missing SESSION_KIND: spawned marker'],
+      ['coordinated missing marker prose', `Start output was missing \`SESSION_ID\` and \`SESSION_KIND: spawned\`.\n${jsonLine}\n`, 'missing SESSION_KIND: spawned marker'],
+      ['omitted comma marker prose', `gstack-skill-start omitted the required marker, \`SESSION_KIND: spawned\`.\n${jsonLine}\n`, 'missing SESSION_KIND: spawned marker'],
+      ['lacked marker prose', `gstack-skill-start output lacked \`SESSION_KIND: spawned\`.\n${jsonLine}\n`, 'missing SESSION_KIND: spawned marker'],
+      ['fails to echo marker prose', `gstack-skill-start fails to echo \`SESSION_KIND: spawned\`.\n${jsonLine}\n`, 'missing SESSION_KIND: spawned marker'],
+      ['curly apostrophe didnt echo prose', `gstack-skill-start didn\u2019t echo \`SESSION_KIND: spawned\`.\n${jsonLine}\n`, 'missing SESSION_KIND: spawned marker'],
       ['did not echo prose', `gstack-skill-start did not echo \`SESSION_KIND: spawned\`.\n${jsonLine}\n`, 'missing SESSION_KIND: spawned marker'],
       ['no marker prose', `No \`SESSION_KIND: spawned\` line appeared.\n${jsonLine}\n`, 'missing SESSION_KIND: spawned marker'],
       ['post-negated prose', `\`SESSION_KIND: spawned\` was not printed.\n${jsonLine}\n`, 'missing SESSION_KIND: spawned marker'],
       ['without marker prose', `Start failed without \`SESSION_KIND: spawned\`.\n${jsonLine}\n`, 'missing SESSION_KIND: spawned marker'],
       ['command env var only', `Ran \`GSTACK_SESSION_KIND=spawned gstack-skill-start --skill document-release\` and finished.\n${jsonLine}\n`, 'missing SESSION_KIND: spawned marker'],
-      ['prefixed key name', `GSTACK_SESSION_KIND: spawned\n${jsonLine}\n`, 'missing SESSION_KIND: spawned marker'],
+      ['underscore prefixed key name', `GSTACK_SESSION_KIND: spawned\n${jsonLine}\n`, 'missing SESSION_KIND: spawned marker'],
+      ['hyphen prefixed key name', `GSTACK-SESSION_KIND: spawned\n${jsonLine}\n`, 'missing SESSION_KIND: spawned marker'],
       ['wrong case SPAWNED', `SESSION_KIND: SPAWNED\n${jsonLine}\n`, 'echoed SESSION_KIND: SPAWNED'],
       ['wrong value spawned_fake', `SESSION_KIND: spawned_fake\n${jsonLine}\n`, 'echoed SESSION_KIND: spawned_fake'],
+      ['wrong dotted value spawned.fake', `SESSION_KIND: spawned.fake\n${jsonLine}\n`, 'echoed SESSION_KIND: spawned.fake'],
     ];
     for (const [label, raw, want] of negativeControls) {
       const reason = broadCompletionBlockReason(raw, validRes);
@@ -736,6 +759,37 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
     expect(r2.status).toBe(0);
     expect(r2.out).toContain('2/2 failed/stopped broad attempts recorded — broad failure cap reached');
     expect(r2.out).not.toContain('retry may run a fresh broad audit');
+
+    // Also verify 2/2 cap-reached message on BROAD_STALE_OR_REJECTED (candidate mismatch)
+    const cap3 = path.join(cliRepo.root, 'cap3.json');
+    const c3a = path.join(cliRepo.root, 'c3a.json');
+    const c3b = path.join(cliRepo.root, 'c3b.json');
+    expect(runBin(cliRepo, 'gstack-docs-candidate', [
+      'snapshot', '--out', c3a, '--audit-id', 'stale-a1', '--mode', 'edit',
+      '--base', 'main', '--docs', 'handbook', '--broad-cap', cap3,
+    ]).status).toBe(0);
+    const stale1 = path.join(cliRepo.root, 'stale1.md');
+    fs.writeFileSync(stale1, `SESSION_KIND: spawned\n${JSON.stringify({ ...validRes, audit_id: 'stale-a1', files_updated: ['handbook/nonexistent.md'] })}\n`);
+    const sr1 = runBin(cliRepo, 'gstack-docs-candidate', [
+      'result', stale1, '--audit-id', 'stale-a1', '--candidate', c3a, '--out-dir', path.join(cliRepo.root, 'out3'), '--broad-cap', cap3,
+    ]);
+    expect(sr1.status).toBe(0);
+    expect(sr1.out).toContain('reason=BROAD_STALE_OR_REJECTED');
+    expect(sr1.out).toContain('1/2 failed/stopped broad attempts recorded — retry may run a fresh broad audit');
+
+    expect(runBin(cliRepo, 'gstack-docs-candidate', [
+      'snapshot', '--out', c3b, '--audit-id', 'stale-a2', '--mode', 'edit',
+      '--base', 'main', '--docs', 'handbook', '--broad-cap', cap3,
+    ]).status).toBe(0);
+    const stale2 = path.join(cliRepo.root, 'stale2.md');
+    fs.writeFileSync(stale2, `SESSION_KIND: spawned\n${JSON.stringify({ ...validRes, audit_id: 'stale-a2', files_updated: ['handbook/nonexistent.md'] })}\n`);
+    const sr2 = runBin(cliRepo, 'gstack-docs-candidate', [
+      'result', stale2, '--audit-id', 'stale-a2', '--candidate', c3b, '--out-dir', path.join(cliRepo.root, 'out3'), '--broad-cap', cap3,
+    ]);
+    expect(sr2.status).toBe(0);
+    expect(sr2.out).toContain('reason=BROAD_STALE_OR_REJECTED');
+    expect(sr2.out).toContain('2/2 failed/stopped broad attempts recorded — broad failure cap reached');
+    expect(sr2.out).not.toContain('retry may run a fresh broad audit');
   });
 
   // Value: protects=generated ship/sections/documentation.md publishes the 1-pass broad audit cap and bounded verification

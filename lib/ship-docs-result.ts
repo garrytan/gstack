@@ -266,18 +266,72 @@ export function protectedDocsEdits(paths: readonly string[]): string[] {
   return [...new Set(paths.filter(p => FORBIDDEN_DOCS_EDIT_RE.test(p)))].sort();
 }
 
-const SESSION_KIND_TOKEN_RE = /(?<![A-Za-z0-9_])SESSION_KIND:\s*([A-Za-z0-9_-]+)(?![A-Za-z0-9_-])/g;
-const SESSION_KIND_NEGATED_RE = /\b(?:no|not|never|none|without|missing|absent|lacks?|lacking|omits?|omitted|failed|failing|refused|blocked|instead|expected|expecting|requires?|required|needs?|needed|if|unless|whether|didn't|wasn't|isn't|aren't|doesn't|can't|cannot|couldn't)\b/i;
+const SESSION_KIND_STANDALONE_RE = /^\s*(?:[-*+]\s+)?`?SESSION_KIND:\s*([A-Za-z0-9_-]+(?:[./][A-Za-z0-9_-]+)*)`?\.?\s*$/;
+const SESSION_KIND_TOKEN_RE = /(?<![A-Za-z0-9_/-])SESSION_KIND:\s*([A-Za-z0-9_-]+(?:[./][A-Za-z0-9_-]+)*)(?![A-Za-z0-9_/-])/g;
+const SESSION_KIND_ECHO_VERB_RE = /\b(?:echo(?:ed|es|ing)?|print(?:ed|s|ing)?|return(?:ed|s|ing)?|output(?:ted|s|ting)?|report(?:ed|s|ing)?|confirm(?:ed|s|ing)?|show(?:ed|n|s|ing)?|emit(?:ted|s|ting)?|got|received|produced|logged|said)\b/i;
+const SESSION_KIND_LABEL_PREFIX_RE = /^\s*(?:[-*+]\s+)?(?:\*\*)?(?:lifecycle|session(?:\s+kind)?|start(?:\s+output)?)(?:\*\*)?:\s*[`'"]*$/i;
+const SESSION_KIND_PRE_NEGATED_RE = /(?:n't\b|\b(?:no|not|never|none|without|missing|misses|missed|absent|lack(?:s|ed|ing)?|omit(?:s|ted|ting)?|fail(?:s|ed|ing)?|refused|expected|expecting|requires?|required|needs?|needed|instead\s+of|rather\s+than|if|unless|whether)\b)/i;
 const SESSION_KIND_DIRECT_NEGATION_RE = /\b(?:not|never|no|instead\s+of|rather\s+than)\s+[`'"]*$/i;
+const SESSION_KIND_POST_NEGATED_RE = /^[`'"]?\s*(?:line|marker|token|echo)?\s*(?:(?:is|was|were|did|does|has|had|could|would|wasn't|isn't|aren't|weren't|didn't|doesn't|hasn't|hadn't|couldn't|wouldn't|can't)\b[^.;\u2014\u2013|]*?(?:n't\b|\b(?:not|never|missing|absent|omitted|lacking|failed)\b)|never\b|wasn't\b|isn't\b|didn't\b|couldn't\b)/i;
+const SESSION_KIND_COORD_SEP_RE = /^[`'"]?\s*(?:,|and|&)\s*[`'"]?$/i;
 
-function isJsonObjectLine(line: string): boolean {
-  if (!line.startsWith('{')) return false;
+function isJsonObjectText(text: string): boolean {
   try {
-    const parsed: unknown = JSON.parse(line);
+    const parsed: unknown = JSON.parse(text);
     return !!parsed && typeof parsed === 'object' && !Array.isArray(parsed);
   } catch {
     return false;
   }
+}
+
+function findJsonObjectEnd(lines: readonly string[], start: number): number {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < lines.length; i++) {
+    const line = lines[i]!;
+    for (let c = 0; c < line.length; c++) {
+      const ch = line[c]!;
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inString = false;
+      } else if (ch === '"') {
+        inString = true;
+      } else if (ch === '{') {
+        depth++;
+      } else if (ch === '}') {
+        depth--;
+        if (depth === 0) return i;
+      }
+    }
+  }
+  return -1;
+}
+
+function nonJsonProseLines(rawOutput: string): string[] {
+  const lines = rawOutput.replace(/\r\n/g, '\n').split('\n');
+  const prose: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i]!.trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith('{')) {
+      if (isJsonObjectText(trimmed)) continue;
+      const end = findJsonObjectEnd(lines, i);
+      if (end > i && isJsonObjectText(lines.slice(i, end + 1).join('\n'))) {
+        i = end;
+        continue;
+      }
+    }
+    prose.push(trimmed.replace(/[\u2018\u2019]/g, "'"));
+  }
+  return prose;
+}
+
+function narrowToEchoClause(before: string): string {
+  const parts = before.split(/(?:,\s*(?:and|but)?\s*|\s+\b(?:and|but)\b\s+)/i);
+  const last = parts[parts.length - 1] ?? before;
+  return parts.length > 1 && SESSION_KIND_ECHO_VERB_RE.test(last) ? last : before;
 }
 
 /**
@@ -287,28 +341,52 @@ function isJsonObjectLine(line: string): boolean {
  */
 export function broadCompletionBlockReason(rawOutput: string | null, res: DocsResult): string | null {
   if (rawOutput !== null) {
-    const lines = rawOutput.replace(/\r\n/g, '\n').split('\n').map(l => l.trim()).filter(Boolean);
-    let sawSpawned = false;
-    const nonSpawned: string[] = [];
-    for (const line of lines) {
-      if (isJsonObjectLine(line)) continue;
-      for (const clause of line.split(/(?<=[.!?])\s+|[,;()]\s*|\s+\band\b\s+/i)) {
-        for (const match of clause.matchAll(SESSION_KIND_TOKEN_RE)) {
-          const value = match[1]!;
-          if (value === 'spawned') {
-            if (!SESSION_KIND_NEGATED_RE.test(clause)) sawSpawned = true;
-          } else {
-            const prefix = clause.slice(0, match.index ?? 0);
-            if (!SESSION_KIND_DIRECT_NEGATION_RE.test(prefix)) nonSpawned.push(value);
+    const proseLines = nonJsonProseLines(rawOutput);
+    let sawStandaloneSpawned = false;
+    const standaloneNonSpawned: string[] = [];
+    for (const line of proseLines) {
+      const standalone = SESSION_KIND_STANDALONE_RE.exec(line);
+      if (!standalone) continue;
+      if (standalone[1] === 'spawned') sawStandaloneSpawned = true;
+      else standaloneNonSpawned.push(standalone[1]!);
+    }
+    if (standaloneNonSpawned.length > 0) {
+      return `missing spawned marker (echoed SESSION_KIND: ${[...new Set(standaloneNonSpawned)].join(', ')})`;
+    }
+    if (!sawStandaloneSpawned) {
+      let sawInlineSpawned = false;
+      const inlineNonSpawned: string[] = [];
+      for (const line of proseLines) {
+        for (const segment of line.split(/(?<=[.!?])\s+|[;\u2014\u2013|]\s*/)) {
+          let prevEnd = 0;
+          let prevHadEcho = false;
+          for (const match of segment.matchAll(SESSION_KIND_TOKEN_RE)) {
+            const idx = match.index ?? 0;
+            const value = match[1]!;
+            const localBefore = segment.slice(prevEnd, idx);
+            const after = segment.slice(idx + match[0].length);
+            prevEnd = idx + match[0].length;
+            const echoLocal = SESSION_KIND_ECHO_VERB_RE.test(localBefore) || SESSION_KIND_LABEL_PREFIX_RE.test(localBefore);
+            const hasEcho: boolean = echoLocal || (prevHadEcho && SESSION_KIND_COORD_SEP_RE.test(localBefore));
+            prevHadEcho = hasEcho;
+            if (!hasEcho) continue;
+            if (value === 'spawned') {
+              const scopedBefore = narrowToEchoClause(segment.slice(0, idx));
+              if (!SESSION_KIND_PRE_NEGATED_RE.test(scopedBefore) && !SESSION_KIND_POST_NEGATED_RE.test(after)) {
+                sawInlineSpawned = true;
+              }
+            } else if (!SESSION_KIND_DIRECT_NEGATION_RE.test(localBefore)) {
+              inlineNonSpawned.push(value);
+            }
           }
         }
       }
-    }
-    if (nonSpawned.length > 0) {
-      return `missing spawned marker (echoed SESSION_KIND: ${[...new Set(nonSpawned)].join(', ')})`;
-    }
-    if (!sawSpawned) {
-      return 'missing SESSION_KIND: spawned marker in child output';
+      if (inlineNonSpawned.length > 0) {
+        return `missing spawned marker (echoed SESSION_KIND: ${[...new Set(inlineNonSpawned)].join(', ')})`;
+      }
+      if (!sawInlineSpawned) {
+        return 'missing SESSION_KIND: spawned marker in child output';
+      }
     }
   }
   if (res.status === 'blocked' && res.files_reviewed.length === 0 && res.files_updated.length === 0) {
