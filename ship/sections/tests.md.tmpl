@@ -25,15 +25,17 @@ Use the project's test commands discovered in Step 4 or documented in CLAUDE.md/
 - **Unattended recovery:** On `E2E_STALE_RECEIPT` or `E2E_TREE_DIRTY`, rerun at most once on a clean tree. On `E2E_SCENARIO_FAILED`, `E2E_CONTRACT_VIOLATION`, or `E2E_TWIN_UNUSED`, fix the root cause and rerun once; park if a second run still fails. Never delete or hand-edit a receipt to pass. Repos without `.gstack/e2e.json` skip this block completely.
 
 <a id="early-draft"></a>
-**Default early draft PR (overlap CI with Steps 7–11 review).** Once local targeted checks pass on a clean feature branch, run:
+**Default early draft PR (overlap CI with Steps 7–11 review).** Once local targeted checks pass on a clean feature branch
+(skip for `--no-pr`, automation handoff lanes, or non-Capy `UNATTENDED_SHIP` runs), run:
 `~/.claude/skills/gstack/bin/gstack-ship-release early-draft --base <base> --branch <branch>`
-It checks opt-outs (`--no-early-draft`, `GSTACK_NO_EARLY_DRAFT`, `ship_early_draft=false`, `.gstack/no-early-draft`),
+It checks opt-outs (`--no-early-draft`, `--no-pr`, `GSTACK_NO_EARLY_DRAFT`, `ship_early_draft=false`, `.gstack/no-early-draft`),
 pre-publication/local-only/blinding-firewall restrictions (`.gstack/{pre-publication,local-only,private-research,blinding-firewall}`,
 restricted branch names, `readers.forbid_paths`), clean tree and passing local checks, base branch, remote availability,
 existing open PRs (idempotent no-op), and public-repo consent (private repos and `ship_lanes_from` repos proceed without asking;
-other public/unknown repos ask once via `--consent yes|no` interactively and skip fail-closed when unattended), then pushes through
-`push --early` (sealed, secrets, guards) and opens a draft PR through `gstack-post pr-create --draft` (on Capy, follow `HOST_PUBLISH:`
-with `tools.pr.create` `draft: true`). On `EARLY_DRAFT: skipped` or `exists`, continue to Step 7. Final CI, reviews, pregate,
+other public/unknown repos ask once via `--consent yes|no` interactively and skip fail-closed in non-interactive sessions), then pushes
+through `push --early` (sealed, secrets, guards) and opens a draft PR via `gstack-post pr-create --draft` (on Capy, follow
+`HOST_PUBLISH:` with `tools.pr.create` `draft: true`). Emits `EARLY_DRAFT_PR`/`EARLY_DRAFT_OPENED_AT` (never colliding with
+Step 6.5/Step 10's `EARLY_PR`). On `EARLY_DRAFT: skipped` or `exists`, continue to Step 7. Final CI, reviews, pregate,
 and receipt still bind the exact final HEAD/tree SHA — stale early-draft CI never clears a newer commit.
 
 <a id="ci-carry"></a>

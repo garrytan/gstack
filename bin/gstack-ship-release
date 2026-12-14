@@ -4,15 +4,23 @@
  * with STOP:/NEXT: lines wherever the agent must judge. Logic: lib/ship-release.ts.
  */
 import { release } from '../lib/ship-release';
+import { isEarlyDraftReadOnly } from '../lib/ship-early-draft';
 import { logShipCall } from '../lib/ship-call-log';
 import { guardSideEffect, isDryRun } from '../lib/breaker';
 
 const argv = process.argv.slice(2);
 const [cmd, ...rest] = argv;
 const wantsHelp = !cmd || cmd === '--help' || cmd === '-h' || rest.includes('--help');
-const earlyDraftReadOnly = cmd === 'early-draft' && (rest.includes('--check-only') || rest.includes('--no-early-draft'));
+const earlyDraftReadOnly = cmd === 'early-draft' && isEarlyDraftReadOnly(rest);
 if (!wantsHelp && !earlyDraftReadOnly && isDryRun() && (cmd === 'push' || cmd === 'finish' || cmd === 'version' || cmd === 'accept' || cmd === 'early-draft')) {
-  const flagVal = (name: string) => { const i = rest.indexOf(name); return i >= 0 && rest[i + 1] && !rest[i + 1]!.startsWith('-') ? rest[i + 1] : undefined; };
+  const flagVal = (name: string) => {
+    for (let i = 0; i < rest.length; i++) {
+      const a = rest[i]!;
+      if (a.startsWith(name + '=')) return a.slice(name.length + 1) || undefined;
+      if (a === name && rest[i + 1] && !rest[i + 1]!.startsWith('-')) return rest[i + 1];
+    }
+    return undefined;
+  };
   const target = (cmd === 'push' || cmd === 'early-draft') ? (flagVal('--branch') ?? 'origin') : (flagVal('--base') ?? 'HEAD');
   process.exit(guardSideEffect(`ship-release:${cmd}`, target).exitCode);
 }

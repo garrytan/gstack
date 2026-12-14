@@ -1315,5 +1315,20 @@ describe("gstack-post refuses a PR body that breaks the plain shape (exit 4)", (
       expect(bad.stderr()).toContain("PLAIN_BODY: refused=2");
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
+
+  test("falls back to raw remote.origin.url when git remote get-url rewrites origin to a local path via insteadOf", () => {
+    const f = fakeEnv({
+      remote: "/tmp/local-mirror.git",
+      files: { "/t": "Add feature\n", "/b": "Clean summary.\n" },
+      respond: c => {
+        if (c.cmd === "git" && c.args[0] === "config" && c.args.includes("remote.origin.url")) {
+          return { status: 0, stdout: "https://github.com/acme/widget.git\n" };
+        }
+        return undefined;
+      },
+    });
+    expect(run(["pr-create", "--base", "main", "--draft", "--title-file", "/t", "--body-file", "/b"], f)).toBe(EXIT.posted);
+    expect(f.posts().some(c => c.cmd === "gh" && c.args[0] === "pr" && c.args[1] === "create")).toBe(true);
+  });
 });
 

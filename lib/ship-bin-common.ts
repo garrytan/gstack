@@ -92,7 +92,7 @@ function isIpLiteral(host: string): boolean {
   return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.includes(':');
 }
 
-function glabOriginTarget(detected: DetectedGitHost): string | undefined {
+export function glabOriginTarget(detected: DetectedGitHost): string | undefined {
   if (detected.httpTarget) return detected.httpTarget;
   if (!detected.repoPath) return undefined;
   const rawHost = detected.hostname;

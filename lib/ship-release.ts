@@ -41,7 +41,7 @@ import { gitPath } from './git-path';
 import { receiptReviewAtHead } from './ship-receipt-depth';
 import { BIN_DIR } from './script-invocation';
 import { isWtreeCachePath } from './wtree-cache';
-import { defaultEarlyDraftDeps, earlyDraft } from './ship-early-draft';
+import { defaultEarlyDraftDeps, earlyDraft, validateEarlyDraftArgs } from './ship-early-draft';
 import { bin, binAsync, carryLane, carryNoneLines, evidenceExempt, firstLine, flagReader, fragmentPath, git, laneLine, lanes, mappedLanes, openReadyReviewNumber, openReviewBody, pregateStepTimeoutArgs, pregateTimeLimit, recordCiTimeout, releasePaths, Report, runLanes, sh, shipPolicy, short, stampedFiles, STEP_TIMEOUT_USAGE, stepBudget, stepTimeoutValid } from './ship-bin-common';
 
 export const RELEASE_HELP = `gstack-ship-release — /ship Steps 12 and 15-17 (ship/SKILL.md)
@@ -737,8 +737,10 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   if (issue) return refuse(issue);
   const guard = bin(cwd, 'gstack-config', ['get', 'redact_prepush_hook'], 30_000).stdout.trim() || 'false';
   const prompted = fs.existsSync(path.join(resolveStateRoot(process.env), '.redact-prepush-prompted'));
-  const deferred = guard !== 'true' && !prompted && process.env.GSTACK_SESSION_KIND === 'unattended';
-  r.add(`REDACT_PREPUSH: ${guard} prompted=${prompted ? 'yes' : 'no'}${deferred ? ' deferred=unattended' : ''}`);
+  const earlyDefer = has('--early') && guard !== 'true' && !prompted;
+  const unattendedDefer = !earlyDefer && guard !== 'true' && !prompted && process.env.GSTACK_SESSION_KIND === 'unattended';
+  const deferred = earlyDefer || unattendedDefer;
+  r.add(`REDACT_PREPUSH: ${guard} prompted=${prompted ? 'yes' : 'no'}${earlyDefer ? ' deferred=early' : unattendedDefer ? ' deferred=unattended' : ''}`);
   if (guard !== 'true' && !prompted && !deferred) return refuse('Step 17\'s one-time pre-push guard offer is unanswered: run the guard block and ask it, then rerun push');
   const gateOpen = Number(flag('--gate-open') ?? '0');
   if (gateOpen > 0) {
@@ -804,6 +806,10 @@ export async function release(argv: readonly string[], cwd: string): Promise<{ t
   if (has('--step-timeout') && cmd === 'version') return usage('--step-timeout applies to finish, accept and push');
   if (has('--step-timeout') && !stepTimeoutValid(flag('--step-timeout'))) return usage(STEP_TIMEOUT_USAGE);
   if (cmd === 'finish' && (!flag('--reviewed-tree') || !flag('--docs-post'))) return usage('finish needs --reviewed-tree <the tree saved before Step 12> and --docs-post <Step 14.5\'s post-audit snapshot>');
+  if (cmd === 'early-draft') {
+    const err = validateEarlyDraftArgs(rest);
+    if (err) return usage(err);
+  }
   const r = cmd === 'version' ? version(rest, cwd) : cmd === 'finish' ? await finish(rest, cwd) : cmd === 'push' ? await push(rest, cwd) : cmd === 'accept' ? await accept(rest, cwd) : cmd === 'early-draft' ? await earlyDraft(rest, cwd, defaultEarlyDraftDeps(push)) : null;
   if (!r) return usage(`unknown command ${cmd}; run gstack-ship-release --help`);
   return { text: r.render(), exit: r.exit };

@@ -45,8 +45,9 @@ TITLE_FILE="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/<tit
 
 It opens the PR through `gstack-post` (body: /gstack-ship opened it early) and
 posts one `@greptileai` comment when Greptile skips drafts. Save the printed
-`EARLY_PR` and `EARLY_PR_OPENED_AT` in the invocation record. `EARLY_PR: none` means a
-PR was already open (Step 5's draft too): Step 10 triages it. Exit 1 or 2 means `gstack-post`
+`EARLY_PR` and `EARLY_PR_OPENED_AT` in the invocation record (if Step 5 already opened
+the draft PR, `open` reuses it and posts `@greptileai` when drafts are skipped).
+`EARLY_PR: none` means another PR was already open: Step 10 triages it. Exit 1 or 2 means `gstack-post`
 flagged the provisional title: write a plainer one and rerun. Exit 3: record the error
 and continue without early review.
 

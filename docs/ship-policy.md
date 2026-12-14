@@ -751,27 +751,34 @@ fail closed:
   `.gstack/tmp/pregate.json` at `HEAD^{tree}`, a dirty working tree, or any sealed,
   secret, or pre-push guard refusal stops without pushing or opening a PR.
 - **Pre-publication restrictions and opt-outs (skipped, exit 0):** `--no-early-draft`,
-  `GSTACK_NO_EARLY_DRAFT=1`, `gstack-config set ship_early_draft false`,
-  `git config gstack.earlyDraft false`, `branch.<name>.gstackEarlyDraft false`,
+  `--no-pr`, non-Capy `UNATTENDED_SHIP` / handoff runs, `GSTACK_NO_EARLY_DRAFT=1`,
+  `gstack-config set ship_early_draft false`, `git config gstack.earlyDraft false`,
+  `branch.<name>.gstackEarlyDraft false` (invalid boolean values fail closed),
   marker files `.gstack/no-early-draft`, `.gstack/pre-publication`,
   `.gstack/local-only`, `.gstack/private-research`, or `.gstack/blinding-firewall`
   (in working tree, `HEAD`, or `origin/<base>`), restricted branch names
   (`local-only`, `private-research`, `blinding-firewall`, `pre-publication`,
   `embargo`, `no-early-draft`, `no-push`), or changed files matching
-  `readers.forbid_paths`.
+  `readers.forbid_paths` (checked locally with `git diff -z --no-renames` before any
+  network call).
 - **Base branch and idempotency:** On the base/default branch or detached HEAD it
   refuses (exit 3); with 0 commits ahead or an existing open PR/MR it exits 0 without
-  pushing or duplicating the PR.
-- **No remote / unreachable host (skipped, exit 0):** Missing or local-only `origin`,
-  missing/unauthenticated `gh`/`glab`, or unreachable remote returns a structured
-  `EARLY_DRAFT: skipped` status so shipping continues locally.
-- **Public-repo visibility and consent:** Private/internal repos proceed without
-  prompting (`not-needed`), and public repos declaring `ship_lanes_from` on
-  `origin/<base>` proceed under `repo-policy` (matching Step 5 CI carry). Any other
-  public or unknown-visibility repo requires per-repo consent
-  (`gstack-ship-release early-draft --consent yes|no`, stored in
-  `<state root>/projects/<slug>/ship-early-draft.json`): interactive runs return
-  `EARLY_DRAFT: ask`, and unattended runs skip fail-closed (`public_consent_required`).
+  pushing or duplicating the PR. Emits `EARLY_DRAFT_PR`/`EARLY_DRAFT_OPENED_AT`
+  (distinct from Step 6.5/Step 10's `EARLY_PR`, while Step 6.5 still posts `@greptileai`
+  on Step 5's draft when Greptile skips drafts).
+- **No remote / unreachable host (skipped, exit 0):** Missing, local-only, or
+  unrecognized `origin` (without `--host github|gitlab`), missing/unauthenticated
+  `gh`/`glab`, or unreachable remote returns a structured `EARLY_DRAFT: skipped`
+  status so shipping continues locally.
+- **Public-repo visibility and consent:** Private/internal repos (verified across both
+  `origin` and `GH_REPO`/`GITLAB_REPO`) proceed without prompting (`not-needed`),
+  and public repos declaring `ship_lanes_from` on `origin/<base>` proceed under
+  `repo-policy` (matching Step 5 CI carry). Any other public or unknown-visibility
+  repo requires per-repo consent (`gstack-ship-release early-draft --consent yes|no`,
+  stored under `<state root>/projects/<REPO_SLUG>/ship-early-draft.json`): interactive
+  runs return `EARLY_DRAFT: ask`, and non-interactive sessions (`unattended`, `headless`,
+  `spawned`, `CI`) skip fail-closed (`public_consent_required`). Provisional titles
+  are validated against `.gstack/plain-titles.json` and redaction before pushing.
 - **Exact final-head binding unchanged:** Early draft metadata never enters the
   evidence ledger or pregate receipt. Final CI, reviews, pregate, and `SHIP_RECEIPT`
   still bind the exact final commit and tree SHA; stale early-draft CI from an older

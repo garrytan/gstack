@@ -209,6 +209,22 @@ describe("opening the early PR (CEO-8)", () => {
     expect(f.posts()).toEqual([]);
   });
 
+  test("an open draft PR opened by Step 5 early-draft still gets @greptileai and EARLY_PR when triggerOnDrafts is false", () => {
+    const f = fixture({
+      files: {
+        "greptile.json": "{}",
+        ".git/gstack/early-draft.json": JSON.stringify({ branch: "feature/x", pr: 12, host_publish: false }) + "\n",
+      },
+      openPrs: [{ number: 12, url: "https://github.com/acme/widget/pull/12" }],
+    });
+    const r = f.run("open", "--base", "main", "--title-file", "/t");
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("EARLY_PR: 12");
+    expect(r.out).toContain("EARLY_PR_OPENED_AT:");
+    expect(r.out).toContain("GREPTILE_TRIGGER: posted");
+    expect(f.posts().map(p => p.op)).toEqual(["pr-comment"]);
+  });
+
   test("on Capy, a HOST_PUBLISH hand-off with no PR URL exits 3 and prints no EARLY_PR", () => {
     const f = fixture({ files: { "greptile.json": "{}" }, createdStdout: "HOST_PUBLISH: pr-create new repo=acme/widget head=feature/x draft title-file=/x/title.md body-file=/x/body.md (gh was not called)\n" });
     const r = f.run("open", "--base", "main", "--title-file", "/t");

@@ -168,6 +168,19 @@ function flag(args: string[], name: string): string | undefined {
   return i >= 0 ? args[i + 1] : undefined;
 }
 
+function isStep5EarlyDraft(env: EarlyEnv, root: string, branch: string, prNumber: number): boolean {
+  const gp = env.run("git", ["rev-parse", "--git-path", "gstack/early-draft.json"]);
+  const rawPath = gp.status === 0 ? gp.stdout.trim() : "";
+  const candidate = rawPath.endsWith("early-draft.json")
+    ? path.resolve(root, rawPath)
+    : path.join(root, ".git", "gstack", "early-draft.json");
+  try {
+    if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) return false;
+    const meta = json<{ branch?: string; pr?: number; host_publish?: boolean }>(fs.readFileSync(candidate, "utf8"));
+    return Boolean(meta && meta.branch === branch && (meta.pr === prNumber || meta.host_publish === true));
+  } catch { return false; }
+}
+
 function privateFile(root: string, stem: string, text: string): string {
   const dir = path.join(root, ".gstack", "tmp");
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -188,11 +201,23 @@ function open(env: EarlyEnv, args: string[]): number {
   const existing = env.run("gh", ["pr", "list", "--head", branch, "--state", "open", "--json", "number,url"]);
   const found = existing.status === 0 ? json<Array<{ number: number; url: string }>>(existing.stdout) : undefined;
   if (!found) { env.err(`gstack-greptile-early: could not look up open PRs for ${branch}; not opening one.\n${existing.stderr}`); return 3; }
+  const post = path.join(env.binDir, "gstack-post");
   if (found.length) {
+    if (isStep5EarlyDraft(env, root, branch, found[0]!.number)) {
+      const num = String(found[0]!.number);
+      env.out(`EARLY_PR: ${num}\nEARLY_PR_URL: ${found[0]!.url}\nEARLY_PR_OPENED_AT: ${Math.floor(env.now() / 1000)}\n`);
+      if (ready) { env.out("GREPTILE_TRIGGER: not needed (ready PR; Greptile reviews it when opened)\n"); return 0; }
+      if (configSignal(root).triggerOnDrafts) { env.out("GREPTILE_TRIGGER: not needed (triggerOnDrafts: true)\n"); return 0; }
+      const comment = privateFile(root, "greptile-trigger", TRIGGER + "\n");
+      try {
+        const posted = env.run(env.bun, [post, "pr-comment", num, "--body-file", comment]);
+        env.out(posted.status === 0 ? "GREPTILE_TRIGGER: posted\n" : `GREPTILE_TRIGGER: failed (gstack-post exit ${posted.status}); Greptile may not review the draft\n`);
+      } finally { fs.rmSync(comment, { force: true }); }
+      return 0;
+    }
     env.out(`EARLY_PR: none (PR ${found[0]!.number} is already open; Step 10 triages it as before)\n`);
     return 0;
   }
-  const post = path.join(env.binDir, "gstack-post");
   const body = privateFile(root, "greptile-early-body", EARLY_BODY);
   try {
     const created = env.run(env.bun, [post, "pr-create", "--base", base, "--title-file", titleFile, "--body-file", body, ...(ready ? [] : ["--draft"]), ...(confirm ? ["--confirm", confirm] : [])]);
