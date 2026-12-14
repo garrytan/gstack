@@ -354,6 +354,56 @@ The same floor and the same `NO FINDINGS` rule apply to `/review` on its own;
 its re-review loop keeps its three-cycle fix cap (`CYCLES`), and a pass that
 applies no edits is its exit too.
 
+<a id="citation-correction"></a>
+### Citation correction after a factual read
+
+One narrow exception to the fixed-blocker rows above applies to a numeric
+guide for people. A completed, verified Step 11 outside-only manifest found
+one missing or broken citation that blocks the guide, identified by
+`file:line:` in the finding. There is no Step 9 row.
+That review spent one round, not zero. Preserve its manifest, ledger,
+judgment, finding and review log. Never backfill a Step 9 row.
+
+The sole correction commit must name the finding with the existing
+`Review-Finding: <pass-directory>/<finding-id> reader=outside-voice` trailer.
+It may only link the same text on that line to one new Markdown note.
+The note may supply supporting values but must not change the guide's
+claims. Its source must be independently verifiable.
+
+The verifier currently supports one representation: a relative link to
+a Markdown source already present at the merge base. The note contains
+a heading (`# Evidence`, `# Source record` or `# Build evidence`, optionally
+followed by a space and an ISO date present in the source), a blank line,
+`[Source](record.md)`, a blank line and a contiguous verbatim excerpt from
+that document, each line prefixed with `> `. A digest in the note is not proof.
+An equal count of numbers proves nothing. If the source is unavailable,
+the guide changed substantively, the excerpts differ, another finding is
+open, or the review requires any other coverage, stop. Do not rewrite the
+evidence to qualify. The ordinary requirements still apply.
+
+Pass the original `--citation-ledger <file>` to `gstack-review-plan` with
+`--last full --pass 0 --pass1-depth light --fixed-blocking --adversarial-ran
+--range-base <original-head>` and the actual prior-round flags. Only
+`CITATION_REVIEW: spent=1 final=2` selects the exception. Run the normal
+Step 11 voices program once on that plan, `pass: "p2-voices"`, in the
+`p2-voices` directory beside the original pass. No diff override. Resume an
+unsent factual brief in place, without replacing its recorded render.
+Once sent, wait for its result; never cancel and resend it through stage
+resume. The final factual read covers the entire PR and correction. Check every claim,
+measurement and unit in both documents against its source in context.
+Verify what each date denotes: a capture date alone does not establish
+when the build ran or the measurements were taken. Collect, judge, verify and log the
+actual `adversarial-review` result. A clean verdict alone never closes the
+finding: the factual reviewer must also explicitly confirm the original
+finding ID, new commit and payload digest as requested in the brief.
+
+Run `gstack-review-scope summary` from the original start time with both
+`--ledger` files. It keeps `passes=0`, `rounds=2` and the open finding
+for `gstack-ship-receipt write` to verify. Supply the summary as
+`--review-loop`, the final `--ledger` and the verified `--outside-voice`
+record alongside all normal gates. Any missing proof, unavailable reviewer,
+changed head or unresolved blocker stops the workflow. No third review.
+
 <a id="no-stop"></a>
 ### No-stop defaults (K1)
 
@@ -596,7 +646,7 @@ the 29 blockers (handoffs/GSTA-167/lean-ensemble-rescore.md); the live round 5
 replay passed (L∘G1 found 24 of 29 blockers against the control's 21,
 handoffs/GSTA-167/noloss5-results.md).
 
-A fixed blocking finding, a CRITICAL or an open blocker raises a light diff to
+A fixed blocking finding (except the [verified citation correction](#citation-correction)), a CRITICAL or an open blocker raises a light diff to
 standard for the next step (`step=standard`): its specialists read at least 50 lines
 and the Red Team runs, so a raise never dispatches less than light did. A fix-check
 is the same at every depth.
@@ -1005,10 +1055,10 @@ puts in the receipt:
 
 | Field | Meaning |
 |---|---|
-| `review_loop.passes` | full review passes this ship ran (1 or 2 across all `review_scope` values; historical pre-cap receipts under `diff-plus-blocking` or `all` may record up to 3) |
+| `review_loop.passes` | full Step 9 passes this ship ran (normally 1 or 2 across all `review_scope` values; 0 for the [verified citation correction](#citation-correction); historical pre-cap receipts under `diff-plus-blocking` or `all` may record up to 3) |
 | `review_loop.blocking_found` | every blocker found (GST-951): the rows' blocking findings (classified, or an unclassified CRITICAL), plus each ledger CRITICAL (as collected or judged) that no row finding from the same reviewer at the same path:line accounts for (each row finding pairs with one per ledger), so an adversarial, outside-voice or not-yet-classified blocker counts and one whose newest classification is below the floor does not. An unreadable ledger, merged file or judged set, or a judged set changed since `judge`, is `REVIEW_SCOPE_LEDGER`, never a count |
 | `review_loop.unrecorded` | blockers found that no row gives a disposition (fixed, deferred, noted, skipped, a gate answer); absent when 0 |
-| `review_loop.open` | blockers a row still holds as `open` at its newest action, gate findings aside (GST-3075), each its ledger id or fingerprint (or `{ id, fingerprint }`); Step 11's `adversarial-review` row counts here like a pass's row but is never a pass or a round. Only a later row's action clears one, or a [trailer-carrying fix](#what-closes-a-finding) (`cleared_by_trailer`), or a trailerless fix that changed the finding's own line (`cleared_by_review`), each read clean by a later full review (a receipt written before fix-check grants were removed may still hold `cleared_by_grant`), and while any is left with no owner ruling, `gstack-ship-receipt write` refuses with [`RECEIPT_BLOCKER_OPEN`](../crew/docs/troubleshooting.md#receipt-blocker-open); absent when 0 |
+| `review_loop.open` | blockers a row still holds as `open` at its newest action, gate findings aside (GST-3075), each its ledger id or fingerprint (or `{ id, fingerprint }`); Step 11's `adversarial-review` row counts here like a pass's row but is not itself a Step 9 pass or proof of a round. Only a later row's action clears one, or a [trailer-carrying fix](#what-closes-a-finding) (`cleared_by_trailer`), or a trailerless fix that changed the finding's own line (`cleared_by_review`), each read clean by a later full review (a receipt written before fix-check grants were removed may still hold `cleared_by_grant`), and while any is left with no owner ruling, `gstack-ship-receipt write` refuses with [`RECEIPT_BLOCKER_OPEN`](../crew/docs/troubleshooting.md#receipt-blocker-open); absent when 0 |
 | `review_loop.unbound` | what could not bind (GST-1168), each printed as `REVIEW_SCOPE_UNBOUND: <what>: <why>`: a row with no start token and no readable time, a `pN` ledger with no review row of pass N (a fix-check ledger in a `pN` directory is not a pass ledger, GST-1775), a row finding's `ledger_id` no ledger collected, a `Review-Finding` trailer naming nothing; absent when 0 |
 | `review_loop.ledgers_read` | dispatch ledgers the count read; absent under `--no-ledger` |
 | `review_loop.review_complete` | whether every decoupled-stage completion prerequisite holds ([`lib/review-stages.ts`](../lib/review-stages.ts); absent under `--no-ledger`): at least one mandatory stage exists, the working tree is clean, every mandatory stage is bound to `review_tree` (`incomplete_stages` and `stale_stages` empty), and collected findings are cleanly judged (`judgeOk`: no rejected or mismatched judgment and no unjudged output). When `false`, `REVIEW_LOOP:` appends `review_complete=no incomplete=<n> stale=<n>` (bound-but-unjudged runs emit `review_complete=no incomplete=0 stale=0`) and `gstack-ship-receipt write` refuses per the refusal order below |
@@ -1025,7 +1075,7 @@ Findings bind by id first (GST-1168). A row finding that came from a dispatched 
 | `review_loop.fixed` | findings fixed in this PR |
 | `review_loop.scope` | the `review_scope` the loop ran under |
 | `review_loop.fix_checks` | fix-checks this ship ran (never passes): the larger of the `review-fix-check` rows and the ledgers holding a fix-check reader's review. When fix-checks ran without their rows, a blocker no row disposes counts as fixed once a later fix-check ledger followed it (decision 3.5 runs one only after the fixes) |
-| `review_loop.rounds` | full and scoped passes; a fix-check is no round under R51, so `fix_checks` counts it apart (the queue's `REVIEW_DEPTH:` line prints it) |
+| `review_loop.rounds` | full and scoped passes; the [verified citation correction](#citation-correction) counts both factual reads as two rounds without a Step 9 pass. A fix-check is no round under R51, so `fix_checks` counts it apart (the queue's `REVIEW_DEPTH:` line prints it) |
 | `review_loop.dispatches` | reviewer dispatches by role: `specialist`, `red-team`, `adversarial-native`, `outside-voice`, `fix-check`, `targeted` |
 | `review_loop.est_input_tokens` | prompt plus diff bytes the dispatches read, divided by 4: a relative estimate for comparing runs, not a bill |
 | `review_targeted` | the [targeted pass](#targeted-pass-on-money-gate-auth-and-secret-code): the `classes` it covered, `rules`, `brief_sha`, the receipt's own `product_patch_id`, `status` (`done` only with its brief sent verbatim and its output collected on a committed diff, else `failed`; `write` refuses a record when a change after its read commit carries a targeted class or the read commit is not an ancestor, or when its product patch differs and the change is more than release stamps and plain docs (no binary file and no numeric, results, prereg, eval, money, security, secret or auth claim; GST-1195, GST-1689), and refuses to write without a record when the head needs a class), `findings` and `raised_by`; a carry keeps it while the product patch is unchanged |
