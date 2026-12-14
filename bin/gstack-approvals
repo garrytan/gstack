@@ -136,8 +136,10 @@ function runOutcome(argv: string[]): number {
   const json = bools.has('--json'), cwd = process.cwd(), env = process.env;
   const intFlag = (k: string): number | undefined => {
     if (flags[k] === undefined) return undefined;
-    const n = Number(flags[k]);
-    return Number.isInteger(n) && n >= 0 ? n : -1;
+    const raw = flags[k].trim();
+    if (!/^\d+$/.test(raw)) return -1;
+    const n = Number(raw);
+    return Number.isSafeInteger(n) ? n : -1;
   };
   if (sub === 'record' || sub === 'close') {
     const pr = intFlag('--pr'), rounds = intFlag('--rounds'), cap = intFlag('--cap');

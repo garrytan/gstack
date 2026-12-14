@@ -1912,8 +1912,13 @@ function cmdStop(rest: string[]): number {
     );
     return EXIT.ok;
   }
-  const valueless = ['--pr', '--body'].filter(n => rest.includes(n) && (flag(rest, n) ?? '--').startsWith('--'));
-  if (valueless.length) { process.stderr.write(`gstack-ship-receipt stop: ${valueless.join(' and ')} needs a value (--pr <n>, --body <file>); leave both out only before the PR exists\n`); return EXIT.usage; }
+  const valueless = ['--pr', '--body', '--parent-outcome'].filter(n => rest.includes(n) && (flag(rest, n) ?? '--').startsWith('--'));
+  if (valueless.length) { process.stderr.write(`gstack-ship-receipt stop: ${valueless.join(' and ')} needs a value (--pr <n>, --body <file>, --parent-outcome <id>)\n`); return EXIT.usage; }
+  const parentOutcome = flag(rest, '--parent-outcome')?.trim();
+  if (parentOutcome !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._#:/-]{1,119}$/.test(parentOutcome)) {
+    process.stderr.write(`gstack-ship-receipt stop: --parent-outcome must be 2-120 safe identifier chars (got ${JSON.stringify(parentOutcome)})\n`);
+    return EXIT.usage;
+  }
   const prePr = !rest.includes('--pr') && !rest.includes('--body');
   const read = prePr ? undefined : readBody(rest);
   if (read && !read.ok) { process.stderr.write(`gstack-ship-receipt stop: ${read.why}; fix: ${read.fix}\n`); return EXIT.fail; }
@@ -1999,11 +2004,6 @@ function cmdStop(rest: string[]): number {
   if (!stopPersisted.ok) {
     process.stderr.write(`gstack-ship-receipt stop: BRANCH_LEDGER_PERSIST_FAILED (${stopPersisted.error})\n`);
     return EXIT.fail;
-  }
-  const parentOutcome = flag(rest, '--parent-outcome')?.trim();
-  if (parentOutcome !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._#:/-]{1,119}$/.test(parentOutcome)) {
-    process.stderr.write(`gstack-ship-receipt stop: --parent-outcome must be 2-120 safe identifier chars (got ${JSON.stringify(parentOutcome)})\n`);
-    return EXIT.usage;
   }
   const branchAfterStop = stopPersisted.summary;
   const extraEscalation = branchAfterStop && (branchAfterStop.rounds >= branchAfterStop.cap || branchAfterStop.unresolved_blockers.length > 0)

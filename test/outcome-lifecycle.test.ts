@@ -513,3 +513,341 @@ describe('Negative Controls: Path A bound, unapproved close, R12 preservation, s
     }
   }, 30_000);
 });
+
+describe('Pass 1 security, state-matrix, and cross-cutting hardening regressions', () => {
+  test('refuses secrets in stopRun, ownerRef, and superseded_by deadEnd, and validates stopRun shape', () => {
+    const fx = mkGitFixture('feat/sec-fields');
+    const h = fx.commit('app.ts', 'export const v = 99;\n', 'change');
+    const tok = ['ghp', 'A'.repeat(36)].join('_');
+    for (const extra of [
+      { stopRun: tok },
+      { ownerRef: `A-1:${tok}` },
+      { deadEnd: `superseded_by:${tok}` },
+    ]) {
+      const r = recordOutcome(fx.repo, fx.env, {
+        parentId: 'OUTCOME-SEC-FIELDS',
+        status: 'objective_invalidated',
+        path: 'path_c_abandon_supersede',
+        owner: 'Security Lead',
+        evidence: `${h}:report.md`,
+        rationale: 'Falsified by benchmark',
+        authority: 'Project Owner',
+        words: 'Close this objective',
+        deadEnd: 'empirical_falsification',
+        ...extra,
+      }, NOW);
+      expect('code' in r && r.code).toBe('APPROVAL_RECORD_SECRET');
+    }
+    const badStopRun = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OUTCOME-SEC-FIELDS',
+      status: 'temporarily_blocked',
+      path: 'path_b_reproducer_retry',
+      owner: 'Security Lead',
+      checkpoint: FUTURE_CP,
+      evidence: 'report.md',
+      stopKind: 'plan',
+      stopRun: 'bad stop run with spaces',
+    }, NOW);
+    expect('code' in badStopRun && badStopRun.code).toBe('OUTCOME_RECORD_INVALID');
+  }, 30_000);
+
+  test('--branch fingerprints the named branch rather than checked-out main', () => {
+    const fx = mkGitFixture('feat/branch-fp-v1');
+    const h1 = fx.commit('app.ts', 'export const v = 42;\n', 'v1');
+    const t1 = fx.git('rev-parse', 'HEAD^{tree}');
+    fx.git('checkout', '-q', '-b', 'feat/branch-fp-clone');
+    fx.git('checkout', '-q', 'main');
+    const mainHead = fx.head();
+    const mainTree = fx.git('rev-parse', 'HEAD^{tree}');
+
+    const rec = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OUTCOME-BR-FP',
+      status: 'implementation_rejected',
+      path: 'path_b_reproducer_retry',
+      owner: 'Maintainer',
+      checkpoint: FUTURE_CP,
+      evidence: `${h1}:repro.test.ts`,
+      branch: 'feat/branch-fp-v1',
+      base: 'main',
+    }, NOW);
+    expect('code' in rec).toBe(false);
+    if ('code' in rec) return;
+    expect(rec.record.revision.head).toBe(h1);
+    expect(rec.record.revision.branch).toBe('feat/branch-fp-v1');
+
+    // main itself is not blocked; the cloned branch IS blocked both in guard and check-retry --branch
+    expect(checkOutcomeDispatchGuard(fx.repo, fx.env, { branch: 'main', head: mainHead, tree: mainTree }, { base: 'main' }).blocked).toBe(false);
+    const cloneGuard = checkOutcomeDispatchGuard(fx.repo, fx.env, { branch: 'feat/branch-fp-clone', head: h1, tree: t1 }, { base: 'main' });
+    expect(cloneGuard.blocked).toBe(true);
+    const cloneRetry = checkOutcomeRetry(fx.repo, fx.env, {
+      parentId: 'OUTCOME-BR-FP',
+      mechanism: 'distinct-design',
+      reproducer: 'repro.test.ts',
+      branch: 'feat/branch-fp-clone',
+      base: 'main',
+    });
+    expect('code' in cloneRetry && cloneRetry.code).toBe('OUTCOME_CAP_RESET_REFUSED');
+
+    // Unresolved --branch fails closed
+    const badBr = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OUTCOME-BR-FP',
+      status: 'implementation_rejected',
+      path: 'path_b_reproducer_retry',
+      owner: 'Maintainer',
+      checkpoint: FUTURE_CP,
+      evidence: 'repro.test.ts',
+      branch: 'no-such-branch',
+      base: 'main',
+    }, NOW);
+    expect('code' in badBr && badBr.code).toBe('OUTCOME_RECORD_INVALID');
+  }, 30_000);
+
+  test('state-matrix cells & invariants: Path A done/receipt enforcement, Path B branch retirement, temporarily_blocked rules, two_failed_mechanisms dedup, and close non-poisoning', () => {
+    const fx = mkGitFixture('feat/sm-path-a');
+    const h1 = fx.commit('app.ts', 'export const v = 1;\n', 'v1');
+    const t1 = fx.git('rev-parse', 'HEAD^{tree}');
+
+    // 1. temporarily_blocked refuses path_a_ruled_finish
+    const badPair = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OUTCOME-SM-TB',
+      status: 'temporarily_blocked',
+      path: 'path_a_ruled_finish',
+      owner: 'Lead',
+      checkpoint: FUTURE_CP,
+      evidence: `${h1}:blocked`,
+      base: 'main',
+    }, NOW);
+    expect('code' in badPair && badPair.code).toBe('OUTCOME_RECORD_INVALID');
+
+    // 2. temporarily_blocked × check-retry (priorRejected=0, attempt=1) and × close (does not poison dispatch)
+    const tb = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OUTCOME-SM-TB',
+      status: 'temporarily_blocked',
+      path: 'path_b_reproducer_retry',
+      owner: 'Lead',
+      checkpoint: FUTURE_CP,
+      evidence: `${h1}:blocked`,
+      base: 'main',
+    }, NOW);
+    expect('code' in tb).toBe(false);
+    const tbRetry = checkOutcomeRetry(fx.repo, fx.env, {
+      parentId: 'OUTCOME-SM-TB',
+      mechanism: 'unblocked-approach',
+      reproducer: 'test/repro.test.ts',
+      base: 'main',
+    });
+    expect('ok' in tbRetry && tbRetry.ok && tbRetry.priorRejected === 0 && tbRetry.attempt === 1).toBe(true);
+    const tbClose = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OUTCOME-SM-TB',
+      status: 'objective_invalidated',
+      path: 'path_c_abandon_supersede',
+      owner: 'Lead',
+      evidence: `${h1}:blocked`,
+      rationale: 'Upstream removed need',
+      authority: 'Project Owner',
+      words: 'Close OUTCOME-SM-TB',
+      deadEnd: 'owner_cancelled',
+      base: 'main',
+    }, NOW);
+    expect('code' in tbClose).toBe(false);
+    if (!('code' in tbClose)) expect(tbClose.record.parent_state).toBe('closed');
+    // Closing on feat/sm-path-a must NOT poison dispatch
+    expect(checkOutcomeDispatchGuard(fx.repo, fx.env, { branch: 'feat/sm-path-a', head: h1, tree: t1 }, { base: 'main' }).blocked).toBe(false);
+
+    // 3. Path A single-head cap enforced even with nextStep='done' and in unresolvedCapStopAt
+    const recA = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OUTCOME-SM-PA',
+      status: 'implementation_rejected',
+      path: 'path_a_ruled_finish',
+      owner: 'Lead',
+      checkpoint: FUTURE_CP,
+      evidence: `${h1}:repro.test.ts`,
+      mechanism: 'mech-a',
+      targetHead: h1,
+      base: 'main',
+    }, NOW);
+    expect('code' in recA).toBe(false);
+    // Pinned h1 is allowed even with nextStep='done'
+    expect(checkOutcomeDispatchGuard(fx.repo, fx.env, { branch: 'feat/sm-path-a', head: h1, tree: t1 }, { base: 'main', nextStep: 'done' }).blocked).toBe(false);
+    // 2nd commit h2 on same branch is blocked on nextStep='done' AND in unresolvedCapStopAt
+    const h2 = fx.commit('app.ts', 'export const v = 2;\n', 'v2');
+    const t2 = fx.git('rev-parse', 'HEAD^{tree}');
+    const gDone = checkOutcomeDispatchGuard(fx.repo, fx.env, { branch: 'feat/sm-path-a', head: h2, tree: t2 }, { base: 'main', nextStep: 'done' });
+    expect(gDone.blocked && gDone.code === 'OUTCOME_PATH_A_EXHAUSTED').toBe(true);
+    const stopCheck = unresolvedCapStopAt(fx.repo, fx.env, { branch: 'feat/sm-path-a', head: h2, tree: t2, base: 'main' });
+    expect(stopCheck.blocked && stopCheck.reason.includes('OUTCOME_PATH_A_EXHAUSTED')).toBe(true);
+
+    // 4. Path A × check-retry (same branch refused; fresh branch with distinct code allowed) and × close
+    const sameRetryA = checkOutcomeRetry(fx.repo, fx.env, {
+      parentId: 'OUTCOME-SM-PA',
+      mechanism: 'mech-b',
+      reproducer: 'repro.test.ts',
+      base: 'main',
+    });
+    expect('code' in sameRetryA && sameRetryA.code).toBe('OUTCOME_CAP_RESET_REFUSED');
+    fx.git('checkout', '-q', '-b', 'feat/sm-fresh', 'main');
+    fx.commit('app.ts', 'export const fresh = 123;\n', 'fresh');
+    const freshRetryA = checkOutcomeRetry(fx.repo, fx.env, {
+      parentId: 'OUTCOME-SM-PA',
+      mechanism: 'mech-b',
+      reproducer: 'repro.test.ts',
+      base: 'main',
+    });
+    expect('ok' in freshRetryA && freshRetryA.ok).toBe(true);
+    const closeA = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OUTCOME-SM-PA',
+      status: 'objective_invalidated',
+      path: 'path_c_abandon_supersede',
+      owner: 'Lead',
+      evidence: `${h1}:repro.test.ts`,
+      rationale: 'Falsified empirically',
+      authority: 'Project Owner',
+      words: 'Close OUTCOME-SM-PA',
+      deadEnd: 'empirical_falsification',
+      base: 'main',
+    }, NOW);
+    expect('code' in closeA).toBe(false);
+    if (!('code' in closeA)) expect(closeA.record.parent_state).toBe('closed');
+
+    // 5. Path B branch retirement blocks NEW commits on retired branch, and single commit twice cannot satisfy two_failed_mechanisms
+    fx.git('checkout', '-q', '-b', 'feat/retired-b', 'main');
+    const rb1 = fx.commit('app.ts', 'export const rb = 1;\n', 'rb1');
+    expect('code' in recordOutcome(fx.repo, fx.env, {
+      parentId: 'OUTCOME-SM-B',
+      status: 'implementation_rejected',
+      path: 'path_b_reproducer_retry',
+      owner: 'Lead',
+      checkpoint: FUTURE_CP,
+      evidence: `${rb1}:repro.test.ts`,
+      base: 'main',
+    }, NOW)).toBe(false);
+    // Recording the SAME commit again with a mechanism label must NOT count as 2 failed mechanisms
+    expect('code' in recordOutcome(fx.repo, fx.env, {
+      parentId: 'OUTCOME-SM-B',
+      status: 'implementation_rejected',
+      path: 'path_b_reproducer_retry',
+      owner: 'Lead',
+      checkpoint: FUTURE_CP,
+      evidence: `${rb1}:repro.test.ts`,
+      mechanism: 'renamed-same-patch',
+      base: 'main',
+    }, NOW)).toBe(false);
+    const bogusClose = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OUTCOME-SM-B',
+      status: 'objective_invalidated',
+      path: 'path_c_abandon_supersede',
+      owner: 'Lead',
+      evidence: `${rb1}:repro.test.ts`,
+      rationale: 'Try closing on single patch recorded twice',
+      authority: 'Project Owner',
+      words: 'Close OUTCOME-SM-B',
+      deadEnd: 'two_failed_mechanisms',
+      base: 'main',
+    }, NOW);
+    expect('code' in bogusClose && bogusClose.code).toBe('OUTCOME_DEAD_END_UNMET');
+    // Pushing a brand new commit on the retired Path B branch is STILL refused (no fresh-machine reset)
+    const rb2 = fx.commit('app.ts', 'export const rb = 999;\n', 'rb2 different code');
+    const rbt2 = fx.git('rev-parse', 'HEAD^{tree}');
+    const retGuard = checkOutcomeDispatchGuard(fx.repo, fx.env, { branch: 'feat/retired-b', head: rb2, tree: rbt2 }, { base: 'main' });
+    expect(retGuard.blocked && retGuard.code === 'OUTCOME_CAP_RESET_REFUSED').toBe(true);
+  }, 30_000);
+
+  test('checkpoint/next-step renewal persists, multi-root mirror reads read_also, missing explicit --base fails closed, and corrupt JSONL does not crash', () => {
+    const fx = mkGitFixture('feat/renew-and-resilience');
+    const h = fx.commit('app.ts', 'export const r = 1;\n', 'v1');
+    const t = fx.git('rev-parse', 'HEAD^{tree}');
+
+    // Checkpoint and nextStep updates on the same revision must persist as distinct rows
+    const r1 = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OUTCOME-RENEW',
+      status: 'implementation_rejected',
+      path: 'path_b_reproducer_retry',
+      owner: 'Lead',
+      checkpoint: '2026-12-20T00:00:00Z',
+      evidence: `${h}:repro.test.ts`,
+      nextStep: 'step one',
+      base: 'main',
+    }, NOW);
+    expect('code' in r1).toBe(false);
+    const r2 = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OUTCOME-RENEW',
+      status: 'implementation_rejected',
+      path: 'path_b_reproducer_retry',
+      owner: 'Lead',
+      checkpoint: '2026-12-28T00:00:00Z',
+      evidence: `${h}:repro.test.ts`,
+      nextStep: 'step two',
+      base: 'main',
+    }, new Date('2026-12-14T15:00:00Z'));
+    expect('code' in r2).toBe(false);
+    if (!('code' in r2)) {
+      expect(r2.skipped).toBe(false);
+      expect(r2.record.next_checkpoint_utc).toBe('2026-12-28T00:00:00.000Z');
+      expect(r2.record.next_step).toBe('step two');
+    }
+    const rows = readOutcomeRows(fx.repo, fx.env, 'OUTCOME-RENEW');
+    expect(rows).toHaveLength(2);
+    expect(rows.at(-1)?.next_checkpoint_utc).toBe('2026-12-28T00:00:00.000Z');
+    // Identical replay returns stored record with skipped=true
+    const dup = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OUTCOME-RENEW',
+      status: 'implementation_rejected',
+      path: 'path_b_reproducer_retry',
+      owner: 'Lead',
+      checkpoint: '2026-12-28T00:00:00Z',
+      evidence: `${h}:repro.test.ts`,
+      nextStep: 'step two',
+      base: 'main',
+    }, new Date('2026-12-14T16:00:00Z'));
+    expect(!('code' in dup) && dup.skipped && dup.record.recorded_at === '2026-12-14T15:00:00.000Z').toBe(true);
+
+    // Multi-root mirror: outcomes written via GSTACK_APPROVALS_DIR sibling remain visible via read_also when GSTACK_OUTCOMES_DIR is later added
+    const capRoot = path.join(fx.root, 'cap-drive');
+    const approvalsDir = path.join(capRoot, 'approvals');
+    const explicitDir = path.join(fx.root, 'explicit-outcomes');
+    const envSibling = { ...fx.env, GSTACK_CAPY: '1', GSTACK_APPROVALS_MIRROR: '1', GSTACK_APPROVALS_DIR: approvalsDir };
+    const sibRec = recordOutcome(fx.repo, envSibling, {
+      parentId: 'OUTCOME-MIRROR-1',
+      status: 'temporarily_blocked',
+      path: 'path_b_reproducer_retry',
+      owner: 'Lead',
+      checkpoint: FUTURE_CP,
+      evidence: 'repro.test.ts',
+      stopKind: 'plan',
+    }, NOW);
+    expect(!('code' in sibRec) && sibRec.loc.mirror?.startsWith(path.join(capRoot, 'outcomes'))).toBe(true);
+    const freshState = path.join(fx.root, 'fresh-state');
+    fs.mkdirSync(freshState, { recursive: true });
+    const envReadAlso = { ...envSibling, GSTACK_STATE_ROOT: freshState, GSTACK_OUTCOMES_DIR: explicitDir };
+    expect(readOutcomeRows(fx.repo, envReadAlso, 'OUTCOME-MIRROR-1')).toHaveLength(1);
+
+    // Explicit unresolved --base fails closed on write and dispatch guard
+    const badBase = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OUTCOME-BAD-BASE',
+      status: 'implementation_rejected',
+      path: 'path_b_reproducer_retry',
+      owner: 'Lead',
+      checkpoint: FUTURE_CP,
+      evidence: `${h}:repro.test.ts`,
+      base: 'no-such-release-branch',
+    }, NOW);
+    expect('code' in badBase && badBase.code).toBe('OUTCOME_RECORD_INVALID');
+    fx.git('checkout', '-q', '-b', 'feat/other-check', 'main');
+    const hOther = fx.commit('app.ts', 'export const other = 7;\n', 'other');
+    const tOther = fx.git('rev-parse', 'HEAD^{tree}');
+    const failClosedGuard = checkOutcomeDispatchGuard(fx.repo, fx.env, { branch: 'feat/other-check', head: hOther, tree: tOther }, { base: 'no-such-release-branch' });
+    expect(failClosedGuard.blocked && failClosedGuard.code === 'OUTCOME_CAP_RESET_REFUSED').toBe(true);
+
+    // Corrupt JSONL row and bogus *.jsonl directory entry do not crash or drop sibling valid outcomes
+    const outcomesDir = path.join(fx.state, 'projects', 'demo-repo', 'outcomes');
+    fs.writeFileSync(path.join(outcomesDir, 'corrupt.jsonl'), '{"schema_version":1,"id":"bad","parent_outcome_id":"X"}\nnot-json\n');
+    fs.mkdirSync(path.join(outcomesDir, 'subdir.jsonl'), { recursive: true });
+    expect(listRepoOutcomes(fx.repo, fx.env).length).toBeGreaterThanOrEqual(2);
+    expect(checkOutcomeDispatchGuard(fx.repo, fx.env, { branch: 'feat/renew-and-resilience', head: h, tree: t }, { base: 'main' }).blocked).toBe(true);
+
+    // capy-review-pass.js classifies OUTCOME_CAP_RESET_REFUSED and OUTCOME_PATH_A_EXHAUSTED explicitly
+    const capyPass = fs.readFileSync(path.resolve(import.meta.dir, '..', 'lib', 'capy-review-pass.js'), 'utf8');
+    expect(capyPass).toContain("esc.some((l) => l.startsWith('OUTCOME_CAP_RESET_REFUSED:'))");
+    expect(capyPass).toContain("esc.some((l) => l.startsWith('OUTCOME_PATH_A_EXHAUSTED:'))");
+  }, 30_000);
+});

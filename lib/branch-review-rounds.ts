@@ -18,7 +18,7 @@ import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin
 import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasPendingManifestVoices, hasStartedManifestVoices, hasUnlocatedVoiceBlockerAt, hasVoiceRowAt, isGateClassManifest, isGenuineTargetedManifest, isInFlightPass1Start, isSelfDeadlockCapRefusal, isSupersededCapRefusal, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, passIdMatchesRowPass, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowHasAnonymousOpenBlocker, rowOpenBlockers, writeLedgerFileJson, type BranchVoiceSlot, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
 export { MAX_INCOMPLETE_RETRIES, type UnconsumedReviewStart } from './branch-review-starts';
 import { gateKey, readGateDispositions, type GateDisposition } from './gate-dispositions';
-import { checkOutcomeDispatchGuard } from './outcome-lifecycle';
+import { checkOutcomeDispatchGuard, hasRepoOutcomes, type OutcomeDispatchGuard } from './outcome-lifecycle';
 import { prExternalPriorRounds, prReviewHistory, stopRowTime } from './pr-review-history';
 import { remoteSlug } from './remote-identity';
 import { FULL_PASS_CAP } from './review-depth';
@@ -91,6 +91,7 @@ export interface DispatchGateOptions {
   pass?: number; last?: 'none' | 'full'; priorRounds?: number; priorFull?: number;
   blockingOpen?: boolean; branch?: string; base?: string; excluded?: ReadonlySet<string>; scoped?: readonly string[];
   summary?: BranchRoundSummary;
+  precomputedOutcomeGuard?: { branch: string; head: string; tree: string; result: OutcomeDispatchGuard };
 }
 
 function git(cwd: string, args: string[], timeout = 15_000): string | null {
@@ -857,7 +858,10 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
 
   if (opts.auditOnly) return { allowed: true, mode: 'non-round', summary, lines: [] };
 
-  const outcomeGuard = checkOutcomeDispatchGuard(cwd, env, rev, { base: opts.base, nextStep: opts.nextStep });
+  const preOg = opts.precomputedOutcomeGuard;
+  const outcomeGuard = preOg && preOg.branch === rev.branch && preOg.head === rev.head && preOg.tree === rev.tree
+    ? preOg.result
+    : checkOutcomeDispatchGuard(cwd, env, rev, { base: opts.base, nextStep: opts.nextStep });
   if (outcomeGuard.blocked) return { allowed: false, mode: 'blocked', summary, reason: outcomeGuard.reason, lines: outcomeGuard.lines };
 
   const manifestFile = opts.manifestPath ?? (opts.out && fs.existsSync(path.join(opts.out, 'pass-manifest.json')) ? path.join(opts.out, 'pass-manifest.json') : undefined);
@@ -1036,12 +1040,17 @@ export function recordDispatchedRound(
   env: Env,
   opts: { out: string; passId: string; ledger: string; merged: string; base: string; run?: string; voicesOnly?: boolean; auditOnly?: boolean; nextStep?: string; branch?: string; priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full' },
 ): { ok: true; gate: DispatchGateResult; round?: BranchReviewRound } | { ok: false; gate: DispatchGateResult } {
+  const preRev = !opts.auditOnly && hasRepoOutcomes(cwd, env) ? readExactRevision(cwd, env, opts.branch) : null;
+  const precomputedOutcomeGuard = preRev
+    ? { branch: preRev.branch, head: preRev.head, tree: preRev.tree, result: checkOutcomeDispatchGuard(cwd, env, preRev, { base: opts.base, nextStep: opts.nextStep }) }
+    : undefined;
   const held = withGateLock(cwd, () => {
     claimSlugForWrite(cwd, env);
     const gate = evaluateDispatchGate(cwd, env, {
       kind: 'pass', out: opts.out, passId: opts.passId,
       voicesOnly: opts.voicesOnly, auditOnly: opts.auditOnly, nextStep: opts.nextStep, branch: opts.branch, base: opts.base,
       priorRounds: opts.priorRounds, priorFull: opts.priorFull, pass: opts.pass, last: opts.last,
+      precomputedOutcomeGuard,
     });
     if (!gate) return null;
     const summary = gate.summary;
@@ -1175,6 +1184,21 @@ export function unresolvedCapStopAt(
   const tree = (opts.tree ?? git(cwd, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`]) ?? '').toLowerCase();
   const summary = readBranchRoundSummary(cwd, env, { branch: opts.branch, head, prBody: opts.body, base: opts.base });
   const effectiveBranch = summary?.branch ?? opts.branch;
+  if (hasRepoOutcomes(cwd, env)) {
+    const branchForOutcome = effectiveBranch || resolveBranchName(cwd, opts.branch);
+    const effTree = tree || summary?.revision.tree || '';
+    const og = checkOutcomeDispatchGuard(cwd, env, { branch: branchForOutcome, head, tree: effTree }, { base: opts.base });
+    if (og.blocked) {
+      return {
+        blocked: true,
+        reason: og.reason,
+        blockers: [],
+        head,
+        tree: effTree,
+        evidence_paths: summary?.preserved_evidence ?? [],
+      };
+    }
+  }
   const canReadApprovals = summary
     ? hasApprovalsSource(resolveStateRoot(env), summary.slug, summary.branch, env)
     : hasApprovalsSource(resolveStateRoot(env), resolveSlug(cwd, env), resolveBranchName(cwd, opts.branch), env);

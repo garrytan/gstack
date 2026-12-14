@@ -7,7 +7,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
-import { recordBranchStop } from '../lib/branch-review-rounds';
+import { readBranchRoundSummary, recordBranchStop } from '../lib/branch-review-rounds';
+import { changeRunRecord, readRunRecord } from '../lib/ship-run-record';
 import { spawnSync } from '../lib/spawn-sync';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -222,13 +223,55 @@ describe.skipIf(process.platform === 'win32')('gstack-approvals outcome & dispat
     expect(secondA.status).toBe(3);
     expect(secondA.stderr).toContain('OUTCOME_PATH_A_EXHAUSTED');
 
-    // gstack-ship-receipt stop accepts --parent-outcome and rejects invalid values
-    const badStop = fx.runBin('gstack-ship-receipt', [
-      'stop', '--run', 'cli-run-pa', '--since', '2026-01-01T00:00:00Z', '--parent-outcome', 'bad outcome with spaces',
+    // Seed a real bound ship review row + open run record so gstack-ship-receipt stop exercises --parent-outcome end-to-end
+    const fxStop = mkCliFixture('feat/cli-stop-parent');
+    const sh = fxStop.commit('s.ts', 'export const s = 1;\n', 's1');
+    const st = fxStop.git('rev-parse', 'HEAD^{tree}');
+    const slug = 'cli-demo';
+    const projDir = path.join(fxStop.state, 'projects', slug);
+    fs.mkdirSync(projDir, { recursive: true });
+    const startRec = fxStop.runBin('gstack-ship-receipt', ['stop', '--run', 'stop-run-1', '--since', '2026-01-01T00:00:00Z', '--parent-outcome', 'bad outcome with spaces']);
+    expect(startRec.status).toBe(2);
+    expect(startRec.stderr).toContain('--parent-outcome');
+    // Also verify missing operand on --parent-outcome exits 2 before mutation
+    const missingValStop = fxStop.runBin('gstack-ship-receipt', ['stop', '--run', 'stop-run-1', '--since', '2026-01-01T00:00:00Z', '--parent-outcome']);
+    expect(missingValStop.status).toBe(2);
+    expect(missingValStop.stderr).toContain('--parent-outcome');
+    // Seed a valid bound review row + open checkout run record, then confirm invalid --parent-outcome exits 2 WITHOUT mutating run record or branch ledger, and valid exits 0 printing parent_outcome=OUTCOME-STOP-1
+    expect(changeRunRecord(fxStop.repo, 'preflight', 'stop-run-1').ok).toBe(true);
+    const sinceIso = new Date(Date.now() - 60_000).toISOString();
+    const runShellBin = (name: string, args: string[]) => spawnSync(path.resolve(import.meta.dir, '..', 'bin', name), args, { cwd: fxStop.repo, encoding: 'utf8', timeout: 30_000, env: fxStop.env });
+    const startTok = runShellBin('gstack-review-log', ['--start', 'review']);
+    expect(startTok.status, startTok.stderr).toBe(0);
+    const finRow = runShellBin('gstack-review-log', [
+      '--finish', startTok.stdout.trim(),
+      JSON.stringify({
+        skill: 'review', via: 'ship', timestamp: new Date().toISOString(), status: 'issues_found', completed: true, converged: false,
+        commit: sh.slice(0, 7), pass: 2, review_scope: 'frozen', issues_found: 1, critical: 1, informational: 0,
+        findings: [{ fingerprint: 's.ts:1:bug', severity: 'CRITICAL', blocking: true, action: 'open' }],
+      }),
     ]);
-    expect(badStop.status).not.toBe(0);
+    expect(finRow.status, finRow.stderr).toBe(0);
+    const badBoundStop = fxStop.runBin('gstack-ship-receipt', ['stop', '--run', 'stop-run-1', '--since', sinceIso, '--parent-outcome', 'bad space']);
+    expect(badBoundStop.status).toBe(2);
+    expect(badBoundStop.stderr).toContain('--parent-outcome');
+    const runBefore = readRunRecord(fxStop.repo);
+    expect(runBefore.kind === 'record' ? runBefore.record.state : runBefore.kind).toBe('open');
+    expect(readBranchRoundSummary(fxStop.repo, fxStop.env)?.stops ?? []).toHaveLength(0);
+    const okBoundStop = fxStop.runBin('gstack-ship-receipt', ['stop', '--run', 'stop-run-1', '--since', sinceIso, '--parent-outcome', 'OUTCOME-STOP-1']);
+    expect(okBoundStop.status, okBoundStop.stderr).toBe(0);
+    expect(okBoundStop.stdout).toContain('parent_outcome=OUTCOME-STOP-1');
+    expect(okBoundStop.stdout).toContain('OUTCOME_NEXT:');
+    const runAfter = readRunRecord(fxStop.repo);
+    expect(runAfter.kind === 'record' ? runAfter.record.state : runAfter.kind).toBe('stopped');
 
-    // show refuses invalid/traversal --parent with exit 2 (OUTCOME_RECORD_INVALID)
+    // Negative CLI flags: empty --pr, invalid --stop-kind, unknown subcommand, show none --json, invalid --parent
+    expect(fx.runBin('gstack-approvals', ['outcome', 'record', '--parent', 'P-1', '--status', 'temporarily_blocked', '--path', 'path_b_reproducer_retry', '--owner', 'Lead', '--checkpoint', FUTURE_CP, '--evidence', 'x', '--pr', '']).status).toBe(2);
+    expect(fx.runBin('gstack-approvals', ['outcome', 'record', '--parent', 'P-1', '--status', 'temporarily_blocked', '--path', 'path_b_reproducer_retry', '--owner', 'Lead', '--checkpoint', FUTURE_CP, '--evidence', 'x', '--stop-kind', 'bogus']).status).toBe(2);
+    expect(fx.runBin('gstack-approvals', ['outcome', 'bogus']).status).toBe(2);
+    const missingShow = fx.runBin('gstack-approvals', ['outcome', 'show', '--parent', 'MISSING-999', '--json']);
+    expect(missingShow.status).toBe(0);
+    expect(JSON.parse(missingShow.stdout).parent_state).toBe('none');
     const badShow = fx.runBin('gstack-approvals', ['outcome', 'show', '--parent', '../escape']);
     expect(badShow.status).toBe(2);
     expect(badShow.stderr).toContain('OUTCOME_RECORD_INVALID');
