@@ -1491,7 +1491,9 @@ before `incomplete_stages`, and otherwise non-empty `incomplete_stages` refuses
 with [`RECEIPT_REVIEW_INCOMPLETE`](../crew/docs/troubleshooting.md#receipt-review-incomplete);
 (4) when `--review-loop` sets `review_complete: true` or includes
 `review_tree`, a dirty working tree, a missing `review_tree`, or a
-`<HEAD^{tree} SHA> <checkout realpath>` mismatch refuses with
+`<HEAD^{tree} SHA> <checkout realpath>` mismatch (unless cleanly carried
+across a proven `behavior=0` pure base merge and/or Step 14.5 plain-docs-only
+update via `checkStageTreeCarry`) refuses with
 [`STAGE_RESUME_STALE_TREE`](../crew/docs/troubleshooting.md#stage-resume-stale-tree)
 ([review-policy.md#what-the-receipt-records](review-policy.md#what-the-receipt-records)).
 

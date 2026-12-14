@@ -45,7 +45,7 @@ import { ghSpawnSync } from '../lib/gh-poll';
 import { handOff, hostPublishes } from '../lib/host-publish';
 import { EXIT, exitTableHelp, NO_STOP_CLASSES, type PregateFile, type ShipReceipt } from '../lib/headless-artifacts';
 import { gateOutcomeLine } from '../lib/gate-outcomes';
-import { activeBlockedFromLedger, DEFAULT_BLOCKED_NEXT_ACTION, formatReviewBlockedLine, hasMatchedEpisodeAtTree, readLedger, verify as verifyReviewLedger } from '../lib/review-ledger';
+import { activeBlockedFromLedger, DEFAULT_BLOCKED_NEXT_ACTION, formatReviewBlockedLine, hasMatchedEpisodeAtTree, matchedEpisodeTrees, readLedger, verify as verifyReviewLedger } from '../lib/review-ledger';
 import { verifySlices } from '../lib/review-slices';
 import { checkReviewWrite, receiptReviewProblem } from '../lib/review-eligibility';
 import { citationClearance } from '../lib/review-citation';
@@ -70,7 +70,7 @@ import { builtVerifiedAfterReviewHint } from '../lib/review-built';
 import { RISK_CLASSES, type RiskClass } from '../lib/review-risk';
 import { checkReceiptProse, proseLine } from '../lib/ship-receipt-prose';
 import { resolveStateRoot } from '../lib/state-root';
-import { isWorkdirClean, validateStagesForReceipt, type ReviewStagesReport } from '../lib/review-stages-validate';
+import { checkStageTreeCarry, isWorkdirClean, validateStagesForReceipt, type ReviewStagesReport } from '../lib/review-stages-validate';
 import { readPause, receiptBaseRed } from '../lib/base-red';
 import { bodyLineText, bodyListsLine, INTERNAL_ID, keepsInternalIds, publicRuledNote, readRuledNotes, redactInternalIds, RELAYED_REF, repoRuledNotes, ruledNoteText, shiftedRulings } from '../lib/ruled-notes';
 import { renderMode, repoVisibility } from '../lib/approval-record';
@@ -344,7 +344,34 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       return EXIT.refused;
     }
     const headTreeNow = git(['rev-parse', `${resolvedHeadEarly}^{tree}`], repoRoot)?.toLowerCase() ?? '';
-    if (!headTreeNow || !hasMatchedEpisodeAtTree(ledgerEvents, verified.rows, headTreeNow)) {
+    let ledgerTreeBound = Boolean(headTreeNow && hasMatchedEpisodeAtTree(ledgerEvents, verified.rows, headTreeNow));
+    if (!ledgerTreeBound && headTreeNow) {
+      const workdirCleanEarly = isWorkdirClean(repoRoot);
+      const baseEarly = flag(rest, '--base') ?? resolveBaseBranch(repoRoot);
+      const headTreeFullEarly = `${headTreeNow} ${fs.realpathSync(repoRoot)}`;
+      const ctxEarlyArg = flag(rest, '--context-reviewed');
+      const scopedEarly = ctxEarlyArg === undefined ? undefined : readScopedReview(ctxEarlyArg, { tree: headTreeNow }, []);
+      const scopedEarlyPaths = scopedEarly?.ok ? scopedEarly.review.paths : undefined;
+      for (const recorded of matchedEpisodeTrees(ledgerEvents, verified.rows)) {
+        const carried = checkStageTreeCarry({
+          workdir: repoRoot,
+          base: baseEarly,
+          head: resolvedHeadEarly,
+          recordedTree: recorded,
+          expectedTree: headTreeFullEarly,
+          workdirClean: workdirCleanEarly,
+          scoped: scopedEarlyPaths,
+        });
+        if (carried.ok) {
+          ledgerTreeBound = true;
+          if (carried.mode !== 'exact') {
+            process.stderr.write(`STAGE_TREE_CARRIED: recorded_tree=${recorded.slice(0, 12)} current_tree=${headTreeNow.slice(0, 12)} mode=${carried.mode}\n`);
+          }
+          break;
+        }
+      }
+    }
+    if (!ledgerTreeBound) {
       process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `review ledger ${ledgerArg} has no verified matched review episode bound to HEAD's tree ${headTreeNow.slice(0, 12) || 'unknown'}; nothing written`) + '\n');
       return EXIT.refused;
     }
@@ -526,19 +553,25 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     if (open.length) { process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_BLOCKER_OPEN', `${open.join(', ')}; nothing written`) + '\n'); return EXIT.refused; }
     const capStop = unresolvedCapStopAt(repoRoot, process.env, { head: at, tree: product.head_tree, body: bodyText });
     if (capStop.blocked) { process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_BLOCKER_OPEN', `${capStop.reason}; nothing written`) + '\n'); return EXIT.refused; }
-    // Decoupled exact-tree review stages: fail closed if any mandatory stage is incomplete or stale (zero substitute receipts).
+    // Decoupled exact-tree review stages: fail closed if any mandatory stage is incomplete or stale (zero substitute receipts),
+    // while carrying cleanly bound stages across proven behavior=0 pure base merges and Step 14.5 plain-docs-only edits.
     const stagesArg = flag(rest, '--review-stages');
     const reviewLedgerArg = flag(rest, '--review-ledger');
     const reviewManifestArg = flag(rest, '--review-manifest');
     const workdirClean = isWorkdirClean(repoRoot);
     const headTreeSha = product.head_tree ?? git(['rev-parse', '--verify', '--quiet', `${headSha ?? head}^{tree}`], repoRoot)?.trim() ?? null;
     const headTree = headTreeSha ? `${headTreeSha} ${fs.realpathSync(repoRoot)}` : null;
+    const scopedPaths = scoped?.ok ? scoped.review.paths : undefined;
+    const stageCarry = { workdir: repoRoot, base, head: at, scoped: scopedPaths };
     if (stagesArg !== undefined) {
       const parsedStages = jsonArg(stagesArg) as ReviewStagesReport;
-      const check = validateStagesForReceipt({ stages: parsedStages, expectedTree: headTree, workdirClean });
+      const check = validateStagesForReceipt({ stages: parsedStages, expectedTree: headTree, workdirClean, carry: stageCarry });
       if (!check.ok) {
         process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', check.code, `${check.message}; nothing written`) + '\n');
         return EXIT.refused;
+      }
+      if (check.carried && check.carried.mode !== 'exact') {
+        process.stderr.write(`STAGE_TREE_CARRIED: recorded_tree=${(parsedStages.tree ?? '').slice(0, 12)} current_tree=${(headTree ?? '').slice(0, 12)} mode=${check.carried.mode}\n`);
       }
     }
     if (reviewLedgerArg !== undefined || reviewManifestArg !== undefined) {
@@ -558,11 +591,14 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
           return EXIT.refused;
         }
       }
-      const evaluated = evaluateReviewStages({ ledger: ledgerPath, manifest: m, workdir: repoRoot, currentTree: headTree, workdirClean });
-      const check = validateStagesForReceipt({ stages: evaluated, expectedTree: headTree, workdirClean });
+      const evaluated = evaluateReviewStages({ ledger: ledgerPath, manifest: m, workdir: repoRoot, currentTree: headTree, workdirClean, allowPostReviewCarry: true, base, head: at, scoped: scopedPaths });
+      const check = validateStagesForReceipt({ stages: evaluated, expectedTree: headTree, workdirClean, carry: stageCarry });
       if (!check.ok) {
         process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', check.code, `${check.message}; nothing written`) + '\n');
         return EXIT.refused;
+      }
+      if (evaluated.carried) {
+        process.stderr.write(`STAGE_TREE_CARRIED: recorded_tree=${evaluated.carried.from_tree.slice(0, 12)} current_tree=${(headTree ?? '').slice(0, 12)} mode=${evaluated.carried.mode}\n`);
       }
     }
     if (loopRaw && (loopRaw.review_complete === false || (Array.isArray(loopRaw.incomplete_stages) && loopRaw.incomplete_stages.length > 0) || (Array.isArray(loopRaw.stale_stages) && loopRaw.stale_stages.length > 0))) {
@@ -583,9 +619,19 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
         process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'STAGE_RESUME_STALE_TREE', 'working tree has uncommitted tracked edits; --review-loop summary cannot bind a clean committed tree; nothing written') + '\n');
         return EXIT.refused;
       }
-      if (!loopTree || !headTree || loopTree !== headTree) {
+      if (!loopTree || !headTree) {
         process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'STAGE_RESUME_STALE_TREE', `--review-loop summary tree ${loopTree ? loopTree.slice(0, 12) : 'missing'} does not match HEAD^{tree} ${headTree?.slice(0, 12) ?? 'unreadable'}; rerun review on the current committed tree; nothing written`) + '\n');
         return EXIT.refused;
+      }
+      if (loopTree !== headTree) {
+        const carried = checkStageTreeCarry({ ...stageCarry, recordedTree: loopTree, expectedTree: headTree, workdirClean });
+        if (!carried.ok) {
+          process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'STAGE_RESUME_STALE_TREE', `--review-loop summary tree ${loopTree.slice(0, 12)} does not match HEAD^{tree} ${headTree.slice(0, 12)} (${carried.reason}); rerun review on the current committed tree; nothing written`) + '\n');
+          return EXIT.refused;
+        }
+        if (carried.mode !== 'exact') {
+          process.stderr.write(`STAGE_TREE_CARRIED: recorded_tree=${loopTree.slice(0, 12)} current_tree=${headTree.slice(0, 12)} mode=${carried.mode}\n`);
+        }
       }
     }
     const problem = checkReviewWrite(repoRoot, base, at, headTreeSha ?? undefined, runFlag(rest), loopRaw, ledgerArg, rest.includes('--legacy-unique-proof'), citationReview ? byTrailer : undefined);

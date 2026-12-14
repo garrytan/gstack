@@ -780,10 +780,8 @@ function compatibleTrees(a: LedgerEvent | undefined, b: LedgerEvent | undefined)
   return !ta || !tb || ta === tb;
 }
 
-/** Whether any verified BRIEF MATCH episode in events/rows was rendered for the exact target tree SHA (never stripping @N episode suffixes). */
-export function hasMatchedEpisodeAtTree(events: readonly LedgerEvent[], rows: readonly VerifyRow[], treeSha: string): boolean {
-  const want = treeSha.toLowerCase();
-  if (!/^[0-9a-f]{40,64}$/.test(want)) return false;
+/** Unique recorded render tree strings from verified BRIEF MATCH episodes (preserving episode @N labels). */
+export function matchedEpisodeTrees(events: readonly LedgerEvent[], rows: readonly VerifyRow[]): string[] {
   const renders = events.flatMap((e, i) => (e.event === 'rendered' ? [i] : []));
   const byLabel = new Map<string, LedgerEvent>();
   const counts = new Map<string, number>();
@@ -794,7 +792,20 @@ export function hasMatchedEpisodeAtTree(events: readonly LedgerEvent[], rows: re
     counts.set(reader, nth);
     byLabel.set(nth > 1 ? `${reader}@${nth}` : reader, r);
   }
-  return rows.some(row => row.kind === 'BRIEF' && row.status === 'MATCH' && renderTreeSha(byLabel.get(row.reader)) === want);
+  const trees = new Set<string>();
+  for (const row of rows) {
+    if (row.kind !== 'BRIEF' || row.status !== 'MATCH') continue;
+    const tree = byLabel.get(row.reader)?.tree;
+    if (typeof tree === 'string' && renderTreeSha(byLabel.get(row.reader))) trees.add(tree.trim());
+  }
+  return [...trees];
+}
+
+/** Whether any verified BRIEF MATCH episode in events/rows was rendered for the exact target tree SHA (never stripping @N episode suffixes). */
+export function hasMatchedEpisodeAtTree(events: readonly LedgerEvent[], rows: readonly VerifyRow[], treeSha: string): boolean {
+  const want = treeSha.toLowerCase();
+  if (!/^[0-9a-f]{40,64}$/.test(want)) return false;
+  return matchedEpisodeTrees(events, rows).some(t => /^([0-9a-f]{40,64})(?:\s|$)/i.exec(t)?.[1]?.toLowerCase() === want);
 }
 
 /** Completed clean episodes and episodes superseded by a later clean retry reader (explicit retry_of chain, or a later clean outside-voice on the same slice). */

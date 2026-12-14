@@ -116,6 +116,7 @@ interface RunInput {
   allowLegacy: boolean;
   reviewedTree?: string;
   citationVerified?: boolean;
+  carriedFromTree?: string;
 }
 
 function bindingProblem(row: Row, tree: string, allowOpen = false) {
@@ -285,7 +286,7 @@ export function evaluateReviewRun(input: RunInput) {
     const latest = Math.max(...passes.map(p => p.pass));
     const final = passes.filter(p => p.pass === latest);
     if (final.length !== 1) return { refusal: ambiguous };
-    const tree = summary.review_tree?.split(' ')[0] ?? '';
+    const tree = input.carriedFromTree ?? (summary.review_tree?.split(' ')[0] ?? '');
     const gap = bindingProblem(final[0]!, tree, Boolean(summary.open?.length));
     if (gap) return { refusal: gap };
     const voidedDirs = new Set((summary.voided ?? []).map(v => /^pass ([^:]+):/.exec(v)?.[1]).filter((s): s is string => !!s));

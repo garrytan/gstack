@@ -242,7 +242,9 @@ function cmdSummary(rest: string[], json: boolean): number {
   const runStages = files.length ? evaluateRunStages({
     ledgers: files,
     workdir: process.cwd(),
-    ...(reviewedTree ? { currentTree: `${reviewedTree} ${fs.realpathSync(process.cwd())}`, workdirClean: true } : {}),
+    ...(reviewedTree
+      ? { currentTree: `${reviewedTree} ${fs.realpathSync(process.cwd())}`, workdirClean: true }
+      : { base: flag(rest, '--base'), allowPostReviewCarry: true }),
   }) : null;
   if (runStages) {
     summary.review_complete = runStages.review_complete;
@@ -257,6 +259,9 @@ function cmdSummary(rest: string[], json: boolean): number {
       summary.stale_stages = runStages.stale.map(s => ({
         reader: s.reader, lane: s.lane, recorded_tree: s.tree, current_tree: runStages.tree, reason: s.reason ?? 'tree_changed',
       }));
+    }
+    if (runStages.review_complete && runStages.carried) {
+      process.stderr.write(`STAGE_TREE_CARRIED: recorded_tree=${runStages.carried.from_tree.slice(0, 12)} current_tree=${(runStages.tree ?? '').slice(0, 12)} mode=${runStages.carried.mode}\n`);
     }
     if (!runStages.review_complete) {
       for (const l of formatStageStatusLines(runStages)) process.stderr.write(l + '\n');
@@ -286,10 +291,11 @@ function cmdSummary(rest: string[], json: boolean): number {
       } catch (e) { return refuse('summary', 'REVIEW_SCOPE_LEDGER', (e as Error).message); }
     }
   }
+  const carriedFromTree = runStages?.review_complete && runStages.carried ? runStages.carried.from_tree.split(' ')[0] : undefined;
   const eligibility = evaluateReviewRun({
     summary, rows: logged, files, run, since, base: resolveBaseBranch(process.cwd(), flag(rest, '--base')),
     unlogged: unlogged.map(p => p.name ?? ''), blockers: ledgers.flat().length, allowLegacy: rest.includes('--legacy-unique-proof'),
-    reviewedTree, citationVerified,
+    reviewedTree, citationVerified, carriedFromTree,
   });
   const line = reviewLoopLine(summary);
   // A /ship invocation always runs Step 9 once, or, answering a stop with a fix-check grant, only that fix-check (GST-2968); no row at all means the wrong --since or a review log written elsewhere, never a loop to record.
