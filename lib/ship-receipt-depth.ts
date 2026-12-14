@@ -23,10 +23,12 @@ import { baseContainsHead } from './default-base';
 import type { ShipReceipt } from './headless-artifacts';
 import { collectCommit, hydrateRemoved } from './review-collect';
 import { EMPTY_LIST_SHA256, recordedList, reviewExclude, type ActiveExclusion, type ExcludeRecord, type Exclusion } from './review-exclude';
-import { SHIP_POLICY_PATH, isUnavailable } from './ship-policy';
+import { FRAGMENT_README, MAX_FRAGMENT_BYTES, parseFragment } from './changelog-fragments';
+import { scan } from './redact-engine';
+import { SHIP_POLICY_PATH, isUnavailable, type ShipPolicy } from './ship-policy';
 import { loadPolicyAt } from './ship-policy-at';
 import { classifyPath, depthOfCommitInput, gateScanNeeded, platformFits, scanNumbers, type Depth } from './review-depth';
-import { AUTH_PATH_PREFIXES, AUTH_PATH_TOKENS, MONEY_PATH_TOKENS, NON_MONEY_LEDGER_QUALIFIERS, PAID_MONEY_LINE, isMoneyPath, matchRisk, tokens, usdMoney, type RiskClass } from './review-risk';
+import { AUTH_PATH_PREFIXES, AUTH_PATH_TOKENS, DOC_SECRET_LINE, MONEY_PATH_TOKENS, NON_MONEY_LEDGER_QUALIFIERS, PAID_MONEY_LINE, SECRET_LINE, TOKEN_SECRET_LINE, isMoneyPath, matchRisk, tokens, usdMoney, type RiskClass } from './review-risk';
 import { platformReviewAt } from './review-platform';
 import { reviewPolicy, type ReviewPolicy } from './ship-policy-review';
 import { TARGETED_CLASSES, classList, targetedClasses, type TargetedClass } from './review-targeted';
@@ -38,6 +40,7 @@ import { classifyFiles } from './tree-receipt';
 import { comparePath } from './ship-patch';
 import { mergeChangelogs } from './changelog-check';
 import { bindReceipt, type ReceiptBindingCode } from './ship-receipt';
+import { productPatchAgainstBase, productRulesFromPolicy } from './ship-receipt-patch';
 import { READ_REASONS, docsAuditPacket, readDocsAuditRead, type DocsAuditRead } from './docs-audit-read';
 import { carriedAudits, docsExceptionLine, parseReceiptDocs, sameRun, type CarriedAudit } from './ship-receipt-docs';
 import type { Env } from './approval-record';
@@ -691,7 +694,7 @@ function lineHasDocsClaim(line: string): boolean {
 }
 function classifyDocsSlice(c: ReturnType<typeof collectCommit>, paths: readonly string[]): DocsChange['verdict'] {
   if (!paths.length) return 'plain';
-  if (!paths.every(p => classifyPath(p, c.root) === 'docs') || c.perPath.some(p => p.binary && paths.includes(p.path))) return 'code';
+  if (!paths.every(p => classifyPath(p, c.root) === 'docs') || c.perPath.some(p => p.binary && paths.includes(p.path)) || !!c.executables?.some(p => paths.includes(p))) return 'code';
   if (paths.some(p => isMoneyPath(p))) return 'claim';
   const added = Object.fromEntries(paths.map(p => [p, c.added?.[p] ?? []])), removed = Object.fromEntries(paths.map(p => [p, c.removed?.[p] ?? []]));
   const blocks = c.blocks ? Object.fromEntries(paths.flatMap(p => (c.blocks[p] ? [[p, c.blocks[p]!]] : []))) : undefined;
@@ -800,22 +803,114 @@ export function baseMovedSince(root: string, from: string, head: string, base: s
   return { carried, uncovered };
 }
 
+function fragmentHasSecret(rel: string, text: string): boolean {
+  const lines = text.split('\n');
+  if (lines.some(l => DOC_SECRET_LINE.some(re => re.test(l)) || SECRET_LINE.some(re => re.test(l)))) return true;
+  if (TOKEN_SECRET_LINE.some(re => re.test(text))) return true;
+  return scan(text, { processEnv: {}, sourcePath: rel }).findings.some(f => f.category === 'secret' && f.severity !== 'LOW');
+}
+
+function regularBlobEntry(root: string, rev: string, rel: string): string | null {
+  const r = spawnSync('git', ['-c', 'core.quotePath=false', '--literal-pathspecs', 'ls-tree', '-z', '--full-tree', rev, '--', rel], {
+    cwd: root, encoding: 'utf8', timeout: 30_000, maxBuffer: 16 * 1024 * 1024,
+  });
+  if (r.status !== 0) return null;
+  const entries = (r.stdout ?? '').split('\0').filter(Boolean);
+  if (entries.length !== 1) return null;
+  const m = /^100644 blob ([0-9a-f]{40,64})\t(.*)$/s.exec(entries[0]!);
+  return m && m[2] === rel ? m[1]! : null;
+}
+
+function pathExistsAt(root: string, rev: string, rel: string): boolean {
+  const r = spawnSync('git', ['-c', 'core.quotePath=false', '--literal-pathspecs', 'ls-tree', '-z', '--full-tree', rev, '--', rel], {
+    cwd: root, encoding: 'utf8', timeout: 30_000, maxBuffer: 16 * 1024 * 1024,
+  });
+  if (r.status !== 0) return true;
+  return (r.stdout ?? '').split('\0').filter(Boolean).length > 0;
+}
+
 /**
- * The paths whose change from `from` to `since` is a release stamp under the base policy (classifyFiles); none when the policy,
- * either version or the diff cannot be read. When origin/<base> changed the CHANGELOG between `from`'s merge base and `head`'s,
- * the CHANGELOG is read against `from`'s merged with the base's (mergeChangelogs, as a base merge resolves it), so the released
- * sections a base merge brings are not counted as the PR's own change; an unmergeable pair keeps `from`'s and fails closed.
+ * Post-review changelog fragment additions/edits directly under `policy.changelog_fragments.dir`
+ * when no version bump occurred and `product_patch_id` against the base matches `from`.
+ * Fails closed on symlinks, executables, gitlinks, shebangs, binary/oversized/invalid fragments,
+ * path traversal, README.md, edits to already-landed base fragments, and credential/secret content.
+ */
+function changelogFragmentStamps(root: string, baseSha: string, from: string, since: string, head: string, policy: ShipPolicy): string[] {
+  const rawDir = policy.changelog_fragments?.dir;
+  if (typeof rawDir !== 'string') return [];
+  const fragDir = rawDir.replace(/^(\.\/)+/, '').replace(/\/+$/, '');
+  if (!fragDir || fragDir.split('/').some(seg => !seg || seg === '.' || seg === '..')) return [];
+  const prefix = `${fragDir}/`;
+
+  const ns = spawnSync('git', ['-c', 'core.quotePath=false', 'diff', '--name-status', '--no-renames', '-z', from, since], {
+    cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024,
+  });
+  if (ns.status !== 0) return [];
+  const tokensZ = (ns.stdout ?? '').split('\0');
+  const candidates: Array<{ status: string; path: string }> = [];
+  for (let i = 0; i + 1 < tokensZ.length; i += 2) {
+    const status = tokensZ[i]!;
+    const p = tokensZ[i + 1]!;
+    if (!status || !p) continue;
+    if ((status !== 'A' && status !== 'M') || !p.startsWith(prefix)) continue;
+    const rest = p.slice(prefix.length);
+    if (!rest || rest.includes('/') || rest.includes('\\') || rest.includes('\0') || rest === '.' || rest === '..' || rest === FRAGMENT_README || !rest.endsWith('.md')) continue;
+    candidates.push({ status, path: p });
+  }
+  if (!candidates.length) return [];
+
+  const rules = productRulesFromPolicy(policy);
+  const fromPatch = productPatchAgainstBase(root, rules, baseSha, from);
+  const sincePatch = productPatchAgainstBase(root, rules, baseSha, since);
+  if (typeof fromPatch !== 'string' || typeof sincePatch !== 'string' || fromPatch !== sincePatch) return [];
+
+  const mbFrom = git(root, ['merge-base', baseSha, from]);
+  const mbHead = git(root, ['merge-base', baseSha, head]);
+  if (!mbFrom.ok || !mbHead.ok) return [];
+  const baseRefs = [...new Set([baseSha, mbFrom.out, mbHead.out])];
+
+  const out: string[] = [];
+  for (const { status, path: p } of candidates) {
+    if (baseRefs.some(rev => pathExistsAt(root, rev, p))) continue;
+    const sinceBlob = regularBlobEntry(root, since, p);
+    const headBlob = regularBlobEntry(root, head, p);
+    if (!sinceBlob || !headBlob || sinceBlob !== headBlob) continue;
+    if (status === 'M' && !regularBlobEntry(root, from, p)) continue;
+    const size = git(root, ['cat-file', '-s', sinceBlob]);
+    if (!size.ok || !/^\d+$/.test(size.out) || Number(size.out) > MAX_FRAGMENT_BYTES) continue;
+    const raw = spawnSync('git', ['cat-file', 'blob', sinceBlob], { cwd: root, timeout: 30_000, maxBuffer: MAX_FRAGMENT_BYTES + 1024 });
+    if (raw.status !== 0 || !raw.stdout) continue;
+    const buf = raw.stdout;
+    if (buf.includes(0) || buf.subarray(0, 2).toString('latin1') === '#!') continue;
+    const text = buf.toString('utf8');
+    if ('code' in parseFragment(p, text)) continue;
+    if (fragmentHasSecret(p, text)) continue;
+    out.push(p);
+  }
+  return out;
+}
+
+/**
+ * The paths whose change from `from` to `since` is a release stamp under the base policy (classifyFiles, plus valid post-review
+ * changelog_fragments entries when no version bump occurred and product_patch_id matches); none when the policy or diff cannot be
+ * read. When origin/<base> changed the CHANGELOG between `from`'s merge base and `head`'s, the CHANGELOG is read against `from`'s
+ * merged with the base's (mergeChangelogs, as a base merge resolves it), so the released sections a base merge brings are not
+ * counted as the PR's own change; an unmergeable pair keeps `from`'s and fails closed.
  */
 export function stampPathsSince(root: string, base: string, from: string, since: string, head: string): string[] {
   const { ref, sha } = writeBase(root, base);
   const load = sha ? loadPolicyAt(root, sha, ref) : null;
   if (!sha || !load || isUnavailable(load) || load.errors.length) return [];
   const was = versionAtRef(root, from), now = versionAtRef(root, since);
-  if (!('version' in was) || !('version' in now)) return [];
+  const hasWas = 'version' in was, hasNow = 'version' in now;
+  const noVersionBump = (!hasWas && !hasNow) || (hasWas && hasNow && was.version === now.version);
+  const fragmentStamps = noVersionBump ? changelogFragmentStamps(root, sha, from, since, head, load.policy) : [];
+  if (!hasWas || !hasNow) return fragmentStamps;
   const gated = (load.policy.changelog && baseMergedChangelogCommit(root, load.policy.changelog, sha, from, head)) || from;
   const d = spawnSync('git', ['diff', '--unified=0', '--no-color', '--no-ext-diff', '--no-renames', gated, since], { cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 256 * 1024 * 1024 });
   if (d.status !== 0) return [];
-  return classifyFiles(root, parseUnifiedDiff(d.stdout.replace(/\n$/, '')), gated, since, load.policy, now.rel, was.version, now.version, branchSides(root, ref, from, was.version)).filter(f => f.verdict === 'stamp').map(f => f.path);
+  const classified = classifyFiles(root, parseUnifiedDiff(d.stdout.replace(/\n$/, '')), gated, since, load.policy, now.rel, was.version, now.version, branchSides(root, ref, from, was.version)).filter(f => f.verdict === 'stamp').map(f => f.path);
+  return fragmentStamps.length ? [...new Set([...classified, ...fragmentStamps])] : classified;
 }
 
 /** A commit on `from` whose CHANGELOG is `from`'s merged with the base's at `head`'s merge base; null when the base did not change it since `from`'s merge base or the pair does not merge. */
