@@ -1144,8 +1144,13 @@ describe.skipIf(!HERMETIC)('aside-render: render() — mid-run fallback from Asi
     expect(fs.existsSync(pdfOut)).toBe(false);
   });
 
-  test('a vanished private API (openTab / _sendToTarget) counts as Aside gone → falls back to browse', () => {
-    for (const line of ['ReferenceError: openTab is not defined', 'TypeError: pg._sendToTarget is not a function']) {
+  test('a vanished or private API (openTab / _sendToTarget / private CDP) counts as Aside gone → falls back to browse', () => {
+    for (const line of [
+      'ReferenceError: openTab is not defined',
+      'TypeError: pg._sendToTarget is not a function',
+      'Error: Browser protocol methods are private.',
+      'Browser protocol methods are private.',
+    ]) {
       const { results: [r], chosenAfter } = run(`echo ${JSON.stringify(line)}`);
       expectOk(r);
       expect(r.engine).toBe('browse');

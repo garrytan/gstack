@@ -848,6 +848,33 @@ describe('site measurement URL safety, engine selection, and mocked browser runs
     expect(fbRes.engine).toBe('browse');
     expect(fbRes.warnings[0]).toContain('fell back to gstack browse');
 
+    // 7b. Private CDP error ("Browser protocol methods are private.") triggers browse fallback on both exit 0 and exit 1
+    for (const [label, asideResult] of [
+      ['exit0', { code: 0, stdout: 'Error: Browser protocol methods are private.\n[error | 5200ms]\n', stderr: '' }],
+      ['exit1', { code: 1, stdout: '', stderr: 'Error: Browser protocol methods are private.\n[error | 5200ms]\n' }],
+      ['bare', { code: 0, stdout: 'Browser protocol methods are private.\n', stderr: '' }],
+    ] as const) {
+      const privFb = await measureSite('https://example.com', path.join(tmpRoot, 'aside-priv-fb-' + label), { settleMs: 0, mobile: false, hover: false }, {
+        probeAside: () => ({ ok: true, version: '1.26.1107.24' }),
+        resolveBrowseBin: () => '/fake/browse',
+        runAside: async () => asideResult,
+        runBrowse: async (_bin, args) => {
+          if (args[0] === 'newtab') return { code: 0, stdout: '{"tabId":12}\n', stderr: '' };
+          if (args[0] === 'js' && args[1] === 'location.href') return { code: 0, stdout: 'https://example.com/\n', stderr: '' };
+          if (args[0] === 'js' && args[1].includes('scrollHeight')) return { code: 0, stdout: '900\n', stderr: '' };
+          if (args[0] === 'screenshot') { fs.writeFileSync(args[1], viewportPng); return { code: 0, stdout: 'ok', stderr: '' }; }
+          if (args[0] === 'eval' && args.includes('--out')) {
+            fs.writeFileSync(args[args.indexOf('--out') + 1], JSON.stringify({ title: 'Fallback OK', url: 'https://example.com/' }), 'utf8');
+            return { code: 0, stdout: 'written', stderr: '' };
+          }
+          return { code: 0, stdout: 'ok', stderr: '' };
+        },
+      });
+      expect(privFb.ok).toBe(true);
+      expect(privFb.engine).toBe('browse');
+      expect(privFb.warnings[0]).toContain('Browser protocol methods are private');
+    }
+
     // 8. image refuses overwriting its own input grid.png
     const selfDir = path.join(tmpRoot, 'self-grid');
     fs.mkdirSync(selfDir, { recursive: true });

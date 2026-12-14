@@ -106,26 +106,30 @@ async function runRecipe(marker: string, options: { flow?: boolean; hostname?: s
   const origin = `http://${hostname}:3000`;
   const listeners = new Map<string, (event: any) => void>();
   const window: any = { addEventListener: (name: string, fn: (event: any) => void) => listeners.set(name, fn) };
-  const pageConsole = { error: (...args: unknown[]) => events.push({ name: 'console', value: args }) };
+  const consoleLogs: Array<{ level: string; message: string }> = [];
   const document = {
     body: { innerText: 'Page text' },
     querySelectorAll: () => ['/ok', '/ok', '/logout', '/signout', '/delete', '/remove', '/cancel', '/unsubscribe']
       .map(relative => ({ href: origin + relative })).concat([{ href: 'https://other.example/foreign' }]),
   };
   const pg = {
-    _sendToTarget: async (name: string, value: any) => {
-      events.push({ name, value });
-      if (name === 'Page.addScriptToEvaluateOnNewDocument') new Function('window', 'console', value.source)(window, pageConsole);
+    // Raw CDP (_sendToTarget) and page.on('console') are intentionally omitted so any call fails fast.
+    console: { logs: async () => consoleLogs },
+    goto: async (_url: string, value: any) => {
+      events.push({ name: 'goto', value });
+      consoleLogs.push({ level: 'error', message: 'load failure' }, { level: 'log', message: 'not an error' });
     },
-    goto: async () => {
-      events.push({ name: 'goto' });
-      pageConsole.error('load failure');
+    waitForLoadState: async (state?: string) => {
+      events.push({ name: 'load', value: state });
       listeners.get('error')?.({ message: 'uncaught failure' });
       listeners.get('unhandledrejection')?.({ reason: { message: 'promise failure' } });
     },
+    setViewportSize: async (value: any) => { events.push({ name: 'setViewportSize', value }); },
     screenshot: async (value: any) => { events.push({ name: 'screenshot', value }); return Buffer.from('shot'); },
     locator: (ref: string) => ({ click: async () => events.push({ name: 'click', value: ref }) }),
-    evaluate: async (fn: Function) => new Function('window', 'document', 'location', `return (${fn.toString()})();`)(window, document, { origin, hostname }),
+    evaluate: async (fn: Function | string) => typeof fn === 'string'
+      ? (events.push({ name: 'hook' }), new Function('window', fn)(window))
+      : new Function('window', 'document', 'location', `return (${fn.toString()})();`)(window, document, { origin, hostname }),
     url: () => origin,
   };
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -275,7 +279,9 @@ describe('compact QA browser recipes retain native operations', () => {
     test(flow ? 'interactive before/action/after evidence' : 'page orientation and load-time error capture', async () => {
       const { events, output } = await runRecipe('const flow = false', { flow });
       const names = events.map(event => event.name);
-      expect(names.indexOf('Page.addScriptToEvaluateOnNewDocument')).toBeLessThan(names.indexOf('goto'));
+      expect(events.find(event => event.name === 'goto')?.value).toEqual({ waitUntil: 'commit' });
+      expect(names.indexOf('goto')).toBeLessThan(names.indexOf('hook'));
+      expect(names.indexOf('hook')).toBeLessThan(names.indexOf('load'));
       const screenshots = events.filter(event => event.name === 'screenshot').map(event => event.value);
       expect(screenshots).toEqual(flow ? [
         { type: 'jpeg', quality: 60, fullPage: false },
@@ -307,10 +313,9 @@ describe('compact QA browser recipes retain native operations', () => {
     });
   }
 
-  test('responsive capture restores viewport', async () => {
-    const { events, output } = await runRecipe('Emulation.setDeviceMetricsOverride');
-    expect(events).toContainEqual({ name: 'Emulation.setDeviceMetricsOverride', value: { width: 375, height: 812, deviceScaleFactor: 2, mobile: true } });
-    expect(events).toContainEqual({ name: 'Emulation.clearDeviceMetricsOverride', value: {} });
+  test('responsive capture sets the phone viewport via setViewportSize', async () => {
+    const { events, output } = await runRecipe('setViewportSize');
+    expect(events).toContainEqual({ name: 'setViewportSize', value: { width: 375, height: 812 } });
     expect(events).toContainEqual({ name: 'saveArtifact', value: { name: 'page-mobile.jpg', bytes: 'shot' } });
     expect(output.join('\n')).not.toContain('ASIDE_DIR');
   });

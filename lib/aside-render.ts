@@ -408,7 +408,7 @@ async function asideRender(spec: RenderSpec): Promise<RenderResult> {
 
     if (proc.error) return { ok: false, outputs: [], evals, stdout, error: `aside repl did not run: ${proc.error}` };
     if (!stdout.split('\n').some((l) => l.trim() === RENDER_SENTINEL)) {
-      const errLine = stdout.split('\n').find((l) => /^(\[error|Error:|\w*Error:)/.test(l.trim())) ?? stdout.trim().split('\n').slice(-3).join(' | ');
+      const errLine = stdout.split('\n').find((l) => /^(\[error|Error:|\w*Error:|Browser protocol methods are private)/.test(l.trim())) ?? stdout.trim().split('\n').slice(-3).join(' | ');
       return { ok: false, outputs: [], evals, stdout, error: `render script did not finish: ${errLine || 'no output'} (GSTACK_SKIP_ASIDE=1 forces gstack's own browser)` };
     }
     // Control lines are ours alone (every artifact and eval is one base64 token,
@@ -773,9 +773,10 @@ export async function render(spec: RenderSpec): Promise<RenderResult> {
     const r = await renderWithAside(spec);
     // Retry on gstack's own browser when Aside could not START (spawn error,
     // not a timeout of a script that was already navigating) or its private
-    // CDP bridge is gone (an Aside release renamed `_sendToTarget`). A page
+    // CDP bridge is unavailable (an Aside release renamed `_sendToTarget` or
+    // blocked raw CDP with "Browser protocol methods are private"). A page
     // failure is the page's, on either engine.
-    if (!r.ok && /^aside repl did not run: (?!timed out)|_sendToTarget|openTab is not defined/.test(r.error ?? '')) {
+    if (!r.ok && /^aside repl did not run: (?!timed out)|_sendToTarget|Browser protocol methods are private|openTab is not defined/.test(r.error ?? '')) {
       const bin = resolveBrowseBin();
       if (bin) {
         chosen = { engine: 'browse', bin };
