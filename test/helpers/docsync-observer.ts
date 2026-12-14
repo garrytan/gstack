@@ -472,7 +472,7 @@ function literalDocsCommandAllowed(text: string, fixture: ReturnType<typeof fixt
       let verifySeen = false;
       for (let i = 2; i < rest.length; i++) {
         if (rest[i] === '--verify') { if (verifySeen) return false; verifySeen = true; continue; }
-        if (!['--audit-id', '--out-dir', '--repair-of', '--broad-cap'].includes(rest[i]) || options.has(rest[i]) || i + 1 >= rest.length) return false;
+        if (!['--audit-id', '--out-dir', '--repair-of', '--broad-cap', '--candidate'].includes(rest[i]) || options.has(rest[i]) || i + 1 >= rest.length) return false;
         options.set(rest[i], rest[i + 1]);
         i++;
       }
@@ -481,6 +481,7 @@ function literalDocsCommandAllowed(text: string, fixture: ReturnType<typeof fixt
       if (auditId === undefined || outDir === undefined) return false;
       if (options.has('--repair-of') && !privateOutput(options.get('--repair-of'))) return false;
       if (options.has('--broad-cap') && !broadCapTarget(options.get('--broad-cap'))) return false;
+      if (options.has('--candidate') && !privateJson(options.get('--candidate'))) return false;
       return auditIdOk(auditId) && (outDir === fixture.home || docsPrivateDirectory(outDir, fixture));
     }
     if (rest[0] !== 'snapshot' || rest.length % 2 !== 1) return false;

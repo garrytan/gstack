@@ -79,7 +79,7 @@ function stderrExcerpt(root: string, stderr: string): string {
  * Runs the installed `gstack-docs-candidate snapshot` (the section's Prepare helper) for the fixture selection
  * and returns the record it wrote, or throws a SnapshotFailure with a stable reason. `out` must not exist yet.
  */
-function installedSnapshot(s: DocsActorState, auditId: string, out: string, stateRoot = path.join(s.root, '.gstack')): { record: DocsCandidateRecord; command: string } {
+function installedSnapshot(s: DocsActorState, auditId: string, out: string, stateRoot = path.join(s.root, 'state')): { record: DocsCandidateRecord; command: string } {
   const repo = path.join(s.root, 'repo');
   const argv = docsSnapshotArgv({ repo, skills: path.join(s.root, '.claude/skills/gstack'), invocation: path.join(s.root, 'ship-invocation.md') }, auditId, out);
   const run = spawnSync(argv[0]!, argv.slice(1), { cwd: repo, encoding: 'utf8', timeout: SNAPSHOT_TIMEOUT_MS,

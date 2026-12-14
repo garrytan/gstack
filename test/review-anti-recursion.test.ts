@@ -400,6 +400,132 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
     expect(refusedVerify3.out).toContain('DOCS_BROAD_AUDIT_CAP_REACHED');
   });
 
+  // Value: protects=stale or preflight-incomplete broad audits (stale-before/stale-after input drift or missing spawned
+  //   marker) do not burn broad_completed, allowing a fresh broad Attempt 2 while still enforcing the 2-attempt failure cap
+  //   and idempotent single-attempt accounting across result+attempt; fails_when=result burns broad_completed on stale/empty
+  //   attempts or double-counts one failed attempt; seam=bin/gstack-docs-candidate & lib/ship-docs-result.ts
+  test('stale or preflight-incomplete broad audits do not burn broad_completed and allow a fresh broad retry within the 2-attempt cap', () => {
+    const repo = makeFixtureRepo({ prefix: 'docs-broad-stale-' });
+    repos.push(repo);
+    commit(repo, { 'app.ts': 'export const format = "text";\n', 'docs/guide.md': '# Guide\n\nDefault format: text.\n' }, 'seed');
+    repo.git('push', '-q', 'origin', 'main');
+    repo.git('checkout', '-q', '-b', 'feat');
+    commit(repo, { 'app.ts': 'export const format = "text";\n// feat\n' }, 'feat change');
+
+    const cap = path.join(repo.root, 'stale-cap.json');
+    const c1 = path.join(repo.root, 'c1.json');
+    const snap1 = runBin(repo, 'gstack-docs-candidate', [
+      'snapshot', '--out', c1, '--audit-id', 'ship-docs-a1', '--mode', 'edit',
+      '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', cap,
+    ]);
+    expect(snap1.status, snap1.err).toBe(0);
+
+    // Code drifts after snapshot 1 (models stale-before and stale-after)
+    fs.writeFileSync(path.join(repo.work, 'app.ts'), 'export const format = "json";\n');
+
+    const a1Raw = path.join(repo.root, 'a1-raw.txt');
+    fs.writeFileSync(a1Raw, 'SESSION_KIND: spawned\n' + JSON.stringify({
+      schema_version: 1, audit_id: 'ship-docs-a1', status: 'current',
+      files_updated: [], files_reviewed: ['docs/guide.md'],
+      blockers: [], decisions: [], documentation_section: 'Current for text.',
+    }) + '\n');
+
+    const res1 = runBin(repo, 'gstack-docs-candidate', [
+      'result', a1Raw, '--audit-id', 'ship-docs-a1',
+      '--out-dir', path.join(repo.root, 'out'), '--broad-cap', cap,
+    ]);
+    expect(res1.status, res1.err).toBe(0);
+    expect(res1.out).toContain('DOCS_BROAD_CAP: not-recorded audit_id=ship-docs-a1 reason=BROAD_STALE_OR_REJECTED');
+    expect(res1.out).not.toContain('DOCS_BROAD_CAP: recorded');
+
+    // Recording attempt on the same output after result must remain 1/2 (idempotent, not 2/2)
+    const att1 = runBin(repo, 'gstack-docs-candidate', [
+      'attempt', a1Raw, '--state', path.join(repo.root, 'att.json'), '--broad-cap', cap,
+    ]);
+    expect(att1.status, att1.err).toBe(0);
+    const stateAfter1 = JSON.parse(fs.readFileSync(cap, 'utf8'));
+    expect(stateAfter1.broad_completed).toBeUndefined();
+    expect(stateAfter1.broad_launches).toHaveLength(1);
+    expect(stateAfter1.broad_launches[0].reason).toBe('BROAD_STALE_OR_REJECTED');
+
+    // Fresh broad Attempt 2 is still allowed
+    expect(runBin(repo, 'gstack-docs-candidate', ['broad-cap', '--state', cap, '--kind', 'broad']).status).toBe(0);
+    const c2 = path.join(repo.root, 'c2.json');
+    expect(runBin(repo, 'gstack-docs-candidate', [
+      'snapshot', '--out', c2, '--audit-id', 'ship-docs-a2', '--mode', 'edit',
+      '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', cap,
+    ]).status).toBe(0);
+
+    // Attempt 2 completes fresh -> consumes broad_completed and closes broad slot
+    const a2Raw = path.join(repo.root, 'a2-raw.txt');
+    fs.writeFileSync(a2Raw, 'SESSION_KIND: spawned\n' + JSON.stringify({
+      schema_version: 1, audit_id: 'ship-docs-a2', status: 'current',
+      files_updated: [], files_reviewed: ['docs/guide.md'],
+      blockers: [], decisions: [], documentation_section: 'Current for json.',
+    }) + '\n');
+    const res2 = runBin(repo, 'gstack-docs-candidate', [
+      'result', a2Raw, '--audit-id', 'ship-docs-a2', '--candidate', c2,
+      '--out-dir', path.join(repo.root, 'out'), '--broad-cap', cap,
+    ]);
+    expect(res2.status, res2.err).toBe(0);
+    expect(res2.out).toContain('DOCS_BROAD_CAP: recorded audit_id=ship-docs-a2 status=current');
+
+    const broadAfterDone = runBin(repo, 'gstack-docs-candidate', ['broad-cap', '--state', cap, '--kind', 'broad']);
+    expect(broadAfterDone.status).toBe(3);
+    expect(broadAfterDone.out).toContain('DOCS_BROAD_AUDIT_CAP_REACHED');
+
+    // Separate cap file: preflight-blocked result with empty files_reviewed (e.g. Missing spawned marker)
+    // must not consume broad_completed, and two incomplete attempts must still trip the 2-attempt cap.
+    const incCap = path.join(repo.root, 'incomplete-cap.json');
+    const ic1 = path.join(repo.root, 'ic1.json');
+    expect(runBin(repo, 'gstack-docs-candidate', [
+      'snapshot', '--out', ic1, '--audit-id', 'inc-a1', '--mode', 'edit',
+      '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', incCap,
+    ]).status).toBe(0);
+    const inc1Raw = path.join(repo.root, 'inc1.txt');
+    fs.writeFileSync(inc1Raw, JSON.stringify({
+      schema_version: 1, audit_id: 'inc-a1', status: 'blocked',
+      files_updated: [], files_reviewed: [],
+      blockers: ['Missing spawned marker'], decisions: [], documentation_section: 'Blocked: missing spawned marker before audit started.',
+    }) + '\n');
+    const incRes1 = runBin(repo, 'gstack-docs-candidate', [
+      'result', inc1Raw, '--audit-id', 'inc-a1', '--candidate', ic1,
+      '--out-dir', path.join(repo.root, 'inc-out'), '--broad-cap', incCap,
+    ]);
+    expect(incRes1.status, incRes1.err).toBe(0);
+    expect(incRes1.out).toContain('DOCS_BROAD_CAP: not-recorded audit_id=inc-a1 reason=BROAD_NOT_COMPLETED');
+
+    // Explicit broad-cap --record also refuses an empty preflight-blocked result
+    const explicitRec = runBin(repo, 'gstack-docs-candidate', [
+      'broad-cap', '--state', incCap, '--kind', 'broad', '--record', path.join(repo.root, 'inc-out', 'inc-a1-result.json'),
+    ]);
+    expect(explicitRec.status).toBe(1);
+    expect(explicitRec.err).toContain('preflight-blocked audits do not consume the 1-pass broad cap');
+
+    // Attempt 2 is allowed, and if it also fails preflight/stale, Attempt 3 is capped at exit 3
+    const ic2 = path.join(repo.root, 'ic2.json');
+    expect(runBin(repo, 'gstack-docs-candidate', [
+      'snapshot', '--out', ic2, '--audit-id', 'inc-a2', '--mode', 'edit',
+      '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', incCap,
+    ]).status).toBe(0);
+    const inc2Raw = path.join(repo.root, 'inc2.txt');
+    fs.writeFileSync(inc2Raw, JSON.stringify({
+      schema_version: 1, audit_id: 'inc-a2', status: 'blocked',
+      files_updated: [], files_reviewed: [],
+      blockers: ['Missing spawned marker'], decisions: [], documentation_section: 'Blocked again.',
+    }) + '\n');
+    expect(runBin(repo, 'gstack-docs-candidate', [
+      'result', inc2Raw, '--audit-id', 'inc-a2', '--candidate', ic2,
+      '--out-dir', path.join(repo.root, 'inc-out'), '--broad-cap', incCap,
+    ]).status).toBe(0);
+    const ic3 = runBin(repo, 'gstack-docs-candidate', [
+      'snapshot', '--out', path.join(repo.root, 'ic3.json'), '--audit-id', 'inc-a3', '--mode', 'edit',
+      '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', incCap,
+    ]);
+    expect(ic3.status).toBe(3);
+    expect(ic3.out).toContain('DOCS_BROAD_AUDIT_CAP_REACHED');
+  });
+
   // Value: protects=generated ship/sections/documentation.md publishes the 1-pass broad audit cap and bounded verification
   //   contract alongside existing attempt-budget invariants; fails_when=template drift drops the cap; seam=ship/sections/documentation.md
   test('ship/sections/documentation.md documents the 1-pass broad audit cap and bounded direct verification', () => {
@@ -411,6 +537,7 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
     expect(doc).toContain('DOCS_BROAD_AUDIT_CAP_REACHED');
     expect(doc).toContain('an initial audit plus ONE repair/re-audit');
     expect(doc).toContain('never a third attempt');
+    expect(doc).toContain('stale inputs/base');
   });
 });
 
