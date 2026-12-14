@@ -700,6 +700,7 @@ function passStep(cmd: string): number {
   if (cmd === 'stage') {
     const stage = flag('--stage') as Stage | undefined;
     if (!stage || !STAGES.includes(stage)) { process.stderr.write(`gstack-review-dispatch stage: --stage ${STAGES.join('|')}\n`); return EXIT.usage; }
+    assertPassLedgerDir(m.out, m.ledger);
     const stageRoot = checkoutRoot();
     const isAudit = m.next === 'audit';
     const hydratedStage = isAudit ? null : hydrateOrRefuse('stage', stageRoot, m.base);
