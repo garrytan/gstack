@@ -3,9 +3,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { DEFAULT_POLICY, MERGE_KEY_VERSION } from '../lib/ship-policy';
 import { CHECK_IDS } from '../lib/pregate';
-import { bindReceipt, extractReceipt, renderReceiptBlock } from '../lib/ship-receipt';
+import { bindReceipt, extractReceipt, orderReceipt, renderReceiptBlock } from '../lib/ship-receipt';
 import { changeRunRecord, runRecordPath } from '../lib/ship-run-record';
-import { placeRunEntry } from '../lib/pr-review-history';
+import { abandonMarker, placeRunEntry, runStub, stopMarker } from '../lib/pr-review-history';
 import { ready, type QueueContext } from '../lib/ship-queue';
 import { landDirect, verifyPin } from '../lib/ship-queue-land-direct';
 import { promptHash } from '../lib/review-brief-check';
@@ -252,12 +252,32 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       fs.writeFileSync(p.body, renderReceiptBlock({ ...original, review_loop: { ...original.review_loop!, ...patch } }));
       p.verify(code);
     }
-    // Voided and abandoned prior runs with unrecorded blockers do not poison a clean successor; active prior runs do.
-    fs.writeFileSync(p.body, placeRunEntry(renderReceiptBlock(original), { head: 'b'.repeat(40), run: 'prior-void', status: 'voided', review_loop: { ...original.review_loop!, unrecorded: 3 } }));
+    // Voided, 2-line abandoned, and superseded 2-line stopped prior runs with unrecorded blockers do not poison a clean successor;
+    // active prior runs and same-head stops still fail closed across verify, bindReceipt, ready, verifyPin, and landDirect.
+    const priorHead = 'b'.repeat(40);
+    const priorTree = '1'.repeat(40);
+    const unrecLoop = { ...original.review_loop!, unrecorded: 3 };
+    fs.writeFileSync(p.body, placeRunEntry(renderReceiptBlock(original), runStub({ head: priorHead, run: 'prior-void', status: 'voided', loop: unrecLoop })));
     p.verify();
-    fs.writeFileSync(p.body, placeRunEntry(renderReceiptBlock(original), { head: 'b'.repeat(40), run: 'prior-abandoned', mark: 'abandoned', review_loop: { ...original.review_loop!, unrecorded: 3 } }));
+    const twoLineAbandoned = placeRunEntry(
+      placeRunEntry(renderReceiptBlock(original), runStub({ head: priorHead, run: 'prior-abandoned', status: 'started', loop: unrecLoop })),
+      abandonMarker({ head: priorHead, run: 'prior-abandoned', by: 'Captain', reason: 'superseded by clean rerun' }),
+    );
+    fs.writeFileSync(p.body, twoLineAbandoned);
     p.verify();
-    fs.writeFileSync(p.body, placeRunEntry(renderReceiptBlock(original), { head: 'b'.repeat(40), run: 'prior', review_loop: { ...original.review_loop!, unrecorded: 3 } }));
+    const twoLineStopped = placeRunEntry(
+      placeRunEntry(renderReceiptBlock(original), runStub({ head: priorHead, run: 'prior-stopped', status: 'started', loop: unrecLoop })),
+      stopMarker({ head: priorHead, tree: priorTree, run: 'prior-stopped', review_loop: { passes: 1, blocking_found: 1, deferred: 0, rounds: 1 } }),
+    );
+    fs.writeFileSync(p.body, twoLineStopped);
+    p.verify();
+    const sameHeadStopped = placeRunEntry(
+      placeRunEntry(renderReceiptBlock(original), runStub({ head: original.head, run: 'prior-same-head', status: 'started', loop: unrecLoop })),
+      stopMarker({ head: original.head, tree: priorTree, run: 'prior-same-head', review_loop: { passes: 1, blocking_found: 1, deferred: 0, rounds: 1 } }),
+    );
+    fs.writeFileSync(p.body, sameHeadStopped);
+    p.verify('REVIEW_UNRECORDED_BLOCKERS');
+    fs.writeFileSync(p.body, placeRunEntry(renderReceiptBlock(original), { head: priorHead, run: 'prior', review_loop: unrecLoop }));
     p.verify('REVIEW_UNRECORDED_BLOCKERS');
   }, 180_000);
 
@@ -555,4 +575,233 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
 
     expect(f.summarize(legacy).status).toBe(0);
   }, 180_000);
+});
+
+describe('extractReceipt prior-run aggregation by run ID', () => {
+  const HEAD_OLD = 'a'.repeat(40);
+  const HEAD_OLD_2 = 'c'.repeat(40);
+  const HEAD_CUR = 'b'.repeat(40);
+  const TREE_OLD = '1'.repeat(40);
+  const TREE_OLD_2 = '2'.repeat(40);
+  const cleanLoop = { passes: 1, blocking_found: 0, deferred: 0, scope: 'frozen', rounds: 1 };
+  const unrecLoop = { passes: 1, blocking_found: 1, deferred: 0, unrecorded: 1, rounds: 1 };
+  const cleanReceipt = (overrides: Record<string, unknown> = {}) =>
+    orderReceipt({ schema_version: 1, pr: 33, head: HEAD_CUR, base: 'main', version: '1.111.5.0', run: 'ship-2', review_loop: cleanLoop, ...overrides } as any);
+  const withRawRuns = (receiptObj: ReturnType<typeof cleanReceipt>, linesText: readonly string[]) =>
+    `${renderReceiptBlock(receiptObj)}\n\`\`\`gstack-receipt-runs\n${linesText.join('\n')}\n\`\`\`\n`;
+
+  test('2-line abandonMarker, voided sibling, and superseded stopMarker close prior unrecorded blockers for the same non-empty run ID', () => {
+    const baseBody = renderReceiptBlock(cleanReceipt());
+
+    const abandoned2Line = placeRunEntry(
+      placeRunEntry(baseBody, runStub({ head: HEAD_OLD, run: 'ship-1', status: 'started', loop: unrecLoop })),
+      abandonMarker({ head: HEAD_OLD, run: 'ship-1', by: 'Captain', reason: 'superseded' }),
+    );
+    expect(extractReceipt(abandoned2Line).errors).toEqual([]);
+    expect(bindReceipt(abandoned2Line, '33', [HEAD_CUR]).ok).toBe(true);
+
+    // Abandoning a prior run that occurred on the same head still closes that abandoned run when a clean successor receipt exists.
+    const abandonedSameHead = placeRunEntry(
+      placeRunEntry(baseBody, runStub({ head: HEAD_CUR, run: 'ship-1', status: 'started', loop: unrecLoop })),
+      abandonMarker({ head: HEAD_CUR, run: 'ship-1', by: 'Captain', reason: 'infra restart' }),
+    );
+    expect(extractReceipt(abandonedSameHead).errors).toEqual([]);
+
+    // Path-prefixed legacy run IDs normalize to the same run ID as their sibling abandon marker.
+    const pathPrefixedRun = withRawRuns(cleanReceipt(), [
+      JSON.stringify({ head: HEAD_OLD, run: '/home/u/.capy/work/ship-1', status: 'started', review_loop: unrecLoop }),
+      JSON.stringify(abandonMarker({ head: HEAD_OLD, run: 'ship-1', by: 'Captain', reason: 'superseded' })),
+    ]);
+    expect(extractReceipt(pathPrefixedRun).errors).toEqual([]);
+
+    // 2-line voided sibling (in addition to 1-line voided stub) closes the run.
+    const voided2Line = withRawRuns(cleanReceipt(), [
+      JSON.stringify(runStub({ head: HEAD_OLD, run: 'ship-1', status: 'started', loop: unrecLoop })),
+      JSON.stringify(runStub({ head: HEAD_OLD, run: 'ship-1', status: 'voided', loop: cleanLoop })),
+    ]);
+    expect(extractReceipt(voided2Line).errors).toEqual([]);
+
+    // Real 2-line stopMarker on a superseded head (both same old head and cross-head fix commit before stop) clears when current receipt is clean.
+    const stopped2Line = placeRunEntry(
+      placeRunEntry(baseBody, runStub({ head: HEAD_OLD, run: 'ship-1', status: 'started', loop: unrecLoop })),
+      stopMarker({ head: HEAD_OLD, tree: TREE_OLD, run: 'ship-1', review_loop: { passes: 1, blocking_found: 1, deferred: 0, rounds: 1 } }),
+    );
+    expect(extractReceipt(stopped2Line).errors).toEqual([]);
+    expect(bindReceipt(stopped2Line, '33', [HEAD_CUR]).ok).toBe(true);
+
+    const stoppedCrossOldHead = placeRunEntry(
+      placeRunEntry(baseBody, runStub({ head: HEAD_OLD, run: 'ship-1', status: 'started', loop: unrecLoop })),
+      stopMarker({ head: HEAD_OLD_2, tree: TREE_OLD_2, run: 'ship-1', review_loop: unrecLoop }),
+    );
+    expect(extractReceipt(stoppedCrossOldHead).errors).toEqual([]);
+
+    // Multiple distinct closed prior runs (one abandoned, one superseded stop) coexist cleanly.
+    const multiClosed = placeRunEntry(stopped2Line, runStub({ head: HEAD_OLD_2, run: 'ship-0', status: 'started', loop: unrecLoop }));
+    const multiClosedDone = placeRunEntry(multiClosed, abandonMarker({ head: HEAD_OLD_2, run: 'ship-0', by: 'Captain', reason: 'parked' }));
+    expect(extractReceipt(multiClosedDone).errors).toEqual([]);
+
+    // Clean current receipt backed by fix_checks or cleared_by_trailer also supersedes an older stopped run.
+    const fixCheckClean = cleanReceipt({ review_loop: { passes: 0, blocking_found: 0, deferred: 0, fix_checks: 1 } });
+    const stoppedWithFixCheck = placeRunEntry(
+      placeRunEntry(renderReceiptBlock(fixCheckClean), runStub({ head: HEAD_OLD, run: 'ship-1', status: 'started', loop: unrecLoop })),
+      stopMarker({ head: HEAD_OLD, tree: TREE_OLD, run: 'ship-1' }),
+    );
+    expect(extractReceipt(stoppedWithFixCheck).errors).toEqual([]);
+  });
+
+  test('fails closed on unclosed prior runs, mismatched run IDs, and missing or empty run IDs', () => {
+    const baseBody = renderReceiptBlock(cleanReceipt());
+
+    // Unclosed prior run with unrecorded > 0 fails closed.
+    const unclosed = placeRunEntry(baseBody, runStub({ head: HEAD_OLD, run: 'ship-1', status: 'started', loop: unrecLoop }));
+    expect(extractReceipt(unclosed).errors[0]?.message).toContain('REVIEW_UNRECORDED_BLOCKERS');
+    expect(bindReceipt(unclosed, '33', [HEAD_CUR]).ok).toBe(false);
+
+    // Sibling abandon/stop/void on a DIFFERENT run ID never closes ship-1.
+    for (const marker of [
+      abandonMarker({ head: HEAD_OLD, run: 'ship-other', by: 'Captain', reason: 'wrong run' }),
+      stopMarker({ head: HEAD_OLD, tree: TREE_OLD, run: 'ship-other' }),
+      runStub({ head: HEAD_OLD, run: 'ship-other', status: 'voided', loop: cleanLoop }),
+    ]) {
+      const mismatched = placeRunEntry(unclosed, marker);
+      expect(extractReceipt(mismatched).errors[0]?.message).toContain('REVIEW_UNRECORDED_BLOCKERS');
+      expect(bindReceipt(mismatched, '33', [HEAD_CUR]).ok).toBe(false);
+    }
+
+    // Missing, empty, whitespace-only, or separator-only run IDs are NEVER grouped together and always fail closed.
+    for (const badRun of [undefined, '', '   ', '/', '///'] as const) {
+      const runProp = badRun === undefined ? {} : { run: badRun };
+      const twoMissingAbandon = withRawRuns(cleanReceipt(), [
+        JSON.stringify({ head: HEAD_OLD, ...runProp, status: 'started', review_loop: unrecLoop }),
+        JSON.stringify({ head: HEAD_OLD, ...runProp, mark: 'abandoned', by: 'Captain', reason: 'cannot group empty run' }),
+      ]);
+      expect(extractReceipt(twoMissingAbandon).errors[0]?.message).toContain('REVIEW_UNRECORDED_BLOCKERS');
+      expect(bindReceipt(twoMissingAbandon, '33', [HEAD_CUR]).ok).toBe(false);
+
+      const twoMissingStop = withRawRuns(cleanReceipt(), [
+        JSON.stringify({ head: HEAD_OLD, ...runProp, status: 'started', review_loop: unrecLoop }),
+        JSON.stringify({ head: HEAD_OLD, ...runProp, mark: 'stop', tree: TREE_OLD }),
+      ]);
+      expect(extractReceipt(twoMissingStop).errors[0]?.message).toContain('REVIEW_UNRECORDED_BLOCKERS');
+
+      const singleEmptyVoid = withRawRuns(cleanReceipt(), [
+        JSON.stringify({ head: HEAD_OLD, ...runProp, status: 'voided', review_loop: unrecLoop }),
+      ]);
+      expect(extractReceipt(singleEmptyVoid).errors[0]?.message).toContain('REVIEW_UNRECORDED_BLOCKERS');
+    }
+  });
+
+  test('fails closed on same-head stop, carried-from-stopped-head receipt, missing prior head, and missing or incomplete current review', () => {
+    const baseBody = renderReceiptBlock(cleanReceipt());
+
+    // Exact same-head, uppercase same-head, and short-SHA same-head stops must fail closed.
+    for (const sameHeadVal of [HEAD_CUR, HEAD_CUR.toUpperCase(), HEAD_CUR.slice(0, 12)]) {
+      const sameStop = withRawRuns(cleanReceipt(), [
+        JSON.stringify({ head: sameHeadVal, run: 'ship-1', status: 'started', review_loop: unrecLoop }),
+        JSON.stringify({ head: sameHeadVal, run: 'ship-1', mark: 'stop', tree: TREE_OLD }),
+      ]);
+      expect(extractReceipt(sameStop).errors[0]?.message).toContain('REVIEW_UNRECORDED_BLOCKERS');
+      expect(bindReceipt(sameStop, '33', [HEAD_CUR]).ok).toBe(false);
+    }
+
+    // Started at HEAD_OLD + stop at HEAD_CUR (or started at HEAD_CUR + stop at HEAD_OLD) must fail closed.
+    const stopOnCurrent = placeRunEntry(
+      placeRunEntry(baseBody, runStub({ head: HEAD_OLD, run: 'ship-1', status: 'started', loop: unrecLoop })),
+      stopMarker({ head: HEAD_CUR, tree: TREE_OLD, run: 'ship-1' }),
+    );
+    expect(extractReceipt(stopOnCurrent).errors[0]?.message).toContain('REVIEW_UNRECORDED_BLOCKERS');
+
+    const startedOnCurrent = placeRunEntry(
+      placeRunEntry(baseBody, runStub({ head: HEAD_CUR, run: 'ship-1', status: 'started', loop: unrecLoop })),
+      stopMarker({ head: HEAD_OLD, tree: TREE_OLD, run: 'ship-1' }),
+    );
+    expect(extractReceipt(startedOnCurrent).errors[0]?.message).toContain('REVIEW_UNRECORDED_BLOCKERS');
+
+    // A receipt carried from the stopped head (carry.from === HEAD_OLD) did not review a superseding head and must fail closed.
+    const carriedFromStopped = cleanReceipt({
+      carry: { from: HEAD_OLD, reason: 'release metadata', product_patch_id: 'none', changed_paths: ['metadata:changelog.d/x.md'], merge_commits: 0, range_diff: '', covers: [], reruns: [] },
+    });
+    const carriedBody = placeRunEntry(
+      placeRunEntry(renderReceiptBlock(carriedFromStopped), runStub({ head: HEAD_OLD, run: 'ship-1', status: 'started', loop: unrecLoop })),
+      stopMarker({ head: HEAD_OLD, tree: TREE_OLD, run: 'ship-1' }),
+    );
+    expect(extractReceipt(carriedBody).errors[0]?.message).toContain('REVIEW_UNRECORDED_BLOCKERS');
+
+    // Missing or empty prior.head with unrecorded > 0 (or empty stop.head) must fail closed.
+    for (const rawLines of [
+      [
+        JSON.stringify({ head: '', run: 'ship-1', status: 'started', review_loop: unrecLoop }),
+        JSON.stringify(stopMarker({ head: HEAD_OLD, tree: TREE_OLD, run: 'ship-1' })),
+      ],
+      [
+        JSON.stringify({ run: 'ship-1', status: 'started', review_loop: unrecLoop }),
+        JSON.stringify(stopMarker({ head: HEAD_OLD, tree: TREE_OLD, run: 'ship-1' })),
+      ],
+      [
+        JSON.stringify(runStub({ head: HEAD_OLD, run: 'ship-1', status: 'started', loop: unrecLoop })),
+        JSON.stringify({ head: '', run: 'ship-1', mark: 'stop', tree: TREE_OLD }),
+      ],
+    ]) {
+      const missingHead = withRawRuns(cleanReceipt(), rawLines);
+      expect(extractReceipt(missingHead).errors[0]?.message).toContain('REVIEW_UNRECORDED_BLOCKERS');
+      expect(bindReceipt(missingHead, '33', [HEAD_CUR]).ok).toBe(false);
+    }
+
+    // Current receipt missing review_loop, having zero review passes, incomplete review, or unrecorded > 0 must fail closed.
+    const noLoopReceipt = orderReceipt({ schema_version: 1, pr: 33, head: HEAD_CUR, base: 'main', version: '1.111.5.0', run: 'ship-2' });
+    const zeroPassReceipt = cleanReceipt({ review_loop: { passes: 0, blocking_found: 0, deferred: 0 } });
+    const incompleteReceipt = cleanReceipt({ review_loop: { ...cleanLoop, review_complete: false } });
+    const unrecCurrentReceipt = cleanReceipt({ review_loop: unrecLoop });
+    for (const [cur, expected] of [
+      [noLoopReceipt, 'REVIEW_UNRECORDED_BLOCKERS'],
+      [zeroPassReceipt, 'REVIEW_UNRECORDED_BLOCKERS'],
+      [incompleteReceipt, 'REVIEW_STAGES_INCOMPLETE'],
+      [unrecCurrentReceipt, 'REVIEW_UNRECORDED_BLOCKERS'],
+    ] as const) {
+      const body = placeRunEntry(
+        placeRunEntry(renderReceiptBlock(cur), runStub({ head: HEAD_OLD, run: 'ship-1', status: 'started', loop: unrecLoop })),
+        stopMarker({ head: HEAD_OLD, tree: TREE_OLD, run: 'ship-1' }),
+      );
+      expect(extractReceipt(body).errors[0]?.message).toContain(expected);
+      expect(bindReceipt(body, '33', [HEAD_CUR]).ok).toBe(false);
+    }
+
+    // Current receipt with unrecorded > 0 still fails closed even when prior run was abandoned.
+    const unrecCurWithAbandon = placeRunEntry(
+      placeRunEntry(renderReceiptBlock(unrecCurrentReceipt), runStub({ head: HEAD_OLD, run: 'ship-1', status: 'started', loop: unrecLoop })),
+      abandonMarker({ head: HEAD_OLD, run: 'ship-1', by: 'Captain', reason: 'superseded' }),
+    );
+    expect(extractReceipt(unrecCurWithAbandon).errors[0]?.message).toContain('REVIEW_UNRECORDED_BLOCKERS');
+  });
+
+  test('fails closed on malformed or tampered gstack-receipt-runs entries and unclosed runs blocks', () => {
+    const cases: Array<[string, string]> = [
+      ['invalid JSON line', withRawRuns(cleanReceipt(), ['{not-json'])],
+      ['non-object JSON line', withRawRuns(cleanReceipt(), ['["array"]'])],
+      ['entry missing head', withRawRuns(cleanReceipt(), [JSON.stringify({ run: 'ship-1', status: 'started', review_loop: cleanLoop })])],
+      ['entry with non-string run', withRawRuns(cleanReceipt(), [JSON.stringify({ head: HEAD_OLD, run: 123, status: 'started' })])],
+      ['entry with invalid status', withRawRuns(cleanReceipt(), [JSON.stringify({ head: HEAD_OLD, run: 'ship-1', status: 'closed' })])],
+      ['entry with invalid mark', withRawRuns(cleanReceipt(), [JSON.stringify({ head: HEAD_OLD, run: 'ship-1', mark: 'waived' })])],
+      ['entry with non-object review_loop', withRawRuns(cleanReceipt(), [JSON.stringify({ head: HEAD_OLD, run: 'ship-1', review_loop: 'none' })])],
+      ['entry with negative unrecorded even with abandon', withRawRuns(cleanReceipt(), [
+        JSON.stringify({ head: HEAD_OLD, run: 'ship-1', status: 'started', review_loop: { passes: 1, blocking_found: 1, deferred: 0, unrecorded: -1 } }),
+        JSON.stringify(abandonMarker({ head: HEAD_OLD, run: 'ship-1', by: 'Captain', reason: 'tampered' })),
+      ])],
+      ['entry with string unrecorded even with abandon', withRawRuns(cleanReceipt(), [
+        JSON.stringify({ head: HEAD_OLD, run: 'ship-1', status: 'started', review_loop: { passes: 1, blocking_found: 1, deferred: 0, unrecorded: '1' } }),
+        JSON.stringify(abandonMarker({ head: HEAD_OLD, run: 'ship-1', by: 'Captain', reason: 'tampered' })),
+      ])],
+      ['malformed abandon marker missing head cannot close run', withRawRuns(cleanReceipt(), [
+        JSON.stringify(runStub({ head: HEAD_OLD, run: 'ship-1', status: 'started', loop: unrecLoop })),
+        JSON.stringify({ head: '', run: 'ship-1', mark: 'abandoned', by: 'Captain', reason: 'missing head' }),
+      ])],
+      ['unclosed gstack-receipt-runs block', `${renderReceiptBlock(cleanReceipt())}\n\`\`\`gstack-receipt-runs\n${JSON.stringify(runStub({ head: HEAD_OLD, run: 'ship-1', status: 'started', loop: unrecLoop }))}\n`],
+      ['second runs block hiding unclosed unrecorded run', `${withRawRuns(cleanReceipt(), [JSON.stringify({ head: HEAD_OLD, run: 'ship-0', review_loop: cleanLoop })])}\n\`\`\`gstack-receipt-runs\n${JSON.stringify(runStub({ head: HEAD_OLD_2, run: 'ship-1', status: 'started', loop: unrecLoop }))}\n\`\`\`\n`],
+    ];
+    for (const [label, body] of cases) {
+      const ex = extractReceipt(body);
+      expect(ex.errors.length, label).toBeGreaterThan(0);
+      expect(bindReceipt(body, '33', [HEAD_CUR]).ok, label).toBe(false);
+    }
+  });
 });
