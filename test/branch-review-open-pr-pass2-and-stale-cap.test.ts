@@ -1007,5 +1007,36 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
     expect(prExternalPriorRounds(priorStartedBody, { activeRun: 'run-1', passedInRun: 1 })).toEqual({ rounds: 1, full: 1, unmatchedRounds: 1, unmatchedFull: 1 });
     const receiptBody = priorReceiptBody('a'.repeat(40), 'run-1', 1, 1);
     expect(prExternalPriorRounds(receiptBody, { activeRun: 'run-1', passedInRun: Number.NaN })).toEqual({ rounds: 1, full: 1, unmatchedRounds: 1, unmatchedFull: 1 });
+
+    // 3g. Run-less local record MUST NOT be stolen by a disjoint external PR receipt or prior marker (different head / non-ancestor), and covered_runs scoped match preserves full count
+    const extReceiptDisj = priorReceiptBody('b'.repeat(40), 'other-worker-run', 1, 1);
+    expect(prExternalPriorRounds(extReceiptDisj, { localRecords: [{ head: '1'.repeat(40), round_kind: 'full' }] }))
+      .toEqual({ rounds: 1, full: 1, unmatchedRounds: 1, unmatchedFull: 1 });
+    const extPriorDisj = '## Summary\n\n```gstack-receipt-runs\n'
+      + JSON.stringify({ head: 'b'.repeat(40), run: 'prior-history', mark: 'prior', covered_runs: ['other-worker-run'], review_loop: { passes: 0, blocking_found: 0, deferred: 0, rounds: 1 } })
+      + '\n```\n';
+    expect(prExternalPriorRounds(extPriorDisj, { localRecords: [{ head: '1'.repeat(40), round_kind: 'full' }] }))
+      .toEqual({ rounds: 1, full: 1, unmatchedRounds: 1, unmatchedFull: 1 });
+    const scopedCoveredPrior = '## Summary\n\n```gstack-receipt-runs\n'
+      + JSON.stringify({ head: 'c'.repeat(40), run: 'prior-history', mark: 'prior', covered_runs: ['run-x'], review_loop: { passes: 0, blocking_found: 0, deferred: 0, rounds: 2, scoped: 1 } })
+      + '\n```\n';
+    expect(prExternalPriorRounds(scopedCoveredPrior, { localRecords: [{ run: 'run-x', head: 'c'.repeat(40), round_kind: 'scoped' }] }))
+      .toEqual({ rounds: 2, full: 1, unmatchedRounds: 1, unmatchedFull: 1 });
+    // End-to-end CLI check: run-less local review-log round + disjoint external PR receipt refuses bare pass & unresolvedCapStopAt stays blocked
+    const fRunless = makeFixture({ branch: 'feat/neg3-runless-disjoint', kind: 'light' });
+    const prRunless = fRunless.wireOpenPr('64', priorReceiptBody('b'.repeat(40), 'other-worker-run', 1, 1));
+    logReviewRow(fRunless, 'review', { status: 'clean', pass: 1 });
+    const hRunless = runBin(fRunless, 'gstack-ship-receipt', ['history', '--pr', '64', '--base', 'main', '--json'], prRunless.ghEnv);
+    expect(hRunless.status, hRunless.out + hRunless.err).toBe(EXIT.ok);
+    expect(JSON.parse(hRunless.out).rounds).toBe(2);
+    fs.appendFileSync(path.join(fRunless.dir, 'src/util.ts'), 'export const rl = 2;\n');
+    fRunless.git('add', '-A');
+    fRunless.git('commit', '-qm', 'unreviewed-after-runless');
+    const pRunless = runBin(fRunless, 'gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', path.join(fRunless.workDir, 'run/p2'), '--pass', 'p2', '--', '--gate-tagged', '0',
+    ], prRunless.ghEnv);
+    expect(pRunless.status).toBe(EXIT.refused);
+    expect(pRunless.out + pRunless.err).toContain('PR_ROUND_CAP');
+    expect(unresolvedCapStopAt(fRunless.dir, fRunless.env, { head: fRunless.head(), body: fs.readFileSync(prRunless.bodyFile, 'utf8') }).blocked).toBe(true);
   }, 120_000);
 });

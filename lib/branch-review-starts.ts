@@ -644,7 +644,13 @@ export function discoverOpenPrHistory(
   if (view.status !== 0) return null;
   let body = '';
   try { body = String(JSON.parse(view.stdout ?? '').body ?? ''); } catch { return null; }
-  const ext = prExternalPriorRounds(body, opts);
+  const isAnc = (a: string, d: string): boolean => {
+    const al = a.toLowerCase(), dl = d.toLowerCase();
+    if (al === dl) return true;
+    if (!/^[0-9a-f]{40,64}$/.test(al) || !/^[0-9a-f]{40,64}$/.test(dl)) return false;
+    return spawnSync('git', ['merge-base', '--is-ancestor', al, dl], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv }).status === 0;
+  };
+  const ext = prExternalPriorRounds(body, { ...opts, isAncestor: isAnc });
   return ext.rounds > 0 || ext.full > 0 || ext.unmatchedRounds > 0 || ext.unmatchedFull > 0
     ? { priorRounds: ext.rounds, priorFull: ext.full, unmatchedRounds: ext.unmatchedRounds, unmatchedFull: ext.unmatchedFull }
     : null;

@@ -1832,7 +1832,7 @@ function cmdHistory(rest: string[], json: boolean): number {
   const rawH = prReviewHistory(read.body);
   const prOnly = rest.includes('--pr-only');
   const branchSummary = !prOnly && repoRoot ? (() => { try { return readBranchRoundSummary(repoRoot, process.env); } catch { return null; } })() : null;
-  const prExt = branchSummary ? prExternalPriorRounds(read.body, { localRecords: branchSummary.records }) : null;
+  const prExt = branchSummary ? prExternalPriorRounds(read.body, { localRecords: branchSummary.records, isAncestor: repoRoot ? (a, d) => /^[0-9a-f]{40,64}$/i.test(a) && /^[0-9a-f]{40,64}$/i.test(d) && ancestorIn(repoRoot)(a, d) : undefined }) : null;
   const mergedRounds = branchSummary ? Math.max(rawH.rounds, branchSummary.rounds, branchSummary.records.length + (prExt?.unmatchedRounds ?? 0)) : rawH.rounds;
   const mergedFull = branchSummary ? Math.max(rawH.full, branchSummary.full, branchSummary.records.filter(r => r.round_kind === 'full').length + (prExt?.unmatchedFull ?? 0)) : rawH.full;
   const h = mergedRounds > rawH.rounds || mergedFull > rawH.full

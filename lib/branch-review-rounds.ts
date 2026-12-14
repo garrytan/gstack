@@ -379,7 +379,7 @@ export function readBranchRoundSummary(
   const extR = Math.max(0, ledger.external_prior_rounds ?? 0);
   const extF = Math.max(0, ledger.external_prior_full ?? 0);
   const prh = opts.prBody ? prReviewHistory(opts.prBody) : null;
-  const prExt = opts.prBody ? prExternalPriorRounds(opts.prBody, { localRecords: records }) : null;
+  const prExt = opts.prBody ? prExternalPriorRounds(opts.prBody, { localRecords: records, isAncestor: (a, d) => isAncestor(cwd, a, d) }) : null;
   const effExtF = Math.max(extF, prExt?.unmatchedFull ?? 0, opts.unmatchedFull ?? 0);
   const effExtR = Math.max(extR, effExtF, prExt?.unmatchedRounds ?? 0, opts.unmatchedRounds ?? 0);
   const passedInRun = opts.last === 'full' ? Math.max(0, opts.pass ?? 0) : 0;
