@@ -843,7 +843,7 @@ is a stamp under the base policy's stamp rule (`stamp_files`, `stamp_paths`, `st
 the version file, manifests, lockfiles and the CHANGELOG re-heading or fragment fold, the rule
 the tree receipt uses) is left out of that change (GST-1689). A docs-only change after the read
 (TODOS.md included) carries the record only
-when it changes no binary file, adds no numeric claim, touches no results, prereg or eval path,
+when it changes no binary file, adds or modifies no numeric claim (unchanged pre-existing numeric tokens kept in exact order within the same diff change block—line-by-line or across a single reflowed prose paragraph—do not count as new claims; currency-bearing lines still count as claims), touches no results, prereg or eval path,
 and names no money, security, secret or auth topic (GST-1195). Every verify
 removes `--targeted-out` before it writes a record, so an earlier run's record never reaches
 Step 19. `write` and `carry` (which rescans the gate at the new head) also
@@ -1554,11 +1554,14 @@ ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
    no completed voice pass, pending Step 11 `voices` continuation on an admitted
    shared Step 9 + Step 11 manifest whose Step 9 finished cleanly on the exact same
    unchanged tree, or a
-   `targeted` manifest with no active same-head `cap-refusal` stop (historical
-   zero-blocker `cap-refusal` stops at the same `HEAD`/tree are superseded once
-   reconciled rounds are below the cap or a valid non-voice dispatch round
-   subsequently starts at that `HEAD`/tree, while blocker-bearing stops and real
-   `2/2` stops stay fail-closed). Any finalized round
+   `targeted` manifest with no active same-head `cap-refusal` stop—or with a
+   same-head `cap-refusal` stop strictly when zero unresolved blockers remain,
+   the working tree is clean, and every changed path since the latest completed
+   reviewed head carries a verified owner `edit:<path>` ruling (historical
+   zero-blocker `cap-refusal` stops at the same `HEAD`/tree are also superseded
+   once reconciled rounds are below the cap or a valid non-voice dispatch round
+   subsequently starts at that `HEAD`/tree, while unruled blockers, unruled edit
+   paths, dirty trees, and third full rounds stay fail-closed). Any finalized round
    or other unadmitted manifest at `2/2` refuses before mutating the pass ledger
    or manifest with `PR_ROUND_CAP`, and an unrelated manifest while an
    unconsumed unmatched review start exists refuses before mutation with

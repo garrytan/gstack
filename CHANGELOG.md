@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.111.4.0] - 2026-12-14
+
+- Accept a standard root `CITATION.cff` file in pre-ship root-file and docs checks without flagging it as a stray file or missing test coverage, while still rejecting wrong-case or other root `.cff` files and running any test that reads `CITATION.cff`.
+
+important: blocker
+
+- **Plain docs edits around unchanged numbers no longer void prior review**: When a post-review docs edit rewords prose on a line that already contained numbers (for example, `` `8/12 EARS ON` `` or `(1.4 s)`), the docs classifier now compares ordered per-block numeric-claim signatures—line-by-line or across a single reflowed prose paragraph—so unchanged numbers stay plain while new, modified, duplicated, swapped, reattributed, currency-bearing, unit/operator/sign/keyword-changed, or cross-hunk-moved numeric claims still trigger review.
+- **Fix diff hunk-body parsing for `++`-prefixed doc lines**: `hasDocSecretAddition()` now tracks `diff --git ` and `@@` hunk boundaries before skipping `+++`/`---` file headers, so an added doc line starting with `++` is scanned for credential-printing commands instead of skipped.
+
+- Keep legacy pre-ledger `/ship` adversarial-review and edge-case-audit rows counted as completed branch review rounds (1/2) with their original commit, tree, and blocking findings when `<branch>-review-rounds.json` is absent, and prevent modern same-pass sibling adversarial-review or edge-case-audit rows from double-counting against their covering `review` round or emitting `?::` placeholders for non-file-scoped findings.
+
+- Shipping now keeps failed Phase 2 logs on retry and stops instead of replaying a passing test result after the branch, base or working tree changes.
+
 ## [1.111.3.0] - 2026-12-14
 
 **Unblocked zero-risk light code reviews with dedicated reliability prompts and decoupled exact-tree review stages.**

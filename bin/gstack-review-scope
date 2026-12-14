@@ -227,7 +227,7 @@ function cmdSummary(rest: string[], json: boolean): number {
   const summary = summarizeReviewLoop(rows, since, ledgers, ledgerPasses, trailers);
   const scopeRoot = git(['rev-parse', '--show-toplevel'], process.cwd()).out.trim();
   const scopeHead = scopeRoot ? git(['rev-parse', 'HEAD'], scopeRoot).out.trim() : '';
-  const capStop = scopeRoot && scopeHead ? unresolvedCapStopAt(scopeRoot, process.env, { head: scopeHead }) : { blocked: false as const };
+  const capStop = scopeRoot && scopeHead ? unresolvedCapStopAt(scopeRoot, process.env, { head: scopeHead, base: flag(rest, '--base') }) : { blocked: false as const };
   if (capStop.blocked) {
     process.stderr.write(`REVIEW_CAP_STOP: ${capStop.reason}\n`);
     if (capStop.blockers.length) {
@@ -292,9 +292,28 @@ function cmdSummary(rest: string[], json: boolean): number {
       } catch (e) { return refuse('summary', 'REVIEW_SCOPE_LEDGER', (e as Error).message); }
     }
   }
-  const carriedFromTree = runStages?.review_complete && runStages.carried?.pass_from_tree ? runStages.carried.pass_from_tree.split(' ')[0] : undefined;
+  const resolvedBase = resolveBaseBranch(process.cwd(), flag(rest, '--base'));
+  let carriedFromTree = runStages?.review_complete && runStages.carried?.pass_from_tree ? runStages.carried.pass_from_tree.split(' ')[0] : undefined;
+  if (!carriedFromTree && runStages?.review_complete && runStages.tree && !reviewedTree) {
+    const reviewRows = logged.filter(r => r.skill === 'review' && Number.isSafeInteger(r.pass) && r.pass > 0);
+    const maxPass = reviewRows.length ? Math.max(...reviewRows.map(r => r.pass)) : 0;
+    const latestRow = maxPass ? reviewRows.filter(r => r.pass === maxPass).at(-1) : undefined;
+    const rowTree = typeof latestRow?.review_binding?.start_wtree === 'string' ? latestRow.review_binding.start_wtree : undefined;
+    const curTreeSha = runStages.tree.split(' ')[0];
+    if (rowTree && curTreeSha && rowTree !== curTreeSha) {
+      const carryVerdict = checkStageTreeCarry({
+        workdir: process.cwd(), base: resolvedBase,
+        recordedTree: `${rowTree} ${fs.realpathSync(process.cwd())}`,
+        expectedTree: runStages.tree, workdirClean: runStages.workdir_clean,
+      });
+      if (carryVerdict.ok && carryVerdict.mode !== 'exact') {
+        carriedFromTree = rowTree;
+        process.stderr.write(`STAGE_TREE_CARRIED: recorded_tree=${rowTree.slice(0, 12)} current_tree=${curTreeSha.slice(0, 12)} mode=${carryVerdict.mode}\n`);
+      }
+    }
+  }
   const eligibility = evaluateReviewRun({
-    summary, rows: logged, files, run, since, base: resolveBaseBranch(process.cwd(), flag(rest, '--base')),
+    summary, rows: logged, files, run, since, base: resolvedBase,
     unlogged: unlogged.map(p => p.name ?? ''), blockers: ledgers.flat().length, allowLegacy: rest.includes('--legacy-unique-proof'),
     reviewedTree, citationVerified, carriedFromTree,
   });
