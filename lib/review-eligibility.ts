@@ -123,14 +123,25 @@ interface RunInput {
   carriedFromTree?: string;
 }
 
-function bindingProblem(row: Row, tree: string, allowOpen = false) {
+const TREE_SHA = /^[0-9a-f]{40,64}$/;
+function parseTreeSha(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const sha = value.trim().split(/\s+/)[0] ?? '';
+  return TREE_SHA.test(sha) ? sha : '';
+}
+
+function bindingProblem(row: Row, tree: string | readonly string[], allowOpen = false) {
   const b = row.review_binding;
   if (row.completed !== true) return missing;
   if (!allowOpen && (row.converged !== true || b?.state !== 'verified')) return missing;
   if (allowOpen && b?.state !== 'verified' && b?.state !== 'incomplete') return missing;
-  if (!tree || b?.start_wtree !== tree || b?.end_wtree !== tree) return mismatch;
-  if (!allowOpen && (row.tree !== tree || row.wtree !== tree)) return mismatch;
-  if (allowOpen && row.tree && row.tree !== tree) return mismatch;
+  const trees = (typeof tree === 'string' ? [tree] : tree).filter(t => TREE_SHA.test(t));
+  if (!trees.length) return mismatch;
+  const boundTo = (t: string) =>
+    b?.start_wtree === t &&
+    b?.end_wtree === t &&
+    (!allowOpen ? (row.tree === t && row.wtree === t) : (!row.tree || row.tree === t));
+  if (!trees.some(boundTo)) return mismatch;
 }
 
 function hasJudgedBlockers(judgedFile: string): boolean {
@@ -319,9 +330,19 @@ export function evaluateReviewRun(input: RunInput) {
     const latest = Math.max(...passes.map(p => p.pass));
     const final = passes.filter(p => p.pass === latest);
     if (final.length !== 1) return { refusal: ambiguous };
-    const tree = input.carriedFromTree ?? (summary.review_tree?.split(' ')[0] ?? '');
-    const gap = bindingProblem(final[0]!, tree, Boolean(summary.open?.length));
+    const currentTree = parseTreeSha(summary.review_tree);
+    const hasCarry = input.carriedFromTree !== undefined;
+    const carriedTree = hasCarry && typeof input.carriedFromTree === 'string' && TREE_SHA.test(input.carriedFromTree)
+      ? input.carriedFromTree
+      : '';
+    const allowedTrees = !currentTree || (hasCarry && !carriedTree)
+      ? []
+      : carriedTree && carriedTree !== currentTree
+        ? [currentTree, carriedTree]
+        : [currentTree];
+    const gap = bindingProblem(final[0]!, allowedTrees, Boolean(summary.open?.length));
     if (gap) return { refusal: gap };
+    const carriedPair = allowedTrees.length === 2 ? new Set(allowedTrees) : null;
     const voidedDirs = new Set((summary.voided ?? []).map(v => /^pass ([^:]+):/.exec(v)?.[1]).filter((s): s is string => !!s));
     for (const file of input.files) {
       const dirName = path.basename(path.dirname(path.resolve(file)));
@@ -333,7 +354,11 @@ export function evaluateReviewRun(input: RunInput) {
       const rowTree = matching[0]!.review_binding?.start_wtree;
       for (const e of readLedger(file)) {
         if (e.event !== 'rendered' && e.event !== 'output') continue;
-        if (!rowTree || String(e.tree).split(' ')[0] !== rowTree || (e.event === 'output' && e.reported_tree !== e.tree)) return { refusal: mismatch };
+        const eventTree = parseTreeSha(e.tree);
+        const treeOk = typeof rowTree === 'string' && TREE_SHA.test(rowTree) && !!eventTree && (
+          eventTree === rowTree || (!!carriedPair && carriedPair.has(rowTree) && carriedPair.has(eventTree))
+        );
+        if (!treeOk || (e.event === 'output' && e.reported_tree !== e.tree)) return { refusal: mismatch };
       }
     }
   }
