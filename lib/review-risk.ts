@@ -37,6 +37,8 @@ const SPEND_BIND = ['reserve', 'reserves', 'reserved', 'reservation', 'reservati
 const SPEND_OF = ['ledger', 'ledgers', 'spend', 'budget', 'budgets', 'usd', 'cost', 'costs', 'credits', 'billing', 'cap', 'caps'];
 export const SPEND_PAIRS: readonly (readonly [string, readonly string[]])[] = [...SPEND_BIND.map(w => [w, SPEND_OF] as const), ['cap', ['spend', 'usd', 'budget', 'cost', 'costs']]];
 export const PROSE_PATH = /\.(?:md|mdx|markdown|txt|rst|adoc)(?:\.tmpl)?$/i;
+/** Executable agent skill/prompt Markdown files: review-process wording never triggers money, while changed spend-cap, paid-provider or _usd lines still do (GST-6852). */
+export const AGENT_SKILL_PROMPT_PATH = /(^|\/)(?:SKILL|DRIVER|AGENTS|CLAUDE|ETHOS|CREW)\.md(?:\.tmpl)?$|(^|\/)(?:sections|specialists|prompts)\/[^/]+\.(?:md|mdx|markdown|txt)(?:\.tmpl)?$/i;
 /** Identifiers ending in _usd or Usd: money unless the line only reads or reports a cost (usdMoney). */
 export const MONEY_USD = [/\b[A-Za-z0-9_]*_usd\b/i, /\b[a-z][A-Za-z0-9]*Usd\b/];
 const MONEY_USD_ALL = MONEY_USD.map(r => new RegExp(r.source, r.flags + 'g'));
@@ -266,8 +268,11 @@ export function isMoneyPath(p: string | readonly string[]): boolean {
   }
   return false;
 }
-const FINANCIAL_WORDS = [...MONEY_PATH_DIRECT_TOKENS, 'usd', 'dollar', 'dollars', 'paid', 'payment', 'payments', 'refund', 'refunds', 'payout', 'payouts', 'amount', 'bill'];
-const NON_BILLING_REVIEW_FILES = ['round', 'rounds', 'history', 'plan', 'scope', 'dispatch', 'receipt', 'exclude', 'depth', 'risk', 'targeted', 'ledger', 'ledgers'];
+export const FINANCIAL_WORDS = [
+  ...MONEY_PATH_DIRECT_TOKENS, 'usd', 'dollar', 'dollars', 'paid', 'payment', 'payments', 'refund', 'refunds', 'payout', 'payouts', 'amount', 'bill',
+  'order', 'orders', 'finance', 'financial', 'wallet', 'wallets', 'subscription', 'subscriptions', 'tax', 'taxes', 'merchant', 'accounting', 'treasury', 'credit', 'debit', 'debits', 'balance', 'balances', 'escrow', 'stripe',
+] as const;
+export const NON_BILLING_REVIEW_FILES = ['round', 'rounds', 'history', 'plan', 'scope', 'dispatch', 'exclude', 'depth', 'risk', 'targeted', 'log', 'logs', 'ledger', 'ledgers'] as const;
 /** A `cap` + `ledger` line counts as money unless the line or file basename specifically names a non-billing review/round/size ledger with no financial word (GST-6852). */
 function isLedgerCapMoney(p: string, lineTokens: readonly string[]): boolean {
   if (!lineTokens.some(w => w === 'cap' || w === 'caps') || !lineTokens.some(w => w === 'ledger' || w === 'ledgers')) return false;
@@ -276,16 +281,16 @@ function isLedgerCapMoney(p: string, lineTokens: readonly string[]): boolean {
   if (ledgerIndices.every(i => hasNonBillingLedgerQualifierBefore(lineTokens, i))) return false;
   const baseTokens = tokens(p.split(/[\\/]/).pop() ?? p);
   const nonBillingLedgerFile = baseTokens.some((w, i) => (w === 'ledger' || w === 'ledgers') && hasNonBillingLedgerQualifierBefore(baseTokens, i));
-  const reviewPlumbingFile = baseTokens.includes('review') && baseTokens.some(w => NON_BILLING_REVIEW_FILES.includes(w));
+  const reviewPlumbingFile = baseTokens.includes('review') && baseTokens.some(w => (NON_BILLING_REVIEW_FILES as readonly string[]).includes(w));
   return !(nonBillingLedgerFile || reviewPlumbingFile);
 }
 
 /** A hash of the patterns that decide the risk classes, not of this file's bytes; lib/review-depth.ts folds it into DEPTH_RULES. */
 export const RISK_RULES = createHash('sha256').update(JSON.stringify({
-  RISK_CLASSES, MONEY_PATH_TOKENS, NON_MONEY_LEDGER_QUALIFIERS, AUTH_PATH_TOKENS, AUTH_PATH_PREFIXES, AUTH_SECURITY_FALLBACK_TOKENS, KEY_NAME, SECURITY_PATH_TOKENS, DATA_PATH_TOKENS, EVAL_PATH_TOKENS,
+  RISK_CLASSES, MONEY_PATH_TOKENS, NON_MONEY_LEDGER_QUALIFIERS, FINANCIAL_WORDS, NON_BILLING_REVIEW_FILES, AUTH_PATH_TOKENS, AUTH_PATH_PREFIXES, AUTH_SECURITY_FALLBACK_TOKENS, KEY_NAME, SECURITY_PATH_TOKENS, DATA_PATH_TOKENS, EVAL_PATH_TOKENS,
   MONEY_LINE_TOKENS, MONEY_PAIRS, SPEND_PAIRS, REPORTED_COST_WORDS, MONEY_USD_WORDS,
   SECRET_SCAN,
-  patterns: Object.entries({ HASH_MANIFEST_LINE: [HASH_MANIFEST_LINE], PROSE_PATH: [PROSE_PATH], DOC_SECRET_LINE, CONFIG_DATA_PATH: [CONFIG_DATA_PATH], STATS_SCRIPT: [STATS_SCRIPT], MONEY_LINE, PAID_MONEY_LINE, USD_COMPARE, RESULTS_TREE: [RESULTS_TREE], PRICE_USD_KEY: [PRICE_USD_KEY], PRICE_KEY_EXEMPT: [PRICE_KEY_EXEMPT], SECRET_LINE, SECRET_PATH: [SECRET_PATH], TOKEN_PATH: [TOKEN_PATH], TOKEN_SOURCE: [TOKEN_SOURCE], HTML_SVG_PATH: [HTML_SVG_PATH], TOKEN_SECRET_LINE, SECURITY_LINE, SECURITY_JOINED, DATA_LINE, SVG_PATH: [SVG_PATH], SVG_ACTIVE, SWIFT_PATH: [SWIFT_PATH], SWIFT_TEST_PATH: [SWIFT_TEST_PATH], SWIFT_SECURITY_LINE, SWIFT_DATA_LINE }).map(([k, v]) => [k, v.map(r => '/' + r.source + '/' + r.flags)]),
+  patterns: Object.entries({ HASH_MANIFEST_LINE: [HASH_MANIFEST_LINE], PROSE_PATH: [PROSE_PATH], AGENT_SKILL_PROMPT_PATH: [AGENT_SKILL_PROMPT_PATH], DOC_SECRET_LINE, CONFIG_DATA_PATH: [CONFIG_DATA_PATH], STATS_SCRIPT: [STATS_SCRIPT], MONEY_LINE, PAID_MONEY_LINE, USD_COMPARE, RESULTS_TREE: [RESULTS_TREE], PRICE_USD_KEY: [PRICE_USD_KEY], PRICE_KEY_EXEMPT: [PRICE_KEY_EXEMPT], SECRET_LINE, SECRET_PATH: [SECRET_PATH], TOKEN_PATH: [TOKEN_PATH], TOKEN_SOURCE: [TOKEN_SOURCE], HTML_SVG_PATH: [HTML_SVG_PATH], TOKEN_SECRET_LINE, SECURITY_LINE, SECURITY_JOINED, DATA_LINE, SVG_PATH: [SVG_PATH], SVG_ACTIVE, SWIFT_PATH: [SWIFT_PATH], SWIFT_TEST_PATH: [SWIFT_TEST_PATH], SWIFT_SECURITY_LINE, SWIFT_DATA_LINE }).map(([k, v]) => [k, v.map(r => '/' + r.source + '/' + r.flags)]),
 })).digest('hex').slice(0, 16);
 
 export const tokens = (p: string) => p.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
@@ -317,6 +322,7 @@ export function matchRisk(i: RiskInput): Map<RiskClass, string> {
     const config = !exe && CONFIG_DATA_PATH.test(p);
     const pathOnly = config || stats;
     const prose = !exe && PROSE_PATH.test(p);
+    const skillPrompt = prose && AGENT_SKILL_PROMPT_PATH.test(p);
     const swift = SWIFT_PATH.test(p) && !SWIFT_TEST_PATH.test(p);
     if (i.scopeAuth && t.some(x => AUTH_PATH_TOKENS.includes(x) || AUTH_PATH_PREFIXES.some(a => x.startsWith(a)))) hit('auth', 'auth path: ' + p);
     else if (!i.scopeAuth && t.some(x => AUTH_SECURITY_FALLBACK_TOKENS.includes(x) || AUTH_PATH_PREFIXES.some(a => x.startsWith(a)))) hit('security', 'auth/permission path: ' + p);
@@ -336,7 +342,13 @@ export function matchRisk(i: RiskInput): Map<RiskClass, string> {
       if (!why.has('money') && pathOnly && (PAID_MONEY_LINE.some(r => r.test(line)) || (!PRICE_KEY_EXEMPT.test(p) && MONEY_USD.some(r => r.test(line)) && PRICE_USD_KEY.test(line)))) hit('money', 'spend cap, paid call or price key: ' + p);
       if (pathOnly) continue;
       const lt = tokens(line);
-      if (!prose && !why.has('money') && (PAID_MONEY_LINE.some(r => r.test(line)) || (money && (usdMoney(line) || namesMoney(lt, MONEY_LINE_TOKENS) || pairs(lt, SPEND_PAIRS) || isLedgerCapMoney(p, lt))))) hit('money', 'money line: ' + p);
+      if (!why.has('money')) {
+        if (skillPrompt) {
+          if (PAID_MONEY_LINE.some(r => r.test(line)) || (money && usdMoney(line))) hit('money', 'spend cap or paid call in skill prompt: ' + p);
+        } else if (!prose && (PAID_MONEY_LINE.some(r => r.test(line)) || (money && (usdMoney(line) || namesMoney(lt, MONEY_LINE_TOKENS) || pairs(lt, SPEND_PAIRS) || isLedgerCapMoney(p, lt))))) {
+          hit('money', 'money line: ' + p);
+        }
+      }
       if (!why.has('security') && SECURITY_LINE.some(r => r.test(line))) hit('security', 'security line: ' + p);
       if (!why.has('data') && DATA_LINE.some(r => r.test(line))) hit('data', 'data line: ' + p);
       if (swift && !why.has('security') && SWIFT_SECURITY_LINE.some(r => r.test(line))) hit('security', 'Swift permission request: ' + p);

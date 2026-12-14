@@ -140,6 +140,10 @@ export function docsRetryNote(problems: readonly string[]): string {
 
 /** At most one broad full-scope Step 14.5 documentation audit pass per PR / ship cycle (GST-6852). */
 export const DOCS_BROAD_AUDIT_CAP = 1;
+/** Maximum failed/stopped broad-audit attempts across invocations before stopping (1 initial + 1 retry). */
+export const DOCS_BROAD_FAILURE_CAP = 2;
+/** Maximum bounded direct-verification passes per PR/branch across invocations (GST-6852). */
+export const DOCS_VERIFY_CAP = 2;
 
 export interface BroadAuditRecord {
   audit_id: string;
@@ -148,14 +152,92 @@ export interface BroadAuditRecord {
   result_file?: string;
 }
 
+export interface BroadLaunchRecord {
+  key: string;
+  reason: string;
+  recorded_at: string;
+  audit_id?: string;
+}
+
+export interface VerifyLaunchRecord {
+  audit_id: string;
+  verify_of: string;
+  recorded_at: string;
+}
+
 export interface BroadAuditState {
   schema_version: 1;
   broad_completed?: BroadAuditRecord;
+  broad_launches?: BroadLaunchRecord[];
+  verify_launches?: VerifyLaunchRecord[];
 }
 
 export type BroadAuditVerdict =
   | { allowed: true; kind: 'broad' | 'verify'; prior?: BroadAuditRecord }
-  | { allowed: false; code: 'DOCS_BROAD_AUDIT_CAP_REACHED'; reason: string; prior: BroadAuditRecord };
+  | { allowed: false; code: 'DOCS_BROAD_AUDIT_CAP_REACHED'; kind: 'broad' | 'verify'; reason: string; prior?: BroadAuditRecord };
+
+const CORRUPT_BROAD_STATE: BroadAuditState = {
+  schema_version: 1,
+  broad_completed: { audit_id: '(unreadable-state)', status: 'blocked', recorded_at: '' },
+  verify_launches: Array.from({ length: DOCS_VERIFY_CAP }, (_, i) => ({ audit_id: `(unreadable-${i})`, verify_of: '(unreadable)', recorded_at: '' })),
+};
+
+/** Parse persisted broad-cap JSON fail-closed (any unreadable/corrupt file blocks both broad and verify). */
+export function parseBroadCapState(raw: string): BroadAuditState {
+  let obj: unknown;
+  try { obj = JSON.parse(raw); } catch { return CORRUPT_BROAD_STATE; }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj) || (obj as Record<string, unknown>).schema_version !== 1) return CORRUPT_BROAD_STATE;
+  const rec = obj as Record<string, unknown>;
+  const out: BroadAuditState = { schema_version: 1 };
+  if (rec.broad_completed !== undefined) {
+    const b = rec.broad_completed;
+    if (!b || typeof b !== 'object' || Array.isArray(b) || typeof (b as any).audit_id !== 'string' || !['updated', 'current', 'blocked'].includes((b as any).status) || typeof (b as any).recorded_at !== 'string') return CORRUPT_BROAD_STATE;
+    const rf = typeof (b as any).result_file === 'string' ? (b as any).result_file : undefined;
+    out.broad_completed = { audit_id: (b as any).audit_id, status: (b as any).status, recorded_at: (b as any).recorded_at, ...(rf ? { result_file: rf } : {}) };
+  }
+  if (rec.broad_launches !== undefined) {
+    if (!Array.isArray(rec.broad_launches) || rec.broad_launches.some(x => !x || typeof x !== 'object' || typeof (x as any).key !== 'string' || typeof (x as any).reason !== 'string' || typeof (x as any).recorded_at !== 'string')) return CORRUPT_BROAD_STATE;
+    out.broad_launches = rec.broad_launches.map((x: any) => ({ key: x.key, reason: x.reason, recorded_at: x.recorded_at, ...(typeof x.audit_id === 'string' ? { audit_id: x.audit_id } : {}) }));
+  }
+  if (rec.verify_launches !== undefined) {
+    if (!Array.isArray(rec.verify_launches) || rec.verify_launches.some(x => !x || typeof x !== 'object' || typeof (x as any).audit_id !== 'string' || typeof (x as any).verify_of !== 'string' || typeof (x as any).recorded_at !== 'string')) return CORRUPT_BROAD_STATE;
+    out.verify_launches = rec.verify_launches.map((x: any) => ({ audit_id: x.audit_id, verify_of: x.verify_of, recorded_at: x.recorded_at }));
+  }
+  if (!out.broad_completed && !out.broad_launches && !out.verify_launches) return CORRUPT_BROAD_STATE;
+  return out;
+}
+
+export function withBroadCompleted(cur: BroadAuditState | null, res: DocsResult, resultFile?: string, now = new Date().toISOString()): { state: BroadAuditState; alreadyRecorded: boolean } {
+  if (cur?.broad_completed) return { state: cur, alreadyRecorded: true };
+  return {
+    alreadyRecorded: false,
+    state: {
+      schema_version: 1,
+      ...(cur?.broad_launches?.length ? { broad_launches: cur.broad_launches } : {}),
+      ...(cur?.verify_launches?.length ? { verify_launches: cur.verify_launches } : {}),
+      broad_completed: { audit_id: res.audit_id, status: res.status, recorded_at: now, ...(resultFile ? { result_file: resultFile } : {}) },
+    },
+  };
+}
+
+export function withBroadLaunch(cur: BroadAuditState | null, key: string, reason: string, auditId?: string, now = new Date().toISOString()): { state: BroadAuditState; count: number; added: boolean } {
+  const existing = [...(cur?.broad_launches ?? [])];
+  const idx = existing.findIndex(e => e.key === key || (auditId && e.audit_id === auditId));
+  if (idx >= 0) {
+    const prev = existing[idx]!;
+    existing[idx] = { ...prev, reason, ...(auditId ? { audit_id: auditId } : {}) };
+    return { state: { schema_version: 1, ...(cur ?? {}), broad_launches: existing }, count: existing.length, added: false };
+  }
+  existing.push({ key, reason, recorded_at: now, ...(auditId ? { audit_id: auditId } : {}) });
+  return { state: { schema_version: 1, ...(cur ?? {}), broad_launches: existing }, count: existing.length, added: true };
+}
+
+export function withVerifyLaunch(cur: BroadAuditState | null, auditId: string, verifyOf: string, now = new Date().toISOString()): { state: BroadAuditState; count: number; added: boolean } {
+  const existing = [...(cur?.verify_launches ?? [])];
+  if (existing.some(e => e.audit_id === auditId)) return { state: { schema_version: 1, ...(cur ?? {}), verify_launches: existing }, count: existing.length, added: false };
+  existing.push({ audit_id: auditId, verify_of: verifyOf, recorded_at: now });
+  return { state: { schema_version: 1, ...(cur ?? {}), verify_launches: existing }, count: existing.length, added: true };
+}
 
 /** Validate a saved <audit-id>-result.json file against the Step 14.5 DocsResult contract. */
 export function parseDocsResultFile(raw: string, isFile: IsFile = () => false): { ok: true; result: DocsResult } | { ok: false; problems: string[] } {
@@ -170,15 +252,38 @@ export function parseDocsResultFile(raw: string, isFile: IsFile = () => false): 
   return check.ok ? { ok: true, result: check.result } : { ok: false, problems: check.problems };
 }
 
-/** Deterministic gate enforcing the 1-pass broad Step 14.5 audit cap (GST-6852). */
+/** Deterministic gate enforcing the 1-pass broad Step 14.5 audit cap, failed-attempt cap, and bounded verify cap (GST-6852). */
 export function admitBroadAudit(state: BroadAuditState | null, kind: 'broad' | 'verify'): BroadAuditVerdict {
   const prior = state?.broad_completed;
-  if (kind === 'broad' && prior) {
+  if (kind === 'broad') {
+    if (prior) {
+      return {
+        allowed: false,
+        code: 'DOCS_BROAD_AUDIT_CAP_REACHED',
+        kind,
+        prior,
+        reason: `1/1 broad documentation audit already completed by ${prior.audit_id} (status=${prior.status}); do not launch a second broad sweep — run bounded direct verification via verify-prompt + snapshot --verify-of on the exact fixed paths/findings`,
+      };
+    }
+    const launches = state?.broad_launches?.length ?? 0;
+    if (launches >= DOCS_BROAD_FAILURE_CAP) {
+      return {
+        allowed: false,
+        code: 'DOCS_BROAD_AUDIT_CAP_REACHED',
+        kind,
+        reason: `${launches}/${DOCS_BROAD_FAILURE_CAP} failed or stopped broad documentation audit attempts already exhausted across invocations; fix the failure and confirm or request an explicit user exception instead of retrying unboundedly`,
+      };
+    }
+    return { allowed: true, kind };
+  }
+  const verifies = state?.verify_launches?.length ?? 0;
+  if (verifies >= DOCS_VERIFY_CAP) {
     return {
       allowed: false,
       code: 'DOCS_BROAD_AUDIT_CAP_REACHED',
-      prior,
-      reason: `1/1 broad documentation audit already completed by ${prior.audit_id} (status=${prior.status}); do not launch a second broad sweep — run bounded direct verification via verify-prompt + snapshot --verify-of on the exact fixed paths/findings`,
+      kind,
+      ...(prior ? { prior } : {}),
+      reason: `${verifies}/${DOCS_VERIFY_CAP} bounded direct verification passes already used for this branch; stop looping and request repair or an explicit user exception`,
     };
   }
   return { allowed: true, kind, ...(prior ? { prior } : {}) };
@@ -192,13 +297,14 @@ export function docsVerifyPrompt(
   prior: DocsResult,
   auditId: string,
   paths: readonly string[],
-  options: { mode?: 'edit' | 'read-only'; branch?: string; base?: string; candidate?: string; isFile?: IsFile } = {},
+  options: { mode?: 'edit' | 'read-only'; branch?: string; base?: string; candidate?: string; isFile?: IsFile; isDir?: IsFile } = {},
 ): string {
   const isFile = options.isFile ?? (() => false);
+  const isDir = options.isDir ?? (() => false);
   const cleaned = paths.map(p => p.trim()).filter(Boolean);
   if (!cleaned.length) throw new Error('verify-prompt requires at least one repo-relative path');
-  if (new Set(cleaned).size !== cleaned.length || cleaned.some(p => badPath(p, isFile))) {
-    throw new Error('verify-prompt --paths must list unique repo-relative files, not globs or traversal paths');
+  if (new Set(cleaned).size !== cleaned.length || cleaned.some(p => badPath(p, isFile) || p === '.' || p.endsWith('/') || isDir(p))) {
+    throw new Error('verify-prompt --paths must list unique repo-relative files, not directories, globs or traversal paths');
   }
   const mode = options.mode ?? 'read-only';
   const findings = [
@@ -206,15 +312,17 @@ export function docsVerifyPrompt(
     ...prior.decisions.map(d => `- [decision] ${d}`),
   ];
   const header = [
-    `Execute bounded Step 14.5 direct documentation verification as a SPAWNED ship-owned subagent. Audit id: ${auditId}. Mode: ${mode}.`,
+    `Execute bounded Step 14.5 direct documentation verification as a SPAWNED ship-owned subagent. Read ${'${HOME}'}/.claude/skills/gstack/document-release/SKILL.md and its sections. Audit id: ${auditId}. Mode: ${mode}.`,
     ...(options.branch || options.base || options.candidate
       ? [`Branch: ${options.branch ?? '<branch>'}, base: ${options.base ?? '<base>'}. Candidate: ${options.candidate ?? '<candidate-path>'}.`]
       : []),
     '',
+    'Prefix gstack-skill-start with `GSTACK_SESSION_KIND=spawned `. Report its actual `SESSION_KIND: spawned` echo, never prompt/file claims. Missing marker/inputs/assets blocks immediately.',
+    '',
     `BROAD AUDIT CAP (1 PASS): Broad Step 14.5 audit ${prior.audit_id} (status=${prior.status}) already completed the single broad documentation pass for this PR/ship cycle.`,
     'Do NOT run another broad documentation sweep. Do NOT inspect or edit untouched documentation files, expand scope beyond the listed paths/findings, open unrelated wording or style nits, or recursively audit review-process/docs-audit follow-up prose.',
     '',
-    'Start document-release in spawned mode per Step 14.5 and report its actual `SESSION_KIND: spawned` echo. In read-only mode, make zero file edits; in edit mode, edit only the listed paths if strictly required to resolve the named findings.',
+    'In read-only mode, make zero file edits; in edit mode, edit only the listed paths if strictly required to resolve the named findings.',
     '',
     'Target paths (verify ONLY these changed paths):',
     ...cleaned.map(p => `- ${p}`),

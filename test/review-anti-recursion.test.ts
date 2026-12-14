@@ -16,10 +16,10 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { collectCommit, collectLive } from '../lib/review-collect';
 import { classifyDiff, depthOfCommitInput } from '../lib/review-depth';
-import { isMoneyPath, matchRisk, NON_MONEY_LEDGER_QUALIFIERS, RISK_RULES } from '../lib/review-risk';
+import { AGENT_SKILL_PROMPT_PATH, FINANCIAL_WORDS, isMoneyPath, matchRisk, NON_BILLING_REVIEW_FILES, NON_MONEY_LEDGER_QUALIFIERS, RISK_RULES } from '../lib/review-risk';
 import { TARGETED_RULES, targetedClasses, type TargetedInput } from '../lib/review-targeted';
 import { ruledCarries, targetedDelta } from '../lib/review-targeted-delta';
-import { admitBroadAudit, DOCS_BROAD_AUDIT_CAP, docsVerifyPrompt, parseDocsResultFile, type DocsResult } from '../lib/ship-docs-result';
+import { admitBroadAudit, DOCS_BROAD_AUDIT_CAP, DOCS_BROAD_FAILURE_CAP, DOCS_VERIFY_CAP, docsVerifyPrompt, parseDocsResultFile, type DocsResult } from '../lib/ship-docs-result';
 import { docsChangeSince, parseReviewTargeted, plainDocsSince, ruledEditsSince, targetedClassesSince } from '../lib/ship-receipt-depth';
 import { checkoutTree } from '../lib/review-brief';
 import { EXIT } from '../lib/headless-artifacts';
@@ -133,6 +133,64 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
     const corruptBroad = runBin(repo, 'gstack-docs-candidate', ['broad-cap', '--state', corrupt, '--kind', 'broad']);
     expect(corruptBroad.status).toBe(3);
     expect(corruptBroad.out).toContain('DOCS_BROAD_AUDIT_CAP_REACHED');
+    const corruptVerify = runBin(repo, 'gstack-docs-candidate', ['broad-cap', '--state', corrupt, '--kind', 'verify']);
+    expect(corruptVerify.status).toBe(3);
+    expect(corruptVerify.out).toContain('DOCS_BROAD_AUDIT_CAP_REACHED');
+
+    // Failed/invalid/stopped broad runs count persistently across fresh run dirs and stop after DOCS_BROAD_FAILURE_CAP (2)
+    expect(DOCS_BROAD_FAILURE_CAP).toBe(2);
+    const failRepo = makeFixtureRepo({ prefix: 'gst6852-fail-cap-' });
+    repos.push(failRepo);
+    commit(failRepo, { 'docs/guide.md': '# Guide\n' }, 'seed docs');
+    failRepo.git('push', '-q', 'origin', 'main');
+    failRepo.git('checkout', '-q', '-b', 'feat-fail');
+    commit(failRepo, { 'docs/guide.md': '# Guide\n\nChanged.\n' }, 'branch change');
+    const fDir1 = path.join(failRepo.root, 'run-f1');
+    const fDir2 = path.join(failRepo.root, 'run-f2');
+    const fDir3 = path.join(failRepo.root, 'run-f3');
+    for (const d of [fDir1, fDir2, fDir3]) fs.mkdirSync(d, { recursive: true });
+    const bad1 = path.join(fDir1, 'bad-1.md');
+    fs.writeFileSync(bad1, 'not valid json at all\n');
+    // Both attempt and result on the same output file deduplicate to 1 failure (leaving 1 retry)
+    expect(runBin(failRepo, 'gstack-docs-candidate', ['attempt', bad1, '--state', path.join(fDir1, 'att.json')]).out.trim()).toBe('ATTEMPT: counted');
+    const resBad1 = runBin(failRepo, 'gstack-docs-candidate', ['result', bad1, '--audit-id', 'b1', '--out-dir', fDir1]);
+    expect(resBad1.status).toBe(1);
+    expect(resBad1.out).toContain('(1/2 failed broad attempts recorded)');
+    // Retry #2 is still admitted
+    expect(runBin(failRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(fDir2, 'b2.json'), '--audit-id', 'b2', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md']).status).toBe(0);
+    const bad2 = path.join(fDir2, 'bad-2.md');
+    fs.writeFileSync(bad2, 'still broken\n');
+    const resBad2 = runBin(failRepo, 'gstack-docs-candidate', ['result', bad2, '--audit-id', 'b2', '--out-dir', fDir2]);
+    expect(resBad2.status).toBe(1);
+    expect(resBad2.out).toContain('(2/2 failed broad attempts recorded)');
+    // 3rd broad launch in a fresh run dir is refused with exit 3
+    const refusedBad3 = runBin(failRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(fDir3, 'b3.json'), '--audit-id', 'b3', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md']);
+    expect(refusedBad3.status).toBe(3);
+    expect(refusedBad3.out).toContain('DOCS_BROAD_AUDIT_CAP_REACHED');
+
+    // Detached HEAD stays stably keyed across commits (new detached commits do not reset broad cap)
+    const detRepo = makeFixtureRepo({ prefix: 'gst6852-detached-' });
+    repos.push(detRepo);
+    commit(detRepo, { 'docs/guide.md': '# Guide\n' }, 'seed');
+    detRepo.git('push', '-q', 'origin', 'main');
+    detRepo.git('checkout', '-q', '--detach', 'HEAD');
+    commit(detRepo, { 'docs/guide.md': '# Guide\n\nDetached 1.\n' }, 'detached 1');
+    const detDir = path.join(detRepo.root, 'det-run');
+    fs.mkdirSync(detDir, { recursive: true });
+    const detOut = path.join(detDir, 'child.md');
+    fs.writeFileSync(detOut, JSON.stringify({ ...SAMPLE_PRIOR_RESULT, audit_id: 'det-1', files_reviewed: ['docs/guide.md'], blockers: ['fix'], decisions: [] }) + '\n');
+    expect(runBin(detRepo, 'gstack-docs-candidate', ['result', detOut, '--audit-id', 'det-1', '--out-dir', detDir]).status).toBe(0);
+    commit(detRepo, { 'docs/guide.md': '# Guide\n\nDetached 2.\n' }, 'detached 2');
+    const detRefused = runBin(detRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(detDir, 'det-2.json'), '--audit-id', 'det-2', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md']);
+    expect(detRefused.status).toBe(3);
+    expect(detRefused.out).toContain('DOCS_BROAD_AUDIT_CAP_REACHED');
+
+    // result --broad-cap auto fails closed outside any git repo
+    const outsideOut = path.join(detRepo.root, 'outside-child.md');
+    fs.writeFileSync(outsideOut, JSON.stringify({ ...SAMPLE_PRIOR_RESULT, audit_id: 'out-1', files_reviewed: ['docs/guide.md'], blockers: ['fix'], decisions: [] }) + '\n');
+    const outsideAuto = runBin(detRepo, 'gstack-docs-candidate', ['result', outsideOut, '--audit-id', 'out-1', '--out-dir', path.join(detRepo.root, 'out-res'), '--broad-cap', 'auto'], {}, detRepo.root);
+    expect(outsideAuto.status).toBe(1);
+    expect(outsideAuto.err).toContain('--broad-cap auto requires running inside a git repository');
   });
 
   // Value: protects=bounded verification scopes the child prompt and verify_docs to fixed paths while preserving prior
@@ -146,6 +204,9 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
       base: 'main',
     });
     expect(prompt).toContain('BROAD AUDIT CAP (1 PASS)');
+    expect(prompt).toContain('document-release/SKILL.md');
+    expect(prompt).toContain('GSTACK_SESSION_KIND=spawned ');
+    expect(prompt).toContain('SESSION_KIND: spawned');
     expect(prompt).toContain('docs-broad-1');
     expect(prompt).toContain('Do NOT run another broad documentation sweep');
     expect(prompt).toContain('- docs/guide.md');
@@ -181,6 +242,18 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
     expect(unnarrowed.status).toBe(1);
     expect(unnarrowed.err).toContain('--verify-of requires explicit --docs');
 
+    const dirVerifySnap = runBin(repo, 'gstack-docs-candidate', [
+      'snapshot', '--out', path.join(repo.root, 'bad-dir.json'), '--audit-id', 'docs-verify-dir', '--mode', 'read-only', '--base', 'main', '--docs', 'docs', '--verify-of', priorFile,
+    ]);
+    expect(dirVerifySnap.status).toBe(1);
+    expect(dirVerifySnap.err).toContain('not directory roots');
+
+    const dirVerifyPrompt = runBin(repo, 'gstack-docs-candidate', [
+      'verify-prompt', priorFile, '--audit-id', 'docs-verify-dir', '--paths', 'docs', '--mode', 'read-only',
+    ]);
+    expect(dirVerifyPrompt.status).toBe(1);
+    expect(dirVerifyPrompt.err).toContain('not directories');
+
     const prePath = path.join(repo.root, 'v2-pre.json');
     const postPath = path.join(repo.root, 'v2-post.json');
     const pre = runBin(repo, 'gstack-docs-candidate', [
@@ -207,6 +280,20 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
     const cmp = runBin(repo, 'gstack-docs-candidate', ['compare', postPath]);
     expect(cmp.status, cmp.err).toBe(0);
     expect(JSON.parse(cmp.out).content_changed).toContain('docs/api.md');
+
+    // Bounded verify launches are also finitely capped per branch (DOCS_VERIFY_CAP = 2)
+    expect(DOCS_VERIFY_CAP).toBe(2);
+    const pre2 = runBin(repo, 'gstack-docs-candidate', [
+      'snapshot', '--out', path.join(repo.root, 'v3-pre.json'), '--audit-id', 'docs-verify-3', '--mode', 'read-only', '--base', 'main',
+      '--select', 'docs/guide.md', '--docs', 'docs/guide.md', '--verify-of', priorFile,
+    ]);
+    expect(pre2.status, pre2.err).toBe(0);
+    const refusedVerify3 = runBin(repo, 'gstack-docs-candidate', [
+      'snapshot', '--out', path.join(repo.root, 'v4-pre.json'), '--audit-id', 'docs-verify-4', '--mode', 'read-only', '--base', 'main',
+      '--select', 'docs/guide.md', '--docs', 'docs/guide.md', '--verify-of', priorFile,
+    ]);
+    expect(refusedVerify3.status).toBe(3);
+    expect(refusedVerify3.out).toContain('DOCS_BROAD_AUDIT_CAP_REACHED');
   });
 
   // Value: protects=generated ship/sections/documentation.md publishes the 1-pass broad audit cap and bounded verification
@@ -263,6 +350,33 @@ describe('Part 2: Anti-recursion money/prose/carry classification with real corr
     expect(live.executables).toContain('templates/charge.md');
     expect(targetedClasses(targetedInput([...live.paths], { added: live.added, removed: live.removed, executables: live.executables, consumed: live.consumed, drawings: live.drawings })).classes).toEqual(['money']);
 
+    // Deleting or de-shebanging an executable prose script with spend_cap_usd keeps targeted (money) via mergeBase executability
+    const delRepo = makeFixtureRepo({ prefix: 'gst6852-exec-del-' });
+    repos.push(delRepo);
+    useRepoEnv(delRepo);
+    const seedExec = commit(delRepo, { 'templates/charge.md': '#!/usr/bin/env bash\nspend_cap_usd=5\n' }, 'seed executable prose');
+    delRepo.git('push', '-q', 'origin', 'main');
+    delRepo.git('checkout', '-q', '-b', 'strip');
+    const strippedHead = commit(delRepo, { 'templates/charge.md': '# Plain docs now\n' }, 'strip shebang and cap');
+    const stripped = collectCommit(delRepo.work, seedExec, strippedHead);
+    expect(stripped.executables).toContain('templates/charge.md');
+    expect(targetedClasses(targetedInput([...stripped.paths], { added: stripped.added, removed: stripped.removed, executables: stripped.executables, consumed: stripped.consumed, drawings: stripped.drawings })).classes).toEqual(['money']);
+    fs.unlinkSync(path.join(delRepo.work, 'templates/charge.md'));
+    const deletedLive = collectLive(delRepo.work, 'main');
+    expect(deletedLive.executables).toContain('templates/charge.md');
+    expect(targetedClasses(targetedInput([...deletedLive.paths], { added: deletedLive.added, removed: deletedLive.removed, executables: deletedLive.executables, consumed: deletedLive.consumed, drawings: deletedLive.drawings })).classes).toEqual(['money']);
+
+    // Executable agent skill/prompt files keep PAID_MONEY_LINE and usdMoney active while suppressing review-process wording
+    for (const [p, line] of [
+      ['captain/SKILL.md.tmpl', '~/.claude/skills/gstack/bin/gstack-ship-queue train bisect --train "$NONCE" --spend-cap "$CAP"'],
+      ['ship/sections/preflight.md.tmpl', 'bounded by cap_usd (25-100 USD/leg)'],
+      ['ship/DRIVER.md.tmpl', 'review_model_id if review_cross_family, cap_usd/next_hops'],
+      ['review/SKILL.md.tmpl', 'Call https://api.anthropic.com or new Anthropic() directly.'],
+    ] as const) {
+      expect(AGENT_SKILL_PROMPT_PATH.test(p), `${p} skillPrompt`).toBe(true);
+      expect(targetedClasses(targetedInput([p], { removed: { [p]: [line] } })).classes, `${p} must stay money`).toEqual(['money']);
+    }
+
     const secretProse = targetedClasses(targetedInput(['capy/skill/gstack/SKILL.md'], {
       added: { 'capy/skill/gstack/SKILL.md': ['export key=$OPENAI_API_KEY'] },
     }));
@@ -307,6 +421,8 @@ describe('Part 2: Anti-recursion money/prose/carry classification with real corr
       ['src/runner.ts', 'const state = readLedger(file, cap);'],
       ['src/runner.ts', 'ledger.cap = null;'],
       ['src/payments-review.ts', 'if (ledger.total > cap) throw 1;'],
+      ['src/orders/receipt-review.ts', 'if (ledger.total > cap) throw 1;'],
+      ['src/finance/plan-review.ts', 'if (ledger.total > cap) throw 1;'],
       ['lib/review-ledger.ts', 'export const spend_cap_usd = 25;'],
     ] as const) {
       expect(matchRisk({ codePaths: [p], removed: { [p]: [line] }, scopeAuth: false }).has('money'), `${p}: ${line}`).toBe(true);
@@ -335,6 +451,8 @@ describe('Part 2: Anti-recursion money/prose/carry classification with real corr
     expect(targetedClasses(targetedInput(['src/app.ts'], { gateTagged: 1 })).classes).toEqual(['gate']);
     expect(matchRisk({ codePaths: ['src/db/users.ts'], added: { 'src/db/users.ts': ['db.exec("DELETE FROM users WHERE id = 1");'] }, scopeAuth: false }).has('data')).toBe(true);
     expect(NON_MONEY_LEDGER_QUALIFIERS.length).toBeGreaterThan(0);
+    expect(FINANCIAL_WORDS.length).toBeGreaterThan(0);
+    expect(NON_BILLING_REVIEW_FILES.length).toBeGreaterThan(0);
     expect(RISK_RULES).toMatch(/^[0-9a-f]{16}$/);
     expect(TARGETED_RULES).toMatch(/^[0-9a-f]{16}$/);
   });

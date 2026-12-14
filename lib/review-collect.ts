@@ -566,7 +566,7 @@ function blobStartsShebang(root: string, sha: string): boolean {
   return !read || (r.stdout ?? Buffer.alloc(0)).subarray(0, 2).toString('latin1') === '#!';
 }
 
-function executablesAt(root: string, headSha: string, perPath: readonly PathLines[], classRoot: readonly string[]): string[] {
+function executablesAt(root: string, headSha: string, perPath: readonly PathLines[], classRoot: string | readonly string[]): string[] {
   const tree = git(root, ['ls-tree', '-r', '-z', headSha]);
   const entries = new Map(tree.out.split('\0').flatMap(rec => { const m = /^(\d+) (?:blob|commit) ([0-9a-f]+)\t(.*)$/s.exec(rec); return m ? [[m[3]!, { mode: m[1]!, sha: m[2]! }] as const] : []; }));
   const plain = (e: PathLines) => { const mode = entries.get(e.path)?.mode; return !!mode && !EXEC_MODES.has(mode); };
@@ -658,7 +658,7 @@ export function collectCommit(root: string, baseSha: string, headSha: string, op
     return blob.status === 0 && !blob.error ? blob.stdout : null;
   });
   const paths = diff.perPath.map(e => e.path);
-  const executables = [...new Set([...executablesAt(root, headSha, diff.perPath, skillDirs), ...tokenUnsafeAt(root, headSha, paths), ...tokenUnsafeAt(root, mergeBase, paths)])].sort();
+  const executables = [...new Set([...executablesAt(root, headSha, diff.perPath, skillDirs), ...executablesAt(root, mergeBase, diff.perPath, skillDirs), ...tokenUnsafeAt(root, headSha, paths), ...tokenUnsafeAt(root, mergeBase, paths)])].sort();
   return result(diff, { root: skillDirs, registry, errors, mergeBase, untracked: [], consumed, drawings, executables });
 }
 
@@ -709,6 +709,6 @@ export function collectLive(root: string, base: string, opts: CollectOptions = {
     } catch (err) { return (err as NodeJS.ErrnoException).code !== 'ENOENT'; }
   });
   const paths = diff.perPath.map(e => e.path);
-  const executables = [...new Set([...liveExec, ...tokenUnsafeAt(root, undefined, paths), ...tokenUnsafeAt(root, mergeBase, paths)])].sort();
+  const executables = [...new Set([...liveExec, ...executablesAt(root, mergeBase, diff.perPath, root), ...tokenUnsafeAt(root, undefined, paths), ...tokenUnsafeAt(root, mergeBase, paths)])].sort();
   return { ...result(diff, { root, registry, errors, mergeBase, untracked, consumed, drawings, executables }), base: resolved };
 }
