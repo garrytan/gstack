@@ -52,7 +52,7 @@ export function pickDesignFocusAll(q: NativePlanQuestionCall['questions'][number
     const desc = (description ?? '').trim();
     return !/\b(?:first|all|seven|7|every|skip|without|full)\b/i.test(label) &&
       /^(?:Focus(?:ed)?\s+on|Limit\s+(?:the\s+)?review\s+to)\b/i.test(desc) &&
-      !/\ball\s+(?:7|seven)\b|\bevery\s+dimension\b/i.test(desc);
+      !/\b(?:first|skip|without|full|remaining|all\s+(?:7|seven|passes|dimensions|areas)|every\s+(?:pass|dimension|area))\b/i.test(desc);
   };
   if (all.length !== 1 || labels.some((label, i) => i + 1 !== all[0] && !narrows(label, q.options[i]?.description))) return null;
   return all[0]!;

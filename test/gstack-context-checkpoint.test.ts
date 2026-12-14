@@ -2620,6 +2620,7 @@ describe('seeded E2E fixture ownership via initContextSkillsSlug (#4194)', () =>
     expect(restored.status, restored.stderr).toBe(0);
     expect(restored.stdout).toContain('20260202-120000-middle-payments.md');
     expect(restored.stdout).toContain('FRAGMATCH_PAYMENTS_BUILD');
+    expect(restored.stdout).not.toContain('LEGACY_BUCKET');
     expect(restored.stdout).not.toContain('NO_CHECKPOINTS');
     expect(restored.stdout).not.toContain('FRAGMENT_NOT_FOUND');
     expect(restored.stdout).not.toContain('FRAGMATCH_ALPHA_BUILD');
@@ -2657,7 +2658,27 @@ describe('seeded E2E fixture ownership via initContextSkillsSlug (#4194)', () =>
     const restored = runHelper(['restore', 'payments'], repo, {
       env: { GSTACK_HOME: fixtureHome, GSTACK_STATE_ROOT: fixtureHome },
     });
+    expect(restored.status, restored.stderr).toBe(0);
+    expect(restored.stdout).toContain(`LEGACY_BUCKET: projects/${unownedSlug}`);
     expect(restored.stdout).toContain('NO_CHECKPOINTS');
     expect(restored.stdout).toContain('FRAGMENT_NOT_FOUND: payments');
+  });
+
+  test('initContextSkillsSlug throws explicit errors on spawn failure, non-zero exit, and missing SLUG= output', () => {
+    const repo = initRepo('skill-e2e-ctx-slug-errors');
+    const fixtureHome = path.join(repo, '.gstack-home');
+    const missingDir = path.join(repo, 'does-not-exist');
+    expect(() => initContextSkillsSlug(missingDir, fixtureHome, SLUG_BIN))
+      .toThrow(/initContextSkillsSlug: failed to run/);
+
+    const badExitBin = path.join(repo, 'bad-exit-slug.sh');
+    fs.writeFileSync(badExitBin, '#!/usr/bin/env bash\necho "slug boom" >&2\nexit 7\n', { mode: 0o755 });
+    expect(() => initContextSkillsSlug(repo, fixtureHome, badExitBin))
+      .toThrow(/exited 7:.*slug boom/);
+
+    const missingSlugBin = path.join(repo, 'no-slug-output.sh');
+    fs.writeFileSync(missingSlugBin, '#!/usr/bin/env bash\necho "BRANCH=main"\n', { mode: 0o755 });
+    expect(() => initContextSkillsSlug(repo, fixtureHome, missingSlugBin))
+      .toThrow(/missing SLUG= line/);
   });
 });

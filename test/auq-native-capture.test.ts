@@ -769,6 +769,18 @@ fs.writeFileSync(path.join(root,'results.json'),JSON.stringify({results,privateR
         .toBe('Recommendation: A because Dev tools are crowded.');
       expect(normalizeAuqForJudge('Recommendation: snake_case_flag. Preserves compatibility.').graded)
         .toBe('Recommendation: snake_case_flag because Preserves compatibility.');
+      expect(normalizeAuqForJudge('_Recommendation: A_. Dev tools are crowded.').graded)
+        .toBe('Recommendation: A because Dev tools are crowded.');
+      expect(normalizeAuqForJudge('__Recommendation: A.__ Dev tools are crowded.').graded)
+        .toBe('Recommendation: A because Dev tools are crowded.');
+      expect(normalizeAuqForJudge('Recommendation: foo_. Preserves compatibility.').graded)
+        .toBe('Recommendation: foo_ because Preserves compatibility.');
+      expect(normalizeAuqForJudge('Recommendation: keep __init__. Preserves compatibility.').graded)
+        .toBe('Recommendation: keep __init__ because Preserves compatibility.');
+      expect(normalizeAuqForJudge('Recommendation: A—**Dev tools** are crowded.').graded)
+        .toBe('Recommendation: A because **Dev tools** are crowded.');
+      expect(normalizeAuqForJudge('**Recommendation: A—** Dev tools are crowded.').graded)
+        .toBe('Recommendation: A because Dev tools are crowded.');
       // Bare bold choice with no reason still never fabricates a because-clause.
       const bareBold = normalizeAuqForJudge('**Recommendation: A (research first).**');
       expect(bareBold).toEqual({ graded: '**Recommendation: A (research first).**', hadLiteralBecause: false });

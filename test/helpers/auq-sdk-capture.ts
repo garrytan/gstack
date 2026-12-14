@@ -131,13 +131,18 @@ export function normalizeAuqForJudge(text: string): { graded: string; hadLiteral
   let normalizedBody = rec.body;
   if (!hadLiteralBecause) {
     // Rewrite "Recommendation: <choice><sep><reason>" → "...<choice> because <reason>"
-    // sep ∈ {". ", "—", " - ", ": "} right after the choice clause, allowing
-    // closing Markdown emphasis markers (e.g. `**Recommendation: A.** Reason`)
-    // on either side of the separator without consuming identifier underscores.
-    normalizedBody = rec.body.replace(
-      /^([^.:—]{1,140}?)\s*(?:\*{1,3}|_{2,3}|(?<=\W)_)?\s*(?:\.(?:\*{1,3}|_{1,3})?\s+|—(?:\*{1,3}|_{1,3})?\s*|\s+-\s+|:(?:\*{1,3}|_{1,3})?\s+)(\S.+)$/,
-      '$1 because $2',
+    // sep ∈ {". ", "—", " - ", ": "} right after the choice clause. Allow closing
+    // Markdown emphasis markers (e.g. `**Recommendation: A.** Reason`) on either
+    // side of the separator, consuming underscore markers only when the
+    // recommendation itself opened with underscore emphasis (preserving
+    // identifiers like `foo_` or `__init__`) and never consuming opening emphasis
+    // glued to the reason (`A—**Reason**`).
+    const openUnderscore = scope.slice(rec.start, rec.end).match(/^[ \t]*(_+)(?=[ \t]*recommendation\b)/i)?.[1];
+    const closeMark = openUnderscore ? `(?:\\*{1,3}|${openUnderscore})` : '\\*{1,3}';
+    const sepRe = new RegExp(
+      `^([^.:—]{1,140}?)\\s*(?:${closeMark})?\\s*(?:\\.(?:${closeMark})?\\s+|—(?:${closeMark}\\s+|\\s*)|\\s+-\\s+|:(?:${closeMark})?\\s+)(\\S.+)$`,
     );
+    normalizedBody = rec.body.replace(sepRe, '$1 because $2');
   }
   const absStart = offset + rec.start;
   const absEnd = offset + rec.end;
