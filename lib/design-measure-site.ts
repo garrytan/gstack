@@ -286,7 +286,8 @@ function extractAsideDiagnostic(stdout: string, stderr: string): string {
     return 'Redirected across origins: ' + sanitizePageText(Buffer.from(redirect[1], 'base64').toString('utf8'), 160);
   }
   const lines = combined.split('\n').map((l) => l.trim()).filter(Boolean);
-  const errLine = lines.find((l) => /^\[error\b|TypeError:|ReferenceError:|Error:|openTab is not defined|_sendToTarget/.test(l));
+  const errLine = lines.find((l) => !/^MEASURE_/.test(l) && /openTab is not defined|_sendToTarget|Browser protocol methods are private/.test(l))
+    ?? lines.find((l) => /^\[error\b|TypeError:|ReferenceError:|Error:/.test(l));
   if (errLine) return sanitizePageText(redactUrlsInDiagnostic(errLine), 260);
   return 'Aside measurement script did not complete.';
 }
@@ -732,16 +733,23 @@ export async function measureSite(
     const res = await measureSiteWithAside(url, outDir, { ...opts, timeoutMs }, deps);
     const errText = res.error ?? '';
     const isOriginRedirect = errText.includes('Redirected across origins');
-    const isAsideUnavailable = /^aside repl failed: (?!timed out)|_sendToTarget|openTab is not defined/.test(errText);
-    if (!res.ok && pref === 'auto' && !isOriginRedirect && isAsideUnavailable) {
-      const fallbackBin = opts.browseBin
-        ? resolveExplicitBrowseBin(opts.browseBin, Boolean(deps.runBrowse))
-        : (deps.resolveBrowseBin ?? (() => resolveBrowseBin(opts.env ?? process.env)))();
-      const remaining = deadline - Date.now();
-      if (fallbackBin && remaining > 0) {
-        const fb = await measureSiteWithBrowse(url, outDir, fallbackBin, { ...opts, timeoutMs: remaining }, deps);
-        fb.warnings.unshift('Aside unavailable (' + errText + '); fell back to gstack browse');
-        return fb;
+    const isAsideUnavailable = /^aside repl failed: (?!timed out)|_sendToTarget|Browser protocol methods are private|openTab is not defined/.test(errText);
+    if (!res.ok && !isOriginRedirect && isAsideUnavailable) {
+      if (pref === 'auto') {
+        const fallbackBin = opts.browseBin
+          ? resolveExplicitBrowseBin(opts.browseBin, Boolean(deps.runBrowse))
+          : (deps.resolveBrowseBin ?? (() => resolveBrowseBin(opts.env ?? process.env)))();
+        const remaining = deadline - Date.now();
+        if (fallbackBin && remaining > 0) {
+          const fb = await measureSiteWithBrowse(url, outDir, fallbackBin, { ...opts, timeoutMs: remaining }, deps);
+          fb.warnings.unshift('Aside unavailable (' + errText + '); fell back to gstack browse');
+          return fb;
+        }
+      } else if (pref === 'aside' && /_sendToTarget|Browser protocol methods are private/.test(errText)) {
+        return {
+          ...res,
+          error: errText + ' — retry with --engine browse --browse-bin "$B" (or --engine auto) to use gstack\'s headless browser.',
+        };
       }
     }
     return res;

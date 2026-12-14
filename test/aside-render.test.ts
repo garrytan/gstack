@@ -1144,14 +1144,46 @@ describe.skipIf(!HERMETIC)('aside-render: render() — mid-run fallback from Asi
     expect(fs.existsSync(pdfOut)).toBe(false);
   });
 
-  test('a vanished private API (openTab / _sendToTarget) counts as Aside gone → falls back to browse', () => {
-    for (const line of ['ReferenceError: openTab is not defined', 'TypeError: pg._sendToTarget is not a function']) {
+  test('a vanished or private API (openTab / _sendToTarget / private CDP) counts as Aside gone → falls back to browse', () => {
+    for (const line of [
+      'ReferenceError: openTab is not defined',
+      'TypeError: pg._sendToTarget is not a function',
+      'Error: Browser protocol methods are private.',
+      'Browser protocol methods are private.',
+    ]) {
       const { results: [r], chosenAfter } = run(`echo ${JSON.stringify(line)}`);
       expectOk(r);
       expect(r.engine).toBe('browse');
       expect(r.stdout.startsWith(`[aside unavailable mid-run: render script did not finish: ${line}`)).toBe(true);
       expect(chosenAfter.engine).toBe('browse');
       expect(fs.readFileSync(pdfOut, 'utf8')).toBe('%PDF-1.4 fake-browse-pdf');
+    }
+    // Split stdout without trailing newline ([error | ...]) + stderr private-CDP still falls back to browse.
+    const { results: [split], chosenAfter: splitChosen } = run(`printf '[error | 5200ms]'; printf 'Error: Browser protocol methods are private.\n' >&2`);
+    expectOk(split);
+    expect(split.engine).toBe('browse');
+    expect(split.stdout).toContain('Browser protocol methods are private.');
+    expect(splitChosen.engine).toBe('browse');
+    // Benign non-control stdout before a private-CDP or bare openTab line still triggers fallback.
+    for (const [label, replCmd, expected] of [
+      ['benign-before-private', "printf 'warming up\\nBrowser protocol methods are private.\\n'", 'Browser protocol methods are private.'],
+      ['benign-before-opentab', "printf 'starting repl\\nopenTab is not defined\\n'", 'openTab is not defined'],
+    ] as const) {
+      const { results: [benign], chosenAfter: benignChosen } = run(replCmd);
+      expectOk(benign);
+      expect(benign.engine, label).toBe('browse');
+      expect(benign.stdout, label).toContain(expected);
+      expect(benignChosen.engine, label).toBe('browse');
+    }
+    // Control lines (EVAL / PAGE_ERRORS) mentioning private-CDP text never spoof fallback on a real page error.
+    for (const spoofCmd of [
+      `echo 'PAGE_ERRORS=["Browser protocol methods are private."]'; echo '[error boom]'`,
+      `echo 'EVAL 0 Browser protocol methods are private.'; echo '[error boom]'`,
+    ]) {
+      const { results: [spoof], chosenAfter: spoofChosen } = run(spoofCmd);
+      expect(spoof.ok).toBe(false);
+      expect(spoof.engine).toBe('aside');
+      expect(spoofChosen.engine).toBe('aside');
     }
   });
 

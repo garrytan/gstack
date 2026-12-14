@@ -402,13 +402,20 @@ async function asideRender(spec: RenderSpec): Promise<RenderResult> {
     // Async spawn: a synchronous wait would block this event loop, and the
     // loopback server above runs on it — Page.navigate would then time out.
     const proc = await runProc('aside', ['repl', script], (spec.timeoutMs ?? DEFAULT_TIMEOUT_MS) + processSlackMs());
-    const stdout = `${proc.stdout}${proc.stderr}`.replace(/\x1b\[[0-9;]*m/g, '');
+    const combined = proc.stdout && proc.stderr && !proc.stdout.endsWith('\n')
+      ? `${proc.stdout}\n${proc.stderr}`
+      : `${proc.stdout}${proc.stderr}`;
+    const stdout = combined.replace(/\x1b\[[0-9;]*m/g, '');
     const evals: Record<number, string> = {};
     for (const m of stdout.matchAll(/^EVAL (\d+) ([A-Za-z0-9+/=]*)$/gm)) evals[Number(m[1])] = Buffer.from(m[2], 'base64').toString('utf8');
 
     if (proc.error) return { ok: false, outputs: [], evals, stdout, error: `aside repl did not run: ${proc.error}` };
     if (!stdout.split('\n').some((l) => l.trim() === RENDER_SENTINEL)) {
-      const errLine = stdout.split('\n').find((l) => /^(\[error|Error:|\w*Error:)/.test(l.trim())) ?? stdout.trim().split('\n').slice(-3).join(' | ');
+      const lines = stdout.split('\n').map((l) => l.trim()).filter(Boolean);
+      const isControl = (l: string) => /^(?:ARTIFACT \d+ |EVAL \d+ |PAGE_ERRORS=)/.test(l);
+      const errLine = lines.find((l) => !isControl(l) && /_sendToTarget|Browser protocol methods are private|openTab is not defined/.test(l))
+        ?? lines.find((l) => /^(\[error|Error:|\w*Error:)/.test(l))
+        ?? stdout.trim().split('\n').slice(-3).join(' | ');
       return { ok: false, outputs: [], evals, stdout, error: `render script did not finish: ${errLine || 'no output'} (GSTACK_SKIP_ASIDE=1 forces gstack's own browser)` };
     }
     // Control lines are ours alone (every artifact and eval is one base64 token,
@@ -773,9 +780,10 @@ export async function render(spec: RenderSpec): Promise<RenderResult> {
     const r = await renderWithAside(spec);
     // Retry on gstack's own browser when Aside could not START (spawn error,
     // not a timeout of a script that was already navigating) or its private
-    // CDP bridge is gone (an Aside release renamed `_sendToTarget`). A page
+    // CDP bridge is unavailable (an Aside release renamed `_sendToTarget` or
+    // blocked raw CDP with "Browser protocol methods are private"). A page
     // failure is the page's, on either engine.
-    if (!r.ok && /^aside repl did not run: (?!timed out)|_sendToTarget|openTab is not defined/.test(r.error ?? '')) {
+    if (!r.ok && /^aside repl did not run: (?!timed out)|_sendToTarget|Browser protocol methods are private|openTab is not defined/.test(r.error ?? '')) {
       const bin = resolveBrowseBin();
       if (bin) {
         chosen = { engine: 'browse', bin };

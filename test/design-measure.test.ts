@@ -632,8 +632,14 @@ describe('site measurement URL safety, engine selection, and mocked browser runs
       media: { img: 1, svg: 0, video: 0, canvas: 0, iframe: 0 },
     });
     const script = buildAsideMeasureScript('https://example.com/', { settleMs: 10 });
-    expect(script).toContain('Emulation.setDeviceMetricsOverride');
-    expect(script).toContain('Input.dispatchMouseEvent');
+    expect(script).toContain('pg.setViewportSize({ width: 1440, height: 900 })');
+    expect(script).toContain('pg.setViewportSize({ width: 390, height: 844 })');
+    expect(script).toContain('pg.mouse.move(2, 2)');
+    expect(script).toContain('pg.mouse.move(t.rect.x + t.rect.w / 2, t.rect.y + t.rect.h / 2)');
+    expect(script).not.toContain('_sendToTarget');
+    expect(script).not.toContain('Emulation.setDeviceMetricsOverride');
+    expect(script).not.toContain('Emulation.clearDeviceMetricsOverride');
+    expect(script).not.toContain('Input.dispatchMouseEvent');
     expect(script).toContain(MEASURE_SENTINEL);
 
     const restSnap: HoverStyleSnapshot = {
@@ -847,6 +853,64 @@ describe('site measurement URL safety, engine selection, and mocked browser runs
     expect(fbRes.ok).toBe(true);
     expect(fbRes.engine).toBe('browse');
     expect(fbRes.warnings[0]).toContain('fell back to gstack browse');
+
+    // 7b. Private CDP error ("Browser protocol methods are private.") triggers browse fallback on both exit 0 and exit 1
+    for (const [label, asideResult] of [
+      ['exit0', { code: 0, stdout: 'Error: Browser protocol methods are private.\n[error | 5200ms]\n', stderr: '' }],
+      ['exit1', { code: 1, stdout: '', stderr: 'Error: Browser protocol methods are private.\n[error | 5200ms]\n' }],
+      ['bare', { code: 0, stdout: 'Browser protocol methods are private.\n', stderr: '' }],
+      ['split-error-first', { code: 0, stdout: '[error | 5200ms]\n', stderr: 'Error: Browser protocol methods are private.\n' }],
+    ] as const) {
+      const privFb = await measureSite('https://example.com', path.join(tmpRoot, 'aside-priv-fb-' + label), { settleMs: 0, mobile: false, hover: false }, {
+        probeAside: () => ({ ok: true, version: '1.26.1107.24' }),
+        resolveBrowseBin: () => '/fake/browse',
+        runAside: async () => asideResult,
+        runBrowse: async (_bin, args) => {
+          if (args[0] === 'newtab') return { code: 0, stdout: '{"tabId":12}\n', stderr: '' };
+          if (args[0] === 'js' && args[1] === 'location.href') return { code: 0, stdout: 'https://example.com/\n', stderr: '' };
+          if (args[0] === 'js' && args[1].includes('scrollHeight')) return { code: 0, stdout: '900\n', stderr: '' };
+          if (args[0] === 'screenshot') { fs.writeFileSync(args[1], viewportPng); return { code: 0, stdout: 'ok', stderr: '' }; }
+          if (args[0] === 'eval' && args.includes('--out')) {
+            fs.writeFileSync(args[args.indexOf('--out') + 1], JSON.stringify({ title: 'Fallback OK', url: 'https://example.com/' }), 'utf8');
+            return { code: 0, stdout: 'written', stderr: '' };
+          }
+          return { code: 0, stdout: 'ok', stderr: '' };
+        },
+      });
+      expect(privFb.ok).toBe(true);
+      expect(privFb.engine).toBe('browse');
+      expect(privFb.warnings[0]).toContain('Browser protocol methods are private');
+    }
+
+    // 7c. parseAsideMeasureOutput propagates private-CDP and openTab errors when MEASURE_SENTINEL is missing, while ignoring MEASURE_* control lines
+    const parsedPriv = parseAsideMeasureOutput(
+      'warming up aside repl\nMEASURE_ARTIFACT desktop-1 1 AA==\n[error | 5200ms]\n',
+      'Error: Browser protocol methods are private.\n',
+    );
+    expect(parsedPriv.ok).toBe(false);
+    expect(parsedPriv.error).toBe('Error: Browser protocol methods are private.');
+    const parsedOpenTab = parseAsideMeasureOutput('starting repl\nopenTab is not defined\n');
+    expect(parsedOpenTab.ok).toBe(false);
+    expect(parsedOpenTab.error).toBe('openTab is not defined');
+    const parsedSpoof = parseAsideMeasureOutput(
+      'MEASURE_CONSENT Browser protocol methods are private.\n[error boom]\n',
+    );
+    expect(parsedSpoof.ok).toBe(false);
+    expect(parsedSpoof.error).toBe('[error boom]');
+
+    // 7d. Explicit --engine aside surfaces browse retry guidance on private-CDP failure without silently falling back
+    let asideOnlyBrowseCalled = false;
+    const asideExplicitPriv = await measureSite('https://example.com', path.join(tmpRoot, 'aside-explicit-priv'), { settleMs: 0, engine: 'aside', mobile: false, hover: false }, {
+      probeAside: () => ({ ok: true, version: '1.26.1107.24' }),
+      resolveBrowseBin: () => '/fake/browse',
+      runAside: async () => ({ code: 0, stdout: 'Error: Browser protocol methods are private.\n[error | 5200ms]\n', stderr: '' }),
+      runBrowse: async () => { asideOnlyBrowseCalled = true; return { code: 0, stdout: '', stderr: '' }; },
+    });
+    expect(asideExplicitPriv.ok).toBe(false);
+    expect(asideExplicitPriv.engine).toBe('aside');
+    expect(asideOnlyBrowseCalled).toBe(false);
+    expect(asideExplicitPriv.error).toContain('Browser protocol methods are private');
+    expect(asideExplicitPriv.error).toContain('--engine browse --browse-bin "$B"');
 
     // 8. image refuses overwriting its own input grid.png
     const selfDir = path.join(tmpRoot, 'self-grid');
