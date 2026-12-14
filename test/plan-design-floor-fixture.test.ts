@@ -159,3 +159,27 @@ describe('pickDesignFocusAll: a menu that asks whether to cover all seven dimens
     const x = q(); mutate(x); expect(pickDesignFocusAll(x)).toBeNull();
   });
 });
+
+describe('pickDesignFocusAll: inline PLAN.md opening and description-narrowed subset option (census 49225447415)', () => {
+  const captured = require('./fixtures/design-floor-focus-49225447415.json');
+  const q = () => structuredClone(captured.question);
+  test('census 49225447415 pending Step 0D focus menu selects the all-seven option', () => {
+    expect(captured.question.header).toBe('Focus');
+    expect(captured.provenance.floorAssessment.kind).toBe('setup');
+    expect(pickDesignFocusAll(q())).toBe(1);
+  });
+  test.each([
+    ['a foreign plan in the opening sentence', (x: any) => { x.question = x.question.replace('landing-page plan (PLAN.md)', 'pricing-page plan (OTHER.md)'); }],
+    ['an extra foreign markdown file mentioned later', (x: any) => { x.question += '\nAlso check OTHER.md.'; }],
+    ['a quoted opening reference to PLAN.md', (x: any) => { x.question = x.question.replace('landing-page plan (PLAN.md)', '"landing-page plan (PLAN.md)"'); }],
+    ['historical framing in the opening sentence', (x: any) => { x.question = x.question.replace('the landing-page plan (PLAN.md)', 'the previous landing-page plan (PLAN.md)'); }],
+    ['an ordering alternative instead of narrowing', (x: any) => { x.options[2].label = 'Persuasion + hierarchy first'; }],
+    ['a non-narrowing skip-mockups alternative', (x: any) => { x.options[2] = { label: 'Skip mockups, all 7', description: 'Run all 7 design passes without generating visual mockups.' }; }],
+    ['a subset label whose description does not narrow', (x: any) => { x.options[2].description = 'Review persuasion and hierarchy first, then remaining passes.'; }],
+    ['a bundled product approval', (x: any) => { x.question += '\nAlso approve the CTA redesign.'; }],
+    ['a second question', (x: any) => { x.question += '\nReady?'; }],
+    ['multi select', (x: any) => { x.multiSelect = true; }],
+  ])('%s is not answered', (_name, mutate) => {
+    const x = q(); mutate(x); expect(pickDesignFocusAll(x)).toBeNull();
+  });
+});
