@@ -1087,8 +1087,9 @@ base merge after the read that leaves the PR's diff alone never voids the record
 whatever files it brought in (GST-1593). A release stamp after the read (a path whose
 change is a stamp under the base policy's stamp rule) always carries the record
 (GST-1689). A docs-only change after the read carries the
-record only when it changes no binary file, adds no numeric claim, touches no
-results, prereg or eval path, and names no money, security, secret or auth topic; any other docs change
+record only when it changes no binary file, adds or modifies no numeric claim
+(unchanged pre-existing numeric tokens kept in exact order within the same diff change block do not count as new claims; currency-bearing lines still count as claims), touches no
+results, prereg or eval path, and names no money, security, secret or auth topic (see [review policy](../../docs/review-policy.md#targeted-pass-on-money-gate-auth-and-secret-code)); any other docs change
 needs the reader again (GST-1195). With `--body`, write also refuses, writing
 nothing, a body that does not carry each line the receipt requires as one line,
 word for word: every `Ruled note: …` line `gstack-approvals rulings` prints

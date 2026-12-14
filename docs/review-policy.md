@@ -843,7 +843,7 @@ is a stamp under the base policy's stamp rule (`stamp_files`, `stamp_paths`, `st
 the version file, manifests, lockfiles and the CHANGELOG re-heading or fragment fold, the rule
 the tree receipt uses) is left out of that change (GST-1689). A docs-only change after the read
 (TODOS.md included) carries the record only
-when it changes no binary file, adds no numeric claim, touches no results, prereg or eval path,
+when it changes no binary file, adds or modifies no numeric claim (unchanged pre-existing numeric tokens kept in exact order within the same diff change block—line-by-line or across a single reflowed prose paragraph—do not count as new claims; currency-bearing lines still count as claims), touches no results, prereg or eval path,
 and names no money, security, secret or auth topic (GST-1195). Every verify
 removes `--targeted-out` before it writes a record, so an earlier run's record never reaches
 Step 19. `write` and `carry` (which rescans the gate at the new head) also

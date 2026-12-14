@@ -68,14 +68,22 @@ function hasDocSecretAddition(workdir: string, fromCommit: string, toCommit: str
   if (!paths.length) return false;
   const r = spawnSync(
     'git',
-    ['--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '-U0', fromCommit, toCommit, '--', ...paths],
+    ['-c', 'core.quotePath=false', '--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', '-U0', fromCommit, toCommit, '--', ...paths],
     { cwd: workdir, encoding: 'utf8', timeout: 30_000, maxBuffer: 16 * 1024 * 1024 },
   );
   if (r.status !== 0) return true;
+  let inHunk = false;
   for (const line of (r.stdout ?? '').split('\n')) {
-    if (!line.startsWith('+') || line.startsWith('+++')) continue;
-    const added = line.slice(1);
-    if (DOC_SECRET_LINE.some(re => re.test(added))) return true;
+    if (line.startsWith('diff --git ')) { inHunk = false; continue; }
+    if (!inHunk) {
+      if (line.startsWith('@@')) inHunk = true;
+      continue;
+    }
+    if (line.startsWith('@@')) continue;
+    if (line.startsWith('+')) {
+      const added = line.slice(1);
+      if (DOC_SECRET_LINE.some(re => re.test(added))) return true;
+    }
   }
   return false;
 }

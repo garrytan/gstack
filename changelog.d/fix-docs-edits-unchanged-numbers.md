@@ -1,0 +1,4 @@
+important: blocker
+
+- **Plain docs edits around unchanged numbers no longer void prior review**: When a post-review docs edit rewords prose on a line that already contained numbers (for example, `` `8/12 EARS ON` `` or `(1.4 s)`), the docs classifier now compares ordered per-block numeric-claim signatures—line-by-line or across a single reflowed prose paragraph—so unchanged numbers stay plain while new, modified, duplicated, swapped, reattributed, currency-bearing, unit/operator/sign/keyword-changed, or cross-hunk-moved numeric claims still trigger review.
+- **Fix diff hunk-body parsing for `++`-prefixed doc lines**: `hasDocSecretAddition()` now tracks `diff --git ` and `@@` hunk boundaries before skipping `+++`/`---` file headers, so an added doc line starting with `++` is scanned for credential-printing commands instead of skipped.

@@ -649,8 +649,10 @@ export function targetedClassesSince(root: string, from: string, head: string, b
   return t.errors.length ? null : t.classes;
 }
 
+const CURRENCY_SYMBOL_RE = /(?:[€£¥₩₹¢]|\$(?![A-Za-z_{]))/;
+const hasCurrencyClaim = (line: string): boolean => CURRENCY_SYMBOL_RE.test(line) && /\d/.test(line);
 function lineHasDocsClaim(line: string): boolean {
-  if (PAID_MONEY_LINE.some(r => r.test(line)) || usdMoney(line)) return true;
+  if (PAID_MONEY_LINE.some(r => r.test(line)) || usdMoney(line) || hasCurrencyClaim(line)) return true;
   const words = tokens(line);
   if (words.some(t => DOCS_CLAIM_WORDS.has(t) || AUTH_PATH_PREFIXES.some(a => t.startsWith(a)))) return true;
   return words.some((w, i) => (w === 'ledger' || w === 'ledgers') && (i === 0 || !(NON_MONEY_LEDGER_QUALIFIERS as readonly string[]).includes(words[i - 1]!)));
@@ -660,8 +662,9 @@ function classifyDocsSlice(c: ReturnType<typeof collectCommit>, paths: readonly 
   if (!paths.every(p => classifyPath(p, c.root) === 'docs') || c.perPath.some(p => p.binary && paths.includes(p.path))) return 'code';
   if (paths.some(p => isMoneyPath(p))) return 'claim';
   const added = Object.fromEntries(paths.map(p => [p, c.added?.[p] ?? []])), removed = Object.fromEntries(paths.map(p => [p, c.removed?.[p] ?? []]));
+  const blocks = c.blocks ? Object.fromEntries(paths.flatMap(p => (c.blocks[p] ? [[p, c.blocks[p]!]] : []))) : undefined;
   if (paths.flatMap(p => [...added[p]!, ...removed[p]!]).some(lineHasDocsClaim)) return 'claim';
-  return platformFits('docs', paths, 0, scanNumbers(added)) && matchRisk({ codePaths: paths, added, removed, scopeAuth: true }).size === 0 ? 'plain' : 'claim';
+  return platformFits('docs', paths, 0, scanNumbers(added, blocks)) && matchRisk({ codePaths: paths, added, removed, scopeAuth: true }).size === 0 ? 'plain' : 'claim';
 }
 /** Classify the PR's own change since `from` (release stamps aside) as `plain` docs, docs `claim`, or `code` (null when unreadable). */
 export interface DocsChange { verdict: 'plain' | 'claim' | 'code'; stamps: readonly string[]; paths: readonly string[] }
@@ -790,7 +793,7 @@ function baseMergedChangelogCommit(root: string, rel: string, baseSha: string, f
   } finally { fs.rmSync(index, { force: true }); }
 }
 /** Words that make a docs line a money, security, secret or auth claim for plainDocsSince (bare `ledger` is handled separately so non-billing review/size/branch ledgers stay plain when no other claim word is present). */
-const DOCS_CLAIM_WORDS = new Set([...MONEY_PATH_TOKENS.filter(w => w !== 'ledger'), ...AUTH_PATH_TOKENS, 'cap', 'caps', 'capped', 'usd', 'dollar', 'dollars', 'paid', 'pay', 'payment', 'payments', 'refund', 'refunds',
+const DOCS_CLAIM_WORDS = new Set([...MONEY_PATH_TOKENS.filter(w => w !== 'ledger'), ...AUTH_PATH_TOKENS, 'cap', 'caps', 'capped', 'usd', 'eur', 'gbp', 'cad', 'aud', 'jpy', 'chf', 'cny', 'inr', 'krw', 'brl', 'mxn', 'sek', 'nok', 'dkk', 'pln', 'sgd', 'hkd', 'nzd', 'zar', 'btc', 'eth', 'usdc', 'usdt', 'dollar', 'dollars', 'euro', 'euros', 'pound', 'pounds', 'cent', 'cents', 'yen', 'rupee', 'rupees', 'yuan', 'franc', 'francs', 'paid', 'pay', 'payment', 'payments', 'refund', 'refunds',
   'secret', 'secrets', 'key', 'keys', 'credential', 'credentials', 'password', 'passwords', 'token', 'tokens', 'security', 'sandbox', 'injection', 'trust', 'redact', 'redaction', 'redactor', 'sanitize', 'sanitizer', 'neutralize', 'neutralizer', 'consent', 'escape', 'csrf', 'xss', 'vulnerability', 'privilege']);
 
 /**
