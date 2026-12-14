@@ -463,6 +463,30 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
         status: 'unavailable', source: 'codex', outside_provider: 'codex', outside_status: 'disabled',
         phase: 'adversarial', completed: false, converged: false, commit_full: h1, tree: t1, findings: [],
       },
+      // Non-executed skipped/disabled stub even with completed:true and source:'none'
+      {
+        skill: 'adversarial-review', via: 'ship', timestamp: '2026-12-14T10:11:00.000Z',
+        status: 'skipped', source: 'none', outside_status: 'disabled',
+        phase: 'adversarial', completed: true, converged: true, commit_full: h1, tree: t1, findings: [],
+      },
+      // Non-executed timeout/error stub
+      {
+        skill: 'adversarial-review', via: 'ship', timestamp: '2026-12-14T10:12:00.000Z',
+        status: 'error', source: 'none', outside_status: 'timeout',
+        phase: 'adversarial', completed: false, converged: false, commit_full: h1, tree: t1, findings: [],
+      },
+      // Non-executed unverified stub
+      {
+        skill: 'adversarial-review', via: 'ship', timestamp: '2026-12-14T10:13:00.000Z',
+        status: 'unverified', source: 'codex', outside_status: 'unverified',
+        phase: 'adversarial', completed: false, converged: false, commit_full: h1, tree: t1, findings: [],
+      },
+      // Size-gated gate:'skipped' stub
+      {
+        skill: 'adversarial-review', via: 'ship', timestamp: '2026-12-14T10:14:00.000Z',
+        status: 'skipped', gate: 'skipped', phase: 'adversarial',
+        completed: true, converged: true, commit_full: h1, tree: t1, findings: [],
+      },
       // Bare non-execution via: 'ship' adversarial-review with no dispatch and no voice execution provenance
       {
         skill: 'adversarial-review', via: 'ship', timestamp: '2026-12-14T10:15:00.000Z',
@@ -630,4 +654,128 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
       expect(stopCheck.blockers).toEqual(['docs/DEVICE_GUIDE.md:20:cap-blocker']);
     }
   }, 90_000);
+
+  test('Negative 4 (review-audit regressions): post-fix Round 2 standalone voice stays 2/2, anonymous open blocker blocks fail-closed at cap without ?::, and non-clean sibling never clears prior stop blockers', () => {
+    // 4a. Post-fix Round 1 (start_wtree=T1 -> end_wtree=T2) + Round 2 standalone adversarial-review on H2/T2 (omitting pass) MUST stay 2/2.
+    const fPostFix = makeFixture('feat/post-fix-r2-voice');
+    const h1 = fPostFix.head();
+    const t1 = fPostFix.tree();
+    expect(fPostFix.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fPostFix.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    const rev2 = fPostFix.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nPost-fix commit H2.\n', 'fix: post-fix');
+    const tNow1 = new Date(Date.now() + 1_000).toISOString();
+    const tNow2 = new Date(Date.now() + 2_000).toISOString();
+    fPostFix.appendLogRows([
+      {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: tNow1,
+        status: 'issues_found', completed: true, converged: false,
+        commit_full: rev2.head, tree: rev2.tree, wtree: rev2.tree,
+        review_binding: { state: 'changed', start_wtree: t1, end_wtree: rev2.tree },
+        findings: [{ fingerprint: 'docs/DEVICE_GUIDE.md:1:r1', severity: 'CRITICAL', blocking: true, action: 'fixed' }],
+      },
+      {
+        skill: 'adversarial-review', via: 'ship', timestamp: tNow2,
+        status: 'issues_found', source: 'outside-voice', outside_provider: 'openai', outside_status: 'completed',
+        phase: 'adversarial', completed: true, converged: false,
+        commit_full: rev2.head, tree: rev2.tree, wtree: rev2.tree,
+        review_binding: { state: 'verified', start_wtree: rev2.tree, end_wtree: rev2.tree },
+        findings: [{ fingerprint: 'docs/DEVICE_GUIDE.md:2:r2-blocker', severity: 'CRITICAL', blocking: true, action: 'open' }],
+      },
+    ]);
+    const pfSum = readBranchRoundSummary(fPostFix.dir, fPostFix.env)!;
+    expect(pfSum.rounds).toBe(2);
+    expect(pfSum.records).toHaveLength(2);
+    expect(pfSum.records.map(r => r.head)).toEqual([h1, rev2.head]);
+    expect(pfSum.records[1]?.blocking_open).toEqual(['docs/DEVICE_GUIDE.md:2:r2-blocker']);
+
+    // 4b. Anonymous (non-file-scoped) open blocking finding on sibling adversarial-review at 2/2 MUST NEVER certify clean or unblock cap-stop (and emits zero ?::).
+    const fAnon = makeFixture('feat/anon-blocker-cap');
+    const ah1 = fAnon.head();
+    const at1 = fAnon.tree();
+    expect(fAnon.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fAnon.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    const anNow1 = new Date(Date.now() + 1_000).toISOString();
+    fAnon.appendLogRows([
+      {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: anNow1,
+        status: 'issues_found', completed: true, converged: false, commit_full: ah1, tree: at1, wtree: at1,
+        review_binding: { state: 'verified', start_wtree: at1, end_wtree: at1 },
+        findings: [{ fingerprint: 'docs/DEVICE_GUIDE.md:1:r1', severity: 'CRITICAL', blocking: true, action: 'fixed' }],
+      },
+    ]);
+    const arev2 = fAnon.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nRound 2 edit.\n', 'fix: r2');
+    expect(fAnon.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fAnon.workDir, 'p2'), '--pass', 'p2', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    const anNow2 = new Date(Date.now() + 2_000).toISOString();
+    const anNow3 = new Date(Date.now() + 3_000).toISOString();
+    fAnon.appendLogRows([
+      {
+        skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', timestamp: anNow2,
+        status: 'clean', completed: true, converged: true, commit_full: arev2.head, tree: arev2.tree, wtree: arev2.tree,
+        review_binding: { state: 'verified', start_wtree: arev2.tree, end_wtree: arev2.tree },
+        findings: [],
+      },
+      {
+        skill: 'adversarial-review', via: 'ship', pass: 2, timestamp: anNow3,
+        status: 'issues_found', source: 'outside-voice', outside_provider: 'openai', outside_status: 'completed',
+        phase: 'adversarial', completed: true, converged: false, commit_full: arev2.head, tree: arev2.tree, wtree: arev2.tree,
+        review_binding: { state: 'verified', start_wtree: arev2.tree, end_wtree: arev2.tree },
+        findings: [{ severity: 'CRITICAL', blocking: true, action: 'open', summary: 'Cross-cutting auth bypass without file path' }],
+      },
+    ]);
+    const anonSum = readBranchRoundSummary(fAnon.dir, fAnon.env)!;
+    expect(anonSum.rounds).toBe(2);
+    expect(anonSum.records[1]?.status).toBe('issues_found');
+    expect(anonSum.records[1]?.unlocated_blocking).toBe(true);
+    expect(anonSum.records[1]?.blocking_open).toEqual([]);
+    expect(anonSum.unresolved_blockers).toEqual([]);
+    expect(anonSum.evidence.valid).toBe(false);
+    expect(unresolvedCapStopAt(fAnon.dir, fAnon.env, { head: arev2.head, tree: arev2.tree }).blocked).toBe(true);
+    recordCapRefusal(fAnon.dir, fAnon.env, { reason: 'PR_ROUND_CAP' });
+    expect(unresolvedCapStopAt(fAnon.dir, fAnon.env, { head: arev2.head, tree: arev2.tree }).blocked).toBe(true);
+
+    // 4c. A later Step 9 clean + Step 11 blocking round MUST NOT clear prior stop blockers on the same revision.
+    const fStop = makeFixture('feat/stop-not-cleared-by-voice-blocker');
+    const sh1 = fStop.head();
+    const st1 = fStop.tree();
+    expect(fStop.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fStop.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    const stopLoc = branchRoundsPath(fStop.dir, fStop.env);
+    const stopLedger = JSON.parse(fs.readFileSync(stopLoc.file, 'utf8'));
+    stopLedger.stops.push({
+      at: new Date(Date.now() + 500).toISOString(),
+      head: sh1,
+      tree: st1,
+      rounds: 1,
+      cap: 2,
+      reason: 'review stop',
+      unresolved_blockers: ['docs/DEVICE_GUIDE.md:1:old-stop-blocker'],
+      evidence_paths: [stopLoc.reviewLog],
+      source: 'stop',
+    });
+    fs.writeFileSync(stopLoc.file, JSON.stringify(stopLedger, null, 2) + '\n');
+    const stNow1 = new Date(Date.now() + 1_500).toISOString();
+    const stNow2 = new Date(Date.now() + 2_000).toISOString();
+    fStop.appendLogRows([
+      {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: stNow1,
+        status: 'clean', completed: true, converged: true, commit_full: sh1, tree: st1, wtree: st1,
+        review_binding: { state: 'verified', start_wtree: st1, end_wtree: st1 },
+        findings: [],
+      },
+      {
+        skill: 'adversarial-review', via: 'ship', pass: 1, timestamp: stNow2,
+        status: 'issues_found', source: 'outside-voice', outside_provider: 'openai', outside_status: 'completed',
+        phase: 'adversarial', completed: true, converged: false, commit_full: sh1, tree: st1, wtree: st1,
+        review_binding: { state: 'verified', start_wtree: st1, end_wtree: st1 },
+        findings: [{ fingerprint: 'docs/DEVICE_GUIDE.md:2:new-voice-blocker', severity: 'CRITICAL', blocking: true, action: 'open' }],
+      },
+    ]);
+    const stopSum = readBranchRoundSummary(fStop.dir, fStop.env)!;
+    expect(stopSum.unresolved_blockers).toEqual([
+      'docs/DEVICE_GUIDE.md:1:old-stop-blocker',
+      'docs/DEVICE_GUIDE.md:2:new-voice-blocker',
+    ]);
+    const stopCheck2 = unresolvedCapStopAt(fStop.dir, fStop.env, { head: sh1, tree: st1 });
+    expect(stopCheck2.blocked).toBe(true);
+    if (stopCheck2.blocked) {
+      expect(stopCheck2.blockers).toEqual(['docs/DEVICE_GUIDE.md:1:old-stop-blocker']);
+    }
+  }, 120_000);
 });

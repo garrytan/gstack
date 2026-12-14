@@ -58,6 +58,15 @@ export function rowHasOpenBlockingFinding(row: Record<string, any>): boolean {
   return false;
 }
 
+export function rowHasAnonymousOpenBlocker(row: Record<string, any>): boolean {
+  for (const f of Array.isArray(row.findings) ? row.findings : []) {
+    if (!f || typeof f !== 'object' || !findingBlocks(f)) continue;
+    const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
+    if ((!act || act === 'open') && !findingId(f)) return true;
+  }
+  return false;
+}
+
 export function classifyReviewLogRowStatus(
   row: Record<string, any>,
   open: readonly string[],
@@ -166,26 +175,31 @@ const rowTreeKey = (r: Record<string, any>): string => {
   return '';
 };
 
-const NON_EXECUTED_VOICE_STATUS = new Set(['unavailable', 'disabled', 'skipped']);
+const NON_EXECUTED_VOICE_STATUS = new Set([
+  'unavailable', 'disabled', 'skipped', 'unverified', 'error', 'failed',
+  'timeout', 'timed_out', 'off', 'not_run', 'not-run', 'aborted',
+  'cancelled', 'canceled', 'pending', 'in_progress', 'started', 'none',
+]);
+const COMPLETED_VOICE_STATUS = new Set(['clean', 'passed', 'issues_found']);
 
 function hasExecutedShipVoiceProvenance(r: Record<string, any>): boolean {
   const outsideStatus = typeof r.outside_status === 'string' ? r.outside_status.trim().toLowerCase() : '';
   const rawStatus = typeof r.status === 'string' ? r.status.trim().toLowerCase() : '';
+  const rawSource = typeof r.source === 'string' ? r.source.trim().toLowerCase() : '';
+  const rawProvider = typeof r.outside_provider === 'string' ? r.outside_provider.trim().toLowerCase() : '';
+  const rawGate = typeof r.gate === 'string' ? r.gate.trim().toLowerCase() : '';
   const hasFindings = Array.isArray(r.findings) && r.findings.length > 0;
-  if (
-    r.completed !== true
-    && outsideStatus !== 'completed'
-    && (NON_EXECUTED_VOICE_STATUS.has(outsideStatus) || NON_EXECUTED_VOICE_STATUS.has(rawStatus))
-    && !hasFindings
-  ) {
-    return false;
+  if (!hasFindings && outsideStatus !== 'completed') {
+    if (NON_EXECUTED_VOICE_STATUS.has(rawStatus) || NON_EXECUTED_VOICE_STATUS.has(outsideStatus)) return false;
+    if (rawGate === 'skipped') return false;
+    if (r.completed !== true && !COMPLETED_VOICE_STATUS.has(rawStatus)) return false;
   }
-  const hasProviderOrSource = (typeof r.source === 'string' && r.source.trim().length > 0)
-    || (typeof r.outside_provider === 'string' && r.outside_provider.trim().length > 0)
+  const hasProviderOrSource = (rawSource.length > 0 && rawSource !== 'none')
+    || (rawProvider.length > 0 && rawProvider !== 'none')
     || outsideStatus === 'completed';
   const hasPhase = typeof r.phase === 'string' && /^(?:adversarial|edge-case|structured)$/i.test(r.phase.trim());
   const hasPass = typeof r.pass === 'number' && Number.isInteger(r.pass) && r.pass > 0;
-  const hasStep11Meta = (typeof r.gate === 'string' && r.gate.trim().length > 0)
+  const hasStep11Meta = (rawGate.length > 0 && rawGate !== 'skipped')
     || (typeof r.tier === 'string' && r.tier.trim().length > 0);
   const hasAttributedFinding = Array.isArray(r.findings) && r.findings.some(
     (f: unknown) => !!f && typeof f === 'object' && !Array.isArray(f) && (
@@ -290,6 +304,7 @@ export function readShipReviewRows(
   // into that round instead of adding a synthetic second round; standalone executed Step 11 rounds count once per commit/tree.
   const coveringList = [...coveringReviews.values()];
   const mergedVoiceBlockers = new Map<string, Set<string>>();
+  const mergedVoiceAnonBlocking = new Set<string>();
   const voiceGroups = new Map<string, Record<string, any>[]>();
   for (const v of voiceRows) {
     const cov = (v.pass !== undefined
@@ -313,6 +328,7 @@ export function readShipReviewRows(
         for (const b of openVoice) set.add(b);
         mergedVoiceBlockers.set(cov.key, set);
       }
+      if (rowHasAnonymousOpenBlocker(v.row)) mergedVoiceAnonBlocking.add(cov.key);
       continue;
     }
     if (!v.standaloneEligible) continue;
@@ -330,7 +346,10 @@ export function readShipReviewRows(
   const out: Record<string, any>[] = [];
   for (const [key, revRow] of deduped.entries()) {
     const extra = mergedVoiceBlockers.get(key);
-    out.push(extra?.size ? { ...revRow, _voice_blocking_open: [...extra] } : revRow);
+    const hasAnon = mergedVoiceAnonBlocking.has(key);
+    out.push(extra?.size || hasAnon
+      ? { ...revRow, ...(extra?.size ? { _voice_blocking_open: [...extra] } : {}), ...(hasAnon ? { _voice_unlocated_blocking: true } : {}) }
+      : revRow);
   }
   for (const group of voiceGroups.values()) {
     const latest = group.at(-1)!;
@@ -409,6 +428,29 @@ export function readVoiceOpenBlockersAt(
     for (const b of rowOpenBlockers(r)) out.add(b);
   }
   return [...out];
+}
+
+export function hasUnlocatedVoiceBlockerAt(
+  reviewLogPath: string,
+  rev: { head: string; tree: string },
+  resolveCommitFn: (commit: string) => { head: string; tree: string },
+): boolean {
+  if (!fs.existsSync(reviewLogPath)) return false;
+  let text = '';
+  try { text = fs.readFileSync(reviewLogPath, 'utf8'); } catch { return false; }
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    let r: Record<string, any>;
+    try { r = JSON.parse(line); } catch { continue; }
+    if (!r || typeof r !== 'object' || Array.isArray(r) || r.via !== 'ship' || !VOICE_START_SKILLS.has(String(r.skill ?? ''))) continue;
+    const rawCommit = typeof r.commit_full === 'string' && SHA40_RE.test(r.commit_full) ? r.commit_full : String(r.commit ?? '');
+    if (!rawCommit) continue;
+    const { head, tree } = resolveCommitFn(rawCommit);
+    const rowTree = typeof r.tree === 'string' && SHA40_RE.test(r.tree) ? r.tree.toLowerCase() : tree;
+    if (head !== rev.head || rowTree !== rev.tree) continue;
+    if (rowHasAnonymousOpenBlocker(r)) return true;
+  }
+  return false;
 }
 
 export function readManifestMeta(manifestFile?: string): ManifestStartMeta | null {
