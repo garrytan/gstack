@@ -145,6 +145,7 @@ export interface BroadAuditRecord {
   audit_id: string;
   status: DocsResult['status'];
   recorded_at: string;
+  result_file?: string;
 }
 
 export interface BroadAuditState {
@@ -213,7 +214,7 @@ export function docsVerifyPrompt(
     `BROAD AUDIT CAP (1 PASS): Broad Step 14.5 audit ${prior.audit_id} (status=${prior.status}) already completed the single broad documentation pass for this PR/ship cycle.`,
     'Do NOT run another broad documentation sweep. Do NOT inspect or edit untouched documentation files, expand scope beyond the listed paths/findings, open unrelated wording or style nits, or recursively audit review-process/docs-audit follow-up prose.',
     '',
-    'Prefix gstack-skill-start with `GSTACK_SESSION_KIND=spawned `. Report its actual `SESSION_KIND: spawned` echo. In read-only mode, make zero file edits; in edit mode, edit only the listed paths if strictly required to resolve the named findings.',
+    'Start document-release in spawned mode per Step 14.5 and report its actual `SESSION_KIND: spawned` echo. In read-only mode, make zero file edits; in edit mode, edit only the listed paths if strictly required to resolve the named findings.',
     '',
     'Target paths (verify ONLY these changed paths):',
     ...cleaned.map(p => `- ${p}`),

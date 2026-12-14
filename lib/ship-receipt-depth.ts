@@ -26,7 +26,7 @@ import { EMPTY_LIST_SHA256, recordedList, reviewExclude, type ActiveExclusion, t
 import { SHIP_POLICY_PATH, isUnavailable } from './ship-policy';
 import { loadPolicyAt } from './ship-policy-at';
 import { classifyPath, depthOfCommitInput, gateScanNeeded, platformFits, scanNumbers, type Depth } from './review-depth';
-import { AUTH_PATH_PREFIXES, AUTH_PATH_TOKENS, MONEY_PATH_TOKENS, NON_MONEY_LEDGER_QUALIFIERS, matchRisk, type RiskClass } from './review-risk';
+import { AUTH_PATH_PREFIXES, AUTH_PATH_TOKENS, MONEY_PATH_TOKENS, NON_MONEY_LEDGER_QUALIFIERS, PAID_MONEY_LINE, isMoneyPath, matchRisk, tokens, usdMoney, type RiskClass } from './review-risk';
 import { platformReviewAt } from './review-platform';
 import { reviewPolicy, type ReviewPolicy } from './ship-policy-review';
 import { TARGETED_CLASSES, classList, targetedClasses, type TargetedClass } from './review-targeted';
@@ -650,13 +650,15 @@ export function targetedClassesSince(root: string, from: string, head: string, b
 }
 
 function lineHasDocsClaim(line: string): boolean {
-  const words = line.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  if (PAID_MONEY_LINE.some(r => r.test(line)) || usdMoney(line)) return true;
+  const words = tokens(line);
   if (words.some(t => DOCS_CLAIM_WORDS.has(t) || AUTH_PATH_PREFIXES.some(a => t.startsWith(a)))) return true;
-  return words.includes('ledger') && !words.some(t => (NON_MONEY_LEDGER_QUALIFIERS as readonly string[]).includes(t));
+  return words.some((w, i) => (w === 'ledger' || w === 'ledgers') && (i === 0 || !(NON_MONEY_LEDGER_QUALIFIERS as readonly string[]).includes(words[i - 1]!)));
 }
 function classifyDocsSlice(c: ReturnType<typeof collectCommit>, paths: readonly string[]): DocsChange['verdict'] {
   if (!paths.length) return 'plain';
   if (!paths.every(p => classifyPath(p, c.root) === 'docs') || c.perPath.some(p => p.binary && paths.includes(p.path))) return 'code';
+  if (paths.some(p => isMoneyPath(p))) return 'claim';
   const added = Object.fromEntries(paths.map(p => [p, c.added?.[p] ?? []])), removed = Object.fromEntries(paths.map(p => [p, c.removed?.[p] ?? []]));
   if (paths.flatMap(p => [...added[p]!, ...removed[p]!]).some(lineHasDocsClaim)) return 'claim';
   return platformFits('docs', paths, 0, scanNumbers(added)) && matchRisk({ codePaths: paths, added, removed, scopeAuth: true }).size === 0 ? 'plain' : 'claim';

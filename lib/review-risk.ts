@@ -36,7 +36,7 @@ export const MONEY_PAIRS: readonly (readonly [string, readonly string[]])[] = [
 const SPEND_BIND = ['reserve', 'reserves', 'reserved', 'reservation', 'reservations', 'bind', 'binds', 'lease', 'leases', 'leased', 'settle', 'settles', 'settled'];
 const SPEND_OF = ['ledger', 'ledgers', 'spend', 'budget', 'budgets', 'usd', 'cost', 'costs', 'credits', 'billing', 'cap', 'caps'];
 export const SPEND_PAIRS: readonly (readonly [string, readonly string[]])[] = [...SPEND_BIND.map(w => [w, SPEND_OF] as const), ['cap', ['spend', 'usd', 'budget', 'cost', 'costs']]];
-export const PROSE_PATH = /\.(md|mdx|markdown|txt|rst|adoc|tmpl)$/i;
+export const PROSE_PATH = /\.(?:md|mdx|markdown|txt|rst|adoc)(?:\.tmpl)?$/i;
 /** Identifiers ending in _usd or Usd: money unless the line only reads or reports a cost (usdMoney). */
 export const MONEY_USD = [/\b[A-Za-z0-9_]*_usd\b/i, /\b[a-z][A-Za-z0-9]*Usd\b/];
 const MONEY_USD_ALL = MONEY_USD.map(r => new RegExp(r.source, r.flags + 'g'));
@@ -251,10 +251,34 @@ export const hashManifest = (lines: readonly string[]) => lines.some(l => l.trim
 /** Whether a path or line's tokens name money: a metering or charge word (a cost word too, for a path), or a pair. */
 const pairs = (t: readonly string[], list: typeof MONEY_PAIRS) => list.some(([w, beside]) => t.includes(w) && t.some(x => beside.includes(x)));
 const namesMoney = (t: readonly string[], words: readonly string[]) => t.some(x => words.includes(x)) || pairs(t, MONEY_PAIRS);
-/** Whether a non-prose path's tokens name a money/billing path (bare `ledger` still counts unless qualified as a non-billing ledger with no direct money token). */
-export const isMoneyPath = (t: readonly string[]) =>
-  namesMoney(t, MONEY_PATH_DIRECT_TOKENS)
-  || (t.includes('ledger') && !t.some(x => (NON_MONEY_LEDGER_QUALIFIERS as readonly string[]).includes(x)));
+const hasNonBillingLedgerQualifierBefore = (words: readonly string[], idx: number) =>
+  idx > 0 && (NON_MONEY_LEDGER_QUALIFIERS as readonly string[]).includes(words[idx - 1]!);
+/** Whether a non-prose path names a money/billing path (bare `ledger` counts unless preceded in the same path segment by a non-billing qualifier with no direct money token). */
+export function isMoneyPath(p: string | readonly string[]): boolean {
+  if (typeof p !== 'string') {
+    if (namesMoney(p, MONEY_PATH_DIRECT_TOKENS)) return true;
+    return p.some((w, i) => (w === 'ledger' || w === 'ledgers') && !hasNonBillingLedgerQualifierBefore(p, i));
+  }
+  if (namesMoney(tokens(p), MONEY_PATH_DIRECT_TOKENS)) return true;
+  for (const seg of p.split(/[\\/]/)) {
+    const st = tokens(seg);
+    if (st.some((w, i) => (w === 'ledger' || w === 'ledgers') && !hasNonBillingLedgerQualifierBefore(st, i))) return true;
+  }
+  return false;
+}
+const FINANCIAL_WORDS = [...MONEY_PATH_DIRECT_TOKENS, 'usd', 'dollar', 'dollars', 'paid', 'payment', 'payments', 'refund', 'refunds', 'payout', 'payouts', 'amount', 'bill'];
+const NON_BILLING_REVIEW_FILES = ['round', 'rounds', 'history', 'plan', 'scope', 'dispatch', 'receipt', 'exclude', 'depth', 'risk', 'targeted', 'ledger', 'ledgers'];
+/** A `cap` + `ledger` line counts as money unless the line or file basename specifically names a non-billing review/round/size ledger with no financial word (GST-6852). */
+function isLedgerCapMoney(p: string, lineTokens: readonly string[]): boolean {
+  if (!lineTokens.some(w => w === 'cap' || w === 'caps') || !lineTokens.some(w => w === 'ledger' || w === 'ledgers')) return false;
+  if (namesMoney(lineTokens, FINANCIAL_WORDS) || namesMoney(tokens(p), FINANCIAL_WORDS)) return true;
+  const ledgerIndices = lineTokens.flatMap((w, i) => (w === 'ledger' || w === 'ledgers') ? [i] : []);
+  if (ledgerIndices.every(i => hasNonBillingLedgerQualifierBefore(lineTokens, i))) return false;
+  const baseTokens = tokens(p.split(/[\\/]/).pop() ?? p);
+  const nonBillingLedgerFile = baseTokens.some((w, i) => (w === 'ledger' || w === 'ledgers') && hasNonBillingLedgerQualifierBefore(baseTokens, i));
+  const reviewPlumbingFile = baseTokens.includes('review') && baseTokens.some(w => NON_BILLING_REVIEW_FILES.includes(w));
+  return !(nonBillingLedgerFile || reviewPlumbingFile);
+}
 
 /** A hash of the patterns that decide the risk classes, not of this file's bytes; lib/review-depth.ts folds it into DEPTH_RULES. */
 export const RISK_RULES = createHash('sha256').update(JSON.stringify({
@@ -298,7 +322,7 @@ export function matchRisk(i: RiskInput): Map<RiskClass, string> {
     else if (!i.scopeAuth && t.some(x => AUTH_SECURITY_FALLBACK_TOKENS.includes(x) || AUTH_PATH_PREFIXES.some(a => x.startsWith(a)))) hit('security', 'auth/permission path: ' + p);
     if (secretPath(p, exe ? [] : [...(i.added?.[p] ?? []), ...(i.removed?.[p] ?? [])])) hit('secret', 'secret path: ' + p);
     const money = !(i.dataPaths?.includes(p) && RESULTS_TREE.test(p));
-    if (!prose && money && isMoneyPath(t)) hit('money', 'money path: ' + p);
+    if (!prose && !stats && money && isMoneyPath(p)) hit('money', 'money path: ' + p);
     if (t.some(x => SECURITY_PATH_TOKENS.includes(x))) hit('security', 'security path: ' + p);
     if (t.some(x => DATA_PATH_TOKENS.includes(x))) hit('data', 'data path: ' + p);
     if (!config && t.some(x => EVAL_PATH_TOKENS.includes(x))) hit('eval', 'eval scorer path: ' + p);
@@ -311,7 +335,8 @@ export function matchRisk(i: RiskInput): Map<RiskClass, string> {
       if (!why.has('secret') && !why.has('security') && TOKEN_SECRET_LINE.some(r => r.test(line))) hit('security', 'credential/auth-header line: ' + p);
       if (!why.has('money') && pathOnly && (PAID_MONEY_LINE.some(r => r.test(line)) || (!PRICE_KEY_EXEMPT.test(p) && MONEY_USD.some(r => r.test(line)) && PRICE_USD_KEY.test(line)))) hit('money', 'spend cap, paid call or price key: ' + p);
       if (pathOnly) continue;
-      if (!prose && !why.has('money') && (PAID_MONEY_LINE.some(r => r.test(line)) || (money && (usdMoney(line) || namesMoney(tokens(line), MONEY_LINE_TOKENS) || pairs(tokens(line), SPEND_PAIRS))))) hit('money', 'money line: ' + p);
+      const lt = tokens(line);
+      if (!prose && !why.has('money') && (PAID_MONEY_LINE.some(r => r.test(line)) || (money && (usdMoney(line) || namesMoney(lt, MONEY_LINE_TOKENS) || pairs(lt, SPEND_PAIRS) || isLedgerCapMoney(p, lt))))) hit('money', 'money line: ' + p);
       if (!why.has('security') && SECURITY_LINE.some(r => r.test(line))) hit('security', 'security line: ' + p);
       if (!why.has('data') && DATA_LINE.some(r => r.test(line))) hit('data', 'data line: ' + p);
       if (swift && !why.has('security') && SWIFT_SECURITY_LINE.some(r => r.test(line))) hit('security', 'Swift permission request: ' + p);

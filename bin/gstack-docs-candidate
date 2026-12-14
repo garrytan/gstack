@@ -5,12 +5,12 @@
  * Usage (run inside the repository):
  *   gstack-docs-candidate snapshot --out <candidate.json> --audit-id <id> --mode edit|read-only
  *                                  --base <rev> [--select <path>]... [--docs <path>[,<path>...]]... [--exception <docs-audit.json>]
- *                                  [--verify-of <prior-result.json>]
+ *                                  [--verify-of <prior-result.json>] [--broad-cap <broad-cap.json|auto>]
  *                                  [--run <id>] [--pre <prepare.json> [--carry <earlier-post.json>] [--carry-stopped <stopped-prepare.json>]]
  *   gstack-docs-candidate compare <candidate.json>
  *   gstack-docs-candidate attempt <child-output> --state <attempts.json>
- *   gstack-docs-candidate broad-cap --state <broad-cap.json> --kind broad|verify [--record <result.json>]
- *   gstack-docs-candidate result <child-output> --audit-id <id> --out-dir <record dir> [--repair-of <first child-output>]
+ *   gstack-docs-candidate broad-cap [--state <broad-cap.json|auto>] --kind broad|verify [--record <result.json>]
+ *   gstack-docs-candidate result <child-output> --audit-id <id> --out-dir <record dir> [--repair-of <first child-output>] [--broad-cap <broad-cap.json|auto>] [--verify]
  *   gstack-docs-candidate repair-prompt <child-output> --audit-id <id>
  *   gstack-docs-candidate verify-prompt <prior-result.json> --audit-id <id> --paths <p1>[,<p2>...] [--mode edit|read-only] [--branch <b>] [--base <sha>] [--candidate <path>]
  *   gstack-docs-candidate [snapshot|compare|broad-cap|verify-prompt] --help
@@ -74,14 +74,16 @@
  */
 import { spawnSync } from '../lib/spawn-sync';
 import { isWtreeCachePath } from '../lib/wtree-cache';
+import { createHash } from 'node:crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { baseContainsHead } from '../lib/default-base';
 import { baseArg } from '../lib/gate-diff/git';
 import { resultLine } from '../lib/result-codes';
-import { admitBroadAudit, checkDocsRepair, checkDocsResult, docsRepairPrompt, docsRetryNote, docsVerifyPrompt, parseDocsResultFile, type BroadAuditState, type DocsResultCheck } from '../lib/ship-docs-result';
+import { admitBroadAudit, checkDocsRepair, checkDocsResult, docsRepairPrompt, docsRetryNote, docsVerifyPrompt, parseDocsResultFile, type BroadAuditState, type DocsResult, type DocsResultCheck } from '../lib/ship-docs-result';
 import { parseReceiptDocs, sameRun, type ReceiptDocs } from '../lib/ship-receipt-docs';
+import { resolveStateRoot } from '../lib/state-root';
 
 function git(args: string[]): string {
   const r = spawnSync('git', args, { encoding: 'utf8', env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }, maxBuffer: 256 * 1024 * 1024 });
@@ -162,11 +164,11 @@ function one(args: string[], name: string): string {
   return values[0]!;
 }
 
-const USAGE = `usage: gstack-docs-candidate snapshot --out <candidate.json> --audit-id <id> --mode edit|read-only --base <rev> [--select <path>]... [--docs <path>[,<path>...]]... [--exception <docs-audit.json>] [--verify-of <prior-result.json>] [--run <id>] [--pre <prepare.json> [--carry <earlier-post.json>] [--carry-stopped <stopped-prepare.json>]]
+const USAGE = `usage: gstack-docs-candidate snapshot --out <candidate.json> --audit-id <id> --mode edit|read-only --base <rev> [--select <path>]... [--docs <path>[,<path>...]]... [--exception <docs-audit.json>] [--verify-of <prior-result.json>] [--broad-cap <broad-cap.json|auto>] [--run <id>] [--pre <prepare.json> [--carry <earlier-post.json>] [--carry-stopped <stopped-prepare.json>]]
        gstack-docs-candidate compare <candidate.json>
        gstack-docs-candidate attempt <child-output> --state <attempts.json>
-       gstack-docs-candidate broad-cap --state <broad-cap.json> --kind broad|verify [--record <result.json>]
-       gstack-docs-candidate result <child-output> --audit-id <id> --out-dir <record dir> [--repair-of <first child-output>]
+       gstack-docs-candidate broad-cap [--state <broad-cap.json|auto>] --kind broad|verify [--record <result.json>]
+       gstack-docs-candidate result <child-output> --audit-id <id> --out-dir <record dir> [--repair-of <first child-output>] [--broad-cap <broad-cap.json|auto>] [--verify]
        gstack-docs-candidate repair-prompt <child-output> --audit-id <id>
        gstack-docs-candidate verify-prompt <prior-result.json> --audit-id <id> --paths <p1>[,<p2>...] [--mode edit|read-only] [--branch <b>] [--base <sha>] [--candidate <path>]`;
 
@@ -455,6 +457,104 @@ function recordProblems(record: any): string[] {
   return problems;
 }
 
+/** Pure, read-only persistent per-repo+branch broad-audit cap path under gstack's state root (never touches .git or slug-cache). */
+function defaultBroadCapPath(cwd: string): string | null {
+  const topR = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', env: gitEnv(), timeout: 10_000 });
+  if (topR.status !== 0 || !topR.stdout.trim()) return null;
+  const top = fs.realpathSync(topR.stdout.trim());
+  const headR = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'HEAD'], { cwd: top, encoding: 'utf8', env: gitEnv(), timeout: 10_000 });
+  if (headR.status !== 0 || !headR.stdout.trim()) return null;
+  const head = headR.stdout.trim();
+  const branchR = spawnSync('git', ['branch', '--show-current'], { cwd: top, encoding: 'utf8', env: gitEnv(), timeout: 10_000 });
+  const branch = branchR.status === 0 ? branchR.stdout.trim() : '';
+  const remoteR = spawnSync('git', ['remote', 'get-url', 'origin'], { cwd: top, encoding: 'utf8', env: gitEnv(), timeout: 10_000 });
+  const basis = remoteR.status === 0 && remoteR.stdout.trim() ? remoteR.stdout.trim() : top;
+  const repoLabel = path.basename(top).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 40) || 'repo';
+  const repoKey = `${repoLabel}-${createHash('sha256').update(basis).digest('hex').slice(0, 16)}`;
+  const branchBasis = branch || `detached-${head.slice(0, 12)}`;
+  const branchLabel = branchBasis.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 48) || 'branch';
+  const branchKey = `${branchLabel}-${createHash('sha256').update(branchBasis).digest('hex').slice(0, 12)}`;
+  return path.join(resolveStateRoot(), 'docs-broad-cap', repoKey, `${branchKey}.json`);
+}
+
+function readBroadCapState(stateFile: string): BroadAuditState | null {
+  if (!fs.existsSync(stateFile)) return null;
+  let raw: unknown;
+  try { raw = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { raw = null; }
+  const b = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>).broad_completed : undefined;
+  if (b && typeof b === 'object' && !Array.isArray(b) && typeof (b as any).audit_id === 'string' && ['updated', 'current', 'blocked'].includes((b as any).status) && typeof (b as any).recorded_at === 'string') {
+    const rf = typeof (b as any).result_file === 'string' ? (b as any).result_file : undefined;
+    return { schema_version: 1, broad_completed: { audit_id: (b as any).audit_id, status: (b as any).status, recorded_at: (b as any).recorded_at, ...(rf ? { result_file: rf } : {}) } };
+  }
+  return { schema_version: 1, broad_completed: { audit_id: '(unreadable-state)', status: 'blocked', recorded_at: '' } };
+}
+
+function recordBroadCapState(stateFile: string, res: DocsResult, resultFile?: string): string {
+  const cur = readBroadCapState(stateFile);
+  if (cur?.broad_completed) {
+    return `DOCS_BROAD_CAP: already-recorded audit_id=${cur.broad_completed.audit_id} status=${cur.broad_completed.status} (1/1 broad audit used; follow-ups must use bounded direct verification)`;
+  }
+  const next: BroadAuditState = {
+    schema_version: 1,
+    broad_completed: { audit_id: res.audit_id, status: res.status, recorded_at: new Date().toISOString(), ...(resultFile ? { result_file: path.resolve(resultFile) } : {}) },
+  };
+  fs.mkdirSync(path.dirname(stateFile), { recursive: true, mode: 0o700 });
+  try { fs.writeFileSync(stateFile, JSON.stringify(next, null, 2) + '\n', { mode: 0o600, flag: 'wx' }); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+  }
+  return `DOCS_BROAD_CAP: recorded audit_id=${res.audit_id} status=${res.status} (1/1 broad audit used; follow-ups must use bounded direct verification)`;
+}
+
+function runBroadCap(args: string[]): void {
+  const known = new Set(['--state', '--kind', '--record']);
+  if (args.length % 2 !== 0) throw new Error('broad-cap requires [--state <broad-cap.json|auto>] --kind broad|verify [--record <result.json>]');
+  for (let i = 0; i < args.length; i += 2) if (!known.has(args[i]!)) throw new Error(`unknown argument: ${args[i]}`);
+  const stateArg = optional(args, '--state');
+  const stateFile = stateArg && stateArg !== 'auto' ? path.resolve(stateArg) : defaultBroadCapPath(process.cwd());
+  if (!stateFile) throw new Error('broad-cap without --state must run inside a git repository with a commit');
+  const kind = one(args, '--kind');
+  if (kind !== 'broad' && kind !== 'verify') throw new Error('--kind must be broad or verify');
+  const recordFile = optional(args, '--record');
+  if (recordFile !== undefined) {
+    if (kind !== 'broad') throw new Error('--record requires --kind broad (only completed broad audits consume the 1-pass broad cap)');
+    const absRecord = path.resolve(recordFile);
+    const parsed = parseDocsResultFile(fs.readFileSync(absRecord, 'utf8'), repoFile());
+    if (!parsed.ok) throw new Error(`--record ${recordFile}: ${parsed.problems.join('; ')}`);
+    console.log(recordBroadCapState(stateFile, parsed.result, absRecord));
+    return;
+  }
+  const verdict = admitBroadAudit(readBroadCapState(stateFile), kind);
+  if (!verdict.allowed) {
+    console.log(`DOCS_BROAD_CAP: refused kind=broad (${verdict.code}: ${verdict.reason})`);
+    if (verdict.prior.result_file) console.log(`PRIOR_RESULT: ${verdict.prior.result_file}`);
+    process.exit(3);
+  }
+  console.log(verdict.prior
+    ? `DOCS_BROAD_CAP: allow kind=${kind} (prior=${verdict.prior.audit_id}; bounded direct verification only)`
+    : `DOCS_BROAD_CAP: allow kind=${kind} (0/1 broad audit used)`);
+}
+
+function runVerifyPrompt(args: string[]): void {
+  const [file, ...rest] = args;
+  if (!file || file.startsWith('--')) throw new Error('verify-prompt takes the prior <audit-id>-result.json file, then --audit-id <id> --paths <p1>[,<p2>...]');
+  const known = new Set(['--audit-id', '--paths', '--mode', '--branch', '--base', '--candidate']);
+  if (rest.length % 2 !== 0) throw new Error('verify-prompt flags must be --flag <value> pairs');
+  for (let i = 0; i < rest.length; i += 2) if (!known.has(rest[i]!)) throw new Error(`unknown argument: ${rest[i]}`);
+  const auditId = auditIdArg(rest);
+  const modeRaw = optional(rest, '--mode');
+  if (modeRaw !== undefined && modeRaw !== 'edit' && modeRaw !== 'read-only') throw new Error('--mode must be edit or read-only');
+  const rawPaths = flag(rest, '--paths').flatMap(v => v.split(',').map(s => s.trim()).filter(Boolean));
+  const parsed = parseDocsResultFile(fs.readFileSync(path.resolve(file), 'utf8'), repoFile());
+  if (!parsed.ok) throw new Error(`${file} is not a valid docs-audit result JSON: ${parsed.problems.join('; ')}`);
+  process.stdout.write(docsVerifyPrompt(parsed.result, auditId, rawPaths, {
+    mode: modeRaw as 'edit' | 'read-only' | undefined,
+    branch: optional(rest, '--branch'),
+    base: optional(rest, '--base'),
+    candidate: optional(rest, '--candidate'),
+    isFile: repoFile(),
+  }));
+}
+
 function main(argv: string[]): void {
   const [command, ...args] = argv;
   const topHelp = (command === '--help' || command === '-h') && !args.length;
@@ -464,7 +564,7 @@ function main(argv: string[]): void {
     return;
   }
   if (command === 'snapshot') {
-    const known = new Set(['--out', '--audit-id', '--mode', '--base', '--select', '--docs', '--exception', '--verify-of', '--run', '--pre', '--carry', '--carry-stopped']);
+    const known = new Set(['--out', '--audit-id', '--mode', '--base', '--select', '--docs', '--exception', '--verify-of', '--broad-cap', '--run', '--pre', '--carry', '--carry-stopped']);
     for (let i = 0; i < args.length; i += 2) if (!known.has(args[i]!)) throw new Error(`unknown argument: ${args[i]}`);
     const out = path.resolve(one(args, '--out'));
     if (!fs.statSync(path.dirname(out), { throwIfNoEntry: false })?.isDirectory()) throw new Error(resultLine('snapshot', 'DOCS_RUN_FOLDER_MISSING', `${path.dirname(out)} does not exist yet; this Prepare snapshot read nothing and launched no audit, so it spends no attempt`));
@@ -479,12 +579,26 @@ function main(argv: string[]): void {
     const exception = exceptionFile === undefined ? undefined : acceptedException(exceptionFile);
     const verifyOfRaw = optional(args, '--verify-of');
     const verifyOfFile = verifyOfRaw === undefined ? undefined : path.resolve(verifyOfRaw);
+    const broadCapOpt = optional(args, '--broad-cap');
     const [preFile, carryFile, stoppedFile] = ['--pre', '--carry', '--carry-stopped'].map(name => { const v = optional(args, name); return v === undefined ? undefined : path.resolve(v); });
-    let verifyMeta: { audit_kind: 'verify'; verify_of: string } | undefined;
+    if (preFile === undefined && verifyOfFile === undefined && exception === undefined) {
+      const capFile = broadCapOpt && broadCapOpt !== 'auto' ? path.resolve(broadCapOpt) : defaultBroadCapPath(top);
+      if (capFile) {
+        const verdict = admitBroadAudit(readBroadCapState(capFile), 'broad');
+        if (!verdict.allowed) {
+          console.log(`DOCS_BROAD_CAP: refused kind=broad (${verdict.code}: ${verdict.reason})`);
+          if (verdict.prior.result_file) console.log(`PRIOR_RESULT: ${verdict.prior.result_file}`);
+          process.exit(3);
+        }
+      }
+    }
+    let verifyMeta: { audit_kind: 'verify'; verify_of: string; verify_docs?: string[] } | undefined;
+    let priorResultDocs: string[] = [];
     if (verifyOfFile !== undefined) {
       if (!flag(args, '--docs').length) throw new Error('--verify-of requires explicit --docs <path>... narrowed to the follow-up fix paths (never an unbounded broad sweep)');
       const parsedPrior = parseDocsResultFile(fs.readFileSync(verifyOfFile, 'utf8'), repoFile());
       if (!parsedPrior.ok) throw new Error(`--verify-of ${verifyOfFile}: ${parsedPrior.problems.join('; ')}`);
+      priorResultDocs = [...parsedPrior.result.files_reviewed, ...parsedPrior.result.files_updated];
       verifyMeta = { audit_kind: 'verify', verify_of: parsedPrior.result.audit_id };
     }
     process.chdir(top);
@@ -492,19 +606,29 @@ function main(argv: string[]): void {
     const listed = nul(git(['ls-files', '-z', '--cached', '--others', '--exclude-standard']));
     const selected = flag(args, '--select').length ? expand(listed, flag(args, '--select'))
       : [...new Set([...now.committed, ...now.staged, ...now.unstaged, ...now.untracked])].sort();
-    const docs = expand(listed, docsPaths(listed, flag(args, '--docs')));
-    const tracked = [...new Set([...selected, ...docs, ...now.staged, ...now.unstaged, ...now.untracked])].sort();
+    const rawDocs = expand(listed, docsPaths(listed, flag(args, '--docs')));
     const auditId = one(args, '--audit-id');
     const run = optional(args, '--run');
-    const preRecord = preFile === undefined ? undefined : readRecord(preFile, '--pre');
-    if (!verifyMeta && preRecord?.audit_kind === 'verify' && typeof preRecord.verify_of === 'string') {
-      verifyMeta = { audit_kind: 'verify', verify_of: preRecord.verify_of };
-    }
-    const record = { schema_version: 1, audit_id: auditId, ...(run === undefined ? {} : { run_id: run }), ...(verifyMeta ?? {}), mode, base, ...now, selected, docs, hashes: hashes(tracked), ...(exception ? { exception } : {}) };
     if (carryFile !== undefined && (preFile === undefined || run === undefined)) throw new Error('--carry needs --pre and --run: only a post snapshot of a named /ship run carries an earlier audit');
     if (stoppedFile !== undefined && (preFile === undefined || run === undefined)) throw new Error('--carry-stopped needs --pre and --run: only a post snapshot of a named /ship run carries a stopped audit');
+    const preRecord = preFile === undefined ? undefined : readRecord(preFile, '--pre');
+    const carryRecord = carryFile === undefined ? undefined : readRecord(carryFile, '--carry');
+    const stoppedRecord = stoppedFile === undefined ? undefined : readRecord(stoppedFile, '--carry-stopped');
+    if (verifyMeta) {
+      verifyMeta.verify_docs = rawDocs;
+    } else if (preRecord?.audit_kind === 'verify' && typeof preRecord.verify_of === 'string') {
+      verifyMeta = { audit_kind: 'verify', verify_of: preRecord.verify_of, ...(Array.isArray(preRecord.verify_docs) ? { verify_docs: preRecord.verify_docs } : {}) };
+    }
+    const docs = verifyMeta
+      ? [...new Set([...rawDocs, ...priorResultDocs, ...(Array.isArray(preRecord?.docs) ? preRecord.docs : []), ...(Array.isArray(carryRecord?.docs) ? carryRecord.docs : []), ...(Array.isArray(stoppedRecord?.docs) ? stoppedRecord.docs : [])])].sort()
+      : rawDocs;
+    const carriedHashPaths = verifyMeta
+      ? [...Object.keys(preRecord?.hashes ?? {}), ...Object.keys(carryRecord?.hashes ?? {}), ...Object.keys(stoppedRecord?.hashes ?? {})]
+      : [];
+    const tracked = [...new Set([...selected, ...docs, ...carriedHashPaths, ...now.staged, ...now.unstaged, ...now.untracked])].sort();
+    const record = { schema_version: 1, audit_id: auditId, ...(run === undefined ? {} : { run_id: run }), ...(verifyMeta ?? {}), mode, base, ...now, selected, docs, hashes: hashes(tracked), ...(exception ? { exception } : {}) };
     const audit = preRecord === undefined ? {} : auditEdits(preRecord, preFile!, record);
-    const chain = [...(carryFile === undefined ? [] : carried(readRecord(carryFile, '--carry'), carryFile, record)), ...(stoppedFile === undefined ? [] : [stoppedAudit(readRecord(stoppedFile, '--carry-stopped'), stoppedFile, record, preRecord!)])];
+    const chain = [...(carryFile === undefined ? [] : carried(carryRecord!, carryFile, record)), ...(stoppedFile === undefined ? [] : [stoppedAudit(stoppedRecord!, stoppedFile, record, preRecord!)])];
     const earlier = carryFile === undefined && stoppedFile === undefined ? {} : { earlier: chain };
     fs.writeFileSync(out, JSON.stringify({ ...record, ...audit, ...earlier }, null, 2) + '\n', { mode: 0o600 });
     console.log(`CANDIDATE: ${out}`);
@@ -581,10 +705,20 @@ function main(argv: string[]): void {
   if (command === 'result') {
     const [file, ...rest] = args;
     if (!file || file.startsWith('--')) throw new Error('result takes the child output file, then --audit-id <id> --out-dir <record dir>');
-    for (let i = 0; i < rest.length; i += 2) if (!['--audit-id', '--out-dir', '--repair-of'].includes(rest[i]!)) throw new Error(`unknown argument: ${rest[i]}`);
-    const auditId = auditIdArg(rest);
-    const outDir = path.resolve(one(rest, '--out-dir'));
-    const repairOf = optional(rest, '--repair-of');
+    let isVerify = false;
+    const kvRest: string[] = [];
+    for (let i = 0; i < rest.length; i++) {
+      if (rest[i] === '--verify') { isVerify = true; continue; }
+      if (!['--audit-id', '--out-dir', '--repair-of', '--broad-cap'].includes(rest[i]!) || i + 1 >= rest.length) {
+        throw new Error(`unknown argument: ${rest[i]}`);
+      }
+      kvRest.push(rest[i]!, rest[i + 1]!);
+      i++;
+    }
+    const auditId = auditIdArg(kvRest);
+    const outDir = path.resolve(one(kvRest, '--out-dir'));
+    const repairOf = optional(kvRest, '--repair-of');
+    const broadCapOpt = optional(kvRest, '--broad-cap');
     const output = fs.readFileSync(file, 'utf8');
     const isFile = repoFile();
     let check: DocsResultCheck;
@@ -619,53 +753,13 @@ function main(argv: string[]): void {
     console.log(`DOCS_RESULT: ok status=${check.result.status} files_updated=${check.result.files_updated.length}`);
     console.log(`RESULT: ${resultFile}`);
     console.log(`SECTION: ${sectionFile}`);
+    if (!isVerify) {
+      const capFile = broadCapOpt && broadCapOpt !== 'auto' ? path.resolve(broadCapOpt) : defaultBroadCapPath(process.cwd());
+      if (capFile) console.log(recordBroadCapState(capFile, check.result, resultFile));
+    }
     return;
   }
-  if (command === 'broad-cap') {
-    const known = new Set(['--state', '--kind', '--record']);
-    if (args.length % 2 !== 0) throw new Error('broad-cap requires --state <broad-cap.json> --kind broad|verify [--record <result.json>]');
-    for (let i = 0; i < args.length; i += 2) if (!known.has(args[i]!)) throw new Error(`unknown argument: ${args[i]}`);
-    const stateFile = path.resolve(one(args, '--state'));
-    const kind = one(args, '--kind');
-    if (kind !== 'broad' && kind !== 'verify') throw new Error('--kind must be broad or verify');
-    const recordFile = optional(args, '--record');
-    let cur: BroadAuditState | null = null;
-    if (fs.existsSync(stateFile)) {
-      let raw: unknown;
-      try { raw = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { raw = null; }
-      const b = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>).broad_completed : undefined;
-      if (b && typeof b === 'object' && !Array.isArray(b) && typeof (b as any).audit_id === 'string' && ['updated', 'current', 'blocked'].includes((b as any).status) && typeof (b as any).recorded_at === 'string') {
-        cur = { schema_version: 1, broad_completed: { audit_id: (b as any).audit_id, status: (b as any).status, recorded_at: (b as any).recorded_at } };
-      } else {
-        cur = { schema_version: 1, broad_completed: { audit_id: '(unreadable-state)', status: 'blocked', recorded_at: '' } };
-      }
-    }
-    if (recordFile !== undefined) {
-      if (kind !== 'broad') throw new Error('--record requires --kind broad (only completed broad audits consume the 1-pass broad cap)');
-      const parsed = parseDocsResultFile(fs.readFileSync(path.resolve(recordFile), 'utf8'), repoFile());
-      if (!parsed.ok) throw new Error(`--record ${recordFile}: ${parsed.problems.join('; ')}`);
-      if (cur?.broad_completed) {
-        console.log(`DOCS_BROAD_CAP: already-recorded audit_id=${cur.broad_completed.audit_id} status=${cur.broad_completed.status} (1/1 broad audit used; follow-ups must use bounded direct verification)`);
-        return;
-      }
-      const next: BroadAuditState = { schema_version: 1, broad_completed: { audit_id: parsed.result.audit_id, status: parsed.result.status, recorded_at: new Date().toISOString() } };
-      fs.mkdirSync(path.dirname(stateFile), { recursive: true, mode: 0o700 });
-      try { fs.writeFileSync(stateFile, JSON.stringify(next, null, 2) + '\n', { mode: 0o600, flag: 'wx' }); } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-      }
-      console.log(`DOCS_BROAD_CAP: recorded audit_id=${parsed.result.audit_id} status=${parsed.result.status} (1/1 broad audit used; follow-ups must use bounded direct verification)`);
-      return;
-    }
-    const verdict = admitBroadAudit(cur, kind);
-    if (!verdict.allowed) {
-      console.log(`DOCS_BROAD_CAP: refused kind=broad (${verdict.code}: ${verdict.reason})`);
-      process.exit(3);
-    }
-    console.log(verdict.prior
-      ? `DOCS_BROAD_CAP: allow kind=${kind} (prior=${verdict.prior.audit_id}; bounded direct verification only)`
-      : `DOCS_BROAD_CAP: allow kind=${kind} (0/1 broad audit used)`);
-    return;
-  }
+  if (command === 'broad-cap') { runBroadCap(args); return; }
   if (command === 'repair-prompt') {
     const [file, ...rest] = args;
     if (!file || file.startsWith('--')) throw new Error('repair-prompt takes the child output file, then --audit-id <id>');
@@ -677,27 +771,7 @@ function main(argv: string[]): void {
     process.stdout.write(docsRepairPrompt(output, auditId, check.problems, check.whole, check.kept));
     return;
   }
-  if (command === 'verify-prompt') {
-    const [file, ...rest] = args;
-    if (!file || file.startsWith('--')) throw new Error('verify-prompt takes the prior <audit-id>-result.json file, then --audit-id <id> --paths <p1>[,<p2>...]');
-    const known = new Set(['--audit-id', '--paths', '--mode', '--branch', '--base', '--candidate']);
-    if (rest.length % 2 !== 0) throw new Error('verify-prompt flags must be --flag <value> pairs');
-    for (let i = 0; i < rest.length; i += 2) if (!known.has(rest[i]!)) throw new Error(`unknown argument: ${rest[i]}`);
-    const auditId = auditIdArg(rest);
-    const modeRaw = optional(rest, '--mode');
-    if (modeRaw !== undefined && modeRaw !== 'edit' && modeRaw !== 'read-only') throw new Error('--mode must be edit or read-only');
-    const rawPaths = flag(rest, '--paths').flatMap(v => v.split(',').map(s => s.trim()).filter(Boolean));
-    const parsed = parseDocsResultFile(fs.readFileSync(path.resolve(file), 'utf8'), repoFile());
-    if (!parsed.ok) throw new Error(`${file} is not a valid docs-audit result JSON: ${parsed.problems.join('; ')}`);
-    process.stdout.write(docsVerifyPrompt(parsed.result, auditId, rawPaths, {
-      mode: modeRaw as 'edit' | 'read-only' | undefined,
-      branch: optional(rest, '--branch'),
-      base: optional(rest, '--base'),
-      candidate: optional(rest, '--candidate'),
-      isFile: repoFile(),
-    }));
-    return;
-  }
+  if (command === 'verify-prompt') { runVerifyPrompt(args); return; }
   throw new Error(USAGE);
 }
 

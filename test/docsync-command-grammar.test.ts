@@ -832,3 +832,48 @@ test('the interface names its one mkdir form, and both captured mkdir stand-ins 
     ]) expect(docsCommandAllowed(line, fixture, [publish]), line).toBe(false);
   } finally { fixture.clean(); }
 });
+
+// Value: protects=Step 14.5 broad-cap, verify-prompt, snapshot --verify-of/--broad-cap and result --verify/--broad-cap are
+//   admitted by the declared docsync observation interface while rejecting uncontained paths and shell injection (GST-6852);
+//   fails_when=docsync actors following ship/sections/documentation.md fail with command outside declared docs observation
+//   interface, or a private-artifact path escape passes; seam=test/helpers/docsync-observer.ts & docsync-interface.ts
+test('docsync interface admits broad-cap, verify-prompt, snapshot --verify-of and result --verify while rejecting escapes (GST-6852)', () => {
+  const candidate = path.join(fixture.skills, 'bin/gstack-docs-candidate').split(path.sep).join('/');
+  const guidance = docsNativeInterface(fixture);
+  expect(guidance).toContain('broad-cap');
+  expect(guidance).toContain('verify-prompt');
+  expect(guidance).toContain('--verify-of');
+  const cap = path.join(fixture.home, 'docs-broad-cap.json');
+  const prior = path.join(fixture.home, 'docs-1-result.json');
+  const out = path.join(fixture.home, 'docs-2.json');
+  const childOut = path.join(fixture.home, 'docs-2-out.md');
+  const allowed = [
+    `${candidate} broad-cap --help`,
+    `${candidate} verify-prompt --help`,
+    `${candidate} broad-cap --kind broad`,
+    `${candidate} broad-cap --state auto --kind broad`,
+    `${candidate} broad-cap --state ${cap} --kind broad`,
+    `${candidate} broad-cap --state ${cap} --kind broad --record ${prior}`,
+    `${candidate} broad-cap --state ${cap} --kind verify`,
+    `${candidate} verify-prompt ${prior} --audit-id docs-2 --paths docs/guide.md --mode read-only --branch feat --base main --candidate ${out}`,
+    `${candidate} snapshot --out ${out} --audit-id docs-2 --mode read-only --base main --docs docs/guide.md --verify-of ${prior} --broad-cap auto`,
+    `${candidate} result ${childOut} --audit-id docs-2 --out-dir ${fixture.home} --broad-cap ${cap} --verify`,
+  ];
+  for (const cmd of allowed) {
+    expect(docsCommandAllowed(cmd, fixture), cmd).toBe(true);
+    expect(docsToolFailures(nativeResult(cmd), fixture, [], true), cmd).toEqual([]);
+  }
+  const rejected = [
+    `${candidate} broad-cap --state ${fixture.repo}/cap.json --kind broad`,
+    `${candidate} broad-cap --state ${cap} --kind verify --record ${prior}`,
+    `${candidate} broad-cap --kind broad; rm -rf ${fixture.repo}`,
+    `${candidate} verify-prompt ${fixture.repo}/prior.json --audit-id docs-2 --paths docs/guide.md`,
+    `${candidate} verify-prompt ${prior} --audit-id docs-2 --paths 'docs/*.md'`,
+    `${candidate} snapshot --out ${out} --audit-id docs-2 --mode read-only --base main --docs docs/guide.md --verify-of ${fixture.repo}/prior.json`,
+    `${candidate} result ${childOut} --audit-id docs-2 --out-dir ${fixture.home} --broad-cap ${fixture.repo}/cap.json`,
+  ];
+  for (const cmd of rejected) {
+    expect(docsCommandAllowed(cmd, fixture), cmd).toBe(false);
+    expect(docsToolFailures(nativeResult(cmd), fixture, [], true), cmd).toEqual(['command outside declared docs observation interface']);
+  }
+});
