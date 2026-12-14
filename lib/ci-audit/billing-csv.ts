@@ -1,6 +1,6 @@
 import * as path from 'node:path';
 import { SafeReportRootError, assertNoUserSymlinks, readRegularFileBounded } from '../safe-report-root';
-import { classifyRunnerLabel } from './pricing';
+import { classifyRunnerLabel, safeExtractIsoDate } from './pricing';
 import { CiAuditError, type ReconciledLedger } from './types';
 
 const MAX_CSV_BYTES = 32 * 1024 * 1024;
@@ -205,11 +205,26 @@ function normalizeSku(rawSku: string, format: CsvFormat): string {
   const s = rawSku.trim().toLowerCase();
   if (!s) return 'unknown';
   const norm = s.replace(/[\s-]+/g, '_');
-  if (format === 'github-actions' || norm.startsWith('actions_')) {
-    if (norm === 'actions_linux' || norm === 'linux' || norm === 'ubuntu') return 'ubuntu-latest';
+  if (
+    format === 'github-actions'
+    || norm.startsWith('actions_')
+    || /^(?:(?:linux|windows)_\d+_core(?:s)?(?:_arm(?:64)?)?|macos_x?l)$/.test(norm)
+  ) {
+    if (norm === 'actions_linux_slim' || norm === 'linux_slim') return 'ubuntu-slim';
+    if (
+      norm === 'actions_linux'
+      || norm === 'linux'
+      || norm === 'ubuntu'
+      || norm === 'linux_2_core_advanced'
+      || norm === 'actions_linux_2_core_advanced'
+    ) return 'ubuntu-latest';
+    if (norm === 'actions_linux_arm') return 'ubuntu-24.04-arm';
     if (norm === 'actions_windows' || norm === 'windows') return 'windows-latest';
+    if (norm === 'actions_windows_arm') return 'windows-11-arm';
     if (norm === 'actions_macos' || norm === 'macos') return 'macos-latest';
-    const ghCores = norm.match(/actions_(linux|windows)_(\d+)_core(?:s)?(?:_(arm)(?:64)?)?/);
+    if (norm === 'actions_macos_l' || norm === 'macos_l') return 'macos-latest-large';
+    if (norm === 'actions_macos_xl' || norm === 'macos_xl') return 'macos-latest-xlarge';
+    const ghCores = norm.match(/(?:^|actions_)(linux|windows)_(\d+)_core(?:s)?(?:_(arm)(?:64)?)?$/);
     if (ghCores) {
       const osName = ghCores[1] === 'windows' ? 'windows-latest' : 'ubuntu-latest';
       const arm = ghCores[3] ? '-arm' : '';
@@ -374,34 +389,60 @@ export function loadBillingCsvFiles(
   return parseBillingCsvTexts(rawInputs, opts);
 }
 
-function buildSkuBillingSummaries(
-  bySku: Map<string, { provider: string; minutes: number; billedUsd: number; repos: Set<string> }>,
+interface SkuAccumulator {
+  provider: string;
+  minutes: number;
+  billedUsd: number;
+  expectedUsd: number;
+  expectedMinutes: number;
+  sawConfigRate: boolean;
+  repos: Set<string>;
+}
+
+function resolveRowExpectedBaseline(
+  sku: string,
+  date: string,
   customRates?: Record<string, number>,
-): SkuBillingSummary[] {
+): { rate: number | null; source: 'config' | 'rates_table' | 'unknown' } {
+  const safeDate = safeExtractIsoDate(date);
+  const cls = classifyRunnerLabel(sku, customRates, safeDate);
+  const customRate = customRates?.[sku] ?? customRates?.[sku.toLowerCase()];
+  let rate = cls.ratePerMinUsd;
+  let source: 'config' | 'rates_table' | 'unknown' = customRate !== undefined
+    ? 'config'
+    : cls.ratePerMinUsd !== null
+      ? 'rates_table'
+      : 'unknown';
+  if (cls.isPremium && sku.startsWith('ubicloud-premium-')) {
+    const stdSku = sku.replace(/^ubicloud-premium-/, 'ubicloud-standard-');
+    const stdCls = classifyRunnerLabel(stdSku, customRates, safeDate);
+    if (stdCls.ratePerMinUsd !== null) {
+      rate = stdCls.ratePerMinUsd;
+      const stdCustom = customRates?.[stdSku] ?? customRates?.[stdSku.toLowerCase()];
+      source = stdCustom !== undefined ? 'config' : 'rates_table';
+    }
+  }
+  return { rate, source };
+}
+
+function buildSkuBillingSummaries(bySku: Map<string, SkuAccumulator>): SkuBillingSummary[] {
   const skuSummaries: SkuBillingSummary[] = [];
   for (const [sku, slot] of [...bySku.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
     const observedEffectiveRate = slot.billedUsd / slot.minutes;
-    const cls = classifyRunnerLabel(sku, customRates);
-    const customRate = customRates?.[sku] ?? customRates?.[sku.toLowerCase()];
-    let expectedListRate = cls.ratePerMinUsd;
-    let expectedSource: 'config' | 'rates_table' | 'unknown' = customRate !== undefined
-      ? 'config'
-      : cls.ratePerMinUsd !== null
-        ? 'rates_table'
-        : 'unknown';
-    if (cls.isPremium && sku.startsWith('ubicloud-premium-')) {
-      const stdSku = sku.replace(/^ubicloud-premium-/, 'ubicloud-standard-');
-      const stdCls = classifyRunnerLabel(stdSku, customRates);
-      if (stdCls.ratePerMinUsd !== null) {
-        expectedListRate = stdCls.ratePerMinUsd;
-        expectedSource = customRates?.[stdSku] !== undefined ? 'config' : 'rates_table';
-      }
-    }
+    const allExpectedKnown = slot.minutes > 0 && slot.expectedMinutes === slot.minutes;
+    const expectedListRate = allExpectedKnown
+      ? Number((slot.expectedUsd / slot.minutes).toFixed(6))
+      : null;
+    const expectedSource: 'config' | 'rates_table' | 'unknown' = !allExpectedKnown
+      ? 'unknown'
+      : slot.sawConfigRate
+        ? 'config'
+        : 'rates_table';
     const multiplier = expectedListRate !== null && expectedListRate > 0
       ? Number((observedEffectiveRate / expectedListRate).toFixed(4))
       : null;
-    const extraUsd = expectedListRate !== null && observedEffectiveRate > expectedListRate
-      ? round2((observedEffectiveRate - expectedListRate) * slot.minutes)
+    const extraUsd = allExpectedKnown && slot.billedUsd > slot.expectedUsd
+      ? round2(slot.billedUsd - slot.expectedUsd)
       : 0;
     skuSummaries.push({
       sku,
@@ -468,7 +509,7 @@ export function parseBillingCsvTexts(
   let totalUsageMinutes = 0;
   let matchedUsageMinutes = 0;
   const byRepo = new Map<string, number>();
-  const bySku = new Map<string, { provider: string; minutes: number; billedUsd: number; repos: Set<string> }>();
+  const bySku = new Map<string, SkuAccumulator>();
 
   for (const r of rows) {
     accountTotal += r.billedUsd;
@@ -493,15 +534,29 @@ export function parseBillingCsvTexts(
     }
 
     if (r.minutes > 0 && r.billedUsd > 0) {
-      const slot = bySku.get(r.sku) ?? { provider: r.provider, minutes: 0, billedUsd: 0, repos: new Set<string>() };
+      const slot = bySku.get(r.sku) ?? {
+        provider: r.provider,
+        minutes: 0,
+        billedUsd: 0,
+        expectedUsd: 0,
+        expectedMinutes: 0,
+        sawConfigRate: false,
+        repos: new Set<string>(),
+      };
       slot.minutes += r.minutes;
       slot.billedUsd += r.billedUsd;
+      const baseline = resolveRowExpectedBaseline(r.sku, r.date, opts.customRates);
+      if (baseline.rate !== null) {
+        slot.expectedUsd += baseline.rate * r.minutes;
+        slot.expectedMinutes += r.minutes;
+        if (baseline.source === 'config') slot.sawConfigRate = true;
+      }
       if (r.repo) slot.repos.add(r.repo);
       bySku.set(r.sku, slot);
     }
   }
 
-  const skuSummaries = buildSkuBillingSummaries(bySku, opts.customRates);
+  const skuSummaries = buildSkuBillingSummaries(bySku);
 
   const byRepoUsd: Record<string, number> = {};
   for (const [repo, usd] of [...byRepo.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {

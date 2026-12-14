@@ -353,15 +353,15 @@ function buildSanitizedBeforeFixture(): { repoDir: string; csvPath: string; prio
     { id: 2, key: 'active-deps', size_in_bytes: Math.round(3.6 * gb), created_at: '2026-11-01T00:00:00Z', last_accessed_at: '2026-11-07T12:00:00Z' },
   ];
 
-  // Sanitized Ubicloud + GitHub billing CSV with exact 1.60x Premium surcharge ($0.00512 vs $0.00320 standard list)
+  // Sanitized Ubicloud billing CSV with exact 1.60x Premium surcharge ($0.00800 vs $0.00500 standard list as of Nov 2026)
   const csvPath = path.join(repoDir, 'invoice-nov2026.csv');
   fs.writeFileSync(
     csvPath,
     [
       'date,provider,repo,runner_label,minutes,billed_usd,row_type',
-      '2026-11-02,ubicloud,acme/sample-ci,ubicloud-premium-8,50000,256.00,usage',
-      '2026-11-04,ubicloud,acme/sample-bench,ubicloud-standard-4,10000,16.00,usage',
-      '2026-11-05,ubicloud,,ubicloud-standard-8,5000,16.00,unallocated',
+      '2026-11-02,ubicloud,acme/sample-ci,ubicloud-premium-8,50000,400.00,usage',
+      '2026-11-04,ubicloud,acme/sample-bench,ubicloud-standard-4,10000,25.00,usage',
+      '2026-11-05,ubicloud,,ubicloud-standard-8,5000,25.00,unallocated',
       '2026-11-06,ubicloud,,Promo Credit,0,-10.00,credit',
     ].join('\n') + '\n',
   );
@@ -460,11 +460,11 @@ describe('sanitized Oct-Nov 2026 retrospective replay (all CI-00..CI-09 checks, 
     expect(report.runtime).toBeDefined();
     const rt = report.runtime!;
 
-    // Reconciled ledger: Account Total ($278.00) = Matched ($272.00) + Unallocated ($16.00) + Adjustments (-$10.00)
+    // Reconciled ledger: Account Total ($440.00) = Matched ($425.00) + Unallocated ($25.00) + Adjustments (-$10.00)
     expect(rt.ledger).toBeDefined();
-    expect(rt.ledger!.account_total_usd).toBe(278);
-    expect(rt.ledger!.matched_repos_usd).toBe(272);
-    expect(rt.ledger!.unallocated_pool_usd).toBe(16);
+    expect(rt.ledger!.account_total_usd).toBe(440);
+    expect(rt.ledger!.matched_repos_usd).toBe(425);
+    expect(rt.ledger!.unallocated_pool_usd).toBe(25);
     expect(rt.ledger!.adjustments_usd).toBe(-10);
     expect(rt.ledger!.reconciliation_delta_usd).toBe(0);
 
@@ -482,11 +482,11 @@ describe('sanitized Oct-Nov 2026 retrospective replay (all CI-00..CI-09 checks, 
     expect(ids.has('CI-09b')).toBe(true);
     expect(ids.has('CI-09c')).toBe(true);
 
-    // CI-01 caught exact 1.60x surcharge ($256 billed vs $160 standard list = +$96)
+    // CI-01 caught exact 1.60x surcharge ($400 billed vs $250 standard list = +$150)
     const ci01 = report.findings.find((f) => f.id === 'CI-01' && f.file === 'billing-csv')!;
     expect(ci01.severity).toBe('critical');
     expect(ci01.evidence).toContain('1.60x');
-    expect(ci01.savings_usd).toBe(96);
+    expect(ci01.savings_usd).toBe(150);
 
     // CI-02 flagged ci.yml, NOT distinct workflow lint.yml
     expect(report.findings.some((f) => f.id === 'CI-02' && f.file === '.github/workflows/ci.yml')).toBe(true);
@@ -517,7 +517,7 @@ describe('sanitized Oct-Nov 2026 retrospective replay (all CI-00..CI-09 checks, 
     const observedMaxUsd = Math.max(rt.estimated_usd, rt.billed_usd ?? 0);
     expect(rt.deduplicated_savings_usd).toBeLessThanOrEqual(observedMaxUsd);
     expect(rt.deduplicated_savings_minutes).toBeLessThanOrEqual(rt.total_minutes);
-    expect(rt.deduplicated_savings_usd).toBeGreaterThan(96);
+    expect(rt.deduplicated_savings_usd).toBeGreaterThan(150);
 
     // Snapshot persisted cleanly with updated rolling history
     const saved = JSON.parse(fs.readFileSync(snapOut, 'utf8'));
@@ -1596,10 +1596,10 @@ describe('Final read-only review blocker regressions (#1-#10)', () => {
       repos: ['acme/a', 'acme/b'], repoRoot: dir, configPath: cfgPath,
       since: '2026-11-01', until: '2026-11-07', todayIsoDate: '2026-11-08', noCache: true, transport,
     });
-    // #7: ubicloud-standard-8 ($0.0032/min) priced identically regardless of 'self-hosted' label order:
-    // acme/a total = 20 + 60 + 16 = 96 min @ $0.0032 = $0.31 (not fallback $0.006 = $0.58)
+    // #7: ubicloud-standard-8 ($0.005/min as of Nov 2026) priced identically regardless of 'self-hosted' label order:
+    // acme/a total = 20 + 60 + 16 = 96 min @ $0.005 = $0.48 (not fallback $0.006 = $0.58)
     const repoA = res.report.runtime!.per_repo.find((p) => p.repo === 'acme/a')!;
-    expect(repoA.estimated_usd).toBeCloseTo(0.31, 2);
+    expect(repoA.estimated_usd).toBeCloseTo(0.48, 2);
 
     // #8: CI-06 clipped earlier run to post-10:54 supersession (~6.0 min, NOT 80.0 min)
     const ci06 = res.report.findings.find((f) => f.id === 'CI-06' && f.fingerprint.includes('runtime-overlap'))!;
@@ -2636,4 +2636,135 @@ describe('run mode keeps checks[] and findings[] consistent for runtime speed fi
     expect(repSingle.waived_findings.filter((f) => f.id === 'CI-10').map((f) => f.fingerprint)).toEqual([unscopedWaiverFp]);
   });
 });
+
+describe('historical rate lookup in billing CSV and runtime job pricing', () => {
+  test('billing CSV evaluates each row against its effective-date schedule (pre-May 2026, May-Aug 2026, Sep 2026+, and pre-2026 GitHub)', () => {
+    // Historical April 2026 Ubicloud standard-8 at $0.0032/min must NOT be flagged against Sep 2026 $0.005/min
+    const aprCsv = [
+      'date,provider,repo,runner_label,minutes,billed_usd',
+      '2026-04-15,ubicloud,acme/app,ubicloud-standard-8,10000,32.00',
+    ].join('\n') + '\n';
+    const parsedApr = parseBillingCsvTexts([{ label: 'apr2026.csv', text: aprCsv }]);
+    expect(parsedApr.skuSummaries[0]!.expectedListRate).toBe(0.0032);
+    expect(parsedApr.skuSummaries[0]!.multiplier).toBeCloseTo(1.0, 4);
+    expect(parsedApr.skuSummaries[0]!.extraUsd).toBe(0);
+
+    // Pre-2026 GitHub larger runner billed at $0.032/min must NOT trigger false surcharge vs 2026 $0.022/min
+    const dec2025Csv = [
+      'date,product,sku,quantity,unit_type,net_amount,organization,repository',
+      '2025-12-15,Actions,linux_8_core,100,Minutes,3.20,acme,app',
+    ].join('\n') + '\n';
+    const parsedDec = parseBillingCsvTexts([{ label: 'dec2025.csv', text: dec2025Csv }]);
+    expect(parsedDec.skuSummaries[0]!.sku).toBe('ubuntu-latest-8-cores');
+    expect(parsedDec.skuSummaries[0]!.expectedListRate).toBe(0.032);
+    expect(parsedDec.skuSummaries[0]!.multiplier).toBeCloseTo(1.0, 4);
+    expect(parsedDec.skuSummaries[0]!.extraUsd).toBe(0);
+
+    // CSV crossing the Sep 1, 2026 Ubicloud rate change uses minute-weighted per-row expected cost (no false surcharge)
+    const boundaryCsv = [
+      'date,provider,repo,runner_label,minutes,billed_usd',
+      '2026-08-31,ubicloud,acme/app,ubicloud-standard-8,1000,4.00',
+      '2026-09-02,ubicloud,acme/app,ubicloud-standard-8,1000,5.00',
+    ].join('\n') + '\n';
+    const parsedBoundary = parseBillingCsvTexts([{ label: 'boundary.csv', text: boundaryCsv }]);
+    expect(parsedBoundary.skuSummaries[0]!.expectedListRate).toBe(0.0045);
+    expect(parsedBoundary.skuSummaries[0]!.multiplier).toBeCloseTo(1.0, 4);
+    expect(parsedBoundary.skuSummaries[0]!.extraUsd).toBe(0);
+
+    // Official GitHub Billing SKUs (actions_linux_slim, actions_linux_arm, actions_windows_arm, macos_l, macos_xl)
+    const ghSkuCsv = [
+      'date,product,sku,quantity,unit_type,net_amount,organization,repository',
+      '2026-11-10,Actions,actions_linux_slim,100,Minutes,0.20,acme,private-app',
+      '2026-11-10,Actions,actions_linux_arm,100,Minutes,0.50,acme,private-app',
+      '2026-11-10,Actions,actions_windows_arm,100,Minutes,1.00,acme,private-app',
+      '2026-11-10,Actions,macos_l,100,Minutes,7.70,acme,private-app',
+      '2026-11-10,Actions,macos_xl,100,Minutes,10.20,acme,private-app',
+    ].join('\n') + '\n';
+    const parsedGhSkus = parseBillingCsvTexts([{ label: 'gh-skus.csv', text: ghSkuCsv }]);
+    const bySku = new Map(parsedGhSkus.skuSummaries.map((s) => [s.sku, s]));
+    expect(bySku.get('ubuntu-slim')?.expectedListRate).toBe(0.002);
+    expect(bySku.get('ubuntu-24.04-arm')?.expectedListRate).toBe(0.005);
+    expect(bySku.get('windows-11-arm')?.expectedListRate).toBe(0.01);
+    expect(bySku.get('macos-latest-large')?.expectedListRate).toBe(0.077);
+    expect(bySku.get('macos-latest-xlarge')?.expectedListRate).toBe(0.102);
+    for (const s of parsedGhSkus.skuSummaries) {
+      expect(s.multiplier).toBeCloseTo(1.0, 4);
+      expect(s.extraUsd).toBe(0);
+    }
+  });
+
+  test('runtime job collector prices historical runs at their effective-date rates and distinguishes published vs $0 public rate', async () => {
+    const dir = makeDir('ci-audit-hist-runtime-');
+    const wfYml = 'name: CI\non: push\njobs:\n  j: { runs-on: ubicloud-standard-8, steps: [{ run: echo ok }] }\n';
+    writeFiles(dir, { '.github/workflows/ci.yml': wfYml });
+
+    const runAt = async (day: string, label: string, visibility: 'public' | 'private') => {
+      const transport = makeReplayTransport({
+        'acme/hist': {
+          visibility,
+          workflows: [{ id: 1, name: 'CI', path: '.github/workflows/ci.yml', yaml: wfYml }],
+          runs: [
+            {
+              id: 1, workflow_id: 1, path: '.github/workflows/ci.yml', name: 'CI',
+              head_sha: 'sha-1', head_branch: 'main', event: 'push', conclusion: 'success',
+              created_at: `${day}T10:00:00Z`, run_started_at: `${day}T10:00:00Z`, updated_at: `${day}T11:40:00Z`,
+              jobs: [
+                {
+                  id: 11, name: 'j', conclusion: 'success',
+                  started_at: `${day}T10:00:00Z`, completed_at: `${day}T11:40:00Z`,
+                  labels: [label],
+                },
+              ],
+            },
+          ],
+          mergedPrs: [],
+          caches: [],
+        },
+      });
+      const client = new GitHubActionsHistoryClient(transport);
+      return collectRepoRuntimeData({
+        repo: 'acme/hist',
+        repoRoot: dir,
+        startIso: `${day}T00:00:00Z`,
+        endIso: `${day}T23:59:59Z`,
+        maxListCalls: 20,
+        maxJobCalls: 20,
+        deadlineMs: Date.now() + 30_000,
+        client,
+        cache: null,
+      });
+    };
+
+    const apr = await runAt('2026-04-15', 'ubicloud-standard-8', 'public');
+    expect(apr.estimatedUsd).toBeCloseTo(0.32, 2);
+    expect(apr.jobMetrics[0]!.publishedRatePerMinUsd).toBe(0.0032);
+    expect(apr.jobMetrics[0]!.ratePerMinUsd).toBe(0.0032);
+
+    const jun = await runAt('2026-06-15', 'ubicloud-standard-8', 'public');
+    expect(jun.estimatedUsd).toBeCloseTo(0.4, 2);
+    expect(jun.jobMetrics[0]!.publishedRatePerMinUsd).toBe(0.004);
+    expect(jun.jobMetrics[0]!.ratePerMinUsd).toBe(0.004);
+
+    const nov = await runAt('2026-11-15', 'ubicloud-standard-8', 'public');
+    expect(nov.estimatedUsd).toBeCloseTo(0.5, 2);
+    expect(nov.jobMetrics[0]!.publishedRatePerMinUsd).toBe(0.005);
+    expect(nov.jobMetrics[0]!.ratePerMinUsd).toBe(0.005);
+
+    // Public repo on standard GitHub runner: $0 billed rate while preserving published list price
+    const pub2026 = await runAt('2026-11-15', 'ubuntu-24.04', 'public');
+    expect(pub2026.estimatedUsd).toBe(0);
+    expect(pub2026.jobMetrics[0]!.ratePerMinUsd).toBe(0);
+    expect(pub2026.jobMetrics[0]!.publishedRatePerMinUsd).toBe(0.006);
+
+    // Private repo on standard GitHub runner: pre-2026 ($0.008) vs 2026+ ($0.006)
+    const priv2025 = await runAt('2025-12-15', 'ubuntu-24.04', 'private');
+    expect(priv2025.estimatedUsd).toBeCloseTo(0.8, 2);
+    expect(priv2025.jobMetrics[0]!.publishedRatePerMinUsd).toBe(0.008);
+
+    const priv2026 = await runAt('2026-11-15', 'ubuntu-24.04', 'private');
+    expect(priv2026.estimatedUsd).toBeCloseTo(0.6, 2);
+    expect(priv2026.jobMetrics[0]!.publishedRatePerMinUsd).toBe(0.006);
+  });
+});
+
 

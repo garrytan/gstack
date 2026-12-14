@@ -14,7 +14,7 @@ import {
 } from '../github-actions-history';
 import { spawnSync } from '../spawn-sync';
 import { OFFLINE_GIT_FLAGS, offlineGitEnv } from './config';
-import { classifyRunnerLabel } from './pricing';
+import { classifyRunnerLabel, safeExtractIsoDate } from './pricing';
 import {
   computeStratifiedCi95HalfWidth,
   expectedAttemptCalls,
@@ -44,6 +44,7 @@ export interface JobAttemptMetric {
   isStandardFreeOnPublic: boolean;
   isPaidOnRepo: boolean;
   vcpus: number | null;
+  publishedRatePerMinUsd: number | null;
   ratePerMinUsd: number;
   minutes: number;
   estimatedUsd: number;
@@ -397,9 +398,9 @@ export async function collectRepoRuntimeData(opts: CollectRepoRuntimeOptions): P
   };
 }
 
-function resolveJobRunnerClassification(labels: string[], customRates?: Record<string, number>) {
+function resolveJobRunnerClassification(labels: string[], customRates?: Record<string, number>, asOfDate?: string) {
   const list = labels.length > 0 ? labels : ['ubuntu-latest'];
-  const classified = list.map((label) => ({ label, cls: classifyRunnerLabel(label, customRates) }));
+  const classified = list.map((label) => ({ label, cls: classifyRunnerLabel(label, customRates, asOfDate) }));
   const known = classified.filter((c) => c.cls.ratePerMinUsd !== null);
   if (known.length === 1) return known[0]!;
   if (known.length > 1) {
@@ -448,10 +449,14 @@ function aggregateJobMetrics(
 
     for (const job of jobs) {
       const minutes = jobDurationMinutes(job);
-      const { label: primaryLabel, cls } = resolveJobRunnerClassification(job.labels, customRates);
+      const jobDate = safeExtractIsoDate(job.started_at)
+        ?? safeExtractIsoDate(run.run_started_at)
+        ?? safeExtractIsoDate(run.created_at);
+      const { label: primaryLabel, cls } = resolveJobRunnerClassification(job.labels, customRates, jobDate);
       const isStandardFreeOnPublic = cls.isFreeOnPublic && visibility === 'public';
       const isPaidOnRepo = !isStandardFreeOnPublic && (cls.ratePerMinUsd === null ? true : cls.ratePerMinUsd > 0);
-      const ratePerMinUsd = isStandardFreeOnPublic ? 0 : (cls.ratePerMinUsd ?? 0.006);
+      const fallbackRate = classifyRunnerLabel('ubuntu-latest', customRates, jobDate).ratePerMinUsd ?? 0.006;
+      const ratePerMinUsd = isStandardFreeOnPublic ? 0 : (cls.ratePerMinUsd ?? fallbackRate);
       const billedMinutes = cls.provider === 'github' && minutes > 0 ? Math.ceil(minutes) : minutes;
       const estUsd = billedMinutes * ratePerMinUsd;
       const sMs = job.started_at ? Date.parse(job.started_at) : null;
@@ -493,6 +498,7 @@ function aggregateJobMetrics(
           isStandardFreeOnPublic,
           isPaidOnRepo,
           vcpus: cls.vcpus,
+          publishedRatePerMinUsd: cls.ratePerMinUsd,
           ratePerMinUsd,
           minutes,
           estimatedUsd: estUsd,

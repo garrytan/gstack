@@ -5,7 +5,13 @@ import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { detectSoakInStep } from '../lib/ci-audit/checks/ci04-soak-paid-runner';
 import { ciAuditMain } from '../lib/ci-audit/cli';
-import { classifyRunnerLabel } from '../lib/ci-audit/pricing';
+import {
+  INCLUDED_ALLOWANCES_USD_PER_MONTH,
+  RATE_HISTORY,
+  RATES_AS_OF,
+  classifyRunnerLabel,
+  estimateAccountMarginalCost,
+} from '../lib/ci-audit/pricing';
 import { escapePublicMarkdown } from '../lib/ci-audit/report';
 import type { AuditReport } from '../lib/ci-audit/types';
 import { classifyRunsOn, parseWorkflowYaml } from '../lib/ci-audit/yaml';
@@ -1567,4 +1573,266 @@ describe('PR 2 folded hardening suite (all 12 deferred outside-voice items + 3 n
     expect(rep.waived_findings.map((f) => f.id).sort()).toEqual(['CI-10', 'CI-11', 'CI-12', 'CI-14']);
   });
 });
+
+describe('published runner pricing, historical rate schedules, and account-level marginal cost accounting', () => {
+  test('current published Ubicloud Standard and Premium runner rates match official published pricing', () => {
+    expect(RATES_AS_OF).toBe('2026-12-14');
+
+    const expectedUbiStandard: Array<[string, number, number]> = [
+      ['ubicloud', 2, 0.00125],
+      ['ubicloud-arm', 2, 0.00125],
+      ['ubicloud-standard-2', 2, 0.00125],
+      ['ubicloud-standard-4', 4, 0.0025],
+      ['ubicloud-standard-8', 8, 0.005],
+      ['ubicloud-standard-16', 16, 0.01],
+      ['ubicloud-standard-30', 30, 0.01875],
+      ['ubicloud-standard-2-arm', 2, 0.00125],
+      ['ubicloud-standard-4-arm', 4, 0.0025],
+      ['ubicloud-standard-8-arm', 8, 0.005],
+      ['ubicloud-standard-16-arm', 16, 0.01],
+      ['ubicloud-standard-30-arm', 30, 0.01875],
+      ['ubicloud-standard-8-ubuntu-2404', 8, 0.005],
+    ];
+    for (const [label, vcpus, rate] of expectedUbiStandard) {
+      const cls = classifyRunnerLabel(label);
+      expect(cls.provider).toBe('ubicloud');
+      expect(cls.tier).toBe('standard');
+      expect(cls.vcpus).toBe(vcpus);
+      expect(cls.ratePerMinUsd).toBe(rate);
+      expect(cls.isFreeOnPublic).toBe(false);
+      expect(cls.isPaidOnPublic).toBe(true);
+      expect(cls.isPremium).toBe(false);
+      expect(cls.rateEffectiveFrom).toBe('2026-09-01');
+      expect(cls.rateEffectiveTo).toBeNull();
+    }
+
+    const expectedUbiPremium: Array<[string, number, number]> = [
+      ['ubicloud-premium-2', 2, 0.002],
+      ['ubicloud-premium-4', 4, 0.004],
+      ['ubicloud-premium-8', 8, 0.008],
+      ['ubicloud-premium-16', 16, 0.016],
+      ['ubicloud-premium-30', 30, 0.03],
+    ];
+    for (const [label, vcpus, rate] of expectedUbiPremium) {
+      const cls = classifyRunnerLabel(label);
+      expect(cls.provider).toBe('ubicloud');
+      expect(cls.tier).toBe('premium');
+      expect(cls.vcpus).toBe(vcpus);
+      expect(cls.ratePerMinUsd).toBe(rate);
+      expect(cls.isPremium).toBe(true);
+      expect(cls.isFreeOnPublic).toBe(false);
+      expect(cls.rateEffectiveFrom).toBe('2026-09-01');
+      expect(cls.rateEffectiveTo).toBeNull();
+    }
+  });
+
+  test('current published GitHub Actions standard and larger runner rates match official published pricing', () => {
+    const expectedStandard: Array<[string, number]> = [
+      ['ubuntu-slim', 0.002],
+      ['ubuntu-latest', 0.006],
+      ['ubuntu-24.04', 0.006],
+      ['ubuntu-22.04', 0.006],
+      ['ubuntu-26.04', 0.006],
+      ['ubuntu-24.04-arm', 0.005],
+      ['ubuntu-22.04-arm', 0.005],
+      ['ubuntu-26.04-arm', 0.005],
+      ['windows-latest', 0.01],
+      ['windows-2022', 0.01],
+      ['windows-2025', 0.01],
+      ['windows-11-arm', 0.01],
+      ['macos-latest', 0.062],
+      ['macos-14', 0.062],
+      ['macos-15', 0.062],
+      ['macos-26', 0.062],
+      ['macos-15-intel', 0.062],
+      ['macos-26-intel', 0.062],
+    ];
+    for (const [label, rate] of expectedStandard) {
+      const cls = classifyRunnerLabel(label);
+      expect(cls.provider).toBe('github');
+      expect(cls.tier).toBe('standard');
+      expect(cls.ratePerMinUsd).toBe(rate);
+      expect(cls.isFreeOnPublic).toBe(true);
+      expect(cls.isPaidOnPublic).toBe(false);
+      expect(cls.rateEffectiveFrom).toBe('2026-01-01');
+      expect(cls.rateEffectiveTo).toBeNull();
+    }
+
+    const expectedLarger: Array<[string, number]> = [
+      ['ubuntu-latest-4-cores', 0.012],
+      ['ubuntu-latest-8-cores', 0.022],
+      ['ubuntu-latest-16-cores', 0.042],
+      ['ubuntu-latest-32-cores', 0.082],
+      ['ubuntu-latest-64-cores', 0.162],
+      ['ubuntu-latest-96-cores', 0.252],
+      ['ubuntu-24.04-4-cores-arm', 0.008],
+      ['ubuntu-24.04-8-cores-arm', 0.014],
+      ['ubuntu-24.04-16-cores-arm', 0.026],
+      ['ubuntu-24.04-32-cores-arm', 0.05],
+      ['ubuntu-24.04-64-cores-arm', 0.098],
+      ['windows-latest-4-cores', 0.022],
+      ['windows-latest-8-cores', 0.042],
+      ['windows-latest-16-cores', 0.082],
+      ['windows-latest-32-cores', 0.162],
+      ['windows-latest-64-cores', 0.322],
+      ['windows-latest-96-cores', 0.552],
+      ['windows-latest-2-cores-arm', 0.008],
+      ['windows-latest-8-cores-arm', 0.026],
+      ['windows-latest-64-cores-arm', 0.194],
+      ['macos-latest-large', 0.077],
+      ['macos-latest-xlarge', 0.102],
+    ];
+    for (const [label, rate] of expectedLarger) {
+      const cls = classifyRunnerLabel(label);
+      expect(cls.provider).toBe('github');
+      expect(cls.tier).toBe('larger');
+      expect(cls.ratePerMinUsd).toBe(rate);
+      expect(cls.isFreeOnPublic).toBe(false);
+      expect(cls.isPaidOnPublic).toBe(true);
+      expect(cls.rateEffectiveFrom).toBe('2026-01-01');
+      expect(cls.rateEffectiveTo).toBeNull();
+    }
+
+    expect(INCLUDED_ALLOWANCES_USD_PER_MONTH.github_free).toBe(12);
+    expect(INCLUDED_ALLOWANCES_USD_PER_MONTH.github_team).toBe(18);
+    expect(INCLUDED_ALLOWANCES_USD_PER_MONTH.github_enterprise_cloud).toBe(300);
+    expect(INCLUDED_ALLOWANCES_USD_PER_MONTH.ubicloud).toBe(2.5);
+  });
+
+  test('historical effective-date lookup preserves prior-period rates without retroactive overwrite', () => {
+    // Ubicloud: pre-May 2026 ($0.0032/min) -> May-Aug 2026 ($0.004/min) -> Sep 2026+ ($0.005/min)
+    const ubiPreMay = classifyRunnerLabel('ubicloud-standard-8', undefined, '2026-04-30');
+    expect(ubiPreMay.ratePerMinUsd).toBe(0.0032);
+    expect(ubiPreMay.rateEffectiveFrom).toBeNull();
+    expect(ubiPreMay.rateEffectiveTo).toBe('2026-04-30');
+
+    const ubiMay = classifyRunnerLabel('ubicloud-standard-8', undefined, '2026-05-01');
+    expect(ubiMay.ratePerMinUsd).toBe(0.004);
+    expect(ubiMay.rateEffectiveFrom).toBe('2026-05-01');
+    expect(ubiMay.rateEffectiveTo).toBe('2026-08-31');
+
+    const ubiAugEnd = classifyRunnerLabel('ubicloud-standard-8-arm', undefined, '2026-08-31T23:59:59Z');
+    expect(ubiAugEnd.ratePerMinUsd).toBe(0.004);
+    expect(ubiAugEnd.rateEffectiveFrom).toBe('2026-05-01');
+    expect(ubiAugEnd.rateEffectiveTo).toBe('2026-08-31');
+
+    const ubiSep = classifyRunnerLabel('ubicloud-standard-8', undefined, '2026-09-01');
+    expect(ubiSep.ratePerMinUsd).toBe(0.005);
+    expect(ubiSep.rateEffectiveFrom).toBe('2026-09-01');
+    expect(ubiSep.rateEffectiveTo).toBeNull();
+
+    // Ubicloud Premium stayed $0.0064/min until Aug 31, 2026, then moved to $0.008/min on Sep 1, 2026
+    expect(classifyRunnerLabel('ubicloud-premium-8', undefined, '2026-04-15').ratePerMinUsd).toBe(0.0064);
+    expect(classifyRunnerLabel('ubicloud-premium-8', undefined, '2026-07-15').ratePerMinUsd).toBe(0.0064);
+    expect(classifyRunnerLabel('ubicloud-premium-8', undefined, '2026-09-01').ratePerMinUsd).toBe(0.008);
+
+    // GitHub Actions: pre-2026 vs 2026+ price reduction
+    const gh2025Std = classifyRunnerLabel('ubuntu-24.04', undefined, '2025-12-31');
+    expect(gh2025Std.ratePerMinUsd).toBe(0.008);
+    expect(gh2025Std.rateEffectiveFrom).toBeNull();
+    expect(gh2025Std.rateEffectiveTo).toBe('2025-12-31');
+    expect(classifyRunnerLabel('windows-latest', undefined, '2025-12-31').ratePerMinUsd).toBe(0.016);
+    expect(classifyRunnerLabel('macos-latest', undefined, '2025-12-31').ratePerMinUsd).toBe(0.08);
+    expect(classifyRunnerLabel('ubuntu-latest-8-cores', undefined, '2025-12-31').ratePerMinUsd).toBe(0.032);
+    expect(classifyRunnerLabel('ubuntu-22.04-64-cores', undefined, '2025-12-31').ratePerMinUsd).toBe(0.256);
+    expect(classifyRunnerLabel('windows-latest-8-cores-arm', undefined, '2025-12-31').ratePerMinUsd).toBe(0.04);
+    expect(classifyRunnerLabel('macos-latest-large', undefined, '2025-12-31').ratePerMinUsd).toBe(0.12);
+    expect(classifyRunnerLabel('macos-latest-xlarge', undefined, '2025-12-31').ratePerMinUsd).toBe(0.16);
+
+    const gh2026Std = classifyRunnerLabel('ubuntu-24.04', undefined, '2026-01-01');
+    expect(gh2026Std.ratePerMinUsd).toBe(0.006);
+    expect(gh2026Std.rateEffectiveFrom).toBe('2026-01-01');
+    expect(gh2026Std.rateEffectiveTo).toBeNull();
+
+    // Explicit config override takes precedence over both current and historical tables
+    const overridden = classifyRunnerLabel('ubicloud-standard-8', { 'ubicloud-standard-8': 0.0045 }, '2026-04-15');
+    expect(overridden.ratePerMinUsd).toBe(0.0045);
+    expect(overridden.rateEffectiveFrom).toBeNull();
+    expect(overridden.rateEffectiveTo).toBeNull();
+
+    // Non-overlapping historical schedule metadata & strict date validation
+    expect(RATE_HISTORY.length).toBeGreaterThanOrEqual(3);
+    expect(() => classifyRunnerLabel('ubicloud-standard-8', undefined, 'not-a-date')).toThrow(RangeError);
+    expect(() => classifyRunnerLabel('ubicloud-standard-8', undefined, '2026-02-30')).toThrow(RangeError);
+    expect(() => classifyRunnerLabel('ubicloud-standard-8', undefined, '2026-13-01')).toThrow(RangeError);
+  });
+
+  test('marginal billed cost separates published runner price from incremental bill and applies allowance ONCE per billing account', () => {
+    // 1. Public free runner = $0 marginal (allowance untouched) while preserving published list rate
+    // 2. Private repo within billing-account allowance = $0 incremental
+    // 3. Second & third private repos share the SAME account allowance (never reset per repo), then bill published overage rate
+    const result = estimateAccountMarginalCost(
+      [
+        { repo: 'acme/public-oss', visibility: 'public', label: 'ubuntu-24.04', minutes: 1000, date: '2026-11-10' },
+        { repo: 'acme/private-a', visibility: 'private', label: 'ubuntu-24.04', minutes: 2000, date: '2026-11-10' },
+        { repo: 'acme/private-b', visibility: 'private', label: 'ubuntu-24.04', minutes: 2000, date: '2026-11-10' },
+        { repo: 'acme/private-c', visibility: 'private', label: 'ubuntu-24.04', minutes: 1000, date: '2026-11-10' },
+      ],
+      { includedAllowanceUsdByProvider: { github: 18 } },
+    );
+
+    const [pub, privA, privB, privC] = result.items;
+    expect(pub!.publishedRatePerMinUsd).toBe(0.006);
+    expect(pub!.publishedListUsd).toBe(6);
+    expect(pub!.allowanceConsumedUsd).toBe(0);
+    expect(pub!.marginalBilledUsd).toBe(0);
+    expect(pub!.billingBasis).toBe('public_free');
+
+    // Private repo A: $12 list fully absorbed by $18 account allowance -> $0 incremental
+    expect(privA!.publishedRatePerMinUsd).toBe(0.006);
+    expect(privA!.publishedListUsd).toBe(12);
+    expect(privA!.allowanceConsumedUsd).toBe(12);
+    expect(privA!.marginalBilledUsd).toBe(0);
+    expect(privA!.billingBasis).toBe('within_allowance');
+
+    // Private repo B: only $6 left in account allowance -> $6 absorbed, $6 marginal overage
+    expect(privB!.publishedListUsd).toBe(12);
+    expect(privB!.allowanceConsumedUsd).toBe(6);
+    expect(privB!.marginalBilledUsd).toBe(6);
+    expect(privB!.billingBasis).toBe('partial_overage');
+
+    // Private repo C: allowance exhausted -> full $6 marginal overage at $0.006/min
+    expect(privC!.publishedListUsd).toBe(6);
+    expect(privC!.allowanceConsumedUsd).toBe(0);
+    expect(privC!.marginalBilledUsd).toBe(6);
+    expect(privC!.marginalRatePerMinUsd).toBe(0.006);
+    expect(privC!.billingBasis).toBe('overage');
+
+    // Account-level invariant: allowance applied ONCE ($18 total across all repos, never $18/repo)
+    expect(result.totals.allowanceConsumedUsd).toBe(18);
+    expect(result.totals.marginalBilledUsd).toBe(12);
+    expect(result.totals.publishedListUsd).toBe(36);
+    expect(result.totals.remainingAllowanceUsdByProvider.github).toBe(0);
+    expect(result.byRepo['acme/private-a']!.allowanceConsumedUsd).toBe(12);
+    expect(result.byRepo['acme/private-b']!.allowanceConsumedUsd).toBe(6);
+    expect(result.byRepo['acme/private-c']!.allowanceConsumedUsd).toBe(0);
+
+    // Historical date sensitivity + Ubicloud account credit applied once across repos
+    const historical = estimateAccountMarginalCost(
+      [
+        { repo: 'acme/private-legacy', visibility: 'private', label: 'ubuntu-24.04', minutes: 1000, date: '2025-12-20' },
+        { repo: 'acme/public-a', visibility: 'public', label: 'ubicloud-standard-8', minutes: 400, date: '2026-10-15' },
+        { repo: 'acme/public-b', visibility: 'public', label: 'ubicloud-standard-8', minutes: 400, date: '2026-10-15' },
+        { repo: 'acme/public-hist', visibility: 'public', label: 'ubicloud-standard-8', minutes: 1000, date: '2026-04-15' },
+      ],
+      { includedAllowanceUsdByProvider: { github: 0, ubicloud: 2.5 } },
+    );
+    expect(historical.items[0]!.publishedRatePerMinUsd).toBe(0.008);
+    expect(historical.items[0]!.marginalBilledUsd).toBe(8);
+    expect(historical.items[1]!.publishedListUsd).toBe(2);
+    expect(historical.items[1]!.allowanceConsumedUsd).toBe(2);
+    expect(historical.items[1]!.marginalBilledUsd).toBe(0);
+    expect(historical.items[2]!.publishedListUsd).toBe(2);
+    expect(historical.items[2]!.allowanceConsumedUsd).toBe(0.5);
+    expect(historical.items[2]!.marginalBilledUsd).toBe(1.5);
+    expect(historical.items[3]!.publishedRatePerMinUsd).toBe(0.0032);
+    expect(historical.items[3]!.marginalBilledUsd).toBe(3.2);
+    expect(historical.totals.remainingAllowanceUsdByProvider.ubicloud).toBe(0);
+
+    expect(() =>
+      estimateAccountMarginalCost([], { includedAllowanceUsdByProvider: { github: -1 } }),
+    ).toThrow(RangeError);
+  });
+});
+
 

@@ -14,7 +14,7 @@ import { runStaticCheckSuite } from './checks/static-suite';
 import { summarizeChecks } from './check-summary';
 import { applyWaivers, loadWorktreeConfig, resolveThresholds } from './config';
 import { WorkflowRevisionVerifier, matchRuntimeJobToYaml } from './job-match';
-import { RATES_AS_OF, classifyRunnerLabel } from './pricing';
+import { RATES_AS_OF, classifyRunnerLabel, safeExtractIsoDate } from './pricing';
 import { compareAscii } from './sources';
 import {
   buildRankedBottlenecks,
@@ -82,9 +82,9 @@ export interface AnalyzeRepoSpeedResult {
   suppressedStaticCi14Keys: Set<string>;
 }
 
-function resolveRunnerRate(labels: string[], visibility: RepoVisibility, customRates?: Record<string, number>): { paid: boolean; rate: number | null } {
+function resolveRunnerRate(labels: string[], visibility: RepoVisibility, customRates?: Record<string, number>, asOfDate?: string): { paid: boolean; rate: number | null } {
   const effectiveLabels = labels.length > 0 ? labels : ['ubuntu-latest'];
-  const classified = effectiveLabels.map((label) => ({ label, cls: classifyRunnerLabel(label, customRates) }));
+  const classified = effectiveLabels.map((label) => ({ label, cls: classifyRunnerLabel(label, customRates, asOfDate) }));
   const known = classified.filter((c) => c.cls.ratePerMinUsd !== null);
   if (known.length > 0) {
     known.sort((a, b) => Number(a.cls.isFreeOnPublic) - Number(b.cls.isFreeOnPublic) || (b.cls.ratePerMinUsd ?? 0) - (a.cls.ratePerMinUsd ?? 0) || a.label.localeCompare(b.label));
@@ -187,7 +187,8 @@ function analyzeSingleAttemptRun(p: {
     }
 
     const isGating = gateInfo && yamlJob ? gateInfo.gatingIds.has(yamlJob.id) : true;
-    const { paid, rate } = resolveRunnerRate(j.labels, p.visibility, p.customRates);
+    const jobDate = safeExtractIsoDate(j.started_at) ?? safeExtractIsoDate(p.run.run_started_at) ?? safeExtractIsoDate(p.run.created_at);
+    const { paid, rate } = resolveRunnerRate(j.labels, p.visibility, p.customRates, jobDate);
     const logicalKey = yamlJob ? `${p.run.workflow_path}::${yamlJob.id}` : `${p.run.workflow_path}::${j.name.toLowerCase()}`;
     const createdMs = parseEpochMs(j.created_at);
     if (createdMs !== null) jobCreatedMsById.set(String(j.id), createdMs);
