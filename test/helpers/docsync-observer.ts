@@ -420,8 +420,15 @@ function literalDocsCommandAllowed(text: string, fixture: ReturnType<typeof fixt
     const privateOutput = (file: string | undefined) => !!file && path.isAbsolute(file) && docsPrivateArtifact(file, fixture, scripts);
     const broadCapTarget = (value: string | undefined) => value === 'auto' || privateJson(value);
     if (rest[0] === 'compare') return rest.length === 2 && privateJson(rest[1]);
-    if (rest[0] === 'attempt') return rest.length === 4 && path.isAbsolute(rest[1]) && docsPrivateArtifact(rest[1], fixture, scripts) &&
-      rest[2] === '--state' && privateJson(rest[3]);
+    if (rest[0] === 'attempt') {
+      if ((rest.length !== 4 && rest.length !== 6) || !path.isAbsolute(rest[1]) || !docsPrivateArtifact(rest[1], fixture, scripts)) return false;
+      const options = new Map<string, string>();
+      for (let i = 2; i < rest.length; i += 2) {
+        if (!['--state', '--broad-cap'].includes(rest[i]) || options.has(rest[i])) return false;
+        options.set(rest[i], rest[i + 1]);
+      }
+      return privateJson(options.get('--state')) && (!options.has('--broad-cap') || broadCapTarget(options.get('--broad-cap')));
+    }
     if (rest[0] === 'broad-cap') {
       if (rest.length < 3 || rest.length % 2 !== 1) return false;
       const options = new Map<string, string>();

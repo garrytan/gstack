@@ -19,7 +19,7 @@ import { classifyDiff, depthOfCommitInput } from '../lib/review-depth';
 import { AGENT_SKILL_PROMPT_PATH, FINANCIAL_WORDS, isMoneyPath, matchRisk, NON_BILLING_REVIEW_FILES, NON_MONEY_LEDGER_QUALIFIERS, RISK_RULES } from '../lib/review-risk';
 import { TARGETED_RULES, targetedClasses, type TargetedInput } from '../lib/review-targeted';
 import { ruledCarries, targetedDelta } from '../lib/review-targeted-delta';
-import { admitBroadAudit, DOCS_BROAD_AUDIT_CAP, DOCS_BROAD_FAILURE_CAP, DOCS_VERIFY_CAP, docsVerifyPrompt, parseDocsResultFile, type DocsResult } from '../lib/ship-docs-result';
+import { admitBroadAudit, DOCS_BROAD_AUDIT_CAP, DOCS_BROAD_FAILURE_CAP, DOCS_VERIFY_CAP, docsVerifyPrompt, parseDocsResultFile, withBroadLaunch, withVerifyLaunch, type BroadAuditState, type DocsResult } from '../lib/ship-docs-result';
 import { docsChangeSince, parseReviewTargeted, plainDocsSince, ruledEditsSince, targetedClassesSince } from '../lib/ship-receipt-depth';
 import { checkoutTree } from '../lib/review-brief';
 import { EXIT } from '../lib/headless-artifacts';
@@ -191,6 +191,39 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
     const outsideAuto = runBin(detRepo, 'gstack-docs-candidate', ['result', outsideOut, '--audit-id', 'out-1', '--out-dir', path.join(detRepo.root, 'out-res'), '--broad-cap', 'auto'], {}, detRepo.root);
     expect(outsideAuto.status).toBe(1);
     expect(outsideAuto.err).toContain('--broad-cap auto requires running inside a git repository');
+
+    // Reusing audit_id cannot bypass DOCS_VERIFY_CAP or DOCS_BROAD_FAILURE_CAP
+    let vState: BroadAuditState | null = null;
+    vState = withVerifyLaunch(vState, 'same-v', 'b1').state;
+    vState = withVerifyLaunch(vState, 'same-v', 'b1').state;
+    expect(admitBroadAudit(vState, 'verify').allowed).toBe(false);
+    let bState: BroadAuditState | null = null;
+    bState = withBroadLaunch(bState, '/r1/out:sha1', 'DOCS_RESULT_INVALID', 'same-b').state;
+    bState = withBroadLaunch(bState, '/r2/out:sha2', 'DOCS_RESULT_INVALID', 'same-b').state;
+    expect(admitBroadAudit(bState, 'broad').allowed).toBe(false);
+
+    // Timed-out/missing-output broad launches after broad-cap init AND 2nd install refusals with attempt --broad-cap exhaust DOCS_BROAD_FAILURE_CAP
+    const toRepo = makeFixtureRepo({ prefix: 'gst6852-timeout-cap-' });
+    repos.push(toRepo);
+    commit(toRepo, { 'docs/guide.md': '# Guide\n' }, 'seed');
+    toRepo.git('push', '-q', 'origin', 'main');
+    toRepo.git('checkout', '-q', '-b', 'feat-to');
+    commit(toRepo, { 'docs/guide.md': '# Guide\n\nEdited.\n' }, 'edit');
+    expect(runBin(toRepo, 'gstack-docs-candidate', ['broad-cap', '--kind', 'broad']).status).toBe(0);
+    expect(runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 't1.json'), '--audit-id', 't1', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md']).status).toBe(0);
+    expect(runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 't2.json'), '--audit-id', 't2', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md']).status).toBe(0);
+    const toRefused = runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 't3.json'), '--audit-id', 't3', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md']);
+    expect(toRefused.status).toBe(3);
+    expect(toRefused.out).toContain('DOCS_BROAD_AUDIT_CAP_REACHED');
+
+    const explicitCap = path.join(toRepo.root, 'explicit-cap.json');
+    const attState = path.join(toRepo.root, 'att-refusal.json');
+    const refusalOut = path.join(toRepo.root, 'refusal.txt');
+    fs.writeFileSync(refusalOut, 'INSTALL: fail verdict\nGSTACK_RESULT: skill=document-release status=refused run=-\n');
+    expect(runBin(toRepo, 'gstack-docs-candidate', ['attempt', refusalOut, '--state', attState, '--broad-cap', explicitCap]).status).toBe(0);
+    const secondRefusal = runBin(toRepo, 'gstack-docs-candidate', ['attempt', refusalOut, '--state', attState, '--broad-cap', explicitCap]);
+    expect(secondRefusal.status).toBe(3);
+    expect(JSON.parse(fs.readFileSync(explicitCap, 'utf8')).broad_launches).toHaveLength(1);
   });
 
   // Value: protects=bounded verification scopes the child prompt and verify_docs to fixed paths while preserving prior
@@ -372,6 +405,10 @@ describe('Part 2: Anti-recursion money/prose/carry classification with real corr
       ['ship/sections/preflight.md.tmpl', 'bounded by cap_usd (25-100 USD/leg)'],
       ['ship/DRIVER.md.tmpl', 'review_model_id if review_cross_family, cap_usd/next_hops'],
       ['review/SKILL.md.tmpl', 'Call https://api.anthropic.com or new Anthropic() directly.'],
+      ['captain/templates/merge-train-peer.md', 'train bisect --spend-cap <usd>'],
+      ['captain/templates/spend-ceiling.md', 'spent_list_usd: Math.round(spent * 100) / 100,'],
+      ['openclaw/templates/gstack-full-CLAUDE.md', '--spend-cap 25'],
+      ['ship/sections/nested/budget.md.tmpl', 'spend_cap_usd = 50'],
     ] as const) {
       expect(AGENT_SKILL_PROMPT_PATH.test(p), `${p} skillPrompt`).toBe(true);
       expect(targetedClasses(targetedInput([p], { removed: { [p]: [line] } })).classes, `${p} must stay money`).toEqual(['money']);

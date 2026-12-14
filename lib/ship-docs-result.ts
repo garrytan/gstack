@@ -222,19 +222,41 @@ export function withBroadCompleted(cur: BroadAuditState | null, res: DocsResult,
 
 export function withBroadLaunch(cur: BroadAuditState | null, key: string, reason: string, auditId?: string, now = new Date().toISOString()): { state: BroadAuditState; count: number; added: boolean } {
   const existing = [...(cur?.broad_launches ?? [])];
-  const idx = existing.findIndex(e => e.key === key || (auditId && e.audit_id === auditId));
-  if (idx >= 0) {
-    const prev = existing[idx]!;
-    existing[idx] = { ...prev, reason, ...(auditId ? { audit_id: auditId } : {}) };
+  // Deduplicate attempt + result on the exact same child output key (never by audit_id alone across distinct outputs).
+  const exactIdx = existing.findIndex(e => e.key === key);
+  if (exactIdx >= 0) {
+    const prev = existing[exactIdx]!;
+    existing[exactIdx] = { ...prev, reason, ...(auditId ? { audit_id: auditId } : {}) };
     return { state: { schema_version: 1, ...(cur ?? {}), broad_launches: existing }, count: existing.length, added: false };
+  }
+  // If an unbound SNAPSHOT_PREPARE slot is open from Prepare, bind this outcome onto it instead of double-counting the same launch.
+  if (reason !== 'SNAPSHOT_PREPARE') {
+    const pendingIdx = auditId
+      ? existing.findIndex(e => e.reason === 'SNAPSHOT_PREPARE' && e.audit_id === auditId)
+      : existing.findIndex(e => e.reason === 'SNAPSHOT_PREPARE');
+    const bindIdx = pendingIdx >= 0 ? pendingIdx : existing.findIndex(e => e.reason === 'SNAPSHOT_PREPARE');
+    if (bindIdx >= 0) {
+      const prev = existing[bindIdx]!;
+      existing[bindIdx] = { ...prev, key, reason, ...(auditId ? { audit_id: auditId } : {}) };
+      return { state: { schema_version: 1, ...(cur ?? {}), broad_launches: existing }, count: existing.length, added: false };
+    }
   }
   existing.push({ key, reason, recorded_at: now, ...(auditId ? { audit_id: auditId } : {}) });
   return { state: { schema_version: 1, ...(cur ?? {}), broad_launches: existing }, count: existing.length, added: true };
 }
 
+/** Take back one pending SNAPSHOT_PREPARE slot when attempt returns not-counted (install refusal before any audit ran). */
+export function withoutPendingBroadPrepare(cur: BroadAuditState | null): BroadAuditState | null {
+  if (!cur?.broad_launches?.length) return cur;
+  const idx = [...cur.broad_launches].reverse().findIndex(e => e.reason === 'SNAPSHOT_PREPARE');
+  if (idx < 0) return cur;
+  const realIdx = cur.broad_launches.length - 1 - idx;
+  const next = cur.broad_launches.filter((_, i) => i !== realIdx);
+  return { ...cur, schema_version: 1, broad_launches: next };
+}
+
 export function withVerifyLaunch(cur: BroadAuditState | null, auditId: string, verifyOf: string, now = new Date().toISOString()): { state: BroadAuditState; count: number; added: boolean } {
   const existing = [...(cur?.verify_launches ?? [])];
-  if (existing.some(e => e.audit_id === auditId)) return { state: { schema_version: 1, ...(cur ?? {}), verify_launches: existing }, count: existing.length, added: false };
   existing.push({ audit_id: auditId, verify_of: verifyOf, recorded_at: now });
   return { state: { schema_version: 1, ...(cur ?? {}), verify_launches: existing }, count: existing.length, added: true };
 }

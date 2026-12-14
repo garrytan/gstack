@@ -81,7 +81,7 @@ import * as path from 'path';
 import { baseContainsHead } from '../lib/default-base';
 import { baseArg } from '../lib/gate-diff/git';
 import { resultLine } from '../lib/result-codes';
-import { admitBroadAudit, checkDocsRepair, checkDocsResult, DOCS_BROAD_FAILURE_CAP, docsRepairPrompt, docsRetryNote, docsVerifyPrompt, parseBroadCapState, parseDocsResultFile, withBroadCompleted, withBroadLaunch, withVerifyLaunch, type BroadAuditState, type DocsResult, type DocsResultCheck } from '../lib/ship-docs-result';
+import { admitBroadAudit, checkDocsRepair, checkDocsResult, DOCS_BROAD_FAILURE_CAP, docsRepairPrompt, docsRetryNote, docsVerifyPrompt, parseBroadCapState, parseDocsResultFile, withBroadCompleted, withBroadLaunch, withoutPendingBroadPrepare, withVerifyLaunch, type BroadAuditState, type DocsResult, type DocsResultCheck } from '../lib/ship-docs-result';
 import { parseReceiptDocs, sameRun, type ReceiptDocs } from '../lib/ship-receipt-docs';
 import { resolveStateRoot } from '../lib/state-root';
 
@@ -539,6 +539,7 @@ function runBroadCap(args: string[]): void {
     if (verdict.prior?.result_file) console.log(`PRIOR_RESULT: ${verdict.prior.result_file}`);
     process.exit(3);
   }
+  if (kind === 'broad' && !fs.existsSync(stateFile)) writeBroadCapAtomic(stateFile, { schema_version: 1, broad_launches: [] });
   console.log(verdict.prior
     ? `DOCS_BROAD_CAP: allow kind=${kind} (prior=${verdict.prior.audit_id}; bounded direct verification only)`
     : `DOCS_BROAD_CAP: allow kind=${kind} (0/1 broad audit used)`);
@@ -657,7 +658,12 @@ function main(argv: string[]): void {
     const chain = [...(carryFile === undefined ? [] : carried(carryRecord!, carryFile, record)), ...(stoppedFile === undefined ? [] : [stoppedAudit(stoppedRecord!, stoppedFile, record, preRecord!)])];
     const earlier = carryFile === undefined && stoppedFile === undefined ? {} : { earlier: chain };
     fs.writeFileSync(out, JSON.stringify({ ...record, ...audit, ...earlier }, null, 2) + '\n', { mode: 0o600 });
-    if (snapCapFile && verifyMeta) writeBroadCapAtomic(snapCapFile, withVerifyLaunch(readBroadCapState(snapCapFile), auditId, verifyMeta.verify_of).state);
+    if (snapCapFile && verifyMeta) {
+      writeBroadCapAtomic(snapCapFile, withVerifyLaunch(readBroadCapState(snapCapFile), auditId, verifyMeta.verify_of).state);
+    } else if (snapCapFile && !verifyMeta && (broadCapOpt !== undefined || fs.existsSync(snapCapFile))) {
+      const prepKey = `prepare:${out}:${auditId}:${Date.now()}:${process.pid}`;
+      writeBroadCapAtomic(snapCapFile, withBroadLaunch(readBroadCapState(snapCapFile), prepKey, 'SNAPSHOT_PREPARE', auditId).state);
+    }
     console.log(`CANDIDATE: ${out}`);
     console.log(`base=${base} head=${now.head} branch=${now.branch || '(detached)'} mode=${mode}`);
     if (verifyMeta) console.log(`AUDIT_KIND: verify (prior=${verifyMeta.verify_of}; bounded direct verification)`);
@@ -704,8 +710,17 @@ function main(argv: string[]): void {
   if (command === 'attempt') {
     const INSTALL_FIX = 'run the Capy skill installer (scripts/install.sh --for document-release), then launch with its GSTACK_LAUNCH line';
     const [file, ...rest] = args;
-    if (!file || file.startsWith('--')) throw new Error('attempt takes the child output file, then --state <attempts.json>');
+    if (!file || file.startsWith('--')) throw new Error('attempt takes the child output file, then --state <attempts.json> [--broad-cap <broad-cap.json|auto>]');
+    if (rest.length % 2 !== 0) throw new Error('attempt flags must be --flag <value> pairs');
+    for (let i = 0; i < rest.length; i += 2) if (!['--state', '--broad-cap'].includes(rest[i]!)) throw new Error(`unknown argument: ${rest[i]}`);
     const state = one(rest, '--state');
+    const broadCapOpt = optional(rest, '--broad-cap');
+    const resolveAttemptCap = (): string | null => {
+      if (broadCapOpt && broadCapOpt !== 'auto') return path.resolve(broadCapOpt);
+      const def = defaultBroadCapPath(process.cwd());
+      if (!def && broadCapOpt === 'auto') throw new Error('--broad-cap auto requires running inside a git repository with a commit (or pass --broad-cap <path>)');
+      return def;
+    };
     const rawAttempt = fs.readFileSync(file, 'utf8');
     const lines = rawAttempt.split('\n').map(l => l.trim()).filter(Boolean);
     const last = lines.filter(l => l.startsWith('GSTACK_RESULT: ')).pop();
@@ -713,7 +728,7 @@ function main(argv: string[]): void {
     const empty = (a: unknown) => Array.isArray(a) && a.length === 0;
     const audited = lines.some(l => { try { const v = JSON.parse(l); return !!v && typeof v === 'object' && 'schema_version' in v && !(v.status === 'blocked' && empty(v.files_reviewed) && empty(v.files_updated)); } catch { return false; } });
     if (!last || !/^GSTACK_RESULT: skill=document-release status=refused\b/.test(last) || !install || audited) {
-      const capFile = defaultBroadCapPath(process.cwd());
+      const capFile = resolveAttemptCap();
       if (capFile) recordBroadCapLaunch(capFile, file, rawAttempt, 'ATTEMPT_COUNTED');
       console.log('ATTEMPT: counted');
       return;
@@ -721,6 +736,8 @@ function main(argv: string[]): void {
     let seen = 0;
     try { seen = Number(JSON.parse(fs.readFileSync(state, 'utf8')).not_counted) || 0; } catch { seen = fs.existsSync(state) ? 1 : 0; }
     if (seen >= 1) {
+      const capFile = resolveAttemptCap();
+      if (capFile) recordBroadCapLaunch(capFile, file, rawAttempt, 'ATTEMPT_COUNTED_INSTALL_REFUSAL');
       console.log('ATTEMPT: counted (a second install refusal in this invocation)');
       console.log(`STOP: ${INSTALL_FIX} and confirm its gstack: ok trailer before another launch`);
       process.exit(3);
@@ -728,9 +745,16 @@ function main(argv: string[]): void {
     fs.mkdirSync(path.dirname(path.resolve(state)), { recursive: true });
     try { fs.writeFileSync(state, JSON.stringify({ not_counted: 1 }) + '\n', { mode: 0o600, flag: 'wx' }); } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      const capFile = resolveAttemptCap();
+      if (capFile) recordBroadCapLaunch(capFile, file, rawAttempt, 'ATTEMPT_COUNTED_INSTALL_REFUSAL');
       console.log('ATTEMPT: counted (another launch in this invocation already used the allowance)');
       console.log(`STOP: ${INSTALL_FIX} and confirm its gstack: ok trailer before another launch`);
       process.exit(3);
+    }
+    const capFile = resolveAttemptCap();
+    if (capFile && fs.existsSync(capFile)) {
+      const refunded = withoutPendingBroadPrepare(readBroadCapState(capFile));
+      if (refunded) writeBroadCapAtomic(capFile, refunded);
     }
     console.log('ATTEMPT: not-counted (the audit child\'s install check refused document-release)');
     return;
