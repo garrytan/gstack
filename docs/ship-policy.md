@@ -2031,7 +2031,9 @@ construction:
    stops for Captain/human disposition via a [ruled edit](#ruled-edits) or
    parking, and unresolved cap-stop blockers emit `REVIEW_CAP_STOP:` on stderr
    in `gstack-review-scope summary` (exit 0) and fail closed at
-   `gstack-ship-receipt write`/`verify` (`RECEIPT_BLOCKER_OPEN`) and
+   `gstack-ship-receipt write` (`RECEIPT_BLOCKER_OPEN`), `gstack-ship-receipt
+   verify` (`RECEIPT_BLOCKER_OPEN` on legacy receipts without `run_manifest`;
+   `RECEIPT_INVALID` with `review_loop:` on manifest-bearing receipts), and
    `gstack-ship-queue ready` (`CAP_STOP` / `QUEUE_NOT_READY`). There are no
    fix-check or round grants (GST-3562 part 4).
 

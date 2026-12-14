@@ -215,8 +215,11 @@ caught on another crew's PRs.
    the cumulative branch round count. When unresolved cap-stop blockers remain
    at HEAD, `gstack-review-scope summary` merges those blockers and emits
    `REVIEW_CAP_STOP:` on stderr (still exiting 0), while `gstack-ship-receipt
-   write`/`verify` (`RECEIPT_BLOCKER_OPEN`) and `gstack-ship-queue ready`
-   (`CAP_STOP` / `QUEUE_NOT_READY`) fail closed until human or Captain
+   write` (`RECEIPT_BLOCKER_OPEN`), `gstack-ship-receipt verify`
+   (`RECEIPT_BLOCKER_OPEN` on legacy receipts without `run_manifest`;
+   `RECEIPT_INVALID` with `review_loop:` on manifest-bearing receipts), and
+   `gstack-ship-queue ready` (`CAP_STOP` / `QUEUE_NOT_READY`) fail closed until
+   human or Captain
    disposition (ruled note/edit, gate disposition, or parking). Once 2 rounds are known from either the durable
    branch round ledger or PR-body history (`--prior-rounds 2 --prior-full 2` on
    a fresh checkout), no third automated full review dispatches: both
@@ -1080,8 +1083,8 @@ larger edit still refuse; a finding goes to the lane's Captain
 | Value | Pass 1 | Blocking finding in unchanged code | Pass 2+ | Cap |
 |---|---|---|---|---|
 | `frozen` (default) | the diff | listed as deferred in the PR body | the range since the previous pass, blocking only | 2 full rounds per branch/PR (`PR_ROUND_CAP` hard stop once 2/2 rounds are known from either the branch ledger or PR history) |
-| `diff-plus-blocking` | the diff | fixed in this PR | the range since the previous pass, blocking only | 3 fix cycles (Step 9.4 runs the review plan's two-round cap only under `frozen`) |
-| `all` | everything | fixed in this PR | the whole diff, every finding | 3 fix cycles |
+| `diff-plus-blocking` | the diff | fixed in this PR | the range since the previous pass, blocking only | 2 full rounds per branch/PR (`PR_ROUND_CAP` before dispatch; Step 9.4's `CYCLES` bound stays within those two rounds) |
+| `all` | everything | fixed in this PR | the whole diff, every finding | 2 full rounds per branch/PR (`PR_ROUND_CAP` before dispatch; Step 9.4's `CYCLES` bound stays within those two rounds) |
 
 `diff-plus-blocking` is the fallback for a repository where deferred findings pile
 up; `all` is the loop as it ran before the key existed. A value other than

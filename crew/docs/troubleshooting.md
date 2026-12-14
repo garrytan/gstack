@@ -1117,7 +1117,12 @@ entries, with their who and why) holds a home folder path (`/home/<user>/`,
 `relayed from` anything but `a private message`. The refusal names the field
 (`thread`, `gstack-receipt-runs[0].reason`), never the value. Text that only
 looks like a ref, such as `SHA-256:abc`, `UTF-8:x` or `PR-12:fix`, and file
-names such as `test/jam_fix.ts`, are not refused.
+names such as `test/jam_fix.ts`, are not refused. On `gstack-ship-receipt
+verify`, a manifest-bearing receipt (carrying `run_manifest`) whose branch has
+unresolved cap-stop blockers at HEAD also fails closed with `RECEIPT_INVALID:
+review_loop: …` (legacy receipts without `run_manifest` print
+`RECEIPT_BLOCKER_OPEN: review_loop: …`; see
+[`RECEIPT_BLOCKER_OPEN`](#receipt-blocker-open)).
 
 **Fix.** Regenerate it with `gstack-ship-receipt write`; never hand-edit the
 block. For a public-repo refusal, pass `--run <the run dir's name>`, leave
@@ -4398,8 +4403,10 @@ stops with a blocker unfixed, for example a second-model review finding marked
 `Blocks: yes` in Step 11 that no later Step 9 pass fixed. A receipt there would
 claim a review that never cleared the blocker (GST-3075). Unresolved cap-stop
 blockers at HEAD from the durable branch round ledger (`unresolvedCapStopAt`)
-also trigger `RECEIPT_BLOCKER_OPEN` on both `gstack-ship-receipt write` and
-`verify`. Gate findings keep their own path (an `open` gate finding makes the
+also trigger `RECEIPT_BLOCKER_OPEN` on `gstack-ship-receipt write` and on
+`gstack-ship-receipt verify` for legacy receipts without `run_manifest`
+(manifest-bearing receipts emit `RECEIPT_INVALID: review_loop: …` with exit 1).
+Gate findings keep their own path (an `open` gate finding makes the
 PR a draft) and are not counted here.
 
 **Fix.** While below the two-round cap, fix the finding, commit, and run
@@ -4631,8 +4638,10 @@ an incomplete failed/cancelled pass on the exact same
 `HEAD`/`HEAD^{tree}`/`wtree` without consuming an extra round),
 `REVIEW_CAP_STOP` (stderr warning emitted by `gstack-review-scope summary`,
 which merges cap blockers into the summary and still exits 0; fail-closed
-refusal happens at `gstack-ship-receipt write`/`verify` with
-`RECEIPT_BLOCKER_OPEN`), and `CAP_STOP` (`gstack-ship-queue ready` fail-closed
+refusal happens at `gstack-ship-receipt write` (`RECEIPT_BLOCKER_OPEN`) and
+`gstack-ship-receipt verify` (`RECEIPT_BLOCKER_OPEN` on legacy receipts without
+`run_manifest`; `RECEIPT_INVALID: review_loop: …` on manifest-bearing
+receipts)), and `CAP_STOP` (`gstack-ship-queue ready` fail-closed
 stop returning `QUEUE_NOT_READY`). `/gstack-ship` Step 1 prints
 `PR_REVIEW_HISTORY:` (including `pr=none branch=…` before a PR exists),
 `PR_REVIEW_FLAGS:`, and `PR_REVIEW_ROUTE:`: pre-PR (`pr=none`) prints
