@@ -4467,6 +4467,52 @@ These codes come from `bin/gstack-ci-audit` (`lib/ci-audit/*`). See [docs/ci-aud
 
 **Fix.** Inspect the redacted error trace locator printed to stderr and file a bug report if reproducible.
 
+## Merge queue
+
+The [optional release skill](merge-queue.md) reports these codes on stderr
+and in `--json`. No automatic retries.
+
+### MQ-GH-MISSING
+
+`MQ_GH_MISSING` (2): install GitHub CLI and check `gh --version`.
+
+### MQ-GH-VERSION
+
+`MQ_GH_VERSION` (2): upgrade `gh` to at least 2.50.0.
+
+### MQ-GH-AUTH
+
+`MQ_GH_AUTH` (2): check `gh auth status --hostname github.com` and the
+actor's repository access. Inventory needs read access; actions require write access.
+
+### MQ-HOST-UNSUPPORTED
+
+`MQ_HOST_UNSUPPORTED` (2): use the host's own policy, checks and queue for
+advice. Do not redirect a write to GitHub.
+
+### MQ-RATE-LIMIT
+
+`MQ_RATE_LIMIT` (3): wait until the reported reset or check `gh api rate_limit`
+if unknown. Refresh once; never replay a mutation.
+
+### MQ-INCOMPLETE
+
+`MQ_INCOMPLETE` (3): partial pages, missing evidence, unstable pins or bad
+arguments. Verify the target, permissions and supplied facts, then refresh.
+Observed rows alone are not a complete list.
+
+### MQ-SCOPE-CHANGED
+
+`MQ_SCOPE_CHANGED` (4): compare the new preview with the old one. Check for
+another writer. Get fresh approval before executing a changed scope.
+
+### MQ-WRITE-UNKNOWN
+
+`MQ_WRITE_UNKNOWN` (5): side effects: unknown. Retry: 0. Use
+`/merge-queue drain --reconcile <op>` from the original checkout. Keep the
+lease until authoritative readback resolves the write. Never infer failure
+from a timeout, a missing response or an open PR.
+
 ## Uninstall
 
 ### `gstack-uninstall: refusing to delete <folder>: <checkout> has uncommitted changes` (or `has commits no remote-tracking branch contains`, `registers the locked worktree <path>`)

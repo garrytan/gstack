@@ -184,6 +184,7 @@ export const SKILL_REQUIREMENTS: Readonly<Record<string, SkillRequirement>> = {
   'ios-qa': CLAUDE_ONLY,
   'ios-sync': CLAUDE_ONLY,
   'landing-report': CLAUDE_ONLY,
+  'merge-queue': CLAUDE_ONLY,
   learn: CLAUDE_ONLY,
   'write-skill': CLAUDE_ONLY,
   modernize: CLAUDE_ONLY,

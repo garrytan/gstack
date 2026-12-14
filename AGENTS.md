@@ -53,6 +53,7 @@ CLIs (`gstack-ios-qa-daemon`, `gstack-ios-qa-mint`, `gstack-ios-qa-regen`) are i
 | `/modernize` | release + deploy |
 | `/canary` | release + deploy |
 | `/landing-report` | release + deploy |
+| `/merge-queue` | release + deploy |
 | `/document-release` | release + deploy |
 | `/document-generate` | release + deploy |
 | `/setup-deploy` | release + deploy |
