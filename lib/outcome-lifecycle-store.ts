@@ -66,11 +66,11 @@ export const SHA40 = /^[0-9a-f]{40,64}$/i;
 export const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._#:/-]{1,119}$/;
 export const STOP_RUN_RE = /^[\w.:-]{1,120}$/;
 
-const SESSION_RUN_ID = /^\d{1,10}-\d{10}-(?:[0-9a-f]{8}|\d{1,10})$/i;
+const SESSION_RUN_ID = /^\d{1,7}-\d{10}-(?:[0-9a-f]{8}|\d{1,8})$/i;
 const PR_SHA_RUN_ID = /^[1-9]\d*-[0-9a-f]{7,12}$/i;
 const SHIP_DATE_RUN_ID = /^ship-[1-9]\d*-\d{8}(?:-[A-Za-z0-9]{1,16})?$/i;
-const MINTED_AUTOPLAN_ID = /^[A-Za-z0-9._-]{1,64}-(?:\d{14}|\d{4}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])-(?:[01]\d|2[0-3])[0-5]\d[0-5]\d)$/;
-const OWNER_REF_TIME = /^(?:\d{10,13}|\d{4}-\d{2}-\d{2}T[\d:.+-]+Z?)$/;
+const MINTED_AUTOPLAN_ID = /^[A-Za-z0-9._-]{1,64}-(\d{14}|\d{4}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])-(?:[01]\d|2[0-3])[0-5]\d[0-5]\d)$/;
+const OWNER_REF_TIME = /^(?:\d{10,13}|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?)$/;
 const COMMIT_SHA_RE = /(?:(?:^|[^\w-])(?:commit|head|tree|sha|rev|revision)[=: ]+|@)([0-9a-f]{12,64})\b|^([0-9a-f]{12})(?=:)|\b([0-9a-f]{40,64})\b/gi;
 
 export const outcomeErr = (code: RecordError['code'], message: string): RecordError => ({ code, message });
@@ -78,6 +78,9 @@ export const gitOut = (cwd: string, args: string[]): string | null => {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 15_000 });
   return r.status === 0 ? (r.stdout ?? '').trim() : null;
 };
+export const isAncestorCommit = (cwd: string, ancestor: string, descendant: string): boolean =>
+  SHA40.test(ancestor) && SHA40.test(descendant)
+  && spawnSync('git', ['merge-base', '--is-ancestor', ancestor, descendant], { cwd, timeout: 15_000 }).status === 0;
 const contained = (root: string, file: string) => {
   const rel = path.relative(root, file);
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
@@ -89,16 +92,22 @@ const resolvedTarget = (p: string): string => {
     catch { if (path.dirname(cur) === cur) return path.resolve(p); rest.push(path.basename(cur)); }
   }
 };
-const isValidatedRunId = (v: string) =>
-  SESSION_RUN_ID.test(v) || PR_SHA_RUN_ID.test(v) || SHIP_DATE_RUN_ID.test(v) || MINTED_AUTOPLAN_ID.test(v);
-
 interface SafeSpan { from: number; to: number; allowCard: boolean }
 
 function safeDigitSpans(field: string, v: string): SafeSpan[] {
-  if (field === 'stopRun' && isValidatedRunId(v)) return [{ from: 0, to: v.length, allowCard: true }];
+  if (field === 'stopRun') {
+    if (SESSION_RUN_ID.test(v)) return [{ from: 0, to: v.length, allowCard: true }];
+    if (PR_SHA_RUN_ID.test(v) || SHIP_DATE_RUN_ID.test(v)) return [{ from: 0, to: v.length, allowCard: false }];
+    const m = MINTED_AUTOPLAN_ID.exec(v);
+    if (m?.[1]) {
+      const ts = m[1];
+      return [{ from: v.length - ts.length, to: v.length, allowCard: /^\d{14}$/.test(ts) }];
+    }
+  }
   if (field === 'ownerRef' && OWNER_REF.test(v)) {
     const colon = v.indexOf(':');
-    if (colon >= 0 && OWNER_REF_TIME.test(v.slice(colon + 1))) return [{ from: colon + 1, to: v.length, allowCard: true }];
+    const tail = colon >= 0 ? v.slice(colon + 1) : '';
+    if (colon >= 0 && OWNER_REF_TIME.test(tail)) return [{ from: colon + 1, to: v.length, allowCard: /^\d{13}$/.test(tail) }];
   }
   if (field === 'evidence' || field === 'reproducer' || field === 'writeup') {
     const spans: SafeSpan[] = [];
@@ -272,9 +281,18 @@ function readJsonlStrict(file: string | undefined): { rows: OutcomeRecord[]; err
     return { rows: [], error: `${file}: ${code ?? (e as Error).message}` };
   }
   const out: OutcomeRecord[] = [];
-  for (const line of text.split('\n')) {
+  const lines = text.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
     if (!line.trim()) continue;
-    try { const r = JSON.parse(line); if (isValidOutcomeRecord(r)) out.push(r); } catch { /* skip torn tail */ }
+    let parsed: unknown;
+    try { parsed = JSON.parse(line); } catch {
+      return { rows: [], error: `ARTIFACT_MALFORMED_JSONL: ${file}:${i + 1} is not valid JSON` };
+    }
+    if (!isValidOutcomeRecord(parsed)) {
+      return { rows: [], error: `ARTIFACT_MALFORMED_JSONL: ${file}:${i + 1} failed outcome record schema validation` };
+    }
+    out.push(parsed);
   }
   return { rows: out };
 }
@@ -295,9 +313,7 @@ export function readOutcomeRowsStrict(cwd: string, env: Env, parentId: string): 
   return readOutcomeRowsFromLoc(loc);
 }
 
-export function readOutcomeRows(cwd: string, env: Env, parentId: string): OutcomeRecord[] {
-  return readOutcomeRowsStrict(cwd, env, parentId).rows;
-}
+
 
 export function listRepoOutcomesStrict(cwd: string, env: Env = process.env): { rows: OutcomeRecord[]; error?: string } {
   const root = locateOutcomesRoot(cwd, env);
@@ -322,9 +338,7 @@ export function listRepoOutcomesStrict(cwd: string, env: Env = process.env): { r
   return { rows: [...byId.values()].sort((a, b) => a.recorded_at.localeCompare(b.recorded_at)) };
 }
 
-export function listRepoOutcomes(cwd: string, env: Env = process.env): OutcomeRecord[] {
-  return listRepoOutcomesStrict(cwd, env).rows;
-}
+
 
 export function hasRepoOutcomes(cwd: string, env: Env = process.env): boolean {
   const root = locateOutcomesRoot(cwd, env);
@@ -381,16 +395,35 @@ function withDirLock<T>(lockPath: string, fn: () => T, waitMs = 15_000): T | Rec
 }
 
 export function withOutcomeLock<T>(cwd: string, file: string, fn: () => T): T | RecordError {
-  return gitOut(cwd, ['rev-parse', '--git-common-dir'])
-    ? withGateLock(cwd, fn)
-    : withDirLock(path.join(path.dirname(file), '.gstack-outcome.lock'), fn);
+  const dirLock = path.join(path.dirname(file), '.gstack-outcome.lock');
+  const runUnderDir = () => withDirLock(dirLock, fn);
+  if (!gitOut(cwd, ['rev-parse', '--git-common-dir'])) return runUnderDir();
+  const held = withGateLock(cwd, runUnderDir);
+  return held;
 }
 
-export function writeOutcomeMirrorFromLoc(loc: OutcomeLocation): RecordError | undefined {
+export function writeOutcomeMirrorFromLoc(loc: OutcomeLocation, newRecord?: OutcomeRecord): RecordError | undefined {
   if (loc.mirror_refused) return outcomeErr('APPROVAL_RECORD_WRITE_FAILED', loc.mirror_refused);
   if (!loc.mirror) return undefined;
   const mirror = loc.mirror;
   const held = withDirLock(`${mirror}.lock`, (): RecordError | undefined => {
+    if (newRecord) {
+      const existingMirror = readJsonlStrict(mirror);
+      if (existingMirror.error) return outcomeErr('APPROVAL_RECORD_WRITE_FAILED', `mirror ${mirror}: ${existingMirror.error}`);
+      const priorMirror = existingMirror.rows.filter(r => r.id !== newRecord.id);
+      const mirrorClosed = priorMirror.some(r => r.parent_state === 'closed' || r.outcome_status === 'objective_invalidated');
+      if (mirrorClosed) {
+        return outcomeErr('APPROVAL_RECORD_WRITE_FAILED', `mirror ${mirror} already closed parent ${newRecord.parent_outcome_id}; refusing concurrent overwrite`);
+      }
+      if (newRecord.path === 'path_a_ruled_finish' && newRecord.outcome_status === 'implementation_rejected') {
+        const priorA = priorMirror.find(r => r.outcome_status === 'implementation_rejected' && r.path === 'path_a_ruled_finish' && r.revision.branch === newRecord.revision.branch);
+        const firstT = priorA ? (priorA.target_head ?? priorA.revision.head) : undefined;
+        const nextT = newRecord.target_head ?? newRecord.revision.head;
+        if (firstT && firstT.toLowerCase() !== nextT.toLowerCase()) {
+          return outcomeErr('APPROVAL_RECORD_WRITE_FAILED', `mirror ${mirror} already pinned Path A on ${newRecord.revision.branch} to ${firstT.slice(0, 12)}; refusing concurrent second target`);
+        }
+      }
+    }
     const merged = readOutcomeRowsFromLoc(loc);
     if (merged.error) return outcomeErr('APPROVAL_RECORD_WRITE_FAILED', `mirror ${mirror}: ${merged.error}`);
     if (!merged.rows.length) return undefined;
@@ -513,8 +546,15 @@ export function isCleanBaseMergeDescendant(
   wtree?: string,
 ): { ok: true } | { ok: false; why: string } {
   const no = (why: string) => ({ ok: false as const, why });
-  if (targetHead.toLowerCase() === head.toLowerCase()) return { ok: true };
   const repoRoot = gitOut(cwd, ['rev-parse', '--show-toplevel']);
+  if (targetHead.toLowerCase() === head.toLowerCase()) {
+    if (wtree) {
+      if (!repoRoot) return no('not inside a git repository');
+      const headTree = gitOut(repoRoot, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`])?.toLowerCase();
+      if (!headTree || wtree.toLowerCase() !== headTree) return no('working tree has edits beyond HEAD');
+    }
+    return { ok: true };
+  }
   if (!repoRoot) return no('not inside a git repository');
   const resolvedTargetHead = gitOut(repoRoot, ['rev-parse', '--verify', '--quiet', `${targetHead}^{commit}`])?.toLowerCase();
   const resolvedHead = gitOut(repoRoot, ['rev-parse', '--verify', '--quiet', `${head}^{commit}`])?.toLowerCase();

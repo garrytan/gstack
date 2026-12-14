@@ -10,8 +10,8 @@ import {
   checkOutcomeDispatchGuard,
   checkOutcomeRetry,
   hasRepoOutcomes,
-  listRepoOutcomes,
-  readOutcomeRows,
+  listRepoOutcomesStrict,
+  readOutcomeRowsStrict,
   recordOutcome,
 } from '../lib/outcome-lifecycle';
 import {
@@ -475,7 +475,9 @@ describe('Negative Controls: Path A bound, unapproved close, R12 preservation, s
       base: 'main',
     }, NOW);
     expect('code' in secretRes && secretRes.code).toBe('APPROVAL_RECORD_SECRET');
-    expect(readOutcomeRows(fx.repo, fx.env, 'OUTCOME-SEC-405')).toHaveLength(0);
+    const secRead = readOutcomeRowsStrict(fx.repo, fx.env, 'OUTCOME-SEC-405');
+    expect(secRead.error).toBeUndefined();
+    expect(secRead.rows).toHaveLength(0);
 
     // Fixture mirror inside os.tmpdir() works; outside os.tmpdir() is refused while keeping local row
     const insideMirror = path.join(fx.root, 'mirror-inside');
@@ -494,7 +496,9 @@ describe('Negative Controls: Path A bound, unapproved close, R12 preservation, s
       expect(okRec.mirrorError).toBeUndefined();
       expect(okRec.loc.mirror && fs.existsSync(okRec.loc.mirror)).toBe(true);
     }
-    expect(listRepoOutcomes(fx.repo, envInside)).toHaveLength(1);
+    const insideList = listRepoOutcomesStrict(fx.repo, envInside);
+    expect(insideList.error).toBeUndefined();
+    expect(insideList.rows).toHaveLength(1);
 
     // Recording Level 2 outcome NEVER waives the unresolved R12 blocker or unlocks 3rd round
     expect(unresolvedCapStopAt(fx.repo, envInside, { head: h, tree: t }).blocked).toBe(true);
@@ -631,9 +635,9 @@ describe('Pass 1 security, state-matrix, and cross-cutting hardening regressions
       path: 'path_b_reproducer_retry',
       owner: 'Lead',
       checkpoint: FUTURE_CP,
-      evidence: `${h1}:blocked`,
+      evidence: 'plans/upstream-dep.md',
       nextStep: 'wait for upstream dependency',
-      base: 'main',
+      stopKind: 'plan',
     }, NOW);
     expect('code' in tb).toBe(false);
     const tbRetry = checkOutcomeRetry(fx.repo, fx.env, {
@@ -648,16 +652,16 @@ describe('Pass 1 security, state-matrix, and cross-cutting hardening regressions
       status: 'objective_invalidated',
       path: 'path_c_abandon_supersede',
       owner: 'Lead',
-      evidence: `${h1}:blocked`,
+      evidence: 'plans/upstream-dep.md',
       rationale: 'Upstream removed need',
       authority: 'Project Owner',
       words: 'Close OUTCOME-SM-TB',
       deadEnd: 'owner_cancelled',
-      base: 'main',
+      stopKind: 'plan',
     }, NOW);
     expect('code' in tbClose).toBe(false);
     if (!('code' in tbClose)) expect(tbClose.record.parent_state).toBe('closed');
-    // Closing on feat/sm-path-a must NOT poison dispatch
+    // A plan-only close must NOT poison an unrelated code branch's dispatch
     expect(checkOutcomeDispatchGuard(fx.repo, fx.env, { branch: 'feat/sm-path-a', head: h1, tree: t1 }, { base: 'main' }).blocked).toBe(false);
 
     // 3. Path A single-head cap enforced even with nextStep='done' and in unresolvedCapStopAt
@@ -791,7 +795,9 @@ describe('Pass 1 security, state-matrix, and cross-cutting hardening regressions
       expect(r2.record.next_checkpoint_utc).toBe('2026-12-28T00:00:00.000Z');
       expect(r2.record.next_step).toBe('step two');
     }
-    const rows = readOutcomeRows(fx.repo, fx.env, 'OUTCOME-RENEW');
+    const rowsRead = readOutcomeRowsStrict(fx.repo, fx.env, 'OUTCOME-RENEW');
+    expect(rowsRead.error).toBeUndefined();
+    const rows = rowsRead.rows;
     expect(rows).toHaveLength(2);
     expect(rows.at(-1)?.next_checkpoint_utc).toBe('2026-12-28T00:00:00.000Z');
     // Identical replay returns stored record with skipped=true
@@ -826,7 +832,9 @@ describe('Pass 1 security, state-matrix, and cross-cutting hardening regressions
     const freshState = path.join(fx.root, 'fresh-state');
     fs.mkdirSync(freshState, { recursive: true });
     const envReadAlso = { ...envSibling, GSTACK_STATE_ROOT: freshState, GSTACK_OUTCOMES_DIR: explicitDir };
-    expect(readOutcomeRows(fx.repo, envReadAlso, 'OUTCOME-MIRROR-1')).toHaveLength(1);
+    const mirrorRead = readOutcomeRowsStrict(fx.repo, envReadAlso, 'OUTCOME-MIRROR-1');
+    expect(mirrorRead.error).toBeUndefined();
+    expect(mirrorRead.rows).toHaveLength(1);
 
     // Explicit unresolved --base fails closed on write and dispatch guard
     const badBase = recordOutcome(fx.repo, fx.env, {
@@ -845,11 +853,15 @@ describe('Pass 1 security, state-matrix, and cross-cutting hardening regressions
     const failClosedGuard = checkOutcomeDispatchGuard(fx.repo, fx.env, { branch: 'feat/other-check', head: hOther, tree: tOther }, { base: 'no-such-release-branch' });
     expect(failClosedGuard.blocked && failClosedGuard.code === 'OUTCOME_CAP_RESET_REFUSED').toBe(true);
 
-    // Corrupt JSONL row and bogus *.jsonl directory entry do not crash or drop sibling valid outcomes
+    // Corrupt JSONL row fails closed with ARTIFACT_MALFORMED_JSONL (never silently disables guards) while bogus *.jsonl dir is ignored
     const outcomesDir = path.join(fx.state, 'projects', 'demo-repo', 'outcomes');
-    fs.writeFileSync(path.join(outcomesDir, 'corrupt.jsonl'), '{"schema_version":1,"id":"bad","parent_outcome_id":"X"}\nnot-json\n');
     fs.mkdirSync(path.join(outcomesDir, 'subdir.jsonl'), { recursive: true });
-    expect(listRepoOutcomes(fx.repo, fx.env).length).toBeGreaterThanOrEqual(2);
+    const dirOnly = listRepoOutcomesStrict(fx.repo, fx.env);
+    expect(dirOnly.error).toBeUndefined();
+    expect(dirOnly.rows.length).toBeGreaterThanOrEqual(2);
+    fs.writeFileSync(path.join(outcomesDir, 'corrupt.jsonl'), '{"schema_version":1,"id":"bad","parent_outcome_id":"X"}\nnot-json\n');
+    const corruptList = listRepoOutcomesStrict(fx.repo, fx.env);
+    expect(corruptList.error).toContain('ARTIFACT_MALFORMED_JSONL');
     expect(checkOutcomeDispatchGuard(fx.repo, fx.env, { branch: 'feat/renew-and-resilience', head: h, tree: t }, { base: 'main' }).blocked).toBe(true);
 
   }, 30_000);

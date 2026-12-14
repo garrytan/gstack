@@ -36,7 +36,7 @@
  */
 import { spawnSync } from '../lib/spawn-sync';
 import { gitPath } from '../lib/git-path';
-import { formatCapEscalation, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchReceiptRounds, recordBranchStop, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
+import { capStopFromShipReceipt, formatCapEscalation, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchReceiptRounds, recordBranchStop, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { OUTCOME_NEXT_CUE } from '../lib/outcome-lifecycle';
 import { remoteSlug } from '../lib/remote-identity';
 import { countRunLocalVoicesForWrite, findingId, partitionBranchRecordsForStop, priorLocalRecordsForWrite, resolvePriorMarkNeeds, stopRunUpperBoundMs } from '../lib/branch-review-starts';
@@ -2124,8 +2124,14 @@ function cmdManifestHash(rest: string[], json: boolean): number {
   return EXIT.ok;
 }
 
+function normalizeRepoForSlug(repoArg: string): string {
+  if (repoArg.includes('://')) return repoArg;
+  const firstSeg = repoArg.split('/')[0] ?? '';
+  return firstSeg.includes('.') ? `https://${repoArg}` : `https://github.com/${repoArg}`;
+}
+
 function cmdVerify(rest: string[], json: boolean): number {
-  const missing = findMissingFlagOperands(rest, ['--body', '--pr', '--repo', '--skill-file', '--overlay', '--root']);
+  const missing = findMissingFlagOperands(rest, ['--body', '--pr', '--repo', '--branch', '--skill-file', '--overlay', '--root']);
   if (missing.length > 0) {
     process.stderr.write(`gstack-ship-receipt verify: ${missing.join(', ')} requires a value\n`);
     return EXIT.usage;
@@ -2146,7 +2152,7 @@ function cmdVerify(rest: string[], json: boolean): number {
   let body: string;
   let requestedPr: number | undefined;
   let liveHead: string | undefined;
-  let liveBranch: string | undefined;
+  let liveBranch: string | undefined = flag(rest, '--branch')?.trim() || undefined;
   const repoArg = flag(rest, '--repo');
   if (bodyFile !== undefined) {
     try { body = fs.readFileSync(bodyFile, 'utf8'); } catch (e: any) {
@@ -2233,13 +2239,10 @@ function cmdVerify(rest: string[], json: boolean): number {
     const verifyRoot = git(['rev-parse', '--show-toplevel']);
     const localOrigin = verifyRoot ? git(['remote', 'get-url', 'origin'], verifyRoot) : null;
     const localSlug = localOrigin ? remoteSlug(localOrigin) : '';
-    const targetSlug = repoArg ? remoteSlug(repoArg.includes('://') ? repoArg : `https://github.com/${repoArg}`) : '';
+    const targetSlug = repoArg ? remoteSlug(normalizeRepoForSlug(repoArg)) : '';
     const sameRepo = !repoArg || !localSlug || !targetSlug || localSlug.toLowerCase() === targetSlug.toLowerCase();
     const recHeadStr = typeof receiptObj.head === 'string' ? receiptObj.head.toLowerCase() : '';
-    const recTreeStr = typeof receiptObj.head_tree === 'string' ? receiptObj.head_tree.toLowerCase() : undefined;
-    const recPatchStr = typeof receiptObj.product_patch_id === 'string' ? receiptObj.product_patch_id.toLowerCase() : undefined;
-    const recTargeted = receiptObj.review_targeted && typeof receiptObj.review_targeted === 'object' ? receiptObj.review_targeted as any : undefined;
-    const capStopLegacy = verifyRoot && recHeadStr && sameRepo ? unresolvedCapStopAt(verifyRoot, process.env, { branch: liveBranch, head: recHeadStr, tree: recTreeStr, body, base: typeof receiptObj.base === 'string' ? receiptObj.base : undefined, productPatchId: recPatchStr, reviewTargeted: recTargeted, targetedReadHead: typeof recTargeted?.read === 'string' ? recTargeted.read : undefined, allowUnfetchedCommit: true }) : { blocked: false as const };
+    const capStopLegacy = recHeadStr ? capStopFromShipReceipt(verifyRoot ?? process.cwd(), process.env, { branch: liveBranch, head: recHeadStr, body, receipt: receiptObj, bodyOnly: !verifyRoot || !sameRepo }) : { blocked: false as const };
     if (capStopLegacy.blocked) {
       legacyMismatches.push({ field: 'review_loop', expected: 'all blockers dispositioned', actual: capStopLegacy.blockers, reason: capStopLegacy.reason });
     }
@@ -2256,13 +2259,10 @@ function cmdVerify(rest: string[], json: boolean): number {
   const verifyRoot = git(['rev-parse', '--show-toplevel']);
   const localOrigin = verifyRoot ? git(['remote', 'get-url', 'origin'], verifyRoot) : null;
   const localSlug = localOrigin ? remoteSlug(localOrigin) : '';
-  const targetSlug = repoArg ? remoteSlug(repoArg.includes('://') ? repoArg : `https://github.com/${repoArg}`) : '';
+  const targetSlug = repoArg ? remoteSlug(normalizeRepoForSlug(repoArg)) : '';
   const sameRepo = !repoArg || !localSlug || !targetSlug || localSlug.toLowerCase() === targetSlug.toLowerCase();
   const recHeadStr = typeof receiptObj.head === 'string' ? receiptObj.head.toLowerCase() : '';
-  const recTreeStr = typeof receiptObj.head_tree === 'string' ? receiptObj.head_tree.toLowerCase() : undefined;
-  const recPatchStr = typeof receiptObj.product_patch_id === 'string' ? receiptObj.product_patch_id.toLowerCase() : undefined;
-  const recTargeted = receiptObj.review_targeted && typeof receiptObj.review_targeted === 'object' ? receiptObj.review_targeted as any : undefined;
-  const capStopManifest = verifyRoot && recHeadStr && sameRepo ? unresolvedCapStopAt(verifyRoot, process.env, { branch: liveBranch, head: recHeadStr, tree: recTreeStr, body, base: typeof receiptObj.base === 'string' ? receiptObj.base : undefined, productPatchId: recPatchStr, reviewTargeted: recTargeted, targetedReadHead: typeof recTargeted?.read === 'string' ? recTargeted.read : undefined, allowUnfetchedCommit: true }) : { blocked: false as const };
+  const capStopManifest = recHeadStr ? capStopFromShipReceipt(verifyRoot ?? process.cwd(), process.env, { branch: liveBranch, head: recHeadStr, body, receipt: receiptObj, bodyOnly: !verifyRoot || !sameRepo }) : { blocked: false as const };
   const capMismatches = capStopManifest.blocked ? [{ field: 'review_loop', expected: 'all blockers dispositioned', actual: capStopManifest.blockers, reason: capStopManifest.reason }] : [];
   const allMismatches = [...verified.mismatches, ...bindingMismatches, ...liveHeadMismatch, ...capMismatches];
   const ok = allMismatches.length === 0 && nonManifestErrors.length === 0;

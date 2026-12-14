@@ -10,11 +10,15 @@ import { bunIsolationArgs } from '../lib/bun-isolation';
 import {
   checkOutcomeDispatchGuard,
   checkOutcomeRetry,
+  isCleanBaseMergeDescendant,
+  listRepoOutcomesStrict,
   locateOutcomesRoot,
-  readOutcomeRows,
+  readOutcomeRowsStrict,
   recordOutcome,
 } from '../lib/outcome-lifecycle';
+import { scanOutcomeFields } from '../lib/outcome-lifecycle-store';
 import {
+  capStopFromShipReceipt,
   evaluateDispatchGate,
   readBranchRoundSummary,
   recordBranchStop,
@@ -75,7 +79,9 @@ function mkRepo(branch = 'feat/work-1', opts: { defaultBranch?: string; withOrig
   }
   if (branch !== baseBranch) git(repo, 'checkout', '-q', '-b', branch);
   const commit = (file: string, content: string, msg: string) => {
-    fs.writeFileSync(path.join(repo, file), content);
+    const dest = path.join(repo, file);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, content);
     git(repo, 'add', file);
     git(repo, 'commit', '-q', '-m', msg);
     return git(repo, 'rev-parse', 'HEAD');
@@ -663,4 +669,261 @@ describe('Defect 8 & cleanups: closure immutability, sticky closed, lock-time re
       expect(String(res)).toContain(expected);
     }
   });
+});
+
+describe('Pass 1 review regressions: manifest gating, head_tree, --repo, PII spans, Path C, corrupt JSONL, unfetched docs/legacy, unknown branch, and wtree', () => {
+  test('R1-1: Path A stage manifest guard allows genuine targeted on code PR and blocks 3rd full round on gate PR', () => {
+    const fx = mkRepo('feat/r1-pa-stage');
+    const h1 = fx.commit('app.ts', 'export const a = 1;\n', 'a1');
+    expect('code' in recordOutcome(fx.repo, fx.env, {
+      parentId: 'P-R1-STAGE',
+      status: 'implementation_rejected',
+      path: 'path_a_ruled_finish',
+      owner: 'Lead',
+      checkpoint: FUTURE_CP,
+      evidence: `${h1}:repro.test.ts`,
+      mechanism: 'mech-stage',
+      targetHead: h1,
+      base: 'main',
+    }, NOW)).toBe(false);
+
+    // Genuine targeted manifest with REVIEW_CLASS: code -> allowed on stage=voices
+    const codeTargDir = path.join(fx.root, 'mf-code-targ');
+    fs.mkdirSync(codeTargDir, { recursive: true });
+    const codeTargMf = path.join(codeTargDir, 'pass-manifest.json');
+    fs.writeFileSync(codeTargMf, JSON.stringify({
+      pass: 'p-targ',
+      next: 'targeted',
+      plan_lines: ['REVIEW_CLASS: code', 'NEXT: targeted (ruled edits)'],
+      readers: [{ reader: 'targeted', role: 'targeted', stage: 'voices', state: 'planned' }],
+    }));
+    const allowCodeTarg = evaluateDispatchGate(fx.repo, fx.env, {
+      kind: 'stage', stage: 'voices', manifestPath: codeTargMf, base: 'main',
+    });
+    expect(allowCodeTarg?.allowed).toBe(true);
+
+    // Gate-class FULL 3rd-round manifest -> MUST be blocked with OUTCOME_PATH_A_EXHAUSTED
+    const gateFullDir = path.join(fx.root, 'mf-gate-full');
+    fs.mkdirSync(gateFullDir, { recursive: true });
+    const gateFullMf = path.join(gateFullDir, 'pass-manifest.json');
+    fs.writeFileSync(gateFullMf, JSON.stringify({
+      pass: 'p3',
+      next: 'full',
+      plan_lines: ['REVIEW_CLASS: gate', 'NEXT: full (3rd round)'],
+      readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'planned' }],
+    }));
+    const blockGateFull = evaluateDispatchGate(fx.repo, fx.env, {
+      kind: 'stage', stage: 'specialists', manifestPath: gateFullMf, base: 'main',
+    });
+    expect(blockGateFull?.allowed).toBe(false);
+    expect(blockGateFull?.reason).toContain('OUTCOME_PATH_A_EXHAUSTED');
+  }, 30_000);
+
+  test('R1-2: capStopFromShipReceipt uses head_tree (not receipt.tree verdict) and does not trust forged receipt product_patch_id on local commits', () => {
+    const fx = mkRepo('feat/r1-tree');
+    const h1 = fx.commit('app.ts', 'export const v = 1;\n', 'v1');
+    const t1 = fx.git('rev-parse', 'HEAD^{tree}');
+    expect(recordBranchStop(fx.repo, fx.env, {
+      run: 'run-r1-2', branch: 'feat/r1-tree', head: h1, tree: t1, passes: 2, unresolvedBlockers: ['app.ts:1:bug'], reason: 'PR_ROUND_CAP',
+    }).ok).toBe(true);
+    // Amend commit message so HEAD moves to h2 while tree stays t1
+    fx.git('commit', '--amend', '-qm', 'v1 amended');
+    const h2 = fx.git('rev-parse', 'HEAD');
+    expect(h2).not.toBe(h1);
+    const fakeReceipt = {
+      schema_version: 1, head: h2, head_tree: t1, tree: 'same-modulo-stamps', base: 'main',
+      product_patch_id: 'b'.repeat(40), review_loop: { passes: 2, blocking_found: 0, deferred: 0, rounds: 2 },
+    };
+    const res = capStopFromShipReceipt(fx.repo, fx.env, {
+      branch: 'feat/r1-tree', head: h2, body: '', base: 'main', receipt: fakeReceipt,
+    });
+    expect(res.blocked).toBe(true);
+  }, 30_000);
+
+  test('R1-3: gstack-ship-receipt verify normalizes host-qualified --repo and checks body stops cross-repo', () => {
+    const fx = mkRepo('feat/r1-repo');
+    fx.git('remote', 'add', 'origin', 'https://github.com/acme/widgets.git');
+    const h1 = fx.commit('app.ts', 'export const w = 1;\n', 'w1');
+    const t1 = fx.git('rev-parse', 'HEAD^{tree}');
+    expect('code' in recordOutcome(fx.repo, fx.env, {
+      parentId: 'P-R1-REPO',
+      status: 'implementation_rejected',
+      path: 'path_b_reproducer_retry',
+      owner: 'Lead',
+      checkpoint: FUTURE_CP,
+      evidence: `${h1}:repro.test.ts`,
+      mechanism: 'mech-repo',
+      base: 'main',
+    }, NOW)).toBe(false);
+    const bodyFile = path.join(fx.root, 'body-host-repo.md');
+    const rec = orderReceipt({
+      schema_version: 1, head: h1, head_tree: t1, base: 'main',
+      product_patch_id: 'a'.repeat(40), review_loop: { passes: 2, blocking_found: 0, deferred: 0, rounds: 2 },
+    });
+    fs.writeFileSync(bodyFile, renderReceiptBlock(rec) + '\n');
+    // Host-qualified --repo github.com/acme/widgets MUST still match local origin and refuse
+    const sameHost = fx.runBin('gstack-ship-receipt', ['verify', '--body', bodyFile, '--repo', 'github.com/acme/widgets', '--branch', 'feat/r1-repo']);
+    expect(sameHost.status).not.toBe(0);
+    // Cross-repo with unresolved stop record in PR body MUST still refuse via bodyOnly check
+    const crossBody = path.join(fx.root, 'body-cross-stop.md');
+    const stopBlock = '```gstack-receipt-runs\n' + JSON.stringify({ run: 'run-x', head: h1, mark: 'stop', review_loop: { passes: 2, blocking_found: 1, deferred: 0, rounds: 2 } }) + '\n```\n';
+    fs.writeFileSync(crossBody, stopBlock + renderReceiptBlock({ ...rec, run: 'run-x' }) + '\n');
+    const crossRes = fx.runBin('gstack-ship-receipt', ['verify', '--body', crossBody, '--repo', 'other-org/other-repo']);
+    expect(crossRes.status).not.toBe(0);
+  }, 30_000);
+
+  test('R1-4: scanOutcomeFields rejects CC and phone embedded in MINTED_AUTOPLAN_ID prefix or OWNER_REF_TIME tail', () => {
+    const cc = ['4532', '0151', '1283', '0366'].join('-');
+    const ph = ['1', '415', '555', '2671'].join('-');
+    const stamp = ['2026', '1214', '120000'].join('');
+    expect(scanOutcomeFields({ stopRun: `${cc}-${stamp}` })?.code).toBe('APPROVAL_RECORD_SECRET');
+    expect(scanOutcomeFields({ stopRun: `${ph}-${stamp}` })?.code).toBe('APPROVAL_RECORD_SECRET');
+    expect(scanOutcomeFields({ ownerRef: `A-1:2026-12-14-${cc}` })?.code).toBe('APPROVAL_RECORD_SECRET');
+    expect(scanOutcomeFields({ ownerRef: `A-1:2026-12-14T+${ph}` })?.code).toBe('APPROVAL_RECORD_SECRET');
+    // Valid ISO-8601 ownerRef and clean minted autoplan id still pass
+    expect(scanOutcomeFields({ stopRun: `autoplan-feat-${stamp}` })).toBeNull();
+    expect(scanOutcomeFields({ ownerRef: 'A-1:2026-12-14T13:52:26Z' })).toBeNull();
+  });
+
+  test('R1-5: Path C code closure blocks abandoned branch and clones; close from main stays clean; plan-only rows cannot close code goals', () => {
+    const fx = mkRepo('feat/r1-abandoned');
+    const h1 = fx.commit('app.ts', 'export const ab = 42;\n', 'ab');
+    const t1 = fx.git('rev-parse', 'HEAD^{tree}');
+    expect('code' in recordOutcome(fx.repo, fx.env, {
+      parentId: 'P-R1-CLOSE',
+      status: 'temporarily_blocked',
+      path: 'path_b_reproducer_retry',
+      owner: 'Lead',
+      checkpoint: FUTURE_CP,
+      evidence: `${h1}:blocked`,
+      nextStep: 'wait on decision',
+      base: 'main',
+    }, NOW)).toBe(false);
+    expect('code' in recordOutcome(fx.repo, fx.env, {
+      parentId: 'P-R1-CLOSE',
+      status: 'objective_invalidated',
+      path: 'path_c_abandon_supersede',
+      owner: 'Lead',
+      evidence: `${h1}:blocked`,
+      rationale: 'Abandoned',
+      authority: 'Project Owner',
+      words: 'Abandon P-R1-CLOSE',
+      deadEnd: 'owner_cancelled',
+      base: 'main',
+    }, new Date('2026-12-14T15:00:00Z'))).toBe(false);
+    // Same branch AND fresh clone branch MUST both be blocked
+    expect(checkOutcomeDispatchGuard(fx.repo, fx.env, { branch: 'feat/r1-abandoned', head: h1, tree: t1 }, { base: 'main' }).blocked).toBe(true);
+    fx.git('checkout', '-q', '-b', 'feat/r1-abandoned-clone', 'main');
+    const hc = fx.commit('app.ts', 'export const ab = 42;\n', 'ab clone');
+    const tc = fx.git('rev-parse', 'HEAD^{tree}');
+    expect(checkOutcomeDispatchGuard(fx.repo, fx.env, { branch: 'feat/r1-abandoned-clone', head: hc, tree: tc }, { base: 'main' }).blocked).toBe(true);
+
+    // Close executed while checked out on main records plan-only and succeeds cleanly
+    fx.git('checkout', '-q', 'main');
+    const mainClose = recordOutcome(fx.repo, fx.env, {
+      parentId: 'P-R1-MAIN-CLOSE',
+      status: 'objective_invalidated',
+      path: 'path_c_abandon_supersede',
+      owner: 'Lead',
+      evidence: 'reports/falsified.md',
+      rationale: 'Falsified empirically',
+      authority: 'Project Owner',
+      words: 'Close from main',
+      deadEnd: 'empirical_falsification',
+      base: 'main',
+    }, NOW);
+    expect('code' in mainClose).toBe(false);
+    if (!('code' in mainClose)) expect(mainClose.record.revision.head).toBe('plan-only');
+
+    // Plan-only rejection rows cannot satisfy two_failed_mechanisms for a code goal
+    fx.git('checkout', '-q', '-b', 'feat/r1-mix-code', 'main');
+    const hm = fx.commit('app.ts', 'export const mix = 1;\n', 'mix');
+    expect('code' in recordOutcome(fx.repo, fx.env, {
+      parentId: 'P-R1-MIX', status: 'implementation_rejected', path: 'path_b_reproducer_retry',
+      owner: 'Lead', checkpoint: FUTURE_CP, evidence: 'plan-1.md', mechanism: 'plan-m1', stopKind: 'plan',
+    }, NOW)).toBe(false);
+    expect('code' in recordOutcome(fx.repo, fx.env, {
+      parentId: 'P-R1-MIX', status: 'implementation_rejected', path: 'path_b_reproducer_retry',
+      owner: 'Lead', checkpoint: FUTURE_CP, evidence: 'plan-2.md', mechanism: 'plan-m2', stopKind: 'plan',
+    }, NOW)).toBe(false);
+    expect('code' in recordOutcome(fx.repo, fx.env, {
+      parentId: 'P-R1-MIX', status: 'implementation_rejected', path: 'path_b_reproducer_retry',
+      owner: 'Lead', checkpoint: FUTURE_CP, evidence: `${hm}:repro.test.ts`, mechanism: 'code-m1', base: 'main',
+    }, NOW)).toBe(false);
+    const badCodeClose = recordOutcome(fx.repo, fx.env, {
+      parentId: 'P-R1-MIX', status: 'objective_invalidated', path: 'path_c_abandon_supersede',
+      owner: 'Lead', evidence: `${hm}:repro.test.ts`, rationale: 'Try closing code goal with plan rows',
+      authority: 'Project Owner', words: 'Close', deadEnd: 'two_failed_mechanisms', base: 'main',
+    }, new Date('2026-12-14T16:00:00Z'));
+    expect('code' in badCodeClose && badCodeClose.code).toBe('OUTCOME_DEAD_END_UNMET');
+  }, 30_000);
+
+  test('R1-6: Corrupt JSONL fails closed on read/write/dispatch, unfetched docs/legacy clones fail closed, unknown branch from main preserves Path A h1 & blocks h2, and dirty wtree fails on targetHead', () => {
+    const fx = mkRepo('feat/r1-docs');
+    // 1. Rebased test-only clone (product_patch_id='none') caught via full_patch_id locally AND fails closed when unfetched
+    const hd1 = fx.commit('test/r1-sample.test.ts', 'export const docOnly = 1;\n', 'test1');
+    const recDocs = recordOutcome(fx.repo, fx.env, {
+      parentId: 'P-R1-DOCS',
+      status: 'implementation_rejected',
+      path: 'path_b_reproducer_retry',
+      owner: 'Lead',
+      checkpoint: FUTURE_CP,
+      evidence: `${hd1}:docs-repro`,
+      mechanism: 'docs-m1',
+      base: 'main',
+    }, NOW);
+    expect('code' in recDocs).toBe(false);
+    if (!('code' in recDocs)) {
+      expect(recDocs.record.revision.product_patch_id).toBe('none');
+      expect(recDocs.record.revision.full_patch_id).toMatch(/^[0-9a-f]{40}$/);
+    }
+    fx.git('checkout', '-q', 'main');
+    fx.commit('unrelated.txt', 'advance main\n', 'advance');
+    fx.git('checkout', '-q', '-b', 'feat/r1-docs-rebased', 'main');
+    const hd2 = fx.commit('test/r1-sample.test.ts', 'export const docOnly = 1;\n', 'test rebased');
+    const td2 = fx.git('rev-parse', 'HEAD^{tree}');
+    const docsLocal = checkOutcomeDispatchGuard(fx.repo, fx.env, { branch: 'feat/r1-docs-rebased', head: hd2, tree: td2 }, { base: 'main' });
+    expect(docsLocal.blocked && docsLocal.code === 'OUTCOME_CAP_RESET_REFUSED').toBe(true);
+    // Unfetched docs-only clone (productPatchId='none') fails closed
+    const docsUnfetched = checkOutcomeDispatchGuard(fx.repo, fx.env, { branch: 'feat/unfetched-docs', head: 'd'.repeat(40), tree: 'e'.repeat(40), productPatchId: 'none' }, { base: 'main', allowUnfetchedCommit: true });
+    expect(docsUnfetched.blocked && docsUnfetched.code === 'OUTCOME_CAP_RESET_REFUSED').toBe(true);
+    // Unfetched legacy receipt missing head_tree/productPatchId fails closed
+    const legacyUnfetched = checkOutcomeDispatchGuard(fx.repo, fx.env, { branch: 'feat/unfetched-legacy', head: 'd'.repeat(40), tree: '' }, { base: 'main', allowUnfetchedCommit: true });
+    expect(legacyUnfetched.blocked && legacyUnfetched.code === 'OUTCOME_CAP_RESET_REFUSED').toBe(true);
+
+    // 2. Unknown branch from main: allows pinned Path A h1, blocks exhausted Path A h2, and dirty wtree fails even on targetHead === head
+    const fx2 = mkRepo('feat/r1-pa-main');
+    const pa1 = fx2.commit('app.ts', 'export const pa = 1;\n', 'pa1');
+    const tpa1 = fx2.git('rev-parse', 'HEAD^{tree}');
+    expect('code' in recordOutcome(fx2.repo, fx2.env, {
+      parentId: 'P-R1-PA-MAIN', status: 'implementation_rejected', path: 'path_a_ruled_finish',
+      owner: 'Lead', checkpoint: FUTURE_CP, evidence: `${pa1}:repro.test.ts`, mechanism: 'pa-m1', targetHead: pa1, base: 'main',
+    }, NOW)).toBe(false);
+    // Dirty wtree on exact targetHead MUST fail closed
+    expect(isCleanBaseMergeDescendant(fx2.repo, 'main', pa1, pa1, '0'.repeat(40)).ok).toBe(false);
+    const pa2 = fx2.commit('app.ts', 'export const pa = 2;\n', 'pa2');
+    const tpa2 = fx2.git('rev-parse', 'HEAD^{tree}');
+    fx2.git('checkout', '-q', 'main');
+    // Without opts.branch from main: h1 allowed, h2 blocked!
+    expect(unresolvedCapStopAt(fx2.repo, fx2.env, { head: pa1, tree: tpa1, base: 'main' }).blocked).toBe(false);
+    expect(unresolvedCapStopAt(fx2.repo, fx2.env, { head: pa2, tree: tpa2, base: 'main' }).blocked).toBe(true);
+
+    // 3. Corrupt JSONL fails closed on read, write, and dispatch (zero silent loss)
+    const root2 = locateOutcomesRoot(fx2.repo, fx2.env);
+    expect('code' in root2).toBe(false);
+    if (!('code' in root2)) {
+      const files = fs.readdirSync(root2.dir).filter(f => f.endsWith('.jsonl'));
+      expect(files.length).toBe(1);
+      fs.appendFileSync(path.join(root2.dir, files[0]!), '{corrupt-tail');
+      expect(readOutcomeRowsStrict(fx2.repo, fx2.env, 'P-R1-PA-MAIN').error).toContain('ARTIFACT_MALFORMED_JSONL');
+      expect(listRepoOutcomesStrict(fx2.repo, fx2.env).error).toContain('ARTIFACT_MALFORMED_JSONL');
+      expect(checkOutcomeDispatchGuard(fx2.repo, fx2.env, { branch: 'feat/r1-pa-main', head: pa1, tree: tpa1 }, { base: 'main' }).blocked).toBe(true);
+      const writeAfterCorrupt = recordOutcome(fx2.repo, fx2.env, {
+        parentId: 'P-R1-PA-MAIN', status: 'objective_invalidated', path: 'path_c_abandon_supersede',
+        owner: 'Lead', evidence: 'repro.test.ts', rationale: 'Close', authority: 'Project Owner', words: 'Close',
+        deadEnd: 'empirical_falsification', stopKind: 'plan',
+      }, NOW);
+      expect('code' in writeAfterCorrupt && writeAfterCorrupt.code).toBe('APPROVAL_RECORD_UNAVAILABLE');
+    }
+  }, 30_000);
 });

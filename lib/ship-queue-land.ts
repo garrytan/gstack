@@ -25,6 +25,7 @@ import { QUEUE_DIR_REL, git, writeJsonAtomic, type QueueFailure } from '../crew/
 import { landPlan } from './plan-record';
 import { landMessage, mergeArgs, messageLines } from './squash-message';
 import { withAgentNotes } from './agent-notes';
+import { capStopFromShipReceipt } from './branch-review-rounds';
 import { bindShippedReceipt } from './ship-receipt-depth';
 import { TERMINAL_STATES, freezeLockCleared, loadReady, loadTrain, rebuildFromNotes, repoIdentity } from '../crew/lib/ship-queue-train-record';
 
@@ -348,6 +349,13 @@ export function land(ctx: QueueContext, o: LandOptions): StepOutput {
   const receipt = bindShippedReceipt(root, `origin/${ctx.base}`, info.body ?? '', o.pr, [pin], mergedResume);
   lines.push(receipt.line, ...(receipt.depthLine ? [receipt.depthLine] : []), ...(receipt.targetedLine ? [receipt.targetedLine] : []));
   if (!receipt.ok) return fail(lines, { code: receipt.code, message: receipt.message, fix: 'run /gstack-ship at the pinned head first' }, run);
+  if (!mergedResume) {
+    const capStop = capStopFromShipReceipt(root, process.env, { branch: info.headRefName ?? undefined, head: pin, body: info.body ?? '', base: ctx.base, receipt: receipt.receipt });
+    if (capStop.blocked) {
+      lines.push(`CAP_STOP: ${capStop.reason}`);
+      return fail(lines, { code: 'QUEUE_NOT_READY', message: capStop.reason }, run);
+    }
+  }
   if (!policy.changelog_fragments) return fail(lines, { code: 'QUEUE_NOT_READY', message: 'the base policy has changelog_fragments off; land merges only under the key, where ready records the READY receipt it checks' }, run);
   const keys = repoIdentity(root).keys;
   if (!loadReady(keys, o.pr, pin)) rebuildFromNotes(root, ctx.remote ?? 'origin');

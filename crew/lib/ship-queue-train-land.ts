@@ -32,6 +32,7 @@ import { git, writeJsonAtomic, type QueueFailure } from './ship-queue-gate';
 import { acquireLandLock, lockLabel, type HeldLandLock, type LandLock, type LandLockPhase } from './ship-queue-land-lock';
 import { waitChecks } from '../../lib/ship-queue-land';
 import { verifyPostMerge } from './ship-queue-post-merge';
+import { capStopFromShipReceipt } from '../../lib/branch-review-rounds';
 import { bindTrainReceipt } from './ship-queue-train-gate';
 import { checkRun, prInfo, type PrInfo } from './ship-queue-train-github';
 import { landPlan } from '../../lib/plan-record';
@@ -195,6 +196,8 @@ async function landDirect(ctx: QueueContext, s: Slot, info: PrInfo, base: string
   const shipped = bindTrainReceipt(ctx.repoRoot, `refs/remotes/${s.env.remote}/${ctx.base}`, info.body, pr, [s.pin], false);
   s.lines.push(shipped.line, ...(shipped.depthLine ? [shipped.depthLine] : []), `MODE: direct (${why})`);
   if (!shipped.ok) return outRefused({ code: shipped.code, message: shipped.message }, s.lines, `#${pr}'s lane runs /gstack-ship at its pin and READYs again`, s.run);
+  const capStop = capStopFromShipReceipt(ctx.repoRoot, process.env, { branch: info.headRefName ?? undefined, head: s.pin, body: info.body, base: ctx.base, receipt: shipped.receipt });
+  if (capStop.blocked) { s.lines.push(`CAP_STOP: ${capStop.reason}`); return outRefused({ code: 'QUEUE_NOT_READY', message: capStop.reason }, s.lines, 'resolve the cap stop or outcome disposition before landing', s.run); }
   const plan = slotPlan(s, info);
   if (plan) return plan;
   recordLanding(s, 'direct', null, base);
@@ -220,6 +223,8 @@ async function landUpdate(ctx: QueueContext, s: Slot, info: PrInfo, base: string
     const shipped = bindTrainReceipt(root, `refs/remotes/${env.remote}/${ctx.base}`, info.body, pr, [pin], !!t.slots[s.i]!.base_red);
     s.lines.push(shipped.line, ...(shipped.depthLine ? [shipped.depthLine] : []));
     if (!shipped.ok) return outRefused({ code: shipped.code, message: shipped.message }, s.lines, `#${pr}'s lane runs /gstack-ship at its pin and READYs again`, s.run);
+    const capStop = capStopFromShipReceipt(root, process.env, { branch: info.headRefName ?? undefined, head: pin, body: info.body, base: ctx.base, receipt: shipped.receipt });
+    if (capStop.blocked) { s.lines.push(`CAP_STOP: ${capStop.reason}`); return outRefused({ code: 'QUEUE_NOT_READY', message: capStop.reason }, s.lines, 'resolve the cap stop or outcome disposition before landing', s.run); }
     const plan = slotPlan(s, info);
     if (plan) return plan;
     if (!t.gated) {

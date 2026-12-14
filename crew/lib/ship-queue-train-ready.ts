@@ -28,6 +28,7 @@ import { git } from './ship-queue-gate';
 import { dispatchCi } from './ship-queue-dispatch-ci';
 import { recordVerdict, screenVerdict, verdictLines, type ScreenOutcome } from './ship-queue-screen';
 import { execFor, prInfo, repoSlug } from './ship-queue-train-github';
+import { capStopFromShipReceipt } from '../../lib/branch-review-rounds';
 import { bindTrainReceipt } from './ship-queue-train-gate';
 import { extractReceipt } from '../../lib/ship-receipt';
 import { loadReady, nowIso, persist, persistReadyReceipt, readyNoteUnpushed, readyPath, rebuildFromNotes, type ReadyReceipt, type ScreenChoice } from './ship-queue-train-record';
@@ -219,6 +220,11 @@ function conditionalReady(env: TrainEnv, o: ReadyOptions, lines: string[]): Trai
   const shipped = bindTrainReceipt(ctx.repoRoot, `refs/remotes/${env.remote}/${ctx.base}`, info.body, o.pr, [head], true);
   lines.push(shipped.line, ...(shipped.depthLine ? [shipped.depthLine] : []));
   if (!shipped.ok) return outRefused({ code: shipped.code, message: shipped.message }, lines, `run /gstack-ship on ${head.slice(0, 12)}, then ready again`, 'none');
+  const capStop = capStopFromShipReceipt(ctx.repoRoot, process.env, { branch: info.headRefName ?? undefined, head, body: info.body, base: ctx.base, receipt: shipped.receipt });
+  if (capStop.blocked) {
+    lines.push(`CAP_STOP: ${capStop.reason}`);
+    return outRefused({ code: 'QUEUE_NOT_READY', message: capStop.reason }, lines, 'resolve the cap stop or outcome disposition before ready', 'none');
+  }
   const plan = trainPlan(env, info.body, baseSha, head, lines);
   if (plan.failure) return outRefused(plan.failure, lines, plan.failure.fix, 'none');
   const now = nowIso();

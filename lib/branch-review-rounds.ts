@@ -93,7 +93,7 @@ export interface DispatchGateOptions {
   pass?: number; last?: 'none' | 'full'; priorRounds?: number; priorFull?: number;
   blockingOpen?: boolean; branch?: string; base?: string; excluded?: ReadonlySet<string>; scoped?: readonly string[];
   summary?: BranchRoundSummary;
-  precomputedOutcomeGuard?: { branch: string; head: string; tree: string; sig: string; nextStep?: string; kind?: string; role?: string; voicesOnly?: boolean; manifestNext?: string; isTargetedManifest?: boolean; result: OutcomeDispatchGuard };
+  precomputedOutcomeGuard?: { branch: string; head: string; tree: string; wtree: string; sig: string; nextStep?: string; kind?: string; role?: string; voicesOnly?: boolean; manifestNext?: string; isTargetedManifest?: boolean; result: OutcomeDispatchGuard };
 }
 
 function git(cwd: string, args: string[], timeout = 15_000): string | null {
@@ -1058,13 +1058,14 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
 
   const manifestFile = opts.manifestPath ?? (opts.out && fs.existsSync(path.join(opts.out, 'pass-manifest.json')) ? path.join(opts.out, 'pass-manifest.json') : undefined);
   const meta = readManifestMeta(manifestFile);
-  const isTargetedManifest = Boolean(meta && isGateClassManifest(meta));
+  const isTargetedManifest = Boolean(meta && isGenuineTargetedManifest(meta));
   const preOg = opts.precomputedOutcomeGuard;
   const liveSig = preOg ? outcomesDirSignature(cwd, env) : undefined;
   const outcomeGuard = preOg
     && preOg.branch === rev.branch
     && preOg.head === rev.head
     && preOg.tree === rev.tree
+    && preOg.wtree === rev.wtree
     && preOg.sig === liveSig
     && preOg.nextStep === opts.nextStep
     && preOg.kind === opts.kind
@@ -1471,12 +1472,13 @@ export function recordDispatchedRound(
 ): { ok: true; gate: DispatchGateResult; round?: BranchReviewRound } | { ok: false; gate: DispatchGateResult } {
   const preRev = !opts.auditOnly && hasRepoOutcomes(cwd, env) ? readExactRevision(cwd, env, opts.branch) : null;
   const preManifest = opts.out && fs.existsSync(path.join(opts.out, 'pass-manifest.json')) ? readManifestMeta(path.join(opts.out, 'pass-manifest.json')) : null;
-  const preTargeted = Boolean(preManifest && isGateClassManifest(preManifest));
+  const preTargeted = Boolean(preManifest && isGenuineTargetedManifest(preManifest));
   const precomputedOutcomeGuard = preRev
     ? {
         branch: preRev.branch,
         head: preRev.head,
         tree: preRev.tree,
+        wtree: preRev.wtree,
         sig: outcomesDirSignature(cwd, env),
         nextStep: opts.nextStep,
         kind: 'pass' as const,
@@ -1635,23 +1637,52 @@ export type CapStopCheck =
   | { blocked: false }
   | { blocked: true; reason: string; blockers: string[]; head: string; tree: string; evidence_paths: string[] };
 
+function inferBranchForHead(cwd: string, head: string): string | undefined {
+  const raw = git(cwd, ['for-each-ref', '--points-at', head, '--format=%(refname:short)', 'refs/heads', 'refs/remotes/origin']);
+  if (!raw) return undefined;
+  const names = [...new Set(raw.split('\n').map(s => s.trim().replace(/^origin\//, '')).filter(s => s && s !== 'HEAD' && s !== 'origin'))];
+  return names.length === 1 ? names[0] : undefined;
+}
+
 export function unresolvedCapStopAt(
   cwd: string,
   env: Env,
-  opts: { branch?: string; head: string; tree?: string; body?: string; base?: string; reviewTargeted?: ReviewTargeted; targetedReadHead?: string; productPatchId?: string; excluded?: ReadonlySet<string>; scoped?: readonly string[]; allowUnfetchedCommit?: boolean },
+  opts: { branch?: string; head: string; tree?: string; body?: string; base?: string; reviewTargeted?: ReviewTargeted; targetedReadHead?: string; productPatchId?: string; receiptProductPatchId?: string; excluded?: ReadonlySet<string>; scoped?: readonly string[]; allowUnfetchedCommit?: boolean; bodyOnly?: boolean },
 ): CapStopCheck {
   const head = opts.head.toLowerCase();
-  const tree = (opts.tree ?? git(cwd, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`]) ?? '').toLowerCase();
+  const explicitTree = opts.tree && SHA40.test(opts.tree) ? opts.tree : undefined;
+  const tree = (explicitTree ?? (opts.bodyOnly ? undefined : git(cwd, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`])) ?? '').toLowerCase();
+  if (opts.bodyOnly) {
+    if (opts.body) {
+      const runs = receiptRuns(opts.body);
+      const current = extractReceipt(opts.body).receipt;
+      const stopAtHead = runs.filter(r => r.mark === 'stop' && typeof r.head === 'string' && r.head.toLowerCase() === head).at(-1);
+      if (stopAtHead && (stopAtHead.review_loop?.blocking_found ?? 0) > 0) {
+        const hasRuled = (current?.ruled_notes?.length ?? 0) > 0;
+        const hasCleanReceiptAtHead = current && current.head.toLowerCase() === head
+          && (current.review_loop?.blocking_found ?? 0) === 0 && current.run !== stopAtHead.run;
+        if (!hasRuled && !hasCleanReceiptAtHead) {
+          return {
+            blocked: true,
+            reason: `PR body carries an unresolved stop record at ${head.slice(0, 12)} (run=${stopAtHead.run ?? 'unknown'}, blocking_found=${stopAtHead.review_loop?.blocking_found})`,
+            blockers: [], head, tree, evidence_paths: [],
+          };
+        }
+      }
+    }
+    return { blocked: false };
+  }
   const summary = readBranchRoundSummary(cwd, env, { branch: opts.branch, head, prBody: opts.body, base: opts.base });
   const effectiveBranch = summary?.branch ?? opts.branch;
   if (hasRepoOutcomes(cwd, env)) {
     const checkedOutHead = git(cwd, ['rev-parse', '--verify', '--quiet', 'HEAD'])?.toLowerCase();
-    const branchForOutcome = opts.branch?.trim() || (checkedOutHead === head ? (effectiveBranch || resolveBranchName(cwd, opts.branch)) : undefined);
+    const branchForOutcome = opts.branch?.trim()
+      || (checkedOutHead === head ? (effectiveBranch || resolveBranchName(cwd, opts.branch)) : inferBranchForHead(cwd, head));
     const effTree = tree || (checkedOutHead === head ? summary?.revision.tree : undefined) || '';
     const og = checkOutcomeDispatchGuard(
       cwd,
       env,
-      { branch: branchForOutcome, head, tree: effTree, productPatchId: opts.productPatchId },
+      { branch: branchForOutcome, head, tree: effTree, productPatchId: opts.productPatchId ?? opts.receiptProductPatchId },
       { base: opts.base, allowUnfetchedCommit: opts.allowUnfetchedCommit },
     );
     if (og.blocked) {
@@ -1754,6 +1785,26 @@ export function unresolvedCapStopAt(
     }
   }
   return { blocked: false };
+}
+
+export function capStopFromShipReceipt(
+  cwd: string,
+  env: Env,
+  opts: { branch?: string; head: string; body?: string; base?: string; receipt: unknown; bodyOnly?: boolean },
+): CapStopCheck {
+  const rec = (opts.receipt && typeof opts.receipt === 'object') ? (opts.receipt as Record<string, unknown>) : {};
+  const headTree = typeof rec.head_tree === 'string' && SHA40.test(rec.head_tree) ? rec.head_tree.toLowerCase() : undefined;
+  const recPatch = typeof rec.product_patch_id === 'string' ? rec.product_patch_id.toLowerCase() : undefined;
+  return unresolvedCapStopAt(cwd, env, {
+    branch: opts.branch,
+    head: opts.head,
+    tree: headTree,
+    body: opts.body,
+    base: opts.base ?? (typeof rec.base === 'string' ? rec.base : undefined),
+    receiptProductPatchId: recPatch,
+    allowUnfetchedCommit: true,
+    bodyOnly: opts.bodyOnly,
+  });
 }
 
 export function branchPreflightLines(summary: BranchRoundSummary): string[] {

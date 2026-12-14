@@ -34,7 +34,7 @@ import * as path from 'node:path';
 import { activeFreeze, loadReady, persist, rebuildFromNotes, repoIdentity, type FreezeRecord } from '../crew/lib/ship-queue-train-record';
 import { builtCacheRoot, builtExcludeLines, warmBuiltCacheForPin } from './review-built';
 import { resolveStateRoot } from './state-root';
-import { unresolvedCapStopAt } from './branch-review-rounds';
+import { capStopFromShipReceipt } from './branch-review-rounds';
 import { bindShippedReceipt } from './ship-receipt-depth';
 import { gateAcceptance } from './gate-dispositions';
 import { landMessage, mergeArgs, messageLines, sectionText } from './squash-message';
@@ -56,15 +56,12 @@ export function pinAcceptance(ctx: QueueContext, info: Pick<DirectPr, 'body' | '
   const gates = gateAcceptance({ cwd: ctx.repoRoot, branch: info.headRefName, pin, body: info.body ?? '', receipt: receipt.receipt, accepted, noted });
   const outLines = [...lines, ...gates.lines];
   if (gates.failure) return { lines: outLines, failure: gates.failure };
-  const capStop = unresolvedCapStopAt(ctx.repoRoot, process.env, {
+  const capStop = capStopFromShipReceipt(ctx.repoRoot, process.env, {
     branch: info.headRefName,
     head: pin,
-    tree: receipt.receipt.head_tree,
     body: info.body ?? '',
     base: ctx.base,
-    productPatchId: receipt.receipt.product_patch_id,
-    reviewTargeted: receipt.receipt.review_targeted,
-    targetedReadHead: receipt.receipt.review_targeted?.read,
+    receipt: receipt.receipt,
   });
   if (capStop.blocked) {
     return {
