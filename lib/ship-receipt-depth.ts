@@ -40,6 +40,7 @@ import { mergeChangelogs } from './changelog-check';
 import { bindReceipt, type ReceiptBindingCode } from './ship-receipt';
 import { READ_REASONS, docsAuditPacket, readDocsAuditRead, type DocsAuditRead } from './docs-audit-read';
 import { carriedAudits, docsExceptionLine, parseReceiptDocs, sameRun, type CarriedAudit } from './ship-receipt-docs';
+import type { Env } from './approval-record';
 import { readRuledNotes, ruledEdits, type RuledNote } from './ruled-notes';
 export type ReceiptDepth = NonNullable<ShipReceipt['review_depth']>;
 const RANK: Record<Depth | 'platform', number> = { platform: -1, light: 0, standard: 1, full: 2 };
@@ -56,8 +57,8 @@ function git(root: string, args: string[]): { ok: boolean; out: string } {
 /** A base as a commit; origin/<branch> reads refs/remotes/origin/<branch> by its full name, so a tag named origin/main cannot stand in for it (GST-884). */
 const baseCommit = (root: string, ref: string) => git(root, ['rev-parse', '--verify', '--quiet', `${/^origin\//.test(ref) ? `refs/remotes/${ref}` : ref}^{commit}`]);
 /** gstack-diff-scope on the committed range `base`...`head` (`--head`): the same signals at write, carry and the queue; `merged` (`--merged`) for a head GitHub already merged into the base. */
-function scopeOfRange(root: string, binDir: string, base: string, head: string, merged = false): Record<string, string> {
-  const sr = runScriptSync(path.join(binDir, 'gstack-diff-scope'), [base, '--head', head, ...(merged ? ['--merged'] : [])], { cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024 });
+function scopeOfRange(root: string, binDir: string, base: string, head: string, merged = false, env?: Env): Record<string, string> {
+  const sr = runScriptSync(path.join(binDir, 'gstack-diff-scope'), [base, '--head', head, ...(merged ? ['--merged'] : [])], { cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, ...(env ? { env } : {}) });
   const scope: Record<string, string> = {};
   for (const l of (sr.stdout ?? '').split('\n')) { const m = /^(SCOPE_[A-Z_]+)=(.*)$/.exec(l); if (m) scope[m[1]!] = m[2]!; }
   if (sr.status !== 0 && !scope.SCOPE_ERROR) scope.SCOPE_ERROR = `exit ${sr.status}`;
@@ -109,20 +110,21 @@ export function receiptDepthAtHead(repoRoot: string, base: string, binDir: strin
  * receiptDepthAtHead plus the exclusion the head's review read under: the depth classifies excluded paths as docs (GST-508).
  * `declared` (write --declare-risk, GST-1129) joins the detected risk classes and only raises; the record then keeps both lists.
  */
-export function receiptReviewAtHead(repoRoot: string, base: string, binDir: string, head: string, declared: readonly RiskClass[] = []): { depth: ReceiptDepth; exclude: Exclusion; tagged: ReadonlySet<string> | null; frontend: boolean } {
+export function receiptReviewAtHead(repoRoot: string, base: string, binDir: string, head: string, declared: readonly RiskClass[] = [], opts?: { env?: Env; useCommitGateScan?: boolean }): { depth: ReceiptDepth; exclude: Exclusion; tagged: ReadonlySet<string> | null; frontend: boolean } {
   const branch = base.replace(/^origin\//, '');
   const baseSha = baseCommit(repoRoot, `origin/${branch}`);
   const baseRev = baseSha.ok ? baseSha.out : branch;
   const ref = baseSha.ok ? `origin/${branch}` : branch;
   const sha = baseSha.ok ? baseSha.out : (git(repoRoot, ['rev-parse', '--verify', '--quiet', `${branch}^{commit}`]).out || null);
   const c = collectCommit(repoRoot, baseRev, head, { deferExcludedDeletes: true });
-  const scope = scopeOfRange(repoRoot, binDir, baseRev, head);
+  const scope = scopeOfRange(repoRoot, binDir, baseRev, head, false, opts?.env);
   const { declares, review } = basePolicy(repoRoot, ref, sha);
   let tagged: number | null = 0;
   let paths: Set<string> | null = declares ? new Set() : null;
   if (declares || gateScanNeeded(c.paths, c.root)) {
     const atHead = git(repoRoot, ['rev-parse', 'HEAD']).out === head && git(repoRoot, ['diff', '--quiet', 'HEAD', '--']).ok;
-    const g = atHead ? runScriptSync(path.join(binDir, 'gstack-gate-diff'), [baseRev, '--format', 'summary'], { cwd: repoRoot, encoding: 'utf8', timeout: 120_000, maxBuffer: 64 * 1024 * 1024 }) : null;
+    const gateArgs = atHead ? [baseRev, '--format', 'summary'] : (opts?.useCommitGateScan ? [baseRev, '--head', head, '--format', 'summary'] : null);
+    const g = gateArgs ? runScriptSync(path.join(binDir, 'gstack-gate-diff'), gateArgs, { cwd: repoRoot, encoding: 'utf8', timeout: 120_000, maxBuffer: 64 * 1024 * 1024, ...(opts?.env ? { env: opts.env } : {}) }) : null;
     const m = /GATE_SUMMARY: .*?tagged=\{([^}]*)\}/.exec(g?.stdout ?? '');
     tagged = g?.status === 0 && m ? m[1]!.split(',').reduce((n, kv) => n + (Number(kv.split(':')[1]) || 0), 0) : null;
     paths = declares && tagged !== null ? taggedPaths(g?.stdout ?? '') : null;
@@ -188,7 +190,7 @@ export type ReviewTargeted = NonNullable<ShipReceipt['review_targeted']>;
  * they leave at the read (GBRA-108). `ancestor` only words the refusal: a read commit that is not HEAD's ancestor is named as such (GST-1700).
  */
 export type RuledSinceResult = readonly RuledNote[] | { ruled: readonly RuledNote[]; unruled: readonly string[] } | null;
-export function parseReviewTargeted(value: unknown, productPatchId: string, productPatchOf: (head: string) => string | undefined, classesSince?: (read: string) => readonly TargetedClass[] | null, plainDocs?: (read: string, skip?: readonly string[]) => boolean, ancestor?: (read: string) => boolean, ruledSince?: (read: string) => RuledSinceResult): { ok: true; targeted: ReviewTargeted } | { ok: false; message: string } {
+export function parseReviewTargeted(value: unknown, productPatchId: string, productPatchOf: (head: string) => string | undefined, classesSince?: (read: string) => readonly TargetedClass[] | null, plainDocs?: (read: string, skip?: readonly string[]) => boolean, ancestor?: (read: string) => boolean, ruledSince?: (read: string) => RuledSinceResult, opts?: { currentHead?: string; docsClaimSince?: (read: string) => boolean }): { ok: true; targeted: ReviewTargeted } | { ok: false; message: string } {
   const bad = (message: string) => ({ ok: false as const, message });
   if (!value || typeof value !== 'object' || Array.isArray(value)) return bad('review_targeted must be { classes, rules, brief_sha, status, findings, raised_by, head }');
   const v = value as Record<string, unknown>;
@@ -208,7 +210,9 @@ export function parseReviewTargeted(value: unknown, productPatchId: string, prod
       return paths.length > 0 && paths.length === rawRuled.ruled.length && (rawRuled.unruled.length === 0 || !!plainDocs?.(v.head, paths)) ? rawRuled.ruled : null;
     })()
     : rawRuled;
-  if ((moved && !ruled) || (classesSince && classesSince(v.head)?.length !== 0)) return bad(ancestor && !ancestor(v.head) ? `the targeted reader read ${v.head.slice(0, 12)}, which is not an ancestor of HEAD (usually after a rebase or a redone merge resolution, which rewrites the commit the reader read): a targeted record carries only from HEAD or an ancestor of it${read === productPatchId ? ', even when the product patch is unchanged' : ''}, so run the targeted reader on HEAD, rerun gstack-review-dispatch verify --targeted-out and write again` : `the targeted reader read ${v.head.slice(0, 12)}, whose product patch ${read?.slice(0, 12) ?? 'cannot be read'} is not this receipt's ${productPatchId.slice(0, 12)}: the product changed after the read (only release stamps and a docs change with no numeric, results, prereg, eval, money or security claim carry the record, and so does a change whose every path is covered by owner rulings or plain docs with no targeted class in it, beside paths only a base merge moved), so run the targeted reader on HEAD and verify again`);
+  const headDiffers = !!opts?.currentHead && v.head.toLowerCase() !== opts.currentHead.toLowerCase();
+  const claimChanged = headDiffers && (v.classes as string[]).length > 0 && !!opts?.docsClaimSince?.(v.head);
+  if ((moved && !ruled) || claimChanged || (classesSince && classesSince(v.head)?.length !== 0)) return bad(ancestor && !ancestor(v.head) ? `the targeted reader read ${v.head.slice(0, 12)}, which is not an ancestor of HEAD (usually after a rebase or a redone merge resolution, which rewrites the commit the reader read): a targeted record carries only from HEAD or an ancestor of it${read === productPatchId ? ', even when the product patch is unchanged' : ''}, so run the targeted reader on HEAD, rerun gstack-review-dispatch verify --targeted-out and write again` : `the targeted reader read ${v.head.slice(0, 12)}, whose product patch ${read?.slice(0, 12) ?? 'cannot be read'} is not this receipt's ${productPatchId.slice(0, 12)}: the product changed after the read (only release stamps and a docs change with no numeric, results, prereg, eval, money or security claim carry the record, and so does a change whose every path is covered by owner rulings or plain docs with no targeted class in it, beside paths only a base merge moved), so run the targeted reader on HEAD and verify again`);
   const classes = TARGETED_CLASSES.filter(c => (v.classes as string[]).includes(c));
   return { ok: true, targeted: { classes, rules: v.rules as string, brief_sha: v.brief_sha, product_patch_id: productPatchId, status: v.status as ReviewTargeted['status'], findings: v.findings, raised_by: (v.raised_by as string).trim(), ...(ruled ? { read: v.head, ruled_edits: ruled.map(n => ({ path: n.finding.slice('edit:'.length), approval: n.approval, by: n.by })) } : {}) } };
 }
@@ -234,14 +238,14 @@ export function receiptTargetedVerdict(required: readonly TargetedClass[], r: Sh
 
 /** The head's committed range against the base, read once for the depth verdict and the targeted line. */
 interface HeadInputs { baseSha: { ok: boolean; out: string }; c: ReturnType<typeof collectCommit>; scope: Record<string, string>; x: Exclusion }
-function headInputs(root: string, baseRef: string, head: string, r?: ShipReceipt, merged = false): HeadInputs {
+function headInputs(root: string, baseRef: string, head: string, r?: ShipReceipt, merged = false, env?: Env): HeadInputs {
   const baseSha = baseCommit(root, baseRef);
   const baseRev = baseSha.ok ? baseSha.out : baseRef;
   const c = collectCommit(root, baseRev, head, { deferExcludedDeletes: true });
   const tagged = r && boundScan(r, head) !== null ? new Set(r.review_exclude?.gate_tagged ?? []) : null;
   const x = exclusionAt(root, baseRef, baseSha.ok ? baseSha.out : null, head, c, tagged, 'gstack-ship-queue');
   if (c.mergeBase) hydrateRemoved(root, [c.mergeBase, head], c, x.state === 'active' ? x.excluded : undefined);
-  return { baseSha, c, scope: scopeOfRange(root, BIN_DIR, baseRev, head, merged), x };
+  return { baseSha, c, scope: scopeOfRange(root, BIN_DIR, baseRev, head, merged, env), x };
 }
 
 /** The targeted classes of the head's range under the exclusion its review read: excluded paths name no class, as gstack-review-plan reads them (GST-1900). */
@@ -633,19 +637,47 @@ export function ownChangeSince(root: string, base: string, from: string, head: s
  * `excluded` is the head's active review_exclude_paths selection (receiptReviewAtHead): those paths name no class (GST-1900).
  * `carried` (baseMovedSince) keeps the paths a base merge alone moved at `from`, so they name no class either (GBRA-108).
  */
-export function targetedClassesSince(root: string, from: string, head: string, base: string, excluded?: ReadonlySet<string>, carried: readonly string[] = []): readonly TargetedClass[] | null {
+export function targetedClassesSince(root: string, from: string, head: string, base: string, excluded?: ReadonlySet<string>, carried: readonly string[] = [], env?: Env): readonly TargetedClass[] | null {
   if (!git(root, ['merge-base', '--is-ancestor', from, head]).ok) return null;
   const since = productChangeSince(root, base, from, head, carried)?.since;
   if (!since) return null;
-  const at = headInputs(root, from, since, undefined, true);
+  const at = headInputs(root, from, since, undefined, true, env);
   let gateTagged: number | null = 0;
   if (carried.length || gateScanNeeded(at.c.paths, at.c.root)) {
-    const g = runScriptSync(path.join(BIN_DIR, 'gstack-gate-diff'), ['--commit', since, '--format', 'summary'], { cwd: root, encoding: 'utf8', timeout: 120_000, maxBuffer: 16 * 1024 * 1024 });
+    const g = runScriptSync(path.join(BIN_DIR, 'gstack-gate-diff'), ['--commit', since, '--format', 'summary'], { cwd: root, encoding: 'utf8', timeout: 120_000, maxBuffer: 16 * 1024 * 1024, ...(env ? { env } : {}) });
     const m = /GATE_SUMMARY: .*?tagged=\{([^}]*)\}/.exec(g.stdout ?? '');
     if (g.status !== 0 || !m) return null;
     gateTagged = m[1]!.split(',').reduce((n, kv) => n + (Number(kv.split(':')[1]) || 0), 0);
   }
   const t = targetedClasses({ ...at.c, scope: at.scope, gateTagged, ...(excluded ? { excluded } : {}) });
+  return t.errors.length ? null : t.classes;
+}
+
+/** The targeted classes of the whole PR diff at `head` against `baseRef`, from commit objects alone (null on error). */
+export function targetedClassesAtHead(root: string, baseRef: string, head: string, excluded?: ReadonlySet<string>, env?: Env): readonly TargetedClass[] | null {
+  const baseSha = baseCommit(root, baseRef);
+  const baseRev = baseSha.ok ? baseSha.out : baseRef;
+  const sha = baseSha.ok ? baseSha.out : (git(root, ['rev-parse', '--verify', '--quiet', `${baseRef.replace(/^origin\//, '')}^{commit}`]).out || null);
+  const c = collectCommit(root, baseRev, head, { deferExcludedDeletes: true });
+  if (c.errors.length) return null;
+  const scope = scopeOfRange(root, BIN_DIR, baseRev, head, false, env);
+  const { declares } = basePolicy(root, baseRef, sha);
+  let gateTagged: number | null = 0;
+  let taggedSet: Set<string> | null = declares ? new Set() : null;
+  if (gateScanNeeded(c.paths, c.root) || (excluded === undefined && declares)) {
+    const g = runScriptSync(path.join(BIN_DIR, 'gstack-gate-diff'), [baseRev, '--head', head, '--format', 'summary'], { cwd: root, encoding: 'utf8', timeout: 120_000, maxBuffer: 16 * 1024 * 1024, ...(env ? { env } : {}) });
+    const m = /GATE_SUMMARY: .*?tagged=\{([^}]*)\}/.exec(g.stdout ?? '');
+    if (g.status !== 0 || !m) return null;
+    gateTagged = m[1]!.split(',').reduce((n, kv) => n + (Number(kv.split(':')[1]) || 0), 0);
+    if (declares) taggedSet = taggedPaths(g.stdout ?? '');
+  }
+  let effExcl = excluded;
+  if (effExcl === undefined) {
+    const x = exclusionAt(root, baseRef, sha, head, c, taggedSet, 'gstack-ship-queue');
+    if (x.state === 'active') effExcl = x.excluded;
+  }
+  if (c.mergeBase) hydrateRemoved(root, [c.mergeBase, head], c, effExcl);
+  const t = targetedClasses({ ...c, scope, gateTagged, ...(effExcl ? { excluded: effExcl } : {}) });
   return t.errors.length ? null : t.classes;
 }
 
@@ -684,24 +716,41 @@ const hasTextDocsClaim = (c: ReturnType<typeof collectCommit>): boolean => {
   return docs.length > 0 && classifyDocsSlice(c, docs) === 'claim';
 };
 /** Whether any non-binary docs path changed since `from` (skipping stamps and `carried`) carries claim wording. */
-export function hasDocsClaimSince(root: string, from: string, head: string, base: string, carried: readonly string[] = []): boolean {
-  const change = git(root, ['merge-base', '--is-ancestor', from, head]).ok ? productChangeSince(root, base, from, head, carried) : null;
+export function hasDocsClaimSince(root: string, from: string, head: string, base: string, carried: readonly string[] = [], excluded?: ReadonlySet<string>): boolean {
+  const skip = excluded?.size ? [...new Set([...carried, ...excluded])] : carried;
+  const change = git(root, ['merge-base', '--is-ancestor', from, head]).ok ? productChangeSince(root, base, from, head, skip) : null;
   const c = change ? collectCommit(root, from, change.since) : null;
   return !!(c && !c.errors.length && hasTextDocsClaim(c));
 }
-/** Owner `edit:<path>` rulings matching changed paths since `from` plus any unruled remainder (null on git error, no rulings, or any docs claim). */
-export function ruledEditsSince(root: string, from: string, head: string, base: string, carried: readonly string[] = [], excluded?: ReadonlySet<string>): { ruled: RuledNote[]; unruled: string[] } | null {
-  const edits = readRuledNotes(root).filter(n => n.finding.startsWith('edit:'));
+/** Owner `edit:<path>` rulings matching changed paths since `from` plus any unruled remainder (null on git error, no rulings, or any docs claim unless allowDocsClaim). */
+export function ruledEditsSince(
+  root: string,
+  from: string,
+  head: string,
+  base: string,
+  carried: readonly string[] = [],
+  excluded?: ReadonlySet<string>,
+  opts?: { env?: Env; branch?: string; allowDocsClaim?: boolean },
+): { ruled: RuledNote[]; unruled: string[] } | null {
+  const edits = readRuledNotes(root, opts?.env, opts?.branch).filter(n => n.finding.startsWith('edit:'));
   const skip = excluded?.size ? [...new Set([...carried, ...excluded])] : carried;
   const change = edits.length ? productChangeSince(root, base, from, head, skip) : null;
   const c = change ? collectCommit(root, from, change.since) : null;
-  if (!c || c.errors.length || !c.paths.length || hasTextDocsClaim(c)) return null;
+  if (!c || c.errors.length || !c.paths.length || (!opts?.allowDocsClaim && hasTextDocsClaim(c))) return null;
   const { ruled } = ruledEdits(root, c.paths, head, edits);
   return ruled.size ? { ruled: [...ruled.values()], unruled: c.paths.filter(p => !ruled.has(p)) } : null;
 }
 /** Owner `edit:<path>` rulings when they cover every changed path since `from` (release stamps, `carried` and `excluded` aside). */
-export function ruledChangeSince(root: string, from: string, head: string, base: string, carried: readonly string[] = [], excluded?: ReadonlySet<string>): RuledNote[] | null {
-  const res = ruledEditsSince(root, from, head, base, carried, excluded);
+export function ruledChangeSince(
+  root: string,
+  from: string,
+  head: string,
+  base: string,
+  carried: readonly string[] = [],
+  excluded?: ReadonlySet<string>,
+  opts?: { env?: Env; branch?: string; allowDocsClaim?: boolean },
+): RuledNote[] | null {
+  const res = ruledEditsSince(root, from, head, base, carried, excluded, opts);
   return res && res.unruled.length === 0 ? res.ruled : null;
 }
 
@@ -801,8 +850,8 @@ const DOCS_CLAIM_WORDS = new Set([...MONEY_PATH_TOKENS.filter(w => w !== 'ledger
  * publish (#3854). Classes that failed closed on an input this checkout cannot read (no origin base, no gate scan) are reported,
  * never refused on here: the queue reads its own inputs at ready and refuses there if the head needs the reader.
  */
-export function receiptTargetedAtHead(root: string, baseRef: string, r: ShipReceipt, head: string): DepthVerdict {
-  const at = headInputs(root, baseRef, head, r);
+export function receiptTargetedAtHead(root: string, baseRef: string, r: ShipReceipt, head: string, env?: Env): DepthVerdict {
+  const at = headInputs(root, baseRef, head, r, false, env);
   const gateTagged = boundScan(r, head) ?? (gateScanNeeded(at.c.paths, at.c.root) ? null : 0);
   const t = targetedAt(at, gateTagged);
   const v = receiptTargetedVerdict(t.classes, r);

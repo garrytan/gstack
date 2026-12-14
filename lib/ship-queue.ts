@@ -394,7 +394,7 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
   if (foreign) { pregateOk = false; accepted = null; pregateLine += ` — ${foreign} (PREGATE_REMOTE_UNCLEARED)`; }
   const receipt = bindShippedReceipt(ctx.repoRoot, `origin/${ctx.base}`, info.body ?? '', o.pr, acceptedReceiptHeads(ctx, policy, head, info.body ?? ''));
   const gates = receipt.ok ? gateAcceptance({ cwd: ctx.repoRoot, branch: info.headRefName ?? '', pin: head, body: info.body ?? '', receipt: receipt.receipt }) : null;
-  const capStop = receipt.ok ? unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName ?? undefined, head, body: info.body ?? '' }) : { blocked: false as const };
+  const capStop = receipt.ok ? unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName ?? undefined, head, body: info.body ?? '', base: ctx.base }) : { blocked: false as const };
   const attempt = currentAttempt(ctx.repoRoot, o.pr);
   const changed = git(ctx.repoRoot, ['-c', 'core.quotePath=false', 'diff', '--name-only', `${baseSha}...${head}`]).out.split('\n').filter(Boolean);
   const hint = conflictHint(info.mergeable, ci, info.headRefName, info.isCrossRepository === true, head);

@@ -208,8 +208,14 @@ function evaluateFromSources(opts: {
     if (isPassDir) anyPassDir = true;
     const map = collectLedgerEvidence(lf);
     for (const [reader, ev] of map) {
-      evidenceByReader.set(reader, ev);
-      readerInPassDir.set(reader, isPassDir);
+      const prev = evidenceByReader.get(reader);
+      const prevMs = prev && typeof prev.render.at === 'string' ? Date.parse(prev.render.at) : NaN;
+      const nextMs = typeof ev.render.at === 'string' ? Date.parse(ev.render.at) : NaN;
+      const keepPrev = !!prev && Number.isFinite(prevMs) && Number.isFinite(nextMs) && prevMs > nextMs;
+      if (!keepPrev) {
+        evidenceByReader.set(reader, ev);
+        readerInPassDir.set(reader, isPassDir);
+      }
       if (ev.judgeBad) anyJudgeBad = true;
       if (ev.judgeMissing) anyJudgeMissing = true;
       if (ev.output) anyOutput = true;
@@ -237,13 +243,15 @@ function evaluateFromSources(opts: {
   let carriedMeta: ReviewStagesReport['carried'] | undefined;
   let passCarriedFromTree: string | undefined;
   let passHasExact = false;
-  const checkCarry = (renderTree: string): StageTreeCarryResult => {
-    const cached = carryCache.get(renderTree);
+  const checkCarry = (renderTree: string, readerRole?: string): StageTreeCarryResult => {
+    const roleKey = readerRole === 'targeted' ? 'targeted' : '';
+    const key = `${renderTree}\0${roleKey}`;
+    const cached = carryCache.get(key);
     if (cached) return cached;
     const res = opts.carry && opts.currentTree
-      ? opts.carry.checkCarry({ ...opts.carry, recordedTree: renderTree, expectedTree: opts.currentTree, workdirClean: opts.workdirClean })
+      ? opts.carry.checkCarry({ ...opts.carry, ...(roleKey ? { readerRole: roleKey } : {}), recordedTree: renderTree, expectedTree: opts.currentTree, workdirClean: opts.workdirClean })
       : { ok: false as const, reason: 'tree_changed' };
-    carryCache.set(renderTree, res);
+    carryCache.set(key, res);
     return res;
   };
   for (const reader of allReaders) {
@@ -271,7 +279,7 @@ function evaluateFromSources(opts: {
 
     const isPassReader = anyPassDir ? Boolean(readerInPassDir.get(reader)) : true;
     if (!opts.currentTree || !renderTree || renderTree !== opts.currentTree) {
-      const carried = opts.carry && opts.currentTree && renderTree ? checkCarry(renderTree) : null;
+      const carried = opts.carry && opts.currentTree && renderTree ? checkCarry(renderTree, role) : null;
       if (!carried?.ok) {
         const base: StageState = { reader, stage, role, lane, mandatory: true, status: 'stale', tree: renderTree, reason: renderTree ? 'tree_changed' : 'missing_tree_binding', ...(briefProfile ? { brief_profile: briefProfile } : {}), ...(renderedSha ? { rendered_sha256: renderedSha } : {}) };
         stages.push({ ...base, ...guidanceFor(base, opts.currentTree) });
@@ -356,13 +364,14 @@ export function evaluateReviewStages(opts: {
   base?: string;
   head?: string | null;
   scoped?: readonly string[];
+  targetedAtHead?: boolean;
 }): ReviewStagesReport {
   const workdir = opts.workdir ?? process.cwd();
   const currentTree = opts.currentTree !== undefined ? opts.currentTree : checkoutTree(workdir);
   const workdirClean = opts.workdirClean !== undefined ? opts.workdirClean : isWorkdirClean(workdir);
   const manifest = opts.manifest ?? readSiblingManifest(opts.ledger);
   const carry = opts.carryCheck
-    ? { workdir, base: opts.base ?? manifest?.base ?? resolveBaseBranch(workdir), head: opts.head, scoped: opts.scoped, checkCarry: opts.carryCheck }
+    ? { workdir, base: opts.base ?? manifest?.base ?? resolveBaseBranch(workdir), head: opts.head, scoped: opts.scoped, ...(opts.targetedAtHead !== undefined ? { targetedAtHead: opts.targetedAtHead } : {}), checkCarry: opts.carryCheck }
     : undefined;
   return evaluateFromSources({
     ledgers: [opts.ledger],

@@ -720,6 +720,7 @@ describe('post-review stage-tree carry: strict fail-closed negative controls', (
       recordedTree: fx.tree1,
       expectedTree: plainTree,
       workdirClean: true,
+      env: fx.env,
     });
     expect(badBase).toEqual({ ok: false, reason: 'base_unreadable' });
   }, 60_000);
@@ -769,6 +770,7 @@ describe('post-review stage-tree carry: unchanged pre-existing numeric claims an
       recordedTree: fx.tree1,
       expectedTree: tree2,
       workdirClean: true,
+      env: fx.env,
     })).toEqual({
       ok: true,
       mode: 'plain_docs',
@@ -804,6 +806,7 @@ describe('post-review stage-tree carry: unchanged pre-existing numeric claims an
         recordedTree: fx.tree1,
         expectedTree: treeNow,
         workdirClean: true,
+        env: fx.env,
       }), c.name).toEqual({ ok: false, reason: 'docs_claim_changed' });
 
       if (c.fullMatrix) {
@@ -938,6 +941,7 @@ describe('post-review stage-tree carry: unchanged pre-existing numeric claims an
         recordedTree: fx.tree1,
         expectedTree: treeNow,
         workdirClean: true,
+        env: fx.env,
       }), c.name).toEqual({ ok: false, reason: 'docs_claim_changed' });
 
       if (c.fullMatrix) {
@@ -958,6 +962,7 @@ describe('post-review stage-tree carry: unchanged pre-existing numeric claims an
       recordedTree: fx.tree1,
       expectedTree: cleanTree,
       workdirClean: true,
+      env: fx.env,
     })).toMatchObject({ ok: true, mode: 'plain_docs' });
   }, 90_000);
 });

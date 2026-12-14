@@ -475,6 +475,7 @@ export interface ManifestReaderMeta {
   role?: string;
   stage?: string;
   state?: string;
+  prompt_file?: string;
   quarantined?: unknown;
   superseded_by?: string;
 }
@@ -527,6 +528,13 @@ export function hasStartedManifestVoices(meta: ManifestStartMeta | null | undefi
 
 export function isGateClassManifest(meta: ManifestStartMeta | null | undefined): boolean {
   return Boolean(meta && Array.isArray(meta.plan_lines) && meta.plan_lines.some(l => l.startsWith('REVIEW_CLASS: gate ')));
+}
+
+/** True ONLY when a manifest is a genuine non-round targeted pass (next='targeted', non-voices_only, every reader is role='targeted' in stage='voices' with no custom prompt_file). */
+export function isGenuineTargetedManifest(meta: ManifestStartMeta | null | undefined): boolean {
+  if (!meta || meta.next !== 'targeted' || meta.voices_only) return false;
+  if (!Array.isArray(meta.readers) || meta.readers.length === 0) return false;
+  return meta.readers.every(r => r.role === 'targeted' && r.stage === 'voices' && !r.prompt_file);
 }
 
 /** True only for a historical false self-deadlock cap-refusal written before Step 11 could continue on a clean Step 9 manifest. */

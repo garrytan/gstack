@@ -203,7 +203,7 @@ function render(): number {
     if (!hydrated) return EXIT.refused;
     if (hydrated.priorRounds > 0 || hydrated.priorFull > 0) renderPrior = { priorRounds: hydrated.priorRounds, priorFull: hydrated.priorFull };
   }
-  const renderGate = evaluateDispatchGate(renderRoot, process.env, { kind: 'render', out, role, ...renderPrior });
+  const renderGate = evaluateDispatchGate(renderRoot, process.env, { kind: 'render', out, role, base: resolveBaseBranch(renderRoot, flag('--base')), ...renderPrior });
   if (renderGate && !renderGate.allowed) {
     recordCapRefusal(renderRoot, process.env, { run: activeRunId(renderRoot), reason: renderGate.reason });
     process.stdout.write(renderGate.lines.join('\n') + '\n');
@@ -575,7 +575,7 @@ function pass(): number {
     const hydratedResume = isAudit ? null : hydrateOrRefuse('pass', resumeRoot, m.base);
     if (!isAudit && !hydratedResume) return EXIT.refused;
     const resumeGate = evaluateDispatchGate(resumeRoot, process.env, {
-      kind: 'pass', out, passId: id, manifestPath: file, voicesOnly: own.includes('--voices'), auditOnly: isAudit,
+      kind: 'pass', out, passId: id, manifestPath: file, voicesOnly: own.includes('--voices'), auditOnly: isAudit, base: m.base,
       ...(hydratedResume ? { priorRounds: hydratedResume.priorRounds, priorFull: hydratedResume.priorFull, summary: hydratedResume.summary ?? undefined } : {}),
     });
     if (resumeGate && !resumeGate.allowed) {
@@ -650,7 +650,7 @@ function pass(): number {
     for (const l of admitted.gate.lines) if (!planLines.includes(l)) planLines.push(l);
     if (admitted.round) admittedRound = { id: admitted.round.id, head: admitted.round.head, tree: admitted.round.tree };
   } else {
-    const passGate = evaluateDispatchGate(root, process.env, { kind: 'pass', out, passId: id, voicesOnly: own.includes('--voices'), nextStep: step, ...planHistory });
+    const passGate = evaluateDispatchGate(root, process.env, { kind: 'pass', out, passId: id, voicesOnly: own.includes('--voices'), nextStep: step, base, ...planHistory });
     if (passGate && !passGate.allowed) {
       recordCapRefusal(root, process.env, { run: activeRunId(root), reason: passGate.reason, ...planHistory });
       process.stdout.write(passGate.lines.join('\n') + '\n');
@@ -721,7 +721,7 @@ function passStep(cmd: string): number {
     const hydratedStage = isAudit ? null : hydrateOrRefuse('stage', stageRoot, m.base);
     if (!isAudit && !hydratedStage) return EXIT.refused;
     const stageGate = evaluateDispatchGate(stageRoot, process.env, {
-      kind: 'stage', manifestPath: file, stage, auditOnly: isAudit,
+      kind: 'stage', manifestPath: file, stage, auditOnly: isAudit, base: m.base,
       ...(hydratedStage ? { priorRounds: hydratedStage.priorRounds, priorFull: hydratedStage.priorFull, summary: hydratedStage.summary ?? undefined } : {}),
     });
     if (stageGate && !stageGate.allowed) {
@@ -850,6 +850,7 @@ function resumeStage(): number {
     manifestPath: file,
     stage: check.reader.stage,
     isResume: true,
+    base: m.base,
     priorRounds: hydrated.priorRounds,
     priorFull: hydrated.priorFull,
     summary: hydrated.summary ?? undefined,
