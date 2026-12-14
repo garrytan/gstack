@@ -74,10 +74,10 @@ describe.each(ALL_HOST_CONFIGS.map(({ name }) => name))('%s ship skip/requeue co
   test('fresh review after edits, native coverage and cycle limits remain required', () => {
     expect(finish).toContain('**Required native review incomplete:** STOP');
     expectMentions(finish, [['before', 'pending', 'insert']], 'finish');
-    expectMentions(finish, [['never', 'three-cycle', 'resets']], 'finish');
+    expectMentions(finish, [['never', 'two-round', 'resets']], 'finish');
     expect(review).toContain('Set CYCLES to 0 on first entry only');
     expect(review).toContain('Increment CYCLES once if fixes were applied');
-    expectMentions(review, [['do not', 'fourth', 'fixing']], 'review');
+    expectMentions(review, [['do not', 'third', 'fixing']], 'review');
     expectMentions(finish, [['never', 'preparation', 'directly']], 'finish');
   });
 });

@@ -763,4 +763,14 @@ export const RELEASE_RESULT_CODES = {
     summary: 'a child process reported an error (ENOBUFS when its output passed maxBuffer) even though its exit status may be 0, so its output may be cut off and was not used',
     fix: 'rerun once; if the output really is that large (a huge diff or file list), narrow the range or paths, and report a repeat to the gstack maintainers with the command named here',
   },
+  RECEIPT_REVIEW_INCOMPLETE: {
+    anchor: 'receipt-review-incomplete', doc: 'crew/docs/troubleshooting.md',
+    summary: 'one or more mandatory review stages are incomplete on this tree, so bound functional stages cannot substitute for full review and no ship receipt was written',
+    fix: 'complete each unresolved mandatory stage on the exact unchanged tree with gstack-review-dispatch resume --manifest <manifest> --reader <reader>, collect and judge its output, verify clean, then rerun gstack-ship-receipt write',
+  },
+  STAGE_RESUME_STALE_TREE: {
+    anchor: 'stage-resume-stale-tree', doc: 'crew/docs/troubleshooting.md',
+    summary: 'HEAD^{tree} changed or the working tree has uncommitted tracked edits since prior review stages were bound, so prior functional credit is invalidated (zero stale credit)',
+    fix: 'commit or revert tracked working-tree edits and start a fresh review pass on the current committed tree before writing a receipt',
+  },
 } as const satisfies Record<string, ResultCode>;

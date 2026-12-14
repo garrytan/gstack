@@ -49,9 +49,11 @@ function setup(initial = 2, finding = 'The missing citation leaves the timings u
     const reader = ['--ledger', ledger, '--role', 'outside-voice'];
     const brief = path.join(out, 'briefs/outside-voice.prompt.md');
     const sent = ['sent', ...reader, '--sent', brief];
-    const execute = (reply: string, blocker = n === 1 ? issue : undefined) => {
+    const execute = (reply: string, blocker = n === 1 ? issue : undefined, afterSent?: () => void) => {
       const token = ok('review-log', '--start', 'adversarial-review');
+      if (afterSent) ok('review-dispatch', 'mark', '--manifest', manifest, '--log-start', 'voices:adversarial-review', '--token', token);
       ok('review-dispatch', ...sent);
+      afterSent?.();
       const output = path.join(out, 'example.txt'), merged = path.join(out, 'merged.jsonl'), judged = path.join(out, 'judged.jsonl');
       fs.writeFileSync(output, `REVIEWED_TREE: ${git('rev-parse', 'HEAD^{tree}')} ${fs.realpathSync(work)}\n${reply}\n`);
       ok('review-dispatch', 'collect', ...reader, '--output', output, '--merged', merged, '--manifest', manifest,
@@ -110,7 +112,23 @@ test('the second and final factual read checks both docs, the full correction an
   fs.writeFileSync(packet, payload);
   for (let i = 1; i <= 15; i++) expect(payload).toContain(claim(i));
   const resolution = brief.match(/^.*CITATION_RESOLVED: .*$/m)![0]!.split('CITATION_RESOLVED: ')[1]!;
-  last.execute(`CITATION_RESOLVED: ${resolution}\nRecommendation: approve because all timings match the source.\nVERDICT: CLEAN`);
+  const resume = ['resume', '--manifest', last.manifest, '--reader', 'outside-voice'];
+  const snapshot = () => [last.ledger, last.manifest].map(file => fs.readFileSync(file, 'utf8'));
+  const preRefused = run('review-dispatch', ...pass(3).start);
+  expect(preRefused.status).toBe(3);
+  expect(preRefused.out + preRefused.err).toContain('PR_ROUND_CAP');
+  expect(fs.existsSync(pass(3).out)).toBe(false);
+  const unsent = snapshot();
+  ok('review-dispatch', ...resume);
+  expect(snapshot()).toEqual(unsent);
+  let pendingChecked = false;
+  last.execute(`CITATION_RESOLVED: ${resolution}\nRecommendation: approve because all timings match the source.\nVERDICT: CLEAN`, undefined, () => {
+    pendingChecked = true;
+    const pending = snapshot();
+    expect(run('review-dispatch', ...resume).status).toBe(3);
+    expect(snapshot()).toEqual(pending);
+  });
+  expect(pendingChecked).toBe(true);
   expect(run('review-dispatch', ...last.sent).status).not.toBe(0);
   expect(run('review-dispatch', ...pass(3).start, '--', ...request).status).not.toBe(0);
   expect(fs.existsSync(pass(3).out)).toBe(false);
@@ -126,6 +144,12 @@ test('the second and final factual read checks both docs, the full correction an
   fs.renameSync(last.manifest + '.held', last.manifest);
   ok('ship-receipt', ...args, '--ledger', last.ledger);
   expect(extractReceipt(fs.readFileSync(body, 'utf8')).receipt).toMatchObject({ head, review_loop: { passes: 0, rounds: 2 }, cleared_by_trailer: [{ id, commit: head, review: head }] });
+  expect(ok('ship-receipt', 'history', '--body', body, '--pr', '98')).toContain('PR_REVIEW_FLAGS: --prior-rounds 2 --prior-full 2');
+  expect(ok('review-plan', '--base', 'main')).toContain('PR_ROUND_CAP:');
+  const postRefused = run('review-dispatch', ...pass(3).start);
+  expect(postRefused.status).toBe(3);
+  expect(postRefused.out + postRefused.err).toContain('PR_ROUND_CAP');
+  expect(fs.existsSync(pass(3).out)).toBe(false);
   repo.git('commit', '-q', '--allow-empty', '-m', 'new head with identical bytes');
   expect(run('review-scope', ...summary).status).not.toBe(0);
   expect(run('ship-receipt', ...args.slice(0, 2), repo.git('rev-parse', 'HEAD'), ...args.slice(3), '--ledger', last.ledger).status).not.toBe(0);

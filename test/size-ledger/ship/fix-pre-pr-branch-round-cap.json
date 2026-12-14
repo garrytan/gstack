@@ -1,0 +1,4 @@
+{
+  "bytes": 847,
+  "why": "Enforce two-round review cap prose and remove third-pass scheduling across all scopes in ship/sections/review-army.md, ship/sections/adversarial.md, ship/sections/preflight.md, and ship/DRIVER.md"
+}
