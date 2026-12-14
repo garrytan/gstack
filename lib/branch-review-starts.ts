@@ -50,7 +50,28 @@ export function classifyReviewLogRowStatus(
   return 'clean';
 }
 
-export function readLedgerFileJson<T extends { v: 1; branch: string; slug: string; updated_at: string; rounds: unknown[]; stops: unknown[]; external_prior_rounds?: number; external_prior_full?: number }>(
+export interface BranchVoiceSlot {
+  head: string;
+  tree: string;
+  out: string;
+  pass_id?: string;
+  started_at: string;
+}
+
+export function withPriorPlanArgs(planArgs: readonly string[], priorRounds: number, priorFull: number): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < planArgs.length; i++) {
+    const a = planArgs[i]!;
+    if (a === '--prior-rounds' || a === '--prior-full') { i++; continue; }
+    if (a.startsWith('--prior-rounds=') || a.startsWith('--prior-full=')) continue;
+    out.push(a);
+  }
+  if (priorRounds > 0) out.push('--prior-rounds', String(priorRounds));
+  if (priorFull > 0) out.push('--prior-full', String(priorFull));
+  return out;
+}
+
+export function readLedgerFileJson<T extends { v: 1; branch: string; slug: string; updated_at: string; rounds: unknown[]; stops: unknown[]; voice_slots?: unknown[]; external_prior_rounds?: number; external_prior_full?: number }>(
   file: string,
   branch: string,
   slug: string,
@@ -70,6 +91,7 @@ export function readLedgerFileJson<T extends { v: 1; branch: string; slug: strin
     updated_at: typeof parsed.updated_at === 'string' ? parsed.updated_at : new Date().toISOString(),
     rounds: parsed.rounds,
     stops: parsed.stops,
+    ...(Array.isArray(parsed.voice_slots) && parsed.voice_slots.length > 0 ? { voice_slots: parsed.voice_slots } : {}),
     ...(typeof parsed.external_prior_rounds === 'number' && parsed.external_prior_rounds > 0 ? { external_prior_rounds: parsed.external_prior_rounds } : {}),
     ...(typeof parsed.external_prior_full === 'number' && parsed.external_prior_full > 0 ? { external_prior_full: parsed.external_prior_full } : {}),
   } as unknown as T;
@@ -389,8 +411,10 @@ export function matchesOriginalInterruptedManifest(
   rounds: number,
   cap: number,
   unconsumedStarts: readonly UnconsumedReviewStart[],
+  opts: { admittedVoiceOut?: string } = {},
 ): boolean {
-  if (rounds >= cap || unconsumedStarts.length === 0) return false;
+  const admittedVoice = Boolean(meta.voices_only && opts.admittedVoiceOut && meta.out && matchesAdmittedOut(meta.out, opts.admittedVoiceOut));
+  if (unconsumedStarts.length === 0 || (admittedVoice ? rounds > cap : rounds >= cap)) return false;
   if (!meta.out || canonicalPath(meta.out) !== canonicalPath(path.dirname(manifestPath))) return false;
   if (!meta.diff_base) return false;
   const commitOk = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${meta.diff_base}^{commit}`], { cwd, encoding: 'utf8', timeout: 15_000 }).status === 0;

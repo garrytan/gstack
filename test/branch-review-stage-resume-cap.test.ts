@@ -546,4 +546,228 @@ exit 1
     expect(p3Fresh.stdout + p3Fresh.stderr).toContain('PR_ROUND_CAP');
     expect(head1.length).toBeGreaterThan(0);
   }, 60_000);
+
+  test('8. Step-11 voices_only caps active fan-outs to 1 per head/tree and binds its start token at 2/2 without self-blocking', () => {
+    const { dir, env, workDir } = makeFixtureRepo('feat/voices-slot-cap');
+    runCompletePass(dir, env, path.join(workDir, 'run/p1'), 'p1');
+    fs.appendFileSync(path.join(dir, 'src/server.ts'), 'export const slot_usd = 4;\n');
+    sh(dir, env, 'git add -A && git commit -qm round2-voices-slot');
+    const p2Out = path.join(workDir, 'run/p2');
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', p2Out, '--pass', 'p2', '--', '--gate-tagged', '1']).status).toBe(EXIT.ok);
+    logReviewPass(dir, env, 'review', 'issues_found', [{ id: 'src/server.ts:3:money', severity: 'CRITICAL', action: 'open' }]);
+    expect(readBranchRoundSummary(dir, env)?.rounds).toBe(2);
+
+    // First Step-11 voices_only dispatch on H2/T2 succeeds without raising rounds
+    const vOut1 = path.join(workDir, 'run/p2-voices-1');
+    const v1 = runBin(dir, env, 'gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', vOut1, '--pass', 'p2-voices', '--voices',
+      '--', '--pass', '2', '--last', 'full', '--open-blocking', '--gate-tagged', '1',
+    ]);
+    expect(v1.status, v1.stdout + v1.stderr).toBe(EXIT.ok);
+    expect(readBranchRoundSummary(dir, env)?.rounds).toBe(2);
+    const vMf1 = path.join(vOut1, 'pass-manifest.json');
+
+    // Second different --out BEFORE any voice log finishes MUST refuse duplicate voice fan-out
+    const vOut2 = path.join(workDir, 'run/p2-voices-2');
+    const v2 = runBin(dir, env, 'gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', vOut2, '--pass', 'p2-voices-2', '--voices',
+      '--', '--pass', '2', '--last', 'full', '--open-blocking', '--gate-tagged', '1',
+    ]);
+    expect(v2.status).toBe(EXIT.refused);
+    expect(v2.stdout + v2.stderr).toContain('PR_ROUND_CAP');
+    expect(fs.existsSync(path.join(vOut2, 'pass-manifest.json'))).toBe(false);
+
+    // Copied unadmitted voices_only manifest MUST also refuse stage BEFORE voiceDone
+    const vCopy = path.join(workDir, 'run/p2-voices-copy');
+    fs.cpSync(vOut1, vCopy, { recursive: true });
+    const vCopyMf = path.join(vCopy, 'pass-manifest.json');
+    const copyObj = JSON.parse(fs.readFileSync(vCopyMf, 'utf8'));
+    copyObj.out = vCopy;
+    copyObj.ledger = path.join(vCopy, 'review-ledger.jsonl');
+    copyObj.merged = path.join(vCopy, 'merged.jsonl');
+    fs.writeFileSync(vCopyMf, JSON.stringify(copyObj, null, 2) + '\n');
+    const copyStage = runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', vCopyMf, '--stage', 'voices']);
+    expect(copyStage.status).toBe(EXIT.refused);
+    expect(copyStage.stdout + copyStage.stderr).toContain('PR_ROUND_CAP');
+
+    // capy-review-pass.js takes adversarial-review start token and binds it into vMf1.log_starts -> at 2/2 neither pass resume nor stage self-blocks
+    const startRes = runBin(dir, env, 'gstack-review-log', ['--start', 'adversarial-review']);
+    expect(startRes.status).toBe(EXIT.ok);
+    const tok = startRes.stdout.trim();
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', vMf1, '--log-start', 'voices:adversarial-review', '--token', tok]).status).toBe(EXIT.ok);
+    expect(readBranchRoundSummary(dir, env)?.unconsumed_starts).toEqual([]);
+    const resumeV1 = runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', vOut1, '--pass', 'p2-voices', '--voices']);
+    expect(resumeV1.status, resumeV1.stdout + resumeV1.stderr).toBe(EXIT.ok);
+    const stageV1 = runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', vMf1, '--stage', 'voices']);
+    expect(stageV1.status, stageV1.stdout + stageV1.stderr).toBe(EXIT.ok);
+  }, 60_000);
+
+  test('9. pass(), stage(), and pass() resume hydrate 2/2 PR history on --post-review, stale --prior-rounds 1, and fresh checkouts; --audit-only rejected on full manifest', () => {
+    const { dir, env, workDir } = makeFixtureRepo('feat/hydrate-all-paths');
+    sh(dir, env, 'git remote add origin https://github.com/example/stage-cap.git');
+    const p1Out = path.join(workDir, 'run/p1-local');
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', p1Out, '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    const p1Mf = path.join(p1Out, 'pass-manifest.json');
+
+    // Fresh state root with fake gh reporting 2/2 PR history
+    const freshState = path.join(workDir, 'gstack-hydrate-state');
+    const fakeBin = path.join(workDir, 'fake-gh-hydrate');
+    fs.mkdirSync(fakeBin, { recursive: true });
+    const headSha = sh(dir, env, 'git rev-parse HEAD');
+    const prBody = [
+      '<!-- gstack:agent-notes -->',
+      '```gstack-receipt-runs',
+      JSON.stringify({ run: 'prior-1', head: headSha, review_loop: { passes: 2, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen' } }),
+      '```',
+    ].join('\n');
+    const fakeGh = path.join(fakeBin, 'gh');
+    fs.writeFileSync(fakeGh, `#!/usr/bin/env bash
+if [[ "$1" == "pr" && "$2" == "list" ]]; then
+  if [[ "$*" == *"--jq"* ]]; then echo '5373'; else echo '[{"number":5373,"headRefName":"feat/hydrate-all-paths"}]'; fi
+  exit 0
+fi
+if [[ "$1" == "pr" && "$2" == "view" ]]; then
+  if [[ "$*" == *".body"* ]]; then
+    cat <<'BODY'
+${prBody}
+BODY
+  else
+    cat <<'JSON'
+${JSON.stringify({ body: prBody })}
+JSON
+  fi
+  exit 0
+fi
+exit 1
+`, { mode: 0o755 });
+    const freshEnv: Record<string, string> = { ...env, GSTACK_STATE_ROOT: freshState, PATH: `${fakeBin}:${env.PATH ?? ''}` };
+
+    // 9a. pass() with --post-review hydrates 2/2 PR and refuses BEFORE manifest creation
+    const postOut = path.join(workDir, 'run/p-post-review');
+    const postRes = runBin(dir, freshEnv, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', postOut, '--pass', 'p-post', '--', '--post-review', '--gate-tagged', '0']);
+    expect(postRes.status).toBe(EXIT.refused);
+    expect(postRes.stdout + postRes.stderr).toContain('PR_ROUND_CAP');
+    expect(fs.existsSync(path.join(postOut, 'pass-manifest.json'))).toBe(false);
+
+    // 9b. Fresh checkout with stale --prior-rounds 1 --prior-full 1 hydrates 2/2 PR and refuses
+    const freshState2 = path.join(workDir, 'gstack-hydrate-stale');
+    const staleEnv: Record<string, string> = { ...env, GSTACK_STATE_ROOT: freshState2, PATH: `${fakeBin}:${env.PATH ?? ''}` };
+    const staleOut = path.join(workDir, 'run/p-stale');
+    const staleRes = runBin(dir, staleEnv, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', staleOut, '--pass', 'p-stale', '--', '--prior-rounds', '1', '--prior-full', '1', '--gate-tagged', '0']);
+    expect(staleRes.status).toBe(EXIT.refused);
+    expect(staleRes.stdout + staleRes.stderr).toContain('PR_ROUND_CAP');
+    expect(fs.existsSync(path.join(staleOut, 'pass-manifest.json'))).toBe(false);
+
+    // 9c. stage() on fresh checkout hydrates 2/2 PR and refuses unadmitted p1 manifest BEFORE rendering
+    const freshState3 = path.join(workDir, 'gstack-hydrate-stage');
+    const stageEnv: Record<string, string> = { ...env, GSTACK_STATE_ROOT: freshState3, PATH: `${fakeBin}:${env.PATH ?? ''}` };
+    const mfBefore = fs.readFileSync(p1Mf, 'utf8');
+    const stRes = runBin(dir, stageEnv, 'gstack-review-dispatch', ['stage', '--manifest', p1Mf, '--stage', 'red-team']);
+    expect(stRes.status).toBe(EXIT.refused);
+    expect(stRes.stdout + stRes.stderr).toContain('PR_ROUND_CAP');
+    expect(fs.readFileSync(p1Mf, 'utf8')).toBe(mfBefore);
+
+    // 9d. pass() resume on fresh checkout hydrates 2/2 PR and refuses; --audit-only on full manifest is rejected
+    const freshState4 = path.join(workDir, 'gstack-hydrate-pass-resume');
+    const prEnv: Record<string, string> = { ...env, GSTACK_STATE_ROOT: freshState4, PATH: `${fakeBin}:${env.PATH ?? ''}` };
+    const passResume = runBin(dir, prEnv, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', p1Out, '--pass', 'p1']);
+    expect(passResume.status).toBe(EXIT.refused);
+    expect(passResume.stdout + passResume.stderr).toContain('PR_ROUND_CAP');
+    const auditBypass = runBin(dir, prEnv, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', p1Out, '--pass', 'p1', '--audit-only']);
+    expect(auditBypass.status).not.toBe(EXIT.ok);
+    expect(auditBypass.stdout + auditBypass.stderr).toContain('not an audit-only pass');
+  }, 60_000);
+
+  test('10. pass -- --pass 2 --last full refuses 3rd full round at 0 local records (fixed-blocking & post-review), while --pass 1 still admits round 2', () => {
+    const { dir, env, workDir } = makeFixtureRepo('feat/run-passes-cap');
+    const outFb = path.join(workDir, 'run/p3-fb');
+    const rFb = runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', outFb, '--pass', 'p3-fb', '--', '--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0']);
+    expect(rFb.status).toBe(EXIT.refused);
+    expect(rFb.stdout + rFb.stderr).toContain('PR_ROUND_CAP');
+    expect(fs.existsSync(path.join(outFb, 'pass-manifest.json'))).toBe(false);
+
+    const outPr = path.join(workDir, 'run/p3-pr');
+    const rPr = runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', outPr, '--pass', 'p3-pr', '--', '--pass', '2', '--last', 'full', '--post-review', '--gate-tagged', '0']);
+    expect(rPr.status).toBe(EXIT.refused);
+    expect(rPr.stdout + rPr.stderr).toContain('PR_ROUND_CAP');
+    expect(fs.existsSync(path.join(outPr, 'pass-manifest.json'))).toBe(false);
+
+    // Negative control: 1 finished pass admits round 2 cleanly on a fresh state root
+    const freshEnv: Record<string, string> = { ...env, GSTACK_STATE_ROOT: path.join(workDir, 'state-p1') };
+    const outOk = path.join(workDir, 'run/p2-ok');
+    const rOk = runBin(dir, freshEnv, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', outOk, '--pass', 'p2-ok', '--', '--pass', '1', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0']);
+    expect(rOk.status, rOk.stdout + rOk.stderr).toBe(EXIT.ok);
+    expect(fs.existsSync(path.join(outOk, 'pass-manifest.json'))).toBe(true);
+  }, 60_000);
+
+  test('11. stopped (unavailable/incomplete) round-2 manifest at 2/2 is finalized and refuses stage/resume before mutation', () => {
+    const { dir, env, workDir } = makeFixtureRepo('feat/stopped-finalized');
+    runCompletePass(dir, env, path.join(workDir, 'run/p1'), 'p1');
+    fs.appendFileSync(path.join(dir, 'src/server.ts'), 'export const stop_usd = 7;\n');
+    sh(dir, env, 'git add -A && git commit -qm round2-stopped');
+    const p2Out = path.join(workDir, 'run/p2');
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', p2Out, '--pass', 'p2', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    const mfPath = path.join(p2Out, 'pass-manifest.json');
+    const m0 = readManifest(mfPath);
+    const tree2 = checkoutTree(dir)!;
+    const spec = m0.readers.find(r => r.role === 'specialist-batched')!;
+    completeReader(dir, env, m0.ledger, m0.merged, spec.file!, spec.role!, spec.name, tree2);
+    markCollected(dir, env, mfPath, spec.reader);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'voices']).status).toBe(EXIT.ok);
+    const ov = readManifest(mfPath).readers.find(r => r.reader === 'outside-voice')!;
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['sent', '--ledger', m0.ledger, '--role', 'outside-voice', '--sent', ov.file!]).status).toBe(EXIT.ok);
+
+    // Log an unavailable/stopped review row for round 2 (completed: false, converged: false -> status 'stopped')
+    const start = runBin(dir, env, 'gstack-review-log', ['--start', 'review']);
+    expect(start.status).toBe(EXIT.ok);
+    const commit = sh(dir, env, 'git rev-parse --short HEAD');
+    expect(runBin(dir, env, 'gstack-review-log', [
+      '--finish', start.stdout.trim(),
+      JSON.stringify({ skill: 'review', via: 'ship', status: 'unavailable', completed: false, converged: false, commit, timestamp: new Date().toISOString(), findings: [] }),
+    ]).status).toBe(EXIT.ok);
+    expect(readBranchRoundSummary(dir, env)?.records.at(-1)?.status).toBe('stopped');
+
+    const ledgerBefore = fs.readFileSync(m0.ledger, 'utf8');
+    const manifestBefore = fs.readFileSync(mfPath, 'utf8');
+    const rResume = runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', 'outside-voice']);
+    expect(rResume.status).toBe(EXIT.refused);
+    expect(rResume.stdout + rResume.stderr).toContain('PR_ROUND_CAP');
+    const rStage = runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'red-team']);
+    expect(rStage.status).toBe(EXIT.refused);
+    expect(rStage.stdout + rStage.stderr).toContain('PR_ROUND_CAP');
+    expect(fs.readFileSync(m0.ledger, 'utf8')).toBe(ledgerBefore);
+    expect(fs.readFileSync(mfPath, 'utf8')).toBe(manifestBefore);
+  }, 60_000);
+
+  test('12. cmdWrite and cmdStop fail closed when gstack-gate-disposition.lock blocks branch round-ledger persistence', () => {
+    const { dir, env, workDir } = makeFixtureRepo('feat/lock-fail-closed');
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(workDir, 'run/p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    logReviewPass(dir, env, 'review', 'clean');
+
+    const lockDir = path.join(dir, '.git', 'gstack-gate-disposition.lock');
+    fs.mkdirSync(lockDir, { recursive: true });
+    try {
+      const bodyW = path.join(workDir, 'write-body.md');
+      const outW = path.join(workDir, 'write-out.md');
+      const wLocked = runBin(dir, env, 'gstack-ship-receipt', [
+        'write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'lock-w',
+        '--review-loop', JSON.stringify({ passes: 2, blocking_found: 0, deferred: 0, rounds: 2 }),
+        '--body', bodyW, '--out', outW,
+      ]);
+      expect(wLocked.status).toBe(EXIT.fail);
+      expect(wLocked.stderr).toContain('BRANCH_LEDGER_PERSIST_FAILED');
+      expect(fs.existsSync(bodyW)).toBe(false);
+      expect(fs.existsSync(outW)).toBe(false);
+
+      const bodyS = path.join(workDir, 'stop-body.md');
+      fs.writeFileSync(bodyS, '## Summary\n\nLock stop test.\n');
+      const sLocked = runBin(dir, env, 'gstack-ship-receipt', [
+        'stop', '--body', bodyS, '--run', 'lock-s', '--since', new Date(Date.now() - 60_000).toISOString(),
+      ]);
+      expect(sLocked.status).toBe(EXIT.fail);
+      expect(sLocked.stderr).toContain('BRANCH_LEDGER_PERSIST_FAILED');
+    } finally {
+      fs.rmSync(lockDir, { recursive: true, force: true });
+    }
+  }, 120_000);
 });

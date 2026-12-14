@@ -654,6 +654,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   const block = renderReceiptBlock(receipt);
   const closed = [...(receipt.cleared_by_trailer ?? []).map(t => `Closed by fix ${t.commit.slice(0, 12)}: ${t.id} (a later full review at ${t.review.slice(0, 12)} read it clean)`),
     ...(receipt.cleared_by_review ?? []).map(t => `Closed by fix ${t.commit.slice(0, 12)}: ${t.id} (no Review-Finding trailer; it changed the finding's file after it was raised, and a later full review at ${t.review.slice(0, 12)} read it clean)`)];
+  let pendingBodyWrite: string | null = null;
   if (body) {
     const existed = fs.existsSync(body);
     const original = existed ? fs.readFileSync(body, 'utf8') : '';
@@ -704,22 +705,33 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       return EXIT.fail;
     }
     const rendered = removeReceiptFooter(next);
-    if (!existed || rendered !== original) fs.writeFileSync(body, rendered);
+    pendingBodyWrite = !existed || rendered !== original ? rendered : null;
   }
-  const out = flag(rest, '--out');
-  if (out && (!fs.existsSync(out) || fs.readFileSync(out, 'utf8') !== block)) fs.writeFileSync(out, block);
   const writeCliPriorR = flag(rest, '--prior-rounds') === undefined ? 0 : Number(flag(rest, '--prior-rounds'));
   const writeCliPriorF = flag(rest, '--prior-full') === undefined ? 0 : Number(flag(rest, '--prior-full'));
   if (writeCliPriorR > 0 || writeCliPriorF > 0) {
-    recordExternalPrHistory(repoRoot, process.env, { priorRounds: writeCliPriorR, priorFull: writeCliPriorF });
+    const extPersisted = recordExternalPrHistory(repoRoot, process.env, { priorRounds: writeCliPriorR, priorFull: writeCliPriorF });
+    if (!extPersisted.ok) {
+      process.stderr.write(`gstack-ship-receipt write: BRANCH_LEDGER_PERSIST_FAILED (${extPersisted.error}); nothing written\n`);
+      return EXIT.fail;
+    }
   }
   const receiptRounds = receipt.review_loop
     ? Math.max(receipt.review_loop.passes, Math.max(0, (receipt.review_loop.rounds ?? 0) - (receipt.review_loop.fix_checks ?? 0)))
     : 0;
   if (receiptRounds > 0) {
     const recTree = product.head_tree ?? git(['rev-parse', '--verify', '--quiet', `${receipt.head}^{tree}`], repoRoot) ?? '';
-    if (recTree) recordBranchReceiptRounds(repoRoot, process.env, { run: receipt.run, head: receipt.head, tree: recTree, passes: receiptRounds, base });
+    if (recTree) {
+      const roundsPersisted = recordBranchReceiptRounds(repoRoot, process.env, { run: receipt.run, head: receipt.head, tree: recTree, passes: receiptRounds, base });
+      if (!roundsPersisted.ok) {
+        process.stderr.write(`gstack-ship-receipt write: BRANCH_LEDGER_PERSIST_FAILED (${roundsPersisted.error}); nothing written\n`);
+        return EXIT.fail;
+      }
+    }
   }
+  if (body && pendingBodyWrite !== null) fs.writeFileSync(body, pendingBodyWrite);
+  const out = flag(rest, '--out');
+  if (out && (!fs.existsSync(out) || fs.readFileSync(out, 'utf8') !== block)) fs.writeFileSync(out, block);
   process.stderr.write(receiptSummaryLine(receipt) + '\n');
   process.stdout.write(json ? JSON.stringify(receipt) + '\n' : block);
   return EXIT.ok;
@@ -1885,12 +1897,21 @@ function cmdStop(rest: string[]): number {
     }
   }
   if (stopPriorR > 0 || stopPriorF > 0) {
-    recordExternalPrHistory(repoRoot, process.env, { priorRounds: stopPriorR, priorFull: stopPriorF });
+    const extStopPersisted = recordExternalPrHistory(repoRoot, process.env, { priorRounds: stopPriorR, priorFull: stopPriorF });
+    if (!extStopPersisted.ok) {
+      process.stderr.write(`gstack-ship-receipt stop: BRANCH_LEDGER_PERSIST_FAILED (${extStopPersisted.error})\n`);
+      return EXIT.fail;
+    }
   }
-  const branchAfterStop = recordBranchStop(repoRoot, process.env, {
+  const stopPersisted = recordBranchStop(repoRoot, process.env, {
     run, head: found.head, tree: found.tree, passes: runLocalStopRounds,
     unresolvedBlockers: [...stopOpen], reason: 'PR_ROUND_CAP',
   });
+  if (!stopPersisted.ok) {
+    process.stderr.write(`gstack-ship-receipt stop: BRANCH_LEDGER_PERSIST_FAILED (${stopPersisted.error})\n`);
+    return EXIT.fail;
+  }
+  const branchAfterStop = stopPersisted.summary;
   const extraEscalation = branchAfterStop && (branchAfterStop.rounds >= branchAfterStop.cap || branchAfterStop.unresolved_blockers.length > 0)
     ? formatCapEscalation(branchAfterStop).filter(l => !l.startsWith('STOP_RECORD: ')).join('\n') + '\n'
     : '';

@@ -182,8 +182,8 @@ caught on another crew's PRs.
    rounds), or `blocked` (unconsumed unmatched `.review-starts/<token>.json`,
    `AMBIGUOUS_REVIEW_START`), and prints `first` pre-PR only on a ledger read
    error (`PR_REVIEW_ROUTE: first (branch round ledger unreadable: …)`). Once a
-   PR is open, `gstack-ship-receipt history` prints `first` (0 rounds), `final`
-   (1 round), or `read-only` (2+ rounds) from `reviewRoute()` in
+   PR is open, `gstack-ship-receipt history` prints `first` (0 full rounds), `final`
+   (1 full round), or `read-only` (2+ full rounds) from `reviewRoute()` in
    `lib/pr-review-history.ts` (falling back to the branch ledger if history
    fails, or `first (history unavailable: …)` when neither has recorded rounds).
    That open-PR `read-only`
@@ -1489,8 +1489,8 @@ ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
    (`lib/branch-review-rounds.ts` `checkManifestGate`): at `2/2`, resuming an
    incomplete stage on the exact unchanged clean tree preserves bound stages
    without consuming an extra round only for an admitted unfinalized round at
-   `HEAD`, a non-round `voices_only` pass on a `HEAD` with a Step 9 round and
-   neither a same-head `cap-refusal` stop nor a completed voice pass, or a
+   `HEAD`, an admitted non-round `voices_only` pass on a `HEAD` with a Step 9 round and
+   no completed voice pass, or a
    `targeted` manifest with no same-head `cap-refusal` stop. Any finalized round
    or other unadmitted manifest at `2/2` refuses before mutating the pass ledger
    or manifest with `PR_ROUND_CAP`, and an unrelated manifest while an

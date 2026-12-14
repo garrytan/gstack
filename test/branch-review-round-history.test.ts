@@ -190,8 +190,7 @@ describe('persisted write/stop round history separates run-local executions from
     expect(same.run('gstack-skill-end', ['--skill', 'ship', '--outcome', 'abort', '--session-id', 'same-run-1', '--tel-start', '0'], { GSTACK_LEASE_DIR: leaseDir }).status).toBe(0);
 
     same.commitFile('src/a.ts', 'export const a = 2;\n', 'feat: second head');
-    const sinceSame2 = new Date(Date.now() + 10).toISOString();
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    const sinceSame2 = new Date().toISOString();
     expect(same.run('gstack-ship-preflight', ['--base', 'main', '--run', 'same-run-2']).status).toBe(0);
     same.logRow('adversarial-review', { findings: [{ fingerprint: 'src/a.ts:1:bare', severity: 'CRITICAL', action: 'open', blocking: true }] });
     const stopSameZero = same.run('gstack-ship-receipt', ['stop', '--body', bodySame, '--run', 'same-run-2', '--since', sinceSame2]);
@@ -200,8 +199,7 @@ describe('persisted write/stop round history separates run-local executions from
     expect(receiptRuns(fs.readFileSync(bodySame, 'utf8')).some(r => r.mark === 'prior')).toBe(false);
 
     // Now execute 1 genuine new official voices_only pass under same-run-3 on same checkout -> total becomes 2 (not 3).
-    const sinceSame3 = new Date(Date.now() + 10).toISOString();
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    const sinceSame3 = new Date().toISOString();
     expect(same.run('gstack-ship-preflight', ['--base', 'main', '--run', 'same-run-3']).status).toBe(0);
     const outSame2 = path.join(same.ext, 'p2-voices');
     expect(same.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', outSame2, '--pass', 'p2', '--voices', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
@@ -504,8 +502,7 @@ describe('persisted write/stop round history separates run-local executions from
     expect(ownS.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(ownS.ext, 's1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(0);
     ownS.logRow('review', { pass: 1, status: 'issues_found', findings: [{ fingerprint: 'src/a.ts:1:s1', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
     ownS.commitFile('src/a.ts', 'export const a = 2;\n', 'feat: second head for stop');
-    const sinceS2 = new Date(Date.now() + 10).toISOString();
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    const sinceS2 = new Date().toISOString();
     expect(ownS.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(ownS.ext, 's2'), '--pass', 'p2', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
     ownS.logRow('review', { pass: 2, status: 'issues_found', findings: [{ fingerprint: 'src/a.ts:1:s2', severity: 'CRITICAL', action: 'open', blocking: true }] });
     const bodyOwnS = path.join(ownS.ext, 'pr-body.md');
