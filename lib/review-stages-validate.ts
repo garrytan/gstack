@@ -10,7 +10,7 @@ import { spawnSync } from './spawn-sync';
 
 export type StageLane = 'functional' | 'security' | 'voices';
 export type StageStatus = 'bound' | 'incomplete' | 'stale';
-export type StageTreeCarryMode = 'exact' | 'base_merge' | 'plain_docs' | 'base_merge_and_plain_docs';
+export type StageTreeCarryMode = 'exact' | 'base_merge' | 'plain_docs' | 'base_merge_and_plain_docs' | 'ruled_edits';
 
 export interface StageState {
   reader: string;
@@ -45,6 +45,9 @@ export interface StageTreeCarryInput {
   base: string;
   head?: string | null;
   scoped?: readonly string[];
+  readerRole?: string;
+  targetedAtHead?: boolean;
+  env?: Record<string, string | undefined>;
   recordedTree: string | null | undefined;
   expectedTree: string | null | undefined;
   workdirClean: boolean;
@@ -67,6 +70,7 @@ export interface StageTreeCarryContext {
   base: string;
   head?: string | null;
   scoped?: readonly string[];
+  targetedAtHead?: boolean;
   checkCarry: StageTreeCarryChecker;
 }
 
@@ -107,13 +111,15 @@ export function validateStagesForReceipt(opts: {
   }
   const fullMismatch = !!expectedTree && !!opts.stages.tree && expectedTree.includes(' ') && opts.stages.tree.includes(' ') && opts.stages.tree !== expectedTree;
   const carryCache = new Map<string, StageTreeCarryResult>();
-  const verifyTree = (recorded: string): StageTreeCarryResult => {
-    const cached = carryCache.get(recorded);
+  const verifyTree = (recorded: string, readerRole?: string): StageTreeCarryResult => {
+    const roleKey = readerRole === 'targeted' ? 'targeted' : '';
+    const key = `${recorded}\0${roleKey}`;
+    const cached = carryCache.get(key);
     if (cached) return cached;
     const res = opts.carry && expectedTree
-      ? opts.carry.checkCarry({ ...opts.carry, recordedTree: recorded, expectedTree, workdirClean: opts.workdirClean })
+      ? opts.carry.checkCarry({ ...opts.carry, ...(roleKey ? { readerRole: roleKey } : {}), recordedTree: recorded, expectedTree, workdirClean: opts.workdirClean })
       : { ok: false as const, reason: 'tree_changed' };
-    carryCache.set(recorded, res);
+    carryCache.set(key, res);
     return res;
   };
   let carried: Extract<StageTreeCarryResult, { ok: true }> | undefined;
@@ -146,7 +152,7 @@ export function validateStagesForReceipt(opts: {
           message: `bound review stage ${s.reader} is missing tree binding; zero stale credit`,
         };
       }
-      const perStage = verifyTree(s.tree);
+      const perStage = verifyTree(s.tree, s.role);
       if (!perStage.ok) {
         return {
           ok: false,

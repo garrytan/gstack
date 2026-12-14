@@ -720,6 +720,7 @@ describe('post-review stage-tree carry: strict fail-closed negative controls', (
       recordedTree: fx.tree1,
       expectedTree: plainTree,
       workdirClean: true,
+      env: fx.env,
     });
     expect(badBase).toEqual({ ok: false, reason: 'base_unreadable' });
   }, 60_000);
@@ -769,6 +770,7 @@ describe('post-review stage-tree carry: unchanged pre-existing numeric claims an
       recordedTree: fx.tree1,
       expectedTree: tree2,
       workdirClean: true,
+      env: fx.env,
     })).toEqual({
       ok: true,
       mode: 'plain_docs',
@@ -804,6 +806,7 @@ describe('post-review stage-tree carry: unchanged pre-existing numeric claims an
         recordedTree: fx.tree1,
         expectedTree: treeNow,
         workdirClean: true,
+        env: fx.env,
       }), c.name).toEqual({ ok: false, reason: 'docs_claim_changed' });
 
       if (c.fullMatrix) {
@@ -938,6 +941,7 @@ describe('post-review stage-tree carry: unchanged pre-existing numeric claims an
         recordedTree: fx.tree1,
         expectedTree: treeNow,
         workdirClean: true,
+        env: fx.env,
       }), c.name).toEqual({ ok: false, reason: 'docs_claim_changed' });
 
       if (c.fullMatrix) {
@@ -958,6 +962,117 @@ describe('post-review stage-tree carry: unchanged pre-existing numeric claims an
       recordedTree: fx.tree1,
       expectedTree: cleanTree,
       workdirClean: true,
+      env: fx.env,
     })).toMatchObject({ ok: true, mode: 'plain_docs' });
+  }, 90_000);
+
+  test('Positive 2: multi-sentence Markdown bullet with untouched (1.4 s) carries as plain_docs when unrelated sentences add lead-in subjects, semicolons, keywords, and non-claim UI labels', () => {
+    const baseLines = styleDocLines();
+    baseLines[151] = '- **Live dot:** Pulses gently (1.4 s) while `HOST IS READY`. Shows `1 DEVICE ACTIVE` on phones and TV.';
+    const fx = createReviewedFixture({
+      baseFiles: { 'STYLE.md': baseLines.join('\n') + '\n' },
+    });
+
+    const edited = [...baseLines];
+    edited[151] = '- **Live dot:** Phones and TV share one status row; no extra banner appears without an active host. Pulses smoothly (1.4 s) while `HOST IS READY`. Only `1 DEVICE ACTIVE` or `NO ITEMS LEFT` lights up; nothing flashes when idle.';
+    fs.writeFileSync(path.join(fx.dir, 'STYLE.md'), edited.join('\n') + '\n');
+    sh(fx.dir, fx.env, 'git add STYLE.md && git commit -qm "docs: clarify multi-sentence bullet without changing numeric claim"');
+    const head2 = sh(fx.dir, fx.env, 'git rev-parse HEAD');
+    const tree2 = checkoutTree(fx.dir)!;
+
+    expect(docsChangeSince(fx.dir, fx.head1, head2, 'main')).toEqual({
+      verdict: 'plain',
+      stamps: [],
+      paths: ['STYLE.md'],
+    });
+    expect(checkStageTreeCarry({
+      workdir: fx.dir,
+      base: 'main',
+      head: head2,
+      recordedTree: fx.tree1,
+      expectedTree: tree2,
+      workdirClean: true,
+    })).toEqual({
+      ok: true,
+      mode: 'plain_docs',
+      fromCommit: fx.head1,
+      docsPaths: ['STYLE.md'],
+      carriedPaths: [],
+    });
+
+    writeAndVerifyPass(fx, head2, 'pos-multisentence-bullet', 'plain_docs');
+  }, 60_000);
+
+  test('Negative 5: multi-sentence bullet edits that mutate the claim sentence, semicolon qualifiers, sibling counts, table cells, or sibling claims fail closed', () => {
+    const baseLines = styleDocLines();
+    baseLines[150] = '- **Live dot:** Phones pulse at 1.4 s while TV stays steady.';
+    baseLines[151] = '- **Live dot:** Pulses gently (1.4 s) while `HOST IS READY`. Shows `1 DEVICE ACTIVE` on phones and TV.';
+    baseLines[152] = '- **Device coverage:** Pulses (1.4 s). Tested on 10 devices.';
+    baseLines[153] = '- **Benchmark:** Median latency was measured; the result is 1.4 s.';
+    baseLines[154] = '| Model A | Pulses (1.4 s). | 10 |';
+
+    assertClaimRefusals(baseLines, [
+      {
+        name: 'neg5-mutated-claim-number',
+        fullMatrix: true,
+        edit: lines => {
+          lines[151] = '- **Live dot:** Pulses gently (1.5 s) while `HOST IS READY`. Shows `1 DEVICE ACTIVE` on phones and TV.';
+        },
+      },
+      {
+        name: 'neg5-negation-inside-claim-sentence',
+        edit: lines => {
+          lines[151] = '- **Live dot:** Pulses gently (1.4 s) without delay while `HOST IS READY`. Shows `1 DEVICE ACTIVE` on phones and TV.';
+        },
+      },
+      {
+        name: 'neg5-same-sentence-subject-swap',
+        edit: lines => {
+          lines[150] = '- **Live dot:** TV pulses at 1.4 s while phones stay steady.';
+        },
+      },
+      {
+        name: 'neg5-new-10mb-claim-in-sibling-sentence',
+        edit: lines => {
+          lines[151] = '- **Live dot:** Pulses gently (1.4 s) while `HOST IS READY`. Cache stays 10 MB.';
+        },
+      },
+      {
+        name: 'neg5-new-backtick-pct-claim-in-sibling-sentence',
+        edit: lines => {
+          lines[151] = '- **Live dot:** Pulses gently (1.4 s) while `HOST IS READY`. Badge reads `50%`.';
+        },
+      },
+      {
+        name: 'neg5-new-currency-in-sibling-sentence',
+        edit: lines => {
+          lines[151] = '- **Live dot:** Pulses gently (1.4 s) while `HOST IS READY`. Plan costs $5.';
+        },
+      },
+      {
+        name: 'neg5-duplicated-claim-sentence',
+        edit: lines => {
+          lines[151] = '- **Live dot:** Pulses gently (1.4 s) while `HOST IS READY`. Repeats every (1.4 s).';
+        },
+      },
+      {
+        name: 'neg5-sibling-unquoted-prose-count',
+        edit: lines => {
+          lines[152] = '- **Device coverage:** Pulses (1.4 s). Tested on 500 devices.';
+        },
+      },
+      {
+        name: 'neg5-semicolon-qualified-statistic',
+        edit: lines => {
+          lines[153] = '- **Benchmark:** Maximum latency was measured; the result is 1.4 s.';
+        },
+      },
+      {
+        name: 'neg5-markdown-table-cell-count',
+        edit: lines => {
+          lines[154] = '| Model A | Pulses (1.4 s). | 999 |';
+        },
+      },
+    ]);
   }, 90_000);
 });

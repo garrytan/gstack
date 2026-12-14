@@ -2308,10 +2308,22 @@ and the range plans as no fix instead of asking for every voice again. Release
 stamps in the range (Step 12's VERSION and CHANGELOG) need no ruling (HARN-1).
 A PR with targeted classes still gets one targeted reader on HEAD when no
 targeted record covers the ruled bytes; that read is not a review round, and its
-ledger needs no review row. When none of the ruled edits carries a targeted
-class, the record read at `--range-base` (`--targeted-ran`) carries: the plan
-skips the reader and `gstack-ship-receipt write` accepts that record, printing
-`TARGETED_RULED:` and listing the rulings in `review_targeted.ruled_edits`.
+ledger needs no review row. On a branch that already hit the two-round cap and
+recorded a `cap-refusal` stop on HEAD, once zero unresolved blockers remain, the
+working tree is clean, and every changed path since the latest completed reviewed
+head carries a verified owner `edit:<path>` ruling, `gstack-review-plan` and
+`gstack-review-dispatch` allow that non-round `targeted` pass (never a third full
+round), and `gstack-ship-receipt write`/`verify` clear the cap-refusal stop once
+any required targeted review on HEAD (bound to HEAD's `product_patch_id`) passes.
+Review stages bound to the prior reviewed tree carry across verified owner-ruled
+edits (`mode=ruled_edits`) while still requiring a fresh HEAD targeted stage when
+ruled edits touch a targeted class (or a docs claim on a PR with targeted classes).
+When none of the ruled edits touches a targeted class (nor a docs claim on a PR
+with targeted classes), no new targeted read is needed for those edits (any prior
+targeted record read at `--range-base` carries with the rulings, and
+`gstack-ship-receipt write` prints `TARGETED_RULED:` and lists the rulings in
+`review_targeted.ruled_edits`); any unruled blocker, unruled edit path, missing
+required targeted read, dirty tree, or third full round remains fail-closed.
 
 <a id="security-findings-stay-private"></a>
 **Security findings stay private (GST-3076).** A PR body keeps every earlier

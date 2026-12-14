@@ -155,8 +155,9 @@ const HELP = `gstack-review-dispatch — verbatim reviewer briefs and loss-free 
       BRIEF_CHUNK: reader=… index=i of=n sha256=…, then one JSON string line of at most 65,536 brief characters
   retry --manifest <f> --reader <outside voice> --error-file <f>
       the host's error for an outside voice that ended without a review, classified by lib/outside-review-result.ts: a cyber_policy
-      refusal plans R95's next attempt (GPT-6 Astra on the read-only brief, then Gemini 4 Carbon on the original) as RETRY: reader=...,
-      or RETRY: exhausted once both ran; anything else prints RETRY: none and changes nothing
+      refusal plans the bounded retry chain (Claude Opus on the read-only brief, then Gemini 4 Carbon on the original, never
+      silently falling back to GPT Astra) as RETRY: reader=..., or RETRY: exhausted once all eligible attempts ran;
+      anything else prints RETRY: none and changes nothing
   mark --manifest <f> --reader <r> --state <intent|created|queued|collected|failed> [--path <p>] [--output <f>] [--error <e>]
       an audit reader is collected with --output, whose REVIEWED_TREE line must match its render (else failed, COLLECT_WRONG_TREE)
   mark --manifest <f> --before <tokens>,<credits> [--voices]   the pass's reading at its first dispatch; --voices keeps Step 11's own
@@ -203,7 +204,7 @@ function render(): number {
     if (!hydrated) return EXIT.refused;
     if (hydrated.priorRounds > 0 || hydrated.priorFull > 0) renderPrior = { priorRounds: hydrated.priorRounds, priorFull: hydrated.priorFull };
   }
-  const renderGate = evaluateDispatchGate(renderRoot, process.env, { kind: 'render', out, role, ...renderPrior });
+  const renderGate = evaluateDispatchGate(renderRoot, process.env, { kind: 'render', out, role, base: resolveBaseBranch(renderRoot, flag('--base')), ...renderPrior });
   if (renderGate && !renderGate.allowed) {
     recordCapRefusal(renderRoot, process.env, { run: activeRunId(renderRoot), reason: renderGate.reason });
     process.stdout.write(renderGate.lines.join('\n') + '\n');
@@ -575,7 +576,7 @@ function pass(): number {
     const hydratedResume = isAudit ? null : hydrateOrRefuse('pass', resumeRoot, m.base);
     if (!isAudit && !hydratedResume) return EXIT.refused;
     const resumeGate = evaluateDispatchGate(resumeRoot, process.env, {
-      kind: 'pass', out, passId: id, manifestPath: file, voicesOnly: own.includes('--voices'), auditOnly: isAudit,
+      kind: 'pass', out, passId: id, manifestPath: file, voicesOnly: own.includes('--voices'), auditOnly: isAudit, base: m.base,
       ...(hydratedResume ? { priorRounds: hydratedResume.priorRounds, priorFull: hydratedResume.priorFull, summary: hydratedResume.summary ?? undefined } : {}),
     });
     if (resumeGate && !resumeGate.allowed) {
@@ -650,7 +651,7 @@ function pass(): number {
     for (const l of admitted.gate.lines) if (!planLines.includes(l)) planLines.push(l);
     if (admitted.round) admittedRound = { id: admitted.round.id, head: admitted.round.head, tree: admitted.round.tree };
   } else {
-    const passGate = evaluateDispatchGate(root, process.env, { kind: 'pass', out, passId: id, voicesOnly: own.includes('--voices'), nextStep: step, ...planHistory });
+    const passGate = evaluateDispatchGate(root, process.env, { kind: 'pass', out, passId: id, voicesOnly: own.includes('--voices'), nextStep: step, base, ...planHistory });
     if (passGate && !passGate.allowed) {
       recordCapRefusal(root, process.env, { run: activeRunId(root), reason: passGate.reason, ...planHistory });
       process.stdout.write(passGate.lines.join('\n') + '\n');
@@ -721,7 +722,7 @@ function passStep(cmd: string): number {
     const hydratedStage = isAudit ? null : hydrateOrRefuse('stage', stageRoot, m.base);
     if (!isAudit && !hydratedStage) return EXIT.refused;
     const stageGate = evaluateDispatchGate(stageRoot, process.env, {
-      kind: 'stage', manifestPath: file, stage, auditOnly: isAudit,
+      kind: 'stage', manifestPath: file, stage, auditOnly: isAudit, base: m.base,
       ...(hydratedStage ? { priorRounds: hydratedStage.priorRounds, priorFull: hydratedStage.priorFull, summary: hydratedStage.summary ?? undefined } : {}),
     });
     if (stageGate && !stageGate.allowed) {
@@ -754,11 +755,17 @@ function passStep(cmd: string): number {
     try { voices = JSON.parse(fs.readFileSync(path.join(m.out, 'voice-models.json'), 'utf8')); } catch { voices = {}; }
     const native = Object.entries(voices.readers ?? {}).filter(([key]) => key.split('#')[0] === 'adversarial-native').map(([, v]) => v?.model_id);
     const taken = [voices.laneModel, ...native].filter((id): id is string => typeof id === 'string' && id.includes('/')).map(id => id.split('/')[0]!.toLowerCase());
-    const next = planCyberRetry(m, r, taken);
+    const readerModels = Object.fromEntries(
+      Object.entries(voices.readers ?? {})
+        .filter(([, v]) => typeof v?.model_id === 'string')
+        .map(([k, v]) => [k, v!.model_id!]),
+    );
+    const refusedModelId = r.model?.model_id ?? readerModels[r.reader];
+    const next = planCyberRetry(m, r, taken, refusedModelId, readerModels);
     writeManifest(file, m);
     process.stdout.write(`${gateOutcomeLine(`Outside voice ${r.reader}`, 'cyber_policy_refused', checked.detail)}\n${next
-      ? `RETRY: reader=${next.reader} model=${next.model!.model_id} brief=${next.read_only ? 'read-only' : 'original'} (R95: one attempt, never the same brief on another OpenAI model)`
-      : `RETRY: exhausted reader=${r.reader} (R95's attempts are spent: the second-family read is missing)`}\n`);
+      ? `RETRY: reader=${next.reader} model=${next.model!.model_id} brief=${next.read_only ? 'read-only' : 'original'} (bounded cyber_policy retry: one attempt, never silently falling back to GPT Astra)`
+      : `RETRY: exhausted reader=${r.reader} (bounded cyber_policy retry attempts are spent: the second-family read is missing)`}\n`);
     return EXIT.ok;
   }
   if (cmd === 'chunk') {
@@ -850,6 +857,7 @@ function resumeStage(): number {
     manifestPath: file,
     stage: check.reader.stage,
     isResume: true,
+    base: m.base,
     priorRounds: hydrated.priorRounds,
     priorFull: hydrated.priorFull,
     summary: hydrated.summary ?? undefined,

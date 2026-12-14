@@ -255,10 +255,10 @@ router or extra gates:
 
 | Task class | Default route | Host & execution rule |
 | --- | --- | --- |
-| Routine Capy work | `google/gemini-4-neon` (`xhigh` reasoning) via `agent_model` | Default for routine backend, infrastructure, tests, and general engineering lanes. |
-| Bounded bug with a clear test (Codex host available) | `openai/gpt-6.3-astra` at `high` reasoning effort in **Codex** | **Codex is the actual execution host, not just a model label** (for example local `gstack-crew --harness codex` or an environment with an installed, authenticated `codex` CLI; unattended Codex workers pin `model_reasoning_effort="high"`). |
-| Bounded bug with a clear test (Codex host unavailable) | Keep the applicable existing route | Do not silently swap models or pretend a non-Codex harness is Codex; note the host gap in the run report. |
-| Hard problem (parallel Astra + Neon) | Complementary parallel split: **implementer vs. independent breaker** | Assign `openai/gpt-6.3-astra` and `google/gemini-4-neon` to **different jobs** — one writes the fix while the other independently tries to break it (adversarial reproduction, verification, or review). Never pay for two duplicate implementations of the same change. |
+| Routine Capy work, bounded bugs, and production reviews | `google/gemini-4-neon` (`xhigh` reasoning) via `agent_model` | Default for Capy engineering threads, bounded bug fixes, and production reviews (`specialist`, `red-team`, `adversarial-native`, `targeted`, `docs`, Step 14.5). Do not automatically select GPT-6.3 Astra and never silently fall back to Astra or Sol. |
+| Mechanical Step 11 cross-family `outside-voice` (`COLLECT_SAME_FAMILY`) and `cyber_policy` retry fallback | `anthropic/claude-opus-5-5` | Used solely when Step 11 requires a non-Google second family (`COLLECT_SAME_FAMILY`) or after a `cyber_policy` refusal (never silent Astra or Sol fallback). |
+| Explicit local Codex execution host (`gstack-crew --harness codex`) | Explicitly requested model (e.g. `openai/gpt-6.3-astra` at `high` reasoning effort) in **Codex** | **Codex is the actual execution host, not just a model label** (only when explicitly requested on an installed, authenticated `codex` CLI; unattended Codex workers pin `model_reasoning_effort="high"`). When the Codex host is unavailable, keep the applicable existing route and note the host gap in the run report instead of silently swapping. |
+| Hard problem (complementary parallel split) | Complementary parallel split: **implementer vs. independent breaker** | Assign parallel voices to **different jobs** — one writes the fix while the other independently tries to break it (adversarial reproduction, verification, or review). Never pay for two duplicate implementations of the same change, and never auto-select Astra on Capy. |
 
 **Boundaries that stay unchanged:**
 

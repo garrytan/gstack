@@ -70,8 +70,8 @@ export function gateDispositions(rows: readonly ApprovalRow[], branch: string): 
 }
 
 /** The dispositions in the checked-out branch's approval record (and its mirror). */
-export function readGateDispositions(cwd: string, env: Env = process.env): GateDisposition[] {
-  const loc = locate({ cwd, env });
+export function readGateDispositions(cwd: string, env: Env = process.env, branch?: string): GateDisposition[] {
+  const loc = locate({ cwd, env, ...(branch ? { branch } : {}) });
   return 'code' in loc ? [] : gateDispositions(readRecord(loc).rows, loc.branch);
 }
 
