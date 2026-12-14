@@ -32,6 +32,7 @@ import {
 } from '../lib/review-scope';
 import { citationClearance } from '../lib/review-citation';
 import { ledgerBlockers, type LedgerBlocker } from '../lib/review-ledger';
+import { checkStageTreeCarry } from '../lib/review-stage-carry';
 import { evaluateRunStages, formatStageStatusLines } from '../lib/review-stages';
 import { parsePassQualifiedLedgerId } from '../lib/review-ledger-id';
 import { unresolvedCapStopAt } from '../lib/branch-review-rounds';
@@ -244,7 +245,7 @@ function cmdSummary(rest: string[], json: boolean): number {
     workdir: process.cwd(),
     ...(reviewedTree
       ? { currentTree: `${reviewedTree} ${fs.realpathSync(process.cwd())}`, workdirClean: true }
-      : { base: flag(rest, '--base'), allowPostReviewCarry: true }),
+      : { base: flag(rest, '--base'), carryCheck: checkStageTreeCarry }),
   }) : null;
   if (runStages) {
     summary.review_complete = runStages.review_complete;

@@ -89,6 +89,7 @@ function completeReader(
 function createReviewedFixture(opts: {
   baseFiles?: Record<string, string>;
   branchFiles?: Record<string, string>;
+  prepareBase?: (dir: string, env: Record<string, string>) => void;
   incompleteLastStage?: boolean;
 } = {}): Fixture {
   const rootTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-stage-carry-'));
@@ -138,6 +139,7 @@ function createReviewedFixture(opts: {
     fs.mkdirSync(path.dirname(full), { recursive: true });
     fs.writeFileSync(full, body);
   }
+  opts.prepareBase?.(dir, env);
   sh(dir, env, 'git add -A && git commit -qm base && git push -q -u origin main');
 
   sh(dir, env, 'git checkout -qb feat/stage-carry');
@@ -483,6 +485,29 @@ describe('post-review stage-tree carry: strict fail-closed negative controls', (
         expect(w.stderr, c.name).toContain('STAGE_RESUME_STALE_TREE');
         expect(fs.existsSync(refusedOut)).toBe(false);
       }
+    }
+
+  }, 90_000);
+
+  test('Negative 1b: deleting an executable or symlinked doc, or stripping +x after review, refuses STAGE_RESUME_STALE_TREE', () => {
+    const specialFx = createReviewedFixture({
+      prepareBase: (d, env) => {
+        fs.writeFileSync(path.join(d, 'docs/exec-note.md'), '#!/bin/sh\necho hi\n');
+        sh(d, env, 'chmod +x docs/exec-note.md');
+        fs.symlinkSync('../src/server.ts', path.join(d, 'docs/link-note.md'));
+      },
+    });
+    const specialCases: Array<{ name: string; mutate: (d: string, env: Record<string, string>) => void }> = [
+      { name: 'delete-exec-doc', mutate: d => fs.unlinkSync(path.join(d, 'docs/exec-note.md')) },
+      { name: 'chmod-minus-x-doc', mutate: (d, env) => { fs.writeFileSync(path.join(d, 'docs/exec-note.md'), '# Plain note\n'); sh(d, env, 'chmod -x docs/exec-note.md'); } },
+      { name: 'delete-symlink-doc', mutate: d => fs.unlinkSync(path.join(d, 'docs/link-note.md')) },
+    ];
+    for (const sc of specialCases) {
+      sh(specialFx.dir, specialFx.env, `git reset --hard -q ${specialFx.head1} && git clean -fdq`);
+      sc.mutate(specialFx.dir, specialFx.env);
+      sh(specialFx.dir, specialFx.env, `git add -A && git commit -qm ${JSON.stringify('edit: ' + sc.name)}`);
+      const headNow = sh(specialFx.dir, specialFx.env, 'git rev-parse HEAD');
+      assertAllRefuseStale(specialFx, headNow, sc.name);
     }
   }, 90_000);
 

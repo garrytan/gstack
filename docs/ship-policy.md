@@ -1462,9 +1462,12 @@ checked-out HEAD, when the receipt records `gstack_version` without
 [`RECEIPT_CARRY_REFUSED`](../crew/docs/troubleshooting.md#receipt-carry-refused).
 
 **`review_loop` stage tracking and write refusals.** When `gstack-review-scope
-summary` reads dispatch ledgers, `review_loop` also carries decoupled exact-tree
-stage fields: `review_complete` (`true` only when at least one mandatory stage
-exists, the working tree is clean, every mandatory stage binds to `review_tree`,
+summary` reads dispatch ledgers, `review_loop` also carries decoupled stage
+fields: `review_complete` (`true` only when at least one mandatory stage
+exists, the working tree is clean, every mandatory stage binds to `review_tree`
+or carries cleanly across a proven `behavior=0` pure base merge and/or Step 14.5
+plain-docs-only update via `checkStageTreeCarry` in
+[`lib/review-stage-carry.ts`](../lib/review-stage-carry.ts),
 and collected findings are cleanly judged per `judgeOk` in
 [`lib/review-stages.ts`](../lib/review-stages.ts)), `review_tree`
 (`<HEAD^{tree} SHA> <checkout realpath>` from `checkoutTree()`),
@@ -1479,9 +1482,11 @@ of `incomplete_stages`/`stale_stages`, and a bare `review_complete: false`
 with neither non-empty stage list also refuses with `RECEIPT_INVALID`;
 (2) after open-blocker checks, explicit `--review-stages <json|@file>`,
 `--review-ledger <file>`, and `--review-manifest <file>` inputs validate
-clean-tree and exact-tree binding via
-[`lib/review-stages-validate.ts`](../lib/review-stages-validate.ts)
-(`STAGE_RESUME_STALE_TREE` on dirty, mismatched, or stale trees;
+clean-tree binding (exact tree, or proven `behavior=0` pure base merge and/or
+Step 14.5 plain-docs-only carry via `checkStageTreeCarry`) through
+[`lib/review-stages-validate.ts`](../lib/review-stages-validate.ts) and
+[`lib/review-stage-carry.ts`](../lib/review-stage-carry.ts)
+(`STAGE_RESUME_STALE_TREE` on dirty, uncarried mismatched, or stale trees;
 `RECEIPT_REVIEW_INCOMPLETE` on incomplete stages, `!review_complete`
 including unjudged findings, or a pass ledger lacking both a sibling
 `pass-manifest.json` and `--review-manifest`); (3) on `--review-loop`,

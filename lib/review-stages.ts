@@ -19,25 +19,25 @@ import { activeBlocked, readLedger, roleOf, verify, type LedgerEvent, type Revie
 import { manifestPath, readManifest, type Manifest, type PassReader } from './review-pass';
 import { resolveBaseBranch } from './ship-policy';
 import {
-  checkStageTreeCarry,
   isWorkdirClean,
   validateStagesForReceipt,
   type ReviewStagesReport,
   type StageLane,
   type StageState,
   type StageStatus,
+  type StageTreeCarryChecker,
   type StageTreeCarryContext,
   type StageTreeCarryResult,
 } from './review-stages-validate';
 
 export {
-  checkStageTreeCarry,
   isWorkdirClean,
   validateStagesForReceipt,
   type ReviewStagesReport,
   type StageLane,
   type StageState,
   type StageStatus,
+  type StageTreeCarryChecker,
   type StageTreeCarryContext,
   type StageTreeCarryResult,
 };
@@ -234,7 +234,7 @@ function evaluateFromSources(opts: {
     const cached = carryCache.get(renderTree);
     if (cached) return cached;
     const res = opts.carry && opts.currentTree
-      ? checkStageTreeCarry({ ...opts.carry, recordedTree: renderTree, expectedTree: opts.currentTree, workdirClean: opts.workdirClean })
+      ? opts.carry.checkCarry({ ...opts.carry, recordedTree: renderTree, expectedTree: opts.currentTree, workdirClean: opts.workdirClean })
       : { ok: false as const, reason: 'tree_changed' };
     carryCache.set(renderTree, res);
     return res;
@@ -339,7 +339,7 @@ export function evaluateReviewStages(opts: {
   workdir?: string;
   currentTree?: string | null;
   workdirClean?: boolean;
-  allowPostReviewCarry?: boolean;
+  carryCheck?: StageTreeCarryChecker;
   base?: string;
   head?: string | null;
   scoped?: readonly string[];
@@ -348,8 +348,8 @@ export function evaluateReviewStages(opts: {
   const currentTree = opts.currentTree !== undefined ? opts.currentTree : checkoutTree(workdir);
   const workdirClean = opts.workdirClean !== undefined ? opts.workdirClean : isWorkdirClean(workdir);
   const manifest = opts.manifest ?? readSiblingManifest(opts.ledger);
-  const carry = opts.allowPostReviewCarry
-    ? { workdir, base: opts.base ?? manifest?.base ?? resolveBaseBranch(workdir), head: opts.head, scoped: opts.scoped }
+  const carry = opts.carryCheck
+    ? { workdir, base: opts.base ?? manifest?.base ?? resolveBaseBranch(workdir), head: opts.head, scoped: opts.scoped, checkCarry: opts.carryCheck }
     : undefined;
   return evaluateFromSources({
     ledgers: [opts.ledger],
@@ -369,7 +369,7 @@ export function evaluateRunStages(opts: {
   workdir?: string;
   currentTree?: string | null;
   workdirClean?: boolean;
-  allowPostReviewCarry?: boolean;
+  carryCheck?: StageTreeCarryChecker;
   base?: string;
   head?: string | null;
   scoped?: readonly string[];
@@ -380,8 +380,8 @@ export function evaluateRunStages(opts: {
   const workdir = opts.workdir ?? process.cwd();
   const currentTree = opts.currentTree !== undefined ? opts.currentTree : checkoutTree(workdir);
   const workdirClean = opts.workdirClean !== undefined ? opts.workdirClean : isWorkdirClean(workdir);
-  const carry = opts.allowPostReviewCarry
-    ? { workdir, base: opts.base ?? manifests.find(m => m.base)?.base ?? resolveBaseBranch(workdir), head: opts.head, scoped: opts.scoped }
+  const carry = opts.carryCheck
+    ? { workdir, base: opts.base ?? manifests.find(m => m.base)?.base ?? resolveBaseBranch(workdir), head: opts.head, scoped: opts.scoped, checkCarry: opts.carryCheck }
     : undefined;
   return evaluateFromSources({ ledgers: active, manifests, currentTree, workdirClean, carry });
 }

@@ -70,7 +70,8 @@ import { builtVerifiedAfterReviewHint } from '../lib/review-built';
 import { RISK_CLASSES, type RiskClass } from '../lib/review-risk';
 import { checkReceiptProse, proseLine } from '../lib/ship-receipt-prose';
 import { resolveStateRoot } from '../lib/state-root';
-import { checkStageTreeCarry, isWorkdirClean, validateStagesForReceipt, type ReviewStagesReport } from '../lib/review-stages-validate';
+import { checkStageTreeCarry, stageTreeCarry } from '../lib/review-stage-carry';
+import { isWorkdirClean, validateStagesForReceipt, type ReviewStagesReport } from '../lib/review-stages-validate';
 import { readPause, receiptBaseRed } from '../lib/base-red';
 import { bodyLineText, bodyListsLine, INTERNAL_ID, keepsInternalIds, publicRuledNote, readRuledNotes, redactInternalIds, RELAYED_REF, repoRuledNotes, ruledNoteText, shiftedRulings } from '../lib/ruled-notes';
 import { renderMode, repoVisibility } from '../lib/approval-record';
@@ -562,7 +563,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     const headTreeSha = product.head_tree ?? git(['rev-parse', '--verify', '--quiet', `${headSha ?? head}^{tree}`], repoRoot)?.trim() ?? null;
     const headTree = headTreeSha ? `${headTreeSha} ${fs.realpathSync(repoRoot)}` : null;
     const scopedPaths = scoped?.ok ? scoped.review.paths : undefined;
-    const stageCarry = { workdir: repoRoot, base, head: at, scoped: scopedPaths };
+    const stageCarry = stageTreeCarry({ workdir: repoRoot, base, head: at, scoped: scopedPaths });
     if (stagesArg !== undefined) {
       const parsedStages = jsonArg(stagesArg) as ReviewStagesReport;
       const check = validateStagesForReceipt({ stages: parsedStages, expectedTree: headTree, workdirClean, carry: stageCarry });
@@ -591,7 +592,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
           return EXIT.refused;
         }
       }
-      const evaluated = evaluateReviewStages({ ledger: ledgerPath, manifest: m, workdir: repoRoot, currentTree: headTree, workdirClean, allowPostReviewCarry: true, base, head: at, scoped: scopedPaths });
+      const evaluated = evaluateReviewStages({ ledger: ledgerPath, manifest: m, workdir: repoRoot, currentTree: headTree, workdirClean, carryCheck: checkStageTreeCarry, base, head: at, scoped: scopedPaths });
       const check = validateStagesForReceipt({ stages: evaluated, expectedTree: headTree, workdirClean, carry: stageCarry });
       if (!check.ok) {
         process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', check.code, `${check.message}; nothing written`) + '\n');
