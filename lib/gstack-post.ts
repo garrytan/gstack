@@ -438,7 +438,11 @@ function hostedId(url: string) {
  */
 function resolveRemote(env: PostEnv, forced?: HostKind): Remote {
   const r = env.run("git", ["remote", "get-url", "origin"]);
-  const origin = r.status === 0 ? hostedId(r.stdout) : undefined;
+  let origin = r.status === 0 ? hostedId(r.stdout) : undefined;
+  if (!origin) {
+    const raw = env.run("git", ["config", "--get", "remote.origin.url"]);
+    origin = raw.status === 0 ? hostedId(raw.stdout) : undefined;
+  }
   if (!origin) throw new UsageError("cannot read a hosted origin remote (git remote get-url origin)");
   const named: HostKind | undefined = origin.host.includes("github") ? "github" : origin.host.includes("gitlab") ? "gitlab" : undefined;
   if (named && (!forced || forced === named)) return { ...origin, kind: named };

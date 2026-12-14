@@ -13,7 +13,7 @@ TITLE_FILE=$(mktemp "${_GT:?}/pr-title.XXXXXX") || { echo "Not sent: mktemp fail
 
 Write the text into each printed file with your file-write tool (Claude Code's Write tool needs a Read of the empty file first), exactly as it should appear. The text never goes into a shell command, heredoc or quoted argument. If a write fails or is refused, do not send: print the cause, the file path and the command below for sending by hand.
 
-1. For an existing open PR/MR (not Step 6.5's early PR, which takes item 2), fill the file from the platform, substituting the
+1. For an existing open PR/MR (not Step 6.5's early PR, which takes item 2) — Step 5's early draft also takes item 2 — fill the file from the platform, substituting the
    printed name, the matched number and `NEW_VERSION`; no title text passes through you:
    ```bash
    TITLE_FILE="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/<title-file-name>"
@@ -315,9 +315,9 @@ TITLE_FILE="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/<tit
 It updates the body, then the title, retries a retired-GraphQL edit through REST and
 reads the title back. Then resolve the draft state from Step 9's gate findings:
 
-1. Step 6.5 opened this PR as an early draft, the user did not ask for a draft, and no
+1. Step 5 or Step 6.5 opened this PR as an early draft, the user did not ask for a draft, and no
    gate finding is `open`: mark it ready now with `gh pr ready <pr-number>` (on Capy, with the host's PR tool instead).
-2. Step 6.5 opened it as an early draft and any gate finding is `open`: leave it a
+2. Step 5 or Step 6.5 opened it as an early draft and any gate finding is `open`: leave it a
    draft; print `Draft kept: Gate edits: N open` and the open findings' `gate` and path.
 3. The PR was already ready (not a draft) and any gate finding is `open`: publish only
    under Step 17's recorded human authorisation (option B there); the body already

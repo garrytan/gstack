@@ -316,6 +316,9 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 #                           #   recommends ubicloud under 8 cores; ubicloud
 #                           #   needs UBICLOUD_API_KEY and scripts/ubicloud/.
 #                           #   Invalid values are REJECTED (value kept).
+# ship_early_draft: true    # true | false — /gstack-ship pushes and opens an early draft PR
+#                           #   after Step 5 local checks pass so CI overlaps Steps 7-11
+#                           #   review (public repos without ship_lanes_from ask once).
 # ship_greptile_early: true # true | false — when the repo uses Greptile, /gstack-ship
 #                           #   pushes and opens a draft PR after its free tests
 #                           #   so Greptile reviews in parallel (a public repo
@@ -434,6 +437,7 @@ lookup_default() {
     review_effort_tiers) echo "on" ;; # on | off — gstack-review-plan effort tiers (docs/model-policy.md#reasoning-effort)
     persistent_guard) echo "on" ;; # on | off — interactive Codex Persistent-mode safety notice (docs/model-policy.md#persistent-mode-guardrail)
     harness_start_hook) echo "" ;; # on | off — empty = each harness registration keeps its saved choice, else on (docs/hosts.md#start-hook)
+    ship_early_draft) echo "true" ;; # true | false — /gstack-ship's default early draft PR after Step 5 local checks
     ship_greptile_early) echo "true" ;; # true | false — /gstack-ship's early Greptile PR
     pr_receipt_footer) echo "false" ;; # true | false — opt-in head-bound PR receipt footer (docs/pr-receipt.md)
     pr_wait_gating_bots) echo "greptile,macroscope" ;; # review bots gstack-pr-wait --until ready waits for
@@ -1033,7 +1037,7 @@ $_gstack_legacy_root"
           echo "Error: $KEY '$VALUE' is not a positive amount in USD (e.g. 25 or 2.50). Existing value left unchanged." >&2
           exit 1
         fi ;;
-      ship_greptile_early|pr_receipt_footer)
+      ship_early_draft|ship_greptile_early|pr_receipt_footer)
         if [ "$VALUE" != "true" ] && [ "$VALUE" != "false" ]; then
           echo "Error: $KEY '$VALUE' not recognized. Valid values: true, false. Existing value left unchanged." >&2
           exit 1

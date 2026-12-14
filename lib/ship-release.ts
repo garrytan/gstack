@@ -41,6 +41,7 @@ import { gitPath } from './git-path';
 import { receiptReviewAtHead } from './ship-receipt-depth';
 import { BIN_DIR } from './script-invocation';
 import { isWtreeCachePath } from './wtree-cache';
+import { defaultEarlyDraftDeps, earlyDraft } from './ship-early-draft';
 import { bin, binAsync, carryLane, carryNoneLines, evidenceExempt, firstLine, flagReader, fragmentPath, git, laneLine, lanes, mappedLanes, openReadyReviewNumber, openReviewBody, pregateStepTimeoutArgs, pregateTimeLimit, recordCiTimeout, releasePaths, Report, runLanes, sh, shipPolicy, short, stampedFiles, STEP_TIMEOUT_USAGE, stepBudget, stepTimeoutValid } from './ship-bin-common';
 
 export const RELEASE_HELP = `gstack-ship-release — /ship Steps 12 and 15-17 (ship/SKILL.md)
@@ -56,6 +57,11 @@ export const RELEASE_HELP = `gstack-ship-release — /ship Steps 12 and 15-17 (s
   push --branch <branch-name> [--gate-open <n>] [--gate-open-approved] [--host github|gitlab] [--early [--base <base>]] [--step-timeout <s>]
       Step 17: branch, gate, sealed and pre-push guards, idempotency check, git push -u;
       --early (the Phase 2 push before review, so CI runs beside it) also runs pregate's secrets scan on the commits first
+  early-draft [--base <base>] [--branch <branch-name>] [--title-file <file>] [--no-early-draft] [--local-checks-failed]
+              [--check-only] [--consent yes|no] [--host github|gitlab] [--step-timeout <s>] [--confirm <token>]
+      Step 5 default: push and open an early draft PR after local checks pass so CI overlaps Steps 7-11 review;
+      skips or refuses fail-closed on opt-outs, pre-publication/custody restrictions, dirty/failing checks, base branch,
+      existing PR, missing remote, or unconsented public repo without ship_lanes_from
   accept --base <base> --lane <label>=<command>... [--wait <s>] [--step-timeout <s>]
       Wait for final-tree CI (default 170 seconds), carry mapped lanes, check freshness and rerun pregate.
 
@@ -786,19 +792,19 @@ export async function release(argv: readonly string[], cwd: string): Promise<{ t
   const { flag, has } = flagReader(rest);
   if (!cmd || cmd === '--help' || cmd === '-h' || has('--help')) return { text: RELEASE_HELP + '\n', exit: cmd ? 0 : 2 };
   const usage = (m: string) => ({ text: `gstack-ship-release: ${m}\n${cmd === 'push' ? `${pushFailedLine('PUSH_REFUSED')}\n` : ''}`, exit: 2 });
-  if (cmd !== 'push' && !flag('--base')) return usage(`${cmd} needs --base <base>`);
+  if (cmd !== 'push' && cmd !== 'early-draft' && !flag('--base')) return usage(`${cmd} needs --base <base>`);
   if (cmd === 'push' && !flag('--branch')) return usage('push needs --branch <the branch Step 1 saved>');
   if (cmd === 'accept' && !(lanes(rest) as unknown[]).length) return usage('accept needs at least one --lane <label>=<command> (the Step 5 lanes)');
   if (typeof lanes(rest) === 'string') return usage(lanes(rest) as string);
   const answer = flag('--answer');
   if (has('--answer') && (!answer?.trim() || answer.startsWith('--') || /[\r\n]/.test(answer) || answer.length > 200)) return usage('--answer needs the owner\'s words: one non-empty line of at most 200 characters');
   const hostFlag = readHostFlag(rest);
-  if (hostFlag.present && cmd !== 'finish' && cmd !== 'push') return usage('--host applies to finish and push');
+  if (hostFlag.present && cmd !== 'finish' && cmd !== 'push' && cmd !== 'early-draft') return usage('--host applies to finish, push and early-draft');
   if (hostFlag.present && !parseGitHost(hostFlag.value)) return usage('--host must be github or gitlab');
   if (has('--step-timeout') && cmd === 'version') return usage('--step-timeout applies to finish, accept and push');
   if (has('--step-timeout') && !stepTimeoutValid(flag('--step-timeout'))) return usage(STEP_TIMEOUT_USAGE);
   if (cmd === 'finish' && (!flag('--reviewed-tree') || !flag('--docs-post'))) return usage('finish needs --reviewed-tree <the tree saved before Step 12> and --docs-post <Step 14.5\'s post-audit snapshot>');
-  const r = cmd === 'version' ? version(rest, cwd) : cmd === 'finish' ? await finish(rest, cwd) : cmd === 'push' ? await push(rest, cwd) : cmd === 'accept' ? await accept(rest, cwd) : null;
+  const r = cmd === 'version' ? version(rest, cwd) : cmd === 'finish' ? await finish(rest, cwd) : cmd === 'push' ? await push(rest, cwd) : cmd === 'accept' ? await accept(rest, cwd) : cmd === 'early-draft' ? await earlyDraft(rest, cwd, defaultEarlyDraftDeps(push)) : null;
   if (!r) return usage(`unknown command ${cmd}; run gstack-ship-release --help`);
   return { text: r.render(), exit: r.exit };
 }

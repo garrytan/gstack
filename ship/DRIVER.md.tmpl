@@ -40,7 +40,7 @@ Install check, this file.
 
 `gstack-ship-budget start --record <rec> --mode observe [--token-cap <n>] --reading R --credits C`, then
 `gstack-ship-preflight --base <base> --run <run dir name> --lane <label>=<test command>...`. `CARRY: carried` ends the run on its `GSTACK_RESULT:`
-line. `ship_lanes_from`: push early (`sections/tests.md#ci-carry`). Lane passes on `tests_ran: N`, exit 0 (`0` = ZERO-RUN; `unknown` = count unavailable).
+line. `gstack-ship-release early-draft` (`sections/tests.md#early-draft`, `#ci-carry`). Lane: `tests_ran: N`, exit 0 (`0`=ZERO-RUN; `unknown`=uncounted).
 In-branch failures stop; after a repair rerun `--tests-only`.
 `requires-remote` needs `gstack-pregate clear` before Step 18. Prompt/eval edits: run eval selector + pre-merge (detached >30m); else `evals: none affected`.
 Auto-escalate (opt-in, default off): `gstack-models classify --git-diff --base origin/<base> --builder-provider <p> --hops <n>` (keep review plan's outside voice; `review_model_id` if `review_cross_family`, `cap_usd`/`next_hops`). Step 6.5 runs only if `gstack-greptile-early detect` finds

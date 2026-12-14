@@ -738,10 +738,49 @@ gstack-ship-queue wave settle --wave <nonce> [--dry-run]        # after the wave
   with a comment saying its newer work did not land. Comments carry a marker, so a
   rerun posts nothing twice; `--dry-run` shows the plan.
 
+<a id="early-draft"></a>
+**Default early draft PR.** After Step 5 local targeted checks pass on a clean feature
+branch, `gstack-ship-release early-draft --base <base>` pushes through `push --early`
+(sealed, secrets, pre-push guards, plain branch) and opens a draft PR through
+`gstack-post pr-create --draft` so CI overlaps Steps 7–11 review across eligible
+repositories, not only `ship_lanes_from` repos or Greptile repos. Negative controls
+fail closed:
+
+- **Failing or dirty local state (refused, exit 3):** `--local-checks-failed`, a
+  failing or zero-run evidence ledger entry at `HEAD^{tree}`, a failing/incomplete
+  `.gstack/tmp/pregate.json` at `HEAD^{tree}`, a dirty working tree, or any sealed,
+  secret, or pre-push guard refusal stops without pushing or opening a PR.
+- **Pre-publication restrictions and opt-outs (skipped, exit 0):** `--no-early-draft`,
+  `GSTACK_NO_EARLY_DRAFT=1`, `gstack-config set ship_early_draft false`,
+  `git config gstack.earlyDraft false`, `branch.<name>.gstackEarlyDraft false`,
+  marker files `.gstack/no-early-draft`, `.gstack/pre-publication`,
+  `.gstack/local-only`, `.gstack/private-research`, or `.gstack/blinding-firewall`
+  (in working tree, `HEAD`, or `origin/<base>`), restricted branch names
+  (`local-only`, `private-research`, `blinding-firewall`, `pre-publication`,
+  `embargo`, `no-early-draft`, `no-push`), or changed files matching
+  `readers.forbid_paths`.
+- **Base branch and idempotency:** On the base/default branch or detached HEAD it
+  refuses (exit 3); with 0 commits ahead or an existing open PR/MR it exits 0 without
+  pushing or duplicating the PR.
+- **No remote / unreachable host (skipped, exit 0):** Missing or local-only `origin`,
+  missing/unauthenticated `gh`/`glab`, or unreachable remote returns a structured
+  `EARLY_DRAFT: skipped` status so shipping continues locally.
+- **Public-repo visibility and consent:** Private/internal repos proceed without
+  prompting (`not-needed`), and public repos declaring `ship_lanes_from` on
+  `origin/<base>` proceed under `repo-policy` (matching Step 5 CI carry). Any other
+  public or unknown-visibility repo requires per-repo consent
+  (`gstack-ship-release early-draft --consent yes|no`, stored in
+  `<state root>/projects/<slug>/ship-early-draft.json`): interactive runs return
+  `EARLY_DRAFT: ask`, and unattended runs skip fail-closed (`public_consent_required`).
+- **Exact final-head binding unchanged:** Early draft metadata never enters the
+  evidence ledger or pregate receipt. Final CI, reviews, pregate, and `SHIP_RECEIPT`
+  still bind the exact final commit and tree SHA; stale early-draft CI from an older
+  commit never clears a later revision.
+
 <a id="ship-before-ready"></a>
 **Operating invariants.** Each unit of work has one integration owner (the lane through
 READY, then the controller or merge lane onto the base branch). Overlap independent review,
-CI (via early push), and host preparation instead of serializing independent steps, and
+CI (via default early draft PR on eligible branches), and host preparation instead of serializing independent steps, and
 bind every check, review, and receipt to exact revisions (commit, tree, and head SHAs).
 Lanes operate under outcome-level authority with one total upfront budget inside existing
 gates, surfacing only genuine owner-only exceptions; crew reporting and retros track

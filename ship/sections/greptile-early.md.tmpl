@@ -15,8 +15,8 @@ now so Greptile reviews while Steps 7–9 run; Step 10 collects its comments.
 
   A) Push early for this repo (remembered) · B) Keep today's order for this repo (remembered).
   Run `~/.claude/skills/gstack/bin/gstack-greptile-early consent yes` (A) or `consent no` (B).
-  B continues to Step 7. Neither answer undoes Step 5's consent-free CI-carry push
-  and draft PR.
+  B continues to Step 7. Neither answer undoes Step 5's eligible early draft PR
+  (which applies the same public-repo consent rule when `ship_lanes_from` is absent).
 - **`GREPTILE_EARLY: on`**, or after A — show the user the printed `Greptile: found …` line, then follow 1-3.
 
 **1.** Push: `git push -u origin <branch-name>`. If it fails, record
