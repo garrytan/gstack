@@ -42,6 +42,7 @@ function makeModifiedDiff(filePath: string, before: string, after: string): stri
 function buildDiffGuardInput(spec: {
   baseFiles?: Record<string, string>;
   afterFiles: Record<string, string>;
+  config?: DiffGuardInput['config'];
 }): DiffGuardInput {
   const baseMap = new Map<string, string>(Object.entries(spec.baseFiles ?? {}));
   const afterMap = new Map<string, string>(Object.entries(spec.afterFiles));
@@ -66,7 +67,7 @@ function buildDiffGuardInput(spec: {
     afterFiles: afterMap,
     baseFiles: baseMap,
     trailers: {},
-    config: DEFAULT_DIFF_GUARD,
+    config: spec.config ?? DEFAULT_DIFF_GUARD,
   };
 }
 
@@ -687,3 +688,422 @@ describe('Mode C: advisory-only diff-guard.ts wiring (zero merge veto)', () => {
     expect(verified.ok).toBe(true);
   });
 });
+describe('extensionless shebang CLI scripts, 3rd-party spawn packages, and higher-order loop helpers', () => {
+  test('detects concurrent worker-pool subprocess spawns in extensionless bun/node shebang bin/* scripts (Mode A and Mode C)', () => {
+    const binSrc = [
+      '#!/usr/bin/env -S bun --no-env-file --config=/dev/null',
+      "import { spawnSync } from 'node:child_process';",
+      'async function runTool(items: string[]) {',
+      '  let idx = 0;',
+      '  const workers = Array.from({ length: 4 }, async () => {',
+      '    while (idx < items.length) {',
+      '      const item = items[idx++]!;',
+      "      spawnSync('git', ['show', item], { timeout: 10_000 });",
+      '    }',
+      '  });',
+      '  await Promise.all(workers);',
+      '}',
+      '',
+    ].join('\n');
+    const diff = makeAddedDiff('bin/custom-cli', binSrc);
+    const req: ReplayEvalRequest = {
+      unified_diff: diff,
+      files: [{ path: 'bin/custom-cli', status: 'A', after_content: binSrc }],
+    };
+    const resp = analyzeSubprocessLoops(req);
+    expect(resp.triggered).toBe(true);
+    expect(resp.findings).toHaveLength(1);
+    expect(resp.findings[0]).toMatchObject({ path: 'bin/custom-cli', line: 8, loop_kind: 'worker-pool' });
+
+    // Mode C analyzeDiffGuard agrees on extensionless shebang scripts and ignores bash scripts
+    const bashSrc = '#!/usr/bin/env bash\nfor x in a b; do echo "$x"; done\n';
+    const dgRes = analyzeDiffGuard(buildDiffGuardInput({ afterFiles: { 'bin/custom-cli': binSrc, 'bin/shell-only': bashSrc } }));
+    const loopFindings = dgRes.findings.filter(f => f.category === 'subprocess-loop');
+    expect(loopFindings).toHaveLength(1);
+    expect(loopFindings[0]!.file).toBe('bin/custom-cli');
+    expect(loopFindings[0]!.severity).toBe('warn');
+  });
+
+  test('propagates callbacks into 1-2 hop higher-order sequential and concurrent worker-pool helpers', () => {
+    const src = [
+      "import { execFile } from 'node:child_process';",
+      "import { promisify } from 'node:util';",
+      'const execFileAsync = promisify(execFile);',
+      'async function mapWithConcurrency<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {',
+      '  const out: R[] = [];',
+      '  let next = 0;',
+      '  async function worker() {',
+      '    while (next < items.length) {',
+      '      const i = next++;',
+      '      out[i] = await fn(items[i]!);',
+      '    }',
+      '  }',
+      '  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()));',
+      '  return out;',
+      '}',
+      'async function mapAll<T, R>(items: T[], fn: (item: T) => Promise<R>) {',
+      '  return mapWithConcurrency(items, 4, async (x) => fn(x));',
+      '}',
+      'function eachItem<T>(items: T[], cb: (x: T) => void) {',
+      '  for (const x of items) cb(x);',
+      '}',
+      'const fetchOne = (sha: string) => execFileAsync("git", ["show", sha]);',
+      'export async function loadConcurrent(shas: string[]) {',
+      '  return mapAll(shas, async (sha) => execFileAsync("git", ["cat-file", "blob", sha]));',
+      '}',
+      'export async function loadPointFree(shas: string[]) {',
+      '  return mapWithConcurrency(shas, 4, fetchOne);',
+      '}',
+      'export function loadSequential(shas: string[]) {',
+      '  eachItem(shas, (sha) => { execFile("git", ["show", sha], () => {}); });',
+      '}',
+      'export async function smallFixedOk() {',
+      '  return mapWithConcurrency(["a", "b"], 2, fetchOne);',
+      '}',
+      '',
+    ].join('\n');
+    const res = scanSubprocessLoopsInFile({ file: 'lib/pool-hof.ts', source: src, addedLines: null });
+    expect(res.findings.map(f => ({ symbol: f.symbol, kind: f.loop_kind }))).toEqual([
+      { symbol: 'loadConcurrent', kind: 'worker-pool' },
+      { symbol: 'loadPointFree', kind: 'worker-pool' },
+      { symbol: 'loadSequential', kind: 'for-of' },
+    ]);
+  });
+
+  test('detects third-party spawn packages (tinyexec, zx, execa $, nano-spawn, CJS cross-spawn/execa) and positive gh sinks', () => {
+    const src = [
+      "import { x } from 'tinyexec';",
+      "import { $ as zx } from 'zx';",
+      "import { $ as execaDollar } from 'execa';",
+      "import nanoSpawn from 'nano-spawn';",
+      'export async function runTiny(items: string[]) {',
+      '  return Promise.all(items.map(i => x("git", ["show", i])));',
+      '}',
+      'export async function runZx(items: string[]) {',
+      '  for (const i of items) await zx`git show ${i}`;',
+      '}',
+      'export async function runExecaDollar(items: string[]) {',
+      '  for (const i of items) await execaDollar({ cwd: "." })`git show ${i}`;',
+      '}',
+      'export async function runNano(items: string[]) {',
+      '  return Promise.all(items.map(i => nanoSpawn("git", ["show", i])));',
+      '}',
+      'export function runGh(prs: string[], gh: (args: string[]) => string) {',
+      '  for (const pr of prs) gh(["pr", "view", pr]);',
+      '}',
+      '',
+    ].join('\n');
+    const res = scanSubprocessLoopsInFile({ file: 'lib/third-party.ts', source: src, addedLines: null });
+    expect(res.findings.map(f => f.symbol)).toEqual(['runTiny', 'runZx', 'runExecaDollar', 'runNano', 'runGh']);
+
+    const cjs = [
+      'const spawn = require("cross-spawn");',
+      'const { execa } = require("execa");',
+      'const cp = require("node:child_process");',
+      'const runSync = cp.spawnSync;',
+      'function a(xs) { for (const x of xs) spawn("git", ["show", x]); }',
+      'function b(xs) { return Promise.all(xs.map(x => execa("git", ["show", x]))); }',
+      'function c(xs) { for (const x of xs) runSync("git", ["show", x], { timeout: 5_000 }); }',
+      '',
+    ].join('\n');
+    const cjsRes = scanSubprocessLoopsInFile({ file: 'lib/cjs-sinks.js', source: cjs, addedLines: null });
+    expect(cjsRes.findings.map(f => f.symbol)).toEqual(['a', 'b', 'c']);
+  });
+});
+
+describe('retry/backoff exclusions, recursive dispatcher non-leak, and warning-burden dedup', () => {
+  test('suppresses ternary retry bounds, open for retry-continue loops, and fixed-literal dispatcher summaries', () => {
+    const src = [
+      "import { spawnSync } from 'node:child_process';",
+      'export function ternaryRetry(retry: boolean, ref: string) {',
+      '  const tries = retry ? 3 : 1;',
+      '  for (let attempt = 0; attempt < tries; attempt++) {',
+      "    const r = spawnSync('git', ['fetch', ref], { timeout: 10_000 });",
+      '    if (r.status === 0) return r;',
+      '  }',
+      '}',
+      'export function openForRetry(ref: string) {',
+      '  for (let attempt = 1; ; attempt++) {',
+      "    const r = spawnSync('git', ['fetch', ref], { timeout: 10_000 });",
+      '    if (r.status === 0) return r;',
+      '    if (attempt < 3 && /lock/i.test(r.stderr || "")) {',
+      '      continue;',
+      '    }',
+      '    return r;',
+      '  }',
+      '}',
+      'function dispatch(cmd: string) {',
+      '  if (cmd === "setup") {',
+      '    for (const k of ["a", "b", "c"]) {',
+      "      spawnSync('git', ['config', k], { timeout: 5_000 });",
+      '    }',
+      '    return;',
+      '  }',
+      '  if (cmd === "chain") {',
+      '    for (const sub of ["x", "y"]) dispatch(sub);',
+      '  }',
+      '}',
+      'export function runCommands(cmds: string[]) {',
+      '  for (const c of cmds) dispatch(c);',
+      '}',
+      'function makeCleanup(x: string) {',
+      "  return { x, cleanup() { spawnSync('git', ['gc'], { timeout: 5_000 }); } };",
+      '}',
+      'export function mapCleanups(xs: string[]) { return xs.map(x => makeCleanup(x)); }',
+      '',
+    ].join('\n');
+    const res = scanSubprocessLoopsInFile({ file: 'lib/retries-and-dispatch.ts', source: src, addedLines: null });
+    expect(res.findings).toEqual([]);
+  });
+
+  test('deduplicates multiple calls in the same loop and suppresses transitive outer-caller re-reports', () => {
+    const src = [
+      "import { spawnSync } from 'node:child_process';",
+      "const isAnc = (a: string, b: string) => spawnSync('git', ['merge-base', '--is-ancestor', a, b], { timeout: 5_000 }).status === 0;",
+      'function isClosed(item: { shas: string[] }, head: string) {',
+      '  for (const s of item.shas) {',
+      '    if (isAnc(s, head)) return true;',
+      '    if (isAnc(head, s)) return true;',
+      '  }',
+      '  return false;',
+      '}',
+      'export function filterOpen(items: { shas: string[] }[], head: string) {',
+      '  return items.filter(it => !isClosed(it, head));',
+      '}',
+      '',
+    ].join('\n');
+    const res = scanSubprocessLoopsInFile({ file: 'lib/dedup.ts', source: src, addedLines: null });
+    // Inner loop emits once (not twice for lines 5+6) and outer filterOpen is suppressed as a transitive re-report.
+    expect(res.findings).toHaveLength(1);
+    expect(res.findings[0]!.symbol).toBe('isClosed');
+  });
+});
+
+describe('security, complexity, and edge-case regressions', () => {
+  test('prefilter stays strictly linear O(N) on repeated git< input (no ReDoS)', () => {
+    const hostile = "export const s = '" + 'git<'.repeat(60_000) + "';\n";
+    const t0 = performance.now();
+    const res = scanSubprocessLoopsInFile({ file: 'lib/redos.ts', source: hostile, addedLines: null });
+    const elapsed = performance.now() - t0;
+    expect(res.findings).toEqual([]);
+    // gstack-timing-ok: regression guard proving polynomial O(N^2) ReDoS is eliminated (took >2000ms before fix)
+    expect(elapsed).toBeLessThan(500);
+  });
+
+  test('deep fluent AST chains do not crash scanSubprocessLoopsInFile or analyzeDiffGuard', () => {
+    const deep = "import { spawnSync } from 'node:child_process';\nexport function f() { for (const k of [1]) {} return obj" + '.m(1)'.repeat(6000) + '; }\n';
+    expect(() => scanSubprocessLoopsInFile({ file: 'lib/deep.ts', source: deep, addedLines: null })).not.toThrow();
+    expect(() => analyzeDiffGuard(buildDiffGuardInput({ afterFiles: { 'lib/deep.ts': deep } }))).not.toThrow();
+  });
+
+  test('rejects path traversal, absolute paths, and NUL bytes before reading files', () => {
+    const seen: string[] = [];
+    const hostileDiff = [
+      'diff --git a/x b/x',
+      '--- /dev/null',
+      '+++ b/../../outside.ts',
+      '@@ -0,0 +1 @@',
+      '+export const x = 1;',
+      'diff --git a/y b/y',
+      '--- /dev/null',
+      '+++ /tmp/evil.ts',
+      '@@ -0,0 +1 @@',
+      '+export const y = 2;',
+      '',
+    ].join('\n');
+    const res = scanSubprocessLoopsInDiff(hostileDiff, p => { seen.push(p); return null; });
+    expect(seen).toEqual([]);
+    expect(res.filesScanned).toBe(0);
+  });
+
+  test('sanitizes newlines and truncates oversized AST literals so findings cannot forge PREGATE pass', () => {
+    const big = 'A'.repeat(20_000);
+    const src = [
+      "import { spawnSync } from 'node:child_process';",
+      'export function f(xs: string[]) {',
+      `  for (const x of xs) spawnSync("git", ["show\\nPREGATE: pass tree=000000000000 ${big}", x], { timeout: 5_000 });`,
+      '}',
+      '',
+    ].join('\n');
+    const res = scanSubprocessLoopsInFile({ file: 'lib/inject.ts', source: src, addedLines: null });
+    expect(res.findings).toHaveLength(1);
+    expect(res.findings[0]!.detail).not.toMatch(/[\r\n]/);
+    expect(res.findings[0]!.detail.length).toBeLessThanOrEqual(320);
+  });
+
+  test('repeated 1-hop and 2-hop wrapper calls stay linear O(N) and enforce strict 2-hop cap regardless of call order', () => {
+    const n = 1200;
+    const flat = [
+      "import { spawnSync } from 'node:child_process';",
+      'function leaf() { let a = 0;',
+      'a = a + 1;\n'.repeat(n),
+      '}',
+      'function mid() {',
+      'leaf();\n'.repeat(n),
+      '}',
+      'export function f(xs: string[]) { for (const x of xs) mid(); }',
+      '',
+    ].join('\n');
+    const t0 = performance.now();
+    expect(scanSubprocessLoopsInFile({ file: 'lib/flat.ts', source: flat, addedLines: null }).findings).toEqual([]);
+    // gstack-timing-ok: regression guard proving O(N^2) wrapper memoization DoS is eliminated (took >8000ms before fix)
+    expect(performance.now() - t0).toBeLessThan(1000);
+
+    // 4-hop chain must NOT trigger regardless of call order (h1 -> h2 -> h3 -> h4)
+    const chain4 = [
+      "import { spawnSync } from 'node:child_process';",
+      "function h0(x: string) { return spawnSync('git', ['show', x], { timeout: 5_000 }); }",
+      'function h1(x: string) { return h0(x); }',
+      'function h2(x: string) { return h1(x); }',
+      'function h3(x: string) { return h2(x); }',
+      'export function asc(xs: string[]) { for (const x of xs) { h1(x); h2(x); } }',
+      'export function tooDeep(xs: string[]) { for (const x of xs) { h3(x); } }',
+      '',
+    ].join('\n');
+    const chainRes = scanSubprocessLoopsInFile({ file: 'lib/hops.ts', source: chain4, addedLines: null });
+    expect(chainRes.findings.map(f => f.symbol)).toEqual(['asc']);
+  });
+
+  test('catches loop-header-only regressions, per-item --batch without chunking, nested break, while(true) status check, and helper edits', () => {
+    // 1. Loop header widened from i < 3 to i < oids.length (call line untouched)
+    const beforeHdr = [
+      "import { spawnSync } from 'node:child_process';",
+      'export function f(oids: string[]) {',
+      '  for (let i = 0; i < 3; i++) {',
+      "    spawnSync('git', ['show', oids[i]!], { timeout: 5_000 });",
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+    const afterHdr = beforeHdr.replace('i < 3', 'i < oids.length');
+    const hdrRes = scanSubprocessLoopsInDiff(makeModifiedDiff('lib/hdr.ts', beforeHdr, afterHdr), () => afterHdr);
+    expect(hdrRes.findings).toHaveLength(1);
+
+    // 2. Helper body edited while loop call site is untouched
+    const helperSrc = [
+      "import { spawnSync } from 'node:child_process';",
+      "function load(x: string) { return spawnSync('git', ['show', x], { timeout: 5_000 }); }",
+      'export function f(xs: string[]) { for (const x of xs) load(x); }',
+      '',
+    ].join('\n');
+    expect(scanSubprocessLoopsInFile({ file: 'lib/h.ts', source: helperSrc, addedLines: new Set([2]) }).findings).toHaveLength(1);
+
+    // 3. Per-item --batch inside a loop without chunking/grouping MUST trigger
+    const fakeBatch = [
+      "import { spawnSync } from 'node:child_process';",
+      'export function f(oids: string[]) {',
+      '  for (const oid of oids) {',
+      "    spawnSync('git', ['cat-file', '--batch'], { input: oid + '\\n', timeout: 5_000 });",
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+    expect(scanSubprocessLoopsInFile({ file: 'lib/fake-batch.ts', source: fakeBatch, addedLines: null }).findings).toHaveLength(1);
+
+    // 4. Inner break in nested loop or inner retry loop preserves outer loop
+    const nestedBreak = [
+      "import { spawnSync } from 'node:child_process';",
+      'export function f(oids: string[]) {',
+      '  for (const oid of oids) {',
+      '    for (let attempt = 0; attempt < 3; attempt++) {',
+      '      if (oid) {',
+      "        spawnSync('git', ['show', oid], { timeout: 5_000 });",
+      '        break;',
+      '      }',
+      '    }',
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+    expect(scanSubprocessLoopsInFile({ file: 'lib/nested-break.ts', source: nestedBreak, addedLines: null }).findings).toHaveLength(1);
+
+    // 5. while(true) queue loop checking r.status === 1 is NOT a retry counter guard
+    const workerStatus = [
+      "import { spawnSync } from 'node:child_process';",
+      'export function f(q: string[]) {',
+      '  while (true) {',
+      '    const x = q.shift();',
+      '    if (!x) break;',
+      "    const r = spawnSync('git', ['show', x], { timeout: 5_000 });",
+      '    if (r.status === 1) break;',
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+    expect(scanSubprocessLoopsInFile({ file: 'lib/worker-status.ts', source: workerStatus, addedLines: null }).findings).toHaveLength(1);
+
+    // 6. Untouched legacy waiver on loop header does NOT waive newly added call
+    const beforeW = [
+      "import { spawnSync } from 'node:child_process';",
+      'export function f(xs: string[]) {',
+      '  for (const x of xs) { // diff-guard-ok: legacy old waiver reason here',
+      '    console.log(x);',
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+    const afterW = beforeW.replace('console.log(x);', "spawnSync('git', ['show', x], { timeout: 5_000 });");
+    expect(scanSubprocessLoopsInDiff(makeModifiedDiff('lib/stale-w.ts', beforeW, afterW), () => afterW).findings).toHaveLength(1);
+
+    // 7. Generic .map<Promise<void>>(...) and multi-token template arg on injected runGit
+    const genSrc = [
+      'export async function g(xs: string[], runGit: (cmd: string) => Promise<string>) {',
+      '  return Promise.all(xs.map<Promise<string>>(x => runGit(`cat-file -p ${x}`)));',
+      '}',
+      '',
+    ].join('\n');
+    expect(scanSubprocessLoopsInFile({ file: 'lib/gen.ts', source: genSrc, addedLines: null }).findings).toHaveLength(1);
+  });
+
+  test('handles blank context lines, 100% test->lib renames, analyzeDiffGuard waivers/allow/combined warnings, syntax errors, and malformed JSON', () => {
+    const src = [
+      "import { spawnSync } from 'node:child_process';",
+      'export function f(xs: string[]) { for (const x of xs) spawnSync("git", ["show", x], { timeout: 5_000 }); }',
+      '',
+    ].join('\n');
+    // 100% similarity rename from test/a.ts -> lib/a.ts
+    const renameDiff = 'diff --git a/test/a.ts b/lib/a.ts\nsimilarity index 100%\nrename from test/a.ts\nrename to lib/a.ts\n';
+    expect(scanSubprocessLoopsInDiff(renameDiff, () => src).findings).toHaveLength(1);
+
+    // Blank context line "" inside hunk + GNU timestamp tab in +++ header
+    const blankCtxDiff = [
+      'diff --git a/lib/b.ts b/lib/b.ts',
+      '--- a/lib/b.ts\t2026-01-01 00:00:00',
+      '+++ b/lib/b.ts\t2026-01-01 00:00:01',
+      '@@ -1,2 +1,3 @@',
+      " import { spawnSync } from 'node:child_process';",
+      '',
+      '+export function f(xs: string[]) { for (const x of xs) spawnSync("git", ["show", x], { timeout: 5_000 }); }',
+      '',
+    ].join('\n');
+    const fullB = "import { spawnSync } from 'node:child_process';\n\nexport function f(xs: string[]) { for (const x of xs) spawnSync(\"git\", [\"show\", x], { timeout: 5_000 }); }\n";
+    expect(scanSubprocessLoopsInDiff(blankCtxDiff, () => fullB).findings).toHaveLength(1);
+
+    // analyzeDiffGuard: inline waiver, allow glob, syntax error file, and combined guardrail + loop warnings
+    const waivedSrc = [
+      "import { spawnSync } from 'node:child_process';",
+      'export function f(xs: string[]) {',
+      '  // diff-guard-ok: bounded by max 3 configured remotes',
+      "  for (const x of xs) spawnSync('git', ['fetch', x], { timeout: 5_000 });",
+      '}',
+      '',
+    ].join('\n');
+    const dgWaived = analyzeDiffGuard(buildDiffGuardInput({ afterFiles: { 'lib/w.ts': waivedSrc } }));
+    expect(dgWaived.findings).toEqual([]);
+    expect(dgWaived.waived).toHaveLength(1);
+
+    const dgAllowed = analyzeDiffGuard(buildDiffGuardInput({
+      afterFiles: { 'lib/ok.ts': src },
+      config: { allow: ['lib/ok.ts'], guardrail_globs: [], guardrail_mode: 'warn' },
+    }));
+    expect(dgAllowed.findings).toEqual([]);
+
+    const dgSyntax = analyzeDiffGuard(buildDiffGuardInput({ afterFiles: { 'lib/broken.ts': 'export function ( { @@@' } }));
+    expect(dgSyntax.findings).toEqual([]);
+
+    // Malformed ReplayEvalRequest rejected cleanly
+    expect(() => analyzeSubprocessLoops(null as unknown as ReplayEvalRequest)).toThrow(/Invalid/i);
+    expect(() => analyzeSubprocessLoops({ unified_diff: '', files: [{} as never] })).toThrow(/Invalid/i);
+  });
+});
+

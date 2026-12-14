@@ -1,20 +1,22 @@
 /**
  * Advisory Tier-1 detector for subprocess-per-item loops (O(N) process spawns).
  *
- * Uses @babel/parser (linear O(N), zero ReDoS, zero LLM calls) over changed
- * TypeScript/JavaScript files to flag input-sized loops invoking subprocess
- * sinks directly, via proven same-file local wrappers (1-2 hops, including
- * promisify and curried factories), or via injected git/gh CLI runners passing
- * literal CLI subcommand arrays.
+ * Uses lazy-loaded @babel/parser (zero static third-party imports, bounded linear
+ * O(N) traversal, zero ReDoS, zero LLM calls) over changed TypeScript/JavaScript
+ * and extensionless bun/node/deno shebang scripts to flag input-sized loops
+ * invoking subprocess sinks directly, via proven same-file local wrappers
+ * (1-2 hops, including promisify, curried factories, higher-order loop helpers),
+ * or via injected git/gh CLI runners passing literal CLI subcommands.
  *
  * Strictly advisory: findings always carry severity 'warn' and merge_veto: false.
- * Concurrent per-item spawns (Promise.all(items.map(...)), worker pools) still
- * create O(N) subprocesses and are flagged; only true batching (e.g. git cat-file
- * --batch --buffer, batched CLI flags, or a single invocation outside the loop)
- * clears the warning.
+ * Concurrent per-item spawns (Promise.all(items.map(...)), worker pools, custom
+ * concurrency helpers) still create O(N) subprocesses and are flagged; only true
+ * batching (e.g. git cat-file --batch --buffer outside a loop or chunked batch
+ * invocations) clears the warning.
  */
-import { parse as babelParse, type ParserPlugin } from '@babel/parser';
 import * as fs from 'node:fs';
+import { createRequire } from 'node:module';
+import * as path from 'node:path';
 import { matchesAny } from '../../ship-policy';
 import { isTestFile } from '../import-graph';
 import type { DiffGuardInput, ParsedFileDiff } from './diff-guard';
@@ -99,6 +101,8 @@ type DiffGuardSubprocessInput = Pick<DiffGuardInput, 'touched' | 'diffs' | 'afte
   config?: DiffGuardInput['config'];
 };
 
+interface LineSpan { start: number; end: number }
+
 interface AstNode {
   type: string;
   start?: number | null;
@@ -125,12 +129,20 @@ interface SinkProof {
   sinkName: string;
   steps: string[];
   cmd: CommandEvidence;
+  sinkSpans: LineSpan[];
+  wrapperFns: AstNode[];
+}
+
+interface HigherOrderLoopMeta {
+  kind: SubprocessLoopKind;
+  concurrent: boolean;
 }
 
 interface LocalDef {
-  kind: 'fn' | 'promisify' | 'factory-call' | 'small-array' | 'small-object' | 'small-number' | 'param' | 'class-or-obj' | 'other';
+  kind: 'fn' | 'promisify' | 'factory-call' | 'alias' | 'small-array' | 'small-object' | 'small-number' | 'param' | 'class-or-obj' | 'other';
   name: string;
   node?: AstNode;
+  aliasTarget?: AstNode;
   sinkName?: string;
   factoryName?: string;
   numValue?: number;
@@ -148,17 +160,21 @@ interface Scope {
 }
 
 interface LoopFrame {
+  loopId: number;
   kind: SubprocessLoopKind;
   headerLine: number;
+  headerSpan: LineSpan;
   inputSized: boolean;
   concurrent: boolean;
   strideLoop: boolean;
   isWorkerOuter: boolean;
+  label?: string;
 }
 
 interface FileImports {
   cpNamespaces: Set<string>;
   subprocessImports: Map<string, { sink: string; isAsync: boolean }>;
+  poolHelperImports: Map<string, { cbIndex: number; kind: SubprocessLoopKind }>;
   nonSubprocessImports: Set<string>;
   promisifyNames: Set<string>;
   utilNamespaces: Set<string>;
@@ -166,27 +182,58 @@ interface FileImports {
   hasAnyImport: boolean;
 }
 
+interface FindingRecord {
+  finding: SubprocessLoopFinding;
+  enclosingFn: AstNode | null;
+  wrapperFns: readonly AstNode[];
+  loopId: number;
+}
+
 interface WalkCtx {
   file: string;
   imports: FileImports;
   commentLines: ReadonlyMap<number, string[]>;
   addedSet: ReadonlySet<number> | null;
-  wrapperMemo: Map<AstNode, SinkProof | null>;
-  findings: SubprocessLoopFinding[];
+  wrapperMemo: Map<AstNode, Map<number, SinkProof | null>>;
+  hoMemo: Map<AstNode, Map<number, HigherOrderLoopMeta>>;
+  activeRecords: FindingRecord[];
   waived: SubprocessLoopFinding[];
   explain: string[];
   seenKeys: Set<string>;
+  seenLoopIds: Set<number>;
+  steps: number;
+}
+
+type BabelParseFn = (code: string, opts: Record<string, unknown>) => { program: unknown; comments?: unknown[] };
+
+let cachedBabelParse: BabelParseFn | null | undefined;
+function loadBabelParser(): BabelParseFn | null {
+  if (cachedBabelParse !== undefined) return cachedBabelParse;
+  try {
+    const req = createRequire(import.meta.url);
+    const mod = req('@babel/parser') as { parse?: BabelParseFn } | null;
+    cachedBabelParse = typeof mod?.parse === 'function' ? mod.parse : null;
+  } catch {
+    cachedBabelParse = null;
+  }
+  return cachedBabelParse;
 }
 
 const JS_EXT_RE = /\.[cm]?[jt]sx?$/i;
 const TSX_EXT_RE = /\.tsx$/i;
 const TS_ONLY_EXT_RE = /\.[cm]?ts$/i;
+const JS_TS_SHEBANG_RE = /^#![^\n]*(?:\/env\s+(?:-S\s+)?|\/)\b(?:bun|node|tsx|ts-node|deno)\b/;
+const NON_SCRIPT_BASENAMES = new Set(['Makefile', 'Dockerfile', 'LICENSE', 'README', 'CHANGELOG', 'VERSION', 'CODEOWNERS', 'Procfile', 'Gemfile', 'Rakefile', 'Brewfile', 'Justfile']);
 const TEST_OR_FIXTURE_DIR_RE = /(?:^|\/)(?:test|tests|__tests__|fixtures|__fixtures__|testdata|golden|__snapshots__)\//;
-const FAST_SINK_RE = /\b(?:spawnSync|execFileSync|execSync|execFile|execa|execaSync|execaCommand|child_process|childProcess|cross-spawn)\b|(?<!\.)\b(?:spawn|exec)\b|Bun\s*\.\s*(?:spawn|\$)|from\s*['"]bun['"]|\b(?:Git|GitRunner|GitFn|RunGit|ExecGit|Gh|GhRunner|GhFn|RunGh|ExecGh)\b|(?:^|[^\w$])(?:git|gitRun|runGit|execGit|gitCmd|gitExec|gitSync|gitAsync|gitBuffer|gitBuf|gh|ghRun|runGh|execGh|ghCmd|ghExec)\s*(?:<[^>]*>\s*)?\(/;
-const FAST_LOOP_RE = /\b(?:for|while|do)\b|\.\s*(?:map|forEach|flatMap|reduce|reduceRight|filter|some|every|find)\s*\(|\bArray\s*\.\s*from\s*\(/;
+
+// Strictly linear O(N) prefilters (no unbounded nested/overlapping scans).
+const FAST_SINK_RE = /\b(?:spawnSync|execFileSync|execSync|execFile|execa|execaSync|execaCommand|child_process|childProcess|cross-spawn|tinyexec|nano-spawn|shelljs)\b|(?<!\.)\b(?:spawn|exec)\b|Bun\s*\.\s*(?:spawn|\$)|(?:from|require\s*\()\s*['"](?:bun|zx|zx\/core|execa|tinyexec|nano-spawn|shelljs)['"]|\b(?:Git|GitRunner|GitFn|RunGit|ExecGit|Gh|GhRunner|GhFn|RunGh|ExecGh)\b|(?:^|[^\w$])(?:git|gitRun|runGit|execGit|gitCmd|gitExec|gitSync|gitAsync|gitBuffer|gitBuf|gh|ghRun|runGh|execGh|ghCmd|ghExec)\s*[<(]/;
+const FAST_LOOP_RE = /\b(?:for|while|do)\b|(?:\?\.|\.)\s*(?:map|forEach|flatMap|reduce|reduceRight|filter|some|every|find)\s*[<(]|\bArray\s*\.\s*from\s*\(|\b(?:pMap|asyncPool|mapLimit|runPool)\b/;
 
 const SMALL_FIXED_MAX = 8;
 const MAX_WRAPPER_HOPS = 2;
+const MAX_AST_DEPTH = 256;
+const MAX_WALK_STEPS = 250_000;
 const MIN_WAIVER_NON_WS = 10;
 const INLINE_WAIVER_RE = /\bdiff-guard-ok:([^\n]*)$/;
 
@@ -200,6 +247,8 @@ const DIRECT_ASYNC_SINKS = new Set(['spawn', 'execFile', 'exec']);
 const CP_METHODS = new Set(['spawnSync', 'execFileSync', 'execSync', 'spawn', 'execFile', 'exec']);
 const EXECA_SYNC = new Set(['execaSync', 'execaCommandSync']);
 const EXECA_ASYNC = new Set(['execa', 'execaCommand', '$']);
+const TINYEXEC_METHODS = new Set(['x', 'exec']);
+const TAGGED_DOLLAR_SINKS = new Set(['Bun.$', 'execa.$', 'zx.$']);
 
 const ITER_METHODS = new Map<string, SubprocessLoopKind>([
   ['map', 'array-map'], ['forEach', 'array-forEach'], ['flatMap', 'array-flatMap'],
@@ -209,11 +258,14 @@ const ITER_METHODS = new Map<string, SubprocessLoopKind>([
 
 const PROMISE_AGG_METHODS = new Set(['all', 'allSettled', 'race', 'any']);
 const EVENT_LISTENER_METHODS = new Set(['addEventListener', 'removeEventListener', 'on', 'once', 'off']);
+const IMPERATIVE_LOOPS = new Set<SubprocessLoopKind>(['for', 'for-of', 'for-in', 'while', 'do-while', 'worker-pool']);
 
 const GIT_RUNNER_NAME_RE = /^(?:git|gitRun|runGit|execGit|gitCmd|gitExec|gitSync|gitAsync|gitBuffer|gitBuf)$/i;
 const GH_RUNNER_NAME_RE = /^(?:gh|ghRun|runGh|execGh|ghCmd|ghExec)$/i;
 const GIT_TYPE_RE = /^(?:Git|GitRunner|GitFn|RunGit|ExecGit)$/;
 const GH_TYPE_RE = /^(?:Gh|GhRunner|GhFn|RunGh|ExecGh)$/;
+const RETRY_PARAM_RE = /^(?:max)?(?:retries|attempts|tries)$/i;
+const RETRY_COUNTER_NAME_RE = /^(?:attempt|attempts|try|tries|tryCount|retry|retries|retryCount|n|i|k|count|step|pass|round|iter|iteration)$/i;
 
 const GIT_SUBCOMMANDS = new Set([
   'cat-file', 'show', 'log', 'rev-parse', 'rev-list', 'diff', 'diff-tree', 'diff-index', 'diff-files',
@@ -239,6 +291,43 @@ const GIT_STDIN_BATCH_SUBCMDS = new Set(['check-ignore', 'rev-list', 'update-ref
 const normPath = (p: string): string => p.replace(/\\/g, '/').replace(/^\.\//, '');
 const nonWsLen = (s: string): number => s.replace(/\s+/g, '').length;
 
+/** Sanitize and bound AST-derived display strings to block newline injection and output amplification. */
+function sanitizeDisplay(raw: string, maxLen: number): string {
+  const clean = raw.replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
+  if (clean.length <= maxLen) return clean;
+  return maxLen > 3 ? `${clean.slice(0, maxLen - 3)}...` : clean.slice(0, maxLen);
+}
+
+/** Reject absolute paths, Windows drive prefixes, NUL bytes, and dot/parent traversal segments. */
+export function isSafeRepoRelativePath(rawPath: string): boolean {
+  if (!rawPath || rawPath.includes('\0')) return false;
+  const p = rawPath.replace(/\\/g, '/');
+  if (p.startsWith('/') || /^[A-Za-z]:/.test(p)) return false;
+  const stripped = p.startsWith('./') ? p.slice(2) : p;
+  if (!stripped) return false;
+  for (const seg of stripped.split('/')) {
+    if (!seg || seg === '.' || seg === '..') return false;
+  }
+  return true;
+}
+
+/** Whether a path without a file extension could be an executable JS/TS shebang CLI script (e.g. bin/*). */
+export function isExtensionlessScriptCandidate(filePath: string): boolean {
+  const p = normPath(filePath);
+  const base = path.posix.basename(p);
+  return !!base && !base.includes('.') && !NON_SCRIPT_BASENAMES.has(base);
+}
+
+/** Whether source begins with a bun/node/tsx/ts-node/deno shebang line. */
+export function hasJsTsShebang(source: string): boolean {
+  return JS_TS_SHEBANG_RE.test(source.slice(0, 256));
+}
+
+/** Whether a file should be scanned as JS/TS (either by extension or by bun/node/deno shebang on an extensionless script). */
+export function isSubprocessLoopScannableFile(filePath: string, source: string): boolean {
+  return JS_EXT_RE.test(filePath) || (isExtensionlessScriptCandidate(filePath) && hasJsTsShebang(source));
+}
+
 /** Whether a file path is a test file or fixture directory excluded from subprocess-loop warnings. */
 export function isSubprocessLoopExcludedPath(filePath: string): boolean {
   const p = normPath(filePath);
@@ -246,7 +335,7 @@ export function isSubprocessLoopExcludedPath(filePath: string): boolean {
 }
 
 function unquoteGitPath(raw: string): string {
-  if (!raw.startsWith('"')) return raw.replace(/\t$/, '');
+  if (!raw.startsWith('"')) return raw.replace(/\t.*$/, '');
   const bytes: number[] = [];
   const chars = Array.from(raw);
   const esc: Record<string, number> = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11, '"': 34, '\\': 92 };
@@ -273,20 +362,21 @@ function stripDiffPrefix(line: string, prefix: 'a/' | 'b/'): string {
 
 function parseDiffAddedLines(raw: string): Map<string, { path: string; oldPath?: string; binary?: boolean; addedLines: Set<number> }> {
   const out = new Map<string, { path: string; oldPath?: string; binary?: boolean; addedLines: Set<number> }>();
-  let oldPath = '', newPath = '', newLine = 0, inHunk = false;
+  let oldPath = '', newPath = '', newLine = 0, oldRem = 0, newRem = 0, inHunk = false;
   let cur: { path: string; oldPath?: string; binary?: boolean; addedLines: Set<number> } | null = null;
   const ensure = () => {
     const key = newPath || oldPath;
     if (!key) return null;
     const entry = out.get(key) ?? { path: key, ...(oldPath && oldPath !== key ? { oldPath } : {}), addedLines: new Set<number>() };
+    if (oldPath && oldPath !== key && !entry.oldPath) entry.oldPath = oldPath;
     out.set(key, entry);
     return entry;
   };
   for (const rawLine of raw.split(/\r?\n/)) {
     const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
-    if (line.startsWith('diff --git ')) { oldPath = ''; newPath = ''; cur = null; inHunk = false; continue; }
-    if (line.startsWith('rename from ')) { oldPath = normPath(unquoteGitPath(line.slice(12))); continue; }
-    if (line.startsWith('rename to ')) { newPath = normPath(unquoteGitPath(line.slice(10))); continue; }
+    if (line.startsWith('diff --git ')) { oldPath = ''; newPath = ''; cur = null; inHunk = false; oldRem = 0; newRem = 0; continue; }
+    if (!inHunk && line.startsWith('rename from ')) { oldPath = normPath(unquoteGitPath(line.slice(12))); continue; }
+    if (!inHunk && line.startsWith('rename to ')) { newPath = normPath(unquoteGitPath(line.slice(10))); cur = ensure(); continue; }
     if (!inHunk && line.startsWith('Binary files ') && line.endsWith(' differ')) {
       const m = /^Binary files (.+) and (.+) differ$/.exec(line);
       if (m) {
@@ -299,21 +389,37 @@ function parseDiffAddedLines(raw: string): Map<string, { path: string; oldPath?:
     }
     if (!inHunk && line.startsWith('--- ')) { oldPath = normPath(stripDiffPrefix(line, 'a/')); continue; }
     if (!inHunk && line.startsWith('+++ ')) { newPath = normPath(stripDiffPrefix(line, 'b/')); cur = ensure(); continue; }
-    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
-    if (hunk) { newLine = Number(hunk[2]); inHunk = true; cur = cur ?? ensure(); continue; }
+    const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (hunk) {
+      oldRem = hunk[2] !== undefined ? Number(hunk[2]) : 1;
+      newLine = Number(hunk[3]);
+      newRem = hunk[4] !== undefined ? Number(hunk[4]) : 1;
+      inHunk = oldRem > 0 || newRem > 0;
+      cur = cur ?? ensure();
+      continue;
+    }
     if (!inHunk || !cur) continue;
-    if (line.startsWith('+')) cur.addedLines.add(newLine++);
-    else if (line.startsWith(' ')) newLine++;
-    else if (!line.startsWith('-') && !line.startsWith('\\ ')) inHunk = false;
+    if (line.startsWith('+')) { cur.addedLines.add(newLine++); if (newRem > 0) newRem--; }
+    else if (line.startsWith('-')) { if (oldRem > 0) oldRem--; }
+    else if (line.startsWith(' ') || line === '') { newLine++; if (oldRem > 0) oldRem--; if (newRem > 0) newRem--; }
+    else if (!line.startsWith('\\ ')) { inHunk = false; continue; }
+    if (oldRem <= 0 && newRem <= 0) inHunk = false;
   }
   return out;
 }
 
 function parseJsTs(filePath: string, source: string): { program: AstNode; comments: CommentToken[] } | null {
-  const base: ParserPlugin[] = TSX_EXT_RE.test(filePath) ? ['typescript', 'jsx'] : TS_ONLY_EXT_RE.test(filePath) ? ['typescript'] : ['jsx'];
-  for (const plugins of [[...base, 'decorators-legacy'], [...base, 'decorators', 'decoratorAutoAccessors']] as ParserPlugin[][]) {
+  const parseFn = loadBabelParser();
+  if (!parseFn) return null;
+  const isShebang = !JS_EXT_RE.test(filePath);
+  const pluginSets: string[][] = TSX_EXT_RE.test(filePath)
+    ? [['typescript', 'jsx', 'decorators-legacy'], ['typescript', 'jsx', 'decorators', 'decoratorAutoAccessors']]
+    : (TS_ONLY_EXT_RE.test(filePath) || isShebang)
+      ? [['typescript', 'decorators-legacy'], ['typescript', 'decorators', 'decoratorAutoAccessors'], ['typescript', 'jsx', 'decorators-legacy']]
+      : [['jsx', 'decorators-legacy'], ['jsx', 'decorators', 'decoratorAutoAccessors']];
+  for (const plugins of pluginSets) {
     try {
-      const ast = babelParse(source, {
+      const ast = parseFn(source, {
         sourceType: 'unambiguous',
         allowAwaitOutsideFunction: true,
         allowReturnOutsideFunction: true,
@@ -322,15 +428,16 @@ function parseJsTs(filePath: string, source: string): { program: AstNode; commen
         errorRecovery: false,
         plugins,
       });
-      return { program: ast.program as unknown as AstNode, comments: (ast.comments ?? []) as unknown as CommentToken[] };
-    } catch { /* retry with alternate decorator plugin */ }
+      return { program: ast.program as AstNode, comments: (ast.comments ?? []) as CommentToken[] };
+    } catch { /* retry next plugin set */ }
   }
   return null;
 }
 
 function unwrap(node: unknown): AstNode | null {
   let cur = node && typeof node === 'object' ? (node as AstNode) : null;
-  while (cur && UNWRAP_TYPES.has(cur.type)) {
+  let steps = 0;
+  while (cur && UNWRAP_TYPES.has(cur.type) && steps++ < 32) {
     cur = cur.expression && typeof cur.expression === 'object' ? (cur.expression as AstNode) : null;
   }
   return cur;
@@ -344,9 +451,9 @@ function idName(node: unknown): string | null {
 function propKeyName(key: unknown, computed: boolean): string | null {
   const n = key && typeof key === 'object' ? (key as AstNode) : null;
   if (!n || computed) return null;
-  if (n.type === 'Identifier' && typeof n.name === 'string') return n.name;
-  if (n.type === 'StringLiteral' && typeof n.value === 'string') return n.value;
-  if (n.type === 'PrivateName') return idName(n.id) ? `#${idName(n.id)}` : null;
+  if (n.type === 'Identifier' && typeof n.name === 'string') return sanitizeDisplay(n.name, 80);
+  if (n.type === 'StringLiteral' && typeof n.value === 'string') return sanitizeDisplay(n.value, 80);
+  if (n.type === 'PrivateName') return idName(n.id) ? `#${sanitizeDisplay(idName(n.id)!, 79)}` : null;
   return null;
 }
 
@@ -354,13 +461,9 @@ function stringLiteralValue(node: unknown): string | null {
   const n = unwrap(node);
   if (!n) return null;
   if (n.type === 'StringLiteral' && typeof n.value === 'string') return n.value;
-  if (n.type === 'TemplateLiteral') {
-    const quasis = Array.isArray(n.quasis) ? (n.quasis as AstNode[]) : [];
-    const exprs = Array.isArray(n.expressions) ? (n.expressions as AstNode[]) : [];
-    if (exprs.length === 0 && quasis.length === 1) {
-      const v = quasis[0]?.value as { cooked?: string; raw?: string } | undefined;
-      return v?.cooked ?? v?.raw ?? null;
-    }
+  if (n.type === 'TemplateLiteral' && Array.isArray(n.expressions) && n.expressions.length === 0 && Array.isArray(n.quasis) && n.quasis.length === 1) {
+    const q = n.quasis[0] as { value?: { cooked?: string | null; raw?: string } };
+    return q.value?.cooked ?? q.value?.raw ?? null;
   }
   return null;
 }
@@ -369,17 +472,31 @@ function templateHeadTokens(node: unknown): string[] {
   const n = unwrap(node);
   if (!n) return [];
   if (n.type === 'StringLiteral' && typeof n.value === 'string') return n.value.trim().split(/\s+/).filter(Boolean).slice(0, 6);
-  if (n.type === 'TemplateLiteral') {
-    const q0 = (Array.isArray(n.quasis) ? (n.quasis as AstNode[])[0] : undefined)?.value as { cooked?: string; raw?: string } | undefined;
+  if (n.type === 'TemplateLiteral' && Array.isArray(n.quasis) && n.quasis.length > 0) {
+    const q0 = (n.quasis[0] as { value?: { cooked?: string | null; raw?: string } }).value;
     return (q0?.cooked ?? q0?.raw ?? '').trim().split(/\s+/).filter(Boolean).slice(0, 6);
   }
   return [];
 }
 
+function nodeSpan(node: AstNode | null | undefined): LineSpan {
+  const s = node?.loc?.start.line ?? 1;
+  const e = node?.loc?.end.line ?? s;
+  return { start: s, end: Math.max(s, e) };
+}
+
+function loopHeaderSpan(loopNode: AstNode): LineSpan {
+  const start = loopNode.loc?.start.line ?? 1;
+  const body = loopNode.body as AstNode | undefined;
+  const bodyStart = body?.loc?.start.line;
+  const end = bodyStart && bodyStart >= start ? bodyStart : start;
+  return { start, end };
+}
+
 function lookupDef(scope: Scope | null, name: string): LocalDef | null {
   for (let cur = scope; cur; cur = cur.parent) {
-    const hit = cur.defs.get(name);
-    if (hit) return hit;
+    const found = cur.defs.get(name);
+    if (found) return found;
   }
   return null;
 }
@@ -391,35 +508,59 @@ function isPromiseAggVar(scope: Scope | null, name: string): boolean {
   return false;
 }
 
-function numericLiteralValue(node: unknown, scope: Scope): number | null {
+function numericLiteralValue(node: unknown, scope: Scope, depth = 0): number | null {
+  if (depth > 8) return null;
   const n = unwrap(node);
   if (!n) return null;
   if (n.type === 'NumericLiteral' && typeof n.value === 'number') return n.value;
-  if (n.type === 'UnaryExpression' && n.operator === '-') {
-    const inner = numericLiteralValue(n.argument, scope);
-    return inner === null ? null : -inner;
+  if (n.type === 'UnaryExpression' && n.operator === '-' && typeof (unwrap(n.argument)?.value) === 'number') {
+    return -(unwrap(n.argument)!.value as number);
   }
   if (n.type === 'Identifier' && typeof n.name === 'string') {
     const def = lookupDef(scope, n.name);
-    if (def?.kind === 'small-number' && typeof def.numValue === 'number') return def.numValue;
+    return def?.kind === 'small-number' && typeof def.numValue === 'number' ? def.numValue : null;
+  }
+  if (n.type === 'ConditionalExpression') {
+    const c = numericLiteralValue(n.consequent, scope, depth + 1);
+    const a = numericLiteralValue(n.alternate, scope, depth + 1);
+    if (c !== null && a !== null) return Math.max(c, a);
+  }
+  if (n.type === 'CallExpression') {
+    const c = unwrap(n.callee);
+    if (c?.type === 'MemberExpression' && idName(c.object) === 'Math' && propKeyName(c.property, Boolean(c.computed)) === 'min') {
+      const vals = (Array.isArray(n.arguments) ? (n.arguments as AstNode[]) : [])
+        .map(a => numericLiteralValue(a, scope, depth + 1))
+        .filter((v): v is number => v !== null && v >= 0);
+      if (vals.length > 0) return Math.min(...vals);
+    }
+  }
+  if (n.type === 'MemberExpression' && !n.computed && propKeyName(n.property, false) === 'length') {
+    const obj = unwrap(n.object);
+    if (obj?.type === 'ArrayExpression' && Array.isArray(obj.elements)) return obj.elements.length;
   }
   return null;
 }
 
 function typeAnnotationName(idNode: AstNode | null | undefined): string | null {
-  const ann = (idNode?.typeAnnotation as AstNode | undefined)?.typeAnnotation as AstNode | undefined;
-  if (!ann || ann.type !== 'TSTypeReference') return null;
-  const tn = ann.typeName as AstNode | undefined;
+  const ta = (idNode?.typeAnnotation as AstNode | undefined)?.typeAnnotation as AstNode | undefined;
+  if (!ta || ta.type !== 'TSTypeReference') return null;
+  const tn = ta.typeName as AstNode | undefined;
   if (tn?.type === 'Identifier' && typeof tn.name === 'string') return tn.name;
   return tn?.type === 'TSQualifiedName' ? idName(tn.right) : null;
 }
 
 const isSpawnSyncLocalModule = (spec: string): boolean => /(?:^|\/)(?:spawn|spawn[-_]sync|child[-_]process)(?:\.[cm]?[jt]s)?$/i.test(spec);
 
+function isRequireCall(init: AstNode | null): string | null {
+  if (!init || init.type !== 'CallExpression' || idName(init.callee) !== 'require') return null;
+  return stringLiteralValue(Array.isArray(init.arguments) ? init.arguments[0] : null);
+}
+
 function analyzeImports(program: AstNode): FileImports {
   const res: FileImports = {
-    cpNamespaces: new Set(), subprocessImports: new Map(), nonSubprocessImports: new Set(),
-    promisifyNames: new Set(), utilNamespaces: new Set(), hasChildProcessMention: false, hasAnyImport: false,
+    cpNamespaces: new Set(), subprocessImports: new Map(), poolHelperImports: new Map(),
+    nonSubprocessImports: new Set(), promisifyNames: new Set(), utilNamespaces: new Set(),
+    hasChildProcessMention: false, hasAnyImport: false,
   };
   const registerNamed = (src: string, imported: string, local: string) => {
     const isCp = src === 'node:child_process' || src === 'child_process';
@@ -429,56 +570,68 @@ function analyzeImports(program: AstNode): FileImports {
     } else if (src === 'cross-spawn' && (imported === 'sync' || imported === 'spawn')) {
       res.subprocessImports.set(local, { sink: `cross-spawn.${imported}`, isAsync: imported !== 'sync' });
     } else if (src === 'execa' && (EXECA_SYNC.has(imported) || EXECA_ASYNC.has(imported))) {
-      res.subprocessImports.set(local, { sink: imported, isAsync: EXECA_ASYNC.has(imported) });
+      res.subprocessImports.set(local, { sink: imported === '$' ? 'execa.$' : imported, isAsync: EXECA_ASYNC.has(imported) });
+    } else if (src === 'tinyexec' && TINYEXEC_METHODS.has(imported)) {
+      res.subprocessImports.set(local, { sink: `tinyexec.${imported}`, isAsync: true });
+    } else if ((src === 'zx' || src === 'zx/core') && imported === '$') {
+      res.subprocessImports.set(local, { sink: 'zx.$', isAsync: true });
+    } else if (src === 'shelljs' && imported === 'exec') {
+      res.subprocessImports.set(local, { sink: 'shelljs.exec', isAsync: false });
     } else if (src === 'bun' && imported === '$') {
       res.subprocessImports.set(local, { sink: 'Bun.$', isAsync: true });
     } else if ((src === 'node:util' || src === 'util') && imported === 'promisify') {
       res.promisifyNames.add(local);
+    } else if (src === 'p-map' && imported === 'pMap') {
+      res.poolHelperImports.set(local, { cbIndex: 1, kind: 'worker-pool' });
     } else {
       res.nonSubprocessImports.add(local);
     }
   };
+  const registerDefault = (src: string, local: string) => {
+    if (src === 'node:child_process' || src === 'child_process') res.cpNamespaces.add(local);
+    else if (src === 'cross-spawn') res.subprocessImports.set(local, { sink: 'cross-spawn', isAsync: true });
+    else if (src === 'execa') res.subprocessImports.set(local, { sink: 'execa', isAsync: true });
+    else if (src === 'tinyexec') res.subprocessImports.set(local, { sink: 'tinyexec.x', isAsync: true });
+    else if (src === 'nano-spawn') res.subprocessImports.set(local, { sink: 'nano-spawn', isAsync: true });
+    else if (src === 'shelljs') res.cpNamespaces.add(local);
+    else if (src === 'p-map') res.poolHelperImports.set(local, { cbIndex: 1, kind: 'worker-pool' });
+    else if (src === 'tiny-async-pool' || src === 'async-pool') res.poolHelperImports.set(local, { cbIndex: 2, kind: 'worker-pool' });
+    else if (src === 'node:util' || src === 'util') res.utilNamespaces.add(local);
+    else res.nonSubprocessImports.add(local);
+  };
+  const isSpawnPkg = (src: string) =>
+    src === 'node:child_process' || src === 'child_process' || src === 'cross-spawn' || src === 'execa'
+    || src === 'tinyexec' || src === 'zx' || src === 'zx/core' || src === 'nano-spawn' || src === 'shelljs'
+    || isSpawnSyncLocalModule(src);
+
   for (const stmt of Array.isArray(program.body) ? (program.body as AstNode[]) : []) {
     if (stmt.type === 'ImportDeclaration') {
       res.hasAnyImport = true;
       const src = stringLiteralValue(stmt.source);
       if (!src) continue;
-      if (src === 'node:child_process' || src === 'child_process' || src === 'cross-spawn' || src === 'execa' || isSpawnSyncLocalModule(src)) {
-        res.hasChildProcessMention = true;
-      }
+      if (isSpawnPkg(src)) res.hasChildProcessMention = true;
       if (stmt.importKind === 'type') continue;
       for (const sp of Array.isArray(stmt.specifiers) ? (stmt.specifiers as AstNode[]) : []) {
         const local = idName(sp.local);
         if (!local || sp.importKind === 'type') continue;
         if (sp.type === 'ImportNamespaceSpecifier') {
-          if (src === 'node:child_process' || src === 'child_process') res.cpNamespaces.add(local);
+          if (src === 'node:child_process' || src === 'child_process' || src === 'shelljs') res.cpNamespaces.add(local);
           else if (src === 'node:util' || src === 'util') res.utilNamespaces.add(local);
         } else if (sp.type === 'ImportDefaultSpecifier') {
-          if (src === 'node:child_process' || src === 'child_process') res.cpNamespaces.add(local);
-          else if (src === 'cross-spawn') res.subprocessImports.set(local, { sink: 'cross-spawn', isAsync: true });
-          else if (src === 'execa') res.subprocessImports.set(local, { sink: 'execa', isAsync: true });
-          else if (src === 'node:util' || src === 'util') res.utilNamespaces.add(local);
-          else res.nonSubprocessImports.add(local);
+          registerDefault(src, local);
         } else if (sp.type === 'ImportSpecifier') {
           registerNamed(src, idName(sp.imported) ?? stringLiteralValue(sp.imported) ?? local, local);
         }
       }
     } else if (stmt.type === 'VariableDeclaration') {
       for (const d of Array.isArray(stmt.declarations) ? (stmt.declarations as AstNode[]) : []) {
-        const init = unwrap(d.init);
-        if (!init || init.type !== 'CallExpression' || idName(init.callee) !== 'require') continue;
-        const src = stringLiteralValue(Array.isArray(init.arguments) ? init.arguments[0] : null);
+        const src = isRequireCall(unwrap(d.init));
         if (!src) continue;
         res.hasAnyImport = true;
-        if (src === 'node:child_process' || src === 'child_process' || src === 'cross-spawn' || src === 'execa' || isSpawnSyncLocalModule(src)) {
-          res.hasChildProcessMention = true;
-        }
+        if (isSpawnPkg(src)) res.hasChildProcessMention = true;
         const target = d.id as AstNode | undefined;
-        if (target?.type === 'Identifier' && typeof target.name === 'string') {
-          if (src === 'node:child_process' || src === 'child_process') res.cpNamespaces.add(target.name);
-          else if (src === 'cross-spawn') res.subprocessImports.set(target.name, { sink: 'cross-spawn', isAsync: true });
-          else if (src === 'node:util' || src === 'util') res.utilNamespaces.add(target.name);
-        } else if (target?.type === 'ObjectPattern' && Array.isArray(target.properties)) {
+        if (target?.type === 'Identifier' && typeof target.name === 'string') registerDefault(src, target.name);
+        else if (target?.type === 'ObjectPattern' && Array.isArray(target.properties)) {
           for (const p of target.properties as AstNode[]) {
             if (p.type !== 'ObjectProperty') continue;
             const imp = propKeyName(p.key, Boolean(p.computed)), loc = idName(p.value);
@@ -494,54 +647,49 @@ function analyzeImports(program: AstNode): FileImports {
 function isSmallLiteralObjectExpr(node: unknown, scope: Scope): boolean {
   const n = unwrap(node);
   if (!n) return false;
-  if (n.type === 'ObjectExpression') {
-    const props = Array.isArray(n.properties) ? (n.properties as AstNode[]) : [];
-    return props.length <= SMALL_FIXED_MAX && !props.some(p => p.type === 'SpreadElement');
+  if (n.type === 'ObjectExpression' && Array.isArray(n.properties)) {
+    return n.properties.length <= SMALL_FIXED_MAX && (n.properties as AstNode[]).every(p => p.type !== 'SpreadElement');
   }
-  return n.type === 'Identifier' && typeof n.name === 'string' && lookupDef(scope, n.name)?.kind === 'small-object';
+  const name = idName(n);
+  return !!name && lookupDef(scope, name)?.kind === 'small-object';
 }
 
 function isSmallLiteralArrayExpr(node: unknown, scope: Scope): boolean {
   const n = unwrap(node);
   if (!n) return false;
-  if (n.type === 'ArrayExpression') {
-    const els = Array.isArray(n.elements) ? (n.elements as Array<AstNode | null>) : [];
-    return els.length <= SMALL_FIXED_MAX && !els.some(e => e?.type === 'SpreadElement');
-  }
-  if (n.type === 'ConditionalExpression') {
-    return isSmallLiteralArrayExpr(n.consequent, scope) && isSmallLiteralArrayExpr(n.alternate, scope);
-  }
-  if (n.type === 'CallExpression' || n.type === 'OptionalCallExpression') {
-    const callee = unwrap(n.callee);
-    const args = Array.isArray(n.arguments) ? (n.arguments as AstNode[]) : [];
-    if (callee?.type === 'MemberExpression') {
-      const objName = idName(callee.object), prop = propKeyName(callee.property, Boolean(callee.computed));
-      if (objName === 'Object' && prop === 'freeze' && args.length >= 1) return isSmallLiteralArrayExpr(args[0], scope);
-      if (objName === 'Object' && (prop === 'keys' || prop === 'values' || prop === 'entries') && args.length >= 1) {
-        return isSmallLiteralObjectExpr(args[0], scope);
-      }
-      if (prop === 'slice' && args.length === 2) {
-        const a = numericLiteralValue(args[0], scope), b = numericLiteralValue(args[1], scope);
-        if (a !== null && b !== null && a >= 0 && b >= a && b - a <= SMALL_FIXED_MAX) return true;
-      }
-      if (prop === 'filter' || prop === 'map' || prop === 'reverse' || prop === 'sort') return isSmallLiteralArrayExpr(callee.object, scope);
-    }
+  if (n.type === 'ArrayExpression' && Array.isArray(n.elements)) {
+    return n.elements.length <= SMALL_FIXED_MAX && (n.elements as AstNode[]).every(e => e && e.type !== 'SpreadElement');
   }
   if (n.type === 'NewExpression' && idName(n.callee) === 'Set') {
-    const args = Array.isArray(n.arguments) ? (n.arguments as AstNode[]) : [];
-    return args.length === 0 || isSmallLiteralArrayExpr(args[0], scope);
+    const a0 = Array.isArray(n.arguments) ? n.arguments[0] : null;
+    return isSmallLiteralArrayExpr(a0, scope);
   }
-  return n.type === 'Identifier' && typeof n.name === 'string' && lookupDef(scope, n.name)?.kind === 'small-array';
+  if (n.type === 'CallExpression') {
+    const c = unwrap(n.callee);
+    const args = Array.isArray(n.arguments) ? (n.arguments as AstNode[]) : [];
+    if (c?.type === 'MemberExpression' && idName(c.object) === 'Object'
+      && /^(?:keys|values|entries)$/.test(propKeyName(c.property, Boolean(c.computed)) ?? '') && args.length >= 1) {
+      return isSmallLiteralObjectExpr(args[0], scope);
+    }
+    if (c?.type === 'MemberExpression' && propKeyName(c.property, Boolean(c.computed)) === 'slice' && args.length >= 1) {
+      const a0 = numericLiteralValue(args[0], scope);
+      const a1 = args[1] !== undefined ? numericLiteralValue(args[1], scope) : null;
+      if (a0 !== null && a1 !== null && a1 >= a0 && a1 - a0 <= SMALL_FIXED_MAX) return true;
+      if (a0 !== null && a1 === null && a0 < 0 && -a0 <= SMALL_FIXED_MAX) return true;
+    }
+  }
+  const name = idName(n);
+  return !!name && lookupDef(scope, name)?.kind === 'small-array';
 }
 
 function extractReturnedFunction(fnNode: AstNode): AstNode | undefined {
-  const body = unwrap(fnNode.body);
+  const body = fnNode.body as AstNode | undefined;
   if (!body) return undefined;
   if (body.type === 'ArrowFunctionExpression' || body.type === 'FunctionExpression') return body;
   if (body.type === 'BlockStatement' && Array.isArray(body.body)) {
-    for (const stmt of body.body as AstNode[]) {
-      if (stmt.type === 'ReturnStatement') {
-        const arg = unwrap(stmt.argument);
+    for (const st of body.body as AstNode[]) {
+      if (st.type === 'ReturnStatement') {
+        const arg = unwrap(st.argument);
         if (arg && (arg.type === 'ArrowFunctionExpression' || arg.type === 'FunctionExpression')) return arg;
       }
     }
@@ -591,8 +739,8 @@ function collectPromiseAggVars(stmts: AstNode[]): Set<string> {
       const c = unwrap(n.callee);
       if (c?.type === 'MemberExpression' && idName(c.object) === 'Promise' && PROMISE_AGG_METHODS.has(propKeyName(c.property, Boolean(c.computed)) ?? '')) {
         for (const a of Array.isArray(n.arguments) ? (n.arguments as AstNode[]) : []) {
-          const nm = idName(a);
-          if (nm) vars.add(nm);
+          const id = idName(a);
+          if (id) vars.add(id);
         }
       }
     }
@@ -605,9 +753,11 @@ function collectPromiseAggVars(stmts: AstNode[]): Set<string> {
   return vars;
 }
 
-function collectScopeDefs(stmts: AstNode[], scope: Scope, imports: FileImports): void {
-  const pVars = collectPromiseAggVars(stmts);
-  if (pVars.size > 0) scope.promiseAggVars = pVars;
+function collectScopeDefs(stmts: AstNode[], scope: Scope, imports: FileImports, scanPromiseAgg = false): void {
+  if (scanPromiseAgg) {
+    const pVars = collectPromiseAggVars(stmts);
+    if (pVars.size > 0) scope.promiseAggVars = pVars;
+  }
   for (const raw of stmts) {
     const stmt = (raw.type === 'ExportNamedDeclaration' || raw.type === 'ExportDefaultDeclaration') && raw.declaration
       ? (raw.declaration as AstNode) : raw;
@@ -636,9 +786,20 @@ function collectScopeDefs(stmts: AstNode[], scope: Scope, imports: FileImports):
     if (stmt.type !== 'VariableDeclaration') continue;
     const isConst = stmt.kind === 'const';
     for (const d of Array.isArray(stmt.declarations) ? (stmt.declarations as AstNode[]) : []) {
+      const init = unwrap(d.init);
+      if (isRequireCall(init)) continue;
+      if (d.id && (d.id as AstNode).type === 'ObjectPattern' && init) {
+        for (const p of Array.isArray((d.id as AstNode).properties) ? ((d.id as AstNode).properties as AstNode[]) : []) {
+          if (p.type !== 'ObjectProperty') continue;
+          const prop = propKeyName(p.key, Boolean(p.computed)), loc = idName(p.value);
+          if (prop && loc) {
+            scope.defs.set(loc, { kind: 'alias', name: loc, aliasTarget: { type: 'MemberExpression', object: init, property: { type: 'Identifier', name: prop }, computed: false }, node: init, scope });
+          }
+        }
+        continue;
+      }
       const name = idName(d.id);
       if (!name) continue;
-      const init = unwrap(d.init);
       if (!init) { scope.defs.set(name, { kind: 'other', name, scope }); continue; }
       const callable = unwrapCallableInit(init);
       if (callable) { scope.defs.set(name, { kind: 'fn', name, node: callable, returnedFn: extractReturnedFunction(callable), scope }); continue; }
@@ -660,6 +821,9 @@ function collectScopeDefs(stmts: AstNode[], scope: Scope, imports: FileImports):
         const num = numericLiteralValue(init, scope);
         if (num !== null) { scope.defs.set(name, { kind: 'small-number', name, numValue: num, node: init, scope }); continue; }
       }
+      if (init.type === 'Identifier' || init.type === 'MemberExpression' || init.type === 'OptionalMemberExpression') {
+        scope.defs.set(name, { kind: 'alias', name, aliasTarget: init, node: init, scope }); continue;
+      }
       if (init.type === 'CallExpression' && idName(init.callee)) {
         scope.defs.set(name, { kind: 'factory-call', name, factoryName: idName(init.callee)!, node: init, scope }); continue;
       }
@@ -673,8 +837,6 @@ function collectScopeDefs(stmts: AstNode[], scope: Scope, imports: FileImports):
     }
   }
 }
-
-const RETRY_PARAM_RE = /^(?:max)?(?:retries|attempts|tries)$/i;
 
 function collectParamDefs(params: unknown, scope: Scope): void {
   if (!Array.isArray(params)) return;
@@ -691,41 +853,42 @@ function collectParamDefs(params: unknown, scope: Scope): void {
     } else if (p.type === 'ObjectPattern' && Array.isArray(p.properties)) {
       for (const prop of p.properties as AstNode[]) {
         if (prop.type !== 'ObjectProperty') continue;
-        const val = prop.value as AstNode | undefined;
-        const pDef = val?.type === 'AssignmentPattern' ? numericLiteralValue(val.right, scope) : null;
-        const target = val?.type === 'AssignmentPattern' ? (val.left as AstNode) : val;
-        const name = idName(target);
-        if (name) {
-          if (pDef !== null && pDef >= 0 && pDef <= SMALL_FIXED_MAX && RETRY_PARAM_RE.test(name)) {
-            scope.defs.set(name, { kind: 'small-number', name, numValue: pDef, scope });
-          } else {
-            scope.defs.set(name, { kind: 'param', name, typeName: typeAnnotationName(target) ?? undefined, scope });
-          }
+        const valNode = prop.value as AstNode | undefined;
+        const dVal = valNode?.type === 'AssignmentPattern' ? numericLiteralValue(valNode.right, scope) : null;
+        const target = valNode?.type === 'AssignmentPattern' ? (valNode.left as AstNode) : valNode;
+        const n = idName(target);
+        if (!n) continue;
+        if (dVal !== null && dVal >= 0 && dVal <= SMALL_FIXED_MAX && RETRY_PARAM_RE.test(n)) {
+          scope.defs.set(n, { kind: 'small-number', name: n, numValue: dVal, scope });
+        } else {
+          scope.defs.set(n, { kind: 'param', name: n, scope });
         }
       }
     }
   }
 }
 
-function createFunctionScope(fnNode: AstNode, parent: Scope, imports: FileImports): Scope {
+function createFunctionScope(fnNode: AstNode, parent: Scope, imports: FileImports, scanPromiseAgg = true): Scope {
   const scope: Scope = { parent, defs: new Map(), ownerClass: parent.ownerClass };
   collectParamDefs(fnNode.params, scope);
   const body = fnNode.body as AstNode | undefined;
-  if (body?.type === 'BlockStatement' && Array.isArray(body.body)) collectScopeDefs(body.body as AstNode[], scope, imports);
+  if (body?.type === 'BlockStatement' && Array.isArray(body.body)) collectScopeDefs(body.body as AstNode[], scope, imports, scanPromiseAgg);
   return scope;
 }
 
 function extractArrayStrings(arrNode: AstNode): { literals: string[]; hasSpread: boolean; spreadVarNames: string[] } {
   const literals: string[] = [], spreadVarNames: string[] = [];
   let hasSpread = false;
-  for (const el of Array.isArray(arrNode.elements) ? (arrNode.elements as Array<AstNode | null>) : []) {
+  for (const el of Array.isArray(arrNode.elements) ? (arrNode.elements as AstNode[]) : []) {
     if (!el) continue;
     if (el.type === 'SpreadElement') {
       hasSpread = true;
-      const arg = unwrap(el.argument), nm = idName(arg);
-      if (nm) spreadVarNames.push(nm);
-      else if (arg?.type === 'CallExpression' && (arg.callee as AstNode | undefined)?.type === 'MemberExpression') {
-        if (propKeyName((arg.callee as AstNode).property, Boolean((arg.callee as AstNode).computed)) === 'slice') spreadVarNames.push('slice');
+      const arg = unwrap(el.argument);
+      const name = idName(arg);
+      if (name) spreadVarNames.push(name);
+      else if (arg?.type === 'CallExpression' && arg.callee && (arg.callee as AstNode).type === 'MemberExpression') {
+        const prop = propKeyName((arg.callee as AstNode).property, Boolean((arg.callee as AstNode).computed));
+        if (prop === 'slice' || prop === 'map') spreadVarNames.push(prop);
       }
       continue;
     }
@@ -780,13 +943,21 @@ function argsHaveBatchFlag(bin: string | undefined, args: readonly string[]): bo
   return !!sub && GIT_STDIN_BATCH_SUBCMDS.has(sub) && args.includes('--stdin');
 }
 
+function formatArgsPreview(args: readonly string[]): string {
+  if (!args.length) return '...';
+  const shown = args.slice(0, 2).map(a => `'${sanitizeDisplay(a, 32)}'`).join(', ');
+  return sanitizeDisplay(`[${shown}, ...]`, 96);
+}
+
 function extractCommandFromCall(call: AstNode, sinkName: string, isAsyncSink: boolean): CommandEvidence {
   if (call.type === 'TaggedTemplateExpression') {
     const toks = templateHeadTokens(call.quasi);
-    const bin = toks[0], cmdArgs = toks.slice(1);
+    const bin = toks[0] ? sanitizeDisplay(toks[0], 40) : undefined;
+    const cmdArgs = toks.slice(1).map(a => sanitizeDisplay(a, 40));
+    const joined = sanitizeDisplay(toks.join(' '), 64);
     return {
       bin, args: cmdArgs,
-      rawCallee: `${sinkName}(${bin ? JSON.stringify(toks.join(' ')) : '...'})`,
+      rawCallee: `${sinkName}(${bin ? JSON.stringify(joined) : '...'})`,
       isBatch: argsHaveBatchFlag(bin, cmdArgs), hasChunkSpreadOrJoin: false, isAsyncSink: true,
     };
   }
@@ -811,7 +982,7 @@ function extractCommandFromCall(call: AstNode, sinkName: string, isAsyncSink: bo
       }
       if (hasStdinBatchJoin(arg0)) hasChunkSpreadOrJoin = true;
     }
-  } else if (/(?:^|\.)exec(?:Sync)?$|^execaCommand(?:Sync)?$/.test(sinkName)) {
+  } else if (/(?:^|\.)exec(?:Sync)?$|^execaCommand(?:Sync)?$|^shelljs\.exec$/.test(sinkName)) {
     const toks = templateHeadTokens(arg0);
     bin = toks[0]; cmdArgs = toks.slice(1);
     hasChunkSpreadOrJoin = hasStdinBatchJoin(arg1);
@@ -831,11 +1002,15 @@ function extractCommandFromCall(call: AstNode, sinkName: string, isAsyncSink: bo
     if (hasStdinBatchJoin(arg2) || hasStdinBatchJoin(arg1)) hasChunkSpreadOrJoin = true;
   }
 
-  const argPreview = cmdArgs.length ? `, [${cmdArgs.slice(0, 2).map(a => `'${a}'`).join(', ')}${cmdArgs.length > 2 ? ', ...' : ''}]` : '';
+  const safeBin = bin ? sanitizeDisplay(bin, 40) : undefined;
+  const safeArgs = cmdArgs.map(a => sanitizeDisplay(a, 40));
+  const argPreview = safeArgs.length
+    ? sanitizeDisplay(`, [${safeArgs.slice(0, 2).map(a => `'${a}'`).join(', ')}${safeArgs.length > 2 ? ', ...' : ''}]`, 96)
+    : '';
   return {
-    bin, args: cmdArgs,
-    rawCallee: bin ? `${sinkName}('${bin}'${argPreview})` : `${sinkName}(...)`,
-    isBatch: argsHaveBatchFlag(bin, cmdArgs), hasChunkSpreadOrJoin, isAsyncSink,
+    bin: safeBin, args: safeArgs,
+    rawCallee: safeBin ? `${sinkName}('${safeBin}'${argPreview})` : `${sinkName}(...)`,
+    isBatch: argsHaveBatchFlag(safeBin, safeArgs), hasChunkSpreadOrJoin, isAsyncSink,
   };
 }
 
@@ -848,17 +1023,18 @@ function extractCallerArgs(call: AstNode): { bin?: string; args: string[]; strin
     if (!u) continue;
     if (u.type === 'ArrayExpression') {
       const ext = extractArrayStrings(u);
-      args = ext.literals;
+      args = ext.literals.map(a => sanitizeDisplay(a, 40));
       if (ext.hasSpread && ext.spreadVarNames.some(v => v === 'slice' || /chunk|batch|group|files|paths|oids|blobs/i.test(v))) hasSpread = true;
     } else if (i === 0 && (u.type === 'StringLiteral' || u.type === 'TemplateLiteral')) {
-      const toks = templateHeadTokens(u);
+      const toks = templateHeadTokens(u).map(t => sanitizeDisplay(t, 40));
       if (toks.length) stringArgs.push(...toks);
       if (toks.length === 1 && !toks[0]!.startsWith('-')) bin = toks[0];
       else if (toks.length >= 2) { bin = toks[0]; if (!args.length) args = toks.slice(1); }
       else if (toks[0]?.startsWith('--batch') && !args.length) args = [toks[0]];
     } else if (u.type === 'StringLiteral' && typeof u.value === 'string') {
-      stringArgs.push(u.value);
-      if (u.value.startsWith('--batch') && !args.length) args = [u.value];
+      const sv = sanitizeDisplay(u.value, 40);
+      stringArgs.push(sv);
+      if (sv.startsWith('--batch') && !args.length) args = [sv];
     } else if (u.type === 'ObjectExpression' && hasStdinBatchJoin(u)) {
       hasJoin = true;
     } else if (exprContainsJoinOrSlice(u)) {
@@ -866,8 +1042,7 @@ function extractCallerArgs(call: AstNode): { bin?: string; args: string[]; strin
     }
   }
   const previewList = args.length ? args : stringArgs;
-  const argPreview = previewList.length ? `[${previewList.slice(0, 2).map(a => `'${a}'`).join(', ')}, ...]` : '...';
-  return { bin, args, stringArgs, hasSpread, hasJoin, argPreview };
+  return { bin, args, stringArgs, hasSpread, hasJoin, argPreview: formatArgsPreview(previewList) };
 }
 
 function mergeCommandEvidence(base: CommandEvidence, callerCall: AstNode): CommandEvidence {
@@ -883,12 +1058,26 @@ function mergeCommandEvidence(base: CommandEvidence, callerCall: AstNode): Comma
 }
 
 function matchDirectSink(call: AstNode, scope: Scope, imports: FileImports): SinkProof | null {
+  const span = nodeSpan(call);
   if (call.type === 'TaggedTemplateExpression') {
-    const tag = unwrap(call.tag), tName = idName(tag);
-    if ((tName && imports.subprocessImports.get(tName)?.sink === 'Bun.$')
-      || (tag?.type === 'MemberExpression' && idName(tag.object) === 'Bun' && propKeyName(tag.property, Boolean(tag.computed)) === '$')) {
+    const tag = unwrap(call.tag);
+    const tName = idName(tag);
+    if (tName && TAGGED_DOLLAR_SINKS.has(imports.subprocessImports.get(tName)?.sink ?? '')) {
+      const sink = imports.subprocessImports.get(tName)!.sink;
+      const cmd = extractCommandFromCall(call, sink, true);
+      return { sinkName: sink, steps: [cmd.rawCallee], cmd, sinkSpans: [span], wrapperFns: [] };
+    }
+    if (tag?.type === 'MemberExpression' && idName(tag.object) === 'Bun' && propKeyName(tag.property, Boolean(tag.computed)) === '$') {
       const cmd = extractCommandFromCall(call, 'Bun.$', true);
-      return { sinkName: 'Bun.$', steps: [cmd.rawCallee], cmd };
+      return { sinkName: 'Bun.$', steps: [cmd.rawCallee], cmd, sinkSpans: [span], wrapperFns: [] };
+    }
+    if (tag?.type === 'CallExpression') {
+      const innerName = idName(tag.callee);
+      const sink = innerName ? imports.subprocessImports.get(innerName)?.sink : undefined;
+      if (sink && TAGGED_DOLLAR_SINKS.has(sink)) {
+        const cmd = extractCommandFromCall(call, sink, true);
+        return { sinkName: sink, steps: [cmd.rawCallee], cmd, sinkSpans: [span], wrapperFns: [] };
+      }
     }
     return null;
   }
@@ -899,35 +1088,35 @@ function matchDirectSink(call: AstNode, scope: Scope, imports: FileImports): Sin
     if (!prop) return null;
     if (objName === 'Bun' && (prop === 'spawn' || prop === 'spawnSync')) {
       const cmd = extractCommandFromCall(call, `Bun.${prop}`, prop === 'spawn');
-      return { sinkName: `Bun.${prop}`, steps: [cmd.rawCallee], cmd };
+      return { sinkName: `Bun.${prop}`, steps: [cmd.rawCallee], cmd, sinkSpans: [span], wrapperFns: [] };
     }
     if (objName && (imports.cpNamespaces.has(objName) || objName === 'child_process' || objName === 'childProcess') && CP_METHODS.has(prop)) {
       const cmd = extractCommandFromCall(call, `${objName}.${prop}`, DIRECT_ASYNC_SINKS.has(prop));
-      return { sinkName: `${objName}.${prop}`, steps: [cmd.rawCallee], cmd };
+      return { sinkName: `${objName}.${prop}`, steps: [cmd.rawCallee], cmd, sinkSpans: [span], wrapperFns: [] };
     }
     if (objName && imports.subprocessImports.get(objName)?.sink === 'cross-spawn' && prop === 'sync') {
       const cmd = extractCommandFromCall(call, `${objName}.sync`, false);
-      return { sinkName: `${objName}.sync`, steps: [cmd.rawCallee], cmd };
+      return { sinkName: `${objName}.sync`, steps: [cmd.rawCallee], cmd, sinkSpans: [span], wrapperFns: [] };
     }
     if (prop === 'spawnSync' || prop === 'execFileSync' || prop === 'execSync' || prop === 'execFile') {
       if (objName && lookupDef(scope, objName)?.kind === 'class-or-obj') return null;
       const sinkName = objName ? `${objName}.${prop}` : prop;
       const cmd = extractCommandFromCall(call, sinkName, prop === 'execFile');
-      return { sinkName, steps: [cmd.rawCallee], cmd };
+      return { sinkName, steps: [cmd.rawCallee], cmd, sinkSpans: [span], wrapperFns: [] };
     }
     return null;
   }
   const name = idName(callee);
   if (!name || lookupDef(scope, name)) return null;
   const imp = imports.subprocessImports.get(name);
-  if (imp) { const cmd = extractCommandFromCall(call, imp.sink, imp.isAsync); return { sinkName: imp.sink, steps: [cmd.rawCallee], cmd }; }
+  if (imp) { const cmd = extractCommandFromCall(call, imp.sink, imp.isAsync); return { sinkName: imp.sink, steps: [cmd.rawCallee], cmd, sinkSpans: [span], wrapperFns: [] }; }
   if (DIRECT_SYNC_SINKS.has(name) || name === 'execFile') {
     const cmd = extractCommandFromCall(call, name, name === 'execFile');
-    return { sinkName: name, steps: [cmd.rawCallee], cmd };
+    return { sinkName: name, steps: [cmd.rawCallee], cmd, sinkSpans: [span], wrapperFns: [] };
   }
   if ((name === 'spawn' || name === 'exec') && !imports.nonSubprocessImports.has(name) && (imports.hasChildProcessMention || !imports.hasAnyImport)) {
     const cmd = extractCommandFromCall(call, name, true);
-    return { sinkName: name, steps: [cmd.rawCallee], cmd };
+    return { sinkName: name, steps: [cmd.rawCallee], cmd, sinkSpans: [span], wrapperFns: [] };
   }
   return null;
 }
@@ -953,91 +1142,181 @@ function matchInjectedCliRunner(call: AstNode, scope: Scope): SinkProof | null {
   const isGhRunner = GH_RUNNER_NAME_RE.test(runnerName) || (!!typeName && GH_TYPE_RE.test(typeName));
   if (!isGitRunner && !isGhRunner) return null;
   const caller = extractCallerArgs(call);
-  const cliArgs = caller.args.length ? caller.args : caller.stringArgs;
+  const cliArgs = caller.stringArgs.length && !caller.args.length
+    ? caller.stringArgs
+    : (caller.bin && ((isGitRunner && GIT_SUBCOMMANDS.has(caller.bin)) || (isGhRunner && GH_SUBCOMMANDS.has(caller.bin)))
+      ? [caller.bin, ...caller.args]
+      : (caller.args.length ? caller.args : caller.stringArgs));
   if (!cliArgs.length) return null;
   const bin = isGitRunner ? 'git' : 'gh';
   const sub = isGitRunner ? findGitSubcommand(cliArgs) : cliArgs.find(a => !a.startsWith('-')) ?? null;
   if (!sub || (isGitRunner && !GIT_SUBCOMMANDS.has(sub)) || (isGhRunner && !GH_SUBCOMMANDS.has(sub))) return null;
 
-  const label = `${displayCallee}(${caller.argPreview})`;
+  const label = sanitizeDisplay(`${displayCallee}(${formatArgsPreview(cliArgs)})`, 120);
   const cmd: CommandEvidence = {
     bin, args: cliArgs, rawCallee: label,
     isBatch: argsHaveBatchFlag(bin, cliArgs),
     hasChunkSpreadOrJoin: caller.hasSpread || caller.hasJoin,
     isAsyncSink: /async/i.test(runnerName),
   };
-  return { sinkName: label, steps: [label], cmd };
+  return { sinkName: label, steps: [label], cmd, sinkSpans: [nodeSpan(call)], wrapperFns: [] };
+}
+
+function isSuppressedLoopNode(n: AstNode, scope: Scope, parentStmts: AstNode[] | null): boolean {
+  if (n.type === 'ForOfStatement') return isSmallLiteralArrayExpr(n.right, scope);
+  if (n.type === 'ForInStatement') return isSmallLiteralObjectExpr(n.right, scope);
+  if (n.type === 'ForStatement') {
+    const cls = classifyForStatement(n, scope);
+    if (!cls.inputSized) return true;
+    return !isCollectionIterCond(unwrap(n.test)) && hasSmallRetryLoopGuard(n.body as AstNode | null, scope, n.init as AstNode | null, null, n);
+  }
+  if (n.type === 'WhileStatement' || n.type === 'DoWhileStatement') {
+    const test = unwrap(n.test);
+    return isSmallWhileCounter(test, scope, parentStmts, n)
+      || (!isCollectionIterCond(test) && hasSmallRetryLoopGuard(n.body as AstNode | null, scope, null, parentStmts, n));
+  }
+  return false;
+}
+
+function getWrapperMemo(ctx: WalkCtx, fnNode: AstNode, depth: number): { hit: boolean; value: SinkProof | null } {
+  const byDepth = ctx.wrapperMemo.get(fnNode);
+  if (byDepth && byDepth.has(depth)) return { hit: true, value: byDepth.get(depth) ?? null };
+  return { hit: false, value: null };
+}
+
+function setWrapperMemo(ctx: WalkCtx, fnNode: AstNode, depth: number, value: SinkProof | null): void {
+  let byDepth = ctx.wrapperMemo.get(fnNode);
+  if (!byDepth) { byDepth = new Map(); ctx.wrapperMemo.set(fnNode, byDepth); }
+  byDepth.set(depth, value);
 }
 
 function resolveFunctionWrapper(
-  fnNode: AstNode, fnScope: Scope, imports: FileImports,
-  memo: Map<AstNode, SinkProof | null>, visiting: Set<AstNode>, depth: number,
+  ctx: WalkCtx, fnNode: AstNode, parentScope: Scope, ownerClass: string | undefined,
+  visiting: Set<AstNode>, depth: number,
 ): SinkProof | null {
-  if (memo.has(fnNode)) return memo.get(fnNode) ?? null;
-  if (visiting.has(fnNode) || depth > MAX_WRAPPER_HOPS) return null;
+  if (depth > MAX_WRAPPER_HOPS) return null;
+  const cached = getWrapperMemo(ctx, fnNode, depth);
+  if (cached.hit) return cached.value;
+  if (visiting.has(fnNode) || ctx.steps >= MAX_WALK_STEPS) return null;
+
   visiting.add(fnNode);
+  const fnScope = createFunctionScope(fnNode, parentScope, ctx.imports, false);
+  if (ownerClass) fnScope.ownerClass = ownerClass;
   let found: SinkProof | null = null;
-  const walk = (node: unknown, scope: Scope): void => {
-    if (found || !node || typeof node !== 'object') return;
-    if (Array.isArray(node)) { for (const x of node) { walk(x, scope); if (found) return; } return; }
+
+  const walk = (node: unknown, scope: Scope, astDepth: number, stmts: AstNode[] | null): void => {
+    if (found || !node || typeof node !== 'object' || astDepth > MAX_AST_DEPTH || ++ctx.steps > MAX_WALK_STEPS) return;
+    if (Array.isArray(node)) { for (const x of node) { walk(x, scope, astDepth + 1, stmts); if (found) return; } return; }
     const n = node as AstNode;
-    if (n.type === 'FunctionDeclaration' || n.type === 'ClassDeclaration') return;
+    if (n.type === 'FunctionDeclaration' || n.type === 'ClassDeclaration' || n.type === 'ClassExpression'
+      || n.type === 'FunctionExpression' || n.type === 'ArrowFunctionExpression' || n.type === 'ObjectMethod') return;
     if (n.type === 'VariableDeclarator' && unwrapCallableInit(n.init as AstNode | null)) return;
+    if (n.type === 'ForOfStatement' || n.type === 'ForInStatement' || n.type === 'ForStatement'
+      || n.type === 'WhileStatement' || n.type === 'DoWhileStatement') {
+      if (isSuppressedLoopNode(n, scope, stmts)) return;
+    }
     if (n.type === 'BlockStatement' && n !== fnNode.body) {
       const child: Scope = { parent: scope, defs: new Map(), ownerClass: scope.ownerClass };
-      if (Array.isArray(n.body)) collectScopeDefs(n.body as AstNode[], child, imports);
-      for (const st of (n.body as AstNode[]) ?? []) { walk(st, child); if (found) return; }
+      const bodyStmts = Array.isArray(n.body) ? (n.body as AstNode[]) : [];
+      collectScopeDefs(bodyStmts, child, ctx.imports);
+      for (const st of bodyStmts) { walk(st, child, astDepth + 1, bodyStmts); if (found) return; }
+      return;
+    }
+    if (n.type === 'NewExpression' && idName(n.callee) === 'Promise') {
+      for (const a of Array.isArray(n.arguments) ? (n.arguments as AstNode[]) : []) {
+        const u = unwrap(a);
+        if (u && (u.type === 'ArrowFunctionExpression' || u.type === 'FunctionExpression')) {
+          walk(u.body, createFunctionScope(u, scope, ctx.imports), astDepth + 1, null);
+          if (found) return;
+        }
+      }
       return;
     }
     if (n.type === 'CallExpression' || n.type === 'OptionalCallExpression' || n.type === 'TaggedTemplateExpression') {
-      const resolved = resolveCallProof(n, scope, imports, memo, visiting, depth, true);
-      if (resolved) { found = resolved; return; }
+      const c = unwrap(n.callee);
+      if (c?.type === 'MemberExpression' && EVENT_LISTENER_METHODS.has(propKeyName(c.property, Boolean(c.computed)) ?? '')) return;
+      if (c?.type === 'MemberExpression' && ITER_METHODS.has(propKeyName(c.property, Boolean(c.computed)) ?? '')
+        && isSmallLiteralArrayExpr(c.object, scope)) return;
+      const line = n.loc?.start.line ?? 1;
+      const callWaiver = checkInlineWaiver(ctx.commentLines, line, line, null);
+      if (!callWaiver?.ok) {
+        const resolved = resolveCallProof(ctx, n, scope, visiting, depth, true);
+        if (resolved) { found = resolved; return; }
+      }
+      if (c && (c.type === 'ArrowFunctionExpression' || c.type === 'FunctionExpression')) {
+        walk(c.body, createFunctionScope(c, scope, ctx.imports), astDepth + 1, null);
+        if (found) return;
+      }
     }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'loc' || k === 'start' || k === 'end' || k === 'type' || k === 'params') continue;
-      if (v && typeof v === 'object') { walk(v, scope); if (found) return; }
+      if (v && typeof v === 'object') { walk(v, scope, astDepth + 1, stmts); if (found) return; }
     }
   };
-  walk(fnNode.body, fnScope);
+
+  const bodyStmts = (fnNode.body as AstNode | undefined)?.type === 'BlockStatement' && Array.isArray((fnNode.body as AstNode).body)
+    ? ((fnNode.body as AstNode).body as AstNode[]) : null;
+  walk(fnNode.body, fnScope, 0, bodyStmts);
   visiting.delete(fnNode);
-  if (depth === 1) memo.set(fnNode, found);
+  setWrapperMemo(ctx, fnNode, depth, found);
   return found;
 }
 
 function resolveDefToProof(
-  def: LocalDef, call: AstNode | null, imports: FileImports,
-  memo: Map<AstNode, SinkProof | null>, visiting: Set<AstNode>, depth: number,
+  ctx: WalkCtx, def: LocalDef, call: AstNode | null,
+  visiting: Set<AstNode>, depth: number, allowInjected: boolean,
 ): SinkProof | null {
   if (def.kind === 'promisify' && def.sinkName) {
     const cmd = call ? extractCommandFromCall(call, def.sinkName, true)
       : { args: [], rawCallee: `${def.sinkName}(...)`, isBatch: false, hasChunkSpreadOrJoin: false, isAsyncSink: true };
-    return { sinkName: def.sinkName, steps: [`${def.name}(...)`, cmd.rawCallee], cmd };
+    const spans = [...(def.node ? [nodeSpan(def.node)] : []), ...(call ? [nodeSpan(call)] : [])];
+    return { sinkName: def.sinkName, steps: [`${def.name}(...)`, cmd.rawCallee], cmd, sinkSpans: spans, wrapperFns: [] };
+  }
+  if (def.kind === 'alias' && def.aliasTarget && def.scope && depth < MAX_WRAPPER_HOPS) {
+    const synth: AstNode = call
+      ? { type: 'CallExpression', callee: def.aliasTarget, arguments: call.arguments ?? [], loc: call.loc }
+      : { type: 'CallExpression', callee: def.aliasTarget, arguments: [], loc: def.node?.loc };
+    return resolveCallProof(ctx, synth, def.scope, visiting, depth, allowInjected);
   }
   if (depth >= MAX_WRAPPER_HOPS) return null;
   if (def.kind === 'factory-call' && def.factoryName && def.scope) {
     const fDef = lookupDef(def.scope, def.factoryName);
     if (fDef?.kind === 'fn' && fDef.returnedFn && fDef.scope) {
-      const innerScope = createFunctionScope(fDef.returnedFn, createFunctionScope(fDef.node!, fDef.scope, imports), imports);
-      const inner = resolveFunctionWrapper(fDef.returnedFn, innerScope, imports, memo, visiting, depth + 1);
-      if (inner) return { sinkName: inner.sinkName, steps: [`${def.name}(...)`, ...inner.steps], cmd: call ? mergeCommandEvidence(inner.cmd, call) : inner.cmd };
+      const outerScope = createFunctionScope(fDef.node!, fDef.scope, ctx.imports);
+      const inner = resolveFunctionWrapper(ctx, fDef.returnedFn, outerScope, outerScope.ownerClass, visiting, depth + 1);
+      if (inner) {
+        return {
+          sinkName: inner.sinkName,
+          steps: [`${def.name}(...)`, ...inner.steps],
+          cmd: call ? mergeCommandEvidence(inner.cmd, call) : inner.cmd,
+          sinkSpans: inner.sinkSpans,
+          wrapperFns: [fDef.returnedFn, ...inner.wrapperFns],
+        };
+      }
     }
     return null;
   }
   if (def.kind === 'fn' && def.node && def.scope) {
-    const inner = resolveFunctionWrapper(def.node, createFunctionScope(def.node, def.scope, imports), imports, memo, visiting, depth + 1);
+    const inner = resolveFunctionWrapper(ctx, def.node, def.scope, def.scope.ownerClass, visiting, depth + 1);
     if (!inner) return null;
     const caller = call ? extractCallerArgs(call) : null;
-    const label = caller?.args.length ? `${def.name}(${caller.argPreview})` : `${def.name}(...)`;
-    return { sinkName: inner.sinkName, steps: [label, ...inner.steps], cmd: call ? mergeCommandEvidence(inner.cmd, call) : inner.cmd };
+    const label = caller && (caller.args.length || caller.stringArgs.length) ? `${def.name}(${caller.argPreview})` : `${def.name}(...)`;
+    return {
+      sinkName: inner.sinkName,
+      steps: [label, ...inner.steps],
+      cmd: call ? mergeCommandEvidence(inner.cmd, call) : inner.cmd,
+      sinkSpans: inner.sinkSpans,
+      wrapperFns: [def.node, ...inner.wrapperFns],
+    };
   }
   return null;
 }
 
 function resolveCallProof(
-  call: AstNode, scope: Scope, imports: FileImports,
-  memo: Map<AstNode, SinkProof | null>, visiting: Set<AstNode>, depth: number, allowInjected: boolean,
+  ctx: WalkCtx, call: AstNode, scope: Scope,
+  visiting: Set<AstNode>, depth: number, allowInjected: boolean,
 ): SinkProof | null {
-  const direct = matchDirectSink(call, scope, imports);
+  const direct = matchDirectSink(call, scope, ctx.imports);
   if (direct) return direct;
   if (call.type === 'TaggedTemplateExpression') return null;
   const callee = unwrap(call.callee);
@@ -1047,7 +1326,7 @@ function resolveCallProof(
     const def = lookupDef(scope, callee.name);
     if (def) {
       if (def.kind === 'param') return allowInjected ? matchInjectedCliRunner(call, scope) : null;
-      return resolveDefToProof(def, call, imports, memo, visiting, depth);
+      return resolveDefToProof(ctx, def, call, visiting, depth, allowInjected);
     }
     return allowInjected ? matchInjectedCliRunner(call, scope) : null;
   }
@@ -1058,23 +1337,171 @@ function resolveCallProof(
       const clsDef = lookupDef(scope, scope.ownerClass);
       const mNode = clsDef?.methods?.get(prop);
       if (mNode && clsDef?.scope) {
-        const fnScope = createFunctionScope(mNode, clsDef.scope, imports);
-        fnScope.ownerClass = scope.ownerClass;
-        const inner = resolveFunctionWrapper(mNode, fnScope, imports, memo, visiting, depth + 1);
-        return inner ? { sinkName: inner.sinkName, steps: [`this.${prop}(...)`, ...inner.steps], cmd: mergeCommandEvidence(inner.cmd, call) } : null;
+        const inner = resolveFunctionWrapper(ctx, mNode, clsDef.scope, scope.ownerClass, visiting, depth + 1);
+        return inner ? {
+          sinkName: inner.sinkName, steps: [`this.${prop}(...)`, ...inner.steps],
+          cmd: mergeCommandEvidence(inner.cmd, call), sinkSpans: inner.sinkSpans, wrapperFns: [mNode, ...inner.wrapperFns],
+        } : null;
       }
     }
     const objName = idName(obj);
     if (objName && depth < MAX_WRAPPER_HOPS) {
       const objDef = lookupDef(scope, objName);
       if (objDef?.kind === 'class-or-obj' && objDef.methods?.has(prop)) {
-        const inner = resolveFunctionWrapper(objDef.methods.get(prop)!, createFunctionScope(objDef.methods.get(prop)!, objDef.scope ?? scope, imports), imports, memo, visiting, depth + 1);
-        return inner ? { sinkName: inner.sinkName, steps: [`${objName}.${prop}(...)`, ...inner.steps], cmd: mergeCommandEvidence(inner.cmd, call) } : null;
+        const mNode = objDef.methods.get(prop)!;
+        const inner = resolveFunctionWrapper(ctx, mNode, objDef.scope ?? scope, scope.ownerClass, visiting, depth + 1);
+        return inner ? {
+          sinkName: inner.sinkName, steps: [`${objName}.${prop}(...)`, ...inner.steps],
+          cmd: mergeCommandEvidence(inner.cmd, call), sinkSpans: inner.sinkSpans, wrapperFns: [mNode, ...inner.wrapperFns],
+        } : null;
       }
     }
     return allowInjected ? matchInjectedCliRunner(call, scope) : null;
   }
   return null;
+}
+
+/**
+ * Inspect a same-file helper function (1-2 hops) to find parameter indices invoked as
+ * callbacks inside an input-sized loop or concurrent worker pool (e.g. mapLimit, runPool).
+ */
+function resolveHigherOrderLoopParams(
+  ctx: WalkCtx, fnNode: AstNode, parentScope: Scope, visiting: Set<AstNode>, depth: number,
+): Map<number, HigherOrderLoopMeta> {
+  const cached = ctx.hoMemo.get(fnNode);
+  if (cached) return cached;
+  const empty = new Map<number, HigherOrderLoopMeta>();
+  if (depth > MAX_WRAPPER_HOPS || visiting.has(fnNode) || ctx.steps >= MAX_WALK_STEPS) return empty;
+  const params = Array.isArray(fnNode.params) ? (fnNode.params as AstNode[]) : [];
+  const paramIndexByName = new Map<string, number>();
+  for (let i = 0; i < params.length; i++) {
+    const raw = params[i]!;
+    const p = raw.type === 'AssignmentPattern' ? (raw.left as AstNode) : raw;
+    const nm = idName(p);
+    if (nm) paramIndexByName.set(nm, i);
+  }
+  if (paramIndexByName.size === 0) { ctx.hoMemo.set(fnNode, empty); return empty; }
+
+  visiting.add(fnNode);
+  const fnScope = createFunctionScope(fnNode, parentScope, ctx.imports, false);
+  const result = new Map<number, HigherOrderLoopMeta>();
+  const scannedNested = new Set<AstNode>();
+  let hasConcurrentPoolSignal = false;
+
+  const scan = (node: unknown, scope: Scope, inLoop: HigherOrderLoopMeta | null, astDepth: number): void => {
+    if (!node || typeof node !== 'object' || astDepth > MAX_AST_DEPTH || ++ctx.steps > MAX_WALK_STEPS) return;
+    if (Array.isArray(node)) { for (const x of node) scan(x, scope, inLoop, astDepth + 1); return; }
+    const n = node as AstNode;
+    if (n.type === 'BlockStatement' && Array.isArray(n.body)) {
+      const child: Scope = { parent: scope, defs: new Map(), ownerClass: scope.ownerClass };
+      collectScopeDefs(n.body as AstNode[], child, ctx.imports);
+      for (const st of n.body as AstNode[]) scan(st, child, inLoop, astDepth + 1);
+      return;
+    }
+    if (n.type === 'ForOfStatement' || n.type === 'ForInStatement' || n.type === 'ForStatement'
+      || n.type === 'WhileStatement' || n.type === 'DoWhileStatement') {
+      const suppressed = isSuppressedLoopNode(n, scope, null);
+      const kind: SubprocessLoopKind = n.type === 'ForOfStatement' ? 'for-of'
+        : n.type === 'ForInStatement' ? 'for-in'
+          : n.type === 'ForStatement' ? 'for'
+            : n.type === 'WhileStatement' ? 'while' : 'do-while';
+      const nextKind: SubprocessLoopKind = hasConcurrentPoolSignal && kind === 'while' ? 'worker-pool' : kind;
+      const nextLoop: HigherOrderLoopMeta | null = suppressed ? inLoop : { kind: nextKind, concurrent: hasConcurrentPoolSignal };
+      scan(n.body, scope, nextLoop, astDepth + 1);
+      return;
+    }
+    if (n.type === 'CallExpression' || n.type === 'OptionalCallExpression') {
+      const callee = unwrap(n.callee);
+      const args = Array.isArray(n.arguments) ? (n.arguments as AstNode[]) : [];
+      if (callee?.type === 'MemberExpression' && idName(callee.object) === 'Promise' && PROMISE_AGG_METHODS.has(propKeyName(callee.property, Boolean(callee.computed)) ?? '')) {
+        hasConcurrentPoolSignal = true;
+        for (const a of args) scan(a, scope, inLoop, astDepth + 1);
+        return;
+      }
+      if (callee?.type === 'MemberExpression' && idName(callee.object) === 'Array' && propKeyName(callee.property, Boolean(callee.computed)) === 'from' && args.length >= 2) {
+        hasConcurrentPoolSignal = true;
+        const cb = unwrap(args[1]);
+        if (cb && (cb.type === 'ArrowFunctionExpression' || cb.type === 'FunctionExpression')) {
+          scan(cb.body, createFunctionScope(cb, scope, ctx.imports), inLoop, astDepth + 1);
+        } else if (idName(cb)) {
+          const workerDef = lookupDef(scope, idName(cb)!);
+          if (workerDef?.kind === 'fn' && workerDef.node && workerDef.scope) {
+            scan(workerDef.node.body, createFunctionScope(workerDef.node, workerDef.scope, ctx.imports), inLoop, astDepth + 1);
+          }
+        }
+        return;
+      }
+      if (callee?.type === 'MemberExpression' || callee?.type === 'OptionalMemberExpression') {
+        const prop = propKeyName(callee.property, Boolean(callee.computed));
+        const iterKind = prop ? ITER_METHODS.get(prop) : undefined;
+        if (iterKind && args.length >= 1 && !isSmallLiteralArrayExpr(callee.object, scope)) {
+          const cb = unwrap(args[0]);
+          const cbName = idName(cb);
+          const meta: HigherOrderLoopMeta = {
+            kind: hasConcurrentPoolSignal && (iterKind === 'array-map' || iterKind === 'array-flatMap') ? 'promise-all-map' : iterKind,
+            concurrent: hasConcurrentPoolSignal || Boolean(cb?.async),
+          };
+          if (cbName && paramIndexByName.has(cbName)) {
+            result.set(paramIndexByName.get(cbName)!, meta);
+          } else if (cb && (cb.type === 'ArrowFunctionExpression' || cb.type === 'FunctionExpression')) {
+            scan(cb.body, createFunctionScope(cb, scope, ctx.imports), meta, astDepth + 1);
+          }
+          return;
+        }
+      }
+      const cName = idName(callee);
+      if (cName && paramIndexByName.has(cName) && inLoop) {
+        const idx = paramIndexByName.get(cName)!;
+        const prev = result.get(idx);
+        const eff: HigherOrderLoopMeta = hasConcurrentPoolSignal
+          ? { kind: inLoop.kind === 'while' || inLoop.kind === 'for' ? 'worker-pool' : 'promise-all-map', concurrent: true }
+          : inLoop;
+        if (!prev || (!prev.concurrent && eff.concurrent)) result.set(idx, eff);
+      } else if (cName && depth < MAX_WRAPPER_HOPS) {
+        const def = lookupDef(scope, cName);
+        if (def?.kind === 'fn' && def.node && def.scope && def.node !== fnNode) {
+          const innerParams = resolveHigherOrderLoopParams(ctx, def.node, def.scope, visiting, depth + 1);
+          for (const [innerIdx, meta] of innerParams) {
+            const argNode = unwrap(args[innerIdx]);
+            const argName = idName(argNode);
+            const effMeta: HigherOrderLoopMeta = hasConcurrentPoolSignal ? { kind: 'worker-pool', concurrent: true } : meta;
+            if (argName && paramIndexByName.has(argName)) {
+              result.set(paramIndexByName.get(argName)!, effMeta);
+            } else if (argNode && (argNode.type === 'ArrowFunctionExpression' || argNode.type === 'FunctionExpression')) {
+              scan(argNode.body, createFunctionScope(argNode, scope, ctx.imports, false), effMeta, astDepth + 1);
+            }
+          }
+          if ((def.scope === fnScope || def.scope.parent === fnScope) && !scannedNested.has(def.node)) {
+            scannedNested.add(def.node);
+            scan(def.node.body, createFunctionScope(def.node, def.scope, ctx.imports, false), inLoop, astDepth + 1);
+          }
+        }
+      }
+      for (const a of args) scan(a, scope, inLoop, astDepth + 1);
+      return;
+    }
+    if (n.type === 'FunctionDeclaration' || n.type === 'ArrowFunctionExpression' || n.type === 'FunctionExpression') {
+      if (n !== fnNode && !scannedNested.has(n)) {
+        scannedNested.add(n);
+        scan(n.body, createFunctionScope(n, scope, ctx.imports, false), inLoop, astDepth + 1);
+      }
+      return;
+    }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'loc' || k === 'start' || k === 'end' || k === 'type' || k === 'params') continue;
+      if (v && typeof v === 'object') scan(v, scope, inLoop, astDepth + 1);
+    }
+  };
+
+  scan(fnNode.body, fnScope, null, 0);
+  if (hasConcurrentPoolSignal) {
+    for (const [k, v] of result) {
+      if (!v.concurrent) result.set(k, { kind: v.kind === 'while' || v.kind === 'for' ? 'worker-pool' : 'promise-all-map', concurrent: true });
+    }
+  }
+  visiting.delete(fnNode);
+  ctx.hoMemo.set(fnNode, result);
+  return result;
 }
 
 function classifyForStatement(node: AstNode, scope: Scope): { inputSized: boolean; strideLoop: boolean } {
@@ -1145,24 +1572,91 @@ function isCollectionIterCond(test: AstNode | null, depth = 0): boolean {
   return false;
 }
 
-function hasSmallConstantExitGuard(body: AstNode | null, scope: Scope): boolean {
+function findSmallInitializedCounterNames(
+  forInit: AstNode | null, parentStmts: AstNode[] | null, loopNode: AstNode, scope: Scope,
+): Set<string> {
+  const names = new Set<string>();
+  const scanDecl = (st: AstNode | null) => {
+    if (!st || st.type !== 'VariableDeclaration' || !Array.isArray(st.declarations)) return;
+    for (const d of st.declarations as AstNode[]) {
+      const nm = idName(d.id);
+      if (!nm) continue;
+      const v = numericLiteralValue(d.init, scope);
+      if (v !== null && v >= 0 && v <= SMALL_FIXED_MAX) names.add(nm);
+    }
+  };
+  scanDecl(forInit);
+  if (parentStmts) {
+    for (const st of parentStmts) {
+      if (st === loopNode) break;
+      scanDecl(st);
+    }
+  }
+  return names;
+}
+
+function stmtAlwaysExitsOrContinues(node: AstNode | null | undefined, target: 'exit' | 'continue'): boolean {
+  if (!node) return false;
+  if (target === 'continue') {
+    if (node.type === 'ContinueStatement') return true;
+    if (node.type === 'BlockStatement' && Array.isArray(node.body)) {
+      return (node.body as AstNode[]).some(s => s.type === 'ContinueStatement');
+    }
+    return false;
+  }
+  if (node.type === 'BreakStatement' || node.type === 'ReturnStatement' || node.type === 'ThrowStatement') return true;
+  if (node.type === 'BlockStatement' && Array.isArray(node.body)) {
+    return (node.body as AstNode[]).some(s => s.type === 'BreakStatement' || s.type === 'ReturnStatement' || s.type === 'ThrowStatement');
+  }
+  return false;
+}
+
+/**
+ * Recognizes bounded retry/backoff loops (exit-on-bound and continue-on-bound).
+ * Restricted to proven counter/retry variables — never arbitrary expressions like r.status === 1.
+ */
+function hasSmallRetryLoopGuard(
+  body: AstNode | null, scope: Scope, forInit: AstNode | null, parentStmts: AstNode[] | null, loopNode: AstNode,
+): boolean {
   if (!body || body.type !== 'BlockStatement' || !Array.isArray(body.body)) return false;
-  const checkBound = (expr: AstNode | null): boolean => {
+  const initCounters = findSmallInitializedCounterNames(forInit, parentStmts, loopNode, scope);
+  const isCounterId = (n: AstNode | null): boolean => {
+    const nm = idName(n);
+    return !!nm && (initCounters.has(nm) || RETRY_COUNTER_NAME_RE.test(nm));
+  };
+  const checkExitBound = (expr: AstNode | null): boolean => {
     if (!expr) return false;
-    if (expr.type === 'LogicalExpression' && expr.operator === '||') return checkBound(unwrap(expr.left)) || checkBound(unwrap(expr.right));
+    if (expr.type === 'LogicalExpression' && expr.operator === '||') return checkExitBound(unwrap(expr.left)) || checkExitBound(unwrap(expr.right));
     if (expr.type === 'BinaryExpression' && (expr.operator === '>=' || expr.operator === '>' || expr.operator === '===' || expr.operator === '==')) {
       const rhs = numericLiteralValue(expr.right, scope);
-      return rhs !== null && rhs >= 1 && rhs <= SMALL_FIXED_MAX;
+      return isCounterId(unwrap(expr.left)) && rhs !== null && rhs >= 1 && rhs <= SMALL_FIXED_MAX;
     }
     return false;
   };
-  for (const stmt of body.body as AstNode[]) {
-    if (stmt.type !== 'IfStatement') continue;
-    const cons = stmt.consequent as AstNode | undefined;
-    const term = cons?.type === 'BreakStatement' || cons?.type === 'ReturnStatement'
-      || (cons?.type === 'BlockStatement' && Array.isArray(cons.body)
-        && (cons.body as AstNode[]).some(s => s.type === 'BreakStatement' || s.type === 'ReturnStatement'));
-    if (term && checkBound(unwrap(stmt.test))) return true;
+  const checkContinueBound = (expr: AstNode | null): boolean => {
+    if (!expr) return false;
+    if (expr.type === 'LogicalExpression' && expr.operator === '&&') return checkContinueBound(unwrap(expr.left)) || checkContinueBound(unwrap(expr.right));
+    if (expr.type === 'BinaryExpression' && (expr.operator === '<' || expr.operator === '<=')) {
+      const rhs = numericLiteralValue(expr.right, scope);
+      return isCounterId(unwrap(expr.left)) && rhs !== null && rhs >= 1 && rhs <= SMALL_FIXED_MAX;
+    }
+    return false;
+  };
+  const stmts = body.body as AstNode[];
+  for (let i = 0; i < stmts.length; i++) {
+    const stmt = stmts[i]!;
+    if (stmt.type === 'IfStatement') {
+      const cons = stmt.consequent as AstNode | undefined;
+      if (stmtAlwaysExitsOrContinues(cons, 'exit') && checkExitBound(unwrap(stmt.test))) return true;
+      if (stmtAlwaysExitsOrContinues(cons, 'continue') && checkContinueBound(unwrap(stmt.test))) {
+        const restExits = stmtAlwaysExitsOrContinues(stmt.alternate as AstNode | undefined, 'exit')
+          || stmts.slice(i + 1).some(s => stmtAlwaysExitsOrContinues(s, 'exit'));
+        if (restExits) return true;
+      }
+    } else if (stmt.type === 'TryStatement') {
+      const catchBody = (stmt.handler as AstNode | undefined)?.body as AstNode | undefined;
+      if (catchBody && hasSmallRetryLoopGuard(catchBody, scope, forInit, parentStmts, loopNode)) return true;
+    }
   }
   return false;
 }
@@ -1209,13 +1703,48 @@ function containsInnerLoop(node: unknown, depth = 0): boolean {
   return false;
 }
 
-function blockAlwaysExitsLoop(stmts: AstNode[], fromIndex: number): boolean {
-  for (let i = fromIndex; i < stmts.length; i++) {
-    const t = stmts[i]!.type;
-    if (t === 'ReturnStatement' || t === 'ThrowStatement' || t === 'BreakStatement') return true;
-    if (t === 'ContinueStatement') return false;
+function containsUnloopedContinue(node: unknown, depth = 0): boolean {
+  if (!node || typeof node !== 'object' || depth > 16) return false;
+  if (Array.isArray(node)) return node.some(x => containsUnloopedContinue(x, depth + 1));
+  const n = node as AstNode;
+  if (n.type === 'ContinueStatement') return true;
+  if (n.type === 'ForStatement' || n.type === 'ForOfStatement' || n.type === 'ForInStatement'
+    || n.type === 'WhileStatement' || n.type === 'DoWhileStatement'
+    || n.type === 'FunctionDeclaration' || n.type === 'FunctionExpression' || n.type === 'ArrowFunctionExpression') return false;
+  for (const [k, v] of Object.entries(n)) {
+    if (k === 'loc' || k === 'start' || k === 'end' || k === 'type') continue;
+    if (v && typeof v === 'object' && containsUnloopedContinue(v, depth + 1)) return true;
   }
   return false;
+}
+
+function analyzeBlockExit(stmts: AstNode[], fromIndex: number): { kind: 'none' | 'fn-exit' | 'break'; label?: string } {
+  for (let i = 0; i < fromIndex; i++) {
+    if (containsUnloopedContinue(stmts[i])) return { kind: 'none' };
+  }
+  for (let i = fromIndex; i < stmts.length; i++) {
+    const st = stmts[i]!;
+    if (st.type === 'ContinueStatement') return { kind: 'none' };
+    if (st.type === 'ReturnStatement' || st.type === 'ThrowStatement') return { kind: 'fn-exit' };
+    if (st.type === 'BreakStatement') return { kind: 'break', label: idName(st.label) ?? undefined };
+    if (containsUnloopedContinue(st)) return { kind: 'none' };
+  }
+  return { kind: 'none' };
+}
+
+function popLoopsOnExit(loops: LoopFrame[], exit: { kind: 'none' | 'fn-exit' | 'break'; label?: string }): LoopFrame[] {
+  if (exit.kind === 'none') return loops;
+  if (exit.kind === 'fn-exit') return [];
+  if (exit.label) {
+    for (let i = loops.length - 1; i >= 0; i--) {
+      if (loops[i]!.label === exit.label) return loops.slice(0, i);
+    }
+    return loops;
+  }
+  for (let i = loops.length - 1; i >= 0; i--) {
+    if (IMPERATIVE_LOOPS.has(loops[i]!.kind)) return loops.slice(0, i);
+  }
+  return loops;
 }
 
 function checkBatchAlternative(cmd: CommandEvidence, concurrent: boolean): string {
@@ -1240,7 +1769,7 @@ function checkBatchAlternative(cmd: CommandEvidence, concurrent: boolean): strin
     if (sub === 'notes') return `${prefix}list notes once with git notes list and read all blobs via one git cat-file --batch --buffer call outside the loop`;
     if (sub === 'merge-base') return `${prefix}compute ancestry in one git rev-list / git for-each-ref --contains invocation outside the loop`;
     return sub
-      ? `${prefix}batch items into one git ${sub} invocation (--batch, --stdin, or batched path/ref arguments) outside the loop`
+      ? `${prefix}batch items into one git ${sanitizeDisplay(sub, 32)} invocation (--batch, --stdin, or batched path/ref arguments) outside the loop`
       : `${prefix}batch git operations into a single invocation (e.g. git cat-file --batch --buffer or batched CLI flags) outside the loop`;
   }
   if (bin === 'gh') return `${prefix}batch queries via GraphQL or a single paginated gh listing outside the loop instead of spawning gh per item`;
@@ -1265,30 +1794,25 @@ function buildCommentLineMap(comments: readonly CommentToken[]): Map<number, str
 function checkInlineWaiver(
   commentLines: ReadonlyMap<number, string[]>, callLine: number, loopHeaderLine: number, addedLines: ReadonlySet<number> | null,
 ): { ok: true; reason: string } | { ok: false } | null {
-  const candidates: number[] = [callLine];
-  if (!addedLines || addedLines.has(callLine - 1)) candidates.push(callLine - 1);
-  if (loopHeaderLine !== callLine) {
-    candidates.push(loopHeaderLine);
-    if (!addedLines || addedLines.has(loopHeaderLine - 1)) candidates.push(loopHeaderLine - 1);
-  }
+  const rawCandidates = [callLine, callLine - 1, loopHeaderLine, loopHeaderLine - 1];
   const seen = new Set<number>();
-  for (const ln of candidates) {
+  for (const ln of rawCandidates) {
     if (ln < 1 || seen.has(ln)) continue;
+    if (addedLines && !addedLines.has(ln)) continue;
     seen.add(ln);
     for (const text of commentLines.get(ln) ?? []) {
       const m = INLINE_WAIVER_RE.exec(text);
       if (!m) continue;
-      const reason = m[1]!.replace(/\*\/\s*$/, '').trim();
+      const reason = sanitizeDisplay(m[1]!.replace(/\*\/\s*$/, ''), 200);
       return (!reason || reason.startsWith('*') || nonWsLen(reason) < MIN_WAIVER_NON_WS) ? { ok: false } : { ok: true, reason };
     }
   }
   return null;
 }
 
-function nodeTouchesAddedLines(node: AstNode, addedLines: ReadonlySet<number> | null): boolean {
+function spanTouchesAddedLines(span: LineSpan, addedLines: ReadonlySet<number> | null): boolean {
   if (!addedLines) return true;
-  if (!node.loc) return false;
-  for (let ln = node.loc.start.line; ln <= node.loc.end.line; ln++) if (addedLines.has(ln)) return true;
+  for (let ln = span.start; ln <= span.end; ln++) if (addedLines.has(ln)) return true;
   return false;
 }
 
@@ -1308,11 +1832,22 @@ function loopKindDisplay(kind: SubprocessLoopKind): string {
   }
 }
 
-function emitFinding(ctx: WalkCtx, callNode: AstNode, proof: SinkProof, loops: readonly LoopFrame[], enclosingSymbol: string): void {
+function emitFinding(
+  ctx: WalkCtx, callNode: AstNode, proof: SinkProof, loops: readonly LoopFrame[],
+  enclosingSymbol: string, enclosingFn: AstNode | null,
+): void {
   const inputLoops = loops.filter(l => l.inputSized);
-  if (inputLoops.length === 0 || !nodeTouchesAddedLines(callNode, ctx.addedSet) || proof.cmd.isBatch) return;
+  if (inputLoops.length === 0) return;
   const innerLoop = inputLoops[inputLoops.length - 1]!;
+
+  if (proof.cmd.isBatch && (innerLoop.strideLoop || proof.cmd.hasChunkSpreadOrJoin)) return;
   if (innerLoop.strideLoop && proof.cmd.hasChunkSpreadOrJoin) return;
+
+  const touched = ctx.addedSet === null
+    || spanTouchesAddedLines(nodeSpan(callNode), ctx.addedSet)
+    || inputLoops.some(l => spanTouchesAddedLines(l.headerSpan, ctx.addedSet))
+    || proof.sinkSpans.some(s => spanTouchesAddedLines(s, ctx.addedSet));
+  if (!touched) return;
 
   const line = callNode.loc?.start.line ?? 1;
   const column = callNode.loc?.start.column ?? 0;
@@ -1328,34 +1863,40 @@ function emitFinding(ctx: WalkCtx, callNode: AstNode, proof: SinkProof, loops: r
   }
 
   const waiver = checkInlineWaiver(ctx.commentLines, line, innerLoop.headerLine, ctx.addedSet);
-  const subprocessCallee = proof.steps.join(' -> ');
-  const chain = `${loopKindDisplay(effectiveKind)} -> ${subprocessCallee}`;
+  const safeSymbol = sanitizeDisplay(enclosingSymbol, 80);
+  const subprocessCallee = sanitizeDisplay(proof.steps.join(' -> '), 140);
+  const chain = sanitizeDisplay(`${loopKindDisplay(effectiveKind)} -> ${subprocessCallee}`, 180);
   const alternative = checkBatchAlternative(proof.cmd, concurrent);
   const shortWaiverNote = waiver && !waiver.ok ? ' (diff-guard-ok needs a reason >=10 chars)' : '';
+  const detail = sanitizeDisplay(`${chain} in ${safeSymbol} — ${alternative}${shortWaiverNote}`, 320);
+
   const finding: SubprocessLoopFinding = {
     path: ctx.file, file: ctx.file, line, column, severity: 'warn',
     category: 'subprocess-loop', rule: 'subprocess-loop',
-    symbol: enclosingSymbol, loop_kind: effectiveKind, subprocess_callee: subprocessCallee,
-    chain, batch_alternative: alternative,
-    detail: `${chain} in ${enclosingSymbol} — ${alternative}${shortWaiverNote}`,
+    symbol: safeSymbol, loop_kind: effectiveKind, subprocess_callee: subprocessCallee,
+    chain, batch_alternative: alternative, detail,
     ...(concurrent ? { concurrent: true } : {}),
   };
   if (waiver && waiver.ok) {
     ctx.waived.push({ ...finding, waived: { marker: 'diff-guard-ok', reason: waiver.reason } });
     ctx.explain.push(`diff-guard: ${ctx.file}:${line} subprocess-loop waived: ${waiver.reason}`);
   } else {
-    ctx.findings.push(finding);
+    if (ctx.seenLoopIds.has(innerLoop.loopId)) return;
+    ctx.seenLoopIds.add(innerLoop.loopId);
+    ctx.activeRecords.push({ finding, enclosingFn, wrapperFns: proof.wrapperFns, loopId: innerLoop.loopId });
   }
 }
 
 function walkCallExpression(
-  ctx: WalkCtx, n: AstNode, scope: Scope, loops: LoopFrame[], enclosingSymbol: string, parentStmts: AstNode[] | null, inPromiseAgg: boolean,
+  ctx: WalkCtx, n: AstNode, scope: Scope, loops: LoopFrame[], enclosingSymbol: string,
+  enclosingFn: AstNode | null, parentStmts: AstNode[] | null, inPromiseAgg: boolean, astDepth: number,
 ): void {
   const callee = unwrap(n.callee), args = Array.isArray(n.arguments) ? (n.arguments as AstNode[]) : [];
   const line = n.loc?.start.line ?? 1;
+  const loopId = n.start ?? line * 10000 + (n.loc?.start.column ?? 0);
 
   if (callee?.type === 'MemberExpression' && idName(callee.object) === 'Promise' && PROMISE_AGG_METHODS.has(propKeyName(callee.property, Boolean(callee.computed)) ?? '')) {
-    for (const a of args) walkAst(ctx, a, scope, loops, enclosingSymbol, parentStmts, true);
+    for (const a of args) walkAst(ctx, a, scope, loops, enclosingSymbol, enclosingFn, parentStmts, true, false, astDepth + 1);
     return;
   }
 
@@ -1371,58 +1912,101 @@ function walkCallExpression(
         }
       }
     }
-    walkAst(ctx, target, scope, loops, enclosingSymbol, parentStmts, false);
+    walkAst(ctx, target, scope, loops, enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
     const frame: LoopFrame = {
-      kind: inPromiseAgg ? 'promise-all-map' : 'array-map', headerLine: line,
+      loopId, kind: inPromiseAgg ? 'promise-all-map' : 'array-map', headerLine: line, headerSpan: { start: line, end: line },
       inputSized: !smallFixed && !isWorkerOuter, concurrent: inPromiseAgg || Boolean(cb?.async), strideLoop: false, isWorkerOuter,
     };
     if (cb && (cb.type === 'ArrowFunctionExpression' || cb.type === 'FunctionExpression')) {
-      walkAst(ctx, cb.body, createFunctionScope(cb, scope, ctx.imports), [...loops, frame], enclosingSymbol, null, false);
+      walkAst(ctx, cb.body, createFunctionScope(cb, scope, ctx.imports), [...loops, frame], enclosingSymbol, enclosingFn, null, false, false, astDepth + 1);
     } else if (cb && frame.inputSized) {
-      const proof = resolveCallProof({ type: 'CallExpression', callee: cb, arguments: [], loc: n.loc }, scope, ctx.imports, ctx.wrapperMemo, new Set(), 0, false);
-      if (proof) emitFinding(ctx, n, proof, [...loops, frame], enclosingSymbol);
+      const proof = resolveCallProof(ctx, { type: 'CallExpression', callee: cb, arguments: [], loc: n.loc }, scope, new Set(), 0, true);
+      if (proof) emitFinding(ctx, n, proof, [...loops, frame], enclosingSymbol, enclosingFn);
     }
     return;
   }
 
   if (callee && (callee.type === 'MemberExpression' || callee.type === 'OptionalMemberExpression')) {
     const prop = propKeyName(callee.property, Boolean(callee.computed));
-    if (prop && EVENT_LISTENER_METHODS.has(prop)) { walkAst(ctx, callee.object, scope, loops, enclosingSymbol, parentStmts, false); return; }
+    if (prop && EVENT_LISTENER_METHODS.has(prop)) {
+      walkAst(ctx, callee.object, scope, loops, enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
+      return;
+    }
     const iterKind = prop ? ITER_METHODS.get(prop) : undefined;
     if (iterKind && args.length >= 1) {
-      walkAst(ctx, callee.object, scope, loops, enclosingSymbol, parentStmts, false);
+      walkAst(ctx, callee.object, scope, loops, enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
       const cb = unwrap(args[0]);
       const isPromiseMap = inPromiseAgg && (iterKind === 'array-map' || iterKind === 'array-flatMap');
       const frame: LoopFrame = {
-        kind: isPromiseMap ? 'promise-all-map' : iterKind, headerLine: line,
+        loopId, kind: isPromiseMap ? 'promise-all-map' : iterKind, headerLine: line, headerSpan: { start: line, end: line },
         inputSized: !isSmallLiteralArrayExpr(callee.object, scope),
         concurrent: isPromiseMap || Boolean(cb?.async), strideLoop: false, isWorkerOuter: false,
       };
       if (cb && (cb.type === 'ArrowFunctionExpression' || cb.type === 'FunctionExpression')) {
-        walkAst(ctx, cb.body, createFunctionScope(cb, scope, ctx.imports), [...loops, frame], enclosingSymbol, null, false);
+        walkAst(ctx, cb.body, createFunctionScope(cb, scope, ctx.imports), [...loops, frame], enclosingSymbol, enclosingFn, null, false, false, astDepth + 1);
       } else if (cb && frame.inputSized) {
         const targetExpr = (cb.type === 'CallExpression' && (cb.callee as AstNode | undefined)?.type === 'MemberExpression'
           && propKeyName((cb.callee as AstNode).property, Boolean((cb.callee as AstNode).computed)) === 'bind')
           ? (unwrap((cb.callee as AstNode).object) ?? cb) : cb;
-        const proof = resolveCallProof({ type: 'CallExpression', callee: targetExpr, arguments: [], loc: n.loc }, scope, ctx.imports, ctx.wrapperMemo, new Set(), 0, false);
-        if (proof) emitFinding(ctx, n, proof, [...loops, frame], enclosingSymbol);
+        const proof = resolveCallProof(ctx, { type: 'CallExpression', callee: targetExpr, arguments: [], loc: n.loc }, scope, new Set(), 0, true);
+        if (proof) emitFinding(ctx, n, proof, [...loops, frame], enclosingSymbol, enclosingFn);
       }
-      for (let i = 1; i < args.length; i++) walkAst(ctx, args[i], scope, loops, enclosingSymbol, parentStmts, false);
+      for (let i = 1; i < args.length; i++) walkAst(ctx, args[i], scope, loops, enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
+      return;
+    }
+  }
+
+  const cName = idName(callee);
+  const hasCallbackArg = args.some(a => {
+    const u = unwrap(a);
+    return !!u && (u.type === 'ArrowFunctionExpression' || u.type === 'FunctionExpression' || u.type === 'Identifier' || u.type === 'MemberExpression');
+  });
+  if (cName && args.length >= 1 && hasCallbackArg) {
+    let hoParams: Map<number, HigherOrderLoopMeta> | null = null;
+    const impPool = ctx.imports.poolHelperImports.get(cName);
+    if (impPool) {
+      hoParams = new Map([[impPool.cbIndex, { kind: impPool.kind, concurrent: true }]]);
+    } else {
+      const def = lookupDef(scope, cName);
+      if (def?.kind === 'fn' && def.node && def.scope) {
+        const resolved = resolveHigherOrderLoopParams(ctx, def.node, def.scope, new Set(), 0);
+        if (resolved.size > 0) hoParams = resolved;
+      }
+    }
+    if (hoParams && hoParams.size > 0) {
+      const smallInput = args.some((a, idx) => !hoParams!.has(idx) && isSmallLiteralArrayExpr(a, scope));
+      for (let i = 0; i < args.length; i++) {
+        const meta = hoParams.get(i);
+        if (!meta) {
+          walkAst(ctx, args[i], scope, loops, enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
+          continue;
+        }
+        const cb = unwrap(args[i]);
+        const frame: LoopFrame = {
+          loopId: loopId + i + 1, kind: meta.kind, headerLine: line, headerSpan: { start: line, end: line },
+          inputSized: !smallInput, concurrent: meta.concurrent || Boolean(cb?.async), strideLoop: false, isWorkerOuter: false,
+        };
+        if (cb && (cb.type === 'ArrowFunctionExpression' || cb.type === 'FunctionExpression')) {
+          walkAst(ctx, cb.body, createFunctionScope(cb, scope, ctx.imports), [...loops, frame], enclosingSymbol, enclosingFn, null, false, false, astDepth + 1);
+        } else if (cb && frame.inputSized) {
+          const proof = resolveCallProof(ctx, { type: 'CallExpression', callee: cb, arguments: [], loc: n.loc }, scope, new Set(), 0, true);
+          if (proof) emitFinding(ctx, n, proof, [...loops, frame], enclosingSymbol, enclosingFn);
+        }
+      }
       return;
     }
   }
 
   if (loops.some(l => l.inputSized)) {
-    const proof = resolveCallProof(n, scope, ctx.imports, ctx.wrapperMemo, new Set(), 0, true);
+    const proof = resolveCallProof(ctx, n, scope, new Set(), 0, true);
     if (proof) {
-      emitFinding(ctx, n, proof, loops, enclosingSymbol);
-      for (const a of args) walkAst(ctx, a, scope, loops, enclosingSymbol, parentStmts, false);
+      emitFinding(ctx, n, proof, loops, enclosingSymbol, enclosingFn);
+      for (const a of args) walkAst(ctx, a, scope, loops, enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
       return;
     }
   }
 
-  walkAst(ctx, callee, scope, loops, enclosingSymbol, parentStmts, false);
-  const cName = idName(callee);
+  walkAst(ctx, callee, scope, loops, enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
   const isLimiter = (!!cName && /limit|pool|queue|throttle|semaphore|schedule|enqueue/i.test(cName))
     || (callee?.type === 'MemberExpression' && /run|add|push|enqueue|schedule|exec|limit/i.test(propKeyName(callee.property, Boolean(callee.computed)) ?? '')
       && /pool|queue|limit|tasks|workers|semaphore/i.test(idName(callee.object) ?? ''));
@@ -1431,22 +2015,30 @@ function walkCallExpression(
   for (const a of args) {
     const u = unwrap(a);
     if (u && (u.type === 'ArrowFunctionExpression' || u.type === 'FunctionExpression')) {
-      walkAst(ctx, u.body, createFunctionScope(u, scope, ctx.imports), argLoops, enclosingSymbol, null, false);
+      walkAst(ctx, u.body, createFunctionScope(u, scope, ctx.imports), argLoops, enclosingSymbol, enclosingFn, null, false, false, astDepth + 1);
     } else {
-      walkAst(ctx, a, scope, argLoops, enclosingSymbol, parentStmts, false);
+      walkAst(ctx, a, scope, argLoops, enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
     }
   }
 }
 
-const IMPERATIVE_LOOPS = new Set<SubprocessLoopKind>(['for', 'for-of', 'for-in', 'while', 'do-while', 'worker-pool']);
-
 function walkAst(
-  ctx: WalkCtx, node: unknown, scope: Scope, loops: LoopFrame[], enclosingSymbol: string, parentStmts: AstNode[] | null, inPromiseAgg: boolean, inIfBranch = false,
+  ctx: WalkCtx, node: unknown, scope: Scope, loops: LoopFrame[], enclosingSymbol: string,
+  enclosingFn: AstNode | null, parentStmts: AstNode[] | null, inPromiseAgg: boolean,
+  inIfBranch = false, astDepth = 0, pendingLabel?: string,
 ): void {
-  if (!node || typeof node !== 'object') return;
-  if (Array.isArray(node)) { for (const x of node) walkAst(ctx, x, scope, loops, enclosingSymbol, parentStmts, inPromiseAgg); return; }
+  if (!node || typeof node !== 'object' || astDepth > MAX_AST_DEPTH || ++ctx.steps > MAX_WALK_STEPS) return;
+  if (Array.isArray(node)) {
+    for (const x of node) walkAst(ctx, x, scope, loops, enclosingSymbol, enclosingFn, parentStmts, inPromiseAgg, false, astDepth + 1);
+    return;
+  }
   const n = node as AstNode, line = n.loc?.start.line ?? 1;
+  const loopId = n.start ?? line * 10000 + (n.loc?.start.column ?? 0);
 
+  if (n.type === 'LabeledStatement') {
+    walkAst(ctx, n.body, scope, loops, enclosingSymbol, enclosingFn, parentStmts, inPromiseAgg, false, astDepth + 1, idName(n.label) ?? undefined);
+    return;
+  }
   if (n.type === 'BlockStatement' && Array.isArray(n.body)) {
     const child: Scope = { parent: scope, defs: new Map(), ownerClass: scope.ownerClass };
     const stmts = n.body as AstNode[];
@@ -1454,26 +2046,25 @@ function walkAst(
     const innermost = loops.at(-1);
     const canEarlyExit = inIfBranch && !!innermost && IMPERATIVE_LOOPS.has(innermost.kind);
     for (let i = 0; i < stmts.length; i++) {
-      // A straight-line if-branch inside an imperative loop that unconditionally returns/throws/breaks executes at most once.
-      const stLoops = canEarlyExit && blockAlwaysExitsLoop(stmts, i) ? [] : loops;
-      walkAst(ctx, stmts[i], child, stLoops, enclosingSymbol, stmts, false);
+      const stLoops = canEarlyExit ? popLoopsOnExit(loops, analyzeBlockExit(stmts, i)) : loops;
+      walkAst(ctx, stmts[i], child, stLoops, enclosingSymbol, enclosingFn, stmts, false, false, astDepth + 1);
     }
     return;
   }
   if (n.type === 'IfStatement') {
-    walkAst(ctx, n.test, scope, loops, enclosingSymbol, parentStmts, false);
+    walkAst(ctx, n.test, scope, loops, enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
     const walkBranch = (b: unknown) => {
       const u = b && typeof b === 'object' ? (b as AstNode) : null;
       if (!u) return;
-      if (u.type === 'BlockStatement') walkAst(ctx, u, scope, loops, enclosingSymbol, null, false, true);
-      else walkAst(ctx, u, scope, loops, enclosingSymbol, parentStmts, false);
+      if (u.type === 'BlockStatement') walkAst(ctx, u, scope, loops, enclosingSymbol, enclosingFn, null, false, true, astDepth + 1);
+      else walkAst(ctx, u, scope, loops, enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
     };
     walkBranch(n.consequent);
     walkBranch(n.alternate);
     return;
   }
   if (n.type === 'FunctionDeclaration') {
-    walkAst(ctx, n.body, createFunctionScope(n, scope, ctx.imports), [], idName(n.id) ?? enclosingSymbol, null, false);
+    walkAst(ctx, n.body, createFunctionScope(n, scope, ctx.imports), [], idName(n.id) ?? enclosingSymbol, n, null, false, false, astDepth + 1);
     return;
   }
   if (n.type === 'ClassDeclaration' || n.type === 'ClassExpression') {
@@ -1482,70 +2073,73 @@ function walkAst(
     for (const m of Array.isArray((n.body as AstNode | undefined)?.body) ? ((n.body as AstNode).body as AstNode[]) : []) {
       const key = propKeyName(m.key, Boolean(m.computed)) ?? '<member>';
       if (m.type === 'ClassMethod' || m.type === 'ClassPrivateMethod') {
-        walkAst(ctx, m.body, createFunctionScope(m, clsScope, ctx.imports), [], `${clsName}.${key}`, null, false);
+        walkAst(ctx, m.body, createFunctionScope(m, clsScope, ctx.imports), [], `${clsName}.${key}`, m, null, false, false, astDepth + 1);
       } else if (m.type === 'ClassProperty' || m.type === 'ClassPrivateProperty') {
         const fn = unwrapCallableInit(m.value as AstNode | null);
-        if (fn) walkAst(ctx, fn.body, createFunctionScope(fn, clsScope, ctx.imports), [], `${clsName}.${key}`, null, false);
-        else walkAst(ctx, m.value, clsScope, [], `${clsName}.${key}`, null, false);
+        if (fn) walkAst(ctx, fn.body, createFunctionScope(fn, clsScope, ctx.imports), [], `${clsName}.${key}`, fn, null, false, false, astDepth + 1);
+        else walkAst(ctx, m.value, clsScope, [], `${clsName}.${key}`, null, null, false, false, astDepth + 1);
       }
     }
     return;
   }
   if (n.type === 'VariableDeclarator') {
     const varName = idName(n.id), fn = unwrapCallableInit(n.init as AstNode | null);
-    if (fn) { walkAst(ctx, fn.body, createFunctionScope(fn, scope, ctx.imports), [], varName ?? enclosingSymbol, null, false); return; }
+    if (fn) { walkAst(ctx, fn.body, createFunctionScope(fn, scope, ctx.imports), [], varName ?? enclosingSymbol, fn, null, false, false, astDepth + 1); return; }
     const nextAgg = !!varName && isPromiseAggVar(scope, varName);
-    walkAst(ctx, n.init, scope, loops, varName && enclosingSymbol === '<module>' ? varName : enclosingSymbol, parentStmts, nextAgg);
+    walkAst(ctx, n.init, scope, loops, varName && enclosingSymbol === '<module>' ? varName : enclosingSymbol, enclosingFn, parentStmts, nextAgg, false, astDepth + 1);
     return;
   }
   if (n.type === 'ObjectProperty') {
     const key = propKeyName(n.key, Boolean(n.computed)), fn = unwrapCallableInit(n.value as AstNode | null);
     if (fn) {
-      walkAst(ctx, fn.body, createFunctionScope(fn, scope, ctx.imports), [], key ? (enclosingSymbol === '<module>' ? key : `${enclosingSymbol}.${key}`) : enclosingSymbol, null, false);
+      walkAst(ctx, fn.body, createFunctionScope(fn, scope, ctx.imports), [], key ? (enclosingSymbol === '<module>' ? key : `${enclosingSymbol}.${key}`) : enclosingSymbol, fn, null, false, false, astDepth + 1);
       return;
     }
-    walkAst(ctx, n.value, scope, loops, enclosingSymbol, parentStmts, false);
+    walkAst(ctx, n.value, scope, loops, enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
     return;
   }
   if (n.type === 'ObjectMethod') {
     const key = propKeyName(n.key, Boolean(n.computed)) ?? '<method>';
-    walkAst(ctx, n.body, createFunctionScope(n, scope, ctx.imports), [], enclosingSymbol === '<module>' ? key : `${enclosingSymbol}.${key}`, null, false);
+    walkAst(ctx, n.body, createFunctionScope(n, scope, ctx.imports), [], enclosingSymbol === '<module>' ? key : `${enclosingSymbol}.${key}`, n, null, false, false, astDepth + 1);
     return;
   }
   if (n.type === 'ForOfStatement') {
-    walkAst(ctx, n.right, scope, loops, enclosingSymbol, parentStmts, false);
-    walkAst(ctx, n.body, scope, [...loops, { kind: 'for-of', headerLine: line, inputSized: !isSmallLiteralArrayExpr(n.right, scope), concurrent: false, strideLoop: false, isWorkerOuter: false }], enclosingSymbol, parentStmts, false);
+    walkAst(ctx, n.right, scope, loops, enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
+    walkAst(ctx, n.body, scope, [...loops, { loopId, kind: 'for-of', headerLine: line, headerSpan: loopHeaderSpan(n), inputSized: !isSmallLiteralArrayExpr(n.right, scope), concurrent: false, strideLoop: false, isWorkerOuter: false, label: pendingLabel }], enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
     return;
   }
   if (n.type === 'ForInStatement') {
-    walkAst(ctx, n.right, scope, loops, enclosingSymbol, parentStmts, false);
-    walkAst(ctx, n.body, scope, [...loops, { kind: 'for-in', headerLine: line, inputSized: !isSmallLiteralObjectExpr(n.right, scope), concurrent: false, strideLoop: false, isWorkerOuter: false }], enclosingSymbol, parentStmts, false);
+    walkAst(ctx, n.right, scope, loops, enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
+    walkAst(ctx, n.body, scope, [...loops, { loopId, kind: 'for-in', headerLine: line, headerSpan: loopHeaderSpan(n), inputSized: !isSmallLiteralObjectExpr(n.right, scope), concurrent: false, strideLoop: false, isWorkerOuter: false, label: pendingLabel }], enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
     return;
   }
   if (n.type === 'ForStatement') {
-    const { inputSized, strideLoop } = classifyForStatement(n, scope);
+    const { inputSized: clsInput, strideLoop } = classifyForStatement(n, scope);
     const loopScope: Scope = { parent: scope, defs: new Map(), ownerClass: scope.ownerClass };
     if (n.init && (n.init as AstNode).type === 'VariableDeclaration') collectScopeDefs([n.init as AstNode], loopScope, ctx.imports);
-    walkAst(ctx, n.init, loopScope, loops, enclosingSymbol, parentStmts, false);
-    walkAst(ctx, n.body, loopScope, [...loops, { kind: 'for', headerLine: line, inputSized, concurrent: false, strideLoop, isWorkerOuter: !inputSized }], enclosingSymbol, parentStmts, false);
+    const retryGuarded = !isCollectionIterCond(unwrap(n.test)) && hasSmallRetryLoopGuard(n.body as AstNode | null, loopScope, n.init as AstNode | null, parentStmts, n);
+    const inputSized = clsInput && !retryGuarded;
+    walkAst(ctx, n.init, loopScope, loops, enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
+    walkAst(ctx, n.body, loopScope, [...loops, { loopId, kind: 'for', headerLine: line, headerSpan: loopHeaderSpan(n), inputSized, concurrent: false, strideLoop, isWorkerOuter: !inputSized, label: pendingLabel }], enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
     return;
   }
   if (n.type === 'WhileStatement' || n.type === 'DoWhileStatement') {
     const test = unwrap(n.test);
-    const small = isSmallWhileCounter(test, scope, parentStmts, n) || (!isCollectionIterCond(test) && hasSmallConstantExitGuard(n.body as AstNode | null, scope));
-    walkAst(ctx, n.body, scope, [...loops, { kind: n.type === 'WhileStatement' ? 'while' : 'do-while', headerLine: line, inputSized: !small, concurrent: false, strideLoop: false, isWorkerOuter: false }], enclosingSymbol, parentStmts, false);
+    const small = isSmallWhileCounter(test, scope, parentStmts, n)
+      || (!isCollectionIterCond(test) && hasSmallRetryLoopGuard(n.body as AstNode | null, scope, null, parentStmts, n));
+    walkAst(ctx, n.body, scope, [...loops, { loopId, kind: n.type === 'WhileStatement' ? 'while' : 'do-while', headerLine: line, headerSpan: loopHeaderSpan(n), inputSized: !small, concurrent: false, strideLoop: false, isWorkerOuter: false, label: pendingLabel }], enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
     return;
   }
   if (n.type === 'TaggedTemplateExpression') {
     if (loops.some(l => l.inputSized)) {
-      const proof = resolveCallProof(n, scope, ctx.imports, ctx.wrapperMemo, new Set(), 0, true);
-      if (proof) emitFinding(ctx, n, proof, loops, enclosingSymbol);
+      const proof = resolveCallProof(ctx, n, scope, new Set(), 0, true);
+      if (proof) emitFinding(ctx, n, proof, loops, enclosingSymbol, enclosingFn);
     }
-    walkAst(ctx, n.quasi, scope, loops, enclosingSymbol, parentStmts, false);
+    walkAst(ctx, n.quasi, scope, loops, enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
     return;
   }
   if (n.type === 'CallExpression' || n.type === 'OptionalCallExpression') {
-    walkCallExpression(ctx, n, scope, loops, enclosingSymbol, parentStmts, inPromiseAgg);
+    walkCallExpression(ctx, n, scope, loops, enclosingSymbol, enclosingFn, parentStmts, inPromiseAgg, astDepth + 1);
     return;
   }
   if (n.type === 'NewExpression') {
@@ -1553,70 +2147,75 @@ function walkAst(
     for (const a of Array.isArray(n.arguments) ? (n.arguments as AstNode[]) : []) {
       const u = unwrap(a);
       if (isProm && u && (u.type === 'ArrowFunctionExpression' || u.type === 'FunctionExpression')) {
-        walkAst(ctx, u.body, createFunctionScope(u, scope, ctx.imports), loops, enclosingSymbol, null, false);
-      } else walkAst(ctx, a, scope, loops, enclosingSymbol, parentStmts, false);
+        walkAst(ctx, u.body, createFunctionScope(u, scope, ctx.imports), loops, enclosingSymbol, enclosingFn, null, false, false, astDepth + 1);
+      } else walkAst(ctx, a, scope, loops, enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
     }
     return;
   }
   if (n.type === 'ArrowFunctionExpression' || n.type === 'FunctionExpression') {
-    walkAst(ctx, n.body, createFunctionScope(n, scope, ctx.imports), loops, enclosingSymbol, null, false);
+    walkAst(ctx, n.body, createFunctionScope(n, scope, ctx.imports), loops, enclosingSymbol, enclosingFn, null, false, false, astDepth + 1);
     return;
   }
   for (const [k, v] of Object.entries(n)) {
     if (k === 'loc' || k === 'start' || k === 'end' || k === 'type') continue;
-    if (v && typeof v === 'object') walkAst(ctx, v, scope, loops, enclosingSymbol, parentStmts, inPromiseAgg);
+    if (v && typeof v === 'object') walkAst(ctx, v, scope, loops, enclosingSymbol, enclosingFn, parentStmts, inPromiseAgg, false, astDepth + 1);
   }
 }
 
-function addedLinesHaveCallOrTemplate(source: string, addedSet: ReadonlySet<number>): boolean {
-  const lines = source.split(/\r?\n/);
-  for (const ln of addedSet) {
-    const text = lines[ln - 1];
-    if (text && (text.includes('(') || text.includes('`'))) return true;
-  }
-  return false;
-}
-
-/**
- * Scan one post-change JS/TS file for subprocess-per-item loops, scoped strictly
- * to `addedLines` when provided (pass `null` to scan the entire file).
- */
+/** Scan a single TS/JS or bun/node shebang file for subprocess-per-item loops (addedLines=null scans all lines). */
 export function scanSubprocessLoopsInFile(params: {
   file: string;
   source: string;
   addedLines: ReadonlySet<number> | ReadonlyMap<number, string> | null;
 }): SubprocessLoopFileResult {
   const file = normPath(params.file);
-  if (!JS_EXT_RE.test(file) || isSubprocessLoopExcludedPath(file)) return { findings: [], waived: [], explain: [] };
+  if (!isSafeRepoRelativePath(file) || !isSubprocessLoopScannableFile(file, params.source) || isSubprocessLoopExcludedPath(file)) {
+    return { findings: [], waived: [], explain: [] };
+  }
   const addedSet: ReadonlySet<number> | null = params.addedLines === null
-    ? null
-    : 'get' in params.addedLines ? new Set(params.addedLines.keys()) : params.addedLines;
-  if (addedSet && addedSet.size === 0) return { findings: [], waived: [], explain: [] };
+    ? null : params.addedLines instanceof Map ? new Set<number>(params.addedLines.keys()) : (params.addedLines as ReadonlySet<number>);
+  if (addedSet !== null && addedSet.size === 0) return { findings: [], waived: [], explain: [] };
   if (!FAST_SINK_RE.test(params.source) || !FAST_LOOP_RE.test(params.source)) return { findings: [], waived: [], explain: [] };
-  if (addedSet && !addedLinesHaveCallOrTemplate(params.source, addedSet)) return { findings: [], waived: [], explain: [] };
 
   const parsed = parseJsTs(file, params.source);
   if (!parsed) return { findings: [], waived: [], explain: [] };
 
   const imports = analyzeImports(parsed.program);
-  const rootScope: Scope = { parent: null, defs: new Map() };
   const topStmts = Array.isArray(parsed.program.body) ? (parsed.program.body as AstNode[]) : [];
-  collectScopeDefs(topStmts, rootScope, imports);
+  const rootScope: Scope = { parent: null, defs: new Map() };
+  collectScopeDefs(topStmts, rootScope, imports, true);
 
   const ctx: WalkCtx = {
     file, imports, commentLines: buildCommentLineMap(parsed.comments),
-    addedSet, wrapperMemo: new Map(), findings: [], waived: [], explain: [], seenKeys: new Set(),
+    addedSet, wrapperMemo: new Map(), hoMemo: new Map(), activeRecords: [], waived: [], explain: [],
+    seenKeys: new Set(), seenLoopIds: new Set(), steps: 0,
   };
-  for (const st of topStmts) walkAst(ctx, st, rootScope, [], '<module>', topStmts, false);
+  for (const st of topStmts) walkAst(ctx, st, rootScope, [], '<module>', null, topStmts, false, false, 0);
 
-  ctx.findings.sort((a, b) => a.line - b.line || (a.column ?? 0) - (b.column ?? 0));
+  const flaggedFns = new Set<AstNode>();
+  for (const rec of ctx.activeRecords) {
+    if (rec.enclosingFn) flaggedFns.add(rec.enclosingFn);
+  }
+  // Suppress transitive outer-caller re-reports when an inner helper's loop is already flagged,
+  // and deduplicate repeat warnings for the exact same (enclosingSymbol, subprocess_callee) within one function.
+  const seenFnCallee = new Set<string>();
+  const findings: SubprocessLoopFinding[] = [];
+  for (const rec of ctx.activeRecords) {
+    if (rec.wrapperFns.some(fn => fn !== rec.enclosingFn && flaggedFns.has(fn))) continue;
+    const fnKey = `${rec.finding.symbol}::${rec.finding.subprocess_callee}`;
+    if (seenFnCallee.has(fnKey)) continue;
+    seenFnCallee.add(fnKey);
+    findings.push(rec.finding);
+  }
+
+  findings.sort((a, b) => a.line - b.line || (a.column ?? 0) - (b.column ?? 0));
   ctx.waived.sort((a, b) => a.line - b.line || (a.column ?? 0) - (b.column ?? 0));
-  return { findings: ctx.findings, waived: ctx.waived, explain: ctx.explain };
+  return { findings, waived: ctx.waived, explain: ctx.explain };
 }
 
 /**
  * Scan a unified diff for subprocess-per-item loops using a read-only file reader.
- * Zero LLM calls, deterministic linear AST scan, strictly advisory severity 'warn'.
+ * Zero LLM calls, deterministic bounded linear AST scan, strictly advisory severity 'warn'.
  */
 export function scanSubprocessLoopsInDiff(
   diffText: string,
@@ -1630,13 +2229,17 @@ export function scanSubprocessLoopsInDiff(
   let filesScanned = 0;
 
   for (const [rawKey, entry] of parsed) {
+    if (!isSafeRepoRelativePath(rawKey)) continue;
     const file = normPath(rawKey);
-    if (entry.binary || entry.addedLines.size === 0 || !JS_EXT_RE.test(file) || isSubprocessLoopExcludedPath(file)) continue;
+    const oldFile = entry.oldPath && isSafeRepoRelativePath(entry.oldPath) ? normPath(entry.oldPath) : '';
+    const entered = !!oldFile && (isSubprocessLoopExcludedPath(oldFile) || (allow.length > 0 && matchesAny(allow, oldFile)));
+    if (entry.binary || (!entered && entry.addedLines.size === 0) || isSubprocessLoopExcludedPath(file)) continue;
     if (allow.length > 0 && matchesAny(allow, file)) continue;
+    if (!JS_EXT_RE.test(file) && !isExtensionlessScriptCandidate(file)) continue;
     const source = readFile(file) ?? readFile(`./${file}`);
-    if (typeof source !== 'string') continue;
+    if (typeof source !== 'string' || !isSubprocessLoopScannableFile(file, source)) continue;
     filesScanned++;
-    const res = scanSubprocessLoopsInFile({ file, source, addedLines: entry.addedLines });
+    const res = scanSubprocessLoopsInFile({ file, source, addedLines: entered ? null : entry.addedLines });
     findings.push(...res.findings);
     waived.push(...res.waived);
     explain.push(...res.explain);
@@ -1652,8 +2255,32 @@ const toReplayFinding = (f: SubprocessLoopFinding): ReplayEvalFinding => ({
   subprocess_callee: f.subprocess_callee, batch_alternative: f.batch_alternative, chain: f.chain, severity: 'warn',
 });
 
-const isReplayEvalRequest = (input: ReplayEvalRequest | DiffGuardSubprocessInput): input is ReplayEvalRequest =>
-  'unified_diff' in input && Array.isArray((input as ReplayEvalRequest).files);
+function validateInputShape(input: unknown): 'replay' | 'diff-guard' {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new TypeError('Invalid subprocess-loop input: expected a non-null object');
+  }
+  const obj = input as Record<string, unknown>;
+  if ('unified_diff' in obj || 'files' in obj) {
+    if (typeof obj.unified_diff !== 'string' || !Array.isArray(obj.files)) {
+      throw new TypeError('Invalid ReplayEvalRequest: unified_diff must be a string and files must be an array');
+    }
+    for (const f of obj.files) {
+      if (!f || typeof f !== 'object' || typeof (f as ReplayEvalFile).path !== 'string') {
+        throw new TypeError('Invalid ReplayEvalRequest: every files entry must be an object with a string path');
+      }
+      const st = (f as ReplayEvalFile).status;
+      if (st !== 'A' && st !== 'M' && st !== 'D' && st !== 'R') {
+        throw new TypeError(`Invalid ReplayEvalRequest: unsupported file status ${JSON.stringify(st)}`);
+      }
+      if (st !== 'D' && typeof (f as ReplayEvalFile).after_content !== 'string') {
+        throw new TypeError('Invalid ReplayEvalRequest: non-deleted files must include string after_content');
+      }
+    }
+    return 'replay';
+  }
+  if (Array.isArray(obj.touched) && obj.diffs instanceof Map && obj.afterFiles instanceof Map) return 'diff-guard';
+  throw new TypeError('Invalid subprocess-loop input: expected ReplayEvalRequest or DiffGuardInput subset');
+}
 
 /**
  * Canonical subprocess-loop-replay.v1 replay entrypoint.
@@ -1662,15 +2289,17 @@ const isReplayEvalRequest = (input: ReplayEvalRequest | DiffGuardSubprocessInput
  * deterministic ReplayEvalResponse (llm_calls: 0, severity: 'warn', merge_veto: false).
  */
 export function analyzeSubprocessLoops(input: ReplayEvalRequest | DiffGuardSubprocessInput): ReplayEvalResponse {
+  const mode = validateInputShape(input);
   const t0 = performance.now();
   const findings: SubprocessLoopFinding[] = [], waived: SubprocessLoopFinding[] = [];
 
-  if (isReplayEvalRequest(input)) {
-    const diffMap = parseDiffAddedLines(input.unified_diff ?? '');
-    for (const f of input.files) {
-      if (f.status === 'D') continue;
+  if (mode === 'replay') {
+    const req = input as ReplayEvalRequest;
+    const diffMap = parseDiffAddedLines(req.unified_diff);
+    for (const f of req.files) {
+      if (f.status === 'D' || !isSafeRepoRelativePath(f.path)) continue;
       const file = normPath(f.path);
-      if (!JS_EXT_RE.test(file) || isSubprocessLoopExcludedPath(file)) continue;
+      if (!isSubprocessLoopScannableFile(file, f.after_content) || isSubprocessLoopExcludedPath(file)) continue;
       const entered = f.status === 'R' && !!f.renamed_from && isSubprocessLoopExcludedPath(f.renamed_from);
       const addedLines: ReadonlySet<number> | null = (f.status === 'A' || entered) ? null : (diffMap.get(file)?.addedLines ?? new Set<number>());
       if (addedLines && addedLines.size === 0) continue;
@@ -1679,14 +2308,15 @@ export function analyzeSubprocessLoops(input: ReplayEvalRequest | DiffGuardSubpr
       waived.push(...res.waived);
     }
   } else {
-    const allow = input.config?.allow ?? [];
-    for (const t of input.touched) {
-      if (t.status === 'D') continue;
-      const file = normPath(t.path), oldFile = t.renamedFrom ? normPath(t.renamedFrom) : '';
-      if (!JS_EXT_RE.test(file) || isSubprocessLoopExcludedPath(file) || (allow.length > 0 && matchesAny(allow, file))) continue;
-      const source = input.afterFiles.get(file);
-      if (typeof source !== 'string') continue;
-      const diff: ParsedFileDiff | undefined = input.diffs.get(file);
+    const dg = input as DiffGuardSubprocessInput;
+    const allow = dg.config?.allow ?? [];
+    for (const t of dg.touched) {
+      if (t.status === 'D' || !isSafeRepoRelativePath(t.path)) continue;
+      const file = normPath(t.path), oldFile = t.renamedFrom && isSafeRepoRelativePath(t.renamedFrom) ? normPath(t.renamedFrom) : '';
+      if (isSubprocessLoopExcludedPath(file) || (allow.length > 0 && matchesAny(allow, file))) continue;
+      const source = dg.afterFiles.get(file);
+      if (typeof source !== 'string' || !isSubprocessLoopScannableFile(file, source)) continue;
+      const diff: ParsedFileDiff | undefined = dg.diffs.get(file);
       const entered = t.status === 'R' && !!oldFile && ((allow.length > 0 && matchesAny(allow, oldFile)) || isSubprocessLoopExcludedPath(oldFile));
       const addedLines: ReadonlySet<number> | ReadonlyMap<number, string> | null = (t.status === 'A' || entered) ? null : (diff ? diff.addedLines : new Set<number>());
       if ((addedLines instanceof Set || addedLines instanceof Map) && addedLines.size === 0) continue;
@@ -1712,8 +2342,15 @@ export function analyzeSubprocessLoops(input: ReplayEvalRequest | DiffGuardSubpr
 
 /** Read-only CLI JSON mode (Mode B): reads one ReplayEvalRequest from stdin (or --input <file>) and prints ReplayEvalResponse. */
 if (import.meta.main) {
-  const args = process.argv.slice(2);
-  const idx = args.indexOf('--input');
-  const raw = idx >= 0 && args[idx + 1] ? fs.readFileSync(args[idx + 1]!, 'utf8') : fs.readFileSync(0, 'utf8');
-  process.stdout.write(JSON.stringify(analyzeSubprocessLoops(JSON.parse(raw) as ReplayEvalRequest)) + '\n');
+  try {
+    const args = process.argv.slice(2);
+    const idx = args.indexOf('--input');
+    const raw = idx >= 0 && args[idx + 1] ? fs.readFileSync(args[idx + 1]!, 'utf8') : fs.readFileSync(0, 'utf8');
+    const parsed = JSON.parse(raw) as ReplayEvalRequest;
+    process.stdout.write(JSON.stringify(analyzeSubprocessLoops(parsed)) + '\n');
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`subprocess-loop: ${sanitizeDisplay(msg, 240)}\n`);
+    process.exit(1);
+  }
 }

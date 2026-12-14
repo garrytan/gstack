@@ -30,7 +30,7 @@ import { baseInputs, sha256 } from '../context';
 import { lanesOnlyHeadPolicy } from '../head-policy';
 import { isTestFile } from '../import-graph';
 import type { CheckDef, CheckResult, PregateContext, TouchedFile } from '../types';
-import { isSubprocessLoopExcludedPath, scanSubprocessLoopsInFile, type SubprocessLoopKind } from './subprocess-loop';
+import { isExtensionlessScriptCandidate, isSubprocessLoopExcludedPath, isSubprocessLoopScannableFile, scanSubprocessLoopsInFile, type SubprocessLoopKind } from './subprocess-loop';
 
 export const BUILTIN_GUARDRAIL_GLOBS = ['.gstack/**', 'AGENTS.md', 'CLAUDE.md', '.github/workflows/**', 'CODEOWNERS', '.github/CODEOWNERS'] as const;
 
@@ -708,21 +708,26 @@ export function analyzeDiffGuard(input: DiffGuardInput): DiffGuardAnalysis {
     if (isTestFileForGuard(file) || (oldFile && isTestFileForGuard(oldFile))) checkTestFileHollowing(t, input, idx, findings, waived, explain, newAllowed, oldAllowed);
     if (!newAllowed) {
       checkAddedCodeLines(t, input, idx, findings, waived, explain);
-      if (t.status !== 'D' && JS_EXT.test(file) && !FIXTURE_DIR.test(file) && !isSubprocessLoopExcludedPath(file)) {
+      if (t.status !== 'D' && !FIXTURE_DIR.test(file) && !isSubprocessLoopExcludedPath(file)) {
         const afterText = input.afterFiles.get(file);
-        if (afterText !== undefined) {
+        if (afterText !== undefined && isSubprocessLoopScannableFile(file, afterText)) {
           const diff = input.diffs.get(file);
           const enteredLoopScope = t.status === 'R' && !!oldFile && (oldAllowed || FIXTURE_DIR.test(oldFile) || isSubprocessLoopExcludedPath(oldFile));
           const addedLines = (t.status === 'A' || enteredLoopScope) ? null : (diff ? diff.addedLines : new Set<number>());
           if (addedLines === null || addedLines.size > 0) {
-            const loopRes = scanSubprocessLoopsInFile({ file, source: afterText, addedLines });
-            for (const sf of loopRes.findings) {
-              findings.push({ category: 'subprocess-loop', rule: 'subprocess-loop', severity: 'warn', file: sf.file, line: sf.line, detail: sf.detail, symbol: sf.symbol, loop_kind: sf.loop_kind, subprocess_callee: sf.subprocess_callee, batch_alternative: sf.batch_alternative, chain: sf.chain });
+            try {
+              const loopRes = scanSubprocessLoopsInFile({ file, source: afterText, addedLines });
+              for (const sf of loopRes.findings) {
+                findings.push({ category: 'subprocess-loop', rule: 'subprocess-loop', severity: 'warn', file: sf.file, line: sf.line, detail: sf.detail, symbol: sf.symbol, loop_kind: sf.loop_kind, subprocess_callee: sf.subprocess_callee, batch_alternative: sf.batch_alternative, chain: sf.chain });
+              }
+              for (const sw of loopRes.waived) {
+                waived.push({ category: 'subprocess-loop', rule: 'subprocess-loop', severity: 'warn', file: sw.file, line: sw.line, detail: sw.detail, symbol: sw.symbol, loop_kind: sw.loop_kind, subprocess_callee: sw.subprocess_callee, batch_alternative: sw.batch_alternative, chain: sw.chain, waived: sw.waived });
+              }
+              explain.push(...loopRes.explain);
+            } catch (err: unknown) {
+              const msg = err instanceof Error ? err.message : String(err);
+              explain.push(`diff-guard: advisory subprocess-loop scan skipped for ${file}: ${msg.replace(/[\r\n\t]+/g, ' ').slice(0, 160)}`);
             }
-            for (const sw of loopRes.waived) {
-              waived.push({ category: 'subprocess-loop', rule: 'subprocess-loop', severity: 'warn', file: sw.file, line: sw.line, detail: sw.detail, symbol: sw.symbol, loop_kind: sw.loop_kind, subprocess_callee: sw.subprocess_callee, batch_alternative: sw.batch_alternative, chain: sw.chain, waived: sw.waived });
-            }
-            explain.push(...loopRes.explain);
           }
         }
       }
@@ -764,8 +769,8 @@ function loadRepoDiffInput(ctx: PregateContext): DiffGuardInput | { error: strin
   const allow = ctx.config.diff_guard.allow, pathSet = new Set<string>(), unreadable: string[] = [];
   for (const t of ctx.touched) {
     const nf = normPath(t.path), of = t.renamedFrom ? normPath(t.renamedFrom) : '';
-    const keepNew = !matchesAny(allow, nf) && !FIXTURE_DIR.test(nf) && (CODE_EXT.test(nf) || isTestFileForGuard(nf));
-    const keepOld = !!of && !matchesAny(allow, of) && !FIXTURE_DIR.test(of) && (CODE_EXT.test(of) || isTestFileForGuard(of));
+    const keepNew = !matchesAny(allow, nf) && !FIXTURE_DIR.test(nf) && (CODE_EXT.test(nf) || isTestFileForGuard(nf) || isExtensionlessScriptCandidate(nf));
+    const keepOld = !!of && !matchesAny(allow, of) && !FIXTURE_DIR.test(of) && (CODE_EXT.test(of) || isTestFileForGuard(of) || isExtensionlessScriptCandidate(of));
     if (keepNew) pathSet.add(t.path);
     if (keepOld || (keepNew && t.renamedFrom)) pathSet.add(t.renamedFrom!);
   }
@@ -779,13 +784,17 @@ function loadRepoDiffInput(ctx: PregateContext): DiffGuardInput | { error: strin
   for (const t of ctx.touched) {
     const file = normPath(t.path), oldFile = t.renamedFrom ? normPath(t.renamedFrom) : file;
     const newAllowed = matchesAny(allow, file), oldAllowed = matchesAny(allow, oldFile);
-    const inScopeNew = t.status !== 'D' && !newAllowed && (CODE_EXT.test(file) || isTestFileForGuard(file)) && !FIXTURE_DIR.test(file);
+    const strictCodeOrTest = CODE_EXT.test(file) || isTestFileForGuard(file);
+    const inScopeNew = t.status !== 'D' && !newAllowed && (strictCodeOrTest || isExtensionlessScriptCandidate(file)) && !FIXTURE_DIR.test(file);
     if (inScopeNew) {
-      if (diffs.get(file)?.binary) unreadable.push(`${file} (binary diff)`);
-      const res = readWorkFile(ctx, t.path);
-      if (res.kind === 'ok') afterFiles.set(file, res.text);
-      else if (res.kind === 'unreadable') unreadable.push(`${file} (${res.reason})`);
-      else if (isTestFileForGuard(file) && (t.status === 'M' || t.status === 'R')) afterFiles.set(file, '');
+      if (diffs.get(file)?.binary) {
+        if (strictCodeOrTest) unreadable.push(`${file} (binary diff)`);
+      } else {
+        const res = readWorkFile(ctx, t.path);
+        if (res.kind === 'ok') afterFiles.set(file, res.text);
+        else if (res.kind === 'unreadable' && strictCodeOrTest) unreadable.push(`${file} (${res.reason})`);
+        else if (isTestFileForGuard(file) && (t.status === 'M' || t.status === 'R')) afterFiles.set(file, '');
+      }
     }
     const needBase = (t.status === 'D' || t.status === 'M' || t.status === 'R') && ((isTestFileForGuard(file) && !newAllowed) || (isTestFileForGuard(oldFile) && !oldAllowed));
     if (needBase) {
@@ -800,7 +809,8 @@ function loadRepoDiffInput(ctx: PregateContext): DiffGuardInput | { error: strin
   return { touched: ctx.touched, diffs, afterFiles, baseFiles, trailers: log.status === 0 && !log.error ? extractCommitTrailers(log.stdout) : {}, config: ctx.config.diff_guard, verifiedAdditivePregatePolicy };
 }
 
-const formatFindingLine = (f: DiffGuardFinding): string => `DIFF_GUARD: [${f.category}/${f.rule}] ${f.line ? `${f.file}:${f.line}` : f.file} — ${f.detail}`;
+const sanitizeFindingField = (s: string): string => s.replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ').trim();
+const formatFindingLine = (f: DiffGuardFinding): string => `DIFF_GUARD: [${f.category}/${f.rule}] ${f.line ? `${sanitizeFindingField(f.file)}:${f.line}` : sanitizeFindingField(f.file)} — ${sanitizeFindingField(f.detail)}`;
 
 function buildFixHint(findings: readonly DiffGuardFinding[], configFile: string): string {
   const parts: string[] = [];
