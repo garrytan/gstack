@@ -78,7 +78,7 @@ _TASTE_DIR=$(mktemp -d "$GSTACK_STATE_ROOT/projects/$SLUG/design-taste-XXXXXX")
 echo "TASTE_DIR=$_TASTE_DIR"
 ```
 
-**Live URL** (`--engine aside` when ready and confirmed; use `--engine browse --browse-bin "$B"` when headless or for true `mobile: true` + 2x DPR emulation):
+**Live URL** (`--engine aside` when ready and confirmed, else `--engine browse --browse-bin "$B"`; phone slices resize the CSS viewport without `mobile: true` emulation — use `$B device` for phone/touch emulation):
 
 ```bash
 bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-measure.ts site "<url>" "<outdir>" --engine aside

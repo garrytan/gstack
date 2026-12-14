@@ -365,6 +365,7 @@ describe('compact QA browser recipes retain native operations', () => {
       const skill = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
       expect(skill, rel).toContain('--engine browse --browse-bin "$B"');
       expect(skill, rel).toContain('mobile: true');
+      expect(skill, rel).toContain('$B device');
       expect(skill, rel).not.toContain('pg._sendToTarget(');
     }
   });
