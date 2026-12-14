@@ -849,6 +849,7 @@ function resumeStage(): number {
     kind: 'stage',
     manifestPath: file,
     stage: check.reader.stage,
+    isResume: true,
     priorRounds: hydrated.priorRounds,
     priorFull: hydrated.priorFull,
     summary: hydrated.summary ?? undefined,

@@ -163,10 +163,18 @@ export function readShipReviewRows(
     if (!commit) continue;
     const tree = rowTreeKey(r);
     if (r.skill === 'review') {
-      coveredCommits.add(commit);
-      coveredCommits.add(commit.slice(0, 7));
-      if (tree) coveredTrees.add(tree);
-      const key = JSON.stringify([r.pass ?? null, commit, (Array.isArray(r.findings) ? r.findings : []).map((f: any) => (f && typeof f === 'object' ? findingId(f) : '')).sort()]);
+      const startWtree = typeof r.review_binding?.start_wtree === 'string' && SHA40_RE.test(r.review_binding.start_wtree)
+        ? r.review_binding.start_wtree.toLowerCase() : '';
+      const bindingState = typeof r.review_binding?.state === 'string' ? r.review_binding.state.trim().toLowerCase() : '';
+      const changedTree = !!startWtree && (bindingState === 'changed' || (!!tree && startWtree !== tree));
+      if (changedTree) {
+        coveredTrees.add(startWtree);
+      } else {
+        coveredCommits.add(commit);
+        coveredCommits.add(commit.slice(0, 7));
+        if (tree) coveredTrees.add(tree);
+      }
+      const key = JSON.stringify([r.pass ?? null, commit, startWtree, (Array.isArray(r.findings) ? r.findings : []).map((f: any) => (f && typeof f === 'object' ? findingId(f) : '')).sort()]);
       if (deduped.has(key)) deduped.delete(key);
       deduped.set(key, r);
     } else if (r.skill === 'codex-review') {
@@ -280,10 +288,75 @@ export interface UnconsumedReviewStart {
 
 export const MAX_INCOMPLETE_RETRIES = 1;
 
+export interface ManifestReaderMeta {
+  reader?: string;
+  role?: string;
+  stage?: string;
+  state?: string;
+  quarantined?: unknown;
+  superseded_by?: string;
+}
+
 export interface ManifestStartMeta {
   round_id?: string; bound_head?: string; bound_tree?: string;
   out?: string; pass?: string; next?: string; ledger?: string; diff_base?: string;
   voices_only?: boolean; log_starts?: Record<string, unknown>;
+  plan_lines?: string[];
+  readers?: ManifestReaderMeta[];
+  sweeps?: Record<string, { start?: unknown; end?: unknown; history?: unknown[] }>;
+}
+
+/** Extract the pass number from pass IDs like "p1", "p2r", "p2-cur", or "<run>-p1". */
+export function extractPassNumber(passId: string | undefined): number | null {
+  if (!passId) return null;
+  const norm = passId.trim().toLowerCase();
+  let last: number | null = null;
+  const re = /(?:^|-)p([1-9]\d*)r?(?=$|-)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(norm)) !== null) last = Number(m[1]);
+  return last;
+}
+
+/** Match a dispatch pass_id against a numeric review-log pass (including "<run>-pN" and external priors). */
+export function passIdMatchesRowPass(passId: string | undefined, rowPass: unknown, extPriorRounds = 0): boolean {
+  if (typeof rowPass !== 'number' || !Number.isInteger(rowPass) || rowPass <= 0) return true;
+  if (!passId) return true;
+  const extracted = extractPassNumber(passId);
+  if (extracted !== null) return extracted === rowPass || (extPriorRounds > 0 && extracted + extPriorRounds === rowPass);
+  return passId.trim().toLowerCase() === `p${rowPass}`;
+}
+
+/** True when a shared Step 9+11 manifest still has unfinished planned Step 11 voice work. */
+export function hasPendingManifestVoices(meta: ManifestStartMeta | null | undefined): boolean {
+  if (!meta || meta.voices_only || !Array.isArray(meta.readers)) return false;
+  const active = meta.readers.filter(r => r.stage === 'voices' && !r.quarantined && !r.superseded_by);
+  if (active.length === 0) return false;
+  const sweepOpen = Boolean(meta.sweeps?.voices?.start && !meta.sweeps?.voices?.end);
+  return sweepOpen || active.some(r => r.state !== 'collected');
+}
+
+/** True when a shared manifest has already started rendering, dispatching, or sweeping its Step 11 voices stage (including quarantined attempts). */
+export function hasStartedManifestVoices(meta: ManifestStartMeta | null | undefined): boolean {
+  if (!meta || meta.voices_only || !Array.isArray(meta.readers)) return false;
+  if (meta.readers.some(r => r.stage === 'voices' && (Boolean(r.quarantined) || r.state !== 'planned'))) return true;
+  const vs = meta.sweeps?.voices;
+  return Boolean(vs && (vs.start || vs.end || (Array.isArray(vs.history) && vs.history.length > 0)));
+}
+
+export function isGateClassManifest(meta: ManifestStartMeta | null | undefined): boolean {
+  return Boolean(meta && Array.isArray(meta.plan_lines) && meta.plan_lines.some(l => l.startsWith('REVIEW_CLASS: gate ')));
+}
+
+/** True only for a historical false self-deadlock cap-refusal written before Step 11 could continue on a clean Step 9 manifest. */
+export function isSelfDeadlockCapRefusal(
+  stop: { source: string; head: string; tree: string; reason: string; unresolved_blockers: readonly string[] },
+  rev: { head: string; tree: string },
+): boolean {
+  return stop.source === 'cap-refusal'
+    && stop.head === rev.head
+    && stop.tree === rev.tree
+    && stop.unresolved_blockers.length === 0
+    && /^manifest .+ already finalized round .+ is at the \d+-round cap \(\d+\/\d+\)$/.test(stop.reason);
 }
 
 /** True only when an incomplete/failed round may be retried without counting: exact same revision and retry budget left. */
