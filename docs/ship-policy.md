@@ -2018,19 +2018,22 @@ construction:
    finding has a [gate disposition](#gate-dispositions) (`gstack-approvals gate`,
    since `rule` never closes a gate finding). Under crew policy
    ([captain.md](../crew/docs/captain.md#roles)), the lane's Captain decides whether
-   to park or rerun and may record a ruled note directly only where the repository's
-   or crew's policy delegates that ruling; shipping past a genuine blocking finding
-   is otherwise a cited owner approval relayed in the owner's words with
-   `--owner-ref` (and a gate finding always requires the owner's words via
-   `gstack-approvals gate`).
-   Once two full rounds are recorded in the branch round ledger or PR history,
-   the branch dispatch gate refuses any third automated full review round
-   (`PR_ROUND_CAP`) across pre-PR and retry/resume runs; an edit after the cap
+   to park or ship with explicit disposition (never a third automated round) and
+   may record a ruled note directly only where the repository's or crew's policy
+   delegates that ruling; shipping past a genuine blocking finding is otherwise
+   a cited owner approval relayed in the owner's words with `--owner-ref` (and
+   a gate finding always requires the owner's words via `gstack-approvals gate`).
+   Once two review rounds (full, scoped, official `voices_only`, or PR-history
+   rounds) are recorded in the branch round ledger or PR history, the branch
+   dispatch gate refuses any third automated full review round (`PR_ROUND_CAP`)
+   across pre-PR and retry/resume runs. A clean or notes-only round 2 with valid
+   exact-revision evidence ships normally without a ruling; an edit after the cap
    stops for Captain/human disposition via a [ruled edit](#ruled-edits) or
-   parking, and unresolved blockers fail closed across `gstack-review-scope
-   summary` (`REVIEW_CAP_STOP`), `gstack-ship-receipt write`/`verify`, and
-   `gstack-ship-queue ready` (`CAP_STOP`). There are no fix-check or round
-   grants (GST-3562 part 4).
+   parking, and unresolved cap-stop blockers emit `REVIEW_CAP_STOP:` on stderr
+   in `gstack-review-scope summary` (exit 0) and fail closed at
+   `gstack-ship-receipt write`/`verify` (`RECEIPT_BLOCKER_OPEN`) and
+   `gstack-ship-queue ready` (`CAP_STOP` / `QUEUE_NOT_READY`). There are no
+   fix-check or round grants (GST-3562 part 4).
 
 <a id="what-ends-a-run"></a>
 **What ends a /gstack-ship run (GST-3260).** Preflight opens the run in the checkout's
@@ -2217,7 +2220,9 @@ edit. The stop line lists only the PR's own edits and deletions since the final
 review, never a path only a base merge moved. One ruling never covers another path,
 and a path edited again after its ruling stops finish again, even when a later commit
 restores the ruled bytes. A path with whitespace cannot be ruled, so a change there
-keeps the fix and runs /gstack-ship again.
+keeps the fix and runs /gstack-ship again while below the two-round cap (once
+two rounds are already recorded, the branch dispatch gate stops with
+`PR_ROUND_CAP` and the branch must park or take human disposition).
 A ruled path the documentation audit hashed also stays fresh at stage 3
 (`DOCS: fresh … ruled=<n>`, GBRA-108); an unruled doc edit still needs the
 stage 3 recovery finish's stop names. The ruling is an ordinary
@@ -2422,10 +2427,13 @@ The floor and the pass structure are stated once, in
 `review_scope: diff-plus-blocking` is the documented fallback for a repository
 where deferred findings pile up: the same passes and range as `frozen`, but a
 blocking finding in code the PR did not change is `scope: fix` in this PR
-instead of `defer`, and the loop stops at Step 9.4's third fixing cycle
-(`CYCLES >= 3`): only `frozen` runs the review plan's two-round cap. `review_scope: all` is the opt-back to the earlier loop:
-every finding is `scope: fix` on every pass, reviewers read the whole diff each
-time, and only the three-cycle fix cap stops the loop. `show-effective` prints the choice as a `ship: review_scope …`
+instead of `defer`. `review_scope: all` is the opt-back to the earlier scope:
+every finding is `scope: fix` on every pass and reviewers read the whole diff
+each time. Across all `review_scope` values (`frozen`, `diff-plus-blocking`,
+and `all`), the durable branch dispatch gate (`lib/branch-review-rounds.ts`)
+still enforces the hard two-round cap before dispatch (`PR_ROUND_CAP`);
+`review_scope` governs finding deferral, diff range, and Step 9.4's fixing
+scope within those two rounds. `show-effective` prints the choice as a `ship: review_scope …`
 line, and the codes a refusal ends with are
 [`REVIEW_SCOPE_INPUT`](../crew/docs/troubleshooting.md#review-scope-input),
 [`REVIEW_SCOPE_RANGE`](../crew/docs/troubleshooting.md#review-scope-range) and
@@ -2779,8 +2787,8 @@ A `RECEIPT_CARRY_PRODUCT_CHANGED` on linear history against the reviewed base
 whose range-diff, plus the diff of the changed product paths, is at most 400
 lines and 64 KB, with no binary path and a receipt that
 records its review depth, also prints `RECHECK: advisory … packet=<file>`: one reader may read
-that packet for advice, but it never rebinds the receipt, so the head runs /gstack-ship and its plan
-reviews HEAD in full ([scoped re-check](../crew/docs/troubleshooting.md#receipt-carry-recheck), J1; advice
+that packet for advice, but it never rebinds the receipt, so the head runs /gstack-ship: while below the two-round cap its plan
+reviews HEAD in full, and once two rounds are recorded the branch dispatch gate stops with `PR_ROUND_CAP` for Captain/owner disposition ([scoped re-check](../crew/docs/troubleshooting.md#receipt-carry-recheck), J1; advice
 only since GST-2673, [rounds per pull request](review-policy.md#rounds-per-pull-request)).
 
 **Changed and context paths together (GST-1561).** When the base also moved
@@ -2801,8 +2809,8 @@ with the base is a changed path, not a context path (GST-2706). The base took
 stays byte-identical, so the PR now removes `83`, a line no review read. A head
 counts as the reviewed one only when the PR's own added and removed lines are
 both byte-identical ([rounds per pull request](review-policy.md#rounds-per-pull-request)),
-so carry refuses with `RECEIPT_CARRY_PRODUCT_CHANGED` and the head runs /gstack-ship,
-whose plan reviews it in full (`lib/ship-patch.ts` `comparePath`). GST-1561 had
+so carry refuses with `RECEIPT_CARRY_PRODUCT_CHANGED` and the head runs /gstack-ship:
+while below the two-round cap its plan reviews it in full (`lib/ship-patch.ts` `comparePath`), and once two rounds are recorded the branch dispatch gate stops with `PR_ROUND_CAP` for Captain/owner disposition. GST-1561 had
 sent it to the one scoped reader instead. A [mechanical retake](#mechanical-retake)
 does not apply here, since the branch retook nothing.
 

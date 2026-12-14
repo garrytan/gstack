@@ -902,8 +902,10 @@ external/eval cap per rerun; crossing that explicit owner-set cap is a fresh own
 After a branch's two review rounds (`PR_ROUND_CAP`), there are no round or fix-check grants
 (GST-3562 part 4) and never an owner ask for another review round: the durable branch
 dispatch gate mechanically refuses any third automated full review round across pre-PR and
-retry/resume runs (`HUMAN_DISPOSITION_REQUIRED`), so the branch parks or ships only with
-explicit Captain/owner disposition
+retry/resume runs (`HUMAN_DISPOSITION_REQUIRED`). A clean or notes-only round 2 with valid
+exact-revision evidence ships normally without a ruling; explicit Captain/owner disposition
+(or parking) is required only for unresolved blocking findings at/after round 2, code edits
+after round 2 (`RULED_EDIT`), or any attempted third automated round
 ([rounds per pull request](../../docs/review-policy.md#rounds-per-pull-request)). Any open non-gate
 blocking finding still needs a ruled note via `gstack-approvals rule`
 ([ship-policy.md](../../docs/ship-policy.md#ruled-notes); a gate finding carrying a `gate_id`

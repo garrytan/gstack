@@ -1,4 +1,4 @@
 {
-  "why": "State the hard two-round branch and PR-history dispatch cap (PR_ROUND_CAP) in ship/sections/review-army.md",
-  "bytes": 164
+  "why": "State the hard two-round branch/PR dispatch cap (PR_ROUND_CAP) and distinguish historical READ_ONLY:/read-only labels from dispatch permission across ship/sections/preflight.md, ship/sections/review-army.md, and ship/DRIVER.md",
+  "bytes": 260
 }
