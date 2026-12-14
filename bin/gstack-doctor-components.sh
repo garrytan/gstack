@@ -437,6 +437,11 @@ gstack_result_anchor() {
     FIRST_USE_NO_PRIVATE_DRIVE) printf '%s' 'first-use-no-private-drive' ;;
     FIRST_USE_RECORD_INVALID) printf '%s' 'first-use-record-invalid' ;;
     FIRST_USE_REFUSED) printf '%s' 'first-use-refused' ;;
+    OUTCOME_RECORD_INVALID) printf '%s' 'outcome-record-invalid' ;;
+    OUTCOME_CAP_RESET_REFUSED) printf '%s' 'outcome-cap-reset-refused' ;;
+    OUTCOME_PATH_A_EXHAUSTED) printf '%s' 'outcome-path-a-exhausted' ;;
+    OUTCOME_ABANDON_UNAPPROVED) printf '%s' 'outcome-abandon-unapproved' ;;
+    OUTCOME_DEAD_END_UNMET) printf '%s' 'outcome-dead-end-unmet' ;;
     BUDGET_CAP_REACHED) printf '%s' 'budget-cap-reached' ;;
     BUDGET_READING_MISSING) printf '%s' 'budget-reading-missing' ;;
     METER_SCOPE_PARENT) printf '%s' 'meter-scope-parent' ;;
@@ -934,6 +939,11 @@ gstack_result_doc() {
     FIRST_USE_NO_PRIVATE_DRIVE) printf '%s' 'crew/docs/troubleshooting.md' ;;
     FIRST_USE_RECORD_INVALID) printf '%s' 'crew/docs/troubleshooting.md' ;;
     FIRST_USE_REFUSED) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    OUTCOME_RECORD_INVALID) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    OUTCOME_CAP_RESET_REFUSED) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    OUTCOME_PATH_A_EXHAUSTED) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    OUTCOME_ABANDON_UNAPPROVED) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    OUTCOME_DEAD_END_UNMET) printf '%s' 'crew/docs/troubleshooting.md' ;;
     BUDGET_CAP_REACHED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     BUDGET_READING_MISSING) printf '%s' 'crew/docs/troubleshooting.md' ;;
     METER_SCOPE_PARENT) printf '%s' 'crew/docs/troubleshooting.md' ;;

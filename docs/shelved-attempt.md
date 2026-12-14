@@ -2,7 +2,14 @@
 
 When we try something and it doesn't work out, we write down what happened before we
 put it away. That covers any attempt closed as failed, shelved, cut, null or not now: an
-experiment, an eval arm, a prototype, a PR we drop, a tool we stop using. The write-up
+experiment, an eval arm, a prototype, a PR we drop, a tool we stop using.
+
+Stopping one unsafe PR or plan revision at the two-round cap does not shelve its
+parent objective: keep the parent open as `implementation_rejected` or
+`temporarily_blocked` via `gstack-approvals outcome record`
+([two-level anti-shelving lifecycle](ship-policy.md#two-level-anti-shelving)), and
+use this write-up together with `gstack-approvals outcome close` when closing a
+parent objective as `objective_invalidated` (Path C). The write-up
 is short, it exists before the close, and the close (the issue, the PR, the report, the
 eval verdict) links to it.
 

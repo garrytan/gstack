@@ -1,0 +1,2 @@
+### Added
+- **Two-level anti-shelving outcome lifecycle (local store, CLI, and dispatch guards):** Stopping a pull request or plan at the two-round review cap now separates the rejected revision from its parent goal via `gstack-approvals outcome record|close|check-retry|show`, keeping valid goals open with a named owner, bounded checkpoint, and preserved reproducer while mechanically blocking fresh-PR cap resets, detached/renamed ancestry bypasses, extra Path A finishes, and unapproved silent abandonment across `gstack-review-plan` and `gstack-review-dispatch`.

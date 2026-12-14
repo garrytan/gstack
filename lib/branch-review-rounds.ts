@@ -18,6 +18,7 @@ import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin
 import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, extractPassNumber, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasPendingManifestVoices, hasStartedManifestVoices, hasUnlocatedVoiceBlockerAt, hasVoiceRowAt, isGateClassManifest, isGenuineTargetedManifest, isInFlightPass1Start, isSelfDeadlockCapRefusal, isSupersededCapRefusal, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, normalizePassId, passIdMatchesRowPass, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowHasAnonymousOpenBlocker, rowOpenBlockers, writeLedgerFileJson, type BranchVoiceSlot, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
 export { MAX_INCOMPLETE_RETRIES, type UnconsumedReviewStart } from './branch-review-starts';
 import { gateKey, readGateDispositions, type GateDisposition } from './gate-dispositions';
+import { checkOutcomeDispatchGuard, hasRepoOutcomes, outcomesDirSignature, type OutcomeDispatchGuard } from './outcome-lifecycle';
 import { prExternalPriorRounds, prReviewHistory, stopRowTime } from './pr-review-history';
 import { remoteSlug } from './remote-identity';
 import { FULL_PASS_CAP } from './review-depth';
@@ -78,6 +79,7 @@ export interface BranchRoundSummary {
 export interface DispatchGateResult {
   allowed: boolean;
   mode: 'normal' | 'resume' | 'retry-incomplete' | 'non-round' | 'read-only-verify' | 'blocked';
+  outcomeBlocked?: true;
   summary: BranchRoundSummary;
   supersedes?: string;
   lines: string[];
@@ -91,6 +93,7 @@ export interface DispatchGateOptions {
   pass?: number; last?: 'none' | 'full'; priorRounds?: number; priorFull?: number;
   blockingOpen?: boolean; branch?: string; base?: string; excluded?: ReadonlySet<string>; scoped?: readonly string[];
   summary?: BranchRoundSummary;
+  precomputedOutcomeGuard?: { branch: string; head: string; tree: string; wtree: string; sig: string; nextStep?: string; kind?: string; role?: string; voicesOnly?: boolean; manifestNext?: string; isTargetedManifest?: boolean; result: OutcomeDispatchGuard };
 }
 
 function git(cwd: string, args: string[], timeout = 15_000): string | null {
@@ -1055,6 +1058,34 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
 
   const manifestFile = opts.manifestPath ?? (opts.out && fs.existsSync(path.join(opts.out, 'pass-manifest.json')) ? path.join(opts.out, 'pass-manifest.json') : undefined);
   const meta = readManifestMeta(manifestFile);
+  const isTargetedManifest = Boolean(meta && isGenuineTargetedManifest(meta));
+  const preOg = opts.precomputedOutcomeGuard;
+  const liveSig = preOg ? outcomesDirSignature(cwd, env) : undefined;
+  const outcomeGuard = preOg
+    && preOg.branch === rev.branch
+    && preOg.head === rev.head
+    && preOg.tree === rev.tree
+    && preOg.wtree === rev.wtree
+    && preOg.sig === liveSig
+    && preOg.nextStep === opts.nextStep
+    && preOg.kind === opts.kind
+    && preOg.role === opts.role
+    && Boolean(preOg.voicesOnly) === Boolean(opts.voicesOnly)
+    && preOg.manifestNext === meta?.next
+    && Boolean(preOg.isTargetedManifest) === isTargetedManifest
+    ? preOg.result
+    : checkOutcomeDispatchGuard(cwd, env, rev, {
+        base: opts.base,
+        nextStep: opts.nextStep,
+        kind: opts.kind,
+        role: opts.role,
+        voicesOnly: opts.voicesOnly,
+        manifestNext: meta?.next,
+        isTargetedManifest,
+      });
+  if (outcomeGuard.blocked) {
+    return { allowed: false, mode: 'blocked', outcomeBlocked: true, summary, reason: outcomeGuard.reason, lines: outcomeGuard.lines };
+  }
   if (meta && manifestFile) return checkManifestGate(cwd, env, summary, ledger, manifestFile, meta, opts);
 
   if (summary.unconsumed_starts.length > 0) {
@@ -1419,13 +1450,14 @@ export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = p
 }
 
 export function recordCapRefusal(cwd: string, env: Env = process.env, opts: { run?: string; reason?: string; branch?: string; priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full' } = {}): BranchRoundSummary | null {
+  const isOutcomeReason = Boolean(opts.reason && /^(?:OUTCOME_CAP_RESET_REFUSED|OUTCOME_PATH_A_EXHAUSTED):/.test(opts.reason));
   const held = withGateLock(cwd, () => {
     claimSlugForWrite(cwd, env);
     const summary = readBranchRoundSummary(cwd, env, { branch: opts.branch, priorRounds: opts.priorRounds, priorFull: opts.priorFull, pass: opts.pass, last: opts.last });
     if (!summary) return null;
     const ledger = readBranchRoundLedger(summary.file, summary.branch, summary.slug);
     const extDirty = absorbExternalPrior(ledger, summary, opts.priorRounds, opts.priorFull, { pass: opts.pass, last: opts.last });
-    if (appendCapRefusalStop(ledger, summary, opts.run ?? activeRunId(cwd), opts.reason) || extDirty) {
+    if ((!isOutcomeReason && appendCapRefusalStop(ledger, summary, opts.run ?? activeRunId(cwd), opts.reason)) || extDirty) {
       writeBranchRoundLedger(summary.file, ledger);
     }
     return summary;
@@ -1438,12 +1470,38 @@ export function recordDispatchedRound(
   env: Env,
   opts: { out: string; passId: string; ledger: string; merged: string; base: string; run?: string; voicesOnly?: boolean; auditOnly?: boolean; nextStep?: string; readOnly?: boolean; branch?: string; priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full' },
 ): { ok: true; gate: DispatchGateResult; round?: BranchReviewRound } | { ok: false; gate: DispatchGateResult } {
+  const preRev = !opts.auditOnly && hasRepoOutcomes(cwd, env) ? readExactRevision(cwd, env, opts.branch) : null;
+  const preManifest = opts.out && fs.existsSync(path.join(opts.out, 'pass-manifest.json')) ? readManifestMeta(path.join(opts.out, 'pass-manifest.json')) : null;
+  const preTargeted = Boolean(preManifest && isGenuineTargetedManifest(preManifest));
+  const precomputedOutcomeGuard = preRev
+    ? {
+        branch: preRev.branch,
+        head: preRev.head,
+        tree: preRev.tree,
+        wtree: preRev.wtree,
+        sig: outcomesDirSignature(cwd, env),
+        nextStep: opts.nextStep,
+        kind: 'pass' as const,
+        voicesOnly: opts.voicesOnly,
+        manifestNext: preManifest?.next,
+        isTargetedManifest: preTargeted,
+        result: checkOutcomeDispatchGuard(cwd, env, preRev, {
+          base: opts.base,
+          nextStep: opts.nextStep,
+          kind: 'pass',
+          voicesOnly: opts.voicesOnly,
+          manifestNext: preManifest?.next,
+          isTargetedManifest: preTargeted,
+        }),
+      }
+    : undefined;
   const held = withGateLock(cwd, () => {
     claimSlugForWrite(cwd, env);
     const gate = evaluateDispatchGate(cwd, env, {
       kind: 'pass', out: opts.out, passId: opts.passId,
       voicesOnly: opts.voicesOnly, auditOnly: opts.auditOnly, nextStep: opts.nextStep, readOnly: opts.readOnly, branch: opts.branch, base: opts.base,
       priorRounds: opts.priorRounds, priorFull: opts.priorFull, pass: opts.pass, last: opts.last,
+      precomputedOutcomeGuard,
     });
     if (!gate) return null;
     const summary = gate.summary;
@@ -1453,11 +1511,13 @@ export function recordDispatchedRound(
 
     if (!gate.allowed) {
       const extDirty = absorbExternalPrior(ledger, summary, opts.priorRounds, opts.priorFull, { pass: opts.pass, last: opts.last });
-      const skipPoisonOnValidHead = summary.evidence.valid
+      const skipPoisonOnValidHead = Boolean(gate.outcomeBlocked) || (
+        summary.evidence.valid
         && summary.evidence.head === rev.head
         && summary.evidence.tree === rev.tree
         && summary.unresolved_blockers.length === 0
-        && !rev.dirty;
+        && !rev.dirty
+      );
       if ((!skipPoisonOnValidHead && appendCapRefusalStop(ledger, summary, run, gate.reason)) || extDirty) {
         writeBranchRoundLedger(summary.file, ledger);
       }

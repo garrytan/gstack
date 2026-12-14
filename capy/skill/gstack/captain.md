@@ -84,6 +84,14 @@ gstack-approvals render                                    # the ## Approvals se
   (docs/ship-policy.md#approval-classes).
 - An empty table means "No approvals recorded". On a fresh Capy machine with no record and no mirror it says
   "Record unavailable" instead (`APPROVAL_RECORD_UNAVAILABLE`), because a lost record is not an empty one.
+- **Two-level cap disposition.** When a PR or plan hits the two-round cap, the revision still stops fail-closed,
+  while the parent outcome is recorded separately with `gstack-approvals outcome record|close|check-retry|show`
+  (`docs/ship-policy.md#two-level-anti-shelving`): keep important goals open as `implementation_rejected` or
+  `temporarily_blocked` with a named owner, bounded future checkpoint (`<= 90` days), preserved reproducer, and
+  either Path A (commit narrow `ruled-edits` first, then pin explicit `--target-head <sha>`) or Path B (retire
+  PR + distinct-mechanism retry from base; fresh branches with the same patch-id or unmerged ancestry are
+  refused in `gstack-review-plan` and `gstack-review-dispatch`). Closing as `objective_invalidated` (Path C)
+  requires explicit rationale, non-gstack authority, exact words, and dead-end proof.
 
 ## 3. Plan approvals: the shape
 
