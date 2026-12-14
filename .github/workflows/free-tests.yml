@@ -501,25 +501,30 @@ jobs:
         env:
           SYSTEM_PACKAGES: ${{ steps.apt_offline.outcome }}
         run: |
+          reinstall=""
           if [ "$SYSTEM_PACKAGES" = success ]; then
-            missing=0
+            pkg_missing=0
             for pkg in xvfb x11-utils poppler-utils fonts-noto-color-emoji zsh; do
               if [ "$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || true)" != "install ok installed" ]; then
-                missing=1
+                pkg_missing=1
                 break
               fi
             done
-            if [ "$missing" -eq 0 ]; then
+            bin_missing=0
+            if [ "$pkg_missing" -eq 0 ]; then
               for bin in xvfb-run xdpyinfo pdftotext pdffonts pdftoppm zsh; do
-                command -v "$bin" >/dev/null 2>&1 || { missing=1; break; }
+                command -v "$bin" >/dev/null 2>&1 || { bin_missing=1; break; }
               done
             fi
-            if [ "$missing" -eq 0 ]; then
+            if [ "$pkg_missing" -eq 0 ] && [ "$bin_missing" -eq 0 ]; then
               echo "Cached system packages verified."
               exit 0
             fi
+            [ "$bin_missing" -eq 1 ] && reinstall="--reinstall"
+            bash scripts/ci-apt-lock.sh wait
+            sudo apt-get update
           fi
-          sudo apt-get install -y --no-install-recommends xvfb x11-utils poppler-utils fonts-noto-color-emoji zsh
+          sudo apt-get install -y $reinstall --no-install-recommends xvfb x11-utils poppler-utils fonts-noto-color-emoji zsh
       - name: Keep the system packages this run downloaded
         id: apt_keep
         if: steps.apt_cache.outputs.cache-hit != 'true'
@@ -601,7 +606,8 @@ jobs:
           name: free-plan
           path: ${{ runner.temp }}
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      - id: bun_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.bun/install/cache
           key: linux-bun-${{ hashFiles('bun.lock') }}
@@ -611,6 +617,12 @@ jobs:
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
+
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun_cache.outputs.cache-hit != 'true' && matrix.shard == 1
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ steps.bun_cache.outputs.cache-primary-key }}
 
       - name: Read the Playwright version for the browser cache key
         id: playwright
@@ -735,25 +747,30 @@ jobs:
         env:
           SYSTEM_PACKAGES: ${{ steps.apt_offline.outcome }}
         run: |
+          reinstall=""
           if [ "$SYSTEM_PACKAGES" = success ]; then
-            missing=0
+            pkg_missing=0
             for pkg in xvfb x11-utils poppler-utils fonts-noto-color-emoji zsh; do
               if [ "$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || true)" != "install ok installed" ]; then
-                missing=1
+                pkg_missing=1
                 break
               fi
             done
-            if [ "$missing" -eq 0 ]; then
+            bin_missing=0
+            if [ "$pkg_missing" -eq 0 ]; then
               for bin in xvfb-run xdpyinfo pdftotext pdffonts pdftoppm zsh; do
-                command -v "$bin" >/dev/null 2>&1 || { missing=1; break; }
+                command -v "$bin" >/dev/null 2>&1 || { bin_missing=1; break; }
               done
             fi
-            if [ "$missing" -eq 0 ]; then
+            if [ "$pkg_missing" -eq 0 ] && [ "$bin_missing" -eq 0 ]; then
               echo "Cached system packages verified."
               exit 0
             fi
+            [ "$bin_missing" -eq 1 ] && reinstall="--reinstall"
+            bash scripts/ci-apt-lock.sh wait
+            sudo apt-get update
           fi
-          sudo apt-get install -y --no-install-recommends xvfb x11-utils poppler-utils fonts-noto-color-emoji zsh
+          sudo apt-get install -y $reinstall --no-install-recommends xvfb x11-utils poppler-utils fonts-noto-color-emoji zsh
       - name: Keep the system packages this run downloaded
         id: apt_keep
         if: steps.apt_cache.outputs.cache-hit != 'true'

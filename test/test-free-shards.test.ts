@@ -34,6 +34,8 @@ import {
   ciPlanMatrix,
   MAX_CI_JOB_TIMEOUT_MINUTES,
   createFreeCiPlan,
+  createWindowsCiPlan,
+  loadWindowsFreeTestDurations,
   validateFreeCiPlan,
   verifyFreeCiResults,
   eligibleFreeRetryFiles,
@@ -1040,6 +1042,15 @@ describe('test-free-shards: duration-aware packing (full-suite LPT)', () => {
     shards.forEach((s, i) => {
       expect(predictedMs[i]).toBe(seededTotals[i] + unseededCounts[i] * 45_000);
     });
+  });
+
+  test('createWindowsCiPlan preserves joint-LPT budget headroom when unseeded files exceed shard count', () => {
+    const safe = curateWindowsSafe(collectFreeTestFiles()).safe;
+    const durations = loadWindowsFreeTestDurations();
+    const extraUnseeded = Array.from({ length: 6 }, (_, i) => `test/synthetic-new-windows-${i}.test.ts`);
+    const plan = createWindowsCiPlan([...safe, ...extraUnseeded], 8, 720_000, durations, 'rev', 1);
+    expect(plan.shards.length).toBeLessThanOrEqual(16);
+    expect(plan.shards.every(s => s.predictedMs <= 720_000)).toBe(true);
   });
 
   test('invalid shard count throws', () => {

@@ -405,14 +405,15 @@ export function loadWindowsFreeTestDurations(rootDir = ROOT): Record<string, num
 
 export type { PackedShards };
 
-/** Stratified LPT bin packing by recorded duration; delegates to shard-jobs.ts. */
+/** Duration-aware LPT bin packing; delegates to shard-jobs.ts. */
 export function packShardsByDuration(
   files: string[],
   shardCount: number,
   durations: Record<string, number>,
   fallbackMs?: number,
+  stratifyUnseeded = true,
 ): PackedShards {
-  return packShardsByDurationStratified(files, shardCount, durations, fallbackMs);
+  return packShardsByDurationStratified(files, shardCount, durations, fallbackMs, stratifyUnseeded);
 }
 
 /**
@@ -467,10 +468,10 @@ export function maxPredictedMsUnderJobCap(setupSeconds: number): number {
  * never fails the plan. Recorded durations are never cut, so a shard whose seeded
  * files alone pass the cap still fails it.
  */
-export function createFreeCiPlan(files: string[], count: number, durations: Record<string, number>, revision: string, shardJobs = 1, setupSeconds?: number): FreeCiPlan {
+export function createFreeCiPlan(files: string[], count: number, durations: Record<string, number>, revision: string, shardJobs = 1, setupSeconds?: number, stratifyUnseeded = true): FreeCiPlan {
   const readers = files.filter(file => !(file in TREE_MUTATING));
   const exclusive = files.filter(file => file in TREE_MUTATING).sort();
-  const packed = packShardsByDuration(readers, count, durations);
+  const packed = packShardsByDuration(readers, count, durations, undefined, stratifyUnseeded);
   const planned = packed.shards.map((files, index) => ({ files, predictedMs: packed.predictedMs[index] }));
   if (exclusive.length) planned.push({ files: exclusive, predictedMs: exclusive.reduce((ms, file) => ms + (durations[file] ?? 0), 0) });
   const limitMs = setupSeconds === undefined ? Infinity : maxPredictedMsUnderJobCap(setupSeconds);
@@ -491,7 +492,8 @@ export function createFreeCiPlan(files: string[], count: number, durations: Reco
  */
 export function createWindowsCiPlan(files: string[], minimum: number, budgetMs: number, durations: Record<string, number>, revision: string, shardJobs = 1): FreeCiPlan {
   for (let count = minimum; count <= minimum * 2; count += 1) {
-    const plan = createFreeCiPlan(files, count, durations, revision, shardJobs);
+    // Joint LPT lets unseeded p99 estimates displace seeded work under hard budget caps.
+    const plan = createFreeCiPlan(files, count, durations, revision, shardJobs, undefined, false);
     if (plan.shards.every(shard => shard.predictedMs <= budgetMs)) return plan;
   }
   throw new Error(`No Windows plan of ${minimum} to ${minimum * 2} shards keeps every shard within ${budgetMs / 1000} s.`
@@ -2151,8 +2153,12 @@ async function main(): Promise<number> {
     if (!shard || shard.shard !== options.shardIndex) throw new Error('CI shard index is outside the plan');
     const jobs = options.jobs ?? shard.jobs ?? 1;
     validateJobsForShard(jobs, shard.files.length, shard.shard);
-    const durations = loadFreeTestDurations() ?? {};
-    const globalFallback = p99DurationFallback(durations);
+    const durations = curation ? loadWindowsFreeTestDurations() : loadFreeTestDurations() ?? {};
+    const scopedDurations = Object.fromEntries(ciFiles.flatMap(f => {
+      const ms = durations[normalizeRelativePath(f)];
+      return typeof ms === 'number' ? [[f, ms]] : [];
+    }));
+    const globalFallback = p99DurationFallback(scopedDurations);
     const { result, exitCode } = await runCiShard({
       plan, shard, revision, jobs, verbose: options.verbose, context: ciRunContext(options.ciRun!),
       wallTimeoutMs: options.wallTimeoutExplicit ? options.wallTimeoutMs
