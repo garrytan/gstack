@@ -1146,7 +1146,7 @@ function cmdCarry(rest: string[], json: boolean): number {
         body = freshBody;
       }
     }
-    const rules = productRules(repoRoot, base, verifiedOutputs(repoRoot, base, flag(rest, '--pregate') ?? pregateResolved?.file));
+    const rules = productRules(repoRoot, base, receipt.review_loop?.mode === 'legacy-unique-proof' ? [] : verifiedOutputs(repoRoot, base, flag(rest, '--pregate') ?? pregateResolved?.file));
   const headTree = git(['rev-parse', `${head}^{tree}`], repoRoot);
   if (!headTree) return refused('RECEIPT_CARRY_REFUSED', `git could not read the tree of HEAD ${head.slice(0, 12)}`);
   const headPatch = productPatchAgainstBase(repoRoot, rules, baseRef, head);
@@ -1910,7 +1910,7 @@ function cmdVerify(rest: string[], json: boolean): number {
     return EXIT.fail;
   }
   const receiptObj = ex.receipt as unknown as Record<string, unknown>;
-  const reviewProblem = receiptReviewProblem(receiptObj, rootDir ?? process.cwd());
+  const reviewProblem = receiptReviewProblem(receiptObj, rootDir ?? process.cwd(), undefined, (root, baseName, baseRef, commit) => productPatchAgainstBase(root, productRules(root, baseName, []), baseRef, commit));
   if (reviewProblem && !ex.errors.some(e => e.path === 'ship-receipt.review_loop')) {
     ex.errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop', message: reviewProblem });
   }

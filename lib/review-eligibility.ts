@@ -9,7 +9,6 @@ import { REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review
 import { isWorkdirClean } from './review-stages-validate';
 import { fingerprintAliases, ruledNotes } from './ruled-notes';
 import { runScriptSync } from './script-invocation';
-import { productPatchAgainstBase, productRules } from './ship-receipt-patch';
 import { readRunRecord } from './ship-run-record';
 
 type Row = Record<string, any>;
@@ -305,7 +304,8 @@ export function evaluateReviewRun(input: RunInput) {
   return { mode: 'strict' as const };
 }
 
-export function receiptReviewProblem(receipt: Row, root?: string, base?: string): string | undefined {
+export type ProductPatchFn = (root: string, baseName: string, baseRef: string, commit: string) => string | { error: string };
+export function receiptReviewProblem(receipt: Row, root?: string, base?: string, productPatch?: ProductPatchFn): string | undefined {
   const loop = receipt.review_loop;
   if (loop === undefined) return;
   if (!loop || typeof loop !== 'object') return missing;
@@ -339,14 +339,14 @@ export function receiptReviewProblem(receipt: Row, root?: string, base?: string)
       const mbInBase = !!baseRef && spawnSync('git', ['merge-base', '--is-ancestor', p.merge_base, baseRef], { cwd: root, timeout: 30_000 }).status === 0;
       const hasProofCommit = git(root, ['cat-file', '-t', p.head]) === 'commit';
       if (!headTree || headTree !== receipt.head_tree || !mbInBase || (!hasProofCommit && carry.ancestry !== 'rewritten')) return mismatch;
-      const rules = productRules(root, baseName, []);
-      const headPatch = productPatchAgainstBase(root, rules, baseRef, receipt.head);
+      if (!productPatch) return mismatch;
+      const headPatch = productPatch(root, baseName, baseRef, receipt.head);
       if (typeof headPatch !== 'string' || (headPatch || 'none') !== receipt.product_patch_id) return mismatch;
       if (hasProofCommit) {
         const proofTree = git(root, ['rev-parse', '--verify', `${p.head}^{tree}`]);
         const mbInProof = spawnSync('git', ['merge-base', '--is-ancestor', p.merge_base, p.head], { cwd: root, timeout: 30_000 }).status === 0;
         const headAnc = carry.ancestry === 'rewritten' || spawnSync('git', ['merge-base', '--is-ancestor', p.head, receipt.head], { cwd: root, timeout: 30_000 }).status === 0;
-        const proofPatch = productPatchAgainstBase(root, rules, p.merge_base, p.head);
+        const proofPatch = productPatch(root, baseName, p.merge_base, p.head);
         if (proofTree !== p.tree || !mbInProof || !headAnc || typeof proofPatch !== 'string' || (proofPatch || 'none') !== receipt.product_patch_id) return mismatch;
       }
     } else {

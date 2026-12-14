@@ -21,6 +21,7 @@ import { stampFileKind, versionStampOnly } from './pregate/stamp-only';
 import { stampOnlyLine, type BranchSide } from './stamp-only';
 import { outsideVoiceProblem } from './outside-voice-record';
 import { receiptReviewProblem } from './review-eligibility';
+import { productPatchAgainstBase, productRules } from './ship-receipt-patch';
 import { validateRunManifest, verifyReceiptManifestBinding, type RunManifest } from './run-manifest';
 
 export const RECEIPT_FENCE = 'gstack-ship-receipt';
@@ -161,7 +162,8 @@ export function bindReceipt(body: string, pr: string | undefined, accepted: read
   }
   const r = ex.receipt;
   const line = receiptSummaryLine(r);
-  const issue = opts.root && receiptReviewProblem(r, opts.root, opts.base);
+  const legacyPatch = (root: string, baseName: string, baseRef: string, commit: string) => productPatchAgainstBase(root, productRules(root, baseName, []), baseRef, commit);
+  const issue = opts.root && receiptReviewProblem(r, opts.root, opts.base, legacyPatch);
   if (issue) return { ok: false, code: 'QUEUE_RECEIPT_STALE', message: issue, line };
   const head = accepted.find(h => h === r.head || (r.head.length >= 12 && h.startsWith(r.head)));
   if (!head) {
