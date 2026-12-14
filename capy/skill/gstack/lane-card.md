@@ -43,7 +43,7 @@ For a crew lane (a thread under a Captain). Read this once `gstack: ok <revision
 - Outcome-level authority within gates. Size one upfront budget (build, review, closeout, restart); past 2x median spend, write `handoffs/<code>/next.md` and ask Captain in one line to continue, rotate, or park.
 - Keep your PR until it merges or closes; never hand off mid-PR on token count. Past 500M own tokens, check in once with the Captain, then carry on unless told otherwise (post-2026-11-15 counts read ~half old figures).
 - Start a subagent only for parallel throwaway work, fresh-eyes review, or another model family—never a step of your own procedure. Brief it on the compact result to return. /gstack-ship runs in your thread; only reviewers are subagents. Stop and inspect any subagent past 50M tokens.
-- Task-class routing: routine Capy work stays on `google/gemini-4-neon` (`xhigh`); bounded bugs with a clear test use `openai/gpt-6.3-astra` (`high`) in Codex when the Codex execution host is available (else keep the existing route and note the host gap); hard problems split Astra+Neon as implementer vs independent breaker (no duplicate implementations or mid-run flips; UX/UI, cross-family review, escalation, evals intact).
+- Routing: routine Capy threads, bugs & prod reviews (`specialist`, `red-team`, `adversarial-native`, `targeted`, `docs`, Step 14.5) use `google/gemini-4-neon` (`xhigh`)—no auto-Astra or Astra/Sol fallback; `anthropic/claude-opus-5-5` only for `outside-voice` (`COLLECT_SAME_FAMILY`) & `cyber_policy` retry; hard splits separate implementer vs independent breaker (no duplicate implementations or mid-run flips).
 
 ## Before a push
 

@@ -571,9 +571,10 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
 
     const retryRes = runBin(dir, env, 'gstack-review-dispatch', ['retry', '--manifest', mfPath, '--reader', 'outside-voice', '--error-file', errFile]);
     expect(retryRes.status, retryRes.stdout + retryRes.stderr).toBe(EXIT.ok);
-    expect(retryRes.stdout).toContain('RETRY: reader=outside-voice/');
+    expect(retryRes.stdout).toContain('RETRY: reader=outside-voice/opus-read-only model=anthropic/claude-opus-5-5');
     const replacement = readManifest(mfPath).readers.find(r => r.retry_of === 'outside-voice')!;
     expect(replacement).toBeDefined();
+    expect(replacement.model?.model_id).toBe('anthropic/claude-opus-5-5');
 
     // Before replacement completes, superseded outside-voice is no longer required while replacement is incomplete.
     const preStatus = runBin(dir, env, 'gstack-review-dispatch', ['stage-status', '--manifest', mfPath, '--json']);
@@ -589,7 +590,7 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
     expect(runBin(dir, env, 'gstack-review-dispatch', ['sent', '--ledger', m0.ledger, '--role', replRendered.role!, '--name', replRendered.name!, '--sent', replRendered.file!]).status).toBe(EXIT.ok);
     const replOut = path.join(out, 'repl-reply.txt');
     fs.writeFileSync(replOut, cleanReplyFor(replRendered.role!, tree1));
-    expect(runBin(dir, env, 'gstack-review-dispatch', ['collect', '--ledger', m0.ledger, '--role', replRendered.role!, '--name', replRendered.name!, '--output', replOut, '--merged', m0.merged, '--model', 'openai/gpt-6.3-astra', '--native-family', 'anthropic']).status).toBe(EXIT.ok);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['collect', '--ledger', m0.ledger, '--role', replRendered.role!, '--name', replRendered.name!, '--output', replOut, '--merged', m0.merged, '--outside-model', 'anthropic/claude-opus-5-5', '--outside-provider', 'host-subagent', '--native-model', 'google/gemini-4-neon']).status).toBe(EXIT.ok);
     expect(runBin(dir, env, 'gstack-review-dispatch', ['judge', '--ledger', m0.ledger, '--merged', m0.merged, '--judged', path.join(out, 'judged.jsonl')]).status).toBe(EXIT.ok);
 
     // stage-status, manifest-aware verify, and receipt write all pass.

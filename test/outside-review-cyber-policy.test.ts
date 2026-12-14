@@ -1,7 +1,8 @@
 /**
  * R95 (2026-11-13): OpenAI refuses some review briefs under its cyber-security policy (`cyber_policy`). That refusal
- * is its own outcome, cyber_policy_refused, never a generic failure, so Capy's /ship can retry it on GPT-6 Astra with
- * the read-only correctness brief (lib/review-brief.ts) and then Gemini 4 Carbon (lib/capy-review-pass.js).
+ * is its own outcome, cyber_policy_refused, never a generic failure, so Capy's /ship can retry it on Claude Opus 5.5
+ * with the read-only correctness brief (lib/review-brief.ts) and then Gemini 4 Carbon (lib/capy-review-pass.js),
+ * never silently falling back to GPT Astra.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
@@ -29,6 +30,8 @@ describe('a cyber_policy refusal is its own outcome (R95)', () => {
     expect(GATE_OUTCOMES.cyber_policy_refused.state).toBe('unavailable');
     const line = gateOutcomeLine('Outside voice', 'cyber_policy_refused', c.detail);
     expect(line).toContain('missing coverage, not a pass');
+    expect(line).toContain('Claude Opus 5.5');
+    expect(line).not.toMatch(/rerun it on GPT-6(?:\.3)? Astra/i);
     expect(line).toContain('docs/troubleshooting.md#outside-review-cyber-policy');
   });
 
