@@ -1,1 +1,0 @@
-- A verified citation fix in a human guide can now use its final review to check the whole correction against the original source. The reviewer must explicitly close the finding on the corrected commit. New claims, missing proof and risk changes do not qualify.
