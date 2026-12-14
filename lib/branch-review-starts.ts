@@ -195,6 +195,7 @@ export function hasVoiceRowAt(
   reviewLogPath: string,
   rev: { head: string; tree: string },
   resolveCommitFn: (commit: string) => { head: string; tree: string },
+  afterMs?: number,
 ): boolean {
   if (!fs.existsSync(reviewLogPath)) return false;
   let text = '';
@@ -204,6 +205,10 @@ export function hasVoiceRowAt(
     let r: Record<string, any>;
     try { r = JSON.parse(line); } catch { continue; }
     if (!r || typeof r !== 'object' || Array.isArray(r) || r.via !== 'ship' || !VOICE_START_SKILLS.has(String(r.skill ?? ''))) continue;
+    if (afterMs !== undefined && Number.isFinite(afterMs)) {
+      const rowMs = Date.parse(String(r.timestamp ?? r.review_binding?.started_at ?? ''));
+      if (Number.isFinite(rowMs) && rowMs < afterMs) continue;
+    }
     const rawCommit = typeof r.commit_full === 'string' && SHA40_RE.test(r.commit_full) ? r.commit_full : String(r.commit ?? '');
     if (!rawCommit) continue;
     const resolved = resolveCommitFn(rawCommit);

@@ -448,15 +448,20 @@ function checkManifestGate(
     const why = `manifest ${manifestPath} does not match the unconsumed unmatched review start(s) on branch ${summary.branch} (verified rounds=${summary.rounds}/${summary.cap}); refusing unrelated manifest dispatch`;
     return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatAmbiguousStartEscalation(summary, why) };
   }
-  const matched = ledger.rounds.find(r =>
-    (meta.round_id && r.id === meta.round_id)
-    || (meta.out && matchesAdmittedOut(meta.out, r.out) && (!meta.pass || !r.pass_id || r.pass_id === meta.pass)),
-  );
-  const sameStep9 = summary.records.some(r => r.head === summary.revision.head && r.tree === summary.revision.tree && !r.voices_only && r.pass_id !== 'codex-review');
-  if (matched || (meta.voices_only && sameStep9) || meta.next === 'targeted' || summary.rounds < summary.cap) {
+  const rev = summary.revision;
+  const capRefusedHere = ledger.stops.some(s => s.source === 'cap-refusal' && s.head === rev.head && s.tree === rev.tree);
+  const matched = ledger.rounds.find(r => r.head === rev.head && r.tree === rev.tree && ((meta.round_id && r.id === meta.round_id) || (meta.out && matchesAdmittedOut(meta.out, r.out) && (!meta.pass || !r.pass_id || r.pass_id === meta.pass))));
+  const matchedVoiceLogged = matched?.voices_only === true && hasVoiceRowAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''), Date.parse(matched.started_at));
+  const matchedStartMs = matched ? Date.parse(matched.started_at) : NaN;
+  const matchedFinalized = !!matched && (summary.records.some(r => r.id === matched.id && !!r.completed_at && (!Number.isFinite(matchedStartMs) || Date.parse(r.completed_at) >= matchedStartMs) && (r.status === 'clean' || r.status === 'issues_found')) || matchedVoiceLogged);
+  const sameStep9 = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.pass_id !== 'codex-review');
+  const voiceDone = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && (r.voices_only || r.pass_id === 'codex-review')) || hasVoiceRowAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''));
+  if ((matched && !matchedFinalized && !capRefusedHere) || (meta.voices_only && sameStep9 && !capRefusedHere && !voiceDone) || (meta.next === 'targeted' && !capRefusedHere) || summary.rounds < summary.cap) {
     return { allowed: true, mode: 'resume', summary, lines: [] };
   }
-  const why = `manifest ${manifestPath} is not an admitted round and branch ${summary.branch} has reached the ${summary.cap}-round cap (${summary.rounds}/${summary.cap})`;
+  const why = matchedFinalized
+    ? `manifest ${manifestPath} already finalized round ${matched!.pass_id ?? matched!.id} and branch ${summary.branch} is at the ${summary.cap}-round cap (${summary.rounds}/${summary.cap})`
+    : `manifest ${manifestPath} is not an active admitted round and branch ${summary.branch} has reached the ${summary.cap}-round cap (${summary.rounds}/${summary.cap})`;
   return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why) };
 }
 

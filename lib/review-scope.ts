@@ -62,8 +62,8 @@ export interface ScopeFinding {
 export interface ScopedFinding extends ScopeFinding { locus: Locus; kind: Kind; blocking: boolean; scope: ScopeAction; raised_by?: string }
 
 /** Who can raise a finding: the core checklist, QA probes, a specialist by name and the review-depth roles; anything else is `unknown`. */
-const RAISERS: readonly string[] = ['core', 'qa', 'red-team', 'adversarial-native', 'outside-voice', 'fix-check', 'targeted', ...SPECIALISTS];
-const RAISER_ALIASES: Record<string, string> = { adversarial: 'adversarial-native', 'edge-case-audit': 'adversarial-native', 'cross-cutting': 'red-team' };
+const RAISERS: readonly string[] = ['core', 'qa', 'red-team', 'adversarial-native', 'outside-voice', 'fix-check', 'targeted', 'reliability', ...SPECIALISTS];
+const RAISER_ALIASES: Record<string, string> = { adversarial: 'adversarial-native', 'edge-case-audit': 'adversarial-native', 'cross-cutting': 'red-team', 'testing-reliability': 'testing' };
 /** Reviewers that read after pass 1 finished (Step 11's voices and the targeted reader, a fix-check): only a blocking finding of theirs is ever `fix`. */
 const AFTER_PASS_RAISERS: readonly string[] = ['adversarial-native', 'outside-voice', 'fix-check', 'targeted'];
 
@@ -245,6 +245,16 @@ export interface ReviewLoopSummary {
   unbound?: string[];
   /** Abandoned passes left out of every count, each named (GBEV-3). */
   voided?: string[];
+  /** Whether every mandatory review stage is bound to the exact current tree (decoupled stage tracking). */
+  review_complete?: boolean;
+  /** The exact HEAD^{tree} SHA evaluated for decoupled review stages. */
+  review_tree?: string | null;
+  /** Readers whose exact-tree review output is bound and valid on review_tree. */
+  bound_stages?: string[];
+  /** Mandatory stages still incomplete on review_tree (with explicit unblock owner and action). */
+  incomplete_stages?: Array<{ reader: string; lane: string; reason: string; owner: string; action: string }>;
+  /** Stages invalidated by a tree edit or dirty tracked working tree (zero stale credit). */
+  stale_stages?: Array<{ reader: string; lane: string; recorded_tree: string | null; current_tree: string | null; reason: string }>;
 }
 
 /** Review-log rows of one /ship invocation (skill review, via ship, at or after `since`) → the loop summary. */
@@ -679,5 +689,6 @@ export function reviewLoopLine(s: ReviewLoopSummary): string {
   const total = dispatchTotal(s.dispatches);
   return `REVIEW_LOOP: passes=${s.passes} blocking_found=${s.blocking_found} deferred=${s.deferred} noted=${s.noted} fixed=${s.fixed} scope=${s.scope}`
     + (s.unrecorded ? ` unrecorded=${s.unrecorded}` : '') + (s.open?.length ? ` open=${s.open.length}` : '') + (s.unbound?.length ? ` unbound=${s.unbound.length}` : '') + (s.ledgers_read ? ` ledgers_read=${s.ledgers_read}` : '')
-    + (s.fix_checks ? ` fix_checks=${s.fix_checks}` : '') + (total !== undefined ? ` dispatches=${total}` : '') + (s.est_input_tokens !== undefined ? ` est_input_tokens=${s.est_input_tokens}` : '');
+    + (s.fix_checks ? ` fix_checks=${s.fix_checks}` : '') + (total !== undefined ? ` dispatches=${total}` : '') + (s.est_input_tokens !== undefined ? ` est_input_tokens=${s.est_input_tokens}` : '')
+    + (s.review_complete === false ? ` review_complete=no incomplete=${s.incomplete_stages?.length ?? 0} stale=${s.stale_stages?.length ?? 0}` : '');
 }

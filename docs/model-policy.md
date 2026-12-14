@@ -486,8 +486,11 @@ set, because a higher effort would spend the time the gate is sized for.
 The core checklist, the Red Team, the native adversarial pass and the
 fix-check run at `full` effort, the lane's reasoning. Specialists run at
 `medium`, reasoning medium on the same model (verified in no-loss evaluation
-controls); light's batched specialist carries the Red
-Team prompt and stays `full`. `gstack-review-plan` names each dispatch's effort, and `host` for the outside voice (its provider and
+controls), including a zero-runtime light batched reader (tests or
+registered-output-only code); on positive-runtime light code (`runtime > 0`),
+light's batched specialist carries `reliability.md` on zero-risk light code
+(`brief=light-reliability`, or the Red Team prompt otherwise;
+[`lib/review-depth.ts`](../lib/review-depth.ts)) and stays `full`. `gstack-review-plan` names each dispatch's effort, and `host` for the outside voice (its provider and
 `codex_effort` above). Only work that cannot block runs `light`, the same
 model at a medium or low setting and never a cheaper model family: the coverage,
 plan-completion and docs audits, decision-trail reviewers and watchers

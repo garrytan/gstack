@@ -4624,7 +4624,7 @@ plus a 10-hex SHA-256 hash suffix, reconciled with `<branch>-reviews.jsonl`)
 and/or PR receipt history found that this branch already used its two review
 rounds (R51), counted across every head, pre-PR restart, fresh `--run` ID,
 `review_scope`, and `/gstack-ship` run. `gstack-review-plan`,
-`gstack-review-dispatch` (`pass`, `render`, `stage`), and
+`gstack-review-dispatch` (`pass`, `render`, `stage`, `resume`), and
 `lib/capy-review-pass.js` mechanically refuse any third automated full review
 round before dispatch and print `PR_ROUND_CAP`, `STOP_RECORD`, `PRIOR_ROUNDS`,
 exact-revision `REVIEW_EVIDENCE:` status, `PRESERVED_EVIDENCE`,
@@ -5622,3 +5622,13 @@ These codes come from `scripts/ubicloud/ubi-runner.sh` (GST-1220). `RECOVERED`, 
 ### `UBI_ATTACH_UNKNOWN`
 
 **Meaning.** A rerun of `run` found a run record whose VM the Ubicloud API could not check (an answer other than 200 or 404), so it refused to start a second VM that would leave the first one billing. Nothing was created. **Fix.** Rerun once the API answers.
+
+<a id="receipt-review-incomplete"></a>
+### `RECEIPT_REVIEW_INCOMPLETE`
+
+**Meaning.** One or more mandatory review stages (such as security, red-team, targeted, or voices) are incomplete on the current tree. Bound functional or correctness stages stay valid for that exact tree, but the overall review remains explicitly `INCOMPLETE` and `gstack-ship-receipt write` refuses to emit a substitute receipt. **Fix.** Inspect unresolved stages with `gstack-review-dispatch stage-status --ledger <ledger> --manifest <manifest>`, resume only each unresolved stage on the exact unchanged tree with `gstack-review-dispatch resume --manifest <manifest> --reader <reader>`, collect and judge its output, verify clean, then rerun `gstack-ship-receipt write`.
+
+<a id="stage-resume-stale-tree"></a>
+### `STAGE_RESUME_STALE_TREE`
+
+**Meaning.** `HEAD^{tree}` changed or tracked working-tree edits exist since prior review stages were bound. Previously bound functional or security stages carry zero stale credit across tree edits, so single-stage resume and receipt writing fail closed. **Fix.** Commit or revert tracked working-tree changes and, while below the two-round branch cap, start a fresh review pass on the current committed tree (once two rounds are already recorded, dispatch stops with `PR_ROUND_CAP` for Captain/owner disposition).

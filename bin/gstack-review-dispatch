@@ -9,7 +9,9 @@
  *   gstack-review-dispatch incompatible --ledger <f> --role <role> [--name <n>] [--pass <id>] --reason <why>  record a pre-dispatch prompt incompatibility (fail closed)
  *   gstack-review-dispatch collect --ledger <f> --role <role> [--name <n>] --output <file> --merged <file>
  *   gstack-review-dispatch judge --ledger <f> --merged <file> --judged <file>        no drop, no downgrade
- *   gstack-review-dispatch verify --ledger <f> [--targeted-out <f>] [--outside-voice-out <f>]  replay every hash and the judgment
+ *   gstack-review-dispatch verify --ledger <f> [--targeted-out <f>] [--outside-voice-out <f>] [--manifest <f>] [--stages-out <f>]  replay every hash and the judgment
+ *   gstack-review-dispatch stage-status --manifest <f> [--ledger <f>] [--json]        exact-tree bound/incomplete/stale stage report
+ *   gstack-review-dispatch resume --manifest <f> --reader <r>                         single-stage resume on an unchanged clean tree (capped at 1 per reader per tree)
  *   gstack-review-dispatch pass --base <b> --out <dir> --pass <id> [-- plan flags]  the pass's staged manifest
  *   gstack-review-dispatch show|stage|chunk|mark|retry --manifest <f> ...            one manifest step
  *   gstack-review-dispatch program [--ledger <f>]                                    the checked-in Capy pass program
@@ -25,18 +27,19 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
-import { BRIEF_ROLES, BriefError, briefFile, checkRequiredInput, checkReviewedTree, checkoutRoot, checkoutTree, isDocsOnlyOutsideScope, promptHash, renderBrief, sectionTextsWithDocs, sliceDiff, sliceNote, withWorkspace, type BriefRole, type Slots, type TreeCheck } from '../lib/review-brief';
+import { BRIEF_ROLES, BriefError, briefFile, checkRequiredInput, checkReviewedTree, checkoutRoot, checkoutTree, isDocsOnlyOutsideScope, promptHash, renderBrief, sectionTextsAll, sliceDiff, sliceNote, withWorkspace, type BriefRole, type Slots, type TreeCheck } from '../lib/review-brief';
 import { activeBlocked, activeCancel, canonicalPath, cleanMarkers, collect, collectedMergedPath, DEFAULT_BLOCKED_NEXT_ACTION, fixableRaises, formatReviewBlockedLine, hasCleanMarker, mayBeUnavailable, outsideVoiceRecord, parseReply, readJsonl, readLedger, readerKey, recordCancelled, recordJudgment, recordPreDispatchIncompatible, recordSent, roleOf, appendEvent, verify, type JudgedLine, type MergedLine, type VerdictCheck, type VerifyRow } from '../lib/review-ledger';
 import { withFileLock } from '../lib/spend-ledger';
 import { outsideProvenance, sameFamily } from '../lib/outside-voice-record';
 import { SLICE_CAP, listSha, planNote, planSlices, selectionNames, sliceMembers, sliceOf, sliceSelection, verifySlices } from '../lib/review-slices';
-import { assertPassLedgerDir, buildManifest, checklistFile, chunkCount, chunkOf, manifestPath, markReader, planCyberRetry, readManifest, renderStage, resolveLegacyChecklistPath, withAuditModel, writeManifest, STAGES, type Extra, type Manifest, type PassReader, type ReaderState, type Stage } from '../lib/review-pass';
+import { assertPassLedgerDir, buildManifest, checklistFile, chunkCount, chunkOf, manifestPath, markReader, planCyberRetry, readManifest, renderReader, renderStage, resolveLegacyChecklistPath, withAuditModel, writeManifest, STAGES, type Extra, type Manifest, type PassReader, type ReaderState, type Stage } from '../lib/review-pass';
+import { evaluateReviewStages, formatStageStatusLines, validateStageResume } from '../lib/review-stages';
 import { classifyOutsideReview, detectReturnedRefusal } from '../lib/outside-review-result';
 import { gateOutcomeLine } from '../lib/gate-outcomes';
 import { classifyDiff, diffCommand, type Dispatch } from '../lib/review-depth';
 import { mayExclude, policySelection, selectFor } from '../lib/review-selection';
 import { collectLive, reviewPlanTimeoutMs } from '../lib/review-collect';
-import { resultLine } from '../lib/result-codes';
+import { resultLine, resultLineWithDocs } from '../lib/result-codes';
 import { runScriptSync } from '../lib/script-invocation';
 import { TARGETED_RULES, parseClassList, targetedBriefSha, targetedRead } from '../lib/review-targeted';
 import { resolveBaseBranch } from '../lib/ship-policy';
@@ -91,7 +94,11 @@ const HELP = `gstack-review-dispatch — verbatim reviewer briefs and loss-free 
       duplicate folds into one at least as severe); added and promoted findings need a reason. JUDGMENT: ok …, or
       JUDGMENT_REJECTED: dropped=… downgraded=… (exit 1). An empty merged.jsonl needs no judged file: judge writes an
       empty one and prints JUDGMENT: ok nothing to judge; a merge with findings and no judged file is refused (exit 2)
-  verify --ledger <f> [--targeted-out <file>] [--outside-voice-out <file>]
+  stage-status --manifest <file> [--ledger <file>] [--json]
+      prints exact-tree bound, incomplete, and stale stage status (exits 0 only when all mandatory stages are bound on a clean tree)
+  resume --manifest <file> --reader <reader>
+      single-stage resume of one incomplete reader on an exact unchanged clean tree (capped at 1 resume per reader per tree; refuses STAGE_RESUME_STALE_TREE on tree edits and refuses cyber_policy_refused outside-voice readers)
+  verify --ledger <f> [--targeted-out <file>] [--outside-voice-out <file>] [--manifest <file>] [--stages-out <file>]
       on a clean ledger prints OUTSIDE_VOICE_RECORD: {"status","provider","model","family"[,"native_family"][,"reason"]} for the last
       collected outside voice, and --outside-voice-out writes it as JSON (a ledger with no outside voice leaves the file alone; one with an outside voice removes it first and writes it only when clean; gstack-ship-receipt write --outside-voice takes it; completed only for a recognized family beside a
       different recognized native family, else unavailable with the reason); a dirty ledger prints OUTSIDE_VOICE_RECORD_WITHHELD
@@ -242,17 +249,18 @@ function render(): number {
     policy_exclude: policyItems.map(quote).join(' ') || undefined, ...(sel.disclosure ? { disclosure: sel.disclosure, keep: sel.keep?.map(quote).join(' ') || undefined } : {}),
     ...(sel.disclosure && 'excerpt_file' in sel && sel.excerpt_file ? { excerpt_file: sel.excerpt_file.file, excerpt_bytes: String(sel.excerpt_file.bytes), excerpt_sha256: sel.excerpt_file.sha256, excerpt_files: String(sel.excerpt_file.files) } : {}),
     fix_list: readFile(flag('--fix-list'), 'fix list'), hunks: readFile(flag('--hunks'), 'hunks'), tests: readFile(flag('--tests'), 'tests'), callers: readFile(flag('--callers'), 'callers'),
+    ...(own.includes('--light-reliability') ? { light_reliability: '1' } : {}),
   };
   const tree = checkoutTree(workdir);
   if (!tree) throw new BriefError(`cannot read HEAD^{tree} and the toplevel of ${workdir}; a brief names the checkout its reply must prove`);
-  const text = withWorkspace(renderBrief(role, slots, sectionTextsWithDocs(ROOT)), workdir, readers, { verdict: true });
+  const text = withWorkspace(renderBrief(role, slots, sectionTextsAll(ROOT)), workdir, readers, { verdict: true });
   fs.mkdirSync(out, { recursive: true, mode: 0o700 });
   const file = path.join(path.resolve(out), briefFile(role, name));
   fs.writeFileSync(file, text, { mode: 0o600 });
   const ledger = flag('--ledger') ?? path.join(out, 'review-ledger.jsonl');
   const sha = promptHash(text);
   const targeted = brief === undefined ? {} : { classes: parseClassList(flag('--classes')!), rules: TARGETED_RULES, brief_sha: targetedBriefSha(merged ? path.join(ROOT, 'review/specialists/targeted.md') : checklist), diff_base: diffBase ?? null, ...(diffBase ? targetedRead(process.cwd(), diffBase) : { patch_id: 'none', head: null }) };
-  appendEvent(ledger, { event: 'rendered', reader: readerKey(role, name), role, name: name ?? null, file, sha256: sha, bytes: Buffer.byteLength(text), workdir, tree, verdict: 1, ...(outsideDocsOnly ? { brief_scope: 'docs' } : {}), ...targeted, ...(diffFile.diff_file ? { payload: { file: diffFile.diff_file, sha256: diffFile.diff_sha256 } } : {}), ...(disclosureDigest(sel.disclosure) ? { exclude: disclosureDigest(sel.disclosure) } : {}), readers: readers.digest });
+  appendEvent(ledger, { event: 'rendered', reader: readerKey(role, name), role, name: name ?? null, file, sha256: sha, bytes: Buffer.byteLength(text), workdir, tree, verdict: 1, ...(outsideDocsOnly ? { brief_scope: 'docs' } : {}), ...(own.includes('--light-reliability') ? { brief_profile: 'light-reliability' } : {}), ...targeted, ...(diffFile.diff_file ? { payload: { file: diffFile.diff_file, sha256: diffFile.diff_sha256 } } : {}), ...(disclosureDigest(sel.disclosure) ? { exclude: disclosureDigest(sel.disclosure) } : {}), readers: readers.digest });
   process.stdout.write(`BRIEF: reader=${readerKey(role, name)} sha256=${sha} bytes=${Buffer.byteLength(text)} file=${file}\n`);
   return EXIT.ok;
 }
@@ -563,7 +571,7 @@ function pass(): number {
     const m = buildManifest({ pass: id, out, ledger: flag('--ledger') ?? path.join(out, 'review-ledger.jsonl'), base, diffBase: mergeBaseWith(base) ?? 'HEAD', root: git(['rev-parse', '--show-toplevel'])?.trim() ?? process.cwd(),
       checklistRoot: flag('--checklist-root') ?? ROOT, dispatches: [], next: 'audit', planLines: ['PASS: audit-only (no reviewer plan; its extras run as one batch)', ...lines], extras, voices: own.includes('--voices') });
     fs.mkdirSync(m.out, { recursive: true, mode: 0o700 });
-    const t = sectionTextsWithDocs(ROOT);
+    const t = sectionTextsAll(ROOT);
     renderStage(m, 'first', t, branchDiff);
     renderStage(m, 'specialists', t, branchDiff);
     writeManifest(file, m);
@@ -654,7 +662,7 @@ function pass(): number {
   if (over) { process.stdout.write(planLines.join('\n') + '\n'); process.stderr.write(over.line + '\n'); return over.exit; }
   fs.mkdirSync(m.out, { recursive: true, mode: 0o700 });
   settleExcerpts(m);
-  const t = sectionTextsWithDocs(ROOT);
+  const t = sectionTextsAll(ROOT);
   renderStage(m, 'first', t, branchDiff);
   renderStage(m, 'specialists', t, branchDiff);
   writeManifest(file, m);
@@ -695,7 +703,7 @@ function passStep(cmd: string): number {
     for (const r of pending) {
       if (r.docs_only && !outsideDocsScopeAt(stageWorkdir, r.diff_base ?? m.diff_base)) delete r.docs_only;
     }
-    const done = renderStage(m, stage, sectionTextsWithDocs(ROOT), branchDiff);
+    const done = renderStage(m, stage, sectionTextsAll(ROOT), branchDiff);
     writeManifest(file, m);
     process.stdout.write([`STAGE: ${stage} rendered=${done.length}`, ...done.map(r => readerLine(m, r))].join('\n') + '\n');
     return EXIT.ok;
@@ -765,6 +773,99 @@ function passStep(cmd: string): number {
   return EXIT.usage;
 }
 
+function stageStatus(): number {
+  const manifestFile = flag('--manifest');
+  const m = manifestFile ? readManifest(manifestFile) : null;
+  const ledger = flag('--ledger') ?? m?.ledger;
+  if (!ledger) { process.stderr.write('gstack-review-dispatch stage-status: --ledger <file> or --manifest <file> is required\n'); return EXIT.usage; }
+  const report = evaluateReviewStages({ ledger, manifest: m, workdir: checkoutRoot() });
+  if (own.includes('--json')) process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+  else for (const l of formatStageStatusLines(report)) process.stdout.write(l + '\n');
+  return report.review_complete ? EXIT.ok : EXIT.fail;
+}
+
+function resumeStage(): number {
+  const file = flag('--manifest');
+  const readerName = flag('--reader');
+  if (!file || !readerName) { process.stderr.write('gstack-review-dispatch resume: --manifest <file> --reader <reader> is required\n'); return EXIT.usage; }
+  const m = readManifest(file);
+  const check = validateStageResume({ manifest: m, reader: readerName, workdir: checkoutRoot() });
+  if (!check.ok) {
+    if ('code' in check && check.code === 'STAGE_RESUME_STALE_TREE') {
+      process.stderr.write(resultLineWithDocs('gstack-review-dispatch resume', 'STAGE_RESUME_STALE_TREE', check.message) + '\n');
+      return EXIT.refused;
+    }
+    if ('code' in check && (check.code === 'STAGE_RESUME_CAP' || check.code === 'STAGE_RESUME_USE_RETRY' || check.code === 'STAGE_RESUME_BLOCKED')) {
+      process.stderr.write(`gstack-review-dispatch resume: ${check.code}: ${check.message}\n`);
+      return EXIT.refused;
+    }
+    throw new BriefError(check.message);
+  }
+  if (check.alreadyBound) {
+    process.stdout.write(`STAGE_RESUME: already_bound reader=${check.reader.reader} tree=${check.tree} preserved=${check.preserved.join(',') || 'none'}\n`);
+    return EXIT.ok;
+  }
+  const resumeRoot = checkoutRoot();
+  const hydrated = hydrateExternalPrHistory(resumeRoot, m.base, process.env, {});
+  if (hydrated.persistError) {
+    const prefix = hydrated.summary && hydrated.summary.rounds >= hydrated.summary.cap
+      ? `PR_ROUND_CAP: branch=${hydrated.summary.branch} rounds=${hydrated.summary.rounds}/${hydrated.summary.cap} `
+      : 'STOP_RECORD: reason=PR_HISTORY_PERSIST_FAILED ';
+    process.stdout.write(`${prefix}(discovered PR review history could not be persisted: ${hydrated.persistError})\n`);
+    process.stderr.write(`gstack-review-dispatch resume: PR_HISTORY_PERSIST_FAILED (${hydrated.persistError})\n`);
+    return EXIT.refused;
+  }
+  const resumeGate = evaluateDispatchGate(resumeRoot, process.env, {
+    kind: 'stage',
+    manifestPath: file,
+    stage: check.reader.stage,
+    priorRounds: hydrated.priorRounds,
+    priorFull: hydrated.priorFull,
+    summary: hydrated.summary ?? undefined,
+  });
+  if (resumeGate && !resumeGate.allowed) {
+    recordCapRefusal(resumeRoot, process.env, { run: activeRunId(resumeRoot), reason: resumeGate.reason });
+    process.stdout.write(resumeGate.lines.join('\n') + '\n');
+    process.stderr.write(`gstack-review-dispatch resume: ${resumeGate.reason ?? 'PR_ROUND_CAP'}\n`);
+    return EXIT.refused;
+  }
+  const r = check.reader;
+  const moved = slicesMoved([r]);
+  if (moved) throw new BriefError(`${moved}'s files changed since pass ${m.pass} planned its slices; start a fresh pass`);
+  const over = ceiling('gstack-review-dispatch resume', m.base, m.out, [r], m.diff_base, (m.review_exclude as PlanExclude) ?? null);
+  if (over) { process.stderr.write(over.line + '\n'); return over.exit; }
+  // Retire any open prior rendered episode (NOT_SENT / NOT_COLLECTED) so ledger verify() marks it SUPERSEDED once re-rendered, while preserving any collected outputs or mismatches.
+  const ledgerEvents = readLedger(m.ledger);
+  const lastRenderIdx = ledgerEvents.reduce((last, e, i) => (e.event === 'rendered' && e.reader === r.reader ? i : last), -1);
+  if (lastRenderIdx >= 0) {
+    const inside = ledgerEvents.slice(lastRenderIdx + 1).filter(e => e.reader === r.reader);
+    const hasTerminal = inside.some(e => e.event === 'cancelled' || e.event === 'quarantined')
+      || inside.some(e => e.event === 'output' && typeof e.unavailable === 'string' && e.unavailable.trim().length > 0);
+    if (!hasTerminal) {
+      const retired = withFileLock(canonicalPath(m.ledger), () =>
+        recordCancelled(m.ledger, r.reader, `stage-resume attempt=${check.attempt} tree=${check.tree}`)
+      );
+      if (!retired.ok) {
+        throw new BriefError(`cannot resume ${r.reader} without discarding prior episode state: ${retired.error}`);
+      }
+    }
+  }
+  // Reset only the single incomplete target reader while preserving all already-bound stages untouched.
+  delete r.file; delete r.sha256; delete r.bytes; delete r.chunks; delete r.findings_sha256; delete r.tree; delete r.path; delete r.output; delete r.error; delete r.state_at;
+  if (r.docs_only && !outsideDocsScopeAt(checkoutRoot(), r.diff_base ?? m.diff_base)) delete r.docs_only;
+  r.state = 'planned';
+  r.resume_attempts = check.attempt;
+  appendEvent(m.ledger, { event: 'stage-resumed', pass: m.pass, reader: r.reader, stage: r.stage, tree: check.tree, attempt: check.attempt, preserved: check.preserved });
+  renderReader(m, r, sectionTextsAll(ROOT), branchDiff);
+  writeManifest(file, m);
+  process.stdout.write([
+    `STAGE_RESUME: reader=${r.reader} stage=${r.stage} attempt=${check.attempt} tree=${check.tree} preserved=${check.preserved.join(',') || 'none'}`,
+    readerLine(m, r),
+    `BRIEF: reader=${r.reader} sha256=${r.sha256} bytes=${r.bytes} file=${r.file}`,
+  ].join('\n') + '\n');
+  return EXIT.ok;
+}
+
 function program(): number {
   const text = readFile(PROGRAM_FILE, 'pass program')!;
   const sha = promptHash(text);
@@ -824,6 +925,8 @@ function main(): number {
   if (cmd === 'program') return program();
   if (cmd === 'audit-fetch') return auditFetch();
   if (cmd === 'sweep') return sweep();
+  if (cmd === 'stage-status') return stageStatus();
+  if (cmd === 'resume') return resumeStage();
   if (['show', 'stage', 'chunk', 'mark', 'retry'].includes(cmd)) return passStep(cmd);
   const ledger = flag('--ledger');
   if (!ledger) { process.stderr.write(`gstack-review-dispatch ${cmd}: --ledger <file> is required\n`); return EXIT.usage; }
@@ -995,8 +1098,14 @@ function main(): number {
     return r.ok ? EXIT.ok : EXIT.fail;
   }
   if (cmd === 'verify') {
-    const outs = ['--targeted-out', '--outside-voice-out'].filter(f => flag(f)).map(f => path.resolve(flag(f)!));
-    if (outs.includes(path.resolve(ledger)) || new Set(outs).size < outs.length) { process.stderr.write('gstack-review-dispatch verify: --targeted-out and --outside-voice-out must name two files other than --ledger\n'); return EXIT.usage; }
+    const hasStagesOut = !!flag('--stages-out');
+    const outs = ['--targeted-out', '--outside-voice-out', '--stages-out'].filter(f => flag(f)).map(f => path.resolve(flag(f)!));
+    if (outs.includes(path.resolve(ledger)) || new Set(outs).size < outs.length) {
+      process.stderr.write(hasStagesOut
+        ? 'gstack-review-dispatch verify: --targeted-out, --outside-voice-out and --stages-out must name distinct files other than --ledger\n'
+        : 'gstack-review-dispatch verify: --targeted-out and --outside-voice-out must name two files other than --ledger\n');
+      return EXIT.usage;
+    }
     if (flag('--targeted-out')) fs.rmSync(flag('--targeted-out')!, { force: true });
     const v = verify(ledger);
     for (const r of v.rows) process.stdout.write(`${r.kind} ${r.reader} ${r.status} ${r.detail}\n`);
@@ -1013,7 +1122,16 @@ function main(): number {
     if (sel && 'digest' in sel) process.stdout.write(`REVIEW_EXCLUDE_RECORD: digest=${sel.digest} (gstack-ship-receipt write --review-exclude ${sel.digest})\n`);
     if (sel && 'mixed' in sel) process.stdout.write(`REVIEW_EXCLUDE_RECORD: mixed digests=${sel.mixed.join(',')} (readers read different review_exclude_paths selections; rerun the review so every reader reads HEAD's)\n`);
     for (const r of slices) process.stdout.write(`${r.kind} ${r.reader} ${r.status} ${r.detail}\n`);
-    const clean = v.clean && !(sel && 'mixed' in sel) && slices.every(r => r.status === 'MATCH');
+    const stageManifestFile = flag('--manifest');
+    const stagesOutFile = flag('--stages-out');
+    const stagesReport = stageManifestFile || stagesOutFile
+      ? evaluateReviewStages({ ledger, manifest: stageManifestFile ? readManifest(stageManifestFile) : null, workdir: checkoutRoot() })
+      : null;
+    if (stagesReport) {
+      for (const l of formatStageStatusLines(stagesReport)) process.stdout.write(l + '\n');
+      if (stagesOutFile) fs.writeFileSync(stagesOutFile, JSON.stringify(stagesReport, null, 2) + '\n', { mode: 0o600 });
+    }
+    const clean = v.clean && !(sel && 'mixed' in sel) && slices.every(r => r.status === 'MATCH') && (!stagesReport || stagesReport.review_complete);
     const recorded = outsideVoiceRecord(ledger);
     const voice = recorded?.reason ? { ...recorded, reason: recorded.reason.replace(/(^|[\s(])(?:~|\/)[^\s,;)]*/g, '$1<checkout>') } : recorded;
     if (voice) process.stdout.write(clean ? `OUTSIDE_VOICE_RECORD: ${JSON.stringify(voice)}\n` : 'OUTSIDE_VOICE_RECORD_WITHHELD: VERIFY is dirty, so the outside voice\'s record does not bind; fix the rows above and verify again (crew/docs/troubleshooting.md#outside-voice-record-withheld)\n');
@@ -1021,7 +1139,7 @@ function main(): number {
     if (voice && clean && flag('--outside-voice-out')) fs.writeFileSync(flag('--outside-voice-out')!, JSON.stringify(voice) + '\n');
     for (const b of v.blocked) process.stdout.write(`${formatReviewBlockedLine(b)}\n`);
     if (v.verdicts.asked) process.stdout.write(`VERIFY_VERDICT: agree=${v.verdicts.agree} asked=${v.verdicts.asked} (informational: a disagreeing count already counts its blockers; docs/review-policy.md#verdict-line)\n`);
-    process.stdout.write(`VERIFY: ${clean ? 'clean' : 'dirty'} briefs=${v.briefs} outputs=${v.rows.filter(r => r.kind === 'OUTPUT').length} voided=${v.voided}${v.unavailable ? ` unavailable=${v.unavailable}` : ''}${v.cancelled ? ` cancelled=${v.cancelled}` : ''}${v.blocked.length ? ` blocked=${v.blocked.length}` : ''}\n`);
+    process.stdout.write(`VERIFY: ${clean ? 'clean' : 'dirty'} briefs=${v.briefs} outputs=${v.rows.filter(r => r.kind === 'OUTPUT').length} voided=${v.voided}${v.unavailable ? ` unavailable=${v.unavailable}` : ''}${v.cancelled ? ` cancelled=${v.cancelled}` : ''}${v.blocked.length ? ` blocked=${v.blocked.length}` : ''}${stagesReport && !stagesReport.review_complete ? ` incomplete_stages=${stagesReport.incomplete.length} stale_stages=${stagesReport.stale.length}` : ''}\n`);
     return clean ? EXIT.ok : EXIT.fail;
   }
   process.stderr.write(`gstack-review-dispatch: unknown command ${cmd}\n${HELP}\n`);

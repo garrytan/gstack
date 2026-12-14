@@ -1461,6 +1461,40 @@ checked-out HEAD, when the receipt records `gstack_version` without
 `review_depth`, or when an owner exception no longer stands, each as
 [`RECEIPT_CARRY_REFUSED`](../crew/docs/troubleshooting.md#receipt-carry-refused).
 
+**`review_loop` stage tracking and write refusals.** When `gstack-review-scope
+summary` reads dispatch ledgers, `review_loop` also carries decoupled exact-tree
+stage fields: `review_complete` (`true` only when at least one mandatory stage
+exists, the working tree is clean, every mandatory stage binds to `review_tree`,
+and collected findings are cleanly judged per `judgeOk` in
+[`lib/review-stages.ts`](../lib/review-stages.ts)), `review_tree`
+(`<HEAD^{tree} SHA> <checkout realpath>` from `checkoutTree()`),
+`bound_stages`, `incomplete_stages`, and `stale_stages`. When
+`review_complete` is `false`, the `REVIEW_LOOP:` line appends
+`review_complete=no incomplete=<n> stale=<n>` (bound-but-unjudged runs emit
+`review_complete=no incomplete=0 stale=0`). In
+[`bin/gstack-ship-receipt`](../bin/gstack-ship-receipt) `write`, refusals
+follow a fixed order: (1) on `--review-loop`, any truthy `blocked` (such as a
+`{ kind: ... }` block record) refuses first with `RECEIPT_INVALID` regardless
+of `incomplete_stages`/`stale_stages`, and a bare `review_complete: false`
+with neither non-empty stage list also refuses with `RECEIPT_INVALID`;
+(2) after open-blocker checks, explicit `--review-stages <json|@file>`,
+`--review-ledger <file>`, and `--review-manifest <file>` inputs validate
+clean-tree and exact-tree binding via
+[`lib/review-stages-validate.ts`](../lib/review-stages-validate.ts)
+(`STAGE_RESUME_STALE_TREE` on dirty, mismatched, or stale trees;
+`RECEIPT_REVIEW_INCOMPLETE` on incomplete stages, `!review_complete`
+including unjudged findings, or a pass ledger lacking both a sibling
+`pass-manifest.json` and `--review-manifest`); (3) on `--review-loop`,
+non-empty `stale_stages` refuses with
+[`STAGE_RESUME_STALE_TREE`](../crew/docs/troubleshooting.md#stage-resume-stale-tree)
+before `incomplete_stages`, and otherwise non-empty `incomplete_stages` refuses
+with [`RECEIPT_REVIEW_INCOMPLETE`](../crew/docs/troubleshooting.md#receipt-review-incomplete);
+(4) when `--review-loop` sets `review_complete: true` or includes
+`review_tree`, a dirty working tree, a missing `review_tree`, or a
+`<HEAD^{tree} SHA> <checkout realpath>` mismatch refuses with
+[`STAGE_RESUME_STALE_TREE`](../crew/docs/troubleshooting.md#stage-resume-stale-tree)
+([review-policy.md#what-the-receipt-records](review-policy.md#what-the-receipt-records)).
+
 **`no_stop`.** The routine stops the run recorded and went on past, from
 `write --no-stop <json|@file>`: an array of `{ class, reason, evidence }`, with
 `class` one of the four no-stop defaults. /gstack-ship passes the branch's
@@ -2419,7 +2453,9 @@ reason, time, approval id and the preflight's label and test count),
 rows for this invocation and its dispatch ledgers, and writes the counters the ship receipt carries
 (`gstack-ship-receipt write … --review-loop @<file>`): `review_loop: { passes,
 blocking_found, deferred, noted, fixed, scope }`, plus `fix_checks`, `dispatches`,
-`est_input_tokens`, `unrecorded` and `ledgers_read` when the run recorded them, printed on the receipt summary
+`est_input_tokens`, `unrecorded`, `ledgers_read`, and decoupled stage fields
+(`review_complete`, `review_tree`, `bound_stages`, `incomplete_stages`,
+`stale_stages`) when the run recorded them, printed on the receipt summary
 line as `passes=<n> blocking_found=<k> deferred=<m>`, so a scorecard can track
 passes per PR.
 
