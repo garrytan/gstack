@@ -8,6 +8,7 @@ import { changeRunRecord, runRecordPath } from '../lib/ship-run-record';
 import { placeRunEntry } from '../lib/pr-review-history';
 import { ready, type QueueContext } from '../lib/ship-queue';
 import { landDirect, verifyPin } from '../lib/ship-queue-land-direct';
+import { promptHash } from '../lib/review-brief-check';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
 const repos: FixtureRepo[] = [];
@@ -354,4 +355,204 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     expect(bypassed.status, bypassed.out + bypassed.err).toBe(3);
     expect(bypassed.out + bypassed.err).toContain('REVIEW_EVIDENCE_AMBIGUOUS');
   }, 120_000);
+
+  test('legacy proof accepts consistent custom pass labels and combined-pass voices judge while refusing drift, blockers, escapes, and duplicates', () => {
+    const f = fixture();
+    const cli = (...args: string[]) => f.ok('review-dispatch', ...args);
+    const dir = f.primary;
+    const manifest = path.join(dir, 'pass-manifest.json');
+    const ledger = f.ledger;
+    const merged = path.join(dir, 'merged.jsonl');
+    const judged = f.judged;
+    const judgedVoices = path.join(dir, 'judged-voices.jsonl');
+
+    cli('pass', '--base', 'main', '--out', dir, '--pass', 'final-p1', '--', '--prior-rounds', '1', '--prior-full', '1', '--depth-floor', 'full', '--gate-tagged', '0');
+    const runRole = (stage: 'specialists' | 'red-team' | 'voices', role: string, subIdx: number, body: string, extraCollect: string[] = []) => {
+      const reader = json(manifest).readers.find((r: any) => r.role === role);
+      expect(reader, `missing planned reader ${role} in ${stage}`).toBeTruthy();
+      cli('mark', '--manifest', manifest, '--reader', reader.reader, '--state', 'intent');
+      cli('mark', '--manifest', manifest, '--reader', reader.reader, '--state', 'created', '--path', String(subIdx));
+      const who = ['--ledger', ledger, '--role', role, ...(reader.name ? ['--name', reader.name] : [])];
+      cli('sent', ...who, '--sent', reader.file);
+      const output = path.join(dir, `${role}.md`);
+      fs.writeFileSync(output, `REVIEWED_TREE: ${f.tree} ${f.work}\nREVIEW_VERDICT: blocking=0\n\n${body}\n`);
+      cli('collect', ...who, '--output', output, '--merged', merged, '--manifest', manifest, ...extraCollect);
+      cli('mark', '--manifest', manifest, '--reader', reader.reader, '--state', 'collected');
+    };
+
+    cli('sweep', '--manifest', manifest, '--stage', 'specialists', '--phase', 'start');
+    runRole('specialists', 'specialist-batched', 1, 'NO FINDINGS');
+    cli('sweep', '--manifest', manifest, '--stage', 'specialists', '--phase', 'end');
+
+    cli('stage', '--manifest', manifest, '--stage', 'red-team');
+    cli('sweep', '--manifest', manifest, '--stage', 'red-team', '--phase', 'start');
+    runRole('red-team', 'red-team', 2, 'NO FINDINGS');
+    cli('sweep', '--manifest', manifest, '--stage', 'red-team', '--phase', 'end');
+
+    cli('judge', '--ledger', ledger, '--merged', merged, '--judged', judged);
+
+    cli('stage', '--manifest', manifest, '--stage', 'voices');
+    cli('sweep', '--manifest', manifest, '--stage', 'voices', '--phase', 'start');
+    runRole('voices', 'adversarial-native', 3, '[LOW] [V-1] worker.ts:1 — Minor note\nBlocks: no');
+    runRole('voices', 'outside-voice', 4, '[MEDIUM] [V-2] worker.ts:1 — Advisory note\nBlocks: no',
+      ['--outside-model', 'openai/gpt-6.3-astra', '--outside-provider', 'openai', '--native-model', 'google/gemini-4-neon']);
+    cli('sweep', '--manifest', manifest, '--stage', 'voices', '--phase', 'end');
+
+    const voiceDecisions = lines(merged).map((m: any, idx: number) => ({
+      id: m.id,
+      severity: idx === 0 ? 'LOW' : 'MEDIUM',
+      reason: 'non-blocking voice note',
+    }));
+    expect(voiceDecisions).toHaveLength(2);
+    fs.writeFileSync(judgedVoices, voiceDecisions.map(d => JSON.stringify(d) + '\n').join(''));
+    cli('judge', '--ledger', ledger, '--merged', merged, '--judged', judgedVoices);
+    expect(cli('verify', '--ledger', ledger, '--outside-voice-out', path.join(f.run, 'voice.json'))).toContain('VERIFY: clean');
+    f.ok('review-log', '--finish', f.start(), '--findings', judged, JSON.stringify(pass));
+    const voiceNotes = voiceDecisions.map(d => ({ ...d, ledger_id: `p1/${d.id}`, action: 'noted' }));
+    f.ok('review-log', '--finish', f.ok('review-log', '--start', 'adversarial-review'), JSON.stringify({ ...pass, skill: 'adversarial-review', review_scope: undefined, findings: voiceNotes }));
+
+    const baseEvents = lines(ledger);
+    expect(baseEvents.filter((e: any) => e.event === 'rendered')).toHaveLength(4);
+    expect(baseEvents.filter((e: any) => e.event === 'fetch-sweep')).toHaveLength(3);
+    expect(baseEvents.filter((e: any) => e.event === 'judge')).toHaveLength(2);
+    expect(json(manifest).pass).toBe('final-p1');
+
+    f.changeRow({ pass: undefined, review_scope: undefined });
+    const p = pipeline(f);
+    expect(f.summarize().err).toContain('REVIEW_METADATA_MISSING');
+    const recovered = f.summarize(legacy);
+    expect(recovered.status, recovered.err).toBe(0);
+    expect(json(f.summary)).toMatchObject({
+      mode: 'legacy-unique-proof',
+      scope: 'unknown',
+      passes: 1,
+      noted: 2,
+      ledgers_read: 1,
+      proof: { head: f.head, tree: f.tree, run: 'second', pass: 'p1' },
+    });
+    const written = p.issue(legacy);
+    expect(written.status, written.err).toBe(0);
+    expect(extractReceipt(p.text()).receipt!.review_loop?.mode).toBe('legacy-unique-proof');
+    p.verify();
+
+    const manifestOrig = fs.readFileSync(manifest, 'utf8');
+    const ledgerOrig = fs.readFileSync(ledger, 'utf8');
+    const judgedOrig = fs.readFileSync(judged, 'utf8');
+    const judgedVoicesOrig = fs.readFileSync(judgedVoices, 'utf8');
+    const restore = () => {
+      if (fs.existsSync(judgedVoices) && fs.lstatSync(judgedVoices).isSymbolicLink()) fs.unlinkSync(judgedVoices);
+      fs.writeFileSync(manifest, manifestOrig);
+      fs.writeFileSync(ledger, ledgerOrig);
+      fs.writeFileSync(judged, judgedOrig);
+      fs.writeFileSync(judgedVoices, judgedVoicesOrig);
+    };
+    const writeLedger = (events: any[]) => fs.writeFileSync(ledger, events.map(e => JSON.stringify(e) + '\n').join(''));
+
+    for (const badPass of ['', '   ']) {
+      write(manifest, { ...json(manifest), pass: badPass });
+      expect(f.summarize(legacy).err).toContain('REVIEW_EVIDENCE_AMBIGUOUS');
+      restore();
+    }
+    for (const eventKind of ['rendered', 'fetch-sweep'] as const) {
+      for (const wrongPass of ['p1', 'final-p2']) {
+        const mutated = lines(ledger);
+        const idx = mutated.findIndex((e: any) => e.event === eventKind);
+        expect(idx).toBeGreaterThanOrEqual(0);
+        mutated[idx] = { ...mutated[idx], pass: wrongPass };
+        writeLedger(mutated);
+        expect(f.summarize(legacy).err).toContain('REVIEW_EVIDENCE_AMBIGUOUS');
+        restore();
+      }
+    }
+
+    const criticalVoices = [
+      { ...voiceDecisions[0], severity: 'CRITICAL', reason: 'promoted blocker' },
+      voiceDecisions[1],
+    ];
+    const criticalText = criticalVoices.map(d => JSON.stringify(d) + '\n').join('');
+    fs.writeFileSync(judgedVoices, criticalText);
+    const critLedger = lines(ledger);
+    const lastJudgeIdx = critLedger.map((e: any) => e.event).lastIndexOf('judge');
+    critLedger[lastJudgeIdx] = { ...critLedger[lastJudgeIdx], judged_sha256: promptHash(criticalText), promoted: 1 };
+    writeLedger(critLedger);
+    const critRes = f.summarize(legacy);
+    expect(critRes.status).toBe(3);
+    expect(critRes.err).toContain('REVIEW_UNRECORDED_BLOCKERS');
+    restore();
+
+    for (const which of ['first', 'last'] as const) {
+      const mutated = lines(ledger);
+      const idx = which === 'first'
+        ? mutated.findIndex((e: any) => e.event === 'judge')
+        : mutated.map((e: any) => e.event).lastIndexOf('judge');
+      mutated[idx] = { ...mutated[idx], ok: false };
+      writeLedger(mutated);
+      expect(f.summarize(legacy).status).toBe(3);
+      restore();
+    }
+
+    const outsideVoices = path.join(f.root, 'outside-voices.jsonl');
+    fs.writeFileSync(outsideVoices, judgedVoicesOrig);
+    fs.unlinkSync(judgedVoices);
+    fs.symlinkSync(outsideVoices, judgedVoices);
+    expect(f.summarize(legacy).err).toContain('REVIEW_EVIDENCE_AMBIGUOUS');
+    restore();
+
+    const siblingVoices = path.join(dir, 'judged-copy.jsonl');
+    fs.writeFileSync(siblingVoices, judgedVoicesOrig);
+    fs.unlinkSync(judgedVoices);
+    fs.symlinkSync(siblingVoices, judgedVoices);
+    expect(f.summarize(legacy).err).toContain('REVIEW_EVIDENCE_AMBIGUOUS');
+    fs.unlinkSync(siblingVoices);
+    restore();
+
+    const dupVoiceJudge = lines(ledger);
+    const firstJudgeIdx = dupVoiceJudge.findIndex((e: any) => e.event === 'judge');
+    const lastVoiceJudgeIdx = dupVoiceJudge.map((e: any) => e.event).lastIndexOf('judge');
+    const voiceJudge = dupVoiceJudge[lastVoiceJudgeIdx];
+    dupVoiceJudge.push({ ...voiceJudge, at: new Date(Date.parse(voiceJudge.at) + 100).toISOString() });
+    writeLedger(dupVoiceJudge);
+    expect(f.summarize(legacy).err).toContain('REVIEW_EVIDENCE_AMBIGUOUS');
+    restore();
+
+    const onlyVoiceJudge = lines(ledger).filter((_: any, i: number) => i !== firstJudgeIdx);
+    writeLedger(onlyVoiceJudge);
+    expect(f.summarize(legacy).err).toContain('REVIEW_EVIDENCE_AMBIGUOUS');
+    restore();
+
+    const extraJudged = path.join(dir, 'judged-extra.jsonl');
+    fs.writeFileSync(extraJudged, judgedVoicesOrig);
+    const extraJudgeLedger = lines(ledger);
+    extraJudgeLedger.push({
+      ...voiceJudge,
+      judged: extraJudged,
+      judged_sha256: promptHash(judgedVoicesOrig),
+      at: new Date(Date.parse(voiceJudge.at) + 100).toISOString(),
+    });
+    writeLedger(extraJudgeLedger);
+    expect(f.summarize(legacy).err).toContain('REVIEW_EVIDENCE_AMBIGUOUS');
+    fs.unlinkSync(extraJudged);
+    restore();
+
+    fs.writeFileSync(judged, JSON.stringify({ id: 'extra', severity: 'LOW', reason: 'tampered' }) + '\n');
+    expect(f.summarize(legacy).err).toContain('REVIEW_EVIDENCE_AMBIGUOUS');
+    restore();
+
+    const dupOutputLedger = lines(ledger);
+    const outIdx = dupOutputLedger.findIndex((e: any) => e.event === 'output' && e.reader === 'outside-voice');
+    expect(outIdx).toBeGreaterThanOrEqual(0);
+    const dupOut = dupOutputLedger[outIdx];
+    dupOutputLedger.splice(outIdx + 1, 0, { ...dupOut, ids: [], at: dupOut.at });
+    writeLedger(dupOutputLedger);
+    expect(f.summarize(legacy).status).toBe(3);
+    restore();
+
+    const mWithExtra = json(manifest);
+    mWithExtra.readers.push({ reader: 'targeted', stage: 'voices', role: 'targeted', title: 'targeted', state: 'planned' });
+    write(manifest, mWithExtra);
+    expect(f.summarize(legacy).status).toBe(3);
+    restore();
+
+    expect(f.summarize(legacy).status).toBe(0);
+  }, 180_000);
 });
