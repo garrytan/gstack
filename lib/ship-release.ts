@@ -18,7 +18,7 @@ import { matchesAny, resolveBaseBranch } from './ship-policy';
 import { absorbedByBase, baseHolds, boundedPaths, comparePath, contextPacket, gateEditedPaths, isTestCode, PACKET_SECTION_CAP, readScopedReview, touchedPaths, type BoundedKind, type PatchSides } from './ship-patch';
 import { extractReceipt, heldBy, receiptRuns, runId } from './ship-receipt';
 import { finishRun, readRunRecord } from './ship-run-record';
-import { releaseReviewProblem } from './review-eligibility';
+import { releaseReviewProblem, saveFinishReviewContext } from './review-eligibility';
 import { mechanicalPaths, writeMechanicalRecord } from './ship-mechanical';
 import { uidSidecars } from './ship-sidecar';
 import type { MechanicalConstant } from './ship-policy-mechanical';
@@ -51,8 +51,7 @@ export const RELEASE_HELP = `gstack-ship-release — /ship Steps 12 and 15-17 (s
   finish --base <base> --reviewed-tree <tree> [--reviewed-base <sha>] --docs-post <post.json> [--lane <label>=<command>]... [--build <command>]...
          [--trailer <text>] [--docs-rechecked] [--no-lanes-approved] [--context-reviewed <record.json>] [--step-timeout <s>]
          [--host github|gitlab] [--docs-requested <path>... --docs-result <the audit's result JSON>]
-      Release commit, builds, reviewed-tree route, docs freshness, stale lanes and pregate.
-      --reviewed-base separates base-only changes from spliced context. CI-mapped lanes carry or defer to accept.
+      Release commit, builds, reviewed-tree route, docs freshness, stale lanes and pregate (--reviewed-base routes base/context).
       finish and post-review push: [--review-run <dir> --review-since <iso> [--legacy-unique-proof]]
   push --branch <branch-name> [--gate-open <n>] [--gate-open-approved] [--host github|gitlab] [--early [--base <base>]] [--step-timeout <s>]
       Step 17: branch, gate, sealed and pre-push guards, idempotency check, git push -u;
@@ -516,6 +515,7 @@ export async function finish(argv: readonly string[], cwd: string): Promise<Repo
   if (plan.line) r.lines.unshift(plan.line);
   if (r.exit !== 0) return r;
   recordFinishPlan(cwd, flag('--plan') ? plan.record : undefined);
+  saveFinishReviewContext(cwd, argv);
   if (readRunRecord(cwd).kind === 'none') return r;
   const branch = git(cwd, ['branch', '--show-current']).stdout.trim();
   const explicitHost = parseGitHost(readHostFlag(argv).value);

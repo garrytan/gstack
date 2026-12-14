@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { DEFAULT_POLICY, MERGE_KEY_VERSION } from '../lib/ship-policy';
 import { CHECK_IDS } from '../lib/pregate';
 import { bindReceipt, extractReceipt, renderReceiptBlock } from '../lib/ship-receipt';
+import { changeRunRecord, runRecordPath } from '../lib/ship-run-record';
 import { placeRunEntry } from '../lib/pr-review-history';
 import { ready, type QueueContext } from '../lib/ship-queue';
 import { landDirect, verifyPin } from '../lib/ship-queue-land-direct';
@@ -26,8 +27,13 @@ function fixture() {
   repos.push(repo);
   Object.assign(repo.env, { GSTACK_MODEL_FAMILY: 'google', GSTACK_SESSION_KIND: 'spawned' });
   const { git, work, root } = repo;
+  fs.mkdirSync(path.join(work, 'changelog.d'), { recursive: true });
+  fs.writeFileSync(path.join(work, 'changelog.d', 'README.md'), '# changelog\n');
+  fs.writeFileSync(path.join(work, 'worker.ts'), 'export const size = -1;\n');
+  git('add', '.');
+  git('commit', '-qm', 'base files');
+  git('push', '-q', 'origin', 'main');
   git('checkout', '-qb', branch);
-  fs.mkdirSync(path.join(work, 'changelog.d'));
   fs.writeFileSync(path.join(work, 'changelog.d', `${branch}.md`), 'Check the buffer size.\n');
   fs.writeFileSync(path.join(work, 'worker.ts'), 'export const size = 0;\n');
   git('add', '.');
@@ -132,11 +138,22 @@ function pipeline(f: Fixture) {
     if (cmd === 'api' && /\/status(\?|$)/.test(sub)) return ok({ total_count: 0, statuses: [] });
     return ok([]);
   } };
+  const withState = <T>(fn: () => T): T => {
+    const prevHome = process.env.GSTACK_HOME;
+    const prevRoot = process.env.GSTACK_STATE_ROOT;
+    process.env.GSTACK_HOME = f.repo.home;
+    process.env.GSTACK_STATE_ROOT = f.repo.home;
+    try { return fn(); } finally {
+      if (prevHome === undefined) delete process.env.GSTACK_HOME; else process.env.GSTACK_HOME = prevHome;
+      if (prevRoot === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = prevRoot;
+    }
+  };
   const verify = (refusal?: string) => {
     const v = call('ship-receipt', 'verify', '--body', body, '--root', work, '--json');
     expect(v.status === 0, v.err + v.out).toBe(!refusal);
     const opts = { pr, pin: head, dryRun: true, acceptGateDispositions: [] };
-    for (const result of [bindReceipt(text(), pr, [head]), ready(ctx, { pr, pregate }), verifyPin(ctx, opts), landDirect(ctx, opts)]) {
+    const results = withState(() => [bindReceipt(text(), pr, [head]), ready(ctx, { pr, pregate }), verifyPin(ctx, opts), landDirect(ctx, opts)]);
+    for (const result of results) {
       expect(result.ok, JSON.stringify(result)).toBe(!refusal);
       if (refusal) expect(JSON.stringify(result)).toContain(refusal);
     }
@@ -259,5 +276,66 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       expect(r.status).toBe(3);
       expect(r.out + r.err).toContain('REVIEW_CRITICAL_WITHOUT_FINDINGS');
     }
+  }, 120_000);
+
+  test('recovered legacy receipts carry cleanly across same-tree and metadata commits and refuse tampered carry proofs', () => {
+    const f = fixture();
+    dispatch(f);
+    const p = pipeline(f);
+    f.changeRow({ pass: undefined, review_scope: undefined });
+    expect(f.summarize(legacy).status).toBe(0);
+    expect(p.issue(legacy).status).toBe(0);
+    const writePregate = (name: string, head: string, tree: string) => {
+      const file = path.join(f.run, name);
+      write(file, { schema_version: 1, head, tree, base: 'main', generated_at: new Date().toISOString(), verdict: 'pass', checks: CHECK_IDS.map(id => ({ id, status: 'pass' })), requires_remote: [] });
+      return file;
+    };
+    f.repo.git('commit', '--allow-empty', '-qm', 'empty retrigger');
+    const emptyHead = f.repo.git('rev-parse', 'HEAD');
+    const c1 = f.call('ship-receipt', 'carry', '--body', p.body, '--head', emptyHead, '--base', 'main', '--pregate', writePregate('pregate-empty.json', emptyHead, f.tree));
+    expect(c1.status, c1.err + c1.out).toBe(0);
+    const v1 = f.call('ship-receipt', 'verify', '--body', p.body, '--root', f.work, '--json');
+    expect(v1.status, v1.err + v1.out).toBe(0);
+    expect(bindReceipt(p.text(), '42', [emptyHead], { base: 'origin/main', root: f.work }).ok).toBe(true);
+    fs.writeFileSync(path.join(f.work, 'changelog.d', `${branch}.md`), 'Check the buffer size before writing.\n');
+    f.repo.git('commit', '-qam', 'refine release note');
+    const metaHead = f.repo.git('rev-parse', 'HEAD');
+    const metaTree = f.repo.git('rev-parse', 'HEAD^{tree}');
+    const c2 = f.call('ship-receipt', 'carry', '--body', p.body, '--head', metaHead, '--base', 'main', '--pregate', writePregate('pregate-meta.json', metaHead, metaTree));
+    expect(c2.status, c2.err + c2.out).toBe(0);
+    const v2 = f.call('ship-receipt', 'verify', '--body', p.body, '--root', f.work, '--json');
+    expect(v2.status, v2.err + v2.out).toBe(0);
+    expect(bindReceipt(p.text(), '42', [metaHead], { base: 'origin/main', root: f.work }).ok).toBe(true);
+    const carried = extractReceipt(p.text()).receipt!;
+    fs.writeFileSync(p.body, renderReceiptBlock({ ...carried, carry: { ...carried.carry!, from: 'd'.repeat(40) } }));
+    expect(f.call('ship-receipt', 'verify', '--body', p.body, '--root', f.work, '--json').status).not.toBe(0);
+    fs.writeFileSync(p.body, renderReceiptBlock({ ...carried, review_loop: { ...carried.review_loop!, proof: { ...carried.review_loop!.proof!, tree: 'e'.repeat(40) } } }));
+    expect(f.call('ship-receipt', 'verify', '--body', p.body, '--root', f.work, '--json').status).not.toBe(0);
+  }, 120_000);
+
+  test('phase-managed finish allows post-review release metadata edits and hands the verified review context cleanly to push', () => {
+    const f = fixture();
+    dispatch(f);
+    const phaseDir = path.join(f.run, 'phases', 'release');
+    fs.mkdirSync(phaseDir, { recursive: true });
+    f.repo.env.GSTACK_SHIP_PHASE_LOG = path.join(phaseDir, '01.log');
+    f.repo.env.GSTACK_SESSION_KIND = 'unattended';
+    const recFile = runRecordPath(f.work)!;
+    expect(changeRunRecord(f.work, 'preflight', 'second', { started_at: f.since }).ok).toBe(true);
+    fs.writeFileSync(path.join(f.work, 'changelog.d', `${branch}.md`), 'Check the buffer size on every write.\n');
+    const lane = 'unit-tests=printf " 1 pass\\n 0 fail\\nRan 1 tests across 1 file. [1.00ms]\\n"';
+    const docsPost = path.join(f.run, 'docs-post.json');
+    f.ok('docs-candidate', 'snapshot', '--out', docsPost, '--audit-id', 'a1', '--mode', 'edit', '--base', 'main');
+    const fin = f.call('ship-release', 'finish', '--base', 'main', '--reviewed-tree', f.tree, '--docs-post', docsPost, '--lane', lane);
+    expect(fin.status, fin.out + fin.err).toBe(0);
+    expect(fs.existsSync(recFile)).toBe(false);
+    const pushed = f.call('ship-release', 'push', '--branch', branch, '--base', 'main');
+    expect(pushed.status, pushed.out + pushed.err).toBe(0);
+    expect(pushed.out).toContain('PUSH: pushed');
+    fs.writeFileSync(path.join(f.work, 'worker.ts'), 'export const size = 99;\n');
+    f.repo.git('commit', '-qam', 'unreviewed post-finish edit');
+    const blocked = f.call('ship-release', 'push', '--branch', branch, '--base', 'main');
+    expect(blocked.status, blocked.out + blocked.err).toBe(3);
+    expect(blocked.out + blocked.err).toContain('REVIEW_TREE_MISMATCH');
   }, 120_000);
 });

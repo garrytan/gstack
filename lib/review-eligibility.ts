@@ -1,11 +1,12 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from './spawn-sync';
 import { createHash } from 'node:crypto';
 import { locate, readRecord } from './approval-record';
 import { readJsonl } from './headless-artifacts';
 import { rank, readLedger, verify } from './review-ledger';
 import { REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
+import { isWorkdirClean } from './review-stages-validate';
 import { fingerprintAliases, ruledNotes } from './ruled-notes';
 import { runScriptSync } from './script-invocation';
 import { readRunRecord } from './ship-run-record';
@@ -68,7 +69,10 @@ export function validateShipRow(row: Row, derivedFindings?: readonly Row[]): voi
     const problem = scalarProblem(row, derivedFindings);
     if (problem) throw new Error(problem);
   }
-  if (row.skill === 'review' && (!positive(row.pass) || !validScope(row.review_scope))) {
+  const badMeta = row.completed === false
+    ? ((row.pass !== undefined && row.pass !== null && !positive(row.pass)) || (row.review_scope !== undefined && row.review_scope !== null && !validScope(row.review_scope)))
+    : (!positive(row.pass) || !validScope(row.review_scope));
+  if (row.skill === 'review' && badMeta) {
     throw new Error(`${metadata}: supply a positive numeric pass and review_scope (frozen, diff-plus-blocking or all)`);
   }
 }
@@ -110,6 +114,7 @@ interface RunInput {
   unlogged: string[];
   blockers: number;
   allowLegacy: boolean;
+  reviewedTree?: string;
 }
 
 function bindingProblem(row: Row, tree: string, allowOpen = false) {
@@ -204,8 +209,11 @@ function proveLegacy(input: RunInput, row: Row) {
   const fileReals = files.map(f => fs.realpathSync(f));
   if (files.length !== expected.length || !expected.every(p => fileReals.includes(fs.realpathSync(path.join(p, 'review-ledger.jsonl'))))) return ambiguous;
   const root = process.cwd();
-  const { head, tree, mergeBase } = identity(root, base, git(root, ['rev-parse', 'HEAD']));
-  if (!head || !mergeBase || row.commit_full !== head) return mismatch;
+  const targetHead = input.reviewedTree
+    ? (typeof row.commit_full === 'string' && /^[0-9a-f]{40,64}$/.test(row.commit_full) && spawnSync('git', ['merge-base', '--is-ancestor', row.commit_full, 'HEAD'], { cwd: root, timeout: 30_000 }).status === 0 ? row.commit_full : '')
+    : git(root, ['rev-parse', 'HEAD']);
+  const { head, tree, mergeBase } = identity(root, base, targetHead);
+  if (!head || !mergeBase || row.commit_full !== head || (input.reviewedTree && tree !== input.reviewedTree)) return mismatch;
   const binding = bindingProblem(row, tree);
   if (binding) return binding;
   const expectedCheckoutTree = `${tree} ${fs.realpathSync(root)}`;
@@ -310,13 +318,37 @@ export function receiptReviewProblem(receipt: Row, root?: string, base?: string)
     return;
   }
   const p = loop.proof;
-  if (!p || !p.run || receipt.run !== p.run || !p.head || receipt.head !== p.head || !p.tree || receipt.head_tree !== p.tree ||
+  const carry = receipt.carry && typeof receipt.carry === 'object' ? receipt.carry : undefined;
+  const coveredTrees = carry
+    ? [receipt.head_tree, ...(Array.isArray(carry.trees) ? carry.trees : [])].filter((t): t is string => typeof t === 'string')
+    : [receipt.head_tree];
+  const headOk = carry ? carry.from === p?.head : receipt.head === p?.head;
+  const treeOk = !!p?.tree && coveredTrees.includes(p.tree);
+  if (!p || !p.run || receipt.run !== p.run || !p.head || !headOk || !treeOk ||
       !/^[0-9a-f]{40,64}$/.test(p.merge_base) || !/^[0-9a-f]{64}$/.test(p.digest) || !/^p[1-9]\d*$/.test(p.pass) ||
       !Number.isFinite(Date.parse(p.since)) || loop.passes !== 1 || loop.blocking_found !== 0 ||
       ![1, 2].includes(loop.ledgers_read) || ![0, 1].includes(count) || (loop.scope !== 'unknown' && !validScope(loop.scope))) return ambiguous;
   if (root) {
-    const actual = identity(root, base ?? receipt.base, receipt.head);
-    if (actual.tree !== p.tree || actual.mergeBase !== p.merge_base) return mismatch;
+    const baseName = (base ?? receipt.base ?? 'main').replace(/^origin\//, '');
+    const baseRef = git(root, ['rev-parse', '--verify', `refs/remotes/origin/${baseName}^{commit}`])
+      || git(root, ['rev-parse', '--verify', `refs/heads/${baseName}^{commit}`]);
+    if (carry) {
+      const mbInBase = !!baseRef && spawnSync('git', ['merge-base', '--is-ancestor', p.merge_base, baseRef], { cwd: root, timeout: 30_000 }).status === 0;
+      const hasProofCommit = git(root, ['cat-file', '-t', p.head]) === 'commit';
+      if (!mbInBase || (!hasProofCommit && carry.ancestry !== 'rewritten')) return mismatch;
+      if (hasProofCommit) {
+        const proofTree = git(root, ['rev-parse', '--verify', `${p.head}^{tree}`]);
+        const mbInProof = spawnSync('git', ['merge-base', '--is-ancestor', p.merge_base, p.head], { cwd: root, timeout: 30_000 }).status === 0;
+        const headAnc = carry.ancestry === 'rewritten' || spawnSync('git', ['merge-base', '--is-ancestor', p.head, receipt.head], { cwd: root, timeout: 30_000 }).status === 0;
+        if (proofTree !== p.tree || !mbInProof || !headAnc) return mismatch;
+      } else {
+        const headTree = git(root, ['rev-parse', '--verify', `${receipt.head}^{tree}`]);
+        if (!headTree || headTree !== receipt.head_tree) return mismatch;
+      }
+    } else {
+      const actual = identity(root, base ?? receipt.base, receipt.head);
+      if (actual.tree !== p.tree || actual.mergeBase !== p.merge_base) return mismatch;
+    }
   }
 }
 
@@ -384,6 +416,55 @@ function hasShipRowsSince(root: string, since: string): boolean {
   return false;
 }
 
+interface FinishReviewContext {
+  run?: string;
+  since: string;
+  reviewed_tree?: string;
+  head: string;
+  head_tree: string;
+}
+
+function finishContextFile(root: string): string | null {
+  const rel = git(root, ['rev-parse', '--git-path', 'gstack/review-finish.json']);
+  return rel ? path.resolve(root, rel) : null;
+}
+
+function readFinishReviewContext(root: string): FinishReviewContext | undefined {
+  const file = finishContextFile(root);
+  if (!file || !fs.existsSync(file)) return;
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (typeof raw?.since === 'string' && typeof raw?.head === 'string' && typeof raw?.head_tree === 'string') return raw;
+  } catch { /* ignore unreadable context */ }
+}
+
+export function saveFinishReviewContext(root: string, argv: readonly string[]): void {
+  const flag = (key: string) => argv.includes(key) ? argv[argv.lastIndexOf(key) + 1] : undefined;
+  const record = readRunRecord(root);
+  const active = record.kind === 'record' && record.record.state === 'open' ? record.record : undefined;
+  const phase = process.env.GSTACK_SHIP_PHASE_LOG;
+  const phaseRun = phase ? path.resolve(path.dirname(phase), '../..') : undefined;
+  const run = flag('--review-run') ?? (phaseRun && hasLedgersInDir(phaseRun) ? phaseRun : undefined);
+  const since = flag('--review-since') ?? active?.started_at;
+  if (!since && !run) return;
+  const file = finishContextFile(root);
+  const head = git(root, ['rev-parse', 'HEAD']);
+  const headTree = git(root, ['rev-parse', '--verify', 'HEAD^{tree}']);
+  if (!file || !since || !head || !headTree) return;
+  const reviewedTree = flag('--reviewed-tree');
+  const ctx: FinishReviewContext = {
+    ...(run ? { run: path.basename(path.resolve(run)) } : active ? { run: active.run } : {}),
+    since,
+    ...(reviewedTree && /^[0-9a-f]{40,64}$/.test(reviewedTree) ? { reviewed_tree: reviewedTree } : {}),
+    head,
+    head_tree: headTree,
+  };
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(file, JSON.stringify(ctx) + '\n', { mode: 0o600 });
+  } catch { /* non-fatal if git dir is read-only */ }
+}
+
 export function releaseReviewProblem(root: string, argv: readonly string[]): string | undefined {
   const flag = (key: string) => argv.includes(key) ? argv[argv.lastIndexOf(key) + 1] : undefined;
   const explicit = argv.includes('--review-run') || argv.includes('--review-since') || argv.includes('--legacy-unique-proof');
@@ -392,12 +473,22 @@ export function releaseReviewProblem(root: string, argv: readonly string[]): str
   const phase = process.env.GSTACK_SHIP_PHASE_LOG;
   const phaseRun = phase ? path.resolve(path.dirname(phase), '../..') : undefined;
   const run = flag('--review-run') ?? (phaseRun && hasLedgersInDir(phaseRun) ? phaseRun : undefined);
-  const since = flag('--review-since') ?? active?.started_at;
+  const saved = readFinishReviewContext(root);
+  const runName = run ? path.basename(path.resolve(run)) : undefined;
+  const savedMatchesRun = !!saved && (!runName || !saved.run || saved.run === runName);
+  const head = git(root, ['rev-parse', 'HEAD']);
+  const headTree = git(root, ['rev-parse', '--verify', 'HEAD^{tree}']);
+  const savedMatchesHead = savedMatchesRun && !!head && saved.head === head && saved.head_tree === headTree && isWorkdirClean(root);
+  const since = flag('--review-since') ?? active?.started_at ?? (savedMatchesRun ? saved.since : undefined);
+  const reviewedTree = flag('--reviewed-tree') ?? (savedMatchesHead ? saved.reviewed_tree : undefined);
   const base = flag('--base') ?? 'main';
-  const opts = argv.includes('--legacy-unique-proof') ? ['--legacy-unique-proof'] : [];
+  const opts = [
+    ...(argv.includes('--legacy-unique-proof') ? ['--legacy-unique-proof'] : []),
+    ...(reviewedTree ? ['--reviewed-tree', reviewedTree] : []),
+  ];
   if (!explicit && !run) {
     if (!active || !hasShipRowsSince(root, active.started_at)) return;
   }
-  if (!since || (active && run && path.basename(run) !== active.run)) return ambiguous;
+  if (!since || (active && runName && runName !== active.run)) return ambiguous;
   return checkReviewSummary(root, ['--base', base, '--since', since, ...(run ? ['--run', run] : ['--no-ledger']), ...opts]);
 }
