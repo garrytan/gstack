@@ -260,17 +260,28 @@ export interface DocsCandidateCompare {
   newly_dirty: string[];
 }
 
+const FORBIDDEN_DOCS_EDIT_RE = /(?:^|\/)(?:VERSION|CHANGELOG(?:\.[^/]*)?|TODOS(?:\.[^/]*)?|package(?:-lock)?\.json|[^/]*lock[^/]*|manifest\.json)$/i;
+
+export function protectedDocsEdits(paths: readonly string[]): string[] {
+  return [...new Set(paths.filter(p => FORBIDDEN_DOCS_EDIT_RE.test(p)))].sort();
+}
+
 /**
  * Return a concrete reason why a parsed broad-audit output did NOT complete a valid spawned broad audit
- * (explicit non-spawned SESSION_KIND marker, or blocked before auditing any documentation file), or null if eligible.
+ * (missing/non-spawned SESSION_KIND marker when rawOutput is supplied, or blocked before auditing any
+ * documentation file), or null if eligible.
  */
-export function broadCompletionBlockReason(rawOutput: string, res: DocsResult): string | null {
-  const lines = rawOutput.replace(/\r\n/g, '\n').split('\n').map(l => l.trim());
-  const markers = lines
-    .map(l => /^SESSION_KIND:\s*(\S+)$/.exec(l)?.[1])
-    .filter((m): m is string => Boolean(m));
-  if (markers.length > 0 && !markers.includes('spawned')) {
-    return `missing spawned marker (echoed SESSION_KIND: ${markers.join(', ')})`;
+export function broadCompletionBlockReason(rawOutput: string | null, res: DocsResult): string | null {
+  if (rawOutput !== null) {
+    const lines = rawOutput.replace(/\r\n/g, '\n').split('\n').map(l => l.trim());
+    const markers = lines
+      .map(l => /^SESSION_KIND:\s*(\S+)$/.exec(l)?.[1])
+      .filter((m): m is string => Boolean(m));
+    if (!markers.includes('spawned')) {
+      return markers.length > 0
+        ? `missing spawned marker (echoed SESSION_KIND: ${markers.join(', ')})`
+        : 'missing SESSION_KIND: spawned marker in child output';
+    }
   }
   if (res.status === 'blocked' && res.files_reviewed.length === 0 && res.files_updated.length === 0) {
     return 'blocked before auditing any documentation file (files_reviewed is empty)';
@@ -280,10 +291,10 @@ export function broadCompletionBlockReason(rawOutput: string, res: DocsResult): 
 
 /**
  * Check whether the live repository comparison against an audit's Prepare candidate matches its reported result
- * (HEAD/index unchanged, no read-only edits, and actual changed/newly-dirty paths equal files_updated).
+ * (HEAD/index unchanged, no read-only/protected/out-of-scope edits, and actual changed/newly-dirty paths equal files_updated).
  */
 export function candidateMismatchReasons(
-  record: { mode?: unknown },
+  record: { mode?: unknown; docs?: unknown },
   res: DocsResult,
   cmp: DocsCandidateCompare,
 ): string[] {
@@ -299,6 +310,21 @@ export function candidateMismatchReasons(
     const missing = reported.filter(p => !actual.includes(p));
     if (extra.length) reasons.push(`stale or unreported changes=${JSON.stringify(extra)}`);
     if (missing.length) reasons.push(`missing reported files_updated=${JSON.stringify(missing)}`);
+  }
+  const touched = [...new Set([...actual, ...reported])].sort();
+  const protectedEdits = touched.filter(p => FORBIDDEN_DOCS_EDIT_RE.test(p));
+  if (protectedEdits.length) {
+    reasons.push(`protected file edits=${JSON.stringify(protectedEdits)}`);
+  }
+  const allowedDocs = Array.isArray(record.docs) && record.docs.every((p): p is string => typeof p === 'string')
+    ? record.docs
+    : [];
+  if (allowedDocs.length > 0) {
+    const allowedSet = new Set(allowedDocs);
+    const outOfScope = touched.filter(p => !FORBIDDEN_DOCS_EDIT_RE.test(p) && !allowedSet.has(p));
+    if (outOfScope.length) {
+      reasons.push(`outside permitted docs scope=${JSON.stringify(outOfScope)}`);
+    }
   }
   return reasons;
 }

@@ -101,7 +101,7 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
     expect(snap1.status, snap1.err).toBe(0);
 
     const childOut = path.join(run1Dir, 'child-1.txt');
-    fs.writeFileSync(childOut, JSON.stringify(SAMPLE_PRIOR_RESULT) + '\n');
+    fs.writeFileSync(childOut, 'SESSION_KIND: spawned\n' + JSON.stringify(SAMPLE_PRIOR_RESULT) + '\n');
     const res1 = runBin(repo, 'gstack-docs-candidate', ['result', childOut, '--audit-id', 'docs-broad-1', '--out-dir', run1Dir]);
     expect(res1.status, res1.err).toBe(0);
     expect(res1.out).toContain('DOCS_RESULT: ok status=blocked');
@@ -178,7 +178,7 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
     const detDir = path.join(detRepo.root, 'det-run');
     fs.mkdirSync(detDir, { recursive: true });
     const detOut = path.join(detDir, 'child.md');
-    fs.writeFileSync(detOut, JSON.stringify({ ...SAMPLE_PRIOR_RESULT, audit_id: 'det-1', files_reviewed: ['docs/guide.md'], blockers: ['fix'], decisions: [] }) + '\n');
+    fs.writeFileSync(detOut, 'SESSION_KIND: spawned\n' + JSON.stringify({ ...SAMPLE_PRIOR_RESULT, audit_id: 'det-1', files_reviewed: ['docs/guide.md'], blockers: ['fix'], decisions: [] }) + '\n');
     expect(runBin(detRepo, 'gstack-docs-candidate', ['result', detOut, '--audit-id', 'det-1', '--out-dir', detDir]).status).toBe(0);
     commit(detRepo, { 'docs/guide.md': '# Guide\n\nDetached 2.\n' }, 'detached 2');
     const detRefused = runBin(detRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(detDir, 'det-2.json'), '--audit-id', 'det-2', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md']);
@@ -524,6 +524,93 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
     ]);
     expect(ic3.status).toBe(3);
     expect(ic3.out).toContain('DOCS_BROAD_AUDIT_CAP_REACHED');
+
+    // Absent SESSION_KIND marker on an otherwise valid current result must NOT consume broad_completed
+    const nmCap = path.join(repo.root, 'no-marker-cap.json');
+    const nm1 = path.join(repo.root, 'nm1.json');
+    expect(runBin(repo, 'gstack-docs-candidate', [
+      'snapshot', '--out', nm1, '--audit-id', 'nm-a1', '--mode', 'edit',
+      '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', nmCap,
+    ]).status).toBe(0);
+    const nm1Raw = path.join(repo.root, 'nm1.txt');
+    fs.writeFileSync(nm1Raw, JSON.stringify({
+      schema_version: 1, audit_id: 'nm-a1', status: 'current',
+      files_updated: [], files_reviewed: ['docs/guide.md'],
+      blockers: [], decisions: [], documentation_section: 'Current docs with omitted session marker.',
+    }) + '\n');
+    const nmRes = runBin(repo, 'gstack-docs-candidate', [
+      'result', nm1Raw, '--audit-id', 'nm-a1', '--candidate', nm1,
+      '--out-dir', path.join(repo.root, 'nm-out'), '--broad-cap', nmCap,
+    ]);
+    expect(nmRes.status, nmRes.err).toBe(0);
+    expect(nmRes.out).toContain('DOCS_BROAD_CAP: not-recorded audit_id=nm-a1 reason=BROAD_NOT_COMPLETED');
+    expect(nmRes.out).toContain('missing SESSION_KIND: spawned marker');
+    expect(runBin(repo, 'gstack-docs-candidate', ['broad-cap', '--state', nmCap, '--kind', 'broad']).status).toBe(0);
+
+    // Protected-file write (package.json) or out-of-scope write (app.ts), even when honestly reported in files_updated,
+    // must NOT consume broad_completed so a fresh broad retry remains available after reconciliation.
+    const protRepo = makeFixtureRepo({ prefix: 'docs-broad-protected-' });
+    repos.push(protRepo);
+    commit(protRepo, {
+      'package.json': '{"name":"fixture","version":"1.0.0"}\n',
+      'app.ts': 'export const x = 1;\n',
+      'docs/guide.md': '# Guide\n',
+    }, 'seed');
+    protRepo.git('push', '-q', 'origin', 'main');
+    protRepo.git('checkout', '-q', '-b', 'feat');
+    commit(protRepo, { 'app.ts': 'export const x = 2;\n' }, 'feat');
+
+    const protCap = path.join(protRepo.root, 'prot-cap.json');
+    const pc1 = path.join(protRepo.root, 'pc1.json');
+    expect(runBin(protRepo, 'gstack-docs-candidate', [
+      'snapshot', '--out', pc1, '--audit-id', 'prot-a1', '--mode', 'edit',
+      '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', protCap,
+    ]).status).toBe(0);
+    fs.writeFileSync(path.join(protRepo.work, 'package.json'), '{"name":"fixture","version":"9.9.9"}\n');
+    const protRaw = path.join(protRepo.root, 'prot1.txt');
+    fs.writeFileSync(protRaw, 'SESSION_KIND: spawned\n' + JSON.stringify({
+      schema_version: 1, audit_id: 'prot-a1', status: 'updated',
+      files_updated: ['package.json'], files_reviewed: ['docs/guide.md'],
+      blockers: [], decisions: [], documentation_section: 'Improperly touched package manifest.',
+    }) + '\n');
+    const protRes = runBin(protRepo, 'gstack-docs-candidate', [
+      'result', protRaw, '--audit-id', 'prot-a1', '--candidate', pc1,
+      '--out-dir', path.join(protRepo.root, 'prot-out'), '--broad-cap', protCap,
+    ]);
+    expect(protRes.status, protRes.err).toBe(0);
+    expect(protRes.out).toContain('DOCS_BROAD_CAP: not-recorded audit_id=prot-a1 reason=BROAD_STALE_OR_REJECTED');
+    expect(protRes.out).toContain('protected file edits');
+    expect(runBin(protRepo, 'gstack-docs-candidate', ['broad-cap', '--state', protCap, '--kind', 'broad']).status).toBe(0);
+
+    // Explicit broad-cap --record also refuses protected file edits
+    const protRec = runBin(protRepo, 'gstack-docs-candidate', [
+      'broad-cap', '--state', protCap, '--kind', 'broad', '--record', path.join(protRepo.root, 'prot-out', 'prot-a1-result.json'),
+    ]);
+    expect(protRec.status).toBe(1);
+    expect(protRec.err).toContain('protected file edits');
+
+    // Out-of-scope source edit (app.ts outside --docs) honestly listed in files_updated also does not consume broad_completed
+    const scopeCap = path.join(protRepo.root, 'scope-cap.json');
+    const sc1 = path.join(protRepo.root, 'sc1.json');
+    expect(runBin(protRepo, 'gstack-docs-candidate', [
+      'snapshot', '--out', sc1, '--audit-id', 'scope-a1', '--mode', 'edit',
+      '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', scopeCap,
+    ]).status).toBe(0);
+    fs.writeFileSync(path.join(protRepo.work, 'app.ts'), 'export const x = 3;\n');
+    const scopeRaw = path.join(protRepo.root, 'scope1.txt');
+    fs.writeFileSync(scopeRaw, 'SESSION_KIND: spawned\n' + JSON.stringify({
+      schema_version: 1, audit_id: 'scope-a1', status: 'updated',
+      files_updated: ['app.ts'], files_reviewed: ['docs/guide.md'],
+      blockers: [], decisions: [], documentation_section: 'Improperly edited non-doc source file.',
+    }) + '\n');
+    const scopeRes = runBin(protRepo, 'gstack-docs-candidate', [
+      'result', scopeRaw, '--audit-id', 'scope-a1', '--candidate', sc1,
+      '--out-dir', path.join(protRepo.root, 'scope-out'), '--broad-cap', scopeCap,
+    ]);
+    expect(scopeRes.status, scopeRes.err).toBe(0);
+    expect(scopeRes.out).toContain('DOCS_BROAD_CAP: not-recorded audit_id=scope-a1 reason=BROAD_STALE_OR_REJECTED');
+    expect(scopeRes.out).toContain('outside permitted docs scope');
+    expect(runBin(protRepo, 'gstack-docs-candidate', ['broad-cap', '--state', scopeCap, '--kind', 'broad']).status).toBe(0);
   });
 
   // Value: protects=generated ship/sections/documentation.md publishes the 1-pass broad audit cap and bounded verification

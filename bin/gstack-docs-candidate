@@ -81,7 +81,7 @@ import * as path from 'path';
 import { baseContainsHead } from '../lib/default-base';
 import { baseArg } from '../lib/gate-diff/git';
 import { resultLine } from '../lib/result-codes';
-import { admitBroadAudit, broadCompletionBlockReason, candidateMismatchReasons, checkDocsRepair, checkDocsResult, DOCS_BROAD_FAILURE_CAP, docsRepairPrompt, docsRetryNote, docsVerifyPrompt, extractAuditIdFromOutput, parseBroadCapState, parseDocsResultFile, withBroadCompleted, withBroadLaunch, withoutPendingBroadPrepare, withVerifyLaunch, type BroadAuditState, type DocsCandidateCompare, type DocsResult, type DocsResultCheck } from '../lib/ship-docs-result';
+import { admitBroadAudit, broadCompletionBlockReason, candidateMismatchReasons, checkDocsRepair, protectedDocsEdits, checkDocsResult, DOCS_BROAD_FAILURE_CAP, docsRepairPrompt, docsRetryNote, docsVerifyPrompt, extractAuditIdFromOutput, parseBroadCapState, parseDocsResultFile, withBroadCompleted, withBroadLaunch, withoutPendingBroadPrepare, withVerifyLaunch, type BroadAuditState, type DocsCandidateCompare, type DocsResult, type DocsResultCheck } from '../lib/ship-docs-result';
 import { parseReceiptDocs, sameRun, type ReceiptDocs } from '../lib/ship-receipt-docs';
 import { resolveStateRoot } from '../lib/state-root';
 
@@ -572,8 +572,10 @@ function runBroadCap(args: string[]): void {
     const absRecord = path.resolve(recordFile);
     const parsed = parseDocsResultFile(fs.readFileSync(absRecord, 'utf8'), repoFile());
     if (!parsed.ok) throw new Error(`--record ${recordFile}: ${parsed.problems.join('; ')}`);
-    const blockReason = broadCompletionBlockReason('', parsed.result);
-    if (blockReason) throw new Error(`--record ${recordFile}: ${blockReason}; preflight-blocked audits do not consume the 1-pass broad cap`);
+    const blockReason = broadCompletionBlockReason(null, parsed.result);
+    if (blockReason) throw new Error(`--record ${recordFile}: ${blockReason}; rejected or preflight-blocked audits do not consume the 1-pass broad cap`);
+    const protectedEdits = protectedDocsEdits(parsed.result.files_updated);
+    if (protectedEdits.length) throw new Error(`--record ${recordFile}: protected file edits=${JSON.stringify(protectedEdits)}; ownership-invalid audits do not consume the 1-pass broad cap`);
     console.log(recordBroadCapState(stateFile, parsed.result, absRecord));
     return;
   }
@@ -907,7 +909,13 @@ function main(argv: string[]): void {
                 console.log(recordBroadCapState(capFile, check.result, resultFile));
               }
             } else {
-              console.log(recordBroadCapState(capFile, check.result, resultFile));
+              const protectedEdits = protectedDocsEdits(check.result.files_updated);
+              if (protectedEdits.length) {
+                const count = recordBroadCapLaunch(capFile, repairOf ?? file, originalOutput ?? output, 'BROAD_STALE_OR_REJECTED', auditId);
+                console.log(`DOCS_BROAD_CAP: not-recorded audit_id=${auditId} reason=BROAD_STALE_OR_REJECTED (protected file edits=${JSON.stringify(protectedEdits)}; ${count}/${DOCS_BROAD_FAILURE_CAP} failed/stopped broad attempts recorded — retry may run a fresh broad audit)`);
+              } else {
+                console.log(recordBroadCapState(capFile, check.result, resultFile));
+              }
             }
           }
         }
