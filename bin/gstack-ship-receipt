@@ -37,7 +37,7 @@
 import { spawnSync } from '../lib/spawn-sync';
 import { gitPath } from '../lib/git-path';
 import { formatCapEscalation, readBranchRoundSummary, recordBranchReceiptRounds, recordBranchStop, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
-import { countRunLocalVoicesForWrite, partitionBranchRecordsForStop, priorLocalRecordsForWrite, resolvePriorMarkNeeds, stopRunUpperBoundMs } from '../lib/branch-review-starts';
+import { countRunLocalVoicesForWrite, findingId, partitionBranchRecordsForStop, priorLocalRecordsForWrite, resolvePriorMarkNeeds, stopRunUpperBoundMs } from '../lib/branch-review-starts';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -1960,7 +1960,7 @@ function cmdStop(rest: string[]): number {
       if (!f || typeof f !== 'object') continue;
       const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
       const blocks = f.blocking === true || (f.blocking === undefined && f.advisory !== true && /^(?:critical|p0)$/i.test(String(f.severity ?? '').trim().replace(/^\[|\]$/g, '')));
-      if (blocks && (!act || act === 'open')) stopOpen.add(String(f.fingerprint || f.ledger_id || `${f.path ?? '?'}:${f.line ?? ''}:${f.category ?? ''}`));
+      if (blocks && (!act || act === 'open')) { const fid = findingId(f); if (fid) stopOpen.add(fid); }
     }
   }
   if (stopPriorR > 0 || stopPriorF > 0) {
