@@ -37,7 +37,7 @@
 import { spawnSync } from '../lib/spawn-sync';
 import { gitPath } from '../lib/git-path';
 import { formatCapEscalation, readBranchRoundSummary, recordBranchReceiptRounds, recordBranchStop, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
-import { countRunLocalVoicesForWrite, partitionBranchRecordsForStop, priorLocalRecordsForWrite, resolvePriorMarkNeeds } from '../lib/branch-review-starts';
+import { countRunLocalVoicesForWrite, partitionBranchRecordsForStop, priorLocalRecordsForWrite, resolvePriorMarkNeeds, stopRunUpperBoundMs } from '../lib/branch-review-starts';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -74,7 +74,7 @@ import { renderMode, repoVisibility } from '../lib/approval-record';
 import { appliedGateDispositions, gateDispositionText, publicGateDisposition } from '../lib/gate-dispositions';
 import { securityFingerprints } from '../lib/security-findings';
 import { laneExceptionBodyLines } from '../lib/test-lane-exception';
-import { abandonMarker, historyLine, otherPrPriorRounds, placeRunEntry, priorMarker, prReviewHistory, receiptedRun, reviewRoute, runStub, stopFrom, stopMarker, stopReviewLoop } from '../lib/pr-review-history';
+import { abandonMarker, historyLine, otherPrPriorRounds, placeRunEntry, priorMarker, prReviewHistory, receiptedRun, retirePriorMarkInBody, reviewRoute, runStub, stopFrom, stopMarker, stopReviewLoop, stopRowTime } from '../lib/pr-review-history';
 import { changeRunRecord, readRunRecord, type RunStopBlocked } from '../lib/ship-run-record';
 import { splitAgentNotes, withAgentNotes } from '../lib/agent-notes';
 import { hasReceiptFooter, isReceiptFooterEnabled, removeReceiptFooter, syncReceiptFooter } from '../lib/pr-receipt-footer';
@@ -607,6 +607,10 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     const thisReceiptRounds = receipt.review_loop
       ? Math.max(receipt.review_loop.passes, Math.max(0, (receipt.review_loop.rounds ?? 0) - (receipt.review_loop.fix_checks ?? 0)))
       : 0;
+    const thisReceiptFull = receipt.review_loop ? Math.max(0, thisReceiptRounds - (receipt.review_loop.scoped ?? 0)) : 0;
+    if (thisReceiptRounds > 0) {
+      text = retirePriorMarkInBody(text, { run: receipt.run, head: receipt.head, rounds: thisReceiptRounds, full: thisReceiptFull });
+    }
     const otherPriorsForWrite = otherPrPriorRounds(text, receipt.run);
     const priorLocalForWrite = preWriteBranchForBody
       ? priorLocalRecordsForWrite(preWriteBranchForBody.records, { run: receipt.run, thisReceiptRounds })
@@ -616,7 +620,12 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       priorLocal: priorLocalForWrite, otherPriors: otherPriorsForWrite,
     });
     if (priorNeed.shouldWrite) {
-      text = placeRunEntry(text, priorMarker({ head: priorLocalForWrite[0]?.head ?? receipt.head, rounds: priorNeed.neededRounds, full: priorNeed.neededFull }));
+      text = placeRunEntry(text, priorMarker({
+        head: priorLocalForWrite[0]?.head ?? receipt.head,
+        rounds: priorNeed.neededRounds,
+        full: priorNeed.neededFull,
+        coveredRuns: priorNeed.coveredRuns,
+      }));
     }
     const notes = splitAgentNotes(text).notes ?? '';
     const lines = closed.filter(l => !notes.includes(l));
@@ -1744,7 +1753,15 @@ function cmdStop(rest: string[]): number {
   const rows = reviewRows(repoRoot, stopBase);
   if (!rows) { process.stderr.write('gstack-ship-receipt stop: gstack-review-read failed; nothing recorded\n'); return EXIT.fail; }
   const headNow = git(['rev-parse', 'HEAD'], repoRoot) ?? '';
-  const found = stopFrom(rows, since, { treeOf: c => git(['rev-parse', '--verify', '--quiet', `${c}^{tree}`], repoRoot), onHead: c => ancestorIn(repoRoot)(c, headNow) });
+  const preStopBranch = (() => { try { return readBranchRoundSummary(repoRoot, process.env); } catch { return null; } })();
+  const stopUpperMs = preStopBranch ? stopRunUpperBoundMs(preStopBranch.records, { run, since }) : null;
+  const stopRows = stopUpperMs === null
+    ? rows
+    : rows.filter(r => {
+        const t = stopRowTime(r);
+        return !Number.isFinite(t) || t < stopUpperMs;
+      });
+  const found = stopFrom(stopRows, since, { treeOf: c => git(['rev-parse', '--verify', '--quiet', `${c}^{tree}`], repoRoot), onHead: c => ancestorIn(repoRoot)(c, headNow) });
   if (!found.ok) { process.stderr.write(`${resultLine('gstack-ship-receipt stop', 'STOP_UNBOUND', `${found.why}; no stop record`)}\n`); return EXIT.refused; }
   const stopPriorR = flag(rest, '--prior-rounds') === undefined ? 0 : Number(flag(rest, '--prior-rounds'));
   const stopPriorF = flag(rest, '--prior-full') === undefined ? 0 : Number(flag(rest, '--prior-full'));
@@ -1752,24 +1769,36 @@ function cmdStop(rest: string[]): number {
     process.stderr.write('gstack-ship-receipt stop: --prior-rounds and --prior-full must be non-negative integers\n');
     return EXIT.usage;
   }
-  const rawStopLoop = stopReviewLoop(rows, since);
-  const preStopBranch = (() => { try { return readBranchRoundSummary(repoRoot, process.env); } catch { return null; } })();
+  const rawStopLoop = stopReviewLoop(stopRows, since);
   const stopExtR = preStopBranch ? Math.max(0, preStopBranch.rounds - preStopBranch.records.length) : 0;
   const stopExtF = preStopBranch ? Math.max(0, preStopBranch.full - preStopBranch.records.filter(r => r.round_kind === 'full').length) : 0;
-  const stopOtherPriors = otherPrPriorRounds(read?.ok ? read.body : '', run);
+  let nextStopBody = read?.ok ? read.body : '';
+  const initialStopPriors = otherPrPriorRounds(nextStopBody, run);
+  const initialStopPart = preStopBranch
+    ? partitionBranchRecordsForStop(preStopBranch.records, { run, since, extR: stopExtR, otherPriors: initialStopPriors })
+    : { runLocal: [], priorLocal: [] };
+  const rawStopBase = Math.max(rawStopLoop.passes, Math.max(0, (rawStopLoop.rounds ?? 0) - (rawStopLoop.fix_checks ?? 0)));
+  const runLocalStopRounds = Math.max(rawStopBase, initialStopPart.runLocal.length);
+  const runLocalStopFull = Math.max(0, runLocalStopRounds - (rawStopLoop.scoped ?? 0));
+  if (read?.ok && runLocalStopRounds > 0) {
+    nextStopBody = retirePriorMarkInBody(nextStopBody, { run, head: found.head, rounds: runLocalStopRounds, full: runLocalStopFull });
+  }
+  const stopOtherPriors = otherPrPriorRounds(nextStopBody, run);
   const stopPart = preStopBranch
     ? partitionBranchRecordsForStop(preStopBranch.records, { run, since, extR: stopExtR, otherPriors: stopOtherPriors })
     : { runLocal: [], priorLocal: [] };
-  const rawStopBase = Math.max(rawStopLoop.passes, Math.max(0, (rawStopLoop.rounds ?? 0) - (rawStopLoop.fix_checks ?? 0)));
-  const runLocalStopRounds = Math.max(rawStopBase, stopPart.runLocal.length);
   const loop = parseReviewLoop(runLocalStopRounds > rawStopBase ? { ...rawStopLoop, rounds: runLocalStopRounds + (rawStopLoop.fix_checks ?? 0) } : rawStopLoop);
   const stopPriorNeed = resolvePriorMarkNeeds({
     extR: stopExtR, extF: stopExtF, cliPriorR: stopPriorR, cliPriorF: stopPriorF,
     priorLocal: stopPart.priorLocal, otherPriors: stopOtherPriors,
   });
-  let nextStopBody = read?.ok ? read.body : '';
   if (read?.ok && stopPriorNeed.shouldWrite) {
-    nextStopBody = placeRunEntry(nextStopBody, priorMarker({ head: stopPart.priorLocal[0]?.head ?? found.head, rounds: stopPriorNeed.neededRounds, full: stopPriorNeed.neededFull }));
+    nextStopBody = placeRunEntry(nextStopBody, priorMarker({
+      head: stopPart.priorLocal[0]?.head ?? found.head,
+      rounds: stopPriorNeed.neededRounds,
+      full: stopPriorNeed.neededFull,
+      coveredRuns: stopPriorNeed.coveredRuns,
+    }));
   }
   const err = read?.ok ? postBody(rest, read.pr, removeReceiptFooter(placeRunEntry(nextStopBody, stopMarker({ head: found.head, tree: found.tree, run, review_loop: loop })))) : null;
   if (err) { process.stderr.write(`gstack-ship-receipt stop: ${err}; nothing recorded\n`); return EXIT.fail; }
@@ -1777,7 +1806,7 @@ function cmdStop(rest: string[]): number {
   if (!read && !marked.ok) { process.stderr.write(`gstack-ship-receipt stop: the run record refused the stop (${marked.why}); with no PR nothing else holds it, so nothing is recorded\n`); return EXIT.fail; }
   const stopSinceMs = Date.parse(since);
   const stopOpen = new Set<string>();
-  for (const row of rows) {
+  for (const row of stopRows) {
     if (!row || row.via !== 'ship' || !Array.isArray(row.findings)) continue;
     const t = Date.parse(String(row.review_binding?.started_at ?? row.timestamp ?? ''));
     if (Number.isFinite(stopSinceMs) && Number.isFinite(t) && t < stopSinceMs) continue;

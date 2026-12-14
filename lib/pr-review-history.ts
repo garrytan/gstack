@@ -140,43 +140,130 @@ export interface PrPriorTotals {
   rounds: number;
   full: number;
   byHead: Map<string, number>;
+  presentRuns: Set<string>;
   priorMarkRounds: number;
   priorMarkFull: number;
+  priorMarkCoveredRuns: string[];
+}
+
+function retirePriorAgainst(
+  prior: ReceiptRun,
+  nonPriors: readonly ReceiptRun[],
+): { rounds: number; full: number; coveredRuns: string[]; retired: number } {
+  const baseR = roundsOf(prior.review_loop);
+  const baseF = fullOf(prior.review_loop);
+  const covRuns = Array.isArray(prior.covered_runs) ? prior.covered_runs.filter((c): c is string => typeof c === 'string' && c.length > 0).map(runId) : [];
+  if (!covRuns.length) return { rounds: baseR, full: baseF, coveredRuns: [], retired: 0 };
+
+  const byRun = new Map<string, { r: number; f: number }>();
+  for (const e of nonPriors) {
+    const r = roundsOf(e.review_loop), f = fullOf(e.review_loop);
+    if (r <= 0 || typeof e.run !== 'string' || !e.run) continue;
+    const k = runId(e.run);
+    const cur = byRun.get(k) ?? { r: 0, f: 0 };
+    cur.r += r; cur.f += f; byRun.set(k, cur);
+  }
+
+  let retiredR = 0, retiredF = 0;
+  const remainingRuns: string[] = [];
+  for (const cid of covRuns) {
+    const avail = byRun.get(cid);
+    if (avail && avail.r > 0) {
+      avail.r--; retiredR++;
+      if (avail.f > 0) { avail.f--; retiredF++; }
+    } else remainingRuns.push(cid);
+  }
+  const rounds = Math.max(0, baseR - retiredR);
+  const full = Math.min(rounds, Math.max(0, baseF - retiredF));
+  return { rounds, full, coveredRuns: remainingRuns, retired: retiredR };
 }
 
 export function otherPrPriorRounds(body: string, excludeRun?: string): PrPriorTotals {
-  const out: PrPriorTotals = { rounds: 0, full: 0, byHead: new Map(), priorMarkRounds: 0, priorMarkFull: 0 };
+  const out: PrPriorTotals = { rounds: 0, full: 0, byHead: new Map(), presentRuns: new Set(), priorMarkRounds: 0, priorMarkFull: 0, priorMarkCoveredRuns: [] };
   if (!body) return out;
   const { reviewed } = reviewedEntries(body);
+  const nonPriors: ReceiptRun[] = [];
+  const priors: ReceiptRun[] = [];
   for (const e of reviewed.values()) {
-    if (!isPriorWithLoop(e) && excludeRun && sameRun(e.run, excludeRun)) continue;
+    if (isPriorWithLoop(e)) priors.push(e);
+    else if (!(excludeRun && sameRun(e.run, excludeRun))) nonPriors.push(e);
+  }
+  for (const e of nonPriors) {
     const r = roundsOf(e.review_loop);
     const f = fullOf(e.review_loop);
     if (r <= 0) continue;
     out.rounds += r;
     out.full += f;
-    if (isPriorWithLoop(e)) {
-      out.priorMarkRounds += r;
-      out.priorMarkFull += f;
-    } else if (typeof e.head === 'string' && e.head) {
+    if (typeof e.run === 'string' && e.run) out.presentRuns.add(runId(e.run));
+    if (typeof e.head === 'string' && e.head) {
       const h = e.head.toLowerCase();
       out.byHead.set(h, (out.byHead.get(h) ?? 0) + r);
     }
   }
+  for (const e of priors) {
+    const eff = retirePriorAgainst(e, nonPriors);
+    if (eff.rounds <= 0) continue;
+    out.rounds += eff.rounds;
+    out.full += eff.full;
+    out.priorMarkRounds += eff.rounds;
+    out.priorMarkFull += eff.full;
+    out.priorMarkCoveredRuns.push(...eff.coveredRuns);
+  }
   return out;
 }
 
-export const priorMarker = (o: { head: string; rounds: number; full?: number; run?: string }): ReceiptRun => {
+export const priorMarker = (o: { head: string; rounds: number; full?: number; run?: string; coveredRuns?: readonly string[] }): ReceiptRun => {
   const rounds = Math.max(0, Math.floor(o.rounds));
   const full = Math.min(rounds, Math.max(0, Math.floor(o.full ?? rounds)));
   const scoped = Math.max(0, rounds - full);
+  const coveredRuns = (o.coveredRuns ?? []).map(runId).filter(Boolean);
   return {
     head: o.head,
     run: o.run ?? PRIOR_HISTORY_RUN,
     mark: 'prior',
     review_loop: { passes: 0, blocking_found: 0, deferred: 0, rounds, ...(scoped ? { scoped } : {}) },
+    ...(coveredRuns.length ? { covered_runs: coveredRuns } : {}),
   };
 };
+
+export function removePriorEntry(body: string, run: string = PRIOR_HISTORY_RUN): string {
+  if (!RUNS_RE.test(body)) return body;
+  const existing = receiptRuns(body);
+  const runs = existing.filter(r => !(r.mark === 'prior' && sameRun(r.run ?? PRIOR_HISTORY_RUN, run)));
+  if (runs.length === existing.length) return body;
+  if (!runs.length) return body.replace(RUNS_RE, '');
+  const kept = keptRuns(runs);
+  const block = '```' + RUNS_FENCE + '\n' + kept.map(r => JSON.stringify(r)).join('\n') + '\n```\n';
+  return body.replace(RUNS_RE, () => block);
+}
+
+export function retirePriorMarkInBody(
+  body: string,
+  landing: { run?: string; head: string; rounds: number; full?: number },
+): string {
+  if (!body || landing.rounds <= 0) return body;
+  const prior = receiptRuns(body).find(r => isPriorWithLoop(r));
+  if (!prior) return body;
+  const { reviewed } = reviewedEntries(body);
+  const nonPriors = [...reviewed.values()].filter(e => !isPriorWithLoop(e) && !(landing.run && sameRun(e.run, landing.run)));
+  const full = Math.min(landing.rounds, Math.max(0, landing.full ?? landing.rounds));
+  const scoped = Math.max(0, landing.rounds - full);
+  const synthetic: ReceiptRun = {
+    head: landing.head,
+    ...(landing.run ? { run: landing.run } : {}),
+    review_loop: { passes: 0, blocking_found: 0, deferred: 0, rounds: landing.rounds, ...(scoped ? { scoped } : {}) },
+  };
+  const eff = retirePriorAgainst(prior, [...nonPriors, synthetic]);
+  if (eff.retired === 0) return body;
+  if (eff.rounds <= 0) return removePriorEntry(body, prior.run ?? PRIOR_HISTORY_RUN);
+  return placeRunEntry(body, priorMarker({
+    head: prior.head,
+    run: prior.run,
+    rounds: eff.rounds,
+    full: eff.full,
+    coveredRuns: eff.coveredRuns,
+  }));
+}
 
 /**
  * Sums review rounds across receipts, started stubs, stop records, and unreceipted prior-history
@@ -188,8 +275,18 @@ export const priorMarker = (o: { head: string; rounds: number; full?: number; ru
  */
 export function prReviewHistory(body: string): PrReviewHistory {
   const { all, reviewed, rechecks } = reviewedEntries(body);
-  const h: PrReviewHistory = { runs: 0, rounds: 0, full: 0, scoped: 0, fix_checks: 0, rechecks, stubs: 0, heads: new Set(all.map(e => e.head)).size, first_full: null, last_full: null, source: 'pr-body' };
+  const nonPriors = [...reviewed.values()].filter(e => !isPriorWithLoop(e));
+  const activeAll = all.filter(e => !(isPriorWithLoop(e) && retirePriorAgainst(e, nonPriors).rounds <= 0));
+  const h: PrReviewHistory = { runs: 0, rounds: 0, full: 0, scoped: 0, fix_checks: 0, rechecks, stubs: 0, heads: new Set(activeAll.map(e => e.head)).size, first_full: null, last_full: null, source: 'pr-body' };
   for (const e of reviewed.values()) {
+    if (isPriorWithLoop(e)) {
+      const eff = retirePriorAgainst(e, nonPriors);
+      if (eff.rounds <= 0) continue;
+      const scoped = Math.max(0, eff.rounds - eff.full);
+      h.rounds += eff.rounds; h.scoped += scoped; h.full += eff.full; h.runs++;
+      if (eff.full > 0) { h.first_full ??= e.head; h.last_full = e.head; }
+      continue;
+    }
     const l = e.review_loop;
     const scoped = scopedOf(l), full = fullOf(l);
     h.rounds += roundsOf(l); h.scoped += scoped; h.full += full; h.fix_checks += fixChecksOf(l);

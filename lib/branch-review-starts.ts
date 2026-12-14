@@ -15,7 +15,7 @@ import { ghSpawnSync } from './gh-poll';
 import { parseRemoteUrl } from './git-host';
 import type { PrPriorTotals } from './pr-review-history';
 import { BIN_DIR, runScriptSync } from './script-invocation';
-import { sameRun } from './ship-receipt';
+import { runId, sameRun } from './ship-receipt';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
 
@@ -533,6 +533,30 @@ const persistedRoundTimeMs = (r: PersistedRoundLike): number => {
   return Number.isFinite(s) ? s : Date.parse(r.completed_at ?? '');
 };
 
+export function stopRunUpperBoundMs(
+  records: readonly PersistedRoundLike[],
+  opts: { run: string; since: string },
+): number | null {
+  const execs = records.filter(r => r.source === 'dispatch' || r.source === 'review-log');
+  const sinceMs = Date.parse(opts.since);
+  const thisRunTimes = execs
+    .filter(r => r.run && sameRun(r.run, opts.run))
+    .map(persistedRoundTimeMs)
+    .filter(Number.isFinite);
+  const floorMs = thisRunTimes.length > 0 ? Math.max(...thisRunTimes) : sinceMs;
+  if (!Number.isFinite(floorMs)) return null;
+  let upper: number | null = null;
+  for (const r of execs) {
+    if (!r.run || sameRun(r.run, opts.run)) continue;
+    const t = persistedRoundTimeMs(r);
+    if (!Number.isFinite(t)) continue;
+    if (thisRunTimes.length > 0 ? t > floorMs : t >= floorMs) {
+      if (upper === null || t < upper) upper = t;
+    }
+  }
+  return upper;
+}
+
 export function partitionBranchRecordsForStop(
   records: readonly PersistedRoundLike[],
   opts: { run: string; since: string; extR: number; otherPriors: PrPriorTotals },
@@ -575,6 +599,7 @@ export function countRunLocalVoicesForWrite(
   const head = opts.head.toLowerCase();
   const tree = opts.tree?.toLowerCase();
   const execs = records.filter(r => r.source === 'dispatch' && r.voices_only === true);
+  const hasExplicitThisRun = Boolean(opts.run && records.some(r => (r.source === 'dispatch' || r.source === 'review-log') && r.run && sameRun(r.run, opts.run)));
   const receiptOrStopOtherR = Math.max(0, opts.otherPriors.rounds - opts.otherPriors.priorMarkRounds);
   const excludedOtherRun = records.filter(r => (r.source === 'dispatch' || r.source === 'review-log') && r.run && opts.run && !sameRun(r.run, opts.run)).length;
   let remainingLocalPriors = Math.max(0, receiptOrStopOtherR - opts.extR - excludedOtherRun);
@@ -585,6 +610,7 @@ export function countRunLocalVoicesForWrite(
       if (opts.run && sameRun(r.run, opts.run)) count++;
       continue;
     }
+    if (hasExplicitThisRun) continue;
     const h = r.head.toLowerCase();
     if (h !== head || (tree && r.tree.toLowerCase() !== tree)) continue;
     if (remainingLocalPriors > 0 && (byHead.get(h) ?? 0) > 0) {
@@ -616,7 +642,7 @@ export function resolvePriorMarkNeeds(opts: {
   cliPriorF?: number;
   priorLocal: readonly PersistedRoundLike[];
   otherPriors: PrPriorTotals;
-}): { neededRounds: number; neededFull: number; shouldWrite: boolean } {
+}): { neededRounds: number; neededFull: number; shouldWrite: boolean; coveredRuns: string[] } {
   const receiptOrStopOtherR = Math.max(0, opts.otherPriors.rounds - opts.otherPriors.priorMarkRounds);
   const receiptOrStopOtherF = Math.max(0, opts.otherPriors.full - opts.otherPriors.priorMarkFull);
   const knownPriorR = Math.max(opts.extR + opts.priorLocal.length, opts.cliPriorR ?? 0, opts.cliPriorF ?? 0);
@@ -624,5 +650,20 @@ export function resolvePriorMarkNeeds(opts: {
   const neededRounds = Math.max(opts.otherPriors.priorMarkRounds, knownPriorR - receiptOrStopOtherR);
   const neededFull = Math.min(neededRounds, Math.max(opts.otherPriors.priorMarkFull, knownPriorF - receiptOrStopOtherF));
   const shouldWrite = neededRounds > opts.otherPriors.priorMarkRounds || neededFull > opts.otherPriors.priorMarkFull;
-  return { neededRounds, neededFull, shouldWrite };
+  const coveredRuns: string[] = [...opts.otherPriors.priorMarkCoveredRuns];
+  if (shouldWrite) {
+    const seenExistingRuns = new Set(opts.otherPriors.presentRuns);
+    const alreadyCovered = new Map<string, number>();
+    for (const c of coveredRuns) alreadyCovered.set(c, (alreadyCovered.get(c) ?? 0) + 1);
+    for (const r of opts.priorLocal) {
+      if (coveredRuns.length >= neededRounds) break;
+      if (!r.run) continue;
+      const rid = runId(r.run);
+      if (seenExistingRuns.has(rid)) continue;
+      const seen = alreadyCovered.get(rid) ?? 0;
+      if (seen > 0) { alreadyCovered.set(rid, seen - 1); continue; }
+      coveredRuns.push(rid);
+    }
+  }
+  return { neededRounds, neededFull, shouldWrite, coveredRuns };
 }

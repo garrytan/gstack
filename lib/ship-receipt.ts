@@ -181,11 +181,18 @@ export const RUNS_RE = /```gstack-receipt-runs[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]
  * carries), `carry` for any other hop. status: a /ship run that
  * started and wrote no receipt yet (`started`, its counters so far) or ended on an infrastructure failure (`voided`).
  */
-export type ReceiptRun = Pick<ShipReceipt, 'head' | 'version' | 'gstack_version' | 'run' | 'review_loop'> & { depth?: string; carried_from?: string; carry_kind?: 'carry' | 'recheck'; status?: 'started' | 'voided'; mark?: 'stop' | 'grant' | 'abandoned' | 'prior'; tree?: string; grant?: string; by?: string; reason?: string; at?: string };
+export type ReceiptRun = Pick<ShipReceipt, 'head' | 'version' | 'gstack_version' | 'run' | 'review_loop'> & { depth?: string; carried_from?: string; carry_kind?: 'carry' | 'recheck'; status?: 'started' | 'voided'; mark?: 'stop' | 'grant' | 'abandoned' | 'prior'; tree?: string; grant?: string; by?: string; reason?: string; at?: string; covered_runs?: string[] };
 /** The runs block keeps the newest RECEIPT_RUNS_KEPT run entries and every stop, grant or abandoned marker (lib/pr-review-history.ts), in order. */
 export function keptRuns(runs: readonly ReceiptRun[]): ReceiptRun[] {
   const keep = new Set(runs.filter(r => !r.mark).slice(-RECEIPT_RUNS_KEPT));
-  return runs.filter(r => r.mark || keep.has(r)).map(r => typeof r.run === 'string' && r.run !== runId(r.run) ? { ...r, run: runId(r.run) } : r);
+  return runs.filter(r => r.mark || keep.has(r)).map(r => {
+    const nextRun = typeof r.run === 'string' && r.run !== runId(r.run) ? runId(r.run) : r.run;
+    const nextCov = Array.isArray(r.covered_runs) ? r.covered_runs.map(c => (typeof c === 'string' ? runId(c) : '')).filter(Boolean) : undefined;
+    if (nextRun !== r.run || (nextCov && JSON.stringify(nextCov) !== JSON.stringify(r.covered_runs))) {
+      return { ...r, ...(nextRun !== undefined ? { run: nextRun } : {}), ...(nextCov ? { covered_runs: nextCov } : {}) };
+    }
+    return r;
+  });
 }
 export function receiptRuns(body: string): ReceiptRun[] {
   const m = RUNS_RE.exec(receiptSource(body));

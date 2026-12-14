@@ -340,4 +340,130 @@ describe('persisted write/stop round history separates run-local executions from
     expect(prReviewHistory(fs.readFileSync(bodyMiss, 'utf8'))).toMatchObject({ rounds: 1, full: 1, runs: 1, stubs: 0 });
     expect(receiptRuns(fs.readFileSync(bodyMiss, 'utf8'))).toEqual([]);
   }, 180_000);
+
+  test('delayed receipt/stop permutations retire covered prior marks without double-counting, and two independent same-head runs stay cumulative 2', () => {
+    // 1. Out-of-order 2-round write on the same head (B writes before A, then delayed A writes receipt + duplicate callback): stays 2 (never 3).
+    const p2 = makeRepo('perm-b-before-a-write');
+    const lease2 = path.join(p2.ext, 'leases');
+    expect(p2.run('gstack-ship-preflight', ['--base', 'main', '--run', 'run-A'], { GSTACK_LEASE_DIR: lease2 }).status).toBe(0);
+    expect(p2.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(p2.ext, 'a-p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(0);
+    p2.logRow('review', { pass: 1, status: 'clean', completed: true, converged: true, issues_found: 0, critical: 0, findings: [] });
+    expect(p2.run('gstack-skill-end', ['--skill', 'ship', '--outcome', 'abort', '--session-id', 'run-A', '--tel-start', '0'], { GSTACK_LEASE_DIR: lease2 }).status).toBe(0);
+
+    expect(p2.run('gstack-ship-preflight', ['--base', 'main', '--run', 'run-B'], { GSTACK_LEASE_DIR: lease2 }).status).toBe(0);
+    expect(p2.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(p2.ext, 'b-p2'), '--pass', 'p2', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
+    p2.logRow('review', { pass: 1, status: 'clean', completed: true, converged: true, issues_found: 0, critical: 0, findings: [] });
+
+    const bodyP2 = path.join(p2.ext, 'pr-body.md');
+    fs.writeFileSync(bodyP2, '## Summary\n\nOut-of-order receipts.\n');
+    const wrB = p2.run('gstack-ship-receipt', [
+      'write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'run-B',
+      '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, rounds: 1 }), '--body', bodyP2,
+    ]);
+    expect(wrB.status, String(wrB.stderr)).toBe(0);
+    expect(prReviewHistory(fs.readFileSync(bodyP2, 'utf8'))).toMatchObject({ rounds: 2, full: 2, runs: 2, stubs: 0 });
+    expect(receiptRuns(fs.readFileSync(bodyP2, 'utf8')).find(r => r.mark === 'prior')?.covered_runs).toEqual(['run-A']);
+
+    // Delayed run-A receipt lands -> retires covered_runs:['run-A'] and removes mark:prior; total stays 2.
+    const wrADelayed = p2.run('gstack-ship-receipt', [
+      'write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'run-A',
+      '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, rounds: 1 }), '--body', bodyP2,
+    ]);
+    expect(wrADelayed.status, String(wrADelayed.stderr)).toBe(0);
+    expect(receiptRuns(fs.readFileSync(bodyP2, 'utf8')).some(r => r.mark === 'prior')).toBe(false);
+    expect(prReviewHistory(fs.readFileSync(bodyP2, 'utf8'))).toMatchObject({ rounds: 2, full: 2, runs: 2, stubs: 0 });
+
+    // Duplicate callback retry on run-A (and on run-B) keeps exact 2 with no mark:prior.
+    const wrADup = p2.run('gstack-ship-receipt', [
+      'write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'run-A',
+      '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, rounds: 1 }), '--body', bodyP2,
+    ]);
+    expect(wrADup.status, String(wrADup.stderr)).toBe(0);
+    expect(receiptRuns(fs.readFileSync(bodyP2, 'utf8')).some(r => r.mark === 'prior')).toBe(false);
+    expect(prReviewHistory(fs.readFileSync(bodyP2, 'utf8'))).toMatchObject({ rounds: 2, full: 2, runs: 2, stubs: 0 });
+
+    // Guard check: attempting to write a receipt for a non-HEAD commit is refused (RECEIPT_INVALID) without altering body.
+    const hOld = p2.head();
+    p2.commitFile('src/a.ts', 'export const a = 9;\n', 'feat: move head');
+    const badHead = p2.run('gstack-ship-receipt', [
+      'write', '--base', 'main', '--head', hOld, '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'run-A',
+      '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, rounds: 1 }), '--body', bodyP2,
+    ]);
+    expect(badHead.status).toBe(1);
+    expect(String(badHead.stderr)).toContain('RECEIPT_INVALID');
+
+    // 2. Delayed run-A stop after B wrote receipt -> retires mark:prior and stays 2 (never 3).
+    const p3 = makeRepo('perm-b-before-a-stop');
+    const lease3 = path.join(p3.ext, 'leases');
+    const sinceA3 = new Date(Date.now() - 5_000).toISOString();
+    expect(p3.run('gstack-ship-preflight', ['--base', 'main', '--run', 'run-A'], { GSTACK_LEASE_DIR: lease3 }).status).toBe(0);
+    expect(p3.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(p3.ext, 'a-p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(0);
+    p3.logRow('review', { pass: 1, status: 'issues_found', findings: [{ fingerprint: 'src/a.ts:1:x', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
+    expect(p3.run('gstack-skill-end', ['--skill', 'ship', '--outcome', 'abort', '--session-id', 'run-A', '--tel-start', '0'], { GSTACK_LEASE_DIR: lease3 }).status).toBe(0);
+    p3.commitFile('src/a.ts', 'export const a = 2;\n', 'feat: second head');
+    expect(p3.run('gstack-ship-preflight', ['--base', 'main', '--run', 'run-B'], { GSTACK_LEASE_DIR: lease3 }).status).toBe(0);
+    expect(p3.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(p3.ext, 'b-p2'), '--pass', 'p2', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
+    p3.logRow('review', { pass: 1, status: 'clean', completed: true, converged: true, issues_found: 0, critical: 0, findings: [] });
+    const bodyP3 = path.join(p3.ext, 'pr-body.md');
+    fs.writeFileSync(bodyP3, '## Summary\n\nB writes before A stops.\n');
+    expect(p3.run('gstack-ship-receipt', [
+      'write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'run-B',
+      '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, rounds: 1 }), '--body', bodyP3,
+    ]).status).toBe(0);
+    expect(prReviewHistory(fs.readFileSync(bodyP3, 'utf8'))).toMatchObject({ rounds: 2, full: 2 });
+    const stopADelayed = p3.run('gstack-ship-receipt', ['stop', '--body', bodyP3, '--run', 'run-A', '--since', sinceA3]);
+    expect(stopADelayed.status, String(stopADelayed.stderr)).toBe(0);
+    expect(receiptRuns(fs.readFileSync(bodyP3, 'utf8')).some(r => r.mark === 'prior')).toBe(false);
+    expect(prReviewHistory(fs.readFileSync(bodyP3, 'utf8'))).toMatchObject({ rounds: 2, full: 2, runs: 1, stubs: 1 });
+
+    // 3. 1-round false-cap regression: A runs pass 1, B stops with 0 new chargeable (creates mark:prior covering run-A), then delayed A writes receipt -> stays 1 (NOT falsely capped at 2).
+    const p1r = makeRepo('perm-1round-false-cap');
+    const lease1r = path.join(p1r.ext, 'leases');
+    expect(p1r.run('gstack-ship-preflight', ['--base', 'main', '--run', 'run-A'], { GSTACK_LEASE_DIR: lease1r }).status).toBe(0);
+    expect(p1r.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(p1r.ext, 'a-p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(0);
+    p1r.logRow('review', { pass: 1, status: 'clean', completed: true, converged: true, issues_found: 0, critical: 0, findings: [] });
+    expect(p1r.run('gstack-skill-end', ['--skill', 'ship', '--outcome', 'abort', '--session-id', 'run-A', '--tel-start', '0'], { GSTACK_LEASE_DIR: lease1r }).status).toBe(0);
+    const sinceB1r = new Date(Date.now() + 10).toISOString();
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    p1r.logRow('adversarial-review', { findings: [{ fingerprint: 'src/a.ts:1:bare', severity: 'LOW', action: 'noted', blocking: false, advisory: true }] });
+    const bodyP1r = path.join(p1r.ext, 'pr-body.md');
+    fs.writeFileSync(bodyP1r, '## Summary\n\nOne real round.\n');
+    expect(p1r.run('gstack-ship-receipt', ['stop', '--body', bodyP1r, '--run', 'run-B', '--since', sinceB1r]).status).toBe(0);
+    expect(prReviewHistory(fs.readFileSync(bodyP1r, 'utf8'))).toMatchObject({ rounds: 1, full: 1 });
+    const wrA1r = p1r.run('gstack-ship-receipt', [
+      'write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'run-A',
+      '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, rounds: 1 }), '--body', bodyP1r,
+    ]);
+    expect(wrA1r.status, String(wrA1r.stderr)).toBe(0);
+    expect(receiptRuns(fs.readFileSync(bodyP1r, 'utf8')).some(r => r.mark === 'prior')).toBe(false);
+    expect(prReviewHistory(fs.readFileSync(bodyP1r, 'utf8'))).toMatchObject({ rounds: 1, full: 1, runs: 1, stubs: 0 });
+    const hist1r = p1r.run('gstack-ship-receipt', ['history', '--body', bodyP1r]);
+    expect(hist1r.status).toBe(0);
+    expect(String(hist1r.stdout)).toContain('rounds=1 cap=2 full=1');
+    expect(String(hist1r.stdout)).toContain('PR_REVIEW_ROUTE: final');
+
+    // 4. Two genuinely independent same-head executions (unattributed voices_only A + attributed full B on exact same HEAD H1):
+    // B must NOT conflate A's voices_only round or erase A by head matching -> cumulative stays 2.
+    const sameH = makeRepo('perm-two-indep-same-head');
+    const leaseSameH = path.join(sameH.ext, 'leases');
+    const outA = path.join(sameH.ext, 'a-voices');
+    expect(sameH.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', outA, '--pass', 'p1', '--voices', '--', '--gate-tagged', '0']).status).toBe(0);
+    expect(sameH.run('gstack-review-dispatch', ['stage', '--manifest', path.join(outA, 'pass-manifest.json'), '--stage', 'voices']).status).toBe(0);
+    sameH.logRow('adversarial-review', { findings: [{ fingerprint: 'src/a.ts:1:adv', ledger_id: 'p1/m1', severity: 'LOW', blocking: false, advisory: true, action: 'noted' }] });
+    expect(sameH.run('gstack-ship-preflight', ['--base', 'main', '--run', 'run-B'], { GSTACK_LEASE_DIR: leaseSameH }).status).toBe(0);
+    expect(sameH.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(sameH.ext, 'b-full'), '--pass', 'p2', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
+    sameH.logRow('review', { pass: 1, status: 'clean', completed: true, converged: true, issues_found: 0, critical: 0, findings: [] });
+    const bodySameH = path.join(sameH.ext, 'pr-body.md');
+    fs.writeFileSync(bodySameH, '## Summary\n\nTwo independent same-head rounds.\n');
+    const wrSameH = sameH.run('gstack-ship-receipt', [
+      'write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'run-B',
+      '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, rounds: 1 }), '--body', bodySameH,
+    ]);
+    expect(wrSameH.status, String(wrSameH.stderr)).toBe(0);
+    // Run B's receipt stays passes=1, rounds=1 (does not conflate unattributed A's voices_only round), and unattributed A stays preserved via mark:prior (no invented covered_runs) -> cumulative 2.
+    expect(prReviewHistory(fs.readFileSync(bodySameH, 'utf8'))).toMatchObject({ rounds: 2, full: 2, runs: 2, stubs: 0 });
+    const priorSameH = receiptRuns(fs.readFileSync(bodySameH, 'utf8')).find(r => r.mark === 'prior');
+    expect(priorSameH).toBeDefined();
+    expect(priorSameH?.covered_runs).toBeUndefined();
+  }, 180_000);
 });
