@@ -10,6 +10,7 @@
  *
  * Counts review rounds only (never token or dollar spend).
  */
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { branchKey, type Env } from './approval-record';
@@ -32,28 +33,19 @@ export const BRANCH_ROUND_CAP = FULL_PASS_CAP;
 const SHA40 = /^[0-9a-f]{40,64}$/i;
 const HEX_COMMIT = /^[0-9a-f]{7,64}$/i;
 
-export interface ExactRevision {
-  head: string; tree: string; wtree: string; dirty: boolean; branch: string; slug: string;
-}
+export interface ExactRevision { head: string; tree: string; wtree: string; dirty: boolean; branch: string; slug: string; }
 
 export interface BranchReviewRound {
-  id: string;
-  round_kind: 'full' | 'scoped';
-  source: 'dispatch' | 'review-log' | 'stop' | 'receipt';
+  id: string; round_kind: 'full' | 'scoped'; source: 'dispatch' | 'review-log' | 'stop' | 'receipt';
   run?: string; pass_id?: string; out?: string; ledger?: string; merged?: string; voices_only?: true;
-  head: string; tree: string; wtree?: string; base?: string;
-  started_at: string; completed_at?: string;
-  status: 'in_progress' | 'clean' | 'issues_found' | 'stopped';
-  blocking_open: string[];
-  evidence_paths: string[];
+  head: string; tree: string; wtree?: string; base?: string; started_at: string; completed_at?: string;
+  status: 'in_progress' | 'clean' | 'issues_found' | 'stopped'; blocking_open: string[]; evidence_paths: string[];
   superseded_attempts?: Array<{ pass_id?: string; out?: string; at: string; reason: string }>;
 }
 
 export interface BranchRoundStop {
-  at: string; run?: string; head: string; tree: string;
-  rounds: number; cap: number; reason: string;
-  unresolved_blockers: string[]; evidence_paths: string[];
-  source: 'stop' | 'cap-refusal';
+  at: string; run?: string; head: string; tree: string; rounds: number; cap: number; reason: string;
+  unresolved_blockers: string[]; evidence_paths: string[]; source: 'stop' | 'cap-refusal';
 }
 
 export interface BranchRoundLedger {
@@ -442,14 +434,15 @@ function checkManifestGate(cwd: string, summary: BranchRoundSummary, ledger: Bra
     const why = `manifest ${manifestPath} does not match the unconsumed unmatched review start(s) on branch ${summary.branch} (verified rounds=${summary.rounds}/${summary.cap}); refusing unrelated manifest dispatch`;
     return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatAmbiguousStartEscalation(summary, why) };
   }
+  const mfDir = path.dirname(manifestPath);
   const capRefusedHere = ledger.stops.some(s => s.source === 'cap-refusal' && s.head === rev.head && s.tree === rev.tree);
-  const matched = ledger.rounds.find(r => r.head === rev.head && r.tree === rev.tree && ((meta.round_id && r.id === meta.round_id) || (meta.out && matchesAdmittedOut(meta.out, r.out) && (!meta.pass || !r.pass_id || r.pass_id === meta.pass))));
+  const matched = ledger.rounds.find(r => r.head === rev.head && r.tree === rev.tree && matchesAdmittedOut(mfDir, r.out) && (!meta.out || matchesAdmittedOut(meta.out, r.out)) && ((meta.round_id && r.id === meta.round_id) || (!meta.pass || !r.pass_id || r.pass_id === meta.pass)));
   const matchedVoiceLogged = matched?.voices_only === true && hasVoiceRowAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''), Date.parse(matched.started_at));
   const matchedStartMs = matched ? Date.parse(matched.started_at) : NaN;
   const matchedFinalized = !!matched && (summary.records.some(r => r.id === matched.id && !!r.completed_at && (!Number.isFinite(matchedStartMs) || Date.parse(r.completed_at) >= matchedStartMs) && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped')) || matchedVoiceLogged);
   const sameStep9 = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.pass_id !== 'codex-review');
   const voiceDone = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && (r.voices_only || r.pass_id === 'codex-review')) || hasVoiceRowAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''));
-  const matchedVoice = !!activeVoice && !!meta.out && matchesAdmittedOut(meta.out, activeVoice.out);
+  const matchedVoice = !!activeVoice && matchesAdmittedOut(mfDir, activeVoice.out) && (!meta.out || matchesAdmittedOut(meta.out, activeVoice.out));
   if (meta.voices_only && sameStep9 && activeVoice && !matchedVoice) {
     const why = `an active Step-11 voices pass (${activeVoice.out}) is already dispatched on ${rev.head.slice(0, 12)}/${rev.tree.slice(0, 12)}; refusing duplicate voice manifest ${manifestPath}`;
     return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why) };
@@ -499,19 +492,20 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     const voiceDone = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && (r.voices_only || r.pass_id === 'codex-review')) || hasVoiceRowAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''));
     const activeVoice = (ledger.voice_slots ?? []).find(v => v.head === rev.head && v.tree === rev.tree);
     if (!capRefusedHere && hasStep9 && !voiceDone) {
-      if (!activeVoice) return { allowed: true, mode: 'non-round', summary, lines: [] };
+      if (!activeVoice || !fs.existsSync(path.join(activeVoice.out, 'pass-manifest.json'))) return { allowed: true, mode: 'non-round', summary, lines: [] };
       if (opts.out && matchesAdmittedOut(opts.out, activeVoice.out)) return { allowed: true, mode: 'resume', summary, lines: [] };
-      if (opts.kind === 'plan' && !fs.existsSync(path.join(activeVoice.out, 'pass-manifest.json'))) return { allowed: true, mode: 'non-round', summary, lines: [] };
       const why = `an active Step-11 voices pass (${activeVoice.out}) is already dispatched on ${rev.head.slice(0, 12)}/${rev.tree.slice(0, 12)}; refusing duplicate voice fan-out`;
       return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why) };
     }
   }
 
-  if (opts.kind === 'render' && opts.out && ledger.rounds.some(r => matchesAdmittedOut(opts.out, r.out) && inspectDispatchRound(r).state === 'in_progress')) {
+  const capRefusedAtHead = ledger.stops.some(s => s.source === 'cap-refusal' && s.head === rev.head && s.tree === rev.tree);
+  if (opts.kind === 'render' && opts.out && !capRefusedAtHead && summary.records.some(r => r.source === 'dispatch' && r.head === rev.head && r.tree === rev.tree && r.status === 'in_progress' && !r.completed_at && !!r.out && matchesAdmittedOut(opts.out, r.out) && fs.existsSync(path.join(r.out, 'pass-manifest.json')) && inspectDispatchRound(r).state === 'in_progress')) {
     return { allowed: true, mode: 'resume', summary, lines: [] };
   }
   const failedSameRev = retryable.findLast(r => r.head === rev.head && r.tree === rev.tree && (!r.wtree || r.wtree === rev.wtree));
-  if (failedSameRev && (opts.kind === 'pass' || opts.kind === 'plan')) {
+  const finalizedHere = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && !!r.completed_at) || ledger.stops.some(s => s.head === rev.head && s.tree === rev.tree);
+  if (failedSameRev && summary.rounds < summary.cap && !finalizedHere && (opts.kind === 'pass' || opts.kind === 'plan')) {
     return { allowed: true, mode: 'retry-incomplete', summary, supersedes: failedSameRev.id, lines: [`ROUND_RETRY: superseding incomplete pass ${failedSameRev.pass_id ?? failedSameRev.id} on exact ${rev.head.slice(0, 12)}/${rev.tree.slice(0, 12)} without consuming an extra round`] };
   }
   if (summary.rounds < summary.cap) return { allowed: true, mode: 'normal', summary, lines: summary.rounds > 0 ? [formatEvidenceLine(summary.evidence)] : [] };
@@ -607,8 +601,13 @@ export function recordDispatchedRound(
     if (gate.mode === 'non-round') {
       if (opts.voicesOnly) {
         ledger.voice_slots ??= [];
-        if (!ledger.voice_slots.some(v => v.head === rev.head && v.tree === rev.tree)) {
-          ledger.voice_slots.push({ head: rev.head, tree: rev.tree, out: canonicalPath(opts.out), pass_id: opts.passId, started_at: new Date().toISOString() });
+        const outCanon = canonicalPath(opts.out);
+        const existingSlot = ledger.voice_slots.find(v => v.head === rev.head && v.tree === rev.tree);
+        if (!existingSlot) {
+          ledger.voice_slots.push({ head: rev.head, tree: rev.tree, out: outCanon, pass_id: opts.passId, started_at: new Date().toISOString() });
+          writeBranchRoundLedger(summary.file, ledger);
+        } else if (!fs.existsSync(path.join(existingSlot.out, 'pass-manifest.json'))) {
+          existingSlot.out = outCanon; existingSlot.pass_id = opts.passId; existingSlot.started_at = new Date().toISOString();
           writeBranchRoundLedger(summary.file, ledger);
         }
       }
@@ -638,13 +637,13 @@ export function recordDispatchedRound(
     }
 
     const round: BranchReviewRound = {
-      id: `dispatch:${outCanon}`, round_kind: 'full', source: 'dispatch', ...(opts.voicesOnly ? { voices_only: true as const } : {}),
+      id: `dispatch:${rev.head.slice(0, 12)}:${rev.tree.slice(0, 12)}:${ledger.rounds.length + 1}:${randomUUID().slice(0, 8)}`,
+      round_kind: 'full', source: 'dispatch', ...(opts.voicesOnly ? { voices_only: true as const } : {}),
       ...(run ? { run } : {}), pass_id: opts.passId, out: outCanon, ledger: ledgerCanon, merged: mergedCanon,
       head: rev.head, tree: rev.tree, wtree: rev.wtree, base: opts.base,
       started_at: now, status: 'in_progress', blocking_open: [], evidence_paths: evidence,
     };
-    const idx = ledger.rounds.findIndex(r => r.id === round.id);
-    if (idx >= 0) ledger.rounds[idx] = round; else ledger.rounds.push(round);
+    ledger.rounds.push(round);
     writeBranchRoundLedger(summary.file, ledger);
     return { ok: true as const, gate, round };
   });

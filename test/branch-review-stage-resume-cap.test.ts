@@ -770,4 +770,132 @@ exit 1
       fs.rmSync(lockDir, { recursive: true, force: true });
     }
   }, 120_000);
+
+  test('13. reusing the same --out path after cleanup increments rounds instead of overwriting round 1', () => {
+    const { dir, env, workDir } = makeFixtureRepo('feat/reuse-out-path');
+    const sharedOut = path.join(workDir, 'run/p1');
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', sharedOut, '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    expect(readBranchRoundSummary(dir, env)?.rounds).toBe(1);
+
+    // Simulate /tmp cleanup + new commit + reusing the exact same --out path
+    fs.rmSync(sharedOut, { recursive: true, force: true });
+    fs.appendFileSync(path.join(dir, 'src/server.ts'), 'export const reuse_usd = 2;\n');
+    sh(dir, env, 'git add -A && git commit -qm round2-reuse-out');
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', sharedOut, '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    expect(readBranchRoundSummary(dir, env)?.rounds).toBe(2);
+
+    // 3rd commit + reusing --out again MUST refuse PR_ROUND_CAP
+    fs.rmSync(sharedOut, { recursive: true, force: true });
+    fs.appendFileSync(path.join(dir, 'src/server.ts'), 'export const reuse3_usd = 3;\n');
+    sh(dir, env, 'git add -A && git commit -qm round3-reuse-out');
+    const r3 = runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', sharedOut, '--pass', 'p1', '--', '--gate-tagged', '0']);
+    expect(r3.status).toBe(EXIT.refused);
+    expect(r3.stdout + r3.stderr).toContain('PR_ROUND_CAP');
+    expect(fs.existsSync(path.join(sharedOut, 'pass-manifest.json'))).toBe(false);
+  }, 60_000);
+
+  test('14. subdirectory --out, copied round_id, and finalized/stale-head render are refused at 2/2; stale missing-manifest voice slot recovers', () => {
+    const { dir, env, workDir } = makeFixtureRepo('feat/exact-out-and-render');
+    runCompletePass(dir, env, path.join(workDir, 'run/p1'), 'p1');
+    fs.appendFileSync(path.join(dir, 'src/server.ts'), 'export const sub_usd = 5;\n');
+    sh(dir, env, 'git add -A && git commit -qm round2-exact');
+    const p2Out = path.join(workDir, 'run/p2');
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', p2Out, '--pass', 'p2', '--', '--gate-tagged', '1']).status).toBe(EXIT.ok);
+    const p2Mf = path.join(p2Out, 'pass-manifest.json');
+
+    // Copied manifest preserving round_id in a different dir MUST refuse stage/resume
+    const copiedDir = path.join(workDir, 'run/p2-copied');
+    fs.cpSync(p2Out, copiedDir, { recursive: true });
+    const copiedMf = path.join(copiedDir, 'pass-manifest.json');
+    const copiedStage = runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', copiedMf, '--stage', 'red-team']);
+    expect(copiedStage.status).toBe(EXIT.refused);
+    expect(copiedStage.stdout + copiedStage.stderr).toContain('PR_ROUND_CAP');
+
+    // Subdirectory render under p2Out/sub MUST refuse at 2/2 even before finalization
+    const mb = sh(dir, env, 'git merge-base main HEAD');
+    const subRender = runBin(dir, env, 'gstack-review-dispatch', ['render', '--role', 'specialist', '--name', 'correctness', '--base', 'main', '--diff-base', mb, '--out', path.join(p2Out, 'sub')]);
+    expect(subRender.status).toBe(EXIT.refused);
+    expect(subRender.stdout + subRender.stderr).toContain('PR_ROUND_CAP');
+
+    // Finalize round 2 with review-log row -> render into p2Out itself MUST now also refuse
+    logReviewPass(dir, env, 'review', 'issues_found', [{ id: 'src/server.ts:3:money', severity: 'CRITICAL', action: 'open' }]);
+    const finRender = runBin(dir, env, 'gstack-review-dispatch', ['render', '--role', 'specialist', '--name', 'correctness', '--base', 'main', '--diff-base', mb, '--out', p2Out]);
+    expect(finRender.status).toBe(EXIT.refused);
+    expect(finRender.stdout + finRender.stderr).toContain('PR_ROUND_CAP');
+
+    expect(fs.existsSync(p2Mf)).toBe(true);
+
+    // Separate clean Step-9 branch at 2/2: admit vOut1, prove subdirectory vOut1/fan2 refuses, and prove stale missing-manifest slot recovers on fresh --out
+    const fxV = makeFixtureRepo('feat/voices-sub-and-stale');
+    runCompletePass(fxV.dir, fxV.env, path.join(fxV.workDir, 'run/p1'), 'p1');
+    fs.appendFileSync(path.join(fxV.dir, 'src/server.ts'), 'export const sub_v_usd = 6;\n');
+    sh(fxV.dir, fxV.env, 'git add -A && git commit -qm round2-v');
+    expect(runBin(fxV.dir, fxV.env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fxV.workDir, 'run/p2'), '--pass', 'p2', '--', '--gate-tagged', '1']).status).toBe(EXIT.ok);
+    logReviewPass(fxV.dir, fxV.env, 'review', 'issues_found', [{ id: 'src/server.ts:3:money', severity: 'CRITICAL', action: 'open' }]);
+    const vOut1 = path.join(fxV.workDir, 'run/v1');
+    expect(runBin(fxV.dir, fxV.env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', vOut1, '--pass', 'v1', '--voices', '--', '--pass', '2', '--last', 'full', '--open-blocking', '--gate-tagged', '1']).status).toBe(EXIT.ok);
+    // Simulate pre-writeManifest crash (manifest missing) -> retry under fresh --out replaces stale slot cleanly
+    fs.rmSync(vOut1, { recursive: true, force: true });
+    const vOutRecovered = path.join(fxV.workDir, 'run/v1-recovered');
+    const vRec = runBin(fxV.dir, fxV.env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', vOutRecovered, '--pass', 'v1r', '--voices', '--', '--pass', '2', '--last', 'full', '--open-blocking', '--gate-tagged', '1']);
+    expect(vRec.status, vRec.stdout + vRec.stderr).toBe(EXIT.ok);
+    // Now manifest exists -> subdirectory vOutRecovered/fan2 MUST refuse PR_ROUND_CAP
+    const fan2 = runBin(fxV.dir, fxV.env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(vOutRecovered, 'fan2'), '--pass', 'v2', '--voices', '--', '--pass', '2', '--last', 'full', '--open-blocking', '--gate-tagged', '1']);
+    expect(fan2.status).toBe(EXIT.refused);
+    expect(fan2.stdout + fan2.stderr).toContain('PR_ROUND_CAP');
+  }, 60_000);
+
+  test('15. logged failed round 2 refuses retry-incomplete at 2/2, and render --role fix-check hydrates 2/2 PR history', () => {
+    const { dir, env, workDir } = makeFixtureRepo('feat/retry-and-fixcheck');
+    runCompletePass(dir, env, path.join(workDir, 'run/p1'), 'p1');
+    fs.appendFileSync(path.join(dir, 'src/server.ts'), 'export const retry_block_usd = 8;\n');
+    sh(dir, env, 'git add -A && git commit -qm round2-logged-fail');
+    const p2Out = path.join(workDir, 'run/p2');
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', p2Out, '--pass', 'p2', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    const p2Mf = path.join(p2Out, 'pass-manifest.json');
+    const spec = readManifest(p2Mf).readers.find(r => r.stage === 'specialists')!;
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', p2Mf, '--reader', spec.reader, '--state', 'intent']).status).toBe(EXIT.ok);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', p2Mf, '--reader', spec.reader, '--state', 'created', '--path', '1']).status).toBe(EXIT.ok);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', p2Mf, '--reader', spec.reader, '--state', 'failed', '--error', 'crash']).status).toBe(EXIT.ok);
+    // Log a stopped review-log row for round 2 -> total is 2/2 and retry-incomplete MUST NOT admit a 3rd full pass
+    const start = runBin(dir, env, 'gstack-review-log', ['--start', 'review']);
+    const commit = sh(dir, env, 'git rev-parse --short HEAD');
+    expect(runBin(dir, env, 'gstack-review-log', ['--finish', start.stdout.trim(), JSON.stringify({ skill: 'review', via: 'ship', status: 'unavailable', completed: false, converged: false, commit, timestamp: new Date().toISOString(), findings: [] })]).status).toBe(EXIT.ok);
+    const p3Out = path.join(workDir, 'run/p3-after-logged-fail');
+    const p3 = runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', p3Out, '--pass', 'p3', '--', '--gate-tagged', '0']);
+    expect(p3.status).toBe(EXIT.refused);
+    expect(p3.stdout + p3.stderr).toContain('PR_ROUND_CAP');
+    expect(fs.existsSync(path.join(p3Out, 'pass-manifest.json'))).toBe(false);
+
+    // render --role fix-check on fresh checkout with fake gh reporting 2/2 PR history MUST refuse
+    sh(dir, env, 'git remote add origin https://github.com/example/fixcheck-cap.git');
+    const fakeBin = path.join(workDir, 'fake-gh-fc');
+    fs.mkdirSync(fakeBin, { recursive: true });
+    const headSha = sh(dir, env, 'git rev-parse HEAD');
+    const prBody = ['<!-- gstack:agent-notes -->', '```gstack-receipt-runs', JSON.stringify({ run: 'prior-1', head: headSha, review_loop: { passes: 2, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen' } }), '```'].join('\n');
+    fs.writeFileSync(path.join(fakeBin, 'gh'), `#!/usr/bin/env bash
+if [[ "$1" == "pr" && "$2" == "list" ]]; then
+  if [[ "$*" == *"--jq"* ]]; then echo '5373'; else echo '[{"number":5373,"headRefName":"feat/retry-and-fixcheck"}]'; fi
+  exit 0
+fi
+if [[ "$1" == "pr" && "$2" == "view" ]]; then
+  if [[ "$*" == *".body"* ]]; then cat <<'BODY'
+${prBody}
+BODY
+  else cat <<'JSON'
+${JSON.stringify({ body: prBody })}
+JSON
+  fi
+  exit 0
+fi
+exit 1
+`, { mode: 0o755 });
+    const fcEnv: Record<string, string> = { ...env, GSTACK_STATE_ROOT: path.join(workDir, 'fresh-fc'), PATH: `${fakeBin}:${env.PATH ?? ''}` };
+    const fl = path.join(workDir, 'fix.txt'), hu = path.join(workDir, 'hunks.txt'), te = path.join(workDir, 'tests.txt');
+    fs.writeFileSync(fl, 'fix1\n'); fs.writeFileSync(hu, 'diff\n'); fs.writeFileSync(te, 'ok\n');
+    const fcOut = path.join(workDir, 'run/fc');
+    const fcRes = runBin(dir, fcEnv, 'gstack-review-dispatch', ['render', '--role', 'fix-check', '--base', 'main', '--out', fcOut, '--fix-list', fl, '--hunks', hu, '--tests', te]);
+    expect(fcRes.status).toBe(EXIT.refused);
+    expect(fcRes.stdout + fcRes.stderr).toContain('PR_ROUND_CAP');
+  }, 60_000);
 });

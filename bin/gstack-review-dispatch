@@ -197,7 +197,7 @@ function render(): number {
   const renderRoot = checkoutRoot();
   const renderDiffBase = flag('--diff-base');
   let renderPrior: { priorRounds?: number; priorFull?: number } = {};
-  if (role !== 'targeted' && role !== 'audit' && !!renderDiffBase && git(['rev-parse', '--verify', '--quiet', `${renderDiffBase}^{commit}`]) !== null) {
+  if (role !== 'targeted' && role !== 'audit' && ((role === 'fix-check' && !!flag('--base')) || (!!renderDiffBase && git(['rev-parse', '--verify', '--quiet', `${renderDiffBase}^{commit}`]) !== null))) {
     const hydrated = hydrateOrRefuse('render', renderRoot, resolveBaseBranch(renderRoot, flag('--base')));
     if (!hydrated) return EXIT.refused;
     if (hydrated.priorRounds > 0 || hydrated.priorFull > 0) renderPrior = { priorRounds: hydrated.priorRounds, priorFull: hydrated.priorFull };

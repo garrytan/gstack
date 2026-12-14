@@ -270,9 +270,7 @@ export function readManifestMeta(manifestFile?: string): ManifestStartMeta | nul
 
 export function matchesAdmittedOut(targetOut: string | undefined, roundOut: string | undefined): boolean {
   if (!targetOut || !roundOut) return false;
-  const a = canonicalPath(targetOut);
-  const b = canonicalPath(roundOut);
-  return a === b || a.startsWith(b + path.sep);
+  return canonicalPath(targetOut) === canonicalPath(roundOut);
 }
 
 export interface UnconsumedReviewStart {
