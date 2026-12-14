@@ -755,8 +755,13 @@ function passStep(cmd: string): number {
     try { voices = JSON.parse(fs.readFileSync(path.join(m.out, 'voice-models.json'), 'utf8')); } catch { voices = {}; }
     const native = Object.entries(voices.readers ?? {}).filter(([key]) => key.split('#')[0] === 'adversarial-native').map(([, v]) => v?.model_id);
     const taken = [voices.laneModel, ...native].filter((id): id is string => typeof id === 'string' && id.includes('/')).map(id => id.split('/')[0]!.toLowerCase());
-    const refusedModelId = r.model?.model_id ?? voices.readers?.[r.reader]?.model_id;
-    const next = planCyberRetry(m, r, taken, refusedModelId);
+    const readerModels = Object.fromEntries(
+      Object.entries(voices.readers ?? {})
+        .filter(([, v]) => typeof v?.model_id === 'string')
+        .map(([k, v]) => [k, v!.model_id!]),
+    );
+    const refusedModelId = r.model?.model_id ?? readerModels[r.reader];
+    const next = planCyberRetry(m, r, taken, refusedModelId, readerModels);
     writeManifest(file, m);
     process.stdout.write(`${gateOutcomeLine(`Outside voice ${r.reader}`, 'cyber_policy_refused', checked.detail)}\n${next
       ? `RETRY: reader=${next.reader} model=${next.model!.model_id} brief=${next.read_only ? 'read-only' : 'original'} (bounded cyber_policy retry: one attempt, never silently falling back to GPT Astra)`

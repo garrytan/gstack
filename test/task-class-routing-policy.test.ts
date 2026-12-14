@@ -109,8 +109,9 @@ describe('task-class model routing defaults — 5 control cases', () => {
       expect(text, rel).toContain('adversarial-native');
       expect(text, rel).toContain('targeted');
       expect(text, rel).toContain('Step 14.5');
-      expect(text, rel).not.toMatch(/bounded bugs? with a clear(?: reproducing)? test (?:use|route to) `?openai\/gpt-6\.3-astra/i);
-      expect(text, rel).not.toMatch(/pairing Astra+Neon|pair Astra and Neon|running Astra and Neon in parallel|split Astra+Neon/i);
+      const flat = readFlat(rel);
+      expect(flat, rel).not.toMatch(/bounded bugs? with a clear(?: reproducing)? test (?:use|route to) `?openai\/gpt-6\.3-astra/i);
+      expect(flat, rel).not.toMatch(/pairing Astra\+Neon|pair Astra and Neon|running Astra and Neon in parallel|split Astra\+Neon/i);
     }
     for (const rel of [
       'docs/model-policy.md',

@@ -368,18 +368,38 @@ export const CYBER_RETRIES: ReadonlyArray<{ name: string; model: PassModel; read
 /**
  * Plan the next bounded cyber_policy retry attempt after `refused`, which the refused reader then points at; null once the
  * chain is spent. A step whose model family is in `taken` (the lane's and the native voice's, from the pass's voice-models.json)
- * is skipped, since Step 11 refuses an outside voice of either family; on a `docs_only` brief, a read-only retry on the same
- * (or unknown) provider is also skipped so an identical factual docs prompt is never resent. With no step left, the
- * second-family read is missing (never silently falling back to GPT Astra).
+ * is skipped, since Step 11 refuses an outside voice of either family; any unmodified retry step is also skipped when its
+ * provider already refused an unmodified brief (directly or via a `retry_of` ancestor), and `docs_only` fails closed when
+ * no refused provider is known so an identical prompt is never resent. With no step left, the second-family read is missing
+ * (never silently falling back to GPT Astra).
  */
-export function planCyberRetry(m: Manifest, refused: PassReader, taken: ReadonlyArray<string> = [], refusedModelId?: string): PassReader | null {
+export function planCyberRetry(
+  m: Manifest,
+  refused: PassReader,
+  taken: ReadonlyArray<string> = [],
+  refusedModelId?: string,
+  readerModels?: Readonly<Record<string, string | undefined>>,
+): PassReader | null {
   const takenFamilies = new Set(taken.map(t => t.split('/')[0]!.toLowerCase()));
-  const refusedProvider = (refusedModelId ?? refused.model?.model_id)?.split('/')[0]?.toLowerCase();
+  const providerOf = (id?: string) => (id && id.includes('/') ? id.split('/')[0]!.toLowerCase() : undefined);
+  const modelOf = (node: PassReader) => (node === refused ? refusedModelId : undefined) ?? node.model?.model_id ?? readerModels?.[node.reader];
+  const refusedProvider = providerOf(modelOf(refused));
+  const unmodifiedRefusedProviders = new Set<string>();
+  const visited = new Set<string>();
+  for (let cur: PassReader | undefined = refused; cur && !visited.has(cur.reader); cur = cur.retry_of ? m.readers.find(x => x.reader === cur!.retry_of) : undefined) {
+    visited.add(cur.reader);
+    const p = providerOf(modelOf(cur));
+    if (!cur.read_only && p) unmodifiedRefusedProviders.add(p);
+  }
   const step = CYBER_RETRIES.slice(CYBER_RETRIES.findIndex(x => x.name === refused.name) + 1)
     .find(x => {
       const provider = x.model.model_id.split('/')[0]!.toLowerCase();
       if (takenFamilies.has(provider)) return false;
-      if (refused.docs_only && x.read_only && (!refusedProvider || refusedProvider === provider)) return false;
+      const useReadOnly = Boolean(x.read_only && !refused.docs_only);
+      if (!useReadOnly) {
+        if (unmodifiedRefusedProviders.has(provider)) return false;
+        if (refused.docs_only && !refusedProvider && unmodifiedRefusedProviders.size === 0) return false;
+      }
       return true;
     });
   if (!step || refused.role !== 'outside-voice') return null;

@@ -922,9 +922,66 @@ describe('Control 6: fail-closed edge cases (policy context, clean-marker refusa
     const mSame = mkManifest('anthropic/claude-opus-5-5');
     expect(planCyberRetry(mSame, mSame.readers[0]!, ['google'])).toBeNull();
 
+    // If Google itself refused a docs_only brief on an Anthropic lane, never resend the identical prompt to gemini-4-carbon.
+    const mSameGoogle = mkManifest('google/gemini-4-carbon');
+    expect(planCyberRetry(mSameGoogle, mSameGoogle.readers[0]!, ['anthropic'])).toBeNull();
+
+    // When docs_only has no model on the reader and no refusedModelId, fail closed instead of resending an identical prompt.
+    const mUnknown = mkManifest();
+    delete mUnknown.readers[0]!.model;
+    expect(planCyberRetry(mUnknown, mUnknown.readers[0]!, ['google'])).toBeNull();
+    expect(planCyberRetry(mUnknown, mUnknown.readers[0]!, ['anthropic'])).toBeNull();
+    const viaArg = planCyberRetry(mUnknown, mUnknown.readers[0]!, ['google'], 'openai/gpt-6.2-sol');
+    expect(viaArg?.name).toBe('opus-read-only');
+    expect(viaArg?.read_only).toBeUndefined();
+
     // When both Google and Anthropic are taken, docs_only returns null (never silently falls back to Astra).
     const m2 = mkManifest();
     expect(planCyberRetry(m2, m2.readers[0]!, ['google', 'anthropic'])).toBeNull();
+  });
+
+  test('gstack-review-dispatch retry on docs_only reads refused provider from voice-models.json when r.model is absent and fails closed when unknown', () => {
+    const out = mkTmp('gstack-docs-retry-cli-');
+    const errorFile = path.join(ROOT, 'test/fixtures/cyber-policy/capy-latest-error.txt');
+    const runRetry = (name: string, laneModel: string, outsideModel?: string) => {
+      const dir = path.join(out, name);
+      fs.mkdirSync(dir, { recursive: true });
+      const manifestFile = path.join(dir, 'pass-manifest.json');
+      fs.writeFileSync(manifestFile, JSON.stringify({
+        version: 1,
+        pass: name,
+        out: dir,
+        readers: [{
+          reader: 'outside-voice',
+          role: 'outside-voice',
+          stage: 'voices',
+          state: 'collected',
+          docs_only: true,
+        }],
+      }));
+      const readers: Record<string, { model_id: string }> = {};
+      if (outsideModel) readers['outside-voice'] = { model_id: outsideModel };
+      fs.writeFileSync(path.join(dir, 'voice-models.json'), JSON.stringify({ laneModel, readers }));
+      return runBin(DISPATCH_BIN, ['retry', '--manifest', manifestFile, '--reader', 'outside-voice', '--error-file', errorFile], ROOT, process.env);
+    };
+
+    const crossProvider = runRetry('cross', 'google/gemini-4-neon', 'openai/gpt-6.2-sol');
+    expect(crossProvider.status, crossProvider.stderr).toBe(0);
+    expect(crossProvider.stdout).toContain('RETRY: reader=outside-voice/opus-read-only model=anthropic/claude-opus-5-5 brief=original');
+    expect(crossProvider.stdout).toContain('Claude Opus 5.5');
+    expect(crossProvider.stdout).not.toMatch(/rerun it on GPT-6(?:\.3)? Astra/i);
+
+    const sameAnthropic = runRetry('same-anth', 'google/gemini-4-neon', 'anthropic/claude-opus-5-5');
+    expect(sameAnthropic.status, sameAnthropic.stderr).toBe(0);
+    expect(sameAnthropic.stdout).toContain('RETRY: exhausted reader=outside-voice');
+
+    const sameGoogle = runRetry('same-goog', 'anthropic/claude-opus-5-5', 'google/gemini-4-carbon');
+    expect(sameGoogle.status, sameGoogle.stderr).toBe(0);
+    expect(sameGoogle.stdout).toContain('RETRY: exhausted reader=outside-voice');
+
+    const missingProvider = runRetry('unknown', 'google/gemini-4-neon');
+    expect(missingProvider.status, missingProvider.stderr).toBe(0);
+    expect(missingProvider.stdout).toContain('RETRY: exhausted reader=outside-voice');
   });
 
   test('clean review mentioning cyber_policy/content_policy code is accepted cleanly, and incompatible validates manifest state before writing ledger', () => {

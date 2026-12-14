@@ -213,6 +213,17 @@ describe('Capy pass program (fake host, real bins)', () => {
         expect(step.reader).not.toContain('astra');
       }
     }
+
+    // Normal briefs never resend the identical unmodified brief to Google after Google already refused (directly or via retry_of ancestor).
+    const mDirectGoogle: Manifest = { version: 1, pass: 'u-goog', base: 'main', diff_base: 'a', out: '/tmp', ledger: '/tmp/l', merged: '/tmp/m', stack: '', test_fw: '', learnings: null, checklist_root: ROOT, next: 'review', plan_lines: [], readers: [{ reader: 'outside-voice', role: 'outside-voice', stage: 'voices', title: 't', state: 'collected', diff_base: 'a' }] };
+    expect(planCyberRetry(mDirectGoogle, mDirectGoogle.readers[0]!, ['anthropic'], 'google/gemini-4-carbon')).toBeNull();
+
+    const mAncestorGoogle: Manifest = { version: 1, pass: 'u-anc', base: 'main', diff_base: 'a', out: '/tmp', ledger: '/tmp/l', merged: '/tmp/m', stack: '', test_fw: '', learnings: null, checklist_root: ROOT, next: 'review', plan_lines: [], readers: [{ reader: 'outside-voice', role: 'outside-voice', stage: 'voices', title: 't', state: 'collected', diff_base: 'a' }] };
+    const readerModels = { 'outside-voice': 'google/gemini-4-carbon' };
+    const hop1 = planCyberRetry(mAncestorGoogle, mAncestorGoogle.readers[0]!, ['deepseek'], 'google/gemini-4-carbon', readerModels);
+    expect(hop1?.reader).toBe('outside-voice/opus-read-only');
+    expect(hop1?.read_only).toBe(true);
+    expect(planCyberRetry(mAncestorGoogle, hop1!, ['deepseek'], undefined, readerModels)).toBeNull();
   });
 
   test('retry reads a sliced native voice\'s family from its adversarial-native#i/k keys without selecting Astra', () => {
