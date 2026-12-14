@@ -198,6 +198,11 @@ describe('combined decoupled stage-resume and two-round branch cap', () => {
     expect(wFail.stderr).toContain('RECEIPT_REVIEW_INCOMPLETE');
     expect(fs.existsSync(badReceipt)).toBe(false);
 
+    // Even after a same-head refused 3rd pass records a cap-refusal stop, the admitted unfinalized round-2 manifest can still resume
+    const refusedP3 = runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(workDir, 'run/p3-same-head'), '--pass', 'p3', '--', '--gate-tagged', '0']);
+    expect(refusedP3.status).toBe(EXIT.refused);
+    expect(refusedP3.stdout + refusedP3.stderr).toContain('PR_ROUND_CAP');
+
     // Single-stage resume on admitted in-flight round 2 succeeds without consuming a 3rd round
     const res1 = runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', 'targeted']);
     expect(res1.status, res1.stdout + res1.stderr).toBe(EXIT.ok);

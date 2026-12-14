@@ -1473,8 +1473,9 @@ ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
    gate (`lib/branch-review-rounds.ts`): resuming an incomplete stage of an
    already-admitted pass manifest on the exact unchanged clean tree (including
    round 2 at `2/2`) preserves bound stages without consuming an extra round,
-   while an unadmitted, finalized, or cap-stopped manifest at `2/2` refuses
-   before mutating the pass ledger or manifest with `PR_ROUND_CAP` and an
+   while an unadmitted or finalized manifest at `2/2` (or an unadmitted
+   `voices_only`/`targeted` manifest on a cap-refused head) refuses before
+   mutating the pass ledger or manifest with `PR_ROUND_CAP` and an
    unrelated manifest while an unconsumed unmatched review start exists refuses
    with `AMBIGUOUS_REVIEW_START`.
 

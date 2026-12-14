@@ -456,7 +456,7 @@ function checkManifestGate(
   const matchedFinalized = !!matched && (summary.records.some(r => r.id === matched.id && !!r.completed_at && (!Number.isFinite(matchedStartMs) || Date.parse(r.completed_at) >= matchedStartMs) && (r.status === 'clean' || r.status === 'issues_found')) || matchedVoiceLogged);
   const sameStep9 = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.pass_id !== 'codex-review');
   const voiceDone = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && (r.voices_only || r.pass_id === 'codex-review')) || hasVoiceRowAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''));
-  if ((matched && !matchedFinalized && !capRefusedHere) || (meta.voices_only && sameStep9 && !capRefusedHere && !voiceDone) || (meta.next === 'targeted' && !capRefusedHere) || summary.rounds < summary.cap) {
+  if ((matched && !matchedFinalized) || (meta.voices_only && sameStep9 && !capRefusedHere && !voiceDone) || (meta.next === 'targeted' && !capRefusedHere) || summary.rounds < summary.cap) {
     return { allowed: true, mode: 'resume', summary, lines: [] };
   }
   const why = matchedFinalized
