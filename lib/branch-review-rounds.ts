@@ -24,9 +24,10 @@ import { FULL_PASS_CAP } from './review-depth';
 import { readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
 import { BIN_DIR, runScriptSync } from './script-invocation';
 import { isUnavailable, loadPolicyFromBase, resolveBaseBranch } from './ship-policy';
+import { pregateMirrorPath, readPregateFile } from './pregate';
 import { extractReceipt, receiptRuns, sameRun } from './ship-receipt';
-import { baseMovedSince, hasDocsClaimSince, receiptReviewAtHead, receiptTargetedAtHead, ruledEditsSince, targetedClassesSince, type ReviewTargeted } from './ship-receipt-depth';
-import { productPatchAgainstBase, productRules } from './ship-receipt-patch';
+import { baseMovedSince, hasDocsClaimSince, receiptReviewAtHead, receiptTargetedAtHead, ruledEditsSince, targetedClassesAtHead, targetedClassesSince, type ReviewTargeted } from './ship-receipt-depth';
+import { productPatchAgainstBase, productRules, verifiedOutputs } from './ship-receipt-patch';
 import { readRunRecord, withGateLock } from './ship-run-record';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
@@ -475,7 +476,10 @@ export function readBranchRoundSummary(
       })()
     : [];
   const unconsumed_starts = readUnconsumedStarts(cwd, env, rev, [...ledger.rounds.map(r => r.out), ...(ledger.voice_slots ?? []).map(v => v.out)]);
-  const evidence = buildExactEvidence(rev, completed, unresolved_blockers, rounds, preserved_evidence, hasUnlocatedOpen);
+  const evidenceRev: ExactRevision = targetHead === rev.head
+    ? rev
+    : { ...rev, head: targetHead, tree: targetTree, wtree: targetTree, dirty: false };
+  const evidence = buildExactEvidence(evidenceRev, completed, unresolved_blockers, rounds, preserved_evidence, hasUnlocatedOpen);
 
   const runIds = new Set(records.map(r => r.run).filter((x): x is string => typeof x === 'string' && x.length > 0));
 
@@ -538,7 +542,7 @@ function evaluateRuledEditsAt(
   if (summary.unresolved_blockers.length > 0) {
     return { ok: false, reason: `unresolved blockers remain: ${summary.unresolved_blockers.join(', ')}` };
   }
-  if (summary.revision.dirty || (head === summary.revision.head && summary.revision.wtree !== summary.revision.tree)) {
+  if (head === summary.revision.head && (summary.revision.dirty || summary.revision.wtree !== summary.revision.tree)) {
     return { ok: false, reason: 'working tree has uncommitted edits' };
   }
   const completedNonVoice = summary.records.filter(
@@ -565,15 +569,19 @@ function evaluateRuledEditsAt(
     readVoiceOpenBlockersAt(summary.review_log, { head: reviewed.head, tree: reviewed.tree }, c => resolveCommit(cwd, c, '')),
   );
   const sameHeadReviewed = completedNonVoice.filter(r => r.head === reviewed.head);
-  const lastCleanAtReviewed = sameHeadReviewed.findLastIndex(r => r.status === 'clean');
-  for (let i = Math.max(0, lastCleanAtReviewed + 1); i < sameHeadReviewed.length; i++) {
-    for (const b of sameHeadReviewed[i]!.blocking_open) reviewedBlockers.add(b);
+  const lastCleanAtReviewed = sameHeadReviewed.findLastIndex(r => isCleanWithoutOpen(r));
+  const postCleanReviewed = sameHeadReviewed.slice(Math.max(0, lastCleanAtReviewed + 1));
+  for (const r of postCleanReviewed) {
+    for (const b of r.blocking_open) if (b && b !== '?::') reviewedBlockers.add(b);
   }
   for (const stop of summary.stops) {
     if (stop.head !== reviewed.head && stop.tree !== reviewed.tree) continue;
-    const clearedLater = reviewed.status === 'clean'
+    const clearedLater = isCleanWithoutOpen(reviewed)
       && Date.parse(reviewed.completed_at ?? reviewed.started_at) >= Date.parse(stop.at);
-    if (!clearedLater) for (const b of stop.unresolved_blockers) reviewedBlockers.add(b);
+    if (!clearedLater) for (const b of stop.unresolved_blockers) if (b && b !== '?::') reviewedBlockers.add(b);
+  }
+  if (reviewed.unlocated_blocking || postCleanReviewed.some(r => r.unlocated_blocking) || hasUnlocatedVoiceBlockerAt(summary.review_log, { head: reviewed.head, tree: reviewed.tree }, c => resolveCommit(cwd, c, ''))) {
+    return { ok: false, reason: `unresolved unlocated blocking finding(s) from reviewed head ${reviewed.head.slice(0, 12)}` };
   }
   const unclosedReviewed = [...reviewedBlockers].filter(b => !isFindingClosed(cwd, head, b, ruledList, gatedList));
   if (unclosedReviewed.length > 0) {
@@ -592,7 +600,7 @@ function evaluateRuledEditsAt(
   if (excluded === undefined && (!ruledRes || ruledRes.unruled.length > 0)) {
     const loaded = loadPolicyFromBase(cwd, base);
     if (!isUnavailable(loaded) && loaded.errors.length === 0 && loaded.policy.review_exclude_paths.length > 0) {
-      const reviewAt = receiptReviewAtHead(cwd, base, BIN_DIR, head);
+      const reviewAt = receiptReviewAtHead(cwd, base, BIN_DIR, head, [], { env, useCommitGateScan: true });
       if (reviewAt.exclude.state === 'active') {
         excluded = reviewAt.exclude.excluded;
         ruledRes = ruledEditsSince(cwd, reviewed.head, head, base, moved.carried, excluded, {
@@ -623,14 +631,22 @@ function checkRuledEditsCapClear(
   summary: BranchRoundSummary,
   head: string,
   tree: string,
-  opts: { base?: string; body?: string; reviewTargeted?: ReviewTargeted; productPatchId?: string; excluded?: ReadonlySet<string>; scoped?: readonly string[] },
+  opts: { base?: string; body?: string; reviewTargeted?: ReviewTargeted; targetedReadHead?: string; productPatchId?: string; excluded?: ReadonlySet<string>; scoped?: readonly string[] },
 ): { cleared: true } | { cleared: false; reason?: string } {
   const disp = evaluateRuledEditsAt(cwd, env, summary, head, { base: opts.base, excluded: opts.excluded, scoped: opts.scoped });
   if (!disp.ok) return { cleared: false };
 
-  const deltaClasses = targetedClassesSince(cwd, disp.reviewed.head, head, disp.base, disp.excluded, disp.carried);
-  const deltaDocsClaim = hasDocsClaimSince(cwd, disp.reviewed.head, head, disp.base, disp.carried);
-  if (deltaClasses === null) {
+  const baseRef = resolveBaseRefForPatch(cwd, disp.base);
+  if (!baseRef) {
+    return {
+      cleared: false,
+      reason: `branch ${summary.branch} base ref (${disp.base}) could not be resolved to verify ruled-edit targeted coverage at ${head.slice(0, 12)}; fail closed`,
+    };
+  }
+  const prClasses = targetedClassesAtHead(cwd, baseRef, head, disp.excluded, env);
+  const deltaClasses = targetedClassesSince(cwd, disp.reviewed.head, head, disp.base, disp.excluded, disp.carried, env);
+  const deltaDocsClaim = hasDocsClaimSince(cwd, disp.reviewed.head, head, disp.base, disp.carried, disp.excluded);
+  if (prClasses === null || deltaClasses === null) {
     return {
       cleared: false,
       reason: `branch ${summary.branch} hit the ${summary.cap}-round cap at ${head.slice(0, 12)}/${tree.slice(0, 12)} and targeted classes for ruled edits since ${disp.reviewed.head.slice(0, 12)} could not be computed; fail closed`,
@@ -639,17 +655,18 @@ function checkRuledEditsCapClear(
 
   const receiptFromBody = opts.body ? extractReceipt(opts.body).receipt : undefined;
   const rt = opts.reviewTargeted ?? (receiptFromBody && receiptFromBody.head.toLowerCase() === head ? receiptFromBody.review_targeted : undefined);
-  const baseRef = resolveBaseRefForPatch(cwd, disp.base);
+  const neededDeltaClasses = deltaClasses.filter(c => prClasses.includes(c));
+  const needsFreshTargeted = neededDeltaClasses.length > 0 || (deltaDocsClaim && prClasses.length > 0);
 
-  if (deltaClasses.length === 0 && !deltaDocsClaim) {
+  if (!needsFreshTargeted) {
     if (rt && rt.status !== 'done') {
       return {
         cleared: false,
         reason: `branch ${summary.branch} ruled edits at ${head.slice(0, 12)} carry a non-passing review_targeted status (${rt.status}); fail closed`,
       };
     }
-    if (!opts.reviewTargeted && receiptFromBody && receiptFromBody.head.toLowerCase() === head && baseRef) {
-      const verdict = receiptTargetedAtHead(cwd, baseRef, receiptFromBody, head);
+    if (!opts.reviewTargeted && receiptFromBody && receiptFromBody.head.toLowerCase() === head) {
+      const verdict = receiptTargetedAtHead(cwd, baseRef, receiptFromBody, head, env);
       if (!verdict.ok) {
         return {
           cleared: false,
@@ -660,24 +677,25 @@ function checkRuledEditsCapClear(
     return { cleared: true };
   }
 
-  const neededDesc = deltaClasses.length ? deltaClasses.join(',') : 'docs-claim';
+  const neededDesc = neededDeltaClasses.length ? neededDeltaClasses.join(',') : `docs-claim(${prClasses.join(',')})`;
   if (!rt || rt.status !== 'done') {
     return {
       cleared: false,
       reason: `branch ${summary.branch} ruled edits since ${disp.reviewed.head.slice(0, 12)} touch targeted class(es) (${neededDesc}), requiring a passing non-round targeted review on ${head.slice(0, 12)} before shipping`,
     };
   }
-  const missingClasses = deltaClasses.filter(c => !rt.classes.includes(c));
-  if (missingClasses.length > 0 || (deltaDocsClaim && rt.classes.length === 0)) {
+  const missingClasses = prClasses.filter(c => !rt.classes.includes(c));
+  if (missingClasses.length > 0) {
     return {
       cleared: false,
-      reason: `branch ${summary.branch} targeted review on ${head.slice(0, 12)} does not cover required ruled-edit class(es) (${missingClasses.length ? missingClasses.join(',') : 'docs-claim'})`,
+      reason: `branch ${summary.branch} targeted review on ${head.slice(0, 12)} does not cover required ruled-edit class(es) (${missingClasses.join(',')})`,
     };
   }
-  if (rt.read && rt.read.toLowerCase() !== head) {
+  const effectiveRead = opts.targetedReadHead ?? rt.read;
+  if (effectiveRead && effectiveRead.toLowerCase() !== head) {
     return {
       cleared: false,
-      reason: `branch ${summary.branch} targeted review was read at ${rt.read.slice(0, 12)} (carried), not on ruled-edit head ${head.slice(0, 12)} where targeted class(es) (${neededDesc}) changed`,
+      reason: `branch ${summary.branch} targeted review was read at ${effectiveRead.slice(0, 12)} (carried), not on ruled-edit head ${head.slice(0, 12)} where targeted class(es) (${neededDesc}) changed`,
     };
   }
   if (typeof rt.product_patch_id !== 'string' || !rt.product_patch_id.trim()) {
@@ -699,40 +717,62 @@ function checkRuledEditsCapClear(
         reason: `branch ${summary.branch} has no receipt bound to ${head.slice(0, 12)} proving the required targeted review (${neededDesc})`,
       };
     }
-    if (receiptFromBody.product_patch_id && rt.product_patch_id !== receiptFromBody.product_patch_id) {
+    if (receiptFromBody.carry && typeof receiptFromBody.carry.from === 'string' && receiptFromBody.carry.from.toLowerCase() !== head) {
+      return {
+        cleared: false,
+        reason: `branch ${summary.branch} receipt at ${head.slice(0, 12)} was carried from ${receiptFromBody.carry.from.slice(0, 12)}, not written after a fresh targeted review on ${head.slice(0, 12)} (${neededDesc})`,
+      };
+    }
+    if (typeof receiptFromBody.product_patch_id !== 'string' || !receiptFromBody.product_patch_id.trim()) {
+      return {
+        cleared: false,
+        reason: `branch ${summary.branch} receipt at ${head.slice(0, 12)} lacks product_patch_id; fail closed`,
+      };
+    }
+    if (rt.product_patch_id !== receiptFromBody.product_patch_id) {
       return {
         cleared: false,
         reason: `branch ${summary.branch} receipt review_targeted.product_patch_id does not match receipt.product_patch_id at ${head.slice(0, 12)}`,
       };
     }
-    if (baseRef) {
-      const rules = productRules(cwd, disp.base, []);
-      const livePatch = productPatchAgainstBase(cwd, rules, baseRef, head);
-      if (typeof livePatch === 'string') {
-        const liveNorm = livePatch || 'none';
-        if (!receiptFromBody.pregate && liveNorm !== rt.product_patch_id) {
-          return {
-            cleared: false,
-            reason: `branch ${summary.branch} receipt review_targeted.product_patch_id (${rt.product_patch_id.slice(0, 12)}) does not match live product patch at ${head.slice(0, 12)} (${liveNorm.slice(0, 12)})`,
-          };
-        }
-        if (receiptFromBody.pregate && liveNorm !== rt.product_patch_id) {
-          const reviewedPatch = productPatchAgainstBase(cwd, rules, baseRef, disp.reviewed.head);
-          if (typeof reviewedPatch === 'string' && (reviewedPatch || 'none') === rt.product_patch_id && liveNorm !== (reviewedPatch || 'none')) {
-            return {
-              cleared: false,
-              reason: `branch ${summary.branch} receipt review_targeted.product_patch_id (${rt.product_patch_id.slice(0, 12)}) matches stale pre-edit head ${disp.reviewed.head.slice(0, 12)}, not ${head.slice(0, 12)}`,
-            };
+    const livePatch = productPatchAgainstBase(cwd, productRules(cwd, disp.base, []), baseRef, head);
+    if (typeof livePatch !== 'string') {
+      return {
+        cleared: false,
+        reason: `branch ${summary.branch} live product_patch_id at ${head.slice(0, 12)} could not be computed; fail closed`,
+      };
+    }
+    const liveNorm = livePatch || 'none';
+    if (liveNorm !== rt.product_patch_id) {
+      let matchedRegen = false;
+      if (receiptFromBody.pregate && tree) {
+        const candidates = [path.join(cwd, '.gstack', 'tmp', 'pregate.json'), pregateMirrorPath(tree, env)];
+        for (const pf of candidates) {
+          if (!fs.existsSync(pf)) continue;
+          const parsed = readPregateFile(pf);
+          if (!parsed.file || parsed.errors.length || parsed.file.tree.toLowerCase() !== tree) continue;
+          const regenPaths = verifiedOutputs(cwd, disp.base, pf);
+          if (!regenPaths.length) continue;
+          const regenPatch = productPatchAgainstBase(cwd, productRules(cwd, disp.base, regenPaths), baseRef, head);
+          if (typeof regenPatch === 'string' && (regenPatch || 'none') === rt.product_patch_id) {
+            matchedRegen = true;
+            break;
           }
         }
       }
-      const verdict = receiptTargetedAtHead(cwd, baseRef, receiptFromBody, head);
-      if (!verdict.ok) {
+      if (!matchedRegen) {
         return {
           cleared: false,
-          reason: `branch ${summary.branch} receipt at ${head.slice(0, 12)} fails targeted coverage (${verdict.message ?? verdict.line}); fail closed`,
+          reason: `branch ${summary.branch} receipt review_targeted.product_patch_id (${rt.product_patch_id.slice(0, 12)}) does not match live product patch at ${head.slice(0, 12)} (${liveNorm.slice(0, 12)})`,
         };
       }
+    }
+    const verdict = receiptTargetedAtHead(cwd, baseRef, receiptFromBody, head, env);
+    if (!verdict.ok) {
+      return {
+        cleared: false,
+        reason: `branch ${summary.branch} receipt at ${head.slice(0, 12)} fails targeted coverage (${verdict.message ?? verdict.line}); fail closed`,
+      };
     }
   }
   return { cleared: true };
@@ -1117,7 +1157,7 @@ export type CapStopCheck =
 export function unresolvedCapStopAt(
   cwd: string,
   env: Env,
-  opts: { branch?: string; head: string; tree?: string; body?: string; base?: string; reviewTargeted?: ReviewTargeted; productPatchId?: string; excluded?: ReadonlySet<string>; scoped?: readonly string[] },
+  opts: { branch?: string; head: string; tree?: string; body?: string; base?: string; reviewTargeted?: ReviewTargeted; targetedReadHead?: string; productPatchId?: string; excluded?: ReadonlySet<string>; scoped?: readonly string[] },
 ): CapStopCheck {
   const head = opts.head.toLowerCase();
   const tree = (opts.tree ?? git(cwd, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`]) ?? '').toLowerCase();
@@ -1156,7 +1196,8 @@ export function unresolvedCapStopAt(
       const allStopBlockersDispositioned = stopRealBlockers.length > 0 && openFromStop.length === 0
         && summary.unresolved_blockers.length === 0 && !summary.revision.dirty
         && summary.records.some(r => r.head === head && (!tree || r.tree === tree) && (r.status === 'clean' || r.status === 'issues_found'));
-      if ((latestStop.source === 'cap-refusal' || (stopHadLegacyPlaceholder && summary.rounds >= summary.cap)) && !summary.evidence.valid && !allStopBlockersDispositioned) {
+      const exactEvidenceValid = summary.evidence.valid && summary.evidence.head.toLowerCase() === head;
+      if ((latestStop.source === 'cap-refusal' || (stopHadLegacyPlaceholder && summary.rounds >= summary.cap)) && !exactEvidenceValid && !allStopBlockersDispositioned) {
         const ruledClear = checkRuledEditsCapClear(cwd, env, summary, head, tree, opts);
         if (!ruledClear.cleared) {
           return {
@@ -1201,7 +1242,7 @@ export function unresolvedCapStopAt(
       const hasRuled = (current?.ruled_notes?.length ?? 0) > 0 || getRuled().some(n => isAncestor(cwd, n.head, head));
       const hasCleanReceiptAtHead = current && current.head.toLowerCase() === head
         && (current.review_loop?.blocking_found ?? 0) === 0 && current.run !== stopAtHead.run;
-      if (!hasRuled && !hasCleanReceiptAtHead && (!summary || !summary.evidence.valid)) {
+      if (!hasRuled && !hasCleanReceiptAtHead && (!summary || !summary.evidence.valid || summary.evidence.head.toLowerCase() !== head)) {
         return {
           blocked: true,
           reason: `PR body carries an unresolved stop record at ${head.slice(0, 12)} (run=${stopAtHead.run ?? 'unknown'}, blocking_found=${stopAtHead.review_loop?.blocking_found})`,

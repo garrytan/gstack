@@ -2293,12 +2293,15 @@ head carries a verified owner `edit:<path>` ruling, `gstack-review-plan` and
 `gstack-review-dispatch` allow that non-round `targeted` pass (never a third full
 round), and `gstack-ship-receipt write`/`verify` clear the cap-refusal stop once
 any required targeted review on HEAD (bound to HEAD's `product_patch_id`) passes.
-When none of the ruled edits carries a targeted class or docs claim, no new
-targeted read is needed for those edits (any prior targeted record read at
-`--range-base` carries with the rulings, and `gstack-ship-receipt write` prints
-`TARGETED_RULED:` and lists the rulings in `review_targeted.ruled_edits`); any
-unruled blocker, unruled edit path, missing required targeted read, dirty tree,
-or third full round remains fail-closed.
+Review stages bound to the prior reviewed tree carry across verified owner-ruled
+edits (`mode=ruled_edits`) while still requiring a fresh HEAD targeted stage when
+ruled edits touch a targeted class (or a docs claim on a PR with targeted classes).
+When none of the ruled edits touches a targeted class (nor a docs claim on a PR
+with targeted classes), no new targeted read is needed for those edits (any prior
+targeted record read at `--range-base` carries with the rulings, and
+`gstack-ship-receipt write` prints `TARGETED_RULED:` and lists the rulings in
+`review_targeted.ruled_edits`); any unruled blocker, unruled edit path, missing
+required targeted read, dirty tree, or third full round remains fail-closed.
 
 <a id="security-findings-stay-private"></a>
 **Security findings stay private (GST-3076).** A PR body keeps every earlier

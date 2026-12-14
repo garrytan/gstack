@@ -65,7 +65,7 @@ import {
 import { checkDocsCaps, docsCapLine, docsExceptionLine, parseReceiptDocs } from '../lib/ship-receipt-docs';
 import { absorbedByBase, comparePath, contextPacket, PACKET_SECTION_CAP, readScopedReview, touchedPaths } from '../lib/ship-patch';
 import { planRecheck, recheckPacket } from '../crew/lib/ship-recheck';
-import { baseMovedSince, carryExcludeBinds, deeper, depthBelow, exceptionProblems, parseReviewTargeted, plainDocsSince, platformReceiptDepth, ruledEditsSince, receiptExclude, receiptExcludeFallback, receiptReviewAtHead, receiptTargetedAtHead, targetedClassesSince, writeExcludeBinds } from '../lib/ship-receipt-depth';
+import { baseMovedSince, carryExcludeBinds, deeper, depthBelow, exceptionProblems, hasDocsClaimSince, parseReviewTargeted, plainDocsSince, platformReceiptDepth, ruledEditsSince, receiptExclude, receiptExcludeFallback, receiptReviewAtHead, receiptTargetedAtHead, targetedClassesSince, writeExcludeBinds } from '../lib/ship-receipt-depth';
 import { builtVerifiedAfterReviewHint } from '../lib/review-built';
 import { RISK_CLASSES, type RiskClass } from '../lib/review-risk';
 import { checkReceiptProse, proseLine } from '../lib/ship-receipt-prose';
@@ -468,8 +468,16 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   const moved = new Map<string, ReturnType<typeof baseMovedSince>>();
   const movedSince = (read: string) => { if (!moved.has(read)) moved.set(read, baseMovedSince(repoRoot, read, headSha ?? head, base, scoped?.ok ? scoped.review.paths : [])); return moved.get(read)!; };
   const carriedSince = (read: string) => movedSince(read)?.carried ?? [];
+  let rawTargetedHead: string | undefined;
   if (flag(rest, '--review-targeted') !== undefined) {
-    try { const excl = review.exclude.state === 'active' ? review.exclude.excluded : undefined; targeted = parseReviewTargeted(jsonArg(flag(rest, '--review-targeted')), product.product_patch_id ?? 'none', read => reviewedProduct(repoRoot, base, read, pregateFile).product_patch_id, read => targetedClassesSince(repoRoot, read, headSha ?? head, base, excl, carriedSince(read)), (read, skip = []) => plainDocsSince(repoRoot, read, headSha ?? head, base, [...carriedSince(read), ...(excl ?? []), ...skip]), read => spawnSync('git', ['merge-base', '--is-ancestor', read, headSha ?? head], { cwd: repoRoot, timeout: 30_000 }).status === 0, read => ruledEditsSince(repoRoot, read, headSha ?? head, base, carriedSince(read), excl)); } catch (e: any) { targeted = { ok: false, message: `--review-targeted: ${e.message}` }; }
+    try {
+      const rawTargeted = jsonArg(flag(rest, '--review-targeted'));
+      if (rawTargeted && typeof rawTargeted === 'object' && !Array.isArray(rawTargeted) && typeof (rawTargeted as Record<string, unknown>).head === 'string') {
+        rawTargetedHead = (rawTargeted as Record<string, unknown>).head as string;
+      }
+      const excl = review.exclude.state === 'active' ? review.exclude.excluded : undefined;
+      targeted = parseReviewTargeted(rawTargeted, product.product_patch_id ?? 'none', read => reviewedProduct(repoRoot, base, read, pregateFile).product_patch_id, read => targetedClassesSince(repoRoot, read, headSha ?? head, base, excl, carriedSince(read)), (read, skip = []) => plainDocsSince(repoRoot, read, headSha ?? head, base, [...carriedSince(read), ...(excl ?? []), ...skip]), read => spawnSync('git', ['merge-base', '--is-ancestor', read, headSha ?? head], { cwd: repoRoot, timeout: 30_000 }).status === 0, read => ruledEditsSince(repoRoot, read, headSha ?? head, base, carriedSince(read), excl), { currentHead: headSha ?? head, docsClaimSince: read => hasDocsClaimSince(repoRoot, read, headSha ?? head, base, carriedSince(read), excl) });
+    } catch (e: any) { targeted = { ok: false, message: `--review-targeted: ${e.message}` }; }
   }
   if (targeted && !targeted.ok) {
     const read = [...moved.keys()][0];
@@ -558,6 +566,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       body: bodyText,
       base,
       reviewTargeted: targeted?.ok ? targeted.targeted : undefined,
+      targetedReadHead: rawTargetedHead,
       productPatchId: product.product_patch_id ?? 'none',
       excluded: review.exclude.state === 'active' ? review.exclude.excluded : undefined,
       scoped: scoped?.ok ? scoped.review.paths : undefined,
@@ -572,7 +581,8 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     const headTreeSha = product.head_tree ?? git(['rev-parse', '--verify', '--quiet', `${headSha ?? head}^{tree}`], repoRoot)?.trim() ?? null;
     const headTree = headTreeSha ? `${headTreeSha} ${fs.realpathSync(repoRoot)}` : null;
     const scopedPaths = scoped?.ok ? scoped.review.paths : undefined;
-    const stageCarry = stageTreeCarry({ workdir: repoRoot, base, head: at, scoped: scopedPaths });
+    const targetedFreshAtHead = Boolean(targeted?.ok && targeted.targeted.status === 'done' && (!rawTargetedHead || rawTargetedHead.toLowerCase() === at.toLowerCase()) && (!targeted.targeted.read || targeted.targeted.read.toLowerCase() === at.toLowerCase()));
+    const stageCarry = stageTreeCarry({ workdir: repoRoot, base, head: at, scoped: scopedPaths, targetedAtHead: targetedFreshAtHead });
     if (stagesArg !== undefined) {
       const parsedStages = jsonArg(stagesArg) as ReviewStagesReport;
       const check = validateStagesForReceipt({ stages: parsedStages, expectedTree: headTree, workdirClean, carry: stageCarry });
@@ -601,7 +611,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
           return EXIT.refused;
         }
       }
-      const evaluated = evaluateReviewStages({ ledger: ledgerPath, manifest: m, workdir: repoRoot, currentTree: headTree, workdirClean, carryCheck: checkStageTreeCarry, base, head: at, scoped: scopedPaths });
+      const evaluated = evaluateReviewStages({ ledger: ledgerPath, manifest: m, workdir: repoRoot, currentTree: headTree, workdirClean, carryCheck: stageCarry.checkCarry, base, head: at, scoped: scopedPaths, targetedAtHead: targetedFreshAtHead });
       const check = validateStagesForReceipt({ stages: evaluated, expectedTree: headTree, workdirClean, carry: stageCarry });
       if (!check.ok) {
         process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', check.code, `${check.message}; nothing written`) + '\n');
@@ -1490,6 +1500,8 @@ function cmdCarry(rest: string[], json: boolean): number {
   if (renderMode(visibility, false) !== 'full') return refused('RECEIPT_CARRY_REFUSED', `the carried receipt or the body's runs block holds ${leaks.join(', ')} from an earlier write, and the repository's visibility is ${visibility}, not private: a PR body is public, so take it out of the runs block entry, or run /gstack-ship on ${head.slice(0, 12)} for a fresh receipt`);
   const targetedVerdict = receiptTargetedAtHead(repoRoot, baseRef, carried, head);
   if (!targetedVerdict.ok) return refused('RECEIPT_CARRY_REFUSED', `${targetedVerdict.line}: ${targetedVerdict.message}, so the queue refuses it too (#3859); run /gstack-ship on ${head.slice(0, 12)}`);
+  const carryCapStop = unresolvedCapStopAt(repoRoot, process.env, { head, tree: headTree, body: newBody, base });
+  if (carryCapStop.blocked) return refused('RECEIPT_CARRY_REFUSED', `${carryCapStop.reason}; run /gstack-ship on ${head.slice(0, 12)}`);
   const line = receiptSummaryLine(carried);
   if (scopedDryRun) return refused('RECEIPT_CARRY_SCOPED_REVIEW', scopedDryRun);
   if (rest.includes('--dry-run')) {

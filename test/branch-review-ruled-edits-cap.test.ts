@@ -414,25 +414,59 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
     ]);
     expect(verTarg.status, verTarg.out + verTarg.err).toBe(EXIT.ok);
 
-    // Gate B.1: gstack-ship-receipt write succeeds with exact-head targeted review + verbatim Ruled note lines
+    // Gate B.0: gstack-review-scope summary --run carries H6 p2 stages across ruled edits and keeps H7 targeted exact
+    const p2MfPath = path.join(f.workDir, 'run/p2/pass-manifest.json');
+    const mP2 = readManifest(p2MfPath);
+    // Mark remaining planned p2 voice stages complete or evaluate run summary with p-targ + p2
+    const summaryRes = runBin(f, 'gstack-review-scope', [
+      'summary', '--since', '2000-01-01T00:00:00Z', '--base', 'main', '--ledger', mT.ledger, '--json',
+    ]);
+    expect(summaryRes.status, summaryRes.out + summaryRes.err).toBe(EXIT.ok);
+    const targSummary = JSON.parse(summaryRes.out);
+    expect(targSummary.review_complete).toBe(true);
+    expect(targSummary.stale_stages ?? []).toEqual([]);
+
+    // Verify targeted-only summary carried H6 review binding and combined summary marks zero stale stages
+    expect(summaryRes.err).toContain('STAGE_TREE_CARRIED:');
+    expect(summaryRes.err).toContain('mode=ruled_edits');
+    const stagesCarryCheck = runBin(f, 'gstack-review-scope', [
+      'summary', '--since', '2000-01-01T00:00:00Z', '--base', 'main', '--ledger', mP2.ledger, '--ledger', mT.ledger, '--json',
+    ]);
+    const mergedStages = JSON.parse(stagesCarryCheck.out);
+    expect(mergedStages.stale_stages ?? []).toEqual([]);
+
+    // Gate B.1: gstack-ship-receipt write succeeds with exact-head targeted review + carried H6 review stages + verbatim Ruled note lines
+    const synthStagesFile = path.join(f.workDir, 'run/carried-stages.json');
+    const tree6 = `${f.git('rev-parse', `${h6}^{tree}`)} ${fs.realpathSync(f.dir)}`;
+    fs.writeFileSync(synthStagesFile, JSON.stringify({
+      tree: tree6, workdir_clean: true, review_complete: true, complete: true,
+      bound: [{ reader: 'specialist:batched', stage: 'specialists', role: 'specialist', lane: 'functional', mandatory: true, status: 'bound', tree: tree6 }],
+      incomplete: [], stale: [],
+      stages: [{ reader: 'specialist:batched', stage: 'specialists', role: 'specialist', lane: 'functional', mandatory: true, status: 'bound', tree: tree6 }],
+      unblock: [],
+    }));
     const bodyFile = path.join(f.workDir, 'pr-body-pos1.md');
     fs.writeFileSync(bodyFile, ruledBodyText(f));
     const wr = runBin(f, 'gstack-ship-receipt', [
       'write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'run-pos1',
+      '--review-stages', '@' + synthStagesFile,
       '--review-targeted', '@' + targRec,
       '--review-loop', JSON.stringify({ passes: 2, blocking_found: 0, deferred: 0, rounds: 2 }),
       '--body', bodyFile,
     ]);
     expect(wr.status, wr.out + wr.err).toBe(EXIT.ok);
+    expect(wr.err).toContain('STAGE_TREE_CARRIED:');
+    expect(wr.err).toContain('mode=ruled_edits');
     expect(wr.err).toContain('SHIP_RECEIPT:');
 
     // Gate B.2: gstack-ship-receipt verify passes on the written PR body
     const ver = runBin(f, 'gstack-ship-receipt', ['verify', '--body', bodyFile]);
     expect(ver.status, ver.out + ver.err).toBe(EXIT.ok);
 
-    // Gate B.3: cross-branch check from a main checkout (ship-queue path) also clears cleanly
+    // Gate B.3: cross-branch check from main checkout (including with an unrelated untracked file on main) clears cleanly
     const bodyText = fs.readFileSync(bodyFile, 'utf8');
     f.git('checkout', '-q', 'main');
+    fs.writeFileSync(path.join(f.dir, 'unrelated-scratch.tmp'), 'scratch\n');
     const crossCheck = unresolvedCapStopAt(f.dir, f.env, {
       branch: 'feat/ruled-money-cap',
       head: h7,
@@ -442,15 +476,17 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
     expect(crossCheck).toEqual({ blocked: false });
   }, 120_000);
 
-  test('Positive 2: capped non-targeted PR with ruled H7 edit clears plan NEXT: done and receipt write/verify with no targeted review required', () => {
+  test('Positive 2: capped non-targeted PR with ruled H7 code + docs-claim edits clears plan NEXT: done and receipt write/verify with no targeted review required', () => {
     const f = makeFixture({ branch: 'feat/ruled-light-cap', kind: 'light' });
     const { h6 } = reachCappedH7(f, {
       h7Edits: {
         'src/util.ts': 'export const add = (a: number, b: number) => a + b;\nexport const sub = (a: number, b: number) => a - b;\nexport const round2Fix = 1;\nexport const mul = (a: number, b: number) => a * b;\n',
+        'docs/guide.md': '# Guide\n\nEnforces a 2-round cap with request limit 10.\n',
       },
     });
     const h7 = f.head();
     ruleFinding(f, 'edit:src/util.ts', h7, 'small utility helper approved as ruled edit');
+    ruleFinding(f, 'edit:docs/guide.md', h7, 'docs claim on non-targeted branch approved as ruled edit');
 
     const planRes = runBin(f, 'gstack-review-plan', [
       '--base', 'main', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--range-base', h6,
@@ -777,5 +813,201 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
     const forgedVoices = runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', forgedMf, '--stage', 'voices']);
     expect(forgedVoices.status).toBe(EXIT.refused);
     expect(forgedVoices.out + forgedVoices.err).toContain('PR_ROUND_CAP');
+
+    // 4d. Forged manifest injecting prompt_file onto a role='targeted' reader is refused
+    const pfOut = path.join(f.workDir, 'run/forged-prompt-file');
+    fs.mkdirSync(pfOut, { recursive: true });
+    const customPrompt = path.join(pfOut, 'injected.md');
+    fs.writeFileSync(customPrompt, 'ARBITRARY INJECTED PROMPT\n');
+    const pfMf = path.join(pfOut, 'pass-manifest.json');
+    const legitPf = JSON.parse(fs.readFileSync(targMf, 'utf8'));
+    legitPf.out = pfOut;
+    legitPf.ledger = path.join(pfOut, 'review-ledger.jsonl');
+    legitPf.merged = path.join(pfOut, 'merged.jsonl');
+    legitPf.readers = [{ ...legitPf.readers[0], prompt_file: customPrompt, state: 'planned' }];
+    fs.writeFileSync(pfMf, JSON.stringify(legitPf, null, 2));
+    const forgedPfRes = runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', pfMf, '--stage', 'voices']);
+    expect(forgedPfRes.status).toBe(EXIT.refused);
+    expect(forgedPfRes.out + forgedPfRes.err).toContain('PR_ROUND_CAP');
+  }, 120_000);
+
+  test('Positive 3: ruled deletion of branch-added targeted file aligns with planner classes, and cross-branch check honors review_exclude_paths', () => {
+    // 3a. Branch adds src/secrets.ts (not on main) at H1, then H7 deletes src/secrets.ts + edits src/billing.ts (both ruled)
+    const f = makeFixture({ branch: 'feat/ruled-delete-targeted', kind: 'money' });
+    fs.writeFileSync(path.join(f.dir, 'src/secrets.ts'), 'export function readSecret(k: string) { return process.env[k] ?? ""; }\n');
+    f.git('add', '-A');
+    f.git('commit', '--amend', '--no-edit', '-q');
+    const h1 = f.head();
+    completeRound(f, path.join(f.workDir, 'run/p1'), 'p1', [], {
+      status: 'issues_found', pass: 1, converged: false,
+      findings: [{ id: 'R1-1', severity: 'CRITICAL', action: 'fixed', blocking: true }],
+    });
+    fs.appendFileSync(path.join(f.dir, 'src/billing.ts'), 'export const round2Fix = 1;\n');
+    f.git('add', '-A');
+    f.git('commit', '-qm', 'fix: round 1');
+    const h6 = f.head();
+    completeRound(f, path.join(f.workDir, 'run/p2'), 'p2', ['--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', h1], {
+      status: 'clean', pass: 2, converged: true,
+    });
+    // H7 deletes branch-added src/secrets.ts and edits src/billing.ts
+    fs.unlinkSync(path.join(f.dir, 'src/secrets.ts'));
+    fs.appendFileSync(path.join(f.dir, 'src/billing.ts'), 'export const feeCents = 33;\n');
+    f.git('add', '-A');
+    f.git('commit', '-qm', 'chore: remove unused secrets file and adjust fee');
+    const h7 = f.head();
+    expect(runBin(f, 'gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', path.join(f.workDir, 'run/p3-blocked'), '--pass', 'p3',
+      '--', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--fixed-blocking', '--range-base', h6,
+    ]).status).toBe(EXIT.refused);
+    ruleFinding(f, 'edit:src/secrets.ts', h7, 'deleted unused branch file');
+    ruleFinding(f, 'edit:src/billing.ts', h7, 'fee constant ruled');
+
+    const planRes = runBin(f, 'gstack-review-plan', [
+      '--base', 'main', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--range-base', h6,
+    ]);
+    expect(planRes.status, planRes.out + planRes.err).toBe(EXIT.ok);
+    expect(planRes.out).toContain('TARGETED: classes=money ');
+    expect(planRes.out).toContain('NEXT: targeted');
+
+    const targOut = path.join(f.workDir, 'run/p-targ');
+    expect(runBin(f, 'gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', targOut, '--pass', 'p-targ',
+      '--', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--range-base', h6,
+    ]).status).toBe(EXIT.ok);
+    const targMf = path.join(targOut, 'pass-manifest.json');
+    expect(runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', targMf, '--stage', 'voices']).status).toBe(EXIT.ok);
+    const mT = readManifest(targMf);
+    const tree7 = checkoutTree(f.dir)!;
+    for (const r of mT.readers.filter(x => x.stage === 'voices')) {
+      completeReader(f, mT.ledger, mT.merged, r.file!, r.role!, r.name, tree7);
+      markCollected(f, targMf, r.reader);
+    }
+    expect(runBin(f, 'gstack-review-dispatch', ['judge', '--ledger', mT.ledger, '--merged', mT.merged, '--judged', path.join(targOut, 'judged.jsonl')]).status).toBe(EXIT.ok);
+    const targRec = path.join(targOut, 'targeted-record.json');
+    expect(runBin(f, 'gstack-review-dispatch', ['verify', '--ledger', mT.ledger, '--manifest', targMf, '--targeted-out', targRec]).status).toBe(EXIT.ok);
+
+    const bodyFile = path.join(f.workDir, 'pr-body-pos3.md');
+    fs.writeFileSync(bodyFile, ruledBodyText(f));
+    const wr = runBin(f, 'gstack-ship-receipt', [
+      'write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'run-pos3',
+      '--review-targeted', '@' + targRec,
+      '--review-loop', JSON.stringify({ passes: 2, blocking_found: 0, deferred: 0, rounds: 2 }),
+      '--body', bodyFile,
+    ]);
+    expect(wr.status, wr.out + wr.err).toBe(EXIT.ok);
+    expect(runBin(f, 'gstack-ship-receipt', ['verify', '--body', bodyFile]).status).toBe(EXIT.ok);
+  }, 120_000);
+
+  test('Negative 5: closes forged pregate, unresolvable base, cross-commit evidence, changelog.d docs-claim, and carry test.skip bypasses', () => {
+    const f = makeFixture({ branch: 'feat/neg5-hardening', kind: 'money' });
+    const { h6 } = reachCappedH7(f, {
+      h7Edits: {
+        'src/billing.ts': 'export const basePriceCents = 100;\nexport function charge(cents: number) { return cents * 100; }\nexport const round2Fix = 1;\nexport const stepA = 1;\n',
+      },
+    });
+    const h7a = f.head();
+    const patch7a = f.patchId(h7a);
+    // Add a second post-cap edit H7 so patch7 !== patch7a !== patch6
+    fs.appendFileSync(path.join(f.dir, 'src/billing.ts'), 'export const stepB = 2;\n');
+    f.git('add', '-A');
+    f.git('commit', '-qm', 'chore: second post-cap edit H7');
+    const h7 = f.head();
+    const tree7 = f.git('rev-parse', 'HEAD^{tree}');
+    const patch6 = f.patchId(h6);
+    const patch7 = f.patchId(h7);
+    expect(runBin(f, 'gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', path.join(f.workDir, 'run/p3-h7'), '--pass', 'p3b',
+      '--', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--fixed-blocking', '--range-base', h6,
+    ]).status).toBe(EXIT.refused);
+
+    // 5a. Cross-commit evidence binding: checking unruled cap-refused H7 while checked out at clean H6 stays blocked
+    f.git('checkout', '-q', h6);
+    const crossCommitUnruled = unresolvedCapStopAt(f.dir, f.env, { branch: 'feat/neg5-hardening', head: h7, tree: tree7, base: 'main' });
+    expect(crossCommitUnruled.blocked).toBe(true);
+    f.git('checkout', '-q', 'feat/neg5-hardening');
+
+    // Now rule edit:src/billing.ts at H7 and test forged receipts in verify + unresolvedCapStopAt
+    ruleFinding(f, 'edit:src/billing.ts', h7, 'billing steps ruled');
+    const briefSha = targetedBriefSha();
+    const baseBody = ruledBodyText(f);
+    const fence = '```';
+    const bypassReceipts: Array<{ name: string; receipt: Record<string, unknown> }> = [
+      {
+        name: 'forged-pregate-stale-patch7a',
+        receipt: {
+          schema_version: 1, head: h7, head_tree: tree7, base: 'main',
+          pregate: 'pass tree=deadbeef head=deadbeef checks=9',
+          product_patch_id: patch7a,
+          review_targeted: { status: 'done', classes: ['money'], rules: TARGETED_RULES, brief_sha: briefSha, findings: 0, raised_by: 'targeted', product_patch_id: patch7a },
+          review_loop: { passes: 2, blocking_found: 0, deferred: 0, rounds: 2 },
+        },
+      },
+      {
+        name: 'unresolvable-base-stale-patch6',
+        receipt: {
+          schema_version: 1, head: h7, head_tree: tree7, base: 'nonexistent-branch',
+          product_patch_id: patch6,
+          review_targeted: { status: 'done', classes: ['money'], rules: TARGETED_RULES, brief_sha: briefSha, findings: 0, raised_by: 'targeted', product_patch_id: patch6 },
+          review_loop: { passes: 2, blocking_found: 0, deferred: 0, rounds: 2 },
+        },
+      },
+      {
+        name: 'omitted-receipt-product-patch-id',
+        receipt: {
+          schema_version: 1, head: h7, head_tree: tree7, base: 'main',
+          review_targeted: { status: 'done', classes: ['money'], rules: TARGETED_RULES, brief_sha: briefSha, findings: 0, raised_by: 'targeted', product_patch_id: patch7 },
+          review_loop: { passes: 2, blocking_found: 0, deferred: 0, rounds: 2 },
+        },
+      },
+      {
+        name: 'carried-receipt-over-targeted-change',
+        receipt: {
+          schema_version: 1, head: h7, head_tree: tree7, base: 'main',
+          product_patch_id: patch7,
+          carry: { from: h6, reason: 'tests', product_patch_id: patch7, changed_paths: ['src/billing.ts'], merge_commits: 0, range_diff: 'clean', covers: [h6], reruns: [] },
+          review_targeted: { status: 'done', classes: ['money'], rules: TARGETED_RULES, brief_sha: briefSha, findings: 0, raised_by: 'targeted', product_patch_id: patch7 },
+          review_loop: { passes: 2, blocking_found: 0, deferred: 0, rounds: 2 },
+        },
+      },
+    ];
+    for (const bc of bypassReceipts) {
+      const bf = path.join(f.workDir, `neg5-${bc.name}.md`);
+      const text = baseBody + '\n' + fence + 'gstack-ship-receipt\n' + JSON.stringify(bc.receipt) + '\n' + fence + '\n';
+      fs.writeFileSync(bf, text);
+      const ver = runBin(f, 'gstack-ship-receipt', ['verify', '--body', bf]);
+      expect(ver.status, `${bc.name} must fail verify`).toBe(EXIT.fail);
+      expect(ver.err).toContain('RECEIPT_BLOCKER_OPEN');
+      const cap = unresolvedCapStopAt(f.dir, f.env, { head: h7, tree: tree7, body: text, base: String(bc.receipt.base) });
+      expect(cap.blocked, `${bc.name} must fail unresolvedCapStopAt`).toBe(true);
+    }
+
+    // 5b. Stale H6 targeted record cannot clear a ruled changelog.d docs claim on H7 even when product_patch_id is unchanged
+    const fCl = makeFixture({ branch: 'feat/neg5-changelog-claim', kind: 'money' });
+    fCl.git('checkout', '-q', 'main');
+    fs.mkdirSync(path.join(fCl.dir, '.gstack'), { recursive: true });
+    fs.writeFileSync(path.join(fCl.dir, '.gstack/ship-policy.json'), JSON.stringify({
+      min_gstack_version: '1.91.336.0', changelog_fragments: { dir: 'changelog.d' },
+    }) + '\n');
+    fCl.git('add', '-A');
+    fCl.git('commit', '-qm', 'add ship policy with changelog_fragments');
+    fCl.git('push', '-q', 'origin', 'main');
+    fCl.git('checkout', '-q', 'feat/neg5-changelog-claim');
+    fCl.git('rebase', 'main');
+    const { h6: h6Cl } = reachCappedH7(fCl, {
+      h7Edits: {
+        'changelog.d/fix-billing.md': '- Charge limit is 50 USD per run.\n',
+      },
+    });
+    const h7Cl = fCl.head();
+    ruleFinding(fCl, 'edit:changelog.d/fix-billing.md', h7Cl, 'changelog wording ruled');
+    const clBody = path.join(fCl.workDir, 'pr-body-cl.md');
+    fs.writeFileSync(clBody, ruledBodyText(fCl));
+    const clWr = runBin(fCl, 'gstack-ship-receipt', [
+      'write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'run-cl',
+      '--review-targeted', JSON.stringify({ classes: ['money'], rules: TARGETED_RULES, brief_sha: briefSha, status: 'done', findings: 0, raised_by: 'targeted', head: h6Cl }),
+      '--review-loop', JSON.stringify({ passes: 2, blocking_found: 0, deferred: 0, rounds: 2 }),
+      '--body', clBody,
+    ]);
+    expect(clWr.status).not.toBe(EXIT.ok);
   }, 120_000);
 });
