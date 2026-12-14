@@ -875,8 +875,8 @@ describe('Control 6: fail-closed edge cases (policy context, clean-marker refusa
     expect(renderedBrief).not.toContain('documentation accuracy');
   }, 30_000);
 
-  test('planCyberRetry on a docs_only outside-voice skips the identical read-only OpenAI retry step', () => {
-    const mkManifest = (): Manifest => ({
+  test('planCyberRetry on a docs_only outside-voice routes cross-provider to Opus 5.5 without resending identical same-provider prompts or selecting Astra', () => {
+    const mkManifest = (modelId = 'openai/gpt-6.2-sol'): Manifest => ({
       version: 1,
       pass: 'p1',
       base: 'main',
@@ -891,29 +891,40 @@ describe('Control 6: fail-closed edge cases (policy context, clean-marker refusa
       next: 'review',
       plan_lines: [],
       readers: [{
-        reader: 'outside-voice/gpt-6.3-astra',
+        reader: 'outside-voice',
         role: 'outside-voice',
-        name: 'gpt-6.3-astra',
         stage: 'voices',
-        title: 'ship p1 outside-voice/gpt-6.3-astra',
+        title: 'ship p1 outside-voice',
         state: 'failed',
         diff_base: SHA,
         docs_only: true,
-        model: { model_id: 'openai/gpt-6.3-astra', reasoning_mode: 'high' },
+        model: { model_id: modelId, reasoning_mode: 'high' },
       }],
     });
 
-    // When Google is NOT taken, docs_only skips gpt-6.3-astra-ro (read_only) and goes straight to gemini-4-carbon
+    // On an Anthropic lane, anthropic is taken so docs_only goes straight to gemini-4-carbon (never Astra).
     const m1 = mkManifest();
     const next1 = planCyberRetry(m1, m1.readers[0]!, ['anthropic']);
     expect(next1).not.toBeNull();
     expect(next1!.name).toBe('gemini-4-carbon');
+    expect(next1!.model?.model_id).toBe('google/gemini-4-carbon');
     expect(next1!.read_only).toBeUndefined();
 
-    // When Google IS taken (e.g., Gemini lane), docs_only skips gpt-6.3-astra-ro and returns null instead of resending the identical brief
+    // On a Google lane after an OpenAI refusal, docs_only routes cross-provider to Opus 5.5 without read_only mutation.
+    const mGoogle = mkManifest('openai/gpt-6.2-sol');
+    const nextGoogle = planCyberRetry(mGoogle, mGoogle.readers[0]!, ['google']);
+    expect(nextGoogle).not.toBeNull();
+    expect(nextGoogle!.name).toBe('opus-read-only');
+    expect(nextGoogle!.model?.model_id).toBe('anthropic/claude-opus-5-5');
+    expect(nextGoogle!.read_only).toBeUndefined();
+
+    // If Opus itself refused a docs_only brief on a Google lane, never resend the identical prompt to Opus or fall back to Astra.
+    const mSame = mkManifest('anthropic/claude-opus-5-5');
+    expect(planCyberRetry(mSame, mSame.readers[0]!, ['google'])).toBeNull();
+
+    // When both Google and Anthropic are taken, docs_only returns null (never silently falls back to Astra).
     const m2 = mkManifest();
-    const next2 = planCyberRetry(m2, m2.readers[0]!, ['google', 'anthropic']);
-    expect(next2).toBeNull();
+    expect(planCyberRetry(m2, m2.readers[0]!, ['google', 'anthropic'])).toBeNull();
   });
 
   test('clean review mentioning cyber_policy/content_policy code is accepted cleanly, and incompatible validates manifest state before writing ledger', () => {

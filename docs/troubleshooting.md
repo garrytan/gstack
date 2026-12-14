@@ -2244,15 +2244,16 @@ cyber_policy: ...`). It is not an auth, quota or model problem, and sending the
 same brief to another OpenAI model gets the same answer: GPT-6.1 Sol and GPT-6
 Astra both refused the same two briefs in the 2026-11-13 test.
 
-**Fix.** Rerun the review once on GPT-6 Astra with the brief reworded as a
+**Fix.** Rerun the review once on Claude Opus 5.5 with the brief reworded as a
 read-only correctness review (no attacker role-play, no exploit code or
 reproductions; each defect as file:line, the condition under which the code
 returns the wrong answer, and the smallest fix), or on Gemini 4 Carbon with the
-brief unchanged. Capy's /gstack-ship does both by itself: the pass prints
-`RETRY: reader=outside-voice/astra-read-only ...`, then
-`RETRY: reader=outside-voice/gemini-4-carbon ...` if Astra refuses too. A
+brief unchanged — never silently falling back to GPT Astra. Capy's /gstack-ship
+does both by itself: the pass prints
+`RETRY: reader=outside-voice/opus-read-only ...`, then
+`RETRY: reader=outside-voice/gemini-4-carbon ...` if Opus refuses too. A
 retry whose model family is already the lane's or the native reviewer's (an
-OpenAI or Google lane, say) is skipped, because Step 11 refuses an outside
+Anthropic or Google lane, say) is skipped, because Step 11 refuses an outside
 voice of either family. Other
 hosts' outside voices (the Codex CLI, the api runner) only report this reason;
 rerun them by hand. When every attempt is refused, `RETRY: exhausted` and the

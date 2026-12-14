@@ -56,7 +56,7 @@ export interface PassReader {
   attempt?: number; superseded_by?: string;
   /** Number of single-stage resume attempts recorded for this reader on the current tree (bounded by STAGE_RESUME_MAX_ATTEMPTS). */
   resume_attempts?: number;
-  /** An outside voice retried after a cyber_policy refusal (R95, planCyberRetry): the reader it retries, and whether it gets the read-only brief. */
+  /** An outside voice retried after a cyber_policy refusal (planCyberRetry): the reader it retries, and whether it gets the read-only brief. */
   retry_of?: string; read_only?: true;
   /** True when REVIEW_CLASS is docs with runtime_lines=0 and no security risk: outside-voice uses the hash-locked docs-verification prompt. */
   docs_only?: true;
@@ -356,28 +356,39 @@ function renderOneReader(m: Manifest, r: PassReader, stage: Stage, t: SectionTex
 }
 
 /**
- * R95 (2026-11-13): after OpenAI refuses the outside voice under cyber_policy, the brief goes once to the newest GPT Astra reworded as a
- * read-only correctness review, then once to Gemini 4 Carbon unchanged; never the same brief to another OpenAI model.
+ * After a provider refuses the outside voice under cyber_policy, retry once on the newest Claude Opus reworded as a
+ * read-only correctness review, then once on Gemini 4 Carbon unchanged — never silently falling back to GPT Astra
+ * or resending the same brief to another OpenAI model.
  */
 export const CYBER_RETRIES: ReadonlyArray<{ name: string; model: PassModel; read_only?: true }> = [
-  { name: 'astra-read-only', model: { model_id: `openai/${newestModel('astra')}`, reasoning_mode: 'high' }, read_only: true },
+  { name: 'opus-read-only', model: { model_id: `anthropic/${newestModel('opus')}`, reasoning_mode: 'high' }, read_only: true },
   { name: 'gemini-4-carbon', model: { model_id: 'google/gemini-4-carbon', reasoning_mode: 'high' } },
 ];
 
 /**
- * Plan the next R95 attempt after `refused`, which the refused reader then points at; null once the chain is spent. A step whose
- * model family is in `taken` (the lane's and the native voice's, from the pass's voice-models.json) is skipped, since Step 11 refuses
- * an outside voice of either family; with no step left the second-family read is missing.
+ * Plan the next bounded cyber_policy retry attempt after `refused`, which the refused reader then points at; null once the
+ * chain is spent. A step whose model family is in `taken` (the lane's and the native voice's, from the pass's voice-models.json)
+ * is skipped, since Step 11 refuses an outside voice of either family; on a `docs_only` brief, a read-only retry on the same
+ * (or unknown) provider is also skipped so an identical factual docs prompt is never resent. With no step left, the
+ * second-family read is missing (never silently falling back to GPT Astra).
  */
-export function planCyberRetry(m: Manifest, refused: PassReader, taken: ReadonlyArray<string> = []): PassReader | null {
+export function planCyberRetry(m: Manifest, refused: PassReader, taken: ReadonlyArray<string> = [], refusedModelId?: string): PassReader | null {
+  const takenFamilies = new Set(taken.map(t => t.split('/')[0]!.toLowerCase()));
+  const refusedProvider = (refusedModelId ?? refused.model?.model_id)?.split('/')[0]?.toLowerCase();
   const step = CYBER_RETRIES.slice(CYBER_RETRIES.findIndex(x => x.name === refused.name) + 1)
-    .find(x => !taken.includes(x.model.model_id.split('/')[0]!.toLowerCase()) && !(refused.docs_only && x.read_only));
+    .find(x => {
+      const provider = x.model.model_id.split('/')[0]!.toLowerCase();
+      if (takenFamilies.has(provider)) return false;
+      if (refused.docs_only && x.read_only && (!refusedProvider || refusedProvider === provider)) return false;
+      return true;
+    });
   if (!step || refused.role !== 'outside-voice') return null;
   const reader = readerKey('outside-voice', step.name);
   const existing = m.readers.find(x => x.reader === reader);
   if (existing) return existing.quarantined ? null : existing;
   const { file: _f, sha256: _s, bytes: _b, chunks: _c, findings_sha256: _fs, tree: _t, path: _p, output: _o, error: _e, state_at: _a, quarantined: _q, fetch_audit: _fa, attempt: _at, superseded_by: _sb, model: _m, cross_family: _cf, read_only: _ro, ...plan } = refused;
-  const next: PassReader = { ...plan, reader, name: step.name, title: `ship ${m.pass} ${reader}`, state: 'planned', model: { ...step.model }, retry_of: refused.reader, ...(step.read_only ? { read_only: true as const } : {}) };
+  const useReadOnly = Boolean(step.read_only && !refused.docs_only);
+  const next: PassReader = { ...plan, reader, name: step.name, title: `ship ${m.pass} ${reader}`, state: 'planned', model: { ...step.model }, retry_of: refused.reader, ...(useReadOnly ? { read_only: true as const } : {}) };
   refused.superseded_by = reader;
   m.readers.push(next);
   return next;
