@@ -210,7 +210,11 @@ caught on another crew's PRs.
    `(HEAD, HEAD^{tree}, wtree)` via `ROUND_RETRY` without consuming an extra
    round; a second failure or any subsequent commit counts the round toward the
    cap. Non-round steps (`done`, `targeted`, `--audit-only`, and Step 11
-   `voices` on the reviewed tree) do not consume a round. Unconsumed unmatched
+   `voices` on the reviewed tree — including resuming a shared Step 9 + Step 11
+   manifest whose Step 9 finished cleanly on the exact same unchanged tree) do
+   not consume a round. Post-fix Step 9 `review-log` rows whose `review_binding.start_wtree`
+   matches a round's dispatched tree and pass number reconcile onto that same
+   round instead of double-counting it as two rounds. Unconsumed unmatched
    `.review-starts/<token>.json` files fail closed (`AMBIGUOUS_REVIEW_START`,
    `UNCONSUMED_STARTS`) on new dispatches and unrelated manifests while allowing
    only the original matching pass manifest to resume (standalone read-only
@@ -1540,7 +1544,9 @@ ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
    incomplete stage on the exact unchanged clean tree preserves bound stages
    without consuming an extra round only for an admitted unfinalized round at
    `HEAD`, an admitted non-round `voices_only` pass on a `HEAD` with a Step 9 round and
-   no completed voice pass, or a
+   no completed voice pass, pending Step 11 `voices` continuation on an admitted
+   shared Step 9 + Step 11 manifest whose Step 9 finished cleanly on the exact same
+   unchanged tree, or a
    `targeted` manifest with no same-head `cap-refusal` stop. Any finalized round
    or other unadmitted manifest at `2/2` refuses before mutating the pass ledger
    or manifest with `PR_ROUND_CAP`, and an unrelated manifest while an
@@ -1549,7 +1555,7 @@ ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
 
 ## Where this is enforced
 
-- `lib/branch-review-rounds.ts`, `lib/branch-review-starts.ts`: durable per-branch two-round ledger (`review-rounds/<branchKey>.json`), pre-dispatch hard cap (`PR_ROUND_CAP`), exact-revision evidence binding, unconsumed start fail-closed guard (`AMBIGUOUS_REVIEW_START`), and cap-stop blocker enforcement (`test/branch-review-rounds.test.ts`, `test/branch-review-round-history.test.ts`, `test/branch-review-stage-resume-cap.test.ts`).
+- `lib/branch-review-rounds.ts`, `lib/branch-review-starts.ts`: durable per-branch two-round ledger (`review-rounds/<branchKey>.json`), pre-dispatch hard cap (`PR_ROUND_CAP`), exact-revision evidence binding, unconsumed start fail-closed guard (`AMBIGUOUS_REVIEW_START`), and cap-stop blocker enforcement (`test/branch-review-rounds.test.ts`, `test/branch-review-round-history.test.ts`, `test/branch-review-stage-resume-cap.test.ts`, `test/branch-review-step11-and-reconcile.test.ts`).
 - `lib/review-brief.ts`, `lib/review-ledger.ts`, `lib/review-pass.ts`, `lib/review-stages.ts`, `lib/review-stages-validate.ts`, `lib/capy-review-pass.js`, `bin/gstack-review-dispatch`: [verbatim dispatch](#verbatim-dispatch), decoupled exact-tree stage tracking, single-stage resume (branch-cap gated), and fail-closed receipt stage validation (`test/review-dispatch.test.ts`, `test/review-pass*.test.ts`, `test/review-decoupled-light-reliability.test.ts`).
 - `lib/ship-parts.ts`, `bin/gstack-ship-parts`: the section text each /gstack-ship phase uses, returned once per run inside the phase program before it; `next --resend` sends an unreceived batch again (`test/ship-parts.test.ts`).
 

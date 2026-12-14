@@ -10,12 +10,12 @@
  *
  * Counts review rounds only (never token or dollar spend).
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { branchKey, type Env } from './approval-record';
 import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin-context';
-import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasVoiceRowAt, isInFlightPass1Start, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowOpenBlockers, writeLedgerFileJson, type BranchVoiceSlot, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
+import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasPendingManifestVoices, hasStartedManifestVoices, hasVoiceRowAt, isGateClassManifest, isInFlightPass1Start, isSelfDeadlockCapRefusal, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, passIdMatchesRowPass, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowOpenBlockers, writeLedgerFileJson, type BranchVoiceSlot, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
 export { MAX_INCOMPLETE_RETRIES, type UnconsumedReviewStart } from './branch-review-starts';
 import { gateKey, readGateDispositions, type GateDisposition } from './gate-dispositions';
 import { prReviewHistory, stopRowTime } from './pr-review-history';
@@ -82,7 +82,7 @@ export interface DispatchGateResult {
 export interface DispatchGateOptions {
   kind: 'plan' | 'pass' | 'stage' | 'render';
   out?: string; passId?: string; manifestPath?: string; stage?: string; role?: string;
-  voicesOnly?: boolean; auditOnly?: boolean; nextStep?: string;
+  voicesOnly?: boolean; auditOnly?: boolean; isResume?: boolean; nextStep?: string;
   pass?: number; last?: 'none' | 'full'; priorRounds?: number; priorFull?: number;
   blockingOpen?: boolean; branch?: string; summary?: BranchRoundSummary;
 }
@@ -233,28 +233,63 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
   }));
   const matchedIdx = new Set<number>();
   const dispatchedCommits = new Set<string>(), dispatchedTrees = new Set<string>();
-  for (const r of baseRecords) if (r.source === 'dispatch') { dispatchedCommits.add(r.head); dispatchedCommits.add(r.head.slice(0, 7)); if (r.tree) dispatchedTrees.add(r.tree); }
+  for (const r of baseRecords) if (r.source === 'dispatch') { dispatchedCommits.add(r.head); dispatchedCommits.add(r.head.slice(0, 7)); if (r.tree) dispatchedTrees.add(r.tree); if (r.wtree) dispatchedTrees.add(r.wtree); }
+  const expectedBranchId = createHash('sha256').update(rev.branch).digest('hex');
+  const extPrior = Math.max(0, ledger.external_prior_rounds ?? 0);
   for (const row of readShipReviewRows(reviewLogPath, { dispatchedCommits, dispatchedTrees })) {
     const rawCommit = typeof row.commit_full === 'string' && SHA40.test(row.commit_full) ? row.commit_full : String(row.commit ?? '');
     const { head: commitFull, tree } = resolveCommit(cwd, rawCommit, rev.tree);
     const wtree = typeof row.review_binding?.end_wtree === 'string' && SHA40.test(row.review_binding.end_wtree)
       ? row.review_binding.end_wtree.toLowerCase()
       : (typeof row.wtree === 'string' && SHA40.test(row.wtree) ? row.wtree.toLowerCase() : tree);
+    const startWtree = typeof row.review_binding?.start_wtree === 'string' && SHA40.test(row.review_binding.start_wtree)
+      ? row.review_binding.start_wtree.toLowerCase() : undefined;
+    const bindingState = typeof row.review_binding?.state === 'string' ? row.review_binding.state.trim().toLowerCase() : '';
+    const isChangedStart = !!startWtree && (bindingState === 'changed' || startWtree !== tree);
+    const rowBranchId = typeof row.review_binding?.branch_id === 'string' ? row.review_binding.branch_id.toLowerCase() : undefined;
+    const branchBindingOk = !rowBranchId || rowBranchId === expectedBranchId;
+    const isVoiceRow = row.skill !== 'review';
     const open = rowOpenBlockers(row);
     const status = classifyReviewLogRowStatus(row, open);
     const rowAt = typeof row.timestamp === 'string' ? row.timestamp : new Date().toISOString();
-    const passTag = typeof row.pass === 'number' ? `p${row.pass}` : undefined;
+    const rowAtMs = Date.parse(rowAt);
+    const rowPass = typeof row.pass === 'number' && Number.isInteger(row.pass) && row.pass > 0 ? row.pass : undefined;
+    const passTag = rowPass !== undefined ? `p${rowPass}` : undefined;
+    const eligibleAny = (r: BranchReviewRound, idx: number) =>
+      !matchedIdx.has(idx) && inspectDispatchRound(r).state !== 'incomplete_retryable';
+    const eligible = (r: BranchReviewRound, idx: number) =>
+      eligibleAny(r, idx) && Boolean(r.voices_only) === isVoiceRow;
 
-    let match = baseRecords.findIndex((r, idx) =>
-      !matchedIdx.has(idx) && r.head === commitFull && r.tree === tree
-      && (!passTag || !r.pass_id || r.pass_id === passTag)
-      && inspectDispatchRound(r).state !== 'incomplete_retryable',
-    );
-    if (match < 0) {
+    let match = -1;
+    if (!isChangedStart) {
       match = baseRecords.findIndex((r, idx) =>
-        !matchedIdx.has(idx) && r.tree === tree && r.source === 'dispatch'
-        && inspectDispatchRound(r).state !== 'incomplete_retryable',
+        eligible(r, idx) && r.head === commitFull && r.tree === tree
+        && (!startWtree || startWtree === r.tree || startWtree === r.wtree)
+        && passIdMatchesRowPass(r.pass_id, rowPass, extPrior),
       );
+      if (match < 0) {
+        match = baseRecords.findIndex((r, idx) =>
+          eligibleAny(r, idx) && r.head === commitFull && r.tree === tree
+          && (!startWtree || startWtree === r.tree || startWtree === r.wtree)
+          && passIdMatchesRowPass(r.pass_id, rowPass, extPrior),
+        );
+      }
+      if (match < 0) {
+        match = baseRecords.findIndex((r, idx) =>
+          eligibleAny(r, idx) && r.source === 'dispatch' && r.tree === tree
+          && (!startWtree || startWtree === r.tree || startWtree === r.wtree),
+        );
+      }
+    } else if (branchBindingOk && startWtree) {
+      const fitsStart = (r: BranchReviewRound, idx: number) => {
+        if (!eligible(r, idx) || r.source !== 'dispatch') return false;
+        if (r.tree !== startWtree && r.wtree !== startWtree) return false;
+        if (!passIdMatchesRowPass(r.pass_id, rowPass, extPrior)) return false;
+        const rStartMs = Date.parse(r.started_at);
+        return !Number.isFinite(rowAtMs) || !Number.isFinite(rStartMs) || rowAtMs >= rStartMs - 5_000;
+      };
+      match = baseRecords.findIndex((r, idx) => fitsStart(r, idx) && isAncestor(cwd, r.head, commitFull));
+      if (match < 0) match = baseRecords.findIndex((r, idx) => fitsStart(r, idx));
     }
 
     if (match >= 0) {
@@ -426,7 +461,7 @@ export function formatAmbiguousStartEscalation(summary: BranchRoundSummary, extr
   });
 }
 
-function checkManifestGate(cwd: string, summary: BranchRoundSummary, ledger: BranchRoundLedger, manifestPath: string, meta: ManifestStartMeta): DispatchGateResult {
+function checkManifestGate(cwd: string, summary: BranchRoundSummary, ledger: BranchRoundLedger, manifestPath: string, meta: ManifestStartMeta, opts: DispatchGateOptions): DispatchGateResult {
   const rev = summary.revision;
   const activeVoice = (ledger.voice_slots ?? []).find(v => v.head === rev.head && v.tree === rev.tree);
   if (summary.unconsumed_starts.length > 0) {
@@ -437,20 +472,36 @@ function checkManifestGate(cwd: string, summary: BranchRoundSummary, ledger: Bra
   const mfDir = path.dirname(manifestPath);
   const capRefusedHere = ledger.stops.some(s => s.source === 'cap-refusal' && s.head === rev.head && s.tree === rev.tree);
   const matched = ledger.rounds.find(r => r.head === rev.head && r.tree === rev.tree && matchesAdmittedOut(mfDir, r.out) && (!meta.out || matchesAdmittedOut(meta.out, r.out)) && ((meta.round_id && r.id === meta.round_id) || (!meta.pass || !r.pass_id || r.pass_id === meta.pass)));
+  const matchedRecord = matched ? summary.records.find(r => r.id === matched.id) : undefined;
   const matchedVoiceLogged = matched?.voices_only === true && hasVoiceRowAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''), Date.parse(matched.started_at));
   const matchedStartMs = matched ? Date.parse(matched.started_at) : NaN;
-  const matchedFinalized = !!matched && (summary.records.some(r => r.id === matched.id && !!r.completed_at && (!Number.isFinite(matchedStartMs) || Date.parse(r.completed_at) >= matchedStartMs) && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped')) || matchedVoiceLogged);
+  const matchedFinalized = !!matched && ((!!matchedRecord && !!matchedRecord.completed_at && (!Number.isFinite(matchedStartMs) || Date.parse(matchedRecord.completed_at) >= matchedStartMs) && (matchedRecord.status === 'clean' || matchedRecord.status === 'issues_found' || matchedRecord.status === 'stopped')) || matchedVoiceLogged);
   const sameStep9 = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.pass_id !== 'codex-review');
   const voiceDone = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && (r.voices_only || r.pass_id === 'codex-review')) || hasVoiceRowAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''));
   const matchedVoice = !!activeVoice && matchesAdmittedOut(mfDir, activeVoice.out) && (!meta.out || matchesAdmittedOut(meta.out, activeVoice.out));
+  const activeVoiceLive = !!activeVoice && fs.existsSync(path.join(activeVoice.out, 'pass-manifest.json'));
   if (meta.voices_only && sameStep9 && activeVoice && !matchedVoice) {
     const why = `an active Step-11 voices pass (${activeVoice.out}) is already dispatched on ${rev.head.slice(0, 12)}/${rev.tree.slice(0, 12)}; refusing duplicate voice manifest ${manifestPath}`;
     return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why) };
   }
-  if ((matched && !matchedFinalized) || (meta.voices_only && matchedVoice && sameStep9 && !voiceDone) || (meta.next === 'targeted' && !capRefusedHere) || summary.rounds < summary.cap) return { allowed: true, mode: 'resume', summary, lines: [] };
-  const why = matchedFinalized
-    ? `manifest ${manifestPath} already finalized round ${matched!.pass_id ?? matched!.id} and branch ${summary.branch} is at the ${summary.cap}-round cap (${summary.rounds}/${summary.cap})`
-    : `manifest ${manifestPath} is not an active admitted round and branch ${summary.branch} has reached the ${summary.cap}-round cap (${summary.rounds}/${summary.cap})`;
+  const isVoicesCall = (opts.kind === 'pass' && opts.voicesOnly === true) || (opts.kind === 'stage' && opts.stage === 'voices');
+  const cleanUnchangedTree = !rev.dirty && rev.wtree === rev.tree
+    && (!meta.bound_head || meta.bound_head.toLowerCase() === rev.head)
+    && (!meta.bound_tree || meta.bound_tree.toLowerCase() === rev.tree)
+    && (!matched?.wtree || matched.wtree === rev.wtree)
+    && (!matchedRecord?.wtree || matchedRecord.wtree === rev.wtree);
+  const step9AllowsVoices = matchedRecord?.status === 'clean' || (matchedRecord?.status === 'issues_found' && isGateClassManifest(meta) && !opts.isResume);
+  const sharedVoicesContinue = Boolean(
+    matched && !matched.voices_only && !meta.voices_only && matchedFinalized
+    && isVoicesCall && cleanUnchangedTree && step9AllowsVoices
+    && !voiceDone && hasPendingManifestVoices(meta) && !(activeVoiceLive && !matchedVoice),
+  );
+  if ((matched && !matchedFinalized) || sharedVoicesContinue || (meta.voices_only && matchedVoice && sameStep9 && !voiceDone) || (meta.next === 'targeted' && !capRefusedHere) || summary.rounds < summary.cap) return { allowed: true, mode: 'resume', summary, lines: [] };
+  const why = matchedFinalized && isVoicesCall && !cleanUnchangedTree
+    ? `working tree changed after round ${matched!.pass_id ?? matched!.id} finished (${rev.head.slice(0, 12)}/${rev.wtree.slice(0, 12)}); refusing Step 11 voices on mutated tree at ${summary.rounds}/${summary.cap}`
+    : matchedFinalized
+      ? `manifest ${manifestPath} already finalized round ${matched!.pass_id ?? matched!.id} and branch ${summary.branch} is at the ${summary.cap}-round cap (${summary.rounds}/${summary.cap})`
+      : `manifest ${manifestPath} is not an active admitted round and branch ${summary.branch} has reached the ${summary.cap}-round cap (${summary.rounds}/${summary.cap})`;
   return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why) };
 }
 
@@ -466,7 +517,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
 
   const manifestFile = opts.manifestPath ?? (opts.out && fs.existsSync(path.join(opts.out, 'pass-manifest.json')) ? path.join(opts.out, 'pass-manifest.json') : undefined);
   const meta = readManifestMeta(manifestFile);
-  if (meta && manifestFile) return checkManifestGate(cwd, summary, ledger, manifestFile, meta);
+  if (meta && manifestFile) return checkManifestGate(cwd, summary, ledger, manifestFile, meta, opts);
 
   if (summary.unconsumed_starts.length > 0) {
     if (summary.rounds < summary.cap && isInFlightPass1Start(summary.records.length, summary.stops.length, summary.unconsumed_starts, rev.wtree, opts)) {
@@ -487,11 +538,20 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     return { allowed: true, mode: 'non-round', summary, lines: [] };
   }
   if ((opts.voicesOnly || opts.nextStep === 'voices') && opts.kind !== 'stage') {
-    const capRefusedHere = ledger.stops.some(s => s.source === 'cap-refusal' && s.head === rev.head && s.tree === rev.tree);
     const hasStep9 = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.pass_id !== 'codex-review');
     const voiceDone = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && (r.voices_only || r.pass_id === 'codex-review')) || hasVoiceRowAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''));
     const activeVoice = (ledger.voice_slots ?? []).find(v => v.head === rev.head && v.tree === rev.tree);
+    const sharedPending = ledger.rounds.find(r => r.head === rev.head && r.tree === rev.tree && !r.voices_only && !!r.out && hasPendingManifestVoices(readManifestMeta(path.join(r.out, 'pass-manifest.json'))));
+    const sharedStarted = ledger.rounds.find(r => r.head === rev.head && r.tree === rev.tree && !r.voices_only && !!r.out && hasStartedManifestVoices(readManifestMeta(path.join(r.out, 'pass-manifest.json'))));
+    const capRefusedHere = ledger.stops.some(s =>
+      s.source === 'cap-refusal' && s.head === rev.head && s.tree === rev.tree
+      && !(summary.evidence.valid && !!sharedPending && !voiceDone && isSelfDeadlockCapRefusal(s, rev)),
+    );
     if (!capRefusedHere && hasStep9 && !voiceDone) {
+      if (sharedStarted && opts.kind !== 'plan' && (!opts.out || !matchesAdmittedOut(opts.out, sharedStarted.out))) {
+        const why = `an active Step-11 voices stage (${sharedStarted.out}) is already dispatched on ${rev.head.slice(0, 12)}/${rev.tree.slice(0, 12)}; refusing duplicate voice fan-out`;
+        return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why) };
+      }
       if (!activeVoice || !fs.existsSync(path.join(activeVoice.out, 'pass-manifest.json'))) return { allowed: true, mode: 'non-round', summary, lines: [] };
       if (opts.out && matchesAdmittedOut(opts.out, activeVoice.out)) return { allowed: true, mode: 'resume', summary, lines: [] };
       const why = `an active Step-11 voices pass (${activeVoice.out}) is already dispatched on ${rev.head.slice(0, 12)}/${rev.tree.slice(0, 12)}; refusing duplicate voice fan-out`;
