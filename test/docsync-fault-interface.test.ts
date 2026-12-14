@@ -67,7 +67,7 @@ test('prepare copies the exact generated prompt and snapshots actual inputs with
     const candidate = JSON.parse(fs.readFileSync(prepared.candidate, 'utf8'));
     const independent = path.join(fixture.home, 'independent-first.json');
     const argv = docsSnapshotArgv(fixture, 'first', independent);
-    expect(spawnSync(argv[0]!, argv.slice(1), { cwd: fixture.repo, encoding: 'utf8', timeout: 30_000, env: { ...process.env, ...fixture.env } }).status).toBe(0);
+    expect(spawnSync(argv[0]!, argv.slice(1), { cwd: fixture.repo, encoding: 'utf8', timeout: 30_000, env: { ...process.env, ...fixture.env, GSTACK_STATE_ROOT: path.join(fixture.home, 'independent-state') } }).status).toBe(0);
     expect(candidate).toEqual(JSON.parse(fs.readFileSync(independent, 'utf8')));
     expect(prepared.snapshot_command).toBe(docsSnapshotArgv(fixture, 'first', prepared.candidate).join(' '));
     const supplied = JSON.parse(fs.readFileSync(path.join(fixture.home, 'candidate.json'), 'utf8'));

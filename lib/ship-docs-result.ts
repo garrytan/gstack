@@ -159,6 +159,7 @@ export interface BroadLaunchRecord {
   reason: string;
   recorded_at: string;
   audit_id?: string;
+  candidate_file?: string;
   unmatched?: true;
 }
 
@@ -201,8 +202,8 @@ export function parseBroadCapState(raw: string): BroadAuditState {
     out.broad_completed = { audit_id: (b as any).audit_id, status: (b as any).status, recorded_at: (b as any).recorded_at, ...(rf ? { result_file: rf } : {}) };
   }
   if (rec.broad_launches !== undefined) {
-    if (!Array.isArray(rec.broad_launches) || rec.broad_launches.some(x => !x || typeof x !== 'object' || typeof (x as any).key !== 'string' || typeof (x as any).reason !== 'string' || typeof (x as any).recorded_at !== 'string' || ((x as any).unmatched !== undefined && (x as any).unmatched !== true))) return CORRUPT_BROAD_STATE;
-    out.broad_launches = rec.broad_launches.map((x: any) => ({ key: x.key, reason: x.reason, recorded_at: x.recorded_at, ...(typeof x.audit_id === 'string' ? { audit_id: x.audit_id } : {}), ...(x.unmatched === true ? { unmatched: true as const } : {}) }));
+    if (!Array.isArray(rec.broad_launches) || rec.broad_launches.some(x => !x || typeof x !== 'object' || typeof (x as any).key !== 'string' || typeof (x as any).reason !== 'string' || typeof (x as any).recorded_at !== 'string' || ((x as any).unmatched !== undefined && (x as any).unmatched !== true) || ((x as any).candidate_file !== undefined && typeof (x as any).candidate_file !== 'string'))) return CORRUPT_BROAD_STATE;
+    out.broad_launches = rec.broad_launches.map((x: any) => ({ key: x.key, reason: x.reason, recorded_at: x.recorded_at, ...(typeof x.audit_id === 'string' ? { audit_id: x.audit_id } : {}), ...(typeof x.candidate_file === 'string' ? { candidate_file: x.candidate_file } : {}), ...(x.unmatched === true ? { unmatched: true as const } : {}) }));
   }
   if (rec.verify_launches !== undefined) {
     if (!Array.isArray(rec.verify_launches) || rec.verify_launches.some(x => !x || typeof x !== 'object' || typeof (x as any).audit_id !== 'string' || typeof (x as any).verify_of !== 'string' || typeof (x as any).recorded_at !== 'string')) return CORRUPT_BROAD_STATE;
@@ -250,13 +251,91 @@ export function withBroadCompleted(cur: BroadAuditState | null, res: DocsResult,
   };
 }
 
-export function withBroadLaunch(cur: BroadAuditState | null, key: string, reason: string, auditId?: string, now = new Date().toISOString()): { state: BroadAuditState; count: number; added: boolean } {
+const FINAL_BROAD_FAILURE_REASONS = new Set(['DOCS_RESULT_INVALID', 'BROAD_STALE_OR_REJECTED', 'BROAD_NOT_COMPLETED']);
+
+export interface DocsCandidateCompare {
+  head_changed: boolean;
+  index_changed: boolean;
+  content_changed: string[];
+  newly_dirty: string[];
+}
+
+const FORBIDDEN_DOCS_EDIT_RE = /(?:^|\/)(?:VERSION|CHANGELOG(?:\.[^/]*)?|TODOS(?:\.[^/]*)?|package(?:-lock)?\.json|[^/]*[._-]lock(?:b|\.(?:json|yaml|yml|toml|txt|xml|cfg))?|lockfile(?:\.(?:json|yaml|yml|toml))?|manifest\.json)$/i;
+
+export function protectedDocsEdits(paths: readonly string[]): string[] {
+  return [...new Set(paths.filter(p => FORBIDDEN_DOCS_EDIT_RE.test(p)))].sort();
+}
+
+/**
+ * Return a concrete reason why a parsed broad-audit output did NOT complete a valid spawned broad audit
+ * (missing/non-spawned SESSION_KIND marker when rawOutput is supplied, or blocked before auditing any
+ * documentation file), or null if eligible.
+ */
+export function broadCompletionBlockReason(rawOutput: string | null, res: DocsResult): string | null {
+  if (rawOutput !== null) {
+    const lines = rawOutput.replace(/\r\n/g, '\n').split('\n').map(l => l.trim());
+    const markers = lines
+      .map(l => /^SESSION_KIND:\s*(\S+)$/.exec(l)?.[1])
+      .filter((m): m is string => Boolean(m));
+    if (!markers.includes('spawned')) {
+      return markers.length > 0
+        ? `missing spawned marker (echoed SESSION_KIND: ${markers.join(', ')})`
+        : 'missing SESSION_KIND: spawned marker in child output';
+    }
+  }
+  if (res.status === 'blocked' && res.files_reviewed.length === 0 && res.files_updated.length === 0) {
+    return 'blocked before auditing any documentation file (files_reviewed is empty)';
+  }
+  return null;
+}
+
+/**
+ * Check whether the live repository comparison against an audit's Prepare candidate matches its reported result
+ * (HEAD/index unchanged, no read-only/protected/out-of-scope edits, and actual changed/newly-dirty paths equal files_updated).
+ */
+export function candidateMismatchReasons(
+  record: { mode?: unknown; docs?: unknown },
+  res: DocsResult,
+  cmp: DocsCandidateCompare,
+): string[] {
+  const reasons: string[] = [];
+  if (cmp.head_changed) reasons.push('HEAD changed');
+  if (cmp.index_changed) reasons.push('index changed');
+  const actual = [...new Set([...cmp.content_changed, ...cmp.newly_dirty])].sort();
+  const reported = [...res.files_updated].sort();
+  if (record.mode === 'read-only' && actual.length) {
+    reasons.push(`read-only edits=${JSON.stringify(actual)}`);
+  } else if (actual.length !== reported.length || actual.some((p, i) => p !== reported[i])) {
+    const extra = actual.filter(p => !reported.includes(p));
+    const missing = reported.filter(p => !actual.includes(p));
+    if (extra.length) reasons.push(`stale or unreported changes=${JSON.stringify(extra)}`);
+    if (missing.length) reasons.push(`missing reported files_updated=${JSON.stringify(missing)}`);
+  }
+  const touched = [...new Set([...actual, ...reported])].sort();
+  const protectedEdits = touched.filter(p => FORBIDDEN_DOCS_EDIT_RE.test(p));
+  if (protectedEdits.length) {
+    reasons.push(`protected file edits=${JSON.stringify(protectedEdits)}`);
+  }
+  const allowedDocs = Array.isArray(record.docs) && record.docs.every((p): p is string => typeof p === 'string')
+    ? record.docs
+    : [];
+  if (allowedDocs.length > 0) {
+    const allowedSet = new Set(allowedDocs);
+    const outOfScope = touched.filter(p => !FORBIDDEN_DOCS_EDIT_RE.test(p) && !allowedSet.has(p));
+    if (outOfScope.length) {
+      reasons.push(`outside permitted docs scope=${JSON.stringify(outOfScope)}`);
+    }
+  }
+  return reasons;
+}
+
+export function withBroadLaunch(cur: BroadAuditState | null, key: string, reason: string, auditId?: string, now = new Date().toISOString(), candidateFile?: string): { state: BroadAuditState; count: number; added: boolean } {
   const existing = [...(cur?.broad_launches ?? [])];
   const base: BroadAuditState = { schema_version: 1, ...(cur ?? {}) };
   if (reason === 'SNAPSHOT_PREPARE') {
     // Any fresh Prepare snapshot ends a prior post-refund relaunch window and opens its own slot.
     delete base.refunded_audit_id;
-    existing.push({ key, reason, recorded_at: now, ...(auditId ? { audit_id: auditId } : {}) });
+    existing.push({ key, reason, recorded_at: now, ...(auditId ? { audit_id: auditId } : {}), ...(candidateFile ? { candidate_file: candidateFile } : {}) });
     return { state: { ...base, broad_launches: existing }, count: existing.length, added: true };
   }
 
@@ -266,41 +345,46 @@ export function withBroadLaunch(cur: BroadAuditState | null, key: string, reason
   }
 
   // 1. Finalize an open ATTEMPT_COUNTED entry on the exact same child output key (never reopen finalized entries).
-  if (reason === 'DOCS_RESULT_INVALID') {
+  if (FINAL_BROAD_FAILURE_REASONS.has(reason)) {
     for (let i = existing.length - 1; i >= 0; i--) {
       const prev = existing[i]!;
       if (prev.key !== key) continue;
       if (prev.reason === 'ATTEMPT_COUNTED') {
         if (prev.audit_id === undefined || prev.audit_id === auditId) {
-          existing[i] = { key: prev.key, reason, recorded_at: prev.recorded_at, ...(auditId ? { audit_id: auditId } : {}) };
+          existing[i] = { key: prev.key, reason, recorded_at: prev.recorded_at, ...(auditId ? { audit_id: auditId } : {}), ...(prev.candidate_file ? { candidate_file: prev.candidate_file } : {}) };
           return { state: { ...base, broad_launches: existing }, count: existing.length, added: false };
         }
         // Only an unmatched ATTEMPT_COUNTED entry (pushed fresh because attempt saw a wrong child audit_id) can
         // be relabeled to auditId here; bound SNAPSHOT_PREPARE slots from another audit are never collapsed together.
         if (prev.unmatched === true) {
-          existing[i] = { key: prev.key, reason, recorded_at: prev.recorded_at, ...(auditId ? { audit_id: auditId } : {}) };
+          let carriedCandidate = prev.candidate_file;
+          let prepareIdx = -1;
           if (auditId && !cur?.refunded_audit_id) {
             for (let p = i - 1; p >= 0; p--) {
               if (existing[p]!.reason === 'SNAPSHOT_PREPARE' && existing[p]!.audit_id === auditId) {
-                existing.splice(p, 1);
+                carriedCandidate = carriedCandidate ?? existing[p]!.candidate_file;
+                prepareIdx = p;
                 break;
               }
             }
           }
+          existing[i] = { key: prev.key, reason, recorded_at: prev.recorded_at, ...(auditId ? { audit_id: auditId } : {}), ...(carriedCandidate ? { candidate_file: carriedCandidate } : {}) };
+          if (prepareIdx >= 0) existing.splice(prepareIdx, 1);
           return { state: { ...base, broad_launches: existing }, count: existing.length, added: false };
         }
         continue;
       }
-      // Idempotent re-check of the same already-finalized DOCS_RESULT_INVALID with no newer Prepare after it.
-      if (prev.reason === 'DOCS_RESULT_INVALID' && i > lastPrepareIdx && (!auditId || prev.audit_id === auditId)) {
+      // Idempotent re-check of the same already-finalized broad failure with no newer Prepare after it.
+      if (FINAL_BROAD_FAILURE_REASONS.has(prev.reason) && i > lastPrepareIdx && (!auditId || prev.audit_id === auditId)) {
         return { state: { ...base, broad_launches: existing }, count: existing.length, added: false };
       }
     }
   } else {
-    // ATTEMPT_COUNTED / ATTEMPT_COUNTED_INSTALL_REFUSAL: idempotent only against an identical un-superseded entry (never downgrade DOCS_RESULT_INVALID).
+    // ATTEMPT_COUNTED / ATTEMPT_COUNTED_INSTALL_REFUSAL: idempotent against an identical or already-finalized un-superseded entry (never downgrade or double-count).
     for (let i = existing.length - 1; i > lastPrepareIdx; i--) {
       const prev = existing[i]!;
-      if (prev.key === key && prev.reason === reason && (auditId === undefined || prev.audit_id === auditId)) {
+      const alreadyCounted = prev.reason === reason || (reason === 'ATTEMPT_COUNTED' && FINAL_BROAD_FAILURE_REASONS.has(prev.reason));
+      if (prev.key === key && alreadyCounted && (auditId === undefined || prev.audit_id === undefined || prev.audit_id === auditId)) {
         return { state: { ...base, broad_launches: existing }, count: existing.length, added: false };
       }
     }
@@ -313,14 +397,14 @@ export function withBroadLaunch(cur: BroadAuditState | null, key: string, reason
     for (let i = existing.length - 1; i >= 0; i--) {
       if (existing[i]!.reason === 'SNAPSHOT_PREPARE' && existing[i]!.audit_id === auditId) {
         const prev = existing[i]!;
-        existing[i] = { key, reason, recorded_at: prev.recorded_at, audit_id: auditId };
+        existing[i] = { key, reason, recorded_at: prev.recorded_at, audit_id: auditId, ...(prev.candidate_file ? { candidate_file: prev.candidate_file } : {}) };
         return { state: { ...base, broad_launches: existing }, count: existing.length, added: false };
       }
     }
   } else if (!cur?.refunded_audit_id && existing.length > 0 && existing[existing.length - 1]!.reason === 'SNAPSHOT_PREPARE') {
     const idx = existing.length - 1;
     const prev = existing[idx]!;
-    existing[idx] = { key, reason, recorded_at: prev.recorded_at, ...(prev.audit_id ? { audit_id: prev.audit_id } : {}) };
+    existing[idx] = { key, reason, recorded_at: prev.recorded_at, ...(prev.audit_id ? { audit_id: prev.audit_id } : {}), ...(prev.candidate_file ? { candidate_file: prev.candidate_file } : {}) };
     return { state: { ...base, broad_launches: existing }, count: existing.length, added: false };
   }
 

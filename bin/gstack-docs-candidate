@@ -10,7 +10,7 @@
  *   gstack-docs-candidate compare <candidate.json>
  *   gstack-docs-candidate attempt <child-output> --state <attempts.json>
  *   gstack-docs-candidate broad-cap [--state <broad-cap.json|auto>] --kind broad|verify [--record <result.json>]
- *   gstack-docs-candidate result <child-output> --audit-id <id> --out-dir <record dir> [--repair-of <first child-output>] [--broad-cap <broad-cap.json|auto>] [--verify]
+ *   gstack-docs-candidate result <child-output> --audit-id <id> --out-dir <record dir> [--candidate <candidate.json>] [--repair-of <first child-output>] [--broad-cap <broad-cap.json|auto>] [--verify]
  *   gstack-docs-candidate repair-prompt <child-output> --audit-id <id>
  *   gstack-docs-candidate verify-prompt <prior-result.json> --audit-id <id> --paths <p1>[,<p2>...] [--mode edit|read-only] [--branch <b>] [--base <sha>] [--candidate <path>]
  *   gstack-docs-candidate [snapshot|compare|broad-cap|verify-prompt] --help
@@ -81,7 +81,7 @@ import * as path from 'path';
 import { baseContainsHead } from '../lib/default-base';
 import { baseArg } from '../lib/gate-diff/git';
 import { resultLine } from '../lib/result-codes';
-import { admitBroadAudit, checkDocsRepair, checkDocsResult, DOCS_BROAD_FAILURE_CAP, docsRepairPrompt, docsRetryNote, docsVerifyPrompt, extractAuditIdFromOutput, parseBroadCapState, parseDocsResultFile, withBroadCompleted, withBroadLaunch, withoutPendingBroadPrepare, withVerifyLaunch, type BroadAuditState, type DocsResult, type DocsResultCheck } from '../lib/ship-docs-result';
+import { admitBroadAudit, broadCompletionBlockReason, candidateMismatchReasons, checkDocsRepair, protectedDocsEdits, checkDocsResult, DOCS_BROAD_FAILURE_CAP, docsRepairPrompt, docsRetryNote, docsVerifyPrompt, extractAuditIdFromOutput, parseBroadCapState, parseDocsResultFile, withBroadCompleted, withBroadLaunch, withoutPendingBroadPrepare, withVerifyLaunch, type BroadAuditState, type DocsCandidateCompare, type DocsResult, type DocsResultCheck } from '../lib/ship-docs-result';
 import { parseReceiptDocs, sameRun, type ReceiptDocs } from '../lib/ship-receipt-docs';
 import { resolveStateRoot } from '../lib/state-root';
 
@@ -168,7 +168,7 @@ const USAGE = `usage: gstack-docs-candidate snapshot --out <candidate.json> --au
        gstack-docs-candidate compare <candidate.json>
        gstack-docs-candidate attempt <child-output> --state <attempts.json>
        gstack-docs-candidate broad-cap [--state <broad-cap.json|auto>] --kind broad|verify [--record <result.json>]
-       gstack-docs-candidate result <child-output> --audit-id <id> --out-dir <record dir> [--repair-of <first child-output>] [--broad-cap <broad-cap.json|auto>] [--verify]
+       gstack-docs-candidate result <child-output> --audit-id <id> --out-dir <record dir> [--candidate <candidate.json>] [--repair-of <first child-output>] [--broad-cap <broad-cap.json|auto>] [--verify]
        gstack-docs-candidate repair-prompt <child-output> --audit-id <id>
        gstack-docs-candidate verify-prompt <prior-result.json> --audit-id <id> --paths <p1>[,<p2>...] [--mode edit|read-only] [--branch <b>] [--base <sha>] [--candidate <path>]`;
 
@@ -515,6 +515,48 @@ function recordBroadCapLaunch(stateFile: string, file: string, content: string, 
   return count;
 }
 
+function compareRecord(record: Record<string, any>): DocsCandidateCompare & { audit_id: string } {
+  const top = fs.realpathSync(git(['rev-parse', '--show-toplevel']).trim());
+  const prevCwd = process.cwd();
+  process.chdir(top);
+  try {
+    const now = state(record.base);
+    const current = hashes(Object.keys(record.hashes));
+    const content_changed = Object.keys(record.hashes).filter(p => current[p] !== record.hashes[p]).sort();
+    const dirty = (s: { staged: string[]; unstaged: string[]; untracked: string[] }) => new Set([...s.staged, ...s.unstaged, ...s.untracked]);
+    const before = dirty(record as { staged: string[]; unstaged: string[]; untracked: string[] });
+    const newly_dirty = [...dirty(now)].filter(p => !before.has(p) && !(p in record.hashes)).sort();
+    const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
+    return {
+      audit_id: record.audit_id,
+      head_changed: now.head !== record.head,
+      index_changed: !sameList(now.index, record.index),
+      content_changed,
+      newly_dirty,
+    };
+  } finally {
+    process.chdir(prevCwd);
+  }
+}
+
+function isComparableSnapshot(record: Record<string, any>): boolean {
+  return typeof record.head === 'string' && Array.isArray(record.index) && Array.isArray(record.staged) && Array.isArray(record.unstaged) && Array.isArray(record.untracked);
+}
+
+function resolveCandidateForAudit(state: BroadAuditState | null, auditId: string): Record<string, any> | null {
+  const launches = state?.broad_launches ?? [];
+  for (let i = launches.length - 1; i >= 0; i--) {
+    const entry = launches[i]!;
+    if (entry.audit_id !== auditId || !entry.candidate_file) continue;
+    if (!fs.existsSync(entry.candidate_file)) continue;
+    try {
+      const rec = readRecord(entry.candidate_file, 'candidate');
+      if (recordProblems(rec).length === 0 && rec.audit_id === auditId) return rec;
+    } catch { continue; }
+  }
+  return null;
+}
+
 function runBroadCap(args: string[]): void {
   const known = new Set(['--state', '--kind', '--record']);
   if (args.length % 2 !== 0) throw new Error('broad-cap requires [--state <broad-cap.json|auto>] --kind broad|verify [--record <result.json>]');
@@ -530,6 +572,10 @@ function runBroadCap(args: string[]): void {
     const absRecord = path.resolve(recordFile);
     const parsed = parseDocsResultFile(fs.readFileSync(absRecord, 'utf8'), repoFile());
     if (!parsed.ok) throw new Error(`--record ${recordFile}: ${parsed.problems.join('; ')}`);
+    const blockReason = broadCompletionBlockReason(null, parsed.result);
+    if (blockReason) throw new Error(`--record ${recordFile}: ${blockReason}; rejected or preflight-blocked audits do not consume the 1-pass broad cap`);
+    const protectedEdits = protectedDocsEdits(parsed.result.files_updated);
+    if (protectedEdits.length) throw new Error(`--record ${recordFile}: protected file edits=${JSON.stringify(protectedEdits)}; ownership-invalid audits do not consume the 1-pass broad cap`);
     console.log(recordBroadCapState(stateFile, parsed.result, absRecord));
     return;
   }
@@ -662,7 +708,7 @@ function main(argv: string[]): void {
       writeBroadCapAtomic(snapCapFile, withVerifyLaunch(readBroadCapState(snapCapFile), auditId, verifyMeta.verify_of).state);
     } else if (snapCapFile && !verifyMeta) {
       const prepKey = `prepare:${out}:${auditId}:${randomUUID()}`;
-      writeBroadCapAtomic(snapCapFile, withBroadLaunch(readBroadCapState(snapCapFile), prepKey, 'SNAPSHOT_PREPARE', auditId).state);
+      writeBroadCapAtomic(snapCapFile, withBroadLaunch(readBroadCapState(snapCapFile), prepKey, 'SNAPSHOT_PREPARE', auditId, undefined, out).state);
     }
     console.log(`CANDIDATE: ${out}`);
     console.log(`base=${base} head=${now.head} branch=${now.branch || '(detached)'} mode=${mode}`);
@@ -690,21 +736,7 @@ function main(argv: string[]): void {
         + 'the child audit. After the audit, never snapshot over it: the post-child snapshot uses a different --out '
         + '(<audit-id>-post.json).');
     }
-    process.chdir(fs.realpathSync(git(['rev-parse', '--show-toplevel']).trim()));
-    const now = state(record.base);
-    const current = hashes(Object.keys(record.hashes));
-    const content_changed = Object.keys(record.hashes).filter(p => current[p] !== record.hashes[p]).sort();
-    const dirty = (s: { staged: string[]; unstaged: string[]; untracked: string[] }) => new Set([...s.staged, ...s.unstaged, ...s.untracked]);
-    const before = dirty(record);
-    const newly_dirty = [...dirty(now)].filter(p => !before.has(p) && !(p in record.hashes)).sort();
-    const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
-    console.log(JSON.stringify({
-      audit_id: record.audit_id,
-      head_changed: now.head !== record.head,
-      index_changed: !sameList(now.index, record.index),
-      content_changed,
-      newly_dirty,
-    }));
+    console.log(JSON.stringify(compareRecord(record)));
     return;
   }
   if (command === 'attempt') {
@@ -780,7 +812,7 @@ function main(argv: string[]): void {
     const kvRest: string[] = [];
     for (let i = 0; i < rest.length; i++) {
       if (rest[i] === '--verify') { isVerify = true; continue; }
-      if (!['--audit-id', '--out-dir', '--repair-of', '--broad-cap'].includes(rest[i]!) || i + 1 >= rest.length) {
+      if (!['--audit-id', '--out-dir', '--repair-of', '--broad-cap', '--candidate'].includes(rest[i]!) || i + 1 >= rest.length) {
         throw new Error(`unknown argument: ${rest[i]}`);
       }
       kvRest.push(rest[i]!, rest[i + 1]!);
@@ -790,6 +822,17 @@ function main(argv: string[]): void {
     const outDir = path.resolve(one(kvRest, '--out-dir'));
     const repairOf = optional(kvRest, '--repair-of');
     const broadCapOpt = optional(kvRest, '--broad-cap');
+    const candidateOpt = optional(kvRest, '--candidate');
+    let explicitCandidateRec: Record<string, any> | undefined;
+    if (candidateOpt !== undefined) {
+      const candidatePath = path.resolve(candidateOpt);
+      explicitCandidateRec = readRecord(candidatePath, '--candidate');
+      const problems = recordProblems(explicitCandidateRec);
+      if (problems.length) throw new Error(`--candidate ${candidateOpt}: ${problems.join('; ')}`);
+      if (explicitCandidateRec.audit_id !== auditId) {
+        throw new Error(`--candidate ${candidateOpt} is for audit ${JSON.stringify(explicitCandidateRec.audit_id)}, not ${JSON.stringify(auditId)}`);
+      }
+    }
     const output = fs.readFileSync(file, 'utf8');
     const isFile = repoFile();
     let check: DocsResultCheck;
@@ -840,10 +883,43 @@ function main(argv: string[]): void {
     console.log(`DOCS_RESULT: ok status=${check.result.status} files_updated=${check.result.files_updated.length}`);
     console.log(`RESULT: ${resultFile}`);
     console.log(`SECTION: ${sectionFile}`);
-    if (!isVerify) {
+    if (!isVerify && explicitCandidateRec?.audit_kind !== 'verify') {
       const capFile = resolveResultCap();
-      if (capFile) console.log(recordBroadCapState(capFile, check.result, resultFile));
-      else console.log('DOCS_BROAD_CAP: not-recorded (outside a git repository with a commit; run from the repo root or pass --broad-cap <file>)');
+      if (!capFile) {
+        console.log('DOCS_BROAD_CAP: not-recorded (outside a git repository with a commit; run from the repo root or pass --broad-cap <file>)');
+      } else {
+        const existingState = readBroadCapState(capFile);
+        if (existingState?.broad_completed) {
+          console.log(recordBroadCapState(capFile, check.result, resultFile));
+        } else {
+          const blockReason = broadCompletionBlockReason(originalOutput ?? output, check.result);
+          if (blockReason) {
+            const count = recordBroadCapLaunch(capFile, repairOf ?? file, originalOutput ?? output, 'BROAD_NOT_COMPLETED', auditId);
+            console.log(`DOCS_BROAD_CAP: not-recorded audit_id=${auditId} reason=BROAD_NOT_COMPLETED (${blockReason}; ${count}/${DOCS_BROAD_FAILURE_CAP} failed/stopped broad attempts recorded — retry may run a fresh broad audit)`);
+          } else {
+            const candidateRec = explicitCandidateRec ?? resolveCandidateForAudit(existingState, auditId);
+            if (candidateRec?.audit_kind === 'verify') {
+              // Bounded verification candidate never consumes the 1-pass broad audit slot.
+            } else if (candidateRec && isComparableSnapshot(candidateRec) && (explicitCandidateRec !== undefined || defaultBroadCapPath(process.cwd()) !== null)) {
+              const mismatches = candidateMismatchReasons(candidateRec, check.result, compareRecord(candidateRec));
+              if (mismatches.length) {
+                const count = recordBroadCapLaunch(capFile, repairOf ?? file, originalOutput ?? output, 'BROAD_STALE_OR_REJECTED', auditId);
+                console.log(`DOCS_BROAD_CAP: not-recorded audit_id=${auditId} reason=BROAD_STALE_OR_REJECTED (stale/invalid candidate: ${mismatches.join('; ')}; ${count}/${DOCS_BROAD_FAILURE_CAP} failed/stopped broad attempts recorded — retry may run a fresh broad audit)`);
+              } else {
+                console.log(recordBroadCapState(capFile, check.result, resultFile));
+              }
+            } else {
+              const protectedEdits = protectedDocsEdits(check.result.files_updated);
+              if (protectedEdits.length) {
+                const count = recordBroadCapLaunch(capFile, repairOf ?? file, originalOutput ?? output, 'BROAD_STALE_OR_REJECTED', auditId);
+                console.log(`DOCS_BROAD_CAP: not-recorded audit_id=${auditId} reason=BROAD_STALE_OR_REJECTED (protected file edits=${JSON.stringify(protectedEdits)}; ${count}/${DOCS_BROAD_FAILURE_CAP} failed/stopped broad attempts recorded — retry may run a fresh broad audit)`);
+              } else {
+                console.log(recordBroadCapState(capFile, check.result, resultFile));
+              }
+            }
+          }
+        }
+      }
     }
     return;
   }

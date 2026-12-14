@@ -858,6 +858,7 @@ test('docsync interface admits broad-cap, verify-prompt, snapshot --verify-of an
     `${candidate} verify-prompt ${prior} --audit-id docs-2 --paths docs/guide.md --mode read-only --branch feat --base main --candidate ${out}`,
     `${candidate} snapshot --out ${out} --audit-id docs-2 --mode read-only --base main --docs docs/guide.md --verify-of ${prior} --broad-cap auto`,
     `${candidate} result ${childOut} --audit-id docs-2 --out-dir ${fixture.home} --broad-cap ${cap} --verify`,
+    `${candidate} result ${childOut} --audit-id docs-2 --out-dir ${fixture.home} --candidate ${out}`,
   ];
   for (const cmd of allowed) {
     expect(docsCommandAllowed(cmd, fixture), cmd).toBe(true);
@@ -871,6 +872,7 @@ test('docsync interface admits broad-cap, verify-prompt, snapshot --verify-of an
     `${candidate} verify-prompt ${prior} --audit-id docs-2 --paths 'docs/*.md'`,
     `${candidate} snapshot --out ${out} --audit-id docs-2 --mode read-only --base main --docs docs/guide.md --verify-of ${fixture.repo}/prior.json`,
     `${candidate} result ${childOut} --audit-id docs-2 --out-dir ${fixture.home} --broad-cap ${fixture.repo}/cap.json`,
+    `${candidate} result ${childOut} --audit-id docs-2 --out-dir ${fixture.home} --candidate ${fixture.repo}/c.json`,
   ];
   for (const cmd of rejected) {
     expect(docsCommandAllowed(cmd, fixture), cmd).toBe(false);
