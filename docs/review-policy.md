@@ -1469,19 +1469,21 @@ ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
    trees with [`STAGE_RESUME_STALE_TREE`](../crew/docs/troubleshooting.md#stage-resume-stale-tree),
    refuses pre-dispatch incompatible/blocked readers with `STAGE_RESUME_BLOCKED`,
    and directs `cyber_policy_refused` outside-voice readers to `retry` with
-   `STAGE_RESUME_USE_RETRY`. `resume` also passes through the branch dispatch
-   gate (`lib/branch-review-rounds.ts`): resuming an incomplete stage of an
-   already-admitted pass manifest on the exact unchanged clean tree (including
-   round 2 at `2/2`) preserves bound stages without consuming an extra round,
-   while an unadmitted or finalized manifest at `2/2` (or an unadmitted
-   `voices_only`/`targeted` manifest on a cap-refused head) refuses before
-   mutating the pass ledger or manifest with `PR_ROUND_CAP` and an
-   unrelated manifest while an unconsumed unmatched review start exists refuses
-   with `AMBIGUOUS_REVIEW_START`.
+   `STAGE_RESUME_USE_RETRY`. `resume` also passes through the branch dispatch gate
+   (`lib/branch-review-rounds.ts` `checkManifestGate`): at `2/2`, resuming an
+   incomplete stage on the exact unchanged clean tree preserves bound stages
+   without consuming an extra round only for an admitted unfinalized round at
+   `HEAD`, a non-round `voices_only` pass on a `HEAD` with a Step 9 round and
+   neither a same-head `cap-refusal` stop nor a completed voice pass, or a
+   `targeted` manifest with no same-head `cap-refusal` stop. Any finalized round
+   or other unadmitted manifest at `2/2` refuses before mutating the pass ledger
+   or manifest with `PR_ROUND_CAP`, and an unrelated manifest while an
+   unconsumed unmatched review start exists refuses before mutation with
+   `AMBIGUOUS_REVIEW_START`.
 
 ## Where this is enforced
 
-- `lib/branch-review-rounds.ts`, `lib/branch-review-starts.ts`: durable per-branch two-round ledger (`review-rounds/<branchKey>.json`), pre-dispatch hard cap (`PR_ROUND_CAP`), exact-revision evidence binding, unconsumed start fail-closed guard (`AMBIGUOUS_REVIEW_START`), and cap-stop blocker enforcement (`test/branch-review-rounds.test.ts`, `test/branch-review-round-history.test.ts`).
+- `lib/branch-review-rounds.ts`, `lib/branch-review-starts.ts`: durable per-branch two-round ledger (`review-rounds/<branchKey>.json`), pre-dispatch hard cap (`PR_ROUND_CAP`), exact-revision evidence binding, unconsumed start fail-closed guard (`AMBIGUOUS_REVIEW_START`), and cap-stop blocker enforcement (`test/branch-review-rounds.test.ts`, `test/branch-review-round-history.test.ts`, `test/branch-review-stage-resume-cap.test.ts`).
 - `lib/review-brief.ts`, `lib/review-ledger.ts`, `lib/review-pass.ts`, `lib/review-stages.ts`, `lib/review-stages-validate.ts`, `lib/capy-review-pass.js`, `bin/gstack-review-dispatch`: [verbatim dispatch](#verbatim-dispatch), decoupled exact-tree stage tracking, single-stage resume (branch-cap gated), and fail-closed receipt stage validation (`test/review-dispatch.test.ts`, `test/review-pass*.test.ts`, `test/review-decoupled-light-reliability.test.ts`).
 - `lib/ship-parts.ts`, `bin/gstack-ship-parts`: the section text each /gstack-ship phase uses, returned once per run inside the phase program before it; `next --resend` sends an unreceived batch again (`test/ship-parts.test.ts`).
 
