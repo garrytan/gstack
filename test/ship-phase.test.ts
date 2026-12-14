@@ -12,8 +12,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { extractReceipt, orderReceipt, placeReceipt, receiptSummaryLine, validateReceipt } from '../lib/ship-receipt';
-import { replayLines, resultLines } from '../lib/ship-phase';
+import { replayLines, resultLines, runPhase } from '../lib/ship-phase';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+import { shipFixture } from './helpers/ship-bin-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN_DIR = path.join(ROOT, 'bin');
@@ -67,6 +68,119 @@ const start = (b: Box, mode: 'observe' | 'admit' = 'observe') => {
 };
 
 describe('gstack-ship-phase run', () => {
+  test('Phase 2 reconciles a pending failure before a changed list and retains the failed attempt across repair', async () => {
+    const b = box();
+    const phaseDir = path.join(b.root, 'run/phases/2');
+    const journal = () => JSON.parse(fs.readFileSync(path.join(phaseDir, 'journal.json'), 'utf8'));
+    const startCmd = `${BIN_DIR}/gstack-ship-budget start --record ${b.record} --mode observe --reading 1000 --credits 1`;
+    const args = ['--phase', '2', '--record', b.record];
+    const failed = [startCmd, `for i in {1..200}; do test -f ${b.root}/release && break; sleep .05; done; echo 'FAIL: old suite'; exit 3`];
+    const repaired = [startCmd, `echo repaired >> ${b.root}/count`];
+    expect(phase(b, args, [startCmd]).status).toBe(0);
+    const waiting = phase(b, [...args, '--wait-s', '0'], failed);
+    fs.writeFileSync(`${b.root}/release`, '');
+    expect(waiting.stdout).toContain('WAITING: 2/2');
+    for (let k = 0; k < 200 && !fs.existsSync(`${phaseDir}/2.log.exit`); k++) await Bun.sleep(25);
+    const original = journal().entries;
+    expect(original[1].state).toBe('running');
+    expect(fs.readFileSync(`${original[1].log}.exit`, 'utf8')).toBe('3\n');
+    backdate(b, 105);
+    expect(phase(b, args, repaired).stdout).toContain('STOP: past 100 minutes');
+    expect(journal().entries).toEqual(original);
+    const ledger = ledgerOf(b);
+    const stop = path.join(path.dirname(ledger), 'stop.json');
+    const history = fs.readFileSync(stop, 'utf8');
+    expect(bin(b, 'gstack-ship-budget', ['resume', '--record', b.record, '--reading', '2000']).status).toBe(0);
+    const resumed = JSON.parse(fs.readFileSync(ledger, 'utf8'));
+    const reconcile = phase(b, args, repaired);
+    expect(reconcile.status, reconcile.stdout).toBe(3);
+    expect(reconcile.stdout).toContain('exit=3');
+    expect(reconcile.stdout).not.toContain('REPLACED:');
+    expect(fs.existsSync(`${b.root}/count`)).toBe(false);
+    const prior = journal().entries[1];
+    expect(prior).toMatchObject({ state: 'failed', exit: 3, log: original[1].log, cmd: failed[1] });
+    expect(phase(b, args, repaired).status).toBe(0);
+    expect(journal().entries[0]).toEqual(original[0]);
+    expect(journal().failures).toEqual([prior]);
+    expect(fs.readFileSync(prior.log, 'utf8')).toContain('FAIL: old suite');
+    expect(fs.readFileSync(`${prior.log}.exit`, 'utf8')).toBe('3\n');
+    expect(fs.readFileSync(`${b.root}/count`, 'utf8')).toBe('repaired\n');
+    expect(fs.readFileSync(stop, 'utf8')).toBe(history);
+    expect(JSON.parse(fs.readFileSync(ledgerOf(b), 'utf8'))).toEqual(resumed);
+  }, 60_000);
+
+  test('Phase 2 never replaces a pending suite without an exit or starts a second writer', () => {
+    const b = box();
+    const cmd = `for i in {1..200}; do test -f ${b.root}/release && break; sleep .05; done; echo 'TEST: original'`;
+    const args = ['--phase', '2'];
+    const first = phase(b, [...args, '--wait-s', '0'], [cmd]);
+    expect(first.stdout).toContain('WAITING:');
+    const replaced = phase(b, args, [`touch ${b.root}/overlap`]);
+    fs.writeFileSync(`${b.root}/release`, '');
+    expect(replaced.status, replaced.stdout).toBe(3);
+    expect(replaced.stdout).not.toContain('REPLACED:');
+    expect(fs.existsSync(`${b.root}/overlap`)).toBe(false);
+    expect(phase(b, args, [cmd]).stdout).toContain('TEST: original');
+  }, 60_000);
+
+  test('a late Phase 2 waiter cannot overwrite a reconciliation and retry', async () => {
+    const b = box();
+    const dir = path.join(b.root, 'run');
+    const cmd = 'sleep .1; exit 3';
+    const late = runPhase({ dir, phase: '2', cwd: b.repo, env: b.env, commands: [cmd], pollMs: 2000 });
+    const result = late.catch(e => String(e.message));
+    const args = ['--phase', '2'];
+    expect(phase(b, args, [cmd]).status).toBe(3);
+    expect(phase(b, args, ['true']).status).toBe(0);
+    expect(await result).toContain('journal changed in another call');
+    const final = JSON.parse(fs.readFileSync(path.join(dir, 'phases/2/journal.json'), 'utf8'));
+    expect(final.entries[0]).toMatchObject({ cmd: 'true', state: 'done', exit: 0 });
+    expect(final.failures[0]).toMatchObject({ cmd, state: 'failed', exit: 3 });
+  }, 30_000);
+
+  test('Phase 2 replays Step 5 only at its actual head, working tree and fetched base', () => {
+    const f = shipFixture({ '.gitignore': '.gstack/tmp/\n', 'test/app.test.ts': `import {test} from 'bun:test'; test('app', () => {});\n`,
+      '.gstack/pregate.json': '{"runner":"bun test {files}","dependencies":{"src/b.ts":["test/app.test.ts"]}}\n' });
+    try {
+      expect(f.run(path.join(BIN_DIR, 'gstack-ship-preflight'), ['--base', 'main', '--run', 'original']).status).toBe(0);
+      const original = fs.readFileSync(path.join(f.work, '.git/gstack-ship-run'), 'utf8');
+      const run = (pin = '') => f.run(path.join(BIN_DIR, 'gstack-ship-phase'), ['run', '--dir', f.root, '--phase', '2', '--',
+        `${pin}${BIN_DIR}/gstack-ship-preflight --tests-only --base main --lane 'app=bun test test/app.test.ts'`]);
+      const first = run();
+      expect(first.status, first.stdout + first.stderr).toBe(0);
+      expect(first.stdout).toContain('LANE: app pass exit=0 tests_ran=1');
+      expect(run().stdout).toContain('done earlier');
+      f.write({ 'new.ts': 'export const extra = true;\n' });
+      const dirty = run();
+      fs.unlinkSync(path.join(f.work, 'new.ts'));
+      expect(f.git('commit', '--allow-empty', '-qm', 'same tree').status).toBe(0);
+      const newHead = run();
+      const repair = f.git('rev-parse', 'HEAD').stdout.trim();
+      const checkHead = `test "$(git rev-parse HEAD)" = ${repair} && `;
+      expect(run(checkHead).status).toBe(0);
+      f.advanceBase({ 'runner': 'new\n', '.gstack/ship-policy.json': '{"history":"merge-only"}\n' });
+      expect(f.git('fetch', 'origin', 'main').status).toBe(0);
+      const moved = run(checkHead);
+      expect([dirty.status, moved.status, newHead.status]).toEqual([3, 3, 3]);
+      for (const r of [dirty, moved, newHead]) {
+        expect(r.stdout).not.toContain('PREGATE: pass');
+        expect(r.stdout).not.toContain('PHASE: 2 done');
+      }
+      const base = f.git('rev-parse', 'origin/main').stdout.trim();
+      expect(f.git('merge', '--no-ff', '--no-edit', base).status).toBe(0);
+      expect(f.git('show', '-s', '--format=%P').stdout.trim()).toBe(`${repair} ${base}`);
+      const head = f.git('rev-parse', 'HEAD').stdout.trim();
+      const fresh = run(`test "$(git rev-parse HEAD)" = ${head} && test "$(git rev-parse origin/main)" = ${base} && `);
+      expect(fresh.status, fresh.stdout + fresh.stderr).toBe(0);
+      expect(fresh.stdout).toContain('LANE: app pass exit=0 tests_ran=1');
+      const pg = JSON.parse(fs.readFileSync(path.join(f.work, '.gstack/tmp/pregate.json'), 'utf8'));
+      expect(pg.checks).toHaveLength(9);
+      expect(pg).toMatchObject({ head, tree: f.git('rev-parse', 'HEAD^{tree}').stdout.trim(), base: `origin/main@${base.slice(0, 12)}` });
+      expect(f.run(path.join(BIN_DIR, 'gstack-pregate'), ['verify', '--base', 'main']).status).toBe(0);
+      expect(fs.readFileSync(path.join(f.work, '.git/gstack-ship-run'), 'utf8')).toBe(original);
+    } finally { f.cleanup(); }
+  }, 90_000);
+
   // Value: protects=a phase is one command that prints only result lines and resumes from its journal: a rerun after a failure starts at the failed command, finished ones stay done, and a changed list reruns from the first change; fails_when=the runner reruns finished commands (a second budget start, a second preflight), prints whole logs into the parent, or keeps a stale result after the command text changed;
   //   why_new=G2: the one-call-per-phase rule was prose and conductors made 121-308 calls; seam=none; no_claim=how many calls a model makes
   test('result lines only, a failed command stops the phase, and the same command resumes at it', () => {

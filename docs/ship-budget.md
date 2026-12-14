@@ -110,7 +110,55 @@ prints only result lines (`CODE: …` lines and `gstack-<bin>: …` refusals): `
 then `PHASE: <n> done`. A command still running after `--wait-s` keeps running; the run prints `WAITING:` and
 `NEXT: rerun`, and the same command resumes the wait. A failed command prints `STOP:` (exit 3); after the fix, the
 same command starts at it, because the journal (`phases/<n>/journal.json`) keeps each finished command by the
-sha256 of its text. A command a restart killed runs again; a changed list stops a replaced command that still runs, then reruns from its first changed command.
+sha256 of its text. A command a restart killed runs again. Outside Phase 2 a changed list stops a replaced command that still runs, then reruns from its first changed command.
+
+#### Recovering Phase 2 before review
+
+The journal tracks work, not clearance. Keep the same run, checkout, ledger and
+invocation record. A time stop still requires the [documented resume](#the-100-minute-stop);
+if already resumed, do not restart the clock or the budget. A stopped run does
+not reconcile commands until admitted.
+
+1. Check the open run ID, bound budget ledger, branch, original preflight,
+   exact command list, journal, logs and exit files. Require one proven owner
+   and no other writer. Preserve the failed pregate and logs before retrying.
+   On `WAITING` use the identical list. An exit of 3 is a failure, not a retry:
+   the first call that consumes it stops. If a replacement arrives first,
+   Phase 2 refuses to terminate the pending command and reports any completed
+   failure before replacing it. Retries keep failed entries in `failures` and
+   use distinct log paths. Never edit the journal or signal a recorded PID.
+2. `--tests-only` neither fetches nor integrates. If current-base integration
+   is mandatory, first confirm **no review has started**, no prior pass, no
+   active reader, a clean repaired head descended from the original, no
+   unfinished Git operation and no open carry route. Fetch the authorized
+   base and pin its exact commit. Recheck the PR, diff, scope, distribution,
+   `gstack-ship-policy show-effective --base <base>` and `check-history --plan merge`.
+   Stop on uncertainty, `stamp-at-merge`, prohibited integration, changed scope
+   or unmet requirements. Keep stricter history rules even under `squash-ok`.
+3. Where native repair is permitted, merge the fetched target into the feature
+   branch with `git merge --no-ff --no-edit <target-sha>`. Stop on conflict.
+   Confirm the actual parents are the repaired head and target, in that order,
+   the branch diff is unchanged and the tree is clean. Recheck policy and all
+   affected obligations, including distribution and test selection. A simulated
+   merge is not integration. Steps 1–3 remain historical; do not reopen full
+   preflight, reset review counts or assume a new approval.
+4. Keep the budget start unchanged. Replace the failed test command with
+   `gstack-ship-preflight --tests-only --base <base>` plus every required lane
+   and the applicable timeouts. Pin the command to the actual head and base
+   (for example, prepend checks of both full object IDs joined with `&&`).
+   Phase 2 stops instead of replaying Step 5 if its pregate binding is missing
+   or stale. Independently verify the exact fetched target, ancestry, HEAD,
+   tree and policy again after the run. Require `gstack-pregate verify`, every
+   registered check and remote obligation, and `gstack-evidence check` with
+   each expected `--label` and `--expect-cmd`. Inspect actual counts and pins:
+   a tree-only pass does not establish the required head or base.
+
+If tests require isolation, verify it for every test process and descendant
+before starting. Pregate runs **before** the explicit lanes. Wrapping `--lane`
+commands does not cover the selected runner or tests invoked by regeneration
+or guards. Isolating only the program loader does not isolate subsequent
+shells. Use an already isolated host covering all required processes or stop.
+Do not alter logging, nesting markers, policy or coverage to make a run fit.
 
 On Capy one call runs a whole phase: `gstack-ship-phase program` prints the checked-in program
 `lib/capy-ship-phase.js`, loaded like the review pass program. It reads this jam's counter into
