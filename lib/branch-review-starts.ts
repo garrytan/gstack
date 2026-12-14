@@ -303,7 +303,7 @@ export interface ManifestStartMeta {
   voices_only?: boolean; log_starts?: Record<string, unknown>;
   plan_lines?: string[];
   readers?: ManifestReaderMeta[];
-  sweeps?: Record<string, { start?: unknown; end?: unknown }>;
+  sweeps?: Record<string, { start?: unknown; end?: unknown; history?: unknown[] }>;
 }
 
 /** Extract the pass number from pass IDs like "p1", "p2r", "p2-cur", or "<run>-p1". */
@@ -335,10 +335,12 @@ export function hasPendingManifestVoices(meta: ManifestStartMeta | null | undefi
   return sweepOpen || active.some(r => r.state !== 'collected');
 }
 
-/** True when a shared manifest has already started rendering or dispatching its Step 11 voices stage. */
+/** True when a shared manifest has already started rendering, dispatching, or sweeping its Step 11 voices stage (including quarantined attempts). */
 export function hasStartedManifestVoices(meta: ManifestStartMeta | null | undefined): boolean {
   if (!meta || meta.voices_only || !Array.isArray(meta.readers)) return false;
-  return meta.readers.some(r => r.stage === 'voices' && !r.quarantined && r.state !== 'planned');
+  if (meta.readers.some(r => r.stage === 'voices' && (Boolean(r.quarantined) || r.state !== 'planned'))) return true;
+  const vs = meta.sweeps?.voices;
+  return Boolean(vs && (vs.start || vs.end || (Array.isArray(vs.history) && vs.history.length > 0)));
 }
 
 export function isGateClassManifest(meta: ManifestStartMeta | null | undefined): boolean {

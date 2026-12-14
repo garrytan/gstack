@@ -490,11 +490,16 @@ function checkManifestGate(cwd: string, summary: BranchRoundSummary, ledger: Bra
     && (!meta.bound_tree || meta.bound_tree.toLowerCase() === rev.tree)
     && (!matched?.wtree || matched.wtree === rev.wtree)
     && (!matchedRecord?.wtree || matchedRecord.wtree === rev.wtree);
+  const otherSharedStarted = ledger.rounds.some(r =>
+    r.head === rev.head && r.tree === rev.tree && !r.voices_only && !!r.out
+    && !matchesAdmittedOut(mfDir, r.out)
+    && hasStartedManifestVoices(readManifestMeta(path.join(r.out, 'pass-manifest.json'))),
+  );
   const step9AllowsVoices = matchedRecord?.status === 'clean' || (matchedRecord?.status === 'issues_found' && isGateClassManifest(meta) && !opts.isResume);
   const sharedVoicesContinue = Boolean(
     matched && !matched.voices_only && !meta.voices_only && matchedFinalized
     && isVoicesCall && cleanUnchangedTree && step9AllowsVoices
-    && !voiceDone && hasPendingManifestVoices(meta) && !(activeVoiceLive && !matchedVoice),
+    && !voiceDone && hasPendingManifestVoices(meta) && !(activeVoiceLive && !matchedVoice) && !otherSharedStarted,
   );
   if ((matched && !matchedFinalized) || sharedVoicesContinue || (meta.voices_only && matchedVoice && sameStep9 && !voiceDone) || (meta.next === 'targeted' && !capRefusedHere) || summary.rounds < summary.cap) return { allowed: true, mode: 'resume', summary, lines: [] };
   const why = matchedFinalized && isVoicesCall && !cleanUnchangedTree

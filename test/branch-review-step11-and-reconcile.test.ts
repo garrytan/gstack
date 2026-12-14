@@ -802,4 +802,92 @@ describe('Step 11 shared-manifest continuation at Round 2/2 & post-fix Pass 1 re
     expect(realRefusal.out + realRefusal.err).toContain('PR_ROUND_CAP');
     expect(unresolvedCapStopAt(f2.dir, f2.env, { head: head3 }).blocked).toBe(true);
   }, 120_000);
+
+  test('Negative 5 (money/fan-out bounds): quarantined shared voices and same-head sibling manifests refuse duplicate Step 11 fan-out with PR_ROUND_CAP', () => {
+    // 5a. Attempt-1 quarantined voices (with #2 still planned) and attempt-2 FETCH_RERUN_SPENT (all quarantined)
+    // must block any fresh --voices pass in a new --out directory at 2/2.
+    const f1 = makeFixture({ branch: 'feat/neg5-quarantined-voices', kind: 'light' });
+    completeStep9Only(f1, path.join(f1.workDir, 'run/p1'), 'p1');
+    logReviewRow(f1, 'review', { status: 'clean', pass: 1 });
+
+    fs.appendFileSync(path.join(f1.dir, 'src/util.ts'), 'export const qv = 1;\n');
+    f1.git('add', '-A');
+    f1.git('commit', '-qm', 'r2-quarantine');
+
+    const p2Out = path.join(f1.workDir, 'run/p2');
+    const p2Mf = completeStep9Only(f1, p2Out, 'p2');
+    logReviewRow(f1, 'review', { status: 'clean', pass: 2 });
+    expect(runBin(f1, 'gstack-review-dispatch', ['stage', '--manifest', p2Mf, '--stage', 'voices']).status).toBe(EXIT.ok);
+
+    // Simulate attempt-1 quarantine (reader #1 quarantined, reader #2 appended as planned, sweeps.voices populated)
+    const mfAttempt1 = JSON.parse(fs.readFileSync(p2Mf, 'utf8'));
+    const v1 = mfAttempt1.readers.find((r: any) => r.stage === 'voices');
+    v1.quarantined = { at: new Date().toISOString(), reason: 'FETCH_VIOLATION', attempt: 1 };
+    mfAttempt1.readers.push({
+      reader: `${v1.reader}#2`,
+      role: v1.role,
+      stage: 'voices',
+      state: 'planned',
+      brief_profile: v1.brief_profile,
+    });
+    mfAttempt1.sweeps = {
+      ...(mfAttempt1.sweeps ?? {}),
+      voices: { start: { at: new Date().toISOString() }, end: { at: new Date().toISOString() }, history: [{ attempt: 1, quarantined: true }] },
+    };
+    fs.writeFileSync(p2Mf, JSON.stringify(mfAttempt1, null, 2) + '\n');
+
+    const freshOut1 = path.join(f1.workDir, 'run/p2-voices-bypass-1');
+    const bypass1 = runBin(f1, 'gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', freshOut1, '--pass', 'p2v-bypass1', '--voices', '--', '--gate-tagged', '0',
+    ]);
+    expect(bypass1.status).toBe(EXIT.refused);
+    expect(bypass1.out + bypass1.err).toContain('PR_ROUND_CAP');
+    expect(fs.existsSync(freshOut1)).toBe(false);
+
+    // Simulate attempt-2 FETCH_RERUN_SPENT (all voice readers quarantined)
+    const mfSpent = JSON.parse(fs.readFileSync(p2Mf, 'utf8'));
+    for (const r of mfSpent.readers) {
+      if (r.stage === 'voices') r.quarantined = { at: new Date().toISOString(), reason: 'FETCH_RERUN_SPENT', attempt: 2 };
+    }
+    fs.writeFileSync(p2Mf, JSON.stringify(mfSpent, null, 2) + '\n');
+
+    const freshOut2 = path.join(f1.workDir, 'run/p2-voices-bypass-2');
+    const bypass2 = runBin(f1, 'gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', freshOut2, '--pass', 'p2v-bypass2', '--voices', '--', '--gate-tagged', '0',
+    ]);
+    expect(bypass2.status).toBe(EXIT.refused);
+    expect(bypass2.out + bypass2.err).toContain('PR_ROUND_CAP');
+    expect(fs.existsSync(freshOut2)).toBe(false);
+
+    // Original p2 manifest itself also refuses once all voice readers are quarantined
+    const p2Spent = runBin(f1, 'gstack-review-dispatch', ['stage', '--manifest', p2Mf, '--stage', 'voices']);
+    expect(p2Spent.status).toBe(EXIT.refused);
+    expect(p2Spent.out + p2Spent.err).toContain('PR_ROUND_CAP');
+
+    // 5b. Two finalized shared Step 9 manifests on the SAME unchanged (head, tree):
+    // once p2 starts Step 11 voices, p1 must refuse stage voices & pass --voices with PR_ROUND_CAP.
+    const f2 = makeFixture({ branch: 'feat/neg5-same-tree-siblings', kind: 'light' });
+    const p1Out = path.join(f2.workDir, 'run/p1');
+    const p1Mf = completeStep9Only(f2, p1Out, 'p1');
+    logReviewRow(f2, 'review', { status: 'clean', pass: 1 });
+
+    const p2bOut = path.join(f2.workDir, 'run/p2');
+    const p2bMf = completeStep9Only(f2, p2bOut, 'p2');
+    logReviewRow(f2, 'review', { status: 'clean', pass: 2 });
+    expect(readBranchRoundSummary(f2.dir, f2.env)?.rounds).toBe(2);
+
+    // p2 starts Step 11 voices on this (head, tree)
+    expect(runBin(f2, 'gstack-review-dispatch', ['stage', '--manifest', p2bMf, '--stage', 'voices']).status).toBe(EXIT.ok);
+
+    // Sibling p1 manifest on the exact same (head, tree) must refuse duplicate Step 11 voice fan-out
+    const sibStage = runBin(f2, 'gstack-review-dispatch', ['stage', '--manifest', p1Mf, '--stage', 'voices']);
+    expect(sibStage.status).toBe(EXIT.refused);
+    expect(sibStage.out + sibStage.err).toContain('PR_ROUND_CAP');
+
+    const sibPass = runBin(f2, 'gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', p1Out, '--pass', 'p1', '--voices', '--', '--gate-tagged', '0',
+    ]);
+    expect(sibPass.status).toBe(EXIT.refused);
+    expect(sibPass.out + sibPass.err).toContain('PR_ROUND_CAP');
+  }, 90_000);
 });
