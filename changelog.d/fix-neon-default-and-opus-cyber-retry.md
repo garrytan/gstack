@@ -1,1 +1,0 @@
-- Route Capy engineering threads, bounded bug fixes, and production review roles to `google/gemini-4-neon` (`xhigh`) without automatic GPT-6.3 Astra selection or silent Astra/Sol fallback, and route `cyber_policy` outside-voice retries in `gstack-review-dispatch` (`planCyberRetry`) to `anthropic/claude-opus-5-5` instead of falling back to GPT-6.3 Astra.
