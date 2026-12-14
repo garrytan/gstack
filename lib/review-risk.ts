@@ -20,19 +20,25 @@ export type RiskClass = (typeof RISK_CLASSES)[number];
 /** Metering and charge words (GST-850: gbrain-evals #289 changed a metering proxy and billing clients with none of the older tokens); they also count on a line. */
 export const MONEY_LINE_TOKENS = ['meter', 'meters', 'metering', 'metered', 'charge', 'charges', 'charged', 'billable', 'billed', 'credits'];
 export const MONEY_PATH_TOKENS = ['cost', 'costs', 'spend', 'spending', 'budget', 'budgets', 'ledger', 'billing', 'price', 'prices', 'pricing', 'fee', 'fees', 'invoice', 'invoices', ...MONEY_LINE_TOKENS];
+/** Path/line qualifiers that identify a non-billing append-only ledger (review/round/branch/size/flaky/harness/decision) when no direct money token is also present (GST-6852). */
+export const NON_MONEY_LEDGER_QUALIFIERS = ['review', 'reviews', 'round', 'rounds', 'branch', 'size', 'flaky', 'harness', 'decision', 'decisions'] as const;
+const MONEY_PATH_DIRECT_TOKENS = MONEY_PATH_TOKENS.filter(w => w !== 'ledger');
 /** Words that name money only beside another in the same path or line: token usage, a billing proxy, a cost or charge client. */
 export const MONEY_PAIRS: readonly (readonly [string, readonly string[]])[] = [
   ['usage', ['token', 'tokens', 'cost', 'costs', 'spend', 'billing', 'price', 'pricing', 'budget']], ['proxy', ['billing', 'bill']], ['client', ['cost', 'costs', 'charge', 'charges', 'billing', 'price', 'pricing', 'spend']],
 ];
 /**
  * Spend a run reserves, binds, leases or settles against a ledger, a budget or a cap (GST-1129: gstack-evals#170 bound paid spend
- * with `bindCheck(ledger, …)`): a verb beside a spend word on one changed code line. Prose lines (PROSE_PATH) never count: skill
- * text says "binds" and "ledger" in passing (#3698 and #3798 would have read as money).
+ * with `bindCheck(ledger, …)`): a verb beside a spend word on one changed code line. Non-executable prose files (PROSE_PATH)
+ * never trigger money (GST-6852: policy/skill wording like --credits or spend_cap is not runtime billing code; secret, security,
+ * auth, data, eval and policy rules still run on prose, and executable files stay code).
  */
 const SPEND_BIND = ['reserve', 'reserves', 'reserved', 'reservation', 'reservations', 'bind', 'binds', 'lease', 'leases', 'leased', 'settle', 'settles', 'settled'];
 const SPEND_OF = ['ledger', 'ledgers', 'spend', 'budget', 'budgets', 'usd', 'cost', 'costs', 'credits', 'billing', 'cap', 'caps'];
-export const SPEND_PAIRS: readonly (readonly [string, readonly string[]])[] = [...SPEND_BIND.map(w => [w, SPEND_OF] as const), ['cap', ['spend', 'usd', 'budget', 'ledger']]];
-export const PROSE_PATH = /\.(md|mdx|markdown|txt|rst|adoc|tmpl)$/i;
+export const SPEND_PAIRS: readonly (readonly [string, readonly string[]])[] = [...SPEND_BIND.map(w => [w, SPEND_OF] as const), ['cap', ['spend', 'usd', 'budget', 'cost', 'costs']]];
+export const PROSE_PATH = /\.(?:md|mdx|markdown|txt|rst|adoc)(?:\.tmpl)?$/i;
+/** Executable agent skill/prompt Markdown files: review-process wording never triggers money, while changed spend-cap, paid-provider or _usd lines still do (GST-6852). */
+export const AGENT_SKILL_PROMPT_PATH = /(^|\/)(?:[^/]*-)?(?:SKILL|DRIVER|AGENTS|CLAUDE|ETHOS|CREW)\.md(?:\.tmpl)?$|(^|\/)(?:sections|specialists|prompts|templates|references)\/.+\.(?:md|mdx|markdown|txt)(?:\.tmpl)?$/i;
 /** Identifiers ending in _usd or Usd: money unless the line only reads or reports a cost (usdMoney). */
 export const MONEY_USD = [/\b[A-Za-z0-9_]*_usd\b/i, /\b[a-z][A-Za-z0-9]*Usd\b/];
 const MONEY_USD_ALL = MONEY_USD.map(r => new RegExp(r.source, r.flags + 'g'));
@@ -247,13 +253,47 @@ export const hashManifest = (lines: readonly string[]) => lines.some(l => l.trim
 /** Whether a path or line's tokens name money: a metering or charge word (a cost word too, for a path), or a pair. */
 const pairs = (t: readonly string[], list: typeof MONEY_PAIRS) => list.some(([w, beside]) => t.includes(w) && t.some(x => beside.includes(x)));
 const namesMoney = (t: readonly string[], words: readonly string[]) => t.some(x => words.includes(x)) || pairs(t, MONEY_PAIRS);
+const hasNonBillingLedgerQualifierBefore = (words: readonly string[], idx: number) =>
+  idx > 0 && (NON_MONEY_LEDGER_QUALIFIERS as readonly string[]).includes(words[idx - 1]!);
+/** Whether a non-prose path names a money/billing path (bare `ledger` counts unless preceded in the same path segment by a non-billing qualifier with no direct money token). */
+export function isMoneyPath(p: string | readonly string[]): boolean {
+  if (typeof p !== 'string') {
+    if (namesMoney(p, MONEY_PATH_DIRECT_TOKENS)) return true;
+    if (p.some(w => w === 'ledger' || w === 'ledgers') && namesMoney(p, FINANCIAL_WORDS)) return true;
+    return p.some((w, i) => (w === 'ledger' || w === 'ledgers') && !hasNonBillingLedgerQualifierBefore(p, i));
+  }
+  const all = tokens(p);
+  if (namesMoney(all, MONEY_PATH_DIRECT_TOKENS)) return true;
+  if (all.some(w => w === 'ledger' || w === 'ledgers') && namesMoney(all, FINANCIAL_WORDS)) return true;
+  for (const seg of p.split(/[\\/]/)) {
+    const st = tokens(seg);
+    if (st.some((w, i) => (w === 'ledger' || w === 'ledgers') && !hasNonBillingLedgerQualifierBefore(st, i))) return true;
+  }
+  return false;
+}
+export const FINANCIAL_WORDS = [
+  ...MONEY_PATH_DIRECT_TOKENS, 'usd', 'dollar', 'dollars', 'paid', 'payment', 'payments', 'refund', 'refunds', 'payout', 'payouts', 'amount', 'bill',
+  'order', 'orders', 'finance', 'financial', 'wallet', 'wallets', 'subscription', 'subscriptions', 'tax', 'taxes', 'merchant', 'accounting', 'treasury', 'credit', 'debit', 'debits', 'balance', 'balances', 'escrow', 'stripe',
+] as const;
+export const NON_BILLING_REVIEW_FILES = ['round', 'rounds', 'history', 'plan', 'scope', 'dispatch', 'exclude', 'depth', 'risk', 'targeted', 'log', 'logs', 'ledger', 'ledgers'] as const;
+/** A `cap` + `ledger` line counts as money unless the line or file basename specifically names a non-billing review/round/size ledger with no financial word (GST-6852). */
+function isLedgerCapMoney(p: string, lineTokens: readonly string[]): boolean {
+  if (!lineTokens.some(w => w === 'cap' || w === 'caps') || !lineTokens.some(w => w === 'ledger' || w === 'ledgers')) return false;
+  if (namesMoney(lineTokens, FINANCIAL_WORDS) || namesMoney(tokens(p), FINANCIAL_WORDS)) return true;
+  const ledgerIndices = lineTokens.flatMap((w, i) => (w === 'ledger' || w === 'ledgers') ? [i] : []);
+  if (ledgerIndices.every(i => hasNonBillingLedgerQualifierBefore(lineTokens, i))) return false;
+  const baseTokens = tokens(p.split(/[\\/]/).pop() ?? p);
+  const nonBillingLedgerFile = baseTokens.some((w, i) => (w === 'ledger' || w === 'ledgers') && hasNonBillingLedgerQualifierBefore(baseTokens, i));
+  const reviewPlumbingFile = baseTokens.includes('review') && baseTokens.some(w => (NON_BILLING_REVIEW_FILES as readonly string[]).includes(w));
+  return !(nonBillingLedgerFile || reviewPlumbingFile);
+}
 
 /** A hash of the patterns that decide the risk classes, not of this file's bytes; lib/review-depth.ts folds it into DEPTH_RULES. */
 export const RISK_RULES = createHash('sha256').update(JSON.stringify({
-  RISK_CLASSES, MONEY_PATH_TOKENS, AUTH_PATH_TOKENS, AUTH_PATH_PREFIXES, AUTH_SECURITY_FALLBACK_TOKENS, KEY_NAME, SECURITY_PATH_TOKENS, DATA_PATH_TOKENS, EVAL_PATH_TOKENS,
+  RISK_CLASSES, MONEY_PATH_TOKENS, NON_MONEY_LEDGER_QUALIFIERS, FINANCIAL_WORDS, NON_BILLING_REVIEW_FILES, AUTH_PATH_TOKENS, AUTH_PATH_PREFIXES, AUTH_SECURITY_FALLBACK_TOKENS, KEY_NAME, SECURITY_PATH_TOKENS, DATA_PATH_TOKENS, EVAL_PATH_TOKENS,
   MONEY_LINE_TOKENS, MONEY_PAIRS, SPEND_PAIRS, REPORTED_COST_WORDS, MONEY_USD_WORDS,
   SECRET_SCAN,
-  patterns: Object.entries({ HASH_MANIFEST_LINE: [HASH_MANIFEST_LINE], PROSE_PATH: [PROSE_PATH], DOC_SECRET_LINE, CONFIG_DATA_PATH: [CONFIG_DATA_PATH], STATS_SCRIPT: [STATS_SCRIPT], MONEY_LINE, PAID_MONEY_LINE, USD_COMPARE, RESULTS_TREE: [RESULTS_TREE], PRICE_USD_KEY: [PRICE_USD_KEY], PRICE_KEY_EXEMPT: [PRICE_KEY_EXEMPT], SECRET_LINE, SECRET_PATH: [SECRET_PATH], TOKEN_PATH: [TOKEN_PATH], TOKEN_SOURCE: [TOKEN_SOURCE], HTML_SVG_PATH: [HTML_SVG_PATH], TOKEN_SECRET_LINE, SECURITY_LINE, SECURITY_JOINED, DATA_LINE, SVG_PATH: [SVG_PATH], SVG_ACTIVE, SWIFT_PATH: [SWIFT_PATH], SWIFT_TEST_PATH: [SWIFT_TEST_PATH], SWIFT_SECURITY_LINE, SWIFT_DATA_LINE }).map(([k, v]) => [k, v.map(r => '/' + r.source + '/' + r.flags)]),
+  patterns: Object.entries({ HASH_MANIFEST_LINE: [HASH_MANIFEST_LINE], PROSE_PATH: [PROSE_PATH], AGENT_SKILL_PROMPT_PATH: [AGENT_SKILL_PROMPT_PATH], DOC_SECRET_LINE, CONFIG_DATA_PATH: [CONFIG_DATA_PATH], STATS_SCRIPT: [STATS_SCRIPT], MONEY_LINE, PAID_MONEY_LINE, USD_COMPARE, RESULTS_TREE: [RESULTS_TREE], PRICE_USD_KEY: [PRICE_USD_KEY], PRICE_KEY_EXEMPT: [PRICE_KEY_EXEMPT], SECRET_LINE, SECRET_PATH: [SECRET_PATH], TOKEN_PATH: [TOKEN_PATH], TOKEN_SOURCE: [TOKEN_SOURCE], HTML_SVG_PATH: [HTML_SVG_PATH], TOKEN_SECRET_LINE, SECURITY_LINE, SECURITY_JOINED, DATA_LINE, SVG_PATH: [SVG_PATH], SVG_ACTIVE, SWIFT_PATH: [SWIFT_PATH], SWIFT_TEST_PATH: [SWIFT_TEST_PATH], SWIFT_SECURITY_LINE, SWIFT_DATA_LINE }).map(([k, v]) => [k, v.map(r => '/' + r.source + '/' + r.flags)]),
 })).digest('hex').slice(0, 16);
 
 export const tokens = (p: string) => p.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
@@ -284,13 +324,14 @@ export function matchRisk(i: RiskInput): Map<RiskClass, string> {
     const t = stats ? [] : tokens(p);
     const config = !exe && CONFIG_DATA_PATH.test(p);
     const pathOnly = config || stats;
-    const prose = PROSE_PATH.test(p);
+    const prose = !exe && PROSE_PATH.test(p);
+    const skillPrompt = prose && AGENT_SKILL_PROMPT_PATH.test(p);
     const swift = SWIFT_PATH.test(p) && !SWIFT_TEST_PATH.test(p);
     if (i.scopeAuth && t.some(x => AUTH_PATH_TOKENS.includes(x) || AUTH_PATH_PREFIXES.some(a => x.startsWith(a)))) hit('auth', 'auth path: ' + p);
     else if (!i.scopeAuth && t.some(x => AUTH_SECURITY_FALLBACK_TOKENS.includes(x) || AUTH_PATH_PREFIXES.some(a => x.startsWith(a)))) hit('security', 'auth/permission path: ' + p);
     if (secretPath(p, exe ? [] : [...(i.added?.[p] ?? []), ...(i.removed?.[p] ?? [])])) hit('secret', 'secret path: ' + p);
     const money = !(i.dataPaths?.includes(p) && RESULTS_TREE.test(p));
-    if (money && namesMoney(t, MONEY_PATH_TOKENS)) hit('money', 'money path: ' + p);
+    if (!prose && !stats && money && isMoneyPath(p)) hit('money', 'money path: ' + p);
     if (t.some(x => SECURITY_PATH_TOKENS.includes(x))) hit('security', 'security path: ' + p);
     if (t.some(x => DATA_PATH_TOKENS.includes(x))) hit('data', 'data path: ' + p);
     if (!config && t.some(x => EVAL_PATH_TOKENS.includes(x))) hit('eval', 'eval scorer path: ' + p);
@@ -303,7 +344,14 @@ export function matchRisk(i: RiskInput): Map<RiskClass, string> {
       if (!why.has('secret') && !why.has('security') && TOKEN_SECRET_LINE.some(r => r.test(line))) hit('security', 'credential/auth-header line: ' + p);
       if (!why.has('money') && pathOnly && (PAID_MONEY_LINE.some(r => r.test(line)) || (!PRICE_KEY_EXEMPT.test(p) && MONEY_USD.some(r => r.test(line)) && PRICE_USD_KEY.test(line)))) hit('money', 'spend cap, paid call or price key: ' + p);
       if (pathOnly) continue;
-      if (!why.has('money') && (PAID_MONEY_LINE.some(r => r.test(line)) || (money && (usdMoney(line) || namesMoney(tokens(line), MONEY_LINE_TOKENS) || (!prose && pairs(tokens(line), SPEND_PAIRS)))))) hit('money', 'money line: ' + p);
+      const lt = tokens(line);
+      if (!why.has('money')) {
+        if (skillPrompt) {
+          if (PAID_MONEY_LINE.some(r => r.test(line)) || (money && usdMoney(line))) hit('money', 'spend cap or paid call in skill prompt: ' + p);
+        } else if (!prose && (PAID_MONEY_LINE.some(r => r.test(line)) || (money && (usdMoney(line) || namesMoney(lt, MONEY_LINE_TOKENS) || pairs(lt, SPEND_PAIRS) || isLedgerCapMoney(p, lt))))) {
+          hit('money', 'money line: ' + p);
+        }
+      }
       if (!why.has('security') && SECURITY_LINE.some(r => r.test(line))) hit('security', 'security line: ' + p);
       if (!why.has('data') && DATA_LINE.some(r => r.test(line))) hit('data', 'data line: ' + p);
       if (swift && !why.has('security') && SWIFT_SECURITY_LINE.some(r => r.test(line))) hit('security', 'Swift permission request: ' + p);

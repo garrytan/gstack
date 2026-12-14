@@ -1416,7 +1416,7 @@ same. It is advisory and nothing refuses on it. Other diffs record no
 unchanged.
 
 **`docs`.** Step 14.5's outcome, from `gstack-ship-receipt write --docs
-<json|@file>`: `{ status: updated | current | blocked, scope, exception? }`,
+<json|@file>`: `{ status: updated | current | blocked, scope, exception? }` (broad Step 14.5 sweeps are capped at 1 completed pass and at most 2 failed/stopped attempts per PR/branch across invocations via persistent repo+branch state keyed stably across detached-HEAD commits, auto-recorded by `gstack-docs-candidate result` / `attempt` and enforced fail-closed by `snapshot` / `broad-cap` with `DOCS_BROAD_AUDIT_CAP_REACHED`; follow-up fixes use bounded direct verification via `snapshot --verify-of` on exact files rejecting directory roots and preserving prior freshness coverage, capped at 2 verify passes per branch, with `verify-prompt` and `result --verify`, GST-6852),
 where `scope` names the docs roots the audit covered and `exception` is
 `{ accepted_by, date, via, reason }`, the owner's acceptance of a risk the
 audit could not clear. A `blocked` status with no exception is

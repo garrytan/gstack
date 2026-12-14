@@ -564,7 +564,7 @@ describe('GSKI-1 #13: a missing run folder refuses the snapshot before any attem
     fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 1;\n');
     git('add', '-A'); git('commit', '-qm', 'feat');
     const runDir = path.join(root, 'ship-run');
-    const snapshot = (args: string[]) => spawnSync(BIN, ['snapshot', '--audit-id', 'docs-1', '--mode', 'read-only', '--base', 'main', ...args], { cwd: repo, encoding: 'utf8', timeout: 20_000 });
+    const snapshot = (args: string[]) => spawnSync(BIN, ['snapshot', '--audit-id', 'docs-1', '--mode', 'read-only', '--base', 'main', ...args], { cwd: repo, encoding: 'utf8', timeout: 20_000, env: { ...process.env, GSTACK_STATE_ROOT: path.join(root, 'gstack-state') } });
     for (const args of [['--out', path.join(runDir, 'docs-1.json'), '--run', path.join(runDir, 'record.md')], ['--out', path.join(runDir, 'docs-1.json')]]) {
       const r = snapshot(args);
       expect(r.status).toBe(1);

@@ -3,7 +3,7 @@
 Store-only releases audit `read-only` before distribution, without branch gates or source-write authority.
 
 **Attempt budget:** an initial audit plus ONE repair/re-audit in the invocation record,
-never a third attempt, even after Step 16 changes. Increment before each launch
+never a third attempt, even after Step 16 changes. **Broad audit cap (1 pass):** run at most ONE broad full-scope audit per PR/branch across invocations; state persists per repo+branch in gstack's state root (pass `--state <private.json>` / `--broad-cap <private.json>` in isolated fixtures). `gstack-docs-candidate result` auto-records broad completion (pass `--verify` on bounded verifications), and `gstack-docs-candidate snapshot` refuses a second broad Prepare (`DOCS_BROAD_AUDIT_CAP_REACHED`, printing `PRIOR_RESULT:`), or check directly with `~/.claude/skills/gstack/bin/gstack-docs-candidate broad-cap --kind broad|verify`. Once one broad audit completes (`updated`, `current`, or `blocked` with doc findings), never launch a second broad sweep of untouched docs or recursively audit review-process/docs-audit follow-up prose; follow-up fixes use bounded direct verification only (`snapshot --verify-of <prior-result.json> --docs <fixed path>...` preserving prior freshness hashes, and `verify-prompt <prior-result.json> --audit-id <id> --paths <fixed paths>`, or Step 16 `--docs-requested` for small `<= 5`-line authored-doc fixes). Only an incomplete initial broad audit (launch failure or `DOCS_RESULT_INVALID`) spends the remaining attempt on a broad audit. Increment before each launch
 or inline takeover, including failed launches; inline work follows the same
 validation gates. A stale snapshot is neither a new attempt nor a current audit.
 A Prepare `snapshot` that refuses (`DOCS_RUN_FOLDER_MISSING`: its `--out` folder does not exist yet) launched nothing and spends no attempt: create the folder, rerun it.
@@ -14,7 +14,7 @@ Save the child handle. An exited child with missing output is stopped, but its a
 **Entry:** First entry runs
 `_EX=$(git rev-parse --git-path info/exclude 2>/dev/null) && mkdir -p "$(dirname "$_EX")" && { grep -qxF '/.gstack/tmp/' "$_EX" 2>/dev/null || echo '/.gstack/tmp/' >> "$_EX"; }`
 (the shared `.gstack/tmp` exclude), then `rm .gstack/tmp/docs-audit.json 2>/dev/null || true` (an
-earlier run's record would pass as this run's) and launches the initial audit. On reentry, reuse only this invocation's validated audit or named-risk decision whose accepted
+earlier run's record would pass as this run's), checks `broad-cap --kind broad`, and launches the initial audit — or, if `DOCS_BROAD_AUDIT_CAP_REACHED` reports a completed broad audit (`PRIOR_RESULT:`), runs bounded direct verification (`snapshot --verify-of` + `verify-prompt`) instead of a second broad sweep. On reentry, reuse only this invocation's validated audit or named-risk decision whose accepted
 base/input hashes still match; retain its actual status and scope. Otherwise use
 Blocked recovery, not an unconditional launch.
 Reentry never resets the count or authorizes a launch.
@@ -136,7 +136,10 @@ auto-commit or push unexpected child commits.
    result is such a correction: end the remaining attempt's prompt with its
    `RETRY_NOTE:` text verbatim.
    Repeat Prepare using current inputs and a fresh id/snapshot, run the remaining
-   attempt, then validate it through Parent processing. When the stopped audit saved no post
+   attempt, then validate it through Parent processing. Once a broad audit has completed,
+   Prepare takes `--verify-of <prior-result.json> --docs <fixed path>...` and launches
+   with `verify-prompt` so the remaining attempt runs bounded direct verification rather
+   than a second broad sweep. When the stopped audit saved no post
    snapshot, the re-audit's post snapshot takes `--carry-stopped <the stopped audit's Prepare snapshot>` in place of
    `--carry`, so receipt write resets the stopped audit's edits too.
 3. Otherwise STOP before commit/publication and do not launch another child.

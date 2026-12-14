@@ -15,7 +15,7 @@ import { resolveBase, type ResolvedBase } from './gate-diff/git';
 import { GENERATED_PATH, parseRegistry } from './regen';
 import { RESULT_CODES } from './result-codes';
 import { BINARY_DATA_PATH, classifyPath, dataCandidate, svgCandidate, svgDrawing, type ClassInput, type DepthError, type PathLines, type RegistryInfo } from './review-depth';
-import { HTML_SVG_PATH, TOKEN_PATH, TOKEN_SECRET_LINE, TOKEN_SOURCE, svgActive } from './review-risk';
+import { HTML_SVG_PATH, PROSE_PATH, TOKEN_PATH, TOKEN_SECRET_LINE, TOKEN_SOURCE, svgActive } from './review-risk';
 import { isUnavailable } from './ship-policy';
 import { loadPolicyAt } from './ship-policy-at';
 import { isWtreeCachePath } from './wtree-cache';
@@ -528,7 +528,7 @@ function drawingsAmong(perPath: readonly PathLines[], classRoot: string | readon
  * The changed paths a docs, data or run-log rule could move out of code that are executables: the exec bit, a symlink, or text
  * that starts with "#!" (GSTA-258 L7). `isExec` answers for one path and fails closed (true) when it cannot read it.
  */
-const movable = (e: PathLines, classRoot: string | readonly string[]) => (BINARY_DATA_PATH.test(e.path) && classifyPath(e.path, classRoot) === 'code') || dataCandidate(e.path, classRoot) || svgCandidate(e.path, classRoot) || classifyPath(e.path, classRoot) === 'docs' || (TOKEN_PATH.test(e.path) && TOKEN_SOURCE.test(e.path));
+const movable = (e: PathLines, classRoot: string | readonly string[]) => (BINARY_DATA_PATH.test(e.path) && classifyPath(e.path, classRoot) === 'code') || dataCandidate(e.path, classRoot) || svgCandidate(e.path, classRoot) || classifyPath(e.path, classRoot) === 'docs' || (TOKEN_PATH.test(e.path) && TOKEN_SOURCE.test(e.path)) || PROSE_PATH.test(e.path);
 function executablesAmong(perPath: readonly PathLines[], classRoot: string | readonly string[], isExec: (e: PathLines) => boolean): string[] {
   return perPath.filter(e => movable(e, classRoot)).filter(isExec).map(e => e.path).sort();
 }
@@ -566,7 +566,7 @@ function blobStartsShebang(root: string, sha: string): boolean {
   return !read || (r.stdout ?? Buffer.alloc(0)).subarray(0, 2).toString('latin1') === '#!';
 }
 
-function executablesAt(root: string, headSha: string, perPath: readonly PathLines[], classRoot: readonly string[]): string[] {
+function executablesAt(root: string, headSha: string, perPath: readonly PathLines[], classRoot: string | readonly string[]): string[] {
   const tree = git(root, ['ls-tree', '-r', '-z', headSha]);
   const entries = new Map(tree.out.split('\0').flatMap(rec => { const m = /^(\d+) (?:blob|commit) ([0-9a-f]+)\t(.*)$/s.exec(rec); return m ? [[m[3]!, { mode: m[1]!, sha: m[2]! }] as const] : []; }));
   const plain = (e: PathLines) => { const mode = entries.get(e.path)?.mode; return !!mode && !EXEC_MODES.has(mode); };
@@ -658,7 +658,7 @@ export function collectCommit(root: string, baseSha: string, headSha: string, op
     return blob.status === 0 && !blob.error ? blob.stdout : null;
   });
   const paths = diff.perPath.map(e => e.path);
-  const executables = [...new Set([...executablesAt(root, headSha, diff.perPath, skillDirs), ...tokenUnsafeAt(root, headSha, paths), ...tokenUnsafeAt(root, mergeBase, paths)])].sort();
+  const executables = [...new Set([...executablesAt(root, headSha, diff.perPath, skillDirs), ...executablesAt(root, mergeBase, diff.perPath, skillDirs), ...tokenUnsafeAt(root, headSha, paths), ...tokenUnsafeAt(root, mergeBase, paths)])].sort();
   return result(diff, { root: skillDirs, registry, errors, mergeBase, untracked: [], consumed, drawings, executables });
 }
 
@@ -709,6 +709,6 @@ export function collectLive(root: string, base: string, opts: CollectOptions = {
     } catch (err) { return (err as NodeJS.ErrnoException).code !== 'ENOENT'; }
   });
   const paths = diff.perPath.map(e => e.path);
-  const executables = [...new Set([...liveExec, ...tokenUnsafeAt(root, undefined, paths), ...tokenUnsafeAt(root, mergeBase, paths)])].sort();
+  const executables = [...new Set([...liveExec, ...executablesAt(root, mergeBase, diff.perPath, root), ...tokenUnsafeAt(root, undefined, paths), ...tokenUnsafeAt(root, mergeBase, paths)])].sort();
   return { ...result(diff, { root, registry, errors, mergeBase, untracked, consumed, drawings, executables }), base: resolved };
 }
