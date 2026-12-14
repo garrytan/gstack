@@ -25,10 +25,10 @@ import { collectCommit, hydrateRemoved } from './review-collect';
 import { EMPTY_LIST_SHA256, recordedList, reviewExclude, type ActiveExclusion, type ExcludeRecord, type Exclusion } from './review-exclude';
 import { FRAGMENT_README, MAX_FRAGMENT_BYTES, parseFragment } from './changelog-fragments';
 import { scan } from './redact-engine';
-import { SHIP_POLICY_PATH, isUnavailable, type ShipPolicy } from './ship-policy';
+import { SHIP_POLICY_PATH, isUnavailable, matchesAny, type ShipPolicy } from './ship-policy';
 import { loadPolicyAt } from './ship-policy-at';
-import { classifyPath, depthOfCommitInput, gateScanNeeded, platformFits, scanNumbers, type Depth } from './review-depth';
-import { AUTH_PATH_PREFIXES, AUTH_PATH_TOKENS, DOC_SECRET_LINE, MONEY_PATH_TOKENS, NON_MONEY_LEDGER_QUALIFIERS, PAID_MONEY_LINE, SECRET_LINE, TOKEN_SECRET_LINE, isMoneyPath, matchRisk, tokens, usdMoney, type RiskClass } from './review-risk';
+import { classifyPath, depthOfCommitInput, gateScanNeeded, isAgentProse, isGatePath, platformFits, scanNumbers, type Depth } from './review-depth';
+import { AGENT_SKILL_PROMPT_PATH, AUTH_PATH_PREFIXES, AUTH_PATH_TOKENS, DOC_SECRET_LINE, MONEY_PATH_TOKENS, NON_MONEY_LEDGER_QUALIFIERS, PAID_MONEY_LINE, SECRET_LINE, TOKEN_SECRET_LINE, isMoneyPath, matchRisk, tokens, usdMoney, type RiskClass } from './review-risk';
 import { platformReviewAt } from './review-platform';
 import { reviewPolicy, type ReviewPolicy } from './ship-policy-review';
 import { TARGETED_CLASSES, classList, targetedClasses, type TargetedClass } from './review-targeted';
@@ -694,7 +694,7 @@ function lineHasDocsClaim(line: string): boolean {
 }
 function classifyDocsSlice(c: ReturnType<typeof collectCommit>, paths: readonly string[]): DocsChange['verdict'] {
   if (!paths.length) return 'plain';
-  if (!paths.every(p => classifyPath(p, c.root) === 'docs') || c.perPath.some(p => p.binary && paths.includes(p.path)) || !!c.executables?.some(p => paths.includes(p))) return 'code';
+  if (!paths.every(p => classifyPath(p, c.root) === 'docs' && !AGENT_SKILL_PROMPT_PATH.test(p) && !isGatePath(p)) || c.perPath.some(p => p.binary && paths.includes(p.path)) || !!c.executables?.some(p => paths.includes(p))) return 'code';
   if (paths.some(p => isMoneyPath(p))) return 'claim';
   const added = Object.fromEntries(paths.map(p => [p, c.added?.[p] ?? []])), removed = Object.fromEntries(paths.map(p => [p, c.removed?.[p] ?? []]));
   const blocks = c.blocks ? Object.fromEntries(paths.flatMap(p => (c.blocks[p] ? [[p, c.blocks[p]!]] : []))) : undefined;
@@ -841,6 +841,7 @@ function changelogFragmentStamps(root: string, baseSha: string, from: string, si
   const fragDir = rawDir.replace(/^(\.\/)+/, '').replace(/\/+$/, '');
   if (!fragDir || fragDir.split('/').some(seg => !seg || seg === '.' || seg === '..')) return [];
   const prefix = `${fragDir}/`;
+  if (pathExistsAt(root, head, `${prefix}SKILL.md`) || pathExistsAt(root, head, `${prefix}SKILL.md.tmpl`)) return [];
 
   const ns = spawnSync('git', ['-c', 'core.quotePath=false', 'diff', '--name-status', '--no-renames', '-z', from, since], {
     cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024,
@@ -855,6 +856,8 @@ function changelogFragmentStamps(root: string, baseSha: string, from: string, si
     if ((status !== 'A' && status !== 'M') || !p.startsWith(prefix)) continue;
     const rest = p.slice(prefix.length);
     if (!rest || rest.includes('/') || rest.includes('\\') || rest.includes('\0') || rest === '.' || rest === '..' || rest === FRAGMENT_README || !rest.endsWith('.md')) continue;
+    if (classifyPath(p, root) !== 'docs' || isAgentProse(p) || isGatePath(p) || AGENT_SKILL_PROMPT_PATH.test(p)) continue;
+    if (policy.bookkeeping.length > 0 && matchesAny(policy.bookkeeping, p)) continue;
     candidates.push({ status, path: p });
   }
   if (!candidates.length) return [];
