@@ -158,8 +158,12 @@ caught on another crew's PRs.
    prints `PR_REVIEW_ROUTE: first (branch round ledger unreadable: …)` only if
    reading the branch ledger throws. Once a PR is open, `gstack-ship-receipt
    history` prints `PR_REVIEW_HISTORY:`, `PR_REVIEW_FLAGS:`, and
-   `PR_REVIEW_ROUTE:`. `gstack-review-plan --json` also
-   exposes `branch_round_cap` and `review_evidence`. A re-check that carried a
+   `PR_REVIEW_ROUTE:` (pass `--pr-only` to read PR-body rounds without merging
+   local branch ledger rounds; pre-dispatch open-PR hydration reads PR-body
+   history only and excludes the active run's own in-flight started stub up to
+   `--pass` so local current-run passes are never fed back as `--prior-rounds`).
+   `gstack-review-plan --json` also exposes `branch_round_cap` and
+   `review_evidence`. A re-check that carried a
    receipt before this rule adds no round. A `/gstack-ship` body post keeps the
    live `gstack-receipt-runs` block (`lib/gstack-post.ts`), so earlier runs and
    started stubs stay countable. Any runs block the posted body brings in its own
@@ -1550,7 +1554,11 @@ ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
    no completed voice pass, pending Step 11 `voices` continuation on an admitted
    shared Step 9 + Step 11 manifest whose Step 9 finished cleanly on the exact same
    unchanged tree, or a
-   `targeted` manifest with no same-head `cap-refusal` stop. Any finalized round
+   `targeted` manifest with no active same-head `cap-refusal` stop (historical
+   zero-blocker `cap-refusal` stops at the same `HEAD`/tree are superseded once
+   reconciled rounds are below the cap or a valid non-voice dispatch round
+   subsequently starts at that `HEAD`/tree, while blocker-bearing stops and real
+   `2/2` stops stay fail-closed). Any finalized round
    or other unadmitted manifest at `2/2` refuses before mutating the pass ledger
    or manifest with `PR_ROUND_CAP`, and an unrelated manifest while an
    unconsumed unmatched review start exists refuses before mutation with

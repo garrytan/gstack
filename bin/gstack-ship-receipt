@@ -15,7 +15,7 @@
  *   gstack-ship-receipt census --repo <owner/repo> --since <tag|YYYY-MM-DD> [--cohort <file>] [--limit <n>] [--json]
  *   gstack-ship-receipt carry (--pr <n> [--repo <owner/repo>] | --body <file>) [--base <ref>] [--head <sha>] [--pregate <pregate.json>] [--dry-run] [--out <dir>] [--json]
  *   gstack-ship-receipt docs-caps [--base <ref>] [--policy <ship-policy.json>] [--json]
- *   gstack-ship-receipt history (--pr <n> [--repo <owner/repo>] | --body <file>) [--head <sha>] [--base <branch>] [--run <id>] [--json]
+ *   gstack-ship-receipt history (--pr <n> [--repo <owner/repo>] | --body <file>) [--head <sha>] [--base <branch>] [--run <id>] [--pr-only] [--json]
  *   gstack-ship-receipt stub (--pr <n> [--repo <owner/repo>] | --body <file>) --run <id> [--head <sha>] [--review-loop <json|@file>] [--void]
  *   gstack-ship-receipt stop [--pr <n> [--repo <owner/repo>] | --body <file>] --run <id> --since <REVIEW_SINCE>
  *   gstack-ship-receipt abandoned (--pr <n> [--repo <owner/repo>] | --body <file>) --run <id> --by <who> --reason <one line>
@@ -114,7 +114,7 @@ const HELP = `gstack-ship-receipt — the \`\`\`gstack-ship-receipt\`\`\` block 
                                       RECHECK: advisory … packet=<file>: one reader may read it for advice; it never carries
                                       the receipt, so the head that merges runs /gstack-ship (J1, GST-2673);
                                       needs git >= 2.39 (RECEIPT_GIT_TOO_OLD)
-  history --pr <n> [--repo <r>] | --body <file> [--head <sha>] [--base <branch>] [--run <id>]
+  history --pr <n> [--repo <r>] | --body <file> [--head <sha>] [--base <branch>] [--run <id>] [--pr-only]
                                       R51 per pull request (docs/review-policy.md#rounds-per-pull-request): sums the review rounds
                                       the receipt and its runs block record across every head and /ship run, and prints
                                       PR_REVIEW_HISTORY:, PR_REVIEW_FLAGS: (what Step 9 passes to every gstack-review-plan call) and
@@ -1830,7 +1830,8 @@ function cmdHistory(rest: string[], json: boolean): number {
   const repoRoot = git(['rev-parse', '--show-toplevel']);
   const head = (flag(rest, '--head') ?? (repoRoot ? git(['rev-parse', 'HEAD'], repoRoot) : undefined))?.toLowerCase();
   const rawH = prReviewHistory(read.body);
-  const branchSummary = repoRoot ? (() => { try { return readBranchRoundSummary(repoRoot, process.env); } catch { return null; } })() : null;
+  const prOnly = rest.includes('--pr-only');
+  const branchSummary = !prOnly && repoRoot ? (() => { try { return readBranchRoundSummary(repoRoot, process.env); } catch { return null; } })() : null;
   const h = branchSummary && (branchSummary.rounds > rawH.rounds || branchSummary.full > rawH.full)
     ? { ...rawH, rounds: Math.max(rawH.rounds, branchSummary.rounds), full: Math.max(rawH.full, branchSummary.full) }
     : rawH;

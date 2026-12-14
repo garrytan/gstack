@@ -13,8 +13,7 @@ import * as path from 'node:path';
 import type { Env } from './approval-record';
 import { ghSpawnSync } from './gh-poll';
 import { parseRemoteUrl } from './git-host';
-import type { PrPriorTotals } from './pr-review-history';
-import { BIN_DIR, runScriptSync } from './script-invocation';
+import { prExternalPriorRounds, type PrPriorTotals } from './pr-review-history';
 import { runId, sameRun } from './ship-receipt';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
@@ -359,6 +358,33 @@ export function isSelfDeadlockCapRefusal(
     && /^manifest .+ already finalized round .+ is at the \d+-round cap \(\d+\/\d+\)$/.test(stop.reason);
 }
 
+/**
+ * True when a historical zero-blocker cap-refusal stop at (head, tree) is stale/superseded:
+ * reconciled rounds are below cap, or a valid non-voice dispatch round was subsequently started
+ * at the same (head, tree) with started_at >= stop.at. Never supersedes stops with blockers.
+ */
+export function isSupersededCapRefusal(
+  stop: { source: string; head: string; tree: string; at: string; unresolved_blockers: readonly string[] },
+  rev: { head: string; tree: string },
+  state: {
+    rounds: number;
+    cap: number;
+    records: readonly { source: string; voices_only?: true; head: string; tree: string; started_at: string }[];
+  },
+): boolean {
+  if (stop.source !== 'cap-refusal' || stop.unresolved_blockers.length > 0) return false;
+  if (stop.head !== rev.head || stop.tree !== rev.tree) return false;
+  if (state.rounds < state.cap) return true;
+  const stopMs = Date.parse(stop.at);
+  if (!Number.isFinite(stopMs)) return false;
+  return state.records.some(r => {
+    if (r.source !== 'dispatch' || r.voices_only) return false;
+    if (r.head !== rev.head || r.tree !== rev.tree) return false;
+    const startMs = Date.parse(r.started_at);
+    return Number.isFinite(startMs) && startMs >= stopMs;
+  });
+}
+
 /** True only when an incomplete/failed round may be retried without counting: exact same revision and retry budget left. */
 export function canRetryIncompleteRound(
   r: { head: string; tree: string; wtree?: string; superseded_attempts?: readonly unknown[] },
@@ -598,6 +624,7 @@ export function discoverOpenPrHistory(
   cwd: string,
   base: string,
   env: Env = process.env,
+  opts: { activeRun?: string; passedInRun?: number } = {},
 ): { priorRounds: number; priorFull: number } | null {
   const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
   const origin = spawnSync('git', ['config', '--get', 'remote.origin.url'], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv });
@@ -609,12 +636,12 @@ export function discoverOpenPrHistory(
   const pr = ghSpawnSync(['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number', '--jq', '.[0].number // empty'], { cwd, encoding: 'utf8', timeout: 15_000, env: gitEnv });
   const prNum = String(pr.stdout ?? '').trim();
   if (pr.status !== 0 || !/^\d+$/.test(prNum)) return null;
-  const hist = runScriptSync(path.join(BIN_DIR, 'gstack-ship-receipt'), ['history', '--pr', prNum, '--base', base], { cwd, encoding: 'utf8', timeout: 30_000, env: gitEnv });
-  if (hist.status !== 0) return null;
-  const flagsLine = String(hist.stdout ?? '').split('\n').find(l => l.startsWith('PR_REVIEW_FLAGS: '));
-  if (!flagsLine) return null;
-  const parsed = parsePlanHistoryArgs(flagsLine.slice('PR_REVIEW_FLAGS: '.length).trim().split(/\s+/));
-  return parsed.priorRounds > 0 || parsed.priorFull > 0 ? { priorRounds: parsed.priorRounds, priorFull: parsed.priorFull } : null;
+  const view = ghSpawnSync(['pr', 'view', prNum, '--json', 'body'], { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: gitEnv });
+  if (view.status !== 0) return null;
+  let body = '';
+  try { body = String(JSON.parse(view.stdout ?? '').body ?? ''); } catch { return null; }
+  const ext = prExternalPriorRounds(body, opts);
+  return ext.rounds > 0 || ext.full > 0 ? { priorRounds: ext.rounds, priorFull: ext.full } : null;
 }
 
 export interface PersistedRoundLike {

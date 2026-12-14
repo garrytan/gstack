@@ -298,6 +298,39 @@ export function prReviewHistory(body: string): PrReviewHistory {
 }
 
 /**
+ * External PR-body review rounds prior to the current active run's already-counted in-run passes.
+ * Reads only PR-body entries (never local branch ledger rounds) and excludes only the active run's
+ * own in-flight `status: 'started'` stub up to `passedInRun` (never receipts, stops, other runs,
+ * or unaccounted excess stub rounds).
+ */
+export function prExternalPriorRounds(
+  body: string,
+  opts: { activeRun?: string; passedInRun?: number } = {},
+): { rounds: number; full: number } {
+  const raw = prReviewHistory(body);
+  const passedInRun = Math.max(0, Math.floor(opts.passedInRun ?? 0));
+  if (!opts.activeRun || passedInRun <= 0 || raw.rounds <= 0) {
+    return { rounds: raw.rounds, full: raw.full };
+  }
+  const { reviewed } = reviewedEntries(body);
+  let stubR = 0;
+  let stubF = 0;
+  for (const e of reviewed.values()) {
+    if (e.status === 'started' && sameRun(e.run, opts.activeRun)) {
+      stubR += roundsOf(e.review_loop);
+      stubF += fullOf(e.review_loop);
+    }
+  }
+  if (stubR <= 0 && stubF <= 0) return { rounds: raw.rounds, full: raw.full };
+  const otherR = Math.max(0, raw.rounds - stubR);
+  const otherF = Math.max(0, raw.full - stubF);
+  return {
+    rounds: otherR + Math.max(0, stubR - passedInRun),
+    full: otherF + Math.max(0, stubF - passedInRun),
+  };
+}
+
+/**
  * Put one entry in the runs block: a stub replaces the same run's earlier stub, a prior marker
  * replaces the matching prior singleton, and any other entry is appended.
  * The receipt, when there is one, is unchanged; a body without one gets the block in its Agent notes section.
