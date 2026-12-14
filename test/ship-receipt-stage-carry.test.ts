@@ -729,6 +729,10 @@ describe('post-review stage-tree carry: unchanged pre-existing numeric claims an
   function styleDocLines(): string[] {
     return Array.from({ length: 260 }, (_, idx) => {
       if (idx === 9) return '- Startup settle window: (1.4 s) baseline.';
+      if (idx === 20) return 'Parser A: 1.4 s';
+      if (idx === 21) return 'Parser B: 2.4 s';
+      if (idx === 30) return 'Significance p < .05.';
+      if (idx === 40) return '- Monthly limit <= $500.';
       if (idx === 99) return '- Status pill shows `8/12 EARS ON` while waiting for setup.';
       if (idx === 151) return '- Transition eases out gently (1.4 s) before settling.';
       return `- Guidance note line ${idx + 1}.`;
@@ -807,6 +811,25 @@ describe('post-review stage-tree carry: unchanged pre-existing numeric claims an
         edit: lines => {
           lines[9] = '- Startup settle window: baseline.';
           lines[249] = '- Guidance note line 250 with (1.4 s) target.';
+        },
+      },
+      {
+        name: 'neg3-swapped-adjacent-measurements',
+        edit: lines => {
+          lines[20] = 'Parser A: 2.4 s';
+          lines[21] = 'Parser B: 1.4 s';
+        },
+      },
+      {
+        name: 'neg3-flipped-leading-decimal-operator',
+        edit: lines => {
+          lines[30] = 'Significance p > .05.';
+        },
+      },
+      {
+        name: 'neg3-currency-line-always-claim',
+        edit: lines => {
+          lines[40] = '- Monthly limit <= $500 (same bound).';
         },
       },
     ];

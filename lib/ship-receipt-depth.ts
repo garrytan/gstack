@@ -649,8 +649,9 @@ export function targetedClassesSince(root: string, from: string, head: string, b
   return t.errors.length ? null : t.classes;
 }
 
+const CURRENCY_CLAIM = /(?:[$€£¥₩₹]\s*[-+\u2212]?(?:\d|\.\d)|\d\s*[$€£¥₩₹]|(?:\d|\.\d)\s*(?:USD|EUR|GBP|CAD|AUD|JPY|CHF|BTC|ETH)\b)/i;
 function lineHasDocsClaim(line: string): boolean {
-  if (PAID_MONEY_LINE.some(r => r.test(line)) || usdMoney(line)) return true;
+  if (PAID_MONEY_LINE.some(r => r.test(line)) || usdMoney(line) || CURRENCY_CLAIM.test(line)) return true;
   const words = tokens(line);
   if (words.some(t => DOCS_CLAIM_WORDS.has(t) || AUTH_PATH_PREFIXES.some(a => t.startsWith(a)))) return true;
   return words.some((w, i) => (w === 'ledger' || w === 'ledgers') && (i === 0 || !(NON_MONEY_LEDGER_QUALIFIERS as readonly string[]).includes(words[i - 1]!)));

@@ -406,12 +406,14 @@ describe('scanNumbers', () => {
   ])('a bare numeric claim counts: %s', line => expect(scanNumbers({ 'docs/comparing-runs.md': [line] }).publishes).toBe(true));
 
   // Value: protects=plain prose edits around unchanged numbers within a diff change block do not fire false numeric claims,
-  //   while modified, duplicated, added, unit/keyword/sign-changed, cross-hunk-moved, or ++-prefixed claims still fail closed;
-  //   fails_when=unchanged numbers cancel across hunks, partial regex matches hide digit edits ($42->$49, =10->=15, p50->p99),
-  //   or missing/mismatched blocks drop raw added claims; seam=scanNumbers(added, blocks)
-  test('per-block multiset subtraction cancels unchanged numbers in the same block while failing closed on any net-new or modified claim', () => {
+  //   while modified, duplicated, added, swapped, reattributed, currency/unit/operator/sign/keyword-changed, cross-hunk-moved,
+  //   or ++-prefixed claims still fail closed;
+  //   fails_when=unchanged numbers cancel across hunks or rows, partial matches hide trailing digits ($1_000->$1_000_000,
+  //   p < .05 -> p > .05, 1.4GB2 -> 1.4GB9), adjacent measurements swap cleanly, or mismatched blocks drop raw added claims;
+  //   seam=scanNumbers(added, blocks)
+  test('per-block ordered claim-signature check keeps unchanged prose plain while failing closed on any claim change or swap', () => {
     const file = 'STYLE.md';
-    // Exact plain-prose bullet edits leaving 8/12 and (1.4 s) byte-for-byte unchanged cancel cleanly.
+    // Exact plain-prose bullet edits leaving 8/12 and (1.4 s) byte-for-byte unchanged stay plain.
     const unchangedBlocks = [
       {
         removed: ['- Status pill shows `8/12 EARS ON` while waiting for setup.'],
@@ -427,14 +429,19 @@ describe('scanNumbers', () => {
     // Single-argument scanNumbers keeps exact backward-compatible raw added-line behavior.
     expect(scanNumbers({ [file]: unchangedAdded })).toMatchObject({ publishes: true, claims: 2 });
 
-    // Reflowing one bullet into two lines within the same change block keeps unchanged numbers plain.
+    // Reflowing one bullet into two lines or appending a plain non-claim note line keeps unchanged numbers plain.
     const wrapped = [{
       removed: ['- Transition eases out gently (1.4 s) and shows `8/12 EARS ON`.'],
       added: ['- Transition eases out smoothly (1.4 s)', '  and displays `8/12 EARS ON` when idle.'],
     }];
     expect(scanNumbers({ [file]: wrapped[0]!.added }, { [file]: wrapped }).publishes).toBe(false);
+    const withPlainNote = [{
+      removed: ['- Accuracy is 95% on the test suite.'],
+      added: ['- Accuracy is 95% across the entire test suite.', 'See palette tokens below.'],
+    }];
+    expect(scanNumbers({ [file]: withPlainNote[0]!.added }, { [file]: withPlainNote }).publishes).toBe(false);
 
-    // Every subtle numeric, operator, sign, unit, exponent, identifier, or claim-keyword mutation MUST still count as a claim.
+    // Every single-line numeric, operator, sign, currency, scale, unit, underscore, exponent, identifier, or keyword mutation MUST count.
     const mutatedCases: Array<[string, string, string]> = [
       ['modified duration', '- Transition eases (1.4 s).', '- Transition eases (2.4 s).'],
       ['modified ratio', '- Pill shows `8/12 EARS ON`.', '- Pill shows `9/12 EARS ON`.'],
@@ -442,21 +449,69 @@ describe('scanNumbers', () => {
       ['duplicated same number', '- Transition eases (1.4 s).', '- Transition eases (1.4 s) then settles in (1.4 s).'],
       ['changed unit s->ms', '- Transition eases (1.4 s).', '- Transition eases (1.4 ms).'],
       ['changed unit GB->TB', '- Buffer cap is 1.4 GB.', '- Buffer cap is 1.4 TB.'],
+      ['changed unit case MB->Mb', '- Buffer cap is 1.4 MB.', '- Buffer cap is 1.4 Mb.'],
+      ['changed unenumerated unit h->years', '- Latency p50 is 4.7 h.', '- Latency p50 is 4.7 years.'],
+      ['changed comma-grouped unit ms->hours', '- Timeout: 1,200 ms.', '- Timeout: 1,200 hours.'],
+      ['changed comma-grouped unit ms->%', '- Metric: 1,200 ms.', '- Metric: 1,200%.'],
+      ['changed scientific unit ms->s', '- Timeout: 1.4e5 ms.', '- Timeout: 1.4e5 s.'],
+      ['changed ratio unit %->ms', '- Ratio 10/52%.', '- Ratio 10/52 ms.'],
       ['changed currency second digit', '- Costs $42 per run.', '- Costs $49 per run.'],
       ['changed currency cents', '- Costs $4.20 per run.', '- Costs $4.50 per run.'],
+      ['changed currency comparator', '- Monthly limit <= $500.', '- Monthly limit >= $500.'],
+      ['changed currency equality', '- Rebate = $100.', '- Rebate != $100.'],
+      ['changed currency scale word', '- Annual revenue: $5 million.', '- Annual revenue: $5 billion.'],
+      ['changed currency scale suffix', '- Total volume: $5.', '- Total volume: $5T.'],
+      ['changed currency billing period', '- Pro plan: $10/month.', '- Pro plan: $10/day.'],
+      ['changed currency spaced period', '- Pro plan: $10 / month.', '- Pro plan: $10 / day.'],
+      ['changed currency prefix code', '- Bounty: US$50.', '- Bounty: CA$50.'],
+      ['changed leading-dot currency symbol', '- Discount rate: $.50.', '- Discount rate: €.50.'],
+      ['changed trailing currency symbol', '- Rebate: 10.50 €.', '- Rebate: 10.50 £.'],
+      ['changed underscore currency digits', '- Annual threshold: $1_000.', '- Annual threshold: $1_000_000.'],
+      ['changed underscore eq digits', '- Default LIMIT = 1_000.', '- Default LIMIT = 1_000_000.'],
+      ['changed scientific currency', '- Grant: $10.50e2.', '- Grant: $10.50e9.'],
+      ['changed alnum unit suffix', '- Size 1.4GB2.', '- Size 1.4GB9.'],
+      ['changed alnum multiplier suffix', '- Ratio 1.4x2.', '- Ratio 1.4x9.'],
       ['changed comparison second digit', '- Sample size n = 10.', '- Sample size n = 15.'],
+      ['changed comparison lhs variable', '- Significance p = 0.05.', '- Significance q = 0.05.'],
       ['changed comparison operator', '- Threshold p < 0.05.', '- Threshold p <= 0.05.'],
+      ['changed leading-decimal operator', '- Significance p < .05.', '- Significance p > .05.'],
+      ['changed signed comparison operator', '- Delta < +5%.', '- Delta > +5%.'],
+      ['changed strict equality operator', '- Check x !== 10.', '- Check x === 10.'],
+      ['changed leading-dot sign', '- Drift rate: -.5.', '- Drift rate: +.5.'],
+      ['changed infix range operator', '- Range 10-50%.', '- Range 10+50%.'],
+      ['changed infix arithmetic operator', '- Calc 1.5 * 2.0 s.', '- Calc 1.5 + 2.0 s.'],
       ['changed scientific exponent', '- Value p falls to 3.05e-5.', '- Value p falls to 3.05e-9.'],
       ['changed percentile identifier', '- Latency p50 is 4.7 s.', '- Latency p99 is 4.7 s.'],
       ['changed bare integer in keyword claim', '- Hot-memory hits: 10 of 62.', '- Hot-memory hits: 10 of 99.'],
-      ['changed direction keyword', '- Parser runs 3x slower.', '- Parser runs 3x faster.'],
-      ['changed statistic keyword', '- Median latency is 1.4 s.', '- Mean latency is 1.4 s.'],
+      ['changed direction keyword slower->faster', '- Parser runs 3x slower.', '- Parser runs 3x faster.'],
+      ['changed polarity cheaper->pricier', '- Parser is 3x cheaper.', '- Parser is 3x pricier.'],
+      ['changed polarity accuracy->error', '- Accuracy is 95%.', '- Error is 95%.'],
+      ['changed statistic median->mean', '- Median latency is 1.4 s.', '- Mean latency is 1.4 s.'],
+      ['changed statistic median->maximum', '- Median latency is 1.4 s.', '- Maximum latency is 1.4 s.'],
+      ['changed speedup->regression', '- Measured 10% speedup.', '- Measured 10% regression.'],
+      ['changed bound under->over', '- Latency stays under 1.4 s.', '- Latency stays over 1.4 s.'],
       ['changed sign', '- Delta is -1.4 s.', '- Delta is +1.4 s.'],
+      ['same-line swap p50/p99', '- Latency p50 is 1.2 s, p99 is 9.8 s.', '- Latency p50 is 9.8 s, p99 is 1.2 s.'],
+      ['same-line swap precision/recall', '- Precision 95%, recall 40%.', '- Precision 40%, recall 95%.'],
+      ['same-line swap money tiers', '- Starter: $0, Pro: $99.', '- Starter: $99, Pro: $0.'],
     ];
     for (const [label, removedLine, addedLine] of mutatedCases) {
       const res = scanNumbers({ [file]: [addedLine] }, { [file]: [{ removed: [removedLine], added: [addedLine] }] });
       expect(res.publishes, label).toBe(true);
       expect(res.claims, label).toBe(1);
+    }
+
+    // Multi-line swaps, table swaps, delete+reattribute, and single-claim cross-row reattributions MUST fail closed.
+    const multiLineMutations: Array<[string, string[], string[]]> = [
+      ['adjacent measurement swap', ['Parser A: 1.4 s', 'Parser B: 2.4 s'], ['Parser A: 2.4 s', 'Parser B: 1.4 s']],
+      ['table row swap', ['| Model A | 95% |', '| Model B | 40% |'], ['| Model A | 40% |', '| Model B | 95% |']],
+      ['money tier table swap', ['| Free | $0 |', '| Pro | $99 |'], ['| Free | $99 |', '| Pro | $0 |']],
+      ['delete row and reattribute', ['- Latency target: 1.4 s.', '- Memory target: 256 MB.'], ['- Memory target: 1.4 s.']],
+      ['cross-row label reattribution', ['Parser A: 1.4 s', 'Parser B: untested'], ['Parser A: untested', 'Parser B: 1.4 s']],
+      ['cross-sentence reattribution', ['Parser A takes 1.4 s.', 'Parser B is untested.'], ['Parser A is untested.', 'Parser B takes 1.4 s.']],
+    ];
+    for (const [label, removed, added] of multiLineMutations) {
+      expect(scanNumbers({ [file]: added }, { [file]: [{ removed, added }] }).publishes, label).toBe(true);
     }
 
     // Moving an unchanged number across separate change blocks MUST still count as a claim.
@@ -469,12 +524,13 @@ describe('scanNumbers', () => {
     // Adding a ++-prefixed numeric claim line counts.
     expect(scanNumbers({ [file]: ['++99% faster'] }, { [file]: [{ removed: [], added: ['++99% faster'] }] })).toMatchObject({ publishes: true, claims: 1 });
 
-    // Missing or mismatched blocks fail closed to raw added-line scanning.
+    // Missing, wrong-length, or same-length mismatched blocks fail closed to raw added-line scanning.
     expect(scanNumbers({ [file]: ['(1.4 s)'] }, {})).toMatchObject({ publishes: true, claims: 1 });
     expect(scanNumbers({ [file]: ['(1.4 s)', '(2.4 s)'] }, { [file]: [{ removed: ['(1.4 s)'], added: ['(1.4 s)'] }] })).toMatchObject({ publishes: true, claims: 2 });
+    expect(scanNumbers({ [file]: ['(2.4 s)'] }, { [file]: [{ removed: ['(1.4 s)'], added: ['(1.4 s)'] }] })).toMatchObject({ publishes: true, claims: 1 });
 
-    // Linear-time safety on 100k-char hostile inputs.
-    const hostiles = ['a'.repeat(100_000) + ' 1.4 s', '1,'.repeat(50_000) + ' 1.4 s', '='.repeat(100_000) + ' 1.4 s'];
+    // Linear-time safety on 100k-char hostile inputs (including long digit runs).
+    const hostiles = ['9'.repeat(100_000) + 'a 1.4 s', 'a'.repeat(100_000) + ' 1.4 s', '1,'.repeat(50_000) + ' 1.4 s', '='.repeat(100_000) + ' 1.4 s'];
     const t0 = performance.now();
     for (const h of hostiles) expect(scanNumbers({ [file]: [h] }, { [file]: [{ removed: [h], added: [h] }] }).publishes).toBe(false);
     expect(performance.now() - t0).toBeLessThan(1_000);

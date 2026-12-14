@@ -1,8 +1,4 @@
----
 important: blocker
----
-**Keep finished reviews valid when doc wording edits leave existing numbers unchanged.**
 
-### Fixed
-- **Post-review doc wording edits around unchanged numbers**: When a post-review documentation edit rewrites plain prose on an existing line whose numeric tokens (such as ratios like `8/12` or durations like `(1.4 s)`) stay byte-for-byte unchanged within the same diff change block, `docsChangeSince` and `checkStageTreeCarry` now treat the edit as plain documentation instead of refusing with `docs_claim_changed` / `STAGE_RESUME_STALE_TREE`. Modified, newly added, duplicated, unit- or keyword-changed, or cross-hunk-moved numeric claims continue to fail closed.
-- **Unified diff hunk parsing for `++`-prefixed doc lines**: `lib/review-stage-carry.ts` now tracks `@@` hunk boundaries when scanning added documentation lines for credential-printing patterns, so genuine added lines beginning with `++` (rendered as `+++...` in unified diffs) are inspected rather than skipped as `+++` file headers.
+- **Plain docs edits around unchanged numbers no longer void prior review**: When a post-review docs edit rewords prose on a line that already contained numbers (for example, `` `8/12 EARS ON` `` or `(1.4 s)`), the docs classifier now compares ordered per-block numeric-claim signatures—line-by-line or across a single reflowed prose paragraph—so unchanged numbers stay plain while new, modified, duplicated, swapped, reattributed, currency-bearing, unit/operator/sign/keyword-changed, or cross-hunk-moved numeric claims still trigger review.
+- **Fix diff hunk-body parsing for `++`-prefixed doc lines**: `hasDocSecretAddition()` now tracks `diff --git ` and `@@` hunk boundaries before skipping `+++`/`---` file headers, so an added doc line starting with `++` is scanned for credential-printing commands instead of skipped.
