@@ -580,12 +580,137 @@ describe('scanNumbers', () => {
     expect(scanNumbers({ [file]: ['(1.4 s)', '(2.4 s)'] }, { [file]: [{ removed: ['(1.4 s)'], added: ['(1.4 s)'] }] })).toMatchObject({ publishes: true, claims: 2 });
     expect(scanNumbers({ [file]: ['(2.4 s)'] }, { [file]: [{ removed: ['(1.4 s)'], added: ['(1.4 s)'] }] })).toMatchObject({ publishes: true, claims: 1 });
 
-    // Linear-time safety on 100k-char hostile inputs (including long dot, digit, and multi-segment runs).
-    const hostiles = ['a' + '.'.repeat(100_000) + 'b 1.4 s', '9'.repeat(100_000) + 'a 1.4 s', 'x 1 '.repeat(25_000) + '1.4 s', 'a'.repeat(100_000) + ' 1.4 s', '1,'.repeat(50_000) + ' 1.4 s', '='.repeat(100_000) + ' 1.4 s'];
+    // Linear-time safety on 100k-char hostile inputs (including long dot, digit, multi-segment, sentence, paren, and semicolon runs).
+    const hostiles = [
+      'a' + '.'.repeat(100_000) + 'b 1.4 s',
+      '9'.repeat(100_000) + 'a 1.4 s',
+      'x 1 '.repeat(25_000) + '1.4 s',
+      'a'.repeat(100_000) + ' 1.4 s',
+      '1,'.repeat(50_000) + ' 1.4 s',
+      '='.repeat(100_000) + ' 1.4 s',
+      'x. '.repeat(33_333) + '1.4 s',
+      '1,2,'.repeat(25_000) + 'a 1.4 s',
+      '1_2_'.repeat(25_000) + 'a 1.4 s',
+      '('.repeat(50_000) + '1.4 s' + ')'.repeat(50_000),
+      'no; '.repeat(25_000) + '1.4 s',
+      '`'.repeat(50_000) + ' 1.4 s',
+      '` a '.repeat(25_000) + '1.4 s',
+      'hit '.repeat(25_000) + '1.4 s',
+    ];
     const t0 = performance.now();
     for (const h of hostiles) expect(scanNumbers({ [file]: [h] }, { [file]: [{ removed: [h], added: [h] }] }).publishes).toBe(false);
     // gstack-timing-ok: ReDoS and O(N) linear-time regression guard on 100k-char hostile inputs
-    expect(performance.now() - t0).toBeLessThan(1_000);
+    expect(performance.now() - t0).toBeLessThan(2_000);
+  });
+
+  // Value: protects=multi-sentence Markdown bullets with an untouched numeric claim stay plain when unrelated sentences add/reword
+  //   lead-in subjects, semicolons, ordinary words (no/without/only/up), or backticked non-claim UI labels, while mutations inside
+  //   the claim sentence, semicolon qualifiers, unquoted prose counts, data files/tables, or sibling claims fail closed;
+  //   fails_when=whole-line fingerprinting invalidates an untouched claim sentence on unrelated sentence edits, or sentence scoping
+  //   misses same-sentence swaps/negations, semicolon qualifiers, prose counts, data/table edits, inline-formatted claims, or sibling claims;
+  //   seam=scanNumbers(added, blocks)
+  test('sentence-scoped claim signatures keep multi-sentence bullets with untouched claims plain while failing closed on claim-sentence edits and sibling claims', () => {
+    const file = 'STYLE.md';
+    const positiveBullets: Array<[string, string, string]> = [
+      [
+        'lead-in sentence with phones/TV + semicolons in sibling sentences + ordinary words + backticked non-claim UI labels',
+        '- **Live dot:** Pulses gently (1.4 s) while `HOST IS READY`. Shows `1 DEVICE ACTIVE` on phones and TV.',
+        '- **Live dot:** Phones and TV share one status row; no extra banner appears without an active host. Pulses smoothly (1.4 s) while `HOST IS READY`. Only `1 DEVICE ACTIVE` or `NO ITEMS LEFT` lights up; nothing flashes when idle.',
+      ],
+      [
+        'phones/TV already after (1.4 s) while lead-in sentence also mentions phones/TV',
+        '- **Live dot:** Pulses gently (1.4 s) while `HOST IS READY` on phones and TV.',
+        '- **Live dot:** Phones and TV share one indicator; no chip appears without a host. Pulses gently (1.4 s) while `HOST IS READY` on phones and TV. Only `1 DEVICE ACTIVE` or `NO ITEMS LEFT` shows up.',
+      ],
+      [
+        'multiple unrelated sentences rewording no/without/only/up and semicolons around untouched claim sentence',
+        '- **Live dot:** Visible on phones. Gently pulses (1.4 s) while active. Shows `1 DEVICE ACTIVE` when solo.',
+        '- **Live dot:** Visible on phones and TV; no pause chip appears without an active host. Gently pulses (1.4 s) while active. Only `1 DEVICE ACTIVE` or `NO ITEMS LEFT` lights up; stays calm when idle.',
+      ],
+      [
+        'curly-quoted non-claim sentence before untouched claim sentence',
+        '- **Live dot:** Pulses gently (1.4 s) while `HOST IS READY`.',
+        '- **Live dot:** Shows “NO ITEMS LEFT.” Pulses smoothly (1.4 s) while `HOST IS READY`. Only `1 DEVICE ACTIVE` lights up.',
+      ],
+      [
+        'claim keyword inside claim sentence does not greedily bridge into sibling backticked UI label',
+        '- **Live dot:** Pulses at a steady rate (1.4 s) while `HOST IS READY`.',
+        '- **Live dot:** Pulses at a smooth rate (1.4 s) while `HOST IS READY`. Shows `1 DEVICE ACTIVE` when solo.',
+      ],
+    ];
+    for (const [label, removedLine, addedLine] of positiveBullets) {
+      expect(
+        scanNumbers({ [file]: [addedLine] }, { [file]: [{ removed: [removedLine], added: [addedLine] }] }),
+        label,
+      ).toEqual({ publishes: false, claims: 0, fingerprint: 'none' });
+      // Standalone non-claim UI label sentence without (1.4 s) is not a CLAIM on its own.
+      expect(scanNumbers({ [file]: ['Only `1 DEVICE ACTIVE` or `NO ITEMS LEFT` lights up when idle.'] })).toEqual({
+        publishes: false, claims: 0, fingerprint: 'none',
+      });
+    }
+
+    // Two adjacent multi-sentence bullets edited together in one block stay plain.
+    const twoBulletsRemoved = [
+      '- **Live dot:** Pulses gently (1.4 s) while `HOST IS READY`. Shows `1 DEVICE ACTIVE` on phones and TV.',
+      '- **Status pill:** Shows `8/12 CHANNELS ON` while waiting.',
+    ];
+    const twoBulletsAdded = [
+      '- **Live dot:** Phones and TV share one badge; no banner shows without a host. Pulses smoothly (1.4 s) while `HOST IS READY`. Only `1 DEVICE ACTIVE` or `NO ITEMS LEFT` lights up.',
+      '- **Status pill:** Displays `8/12 CHANNELS ON` when idle. No extra chip appears.',
+    ];
+    expect(scanNumbers(
+      { [file]: twoBulletsAdded },
+      { [file]: [{ removed: twoBulletsRemoved, added: twoBulletsAdded }] },
+    )).toEqual({ publishes: false, claims: 0, fingerprint: 'none' });
+
+    // Strict fail-closed negative controls on multi-sentence bullets, data files, tables, and inline formatting.
+    const negativeBullets: Array<[string, string, string, string?]> = [
+      ['changed duration 1.4 s -> 1.5 s inside sentence', '- **Live dot:** Pulses (1.4 s) while active. Shows `1 DEVICE ACTIVE`.', '- **Live dot:** Pulses (1.5 s) while active. Shows `1 DEVICE ACTIVE`.'],
+      ['changed unit s -> ms inside sentence', '- **Live dot:** Pulses (1.4 s) while active.', '- **Live dot:** Pulses (1.4 ms) while active.'],
+      ['added negation no inside claim sentence', '- **Live dot:** Pulses (1.4 s) while active.', '- **Live dot:** No longer pulses (1.4 s) while active.'],
+      ['added bound only inside claim sentence', '- **Live dot:** Pulses (1.4 s) while active.', '- **Live dot:** Only pulses (1.4 s) while active.'],
+      ['added negation without inside claim sentence', '- **Live dot:** Pulses (1.4 s) while active.', '- **Live dot:** Pulses (1.4 s) without delay while active.'],
+      ['added negation not inside claim sentence', '- **Live dot:** Pulses (1.4 s) while active.', '- **Live dot:** Pulses (1.4 s) while active, not idle.'],
+      ['changed negation inside parenthetical semicolon', '- **Live dot:** Pulses gently (no delay; 1.4 s).', '- **Live dot:** Pulses gently (with delay; 1.4 s).'],
+      ['changed negation inside unclosed paren', '- **Live dot:** Pulses (no delay. 1.4 s', '- **Live dot:** Pulses (with delay. 1.4 s'],
+      ['semicolon-qualified statistic median->maximum', 'Median latency was measured; the result is 1.4 s.', 'Maximum latency was measured; the result is 1.4 s.'],
+      ['semicolon-qualified polarity not->always', 'Latency stays 1.4 s; not on cold start.', 'Latency stays 1.4 s; always on cold start.'],
+      ['sibling unquoted prose count claim 10->500', 'Pulses (1.4 s). Tested on 10 devices.', 'Pulses (1.4 s). Tested on 500 devices.'],
+      ['sibling backticked bare count 10->500', 'Pulses (1.4 s). Tested on `10` devices.', 'Pulses (1.4 s). Tested on `500` devices.'],
+      ['prefix abbreviation before capitalized word Min->Max', 'Min. Latency is 1.4 s.', 'Max. Latency is 1.4 s.'],
+      ['prefix abbreviation before currency code Min->Max', 'Min. EUR 10.50', 'Max. EUR 10.50'],
+      ['curly-quoted negation inside claim sentence', 'Pulses (1.4 s), “not” idle.', 'Pulses (1.4 s), “very” idle.'],
+      ['same-sentence subject swap across (1.4 s)', '- **Live dot:** Phones pulse at 1.4 s while TV stays steady.', '- **Live dot:** TV pulses at 1.4 s while phones stay steady.'],
+      ['added 2.0 s claim in another sentence', '- **Live dot:** Pulses (1.4 s) while active.', '- **Live dot:** Pulses (1.4 s) while active. Cooldown takes 2.0 s.'],
+      ['added 50% claim in another sentence', '- **Live dot:** Pulses (1.4 s) while active.', '- **Live dot:** Pulses (1.4 s) while active. Dimmed to 50% when idle.'],
+      ['added 99 ms claim in another sentence', '- **Live dot:** Pulses (1.4 s) while active.', '- **Live dot:** Pulses (1.4 s) while active. Debounce is 99 ms.'],
+      ['added 10 MB claim in another sentence', '- **Live dot:** Pulses (1.4 s) while active.', '- **Live dot:** Pulses (1.4 s) while active. Cache stays 10 MB.'],
+      ['added $5 currency claim in another sentence', '- **Live dot:** Pulses (1.4 s) while active.', '- **Live dot:** Pulses (1.4 s) while active. Plan costs $5.'],
+      ['added €10 currency claim in another sentence', '- **Live dot:** Pulses (1.4 s) while active.', '- **Live dot:** Pulses (1.4 s) while active. Plan costs €10.'],
+      ['added backticked 50% claim in another sentence', '- **Live dot:** Pulses (1.4 s) while active.', '- **Live dot:** Pulses (1.4 s) while active. Badge reads `50%`.'],
+      ['added backticked 2.5 s claim in another sentence', '- **Live dot:** Pulses (1.4 s) while active.', '- **Live dot:** Pulses (1.4 s) while active. Label reads `2.5 s`.'],
+      ['added inline-formatted *99* ms in sibling sentence', 'Pulses (1.4 s).', 'Pulses (1.4 s). *99* ms.'],
+      ['added inline-formatted ***10*** MB in sibling sentence', 'Pulses (1.4 s).', 'Pulses (1.4 s). ***10*** MB.'],
+      ['added adjacent backticked Latency`10 ms` in sibling sentence', 'Pulses (1.4 s).', 'Pulses (1.4 s). Latency`10 ms`.'],
+      ['added adjacent bold Latency**99 ms** in sibling sentence', 'Pulses (1.4 s).', 'Pulses (1.4 s). Latency**99 ms**.'],
+      ['negative exponent 2**-3 ms vs 2-3 ms', 'Latency is 2**-3 ms.', 'Latency is 2-3 ms.'],
+      ['added backticked scientific 1e+5 in sibling sentence', 'Pulses (1.4 s).', 'Pulses (1.4 s). Reads `1e+5`.'],
+      ['added backticked ratio 10:1 in sibling sentence', 'Pulses (1.4 s).', 'Pulses (1.4 s). Ratio `10:1`.'],
+      ['added backticked bound Max: 10 in sibling sentence', 'Pulses (1.4 s).', 'Pulses (1.4 s). Label `Max: 10`.'],
+      ['duplicated (1.4 s) claim sentence', '- **Live dot:** Pulses (1.4 s) while active.', '- **Live dot:** Pulses (1.4 s) while active. Repeats every (1.4 s).'],
+      ['merged two claim sentences into one', 'Phase one takes 1.4 s. Phase two takes 2.4 s.', 'Phase one takes 1.4 s, and phase two takes 2.4 s.'],
+      ['cross-clause keyword+number claim changed', 'The hit rate improved. Target is 10.', 'The hit rate improved. Target is 50.'],
+      ['cross-clause keyword+backtick claim after another claim', 'Pulses (1.4 s) with high hit rate. Target is `10 DEVICES`.', 'Pulses (1.4 s) with high hit rate. Target is `500 DEVICES`.'],
+      ['markdown table cell count 10->999', '| Model A | Pulses (1.4 s). | 10 |', '| Model A | Pulses (1.4 s). | 999 |'],
+      ['json data file count 3->999', '{"latency":"1.4 s","summary":"Fast.","retries":3}', '{"latency":"1.4 s","summary":"Fast.","retries":999}', 'metrics.json'],
+      ['csv data file count 10->999', 'modelA;1.4 s;10', 'modelA;1.4 s;999', 'metrics.csv'],
+    ];
+    for (const [label, removedLine, addedLine, targetFile] of negativeBullets) {
+      const f = targetFile ?? file;
+      const res = scanNumbers({ [f]: [addedLine] }, { [f]: [{ removed: [removedLine], added: [addedLine] }] });
+      expect(res.publishes, label).toBe(true);
+      expect(res.claims, label).toBe(1);
+    }
   });
 });
 
