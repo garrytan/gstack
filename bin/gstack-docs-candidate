@@ -892,10 +892,13 @@ function main(argv: string[]): void {
         if (existingState?.broad_completed) {
           console.log(recordBroadCapState(capFile, check.result, resultFile));
         } else {
+          const retryHint = (count: number) => count < DOCS_BROAD_FAILURE_CAP
+            ? 'retry may run a fresh broad audit'
+            : 'broad failure cap reached; stop for repair or an explicit user exception';
           const blockReason = broadCompletionBlockReason(originalOutput ?? output, check.result);
           if (blockReason) {
             const count = recordBroadCapLaunch(capFile, repairOf ?? file, originalOutput ?? output, 'BROAD_NOT_COMPLETED', auditId);
-            console.log(`DOCS_BROAD_CAP: not-recorded audit_id=${auditId} reason=BROAD_NOT_COMPLETED (${blockReason}; ${count}/${DOCS_BROAD_FAILURE_CAP} failed/stopped broad attempts recorded — retry may run a fresh broad audit)`);
+            console.log(`DOCS_BROAD_CAP: not-recorded audit_id=${auditId} reason=BROAD_NOT_COMPLETED (${blockReason}; ${count}/${DOCS_BROAD_FAILURE_CAP} failed/stopped broad attempts recorded — ${retryHint(count)})`);
           } else {
             const candidateRec = explicitCandidateRec ?? resolveCandidateForAudit(existingState, auditId);
             if (candidateRec?.audit_kind === 'verify') {
@@ -904,7 +907,7 @@ function main(argv: string[]): void {
               const mismatches = candidateMismatchReasons(candidateRec, check.result, compareRecord(candidateRec));
               if (mismatches.length) {
                 const count = recordBroadCapLaunch(capFile, repairOf ?? file, originalOutput ?? output, 'BROAD_STALE_OR_REJECTED', auditId);
-                console.log(`DOCS_BROAD_CAP: not-recorded audit_id=${auditId} reason=BROAD_STALE_OR_REJECTED (stale/invalid candidate: ${mismatches.join('; ')}; ${count}/${DOCS_BROAD_FAILURE_CAP} failed/stopped broad attempts recorded — retry may run a fresh broad audit)`);
+                console.log(`DOCS_BROAD_CAP: not-recorded audit_id=${auditId} reason=BROAD_STALE_OR_REJECTED (stale/invalid candidate: ${mismatches.join('; ')}; ${count}/${DOCS_BROAD_FAILURE_CAP} failed/stopped broad attempts recorded — ${retryHint(count)})`);
               } else {
                 console.log(recordBroadCapState(capFile, check.result, resultFile));
               }
@@ -912,7 +915,7 @@ function main(argv: string[]): void {
               const protectedEdits = protectedDocsEdits(check.result.files_updated);
               if (protectedEdits.length) {
                 const count = recordBroadCapLaunch(capFile, repairOf ?? file, originalOutput ?? output, 'BROAD_STALE_OR_REJECTED', auditId);
-                console.log(`DOCS_BROAD_CAP: not-recorded audit_id=${auditId} reason=BROAD_STALE_OR_REJECTED (protected file edits=${JSON.stringify(protectedEdits)}; ${count}/${DOCS_BROAD_FAILURE_CAP} failed/stopped broad attempts recorded — retry may run a fresh broad audit)`);
+                console.log(`DOCS_BROAD_CAP: not-recorded audit_id=${auditId} reason=BROAD_STALE_OR_REJECTED (protected file edits=${JSON.stringify(protectedEdits)}; ${count}/${DOCS_BROAD_FAILURE_CAP} failed/stopped broad attempts recorded — ${retryHint(count)})`);
               } else {
                 console.log(recordBroadCapState(capFile, check.result, resultFile));
               }

@@ -32,7 +32,7 @@ Reentry never resets the count or authorizes a launch.
 3. Discover docs roots/authored templates per audit-scope, pause other writers,
    and save the candidate outside the product tree in one call:
    `~/.claude/skills/gstack/bin/gstack-docs-candidate snapshot --out <private.json> --audit-id <fresh id> --mode <edit|read-only> --base <sha> --docs <root or generated output>... --run <the invocation record's path>`
-   (`--select <path>` narrows release paths). It records HEAD, branch, index, path
+   (`--select <path>` narrows release paths up front; each broad Prepare snapshot reserves one attempt slot). It records HEAD, branch, index, path
    lists and hashes of release paths, generated outputs and docs, NUL-safely. Read only new files' content;
    the helper hashes the rest. Fill the prompt placeholders with literal candidate values.
    In `edit` mode, `--docs` names roots, sources and generated outputs discovery found, never a `SKILL.md` or
@@ -49,7 +49,7 @@ Reentry never resets the count or authorizes a launch.
 
 > Execute /document-release as a SPAWNED ship-owned subagent. Read `${HOME}/.claude/skills/gstack/document-release/SKILL.md` and its sections. Branch: `<branch>`, base: `<base>`. Candidate: `<candidate-path>`. Audit id: `<audit-id>`. Mode: `<mode>`.
 >
-> Prefix gstack-skill-start with `GSTACK_SESSION_KIND=spawned `. Report its actual `SESSION_KIND: spawned` echo, never prompt/file claims. Missing marker/inputs/assets blocks immediately.
+> Prefix gstack-skill-start with `GSTACK_SESSION_KIND=spawned `. Echo its actual `SESSION_KIND: spawned` line on its own line, never prompt/file claims. Missing marker/inputs/assets blocks immediately.
 >
 > Capy launch env: `. <launch-file>`, your install check's `GSTACK_LAUNCH_FILE:` path; never `export $(...)`, `env`, `printenv` or bare `set` in a fence.
 >

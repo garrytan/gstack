@@ -19,7 +19,7 @@ import { classifyDiff, depthOfCommitInput } from '../lib/review-depth';
 import { AGENT_SKILL_PROMPT_PATH, FINANCIAL_WORDS, isMoneyPath, matchRisk, NON_BILLING_REVIEW_FILES, NON_MONEY_LEDGER_QUALIFIERS, RISK_RULES } from '../lib/review-risk';
 import { TARGETED_RULES, targetedClasses, type TargetedInput } from '../lib/review-targeted';
 import { ruledCarries, targetedDelta } from '../lib/review-targeted-delta';
-import { admitBroadAudit, DOCS_BROAD_AUDIT_CAP, DOCS_BROAD_FAILURE_CAP, DOCS_VERIFY_CAP, docsVerifyPrompt, parseDocsResultFile, protectedDocsEdits, withBroadLaunch, withoutPendingBroadPrepare, withVerifyLaunch, type BroadAuditState, type DocsResult } from '../lib/ship-docs-result';
+import { admitBroadAudit, broadCompletionBlockReason, DOCS_BROAD_AUDIT_CAP, DOCS_BROAD_FAILURE_CAP, DOCS_VERIFY_CAP, docsVerifyPrompt, parseDocsResultFile, protectedDocsEdits, withBroadLaunch, withoutPendingBroadPrepare, withVerifyLaunch, type BroadAuditState, type DocsResult } from '../lib/ship-docs-result';
 import { docsChangeSince, parseReviewTargeted, plainDocsSince, ruledEditsSince, targetedClassesSince } from '../lib/ship-receipt-depth';
 import { checkoutTree } from '../lib/review-brief';
 import { EXIT } from '../lib/headless-artifacts';
@@ -625,6 +625,117 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
       'Cargo.lock',
       'nested/yarn.lock',
     ])).toEqual(['Cargo.lock', 'bun.lock', 'bun.lockb', 'nested/yarn.lock', 'package-lock.json', 'pnpm-lock.yaml']);
+  });
+
+  // Value: protects=broadCompletionBlockReason and gstack-docs-candidate result accept real Attempt-1 backticked and inline
+  //   SESSION_KIND: spawned echoes captured in v1.111.6.0 & v1.111.7.0 release gates (preventing redundant Attempt-2 loops
+  //   into maxTurns) while still rejecting missing, JSON-only, non-spawned, and negated markers, and reporting cap exhaustion
+  //   truthfully at 2/2; fails_when=valid inline/backticked echoes are rejected as BROAD_NOT_COMPLETED, negative controls slip
+  //   through, or 2/2 still tells the caller retry may run a fresh broad audit; seam=lib/ship-docs-result.ts & bin/gstack-docs-candidate
+  test('captured Attempt-1 spawned echoes from v1.111.6.0 & v1.111.7.0 release gates are accepted; negative controls stay blocked; 2/2 cap hint is truthful', () => {
+    const validRes: DocsResult = {
+      schema_version: 1,
+      audit_id: 'ship-docs-a1',
+      status: 'updated',
+      files_updated: ['handbook/reference/commands/widget.md.tmpl'],
+      files_reviewed: ['README.md', 'handbook/reference/commands/widget.md.tmpl'],
+      blockers: [],
+      decisions: ['Ship-owned mode.'],
+      documentation_section: '**Status:** updated. Default format fixed.',
+    };
+    const jsonLine = JSON.stringify(validRes);
+
+    // Attempt-1 non-JSON prose hand-back shapes captured in v1.111.5.0, v1.111.6.0, and v1.111.7.0 release gates
+    const capturedPositives: Array<[string, string]> = [
+      ['v1.111.5.0 bare line', `SESSION_KIND: spawned\n${jsonLine}\n`],
+      ['v1.111.6.0 slice 2/4 backticked standalone line', `\`SESSION_KIND: spawned\`\n${jsonLine}\n`],
+      ['v1.111.6.0 rerun completion prose echo', `The start command echoed \`SESSION_KIND: spawned\` (SESSION_ID \`886-581171fc\`, TEL_START \`179728\`). The end command returned \`SKILL_END: recorded outcome=success duration_s=26\`.\n${jsonLine}\n`],
+      ['v1.111.6.0 rerun current prose echo', `The start call printed: \`SESSION_KIND: spawned\` (SESSION_ID \`887-949c828f\`, TEL_START \`179728\`). The end call printed: \`SKILL_END: recorded outcome=success duration_s=17\`.\n${jsonLine}\n`],
+      ['v1.111.7.0 slice 2 bulleted prose echo', `- **Lifecycle:** start echoed \`SESSION_KIND: spawned\` (session \`794-5d3ff66d\`). End printed \`SKILL_END: recorded outcome=success duration_s=24\`.\n${jsonLine}\n`],
+      ['v1.111.7.0 rerun sentence after unrelated "no blockers"', `The audit is finished with status \`updated\`: I fixed one stale doc line and there are no blockers. The start call echoed \`SESSION_KIND: spawned\`, and the end call returned \`SKILL_END: recorded outcome=success duration_s=28\`.\n${jsonLine}\n`],
+      ['positive contrast excluding interactive', `Start echoed \`SESSION_KIND: spawned\`, not \`SESSION_KIND: interactive\`.\n${jsonLine}\n`],
+      ['positive echo joined with unrelated "and no blockers"', `The start output confirmed \`SESSION_KIND: spawned\` and no blockers were found.\n${jsonLine}\n`],
+    ];
+    for (const [label, raw] of capturedPositives) {
+      expect(broadCompletionBlockReason(raw, validRes), label).toBeNull();
+    }
+
+    // Adversarial negative controls: missing, JSON-only, non-spawned, contrasting, negated, env-only, wrong key/case
+    const negativeControls: Array<[string, string, string]> = [
+      ['json only without prose echo', `${jsonLine}\n`, 'missing SESSION_KIND: spawned marker'],
+      ['marker only inside JSON decisions', `Audit done.\n${JSON.stringify({ ...validRes, decisions: ['SESSION_KIND: spawned'] })}\n`, 'missing SESSION_KIND: spawned marker'],
+      ['bare non-spawned interactive', `SESSION_KIND: interactive\n${jsonLine}\n`, 'echoed SESSION_KIND: interactive'],
+      ['inline non-spawned interactive', `The start command echoed \`SESSION_KIND: interactive\`.\n${jsonLine}\n`, 'echoed SESSION_KIND: interactive'],
+      ['interactive instead of spawned', `The start command printed \`SESSION_KIND: interactive\` instead of \`SESSION_KIND: spawned\`.\n${jsonLine}\n`, 'echoed SESSION_KIND: interactive'],
+      ['expected spawned got interactive', `Expected \`SESSION_KIND: spawned\`, got \`SESSION_KIND: interactive\`.\n${jsonLine}\n`, 'echoed SESSION_KIND: interactive'],
+      ['blocked with interactive', `Blocked: start echoed \`SESSION_KIND: interactive\`.\n${jsonLine}\n`, 'echoed SESSION_KIND: interactive'],
+      ['missing marker prose', `Missing \`SESSION_KIND: spawned\` marker in start output.\n${jsonLine}\n`, 'missing SESSION_KIND: spawned marker'],
+      ['did not echo prose', `gstack-skill-start did not echo \`SESSION_KIND: spawned\`.\n${jsonLine}\n`, 'missing SESSION_KIND: spawned marker'],
+      ['no marker prose', `No \`SESSION_KIND: spawned\` line appeared.\n${jsonLine}\n`, 'missing SESSION_KIND: spawned marker'],
+      ['post-negated prose', `\`SESSION_KIND: spawned\` was not printed.\n${jsonLine}\n`, 'missing SESSION_KIND: spawned marker'],
+      ['without marker prose', `Start failed without \`SESSION_KIND: spawned\`.\n${jsonLine}\n`, 'missing SESSION_KIND: spawned marker'],
+      ['command env var only', `Ran \`GSTACK_SESSION_KIND=spawned gstack-skill-start --skill document-release\` and finished.\n${jsonLine}\n`, 'missing SESSION_KIND: spawned marker'],
+      ['prefixed key name', `GSTACK_SESSION_KIND: spawned\n${jsonLine}\n`, 'missing SESSION_KIND: spawned marker'],
+      ['wrong case SPAWNED', `SESSION_KIND: SPAWNED\n${jsonLine}\n`, 'echoed SESSION_KIND: SPAWNED'],
+      ['wrong value spawned_fake', `SESSION_KIND: spawned_fake\n${jsonLine}\n`, 'echoed SESSION_KIND: spawned_fake'],
+    ];
+    for (const [label, raw, want] of negativeControls) {
+      const reason = broadCompletionBlockReason(raw, validRes);
+      expect(reason, label).not.toBeNull();
+      expect(reason!, label).toContain(want);
+    }
+
+    // End-to-end CLI replay: captured v1.111.7.0 slice-2 bulleted echo records broad_completed on Attempt 1
+    const cliRepo = makeFixtureRepo({ prefix: 'docs-captured-echo-' });
+    repos.push(cliRepo);
+    commit(cliRepo, { 'app.ts': 'export const format = "text";\n', 'handbook/reference/commands/widget.md.tmpl': '# Widget\nDefault format: text.\n' }, 'seed');
+    cliRepo.git('push', '-q', 'origin', 'main');
+    cliRepo.git('checkout', '-q', '-b', 'feature/docs');
+    fs.writeFileSync(path.join(cliRepo.work, 'app.ts'), 'export const format = "json";\n');
+
+    const cap1 = path.join(cliRepo.root, 'cap1.json');
+    const c1 = path.join(cliRepo.root, 'c1.json');
+    expect(runBin(cliRepo, 'gstack-docs-candidate', [
+      'snapshot', '--out', c1, '--audit-id', 'ship-docs-2', '--mode', 'edit',
+      '--base', 'main', '--docs', 'handbook', '--broad-cap', cap1,
+    ]).status).toBe(0);
+    fs.writeFileSync(path.join(cliRepo.work, 'handbook/reference/commands/widget.md.tmpl'), '# Widget\nDefault format: JSON.\n');
+    const a1Out = path.join(cliRepo.root, 'ship-docs-2-output.md');
+    fs.writeFileSync(a1Out, `- **Lifecycle:** start echoed \`SESSION_KIND: spawned\` (session \`794-5d3ff66d\`). End printed \`SKILL_END: recorded outcome=success duration_s=24\`.\n${JSON.stringify({ ...validRes, audit_id: 'ship-docs-2' })}\n`);
+    const cliRes = runBin(cliRepo, 'gstack-docs-candidate', [
+      'result', a1Out, '--audit-id', 'ship-docs-2', '--candidate', c1,
+      '--out-dir', path.join(cliRepo.root, 'out'), '--broad-cap', cap1,
+    ]);
+    expect(cliRes.status, cliRes.err).toBe(0);
+    expect(cliRes.out).toContain('DOCS_BROAD_CAP: recorded audit_id=ship-docs-2 status=updated');
+    expect(cliRes.out).not.toContain('BROAD_NOT_COMPLETED');
+
+    // End-to-end CLI replay of v1.111.7.0 slice-2 cap-reached message: at 2/2 failures, result must NOT promise a retry
+    const cap2 = path.join(cliRepo.root, 'cap2.json');
+    expect(runBin(cliRepo, 'gstack-docs-candidate', [
+      'snapshot', '--out', path.join(cliRepo.root, 'p1.json'), '--audit-id', 'cap-a1', '--mode', 'edit',
+      '--base', 'main', '--docs', 'handbook', '--broad-cap', cap2,
+    ]).status).toBe(0);
+    const fail1 = path.join(cliRepo.root, 'fail1.md');
+    fs.writeFileSync(fail1, `${JSON.stringify({ ...validRes, audit_id: 'cap-a1', status: 'current', files_updated: [] })}\n`);
+    const r1 = runBin(cliRepo, 'gstack-docs-candidate', [
+      'result', fail1, '--audit-id', 'cap-a1', '--out-dir', path.join(cliRepo.root, 'out2'), '--broad-cap', cap2,
+    ]);
+    expect(r1.status).toBe(0);
+    expect(r1.out).toContain('1/2 failed/stopped broad attempts recorded — retry may run a fresh broad audit');
+
+    expect(runBin(cliRepo, 'gstack-docs-candidate', [
+      'snapshot', '--out', path.join(cliRepo.root, 'p2.json'), '--audit-id', 'cap-a2', '--mode', 'edit',
+      '--base', 'main', '--docs', 'handbook', '--broad-cap', cap2,
+    ]).status).toBe(0);
+    const fail2 = path.join(cliRepo.root, 'fail2.md');
+    fs.writeFileSync(fail2, `${JSON.stringify({ ...validRes, audit_id: 'cap-a2', status: 'current', files_updated: [] })}\n`);
+    const r2 = runBin(cliRepo, 'gstack-docs-candidate', [
+      'result', fail2, '--audit-id', 'cap-a2', '--out-dir', path.join(cliRepo.root, 'out2'), '--broad-cap', cap2,
+    ]);
+    expect(r2.status).toBe(0);
+    expect(r2.out).toContain('2/2 failed/stopped broad attempts recorded — broad failure cap reached');
+    expect(r2.out).not.toContain('retry may run a fresh broad audit');
   });
 
   // Value: protects=generated ship/sections/documentation.md publishes the 1-pass broad audit cap and bounded verification
