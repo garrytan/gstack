@@ -26,7 +26,7 @@ import { EMPTY_LIST_SHA256, recordedList, reviewExclude, type ActiveExclusion, t
 import { SHIP_POLICY_PATH, isUnavailable } from './ship-policy';
 import { loadPolicyAt } from './ship-policy-at';
 import { classifyPath, depthOfCommitInput, gateScanNeeded, platformFits, scanNumbers, type Depth } from './review-depth';
-import { AUTH_PATH_PREFIXES, AUTH_PATH_TOKENS, MONEY_PATH_TOKENS, matchRisk, type RiskClass } from './review-risk';
+import { AUTH_PATH_PREFIXES, AUTH_PATH_TOKENS, MONEY_PATH_TOKENS, NON_MONEY_LEDGER_QUALIFIERS, matchRisk, type RiskClass } from './review-risk';
 import { platformReviewAt } from './review-platform';
 import { reviewPolicy, type ReviewPolicy } from './ship-policy-review';
 import { TARGETED_CLASSES, classList, targetedClasses, type TargetedClass } from './review-targeted';
@@ -649,11 +649,16 @@ export function targetedClassesSince(root: string, from: string, head: string, b
   return t.errors.length ? null : t.classes;
 }
 
+function lineHasDocsClaim(line: string): boolean {
+  const words = line.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  if (words.some(t => DOCS_CLAIM_WORDS.has(t) || AUTH_PATH_PREFIXES.some(a => t.startsWith(a)))) return true;
+  return words.includes('ledger') && !words.some(t => (NON_MONEY_LEDGER_QUALIFIERS as readonly string[]).includes(t));
+}
 function classifyDocsSlice(c: ReturnType<typeof collectCommit>, paths: readonly string[]): DocsChange['verdict'] {
   if (!paths.length) return 'plain';
   if (!paths.every(p => classifyPath(p, c.root) === 'docs') || c.perPath.some(p => p.binary && paths.includes(p.path))) return 'code';
   const added = Object.fromEntries(paths.map(p => [p, c.added?.[p] ?? []])), removed = Object.fromEntries(paths.map(p => [p, c.removed?.[p] ?? []]));
-  if (paths.flatMap(p => [...added[p]!, ...removed[p]!]).some(l => l.toLowerCase().split(/[^a-z0-9]+/).some(t => DOCS_CLAIM_WORDS.has(t) || AUTH_PATH_PREFIXES.some(a => t.startsWith(a))))) return 'claim';
+  if (paths.flatMap(p => [...added[p]!, ...removed[p]!]).some(lineHasDocsClaim)) return 'claim';
   return platformFits('docs', paths, 0, scanNumbers(added)) && matchRisk({ codePaths: paths, added, removed, scopeAuth: true }).size === 0 ? 'plain' : 'claim';
 }
 /** Classify the PR's own change since `from` (release stamps aside) as `plain` docs, docs `claim`, or `code` (null when unreadable). */
@@ -782,8 +787,8 @@ function baseMergedChangelogCommit(root: string, rel: string, baseSha: string, f
     return (tree && run(['commit-tree', '--no-gpg-sign', tree, '-p', from, '-m', 'gstack-ship-receipt: the CHANGELOG with the base merged'], env)?.trim()) || null;
   } finally { fs.rmSync(index, { force: true }); }
 }
-/** Words that make a docs line a money, security, secret or auth claim for plainDocsSince: deliberately broad, since a false hit only reruns the reader. */
-const DOCS_CLAIM_WORDS = new Set([...MONEY_PATH_TOKENS, ...AUTH_PATH_TOKENS, 'cap', 'caps', 'capped', 'usd', 'dollar', 'dollars', 'paid', 'pay', 'payment', 'payments', 'refund', 'refunds',
+/** Words that make a docs line a money, security, secret or auth claim for plainDocsSince (bare `ledger` is handled separately so non-billing review/size/branch ledgers stay plain when no other claim word is present). */
+const DOCS_CLAIM_WORDS = new Set([...MONEY_PATH_TOKENS.filter(w => w !== 'ledger'), ...AUTH_PATH_TOKENS, 'cap', 'caps', 'capped', 'usd', 'dollar', 'dollars', 'paid', 'pay', 'payment', 'payments', 'refund', 'refunds',
   'secret', 'secrets', 'key', 'keys', 'credential', 'credentials', 'password', 'passwords', 'token', 'tokens', 'security', 'sandbox', 'injection', 'trust', 'redact', 'redaction', 'redactor', 'sanitize', 'sanitizer', 'neutralize', 'neutralizer', 'consent', 'escape', 'csrf', 'xss', 'vulnerability', 'privilege']);
 
 /**
