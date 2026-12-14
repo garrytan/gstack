@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.111.7.0] - 2026-12-14
+
+- **Batch release-gate note reads and hydrate notes on partial clones.** `releaseRecords()` now reads note blobs in bounded `git cat-file --batch --buffer` calls with strict byte-framing, identity, type, size, order, and EOF verification instead of spawning one `git cat-file blob` process per note; `fetchNotes()` fetches note blobs without a blob filter on partial clones (`filter: blob:none`) to avoid per-blob promisor round-trips; and `verifyReleaseStampCommit()` passes normalized `changelog_fragments.dir` into `classifyRelease()`.
+
+- **Route trusted Linux `free-suite` shards back to `ubicloud-standard-8` with fail-closed fork protection.** Restores `FREE_SUITE_RUNNER: ubicloud-standard-8` (at `FREE_SUITE_JOBS: '4'`) for trusted same-repository pull requests and `main` pushes in `.github/workflows/free-tests.yml`, resolves the runner before `actions/checkout` with a matching guard in `free-suite`'s `runs-on` expression so unmodified untrusted or fork pull requests (including deleted/empty head repositories, unknown events, or PR-edited planning scripts) fail closed onto free GitHub-hosted `ubuntu-24.04`, keeps the diagnostic `workflow_dispatch` `free_runner: ubuntu-24.04` override (marked `sizing_experiment`; change `FREE_SUITE_RUNNER` for shipping fallback), and keeps all lightweight jobs and other workflows on `ubuntu-24.04`.
+
+- **Accept carried review passes bound to the current tree**: Allow review eligibility checks to accept a review pass bound to either the current tree or the verified carried tree after clean plain-docs or changelog edits, while keeping third trees, split-tree rows, invalid carries, dirty worktrees, and unreviewed code edits blocked.
+
+- **Allow clean reruns to ship after stopped or abandoned runs**: Match multi-line `abandoned`, `stop`, and `voided` shipping history entries by non-empty run ID so earlier closed or superseded runs no longer block a later clean commit, while keeping unclosed runs, missing IDs, same-commit stops, incomplete reviews, and malformed history entries blocked.
+
 ## [1.111.6.0] - 2026-12-14
 
 - **Faster, better-balanced Free Tests CI shards and cache hygiene.** `packShardsByDuration` now uses stratified packing for Linux/sub-shard runs (keeping joint LPT for budget-bounded Windows plans), `free-tests.yml` runs 4 sub-shards per 4-vCPU `ubuntu-24.04` runner, PR runs restore the shared `linux-bun` cache read-only (saving only on `main` pushes to avoid evicting Playwright and apt caches), offline `dpkg` installs pass `--force-unsafe-io`, and cached-package shards skip redundant `apt-get install` after verifying all required packages and binaries are present.
