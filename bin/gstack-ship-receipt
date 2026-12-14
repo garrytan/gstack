@@ -2052,7 +2052,7 @@ function cmdStub(rest: string[]): number {
   if (err) { process.stderr.write(`gstack-ship-receipt stub: ${err}; the run is not recorded\n`); return EXIT.fail; }
   if (repoRoot) {
     changeRunRecord(repoRoot, 'beat', run);
-    reconcileExternalPrHistoryFromBody(repoRoot, process.env, nextStubBody, { activeRun: openShipRun });
+    reconcileExternalPrHistoryFromBody(repoRoot, process.env, nextStubBody, { activeRun: openShipRun, authoritative: Boolean(read.pr) });
   }
   process.stdout.write(`RUN_STUB: run=${run} status=${status} rounds=${loop.passes} head=${head.slice(0, 12)}\n`);
   return EXIT.ok;

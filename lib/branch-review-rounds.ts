@@ -44,7 +44,7 @@ export interface BranchReviewRound {
   run?: string; pass_id?: string; out?: string; ledger?: string; merged?: string; voices_only?: true;
   read_only?: true; read_only_approval?: string;
   head: string; tree: string; wtree?: string; base?: string; started_at: string; completed_at?: string;
-  status: 'in_progress' | 'clean' | 'issues_found' | 'stopped'; blocking_open: string[]; unlocated_blocking?: true; evidence_paths: string[];
+  status: 'in_progress' | 'clean' | 'issues_found' | 'stopped'; blocking_open: string[]; unlocated_blocking?: true; ruled_certifiable?: true; evidence_paths: string[];
   superseded_attempts?: Array<{ pass_id?: string; out?: string; at: string; reason: string }>;
 }
 
@@ -183,6 +183,45 @@ const writeBranchRoundLedger = (file: string, ledger: BranchRoundLedger): void =
 
 type DispatchState = 'completed' | 'incomplete_retryable' | 'in_progress' | 'cancelled_zero_readers';
 
+function isZeroReaderCancelledLedger(
+  ledgerPath: string | undefined,
+  manifest: ManifestStartMeta | null | undefined,
+  preloadedEvents?: readonly Record<string, any>[],
+): boolean {
+  if (!ledgerPath || !fs.existsSync(ledgerPath) || !manifest || !Array.isArray(manifest.readers)) return false;
+  const events = preloadedEvents ?? readLedgerEvents(ledgerPath);
+  if (events.some(e => e.event === 'judge' && e.ok === true)) return false;
+  const renderedReaders = new Set<string>();
+  const latestByReader = new Map<string, string>();
+  let anyDispatchedInLedger = false;
+  for (const e of events) {
+    const ev = String(e.event ?? '');
+    if (ev === 'sent' || ev === 'output' || ev === 'judge' || ev === 'stage-resumed' || ev === 'quarantined') {
+      anyDispatchedInLedger = true;
+    }
+    if (typeof e.reader === 'string') {
+      if (ev === 'rendered') renderedReaders.add(e.reader);
+      latestByReader.set(e.reader, ev);
+    }
+  }
+  const anyDispatchedInManifest = manifest.readers.some(
+    x => Boolean(x.quarantined)
+      || Boolean((x as { path?: unknown }).path)
+      || Boolean((x as { output?: unknown }).output)
+      || (!!x.state && x.state !== 'planned' && x.state !== 'rendered'),
+  );
+  const hasLogStarts = Boolean(manifest.log_starts && Object.keys(manifest.log_starts).length > 0);
+  const hasSweeps = Boolean(
+    manifest.sweeps && Object.values(manifest.sweeps).some(s => Boolean(s && (s.start || s.end || (Array.isArray(s.history) && s.history.length > 0)))),
+  );
+  return !anyDispatchedInLedger
+    && !anyDispatchedInManifest
+    && !hasLogStarts
+    && !hasSweeps
+    && renderedReaders.size > 0
+    && [...renderedReaders].every(reader => latestByReader.get(reader) === 'cancelled');
+}
+
 function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; judgedClean?: boolean } {
   if (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped') return { state: 'completed' };
   const manifestFile = r.out ? path.join(r.out, 'pass-manifest.json') : undefined;
@@ -206,37 +245,11 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
       const mergedEmpty = !r.merged || !fs.existsSync(r.merged) || !fs.readFileSync(r.merged, 'utf8').trim();
       return { state: 'completed', judgedClean: mergedEmpty };
     }
-    const renderedReaders = new Set<string>();
-    const latestByReader = new Map<string, string>();
-    let anyDispatchedInLedger = false;
-    for (const e of events) {
-      const ev = String(e.event ?? '');
-      if (ev === 'sent' || ev === 'output' || ev === 'judge' || ev === 'stage-resumed' || ev === 'quarantined') {
-        anyDispatchedInLedger = true;
-      }
-      if (typeof e.reader === 'string') {
-        if (ev === 'rendered') renderedReaders.add(e.reader);
-        latestByReader.set(e.reader, ev);
-      }
-    }
-    const anyDispatchedInManifest = manifest.readers.some(
-      x => Boolean(x.quarantined) || Boolean(x.path) || Boolean(x.output) || (!!x.state && x.state !== 'planned' && x.state !== 'rendered'),
-    );
-    const hasLogStarts = Boolean(manifest.log_starts && Object.keys(manifest.log_starts).length > 0);
-    const hasSweeps = Boolean(
-      manifest.sweeps && Object.values(manifest.sweeps).some(s => Boolean(s && (s.start || s.end || (Array.isArray(s.history) && s.history.length > 0)))),
-    );
-    if (
-      !r.completed_at
-      && !anyDispatchedInLedger
-      && !anyDispatchedInManifest
-      && !hasLogStarts
-      && !hasSweeps
-      && renderedReaders.size > 0
-      && [...renderedReaders].every(reader => latestByReader.get(reader) === 'cancelled')
-    ) {
+    if (!r.completed_at && isZeroReaderCancelledLedger(r.ledger, manifest, events)) {
       return { state: 'cancelled_zero_readers' };
     }
+    const latestByReader = new Map<string, string>();
+    for (const e of events) if (typeof e.reader === 'string') latestByReader.set(e.reader, String(e.event ?? ''));
     if ([...latestByReader.values()].some(ev => ev === 'cancelled')) return { state: 'incomplete_retryable' };
   }
   if (active.length > 0 && active.every(x => x.state === 'collected')) {
@@ -297,6 +310,12 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
     const mergedOpen = voiceOpen.length ? [...new Set([...open, ...voiceOpen])] : open;
     const hasUnlocatedBlocking = rowHasAnonymousOpenBlocker(row) || row._voice_unlocated_blocking === true;
     const status = hasUnlocatedBlocking ? 'issues_found' : classifyReviewLogRowStatus(row, open);
+    const rowRuledCertifiable = row.completed === true
+      && (bindingState === 'verified' || bindingState === 'incomplete')
+      && branchBindingOk
+      && !isChangedStart
+      && !!startWtree && startWtree === tree
+      && wtree === tree;
     const rowAt = typeof row.timestamp === 'string' ? row.timestamp : new Date().toISOString();
     const rowAtMs = Date.parse(rowAt);
     const rowPass = typeof row.pass === 'number' && Number.isInteger(row.pass) && row.pass > 0 ? row.pass : undefined;
@@ -348,6 +367,8 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       target.blocking_open = mergedOpen;
       if (hasUnlocatedBlocking) target.unlocated_blocking = true;
       else delete target.unlocated_blocking;
+      if (rowRuledCertifiable) target.ruled_certifiable = true;
+      else delete target.ruled_certifiable;
       target.completed_at = rowAt;
       target.wtree = wtree;
       if (!target.evidence_paths.includes(reviewLogPath)) target.evidence_paths.push(reviewLogPath);
@@ -386,6 +407,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
           target.status = 'issues_found';
           target.unlocated_blocking = true;
         }
+        if (hasUnlocatedBlocking || row.completed === false) delete target.ruled_certifiable;
         if (!target.evidence_paths.includes(reviewLogPath)) target.evidence_paths.push(reviewLogPath);
       } else if (dupPassIdx >= 0) {
         const target = baseRecords[dupPassIdx]!;
@@ -393,6 +415,8 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
         target.blocking_open = mergedOpen;
         if (hasUnlocatedBlocking) target.unlocated_blocking = true;
         else delete target.unlocated_blocking;
+        if (rowRuledCertifiable) target.ruled_certifiable = true;
+        else delete target.ruled_certifiable;
         target.completed_at = rowAt;
         target.wtree = wtree;
         if (!target.evidence_paths.includes(reviewLogPath)) target.evidence_paths.push(reviewLogPath);
@@ -410,6 +434,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
           status,
           blocking_open: mergedOpen,
           ...(hasUnlocatedBlocking ? { unlocated_blocking: true as const } : {}),
+          ...(rowRuledCertifiable ? { ruled_certifiable: true as const } : {}),
           evidence_paths: [reviewLogPath],
         });
       }
@@ -442,7 +467,7 @@ function isRuledDispositionedRound(
   ruled: readonly RuledNote[],
   gated: readonly GateDisposition[],
 ): boolean {
-  if (r.status !== 'issues_found' || r.unlocated_blocking) return false;
+  if (r.status !== 'issues_found' || r.unlocated_blocking || r.ruled_certifiable !== true) return false;
   const realOpen = r.blocking_open.filter(b => b && b !== '?::');
   return realOpen.length > 0 && realOpen.every(b => isFindingClosed(cwd, head, b, ruled, gated));
 }
@@ -919,6 +944,13 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
     return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatAmbiguousStartEscalation(summary, why) };
   }
   const mfDir = path.dirname(manifestPath);
+  const manifestLedger = typeof meta.ledger === 'string' && meta.ledger.trim()
+    ? meta.ledger
+    : path.join(mfDir, 'review-ledger.jsonl');
+  if (!meta.voices_only && !isGenuineTargetedManifest(meta) && isZeroReaderCancelledLedger(manifestLedger, meta)) {
+    const why = `manifest ${manifestPath} was cancelled with zero dispatched readers and retired; start a fresh pass with gstack-review-dispatch pass instead of resuming it`;
+    return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why) };
+  }
   const capRefusedHere = ledger.stops.some(s => isActiveCapRefusalAt(s, rev, summary));
   const blockerCapRefusalAtHead = summary.unresolved_blockers.length > 0
     && ledger.stops.some(s => isActiveCapRefusalAt(s, rev, summary) && s.unresolved_blockers.some(b => b && b !== '?::'));
@@ -1247,7 +1279,7 @@ export function reconcileExternalPrHistoryFromBody(
   cwd: string,
   env: Env,
   body: string,
-  opts: { branch?: string; activeRun?: string } = {},
+  opts: { branch?: string; activeRun?: string; authoritative?: boolean } = {},
 ): { ok: true; updated: boolean } | { ok: false; error: string } {
   const hasPrHistory = receiptRuns(body).length > 0 || Boolean(extractReceipt(body).receipt);
   if (!hasPrHistory) return { ok: true, updated: false };
@@ -1270,8 +1302,13 @@ export function reconcileExternalPrHistoryFromBody(
       });
       const prevR = l.external_prior_rounds ?? 0;
       const prevF = l.external_prior_full ?? 0;
-      const nextF = Math.max(0, ext.unmatchedFull);
-      const nextR = Math.max(0, ext.unmatchedRounds, nextF);
+      const canLowerSelfStub = opts.authoritative === true && ext.selfStubDeducted;
+      const nextF = canLowerSelfStub
+        ? Math.max(0, ext.unmatchedFull, prevF - 1)
+        : Math.max(prevF, ext.unmatchedFull);
+      const nextR = canLowerSelfStub
+        ? Math.max(0, ext.unmatchedRounds, prevR - 1, nextF)
+        : Math.max(prevR, ext.unmatchedRounds, nextF);
       if (nextR !== prevR || nextF !== prevF) {
         if (nextR > 0) l.external_prior_rounds = nextR;
         else delete l.external_prior_rounds;
@@ -1344,16 +1381,21 @@ export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = p
   const passedInRun = openRun ? Math.min(rawPassed, localFullForOpenRun) : 0;
   const found = discoverOpenPrHistory(cwd, base, env, { activeRun: openRun, passedInRun, localRecords: fixRecords });
   if (!found) return { summary: s, priorRounds: prR, priorFull: prF };
+  const prevExtR = ledger.external_prior_rounds ?? 0;
+  const prevExtF = ledger.external_prior_full ?? 0;
   const canAuthoritativelyReconcile = Boolean(
     found.authoritative
+    && found.selfStubDeducted
     && prR === 0
     && prF === 0
     && hasStaleExtCandidate
-    && found.unmatchedRounds < (ledger.external_prior_rounds ?? 0),
+    && found.unmatchedRounds < prevExtR,
   );
+  const reconciledF = Math.max(0, found.unmatchedFull, prevExtF - 1);
+  const reconciledR = Math.max(0, found.unmatchedRounds, prevExtR - 1, reconciledF);
   const nextR = Math.max(prR, found.priorRounds), nextF = Math.max(prF, found.priorFull);
   const persisted = canAuthoritativelyReconcile
-    ? setReconciledExternalPrior(cwd, env, { unmatchedRounds: found.unmatchedRounds, unmatchedFull: found.unmatchedFull, branch: opts.branch })
+    ? setReconciledExternalPrior(cwd, env, { unmatchedRounds: reconciledR, unmatchedFull: reconciledF, branch: opts.branch })
     : recordExternalPrHistory(cwd, env, {
         priorRounds: nextR, priorFull: nextF,
         unmatchedRounds: found.unmatchedRounds, unmatchedFull: found.unmatchedFull,

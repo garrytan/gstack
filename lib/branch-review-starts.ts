@@ -837,7 +837,7 @@ export function discoverOpenPrHistory(
     passedInRun?: number;
     localRecords?: readonly { run?: string; head: string; round_kind?: 'full' | 'scoped' }[];
   } = {},
-): { priorRounds: number; priorFull: number; unmatchedRounds: number; unmatchedFull: number; authoritative?: boolean } | null {
+): { priorRounds: number; priorFull: number; unmatchedRounds: number; unmatchedFull: number; authoritative?: boolean; selfStubDeducted?: boolean } | null {
   const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
   const origin = spawnSync('git', ['config', '--get', 'remote.origin.url'], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv });
   const url = String(origin.stdout ?? '').trim();
@@ -861,7 +861,7 @@ export function discoverOpenPrHistory(
   const ext = prExternalPriorRounds(body, { ...opts, isAncestor: isAnc });
   const hasPrHistory = receiptRuns(body).length > 0 || Boolean(extractReceipt(body).receipt);
   return hasPrHistory || ext.rounds > 0 || ext.full > 0 || ext.unmatchedRounds > 0 || ext.unmatchedFull > 0
-    ? { priorRounds: ext.rounds, priorFull: ext.full, unmatchedRounds: ext.unmatchedRounds, unmatchedFull: ext.unmatchedFull, authoritative: hasPrHistory }
+    ? { priorRounds: ext.rounds, priorFull: ext.full, unmatchedRounds: ext.unmatchedRounds, unmatchedFull: ext.unmatchedFull, authoritative: hasPrHistory, selfStubDeducted: ext.selfStubDeducted }
     : null;
 }
 

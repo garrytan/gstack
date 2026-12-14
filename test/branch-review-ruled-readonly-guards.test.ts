@@ -436,6 +436,31 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     expect(runBin(fUnnorm, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fUnnorm.workDir, 'p2'), '--pass', 'p2', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
     logReviewRow(fUnnorm, 'review', { pass: 2, status: 'issues_found', issues_found: 0, critical: 0, informational: 1, findings: [{ fingerprint: 'src/app.ts:1:n', severity: 'INFORMATIONAL', action: 'noted' }] });
     expect(readBranchRoundSummary(fUnnorm.dir, fUnnorm.env)!.evidence.valid).toBe(false);
+
+    // Negative control: unfinished review (completed: false) with a ruled open finding MUST NOT certify evidence or admit Step 11 voices
+    const fInc = makeFixture({ branch: 'feat/incomplete-ruled-block', kind: 'money' });
+    expect(runBin(fInc, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fInc.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    logReviewRow(fInc, 'review', { pass: 1, status: 'issues_found', findings: [{ fingerprint: 'src/billing.ts:1:r1', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
+    fInc.commitFile('src/billing.ts', 'export const v = 2;\n', 'fix: r1');
+    const incP2Out = path.join(fInc.workDir, 'p2');
+    expect(runBin(fInc, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', incP2Out, '--pass', 'p2', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    const incP2Mf = path.join(incP2Out, 'pass-manifest.json');
+    logReviewRow(fInc, 'review', {
+      pass: 2,
+      status: 'issues_found',
+      completed: false,
+      converged: false,
+      findings: [{ fingerprint: 'src/billing.ts:1:inc-open', severity: 'CRITICAL', action: 'open', blocking: true }],
+    });
+    const incRule = runBin(fInc, 'gstack-approvals', [
+      'rule', '--finding', 'src/billing.ts:1:inc-open', '--head', fInc.head(),
+      '--reason', 'ruled on incomplete pass',
+      '--words', 'Rule src/billing.ts:1:inc-open note',
+      '--by', 'Captain Reviewer',
+    ]);
+    expect(incRule.status, incRule.out + incRule.err).toBe(EXIT.ok);
+    expect(readBranchRoundSummary(fInc.dir, fInc.env)!.evidence.valid).toBe(false);
+    expect(runBin(fInc, 'gstack-review-dispatch', ['stage', '--manifest', incP2Mf, '--stage', 'voices']).status).toBe(EXIT.refused);
   }, 120_000);
 
   test('2. Non-canonical --pass pass-1 & bare --pass 1 normalization, extractPassNumber/isChangedStart backward compatibility, and (head, tree, pass) dedup without collapsing distinct passes', () => {
@@ -634,6 +659,27 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
       activeRun: 'ship-pr-71', passedInRun: 1, localRecords: [{ run: 'ship-pr-71', head: h1, round_kind: 'full' }],
     });
     expect(extUnrel.unmatchedRounds).toBe(1);
+
+    // (d) stub --body <local-draft> MUST NOT lower unrelated external_prior_rounds=2 down to 1 on a 0-local-round checkout
+    const fPrior = makeFixture({ branch: 'feat/stub-keeps-prior-2', kind: 'light' });
+    const pf2 = runBin(fPrior, 'gstack-ship-preflight', ['--base', 'main', '--run', 'ship-prior-2'], { ...fPrior.env, GSTACK_LEASE_DIR: path.join(fPrior.workDir, 'leases') });
+    expect(pf2.status, pf2.out + pf2.err).toBe(EXIT.ok);
+    const priorLoc = branchRoundsPath(fPrior.dir, fPrior.env);
+    fs.mkdirSync(path.dirname(priorLoc.file), { recursive: true });
+    fs.writeFileSync(priorLoc.file, JSON.stringify({
+      v: 1, branch: 'feat/stub-keeps-prior-2', slug: priorLoc.slug, updated_at: new Date().toISOString(),
+      rounds: [], stops: [], external_prior_rounds: 2, external_prior_full: 2,
+    }, null, 2) + '\n');
+    const freshDraft = path.join(fPrior.workDir, 'fresh-draft.md');
+    fs.writeFileSync(freshDraft, '## Summary\n\nFresh draft body.\n');
+    const stubOnDraft = runBin(fPrior, 'gstack-ship-receipt', ['stub', '--body', freshDraft]);
+    expect(stubOnDraft.status, stubOnDraft.out + stubOnDraft.err).toBe(EXIT.ok);
+    const priorAfterStub = readBranchRoundSummary(fPrior.dir, fPrior.env)!;
+    expect(priorAfterStub.rounds).toBe(2);
+    expect(JSON.parse(fs.readFileSync(priorLoc.file, 'utf8')).external_prior_rounds).toBe(2);
+    const blockedOrdinary = runBin(fPrior, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fPrior.workDir, 'ord-p1'), '--pass', 'p1', '--', '--gate-tagged', '0']);
+    expect(blockedOrdinary.status).toBe(EXIT.refused);
+    expect(blockedOrdinary.out + blockedOrdinary.err).toContain('PR_ROUND_CAP');
   }, 90_000);
 
   test('4. 0-reader pre-dispatch aborts (cwd/reach guard and cancel + HEAD advance) burn 0 rounds; uncancelled and >=1-reader cancelled rounds stay counted fail-closed', async () => {
@@ -667,6 +713,15 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
       ]);
       expect(c.status, c.out + c.err).toBe(EXIT.ok);
     }
+    // Negative control: retired 0-reader cancelled manifest MUST refuse resume/stage/pass-reuse even below cap on the SAME tree (no uncounted reservation bypass)
+    const canMfPath = path.join(p1Out, 'pass-manifest.json');
+    const firstCanReader = mf1.readers.find(x => x.file)!;
+    const ledgerBeforeResume = fs.readFileSync(mf1.ledger, 'utf8');
+    expect(runBin(fCan, 'gstack-review-dispatch', ['resume', '--manifest', canMfPath, '--reader', firstCanReader.reader]).status).toBe(EXIT.refused);
+    expect(runBin(fCan, 'gstack-review-dispatch', ['stage', '--manifest', canMfPath, '--stage', firstCanReader.stage]).status).toBe(EXIT.refused);
+    expect(runBin(fCan, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', p1Out, '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.refused);
+    expect(fs.readFileSync(mf1.ledger, 'utf8')).toBe(ledgerBeforeResume);
+
     // Advance HEAD and verify 0 rounds burned
     fCan.commitFile('src/app.ts', 'export const afterAbort = 1;\n', 'feat: advance head after 0-reader cancel');
     expect(readBranchRoundSummary(fCan.dir, fCan.env)!.rounds).toBe(0);
