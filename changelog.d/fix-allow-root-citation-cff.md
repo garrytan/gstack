@@ -1,0 +1,1 @@
+- Accept a standard root `CITATION.cff` file in pre-ship root-file and docs checks without flagging it as a stray file or missing test coverage, while still rejecting wrong-case or other root `.cff` files and running any test that reads `CITATION.cff`.

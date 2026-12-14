@@ -17,11 +17,12 @@ import { classifyDocsOnly } from '../lib/docs-only';
 import { EXIT } from '../lib/headless-artifacts';
 import { changedLiterals, constantsIn, consumersOf, type LiteralWaiver } from '../lib/pregate/checks/literals';
 import { parseSummary, planRuns } from '../lib/pregate/checks/lanes';
+import { parseAlwaysRun } from '../lib/pregate/always-run';
 import { DEFAULT_CONFIG, validateConfig } from '../lib/pregate/config';
 import { isDocsEmptyLane } from '../lib/pregate/docs-lane';
 import { buildGraph, testsFor } from '../lib/pregate/import-graph';
 import { CHECK_IDS } from '../lib/pregate/index';
-import { STRAY_NAME } from '../lib/pregate/checks/strays';
+import { ROOT_OK, STRAY_NAME } from '../lib/pregate/checks/strays';
 import type { PregateContext } from '../lib/pregate/types';
 import { parseWorkflow } from '../lib/pregate/workflows';
 import { BASE_PREGATE, cleanup, commit, makeFixtureRepo, runBin, write, type FixtureRepo } from './helpers/pregate-fixture';
@@ -490,12 +491,15 @@ describe('docs/no-tests empty lane', () => {
     '.work/round-3-plan.md', 'pkg/.work/notes.md', 'notes/redproof.md', 'notes/REDPROOF.md',
     'notes/round-3.red-proof.md', 'docs/evidence.md', 'docs/guide.md', 'Docs/Guide.MD',
     'documentation/index.md', 'plans/2026-10-16.md', 'README.md', 'lib/README.md',
-    'CHANGELOG.md', 'LICENSE', 'notes/implementation-plan.md', 'notes/planning.md', 'src/plan.md',
+    'CHANGELOG.md', 'LICENSE', 'CITATION.cff', './CITATION.cff',
+    'notes/implementation-plan.md', 'notes/planning.md', 'src/plan.md',
     'prompts/system.md', 'src/notes.md', 'src/explanation.md', 'planet.md', 'my-docs/guide.md', 'notes/scratch.md',
   ];
   const blocked = [
     'lib/orphan.js', 'src/app.ts', 'bin/tool', 'scripts/gen.sh', 'notes/scratch.txt',
     'docs/example.ts', 'test/fixtures/plan.md', 'test/plans/plan.md', '__tests__/redproof.md',
+    'NOTES.cff', 'citation.cff', 'Citation.cff', 'CITATION.CFF', 'foo-CITATION.cff',
+    'docs/CITATION.cff', 'sub/CITATION.cff', 'test/CITATION.cff', 'test/fixtures/CITATION.cff', 'bin/CITATION.cff',
   ];
   test('markdown qualifies, including unmarked names; source, test trees and non-markdown do not', () => {
     for (const file of docs) expect(isDocsEmptyLane(file)).toBe(true);
@@ -592,6 +596,112 @@ describe('gstack-pregate (bin)', () => {
     const w = pregate(lenient, ['--stage', 'preflight', '--only', 'strays']);
     expect(w.status).toBe(EXIT.ok);
     expect(w.out).toMatch(/^preflight {2}strays {4}warn .*downgraded to warn by origin\/main@/m);
+  });
+
+  test('root CITATION.cff passes strays and docs/no-tests empty lane on a strict policy', () => {
+    expect(ROOT_OK.test('CITATION.cff')).toBe(true);
+    for (const bad of ['NOTES.cff', 'scratch.txt', 'citation.cff', 'Citation.cff', 'CITATION.CFF', 'foo-CITATION.cff', 'CITATION.cff.bak', 'CITATION.cff.txt']) {
+      expect([bad, ROOT_OK.test(bad)]).toEqual([bad, false]);
+    }
+
+    const cffOnly = fixture({ pregate: { ...BASE_PREGATE, warn: [] } });
+    commit(cffOnly, { 'CITATION.cff': 'cff-version: 1.2.0\nmessage: Cite this repository.\ntitle: Fixture\n' });
+    const okOnly = pregate(cffOnly, ['--explain']);
+    expect(okOnly.status).toBe(EXIT.ok);
+    expect(okOnly.out).toMatch(/^preflight {2}strays {4}pass /m);
+    expect(okOnly.out).toMatch(/^tests {6}lanes {5}pass .*docs\/no-tests: 1 documentation file\(s\)/m);
+    expect(okOnly.out).toContain('docs/no-tests (empty lane): CITATION.cff');
+    expect(okOnly.out).toContain('Tiers ran: (none); requires-remote: none');
+    expect(okOnly.err).not.toContain('PREGATE_STRAYS');
+    expect(okOnly.err).not.toContain('PREGATE_NO_LANE');
+  });
+
+  test('editing root CITATION.cff alongside docs with valid always-run.json stays docs/no-tests without escalating tests', () => {
+    const alwaysRunJson = JSON.stringify({ tests: ['test/util.test.js'] }, null, 2) + '\n';
+    expect(parseAlwaysRun(alwaysRunJson)).toEqual(['test/util.test.js']);
+    const docsPr = fixture({
+      pregate: { ...BASE_PREGATE, warn: [] },
+      baseFiles: {
+        'CITATION.cff': 'cff-version: 1.2.0\nmessage: Cite this repository.\ntitle: Fixture\n',
+        '.gstack/always-run.json': alwaysRunJson,
+      },
+    });
+    commit(docsPr, {
+      'CITATION.cff': 'cff-version: 1.2.0\nmessage: Cite this repository.\ntitle: Fixture Updated\n',
+      'README.md': '# Fixture\n\nUpdated citation docs.\n',
+      'docs/guide.md': '# Guide\n\nSee CITATION.cff.\n',
+    });
+    const okDocs = pregate(docsPr, ['--explain']);
+    expect(okDocs.status).toBe(EXIT.ok);
+    expect(okDocs.out).toMatch(/^preflight {2}strays {4}pass /m);
+    expect(okDocs.out).toMatch(/^tests {6}lanes {5}pass .*docs\/no-tests: 3 documentation file\(s\)/m);
+    expect(okDocs.out).toContain('docs/no-tests (empty lane): CITATION.cff README.md docs/guide.md');
+    expect(okDocs.out).toContain('Tiers ran: (none); requires-remote: none');
+    expect(okDocs.out).not.toContain('test/util.test.js');
+    expect(okDocs.err).not.toContain('PREGATE_STRAYS');
+    expect(okDocs.err).not.toContain('PREGATE_NO_LANE');
+  });
+
+  test('root CITATION.cff works without a policy, skips init TODO, and runs tests that read it', () => {
+    const noPolicy = fixture({ pregate: null });
+    commit(noPolicy, { 'CITATION.cff': 'cff-version: 1.2.0\ntitle: No Policy\n' });
+    const okNoPolicy = pregate(noPolicy, ['--explain']);
+    expect(okNoPolicy.status).toBe(EXIT.ok);
+    expect(okNoPolicy.out).not.toContain('PREGATE_NO_POLICY');
+    expect(okNoPolicy.out).toContain('docs/no-tests (empty lane): CITATION.cff');
+    const initRes = runBin(noPolicy, 'gstack-pregate', ['init']);
+    expect(initRes.status).toBe(EXIT.ok);
+    expect(initRes.out).not.toContain('TODO CITATION.cff');
+
+    // A test that reads CITATION.cff still runs instead of becoming an empty lane.
+    const tested = fixture({ pregate: { ...BASE_PREGATE, warn: [] } });
+    tested.git('checkout', '-q', 'main');
+    write(tested.work, 'CITATION.cff', 'cff-version: 1.2.0\ntitle: Tested\n');
+    write(tested.work, 'test/citation-schema.test.js', "const test = require('node:test');\nconst fs = require('node:fs');\ntest('reads citation', () => { fs.readFileSync('CITATION.cff', 'utf8'); });\n");
+    tested.git('add', '-A');
+    tested.git('commit', '-q', '-m', 'add citation test');
+    tested.git('push', '-q', 'origin', 'main');
+    tested.git('checkout', '-q', 'feature');
+    tested.git('reset', '--hard', 'main');
+    commit(tested, { 'CITATION.cff': 'cff-version: 1.2.0\ntitle: Tested v2\n' });
+    const okTested = pregate(tested, ['--only', 'lanes', '--explain']);
+    expect(okTested.status).toBe(EXIT.ok);
+    expect(okTested.out).toContain('test/citation-schema.test.js ← CITATION.cff');
+    expect(okTested.out).toMatch(/^tests {6}lanes {5}pass .*1 tests ran in 1 file\(s\), exit 0/m);
+    expect(okTested.out).not.toContain('docs/no-tests');
+  });
+
+  test('wrong-case, prefixed, arbitrary .cff and nested CITATION.cff files still fail strays or lanes', () => {
+    const badRoot = fixture({ pregate: { ...BASE_PREGATE, warn: [] } });
+    commit(badRoot, {
+      'NOTES.cff': 'cff-version: 1.2.0\n',
+      'scratch.txt': 'scratch\n',
+      'citation.cff': 'cff-version: 1.2.0\n',
+      'foo-CITATION.cff': 'cff-version: 1.2.0\n',
+    });
+    const strayFail = pregate(badRoot, ['--stage', 'preflight', '--only', 'strays']);
+    expect(strayFail.status).toBe(EXIT.fail);
+    expect(strayFail.out).toMatch(/^preflight {2}strays {4}fail .*4 stray file\(s\):/m);
+    expect(strayFail.out).toContain('strays: NOTES.cff: new file at the repository root');
+    expect(strayFail.out).toContain('strays: citation.cff: new file at the repository root');
+    expect(strayFail.out).toContain('strays: foo-CITATION.cff: new file at the repository root');
+    expect(strayFail.out).toContain('strays: scratch.txt: scratch name (scratch.txt)');
+    expect(strayFail.err).toContain('(PREGATE_STRAYS)');
+
+    const laneFail = pregate(badRoot, ['--only', 'lanes']);
+    expect(laneFail.status).toBe(EXIT.fail);
+    expect(laneFail.err).toContain('(PREGATE_NO_LANE)');
+    for (const bad of ['NOTES.cff', 'citation.cff', 'foo-CITATION.cff', 'scratch.txt']) {
+      expect(laneFail.out).toContain(`${bad} has no test lane`);
+    }
+
+    // Nested CITATION.cff without a lane declaration still fails PREGATE_NO_LANE.
+    const nested = fixture({ pregate: { ...BASE_PREGATE, warn: [], dependencies: { 'bin/tool': ['test/tool-cli.test.js'] } } });
+    commit(nested, { 'docs/CITATION.cff': 'cff-version: 1.2.0\n' });
+    const nestedFail = pregate(nested, ['--only', 'lanes']);
+    expect(nestedFail.status).toBe(EXIT.fail);
+    expect(nestedFail.err).toContain('(PREGATE_NO_LANE)');
+    expect(nestedFail.out).toContain('docs/CITATION.cff has no test lane');
   });
 
   test('GST-1211: probe.py and temporal-*.test.ts are not scratch names; zz-*, tmp*, scratch* and editor leftovers still are', () => {

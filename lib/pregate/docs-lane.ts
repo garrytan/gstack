@@ -27,6 +27,8 @@ const TEST_TREE = /(?:^|\/)(?:test|tests|spec|__tests__)(?:\/|$)/i;
 const MARKDOWN = /\.(?:md|markdown|rst|adoc|asciidoc)$/i;
 /** Prose names, with or without `.md` (LICENSE has no extension). */
 const PROSE_NAME = /^(?:README|CHANGELOG|CONTRIBUTING|AGENTS|CLAUDE|ETHOS|LICENSE|LICENCE|COPYING|NOTICE)(?:\.md)?$/i;
+/** Standard root citation metadata file (Citation File Format; exact case-sensitive root filename). */
+const CITATION_FILE = /^CITATION\.cff$/;
 /** Licence text under any name a vendored asset ships it with: `roboto-LICENSE.txt`, `LICENSE-MIT`, `COPYING.LESSER`, `licenses/apache.txt`. */
 const LICENCE_TEXT = /(?:^|[-_.])(?:LICEN[CS]E|COPYING|COPYRIGHT|NOTICE)(?:[-_.][\w-]*)?(?:\.(?:txt|md))?$|^(?:licen[cs]es?|LICENSES)\/(?:.*\/)?[^/]+\.(?:txt|md)$/i;
 const ASSET = /\.(?:png|jpe?g|gif|webp|avif|bmp|ico|icns|tiff?|svg|heic|woff2?|ttf|otf|eot|mp3|mp4|m4a|wav|ogg|oga|webm|mov|flac|pdf|psd)$/i;
@@ -54,6 +56,7 @@ function isSourceCode(rel: string): boolean {
 }
 
 function isBuiltinDocsPath(rel: string): boolean {
+  if (CITATION_FILE.test(rel)) return true;
   const base = rel.split('/').pop() ?? rel;
   if (PROSE_NAME.test(base) || LICENCE_TEXT.test(base) || LICENCE_TEXT.test(rel)) return true;
   // Any Markdown file. Name and directory do not matter: `planet.md` and
