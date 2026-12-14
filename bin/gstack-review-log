@@ -38,6 +38,7 @@ print_usage() {
   echo '       gstack-review-log --skip-record --skill <name> --reason <reason>'
   echo '       gstack-review-log --check-shared-libs TOKEN < finding.json'
   echo '       gstack-review-log --help | -h'
+  echo 'Ship review rows require a numeric pass, review_scope (frozen|diff-plus-blocking|all) and findings with dispositions for every reported issue.'
   echo 'Exit codes: 0 written · 1 rejected · 2 usage'
 }
 usage() {

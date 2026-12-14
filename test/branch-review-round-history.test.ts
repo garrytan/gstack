@@ -81,6 +81,7 @@ function makeRepo(name: string) {
     const fin = run('gstack-review-log', [
       JSON.stringify({
         skill, timestamp: new Date().toISOString(), via: 'ship',
+        ...(skill === 'review' ? { pass: 1, review_scope: 'frozen' } : {}),
         completed: true, converged: false, status: 'issues_found',
         issues_found: 1, critical: 1, informational: 0, ...row,
       }),
@@ -429,7 +430,7 @@ describe('persisted write/stop round history separates run-local executions from
     expect(p1r.run('gstack-skill-end', ['--skill', 'ship', '--outcome', 'abort', '--session-id', 'run-A', '--tel-start', '0'], { GSTACK_LEASE_DIR: lease1r }).status).toBe(0);
     const sinceB1r = new Date(Date.now() + 10).toISOString();
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
-    p1r.logRow('adversarial-review', { findings: [{ fingerprint: 'src/a.ts:1:bare', severity: 'LOW', action: 'noted', blocking: false, advisory: true }] });
+    p1r.logRow('adversarial-review', { critical: 0, informational: 1, findings: [{ fingerprint: 'src/a.ts:1:bare', severity: 'LOW', action: 'noted', blocking: false, advisory: true }] });
     const bodyP1r = path.join(p1r.ext, 'pr-body.md');
     fs.writeFileSync(bodyP1r, '## Summary\n\nOne real round.\n');
     expect(p1r.run('gstack-ship-receipt', ['stop', '--body', bodyP1r, '--run', 'run-B', '--since', sinceB1r]).status).toBe(0);
@@ -453,7 +454,7 @@ describe('persisted write/stop round history separates run-local executions from
     const outA = path.join(sameH.ext, 'a-voices');
     expect(sameH.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', outA, '--pass', 'p1', '--voices', '--', '--gate-tagged', '0']).status).toBe(0);
     expect(sameH.run('gstack-review-dispatch', ['stage', '--manifest', path.join(outA, 'pass-manifest.json'), '--stage', 'voices']).status).toBe(0);
-    sameH.logRow('adversarial-review', { findings: [{ fingerprint: 'src/a.ts:1:adv', ledger_id: 'p1/m1', severity: 'LOW', blocking: false, advisory: true, action: 'noted' }] });
+    sameH.logRow('adversarial-review', { critical: 0, informational: 1, findings: [{ fingerprint: 'src/a.ts:1:adv', ledger_id: 'p1/m1', severity: 'LOW', blocking: false, advisory: true, action: 'noted' }] });
     expect(sameH.run('gstack-ship-preflight', ['--base', 'main', '--run', 'run-B'], { GSTACK_LEASE_DIR: leaseSameH }).status).toBe(0);
     expect(sameH.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(sameH.ext, 'b-full'), '--pass', 'p2', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
     sameH.logRow('review', { pass: 1, status: 'clean', completed: true, converged: true, issues_found: 0, critical: 0, findings: [] });

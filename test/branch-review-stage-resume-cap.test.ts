@@ -115,6 +115,7 @@ function logReviewPass(dir: string, env: Record<string, string>, skill: 'review'
   const payload = JSON.stringify({
     skill,
     via: 'ship',
+    ...(skill === 'review' ? { pass: 1, review_scope: 'frozen' } : {}),
     status,
     completed: true,
     converged: true,

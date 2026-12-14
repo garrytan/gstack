@@ -47,6 +47,7 @@ import { EXIT, exitTableHelp, NO_STOP_CLASSES, type PregateFile, type ShipReceip
 import { gateOutcomeLine } from '../lib/gate-outcomes';
 import { activeBlockedFromLedger, DEFAULT_BLOCKED_NEXT_ACTION, formatReviewBlockedLine, hasMatchedEpisodeAtTree, readLedger, verify as verifyReviewLedger } from '../lib/review-ledger';
 import { verifySlices } from '../lib/review-slices';
+import { checkReviewWrite, receiptReviewProblem } from '../lib/review-eligibility';
 import { citationClearance } from '../lib/review-citation';
 import { resultLine, resultLineWithDocs } from '../lib/result-codes';
 import { versionAtRef } from '../lib/restamp';
@@ -152,6 +153,7 @@ write flags: --pr --head --base --version --gated-tree --predecessor --gate <jso
   (C6: gstack-issue-links --out/--json; with --body, refused with ISSUE_LINKS_MISSING unless the body carries every Fixes/Refs/Flake/Related line)
   --approval <"Approved by <owner> <YYYY-MM-DD> via <ref> [for <class>@<digest12>]"> (repeatable; the --body file's lines count too)
   --review-loop <json|@file> ({passes, blocking_found, deferred[, noted, fixed, scope]}: gstack-review-scope summary --out)
+  --legacy-unique-proof with --ledger and --run: recheck an explicitly verified legacy summary on its original run
   --docs <json|@file> ({status: updated|current|blocked, scope[, exception: {accepted_by, date, via, reason}]}: Step 14.5's outcome;
   blocked without an exception is DOCS_AUDIT_BLOCKED, and with --body the body must carry the exception line verbatim)
   Every receipt records gstack_version and
@@ -585,6 +587,11 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
         process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'STAGE_RESUME_STALE_TREE', `--review-loop summary tree ${loopTree ? loopTree.slice(0, 12) : 'missing'} does not match HEAD^{tree} ${headTree?.slice(0, 12) ?? 'unreadable'}; rerun review on the current committed tree; nothing written`) + '\n');
         return EXIT.refused;
       }
+    }
+    const problem = checkReviewWrite(repoRoot, base, at, headTreeSha ?? undefined, runFlag(rest), loopRaw, ledgerArg, rest.includes('--legacy-unique-proof'), citationReview ? byTrailer : undefined);
+    if (problem) {
+      process.stderr.write(`gstack-ship-receipt write: ${problem}; nothing written\n`);
+      return EXIT.refused;
     }
     const prRaw = flag(rest, '--pr');
     const prVal = prRaw !== undefined ? Number(prRaw) : undefined;
@@ -1226,7 +1233,7 @@ function cmdCarry(rest: string[], json: boolean): number {
         body = freshBody;
       }
     }
-    const rules = productRules(repoRoot, base, verifiedOutputs(repoRoot, base, flag(rest, '--pregate') ?? pregateResolved?.file));
+    const rules = productRules(repoRoot, base, receipt.review_loop?.mode === 'legacy-unique-proof' ? [] : verifiedOutputs(repoRoot, base, flag(rest, '--pregate') ?? pregateResolved?.file));
   const headTree = git(['rev-parse', `${head}^{tree}`], repoRoot);
   if (!headTree) return refused('RECEIPT_CARRY_REFUSED', `git could not read the tree of HEAD ${head.slice(0, 12)}`);
   const headPatch = productPatchAgainstBase(repoRoot, rules, baseRef, head);
@@ -2070,6 +2077,10 @@ function cmdVerify(rest: string[], json: boolean): number {
     return EXIT.fail;
   }
   const receiptObj = ex.receipt as unknown as Record<string, unknown>;
+  const reviewProblem = receiptReviewProblem(receiptObj, rootDir ?? process.cwd(), undefined, (root, baseName, baseRef, commit) => productPatchAgainstBase(root, productRules(root, baseName, []), baseRef, commit));
+  if (reviewProblem && !ex.errors.some(e => e.path === 'ship-receipt.review_loop')) {
+    ex.errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop', message: reviewProblem });
+  }
   const manifest = receiptObj.run_manifest;
   const nonManifestErrors = ex.errors.filter(e => e.path !== 'ship-receipt.run_manifest');
   const liveHeadMismatch: Array<{ field: string; expected: unknown; actual: unknown; reason: string }> = [];
