@@ -93,6 +93,7 @@ function makeFixture(branch = 'feat-cap'): Fixture {
       skill,
       timestamp: new Date().toISOString(),
       via: 'ship',
+      ...(skill === 'review' ? { pass: 1, review_scope: 'frozen' } : {}),
       completed: true,
       converged: true,
       status: 'clean',
@@ -636,7 +637,7 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
 
     // Finishing the original pass consumes the start token and records verified round 1.
     const finOrig = f.run('gstack-review-log', [
-      JSON.stringify({ skill: 'review', via: 'ship', pass: 1, completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: [] }),
+      JSON.stringify({ skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: [] }),
       '--finish', startToken,
     ]);
     expect(finOrig.status, String(finOrig.stderr)).toBe(0);
