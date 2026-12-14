@@ -1,0 +1,215 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+/**
+ * gstack-ship-preadmit — proactive conflict detection and disposable
+ * pre-admission isolation for merge-queue candidates.
+ *
+ * Read-only on remotes and live branches: never pushes, force-pushes, mutates
+ * PR branches, or merges.
+ *
+ *   gstack-ship-preadmit check|detect (--base-sha <40-hex> | --base-ref <ref>)
+ *     (--candidate <id>=<40-hex>[@<headRef>][#<owner>]... | --candidates-json <file>)
+ *     [--repo <dir>] [--verify-bun <args>]... [--verify-json <file>]
+ *     [--timeout-ms <n>] [--no-link-node-modules] [--json]
+ *
+ * Exit codes:
+ *   0  all candidates passed (check: all admissible; detect: 0 conflicts/errors/moved)
+ *   1  one or more candidates blocked, routed to owner, or runtime failure
+ *   2  usage or invalid input
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import {
+  formatPreadmitReport,
+  normalizeHexSha,
+  parseCandidateSpec,
+  preadmitCandidates,
+  resolveGitCommitRef,
+  resolveGitRepoRoot,
+  type PreadmitCandidate,
+  type VerifyCommandSpec,
+} from '../lib/ship-queue-preadmit';
+
+const USAGE = `usage: gstack-ship-preadmit [check|detect] (--base-sha <40-hex> | --base-ref <ref>)
+  (--candidate <id>=<40-hex>[@<headRef>][#<owner>] ... | --candidates-json <file>)
+  [--repo <dir>] [--verify-bun <args>] ... [--verify-json <file>]
+  [--timeout-ms <ms>] [--no-link-node-modules] [--json]`;
+
+function failUsage(message: string): never {
+  process.stderr.write(`gstack-ship-preadmit: ${message}\n${USAGE}\n`);
+  process.exit(2);
+}
+
+function splitSimpleArgs(raw: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]!;
+    if (quote) {
+      if (ch === quote) quote = null;
+      else cur += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (cur) { out.push(cur); cur = ''; }
+    } else {
+      cur += ch;
+    }
+  }
+  if (quote) failUsage(`unterminated quote in --verify-bun value: ${raw}`);
+  if (cur) out.push(cur);
+  return out;
+}
+
+function parseJsonFile<T>(file: string, label: string): T {
+  try {
+    return JSON.parse(fs.readFileSync(path.resolve(file), 'utf8')) as T;
+  } catch (e) {
+    failUsage(`cannot read ${label} (${file}): ${(e as Error).message}`);
+  }
+}
+
+function validateVerifyCommandList(items: unknown, label: string): VerifyCommandSpec[] {
+  if (!Array.isArray(items)) failUsage(`${label} must hold a JSON array of { name, cmd, args, timeoutMs? }`);
+  const specs: VerifyCommandSpec[] = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object') failUsage(`${label} entries must be objects`);
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.name !== 'string' || !rec.name.trim() || typeof rec.cmd !== 'string' || !rec.cmd.trim() || !Array.isArray(rec.args) || rec.args.some(a => typeof a !== 'string')) {
+      failUsage(`${label} entry requires string name, string cmd, and string[] args`);
+    }
+    if (rec.timeoutMs !== undefined && (typeof rec.timeoutMs !== 'number' || !Number.isFinite(rec.timeoutMs) || rec.timeoutMs <= 0)) {
+      failUsage(`${label} timeoutMs must be a positive number`);
+    }
+    specs.push({
+      name: rec.name.trim(),
+      cmd: rec.cmd.trim(),
+      args: rec.args as string[],
+      ...(typeof rec.timeoutMs === 'number' ? { timeoutMs: rec.timeoutMs } : {}),
+    });
+  }
+  return specs;
+}
+
+function parseVerifyCommands(rawFlags: string[], jsonFile?: string): VerifyCommandSpec[] {
+  const specs: VerifyCommandSpec[] = [];
+  for (const raw of rawFlags) {
+    const args = splitSimpleArgs(raw);
+    if (args.length === 0) failUsage('--verify-bun requires non-empty bun arguments');
+    specs.push({ name: `bun ${args.join(' ')}`, cmd: 'bun', args });
+  }
+  if (jsonFile) specs.push(...validateVerifyCommandList(parseJsonFile<unknown>(jsonFile, '--verify-json'), '--verify-json'));
+  return specs;
+}
+
+function loadCandidates(rawSpecs: string[], jsonFile?: string): PreadmitCandidate[] {
+  const out: PreadmitCandidate[] = [];
+  for (const spec of rawSpecs) {
+    try { out.push(parseCandidateSpec(spec)); } catch (e) { failUsage((e as Error).message); }
+  }
+  if (jsonFile) {
+    const parsed = parseJsonFile<unknown>(jsonFile, '--candidates-json');
+    if (!Array.isArray(parsed)) failUsage('--candidates-json must hold a JSON array');
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') failUsage('--candidates-json entries must be objects');
+      const rec = item as Record<string, unknown>;
+      if (typeof rec.id !== 'string' || !rec.id.trim() || typeof rec.headSha !== 'string') {
+        failUsage('--candidates-json entry requires string id and string headSha');
+      }
+      const verifyCommands = rec.verifyCommands !== undefined
+        ? validateVerifyCommandList(rec.verifyCommands, `--candidates-json[${rec.id}].verifyCommands`)
+        : undefined;
+      out.push({
+        id: rec.id.trim(),
+        headSha: rec.headSha,
+        ...(typeof rec.headRef === 'string' ? { headRef: rec.headRef } : {}),
+        ...(typeof rec.owner === 'string' ? { owner: rec.owner } : {}),
+        ...(typeof rec.pr === 'string' || typeof rec.pr === 'number' ? { pr: rec.pr } : {}),
+        ...(verifyCommands ? { verifyCommands } : {}),
+      });
+    }
+  }
+  if (out.length === 0) failUsage('at least one --candidate or --candidates-json entry is required');
+  return out;
+}
+
+function main(argv: string[]): number {
+  let mode: 'detect' | 'isolate' = 'isolate';
+  let idx = 0;
+  if (argv[0] === '--help' || argv[0] === '-h') {
+    process.stdout.write(USAGE + '\n');
+    return 0;
+  }
+  if (argv[0] === 'check' || argv[0] === 'isolate') { mode = 'isolate'; idx = 1; }
+  else if (argv[0] === 'detect') { mode = 'detect'; idx = 1; }
+  else if (argv[0] && !argv[0].startsWith('-')) failUsage(`unknown subcommand ${argv[0]}`);
+
+  let repoArg: string | undefined;
+  let baseSha: string | undefined;
+  let baseRef: string | undefined;
+  let candidatesJson: string | undefined;
+  let verifyJson: string | undefined;
+  let timeoutMs: number | undefined;
+  let linkNodeModules = true;
+  let jsonOut = false;
+  const candidateSpecs: string[] = [];
+  const verifyBunSpecs: string[] = [];
+
+  const needValue = (flagName: string): string => {
+    const val = argv[++idx];
+    if (val === undefined) failUsage(`${flagName} requires a value`);
+    return val;
+  };
+  for (; idx < argv.length; idx += 1) {
+    const arg = argv[idx]!;
+    if (arg === '--help' || arg === '-h') {
+      process.stdout.write(USAGE + '\n');
+      return 0;
+    }
+    if (arg === '--repo') repoArg = needValue(arg);
+    else if (arg === '--base-sha') baseSha = needValue(arg);
+    else if (arg === '--base-ref') baseRef = needValue(arg);
+    else if (arg === '--candidate') candidateSpecs.push(needValue(arg));
+    else if (arg === '--candidates-json') candidatesJson = needValue(arg);
+    else if (arg === '--verify-bun') verifyBunSpecs.push(needValue(arg));
+    else if (arg === '--verify-json') verifyJson = needValue(arg);
+    else if (arg === '--timeout-ms') {
+      const raw = needValue(arg);
+      if (!/^\d+$/.test(raw) || Number(raw) <= 0) failUsage(`--timeout-ms must be a positive integer, got ${raw}`);
+      timeoutMs = Number(raw);
+    } else if (arg === '--no-link-node-modules') linkNodeModules = false;
+    else if (arg === '--json') jsonOut = true;
+    else failUsage(`unknown argument ${arg}`);
+  }
+
+  if (baseSha !== undefined && !normalizeHexSha(baseSha)) failUsage(`--base-sha must be a pinned 40-hex commit SHA, got ${baseSha}`);
+  if (!baseSha && !baseRef) failUsage('requires --base-sha <40-hex> or --base-ref <ref>');
+
+  const repoRoot = resolveGitRepoRoot(repoArg ? path.resolve(repoArg) : process.cwd());
+  if (!repoRoot) failUsage(`not inside a git repository (${repoArg ?? process.cwd()})`);
+
+  if (baseSha !== undefined) {
+    const normalizedBase = normalizeHexSha(baseSha)!;
+    if (resolveGitCommitRef(repoRoot, normalizedBase) !== normalizedBase) failUsage(`base commit ${normalizedBase} not found in ${repoRoot}`);
+  } else if (baseRef && !resolveGitCommitRef(repoRoot, baseRef)) {
+    failUsage(`baseRef ${JSON.stringify(baseRef)} does not resolve to a commit in ${repoRoot}`);
+  }
+
+  const candidates = loadCandidates(candidateSpecs, candidatesJson);
+  const verifyCommands = parseVerifyCommands(verifyBunSpecs, verifyJson);
+  let report;
+  try {
+    report = preadmitCandidates({ repoRoot, baseSha, baseRef, candidates, mode, verifyCommands, defaultTimeoutMs: timeoutMs, linkNodeModules });
+  } catch (e) {
+    process.stderr.write(`gstack-ship-preadmit: runtime error: ${(e as Error).message}\n`);
+    return 1;
+  }
+  process.stdout.write(jsonOut ? JSON.stringify(report, null, 2) + '\n' : formatPreadmitReport(report));
+  if (mode === 'detect') {
+    const clean = report.candidates.every(c => c.verdict === 'clean_current' || c.verdict === 'mechanical_clean');
+    return clean ? 0 : 1;
+  }
+  return report.all_admissible ? 0 : 1;
+}
+
+process.exitCode = main(process.argv.slice(2));
