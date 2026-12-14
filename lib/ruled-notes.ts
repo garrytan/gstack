@@ -5,7 +5,10 @@
  * full sha of the stop head the owner ruled at; the row's `by` is the ruler and its `recorded_at` the time. A review-log field
  * never makes one, so the lane that logged a finding cannot close it.
  */
-import { locate, readRecord, renderMode, repoVisibility, type ApprovalRow, type Env } from './approval-record';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { branchKey, locate, readRecord, renderMode, repoVisibility, type ApprovalRow, type Env } from './approval-record';
+import { resolveStateRoot } from './state-root';
 import { isSecurityFinding, REDACTED_FINDING, REDACTED_REASON } from './security-findings';
 import { rowFindingMatchesOpenId } from './review-ledger-id';
 import { openRun, readRunRecord } from './ship-run-record';
@@ -88,8 +91,30 @@ export function ruledNotes(rows: readonly ApprovalRow[]): RuledNote[] {
   return [...byFinding.values()];
 }
 
+/** Cheap read-only check before locate() so reading ruled notes on a repo with no approvals never creates state-root slug caches or .repo-identity files. */
+function hasPossibleApprovalsStore(cwd: string, env: Env, explicitBranch?: string): boolean {
+  if (env.GSTACK_APPROVALS_DIR && fs.existsSync(env.GSTACK_APPROVALS_DIR)) return true;
+  if (env.GSTACK_CAPY === '1' && env.GSTACK_APPROVALS_MIRROR !== '0') return true;
+  const projectsDir = path.join(resolveStateRoot(env), 'projects');
+  if (!fs.existsSync(projectsDir)) return false;
+  let b = explicitBranch?.trim();
+  if (!b) {
+    const r = spawnSync('git', ['symbolic-ref', '--short', '-q', 'HEAD'], { cwd, encoding: 'utf8', timeout: 10_000 });
+    b = r.status === 0 ? (r.stdout ?? '').trim() : '';
+  }
+  if (!b) return false;
+  const target = `${branchKey(b)}.jsonl`;
+  try {
+    for (const ent of fs.readdirSync(projectsDir)) {
+      if (fs.existsSync(path.join(projectsDir, ent, 'approvals', target))) return true;
+    }
+  } catch { return true; }
+  return false;
+}
+
 /** The rulings in the checked-out (or named) branch's approval record (and its mirror). */
 export function readRuledNotes(cwd: string, env: Env = process.env, branch?: string): RuledNote[] {
+  if (!hasPossibleApprovalsStore(cwd, env, branch)) return [];
   const loc = locate({ cwd, env, ...(branch ? { branch } : {}) });
   return 'code' in loc ? [] : ruledNotes(readRecord(loc).rows);
 }
