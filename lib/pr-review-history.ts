@@ -298,6 +298,152 @@ export function prReviewHistory(body: string): PrReviewHistory {
 }
 
 /**
+ * External PR-body review rounds prior to the current active run's already-counted in-run passes,
+ * plus the subset of PR-body rounds that are disjoint from `opts.localRecords` (unmatched by run id
+ * or by head for run-less local records). Reads only PR-body entries and excludes only the active
+ * open run's own non-prior in-flight `status: 'started'` full rounds up to `passedInRun` (never
+ * receipts, stops, prior markers, other runs, scoped stub rounds, or excess stub rounds).
+ */
+export function prExternalPriorRounds(
+  body: string,
+  opts: {
+    activeRun?: string;
+    passedInRun?: number;
+    localRecords?: readonly { run?: string; head: string; round_kind?: 'full' | 'scoped' }[];
+    isAncestor?: (ancestor: string, descendant: string) => boolean;
+  } = {},
+): { rounds: number; full: number; unmatchedRounds: number; unmatchedFull: number } {
+  const raw = prReviewHistory(body);
+  if (raw.rounds <= 0 && raw.full <= 0) {
+    return { rounds: 0, full: 0, unmatchedRounds: 0, unmatchedFull: 0 };
+  }
+  const passedInRun = Number.isFinite(opts.passedInRun) ? Math.max(0, Math.floor(opts.passedInRun!)) : 0;
+  const { reviewed } = reviewedEntries(body);
+  const nonPriors = [...reviewed.values()].filter(e => !isPriorWithLoop(e));
+  let stubF = 0;
+  if (opts.activeRun && passedInRun > 0) {
+    for (const e of nonPriors) {
+      if (!e.mark && e.status === 'started' && sameRun(e.run, opts.activeRun)) {
+        stubF += fullOf(e.review_loop);
+      }
+    }
+  }
+  const stubDeduct = opts.activeRun && passedInRun > 0 ? Math.min(stubF, passedInRun) : 0;
+  const rounds = Math.max(0, raw.rounds - stubDeduct);
+  const full = Math.max(0, raw.full - stubDeduct);
+
+  const localRecords = opts.localRecords ?? [];
+  if (!localRecords.length) {
+    return { rounds, full, unmatchedRounds: rounds, unmatchedFull: full };
+  }
+  const pool = localRecords.map(rec => ({
+    run: typeof rec.run === 'string' && rec.run ? runId(rec.run) : null,
+    head: typeof rec.head === 'string' && rec.head ? rec.head.toLowerCase() : '',
+    isFull: rec.round_kind !== 'scoped',
+    used: false,
+  }));
+  const isAnc = (ancestor: string, descendant: string): boolean => {
+    if (!ancestor || !descendant) return false;
+    if (ancestor === descendant) return true;
+    return opts.isAncestor ? opts.isAncestor(ancestor, descendant) : false;
+  };
+  const takeMatching = (pred: (item: (typeof pool)[number]) => boolean, r: number, f: number): { r: number; f: number; takenR: number; takenFull: number } => {
+    let remR = r;
+    let remF = f;
+    let takenR = 0;
+    let takenFull = 0;
+    for (const item of pool) {
+      if (remR <= 0) break;
+      if (item.used || !pred(item)) continue;
+      if (remF > 0 && !item.isFull) continue;
+      item.used = true;
+      remR -= 1; takenR += 1;
+      if (item.isFull) { takenFull += 1; if (remF > 0) remF -= 1; }
+    }
+    for (const item of pool) {
+      if (remR <= 0) break;
+      if (item.used || !pred(item)) continue;
+      item.used = true;
+      remR -= 1; takenR += 1;
+      if (item.isFull) { takenFull += 1; if (remF > 0) remF -= 1; }
+    }
+    return { r: remR, f: Math.min(remR, remF), takenR, takenFull };
+  };
+
+  let remainingStubDeduct = stubDeduct;
+  const nonPriorRem: Array<{ eRun: string | null; eHead: string; remR: number; remF: number }> = [];
+  for (const e of nonPriors) {
+    let remR = roundsOf(e.review_loop);
+    let remF = fullOf(e.review_loop);
+    if (remR <= 0) continue;
+    const eRun = typeof e.run === 'string' && e.run ? runId(e.run) : null;
+    const eHead = typeof e.head === 'string' ? e.head.toLowerCase() : '';
+    if (!e.mark && e.status === 'started' && opts.activeRun && sameRun(e.run, opts.activeRun) && remainingStubDeduct > 0) {
+      const d = Math.min(remF, remainingStubDeduct);
+      remainingStubDeduct -= d;
+      remR -= d;
+      remF -= d;
+      const activeKey = runId(opts.activeRun);
+      let left = takeMatching(x => x.run === activeKey, d, d);
+      if (left.r > 0 && eHead) left = takeMatching(x => x.run === null && x.head === eHead, left.r, left.f);
+      if (left.r > 0 && eHead) takeMatching(x => x.run === null && isAnc(x.head, eHead), left.r, left.f);
+    }
+    if (remR > 0 && eRun) {
+      if (eHead) {
+        const next = takeMatching(x => x.run === eRun && x.head === eHead, remR, remF);
+        remR = next.r; remF = next.f;
+      }
+      if (remR > 0) {
+        const next = takeMatching(x => x.run === eRun, remR, remF);
+        remR = next.r; remF = next.f;
+      }
+    }
+    if (remR > 0 && eHead) {
+      const next = takeMatching(x => (eRun === null || x.run === null) && x.head === eHead, remR, remF);
+      remR = next.r; remF = next.f;
+    }
+    if (remR > 0) nonPriorRem.push({ eRun, eHead, remR, remF });
+  }
+  let unmatchedRounds = 0;
+  let unmatchedFull = 0;
+  for (const item of nonPriorRem) {
+    let { remR, remF } = item;
+    if (remR > 0 && item.eHead) {
+      const next = takeMatching(x => (item.eRun === null || x.run === null) && isAnc(x.head, item.eHead), remR, remF);
+      remR = next.r; remF = next.f;
+    }
+    unmatchedRounds += remR;
+    unmatchedFull += Math.min(remR, remF);
+  }
+  for (const e of reviewed.values()) {
+    if (!isPriorWithLoop(e)) continue;
+    const eff = retirePriorAgainst(e, nonPriors);
+    if (eff.rounds <= 0) continue;
+    let remR = eff.rounds;
+    let remF = eff.full;
+    const pHead = typeof e.head === 'string' ? e.head.toLowerCase() : '';
+    if (eff.coveredRuns.length > 0) {
+      for (const cid of eff.coveredRuns) {
+        if (remR <= 0) break;
+        const next = takeMatching(x => x.run === cid, 1, remF > 0 ? 1 : 0);
+        if (next.takenR > 0) { remR -= next.takenR; remF = Math.max(0, remF - next.takenFull); }
+      }
+    } else if (pHead) {
+      const next = takeMatching(x => x.head === pHead, remR, remF);
+      remR = next.r; remF = next.f;
+    }
+    unmatchedRounds += remR;
+    unmatchedFull += Math.min(remR, remF);
+  }
+  return {
+    rounds,
+    full,
+    unmatchedRounds: Math.min(rounds, unmatchedRounds),
+    unmatchedFull: Math.min(full, unmatchedFull),
+  };
+}
+
+/**
  * Put one entry in the runs block: a stub replaces the same run's earlier stub, a prior marker
  * replaces the matching prior singleton, and any other entry is appended.
  * The receipt, when there is one, is unchanged; a body without one gets the block in its Agent notes section.
