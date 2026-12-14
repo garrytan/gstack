@@ -14,10 +14,13 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ledgerFileFor, mutateLedger, parseRecordBlock, TREE_METER } from './ship-budget';
 import { bashCommandInvocation } from './script-invocation';
-import { timeStop } from './ship-clock';
+import { gitToplevel, timeStop } from './ship-clock';
+import { withFileLock } from './spend-ledger';
+import { git } from './ship-bin-common';
+import { parsePregateJson, PREGATE_OUT_REL, verifyPregate } from './pregate';
 
-export interface PhaseEntry { sha: string; cmd: string; state: 'running' | 'done' | 'failed'; pid?: number; started: string; ended?: string; exit?: number; log: string; lines?: string[] }
-export interface Journal { schema_version: 1; phase: string; entries: PhaseEntry[] }
+export interface PhaseEntry { sha: string; cmd: string; state: 'running' | 'done' | 'failed'; pid?: number; started: string; ended?: string; exit?: number; log: string; lines?: string[]; pregate?: string }
+export interface Journal { schema_version: 1; phase: string; entries: PhaseEntry[]; failures?: PhaseEntry[] }
 export interface PhaseOut { stdout: string[]; exit: number }
 
 export const WAIT_S_DEFAULT = 200;
@@ -55,6 +58,34 @@ function writeJournal(file: string, j: Journal): void {
   fs.renameSync(`${file}.tmp`, file);
 }
 
+function stepFivePin(cwd: string): string | undefined {
+  const root = gitToplevel(cwd);
+  if (!root) return;
+  const source = path.join(root, PREGATE_OUT_REL);
+  let raw: string;
+  try { raw = fs.readFileSync(source, 'utf8'); } catch { return; }
+  const { file } = parsePregateJson(raw, source);
+  const match = file?.base?.match(/^origin\/(.+)@([0-9a-f]{12})$/);
+  if (!file || !match) return;
+  const refs = git(root, ['rev-parse', 'HEAD', `refs/remotes/origin/${match[1]}`]);
+  const [head, base] = refs.stdout.trim().split('\n');
+  if (refs.status !== 0 || head !== file.head || !base?.startsWith(match[2]!)) return;
+  const verified = verifyPregate(root, file);
+  if (!verified.ok && verified.code !== 'PREGATE_REMOTE_UNCLEARED') return;
+  return sha256(`${head}\n${base}\n${file.tree}\n${file.generated_at}`);
+}
+
+function settle(e: PhaseEntry) {
+  const raw = fs.existsSync(`${e.log}.exit`) ? fs.readFileSync(`${e.log}.exit`, 'utf8').trim() : '';
+  const code = /^\d+$/.test(raw) ? Number(raw) : -1;
+  const text = fs.existsSync(e.log) ? fs.readFileSync(e.log, 'utf8') : '';
+  const lines = resultLines(text);
+  e.exit = code; e.ended = new Date().toISOString(); e.lines = lines; e.state = code === 0 ? 'done' : 'failed';
+  return { text, lines, code };
+}
+
+const hasStepFive = (lines: string[] | undefined) => lines?.some(l => l.startsWith('PREGATE: ')) && lines.some(l => l.startsWith('LANES: '));
+
 /** Start one command detached: its output goes to the log and its exit status to <log>.exit when it ends, even after this process returns. */
 function start(cmd: string, log: string, cwd: string, env: NodeJS.ProcessEnv): number | undefined {
   try { fs.rmSync(`${log}.exit`, { force: true }); } catch { /* absent */ }
@@ -86,11 +117,35 @@ export async function runPhase(o: RunOpts): Promise<PhaseOut> {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = path.join(dir, 'journal.json');
   const j = readJournal(file, o.phase);
+  const phaseTwo = o.phase === '2';
+  let previous = JSON.stringify(j);
+  const write = (launch?: PhaseEntry) => {
+    if (launch) launch.pid = start(launch.cmd, launch.log, o.cwd, o.env);
+    writeJournal(file, j);
+  };
+  const save = (launch?: PhaseEntry) => !phaseTwo ? write(launch) : withFileLock(file, () => {
+    if (JSON.stringify(readJournal(file, o.phase)) !== previous) {
+      throw Object.assign(new Error(`phase ${o.phase} journal changed in another call; rerun with one owner`), { exit: 3 });
+    }
+    write(launch);
+    previous = JSON.stringify(j);
+  });
+  const stale = (): PhaseOut => ({ exit: 3, stdout: ['STOP: Phase 2 Step 5 proof is missing or stale; confirm the current head, tree and fetched base, then replace the test command with a freshly pinned --tests-only invocation'] });
   const out: string[] = [];
   const n = o.commands.length;
   const firstChanged = j.entries.findIndex((e, i) => i >= n || e.sha !== sha256(o.commands[i]!));
   if (firstChanged >= 0) {
-    const live = j.entries.slice(firstChanged).filter(e => e.state === 'running' && alive(e.pid));
+    if (phaseTwo) {
+      for (const e of j.entries.slice(firstChanged)) {
+        if (e.state !== 'running') continue;
+        if (!fs.existsSync(`${e.log}.exit`)) return { exit: 3, stdout: [`STOP: Phase 2 still has a pending command (log=${e.log}); wait for its exit and reconcile the original list before replacing it`] };
+        if (settle(e).code !== 0) {
+          save();
+          return { exit: 3, stdout: [`STOP: Phase 2 prior command exit=${e.exit} log=${e.log}; nothing replaced; review the failure before retrying`] };
+        }
+      }
+    }
+    const live = phaseTwo ? [] : j.entries.slice(firstChanged).filter(e => e.state === 'running' && alive(e.pid));
     for (const e of live) {
       out.push(`REPLACED: ${j.entries.indexOf(e) + 1}/${n} pid=${e.pid} ran a command this list no longer names; stopping it (log=${e.log})`);
       try { process.kill(-e.pid!, 'SIGTERM'); } catch { /* already gone */ }
@@ -98,18 +153,24 @@ export async function runPhase(o: RunOpts): Promise<PhaseOut> {
     for (let t = 0; t < 50 && live.some(e => alive(e.pid)); t++) await Bun.sleep(100);
     const stuck = live.filter(e => alive(e.pid));
     if (stuck.length) return { stdout: [...out, `STOP: phase ${o.phase}: replaced command pid ${stuck.map(e => e.pid).join(',')} is still running and shares its log and exit file with the new list; stop it (kill -- -<pid>), then rerun the same command`], exit: 3 };
+    if (phaseTwo) for (const e of j.entries.slice(firstChanged)) if (e.state === 'failed') (j.failures ??= []).push(e);
     j.entries.length = firstChanged;
+    if (phaseTwo) save();
   }
   for (let i = 0; i < n; i++) {
     const cmd = o.commands[i]!;
     const k = `${i + 1}/${n}`;
     let e = j.entries[i];
-    if (e?.state === 'done') { out.push(`RAN: ${k} exit=0 (done earlier)`, ...replayLines(e.lines ?? [])); continue; }
+    if (e?.state === 'done') {
+      if (phaseTwo && hasStepFive(e.lines) && (!e.pregate || e.pregate !== stepFivePin(o.cwd))) return stale();
+      out.push(`RAN: ${k} exit=0 (done earlier)`, ...replayLines(e.lines ?? [])); continue;
+    }
     if (!e || e.state === 'failed' || (e.state === 'running' && !alive(e.pid) && !fs.existsSync(`${e.log}.exit`))) {
-      const log = path.join(dir, `${i + 1}.log`);
+      if (phaseTwo && e?.state === 'failed') (j.failures ??= []).push(e);
+      let log = path.join(dir, `${i + 1}.log`);
+      if (phaseTwo && (fs.existsSync(log) || fs.existsSync(`${log}.exit`))) log = path.join(dir, `${i + 1}.${crypto.randomUUID()}.log`);
       e = j.entries[i] = { sha: sha256(cmd), cmd, state: 'running', started: new Date().toISOString(), log };
-      e.pid = start(cmd, log, o.cwd, o.env);
-      writeJournal(file, j);
+      save(e);
     }
     while (!fs.existsSync(`${e.log}.exit`)) {
       if (Date.now() >= deadline) {
@@ -120,14 +181,14 @@ export async function runPhase(o: RunOpts): Promise<PhaseOut> {
       if (!alive(e.pid) && !fs.existsSync(`${e.log}.exit`)) { await Bun.sleep(200); if (!fs.existsSync(`${e.log}.exit`)) break; }
       await Bun.sleep(o.pollMs ?? 500);
     }
-    const raw = fs.existsSync(`${e.log}.exit`) ? fs.readFileSync(`${e.log}.exit`, 'utf8').trim() : '';
-    const code = /^\d+$/.test(raw) ? Number(raw) : -1;
-    const text = fs.existsSync(e.log) ? fs.readFileSync(e.log, 'utf8') : '';
-    e.exit = code; e.ended = new Date().toISOString(); e.lines = resultLines(text); e.state = code === 0 ? 'done' : 'failed';
-    writeJournal(file, j);
-    out.push(`RAN: ${k} exit=${code < 0 ? 'lost' : code}${code === 0 ? '' : ` log=${e.log}`}`, ...e.lines);
+    const { text, lines, code } = settle(e);
+    const tested = phaseTwo && code === 0 && hasStepFive(lines);
+    if (tested) e.pregate = stepFivePin(o.cwd);
+    save();
+    if (tested && !e.pregate) return stale();
+    out.push(`RAN: ${k} exit=${code < 0 ? 'lost' : code}${code === 0 ? '' : ` log=${e.log}`}`, ...lines);
     if (code === 0) continue;
-    if (!e.lines.length) out.push(...text.trimEnd().split('\n').slice(-5).map(l => `  | ${l.slice(0, 500)}`));
+    if (!lines.length) out.push(...text.trimEnd().split('\n').slice(-5).map(l => `  | ${l.slice(0, 500)}`));
     out.push(`STOP: phase ${o.phase} command ${k} exited ${code < 0 ? 'without a status (killed?)' : code}; fix the cause, then rerun the same command (commands before ${i + 1} stay done)`);
     return { stdout: out, exit: 3 };
   }

@@ -1,0 +1,1 @@
+- Shipping now keeps failed Phase 2 logs on retry and stops instead of replaying a passing test result after the branch, base or working tree changes.
