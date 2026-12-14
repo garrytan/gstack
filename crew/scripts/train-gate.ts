@@ -51,10 +51,27 @@ export const FULL_GATE_USD = 93.14;
 /** T1's prefix commits: `train T<i>: merge #<pr> at <sha12>` (crew/lib/ship-queue-train.ts buildChain). */
 const PREFIX_SUBJECT = /^train (?:T(\d+): merge #(\d+) at [0-9a-f]{12}|S(\d+): merge #(\d+) at [0-9a-f]{12} v[0-9.]+)$/;
 
-export type Git = (args: string[]) => { ok: boolean; out: string };
-export const gitIn = (cwd: string): Git => (args) => {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 60_000, maxBuffer: 256 * 1024 * 1024 });
-  return r.status === 0 ? { ok: true, out: (r.stdout ?? '').replace(/\n$/, '') } : { ok: false, out: (r.stderr || String(r.error ?? '')).trim() };
+export interface GitOptions { input?: string; raw?: boolean; maxBuffer?: number }
+export type GitResult = { ok: boolean; out: string; buf?: Buffer; enobufs?: boolean };
+export type Git = (args: string[], opts?: GitOptions) => GitResult;
+export const gitIn = (cwd: string): Git => (args, opts) => {
+  if (opts?.raw) {
+    const r = spawnSync('git', args, { cwd, input: opts.input, timeout: 120_000, maxBuffer: opts.maxBuffer ?? 64 * 1024 * 1024 });
+    const err = r.stderr ? r.stderr.toString('utf8').trim() : '';
+    const out = (err || String(r.error ?? '')).trim();
+    const code = (r.error as NodeJS.ErrnoException | undefined)?.code;
+    const enobufs = code === 'ENOBUFS' || /\bENOBUFS\b|SPAWN_OUTPUT_INCOMPLETE/i.test(out);
+    return !r.error && r.status === 0
+      ? { ok: true, out: '', buf: r.stdout }
+      : { ok: false, out, ...(enobufs ? { enobufs: true } : {}) };
+  }
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', input: opts?.input, timeout: 60_000, maxBuffer: opts?.maxBuffer ?? 256 * 1024 * 1024 });
+  const out = (r.stderr || String(r.error ?? '')).trim();
+  const code = (r.error as NodeJS.ErrnoException | undefined)?.code;
+  const enobufs = code === 'ENOBUFS' || /\bENOBUFS\b|SPAWN_OUTPUT_INCOMPLETE/i.test(out);
+  return !r.error && r.status === 0
+    ? { ok: true, out: (r.stdout ?? '').replace(/\n$/, '') }
+    : { ok: false, out, ...(enobufs ? { enobufs: true } : {}) };
 };
 
 export type RunMode = 'screen' | 'train' | 'bisect' | 'dispatch';

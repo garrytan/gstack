@@ -106,21 +106,124 @@ export function loadReleaseGate(repoRoot: string, o: { policyFile?: string; base
 
 export type ReleaseRecordsResult = { ok: true; records: ReleaseRecord[] } | { ok: false; error: string };
 
-/** This repository's release records from the local notes ref, newest first. Fails closed on git list/read errors. */
+/** Max unique note OIDs sent to one git cat-file --batch process to bound peak stdout memory while reading live note trees in one call. */
+export const RELEASE_NOTES_BATCH_MAX_OIDS = 4_096;
+const RELEASE_NOTES_SINGLE_MAX_BUFFER = 256 * 1024 * 1024;
+const NOTE_OID = /^[0-9a-f]{40,64}$/i;
+
+function parseReleaseBatchChunk(
+  buf: Buffer,
+  expectedOids: readonly string[],
+  repoKey: string,
+  parsedByOid: Map<string, ReleaseRecord | null>,
+): string | null {
+  let offset = 0;
+  for (const expected of expectedOids) {
+    if (offset >= buf.length) {
+      return `cannot read note ${expected.slice(0, 12)} in ${NOTES_REF}: truncated batch output`;
+    }
+    const nl = buf.indexOf(0x0a, offset);
+    if (nl < 0) {
+      return `cannot read note ${expected.slice(0, 12)} in ${NOTES_REF}: truncated batch header`;
+    }
+    const hdr = buf.subarray(offset, nl).toString('utf8');
+    const parts = hdr.split(' ');
+    if (parts.length === 2 && parts[1] === 'missing') {
+      return `cannot read note ${expected.slice(0, 12)} in ${NOTES_REF}: missing object`;
+    }
+    if (parts.length !== 3) {
+      return `cannot read note ${expected.slice(0, 12)} in ${NOTES_REF}: malformed batch header`;
+    }
+    const [gotOid, gotType, sizeStr] = parts as [string, string, string];
+    if (gotOid.toLowerCase() !== expected.toLowerCase()) {
+      return `cannot read note ${expected.slice(0, 12)} in ${NOTES_REF}: unexpected object ${gotOid.slice(0, 12)} in batch output`;
+    }
+    if (gotType !== 'blob') {
+      return `cannot read note ${expected.slice(0, 12)} in ${NOTES_REF}: expected blob, got ${gotType}`;
+    }
+    if (!/^\d+$/.test(sizeStr)) {
+      return `cannot read note ${expected.slice(0, 12)} in ${NOTES_REF}: invalid blob size ${sizeStr.slice(0, 32)}`;
+    }
+    const size = Number(sizeStr);
+    if (!Number.isSafeInteger(size) || size < 0) {
+      return `cannot read note ${expected.slice(0, 12)} in ${NOTES_REF}: invalid blob size ${sizeStr.slice(0, 32)}`;
+    }
+    const bodyStart = nl + 1;
+    const bodyEnd = bodyStart + size;
+    if (bodyEnd >= buf.length) {
+      return `cannot read note ${expected.slice(0, 12)} in ${NOTES_REF}: truncated blob body (expected ${size} bytes)`;
+    }
+    if (buf[bodyEnd] !== 0x0a) {
+      return `cannot read note ${expected.slice(0, 12)} in ${NOTES_REF}: missing record terminator after ${size} bytes`;
+    }
+    const text = buf.subarray(bodyStart, bodyEnd).toString('utf8');
+    offset = bodyEnd + 1;
+    let rec: ReleaseRecord | null = null;
+    try {
+      const parsed = JSON.parse(text) as ReleaseRecord;
+      if (parsed?.kind === 'release' && parsed.repo_key === repoKey && SHA.test(parsed.sha)) rec = parsed;
+    } catch { /* non-JSON or malformed note: skipped */ }
+    parsedByOid.set(expected.toLowerCase(), rec);
+  }
+  if (offset !== buf.length) {
+    return `cannot read notes in ${NOTES_REF}: unexpected trailing bytes (${buf.length - offset}) in batch output`;
+  }
+  return null;
+}
+
+/** This repository's release records from the local notes ref, newest first. Reads via bounded git cat-file --batch and fails closed on list, batch, or framing errors. */
 export function releaseRecords(git: Git, repoKey: string): ReleaseRecordsResult {
   const listed = git(['notes', `--ref=${NOTES_REF}`, 'list']);
   if (!listed.ok) return { ok: false, error: `cannot list ${NOTES_REF}: ${listed.out.replace(/\s+/g, ' ').trim().slice(0, 160) || 'git notes list failed'}` };
   if (!listed.out.trim()) return { ok: true, records: [] };
-  const records: ReleaseRecord[] = [];
+  const blobs: string[] = [];
+  const uniqueBlobs: string[] = [];
+  const seen = new Set<string>();
   for (const line of listed.out.split('\n')) {
     const blob = line.trim().split(/\s+/)[0];
     if (!blob) continue;
-    const cat = git(['cat-file', 'blob', blob]);
-    if (!cat.ok) return { ok: false, error: `cannot read note ${blob.slice(0, 12)} in ${NOTES_REF}: ${cat.out.replace(/\s+/g, ' ').trim().slice(0, 160) || 'git cat-file failed'}` };
-    try {
-      const r = JSON.parse(cat.out) as ReleaseRecord;
-      if (r?.kind === 'release' && r.repo_key === repoKey && SHA.test(r.sha)) records.push(r);
-    } catch { continue; }
+    if (!NOTE_OID.test(blob)) {
+      return { ok: false, error: `cannot read note ${blob.slice(0, 12)} in ${NOTES_REF}: invalid object id` };
+    }
+    const key = blob.toLowerCase();
+    blobs.push(key);
+    if (!seen.has(key)) { seen.add(key); uniqueBlobs.push(blob); }
+  }
+  if (!uniqueBlobs.length) return { ok: true, records: [] };
+  const parsedByOid = new Map<string, ReleaseRecord | null>();
+  const isOverflow = (r: { ok: boolean; out: string; enobufs?: boolean }) =>
+    !r.ok && Boolean(r.enobufs || /\bENOBUFS\b|SPAWN_OUTPUT_INCOMPLETE|maxBuffer/i.test(r.out));
+  const pending: string[][] = [];
+  for (let i = 0; i < uniqueBlobs.length; i += RELEASE_NOTES_BATCH_MAX_OIDS) {
+    pending.push(uniqueBlobs.slice(i, i + RELEASE_NOTES_BATCH_MAX_OIDS));
+  }
+  pending.reverse();
+  while (pending.length) {
+    const chunk = pending.pop()!;
+    let cat = git(['cat-file', '--batch', '--buffer'], { input: chunk.join('\n') + '\n', raw: true });
+    if (isOverflow(cat)) {
+      if (chunk.length > 1) {
+        const mid = Math.floor(chunk.length / 2);
+        pending.push(chunk.slice(mid), chunk.slice(0, mid));
+        continue;
+      }
+      cat = git(['cat-file', '--batch', '--buffer'], { input: chunk[0] + '\n', raw: true, maxBuffer: RELEASE_NOTES_SINGLE_MAX_BUFFER });
+    }
+    if (!cat.ok) {
+      const detail = cat.out.replace(/\s+/g, ' ').trim().slice(0, 160) || 'git cat-file --batch failed';
+      return { ok: false, error: `cannot read notes in ${NOTES_REF}: ${detail}` };
+    }
+    const buf = cat.buf ?? Buffer.from(cat.out, 'utf8');
+    const err = parseReleaseBatchChunk(buf, chunk, repoKey, parsedByOid);
+    if (err) return { ok: false, error: err };
+  }
+  const records: ReleaseRecord[] = [];
+  const emitted = new Set<string>();
+  for (const key of blobs) {
+    const rec = parsedByOid.get(key);
+    if (!rec) continue;
+    records.push(emitted.has(key) ? structuredClone(rec) : rec);
+    emitted.add(key);
   }
   records.sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''));
   return { ok: true, records };
@@ -513,7 +616,8 @@ export function verifyReleaseStampCommit(env: GateEnv, policy: ShipPolicy, sha: 
   if (!pvWas || !pvNow || cmpVersion(pvNow, pvWas) <= 0) {
     return { ok: false, reason: `VERSION did not increase (${was.version} -> ${now.version})` };
   }
-  const verdict = classifyRelease({ repoRoot: env.repoRoot, policy, mergeBase: parent.out, head: sha });
+  const normalizedPolicy: ShipPolicy = { ...policy, changelog_fragments: { ...policy.changelog_fragments, dir } };
+  const verdict = classifyRelease({ repoRoot: env.repoRoot, policy: normalizedPolicy, mergeBase: parent.out, head: sha });
   return verdict.ok ? verdict : { ok: false, reason: verdict.reason, fatal: OPERATIONAL_STAMP_ERROR.test(verdict.reason) };
 }
 

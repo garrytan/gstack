@@ -276,16 +276,37 @@ export function noteName(r: AnyRecord): string {
 const NOTES_IDENTITY = { GIT_AUTHOR_NAME: 'gstack-ship-queue', GIT_AUTHOR_EMAIL: 'ship-queue@gstack.local', GIT_COMMITTER_NAME: 'gstack-ship-queue', GIT_COMMITTER_EMAIL: 'ship-queue@gstack.local' };
 const notesEnv = () => ({ ...process.env, ...NOTES_IDENTITY });
 
+function isPartialRemote(repoRoot: string, remote: string): boolean {
+  return Boolean(git(repoRoot, ['config', '--get', `remote.${remote}.partialclonefilter`]).out.trim())
+    || git(repoRoot, ['config', '--bool', '--get', `remote.${remote}.promisor`]).out.trim() === 'true';
+}
+const partialFetchArgs = (repoRoot: string, remote: string): string[] => (isPartialRemote(repoRoot, remote) ? ['--no-filter'] : []);
+
 /** Fetch origin's notes and fold them into the local notes ref (the local side wins a same-record conflict). */
 export function fetchNotes(repoRoot: string, remote = 'origin'): { ok: boolean; detail: string } {
-  const f = git(repoRoot, ['fetch', '--no-tags', '-q', remote, `+${NOTES_REF}:${NOTES_REMOTE_REF}`]);
+  const partial = isPartialRemote(repoRoot, remote);
+  const f = git(repoRoot, ['fetch', '--no-tags', '-q', ...(partial ? ['--no-filter'] : []), remote, `+${NOTES_REF}:${NOTES_REMOTE_REF}`]);
   if (!f.ok) {
     const absent = /couldn't find remote ref|no such ref/i.test(f.err);
     return { ok: absent, detail: absent ? `${remote} has no ${NOTES_REF} yet` : `git fetch ${NOTES_REF} failed: ${f.err.slice(0, 160)}` };
   }
+  let fetched = git(repoRoot, ['rev-parse', '--verify', '--quiet', NOTES_REMOTE_REF]).out;
+  if (!fetched) return { ok: false, detail: `git fetch ${NOTES_REF} succeeded but ${NOTES_REMOTE_REF} could not be resolved` };
+  if (partial) {
+    const miss = git(repoRoot, ['rev-list', '--objects', '--missing=print', '--no-object-names', '-1', fetched]);
+    if (!miss.ok) return { ok: false, detail: `git rev-list ${NOTES_REF} failed: ${miss.err.slice(0, 160)}` };
+    if (miss.out.split('\n').some(l => l.startsWith('?'))) {
+      const rf = git(repoRoot, ['fetch', '--no-tags', '-q', '--refetch', '--no-filter', remote, `+${NOTES_REF}:${NOTES_REMOTE_REF}`]);
+      if (!rf.ok) return { ok: false, detail: `git fetch --refetch ${NOTES_REF} failed: ${rf.err.slice(0, 160)}` };
+      fetched = git(repoRoot, ['rev-parse', '--verify', '--quiet', NOTES_REMOTE_REF]).out;
+      if (!fetched) return { ok: false, detail: `git fetch --refetch ${NOTES_REF} succeeded but ${NOTES_REMOTE_REF} could not be resolved` };
+    }
+  }
   const local = git(repoRoot, ['rev-parse', '--verify', '--quiet', NOTES_REF]).out;
-  const fetched = git(repoRoot, ['rev-parse', '--verify', '--quiet', NOTES_REMOTE_REF]).out;
-  if (!local) { git(repoRoot, ['update-ref', NOTES_REF, fetched]); return { ok: true, detail: 'notes fetched' }; }
+  if (!local) {
+    const upd = git(repoRoot, ['update-ref', NOTES_REF, fetched]);
+    return upd.ok ? { ok: true, detail: 'notes fetched' } : { ok: false, detail: `git update-ref ${NOTES_REF} failed: ${upd.err.slice(0, 160)}` };
+  }
   if (local === fetched || git(repoRoot, ['merge-base', '--is-ancestor', fetched, local]).ok) return { ok: true, detail: 'notes current' };
   const m = git(repoRoot, ['notes', `--ref=${NOTES_REF}`, 'merge', '-q', '-s', 'ours', NOTES_REMOTE_REF], notesEnv());
   return m.ok ? { ok: true, detail: 'notes merged' } : { ok: false, detail: `git notes merge failed: ${m.err.slice(0, 160)}` };
@@ -304,7 +325,7 @@ function addNote(repoRoot: string, r: AnyRecord): boolean {
  */
 function remoteHoldsNotes(repoRoot: string, remote: string): { ok: boolean; detail: string } {
   const tip = git(repoRoot, ['rev-parse', '--verify', '--quiet', NOTES_REF]).out;
-  const f = git(repoRoot, ['fetch', '--no-tags', '-q', remote, `+${NOTES_REF}:${NOTES_REMOTE_REF}`]);
+  const f = git(repoRoot, ['fetch', '--no-tags', '-q', ...partialFetchArgs(repoRoot, remote), remote, `+${NOTES_REF}:${NOTES_REMOTE_REF}`]);
   if (!f.ok) return { ok: false, detail: /couldn't find remote ref|no such ref/i.test(f.err) ? `the push exited 0 but ${remote} has no ${NOTES_REF}` : `${remote} ${NOTES_REF} could not be read back after the push: ${f.err.slice(0, 160)}` };
   const fetched = git(repoRoot, ['rev-parse', '--verify', '--quiet', NOTES_REMOTE_REF]).out;
   if (tip && (fetched === tip || git(repoRoot, ['merge-base', '--is-ancestor', tip, fetched]).ok)) return { ok: true, detail: '' };
@@ -353,10 +374,11 @@ export function persistExclusive(
   const suffix = `${process.pid}-${randomBytes(6).toString('hex')}`;
   const tempRef = `refs/notes/gstack-claim-${suffix}`;
   const tempRemoteRef = `refs/notes/gstack-claim-remote-${suffix}`;
+  const fetchExtra = partialFetchArgs(repoRoot, remote);
   let last = '';
   try {
     for (let i = 0; i < 3; i++) {
-      const f = git(repoRoot, ['fetch', '--no-tags', '-q', remote, `+${NOTES_REF}:${tempRemoteRef}`]);
+      const f = git(repoRoot, ['fetch', '--no-tags', '-q', ...fetchExtra, remote, `+${NOTES_REF}:${tempRemoteRef}`]);
       const absent = !f.ok && /couldn't find remote ref|no such ref/i.test(f.err);
       if (!f.ok && !absent) return { status: 'error', detail: `git fetch ${NOTES_REF} failed: ${f.err.slice(0, 160)}` };
       const remoteTip = absent ? '' : git(repoRoot, ['rev-parse', '--verify', '--quiet', tempRemoteRef]).out;
@@ -392,7 +414,7 @@ export function persistExclusive(
       if (!candidateOid) return { status: 'error', detail: 'could not resolve staged release note commit' };
       const p = git(repoRoot, ['push', '-q', `--force-with-lease=${NOTES_REF}:${remoteTip}`, remote, `${candidateOid}:${NOTES_REF}`]);
       if (!p.ok) { last = p.err.slice(0, 160); continue; }
-      const vf = git(repoRoot, ['fetch', '--no-tags', '-q', remote, `+${NOTES_REF}:${tempRemoteRef}`]);
+      const vf = git(repoRoot, ['fetch', '--no-tags', '-q', ...fetchExtra, remote, `+${NOTES_REF}:${tempRemoteRef}`]);
       if (!vf.ok) { last = `could not verify remote ${NOTES_REF} after push: ${vf.err.slice(0, 160)}`; continue; }
       const verifiedTip = git(repoRoot, ['rev-parse', '--verify', '--quiet', tempRemoteRef]).out;
       if (!verifiedTip || (verifiedTip !== candidateOid && !git(repoRoot, ['merge-base', '--is-ancestor', candidateOid, verifiedTip]).ok)) {
@@ -439,7 +461,7 @@ export function sameReadyPayload(a: ReadyReceipt, b: ReadyReceipt): boolean {
 }
 
 function readRemoteReadyNote(repoRoot: string, remote: string, receipt: ReadyReceipt): ReadyReceipt | null {
-  const f = git(repoRoot, ['fetch', '--no-tags', '-q', remote, `+${NOTES_REF}:${NOTES_REMOTE_REF}`]);
+  const f = git(repoRoot, ['fetch', '--no-tags', '-q', ...partialFetchArgs(repoRoot, remote), remote, `+${NOTES_REF}:${NOTES_REMOTE_REF}`]);
   if (!f.ok) return null;
   const target = git(repoRoot, ['hash-object', '--stdin'], undefined, noteName(receipt));
   if (!target.ok || !target.out.trim()) return null;
