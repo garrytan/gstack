@@ -311,6 +311,17 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     expect(f.call('ship-receipt', 'verify', '--body', p.body, '--root', f.work, '--json').status).not.toBe(0);
     fs.writeFileSync(p.body, renderReceiptBlock({ ...carried, review_loop: { ...carried.review_loop!, proof: { ...carried.review_loop!.proof!, tree: 'e'.repeat(40) } } }));
     expect(f.call('ship-receipt', 'verify', '--body', p.body, '--root', f.work, '--json').status).not.toBe(0);
+    // Hand-crafted carried receipt over an unreviewed product descendant commit must refuse on both verify and bindReceipt
+    fs.writeFileSync(path.join(f.work, 'worker.ts'), 'export const size = 42;\n');
+    f.repo.git('commit', '-qam', 'unreviewed product edit');
+    const unreviewedHead = f.repo.git('rev-parse', 'HEAD');
+    const unreviewedTree = f.repo.git('rev-parse', 'HEAD^{tree}');
+    fs.writeFileSync(p.body, renderReceiptBlock({ ...carried, head: unreviewedHead, head_tree: unreviewedTree }));
+    expect(f.call('ship-receipt', 'verify', '--body', p.body, '--root', f.work, '--json').status).not.toBe(0);
+    expect(bindReceipt(p.text(), '42', [unreviewedHead], { base: 'origin/main', root: f.work }).ok).toBe(false);
+    // Spoofed head_tree keeping old tree on new commit also refuses
+    fs.writeFileSync(p.body, renderReceiptBlock({ ...carried, head: unreviewedHead, head_tree: f.tree }));
+    expect(f.call('ship-receipt', 'verify', '--body', p.body, '--root', f.work, '--json').status).not.toBe(0);
   }, 120_000);
 
   test('phase-managed finish allows post-review release metadata edits and hands the verified review context cleanly to push', () => {
@@ -337,5 +348,9 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     const blocked = f.call('ship-release', 'push', '--branch', branch, '--base', 'main');
     expect(blocked.status, blocked.out + blocked.err).toBe(3);
     expect(blocked.out + blocked.err).toContain('REVIEW_TREE_MISMATCH');
+    // Passing --reviewed-tree directly to push must be refused rather than bypassing HEAD binding
+    const bypassed = f.call('ship-release', 'push', '--branch', branch, '--base', 'main', '--review-run', f.run, '--review-since', f.since, '--reviewed-tree', f.tree);
+    expect(bypassed.status, bypassed.out + bypassed.err).toBe(3);
+    expect(bypassed.out + bypassed.err).toContain('REVIEW_EVIDENCE_AMBIGUOUS');
   }, 120_000);
 });

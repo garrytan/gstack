@@ -9,6 +9,7 @@ import { REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review
 import { isWorkdirClean } from './review-stages-validate';
 import { fingerprintAliases, ruledNotes } from './ruled-notes';
 import { runScriptSync } from './script-invocation';
+import { productPatchAgainstBase, productRules } from './ship-receipt-patch';
 import { readRunRecord } from './ship-run-record';
 
 type Row = Record<string, any>;
@@ -324,7 +325,8 @@ export function receiptReviewProblem(receipt: Row, root?: string, base?: string)
     : [receipt.head_tree];
   const headOk = carry ? carry.from === p?.head : receipt.head === p?.head;
   const treeOk = !!p?.tree && coveredTrees.includes(p.tree);
-  if (!p || !p.run || receipt.run !== p.run || !p.head || !headOk || !treeOk ||
+  const patchOk = !carry || (typeof receipt.product_patch_id === 'string' && receipt.product_patch_id.length > 0 && receipt.product_patch_id === carry.product_patch_id);
+  if (!p || !p.run || receipt.run !== p.run || !p.head || !headOk || !treeOk || !patchOk ||
       !/^[0-9a-f]{40,64}$/.test(p.merge_base) || !/^[0-9a-f]{64}$/.test(p.digest) || !/^p[1-9]\d*$/.test(p.pass) ||
       !Number.isFinite(Date.parse(p.since)) || loop.passes !== 1 || loop.blocking_found !== 0 ||
       ![1, 2].includes(loop.ledgers_read) || ![0, 1].includes(count) || (loop.scope !== 'unknown' && !validScope(loop.scope))) return ambiguous;
@@ -333,17 +335,19 @@ export function receiptReviewProblem(receipt: Row, root?: string, base?: string)
     const baseRef = git(root, ['rev-parse', '--verify', `refs/remotes/origin/${baseName}^{commit}`])
       || git(root, ['rev-parse', '--verify', `refs/heads/${baseName}^{commit}`]);
     if (carry) {
+      const headTree = git(root, ['rev-parse', '--verify', `${receipt.head}^{tree}`]);
       const mbInBase = !!baseRef && spawnSync('git', ['merge-base', '--is-ancestor', p.merge_base, baseRef], { cwd: root, timeout: 30_000 }).status === 0;
       const hasProofCommit = git(root, ['cat-file', '-t', p.head]) === 'commit';
-      if (!mbInBase || (!hasProofCommit && carry.ancestry !== 'rewritten')) return mismatch;
+      if (!headTree || headTree !== receipt.head_tree || !mbInBase || (!hasProofCommit && carry.ancestry !== 'rewritten')) return mismatch;
+      const rules = productRules(root, baseName, []);
+      const headPatch = productPatchAgainstBase(root, rules, baseRef, receipt.head);
+      if (typeof headPatch !== 'string' || (headPatch || 'none') !== receipt.product_patch_id) return mismatch;
       if (hasProofCommit) {
         const proofTree = git(root, ['rev-parse', '--verify', `${p.head}^{tree}`]);
         const mbInProof = spawnSync('git', ['merge-base', '--is-ancestor', p.merge_base, p.head], { cwd: root, timeout: 30_000 }).status === 0;
         const headAnc = carry.ancestry === 'rewritten' || spawnSync('git', ['merge-base', '--is-ancestor', p.head, receipt.head], { cwd: root, timeout: 30_000 }).status === 0;
-        if (proofTree !== p.tree || !mbInProof || !headAnc) return mismatch;
-      } else {
-        const headTree = git(root, ['rev-parse', '--verify', `${receipt.head}^{tree}`]);
-        if (!headTree || headTree !== receipt.head_tree) return mismatch;
+        const proofPatch = productPatchAgainstBase(root, rules, p.merge_base, p.head);
+        if (proofTree !== p.tree || !mbInProof || !headAnc || typeof proofPatch !== 'string' || (proofPatch || 'none') !== receipt.product_patch_id) return mismatch;
       }
     } else {
       const actual = identity(root, base ?? receipt.base, receipt.head);
@@ -465,8 +469,9 @@ export function saveFinishReviewContext(root: string, argv: readonly string[]): 
   } catch { /* non-fatal if git dir is read-only */ }
 }
 
-export function releaseReviewProblem(root: string, argv: readonly string[]): string | undefined {
+export function releaseReviewProblem(root: string, argv: readonly string[], allowReviewedTree = false): string | undefined {
   const flag = (key: string) => argv.includes(key) ? argv[argv.lastIndexOf(key) + 1] : undefined;
+  if (!allowReviewedTree && argv.includes('--reviewed-tree')) return `${ambiguous}: --reviewed-tree is only valid on finish`;
   const explicit = argv.includes('--review-run') || argv.includes('--review-since') || argv.includes('--legacy-unique-proof');
   const record = readRunRecord(root);
   const active = record.kind === 'record' && record.record.state === 'open' ? record.record : undefined;
@@ -480,7 +485,7 @@ export function releaseReviewProblem(root: string, argv: readonly string[]): str
   const headTree = git(root, ['rev-parse', '--verify', 'HEAD^{tree}']);
   const savedMatchesHead = savedMatchesRun && !!head && saved.head === head && saved.head_tree === headTree && isWorkdirClean(root);
   const since = flag('--review-since') ?? active?.started_at ?? (savedMatchesRun ? saved.since : undefined);
-  const reviewedTree = flag('--reviewed-tree') ?? (savedMatchesHead ? saved.reviewed_tree : undefined);
+  const reviewedTree = allowReviewedTree ? flag('--reviewed-tree') : (savedMatchesHead ? saved.reviewed_tree : undefined);
   const base = flag('--base') ?? 'main';
   const opts = [
     ...(argv.includes('--legacy-unique-proof') ? ['--legacy-unique-proof'] : []),

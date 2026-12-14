@@ -507,7 +507,7 @@ function docsFresh(cwd: string, base: string, postFile: string, moved: readonly 
  */
 export async function finish(argv: readonly string[], cwd: string): Promise<Report> {
   const { flag } = flagReader(argv);
-  const issue = releaseReviewProblem(cwd, argv);
+  const issue = releaseReviewProblem(cwd, argv, true);
   if (issue) return new Report().stop(issue);
   const plan = finishPlan(cwd, flag('--base')!, flag('--plan'));
   if (plan.failure) return new Report().add(plan.line!).stop(`${plan.failure.message} (${plan.failure.code}); fix: ${plan.failure.fix}`);
