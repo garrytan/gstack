@@ -476,6 +476,21 @@ describe.skipIf(!Bun.which('jq') || !Bun.which('bash'))('the route job reads the
     expect(featureSim.steps('route')).not.toContain('Verify pinned default-branch revision');
     expect(featureSim.checkout('plan-slices')?.ref).toBe('');
 
+    // Tag dispatch named like default_branch (ref_type: 'tag') must NOT pin expected_sha.
+    const tagSim = simulate(evals, {
+      github: { ...dispatch('main'), ref_type: 'tag' },
+      inputs: { ...INPUTS, evals_all: true, expected_sha: SHA.base, nonce: 'gate-tag' },
+      outputs: { route: { ...ROUTE, mode: 'dispatch' } },
+    });
+    expect(tagSim.steps('route')).not.toContain('Verify pinned default-branch revision');
+    expect(tagSim.checkout('plan-slices')?.ref).toBe('');
+
+    // slices-report reconcile runs scripts/test-paid-shards.ts with GITHUB_SHA overridden to checked-out HEAD so
+    // trial-outcomes.jsonl, report-receipts, and flake-records.jsonl attribute verdicts to the pinned revision.
+    const reconcileStep = evals.jobs['slices-report']!.steps.find(st => st.name === 'Reconcile slices against the manifest (fail-closed)')!;
+    expect(reconcileStep.run).toContain('TESTED_SHA=$(git rev-parse HEAD)');
+    expect(reconcileStep.run).toContain('GITHUB_SHA="$TESTED_SHA"');
+
     // Validated screen dispatches keep screen_merge_sha precedence and skip default-branch expected_sha check.
     const screenSim = simulate(evals, {
       github: dispatch('main'),
@@ -508,12 +523,15 @@ describe.skipIf(!Bun.which('jq') || !Bun.which('bash'))('the route job reads the
       const unmergedSha = g('rev-parse', 'HEAD');
       g('checkout', '-q', 'main');
 
-      const execVerify = (expectedSha: string) => spawnSync('bash', ['-e', '-c', verifyStep.run!], {
+      const execVerify = (expectedSha: string, refType = 'branch') => spawnSync('bash', ['-e', '-c', verifyStep.run!], {
         cwd: dir, encoding: 'utf8', timeout: 30_000,
-        env: { ...process.env, EXPECTED_SHA: expectedSha, HEAD_SHA: mainHead, GITHUB_REF_NAME: 'main', GITHUB_STEP_SUMMARY: path.join(dir, 'summary') },
+        env: { ...process.env, EXPECTED_SHA: expectedSha, HEAD_SHA: mainHead, GITHUB_REF_NAME: 'main', GITHUB_REF_TYPE: refType, GITHUB_STEP_SUMMARY: path.join(dir, 'summary') },
       });
       expect(execVerify(stampedSha).status).toBe(0);
       expect(execVerify(mainHead).status).toBe(0);
+      const tagRef = execVerify(stampedSha, 'tag');
+      expect(tagRef.status).not.toBe(0);
+      expect(tagRef.stdout + tagRef.stderr).toContain('non-branch ref');
       const nonAnc = execVerify(unmergedSha);
       expect(nonAnc.status).not.toBe(0);
       expect(nonAnc.stdout + nonAnc.stderr).toContain('is not an ancestor of main');

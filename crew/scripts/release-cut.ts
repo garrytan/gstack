@@ -440,9 +440,23 @@ export interface PlanOptions {
 
 const DEFAULT_FRAGMENTS_DIR = 'changelog.d';
 
+function normalizeFragmentsDir(dir: string): { ok: true; prefix: string } | { ok: false; error: string } {
+  const raw = dir.trim().replace(/\\/g, '/');
+  if (!raw || raw.startsWith('/') || raw.includes(':') || raw.includes('\0')) {
+    return { ok: false, error: 'invalid changelog_fragments.dir (' + dir + ')' };
+  }
+  const prefix = path.posix.normalize(raw).replace(/^\/+|\/+$/g, '');
+  if (!prefix || prefix === '.' || prefix === '..' || prefix.startsWith('../')) {
+    return { ok: false, error: 'invalid changelog_fragments.dir (' + dir + ')' };
+  }
+  return { ok: true, prefix };
+}
+
 /** List unstamped markdown fragments under `dir/` at `sha` (excluding README.md). Fails closed on git ls-tree errors. */
 export function unstampedFragments(git: Git, sha: string, dir = DEFAULT_FRAGMENTS_DIR): { ok: true; files: string[] } | { ok: false; error: string } {
-  const prefix = dir.replace(/\/+$/, '') || DEFAULT_FRAGMENTS_DIR;
+  const norm = normalizeFragmentsDir(dir);
+  if (!norm.ok) return norm;
+  const prefix = norm.prefix;
   const listed = git(['ls-tree', '-r', '-z', '--full-tree', sha, '--', prefix]);
   if (!listed.ok) return { ok: false, error: 'cannot list ' + prefix + ' at ' + sha.slice(0, 12) + ': ' + (listed.out.replace(/\s+/g, ' ').trim().slice(0, 160) || 'git ls-tree failed') };
   if (!listed.out) return { ok: true, files: [] };
@@ -461,17 +475,29 @@ export function unstampedFragments(git: Git, sha: string, dir = DEFAULT_FRAGMENT
   return { ok: true, files };
 }
 
-function resolveFragmentsDir(git: Git, explicit?: string): { ok: true; dir: string } | { ok: false; error: string } {
-  if (explicit !== undefined) return { ok: true, dir: explicit.replace(/\/+$/, '') || DEFAULT_FRAGMENTS_DIR };
+function resolveFragmentsDir(git: Git, explicit?: string): { ok: true; dir: string | null } | { ok: false; error: string } {
+  if (explicit !== undefined) {
+    const norm = normalizeFragmentsDir(explicit);
+    return norm.ok ? { ok: true, dir: norm.prefix } : norm;
+  }
   const listed = git(['ls-tree', '--full-tree', 'refs/remotes/origin/main', '--', '.gstack/ship-policy.json']);
   if (!listed.ok) return { ok: false, error: 'cannot inspect origin/main:.gstack/ship-policy.json: ' + listed.out };
   if (!listed.out.trim()) return { ok: true, dir: DEFAULT_FRAGMENTS_DIR };
   const shown = git(['show', 'refs/remotes/origin/main:.gstack/ship-policy.json']);
   if (!shown.ok) return { ok: false, error: 'cannot read origin/main:.gstack/ship-policy.json: ' + shown.out };
   try {
-    const raw = JSON.parse(shown.out) as { changelog_fragments?: { dir?: unknown } };
-    const dir = typeof raw?.changelog_fragments?.dir === 'string' ? raw.changelog_fragments.dir.trim().replace(/\/+$/, '') : '';
-    return { ok: true, dir: dir || DEFAULT_FRAGMENTS_DIR };
+    const raw = JSON.parse(shown.out) as { changelog_fragments?: unknown } | null;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return { ok: false, error: 'origin/main:.gstack/ship-policy.json must be a JSON object' };
+    }
+    if (!('changelog_fragments' in raw) || raw.changelog_fragments === null || raw.changelog_fragments === undefined) {
+      return { ok: true, dir: null };
+    }
+    if (typeof raw.changelog_fragments !== 'object' || Array.isArray(raw.changelog_fragments) || typeof (raw.changelog_fragments as { dir?: unknown }).dir !== 'string') {
+      return { ok: false, error: 'origin/main:.gstack/ship-policy.json has invalid changelog_fragments.dir' };
+    }
+    const norm = normalizeFragmentsDir((raw.changelog_fragments as { dir: string }).dir);
+    return norm.ok ? { ok: true, dir: norm.prefix } : norm;
   } catch (e: any) {
     return { ok: false, error: 'origin/main:.gstack/ship-policy.json is not valid JSON: ' + e.message };
   }
@@ -527,19 +553,27 @@ export function planRelease(o: PlanOptions): PlanResult {
   }
 
   const refuseUnstamped = (c: string, files: string[]): PlanResult => {
+    const dirLabel = fragDir.dir ?? DEFAULT_FRAGMENTS_DIR;
     const v = git(['show', c + ':VERSION']).out.trim();
     if (!o.ref && /^\d+(\.\d+)+$/.test(v)) {
       const existingTag = git(['rev-parse', '--verify', '-q', 'refs/tags/v' + v + '^{commit}']);
       if (existingTag.ok && existingTag.out !== c && git(['merge-base', '--is-ancestor', existingTag.out, c]).ok) {
         return {
           ok: false, code: 'NO_RELEASE_PR', sha: c, skipped,
-          message: 'tag v' + v + ' already names ' + existingTag.out.slice(0, 12) + ', an earlier commit, not ' + c.slice(0, 12) + ': VERSION has not moved since that release and ' + c.slice(0, 12) + ' carries unstamped ' + fragDir.dir + ' fragment(s) (' + files.join(', ') + '), so no release PR landed; the Captain runs gstack-release-stamp open and lands it, then the cut runs',
+          message: 'tag v' + v + ' already names ' + existingTag.out.slice(0, 12) + ', an earlier commit, not ' + c.slice(0, 12) + ': VERSION has not moved since that release and ' + c.slice(0, 12) + ' carries unstamped ' + dirLabel + ' fragment(s) (' + files.join(', ') + '), so no release PR landed; the Captain runs gstack-release-stamp open and lands it, then the cut runs',
+        };
+      }
+      const parentV = git(['show', c + '^1:VERSION']);
+      if (parentV.ok && parentV.out.trim() === v) {
+        return {
+          ok: false, code: 'NO_RELEASE_PR', sha: c, skipped,
+          message: 'candidate ' + c.slice(0, 12) + ' carries unstamped ' + dirLabel + ' fragment(s) (' + files.join(', ') + ') with VERSION still at ' + v + ': no release PR folded them yet; the Captain runs gstack-release-stamp open and lands it, then the cut runs',
         };
       }
     }
     return {
       ok: false, code: 'REFUSED', skipped,
-      message: (o.ref ? '--ref ' : 'candidate ') + c.slice(0, 12) + ' carries unstamped ' + fragDir.dir + ' fragment(s): ' + files.join(', ') + '; stamp a release PR before cutting',
+      message: (o.ref ? '--ref ' : 'candidate ') + c.slice(0, 12) + ' carries unstamped ' + dirLabel + ' fragment(s): ' + files.join(', ') + '; stamp a release PR before cutting',
     };
   };
 
@@ -561,7 +595,7 @@ export function planRelease(o: PlanOptions): PlanResult {
       if (prevStable && c === prevStable) { skipped.push(c.slice(0, 12) + ': already stable; nothing newer is green'); break; }
       continue;
     }
-    if (!prevStable || c !== prevStable) {
+    if (fragDir.dir && (!prevStable || c !== prevStable)) {
       const frags = unstampedFragments(git, c, fragDir.dir);
       if (!frags.ok) return { ok: false, code: 'REFUSED', message: frags.error, skipped };
       if (frags.files.length > 0) {
@@ -746,18 +780,20 @@ export function planDaily(o: PlanOptions & { fragmentsDir?: string }): { planned
     : noReleasePr || (!planned.ok && planned.code === 'NOTES_MISSING') ? planned.sha
     : planned.code === 'NOTHING_NEW' ? prev ?? undefined
     : undefined;
+  const fragResolved = resolveFragmentsDir(git, o.fragmentsDir);
+  const effectiveFragDir = fragResolved.ok && fragResolved.dir ? fragResolved.dir : o.fragmentsDir;
   const moved = prev ? stableMovedAt(git, gh, repo, prev) : null;
   if (!sha || !main.ok || (moved && moved.at === null)) {
-    const waiting = main.ok ? importantChanges(git, prev, main.out, o.fragmentsDir) : [];
+    const waiting = main.ok ? importantChanges(git, prev, main.out, effectiveFragDir) : [];
     const why = moved && moved.at === null ? moved.why : 'origin/main does not resolve';
     const held: PlanResult = planned.ok ? { ok: false, code: 'FLOOR_UNKNOWN', message: why + '; the daily check cannot pick a trigger, so nothing is cut', next: 'none until the next daily run can date stable', plan: planned.plan } : planned;
     return { planned: held, decision: null, lines: waiting.length ? ['IMPORTANT_UNGATED: ' + waiting.map(c => c.kind + ' in ' + (c.pr ? '#' + c.pr : c.commit.slice(0, 12))).join(', ') + ' is on main but no cut can run (below)'] : [], important: [] };
   }
   if (planned.ok && planned.plan.stableAt) return { planned, decision: { action: 'cut', trigger: null, lines: ['DAILY: cut (finishing the cut that already moved stable)'] }, lines: [], important: [] };
-  const important = importantChanges(git, prev, sha, o.fragmentsDir);
+  const important = importantChanges(git, prev, sha, effectiveFragDir);
   const decision = decideDaily({
     now: o.now?.() ?? Date.now(), scheduled: Boolean(o.scheduled), candidate: sha, stableMovedAt: moved?.at ?? null, gatedChanges: sha !== prev, mainAhead: main.out !== prev,
-    important, ungated: importantChanges(git, sha, main.out, o.fragmentsDir), releasePr: !noReleasePr,
+    important, ungated: importantChanges(git, sha, main.out, effectiveFragDir), releasePr: !noReleasePr,
   });
   return { planned, decision, lines: [], important };
 }
@@ -835,7 +871,9 @@ if (import.meta.main) {
   const benchOf = (read: Records) => benchmarkStatus({ read, git, candidate: p.sha, stable: p.prevStable, now: Date.now() });
   let bench: BenchmarkStatus;
   try { bench = benchOf(readRecords(runGh)); } catch (e) { bench = benchOf({ ok: false, why: 'the records could not be judged: ' + String(e).replace(/\s+/g, ' ').slice(0, 200) }); }
-  const gate = benchmarkGate(bench, { trigger: p.stableAt ? null : trigger, important: trigger === 'hand' ? importantChanges(git, p.prevStable, p.sha) : important, exception: p.exception?.kind ?? null, waiver });
+  const handFrag = trigger === 'hand' ? resolveFragmentsDir(git, options.fragmentsDir) : null;
+  const handFragDir = handFrag?.ok && handFrag.dir ? handFrag.dir : options.fragmentsDir;
+  const gate = benchmarkGate(bench, { trigger: p.stableAt ? null : trigger, important: trigger === 'hand' ? importantChanges(git, p.prevStable, p.sha, handFragDir) : important, exception: p.exception?.kind ?? null, waiver });
   const described = describePlan(p, dryRun && gate.action === 'pass', repo), at = described.findIndex(l => l.startsWith('DRY_RUN:'));
   described.splice(at < 0 ? described.length : at, 0, bench.line, ...(gate.line ? [gate.line] : []));
   emit(described);

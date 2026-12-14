@@ -1251,8 +1251,10 @@ policy read, so no paid work starts and nothing is written. With the block it ru
    unstamped fragments remaining in `changelog.d/`, at least one fragment
    folded, strict `VERSION` bump, and clean stamp diff). If no eligible
    release-stamp commit exists in that span, it skips fail-closed without
-   dispatching (and an explicit `--sha` that fails release-stamp verification
-   is refused). When `changelog_fragments` is absent, it gates main's head
+   dispatching (so between release PRs no paid gate runs until the next stamp
+   lands, and any later bisect covers commits since the last clean green gate;
+   an explicit `--sha` that fails release-stamp verification or sits behind
+   `stable` is refused). When `changelog_fragments` is absent, it gates main's head
    once main has moved since `stable` or the last gate. Skips when the last
    gate is younger than `cadence_hours` (`--ignore-cadence` overrides only
    the age);
@@ -1276,9 +1278,10 @@ policy read, so no paid work starts and nothing is written. With the block it ru
    run. A case that failed once and passed its one rule-16 rerun is green
    and is listed as flaky;
 5. records GREEN, RED or INCOMPLETE. GREEN needs the run's success, a
-   report that says GREEN, and (when present) `tested-sha.txt` matching the
-   pinned commit, so a missing report artifact or revision mismatch is
-   INCOMPLETE. A
+   report that says GREEN, and `tested-sha.txt` matching the expected commit
+   (a missing report artifact, a revision mismatch, or a missing
+   `tested-sha.txt` while `run.head_sha` differs from the expected commit is
+   INCOMPLETE). A
    dispatched run that never appears within the confirmation window records
    `INCOMPLETE` (`dispatch_unconfirmed`) and is excluded from automatic
    re-dispatch while later runs keep following its saved nonce for late

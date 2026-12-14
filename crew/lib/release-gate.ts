@@ -412,7 +412,11 @@ function context(env: GateEnv, gate: ReleaseGatePolicy): Context | { error: stri
   const repoKey = repoIdentity(env.repoRoot).key;
   const recs = releaseRecords(env.git, repoKey);
   if (!recs.ok) return { error: recs.error };
-  const stable = env.git(['ls-remote', env.remote, `refs/heads/${gate.stable_ref}`]).out.split(/\s/)[0] || null;
+  const stableRes = env.git(['ls-remote', env.remote, `refs/heads/${gate.stable_ref}`]);
+  if (!stableRes.ok) {
+    return { error: `cannot resolve ${gate.stable_ref} on ${env.remote}: ${stableRes.out.replace(/\s+/g, ' ').trim().slice(0, 160) || 'git ls-remote failed'}` };
+  }
+  const stable = stableRes.out.split(/\s/)[0] || null;
   const isAncestor = (a: string, b: string) => env.git(['merge-base', '--is-ancestor', a, b]).ok;
   return { gate, repoKey, stable: stable && SHA.test(stable) ? stable : null, records: recs.records, isAncestor };
 }
@@ -438,9 +442,23 @@ const firstParents = (env: GateEnv, from: string, to: string): string[] | null =
   return r.ok ? r.out.split('\n').filter(Boolean) : null;
 };
 
+function normalizeFragmentsDir(dir: string): { ok: true; prefix: string } | { ok: false; error: string } {
+  const raw = dir.trim().replace(/\\/g, '/');
+  if (!raw || raw.startsWith('/') || raw.includes(':') || raw.includes('\0')) {
+    return { ok: false, error: `invalid changelog_fragments.dir (${dir})` };
+  }
+  const prefix = path.posix.normalize(raw).replace(/^\/+|\/+$/g, '');
+  if (!prefix || prefix === '.' || prefix === '..' || prefix.startsWith('../')) {
+    return { ok: false, error: `invalid changelog_fragments.dir (${dir})` };
+  }
+  return { ok: true, prefix };
+}
+
 /** List unstamped changelog fragment markdown files under `dir/` at `sha` (excluding README.md). Fails closed on git errors. */
 export function listUnstampedFragments(git: Git, sha: string, dir: string): { ok: true; files: string[] } | { ok: false; error: string } {
-  const prefix = dir.replace(/\/+$/, '');
+  const norm = normalizeFragmentsDir(dir);
+  if (!norm.ok) return norm;
+  const prefix = norm.prefix;
   const listed = git(['ls-tree', '-r', '-z', '--full-tree', sha, '--', prefix]);
   if (!listed.ok) return { ok: false, error: `cannot list ${prefix} at ${short(sha)}: ${listed.out.replace(/\s+/g, ' ').trim().slice(0, 160) || 'git ls-tree failed'}` };
   if (!listed.out) return { ok: true, files: [] };
@@ -459,6 +477,8 @@ export function listUnstampedFragments(git: Git, sha: string, dir: string): { ok
   return { ok: true, files };
 }
 
+const OPERATIONAL_STAMP_ERROR = /^(?:invalid ref \(|unknown ref \(|gated head |current head |git diff |cannot list the fragments |cannot create a staging directory|cannot stage |release_tool `|the merge base has no VERSION to regenerate)|escapes the repository/;
+
 export type StampCheckResult =
   | { ok: true; version: string; fragments: string[] }
   | { ok: false; reason: string; fatal?: boolean };
@@ -469,8 +489,10 @@ export type StampCheckResult =
  * added or edited, strict VERSION increase, and full `classifyRelease` proof.
  */
 export function verifyReleaseStampCommit(env: GateEnv, policy: ShipPolicy, sha: string): StampCheckResult {
-  const dir = policy.changelog_fragments?.dir.replace(/\/+$/, '');
-  if (!dir) return { ok: false, reason: 'policy declares no changelog_fragments' };
+  if (!policy.changelog_fragments) return { ok: false, reason: 'policy declares no changelog_fragments' };
+  const norm = normalizeFragmentsDir(policy.changelog_fragments.dir);
+  if (!norm.ok) return { ok: false, reason: norm.error, fatal: true };
+  const dir = norm.prefix;
   const parent = env.git(['rev-parse', '--verify', '-q', `${sha}^1`]);
   if (!parent.ok || !SHA.test(parent.out)) return { ok: false, reason: 'commit has no first parent' };
   const unstamped = listUnstampedFragments(env.git, sha, dir);
@@ -484,15 +506,15 @@ export function verifyReleaseStampCommit(env: GateEnv, policy: ShipPolicy, sha: 
   if (nonDelete.length) return { ok: false, reason: `adds or edits fragment(s): ${nonDelete.join(', ')}` };
   const was = versionAtRef(env.repoRoot, parent.out);
   const now = versionAtRef(env.repoRoot, sha);
-  if ('error' in was) return { ok: false, reason: was.error };
-  if ('error' in now) return { ok: false, reason: now.error };
+  if ('error' in was) return { ok: false, reason: was.error, fatal: OPERATIONAL_STAMP_ERROR.test(was.error) };
+  if ('error' in now) return { ok: false, reason: now.error, fatal: OPERATIONAL_STAMP_ERROR.test(now.error) };
   const pvWas = parseVersion(was.version);
   const pvNow = parseVersion(now.version);
   if (!pvWas || !pvNow || cmpVersion(pvNow, pvWas) <= 0) {
     return { ok: false, reason: `VERSION did not increase (${was.version} -> ${now.version})` };
   }
   const verdict = classifyRelease({ repoRoot: env.repoRoot, policy, mergeBase: parent.out, head: sha });
-  return verdict.ok ? verdict : { ok: false, reason: verdict.reason };
+  return verdict.ok ? verdict : { ok: false, reason: verdict.reason, fatal: OPERATIONAL_STAMP_ERROR.test(verdict.reason) };
 }
 
 function resolveEffectivePolicy(
@@ -534,11 +556,20 @@ function selectReleaseCandidate(
     return { status: 'selected', sha, skippedAbove: 0 };
   }
 
+  const fragDir = normalizeFragmentsDir(policy.changelog_fragments.dir);
+  if (!fragDir.ok) return { status: 'error', sha: null, reason: fragDir.error };
   if (c.stable && !c.isAncestor(c.stable, branchHead)) {
     return { status: 'error', sha: null, reason: `${gate.stable_ref} (${short(c.stable)}) is not an ancestor of ${gate.branch} (${short(branchHead)}); refusing to select a release candidate` };
   }
-  const headGreen = c.records.find(r => r.verdict === 'GREEN' && r.sha === branchHead)?.sha ?? null;
-  const lastGreen = headGreen ?? greenBase(c.records, branchHead, c.isAncestor)?.sha ?? null;
+  let lastGreen: string | null = null;
+  for (const r of c.records) {
+    if (r.verdict !== 'GREEN') continue;
+    if (r.sha !== branchHead && !c.isAncestor(r.sha, branchHead)) continue;
+    if (c.stable && r.sha === c.stable) { lastGreen = r.sha; break; }
+    const frags = listUnstampedFragments(env.git, r.sha, fragDir.prefix);
+    if (!frags.ok) return { status: 'error', sha: null, reason: frags.error };
+    if (frags.files.length === 0) { lastGreen = r.sha; break; }
+  }
   let floor: string | null = null;
   if (lastGreen && c.stable) {
     if (lastGreen === c.stable) floor = c.stable;
@@ -560,6 +591,9 @@ function selectReleaseCandidate(
     if (!fp.out.split('\n').includes(explicitSha)) {
       return { status: 'error', sha: null, reason: `refused --sha ${short(explicitSha)}: not on ${gate.branch}'s first-parent history` };
     }
+    if (c.stable && explicitSha !== c.stable && c.isAncestor(explicitSha, c.stable)) {
+      return { status: 'error', sha: null, reason: `refused --sha ${short(explicitSha)}: commit is already behind ${gate.stable_ref} (${short(c.stable)})` };
+    }
     if (explicitSha === c.stable || c.records.some(r => r.sha === explicitSha && (r.verdict === 'GREEN' || r.verdict === 'RED'))) {
       return { status: 'selected', sha: explicitSha, skippedAbove: 0 };
     }
@@ -574,7 +608,9 @@ function selectReleaseCandidate(
     if (branchHead === c.stable) return { status: 'skip', sha: branchHead, reason: `${gate.branch} has not moved since ${gate.stable_ref}` };
     return { status: 'selected', sha: branchHead, skippedAbove: 0 };
   }
-  const revList = env.git(['rev-list', '--first-parent', floor ? `${floor}..${branchHead}` : branchHead]);
+  const revList = env.git(floor
+    ? ['rev-list', '--first-parent', `${floor}..${branchHead}`]
+    : ['rev-list', '--first-parent', '--max-count=200', branchHead]);
   if (!revList.ok) {
     return { status: 'error', sha: null, reason: `cannot walk ${gate.branch} commits in (${short(floor)}, ${short(branchHead)}]: ${revList.out}` };
   }
@@ -658,6 +694,12 @@ function recordCompletedRun(env: GateEnv, c: Context, rec: ReleaseRecord, run: R
         detail: `run ${run.id} tested ${testedSha ? short(testedSha) : 'unknown'} instead of expected ${short(sha)}`,
       };
     }
+  } else if ((k.verdict === 'GREEN' || k.verdict === 'RED') && (!SHA.test(run.head_sha) || run.head_sha !== sha)) {
+    k = {
+      verdict: 'INCOMPLETE',
+      red: [],
+      detail: `run ${run.id} omitted tested-sha.txt while head_sha ${run.head_sha ? short(run.head_sha) : 'unknown'} differs from expected ${short(sha)}`,
+    };
   }
   Object.assign(rec, {
     verdict: k.verdict, red_cases: k.red, detail: k.detail, cost_usd: report?.cost ?? null, incomplete_reason: null,
@@ -798,12 +840,20 @@ export function runGate(env: GateEnv, o: RunOptions): GateOut {
         }
         if (reconciled.status === 'absent') {
           const tgt = getTarget();
+          if (tgt.status === 'error') {
+            lines.push(`RELEASE: ${tgt.reason}`);
+            return out('failed', tgt.sha);
+          }
           if (tgt.status === 'selected' && tgt.sha === candidate.sha) {
             open = candidate;
             openReconciledAbsent = true;
             break;
           }
-          const movedTo = tgt.status === 'selected' ? tgt.sha : (o.sha ?? branchHead);
+          if (o.sha && (tgt.status !== 'selected' || !c.isAncestor(candidate.sha, tgt.sha))) {
+            lines.push(`RELEASE: open pending gate on ${short(candidate.sha)} (nonce ${candidate.nonce}) had no matching workflow run; refusing to close it for explicit --sha ${short(o.sha)}`);
+            return out('failed', candidate.sha);
+          }
+          const movedTo = tgt.status === 'selected' ? tgt.sha : branchHead;
           const prevAttempts = candidate.attempts;
           const prevNonce = candidate.nonce;
           Object.assign(candidate, { verdict: 'INCOMPLETE', incomplete_reason: null, detail: `never dispatched before ${gate.branch} moved to ${short(movedTo)}` });
@@ -874,7 +924,13 @@ export function runGate(env: GateEnv, o: RunOptions): GateOut {
   const skip = (why: string) => { lines.push(`RELEASE: skip sha=${sha} (${why})`); return out('skipped', sha); };
   if (!open && sha === c.stable) return skip(`${gate.branch} has not moved since ${gate.stable_ref}`);
   if (prior?.verdict === 'GREEN' || prior?.verdict === 'RED') {
-    if (prior.verdict === 'RED' && prior.bisect?.state === 'running' && !o.dryRun) return finishRed(env, c, prior, lines, out);
+    if (prior.verdict === 'RED' && prior.bisect?.state === 'running') {
+      if (o.dryRun) {
+        lines.push(`RELEASE: dry run: would resume bisect on ${short(sha)} (RED, run ${prior.run?.id ?? '-'}); nothing written`);
+        return out('dry-run', sha);
+      }
+      return finishRed(env, c, prior, lines, out);
+    }
     return skip(`${gate.branch} has not moved since the last gate: ${prior.verdict} run ${prior.run?.id ?? '-'}`);
   }
   if (prior?.verdict === 'INCOMPLETE' && prior.incomplete_reason === 'dispatch_unconfirmed') {

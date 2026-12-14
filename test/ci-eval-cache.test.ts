@@ -105,7 +105,7 @@ test.skipIf(!Bun.which('jq') || !Bun.which('bash'))('comment consumes verified f
   expect(job.permissions).toMatchObject({ 'pull-requests': 'write' });
   expect(JSON.stringify(job.steps)).not.toMatch(/actions\/checkout|setup-bun|bun run|npm |node /);
   const upload = paid.jobs['slices-report'].steps.find((step: any) => step.with?.name === 'report-verdict-a${{ github.run_attempt }}');
-  expect(upload.with.path.trim().split('\n')).toEqual(['/tmp/report.txt', '/tmp/paid-report/collector-outcomes.json', '/tmp/paid-report/report-summary.md', '/tmp/paid-report/report-receipts']);
+  expect(upload.with.path.trim().split('\n')).toEqual(['/tmp/report.txt', '/tmp/paid-report/tested-sha.txt', '/tmp/paid-report/collector-outcomes.json', '/tmp/paid-report/report-summary.md', '/tmp/paid-report/report-receipts']);
   expect(job.steps.find((step: any) => step.with?.name === 'report-verdict-a${{ github.run_attempt }}').with.path).toBe('/tmp/verdict');
   const root = mkdtempSync(join(tmpdir(), 'ci-comment-'));
   const paidDir = join(root, 'paid-report');

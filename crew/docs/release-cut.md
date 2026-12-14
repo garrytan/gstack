@@ -313,8 +313,9 @@ audit line without touching either ref.
 
 A security fix is one of the two exceptions to the floor (the other is a
 regression fix, below); a cut carries one exception, never both. Run the workflow by hand
-with `ref` set to the fix commit on main and `security` set to a reason that
-names what it fixes:
+with `ref` set to the stamped fix commit on main (under `changelog_fragments`,
+stamp and land the release PR first so `ref` carries no unstamped fragments) and
+`security` set to a reason that names what it fixes:
 
 ```bash
 gh workflow run weekly-release.yml -f ref=<full sha of the fix> -f security="GHSA-xxxx-xxxx-xxxx: tar path traversal" -f dry_run=false
@@ -366,7 +367,8 @@ is broken on the current one. A maintainer declares it by putting the
 `regression` label on the issue or pull request (labelling needs triage
 access; create the label once if the repository lacks it), and the person
 running the cut names it in the `regression` input, with `ref` set to the
-fix commit on main:
+stamped fix commit on main (under `changelog_fragments`, stamp and land the
+release PR first so `ref` carries no unstamped fragments):
 
 ```bash
 gh workflow run weekly-release.yml -f ref=<full sha of the fix> -f regression="#3601: worked in v1.91.300.0: the update check stopped running" -f dry_run=false

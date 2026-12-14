@@ -2030,4 +2030,76 @@ describe('release-cut: fail-closed unstamped candidates, stale handling, and rol
     expect(git(f.seed, 'ls-remote', 'origin', 'refs/heads/stable').split('\t')[0]).toBe(fixSha);
     expect(f.state.released.has('v1.0.4')).toBe(true);
   });
+
+  test('normalizes ./ and custom changelog_fragments.dir, respects null policy, and classifies unstamped PRs above an uncut stamp as NO_RELEASE_PR', () => {
+    const f = fixture();
+    git(f.seed, 'tag', '-a', 'v1.0.2', f.shas['1.0.2']!, '-m', 'r v1.0.2');
+    git(f.seed, 'push', '-q', 'origin', 'refs/tags/v1.0.2', f.shas['1.0.2'] + ':refs/heads/stable');
+    f.state.released.add('v1.0.2');
+
+    // Policy declares custom dir "./notes.d/" with leading ./ and trailing / -> normalized cleanly.
+    fs.mkdirSync(path.join(f.seed, '.gstack'), { recursive: true });
+    fs.mkdirSync(path.join(f.seed, 'notes.d'), { recursive: true });
+    fs.writeFileSync(path.join(f.seed, '.gstack/ship-policy.json'), JSON.stringify({ changelog_fragments: { dir: './notes.d/' } }, null, 2) + '\n');
+    fs.writeFileSync(path.join(f.seed, 'notes.d/feat.md'), '---\nbump: patch\n---\n- Custom dir fragment.\n');
+    git(f.seed, 'add', '-A');
+    git(f.seed, 'commit', '-q', '-m', 'unstamped custom dir PR (#5201)');
+    git(f.seed, 'push', '-q', 'origin', 'main');
+    const customU = git(f.seed, 'rev-parse', 'HEAD');
+    f.refresh();
+
+    expect(unstampedFragments(f.git, customU, './notes.d/')).toEqual({ ok: true, files: ['notes.d/feat.md'] });
+    expect(unstampedFragments(f.git, customU, '../escape').ok).toBe(false);
+    expect(unstampedFragments(f.git, customU, ':(glob)notes.d').ok).toBe(false);
+
+    // Uncut stamp 1.0.3 is not green, so only green candidate above stable is customU (VERSION=1.0.3 == parent VERSION=1.0.3):
+    // automatic scan returns NO_RELEASE_PR (with sha=customU) so planDaily applies trigger floors cleanly instead of erroring.
+    f.state.checks[f.shas['1.0.3']!] = [{ name: REQUIRED_CHECK, status: 'completed', conclusion: 'failure' }, { name: BACKSTOP_CHECK, status: 'completed', conclusion: 'success' }];
+    const autoNoPr = planRelease({ repo: f.repo, git: f.git, gh: f.gh, now: pastFloor });
+    expect(autoNoPr.ok).toBe(false);
+    if (!autoNoPr.ok) {
+      expect(autoNoPr.code).toBe('NO_RELEASE_PR');
+      expect(autoNoPr.sha).toBe(customU);
+    }
+    const quietDay = planDaily({ repo: f.repo, git: f.git, gh: f.gh, scheduled: true, now: () => Date.parse('2026-10-21T14:00:00Z') });
+    expect(quietDay.decision).not.toBeNull();
+    expect(quietDay.decision?.action).toBe('noop');
+
+    // Explicit --ref customU still refuses fail-closed as REFUSED.
+    const refCut = planRelease({ repo: f.repo, ref: customU, git: f.git, gh: f.gh, now: pastFloor });
+    expect(refCut.ok).toBe(false);
+    if (!refCut.ok) expect(refCut.code).toBe('REFUSED');
+
+    // Policy with changelog_fragments: null disables fragment refusal (consistent with release-gate).
+    delete f.state.checks[f.shas['1.0.3']!];
+    fs.writeFileSync(path.join(f.seed, '.gstack/ship-policy.json'), JSON.stringify({ changelog_fragments: null }, null, 2) + '\n');
+    git(f.seed, 'add', '-A');
+    git(f.seed, 'commit', '-q', '-m', 'disable changelog_fragments (#5202)');
+    git(f.seed, 'push', '-q', 'origin', 'main');
+    const nullPolicySha = git(f.seed, 'rev-parse', 'HEAD');
+    f.refresh();
+    const withNullPolicy = planRelease({ repo: f.repo, git: f.git, gh: f.gh, now: pastFloor });
+    expect(withNullPolicy.ok, JSON.stringify(withNullPolicy)).toBe(true);
+    if (withNullPolicy.ok) expect(withNullPolicy.plan.sha).toBe(nullPolicySha);
+  });
+
+  test('stops scanning when a candidate is strictly behind stable', () => {
+    const f = fixture();
+    git(f.seed, 'tag', '-a', 'v1.0.3', f.shas['1.0.3']!, '-m', 'r v1.0.3');
+    git(f.seed, 'push', '-q', 'origin', 'refs/tags/v1.0.3', f.shas['1.0.3'] + ':refs/heads/stable');
+    f.state.released.add('v1.0.3');
+    f.refresh();
+
+    // Simulate a history query that yields a commit behind stable (1.0.2) without hitting 1.0.3 first.
+    const staleGit: Git = (args) => {
+      if (args[0] === 'rev-list' && args.includes('--first-parent')) return { ok: true, out: f.shas['1.0.2']! };
+      return f.git(args);
+    };
+    const res = planRelease({ repo: f.repo, git: staleGit, gh: f.gh, now: pastFloor });
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.code).toBe('NO_GREEN_COMMIT');
+      expect(res.skipped?.some(s => s.includes('stale candidate behind stable'))).toBe(true);
+    }
+  });
 });

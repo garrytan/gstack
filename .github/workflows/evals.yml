@@ -125,7 +125,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.screen_merge_sha || (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch && inputs.expected_sha) || github.sha }}
+          ref: ${{ inputs.screen_merge_sha || (github.event_name == 'workflow_dispatch' && github.ref_type != 'tag' && github.ref_name == github.event.repository.default_branch && inputs.expected_sha) || github.sha }}
           persist-credentials: false
 
       - id: meta
@@ -303,11 +303,15 @@ jobs:
       # (expected_sha) so concurrent merges on main do not abort or hijack a
       # release gate. Fail closed before any downstream job checks it out.
       - name: Verify pinned default-branch revision
-        if: github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch && inputs.expected_sha != '' && inputs.screen_merge_sha == ''
+        if: github.event_name == 'workflow_dispatch' && github.ref_type != 'tag' && github.ref_name == github.event.repository.default_branch && inputs.expected_sha != '' && inputs.screen_merge_sha == ''
         env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
           HEAD_SHA: ${{ github.sha }}
         run: |
+          if [ "${GITHUB_REF_TYPE:-branch}" != "branch" ]; then
+            echo "::error::refusing to pin expected_sha on non-branch ref (${GITHUB_REF_TYPE})"
+            exit 1
+          fi
           if ! [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::expected_sha '${EXPECTED_SHA}' is not a full 40-hex commit SHA"
             exit 1
@@ -613,7 +617,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           # A dispatched screen tests its pinned refs/pull/<n>/merge commit; a default-branch dispatch with expected_sha checks out that verified ancestor; empty for every other run (its own ref).
-          ref: ${{ inputs.screen_merge_sha || (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch && inputs.expected_sha) || '' }}
+          ref: ${{ inputs.screen_merge_sha || (github.event_name == 'workflow_dispatch' && github.ref_type != 'tag' && github.ref_name == github.event.repository.default_branch && inputs.expected_sha) || '' }}
           # Preserve full history for merge-base diff selection. Moving the
           # planner off the eval image must not change its selection inputs.
           fetch-depth: 0
@@ -753,7 +757,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           # A dispatched screen's pinned merge commit, or a default-branch dispatch's verified expected_sha; empty otherwise.
-          ref: ${{ inputs.screen_merge_sha || (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch && inputs.expected_sha) || '' }}
+          ref: ${{ inputs.screen_merge_sha || (github.event_name == 'workflow_dispatch' && github.ref_type != 'tag' && github.ref_name == github.event.repository.default_branch && inputs.expected_sha) || '' }}
           # Full history: files with SELF-derived selection (the LLM-judge
           # map, routing) walk git at module load, and selection is
           # fail-closed on git errors — a shallow checkout crashed those
@@ -919,7 +923,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.screen_merge_sha || (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch && inputs.expected_sha) || '' }}
+          ref: ${{ inputs.screen_merge_sha || (github.event_name == 'workflow_dispatch' && github.ref_type != 'tag' && github.ref_name == github.event.repository.default_branch && inputs.expected_sha) || '' }}
           persist-credentials: false
 
       - name: Verify the dispatched revision
@@ -1014,7 +1018,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.screen_merge_sha || (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch && inputs.expected_sha) || '' }}
+          ref: ${{ inputs.screen_merge_sha || (github.event_name == 'workflow_dispatch' && github.ref_type != 'tag' && github.ref_name == github.event.repository.default_branch && inputs.expected_sha) || '' }}
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -1301,7 +1305,7 @@ jobs:
           # A screen's pinned merge commit, or a default-branch dispatch's verified
           # expected_sha (empty otherwise); a train run needs the history of its
           # prefix commits T1..Tk for the train record.
-          ref: ${{ inputs.screen_merge_sha || (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch && inputs.expected_sha) || '' }}
+          ref: ${{ inputs.screen_merge_sha || (github.event_name == 'workflow_dispatch' && github.ref_type != 'tag' && github.ref_name == github.event.repository.default_branch && inputs.expected_sha) || '' }}
           fetch-depth: ${{ needs.plan-slices.outputs.mode == 'train' && '0' || '1' }}
           filter: blob:none
           persist-credentials: false
@@ -1361,7 +1365,8 @@ jobs:
           GSTACK_GATE_HEAD_SHA: ${{ github.event.pull_request.head.sha || needs.plan-slices.outputs.screen_head || inputs.expected_sha }}
         run: |
           set +e
-          EVALS_TIER=gate bun --no-install run scripts/test-paid-shards.ts --tier gate --report /tmp/paid-report | tee /tmp/report.txt
+          TESTED_SHA=$(git rev-parse HEAD)
+          GITHUB_SHA="$TESTED_SHA" EVALS_TIER=gate bun --no-install run scripts/test-paid-shards.ts --tier gate --report /tmp/paid-report | tee /tmp/report.txt
           # PIPESTATUS[0], NOT $?: GitHub's default run-step shell is
           # `bash -e {0}` with NO pipefail, so $? after the pipe is tee's
           # exit (always 0) — the fail-closed gate was silently fail-open
