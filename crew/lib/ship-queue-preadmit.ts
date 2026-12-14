@@ -6,33 +6,26 @@
  * `git branch -f`, `git merge`, or `gh pr merge`, and never modifies the
  * caller's checkout. Conflict probing runs in Git's object store via
  * `git merge-tree --write-tree --name-only --messages -z`, and mechanical
- * verification materializes the merged tree inside a detached temporary
- * worktree that is unconditionally removed in `finally`.
+ * verification materializes a throwaway two-parent merge commit inside a fresh
+ * detached clone that is unconditionally removed in `finally`.
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { bunIsolationArgs } from '../../lib/bun-isolation';
-import { removeWorktree, withWorktreeLock } from '../../lib/git-worktree-lock';
-import { spawnSync } from '../../lib/spawn-sync';
-import { toolPath } from '../../lib/tool-path';
+import {
+  buildVerifyEnv,
+  clampTimeoutMs,
+  copyIsolatedNodeModules,
+  DEFAULT_VERIFY_TIMEOUT_MS,
+  formatTamperedDetail,
+  gitRaw,
+  prepareIsolatedClone,
+  restorePermissionsRecursive,
+  runGuardedVerifyCommands,
+  verifyWorktreeUnmutated,
+} from './ship-queue-preadmit-isolation';
 
 const HEX_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
-const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'] as const;
-const GIT_TIMEOUT_MS = 60_000;
-const GIT_MAX_BUFFER = 64 * 1024 * 1024;
-const DEFAULT_VERIFY_TIMEOUT_MS = 120_000;
-const MAX_VERIFY_TIMEOUT_MS = 900_000;
-const VERIFY_MAX_BUFFER = 16 * 1024 * 1024;
-const OUTPUT_TAIL_LINES = 20;
-const OUTPUT_TAIL_CHARS = 2000;
-const LOCKFILES = ['bun.lock', 'bun.lockb', 'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml'] as const;
-const DEP_KEYS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies', 'workspaces', 'overrides'] as const;
-const SAFE_VERIFY_ENV_KEYS = [
-  'PATH', 'LANG', 'LC_ALL', 'TERM', 'CI', 'NO_COLOR', 'FORCE_COLOR',
-  'SYSTEMROOT', 'SystemRoot', 'COMSPEC', 'ComSpec', 'PATHEXT', 'WINDIR', 'OS',
-  'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE',
-] as const;
 
 export type MergeClassification = 'clean_current' | 'mechanical_clean' | 'semantic_conflict' | 'error';
 export type PreadmitVerdict =
@@ -64,8 +57,9 @@ export interface PreadmitOptions {
   mode?: 'detect' | 'isolate'; verifyCommands?: VerifyCommandSpec[]; defaultTimeoutMs?: number;
   linkNodeModules?: boolean; worktreeParentDir?: string; extraEnv?: Record<string, string>;
   now?: () => Date; resolveRef?: (repoRoot: string, ref: string) => string | null;
-  onBeforeVerify?: (ctx: { candidateId: string; worktreeDir: string; baseSha: string; headSha: string; mergedTreeSha: string }) => void;
-  revalidate?: (ctx: { candidate: PreadmitCandidate; stage: 'pre_verify' | 'post_verify' | 'final'; baseSha: string; headSha: string }) => RefRevalidationResult | null | undefined;
+  revalidate?: (ctx: {
+    candidate: PreadmitCandidate; stage: 'pre_verify' | 'post_verify' | 'final'; baseSha: string; headSha: string;
+  }) => RefRevalidationResult | null | undefined;
 }
 export interface PreadmitCandidateResult {
   candidate_id: string; pr: string | number | null; owner: string | null;
@@ -95,23 +89,13 @@ export interface ParsedMergeTree {
   infoMessages: string[]; error: string | null;
 }
 
-interface GitResult { ok: boolean; out: string; rawOut: string; err: string; status: number | null }
-
-export function isValidHexSha(value: string): boolean { return HEX_SHA_RE.test(value.trim()); }
 export function normalizeHexSha(value: string): string | null {
   const trimmed = value.trim().toLowerCase();
   return HEX_SHA_RE.test(trimmed) ? trimmed : null;
 }
 
-function clampTimeoutMs(value: number): number {
-  return Number.isFinite(value) && value > 0 ? Math.min(Math.max(Math.trunc(value), 100), MAX_VERIFY_TIMEOUT_MS) : DEFAULT_VERIFY_TIMEOUT_MS;
-}
-
-function gitRaw(cwd: string, args: string[], timeoutMs = GIT_TIMEOUT_MS): GitResult {
-  const r = spawnSync(toolPath('git'), [...NO_HOOKS, ...args], { cwd, encoding: 'utf8', timeout: timeoutMs, maxBuffer: GIT_MAX_BUFFER });
-  const rawOut = r.stdout ?? '';
-  const err = (r.stderr ?? (r.error ? r.error.message : '')).trim();
-  return { ok: r.status === 0 && !r.error, out: rawOut.replace(/\r?\n$/, ''), rawOut, err, status: r.status };
+function normalizeOptionalSha(value: string | null | undefined): string | null {
+  return typeof value === 'string' ? normalizeHexSha(value) : null;
 }
 
 export function resolveGitCommitRef(repoRoot: string, ref: string): string | null {
@@ -125,6 +109,11 @@ export function resolveGitRepoRoot(cwd: string): string | null {
   return r.ok && r.out ? path.resolve(r.out) : null;
 }
 
+function isShallowRepository(repoRoot: string): boolean {
+  const r = gitRaw(repoRoot, ['rev-parse', '--is-shallow-repository']);
+  return r.ok && r.out.trim() === 'true';
+}
+
 /** Parse `git merge-tree --write-tree --name-only --messages -z` output. */
 export function parseMergeTreeOutput(status: number | null, stdout: string, stderr: string): ParsedMergeTree {
   const errText = stderr.trim();
@@ -132,25 +121,25 @@ export function parseMergeTreeOutput(status: number | null, stdout: string, stde
     const unrelated = /unrelated histories/i.test(errText) || /unrelated histories/i.test(stdout);
     const msg = errText || 'refusing to merge unrelated histories';
     return {
-      ok: false, conflict: unrelated, unrelatedHistories: unrelated, mergedTreeSha: null, conflictingFiles: [],
-      conflictDetails: unrelated ? [{ paths: [], conflict_type: 'unrelated-histories', message: msg }] : [],
+      ok: false, conflict: unrelated, unrelatedHistories: unrelated, mergedTreeSha: null,
+      conflictingFiles: [], conflictDetails: unrelated ? [{ paths: [], conflict_type: 'unrelated_histories', message: msg }] : [],
       conflictMessages: unrelated ? [msg] : [], infoMessages: [],
-      error: errText || stdout.trim().slice(0, 300) || `git merge-tree exited ${status ?? 'null'}`,
+      error: errText || `git merge-tree exited ${status ?? 'error'}`,
     };
   }
   const tokens = stdout.split('\0');
   const mergedTreeSha = normalizeHexSha(tokens[0] ?? '');
   if (!mergedTreeSha) {
     return {
-      ok: false, conflict: false, unrelatedHistories: false, mergedTreeSha: null, conflictingFiles: [],
-      conflictDetails: [], conflictMessages: [], infoMessages: [],
-      error: `git merge-tree did not return a valid tree OID: ${(errText || stdout).slice(0, 200)}`,
+      ok: false, conflict: false, unrelatedHistories: false, mergedTreeSha: null,
+      conflictingFiles: [], conflictDetails: [], conflictMessages: [], infoMessages: [],
+      error: errText || 'git merge-tree returned an invalid tree SHA',
     };
   }
-  const files = new Set<string>();
+  const conflictingFiles: string[] = [];
   let idx = 1;
   while (idx < tokens.length && tokens[idx] !== '') {
-    if (tokens[idx]) files.add(tokens[idx]!);
+    conflictingFiles.push(tokens[idx]!);
     idx += 1;
   }
   if (idx < tokens.length && tokens[idx] === '') idx += 1;
@@ -158,140 +147,35 @@ export function parseMergeTreeOutput(status: number | null, stdout: string, stde
   const conflictDetails: ConflictDetail[] = [];
   const conflictMessages: string[] = [];
   const infoMessages: string[] = [];
-  while (idx < tokens.length && tokens[idx] !== '') {
-    const count = Number(tokens[idx]);
-    if (!Number.isInteger(count) || count < 0 || idx + count + 2 >= tokens.length) break;
-    const paths = tokens.slice(idx + 1, idx + 1 + count).filter(Boolean);
-    const conflictType = (tokens[idx + 1 + count] ?? '').trim();
-    const message = (tokens[idx + 2 + count] ?? '').replace(/[\r\n]+$/g, '').trim();
-    idx += count + 3;
-    if (status === 1 && (conflictType !== 'Auto-merging' || message.includes('CONFLICT'))) {
-      conflictDetails.push({ paths, conflict_type: conflictType || 'conflict', message: message || conflictType });
+  while (idx < tokens.length) {
+    const countRaw = tokens[idx];
+    if (!countRaw) break;
+    const pathCount = Number(countRaw);
+    if (!Number.isInteger(pathCount) || pathCount < 0) break;
+    const paths = tokens.slice(idx + 1, idx + 1 + pathCount);
+    const conflictType = tokens[idx + 1 + pathCount] ?? '';
+    const message = (tokens[idx + 2 + pathCount] ?? '').trim();
+    idx += 3 + pathCount;
+    if (conflictType === 'Auto-merging' || conflictType.startsWith('Auto-')) {
+      if (message) infoMessages.push(message);
+    } else if (conflictType || message) {
+      conflictDetails.push({ paths, conflict_type: conflictType || 'conflict', message });
       if (message) conflictMessages.push(message);
-      for (const p of paths) files.add(p);
-    } else if (message) {
-      infoMessages.push(message);
     }
   }
-  const conflictingFiles = [...files].sort();
-  if (status === 0 && conflictingFiles.length === 0) {
-    return { ok: true, conflict: false, unrelatedHistories: false, mergedTreeSha, conflictingFiles: [], conflictDetails: [], conflictMessages: [], infoMessages, error: null };
-  }
-  return { ok: false, conflict: true, unrelatedHistories: false, mergedTreeSha, conflictingFiles, conflictDetails, conflictMessages, infoMessages, error: null };
+  const uniqueFiles = [...new Set([...conflictingFiles, ...conflictDetails.flatMap(d => d.paths)])].sort();
+  return {
+    ok: status === 0, conflict: status === 1, unrelatedHistories: false, mergedTreeSha,
+    conflictingFiles: uniqueFiles, conflictDetails, conflictMessages, infoMessages, error: null,
+  };
 }
 
 function summarizeConflicts(files: readonly string[], messages: readonly string[], unrelated: boolean): string {
-  if (unrelated) return 'Unrelated histories: base and candidate share no common ancestor.';
-  if (files.length === 0) return messages[0] || 'Merge conflict detected by git merge-tree.';
-  const shown = files.slice(0, 5).join(', ');
-  const more = files.length > 5 ? ` (+${files.length - 5} more)` : '';
-  const lead = messages[0] ? ` — ${messages[0]}` : '';
-  return `${files.length} conflicting path${files.length === 1 ? '' : 's'}: ${shown}${more}${lead}`;
-}
-
-function trimOutputTail(stdout: string, stderr: string): string {
-  const combined = [stdout.trim(), stderr.trim()].filter(Boolean).join('\n');
-  if (!combined) return '';
-  const tail = combined.split(/\r?\n/).slice(-OUTPUT_TAIL_LINES).join('\n');
-  return tail.length > OUTPUT_TAIL_CHARS ? tail.slice(-OUTPUT_TAIL_CHARS) : tail;
-}
-
-function isBunExecutable(cmd: string): boolean {
-  const base = path.basename(cmd).toLowerCase();
-  return base === 'bun' || base === 'bun.exe';
-}
-
-function overridesBunIsolation(args: readonly string[]): boolean {
-  for (const arg of args) {
-    if (arg === '--') break;
-    if (arg === '--config' || arg === '-c' || arg.startsWith('--config=') || arg === '--env-file' || arg.startsWith('--env-file=')) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function buildVerifyEnv(scratchDir: string, extraEnv?: Record<string, string>): NodeJS.ProcessEnv {
-  const homeDir = path.join(scratchDir, 'home');
-  const tmpDir = path.join(scratchDir, 'tmp');
-  fs.mkdirSync(homeDir, { recursive: true, mode: 0o700 });
-  fs.mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
-  const env: NodeJS.ProcessEnv = {
-    HOME: homeDir, TMPDIR: tmpDir, TEMP: tmpDir, TMP: tmpDir,
-    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_COUNT: '0',
-    ...(process.platform === 'win32' ? { USERPROFILE: homeDir } : {}),
-  };
-  for (const key of SAFE_VERIFY_ENV_KEYS) {
-    if (process.env[key] !== undefined) env[key] = process.env[key];
-  }
-  if (extraEnv) Object.assign(env, extraEnv);
-  return env;
-}
-
-function runVerifyCommand(
-  worktreeDir: string,
-  spec: VerifyCommandSpec,
-  env: NodeJS.ProcessEnv,
-  defaultTimeoutMs: number,
-): VerificationCommandResult {
-  const timeoutMs = clampTimeoutMs(spec.timeoutMs ?? defaultTimeoutMs);
-  const startedAt = Date.now();
-  const useBun = isBunExecutable(spec.cmd);
-  if (useBun && overridesBunIsolation(spec.args)) {
-    return {
-      name: spec.name, cmd: spec.cmd, args: [...spec.args], exit_code: null, signal: null,
-      timed_out: false, ok: false, duration_ms: 0,
-      output_tail: 'verification command may not override bun isolation flags (--config/--env-file)',
-    };
-  }
-  const spawnOpts = { cwd: worktreeDir, env, encoding: 'utf8' as const, timeout: timeoutMs, killSignal: 'SIGKILL' as const, maxBuffer: VERIFY_MAX_BUFFER };
-  const r = useBun
-    ? spawnSync(process.execPath, [...bunIsolationArgs(), ...spec.args], spawnOpts)
-    : spawnSync(spec.cmd, spec.args, spawnOpts);
-  const errCode = (r.error as NodeJS.ErrnoException | undefined)?.code;
-  const timedOut = errCode === 'ETIMEDOUT' || (r.status === null && r.signal === 'SIGKILL' && Date.now() - startedAt >= timeoutMs - 50);
-  const ok = r.status === 0 && !r.error && !timedOut;
-  const errLine = r.error ? `spawn error: ${r.error.message}` : '';
-  return {
-    name: spec.name, cmd: spec.cmd, args: [...spec.args], exit_code: r.status, signal: r.signal ?? null,
-    timed_out: timedOut, ok, duration_ms: Date.now() - startedAt,
-    output_tail: trimOutputTail(r.stdout ?? '', [r.stderr ?? '', errLine].filter(Boolean).join('\n')),
-  };
-}
-
-function readOptionalFile(file: string): string | null {
-  try { return fs.readFileSync(file, 'utf8'); } catch { return null; }
-}
-
-function dependencySignature(file: string): string {
-  const raw = readOptionalFile(file);
-  if (raw === null) return 'missing';
-  try {
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    return JSON.stringify(DEP_KEYS.map(k => parsed[k] ?? null));
-  } catch { return 'invalid'; }
-}
-
-function linkWorktreeNodeModules(repoRoot: string, worktreeDir: string): { linked: boolean; drifted: string[]; error?: string } {
-  const sourceModules = path.join(repoRoot, 'node_modules');
-  const targetModules = path.join(worktreeDir, 'node_modules');
-  if (!fs.existsSync(sourceModules) || fs.existsSync(targetModules)) return { linked: false, drifted: [] };
-  const drifted: string[] = [];
-  for (const lockfile of LOCKFILES) {
-    if (readOptionalFile(path.join(repoRoot, lockfile)) !== readOptionalFile(path.join(worktreeDir, lockfile))) drifted.push(lockfile);
-  }
-  if (dependencySignature(path.join(repoRoot, 'package.json')) !== dependencySignature(path.join(worktreeDir, 'package.json'))) {
-    drifted.push('package.json dependencies');
-  }
-  if (drifted.length > 0) return { linked: false, drifted };
-  try {
-    fs.symlinkSync(fs.realpathSync(sourceModules), targetModules, process.platform === 'win32' ? 'junction' : 'dir');
-    return { linked: true, drifted: [] };
-  } catch (e) { return { linked: false, drifted: [], error: (e as Error).message }; }
-}
-
-function unlinkIfSymlink(file: string): void {
-  try { if (fs.lstatSync(file).isSymbolicLink()) fs.unlinkSync(file); } catch { /* already gone */ }
+  if (unrelated) return 'Candidate and base have unrelated git histories and cannot merge cleanly.';
+  if (files.length === 0) return messages[0] ?? 'Semantic merge conflict detected by git merge-tree.';
+  const shown = files.slice(0, 6).join(', ');
+  const extra = files.length > 6 ? ` (+${files.length - 6} more)` : '';
+  return `Merge conflict in ${files.length} file(s): ${shown}${extra}.`;
 }
 
 function applyMoveGuard(
@@ -302,12 +186,12 @@ function applyMoveGuard(
   label: string,
 ): boolean {
   const resolver = options.resolveRef ?? resolveGitCommitRef;
-  let observedBase = options.baseRef ? resolver(options.repoRoot, options.baseRef) : result.base_sha;
-  let observedHead = candidate.headRef ? resolver(options.repoRoot, candidate.headRef) : result.head_sha;
+  let observedBase = options.baseRef ? normalizeOptionalSha(resolver(options.repoRoot, options.baseRef)) : result.base_sha;
+  let observedHead = candidate.headRef ? normalizeOptionalSha(resolver(options.repoRoot, candidate.headRef)) : result.head_sha;
   const custom = options.revalidate?.({ candidate, stage, baseSha: result.base_sha, headSha: result.head_sha });
   if (custom) {
-    if ('baseSha' in custom) observedBase = custom.baseSha ? normalizeHexSha(custom.baseSha) : null;
-    if ('headSha' in custom) observedHead = custom.headSha ? normalizeHexSha(custom.headSha) : null;
+    if (custom.baseSha !== undefined) observedBase = normalizeOptionalSha(custom.baseSha);
+    if (custom.headSha !== undefined) observedHead = normalizeOptionalSha(custom.headSha);
   }
   result.observed_base_sha = observedBase;
   result.observed_head_sha = observedHead;
@@ -391,60 +275,42 @@ function markOwnerFailure(
   return result;
 }
 
-function prepareIsolatedWorktree(repoRoot: string, worktreeDir: string, baseSha: string, mergedTreeSha: string): { ok: true } | { ok: false; created: boolean; detail: string } {
-  const add = withWorktreeLock(repoRoot, () => gitRaw(repoRoot, ['worktree', 'add', '--detach', '--no-checkout', '-q', worktreeDir, baseSha]));
-  if (!add.ok) return { ok: false, created: false, detail: `failed to create disposable worktree: ${add.err || add.out}` };
-  const populate = gitRaw(worktreeDir, ['read-tree', '--reset', '-u', mergedTreeSha]);
-  if (!populate.ok) return { ok: false, created: true, detail: `failed to materialize merged tree ${mergedTreeSha.slice(0, 12)}: ${populate.err}` };
-  const wtHead = normalizeHexSha(gitRaw(worktreeDir, ['rev-parse', 'HEAD']).out);
-  const wtTree = normalizeHexSha(gitRaw(worktreeDir, ['write-tree']).out);
-  if (wtHead !== baseSha || wtTree !== mergedTreeSha) {
-    return { ok: false, created: true, detail: `disposable worktree integrity mismatch (head=${wtHead ?? 'none'}, tree=${wtTree ?? 'none'})` };
-  }
-  return { ok: true };
-}
-
-function verifyWorktreeUnmutated(worktreeDir: string, baseSha: string, mergedTreeSha: string): VerificationCommandResult | null {
-  const afterHead = normalizeHexSha(gitRaw(worktreeDir, ['rev-parse', 'HEAD']).out);
-  const afterTree = normalizeHexSha(gitRaw(worktreeDir, ['write-tree']).out);
-  const trackedDiff = gitRaw(worktreeDir, ['diff', '--name-only']).out;
-  if (afterHead === baseSha && afterTree === mergedTreeSha && trackedDiff.length === 0) return null;
-  return {
-    name: 'worktree-integrity', cmd: 'git', args: ['diff', '--name-only'], exit_code: 1, signal: null,
-    timed_out: false, ok: false, duration_ms: 0,
-    output_tail: trackedDiff || `head=${afterHead ?? 'none'} tree=${afterTree ?? 'none'}`,
-  };
-}
-
 function materializeAndVerify(
   options: PreadmitOptions,
   candidate: PreadmitCandidate,
   result: PreadmitCandidateResult,
   verifyCommands: VerifyCommandSpec[],
+  batchState: { tampered: boolean },
 ): PreadmitCandidateResult {
   const parentDir = options.worktreeParentDir ? path.resolve(options.worktreeParentDir) : os.tmpdir();
-  fs.mkdirSync(parentDir, { recursive: true, mode: 0o700 });
-  const scratchDir = fs.mkdtempSync(path.join(parentDir, 'gstack-preadmit-'));
+  let scratchDir: string;
+  try {
+    fs.mkdirSync(parentDir, { recursive: true, mode: 0o700 });
+    scratchDir = fs.mkdtempSync(path.join(parentDir, 'gstack-preadmit-'));
+  } catch (e) {
+    result.verdict = 'worktree_error';
+    result.detail = `failed to create disposable isolation directory: ${(e as Error).message}`;
+    return result;
+  }
   const worktreeDir = path.join(scratchDir, 'wt');
   const mergedTreeSha = result.merged_tree_sha!;
-  let worktreeCreated = false;
-  let linkedModules = false;
 
   try {
-    const prep = prepareIsolatedWorktree(options.repoRoot, worktreeDir, result.base_sha, mergedTreeSha);
+    const verifyEnv = buildVerifyEnv(scratchDir, options.extraEnv);
+    const prep = prepareIsolatedClone(
+      options.repoRoot, scratchDir, worktreeDir,
+      result.base_sha, result.head_sha, mergedTreeSha, verifyEnv, normalizeHexSha,
+    );
     if (!prep.ok) {
-      worktreeCreated = prep.created;
       result.worktree_used = prep.created;
       result.verdict = 'worktree_error';
       result.detail = prep.detail;
       return result;
     }
-    worktreeCreated = true;
     result.worktree_used = true;
     result.worktree_cleaned = false;
     if (applyMoveGuard(options, candidate, result, 'pre_verify', 'before verification')) return result;
 
-    options.onBeforeVerify?.({ candidateId: candidate.id, worktreeDir, baseSha: result.base_sha, headSha: result.head_sha, mergedTreeSha });
     if (verifyCommands.length === 0) {
       if (applyMoveGuard(options, candidate, result, 'final', 'during disposable isolation')) return result;
       result.verdict = 'mechanical_clean';
@@ -453,81 +319,112 @@ function materializeAndVerify(
     }
 
     if (options.linkNodeModules !== false) {
-      const link = linkWorktreeNodeModules(options.repoRoot, worktreeDir);
-      if (link.drifted.length > 0) {
+      const copied = copyIsolatedNodeModules(options.repoRoot, worktreeDir);
+      if (copied.drifted.length > 0) {
         return markOwnerFailure(candidate, result, 'dependency_drift', {
-          driftedManifests: link.drifted,
-          detail: `Dependency manifests diverged from the checkout (${link.drifted.join(', ')}).`,
+          driftedManifests: copied.drifted,
+          detail: `Dependency manifests diverged from the checkout (${copied.drifted.join(', ')}).`,
         });
       }
-      if (link.error) {
+      if (copied.error) {
         result.verdict = 'worktree_error';
-        result.detail = `failed to link node_modules into disposable worktree: ${link.error}`;
+        result.detail = `failed to copy node_modules into disposable clone: ${copied.error}`;
         return result;
       }
-      linkedModules = link.linked;
     }
 
-    const verifyEnv = buildVerifyEnv(scratchDir, options.extraEnv);
     const defaultTimeoutMs = clampTimeoutMs(options.defaultTimeoutMs ?? DEFAULT_VERIFY_TIMEOUT_MS);
-    let failedRun: VerificationCommandResult | null = null;
-    for (const cmd of verifyCommands) {
-      const run = runVerifyCommand(worktreeDir, cmd, verifyEnv, defaultTimeoutMs);
-      result.verification_runs.push(run);
-      if (!run.ok) { failedRun = run; break; }
+    const exec = runGuardedVerifyCommands(
+      options.repoRoot, worktreeDir, verifyCommands, verifyEnv, defaultTimeoutMs, options.extraEnv,
+    );
+    result.verification_runs.push(...exec.runs);
+    if (exec.setupError) {
+      result.verdict = 'worktree_error';
+      result.detail = exec.setupError;
+      return result;
     }
+    if (exec.tamperedPaths.length > 0) {
+      batchState.tampered = true;
+      result.verdict = 'worktree_error';
+      result.admissible = false;
+      result.route_to_owner = false;
+      result.detail = formatTamperedDetail(options.repoRoot, exec.tamperedPaths);
+      return result;
+    }
+
     if (applyMoveGuard(options, candidate, result, 'post_verify', 'mid-check')) return result;
-    if (failedRun) {
-      const detail = failedRun.timed_out
-        ? `verification command "${failedRun.name}" timed out after ${failedRun.duration_ms}ms`
-        : `verification command "${failedRun.name}" exited ${failedRun.exit_code ?? failedRun.signal ?? 'error'}`;
-      return markOwnerFailure(candidate, result, 'mechanical_test_failed', { failedCommand: failedRun, detail });
+    if (exec.failedRun) {
+      const detail = exec.failedRun.timed_out
+        ? `verification command "${exec.failedRun.name}" timed out after ${exec.failedRun.duration_ms}ms`
+        : `verification command "${exec.failedRun.name}" exited ${exec.failedRun.exit_code ?? exec.failedRun.signal ?? 'error'}`;
+      return markOwnerFailure(candidate, result, 'mechanical_test_failed', { failedCommand: exec.failedRun, detail });
     }
-    const integrityFailure = verifyWorktreeUnmutated(worktreeDir, result.base_sha, mergedTreeSha);
+    const integrityFailure = verifyWorktreeUnmutated(options.repoRoot, worktreeDir, prep.mergedCommitSha, mergedTreeSha);
     if (integrityFailure) {
       return markOwnerFailure(candidate, result, 'mechanical_test_failed', {
         failedCommand: integrityFailure,
-        detail: 'verification mutated tracked files or moved HEAD inside disposable worktree',
+        detail: `verification mutated tracked files or moved HEAD inside disposable clone (${integrityFailure.output_tail})`,
       });
     }
+    if (applyMoveGuard(options, candidate, result, 'final', 'before emitting mechanical_verified verdict')) return result;
     result.verdict = 'mechanical_verified';
     result.admissible = true;
-    result.detail = `verified clean 3-way merge onto ${result.base_sha.slice(0, 12)} (tree ${mergedTreeSha.slice(0, 12)}; ${result.verification_runs.length} check${result.verification_runs.length === 1 ? '' : 's'} passed)`;
+    result.detail = `verified merged tree ${mergedTreeSha.slice(0, 12)} against base ${result.base_sha.slice(0, 12)} (${verifyCommands.length} command(s) passed)`;
     return result;
   } finally {
-    if (linkedModules) unlinkIfSymlink(path.join(worktreeDir, 'node_modules'));
-    if (worktreeCreated) { try { removeWorktree(options.repoRoot, worktreeDir); } catch { /* fallback below */ } }
-    try { fs.rmSync(scratchDir, { recursive: true, force: true }); } catch { /* checked below */ }
-    result.worktree_cleaned = !fs.existsSync(worktreeDir) && !fs.existsSync(scratchDir);
+    try {
+      restorePermissionsRecursive(scratchDir);
+      fs.rmSync(scratchDir, { recursive: true, force: true });
+    } catch { /* reported below */ }
+    result.worktree_cleaned = !fs.existsSync(scratchDir);
+    if (!result.worktree_cleaned && result.admissible) {
+      result.admissible = false;
+      result.verdict = 'worktree_error';
+      result.detail = 'disposable isolation directory could not be cleaned up';
+    }
   }
 }
 
-function evaluateCandidate(options: PreadmitOptions, candidate: PreadmitCandidate, baseSha: string): PreadmitCandidateResult {
+function evaluateCandidate(options: PreadmitOptions, candidate: PreadmitCandidate, baseSha: string, batchState: { tampered: boolean }): PreadmitCandidateResult {
   const headSha = normalizeHexSha(candidate.headSha);
   const result = makeBaseResult(options, candidate, baseSha, headSha ?? candidate.headSha);
   if (!headSha) {
-    result.detail = `candidate ${candidate.id} headSha must be a pinned 40-hex commit SHA, got ${JSON.stringify(candidate.headSha)}`;
+    result.detail = `candidate headSha must be a pinned 40-hex commit SHA, got ${JSON.stringify(candidate.headSha)}`;
     return result;
   }
-  const headCommit = gitRaw(options.repoRoot, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${headSha}^{commit}`]);
-  if (!headCommit.ok || normalizeHexSha(headCommit.out) !== headSha) {
-    result.detail = `candidate ${candidate.id} commit ${headSha} not found in repository`;
+  const verifyHead = gitRaw(options.repoRoot, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${headSha}^{commit}`]);
+  if (!verifyHead.ok || normalizeHexSha(verifyHead.out) !== headSha) {
+    result.detail = `candidate commit ${headSha} not found in ${options.repoRoot}`;
     return result;
   }
   if (applyMoveGuard(options, candidate, result, 'pre_verify', 'before merge-tree probe')) return result;
 
-  result.head_tree_sha = normalizeHexSha(gitRaw(options.repoRoot, ['rev-parse', `${headSha}^{tree}`]).out);
-  const mb = gitRaw(options.repoRoot, ['merge-base', baseSha, headSha]);
-  result.merge_base_sha = mb.ok ? normalizeHexSha(mb.out) : null;
-  const behind = gitRaw(options.repoRoot, ['rev-list', '--count', `${headSha}..${baseSha}`]);
-  const ahead = gitRaw(options.repoRoot, ['rev-list', '--count', `${baseSha}..${headSha}`]);
-  result.behind_count = behind.ok && /^\d+$/.test(behind.out) ? Number(behind.out) : null;
-  result.ahead_count = ahead.ok && /^\d+$/.test(ahead.out) ? Number(ahead.out) : null;
+  const headTreeRes = gitRaw(options.repoRoot, ['rev-parse', '--verify', '--quiet', `${headSha}^{tree}`]);
+  result.head_tree_sha = headTreeRes.ok ? normalizeHexSha(headTreeRes.out) : null;
+  const mbRes = gitRaw(options.repoRoot, ['merge-base', baseSha, headSha]);
+  result.merge_base_sha = mbRes.ok ? normalizeHexSha(mbRes.out) : null;
+  const countsRes = gitRaw(options.repoRoot, ['rev-list', '--left-right', '--count', `${baseSha}...${headSha}`]);
+  if (countsRes.ok) {
+    const [behindStr, aheadStr] = countsRes.out.trim().split(/\s+/);
+    const behind = Number(behindStr);
+    const ahead = Number(aheadStr);
+    if (Number.isInteger(behind) && Number.isInteger(ahead)) {
+      result.behind_count = behind;
+      result.ahead_count = ahead;
+    }
+  }
 
   const mt = gitRaw(options.repoRoot, ['merge-tree', '--write-tree', '--name-only', '--messages', '-z', baseSha, headSha]);
   const parsed = parseMergeTreeOutput(mt.status, mt.rawOut, mt.err);
   result.merged_tree_sha = parsed.mergedTreeSha;
 
+  if (parsed.unrelatedHistories && isShallowRepository(options.repoRoot)) {
+    result.merge_classification = 'error';
+    result.verdict = 'worktree_error';
+    result.route_to_owner = false;
+    result.detail = 'cannot evaluate merge-tree in a shallow clone (common ancestor outside fetch depth)';
+    return result;
+  }
   if (!parsed.ok && parsed.conflict) {
     result.merge_classification = 'semantic_conflict';
     result.verdict = 'semantic_conflict';
@@ -565,7 +462,7 @@ function evaluateCandidate(options: PreadmitOptions, candidate: PreadmitCandidat
     result.detail = `${result.behind_count ?? '?'} commit(s) behind base ${baseSha.slice(0, 12)}; clean merge-tree ${parsed.mergedTreeSha.slice(0, 12)} (unverified in detect mode)`;
     return result;
   }
-  return materializeAndVerify(options, candidate, result, candidate.verifyCommands ?? options.verifyCommands ?? []);
+  return materializeAndVerify(options, candidate, result, candidate.verifyCommands ?? options.verifyCommands ?? [], batchState);
 }
 
 function summarizeBatch(candidates: readonly PreadmitCandidateResult[]): PreadmitBatchSummary {
@@ -604,12 +501,46 @@ export function preadmitCandidates(options: PreadmitOptions): PreadmitBatchRepor
     const verifyBase = gitRaw(repoRoot, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${baseSha}^{commit}`]);
     if (!verifyBase.ok || normalizeHexSha(verifyBase.out) !== baseSha) throw new Error(`base commit ${baseSha} not found in ${repoRoot}`);
   } else if (normalizedOptions.baseRef) {
-    baseSha = resolver(repoRoot, normalizedOptions.baseRef);
+    baseSha = normalizeOptionalSha(resolver(repoRoot, normalizedOptions.baseRef));
     if (!baseSha) throw new Error(`baseRef ${JSON.stringify(normalizedOptions.baseRef)} does not resolve to a commit in ${repoRoot}`);
   } else {
     throw new Error('preadmitCandidates requires baseSha or baseRef');
   }
-  const results = normalizedOptions.candidates.map(candidate => evaluateCandidate(normalizedOptions, candidate, baseSha));
+
+  const batchState = { tampered: false };
+  const results: PreadmitCandidateResult[] = [];
+  for (const candidate of normalizedOptions.candidates) {
+    if (batchState.tampered) {
+      const skipped = makeBaseResult(normalizedOptions, candidate, baseSha, normalizeHexSha(candidate.headSha) ?? candidate.headSha);
+      skipped.verdict = 'worktree_error';
+      skipped.detail = 'skipped because an earlier verification tampered with guarded host checkout paths';
+      results.push(skipped);
+      continue;
+    }
+    results.push(evaluateCandidate(normalizedOptions, candidate, baseSha, batchState));
+  }
+
+  let movedBaseTo: string | null | undefined;
+  for (const c of results) {
+    if (c.verdict === 'base_moved') movedBaseTo = c.observed_base_sha;
+  }
+  if (!batchState.tampered && movedBaseTo === undefined && normalizedOptions.baseRef && results.some(c => c.admissible)) {
+    const finalBase = normalizeOptionalSha(resolver(repoRoot, normalizedOptions.baseRef));
+    if (finalBase !== baseSha) movedBaseTo = finalBase;
+  }
+  if (movedBaseTo !== undefined) {
+    for (const c of results) {
+      if (c.admissible) {
+        c.verdict = 'base_moved';
+        c.admissible = false;
+        c.route_to_owner = false;
+        c.owner_handoff = null;
+        c.observed_base_sha = movedBaseTo;
+        c.detail = `base moved during batch evaluation from ${baseSha.slice(0, 12)} to ${(movedBaseTo ?? 'missing').slice(0, 12)}`;
+      }
+    }
+  }
+
   const summary = summarizeBatch(results);
   return {
     schema_version: 1, mode, repo_root: repoRoot, base_ref: normalizedOptions.baseRef ?? null,
@@ -645,21 +576,30 @@ export function parseCandidateSpec(spec: string): PreadmitCandidate {
   return { id, headSha, headRef, owner, ...(prMatch ? { pr: Number(prMatch[1]) } : {}) };
 }
 
+function sanitizeReportField(value: string): string {
+  return value
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n')
+    .replace(/\0/g, '\\0')
+    .replace(/[\x01-\x1f\x7f]/g, ch => `\\x${ch.charCodeAt(0).toString(16).padStart(2, '0')}`);
+}
+
 /** Format a compact, deterministic plain-text report for operator or automation stdout. */
 export function formatPreadmitReport(report: PreadmitBatchReport): string {
+  const safeBaseRef = report.base_ref ? sanitizeReportField(report.base_ref) : null;
   const lines = [
-    `PREADMIT: mode=${report.mode} base=${report.base_sha.slice(0, 12)}${report.base_ref ? ` (${report.base_ref})` : ''} total=${report.summary.total} admissible=${report.summary.admissible} route_to_owner=${report.summary.route_to_owner}`,
+    `PREADMIT: mode=${report.mode} base=${report.base_sha.slice(0, 12)}${safeBaseRef ? ` (${safeBaseRef})` : ''} total=${report.summary.total} admissible=${report.summary.admissible} route_to_owner=${report.summary.route_to_owner}`,
   ];
   for (const c of report.candidates) {
     const parts = [
-      `CANDIDATE: id=${c.candidate_id}`, `verdict=${c.verdict}`, `class=${c.merge_classification}`,
+      `CANDIDATE: id=${sanitizeReportField(c.candidate_id)}`, `verdict=${c.verdict}`, `class=${c.merge_classification}`,
       `admissible=${c.admissible}`, `route_to_owner=${c.route_to_owner}`, `head=${c.head_sha.slice(0, 12)}`,
     ];
     if (c.behind_count !== null) parts.push(`behind=${c.behind_count}`);
     if (c.merged_tree_sha) parts.push(`merged_tree=${c.merged_tree_sha.slice(0, 12)}`);
-    if (c.conflicting_files.length) parts.push(`conflicts=${c.conflicting_files.join(',')}`);
+    if (c.conflicting_files.length) parts.push(`conflicts=${c.conflicting_files.map(sanitizeReportField).join(',')}`);
     lines.push(parts.join(' '));
-    if (c.detail) lines.push(`  detail: ${c.detail}`);
+    if (c.detail) lines.push(`  detail: ${sanitizeReportField(c.detail)}`);
   }
   return lines.join('\n') + '\n';
 }
