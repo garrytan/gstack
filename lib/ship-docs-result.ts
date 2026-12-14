@@ -159,6 +159,7 @@ export interface BroadLaunchRecord {
   reason: string;
   recorded_at: string;
   audit_id?: string;
+  unmatched?: true;
 }
 
 export interface VerifyLaunchRecord {
@@ -200,8 +201,8 @@ export function parseBroadCapState(raw: string): BroadAuditState {
     out.broad_completed = { audit_id: (b as any).audit_id, status: (b as any).status, recorded_at: (b as any).recorded_at, ...(rf ? { result_file: rf } : {}) };
   }
   if (rec.broad_launches !== undefined) {
-    if (!Array.isArray(rec.broad_launches) || rec.broad_launches.some(x => !x || typeof x !== 'object' || typeof (x as any).key !== 'string' || typeof (x as any).reason !== 'string' || typeof (x as any).recorded_at !== 'string')) return CORRUPT_BROAD_STATE;
-    out.broad_launches = rec.broad_launches.map((x: any) => ({ key: x.key, reason: x.reason, recorded_at: x.recorded_at, ...(typeof x.audit_id === 'string' ? { audit_id: x.audit_id } : {}) }));
+    if (!Array.isArray(rec.broad_launches) || rec.broad_launches.some(x => !x || typeof x !== 'object' || typeof (x as any).key !== 'string' || typeof (x as any).reason !== 'string' || typeof (x as any).recorded_at !== 'string' || ((x as any).unmatched !== undefined && (x as any).unmatched !== true))) return CORRUPT_BROAD_STATE;
+    out.broad_launches = rec.broad_launches.map((x: any) => ({ key: x.key, reason: x.reason, recorded_at: x.recorded_at, ...(typeof x.audit_id === 'string' ? { audit_id: x.audit_id } : {}), ...(x.unmatched === true ? { unmatched: true as const } : {}) }));
   }
   if (rec.verify_launches !== undefined) {
     if (!Array.isArray(rec.verify_launches) || rec.verify_launches.some(x => !x || typeof x !== 'object' || typeof (x as any).audit_id !== 'string' || typeof (x as any).verify_of !== 'string' || typeof (x as any).recorded_at !== 'string')) return CORRUPT_BROAD_STATE;
@@ -271,20 +272,22 @@ export function withBroadLaunch(cur: BroadAuditState | null, key: string, reason
       if (prev.key !== key) continue;
       if (prev.reason === 'ATTEMPT_COUNTED') {
         if (prev.audit_id === undefined || prev.audit_id === auditId) {
-          existing[i] = { ...prev, reason, ...(auditId ? { audit_id: auditId } : {}) };
+          existing[i] = { key: prev.key, reason, recorded_at: prev.recorded_at, ...(auditId ? { audit_id: auditId } : {}) };
           return { state: { ...base, broad_launches: existing }, count: existing.length, added: false };
         }
-        // Child JSON carried a wrong audit_id during attempt: collapse ONLY this audit's own earlier SNAPSHOT_PREPARE (p < i).
-        if (auditId && cur?.refunded_audit_id !== auditId) {
-          let prepIdx = -1;
-          for (let p = i - 1; p >= 0; p--) {
-            if (existing[p]!.reason === 'SNAPSHOT_PREPARE' && existing[p]!.audit_id === auditId) { prepIdx = p; break; }
+        // Only an unmatched ATTEMPT_COUNTED entry (pushed fresh because attempt saw a wrong child audit_id) can
+        // be relabeled to auditId here; bound SNAPSHOT_PREPARE slots from another audit are never collapsed together.
+        if (prev.unmatched === true) {
+          existing[i] = { key: prev.key, reason, recorded_at: prev.recorded_at, ...(auditId ? { audit_id: auditId } : {}) };
+          if (auditId && !cur?.refunded_audit_id) {
+            for (let p = i - 1; p >= 0; p--) {
+              if (existing[p]!.reason === 'SNAPSHOT_PREPARE' && existing[p]!.audit_id === auditId) {
+                existing.splice(p, 1);
+                break;
+              }
+            }
           }
-          if (prepIdx >= 0) {
-            existing[i] = { ...prev, reason, audit_id: auditId };
-            existing.splice(prepIdx, 1);
-            return { state: { ...base, broad_launches: existing }, count: existing.length, added: false };
-          }
+          return { state: { ...base, broad_launches: existing }, count: existing.length, added: false };
         }
         continue;
       }
@@ -310,18 +313,18 @@ export function withBroadLaunch(cur: BroadAuditState | null, key: string, reason
     for (let i = existing.length - 1; i >= 0; i--) {
       if (existing[i]!.reason === 'SNAPSHOT_PREPARE' && existing[i]!.audit_id === auditId) {
         const prev = existing[i]!;
-        existing[i] = { ...prev, key, reason, audit_id: auditId };
+        existing[i] = { key, reason, recorded_at: prev.recorded_at, audit_id: auditId };
         return { state: { ...base, broad_launches: existing }, count: existing.length, added: false };
       }
     }
   } else if (!cur?.refunded_audit_id && existing.length > 0 && existing[existing.length - 1]!.reason === 'SNAPSHOT_PREPARE') {
     const idx = existing.length - 1;
     const prev = existing[idx]!;
-    existing[idx] = { ...prev, key, reason };
+    existing[idx] = { key, reason, recorded_at: prev.recorded_at, ...(prev.audit_id ? { audit_id: prev.audit_id } : {}) };
     return { state: { ...base, broad_launches: existing }, count: existing.length, added: false };
   }
 
-  existing.push({ key, reason, recorded_at: now, ...(auditId ? { audit_id: auditId } : {}) });
+  existing.push({ key, reason, recorded_at: now, ...(auditId ? { audit_id: auditId } : {}), unmatched: true });
   return { state: { ...base, broad_launches: existing }, count: existing.length, added: true };
 }
 

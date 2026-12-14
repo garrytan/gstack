@@ -19,7 +19,7 @@ import { classifyDiff, depthOfCommitInput } from '../lib/review-depth';
 import { AGENT_SKILL_PROMPT_PATH, FINANCIAL_WORDS, isMoneyPath, matchRisk, NON_BILLING_REVIEW_FILES, NON_MONEY_LEDGER_QUALIFIERS, RISK_RULES } from '../lib/review-risk';
 import { TARGETED_RULES, targetedClasses, type TargetedInput } from '../lib/review-targeted';
 import { ruledCarries, targetedDelta } from '../lib/review-targeted-delta';
-import { admitBroadAudit, DOCS_BROAD_AUDIT_CAP, DOCS_BROAD_FAILURE_CAP, DOCS_VERIFY_CAP, docsVerifyPrompt, parseDocsResultFile, withBroadLaunch, withVerifyLaunch, type BroadAuditState, type DocsResult } from '../lib/ship-docs-result';
+import { admitBroadAudit, DOCS_BROAD_AUDIT_CAP, DOCS_BROAD_FAILURE_CAP, DOCS_VERIFY_CAP, docsVerifyPrompt, parseDocsResultFile, withBroadLaunch, withoutPendingBroadPrepare, withVerifyLaunch, type BroadAuditState, type DocsResult } from '../lib/ship-docs-result';
 import { docsChangeSince, parseReviewTargeted, plainDocsSince, ruledEditsSince, targetedClassesSince } from '../lib/ship-receipt-depth';
 import { checkoutTree } from '../lib/review-brief';
 import { EXIT } from '../lib/headless-artifacts';
@@ -242,6 +242,26 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
     }
     expect(reuseState?.broad_launches).toHaveLength(2);
     expect(admitBroadAudit(reuseState, 'broad').allowed).toBe(false);
+
+    // 2c. Provenance guard (Subagent 7): bound SNAPSHOT_PREPARE slots never collapse across audits; post-refund wrong audit_id never double-counts or steals prior timed-out slot
+    let p2 = withBroadLaunch(withBroadLaunch(null, 'p:a1', 'SNAPSHOT_PREPARE', 'a1').state, 'p:a2', 'SNAPSHOT_PREPARE', 'a2').state;
+    p2 = withBroadLaunch(p2, '/o:1', 'ATTEMPT_COUNTED', 'a2').state;
+    p2 = withBroadLaunch(p2, '/o:1', 'DOCS_RESULT_INVALID', 'a1').state;
+    expect(p2.broad_launches).toHaveLength(2);
+    expect(admitBroadAudit(p2, 'broad').allowed).toBe(false);
+
+    let rWrong = withoutPendingBroadPrepare(withBroadLaunch(null, 'p:a1', 'SNAPSHOT_PREPARE', 'a1').state).state;
+    rWrong = withBroadLaunch(rWrong, '/o:2', 'ATTEMPT_COUNTED', 'wrong').state;
+    rWrong = withBroadLaunch(rWrong, '/o:2', 'DOCS_RESULT_INVALID', 'a1').state;
+    expect(rWrong.broad_launches).toHaveLength(1);
+    expect(admitBroadAudit(rWrong, 'broad').allowed).toBe(true);
+
+    let rTimed = withBroadLaunch(withBroadLaunch(null, 'p:y', 'SNAPSHOT_PREPARE', 'y').state, 'p:x', 'SNAPSHOT_PREPARE', 'x').state;
+    rTimed = withoutPendingBroadPrepare(rTimed).state;
+    rTimed = withBroadLaunch(rTimed, '/o:3', 'ATTEMPT_COUNTED', 'wrong').state;
+    rTimed = withBroadLaunch(rTimed, '/o:3', 'DOCS_RESULT_INVALID', 'y').state;
+    expect(rTimed.broad_launches).toHaveLength(2);
+    expect(admitBroadAudit(rTimed, 'broad').allowed).toBe(false);
 
     // 3. Timed-out launch Y + install-refusal-refunded launch X relaunched without snapshot cannot steal Y's prepare slot (Round 5)
     const slotCap = path.join(toRepo.root, 'slot-cap.json');
