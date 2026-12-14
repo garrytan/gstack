@@ -1204,8 +1204,11 @@ and `train build --prs <list without it>` drops a PR at any step.
 ## `release_gate`: one full gate on main every 8 hours
 
 Trains gate each batch of PRs, and the main backstop gates every push. The
-release gate replaces the backstop with one full paid gate on main's head at
-most every `cadence_hours`, and only when main moved since the last gate. It
+release gate replaces the backstop with one full paid gate at most every
+`cadence_hours` — pinned to the newest verified release-stamp commit in
+`(max(last_green, stable), main]` when `changelog_fragments` is configured
+(skipping fail-closed when none exists), or on main's head when main moved and
+`changelog_fragments` is absent. It
 feeds the stable release (docs/releases.md) and never writes `stable` itself:
 `crew/scripts/release-cut.ts` stays the only writer, with its floors (72 hours, 24
 for an important change) and its security and regression exceptions unchanged.
@@ -1305,8 +1308,10 @@ policy read, so no paid work starts and nothing is written. With the block it ru
 gated, the same as a successful `main-backstop` check run. A RED record
 with no GREEN record on a later commit that contains it holds every cut, like a
 queue freeze: the `REFUSED` line names the red sha and cases. Land the revert
-or the fix-forward, then gate again with `gstack-release-gate run
---ignore-cadence` (or dispatch the workflow). Nothing else clears a hold.
+or the fix-forward (and under `changelog_fragments`, stamp and land a release
+PR with `gstack-release-stamp open` first so an eligible stamp commit exists),
+then gate again with `gstack-release-gate run --ignore-cadence` (or dispatch
+the workflow). Nothing else clears a hold.
 
 **The per-push backstop stands down.** `evals-main-backstop.yml` keeps its
 push trigger. While the block is set, its policy step reports `train=false`,
@@ -3592,8 +3597,9 @@ trains. Once main's policy declares [`release_gate`](#release-gate) the
 backstop stands down and writes no freeze, so `land --pin` prints a
 `FREEZE: warn only:` line for a backstop freeze left from before and lands;
 a train's freeze still refuses. `release-cut` keeps refusing on that freeze
-until a green release gate sits on a commit that contains its main
-(`gstack-release-gate run --ignore-cadence` runs one now). Otherwise the repair goes through land:
+until a green release gate sits on a commit that contains its main (under
+`changelog_fragments`, stamp and land a release PR first, then
+`gstack-release-gate run --ignore-cadence` runs one now). Otherwise the repair goes through land:
 
 1. `gstack-ship-queue land --pr <n> --pin <sha> --repair` admits exactly one PR.
    It runs every check in the table above. Then, under the land lock and after
