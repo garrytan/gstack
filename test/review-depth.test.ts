@@ -404,6 +404,81 @@ describe('scanNumbers', () => {
     ['the smallest two-sided p with 16 clusters is 2 x 0.5^6 = 0.031'],
     ['the miss split is 10/52'], ['p falls to 3.05e-5'], ['median 1.4 passes per PR'], ['Hot-memory hits: 10 of 62'],
   ])('a bare numeric claim counts: %s', line => expect(scanNumbers({ 'docs/comparing-runs.md': [line] }).publishes).toBe(true));
+
+  // Value: protects=plain prose edits around unchanged numbers within a diff change block do not fire false numeric claims,
+  //   while modified, duplicated, added, unit/keyword/sign-changed, cross-hunk-moved, or ++-prefixed claims still fail closed;
+  //   fails_when=unchanged numbers cancel across hunks, partial regex matches hide digit edits ($42->$49, =10->=15, p50->p99),
+  //   or missing/mismatched blocks drop raw added claims; seam=scanNumbers(added, blocks)
+  test('per-block multiset subtraction cancels unchanged numbers in the same block while failing closed on any net-new or modified claim', () => {
+    const file = 'STYLE.md';
+    // Exact plain-prose bullet edits leaving 8/12 and (1.4 s) byte-for-byte unchanged cancel cleanly.
+    const unchangedBlocks = [
+      {
+        removed: ['- Status pill shows `8/12 EARS ON` while waiting for setup.'],
+        added: ['- Status badge displays `8/12 EARS ON` during idle monitoring.'],
+      },
+      {
+        removed: ['- Transition eases out gently (1.4 s) before settling.'],
+        added: ['- Transition eases out smoothly (1.4 s) once settled.'],
+      },
+    ];
+    const unchangedAdded = unchangedBlocks.flatMap(b => b.added);
+    expect(scanNumbers({ [file]: unchangedAdded }, { [file]: unchangedBlocks })).toEqual({ publishes: false, claims: 0, fingerprint: 'none' });
+    // Single-argument scanNumbers keeps exact backward-compatible raw added-line behavior.
+    expect(scanNumbers({ [file]: unchangedAdded })).toMatchObject({ publishes: true, claims: 2 });
+
+    // Reflowing one bullet into two lines within the same change block keeps unchanged numbers plain.
+    const wrapped = [{
+      removed: ['- Transition eases out gently (1.4 s) and shows `8/12 EARS ON`.'],
+      added: ['- Transition eases out smoothly (1.4 s)', '  and displays `8/12 EARS ON` when idle.'],
+    }];
+    expect(scanNumbers({ [file]: wrapped[0]!.added }, { [file]: wrapped }).publishes).toBe(false);
+
+    // Every subtle numeric, operator, sign, unit, exponent, identifier, or claim-keyword mutation MUST still count as a claim.
+    const mutatedCases: Array<[string, string, string]> = [
+      ['modified duration', '- Transition eases (1.4 s).', '- Transition eases (2.4 s).'],
+      ['modified ratio', '- Pill shows `8/12 EARS ON`.', '- Pill shows `9/12 EARS ON`.'],
+      ['added second number', '- Transition eases (1.4 s).', '- Transition eases (1.4 s) after (3.0 s).'],
+      ['duplicated same number', '- Transition eases (1.4 s).', '- Transition eases (1.4 s) then settles in (1.4 s).'],
+      ['changed unit s->ms', '- Transition eases (1.4 s).', '- Transition eases (1.4 ms).'],
+      ['changed unit GB->TB', '- Buffer cap is 1.4 GB.', '- Buffer cap is 1.4 TB.'],
+      ['changed currency second digit', '- Costs $42 per run.', '- Costs $49 per run.'],
+      ['changed currency cents', '- Costs $4.20 per run.', '- Costs $4.50 per run.'],
+      ['changed comparison second digit', '- Sample size n = 10.', '- Sample size n = 15.'],
+      ['changed comparison operator', '- Threshold p < 0.05.', '- Threshold p <= 0.05.'],
+      ['changed scientific exponent', '- Value p falls to 3.05e-5.', '- Value p falls to 3.05e-9.'],
+      ['changed percentile identifier', '- Latency p50 is 4.7 s.', '- Latency p99 is 4.7 s.'],
+      ['changed bare integer in keyword claim', '- Hot-memory hits: 10 of 62.', '- Hot-memory hits: 10 of 99.'],
+      ['changed direction keyword', '- Parser runs 3x slower.', '- Parser runs 3x faster.'],
+      ['changed statistic keyword', '- Median latency is 1.4 s.', '- Mean latency is 1.4 s.'],
+      ['changed sign', '- Delta is -1.4 s.', '- Delta is +1.4 s.'],
+    ];
+    for (const [label, removedLine, addedLine] of mutatedCases) {
+      const res = scanNumbers({ [file]: [addedLine] }, { [file]: [{ removed: [removedLine], added: [addedLine] }] });
+      expect(res.publishes, label).toBe(true);
+      expect(res.claims, label).toBe(1);
+    }
+
+    // Moving an unchanged number across separate change blocks MUST still count as a claim.
+    const movedBlocks = [
+      { removed: ['- Old latency (1.4 s).'], added: [] },
+      { removed: [], added: ['- New latency (1.4 s).'] },
+    ];
+    expect(scanNumbers({ [file]: ['- New latency (1.4 s).'] }, { [file]: movedBlocks })).toMatchObject({ publishes: true, claims: 1 });
+
+    // Adding a ++-prefixed numeric claim line counts.
+    expect(scanNumbers({ [file]: ['++99% faster'] }, { [file]: [{ removed: [], added: ['++99% faster'] }] })).toMatchObject({ publishes: true, claims: 1 });
+
+    // Missing or mismatched blocks fail closed to raw added-line scanning.
+    expect(scanNumbers({ [file]: ['(1.4 s)'] }, {})).toMatchObject({ publishes: true, claims: 1 });
+    expect(scanNumbers({ [file]: ['(1.4 s)', '(2.4 s)'] }, { [file]: [{ removed: ['(1.4 s)'], added: ['(1.4 s)'] }] })).toMatchObject({ publishes: true, claims: 2 });
+
+    // Linear-time safety on 100k-char hostile inputs.
+    const hostiles = ['a'.repeat(100_000) + ' 1.4 s', '1,'.repeat(50_000) + ' 1.4 s', '='.repeat(100_000) + ' 1.4 s'];
+    const t0 = performance.now();
+    for (const h of hostiles) expect(scanNumbers({ [file]: [h] }, { [file]: [{ removed: [h], added: [h] }] }).publishes).toBe(false);
+    expect(performance.now() - t0).toBeLessThan(1_000);
+  });
 });
 
 describe('planReview', () => {

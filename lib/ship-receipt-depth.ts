@@ -660,8 +660,9 @@ function classifyDocsSlice(c: ReturnType<typeof collectCommit>, paths: readonly 
   if (!paths.every(p => classifyPath(p, c.root) === 'docs') || c.perPath.some(p => p.binary && paths.includes(p.path))) return 'code';
   if (paths.some(p => isMoneyPath(p))) return 'claim';
   const added = Object.fromEntries(paths.map(p => [p, c.added?.[p] ?? []])), removed = Object.fromEntries(paths.map(p => [p, c.removed?.[p] ?? []]));
+  const blocks = c.blocks ? Object.fromEntries(paths.flatMap(p => (c.blocks[p] ? [[p, c.blocks[p]!]] : []))) : undefined;
   if (paths.flatMap(p => [...added[p]!, ...removed[p]!]).some(lineHasDocsClaim)) return 'claim';
-  return platformFits('docs', paths, 0, scanNumbers(added)) && matchRisk({ codePaths: paths, added, removed, scopeAuth: true }).size === 0 ? 'plain' : 'claim';
+  return platformFits('docs', paths, 0, scanNumbers(added, blocks)) && matchRisk({ codePaths: paths, added, removed, scopeAuth: true }).size === 0 ? 'plain' : 'claim';
 }
 /** Classify the PR's own change since `from` (release stamps aside) as `plain` docs, docs `claim`, or `code` (null when unreadable). */
 export interface DocsChange { verdict: 'plain' | 'claim' | 'code'; stamps: readonly string[]; paths: readonly string[] }

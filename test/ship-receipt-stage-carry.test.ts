@@ -21,6 +21,7 @@ import { EXIT } from '../lib/headless-artifacts';
 import { checkoutTree } from '../lib/review-brief';
 import { readManifest } from '../lib/review-pass';
 import { checkStageTreeCarry } from '../lib/review-stage-carry';
+import { docsChangeSince } from '../lib/ship-receipt-depth';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -722,4 +723,187 @@ describe('post-review stage-tree carry: strict fail-closed negative controls', (
     });
     expect(badBase).toEqual({ ok: false, reason: 'base_unreadable' });
   }, 60_000);
+});
+
+describe('post-review stage-tree carry: unchanged pre-existing numeric claims and ++-prefixed diff lines', () => {
+  function styleDocLines(): string[] {
+    return Array.from({ length: 260 }, (_, idx) => {
+      if (idx === 9) return '- Startup settle window: (1.4 s) baseline.';
+      if (idx === 99) return '- Status pill shows `8/12 EARS ON` while waiting for setup.';
+      if (idx === 151) return '- Transition eases out gently (1.4 s) before settling.';
+      return `- Guidance note line ${idx + 1}.`;
+    });
+  }
+
+  test('Positive 1: plain prose edits on pre-existing bullets leaving `8/12 EARS ON` and (1.4 s) unchanged carry through docsChangeSince, checkStageTreeCarry, review-scope summary, and ship-receipt write/verify', () => {
+    const baseLines = styleDocLines();
+    const fx = createReviewedFixture({
+      baseFiles: { 'STYLE.md': baseLines.join('\n') + '\n' },
+    });
+
+    const edited = [...baseLines];
+    edited[99] = '- Status badge displays `8/12 EARS ON` during idle monitoring.';
+    edited[151] = '- Transition eases out smoothly (1.4 s) once settled.';
+    fs.writeFileSync(path.join(fx.dir, 'STYLE.md'), edited.join('\n') + '\n');
+    sh(fx.dir, fx.env, 'git add STYLE.md && git commit -qm "docs: clarify style bullets without changing numbers"');
+    const head2 = sh(fx.dir, fx.env, 'git rev-parse HEAD');
+    const tree2 = checkoutTree(fx.dir)!;
+
+    expect(docsChangeSince(fx.dir, fx.head1, head2, 'main')).toEqual({
+      verdict: 'plain',
+      stamps: [],
+      paths: ['STYLE.md'],
+    });
+    expect(checkStageTreeCarry({
+      workdir: fx.dir,
+      base: 'main',
+      head: head2,
+      recordedTree: fx.tree1,
+      expectedTree: tree2,
+      workdirClean: true,
+    })).toEqual({
+      ok: true,
+      mode: 'plain_docs',
+      fromCommit: fx.head1,
+      docsPaths: ['STYLE.md'],
+      carriedPaths: [],
+    });
+
+    writeAndVerifyPass(fx, head2, 'pos-unchanged-numbers', 'plain_docs');
+  }, 60_000);
+
+  test('Negative 1-3: modified number, newly added or duplicated number, and cross-hunk moved number fail closed with docs_claim_changed and STAGE_RESUME_STALE_TREE', () => {
+    const baseLines = styleDocLines();
+    const fx = createReviewedFixture({
+      baseFiles: { 'STYLE.md': baseLines.join('\n') + '\n' },
+    });
+
+    const cases: Array<{ name: string; fullMatrix?: boolean; edit: (lines: string[]) => void }> = [
+      {
+        name: 'neg1-modified-duration',
+        fullMatrix: true,
+        edit: lines => { lines[151] = '- Transition eases out gently (2.4 s) before settling.'; },
+      },
+      {
+        name: 'neg1-modified-ratio',
+        edit: lines => { lines[99] = '- Status pill shows `9/12 EARS ON` while waiting for setup.'; },
+      },
+      {
+        name: 'neg2-added-new-number-on-bullet',
+        edit: lines => { lines[151] = '- Transition eases out gently (1.4 s) after (3.0 s) warmup.'; },
+      },
+      {
+        name: 'neg2-duplicated-same-number',
+        fullMatrix: true,
+        edit: lines => { lines[151] = '- Transition eases (1.4 s) and settles in (1.4 s).'; },
+      },
+      {
+        name: 'neg2-new-line-with-number',
+        edit: lines => { lines.push('- Added latency target (3.0 s).'); },
+      },
+      {
+        name: 'neg3-moved-number-across-hunks',
+        fullMatrix: true,
+        edit: lines => {
+          lines[9] = '- Startup settle window: baseline.';
+          lines[249] = '- Guidance note line 250 with (1.4 s) target.';
+        },
+      },
+    ];
+
+    for (const c of cases) {
+      sh(fx.dir, fx.env, `git reset --hard -q ${fx.head1} && git clean -fdq`);
+      const next = [...baseLines];
+      c.edit(next);
+      fs.writeFileSync(path.join(fx.dir, 'STYLE.md'), next.join('\n') + '\n');
+      sh(fx.dir, fx.env, `git add STYLE.md && git commit -qm ${JSON.stringify('docs: ' + c.name)}`);
+      const headNow = sh(fx.dir, fx.env, 'git rev-parse HEAD');
+      const treeNow = checkoutTree(fx.dir)!;
+
+      expect(docsChangeSince(fx.dir, fx.head1, headNow, 'main')?.verdict, c.name).toBe('claim');
+      expect(checkStageTreeCarry({
+        workdir: fx.dir,
+        base: 'main',
+        head: headNow,
+        recordedTree: fx.tree1,
+        expectedTree: treeNow,
+        workdirClean: true,
+      }), c.name).toEqual({ ok: false, reason: 'docs_claim_changed' });
+
+      if (c.fullMatrix) {
+        assertAllRefuseStale(fx, headNow, c.name);
+      }
+    }
+  }, 90_000);
+
+  test('Negative 4: ++-prefixed added doc lines (numeric claims, fenced blocks, and credential commands) are inspected inside hunks rather than skipped as +++ headers', () => {
+    const fx = createReviewedFixture();
+
+    const refusalCases: Array<{ name: string; fullMatrix?: boolean; append: string; expectDocsVerdict: 'claim' | 'plain' }> = [
+      {
+        name: 'neg4-pp-numeric-claim',
+        fullMatrix: true,
+        append: '++99% faster in steady state.\n',
+        expectDocsVerdict: 'claim',
+      },
+      {
+        name: 'neg4-ppp-fenced-numeric-claim',
+        append: '+++divider\n```txt\n++48% throughput gain\n```\n',
+        expectDocsVerdict: 'claim',
+      },
+      {
+        name: 'neg4-pp-secret-mcp-get',
+        fullMatrix: true,
+        append: '++mcp get tool-name\n',
+        expectDocsVerdict: 'plain',
+      },
+      {
+        name: 'neg4-pp-secret-config-show',
+        append: '++config show profile\n',
+        expectDocsVerdict: 'plain',
+      },
+      {
+        name: 'neg4-pp-secret-auth-header',
+        append: '++curl -H "Authorization: Bearer exampletoken123456"\n',
+        expectDocsVerdict: 'claim',
+      },
+    ];
+
+    for (const c of refusalCases) {
+      sh(fx.dir, fx.env, `git reset --hard -q ${fx.head1} && git clean -fdq`);
+      fs.appendFileSync(path.join(fx.dir, 'docs/guide.md'), c.append);
+      sh(fx.dir, fx.env, `git add docs/guide.md && git commit -qm ${JSON.stringify('docs: ' + c.name)}`);
+      const headNow = sh(fx.dir, fx.env, 'git rev-parse HEAD');
+      const treeNow = checkoutTree(fx.dir)!;
+
+      expect(docsChangeSince(fx.dir, fx.head1, headNow, 'main')?.verdict, c.name).toBe(c.expectDocsVerdict);
+      expect(checkStageTreeCarry({
+        workdir: fx.dir,
+        base: 'main',
+        head: headNow,
+        recordedTree: fx.tree1,
+        expectedTree: treeNow,
+        workdirClean: true,
+      }), c.name).toEqual({ ok: false, reason: 'docs_claim_changed' });
+
+      if (c.fullMatrix) {
+        assertAllRefuseStale(fx, headNow, c.name);
+      }
+    }
+
+    // Clean control: a plain +++divider line with no claim or secret still carries as plain_docs.
+    sh(fx.dir, fx.env, `git reset --hard -q ${fx.head1} && git clean -fdq`);
+    fs.appendFileSync(path.join(fx.dir, 'docs/guide.md'), '+++divider\n++plain prose note\n');
+    sh(fx.dir, fx.env, 'git add docs/guide.md && git commit -qm "docs: plain plus-prefixed lines"');
+    const cleanHead = sh(fx.dir, fx.env, 'git rev-parse HEAD');
+    const cleanTree = checkoutTree(fx.dir)!;
+    expect(checkStageTreeCarry({
+      workdir: fx.dir,
+      base: 'main',
+      head: cleanHead,
+      recordedTree: fx.tree1,
+      expectedTree: cleanTree,
+      workdirClean: true,
+    })).toMatchObject({ ok: true, mode: 'plain_docs' });
+  }, 90_000);
 });

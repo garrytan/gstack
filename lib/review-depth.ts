@@ -356,15 +356,75 @@ const CLAIM = new RegExp([
 ].join('|'), 'i');
 /** Not claims: dates, versions, issue numbers, step numbers. Stripped before the scan. */
 const NOT_CLAIM = /\b\d{4}-\d{2}-\d{2}\b|\bv?\d+(?:\.\d+){2,}\b|#\d+\b|\b(?:step|phase|pass|rule|item|round)\s+\d+(?:\.\d+)?\b/gi;
+const CLAIM_UNIT = String.raw`ms|s|seconds?|minutes?|hours?|days?|tokens?|credits?|[kKmM]tok|[kKmMgGtT]i?[bB]|bytes?|[kKmMgG]?Hz|fps|px|USD|EUR|GBP`;
+/** Complete numeric-claim tokens on a line matching CLAIM (after NOT_CLAIM stripping), longest/most-specific first. */
+const CLAIM_TOKEN = new RegExp([
+  String.raw`(?<![\w.])[+\-\u2212]?[$€£]\s?[-\u2212]?\d+(?:,\d+)*(?:\.\d+)?(?:[kKmMbB]\b)?`,
+  String.raw`(?:<=|>=|!=|[=≈<>≤≥])\s*[-\u2212]?\d+(?:,\d+)*(?:\.\d+)?(?:e[+-]?\d+)?(?:\s*\/\s*\d+(?:,\d+)*)?(?:\s?%|\s?(?:x|${CLAIM_UNIT})\b)?`,
+  String.raw`(?<![\w.])[+\-\u2212]?\d+(?:\.\d+)?e[+-]?\d+\b`,
+  String.raw`\b\d+(?:\s*\/\s*\d+)+\b`,
+  String.raw`(?<![\w.])[+\-\u2212]?\d+(?:\.\d+)?\s?%`,
+  String.raw`(?<![\w.])[+\-\u2212]?\d+(?:\.\d+)?\s?(?:${CLAIM_UNIT})\b`,
+  String.raw`(?<![\w.])[+\-\u2212]?\d+(?:\.\d+)?\s?x\b`,
+  String.raw`(?<![\w.])[+\-\u2212]?\d+\.\d+(?:[a-zA-Z]+)?(?![\d.])`,
+  String.raw`(?<![\w.])[+\-\u2212]?[a-zA-Z_]*\d[a-zA-Z0-9_]*(?:[.,]\d[a-zA-Z0-9_]*)*|\.\d+`,
+].join('|'), 'gi');
+const CLAIM_KEYWORD = /\b(?:p|n|median|mean|average|rate|score|accuracy|recall|precision|speedup|faster|slower|cheaper|cost|hits?|misses)\b/gi;
+/** One contiguous `-` / `+` change block within a unified diff hunk (lib/review-collect.ts). */
+export interface DiffBlock { readonly added: readonly string[]; readonly removed: readonly string[] }
 export interface NumbersResult { publishes: boolean; claims: number; fingerprint: string }
 
 /** Where a number is published: prose and data files. Code and test source are not publications. */
 const PUBLISHED = /\.(md|mdx|markdown|rst|txt|adoc|json|csv|tsv)$/i;
 
-/** Added lines (path → lines) → whether the diff publishes numeric claims in prose or data files, and a fingerprint of those claims and their files. */
-export function scanNumbers(added: Record<string, readonly string[]>): NumbersResult {
+function extractClaimTokens(line: string): string[] {
+  const stripped = line.replace(NOT_CLAIM, ' ');
+  if (!CLAIM.test(stripped)) return [];
+  const out: string[] = [];
+  for (const m of stripped.matchAll(CLAIM_TOKEN)) out.push(`num:${m[0]}`);
+  for (const m of stripped.matchAll(CLAIM_KEYWORD)) out.push(`kw:${m[0].toLowerCase()}`);
+  if (!out.length) out.push(`line:${stripped.trim()}`);
+  return out;
+}
+
+/**
+ * Added lines (path → lines) → whether the diff publishes numeric claims in prose or data files, and a fingerprint of
+ * those claims and their files. When per-hunk change `blocks` are supplied, occurrences of each matched numeric-claim
+ * token present in a block's `-` lines are subtracted as a multiset from that block's `+` lines so plain prose edits
+ * around unchanged numbers stay plain while new, modified, duplicated, or cross-hunk-moved numeric claims still count.
+ * Missing or mismatched `blocks` entries fail closed to scanning raw `added`.
+ */
+export function scanNumbers(added: Record<string, readonly string[]>, blocks?: Record<string, readonly DiffBlock[]>): NumbersResult {
   const hits: string[] = [];
-  for (const p of Object.keys(added).filter(f => PUBLISHED.test(f)).sort()) for (const line of added[p] ?? []) if (CLAIM.test(line.replace(NOT_CLAIM, ' '))) hits.push(`${p}\t${line.trim()}`);
+  const paths = blocks
+    ? [...new Set([...Object.keys(added), ...Object.keys(blocks)])].filter(f => PUBLISHED.test(f)).sort()
+    : Object.keys(added).filter(f => PUBLISHED.test(f)).sort();
+  for (const p of paths) {
+    const addedLines = added[p] ?? [];
+    const fileBlocks = blocks?.[p];
+    const blocksMatch = !!fileBlocks && (addedLines.length === 0 || fileBlocks.reduce((n, b) => n + b.added.length, 0) === addedLines.length);
+    if (!blocksMatch) {
+      for (const line of addedLines) if (CLAIM.test(line.replace(NOT_CLAIM, ' '))) hits.push(`${p}\t${line.trim()}`);
+      continue;
+    }
+    for (const block of fileBlocks) {
+      const removedCounts = new Map<string, number>();
+      for (const line of block.removed) {
+        for (const tok of extractClaimTokens(line)) removedCounts.set(tok, (removedCounts.get(tok) ?? 0) + 1);
+      }
+      for (const line of block.added) {
+        const toks = extractClaimTokens(line);
+        if (!toks.length) continue;
+        let netNew = false;
+        for (const tok of toks) {
+          const left = removedCounts.get(tok) ?? 0;
+          if (left > 0) removedCounts.set(tok, left - 1);
+          else netNew = true;
+        }
+        if (netNew) hits.push(`${p}\t${line.trim()}`);
+      }
+    }
+  }
   const fingerprint = hits.length ? createHash('sha256').update(hits.join('\n')).digest('hex').slice(0, 16) : 'none';
   return { publishes: hits.length > 0, claims: hits.length, fingerprint };
 }
