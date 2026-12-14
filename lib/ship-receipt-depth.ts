@@ -649,9 +649,10 @@ export function targetedClassesSince(root: string, from: string, head: string, b
   return t.errors.length ? null : t.classes;
 }
 
-const CURRENCY_CLAIM = /(?:[$€£¥₩₹]\s*[-+\u2212]?(?:\d|\.\d)|\d\s*[$€£¥₩₹]|(?:\d|\.\d)\s*(?:USD|EUR|GBP|CAD|AUD|JPY|CHF|BTC|ETH)\b)/i;
+const CURRENCY_SYMBOL_RE = /(?:[€£¥₩₹¢]|\$(?![A-Za-z_{]))/;
+const hasCurrencyClaim = (line: string): boolean => CURRENCY_SYMBOL_RE.test(line) && /\d/.test(line);
 function lineHasDocsClaim(line: string): boolean {
-  if (PAID_MONEY_LINE.some(r => r.test(line)) || usdMoney(line) || CURRENCY_CLAIM.test(line)) return true;
+  if (PAID_MONEY_LINE.some(r => r.test(line)) || usdMoney(line) || hasCurrencyClaim(line)) return true;
   const words = tokens(line);
   if (words.some(t => DOCS_CLAIM_WORDS.has(t) || AUTH_PATH_PREFIXES.some(a => t.startsWith(a)))) return true;
   return words.some((w, i) => (w === 'ledger' || w === 'ledgers') && (i === 0 || !(NON_MONEY_LEDGER_QUALIFIERS as readonly string[]).includes(words[i - 1]!)));
@@ -792,7 +793,7 @@ function baseMergedChangelogCommit(root: string, rel: string, baseSha: string, f
   } finally { fs.rmSync(index, { force: true }); }
 }
 /** Words that make a docs line a money, security, secret or auth claim for plainDocsSince (bare `ledger` is handled separately so non-billing review/size/branch ledgers stay plain when no other claim word is present). */
-const DOCS_CLAIM_WORDS = new Set([...MONEY_PATH_TOKENS.filter(w => w !== 'ledger'), ...AUTH_PATH_TOKENS, 'cap', 'caps', 'capped', 'usd', 'dollar', 'dollars', 'paid', 'pay', 'payment', 'payments', 'refund', 'refunds',
+const DOCS_CLAIM_WORDS = new Set([...MONEY_PATH_TOKENS.filter(w => w !== 'ledger'), ...AUTH_PATH_TOKENS, 'cap', 'caps', 'capped', 'usd', 'eur', 'gbp', 'cad', 'aud', 'jpy', 'chf', 'cny', 'inr', 'krw', 'brl', 'mxn', 'sek', 'nok', 'dkk', 'pln', 'sgd', 'hkd', 'nzd', 'zar', 'btc', 'eth', 'usdc', 'usdt', 'dollar', 'dollars', 'euro', 'euros', 'pound', 'pounds', 'cent', 'cents', 'yen', 'rupee', 'rupees', 'yuan', 'franc', 'francs', 'paid', 'pay', 'payment', 'payments', 'refund', 'refunds',
   'secret', 'secrets', 'key', 'keys', 'credential', 'credentials', 'password', 'passwords', 'token', 'tokens', 'security', 'sandbox', 'injection', 'trust', 'redact', 'redaction', 'redactor', 'sanitize', 'sanitizer', 'neutralize', 'neutralizer', 'consent', 'escape', 'csrf', 'xss', 'vulnerability', 'privilege']);
 
 /**

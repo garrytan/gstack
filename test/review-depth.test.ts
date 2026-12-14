@@ -494,6 +494,40 @@ describe('scanNumbers', () => {
       ['same-line swap p50/p99', '- Latency p50 is 1.2 s, p99 is 9.8 s.', '- Latency p50 is 9.8 s, p99 is 1.2 s.'],
       ['same-line swap precision/recall', '- Precision 95%, recall 40%.', '- Precision 40%, recall 95%.'],
       ['same-line swap money tiers', '- Starter: $0, Pro: $99.', '- Starter: $99, Pro: $0.'],
+      ['same-line label swap parsers', 'Parser A takes 1.4 s; Parser B takes 2.4 s.', 'Parser B takes 1.4 s; Parser A takes 2.4 s.'],
+      ['same-line label swap models', 'Model A scored 92% and model B scored 85%', 'Model B scored 92% and model A scored 85%'],
+      ['same-line single-number reattribution', 'Parser A takes 1.4 s and Parser B is untested.', 'Parser A is untested and Parser B takes 1.4 s.'],
+      ['same-line cross-sentence reattribution', 'Parser A takes 1.4 s. Parser B is untested.', 'Parser A is untested. Parser B takes 1.4 s.'],
+      ['prefix currency code swap', '- Plan: EUR 10.00 (monthly)', '- Plan: GBP 10.00 (monthly)'],
+      ['prefix currency per-period change', '- Pro plan: EUR 10.00 per month.', '- Pro plan: EUR 10.00 per day.'],
+      ['scale-word trailing currency swap', '- Revenue: 1.5 million EUR', '- Revenue: 1.5 million GBP'],
+      ['bold dollar per-period change', '- Plan: $**50.00** per month', '- Plan: $**50.00** per day'],
+      ['up-to vs starting-at bound flip', '- Revenue: up to 1.5M €', '- Revenue: starting at 1.5M €'],
+      ['markdown bold direction flip', '3x **slower**', '3x **faster**'],
+      ['markdown bold keyword swap', '**Accuracy** is 95%', '**Error** is 95%'],
+      ['markdown italic statistic swap', '_Median_ latency is 1.4 s', '_Maximum_ latency is 1.4 s'],
+      ['markdown bold unit swap', '1.4 **GB**', '1.4 **TB**'],
+      ['backtick unit swap', '1.4 `ms`', '1.4 `hours`'],
+      ['backtick number unit swap', '`1.4` ms', '`1.4` hours'],
+      ['operator before backtick number', 'p < `0.05`', 'p > `0.05`'],
+      ['backtick lhs variable swap', '`x` < 0.05', '`y` < 0.05'],
+      ['unary sign before parens', '-(1.4 s)', '+(1.4 s)'],
+      ['unary bang negation before parens', '!(p < 0.05)', '(p < 0.05)'],
+      ['unicode neq vs equiv', 'p ≠ 0.05', 'p ≡ 0.05'],
+      ['unicode ll vs gg', 'p ≪ 0.05', 'p ≫ 0.05'],
+      ['hyphenated pass-rate vs fail-rate', 'Pass-rate is 95%', 'Fail-rate is 95%'],
+      ['per-period unit swap', '1.4 MB per hour', '1.4 MB per second'],
+      ['percent a-period swap', '10% a month', '10% a day'],
+      ['scale word plus unit swap', '1.4 million ms', '1.4 million hours'],
+      ['paren rate denominator swap', '(1.4 s) / request', '(1.4 s) / day'],
+      ['spaced multiplier comparator swap', '3 x better', '3 x worse'],
+      ['cannot vs can negation flip', 'cannot exceed 1.4 s', 'can exceed 1.4 s'],
+      ['contraction negation flip', "doesn't exceed 1.4 s", 'does exceed 1.4 s'],
+      ['polarity verb decreased vs increased', 'Latency decreased by 40%', 'Latency increased by 40%'],
+      ['polarity verb improved vs regressed', 'Throughput improved by 25%', 'Throughput regressed by 25%'],
+      ['polarity false vs true positive', 'False positive rate is 5%', 'True positive rate is 5%'],
+      ['polarity failure vs success rate', 'Failure rate is 5%', 'Success rate is 5%'],
+      ['polarity best vs worst', 'Best latency is 1.4 s', 'Worst latency is 1.4 s'],
     ];
     for (const [label, removedLine, addedLine] of mutatedCases) {
       const res = scanNumbers({ [file]: [addedLine] }, { [file]: [{ removed: [removedLine], added: [addedLine] }] });
@@ -509,10 +543,20 @@ describe('scanNumbers', () => {
       ['delete row and reattribute', ['- Latency target: 1.4 s.', '- Memory target: 256 MB.'], ['- Memory target: 1.4 s.']],
       ['cross-row label reattribution', ['Parser A: 1.4 s', 'Parser B: untested'], ['Parser A: untested', 'Parser B: 1.4 s']],
       ['cross-sentence reattribution', ['Parser A takes 1.4 s.', 'Parser B is untested.'], ['Parser A is untested.', 'Parser B takes 1.4 s.']],
+      ['blank-line separated reattribution', ['Parser A takes 1.4 s', '', 'Parser B is untested'], ['Parser A is untested', '', 'Parser B takes 1.4 s']],
+      ['gfm inner-pipe table reattribution', ['Model A | 95% | ok', 'Model B | untested | ok'], ['Model A | untested | ok', 'Model B | 95% | ok']],
+      ['bold-label row reattribution', ['**Parser A**: 1.4 s', '**Parser B**: untested'], ['**Parser A**: untested', '**Parser B**: 1.4 s']],
+      ['fenced json value reattribution', ['```json', '  "modelA": 0.95,', '  "modelB": null', '```'], ['```json', '  "modelA": null,', '  "modelB": 0.95', '```']],
+      ['heading line0 reattribution', ['## Model A (95%)', 'Model B is untested'], ['## Model A is untested', 'Model B (95%)']],
     ];
     for (const [label, removed, added] of multiLineMutations) {
       expect(scanNumbers({ [file]: added }, { [file]: [{ removed, added }] }).publishes, label).toBe(true);
     }
+    // Non-prose data files never take the single-paragraph reflow fallback.
+    expect(scanNumbers(
+      { 'metrics.json': ['{ "a": null,', '  "b": 1.4 }'] },
+      { 'metrics.json': [{ removed: ['{ "a": 1.4,', '  "b": null }'], added: ['{ "a": null,', '  "b": 1.4 }'] }] },
+    ).publishes).toBe(true);
 
     // Moving an unchanged number across separate change blocks MUST still count as a claim.
     const movedBlocks = [
@@ -530,7 +574,7 @@ describe('scanNumbers', () => {
     expect(scanNumbers({ [file]: ['(2.4 s)'] }, { [file]: [{ removed: ['(1.4 s)'], added: ['(1.4 s)'] }] })).toMatchObject({ publishes: true, claims: 1 });
 
     // Linear-time safety on 100k-char hostile inputs (including long digit runs).
-    const hostiles = ['9'.repeat(100_000) + 'a 1.4 s', 'a'.repeat(100_000) + ' 1.4 s', '1,'.repeat(50_000) + ' 1.4 s', '='.repeat(100_000) + ' 1.4 s'];
+    const hostiles = ['a' + '.'.repeat(100_000) + 'b 1.4 s', '9'.repeat(100_000) + 'a 1.4 s', 'a'.repeat(100_000) + ' 1.4 s', '1,'.repeat(50_000) + ' 1.4 s', '='.repeat(100_000) + ' 1.4 s'];
     const t0 = performance.now();
     for (const h of hostiles) expect(scanNumbers({ [file]: [h] }, { [file]: [{ removed: [h], added: [h] }] }).publishes).toBe(false);
     expect(performance.now() - t0).toBeLessThan(1_000);

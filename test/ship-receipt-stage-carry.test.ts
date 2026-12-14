@@ -733,6 +733,9 @@ describe('post-review stage-tree carry: unchanged pre-existing numeric claims an
       if (idx === 21) return 'Parser B: 2.4 s';
       if (idx === 30) return 'Significance p < .05.';
       if (idx === 40) return '- Monthly limit <= $500.';
+      if (idx === 41) return '- Plan: EUR 10.00 per month and $**50.00** per month.';
+      if (idx === 42) return 'Parser A takes 1.4 s; Parser B takes 2.4 s.';
+      if (idx === 43) return '- Run $B snapshot (1.4 s) in CI.';
       if (idx === 99) return '- Status pill shows `8/12 EARS ON` while waiting for setup.';
       if (idx === 151) return '- Transition eases out gently (1.4 s) before settling.';
       return `- Guidance note line ${idx + 1}.`;
@@ -746,6 +749,7 @@ describe('post-review stage-tree carry: unchanged pre-existing numeric claims an
     });
 
     const edited = [...baseLines];
+    edited[43] = '- Execute $B snapshot (1.4 s) during CI.';
     edited[99] = '- Status badge displays `8/12 EARS ON` during idle monitoring.';
     edited[151] = '- Transition eases out smoothly (1.4 s) once settled.';
     fs.writeFileSync(path.join(fx.dir, 'STYLE.md'), edited.join('\n') + '\n');
@@ -830,6 +834,18 @@ describe('post-review stage-tree carry: unchanged pre-existing numeric claims an
         name: 'neg3-currency-line-always-claim',
         edit: lines => {
           lines[40] = '- Monthly limit <= $500 (same bound).';
+        },
+      },
+      {
+        name: 'neg3-prefix-currency-and-bold-dollar-always-claim',
+        edit: lines => {
+          lines[41] = '- Plan: GBP 10.00 per day and $**50.00** per day.';
+        },
+      },
+      {
+        name: 'neg3-same-line-label-swap',
+        edit: lines => {
+          lines[42] = 'Parser B takes 1.4 s; Parser A takes 2.4 s.';
         },
       },
     ];
