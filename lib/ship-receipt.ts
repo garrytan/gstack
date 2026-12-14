@@ -113,18 +113,75 @@ function receiptSource(body: string): string {
   return LEGACY_TOP_RE.exec(body)?.[0] ?? notes;
 }
 
+const RUNS_OPEN_RE = /(?:^|\r?\n)```gstack-receipt-runs[ \t]*(?:\r?\n|$)/;
+const RUN_STATUSES = new Set(['started', 'voided']), RUN_MARKS = new Set(['stop', 'grant', 'abandoned', 'prior']);
+const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const posInt = (v: unknown) => typeof v === 'number' && Number.isInteger(v) && v > 0;
+const nonEmptyRunId = (run: unknown): string | null => (typeof run === 'string' && run.trim() ? runId(run.trim()).trim() || null : null);
+const sameHead = (a: string, b: string) => {
+  const la = a.trim().toLowerCase(), lb = b.trim().toLowerCase();
+  return Boolean(la && lb) && (la === lb || (Math.min(la.length, lb.length) >= 7 && /^[0-9a-f]+$/.test(la) && /^[0-9a-f]+$/.test(lb) && (la.startsWith(lb) || lb.startsWith(la))));
+};
+
+function priorRunValidationErrors(source: string, parsed: unknown, receiptErrors: readonly ValidationError[]): ValidationError[] {
+  const unrecErrors: ValidationError[] = [], badErrors: ValidationError[] = [];
+  const bad = (msg: string) => badErrors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.runs', message: `RECEIPT_RUNS_MALFORMED: ${msg}` });
+  const pushUnrec = (u: unknown) => unrecErrors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop', message: `REVIEW_UNRECORDED_BLOCKERS: earlier run has unrecorded=${u}` });
+  const p = isObj(parsed) ? parsed : undefined, parsedHead = typeof p?.head === 'string' ? p.head.trim() : '';
+  const carryFrom = isObj(p?.carry) && typeof p.carry.from === 'string' ? p.carry.from.trim() : '';
+  const curLoop = isObj(p?.review_loop) ? p.review_loop : undefined;
+  const hasCleanReview = receiptErrors.length === 0 && Boolean(parsedHead && curLoop)
+    && (curLoop!.unrecorded === undefined || curLoop!.unrecorded === 0) && curLoop!.review_complete !== false
+    && (posInt(curLoop!.passes) || posInt(curLoop!.fix_checks) || (Array.isArray(p?.cleared_by_trailer) && p.cleared_by_trailer.length > 0));
+  const runsRe = new RegExp(RUNS_RE.source, 'g');
+  const entries: Array<{ head: string; run: string | null; status?: string; mark?: string; unrecorded?: unknown; malformed: boolean }> = [];
+  for (const match of source.matchAll(runsRe)) {
+    for (const line of match[1]!.split(/\r?\n/).map(l => l.trim()).filter(Boolean)) {
+      let obj: unknown;
+      try { obj = JSON.parse(line); } catch (e: any) { bad(`gstack-receipt-runs line is not JSON: ${e.message}`); continue; }
+      if (!isObj(obj)) { bad('gstack-receipt-runs entry must be a JSON object'); continue; }
+      const head = typeof obj.head === 'string' ? obj.head.trim() : '';
+      const loop = obj.review_loop;
+      const unrecorded = isObj(loop) && loop.unrecorded !== undefined && loop.unrecorded !== 0 ? loop.unrecorded : undefined;
+      const problems = [
+        !head && 'entry is missing a non-empty head',
+        obj.run !== undefined && typeof obj.run !== 'string' && 'entry run must be a string',
+        obj.status !== undefined && (typeof obj.status !== 'string' || !RUN_STATUSES.has(obj.status)) && 'entry has invalid status',
+        obj.mark !== undefined && (typeof obj.mark !== 'string' || !RUN_MARKS.has(obj.mark)) && 'entry has invalid mark',
+        loop !== undefined && !isObj(loop) && 'entry review_loop must be an object',
+        unrecorded !== undefined && !posInt(unrecorded) && 'entry has invalid review_loop.unrecorded',
+      ].filter((m): m is string => Boolean(m));
+      for (const m of problems) bad(m);
+      entries.push({ head, run: nonEmptyRunId(obj.run), status: typeof obj.status === 'string' ? obj.status : undefined, mark: typeof obj.mark === 'string' ? obj.mark : undefined, unrecorded, malformed: problems.length > 0 });
+    }
+  }
+  if (RUNS_OPEN_RE.test(source.replace(runsRe, '\n'))) bad('unclosed gstack-receipt-runs block');
+  const grouped = new Map<string, typeof entries>();
+  for (const e of entries) {
+    if (!e.run) { if (e.unrecorded !== undefined) pushUnrec(e.unrecorded); continue; }
+    (grouped.get(e.run) ?? (grouped.set(e.run, []), grouped.get(e.run)!)).push(e);
+  }
+  const superseded = (h: string) => Boolean(h && parsedHead) && !sameHead(h, parsedHead) && (!carryFrom || !sameHead(h, carryFrom));
+  for (const group of grouped.values()) {
+    const withUnrec = group.filter(e => e.unrecorded !== undefined);
+    if (!withUnrec.length) continue;
+    const closed = group.some(e => !e.malformed && (e.status === 'voided' || e.mark === 'abandoned'));
+    const stops = group.filter(e => e.mark === 'stop');
+    const stoppedOld = hasCleanReview && stops.length > 0 && stops.every(e => !e.malformed && superseded(e.head)) && withUnrec.every(e => !e.malformed && superseded(e.head));
+    if (!closed && !stoppedOld) for (const e of withUnrec) pushUnrec(e.unrecorded);
+  }
+  return [...unrecErrors, ...badErrors];
+}
+
 /** The receipt block a PR body carries (receiptSource), parsed; `found: false` when absent. */
 export function extractReceipt(body: string): { found: boolean; receipt?: ShipReceipt; raw?: string; errors: ValidationError[] } {
-  const m = BLOCK_RE.exec(receiptSource(body));
+  const source = receiptSource(body);
+  const m = BLOCK_RE.exec(source);
   if (!m) return { found: false, errors: [] };
   try {
     const parsed = JSON.parse(m[1]!);
     const errors = validateReceipt(parsed);
-    for (const prior of receiptRuns(body)) {
-      if (prior.status !== 'voided' && prior.mark !== 'abandoned' && prior.review_loop?.unrecorded) {
-        errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop', message: `REVIEW_UNRECORDED_BLOCKERS: earlier run has unrecorded=${prior.review_loop.unrecorded}` });
-      }
-    }
+    errors.push(...priorRunValidationErrors(source, parsed, errors));
     return { found: true, receipt: parsed, raw: m[1], errors };
   } catch (e: any) {
     return { found: true, raw: m[1], errors: [{ code: 'RECEIPT_INVALID', path: 'ship-receipt', message: `block is not JSON: ${e.message}` }] };
