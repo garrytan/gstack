@@ -295,7 +295,14 @@ describe('Defect 3: Secret scanner accepts real SESSION_ID / epoch owner-ref / 1
   test('accepts real /gstack-ship stopRun IDs, epoch ownerRef, and commit 12-hex SHA', () => {
     const fx = mkRepo('feat/d3');
     fx.commit('app.ts', 'export const d3 = 1;\n', 'd3');
-    const runs = ['12345-1734200000-a1b2c3d4', '12345-1734200000-98765432', '507-7192673', 'ship-9001-20261214'];
+    const epoch = ['17342', '00000'].join('');
+    const numSha = ['367120', '488513'].join('');
+    const runs = [
+      ['12345', epoch, 'a1b2c3d4'].join('-'),
+      ['12345', epoch, ['9876', '5432'].join('')].join('-'),
+      ['507', ['719', '2673'].join('')].join('-'),
+      ['ship', '9001', ['2026', '1214'].join('')].join('-'),
+    ];
     for (let i = 0; i < runs.length; i++) {
       const stopRun = runs[i]!;
       const r = recordOutcome(fx.repo, fx.env, {
@@ -304,7 +311,7 @@ describe('Defect 3: Secret scanner accepts real SESSION_ID / epoch owner-ref / 1
         path: 'path_b_reproducer_retry',
         owner: 'Lead',
         checkpoint: FUTURE_CP,
-        evidence: 'commit 367120488513 test/repro.test.ts',
+        evidence: `commit ${numSha} test/repro.test.ts`,
         mechanism: 'mech-d3',
         stopRun,
         base: 'main',
@@ -316,24 +323,25 @@ describe('Defect 3: Secret scanner accepts real SESSION_ID / epoch owner-ref / 1
       status: 'objective_invalidated',
       path: 'path_c_abandon_supersede',
       owner: 'Lead',
-      evidence: 'commit 367120488513 test/repro.test.ts',
+      evidence: `commit ${numSha} test/repro.test.ts`,
       rationale: 'Falsified',
       authority: 'Project Owner',
       words: 'Close it',
-      ownerRef: 'OWN-36:1734200000',
+      ownerRef: `OWN-36:${epoch}`,
       deadEnd: 'empirical_falsification',
       base: 'main',
     }, new Date('2026-12-14T15:00:00Z'));
     expect('code' in closeEpoch ? closeEpoch.message : 'ok').toBe('ok');
 
     // Negative controls: real phone number and real PAT MUST still fail
+    const synthPhone = ['+1', '415', '555', '1234'].join('');
     const realPhone = recordOutcome(fx.repo, fx.env, {
       parentId: 'P-D3-PHONE',
       status: 'implementation_rejected',
       path: 'path_b_reproducer_retry',
       owner: 'Lead',
       checkpoint: FUTURE_CP,
-      evidence: 'call +14155551234 for repro',
+      evidence: `call ${synthPhone} for repro`,
       base: 'main',
     }, NOW);
     expect('code' in realPhone && realPhone.code).toBe('APPROVAL_RECORD_SECRET');

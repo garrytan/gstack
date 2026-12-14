@@ -411,14 +411,18 @@ export function writeOutcomeMirrorFromLoc(loc: OutcomeLocation): RecordError | u
 export function resolveOutcomeBase(repoRoot: string, explicitBase?: string): { baseRef: string; resolvedBase: string } | RecordError {
   const cleanExplicit = explicitBase?.trim()?.replace(/^origin\//, '');
   const cleanBase = (cleanExplicit || resolveBaseBranch(repoRoot) || 'main').replace(/^origin\//, '');
-  const candidates = cleanExplicit
+  const candidates = [...new Set(cleanExplicit
     ? [`origin/${cleanExplicit}`, cleanExplicit]
-    : [`origin/${cleanBase}`, cleanBase, 'origin/main', 'main', 'origin/master', 'master'];
-  const baseRef = candidates.find(ref => gitOut(repoRoot, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]));
+    : [`origin/${cleanBase}`, cleanBase, 'origin/main', 'main', 'origin/master', 'master'])];
+  const batch = spawnSync('git', ['cat-file', '--batch-check=%(objecttype)'], {
+    cwd: repoRoot, input: candidates.map(ref => `${ref}^{commit}`).join('\n') + '\n', encoding: 'utf8', timeout: 15_000,
+  });
+  const lines = batch.status === 0 ? (batch.stdout ?? '').split('\n') : [];
+  const baseRef = candidates.find((_, i) => lines[i]?.trim() === 'commit');
   if (!baseRef) {
     return outcomeErr('OUTCOME_RECORD_INVALID', cleanExplicit
       ? `unable to resolve explicit --base ${JSON.stringify(explicitBase!.trim())}`
-      : `unable to resolve base branch (tried ${[...new Set(candidates)].join(', ')}); fetch the base or pass --base <ref>`);
+      : `unable to resolve base branch (tried ${candidates.join(', ')}); fetch the base or pass --base <ref>`);
   }
   return { baseRef, resolvedBase: baseRef.replace(/^origin\//, '') };
 }
@@ -527,12 +531,23 @@ export function isCleanBaseMergeDescendant(
   const chain = (gitOut(repoRoot, ['rev-list', '--first-parent', '--parents', `${resolvedTargetHead}..${resolvedHead}`]) ?? '')
     .split('\n').filter(Boolean).map(l => l.split(' '));
   if (!chain.length || chain.at(-1)![1]?.toLowerCase() !== resolvedTargetHead) return no('first-parent chain does not connect to Path A target head');
+  const secondParents: string[] = [];
   for (const [commit, ...parents] of chain) {
     if (parents.length !== 2) return no(`commit ${commit!.slice(0, 12)} is not a base merge`);
-    if (!isAnc(parents[1]!, baseRef)) return no(`merge ${commit!.slice(0, 12)} brings in non-base commit`);
-    const replay = spawnSync('git', ['merge-tree', '--write-tree', '--no-messages', parents[0]!, parents[1]!], { cwd: repoRoot, encoding: 'utf8', timeout: 60_000 });
+    secondParents.push(parents[1]!);
+  }
+  const nonBase = spawnSync('git', ['rev-list', '--no-walk', ...secondParents, '^' + baseRef], { cwd: repoRoot, encoding: 'utf8', timeout: 15_000 });
+  if (nonBase.status !== 0 || nonBase.stdout.trim() !== '') return no('merge brings in non-base commit');
+  const treeBatch = spawnSync('git', ['cat-file', '--batch-check=%(objectname)'], {
+    cwd: repoRoot, input: chain.map(([c]) => `${c}^{tree}`).join('\n') + '\n', encoding: 'utf8', timeout: 15_000,
+  });
+  const commitTrees = treeBatch.status === 0 ? (treeBatch.stdout ?? '').split('\n') : [];
+  for (let i = 0; i < chain.length; i++) {
+    const [commit, p1, p2] = chain[i]!;
+    // diff-guard-ok: git merge-tree has no batch mode and chain is bounded to clean post-Path-A base merges
+    const replay = spawnSync('git', ['merge-tree', '--write-tree', '--no-messages', p1!, p2!], { cwd: repoRoot, encoding: 'utf8', timeout: 60_000 });
     if (replay.status !== 0) return no(`merge ${commit!.slice(0, 12)} was not conflict-free`);
-    if (replay.stdout.split('\n')[0]!.trim().toLowerCase() !== gitOut(repoRoot, ['rev-parse', `${commit}^{tree}`])?.toLowerCase()) {
+    if (replay.stdout.split('\n')[0]!.trim().toLowerCase() !== commitTrees[i]?.trim().toLowerCase()) {
       return no(`merge ${commit!.slice(0, 12)} modified files beyond clean base merge`);
     }
   }
