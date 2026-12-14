@@ -33,24 +33,27 @@ export function route(t: Target, p: Pull, trains: TrainRecord[] = []): { route: 
 }
 export const configured = (r: Route) => ['direct', 'stamp', 'train'].includes(r);
 export function requirements(t: Target) {
-  const { rules, reviews, update, readable } = t.access;
+  const { rules, reviews, update, readable, classicChecks = [] } = t.access;
   const pr = rules.filter(r => r.type === 'pull_request').map(r => r.parameters);
   const checks = rules.filter(r => r.type === 'required_status_checks');
-  const required = [...new Set<string>([...(update?.requiredStatusCheckContexts ?? []),
+  const required = [...new Set<string>([...(update?.requiredStatusCheckContexts ?? []), ...classicChecks,
     ...checks.flatMap(r => r.parameters?.required_status_checks?.map(c => c.context) ?? []),
     ...(t.policy?.changelog_fragments?.required_checks ?? []), ...(t.policy?.train?.land?.required_checks ?? [])])];
+  const updateValid = !update || (
+    (update.requiredApprovingReviewCount === null || Number.isInteger(update.requiredApprovingReviewCount)) &&
+    (update.requiredStatusCheckContexts === null || Array.isArray(update.requiredStatusCheckContexts))
+  );
   const established = readable && (t.access.protected === false || (t.access.protected === true &&
-    (pr.length || update || checks.length))) && checks.every(r => Array.isArray(r.parameters?.required_status_checks)) &&
-    pr.every(r => Number.isInteger(r?.required_approving_review_count)) &&
-    (!update || (Number.isInteger(update.requiredApprovingReviewCount) && Array.isArray(update.requiredStatusCheckContexts)));
+    (rules.length > 0 || !!update))) && checks.every(r => Array.isArray(r.parameters?.required_status_checks)) &&
+    pr.every(r => Number.isInteger(r?.required_approving_review_count)) && updateValid;
   const count = Math.max(update?.requiredApprovingReviewCount ?? 0, reviews?.required_approving_review_count ?? 0,
     ...pr.map(r => r?.required_approving_review_count ?? 0));
-  const fresh = !!(t.policy?.review.platform === 'on' || reviews?.dismiss_stale_reviews || reviews?.require_last_push_approval ||
+  const fresh = !!(reviews?.dismiss_stale_reviews || reviews?.require_last_push_approval ||
     pr.some(r => r?.dismiss_stale_reviews_on_push || r?.require_last_push_approval));
   return { established, count, required, fresh, queue: rules.some(r => r.type === 'merge_queue') };
 }
 type Block = (state: State, reason: string, action: string) => void;
-function review(t: Target, p: Pull, row: Row, block: Block) {
+function review(t: Target, p: Pull, row: Row, block: Block, identity: ReturnType<typeof repoIdentity>, localRepo: boolean) {
   const req = requirements(t);
   if (!req.established || !t.policy) block('unknown', 'rules_unknown', 'Verify protection and base policy with a maintainer');
   if (req.queue && !p.isMergeQueueEnabled) block('unknown', 'queue_mismatch', 'Refresh queue requirements');
@@ -59,9 +62,12 @@ function review(t: Target, p: Pull, row: Row, block: Block) {
   const approvals = p.latestOpinionatedReviews?.filter(r => r.state === 'APPROVED') ?? [];
   const current = approvals.filter(r => r.commit?.oid === row.head);
   const stale = approvals.filter(r => r.commit?.oid !== row.head);
-  if (req.fresh && current.length < Math.max(1, req.count))
+  if (req.fresh && req.count > 0 && current.length < req.count)
     block('review', 'fresh_review_required', `Request approval on ${row.head}; prior approvals: ${stale.map(r => r.commit?.oid ?? 'unknown').join(', ') || 'none'}`);
-  else if (stale.length) row.advisory.push('Older approval is not for this head; provider review decision governs.');
+  else if (stale.length) row.advisory.push(
+    t.access.update && !t.access.classicReadable && ((t.access.update.requiredApprovingReviewCount ?? 0) > 0 || t.access.update.requiresCodeOwnerReviews) ?
+      'Classic protection details unavailable (403); older approval is not for this head and provider review decision governs.' :
+      'Older approval is not for this head; provider review decision governs.');
   if (p.reviewDecision === 'CHANGES_REQUESTED' || p.latestOpinionatedReviews?.some(r => r.state === 'CHANGES_REQUESTED'))
     block('review', 'changes_requested', 'Address review feedback');
   else if (p.reviewDecision === 'REVIEW_REQUIRED' || ((req.count || t.access.update?.requiresCodeOwnerReviews) && p.reviewDecision !== 'APPROVED'))
@@ -70,28 +76,29 @@ function review(t: Target, p: Pull, row: Row, block: Block) {
   if (!row.command) block('unknown', 'route_unknown', 'Verify the next train slot or stamp with /landing-report');
   if (configured(row.route)) {
     if (p.isMergeQueueEnabled || p.isCrossRepository !== false) block('unknown', 'incompatible_route', 'Check the configured lander with the maintainer');
-    const bound = bindShippedReceipt(process.cwd(), t.base, p.body ?? '', String(p.number), [row.head]);
-    if (!bound.ok) block('review', 'ship_receipt', `Run /gstack-ship: ${bound.code}`);
-    const identity = repoIdentity(process.cwd());
-    const ready = identity.url.toLowerCase() === `https://github.com/${t.repo}` && sha(row.head) ?
-      loadReady(identity.keys, String(p.number), row.head) : null;
-    if (!ready || ready.head !== row.head || ready.pr !== String(p.number) || ready.base_red || ready.gate_dispositions?.length ||
-      git('rev-parse', '--verify', `refs/remotes/origin/${t.base}`) !== t.pin ||
-      !identity.keys.includes(ready.repo_key) || (row.route === 'stamp' && ready.base_sha !== t.pin))
-      block('unknown', 'ready_stale', 'Verify the READY receipt and current stamp via /gstack-ship');
-    row.evidence = digest([row.evidence, ready]);
+    const remoteMatches = localRepo && git('rev-parse', '--verify', `refs/remotes/origin/${t.base}`) === t.pin;
+    if (!remoteMatches) {
+      block('unknown', 'ready_stale', 'Verify the local origin checkout matches the target repo and base pin');
+    } else {
+      const bound = bindShippedReceipt(process.cwd(), `origin/${t.base}`, p.body ?? '', String(p.number), [row.head]);
+      if (!bound.ok) block('review', 'ship_receipt', `Run /gstack-ship: ${bound.code}`);
+      const ready = sha(row.head) ? loadReady(identity.keys, String(p.number), row.head) : null;
+      if (!ready || ready.head !== row.head || ready.pr !== String(p.number) || ready.base_red || ready.gate_dispositions?.length ||
+        !identity.keys.includes(ready.repo_key) || (row.route === 'stamp' && ready.base_sha !== t.pin))
+        block('unknown', 'ready_stale', 'Verify the READY receipt and current stamp via /gstack-ship');
+      row.evidence = digest([row.evidence, ready]);
+    }
   }
 }
 async function ci(api: GitHub, t: Target, p: Pull, row: Row, block: Block) {
   const checks = row.checks = api.checks(p);
   const missing = requirements(t).required.filter(name => !checks.some(c => c.name === name));
   if (missing.length) block('ci', 'checks_missing', `Find missing checks: ${missing.join(', ')}`);
-  const bad = checks.find(c => c.state ? c.state !== 'SUCCESS' :
-    c.status !== 'COMPLETED' || !['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(c.conclusion ?? ''));
-  if (bad) {
-    const pending = bad.state ? bad.state === 'PENDING' : bad.status !== 'COMPLETED';
-    block('ci', pending ? 'pending' : 'failed', `${pending ? 'Wait for' : 'Fix'} ${bad.name} ${bad.link ?? ''}`);
-  }
+  const failed = checks.find(c => c.state ? !['SUCCESS', 'PENDING'].includes(c.state) :
+    c.status === 'COMPLETED' && !['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(c.conclusion ?? ''));
+  const pending = checks.find(c => c.state ? c.state === 'PENDING' : c.status !== 'COMPLETED');
+  if (failed) block('ci', 'failed', `Fix ${failed.name} ${failed.link ?? ''}`);
+  else if (pending) block('ci', 'pending', `Wait for ${pending.name} ${pending.link ?? ''}`);
   if (row.reasons.length || p.mergeStateStatus !== 'CLEAN') return;
   const gate = await api.gate(p);
   if (gate.verdict === 'NO_CHECKS' && !checks.length && !missing.length && !configured(row.route)) {
@@ -145,7 +152,9 @@ export function order(rows: Row[], children: ReturnType<typeof stackContext>) {
 export async function inventory(api: GitHub, t: Target, pulls: Pull[], identity: ReturnType<GitHub['identity']>,
   events: Evidence[], source: string | undefined, now: number) {
   const rows: Row[] = [];
-  const trains = t.policy?.train ? listTrains(repoIdentity(process.cwd()).keys) : [];
+  const identityLocal = repoIdentity(process.cwd());
+  const localRepo = identityLocal.url.toLowerCase() === `https://github.com/${t.repo}`;
+  const trains = t.policy?.train && localRepo ? listTrains(identityLocal.keys) : [];
   const external = new Map<number, boolean>();
   for (const p of pulls) {
     const local = events.filter(e => e.pr === p.number);
@@ -180,7 +189,7 @@ export async function inventory(api: GitHub, t: Target, pulls: Pull[], identity:
     if (row.depends.length) block('dependency', 'dependency', `Land or verify prerequisite ${row.depends.join(', ')}`);
     if (!['ADMIN', 'MAINTAIN', 'WRITE'].includes(identity.permission) || t.access.update?.viewerCanPush === false)
       block('unknown', 'permission', 'Ask a maintainer with write access');
-    review(t, p, row, block);
+    review(t, p, row, block, identityLocal, localRepo);
     if (!p.isDraft && sha(row.head) && p.mergeable === 'MERGEABLE') await ci(api, t, p, row, block);
     if (p.mergeStateStatus !== 'CLEAN' || p.mergeable !== 'MERGEABLE') block('unknown', 'provider_block', `Check provider status: ${p.mergeStateStatus}`);
     rows.push(row);

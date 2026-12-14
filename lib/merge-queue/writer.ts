@@ -12,9 +12,11 @@ type Journal = {
 };
 const ttl = 10 * 60_000;
 const ref = () => {
-  const line = git('ls-remote', 'origin', LAND_LOCK_REF);
-  requireData(line !== null && (!line || sha(line.split('\t')[0])), 'Cannot read the remote lease.');
-  return line.split('\t')[0];
+  const out = git('ls-remote', 'origin', LAND_LOCK_REF);
+  requireData(out !== null, 'Cannot read the remote lease.');
+  const hit = out ? out.split('\n').map(l => l.split('\t')).find(([, name]) => name === LAND_LOCK_REF)?.[0] ?? '' : '';
+  requireData(!hit || sha(hit), 'Cannot read the remote lease.');
+  return hit;
 };
 function origin(repo: string) {
   for (const args of [[], ['--push']]) {
@@ -80,13 +82,16 @@ export function plan(api: GitHub, t: Target, actor: string, rows: Row[], pulls: 
   return { scope, op, confirm: digest([scope, op]), lease, delegated };
 }
 export function prefixes(api: GitHub, t: Target, pulls: Pull[]) {
+  const req = requirements(t);
   const queue = api.queue(t.base);
   const proof: { pr: number; group: string; tree: string; status: string; fingerprint: string }[] = [];
   const heads: string[] = [];
   let base = t.pin;
-  if (queue?.configuration?.mergingStrategy !== 'ALLGREEN' || !(queue.configuration.maximumEntriesToBuild >= 2))
+  if (!req.established) return { proof, stop: 'Serial only: target branch rules are not established.' };
+  const nodes = queue?.entries?.nodes;
+  if (!Array.isArray(nodes) || queue?.configuration?.mergingStrategy !== 'ALLGREEN' || !(queue.configuration.maximumEntriesToBuild >= 2))
     return { proof, stop: 'Serial only: ordered, independently gated groups unavailable.' };
-  for (const item of queue.entries.nodes.slice(0, 2)) {
+  for (const item of nodes.slice(0, 2)) {
     const p = pulls.find(p => p.number === item?.pullRequest?.number), entry = p?.mergeQueueEntry;
     if (!p || !entry || entry.id !== item.id || entry.position !== proof.length + 1 || entry.state !== item.state ||
         entry.baseCommit?.oid !== base || !sha(entry.headCommit?.oid) || !sha(entry.headCommit.tree?.oid) ||
@@ -94,7 +99,8 @@ export function prefixes(api: GitHub, t: Target, pulls: Pull[]) {
     const { parents, oid: group } = entry.headCommit, tree = entry.headCommit.tree.oid;
     if (parents?.totalCount !== 2 || parents.nodes[0]?.oid !== base || parents.nodes[1]?.oid !== p.headRefOid) break;
     const checks = api.checks(p, group);
-    if (!checks.some(c => c.isRequired) || checks.some(c => c.state ? !['SUCCESS', 'PENDING'].includes(c.state) :
+    if (!checks.some(c => c.isRequired) || req.required.some(name => !checks.some(c => c.name === name)) ||
+      checks.some(c => c.state ? !['SUCCESS', 'PENDING'].includes(c.state) :
       c.status === 'COMPLETED' && !['SUCCESS', 'SKIPPED', 'NEUTRAL'].includes(c.conclusion ?? ''))) break;
     heads.push(p.headRefOid);
     const status = checks.every(c => c.state === 'SUCCESS' || c.status === 'COMPLETED') && proof.every(p => p.status === 'observed') ? 'observed' : 'pending';
@@ -116,28 +122,35 @@ function journal(lock: LandLock): Journal {
   return JSON.parse(lock.journal.slice('merge-queue:'.length));
 }
 function heldLock(initial: Journal, expected: string, clock: () => number) {
-  let lease = expected;
+  let lease = expected, remoteMoved = false;
   const root = process.cwd();
-  function save(value: LandLock | { released: true; by: string; at: string }) {
+  function save(value: LandLock | { released: true; by: string; at: string }, effects: 'none' | 'unknown' | 'applied' = 'none') {
     const result = writeLock(root, lease, value);
     if (!result.ok) {
+      if (effects === 'applied') throw new Failure('MQ_WRITE_UNKNOWN',
+        `GitHub writes verified, but lease release failed; run /merge-queue drain release --op ${initial.op} with the original --confirm digest.`,
+        { op: initial.op, effects: 'applied' });
       if (result.origin === null) uncertain(initial.op);
-      throw new Failure('MQ_SCOPE_CHANGED', 'The remote lease moved or the push was refused. Reconcile before continuing.');
+      remoteMoved = result.origin !== lease;
+      throw new Failure('MQ_SCOPE_CHANGED', 'The remote lease moved or the push was refused. Reconcile before continuing.',
+        effects === 'none' ? {} : { op: initial.op, effects });
     }
+    remoteMoved = false;
     lease = result.sha;
   }
   return {
+    moved() { return remoteMoved; },
     check() {
-      if (ref() !== lease || !lease) changed();
+      if (ref() !== lease || !lease) { remoteMoved = true; changed(); }
     },
-    set(j: Journal) {
+    set(j: Journal, effects: 'none' | 'unknown' | 'applied' = 'none') {
       const at = new Date(clock()).toISOString();
       save({ pr: String(j.actions[0].pr), holder: j.actor, phase: j.pending ? 'merging' : 'waiting',
-        started_at: at, phase_at: at, journal: `merge-queue:${JSON.stringify(j)}` });
+        started_at: at, phase_at: at, journal: `merge-queue:${JSON.stringify(j)}` }, effects);
     },
-    release(j: Journal) {
+    release(j: Journal, effects: 'none' | 'unknown' | 'applied' = 'none') {
       if (j.pending || !j.done) uncertain(j.op);
-      save({ released: true, by: j.actor, at: new Date(clock()).toISOString() });
+      save({ released: true, by: j.actor, at: new Date(clock()).toISOString() }, effects);
     },
   };
 }
@@ -156,16 +169,24 @@ export function resume(t: Target, actor: string, op: string, confirm: string | u
   }
   const j = journal(lock);
   requireData(j.op === op && lock.holder === actor && j.actor === actor && j.repo === t.repo && j.base === t.base &&
-    j.actions?.length && sha(j.pin) && j.actions.every(a => sha(a.head) && Number.isSafeInteger(a.pr)), 'Check the operation, holder and target.');
-  if (execute && j.scope !== confirm) changed();
+    typeof j.scope === 'string' && j.scope.length > 0 && typeof j.pending === 'boolean' && typeof j.done === 'boolean' &&
+    Number.isFinite(j.expires) && Array.isArray(j.actions) && j.actions.length > 0 &&
+    Number.isSafeInteger(j.attempted) && j.attempted >= 0 && j.attempted <= j.actions.length && sha(j.pin) &&
+    j.actions.every(a => sha(a.head) && Number.isSafeInteger(a.pr) && typeof a.id === 'string' && a.id.length > 0 &&
+      ['land', 'enqueue', 'assign'].includes(a.kind) && (a.kind !== 'assign' || (typeof a.user === 'string' && a.user.length > 0))),
+  'Check the operation, holder and target.');
+  if (execute && j.scope !== confirm) throw new Failure('MQ_SCOPE_CHANGED',
+    `Acquired handoff ${op} requires its original --confirm digest; if scope drifted, reconcile and release with the original digest first: /merge-queue drain --reconcile ${op}`,
+    { op });
   return { j, lease };
 }
 function observed(api: GitHub, t: Target, j: Journal) {
   return j.actions.map((a, i) => {
     if (i >= j.attempted) return 'not sent';
     const p = api.lookup(a.pr);
-    if (p.headRefOid !== a.head || p.id !== a.id || p.baseRefName !== j.base) return 'unknown';
+    if (p.id !== a.id || p.baseRefName !== j.base) return 'unknown';
     if (a.kind === 'assign') return p.assignees.some(u => u.login.toLowerCase() === a.user?.toLowerCase()) ? 'assigned' : 'unknown';
+    if (p.headRefOid !== a.head) return 'unknown';
     if (api.landed(p, t)) return 'merged';
     if (a.kind === 'enqueue' && p.state === 'OPEN' && p.isInMergeQueue && p.mergeQueueEntry?.id) return 'queued';
     return 'unknown';
@@ -206,10 +227,16 @@ export async function execute(api: GitHub, t: Target, preview: Preview, confirm:
   const j: Journal = saved?.j ?? { op, scope: confirm, actor: scope.actor, repo: t.repo, base: t.base, pin: t.pin,
     actions: scope.entries, attempted: 0, pending: false, expires: clock() + ttl, done: false };
   const held = heldLock(j, saved?.lease ?? preview.lease, clock);
+  let leased = !!saved, sent = false;
   if (!saved) {
-    const current = readLock(process.cwd());
-    if (current.sha !== preview.lease || !['absent', 'released'].includes(current.state)) changed(preview);
+    const live = ref();
+    if (live !== preview.lease) changed(preview);
+    if (live) {
+      const current = readLock(process.cwd());
+      if (current.sha !== live || current.state !== 'released') changed(preview);
+    }
     held.set(j);
+    leased = true;
   } else {
     if (j.pending) uncertain(j.op);
     if (j.expires <= clock()) throw new Failure('MQ_SCOPE_CHANGED', `Handoff expired; /merge-queue drain --reconcile ${op}`, { op, preview });
@@ -222,13 +249,13 @@ export async function execute(api: GitHub, t: Target, preview: Preview, confirm:
     held.check();
     if (first.kind === 'land' && git('rev-parse', 'HEAD') !== first.head) changed(preview);
     const arm = step === 'arm' || first.kind !== 'land';
-    j.expires = clock() + ttl;
-    j.pending = arm;
-    j.attempted = arm ? (first.kind === 'assign' ? j.actions.length : 1) : 0;
-    held.set(j);
+    const armed = { ...j, expires: clock() + ttl, pending: arm, attempted: arm ? (first.kind === 'assign' ? j.actions.length : 1) : 0 };
+    held.set(armed);
+    Object.assign(j, armed);
     if (first.kind === 'land') return { op, expires: new Date(j.expires).toISOString(),
       result: arm ? 'One /land-and-deploy attempt; reconcile before release and deploy.' : 'Held. Renew during setup; arm only immediately before the approved merge.' };
     held.check();
+    sent = true;
     if (first.kind === 'assign') await Promise.all(j.actions.map(a => send(a, op)));
     else {
       await send(first, op);
@@ -240,8 +267,9 @@ export async function execute(api: GitHub, t: Target, preview: Preview, confirm:
           q.entries.nodes[0]?.state !== 'UNMERGEABLE' && digest(q.configuration) === digest(scope.queue.configuration) &&
           a.headRefOid === first.head && a.baseRefName === t.base && a.isInMergeQueue && !a.autoMergeRequest &&
           digest(others(refreshed.scope)) === digest(others(scope)) && clock() < j.expires) {
-          j.attempted = 2;
-          held.set(j);
+          const second = { ...j, attempted: 2 };
+          held.set(second);
+          Object.assign(j, second);
           held.check();
           await send(next, op);
         }
@@ -249,13 +277,17 @@ export async function execute(api: GitHub, t: Target, preview: Preview, confirm:
     }
     const outcomes = observed(api, api.target(t.base), j);
     if (outcomes.includes('unknown')) uncertain(op);
-    j.done = true; j.pending = false;
-    held.set(j);
-    held.release(j);
+    const settled = { ...j, done: true, pending: false };
+    held.set(settled);
+    Object.assign(j, settled);
+    held.release(j, 'applied');
     return { op, outcomes, result: 'Verified and released. Queued entries can land later.' };
   } catch (error) {
-    if (j.pending) uncertain(op);
-    if (!saved && !j.done) held.release({ ...j, done: true });
+    if (j.pending || (sent && !j.done)) uncertain(op);
+    if (error instanceof Failure && error.code === 'MQ_WRITE_UNKNOWN') throw error;
+    if (!saved && leased && !j.done && !held.moved()) {
+      try { held.release({ ...j, done: true }); } catch { uncertain(op); }
+    }
     throw error;
   }
 }

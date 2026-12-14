@@ -108,15 +108,24 @@ export function retro(pulls: Pull[], range: Span, source: string | undefined, ev
   let overlap = false, measured = 0;
   for (const p of pulls) {
     if (instant(p.createdAt) >= end) continue;
-    const local = events.filter(e => e.pr === p.number);
-    const first = handoff(p, source, local, now);
     const merged = p.mergedAt ? instant(p.mergedAt) : Infinity;
-    if (first === null) { missingStarts.push(p.number); continue; }
-    if (first >= end) continue;
-    if (!(first <= merged) || (merged < end && !verified(p))) { missingEnds.push(p.number); continue; }
+    if (merged < start) continue;
     const transitions = p.timelineItems.filter(e => ['ClosedEvent', 'ReopenedEvent'].includes(e.__typename))
       .map(e => ({ at: instant(e.createdAt), open: e.__typename === 'ReopenedEvent' }))
       .sort((a, b) => a.at - b.at);
+    if (p.state === 'CLOSED' && !p.mergedAt && transitions.length) {
+      let stateOpen = true, ok = true;
+      for (const t of transitions) {
+        if (!Number.isFinite(t.at) || stateOpen === t.open || t.at < instant(p.createdAt)) ok = false;
+        stateOpen = t.open;
+      }
+      if (ok && !stateOpen && transitions.at(-1)!.at < start) continue;
+    }
+    const local = events.filter(e => e.pr === p.number);
+    const first = handoff(p, source, local, now);
+    if (first === null) { missingStarts.push(p.number); continue; }
+    if (first >= end) continue;
+    if (!(first <= merged) || (merged < end && !verified(p))) { missingEnds.push(p.number); continue; }
     let open = true, valid = true;
     for (const t of transitions) {
       if (t.at >= merged) continue;

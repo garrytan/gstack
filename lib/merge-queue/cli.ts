@@ -79,19 +79,21 @@ export async function main(args: string[], clock = Date.now) {
       const latest = api.target(base);
       requireData(latest.pin === pin && latest.policyDigest === t.policyDigest, 'Destination or policy changed; refresh.');
     };
-    const saved = v.op ? resume(t, who.actor, v.op, v.confirm, v.execute) : undefined;
     if (v.execute && !['ADMIN', 'MAINTAIN', 'WRITE'].includes(who.permission))
       throw new Failure('MQ_GH_AUTH', 'Ask a maintainer with write access to preview this request.');
+    const saved = v.op ? resume(t, who.actor, v.op, v.confirm, v.execute) : undefined;
     if (saved && (v.step === 'reconcile' || v.step === 'release')) {
       output.action = reconcile(api, t, saved, v.execute, v.step, clock);
     } else if (v.cmd === 'retro') {
       const window = bounds(v.since ?? '', v.until, now);
-      api.list(base, true, observed);
+      api.list(base, true, observed, false, window[0]);
       output.retro = retro(observed, window, v.handoff, readEvents(), now, p => api.landed(p, t), p => api.checks(p));
       const last: Pull[] = [];
-      api.list(base, true, last, true);
-      requireData(last.length === observed.length && last.every((p, i) => p.id === observed[i].id &&
-        p.headRefOid === observed[i].headRefOid && p.state === observed[i].state));
+      api.list(base, true, last, true, window[0]);
+      const byNum = (xs: Pull[]) => [...xs].sort((a, b) => a.number - b.number);
+      const before = byNum(observed), after = byNum(last);
+      requireData(after.length === before.length && after.every((p, i) => p.id === before[i].id &&
+        p.headRefOid === before[i].headRefOid && p.state === before[i].state));
       current();
     } else {
       const requested = saved ? saved.j.actions.map(({ kind, pr, user }) => ({ kind, pr, user })) : v.requested;
@@ -106,6 +108,12 @@ export async function main(args: string[], clock = Date.now) {
       Object.assign(output, report);
       if (v['depth-two']) output.prefixes = prefixes(api, t, observed);
       if (v.cmd === 'drain') {
+        if (saved && preview.confirm !== saved.j.scope) {
+          if (saved.j.pending) throw new Failure('MQ_WRITE_UNKNOWN', `/merge-queue drain --reconcile ${saved.j.op}`, { op: saved.j.op, effects: 'unknown' });
+          throw new Failure('MQ_SCOPE_CHANGED',
+            `Acquired handoff ${saved.j.op} scope drifted; reconcile and release with the original --confirm digest before acquiring a new preview: /merge-queue drain --reconcile ${saved.j.op}`,
+            { op: saved.j.op });
+        }
         output.preview = preview;
         if (v.execute) output.action = await execute(api, t, preview, v.confirm!, v.step, saved, async () => {
           const fresh = api.identity();

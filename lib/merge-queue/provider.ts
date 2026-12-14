@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import * as path from 'node:path';
+import { BIN_DIR, runScriptSync } from '../script-invocation';
 import { spawnSync } from '../spawn-sync';
 import { MIN_GH_VERSION, runCiGate, type GhRunner } from '../ci-gate';
 import { finish, isUnavailable, SHIP_POLICY_PATH } from '../ship-policy';
@@ -18,10 +20,12 @@ export function git(...args: string[]) {
   const r = spawnSync('git', args, { encoding: 'utf8', timeout: 30_000 });
   return r.status === 0 ? r.stdout.trim() : null;
 }
+const GITHUB_HOSTS = new Set(['github.com', 'www.github.com', 'ssh.github.com', 'git.capy.ai']);
 export function slug(remote: string | null) {
-  const match = /^(?:https:\/\/github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])([\w.-]+\/[\w.-]+?)(?:\.git)?$/i.exec(remote ?? '');
-  if (!match) throw new Failure('MQ_HOST_UNSUPPORTED', 'GitHub.com only. Use provider rules and local evidence to plan by hand; no writes.');
-  return match[1].toLowerCase();
+  const match = /^(?:(?:https|ssh):\/\/(?:[^@/\s]+@)?|git@)([^/:@\s]+)(?::(?:443|22))?[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\/*$/i.exec((remote ?? '').trim());
+  if (!match || !GITHUB_HOSTS.has(match[1].toLowerCase()) || match[2].split('/').some(s => ['.', '..'].includes(s)))
+    throw new Failure('MQ_HOST_UNSUPPORTED', 'GitHub.com only. Use provider rules and local evidence to plan by hand; no writes.');
+  return match[2].toLowerCase();
 }
 export const runGh: GhRunner = args => {
   const r = spawnSync('gh', args, { encoding: 'utf8', timeout: 60_000, maxBuffer: 32 * 1024 * 1024,
@@ -29,23 +33,25 @@ export const runGh: GhRunner = args => {
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', error: r.error?.message };
 };
 
-type Page<T> = { totalCount: number; nodes: T[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
+type Page<T> = { totalCount: number; nodes: T[]; pageInfo: { hasNextPage: boolean; endCursor: string | null }; stop?: boolean };
 export function pages<T>(read: (after: string | null) => Page<T>, output: T[] = []) {
   const seen = new Set<string>();
-  let cursor: string | null = null, count: number | undefined;
+  let cursor: string | null = null, count: number | undefined, collected = 0, early = false;
   do {
     const page = read(cursor);
     requireData(page && Number.isSafeInteger(page.totalCount) && Array.isArray(page.nodes) &&
       page.nodes.every(Boolean) && typeof page.pageInfo?.hasNextPage === 'boolean');
     count ??= page.totalCount;
     output.push(...page.nodes);
-    requireData(page.totalCount === count && output.length <= count);
+    collected += page.nodes.length;
+    requireData(page.totalCount === count && collected <= count);
+    if (page.stop) { early = true; break; }
     if (!page.pageInfo.hasNextPage) break;
     cursor = page.pageInfo.endCursor;
     requireData(cursor && !seen.has(cursor) && page.nodes.length > 0);
     seen.add(cursor);
   } while (cursor);
-  requireData(output.length === count);
+  requireData(early || collected === count);
   return output;
 }
 
@@ -63,7 +69,7 @@ const nested = {
 };
 const fields = (name: keyof typeof nested, next = false) =>
   `${name === 'timelineItems' ? events : name + '('}first:${next ? '100,after:$cursor' : '10'}) { ${pageFields} nodes { __typename ${nested[name]} } }`;
-const pins = 'number id headRefOid headRefName headRepository { nameWithOwner } baseRefName state mergedAt mergeCommit { oid }';
+const pins = 'number id headRefOid headRefName headRepository { nameWithOwner } baseRefName state updatedAt mergedAt mergeCommit { oid }';
 const current = `isDraft isCrossRepository mergeable mergeStateStatus reviewDecision viewerCanAssign
   isInMergeQueue isMergeQueueEnabled autoMergeRequest(includeStack:true) { enabledAt }
   mergeQueueEntry { id position state baseCommit { oid } headCommit { oid tree { oid } parents(first:2) { totalCount nodes { oid } } } }
@@ -74,7 +80,7 @@ export interface Timeline {
 }
 export interface Pull {
   headRefName: string; headRepository: { nameWithOwner: string } | null;
-  number: number; id: string; headRefOid: string; baseRefName: string; state: string; mergedAt: string | null;
+  number: number; id: string; headRefOid: string; baseRefName: string; state: string; updatedAt?: string; mergedAt: string | null;
   mergeCommit: { oid: string } | null; url: string; author: { login: string } | null; body: string; createdAt: string;
   isDraft: boolean; isCrossRepository: boolean; mergeable: string; mergeStateStatus: string; reviewDecision: string | null;
   viewerCanAssign: boolean; isInMergeQueue: boolean; isMergeQueueEnabled: boolean; autoMergeRequest: object | null;
@@ -159,7 +165,8 @@ export class GitHub {
     const branchInfo = this.request([`${prefix}/branches/${branch}`]);
     requireData(branchInfo?.commit?.sha === pin);
     const classic = ref.refUpdateRule ? this.request([`${prefix}/branches/${branch}/protection`], true) : null;
-    const access = { protected: branchInfo.protected, update: ref.refUpdateRule, reviews: classic?.required_pull_request_reviews, rules, readable };
+    const access = { protected: branchInfo.protected, update: ref.refUpdateRule, reviews: classic?.required_pull_request_reviews,
+      classicReadable: !ref.refUpdateRule || classic !== undefined, classicChecks: classic?.required_status_checks?.contexts ?? [], rules, readable };
     let load = loadPolicyAt(process.cwd(), pin, `origin/${base}`);
     if (isUnavailable(load)) {
       const remote = this.repository(`object(expression:$path) { ... on Blob { text isTruncated } }`,
@@ -169,39 +176,53 @@ export class GitHub {
     }
     let policy = load.errors.length || load.setAside || load.warnings.length ? null : load.policy;
     if (git('rev-parse', '--verify', `refs/remotes/origin/${base}`) === pin) {
-      const result = spawnSync(`${import.meta.dir}/../../bin/gstack-ship-policy`, ['show-effective', '--base', base, '--json'],
+      const result = runScriptSync(path.join(BIN_DIR, 'gstack-ship-policy'), ['show-effective', '--base', base, '--json'],
         { encoding: 'utf8', timeout: 30000, env: { ...process.env, GSTACK_SHIP_CALL_NESTED: '1' } });
-      const effective = result.status === 0 ? JSON.parse(result.stdout) : null;
+      let effective = null;
+      if (result.status === 0) { try { effective = JSON.parse(result.stdout); } catch { effective = null; } }
       if (!effective?.valid || effective.source?.sha !== pin || effective.present !== load.present ||
           result.stderr.trim() || digest(effective.policy) !== digest(policy)) policy = null;
     }
     return { repo: this.repo, base, pin, access, policy, present: load.present, policyDigest: digest([access, load.present, policy]) };
   }
-  list(base: string, history: boolean, output: Pull[], verify = false) {
+  list(base: string, history: boolean, output: Pull[], verify = false, since?: number) {
     const names = (Object.keys(nested) as (keyof typeof nested)[]).filter(n => !history || n === 'timelineItems');
     const more = verify ? '' : `url createdAt author { login } ${history ? '' : `${current} body`} ${names.map(n => fields(n)).join(' ')}`;
     const seen = new Set<number>();
-    pages<Pull>(cursor => {
-      const result = this.repository(`pullRequests(baseRefName:$base,${history ? '' : 'states:[OPEN],'}
-        orderBy:{field:CREATED_AT,direction:ASC},first:50,after:$cursor) { ${pageFields} nodes { ${pins} ${more} } }`,
-      { base: base || null, cursor }, ',$base:String,$cursor:String').pullRequests;
-      for (const p of result?.nodes ?? []) {
-        requireData(p?.baseRefName && (!base || p.baseRefName === base) && p.id && Number.isSafeInteger(p.number) && !seen.has(p.number) &&
-          (history || p.state === 'OPEN'));
-        seen.add(p.number);
-        if (verify) continue;
-        for (const n of names) {
-          if (!p[n]) { if (history) requireData(false); continue; }
-          const values = pages<any>(after => after === null ? p[n] :
-            this.repository(`pullRequest(number:$pr) { ${fields(n, true)} }`, { pr: p.number, cursor: after },
-              ',$pr:Int!,$cursor:String!').pullRequest?.[n]);
-          const ids = values.map(x => x.id).filter(Boolean);
-          requireData(new Set(ids).size === ids.length);
-          p[n] = values;
+    const batches = history && since !== undefined ? [
+      { states: 'states:[OPEN],', order: 'field:CREATED_AT,direction:ASC', cutoff: false, allow: ['OPEN'] },
+      { states: 'states:[CLOSED,MERGED],', order: 'field:UPDATED_AT,direction:DESC', cutoff: true, allow: ['CLOSED', 'MERGED'] },
+    ] : [{ states: history ? '' : 'states:[OPEN],', order: 'field:CREATED_AT,direction:ASC', cutoff: false, allow: history ? ['OPEN', 'CLOSED', 'MERGED'] : ['OPEN'] }];
+    for (const batch of batches) {
+      pages<Pull>(cursor => {
+        const result = this.repository(`pullRequests(baseRefName:$base,${batch.states}
+          orderBy:{${batch.order}},first:50,after:$cursor) { ${pageFields} nodes { ${pins} ${more} } }`,
+        { base: base || null, cursor }, ',$base:String,$cursor:String').pullRequests;
+        const kept: Pull[] = [];
+        let stop = false;
+        for (const p of result?.nodes ?? []) {
+          requireData(p?.baseRefName && (!base || p.baseRefName === base) && p.id && Number.isSafeInteger(p.number) && !seen.has(p.number) &&
+            batch.allow.includes(p.state));
+          if (batch.cutoff && since !== undefined && p.updatedAt) {
+            const updated = Date.parse(p.updatedAt);
+            if (Number.isFinite(updated) && updated < since) { stop = true; break; }
+          }
+          seen.add(p.number);
+          kept.push(p);
+          if (verify) continue;
+          for (const n of names) {
+            if (!p[n]) { if (history) requireData(false); continue; }
+            const values = pages<any>(after => after === null ? p[n] :
+              this.repository(`pullRequest(number:$pr) { ${fields(n, true)} }`, { pr: p.number, cursor: after },
+                ',$pr:Int!,$cursor:String!').pullRequest?.[n]);
+            const ids = values.map(x => x.id).filter(Boolean);
+            requireData(new Set(ids).size === ids.length);
+            p[n] = values;
+          }
         }
-      }
-      return result;
-    }, output);
+        return result ? { ...result, nodes: kept, stop } : result;
+      }, output);
+    }
   }
   gate(p: Pull) {
     return runCiGate({ repo: this.repo, pr: String(p.number), expectHead: p.headRefOid, excludes: [],
@@ -228,8 +249,8 @@ export class GitHub {
   }
   landed(p: Pull, target: Target) {
     if (p.state !== 'MERGED' || p.baseRefName !== target.base || !p.mergedAt || !sha(p.mergeCommit?.oid)) return false;
-    const cmp = this.request([`repos/${this.repo}/compare/${p.mergeCommit.oid}...${target.pin}?per_page=1`]);
-    return cmp?.merge_base_commit?.sha === p.mergeCommit.oid && ['ahead', 'identical'].includes(cmp.status);
+    const cmp = this.request([`repos/${this.repo}/compare/${p.mergeCommit.oid}...${target.pin}?per_page=1`], true);
+    return Boolean(cmp?.merge_base_commit?.sha === p.mergeCommit.oid && ['ahead', 'identical'].includes(cmp.status));
   }
   queue(base: string) {
     return this.repository(`mergeQueue(branch:$base) { id configuration { maximumEntriesToBuild mergingStrategy }
