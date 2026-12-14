@@ -108,6 +108,7 @@ export type ReleaseRecordsResult = { ok: true; records: ReleaseRecord[] } | { ok
 
 /** Max unique note OIDs sent to one git cat-file --batch process to bound peak stdout memory while reading live note trees in one call. */
 export const RELEASE_NOTES_BATCH_MAX_OIDS = 4_096;
+const RELEASE_NOTES_SINGLE_MAX_BUFFER = 256 * 1024 * 1024;
 const NOTE_OID = /^[0-9a-f]{40,64}$/i;
 
 function parseReleaseBatchChunk(
@@ -190,9 +191,24 @@ export function releaseRecords(git: Git, repoKey: string): ReleaseRecordsResult 
   }
   if (!uniqueBlobs.length) return { ok: true, records: [] };
   const parsedByOid = new Map<string, ReleaseRecord | null>();
+  const isOverflow = (r: { ok: boolean; out: string; enobufs?: boolean }) =>
+    !r.ok && Boolean(r.enobufs || /\bENOBUFS\b|SPAWN_OUTPUT_INCOMPLETE|maxBuffer/i.test(r.out));
+  const pending: string[][] = [];
   for (let i = 0; i < uniqueBlobs.length; i += RELEASE_NOTES_BATCH_MAX_OIDS) {
-    const chunk = uniqueBlobs.slice(i, i + RELEASE_NOTES_BATCH_MAX_OIDS);
-    const cat = git(['cat-file', '--batch', '--buffer'], { input: chunk.join('\n') + '\n', raw: true });
+    pending.push(uniqueBlobs.slice(i, i + RELEASE_NOTES_BATCH_MAX_OIDS));
+  }
+  pending.reverse();
+  while (pending.length) {
+    const chunk = pending.pop()!;
+    let cat = git(['cat-file', '--batch', '--buffer'], { input: chunk.join('\n') + '\n', raw: true });
+    if (isOverflow(cat)) {
+      if (chunk.length > 1) {
+        const mid = Math.floor(chunk.length / 2);
+        pending.push(chunk.slice(mid), chunk.slice(0, mid));
+        continue;
+      }
+      cat = git(['cat-file', '--batch', '--buffer'], { input: chunk[0] + '\n', raw: true, maxBuffer: RELEASE_NOTES_SINGLE_MAX_BUFFER });
+    }
     if (!cat.ok) {
       const detail = cat.out.replace(/\s+/g, ' ').trim().slice(0, 160) || 'git cat-file --batch failed';
       return { ok: false, error: `cannot read notes in ${NOTES_REF}: ${detail}` };

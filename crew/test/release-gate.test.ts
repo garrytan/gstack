@@ -22,7 +22,7 @@ import { BACKSTOP_CHECK, FLOOR_HOURS, REQUIRED_CHECK, cutRelease, planRelease, t
 import { ciRest } from '../../test/helpers/ci-attempts-fixture';
 import { RELEASE_GATE_SCHEDULE_HOURS, releaseGateErrors, type ReleaseGatePolicy } from '../../lib/release-gate-policy';
 import { RELEASE_GATE_KEY_VERSION, validatePolicy } from '../../lib/ship-policy';
-import { NOTES_REF, fetchNotes, persist, repoIdentity, type PrefixResult, type ReleaseRecord } from '../lib/ship-queue-train-record';
+import { NOTES_REF, fetchNotes, forgetNotes, noteName, persist, repoIdentity, type PrefixResult, type ReleaseRecord } from '../lib/ship-queue-train-record';
 import { gitIn, type Git } from '../scripts/train-gate';
 
 const ROOT = path.resolve(import.meta.dir, '..', '..');
@@ -2326,5 +2326,164 @@ describe('releaseRecords: batched cat-file framing, invocation count, parity, an
     const recsB = releaseRecords(gitIn(partialB), key);
     expect(recsB.ok, recsB.ok ? '' : recsB.error).toBe(true);
     if (recsB.ok) expect(recsB.records).toHaveLength(6);
+  }, 30_000);
+
+  // Value: protects=releaseRecords recovers from ENOBUFS on oversized multi-OID chunks by splitting in half and retries a single oversized blob at 256 MiB while still failing closed on unrecoverable errors;
+  // fails_when=aggregate batch payloads >64 MiB permanently brick releaseRecords or non-overflow git errors silently retry;
+  // why_new=ENOBUFS chunk splitting and single-OID 256 MiB fallback protect shared refs/notes/gstack-trains with large non-release notes; seam=stubbed Git runner; no_claim=real 64 MiB allocation
+  test('adaptive ENOBUFS recovery splits oversized chunks, retries single oversized blobs at 256 MiB, and fails closed on non-overflow errors', () => {
+    const repoKey = 'repo-enobufs';
+    const count = 6;
+    const listLines: string[] = [];
+    const bodies = new Map<string, string>();
+    for (let i = 0; i < count; i++) {
+      const blob = hex('ov-blob-' + i);
+      listLines.push(`${blob} ${hex('ov-target-' + i)}`);
+      bodies.set(blob, JSON.stringify(makeRec(repoKey, i)));
+    }
+    const batchSizes: number[] = [];
+    const stubOverflow: Git = (args, opts) => {
+      if (args[0] === 'notes' && args.includes('list')) return { ok: true, out: listLines.join('\n') };
+      if (args[0] === 'cat-file' && args.includes('--batch')) {
+        const req = (opts?.input ?? '').split('\n').filter(Boolean);
+        batchSizes.push(req.length);
+        if (req.length > 2) return { ok: false, out: 'git: the output may be cut off (ENOBUFS, exit SIGTERM) (SPAWN_OUTPUT_INCOMPLETE)', enobufs: true };
+        return { ok: true, out: '', buf: Buffer.concat(req.map(id => frameBlob(id, bodies.get(id)!))) };
+      }
+      throw new Error('unexpected git call: ' + args.join(' '));
+    };
+    const res = releaseRecords(stubOverflow, repoKey);
+    expect(res.ok, res.ok ? '' : res.error).toBe(true);
+    if (!res.ok) return;
+    expect(res.records).toHaveLength(count);
+    // 6 -> ENOBUFS -> splits into 3 (ENOBUFS -> 1 + 2) and 3 (ENOBUFS -> 1 + 2).
+    expect(batchSizes).toEqual([6, 3, 1, 2, 3, 1, 2]);
+
+    // Single oversized blob >64 MiB retries once at 256 MiB; exceeding 256 MiB still fails closed.
+    const bigBlob = hex('big-blob');
+    const bigRec = makeRec(repoKey, 99);
+    const maxBuffers: Array<number | undefined> = [];
+    const stubSingleOk: Git = (args, opts) => {
+      if (args[0] === 'notes' && args.includes('list')) return { ok: true, out: `${bigBlob} ${hex('big-target')}` };
+      if (args[0] === 'cat-file' && args.includes('--batch')) {
+        maxBuffers.push(opts?.maxBuffer);
+        if ((opts?.maxBuffer ?? 64 * 1024 * 1024) < 256 * 1024 * 1024) {
+          return { ok: false, out: 'ENOBUFS (SPAWN_OUTPUT_INCOMPLETE)', enobufs: true };
+        }
+        return { ok: true, out: '', buf: frameBlob(bigBlob, JSON.stringify(bigRec)) };
+      }
+      throw new Error('unexpected: ' + args.join(' '));
+    };
+    const singleOk = releaseRecords(stubSingleOk, repoKey);
+    expect(singleOk.ok).toBe(true);
+    expect(maxBuffers).toEqual([undefined, 256 * 1024 * 1024]);
+
+    const stubSingleFail: Git = (args) => {
+      if (args[0] === 'notes' && args.includes('list')) return { ok: true, out: `${bigBlob} ${hex('big-target')}` };
+      return { ok: false, out: 'ENOBUFS (SPAWN_OUTPUT_INCOMPLETE)', enobufs: true };
+    };
+    expect(releaseRecords(stubSingleFail, repoKey)).toMatchObject({ ok: false, error: expect.stringContaining('ENOBUFS') });
+
+    // Non-overflow errors never split or retry.
+    let errCalls = 0;
+    const stubFatal: Git = (args) => {
+      if (args[0] === 'notes' && args.includes('list')) return { ok: true, out: listLines.join('\n') };
+      errCalls++;
+      return { ok: false, out: 'fatal: corrupt object database' };
+    };
+    expect(releaseRecords(stubFatal, repoKey)).toMatchObject({ ok: false, error: expect.stringContaining('corrupt object database') });
+    expect(errCalls).toBe(1);
+  });
+
+  // Value: protects=fetchNotes refreshes fetched after --refetch so concurrent pushes to origin are merged and forgetNotes cannot destroy them, and fails closed when rev-list or --refetch fails;
+  // fails_when=stale fetched OID skips merging C2 and allows forgetNotes --force-with-lease to overwrite C2, or hydration errors return ok: true;
+  // why_new=catches concurrent-advance data loss and both new hydration error branches; seam=real partial clone + narrow PATH git shim; no_claim=network transport
+  test('fetchNotes refreshes fetched after --refetch on concurrent advance (protecting forgetNotes) and fails closed on hydration errors', () => {
+    const f = fixture();
+    git(f.origin, 'config', 'uploadpack.allowFilter', 'true');
+    git(f.origin, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+    const key = repoIdentity(f.work).key;
+    const rec1 = makeRec(key, 1);
+    const rec2 = makeRec(key, 2);
+    expect(persist(f.seed, [rec1], { remote: 'origin' }).pushed).toBe(true);
+
+    // Seed partial clone with blobless C1 in both NOTES_REMOTE_REF and NOTES_REF.
+    const partial = path.join(f.root, 'partial-race');
+    git(f.root, 'clone', '-q', '--filter=blob:none', 'file://' + f.origin, partial);
+    git(partial, 'fetch', '--no-tags', '-q', 'origin', '+' + NOTES_REF + ':refs/notes/gstack-trains-origin');
+    const c1 = git(partial, 'rev-parse', 'refs/notes/gstack-trains-origin');
+    git(partial, 'update-ref', NOTES_REF, c1);
+
+    // Advance origin with rec2 ONLY when --refetch runs, simulating a concurrent push between initial fetch and --refetch.
+    const realGit = execFileSync('which', ['git'], { encoding: 'utf8', timeout: 10_000 }).trim();
+    const marker = path.join(f.root, 'advanced.flag');
+    const shimDir = path.join(f.root, 'git-shim');
+    fs.mkdirSync(shimDir, { recursive: true });
+    const shim = path.join(shimDir, 'git');
+    const pushScript = path.join(f.root, 'push-rec2.sh');
+    // Pre-write rec2 on seed (unpushed) so the shim just runs git push when --refetch fires.
+    expect(persist(f.seed, [rec2], { push: false }).pushed).toBe(false);
+    fs.writeFileSync(pushScript, `#!/usr/bin/env bash\nset -e\n"${realGit}" -C "${f.seed}" push -q origin "${NOTES_REF}:${NOTES_REF}"\n`, { mode: 0o755 });
+    const prevPath = process.env.PATH ?? '';
+    try {
+      // 1. Concurrent push between initial fetch and --refetch: fetchNotes must merge C2, and forgetNotes(rec1) must preserve rec2 on origin.
+      fs.writeFileSync(shim, `#!/usr/bin/env bash
+for a in "$@"; do
+  if [ "$a" = "--refetch" ] && [ ! -f "${marker}" ]; then
+    touch "${marker}"
+    "${pushScript}"
+    break
+  fi
+done
+exec "${realGit}" "$@"
+`, { mode: 0o755 });
+      process.env.PATH = `${shimDir}:${prevPath}`;
+      const fetched = fetchNotes(partial, 'origin');
+      expect(fetched.ok, fetched.detail).toBe(true);
+      const recsAfter = releaseRecords(gitIn(partial), key);
+      expect(recsAfter.ok).toBe(true);
+      if (recsAfter.ok) expect(recsAfter.records.map(r => r.sha).sort()).toEqual([rec1.sha, rec2.sha].sort());
+      // Remove rec1 via forgetNotes; rec2 MUST survive on origin.
+      const forgotten = forgetNotes(partial, [noteName(rec1)], 'origin');
+      expect(forgotten.pushed, forgotten.detail).toBe(true);
+      process.env.PATH = prevPath;
+      const verifyDir = path.join(f.root, 'verify-after-forget');
+      git(f.root, 'clone', '-q', 'file://' + f.origin, verifyDir);
+      expect(fetchNotes(verifyDir, 'origin').ok).toBe(true);
+      const onOrigin = releaseRecords(gitIn(verifyDir), key);
+      expect(onOrigin.ok).toBe(true);
+      if (onOrigin.ok) expect(onOrigin.records.map(r => r.sha)).toEqual([rec2.sha]);
+
+      // 2. Negative path: rev-list --missing=print failure fails closed without advancing NOTES_REF.
+      const partialFailRev = path.join(f.root, 'partial-fail-rev');
+      git(f.root, 'clone', '-q', '--filter=blob:none', 'file://' + f.origin, partialFailRev);
+      git(partialFailRev, 'fetch', '--no-tags', '-q', 'origin', '+' + NOTES_REF + ':refs/notes/gstack-trains-origin');
+      fs.writeFileSync(shim, `#!/usr/bin/env bash
+if [ "$1" = "rev-list" ]; then echo "fatal: simulated rev-list failure" >&2; exit 128; fi
+exec "${realGit}" "$@"
+`, { mode: 0o755 });
+      process.env.PATH = `${shimDir}:${prevPath}`;
+      const revFail = fetchNotes(partialFailRev, 'origin');
+      expect(revFail.ok).toBe(false);
+      expect(revFail.detail).toContain('rev-list');
+      process.env.PATH = prevPath;
+      expect(gitIn(partialFailRev)(['rev-parse', '--verify', '--quiet', NOTES_REF]).ok).toBe(false);
+
+      // 3. Negative path: fetch --refetch failure fails closed without advancing NOTES_REF.
+      fs.writeFileSync(shim, `#!/usr/bin/env bash
+for a in "$@"; do
+  if [ "$a" = "--refetch" ]; then echo "fatal: simulated refetch failure" >&2; exit 128; fi
+done
+exec "${realGit}" "$@"
+`, { mode: 0o755 });
+      process.env.PATH = `${shimDir}:${prevPath}`;
+      const rfFail = fetchNotes(partialFailRev, 'origin');
+      expect(rfFail.ok).toBe(false);
+      expect(rfFail.detail).toContain('--refetch');
+      process.env.PATH = prevPath;
+      expect(gitIn(partialFailRev)(['rev-parse', '--verify', '--quiet', NOTES_REF]).ok).toBe(false);
+    } finally {
+      process.env.PATH = prevPath;
+    }
   }, 30_000);
 });
