@@ -717,10 +717,17 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     const canMfPath = path.join(p1Out, 'pass-manifest.json');
     const firstCanReader = mf1.readers.find(x => x.file)!;
     const ledgerBeforeResume = fs.readFileSync(mf1.ledger, 'utf8');
+    expect(readManifest(canMfPath).retired_zero_readers).toBe(true);
     expect(runBin(fCan, 'gstack-review-dispatch', ['resume', '--manifest', canMfPath, '--reader', firstCanReader.reader]).status).toBe(EXIT.refused);
     expect(runBin(fCan, 'gstack-review-dispatch', ['stage', '--manifest', canMfPath, '--stage', firstCanReader.stage]).status).toBe(EXIT.refused);
     expect(runBin(fCan, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', p1Out, '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.refused);
+    expect(runBin(fCan, 'gstack-review-dispatch', ['render', ...readerRoleArgs(firstCanReader), '--out', path.join(fCan.workDir, 'alt-render'), '--ledger', mf1.ledger, '--base', 'main']).status).toBe(EXIT.refused);
     expect(fs.readFileSync(mf1.ledger, 'utf8')).toBe(ledgerBeforeResume);
+    // Even if a rendered event is manually appended to the ledger after retirement, durable retired_zero_readers still blocks reuse/resume
+    fs.appendFileSync(mf1.ledger, JSON.stringify({ event: 'rendered', reader: firstCanReader.reader, role: firstCanReader.role, at: new Date().toISOString() }) + '\n');
+    expect(runBin(fCan, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', p1Out, '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.refused);
+    expect(runBin(fCan, 'gstack-review-dispatch', ['resume', '--manifest', canMfPath, '--reader', firstCanReader.reader]).status).toBe(EXIT.refused);
+    fs.writeFileSync(mf1.ledger, ledgerBeforeResume);
 
     // Advance HEAD and verify 0 rounds burned
     fCan.commitFile('src/app.ts', 'export const afterAbort = 1;\n', 'feat: advance head after 0-reader cancel');

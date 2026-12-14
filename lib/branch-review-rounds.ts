@@ -947,7 +947,7 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
   const manifestLedger = typeof meta.ledger === 'string' && meta.ledger.trim()
     ? meta.ledger
     : path.join(mfDir, 'review-ledger.jsonl');
-  if (!meta.voices_only && !isGenuineTargetedManifest(meta) && isZeroReaderCancelledLedger(manifestLedger, meta)) {
+  if (!meta.voices_only && !isGenuineTargetedManifest(meta) && (meta.retired_zero_readers === true || isZeroReaderCancelledLedger(manifestLedger, meta))) {
     const why = `manifest ${manifestPath} was cancelled with zero dispatched readers and retired; start a fresh pass with gstack-review-dispatch pass instead of resuming it`;
     return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why) };
   }
@@ -1350,6 +1350,16 @@ export function retireCancelledZeroReaderRound(
           && canonicalPath(r.ledger) === targetLedger
           && inspectDispatchRound(r).state === 'cancelled_zero_readers'
         ) {
+          if (r.out) {
+            const mfPath = path.join(r.out, 'pass-manifest.json');
+            if (fs.existsSync(mfPath)) {
+              const parsed = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as Record<string, unknown>;
+              parsed.retired_zero_readers = true;
+              const tmp = `${mfPath}.${process.pid}.${Date.now()}.tmp`;
+              fs.writeFileSync(tmp, JSON.stringify(parsed, null, 2) + '\n', { mode: 0o600 });
+              fs.renameSync(tmp, mfPath);
+            }
+          }
           retired += 1;
           continue;
         }

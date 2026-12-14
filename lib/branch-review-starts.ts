@@ -485,7 +485,7 @@ export interface ManifestReaderMeta {
 }
 
 export interface ManifestStartMeta {
-  round_id?: string; bound_head?: string; bound_tree?: string; read_only?: boolean;
+  round_id?: string; bound_head?: string; bound_tree?: string; read_only?: boolean; retired_zero_readers?: boolean;
   out?: string; pass?: string; next?: string; ledger?: string; diff_base?: string;
   voices_only?: boolean; log_starts?: Record<string, unknown>;
   plan_lines?: string[];

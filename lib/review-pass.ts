@@ -90,6 +90,8 @@ export interface Manifest {
   bound_tree?: string;
   /** True when admitted as a Captain-authorized read-only final verification pass at rounds >= cap. */
   read_only?: true;
+  /** True once a zero-reader cancelled pass is retired from the branch round ledger so it cannot be revived without a round. */
+  retired_zero_readers?: true;
 }
 export interface FixCheckFiles { fix_list: string; hunks: string; tests: string; callers?: string }
 export interface Extra { name: string; prompt_file: string; first?: boolean; model?: PassModel }

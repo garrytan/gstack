@@ -213,7 +213,11 @@ function render(): number {
     if (!hydrated) return EXIT.refused;
     if (hydrated.priorRounds > 0 || hydrated.priorFull > 0) renderPrior = { priorRounds: hydrated.priorRounds, priorFull: hydrated.priorFull };
   }
-  const renderGate = evaluateDispatchGate(renderRoot, process.env, { kind: 'render', out, role, base: resolveBaseBranch(renderRoot, flag('--base')), ...renderPrior });
+  const ledgerFlag = flag('--ledger');
+  const ledgerManifest = ledgerFlag ? path.join(path.dirname(path.resolve(ledgerFlag)), 'pass-manifest.json') : undefined;
+  const outManifest = path.join(path.resolve(out), 'pass-manifest.json');
+  const renderManifestPath = fs.existsSync(outManifest) ? outManifest : (ledgerManifest && fs.existsSync(ledgerManifest) ? ledgerManifest : undefined);
+  const renderGate = evaluateDispatchGate(renderRoot, process.env, { kind: 'render', out, manifestPath: renderManifestPath, role, base: resolveBaseBranch(renderRoot, flag('--base')), ...renderPrior });
   if (renderGate && !renderGate.allowed) {
     recordCapRefusal(renderRoot, process.env, { run: activeRunId(renderRoot), reason: renderGate.reason });
     process.stdout.write(renderGate.lines.join('\n') + '\n');
