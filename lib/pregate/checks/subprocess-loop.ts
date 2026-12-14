@@ -195,12 +195,13 @@ interface WalkCtx {
   commentLines: ReadonlyMap<number, string[]>;
   addedSet: ReadonlySet<number> | null;
   wrapperMemo: Map<AstNode, Map<number, SinkProof | null>>;
-  hoMemo: Map<AstNode, Map<number, HigherOrderLoopMeta>>;
+  hoMemo: Map<AstNode, Map<number, Map<number, HigherOrderLoopMeta>>>;
   activeRecords: FindingRecord[];
   waived: SubprocessLoopFinding[];
   explain: string[];
   seenKeys: Set<string>;
   seenLoopIds: Set<number>;
+  nextLoopId: number;
   steps: number;
 }
 
@@ -654,7 +655,8 @@ function isSmallLiteralObjectExpr(node: unknown, scope: Scope): boolean {
   return !!name && lookupDef(scope, name)?.kind === 'small-object';
 }
 
-function isSmallLiteralArrayExpr(node: unknown, scope: Scope): boolean {
+function isSmallLiteralArrayExpr(node: unknown, scope: Scope, depth = 0): boolean {
+  if (depth > 32) return false;
   const n = unwrap(node);
   if (!n) return false;
   if (n.type === 'ArrayExpression' && Array.isArray(n.elements)) {
@@ -662,7 +664,7 @@ function isSmallLiteralArrayExpr(node: unknown, scope: Scope): boolean {
   }
   if (n.type === 'NewExpression' && idName(n.callee) === 'Set') {
     const a0 = Array.isArray(n.arguments) ? n.arguments[0] : null;
-    return isSmallLiteralArrayExpr(a0, scope);
+    return isSmallLiteralArrayExpr(a0, scope, depth + 1);
   }
   if (n.type === 'CallExpression') {
     const c = unwrap(n.callee);
@@ -718,12 +720,13 @@ function extractPromisifyTarget(init: AstNode, imports: FileImports): string | n
   return null;
 }
 
-function unwrapCallableInit(node: AstNode | null): AstNode | null {
+function unwrapCallableInit(node: AstNode | null, depth = 0): AstNode | null {
+  if (depth > 64) return null;
   const cur = unwrap(node);
   if (!cur) return null;
   if (cur.type === 'ArrowFunctionExpression' || cur.type === 'FunctionExpression') return cur;
   if (cur.type === 'LogicalExpression' && (cur.operator === '??' || cur.operator === '||')) {
-    return unwrapCallableInit(cur.right as AstNode | null) ?? unwrapCallableInit(cur.left as AstNode | null);
+    return unwrapCallableInit(cur.right as AstNode | null, depth + 1) ?? unwrapCallableInit(cur.left as AstNode | null, depth + 1);
   }
   return null;
 }
@@ -1258,13 +1261,18 @@ function resolveFunctionWrapper(
     ? ((fnNode.body as AstNode).body as AstNode[]) : null;
   walk(fnNode.body, fnScope, 0, bodyStmts);
   visiting.delete(fnNode);
-  setWrapperMemo(ctx, fnNode, depth, found);
+  if (ctx.steps < MAX_WALK_STEPS && (found !== null || visiting.size === 0)) {
+    setWrapperMemo(ctx, fnNode, depth, found);
+  }
   return found;
 }
+
+const MAX_ALIAS_HOPS = 8;
 
 function resolveDefToProof(
   ctx: WalkCtx, def: LocalDef, call: AstNode | null,
   visiting: Set<AstNode>, depth: number, allowInjected: boolean,
+  visitedAliases: Set<LocalDef> = new Set(),
 ): SinkProof | null {
   if (def.kind === 'promisify' && def.sinkName) {
     const cmd = call ? extractCommandFromCall(call, def.sinkName, true)
@@ -1273,10 +1281,16 @@ function resolveDefToProof(
     return { sinkName: def.sinkName, steps: [`${def.name}(...)`, cmd.rawCallee], cmd, sinkSpans: spans, wrapperFns: [] };
   }
   if (def.kind === 'alias' && def.aliasTarget && def.scope && depth < MAX_WRAPPER_HOPS) {
-    const synth: AstNode = call
-      ? { type: 'CallExpression', callee: def.aliasTarget, arguments: call.arguments ?? [], loc: call.loc }
-      : { type: 'CallExpression', callee: def.aliasTarget, arguments: [], loc: def.node?.loc };
-    return resolveCallProof(ctx, synth, def.scope, visiting, depth, allowInjected);
+    if (visitedAliases.has(def) || visitedAliases.size >= MAX_ALIAS_HOPS) return null;
+    visitedAliases.add(def);
+    try {
+      const synth: AstNode = call
+        ? { type: 'CallExpression', callee: def.aliasTarget, arguments: call.arguments ?? [], loc: call.loc }
+        : { type: 'CallExpression', callee: def.aliasTarget, arguments: [], loc: def.node?.loc };
+      return resolveCallProof(ctx, synth, def.scope, visiting, depth, allowInjected, visitedAliases);
+    } finally {
+      visitedAliases.delete(def);
+    }
   }
   if (depth >= MAX_WRAPPER_HOPS) return null;
   if (def.kind === 'factory-call' && def.factoryName && def.scope) {
@@ -1315,7 +1329,9 @@ function resolveDefToProof(
 function resolveCallProof(
   ctx: WalkCtx, call: AstNode, scope: Scope,
   visiting: Set<AstNode>, depth: number, allowInjected: boolean,
+  visitedAliases: Set<LocalDef> = new Set(),
 ): SinkProof | null {
+  if (++ctx.steps > MAX_WALK_STEPS) return null;
   const direct = matchDirectSink(call, scope, ctx.imports);
   if (direct) return direct;
   if (call.type === 'TaggedTemplateExpression') return null;
@@ -1326,7 +1342,7 @@ function resolveCallProof(
     const def = lookupDef(scope, callee.name);
     if (def) {
       if (def.kind === 'param') return allowInjected ? matchInjectedCliRunner(call, scope) : null;
-      return resolveDefToProof(ctx, def, call, visiting, depth, allowInjected);
+      return resolveDefToProof(ctx, def, call, visiting, depth, allowInjected, visitedAliases);
     }
     return allowInjected ? matchInjectedCliRunner(call, scope) : null;
   }
@@ -1365,10 +1381,20 @@ function resolveCallProof(
  * Inspect a same-file helper function (1-2 hops) to find parameter indices invoked as
  * callbacks inside an input-sized loop or concurrent worker pool (e.g. mapLimit, runPool).
  */
+function getHoMemo(ctx: WalkCtx, fnNode: AstNode, depth: number): Map<number, HigherOrderLoopMeta> | undefined {
+  return ctx.hoMemo.get(fnNode)?.get(depth);
+}
+
+function setHoMemo(ctx: WalkCtx, fnNode: AstNode, depth: number, value: Map<number, HigherOrderLoopMeta>): void {
+  let byDepth = ctx.hoMemo.get(fnNode);
+  if (!byDepth) { byDepth = new Map(); ctx.hoMemo.set(fnNode, byDepth); }
+  byDepth.set(depth, value);
+}
+
 function resolveHigherOrderLoopParams(
   ctx: WalkCtx, fnNode: AstNode, parentScope: Scope, visiting: Set<AstNode>, depth: number,
 ): Map<number, HigherOrderLoopMeta> {
-  const cached = ctx.hoMemo.get(fnNode);
+  const cached = getHoMemo(ctx, fnNode, depth);
   if (cached) return cached;
   const empty = new Map<number, HigherOrderLoopMeta>();
   if (depth > MAX_WRAPPER_HOPS || visiting.has(fnNode) || ctx.steps >= MAX_WALK_STEPS) return empty;
@@ -1380,7 +1406,7 @@ function resolveHigherOrderLoopParams(
     const nm = idName(p);
     if (nm) paramIndexByName.set(nm, i);
   }
-  if (paramIndexByName.size === 0) { ctx.hoMemo.set(fnNode, empty); return empty; }
+  if (paramIndexByName.size === 0) { setHoMemo(ctx, fnNode, depth, empty); return empty; }
 
   visiting.add(fnNode);
   const fnScope = createFunctionScope(fnNode, parentScope, ctx.imports, false);
@@ -1500,7 +1526,9 @@ function resolveHigherOrderLoopParams(
     }
   }
   visiting.delete(fnNode);
-  ctx.hoMemo.set(fnNode, result);
+  if (ctx.steps < MAX_WALK_STEPS && (result.size > 0 || visiting.size === 0)) {
+    setHoMemo(ctx, fnNode, depth, result);
+  }
   return result;
 }
 
@@ -1616,26 +1644,26 @@ function stmtAlwaysExitsOrContinues(node: AstNode | null | undefined, target: 'e
  * Restricted to proven counter/retry variables — never arbitrary expressions like r.status === 1.
  */
 function hasSmallRetryLoopGuard(
-  body: AstNode | null, scope: Scope, forInit: AstNode | null, parentStmts: AstNode[] | null, loopNode: AstNode,
+  body: AstNode | null, scope: Scope, forInit: AstNode | null, parentStmts: AstNode[] | null, loopNode: AstNode, depth = 0,
 ): boolean {
-  if (!body || body.type !== 'BlockStatement' || !Array.isArray(body.body)) return false;
+  if (depth > 32 || !body || body.type !== 'BlockStatement' || !Array.isArray(body.body)) return false;
   const initCounters = findSmallInitializedCounterNames(forInit, parentStmts, loopNode, scope);
   const isCounterId = (n: AstNode | null): boolean => {
     const nm = idName(n);
     return !!nm && (initCounters.has(nm) || RETRY_COUNTER_NAME_RE.test(nm));
   };
-  const checkExitBound = (expr: AstNode | null): boolean => {
-    if (!expr) return false;
-    if (expr.type === 'LogicalExpression' && expr.operator === '||') return checkExitBound(unwrap(expr.left)) || checkExitBound(unwrap(expr.right));
+  const checkExitBound = (expr: AstNode | null, d = 0): boolean => {
+    if (!expr || d > 64) return false;
+    if (expr.type === 'LogicalExpression' && expr.operator === '||') return checkExitBound(unwrap(expr.left), d + 1) || checkExitBound(unwrap(expr.right), d + 1);
     if (expr.type === 'BinaryExpression' && (expr.operator === '>=' || expr.operator === '>' || expr.operator === '===' || expr.operator === '==')) {
       const rhs = numericLiteralValue(expr.right, scope);
       return isCounterId(unwrap(expr.left)) && rhs !== null && rhs >= 1 && rhs <= SMALL_FIXED_MAX;
     }
     return false;
   };
-  const checkContinueBound = (expr: AstNode | null): boolean => {
-    if (!expr) return false;
-    if (expr.type === 'LogicalExpression' && expr.operator === '&&') return checkContinueBound(unwrap(expr.left)) || checkContinueBound(unwrap(expr.right));
+  const checkContinueBound = (expr: AstNode | null, d = 0): boolean => {
+    if (!expr || d > 64) return false;
+    if (expr.type === 'LogicalExpression' && expr.operator === '&&') return checkContinueBound(unwrap(expr.left), d + 1) || checkContinueBound(unwrap(expr.right), d + 1);
     if (expr.type === 'BinaryExpression' && (expr.operator === '<' || expr.operator === '<=')) {
       const rhs = numericLiteralValue(expr.right, scope);
       return isCounterId(unwrap(expr.left)) && rhs !== null && rhs >= 1 && rhs <= SMALL_FIXED_MAX;
@@ -1655,7 +1683,7 @@ function hasSmallRetryLoopGuard(
       }
     } else if (stmt.type === 'TryStatement') {
       const catchBody = (stmt.handler as AstNode | undefined)?.body as AstNode | undefined;
-      if (catchBody && hasSmallRetryLoopGuard(catchBody, scope, forInit, parentStmts, loopNode)) return true;
+      if (catchBody && hasSmallRetryLoopGuard(catchBody, scope, forInit, parentStmts, loopNode, depth + 1)) return true;
     }
   }
   return false;
@@ -1703,9 +1731,12 @@ function containsInnerLoop(node: unknown, depth = 0): boolean {
   return false;
 }
 
-function containsUnloopedContinue(node: unknown, depth = 0): boolean {
-  if (!node || typeof node !== 'object' || depth > 16) return false;
-  if (Array.isArray(node)) return node.some(x => containsUnloopedContinue(x, depth + 1));
+type BlockExit = { kind: 'none' | 'fn-exit' | 'break'; label?: string };
+const NO_EXIT: BlockExit = { kind: 'none' };
+
+function containsUnloopedContinue(node: unknown, ctx: WalkCtx, depth = 0): boolean {
+  if (!node || typeof node !== 'object' || depth > 16 || ++ctx.steps > MAX_WALK_STEPS) return false;
+  if (Array.isArray(node)) return node.some(x => containsUnloopedContinue(x, ctx, depth + 1));
   const n = node as AstNode;
   if (n.type === 'ContinueStatement') return true;
   if (n.type === 'ForStatement' || n.type === 'ForOfStatement' || n.type === 'ForInStatement'
@@ -1713,23 +1744,32 @@ function containsUnloopedContinue(node: unknown, depth = 0): boolean {
     || n.type === 'FunctionDeclaration' || n.type === 'FunctionExpression' || n.type === 'ArrowFunctionExpression') return false;
   for (const [k, v] of Object.entries(n)) {
     if (k === 'loc' || k === 'start' || k === 'end' || k === 'type') continue;
-    if (v && typeof v === 'object' && containsUnloopedContinue(v, depth + 1)) return true;
+    if (v && typeof v === 'object' && containsUnloopedContinue(v, ctx, depth + 1)) return true;
   }
   return false;
 }
 
-function analyzeBlockExit(stmts: AstNode[], fromIndex: number): { kind: 'none' | 'fn-exit' | 'break'; label?: string } {
-  for (let i = 0; i < fromIndex; i++) {
-    if (containsUnloopedContinue(stmts[i])) return { kind: 'none' };
-  }
-  for (let i = fromIndex; i < stmts.length; i++) {
+/** O(K) precomputation of per-statement exits for an if-branch block, bounded by MAX_WALK_STEPS. */
+function computeBlockExits(stmts: AstNode[], ctx: WalkCtx): BlockExit[] {
+  const k = stmts.length;
+  const exits: BlockExit[] = new Array<BlockExit>(k).fill(NO_EXIT);
+  let firstContinue = k;
+  for (let i = 0; i < k; i++) {
+    if (ctx.steps >= MAX_WALK_STEPS) return exits;
     const st = stmts[i]!;
-    if (st.type === 'ContinueStatement') return { kind: 'none' };
-    if (st.type === 'ReturnStatement' || st.type === 'ThrowStatement') return { kind: 'fn-exit' };
-    if (st.type === 'BreakStatement') return { kind: 'break', label: idName(st.label) ?? undefined };
-    if (containsUnloopedContinue(st)) return { kind: 'none' };
+    if (st.type === 'ContinueStatement' || containsUnloopedContinue(st, ctx)) {
+      firstContinue = i;
+      break;
+    }
   }
-  return { kind: 'none' };
+  let nextExit: BlockExit = NO_EXIT;
+  for (let i = firstContinue - 1; i >= 0; i--) {
+    const st = stmts[i]!;
+    if (st.type === 'ReturnStatement' || st.type === 'ThrowStatement') nextExit = { kind: 'fn-exit' };
+    else if (st.type === 'BreakStatement') nextExit = { kind: 'break', label: idName(st.label) ?? undefined };
+    exits[i] = nextExit;
+  }
+  return exits;
 }
 
 function popLoopsOnExit(loops: LoopFrame[], exit: { kind: 'none' | 'fn-exit' | 'break'; label?: string }): LoopFrame[] {
@@ -1893,7 +1933,7 @@ function walkCallExpression(
 ): void {
   const callee = unwrap(n.callee), args = Array.isArray(n.arguments) ? (n.arguments as AstNode[]) : [];
   const line = n.loc?.start.line ?? 1;
-  const loopId = n.start ?? line * 10000 + (n.loc?.start.column ?? 0);
+  const loopId = ++ctx.nextLoopId;
 
   if (callee?.type === 'MemberExpression' && idName(callee.object) === 'Promise' && PROMISE_AGG_METHODS.has(propKeyName(callee.property, Boolean(callee.computed)) ?? '')) {
     for (const a of args) walkAst(ctx, a, scope, loops, enclosingSymbol, enclosingFn, parentStmts, true, false, astDepth + 1);
@@ -1983,7 +2023,7 @@ function walkCallExpression(
         }
         const cb = unwrap(args[i]);
         const frame: LoopFrame = {
-          loopId: loopId + i + 1, kind: meta.kind, headerLine: line, headerSpan: { start: line, end: line },
+          loopId: ++ctx.nextLoopId, kind: meta.kind, headerLine: line, headerSpan: { start: line, end: line },
           inputSized: !smallInput, concurrent: meta.concurrent || Boolean(cb?.async), strideLoop: false, isWorkerOuter: false,
         };
         if (cb && (cb.type === 'ArrowFunctionExpression' || cb.type === 'FunctionExpression')) {
@@ -2033,7 +2073,6 @@ function walkAst(
     return;
   }
   const n = node as AstNode, line = n.loc?.start.line ?? 1;
-  const loopId = n.start ?? line * 10000 + (n.loc?.start.column ?? 0);
 
   if (n.type === 'LabeledStatement') {
     walkAst(ctx, n.body, scope, loops, enclosingSymbol, enclosingFn, parentStmts, inPromiseAgg, false, astDepth + 1, idName(n.label) ?? undefined);
@@ -2045,8 +2084,10 @@ function walkAst(
     collectScopeDefs(stmts, child, ctx.imports);
     const innermost = loops.at(-1);
     const canEarlyExit = inIfBranch && !!innermost && IMPERATIVE_LOOPS.has(innermost.kind);
+    const blockExits = canEarlyExit ? computeBlockExits(stmts, ctx) : null;
     for (let i = 0; i < stmts.length; i++) {
-      const stLoops = canEarlyExit ? popLoopsOnExit(loops, analyzeBlockExit(stmts, i)) : loops;
+      if (ctx.steps > MAX_WALK_STEPS) break;
+      const stLoops = blockExits ? popLoopsOnExit(loops, blockExits[i]!) : loops;
       walkAst(ctx, stmts[i], child, stLoops, enclosingSymbol, enclosingFn, stmts, false, false, astDepth + 1);
     }
     return;
@@ -2105,12 +2146,12 @@ function walkAst(
   }
   if (n.type === 'ForOfStatement') {
     walkAst(ctx, n.right, scope, loops, enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
-    walkAst(ctx, n.body, scope, [...loops, { loopId, kind: 'for-of', headerLine: line, headerSpan: loopHeaderSpan(n), inputSized: !isSmallLiteralArrayExpr(n.right, scope), concurrent: false, strideLoop: false, isWorkerOuter: false, label: pendingLabel }], enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
+    walkAst(ctx, n.body, scope, [...loops, { loopId: ++ctx.nextLoopId, kind: 'for-of', headerLine: line, headerSpan: loopHeaderSpan(n), inputSized: !isSmallLiteralArrayExpr(n.right, scope), concurrent: false, strideLoop: false, isWorkerOuter: false, label: pendingLabel }], enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
     return;
   }
   if (n.type === 'ForInStatement') {
     walkAst(ctx, n.right, scope, loops, enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
-    walkAst(ctx, n.body, scope, [...loops, { loopId, kind: 'for-in', headerLine: line, headerSpan: loopHeaderSpan(n), inputSized: !isSmallLiteralObjectExpr(n.right, scope), concurrent: false, strideLoop: false, isWorkerOuter: false, label: pendingLabel }], enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
+    walkAst(ctx, n.body, scope, [...loops, { loopId: ++ctx.nextLoopId, kind: 'for-in', headerLine: line, headerSpan: loopHeaderSpan(n), inputSized: !isSmallLiteralObjectExpr(n.right, scope), concurrent: false, strideLoop: false, isWorkerOuter: false, label: pendingLabel }], enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
     return;
   }
   if (n.type === 'ForStatement') {
@@ -2120,14 +2161,14 @@ function walkAst(
     const retryGuarded = !isCollectionIterCond(unwrap(n.test)) && hasSmallRetryLoopGuard(n.body as AstNode | null, loopScope, n.init as AstNode | null, parentStmts, n);
     const inputSized = clsInput && !retryGuarded;
     walkAst(ctx, n.init, loopScope, loops, enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
-    walkAst(ctx, n.body, loopScope, [...loops, { loopId, kind: 'for', headerLine: line, headerSpan: loopHeaderSpan(n), inputSized, concurrent: false, strideLoop, isWorkerOuter: !inputSized, label: pendingLabel }], enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
+    walkAst(ctx, n.body, loopScope, [...loops, { loopId: ++ctx.nextLoopId, kind: 'for', headerLine: line, headerSpan: loopHeaderSpan(n), inputSized, concurrent: false, strideLoop, isWorkerOuter: !inputSized, label: pendingLabel }], enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
     return;
   }
   if (n.type === 'WhileStatement' || n.type === 'DoWhileStatement') {
     const test = unwrap(n.test);
     const small = isSmallWhileCounter(test, scope, parentStmts, n)
       || (!isCollectionIterCond(test) && hasSmallRetryLoopGuard(n.body as AstNode | null, scope, null, parentStmts, n));
-    walkAst(ctx, n.body, scope, [...loops, { loopId, kind: n.type === 'WhileStatement' ? 'while' : 'do-while', headerLine: line, headerSpan: loopHeaderSpan(n), inputSized: !small, concurrent: false, strideLoop: false, isWorkerOuter: false, label: pendingLabel }], enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
+    walkAst(ctx, n.body, scope, [...loops, { loopId: ++ctx.nextLoopId, kind: n.type === 'WhileStatement' ? 'while' : 'do-while', headerLine: line, headerSpan: loopHeaderSpan(n), inputSized: !small, concurrent: false, strideLoop: false, isWorkerOuter: false, label: pendingLabel }], enclosingSymbol, enclosingFn, parentStmts, false, false, astDepth + 1);
     return;
   }
   if (n.type === 'TaggedTemplateExpression') {
@@ -2177,8 +2218,13 @@ export function scanSubprocessLoopsInFile(params: {
   if (addedSet !== null && addedSet.size === 0) return { findings: [], waived: [], explain: [] };
   if (!FAST_SINK_RE.test(params.source) || !FAST_LOOP_RE.test(params.source)) return { findings: [], waived: [], explain: [] };
 
+  if (!loadBabelParser()) {
+    return { findings: [], waived: [], explain: [`subprocess-loop: ${file} skipped (@babel/parser unavailable)`] };
+  }
   const parsed = parseJsTs(file, params.source);
-  if (!parsed) return { findings: [], waived: [], explain: [] };
+  if (!parsed) {
+    return { findings: [], waived: [], explain: [`subprocess-loop: ${file} skipped (unparseable JS/TS)`] };
+  }
 
   const imports = analyzeImports(parsed.program);
   const topStmts = Array.isArray(parsed.program.body) ? (parsed.program.body as AstNode[]) : [];
@@ -2188,9 +2234,12 @@ export function scanSubprocessLoopsInFile(params: {
   const ctx: WalkCtx = {
     file, imports, commentLines: buildCommentLineMap(parsed.comments),
     addedSet, wrapperMemo: new Map(), hoMemo: new Map(), activeRecords: [], waived: [], explain: [],
-    seenKeys: new Set(), seenLoopIds: new Set(), steps: 0,
+    seenKeys: new Set(), seenLoopIds: new Set(), nextLoopId: 0, steps: 0,
   };
   for (const st of topStmts) walkAst(ctx, st, rootScope, [], '<module>', null, topStmts, false, false, 0);
+  if (ctx.steps > MAX_WALK_STEPS) {
+    ctx.explain.push(`subprocess-loop: ${file} walk truncated at step budget (${MAX_WALK_STEPS})`);
+  }
 
   const flaggedFns = new Set<AstNode>();
   for (const rec of ctx.activeRecords) {

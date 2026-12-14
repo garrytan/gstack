@@ -1105,5 +1105,72 @@ describe('security, complexity, and edge-case regressions', () => {
     expect(() => analyzeSubprocessLoops(null as unknown as ReplayEvalRequest)).toThrow(/Invalid/i);
     expect(() => analyzeSubprocessLoops({ unified_diff: '', files: [{} as never] })).toThrow(/Invalid/i);
   });
+  test('cyclic variable aliases, large if-blocks, deep || chains, depth-keyed hoMemo, and extensionless binaries never hang or crash', () => {
+    // 1. Self-alias and mutual alias cycles must terminate immediately (no Bun TCO infinite hang)
+    const selfAlias = [
+      "import { spawnSync } from 'node:child_process';",
+      'export function f(xs: string[]) { var sh = sh; for (const x of xs) sh("show", x); }',
+      'export function g(xs: string[]) { const a = b; const b = a; for (const x of xs) a(x); }',
+      '',
+    ].join('\n');
+    const t0 = performance.now();
+    expect(scanSubprocessLoopsInFile({ file: 'lib/cycle.ts', source: selfAlias, addedLines: null }).findings).toEqual([]);
+    // gstack-timing-ok: regression guard proving cyclic alias infinite loop is fixed (hung >60s before fix)
+    expect(performance.now() - t0).toBeLessThan(500);
+
+    // 2. Large if-block inside loop stays strictly linear O(K) via computeBlockExits
+    const bigIf = [
+      "import { spawnSync } from 'node:child_process';",
+      'export function f(items: string[], ok: boolean) {',
+      '  for (const x of items) {',
+      '    if (ok) {',
+      ...Array.from({ length: 4000 }, (_, i) => `      const v${i} = x + ${i};`),
+      "      spawnSync('git', ['show', x], { timeout: 5_000 });",
+      '    }',
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+    const t1 = performance.now();
+    const bigRes = scanSubprocessLoopsInFile({ file: 'lib/big-if.ts', source: bigIf, addedLines: null });
+    expect(bigRes.findings).toHaveLength(1);
+    // gstack-timing-ok: regression guard proving O(K^2) analyzeBlockExit DoS is eliminated (took >6000ms before fix)
+    expect(performance.now() - t1).toBeLessThan(2000);
+
+    // 3. Deep 15,000-term || chains in retry guard and callable initializer never throw RangeError
+    const deepOr = Array.from({ length: 15_000 }, () => 'cond').join(' || ');
+    const deepRetry = [
+      "import { spawnSync } from 'node:child_process';",
+      `const maybeFn = ${deepOr};`,
+      'export function f(items: string[], cond: boolean) {',
+      `  while (true) { if (${deepOr}) break; spawnSync('git', ['show', items[0]!], { timeout: 5_000 }); }`,
+      '}',
+      '',
+    ].join('\n');
+    expect(() => scanSubprocessLoopsInFile({ file: 'lib/deep-or.ts', source: deepRetry, addedLines: null })).not.toThrow();
+
+    // 4. Depth-keyed hoMemo enforces strict 2-hop cap regardless of call order
+    const hoOrder = [
+      "import { spawnSync } from 'node:child_process';",
+      'function h3(xs: string[], fn: (x: string) => void) { for (const x of xs) fn(x); }',
+      'function h2(xs: string[], fn: (x: string) => void) { h3(xs, fn); }',
+      'function h1(xs: string[], fn: (x: string) => void) { h2(xs, fn); }',
+      'function h0(xs: string[], fn: (x: string) => void) { h1(xs, fn); }',
+      "export function fourHop(xs: string[]) { h0(xs, x => spawnSync('git', ['show', x], { timeout: 5_000 })); }",
+      "export function twoHop(xs: string[]) { h2(xs, x => spawnSync('git', ['show', x], { timeout: 5_000 })); }",
+      '',
+    ].join('\n');
+    const hoRes = scanSubprocessLoopsInFile({ file: 'lib/ho-order.ts', source: hoOrder, addedLines: null });
+    expect(hoRes.findings.map(f => f.symbol)).toEqual(['twoHop']);
+
+    // 5. Tracked extensionless binary file in a real git fixture is skipped cleanly (no PREGATE_INCOMPLETE)
+    const repo = makeFixtureRepo({ pregate: BASE_PREGATE });
+    repos.push(repo);
+    commit(repo, { 'bin/compiled-asset': '\x7fELF\x00\x01\x02\x03binarypayload' });
+    const loaded = buildContext({ repoRoot: repo.work, base: 'main', policyFrom: 'base', allowRepoCommands: false, env: { ...process.env, ...repo.env }, progress: () => {} });
+    if (!('ctx' in loaded)) throw new Error('fixture context refused');
+    const cli = runBin(repo, 'gstack-pregate', ['--base', 'main', '--stage', 'preflight', '--only', 'diff-guard']);
+    expect(cli.status).toBe(EXIT.ok);
+  });
 });
 

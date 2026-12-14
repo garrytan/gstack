@@ -30,7 +30,7 @@ import { baseInputs, sha256 } from '../context';
 import { lanesOnlyHeadPolicy } from '../head-policy';
 import { isTestFile } from '../import-graph';
 import type { CheckDef, CheckResult, PregateContext, TouchedFile } from '../types';
-import { isExtensionlessScriptCandidate, isSubprocessLoopExcludedPath, isSubprocessLoopScannableFile, scanSubprocessLoopsInFile, type SubprocessLoopKind } from './subprocess-loop';
+import { hasJsTsShebang, isExtensionlessScriptCandidate, isSubprocessLoopExcludedPath, isSubprocessLoopScannableFile, scanSubprocessLoopsInFile, type SubprocessLoopKind } from './subprocess-loop';
 
 export const BUILTIN_GUARDRAIL_GLOBS = ['.gstack/**', 'AGENTS.md', 'CLAUDE.md', '.github/workflows/**', 'CODEOWNERS', '.github/CODEOWNERS'] as const;
 
@@ -767,10 +767,20 @@ function readWorkFile(ctx: PregateContext, rawRel: string): ReadOutcome {
 
 function loadRepoDiffInput(ctx: PregateContext): DiffGuardInput | { error: string } {
   const allow = ctx.config.diff_guard.allow, pathSet = new Set<string>(), unreadable: string[] = [];
+  const preloadedShebangs = new Map<string, string>();
   for (const t of ctx.touched) {
     const nf = normPath(t.path), of = t.renamedFrom ? normPath(t.renamedFrom) : '';
-    const keepNew = !matchesAny(allow, nf) && !FIXTURE_DIR.test(nf) && (CODE_EXT.test(nf) || isTestFileForGuard(nf) || isExtensionlessScriptCandidate(nf));
-    const keepOld = !!of && !matchesAny(allow, of) && !FIXTURE_DIR.test(of) && (CODE_EXT.test(of) || isTestFileForGuard(of) || isExtensionlessScriptCandidate(of));
+    const strictNew = !matchesAny(allow, nf) && !FIXTURE_DIR.test(nf) && (CODE_EXT.test(nf) || isTestFileForGuard(nf));
+    let isShebangNew = false;
+    if (!strictNew && t.status !== 'D' && !matchesAny(allow, nf) && !FIXTURE_DIR.test(nf) && isExtensionlessScriptCandidate(nf)) {
+      const peek = readWorkFile(ctx, t.path);
+      if (peek.kind === 'ok' && !peek.text.includes('\0') && hasJsTsShebang(peek.text)) {
+        isShebangNew = true;
+        preloadedShebangs.set(nf, peek.text);
+      }
+    }
+    const keepNew = strictNew || isShebangNew;
+    const keepOld = !!of && !matchesAny(allow, of) && !FIXTURE_DIR.test(of) && (CODE_EXT.test(of) || isTestFileForGuard(of));
     if (keepNew) pathSet.add(t.path);
     if (keepOld || (keepNew && t.renamedFrom)) pathSet.add(t.renamedFrom!);
   }
@@ -785,10 +795,13 @@ function loadRepoDiffInput(ctx: PregateContext): DiffGuardInput | { error: strin
     const file = normPath(t.path), oldFile = t.renamedFrom ? normPath(t.renamedFrom) : file;
     const newAllowed = matchesAny(allow, file), oldAllowed = matchesAny(allow, oldFile);
     const strictCodeOrTest = CODE_EXT.test(file) || isTestFileForGuard(file);
-    const inScopeNew = t.status !== 'D' && !newAllowed && (strictCodeOrTest || isExtensionlessScriptCandidate(file)) && !FIXTURE_DIR.test(file);
+    const preloaded = preloadedShebangs.get(file);
+    const inScopeNew = t.status !== 'D' && !newAllowed && (strictCodeOrTest || preloaded !== undefined) && !FIXTURE_DIR.test(file);
     if (inScopeNew) {
       if (diffs.get(file)?.binary) {
         if (strictCodeOrTest) unreadable.push(`${file} (binary diff)`);
+      } else if (preloaded !== undefined) {
+        afterFiles.set(file, preloaded);
       } else {
         const res = readWorkFile(ctx, t.path);
         if (res.kind === 'ok') afterFiles.set(file, res.text);
