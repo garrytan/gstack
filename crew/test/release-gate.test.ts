@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { bunIsolationArgs } from '../../lib/bun-isolation';
 import {
   CLOCK_SKEW_MARGIN_MS, DISPATCH_CONFIRMATION_WINDOW_MS, MAX_RELEASE_ATTEMPTS, MAX_RUN_PAGES, MIN_INDEXING_DELAY_MS, OPEN_GATE_CADENCES, RELEASE_NOTES_BATCH_MAX_OIDS, RELEASE_TRIAL_RESERVATION_USD, RUNS_PER_PAGE,
@@ -2301,8 +2302,9 @@ describe('releaseRecords: batched cat-file framing, invocation count, parity, an
     git(f.seed, 'push', '-q', 'origin', NOTES_REF);
 
     // Path A: fresh --filter=blob:none partial clone -> fetchNotes hydrates all blobs in one --no-filter fetch.
+    const originUrl = pathToFileURL(f.origin).href;
     const partialA = path.join(f.root, 'partial-a');
-    git(f.root, 'clone', '-q', '--filter=blob:none', 'file://' + f.origin, partialA);
+    git(f.root, 'clone', '-q', '--filter=blob:none', originUrl, partialA);
     const fetchedA = fetchNotes(partialA, 'origin');
     expect(fetchedA.ok, fetchedA.detail).toBe(true);
     const missingA = git(partialA, 'rev-list', '--objects', '--missing=print', '--no-object-names', '-1', NOTES_REF).split('\n').filter(l => l.startsWith('?'));
@@ -2314,7 +2316,7 @@ describe('releaseRecords: batched cat-file framing, invocation count, parity, an
 
     // Path B: pre-existing partial clone whose remote notes ref was already fetched with blob:none -> fetchNotes detects missing blobs and refetches in bulk.
     const partialB = path.join(f.root, 'partial-b');
-    git(f.root, 'clone', '-q', '--filter=blob:none', 'file://' + f.origin, partialB);
+    git(f.root, 'clone', '-q', '--filter=blob:none', originUrl, partialB);
     git(partialB, 'fetch', '--no-tags', '-q', 'origin', '+' + NOTES_REF + ':refs/notes/gstack-trains-origin');
     const beforeB = git(partialB, 'rev-list', '--objects', '--missing=print', '--no-object-names', '-1', 'refs/notes/gstack-trains-origin').split('\n').filter(l => l.startsWith('?'));
     expect(beforeB.length).toBeGreaterThan(0);
@@ -2393,15 +2395,34 @@ describe('releaseRecords: batched cat-file framing, invocation count, parity, an
     };
     expect(releaseRecords(stubFatal, repoKey)).toMatchObject({ ok: false, error: expect.stringContaining('corrupt object database') });
     expect(errCalls).toBe(1);
-  });
+
+    // Real spawnSync ENOBUFS verification: gitIn raw mode flags enobufs=true and releaseRecords splits and recovers.
+    const fReal = fixture();
+    const keyReal = repoIdentity(fReal.work).key;
+    const rA = makeRec(keyReal, 10, { detail: 'a'.repeat(500) });
+    const rB = makeRec(keyReal, 11, { detail: 'b'.repeat(500) });
+    expect(persist(fReal.seed, [rA, rB], { remote: 'origin' }).pushed).toBe(true);
+    expect(fetchNotes(fReal.work, 'origin').ok).toBe(true);
+    const realGitRunner = gitIn(fReal.work);
+    const listedReal = realGitRunner(['notes', `--ref=${NOTES_REF}`, 'list']).out.split('\n').map(l => l.trim().split(/\s+/)[0]).filter(Boolean) as string[];
+    const directEnobufs = realGitRunner(['cat-file', '--batch', '--buffer'], { input: listedReal.join('\n') + '\n', raw: true, maxBuffer: 256 });
+    expect(directEnobufs.ok).toBe(false);
+    expect(directEnobufs.enobufs).toBe(true);
+    // Wrap real gitIn with a 1024-byte raw cap (fits 1 note ~850 bytes, overflows 2 notes ~1700 bytes).
+    const cappedRealGit: Git = (args, opts) => realGitRunner(args, opts?.raw && opts.maxBuffer === undefined ? { ...opts, maxBuffer: 1024 } : opts);
+    const recoveredReal = releaseRecords(cappedRealGit, keyReal);
+    expect(recoveredReal.ok, recoveredReal.ok ? '' : recoveredReal.error).toBe(true);
+    if (recoveredReal.ok) expect(recoveredReal.records.map(r => r.sha).sort()).toEqual([rA.sha, rB.sha].sort());
+  }, 30_000);
 
   // Value: protects=fetchNotes refreshes fetched after --refetch so concurrent pushes to origin are merged and forgetNotes cannot destroy them, and fails closed when rev-list or --refetch fails;
   // fails_when=stale fetched OID skips merging C2 and allows forgetNotes --force-with-lease to overwrite C2, or hydration errors return ok: true;
-  // why_new=catches concurrent-advance data loss and both new hydration error branches; seam=real partial clone + narrow PATH git shim; no_claim=network transport
-  test('fetchNotes refreshes fetched after --refetch on concurrent advance (protecting forgetNotes) and fails closed on hydration errors', () => {
+  // why_new=catches concurrent-advance data loss and both new hydration error branches; seam=real partial clone + narrow PATH git shim; no_claim=Windows bash shim (POSIX-only)
+  test.skipIf(process.platform === 'win32')('fetchNotes refreshes fetched after --refetch on concurrent advance (protecting forgetNotes) and fails closed on hydration errors', () => {
     const f = fixture();
     git(f.origin, 'config', 'uploadpack.allowFilter', 'true');
     git(f.origin, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+    const originUrl = pathToFileURL(f.origin).href;
     const key = repoIdentity(f.work).key;
     const rec1 = makeRec(key, 1);
     const rec2 = makeRec(key, 2);
@@ -2409,13 +2430,14 @@ describe('releaseRecords: batched cat-file framing, invocation count, parity, an
 
     // Seed partial clone with blobless C1 in both NOTES_REMOTE_REF and NOTES_REF.
     const partial = path.join(f.root, 'partial-race');
-    git(f.root, 'clone', '-q', '--filter=blob:none', 'file://' + f.origin, partial);
+    git(f.root, 'clone', '-q', '--filter=blob:none', originUrl, partial);
     git(partial, 'fetch', '--no-tags', '-q', 'origin', '+' + NOTES_REF + ':refs/notes/gstack-trains-origin');
     const c1 = git(partial, 'rev-parse', 'refs/notes/gstack-trains-origin');
     git(partial, 'update-ref', NOTES_REF, c1);
 
-    // Advance origin with rec2 ONLY when --refetch runs, simulating a concurrent push between initial fetch and --refetch.
-    const realGit = execFileSync('which', ['git'], { encoding: 'utf8', timeout: 10_000 }).trim();
+    // Resolve the real git binary outside any PATH wrapper, and restore PATH inside each shim to avoid recursion.
+    const execPathGit = path.join(execFileSync('git', ['--exec-path'], { encoding: 'utf8', timeout: 10_000 }).trim(), 'git');
+    const realGit = fs.existsSync(execPathGit) ? execPathGit : execFileSync('which', ['git'], { encoding: 'utf8', timeout: 10_000 }).trim();
     const marker = path.join(f.root, 'advanced.flag');
     const shimDir = path.join(f.root, 'git-shim');
     fs.mkdirSync(shimDir, { recursive: true });
@@ -2423,19 +2445,20 @@ describe('releaseRecords: batched cat-file framing, invocation count, parity, an
     const pushScript = path.join(f.root, 'push-rec2.sh');
     // Pre-write rec2 on seed (unpushed) so the shim just runs git push when --refetch fires.
     expect(persist(f.seed, [rec2], { push: false }).pushed).toBe(false);
-    fs.writeFileSync(pushScript, `#!/usr/bin/env bash\nset -e\n"${realGit}" -C "${f.seed}" push -q origin "${NOTES_REF}:${NOTES_REF}"\n`, { mode: 0o755 });
     const prevPath = process.env.PATH ?? '';
+    const qPrevPath = prevPath.replace(/'/g, "'\\''");
+    fs.writeFileSync(pushScript, `#!/usr/bin/env bash\nset -e\nPATH='${qPrevPath}' "${realGit}" -C "${f.seed}" push -q origin "${NOTES_REF}:${NOTES_REF}"\n`, { mode: 0o755 });
     try {
       // 1. Concurrent push between initial fetch and --refetch: fetchNotes must merge C2, and forgetNotes(rec1) must preserve rec2 on origin.
       fs.writeFileSync(shim, `#!/usr/bin/env bash
 for a in "$@"; do
   if [ "$a" = "--refetch" ] && [ ! -f "${marker}" ]; then
     touch "${marker}"
-    "${pushScript}"
+    PATH='${qPrevPath}' "${pushScript}"
     break
   fi
 done
-exec "${realGit}" "$@"
+PATH='${qPrevPath}' exec "${realGit}" "$@"
 `, { mode: 0o755 });
       process.env.PATH = `${shimDir}:${prevPath}`;
       const fetched = fetchNotes(partial, 'origin');
@@ -2448,7 +2471,7 @@ exec "${realGit}" "$@"
       expect(forgotten.pushed, forgotten.detail).toBe(true);
       process.env.PATH = prevPath;
       const verifyDir = path.join(f.root, 'verify-after-forget');
-      git(f.root, 'clone', '-q', 'file://' + f.origin, verifyDir);
+      git(f.root, 'clone', '-q', originUrl, verifyDir);
       expect(fetchNotes(verifyDir, 'origin').ok).toBe(true);
       const onOrigin = releaseRecords(gitIn(verifyDir), key);
       expect(onOrigin.ok).toBe(true);
@@ -2456,11 +2479,11 @@ exec "${realGit}" "$@"
 
       // 2. Negative path: rev-list --missing=print failure fails closed without advancing NOTES_REF.
       const partialFailRev = path.join(f.root, 'partial-fail-rev');
-      git(f.root, 'clone', '-q', '--filter=blob:none', 'file://' + f.origin, partialFailRev);
+      git(f.root, 'clone', '-q', '--filter=blob:none', originUrl, partialFailRev);
       git(partialFailRev, 'fetch', '--no-tags', '-q', 'origin', '+' + NOTES_REF + ':refs/notes/gstack-trains-origin');
       fs.writeFileSync(shim, `#!/usr/bin/env bash
 if [ "$1" = "rev-list" ]; then echo "fatal: simulated rev-list failure" >&2; exit 128; fi
-exec "${realGit}" "$@"
+PATH='${qPrevPath}' exec "${realGit}" "$@"
 `, { mode: 0o755 });
       process.env.PATH = `${shimDir}:${prevPath}`;
       const revFail = fetchNotes(partialFailRev, 'origin');
@@ -2474,7 +2497,7 @@ exec "${realGit}" "$@"
 for a in "$@"; do
   if [ "$a" = "--refetch" ]; then echo "fatal: simulated refetch failure" >&2; exit 128; fi
 done
-exec "${realGit}" "$@"
+PATH='${qPrevPath}' exec "${realGit}" "$@"
 `, { mode: 0o755 });
       process.env.PATH = `${shimDir}:${prevPath}`;
       const rfFail = fetchNotes(partialFailRev, 'origin');
