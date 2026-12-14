@@ -234,9 +234,9 @@ the owner's score and words with `gstack-first-use score`, never in a PR or the 
 ## 6. Task-class routing and auto-escalation for hard or stuck lanes
 
 Route ordinary work by task class without adding a second router or extra gates (`docs/model-policy.md#task-class-routing-defaults`):
-- **Routine Capy work:** keep `google/gemini-4-neon` (`xhigh`) as the default builder model.
-- **Bounded bugs with a clear test:** use `openai/gpt-6.3-astra` (`high`) in **Codex** when a Codex execution host is available (**Codex is the actual execution host, not just a model label**); when the Codex host path is unavailable, keep the applicable existing route and note the host gap instead of silently swapping.
-- **Hard problems (complementary parallel split):** when running Astra and Neon in parallel, assign them **different jobs** — one writes the fix while the other independently tries to break it (adversarial reproduction, verification, or review). Never pay for two duplicate implementations of the same change, and never flip models mid-run (bounded escalation handoffs below excepted).
+- **Routine Capy work, bounded bugs, and production reviews:** keep `google/gemini-4-neon` (`xhigh`) as the default for Capy engineering threads, bounded bug fixes, and production reviews (`specialist`, `red-team`, `adversarial-native`, `targeted`, `docs`, Step 14.5). Do not automatically select GPT-6.3 Astra and never silently fall back to Astra or Sol.
+- **Mechanical cross-family `outside-voice` & `cyber_policy` retry fallback:** use `anthropic/claude-opus-5-5` solely when Step 11 requires a cross-family second voice (`COLLECT_SAME_FAMILY`) or after a `cyber_policy` refusal (never silent Astra or Sol fallback).
+- **Hard problems (complementary parallel split):** when running parallel voices on a hard problem, assign them **different jobs** — one writes the fix while the other independently tries to break it (adversarial reproduction, verification, or review). Never pay for two duplicate implementations of the same change, and never flip models mid-run (bounded escalation handoffs below excepted).
 - **Preserved controls:** hard-task preflight and escalation below, file ownership, UX/UI specialist routing (`claude-fable-5-2`), family-independent `/gstack-ship` cross-family review, eval-subject immunity, frozen work, and existing spend caps stay intact.
 
 Before coding on high-risk or cross-system diffs (or mid-flight after 2+ consecutive CI/test fix failures, 2+ blocking

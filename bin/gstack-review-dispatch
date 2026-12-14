@@ -49,8 +49,17 @@ import { effectiveReaders, READERS_POLICY_DEFAULT, type EffectiveReaders } from 
 import { defaultRoots, foundLines, ignoredLines, inventory, quarantineStage, rerunBlocked, sweepResult, type Inventory } from '../lib/review-sweep';
 import { REVIEW_DIFF_MAX_BYTES, ceilingContext, disclosureDigest, disclosureLine, parseTail, readSelection, tooLargeLine, unreadableLine, type PlanExclude, type ReaderDiff, type SliceNote } from '../lib/review-exclude';
 import { logShipCall } from '../lib/ship-call-log';
-import { activeRunId, evaluateDispatchGate, hydrateExternalPrHistory, recordCapRefusal, recordDispatchedRound } from '../lib/branch-review-rounds';
-import { parsePlanHistoryArgs, withPriorPlanArgs } from '../lib/branch-review-starts';
+import { activeRunId, evaluateDispatchGate, hydrateExternalPrHistory, recordCapRefusal, recordDispatchedRound, retireCancelledZeroReaderRound, type DispatchGateResult } from '../lib/branch-review-rounds';
+import { normalizePassId, parsePlanHistoryArgs, withPriorPlanArgs } from '../lib/branch-review-starts';
+
+const shouldSkipCapRefusalRecord = (gate: DispatchGateResult | null | undefined): boolean => Boolean(
+  gate
+  && gate.summary.evidence.valid
+  && gate.summary.evidence.head === gate.summary.revision.head
+  && gate.summary.evidence.tree === gate.summary.revision.tree
+  && gate.summary.unresolved_blockers.length === 0
+  && !gate.summary.revision.dirty,
+);
 
 function hydrateOrRefuse(
   cmd: string,
@@ -155,8 +164,9 @@ const HELP = `gstack-review-dispatch — verbatim reviewer briefs and loss-free 
       BRIEF_CHUNK: reader=… index=i of=n sha256=…, then one JSON string line of at most 65,536 brief characters
   retry --manifest <f> --reader <outside voice> --error-file <f>
       the host's error for an outside voice that ended without a review, classified by lib/outside-review-result.ts: a cyber_policy
-      refusal plans R95's next attempt (GPT-6 Astra on the read-only brief, then Gemini 4 Carbon on the original) as RETRY: reader=...,
-      or RETRY: exhausted once both ran; anything else prints RETRY: none and changes nothing
+      refusal plans the bounded retry chain (Claude Opus on the read-only brief, then Gemini 4 Carbon on the original, never
+      silently falling back to GPT Astra) as RETRY: reader=..., or RETRY: exhausted once all eligible attempts ran;
+      anything else prints RETRY: none and changes nothing
   mark --manifest <f> --reader <r> --state <intent|created|queued|collected|failed> [--path <p>] [--output <f>] [--error <e>]
       an audit reader is collected with --output, whose REVIEWED_TREE line must match its render (else failed, COLLECT_WRONG_TREE)
   mark --manifest <f> --before <tokens>,<credits> [--voices]   the pass's reading at its first dispatch; --voices keeps Step 11's own
@@ -203,7 +213,11 @@ function render(): number {
     if (!hydrated) return EXIT.refused;
     if (hydrated.priorRounds > 0 || hydrated.priorFull > 0) renderPrior = { priorRounds: hydrated.priorRounds, priorFull: hydrated.priorFull };
   }
-  const renderGate = evaluateDispatchGate(renderRoot, process.env, { kind: 'render', out, role, ...renderPrior });
+  const ledgerFlag = flag('--ledger');
+  const ledgerManifest = ledgerFlag ? path.join(path.dirname(path.resolve(ledgerFlag)), 'pass-manifest.json') : undefined;
+  const outManifest = path.join(path.resolve(out), 'pass-manifest.json');
+  const renderManifestPath = fs.existsSync(outManifest) ? outManifest : (ledgerManifest && fs.existsSync(ledgerManifest) ? ledgerManifest : undefined);
+  const renderGate = evaluateDispatchGate(renderRoot, process.env, { kind: 'render', out, manifestPath: renderManifestPath, role, base: resolveBaseBranch(renderRoot, flag('--base')), ...renderPrior });
   if (renderGate && !renderGate.allowed) {
     recordCapRefusal(renderRoot, process.env, { run: activeRunId(renderRoot), reason: renderGate.reason });
     process.stdout.write(renderGate.lines.join('\n') + '\n');
@@ -549,9 +563,10 @@ function standaloneSelection(reader: string, base: string, diffBase: string, rea
 }
 
 function pass(): number {
-  const base = flag('--base'), out = flag('--out'), given = flag('--pass'), id = given?.toLowerCase();
-  if (!base || !out || !id) { process.stderr.write('gstack-review-dispatch pass: needs --base <ref>, --out <dir> and --pass <id>\n'); return EXIT.usage; }
-  if (!/^[a-z0-9-]+$/.test(id)) { process.stderr.write(`gstack-review-dispatch pass: --pass ${JSON.stringify(given)} is not a pass id: use letters, digits and dashes (read as lowercase, so P1 is p1)\n`); return EXIT.usage; }
+  const base = flag('--base'), out = flag('--out'), given = flag('--pass'), rawId = given?.toLowerCase();
+  if (!base || !out || !rawId) { process.stderr.write('gstack-review-dispatch pass: needs --base <ref>, --out <dir> and --pass <id>\n'); return EXIT.usage; }
+  if (!/^[a-z0-9-]+$/.test(rawId)) { process.stderr.write(`gstack-review-dispatch pass: --pass ${JSON.stringify(given)} is not a pass id: use letters, digits and dashes (read as lowercase, so P1 is p1)\n`); return EXIT.usage; }
+  const id = normalizePassId(rawId);
   const explicitLedger = flag('--ledger');
   if (own.includes('--ledger') && !explicitLedger?.trim()) { process.stderr.write('gstack-review-dispatch pass: --ledger needs a file inside --out\n'); return EXIT.usage; }
   if (explicitLedger) assertPassLedgerDir(out, explicitLedger);
@@ -565,7 +580,7 @@ function pass(): number {
         throw new BriefError('citation follow-up does not match the saved manifest');
       recheckCitation(checkoutRoot(), m.citation);
     }
-    if (m.pass !== id) throw new BriefError(`${file} belongs to pass ${m.pass}, not ${id}`);
+    if (normalizePassId(m.pass) !== id) throw new BriefError(`${file} belongs to pass ${m.pass}, not ${id}`);
     assertPassLedgerDir(out, m.ledger);
     if (explicitLedger && canonicalPath(explicitLedger) !== canonicalPath(m.ledger)) throw new BriefError(`${file} uses ledger ${m.ledger}, not ${explicitLedger}`);
     if (m.voices_only && !own.includes('--voices')) throw new BriefError(`${file} holds only Step 11's voices (pass --voices); a reviewer pass needs its own --out`);
@@ -575,11 +590,13 @@ function pass(): number {
     const hydratedResume = isAudit ? null : hydrateOrRefuse('pass', resumeRoot, m.base);
     if (!isAudit && !hydratedResume) return EXIT.refused;
     const resumeGate = evaluateDispatchGate(resumeRoot, process.env, {
-      kind: 'pass', out, passId: id, manifestPath: file, voicesOnly: own.includes('--voices'), auditOnly: isAudit,
+      kind: 'pass', out, passId: id, manifestPath: file, voicesOnly: own.includes('--voices'), auditOnly: isAudit, base: m.base,
       ...(hydratedResume ? { priorRounds: hydratedResume.priorRounds, priorFull: hydratedResume.priorFull, summary: hydratedResume.summary ?? undefined } : {}),
     });
     if (resumeGate && !resumeGate.allowed) {
-      recordCapRefusal(resumeRoot, process.env, { run: activeRunId(resumeRoot), reason: resumeGate.reason, ...(hydratedResume ? { priorRounds: hydratedResume.priorRounds, priorFull: hydratedResume.priorFull } : {}) });
+      if (!shouldSkipCapRefusalRecord(resumeGate)) {
+        recordCapRefusal(resumeRoot, process.env, { run: activeRunId(resumeRoot), reason: resumeGate.reason, ...(hydratedResume ? { priorRounds: hydratedResume.priorRounds, priorFull: hydratedResume.priorFull } : {}) });
+      }
       process.stdout.write(resumeGate.lines.join('\n') + '\n');
       process.stderr.write(`gstack-review-dispatch pass: ${resumeGate.reason ?? 'PR_ROUND_CAP'}\n`);
       return EXIT.refused;
@@ -618,7 +635,7 @@ function pass(): number {
   const j = runPlan('gstack-review-dispatch pass', base, effectivePlanArgs, true);
   if (j.stopLine) { process.stderr.write(j.stopLine + '\n'); return EXIT.fail; }
   if (j.status !== 0) { process.stderr.write(j.stderr ?? ''); return EXIT.fail; }
-  const p = JSON.parse(j.stdout) as PlanScopeJson & { next: { step: string; readOnly?: true }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string } | null; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders; branch_round_cap?: { blocked?: boolean; reason?: string | null; lines?: string[] } };
+  const p = JSON.parse(j.stdout) as PlanScopeJson & { next: { step: string; readOnly?: true }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string } | null; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders; branch_round_cap?: { blocked?: boolean; reason?: string | null; lines?: string[]; head?: string; tree?: string; dirty?: boolean; unresolved_blockers?: string[] }; review_evidence?: { valid?: boolean; head?: string; tree?: string } };
   const step = p.next.step;
   if (p.citation && (!own.includes('--voices') || id !== 'p2-voices' || path.resolve(out) !== citationOut(p.citation) || !outsideDocsScopeFromPlan(p) ||
     explicitLedger || flag('--extras') || flag('--diff-base') || fs.existsSync(out)))
@@ -628,7 +645,16 @@ function pass(): number {
   const root = git(['rev-parse', '--show-toplevel'])?.trim() ?? process.cwd();
   const planHistory = parsePlanHistoryArgs(effectivePlanArgs);
   if (p.branch_round_cap?.blocked) {
-    recordCapRefusal(root, process.env, { run: activeRunId(root), reason: p.branch_round_cap.reason ?? 'PR_ROUND_CAP', ...planHistory });
+    const planValidEvidence = Boolean(
+      p.review_evidence?.valid
+      && p.review_evidence.head === p.branch_round_cap.head
+      && p.review_evidence.tree === p.branch_round_cap.tree
+      && (p.branch_round_cap.unresolved_blockers?.length ?? 0) === 0
+      && !p.branch_round_cap.dirty,
+    );
+    if (!planValidEvidence) {
+      recordCapRefusal(root, process.env, { run: activeRunId(root), reason: p.branch_round_cap.reason ?? 'PR_ROUND_CAP', ...planHistory });
+    }
     process.stdout.write(planLines.join('\n') + '\n');
     process.stderr.write(`gstack-review-dispatch pass: ${p.branch_round_cap.reason ?? 'PR_ROUND_CAP'}\n`);
     return EXIT.refused;
@@ -636,27 +662,18 @@ function pass(): number {
   if (step !== 'full' && step !== 'scoped' && step !== 'fix-check' && step !== 'targeted' && !(step === 'voices' && own.includes('--voices'))) { process.stdout.write([...planLines, `PASS: none next=${step} (no reviewer pass; follow NEXT)`].join('\n') + '\n'); return EXIT.ok; }
   const passLedger = flag('--ledger') ?? path.join(out, 'review-ledger.jsonl');
   const passMerged = path.join(path.resolve(out), 'merged.jsonl');
-  let admittedRound: { id: string; head: string; tree: string } | undefined;
-  if (step === 'full' || step === 'scoped' || (step === 'voices' && own.includes('--voices'))) {
-    const admitted = recordDispatchedRound(root, process.env, {
-      out, passId: id, ledger: passLedger, merged: passMerged, base,
-      run: activeRunId(root), voicesOnly: own.includes('--voices'), nextStep: step, ...planHistory,
-    });
-    if (!admitted.ok) {
-      process.stdout.write(admitted.gate.lines.join('\n') + '\n');
-      process.stderr.write(`gstack-review-dispatch pass: ${admitted.gate.reason ?? 'PR_ROUND_CAP'}\n`);
-      return EXIT.refused;
+  const needsRoundRecord = step === 'full' || step === 'scoped' || (step === 'voices' && own.includes('--voices'));
+  // Evaluate gate read-only BEFORE building/slicing manifest, and persist the round ONLY after all pre-dispatch checks succeed.
+  const preGate = evaluateDispatchGate(root, process.env, {
+    kind: 'pass', out, passId: id, voicesOnly: own.includes('--voices'), nextStep: step, readOnly: p.next.readOnly, base, ...planHistory,
+  });
+  if (preGate && !preGate.allowed) {
+    if (!shouldSkipCapRefusalRecord(preGate)) {
+      recordCapRefusal(root, process.env, { run: activeRunId(root), reason: preGate.reason, ...planHistory });
     }
-    for (const l of admitted.gate.lines) if (!planLines.includes(l)) planLines.push(l);
-    if (admitted.round) admittedRound = { id: admitted.round.id, head: admitted.round.head, tree: admitted.round.tree };
-  } else {
-    const passGate = evaluateDispatchGate(root, process.env, { kind: 'pass', out, passId: id, voicesOnly: own.includes('--voices'), nextStep: step, ...planHistory });
-    if (passGate && !passGate.allowed) {
-      recordCapRefusal(root, process.env, { run: activeRunId(root), reason: passGate.reason, ...planHistory });
-      process.stdout.write(passGate.lines.join('\n') + '\n');
-      process.stderr.write(`gstack-review-dispatch pass: ${passGate.reason ?? 'PR_ROUND_CAP'}\n`);
-      return EXIT.refused;
-    }
+    process.stdout.write(preGate.lines.join('\n') + '\n');
+    process.stderr.write(`gstack-review-dispatch pass: ${preGate.reason ?? 'PR_ROUND_CAP'}\n`);
+    return EXIT.refused;
   }
   const rangeBase = step === 'scoped' ? git(['rev-parse', '--verify', '--quiet', `${p.fix_range?.base ?? ''}^{commit}`])?.trim() : undefined;
   if (step === 'scoped' && !rangeBase) throw new BriefError('a scoped plan names no readable fix range base');
@@ -677,18 +694,34 @@ function pass(): number {
     voiceBase: mergeBase && diffBase !== mergeBase && !planArgs.includes('--adversarial-ran') ? mergeBase : undefined,
     fixCheck: step === 'fix-check' && (flag('--fix-list') || flag('--hunks') || flag('--tests')) ? { fix_list: flag('--fix-list')!, hunks: flag('--hunks')!, tests: flag('--tests')!, callers: flag('--callers') } : undefined,
     ...planExclude(p.review_exclude), ...(p.readers ? { readers: p.readers } : {}), voices: own.includes('--voices'), outsideDocsOnly: outsideDocsScopeFromPlan(p) });
-  if (admittedRound) {
-    m.round_id = admittedRound.id;
-    m.bound_head = admittedRound.head;
-    m.bound_tree = admittedRound.tree;
-  }
   const over = sliceManifest('gstack-review-dispatch pass', base, m, (m.review_exclude as PlanExclude) ?? null) ?? ceiling('gstack-review-dispatch pass', base, m.out, m.readers, m.diff_base, (m.review_exclude as PlanExclude) ?? null);
   if (over) { process.stdout.write(planLines.join('\n') + '\n'); process.stderr.write(over.line + '\n'); return over.exit; }
   if (p.citation) {
     if (m.diff_base !== p.citation.base || m.readers.length !== 1 || !m.readers[0]?.docs_only) throw new BriefError('citation correction lost mandatory full coverage');
     m.citation = p.citation;
-    fs.mkdirSync(m.out, { mode: 0o700 });
   }
+  if (needsRoundRecord) {
+    const admitted = recordDispatchedRound(root, process.env, {
+      out, passId: id, ledger: passLedger, merged: passMerged, base,
+      run: activeRunId(root), voicesOnly: own.includes('--voices'), nextStep: step, readOnly: p.next.readOnly, ...planHistory,
+    });
+    if (!admitted.ok) {
+      process.stdout.write(admitted.gate.lines.join('\n') + '\n');
+      process.stderr.write(`gstack-review-dispatch pass: ${admitted.gate.reason ?? 'PR_ROUND_CAP'}\n`);
+      return EXIT.refused;
+    }
+    for (const l of admitted.gate.lines) {
+      if (!planLines.includes(l)) planLines.push(l);
+      if (!m.plan_lines.includes(l)) m.plan_lines.push(l);
+    }
+    if (admitted.round) {
+      m.round_id = admitted.round.id;
+      m.bound_head = admitted.round.head;
+      m.bound_tree = admitted.round.tree;
+      if (admitted.round.read_only) m.read_only = true;
+    }
+  }
+  if (p.citation) fs.mkdirSync(m.out, { mode: 0o700 });
   fs.mkdirSync(m.out, { recursive: true, mode: 0o700 });
   settleExcerpts(m);
   const t = sectionTextsAll(ROOT);
@@ -721,11 +754,13 @@ function passStep(cmd: string): number {
     const hydratedStage = isAudit ? null : hydrateOrRefuse('stage', stageRoot, m.base);
     if (!isAudit && !hydratedStage) return EXIT.refused;
     const stageGate = evaluateDispatchGate(stageRoot, process.env, {
-      kind: 'stage', manifestPath: file, stage, auditOnly: isAudit,
+      kind: 'stage', manifestPath: file, stage, auditOnly: isAudit, base: m.base,
       ...(hydratedStage ? { priorRounds: hydratedStage.priorRounds, priorFull: hydratedStage.priorFull, summary: hydratedStage.summary ?? undefined } : {}),
     });
     if (stageGate && !stageGate.allowed) {
-      recordCapRefusal(stageRoot, process.env, { run: activeRunId(stageRoot), reason: stageGate.reason, ...(hydratedStage ? { priorRounds: hydratedStage.priorRounds, priorFull: hydratedStage.priorFull } : {}) });
+      if (!shouldSkipCapRefusalRecord(stageGate)) {
+        recordCapRefusal(stageRoot, process.env, { run: activeRunId(stageRoot), reason: stageGate.reason, ...(hydratedStage ? { priorRounds: hydratedStage.priorRounds, priorFull: hydratedStage.priorFull } : {}) });
+      }
       process.stdout.write(stageGate.lines.join('\n') + '\n');
       process.stderr.write(`gstack-review-dispatch stage: ${stageGate.reason ?? 'PR_ROUND_CAP'}\n`);
       return EXIT.refused;
@@ -754,11 +789,17 @@ function passStep(cmd: string): number {
     try { voices = JSON.parse(fs.readFileSync(path.join(m.out, 'voice-models.json'), 'utf8')); } catch { voices = {}; }
     const native = Object.entries(voices.readers ?? {}).filter(([key]) => key.split('#')[0] === 'adversarial-native').map(([, v]) => v?.model_id);
     const taken = [voices.laneModel, ...native].filter((id): id is string => typeof id === 'string' && id.includes('/')).map(id => id.split('/')[0]!.toLowerCase());
-    const next = planCyberRetry(m, r, taken);
+    const readerModels = Object.fromEntries(
+      Object.entries(voices.readers ?? {})
+        .filter(([, v]) => typeof v?.model_id === 'string')
+        .map(([k, v]) => [k, v!.model_id!]),
+    );
+    const refusedModelId = r.model?.model_id ?? readerModels[r.reader];
+    const next = planCyberRetry(m, r, taken, refusedModelId, readerModels);
     writeManifest(file, m);
     process.stdout.write(`${gateOutcomeLine(`Outside voice ${r.reader}`, 'cyber_policy_refused', checked.detail)}\n${next
-      ? `RETRY: reader=${next.reader} model=${next.model!.model_id} brief=${next.read_only ? 'read-only' : 'original'} (R95: one attempt, never the same brief on another OpenAI model)`
-      : `RETRY: exhausted reader=${r.reader} (R95's attempts are spent: the second-family read is missing)`}\n`);
+      ? `RETRY: reader=${next.reader} model=${next.model!.model_id} brief=${next.read_only ? 'read-only' : 'original'} (bounded cyber_policy retry: one attempt, never silently falling back to GPT Astra)`
+      : `RETRY: exhausted reader=${r.reader} (bounded cyber_policy retry attempts are spent: the second-family read is missing)`}\n`);
     return EXIT.ok;
   }
   if (cmd === 'chunk') {
@@ -850,12 +891,15 @@ function resumeStage(): number {
     manifestPath: file,
     stage: check.reader.stage,
     isResume: true,
+    base: m.base,
     priorRounds: hydrated.priorRounds,
     priorFull: hydrated.priorFull,
     summary: hydrated.summary ?? undefined,
   });
   if (resumeGate && !resumeGate.allowed) {
-    recordCapRefusal(resumeRoot, process.env, { run: activeRunId(resumeRoot), reason: resumeGate.reason, priorRounds: hydrated.priorRounds, priorFull: hydrated.priorFull });
+    if (!shouldSkipCapRefusalRecord(resumeGate)) {
+      recordCapRefusal(resumeRoot, process.env, { run: activeRunId(resumeRoot), reason: resumeGate.reason, priorRounds: hydrated.priorRounds, priorFull: hydrated.priorFull });
+    }
     process.stdout.write(resumeGate.lines.join('\n') + '\n');
     process.stderr.write(`gstack-review-dispatch resume: ${resumeGate.reason ?? 'PR_ROUND_CAP'}\n`);
     return EXIT.refused;
@@ -1005,6 +1049,8 @@ function main(): number {
     return withFileLock(canonicalPath(ledger), () => {
       const r = recordCancelled(ledger, reader, reason);
       if (!r.ok) { process.stderr.write(`gstack-review-dispatch cancel: ${r.error}\n`); return EXIT.fail; }
+      const cancelRoot = git(['rev-parse', '--show-toplevel'])?.trim();
+      if (cancelRoot) retireCancelledZeroReaderRound(cancelRoot, process.env, ledger);
       process.stdout.write(`BRIEF_CANCELLED: reader=${reader} rendered=${r.rendered.slice(0, 12)} reason=${JSON.stringify(reason.trim())} (stopped brief recorded; verify reports CANCELLED and stays dirty until a later render of ${reader} completes)\n`);
       return EXIT.ok;
     });
@@ -1020,7 +1066,8 @@ function main(): number {
       return EXIT.fail;
     }
     return withFileLock(canonicalPath(ledger), () => {
-      const r = recordPreDispatchIncompatible(ledger, reader, { pass: flag('--pass') ?? plan?.pass, reason, nextAction: flag('--next-action') });
+      const rawPass = flag('--pass');
+      const r = recordPreDispatchIncompatible(ledger, reader, { pass: rawPass ? normalizePassId(rawPass) : plan?.pass, reason, nextAction: flag('--next-action') });
       if (!r.ok) { process.stderr.write(`gstack-review-dispatch incompatible: ${r.error}\n`); return EXIT.fail; }
       if (mf && plan && planReader) {
         markReader(plan, reader, 'failed', { error: `pre_dispatch_incompatible: ${r.record.reason}` });

@@ -305,7 +305,7 @@ function main(): number {
   const hasPrHistory = priorRounds > 0 || priorFull > 0;
   const hasBranchState = !!branchSummary && (branchSummary.rounds > 0 || branchSummary.unconsumed_starts.length > 0 || hasPrHistory);
   if (hasBranchState) {
-    branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, pass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), summary: branchSummary });
+    branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, readOnly: plan.next.readOnly, pass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), base, excluded: active?.excluded, summary: branchSummary });
     if (branchGate && !branchGate.allowed) {
       if (plan.next.step !== 'stop' || branchSummary.unconsumed_starts.length > 0) {
         plan.next = { step: 'stop', reason: branchGate.reason ?? 'PR_ROUND_CAP: two-round branch review cap reached' };

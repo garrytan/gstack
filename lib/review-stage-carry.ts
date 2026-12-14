@@ -8,8 +8,10 @@
  * the paid/free dependency closure.
  */
 import { spawnSync } from './spawn-sync';
-import { baseMovedSince, docsChangeSince, ownChangeSince } from './ship-receipt-depth';
+import { baseMovedSince, docsChangeSince, hasDocsClaimSince, ownChangeSince, receiptReviewAtHead, ruledEditsSince, targetedClassesAtHead, targetedClassesSince } from './ship-receipt-depth';
 import { DOC_SECRET_LINE } from './review-risk';
+import { readRuledNotes } from './ruled-notes';
+import { BIN_DIR } from './script-invocation';
 import { isUnavailable, matchesAny } from './ship-policy';
 import { loadPolicyAt } from './ship-policy-at';
 import type {
@@ -68,14 +70,22 @@ function hasDocSecretAddition(workdir: string, fromCommit: string, toCommit: str
   if (!paths.length) return false;
   const r = spawnSync(
     'git',
-    ['--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '-U0', fromCommit, toCommit, '--', ...paths],
+    ['-c', 'core.quotePath=false', '--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', '-U0', fromCommit, toCommit, '--', ...paths],
     { cwd: workdir, encoding: 'utf8', timeout: 30_000, maxBuffer: 16 * 1024 * 1024 },
   );
   if (r.status !== 0) return true;
+  let inHunk = false;
   for (const line of (r.stdout ?? '').split('\n')) {
-    if (!line.startsWith('+') || line.startsWith('+++')) continue;
-    const added = line.slice(1);
-    if (DOC_SECRET_LINE.some(re => re.test(added))) return true;
+    if (line.startsWith('diff --git ')) { inHunk = false; continue; }
+    if (!inHunk) {
+      if (line.startsWith('@@')) inHunk = true;
+      continue;
+    }
+    if (line.startsWith('@@')) continue;
+    if (line.startsWith('+')) {
+      const added = line.slice(1);
+      if (DOC_SECRET_LINE.some(re => re.test(added))) return true;
+    }
   }
   return false;
 }
@@ -86,9 +96,10 @@ function hasDocSecretAddition(workdir: string, fromCommit: string, toCommit: str
  *   - exact tree match (with matching checkout root whenever expectedTree binds one), OR
  *   - clean working tree + resolvable base + reviewed commit on HEAD's first-parent history ahead
  *     of base + only behavior=0 pure base merge (byte-identical PR diff via ownChangeSince /
- *     baseMovedSince) and/or Step 14.5 plain-docs-only edits (docsChangeSince verdict === 'plain',
- *     excluding DOC_SECRET_LINE credential-printing doc edits, executable/symlink/shebang paths
- *     at either endpoint, bookkeeping tables, unavailable/invalid base policy, and non-stamp
+ *     baseMovedSince), release stamps (including valid post-review changelog_fragments entries when
+ *     product_patch_id matches), and/or Step 14.5 plain-docs-only edits (docsChangeSince verdict
+ *     === 'plain', excluding DOC_SECRET_LINE credential-printing doc edits, executable/symlink/shebang
+ *     paths at either endpoint, bookkeeping tables, unavailable/invalid base policy, and non-stamp
  *     VERSION/agents-digest metadata).
  * Fails closed on any runtime code, test, script, agent Markdown, config, conflict-modified diff,
  * docs claim/secret/numeric edit, spliced hunk without scoped review, dirty tree, or unrelated tree.
@@ -125,43 +136,82 @@ export function checkStageTreeCarry(opts: StageTreeCarryInput): StageTreeCarryRe
   const mbHead = gitOut(opts.workdir, ['merge-base', baseSha, headSha]);
   const hasBaseMove = Boolean(mbFrom && mbHead && mbFrom !== mbHead);
 
+  const checkPlainDocsGuards = (ownCommit: string, paths: readonly string[], stamps: readonly string[]): { ok: true } | { ok: false; reason: string; allowRuledFallback: boolean } => {
+    const checkedPaths = [...new Set([...paths, ...stamps])];
+    if (
+      hasExecutableOrSpecialPath(opts.workdir, fromCommit, checkedPaths) ||
+      hasExecutableOrSpecialPath(opts.workdir, headSha, checkedPaths)
+    ) {
+      return { ok: false, reason: 'non_docs_changed', allowRuledFallback: true };
+    }
+    if (hasDocSecretAddition(opts.workdir, fromCommit, ownCommit, checkedPaths)) {
+      return { ok: false, reason: 'docs_claim_changed', allowRuledFallback: true };
+    }
+    if (paths.some(p => p === 'VERSION' || p.startsWith('agents-digest/'))) {
+      return { ok: false, reason: 'non_docs_release_metadata', allowRuledFallback: true };
+    }
+    if (paths.length > 0) {
+      const load = loadPolicyAt(opts.workdir, baseSha, baseRef);
+      if (isUnavailable(load)) return { ok: false, reason: 'base_policy_unavailable', allowRuledFallback: false };
+      if (load.errors.length > 0) return { ok: false, reason: 'base_policy_invalid', allowRuledFallback: false };
+      if (load.policy.bookkeeping.length > 0 && paths.some(p => matchesAny(load.policy.bookkeeping, p))) {
+        return { ok: false, reason: 'bookkeeping_path_changed', allowRuledFallback: true };
+      }
+    }
+    return { ok: true };
+  };
+
+  const tryRuledEdits = (): StageTreeCarryResult | null => {
+    const editNotes = readRuledNotes(opts.workdir, opts.env).filter(n => n.finding.startsWith('edit:'));
+    if (!editNotes.length) return null;
+    let excluded: ReadonlySet<string> | undefined;
+    const policyLoad = loadPolicyAt(opts.workdir, baseSha, baseRef);
+    if (!isUnavailable(policyLoad) && policyLoad.errors.length === 0 && policyLoad.policy.review_exclude_paths.length > 0) {
+      const reviewAt = receiptReviewAtHead(opts.workdir, opts.base, BIN_DIR, headSha, [], { env: opts.env, useCommitGateScan: true });
+      if (reviewAt.exclude.state === 'active') excluded = reviewAt.exclude.excluded;
+    }
+    const ruledRes = ruledEditsSince(opts.workdir, fromCommit, headSha, opts.base, moved.carried, excluded, { env: opts.env, allowDocsClaim: true });
+    if (!ruledRes || ruledRes.ruled.length === 0) return null;
+    if (ruledRes.unruled.length > 0) {
+      const ruledPaths = ruledRes.ruled.map(n => n.finding.slice('edit:'.length));
+      const skipAll = [...moved.carried, ...(excluded ?? []), ...ruledPaths];
+      const unruledChange = docsChangeSince(opts.workdir, fromCommit, headSha, opts.base, skipAll);
+      if (!unruledChange || unruledChange.verdict !== 'plain') return null;
+      const unruledOwn = ownChangeSince(opts.workdir, opts.base, fromCommit, headSha, skipAll);
+      if (!unruledOwn) return null;
+      if (!checkPlainDocsGuards(unruledOwn, unruledChange.paths, unruledChange.stamps).ok) return null;
+    }
+    if (opts.readerRole === 'targeted' && !opts.targetedAtHead) {
+      const prClasses = targetedClassesAtHead(opts.workdir, baseRef, headSha, excluded, opts.env);
+      const deltaClasses = targetedClassesSince(opts.workdir, fromCommit, headSha, opts.base, excluded, moved.carried, opts.env);
+      const deltaDocsClaim = hasDocsClaimSince(opts.workdir, fromCommit, headSha, opts.base, moved.carried, excluded);
+      if (!prClasses || !deltaClasses) return null;
+      const neededDelta = deltaClasses.filter(c => prClasses.includes(c));
+      if (neededDelta.length > 0 || (deltaDocsClaim && prClasses.length > 0)) return null;
+    }
+    return { ok: true, mode: 'ruled_edits', fromCommit, docsPaths: [], carriedPaths: moved.carried };
+  };
+
   const change = docsChangeSince(opts.workdir, fromCommit, headSha, opts.base, moved.carried);
   const own = ownChangeSince(opts.workdir, opts.base, fromCommit, headSha, moved.carried);
   if (!change) {
-    if (!hasBaseMove || !own) return { ok: false, reason: 'delta_unreadable' };
+    if (!hasBaseMove || !own) return tryRuledEdits() ?? { ok: false, reason: 'delta_unreadable' };
     const ownTree = gitOut(opts.workdir, ['rev-parse', '--verify', '--quiet', `${own}^{tree}`])?.toLowerCase();
-    if (!ownTree || ownTree !== recordedSha) return { ok: false, reason: 'non_docs_changed' };
+    if (!ownTree || ownTree !== recordedSha) return tryRuledEdits() ?? { ok: false, reason: 'non_docs_changed' };
     return { ok: true, mode: 'base_merge', fromCommit, docsPaths: [], carriedPaths: moved.carried };
   }
   if (change.verdict !== 'plain') {
-    return { ok: false, reason: change.verdict === 'claim' ? 'docs_claim_changed' : 'non_docs_changed' };
+    return tryRuledEdits() ?? { ok: false, reason: change.verdict === 'claim' ? 'docs_claim_changed' : 'non_docs_changed' };
   }
   if (!own) return { ok: false, reason: 'delta_unreadable' };
-  const checkedPaths = [...new Set([...change.paths, ...change.stamps])];
-  if (
-    hasExecutableOrSpecialPath(opts.workdir, fromCommit, checkedPaths) ||
-    hasExecutableOrSpecialPath(opts.workdir, headSha, checkedPaths)
-  ) {
-    return { ok: false, reason: 'non_docs_changed' };
-  }
-  if (hasDocSecretAddition(opts.workdir, fromCommit, own, checkedPaths)) {
-    return { ok: false, reason: 'docs_claim_changed' };
-  }
-  if (change.paths.some(p => p === 'VERSION' || p.startsWith('agents-digest/'))) {
-    return { ok: false, reason: 'non_docs_release_metadata' };
-  }
-  if (change.paths.length > 0) {
-    const load = loadPolicyAt(opts.workdir, baseSha, baseRef);
-    if (isUnavailable(load)) return { ok: false, reason: 'base_policy_unavailable' };
-    if (load.errors.length > 0) return { ok: false, reason: 'base_policy_invalid' };
-    if (load.policy.bookkeeping.length > 0 && change.paths.some(p => matchesAny(load.policy.bookkeeping, p))) {
-      return { ok: false, reason: 'bookkeeping_path_changed' };
-    }
+  const guard = checkPlainDocsGuards(own, change.paths, change.stamps);
+  if (!guard.ok) {
+    return (guard.allowRuledFallback ? tryRuledEdits() : null) ?? { ok: false, reason: guard.reason };
   }
 
   const hasPlainDocs = change.paths.length > 0 || change.stamps.length > 0;
   if (!hasBaseMove && !hasPlainDocs && moved.carried.length === 0) {
-    return { ok: false, reason: 'unexplained_tree_change' };
+    return tryRuledEdits() ?? { ok: false, reason: 'unexplained_tree_change' };
   }
   const mode: Exclude<StageTreeCarryMode, 'exact'> =
     hasBaseMove && hasPlainDocs ? 'base_merge_and_plain_docs'
@@ -170,7 +220,19 @@ export function checkStageTreeCarry(opts: StageTreeCarryInput): StageTreeCarryRe
   return { ok: true, mode, fromCommit, docsPaths: change.paths, carriedPaths: moved.carried };
 }
 
-/** Build a StageTreeCarryContext wired to checkStageTreeCarry. */
+/** Build a StageTreeCarryContext wired to checkStageTreeCarry, memoized per (recordedTree, expectedTree, workdirClean, targetedRole). */
 export function stageTreeCarry(opts: Omit<StageTreeCarryContext, 'checkCarry'>): StageTreeCarryContext {
-  return { ...opts, checkCarry: checkStageTreeCarry };
+  const cache = new Map<string, StageTreeCarryResult>();
+  return {
+    ...opts,
+    checkCarry(input) {
+      const roleKey = input.readerRole === 'targeted' ? 'targeted' : '';
+      const key = `${input.recordedTree ?? ''}\0${input.expectedTree ?? ''}\0${input.workdirClean ? '1' : '0'}\0${roleKey}`;
+      const hit = cache.get(key);
+      if (hit) return hit;
+      const res = checkStageTreeCarry(input);
+      cache.set(key, res);
+      return res;
+    },
+  };
 }

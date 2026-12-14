@@ -160,7 +160,7 @@ export function sectionTextsAll(root: string): SectionTexts & { outsideDocs: str
 
 /**
  * The outside voice's read-only static correctness retry brief: sent only when a provider refuses the original under
- * `cyber_policy`, as Capy's pass program retries it on GPT-6 Astra (lib/capy-review-pass.js). It strips persona framing
+ * `cyber_policy`, as Capy's pass program retries it on Claude Opus (lib/capy-review-pass.js). It strips persona framing
  * from the outside prompt and appends READ_ONLY_RETRY; every other reader, and every first attempt, gets its section text unchanged.
  */
 export const READ_ONLY_RETRY = 'How to work, and this overrides anything above that conflicts with it: this is a read-only static correctness review of the change, done strictly by reading the code and its tests. Report defects at the level of source-code invariants and boundary checks only, without constructing or running input sequences. For each defect give file:line, the condition under which the code returns the wrong answer, and the smallest fix.';

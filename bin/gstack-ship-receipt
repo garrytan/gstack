@@ -36,8 +36,8 @@
  */
 import { spawnSync } from '../lib/spawn-sync';
 import { gitPath } from '../lib/git-path';
-import { formatCapEscalation, readBranchRoundSummary, recordBranchReceiptRounds, recordBranchStop, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
-import { countRunLocalVoicesForWrite, partitionBranchRecordsForStop, priorLocalRecordsForWrite, resolvePriorMarkNeeds, stopRunUpperBoundMs } from '../lib/branch-review-starts';
+import { formatCapEscalation, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchReceiptRounds, recordBranchStop, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
+import { countRunLocalVoicesForWrite, findingId, partitionBranchRecordsForStop, priorLocalRecordsForWrite, resolvePriorMarkNeeds, stopRunUpperBoundMs } from '../lib/branch-review-starts';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -65,7 +65,7 @@ import {
 import { checkDocsCaps, docsCapLine, docsExceptionLine, parseReceiptDocs } from '../lib/ship-receipt-docs';
 import { absorbedByBase, comparePath, contextPacket, PACKET_SECTION_CAP, readScopedReview, touchedPaths } from '../lib/ship-patch';
 import { planRecheck, recheckPacket } from '../crew/lib/ship-recheck';
-import { baseMovedSince, carryExcludeBinds, deeper, depthBelow, exceptionProblems, parseReviewTargeted, plainDocsSince, platformReceiptDepth, ruledEditsSince, receiptExclude, receiptExcludeFallback, receiptReviewAtHead, receiptTargetedAtHead, targetedClassesSince, writeExcludeBinds } from '../lib/ship-receipt-depth';
+import { baseMovedSince, carryExcludeBinds, deeper, depthBelow, exceptionProblems, hasDocsClaimSince, parseReviewTargeted, plainDocsSince, platformReceiptDepth, ruledEditsSince, receiptExclude, receiptExcludeFallback, receiptReviewAtHead, receiptTargetedAtHead, targetedClassesSince, writeExcludeBinds } from '../lib/ship-receipt-depth';
 import { builtVerifiedAfterReviewHint } from '../lib/review-built';
 import { RISK_CLASSES, type RiskClass } from '../lib/review-risk';
 import { checkReceiptProse, proseLine } from '../lib/ship-receipt-prose';
@@ -353,6 +353,18 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       const ctxEarlyArg = flag(rest, '--context-reviewed');
       const scopedEarly = ctxEarlyArg === undefined ? undefined : readScopedReview(ctxEarlyArg, { tree: headTreeNow }, []);
       const scopedEarlyPaths = scopedEarly?.ok ? scopedEarly.review.paths : undefined;
+      let targetedAtHeadEarly = false;
+      const rawTargetedEarlyArg = flag(rest, '--review-targeted');
+      if (rawTargetedEarlyArg !== undefined) {
+        try {
+          const rawT = jsonArg(rawTargetedEarlyArg) as Record<string, unknown> | null;
+          if (rawT && typeof rawT === 'object' && !Array.isArray(rawT) && rawT.status === 'done') {
+            const tHead = typeof rawT.head === 'string' ? rawT.head.toLowerCase() : '';
+            const tRead = typeof rawT.read === 'string' ? rawT.read.toLowerCase() : '';
+            targetedAtHeadEarly = (!tHead || tHead === resolvedHeadEarly) && (!tRead || tRead === resolvedHeadEarly);
+          }
+        } catch { /* full --review-targeted validation runs below and fails closed */ }
+      }
       for (const recorded of matchedEpisodeTrees(ledgerEvents, verified.rows)) {
         const carried = checkStageTreeCarry({
           workdir: repoRoot,
@@ -362,6 +374,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
           expectedTree: headTreeFullEarly,
           workdirClean: workdirCleanEarly,
           scoped: scopedEarlyPaths,
+          targetedAtHead: targetedAtHeadEarly,
         });
         if (carried.ok) {
           ledgerTreeBound = true;
@@ -468,8 +481,16 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   const moved = new Map<string, ReturnType<typeof baseMovedSince>>();
   const movedSince = (read: string) => { if (!moved.has(read)) moved.set(read, baseMovedSince(repoRoot, read, headSha ?? head, base, scoped?.ok ? scoped.review.paths : [])); return moved.get(read)!; };
   const carriedSince = (read: string) => movedSince(read)?.carried ?? [];
+  let rawTargetedHead: string | undefined;
   if (flag(rest, '--review-targeted') !== undefined) {
-    try { const excl = review.exclude.state === 'active' ? review.exclude.excluded : undefined; targeted = parseReviewTargeted(jsonArg(flag(rest, '--review-targeted')), product.product_patch_id ?? 'none', read => reviewedProduct(repoRoot, base, read, pregateFile).product_patch_id, read => targetedClassesSince(repoRoot, read, headSha ?? head, base, excl, carriedSince(read)), (read, skip = []) => plainDocsSince(repoRoot, read, headSha ?? head, base, [...carriedSince(read), ...(excl ?? []), ...skip]), read => spawnSync('git', ['merge-base', '--is-ancestor', read, headSha ?? head], { cwd: repoRoot, timeout: 30_000 }).status === 0, read => ruledEditsSince(repoRoot, read, headSha ?? head, base, carriedSince(read), excl)); } catch (e: any) { targeted = { ok: false, message: `--review-targeted: ${e.message}` }; }
+    try {
+      const rawTargeted = jsonArg(flag(rest, '--review-targeted'));
+      if (rawTargeted && typeof rawTargeted === 'object' && !Array.isArray(rawTargeted) && typeof (rawTargeted as Record<string, unknown>).head === 'string') {
+        rawTargetedHead = (rawTargeted as Record<string, unknown>).head as string;
+      }
+      const excl = review.exclude.state === 'active' ? review.exclude.excluded : undefined;
+      targeted = parseReviewTargeted(rawTargeted, product.product_patch_id ?? 'none', read => reviewedProduct(repoRoot, base, read, pregateFile).product_patch_id, read => targetedClassesSince(repoRoot, read, headSha ?? head, base, excl, carriedSince(read)), (read, skip = []) => plainDocsSince(repoRoot, read, headSha ?? head, base, [...carriedSince(read), ...(excl ?? []), ...skip]), read => spawnSync('git', ['merge-base', '--is-ancestor', read, headSha ?? head], { cwd: repoRoot, timeout: 30_000 }).status === 0, read => ruledEditsSince(repoRoot, read, headSha ?? head, base, carriedSince(read), excl), { currentHead: headSha ?? head, docsClaimSince: read => hasDocsClaimSince(repoRoot, read, headSha ?? head, base, carriedSince(read), excl) });
+    } catch (e: any) { targeted = { ok: false, message: `--review-targeted: ${e.message}` }; }
   }
   if (targeted && !targeted.ok) {
     const read = [...moved.keys()][0];
@@ -552,7 +573,17 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     for (const t of byReview) process.stderr.write(`REVIEW_CLEAR: ${t.id} (fixed by ${t.commit.slice(0, 12)}, which changed its file after it was raised and carries no Review-Finding trailer; read clean by the full review at ${t.review.slice(0, 12)})\n`);
     const open = ruledOpen.filter(id => !byTrailer.some(t => t.id === id) && !byReview.some(t => t.id === id));
     if (open.length) { process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_BLOCKER_OPEN', `${open.join(', ')}; nothing written`) + '\n'); return EXIT.refused; }
-    const capStop = unresolvedCapStopAt(repoRoot, process.env, { head: at, tree: product.head_tree, body: bodyText });
+    const capStop = unresolvedCapStopAt(repoRoot, process.env, {
+      head: at,
+      tree: product.head_tree,
+      body: bodyText,
+      base,
+      reviewTargeted: targeted?.ok ? targeted.targeted : undefined,
+      targetedReadHead: rawTargetedHead,
+      productPatchId: product.product_patch_id ?? 'none',
+      excluded: review.exclude.state === 'active' ? review.exclude.excluded : undefined,
+      scoped: scoped?.ok ? scoped.review.paths : undefined,
+    });
     if (capStop.blocked) { process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_BLOCKER_OPEN', `${capStop.reason}; nothing written`) + '\n'); return EXIT.refused; }
     // Decoupled exact-tree review stages: fail closed if any mandatory stage is incomplete or stale (zero substitute receipts),
     // while carrying cleanly bound stages across proven behavior=0 pure base merges and Step 14.5 plain-docs-only edits.
@@ -563,7 +594,8 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     const headTreeSha = product.head_tree ?? git(['rev-parse', '--verify', '--quiet', `${headSha ?? head}^{tree}`], repoRoot)?.trim() ?? null;
     const headTree = headTreeSha ? `${headTreeSha} ${fs.realpathSync(repoRoot)}` : null;
     const scopedPaths = scoped?.ok ? scoped.review.paths : undefined;
-    const stageCarry = stageTreeCarry({ workdir: repoRoot, base, head: at, scoped: scopedPaths });
+    const targetedFreshAtHead = Boolean(targeted?.ok && targeted.targeted.status === 'done' && (!rawTargetedHead || rawTargetedHead.toLowerCase() === at.toLowerCase()) && (!targeted.targeted.read || targeted.targeted.read.toLowerCase() === at.toLowerCase()));
+    const stageCarry = stageTreeCarry({ workdir: repoRoot, base, head: at, scoped: scopedPaths, targetedAtHead: targetedFreshAtHead });
     if (stagesArg !== undefined) {
       const parsedStages = jsonArg(stagesArg) as ReviewStagesReport;
       const check = validateStagesForReceipt({ stages: parsedStages, expectedTree: headTree, workdirClean, carry: stageCarry });
@@ -592,7 +624,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
           return EXIT.refused;
         }
       }
-      const evaluated = evaluateReviewStages({ ledger: ledgerPath, manifest: m, workdir: repoRoot, currentTree: headTree, workdirClean, carryCheck: checkStageTreeCarry, base, head: at, scoped: scopedPaths });
+      const evaluated = evaluateReviewStages({ ledger: ledgerPath, manifest: m, workdir: repoRoot, currentTree: headTree, workdirClean, carryCheck: stageCarry.checkCarry, base, head: at, scoped: scopedPaths, targetedAtHead: targetedFreshAtHead });
       const check = validateStagesForReceipt({ stages: evaluated, expectedTree: headTree, workdirClean, carry: stageCarry });
       if (!check.ok) {
         process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', check.code, `${check.message}; nothing written`) + '\n');
@@ -1481,6 +1513,8 @@ function cmdCarry(rest: string[], json: boolean): number {
   if (renderMode(visibility, false) !== 'full') return refused('RECEIPT_CARRY_REFUSED', `the carried receipt or the body's runs block holds ${leaks.join(', ')} from an earlier write, and the repository's visibility is ${visibility}, not private: a PR body is public, so take it out of the runs block entry, or run /gstack-ship on ${head.slice(0, 12)} for a fresh receipt`);
   const targetedVerdict = receiptTargetedAtHead(repoRoot, baseRef, carried, head);
   if (!targetedVerdict.ok) return refused('RECEIPT_CARRY_REFUSED', `${targetedVerdict.line}: ${targetedVerdict.message}, so the queue refuses it too (#3859); run /gstack-ship on ${head.slice(0, 12)}`);
+  const carryCapStop = unresolvedCapStopAt(repoRoot, process.env, { head, tree: headTree, body: newBody, base });
+  if (carryCapStop.blocked) return refused('RECEIPT_CARRY_REFUSED', `${carryCapStop.reason}; run /gstack-ship on ${head.slice(0, 12)}`);
   const line = receiptSummaryLine(carried);
   if (scopedDryRun) return refused('RECEIPT_CARRY_SCOPED_REVIEW', scopedDryRun);
   if (rest.includes('--dry-run')) {
@@ -1832,9 +1866,13 @@ function cmdHistory(rest: string[], json: boolean): number {
   const rawH = prReviewHistory(read.body);
   const prOnly = rest.includes('--pr-only');
   const branchSummary = !prOnly && repoRoot ? (() => { try { return readBranchRoundSummary(repoRoot, process.env); } catch { return null; } })() : null;
-  const prExt = branchSummary ? prExternalPriorRounds(read.body, { localRecords: branchSummary.records, isAncestor: repoRoot ? (a, d) => /^[0-9a-f]{40,64}$/i.test(a) && /^[0-9a-f]{40,64}$/i.test(d) && ancestorIn(repoRoot)(a, d) : undefined }) : null;
-  const mergedRounds = branchSummary ? Math.max(rawH.rounds, branchSummary.rounds, branchSummary.records.length + (prExt?.unmatchedRounds ?? 0)) : rawH.rounds;
-  const mergedFull = branchSummary ? Math.max(rawH.full, branchSummary.full, branchSummary.records.filter(r => r.round_kind === 'full').length + (prExt?.unmatchedFull ?? 0)) : rawH.full;
+  const fixRecords = branchSummary ? branchSummary.records.filter(r => !r.read_only) : [];
+  const prExt = branchSummary ? prExternalPriorRounds(read.body, { localRecords: fixRecords, isAncestor: repoRoot ? (a, d) => /^[0-9a-f]{40,64}$/i.test(a) && /^[0-9a-f]{40,64}$/i.test(d) && ancestorIn(repoRoot)(a, d) : undefined }) : null;
+  const selfHealed = Boolean(prExt?.selfStubDeducted && fixRecords.length < (branchSummary?.cap ?? 2));
+  const effBranchRounds = branchSummary ? (selfHealed ? fixRecords.length + (prExt?.unmatchedRounds ?? 0) : branchSummary.rounds) : 0;
+  const effBranchFull = branchSummary ? (selfHealed ? fixRecords.filter(r => r.round_kind === 'full').length + (prExt?.unmatchedFull ?? 0) : branchSummary.full) : 0;
+  const mergedRounds = branchSummary ? Math.max(rawH.rounds, effBranchRounds, fixRecords.length + (prExt?.unmatchedRounds ?? 0)) : rawH.rounds;
+  const mergedFull = branchSummary ? Math.max(rawH.full, effBranchFull, fixRecords.filter(r => r.round_kind === 'full').length + (prExt?.unmatchedFull ?? 0)) : rawH.full;
   const h = mergedRounds > rawH.rounds || mergedFull > rawH.full
     ? { ...rawH, rounds: mergedRounds, full: mergedFull }
     : rawH;
@@ -1960,7 +1998,7 @@ function cmdStop(rest: string[]): number {
       if (!f || typeof f !== 'object') continue;
       const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
       const blocks = f.blocking === true || (f.blocking === undefined && f.advisory !== true && /^(?:critical|p0)$/i.test(String(f.severity ?? '').trim().replace(/^\[|\]$/g, '')));
-      if (blocks && (!act || act === 'open')) stopOpen.add(String(f.fingerprint || f.ledger_id || `${f.path ?? '?'}:${f.line ?? ''}:${f.category ?? ''}`));
+      if (blocks && (!act || act === 'open')) { const fid = findingId(f); if (fid) stopOpen.add(fid); }
     }
   }
   if (stopPriorR > 0 || stopPriorF > 0) {
@@ -1988,8 +2026,19 @@ function cmdStop(rest: string[]): number {
 
 /** Step 9: this run's rounds so far, recorded before its receipt exists (a started stub), or voided. */
 function cmdStub(rest: string[]): number {
-  const run = runFlag(rest);
+  const repoRoot = git(['rev-parse', '--show-toplevel']);
+  const isVoid = rest.includes('--void');
+  const openShipRun = repoRoot ? (() => {
+    const rec = readRunRecord(repoRoot);
+    return rec.kind === 'record' && rec.record.state === 'open' ? rec.record.run : undefined;
+  })() : undefined;
+  const explicitRun = runFlag(rest);
+  const run = explicitRun ?? (!isVoid ? openShipRun : undefined);
   if (!run || !/^[\w.:-]{1,120}$/.test(run)) { process.stderr.write('gstack-ship-receipt stub: --run <the /ship run id the receipt write passes too> is required\n'); return EXIT.usage; }
+  if (!isVoid && explicitRun && openShipRun && !sameRun(explicitRun, openShipRun)) {
+    process.stderr.write(`gstack-ship-receipt stub: --run ${explicitRun} does not match the checkout's open /ship run ${openShipRun} (.git/gstack-ship-run); pass --run ${openShipRun} (or omit --run to use the active ship run, never a budget run id); nothing written\n`);
+    return EXIT.refused;
+  }
   const read = readBody(rest);
   if (!read.ok) { process.stderr.write(`gstack-ship-receipt stub: ${read.why}; fix: ${read.fix}\n`); return EXIT.fail; }
   let loop: ReturnType<typeof parseReviewLoop>;
@@ -1997,12 +2046,14 @@ function cmdStub(rest: string[]): number {
   if (!loop) { process.stderr.write('gstack-ship-receipt stub: --review-loop needs {passes, blocking_found, deferred[, fix_checks, rounds, scoped]}\n'); return EXIT.usage; }
   const head = (flag(rest, '--head') ?? git(['rev-parse', 'HEAD']))?.toLowerCase();
   if (!head || !/^[0-9a-f]{40,64}$/.test(head)) { process.stderr.write('gstack-ship-receipt stub: cannot resolve HEAD\n'); return EXIT.usage; }
-  const status = rest.includes('--void') ? 'voided' : 'started';
+  const status = isVoid ? 'voided' : 'started';
   const nextStubBody = placeRunEntry(read.body, runStub({ head, run, status, loop }));
   const err = postBody(rest, read.pr, status === 'voided' ? removeReceiptFooter(nextStubBody) : nextStubBody);
   if (err) { process.stderr.write(`gstack-ship-receipt stub: ${err}; the run is not recorded\n`); return EXIT.fail; }
-  const repoRoot = git(['rev-parse', '--show-toplevel']);
-  if (repoRoot) changeRunRecord(repoRoot, 'beat', run);
+  if (repoRoot) {
+    changeRunRecord(repoRoot, 'beat', run);
+    reconcileExternalPrHistoryFromBody(repoRoot, process.env, nextStubBody, { activeRun: openShipRun, authoritative: Boolean(read.pr) });
+  }
   process.stdout.write(`RUN_STUB: run=${run} status=${status} rounds=${loop.passes} head=${head.slice(0, 12)}\n`);
   return EXIT.ok;
 }
@@ -2170,7 +2221,7 @@ function cmdVerify(rest: string[], json: boolean): number {
     const verifyRoot = git(['rev-parse', '--show-toplevel']);
     const recHeadStr = typeof receiptObj.head === 'string' ? receiptObj.head.toLowerCase() : '';
     const recTreeStr = typeof receiptObj.head_tree === 'string' ? receiptObj.head_tree.toLowerCase() : undefined;
-    const capStopLegacy = verifyRoot && recHeadStr ? unresolvedCapStopAt(verifyRoot, process.env, { head: recHeadStr, tree: recTreeStr, body }) : { blocked: false as const };
+    const capStopLegacy = verifyRoot && recHeadStr ? unresolvedCapStopAt(verifyRoot, process.env, { head: recHeadStr, tree: recTreeStr, body, base: typeof receiptObj.base === 'string' ? receiptObj.base : undefined }) : { blocked: false as const };
     if (capStopLegacy.blocked) {
       legacyMismatches.push({ field: 'review_loop', expected: 'all blockers dispositioned', actual: capStopLegacy.blockers, reason: capStopLegacy.reason });
     }
@@ -2187,7 +2238,7 @@ function cmdVerify(rest: string[], json: boolean): number {
   const verifyRoot = git(['rev-parse', '--show-toplevel']);
   const recHeadStr = typeof receiptObj.head === 'string' ? receiptObj.head.toLowerCase() : '';
   const recTreeStr = typeof receiptObj.head_tree === 'string' ? receiptObj.head_tree.toLowerCase() : undefined;
-  const capStopManifest = verifyRoot && recHeadStr ? unresolvedCapStopAt(verifyRoot, process.env, { head: recHeadStr, tree: recTreeStr, body }) : { blocked: false as const };
+  const capStopManifest = verifyRoot && recHeadStr ? unresolvedCapStopAt(verifyRoot, process.env, { head: recHeadStr, tree: recTreeStr, body, base: typeof receiptObj.base === 'string' ? receiptObj.base : undefined }) : { blocked: false as const };
   const capMismatches = capStopManifest.blocked ? [{ field: 'review_loop', expected: 'all blockers dispositioned', actual: capStopManifest.blockers, reason: capStopManifest.reason }] : [];
   const allMismatches = [...verified.mismatches, ...bindingMismatches, ...liveHeadMismatch, ...capMismatches];
   const ok = allMismatches.length === 0 && nonManifestErrors.length === 0;

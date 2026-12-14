@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.111.5.0] - 2026-12-14
+
+- **Do not burn the one-pass broad docs audit cap on stale or uncompleted attempts**: `gstack-docs-candidate result` now verifies that a broad documentation audit echoed a spawned session marker, actually reviewed documentation when blocked, and still matches its Prepare snapshot (unchanged HEAD/index and changed paths equal to `files_updated`) before recording broad-audit completion—preventing stale-input or missing-marker attempts from falsely triggering `DOCS_BROAD_AUDIT_CAP_REACHED` or forcing Attempt 2 into narrow `--verify-of` verification instead of a fresh broad re-audit.
+
+- Route Capy engineering threads, bounded bug fixes, and production review roles to `google/gemini-4-neon` (`xhigh`) without automatic GPT-6.3 Astra selection or silent Astra/Sol fallback, and route `cyber_policy` outside-voice retries in `gstack-review-dispatch` (`planCyberRetry`) to `anthropic/claude-opus-5-5` instead of falling back to GPT-6.3 Astra.
+
+- Let branches that hit the two-round review cap complete a targeted follow-up check and finish shipping once the owner approves every open finding and post-review file edit on a clean working tree, while continuing to block unapproved blockers, unapproved file edits, missing required targeted checks, dirty working trees, and third full review rounds.
+
+- **Scope unchanged-number docs checks to claim-bearing sentences**: When a post-review docs edit updates unrelated sentences on a multi-sentence bullet that already contains an unchanged numeric claim (such as `(1.4 s)`), the docs classifier now compares ordered claim signatures and subject-swap checks per claim-bearing prose sentence instead of across the whole line—keeping edits that add lead-in sentences, semicolons in sibling sentences, ordinary wording, or backticked non-claim UI labels plain while still failing closed on claim-sentence edits, semicolon-qualified statistic/polarity changes, unquoted prose count changes, data files and Markdown tables, same-sentence or cross-sentence swaps, currency claims, duplicated claim sentences, or new numeric claims in sibling sentences.
+
+## [1.111.4.0] - 2026-12-14
+
+- Accept a standard root `CITATION.cff` file in pre-ship root-file and docs checks without flagging it as a stray file or missing test coverage, while still rejecting wrong-case or other root `.cff` files and running any test that reads `CITATION.cff`.
+
+important: blocker
+
+- **Plain docs edits around unchanged numbers no longer void prior review**: When a post-review docs edit rewords prose on a line that already contained numbers (for example, `` `8/12 EARS ON` `` or `(1.4 s)`), the docs classifier now compares ordered per-block numeric-claim signatures—line-by-line or across a single reflowed prose paragraph—so unchanged numbers stay plain while new, modified, duplicated, swapped, reattributed, currency-bearing, unit/operator/sign/keyword-changed, or cross-hunk-moved numeric claims still trigger review.
+- **Fix diff hunk-body parsing for `++`-prefixed doc lines**: `hasDocSecretAddition()` now tracks `diff --git ` and `@@` hunk boundaries before skipping `+++`/`---` file headers, so an added doc line starting with `++` is scanned for credential-printing commands instead of skipped.
+
+- Keep legacy pre-ledger `/ship` adversarial-review and edge-case-audit rows counted as completed branch review rounds (1/2) with their original commit, tree, and blocking findings when `<branch>-review-rounds.json` is absent, and prevent modern same-pass sibling adversarial-review or edge-case-audit rows from double-counting against their covering `review` round or emitting `?::` placeholders for non-file-scoped findings.
+
+- Shipping now keeps failed Phase 2 logs on retry and stops instead of replaying a passing test result after the branch, base or working tree changes.
+
 ## [1.111.3.0] - 2026-12-14
 
 **Unblocked zero-risk light code reviews with dedicated reliability prompts and decoupled exact-tree review stages.**

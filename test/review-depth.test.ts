@@ -404,6 +404,314 @@ describe('scanNumbers', () => {
     ['the smallest two-sided p with 16 clusters is 2 x 0.5^6 = 0.031'],
     ['the miss split is 10/52'], ['p falls to 3.05e-5'], ['median 1.4 passes per PR'], ['Hot-memory hits: 10 of 62'],
   ])('a bare numeric claim counts: %s', line => expect(scanNumbers({ 'docs/comparing-runs.md': [line] }).publishes).toBe(true));
+
+  // Value: protects=plain prose edits around unchanged numbers within a diff change block do not fire false numeric claims,
+  //   while modified, duplicated, added, swapped, reattributed, currency/unit/operator/sign/keyword-changed, cross-hunk-moved,
+  //   or ++-prefixed claims still fail closed;
+  //   fails_when=unchanged numbers cancel across hunks or rows, partial matches hide trailing digits ($1_000->$1_000_000,
+  //   p < .05 -> p > .05, 1.4GB2 -> 1.4GB9), adjacent measurements swap cleanly, or mismatched blocks drop raw added claims;
+  //   seam=scanNumbers(added, blocks)
+  test('per-block ordered claim-signature check keeps unchanged prose plain while failing closed on any claim change or swap', () => {
+    const file = 'STYLE.md';
+    // Exact plain-prose bullet edits leaving 8/12 and (1.4 s) byte-for-byte unchanged stay plain.
+    const unchangedBlocks = [
+      {
+        removed: ['- Status pill shows `8/12 EARS ON` while waiting for setup.'],
+        added: ['- Status badge displays `8/12 EARS ON` during idle monitoring.'],
+      },
+      {
+        removed: ['- Transition eases out gently (1.4 s) before settling.'],
+        added: ['- Transition eases out smoothly (1.4 s) once settled.'],
+      },
+    ];
+    const unchangedAdded = unchangedBlocks.flatMap(b => b.added);
+    expect(scanNumbers({ [file]: unchangedAdded }, { [file]: unchangedBlocks })).toEqual({ publishes: false, claims: 0, fingerprint: 'none' });
+    // Single-argument scanNumbers keeps exact backward-compatible raw added-line behavior.
+    expect(scanNumbers({ [file]: unchangedAdded })).toMatchObject({ publishes: true, claims: 2 });
+
+    // Reflowing one bullet into two lines or appending a plain non-claim note line keeps unchanged numbers plain.
+    const wrapped = [{
+      removed: ['- Transition eases out gently (1.4 s) and shows `8/12 EARS ON`.'],
+      added: ['- Transition eases out smoothly (1.4 s)', '  and displays `8/12 EARS ON` when idle.'],
+    }];
+    expect(scanNumbers({ [file]: wrapped[0]!.added }, { [file]: wrapped }).publishes).toBe(false);
+    const withPlainNote = [{
+      removed: ['- Accuracy is 95% on the test suite.'],
+      added: ['- Accuracy is 95% across the entire test suite.', 'See palette tokens below.'],
+    }];
+    expect(scanNumbers({ [file]: withPlainNote[0]!.added }, { [file]: withPlainNote }).publishes).toBe(false);
+
+    // Every single-line numeric, operator, sign, currency, scale, unit, underscore, exponent, identifier, or keyword mutation MUST count.
+    const mutatedCases: Array<[string, string, string]> = [
+      ['modified duration', '- Transition eases (1.4 s).', '- Transition eases (2.4 s).'],
+      ['modified ratio', '- Pill shows `8/12 EARS ON`.', '- Pill shows `9/12 EARS ON`.'],
+      ['added second number', '- Transition eases (1.4 s).', '- Transition eases (1.4 s) after (3.0 s).'],
+      ['duplicated same number', '- Transition eases (1.4 s).', '- Transition eases (1.4 s) then settles in (1.4 s).'],
+      ['changed unit s->ms', '- Transition eases (1.4 s).', '- Transition eases (1.4 ms).'],
+      ['changed unit GB->TB', '- Buffer cap is 1.4 GB.', '- Buffer cap is 1.4 TB.'],
+      ['changed unit case MB->Mb', '- Buffer cap is 1.4 MB.', '- Buffer cap is 1.4 Mb.'],
+      ['changed unenumerated unit h->years', '- Latency p50 is 4.7 h.', '- Latency p50 is 4.7 years.'],
+      ['changed comma-grouped unit ms->hours', '- Timeout: 1,200 ms.', '- Timeout: 1,200 hours.'],
+      ['changed comma-grouped unit ms->%', '- Metric: 1,200 ms.', '- Metric: 1,200%.'],
+      ['changed scientific unit ms->s', '- Timeout: 1.4e5 ms.', '- Timeout: 1.4e5 s.'],
+      ['changed ratio unit %->ms', '- Ratio 10/52%.', '- Ratio 10/52 ms.'],
+      ['changed currency second digit', '- Costs $42 per run.', '- Costs $49 per run.'],
+      ['changed currency cents', '- Costs $4.20 per run.', '- Costs $4.50 per run.'],
+      ['changed currency comparator', '- Monthly limit <= $500.', '- Monthly limit >= $500.'],
+      ['changed currency equality', '- Rebate = $100.', '- Rebate != $100.'],
+      ['changed currency scale word', '- Annual revenue: $5 million.', '- Annual revenue: $5 billion.'],
+      ['changed currency scale suffix', '- Total volume: $5.', '- Total volume: $5T.'],
+      ['changed currency billing period', '- Pro plan: $10/month.', '- Pro plan: $10/day.'],
+      ['changed currency spaced period', '- Pro plan: $10 / month.', '- Pro plan: $10 / day.'],
+      ['changed currency prefix code', '- Bounty: US$50.', '- Bounty: CA$50.'],
+      ['changed leading-dot currency symbol', '- Discount rate: $.50.', '- Discount rate: €.50.'],
+      ['changed trailing currency symbol', '- Rebate: 10.50 €.', '- Rebate: 10.50 £.'],
+      ['changed underscore currency digits', '- Annual threshold: $1_000.', '- Annual threshold: $1_000_000.'],
+      ['changed underscore eq digits', '- Default LIMIT = 1_000.', '- Default LIMIT = 1_000_000.'],
+      ['changed scientific currency', '- Grant: $10.50e2.', '- Grant: $10.50e9.'],
+      ['changed alnum unit suffix', '- Size 1.4GB2.', '- Size 1.4GB9.'],
+      ['changed alnum multiplier suffix', '- Ratio 1.4x2.', '- Ratio 1.4x9.'],
+      ['changed comparison second digit', '- Sample size n = 10.', '- Sample size n = 15.'],
+      ['changed comparison lhs variable', '- Significance p = 0.05.', '- Significance q = 0.05.'],
+      ['changed comparison operator', '- Threshold p < 0.05.', '- Threshold p <= 0.05.'],
+      ['changed leading-decimal operator', '- Significance p < .05.', '- Significance p > .05.'],
+      ['changed signed comparison operator', '- Delta < +5%.', '- Delta > +5%.'],
+      ['changed strict equality operator', '- Check x !== 10.', '- Check x === 10.'],
+      ['changed leading-dot sign', '- Drift rate: -.5.', '- Drift rate: +.5.'],
+      ['changed infix range operator', '- Range 10-50%.', '- Range 10+50%.'],
+      ['changed infix arithmetic operator', '- Calc 1.5 * 2.0 s.', '- Calc 1.5 + 2.0 s.'],
+      ['changed scientific exponent', '- Value p falls to 3.05e-5.', '- Value p falls to 3.05e-9.'],
+      ['changed percentile identifier', '- Latency p50 is 4.7 s.', '- Latency p99 is 4.7 s.'],
+      ['changed bare integer in keyword claim', '- Hot-memory hits: 10 of 62.', '- Hot-memory hits: 10 of 99.'],
+      ['changed direction keyword slower->faster', '- Parser runs 3x slower.', '- Parser runs 3x faster.'],
+      ['changed polarity cheaper->pricier', '- Parser is 3x cheaper.', '- Parser is 3x pricier.'],
+      ['changed polarity accuracy->error', '- Accuracy is 95%.', '- Error is 95%.'],
+      ['changed statistic median->mean', '- Median latency is 1.4 s.', '- Mean latency is 1.4 s.'],
+      ['changed statistic median->maximum', '- Median latency is 1.4 s.', '- Maximum latency is 1.4 s.'],
+      ['changed speedup->regression', '- Measured 10% speedup.', '- Measured 10% regression.'],
+      ['changed bound under->over', '- Latency stays under 1.4 s.', '- Latency stays over 1.4 s.'],
+      ['changed sign', '- Delta is -1.4 s.', '- Delta is +1.4 s.'],
+      ['same-line swap p50/p99', '- Latency p50 is 1.2 s, p99 is 9.8 s.', '- Latency p50 is 9.8 s, p99 is 1.2 s.'],
+      ['same-line swap precision/recall', '- Precision 95%, recall 40%.', '- Precision 40%, recall 95%.'],
+      ['same-line swap money tiers', '- Starter: $0, Pro: $99.', '- Starter: $99, Pro: $0.'],
+      ['same-line label swap parsers', 'Parser A takes 1.4 s; Parser B takes 2.4 s.', 'Parser B takes 1.4 s; Parser A takes 2.4 s.'],
+      ['same-line label swap models', 'Model A scored 92% and model B scored 85%', 'Model B scored 92% and model A scored 85%'],
+      ['same-line single-number reattribution', 'Parser A takes 1.4 s and Parser B is untested.', 'Parser A is untested and Parser B takes 1.4 s.'],
+      ['same-line cross-sentence reattribution', 'Parser A takes 1.4 s. Parser B is untested.', 'Parser A is untested. Parser B takes 1.4 s.'],
+      ['prefix currency code swap', '- Plan: EUR 10.00 (monthly)', '- Plan: GBP 10.00 (monthly)'],
+      ['prefix currency per-period change', '- Pro plan: EUR 10.00 per month.', '- Pro plan: EUR 10.00 per day.'],
+      ['scale-word trailing currency swap', '- Revenue: 1.5 million EUR', '- Revenue: 1.5 million GBP'],
+      ['bold dollar per-period change', '- Plan: $**50.00** per month', '- Plan: $**50.00** per day'],
+      ['up-to vs starting-at bound flip', '- Revenue: up to 1.5M €', '- Revenue: starting at 1.5M €'],
+      ['markdown bold direction flip', '3x **slower**', '3x **faster**'],
+      ['markdown bold keyword swap', '**Accuracy** is 95%', '**Error** is 95%'],
+      ['markdown italic statistic swap', '_Median_ latency is 1.4 s', '_Maximum_ latency is 1.4 s'],
+      ['markdown bold unit swap', '1.4 **GB**', '1.4 **TB**'],
+      ['markdown italic unit swap', 'Latency is 1.4 *ms*.', 'Latency is 1.4 *hours*.'],
+      ['markdown bold-italic unit swap', 'Memory is 1.4 ***GB***.', 'Memory is 1.4 ***TB***.'],
+      ['markdown italic scale swap', '1.4 *million* ops', '1.4 *billion* ops'],
+      ['markdown italic per-rate swap', '1.4 MB *per* second', '1.4 MB *per* hour'],
+      ['markdown italic a-period swap', '10% *a* month', '10% *a* day'],
+      ['double-star exponent vs literal', 'Latency is 2**10 ms.', 'Latency is 210 ms.'],
+      ['backtick unit swap', '1.4 `ms`', '1.4 `hours`'],
+      ['backtick number unit swap', '`1.4` ms', '`1.4` hours'],
+      ['operator before backtick number', 'p < `0.05`', 'p > `0.05`'],
+      ['backtick lhs variable swap', '`x` < 0.05', '`y` < 0.05'],
+      ['unary sign before parens', '-(1.4 s)', '+(1.4 s)'],
+      ['unary bang negation before parens', '!(p < 0.05)', '(p < 0.05)'],
+      ['unicode neq vs equiv', 'p ≠ 0.05', 'p ≡ 0.05'],
+      ['unicode ll vs gg', 'p ≪ 0.05', 'p ≫ 0.05'],
+      ['hyphenated pass-rate vs fail-rate', 'Pass-rate is 95%', 'Fail-rate is 95%'],
+      ['per-period unit swap', '1.4 MB per hour', '1.4 MB per second'],
+      ['percent a-period swap', '10% a month', '10% a day'],
+      ['scale word plus unit swap', '1.4 million ms', '1.4 million hours'],
+      ['paren rate denominator swap', '(1.4 s) / request', '(1.4 s) / day'],
+      ['spaced multiplier comparator swap', '3 x better', '3 x worse'],
+      ['cannot vs can negation flip', 'cannot exceed 1.4 s', 'can exceed 1.4 s'],
+      ['contraction negation flip', "doesn't exceed 1.4 s", 'does exceed 1.4 s'],
+      ['polarity verb decreased vs increased', 'Latency decreased by 40%', 'Latency increased by 40%'],
+      ['polarity verb improved vs regressed', 'Throughput improved by 25%', 'Throughput regressed by 25%'],
+      ['polarity false vs true positive', 'False positive rate is 5%', 'True positive rate is 5%'],
+      ['polarity failure vs success rate', 'Failure rate is 5%', 'Success rate is 5%'],
+      ['polarity best vs worst', 'Best latency is 1.4 s', 'Worst latency is 1.4 s'],
+    ];
+    for (const [label, removedLine, addedLine] of mutatedCases) {
+      const res = scanNumbers({ [file]: [addedLine] }, { [file]: [{ removed: [removedLine], added: [addedLine] }] });
+      expect(res.publishes, label).toBe(true);
+      expect(res.claims, label).toBe(1);
+    }
+
+    // Multi-line swaps, table swaps, delete+reattribute, and single-claim cross-row reattributions MUST fail closed.
+    const multiLineMutations: Array<[string, string[], string[]]> = [
+      ['adjacent measurement swap', ['Parser A: 1.4 s', 'Parser B: 2.4 s'], ['Parser A: 2.4 s', 'Parser B: 1.4 s']],
+      ['cross-row label swap', ['Parser A: 1.4 s', 'Parser B: 2.4 s'], ['Parser B: 1.4 s', 'Parser A: 2.4 s']],
+      ['table row swap', ['| Model A | 95% |', '| Model B | 40% |'], ['| Model A | 40% |', '| Model B | 95% |']],
+      ['money tier table swap', ['| Free | $0 |', '| Pro | $99 |'], ['| Free | $99 |', '| Pro | $0 |']],
+      ['delete row and reattribute', ['- Latency target: 1.4 s.', '- Memory target: 256 MB.'], ['- Memory target: 1.4 s.']],
+      ['cross-row label reattribution', ['Parser A: 1.4 s', 'Parser B: untested'], ['Parser A: untested', 'Parser B: 1.4 s']],
+      ['cross-sentence reattribution', ['Parser A takes 1.4 s.', 'Parser B is untested.'], ['Parser A is untested.', 'Parser B takes 1.4 s.']],
+      ['blank-line separated reattribution', ['Parser A takes 1.4 s', '', 'Parser B is untested'], ['Parser A is untested', '', 'Parser B takes 1.4 s']],
+      ['gfm inner-pipe table reattribution', ['Model A | 95% | ok', 'Model B | untested | ok'], ['Model A | untested | ok', 'Model B | 95% | ok']],
+      ['bold-label row reattribution', ['**Parser A**: 1.4 s', '**Parser B**: untested'], ['**Parser A**: untested', '**Parser B**: 1.4 s']],
+      ['fenced json value reattribution', ['```json', '  "modelA": 0.95,', '  "modelB": null', '```'], ['```json', '  "modelA": null,', '  "modelB": 0.95', '```']],
+      ['heading line0 reattribution', ['## Model A (95%)', 'Model B is untested'], ['## Model A is untested', 'Model B (95%)']],
+    ];
+    for (const [label, removed, added] of multiLineMutations) {
+      expect(scanNumbers({ [file]: added }, { [file]: [{ removed, added }] }).publishes, label).toBe(true);
+    }
+    // Non-prose data files never take the single-paragraph reflow fallback.
+    expect(scanNumbers(
+      { 'metrics.json': ['{ "a": null,', '  "b": 1.4 }'] },
+      { 'metrics.json': [{ removed: ['{ "a": 1.4,', '  "b": null }'], added: ['{ "a": null,', '  "b": 1.4 }'] }] },
+    ).publishes).toBe(true);
+
+    // Moving an unchanged number across separate change blocks MUST still count as a claim.
+    const movedBlocks = [
+      { removed: ['- Old latency (1.4 s).'], added: [] },
+      { removed: [], added: ['- New latency (1.4 s).'] },
+    ];
+    expect(scanNumbers({ [file]: ['- New latency (1.4 s).'] }, { [file]: movedBlocks })).toMatchObject({ publishes: true, claims: 1 });
+
+    // Adding a ++-prefixed numeric claim line counts.
+    expect(scanNumbers({ [file]: ['++99% faster'] }, { [file]: [{ removed: [], added: ['++99% faster'] }] })).toMatchObject({ publishes: true, claims: 1 });
+
+    // Missing, wrong-length, or same-length mismatched blocks fail closed to raw added-line scanning.
+    expect(scanNumbers({ [file]: ['(1.4 s)'] }, {})).toMatchObject({ publishes: true, claims: 1 });
+    expect(scanNumbers({ [file]: ['(1.4 s)', '(2.4 s)'] }, { [file]: [{ removed: ['(1.4 s)'], added: ['(1.4 s)'] }] })).toMatchObject({ publishes: true, claims: 2 });
+    expect(scanNumbers({ [file]: ['(2.4 s)'] }, { [file]: [{ removed: ['(1.4 s)'], added: ['(1.4 s)'] }] })).toMatchObject({ publishes: true, claims: 1 });
+
+    // Linear-time safety on 100k-char hostile inputs (including long dot, digit, multi-segment, sentence, paren, and semicolon runs).
+    const hostiles = [
+      'a' + '.'.repeat(100_000) + 'b 1.4 s',
+      '9'.repeat(100_000) + 'a 1.4 s',
+      'x 1 '.repeat(25_000) + '1.4 s',
+      'a'.repeat(100_000) + ' 1.4 s',
+      '1,'.repeat(50_000) + ' 1.4 s',
+      '='.repeat(100_000) + ' 1.4 s',
+      'x. '.repeat(33_333) + '1.4 s',
+      '1,2,'.repeat(25_000) + 'a 1.4 s',
+      '1_2_'.repeat(25_000) + 'a 1.4 s',
+      '('.repeat(50_000) + '1.4 s' + ')'.repeat(50_000),
+      'no; '.repeat(25_000) + '1.4 s',
+      '`'.repeat(50_000) + ' 1.4 s',
+      '` a '.repeat(25_000) + '1.4 s',
+      'hit '.repeat(25_000) + '1.4 s',
+    ];
+    const t0 = performance.now();
+    for (const h of hostiles) expect(scanNumbers({ [file]: [h] }, { [file]: [{ removed: [h], added: [h] }] }).publishes).toBe(false);
+    // gstack-timing-ok: ReDoS and O(N) linear-time regression guard on 100k-char hostile inputs
+    expect(performance.now() - t0).toBeLessThan(2_000);
+  });
+
+  // Value: protects=multi-sentence Markdown bullets with an untouched numeric claim stay plain when unrelated sentences add/reword
+  //   lead-in subjects, semicolons, ordinary words (no/without/only/up), or backticked non-claim UI labels, while mutations inside
+  //   the claim sentence, semicolon qualifiers, unquoted prose counts, data files/tables, or sibling claims fail closed;
+  //   fails_when=whole-line fingerprinting invalidates an untouched claim sentence on unrelated sentence edits, or sentence scoping
+  //   misses same-sentence swaps/negations, semicolon qualifiers, prose counts, data/table edits, inline-formatted claims, or sibling claims;
+  //   seam=scanNumbers(added, blocks)
+  test('sentence-scoped claim signatures keep multi-sentence bullets with untouched claims plain while failing closed on claim-sentence edits and sibling claims', () => {
+    const file = 'STYLE.md';
+    const positiveBullets: Array<[string, string, string]> = [
+      [
+        'lead-in sentence with phones/TV + semicolons in sibling sentences + ordinary words + backticked non-claim UI labels',
+        '- **Live dot:** Pulses gently (1.4 s) while `HOST IS READY`. Shows `1 DEVICE ACTIVE` on phones and TV.',
+        '- **Live dot:** Phones and TV share one status row; no extra banner appears without an active host. Pulses smoothly (1.4 s) while `HOST IS READY`. Only `1 DEVICE ACTIVE` or `NO ITEMS LEFT` lights up; nothing flashes when idle.',
+      ],
+      [
+        'phones/TV already after (1.4 s) while lead-in sentence also mentions phones/TV',
+        '- **Live dot:** Pulses gently (1.4 s) while `HOST IS READY` on phones and TV.',
+        '- **Live dot:** Phones and TV share one indicator; no chip appears without a host. Pulses gently (1.4 s) while `HOST IS READY` on phones and TV. Only `1 DEVICE ACTIVE` or `NO ITEMS LEFT` shows up.',
+      ],
+      [
+        'multiple unrelated sentences rewording no/without/only/up and semicolons around untouched claim sentence',
+        '- **Live dot:** Visible on phones. Gently pulses (1.4 s) while active. Shows `1 DEVICE ACTIVE` when solo.',
+        '- **Live dot:** Visible on phones and TV; no pause chip appears without an active host. Gently pulses (1.4 s) while active. Only `1 DEVICE ACTIVE` or `NO ITEMS LEFT` lights up; stays calm when idle.',
+      ],
+      [
+        'curly-quoted non-claim sentence before untouched claim sentence',
+        '- **Live dot:** Pulses gently (1.4 s) while `HOST IS READY`.',
+        '- **Live dot:** Shows “NO ITEMS LEFT.” Pulses smoothly (1.4 s) while `HOST IS READY`. Only `1 DEVICE ACTIVE` lights up.',
+      ],
+      [
+        'claim keyword inside claim sentence does not greedily bridge into sibling backticked UI label',
+        '- **Live dot:** Pulses at a steady rate (1.4 s) while `HOST IS READY`.',
+        '- **Live dot:** Pulses at a smooth rate (1.4 s) while `HOST IS READY`. Shows `1 DEVICE ACTIVE` when solo.',
+      ],
+    ];
+    for (const [label, removedLine, addedLine] of positiveBullets) {
+      expect(
+        scanNumbers({ [file]: [addedLine] }, { [file]: [{ removed: [removedLine], added: [addedLine] }] }),
+        label,
+      ).toEqual({ publishes: false, claims: 0, fingerprint: 'none' });
+      // Standalone non-claim UI label sentence without (1.4 s) is not a CLAIM on its own.
+      expect(scanNumbers({ [file]: ['Only `1 DEVICE ACTIVE` or `NO ITEMS LEFT` lights up when idle.'] })).toEqual({
+        publishes: false, claims: 0, fingerprint: 'none',
+      });
+    }
+
+    // Two adjacent multi-sentence bullets edited together in one block stay plain.
+    const twoBulletsRemoved = [
+      '- **Live dot:** Pulses gently (1.4 s) while `HOST IS READY`. Shows `1 DEVICE ACTIVE` on phones and TV.',
+      '- **Status pill:** Shows `8/12 CHANNELS ON` while waiting.',
+    ];
+    const twoBulletsAdded = [
+      '- **Live dot:** Phones and TV share one badge; no banner shows without a host. Pulses smoothly (1.4 s) while `HOST IS READY`. Only `1 DEVICE ACTIVE` or `NO ITEMS LEFT` lights up.',
+      '- **Status pill:** Displays `8/12 CHANNELS ON` when idle. No extra chip appears.',
+    ];
+    expect(scanNumbers(
+      { [file]: twoBulletsAdded },
+      { [file]: [{ removed: twoBulletsRemoved, added: twoBulletsAdded }] },
+    )).toEqual({ publishes: false, claims: 0, fingerprint: 'none' });
+
+    // Strict fail-closed negative controls on multi-sentence bullets, data files, tables, and inline formatting.
+    const negativeBullets: Array<[string, string, string, string?]> = [
+      ['changed duration 1.4 s -> 1.5 s inside sentence', '- **Live dot:** Pulses (1.4 s) while active. Shows `1 DEVICE ACTIVE`.', '- **Live dot:** Pulses (1.5 s) while active. Shows `1 DEVICE ACTIVE`.'],
+      ['changed unit s -> ms inside sentence', '- **Live dot:** Pulses (1.4 s) while active.', '- **Live dot:** Pulses (1.4 ms) while active.'],
+      ['added negation no inside claim sentence', '- **Live dot:** Pulses (1.4 s) while active.', '- **Live dot:** No longer pulses (1.4 s) while active.'],
+      ['added bound only inside claim sentence', '- **Live dot:** Pulses (1.4 s) while active.', '- **Live dot:** Only pulses (1.4 s) while active.'],
+      ['added negation without inside claim sentence', '- **Live dot:** Pulses (1.4 s) while active.', '- **Live dot:** Pulses (1.4 s) without delay while active.'],
+      ['added negation not inside claim sentence', '- **Live dot:** Pulses (1.4 s) while active.', '- **Live dot:** Pulses (1.4 s) while active, not idle.'],
+      ['changed negation inside parenthetical semicolon', '- **Live dot:** Pulses gently (no delay; 1.4 s).', '- **Live dot:** Pulses gently (with delay; 1.4 s).'],
+      ['changed negation inside unclosed paren', '- **Live dot:** Pulses (no delay. 1.4 s', '- **Live dot:** Pulses (with delay. 1.4 s'],
+      ['semicolon-qualified statistic median->maximum', 'Median latency was measured; the result is 1.4 s.', 'Maximum latency was measured; the result is 1.4 s.'],
+      ['semicolon-qualified polarity not->always', 'Latency stays 1.4 s; not on cold start.', 'Latency stays 1.4 s; always on cold start.'],
+      ['sibling unquoted prose count claim 10->500', 'Pulses (1.4 s). Tested on 10 devices.', 'Pulses (1.4 s). Tested on 500 devices.'],
+      ['sibling backticked bare count 10->500', 'Pulses (1.4 s). Tested on `10` devices.', 'Pulses (1.4 s). Tested on `500` devices.'],
+      ['prefix abbreviation before capitalized word Min->Max', 'Min. Latency is 1.4 s.', 'Max. Latency is 1.4 s.'],
+      ['prefix abbreviation before currency code Min->Max', 'Min. EUR 10.50', 'Max. EUR 10.50'],
+      ['curly-quoted negation inside claim sentence', 'Pulses (1.4 s), “not” idle.', 'Pulses (1.4 s), “very” idle.'],
+      ['same-sentence subject swap across (1.4 s)', '- **Live dot:** Phones pulse at 1.4 s while TV stays steady.', '- **Live dot:** TV pulses at 1.4 s while phones stay steady.'],
+      ['added 2.0 s claim in another sentence', '- **Live dot:** Pulses (1.4 s) while active.', '- **Live dot:** Pulses (1.4 s) while active. Cooldown takes 2.0 s.'],
+      ['added 50% claim in another sentence', '- **Live dot:** Pulses (1.4 s) while active.', '- **Live dot:** Pulses (1.4 s) while active. Dimmed to 50% when idle.'],
+      ['added 99 ms claim in another sentence', '- **Live dot:** Pulses (1.4 s) while active.', '- **Live dot:** Pulses (1.4 s) while active. Debounce is 99 ms.'],
+      ['added 10 MB claim in another sentence', '- **Live dot:** Pulses (1.4 s) while active.', '- **Live dot:** Pulses (1.4 s) while active. Cache stays 10 MB.'],
+      ['added $5 currency claim in another sentence', '- **Live dot:** Pulses (1.4 s) while active.', '- **Live dot:** Pulses (1.4 s) while active. Plan costs $5.'],
+      ['added €10 currency claim in another sentence', '- **Live dot:** Pulses (1.4 s) while active.', '- **Live dot:** Pulses (1.4 s) while active. Plan costs €10.'],
+      ['added backticked 50% claim in another sentence', '- **Live dot:** Pulses (1.4 s) while active.', '- **Live dot:** Pulses (1.4 s) while active. Badge reads `50%`.'],
+      ['added backticked 2.5 s claim in another sentence', '- **Live dot:** Pulses (1.4 s) while active.', '- **Live dot:** Pulses (1.4 s) while active. Label reads `2.5 s`.'],
+      ['added inline-formatted *99* ms in sibling sentence', 'Pulses (1.4 s).', 'Pulses (1.4 s). *99* ms.'],
+      ['added inline-formatted ***10*** MB in sibling sentence', 'Pulses (1.4 s).', 'Pulses (1.4 s). ***10*** MB.'],
+      ['added adjacent backticked Latency`10 ms` in sibling sentence', 'Pulses (1.4 s).', 'Pulses (1.4 s). Latency`10 ms`.'],
+      ['added adjacent bold Latency**99 ms** in sibling sentence', 'Pulses (1.4 s).', 'Pulses (1.4 s). Latency**99 ms**.'],
+      ['negative exponent 2**-3 ms vs 2-3 ms', 'Latency is 2**-3 ms.', 'Latency is 2-3 ms.'],
+      ['added backticked scientific 1e+5 in sibling sentence', 'Pulses (1.4 s).', 'Pulses (1.4 s). Reads `1e+5`.'],
+      ['added backticked ratio 10:1 in sibling sentence', 'Pulses (1.4 s).', 'Pulses (1.4 s). Ratio `10:1`.'],
+      ['added backticked bound Max: 10 in sibling sentence', 'Pulses (1.4 s).', 'Pulses (1.4 s). Label `Max: 10`.'],
+      ['duplicated (1.4 s) claim sentence', '- **Live dot:** Pulses (1.4 s) while active.', '- **Live dot:** Pulses (1.4 s) while active. Repeats every (1.4 s).'],
+      ['merged two claim sentences into one', 'Phase one takes 1.4 s. Phase two takes 2.4 s.', 'Phase one takes 1.4 s, and phase two takes 2.4 s.'],
+      ['cross-clause keyword+number claim changed', 'The hit rate improved. Target is 10.', 'The hit rate improved. Target is 50.'],
+      ['cross-clause keyword+backtick claim after another claim', 'Pulses (1.4 s) with high hit rate. Target is `10 DEVICES`.', 'Pulses (1.4 s) with high hit rate. Target is `500 DEVICES`.'],
+      ['markdown table cell count 10->999', '| Model A | Pulses (1.4 s). | 10 |', '| Model A | Pulses (1.4 s). | 999 |'],
+      ['json data file count 3->999', '{"latency":"1.4 s","summary":"Fast.","retries":3}', '{"latency":"1.4 s","summary":"Fast.","retries":999}', 'metrics.json'],
+      ['csv data file count 10->999', 'modelA;1.4 s;10', 'modelA;1.4 s;999', 'metrics.csv'],
+    ];
+    for (const [label, removedLine, addedLine, targetFile] of negativeBullets) {
+      const f = targetFile ?? file;
+      const res = scanNumbers({ [f]: [addedLine] }, { [f]: [{ removed: [removedLine], added: [addedLine] }] });
+      expect(res.publishes, label).toBe(true);
+      expect(res.claims, label).toBe(1);
+    }
+  });
 });
 
 describe('planReview', () => {

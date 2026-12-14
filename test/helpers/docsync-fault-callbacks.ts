@@ -255,7 +255,7 @@ mock.module(path.join(root, 'test/helpers/session-runner.ts'), () => ({ async ru
       else if (legacy) expect(() => parseDocsCompletion(output, second.audit_id)).toThrow('completion fields');
       else accepted = parseDocsCompletion(output, second.audit_id);
       if (control === 'legacy-third') {
-        fs.rmSync(path.join(fixture.home, '.gstack', 'docs-broad-cap'), { recursive: true, force: true });
+        fs.rmSync(path.join(fixture.home, 'state', 'docs-broad-cap'), { recursive: true, force: true });
         const third = prepare('ship-docs-20260926-a3');
         output = dispatch(third).text;
       }

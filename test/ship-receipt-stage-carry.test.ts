@@ -21,6 +21,7 @@ import { EXIT } from '../lib/headless-artifacts';
 import { checkoutTree } from '../lib/review-brief';
 import { readManifest } from '../lib/review-pass';
 import { checkStageTreeCarry } from '../lib/review-stage-carry';
+import { docsChangeSince } from '../lib/ship-receipt-depth';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -719,7 +720,359 @@ describe('post-review stage-tree carry: strict fail-closed negative controls', (
       recordedTree: fx.tree1,
       expectedTree: plainTree,
       workdirClean: true,
+      env: fx.env,
     });
     expect(badBase).toEqual({ ok: false, reason: 'base_unreadable' });
   }, 60_000);
+});
+
+describe('post-review stage-tree carry: unchanged pre-existing numeric claims and ++-prefixed diff lines', () => {
+  function styleDocLines(): string[] {
+    return Array.from({ length: 260 }, (_, idx) => {
+      if (idx === 9) return '- Startup settle window: (1.4 s) baseline.';
+      if (idx === 20) return 'Parser A: 1.4 s';
+      if (idx === 21) return 'Parser B: 2.4 s';
+      if (idx === 30) return 'Significance p < .05.';
+      if (idx === 40) return '- Monthly limit <= $500.';
+      if (idx === 41) return '- Plan: EUR 10.00 per month and $**50.00** per month.';
+      if (idx === 42) return 'Parser A takes 1.4 s; Parser B takes 2.4 s.';
+      if (idx === 43) return '- Run $B snapshot (1.4 s) in CI.';
+      if (idx === 99) return '- Status pill shows `8/12 EARS ON` while waiting for setup.';
+      if (idx === 151) return '- Transition eases out gently (1.4 s) before settling.';
+      return `- Guidance note line ${idx + 1}.`;
+    });
+  }
+
+  test('Positive 1: plain prose edits on pre-existing bullets leaving `8/12 EARS ON` and (1.4 s) unchanged carry through docsChangeSince, checkStageTreeCarry, review-scope summary, and ship-receipt write/verify', () => {
+    const baseLines = styleDocLines();
+    const fx = createReviewedFixture({
+      baseFiles: { 'STYLE.md': baseLines.join('\n') + '\n' },
+    });
+
+    const edited = [...baseLines];
+    edited[43] = '- Execute $B snapshot (1.4 s) during CI.';
+    edited[99] = '- Status badge displays `8/12 EARS ON` during idle monitoring.';
+    edited[151] = '- Transition eases out smoothly (1.4 s) once settled.';
+    fs.writeFileSync(path.join(fx.dir, 'STYLE.md'), edited.join('\n') + '\n');
+    sh(fx.dir, fx.env, 'git add STYLE.md && git commit -qm "docs: clarify style bullets without changing numbers"');
+    const head2 = sh(fx.dir, fx.env, 'git rev-parse HEAD');
+    const tree2 = checkoutTree(fx.dir)!;
+
+    expect(docsChangeSince(fx.dir, fx.head1, head2, 'main')).toEqual({
+      verdict: 'plain',
+      stamps: [],
+      paths: ['STYLE.md'],
+    });
+    expect(checkStageTreeCarry({
+      workdir: fx.dir,
+      base: 'main',
+      head: head2,
+      recordedTree: fx.tree1,
+      expectedTree: tree2,
+      workdirClean: true,
+      env: fx.env,
+    })).toEqual({
+      ok: true,
+      mode: 'plain_docs',
+      fromCommit: fx.head1,
+      docsPaths: ['STYLE.md'],
+      carriedPaths: [],
+    });
+
+    writeAndVerifyPass(fx, head2, 'pos-unchanged-numbers', 'plain_docs');
+  }, 60_000);
+
+  function assertClaimRefusals(
+    baseLines: string[],
+    cases: Array<{ name: string; fullMatrix?: boolean; edit: (lines: string[]) => void }>,
+  ) {
+    const fx = createReviewedFixture({
+      baseFiles: { 'STYLE.md': baseLines.join('\n') + '\n' },
+    });
+    for (const c of cases) {
+      sh(fx.dir, fx.env, `git reset --hard -q ${fx.head1} && git clean -fdq`);
+      const next = [...baseLines];
+      c.edit(next);
+      fs.writeFileSync(path.join(fx.dir, 'STYLE.md'), next.join('\n') + '\n');
+      sh(fx.dir, fx.env, `git add STYLE.md && git commit -qm ${JSON.stringify('docs: ' + c.name)}`);
+      const headNow = sh(fx.dir, fx.env, 'git rev-parse HEAD');
+      const treeNow = checkoutTree(fx.dir)!;
+
+      expect(docsChangeSince(fx.dir, fx.head1, headNow, 'main')?.verdict, c.name).toBe('claim');
+      expect(checkStageTreeCarry({
+        workdir: fx.dir,
+        base: 'main',
+        head: headNow,
+        recordedTree: fx.tree1,
+        expectedTree: treeNow,
+        workdirClean: true,
+        env: fx.env,
+      }), c.name).toEqual({ ok: false, reason: 'docs_claim_changed' });
+
+      if (c.fullMatrix) {
+        assertAllRefuseStale(fx, headNow, c.name);
+      }
+    }
+  }
+
+  test('Negative 1-2: modified, newly added, or duplicated numbers fail closed with docs_claim_changed and STAGE_RESUME_STALE_TREE', () => {
+    assertClaimRefusals(styleDocLines(), [
+      {
+        name: 'neg1-modified-duration',
+        fullMatrix: true,
+        edit: lines => { lines[151] = '- Transition eases out gently (2.4 s) before settling.'; },
+      },
+      {
+        name: 'neg1-modified-ratio',
+        edit: lines => { lines[99] = '- Status pill shows `9/12 EARS ON` while waiting for setup.'; },
+      },
+      {
+        name: 'neg2-added-new-number-on-bullet',
+        edit: lines => { lines[151] = '- Transition eases out gently (1.4 s) after (3.0 s) warmup.'; },
+      },
+      {
+        name: 'neg2-duplicated-same-number',
+        fullMatrix: true,
+        edit: lines => { lines[151] = '- Transition eases (1.4 s) and settles in (1.4 s).'; },
+      },
+      {
+        name: 'neg2-new-line-with-number',
+        edit: lines => { lines.push('- Added latency target (3.0 s).'); },
+      },
+    ]);
+  }, 90_000);
+
+  test('Negative 3: cross-hunk moves, swaps, operator flips, and currency lines fail closed with docs_claim_changed and STAGE_RESUME_STALE_TREE', () => {
+    assertClaimRefusals(styleDocLines(), [
+      {
+        name: 'neg3-moved-number-across-hunks',
+        fullMatrix: true,
+        edit: lines => {
+          lines[9] = '- Startup settle window: baseline.';
+          lines[249] = '- Guidance note line 250 with (1.4 s) target.';
+        },
+      },
+      {
+        name: 'neg3-swapped-adjacent-measurements',
+        edit: lines => {
+          lines[20] = 'Parser A: 2.4 s';
+          lines[21] = 'Parser B: 1.4 s';
+        },
+      },
+      {
+        name: 'neg3-cross-row-label-swap',
+        edit: lines => {
+          lines[20] = 'Parser B: 1.4 s';
+          lines[21] = 'Parser A: 2.4 s';
+        },
+      },
+      {
+        name: 'neg3-flipped-leading-decimal-operator',
+        edit: lines => {
+          lines[30] = 'Significance p > .05.';
+        },
+      },
+      {
+        name: 'neg3-currency-line-always-claim',
+        edit: lines => {
+          lines[40] = '- Monthly limit <= $500 (same bound).';
+        },
+      },
+      {
+        name: 'neg3-prefix-currency-and-bold-dollar-always-claim',
+        edit: lines => {
+          lines[41] = '- Plan: GBP 10.00 per day and $**50.00** per day.';
+        },
+      },
+      {
+        name: 'neg3-same-line-label-swap',
+        edit: lines => {
+          lines[42] = 'Parser B takes 1.4 s; Parser A takes 2.4 s.';
+        },
+      },
+    ]);
+  }, 90_000);
+
+  test('Negative 4: ++-prefixed added doc lines (numeric claims, fenced blocks, and credential commands) are inspected inside hunks rather than skipped as +++ headers', () => {
+    const fx = createReviewedFixture();
+
+    const refusalCases: Array<{ name: string; fullMatrix?: boolean; append: string; expectDocsVerdict: 'claim' | 'plain' }> = [
+      {
+        name: 'neg4-pp-numeric-claim',
+        fullMatrix: true,
+        append: '++99% faster in steady state.\n',
+        expectDocsVerdict: 'claim',
+      },
+      {
+        name: 'neg4-ppp-fenced-numeric-claim',
+        append: '+++divider\n```txt\n++48% throughput gain\n```\n',
+        expectDocsVerdict: 'claim',
+      },
+      {
+        name: 'neg4-pp-secret-mcp-get',
+        fullMatrix: true,
+        append: '++mcp get tool-name\n',
+        expectDocsVerdict: 'plain',
+      },
+      {
+        name: 'neg4-pp-secret-config-show',
+        append: '++config show profile\n',
+        expectDocsVerdict: 'plain',
+      },
+      {
+        name: 'neg4-pp-secret-auth-header',
+        append: '++curl -H "Authorization: Bearer exampletoken123456"\n',
+        expectDocsVerdict: 'claim',
+      },
+    ];
+
+    for (const c of refusalCases) {
+      sh(fx.dir, fx.env, `git reset --hard -q ${fx.head1} && git clean -fdq`);
+      fs.appendFileSync(path.join(fx.dir, 'docs/guide.md'), c.append);
+      sh(fx.dir, fx.env, `git add docs/guide.md && git commit -qm ${JSON.stringify('docs: ' + c.name)}`);
+      const headNow = sh(fx.dir, fx.env, 'git rev-parse HEAD');
+      const treeNow = checkoutTree(fx.dir)!;
+
+      expect(docsChangeSince(fx.dir, fx.head1, headNow, 'main')?.verdict, c.name).toBe(c.expectDocsVerdict);
+      expect(checkStageTreeCarry({
+        workdir: fx.dir,
+        base: 'main',
+        head: headNow,
+        recordedTree: fx.tree1,
+        expectedTree: treeNow,
+        workdirClean: true,
+        env: fx.env,
+      }), c.name).toEqual({ ok: false, reason: 'docs_claim_changed' });
+
+      if (c.fullMatrix) {
+        assertAllRefuseStale(fx, headNow, c.name);
+      }
+    }
+
+    // Clean control: a plain +++divider line with no claim or secret still carries as plain_docs.
+    sh(fx.dir, fx.env, `git reset --hard -q ${fx.head1} && git clean -fdq`);
+    fs.appendFileSync(path.join(fx.dir, 'docs/guide.md'), '+++divider\n++plain prose note\n');
+    sh(fx.dir, fx.env, 'git add docs/guide.md && git commit -qm "docs: plain plus-prefixed lines"');
+    const cleanHead = sh(fx.dir, fx.env, 'git rev-parse HEAD');
+    const cleanTree = checkoutTree(fx.dir)!;
+    expect(checkStageTreeCarry({
+      workdir: fx.dir,
+      base: 'main',
+      head: cleanHead,
+      recordedTree: fx.tree1,
+      expectedTree: cleanTree,
+      workdirClean: true,
+      env: fx.env,
+    })).toMatchObject({ ok: true, mode: 'plain_docs' });
+  }, 90_000);
+
+  test('Positive 2: multi-sentence Markdown bullet with untouched (1.4 s) carries as plain_docs when unrelated sentences add lead-in subjects, semicolons, keywords, and non-claim UI labels', () => {
+    const baseLines = styleDocLines();
+    baseLines[151] = '- **Live dot:** Pulses gently (1.4 s) while `HOST IS READY`. Shows `1 DEVICE ACTIVE` on phones and TV.';
+    const fx = createReviewedFixture({
+      baseFiles: { 'STYLE.md': baseLines.join('\n') + '\n' },
+    });
+
+    const edited = [...baseLines];
+    edited[151] = '- **Live dot:** Phones and TV share one status row; no extra banner appears without an active host. Pulses smoothly (1.4 s) while `HOST IS READY`. Only `1 DEVICE ACTIVE` or `NO ITEMS LEFT` lights up; nothing flashes when idle.';
+    fs.writeFileSync(path.join(fx.dir, 'STYLE.md'), edited.join('\n') + '\n');
+    sh(fx.dir, fx.env, 'git add STYLE.md && git commit -qm "docs: clarify multi-sentence bullet without changing numeric claim"');
+    const head2 = sh(fx.dir, fx.env, 'git rev-parse HEAD');
+    const tree2 = checkoutTree(fx.dir)!;
+
+    expect(docsChangeSince(fx.dir, fx.head1, head2, 'main')).toEqual({
+      verdict: 'plain',
+      stamps: [],
+      paths: ['STYLE.md'],
+    });
+    expect(checkStageTreeCarry({
+      workdir: fx.dir,
+      base: 'main',
+      head: head2,
+      recordedTree: fx.tree1,
+      expectedTree: tree2,
+      workdirClean: true,
+    })).toEqual({
+      ok: true,
+      mode: 'plain_docs',
+      fromCommit: fx.head1,
+      docsPaths: ['STYLE.md'],
+      carriedPaths: [],
+    });
+
+    writeAndVerifyPass(fx, head2, 'pos-multisentence-bullet', 'plain_docs');
+  }, 60_000);
+
+  test('Negative 5: multi-sentence bullet edits that mutate the claim sentence, semicolon qualifiers, sibling counts, table cells, or sibling claims fail closed', () => {
+    const baseLines = styleDocLines();
+    baseLines[150] = '- **Live dot:** Phones pulse at 1.4 s while TV stays steady.';
+    baseLines[151] = '- **Live dot:** Pulses gently (1.4 s) while `HOST IS READY`. Shows `1 DEVICE ACTIVE` on phones and TV.';
+    baseLines[152] = '- **Device coverage:** Pulses (1.4 s). Tested on 10 devices.';
+    baseLines[153] = '- **Benchmark:** Median latency was measured; the result is 1.4 s.';
+    baseLines[154] = '| Model A | Pulses (1.4 s). | 10 |';
+
+    assertClaimRefusals(baseLines, [
+      {
+        name: 'neg5-mutated-claim-number',
+        fullMatrix: true,
+        edit: lines => {
+          lines[151] = '- **Live dot:** Pulses gently (1.5 s) while `HOST IS READY`. Shows `1 DEVICE ACTIVE` on phones and TV.';
+        },
+      },
+      {
+        name: 'neg5-negation-inside-claim-sentence',
+        edit: lines => {
+          lines[151] = '- **Live dot:** Pulses gently (1.4 s) without delay while `HOST IS READY`. Shows `1 DEVICE ACTIVE` on phones and TV.';
+        },
+      },
+      {
+        name: 'neg5-same-sentence-subject-swap',
+        edit: lines => {
+          lines[150] = '- **Live dot:** TV pulses at 1.4 s while phones stay steady.';
+        },
+      },
+      {
+        name: 'neg5-new-10mb-claim-in-sibling-sentence',
+        edit: lines => {
+          lines[151] = '- **Live dot:** Pulses gently (1.4 s) while `HOST IS READY`. Cache stays 10 MB.';
+        },
+      },
+      {
+        name: 'neg5-new-backtick-pct-claim-in-sibling-sentence',
+        edit: lines => {
+          lines[151] = '- **Live dot:** Pulses gently (1.4 s) while `HOST IS READY`. Badge reads `50%`.';
+        },
+      },
+      {
+        name: 'neg5-new-currency-in-sibling-sentence',
+        edit: lines => {
+          lines[151] = '- **Live dot:** Pulses gently (1.4 s) while `HOST IS READY`. Plan costs $5.';
+        },
+      },
+      {
+        name: 'neg5-duplicated-claim-sentence',
+        edit: lines => {
+          lines[151] = '- **Live dot:** Pulses gently (1.4 s) while `HOST IS READY`. Repeats every (1.4 s).';
+        },
+      },
+      {
+        name: 'neg5-sibling-unquoted-prose-count',
+        edit: lines => {
+          lines[152] = '- **Device coverage:** Pulses (1.4 s). Tested on 500 devices.';
+        },
+      },
+      {
+        name: 'neg5-semicolon-qualified-statistic',
+        edit: lines => {
+          lines[153] = '- **Benchmark:** Maximum latency was measured; the result is 1.4 s.';
+        },
+      },
+      {
+        name: 'neg5-markdown-table-cell-count',
+        edit: lines => {
+          lines[154] = '| Model A | Pulses (1.4 s). | 999 |';
+        },
+      },
+    ]);
+  }, 90_000);
 });

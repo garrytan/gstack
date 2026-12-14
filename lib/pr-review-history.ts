@@ -312,7 +312,7 @@ export function prExternalPriorRounds(
     localRecords?: readonly { run?: string; head: string; round_kind?: 'full' | 'scoped' }[];
     isAncestor?: (ancestor: string, descendant: string) => boolean;
   } = {},
-): { rounds: number; full: number; unmatchedRounds: number; unmatchedFull: number } {
+): { rounds: number; full: number; unmatchedRounds: number; unmatchedFull: number; selfStubDeducted?: boolean } {
   const raw = prReviewHistory(body);
   if (raw.rounds <= 0 && raw.full <= 0) {
     return { rounds: 0, full: 0, unmatchedRounds: 0, unmatchedFull: 0 };
@@ -320,22 +320,7 @@ export function prExternalPriorRounds(
   const passedInRun = Number.isFinite(opts.passedInRun) ? Math.max(0, Math.floor(opts.passedInRun!)) : 0;
   const { reviewed } = reviewedEntries(body);
   const nonPriors = [...reviewed.values()].filter(e => !isPriorWithLoop(e));
-  let stubF = 0;
-  if (opts.activeRun && passedInRun > 0) {
-    for (const e of nonPriors) {
-      if (!e.mark && e.status === 'started' && sameRun(e.run, opts.activeRun)) {
-        stubF += fullOf(e.review_loop);
-      }
-    }
-  }
-  const stubDeduct = opts.activeRun && passedInRun > 0 ? Math.min(stubF, passedInRun) : 0;
-  const rounds = Math.max(0, raw.rounds - stubDeduct);
-  const full = Math.max(0, raw.full - stubDeduct);
-
   const localRecords = opts.localRecords ?? [];
-  if (!localRecords.length) {
-    return { rounds, full, unmatchedRounds: rounds, unmatchedFull: full };
-  }
   const pool = localRecords.map(rec => ({
     run: typeof rec.run === 'string' && rec.run ? runId(rec.run) : null,
     head: typeof rec.head === 'string' && rec.head ? rec.head.toLowerCase() : '',
@@ -347,6 +332,50 @@ export function prExternalPriorRounds(
     if (ancestor === descendant) return true;
     return opts.isAncestor ? opts.isAncestor(ancestor, descendant) : false;
   };
+  // Avoid double-counting a sole in-flight started PR stub (rounds=1, full=1, no receipts/stops/priors/abandon)
+  // that represents the sole local Pass 1 on the same head or a post-fix descendant even when a mismatched
+  // budget run ID was passed to gstack-ship-receipt stub.
+  const hasActivePrior = [...reviewed.values()].some(e => isPriorWithLoop(e) && retirePriorAgainst(e, nonPriors).rounds > 0);
+  const soleStartedStub = !hasActivePrior
+    && nonPriors.length === 1
+    && !nonPriors[0]!.mark
+    && nonPriors[0]!.status === 'started'
+    && roundsOf(nonPriors[0]!.review_loop) === 1
+    && fullOf(nonPriors[0]!.review_loop) === 1
+    ? nonPriors[0]!
+    : null;
+  const soleStubHead = typeof soleStartedStub?.head === 'string' ? soleStartedStub.head.toLowerCase() : '';
+  const soleStubAbandoned = soleStartedStub
+    ? receiptRuns(body).some(r => r.mark === 'abandoned' && sameRun(r.run, soleStartedStub.run))
+    : false;
+  const isSoleSelfStubMatch = Boolean(
+    soleStartedStub
+    && !soleStubAbandoned
+    && soleStubHead
+    && pool.length === 1
+    && pool[0]!.isFull
+    && (!opts.activeRun || pool[0]!.run === null || pool[0]!.run === runId(opts.activeRun))
+    && Boolean(pool[0]!.head)
+    && (pool[0]!.head === soleStubHead || isAnc(pool[0]!.head, soleStubHead)),
+  );
+  let stubF = 0;
+  if (opts.activeRun && passedInRun > 0) {
+    for (const e of nonPriors) {
+      if (!e.mark && e.status === 'started' && (sameRun(e.run, opts.activeRun) || (isSoleSelfStubMatch && e === soleStartedStub))) {
+        stubF += fullOf(e.review_loop);
+      }
+    }
+  }
+  const stubDeduct = opts.activeRun && passedInRun > 0 ? Math.min(stubF, passedInRun) : 0;
+  const rounds = Math.max(0, raw.rounds - stubDeduct);
+  const full = Math.max(0, raw.full - stubDeduct);
+
+  if (!localRecords.length) {
+    return { rounds, full, unmatchedRounds: rounds, unmatchedFull: full };
+  }
+  if (isSoleSelfStubMatch) {
+    return { rounds, full, unmatchedRounds: 0, unmatchedFull: 0, selfStubDeducted: true };
+  }
   const takeMatching = (pred: (item: (typeof pool)[number]) => boolean, r: number, f: number): { r: number; f: number; takenR: number; takenFull: number } => {
     let remR = r;
     let remF = f;

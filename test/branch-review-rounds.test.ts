@@ -506,7 +506,7 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
       fs.writeFileSync(errFile, 'Your request was rejected due to cyber_policy restrictions.\n');
       const retryRes = f.run('gstack-review-dispatch', ['retry', '--manifest', retryManifest, '--reader', 'outside-voice', '--error-file', errFile]);
       expect(retryRes.status, String(retryRes.stderr)).toBe(0);
-      expect(String(retryRes.stdout)).toContain('RETRY: reader=outside-voice/astra-read-only');
+      expect(String(retryRes.stdout)).toContain('RETRY: reader=outside-voice/opus-read-only');
       const stageVoices = f.run('gstack-review-dispatch', ['stage', '--manifest', retryManifest, '--stage', 'voices']);
       expect(stageVoices.status, String(stageVoices.stderr)).toBe(0);
       expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(2);

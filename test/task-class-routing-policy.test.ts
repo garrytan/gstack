@@ -3,9 +3,9 @@
  * model-policy helpers, escalation classifier, and local Codex worker policy.
  *
  * Covers the 5 routing control cases:
- *   1. Routine Capy work -> google/gemini-4-neon (xhigh)
- *   2. Bounded bug with a clear test + Codex host available -> openai/gpt-6.3-astra (high) in Codex
- *   3. Bounded bug with a clear test + Codex host unavailable -> keep existing route and note host gap
+ *   1. Capy engineering threads, bounded bugs, and production reviews -> google/gemini-4-neon (xhigh), with anthropic/claude-opus-5-5 solely for Step 11 cross-family outside-voice and cyber_policy retry (no automatic GPT-6.3 Astra selection or silent Astra/Sol fallback)
+ *   2. Explicit local Codex host (gstack-crew --harness codex) pins high effort when Codex host is available
+ *   3. Explicit local Codex host unavailable -> fails closed with HARNESS_NOT_FOUND; policy keeps existing route and notes host gap
  *   4. Hard problem -> complementary parallel split (implementer vs independent breaker, no duplicate implementations)
  *   5. Specialist/UX, family-independent /gstack-ship review, and frozen/eval-subject controls stay untouched
  */
@@ -95,16 +95,36 @@ describe('task-class model routing defaults — 5 control cases', () => {
       'capy/skill/gstack/factory.md',
       'capy/skill/gstack/captain.md',
       'capy/skill/gstack/lane-card.md',
+      'capy/skill/gstack/SKILL.md',
       'crew/docs/captain.md',
     ]) {
       const text = readDoc(rel);
       expect(text, rel).toContain('google/gemini-4-neon');
-      expect(text, rel).toMatch(/routine Capy/i);
       expect(text, rel).toContain('xhigh');
+      expect(text, rel).toContain('anthropic/claude-opus-5-5');
+      expect(text, rel).toContain('COLLECT_SAME_FAMILY');
+      expect(text, rel).toContain('cyber_policy');
+      expect(text, rel).toContain('specialist');
+      expect(text, rel).toContain('red-team');
+      expect(text, rel).toContain('adversarial-native');
+      expect(text, rel).toContain('targeted');
+      expect(text, rel).toContain('Step 14.5');
+      const flat = readFlat(rel);
+      expect(flat, rel).not.toMatch(/bounded bugs? with a clear(?: reproducing)? test (?:use|route to) `?openai\/gpt-6\.3-astra/i);
+      expect(flat, rel).not.toMatch(/pairing Astra\+Neon|pair Astra and Neon|running Astra and Neon in parallel|split Astra\+Neon/i);
+    }
+    for (const rel of [
+      'docs/model-policy.md',
+      'capy/skill/gstack/factory.md',
+      'capy/skill/gstack/captain.md',
+      'capy/skill/gstack/lane-card.md',
+      'crew/docs/captain.md',
+    ]) {
+      expect(readDoc(rel), rel).toMatch(/routine Capy/i);
     }
   });
 
-  test('2. bounded bug with a clear test uses openai/gpt-6.3-astra (high) in Codex when Codex host is available', () => {
+  test('2. explicit local Codex host uses requested model at high effort when Codex host is available, and Capy docs remove automatic Astra routing', () => {
     const base = makeTempDir('gstack-routing-codex-ok-');
     const worktree = path.join(base, 'wt');
     fs.mkdirSync(worktree, { recursive: true });
@@ -136,20 +156,24 @@ describe('task-class model routing defaults — 5 control cases', () => {
 
     for (const rel of [
       'docs/model-policy.md',
-      'capy/skill/gstack/factory.md',
-      'capy/skill/gstack/captain.md',
-      'capy/skill/gstack/lane-card.md',
       'capy/skill/gstack/SKILL.md',
       'crew/docs/captain.md',
     ]) {
       const text = readDoc(rel);
-      expect(text, rel).toContain('openai/gpt-6.3-astra');
       expect(text, rel).toMatch(/execution host|host, not just a model label/i);
+    }
+    for (const rel of [
+      'capy/skill/gstack/factory.md',
+      'capy/skill/gstack/captain.md',
+      'capy/skill/gstack/lane-card.md',
+      'capy/skill/gstack/SKILL.md',
+    ]) {
+      expect(readDoc(rel), rel).not.toContain('openai/gpt-6.3-astra');
     }
     expect(readDoc('docs/captain-without-capy.md')).toContain('model-policy.md#task-class-routing-defaults');
   });
 
-  test('3. bounded bug with a clear test keeps applicable existing route and notes host gap when Codex host is unavailable', () => {
+  test('3. unavailable local Codex host fails closed and policy keeps existing route and notes host gap', () => {
     const base = makeTempDir('gstack-routing-codex-missing-');
     const emptyBin = path.join(base, 'empty-bin');
     const worktree = path.join(base, 'wt');
@@ -190,10 +214,6 @@ describe('task-class model routing defaults — 5 control cases', () => {
 
     for (const rel of [
       'docs/model-policy.md',
-      'capy/skill/gstack/factory.md',
-      'capy/skill/gstack/captain.md',
-      'capy/skill/gstack/lane-card.md',
-      'capy/skill/gstack/SKILL.md',
       'crew/docs/captain.md',
     ]) {
       const text = readFlat(rel);
