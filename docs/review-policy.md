@@ -485,25 +485,19 @@ metering, metered, charge, charged, billable, billed, credits) and three
 pairs: usage beside a token or cost word, proxy beside billing, and a client
 beside a cost or charge word, so a CLI's usage text and a plain proxy stay out
 (GST-850, from gbrain-evals #289, whose metering proxy and billing clients read
-`required=none`). **security** is a trust-boundary, auth/crypto, or network/server/daemon path (`trust`, `redact`/`redaction`/`redactor`, `sanitize`/`sanitizer`, `neutralize`/`neutralizer`,
-`consent`, `escape`, `seal`/`sealed`, `custody`, `egress`, `authn`, `authz`, `oauth`/`oauth2`, `jwt`, `rbac`, `acl`,
-`crypto`, `cipher`, `encrypt`/`encryption`, `decrypt`/`decryption`, `hmac`, `kms`, `keystore`, `tls`, `ssl`, `mtls`,
-`cors`, `csrf`, `webhook`/`webhooks`, `socket`/`sockets`, `middleware`, `daemon`/`daemons`; plus an `auth`, `auth*`, `permission` or `permissions` path fallback when `SCOPE_AUTH` is false) or line:
-a redaction call, an import of a redaction or outside-voice module, a `SECRET` or `CREDENTIAL`
-constant set to a regex (since that code decides what reaches an outside model, GST-1177), raw HTML sinks (`innerHTML`, `outerHTML`, `dangerouslySetInnerHTML`, `v-html`, `{@html`, `insertAdjacentHTML`, `document.write`);
-subprocess and shell execution (`shell: true`/`shell=True`, `exec(`, `execSync(`, `spawnSync(`, `execFile(`, `execFileSync(`, `Bun.spawn`/`Bun.spawnSync`, `child_process`/`node:child_process` imports or calls, a shell run through argv, Python `subprocess`/`os.system`/`os.popen`/`os.exec*`/`os.spawn*`/`asyncio.create_subprocess_*`, Go `exec.Command*`, Rust `Command::new`, Ruby `Open3`/`IO.popen`/`Kernel.system`);
-HTTP/server/socket and route handlers (`http(s)`/`http2`/`net`/`tls`/`dgram`/`ws` imports, `createServer`, `Bun.serve`/`Deno.serve`, `WebSocketServer`/`WebSocket`/`net.Socket`/`tls.TLSSocket`, Express/Fastify/Hono/Flask/FastAPI/Go/Rust route handlers and listeners, raw socket constants `AF_INET*`/`AF_UNIX`/`SOCK_*`, and response header/cookie/redirect setters);
-auth, session, permission and POSIX privilege checks (`jwt`/`jsonwebtoken` sign/verify/decode, `verify*`/`validate*`/`check*`/`require*`/`assert*`/`enforce*` auth/token/session/permission/role/scope/access/ownership/tenant/signature/HMAC/CSRF helpers, auth/cookie header names, `passport`/`sessionMiddleware`/`requireAuth`/`isAuthenticated`/`hasPermission`/`hasRole`/`canAccess`/`checkAccess`/`checkPermission`, and `chmod`/`chown`/`setuid`/`setgid`/`umask`);
-cryptography (`crypto`/`node:crypto` imports and cipher/HMAC/sign/verify/PBKDF2/scrypt/subtle/`timingSafeEqual`/`randomBytes` calls, `SubtleCrypto`, `bcrypt`/`argon2`/`tweetnacl`/`libsodium`/`pycryptodome`/`cryptography`/`hashlib`/`hmac`, and named algorithms such as `AES-*`, `ChaCha20`, `RSA-OAEP`, `ECDSA`, `Ed25519`, `HMAC-SHA`, `X25519`);
-SQL execution (DB client `query`/`execute`/`prepare`/`raw`/`$queryRaw*`/`sql.raw`/`sql\``, DB driver imports and connects, and SQL DML/DDL statements);
-deserialization and dynamic evaluation (`pickle`/`cPickle`/`dill`/`shelve`/`marshal`, `yaml.load`/`unsafe_load`/`full_load`, Ruby `Marshal`/`YAML`, `ObjectInputStream`/`XMLDecoder`/`BinaryFormatter`/`node-serialize`/`unserialize`, `vm.runIn*`/`vm.Script`, `eval`, `new Function(`);
-any call to an outbound HTTP client (`fetch`, `http(s).get` or `.request`, axios, got, undici,
-`requests`, `httpx`, urllib, Swift's `URLSession`, `URLRequest(`, `NWConnection` and Alamofire, with no exemption for a literal URL), `new URL` from
-input, redirect toggles, proxy settings and host allowlists;
-archive extraction, filesystem-boundary calls, recursive deletes and path traversal (`tar.x`, adm-zip, yauzl, extract-zip, `extractall`, `tar -x`,
-`unzip`, `path.join`/`resolve`, `os.path`/`pathlib.Path`/`filepath.*` or `fs.*` file operations on request/entry/untrusted input, `sendFile`/`serveStatic`/`FileResponse`, `symlink`/`chroot`, `shutil.rmtree`, a `'..'` check added
-or removed, and `rm -rf` / recursive `rm`/`rmSync`);
-and, on non-manifest changed lines when not already `secret`, any credential or auth-header line (`TOKEN_SECRET_LINE`) or non-`LOW` secret-shaped content detected by the redaction scanner (`lib/redact-engine.ts`). A changed SVG
+`required=none`). **security** is a trust-boundary, auth/crypto, or network/server/daemon path or line (authoritative matchers live in [`lib/review-risk.ts`](../lib/review-risk.ts): `SECURITY_PATH_TOKENS`, `AUTH_SECURITY_FALLBACK_TOKENS`, `AUTH_PATH_PREFIXES`, `SECURITY_LINE`, `SECURITY_JOINED`, `TOKEN_SECRET_LINE`, and `matchRisk`).
+By path, `SECURITY_PATH_TOKENS` matches tokens such as `trust`, `redact`/`redaction`, `sanitize`, `consent`, `escape`, `seal`, `custody`, `egress`, `authn`/`authz`/`oauth`/`jwt`/`rbac`/`acl`, `crypto`/`cipher`/`encrypt`/`decrypt`/`hmac`/`kms`/`keystore`/`tls`/`ssl`/`mtls`, `cors`/`csrf`, `webhook`, `socket`, `middleware`, and `daemon`; when `scopeAuth` (`SCOPE_AUTH`) is false, the path fallback matches only the exact tokens `auth`, `permission`, and `permissions` (`AUTH_SECURITY_FALLBACK_TOKENS`) or tokens starting with `authenticat` or `authoriz` (`AUTH_PATH_PREFIXES`, never authorship words such as `author` or `authors`).
+By changed line, `SECURITY_LINE` and `SECURITY_JOINED` cover coarse categories across:
+redaction and raw HTML sinks (such as `redact...(` calls, imports of `redact` or `outside-voice` modules, `SECRET`/`CREDENTIAL` regex constants per GST-1177, `innerHTML`, `outerHTML`, `dangerouslySetInnerHTML`, `v-html`, `{@html`, `insertAdjacentHTML`, `document.write`);
+subprocess and shell execution (such as `shell: true`/`shell=True`, `exec(`/`execSync(`/`spawnSync(`/`execFile(`/`execFileSync(`, `Bun.spawn`/`Bun.spawnSync`, `child_process`/`node:child_process`, a shell invoked via argv, Python `subprocess`, `os.system`/`os.popen`, `asyncio.create_subprocess_exec`/`asyncio.create_subprocess_shell`, and specifically `os.execv`/`execve`/`execvp`/`execvpe`/`execl`/`execlp` and `os.spawnv`/`os.spawnl`, Go `exec.Command`/`exec.CommandContext`, Rust `Command::new`, Ruby `Open3.`/`IO.popen`/`Kernel.system`);
+HTTP/server/socket and route handlers (such as `http`/`https`/`http2`/`net`/`tls`/`dgram`/`ws` imports, `createServer`, `Bun.serve`/`Deno.serve`, `WebSocketServer`/`WebSocket`/`net.Socket`/`tls.TLSSocket`, Express/Fastify/Hono/Flask/FastAPI/Go/Rust route handlers and listeners, socket constants `AF_INET`/`AF_INET6`/`AF_UNIX`/`PF_INET`/`PF_INET6`/`PF_UNIX`/`SOCK_STREAM`/`SOCK_DGRAM`, and response header/cookie/redirect setters);
+auth, session, permission and POSIX privilege checks (such as `jwt`/`jsonwebtoken` `sign`/`verify`/`decode`, `verify`/`validate`/`check`/`require`/`assert`/`enforce` auth/token/session/permission/role/scope/access/ownership/tenant/signature/HMAC/CSRF helpers, auth/cookie header names, `passport`/`sessionMiddleware`/`requireAuth`/`hasPermission`, and `chmod`/`chown`/`setuid`/`setgid`/`umask`);
+cryptography (such as `crypto`/`node:crypto` imports, `SubtleCrypto`, `crypto` methods including `createCipheriv`/`createDecipheriv`/`createHmac`/`createSign`/`createVerify`/`pbkdf2`/`pbkdf2Sync`/`scrypt`/`scryptSync`/`subtle`/`timingSafeEqual`/`publicEncrypt`/`privateDecrypt`/`generateKeyPair`/`generateKeyPairSync`/`randomBytes`, `bcrypt`/`argon2`/`tweetnacl`/`libsodium`/`pycryptodome`, the specific Python sub-APIs `cryptography.fernet`/`cryptography.hazmat`, `hashlib.pbkdf2_hmac`/`hashlib.scrypt`, and `hmac.new`/`hmac.compare_digest` — not bare `cryptography`, `hashlib`, or `hmac` — and named algorithms such as `AES-GCM`/`AES-CBC`/`AES-CTR`/`AES-CCM`, `ChaCha20`, `RSA-OAEP`, `ECDSA`, `Ed25519`, `HMAC-SHA`, `X25519`);
+SQL execution (such as DB client `query`/`execute`/`exec`/`prepare`/`raw`/`$queryRaw`/`$queryRawUnsafe`/`$executeRaw`/`$executeRawUnsafe`, `sql.raw`/`sql.unsafe`/`sql\``, DB driver imports/connects, and SQL DML/DDL statements);
+deserialization and dynamic evaluation (such as `pickle`/`cPickle`/`dill`/`shelve`/`marshal`, `yaml.load`/`unsafe_load`/`full_load`, Ruby `Marshal`/`YAML`, `ObjectInputStream`/`XMLDecoder`/`BinaryFormatter`/`node-serialize`/`unserialize`, `vm.runInNewContext`/`runInThisContext`/`runInContext`/`vm.Script`, `eval(`, `new Function(`);
+outbound HTTP clients and URL/proxy controls (such as `fetch(`, `http(s).get`/`.request`, `axios`, `got`, `undici`, `requests`, `httpx`, `urllib`, Swift's `URLSession`/`URLRequest(`/`NWConnection`/`Alamofire` with no exemption for a literal URL, dynamic `new URL`, redirect toggles, proxy settings, and host allow/denylists);
+archive extraction, filesystem-boundary calls, recursive deletes and path traversal (such as `tar.x`, `adm-zip`, `yauzl`, `extract-zip`, `extractall`, `tar -x`, `unzip`, path-join or file-op calls on request/entry/untrusted input, `sendFile`/`send_file`/`send_from_directory`/`serveStatic`/`FileResponse`, `symlink`/`chroot`, `shutil.rmtree`, a `'..'` check added or removed, and `rm -rf` / recursive `rm`/`rmSync`);
+and, on non-manifest changed lines when not already `secret`, any credential or auth-header line (`TOKEN_SECRET_LINE`) or non-`LOW` secret-shaped content detected by the redaction scanner ([`lib/redact-engine.ts`](../lib/redact-engine.ts), applied per file up to 262,144 joined characters of changed lines). A changed SVG
 line that can run code (a script or `foreignObject` element, an event handler, a
 `javascript:` URL) is security too (GST-911). The GST-850
 rules are coarse on purpose and parse no import clause or call arguments;
@@ -952,11 +946,11 @@ puts in the receipt:
 | `review_loop.open` | blockers a row still holds as `open` at its newest action, gate findings aside (GST-3075), each its ledger id or fingerprint (or `{ id, fingerprint }`); Step 11's `adversarial-review` row counts here like a pass's row but is never a pass or a round. Only a later row's action clears one, or a [trailer-carrying fix](#what-closes-a-finding) (`cleared_by_trailer`), or a trailerless fix that changed the finding's own line (`cleared_by_review`), each read clean by a later full review (a receipt written before fix-check grants were removed may still hold `cleared_by_grant`), and while any is left with no owner ruling, `gstack-ship-receipt write` refuses with [`RECEIPT_BLOCKER_OPEN`](../crew/docs/troubleshooting.md#receipt-blocker-open); absent when 0 |
 | `review_loop.unbound` | what could not bind (GST-1168), each printed as `REVIEW_SCOPE_UNBOUND: <what>: <why>`: a row with no start token and no readable time, a `pN` ledger with no review row of pass N (a fix-check ledger in a `pN` directory is not a pass ledger, GST-1775), a row finding's `ledger_id` no ledger collected, a `Review-Finding` trailer naming nothing; absent when 0 |
 | `review_loop.ledgers_read` | dispatch ledgers the count read; absent under `--no-ledger` |
-| `review_loop.review_complete` | whether every mandatory review stage is bound to the exact current `HEAD^{tree}` (decoupled exact-tree stage tracking; absent under `--no-ledger`). When `false`, the `REVIEW_LOOP:` line appends `review_complete=no incomplete=<n> stale=<n>` and `gstack-ship-receipt write` refuses |
-| `review_loop.review_tree` | the exact `HEAD^{tree}` SHA evaluated for decoupled review stages; `write` refuses with [`STAGE_RESUME_STALE_TREE`](../crew/docs/troubleshooting.md#stage-resume-stale-tree) if the working tree is dirty or `review_tree` does not match `HEAD^{tree}` |
-| `review_loop.bound_stages` | mandatory stages verified clean on exact `review_tree` (e.g. `specialist-batched`, `red-team`, `adversarial-native`, `outside-voice`, `targeted`) |
-| `review_loop.incomplete_stages` | mandatory stages missing or uncollected on `review_tree`; any entry causes `write` to refuse with [`RECEIPT_REVIEW_INCOMPLETE`](../crew/docs/troubleshooting.md#receipt-review-incomplete) |
-| `review_loop.stale_stages` | mandatory stages previously bound to an older tree than `review_tree`; any entry causes `write` to refuse with [`STAGE_RESUME_STALE_TREE`](../crew/docs/troubleshooting.md#stage-resume-stale-tree) |
+| `review_loop.review_complete` | whether every mandatory review stage is bound to the exact current checkout tree fingerprint (`checkoutTree()` in [`lib/review-brief.ts`](../lib/review-brief.ts); absent under `--no-ledger`). When `false`, the `REVIEW_LOOP:` line appends `review_complete=no incomplete=<n> stale=<n>` and `gstack-ship-receipt write` refuses (see refusal rules below) |
+| `review_loop.review_tree` | the exact checkout tree fingerprint `<HEAD^{tree} SHA> <checkout realpath>` from `checkoutTree()` ([`lib/review-brief.ts`](../lib/review-brief.ts)) evaluated for decoupled review stages; `write` compares the full string (so the same tree reviewed from another checkout path refuses) and refuses with [`STAGE_RESUME_STALE_TREE`](../crew/docs/troubleshooting.md#stage-resume-stale-tree) on a dirty working tree, a missing `review_tree` when `review_complete: true`, or a fingerprint mismatch |
+| `review_loop.bound_stages` | reader keys verified clean on exact `review_tree` (from `evaluateRunStages` in [`lib/review-stages.ts`](../lib/review-stages.ts)) |
+| `review_loop.incomplete_stages` | mandatory stages missing, uncollected, unavailable, blocked, or unverified on `review_tree`; any entry causes `write` to refuse with [`RECEIPT_REVIEW_INCOMPLETE`](../crew/docs/troubleshooting.md#receipt-review-incomplete) |
+| `review_loop.stale_stages` | mandatory stages invalidated by a changed or mismatched tree (`tree_changed`), uncommitted tracked edits (`dirty_working_tree`), or an unbound render tree (`missing_tree_binding`; [`lib/review-stages.ts`](../lib/review-stages.ts)); any entry causes `write` to refuse with [`STAGE_RESUME_STALE_TREE`](../crew/docs/troubleshooting.md#stage-resume-stale-tree) |
 | `REVIEW_SCOPE_VOIDED:` (stderr, not a receipt field) | an abandoned pass (GBEV-3): a `pN` ledger never judged that no row names, replaced by a later `pM` ledger (M > N) that was judged or is named. Its findings are left out of every count above instead of counting as unbound and unrecorded. A fix-check ledger and the last pass are never voided |
 | `REVIEW_ROWS_MISSING:` (stderr, not a receipt field) | dispatch ledgers of this run hold reader output that no review-log row of the run records (HARN-109): with no `via: ship` row since `--since`, every pass ledger; otherwise a `pN` ledger with no `review` row of pass N, or more fix-check ledgers than `review-fix-check` rows. Step 9.4's persistence never ran for those readers, so a stop, a fix-check grant or finish cannot bind them; log each pass and fix-check with `gstack-review-log --start`/`--finish`, and never hand-run a reader |
 
@@ -977,15 +971,23 @@ stamped by `gstack-review-scope classify`; `unknown` when untagged, absent on ol
 specialist stats they record). The summary line appends `fix_checks=`,
 `dispatches=` and `est_input_tokens=` only when they were recorded (and
 `review_complete=no incomplete=<n> stale=<n>` when `review_complete` is
-`false`), so an old loop prints the old line. `gstack-ship-receipt write` also
-accepts `--review-stages <json|@file>`, `--review-ledger <file>`, and
-`--review-manifest <file>`, refusing with
-[`RECEIPT_REVIEW_INCOMPLETE`](../crew/docs/troubleshooting.md#receipt-review-incomplete)
-or [`STAGE_RESUME_STALE_TREE`](../crew/docs/troubleshooting.md#stage-resume-stale-tree)
-whenever `--review-loop` carries `review_complete: false`, non-empty
-`incomplete_stages`/`stale_stages`, or a `review_tree` that does not match
-`HEAD^{tree}` on a clean working tree, or when explicit stage/ledger/manifest
-evidence is incomplete, stale, or lacks a manifest.
+`false`), so an old loop prints the old line. In [`bin/gstack-ship-receipt`](../bin/gstack-ship-receipt) `write`, a bare
+`--review-loop` with `blocked: true` or `review_complete: false` and no
+`incomplete_stages`/`stale_stages` refuses with `RECEIPT_INVALID`; non-empty
+`stale_stages` refuses with
+[`STAGE_RESUME_STALE_TREE`](../crew/docs/troubleshooting.md#stage-resume-stale-tree);
+otherwise non-empty `incomplete_stages` refuses with
+[`RECEIPT_REVIEW_INCOMPLETE`](../crew/docs/troubleshooting.md#receipt-review-incomplete).
+When `--review-loop` sets `review_complete: true` or includes `review_tree`,
+a dirty working tree, a missing `review_tree`, or a `review_tree` that does not
+match `<HEAD^{tree} SHA> <checkout realpath>` refuses with
+[`STAGE_RESUME_STALE_TREE`](../crew/docs/troubleshooting.md#stage-resume-stale-tree).
+`write` also accepts `--review-stages <json|@file>`, `--review-ledger <file>`,
+and `--review-manifest <file>`, validating clean-tree and exact-tree binding via
+[`lib/review-stages-validate.ts`](../lib/review-stages-validate.ts) (refusing with
+`STAGE_RESUME_STALE_TREE` on dirty/mismatched/stale trees and
+`RECEIPT_REVIEW_INCOMPLETE` on incomplete mandatory stages or a pass ledger
+missing both a sibling `pass-manifest.json` and `--review-manifest`).
 
 Beside the counters, `write` records `review_depth` (the depth, runtime lines,
 rules hash, base and registry commits, the gate scan bound to the head, the risk classes and
@@ -1164,8 +1166,11 @@ ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
    embedded inline under `## Required checklist: <name>` (with no off-checkout install
    paths), so readers stay strictly inside the target repository's checkout boundary;
    missing, non-file, unreadable, or empty checklists refuse (`BRIEF_RENDER_FAILED`).
-   `--light-reliability` selects the zero-risk light reliability prompts for `specialist-batched`,
-   `adversarial-native`, and `outside-voice` (and refuses forbidden security, red-team, or targeted roles/checklists).
+   `--light-reliability` selects the zero-risk light reliability prompts for `specialist`
+   (non-security), `specialist-batched`, `adversarial-native`, and `outside-voice`, and
+   refuses forbidden `security`/`red-team`/`targeted` roles or checklists, targeted classes on
+   `adversarial-native`, and combining `docs_only` with `light_reliability` on `outside-voice`
+   ([`lib/review-brief.ts`](../lib/review-brief.ts)).
    A section that lost an anchor or placeholder refuses instead of rendering something
    else, and so does a slot the section leaves unfilled (every reader but fix-check and
    the outside voice). That check runs before the findings, learnings, and embedded
@@ -1392,8 +1397,10 @@ ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
    token by default, and a `logStart` list without it stops before anything runs. Decision 3.5's fix-check pass turns a
    `review` start into `review-fix-check`, so its row is never a pass (GST-1031).
 8. Decoupled exact-tree stage tracking and single-stage resume:
-   `gstack-review-dispatch stage-status --manifest <file> [--ledger <file>] [--json]`
-   evaluates every mandatory stage against the exact current `HEAD^{tree}` and
+   `gstack-review-dispatch stage-status` (`--manifest <file> [--ledger <file>]` or
+   `--ledger <file>`, with optional `--json`) evaluates every mandatory stage
+   against `checkoutTree()` (`<HEAD^{tree} SHA> <checkout realpath>`,
+   [`lib/review-stages.ts`](../lib/review-stages.ts)) and
    reports `bound`, `incomplete`, and `stale` stages (exiting 0 only when all
    mandatory stages bind on a clean tree). When one stage fails or stays
    incomplete on an unchanged clean tree, `gstack-review-dispatch resume
