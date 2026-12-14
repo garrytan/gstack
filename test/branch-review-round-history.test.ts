@@ -187,7 +187,8 @@ describe('persisted write/stop round history separates run-local executions from
     expect(same.run('gstack-skill-end', ['--skill', 'ship', '--outcome', 'abort', '--session-id', 'same-run-1', '--tel-start', '0'], { GSTACK_LEASE_DIR: leaseDir }).status).toBe(0);
 
     same.commitFile('src/a.ts', 'export const a = 2;\n', 'feat: second head');
-    const sinceSame2 = new Date(Date.now() - 1_000).toISOString();
+    const sinceSame2 = new Date(Date.now() + 10).toISOString();
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
     expect(same.run('gstack-ship-preflight', ['--base', 'main', '--run', 'same-run-2']).status).toBe(0);
     same.logRow('adversarial-review', { findings: [{ fingerprint: 'src/a.ts:1:bare', severity: 'CRITICAL', action: 'open', blocking: true }] });
     const stopSameZero = same.run('gstack-ship-receipt', ['stop', '--body', bodySame, '--run', 'same-run-2', '--since', sinceSame2]);
@@ -196,12 +197,14 @@ describe('persisted write/stop round history separates run-local executions from
     expect(receiptRuns(fs.readFileSync(bodySame, 'utf8')).some(r => r.mark === 'prior')).toBe(false);
 
     // Now execute 1 genuine new official voices_only pass under same-run-3 on same checkout -> total becomes 2 (not 3).
+    const sinceSame3 = new Date(Date.now() + 10).toISOString();
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
     expect(same.run('gstack-ship-preflight', ['--base', 'main', '--run', 'same-run-3']).status).toBe(0);
     const outSame2 = path.join(same.ext, 'p2-voices');
     expect(same.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', outSame2, '--pass', 'p2', '--voices', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
     expect(same.run('gstack-review-dispatch', ['stage', '--manifest', path.join(outSame2, 'pass-manifest.json'), '--stage', 'voices']).status).toBe(0);
     same.logRow('adversarial-review', { findings: [{ fingerprint: 'src/a.ts:1:adv2', ledger_id: 'p2/m1', severity: 'CRITICAL', action: 'open', blocking: true }] });
-    const stopSameVoices = same.run('gstack-ship-receipt', ['stop', '--body', bodySame, '--run', 'same-run-3', '--since', sinceSame2]);
+    const stopSameVoices = same.run('gstack-ship-receipt', ['stop', '--body', bodySame, '--run', 'same-run-3', '--since', sinceSame3]);
     expect(stopSameVoices.status, String(stopSameVoices.stderr)).toBe(0);
     expect(prReviewHistory(fs.readFileSync(bodySame, 'utf8'))).toMatchObject({ rounds: 2, full: 2, runs: 1, stubs: 1 });
     expect(receiptRuns(fs.readFileSync(bodySame, 'utf8')).some(r => r.mark === 'prior')).toBe(false);
@@ -465,5 +468,50 @@ describe('persisted write/stop round history separates run-local executions from
     const priorSameH = receiptRuns(fs.readFileSync(bodySameH, 'utf8')).find(r => r.mark === 'prior');
     expect(priorSameH).toBeDefined();
     expect(priorSameH?.covered_runs).toBeUndefined();
-  }, 180_000);
+
+    // 5. Writer's own excess dispatch record on write (incomplete non-retryable B1 on H1 + completed B2 on H2 under the same run-B):
+    // B's 1-pass receipt must keep mark:prior UNCOVERED (no covered_runs:['run-B']), so cumulative PR total stays 2 (never self-retired to 1).
+    const ownW = makeRepo('perm-own-excess-write');
+    const leaseOwnW = path.join(ownW.ext, 'leases');
+    expect(ownW.run('gstack-ship-preflight', ['--base', 'main', '--run', 'run-B'], { GSTACK_LEASE_DIR: leaseOwnW }).status).toBe(0);
+    expect(ownW.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(ownW.ext, 'b1-incomplete'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(0);
+    ownW.commitFile('src/a.ts', 'export const a = 2;\n', 'feat: edit after incomplete dispatch');
+    expect(ownW.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(ownW.ext, 'b2-clean'), '--pass', 'p2', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
+    ownW.logRow('review', { pass: 1, status: 'clean', completed: true, converged: true, issues_found: 0, critical: 0, findings: [] });
+    const bodyOwnW = path.join(ownW.ext, 'pr-body.md');
+    fs.writeFileSync(bodyOwnW, '## Summary\n\nOwn excess write.\n');
+    const wrOwnW = ownW.run('gstack-ship-receipt', [
+      'write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'run-B',
+      '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, rounds: 1 }), '--body', bodyOwnW,
+    ]);
+    expect(wrOwnW.status, String(wrOwnW.stderr)).toBe(0);
+    const ownWMark = receiptRuns(fs.readFileSync(bodyOwnW, 'utf8')).find(r => r.mark === 'prior');
+    expect(ownWMark).toBeDefined();
+    expect(ownWMark?.covered_runs).toBeUndefined();
+    expect(prReviewHistory(fs.readFileSync(bodyOwnW, 'utf8'))).toMatchObject({ rounds: 2, full: 2, runs: 2, stubs: 0 });
+    const histOwnW = ownW.run('gstack-ship-receipt', ['history', '--body', bodyOwnW]);
+    expect(histOwnW.status).toBe(0);
+    expect(String(histOwnW.stdout)).toContain('rounds=2 cap=2 full=2');
+    expect(String(histOwnW.stdout)).toContain('PR_REVIEW_ROUTE: read-only');
+
+    // 6. Writer's own pre---since record on stop (same run-B): stop keeps mark:prior uncovered and total at 2 (never self-retired to 1).
+    const ownS = makeRepo('perm-own-excess-stop');
+    const leaseOwnS = path.join(ownS.ext, 'leases');
+    expect(ownS.run('gstack-ship-preflight', ['--base', 'main', '--run', 'run-B'], { GSTACK_LEASE_DIR: leaseOwnS }).status).toBe(0);
+    expect(ownS.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(ownS.ext, 's1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(0);
+    ownS.logRow('review', { pass: 1, status: 'issues_found', findings: [{ fingerprint: 'src/a.ts:1:s1', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
+    ownS.commitFile('src/a.ts', 'export const a = 2;\n', 'feat: second head for stop');
+    const sinceS2 = new Date(Date.now() + 10).toISOString();
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    expect(ownS.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(ownS.ext, 's2'), '--pass', 'p2', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
+    ownS.logRow('review', { pass: 2, status: 'issues_found', findings: [{ fingerprint: 'src/a.ts:1:s2', severity: 'CRITICAL', action: 'open', blocking: true }] });
+    const bodyOwnS = path.join(ownS.ext, 'pr-body.md');
+    fs.writeFileSync(bodyOwnS, '## Summary\n\nOwn excess stop.\n');
+    const stopOwnS = ownS.run('gstack-ship-receipt', ['stop', '--body', bodyOwnS, '--run', 'run-B', '--since', sinceS2]);
+    expect(stopOwnS.status, String(stopOwnS.stderr)).toBe(0);
+    const ownSMark = receiptRuns(fs.readFileSync(bodyOwnS, 'utf8')).find(r => r.mark === 'prior');
+    expect(ownSMark).toBeDefined();
+    expect(ownSMark?.covered_runs).toBeUndefined();
+    expect(prReviewHistory(fs.readFileSync(bodyOwnS, 'utf8'))).toMatchObject({ rounds: 2, full: 2 });
+  }, 240_000);
 });

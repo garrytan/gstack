@@ -256,12 +256,13 @@ export function retirePriorMarkInBody(
   const eff = retirePriorAgainst(prior, [...nonPriors, synthetic]);
   if (eff.retired === 0) return body;
   if (eff.rounds <= 0) return removePriorEntry(body, prior.run ?? PRIOR_HISTORY_RUN);
+  const nextCoveredRuns = landing.run ? eff.coveredRuns.filter(c => !sameRun(c, landing.run)) : eff.coveredRuns;
   return placeRunEntry(body, priorMarker({
     head: prior.head,
     run: prior.run,
     rounds: eff.rounds,
     full: eff.full,
-    coveredRuns: eff.coveredRuns,
+    coveredRuns: nextCoveredRuns,
   }));
 }
 

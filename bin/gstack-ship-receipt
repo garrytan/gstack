@@ -616,7 +616,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       ? priorLocalRecordsForWrite(preWriteBranchForBody.records, { run: receipt.run, thisReceiptRounds })
       : [];
     const priorNeed = resolvePriorMarkNeeds({
-      extR: bodyExtR, extF: bodyExtF, cliPriorR: bodyCliPriorR, cliPriorF: bodyCliPriorF,
+      run: receipt.run, extR: bodyExtR, extF: bodyExtF, cliPriorR: bodyCliPriorR, cliPriorF: bodyCliPriorF,
       priorLocal: priorLocalForWrite, otherPriors: otherPriorsForWrite,
     });
     if (priorNeed.shouldWrite) {
@@ -1789,7 +1789,7 @@ function cmdStop(rest: string[]): number {
     : { runLocal: [], priorLocal: [] };
   const loop = parseReviewLoop(runLocalStopRounds > rawStopBase ? { ...rawStopLoop, rounds: runLocalStopRounds + (rawStopLoop.fix_checks ?? 0) } : rawStopLoop);
   const stopPriorNeed = resolvePriorMarkNeeds({
-    extR: stopExtR, extF: stopExtF, cliPriorR: stopPriorR, cliPriorF: stopPriorF,
+    run, extR: stopExtR, extF: stopExtF, cliPriorR: stopPriorR, cliPriorF: stopPriorF,
     priorLocal: stopPart.priorLocal, otherPriors: stopOtherPriors,
   });
   if (read?.ok && stopPriorNeed.shouldWrite) {

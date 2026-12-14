@@ -538,21 +538,18 @@ export function stopRunUpperBoundMs(
   opts: { run: string; since: string },
 ): number | null {
   const execs = records.filter(r => r.source === 'dispatch' || r.source === 'review-log');
-  const sinceMs = Date.parse(opts.since);
   const thisRunTimes = execs
     .filter(r => r.run && sameRun(r.run, opts.run))
     .map(persistedRoundTimeMs)
     .filter(Number.isFinite);
-  const floorMs = thisRunTimes.length > 0 ? Math.max(...thisRunTimes) : sinceMs;
-  if (!Number.isFinite(floorMs)) return null;
+  if (thisRunTimes.length === 0) return null;
+  const floorMs = Math.max(...thisRunTimes);
   let upper: number | null = null;
   for (const r of execs) {
     if (!r.run || sameRun(r.run, opts.run)) continue;
     const t = persistedRoundTimeMs(r);
     if (!Number.isFinite(t)) continue;
-    if (thisRunTimes.length > 0 ? t > floorMs : t >= floorMs) {
-      if (upper === null || t < upper) upper = t;
-    }
+    if (t > floorMs && (upper === null || t < upper)) upper = t;
   }
   return upper;
 }
@@ -636,6 +633,7 @@ export function priorLocalRecordsForWrite(
 }
 
 export function resolvePriorMarkNeeds(opts: {
+  run?: string;
   extR: number;
   extF: number;
   cliPriorR?: number;
@@ -658,6 +656,7 @@ export function resolvePriorMarkNeeds(opts: {
     for (const r of opts.priorLocal) {
       if (coveredRuns.length >= neededRounds) break;
       if (!r.run) continue;
+      if (opts.run && sameRun(r.run, opts.run)) continue;
       const rid = runId(r.run);
       if (seenExistingRuns.has(rid)) continue;
       const seen = alreadyCovered.get(rid) ?? 0;

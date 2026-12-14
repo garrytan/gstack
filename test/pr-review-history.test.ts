@@ -3,6 +3,7 @@
  * receipt-runs history the PR body already keeps (docs/review-policy.md#rounds-per-pull-request).
  */
 import { describe, expect, test } from 'bun:test';
+import { resolvePriorMarkNeeds, stopRunUpperBoundMs } from '../lib/branch-review-starts';
 import { abandonMarker, historyLine, otherPrPriorRounds, placeRunEntry, priorMarker, prReviewHistory, retirePriorMarkInBody, reviewRoute, runStub, stopFrom, stopMarker, stopReviewLoop } from '../lib/pr-review-history';
 import { mergeBodySections } from '../lib/gstack-post';
 import { isReceiptBlocked } from '../lib/pr-receipt-footer';
@@ -396,6 +397,41 @@ describe('prReviewHistory', () => {
       expect.objectContaining({ mark: 'prior', review_loop: expect.objectContaining({ rounds: 1 }) }),
     ]);
     expect(prReviewHistory(partial)).toMatchObject({ rounds: 2, full: 2, runs: 2, stubs: 0 });
+
+    // Partial retirement with duplicate covered_runs for the landing run strips residual self-reference so the landing receipt never self-retires its remaining excess round.
+    const dupCov = placeRunEntry('## Summary\n', priorMarker({ head: h1, rounds: 2, full: 2, coveredRuns: ['run-A', 'run-A'] }));
+    const dupPartial = placeReceipt(retirePriorMarkInBody(dupCov, { run: 'run-A', head: h1, rounds: 1, full: 1 }), rA);
+    const dupMark = receiptRuns(dupPartial).find(r => r.mark === 'prior');
+    expect(dupMark?.covered_runs).toBeUndefined();
+    expect(prReviewHistory(dupPartial)).toMatchObject({ rounds: 2, full: 2, runs: 2, stubs: 0 });
+
+    // resolvePriorMarkNeeds never lists the writer's own run in covered_runs (prevents self-retirement of own excess records), while still covering other unreceipted runs.
+    const emptyPriors = otherPrPriorRounds('## Summary\n', 'run-B');
+    const ownOnly = resolvePriorMarkNeeds({
+      run: 'run-B', extR: 0, extF: 0,
+      priorLocal: [{ source: 'dispatch', round_kind: 'full', run: 'run-B', head: h1, tree: sha('t'), started_at: '2026-12-13T00:00:00Z' }],
+      otherPriors: emptyPriors,
+    });
+    expect(ownOnly).toEqual({ neededRounds: 1, neededFull: 1, shouldWrite: true, coveredRuns: [] });
+    const mixedOwnAndOther = resolvePriorMarkNeeds({
+      run: 'run-B', extR: 0, extF: 0,
+      priorLocal: [
+        { source: 'dispatch', round_kind: 'full', run: 'run-B', head: h1, tree: sha('t'), started_at: '2026-12-13T00:00:00Z' },
+        { source: 'dispatch', round_kind: 'full', run: 'run-A', head: h1, tree: sha('t'), started_at: '2026-12-13T00:00:01Z' },
+      ],
+      otherPriors: emptyPriors,
+    });
+    expect(mixedOwnAndOther).toEqual({ neededRounds: 2, neededFull: 2, shouldWrite: true, coveredRuns: ['run-A'] });
+
+    // stopRunUpperBoundMs returns null when the stopping run has no ledger anchor (never mistakes an earlier run for a later run), and returns the next run's timestamp when anchored.
+    const t1 = '2026-12-14T00:00:01.000Z', t2 = '2026-12-14T00:00:05.000Z';
+    const recs = [
+      { source: 'dispatch' as const, round_kind: 'full' as const, run: 'run-A', head: h1, tree: sha('t'), started_at: t1 },
+      { source: 'dispatch' as const, round_kind: 'full' as const, run: 'run-B', head: h1, tree: sha('t'), started_at: t2 },
+    ];
+    expect(stopRunUpperBoundMs(recs, { run: 'run-unanchored', since: '2026-12-14T00:00:00.000Z' })).toBeNull();
+    expect(stopRunUpperBoundMs(recs, { run: 'run-A', since: '2026-12-14T00:00:00.000Z' })).toBe(Date.parse(t2));
+    expect(stopRunUpperBoundMs(recs, { run: 'run-B', since: '2026-12-14T00:00:00.000Z' })).toBeNull();
 
     // Two genuinely independent same-head runs where A has no run association: B at h1 must NOT retire the unattributed prior.
     const indep = placeReceipt(placeRunEntry('## Summary\n', priorMarker({ head: h1, rounds: 1, full: 1 })), rB);
