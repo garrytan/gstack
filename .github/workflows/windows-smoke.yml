@@ -58,7 +58,7 @@ jobs:
         if: env.TRUNK_API_TOKEN != ''
         timeout-minutes: 3
         continue-on-error: true
-        uses: trunk-io/dynamic-ci@4b18b7fc95c1ebbdb6474c7268a62030538be8ef # v0.1.13
+        uses: trunk-io/dynamic-ci@eeb2b20e389285b0f4a8f6d456b2ab5152c054aa # v1
         env:
           TRUNK_DISABLE_TELEMETRY: 'true'
         with:
