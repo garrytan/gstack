@@ -969,7 +969,7 @@ describe('post-review stage-tree carry: unchanged pre-existing numeric claims an
     });
 
     const edited = [...baseLines];
-    edited[151] = '- **Live dot:** Phones and TV share one status row. Pulses smoothly (1.4 s) while `HOST IS READY`; no extra banner appears without an active host. Only `1 DEVICE ACTIVE` or `NO ITEMS LEFT` lights up when idle.';
+    edited[151] = '- **Live dot:** Phones and TV share one status row; no extra banner appears without an active host. Pulses smoothly (1.4 s) while `HOST IS READY`. Only `1 DEVICE ACTIVE` or `NO ITEMS LEFT` lights up; nothing flashes when idle.';
     fs.writeFileSync(path.join(fx.dir, 'STYLE.md'), edited.join('\n') + '\n');
     sh(fx.dir, fx.env, 'git add STYLE.md && git commit -qm "docs: clarify multi-sentence bullet without changing numeric claim"');
     const head2 = sh(fx.dir, fx.env, 'git rev-parse HEAD');
@@ -998,10 +998,13 @@ describe('post-review stage-tree carry: unchanged pre-existing numeric claims an
     writeAndVerifyPass(fx, head2, 'pos-multisentence-bullet', 'plain_docs');
   }, 60_000);
 
-  test('Negative 5: multi-sentence bullet edits that mutate the claim sentence, swap subjects across (1.4 s), duplicate (1.4 s), or add sibling numeric claims fail closed', () => {
+  test('Negative 5: multi-sentence bullet edits that mutate the claim sentence, semicolon qualifiers, sibling counts, table cells, or sibling claims fail closed', () => {
     const baseLines = styleDocLines();
     baseLines[150] = '- **Live dot:** Phones pulse at 1.4 s while TV stays steady.';
     baseLines[151] = '- **Live dot:** Pulses gently (1.4 s) while `HOST IS READY`. Shows `1 DEVICE ACTIVE` on phones and TV.';
+    baseLines[152] = '- **Device coverage:** Pulses (1.4 s). Tested on 10 devices.';
+    baseLines[153] = '- **Benchmark:** Median latency was measured; the result is 1.4 s.';
+    baseLines[154] = '| Model A | Pulses (1.4 s). | 10 |';
 
     assertClaimRefusals(baseLines, [
       {
@@ -1045,6 +1048,24 @@ describe('post-review stage-tree carry: unchanged pre-existing numeric claims an
         name: 'neg5-duplicated-claim-sentence',
         edit: lines => {
           lines[151] = '- **Live dot:** Pulses gently (1.4 s) while `HOST IS READY`. Repeats every (1.4 s).';
+        },
+      },
+      {
+        name: 'neg5-sibling-unquoted-prose-count',
+        edit: lines => {
+          lines[152] = '- **Device coverage:** Pulses (1.4 s). Tested on 500 devices.';
+        },
+      },
+      {
+        name: 'neg5-semicolon-qualified-statistic',
+        edit: lines => {
+          lines[153] = '- **Benchmark:** Maximum latency was measured; the result is 1.4 s.';
+        },
+      },
+      {
+        name: 'neg5-markdown-table-cell-count',
+        edit: lines => {
+          lines[154] = '| Model A | Pulses (1.4 s). | 999 |';
         },
       },
     ]);
