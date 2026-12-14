@@ -296,7 +296,10 @@ describe('a stopped review names the findings its rulings leave open (harness-ev
     ships.push(f);
     logRow(f, 'review', { ...HE498_FINAL, completed: false });
     expect(rowsAt(f)[0].review_freshness).toEqual({ status: 'UNVERIFIED', reason: FALLBACK });
-    logRow(f, 'review', { ...HE498_FINAL, issues_found: 40 });
+    const badToken = run(f, 'gstack-review-log', ['--start', 'review']).stdout.trim();
+    const refused = run(f, 'gstack-review-log', [JSON.stringify({ skill: 'review', timestamp: '2026-11-20T05:58:00Z', via: 'ship', review_scope: 'frozen', ...HE498_FINAL, issues_found: 40 }), '--finish', badToken]);
+    expect([refused.status, refused.stderr]).toEqual([1, expect.stringContaining('REVIEW_CRITICAL_WITHOUT_FINDINGS')]);
+    logRow(f, 'review', { ...HE498_FINAL, via: undefined, issues_found: 40 });
     expect(rowsAt(f).at(-1).review_freshness.reason).toBe(`${FALLBACK}: its findings list 33 issue(s) and 29 CRITICAL, fewer than the 40 issue(s) and 22 CRITICAL it claims, so no ruling can cover the rest`);
   });
 
@@ -304,7 +307,7 @@ describe('a stopped review names the findings its rulings leave open (harness-ev
     const f = shipFixture({ 'src/x.ts': 'export const x = 1;\n' }, { 'src/x.ts': 'export const x = 2;\n' });
     ships.push(f);
     const gate = { fingerprint: 'test/x.test.ts:3:gate-integrity', severity: 'CRITICAL', action: 'open', blocking: true, gate: 'RH-15', gate_id: 'g-x3', raised_by: 'core' };
-    logRow(f, 'review', { completed: true, converged: false, status: 'issues_found', issues_found: 2, critical: 2, informational: 0,
+    logRow(f, 'review', { pass: 1, completed: true, converged: false, status: 'issues_found', issues_found: 2, critical: 2, informational: 0,
       findings: [crit('src/x.ts:1:dup', 'deferred', 'specialist'), gate] });
     const head = f.git('rev-parse', 'HEAD').stdout.trim();
     expect(rule(f, gate.fingerprint, head, 'harness minder (HARN-1)').status).toBe(0);
@@ -410,7 +413,10 @@ describe('rulings close a stopped review whose findings are in its findings file
   test('a claimed row that lists no findings says so', () => {
     const f = shipFixture({ 'src/x.ts': 'export const x = 1;\n' }, { 'src/x.ts': 'export const x = 2;\n' });
     ships.push(f);
-    logRow(f, 'review', { ...HE515_STEP9, status: 'issues_found', issues_found: 14 });
+    const badToken = run(f, 'gstack-review-log', ['--start', 'review']).stdout.trim();
+    const refused = run(f, 'gstack-review-log', [JSON.stringify({ skill: 'review', timestamp: '2026-11-20T05:58:00Z', via: 'ship', review_scope: 'frozen', ...HE515_STEP9, status: 'issues_found', issues_found: 14 }), '--finish', badToken]);
+    expect([refused.status, refused.stderr]).toEqual([1, expect.stringContaining('REVIEW_CRITICAL_WITHOUT_FINDINGS')]);
+    logRow(f, 'review', { ...HE515_STEP9, via: undefined, status: 'issues_found', issues_found: 14 });
     expect(rowsAt(f)[0].review_freshness.reason).toBe(`${FALLBACK}: it lists no findings (fcount 0) but claims 14 issue(s) and 9 CRITICAL, so no ruling can match it: its findings were logged neither inline nor with --findings`);
   });
 });

@@ -20,19 +20,25 @@ export type RiskClass = (typeof RISK_CLASSES)[number];
 /** Metering and charge words (GST-850: gbrain-evals #289 changed a metering proxy and billing clients with none of the older tokens); they also count on a line. */
 export const MONEY_LINE_TOKENS = ['meter', 'meters', 'metering', 'metered', 'charge', 'charges', 'charged', 'billable', 'billed', 'credits'];
 export const MONEY_PATH_TOKENS = ['cost', 'costs', 'spend', 'spending', 'budget', 'budgets', 'ledger', 'billing', 'price', 'prices', 'pricing', 'fee', 'fees', 'invoice', 'invoices', ...MONEY_LINE_TOKENS];
+/** Path/line qualifiers that identify a non-billing append-only ledger (review/round/branch/size/flaky/harness/decision) when no direct money token is also present (GST-6852). */
+export const NON_MONEY_LEDGER_QUALIFIERS = ['review', 'reviews', 'round', 'rounds', 'branch', 'size', 'flaky', 'harness', 'decision', 'decisions'] as const;
+const MONEY_PATH_DIRECT_TOKENS = MONEY_PATH_TOKENS.filter(w => w !== 'ledger');
 /** Words that name money only beside another in the same path or line: token usage, a billing proxy, a cost or charge client. */
 export const MONEY_PAIRS: readonly (readonly [string, readonly string[]])[] = [
   ['usage', ['token', 'tokens', 'cost', 'costs', 'spend', 'billing', 'price', 'pricing', 'budget']], ['proxy', ['billing', 'bill']], ['client', ['cost', 'costs', 'charge', 'charges', 'billing', 'price', 'pricing', 'spend']],
 ];
 /**
  * Spend a run reserves, binds, leases or settles against a ledger, a budget or a cap (GST-1129: gstack-evals#170 bound paid spend
- * with `bindCheck(ledger, …)`): a verb beside a spend word on one changed code line. Prose lines (PROSE_PATH) never count: skill
- * text says "binds" and "ledger" in passing (#3698 and #3798 would have read as money).
+ * with `bindCheck(ledger, …)`): a verb beside a spend word on one changed code line. Non-executable prose files (PROSE_PATH)
+ * never trigger money (GST-6852: policy/skill wording like --credits or spend_cap is not runtime billing code; secret, security,
+ * auth, data, eval and policy rules still run on prose, and executable files stay code).
  */
 const SPEND_BIND = ['reserve', 'reserves', 'reserved', 'reservation', 'reservations', 'bind', 'binds', 'lease', 'leases', 'leased', 'settle', 'settles', 'settled'];
 const SPEND_OF = ['ledger', 'ledgers', 'spend', 'budget', 'budgets', 'usd', 'cost', 'costs', 'credits', 'billing', 'cap', 'caps'];
-export const SPEND_PAIRS: readonly (readonly [string, readonly string[]])[] = [...SPEND_BIND.map(w => [w, SPEND_OF] as const), ['cap', ['spend', 'usd', 'budget', 'ledger']]];
-export const PROSE_PATH = /\.(md|mdx|markdown|txt|rst|adoc|tmpl)$/i;
+export const SPEND_PAIRS: readonly (readonly [string, readonly string[]])[] = [...SPEND_BIND.map(w => [w, SPEND_OF] as const), ['cap', ['spend', 'usd', 'budget', 'cost', 'costs']]];
+export const PROSE_PATH = /\.(?:md|mdx|markdown|txt|rst|adoc)(?:\.tmpl)?$/i;
+/** Executable agent skill/prompt Markdown files: review-process wording never triggers money, while changed spend-cap, paid-provider or _usd lines still do (GST-6852). */
+export const AGENT_SKILL_PROMPT_PATH = /(^|\/)(?:[^/]*-)?(?:SKILL|DRIVER|AGENTS|CLAUDE|ETHOS|CREW)\.md(?:\.tmpl)?$|(^|\/)(?:sections|specialists|prompts|templates|references)\/.+\.(?:md|mdx|markdown|txt)(?:\.tmpl)?$/i;
 /** Identifiers ending in _usd or Usd: money unless the line only reads or reports a cost (usdMoney). */
 export const MONEY_USD = [/\b[A-Za-z0-9_]*_usd\b/i, /\b[a-z][A-Za-z0-9]*Usd\b/];
 const MONEY_USD_ALL = MONEY_USD.map(r => new RegExp(r.source, r.flags + 'g'));
@@ -98,27 +104,74 @@ const secretShaped = (p: string, lines: readonly string[]) => {
 /** Whether a changed path is a secret path: by name, or a token-named TOKEN_SOURCE file whose added or deleted lines hold a secret-shaped value, OAuth/credential indicator or cannot be read (no text lines fails closed). */
 export const secretPath = (p: string, lines: readonly string[] = []) => SECRET_PATH.test(p) || (TOKEN_PATH.test(p) && (!TOKEN_SOURCE.test(p) || !lines.length || secretShaped(p, lines)));
 
-/** Sealed custody (harness-evals#237: scripts/sealed/seal.ts) and egress code are trust boundaries too (GST-1177). */
-const SECURITY_PATH_TOKENS = ['trust', 'redact', 'redaction', 'redactor', 'sanitize', 'sanitizer', 'neutralize', 'neutralizer', 'consent', 'escape', 'seal', 'sealed', 'custody', 'egress'];
-/** Coarse, linear-time rules (GST-850 B+): any changed line naming the child_process module, any outbound HTTP client call; quantifiers bounded. */
+/** Trust-boundary, auth/crypto, and server/daemon path tokens that always classify as security. */
+const SECURITY_PATH_TOKENS = [
+  'trust', 'redact', 'redaction', 'redactor', 'sanitize', 'sanitizer', 'neutralize', 'neutralizer', 'consent', 'escape', 'seal', 'sealed', 'custody', 'egress',
+  'authn', 'authz', 'oauth', 'oauth2', 'jwt', 'rbac', 'acl',
+  'crypto', 'cipher', 'encrypt', 'encryption', 'decrypt', 'decryption', 'hmac', 'kms', 'keystore', 'tls', 'ssl', 'mtls',
+  'cors', 'csrf', 'webhook', 'webhooks', 'socket', 'sockets', 'middleware', 'daemon', 'daemons',
+];
+/** Auth/permission path tokens that still escalate to security even when scopeAuth is false. */
+const AUTH_SECURITY_FALLBACK_TOKENS = ['auth', 'permission', 'permissions'];
+/** Coarse, linear-time security rules (HTTP/server/socket, auth/session/permission, crypto, subprocess, SQL, deserialization, traversal/fs-boundary, redaction, DOM sinks); quantifiers bounded. */
 export const SECURITY_LINE = [
-  /\bshell\s*:\s*true\b/, /\bshell\s*=\s*True\b/, /(?<![.\w$])exec(?:Sync)?\s*\(/, /\b(?:child_process|childProcess|cp)\.exec(?:Sync)?\s*\(/, /\bos\.system\s*\(/,
+  /\bshell\s{0,20}:\s{0,20}true\b/, /\bshell\s{0,20}=\s{0,20}True\b/, /(?<![.\w$])exec(?:Sync)?\s{0,20}\(/, /\b(?:child_process|childProcess|cp)\.(?:exec|execSync|spawn|spawnSync|execFile|execFileSync|fork)\s{0,20}\(/, /\bos\.system\s{0,20}\(/,
   /['"`](?:node:)?child_process['"`]/,
+  /\bBun\.spawn(?:Sync)?\s{0,20}\(/, /(?<![.\w$])(?:spawnSync|execFile|execFileSync)\s{0,20}\(/,
+  /\bsubprocess\.(?:run|Popen|call|check_call|check_output|getoutput|getstatusoutput)\s{0,20}\(/, /\b(?:import\s{1,20}subprocess|from\s{1,20}subprocess\s{1,20}import)\b/,
+  /\bos\.(?:popen|execv|execve|execvp|execvpe|execl|execlp|spawnv|spawnl)\s{0,20}\(/, /\basyncio\.create_subprocess_(?:exec|shell)\s{0,20}\(/,
+  /\bexec\.Command(?:Context)?\s{0,20}\(/, /\bCommand::new\s{0,20}\(/, /\b(?:Open3\.|IO\.popen|Kernel\.system)\b/,
   /(?:(?<![.\w$])|\b(?:globalThis|window|self)\.)fetch\s{0,20}\(/, /\bhttps?\.(?:request|get)\s{0,20}\(/, /\baxios\b/, /(?<![.\w$])got(?:\.[a-z]{1,10})?\s{0,20}\(/, /\bundici\b/,
   /\b(?:requests|httpx)\.[a-z]{1,10}\s{0,20}\(/, /\burllib(?:3|\.request)?\b|\burlopen\s{0,20}\(/, /\bnew\s{1,20}URL\s{0,20}\(\s{0,20}(?!['"][^'"\\]{0,2000}['"]\s{0,20}\)|import\.meta\.url\s{0,20}\))/, /\b(?:urljoin|url\.resolve)\s{0,20}\(/,
   /\bURLSession\b|\bURLRequest\s{0,20}\(|\bNWConnection\b|\bAlamofire\b|\bAF\.(?:request|download|upload|streamRequest)\s{0,20}\(/,
-  /\bredirect\s*:\s*['"](?:follow|manual)['"]|\b(?:maxRedirects|followRedirects?|follow_redirects|allow_redirects)\s*[:=]/,
-  /\b(?:HTTPS?_PROXY|NO_PROXY|ALL_PROXY|https?_proxy|no_proxy)\b|\b(?:Https?)?ProxyAgent\b|\bproxy\s*(?::|=(?![=>]))/, /\b(?:allowed|trusted|blocked|denied)[_-]?(?:hosts?|domains?|origins?|urls?)|\b(?:hosts?|domains?|origins?|urls?)[_-]?(?:allow|deny|block)[_-]?list/i,
-  /\btar\.(?:x|extract)\s*\(|\.(?:extractall|extractAllTo|extractEntryTo)\s*\(|\b(?:tar|tf|zf|zip|archive)\.extract\s*\(|\bshutil\.unpack_archive\s*\(|\b(?:adm-zip|AdmZip|yauzl|extract-zip|unzipper|node-stream-zip)\b/,
-  /\btar\s+(?:-[A-Za-z]*x|x[A-Za-z]*\s|--extract)|\bunzip\s+[-\w"'$]/,
-  /\bpath\.(?:join|resolve)\s*\([^)]{0,300}?(?:\b(?:req|request|params|query|argv|headers?|filename|fileName|entryName|member|upload|untrusted|userInput)\b|\bentry\.(?:path|name|fileName)\b)/,
-  /\b(?:includes|startsWith|endsWith|indexOf)\s*\(\s*['"`]\.\.[/\\]{0,2}['"`]|[!=]==?\s*['"`]\.\.['"`]|['"`]\.\.['"`]\s*[!=]==?|\\\.\\\./,
-  /(?<![.\w])eval\s*\(/, /(?:^|[;&|])\s*eval\s+["'$]/, /\bnew\s+Function\s*\(/,
-  /\b(?:spawn|spawnSync|execFile|execFileSync)\s*\(\s*['"](?:\/bin\/)?(?:ba|z)?sh['"]/, /\bBun\.spawn(?:Sync)?\s*\(\s*\[\s*['"](?:\/bin\/)?(?:ba|z)?sh['"]/,
-  /\brmSync\s*\((?:.{0,500}?recursive\s*:\s*true|[^)]{501})/, /\brm\s*\((?:.{0,500}?recursive\s*:\s*true|[^)]{501})/, /\brm\s+-(?=[a-z]*r)(?=[a-z]*f)[a-z]*[rf]\b/,
+  /\b(?:https?|http2|net|tls|dgram)\.createServer\s{0,20}\(/, /\b(?:Bun|Deno)\.serve\s{0,20}\(/, /\bnew\s{1,20}(?:WebSocketServer|WebSocket|net\.Socket|tls\.TLSSocket)\s{0,20}\(/,
+  /['"`](?:node:)?(?:https?|http2|net|tls|dgram|ws)['"`]/,
+  /\b(?:app|router|server|fastify|hono)\.(?:get|post|put|patch|delete|head|options|all|route|ws)\s{0,20}\(\s{0,20}['"`]\//, /\b(?:app|router|server|fastify|hono)\.listen\s{0,20}\(/,
+  /\b(?:HTTPServer|ThreadingHTTPServer|BaseHTTPRequestHandler|StreamRequestHandler|socket\.socket|asyncio\.start_server|uvicorn\.run|Flask|FastAPI)\s{0,20}\(/,
+  /@(?:app|router|bp)\.(?:route|get|post|put|patch|delete)\s{0,20}\(/,
+  /\bhttp\.(?:ListenAndServe(?:TLS)?|HandleFunc|Handle|Serve)\s{0,20}\(|\bnet\.Listen(?:Unix|TCP|UDP)?\s{0,20}\(/,
+  /\b(?:TcpListener|UnixListener|UdpSocket)::bind\s{0,20}\(|\baxum::serve\b|\bHttpServer::new\b/,
+  /\b(?:AF_INET6?|AF_UNIX|PF_INET6?|PF_UNIX|SOCK_STREAM|SOCK_DGRAM)\b/,
+  /\b(?:res|response)\.(?:setHeader|writeHead|cookie|clearCookie|redirect)\s{0,20}\(/,
+  /\b(?:jwt|jsonwebtoken)\.(?:sign|verify|decode)\s{0,20}\(/,
+  /\b(?:verify|validate|check|require|assert|enforce)(?:Auth|Authentication|Authorization|Token|Jwt|JWT|Session|Permission|Permissions|Role|Roles|Scope|Scopes|Access|Ownership|Tenant|Signature|Hmac|HMAC|Csrf|CSRF)\s{0,20}\(/,
+  /\b(?:verify|validate|check|require|assert|enforce)_(?:auth|authentication|authorization|token|jwt|session|permission|permissions|role|roles|scope|scopes|access|ownership|tenant|signature|hmac|csrf)\s{0,20}\(/,
+  /['"`](?:authorization|proxy-authorization|x-api-key|x-auth-token|set-cookie|www-authenticate)['"`]/i,
+  /\b(?:passport|sessionMiddleware|requireAuth|isAuthenticated|hasPermission|hasRole|canAccess|checkAccess|checkPermission)\b/,
+  /\b(?:chmod|chown|fchmod|lchmod|setuid|setgid|seteuid|setegid|umask)(?:Sync)?\s{0,20}\(/,
+  /['"`](?:node:)?crypto['"`]/,
+  /\bcrypto\.(?:createCipheriv|createDecipheriv|createHmac|createSign|createVerify|pbkdf2|pbkdf2Sync|scrypt|scryptSync|subtle|timingSafeEqual|publicEncrypt|privateDecrypt|generateKeyPair|generateKeyPairSync|randomBytes)\s{0,20}\(/,
+  /\bcrypto\.subtle\b|\bSubtleCrypto\b/,
+  /\b(?:bcrypt|argon2|scrypt|pbkdf2|tweetnacl|libsodium|pycryptodome|cryptography\.fernet|cryptography\.hazmat|hashlib\.(?:pbkdf2_hmac|scrypt)|hmac\.(?:new|compare_digest))\b/,
+  /\b(?:AES-(?:GCM|CBC|CTR|CCM)|ChaCha20|RSA-OAEP|ECDSA|Ed25519|HMAC-SHA|X25519)\b/,
+  /\b(?:db|conn|connection|client|pool|tx|trx|cursor|sqlite|knex|sequelize|prisma)\.(?:query|execute|exec|prepare|raw|\$queryRaw|\$executeRaw|\$queryRawUnsafe|\$executeRawUnsafe)\s{0,20}\(/,
+  /\bsql\.(?:raw|unsafe)\s{0,20}\(|\bsql`/,
+  /['"`](?:bun:sqlite|better-sqlite3|sqlite3|pg|mysql2?|mssql|oracledb|psycopg2?|asyncpg|sqlalchemy)['"`]/,
+  /\b(?:sqlite3\.connect|psycopg2?\.connect|create_engine)\s{0,20}\(/,
+  /\b(?:SELECT\s{1,10}(?:\*|[A-Za-z_][\w.,()]{0,120})\s{1,10}FROM\b|INSERT\s{1,10}INTO\b|UPDATE\s{1,10}[A-Za-z_][\w."`]{0,60}\s{1,10}SET\b|DELETE\s{1,10}FROM\b|DROP\s{1,10}(?:TABLE|COLUMN|DATABASE|SCHEMA)\b|TRUNCATE\s{1,10}TABLE\b|ALTER\s{1,10}TABLE\b)/,
+  /\b(?:drop\s{1,10}(?:table|column|database|schema)|truncate\s{1,10}table)\b/i,
+  /\b(?:pickle|cPickle|dill|shelve|marshal)\.(?:loads?|Unpickler)\b/,
+  /\b(?:import\s{1,20}(?:pickle|cPickle|dill|shelve)|from\s{1,20}(?:pickle|cPickle|dill|shelve)\s{1,20}import)\b/,
+  /\byaml\.(?:unsafe_load|full_load|load)\s{0,20}\(/,
+  /\bMarshal\.(?:load|restore)\s{0,20}\(|\bYAML\.(?:load|unsafe_load)\s{0,20}\(/,
+  /\b(?:ObjectInputStream|XMLDecoder|BinaryFormatter|node-serialize)\b|(?<![.\w$])unserialize\s{0,20}\(/,
+  /\bvm\.(?:runInNewContext|runInThisContext|runInContext|Script)\s{0,20}\(/,
+  /\bredirect\s{0,20}:\s{0,20}['"](?:follow|manual)['"]|\b(?:maxRedirects|followRedirects?|follow_redirects|allow_redirects)\s{0,20}[:=]/,
+  /\b(?:HTTPS?_PROXY|NO_PROXY|ALL_PROXY|https?_proxy|no_proxy)\b|\b(?:Https?)?ProxyAgent\b|\bproxy\s{0,20}(?::|=(?![=>]))/, /\b(?:allowed|trusted|blocked|denied)[_-]?(?:hosts?|domains?|origins?|urls?)|\b(?:hosts?|domains?|origins?|urls?)[_-]?(?:allow|deny|block)[_-]?list/i,
+  /\btar\.(?:x|extract)\s{0,20}\(|\.(?:extractall|extractAllTo|extractEntryTo)\s{0,20}\(|\b(?:tar|tf|zf|zip|archive)\.extract\s{0,20}\(|\bshutil\.unpack_archive\s{0,20}\(|\b(?:adm-zip|AdmZip|yauzl|extract-zip|unzipper|node-stream-zip)\b/,
+  /\btar\s{1,20}(?:-[A-Za-z]{0,16}x|x[A-Za-z]{0,16}\s|--extract)|\bunzip\s{1,20}[-\w"'$]/,
+  /\bpath\.(?:join|resolve)\s{0,20}\([^)]{0,300}?(?:\b(?:req|request|params|query|argv|headers?|filename|fileName|filePath|file_path|inputName|inputPath|userPath|relPath|rel_path|targetPath|destPath|entryName|member|upload|untrusted|userInput)\b|\bentry\.(?:path|name|fileName)\b)/,
+  /\b(?:os\.path\.(?:join|abspath|normpath|realpath)|pathlib\.Path|filepath\.(?:Join|Clean|Abs))\s{0,20}\([^)]{0,300}?(?:\b(?:req|request|params|query|argv|headers?|filename|fileName|filePath|file_path|input_?name|input_?path|user_?path|rel_?path|target_?path|dest_?path|entryName|member|upload|untrusted|user_?input)\b)/,
+  /\bfs\.(?:promises\.)?(?:readFile|readFileSync|writeFile|writeFileSync|createReadStream|createWriteStream|unlink|unlinkSync|rename|renameSync|copyFile|copyFileSync)\s{0,20}\([^)]{0,300}?(?:\b(?:req|request|params|query|argv|filename|fileName|filePath|file_path|inputName|inputPath|userPath|relPath|rel_path|targetPath|destPath|upload|untrusted|userInput)\b)/,
+  /\b(?:sendFile|send_file|send_from_directory|serveStatic|FileResponse)\s{0,20}\(/,
+  /\b(?:os\.symlink|fs\.(?:promises\.)?symlink(?:Sync)?|chroot)\s{0,20}\(/, /\bshutil\.rmtree\s{0,20}\(/,
+  /\b(?:includes|startsWith|endsWith|indexOf)\s{0,20}\(\s{0,20}['"`]\.\.[/\\]{0,2}['"`]|[!=]==?\s{0,20}['"`]\.\.['"`]|['"`]\.\.['"`]\s{0,20}[!=]==?|\\\.\\\./,
+  /(?<![.\w])eval\s{0,20}\(/, /(?:^|[;&|])\s{0,20}eval\s{1,20}["'$]/, /\bnew\s{1,20}Function\s{0,20}\(/,
+  /\b(?:spawn|spawnSync|execFile|execFileSync)\s{0,20}\(\s{0,20}['"](?:\/bin\/)?(?:ba|z)?sh['"]/, /\bBun\.spawn(?:Sync)?\s{0,20}\(\s{0,20}\[\s{0,20}['"](?:\/bin\/)?(?:ba|z)?sh['"]/,
+  /\brmSync\s{0,20}\((?:.{0,500}?recursive\s{0,20}:\s{0,20}true|[^)]{501})/, /\brm\s{0,20}\((?:.{0,500}?recursive\s{0,20}:\s{0,20}true|[^)]{501})/, /\brm\s+-(?=[a-z]*r)(?=[a-z]*f)[a-z]*[rf]\b/,
   /\bredact\w{0,40}\s{0,20}\(/, /(?:\b(?:from|import)\s{1,20}|\b(?:require|import)\s{0,20}\(\s{0,20})['"][^'"]{0,300}(?:redact|outside-voice)[^'"]{0,300}['"]/, /\b(?:from|import)\s{1,20}[\w.]{0,200}(?:redact|outside_voice)/,
   /\b[A-Z0-9_]{0,60}(?:SECRET|CREDENTIAL)[A-Z0-9_]{0,60}\s{0,20}=\s{0,20}(?:\[\s{0,20})?(?:\/|new\s{1,20}RegExp\b)/,
-  /\b(?:innerHTML|outerHTML)\s*\+?=/, /\bdangerouslySetInnerHTML\b/, /\bv-html\b/, /\{@html\b/, /\binsertAdjacentHTML\s*\(/, /\bdocument\.write\s*\(/,
+  /\b(?:innerHTML|outerHTML)\s{0,20}\+?=/, /\bdangerouslySetInnerHTML\b/, /\bv-html\b/, /\{@html\b/, /\binsertAdjacentHTML\s{0,20}\(/, /\bdocument\.write\s{0,20}\(/,
 ];
 /** A recursive delete split across lines (a formatter puts `recursive: true` on its own line), read over a file's changed lines joined. */
 export const SECURITY_JOINED = [/\brm(?:Sync)?\s*\((?:[\s\S]{0,500}?recursive\s*:\s*true|[^)]{501})/];
@@ -200,13 +253,47 @@ export const hashManifest = (lines: readonly string[]) => lines.some(l => l.trim
 /** Whether a path or line's tokens name money: a metering or charge word (a cost word too, for a path), or a pair. */
 const pairs = (t: readonly string[], list: typeof MONEY_PAIRS) => list.some(([w, beside]) => t.includes(w) && t.some(x => beside.includes(x)));
 const namesMoney = (t: readonly string[], words: readonly string[]) => t.some(x => words.includes(x)) || pairs(t, MONEY_PAIRS);
+const hasNonBillingLedgerQualifierBefore = (words: readonly string[], idx: number) =>
+  idx > 0 && (NON_MONEY_LEDGER_QUALIFIERS as readonly string[]).includes(words[idx - 1]!);
+/** Whether a non-prose path names a money/billing path (bare `ledger` counts unless preceded in the same path segment by a non-billing qualifier with no direct money token). */
+export function isMoneyPath(p: string | readonly string[]): boolean {
+  if (typeof p !== 'string') {
+    if (namesMoney(p, MONEY_PATH_DIRECT_TOKENS)) return true;
+    if (p.some(w => w === 'ledger' || w === 'ledgers') && namesMoney(p, FINANCIAL_WORDS)) return true;
+    return p.some((w, i) => (w === 'ledger' || w === 'ledgers') && !hasNonBillingLedgerQualifierBefore(p, i));
+  }
+  const all = tokens(p);
+  if (namesMoney(all, MONEY_PATH_DIRECT_TOKENS)) return true;
+  if (all.some(w => w === 'ledger' || w === 'ledgers') && namesMoney(all, FINANCIAL_WORDS)) return true;
+  for (const seg of p.split(/[\\/]/)) {
+    const st = tokens(seg);
+    if (st.some((w, i) => (w === 'ledger' || w === 'ledgers') && !hasNonBillingLedgerQualifierBefore(st, i))) return true;
+  }
+  return false;
+}
+export const FINANCIAL_WORDS = [
+  ...MONEY_PATH_DIRECT_TOKENS, 'usd', 'dollar', 'dollars', 'paid', 'payment', 'payments', 'refund', 'refunds', 'payout', 'payouts', 'amount', 'bill',
+  'order', 'orders', 'finance', 'financial', 'wallet', 'wallets', 'subscription', 'subscriptions', 'tax', 'taxes', 'merchant', 'accounting', 'treasury', 'credit', 'debit', 'debits', 'balance', 'balances', 'escrow', 'stripe',
+] as const;
+export const NON_BILLING_REVIEW_FILES = ['round', 'rounds', 'history', 'plan', 'scope', 'dispatch', 'exclude', 'depth', 'risk', 'targeted', 'log', 'logs', 'ledger', 'ledgers'] as const;
+/** A `cap` + `ledger` line counts as money unless the line or file basename specifically names a non-billing review/round/size ledger with no financial word (GST-6852). */
+function isLedgerCapMoney(p: string, lineTokens: readonly string[]): boolean {
+  if (!lineTokens.some(w => w === 'cap' || w === 'caps') || !lineTokens.some(w => w === 'ledger' || w === 'ledgers')) return false;
+  if (namesMoney(lineTokens, FINANCIAL_WORDS) || namesMoney(tokens(p), FINANCIAL_WORDS)) return true;
+  const ledgerIndices = lineTokens.flatMap((w, i) => (w === 'ledger' || w === 'ledgers') ? [i] : []);
+  if (ledgerIndices.every(i => hasNonBillingLedgerQualifierBefore(lineTokens, i))) return false;
+  const baseTokens = tokens(p.split(/[\\/]/).pop() ?? p);
+  const nonBillingLedgerFile = baseTokens.some((w, i) => (w === 'ledger' || w === 'ledgers') && hasNonBillingLedgerQualifierBefore(baseTokens, i));
+  const reviewPlumbingFile = baseTokens.includes('review') && baseTokens.some(w => (NON_BILLING_REVIEW_FILES as readonly string[]).includes(w));
+  return !(nonBillingLedgerFile || reviewPlumbingFile);
+}
 
 /** A hash of the patterns that decide the risk classes, not of this file's bytes; lib/review-depth.ts folds it into DEPTH_RULES. */
 export const RISK_RULES = createHash('sha256').update(JSON.stringify({
-  RISK_CLASSES, MONEY_PATH_TOKENS, AUTH_PATH_TOKENS, AUTH_PATH_PREFIXES, KEY_NAME, SECURITY_PATH_TOKENS, DATA_PATH_TOKENS, EVAL_PATH_TOKENS,
+  RISK_CLASSES, MONEY_PATH_TOKENS, NON_MONEY_LEDGER_QUALIFIERS, FINANCIAL_WORDS, NON_BILLING_REVIEW_FILES, AUTH_PATH_TOKENS, AUTH_PATH_PREFIXES, AUTH_SECURITY_FALLBACK_TOKENS, KEY_NAME, SECURITY_PATH_TOKENS, DATA_PATH_TOKENS, EVAL_PATH_TOKENS,
   MONEY_LINE_TOKENS, MONEY_PAIRS, SPEND_PAIRS, REPORTED_COST_WORDS, MONEY_USD_WORDS,
   SECRET_SCAN,
-  patterns: Object.entries({ HASH_MANIFEST_LINE: [HASH_MANIFEST_LINE], PROSE_PATH: [PROSE_PATH], DOC_SECRET_LINE, CONFIG_DATA_PATH: [CONFIG_DATA_PATH], STATS_SCRIPT: [STATS_SCRIPT], MONEY_LINE, PAID_MONEY_LINE, USD_COMPARE, RESULTS_TREE: [RESULTS_TREE], PRICE_USD_KEY: [PRICE_USD_KEY], PRICE_KEY_EXEMPT: [PRICE_KEY_EXEMPT], SECRET_LINE, SECRET_PATH: [SECRET_PATH], TOKEN_PATH: [TOKEN_PATH], TOKEN_SOURCE: [TOKEN_SOURCE], HTML_SVG_PATH: [HTML_SVG_PATH], TOKEN_SECRET_LINE, SECURITY_LINE, SECURITY_JOINED, DATA_LINE, SVG_PATH: [SVG_PATH], SVG_ACTIVE, SWIFT_PATH: [SWIFT_PATH], SWIFT_TEST_PATH: [SWIFT_TEST_PATH], SWIFT_SECURITY_LINE, SWIFT_DATA_LINE }).map(([k, v]) => [k, v.map(r => '/' + r.source + '/' + r.flags)]),
+  patterns: Object.entries({ HASH_MANIFEST_LINE: [HASH_MANIFEST_LINE], PROSE_PATH: [PROSE_PATH], AGENT_SKILL_PROMPT_PATH: [AGENT_SKILL_PROMPT_PATH], DOC_SECRET_LINE, CONFIG_DATA_PATH: [CONFIG_DATA_PATH], STATS_SCRIPT: [STATS_SCRIPT], MONEY_LINE, PAID_MONEY_LINE, USD_COMPARE, RESULTS_TREE: [RESULTS_TREE], PRICE_USD_KEY: [PRICE_USD_KEY], PRICE_KEY_EXEMPT: [PRICE_KEY_EXEMPT], SECRET_LINE, SECRET_PATH: [SECRET_PATH], TOKEN_PATH: [TOKEN_PATH], TOKEN_SOURCE: [TOKEN_SOURCE], HTML_SVG_PATH: [HTML_SVG_PATH], TOKEN_SECRET_LINE, SECURITY_LINE, SECURITY_JOINED, DATA_LINE, SVG_PATH: [SVG_PATH], SVG_ACTIVE, SWIFT_PATH: [SWIFT_PATH], SWIFT_TEST_PATH: [SWIFT_TEST_PATH], SWIFT_SECURITY_LINE, SWIFT_DATA_LINE }).map(([k, v]) => [k, v.map(r => '/' + r.source + '/' + r.flags)]),
 })).digest('hex').slice(0, 16);
 
 export const tokens = (p: string) => p.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
@@ -237,32 +324,69 @@ export function matchRisk(i: RiskInput): Map<RiskClass, string> {
     const t = stats ? [] : tokens(p);
     const config = !exe && CONFIG_DATA_PATH.test(p);
     const pathOnly = config || stats;
-    const prose = PROSE_PATH.test(p);
+    const prose = !exe && PROSE_PATH.test(p);
+    const skillPrompt = prose && AGENT_SKILL_PROMPT_PATH.test(p);
     const swift = SWIFT_PATH.test(p) && !SWIFT_TEST_PATH.test(p);
     if (i.scopeAuth && t.some(x => AUTH_PATH_TOKENS.includes(x) || AUTH_PATH_PREFIXES.some(a => x.startsWith(a)))) hit('auth', 'auth path: ' + p);
+    else if (!i.scopeAuth && t.some(x => AUTH_SECURITY_FALLBACK_TOKENS.includes(x) || AUTH_PATH_PREFIXES.some(a => x.startsWith(a)))) hit('security', 'auth/permission path: ' + p);
     if (secretPath(p, exe ? [] : [...(i.added?.[p] ?? []), ...(i.removed?.[p] ?? [])])) hit('secret', 'secret path: ' + p);
     const money = !(i.dataPaths?.includes(p) && RESULTS_TREE.test(p));
-    if (money && namesMoney(t, MONEY_PATH_TOKENS)) hit('money', 'money path: ' + p);
+    if (!prose && !stats && money && isMoneyPath(p)) hit('money', 'money path: ' + p);
     if (t.some(x => SECURITY_PATH_TOKENS.includes(x))) hit('security', 'security path: ' + p);
     if (t.some(x => DATA_PATH_TOKENS.includes(x))) hit('data', 'data path: ' + p);
     if (!config && t.some(x => EVAL_PATH_TOKENS.includes(x))) hit('eval', 'eval scorer path: ' + p);
     if (SVG_PATH.test(p) && [i.added?.[p], i.removed?.[p]].some(l => l && svgActive(l.join('\n')))) hit('security', 'active SVG lines: ' + p);
-    const manifest = hashManifest([...(i.added?.[p] ?? []), ...(i.removed?.[p] ?? [])]);
-    for (const line of [...(i.added?.[p] ?? []), ...(i.removed?.[p] ?? [])]) {
+    const changed = [...(i.added?.[p] ?? []), ...(i.removed?.[p] ?? [])];
+    const manifest = hashManifest(changed);
+    for (const line of changed) {
       if (!why.has('secret') && SECRET_LINE.some(r => r.test(line))) hit('secret', 'secret line: ' + p);
       if (manifest) continue;
+      if (!why.has('secret') && !why.has('security') && TOKEN_SECRET_LINE.some(r => r.test(line))) hit('security', 'credential/auth-header line: ' + p);
       if (!why.has('money') && pathOnly && (PAID_MONEY_LINE.some(r => r.test(line)) || (!PRICE_KEY_EXEMPT.test(p) && MONEY_USD.some(r => r.test(line)) && PRICE_USD_KEY.test(line)))) hit('money', 'spend cap, paid call or price key: ' + p);
       if (pathOnly) continue;
-      if (!why.has('money') && (PAID_MONEY_LINE.some(r => r.test(line)) || (money && (usdMoney(line) || namesMoney(tokens(line), MONEY_LINE_TOKENS) || (!prose && pairs(tokens(line), SPEND_PAIRS)))))) hit('money', 'money line: ' + p);
+      const lt = tokens(line);
+      if (!why.has('money')) {
+        if (skillPrompt) {
+          if (PAID_MONEY_LINE.some(r => r.test(line)) || (money && usdMoney(line))) hit('money', 'spend cap or paid call in skill prompt: ' + p);
+        } else if (!prose && (PAID_MONEY_LINE.some(r => r.test(line)) || (money && (usdMoney(line) || namesMoney(lt, MONEY_LINE_TOKENS) || pairs(lt, SPEND_PAIRS) || isLedgerCapMoney(p, lt))))) {
+          hit('money', 'money line: ' + p);
+        }
+      }
       if (!why.has('security') && SECURITY_LINE.some(r => r.test(line))) hit('security', 'security line: ' + p);
       if (!why.has('data') && DATA_LINE.some(r => r.test(line))) hit('data', 'data line: ' + p);
       if (swift && !why.has('security') && SWIFT_SECURITY_LINE.some(r => r.test(line))) hit('security', 'Swift permission request: ' + p);
       if (swift && !why.has('data') && SWIFT_DATA_LINE.some(r => r.test(line))) hit('data', 'Swift user-data line: ' + p);
     }
     if (manifest) continue;
+    if (!why.has('secret') && !why.has('security') && changed.length) {
+      const text = changed.join('\n');
+      if (text.length <= 262_144 && scan(text, { processEnv: {}, sourcePath: p }).findings.some(f => f.category === 'secret' && f.severity !== 'LOW')) {
+        hit('security', 'secret-shaped content: ' + p);
+      }
+    }
     if (!why.has('security') && [i.added?.[p], i.removed?.[p]].some(l => l && SECURITY_JOINED.some(r => r.test(l.join('\n'))))) hit('security', 'security lines: ' + p);
     if (swift && !why.has('security') && [i.added?.[p], i.removed?.[p]].some(l => l && SWIFT_SECURITY_LINE.some(r => r.test(l.join('\n'))))) hit('security', 'Swift permission request lines: ' + p);
     if (swift && !why.has('data') && [i.added?.[p], i.removed?.[p]].some(l => l && SWIFT_DATA_LINE.some(r => r.test(l.join('\n'))))) hit('data', 'Swift user-data lines: ' + p);
   }
   return new Map(RISK_CLASSES.filter(c => why.has(c)).map(c => [c, why.get(c)!]));
+}
+
+/**
+ * Whether a review qualifies for zero-risk light reliability / correctness briefs:
+ * strictly REVIEW_CLASS=code, depth=light (and stepDepth=light when provided), zero risk hits,
+ * zero depth-classifier errors, and not gate class. Any risk class, gate class, docs/tests class,
+ * standard/full depth, or unknown/error metadata fails closed to the full defensive-security briefs.
+ */
+export function isLightReliabilityScope(scope: {
+  reviewClass?: string;
+  depth?: string;
+  stepDepth?: string;
+  risk?: readonly string[];
+  errors?: readonly unknown[];
+}): boolean {
+  return scope.reviewClass === 'code'
+    && scope.depth === 'light'
+    && (scope.stepDepth === undefined || scope.stepDepth === 'light')
+    && !(scope.risk?.length)
+    && !(scope.errors?.length);
 }

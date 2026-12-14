@@ -45,8 +45,10 @@ import { RISK_CLASSES, type RiskClass } from '../lib/review-risk';
 import { readRuledNotes, ruledEditLine, ruledEdits } from '../lib/ruled-notes';
 import { readRunRecord } from '../lib/ship-run-record';
 import { reviewPaths } from '../lib/ship-budget';
+import { citationPlan, type CitationProof } from '../lib/review-citation';
 import { summarizeReviewLoop } from '../lib/review-scope';
 import { compactPlanPaths } from '../lib/review-plan-json';
+import { evaluateDispatchGate, readBranchRoundSummary, type DispatchGateResult } from '../lib/branch-review-rounds';
 
 const HELP = `gstack-review-plan — the review depth of the next /ship step (docs/review-policy.md#review-depth)
 
@@ -56,6 +58,7 @@ const HELP = `gstack-review-plan — the review depth of the next /ship step (do
                             run, --last full refuses (exit 2) a --pass other than the passes this branch's review log holds for it
   --last none|full          the step that just finished (default none: plan pass 1)
   --fixed-blocking          the finished step fixed a blocking finding (raises light to standard)
+  --citation-ledger <file>  prove a human guide's citation-only correction for its final full factual read (docs/review-policy.md#citation-correction)
   --fixed-below             the finished step fixed findings below the floor
   --blocking-open           a blocking finding is still open in fix scope
   --touched-gate            a fix touched a gate-class path
@@ -156,6 +159,15 @@ function main(): number {
   const priorRounds = Number(flag('--prior-rounds') ?? '0');
   const priorFull = Number(flag('--prior-full') ?? '0');
   if (![priorRounds, priorFull].every(n => Number.isInteger(n) && n >= 0)) { process.stderr.write('gstack-review-plan: --prior-rounds and --prior-full need integers >= 0 (PR_REVIEW_FLAGS: from gstack-ship-preflight)\n'); return EXIT.usage; }
+  let branchSummary: ReturnType<typeof readBranchRoundSummary>;
+  try { branchSummary = readBranchRoundSummary(root, process.env, { priorRounds, priorFull, pass, last }); } catch (e: unknown) {
+    process.stderr.write(`gstack-review-plan: ${(e as Error)?.message ?? String(e)}\n`);
+    return EXIT.fail;
+  }
+  const branchPriorRounds = branchSummary && branchSummary.rounds > 0 ? (last === 'full' ? Math.max(0, branchSummary.rounds - pass) : branchSummary.rounds) : 0;
+  const branchPriorFull = branchSummary && branchSummary.full > 0 ? (last === 'full' ? Math.max(0, branchSummary.full - pass) : branchSummary.full) : 0;
+  const effectivePriorRounds = Math.max(priorRounds, branchPriorRounds);
+  const effectivePriorFull = Math.max(priorFull, branchPriorFull);
   const logged = last === 'full' ? loggedPasses(root) : null;
   if (logged && logged.passes !== pass) { process.stderr.write(`gstack-review-plan: --pass ${pass} says ${pass} full pass${pass === 1 ? '' : 'es'} finished, but the review log holds ${logged.passes} for /ship run ${logged.run}; --pass counts the passes already finished, not the pass about to run, so rerun with --pass ${logged.passes} (GSTA-891)\n`); return EXIT.usage; }
   const collected = collectLive(root, base, { deferExcludedDeletes: true });
@@ -251,10 +263,13 @@ function main(): number {
   const ran = !['uncommitted', 'none'].includes(patch) && flag('--targeted-ran') === patch;
   const postReview = has('--post-review');
   const fixedPost = !ruledAll && postReview && pass > 0;
-  const plan = planReview({
+  const planBaseInput = {
     ...collected, ...exclusionInput, ...riskPaths, declared: declared as RiskClass[], shape: { panel: review.panel, readerModel: review.reader_model, platform: review.platform, head, platformReview: platform?.ok ? platform.review : null }, scope, gateTagged, targeted: { classes: targeted.classes, ran }, numbers: scanNumbers(kept(added)), force, gated: list('--gated'), floor, tiers: auditEffort !== 'host',
     criticalFound: has('--critical-found'), adversarialRan: has('--adversarial-ran'), reviewedNumbers: flag('--reviewed-numbers'),
-    history: { priorRounds, priorFull, fullPasses: pass, last, fixedBlocking: !ruledAll && has('--fixed-blocking'), fixedBelow: !ruledAll && (has('--fixed-below') || fixedPost), blockingOpen: has('--blocking-open'), touchedGate: !ruledAll && (has('--touched-gate') || !!fixRange?.touched_gate || fixedPost), pass1Depth, rangeRuntimeLines: fixRange?.runtime_lines, postReview },
+  };
+  let plan = planReview({
+    ...planBaseInput,
+    history: { priorRounds: effectivePriorRounds, priorFull: effectivePriorFull, fullPasses: pass, last, fixedBlocking: !ruledAll && has('--fixed-blocking'), fixedBelow: !ruledAll && (has('--fixed-below') || fixedPost), blockingOpen: has('--blocking-open'), touchedGate: !ruledAll && (has('--touched-gate') || !!fixRange?.touched_gate || fixedPost), pass1Depth, rangeRuntimeLines: fixRange?.runtime_lines, postReview },
   });
   if (ruledAll) plan.next.reason = `every edit since --range-base is ruled a note (RULED_EDIT), so the range plans as no fix (docs/ship-policy.md#ruled-edits): ${plan.next.reason}`;
   if (fixedPost) plan.next.reason = `edits after the review bound (Step 16 stage 2.1) plan as a fix to a gate-class path, never a note: ${plan.next.reason}`;
@@ -286,14 +301,61 @@ function main(): number {
     process.stderr.write(`${gateOutcomeLine('gstack-review-plan', 'review_required_no_readers', `--pass ${pass} --last ${last} names no fix, but the PR's own change since --range-base ${fixRange.base.slice(0, 12)} has ${fixRange.runtime_lines} runtime line${fixRange.runtime_lines === 1 ? '' : 's'}`)} (review_required_no_readers)\n`);
     return EXIT.refused;
   }
+  let branchGate: DispatchGateResult | null = null;
+  const hasPrHistory = priorRounds > 0 || priorFull > 0;
+  const hasBranchState = !!branchSummary && (branchSummary.rounds > 0 || branchSummary.unconsumed_starts.length > 0 || hasPrHistory);
+  if (hasBranchState) {
+    branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, pass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), summary: branchSummary });
+    if (branchGate && !branchGate.allowed) {
+      if (plan.next.step !== 'stop' || branchSummary.unconsumed_starts.length > 0) {
+        plan.next = { step: 'stop', reason: branchGate.reason ?? 'PR_ROUND_CAP: two-round branch review cap reached' };
+      }
+      plan.dispatches = [];
+    }
+  }
   const targetedDeltaOut = delta?.state === 'dispatch' ? { range_base: delta.range_base, paths: delta.paths, classes: targeted.classes } : null;
   const selection = policySelection(active && { state: 'active', specs: active.specs, keep: active.keep, excerpt: active.excerpt }, readers);
   plan.dispatches.forEach((d, i) => { plan.dispatches[i] = selectFor(d, selection); });
+  let citation: CitationProof | undefined;
+  if (has('--citation-ledger')) {
+    try {
+      citation = citationPlan(plan, pass === 0 && last === 'full' && pass1Depth === 'light' &&
+        has('--fixed-blocking') && has('--adversarial-ran') && !!rangeBase && fixRange?.runtime_lines === 0 &&
+        !fixRange.touched_gate && !ruledAll && !targeted.classes.length && !active && gateTagged === 0 &&
+        !readers.forbid_paths.length && priorRounds <= 1 && priorFull <= 1 &&
+        !['--force', '--critical-found', '--fixed-below', '--blocking-open', '--touched-gate', '--post-review', '--gated', '--gate-tagged'].some(has),
+        root, flag('--citation-ledger') ?? '', rangeBase ?? '', diffBase, review.risk_paths);
+      Object.assign(plan, { citation });
+    } catch (e) {
+      process.stderr.write(`gstack-review-plan: cannot verify citation correction: ${(e as Error).message}\n`);
+      return EXIT.refused;
+    }
+  }
   const gateScan = { tagged: gateTagged, head };
+  const branchCapJson = branchGate && hasBranchState ? {
+    branch_round_cap: {
+      branch: branchSummary.branch,
+      rounds: branchSummary.rounds,
+      full: branchSummary.full,
+      cap: branchSummary.cap,
+      blocked: !branchGate.allowed,
+      mode: branchGate.mode,
+      reason: branchGate.reason ?? null,
+      head: branchSummary.revision.head,
+      tree: branchSummary.revision.tree,
+      wtree: branchSummary.revision.wtree,
+      dirty: branchSummary.revision.dirty,
+      preserved_evidence: branchSummary.preserved_evidence,
+      unresolved_blockers: branchSummary.unresolved_blockers,
+      unconsumed_starts: branchSummary.unconsumed_starts,
+      lines: branchGate.lines,
+    },
+    review_evidence: branchSummary.evidence,
+  } : {};
   if (has('--json') || jsonOutPath) {
     const { runtimeLines, stepDepth, depthReasons, ...rest } = plan;
     const compacted = compactPlanPaths({ perPath, paths, deleted, stampOnly, drawings: collected.drawings, executables: collected.executables, consumed: collected.consumed, excluded: active?.excluded });
-    const payload = JSON.stringify({ ...rest, review_policy: review, platform_review: platform ? (platform.ok ? platform.review : { none: platform.reason }) : null, readers, targeted: { ...targeted, brief, targeted_patch_id: patch }, step_depth: stepDepth, runtime_lines: runtimeLines, depth_reasons: depthReasons, depth_floor: floor ?? null, gate_scan: gateScan, fix_range: fixRange ?? null, targeted_delta: targetedDeltaOut, registry: { sha: registry.sha, outputs: registry.outputs }, ...compacted, diff_lines: diffLines, base: collected.base, pass, audit_effort: auditEffort, scope, gate_tagged: gateTagged,
+    const payload = JSON.stringify({ ...rest, ...branchCapJson, review_policy: review, platform_review: platform ? (platform.ok ? platform.review : { none: platform.reason }) : null, readers, targeted: { ...targeted, brief, targeted_patch_id: patch }, step_depth: stepDepth, runtime_lines: runtimeLines, depth_reasons: depthReasons, depth_floor: floor ?? null, gate_scan: gateScan, fix_range: fixRange ?? null, targeted_delta: targetedDeltaOut, registry: { sha: registry.sha, outputs: registry.outputs }, ...compacted, diff_lines: diffLines, base: collected.base, pass, audit_effort: auditEffort, scope, gate_tagged: gateTagged,
       ...(exclusion.state === 'head-only' || exclusion.state === 'fallback' ? { review_exclude: exclusion } : active ? { review_exclude: { state: 'active', ...active.record, specs: active.specs, keep: active.keep, excerpt: active.excerpt, kept_files: active.kept, content: active.content, references: active.references, ...(active.vendored ? { vendored_selection: active.vendored } : {}), ...(active.built ? { built_selection: active.built } : {}) } } : {}) }) + '\n';
     if (jsonOutPath) {
       try {
@@ -320,12 +382,14 @@ function main(): number {
   for (const x of routed?.refused ?? []) out.push(`RULED_EDIT_REFUSED: ${x}`);
   if (targetedDeltaOut) out.push(`TARGETED_DELTA: range_base=${targetedDeltaOut.range_base} paths=${targetedDeltaOut.paths.join(',')} classes=${classList(targetedDeltaOut.classes)}`);
   const another = plan.next.step === 'full' || plan.next.step === 'scoped';
-  out.push(reviewPlanLine(plan, pass + (another ? 1 : 0), priorRounds), `NEXT: ${plan.next.step} (${plan.next.reason})`);
-  out.push(`PASS_COUNT: finished=${pass}${another ? ` next_pass=${pass + 1} (after pass ${pass + 1} finishes, plan again with --pass ${pass + 1} --last full)` : ''}`);
+  out.push(reviewPlanLine(plan, pass + (another ? 1 : 0), effectivePriorRounds), `NEXT: ${plan.next.step} (${plan.next.reason})`);
+  if (branchGate?.lines.length) out.push(...branchGate.lines);
+  if (citation) out.push(`CITATION_REVIEW: spent=1 final=2 head=${citation.head} from=${citation.from} finding=${citation.id}`);
+  out.push(`PASS_COUNT: finished=${pass}${another && !citation ? ` next_pass=${pass + 1} (after pass ${pass + 1} finishes, plan again with --pass ${pass + 1} --last full)` : ''}`);
   for (const e of plan.errors) out.push(`DEPTH_ERROR: ${e.code} input=${e.input} detail=${e.detail}; fix: ${e.repair}${e.result ? ` (${e.result})` : ''}`);
   for (const d of plan.dispatches) {
     const key = d.name.split(' ')[0];
-    out.push(`DISPATCH: ${d.role} ${d.name} effort=${d.effort}${d.model ? ` model=${d.model}` : ''}${d.checklists ? ` checklists=${d.checklists.join(',')}` : ''}${d.classes ? ` classes=${d.classes.join(',')}` : ''}${d.reason ? ` reason=${d.reason}` : ''}`, `DIFF_CMD: ${key} ${diffCommand(d)}`);
+    out.push(`DISPATCH: ${d.role} ${d.name} effort=${d.effort}${d.model ? ` model=${d.model}` : ''}${d.checklists ? ` checklists=${d.checklists.join(',')}` : ''}${d.classes ? ` classes=${d.classes.join(',')}` : ''}${d.brief_profile ? ` brief=${d.brief_profile}` : ''}${d.reason ? ` reason=${d.reason}` : ''}`, `DIFF_CMD: ${key} ${diffCommand(d)}`);
     if (!d.exclude.length) out.push(`DIFF_EXCLUDE: ${key} none`);
     const keepCmd = keepCommand({ ...d, keep: d.keep?.filter(k => !d.excerpt?.includes(k)) });
     if (keepCmd) out.push(`DIFF_KEEP: ${key} ${keepCmd}`);

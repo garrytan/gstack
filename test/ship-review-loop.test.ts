@@ -39,7 +39,7 @@ describe('/ship review fix loop (#2391)', () => {
     const review = fs.readFileSync(path.join(ROOT, 'ship/sections/review-army.md'), 'utf-8').replace(/\s+/g, ' ');
     expect(review).toContain('**Fixes applied below the cap:** Insert Step 5');
     expectMentions(content, [['without', 'invocation', 'restarting']], 'content');
-    expectMentions(review, [['do not', 'fourth', 'fixing']], 'review');
+    expectMentions(review, [['do not', 'third', 'fixing']], 'review');
     // The loop re-runs tests AND the review, and only a converged pass continues.
     expectMentions(review, [['before', 'affected', 'pending']], 'review');
     expect(review).toContain('Every repeat starts before the checklist read and captures a fresh REVIEW_START');
@@ -48,6 +48,6 @@ describe('/ship review fix loop (#2391)', () => {
 
   test('the non-convergence stop is a blocker report, not a rerun request', () => {
     const content = fs.readFileSync(path.join(ROOT, 'ship/sections/review-army.md'), 'utf-8');
-    expect(content).toContain('**Third fixing cycle reached (`CYCLES >= 3`):** STOP and report recurring findings');
+    expect(content).toContain('**Two-round cap reached (`CYCLES >= 2` or cumulative rounds `>= 2` with fixes applied or open blocking findings):** STOP and report recurring findings');
   });
 });

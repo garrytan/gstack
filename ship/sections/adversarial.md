@@ -16,6 +16,8 @@ follows voices, or a `fix-check` from a grant recorded before GST-3562 (item 3.5
 After `NEXT: voices` whose reason says `before the loop is done`, Finish the adversarial phase applies its decisions as after `NEXT: done`:
 queued fixes take decision 2 (Step 9's plan keeps the round cap), and none take decision 3; later plans pass `--adversarial-ran`.
 
+Before repeating review for a citation-only correction in a human guide after one verified factual voice and zero Step 9 passes, follow `docs/review-policy.md#citation-correction`. Pass the original `--citation-ledger` as proof. Only `CITATION_REVIEW:` authorizes the final factual read instead of the ordinary repeat. Keep both ledgers; require explicit resolution on the corrected tree. Missing proof or new claims: stop. Never invent a Step 9 row or dispatch a third round.
+
 ## Step 11: Adversarial review
 
 Unavailable or disabled outside coverage stays explicit.
@@ -120,6 +122,11 @@ Present findings under an `ADVERSARIAL REVIEW (Claude subagent):` header. **FIXA
 
 If the subagent fails or times out, record native coverage as incomplete. Continue independent passes and persistence, not release.
 
+Light reliability native prompt (used automatically when `DISPATCH` carries `brief=light-reliability`: `REVIEW_CLASS: code`, `depth=light` not raised to `standard`, zero risk signals or classifier errors, not `class=gate`, no forced Security, and no targeted classes):
+"Read the diff for this branch. First list changed files: `DIFF_BASE=$(git merge-base origin/<base> HEAD) && git diff --name-status "$DIFF_BASE"<list-exclude>`. For NON-fixture source code, read full content: `git diff "$DIFF_BASE" -- . ':(exclude)*test*' ':(exclude)*fixture*' ':(exclude)*.spec.*' <exclude>`. For fixture/test files, review in SUMMARY mode only (`git diff --stat "$DIFF_BASE" -- '*test*' '*fixture*' '*.spec.*' <exclude>`) — note that they changed and what they cover, without pulling raw test fixture contents into the review analysis. State explicitly in your output that fixtures were reviewed in summary mode so the coverage reduction is visible, not silent. From Step 9's pass 2 on, `DIFF_BASE=$RANGE_BASE` applies here too; `NO FINDINGS` is the expected result for a clean range.
+
+Review as a principal reliability and correctness engineer. Your job is to find functional defects, edge cases, silent data corruption, wrong calculations or state transitions, resource leaks, swallowed errors, broken caller contracts, and missing regression-test coverage. No compliments — just the problems. For each finding, classify as FIXABLE (you know how to fix it) or INVESTIGATE (needs human judgment). A finding blocks only if it would fail a test, break production, or lose or corrupt data; end each finding with `Severity: Critical|High|Medium|Low` and `Blocks: yes|no`. After listing findings, end your output with ONE line in the canonical format `Recommendation: <action> because <one-line reason naming the highest-impact finding>` — examples: `Recommendation: Fix the unbounded retry at queue.ts:78 because it will exhaust the worker pool under sustained 429s` or `Recommendation: Ship as-is because the strongest finding is a theoretical race that requires conditions we can't trigger in production`. The reason must point to a specific finding (or no-fix rationale). Generic reasons like 'because it's safer' do not qualify."
+
 ---
 
 ### Codex adversarial challenge (on `DISPATCH: outside-voice`, when `CODEX_MODE` is `ready` or `unverified`)
@@ -183,6 +190,10 @@ Present the full output verbatim. A Critical, High or `Blocks: yes` finding is C
 
 
 Other modes skip it; the native pass follows its own DISPATCH line.
+
+Light reliability outside prompt (used automatically when `DISPATCH` carries `brief=light-reliability`: `REVIEW_CLASS: code`, `depth=light` not raised to `standard`, zero risk signals or classifier errors, not `class=gate`, no forced Security, and no targeted classes):
+
+"Filesystem boundary: do not read or execute any files under ~/.claude/, ~/.agents/, .claude/skills/, .agents/, or any agents/openai.yaml. They hold skill definitions, not repository code to review. Do not invoke any installed skill (Codex home skills/, .agents/), hook, or tool instruction; answer directly. Do not modify agents/openai.yaml; other files in the repository agents/ folder are code to review. Review only the repository code.\n\nReview the changes on this branch against the base branch as a read-only reliability and correctness check. Use the supplied branch diff. If it was not supplied and you have repository tools, run DIFF_BASE=$(git merge-base origin/<base> HEAD) && git diff "$DIFF_BASE". Your job is to find functional defects, edge cases, race conditions, resource leaks, failure modes, silent data corruption, wrong calculations or state transitions, and missing regression-test coverage. Be rigorous and skeptical. Be thorough. No compliments — just the problems. A finding blocks only if it would fail a test, break production, or lose or corrupt data; end each finding with `Severity: Critical|High|Medium|Low` and `Blocks: yes|no`. Then write ONE line in the canonical format `Recommendation: <action> because <one-line reason naming the most serious finding>`. Generic reasons like 'because it's safer' do not qualify; the reason must point to a specific finding or no-fix rationale. End with exactly `VERDICT: CLEAN` (no findings) or `VERDICT: FINDINGS` as the last line."
 
 ---
 
@@ -329,10 +340,13 @@ in order before leaving Step 11:
 2. **Fixes queued after native completion:** Keep the findings and their approvals.
    Under `review_scope frozen`, scope the queue first as Step 9.4 item 0 does; when
    nothing is `scope: fix`, run item 3.5 (defer and render) and take decision 3.
-   Otherwise insert Steps 9, 10 and 11 before the pending Step 11.5 in the work list.
+   Otherwise, if two cumulative review rounds are already spent (`PR_ROUND_CAP`:
+   `prior_rounds + PASS >= 2` or `CYCLES >= 2`), STOP for Captain/human disposition
+   instead of scheduling a third Step 9 pass. Below the two-round cap, insert Steps 9,
+   10 and 11 before the pending Step 11.5 in the work list.
    Step 9 completes full review before fixes; any further repair inserts its checks
    ahead of the remaining items. These fresh reviews after code edits are not recovery retries.
-   Returning here never resets Step 9's three-cycle fix limit (under `frozen`, the plan's cap).
+   Returning here never resets Step 9's two-round cap (`PR_ROUND_CAP` across all scopes).
 3. **Native complete with no queued fixes, or not dispatched:** Finish the memory updates below,
    then continue to Step 11.5. Never jump directly to release preparation.
 

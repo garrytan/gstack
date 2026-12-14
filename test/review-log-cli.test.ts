@@ -331,7 +331,7 @@ describe('gstack-review-log subcommands backwards compatibility', () => {
     const fin1 = runLog([
       '--finish',
       t1,
-      JSON.stringify({ skill: 'review', via: 'ship', status: 'issues_found', issues_found: 1, completed: true, converged: false }),
+      JSON.stringify({ skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'issues_found', issues_found: 1, findings: [{ fingerprint: 'app.ts:1:value', action: 'fixed' }], completed: true, converged: false }),
     ]);
     expect(fin1.code, fin1.err).toBe(0);
     gitIn(repo, 'commit -q -am fix');

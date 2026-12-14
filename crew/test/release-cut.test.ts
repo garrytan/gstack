@@ -20,8 +20,6 @@ import {
 } from '../scripts/release-cut';
 import { changeLine, changeSources, changesIn, type NotesSources } from '../scripts/release-notes';
 import { BENCHMARK, waiverFromTag } from '../lib/release-benchmark';
-import { incidentChecks, incidentCommand, incidentGateCount, incidentSpan, previewIncident, publicationRecord, type Candidate } from '../lib/incident-20261213';
-import { repoIdentity } from '../lib/ship-queue-train-record';
 
 const bases: string[] = [];
 // A cut made a moment ago clears the 72-hour floor at this clock.
@@ -1073,460 +1071,86 @@ function cutFirst(f: ReturnType<typeof fixture>) {
   return moved.at;
 }
 
-describe('release-cut: dated incident', () => {
-  const savedStateRoot = process.env.GSTACK_STATE_ROOT;
-  afterEach(() => {
-    if (savedStateRoot === undefined) delete process.env.GSTACK_STATE_ROOT;
-    else process.env.GSTACK_STATE_ROOT = savedStateRoot;
-  });
-  function incidentFixture() {
+describe('release-cut: retired workflow recovery', () => {
+  function tagged(badNotes = false) {
     const f = fixture();
-    process.env.GSTACK_STATE_ROOT = path.join(f.base, 'state');
-    return f;
-  }
-
-  const published = '2026-12-13T17:47:51Z';
-  const deadline = Date.parse('2026-12-14T17:47:51Z');
-  const policy = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, '../../.gstack/ship-policy.json'), 'utf8'));
-  const names: string[] = policy.changelog_fragments.required_checks;
-  const sources = ['free-tests', 'windows-smoke', 'version-gate', 'quality-gate', 'skill-docs', 'actionlint', 'plain-title'];
-  const ok = (v: unknown) => ({ status: 0, stdout: JSON.stringify(v), stderr: '' });
-  function setup(count = 1, money = false, tagged = false) {
-    const f = incidentFixture();
     cutFirst(f);
-    const baseline = f.shas['1.0.3']!;
-    const commit = (pr: number) => {
-      fs.writeFileSync(path.join(f.seed, 'rider'), String(pr));
-      git(f.seed, 'add', '-A');
-      git(f.seed, 'commit', '-qm', 'change ' + pr);
-      const merge = git(f.seed, 'rev-parse', 'HEAD');
-      return { pr, head: merge, merge };
-    };
-    fs.mkdirSync(path.join(f.seed, '.gstack'));
-    fs.writeFileSync(path.join(f.seed, '.gstack/ship-policy.json'), JSON.stringify(policy));
-    fs.mkdirSync(path.join(f.seed, '.github/workflows'), { recursive: true });
-    fs.writeFileSync(path.join(f.seed, CUT_WORKFLOW), 'incident_20261213:\n');
-    const skipPatch = path.resolve(import.meta.dir, '../../test/fixtures/gate-diff/rh1-skip');
-    if (tagged) git(f.seed, 'apply', skipPatch + '.base.patch');
-    const timing = commit(10);
-    if (tagged) git(f.seed, 'apply', skipPatch + '.patch');
-    if (money) fs.writeFileSync(path.join(f.seed, 'billing.ts'), 'const price_usd = 1;\n');
-    const fixes = Array.from({ length: count }, (_, i) => commit(20 + i));
-    const rider = commit(40);
     const ref = f.release('1.0.4', 'Workflow recovery.');
     f.refresh();
-    const tree = git(f.work, 'rev-parse', ref + '^{tree}');
-    const pin: Candidate = { policy: timing, fixes, stamp: { pr: 50, head: ref, merge: ref }, tree, tag: 'v1.0.4', issuer: 1 };
-    const repo_key = repoIdentity(f.work).key;
-    const noteFile = path.join(f.base, 'note');
-    fs.writeFileSync(noteFile, `gstack-trains:release:${repo_key}:${ref}`);
-    const blob = git(f.seed, 'hash-object', '-w', noteFile);
-    const release = { schema: 1, kind: 'release', repo_key, sha: ref, tree, stable: baseline, branch: 'main', verdict: 'GREEN',
-      updated_at: published, red_cases: [], run: { id: 83 }, nonce: 'fixture' };
-    const add = (value: unknown) => {
-      git(f.seed, 'notes', '--ref=' + NOTES_REF, 'add', '-f', '-m', JSON.stringify(value), blob);
-      git(f.seed, 'push', '-q', 'origin', NOTES_REF);
-    };
-    add(release);
-    const success = { head_sha: ref, status: 'completed', conclusion: 'success' };
-    const checks = [...names, BACKSTOP_CHECK].map((name, i) => ({ ...success, name, id: 100 + i, completed_at: published, app: { slug: 'github-actions', id: 1 }, check_suite: { id: 200 + i } }));
-    const runs = sources.map((file, i) => ({ ...success, path: `.github/workflows/${file}.yml`, id: 300 + i, event: 'pull_request', workflow_id: 400 + i, run_attempt: 1, check_suite_id: 200 + i }));
-    const paid = { ...success, id: 83, path: '.github/workflows/evals.yml', event: 'workflow_dispatch', run_attempt: 1,
-      head_branch: 'main', display_title: 'E2E Evals [eval-bg fixture]', updated_at: published };
-    const weekly = { schema: 1, window: { start: published }, verdict: 'NO_CHANGE', candidate: { sha: ref }, stable: { sha: baseline },
-      models: { sample: { n: 10, d: 0, lo: -1, hi: 1 } } };
-    const ci: CiAtCommit = { check_runs: [...checks], workflow_runs: [...runs] };
-    const gh: Gh = args => {
-      const url = args.at(-1)!;
-      if (args[0] === 'api') {
-        const rest = ciRest(args, ci);
-        if (rest) return rest;
-        const match = /actions\/runs\/(\d+)\/attempts\/1\/jobs/.exec(url);
-        if (match) return ok([{ total_count: 1, jobs: [checks[Number(match[1]) - 300]] }]);
-        if (url.endsWith('/actions/runs/83')) return ok(paid);
-        if (url.endsWith('/releases/tags/v1.0.3')) return ok({ published_at: published, tag_name: 'v1.0.3', draft: false });
-        if (url.endsWith('/releases/tags/v1.0.4') && f.state.released.has('v1.0.4')) return ok({});
-        if (url.includes('/comments?')) return ok([[]]);
-      }
-      if (args[1] === 'list') return ok([{ tagName: 'weekly-2026-w50' }]);
-      if (args[1] === 'download') return ok(weekly);
-      if (args[1] === 'view' && args[2] === 'v1.0.3') return ok({ publishedAt: published });
-      return f.gh(args);
-    };
-    const ctx = { git: f.git, gh, repo: f.repo, root: f.work, trace: '7.1', baseline, previous: 'v1.0.3', published, now: () => deadline - H };
-    const preview = () => previewIncident(ctx, pin, (c, _, p) => {
-      const prChecks = checks.map(row => ({ ...row, head_sha: p.head }));
-      const prRuns = runs.map(row => ({ ...row, head_sha: p.head }));
-      const prGh: Gh = args => {
-        const rest = ciRest(args, { check_runs: prChecks, workflow_runs: prRuns });
-        if (rest) return rest;
-        const job = /actions\/runs\/(\d+)\/attempts\/1\/jobs/.exec(args.at(-1)!);
-        return job ? ok([{ total_count: 1, jobs: [prChecks[Number(job[1]) - 300]] }]) : gh(args);
-      };
-      return { pr: p.pr, checks: incidentChecks({ ...c, gh: prGh }, p.head), land: p.merge };
-    });
-    const args = ['--incident-20261213', 'workflow-recovery', '--ref', ref];
-    const run = (input = args, candidate: Candidate | null = pin) => {
-      const out: string[] = [], err: string[] = [];
-      const exit = incidentCommand(input, ctx, candidate, s => out.push(s), s => err.push(s));
-      return { exit, out: out.join('\n'), err: err.join('\n') };
-    };
-    const snapshot = () => [git(f.origin, 'show-ref'), [...f.state.released]];
-    return { f, ctx, run, args, ref, pin, rider, checks, runs, ci, paid, weekly, release, add, preview, snapshot };
-  }
-
-  const digest = (s: string) => createHash('sha256').update(s).digest('hex');
-  function withRecords(tagged = false) {
-    const x = setup(1, true, tagged);
-    const { f, ctx, pin } = x;
-    pin.ownerDecision = digest('fixture-owner');
-    const repo_key = repoIdentity(f.work).key;
-    const comments = new Map<number, { body: string; id: number; created_at: string; updated_at: string; user: { id: number; type: string } }[]>();
-    const prData = new Map<number, unknown>();
-    const prior = ctx.gh;
-    const pulls = [pin.policy, ...pin.fixes, pin.stamp];
-    const rows = new Map<number, typeof x.checks[number]>();
-    const prCi = new Map<string, CiAtCommit>();
-    ctx.gh = args => {
-      const url = args.at(-1)!;
-      const pull = /\/pulls\/(\d+)$/.exec(url);
-      if (pull) return ok(prData.get(Number(pull[1])));
-      const comment = /issues\/(\d+)\/comments/.exec(url);
-      if (comment) return ok([comments.get(Number(comment[1])) ?? []]);
-      const job = /actions\/runs\/(\d+)\/attempts\/1\/jobs/.exec(url);
-      if (job && rows.has(Number(job[1]))) return ok([{ total_count: 1, jobs: [rows.get(Number(job[1]))] }]);
-      const id = /(?:commits\/|head_sha=)([a-f0-9]{40})/.exec(url)?.[1];
-      return id && prCi.has(id) ? ciRest(args, prCi.get(id)!)! : prior(args);
-    };
-    for (const p of pulls) {
-      const tree = git(f.seed, 'rev-parse', p.merge + '^{tree}');
-      const parent = git(f.seed, 'rev-parse', p.merge + '^1');
-      p.head = git(f.seed, 'commit-tree', tree, '-p', parent, '-m', 'fixture PR ' + p.pr);
-      git(f.seed, 'push', '-q', 'origin', p.head + ':refs/heads/fixture-' + p.pr);
-      const noteFile = path.join(f.base, 'land');
-      fs.writeFileSync(noteFile, `gstack-trains:land:${repo_key}:${p.pr}:${p.head}`);
-      const target = git(f.seed, 'hash-object', '-w', noteFile);
-      const land = { schema: 1, kind: 'land', repo_key, pr: String(p.pr), pin: p.head, base_sha: parent, merge_sha: p.merge, tree, updated_at: published, landed_at: published };
-      git(f.seed, 'notes', '--ref=' + NOTES_REF, 'add', '-m', JSON.stringify(land), target);
-      const repo = { full_name: f.repo };
-      prData.set(p.pr, { merged: true, merged_at: published, body: '', number: p.pr, merge_commit_sha: p.merge,
-        base: { ref: 'main', repo }, head: { ref: p === pin.stamp ? 'release/1.0.4' : 'fixture', sha: p.head, repo } });
-      const checks = x.checks.slice(0, names.length).map(j => ({ ...j, head_sha: p.head, id: j.id + p.pr * 100 }));
-      const runs = x.runs.map((r, i) => {
-        const id = r.id + p.pr * 100;
-        rows.set(id, checks[i]!);
-        return { ...r, head_sha: p.head, id };
-      });
-      prCi.set(p.head, { check_runs: checks, workflow_runs: runs });
-      if (p === pin.stamp) continue;
-      const targeted = p === pin.policy ? { classes: [], status: 'not-required' } : { classes: ['money'], status: 'done', digest: digest('fixture-targeted') };
-      const record = { kind: 'owner-excluded-review-panel-only', ownerDecision: digest('fixture-owner'), repo: f.repo, pr: p.pr, head: p.head, tree,
-        parent, merge: p.merge, mergedTree: tree, ci: incidentChecks(ctx, p.head).all, plan: digest('fixture-plan'), gateTagged: 0,
-        pregate: { verdict: 'requires-remote cleared', uncleared: 0, digest: digest('fixture-pregate') },
-        docs: { status: 'current', digest: digest('fixture-docs') }, targeted, findings: { open: 0, digest: digest('fixture-findings') } };
-      const body = 'Incident-20261213 checks\n' + JSON.stringify(record);
-      p.exclusion = { comment: p.pr, digest: digest(body), classes: p === pin.policy ? [] : ['money'] };
-      comments.set(p.pr, [{ body, id: p.pr, created_at: published, updated_at: published, user: { id: pin.issuer, type: 'Bot' } }]);
-    }
-    git(f.seed, 'push', '-q', 'origin', NOTES_REF);
+    const ctx = { repo: f.repo, git: f.git, gh: f.gh, now: pastFloor };
+    const initial = planRelease({ ...ctx, ref });
+    if (!initial.ok) throw new Error(initial.code);
+    const { tag, notes } = initial.plan;
+    const record = 'Incident-20261213: fixture notes=' + createHash('sha256').update(badNotes ? 'different' : notes).digest('hex');
+    git(f.seed, 'tag', '-a', tag, ref, '-m', record);
+    git(f.seed, 'push', '-q', 'origin', 'refs/tags/' + tag);
     f.refresh();
-    return { ...x, comments, prCi };
+    const move = () => {
+      git(f.origin, 'update-ref', 'refs/heads/stable', ref, f.shas['1.0.3']!);
+      f.refresh();
+    };
+    return { f, ctx, ref, tag, notes, record, move };
   }
 
-  test('one owner-excluded fix, policy and independent stamp verify through the real preview command, never granting publication', () => {
-    const x = withRecords();
-    const before = x.snapshot();
-    const result = x.run();
-    if (result.exit !== 0) throw new Error(result.err);
-    expect(result.out).toContain(`ref=${x.ref} writes=0`);
-    expect(result.out).toContain('INCIDENT_PREVIEW_OK');
-    expect(x.run([...x.args, '--publish-20261213']).err).toContain('latest-unedited-publication-receipt');
-    expect(x.snapshot()).toEqual(before);
-  });
-
-  test('only the single pinned, unedited checks record can replace the panel', () => {
-    const x = withRecords();
-    const before = x.snapshot();
-    const records = x.comments.get(x.pin.policy.pr)!;
-    const original = records[0]!;
-    for (const bad of [{ ...original, user: { id: 2, type: 'Bot' } }, { ...original, updated_at: isoZ(deadline - H) }, { ...original, body: original.body + ' ' }]) {
-      records[0] = bad;
-      expect(x.run().err).toContain('one-unedited-checks-record');
+  test('retired CLI arguments fail before ordinary dispatch even without --dry-run', () => {
+    const f = fixture();
+    const before = git(f.origin, 'show-ref');
+    for (const args of [['--incident-20261213', 'workflow-recovery'], ['--publish-20261213']]) {
+      const r = spawnSync(process.execPath, [...bunIsolationArgs(), '--no-install', 'run', path.resolve(import.meta.dir, '../scripts/release-cut.ts'),
+        '--repo', f.repo, '--ref', f.shas['1.0.3']!, ...args], { cwd: f.work, timeout: 10_000, encoding: 'utf8' });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain('No release was attempted');
+      expect(git(f.origin, 'show-ref')).toBe(before);
     }
-    records[0] = original;
-    records.push({ ...original, body: 'Incident-20261213 checks withdrawn' });
-    expect(x.run().err).toContain('one-unedited-checks-record');
-    records.length = 0;
-    expect(x.run().err).toContain('one-unedited-checks-record');
-    expect(x.snapshot()).toEqual(before);
-  });
-
-  test('an authenticated record still needs the exact head, CI, pregate, docs and resolved findings', () => {
-    const x = withRecords();
-    const before = x.snapshot();
-    const comment = x.comments.get(x.pin.policy.pr)![0]!;
-    const original = JSON.parse(comment.body.split('\n')[1]!);
-    for (const changes of [{ ownerDecision: digest('other') }, { head: x.ref }, { mergedTree: x.pin.tree }, { ci: digest('stale') }, { pregate: { ...original.pregate, uncleared: 1 } },
-      { docs: { ...original.docs, status: 'blocked' } }, { findings: { ...original.findings, open: 1 } }]) {
-      comment.body = 'Incident-20261213 checks\n' + JSON.stringify({ ...original, ...changes });
-      x.pin.policy.exclusion!.digest = digest(comment.body);
-      expect(x.run().exit).toBe(1);
-    }
-    expect(x.snapshot()).toEqual(before);
-  });
-
-  test('omitting money from both the record and pin does not remove a targeted obligation', () => {
-    const x = withRecords();
-    const fix = x.pin.fixes[0]!;
-    const comment = x.comments.get(fix.pr)![0]!;
-    const record = JSON.parse(comment.body.split('\n')[1]!);
-    record.targeted = { classes: [], status: 'not-required' };
-    comment.body = 'Incident-20261213 checks\n' + JSON.stringify(record);
-    fix.exclusion = { comment: comment.id, digest: digest(comment.body), classes: [] };
-    expect(x.run().err).toContain('required-targeted-proof');
-  });
-
-  test('a pinned zero cannot hide a gate edit in the exact fix range', () => {
-    const x = withRecords(true);
-    const before = x.snapshot();
-    const result = x.run();
-    expect(result.exit).toBe(1);
-    expect(result.err).toContain('expected=matching-gate-scan');
-    expect(x.snapshot()).toEqual(before);
-  });
-
-  test('only a complete zero for the selected commit range counts as zero', () => {
-    const f = incidentFixture();
-    const parent = f.shas['1.0.2']!, head = f.shas['1.0.3']!;
-    expect(incidentGateCount(f.work, parent, head, parent)).toBe(0);
-    expect(() => incidentGateCount(f.work, parent, head, parent, path.join(f.base, 'absent-scanner'))).toThrow('complete-gate-scan');
-    expect(() => incidentGateCount(f.work, parent, head, null)).toThrow('known-gate-range');
-    expect(() => incidentGateCount(f.work, parent, head, f.shas['1.0.1']!)).toThrow('complete-gate-scan');
-    const dir = path.join(f.seed, 'test');
-    fs.mkdirSync(dir);
-    for (let i = 0; i < 51; ++i) fs.writeFileSync(path.join(dir, `case-${i}.test.ts`), 'const n = 1;\n');
-    git(f.seed, 'add', '-A');
-    git(f.seed, 'commit', '-qm', 'add files');
-    const from = git(f.seed, 'rev-parse', 'HEAD');
-    git(f.seed, 'rm', '-qr', 'test');
-    git(f.seed, 'commit', '-qm', 'delete files');
-    expect(() => incidentGateCount(f.seed, from, git(f.seed, 'rev-parse', 'HEAD'), from)).toThrow('complete-gate-scan');
-  });
-
-  test('only a successful job from the same workflow and head can replace a cancellation or a jobless failure', () => {
-    const x = setup();
-    const plain = x.checks[6]!;
-    const previous = { ...x.runs[6]!, id: 17, check_suite_id: 27, conclusion: 'cancelled' };
-    const cancel = { ...plain, id: 7, check_suite: { id: 27 }, conclusion: 'cancelled' };
-    x.ci.workflow_runs!.push(previous);
-    x.ci.check_runs.push(cancel, { ...cancel, id: 6, conclusion: 'success' });
-    const check = () => incidentChecks(x.ctx, x.ref);
-    expect(check().proof.at(-1)?.check).toBe(plain.id);
-    previous.workflow_id++;
-    expect(check).toThrow('successful-replacement');
-    previous.workflow_id--;
-    previous.head_sha = x.ctx.baseline;
-    expect(check).toThrow();
-    previous.head_sha = x.ref;
-    x.ci.check_runs = [...x.checks];
-    previous.conclusion = 'failure';
-    expect(check().proof.at(-1)?.check).toBe(plain.id);
-    x.ci.workflow_runs = [previous, ...x.runs.slice(0, 6)];
-    expect(check).toThrow();
-  });
-
-  test('the workflow CLI reaches the missing-pin refusal without a write', () => {
-    const x = setup();
-    const before = x.snapshot();
-    const summary = path.join(x.f.base, 'summary');
-    const r = spawnSync(process.execPath, [...bunIsolationArgs(), '--no-install', 'run', path.resolve(import.meta.dir, '../scripts/release-cut.ts'),
-      '--repo', 'garrytan/gstack', '--summary', summary, ...x.args], {
-      cwd: x.f.work, timeout: 10_000, encoding: 'utf8', env: { ...process.env, GITHUB_RUN_ID: '7', GITHUB_RUN_ATTEMPT: '1',
-        GITHUB_REPOSITORY: 'garrytan/gstack', GITHUB_STEP_SUMMARY: summary, GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main' },
-    });
-    expect(r.status).toBe(1);
-    expect(r.stderr).toContain('INCIDENT_HELD expected=validated-stamp-pin actual=unavailable');
-    expect(x.snapshot()).toEqual(before);
-  });
-
-  for (const n of [1, 2]) test(`preview includes the first ${n} landed fix(es) and every rider without waiting for the rest`, () => {
-    const x = setup(n);
-    const before = x.snapshot();
-    const ordinary = planRelease({ ...x.ctx, ref: x.ref });
-    expect(ordinary).toMatchObject({ ok: false, code: 'REFUSED_FLOOR', plan: { exception: null } });
-    const preview = x.preview();
-    expect(preview.marker).toBe(`INCIDENT_PREVIEW_OK ${preview.digest} ref=${x.ref} writes=0`);
-    expect(preview.digest).toMatch(/^[a-f0-9]{64}$/);
-    expect(preview.evidence.span).toContain(x.rider.merge);
-    expect(preview.evidence.pulls.map(p => p.pr)).toEqual([10, ...x.pin.fixes.map(p => p.pr), 50]);
-    expect(x.preview().digest).toBe(preview.digest);
-    x.paid.run_attempt++;
-    expect(x.preview().digest).not.toBe(preview.digest);
-    expect(() => publicationRecord(x.ctx, x.pin, preview)).toThrow('latest-unedited');
-    const withdrawal = { id: 12, user: { id: 1, type: 'Bot' }, body: 'withdrawn', created_at: published, updated_at: published };
-    const comments = { ...x.ctx, gh: () => ok([[withdrawal]]) };
-    expect(() => publicationRecord(comments, x.pin, preview)).toThrow('separate-version-consent');
-    withdrawal.updated_at = isoZ(deadline - H);
-    expect(() => publicationRecord(comments, x.pin, preview)).toThrow('latest-unedited');
-    expect(x.snapshot()).toEqual(before);
-  });
-
-  test('no fix, missing merge, a later stamp or a previously consumed window never qualify', () => {
-    const x = setup(0);
-    const before = x.snapshot();
-    expect(() => x.preview()).toThrow('policy-plus-verified-fix');
-    expect(() => incidentSpan(x.ctx, { ...x.pin, fixes: [{ ...x.rider, merge: x.ctx.baseline }] })).toThrow('first-parent');
-    expect(x.snapshot()).toEqual(before);
-    const later = x.f.release('1.0.5', 'Later fix.');
-    x.f.refresh();
-    expect(() => incidentSpan(x.ctx, { ...x.pin, fixes: [x.rider], stamp: { ...x.pin.stamp, merge: later } })).toThrow('first-eligible-stamp');
-    git(x.f.seed, 'push', '-q', 'origin', x.ref + ':refs/heads/stable');
-    expect(x.run().err).toContain('INCIDENT_PARTIAL');
-    expect(x.run([...x.args.slice(0, 3), later]).err).toContain('INCIDENT_INVALID');
-  });
-
-  test('a lost tag reply or a release with no tag is not evidence that a fresh write is safe', () => {
-    const x = setup();
-    const { p } = x.preview();
-    x.f.state.released.add(x.pin.tag);
-    expect(x.run().err).toContain('INCIDENT_PARTIAL');
-    x.f.state.released.delete(x.pin.tag);
-    const writes: string[] = [];
-    const lost: Git = args => {
-      const result = x.f.git(args);
-      return args[0] === 'push' ? { ok: false, out: 'no acknowledgment' } : result;
-    };
-    const cut = cutRelease({ ...p, incidentRecord: 'Incident-20261213: fixture' }, { ...x.ctx, git: lost, beforeWrite: step => { writes.push(step); } });
-    expect(cut.ok).toBeFalse();
-    expect(writes).toEqual(['tag']);
-    expect(git(x.f.origin, 'rev-parse', x.pin.tag + '^{}')).toBe(x.ref);
-    const before = x.snapshot();
-    expect(x.run().err).toContain('INCIDENT_PARTIAL');
-    expect(x.snapshot()).toEqual(before);
-  });
-
-  test('mixed, duplicate or malformed selectors, missing production pin, missing PR proof and expired attempts fail closed', () => {
-    const x = setup();
-    const before = x.snapshot();
-    const docs = fs.readFileSync(path.resolve(import.meta.dir, '../docs/release-cut.md'), 'utf8');
-    for (const tail of [['--daily'], ['--benchmark-waiver', 'private'], ['--security', 'private'], ['--regression', 'private'], x.args, ['--ref', x.ref], ['--mixed']]) {
-      const r = x.run([...x.args, ...tail]);
-      expect(r.exit).toBe(1);
-      expect(r.err).toContain('INCIDENT_INVALID');
-      expect(r.err).not.toContain('private');
-    }
-    expect(x.run(['--incident-20261213', 'other', '--ref', x.ref]).err).toContain('INCIDENT_INVALID');
-    expect(x.run([...x.args.slice(0, 3), x.ref.toUpperCase()]).err).toContain('INCIDENT_INVALID');
-    expect(x.run(x.args, null).err).toContain('validated-stamp-pin');
-    expect(x.run([...x.args, '--publish-20261213']).err).toContain('INCIDENT_HELD');
-    x.ctx.now = () => deadline;
-    expect(x.run().err).toContain('outside-window');
-    x.ctx.gh = () => { throw new Error('private'); };
-    expect(x.run().err).toContain('actual=unexpected');
-    x.ctx.gh = () => ({ status: null, stdout: '', stderr: 'private' });
-    for (const r of [x.run([]), x.run(x.args, null), x.run()]) {
-      expect(r.exit).toBe(1);
-      expect(r.err).toMatch(/^INCIDENT_(INVALID|HELD|PARTIAL) expected=\S+ actual=\S+ effects=none retries=0 action=\S+ trace=7.1 crew\/docs\/release-cut.md#incident-/);
-      expect(r.err).not.toContain('private');
-      expect(docs).toContain('### ' + r.err.split('#').at(-1));
-    }
-    expect(x.snapshot()).toEqual(before);
-  });
-
-  test('check identities and latest attempt matter; unrelated pending statuses still hold', () => {
-    const x = setup();
-    const before = x.snapshot();
-    const check = () => incidentChecks(x.ctx, x.ref);
-    expect(check().proof.length).toBe(7);
-    x.ci.statuses = [{ context: 'other', state: 'pending' }];
-    expect(check).toThrow('green-PR-CI');
-    x.ci.statuses = [];
-    x.ci.check_runs = x.checks.slice(1);
-    expect(check).toThrow('free-tests');
-    x.ci.check_runs = [...x.checks];
-    x.ci.workflow_runs!.push({ ...x.runs[0], id: 999 });
-    expect(check).toThrow('current-workflow');
-    x.ci.workflow_runs!.pop();
-    x.runs[0]!.run_attempt++;
-    expect(check).toThrow();
-    x.runs[0]!.run_attempt--;
-    x.checks.at(-1)!.conclusion = 'neutral';
-    expect(x.run().err).toContain('INCIDENT_HELD');
-    expect(() => x.preview()).toThrow();
-    expect(x.snapshot()).toEqual(before);
-  });
-
-  test('only the current cut job is set aside, never unrelated running work, red holds, missing paid proof or a benchmark hold', () => {
-    const x = setup();
-    const before = x.snapshot();
-    x.ci.workflow_runs!.push({ path: CUT_WORKFLOW, id: 96, status: 'in_progress' });
-    x.ci.check_runs.push({ id: 97, name: 'Cut the release', status: 'in_progress', conclusion: null });
-    x.f.state.api = { 'repos/o/r/actions/runs/96/jobs?filter=all&per_page=100': [{ jobs: [{ id: 97 }] }] };
-    expect(x.preview().marker).toStartWith('INCIDENT_PREVIEW_OK');
-    x.ci.check_runs.push({ id: 98, name: 'unrelated', status: 'in_progress', conclusion: null });
-    expect(() => x.preview()).toThrow('REFUSED_FLOOR');
-    x.ci.check_runs.pop();
-    x.paid.head_sha = x.rider.merge;
-    expect(() => x.preview()).toThrow('matching-paid-run');
-    x.paid.head_sha = x.ref;
-    x.weekly.verdict = 'HOLD';
-    x.weekly.models.sample.hi = -0.1;
-    expect(() => x.preview()).toThrow('clear-benchmark');
-    x.weekly.verdict = 'INCOMPLETE';
-    x.weekly.models.sample.hi = 1;
-    expect(() => x.preview()).toThrow('clear-benchmark');
-    expect(x.snapshot()).toEqual(before);
-    x.add({ ...x.release, verdict: 'RED' });
-    expect(() => x.preview()).toThrow('REFUSED_FLOOR');
-    x.add({ kind: 'freeze', cleared_at: null });
-    expect(() => x.preview()).toThrow('REFUSED_FLOOR');
   });
 
   for (const rolledBack of [false, true]) test(`tag only after ${rolledBack ? 'rollback' : 'expiry before stable push'} is never retried, even as an ordinary cut`, () => {
-    const x = setup();
-    const { p } = x.preview();
-    const incidentRecord = 'Incident-20261213: fixture notes=' + createHash('sha256').update(p.notes).digest('hex');
-    let now = deadline - 1;
-    const result = cutRelease({ ...p, incidentRecord }, { ...x.ctx, now: () => now, beforeWrite: step => {
-      if (step === 'stable') now = deadline;
-    } });
-    expect(result.ok).toBeFalse();
-    expect(result.lines.at(-1)).toContain('expired');
+    const { f, ref, ctx, move } = tagged();
     if (rolledBack) {
-      git(x.f.origin, 'update-ref', 'refs/heads/stable', x.ref, x.ctx.baseline);
-      git(x.f.origin, 'update-ref', 'refs/heads/stable', x.ctx.baseline, x.ref);
+      move();
+      git(f.origin, 'update-ref', 'refs/heads/stable', f.shas['1.0.3']!, ref);
+      f.refresh();
     }
-    x.f.refresh();
-    const before = x.snapshot();
-    expect(x.run().err).toContain('INCIDENT_PARTIAL');
-    expect(planRelease({ ...x.ctx, ref: x.ref, now: () => deadline + 100 * H })).toMatchObject({ ok: false, code: 'REFUSED' });
-    expect(x.snapshot()).toEqual(before);
+    const before = git(f.origin, 'show-ref');
+    expect(planRelease({ ...ctx, ref })).toMatchObject({ ok: false, code: 'REFUSED', message: expect.stringContaining('INCIDENT_PARTIAL') });
+    expect(git(f.origin, 'show-ref')).toBe(before);
   });
 
   test('lost stable acknowledgment stops writes; ordinary finish after expiry preserves the evidence and does not move stable twice', () => {
-    const x = setup();
-    const { p } = x.preview();
-    const incidentRecord = 'Incident-20261213: fixture notes=' + createHash('sha256').update(p.notes).digest('hex');
-    const writes: string[] = [];
-    const lost: Git = args => {
-      const result = x.f.git(args);
-      if (args[0] === 'push' && args[1]!.startsWith('--force-with-lease')) return { ok: false, out: 'no acknowledgment' };
-      return result;
-    };
-    const cut = cutRelease({ ...p, incidentRecord }, { ...x.ctx, git: lost, beforeWrite: step => { writes.push(step); } });
-    expect(cut.ok).toBeFalse();
-    expect(writes).toEqual(['tag', 'stable']);
-    x.f.refresh();
-    const before = x.snapshot();
-    expect(x.run().err).toContain('INCIDENT_PARTIAL');
-    const finish = planRelease({ ...x.ctx, now: () => deadline + H });
+    const { f, ctx, tag, notes, record, move } = tagged();
+    move();
+    const before = git(f.origin, 'show-ref');
+    const finish = planRelease(ctx);
     if (!finish.ok) throw new Error(finish.code);
     expect(finish.plan.stableAt).toBeTrue();
-    expect(finish.plan.notes).toContain(incidentRecord);
-    expect(cutRelease(finish.plan, { ...x.ctx, notesDir: x.f.base }).ok).toBeTrue();
-    expect(x.snapshot()[0]).toEqual(before[0]);
-    expect(x.f.state.released.has(x.pin.tag)).toBeTrue();
-    expect(x.run().err).toContain('INCIDENT_PARTIAL');
+    expect(finish.plan.notes).toBe(notes + '\n\n' + record + '\n');
+    const writes: string[] = [];
+    const tracked: Git = args => {
+      if (args[0] === 'push' || args[0] === 'tag') writes.push(args[0]);
+      return f.git(args);
+    };
+    expect(cutRelease(finish.plan, { ...ctx, git: tracked, notesDir: f.base }).ok).toBeTrue();
+    expect(writes).toEqual([]);
+    expect(git(f.origin, 'show-ref')).toBe(before);
+    expect(f.state.released.has(tag)).toBeTrue();
+    expect(planRelease(ctx)).toMatchObject({ ok: false, code: 'NOTHING_NEW' });
+  });
+
+  test('historical recovery refuses changed notes, uncertain release state or a rollback after planning', () => {
+    const bad = tagged(true);
+    bad.move();
+    expect(planRelease(bad.ctx)).toMatchObject({ ok: false, code: 'REFUSED', message: expect.stringContaining('release notes differ') });
+    const { f, ctx, tag, ref, move } = tagged();
+    move();
+    const finish = planRelease(ctx);
+    if (!finish.ok) throw new Error(finish.code);
+    const unknown: Gh = args => args[0] === 'api' ? { status: 1, stdout: '', stderr: 'HTTP 503' } : f.gh(args);
+    expect(cutRelease(finish.plan, { ...ctx, gh: unknown, notesDir: f.base }).ok).toBeFalse();
+    git(f.origin, 'update-ref', 'refs/heads/stable', f.shas['1.0.3']!, ref);
+    const before = git(f.origin, 'show-ref');
+    expect(cutRelease(finish.plan, { ...ctx, notesDir: f.base }).ok).toBeFalse();
+    expect(f.state.released.has(tag)).toBeFalse();
+    expect(git(f.origin, 'show-ref')).toBe(before);
   });
 });
 

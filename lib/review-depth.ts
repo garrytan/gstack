@@ -13,7 +13,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ResultCodeName } from './result-codes';
 import { matchesAny } from './ship-policy';
-import { decodeCharRefs, DOC_SECRET_LINE, matchRisk, RESULTS_TREE, RISK_CLASSES, RISK_RULES, SECRET_PATH, secretPath, SVG_PATH, svgActive, TOKEN_PATH, type RiskClass } from './review-risk';
+import { decodeCharRefs, DOC_SECRET_LINE, isLightReliabilityScope, matchRisk, RESULTS_TREE, RISK_CLASSES, RISK_RULES, SECRET_PATH, secretPath, SVG_PATH, svgActive, TOKEN_PATH, type RiskClass } from './review-risk';
+export { isLightReliabilityScope };
 
 export type DiffClass = 'docs' | 'tests' | 'code' | 'gate';
 export type PathClass = 'docs' | 'tests' | 'code';
@@ -32,8 +33,10 @@ export const RED_TEAM_LINES = 200;
 export const LARGE_DIFF_LINES = 100;
 /** The largest fix range, in runtime lines, whose full pass 2 after a blocking fix keeps the readers the retired scoped pass ran (GSTA-152 D6, GST-3562 part 3). */
 export const SCOPED_RANGE_LINES = 150;
-/** The checklists the batched specialist always reads on code and gate class, whatever the depth or scope (GSTA-167 part 2). */
-export const LIGHT_FIXED: readonly Specialist[] = ['testing', 'security'];
+/** The checklists the batched specialist always reads on zero-risk light code diffs (reliability/correctness split). */
+export const LIGHT_FIXED: readonly Specialist[] = ['testing'];
+/** The checklists the batched specialist always reads on standard, full, gate, or risk-bearing code diffs. */
+export const FULL_FIXED: readonly Specialist[] = ['testing', 'security'];
 /** The checklists the batched specialist adds when scope asks; maintainability, performance and simplification are read only when forced. */
 export const BATCH_SCOPED: readonly Specialist[] = ['data-migration', 'api-contract', 'design', 'state-machines'];
 /**
@@ -172,7 +175,7 @@ export function svgDrawing(text: string): boolean {
 
 /** A hash of the constants and patterns that decide a depth, not of this file's bytes: a comment edit keeps it, a threshold edit changes it. */
 export const DEPTH_RULES = createHash('sha256').update(JSON.stringify({
-  RISK_RULES, SMALL_DIFF_LINES, RED_TEAM_LINES, LARGE_DIFF_LINES, FULL_PASS_CAP, LIGHT_FIXED, BATCH_SCOPED, SCOPED_RANGE_LINES, ROLE_EFFORT, SVG_ELEMENTS: [...SVG_ELEMENTS],
+  RISK_RULES, SMALL_DIFF_LINES, RED_TEAM_LINES, LARGE_DIFF_LINES, FULL_PASS_CAP, LIGHT_FIXED, FULL_FIXED, BATCH_SCOPED, SCOPED_RANGE_LINES, ROLE_EFFORT, SVG_ELEMENTS: [...SVG_ELEMENTS],
   patterns: Object.entries({ BINARY_DATA_PATH: [BINARY_DATA_PATH], DATA_ROWS: [DATA_ROWS], PREREG_PATH: [PREREG_PATH], GATE_PATH, AGENT_PROSE, TEST_PATH, RELEASE_METADATA, DOC_PATH: [DOC_PATH], DATA_PATH: [DATA_PATH], DATA_CONFIG, SVG_MARKUP: [SVG_MARKUP], SVG_REFUSED, SVG_HREF: [SVG_HREF], SVG_STYLE_OPEN: [SVG_STYLE_OPEN], SVG_STYLE_CLOSE: [SVG_STYLE_CLOSE], SVG_STYLE_TAG: [SVG_STYLE_TAG], SVG_TAG_NAME: [SVG_TAG_NAME], SVG_ATTR: [SVG_ATTR], SVG_CSS_REF: [SVG_CSS_REF], SVG_CSS_REFUSED: [SVG_CSS_REFUSED] }).map(([k, v]) => [k, v.map(r => `/${r.source}/${r.flags}`)]),
 })).digest('hex').slice(0, 16);
 
@@ -545,8 +548,9 @@ export interface PlanInput extends ClassInput {
 }
 /** How much review a repo runs (lib/ship-policy-review.ts) plus HEAD and the platform review found at it (lib/review-platform.ts). */
 export interface ReviewShape { panel: 'off' | 'risk' | 'all'; readerModel: string; platform: 'off' | 'on'; head: string; platformReview: { id: string; head: string; reviewer: string } | null }
+export type BriefProfile = 'light-reliability';
 /** One reviewer. `exclude` holds git pathspec argv items the reviewer's diff leaves out; `checklists` names what the batched specialist reads. */
-export interface Dispatch { role: Role; name: string; effort: Effort; exclude: string[]; checklists?: string[]; reason?: string; keep?: string[]; model?: string; classes?: string[] }
+export interface Dispatch { role: Role; name: string; effort: Effort; exclude: string[]; checklists?: string[]; reason?: string; keep?: string[]; model?: string; classes?: string[]; brief_profile?: BriefProfile }
 /** lean: R65's one reviewer; panel: today's panel (review.panel); platform: the platform review at HEAD stands in for every reader. */
 export type ReviewMode = 'lean' | 'panel' | 'platform';
 export interface ReviewPlan extends DepthResult {
@@ -591,13 +595,13 @@ export function specialistsFor(cls: DiffClass, i: PlanInput, skipped: string[] =
 
 /**
  * The checklists the one batched specialist reads (the lean ensemble, GSTA-167 part 2): the class sets the base (none for docs,
- * testing for tests, LIGHT_FIXED for code and gate), BATCH_SCOPED joins when scope asks and hit-rate gating allows (gate class
- * ignores gating), and a forced checklist always joins.
+ * testing for tests, LIGHT_FIXED for zero-risk light code diffs, FULL_FIXED for standard/full/gate/risk code diffs),
+ * BATCH_SCOPED joins when scope asks and hit-rate gating allows (gate class ignores gating), and a forced checklist always joins.
  */
-export function batchChecklists(cls: DiffClass, i: PlanInput, skipped: string[] = []): Specialist[] {
+export function batchChecklists(cls: DiffClass, i: PlanInput, skipped: string[] = [], opts?: { lightReliability?: boolean }): Specialist[] {
   const forced = forcedBy(i);
   const codeLike = cls === 'code' || cls === 'gate';
-  const base: readonly Specialist[] = codeLike ? LIGHT_FIXED : cls === 'tests' ? ['testing'] : [];
+  const base: readonly Specialist[] = codeLike ? (opts?.lightReliability ? LIGHT_FIXED : FULL_FIXED) : cls === 'tests' ? ['testing'] : [];
   if (cls === 'docs') skipped.push('specialists (docs class)');
   if (cls === 'tests') skipped.push('specialists except testing (tests class)');
   const extra = SPECIALISTS.filter(n => {
@@ -607,7 +611,7 @@ export function batchChecklists(cls: DiffClass, i: PlanInput, skipped: string[] 
     if (cls !== 'gate' && (i.gated ?? []).includes(n)) { skipped.push(`${n} (gated by hit rate)`); return false; }
     return true;
   });
-  const dropped = SPECIALISTS.filter(n => codeLike && !BATCH_SCOPED.includes(n) && !base.includes(n) && !extra.includes(n));
+  const dropped = SPECIALISTS.filter(n => codeLike && !BATCH_SCOPED.includes(n) && !base.includes(n) && !extra.includes(n) && !(opts?.lightReliability && n === 'security'));
   if (dropped.length) skipped.push(`${dropped.join(', ')} (lean ensemble: read only when forced)`);
   return [...base, ...extra];
 }
@@ -657,20 +661,23 @@ export function planReviewAt(i: PlanInput, table: (h: History, depth: Depth) => 
   const specialist: Effort = i.tiers === false ? 'host' : ROLE_EFFORT.specialist;
   if (next.step === 'full' && stepDepth === 'light') {
     const forced = forcedBy(i);
+    const lightRel = isLightReliabilityScope({ reviewClass: cls, depth: depth.depth, stepDepth, risk: c.risk, errors: c.errors }) && !forced('security') && !i.targeted?.classes.length;
+    const profile = lightRel ? { brief_profile: 'light-reliability' as const } : {};
     if (runtimeLines > 0) {
-      add('specialist', 'batched', ROLE_EFFORT['red-team'], docsAndOutputs, { checklists: [...batchChecklists('code', i, skipped), 'red-team'] });
-      skipped.push('red-team (light depth: the batched specialist carries the Red Team prompt)');
-      if (firstVoices) add('adversarial-native', 'adversarial', 'full', [], { reason: LIGHT_ADVERSARIAL_REASON });
+      const trailing = lightRel ? 'reliability' : 'red-team';
+      add('specialist', 'batched', ROLE_EFFORT['red-team'], docsAndOutputs, { checklists: [...batchChecklists('code', i, skipped, { lightReliability: lightRel }), trailing], ...profile });
+      skipped.push(lightRel ? 'red-team (light depth, zero risk signals: the batched specialist carries the reliability checklist)' : 'red-team (light depth: the batched specialist carries the Red Team prompt)');
+      if (firstVoices) add('adversarial-native', 'adversarial', 'full', [], { reason: LIGHT_ADVERSARIAL_REASON, ...profile });
     } else {
-      for (const n of SPECIALISTS.filter(forced)) add('specialist', n, specialist);
+      for (const n of SPECIALISTS.filter(forced)) add('specialist', n, specialist, [], lightRel && n !== 'security' ? profile : {});
       if (cls === 'docs' || dispatches.length) skipped.push('specialists, red-team and adversarial-native (light depth, runtime 0)');
       else {
-        add('specialist', 'batched', specialist, cls === 'tests' ? docsAndOutputs : [], { checklists: batchChecklists(cls, i, skipped) });
+        add('specialist', 'batched', specialist, cls === 'tests' ? docsAndOutputs : [], { checklists: batchChecklists(cls, i, skipped, { lightReliability: lightRel }), ...profile });
         skipped.push(`red-team and adversarial-native (light depth, runtime 0: one batched reader reads the ${cls} diff, R51)`);
       }
     }
-    if (h.fullPasses === 0 && i.numbers.publishes) add('outside-voice', 'outside-voice', 'host');
-    else if (numbersChanged) add('outside-voice', 'outside-voice (numbers changed)', 'host');
+    if (h.fullPasses === 0 && i.numbers.publishes) add('outside-voice', 'outside-voice', 'host', [], profile);
+    else if (numbersChanged) add('outside-voice', 'outside-voice (numbers changed)', 'host', [], profile);
     else skipped.push(`outside-voice (${cls} class, no numeric claims)`);
   } else if (next.step === 'full') {
     const full = stepDepth === 'full';
@@ -762,25 +769,28 @@ function leanPlan(i: PlanInput, c: ClassResult, depth: DepthResult, next: NextSt
     return plan({ step: 'platform', reason: `review.platform on: the platform review ${pr.id} read HEAD ${pr.head.slice(0, 12)}, so /ship runs no reader (Step 11.5 binds the planned skip)` }, 'platform');
   }
   if (sh.platform === 'on' && next.step === 'full' && !risky) skipped.push(`platform depth (${depth.runtimeLines > 0 ? 'runtime code' : i.numbers.publishes ? 'the diff publishes numbers' : !platformFit ? 'a results, prereg, eval or checker path' : pr ? `the platform review read ${pr.head.slice(0, 12)}, not HEAD` : 'no platform review at HEAD'}: the light read runs)`);
+  const forced = forcedBy(i);
+  const lightRel = !risky && isLightReliabilityScope({ reviewClass: c.class, depth: depth.depth, stepDepth: depth.depth, risk: c.risk, errors: c.errors }) && !forced('security') && !i.targeted?.classes.length;
+  const profile = lightRel ? { brief_profile: 'light-reliability' as const } : {};
   const classes = i.targeted?.classes.length && !i.targeted.ran ? { classes: [...i.targeted.classes] } : {};
   const docsAndOutputs = i.paths.filter(p => !i.excluded?.has(p) && ((pathClass(i, p) === 'docs' && !(i.numbers.publishes && DOC_PATH.test(p))) || isOutput(i, p))).map(excludeSpec);
   const reader = () => risky
     ? add('adversarial-native', 'merged', 'full', [], { checklists: [...batchChecklists('gate', i, skipped), 'red-team'], model: sh.readerModel, ...classes })
-    : add('adversarial-native', 'single', 'full', docsAndOutputs, { checklists: [...batchChecklists('code', i, skipped), 'red-team'], model: sh.readerModel, ...classes });
+    : add('adversarial-native', 'single', 'full', docsAndOutputs, { checklists: [...batchChecklists('code', i, skipped, { lightReliability: lightRel }), lightRel ? 'reliability' : 'red-team'], model: sh.readerModel, ...classes, ...profile });
   if (next.step === 'full' && (risky || depth.runtimeLines > 0)) {
     reader();
-    if (i.history.fullPasses > 0 && i.numbers.publishes && i.reviewedNumbers !== undefined && i.reviewedNumbers !== i.numbers.fingerprint) add('outside-voice', 'outside-voice (numbers changed)', 'host');
+    if (i.history.fullPasses > 0 && i.numbers.publishes && i.reviewedNumbers !== undefined && i.reviewedNumbers !== i.numbers.fingerprint) add('outside-voice', 'outside-voice (numbers changed)', 'host', [], profile);
     skipped.push(`specialists, red-team and outside-voice as their own readers (R65: the one ${risky ? 'risk-class' : 'light'} reader carries them)`);
   } else if (next.step === 'full') {
     const effort: Effort = i.tiers === false ? 'host' : ROLE_EFFORT.specialist;
-    for (const n of SPECIALISTS.filter(forcedBy(i))) add('specialist', n, effort);
-    if (depth.class !== 'docs' && !dispatches.length) add('specialist', 'batched', effort, depth.class === 'tests' ? docsAndOutputs : [], { checklists: batchChecklists(depth.class, i, skipped) });
-    if (i.numbers.publishes) add('outside-voice', 'outside-voice', 'host');
+    for (const n of SPECIALISTS.filter(forced)) add('specialist', n, effort, [], lightRel && n !== 'security' ? profile : {});
+    if (depth.class !== 'docs' && !dispatches.length) add('specialist', 'batched', effort, depth.class === 'tests' ? docsAndOutputs : [], { checklists: batchChecklists(depth.class, i, skipped, { lightReliability: lightRel }), ...profile });
+    if (i.numbers.publishes) add('outside-voice', 'outside-voice', 'host', [], profile);
     else skipped.push(`outside-voice (${depth.class} class, no numeric claims)`);
   } else if (next.step === 'voices') reader();
   else if (next.step === 'fix-check') {
     add('fix-check', 'fix-check', 'full');
-    if (i.numbers.publishes && i.reviewedNumbers !== undefined && i.reviewedNumbers !== i.numbers.fingerprint) add('outside-voice', 'outside-voice (numbers changed)', 'host');
+    if (i.numbers.publishes && i.reviewedNumbers !== undefined && i.reviewedNumbers !== i.numbers.fingerprint) add('outside-voice', 'outside-voice (numbers changed)', 'host', [], profile);
   }
   if (next.keepReader && !dispatches.some(d => d.effort === 'full' && d.exclude.length === (x?.specs.length ?? 0))) add('red-team', 'red-team', 'full');
   if ((next.step === 'fix-check' || (next.keepReader && !dispatches.some(d => d.classes?.length))) && i.targeted?.classes.length) {

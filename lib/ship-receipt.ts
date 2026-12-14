@@ -20,6 +20,8 @@ import { rerunMarker } from './run-evidence';
 import { stampFileKind, versionStampOnly } from './pregate/stamp-only';
 import { stampOnlyLine, type BranchSide } from './stamp-only';
 import { outsideVoiceProblem } from './outside-voice-record';
+import { receiptReviewProblem } from './review-eligibility';
+import { productPatchAgainstBase, productRules } from './ship-receipt-patch';
 import { validateRunManifest, verifyReceiptManifestBinding, type RunManifest } from './run-manifest';
 
 export const RECEIPT_FENCE = 'gstack-ship-receipt';
@@ -75,6 +77,8 @@ export function orderReceipt(input: Partial<ShipReceipt> & { docs?: unknown; run
 export function validateReceipt(receipt: unknown): ValidationError[] {
   const errors: ValidationError[] = [];
   checkSchema(receipt, ARTIFACT_SCHEMAS['ship-receipt'], '', errors, 'ship-receipt');
+  const issue = receipt && typeof receipt === 'object' ? receiptReviewProblem(receipt) : undefined;
+  if (issue) errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop', message: issue });
   const voice = receipt && typeof receipt === 'object' ? (receipt as Record<string, unknown>).outside_voice : undefined;
   const problem = voice === undefined || errors.some(e => e.path.includes('outside_voice')) ? undefined : outsideVoiceProblem(voice);
   if (problem) errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.outside_voice', message: problem });
@@ -115,7 +119,13 @@ export function extractReceipt(body: string): { found: boolean; receipt?: ShipRe
   if (!m) return { found: false, errors: [] };
   try {
     const parsed = JSON.parse(m[1]!);
-    return { found: true, receipt: parsed, raw: m[1], errors: validateReceipt(parsed) };
+    const errors = validateReceipt(parsed);
+    for (const prior of receiptRuns(body)) {
+      if (prior.status !== 'voided' && prior.mark !== 'abandoned' && prior.review_loop?.unrecorded) {
+        errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop', message: `REVIEW_UNRECORDED_BLOCKERS: earlier run has unrecorded=${prior.review_loop.unrecorded}` });
+      }
+    }
+    return { found: true, receipt: parsed, raw: m[1], errors };
   } catch (e: any) {
     return { found: true, raw: m[1], errors: [{ code: 'RECEIPT_INVALID', path: 'ship-receipt', message: `block is not JSON: ${e.message}` }] };
   }
@@ -142,7 +152,7 @@ export type ReceiptBinding =
  * landed reviewed only its own change, and the carry rewrites `base` once the
  * parent has landed (GST-2153).
  */
-export function bindReceipt(body: string, pr: string | undefined, accepted: readonly string[], opts: { conditional?: boolean; base?: string } = {}): ReceiptBinding {
+export function bindReceipt(body: string, pr: string | undefined, accepted: readonly string[], opts: { conditional?: boolean; base?: string; root?: string } = {}): ReceiptBinding {
   const subject = pr === undefined ? "the receipt's" : `PR #${pr}'s`;
   const ex = extractReceipt(body);
   if (!ex.found) return { ok: false, code: 'QUEUE_RECEIPT_MISSING', message: `${subject} body carries no ship receipt`, line: 'SHIP_RECEIPT: none in the PR body' };
@@ -152,6 +162,9 @@ export function bindReceipt(body: string, pr: string | undefined, accepted: read
   }
   const r = ex.receipt;
   const line = receiptSummaryLine(r);
+  const legacyPatch = (root: string, baseName: string, baseRef: string, commit: string) => productPatchAgainstBase(root, productRules(root, baseName, []), baseRef, commit);
+  const issue = opts.root && receiptReviewProblem(r, opts.root, opts.base, legacyPatch);
+  if (issue) return { ok: false, code: 'QUEUE_RECEIPT_STALE', message: issue, line };
   const head = accepted.find(h => h === r.head || (r.head.length >= 12 && h.startsWith(r.head)));
   if (!head) {
     const want = accepted.map(h => h.slice(0, 12)).join(' or ');
@@ -181,11 +194,18 @@ export const RUNS_RE = /```gstack-receipt-runs[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]
  * carries), `carry` for any other hop. status: a /ship run that
  * started and wrote no receipt yet (`started`, its counters so far) or ended on an infrastructure failure (`voided`).
  */
-export type ReceiptRun = Pick<ShipReceipt, 'head' | 'version' | 'gstack_version' | 'run' | 'review_loop'> & { depth?: string; carried_from?: string; carry_kind?: 'carry' | 'recheck'; status?: 'started' | 'voided'; mark?: 'stop' | 'grant' | 'abandoned'; tree?: string; grant?: string; by?: string; reason?: string; at?: string };
+export type ReceiptRun = Pick<ShipReceipt, 'head' | 'version' | 'gstack_version' | 'run' | 'review_loop'> & { depth?: string; carried_from?: string; carry_kind?: 'carry' | 'recheck'; status?: 'started' | 'voided'; mark?: 'stop' | 'grant' | 'abandoned' | 'prior'; tree?: string; grant?: string; by?: string; reason?: string; at?: string; covered_runs?: string[] };
 /** The runs block keeps the newest RECEIPT_RUNS_KEPT run entries and every stop, grant or abandoned marker (lib/pr-review-history.ts), in order. */
 export function keptRuns(runs: readonly ReceiptRun[]): ReceiptRun[] {
   const keep = new Set(runs.filter(r => !r.mark).slice(-RECEIPT_RUNS_KEPT));
-  return runs.filter(r => r.mark || keep.has(r)).map(r => typeof r.run === 'string' && r.run !== runId(r.run) ? { ...r, run: runId(r.run) } : r);
+  return runs.filter(r => r.mark || keep.has(r)).map(r => {
+    const nextRun = typeof r.run === 'string' && r.run !== runId(r.run) ? runId(r.run) : r.run;
+    const nextCov = Array.isArray(r.covered_runs) ? r.covered_runs.map(c => (typeof c === 'string' ? runId(c) : '')).filter(Boolean) : undefined;
+    if (nextRun !== r.run || (nextCov && JSON.stringify(nextCov) !== JSON.stringify(r.covered_runs))) {
+      return { ...r, ...(nextRun !== undefined ? { run: nextRun } : {}), ...(nextCov ? { covered_runs: nextCov } : {}) };
+    }
+    return r;
+  });
 }
 export function receiptRuns(body: string): ReceiptRun[] {
   const m = RUNS_RE.exec(receiptSource(body));
@@ -631,6 +651,16 @@ export function parseReviewLoop(value: unknown): ReviewLoopReceipt | undefined {
   const passes = n('passes'); const blocking = n('blocking_found'); const deferred = n('deferred');
   if (passes === undefined || blocking === undefined || deferred === undefined) return undefined;
   const out: ReviewLoopReceipt = { passes, blocking_found: blocking, deferred };
+  if (v.mode === 'legacy-unique-proof' || v.mode === 'strict') out.mode = v.mode;
+  if (v.mode === 'legacy-unique-proof' && v.proof && typeof v.proof === 'object' && !Array.isArray(v.proof)) {
+    const p = v.proof as Record<string, unknown>;
+    if (['run', 'head', 'tree', 'merge_base', 'since', 'pass', 'digest'].every(k => typeof p[k] === 'string')) {
+      out.proof = {
+        run: p.run as string, head: p.head as string, tree: p.tree as string,
+        merge_base: p.merge_base as string, since: p.since as string, pass: p.pass as string, digest: p.digest as string,
+      };
+    }
+  }
   if (n('noted') !== undefined) out.noted = n('noted');
   if (n('fixed') !== undefined) out.fixed = n('fixed');
   if (typeof v.scope === 'string') out.scope = v.scope.slice(0, 20);

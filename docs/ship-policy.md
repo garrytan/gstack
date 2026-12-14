@@ -1416,7 +1416,7 @@ same. It is advisory and nothing refuses on it. Other diffs record no
 unchanged.
 
 **`docs`.** Step 14.5's outcome, from `gstack-ship-receipt write --docs
-<json|@file>`: `{ status: updated | current | blocked, scope, exception? }`,
+<json|@file>`: `{ status: updated | current | blocked, scope, exception? }` (broad Step 14.5 sweeps are capped at 1 completed pass and at most 2 failed/stopped attempts per PR/branch across invocations via persistent repo+branch state keyed stably across detached-HEAD commits, auto-recorded by `gstack-docs-candidate result` / `attempt` and enforced fail-closed by `snapshot` / `broad-cap` with `DOCS_BROAD_AUDIT_CAP_REACHED`; follow-up fixes use bounded direct verification via `snapshot --verify-of` on exact files rejecting directory roots and preserving prior freshness coverage, capped at 2 verify passes per branch, with `verify-prompt` and `result --verify`, GST-6852),
 where `scope` names the docs roots the audit covered and `exception` is
 `{ accepted_by, date, via, reason }`, the owner's acceptance of a risk the
 audit could not clear. A `blocked` status with no exception is
@@ -1460,6 +1460,47 @@ skips a test raises the diff to gate class), when `--head` is not the
 checked-out HEAD, when the receipt records `gstack_version` without
 `review_depth`, or when an owner exception no longer stands, each as
 [`RECEIPT_CARRY_REFUSED`](../crew/docs/troubleshooting.md#receipt-carry-refused).
+
+**`review_loop` stage tracking and write refusals.** When `gstack-review-scope
+summary` reads dispatch ledgers, `review_loop` also carries decoupled stage
+fields: `review_complete` (`true` only when at least one mandatory stage
+exists, the working tree is clean, every mandatory stage binds to `review_tree`
+or carries cleanly across a proven `behavior=0` pure base merge and/or Step 14.5
+plain-docs-only update via `checkStageTreeCarry` in
+[`lib/review-stage-carry.ts`](../lib/review-stage-carry.ts),
+and collected findings are cleanly judged per `judgeOk` in
+[`lib/review-stages.ts`](../lib/review-stages.ts)), `review_tree`
+(`<HEAD^{tree} SHA> <checkout realpath>` from `checkoutTree()`),
+`bound_stages`, `incomplete_stages`, and `stale_stages`. When
+`review_complete` is `false`, the `REVIEW_LOOP:` line appends
+`review_complete=no incomplete=<n> stale=<n>` (bound-but-unjudged runs emit
+`review_complete=no incomplete=0 stale=0`). In
+[`bin/gstack-ship-receipt`](../bin/gstack-ship-receipt) `write`, refusals
+follow a fixed order: (1) on `--review-loop`, any truthy `blocked` (such as a
+`{ kind: ... }` block record) refuses first with `RECEIPT_INVALID` regardless
+of `incomplete_stages`/`stale_stages`, and a bare `review_complete: false`
+with neither non-empty stage list also refuses with `RECEIPT_INVALID`;
+(2) after open-blocker checks, explicit `--review-stages <json|@file>`,
+`--review-ledger <file>`, and `--review-manifest <file>` inputs validate
+clean-tree binding (exact tree, or proven `behavior=0` pure base merge and/or
+Step 14.5 plain-docs-only carry via `checkStageTreeCarry`) through
+[`lib/review-stages-validate.ts`](../lib/review-stages-validate.ts) and
+[`lib/review-stage-carry.ts`](../lib/review-stage-carry.ts)
+(`STAGE_RESUME_STALE_TREE` on dirty, uncarried mismatched, or stale trees;
+`RECEIPT_REVIEW_INCOMPLETE` on incomplete stages, `!review_complete`
+including unjudged findings, or a pass ledger lacking both a sibling
+`pass-manifest.json` and `--review-manifest`); (3) on `--review-loop`,
+non-empty `stale_stages` refuses with
+[`STAGE_RESUME_STALE_TREE`](../crew/docs/troubleshooting.md#stage-resume-stale-tree)
+before `incomplete_stages`, and otherwise non-empty `incomplete_stages` refuses
+with [`RECEIPT_REVIEW_INCOMPLETE`](../crew/docs/troubleshooting.md#receipt-review-incomplete);
+(4) when `--review-loop` sets `review_complete: true` or includes
+`review_tree`, a dirty working tree, a missing `review_tree`, or a
+`<HEAD^{tree} SHA> <checkout realpath>` mismatch (unless cleanly carried
+across a proven `behavior=0` pure base merge and/or Step 14.5 plain-docs-only
+update via `checkStageTreeCarry`) refuses with
+[`STAGE_RESUME_STALE_TREE`](../crew/docs/troubleshooting.md#stage-resume-stale-tree)
+([review-policy.md#what-the-receipt-records](review-policy.md#what-the-receipt-records)).
 
 **`no_stop`.** The routine stops the run recorded and went on past, from
 `write --no-stop <json|@file>`: an array of `{ class, reason, evidence }`, with
@@ -2018,14 +2059,28 @@ construction:
    finding has a [gate disposition](#gate-dispositions) (`gstack-approvals gate`,
    since `rule` never closes a gate finding). Under crew policy
    ([captain.md](../crew/docs/captain.md#roles)), the lane's Captain decides whether
-   to park or rerun and may record a ruled note directly only where the repository's
-   or crew's policy delegates that ruling; shipping past a genuine blocking finding
-   is otherwise a cited owner approval relayed in the owner's words with
-   `--owner-ref` (and a gate finding always requires the owner's words via
-   `gstack-approvals gate`).
-   A fix applied in the last allowed round gets one read-only full review of the
-   final head with no fix round (GST-3562 A); a fix after it stops for a
-   [ruled edit](#ruled-edits) or another read-only full review. There are no
+   to park or ship with explicit disposition (never a third automated round) and
+   may record a ruled note directly only where the repository's or crew's policy
+   delegates that ruling; shipping past a genuine blocking finding is otherwise
+   a cited owner approval relayed in the owner's words with `--owner-ref` (and
+   a gate finding always requires the owner's words via `gstack-approvals gate`).
+   Once two review rounds (full, scoped, official `voices_only`, or PR-history
+   rounds) are recorded in the branch round ledger or PR history, the branch
+   dispatch gate refuses any third automated full review round (`PR_ROUND_CAP`)
+   across pre-PR and retry/resume runs. A clean round 2—or a properly normalized
+   notes-only round 2 that `gstack-review-log` records as `status: 'clean'` with
+   valid exact-revision evidence—ships normally without a ruling (if a third
+   dispatch is attempted and refused on a head whose round-2 row remained
+   non-`clean` `issues_found`, such as a blocking deferral or a note missing
+   `blocking: false`, `buildExactEvidence` requires `status === 'clean'`, so
+   receipt `write`/`verify` and `queue ready` block until disposition); an edit after the cap
+   stops for Captain/human disposition via a [ruled edit](#ruled-edits) or
+   parking, and unresolved cap-stop blockers emit `REVIEW_CAP_STOP:` on stderr
+   in `gstack-review-scope summary` (exit 0) and fail closed at
+   `gstack-ship-receipt write` (`RECEIPT_BLOCKER_OPEN`), `gstack-ship-receipt
+   verify` (`RECEIPT_BLOCKER_OPEN` on legacy receipts without `run_manifest`;
+   `RECEIPT_INVALID` with `review_loop:` on manifest-bearing receipts), and
+   `gstack-ship-queue ready` (`CAP_STOP` / `QUEUE_NOT_READY`). There are no
    fix-check or round grants (GST-3562 part 4).
 
 <a id="what-ends-a-run"></a>
@@ -2165,10 +2220,11 @@ An own edit, a conflict resolution, an edit inside a merge, base context moved
 beside the branch's hunks or an uncommitted change reads `STALE` and says which.
 
 <a id="ruled-edits"></a>
-**Ruled edits after the final review (GST-3775).** An edit after the read-only
-final review stops finish (`behavior, tests or build inputs changed since review`),
-and `gstack-review-plan --post-review` then stops for the owner: ship the edit as
-a ruled note, or keep it and run /gstack-ship again for one more read-only full review.
+**Ruled edits after the final review (GST-3775).** An edit after the final
+capped review stops finish (`behavior, tests or build inputs changed since review`),
+and `gstack-review-plan --post-review` then stops with `PR_ROUND_CAP` for
+Captain/owner disposition: ship the edit as a ruled note or park the branch (the
+branch dispatch gate refuses a third automated full review).
 The owner's "ship it with the note" is a ruling per changed path (a deleted path
 and both paths of a rename included), with `edit:<path>` as the finding and the stop
 head as the head; the stop line prints the changed paths and the head:
@@ -2212,7 +2268,9 @@ edit. The stop line lists only the PR's own edits and deletions since the final
 review, never a path only a base merge moved. One ruling never covers another path,
 and a path edited again after its ruling stops finish again, even when a later commit
 restores the ruled bytes. A path with whitespace cannot be ruled, so a change there
-keeps the fix and runs /gstack-ship again.
+keeps the fix and runs /gstack-ship again while below the two-round cap (once
+two rounds are already recorded, the branch dispatch gate stops with
+`PR_ROUND_CAP` and the branch must park or take human disposition).
 A ruled path the documentation audit hashed also stays fresh at stage 3
 (`DOCS: fresh … ruled=<n>`, GBRA-108); an unruled doc edit still needs the
 stage 3 recovery finish's stop names. The ruling is an ordinary
@@ -2407,7 +2465,9 @@ reason, time, approval id and the preflight's label and test count),
 rows for this invocation and its dispatch ledgers, and writes the counters the ship receipt carries
 (`gstack-ship-receipt write … --review-loop @<file>`): `review_loop: { passes,
 blocking_found, deferred, noted, fixed, scope }`, plus `fix_checks`, `dispatches`,
-`est_input_tokens`, `unrecorded` and `ledgers_read` when the run recorded them, printed on the receipt summary
+`est_input_tokens`, `unrecorded`, `ledgers_read`, and decoupled stage fields
+(`review_complete`, `review_tree`, `bound_stages`, `incomplete_stages`,
+`stale_stages`) when the run recorded them, printed on the receipt summary
 line as `passes=<n> blocking_found=<k> deferred=<m>`, so a scorecard can track
 passes per PR.
 
@@ -2417,10 +2477,13 @@ The floor and the pass structure are stated once, in
 `review_scope: diff-plus-blocking` is the documented fallback for a repository
 where deferred findings pile up: the same passes and range as `frozen`, but a
 blocking finding in code the PR did not change is `scope: fix` in this PR
-instead of `defer`, and the loop stops at Step 9.4's third fixing cycle
-(`CYCLES >= 3`): only `frozen` runs the review plan's two-round cap. `review_scope: all` is the opt-back to the earlier loop:
-every finding is `scope: fix` on every pass, reviewers read the whole diff each
-time, and only the three-cycle fix cap stops the loop. `show-effective` prints the choice as a `ship: review_scope …`
+instead of `defer`. `review_scope: all` is the opt-back to the earlier scope:
+every finding is `scope: fix` on every pass and reviewers read the whole diff
+each time. Across all `review_scope` values (`frozen`, `diff-plus-blocking`,
+and `all`), the durable branch dispatch gate (`lib/branch-review-rounds.ts`)
+still enforces the hard two-round cap before dispatch (`PR_ROUND_CAP`);
+`review_scope` governs finding deferral, diff range, and Step 9.4's fixing
+scope within those two rounds (Step 9.4 and Step 11 both stop at two cumulative rounds across every scope). `show-effective` prints the choice as a `ship: review_scope …`
 line, and the codes a refusal ends with are
 [`REVIEW_SCOPE_INPUT`](../crew/docs/troubleshooting.md#review-scope-input),
 [`REVIEW_SCOPE_RANGE`](../crew/docs/troubleshooting.md#review-scope-range) and
@@ -2533,9 +2596,10 @@ that doesn't carry each of those lines word for word.
 STOP tells the lane to plan the inserted Step 9 with `gstack-review-plan
 --post-review` (plus `--pass` and `--last` as the loop left
 them). Edits after the review bound plan as a fix to a gate-class path, never
-as a note. Below the round cap that's a full pass on the range. At the cap it
-gets one read-only full review of the whole PR diff (GST-3562 A), never `done`;
-any other edit after review costs the next round.
+as a note. Below the round cap that's a full pass on the range. At the cap the branch
+dispatch gate refuses a third full review (`PR_ROUND_CAP`), never `done`, and
+escalates for Captain/owner disposition; any other edit after review below the
+cap costs the next round.
 
 <a id="fix-check-chain"></a><a id="fix-check-docs-bridge"></a>**Chained fix-checks** (GST-1627) and
 their docs bridge were removed with fix-checks and their grants in GST-3562 part 4.
@@ -2773,8 +2837,8 @@ A `RECEIPT_CARRY_PRODUCT_CHANGED` on linear history against the reviewed base
 whose range-diff, plus the diff of the changed product paths, is at most 400
 lines and 64 KB, with no binary path and a receipt that
 records its review depth, also prints `RECHECK: advisory … packet=<file>`: one reader may read
-that packet for advice, but it never rebinds the receipt, so the head runs /gstack-ship and its plan
-reviews HEAD in full ([scoped re-check](../crew/docs/troubleshooting.md#receipt-carry-recheck), J1; advice
+that packet for advice, but it never rebinds the receipt, so the head runs /gstack-ship: while below the two-round cap its plan
+reviews HEAD in full, and once two rounds are recorded the branch dispatch gate stops with `PR_ROUND_CAP` for Captain/owner disposition ([scoped re-check](../crew/docs/troubleshooting.md#receipt-carry-recheck), J1; advice
 only since GST-2673, [rounds per pull request](review-policy.md#rounds-per-pull-request)).
 
 **Changed and context paths together (GST-1561).** When the base also moved
@@ -2795,8 +2859,8 @@ with the base is a changed path, not a context path (GST-2706). The base took
 stays byte-identical, so the PR now removes `83`, a line no review read. A head
 counts as the reviewed one only when the PR's own added and removed lines are
 both byte-identical ([rounds per pull request](review-policy.md#rounds-per-pull-request)),
-so carry refuses with `RECEIPT_CARRY_PRODUCT_CHANGED` and the head runs /gstack-ship,
-whose plan reviews it in full (`lib/ship-patch.ts` `comparePath`). GST-1561 had
+so carry refuses with `RECEIPT_CARRY_PRODUCT_CHANGED` and the head runs /gstack-ship:
+while below the two-round cap its plan reviews it in full (`lib/ship-patch.ts` `comparePath`), and once two rounds are recorded the branch dispatch gate stops with `PR_ROUND_CAP` for Captain/owner disposition. GST-1561 had
 sent it to the one scoped reader instead. A [mechanical retake](#mechanical-retake)
 does not apply here, since the branch retook nothing.
 

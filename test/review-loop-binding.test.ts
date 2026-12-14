@@ -192,7 +192,7 @@ describe('pass-scoped ledger_id validation and legacy collision handling', () =>
 
       // Valid pass-qualified ledger_ids (plus omitted and null) succeed and consume the token.
       const accepted = bindReview({
-        skill: 'review', via: 'ship', pass: 3, completed: true, converged: true, status: 'clean',
+        skill: 'review', via: 'ship', pass: 3, review_scope: 'frozen', completed: true, converged: true, status: 'clean',
         findings: [
           { fingerprint: 'src/a.ts:10:cat', severity: 'INFORMATIONAL', blocking: false, action: 'noted', ledger_id: 'p1/specialist-batched#1' },
           { fingerprint: 'src/b.ts:20:cat', severity: 'INFORMATIONAL', blocking: false, action: 'noted', ledger_id: 'p2/specialist/security#1' },

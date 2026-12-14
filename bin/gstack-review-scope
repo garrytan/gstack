@@ -24,13 +24,18 @@ import { StringDecoder } from 'node:string_decoder';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { resultLineWithDocs } from '../lib/result-codes';
 import { runScriptSync } from '../lib/script-invocation';
+import { evaluateReviewRun } from '../lib/review-eligibility';
 import { isUnavailable, loadPolicyFromBase, policyUnavailableLine, resolveBaseBranch } from '../lib/ship-policy';
 import {
   deferredRecord, intersectHunks, ledgerPass, parseFixTrailers, parseHunks, renderDeferredSection, reviewLoopLine, rowTime, scopeFindings, scopeLine, summarizeReviewLoop,
   FIX_CHECK_SKILL, REVIEW_SCOPE_POLICIES, type DeferredRecord, type ReviewScopePolicy, type ScopeFinding, type ScopedFinding,
 } from '../lib/review-scope';
+import { citationClearance } from '../lib/review-citation';
 import { ledgerBlockers, type LedgerBlocker } from '../lib/review-ledger';
+import { checkStageTreeCarry } from '../lib/review-stage-carry';
+import { evaluateRunStages, formatStageStatusLines } from '../lib/review-stages';
 import { parsePassQualifiedLedgerId } from '../lib/review-ledger-id';
+import { unresolvedCapStopAt } from '../lib/branch-review-rounds';
 
 const HELP = `gstack-review-scope — finding scope for /ship's review loop (docs/ship-policy.md#review-scope)
 
@@ -43,7 +48,7 @@ const HELP = `gstack-review-scope — finding scope for /ship's review loop (doc
   render --deferred <file> [--findings <classified.json>]
                                       the PR-body sections: ## Deferred findings (references, never closing keywords)
                                       and ## Review notes (scope=note findings)
-  summary --since <iso> (--run <dir> | --ledger <f>... | --no-ledger) [--out <file>]
+  summary --since <iso> (--run <dir> | --ledger <f>... | --no-ledger) [--out <file>] [--base <branch> --legacy-unique-proof]
                                       the invocation's passes from this branch's review log: REVIEW_LOOP: passes=…
                                       blocking_found=… deferred=… noted=… (the ship receipt's --review-loop input);
                                       blocking_found also counts every CRITICAL the dispatch ledgers collected or judged
@@ -220,6 +225,49 @@ function cmdSummary(rest: string[], json: boolean): number {
   const trailers = log.stdout.split('\x1e').flatMap(rec => { const [sha, values] = rec.trim().split('\0'); return sha && values ? parseFixTrailers(sha, values.split('\x1f').map(v => v.trim()).filter(Boolean)) : []; });
   const ledgerPasses = files.map(f => ledgerPass(f, keyOf(f)));
   const summary = summarizeReviewLoop(rows, since, ledgers, ledgerPasses, trailers);
+  const scopeRoot = git(['rev-parse', '--show-toplevel'], process.cwd()).out.trim();
+  const scopeHead = scopeRoot ? git(['rev-parse', 'HEAD'], scopeRoot).out.trim() : '';
+  const capStop = scopeRoot && scopeHead ? unresolvedCapStopAt(scopeRoot, process.env, { head: scopeHead }) : { blocked: false as const };
+  if (capStop.blocked) {
+    process.stderr.write(`REVIEW_CAP_STOP: ${capStop.reason}\n`);
+    if (capStop.blockers.length) {
+      const existing = new Set((summary.open ?? []).map((b: any) => (typeof b === 'string' ? b : b?.fingerprint ?? b?.id)));
+      const mergedOpen = [...(summary.open ?? [])];
+      for (const id of capStop.blockers) if (!existing.has(id)) mergedOpen.push({ id, fingerprint: id });
+      summary.open = mergedOpen;
+      summary.blocking_found = Math.max(summary.blocking_found, mergedOpen.length);
+    }
+  }
+  const reviewedTree = flag(rest, '--reviewed-tree');
+  if (reviewedTree !== undefined && !/^[0-9a-f]{40,64}$/.test(reviewedTree)) return refuse('summary', 'REVIEW_SCOPE_INPUT', '--reviewed-tree needs a 40-64 hex tree sha');
+  const runStages = files.length ? evaluateRunStages({
+    ledgers: files,
+    workdir: process.cwd(),
+    ...(reviewedTree
+      ? { currentTree: `${reviewedTree} ${fs.realpathSync(process.cwd())}`, workdirClean: true }
+      : { base: flag(rest, '--base'), carryCheck: checkStageTreeCarry }),
+  }) : null;
+  if (runStages) {
+    summary.review_complete = runStages.review_complete;
+    summary.review_tree = runStages.tree;
+    summary.bound_stages = runStages.bound.map(s => s.reader);
+    if (runStages.incomplete.length) {
+      summary.incomplete_stages = runStages.incomplete.map(s => ({
+        reader: s.reader, lane: s.lane, reason: s.reason ?? 'incomplete', owner: s.owner ?? 'lane', action: s.action ?? '',
+      }));
+    }
+    if (runStages.stale.length) {
+      summary.stale_stages = runStages.stale.map(s => ({
+        reader: s.reader, lane: s.lane, recorded_tree: s.tree, current_tree: runStages.tree, reason: s.reason ?? 'tree_changed',
+      }));
+    }
+    if (runStages.review_complete && runStages.carried) {
+      process.stderr.write(`STAGE_TREE_CARRIED: recorded_tree=${runStages.carried.from_tree.slice(0, 12)} current_tree=${(runStages.tree ?? '').slice(0, 12)} mode=${runStages.carried.mode}\n`);
+    }
+    if (!runStages.review_complete) {
+      for (const l of formatStageStatusLines(runStages)) process.stderr.write(l + '\n');
+    }
+  }
   for (const u of summary.unbound ?? []) process.stderr.write(`REVIEW_SCOPE_UNBOUND: ${u}\n`);
   // HARN-109: readers that ran with no row of this run behind them leave gstack-review-read at NO_REVIEWS, so a stop, a grant or finish cannot bind them.
   const sinceMs = Date.parse(since);
@@ -232,13 +280,41 @@ function cmdSummary(rest: string[], json: boolean): number {
   const unlogged = [...unloggedPasses, ...(fixCheckLedgers.length > fixCheckRows.size ? fixCheckLedgers : [])];
   if (unlogged.length) process.stderr.write(`REVIEW_ROWS_MISSING: ${unloggedPasses.length ? 'readers ran' : 'a fix-check reader ran'} (ledger ${unlogged.map(p => p.name).join(', ')}) with no ${!logged.length ? 'review-log' : unloggedPasses.length ? 'review' : 'review-fix-check'} row from this run since ${since}: Step 9.4's persistence never ran for ${unlogged.length === 1 ? 'it' : 'them'}, so a stop, a fix-check grant or finish cannot bind ${unlogged.length === 1 ? 'it' : 'them'}; log each pass and fix-check with gstack-review-log --start/--finish, and never hand-run a reader\n`);
   for (const v of summary.voided ?? []) process.stderr.write(`REVIEW_SCOPE_VOIDED: ${v}\n`);
+  let citationVerified = false;
+  if (summary.passes === 0 && files.length === 2 && !summary.fix_checks) {
+    const final = files.find(file => path.basename(path.dirname(file)) === 'p2-voices');
+    if (final) {
+      try {
+        const root = git(['rev-parse', '--show-toplevel'], process.cwd()).out.trim();
+        citationClearance(root, final, summary, git(['rev-parse', 'HEAD'], root).out.trim(), { files });
+        citationVerified = true;
+        summary.rounds = 2;
+      } catch (e) { return refuse('summary', 'REVIEW_SCOPE_LEDGER', (e as Error).message); }
+    }
+  }
+  const carriedFromTree = runStages?.review_complete && runStages.carried?.pass_from_tree ? runStages.carried.pass_from_tree.split(' ')[0] : undefined;
+  const eligibility = evaluateReviewRun({
+    summary, rows: logged, files, run, since, base: resolveBaseBranch(process.cwd(), flag(rest, '--base')),
+    unlogged: unlogged.map(p => p.name ?? ''), blockers: ledgers.flat().length, allowLegacy: rest.includes('--legacy-unique-proof'),
+    reviewedTree, citationVerified, carriedFromTree,
+  });
   const line = reviewLoopLine(summary);
   // A /ship invocation always runs Step 9 once, or, answering a stop with a fix-check grant, only that fix-check (GST-2968); no row at all means the wrong --since or a review log written elsewhere, never a loop to record.
-  if (summary.passes === 0 && !summary.fix_checks) return refuse('summary', 'REVIEW_SCOPE_INPUT', `no review-log row of this branch is a via:ship review at or after ${since}; check REVIEW_SINCE (${line})`);
+  if (summary.passes === 0 && !summary.fix_checks && !citationVerified) return refuse('summary', 'REVIEW_SCOPE_INPUT', `REVIEW_SUBSTANTIVE_MISSING: no review-log row of this branch is a via:ship review at or after ${since}; check REVIEW_SINCE (${line})`);
   process.stderr.write(line + '\n');
+  const result = eligibility.refusal
+    ? { ...summary, refusal: eligibility.refusal }
+    : eligibility.mode === 'legacy-unique-proof'
+      ? { ...summary, mode: eligibility.mode, proof: eligibility.proof }
+      : summary;
   const out = flag(rest, '--out');
-  if (out) fs.writeFileSync(out, JSON.stringify(summary) + '\n');
-  process.stdout.write(json ? JSON.stringify(summary) + '\n' : line + '\n');
+  if (out) fs.writeFileSync(out, JSON.stringify(result) + '\n');
+  process.stdout.write(json ? JSON.stringify(result) + '\n' : line + '\n');
+  if (eligibility.refusal) {
+    process.stderr.write(`${eligibility.refusal}: review evidence does not clear shipping\n`);
+    return EXIT.refused;
+  }
+  process.stderr.write(`REVIEW_ELIGIBILITY: mode=${eligibility.mode}\n`);
   return EXIT.ok;
 }
 

@@ -50,7 +50,14 @@ function branchWith(rows: object[]): FixtureRepo {
   return repo;
 }
 const summary = (repo: FixtureRepo, ...args: string[]) => runBin(repo, 'gstack-review-scope', ['summary', '--since', SINCE, '--json', ...args]);
-const loop = (r: { status: number | null; out: string; err: string }) => { expect(r.err).not.toContain('(REVIEW_SCOPE_'); expect(r.status).toBe(EXIT.ok); return JSON.parse(r.out); };
+const loop = (r: { status: number | null; out: string; err: string }) => {
+  expect(r.err).not.toContain('(REVIEW_SCOPE_');
+  const result = JSON.parse(r.out);
+  const reason = result.unrecorded ? 'REVIEW_UNRECORDED_BLOCKERS' : r.err.includes('REVIEW_ROWS_MISSING') ? 'REVIEW_EVIDENCE_AMBIGUOUS' : undefined;
+  expect(r.status, r.err).toBe(reason ? EXIT.refused : EXIT.ok);
+  if (reason) expect(result.refusal).toContain(reason);
+  return result;
+};
 
 const CLEAN = 'NO FINDINGS';
 const OUTSIDE_CLEAN = 'No issues found in the diff.\nRecommendation: ship because no finding reaches the floor';

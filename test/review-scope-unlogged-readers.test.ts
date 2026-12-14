@@ -67,7 +67,7 @@ describe('summary warns when a run\'s readers ran but it logged no rows (HARN-10
     ledger(path.join(run, 'p1'), 'security');
     ledger(path.join(run, 'fc'), 'fix-check');
     const r = summary(repo, run);
-    expect(r.status).toBe(EXIT.ok);
+    expect(r.status).toBe(EXIT.refused);
     expect(r.err).toContain('REVIEW_ROWS_MISSING:');
     expect(r.err).toContain('fc');
   });

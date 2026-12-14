@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import { asMainBeforeGst3562 } from './helpers/gst3562-replay';
 import { asMainBeforeGst4140 } from './helpers/gst4140-replay';
 import { asMainBeforeHarn92 } from './helpers/harn92-replay';
+import { asMainBeforeLightSplit } from './helpers/light-reliability-replay';
 
 const ROOT = path.join(import.meta.dir, '..');
 const none = scanNumbers({});
@@ -212,6 +213,7 @@ describe('GST-967 dispatch-superset no-loss check', () => {
     const gst3562: Record<string, number> = {};
     const gst4140: Record<string, number> = {};
     const harn92: Record<string, number> = {};
+    const lightSplit: Record<string, number> = {};
     for (const [name, f] of Object.entries(fixtures)) for (const fullPasses of [0, 1, 2]) for (const last of ['none', 'full', 'fix-check'] as const) for (let bits = 0; bits < 16; bits++) for (const adversarialRan of [false, true]) {
       const history = { fullPasses, last, fixedBlocking: !!(bits & 1), fixedBelow: !!(bits & 2), blockingOpen: !!(bits & 4), touchedGate: !!(bits & 8) };
       const input = { ...f, numbers: none, history, adversarialRan } as PlanInput;
@@ -221,8 +223,10 @@ describe('GST-967 dispatch-superset no-loss check', () => {
       if (kind) gst3562[kind] = (gst3562[kind] ?? 0) + 1;
       const { plan: main0408128, kind: added } = asMainBeforeGst4140(input, branch);
       if (added) gst4140[`${name}:${added}`] = (gst4140[`${name}:${added}`] ?? 0) + 1;
-      const { plan: p, changed } = asMainBeforeGst3187(input, main0408128);
+      const { plan: preLight, changed } = asMainBeforeGst3187(input, main0408128);
       if (changed) gst3187[`${name}:${changed}`] = (gst3187[`${name}:${changed}`] ?? 0) + 1;
+      const { plan: p, split } = asMainBeforeLightSplit(input, preLight);
+      if (split) lightSplit[name] = (lightSplit[name] ?? 0) + 1;
       let { step, reason } = p.next;
       const back = asMainBeforeR51(p);
       if (back.added) r51++;
@@ -241,6 +245,8 @@ describe('GST-967 dispatch-superset no-loss check', () => {
     expect(gst3562).toEqual(GST3562_967_CASES);
     expect(gst4140).toEqual(GST4140_967_CASES);
     expect(harn92).toEqual({ gate: 6 });
+    expect(Object.keys(lightSplit)).toEqual(['light']);
+    expect(lightSplit.light).toBeGreaterThan(0);
     expect(sha(sectionTexts(ROOT))).toBe(MAIN_SECTIONS);
   });
 });
@@ -261,7 +267,7 @@ describe('GST-972 follow-up: review-exclude and default-base are gate paths; har
     const paths = ['test/helpers/e2e-gate.ts', 'scripts/harness-pins/test/helpers/e2e-gate.ts.json'];
     const p = planReview(base({ paths, scope: { SCOPE_TESTS: 'true' }, diffLines: 20, consumed: [] }));
     expect([p.class, roles(p)]).toEqual(['code', ['specialist:batched:full', 'adversarial-native:adversarial:full']]);
-    expect(batch(p)).toEqual(expect.arrayContaining(['testing', 'security']));
+    expect(batch(p)).toEqual(expect.arrayContaining(['testing', 'reliability']));
   });
 });
 
@@ -309,7 +315,8 @@ describe('GST-972 follow-up no-loss check', () => {
         if (kind) gst3562[`${pick}:${kind}`] = (gst3562[`${pick}:${kind}`] ?? 0) + 1;
         const { plan: main0408128, kind: added } = asMainBeforeGst4140(input, branch);
         if (added) gst4140[`${pick}:${added}`] = (gst4140[`${pick}:${added}`] ?? 0) + 1;
-        const p = pick ? asMainBeforeGst3187(input, main0408128).plan : main0408128;
+        const preLight = pick ? asMainBeforeGst3187(input, main0408128).plan : main0408128;
+        const p = asMainBeforeLightSplit(input, preLight).plan;
         rows.push({ name, fullPasses, last, bits, adversarialRan, class: p.class, depth: p.depth, step: p.next.step, dispatches: (pick ? asMainBeforeR51(p).dispatches : p.dispatches).map(d => ({ role: d.role, name: d.name, effort: d.effort, checklists: d.checklists ?? [] })) });
       }
       return rows;
@@ -370,14 +377,14 @@ describe('GST-2547: a tests-only diff gets one reader (R51)', () => {
   });
   test('code with no runtime lines (registered outputs only) gets one batched reader on the code checklists over the whole diff', () => {
     const p = planReview(base({ paths: ['src/gen.ts'], perPath: [{ path: 'src/gen.ts', lines: 30, binary: false }], registry: { sha: 'a', outputs: ['src/gen.ts'] } }));
-    expect([p.class, p.runtimeLines, p.dispatches]).toEqual(['code', 0, [{ role: 'specialist', name: 'batched', effort: 'medium', exclude: [], checklists: ['testing', 'security'] }]]);
+    expect([p.class, p.runtimeLines, p.dispatches]).toEqual(['code', 0, [{ role: 'specialist', name: 'batched', effort: 'medium', exclude: [], checklists: ['testing'], brief_profile: 'light-reliability' }]]);
   });
-  test('controls: the docs, code, gate and security plans are main\'s', () => {
+  test('controls: the docs, code, gate and security plans are main\'s (with zero-risk light code on reliability)', () => {
     const plan = (o: Partial<PlanInput>) => { const p = planReview(base(o)); return [p.class, p.depth, p.dispatches.map(d => `${d.role}:${d.name}:${d.effort}${d.checklists ? `[${d.checklists.join(',')}]` : ''}`)]; };
     expect(plan({ paths: ['docs/howto.md'], scope: {}, gateTagged: null })).toEqual(['docs', 'light', []]);
     expect(plan({ paths: ['docs/howto.md'], scope: {}, gateTagged: null, shape: off })).toEqual(['docs', 'light', []]);
-    expect(plan({})).toEqual(['code', 'light', ['specialist:batched:full[testing,security,red-team]', 'adversarial-native:adversarial:full']]);
-    expect(plan({ shape: off })).toEqual(['code', 'light', ['adversarial-native:single:full[testing,security,red-team]']]);
+    expect(plan({})).toEqual(['code', 'light', ['specialist:batched:full[testing,reliability]', 'adversarial-native:adversarial:full']]);
+    expect(plan({ shape: off })).toEqual(['code', 'light', ['adversarial-native:single:full[testing,reliability]']]);
     const panel = ['specialist:batched:medium[testing,security]', 'red-team:red-team:full', 'adversarial-native:adversarial:full', 'outside-voice:outside-voice:host'];
     expect(plan({ gateTagged: 1, targeted: { classes: ['gate'] } })).toEqual(['gate', 'full', [...panel, 'targeted:targeted:full']]);
     expect(plan({ gateTagged: 1, shape: off })).toEqual(['gate', 'full', ['adversarial-native:merged:full[testing,security,red-team]']]);
@@ -572,12 +579,12 @@ describe('review depth: the matrix', () => {
     const p = planReview(mixed({ perPath: per({ 'test/a.test.ts': 300, 'docs/a.md': 40 }), diffLines: 340 }));
     expect([p.depth, p.runtimeLines, p.dispatches]).toEqual(['light', 0, [{ role: 'specialist', name: 'batched', effort: 'medium', exclude: [':(exclude)docs/a.md'], checklists: ['testing'] }]]);
   });
-  test('runtime 1-50 is light plus one batched specialist: the fixed set, scope picks and the Red Team in one context', () => {
+  test('runtime 1-50 zero-risk code is light plus one batched reliability specialist and reliability native pass', () => {
     const p = planReview(mixed({ perPath: per({ 'src/app.ts': 48, 'test/a.test.ts': 190, 'docs/a.md': 9 }), diffLines: 247 }));
     expect([p.depth, p.runtimeLines]).toEqual(['light', 48]);
     expect(p.dispatches).toEqual([
-      { role: 'specialist', name: 'batched', effort: 'full', exclude: [':(exclude)docs/a.md'], checklists: ['testing', 'security', 'red-team'] },
-      { role: 'adversarial-native', name: 'adversarial', effort: 'full', exclude: [], reason: 'backtest inconclusive (GSTA-147 D5)' },
+      { role: 'specialist', name: 'batched', effort: 'full', exclude: [':(exclude)docs/a.md'], checklists: ['testing', 'reliability'], brief_profile: 'light-reliability' },
+      { role: 'adversarial-native', name: 'adversarial', effort: 'full', exclude: [], reason: 'backtest inconclusive (GSTA-147 D5)', brief_profile: 'light-reliability' },
     ]);
     expect(p.skipped.join('; ')).toContain('red-team (light depth');
     expect(planReview(mixed({ perPath: per({ 'src/app.ts': 48 }), adversarialRan: true, history: { fullPasses: 1, last: 'full', touchedGate: true, fixedBelow: true } })).dispatches.some(d => d.role === 'adversarial-native')).toBe(false);

@@ -17,9 +17,9 @@ Finish the complete review and QA before applying any fix in Step 9.4.
 
 **Review plan.** Pass 1 runs `~/.claude/skills/gstack/bin/gstack-review-plan
 --base <base>`, plus `--depth-floor <d>` on every plan run when the /ship prompt
-gave `--depth-floor <d>` (it only raises), and Step 1's `PR_REVIEW_FLAGS:` on every plan run (the PR's
-earlier rounds; past two, a head whose code changed gets one read-only full review (`READ_ONLY:`, no fix round), and `PR_ROUND_CAP`
-stops for the lane, never the owner). There are no round or fix-check grants (GST-3562 part 4); follow the plan's `NEXT:`. Add `--declare-risk <classes>` when the diff touches a risk
+gave `--depth-floor <d>` (it only raises), and Step 1's `PR_REVIEW_FLAGS:` on every plan run (the branch/PR's
+earlier rounds; once 2/2 rounds are known from either the branch round ledger or PR history, a third automated full
+dispatch stops before launch with `PR_ROUND_CAP` for Captain/human disposition, never the owner). There are no round or fix-check grants (GST-3562 part 4); follow the plan's `NEXT:`. Add `--declare-risk <classes>` when the diff touches a risk
 class the plan's `REVIEW_DEPTH:` misses (spend it reserves or binds: `money`), and give Step 16's
 receipt write the same flag; a repeat uses the plan run that picked it.
 Round 2 is always a `full` pass on the range, never a scoped one: every reader it plans is in the pass's manifest.
@@ -431,6 +431,29 @@ Output nothing else: no preamble, no summary or commentary.
 Stack context: {STACK}
 Past learnings: {learnings or 'none'}"
 
+Light reliability specialist prompt (used automatically when `DISPATCH` carries `brief=light-reliability`: `REVIEW_CLASS: code`, `depth=light` not raised to `standard`, zero risk signals or classifier errors, not `class=gate`, no forced Security, and no targeted classes):
+"You are a specialist reliability and correctness reviewer. Read the checklist at {checklist path}, then run
+`DIFF_BASE=<diff-base> && git diff "$DIFF_BASE" <exclude>` to get the diff. Apply the checklist against the diff, focusing on correctness, edge cases, data integrity, failure modes, and regression-test coverage.
+
+`NO FINDINGS` alone is the expected, complete result for a clean diff; never invent an item. Otherwise output one JSON object per finding per line, 400 words at most:
+{\"severity\":\"CRITICAL|INFORMATIONAL\",\"confidence\":N,\"path\":\"file\",\"line\":N,\"category\":\"category\",\"summary\":\"description\",\"fix\":\"recommended fix\",\"fingerprint\":\"path:line:category\",\"specialist\":\"name\"}
+
+Required fields: severity, confidence, path, category, summary, specialist.
+Optional: line, fix, fingerprint, evidence, test_stub, advisory, evidence_paths, helper_target, cause.
+CRITICAL means a test that would fail, a production break, wrong behavior, or silent data corruption or loss; everything else is INFORMATIONAL.
+A defect the diff causes but that shows elsewhere (a caller broken by a changed signature, a consumer of a removed export) keeps the victim as `path` and names the changed line in `cause`: {\"cause\":{\"path\":\"file\",\"line\":N}}. Without it the finding reads as pre-existing code.
+
+Leave extraction advice to the core shared-code check; report real defects in duplicated code independently, keep advisory metadata on structural advice, and never call a demonstrated defect advisory because a shared helper could fix it.
+
+If you can write a test that would catch this issue, include it in the `test_stub` field.
+Use the detected test framework ({TEST_FW}). Write a minimal skeleton — describe/it/test
+blocks with clear intent. Skip test_stub for architectural or design-only findings.
+
+Output nothing else: no preamble, no summary or commentary.
+
+Stack context: {STACK}
+Past learnings: {learnings or 'none'}"
+
 **Subagent configuration:**
 - Use `subagent_type: "general-purpose"`
 - Pass `run_in_background: false` when available on every specialist Agent call — background is the default since Claude Code v2.1.198; omitting an available flag is not foreground. A launch receipt means it went background: await its completion notice.
@@ -716,9 +739,9 @@ but missing dispatched output still blocks continuation, even with a QA exceptio
    note, never a pass).
 
 1. **Apply the cap before any edit, then classify.** With the classified output in
-   hand and nothing edited yet: if `CYCLES >= 3`, or the pass printed `READ_ONLY:` (the
-   read-only final review), or under `frozen` `PASS >= 3` with a blocking finding in
-   `scope: fix`, skip items 2–3 (no fix is applied on a capped pass), complete items 3.5–6 with the findings unfixed, and take decision 2 below.
+   hand and nothing edited yet: if `CYCLES >= 2`, or `PASS >= 3`, or prior rounds plus `PASS` exceed 2, or a historical `READ_ONLY:` label appears (not
+   permission for a 3rd pass; `PR_ROUND_CAP` stops dispatch at 2/2) with a finding in
+   `scope: fix` (blocking under `frozen`), skip items 2–3 (no fix is applied on a capped pass), complete items 3.5–6 with the findings unfixed, and take decision 2 below.
    Otherwise: Classify only unmatched or reopened findings as AUTO-FIX or ASK when
    the classified output marks them `scope: fix`, per the Fix-First Heuristic in
    checklist.md. Critical findings lean toward ASK; informational lean toward AUTO-FIX.
@@ -835,20 +858,22 @@ with each flag that holds (`--fixed-blocking`, `--fixed-below`, `--blocking-open
 logged a CRITICAL, `--adversarial-ran` once Step 11's native pass ran, `--reviewed-numbers <fp>`,
 `--depth-floor <d>` when given), `--range-base $PASS_HEAD` and `--pass1-depth <pass 1's REVIEW_DEPTH>`;
 its `NEXT:` alone picks the next decision: `stop` 2, `full` 3, `done` 4, `platform` 4. `voices` 4: Step 11 runs before the stop or done.
-Any code change after round 1 gets a full round 2; a fix in the last round gets the read-only final review (`READ_ONLY:`);
-after it the PR ships with its open notes or the lane's Captain rules.
-Other scopes apply decisions 2–4 in order.
+Any code change after round 1 gets a full round 2; once two rounds are known from either the branch round ledger
+or PR history, a third automated full dispatch stops before launch with `PR_ROUND_CAP` for Captain/human disposition;
+after round 2 the PR ships with its open notes or the lane's Captain rules.
+Other scopes (`diff-plus-blocking`, `all`) apply decisions 2–4 in order within the same two-round cap (`PR_ROUND_CAP`: never schedule a third Step 9 pass).
 
 1. **Dispatched reviewer output missing:** STOP and name each failed specialist or
    Red Team. Retain queued fixes and restore coverage. If this pass made edits,
    resume at the next decision; otherwise run a fresh complete Step 9. A successful
    peer or a QA exception cannot replace missing dispatched coverage.
-2. **Third fixing cycle reached (`CYCLES >= 3`):** STOP and report recurring findings with
-   `converged:false`; do not run a fourth fixing cycle. Name each blocking finding (path,
-   severity, problem) for the owner, unfixed. The cap is a stop, not an approval. A capped
+2. **Two-round cap reached (`CYCLES >= 2` or cumulative rounds `>= 2` with fixes applied or open blocking findings):** STOP and report recurring findings or post-round-2 edits with
+   `converged:false`; do not run a third review pass or fixing cycle. Name each blocking finding (path,
+   severity, problem) for Captain/human disposition, unfixed. The cap is a stop, not an approval. A capped
    pass whose remaining findings are all deferred or noted applied no edits: decision 4.
 3. **Fixes applied below the cap:** Insert Step 5, affected Steps 6–8 and all of
-   Step 9 before the pending Step 10 in the work list. If the fixes grew the diff
+   Step 9 before the pending Step 10 in the work list (only when `prior_rounds + PASS < 2`
+   and `CYCLES < 2`; never schedule a third review pass). If the fixes grew the diff
    past what the request needs (a helper, a guard, a case nothing takes), cut that
    growth before anything else; the repeat reviews the cut as part of the range. Tests must pass or retain approval for the same verified pre-existing
    failures and scope. Keep CYCLES and scoped approvals across this repeat; PASS increments on entry.
