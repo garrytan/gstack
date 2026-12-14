@@ -26,7 +26,7 @@ import { BIN_DIR, runScriptSync } from './script-invocation';
 import { isUnavailable, loadPolicyFromBase, resolveBaseBranch } from './ship-policy';
 import { pregateMirrorPath, readPregateFile } from './pregate';
 import { extractReceipt, receiptRuns, sameRun } from './ship-receipt';
-import { baseMovedSince, hasDocsClaimSince, receiptReviewAtHead, receiptTargetedAtHead, ruledEditsSince, targetedClassesAtHead, targetedClassesSince, type ReviewTargeted } from './ship-receipt-depth';
+import { baseMovedSince, hasDocsClaimSince, receiptReviewAtHead, ruledEditsSince, targetedClassesAtHead, targetedClassesSince, type ReviewTargeted } from './ship-receipt-depth';
 import { productPatchAgainstBase, productRules, verifiedOutputs } from './ship-receipt-patch';
 import { readRunRecord, withGateLock } from './ship-run-record';
 import { spawnSync } from './spawn-sync';
@@ -565,23 +565,28 @@ function evaluateRuledEditsAt(
   }
   const ruledList = readRuledNotes(cwd, env, summary.branch);
   const gatedList = readGateDispositions(cwd, env, summary.branch);
-  const reviewedBlockers = new Set<string>(
-    readVoiceOpenBlockersAt(summary.review_log, { head: reviewed.head, tree: reviewed.tree }, c => resolveCommit(cwd, c, '')),
-  );
-  const sameHeadReviewed = completedNonVoice.filter(r => r.head === reviewed.head);
-  const lastCleanAtReviewed = sameHeadReviewed.findLastIndex(r => isCleanWithoutOpen(r));
-  const postCleanReviewed = sameHeadReviewed.slice(Math.max(0, lastCleanAtReviewed + 1));
-  for (const r of postCleanReviewed) {
-    for (const b of r.blocking_open) if (b && b !== '?::') reviewedBlockers.add(b);
+  const rangeCommits = commitsInRange(cwd, reviewed.head, head);
+  const reviewedBlockers = new Set<string>();
+  for (const rc of rangeCommits) {
+    for (const b of readVoiceOpenBlockersAt(summary.review_log, rc, c => resolveCommit(cwd, c, ''))) reviewedBlockers.add(b);
+    const recsAtC = summary.records.filter(r => r.head === rc.head && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped'));
+    const lastCleanIdx = recsAtC.findLastIndex(r => !r.voices_only && isCleanWithoutOpen(r));
+    const postCleanAtC = recsAtC.slice(Math.max(0, lastCleanIdx + 1));
+    for (const r of postCleanAtC) {
+      for (const b of r.blocking_open) if (b && b !== '?::') reviewedBlockers.add(b);
+      if (r.unlocated_blocking) {
+        return { ok: false, reason: `unresolved unlocated blocking finding(s) at ${rc.head.slice(0, 12)}` };
+      }
+    }
+    if (hasUnlocatedVoiceBlockerAt(summary.review_log, rc, c => resolveCommit(cwd, c, ''))) {
+      return { ok: false, reason: `unresolved unlocated voice blocking finding(s) at ${rc.head.slice(0, 12)}` };
+    }
   }
   for (const stop of summary.stops) {
     if (stop.head !== reviewed.head && stop.tree !== reviewed.tree) continue;
     const clearedLater = isCleanWithoutOpen(reviewed)
       && Date.parse(reviewed.completed_at ?? reviewed.started_at) >= Date.parse(stop.at);
     if (!clearedLater) for (const b of stop.unresolved_blockers) if (b && b !== '?::') reviewedBlockers.add(b);
-  }
-  if (reviewed.unlocated_blocking || postCleanReviewed.some(r => r.unlocated_blocking) || hasUnlocatedVoiceBlockerAt(summary.review_log, { head: reviewed.head, tree: reviewed.tree }, c => resolveCommit(cwd, c, ''))) {
-    return { ok: false, reason: `unresolved unlocated blocking finding(s) from reviewed head ${reviewed.head.slice(0, 12)}` };
   }
   const unclosedReviewed = [...reviewedBlockers].filter(b => !isFindingClosed(cwd, head, b, ruledList, gatedList));
   if (unclosedReviewed.length > 0) {
@@ -594,21 +599,16 @@ function evaluateRuledEditsAt(
     return { ok: false, reason: `unreviewed spliced base-merge hunks in ${moved.uncovered.join(', ')}` };
   }
   let excluded = opts.excluded;
-  let ruledRes = ruledEditsSince(cwd, reviewed.head, head, base, moved.carried, excluded, {
-    env, branch: summary.branch, allowDocsClaim: true,
-  });
-  if (excluded === undefined && (!ruledRes || ruledRes.unruled.length > 0)) {
+  if (excluded === undefined) {
     const loaded = loadPolicyFromBase(cwd, base);
     if (!isUnavailable(loaded) && loaded.errors.length === 0 && loaded.policy.review_exclude_paths.length > 0) {
       const reviewAt = receiptReviewAtHead(cwd, base, BIN_DIR, head, [], { env, useCommitGateScan: true });
-      if (reviewAt.exclude.state === 'active') {
-        excluded = reviewAt.exclude.excluded;
-        ruledRes = ruledEditsSince(cwd, reviewed.head, head, base, moved.carried, excluded, {
-          env, branch: summary.branch, allowDocsClaim: true,
-        });
-      }
+      if (reviewAt.exclude.state === 'active') excluded = reviewAt.exclude.excluded;
     }
   }
+  const ruledRes = ruledEditsSince(cwd, reviewed.head, head, base, moved.carried, excluded, {
+    env, branch: summary.branch, allowDocsClaim: true,
+  });
   if (!ruledRes || ruledRes.ruled.length === 0 || ruledRes.unruled.length > 0) {
     const why = ruledRes?.unruled.length
       ? `unruled path(s) since ${reviewed.head.slice(0, 12)}: ${ruledRes.unruled.join(', ')}`
@@ -618,11 +618,95 @@ function evaluateRuledEditsAt(
   return { ok: true, reviewed, base, carried: moved.carried, excluded, ruled: ruledRes.ruled };
 }
 
+function commitsInRange(cwd: string, fromHead: string, toHead: string): Array<{ head: string; tree: string }> {
+  const out: Array<{ head: string; tree: string }> = [];
+  const seen = new Set<string>();
+  const add = (h: string, t: string) => {
+    const hl = h.toLowerCase();
+    const tl = t.toLowerCase();
+    if (!SHA40.test(hl) || seen.has(hl)) return;
+    seen.add(hl);
+    out.push({ head: hl, tree: SHA40.test(tl) ? tl : '' });
+  };
+  add(fromHead, git(cwd, ['rev-parse', '--verify', '--quiet', `${fromHead}^{tree}`]) ?? '');
+  if (fromHead.toLowerCase() !== toHead.toLowerCase()) {
+    const revOut = git(cwd, ['rev-list', '--reverse', '--format=%H %T', `${fromHead}..${toHead}`]);
+    if (revOut) {
+      for (const line of revOut.split('\n')) {
+        const m = /^([0-9a-f]{40})\s+([0-9a-f]{40})$/i.exec(line.trim());
+        if (m) add(m[1]!, m[2]!);
+      }
+    }
+    add(toHead, git(cwd, ['rev-parse', '--verify', '--quiet', `${toHead}^{tree}`]) ?? '');
+  }
+  return out;
+}
+
 function resolveBaseRefForPatch(cwd: string, base: string): string | null {
   const b = base.replace(/^origin\//, '');
   if (git(cwd, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${b}^{commit}`])) return `origin/${b}`;
   if (git(cwd, ['rev-parse', '--verify', '--quiet', `${b}^{commit}`])) return b;
   return null;
+}
+
+function verifyCarriedTargetedAncestor(
+  cwd: string,
+  env: Env,
+  fromSha: string,
+  head: string,
+  base: string,
+  prClasses: readonly string[],
+  excluded: ReadonlySet<string> | undefined,
+  scoped: readonly string[] | undefined,
+): string | null {
+  if (!isAncestor(cwd, fromSha, head)) return `${fromSha.slice(0, 12)} is not an ancestor of ${head.slice(0, 12)}`;
+  const mv = baseMovedSince(cwd, fromSha, head, base, scoped ?? []);
+  if (!mv) return `could not compute base diff since ${fromSha.slice(0, 12)}`;
+  if (mv.uncovered.length > 0) return `unreviewed spliced base-merge hunks in ${mv.uncovered.join(', ')}`;
+  const dc = targetedClassesSince(cwd, fromSha, head, base, excluded, mv.carried, env);
+  if (dc === null) return `targeted classes since ${fromSha.slice(0, 12)} could not be computed`;
+  const hit = dc.filter(c => prClasses.includes(c));
+  if (hit.length > 0) return `targeted class(es) (${hit.join(',')}) changed after ${fromSha.slice(0, 12)}`;
+  if (hasDocsClaimSince(cwd, fromSha, head, base, mv.carried, excluded)) return `docs claim changed after ${fromSha.slice(0, 12)}`;
+  return null;
+}
+
+function verifyReceiptBodyProductPatch(
+  cwd: string,
+  env: Env,
+  branch: string,
+  base: string,
+  baseRef: string,
+  head: string,
+  tree: string,
+  receiptFromBody: NonNullable<ReturnType<typeof extractReceipt>['receipt']>,
+  rt: ReviewTargeted,
+): string | null {
+  if (typeof receiptFromBody.product_patch_id !== 'string' || !receiptFromBody.product_patch_id.trim()) {
+    return `branch ${branch} receipt at ${head.slice(0, 12)} lacks product_patch_id; fail closed`;
+  }
+  if (rt.product_patch_id !== receiptFromBody.product_patch_id) {
+    return `branch ${branch} receipt review_targeted.product_patch_id does not match receipt.product_patch_id at ${head.slice(0, 12)}`;
+  }
+  const livePatch = productPatchAgainstBase(cwd, productRules(cwd, base, []), baseRef, head);
+  if (typeof livePatch !== 'string') {
+    return `branch ${branch} live product_patch_id at ${head.slice(0, 12)} could not be computed; fail closed`;
+  }
+  const liveNorm = livePatch || 'none';
+  if (liveNorm === rt.product_patch_id) return null;
+  if (receiptFromBody.pregate && tree) {
+    const candidates = [path.join(cwd, '.gstack', 'tmp', 'pregate.json'), pregateMirrorPath(tree, env)];
+    for (const pf of candidates) {
+      if (!fs.existsSync(pf)) continue;
+      const parsed = readPregateFile(pf);
+      if (!parsed.file || parsed.errors.length || parsed.file.tree.toLowerCase() !== tree) continue;
+      const regenPaths = verifiedOutputs(cwd, base, pf);
+      if (!regenPaths.length) continue;
+      const regenPatch = productPatchAgainstBase(cwd, productRules(cwd, base, regenPaths), baseRef, head);
+      if (typeof regenPatch === 'string' && (regenPatch || 'none') === rt.product_patch_id) return null;
+    }
+  }
+  return `branch ${branch} receipt review_targeted.product_patch_id (${rt.product_patch_id.slice(0, 12)}) does not match live product patch at ${head.slice(0, 12)} (${liveNorm.slice(0, 12)})`;
 }
 
 function checkRuledEditsCapClear(
@@ -635,145 +719,69 @@ function checkRuledEditsCapClear(
 ): { cleared: true } | { cleared: false; reason?: string } {
   const disp = evaluateRuledEditsAt(cwd, env, summary, head, { base: opts.base, excluded: opts.excluded, scoped: opts.scoped });
   if (!disp.ok) return { cleared: false };
-
   const baseRef = resolveBaseRefForPatch(cwd, disp.base);
   if (!baseRef) {
-    return {
-      cleared: false,
-      reason: `branch ${summary.branch} base ref (${disp.base}) could not be resolved to verify ruled-edit targeted coverage at ${head.slice(0, 12)}; fail closed`,
-    };
+    return { cleared: false, reason: `branch ${summary.branch} base ref (${disp.base}) could not be resolved to verify ruled-edit targeted coverage at ${head.slice(0, 12)}; fail closed` };
   }
   const prClasses = targetedClassesAtHead(cwd, baseRef, head, disp.excluded, env);
   const deltaClasses = targetedClassesSince(cwd, disp.reviewed.head, head, disp.base, disp.excluded, disp.carried, env);
   const deltaDocsClaim = hasDocsClaimSince(cwd, disp.reviewed.head, head, disp.base, disp.carried, disp.excluded);
   if (prClasses === null || deltaClasses === null) {
-    return {
-      cleared: false,
-      reason: `branch ${summary.branch} hit the ${summary.cap}-round cap at ${head.slice(0, 12)}/${tree.slice(0, 12)} and targeted classes for ruled edits since ${disp.reviewed.head.slice(0, 12)} could not be computed; fail closed`,
-    };
+    return { cleared: false, reason: `branch ${summary.branch} hit the ${summary.cap}-round cap at ${head.slice(0, 12)}/${tree.slice(0, 12)} and targeted classes for ruled edits since ${disp.reviewed.head.slice(0, 12)} could not be computed; fail closed` };
   }
-
   const receiptFromBody = opts.body ? extractReceipt(opts.body).receipt : undefined;
   const rt = opts.reviewTargeted ?? (receiptFromBody && receiptFromBody.head.toLowerCase() === head ? receiptFromBody.review_targeted : undefined);
   const neededDeltaClasses = deltaClasses.filter(c => prClasses.includes(c));
   const needsFreshTargeted = neededDeltaClasses.length > 0 || (deltaDocsClaim && prClasses.length > 0);
-
-  if (!needsFreshTargeted) {
+  if (prClasses.length === 0) {
     if (rt && rt.status !== 'done') {
-      return {
-        cleared: false,
-        reason: `branch ${summary.branch} ruled edits at ${head.slice(0, 12)} carry a non-passing review_targeted status (${rt.status}); fail closed`,
-      };
-    }
-    if (!opts.reviewTargeted && receiptFromBody && receiptFromBody.head.toLowerCase() === head) {
-      const verdict = receiptTargetedAtHead(cwd, baseRef, receiptFromBody, head, env);
-      if (!verdict.ok) {
-        return {
-          cleared: false,
-          reason: `branch ${summary.branch} receipt at ${head.slice(0, 12)} fails targeted coverage (${verdict.message ?? verdict.line}); fail closed`,
-        };
-      }
+      return { cleared: false, reason: `branch ${summary.branch} ruled edits at ${head.slice(0, 12)} carry a non-passing review_targeted status (${rt.status}); fail closed` };
     }
     return { cleared: true };
   }
-
-  const neededDesc = neededDeltaClasses.length ? neededDeltaClasses.join(',') : `docs-claim(${prClasses.join(',')})`;
+  const neededDesc = needsFreshTargeted ? (neededDeltaClasses.length ? neededDeltaClasses.join(',') : `docs-claim(${prClasses.join(',')})`) : prClasses.join(',');
   if (!rt || rt.status !== 'done') {
     return {
       cleared: false,
-      reason: `branch ${summary.branch} ruled edits since ${disp.reviewed.head.slice(0, 12)} touch targeted class(es) (${neededDesc}), requiring a passing non-round targeted review on ${head.slice(0, 12)} before shipping`,
+      reason: needsFreshTargeted
+        ? `branch ${summary.branch} ruled edits since ${disp.reviewed.head.slice(0, 12)} touch targeted class(es) (${neededDesc}), requiring a passing non-round targeted review on ${head.slice(0, 12)} before shipping`
+        : `branch ${summary.branch} carries targeted class(es) (${neededDesc}) requiring a passing review_targeted record on ${head.slice(0, 12)} before shipping`,
     };
   }
   const missingClasses = prClasses.filter(c => !rt.classes.includes(c));
   if (missingClasses.length > 0) {
-    return {
-      cleared: false,
-      reason: `branch ${summary.branch} targeted review on ${head.slice(0, 12)} does not cover required ruled-edit class(es) (${missingClasses.join(',')})`,
-    };
+    return { cleared: false, reason: `branch ${summary.branch} targeted review on ${head.slice(0, 12)} does not cover required ruled-edit class(es) (${missingClasses.join(',')})` };
+  }
+  if (typeof rt.rules !== 'string' || !rt.rules.trim() || typeof rt.brief_sha !== 'string' || !rt.brief_sha.trim()) {
+    return { cleared: false, reason: `branch ${summary.branch} targeted review on ${head.slice(0, 12)} lacks bound rules or brief_sha` };
   }
   const effectiveRead = opts.targetedReadHead ?? rt.read;
   if (effectiveRead && effectiveRead.toLowerCase() !== head) {
-    return {
-      cleared: false,
-      reason: `branch ${summary.branch} targeted review was read at ${effectiveRead.slice(0, 12)} (carried), not on ruled-edit head ${head.slice(0, 12)} where targeted class(es) (${neededDesc}) changed`,
-    };
+    if (needsFreshTargeted) {
+      return { cleared: false, reason: `branch ${summary.branch} targeted review was read at ${effectiveRead.slice(0, 12)} (carried), not on ruled-edit head ${head.slice(0, 12)} where targeted class(es) (${neededDesc}) changed` };
+    }
+    const err = verifyCarriedTargetedAncestor(cwd, env, effectiveRead, head, disp.base, prClasses, disp.excluded, opts.scoped);
+    if (err) return { cleared: false, reason: `branch ${summary.branch} carried targeted review cannot cover ${head.slice(0, 12)}: ${err}` };
   }
   if (typeof rt.product_patch_id !== 'string' || !rt.product_patch_id.trim()) {
-    return {
-      cleared: false,
-      reason: `branch ${summary.branch} targeted review on ${head.slice(0, 12)} lacks a bound product_patch_id`,
-    };
+    return { cleared: false, reason: `branch ${summary.branch} targeted review on ${head.slice(0, 12)} lacks a bound product_patch_id` };
   }
   if (opts.productPatchId && rt.product_patch_id !== opts.productPatchId) {
-    return {
-      cleared: false,
-      reason: `branch ${summary.branch} targeted review product_patch_id (${rt.product_patch_id.slice(0, 12)}) does not match ${head.slice(0, 12)} (${opts.productPatchId.slice(0, 12)})`,
-    };
+    return { cleared: false, reason: `branch ${summary.branch} targeted review product_patch_id (${rt.product_patch_id.slice(0, 12)}) does not match ${head.slice(0, 12)} (${opts.productPatchId.slice(0, 12)})` };
   }
   if (!opts.reviewTargeted) {
     if (!receiptFromBody || receiptFromBody.head.toLowerCase() !== head) {
-      return {
-        cleared: false,
-        reason: `branch ${summary.branch} has no receipt bound to ${head.slice(0, 12)} proving the required targeted review (${neededDesc})`,
-      };
+      return { cleared: false, reason: `branch ${summary.branch} has no receipt bound to ${head.slice(0, 12)} proving the required targeted review (${neededDesc})` };
     }
     if (receiptFromBody.carry && typeof receiptFromBody.carry.from === 'string' && receiptFromBody.carry.from.toLowerCase() !== head) {
-      return {
-        cleared: false,
-        reason: `branch ${summary.branch} receipt at ${head.slice(0, 12)} was carried from ${receiptFromBody.carry.from.slice(0, 12)}, not written after a fresh targeted review on ${head.slice(0, 12)} (${neededDesc})`,
-      };
-    }
-    if (typeof receiptFromBody.product_patch_id !== 'string' || !receiptFromBody.product_patch_id.trim()) {
-      return {
-        cleared: false,
-        reason: `branch ${summary.branch} receipt at ${head.slice(0, 12)} lacks product_patch_id; fail closed`,
-      };
-    }
-    if (rt.product_patch_id !== receiptFromBody.product_patch_id) {
-      return {
-        cleared: false,
-        reason: `branch ${summary.branch} receipt review_targeted.product_patch_id does not match receipt.product_patch_id at ${head.slice(0, 12)}`,
-      };
-    }
-    const livePatch = productPatchAgainstBase(cwd, productRules(cwd, disp.base, []), baseRef, head);
-    if (typeof livePatch !== 'string') {
-      return {
-        cleared: false,
-        reason: `branch ${summary.branch} live product_patch_id at ${head.slice(0, 12)} could not be computed; fail closed`,
-      };
-    }
-    const liveNorm = livePatch || 'none';
-    if (liveNorm !== rt.product_patch_id) {
-      let matchedRegen = false;
-      if (receiptFromBody.pregate && tree) {
-        const candidates = [path.join(cwd, '.gstack', 'tmp', 'pregate.json'), pregateMirrorPath(tree, env)];
-        for (const pf of candidates) {
-          if (!fs.existsSync(pf)) continue;
-          const parsed = readPregateFile(pf);
-          if (!parsed.file || parsed.errors.length || parsed.file.tree.toLowerCase() !== tree) continue;
-          const regenPaths = verifiedOutputs(cwd, disp.base, pf);
-          if (!regenPaths.length) continue;
-          const regenPatch = productPatchAgainstBase(cwd, productRules(cwd, disp.base, regenPaths), baseRef, head);
-          if (typeof regenPatch === 'string' && (regenPatch || 'none') === rt.product_patch_id) {
-            matchedRegen = true;
-            break;
-          }
-        }
+      if (needsFreshTargeted) {
+        return { cleared: false, reason: `branch ${summary.branch} receipt at ${head.slice(0, 12)} was carried from ${receiptFromBody.carry.from.slice(0, 12)}, not written after a fresh targeted review on ${head.slice(0, 12)} (${neededDesc})` };
       }
-      if (!matchedRegen) {
-        return {
-          cleared: false,
-          reason: `branch ${summary.branch} receipt review_targeted.product_patch_id (${rt.product_patch_id.slice(0, 12)}) does not match live product patch at ${head.slice(0, 12)} (${liveNorm.slice(0, 12)})`,
-        };
-      }
+      const err = verifyCarriedTargetedAncestor(cwd, env, receiptFromBody.carry.from, head, disp.base, prClasses, disp.excluded, opts.scoped);
+      if (err) return { cleared: false, reason: `branch ${summary.branch} carried receipt at ${head.slice(0, 12)} cannot cover targeted classes: ${err}` };
     }
-    const verdict = receiptTargetedAtHead(cwd, baseRef, receiptFromBody, head, env);
-    if (!verdict.ok) {
-      return {
-        cleared: false,
-        reason: `branch ${summary.branch} receipt at ${head.slice(0, 12)} fails targeted coverage (${verdict.message ?? verdict.line}); fail closed`,
-      };
-    }
+    const patchErr = verifyReceiptBodyProductPatch(cwd, env, summary.branch, disp.base, baseRef, head, tree, receiptFromBody, rt);
+    if (patchErr) return { cleared: false, reason: patchErr };
   }
   return { cleared: true };
 }

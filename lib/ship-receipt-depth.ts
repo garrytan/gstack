@@ -655,18 +655,29 @@ export function targetedClassesSince(root: string, from: string, head: string, b
 
 /** The targeted classes of the whole PR diff at `head` against `baseRef`, from commit objects alone (null on error). */
 export function targetedClassesAtHead(root: string, baseRef: string, head: string, excluded?: ReadonlySet<string>, env?: Env): readonly TargetedClass[] | null {
-  const at = headInputs(root, baseRef, head, undefined, false, env);
-  if (at.c.errors.length) return null;
-  const baseRev = at.baseSha.ok ? at.baseSha.out : baseRef;
+  const baseSha = baseCommit(root, baseRef);
+  const baseRev = baseSha.ok ? baseSha.out : baseRef;
+  const sha = baseSha.ok ? baseSha.out : (git(root, ['rev-parse', '--verify', '--quiet', `${baseRef.replace(/^origin\//, '')}^{commit}`]).out || null);
+  const c = collectCommit(root, baseRev, head, { deferExcludedDeletes: true });
+  if (c.errors.length) return null;
+  const scope = scopeOfRange(root, BIN_DIR, baseRev, head, false, env);
+  const { declares } = basePolicy(root, baseRef, sha);
   let gateTagged: number | null = 0;
-  if (gateScanNeeded(at.c.paths, at.c.root)) {
+  let taggedSet: Set<string> | null = declares ? new Set() : null;
+  if (gateScanNeeded(c.paths, c.root) || (excluded === undefined && declares)) {
     const g = runScriptSync(path.join(BIN_DIR, 'gstack-gate-diff'), [baseRev, '--head', head, '--format', 'summary'], { cwd: root, encoding: 'utf8', timeout: 120_000, maxBuffer: 16 * 1024 * 1024, ...(env ? { env } : {}) });
     const m = /GATE_SUMMARY: .*?tagged=\{([^}]*)\}/.exec(g.stdout ?? '');
     if (g.status !== 0 || !m) return null;
     gateTagged = m[1]!.split(',').reduce((n, kv) => n + (Number(kv.split(':')[1]) || 0), 0);
+    if (declares) taggedSet = taggedPaths(g.stdout ?? '');
   }
-  const effExcl = excluded ?? (at.x.state === 'active' ? at.x.excluded : undefined);
-  const t = targetedClasses({ ...at.c, scope: at.scope, gateTagged, ...(effExcl ? { excluded: effExcl } : {}) });
+  let effExcl = excluded;
+  if (effExcl === undefined) {
+    const x = exclusionAt(root, baseRef, sha, head, c, taggedSet, 'gstack-ship-queue');
+    if (x.state === 'active') effExcl = x.excluded;
+  }
+  if (c.mergeBase) hydrateRemoved(root, [c.mergeBase, head], c, effExcl);
+  const t = targetedClasses({ ...c, scope, gateTagged, ...(effExcl ? { excluded: effExcl } : {}) });
   return t.errors.length ? null : t.classes;
 }
 

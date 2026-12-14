@@ -27,6 +27,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
+import { checkStageTreeCarry } from '../lib/review-stage-carry';
+import { targetedClassesAtHead } from '../lib/ship-receipt-depth';
 import { checkoutTree } from '../lib/review-brief';
 import { readManifest } from '../lib/review-pass';
 import { TARGETED_RULES, targetedBriefSha } from '../lib/review-targeted';
@@ -201,12 +203,12 @@ function markCollected(f: Fixture, mfPath: string, reader: string): void {
 
 function logReviewRow(
   f: Fixture,
-  skill: 'review' | 'adversarial-review',
+  skill: 'review' | 'adversarial-review' | 'codex-review',
   opts: {
     status: 'clean' | 'issues_found';
     pass?: number;
     converged?: boolean;
-    findings?: Array<{ id?: string; fingerprint?: string; severity: string; action: string; blocking?: boolean }>;
+    findings?: Array<{ id?: string; fingerprint?: string; severity: string; action: string; blocking?: boolean; summary?: string }>;
   },
 ): void {
   const start = runBin(f, 'gstack-review-log', ['--start', skill]);
@@ -1009,5 +1011,187 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
       '--body', clBody,
     ]);
     expect(clWr.status).not.toBe(EXIT.ok);
+  }, 120_000);
+
+  test('Positive 4: targetedClassesAtHead honors review_exclude_paths when excluded is omitted on ruled edits with unruled=[]', () => {
+    const f = makeFixture({ branch: 'feat/pos4-excluded-targeted', kind: 'light' });
+    f.git('checkout', '-q', 'main');
+    fs.mkdirSync(path.join(f.dir, '.gstack'), { recursive: true });
+    fs.writeFileSync(path.join(f.dir, '.gstack/ship-policy.json'), JSON.stringify({
+      min_gstack_version: '1.96.0.0',
+      review_exclude_paths: ['generated/**'],
+    }) + '\n');
+    f.git('add', '-A');
+    f.git('commit', '-qm', 'add ship policy with review_exclude_paths');
+    f.git('push', '-q', 'origin', 'main');
+    f.git('checkout', '-q', 'feat/pos4-excluded-targeted');
+    f.git('rebase', 'main');
+
+    completeRound(f, path.join(f.workDir, 'run/p1'), 'p1', [], { status: 'clean', pass: 1 });
+    fs.mkdirSync(path.join(f.dir, 'generated'), { recursive: true });
+    fs.writeFileSync(path.join(f.dir, 'generated/billing-prices.json'), JSON.stringify({ price_usd: 19, plan: 'pro' }) + '\n');
+    fs.writeFileSync(path.join(f.dir, 'src/auth.ts'), 'export function checkAuth(tok: string) { return tok.length > 8; }\n');
+    f.git('add', '-A');
+    f.git('commit', '-qm', 'r2: excluded billing json + auth');
+    completeRound(f, path.join(f.workDir, 'run/p2'), 'p2', ['--pass', '1', '--last', 'full', '--fixed-blocking'], { status: 'clean', pass: 2 });
+
+    fs.appendFileSync(path.join(f.dir, 'src/auth.ts'), 'export const AUTH_STRICT = true;\n');
+    f.git('add', '-A');
+    f.git('commit', '-qm', 'h7: ruled auth edit');
+    const h7 = f.head();
+    const tree7 = f.git('rev-parse', 'HEAD^{tree}');
+    // Cap refusal at H7
+    expect(runBin(f, 'gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', path.join(f.workDir, 'run/p3-cap'), '--pass', 'p3', '--', '--gate-tagged', '0',
+    ]).status).toBe(EXIT.refused);
+    ruleFinding(f, 'edit:src/auth.ts', h7, 'approved strict auth flag');
+
+    // Planner and targetedClassesAtHead (with excluded omitted) MUST agree on ['auth'] (excluding generated/billing-prices.json)
+    const plan = JSON.parse(runBin(f, 'gstack-review-plan', ['--base', 'main', '--json']).out);
+    expect(plan.targeted.classes).toEqual(['auth']);
+    expect(targetedClassesAtHead(f.dir, 'origin/main', h7, undefined, f.env)).toEqual(['auth']);
+
+    // Receipt write, verify, and unresolvedCapStopAt (without passing excluded) MUST all pass with classes=['auth']
+    const authBrief = targetedBriefSha();
+    const bodyFile = path.join(f.workDir, 'pr-body-pos4.md');
+    const outFile = path.join(f.workDir, 'receipt-pos4.md');
+    fs.writeFileSync(bodyFile, ruledBodyText(f));
+    const wr = runBin(f, 'gstack-ship-receipt', [
+      'write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'run-pos4',
+      '--review-exclude', String(plan.review_exclude.digest),
+      '--review-targeted', JSON.stringify({ classes: ['auth'], rules: TARGETED_RULES, brief_sha: authBrief, status: 'done', findings: 0, raised_by: 'targeted', head: h7 }),
+      '--review-loop', JSON.stringify({ passes: 2, blocking_found: 0, deferred: 0, rounds: 2 }),
+      '--body', bodyFile, '--out', outFile,
+    ]);
+    expect(wr.status, wr.out + wr.err).toBe(EXIT.ok);
+    const fullBody = fs.readFileSync(bodyFile, 'utf8') + '\n' + fs.readFileSync(outFile, 'utf8');
+    fs.writeFileSync(bodyFile, fullBody);
+    const ver = runBin(f, 'gstack-ship-receipt', ['verify', '--body', bodyFile]);
+    expect(ver.status, ver.out + ver.err).toBe(EXIT.ok);
+    expect(unresolvedCapStopAt(f.dir, f.env, { head: h7, tree: tree7, body: fullBody, base: 'main' }).blocked).toBe(false);
+  }, 120_000);
+
+  test('Negative 6: stage-carry unruled-file guards, !needsFreshTargeted coverage checks, and intermediate/same-head anonymous voice blockers fail closed', () => {
+    // 6a. checkStageTreeCarry: mixed ruled edit + unruled doc-secret, bookkeeping, executable doc, or symlink doc MUST fail closed; plain safe doc succeeds
+    const makeCarryCase = (name: string, setup: (fx: Fixture) => void) => {
+      const fx = makeFixture({ branch: `feat/neg6a-${name}`, kind: 'light' });
+      fx.git('checkout', '-q', 'main');
+      fs.mkdirSync(path.join(fx.dir, '.gstack'), { recursive: true });
+      fs.writeFileSync(path.join(fx.dir, '.gstack/ship-policy.json'), JSON.stringify({
+        min_gstack_version: '1.96.0.0', bookkeeping: ['docs/baseline.txt'],
+      }) + '\n');
+      fx.git('add', '-A');
+      fx.git('commit', '-qm', 'add bookkeeping ship policy');
+      fx.git('push', '-q', 'origin', 'main');
+      fx.git('checkout', '-q', `feat/neg6a-${name}`);
+      fx.git('rebase', 'main');
+      const t6 = checkoutTree(fx.dir);
+      fs.appendFileSync(path.join(fx.dir, 'src/util.ts'), 'export const ruledVal = 7;\n');
+      setup(fx);
+      fx.git('add', '-A');
+      fx.git('commit', '-qm', `h7-${name}`);
+      const h7 = fx.head();
+      ruleFinding(fx, 'edit:src/util.ts', h7, 'ruled code edit');
+      const t7 = checkoutTree(fx.dir);
+      return checkStageTreeCarry({ workdir: fx.dir, base: 'main', head: h7, recordedTree: t6, expectedTree: t7, workdirClean: true, env: fx.env });
+    };
+    expect(makeCarryCase('secret', fx => {
+      fs.mkdirSync(path.join(fx.dir, 'docs'), { recursive: true });
+      fs.writeFileSync(path.join(fx.dir, 'docs/guide.md'), '# Guide\n\nRun `mcp get tool-name` to inspect your setup.\n');
+    }).ok).toBe(false);
+    expect(makeCarryCase('bookkeeping', fx => {
+      fs.mkdirSync(path.join(fx.dir, 'docs'), { recursive: true });
+      fs.writeFileSync(path.join(fx.dir, 'docs/baseline.txt'), 'baseline=1\n');
+    }).ok).toBe(false);
+    expect(makeCarryCase('exec', fx => {
+      fs.mkdirSync(path.join(fx.dir, 'docs'), { recursive: true });
+      fs.writeFileSync(path.join(fx.dir, 'docs/exec.md'), '# Exec\n\nPlain text.\n', { mode: 0o755 });
+    }).ok).toBe(false);
+    expect(makeCarryCase('symlink', fx => {
+      fs.mkdirSync(path.join(fx.dir, 'docs'), { recursive: true });
+      fs.symlinkSync('../src/util.ts', path.join(fx.dir, 'docs/link.md'));
+    }).ok).toBe(false);
+    const safeMixed = makeCarryCase('safe-doc', fx => {
+      fs.mkdirSync(path.join(fx.dir, 'docs'), { recursive: true });
+      fs.writeFileSync(path.join(fx.dir, 'docs/notes.md'), '# Notes\n\nClarified wording.\n');
+    });
+    expect(safeMixed.ok).toBe(true);
+
+    // 6b. !needsFreshTargeted on a targeted PR (money in H5/H6, ruled non-targeted src/util.ts in H7) MUST still enforce prClasses=['money']
+    const fB = makeFixture({ branch: 'feat/neg6b-nontarg-delta', kind: 'money' });
+    const { h6: h6B } = reachCappedH7(fB, {
+      h7Edits: { 'src/util.ts': 'export const helper = 1;\n' },
+    });
+    const h7B = fB.head();
+    const tree7B = fB.git('rev-parse', 'HEAD^{tree}');
+    ruleFinding(fB, 'edit:src/util.ts', h7B, 'approved non-targeted helper');
+    const patch7B = productPatchAgainstBase(fB.dir, productRules(fB.dir, 'main', []), 'origin/main', h7B) as string;
+    const moneyBrief = targetedBriefSha();
+    const authBrief = targetedBriefSha();
+    const fence = '```';
+    const bBase = ruledBodyText(fB);
+    // B0: no body, no reviewTargeted -> blocked
+    expect(unresolvedCapStopAt(fB.dir, fB.env, { head: h7B, tree: tree7B, base: 'main' }).blocked).toBe(true);
+    // B5: explicit opts.reviewTargeted missing 'money' -> blocked
+    expect(unresolvedCapStopAt(fB.dir, fB.env, {
+      head: h7B, tree: tree7B, base: 'main', productPatchId: patch7B,
+      reviewTargeted: { status: 'done', classes: ['auth'], rules: TARGETED_RULES, brief_sha: authBrief, findings: 0, raised_by: 'targeted', product_patch_id: patch7B },
+    }).blocked).toBe(true);
+    // B1 (minimal legacy), B2 (gate_scan.tagged=null, no review_targeted), B4 (gate_scan.tagged=null, wrong class) -> verify + unresolvedCapStopAt MUST refuse
+    const badBReceipts: Array<{ name: string; receipt: Record<string, unknown> }> = [
+      { name: 'B1-legacy-minimal', receipt: { schema_version: 1, head: h7B, head_tree: tree7B, base: 'main', review_loop: { passes: 2, blocking_found: 0, deferred: 0, rounds: 2 } } },
+      { name: 'B2-null-gatescan-no-targeted', receipt: { schema_version: 1, gstack_version: '1.111.3.0', head: h7B, head_tree: tree7B, base: 'main', product_patch_id: patch7B, review_depth: { depth: 'full', class: 'code', runtime_lines: 10, rules: 'r', base: 'main', registry: 'reg', gate_scan: { tagged: null, head: h7B }, reasons: [], risk: ['money'], mode: 'panel' }, review_loop: { passes: 2, blocking_found: 0, deferred: 0, rounds: 2 } } },
+      { name: 'B4-null-gatescan-wrong-class', receipt: { schema_version: 1, gstack_version: '1.111.3.0', head: h7B, head_tree: tree7B, base: 'main', product_patch_id: patch7B, review_depth: { depth: 'full', class: 'code', runtime_lines: 10, rules: 'r', base: 'main', registry: 'reg', gate_scan: { tagged: null, head: h7B }, reasons: [], risk: ['money'], mode: 'panel' }, review_targeted: { status: 'done', classes: ['auth'], rules: TARGETED_RULES, brief_sha: authBrief, findings: 0, raised_by: 'targeted', product_patch_id: patch7B }, review_loop: { passes: 2, blocking_found: 0, deferred: 0, rounds: 2 } } },
+    ];
+    for (const c of badBReceipts) {
+      const bf = path.join(fB.workDir, `${c.name}.md`);
+      const txt = bBase + '\n' + fence + 'gstack-ship-receipt\n' + JSON.stringify(c.receipt) + '\n' + fence + '\n';
+      fs.writeFileSync(bf, txt);
+      expect(runBin(fB, 'gstack-ship-receipt', ['verify', '--body', bf]).status, `${c.name} verify`).toBe(EXIT.fail);
+      expect(unresolvedCapStopAt(fB.dir, fB.env, { head: h7B, tree: tree7B, body: txt, base: 'main' }).blocked, `${c.name} cap`).toBe(true);
+    }
+    // Positive control B_ok: valid carried targeted record from H6 covering ['money'] clears unresolvedCapStopAt
+    const okBodyB = bBase + '\n' + fence + 'gstack-ship-receipt\n' + JSON.stringify({
+      schema_version: 1, head: h7B, head_tree: tree7B, base: 'main', product_patch_id: patch7B,
+      review_targeted: { status: 'done', classes: ['money'], rules: TARGETED_RULES, brief_sha: moneyBrief, findings: 0, raised_by: 'targeted', product_patch_id: patch7B, read: h6B },
+      review_loop: { passes: 2, blocking_found: 0, deferred: 0, rounds: 2 },
+    }) + '\n' + fence + '\n';
+    expect(unresolvedCapStopAt(fB.dir, fB.env, { head: h7B, tree: tree7B, body: okBodyB, base: 'main' }).blocked).toBe(false);
+
+    // 6c. #5404 anonymous/unlocated open voice blockers on head (same-head) AND intermediate commit H7->H8 MUST fail closed in BOTH Gate A and Gate B
+    const fD = makeFixture({ branch: 'feat/neg6c-anon-voice', kind: 'money' });
+    reachCappedH7(fD, { h7Edits: { 'src/billing.ts': 'export const feeCents = 100;\nexport function charge(n: number) { return n * 100 + 7; }\n' } });
+    const h7D = fD.head();
+    ruleFinding(fD, 'edit:src/billing.ts', h7D, 'ruled billing edit h7');
+    // Log an anonymous open blocking codex-review row at H7 (no file/line -> findingId === '')
+    logReviewRow(fD, 'codex-review', {
+      status: 'issues_found', pass: 2,
+      findings: [{ severity: 'CRITICAL', blocking: true, action: 'open', summary: 'anonymous unlocated blocker' }],
+    });
+    // Same-head Gate A MUST refuse render --role targeted
+    const gateASame = runBin(fD, 'gstack-review-dispatch', [
+      'render', '--role', 'targeted', '--classes', 'money', '--base', 'main', '--diff-base', fD.mergeBase(), '--out', path.join(fD.workDir, 'run/rt-same'),
+    ]);
+    expect(gateASame.status).toBe(EXIT.refused);
+    // Advance to H8 with another ruled edit + cap refusal -> intermediate H7 anonymous blocker MUST STILL fail closed on BOTH Gate A and Gate B!
+    fs.appendFileSync(path.join(fD.dir, 'src/billing.ts'), 'export const extraFee = 2;\n');
+    fD.git('add', '-A');
+    fD.git('commit', '-qm', 'h8: ruled edit past intermediate anon voice blocker');
+    const h8D = fD.head();
+    const tree8D = fD.git('rev-parse', 'HEAD^{tree}');
+    expect(runBin(fD, 'gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', path.join(fD.workDir, 'run/p3-h8'), '--pass', 'p3', '--', '--gate-tagged', '0',
+    ]).status).toBe(EXIT.refused);
+    ruleFinding(fD, 'edit:src/billing.ts', h8D, 'ruled billing edit h8');
+    const gateAInter = runBin(fD, 'gstack-review-dispatch', [
+      'render', '--role', 'targeted', '--classes', 'money', '--base', 'main', '--diff-base', fD.mergeBase(), '--out', path.join(fD.workDir, 'run/rt-inter'),
+    ]);
+    expect(gateAInter.status).toBe(EXIT.refused);
+    const patch8D = productPatchAgainstBase(fD.dir, productRules(fD.dir, 'main', []), 'origin/main', h8D) as string;
+    const capInter = unresolvedCapStopAt(fD.dir, fD.env, {
+      head: h8D, tree: tree8D, base: 'main', productPatchId: patch8D,
+      reviewTargeted: { status: 'done', classes: ['money'], rules: TARGETED_RULES, brief_sha: moneyBrief, findings: 0, raised_by: 'targeted', product_patch_id: patch8D },
+    });
+    expect(capInter.blocked).toBe(true);
   }, 120_000);
 });

@@ -47,6 +47,7 @@ export interface StageTreeCarryInput {
   scoped?: readonly string[];
   readerRole?: string;
   targetedAtHead?: boolean;
+  env?: Record<string, string | undefined>;
   recordedTree: string | null | undefined;
   expectedTree: string | null | undefined;
   workdirClean: boolean;
