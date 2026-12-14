@@ -4642,14 +4642,18 @@ refusal happens at `gstack-ship-receipt write` (`RECEIPT_BLOCKER_OPEN`) and
 `gstack-ship-receipt verify` (`RECEIPT_BLOCKER_OPEN` on legacy receipts without
 `run_manifest`; `RECEIPT_INVALID: review_loop: …` on manifest-bearing
 receipts)), and `CAP_STOP` (`gstack-ship-queue ready` fail-closed
-stop returning `QUEUE_NOT_READY`). `/gstack-ship` Step 1 prints
-`PR_REVIEW_HISTORY:` (including `pr=none branch=…` before a PR exists),
-`PR_REVIEW_FLAGS:`, and `PR_REVIEW_ROUTE:`: pre-PR (`pr=none`) prints
-`first|final|capped|blocked`, while with an open PR `gstack-ship-receipt
-history` still prints `first|final|read-only` (`reviewRoute()` in
-`lib/pr-review-history.ts`), where `read-only` is a historical PR-body route
-label only, not permission for a third automated review pass (still refused at
-dispatch with `PR_ROUND_CAP`).
+stop returning `QUEUE_NOT_READY`). Before a PR exists, `/gstack-ship` Step 1 prints no `PR_REVIEW_*` lines on
+normal success with 0 prior rounds and no unconsumed starts; once recorded
+branch rounds or unconsumed starts exist (`pr=none branch=…`), it prints
+`PR_REVIEW_HISTORY:`, `PR_REVIEW_FLAGS:`, and `PR_REVIEW_ROUTE:` as `final`
+(1 round), `capped` (2+ rounds), or `blocked` (unconsumed unmatched starts),
+and prints `PR_REVIEW_ROUTE: first (branch round ledger unreadable: …)` only
+when reading the branch round ledger throws. Once a PR is open,
+`gstack-ship-receipt history` prints `first|final|read-only` (`reviewRoute()`
+in `lib/pr-review-history.ts`), falling back to the branch ledger if history
+fails (or `first (history unavailable: …)` when neither has recorded rounds),
+where `read-only` is a historical PR-body route label only, not permission for
+a third automated review pass (still refused at dispatch with `PR_ROUND_CAP`).
 
 **Fix.** Do not restart `/gstack-ship` with a fresh `--run` ID or edit files
 to bypass the cap: editing after review invalidates exact-revision clean credit

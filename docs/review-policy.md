@@ -148,11 +148,17 @@ caught on another crew's PRs.
    body records (full and scoped passes; a fix-check is no round and shows as
    `fix_checks=`; a run listed twice counts once) while `lib/branch-review-rounds.ts`
    reads the durable per-branch ledger reconciled with `<branch>-reviews.jsonl`
-   and takes `max(branch_rounds, pr_rounds)`. `/gstack-ship` Step 1 prints
-   `PR_REVIEW_HISTORY:` (using `PR_REVIEW_HISTORY: pr=none branch=<b_name> …`
-   before a PR exists or when PR history is unavailable, never silently resetting
-   a branch with recorded rounds to zero), `PR_REVIEW_FLAGS: --prior-rounds <n>
-   --prior-full <n>`, and `PR_REVIEW_ROUTE:`. `gstack-review-plan --json` also
+   and takes `max(branch_rounds, pr_rounds)`. Before a PR exists, `/gstack-ship`
+   Step 1 prints no `PR_REVIEW_*` lines on normal success with 0 prior rounds
+   and no unconsumed starts; once recorded rounds or unconsumed starts exist (or
+   when open-PR history is unavailable and the local branch ledger has them), it
+   prints `PR_REVIEW_HISTORY: pr=none branch=<b_name> …`,
+   `PR_REVIEW_FLAGS: --prior-rounds <n> --prior-full <n>`, and
+   `PR_REVIEW_ROUTE:` (never silently resetting recorded rounds to zero), and
+   prints `PR_REVIEW_ROUTE: first (branch round ledger unreadable: …)` only if
+   reading the branch ledger throws. Once a PR is open, `gstack-ship-receipt
+   history` prints `PR_REVIEW_HISTORY:`, `PR_REVIEW_FLAGS:`, and
+   `PR_REVIEW_ROUTE:`. `gstack-review-plan --json` also
    exposes `branch_round_cap` and `review_evidence`. A re-check that carried a
    receipt before this rule adds no round. A `/gstack-ship` body post keeps the
    live `gstack-receipt-runs` block (`lib/gstack-post.ts`), so earlier runs and
@@ -169,12 +175,18 @@ caught on another crew's PRs.
 3. **Route.** A head whose own added and removed lines match the reviewed head's
    byte for byte (a base merge, tests, release metadata) keeps its receipt through
    carry, as before. Any other new head runs `/gstack-ship` Steps 2-16, and
-   `PR_REVIEW_ROUTE:` reports the pre-dispatch state: before a PR exists
-   (`pr=none`, branch ledger), Step 1 prints `first` (0 rounds), `final` (1
-   round), `capped` (2+ rounds), or `blocked` (unconsumed unmatched
-   `.review-starts/<token>.json`, `AMBIGUOUS_REVIEW_START`); once a PR is open,
-   `gstack-ship-receipt history` prints `first`, `final`, or `read-only` from
-   `reviewRoute()` in `lib/pr-review-history.ts`. That open-PR `read-only`
+   `PR_REVIEW_ROUTE:` reports the pre-dispatch state: before a PR exists, Step 1
+   prints no `PR_REVIEW_*` lines on normal success with 0 rounds and no
+   unconsumed starts; when recorded branch rounds or unconsumed starts exist
+   (`pr=none`, branch ledger), Step 1 prints `final` (1 round), `capped` (2+
+   rounds), or `blocked` (unconsumed unmatched `.review-starts/<token>.json`,
+   `AMBIGUOUS_REVIEW_START`), and prints `first` pre-PR only on a ledger read
+   error (`PR_REVIEW_ROUTE: first (branch round ledger unreadable: …)`). Once a
+   PR is open, `gstack-ship-receipt history` prints `first` (0 rounds), `final`
+   (1 round), or `read-only` (2+ rounds) from `reviewRoute()` in
+   `lib/pr-review-history.ts` (falling back to the branch ledger if history
+   fails, or `first (history unavailable: …)` when neither has recorded rounds).
+   That open-PR `read-only`
    value is a historical PR-body route label only, not permission to launch a
    third automated review pass: `gstack-review-plan` and `gstack-review-dispatch`
    still refuse any third dispatch before launch with `PR_ROUND_CAP` /
@@ -227,14 +239,18 @@ caught on another crew's PRs.
    `PR_ROUND_CAP`.
 6. **No round grants** (GST-3562 part 4 removed them, with `gstack-approvals
    round-grant`, `gstack-ship-receipt claim` and the `--round-grant`/`--stop` flags).
-   A clean or notes-only round 2 with valid exact-revision evidence ships
-   normally without a ruling; explicit Captain/owner disposition is required
-   only when blocking findings remain open at/after round 2 (a non-gate blocker
-   via [ruled note](ship-policy.md#ruled-notes), a gate finding via [gate
-   disposition](ship-policy.md#gate-dispositions)), when code is edited after
-   round 2 ([ruled edit](ship-policy.md#ruled-edits) or parking), or when a
-   third automated round is attempted (`PR_ROUND_CAP`). gstack never grants a
-   third review round.
+   A clean round 2—or a properly normalized notes-only round 2 whose non-blocking
+   notes `gstack-review-log` records as `status: 'clean'` with valid exact-revision
+   evidence—ships normally without a ruling; explicit Captain/owner disposition
+   is required when blocking findings remain open at/after round 2 (a non-gate
+   blocker via [ruled note](ship-policy.md#ruled-notes), a gate finding via
+   [gate disposition](ship-policy.md#gate-dispositions)), when code is edited
+   after round 2 ([ruled edit](ship-policy.md#ruled-edits) or parking), or when
+   a third automated round is attempted and refused (`PR_ROUND_CAP`) on a head
+   without `status: 'clean'` exact-revision evidence (including unnormalized
+   `issues_found` rows such as blocking deferrals or notes without
+   `blocking: false`, which then block receipt `write`/`verify` and `queue ready`
+   until disposition). gstack never grants a third review round.
 
 <a id="what-closes-a-finding"></a>
 ### What closes a finding (GST-3260)
@@ -989,7 +1005,7 @@ puts in the receipt:
 
 | Field | Meaning |
 |---|---|
-| `review_loop.passes` | full review passes this ship ran (1 or 2; up to 3 under `review_scope: diff-plus-blocking` or `all`) |
+| `review_loop.passes` | full review passes this ship ran (1 or 2 across all `review_scope` values; historical pre-cap receipts under `diff-plus-blocking` or `all` may record up to 3) |
 | `review_loop.blocking_found` | every blocker found (GST-951): the rows' blocking findings (classified, or an unclassified CRITICAL), plus each ledger CRITICAL (as collected or judged) that no row finding from the same reviewer at the same path:line accounts for (each row finding pairs with one per ledger), so an adversarial, outside-voice or not-yet-classified blocker counts and one whose newest classification is below the floor does not. An unreadable ledger, merged file or judged set, or a judged set changed since `judge`, is `REVIEW_SCOPE_LEDGER`, never a count |
 | `review_loop.unrecorded` | blockers found that no row gives a disposition (fixed, deferred, noted, skipped, a gate answer); absent when 0 |
 | `review_loop.open` | blockers a row still holds as `open` at its newest action, gate findings aside (GST-3075), each its ledger id or fingerprint (or `{ id, fingerprint }`); Step 11's `adversarial-review` row counts here like a pass's row but is never a pass or a round. Only a later row's action clears one, or a [trailer-carrying fix](#what-closes-a-finding) (`cleared_by_trailer`), or a trailerless fix that changed the finding's own line (`cleared_by_review`), each read clean by a later full review (a receipt written before fix-check grants were removed may still hold `cleared_by_grant`), and while any is left with no owner ruling, `gstack-ship-receipt write` refuses with [`RECEIPT_BLOCKER_OPEN`](../crew/docs/troubleshooting.md#receipt-blocker-open); absent when 0 |
@@ -1134,8 +1150,8 @@ larger edit still refuse; a finding goes to the lane's Captain
 | Value | Pass 1 | Blocking finding in unchanged code | Pass 2+ | Cap |
 |---|---|---|---|---|
 | `frozen` (default) | the diff | listed as deferred in the PR body | the range since the previous pass, blocking only | 2 full rounds per branch/PR (`PR_ROUND_CAP` hard stop once 2/2 rounds are known from either the branch ledger or PR history) |
-| `diff-plus-blocking` | the diff | fixed in this PR | the range since the previous pass, blocking only | 2 full rounds per branch/PR (`PR_ROUND_CAP` before dispatch; Step 9.4's `CYCLES` bound stays within those two rounds) |
-| `all` | everything | fixed in this PR | the whole diff, every finding | 2 full rounds per branch/PR (`PR_ROUND_CAP` before dispatch; Step 9.4's `CYCLES` bound stays within those two rounds) |
+| `diff-plus-blocking` | the diff | fixed in this PR | the range since the previous pass, blocking only | 2 full rounds per branch/PR (`PR_ROUND_CAP` before dispatch; Step 9.4 and Step 11 both stop at 2 cumulative rounds / `CYCLES >= 2`) |
+| `all` | everything | fixed in this PR | the whole diff, every finding | 2 full rounds per branch/PR (`PR_ROUND_CAP` before dispatch; Step 9.4 and Step 11 both stop at 2 cumulative rounds / `CYCLES >= 2`) |
 
 `diff-plus-blocking` is the fallback for a repository where deferred findings pile
 up; `all` is the loop as it ran before the key existed. A value other than

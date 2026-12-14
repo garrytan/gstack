@@ -243,7 +243,7 @@ describe('ship source controller', () => {
 
   test('missing dispatched output outranks the cycle cap, fixes and zero-edit continuation', () => {
     const decisions = review.slice(review.indexOf('### Decide whether to repeat Step 9'));
-    const names = ['1. **Dispatched reviewer output missing:**', '2. **Third fixing cycle reached (`CYCLES >= 3`):**', '3. **Fixes applied below the cap:**', '4. **No edits in this pass:**'];
+    const names = ['1. **Dispatched reviewer output missing:**', '2. **Two-round cap reached (`CYCLES >= 2` or cumulative rounds `>= 2` with fixes applied or open blocking findings):**', '3. **Fixes applied below the cap:**', '4. **No edits in this pass:**'];
     const positions = names.map(name => decisions.indexOf(name));
     expect(positions.every(position => position >= 0)).toBe(true);
     expect(positions).toEqual([...positions].sort((a, b) => a - b));
@@ -253,7 +253,7 @@ describe('ship source controller', () => {
     const cap = decisions.slice(positions[1], positions[2]);
     expect(cap).toMatch(/\bstop\b/i);
     expect(cap).toContain('`converged:false`');
-    expectMentions(cap, [['do not', 'fourth', 'fixing']], 'cap');
+    expectMentions(cap, [['do not', 'third', 'fixing']], 'cap');
     const fixes = decisions.slice(positions[2], positions[3]);
     expectMentions(fixes, [['before', 'affected', 'pending']], 'fixes');
     expectMentions(fixes, [['approval', 'pre-existing', 'verified']], 'fixes');

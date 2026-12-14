@@ -739,9 +739,9 @@ but missing dispatched output still blocks continuation, even with a QA exceptio
    note, never a pass).
 
 1. **Apply the cap before any edit, then classify.** With the classified output in
-   hand and nothing edited yet: if `CYCLES >= 3`, or a historical `READ_ONLY:` label appears (not
-   permission for a 3rd pass; `PR_ROUND_CAP` stops dispatch at 2/2), or under `frozen` `PASS >= 3` with a blocking finding in
-   `scope: fix`, skip items 2–3 (no fix is applied on a capped pass), complete items 3.5–6 with the findings unfixed, and take decision 2 below.
+   hand and nothing edited yet: if `CYCLES >= 2`, or `PASS >= 3`, or prior rounds plus `PASS` exceed 2, or a historical `READ_ONLY:` label appears (not
+   permission for a 3rd pass; `PR_ROUND_CAP` stops dispatch at 2/2) with a finding in
+   `scope: fix` (blocking under `frozen`), skip items 2–3 (no fix is applied on a capped pass), complete items 3.5–6 with the findings unfixed, and take decision 2 below.
    Otherwise: Classify only unmatched or reopened findings as AUTO-FIX or ASK when
    the classified output marks them `scope: fix`, per the Fix-First Heuristic in
    checklist.md. Critical findings lean toward ASK; informational lean toward AUTO-FIX.
@@ -861,18 +861,19 @@ its `NEXT:` alone picks the next decision: `stop` 2, `full` 3, `done` 4, `platfo
 Any code change after round 1 gets a full round 2; once two rounds are known from either the branch round ledger
 or PR history, a third automated full dispatch stops before launch with `PR_ROUND_CAP` for Captain/human disposition;
 after round 2 the PR ships with its open notes or the lane's Captain rules.
-Other scopes apply decisions 2–4 in order.
+Other scopes (`diff-plus-blocking`, `all`) apply decisions 2–4 in order within the same two-round cap (`PR_ROUND_CAP`: never schedule a third Step 9 pass).
 
 1. **Dispatched reviewer output missing:** STOP and name each failed specialist or
    Red Team. Retain queued fixes and restore coverage. If this pass made edits,
    resume at the next decision; otherwise run a fresh complete Step 9. A successful
    peer or a QA exception cannot replace missing dispatched coverage.
-2. **Third fixing cycle reached (`CYCLES >= 3`):** STOP and report recurring findings with
-   `converged:false`; do not run a fourth fixing cycle. Name each blocking finding (path,
-   severity, problem) for the owner, unfixed. The cap is a stop, not an approval. A capped
+2. **Two-round cap reached (`CYCLES >= 2` or cumulative rounds `>= 2` with fixes applied or open blocking findings):** STOP and report recurring findings or post-round-2 edits with
+   `converged:false`; do not run a third review pass or fixing cycle. Name each blocking finding (path,
+   severity, problem) for Captain/human disposition, unfixed. The cap is a stop, not an approval. A capped
    pass whose remaining findings are all deferred or noted applied no edits: decision 4.
 3. **Fixes applied below the cap:** Insert Step 5, affected Steps 6–8 and all of
-   Step 9 before the pending Step 10 in the work list. If the fixes grew the diff
+   Step 9 before the pending Step 10 in the work list (only when `prior_rounds + PASS < 2`
+   and `CYCLES < 2`; never schedule a third review pass). If the fixes grew the diff
    past what the request needs (a helper, a guard, a case nothing takes), cut that
    growth before anything else; the repeat reviews the cut as part of the range. Tests must pass or retain approval for the same verified pre-existing
    failures and scope. Keep CYCLES and scoped approvals across this repeat; PASS increments on entry.

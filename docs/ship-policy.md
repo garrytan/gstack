@@ -2060,8 +2060,13 @@ construction:
    Once two review rounds (full, scoped, official `voices_only`, or PR-history
    rounds) are recorded in the branch round ledger or PR history, the branch
    dispatch gate refuses any third automated full review round (`PR_ROUND_CAP`)
-   across pre-PR and retry/resume runs. A clean or notes-only round 2 with valid
-   exact-revision evidence ships normally without a ruling; an edit after the cap
+   across pre-PR and retry/resume runs. A clean round 2—or a properly normalized
+   notes-only round 2 that `gstack-review-log` records as `status: 'clean'` with
+   valid exact-revision evidence—ships normally without a ruling (if a third
+   dispatch is attempted and refused on a head whose round-2 row remained
+   non-`clean` `issues_found`, such as a blocking deferral or a note missing
+   `blocking: false`, `buildExactEvidence` requires `status === 'clean'`, so
+   receipt `write`/`verify` and `queue ready` block until disposition); an edit after the cap
    stops for Captain/human disposition via a [ruled edit](#ruled-edits) or
    parking, and unresolved cap-stop blockers emit `REVIEW_CAP_STOP:` on stderr
    in `gstack-review-scope summary` (exit 0) and fail closed at
@@ -2471,7 +2476,7 @@ each time. Across all `review_scope` values (`frozen`, `diff-plus-blocking`,
 and `all`), the durable branch dispatch gate (`lib/branch-review-rounds.ts`)
 still enforces the hard two-round cap before dispatch (`PR_ROUND_CAP`);
 `review_scope` governs finding deferral, diff range, and Step 9.4's fixing
-scope within those two rounds. `show-effective` prints the choice as a `ship: review_scope …`
+scope within those two rounds (Step 9.4 and Step 11 both stop at two cumulative rounds across every scope). `show-effective` prints the choice as a `ship: review_scope …`
 line, and the codes a refusal ends with are
 [`REVIEW_SCOPE_INPUT`](../crew/docs/troubleshooting.md#review-scope-input),
 [`REVIEW_SCOPE_RANGE`](../crew/docs/troubleshooting.md#review-scope-range) and
