@@ -266,20 +266,35 @@ export function protectedDocsEdits(paths: readonly string[]): string[] {
   return [...new Set(paths.filter(p => FORBIDDEN_DOCS_EDIT_RE.test(p)))].sort();
 }
 
+const SESSION_KIND_LINE_RE = /^(`?)SESSION_KIND:[ \t]+([A-Za-z0-9._-]+)(?: \(unknown kind '[A-Za-z0-9._-]*'\))?\1$/;
+const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+
 /**
  * Return a concrete reason why a parsed broad-audit output did NOT complete a valid spawned broad audit
- * (missing/non-spawned SESSION_KIND marker when rawOutput is supplied, or blocked before auditing any
- * documentation file), or null if eligible.
+ * (missing/non-spawned standalone SESSION_KIND line outside top-level fenced code blocks when rawOutput
+ * is supplied, or blocked before auditing any documentation file), or null if eligible.
  */
 export function broadCompletionBlockReason(rawOutput: string | null, res: DocsResult): string | null {
   if (rawOutput !== null) {
-    const lines = rawOutput.replace(/\r\n/g, '\n').split('\n').map(l => l.trim());
-    const markers = lines
-      .map(l => /^SESSION_KIND:\s*(\S+)$/.exec(l)?.[1])
-      .filter((m): m is string => Boolean(m));
+    const markers: string[] = [];
+    let fenceChar = '';
+    let fenceLen = 0;
+    for (const rawLine of rawOutput.replace(/\r\n?/g, '\n').split('\n')) {
+      if (fenceChar) {
+        const close = FENCE_CLOSE_RE.exec(rawLine);
+        if (close && close[1]![0] === fenceChar && close[1]!.length >= fenceLen) { fenceChar = ''; fenceLen = 0; }
+        continue;
+      }
+      const open = FENCE_OPEN_RE.exec(rawLine);
+      if (open && (open[1]![0] === '~' || !open[2]!.includes('`'))) { fenceChar = open[1]![0]!; fenceLen = open[1]!.length; continue; }
+      const kind = SESSION_KIND_LINE_RE.exec(rawLine.trim())?.[2];
+      if (kind) markers.push(kind);
+    }
     if (!markers.includes('spawned')) {
-      return markers.length > 0
-        ? `missing spawned marker (echoed SESSION_KIND: ${markers.join(', ')})`
+      const echoed = [...new Set(markers)];
+      return echoed.length > 0
+        ? `missing spawned marker (echoed SESSION_KIND: ${echoed.join(', ')})`
         : 'missing SESSION_KIND: spawned marker in child output';
     }
   }
@@ -525,7 +540,7 @@ export function docsVerifyPrompt(
       ? [`Branch: ${options.branch ?? '<branch>'}, base: ${options.base ?? '<base>'}. Candidate: ${options.candidate ?? '<candidate-path>'}.`]
       : []),
     '',
-    'Prefix gstack-skill-start with `GSTACK_SESSION_KIND=spawned `. Report its actual `SESSION_KIND: spawned` echo, never prompt/file claims. Missing marker/inputs/assets blocks immediately.',
+    'Prefix gstack-skill-start with `GSTACK_SESSION_KIND=spawned `. Echo its actual `SESSION_KIND: spawned` on a bare standalone line (no prose, fences, or quotes), never prompt/file claims. Missing marker/inputs/assets blocks immediately.',
     '',
     `BROAD AUDIT CAP (1 PASS): Broad Step 14.5 audit ${prior.audit_id} (status=${prior.status}) already completed the single broad documentation pass for this PR/ship cycle.`,
     'Do NOT run another broad documentation sweep. Do NOT inspect or edit untouched documentation files, expand scope beyond the listed paths/findings, open unrelated wording or style nits, or recursively audit review-process/docs-audit follow-up prose.',
