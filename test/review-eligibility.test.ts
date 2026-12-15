@@ -1127,6 +1127,29 @@ describe('checkReviewSummary whole-PR security clearing and cap-stop enforcement
       expect(blockedRes).toBeDefined();
       expect(blockedRes).toContain('REVIEW_UNRECORDED_BLOCKERS');
       expect(blockedRes).toContain(fp);
+
+      // 3. Targeted-only cap hints (both plain targeted class and nested docs-claim(auth,money)) are allowed by checkReviewSummary
+      // so Steps 16-17 finish/push do not falsely refuse valid ruled edits before receipt write verifies review_targeted.
+      fs.writeFileSync(path.join(work, 'README.md'), 'Auth check verifies every token on checkout.\n');
+      git('add', 'README.md');
+      git('commit', '-qm', 'docs claim on targeted branch');
+      const h3 = git('rev-parse', 'HEAD');
+      const t3 = git('rev-parse', 'HEAD^{tree}');
+      ok('approvals', 'rule', '--finding', 'edit:README.md', '--head', h3, '--reason', 'ruled docs edit', '--words', 'approved edit:README.md', '--by', 'Captain Fixture (FX-1)');
+      // Also rule the security blocker so ruled-edits reaches targeted-class check
+      ok('approvals', 'rule', '--finding', fp, '--head', h2, '--reason', 'fixed on h2', '--words', 'approved note', '--by', 'Captain Fixture (FX-1)');
+      fs.writeFileSync(ledgerPath, JSON.stringify({
+        v: 1, branch: 'sec-clear-elig', slug, updated_at: new Date().toISOString(), rounds: [
+          { id: 'r1', round_kind: 'full', source: 'dispatch', pass_id: 'p1', head: h1, tree: t1, wtree: t1, started_at: tRaise, completed_at: tRaise, status: 'issues_found', blocking_open: [fp], evidence_paths: [log] },
+          { id: 'r2', round_kind: 'full', source: 'dispatch', pass_id: 'p2', head: h2, tree: t2, wtree: t2, started_at: tClean, completed_at: tClean, status: 'clean', blocking_open: [], evidence_paths: [log] },
+        ],
+        stops: [{ at: new Date(Date.now() + 5_000).toISOString(), source: 'cap-refusal', head: h3, tree: t3, rounds: 2, cap: 2, reason: 'PR_ROUND_CAP', unresolved_blockers: [], evidence_paths: [log] }],
+      }, null, 2) + '\n');
+      // Prove scope actually emits the nested docs-claim(...) hint and checkReviewSummary allows it!
+      const scopeOut = runBin(repo, 'gstack-review-scope', ['summary', '--json', '--base', 'main', '--since', since, '--no-ledger'], { GSTACK_STATE_ROOT: repo.home, GSTACK_HOME: repo.home });
+      expect(scopeOut.err).toContain('REVIEW_CAP_STOP:');
+      expect(scopeOut.err).toContain('docs-claim(');
+      expect(checkReviewSummary(work, ['--base', 'main', '--since', since, '--no-ledger'])).toBeUndefined();
     } finally {
       if (prevHome === undefined) delete process.env.GSTACK_HOME; else process.env.GSTACK_HOME = prevHome;
       if (prevState === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = prevState;

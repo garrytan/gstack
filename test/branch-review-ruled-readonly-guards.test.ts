@@ -1306,4 +1306,187 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     expect(unresolvedCapStopAt(fRange.dir, fRange.env, { head: h3.head, tree: h3.tree, base: 'main' }).blocked).toBe(true);
     expect(h2.head).toBeTruthy();
   }, 120_000);
+
+  test('9. Pass-1 review security/cross-cutting regressions: unlocated isolation, voice dispositions, bindingStartAt precedence, standalone voices_only, carried-ancestor cap-stops, derived --findings hydration, and escalated voice status', () => {
+    // 9a. Unlocated blocker isolation (specialist-batched#3) + escalated voice over noted review finding (red-team#5)
+    const fIso = makeFixture({ branch: 'feat-p1-iso' });
+    const iso1 = fIso.commitFile('src/app.ts', 'export const iso = 1;\n', 'feat: iso1');
+    expect(runBin(fIso, 'gstack-approvals', ['rule', '--finding', 'src/app.ts:1:sib', '--head', iso1.head, '--reason', 'ruled sib', '--words', 'approved sib', '--by', 'Captain Fixture (FX-1)']).status).toBe(EXIT.ok);
+    const isoLoc = branchRoundsPath(fIso.dir, fIso.env);
+    fs.mkdirSync(path.dirname(isoLoc.reviewLog), { recursive: true });
+    const tIso = new Date().toISOString();
+    fs.writeFileSync(isoLoc.reviewLog, [
+      JSON.stringify({
+        skill: 'review', via: 'ship', pass: 1, completed: true, converged: false, status: 'issues_open',
+        findings_open: 1, findings: [], commit_full: iso1.head, tree: iso1.tree, wtree: iso1.tree,
+        timestamp: tIso, review_binding: { state: 'verified', started_at: tIso, start_wtree: iso1.tree, end_wtree: iso1.tree },
+      }),
+      JSON.stringify({
+        skill: 'adversarial-review', via: 'ship', status: 'issues_found', commit_full: iso1.head, tree: iso1.tree,
+        timestamp: tIso, findings: [{ fingerprint: 'src/app.ts:1:sib', severity: 'CRITICAL', blocking: true, action: 'open' }],
+      }),
+    ].join('\n') + '\n');
+    const isoSum = readBranchRoundSummary(fIso.dir, fIso.env)!;
+    expect(isoSum.records[0]?.unlocated_blocking).toBe(true);
+    expect(isoSum.evidence.valid).toBe(false);
+
+    // 9b. Clean review with noted informational finding + blocking sibling voice at same fingerprint records issues_found and persists onto H2 (red-team#5)
+    const fEsc = makeFixture({ branch: 'feat-p1-esc' });
+    const esc1 = fEsc.commitFile('src/app.ts', 'export const esc = 1;\n', 'feat: esc1');
+    const escLoc = branchRoundsPath(fEsc.dir, fEsc.env);
+    fs.mkdirSync(path.dirname(escLoc.reviewLog), { recursive: true });
+    fs.writeFileSync(escLoc.reviewLog, [
+      JSON.stringify({
+        skill: 'review', via: 'ship', pass: 1, completed: true, converged: true, status: 'clean',
+        issues_found: 0, critical: 0, findings: [{ fingerprint: 'src/app.ts:1:security', severity: 'INFORMATIONAL', blocking: false, action: 'noted' }],
+        commit_full: esc1.head, tree: esc1.tree, wtree: esc1.tree, timestamp: tIso,
+        review_binding: { state: 'verified', started_at: tIso, start_wtree: esc1.tree, end_wtree: esc1.tree },
+      }),
+      JSON.stringify({
+        skill: 'adversarial-review', via: 'ship', status: 'issues_found', commit_full: esc1.head, tree: esc1.tree, timestamp: tIso,
+        findings: [{ fingerprint: 'src/app.ts:1:security', severity: 'CRITICAL', blocking: true, action: 'open' }],
+      }),
+    ].join('\n') + '\n');
+    const escAt1 = readBranchRoundSummary(fEsc.dir, fEsc.env)!;
+    expect(escAt1.records[0]?.status).toBe('issues_found');
+    expect(escAt1.records[0]?.blocking_open).toContain('src/app.ts:1:security');
+    fEsc.commitFile('src/app.ts', 'export const esc = 2;\n', 'feat: esc2');
+    expect(readBranchRoundSummary(fEsc.dir, fEsc.env)!.unresolved_blockers).toContain('src/app.ts:1:security');
+
+    // 9c. Voice disposition semantics (specialist-batched#4): unruled deferred CRITICAL blocks; derived disposition:fixed stays clean
+    const fDisp = makeFixture({ branch: 'feat-p1-disp' });
+    const d1 = fDisp.commitFile('src/app.ts', 'export const d = 1;\n', 'feat: d1');
+    const dLoc = branchRoundsPath(fDisp.dir, fDisp.env);
+    fs.mkdirSync(path.dirname(dLoc.reviewLog), { recursive: true });
+    const cleanRevD1 = JSON.stringify({
+      skill: 'review', via: 'ship', pass: 1, completed: true, converged: true, status: 'clean',
+      issues_found: 0, critical: 0, findings: [], commit_full: d1.head, tree: d1.tree, wtree: d1.tree,
+      timestamp: tIso, review_binding: { state: 'verified', started_at: tIso, start_wtree: d1.tree, end_wtree: d1.tree },
+    });
+    fs.writeFileSync(dLoc.reviewLog, [
+      cleanRevD1,
+      JSON.stringify({
+        skill: 'adversarial-review', via: 'ship', status: 'issues_found', commit_full: d1.head, tree: d1.tree, timestamp: tIso,
+        findings: [{ fingerprint: 'src/app.ts:1:deferred-crit', severity: 'CRITICAL', blocking: true, action: 'deferred' }],
+      }),
+    ].join('\n') + '\n');
+    expect(readBranchRoundSummary(fDisp.dir, fDisp.env)!.evidence.valid).toBe(false);
+    fs.writeFileSync(dLoc.reviewLog, [
+      cleanRevD1,
+      JSON.stringify({
+        skill: 'adversarial-review', via: 'ship', status: 'clean', status_source: 'derived', findings_open: 0,
+        commit_full: d1.head, tree: d1.tree, timestamp: tIso,
+        findings: [{ fingerprint: 'src/app.ts:1:fixed-crit', severity: 'CRITICAL', disposition: 'fixed' }],
+      }),
+    ].join('\n') + '\n');
+    expect(readBranchRoundSummary(fDisp.dir, fDisp.env)!.evidence.valid).toBe(true);
+
+    // 9d. Standalone clean voice row carries voices_only:true and cannot clear stop or certify evidence (red-team#2)
+    const fVoice = makeFixture({ branch: 'feat-p1-voice-only' });
+    const v1 = fVoice.commitFile('src/app.ts', 'export const v = 1;\n', 'feat: v1');
+    const vLoc = branchRoundsPath(fVoice.dir, fVoice.env);
+    fs.mkdirSync(path.dirname(vLoc.reviewLog), { recursive: true });
+    fs.mkdirSync(path.dirname(vLoc.file), { recursive: true });
+    const tV0 = new Date(Date.now() - 20_000).toISOString();
+    const tV1 = new Date(Date.now() - 10_000).toISOString();
+    const tV2 = new Date(Date.now() - 2_000).toISOString();
+    fs.writeFileSync(vLoc.file, JSON.stringify({
+      v: 1, branch: 'feat-p1-voice-only', slug: vLoc.slug, updated_at: tV1, rounds: [],
+      stops: [{ at: tV1, head: v1.head, tree: v1.tree, rounds: 2, cap: 2, reason: 'stop', unresolved_blockers: ['src/app.ts:1:real-stop'], evidence_paths: [vLoc.reviewLog], source: 'stop' }],
+    }, null, 2) + '\n');
+    fs.writeFileSync(vLoc.reviewLog, [
+      JSON.stringify({ skill: 'review', via: 'ship', pass: 1, completed: false, converged: false, status: 'stopped', commit_full: v1.head, tree: v1.tree, wtree: v1.tree, timestamp: tV0, findings: [{ fingerprint: 'src/app.ts:1:real-stop', severity: 'CRITICAL', blocking: true, action: 'open' }] }),
+      JSON.stringify({ skill: 'codex-review', via: 'ship', status: 'clean', completed: true, converged: true, commit_full: v1.head, tree: v1.tree, timestamp: tV2, review_binding: { state: 'verified', started_at: tV2, start_wtree: v1.tree, end_wtree: v1.tree }, findings: [] }),
+    ].join('\n') + '\n');
+    const vSum = readBranchRoundSummary(fVoice.dir, fVoice.env)!;
+    expect(vSum.records.some(r => r.pass_id === 'codex-review' && r.voices_only === true)).toBe(true);
+    expect(vSum.evidence.valid).toBe(false);
+    expect(unresolvedCapStopAt(fVoice.dir, fVoice.env, { head: v1.head, tree: v1.tree, base: 'main' }).blocked).toBe(true);
+
+    // 9e. bindingStartAt precedence (red-team#1): spoofed future caller timestamp cannot hijack read_only dispatch,
+    // while genuine post-dispatch bindingStartAt with date-only caller timestamp binds cleanly!
+    const fTs = makeFixture({ branch: 'feat-p1-ts-bind' });
+    const ts1 = fTs.commitFile('src/app.ts', 'export const ts = 1;\n', 'feat: ts1');
+    const tsLoc = branchRoundsPath(fTs.dir, fTs.env);
+    fs.mkdirSync(path.dirname(tsLoc.reviewLog), { recursive: true });
+    fs.mkdirSync(path.dirname(tsLoc.file), { recursive: true });
+    const tPre = new Date(Date.now() - 30_000).toISOString();
+    const tStop = new Date(Date.now() - 20_000).toISOString();
+    const tDisp = new Date(Date.now() - 10_000).toISOString();
+    const tPost = new Date(Date.now() - 5_000).toISOString();
+    fs.writeFileSync(tsLoc.file, JSON.stringify({
+      v: 1, branch: 'feat-p1-ts-bind', slug: tsLoc.slug, updated_at: tDisp,
+      rounds: [{ id: 'ro-1', round_kind: 'full', source: 'dispatch', read_only: true, pass_id: 'p3', head: ts1.head, tree: ts1.tree, wtree: ts1.tree, started_at: tDisp, status: 'in_progress', blocking_open: [], evidence_paths: [] }],
+      stops: [{ at: tStop, head: ts1.head, tree: ts1.tree, rounds: 2, cap: 2, reason: 'stop', unresolved_blockers: ['src/app.ts:1:pre'], evidence_paths: [], source: 'stop' }],
+    }, null, 2) + '\n');
+    // Spoofed caller timestamp 2099-01-01 with pre-stop bindingStartAt MUST NOT match ro-1 or clear stop!
+    fs.writeFileSync(tsLoc.reviewLog, JSON.stringify({
+      skill: 'review', via: 'ship', pass: 3, completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, findings: [],
+      commit_full: ts1.head, tree: ts1.tree, wtree: ts1.tree, timestamp: '2099-01-01T00:00:00.000Z',
+      review_binding: { state: 'verified', started_at: tPre, start_wtree: ts1.tree, end_wtree: ts1.tree },
+    }) + '\n');
+    const tsSpoof = readBranchRoundSummary(fTs.dir, fTs.env)!;
+    expect(tsSpoof.records.find(r => r.id === 'ro-1')?.status).toBe('in_progress');
+    expect(unresolvedCapStopAt(fTs.dir, fTs.env, { head: ts1.head, tree: ts1.tree, base: 'main' }).blocked).toBe(true);
+    // Genuine post-dispatch bindingStartAt with date-only caller timestamp binds cleanly and clears stop!
+    fs.writeFileSync(tsLoc.reviewLog, JSON.stringify({
+      skill: 'review', via: 'ship', pass: 3, completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, findings: [],
+      commit_full: ts1.head, tree: ts1.tree, wtree: ts1.tree, timestamp: '2026-12-15',
+      review_binding: { state: 'verified', started_at: tPost, start_wtree: ts1.tree, end_wtree: ts1.tree },
+    }) + '\n');
+    const tsLegit = readBranchRoundSummary(fTs.dir, fTs.env)!;
+    expect(tsLegit.records.find(r => r.id === 'ro-1')?.status).toBe('clean');
+    expect(unresolvedCapStopAt(fTs.dir, fTs.env, { head: ts1.head, tree: ts1.tree, base: 'main' }).blocked).toBe(false);
+
+    // 9f. Carried-ancestor cap-stop (red-team#3) + '?::' stop in hasUnlocatedOpen + in_progress shadowing
+    const fCarry = makeFixture({ branch: 'feat-p1-carry' });
+    const c1 = fCarry.commitFile('src/app.ts', 'export const c = 1;\n', 'feat: c1');
+    const c2 = fCarry.commitFile('src/app.ts', 'export const c = 2;\n', 'feat: c2');
+    const cLoc = branchRoundsPath(fCarry.dir, fCarry.env);
+    fs.mkdirSync(path.dirname(cLoc.reviewLog), { recursive: true });
+    fs.mkdirSync(path.dirname(cLoc.file), { recursive: true });
+    fs.writeFileSync(cLoc.file, JSON.stringify({
+      v: 1, branch: 'feat-p1-carry', slug: cLoc.slug, updated_at: tPre,
+      rounds: [
+        { id: 'c-r1', round_kind: 'full', source: 'dispatch', pass_id: 'p1', head: c1.head, tree: c1.tree, wtree: c1.tree, started_at: tPre, completed_at: tPre, status: 'issues_found', blocking_open: ['src/app.ts:1:old'], evidence_paths: [] },
+        { id: 'c-r2', round_kind: 'full', source: 'dispatch', pass_id: 'p2', head: c2.head, tree: c2.tree, wtree: c2.tree, started_at: tStop, completed_at: tStop, status: 'clean', blocking_open: [], evidence_paths: [] },
+      ],
+      stops: [{ at: tDisp, head: c2.head, tree: c2.tree, rounds: 2, cap: 2, reason: 'unlocated', unresolved_blockers: ['?::'], evidence_paths: [], source: 'stop' }],
+    }, null, 2) + '\n');
+    fs.writeFileSync(cLoc.reviewLog, JSON.stringify({
+      skill: 'codex-review', via: 'ship', status: 'completed', commit: c2.head.slice(0, 7),
+      tree: '', review_binding: { end_wtree: c2.tree }, findings: 2, findings_fixed: 0, timestamp: tStop,
+    }) + '\n');
+    // At c2: '?::' stop invalidates evidence and blocks unresolvedCapStopAt
+    expect(readBranchRoundSummary(fCarry.dir, fCarry.env)!.evidence.valid).toBe(false);
+    expect(unresolvedCapStopAt(fCarry.dir, fCarry.env, { head: c2.head, tree: c2.tree, base: 'main' }).blocked).toBe(true);
+    // Plain-docs commit c3 on top of capped c2 MUST STILL block unresolvedCapStopAt(c3) via carried-ancestor scan!
+    const c3 = fCarry.commitFile('README.md', '# plain docs carry\n', 'docs: plain carry');
+    expect(unresolvedCapStopAt(fCarry.dir, fCarry.env, { head: c3.head, tree: c3.tree, base: 'main' }).blocked).toBe(true);
+
+    // 9g. Derived --findings hydration (red-team#4) + claimed edge-case-audit shortfall
+    const fHyd = makeFixture({ branch: 'feat-p1-hydrate' });
+    const hy1 = fHyd.commitFile('src/app.ts', 'export const hy = 1;\n', 'feat: hy1');
+    expect(runBin(fHyd, 'gstack-approvals', ['rule', '--finding', 'src/app.ts:1:derived-bug', '--head', hy1.head, '--reason', 'ruled derived', '--words', 'approved derived', '--by', 'Captain Fixture (FX-1)']).status).toBe(EXIT.ok);
+    const hyLoc = branchRoundsPath(fHyd.dir, fHyd.env);
+    fs.mkdirSync(path.dirname(hyLoc.reviewLog), { recursive: true });
+    const fFile = path.join(path.dirname(hyLoc.reviewLog), 'derived-findings.jsonl');
+    fs.writeFileSync(fFile, JSON.stringify({ fingerprint: 'src/app.ts:1:derived-bug', severity: 'CRITICAL', status: 'open', summary: 'real bug' }) + '\n');
+    fs.writeFileSync(hyLoc.reviewLog, JSON.stringify({
+      skill: 'review', via: 'ship', pass: 1, completed: true, converged: false, status: 'issues_open', status_source: 'derived',
+      findings_file: fFile, findings_total: 1, findings_open: 1, issues_found: 1, unresolved: 1, critical_gaps: 1,
+      commit_full: hy1.head, tree: hy1.tree, wtree: hy1.tree, timestamp: tIso,
+      review_binding: { state: 'verified', started_at: tIso, start_wtree: hy1.tree, end_wtree: hy1.tree },
+    }) + '\n');
+    const hySum = readBranchRoundSummary(fHyd.dir, fHyd.env)!;
+    expect(hySum.records[0]?.unlocated_blocking).toBeUndefined();
+    expect(hySum.evidence.valid).toBe(true);
+    // Claimed edge-case-audit shortfall (issues_found: 2, critical: 2 with 1 informational item) sets unlocated_blocking
+    fs.appendFileSync(hyLoc.reviewLog, JSON.stringify({
+      skill: 'edge-case-audit', via: 'ship', status: 'issues_found', issues_found: 2, critical: 2,
+      commit_full: hy1.head, tree: hy1.tree, timestamp: tIso,
+      findings: [{ fingerprint: 'src/app.ts:1:nit', severity: 'INFORMATIONAL', blocking: false, action: 'noted' }],
+    }) + '\n');
+    expect(readBranchRoundSummary(fHyd.dir, fHyd.env)!.evidence.valid).toBe(false);
+  }, 120_000);
 });

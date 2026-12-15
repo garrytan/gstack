@@ -7,7 +7,7 @@
  * which blockers are open. The granted fix-check route that shared this module was removed in GST-3562 part 4.
  */
 import { spawnSync } from './spawn-sync';
-import { parsePassQualifiedLedgerId, rowFindingMatchesOpenId } from './review-ledger-id';
+import { isWellFormedBareLedgerId, parsePassQualifiedLedgerId, rowFindingMatchesOpenId } from './review-ledger-id';
 import { parseFixTrailers, rowTime } from './review-scope';
 import { traceFinding } from './ruled-notes';
 import { isSecurityFinding } from './security-findings';
@@ -79,11 +79,12 @@ function rowHasOpenBlocker(r: Row): boolean {
     if (!Number.isFinite(n) || n > 0) return true;
   }
   if (hasNumericUnfixedFindings(r)) return true;
-  if (typeof r.findings !== 'number') {
+  const st = typeof r.status === 'string' ? r.status.trim().toLowerCase() : '';
+  const isCleanDerived = r.status_source === 'derived' && r.findings_open === 0 && CLEAN_STATUS.has(st);
+  if (!isCleanDerived && typeof r.findings !== 'number') {
     if (typeof r.issues_found === 'number' && Number.isFinite(r.issues_found) && r.issues_found > findings.length) return true;
     if (typeof r.critical === 'number' && Number.isFinite(r.critical) && r.critical > findings.filter(f => isRank4(f.severity)).length) return true;
   }
-  const st = typeof r.status === 'string' ? r.status.trim().toLowerCase() : '';
   if (st === 'issues_open') return true;
   if (st === 'issues_found' && findings.length === 0) return true;
   return false;
@@ -209,7 +210,9 @@ export function clearByReview(cwd: string, o: { head: string; baseRef: string; r
     const raised = raisedBy(o.rows, b).filter(x => x.f.fingerprint === fp);
     const m = /^(.+):([1-9]\d*):[^:\s]+$/.exec(fp);
     const isSec = isSecurityFinding(fp) || raised.some(x => isSecurityFinding(x.f));
-    if (!m || !raised.length || raised.some(x => x.f.gate !== undefined) || isSecurityFinding(id) || (isSec && id === fp)) return [];
+    const hasValidOpaqueId = parsePassQualifiedLedgerId(id) !== null || isWellFormedBareLedgerId(id);
+    const allRowsHaveLedgerId = raised.every(x => typeof x.f.ledger_id === 'string' && x.f.ledger_id.trim().length > 0);
+    if (!m || !raised.length || raised.some(x => x.f.gate !== undefined) || isSecurityFinding(id) || (isSec && (id === fp || !hasValidOpaqueId || !allRowsHaveLedgerId))) return [];
     const at = raised.map(x => String(x.r.commit_full));
     if (!at.every(c => SHA.test(c))) return [];
     const newest = raised.reduce((a, x) => (rowTime(x.r) >= rowTime(a.r) ? x : a)).r.commit_full as string;

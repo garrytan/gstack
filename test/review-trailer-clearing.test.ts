@@ -364,16 +364,32 @@ describe('GSKI-1 #4: a fix with no Review-Finding trailer closes once a later cl
       ? { ...r, findings: [{ ...secBlocker, gate: 'RH-1' }] }
       : r);
     expect(clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...gateRows, pass2], open })).toEqual([]);
-    // (f) Bare security fingerprint AND bare category:'security' without :security suffix (no ledger_id) stay blocked.
+    // (f) Bare security fingerprint AND bare category:'security' without :security suffix (no ledger_id) stay blocked,
+    // even when open supplies a synthetic ledger id or a non-opaque path:line id.
     const bareRows = baseRows.map(r => r.skill === 'adversarial-review'
       ? { ...r, findings: [{ ...secBlocker, ledger_id: undefined }] }
       : r);
     expect(clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...bareRows, pass2], open: [secFp] })).toEqual([]);
+    expect(clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...bareRows, pass2], open: [{ id: 'p2/red-team#1', fingerprint: secFp }] })).toEqual([]);
+    expect(clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...bareRows, pass2], open: [{ id: 'src/x.ts:1:leak', fingerprint: secFp }] })).toEqual([]);
+    expect(clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...baseRows, pass2], open: [{ id: 'src/x.ts:1:leak', fingerprint: secFp }] })).toEqual([]);
     const sqliFp = 'src/x.ts:1:sqli';
     const sqliRows = baseRows.map(r => r.skill === 'adversarial-review'
       ? { ...r, findings: [{ ...secBlocker, fingerprint: sqliFp, category: 'security', ledger_id: undefined }] }
       : r);
     expect(clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...sqliRows, pass2], open: [sqliFp] })).toEqual([]);
+
+    // (f2) Clean --findings derived review and sibling voice rows (issues_found > 0, findings_open: 0, no inline findings)
+    // succeed in both clearByReview and clearByTrailer.
+    const derivedCleanPass2 = { ...pass2, status: 'clean', status_source: 'derived', findings_file: '/tmp/j.jsonl', issues_found: 2, findings_total: 2, findings_open: 0, findings_resolved: 2, findings: undefined };
+    const derivedCleanVoice = { skill: 'adversarial-review', via: 'ship', status: 'clean', status_source: 'derived', findings_file: '/tmp/v.jsonl', issues_found: 2, findings_total: 2, findings_open: 0, findings_resolved: 2, commit_full: fixHead, tree: pass2.tree, completed: true, timestamp: new Date(Date.now() + 1000).toISOString() };
+    expect(checkWith([derivedCleanPass2, derivedCleanVoice])).toHaveLength(1);
+    const nonSecFp = 'src/x.ts:1:bug';
+    const nonSecId = 'p1/specialist-batched#1';
+    const nonSecRows = baseRows.map(r => r.skill === 'adversarial-review'
+      ? { ...r, findings: [{ fingerprint: nonSecFp, ledger_id: nonSecId, severity: 'CRITICAL', blocking: true, action: 'open' }] }
+      : r);
+    expect(clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...nonSecRows, derivedCleanPass2, derivedCleanVoice], open: [{ id: nonSecId, fingerprint: nonSecFp }] })).toHaveLength(1);
 
     // (g) checkReviewSummary (Steps 16-17 finish/push gate): clears fixed security blocker after clean whole-PR review,
     // AND refuses when a post-review source:'stop' blocker is recorded at HEAD after that clean review!
