@@ -108,6 +108,7 @@ export const FREE_FIXTURES: Readonly<Record<string, readonly string[]>> = {
   'test/fixtures/detector-corpora/ship-docsync-late-result/**': ['test/detector-corpus-ship-docsync-late-result.test.ts'],
   'test/fixtures/detector-corpora/ship-docsync-launch-failure/**': ['test/detector-corpus-ship-docsync-launch-failure.test.ts'],
   'test/fixtures/devex-checkpoint-todos.json': ['test/plan-review-cases.test.ts'],
+  'test/fixtures/devex-floor-step0c-captures.json': ['test/plan-floor-dx-actor.test.ts'],
   'test/fixtures/devex-handoff-n-call.json': ['test/plan-count-dx-handoff.test.ts'],
   'test/fixtures/devex-handoff-o-call.json': ['test/plan-count-completion.test.ts'],
   'test/fixtures/devex-handoff-v-call.json': ['test/plan-count-dx-handoff.test.ts'],
