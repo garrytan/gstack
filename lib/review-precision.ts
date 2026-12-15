@@ -1271,18 +1271,27 @@ function isUnambiguousRevExpr(rev: string): boolean {
   );
 }
 
+const VALID_REMOTE_HOST_RE = /^(?:\[[0-9a-fA-F:]+\]|[a-zA-Z0-9.-]+)$/;
+
 function extractRemoteHost(remoteUrl: string): string {
   const trimmed = remoteUrl.trim();
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
     if (/^file:\/\//i.test(trimmed)) return 'local';
     try {
-      return new URL(trimmed).host || 'local';
+      const parsed = new URL(trimmed);
+      // Reject malformed URLs with an unencoded / in userinfo (e.g. user:12/ss@host),
+      // where WHATWG URL parses user:12 as host:port and puts ss@host into pathname.
+      if (!parsed.username && !parsed.password && parsed.port && /^\/[^/]*@/.test(parsed.pathname)) {
+        return 'local';
+      }
+      return parsed.hostname || 'local';
     } catch {
       const afterScheme = trimmed.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
       const authority = afterScheme.split(/[/?#]/, 1)[0] ?? '';
       const atIdx = authority.lastIndexOf('@');
-      const host = (atIdx >= 0 ? authority.slice(atIdx + 1) : authority).trim();
-      return host && !/[\s@]/.test(host) ? host : 'local';
+      const hostPort = (atIdx >= 0 ? authority.slice(atIdx + 1) : authority).trim();
+      const host = hostPort.replace(/:\d{1,5}$/, '');
+      return VALID_REMOTE_HOST_RE.test(host) ? host : 'local';
     }
   }
   if (!/^(?:\/|\.|[a-z]:[\\/])/i.test(trimmed)) {
@@ -1293,7 +1302,7 @@ function extractRemoteHost(remoteUrl: string): string {
       const userHost = trimmed.slice(0, colonIdx);
       const atIdx = userHost.lastIndexOf('@');
       const host = (atIdx >= 0 ? userHost.slice(atIdx + 1) : userHost).trim();
-      if (host && !/[\s@]/.test(host)) return host;
+      if (VALID_REMOTE_HOST_RE.test(host)) return host;
     }
   }
   return 'local';

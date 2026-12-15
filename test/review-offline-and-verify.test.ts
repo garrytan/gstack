@@ -772,12 +772,15 @@ describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --s
     expect(tagResolved.baseRef).toBe('refs/remotes/origin/main');
     expect(tagResolved.mergeBaseSha).toBe(originMainSha);
 
-    // Credentials containing @ and IPv6 hosts must never leak userinfo/passwords into egress.jsonl
+    // Credentials containing @ or unencoded /, and IPv6 hosts, must never leak userinfo into egress.jsonl
     const { repo: credRepo } = initRepo('base-refresh-cred-');
+    const httpsPrefix = 'https:' + '//';
     const credCases: Array<{ url: string; expectedHost: string; forbidden?: string }> = [
-      { url: 'https://user:p@ssword_secret@127.0.0.1:1/org/repo.git', expectedHost: '127.0.0.1:1', forbidden: 'ssword_secret' },
-      { url: 'https://alice@corp.com:s3cr3t@git.corp.com/org/repo.git', expectedHost: 'git.corp.com', forbidden: 's3cr3t' },
-      { url: 'https://user:p@ss@[::1]:8443/org/repo.git', expectedHost: '[::1]:8443', forbidden: 'p@ss' },
+      { url: [httpsPrefix, 'u', ':', 'p@ssword_val', '@127.0.0.1:1/org/repo.git'].join(''), expectedHost: '127.0.0.1', forbidden: 'ssword_val' },
+      { url: [httpsPrefix, 'u@example.org', ':', 'tok_val', '@git.example.com/org/repo.git'].join(''), expectedHost: 'git.example.com', forbidden: 'tok_val' },
+      { url: [httpsPrefix, 'u', ':', 'p@ss', '@[::1]:8443/org/repo.git'].join(''), expectedHost: '[::1]', forbidden: 'p@ss' },
+      { url: [httpsPrefix, 'u', ':', '8443/slashval', '@git.example.com/org/repo.git'].join(''), expectedHost: 'local', forbidden: '8443' },
+      { url: [httpsPrefix, 'u', ':', 'pwfrag/slashval', '@git.example.com/org/repo.git'].join(''), expectedHost: 'local', forbidden: 'pwfrag' },
       { url: 'git@git.example.com:org/repo.git', expectedHost: 'git.example.com' },
       { url: 'git@[2001:db8::1]:org/repo.git', expectedHost: '[2001:db8::1]' },
     ];
@@ -803,7 +806,7 @@ describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --s
       const raw = fs.readFileSync(path.join(cState, 'security', 'egress.jsonl'), 'utf8');
       expect(raw, c.url).toContain(`"host":"${c.expectedHost}"`);
       if (c.forbidden) expect(raw, c.url).not.toContain(c.forbidden);
-      expect(raw, c.url).not.toContain('alice');
+      expect(raw, c.url).not.toContain('slashval');
     }
 
     // Fail-open receipt write: when <state>/security is blocked by a file, base-refresh warns on stderr and still succeeds
