@@ -5,7 +5,7 @@
  *   gstack-review-plan --base <ref> [--pass <full passes finished>] [--last none|full] [--fixed-blocking] [--fixed-below]
  *                      [--blocking-open] [--touched-gate] [--critical-found] [--adversarial-ran] [--gate-tagged <n>] [--gated a,b] [--force a,b|all]
  *                      [--reviewed-numbers <fingerprint>] [--depth-floor standard|full] [--range-base <sha>] [--pass1-depth light|standard|full] [--no-tiers]
- *                      [--targeted-ran <targeted_patch_id>] [--post-review] [--pr <n>] [--json] [--json-out <file>]
+ *                      [--targeted-ran <targeted_patch_id>] [--post-review] [--step-11-5-rebind] [--pr <n>] [--json] [--json-out <file>]
  *
  * Reads the diff against the merge base with <ref> (committed, tracked uncommitted
  * edits and untracked files, through lib/review-collect.ts collectLive), runs
@@ -19,6 +19,7 @@
  * contains it while the branch has commits its real base lacks (BASE_CONTAINS_HEAD,
  * lib/default-base.ts). Logic: lib/review-depth.ts.
  */
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from '../lib/spawn-sync';
@@ -43,10 +44,14 @@ import { ruledCarries, targetedDelta } from '../lib/review-targeted-delta';
 import { ownChangeSince, stampPathsSince } from '../lib/ship-receipt-depth';
 import { RISK_CLASSES, type RiskClass } from '../lib/review-risk';
 import { readRuledNotes, ruledEditLine, ruledEdits } from '../lib/ruled-notes';
+import { dispositionedOn, gateKey, readGateDispositions, ruledOn } from '../lib/gate-dispositions';
+import { prOutsideDiffChecker, reviewFreshness, rulingGap, withCollectedFindings } from '../lib/review-evidence';
 import { readRunRecord } from '../lib/ship-run-record';
 import { reviewPaths } from '../lib/ship-budget';
 import { citationPlan, type CitationProof } from '../lib/review-citation';
-import { summarizeReviewLoop } from '../lib/review-scope';
+import { positivePassNumber } from '../lib/review-ledger-id';
+import { rowTime, summarizeReviewLoop } from '../lib/review-scope';
+import { baseMergeOnly } from '../lib/ship-receipt-patch';
 import { compactPlanPaths } from '../lib/review-plan-json';
 import { evaluateDispatchGate, readBranchRoundSummary, type DispatchGateResult } from '../lib/branch-review-rounds';
 
@@ -88,6 +93,9 @@ const HELP = `gstack-review-plan — the review depth of the next /ship step (do
                             behavior STOP): they plan as a fix to a gate-class path, never a note, so below the round cap
                             it is a pass on the range, and at the cap it stops for the lane's Captain; pass --pass and --last
                             as the loop left them
+  --step-11-5-rebind        plan a Step 11.5 convergence rebind when the latest Step 9 review row ended non-converged
+                            (STALE/UNVERIFIED on an earlier tree); verified fail-closed against this branch's review log
+                            (refuses when no Step 9 row exists or Step 9 is already CURRENT on HEAD; respects the 2-round cap)
   --pr <n>                  the PR whose platform review counts under review.platform on (default: this branch's PR)
   --prior-rounds <n>        R51 rounds earlier /ship runs on this PR already spent (printed as pr_rounds=)
   --prior-full <n>          the full rounds among them: with this run's full passes they count against the cap of 2, so pass 1
@@ -118,17 +126,172 @@ const has = (n: string) => args.includes(n);
 const list = (n: string) => (flag(n) ?? '').split(',').map(s => s.trim()).filter(Boolean);
 const git = (a: string[]) => { const r = spawnSync('git', ['-c', 'core.quotePath=false', ...a], { encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 }); return r.status === 0 ? r.stdout : null; };
 
+interface LoggedRun { passes: number; run: string; startedAt: string; rows: Record<string, any>[] }
+interface Step9Rebind {
+  state: 'rebind';
+  pass: number;
+  freshness: string;
+  binding: string;
+  start_wtree: string | null;
+  end_wtree: string | null;
+  wtree: string | null;
+  current_wtree: string;
+  reason: string;
+}
+type Step9Check =
+  | Step9Rebind
+  | { state: 'converged'; pass: number; freshness: 'CURRENT'; reason: string }
+  | { state: 'none'; why: string };
+
+function currentBranchIdentity(): { raw: string; id: string; detached: boolean } {
+  const sym = git(['symbolic-ref', '--short', 'HEAD'])?.trim() || '';
+  if (sym) return { raw: sym, id: createHash('sha256').update(sym).digest('hex'), detached: false };
+  const sha = git(['rev-parse', 'HEAD'])?.trim() || '';
+  return { raw: sha, id: sha ? createHash('sha256').update(sha).digest('hex') : '', detached: true };
+}
+
+function filterBranchRows(rows: Record<string, any>[], branch: { raw: string; id: string; detached: boolean }): Record<string, any>[] {
+  if (branch.detached) return rows;
+  return rows.filter(r => {
+    const bid = r?.review_binding?.branch_id;
+    if (typeof bid === 'string' && bid.length > 0) return !!branch.id && bid === branch.id;
+    if (typeof r?.branch === 'string' && r.branch.length > 0 && branch.raw) return r.branch === branch.raw;
+    return true;
+  });
+}
+
+function readReviewRows(root: string): Record<string, any>[] | null {
+  let text = '';
+  try { text = fs.readFileSync(reviewPaths(root, process.env).reviewLog, 'utf8'); } catch (e: any) { if (e?.code !== 'ENOENT') return null; }
+  return text.split('\n').flatMap(line => {
+    if (!line.trim()) return [];
+    try { const parsed = JSON.parse(line); return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? [parsed as Record<string, any>] : []; } catch { return []; }
+  });
+}
+
 /**
  * The full passes the checkout's open /ship run already logged, counted the way the receipt counts them: gstack-review-scope's
  * summarizeReviewLoop over this branch's review log since the run record started. Null when no run is open or the log cannot be read.
  */
-function loggedPasses(root: string): { passes: number; run: string } | null {
+function loggedRun(root: string): LoggedRun | null {
   const read = readRunRecord(root);
   if (read.kind !== 'record' || read.record.state !== 'open') return null;
-  let text = '';
-  try { text = fs.readFileSync(reviewPaths(root, process.env).reviewLog, 'utf8'); } catch (e: any) { if (e?.code !== 'ENOENT') return null; }
-  const rows = text.split('\n').flatMap(line => { try { return [JSON.parse(line) as Record<string, any>]; } catch { return []; } });
-  return { passes: summarizeReviewLoop(rows, read.record.started_at).passes, run: read.record.run };
+  const rows = readReviewRows(root);
+  if (!rows) return null;
+  return { passes: summarizeReviewLoop(rows, read.record.started_at).passes, run: read.record.run, startedAt: read.record.started_at, rows };
+}
+
+/**
+ * Inspect the latest Step 9 review row (skill "review", via "ship") with the same freshness rules gstack-review-read uses
+ * (lib/review-evidence.ts reviewFreshness). Only genuine tree/convergence mismatches (changed, incomplete/nonconverged,
+ * fix-range, uncaptured, or stale working tree) return state "rebind"; converged CURRENT rows return "converged", and
+ * missing rows, pass mismatches, unreadable logs, or open-blocker stops on an unchanged tree return "none".
+ */
+function inspectStep9Rebind(root: string, binDir: string, ref: string, pass: number, logged: LoggedRun | null): Step9Check {
+  const rawAllRows = logged ? logged.rows : readReviewRows(root);
+  if (!rawAllRows) return { state: 'none', why: 'this branch\'s review log cannot be read' };
+  const branch = currentBranchIdentity();
+  const allRows = filterBranchRows(rawAllRows, branch);
+  const sinceMs = logged ? Date.parse(logged.startedAt) : NaN;
+  const shipRows = allRows.filter(r => r && r.via === 'ship');
+  const undatedStep9 = logged ? shipRows.filter(r => r.skill === 'review' && !Number.isFinite(rowTime(r))) : [];
+  const runRows = shipRows.filter(r => !logged || (Number.isFinite(rowTime(r)) && (!Number.isFinite(sinceMs) || rowTime(r) >= sinceMs)));
+  const step9Rows = runRows.filter(r => r.skill === 'review');
+  const raw = step9Rows.at(-1);
+  if (!raw) {
+    if (undatedStep9.length) {
+      return { state: 'none', why: `Step 9 review row in this branch's review log has no parseable timestamp or start token for /ship run ${logged!.run}` };
+    }
+    return { state: 'none', why: logged ? `no Step 9 review row found for /ship run ${logged.run}` : 'no Step 9 review row found in this branch\'s review log' };
+  }
+  const rowPass = positivePassNumber(raw.pass);
+  if (rowPass === undefined) {
+    return { state: 'none', why: `latest Step 9 row in this branch's review log has a missing or invalid pass id (${JSON.stringify(raw.pass)})` };
+  }
+  if (rowPass !== pass) {
+    return { state: 'none', why: `latest Step 9 row in this branch's review log is pass ${rowPass}, not --pass ${pass}` };
+  }
+  const hasBinding = !!raw.review_binding && typeof raw.review_binding === 'object';
+  if (!hasBinding && raw.converged !== false) {
+    return { state: 'none', why: `latest Step 9 row (pass ${rowPass}) has no review_binding or converged=false evidence` };
+  }
+  if (!logged && !branch.detached && (!branch.id || raw.review_binding?.branch_id !== branch.id)) {
+    return { state: 'none', why: `latest Step 9 row (pass ${rowPass}) has no branch_id matching this branch (start a /ship run or log with gstack-review-log --start)` };
+  }
+  const cloned = runRows.map(r => structuredClone(r));
+  withCollectedFindings(cloned);
+  const rec = cloned.filter(r => r.skill === 'review').at(-1)!;
+  const wtreeRun = runScriptSync(path.join(binDir, 'gstack-wtree'), ['--review'], { encoding: 'utf8', timeout: 60_000 });
+  const currentWtree = wtreeRun.status === 0 && (wtreeRun.stdout ?? '').trim() ? wtreeRun.stdout.trim() : 'unknown';
+  if (rec.review_binding?.state === 'verified' && currentWtree === 'unknown') {
+    return { state: 'none', why: 'gstack-wtree --review could not fingerprint the current working tree to verify Step 9 freshness' };
+  }
+  let dispositions: ReturnType<typeof readGateDispositions> = [];
+  try { dispositions = readGateDispositions(root); } catch { /* none applied */ }
+  let rulings: ReturnType<typeof readRuledNotes> = [];
+  try { rulings = readRuledNotes(root); } catch { /* none applied */ }
+  let closed: ReturnType<typeof dispositionedOn> = [];
+  try { closed = dispositionedOn(root, rec, dispositions); } catch { /* none applied */ }
+  let ruled: ReturnType<typeof ruledOn> = [];
+  try { ruled = ruledOn(root, rec, rulings); } catch { /* none applied */ }
+  const ruledSet = new Set(ruled.map(n => n.finding));
+  const gatedSet = new Set(closed.map(d => gateKey(d.finding, d.gate_id)));
+  let baseMerged: ((row: Record<string, any>, wtree: string) => { ok: true; note: string } | { ok: false; why: string }) | undefined;
+  if (currentWtree !== 'unknown' && [rec.wtree, rec.review_binding?.end_wtree].some(w => typeof w === 'string' && w !== currentWtree)) {
+    const merges = new Map<string, ReturnType<typeof baseMergeOnly>>();
+    baseMerged = (row, wtree) => {
+      const key = `${row.commit_full} ${wtree}`;
+      if (!merges.has(key)) {
+        try { merges.set(key, baseMergeOnly(root, ref, row.commit_full, wtree, currentWtree)); }
+        catch (e: any) { merges.set(key, { ok: false, why: e?.message ?? 'base-merge check unavailable' }); }
+      }
+      return merges.get(key)!;
+    };
+  }
+  const needsOutside = Array.isArray(rec.findings) && rec.findings.some((f: any) => f && f.action === 'deferred' && f.locus === 'outside' && !f.gate && !f.gate_id);
+  let hasEmptyPrDiff: ((p: string) => boolean) | undefined;
+  if (needsOutside) {
+    try { hasEmptyPrDiff = prOutsideDiffChecker(root, ref, typeof rec.commit_full === 'string' ? rec.commit_full : undefined); }
+    catch { /* unavailable: deferred outside findings stay UNVERIFIED */ }
+  }
+  const freshness = reviewFreshness(rec, currentWtree, ruledSet, gatedSet, baseMerged, hasEmptyPrDiff);
+  if (!freshness || freshness.status === 'CURRENT') {
+    return { state: 'converged', pass: rowPass, freshness: 'CURRENT', reason: freshness?.reason ?? 'CURRENT' };
+  }
+  if (currentWtree === 'unknown' && freshness.status === 'STALE' && rec.review_binding?.state !== 'changed') {
+    return { state: 'none', why: 'gstack-wtree --review could not fingerprint the current working tree to verify Step 9 freshness' };
+  }
+  if (freshness.status === 'UNVERIFIED' && freshness.reason === 'review has unresolved findings or did not finish clean') {
+    return { state: 'none', why: `latest Step 9 row (pass ${rowPass}) already matches HEAD but has unresolved findings (${freshness.reason})` };
+  }
+  const unchangedTree = currentWtree === 'unknown'
+    || rec.review_binding?.end_wtree === currentWtree
+    || (typeof rec.review_binding?.end_wtree === 'string' && !!baseMerged?.(rec, rec.review_binding.end_wtree)?.ok);
+  if (rec.review_binding?.state === 'incomplete' && typeof rec.review_binding.start_wtree === 'string' &&
+      rec.review_binding.start_wtree === rec.review_binding.end_wtree && unchangedTree) {
+    const gap = rulingGap(rec, ruledSet, gatedSet, hasEmptyPrDiff);
+    const findings = Array.isArray(rec.findings) ? rec.findings : [];
+    const hasFixes = findings.some((f: any) => f && (f.action === 'fixed' || f.action === 'auto-fixed'));
+    const hasOpen = findings.some((f: any) => f && f.action === 'open') || Number(rec.issues_found ?? 0) > 0 || Number(rec.critical ?? 0) > 0;
+    if (gap || (hasOpen && !hasFixes)) {
+      return { state: 'none', why: `latest Step 9 row (pass ${rowPass}) stopped with unresolved findings on an unchanged tree${gap ? ` (${gap})` : ' (not a tree/fix convergence mismatch)'}` };
+    }
+  }
+  const binding = rec.review_binding?.state === 'changed' ? 'changed'
+    : rec.scope === 'fix-range' ? 'fix-range'
+    : freshness.status === 'STALE' ? 'stale-tree'
+    : typeof rec.review_binding?.state === 'string' ? rec.review_binding.state : 'nonconverged';
+  return {
+    state: 'rebind',
+    pass: rowPass,
+    freshness: freshness.status,
+    binding,
+    start_wtree: typeof rec.review_binding?.start_wtree === 'string' ? rec.review_binding.start_wtree : null,
+    end_wtree: typeof rec.review_binding?.end_wtree === 'string' ? rec.review_binding.end_wtree : null,
+    wtree: typeof rec.wtree === 'string' ? rec.wtree : null,
+    current_wtree: currentWtree,
+    reason: freshness.reason,
+  };
 }
 
 function main(): number {
@@ -141,6 +304,10 @@ function main(): number {
   if (!['light', 'standard', 'full'].includes(pass1Depth)) { process.stderr.write('gstack-review-plan: --pass1-depth must be light, standard or full\n'); return EXIT.usage; }
   const pass = Number(flag('--pass') ?? '0');
   if (!Number.isInteger(pass) || pass < 0) { process.stderr.write('gstack-review-plan: --pass needs an integer >= 0\n'); return EXIT.usage; }
+  const step115Rebind = has('--step-11-5-rebind');
+  if (step115Rebind && (last !== 'full' || pass < 1)) { process.stderr.write('gstack-review-plan: --step-11-5-rebind requires --last full and --pass >= 1 (the Step 9 pass that ended non-converged)\n'); return EXIT.usage; }
+  if (step115Rebind && has('--post-review')) { process.stderr.write('gstack-review-plan: --step-11-5-rebind and --post-review cannot be combined\n'); return EXIT.usage; }
+  if (step115Rebind && has('--citation-ledger')) { process.stderr.write('gstack-review-plan: --step-11-5-rebind and --citation-ledger cannot be combined\n'); return EXIT.usage; }
   const floor = flag('--depth-floor') as Depth | undefined;
   if (has('--depth-floor') && floor !== 'standard' && floor !== 'full') { process.stderr.write('gstack-review-plan: --depth-floor must be standard or full (a floor only raises the depth)\n'); return EXIT.usage; }
   const rangeBase = flag('--range-base');
@@ -168,7 +335,7 @@ function main(): number {
   const branchPriorFull = branchSummary && branchSummary.full > 0 ? (last === 'full' ? Math.max(0, branchSummary.full - pass) : branchSummary.full) : 0;
   const effectivePriorRounds = Math.max(priorRounds, branchPriorRounds);
   const effectivePriorFull = Math.max(priorFull, branchPriorFull);
-  const logged = last === 'full' ? loggedPasses(root) : null;
+  const logged = last === 'full' ? loggedRun(root) : null;
   if (logged && logged.passes !== pass) { process.stderr.write(`gstack-review-plan: --pass ${pass} says ${pass} full pass${pass === 1 ? '' : 'es'} finished, but the review log holds ${logged.passes} for /ship run ${logged.run}; --pass counts the passes already finished, not the pass about to run, so rerun with --pass ${logged.passes} (GSTA-891)\n`); return EXIT.usage; }
   const collected = collectLive(root, base, { deferExcludedDeletes: true });
   if (collected.errors.length) {
@@ -263,15 +430,25 @@ function main(): number {
   const ran = !['uncommitted', 'none'].includes(patch) && flag('--targeted-ran') === patch;
   const postReview = has('--post-review');
   const fixedPost = !ruledAll && postReview && pass > 0;
+  const autoRebindEligible = last === 'full' && !ruledAll && !postReview && has('--fixed-below') && !has('--fixed-blocking') && !has('--touched-gate') && !fixRange?.touched_gate && fixRange?.runtime_lines === 0;
+  const step9 = step115Rebind || autoRebindEligible ? inspectStep9Rebind(root, binDir, ref, pass, logged) : null;
+  if (step115Rebind && step9?.state !== 'rebind') {
+    const detail = step9?.state === 'converged'
+      ? `latest Step 9 row (pass ${step9.pass}) is already CURRENT on HEAD (${step9.reason}); no rebind is needed`
+      : step9?.why ?? 'no non-converged Step 9 row found in this branch\'s review log';
+    process.stderr.write(`gstack-review-plan: --step-11-5-rebind refused: ${detail} (docs/troubleshooting.md#review-content-changed)\n`);
+    return EXIT.refused;
+  }
+  const rebind = step9?.state === 'rebind' && (!ruledAll || step115Rebind) ? step9 : null;
   const planBaseInput = {
     ...collected, ...exclusionInput, ...riskPaths, declared: declared as RiskClass[], shape: { panel: review.panel, readerModel: review.reader_model, platform: review.platform, head, platformReview: platform?.ok ? platform.review : null }, scope, gateTagged, targeted: { classes: targeted.classes, ran }, numbers: scanNumbers(kept(added)), force, gated: list('--gated'), floor, tiers: auditEffort !== 'host',
     criticalFound: has('--critical-found'), adversarialRan: has('--adversarial-ran'), reviewedNumbers: flag('--reviewed-numbers'),
   };
   let plan = planReview({
     ...planBaseInput,
-    history: { priorRounds: effectivePriorRounds, priorFull: effectivePriorFull, fullPasses: pass, last, fixedBlocking: !ruledAll && has('--fixed-blocking'), fixedBelow: !ruledAll && (has('--fixed-below') || fixedPost), blockingOpen: has('--blocking-open'), touchedGate: !ruledAll && (has('--touched-gate') || !!fixRange?.touched_gate || fixedPost), pass1Depth, rangeRuntimeLines: fixRange?.runtime_lines, postReview },
+    history: { priorRounds: effectivePriorRounds, priorFull: effectivePriorFull, fullPasses: pass, last, fixedBlocking: !ruledAll && has('--fixed-blocking'), fixedBelow: !ruledAll && (has('--fixed-below') || fixedPost), blockingOpen: has('--blocking-open'), touchedGate: !ruledAll && (has('--touched-gate') || !!fixRange?.touched_gate || fixedPost), pass1Depth, rangeRuntimeLines: fixRange?.runtime_lines, postReview, unconverged: !!rebind },
   });
-  if (ruledAll) plan.next.reason = `every edit since --range-base is ruled a note (RULED_EDIT), so the range plans as no fix (docs/ship-policy.md#ruled-edits): ${plan.next.reason}`;
+  if (ruledAll && !rebind) plan.next.reason = `every edit since --range-base is ruled a note (RULED_EDIT), so the range plans as no fix (docs/ship-policy.md#ruled-edits): ${plan.next.reason}`;
   if (fixedPost) plan.next.reason = `edits after the review bound (Step 16 stage 2.1) plan as a fix to a gate-class path, never a note: ${plan.next.reason}`;
   if (postReview && plan.next.step === 'stop') {
     const status = rangeBase ? git(['diff', '-z', '--name-status', '--no-renames', rangeBase, own ?? head])?.split('\0').filter(Boolean) : undefined;
@@ -323,7 +500,7 @@ function main(): number {
         has('--fixed-blocking') && has('--adversarial-ran') && !!rangeBase && fixRange?.runtime_lines === 0 &&
         !fixRange.touched_gate && !ruledAll && !targeted.classes.length && !active && gateTagged === 0 &&
         !readers.forbid_paths.length && priorRounds <= 1 && priorFull <= 1 &&
-        !['--force', '--critical-found', '--fixed-below', '--blocking-open', '--touched-gate', '--post-review', '--gated', '--gate-tagged'].some(has),
+        !['--force', '--critical-found', '--fixed-below', '--blocking-open', '--touched-gate', '--post-review', '--step-11-5-rebind', '--gated', '--gate-tagged'].some(has),
         root, flag('--citation-ledger') ?? '', rangeBase ?? '', diffBase, review.risk_paths);
       Object.assign(plan, { citation });
     } catch (e) {
@@ -355,7 +532,8 @@ function main(): number {
   if (has('--json') || jsonOutPath) {
     const { runtimeLines, stepDepth, depthReasons, ...rest } = plan;
     const compacted = compactPlanPaths({ perPath, paths, deleted, stampOnly, drawings: collected.drawings, executables: collected.executables, consumed: collected.consumed, excluded: active?.excluded });
-    const payload = JSON.stringify({ ...rest, ...branchCapJson, review_policy: review, platform_review: platform ? (platform.ok ? platform.review : { none: platform.reason }) : null, readers, targeted: { ...targeted, brief, targeted_patch_id: patch }, step_depth: stepDepth, runtime_lines: runtimeLines, depth_reasons: depthReasons, depth_floor: floor ?? null, gate_scan: gateScan, fix_range: fixRange ?? null, targeted_delta: targetedDeltaOut, registry: { sha: registry.sha, outputs: registry.outputs }, ...compacted, diff_lines: diffLines, base: collected.base, pass, audit_effort: auditEffort, scope, gate_tagged: gateTagged,
+    const reviewRebindOut = rebind ? { pass: rebind.pass, freshness: rebind.freshness, binding: rebind.binding, explicit: step115Rebind, start_wtree: rebind.start_wtree, end_wtree: rebind.end_wtree, wtree: rebind.wtree, current_wtree: rebind.current_wtree } : null;
+    const payload = JSON.stringify({ ...rest, ...branchCapJson, review_policy: review, platform_review: platform ? (platform.ok ? platform.review : { none: platform.reason }) : null, readers, targeted: { ...targeted, brief, targeted_patch_id: patch }, step_depth: stepDepth, runtime_lines: runtimeLines, depth_reasons: depthReasons, depth_floor: floor ?? null, gate_scan: gateScan, fix_range: fixRange ?? null, review_rebind: reviewRebindOut, targeted_delta: targetedDeltaOut, registry: { sha: registry.sha, outputs: registry.outputs }, ...compacted, diff_lines: diffLines, base: collected.base, pass, audit_effort: auditEffort, scope, gate_tagged: gateTagged,
       ...(exclusion.state === 'head-only' || exclusion.state === 'fallback' ? { review_exclude: exclusion } : active ? { review_exclude: { state: 'active', ...active.record, specs: active.specs, keep: active.keep, excerpt: active.excerpt, kept_files: active.kept, content: active.content, references: active.references, ...(active.vendored ? { vendored_selection: active.vendored } : {}), ...(active.built ? { built_selection: active.built } : {}) } } : {}) }) + '\n';
     if (jsonOutPath) {
       try {
@@ -378,6 +556,14 @@ function main(): number {
   if (declared.length) out.push(`RISK_DECLARED: classes=${plan.declared.join(',')} detected=${plan.detected.join(',') || 'none'}`);
   if (platform) out.push(platform.ok ? `PLATFORM_REVIEW: ${platform.review.id} reviewer=${platform.review.reviewer} head=${platform.review.head}` : `PLATFORM_REVIEW: none (${platform.reason})`);
   if (fixRange) out.push(`FIX_RANGE: ${fixRange.runtime_lines === null ? `unread (${fixRange.error})` : `runtime_lines=${fixRange.runtime_lines}`} base=${fixRange.base}${fixRange.ruled ? ` ruled=${fixRange.ruled.length}` : ''}`);
+  if (rebind) {
+    const rebindWhy = plan.next.step === 'stop'
+      ? (/PR_ROUND_CAP|BRANCH_ROUND_CAP|read-only final review/.test(plan.next.reason) ? 'round cap reached; stop for review decision' : `stopped: ${plan.next.reason}`)
+      : plan.next.step === 'voices'
+      ? `Step 11 voices required before ${plan.next.thenDone ? 'done' : 'stop'}`
+      : `Step 9 pass ${rebind.pass} ended non-converged on an earlier tree; rebinding on HEAD`;
+    out.push(`REVIEW_REBIND: pass=${rebind.pass} freshness=${rebind.freshness} binding=${rebind.binding} mode=${step115Rebind ? 'explicit' : 'auto'} (${rebindWhy})`);
+  }
   for (const [p, n] of routed?.ruled ?? []) out.push(ruledEditLine(p, n));
   for (const x of routed?.refused ?? []) out.push(`RULED_EDIT_REFUSED: ${x}`);
   if (targetedDeltaOut) out.push(`TARGETED_DELTA: range_base=${targetedDeltaOut.range_base} paths=${targetedDeltaOut.paths.join(',')} classes=${classList(targetedDeltaOut.classes)}`);

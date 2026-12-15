@@ -68,10 +68,10 @@ one program. Prints `Pre-Landing Review:`, `Gate edits:`. `NEXT: stop` stops; `f
 
 ## 5. Voices, bind and version: Steps 11, 11.5, 12
 
-Judge the voices; missing outside coverage is `unavailable`, never clean; queued fixes rerun Phases
-3-4 (<2/2; else stop). On `REVIEW_BLOCKED:`: `stop --ledger <f>` + `result` (no receipt). Then `gstack-review-dispatch verify` (`VERIFY: clean`) and `gstack-review-read`: Step 9 and 11 native rows (or `CURRENT` freshness
-after a planned skip) agree on one tree; save it (or `--stop`'s) and base `<b>`. Then
-`gstack-ship-release version --base <base> [--bump micro|patch] --why '<line>'`; MINOR, MAJOR, `BUMP_ANSWER_REQUIRED`:
+Judge voices; missing outside coverage is `unavailable`, never clean; queued fixes rerun Phases
+3-4 (<2/2; else stop). On `REVIEW_BLOCKED:`: `stop --ledger <f>` + `result` (no receipt). Then `gstack-review-dispatch verify` (`VERIFY: clean`) and `gstack-review-read`: Step 9+11 native rows (or `CURRENT`
+after skip) match one tree (else `--step-11-5-rebind`); save it (or `--stop`'s) and base `<b>`. Then
+`gstack-ship-release version --base <base> [--bump micro|patch] --why '<line>'`; MINOR/MAJOR/`BUMP_ANSWER_REQUIRED`:
 approvals; `VERSION: skipped|kept`: no write.
 
 ## 6. Notes and documentation: Steps 13, 14, 14.5

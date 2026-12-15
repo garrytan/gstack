@@ -900,6 +900,8 @@ export interface History {
   lean?: boolean;
   /** The Step 9 /ship Step 16 stage 2.1 inserted for edits after the review bound (gstack-review-plan --post-review). */
   postReview?: boolean;
+  /** The latest Step 9 review row ended non-converged (STALE/UNVERIFIED on an earlier tree) and needs a Step 11.5 rebind. */
+  unconverged?: boolean;
   /** R51 rounds earlier /ship runs on this PR already spent, earlier scoped passes and fix-checks included (--prior-rounds; GST-2673): printed as pr_rounds=. */
   priorRounds?: number;
   /** The full review rounds among them (--prior-full): the PR cap compares these plus this run's full passes with FULL_PASS_CAP, so a run's own fix rounds stay as the in-run table plans them. */
@@ -942,7 +944,7 @@ export interface NextStep { step: Step; reason: string; keepReader?: true; readO
  * fix-check grants are gone (GST-3562 part 4): at the cap a blocker goes to the lane's Captain.
  */
 export function nextStep(h: History, depth?: Depth): NextStep {
-  const n = prCapped(h, h.lean ? leanStep(h, depth) : loopStep(h, depth));
+  const n = prCapped(h, h.lean ? leanStep(h, depth) : loopStep(h, depth), depth);
   if (!h.gate || h.adversarialRan || (n.step !== 'stop' && n.step !== 'done')) return n;
   const voices = `gate class: Step 11's ${h.lean ? 'one reader' : 'voices (adversarial, outside, targeted)'} run${h.lean ? 's' : ''}`;
   if (n.step === 'done') return { step: 'voices', reason: `${voices} before the loop is done, then ask again with --adversarial-ran (${n.reason})`, thenDone: true };
@@ -956,19 +958,22 @@ export function nextStep(h: History, depth?: Depth): NextStep {
  * A PR already at the cap gets one read-only full review of this head: no fix round, the count does not reopen, and a
  * blocker stops with PR_ROUND_CAP as the lane's Captain's decision.
  */
-function prCapped(h: History, n: NextStep): NextStep {
+function prCapped(h: History, n: NextStep, depth?: Depth): NextStep {
   const prior = h.priorFull ?? 0;
   const cap = FULL_PASS_CAP;
   if (prior >= cap) {
     if (h.last === 'none') return n.step === 'full' || n.step === 'scoped' ? { step: 'full', reason: `read-only final review (R51): this PR already had ${prior} full review rounds on earlier heads, so this head gets one full review with no fix round; a blocker goes to the lane's Captain as a decision and the count does not reopen`, keepReader: true, readOnly: true } : n;
     if (n.step === 'done') return n;
-    if (h.fixedBelow && !h.fixedBlocking && !h.blockingOpen && !h.touchedGate && n.step !== 'stop') return { step: 'stop', reason: `a fix followed the read-only final review: ${CAPTAIN_DECIDES}` };
+    if ((h.fixedBelow || h.unconverged) && !h.fixedBlocking && !h.blockingOpen && !h.touchedGate && n.step !== 'stop') return { step: 'stop', reason: `${h.fixedBelow ? 'a fix followed the read-only final review' : 'the read-only final review ended non-converged on an earlier tree'}: ${CAPTAIN_DECIDES}` };
     if (!h.fixedBlocking && !h.blockingOpen && !h.touchedGate && n.step !== 'stop') return { step: 'done', reason: `read-only final review done (R51): its below-floor findings ship as notes in the PR body and receipt, with no fix round` };
     return { step: 'stop', reason: `PR_ROUND_CAP: the read-only final review of a PR that already had ${prior} full review rounds found a blocker; the lane's Captain decides (ship with the note, park, or keep the fix and run /gstack-ship again for one more read-only full review of the final head), not an owner ask` };
   }
   if (!prior || (n.step !== 'full' && n.step !== 'scoped')) return n;
   const used = prior + h.fullPasses;
   if (used < cap) return { ...n, reason: `${n.reason}; this PR already had ${prior} full review round${prior === 1 ? '' : 's'} on earlier heads, so this is its full round ${used + 1} of ${cap}${used + 1 === cap ? ', the last' : ''}` };
+  if (pureRebind(h, depth)) {
+    return { step: 'stop', reason: `PR_ROUND_CAP: this PR already had ${used} full review round${used === 1 ? '' : 's'} across its heads and /ship runs and the last Step 9 pass ended non-converged on an earlier tree; ${CAPTAIN_DECIDES}` };
+  }
   if (h.last !== 'none' && !h.blockingOpen) return used === cap
     ? { step: 'full', reason: `${READ_ONLY_REVIEW}; this PR already had ${prior} full review round${prior === 1 ? '' : 's'} on earlier heads`, keepReader: true, readOnly: true }
     : { step: 'stop', reason: `a fix followed the read-only final review: ${CAPTAIN_DECIDES}` };
@@ -977,29 +982,37 @@ function prCapped(h: History, n: NextStep): NextStep {
 
 const READ_ONLY_REVIEW = 'read-only final review (R51): fixes changed code after the last round, so the final head gets one full review of the whole PR diff (the dispatcher stages it on the merge base) with no fix round (GST-3562 A)';
 const CAPTAIN_DECIDES = "the lane's Captain decides (R51): ship with it as a ruled note, or keep the fix and run /gstack-ship again for one read-only full review of the final head";
+const pureRebind = (h: History, depth?: Depth) =>
+  !!h.unconverged && !h.fixedBlocking && !h.touchedGate && (!h.fixedBelow || (depth === 'light' && h.rangeRuntimeLines === 0));
 
 /**
  * A step that applied fixes in the last allowed round (GST-3562 A, R51): the final head gets one read-only full review, unless
- * the fixes are below-floor and change no runtime lines on a light diff; a fix after that read-only review stops for the lane's
- * Captain. Code a fix changed never ships unread now that the fix-check is gone.
+ * the fixes are below-floor and change no runtime lines on a light diff (or stop cleanly if Step 9 ended non-converged at the cap);
+ * a fix after that read-only review stops for the lane's Captain. Code a fix changed never ships unread now that the fix-check is gone.
  */
 function capStep(h: History, depth?: Depth): NextStep {
-  if (h.fullPasses > FULL_PASS_CAP) return { step: 'stop', reason: `a fix followed the read-only final review: ${CAPTAIN_DECIDES}` };
-  if (!h.fixedBlocking && !h.touchedGate && depth === 'light' && h.rangeRuntimeLines === 0) return { step: 'done', reason: `round cap ${FULL_PASS_CAP} reached: the below-floor fixes change no runtime lines and ship as notes in the PR body and receipt` };
+  if (h.fullPasses > FULL_PASS_CAP) return { step: 'stop', reason: `${h.fixedBlocking || h.fixedBelow || h.touchedGate ? 'a fix followed the read-only final review' : 'the read-only final review ended non-converged on an earlier tree'}: ${CAPTAIN_DECIDES}` };
+  if (pureRebind(h, depth)) return { step: 'stop', reason: `PR_ROUND_CAP: round cap ${FULL_PASS_CAP} reached and the last Step 9 pass ended non-converged on an earlier tree; ${CAPTAIN_DECIDES}` };
+  if (!h.fixedBlocking && !h.touchedGate && depth === 'light' && h.rangeRuntimeLines === 0) {
+    return { step: 'done', reason: `round cap ${FULL_PASS_CAP} reached: the below-floor fixes change no runtime lines and ship as notes in the PR body and receipt` };
+  }
   return { step: 'full', reason: READ_ONLY_REVIEW, keepReader: true, readOnly: true };
 }
 
 /**
  * R65's lean table (GSTA-258): pass 1 is the one reviewer; any fix on a risk-class diff, and a fixed blocker or a gate-class
  * edit on any diff, earns the one reviewer's full pass on the range (round 2, the cap; GST-3562 A); below-floor fixes on a
- * light diff ship as notes; capStep says what a fix after round 2 gets.
+ * light diff ship as notes when Step 9 converged (or rebind in round 2 if non-converged); capStep says what a fix after round 2 gets.
  */
 function leanStep(h: History, depth?: Depth): NextStep {
   if (h.last === 'none') return { step: 'full', reason: 'pass 1: one reviewer reads the whole diff (R65)' };
   if (h.blockingOpen) return { step: 'stop', reason: 'a blocking finding is still open in fix scope: name it for the owner' };
-  if (!h.fixedBlocking && !h.fixedBelow && !h.touchedGate) return { step: 'done', reason: 'the step applied no edits' };
-  if (depth === 'light' && !h.fixedBlocking && !h.touchedGate && h.rangeRuntimeLines === 0) return { step: 'done', reason: 'light depth: the below-floor fixes change no runtime lines, so they ship as notes in the PR body and receipt (R65)' };
+  if (!h.fixedBlocking && !h.fixedBelow && !h.touchedGate && !h.unconverged) return { step: 'done', reason: 'the step applied no edits' };
+  if (depth === 'light' && !h.fixedBlocking && !h.touchedGate && h.rangeRuntimeLines === 0 && !h.unconverged) return { step: 'done', reason: 'light depth: the below-floor fixes change no runtime lines, so they ship as notes in the PR body and receipt (R65)' };
   if (h.fullPasses >= FULL_PASS_CAP) return capStep(h, depth);
+  if (pureRebind(h, depth)) {
+    return { step: 'full', reason: 'Step 11.5 rebind: the previous Step 9 pass ended non-converged on an earlier tree, so round 2 rebinds the one reviewer on HEAD' };
+  }
   return { step: 'full', reason: `${h.fixedBlocking ? 'a blocking finding was fixed' : h.touchedGate ? 'a fix touched a gate-class path' : depth === 'light' ? 'below-floor fixes changed runtime lines' : 'below-floor fixes on a risk-class diff'}: round 2 is the one reviewer's full pass on the range, never a fix-check (R51, GST-3562 A)`, keepReader: true };
 }
 
@@ -1008,9 +1021,14 @@ function loopStep(h: History, depth?: Depth): NextStep {
   const fixed = !!(h.fixedBlocking || h.fixedBelow || h.touchedGate);
   if (h.blockingOpen && h.fullPasses >= FULL_PASS_CAP) return { step: 'stop', reason: `a blocking finding is open after ${FULL_PASS_CAP} rounds: name it for the owner` };
   if (h.blockingOpen) return { step: 'stop', reason: 'a blocking finding is still open in fix scope: name it for the owner' };
-  if (!fixed) return { step: 'done', reason: 'the step applied no edits' };
+  if (!fixed && !h.unconverged) return { step: 'done', reason: 'the step applied no edits' };
   if (h.fullPasses >= FULL_PASS_CAP) return capStep(h, depth);
-  if (!h.fixedBlocking && !h.touchedGate && depth === 'light' && h.rangeRuntimeLines === 0) return { step: 'done', reason: 'light depth: the below-floor fixes change no runtime lines, so they ship as notes without a fix-check' };
+  if (pureRebind(h, depth)) {
+    return { step: 'full', reason: `Step 11.5 rebind: the previous Step 9 pass ended non-converged on an earlier tree, so pass 2 rebinds review on HEAD${depth === 'light' ? ' at light depth' : ''}` };
+  }
+  if (!h.fixedBlocking && !h.touchedGate && depth === 'light' && h.rangeRuntimeLines === 0) {
+    return { step: 'done', reason: 'light depth: the below-floor fixes change no runtime lines, so they ship as notes without a fix-check' };
+  }
   if (h.fixedBlocking || h.touchedGate) {
     if (!h.fixedBlocking) return { step: 'full', reason: 'a fix touched a gate-class path: full pass on the range' };
     const n = h.rangeRuntimeLines;
@@ -1182,6 +1200,8 @@ export function planReviewAt(i: PlanInput, table: (h: History, depth: Depth) => 
     }
     if (h.fullPasses === 0 && i.numbers.publishes) add('outside-voice', 'outside-voice', 'host', [], profile);
     else if (numbersChanged) add('outside-voice', 'outside-voice (numbers changed)', 'host', [], profile);
+    else if (h.unconverged && i.numbers.publishes && i.reviewedNumbers === undefined) add('outside-voice', 'outside-voice', 'host', [], profile);
+    else if (i.numbers.publishes && h.unconverged) skipped.push('outside-voice (run once per invocation: numbers unchanged)');
     else skipped.push(`outside-voice (${cls} class, no numeric claims)`);
   } else if (next.step === 'full') {
     const full = stepDepth === 'full';
@@ -1206,11 +1226,19 @@ export function planReviewAt(i: PlanInput, table: (h: History, depth: Depth) => 
       else skipped.push('adversarial-native (run once per invocation)');
       if (next.readOnly || h.rangeRuntimeLines !== 0) add('outside-voice', 'outside-voice', 'host');
       else if (numbersChanged) add('outside-voice', 'outside-voice (numbers changed)', 'host');
+      else if (h.unconverged && i.numbers.publishes && i.reviewedNumbers === undefined) add('outside-voice', 'outside-voice', 'host');
       else skipped.push('outside-voice (run once per invocation: the fix range changes no runtime lines)');
     } else {
       if (rangeAdversarial) add('adversarial-native', 'adversarial', 'full');
-      skipped.push(rangeAdversarial ? 'outside-voice (run once per invocation)' : 'adversarial-native and outside-voice (run once per invocation)');
-      if (numbersChanged) add('outside-voice', 'outside-voice (numbers changed)', 'host');
+      if (numbersChanged) {
+        if (!rangeAdversarial) skipped.push('adversarial-native (run once per invocation)');
+        add('outside-voice', 'outside-voice (numbers changed)', 'host');
+      } else if (h.unconverged && i.numbers.publishes && i.reviewedNumbers === undefined) {
+        if (!rangeAdversarial) skipped.push('adversarial-native (run once per invocation)');
+        add('outside-voice', 'outside-voice', 'host');
+      } else {
+        skipped.push(rangeAdversarial ? 'outside-voice (run once per invocation)' : 'adversarial-native and outside-voice (run once per invocation)');
+      }
     }
   } else if (next.step === 'scoped') {
     add('fix-check', 'fix-check', 'full');
