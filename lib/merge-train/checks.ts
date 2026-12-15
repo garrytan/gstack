@@ -93,7 +93,7 @@ export function matchGitGlobPathspec(filePath: string, rawPattern: string): bool
     }
     return cleanFile === pat || cleanFile.startsWith(`${pat}/`);
   }
-  if (pat.endsWith('/')) pat = `${pat}**`;
+  if (pat.endsWith('/')) return false;
   const fileSegs = cleanFile.split('/');
   const patSegs = pat.split('/').filter((s, idx, arr) => s.length > 0 || idx === arr.length - 1);
   if (patSegs.length === 0) return false;
@@ -170,9 +170,10 @@ export function collectPaginatedCheckRuns(
   const uniqueKeys = new Set<string>();
   const seenPages = new Set<number>();
 
+  const NON_FAILURE_WF = new Set(['success', 'skipped', 'neutral', 'pending']);
   if (options.workflowRunsBySuiteId) {
     for (const wf of options.workflowRunsBySuiteId.values()) {
-      if (wf.event !== 'closed' && wf.conclusion === 'failure' && (wf.jobsCount ?? 1) === 0) joblessFailedWorkflowRuns += 1;
+      if (wf.event !== 'closed' && !NON_FAILURE_WF.has(wf.conclusion) && (wf.jobsCount ?? 1) === 0) joblessFailedWorkflowRuns += 1;
     }
   }
   for (const p of pages) {

@@ -3,7 +3,8 @@
  */
 import {
   addRollbackTrigger, appendAuditEntry, cancelActiveSlots, clearFreezeRecord, finalizeMergedPendingOp,
-  handleStartLandingCas, isFreezeRecordActive, pushRollingRecord, validateFreezeRecord, type CasReduceResult,
+  handleStartLandingCas, isFreezeRecordActive, isTrainFrozen, pushRollingRecord, requeueDisplacedSlots,
+  safeMinutes, stripCandidateTree, validateFreezeRecord, type CasReduceResult,
 } from './cas';
 import { evaluateAdmission, isReleasePr, resolveMergeMethod } from './checks';
 import { computeExpectedLandedTreeSha, computeRequiredChecksDigest, deterministicDigest } from './crypto';
@@ -14,7 +15,7 @@ import {
   type TrainConfig, type TrainErrorCode, type TrainEvent, type TrainSlot, type TrainState,
 } from './types';
 
-export { clearFreezeRecord, isFreezeRecordActive, validateFreezeRecord };
+export { clearFreezeRecord, isFreezeRecordActive, isTrainFrozen, validateFreezeRecord };
 export type ReduceOutput = CasReduceResult;
 
 export function createInitialTrainState(params: {
@@ -46,7 +47,7 @@ export function createInitialTrainState(params: {
 function buildSlot(state: TrainState, candidate: PullRequestCandidate, slotIndex: 0 | 1 | 2, ancestors: readonly AncestorBinding[], atMs: number): TrainSlot {
   const rel = isReleasePr(candidate, state.policy);
   const mergeMethod = resolveMergeMethod(candidate, state.policy);
-  const expectedLandedTreeSha = candidate.observedExpectedLandedTreeSha
+  const expectedLandedTreeSha = (ancestors.length === 0 ? candidate.observedExpectedLandedTreeSha : undefined)
     ?? computeExpectedLandedTreeSha(state.currentBaseTreeSha, ancestors, candidate.headSha, mergeMethod);
   const tierBReq = rel ? (state.policy.releaseTierBRequiredChecks ?? state.policy.tierBRequiredChecks) : state.policy.tierBRequiredChecks;
   const requiredChecksDigest = computeRequiredChecksDigest(
@@ -54,7 +55,7 @@ function buildSlot(state: TrainState, candidate: PullRequestCandidate, slotIndex
   );
   return {
     slotIndex, pr: candidate.pr, headSha: candidate.headSha, priority: candidate.priority, isRelease: rel, mergeMethod,
-    touchedFiles: [...candidate.touchedFiles], candidate, status: 'validating',
+    touchedFiles: [...candidate.touchedFiles], candidate: ancestors.length === 0 ? candidate : stripCandidateTree(candidate), status: 'validating',
     binding: { baseSha: state.currentBaseSha, orderedAncestors: ancestors, prHeadSha: candidate.headSha, expectedLandedTreeSha, mergeMethod, workflowEnvDigest: state.currentWorkflowEnvDigest, requiredChecksDigest },
     workerPidGroupId: `pgid-${deterministicDigest(`${state.currentBaseSha}:${candidate.pr}:${candidate.headSha}:${slotIndex}:${atMs}`).slice(0, 10)}`,
     mergedChecksMinutes: 0, startedAtMs: atMs, updatedAtMs: atMs,
@@ -78,24 +79,6 @@ function insertByPriority(queue: readonly PullRequestCandidate[], candidate: Pul
   return idx === -1 ? [...queue, candidate] : [...queue.slice(0, idx), candidate, ...queue.slice(idx)];
 }
 
-/** Prepends displaced slot candidates back into waitingQueue without stale precomputed trees or duplicates. */
-function requeueDisplacedSlots(displaced: readonly TrainSlot[], waitingQueue: readonly PullRequestCandidate[]): readonly PullRequestCandidate[] {
-  if (displaced.length === 0) return waitingQueue;
-  const seen = new Set<number>();
-  const out: PullRequestCandidate[] = [];
-  for (const s of displaced) {
-    if (!seen.has(s.candidate.pr)) {
-      seen.add(s.candidate.pr);
-      const { observedExpectedLandedTreeSha: _staleTree, ...cleanCandidate } = s.candidate;
-      out.push(cleanCandidate);
-    }
-  }
-  for (const w of waitingQueue) {
-    if (!seen.has(w.pr)) { seen.add(w.pr); out.push(w); }
-  }
-  return out;
-}
-
 function applyDepthPolicy(state: TrainState, atMs: number, eventId: string): TrainState {
   const evalRes = evaluateDepthController(state);
   let next: TrainState = state;
@@ -103,7 +86,7 @@ function applyDepthPolicy(state: TrainState, atMs: number, eventId: string): Tra
     const kept = next.activeSlots.filter((s) => isProtectedPendingSlot(next, s));
     const dropped = next.activeSlots.filter((s) => !isProtectedPendingSlot(next, s));
     next = {
-      ...next, halted: true, fallbackMode: next.writerLock.phase === 'freeze' ? 'frozen' : 'serial', effectiveDepth: 1,
+      ...next, halted: true, fallbackMode: isTrainFrozen(next) ? 'frozen' : 'serial', effectiveDepth: 1,
       activeSlots: kept, waitingQueue: requeueDisplacedSlots(dropped, next.waitingQueue),
       cancellations: cancelActiveSlots(next, dropped, 'sustained_compute_halt', atMs),
       rollbackTriggersFired: addRollbackTrigger(next, 'WASTED_COMPUTE_SUSTAINED'),
@@ -113,14 +96,27 @@ function applyDepthPolicy(state: TrainState, atMs: number, eventId: string): Tra
   }
   if (evalRes.nextDepth !== next.effectiveDepth) {
     const recovered = evalRes.nextDepth > state.effectiveDepth;
-    next = { ...next, effectiveDepth: evalRes.nextDepth, consecutiveCleanLandings: recovered ? 0 : next.consecutiveCleanLandings };
+    if (!recovered && next.activeSlots.length > evalRes.nextDepth) {
+      const kept = next.activeSlots.filter((s, i) => i < evalRes.nextDepth || isProtectedPendingSlot(next, s));
+      const trimmed = next.activeSlots.filter((s) => !kept.includes(s));
+      next = {
+        ...next, activeSlots: kept, waitingQueue: requeueDisplacedSlots(trimmed, next.waitingQueue),
+        cancellations: cancelActiveSlots(next, trimmed, `depth_throttled_${evalRes.nextDepth}`, atMs),
+      };
+    }
+    next = {
+      ...next, effectiveDepth: evalRes.nextDepth,
+      consecutiveCleanLandings: recovered ? 0 : next.consecutiveCleanLandings,
+      consecutiveChurnInvalidations: recovered ? next.consecutiveChurnInvalidations : 0,
+    };
+    next = { ...next, activeReleaseBarrierPr: syncReleaseBarrier(next) };
     return appendAuditEntry(next, atMs, eventId, recovered ? 'depth_restored' : 'depth_throttled', `${state.effectiveDepth}->${evalRes.nextDepth} (${evalRes.reason ?? 'policy'})`);
   }
   return next;
 }
 
 function fillAvailableSlots(state: TrainState, atMs: number, eventId: string): TrainState {
-  if (state.halted || state.identityUncertain || state.writerLock.phase === 'freeze' || state.writerLock.held || state.writerLock.pendingOp !== null || !state.config.trainEnabled) {
+  if (state.halted || state.identityUncertain || isTrainFrozen(state) || state.writerLock.held || state.writerLock.pendingOp !== null || !state.config.trainEnabled) {
     return state;
   }
   if (state.activeReleaseBarrierPr !== null && state.activeSlots.length > 0) return state;
@@ -128,7 +124,6 @@ function fillAvailableSlots(state: TrainState, atMs: number, eventId: string): T
   const waitingReleaseIdx = state.waitingQueue.findIndex(
     (c) => isReleasePr(c, state.policy) && (c.dependsOnPr === undefined || state.landedPrs.includes(c.dependsOnPr)),
   );
-  // Prevent Release PR starvation: drain active slots without admitting new ordinary PRs.
   if (waitingReleaseIdx !== -1 && state.activeSlots.length > 0) return state;
 
   const orderedQueue =
@@ -155,7 +150,9 @@ function fillAvailableSlots(state: TrainState, atMs: number, eventId: string): T
     if (rel && slots.length > 0) { remainingWaiting.push(cand); continue; }
     const adm = evaluateAdmission(cand, next, [...activeFiles]);
     if (!adm.admitted) {
-      if (adm.mode === 'serial_fallback') nextSerial.push({ pr: cand.pr, headSha: cand.headSha, reason: adm.reason ?? 'serial_fallback' });
+      if (adm.mode === 'serial_fallback' && !nextSerial.some((x) => x.pr === cand.pr && x.headSha === cand.headSha)) {
+        nextSerial.push({ pr: cand.pr, headSha: cand.headSha, reason: adm.reason ?? 'serial_fallback' });
+      }
       next = appendAuditEntry(next, atMs, eventId, 'admission_refused', adm.reason ?? 'refused', cand.pr, adm.code);
       continue;
     }
@@ -181,18 +178,21 @@ function handleEnqueuePr(state: TrainState, event: Extract<TrainEvent, { type: '
   }
   const adm = evaluateAdmission(candidate, state, activeSlotFiles(state.activeSlots));
   if (!adm.admitted) {
-    const nextSerial = adm.mode === 'serial_fallback' ? [...state.serialFallbackQueue, { pr: candidate.pr, headSha: candidate.headSha, reason: adm.reason ?? 'serial_fallback' }] : state.serialFallbackQueue;
+    const dupSerial = state.serialFallbackQueue.some((x) => x.pr === candidate.pr && x.headSha === candidate.headSha);
+    const nextSerial = adm.mode === 'serial_fallback' && !dupSerial
+      ? [...state.serialFallbackQueue, { pr: candidate.pr, headSha: candidate.headSha, reason: adm.reason ?? 'serial_fallback' }]
+      : state.serialFallbackQueue;
     return { state: appendAuditEntry({ ...state, serialFallbackQueue: nextSerial }, atMs, eventId, 'admission_refused', adm.reason ?? 'refused', candidate.pr, adm.code), errorCode: adm.code, detail: adm.reason };
   }
   if (rel) {
-    const blocked = state.writerLock.held || state.writerLock.pendingOp !== null || state.writerLock.phase === 'freeze'
+    const blocked = state.writerLock.held || state.writerLock.pendingOp !== null || isTrainFrozen(state)
       || state.halted || state.identityUncertain || !state.config.trainEnabled
       || state.activeReleaseBarrierPr !== null || state.activeSlots.some((s) => isProtectedPendingSlot(state, s));
     if (blocked) {
       return { state: appendAuditEntry({ ...state, waitingQueue: insertByPriority(state.waitingQueue, candidate) }, atMs, eventId, 'release_queued_behind_active', `release_pr=${candidate.pr}`, candidate.pr) };
     }
     const displaced = state.activeSlots;
-    const wasted = displaced.reduce((acc, s) => acc + s.mergedChecksMinutes, 0);
+    const wasted = displaced.reduce((acc, s) => acc + safeMinutes(s.mergedChecksMinutes), 0);
     let next: TrainState = {
       ...state, activeReleaseBarrierPr: candidate.pr, activeSlots: [buildSlot(state, candidate, 0, [], atMs)],
       waitingQueue: requeueDisplacedSlots(displaced, state.waitingQueue),
@@ -222,22 +222,25 @@ function handleSpecResult(state: TrainState, event: Extract<TrainEvent, { type: 
   if (isProtectedPendingSlot(state, slot)) {
     return { state: appendAuditEntry(state, event.atMs, event.eventId, 'spec_result_landing_ignored', 'slot_owned_by_pending_op', event.pr) };
   }
+  const runMin = safeMinutes(event.mergedChecksMinutes);
   if (event.outcome === 'pass') {
-    const slots = state.activeSlots.map((s, i) => (i === idx ? { ...s, status: 'spec_green' as const, speculativeOutcome: 'pass' as const, mergedChecksMinutes: event.mergedChecksMinutes, updatedAtMs: event.atMs } : s));
-    return { state: appendAuditEntry({ ...state, activeSlots: slots }, event.atMs, event.eventId, 'spec_green', `ci_min=${event.mergedChecksMinutes}`, event.pr) };
+    const slots = state.activeSlots.map((s, i) => (i === idx ? { ...s, status: 'spec_green' as const, speculativeOutcome: 'pass' as const, mergedChecksMinutes: runMin, updatedAtMs: event.atMs } : s));
+    return { state: appendAuditEntry({ ...state, activeSlots: slots }, event.atMs, event.eventId, 'spec_green', `ci_min=${runMin}`, event.pr) };
   }
   const prefix = state.activeSlots.slice(0, idx), suffix = state.activeSlots.slice(idx + 1);
-  const totalWasted = event.mergedChecksMinutes + (event.downstreamWastedMinutes ?? suffix.reduce((acc, s) => acc + Math.max(s.mergedChecksMinutes, 1), 0));
+  const downstreamMin = event.downstreamWastedMinutes !== undefined
+    ? safeMinutes(event.downstreamWastedMinutes)
+    : suffix.reduce((acc, s) => acc + Math.max(safeMinutes(s.mergedChecksMinutes), 1), 0);
+  const totalWasted = runMin + downstreamMin;
   const kind: RollingSlotRecord['kind'] = event.outcome === 'unknown' ? 'spec_unknown' : event.outcome === 'conflict' ? 'evicted_conflict' : event.cause === 'churn' ? 'invalidated_churn' : 'evicted_failed';
   const rebuiltSuffix: TrainSlot[] = [];
   let runningAncestors: AncestorBinding[] = prefix.map((p) => ({ pr: p.pr, headSha: p.headSha, expectedLandedTreeSha: p.binding.expectedLandedTreeSha, mergeMethod: p.mergeMethod }));
   for (const s of suffix) {
     const newExpected = event.observedRebuildTreeByPr?.[s.pr]
       ?? computeExpectedLandedTreeSha(state.currentBaseTreeSha, runningAncestors, s.headSha, s.mergeMethod);
-    const { observedExpectedLandedTreeSha: _stale, ...cleanCandidate } = s.candidate;
     const rebuilt: TrainSlot = {
-      ...s, candidate: cleanCandidate, slotIndex: (prefix.length + rebuiltSuffix.length) as 0 | 1 | 2,
-      status: 'validating', speculativeOutcome: undefined,
+      ...s, candidate: stripCandidateTree(s.candidate), slotIndex: (prefix.length + rebuiltSuffix.length) as 0 | 1 | 2,
+      status: 'validating', speculativeOutcome: undefined, mergedChecksMinutes: 0,
       binding: { ...s.binding, orderedAncestors: [...runningAncestors], expectedLandedTreeSha: newExpected },
       workerPidGroupId: `pgid-${deterministicDigest(`rebuild:${s.pr}:${s.headSha}:${event.atMs}`).slice(0, 10)}`,
       updatedAtMs: event.atMs,
@@ -245,8 +248,11 @@ function handleSpecResult(state: TrainState, event: Extract<TrainEvent, { type: 
     rebuiltSuffix.push(rebuilt);
     runningAncestors = [...runningAncestors, { pr: rebuilt.pr, headSha: rebuilt.headSha, expectedLandedTreeSha: newExpected, mergeMethod: rebuilt.mergeMethod }];
   }
+  const requeuedWaiting = event.outcome === 'fail' && event.retryableFlake
+    ? [...state.waitingQueue, stripCandidateTree(slot.candidate)]
+    : state.waitingQueue;
   let next: TrainState = {
-    ...state, activeSlots: [...prefix, ...rebuiltSuffix],
+    ...state, activeSlots: [...prefix, ...rebuiltSuffix], waitingQueue: requeuedWaiting,
     cancellations: cancelActiveSlots(state, suffix, `predecessor_${event.pr}_${event.outcome}`, event.atMs),
     evictionBans: event.outcome === 'unknown' || event.retryableFlake ? state.evictionBans : [...state.evictionBans, { pr: event.pr, headSha: event.headSha, baseSha: state.currentBaseSha, reason: event.outcome }],
     serialFallbackQueue: event.outcome === 'unknown' ? [...state.serialFallbackQueue, { pr: event.pr, headSha: event.headSha, reason: 'spec_outcome_unknown' }] : state.serialFallbackQueue,
@@ -271,10 +277,23 @@ function handleHeadOrBaseMoved(baseState: TrainState, event: Extract<TrainEvent,
     const idx = baseState.activeSlots.findIndex((s) => s.pr === event.pr);
     if (idx === -1) return { state: appendAuditEntry({ ...baseState, waitingQueue, heldDependencies }, event.atMs, event.eventId, 'head_moved_non_active', event.newHeadSha, event.pr) };
     if (isProtectedPendingSlot(baseState, baseState.activeSlots[idx])) {
-      return { state: appendAuditEntry({ ...baseState, waitingQueue, heldDependencies }, event.atMs, event.eventId, 'head_moved_landing_protected', event.newHeadSha, event.pr) };
+      const protectedSlot = baseState.activeSlots[idx];
+      const suffix = baseState.activeSlots.filter((s) => s !== protectedSlot && !isProtectedPendingSlot(baseState, s));
+      const kept = baseState.activeSlots.filter((s) => !suffix.includes(s));
+      const wasted = suffix.reduce((a, s) => a + safeMinutes(s.mergedChecksMinutes), 0);
+      const pendingOp = baseState.writerLock.pendingOp?.pr === event.pr
+        ? { ...baseState.writerLock.pendingOp, pendingHeadMovedSha: event.newHeadSha }
+        : baseState.writerLock.pendingOp;
+      const next: TrainState = {
+        ...baseState, activeSlots: kept, waitingQueue: requeueDisplacedSlots(suffix, waitingQueue), heldDependencies,
+        cancellations: cancelActiveSlots(baseState, suffix, 'head_moved_pending_suffix', event.atMs),
+        writerLock: { ...baseState.writerLock, pendingOp },
+        lifetimeWastedSpecCiMinutes: Number((baseState.lifetimeWastedSpecCiMinutes + wasted).toFixed(2)),
+      };
+      return { state: appendAuditEntry(next, event.atMs, event.eventId, 'head_moved_landing_protected', event.newHeadSha, event.pr) };
     }
     const prefix = baseState.activeSlots.slice(0, idx), affected = baseState.activeSlots.slice(idx), displacedSuffix = baseState.activeSlots.slice(idx + 1);
-    const wasted = affected.reduce((a, s) => a + s.mergedChecksMinutes, 0);
+    const wasted = affected.reduce((a, s) => a + safeMinutes(s.mergedChecksMinutes), 0);
     let next: TrainState = {
       ...baseState, activeSlots: prefix, waitingQueue: requeueDisplacedSlots(displacedSuffix, waitingQueue), heldDependencies,
       cancellations: cancelActiveSlots(baseState, affected, 'head_moved', event.atMs),
@@ -290,11 +309,11 @@ function handleHeadOrBaseMoved(baseState: TrainState, event: Extract<TrainEvent,
 
   const protectedSlots = baseState.activeSlots.filter((s) => isProtectedPendingSlot(baseState, s));
   const droppableSlots = baseState.activeSlots.filter((s) => !isProtectedPendingSlot(baseState, s));
-  const wasted = droppableSlots.reduce((a, s) => a + s.mergedChecksMinutes, 0);
+  const wasted = droppableSlots.reduce((a, s) => a + safeMinutes(s.mergedChecksMinutes), 0);
   let next: TrainState = {
     ...baseState, currentBaseSha: event.newBaseSha, currentBaseTreeSha: event.newBaseTreeSha,
     currentWorkflowEnvDigest: event.newWorkflowEnvDigest ?? baseState.currentWorkflowEnvDigest,
-    activeSlots: protectedSlots, waitingQueue: requeueDisplacedSlots(droppableSlots, baseState.waitingQueue),
+    activeSlots: protectedSlots, waitingQueue: requeueDisplacedSlots(droppableSlots, baseState.waitingQueue, true),
     cancellations: cancelActiveSlots(baseState, droppableSlots, 'base_moved_external', event.atMs),
     consecutiveChurnInvalidations: droppableSlots.length > 0 ? baseState.consecutiveChurnInvalidations + 1 : baseState.consecutiveChurnInvalidations,
     consecutiveCleanLandings: 0,
@@ -339,14 +358,33 @@ function handleCompleteOrReconcile(baseState: TrainState, event: Extract<TrainEv
     }, postAdvance);
   }
   if (event.readback.kind === 'open_base_unchanged') {
-    const preservedFreeze = baseState.writerLock.phase === 'freeze';
+    const preservedFreeze = isTrainFrozen(baseState);
     const nextLock = preservedFreeze ? { ...baseState.writerLock, pendingOp: null } : { held: false, ownerLaneId: null, phase: 'between' as const, pendingOp: null, expiresAt: null };
+    if (pending.pendingHeadMovedSha) {
+      const evictedHead = baseState.activeSlots.filter((s) => s.pr === pending.pr);
+      const displacedSuffix = baseState.activeSlots.filter((s) => s.pr !== pending.pr);
+      const wasted = baseState.activeSlots.reduce((a, s) => a + safeMinutes(s.mergedChecksMinutes), 0);
+      let next: TrainState = {
+        ...baseState, activeSlots: [], waitingQueue: requeueDisplacedSlots(displacedSuffix, baseState.waitingQueue),
+        cancellations: cancelActiveSlots(baseState, [...evictedHead, ...displacedSuffix], 'reconcile_head_moved', event.atMs),
+        writerLock: nextLock,
+        rollingWindow: wasted > 0 ? pushRollingRecord(baseState, { pr: pending.pr, kind: 'invalidated_author', mergedChecksMinutes: wasted, speculativeDepth: baseState.effectiveDepth }) : baseState.rollingWindow,
+        lifetimeWastedSpecCiMinutes: Number((baseState.lifetimeWastedSpecCiMinutes + wasted).toFixed(2)),
+      };
+      next = { ...next, activeReleaseBarrierPr: syncReleaseBarrier(next) };
+      if (wasted > 0) {
+        const m = evaluateDepthController(next).metrics;
+        next = { ...next, sustainedComputeBreachSlots: m.effectiveCapBreached ? baseState.sustainedComputeBreachSlots + 1 : 0 };
+      }
+      next = appendAuditEntry(next, event.atMs, event.eventId, 'reconcile_evicted_moved_head', `new_head=${pending.pendingHeadMovedSha}`, pending.pr);
+      return { state: postAdvance(next, event.atMs, event.eventId) };
+    }
     if (pending.baseSha !== baseState.currentBaseSha) {
       const staleSlots = baseState.activeSlots.filter((s) => s.binding.baseSha !== baseState.currentBaseSha);
       const freshSlots = baseState.activeSlots.filter((s) => s.binding.baseSha === baseState.currentBaseSha);
-      const wasted = staleSlots.reduce((a, s) => a + s.mergedChecksMinutes, 0);
+      const wasted = staleSlots.reduce((a, s) => a + safeMinutes(s.mergedChecksMinutes), 0);
       let next: TrainState = {
-        ...baseState, activeSlots: freshSlots, waitingQueue: requeueDisplacedSlots(staleSlots, baseState.waitingQueue),
+        ...baseState, activeSlots: freshSlots, waitingQueue: requeueDisplacedSlots(staleSlots, baseState.waitingQueue, true),
         cancellations: cancelActiveSlots(baseState, staleSlots, 'reconcile_stale_base', event.atMs), writerLock: nextLock,
         rollingWindow: wasted > 0 ? pushRollingRecord(baseState, { pr: staleSlots[0].pr, kind: 'invalidated_churn', mergedChecksMinutes: wasted, speculativeDepth: baseState.effectiveDepth }) : baseState.rollingWindow,
         lifetimeWastedSpecCiMinutes: Number((baseState.lifetimeWastedSpecCiMinutes + wasted).toFixed(2)),
@@ -387,26 +425,32 @@ export function reduceTrainEvent(state: TrainState, event: TrainEvent): ReduceOu
     case 'COMPLETE_LANDING_CAS':
     case 'RECONCILE_PENDING_LAND': return handleCompleteOrReconcile(baseState, event);
     case 'IDENTITY_STATUS': {
-      const isFrozen = baseState.writerLock.phase === 'freeze' || baseState.fallbackMode === 'frozen';
-      const next: TrainState = {
+      const frozen = isTrainFrozen(baseState);
+      const kept = event.uncertain ? baseState.activeSlots.filter((s) => isProtectedPendingSlot(baseState, s)) : baseState.activeSlots;
+      const dropped = event.uncertain ? baseState.activeSlots.filter((s) => !isProtectedPendingSlot(baseState, s)) : [];
+      let next: TrainState = {
         ...baseState, identityUncertain: event.uncertain,
-        effectiveDepth: event.uncertain || baseState.halted || isFrozen ? 1 : baseState.effectiveDepth,
-        fallbackMode: isFrozen ? 'frozen' : event.uncertain || baseState.halted || !baseState.config.trainEnabled ? 'serial' : 'train',
+        activeSlots: kept, waitingQueue: requeueDisplacedSlots(dropped, baseState.waitingQueue),
+        cancellations: dropped.length > 0 ? cancelActiveSlots(baseState, dropped, 'identity_uncertain', event.atMs) : baseState.cancellations,
+        effectiveDepth: event.uncertain || baseState.halted || frozen ? 1 : baseState.effectiveDepth,
+        fallbackMode: frozen ? 'frozen' : event.uncertain || baseState.halted || !baseState.config.trainEnabled ? 'serial' : 'train',
       };
-      return {
-        state: appendAuditEntry(next, event.atMs, event.eventId, event.uncertain ? 'identity_uncertain' : 'identity_restored', event.reason ?? 'status_update', undefined, event.uncertain ? 'TRAIN_IDENTITY_UNCERTAIN' : undefined),
-        ...(event.uncertain ? { errorCode: 'TRAIN_IDENTITY_UNCERTAIN' as const } : {}),
-      };
+      next = { ...next, activeReleaseBarrierPr: syncReleaseBarrier(next) };
+      next = appendAuditEntry(next, event.atMs, event.eventId, event.uncertain ? 'identity_uncertain' : 'identity_restored', event.reason ?? 'status_update', undefined, event.uncertain ? 'TRAIN_IDENTITY_UNCERTAIN' : undefined);
+      if (!event.uncertain && !frozen && !baseState.halted && baseState.config.trainEnabled) {
+        next = fillAvailableSlots(applyDepthPolicy(next, event.atMs, event.eventId), event.atMs, event.eventId);
+      }
+      return { state: next, ...(event.uncertain ? { errorCode: 'TRAIN_IDENTITY_UNCERTAIN' as const } : {}) };
     }
     case 'KILL_SWITCH': {
       const nextConfig: TrainConfig = { ...baseState.config, trainEnabled: event.enabled };
-      const isFrozen = baseState.writerLock.phase === 'freeze' || baseState.fallbackMode === 'frozen';
-      const isBlocked = isFrozen || baseState.halted || baseState.identityUncertain;
+      const frozen = isTrainFrozen(baseState);
+      const isBlocked = frozen || baseState.halted || baseState.identityUncertain;
       const kept = event.enabled ? baseState.activeSlots : baseState.activeSlots.filter((s) => isProtectedPendingSlot(baseState, s));
       const dropped = event.enabled ? [] : baseState.activeSlots.filter((s) => !isProtectedPendingSlot(baseState, s));
       let next: TrainState = {
         ...baseState, config: nextConfig, effectiveDepth: event.enabled && !isBlocked ? nextConfig.configuredMaxDepth : 1,
-        fallbackMode: isFrozen ? 'frozen' : event.enabled && !isBlocked ? 'train' : 'serial',
+        fallbackMode: frozen ? 'frozen' : event.enabled && !isBlocked ? 'train' : 'serial',
         activeSlots: kept, waitingQueue: requeueDisplacedSlots(dropped, baseState.waitingQueue),
         cancellations: dropped.length > 0 ? cancelActiveSlots(baseState, dropped, 'kill_switch_off', event.atMs) : baseState.cancellations,
       };
@@ -419,13 +463,29 @@ export function reduceTrainEvent(state: TrainState, event: TrainEvent): ReduceOu
       const kept = baseState.activeSlots.filter((s) => isProtectedPendingSlot(baseState, s));
       const dropped = baseState.activeSlots.filter((s) => !isProtectedPendingSlot(baseState, s));
       let next: TrainState = {
-        ...baseState, halted: true, fallbackMode: baseState.writerLock.phase === 'freeze' ? 'frozen' : 'serial', effectiveDepth: 1,
+        ...baseState, halted: true, fallbackMode: isTrainFrozen(baseState) ? 'frozen' : 'serial', effectiveDepth: 1,
         activeSlots: kept, waitingQueue: requeueDisplacedSlots(dropped, baseState.waitingQueue),
         cancellations: cancelActiveSlots(baseState, dropped, 'attributable_revert_halt', event.atMs),
         rollbackTriggersFired: addRollbackTrigger(baseState, 'ATTRIBUTABLE_REVERT'),
       };
       next = { ...next, activeReleaseBarrierPr: syncReleaseBarrier(next) };
       return { state: appendAuditEntry(next, event.atMs, event.eventId, 'attributable_revert_halt', event.reason, event.pr) };
+    }
+    case 'CLEAR_HALT': {
+      if (isTrainFrozen(baseState)) {
+        return { state: appendAuditEntry(baseState, event.atMs, event.eventId, 'clear_halt_refused_frozen', event.reason, undefined, 'TRAIN_LOCK_FROZEN'), errorCode: 'TRAIN_LOCK_FROZEN' };
+      }
+      if (!baseState.halted) return { state: appendAuditEntry(baseState, event.atMs, event.eventId, 'clear_halt_noop', 'not_halted') };
+      let next: TrainState = {
+        ...baseState, halted: false, effectiveDepth: 1, sustainedComputeBreachSlots: 0,
+        fallbackMode: baseState.identityUncertain || !baseState.config.trainEnabled ? 'serial' : 'train',
+        rollbackTriggersFired: baseState.rollbackTriggersFired.filter((t) => t !== 'ATTRIBUTABLE_REVERT' && t !== 'WASTED_COMPUTE_SUSTAINED'),
+      };
+      next = appendAuditEntry(next, event.atMs, event.eventId, 'halt_cleared', event.reason);
+      if (!next.identityUncertain && next.config.trainEnabled) {
+        next = fillAvailableSlots(applyDepthPolicy(next, event.atMs, event.eventId), event.atMs, event.eventId);
+      }
+      return { state: next };
     }
   }
 }

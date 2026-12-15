@@ -142,7 +142,19 @@ const VALID_CI_REUSE_REASONS = new Set<string>([
 const VALID_SERIAL_ACTIONS = new Set<string>(['merged', 'held', 'deferred', 'not_yet_observed']);
 const VALID_PREDICTED = new Set<string>(['would_land_clean', 'would_invalidate', 'would_hold_dependent', 'would_fallback_serial', 'unknown']);
 const GIT_SHA_RE = /^[0-9a-f]{40}$/;
-const UTC_ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/;
+const ZERO_SHA_RE = /^0{40}$/;
+const UTC_ISO_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?Z$/;
+const isValidNonZeroSha = (v: unknown): v is string => typeof v === 'string' && GIT_SHA_RE.test(v) && !ZERO_SHA_RE.test(v);
+function isValidUtcIso(v: unknown): v is string {
+  if (typeof v !== 'string') return false;
+  const m = v.match(UTC_ISO_RE);
+  if (!m) return false;
+  const ms = Date.parse(v);
+  if (!Number.isFinite(ms)) return false;
+  const d = new Date(ms);
+  return d.getUTCFullYear() === Number(m[1]) && d.getUTCMonth() + 1 === Number(m[2]) && d.getUTCDate() === Number(m[3])
+    && d.getUTCHours() === Number(m[4]) && d.getUTCMinutes() === Number(m[5]) && d.getUTCSeconds() === Number(m[6]);
+}
 
 /** Builds a deterministic 6-field bounded live-shadow event receipt. */
 export function buildLiveShadowEventReceipt(params: {
@@ -195,8 +207,18 @@ export function validateLiveShadowEventReceipt(raw: unknown): { readonly ok: boo
   const rc = r.observed_runner_consumption as Record<string, unknown> | undefined;
   if (!rc || typeof rc !== 'object' || Array.isArray(rc)) errors.push('observed_runner_consumption missing');
   else {
+    let numsOk = true;
     for (const k of ['pr_side_useful_min', 'attempt1_flake_retry_min', 'post_merge_master_push_min', 'discarded_speculative_min', 'total_observed_runner_min']) {
-      if (typeof rc[k] !== 'number' || !Number.isFinite(rc[k] as number) || (rc[k] as number) < 0) errors.push(`observed_runner_consumption.${k} must be a non-negative number`);
+      if (typeof rc[k] !== 'number' || !Number.isFinite(rc[k] as number) || (rc[k] as number) < 0) {
+        errors.push(`observed_runner_consumption.${k} must be a non-negative number`);
+        numsOk = false;
+      }
+    }
+    if (numsOk) {
+      const sum = (rc.pr_side_useful_min as number) + (rc.attempt1_flake_retry_min as number) + (rc.post_merge_master_push_min as number) + (rc.discarded_speculative_min as number);
+      if (Math.abs((rc.total_observed_runner_min as number) - sum) > 0.02) {
+        errors.push('observed_runner_consumption.total_observed_runner_min does not equal sum of components');
+      }
     }
     if (typeof rc.ci_reuse_hit !== 'boolean') errors.push('observed_runner_consumption.ci_reuse_hit must be boolean');
     else if (!rc.ci_reuse_hit && (typeof rc.ci_reuse_missed_reason !== 'string' || !VALID_CI_REUSE_REASONS.has(rc.ci_reuse_missed_reason))) {
@@ -212,11 +234,11 @@ export function validateLiveShadowEventReceipt(raw: unknown): { readonly ok: boo
     if (typeof sd.writer_id !== 'string' || !sd.writer_id.trim()) errors.push('serial_decision.writer_id missing');
     if (typeof sd.action !== 'string' || !VALID_SERIAL_ACTIONS.has(sd.action)) errors.push('serial_decision.action invalid');
     if (sd.merge_method !== 'merge' && sd.merge_method !== 'squash') errors.push('serial_decision.merge_method invalid');
-    if (typeof sd.decided_at_utc !== 'string' || !UTC_ISO_RE.test(sd.decided_at_utc)) errors.push('serial_decision.decided_at_utc invalid');
+    if (!isValidUtcIso(sd.decided_at_utc)) errors.push('serial_decision.decided_at_utc invalid');
     const needSha = sd.action === 'merged';
     for (const k of ['landed_commit_sha', 'landed_tree_sha'] as const) {
       const v = sd[k];
-      if (needSha ? (typeof v !== 'string' || !GIT_SHA_RE.test(v)) : (v !== null && (typeof v !== 'string' || !GIT_SHA_RE.test(v)))) {
+      if (needSha ? !isValidNonZeroSha(v) : (v !== null && !isValidNonZeroSha(v))) {
         errors.push(`serial_decision.${k} invalid`);
       }
     }
@@ -230,7 +252,7 @@ export function validateLiveShadowEventReceipt(raw: unknown): { readonly ok: boo
       errors.push('shadow_recommendation.recommended_slot_index out of bounds');
     }
     if (sr.merge_method !== 'merge' && sr.merge_method !== 'squash') errors.push('shadow_recommendation.merge_method invalid');
-    if (sr.expected_squash_tree_sha !== null && (typeof sr.expected_squash_tree_sha !== 'string' || !GIT_SHA_RE.test(sr.expected_squash_tree_sha))) {
+    if (sr.expected_squash_tree_sha !== null && !isValidNonZeroSha(sr.expected_squash_tree_sha)) {
       errors.push('shadow_recommendation.expected_squash_tree_sha invalid');
     }
     if (sr.fail_closed_reason !== null && (typeof sr.fail_closed_reason !== 'string' || !sr.fail_closed_reason.trim())) {

@@ -117,11 +117,15 @@ export interface TrainErrorEnvelope {
 const MAX_CAUSE_CHARS = 400;
 const MAX_COMMAND_CHARS = 160;
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const SECRET_FLAG_RE = /(--?(?:token|secret|api[-_]?key|password|passwd|auth|authorization|cookie|bearer|header|pat|key))(?:\s*=\s*|\s+)('[^']*'|"[^"]*"|\S+)/gi;
+const EXACT_REDACTED_RE = /^<REDACTED(?:-[^>\s]+)?>$/;
+const SECRET_FLAG_NAME_RE = /^(?:-H|--?(?:token|secret|api[-_]?key|password|passwd|auth|authorization|cookie|bearer|header|pat|key))$/i;
+const SECRET_FLAG_ASSIGN_RE = /^(--?(?:token|secret|api[-_]?key|password|passwd|auth|authorization|cookie|bearer|header|pat|key))=(.*)$/is;
+const INLINE_ENV_ASSIGN_RE = /^([A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|AUTH_?KEY|PRIVATE_?KEY|PAT))=(.*)$/is;
+const SECRET_FLAG_RE = /(--?(?:token|secret|api[-_]?key|password|passwd|auth|authorization|cookie|bearer|header|pat|key))(?:\s*=\s*|\s+)((?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s'"])+)/gi;
 const URL_CRED_RE = /([a-z][a-z0-9+.-]*:\/\/)([^/\s@]+)@/gi;
 const HEADER_SECRET_RE = /\b(authorization|x-api-key|x-auth-token|cookie|set-cookie)\s*:\s*([^\r\n'"]+)/gi;
-const INLINE_ENV_SECRET_RE = /\b([A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|AUTH_?KEY|PRIVATE_?KEY|PAT))\s*=\s*('[^']*'|"[^"]*"|\S+)/gi;
-const BEARER_RE = /\b(Bearer|Basic|token)\s+([A-Za-z0-9._~+/=-]{4,})/gi;
+const INLINE_ENV_SECRET_RE = /\b([A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|AUTH_?KEY|PRIVATE_?KEY|PAT))\s*=\s*((?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s'"])+)/gi;
+const BEARER_RE = /\b(Bearer|Basic|token)\s+([^\s'"]+)/gi;
 const CTRL_RE = /[\x00-\x1f\x7f]+/g;
 
 function truncatePreservingMarkers(text: string, limit: number): string {
@@ -135,13 +139,15 @@ function truncatePreservingMarkers(text: string, limit: number): string {
   return text.slice(0, cut).trimEnd();
 }
 
+const isExactRedacted = (v: string): boolean => EXACT_REDACTED_RE.test(v.trim());
+
 function scrubInlineCredentials(text: string): string {
   return text
     .replace(URL_CRED_RE, '$1<REDACTED-CRED>@')
-    .replace(HEADER_SECRET_RE, (_, h: string, v: string) => (v.trim().startsWith('<REDACTED') ? `${h}: ${v}` : `${h}: <REDACTED-HEADER>`))
-    .replace(SECRET_FLAG_RE, (_, f: string, v: string) => (v.startsWith('<REDACTED') ? `${f}=${v}` : `${f}=<REDACTED-ARG>`))
-    .replace(INLINE_ENV_SECRET_RE, (_, k: string, v: string) => (v.startsWith('<REDACTED') ? `${k}=${v}` : `${k}=<REDACTED-ENV>`))
-    .replace(BEARER_RE, (_, s: string, v: string) => (v.startsWith('<REDACTED') ? `${s} ${v}` : `${s} <REDACTED-TOKEN>`));
+    .replace(HEADER_SECRET_RE, (_, h: string, v: string) => (isExactRedacted(v) ? `${h}: ${v}` : `${h}: <REDACTED-HEADER>`))
+    .replace(SECRET_FLAG_RE, (_, f: string, v: string) => (isExactRedacted(v) ? `${f}=${v}` : `${f}=<REDACTED-ARG>`))
+    .replace(INLINE_ENV_SECRET_RE, (_, k: string, v: string) => (isExactRedacted(v) ? `${k}=${v}` : `${k}=<REDACTED-ENV>`))
+    .replace(BEARER_RE, (_, s: string, v: string) => (isExactRedacted(v) ? `${s} ${v}` : `${s} <REDACTED-TOKEN>`));
 }
 
 function redactFailClosed(text: string, emptyFallback: string, withheldFallback: string, limit: number, env?: NodeJS.ProcessEnv): string {
@@ -169,13 +175,43 @@ function shellQuoteArg(arg: string): string {
   return /^[A-Za-z0-9_./:=+-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, "'\\''")}'`;
 }
 
-/** Formats REPO_COMMANDS_NOT_ALLOWED fix echoing caller flags (shell-quoted and fail-closed redacted). */
+/** Formats REPO_COMMANDS_NOT_ALLOWED fix echoing caller flags (redacted raw before quoting, fail-closed). */
 export function formatRepoCommandsFix(callerFlags: readonly string[], env?: NodeJS.ProcessEnv): string {
-  const preserved = callerFlags.filter((f) => f !== '--allow-repo-commands').map(shellQuoteArg);
-  const flagStr = preserved.length > 0 ? `${preserved.join(' ')} --allow-repo-commands` : '--allow-repo-commands';
-  const scrubbed = scrubInlineCredentials(`rerun with ${flagStr} to opt in to repository commands`);
-  return redactFindingSpans(scrubbed, env ? { processEnv: env } : undefined)
-    ?? 'rerun with --allow-repo-commands to opt in to repository commands';
+  const bareFallback = 'rerun with --allow-repo-commands to opt in to repository commands';
+  const rawFiltered = callerFlags.filter((f) => f !== '--allow-repo-commands');
+  if (rawFiltered.length === 0) return bareFallback;
+  const preScan = redactFindingSpans(rawFiltered.join('\n'), env ? { processEnv: env } : undefined);
+  if (preScan === null) return bareFallback;
+
+  const sanitized: string[] = [];
+  for (let i = 0; i < rawFiltered.length; i++) {
+    const raw = rawFiltered[i];
+    if (SECRET_FLAG_NAME_RE.test(raw)) {
+      sanitized.push(raw);
+      if (i + 1 < rawFiltered.length) {
+        sanitized.push('<REDACTED-ARG>');
+        i += 1;
+      }
+      continue;
+    }
+    const flagAssign = raw.match(SECRET_FLAG_ASSIGN_RE);
+    if (flagAssign) {
+      sanitized.push(`${flagAssign[1]}=<REDACTED-ARG>`);
+      continue;
+    }
+    const envAssign = raw.match(INLINE_ENV_ASSIGN_RE);
+    if (envAssign) {
+      sanitized.push(`${envAssign[1]}=<REDACTED-ENV>`);
+      continue;
+    }
+    const r1 = redactFindingSpans(raw, env ? { processEnv: env } : undefined);
+    if (r1 === null) return bareFallback;
+    const r2 = redactFindingSpans(scrubInlineCredentials(r1), env ? { processEnv: env } : undefined);
+    if (r2 === null) return bareFallback;
+    sanitized.push(shellQuoteArg(r2.replace(CTRL_RE, ' ').trim()));
+  }
+  const joined = `rerun with ${sanitized.join(' ')} --allow-repo-commands to opt in to repository commands`;
+  return redactFailClosed(joined, bareFallback, bareFallback, MAX_CAUSE_CHARS, env);
 }
 
 /** Writes a redacted diagnostic trace under resolveStateRoot() with 0600 permissions. */
@@ -211,16 +247,22 @@ export function buildTrainErrorEnvelope(params: {
   const safeCommand = redactTrainCommand(params.context.command, params.env);
   const safeCause = redactTrainCause(params.context.cause, params.env);
   const safeVersion = redactTrainCommand(params.context.version, params.env);
+  const safeEnvNames = params.context.env_var_names.map((n) => {
+    if (!ENV_NAME_RE.test(n)) return '<REDACTED-ENV-NAME>';
+    const checked = redactFindingSpans(n, params.env ? { processEnv: params.env } : undefined);
+    return checked === n ? n : '<REDACTED-ENV-NAME>';
+  });
   const safeContext: TrainErrorContext = {
     ...params.context,
     version: safeVersion,
     command: safeCommand,
-    env_var_names: params.context.env_var_names.map((n) => (ENV_NAME_RE.test(n) ? n : '<REDACTED-ENV-NAME>')),
+    env_var_names: safeEnvNames,
     cause: safeCause,
   };
   const safeFixOverride = params.fixOverride
     ? redactFailClosed(params.fixOverride, '(no fix)', '(fix text withheld: could not be redacted safely)', MAX_CAUSE_CHARS, params.env)
     : undefined;
+  const tracePath = params.writeTrace ? writeRedactedTrace(safeCommand, params.code, safeCause, params.env) : undefined;
 
   if (params.code === 'REPO_COMMANDS_NOT_ALLOWED') {
     const base = RESULT_CODES.REPO_COMMANDS_NOT_ALLOWED;
@@ -229,10 +271,10 @@ export function buildTrainErrorEnvelope(params: {
       side_effects: 'none', recovery: 'ask_human', max_retries: 0,
       summary: base.summary, fix: safeFixOverride ?? formatRepoCommandsFix(params.callerFlags ?? [], params.env),
       doc: `${base.doc}#${base.anchor}`, context: safeContext,
+      ...(tracePath ? { trace_path: tracePath } : {}),
     };
   }
   const codeEntry = TRAIN_RESULT_CODES[params.code];
-  const tracePath = params.writeTrace ? writeRedactedTrace(safeCommand, params.code, safeCause, params.env) : undefined;
   return {
     schema_version: 1, ok: false, code: params.code, exit_code: codeEntry.exit_code,
     side_effects: codeEntry.side_effects, recovery: codeEntry.recovery, max_retries: codeEntry.max_retries,

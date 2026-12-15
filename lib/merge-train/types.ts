@@ -12,7 +12,7 @@ export type HistoryPolicy = 'merge-only' | 'squash-ok' | 'no-rewrite' | 'squash'
 export type CiReuseMissedReason =
   | 'non_strict_stale_base_tree_divergence' | 'release_pr_cheap_tier_no_full_ci_dispatch'
   | 'r81_docs_fast_path_no_full_ci_dispatch' | 'release_interposition_tree_divergence' | 'other_reuse_rejection';
-export type CheckConclusion = 'success' | 'failure' | 'pending' | 'neutral' | 'skipped' | 'cancelled' | 'missing' | 'unknown';
+export type CheckConclusion = 'success' | 'failure' | 'startup_failure' | 'timed_out' | 'action_required' | 'stale' | 'pending' | 'neutral' | 'skipped' | 'cancelled' | 'missing' | 'unknown';
 export type SpeculativeOutcome = 'pass' | 'fail' | 'conflict' | 'unknown';
 export type AuthorityMode = 'read_only_replay' | 'shadow_zero_merge_authority' | 'single_writer_canary';
 export type SlotStatus =
@@ -188,7 +188,7 @@ export interface TrainSlot {
 export interface PendingLandOp {
   readonly opId: string; readonly pr: number; readonly headSha: string; readonly baseSha: string;
   readonly expectedLandedTreeSha: string; readonly mergeMethod: MergeMethod;
-  readonly writerId: string; readonly startedAtMs: number;
+  readonly writerId: string; readonly startedAtMs: number; readonly pendingHeadMovedSha?: string;
 }
 export interface WriterLockState {
   readonly held: boolean; readonly ownerLaneId: string | null; readonly phase: 'between' | 'freeze';
@@ -262,6 +262,7 @@ export type TrainEvent =
   | { readonly type: 'RECONCILE_PENDING_LAND'; readonly eventId: string; readonly atMs: number; readonly readback: { readonly kind: 'merged'; readonly landedCommitSha: string; readonly landedTreeSha: string; readonly observedRerootNextTreeSha?: string } | { readonly kind: 'open_base_unchanged' } | { readonly kind: 'unknown' } }
   | { readonly type: 'IDENTITY_STATUS'; readonly eventId: string; readonly atMs: number; readonly uncertain: boolean; readonly reason?: string }
   | { readonly type: 'KILL_SWITCH'; readonly eventId: string; readonly atMs: number; readonly enabled: boolean }
-  | { readonly type: 'ATTRIBUTABLE_REVERT'; readonly eventId: string; readonly atMs: number; readonly pr: number; readonly reason: string };
+  | { readonly type: 'ATTRIBUTABLE_REVERT'; readonly eventId: string; readonly atMs: number; readonly pr: number; readonly reason: string }
+  | { readonly type: 'CLEAR_HALT'; readonly eventId: string; readonly atMs: number; readonly reason: string };
 
 export * from './event-types';

@@ -2,15 +2,16 @@
  * Deterministic reducer-backed replay engine and Draft 2020-12 shadow event
  * stream emitter with bounded shadow max_depth <= 2 enforcement.
  */
+import { pushRollingRecord } from './cas';
 import { isCanonicalRepoPath } from './checks';
-import { computeExpectedLandedTreeSha, computeRequiredChecksDigest, computeSha256Hex, deterministicGitSha } from './crypto';
+import { computeExpectedLandedTreeSha, computeRequiredChecksDigest, computeSha256Hex, deterministicDigest, deterministicGitSha } from './crypto';
 import { computeRollingMetrics } from './metrics';
-import { createInitialTrainState, reduceTrainEvent } from './reducer';
+import { createInitialTrainState, isTrainFrozen, reduceTrainEvent } from './reducer';
 import type { LoadedReplayCorpus, NormalizedReplayPr } from './replay-adapter';
 import {
   DEFAULT_RELEASE_TIER_B_CHECKS, DEFAULT_REPO_POLICY, DEFAULT_RULESET_24519255_CHECKS,
   DEFAULT_RULESET_INTEGRATION_ID, DEFAULT_TIER_B_CHECKS, OFFLINE_SCOPE_STATEMENT, validateShadowDepthCap,
-  type AuthorityMode, type BoundCheckEventRecord, type CheckStatusRecord, type MergeMethod,
+  type AncestorBinding, type AuthorityMode, type BoundCheckEventRecord, type CheckStatusRecord, type MergeMethod,
   type PullRequestCandidate, type RepoPolicy, type ShadowEventRecord, type ShadowEventStream,
   type TrainDepth, type TrainSlot, type TrainState,
 } from './types';
@@ -24,12 +25,17 @@ export interface ReplaySummaryReport {
   readonly unknown_speculative_outcomes: number; readonly release_barriers_enforced: number;
   readonly ci_reuse_observed: number; readonly ci_reuse_missed_count: number; readonly ci_reuse_missed_runner_min: number;
   readonly pr_side_runner_min_total: number; readonly post_merge_push_runner_min_total: number;
-  readonly end_to_end_runner_min_total: number; readonly events_emitted: number; readonly reducer_landed_count: number;
-  readonly unobserved_landed_tree_prs: number; readonly landed_tree_mismatches: number;
+  readonly end_to_end_runner_min_total: number; readonly events_emitted: number;
+  readonly reducer_landed_count: number; readonly historical_landed_count: number;
+  readonly unobserved_landed_tree_prs: number; readonly unobserved_parity_prs: number; readonly landed_tree_mismatches: number;
 }
 
 interface AncestorEventRef {
   readonly slot_index: 0 | 1; readonly pr_number: number; readonly head_sha: string; readonly expected_squash_tree_sha: string;
+}
+interface ReplayCounters {
+  specEvaluated: number; unknownCount: number; releaseBarriers: number;
+  unobservedTrees: number; unobservedParity: number; historicalLanded: number;
 }
 
 const ZERO_FLAGS: ShadowEventRecord['safety_flags'] = Object.freeze({
@@ -49,7 +55,7 @@ const toBoundChecks = (names: readonly string[], headSha: string, green: boolean
 function toCandidate(item: NormalizedReplayPr, workflowEnvDigest: string, targetBranch: string, isSlot0: boolean): PullRequestCandidate {
   const isRelease = item.prKind === 'release';
   const tierBNames = isRelease ? DEFAULT_RELEASE_TIER_B_CHECKS : DEFAULT_TIER_B_CHECKS;
-  const observedExpected = isSlot0 ? (item.observedExpectedTreeSha ?? item.observedLandedTreeSha ?? undefined) : undefined;
+  const observedExpected = isSlot0 && item.observedExpectedTreeSha ? item.observedExpectedTreeSha : undefined;
   return {
     pr: item.prNumber, headSha: item.headSha, headRefName: isRelease ? `release/v0.0.${item.prNumber}` : `pr-${item.prNumber}`,
     baseRefName: targetBranch, isCrossRepository: false, isDraft: false, isRelease, releaseAuthorityVerified: isRelease,
@@ -106,6 +112,8 @@ function buildShadowEvent(
     readonly ancestors: readonly AncestorEventRef[];
     readonly releaseBarrierActive?: boolean; readonly releaseSnapshotTag?: string | null;
     readonly predicted: ShadowEventRecord['predicted_vs_actual'];
+    readonly safetyFlags?: ShadowEventRecord['safety_flags'];
+    readonly landedCommitSha?: string | null; readonly landedTreeSha?: string | null;
     readonly runnerMinWasted?: number; readonly notes?: string | null;
   },
 ): ShadowEventRecord {
@@ -124,8 +132,7 @@ function buildShadowEvent(
     slot_key: slotId, active_depth_cap: spec.activeDepthCap,
     pr_number: base.pr.prNumber, pr_kind: base.pr.prKind, event_type: spec.eventType, slot_state: spec.slotState,
     invalidation_reason: spec.invalidationReason ?? 'none',
-    idempotency_key: idemId,
-    duplicate_event_suppressed: false, dependent_pr_numbers: [], dependent_hold_enforced: false,
+    idempotency_key: idemId, duplicate_event_suppressed: false, dependent_pr_numbers: [], dependent_hold_enforced: false,
     speculative_ci_outcome: spec.specOutcome, speculative_outcome_evidence: spec.specEvidence,
     binding: {
       base_sha: base.baseSha, ordered_ancestors: spec.ancestors,
@@ -144,9 +151,10 @@ function buildShadowEvent(
     cas: {
       writer_id: base.writerId, writer_authorized: true, merge_mutation_attempted: false,
       expected_base_sha: base.baseSha, observed_base_sha: base.baseSha, match_head_commit_sha: base.pr.headSha,
-      cas_result: 'not_attempted', landed_commit_sha: null, landed_tree_sha: null, landed_tree_verified: false, train_cursor_advanced: false,
+      cas_result: 'not_attempted', landed_commit_sha: spec.landedCommitSha ?? null, landed_tree_sha: spec.landedTreeSha ?? null,
+      landed_tree_verified: false, train_cursor_advanced: false,
     },
-    predicted_vs_actual: spec.predicted, safety_flags: ZERO_FLAGS,
+    predicted_vs_actual: spec.predicted, safety_flags: spec.safetyFlags ?? ZERO_FLAGS,
     timing: {
       timing_source: base.timingSource, eligible_at_utc: base.pr.eligibleAtUtc, admitted_at_utc: base.pr.eligibleAtUtc,
       spec_started_at_utc: base.pr.eligibleAtUtc, spec_completed_at_utc: base.pr.mergedAtUtc, landed_at_utc: base.pr.mergedAtUtc,
@@ -168,8 +176,7 @@ function emitEventsForSlot(
   opt: {
     readonly slotIdx: 0 | 1 | 2; readonly effectiveCap: TrainDepth; readonly reducerAdmitted: boolean;
     readonly admissionReason: string | null; readonly ancestors: readonly AncestorEventRef[];
-    readonly events: ShadowEventRecord[]; readonly seqRef: { value: number };
-    readonly counters: { specEvaluated: number; unknownCount: number; releaseBarriers: number };
+    readonly events: ShadowEventRecord[]; readonly seqRef: { value: number }; readonly counters: ReplayCounters;
   },
 ): void {
   const { pr } = base;
@@ -225,67 +232,115 @@ function emitEventsForSlot(
   }));
 }
 
-/** Drains every admitted PR in the batch through head-slot CAS using observed landed trees when available. */
-function advanceBatchThroughCas(
-  initialState: TrainState, batch: readonly NormalizedReplayPr[], batchIdx: number,
-  candidatesByPr: ReadonlyMap<number, PullRequestCandidate>, writerId: string, seqRef: { value: number },
-  counters: { specEvaluated: number; unknownCount: number; releaseBarriers: number; unobservedTrees: number },
+/** Advances an unobserved-parity historical PR without faking tree parity or injecting synthetic churn. */
+function advanceUnobservedHistoricalSlot(
+  state: TrainState, item: NormalizedReplayPr, rerootTargets: Readonly<Record<number, string>>, atMs: number,
 ): TrainState {
-  let state = initialState;
-  const itemByPr = new Map<number, NormalizedReplayPr>(batch.map((b) => [b.prNumber, b]));
+  const remaining = state.activeSlots.filter((s) => s.pr !== item.prNumber);
+  const rerooted: TrainSlot[] = [];
+  let runningAncestors: AncestorBinding[] = [];
+  for (let i = 0; i < remaining.length; i++) {
+    const s = remaining[i];
+    const nextTree = rerootTargets[s.pr]
+      ?? computeExpectedLandedTreeSha(item.landedTreeSha, runningAncestors, s.headSha, s.mergeMethod);
+    const nextSlot: TrainSlot = {
+      ...s, slotIndex: i as 0 | 1 | 2, status: 'validating', speculativeOutcome: undefined, mergedChecksMinutes: 0,
+      workerPidGroupId: `pgid-${deterministicDigest(`hist-reroot:${s.pr}:${s.headSha}:${nextTree}:${atMs}`).slice(0, 10)}`,
+      binding: { ...s.binding, baseSha: item.mergeCommitSha, orderedAncestors: [...runningAncestors], expectedLandedTreeSha: nextTree },
+      updatedAtMs: atMs,
+    };
+    rerooted.push(nextSlot);
+    runningAncestors = [...runningAncestors, { pr: nextSlot.pr, headSha: nextSlot.headSha, expectedLandedTreeSha: nextTree, mergeMethod: nextSlot.mergeMethod }];
+  }
+  const nextRolling = pushRollingRecord(state, { pr: item.prNumber, kind: 'landed', mergedChecksMinutes: item.prSideRunnerMin, speculativeDepth: state.effectiveDepth });
+  return {
+    ...state, currentBaseSha: item.mergeCommitSha, currentBaseTreeSha: item.landedTreeSha,
+    activeSlots: rerooted,
+    activeReleaseBarrierPr: state.activeReleaseBarrierPr === item.prNumber ? null : state.activeReleaseBarrierPr,
+    rollingWindow: nextRolling, consecutiveChurnInvalidations: 0, consecutiveCleanLandings: state.consecutiveCleanLandings + 1,
+    landedPrs: state.landedPrs.includes(item.prNumber) ? state.landedPrs : [...state.landedPrs, item.prNumber],
+  };
+}
+
+/** Drains every admitted PR in the batch through CAS when both expected and observed trees exist, or advances honestly otherwise. */
+function advanceBatchThroughCas(params: {
+  readonly initialState: TrainState; readonly batch: readonly NormalizedReplayPr[]; readonly batchIdx: number;
+  readonly candidatesByPr: ReadonlyMap<number, PullRequestCandidate>; readonly writerId: string;
+  readonly trainId: string; readonly corpus: LoadedReplayCorpus; readonly workflowTreeSha256: string;
+  readonly timingSource: ShadowEventRecord['timing']['timing_source']; readonly events: ShadowEventRecord[];
+  readonly seqRef: { value: number }; readonly counters: ReplayCounters;
+}): TrainState {
+  let state = params.initialState;
+  const itemByPr = new Map<number, NormalizedReplayPr>(params.batch.map((b) => [b.prNumber, b]));
   const retriedPrs = new Set<number>();
   const rerootTargets: Record<number, string> = {};
-  for (const b of batch) {
-    const t = b.observedExpectedTreeSha ?? b.observedLandedTreeSha;
-    if (t) rerootTargets[b.prNumber] = t;
-  }
-  for (let step = 1; step <= batch.length * 4 + 2; step++) {
+  for (const b of params.batch) if (b.observedExpectedTreeSha) rerootTargets[b.prNumber] = b.observedExpectedTreeSha;
+
+  for (let step = 1; step <= params.batch.length * 4 + 2; step++) {
     const headSlot = state.activeSlots[0];
-    if (!headSlot || state.halted || state.writerLock.phase === 'freeze') break;
-    const item = itemByPr.get(headSlot.pr), cand = candidatesByPr.get(headSlot.pr);
+    if (!headSlot || state.halted || isTrainFrozen(state)) break;
+    const item = itemByPr.get(headSlot.pr), cand = params.candidatesByPr.get(headSlot.pr);
     if (!item || !cand) break;
-    const tsMs = (Date.parse(item.mergedAtUtc) || Date.UTC(2026, 0, 1) + seqRef.value * 1000) + step;
+    const tsMs = (Date.parse(item.mergedAtUtc) || Date.UTC(2026, 0, 1) + params.seqRef.value * 1000) + step;
     if (!retriedPrs.has(item.prNumber) && item.retryCount > 0) {
       retriedPrs.add(item.prNumber);
       state = reduceTrainEvent(state, {
-        type: 'SPEC_RESULT', eventId: `retry-fail-${batchIdx}-${item.prNumber}`, atMs: tsMs - 3000,
+        type: 'SPEC_RESULT', eventId: `retry-fail-${params.batchIdx}-${item.prNumber}`, atMs: tsMs - 3000,
         pr: item.prNumber, headSha: item.headSha, workerPidGroupId: headSlot.workerPidGroupId,
         expectedLandedTreeSha: headSlot.binding.expectedLandedTreeSha, observedRebuildTreeByPr: rerootTargets,
         outcome: 'fail', cause: 'churn', retryableFlake: true,
         mergedChecksMinutes: item.wastedObservedRunnerMin > 0 ? item.wastedObservedRunnerMin : 1, downstreamWastedMinutes: 0,
       }).state;
-      state = reduceTrainEvent(state, { type: 'ENQUEUE_PR', eventId: `retry-enq-${batchIdx}-${item.prNumber}`, atMs: tsMs - 2500, candidate: cand }).state;
       continue;
     }
-    if (item.observedLandedTreeSha === null || (item.observedExpectedTreeSha === null && headSlot.binding.expectedLandedTreeSha !== item.observedLandedTreeSha)) {
-      counters.unobservedTrees += 1;
-      state = reduceTrainEvent(state, { type: 'HEAD_MOVED', eventId: `unobs-clear-${batchIdx}-${item.prNumber}-${step}`, atMs: tsMs - 500, pr: item.prNumber, newHeadSha: item.mergeCommitSha }).state;
-      state = reduceTrainEvent(state, { type: 'BASE_MOVED_EXTERNAL', eventId: `unobs-base-${batchIdx}-${item.prNumber}-${step}`, atMs: tsMs, newBaseSha: item.mergeCommitSha, newBaseTreeSha: item.landedTreeSha }).state;
+    if (item.observedLandedTreeSha === null || item.observedExpectedTreeSha === null) {
+      if (item.observedLandedTreeSha === null) params.counters.unobservedTrees += 1;
+      params.counters.unobservedParity += 1;
+      params.counters.historicalLanded += 1;
+      state = advanceUnobservedHistoricalSlot(state, item, rerootTargets, tsMs);
       continue;
     }
     state = reduceTrainEvent(state, {
-      type: 'SPEC_RESULT', eventId: `spec-${batchIdx}-${item.prNumber}-${step}`, atMs: tsMs - 2000,
+      type: 'SPEC_RESULT', eventId: `spec-${params.batchIdx}-${item.prNumber}-${step}`, atMs: tsMs - 2000,
       pr: item.prNumber, headSha: item.headSha, workerPidGroupId: headSlot.workerPidGroupId,
       expectedLandedTreeSha: headSlot.binding.expectedLandedTreeSha, outcome: 'pass', mergedChecksMinutes: item.prSideRunnerMin,
     }).state;
-    const liveExpected = item.observedExpectedTreeSha ?? headSlot.binding.expectedLandedTreeSha;
+    const casBaseSha = state.currentBaseSha;
     state = reduceTrainEvent(state, {
-      type: 'START_LANDING_CAS', eventId: `cas-start-${batchIdx}-${item.prNumber}-${step}`, atMs: tsMs - 1000,
-      pr: item.prNumber, writerId, liveBaseSha: state.currentBaseSha, liveWorkflowEnvDigest: state.currentWorkflowEnvDigest,
-      liveCandidate: cand, liveExpectedLandedTreeSha: liveExpected,
+      type: 'START_LANDING_CAS', eventId: `cas-start-${params.batchIdx}-${item.prNumber}-${step}`, atMs: tsMs - 1000,
+      pr: item.prNumber, writerId: params.writerId, liveBaseSha: casBaseSha, liveWorkflowEnvDigest: state.currentWorkflowEnvDigest,
+      liveCandidate: cand, liveExpectedLandedTreeSha: item.observedExpectedTreeSha,
     }).state;
     const pending = state.writerLock.pendingOp;
     if (!pending) break;
-    state = reduceTrainEvent(state, {
-      type: 'COMPLETE_LANDING_CAS', eventId: `cas-done-${batchIdx}-${item.prNumber}-${step}`, atMs: tsMs,
+    const completeRes = reduceTrainEvent(state, {
+      type: 'COMPLETE_LANDING_CAS', eventId: `cas-done-${params.batchIdx}-${item.prNumber}-${step}`, atMs: tsMs,
       opId: pending.opId, status: 'merged', landedCommitSha: item.mergeCommitSha,
       landedTreeSha: item.observedLandedTreeSha, observedRerootTreeByPr: rerootTargets, mergedChecksMinutes: item.prSideRunnerMin,
-    }).state;
+    });
+    state = completeRes.state;
+    if (completeRes.errorCode === 'TRAIN_LANDED_TREE_MISMATCH') {
+      const rolling = computeRollingMetrics(state.rollingWindow, state.config);
+      params.events.push(buildShadowEvent(
+        { trainId: params.trainId, pr: item, baseSha: casBaseSha, expectedTreeSha: pending.expectedLandedTreeSha, workflowTreeSha256: params.workflowTreeSha256, rulesetId: params.corpus.rulesetId, writerId: params.writerId, timingSource: params.timingSource, wasteRatioRolling: rolling.wastedComputeRatio, invalRateRolling: rolling.totalEvents >= 2 ? Number(rolling.churnRate.toFixed(4)) : null },
+        {
+          seq: ++params.seqRef.value, slotIndex: 0, activeDepthCap: 1,
+          eventType: 'landed_tree_mismatch_frozen', slotState: 'frozen', invalidationReason: 'landed_tree_mismatch',
+          specOutcome: 'fail', specEvidence: 'observed_github_ci', ancestors: [],
+          landedCommitSha: item.mergeCommitSha, landedTreeSha: item.observedLandedTreeSha,
+          predicted: { predicted_outcome: 'would_land_clean', actual_outcome: mapActualOutcome(item), mismatch_class: 'unsafe_divergence', divergence_reason: 'observed_landed_tree_sha_diverged_from_expected_tree_sha' },
+          safetyFlags: { ...ZERO_FLAGS, landed_tree_mismatch: true, unsafe_divergence: true },
+          notes: `Landed tree mismatch frozen: expected=${pending.expectedLandedTreeSha} actual=${item.observedLandedTreeSha}`,
+        },
+      ));
+      break;
+    }
+    params.counters.historicalLanded += 1;
   }
-  for (const item of batch) {
-    if (!state.halted && state.writerLock.phase !== 'freeze' && !state.landedPrs.includes(item.prNumber)) {
-      const tsMs = Date.parse(item.mergedAtUtc) || Date.UTC(2026, 0, 1) + seqRef.value * 1000;
-      state = reduceTrainEvent(state, { type: 'BASE_MOVED_EXTERNAL', eventId: `serial-land-${batchIdx}-${item.prNumber}`, atMs: tsMs, newBaseSha: item.mergeCommitSha, newBaseTreeSha: item.landedTreeSha }).state;
+  for (const item of params.batch) {
+    if (!state.halted && !isTrainFrozen(state) && !state.landedPrs.includes(item.prNumber)) {
+      const tsMs = Date.parse(item.mergedAtUtc) || Date.UTC(2026, 0, 1) + params.seqRef.value * 1000;
+      state = reduceTrainEvent(state, { type: 'BASE_MOVED_EXTERNAL', eventId: `serial-land-${params.batchIdx}-${item.prNumber}`, atMs: tsMs, newBaseSha: item.mergeCommitSha, newBaseTreeSha: item.landedTreeSha }).state;
     }
   }
   return state;
@@ -295,8 +350,7 @@ function driveBatchThroughReducer(params: {
   readonly state: TrainState; readonly batch: readonly NormalizedReplayPr[]; readonly batchIdx: number;
   readonly corpus: LoadedReplayCorpus; readonly maxDepth: TrainDepth; readonly mergeMethod: MergeMethod;
   readonly workflowTreeSha256: string; readonly timingSource: ShadowEventRecord['timing']['timing_source'];
-  readonly events: ShadowEventRecord[]; readonly seqRef: { value: number };
-  readonly counters: { specEvaluated: number; unknownCount: number; releaseBarriers: number; unobservedTrees: number };
+  readonly events: ShadowEventRecord[]; readonly seqRef: { value: number }; readonly counters: ReplayCounters;
 }): TrainState {
   let state = params.state;
   const trainId = `train-${params.corpus.corpusId.slice(0, 20)}-b${String(params.batchIdx + 1).padStart(3, '0')}`;
@@ -306,6 +360,7 @@ function driveBatchThroughReducer(params: {
 
   for (let bIdx = 0; bIdx < params.batch.length; bIdx++) {
     const item = params.batch[bIdx];
+    if (item.isSerialOnly) { rejectReasons.set(item.prNumber, item.serialOnlyReason ?? 'serial_only'); continue; }
     const cand = toCandidate(item, params.workflowTreeSha256, params.corpus.targetBranch, bIdx === 0);
     candidatesByPr.set(item.prNumber, cand);
     const res = reduceTrainEvent(state, { type: 'ENQUEUE_PR', eventId: `enq-${params.batchIdx}-${item.prNumber}`, atMs: Date.parse(item.eligibleAtUtc) || Date.UTC(2026, 0, 1) + params.seqRef.value * 1000, candidate: cand });
@@ -328,15 +383,18 @@ function driveBatchThroughReducer(params: {
           slot_index: idx as 0 | 1, pr_number: a.pr, head_sha: a.headSha, expected_squash_tree_sha: a.expectedLandedTreeSha,
         }))
       : [];
-    const expectedTree = reducerSlot?.binding.expectedLandedTreeSha ?? computeExpectedLandedTreeSha(
-      baseTreeSha, [], pr.headSha, params.mergeMethod,
-    );
+    const expectedTree = reducerSlot?.binding.expectedLandedTreeSha ?? computeExpectedLandedTreeSha(baseTreeSha, [], pr.headSha, params.mergeMethod);
     emitEventsForSlot(
       { trainId, pr, baseSha, expectedTreeSha: expectedTree, workflowTreeSha256: params.workflowTreeSha256, rulesetId: params.corpus.rulesetId, writerId: params.corpus.soleProtectedWriter, timingSource: params.timingSource, wasteRatioRolling: wasteRoll, invalRateRolling: invalRoll },
       { slotIdx, effectiveCap, reducerAdmitted: admitted, admissionReason: rejectReasons.get(pr.prNumber) ?? null, ancestors: myAncestors, events: params.events, seqRef: params.seqRef, counters: params.counters },
     );
   }
-  return advanceBatchThroughCas(state, params.batch, params.batchIdx, candidatesByPr, params.corpus.soleProtectedWriter, params.seqRef, params.counters);
+  return advanceBatchThroughCas({
+    initialState: state, batch: params.batch, batchIdx: params.batchIdx, candidatesByPr,
+    writerId: params.corpus.soleProtectedWriter, trainId, corpus: params.corpus,
+    workflowTreeSha256: params.workflowTreeSha256, timingSource: params.timingSource,
+    events: params.events, seqRef: params.seqRef, counters: params.counters,
+  });
 }
 
 /** Runs reducer-backed replay over a loaded corpus and emits a Draft 2020-12 ShadowEventStream. */
@@ -363,9 +421,10 @@ export function runCorpusReplay(params: {
     policy: { ...DEFAULT_REPO_POLICY, repo: params.corpus.repository, targetBranch: params.corpus.targetBranch, history: params.mergeMethod === 'merge' ? 'merge-only' : 'no-rewrite', soleWriterId: params.corpus.soleProtectedWriter, rulesetId: params.corpus.rulesetId },
   });
 
-  const events: ShadowEventRecord[] = [], seqRef = { value: 0 }, counters = { specEvaluated: 0, unknownCount: 0, releaseBarriers: 0, unobservedTrees: 0 };
+  const events: ShadowEventRecord[] = [], seqRef = { value: 0 };
+  const counters: ReplayCounters = { specEvaluated: 0, unknownCount: 0, releaseBarriers: 0, unobservedTrees: 0, unobservedParity: 0, historicalLanded: 0 };
   for (let cursor = 0, batchIdx = 0; cursor < params.corpus.prs.length;) {
-    const batchCap = (state.halted ? 1 : Math.min(state.effectiveDepth, params.maxDepth)) as TrainDepth;
+    const batchCap = (state.halted || isTrainFrozen(state) ? 1 : Math.min(state.effectiveDepth, params.maxDepth)) as TrainDepth;
     const batch = takeNextBatch(params.corpus.prs, cursor, batchCap, state.policy);
     state = driveBatchThroughReducer({ state, batch, batchIdx: batchIdx++, corpus: params.corpus, maxDepth: params.maxDepth, mergeMethod: params.mergeMethod, workflowTreeSha256, timingSource: epistemicClass, events, seqRef, counters });
     cursor += batch.length;
@@ -399,7 +458,9 @@ export function runCorpusReplay(params: {
       pr_side_runner_min_total: Number(prSideTotal.toFixed(2)), post_merge_push_runner_min_total: Number(postMergeTotal.toFixed(2)),
       end_to_end_runner_min_total: Number((prSideTotal + postMergeTotal).toFixed(2)),
       events_emitted: events.length, reducer_landed_count: state.lifetimeLandedCount,
-      unobserved_landed_tree_prs: counters.unobservedTrees, landed_tree_mismatches: state.landedTreeMismatchCount,
+      historical_landed_count: counters.historicalLanded,
+      unobserved_landed_tree_prs: counters.unobservedTrees, unobserved_parity_prs: counters.unobservedParity,
+      landed_tree_mismatches: state.landedTreeMismatchCount,
     },
   };
 }

@@ -80,26 +80,32 @@ function parseTimelineNdjson(timelinePath?: string): { readonly events: readonly
   return { events, sha256: computeSha256Hex(rawBytes) };
 }
 
-function classifyPrKind(raw: Record<string, unknown>, title: string): 'ordinary' | 'release' | 'revert' {
-  const kindStr = String(raw.pr_kind ?? raw.kind ?? raw.category ?? '').toLowerCase();
-  if (kindStr === 'release' || raw.is_release === true || /^release[:\s/]/i.test(title) || /\bv\d+\.\d+\.\d+\b/.test(title)) return 'release';
-  if (kindStr === 'revert' || raw.is_revert === true || typeof raw.reverts_pr === 'number' || /^revert\b/i.test(title)) return 'revert';
-  return 'ordinary';
+function extractExplicitFiles(raw: Record<string, unknown>): readonly string[] {
+  const filesRaw = raw.changed_file_paths ?? raw.touched_files ?? asRec(raw.files).paths ?? raw.files ?? raw.changed_files;
+  if (!Array.isArray(filesRaw)) return [];
+  return filesRaw.map((f) => (typeof f === 'string' ? f : String(asRec(f).path ?? ''))).filter(Boolean);
 }
 
-function extractTouchedFiles(raw: Record<string, unknown>, prNumber: number, prKind: 'ordinary' | 'release' | 'revert'): readonly string[] {
-  const filesRaw = raw.changed_file_paths ?? raw.touched_files ?? asRec(raw.files).paths ?? raw.files ?? raw.changed_files;
-  if (Array.isArray(filesRaw) && filesRaw.length > 0) {
-    const mapped = filesRaw.map((f) => (typeof f === 'string' ? f : String(asRec(f).path ?? ''))).filter(Boolean);
-    if (mapped.length > 0) return mapped;
+const RELEASE_META_FILES = new Set(['VERSION', 'CHANGELOG.md', 'package.json', 'BOOTSTRAP_FOR_AGENTS.md', 'openclaw.plugin.json', 'plugin.json', 'README.md']);
+
+/** Checks revert BEFORE release; never treats arbitrary semver substrings in ordinary titles as release authority. */
+function classifyPrKind(raw: Record<string, unknown>, title: string, explicitFiles: readonly string[]): 'ordinary' | 'release' | 'revert' {
+  const kindStr = String(raw.pr_kind ?? raw.kind ?? raw.category ?? '').toLowerCase();
+  if (kindStr === 'revert' || raw.is_revert === true || typeof raw.reverts_pr === 'number' || /^revert\b/i.test(title.trim())) return 'revert';
+  if (kindStr === 'release' || raw.is_release === true || /^release[:\s/]/i.test(title.trim())) return 'release';
+  if (explicitFiles.length > 0 && explicitFiles.includes('VERSION') && explicitFiles.includes('CHANGELOG.md')
+    && explicitFiles.every((f) => RELEASE_META_FILES.has(f) || /^changelog\.d\/[^/]+\.md$/.test(f))) {
+    return 'release';
   }
-  return prKind === 'release' ? ['VERSION', 'CHANGELOG.md'] : [`src/feature-${prNumber}.ts`];
+  return 'ordinary';
 }
 
 function normalizeEntry(raw: Record<string, unknown>, idx: number, prevMergeSha: string): NormalizedReplayPr {
   const prNumber = Math.max(1, Math.floor(asNum(raw.number ?? raw.pr ?? raw.pr_number, idx + 1)));
   const title = String(raw.title ?? `PR #${prNumber}`);
-  const prKind = classifyPrKind(raw, title);
+  const explicitFiles = extractExplicitFiles(raw);
+  const prKind = classifyPrKind(raw, title, explicitFiles);
+  const touchedFiles = explicitFiles.length > 0 ? explicitFiles : (prKind === 'release' ? ['VERSION', 'CHANGELOG.md'] : [`src/feature-${prNumber}.ts`]);
   const gitObj = asRec(raw.git), tsObj = asRec(raw.timestamps), checksObj = asRec(raw.checks);
   const wfObj = asRec(raw.workflow_runs_summary), derivedObj = asRec(raw.derived_serial_metrics);
   const ciRunsObj = asRec(raw.ci_runs), computeObj = asRec(raw.compute_runner_minutes), eligObj = asRec(raw.speculative_eligibility);
@@ -119,16 +125,15 @@ function normalizeEntry(raw: Record<string, unknown>, idx: number, prevMergeSha:
   const wastedObservedRunnerMin = asNum(computeObj.retry_delta_min ?? checksObj.ci_job_runner_minutes_wasted_observed ?? wfObj.ci_runner_minutes_wasted ?? 0, 0);
   const ciReuseHit = typeof ciRunsObj.ci_reuse_hit_on_master_push === 'boolean' ? ciRunsObj.ci_reuse_hit_on_master_push : typeof raw.ci_reuse_hit_on_master_push === 'boolean' ? raw.ci_reuse_hit_on_master_push : null;
   const rawLabels = Array.isArray(raw.labels) ? raw.labels.map((l) => (typeof l === 'string' ? l : String(asRec(l).name ?? ''))).filter(Boolean) : [];
-
   const observedLandedTreeSha = asOptionalSha40(raw.landed_tree_sha ?? gitObj.landed_tree_sha);
   const observedExpectedTreeSha = asOptionalSha40(raw.expected_landed_tree_sha ?? raw.expected_squash_tree_sha ?? gitObj.expected_squash_tree_sha);
+
   return {
     prNumber, title, prKind,
     headSha: asSha40(raw.head_sha ?? gitObj.pr_head_sha ?? raw.headRefOid, `head:${prNumber}:${idx}`),
     mergeCommitSha: asSha40(raw.merge_commit_sha ?? gitObj.landed_sha ?? raw.mergeCommitOid, `merge:${prNumber}:${idx}`),
     landedTreeSha: observedLandedTreeSha ?? deterministicGitSha(`tree:${prNumber}:${idx}`),
-    observedLandedTreeSha,
-    observedExpectedTreeSha,
+    observedLandedTreeSha, observedExpectedTreeSha,
     mergeBaseSha: asSha40(raw.landed_parent_sha ?? gitObj.base_master_sha ?? raw.base_sha_pr_object ?? raw.base_sha, prevMergeSha),
     createdAtUtc, mergedAtUtc, eligibleAtUtc, retryCount,
     wastedObservedRunnerMin: Number(Math.max(0, wastedObservedRunnerMin).toFixed(2)),
@@ -138,8 +143,7 @@ function normalizeEntry(raw: Record<string, unknown>, idx: number, prevMergeSha:
     postMergePushRunnerMin: Number(Math.max(0, postMergePushRunnerMin).toFixed(2)),
     ciReuseHitOnMasterPush: ciReuseHit,
     requiredChecksAllGreen: checksObj.ruleset_24519255_all_green !== false && raw.required_checks_all_green !== false,
-    touchedFiles: extractTouchedFiles(raw, prNumber, prKind),
-    wasReverted: raw.reverted === true, revertsPr: typeof raw.reverts_pr === 'number' ? raw.reverts_pr : null, rawLabels,
+    touchedFiles, wasReverted: raw.reverted === true, revertsPr: typeof raw.reverts_pr === 'number' ? raw.reverts_pr : null, rawLabels,
   };
 }
 

@@ -719,3 +719,368 @@ describe('2x2 factorial attribution, 6-field live shadow receipt, and fail-close
     expect(fs.readFileSync(directTrace!, 'utf8')).not.toContain(fakePat);
   });
 });
+
+describe('Pass 1 security, state-matrix, freeze, compute accounting, and negative-path regressions', () => {
+  test('redaction closes prefix-skip bypass, escaped quotes, PEM flags, raw env_var_names tokens, and REPO_COMMANDS writeTrace', () => {
+    const pem = ['-----BEGIN ', 'RSA PRIVATE KEY-----', '\nMIIEpAsecretbody\n', '-----END ', 'RSA PRIVATE KEY-----'].join('');
+    const fakePat = 'ghp_' + 'Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2';
+
+    const sampleUser = ['alice', 'example.test'].join('@');
+    expect(redactTrainCommand(`cmd --auth=${sampleUser}:SuperSecretPass99!`)).not.toContain('SuperSecretPass99');
+    expect(redactTrainCause(`Cookie: ${sampleUser}; session=SuperSecretSession99`)).not.toContain('SuperSecretSession99');
+    expect(redactTrainCause('Authorization: <REDACTED> SuperSecretToken99')).not.toContain('SuperSecretToken99');
+    expect(redactTrainCause('Bearer <REDACTED>SuperSecret99')).not.toContain('SuperSecret99');
+    expect(redactTrainCommand('cli --password="foo\\"barsecret"')).not.toContain('barsecret');
+    expect(redactTrainCommand("cli --token 'abc'\\''defsecret'")).not.toContain('defsecret');
+
+    expect(formatRepoCommandsFix([`--key=${pem}`])).not.toContain('MIIEpAsecretbody');
+    expect(formatRepoCommandsFix(['--password=my secret pass'])).not.toContain('secret pass');
+    expect(formatRepoCommandsFix(['--token', "abc'defsecret"])).not.toContain('defsecret');
+    expect(formatRepoCommandsFix(['-H', 'X-Secret: topsecretval'])).not.toContain('topsecretval');
+    expect(formatRepoCommandsFix(['--depth=2\r\nINJECTED'])).not.toContain('\n');
+
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-train-p1-'));
+    tempDirs.push(tmpRoot);
+    const traceEnv: NodeJS.ProcessEnv = { ...process.env, GSTACK_STATE_ROOT: tmpRoot };
+    const envWithPatName = buildTrainErrorEnvelope({
+      code: 'REPO_COMMANDS_NOT_ALLOWED',
+      context: {
+        version: '1.0.0',
+        command: 'gstack-merge-train shadow',
+        max_depth: 2,
+        merge_method: 'squash',
+        shadow_only: true,
+        authority_mode: 'shadow_zero_merge_authority',
+        env_var_names: ['GSTACK_TRAIN_ENABLED', fakePat],
+        cause: 'opt-in required',
+      },
+      callerFlags: ['--depth=2', '--password=my secret pass'],
+      writeTrace: true,
+      env: traceEnv,
+    });
+    expect(envWithPatName.context.env_var_names).toEqual(['GSTACK_TRAIN_ENABLED', '<REDACTED-ENV-NAME>']);
+    expect(formatTrainErrorStderr(envWithPatName)).not.toContain(fakePat);
+    expect(envWithPatName.fix).not.toContain('secret pass');
+    expect(envWithPatName.trace_path).toBeDefined();
+    expect(fs.existsSync(envWithPatName.trace_path!)).toBe(true);
+  });
+
+  test('matchGitGlobPathspec rejects trailing-slash wildcards and collectPaginatedCheckRuns flags non-failure jobless runs', () => {
+    expect(matchGitGlobPathspec('eval-runs/a.json', 'eval-*/')).toBe(false);
+    expect(matchGitGlobPathspec('a/b/c', 'a/b/**/')).toBe(false);
+    expect(matchGitGlobPathspec('eval-runs/a.json', 'eval-*/*')).toBe(true);
+    expect(matchGitGlobPathspec('eval-runs/a.json', 'eval-runs/')).toBe(true);
+
+    const wfBySuite = new Map([
+      [10, { checkSuiteId: 10, event: 'pull_request' as const, conclusion: 'startup_failure' as const, jobsCount: 0 }],
+      [11, { checkSuiteId: 11, event: 'pull_request' as const, conclusion: 'cancelled' as const, jobsCount: 0 }],
+      [12, { checkSuiteId: 12, event: 'pull_request' as const, conclusion: 'timed_out' as const, jobsCount: 0 }],
+      [13, { checkSuiteId: 13, event: 'pull_request' as const, conclusion: 'skipped' as const, jobsCount: 0 }],
+    ]);
+    const collected = collectPaginatedCheckRuns(
+      [{ page: 1, perPage: 100, totalCount: 0, checkRuns: [] }],
+      { workflowRunsBySuiteId: wfBySuite },
+    );
+    expect(collected.joblessFailedWorkflowRuns).toBe(3);
+  });
+
+  test('START_LANDING_CAS enforces live release authority, active/malformed freezeRecord, and TOCTOU admission invariants', () => {
+    let st = makeState({ configuredMaxDepth: 2 });
+    const rel = makeCandidate({ pr: 701, isRelease: true, releaseAuthorityVerified: true });
+    st = reduceTrainEvent(st, { type: 'ENQUEUE_PR', eventId: 'r1', atMs: 1000, candidate: rel }).state;
+    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'r2', atMs: 1001, pr: 701, headSha: rel.headSha, workerPidGroupId: st.activeSlots[0].workerPidGroupId, outcome: 'pass', mergedChecksMinutes: 5 }).state;
+
+    // Revoking release authority before CAS must be refused
+    const revoked = reduceTrainEvent(st, {
+      type: 'START_LANDING_CAS', eventId: 'r3', atMs: 1002, pr: 701, writerId: WRITER,
+      liveBaseSha: BASE_SHA, liveWorkflowEnvDigest: WF_DIGEST,
+      liveCandidate: { ...rel, isRelease: false, releaseAuthorityVerified: false },
+    });
+    expect(revoked.errorCode).toBe('TRAIN_ADMISSION_REFUSED');
+    expect(revoked.state.writerLock.pendingOp).toBeNull();
+
+    // Hydrated malformed freezeRecord with phase='between' must fail closed on CAS and enqueue
+    const hydratedMalformed: TrainState = {
+      ...st,
+      freezeRecord: { schema: 1, kind: 'freeze', train: 'spec-train' } as unknown as TrainState['freezeRecord'],
+    };
+    const blockedCas = reduceTrainEvent(hydratedMalformed, {
+      type: 'START_LANDING_CAS', eventId: 'r4', atMs: 1003, pr: 701, writerId: WRITER,
+      liveBaseSha: BASE_SHA, liveWorkflowEnvDigest: WF_DIGEST, liveCandidate: rel,
+    });
+    expect(blockedCas.errorCode).toBe('TRAIN_LOCK_FROZEN');
+
+    // clearFreezeRecord repairs malformed freezeRecord cleanly and rejects broken main.sha as repairSha
+    const repairSha = deterministicGitSha('clean-repair-701');
+    const clearedMalformed = clearFreezeRecord(hydratedMalformed, repairSha, 1004);
+    expect(isFreezeRecordActive(clearedMalformed.freezeRecord)).toBe(false);
+  });
+
+  test('freeze preserves forensics on duplicate writer, requeues remaining slots on mismatch, and preserves unrelated halts', () => {
+    let st = makeState({ configuredMaxDepth: 2 });
+    const c1 = makeCandidate({ pr: 711 });
+    const c2 = makeCandidate({ pr: 712 });
+    st = reduceTrainEvent(st, { type: 'ENQUEUE_PR', eventId: 'm1', atMs: 1000, candidate: c1 }).state;
+    st = reduceTrainEvent(st, { type: 'ENQUEUE_PR', eventId: 'm2', atMs: 1001, candidate: c2 }).state;
+    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'm3', atMs: 1002, pr: 711, headSha: c1.headSha, workerPidGroupId: st.activeSlots[0].workerPidGroupId, outcome: 'pass', mergedChecksMinutes: 5 }).state;
+    st = reduceTrainEvent(st, { type: 'START_LANDING_CAS', eventId: 'm4', atMs: 1003, pr: 711, writerId: WRITER, liveBaseSha: BASE_SHA, liveWorkflowEnvDigest: WF_DIGEST, liveCandidate: c1 }).state;
+
+    const landedSha = deterministicGitSha('land-711');
+    const badTree = deterministicGitSha('corrupt-tree-711');
+    const mismatch = reduceTrainEvent(st, {
+      type: 'COMPLETE_LANDING_CAS', eventId: 'm5', atMs: 1004, opId: st.writerLock.pendingOp!.opId,
+      status: 'merged', landedCommitSha: landedSha, landedTreeSha: badTree,
+    });
+    expect(mismatch.errorCode).toBe('TRAIN_LANDED_TREE_MISMATCH');
+    expect(mismatch.state.waitingQueue.map((w) => w.pr)).toContain(712);
+    expect(mismatch.state.landedPrs).toContain(711);
+    expect(mismatch.state.currentBaseSha).toBe(landedSha);
+    expect(mismatch.state.freezeRecord?.merged).toEqual(['711']);
+    expect(mismatch.state.freezeRecord?.unmerged.map((u) => u.pr)).toEqual(['712']);
+
+    // Duplicate writer while already frozen must NOT overwrite tree-mismatch forensics
+    const dup = reduceTrainEvent(mismatch.state, {
+      type: 'START_LANDING_CAS', eventId: 'm6', atMs: 1005, pr: 712, writerId: 'rogue',
+      liveBaseSha: landedSha, liveWorkflowEnvDigest: WF_DIGEST, liveCandidate: c2,
+    });
+    expect(dup.state.freezeRecord?.actual_tree_sha).toBe(badTree);
+    expect(dup.state.freezeRecord?.merged).toEqual(['711']);
+
+    // clearFreezeRecord rejects zero, malformed, AND broken main.sha on an ACTUALLY FROZEN state
+    expect(clearFreezeRecord(mismatch.state, '0'.repeat(40), 1006)).toBe(mismatch.state);
+    expect(clearFreezeRecord(mismatch.state, 'not-a-sha', 1006)).toBe(mismatch.state);
+    expect(clearFreezeRecord(mismatch.state, landedSha, 1006)).toBe(mismatch.state);
+
+    // Unrelated ATTRIBUTABLE_REVERT halt survives clearFreezeRecord and requires explicit CLEAR_HALT
+    let rev = reduceTrainEvent(mismatch.state, { type: 'ATTRIBUTABLE_REVERT', eventId: 'm7', atMs: 1007, pr: 711, reason: 'post-merge revert' }).state;
+    const stillHalted = clearFreezeRecord(rev, deterministicGitSha('repair-711'), 1008);
+    expect(stillHalted.writerLock.phase).toBe('between');
+    expect(stillHalted.halted).toBe(true);
+    const resumed = reduceTrainEvent(stillHalted, { type: 'CLEAR_HALT', eventId: 'm8', atMs: 1009, reason: 'revert verified fixed' }).state;
+    expect(resumed.halted).toBe(false);
+  });
+
+  test('clean serial landings after a waste spike do not permanently halt; reroot and suffix rebuilds never double-count', () => {
+    let st = makeState({ configuredMaxDepth: 2, coldStartWasteSafetyCapMin: 50, sustainedComputeBreachLimit: 3, sampleFloor: 3 });
+    const c1 = makeCandidate({ pr: 721 });
+    st = reduceTrainEvent(st, { type: 'ENQUEUE_PR', eventId: 'w1', atMs: 1000, candidate: c1 }).state;
+    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'w2', atMs: 1001, pr: 721, headSha: c1.headSha, workerPidGroupId: st.activeSlots[0].workerPidGroupId, outcome: 'fail', cause: 'churn', mergedChecksMinutes: 60 }).state;
+    expect(st.effectiveDepth).toBe(1);
+    expect(st.sustainedComputeBreachSlots).toBe(1);
+
+    // 5 consecutive clean serial landings at depth 1 must NOT trigger sustained_compute_halt
+    for (let i = 0; i < 5; i++) {
+      const p = makeCandidate({ pr: 730 + i });
+      st = reduceTrainEvent(st, { type: 'ENQUEUE_PR', eventId: `cl-e-${i}`, atMs: 2000 + i * 10, candidate: p }).state;
+      st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: `cl-s-${i}`, atMs: 2001 + i * 10, pr: p.pr, headSha: p.headSha, workerPidGroupId: st.activeSlots[0].workerPidGroupId, outcome: 'pass', mergedChecksMinutes: 20 }).state;
+      st = reduceTrainEvent(st, { type: 'START_LANDING_CAS', eventId: `cl-c-${i}`, atMs: 2002 + i * 10, pr: p.pr, writerId: WRITER, liveBaseSha: st.currentBaseSha, liveWorkflowEnvDigest: WF_DIGEST, liveCandidate: p }).state;
+      const op = st.writerLock.pendingOp!;
+      st = reduceTrainEvent(st, { type: 'COMPLETE_LANDING_CAS', eventId: `cl-d-${i}`, atMs: 2003 + i * 10, opId: op.opId, status: 'merged', landedCommitSha: deterministicGitSha(`l-${i}`), landedTreeSha: op.expectedLandedTreeSha, mergedChecksMinutes: 20 }).state;
+      expect(st.halted).toBe(false);
+    }
+
+    // Suffix rebuild resets mergedChecksMinutes to 0 so a second cancellation never double-counts
+    let st2 = makeState({ configuredMaxDepth: 2 });
+    const s1 = makeCandidate({ pr: 741 });
+    const s2 = makeCandidate({ pr: 742 });
+    st2 = reduceTrainEvent(st2, { type: 'ENQUEUE_PR', eventId: 'sr1', atMs: 1000, candidate: s1 }).state;
+    st2 = reduceTrainEvent(st2, { type: 'ENQUEUE_PR', eventId: 'sr2', atMs: 1001, candidate: s2 }).state;
+    st2 = reduceTrainEvent(st2, { type: 'SPEC_RESULT', eventId: 'sr3', atMs: 1002, pr: 742, headSha: s2.headSha, workerPidGroupId: st2.activeSlots[1].workerPidGroupId, outcome: 'pass', mergedChecksMinutes: 10 }).state;
+    st2 = reduceTrainEvent(st2, { type: 'SPEC_RESULT', eventId: 'sr4', atMs: 1003, pr: 741, headSha: s1.headSha, workerPidGroupId: st2.activeSlots[0].workerPidGroupId, outcome: 'fail', mergedChecksMinutes: 5 }).state;
+    expect(st2.activeSlots[0].pr).toBe(742);
+    expect(st2.activeSlots[0].mergedChecksMinutes).toBe(0);
+    expect(st2.lifetimeWastedSpecCiMinutes).toBe(15);
+  });
+
+  test('complete PendingLandOp, FreezeRecord, and heldDependencies state-matrix coverage plus negative paths', () => {
+    // 1. head_moved_pending_op x {release_open_base_unchanged, hold_unknown, settle_merged_verified, settle_merged_mismatch}
+    const startPendingHeadMoved = (prBase: number) => {
+      let s = makeState({ configuredMaxDepth: 2 });
+      const c1 = makeCandidate({ pr: prBase });
+      const c2 = makeCandidate({ pr: prBase + 1 });
+      s = reduceTrainEvent(s, { type: 'ENQUEUE_PR', eventId: `hm-${prBase}-1`, atMs: 1000, candidate: c1 }).state;
+      s = reduceTrainEvent(s, { type: 'ENQUEUE_PR', eventId: `hm-${prBase}-2`, atMs: 1001, candidate: c2 }).state;
+      s = reduceTrainEvent(s, { type: 'SPEC_RESULT', eventId: `hm-${prBase}-3`, atMs: 1002, pr: c1.pr, headSha: c1.headSha, workerPidGroupId: s.activeSlots[0].workerPidGroupId, outcome: 'pass', mergedChecksMinutes: 5 }).state;
+      s = reduceTrainEvent(s, { type: 'START_LANDING_CAS', eventId: `hm-${prBase}-4`, atMs: 1003, pr: c1.pr, writerId: WRITER, liveBaseSha: BASE_SHA, liveWorkflowEnvDigest: WF_DIGEST, liveCandidate: c1 }).state;
+      s = reduceTrainEvent(s, { type: 'HEAD_MOVED', eventId: `hm-${prBase}-5`, atMs: 1004, pr: c1.pr, newHeadSha: deterministicGitSha(`new-h-${prBase}`) }).state;
+      return { s, c1, c2 };
+    };
+
+    // release_open_base_unchanged: evicts stale head, re-admits suffix, allows new head to enqueue without deadlock
+    const hmOpen = startPendingHeadMoved(801);
+    expect(hmOpen.s.waitingQueue.map((w) => w.pr)).toContain(802);
+    const hmRec = reduceTrainEvent(hmOpen.s, { type: 'RECONCILE_PENDING_LAND', eventId: 'hm-rec-1', atMs: 1005, readback: { kind: 'open_base_unchanged' } }).state;
+    expect(hmRec.writerLock.held).toBe(false);
+    expect(hmRec.activeSlots.some((x) => x.pr === 801 && x.headSha === hmOpen.c1.headSha)).toBe(false);
+    const hmNewHead = makeCandidate({ pr: 801, headSha: deterministicGitSha('new-h-801') });
+    const hmReEnq = reduceTrainEvent(hmRec, { type: 'ENQUEUE_PR', eventId: 'hm-rec-2', atMs: 1006, candidate: hmNewHead }).state;
+    expect(hmReEnq.activeSlots.some((x) => x.pr === 801 && x.headSha === hmNewHead.headSha)).toBe(true);
+
+    // hold_unknown / settle_merged_verified / settle_merged_mismatch
+    const hmUnk = startPendingHeadMoved(811);
+    const hmUnkRes = reduceTrainEvent(hmUnk.s, { type: 'COMPLETE_LANDING_CAS', eventId: 'hmu', atMs: 1005, opId: hmUnk.s.writerLock.pendingOp!.opId, status: 'outcome_unknown' });
+    expect(hmUnkRes.errorCode).toBe('TRAIN_MERGE_OUTCOME_UNKNOWN');
+    expect(hmUnkRes.state.writerLock.pendingOp?.pendingHeadMovedSha).toBeDefined();
+
+    const hmVer = startPendingHeadMoved(821);
+    const hmVerRes = reduceTrainEvent(hmVer.s, { type: 'RECONCILE_PENDING_LAND', eventId: 'hmv', atMs: 1005, readback: { kind: 'merged', landedCommitSha: deterministicGitSha('hmv-c'), landedTreeSha: hmVer.s.writerLock.pendingOp!.expectedLandedTreeSha } }).state;
+    expect(hmVerRes.writerLock.held).toBe(false);
+    expect(hmVerRes.landedPrs).toContain(821);
+
+    const hmMis = startPendingHeadMoved(831);
+    const hmMisRes = reduceTrainEvent(hmMis.s, { type: 'RECONCILE_PENDING_LAND', eventId: 'hmm', atMs: 1005, readback: { kind: 'merged', landedCommitSha: deterministicGitSha('hmm-c'), landedTreeSha: deterministicGitSha('hmm-bad') } });
+    expect(hmMisRes.errorCode).toBe('TRAIN_LANDED_TREE_MISMATCH');
+    expect(hmMisRes.state.writerLock.phase).toBe('freeze');
+
+    // 2. release_barrier_slot x {settle_merged_verified, settle_merged_mismatch, release_open_base_unchanged, hold_unknown}
+    const startPendingRel = (pr: number) => {
+      let s = makeState({ configuredMaxDepth: 2 });
+      const rel = makeCandidate({ pr, isRelease: true, releaseAuthorityVerified: true });
+      const ord = makeCandidate({ pr: pr + 1 });
+      s = reduceTrainEvent(s, { type: 'ENQUEUE_PR', eventId: `rb-${pr}-1`, atMs: 1000, candidate: rel }).state;
+      s = reduceTrainEvent(s, { type: 'ENQUEUE_PR', eventId: `rb-${pr}-2`, atMs: 1001, candidate: ord }).state;
+      s = reduceTrainEvent(s, { type: 'SPEC_RESULT', eventId: `rb-${pr}-3`, atMs: 1002, pr, headSha: rel.headSha, workerPidGroupId: s.activeSlots[0].workerPidGroupId, outcome: 'pass', mergedChecksMinutes: 5 }).state;
+      s = reduceTrainEvent(s, { type: 'START_LANDING_CAS', eventId: `rb-${pr}-4`, atMs: 1003, pr, writerId: WRITER, liveBaseSha: BASE_SHA, liveWorkflowEnvDigest: WF_DIGEST, liveCandidate: rel }).state;
+      return { s, rel };
+    };
+    const rb1 = startPendingRel(841);
+    const rb1Done = reduceTrainEvent(rb1.s, { type: 'COMPLETE_LANDING_CAS', eventId: 'rb1-d', atMs: 1004, opId: rb1.s.writerLock.pendingOp!.opId, status: 'merged', landedCommitSha: deterministicGitSha('rb1-c'), landedTreeSha: rb1.s.writerLock.pendingOp!.expectedLandedTreeSha }).state;
+    expect(rb1Done.activeReleaseBarrierPr).toBeNull();
+    expect(rb1Done.releaseSnapshots).toHaveLength(1);
+    expect(rb1Done.activeSlots.map((x) => x.pr)).toEqual([842]);
+
+    const rb2 = startPendingRel(845);
+    const rb2Bad = reduceTrainEvent(rb2.s, { type: 'COMPLETE_LANDING_CAS', eventId: 'rb2-d', atMs: 1004, opId: rb2.s.writerLock.pendingOp!.opId, status: 'merged', landedCommitSha: deterministicGitSha('rb2-c'), landedTreeSha: deterministicGitSha('rb2-bad') });
+    expect(rb2Bad.errorCode).toBe('TRAIN_LANDED_TREE_MISMATCH');
+    expect(rb2Bad.state.activeReleaseBarrierPr).toBeNull();
+
+    const rb3 = startPendingRel(849);
+    const rb3Open = reduceTrainEvent(rb3.s, { type: 'RECONCILE_PENDING_LAND', eventId: 'rb3-d', atMs: 1004, readback: { kind: 'open_base_unchanged' } }).state;
+    expect(rb3Open.writerLock.held).toBe(false);
+    expect(rb3Open.activeReleaseBarrierPr).toBe(849);
+
+    const rb4 = startPendingRel(853);
+    const rb4Unk = reduceTrainEvent(rb4.s, { type: 'RECONCILE_PENDING_LAND', eventId: 'rb4-d', atMs: 1004, readback: { kind: 'unknown' } });
+    expect(rb4Unk.errorCode).toBe('TRAIN_MERGE_OUTCOME_UNKNOWN');
+    expect(rb4Unk.state.activeReleaseBarrierPr).toBe(853);
+
+    // 3. frozen_pending_op and stale_base_pending_op remaining cells
+    const startFrozenPending = (pr: number) => {
+      let s = makeState({ configuredMaxDepth: 2 });
+      const c = makeCandidate({ pr });
+      s = reduceTrainEvent(s, { type: 'ENQUEUE_PR', eventId: `fp-${pr}-1`, atMs: 1000, candidate: c }).state;
+      s = reduceTrainEvent(s, { type: 'SPEC_RESULT', eventId: `fp-${pr}-2`, atMs: 1001, pr, headSha: c.headSha, workerPidGroupId: s.activeSlots[0].workerPidGroupId, outcome: 'pass', mergedChecksMinutes: 5 }).state;
+      s = reduceTrainEvent(s, { type: 'START_LANDING_CAS', eventId: `fp-${pr}-3`, atMs: 1002, pr, writerId: WRITER, liveBaseSha: BASE_SHA, liveWorkflowEnvDigest: WF_DIGEST, liveCandidate: c }).state;
+      s = reduceTrainEvent(s, { type: 'START_LANDING_CAS', eventId: `fp-${pr}-4`, atMs: 1003, pr, writerId: 'rogue', liveBaseSha: BASE_SHA, liveWorkflowEnvDigest: WF_DIGEST, liveCandidate: c }).state;
+      return s;
+    };
+    const fp1 = startFrozenPending(861);
+    expect(clearFreezeRecord(fp1, '0'.repeat(40), 1004)).toBe(fp1);
+    expect(reduceTrainEvent(fp1, { type: 'RECONCILE_PENDING_LAND', eventId: 'fp1-m', atMs: 1004, readback: { kind: 'merged', landedCommitSha: deterministicGitSha('fp1-c'), landedTreeSha: deterministicGitSha('fp1-bad') } }).errorCode).toBe('TRAIN_LANDED_TREE_MISMATCH');
+    const fp2 = startFrozenPending(862);
+    const fp2Open = reduceTrainEvent(fp2, { type: 'RECONCILE_PENDING_LAND', eventId: 'fp2-o', atMs: 1004, readback: { kind: 'open_base_unchanged' } }).state;
+    expect(fp2Open.writerLock.phase).toBe('freeze');
+    expect(fp2Open.writerLock.pendingOp).toBeNull();
+    const fp3 = startFrozenPending(863);
+    expect(reduceTrainEvent(fp3, { type: 'RECONCILE_PENDING_LAND', eventId: 'fp3-u', atMs: 1004, readback: { kind: 'unknown' } }).errorCode).toBe('TRAIN_MERGE_OUTCOME_UNKNOWN');
+
+    const startStaleBase = (pr: number) => {
+      let s = makeState({ configuredMaxDepth: 2 });
+      const c = makeCandidate({ pr });
+      s = reduceTrainEvent(s, { type: 'ENQUEUE_PR', eventId: `sb-${pr}-1`, atMs: 1000, candidate: c }).state;
+      s = reduceTrainEvent(s, { type: 'SPEC_RESULT', eventId: `sb-${pr}-2`, atMs: 1001, pr, headSha: c.headSha, workerPidGroupId: s.activeSlots[0].workerPidGroupId, outcome: 'pass', mergedChecksMinutes: 5 }).state;
+      s = reduceTrainEvent(s, { type: 'START_LANDING_CAS', eventId: `sb-${pr}-3`, atMs: 1002, pr, writerId: WRITER, liveBaseSha: BASE_SHA, liveWorkflowEnvDigest: WF_DIGEST, liveCandidate: c }).state;
+      s = reduceTrainEvent(s, { type: 'BASE_MOVED_EXTERNAL', eventId: `sb-${pr}-4`, atMs: 1003, newBaseSha: deterministicGitSha(`sb-b-${pr}`), newBaseTreeSha: deterministicGitSha(`sb-t-${pr}`) }).state;
+      return s;
+    };
+    const sb1 = startStaleBase(871);
+    const sb1Ok = reduceTrainEvent(sb1, { type: 'RECONCILE_PENDING_LAND', eventId: 'sb1-v', atMs: 1004, readback: { kind: 'merged', landedCommitSha: deterministicGitSha('sb1-c'), landedTreeSha: sb1.writerLock.pendingOp!.expectedLandedTreeSha } }).state;
+    expect(sb1Ok.landedPrs).toContain(871);
+    const sb2 = startStaleBase(872);
+    expect(reduceTrainEvent(sb2, { type: 'RECONCILE_PENDING_LAND', eventId: 'sb2-m', atMs: 1004, readback: { kind: 'merged', landedCommitSha: deterministicGitSha('sb2-c'), landedTreeSha: deterministicGitSha('sb2-bad') } }).errorCode).toBe('TRAIN_LANDED_TREE_MISMATCH');
+    const sb3 = startStaleBase(873);
+    expect(reduceTrainEvent(sb3, { type: 'RECONCILE_PENDING_LAND', eventId: 'sb3-u', atMs: 1004, readback: { kind: 'unknown' } }).errorCode).toBe('TRAIN_MERGE_OUTCOME_UNKNOWN');
+
+    // 4. heldDependencies (ordinary & release) x {predecessor_failed, predecessor_tree_mismatch, dependent_head_moved, release_woken}
+    let hd = makeState({ configuredMaxDepth: 2 });
+    const basePr = makeCandidate({ pr: 881 });
+    const ordDep = makeCandidate({ pr: 882, dependsOnPr: 881 });
+    const relDep = makeCandidate({ pr: 883, isRelease: true, releaseAuthorityVerified: true, dependsOnPr: 881 });
+    hd = reduceTrainEvent(hd, { type: 'ENQUEUE_PR', eventId: 'hd1', atMs: 1000, candidate: basePr }).state;
+    hd = reduceTrainEvent(hd, { type: 'ENQUEUE_PR', eventId: 'hd2', atMs: 1001, candidate: ordDep }).state;
+    hd = reduceTrainEvent(hd, { type: 'ENQUEUE_PR', eventId: 'hd3', atMs: 1002, candidate: relDep }).state;
+
+    // Predecessor fails -> both stay held
+    const hdFail = reduceTrainEvent(hd, { type: 'SPEC_RESULT', eventId: 'hd-fail', atMs: 1003, pr: 881, headSha: basePr.headSha, workerPidGroupId: hd.activeSlots[0].workerPidGroupId, outcome: 'fail', mergedChecksMinutes: 5 }).state;
+    expect(hdFail.heldDependencies.map((h) => h.pr)).toEqual([882, 883]);
+    expect(hdFail.activeReleaseBarrierPr).toBeNull();
+
+    // Dependent HEAD_MOVED removes both ordinary and release dependents cleanly
+    let hdMoved = reduceTrainEvent(hd, { type: 'HEAD_MOVED', eventId: 'hd-mv1', atMs: 1003, pr: 882, newHeadSha: deterministicGitSha('mv-882') }).state;
+    hdMoved = reduceTrainEvent(hdMoved, { type: 'HEAD_MOVED', eventId: 'hd-mv2', atMs: 1004, pr: 883, newHeadSha: deterministicGitSha('mv-883') }).state;
+    expect(hdMoved.heldDependencies).toHaveLength(0);
+
+    // Predecessor hits landed_tree_mismatch -> neither dependent wakes
+    let hdMis = reduceTrainEvent(hd, { type: 'SPEC_RESULT', eventId: 'hd-p1', atMs: 1003, pr: 881, headSha: basePr.headSha, workerPidGroupId: hd.activeSlots[0].workerPidGroupId, outcome: 'pass', mergedChecksMinutes: 5 }).state;
+    hdMis = reduceTrainEvent(hdMis, { type: 'START_LANDING_CAS', eventId: 'hd-c1', atMs: 1004, pr: 881, writerId: WRITER, liveBaseSha: BASE_SHA, liveWorkflowEnvDigest: WF_DIGEST, liveCandidate: basePr }).state;
+    const hdMisDone = reduceTrainEvent(hdMis, { type: 'COMPLETE_LANDING_CAS', eventId: 'hd-m1', atMs: 1005, opId: hdMis.writerLock.pendingOp!.opId, status: 'merged', landedCommitSha: deterministicGitSha('hd-c'), landedTreeSha: deterministicGitSha('hd-bad') }).state;
+    expect(hdMisDone.heldDependencies.map((h) => h.pr)).toEqual([882, 883]);
+    expect(hdMisDone.dependencyWakes).toHaveLength(0);
+
+    // Predecessor verified merge -> release dependent wakes and enters barrier
+    let hdOk = reduceTrainEvent(hd, { type: 'SPEC_RESULT', eventId: 'hd-ok1', atMs: 1003, pr: 881, headSha: basePr.headSha, workerPidGroupId: hd.activeSlots[0].workerPidGroupId, outcome: 'pass', mergedChecksMinutes: 5 }).state;
+    hdOk = reduceTrainEvent(hdOk, { type: 'START_LANDING_CAS', eventId: 'hd-ok2', atMs: 1004, pr: 881, writerId: WRITER, liveBaseSha: BASE_SHA, liveWorkflowEnvDigest: WF_DIGEST, liveCandidate: basePr }).state;
+    hdOk = reduceTrainEvent(hdOk, { type: 'COMPLETE_LANDING_CAS', eventId: 'hd-ok3', atMs: 1005, opId: hdOk.writerLock.pendingOp!.opId, status: 'merged', landedCommitSha: deterministicGitSha('hd-ok-c'), landedTreeSha: hdOk.writerLock.pendingOp!.expectedLandedTreeSha }).state;
+    expect(hdOk.heldDependencies).toHaveLength(0);
+    expect(hdOk.activeReleaseBarrierPr).toBe(883);
+
+    // 5. PRIORITY_REORDER, hotfix insertion, IDENTITY_STATUS worker cancel/recovery, SPEC_RESULT conflict & unknown, HEAD_MOVED suffix requeue, receipt validation
+    let np = makeState({ configuredMaxDepth: 1 });
+    np = reduceTrainEvent(np, { type: 'ENQUEUE_PR', eventId: 'np1', atMs: 1000, candidate: makeCandidate({ pr: 901 }) }).state;
+    np = reduceTrainEvent(np, { type: 'ENQUEUE_PR', eventId: 'np2', atMs: 1001, candidate: makeCandidate({ pr: 902 }) }).state;
+    np = reduceTrainEvent(np, { type: 'ENQUEUE_PR', eventId: 'np3', atMs: 1002, candidate: makeCandidate({ pr: 903, priority: 'hotfix' }) }).state;
+    expect(np.waitingQueue.map((w) => w.pr)).toEqual([903, 902]);
+    np = reduceTrainEvent(np, { type: 'PRIORITY_REORDER', eventId: 'np4', atMs: 1003, orderedWaitingPrs: [902, 903] }).state;
+    expect(np.waitingQueue.map((w) => w.pr)).toEqual([902, 903]);
+
+    // IDENTITY_STATUS(uncertain=true) cancels non-pending slots; uncertain=false refills waitingQueue
+    const idUnc = reduceTrainEvent(np, { type: 'IDENTITY_STATUS', eventId: 'np5', atMs: 1004, uncertain: true, reason: 'sso-check' });
+    expect(idUnc.errorCode).toBe('TRAIN_IDENTITY_UNCERTAIN');
+    expect(idUnc.state.activeSlots).toHaveLength(0);
+    expect(idUnc.state.waitingQueue.map((w) => w.pr)).toContain(901);
+    const idRest = reduceTrainEvent(idUnc.state, { type: 'IDENTITY_STATUS', eventId: 'np6', atMs: 1005, uncertain: false }).state;
+    expect(idRest.activeSlots.map((s) => s.pr)).toEqual([901]);
+
+    // SPEC_RESULT unknown -> serialFallbackQueue without ban; conflict -> evictionBans
+    const specUnk = reduceTrainEvent(idRest, { type: 'SPEC_RESULT', eventId: 'np7', atMs: 1006, pr: 901, headSha: idRest.activeSlots[0].headSha, workerPidGroupId: idRest.activeSlots[0].workerPidGroupId, outcome: 'unknown', mergedChecksMinutes: 3 });
+    expect(specUnk.errorCode).toBe('TRAIN_SPEC_OUTCOME_UNKNOWN');
+    expect(specUnk.state.serialFallbackQueue.some((x) => x.pr === 901)).toBe(true);
+    const specConf = reduceTrainEvent(specUnk.state, { type: 'SPEC_RESULT', eventId: 'np8', atMs: 1007, pr: 902, headSha: specUnk.state.activeSlots[0].headSha, workerPidGroupId: specUnk.state.activeSlots[0].workerPidGroupId, outcome: 'conflict', mergedChecksMinutes: 2 }).state;
+    expect(specConf.evictionBans.some((b) => b.pr === 902 && b.reason === 'conflict')).toBe(true);
+
+    // HEAD_MOVED on Slot 0 with Slot 1 active re-queues Slot 1 cleanly
+    let hm2 = makeState({ configuredMaxDepth: 2 });
+    hm2 = reduceTrainEvent(hm2, { type: 'ENQUEUE_PR', eventId: 'hm2-1', atMs: 1000, candidate: makeCandidate({ pr: 911 }) }).state;
+    hm2 = reduceTrainEvent(hm2, { type: 'ENQUEUE_PR', eventId: 'hm2-2', atMs: 1001, candidate: makeCandidate({ pr: 912 }) }).state;
+    hm2 = reduceTrainEvent(hm2, { type: 'HEAD_MOVED', eventId: 'hm2-3', atMs: 1002, pr: 911, newHeadSha: deterministicGitSha('h911-v2') }).state;
+    expect(hm2.activeSlots.map((s) => s.pr)).toEqual([912]);
+
+    // Live receipt validator rejects inconsistent totals, impossible dates, and all-zero SHAs
+    const badReceipt = buildLiveShadowEventReceipt({
+      actualSpeculativeDepth: 2, prSideUsefulMin: 100, attempt1FlakeRetryMin: 10, postMergeMasterPushMin: 40,
+      ciReuseHit: true, ciReuseMissedReason: null, discardedSpeculativeMin: 5, writerId: WRITER,
+      serialAction: 'merged', landedCommitSha: '0'.repeat(40), landedTreeSha: deterministicGitSha('t1'),
+      mergeMethod: 'squash', decidedAtUtc: '2026-02-30T00:00:00Z',
+      predictedOutcome: 'would_land_clean', recommendedSlotIndex: 0, expectedSquashTreeSha: deterministicGitSha('t1'),
+      failClosedReason: null, divergenceClassification: 'exact_match',
+    });
+    const receiptCheck = validateLiveShadowEventReceipt({
+      ...badReceipt,
+      observed_runner_consumption: { ...badReceipt.observed_runner_consumption, total_observed_runner_min: 1 },
+    });
+    expect(receiptCheck.ok).toBe(false);
+    expect(receiptCheck.errors.some((e) => e.includes('total_observed_runner_min'))).toBe(true);
+    expect(receiptCheck.errors.some((e) => e.includes('decided_at_utc'))).toBe(true);
+    expect(receiptCheck.errors.some((e) => e.includes('landed_commit_sha'))).toBe(true);
+  });
+});

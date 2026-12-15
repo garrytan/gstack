@@ -3,7 +3,9 @@
  * FreezeRecord-compatible spec-train freeze validation/creation/clearance,
  * and slot re-rooting.
  */
-import { resolveMergeMethod, verifySixTupleBinding } from './checks';
+import {
+  hasNoMergeOrBinaryOverlap, isCanonicalRepoPath, isReleasePr, resolveMergeMethod, verifySixTupleBinding,
+} from './checks';
 import { computeExpectedLandedTreeSha, computeSha256Hex, deterministicDigest, verifyRerootTree } from './crypto';
 import { computeRollingMetrics } from './metrics';
 import type {
@@ -19,6 +21,30 @@ export interface CasReduceResult {
 
 const VALID_SHA40_RE = /^[0-9a-f]{40}$/i;
 const ZERO_SHA40_RE = /^0{40}$/;
+
+export const safeMinutes = (v: number | undefined): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
+
+export function stripCandidateTree(c: PullRequestCandidate): PullRequestCandidate {
+  if (c.observedExpectedLandedTreeSha === undefined) return c;
+  const { observedExpectedLandedTreeSha: _stale, ...clean } = c;
+  return clean;
+}
+
+export function requeueDisplacedSlots(
+  displaced: readonly TrainSlot[],
+  waitingQueue: readonly PullRequestCandidate[],
+  stripExistingWaiting = false,
+): readonly PullRequestCandidate[] {
+  const seen = new Set<number>();
+  const out: PullRequestCandidate[] = [];
+  for (const s of displaced) {
+    if (!seen.has(s.candidate.pr)) { seen.add(s.candidate.pr); out.push(stripCandidateTree(s.candidate)); }
+  }
+  for (const w of waitingQueue) {
+    if (!seen.has(w.pr)) { seen.add(w.pr); out.push(stripExistingWaiting ? stripCandidateTree(w) : w); }
+  }
+  return out;
+}
 
 export function appendAuditEntry(
   state: TrainState, atMs: number, eventId: string, action: string, detail: string, pr?: number, code?: TrainErrorCode,
@@ -37,7 +63,8 @@ export function cancelActiveSlots(state: TrainState, slots: readonly TrainSlot[]
 }
 
 export function pushRollingRecord(state: TrainState, rec: Omit<RollingSlotRecord, 'seq'>): readonly RollingSlotRecord[] {
-  return [...state.rollingWindow, { seq: state.seq + 1, ...rec }].slice(-Math.max(state.config.rollingWindowSize * 2, 20));
+  return [...state.rollingWindow, { seq: state.seq + 1, ...rec, mergedChecksMinutes: safeMinutes(rec.mergedChecksMinutes) }]
+    .slice(-Math.max(state.config.rollingWindowSize * 2, 20));
 }
 
 /** Computes the 16-hex SHA-256 repository identity key matching ship-queue FreezeRecord. */
@@ -45,7 +72,7 @@ export function computeRepoIdentityKey(repo: string): string {
   return computeSha256Hex(`https://github.com/${repo.trim().toLowerCase().replace(/^\/+|\/+$/g, '')}`).slice(0, 16);
 }
 
-/** Strict fail-closed validator for a SpecTrainFreezeRecord schema (any missing/non-string cleared_at fails closed). */
+/** Strict fail-closed validator for a SpecTrainFreezeRecord schema. */
 export function validateFreezeRecord(
   raw: unknown,
 ): { readonly ok: true; readonly active: boolean; readonly record: SpecTrainFreezeRecord } | { readonly ok: false; readonly cause: string } {
@@ -76,16 +103,23 @@ export function isFreezeRecordActive(record: unknown): boolean {
   return !check.ok || check.active;
 }
 
+/** Unified fail-closed freeze predicate covering both lock phase and freezeRecord state. */
+export const isTrainFrozen = (state: TrainState): boolean =>
+  state.writerLock.phase === 'freeze' || isFreezeRecordActive(state.freezeRecord);
+
 export function makeFreezeRecord(params: {
   readonly repo: string; readonly reason: string; readonly pr: number; readonly headSha: string;
   readonly baseSha: string; readonly expectedTreeSha: string; readonly actualTreeSha: string; readonly atMs: number;
+  readonly merged?: readonly string[];
+  readonly unmerged?: readonly { readonly pr: string; readonly head: string }[];
 }): SpecTrainFreezeRecord {
   const repoId = computeRepoIdentityKey(params.repo);
   const noteId = `gstack-trains:freeze:${repoId}`;
   const iso = new Date(params.atMs).toISOString();
   return {
-    schema: 1, kind: 'freeze', train: 'spec-train', note_key: noteId,
-    repo_key: repoId, merged: [], unmerged: [{ pr: String(params.pr), head: params.headSha }],
+    schema: 1, kind: 'freeze', train: 'spec-train', note_key: noteId, repo_key: repoId,
+    merged: params.merged ?? [],
+    unmerged: params.unmerged ?? [{ pr: String(params.pr), head: params.headSha }],
     main: { sha: params.baseSha, tree: params.actualTreeSha }, backstop: null, repair: null,
     reason: params.reason, pr: params.pr, head_sha: params.headSha, expected_tree_sha: params.expectedTreeSha,
     actual_tree_sha: params.actualTreeSha, created_at: iso, updated_at: iso,
@@ -94,43 +128,63 @@ export function makeFreezeRecord(params: {
 }
 
 /**
- * Clears an active spec-train freeze after a verified non-zero repair commit.
- * Strictly a no-op when already cleared or unfrozen; preserves any in-flight
- * pendingOp lock so reconciliation cannot be bypassed.
+ * Clears an active spec-train freeze after a verified non-zero repair commit distinct from the frozen base.
+ * Strict no-op when unfrozen; preserves in-flight pendingOp lock and unrelated revert/compute halts.
  */
 export function clearFreezeRecord(state: TrainState, repairSha: string, atMs: number, eventId = `clear-freeze-${atMs}`): TrainState {
   const cleanSha = repairSha.trim().toLowerCase();
   if (!VALID_SHA40_RE.test(cleanSha) || ZERO_SHA40_RE.test(cleanSha)) return state;
-  if (state.writerLock.phase !== 'freeze' && !isFreezeRecordActive(state.freezeRecord)) return state;
+  if (!isTrainFrozen(state)) return state;
+  const frozenMainSha = typeof state.freezeRecord?.main?.sha === 'string' ? state.freezeRecord.main.sha.toLowerCase() : null;
+  if (frozenMainSha && cleanSha === frozenMainSha) return state;
+
   const iso = new Date(atMs).toISOString();
-  const clearedRecord = state.freezeRecord
-    ? { ...state.freezeRecord, updated_at: iso, cleared_at: iso, cleared_by: cleanSha, cleared_by_repair_sha: cleanSha }
-    : null;
+  let clearedRecord: SpecTrainFreezeRecord | null = null;
+  if (state.freezeRecord) {
+    const valid = validateFreezeRecord(state.freezeRecord);
+    const baseRec = valid.ok
+      ? valid.record
+      : makeFreezeRecord({
+          repo: state.repo, reason: 'replaced_malformed_freeze_record', pr: state.writerLock.pendingOp?.pr ?? 0,
+          headSha: state.writerLock.pendingOp?.headSha ?? state.currentBaseSha, baseSha: state.currentBaseSha,
+          expectedTreeSha: state.currentBaseTreeSha, actualTreeSha: state.currentBaseTreeSha, atMs, merged: [], unmerged: [],
+        });
+    clearedRecord = { ...baseRec, updated_at: iso, cleared_at: iso, cleared_by: cleanSha, cleared_by_repair_sha: cleanSha };
+  }
   const pendingOp = state.writerLock.pendingOp;
-  const barrierStillActive =
-    state.activeReleaseBarrierPr !== null &&
-    (state.activeSlots.some((s) => s.pr === state.activeReleaseBarrierPr) || pendingOp?.pr === state.activeReleaseBarrierPr);
+  const hasNonFreezeHalt = state.rollbackTriggersFired.includes('ATTRIBUTABLE_REVERT')
+    || state.rollbackTriggersFired.includes('WASTED_COMPUTE_SUSTAINED');
+  const barrierStillActive = state.activeReleaseBarrierPr !== null
+    && (state.activeSlots.some((s) => s.pr === state.activeReleaseBarrierPr) || pendingOp?.pr === state.activeReleaseBarrierPr);
   const next: TrainState = {
-    ...state, halted: false, fallbackMode: 'serial', effectiveDepth: 1,
+    ...state, halted: hasNonFreezeHalt, fallbackMode: 'serial', effectiveDepth: 1,
     activeReleaseBarrierPr: barrierStillActive ? state.activeReleaseBarrierPr : null,
     freezeRecord: clearedRecord,
     writerLock: pendingOp
       ? { held: true, ownerLaneId: state.writerLock.ownerLaneId ?? pendingOp.writerId, phase: 'between', pendingOp, expiresAt: null }
       : { held: false, ownerLaneId: null, phase: 'between', pendingOp: null, expiresAt: null },
   };
-  return appendAuditEntry(next, atMs, eventId, 'freeze_cleared', `repair_sha=${cleanSha}`);
+  return appendAuditEntry(next, atMs, eventId, 'freeze_cleared', `repair_sha=${cleanSha} halted=${hasNonFreezeHalt}`);
 }
 
-function validateLiveCandidateAdmission(pr: number, live: PullRequestCandidate, targetBranch: string): string | null {
+function validateLiveCandidateAdmission(pr: number, live: PullRequestCandidate, state: TrainState, liveIsRelease: boolean): string | null {
+  const policy = state.policy;
   if (live.pr !== pr) return `live_candidate_pr_mismatch:${live.pr}!=${pr}`;
   if (live.isCrossRepository) return 'live_candidate_cross_repo_fork';
   if (live.isDraft) return 'live_candidate_draft';
-  if (live.baseRefName !== targetBranch) return `live_candidate_base_mismatch:${live.baseRefName}!=${targetBranch}`;
+  if (live.baseRefName !== policy.targetBranch) return `live_candidate_base_mismatch:${live.baseRefName}!=${policy.targetBranch}`;
   if (!live.hasPinAcceptance || !live.hasLandPlan) return 'live_candidate_missing_pin_or_plan';
+  if (live.dependsOnPr !== undefined && !state.landedPrs.includes(live.dependsOnPr)) return `live_candidate_unmet_dependency:${live.dependsOnPr}`;
+  if (live.touchedFiles.length === 0 || !live.touchedFiles.every(isCanonicalRepoPath)) return 'live_candidate_non_canonical_path';
+  const ctrl = live.touchedFiles.find((f) => f === '.gitattributes' || f.endsWith('/.gitattributes') || policy.protectedControlPrefixes.some((p) => f === p || f.startsWith(p)));
+  if (ctrl) return `live_candidate_protected_control_file:${ctrl}`;
+  if (!liveIsRelease && live.touchedFiles.some((f) => policy.stampFiles.includes(f))) return 'live_candidate_pre_stamped_non_release';
+  const overlap = hasNoMergeOrBinaryOverlap(live.touchedFiles, live.baseModifiedSinceMergeBaseFiles ?? [], policy);
+  if (overlap) return `live_candidate_nomerge_overlap:${overlap}`;
   return null;
 }
 
-/** Pre-merge single-writer CAS guard, halt/enable check, TOCTOU check, and 6-tuple binding check. */
+/** Pre-merge single-writer CAS guard, halt/enable/freeze check, TOCTOU check, and 6-tuple binding check. */
 export function handleStartLandingCas(state: TrainState, event: Extract<TrainEvent, { type: 'START_LANDING_CAS' }>): CasReduceResult {
   const { pr, writerId, liveBaseSha, liveWorkflowEnvDigest, liveCandidate, liveExpectedLandedTreeSha, atMs, eventId } = event;
   const refuse = (action: string, detail: string, code: TrainErrorCode, st = state): CasReduceResult => ({
@@ -138,22 +192,29 @@ export function handleStartLandingCas(state: TrainState, event: Extract<TrainEve
   });
 
   if (writerId !== state.policy.soleWriterId) {
-    const freezeRecord = makeFreezeRecord({
-      repo: state.repo, reason: `duplicate_writer_detected:${writerId}!=${state.policy.soleWriterId}`,
-      pr, headSha: liveCandidate.headSha, baseSha: state.currentBaseSha,
+    const dupReason = `duplicate_writer_detected:${writerId}!=${state.policy.soleWriterId}`;
+    const protectedSlots = state.activeSlots.filter((s) => state.writerLock.pendingOp?.pr === s.pr || s.status === 'landing_cas' || s.status === 'reconcile_required');
+    const droppableSlots = state.activeSlots.filter((s) => !protectedSlots.includes(s));
+    const existingFreeze = state.freezeRecord && isTrainFrozen(state) ? state.freezeRecord : null;
+    const freezeRecord = existingFreeze ?? makeFreezeRecord({
+      repo: state.repo, reason: dupReason, pr, headSha: liveCandidate.headSha, baseSha: state.currentBaseSha,
       expectedTreeSha: state.currentBaseTreeSha, actualTreeSha: state.currentBaseTreeSha, atMs,
+      merged: [], unmerged: state.activeSlots.map((s) => ({ pr: String(s.pr), head: s.headSha })),
     });
     const next: TrainState = {
       ...state, halted: true, fallbackMode: 'frozen', effectiveDepth: 1, freezeRecord,
+      activeSlots: protectedSlots, waitingQueue: requeueDisplacedSlots(droppableSlots, state.waitingQueue),
+      cancellations: cancelActiveSlots(state, droppableSlots, 'duplicate_writer_freeze', atMs),
       writerLock: {
         held: true, ownerLaneId: state.writerLock.ownerLaneId ?? state.policy.soleWriterId,
-        phase: 'freeze', pendingOp: state.writerLock.pendingOp, expiresAt: null, freezeReason: freezeRecord.reason,
+        phase: 'freeze', pendingOp: state.writerLock.pendingOp, expiresAt: null,
+        freezeReason: state.writerLock.freezeReason ?? dupReason,
       },
       rollbackTriggersFired: addRollbackTrigger(state, 'DUPLICATE_WRITER_DETECTED'),
     };
-    return refuse('duplicate_writer_refused', freezeRecord.reason, 'TRAIN_DUPLICATE_WRITER_DETECTED', next);
+    return refuse('duplicate_writer_refused', dupReason, 'TRAIN_DUPLICATE_WRITER_DETECTED', next);
   }
-  if (state.writerLock.phase === 'freeze') return refuse('cas_refused_frozen', state.writerLock.freezeReason ?? 'frozen', 'TRAIN_LOCK_FROZEN');
+  if (isTrainFrozen(state)) return refuse('cas_refused_frozen', state.writerLock.freezeReason ?? 'freeze_record_active', 'TRAIN_LOCK_FROZEN');
   if (state.halted) return refuse('cas_refused_halted', 'train_halted', 'TRAIN_COMPUTE_CAP_EXCEEDED');
   if (!state.config.trainEnabled) return refuse('cas_refused_disabled', 'train_disabled', 'TRAIN_ADMISSION_REFUSED');
   if (state.writerLock.held || state.writerLock.pendingOp !== null) return refuse('cas_refused_lock_held', 'lock_already_held', 'TRAIN_WRITER_LOCK_HELD');
@@ -165,21 +226,24 @@ export function handleStartLandingCas(state: TrainState, event: Extract<TrainEve
   }
   const headSlot = state.activeSlots[0];
   if (!headSlot || headSlot.pr !== pr) return refuse('cas_refused_not_head_slot', 'slot_0_mismatch', 'TRAIN_BINDING_MISMATCH');
-  const toctouErr = validateLiveCandidateAdmission(pr, liveCandidate, state.policy.targetBranch);
+  const liveIsRelease = isReleasePr(liveCandidate, state.policy);
+  if (liveIsRelease !== headSlot.isRelease) {
+    return refuse('cas_refused_release_authority_changed', `release_authority_changed:${headSlot.isRelease}->${liveIsRelease}`, 'TRAIN_ADMISSION_REFUSED');
+  }
+  const toctouErr = validateLiveCandidateAdmission(pr, liveCandidate, state, liveIsRelease);
   if (toctouErr) return refuse('cas_refused_toctou_admission', toctouErr, 'TRAIN_ADMISSION_REFUSED');
 
   const liveMethod = resolveMergeMethod(liveCandidate, state.policy);
-  const liveExpectedTree =
-    liveExpectedLandedTreeSha ??
-    liveCandidate.observedExpectedLandedTreeSha ??
-    computeExpectedLandedTreeSha(state.currentBaseTreeSha, [], liveCandidate.headSha, liveMethod);
+  const liveExpectedTree = liveExpectedLandedTreeSha
+    ?? liveCandidate.observedExpectedLandedTreeSha
+    ?? computeExpectedLandedTreeSha(state.currentBaseTreeSha, [], liveCandidate.headSha, liveMethod);
   const check = verifySixTupleBinding(
     headSlot.binding,
     {
       baseSha: liveBaseSha, orderedAncestors: [], prHeadSha: liveCandidate.headSha,
       expectedLandedTreeSha: liveExpectedTree, mergeMethod: liveMethod, workflowEnvDigest: liveWorkflowEnvDigest,
       requiredChecks: liveCandidate.requiredChecks, tierBChecks: liveCandidate.tierBChecks,
-      isRelease: headSlot.isRelease, paginationComplete: liveCandidate.paginationComplete,
+      isRelease: liveIsRelease, paginationComplete: liveCandidate.paginationComplete,
       joblessFailedWorkflowRuns: liveCandidate.joblessFailedWorkflowRuns,
       openReviewFindingsCount: liveCandidate.openReviewFindingsCount,
       speculativeOutcome: headSlot.speculativeOutcome, reviewApproved: liveCandidate.reviewApproved,
@@ -189,7 +253,6 @@ export function handleStartLandingCas(state: TrainState, event: Extract<TrainEve
   if (!check.ok) {
     return refuse('cas_binding_refused', check.reasons.join('; '), check.code ?? 'TRAIN_BINDING_MISMATCH', { ...state, rollbackTriggersFired: addRollbackTrigger(state, 'BINDING_UNPROVABLE') });
   }
-
   const opId = `op-${deterministicDigest(`${pr}:${headSlot.headSha}:${liveBaseSha}:${atMs}`).slice(0, 12)}`;
   const next: TrainState = {
     ...state,
@@ -207,18 +270,23 @@ function rerootRemainingSlots(params: {
   readonly landedCommitSha: string; readonly landedTreeSha: string;
   readonly observedRerootNextTreeSha?: string; readonly observedRerootTreeByPr?: Readonly<Record<number, string>>;
   readonly atMs: number;
-}): { readonly slots: readonly TrainSlot[]; readonly cancellations: readonly CancellationReceipt[] } {
+}): { readonly slots: readonly TrainSlot[]; readonly cancellations: readonly CancellationReceipt[]; readonly wastedMinutes: number; readonly invalidatedPr?: number } {
   const rerooted: TrainSlot[] = [];
   let runningAncestors: AncestorBinding[] = [];
   let cancellations = params.state.cancellations;
-  let ancestorFailedReroot = false;
+  let ancestorFailedReroot = false, wastedMinutes = 0;
+  let invalidatedPr: number | undefined;
 
   for (let i = 0; i < params.remaining.length; i++) {
     const s = params.remaining[i];
     const observed = params.observedRerootTreeByPr?.[s.pr] ?? (i === 0 ? params.observedRerootNextTreeSha : undefined);
     const parentTree = runningAncestors.length > 0 ? runningAncestors[runningAncestors.length - 1].expectedLandedTreeSha : params.landedTreeSha;
     const verified = !ancestorFailedReroot && verifyRerootTree(parentTree, s.headSha, s.mergeMethod, s.binding.expectedLandedTreeSha, observed);
-    if (!verified) ancestorFailedReroot = true;
+    if (!verified) {
+      ancestorFailedReroot = true;
+      wastedMinutes += safeMinutes(s.mergedChecksMinutes);
+      invalidatedPr = invalidatedPr ?? s.pr;
+    }
     const nextTree = verified
       ? s.binding.expectedLandedTreeSha
       : observed ?? computeExpectedLandedTreeSha(params.landedTreeSha, runningAncestors, s.headSha, s.mergeMethod);
@@ -231,9 +299,10 @@ function rerootRemainingSlots(params: {
       }];
     }
     const nextSlot: TrainSlot = {
-      ...s, slotIndex: i as 0 | 1 | 2,
+      ...s, candidate: verified ? s.candidate : stripCandidateTree(s.candidate), slotIndex: i as 0 | 1 | 2,
       status: verified && s.speculativeOutcome === 'pass' ? 'spec_green' : 'validating',
       speculativeOutcome: verified ? s.speculativeOutcome : undefined,
+      mergedChecksMinutes: verified ? s.mergedChecksMinutes : 0,
       workerPidGroupId,
       binding: { ...s.binding, baseSha: params.landedCommitSha, orderedAncestors: [...runningAncestors], expectedLandedTreeSha: nextTree },
       updatedAtMs: params.atMs,
@@ -241,7 +310,7 @@ function rerootRemainingSlots(params: {
     rerooted.push(nextSlot);
     runningAncestors = [...runningAncestors, { pr: nextSlot.pr, headSha: nextSlot.headSha, expectedLandedTreeSha: nextTree, mergeMethod: nextSlot.mergeMethod }];
   }
-  return { slots: rerooted, cancellations };
+  return { slots: rerooted, cancellations, wastedMinutes: Number(wastedMinutes.toFixed(2)), invalidatedPr };
 }
 
 function wakeUnlockedDependents(state: TrainState, landedPr: number, landedCommitSha: string, atMs: number): {
@@ -249,14 +318,15 @@ function wakeUnlockedDependents(state: TrainState, landedPr: number, landedCommi
   readonly emittedWakeIds: readonly string[]; readonly dependencyWakes: readonly DependencyWakeEvent[];
 } {
   const wakes = [...state.dependencyWakes], emittedWakeIds = [...state.emittedWakeIds];
-  const stillHeld: PullRequestCandidate[] = [], wokenWaiting = [...state.waitingQueue];
+  const stillHeld: PullRequestCandidate[] = [];
+  const wokenWaiting: PullRequestCandidate[] = state.waitingQueue.map(stripCandidateTree);
   for (const dep of state.heldDependencies) {
     if (dep.dependsOnPr === landedPr) {
       const wakeId = `wake:${dep.pr}:by:${landedPr}:${landedCommitSha}`;
       if (!emittedWakeIds.includes(wakeId)) {
         emittedWakeIds.push(wakeId);
         wakes.push({ wakeId, dependentPr: dep.pr, unblockedByPr: landedPr, baseSha: landedCommitSha, atMs });
-        wokenWaiting.push(dep);
+        wokenWaiting.push(stripCandidateTree(dep));
       }
     } else stillHeld.push(dep);
   }
@@ -278,21 +348,25 @@ export function finalizeMergedPendingOp(
   const headSlot = state.activeSlots[0]?.pr === pending.pr ? state.activeSlots[0] : undefined;
   const remainingSlots = headSlot ? state.activeSlots.slice(1) : state.activeSlots;
   const wasRelease = headSlot?.isRelease ?? state.activeReleaseBarrierPr === pending.pr;
+  const landedPrs = state.landedPrs.includes(pending.pr) ? state.landedPrs : [...state.landedPrs, pending.pr];
 
   if (params.landedTreeSha !== pending.expectedLandedTreeSha) {
     const freezeRecord = makeFreezeRecord({
       repo: state.repo, reason: `landed_tree_mismatch:expected=${pending.expectedLandedTreeSha},actual=${params.landedTreeSha}`,
       pr: pending.pr, headSha: pending.headSha, baseSha: params.landedCommitSha,
       expectedTreeSha: pending.expectedLandedTreeSha, actualTreeSha: params.landedTreeSha, atMs: params.atMs,
+      merged: [String(pending.pr)],
+      unmerged: remainingSlots.map((s) => ({ pr: String(s.pr), head: s.headSha })),
     });
     const next: TrainState = {
-      ...state, halted: true, fallbackMode: 'frozen', effectiveDepth: 1,
+      ...state, currentBaseSha: params.landedCommitSha, currentBaseTreeSha: params.landedTreeSha, landedPrs,
+      halted: true, fallbackMode: 'frozen', effectiveDepth: 1,
       activeReleaseBarrierPr: wasRelease ? null : state.activeReleaseBarrierPr, freezeRecord,
       landedTreeMismatchCount: state.landedTreeMismatchCount + 1, unsafeDivergenceCount: state.unsafeDivergenceCount + 1,
       rollbackTriggersFired: addRollbackTrigger({ ...state, rollbackTriggersFired: addRollbackTrigger(state, 'LANDED_TREE_MISMATCH') }, 'UNSAFE_DIVERGENCE'),
       writerLock: { held: true, ownerLaneId: pending.writerId, phase: 'freeze', pendingOp: null, expiresAt: null, freezeReason: freezeRecord.reason },
       cancellations: cancelActiveSlots(state, remainingSlots, 'landed_tree_mismatch_freeze', params.atMs),
-      activeSlots: [],
+      activeSlots: [], waitingQueue: requeueDisplacedSlots(remainingSlots, state.waitingQueue, true),
     };
     return {
       state: appendAuditEntry(next, params.atMs, params.eventId, 'landed_tree_mismatch', freezeRecord.reason, pending.pr, 'TRAIN_LANDED_TREE_MISMATCH'),
@@ -300,30 +374,56 @@ export function finalizeMergedPendingOp(
     };
   }
 
-  const ciMin = params.mergedChecksMinutes ?? headSlot?.mergedChecksMinutes ?? 0;
-  const landedPrs = state.landedPrs.includes(pending.pr) ? state.landedPrs : [...state.landedPrs, pending.pr];
+  const ciMin = safeMinutes(params.mergedChecksMinutes ?? headSlot?.mergedChecksMinutes ?? 0);
   const releaseSnapshots = wasRelease
     ? [...state.releaseSnapshots, { releasePr: pending.pr, releaseVersion: `pr-${pending.pr}`, previousBaseSha: state.currentBaseSha, releaseCommitSha: params.landedCommitSha, releaseTreeSha: params.landedTreeSha, recordedAtMs: params.atMs }]
     : state.releaseSnapshots;
   const woken = wakeUnlockedDependents(state, pending.pr, params.landedCommitSha, params.atMs);
-  const reroot = rerootRemainingSlots({
-    state, remaining: remainingSlots, landedCommitSha: params.landedCommitSha, landedTreeSha: params.landedTreeSha,
-    observedRerootNextTreeSha: params.observedRerootNextTreeSha, observedRerootTreeByPr: params.observedRerootTreeByPr, atMs: params.atMs,
-  });
-  const nextRolling = pushRollingRecord(state, { pr: pending.pr, kind: 'landed', mergedChecksMinutes: ciMin, speculativeDepth: state.effectiveDepth });
+  const preservedFreeze = isTrainFrozen(state);
+
+  let nextSlots: readonly TrainSlot[] = [];
+  let nextWaiting = woken.waitingQueue;
+  let nextCancellations = state.cancellations;
+  let rerootWasted = 0;
+  let rerootInvalidatedPr: number | undefined;
+  if (preservedFreeze) {
+    nextCancellations = cancelActiveSlots(state, remainingSlots, 'frozen_pending_op_completed', params.atMs);
+    nextWaiting = requeueDisplacedSlots(remainingSlots, woken.waitingQueue, true);
+  } else {
+    const reroot = rerootRemainingSlots({
+      state, remaining: remainingSlots, landedCommitSha: params.landedCommitSha, landedTreeSha: params.landedTreeSha,
+      observedRerootNextTreeSha: params.observedRerootNextTreeSha, observedRerootTreeByPr: params.observedRerootTreeByPr, atMs: params.atMs,
+    });
+    nextSlots = reroot.slots;
+    nextCancellations = reroot.cancellations;
+    rerootWasted = reroot.wastedMinutes;
+    rerootInvalidatedPr = reroot.invalidatedPr;
+  }
+
+  let nextRolling = pushRollingRecord(state, { pr: pending.pr, kind: 'landed', mergedChecksMinutes: ciMin, speculativeDepth: state.effectiveDepth });
+  if (rerootWasted > 0 && rerootInvalidatedPr !== undefined) {
+    nextRolling = pushRollingRecord({ ...state, rollingWindow: nextRolling }, { pr: rerootInvalidatedPr, kind: 'invalidated_churn', mergedChecksMinutes: rerootWasted, speculativeDepth: state.effectiveDepth });
+  }
   const postMetrics = computeRollingMetrics(nextRolling, state.config);
-  const preservedFreeze = state.writerLock.phase === 'freeze';
+  const nextBreachSlots = !postMetrics.effectiveCapBreached
+    ? 0
+    : state.effectiveDepth > 1 || rerootWasted > 0
+      ? state.sustainedComputeBreachSlots + 1
+      : state.sustainedComputeBreachSlots;
 
   let next: TrainState = {
     ...state, currentBaseSha: params.landedCommitSha, currentBaseTreeSha: params.landedTreeSha,
     activeReleaseBarrierPr: wasRelease ? null : state.activeReleaseBarrierPr, releaseSnapshots,
-    activeSlots: reroot.slots, waitingQueue: woken.waitingQueue, heldDependencies: woken.heldDependencies,
-    emittedWakeIds: woken.emittedWakeIds, dependencyWakes: woken.dependencyWakes, cancellations: reroot.cancellations,
+    activeSlots: nextSlots, waitingQueue: nextWaiting, heldDependencies: woken.heldDependencies,
+    emittedWakeIds: woken.emittedWakeIds, dependencyWakes: woken.dependencyWakes, cancellations: nextCancellations,
     writerLock: preservedFreeze ? { ...state.writerLock, pendingOp: null } : { held: false, ownerLaneId: null, phase: 'between', pendingOp: null, expiresAt: null },
-    rollingWindow: nextRolling, consecutiveChurnInvalidations: 0, consecutiveCleanLandings: state.consecutiveCleanLandings + 1,
-    sustainedComputeBreachSlots: postMetrics.effectiveCapBreached ? state.sustainedComputeBreachSlots + 1 : 0,
+    rollingWindow: nextRolling,
+    consecutiveChurnInvalidations: rerootWasted > 0 ? state.consecutiveChurnInvalidations + 1 : 0,
+    consecutiveCleanLandings: rerootWasted > 0 ? 0 : state.consecutiveCleanLandings + 1,
+    sustainedComputeBreachSlots: nextBreachSlots,
     lifetimeLandedCount: state.lifetimeLandedCount + 1,
     lifetimeLandedCiMinutes: Number((state.lifetimeLandedCiMinutes + ciMin).toFixed(2)),
+    lifetimeWastedSpecCiMinutes: Number((state.lifetimeWastedSpecCiMinutes + rerootWasted).toFixed(2)),
     landedPrs,
   };
   next = appendAuditEntry(next, params.atMs, params.eventId, 'landed_tree_verified', `commit=${params.landedCommitSha} tree=${params.landedTreeSha}`, pending.pr);
