@@ -4511,7 +4511,10 @@ another writer. Get fresh approval before executing a changed scope.
 `MQ_WRITE_UNKNOWN` (5): side effects: unknown. Retry: 0. Use
 `/merge-queue drain --reconcile <op>` from the original checkout. Keep the
 lease until authoritative readback resolves the write. Never infer failure
-from a timeout, a missing response or an open PR.
+from a timeout, a missing response or an open PR. Once `expiresAt` has passed
+and you have verified no write is in flight or applied, settle and release the
+expired lease with `/merge-queue drain --reconcile <op> --abort --execute --confirm <digest>`
+followed by `/merge-queue drain release --op <op> --execute --confirm <digest>`.
 
 ## Uninstall
 

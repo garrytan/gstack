@@ -110,25 +110,17 @@ export class GitHub {
     const m = /gh version (\d+)\.(\d+)\.(\d+)/.exec(v.stdout);
     if (!m || +m[1] < 2 || (+m[1] === 2 && +m[2] < 50)) throw new Failure('MQ_GH_VERSION', `Upgrade gh to ${MIN_GH_VERSION} or newer.`);
   }
-  private throwRateLimit(bucket: 'core' | 'graphql'): never {
+  throwRateLimit(bucket: 'core' | 'graphql'): never {
     const reset = this.gh(['api', 'rate_limit', '--jq', `.resources.${bucket}.reset`]);
     const at = /^\d{10}$/.test(reset.stdout.trim()) ? new Date(Number(reset.stdout) * 1000).toISOString() : 'unknown';
     throw new Failure('MQ_RATE_LIMIT', `Rate limited; reset ${at}. No automatic retries; refresh once after reset.`, { reset: at, retries: 0 });
   }
-  private rateLimitedBody(stdout: string): boolean {
-    let parsed: { data?: unknown; errors?: { type?: string; message?: string }[]; message?: string } | null = null;
-    try { parsed = JSON.parse(stdout); } catch { return false; }
-    if (Array.isArray(parsed?.errors)) {
-      return parsed.errors.some(e => e?.type === 'RATE_LIMITED' || /\brate limit\b/i.test(String(e?.message ?? '')));
-    }
-    return !parsed?.data && typeof parsed?.message === 'string' && /\brate limit\b/i.test(parsed.message);
-  }
   private checkFailure(r: ReturnType<GhRunner>, bucket: 'core' | 'graphql') {
     if (r.status === 0 && !r.error) return;
-    if (/\b(?:HTTP 429|RATE_LIMITED|rate limit)\b/i.test(r.stderr) || this.rateLimitedBody(r.stdout)) {
+    if (isRateLimitFailure(r.stderr, r.stdout)) {
       this.throwRateLimit(bucket);
     }
-    if (/\bHTTP 401\b|\b(?:gh auth login|not logged into|bad credentials|requires authentication)\b/i.test(r.stderr)) {
+    if (isAuthFailure(r.stderr)) {
       throw new Failure('MQ_GH_AUTH', 'Check gh auth status for github.com.');
     }
   }
@@ -186,9 +178,9 @@ export class GitHub {
     }
     const branchInfo = this.request([`${prefix}/branches/${branch}`]);
     requireData(branchInfo?.commit?.sha === pin);
-    const classic = ref.refUpdateRule ? this.request([`${prefix}/branches/${branch}/protection`], true) : null;
-    const access = { protected: branchInfo.protected, update: ref.refUpdateRule, reviews: classic?.required_pull_request_reviews,
-      classicReadable: !ref.refUpdateRule || classic !== undefined, classicChecks: classic?.required_status_checks?.contexts ?? [], rules, readable };
+    const classic = branchInfo.protected === true ? this.request([`${prefix}/branches/${branch}/protection`], true) : null;
+    const access = { protected: branchInfo.protected, update: ref.refUpdateRule, classic: Boolean(classic), reviews: classic?.required_pull_request_reviews,
+      classicReadable: branchInfo.protected !== true || classic !== undefined, classicChecks: classic?.required_status_checks?.contexts ?? [], rules, readable };
     let load = loadPolicyAt(process.cwd(), pin, `origin/${base}`);
     if (isUnavailable(load)) {
       const remote = this.repository(`object(expression:$path) { ... on Blob { text isTruncated } }`,
@@ -264,7 +256,8 @@ export class GitHub {
   gate(p: Pull) {
     const guarded: GhRunner = args => {
       const r = this.gh(args);
-      this.checkFailure(r, args[0] === 'api' && args[1] === 'graphql' ? 'graphql' : 'core');
+      const bucket = args[0] === 'pr' || (args[0] === 'api' && args[1] === 'graphql') ? 'graphql' : 'core';
+      this.checkFailure(r, bucket);
       return r;
     };
     return runCiGate({ repo: this.repo, pr: String(p.number), expectHead: p.headRefOid, excludes: [],
@@ -300,6 +293,19 @@ export class GitHub {
     { base }, ',$base:String!').mergeQueue;
   }
 }
+
+export function isRateLimitedBody(stdout: string): boolean {
+  let parsed: { data?: unknown; errors?: { type?: string; message?: string }[]; message?: string } | null = null;
+  try { parsed = JSON.parse(stdout); } catch { return false; }
+  if (Array.isArray(parsed?.errors)) {
+    return parsed.errors.some(e => e?.type === 'RATE_LIMITED' || /\brate limit\b/i.test(String(e?.message ?? '')));
+  }
+  return !parsed?.data && typeof parsed?.message === 'string' && /\brate limit\b/i.test(parsed.message);
+}
+export const isRateLimitFailure = (stderr: string, stdout: string) =>
+  /\b(?:HTTP 429|RATE_LIMITED|rate limit)\b/i.test(stderr) || isRateLimitedBody(stdout);
+export const isAuthFailure = (stderr: string) =>
+  /\bHTTP 401\b|\b(?:gh auth login|not logged into|bad credentials|requires authentication)\b/i.test(stderr);
 
 export function graphArgs(query: string, variables: Record<string, unknown>) {
   return ['graphql', '-f', `query=${query}`, ...Object.entries(variables).flatMap(([k, v]) =>

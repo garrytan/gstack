@@ -59,8 +59,9 @@ specific work, preview one of these separately:
 Review the scope, operation ID and digest with the account holder. Only after
 explicit approval repeat the exact command with `--execute --confirm DIGEST`.
 Missing either option or supplying `--dry-run` means preview. The digest binds
-actor, target, base, policy, ordered PR/head pairs, dependencies, evidence and
-actions. It is not a credential. Changed inputs need another preview and grant.
+actor, target, base, policy, ordered PR/head pairs, dependencies, actions and
+the requested items' full evidence and check results (so unrelated comment or
+timestamp churn does not invalidate consent). It is not a credential. Changed inputs need another preview and grant.
 Keep the same target and evidence options throughout. The helper never prompts.
 
 Preparation returns a work list, not a worker pool. Give independent finishers
@@ -71,8 +72,9 @@ repository write access and permission to push the remote notes lease.
 1. **Configured lander.** Read the exact handoff from the base policy. Direct
    uses `gstack-ship-queue land --pr N --pin HEAD`, a verified train uses
    `gstack-ship-queue train land --train NONCE --pr N`, and a single stamp
-   uses `gstack-ship-queue land --pr N`. Use a checkout with current READY and
-   train records. Only the lander owns its lock, checks, journal and write.
+   uses `gstack-ship-queue land --pr N`. Use a checkout whose local `origin/<base>`
+   and `refs/notes/gstack-trains` match `origin` with a pushed READY receipt and
+   current train records. Only the lander owns its lock, checks, journal and write.
    No fallback when the route is blocked.
 2. **Direct GitHub handoff.** With no configured lander, acquire from the
    verified PR checkout. A head match protects one PR; the remote lease
@@ -98,7 +100,11 @@ repository write access and permission to push the remote notes lease.
    sent. Assignments and enqueue normally read back and release automatically.
    Unknown effects retain the marker even after process exit or expiry.
    Do not retry, break the lease or treat an open PR as proof nothing happened.
-   If the provider cannot prove the outcome, stop for maintainer investigation.
+   Deterministic provider refusals with zero side effects release the lease
+   automatically. For a failed, evicted or timed-out pending write whose lease
+   has expired and maintainer verification confirms nothing is in flight, run
+   `drain --reconcile ID --abort --execute --confirm DIGEST` followed by
+   `drain release --op ID --execute --confirm DIGEST` to release it cleanly.
 
 ## Where finished work waited
 

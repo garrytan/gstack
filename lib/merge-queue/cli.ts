@@ -8,24 +8,31 @@ const help = `gstack-merge-queue [inventory|drain|retro] [--repo owner/name] [--
   [--handoff label:name|events:file] [--events file] [--dry-run]
   retro --since date [--until date]
   drain [acquire] [--land N | --enqueue N[,M] | --assign N:login[,M:login] | --prepare N[,M]]
-  drain [renew|arm|release] --op ID | drain --reconcile ID
+  drain [renew|arm|release] --op ID | drain --reconcile ID [--abort]
   drain --depth-two
 Preview only unless drain has --execute --confirm DIGEST after approval. See docs/merge-queue.md.`;
 const string = { type: 'string' } as const, flag = { type: 'boolean' } as const;
-function parse(args: string[]) {
+export function parse(args: string[]) {
   const { values: v, positionals: [cmd = 'inventory', sub, ...rest] } = parseArgs({ args, allowPositionals: true,
     options: { repo: string, base: string, handoff: string, events: string, since: string, until: string,
       json: flag, 'dry-run': flag, execute: flag, confirm: string, land: string, assign: string, prepare: string,
-      enqueue: string, 'depth-two': flag, reconcile: string, op: string } });
+      enqueue: string, 'depth-two': flag, reconcile: string, op: string, abort: flag } });
   const kinds = (['land', 'assign', 'prepare', 'enqueue'] as const).filter(k => v[k] !== undefined);
-  const step = (v.reconcile ? 'reconcile' : sub ?? 'acquire') as Step;
-  const op = v.reconcile ?? v.op;
+  const hasReconcile = v.reconcile !== undefined;
+  const hasOp = v.op !== undefined;
+  const step = (hasReconcile ? 'reconcile' : sub ?? 'acquire') as Step;
+  const op = hasReconcile ? v.reconcile : v.op;
+  const nonEmpty = (s: string | undefined) => s === undefined || s.length > 0;
   requireData(!rest.length && ['inventory', 'drain', 'retro'].includes(cmd) &&
-    (cmd === 'drain' || !(kinds.length || op || sub || v.execute || v.confirm || v['depth-two'])) &&
-    (cmd === 'retro' || !(v.since || v.until)) && (!v.handoff || /^(label|events):.+$/.test(v.handoff)) &&
-    !(v.events && v.handoff?.startsWith('events:')) && !(v.reconcile && (sub || v.op)) &&
+    nonEmpty(v.repo) && nonEmpty(v.base) && nonEmpty(v.events) && nonEmpty(v.since) && nonEmpty(v.until) && nonEmpty(v.confirm) &&
+    (cmd === 'drain' || !(kinds.length || hasOp || hasReconcile || sub !== undefined || v.execute || v.confirm !== undefined || v['depth-two'] || v.abort)) &&
+    (cmd === 'retro' || (v.since === undefined && v.until === undefined)) &&
+    (v.handoff === undefined || /^(label|events):.+$/.test(v.handoff)) &&
+    !(v.events !== undefined && v.handoff?.startsWith('events:')) && !(hasReconcile && (sub !== undefined || hasOp)) &&
+    (!v.abort || (cmd === 'drain' && step === 'reconcile')) &&
     ['acquire', 'renew', 'arm', 'release', 'reconcile'].includes(step) &&
-    (step === 'acquire' ? !op : !!op && /^[a-f0-9]{32}$/.test(op) && !kinds.length) && kinds.length <= 1,
+    (step === 'acquire' ? (!hasOp && !hasReconcile) : typeof op === 'string' && /^[a-f0-9]{32}$/.test(op) && !kinds.length) &&
+    kinds.length <= 1,
   help);
   return { ...v, cmd, step, op, execute: !!v.execute && !!v.confirm && !v['dry-run'],
     requested: kinds.length ? actions(kinds[0], v[kinds[0]]!) : [] };
@@ -83,11 +90,11 @@ export async function main(args: string[], clock = Date.now) {
       throw new Failure('MQ_GH_AUTH', 'Ask a maintainer with write access to preview this request.');
     const saved = v.op ? resume(t, who.actor, v.op, v.confirm, v.execute) : undefined;
     if (saved && (v.step === 'reconcile' || v.step === 'release')) {
-      output.action = reconcile(api, t, saved, v.execute, v.step, clock);
+      output.action = reconcile(api, t, saved, v.execute, v.step, clock, !!v.abort);
     } else if (v.cmd === 'retro') {
       const window = bounds(v.since ?? '', v.until, now);
       api.list(base, true, observed, false, window[0]);
-      output.retro = retro(observed, window, v.handoff, readEvents(), now, p => api.landed(p, t), p => api.checks(p));
+      output.retro = retro(observed, window, v.handoff, readEvents(), Math.max(clock(), window[1]), p => api.landed(p, t), p => api.checks(p));
       const last: Pull[] = [];
       api.list(base, true, last, true, window[0]);
       const byNum = (xs: Pull[]) => [...xs].sort((a, b) => a.number - b.number);
@@ -99,7 +106,7 @@ export async function main(args: string[], clock = Date.now) {
       const requested = saved ? saved.j.actions.map(({ kind, pr, user }) => ({ kind, pr, user })) : v.requested;
       const collect = async (pulls: Pull[], prior: { op: string } | undefined = saved?.j) => {
         api.list(base, false, pulls);
-        const report = await inventory(api, t, pulls, who, readEvents(), v.handoff, now);
+        const report = await inventory(api, t, pulls, who, readEvents(), v.handoff, clock());
         const preview = plan(api, t, who.actor, report.rows, pulls, requested, prior);
         current();
         return { report, preview };

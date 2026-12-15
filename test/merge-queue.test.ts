@@ -7,11 +7,12 @@ import { execFileSync, spawnSync as rawSpawnSync } from 'node:child_process';
 import { DEFAULT_POLICY } from '../lib/ship-policy';
 import { renderReceiptBlock } from '../lib/ship-receipt';
 import { bunIsolationArgs } from '../lib/bun-isolation';
-import { order, requirements, route, type Row } from '../lib/merge-queue/inventory';
-import { Failure, GitHub, slug, type Pull, type Target } from '../lib/merge-queue/provider';
-import { bounds, evidence, retro, type Evidence } from '../lib/merge-queue/retro';
-import { prefixes } from '../lib/merge-queue/writer';
-import type { TrainRecord } from '../crew/lib/ship-queue-train-record';
+import { parse } from '../lib/merge-queue/cli';
+import { evaluateChecks, inventory, order, requirements, route, type Row } from '../lib/merge-queue/inventory';
+import { Failure, GitHub, slug, type Check, type Pull, type Target } from '../lib/merge-queue/provider';
+import { bounds, evidence, handoff, retro, type Evidence } from '../lib/merge-queue/retro';
+import { actions, execute, plan, prefixes } from '../lib/merge-queue/writer';
+import { noteName, NOTES_REF, NOTES_REMOTE_REF, type TrainRecord } from '../crew/lib/ship-queue-train-record';
 import { gitEnv } from './helpers/git-env';
 
 const roots: string[] = [];
@@ -443,10 +444,20 @@ test('declared landers never fall through; train admission requires the next exa
   expect(route(stamp, p).command).toBe('gstack-ship-queue land --pr 8');
   expect(route({ ...stamp, policy: { ...stamp.policy, merge: 'direct' } }, p).command).toBe('gstack-ship-queue land --pr 8 --pin ' + B);
   const t = { ...target, policy: { ...DEFAULT_POLICY, train: {} } } as Target;
-  const train = { nonce: 't1', merged: [], base: { ref: 'main', sha: A }, held: [], state: 'green', slots: [{ pr: '8', head: B }] } as unknown as TrainRecord;
+  const train = { nonce: 't1', merged: [], base: { ref: 'main', sha: A }, held: [], state: 'green', gated: true,
+    verdict: { kind: 'green', landable: 1 }, slots: [{ pr: '8', head: B }] } as unknown as TrainRecord;
   expect(route(t, p, [train]).command).toBe('gstack-ship-queue train land --train t1 --pr 8');
   expect(route(t, { ...p, headRefOid: C }, [train]).command).toBeNull();
   expect(route({ ...t, pin: C }, p, [train]).command).toBeNull();
+  // Plain train without stamped or gated is always refused by train-land (QUEUE_GATE_MISSING)
+  const plainTrain = { nonce: 't2', merged: [], base: { ref: 'main', sha: A }, held: [], state: 'green', slots: [{ pr: '8', head: B }] } as unknown as TrainRecord;
+  expect(route(t, p, [plainTrain]).command).toBeNull();
+  // Terminal unlandable trains must not match even if verdict is populated
+  for (const state of ['stale', 'superseded', 'merged', 'red-on-main', 'free-red'] as const) {
+    expect(route(t, p, [{ ...train, state } as TrainRecord]).command).toBeNull();
+  }
+  // Attributed train with landable prefix > slot index remains landable
+  expect(route(t, p, [{ ...train, state: 'attributed' } as TrainRecord]).command).toBe('gstack-ship-queue train land --train t1 --pr 8');
 });
 test('combined proof binds exact ancestry, requires established rules and all required checks', () => {
   const pulls = [1, 2].map((number, i) => ({ number, headRefOid: String(i).repeat(40), mergeQueueEntry: {
@@ -543,61 +554,19 @@ test('reopened work retains the original start; a merge at the cutoff is still o
   expect(r.openMinutes.median).toBe(59);
   expect(r.reconciled).toBe(true);
 });
-test('timelineItems aliases filteredCount on initial and paginated queries while unfiltered items exist', async () => {
-  const queries: string[] = [];
-  const api = new GitHub('example/app', args => {
-    const q = args.find(a => a.startsWith('query=')) ?? '';
-    queries.push(q);
-    const isFollowUp = q.includes('pullRequest(number:$pr)');
-    const items = Array.from({ length: 12 }, (_, i) => ({ __typename: 'LabeledEvent', id: `t${i}`, createdAt: '2025-04-01T00:00:00Z', label: { name: `l${i}` } }));
-    const hasAlias = q.includes('totalCount: filteredCount');
-    const tl = isFollowUp
-      ? { totalCount: hasAlias ? 2 : 25, pageInfo: { hasNextPage: false, endCursor: null }, nodes: items.slice(10) }
-      : { totalCount: hasAlias ? 12 : 25, pageInfo: { hasNextPage: true, endCursor: '10' }, nodes: items.slice(0, 10) };
-    if (isFollowUp) return { status: 0, stdout: JSON.stringify({ data: { repository: { pullRequest: { timelineItems: tl } } } }), stderr: '' };
-    const empty = { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] };
-    return {
-      status: 0,
-      stdout: JSON.stringify({ data: { repository: { pullRequests: { totalCount: 1, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{
-        number: 1, id: 'p1', headRefOid: A, headRefName: 'work1', headRepository: { nameWithOwner: 'example/app' }, baseRefName: 'main', state: 'OPEN',
-        updatedAt: '2025-04-02T00:00:00Z', mergedAt: null, mergeCommit: null, url: 'https://github.com/example/app/pull/1', createdAt: '2025-04-01T00:00:00Z',
-        author: { login: 'dev1' }, body: '', isDraft: false, isCrossRepository: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: null,
-        viewerCanAssign: true, isInMergeQueue: false, isMergeQueueEnabled: false, autoMergeRequest: null, mergeQueueEntry: null, stackEntry: null,
-        timelineItems: tl, labels: empty, assignees: empty, reviewRequests: empty, latestOpinionatedReviews: empty,
-      }] } } } }),
-      stderr: '',
-    };
-  });
-  const out: Pull[] = [];
-  api.list('main', false, out);
-  expect(out).toHaveLength(1);
-  expect(out[0].timelineItems).toHaveLength(12);
-  expect(queries).toHaveLength(2);
-  expect(queries[0]).toContain('timelineItems(itemTypes:');
-  expect(queries[0]).toContain('totalCount: filteredCount');
-  expect(queries[0]).toContain('labels(first:10) { totalCount pageInfo');
-  expect(queries[1]).toContain('timelineItems(itemTypes:');
-  expect(queries[1]).toContain('totalCount: filteredCount');
-  if (process.platform !== 'win32') {
-    const f = fixture({ timelineMany: true });
-    const res = await f.run('retro --since 2025-01-01 --until 2025-05-01 --handoff label:ready');
-    expect(res.exit).toBe(0);
-    expect(res.data.retro.flow.arrivals).toBe(1);
-    expect(res.data.retro.missingStarts).toEqual([]);
-  }
-});
-
 describe('failing-first reproducers for #5378 Round 2 blockers', () => {
-  test('reproducer 1: cursor-relative filteredCount paginates >10 timelineItems and rejects mid-pagination drift', async () => {
-    const mkApi = (page2FilteredCount: number) => new GitHub('example/app', args => {
+  test('reproducer 1: cursor-relative filteredCount aliases and paginates >10 timelineItems and rejects mid-pagination drift', async () => {
+    const mkApi = (page2FilteredCount: number, queries: string[] = []) => new GitHub('example/app', args => {
       const q = args.find(a => a.startsWith('query=')) ?? '';
+      queries.push(q);
       const isFollowUp = q.includes('pullRequest(number:$pr)');
       const items = Array.from({ length: 12 }, (_, i) => ({
         __typename: 'LabeledEvent', id: `t${i}`, createdAt: '2025-04-01T00:00:00Z', label: { name: `l${i}` },
       }));
+      const hasAlias = q.includes('totalCount: filteredCount');
       const tl = isFollowUp
-        ? { totalCount: page2FilteredCount, pageInfo: { hasNextPage: false, endCursor: null }, nodes: items.slice(10) }
-        : { totalCount: 12, pageInfo: { hasNextPage: true, endCursor: '10' }, nodes: items.slice(0, 10) };
+        ? { totalCount: hasAlias ? page2FilteredCount : 25, pageInfo: { hasNextPage: false, endCursor: null }, nodes: items.slice(10) }
+        : { totalCount: hasAlias ? 12 : 25, pageInfo: { hasNextPage: true, endCursor: '10' }, nodes: items.slice(0, 10) };
       if (isFollowUp) return { status: 0, stdout: JSON.stringify({ data: { repository: { pullRequest: { timelineItems: tl } } } }), stderr: '' };
       const empty = { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] };
       return {
@@ -612,10 +581,16 @@ describe('failing-first reproducers for #5378 Round 2 blockers', () => {
         stderr: '',
       };
     });
+    const queries: string[] = [];
     const out: Pull[] = [];
-    mkApi(2).list('main', false, out);
+    mkApi(2, queries).list('main', false, out);
     expect(out).toHaveLength(1);
     expect(out[0].timelineItems).toHaveLength(12);
+    expect(queries).toHaveLength(2);
+    expect(queries[0]).toContain('timelineItems(itemTypes:');
+    expect(queries[0]).toContain('totalCount: filteredCount');
+    expect(queries[0]).toContain('labels(first:10) { totalCount pageInfo');
+    expect(queries[1]).toContain('totalCount: filteredCount');
     expect(() => mkApi(3).list('main', false, [])).toThrow(Failure);
     if (process.platform !== 'win32') {
       const f = fixture({ timelineMany: true });
@@ -906,5 +881,351 @@ describe('polish hardening and negative-path coverage', () => {
     expect(() => bounds('2025-02-30', '2025-04-15', now)).toThrow(Failure);
     expect(() => bounds('2025-04-01', '2025-04-31', now)).toThrow(Failure);
   });
+});
+
+describe('Pass 1 review fixes and regression coverage', () => {
+  test('prefixes() stops serial-only when base policy is null and treats StatusContext EXPECTED as pending', () => {
+    const pulls = [1, 2].map((number, i) => ({ number, headRefOid: String(i).repeat(40), mergeQueueEntry: {
+      id: 'e' + number, state: 'MERGEABLE', position: number, baseCommit: { oid: i ? B : A },
+      headCommit: { oid: i ? C : B, tree: { oid: C }, parents: { totalCount: 2, nodes: [{ oid: i ? B : A }, { oid: String(i).repeat(40) }] } },
+    } })) as Pull[];
+    const nodes = pulls.map(p => ({ ...p.mergeQueueEntry, pullRequest: { number: p.number } }));
+    const mkApi = (checks: Check[]) => ({
+      queue: () => ({ configuration: { mergingStrategy: 'ALLGREEN', maximumEntriesToBuild: 2 }, entries: { nodes } }),
+      checks: () => checks,
+    }) as unknown as GitHub;
+
+    const okChecks: Check[] = [{ id: '1', name: 'ci', isRequired: true, status: 'COMPLETED', conclusion: 'SUCCESS', link: '' }];
+    expect(prefixes(mkApi(okChecks), { ...target, policy: null } as unknown as Target, pulls)).toEqual({
+      proof: [], stop: expect.stringContaining('base policy'),
+    });
+
+    const expectedStatus: Check[] = [{ id: 's1', name: 'deploy', isRequired: true, state: 'EXPECTED', link: '' }];
+    const pExp = prefixes(mkApi(expectedStatus), target, pulls);
+    expect(pExp.proof).toHaveLength(2);
+    expect(pExp.proof[0].status).toBe('pending');
+    expect(pExp.proof[1].status).toBe('pending');
+  });
+
+  test('evaluateChecks() enforces SUCCESS on policy required_checks, matrix prefixes for train, and maps EXPECTED to pending', () => {
+    const tPolicy = {
+      ...target,
+      policy: {
+        ...DEFAULT_POLICY,
+        changelog_fragments: { dir: 'changes', required_checks: ['plain-title'] },
+        train: { land: { required_checks: ['free-tests'] } },
+      },
+    } as unknown as Target;
+    const req = requirements(tPolicy);
+    // SKIPPED fails policy required_checks
+    const evSkip = evaluateChecks(req, [
+      { id: '1', name: 'plain-title', isRequired: true, status: 'COMPLETED', conclusion: 'SKIPPED', link: '' },
+      { id: '2', name: 'free-tests (ubuntu)', isRequired: true, status: 'COMPLETED', conclusion: 'SUCCESS', link: '' },
+    ]);
+    expect(evSkip.failed?.name).toBe('plain-title');
+    // Matrix prefix passes when every matching CheckRun is SUCCESS, fails if any shard is NEUTRAL/SKIPPED
+    const evOk = evaluateChecks(req, [
+      { id: '1', name: 'plain-title', isRequired: true, status: 'COMPLETED', conclusion: 'SUCCESS', link: '' },
+      { id: '2', name: 'free-tests (ubuntu)', isRequired: true, status: 'COMPLETED', conclusion: 'SUCCESS', link: '' },
+      { id: '3', name: 'free-tests (macos)', isRequired: true, status: 'COMPLETED', conclusion: 'SUCCESS', link: '' },
+      { id: '4', name: 'commit-status', isRequired: false, state: 'EXPECTED', link: '' },
+    ]);
+    expect(evOk.missing).toEqual([]);
+    expect(evOk.failed).toBeUndefined();
+    expect(evOk.pending?.name).toBe('commit-status');
+  });
+
+  test('order() keeps PRs with unlanded external dependencies in unsorted; delays() uses integer ms; retro() rejects self-reverts', () => {
+    const rows = [
+      { pr: 1, state: 'dependency', reasons: ['dependency'], depends: [99] },
+      { pr: 2, state: 'dependency', reasons: ['dependency'], depends: [1] },
+      { pr: 3, state: 'eligible', reasons: [], depends: [] },
+    ] as Row[];
+    const ord = order(rows, []);
+    expect(ord.groups).toEqual([[3]]);
+    expect(ord.unsorted).toEqual([1, 2]);
+
+    const p = {
+      number: 1, createdAt: '2025-01-01T00:00:00Z', mergedAt: '2025-01-01T00:02:00Z',
+      mergeCommit: { oid: A }, state: 'MERGED', url: 'https://github.com/example/app/pull/1', timelineItems: [],
+    } as unknown as Pull;
+    const r = retro([p], [Date.parse('2025-01-01T00:00:00Z'), Date.parse('2025-01-01T00:03:00Z')], 'events:x', [
+      { pr: 1, id: 'h', repo: 'example/app', base: 'main', sha: A, at: '2025-01-01T00:00:00Z', kind: 'handoff' },
+      { pr: 1, id: 'd1', repo: 'example/app', base: 'main', sha: A, at: '2025-01-01T00:00:00Z', end: '2025-01-01T00:00:01Z', kind: 'review' },
+      { pr: 1, id: 'd2', repo: 'example/app', base: 'main', sha: A, at: '2025-01-01T00:00:01Z', end: '2025-01-01T00:00:32Z', kind: 'test' },
+      { pr: 1, id: 'rv', repo: 'example/app', base: 'main', sha: A, at: '2025-01-01T00:02:00Z', kind: 'revert', revertPR: 1 },
+    ], Date.parse('2025-01-01T00:03:00Z'), () => true);
+    expect(r.nonAdditive).toBe(false);
+    expect(r.verifiedReverts).toBeNull();
+
+    const dir = mkdtempSync(join(tmpdir(), 'mq-selfrev-'));
+    roots.push(dir);
+    const revFile = join(dir, 'self.json');
+    writeFileSync(revFile, JSON.stringify([
+      { repo: 'example/app', base: 'main', pr: 1, id: 'rv1', sha: A, at: '2025-01-01T00:02:00Z', kind: 'revert', revertPR: 1 },
+    ]));
+    expect(() => evidence(revFile, target)).toThrow(Failure);
+    expect(() => evidence('', target)).toThrow(Failure);
+  });
+
+  test('handoff() tolerates bounded clock skew on GitHub labels and rejects wild future timestamps', () => {
+    const now = Date.parse('2025-01-01T00:00:04Z');
+    const pSkew = {
+      number: 1, createdAt: '2025-01-01T00:00:00Z',
+      timelineItems: [{ __typename: 'LabeledEvent', id: 'l1', createdAt: '2025-01-01T00:00:05Z', label: { name: 'ready' } }],
+    } as unknown as Pull;
+    expect(handoff(pSkew, 'label:ready', [], now)).toBe(Date.parse('2025-01-01T00:00:05Z'));
+    const pWild = {
+      number: 1, createdAt: '2025-01-01T00:00:00Z',
+      timelineItems: [{ __typename: 'LabeledEvent', id: 'l1', createdAt: '2025-01-01T00:10:00Z', label: { name: 'ready' } }],
+    } as unknown as Pull;
+    expect(() => handoff(pWild, 'label:ready', [], now)).toThrow(Failure);
+  });
+
+  test('actions() and parse() reject invalid combinations, duplicates, limits, bad logins and empty flag values', () => {
+    for (const [k, v] of [
+      ['land', '1,2'], ['enqueue', '1,2,3'], ['assign', '1:a,1:b'], ['assign', '1:bad_user'],
+      ['prepare', '1,2,3,4,5,6,7,8,9,10,11'], ['land', '0'], ['land', 'abc'],
+    ] as const) {
+      expect(() => actions(k, v)).toThrow(Failure);
+    }
+    const validOp = 'a'.repeat(32);
+    for (const argv of [
+      ['drain', '--reconcile', ''],
+      ['drain', 'renew', '--op', ''],
+      ['inventory', '--events', ''],
+      ['inventory', '--handoff', ''],
+      ['inventory', '--repo', ''],
+      ['inventory', '--base', ''],
+      ['drain', '--reconcile', 'not-hex'],
+      ['drain', '--reconcile', validOp, '--op', validOp],
+      ['drain', 'renew', '--op', validOp, '--land', '1'],
+      ['inventory', '--events', 'a.json', '--handoff', 'events:b.json'],
+      ['drain', 'renew', '--op', validOp, '--abort'],
+      ['inventory', '--abort'],
+    ]) {
+      expect(() => parse(argv)).toThrow(Failure);
+    }
+    expect(parse(['drain', '--reconcile', validOp, '--abort'])).toMatchObject({ cmd: 'drain', step: 'reconcile', op: validOp, abort: true });
+  });
+
+  test('delegated execute() returns { op, handoff } without touching refs/notes', async () => {
+    const directTarget = {
+      ...target,
+      policy: { ...DEFAULT_POLICY, merge: 'direct', changelog_fragments: { dir: 'changes' } },
+    } as unknown as Target;
+    const p = { number: 7, id: 'p7', headRefOid: A, baseRefName: 'main', isMergeQueueEnabled: false, viewerCanAssign: true, assignees: [] } as unknown as Pull;
+    const row: Row = {
+      pr: 7, head: A, url: 'https://github.com/example/app/pull/7', owner: 'dev1', handoff: null, depends: [],
+      state: 'eligible', reasons: [], next: 'Confirm the named route', advisory: [], unblocks: 0,
+      route: 'direct', command: `gstack-ship-queue land --pr 7 --pin ${A}`, checks: [], decision: 'APPROVED', mergeStatus: 'CLEAN', evidence: 'ev',
+    };
+    const fakeApi = {} as GitHub;
+    const prev = plan(fakeApi, directTarget, 'keeper', [row], [p], [{ kind: 'land', pr: 7 }]);
+    expect(prev.delegated).toBe(true);
+    expect(prev.lease).toBe('');
+    const out = await execute(fakeApi, directTarget, prev, prev.confirm, 'acquire', undefined, async () => prev);
+    expect(out).toEqual({ op: prev.op, handoff: `gstack-ship-queue land --pr 7 --pin ${A}` });
+  });
+
+  test('inventory() resolves --events depends (matching, stale, landed/unlanded external) and stackEntry parent', async () => {
+    const mkPull = (n: number, extras: Partial<Pull> = {}): Pull => ({
+      number: n, id: `p${n}`, headRefOid: A, headRefName: `b${n}`, headRepository: { nameWithOwner: 'example/app' },
+      baseRefName: 'main', state: 'OPEN', updatedAt: '2025-04-02T00:00:00Z', mergedAt: null, mergeCommit: null,
+      url: `https://github.com/example/app/pull/${n}`, createdAt: '2025-04-01T00:00:00Z', author: { login: 'dev' },
+      body: '', isDraft: false, isCrossRepository: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
+      reviewDecision: 'APPROVED', viewerCanAssign: true, isInMergeQueue: false, isMergeQueueEnabled: false,
+      autoMergeRequest: null, mergeQueueEntry: null, stackEntry: null,
+      timelineItems: [], labels: [], assignees: [], reviewRequests: [], latestOpinionatedReviews: [],
+      ...extras,
+    });
+    const pulls = [
+      mkPull(1, { stackEntry: { position: 1, stack: { id: 's1' } } }),
+      mkPull(2, { stackEntry: { position: 2, stack: { id: 's1' } } }),
+      mkPull(3),
+    ];
+    const fakeApi = {
+      checks: () => [{ id: 'c1', name: 'ci', isRequired: true, status: 'COMPLETED', conclusion: 'SUCCESS', link: '' }],
+      gate: async () => ({ verdict: 'PASS' }),
+      lookup: (n: number) => mkPull(n, { state: n === 80 ? 'MERGED' : 'OPEN', mergedAt: n === 80 ? '2025-04-01T00:00:00Z' : null, mergeCommit: n === 80 ? { oid: B } : null }),
+      landed: (p: Pull) => p.number === 80,
+      list: (_b: string, _h: boolean, out: Pull[]) => { out.push(...pulls); },
+    } as unknown as GitHub;
+    const ev: Evidence[] = [
+      { repo: 'example/app', base: 'main', pr: 3, id: 'd-landed', sha: A, at: '2025-04-01T00:00:00Z', kind: 'depends', predecessor: 80 },
+      { repo: 'example/app', base: 'main', pr: 3, id: 'd-open', sha: A, at: '2025-04-01T00:00:00Z', kind: 'depends', predecessor: 81 },
+      { repo: 'example/app', base: 'main', pr: 1, id: 'd-stale', sha: B, at: '2025-04-01T00:00:00Z', kind: 'depends', predecessor: 80 },
+    ];
+    const res = await inventory(fakeApi, target, pulls, { actor: 'keeper', permission: 'WRITE', defaultBase: 'main' }, ev, undefined, Date.parse('2025-04-03T00:00:00Z'));
+    expect(res.rows.find(r => r.pr === 1)?.reasons).toContain('stale_dependency');
+    expect(res.rows.find(r => r.pr === 2)?.depends).toEqual([1]);
+    expect(res.rows.find(r => r.pr === 3)?.depends).toEqual([81]);
+    expect(res.unsorted).toEqual([3]);
+  });
+
+  test.skipIf(process.platform === 'win32')('send() halts multi-assign on deterministic GraphQL rejection or 429 and releases lease cleanly', async () => {
+    const f = fixture({ n: 2, draft: true, rejectMutation: true });
+    const prev = (await f.run('drain --assign 1:alice,2:bob')).data.preview;
+    const res = await f.run('drain --assign 1:alice,2:bob --execute --confirm ' + prev.confirm);
+    expect(res.exit).toBe(3);
+    expect(res.data.code).toBe('MQ_INCOMPLETE');
+    expect(res.data.effects).toBe('none');
+    expect(res.data.detail).toContain('Expected head mismatch');
+    expect(f.read('writes')).toBe('p1\n');
+    const lock = JSON.parse(f.git('--git-dir=origin', 'show', 'refs/notes/gstack-land:lock.json'));
+    expect(lock.released).toBe(true);
+
+    const f429 = fixture({ n: 2, draft: true, rateLimitMutation: true });
+    const p429 = (await f429.run('drain --assign 1:alice,2:bob')).data.preview;
+    const r429 = await f429.run('drain --assign 1:alice,2:bob --execute --confirm ' + p429.confirm);
+    expect(r429.exit).toBe(3);
+    expect(r429.data.code).toBe('MQ_RATE_LIMIT');
+    expect(f429.read('writes')).toBe('p1\n');
+    const lock429 = JSON.parse(f429.git('--git-dir=origin', 'show', 'refs/notes/gstack-land:lock.json'));
+    expect(lock429.released).toBe(true);
+  }, 45000);
+
+  test.skipIf(process.platform === 'win32')('unknown write stops multi-assign, writes expires_at, refuses early --abort, and releases after expiry via --abort', async () => {
+    const f = fixture({ n: 2, draft: true, timeout: true, unknownWrite: true });
+    const prev = (await f.run('drain --assign 1:alice,2:bob')).data.preview;
+    const grant = ' --execute --confirm ' + prev.confirm;
+    const unk = await f.run('drain --assign 1:alice,2:bob' + grant);
+    expect(unk.exit).toBe(5);
+    expect(unk.data.detail).toContain('timed out');
+    expect(unk.data.expiresAt).toBeTruthy();
+    expect(f.read('writes')).toBe('p1\n');
+    const heldLock = JSON.parse(f.git('--git-dir=origin', 'show', 'refs/notes/gstack-land:lock.json'));
+    expect(heldLock.expires_at).toBeTruthy();
+    // Premature --abort before expiry is refused (exit 5)
+    expect((await f.run('drain --reconcile ' + prev.op + ' --abort' + grant)).exit).toBe(5);
+    // After expiry (later=true), preview then execute --abort settles pending lock and release frees it
+    const abPrev = await f.run('drain --reconcile ' + prev.op + ' --abort', 'one', true, true);
+    expect(abPrev.exit).toBe(0);
+    expect(abPrev.data.action.outcomes).toEqual(['aborted', 'not sent']);
+    const abExec = await f.run('drain --reconcile ' + prev.op + ' --abort' + grant, 'one', true, true);
+    expect(abExec.exit).toBe(0);
+    expect((await f.run('drain release --op ' + prev.op + grant, 'one', true, true)).exit).toBe(0);
+    const finalLock = JSON.parse(f.git('--git-dir=origin', 'show', 'refs/notes/gstack-land:lock.json'));
+    expect(finalLock.released).toBe(true);
+  }, 45000);
+
+  test.skipIf(process.platform === 'win32')('classic branch protection merge queue works across inventory and drain --enqueue; unprotected fails closed', async () => {
+    const f = fixture({ classicQueue: true });
+    const inv = await f.run();
+    expect(inv.exit).toBe(0);
+    expect(inv.data.landNow).toEqual([1]);
+    expect(inv.data.rows[0].route).toBe('enqueue');
+    const prev = (await f.run('drain --enqueue 1')).data.preview;
+    expect(prev.scope.blockers).toEqual([]);
+    const exec = await f.run('drain --enqueue 1 --execute --confirm ' + prev.confirm);
+    expect(exec.exit).toBe(0);
+    expect(exec.data.action.outcomes).toEqual(['queued']);
+
+    const fBad = fixture({ unprotectedQueue: true });
+    const badInv = await fBad.run();
+    expect(badInv.exit).toBe(0);
+    expect(badInv.data.landNow).toEqual([]);
+    expect(badInv.data.rows[0].reasons).toContain('queue_mismatch');
+  }, 45000);
+
+  test.skipIf(process.platform === 'win32')('classicOnlyAdmin reads /protection with null refUpdateRule; api.gate() queries graphql reset; StatusContext EXPECTED is pending', async () => {
+    const f = fixture({ classicOnlyAdmin: true, noUpdateRule: true, review: true, statusExpected: true });
+    const inv = await f.run();
+    expect(inv.exit).toBe(0);
+    expect(inv.data.rows[0].reasons).not.toContain('rules_unknown');
+    expect(inv.data.rows[0].reasons).toContain('checks_missing');
+    expect(inv.data.rows[0].reasons).toContain('pending');
+    expect(inv.data.rows[0].reasons).not.toContain('failed');
+
+    const fRl = fixture({ gateRateLimit: true });
+    const rl = await fRl.run();
+    expect(rl.exit).toBe(3);
+    expect(rl.data.code).toBe('MQ_RATE_LIMIT');
+    expect(rl.data.reset).toBe(new Date(1893459600 * 1000).toISOString());
+  }, 30000);
+
+  test.skipIf(process.platform === 'win32')('unrelated PR updatedAt/check churn keeps confirm digest valid; base move between --enqueue 1,2 reads back PR 1 cleanly', async () => {
+    const f = fixture({ n: 2, noRequiredChecks: true });
+    const prev = (await f.run('drain acquire --land 1')).data.preview;
+    const grant = ' --execute --confirm ' + prev.confirm;
+    expect((await f.run('drain acquire --land 1' + grant)).exit).toBe(0);
+    f.update({ n: 2, noRequiredChecks: true, otherPrChurn: true });
+    expect((await f.run('drain renew --op ' + prev.op + grant)).exit).toBe(0);
+
+    const fMove = fixture({ queue: true, n: 2, baseMoveAfterFirst: true });
+    const pMove = (await fMove.run('drain --enqueue 1,2')).data.preview;
+    const rMove = await fMove.run('drain --enqueue 1,2 --execute --confirm ' + pMove.confirm);
+    expect(rMove.exit).toBe(0);
+    expect(rMove.data.action.outcomes).toEqual(['queued', 'not sent']);
+    expect(fMove.read('writes')).toBe('p1\n');
+    const lock = JSON.parse(fMove.git('--git-dir=origin', 'show', 'refs/notes/gstack-land:lock.json'));
+    expect(lock.released).toBe(true);
+  }, 45000);
+
+  test.skipIf(process.platform === 'win32')('configured lander verifies remote refs/notes/gstack-trains freshness and locally-fetched bindShippedReceipt', async () => {
+    const f = fixture({ n: 1, noRequiredChecks: true, forceGatePass: true });
+    f.git('-C', 'one', 'checkout', '-q', '-b', 'policy');
+    mkdirSync(join(f.root, 'one', '.gstack'), { recursive: true });
+    writeFileSync(join(f.root, 'one', '.gstack', 'ship-policy.json'), JSON.stringify({
+      merge: 'direct', min_gstack_version: '1.109.1.0', queue_mode: 'stamp-at-merge', changelog_fragments: { dir: 'changes' },
+    }));
+    f.git('-C', 'one', 'add', '.gstack/ship-policy.json');
+    f.git('-C', 'one', 'commit', '-qm', 'base policy');
+    const pin = f.git('-C', 'one', 'rev-parse', 'HEAD');
+    f.git('-C', 'one', 'update-ref', 'refs/remotes/origin/main', pin);
+    // Create a local PR commit on top of base pin so bindShippedReceipt runs on a real fetched commit
+    f.git('-C', 'one', 'checkout', '-q', '-b', 'pr1');
+    writeFileSync(join(f.root, 'one', 'README.md'), 'hello\n');
+    f.git('-C', 'one', 'add', 'README.md');
+    f.git('-C', 'one', 'commit', '-qm', 'pr1 change');
+    const prHead = f.git('-C', 'one', 'rev-parse', 'HEAD');
+    const badBody = renderReceiptBlock({
+      schema_version: 1, pr: 1, head: prHead, base: 'main',
+      review_depth: { depth: 'light', class: 'code', runtime_lines: 10, rules: 'r', base: pin, registry: pin, gate_scan: { tagged: 0, head: prHead }, reasons: [] },
+    });
+    const repoKey = createHash('sha256').update('https://github.com/example/app').digest('hex').slice(0, 16);
+    const readyDir = join(f.root, 'local', 'ship-queue', 'ready', repoKey);
+    mkdirSync(readyDir, { recursive: true });
+    const readyRec = { schema: 1, kind: 'ready' as const, repo_key: repoKey, pr: '1', head: prHead, base_sha: pin,
+      receipt: { pr: '1', head: prHead }, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' };
+    writeFileSync(join(readyDir, `1-${prHead}.json`), JSON.stringify(readyRec));
+    f.update({ pin, n: 1, noRequiredChecks: true, forceGatePass: true, heads: { 1: prHead }, bodies: { 1: badBody } });
+    // Unpushed READY note -> ready_stale (and light receipt on non-doc / missing depth fails bindShippedReceipt)
+    const unpushed = await f.run();
+    expect(unpushed.exit).toBe(0);
+    expect(unpushed.data.rows[0].reasons).toContain('ready_stale');
+    // Push READY note to origin refs/notes/gstack-trains, but leave local checkout unsynced -> still ready_stale
+    const blob = execFileSync(REAL_GIT, ['-C', 'two', 'hash-object', '-w', '--stdin'], {
+      cwd: f.root, input: noteName(readyRec as any), encoding: 'utf8', env: gitEnv(), timeout: 10_000,
+    }).trim();
+    execFileSync(REAL_GIT, ['-C', 'two', 'notes', `--ref=${NOTES_REF}`, 'add', '-f', '-m', JSON.stringify(readyRec), blob], {
+      cwd: f.root, encoding: 'utf8', env: gitEnv(), timeout: 10_000,
+    });
+    f.git('-C', 'two', 'push', '-q', 'origin', `${NOTES_REF}:${NOTES_REF}`);
+    const staleNotes = await f.run();
+    expect(staleNotes.exit).toBe(0);
+    expect(staleNotes.data.rows[0].reasons).toContain('ready_stale');
+    // Sync notes locally into clone one -> ready_stale clears!
+    f.git('-C', 'one', 'fetch', '-q', 'origin', `+${NOTES_REF}:${NOTES_REMOTE_REF}`);
+    const synced = await f.run();
+    expect(synced.exit).toBe(0);
+    expect(synced.data.rows[0].reasons).not.toContain('ready_stale');
+    // Remote freeze note in synced refs/notes/gstack-trains holds PR even without local freeze JSON file
+    const freezeRec = { schema: 1, kind: 'freeze' as const, repo_key: repoKey, train: 't1', merged: [], unmerged: [],
+      main: { sha: pin, tree: pin }, reason: 'remote freeze', backstop: null, repair: null,
+      created_at: '2026-01-01T00:00:00Z', cleared_at: null, cleared_by: null, updated_at: '2026-01-01T00:00:00Z' };
+    const fBlob = execFileSync(REAL_GIT, ['-C', 'two', 'hash-object', '-w', '--stdin'], {
+      cwd: f.root, input: noteName(freezeRec as any), encoding: 'utf8', env: gitEnv(), timeout: 10_000,
+    }).trim();
+    execFileSync(REAL_GIT, ['-C', 'two', 'notes', `--ref=${NOTES_REF}`, 'add', '-f', '-m', JSON.stringify(freezeRec), fBlob], {
+      cwd: f.root, encoding: 'utf8', env: gitEnv(), timeout: 10_000,
+    });
+    f.git('-C', 'two', 'push', '-q', 'origin', `${NOTES_REF}:${NOTES_REF}`);
+    f.git('-C', 'one', 'fetch', '-q', 'origin', `+${NOTES_REF}:${NOTES_REMOTE_REF}`);
+    const frozenRemote = await f.run();
+    expect(frozenRemote.exit).toBe(0);
+    expect(frozenRemote.data.rows[0].state).toBe('hold');
+    expect(frozenRemote.data.rows[0].reasons).toContain('hold');
+  }, 45000);
 });
 

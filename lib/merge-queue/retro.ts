@@ -28,7 +28,8 @@ export function bounds(since: string, until: string | undefined, now: number): S
 }
 const positive = (n: unknown) => Number.isSafeInteger(n) && Number(n) > 0;
 export function evidence(file: string | undefined, target: Target) {
-  if (!file) return [];
+  if (file === undefined) return [];
+  requireData(file.length > 0, 'Use a regular event file up to 8 MiB.');
   const info = statSync(file);
   requireData(info.isFile() && info.size <= 8_388_608, 'Use a regular event file up to 8 MiB.');
   const input: Evidence[] = JSON.parse(readFileSync(file, 'utf8'));
@@ -41,7 +42,7 @@ export function evidence(file: string | undefined, target: Target) {
     'Check event target, ID, kind, PR, SHA and timestamp.');
     if (categories.includes(e.kind as Category)) requireData(instant(e.end) > instant(e.at));
     if (e.kind === 'depends') requireData(positive(e.predecessor));
-    if (e.kind === 'revert') requireData(positive(e.revertPR));
+    if (e.kind === 'revert') requireData(positive(e.revertPR) && e.revertPR !== e.pr);
     if (e.kind === 'discard') requireData(typeof e.run === 'string' && e.run.length && positive(e.attempt) &&
       [e.minutes, e.billedUSD].every(n => n === undefined || (Number.isFinite(n) && n >= 0)));
     const key = `${e.pr}:${e.id}`;
@@ -50,12 +51,15 @@ export function evidence(file: string | undefined, target: Target) {
   }
   return [...unique.values()];
 }
+const CLOCK_SKEW_MS = 60_000;
 export function handoff(p: Pull, source: string | undefined, events: Evidence[], now: number) {
   if (!source) return null;
-  const times = source.startsWith('label:') ? p.timelineItems?.filter(e =>
+  const isLabel = source.startsWith('label:');
+  const times = isLabel ? p.timelineItems?.filter(e =>
     e.__typename === 'LabeledEvent' && e.label?.name === source.slice(6)).map(e => instant(e.createdAt)) :
     events.filter(e => e.pr === p.number && e.kind === 'handoff').map(e => instant(e.at));
-  requireData(times?.every(t => t >= instant(p.createdAt) && t <= now), 'Invalid handoff time.');
+  const upper = isLabel ? now + CLOCK_SKEW_MS : now;
+  requireData(times?.every(t => Number.isFinite(t) && t >= instant(p.createdAt) && t <= upper), 'Invalid handoff time.');
   return times.length ? Math.min(...times) : null;
 }
 function stats(samples: number[]) {
@@ -63,13 +67,13 @@ function stats(samples: number[]) {
   return { n, median: n ? (s[Math.floor((n - 1) / 2)] + s[Math.floor(n / 2)]) / 2 : null,
     p90: n ? s[Math.ceil(n * .9) - 1] : null };
 }
-function union(spans: Span[]) {
+function unionMs(spans: Span[]) {
   let right = -Infinity, total = 0;
-  for (const [a, b] of spans.sort(([a], [b]) => a - b)) {
+  for (const [a, b] of [...spans].sort(([a], [b]) => a - b)) {
     total += Math.max(0, b - Math.max(a, right));
     right = Math.max(right, b);
   }
-  return total / 60000;
+  return total;
 }
 type Delay = Pick<Evidence, 'kind' | 'at' | 'end' | 'available' | 'eligible' | 'active'>;
 function measuredDelays(p: Pull, checks: Check[]) {
@@ -90,7 +94,7 @@ function measuredDelays(p: Pull, checks: Check[]) {
 }
 function delays(events: Delay[], periods: Span[]) {
   const all: Span[] = [];
-  const values = categories.map(kind => {
+  const ms = categories.map(kind => {
     const spans: Span[] = [];
     for (const e of events) {
       if (e.kind !== kind || (kind === 'idle' && !(e.available === true && e.eligible === true && e.active === false))) continue;
@@ -100,9 +104,12 @@ function delays(events: Delay[], periods: Span[]) {
       }
     }
     all.push(...spans);
-    return spans.length ? union(spans) : null;
+    return spans.length ? unionMs(spans) : null;
   });
-  return { values, overlap: union(all) < values.reduce<number>((a, b) => a + (b ?? 0), 0) };
+  return {
+    values: ms.map(v => v === null ? null : v / 60000),
+    overlap: unionMs(all) < ms.reduce<number>((a, b) => a + (b ?? 0), 0),
+  };
 }
 export function retro(pulls: Pull[], range: Span, source: string | undefined, events: Evidence[],
   now: number, verified: (p: Pull) => boolean, checks: (p: Pull) => Check[] = () => []) {
@@ -179,7 +186,7 @@ export function retro(pulls: Pull[], range: Span, source: string | undefined, ev
         requireData(!old || (old.minutes === e.minutes && old.billedUSD === e.billedUSD && old.sha === e.sha));
         attempts.set(key, e);
       }
-      if (e.kind === 'revert' && at >= merged && e.sha === p.mergeCommit?.oid) {
+      if (e.kind === 'revert' && e.revertPR !== p.number && at >= merged && e.sha === p.mergeCommit?.oid) {
         const undo = pulls.find(x => x.number === e.revertPR);
         if (undo && undo.mergedAt && instant(undo.mergedAt) >= merged && instant(undo.mergedAt) < end && verified(undo)) reverted.add(p.number);
       }

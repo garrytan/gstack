@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { LAND_LOCK_REF, readLock, writeLock, type LandLock } from '../../crew/lib/ship-queue-land-lock';
-import { configured, requirements, type Row } from './inventory';
-import { digest, Failure, git, GitHub, graphArgs, requireData, sha, slug, type Pull, type Target } from './provider';
+import { configured, evaluateChecks, requirements, type Row } from './inventory';
+import { digest, Failure, git, GitHub, graphArgs, isAuthFailure, isRateLimitFailure, requireData, sha, slug, type Pull, type Target } from './provider';
 
 type Action = { kind: 'land' | 'enqueue' | 'assign' | 'prepare'; pr: number; user?: string; userId?: string };
 export type Step = 'acquire' | 'renew' | 'arm' | 'release' | 'reconcile';
@@ -40,9 +40,12 @@ export function plan(api: GitHub, t: Target, actor: string, rows: Row[], pulls: 
   const kind = requested[0]?.kind;
   const assignableCache = new Map<string, string | null>();
   let queue;
+  const req = requirements(t);
   if (kind === 'enqueue') {
     queue = api.queue(t.base);
-    if (!requirements(t).queue || !queue?.id || queue.entries?.totalCount !== 0 ||
+    const queueEnforced = req.established && Boolean(queue?.id) &&
+      (req.queue || (t.access.protected === true && requested.every(a => pulls.find(p => p.number === a.pr)?.isMergeQueueEnabled)));
+    if (!queueEnforced || queue.entries?.totalCount !== 0 ||
       (requested.length > 1 && (queue.configuration?.mergingStrategy !== 'ALLGREEN' ||
         !(queue.configuration.maximumEntriesToBuild >= 2)))) blockers.push('Need an empty, enforced provider queue; depth two also needs ALLGREEN and two build slots.');
   }
@@ -78,9 +81,23 @@ export function plan(api: GitHub, t: Target, actor: string, rows: Row[], pulls: 
     kind === 'prepare' ? 'independent work list only; no delegation backend' :
     `remote lease and journal; ${kind === 'assign' ? 'add named assignees only' : kind === 'enqueue' ?
       'enqueue in order; CI and later merge possible' : 'one /land-and-deploy handoff; release after merge, before deploy'}`;
+  const bound = new Set<number>();
+  if (requested.length) {
+    const work = requested.map(a => a.pr);
+    for (const n of work) {
+      if (bound.has(n)) continue;
+      bound.add(n);
+      for (const dep of rows.find(r => r.pr === n)?.depends ?? []) work.push(dep);
+    }
+  }
+  const stableChecks = (xs: Row['checks']) => xs.map(({ id, name, isRequired, status, conclusion, state }) =>
+    ({ id, name, isRequired, status, conclusion, state }));
+  const ordered = rows.map(r => (!requested.length || bound.has(r.pr))
+    ? { pr: r.pr, head: r.head, depends: r.depends, route: r.route, command: r.command,
+        reasons: r.reasons, evidence: r.evidence, checks: stableChecks(r.checks) }
+    : { pr: r.pr, head: r.head, depends: r.depends });
   const scope = { actor, host: 'github.com', repo: t.repo, base: t.base, pin: t.pin, policyDigest: t.policyDigest,
-    ordered: rows.map(r => ({ pr: r.pr, head: r.head, depends: r.depends, route: r.route, command: r.command,
-      reasons: r.reasons, evidence: r.evidence, checks: r.checks })), requested, entries, effects, queue, blockers };
+    ordered, requested, entries, effects, queue, blockers };
   const op = prior?.op ?? digest([scope, lease]).slice(0, 32);
   return { scope, op, confirm: digest([scope, op]), lease, delegated };
 }
@@ -90,7 +107,7 @@ export function prefixes(api: GitHub, t: Target, pulls: Pull[]) {
   const proof: { pr: number; group: string; tree: string; status: string; fingerprint: string }[] = [];
   const heads: string[] = [];
   let base = t.pin;
-  if (!req.established) return { proof, stop: 'Serial only: target branch rules are not established.' };
+  if (!req.established || !t.policy) return { proof, stop: 'Serial only: target branch rules or base policy are not established.' };
   const nodes = queue?.entries?.nodes;
   if (!Array.isArray(nodes) || queue?.configuration?.mergingStrategy !== 'ALLGREEN' || !(queue.configuration.maximumEntriesToBuild >= 2))
     return { proof, stop: 'Serial only: ordered, independently gated groups unavailable.' };
@@ -102,11 +119,10 @@ export function prefixes(api: GitHub, t: Target, pulls: Pull[]) {
     const { parents, oid: group } = entry.headCommit, tree = entry.headCommit.tree.oid;
     if (parents?.totalCount !== 2 || parents.nodes[0]?.oid !== base || parents.nodes[1]?.oid !== p.headRefOid) break;
     const checks = api.checks(p, group);
-    if (!checks.some(c => c.isRequired) || req.required.some(name => !checks.some(c => c.name === name)) ||
-      checks.some(c => c.state ? !['SUCCESS', 'PENDING'].includes(c.state) :
-      c.status === 'COMPLETED' && !['SUCCESS', 'SKIPPED', 'NEUTRAL'].includes(c.conclusion ?? ''))) break;
+    const ev = evaluateChecks(req, checks);
+    if (!checks.some(c => c.isRequired) || ev.missing.length || ev.failed) break;
     heads.push(p.headRefOid);
-    const status = checks.every(c => c.state === 'SUCCESS' || c.status === 'COMPLETED') && proof.every(p => p.status === 'observed') ? 'observed' : 'pending';
+    const status = !ev.pending && proof.every(p => p.status === 'observed') ? 'observed' : 'pending';
     proof.push({ pr: p.number, group, tree, status,
       fingerprint: digest([t.repo, t.base, t.pin, t.policyDigest, heads, base, group, tree, checks, proof.map(p => p.fingerprint)]) });
     base = group;
@@ -114,8 +130,14 @@ export function prefixes(api: GitHub, t: Target, pulls: Pull[]) {
   return { proof, stop: proof.length === 2 ? null : 'Discard unverified suffix; no reusable check credit.' };
 }
 type Preview = ReturnType<typeof plan>;
-function uncertain(op: string): never {
-  throw new Failure('MQ_WRITE_UNKNOWN', `/merge-queue drain --reconcile ${op}`, { op, effects: 'unknown' });
+const redactDetail = (s: string) => s
+  .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|Bearer\s+\S+)\b/gi, '[redacted]')
+  .replace(/\s+/g, ' ').trim().slice(0, 240);
+function uncertain(op: string, extra?: { detail?: string; expires?: number }): never {
+  const details: Record<string, unknown> = { op, effects: 'unknown' };
+  if (extra?.detail) details.detail = redactDetail(extra.detail);
+  if (extra?.expires !== undefined && Number.isFinite(extra.expires)) details.expiresAt = new Date(extra.expires).toISOString();
+  throw new Failure('MQ_WRITE_UNKNOWN', `/merge-queue drain --reconcile ${op}`, details);
 }
 function changed(preview?: Preview): never {
   throw new Failure('MQ_SCOPE_CHANGED', 'Review the fresh preview and request new consent.', { preview });
@@ -126,9 +148,24 @@ function rebind(p: Preview, lease: string): Preview {
   const op = digest([p.scope, nextLease]).slice(0, 32);
   return { ...p, op, confirm: digest([p.scope, op]), lease: nextLease };
 }
+function inspectLock(live: string): { state: 'held'; lock: LandLock } | { state: 'released' } | { state: 'unknown' } {
+  let body = git('show', `${live}:lock.json`);
+  if (!body) {
+    git('fetch', '-q', 'origin', LAND_LOCK_REF);
+    body = git('show', `${live}:lock.json`);
+  }
+  if (!body) return { state: 'unknown' };
+  let parsed: Partial<LandLock> & { released?: boolean };
+  try { parsed = JSON.parse(body); } catch { return { state: 'unknown' }; }
+  if (parsed?.released === true) return { state: 'released' };
+  if (typeof parsed?.pr === 'string' && typeof parsed.holder === 'string' && typeof parsed.phase === 'string') {
+    return { state: 'held', lock: parsed as LandLock };
+  }
+  return { state: 'unknown' };
+}
 function lockContended(live: string, preview: Preview): never {
-  const current = readLock(process.cwd());
-  if (current.sha === live && current.state === 'held') {
+  const current = inspectLock(live);
+  if (current.state === 'held') {
     const { holder, pr, phase } = current.lock;
     let lockOp: string | undefined;
     if (current.lock.journal?.startsWith('merge-queue:')) {
@@ -138,7 +175,7 @@ function lockContended(live: string, preview: Preview): never {
       `Remote lease is held by ${holder} for PR #${pr} (phase: ${phase}${lockOp ? `, op: ${lockOp}` : ''}). Wait for release or reconcile before retrying.`,
       { lock: { holder, pr, phase, ...(lockOp ? { op: lockOp } : {}) } });
   }
-  if (current.sha === live && current.state === 'released') changed(rebind(preview, live));
+  if (current.state === 'released') changed(rebind(preview, live));
   changed(preview);
 }
 function journal(lock: LandLock): Journal {
@@ -171,10 +208,10 @@ function heldLock(initial: Journal, expected: string, clock: () => number) {
     set(j: Journal, effects: 'none' | 'unknown' | 'applied' = 'none') {
       const at = new Date(clock()).toISOString();
       return save({ pr: String(j.actions[0].pr), holder: j.actor, phase: j.pending ? 'merging' : 'waiting',
-        started_at: at, phase_at: at, journal: `merge-queue:${JSON.stringify(j)}` }, effects);
+        started_at: at, phase_at: at, expires_at: new Date(j.expires).toISOString(), journal: `merge-queue:${JSON.stringify(j)}` }, effects);
     },
     release(j: Journal, effects: 'none' | 'unknown' | 'applied' = 'none') {
-      if (j.pending || !j.done) uncertain(j.op);
+      if (j.pending || !j.done) uncertain(j.op, { expires: j.expires });
       return save({ released: true, by: j.actor, at: new Date(clock()).toISOString() }, effects);
     },
   };
@@ -217,29 +254,73 @@ function observed(api: GitHub, t: Target, j: Journal) {
     return 'unknown';
   });
 }
-export function reconcile(api: GitHub, t: Target, saved: ReturnType<typeof resume>, execute: boolean, step: Step, clock: () => number) {
+export function reconcile(api: GitHub, t: Target, saved: ReturnType<typeof resume>, execute: boolean, step: Step,
+  clock: () => number, abort = false) {
   const { j, lease } = saved, held = heldLock(j, lease, clock);
   if (step === 'release') {
-    if (j.pending) uncertain(j.op);
+    if (j.pending) uncertain(j.op, { expires: j.expires });
     requireData(j.done, 'Reconcile the handoff before release.');
     if (execute) held.release(j);
     return { op: j.op, result: execute ? 'released' : 'release preview' };
   }
   let outcomes: string[];
   try { outcomes = j.pending ? observed(api, t, j) : [j.done ? 'resolved' : 'not sent']; }
-  catch { uncertain(j.op); }
-  if (outcomes.includes('unknown')) uncertain(j.op);
+  catch { uncertain(j.op, { expires: j.expires }); }
+  if (outcomes.includes('unknown')) {
+    if (!abort || !j.pending || clock() < j.expires) {
+      uncertain(j.op, {
+        expires: j.expires,
+        ...(abort && j.pending && clock() < j.expires ? { detail: `Pending handoff expires at ${new Date(j.expires).toISOString()}; wait until expiry before --abort.` } : {}),
+      });
+    }
+    const aborted = outcomes.map(o => o === 'unknown' ? 'aborted' : o);
+    if (execute) held.set({ ...j, done: true, pending: false });
+    return { op: j.op, outcomes: aborted, result: execute ? 'aborted after expiry; release before retrying' : 'abort preview after expiry; repeat with --execute --confirm DIGEST' };
+  }
   if (execute && !j.done) held.set({ ...j, done: true, pending: false });
   return { op: j.op, outcomes, result: execute ? 'resolved; release before deploy' : 'readback only' };
 }
-export function send(a: Entry, op: string) {
-  const [mutation, variables] = a.kind === 'assign' ?
+export type SendResult =
+  | { outcome: 'ok' }
+  | { outcome: 'rejected'; code?: 'MQ_RATE_LIMIT' | 'MQ_GH_AUTH'; reason: string }
+  | { outcome: 'unknown'; reason: string };
+export function send(a: Entry, op: string): Promise<SendResult> {
+  const [mutation, field, variables] = a.kind === 'assign' ?
     ['mutation($id:ID!,$user:ID!,$op:String!){ addAssigneesToAssignable(input:{assignableId:$id,assigneeIds:[$user],clientMutationId:$op}){clientMutationId} }',
-      { id: a.id, user: a.userId, op }] :
+      'addAssigneesToAssignable', { id: a.id, user: a.userId, op }] :
     ['mutation($id:ID!,$head:GitObjectID!,$op:String!){ enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head,jump:false,clientMutationId:$op}){mergeQueueEntry{id}} }',
-      { id: a.id, head: a.head, op }];
-  return new Promise<void>(resolve => execFile('gh', ['api', ...graphArgs(mutation, variables)],
-    { timeout: 60000, env: { ...process.env, GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1' } }, () => resolve()));
+      'enqueuePullRequest', { id: a.id, head: a.head, op }];
+  return new Promise<SendResult>(resolve => execFile('gh', ['api', ...graphArgs(mutation, variables)],
+    { timeout: 60000, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' } },
+    (err, stdout = '', stderr = '') => {
+      const outText = String(stdout), errText = String(stderr);
+      if (isRateLimitFailure(errText, outText)) {
+        resolve({ outcome: 'rejected', code: 'MQ_RATE_LIMIT', reason: redactDetail(errText || outText || 'rate limited') });
+        return;
+      }
+      if (isAuthFailure(errText)) {
+        resolve({ outcome: 'rejected', code: 'MQ_GH_AUTH', reason: redactDetail(errText || 'authentication required') });
+        return;
+      }
+      let parsed: { data?: Record<string, unknown> | null; errors?: { type?: string; message?: string }[]; message?: string } | null = null;
+      try { parsed = outText.trim() ? JSON.parse(outText) : null; } catch { parsed = null; }
+      if (!err && parsed && parsed.data && !parsed.errors?.length) {
+        resolve({ outcome: 'ok' });
+        return;
+      }
+      const mutationPayload = parsed?.data && typeof parsed.data === 'object' ? parsed.data[field] : undefined;
+      const noMutationData = parsed !== null && (parsed.data === null || parsed.data === undefined || mutationPayload === null);
+      if (parsed && Array.isArray(parsed.errors) && parsed.errors.length > 0 && noMutationData) {
+        const msg = parsed.errors.map(e => `${e?.type ?? 'ERROR'}: ${e?.message ?? ''}`).join('; ');
+        resolve({ outcome: 'rejected', reason: redactDetail(msg || errText || 'mutation rejected') });
+        return;
+      }
+      if (parsed && noMutationData && /\bHTTP (?:403|404|422)\b/.test(errText)) {
+        resolve({ outcome: 'rejected', reason: redactDetail(parsed.message || errText) });
+        return;
+      }
+      resolve({ outcome: 'unknown', reason: redactDetail(errText || err?.message || outText || 'no provider response') });
+    }));
 }
 export async function execute(api: GitHub, t: Target, preview: Preview, confirm: string, step: Step,
   saved: ReturnType<typeof resume> | undefined, refresh: () => Promise<Preview>, clock = Date.now) {
@@ -259,8 +340,8 @@ export async function execute(api: GitHub, t: Target, preview: Preview, confirm:
     }
     const live = ref();
     if (live) {
-      const current = readLock(process.cwd());
-      if (current.sha !== live || current.state !== 'released') lockContended(live, preview);
+      const current = inspectLock(live);
+      if (current.state !== 'released') lockContended(live, preview);
       if (live !== preview.lease) changed(rebind(preview, live));
     } else if (live !== preview.lease) {
       changed(rebind(preview, ''));
@@ -302,41 +383,115 @@ export async function execute(api: GitHub, t: Target, preview: Preview, confirm:
     if (first.kind === 'land') return { op, expires: new Date(j.expires).toISOString(),
       result: arm ? 'One /land-and-deploy attempt; reconcile before release and deploy.' : 'Held. Renew during setup; arm only immediately before the approved merge.' };
     sent = true;
+    let rejected: { index: number; result: Extract<SendResult, { outcome: 'rejected' }> } | null = null;
+    let unknownReason: string | undefined;
     if (first.kind === 'assign') {
-      await send(j.actions[0], op);
-      for (let i = 1; i < j.actions.length; i++) {
-        if (clock() >= j.expires) break;
-        const next = { ...j, attempted: i + 1 };
-        held.set(next);
-        Object.assign(j, next);
-        await send(j.actions[i], op);
+      for (let i = 0; i < j.actions.length; i++) {
+        if (i > 0) {
+          if (clock() >= j.expires) break;
+          const next = { ...j, attempted: i + 1 };
+          held.set(next);
+          Object.assign(j, next);
+        }
+        const r = await send(j.actions[i], op);
+        if (r.outcome === 'rejected') { rejected = { index: i, result: r }; break; }
+        if (r.outcome === 'unknown') {
+          unknownReason = r.reason;
+          let confirmed = false;
+          try {
+            const p = api.lookup(j.actions[i].pr);
+            confirmed = p.id === j.actions[i].id && p.baseRefName === j.base &&
+              p.assignees.some(u => u.login.toLowerCase() === j.actions[i].user?.toLowerCase());
+          } catch { confirmed = false; }
+          if (!confirmed) break;
+        }
       }
     } else {
-      await send(first, op);
-      if (j.actions.length === 2) {
-        const next = j.actions[1], refreshed = await refresh();
-        const q = api.queue(t.base), a = api.lookup(first.pr);
-        const others = (s: Preview['scope']) => s.ordered.filter(r => r.pr !== first.pr);
-        if (q?.id === scope.queue.id && q.entries.totalCount === 1 && q.entries.nodes[0]?.id === a.mergeQueueEntry?.id &&
-          q.entries.nodes[0]?.state !== 'UNMERGEABLE' && digest(q.configuration) === digest(scope.queue.configuration) &&
-          a.headRefOid === first.head && a.baseRefName === t.base && a.isInMergeQueue && !a.autoMergeRequest &&
-          digest(others(refreshed.scope)) === digest(others(scope)) && clock() < j.expires) {
-          const second = { ...j, attempted: 2 };
-          held.set(second);
-          Object.assign(j, second);
-          await send(next, op);
+      const r0 = await send(first, op);
+      if (r0.outcome === 'rejected') {
+        rejected = { index: 0, result: r0 };
+      } else if (r0.outcome === 'unknown') {
+        unknownReason = r0.reason;
+      } else if (j.actions.length === 2) {
+        const next = j.actions[1];
+        let refreshed: Preview | null = null;
+        try { refreshed = await refresh(); } catch { refreshed = null; }
+        if (refreshed) {
+          const q = api.queue(t.base), a = api.lookup(first.pr);
+          const others = (s: Preview['scope']) => s.ordered.filter(r => r.pr !== first.pr);
+          if (q?.id === scope.queue.id && q.entries.totalCount === 1 && Boolean(a.mergeQueueEntry?.id) &&
+            q.entries.nodes[0]?.id === a.mergeQueueEntry!.id && q.entries.nodes[0]?.state !== 'UNMERGEABLE' &&
+            digest(q.configuration) === digest(scope.queue.configuration) && a.headRefOid === first.head &&
+            a.baseRefName === t.base && a.isInMergeQueue && !a.autoMergeRequest &&
+            digest(others(refreshed.scope)) === digest(others(scope)) && clock() < j.expires) {
+            const second = { ...j, attempted: 2 };
+            held.set(second);
+            Object.assign(j, second);
+            const r1 = await send(next, op);
+            if (r1.outcome === 'rejected') rejected = { index: 1, result: r1 };
+            else if (r1.outcome === 'unknown') unknownReason = r1.reason;
+          }
         }
       }
     }
+    if (rejected) {
+      let preOutcomes: string[] = [];
+      let verifiedClean = false;
+      try {
+        if (rejected.index === 0) {
+          if (rejected.result.code) {
+            verifiedClean = true;
+          } else {
+            const check0 = observed(api, api.target(t.base), { ...j, attempted: 1 });
+            if (check0[0] === 'unknown') verifiedClean = true;
+            else preOutcomes = check0;
+          }
+        } else if (!rejected.result.code) {
+          const checkAll = observed(api, api.target(t.base), j);
+          if (checkAll.slice(0, rejected.index).every(o => o !== 'unknown') && checkAll[rejected.index] === 'unknown') {
+            preOutcomes = [...checkAll.slice(0, rejected.index), 'rejected', ...checkAll.slice(rejected.index + 1)];
+            verifiedClean = true;
+          }
+        }
+      } catch {
+        verifiedClean = false;
+      }
+      if (verifiedClean) {
+        const priorApplied = rejected.index > 0;
+        const settled = { ...j, attempted: rejected.index, done: true, pending: false };
+        held.set(settled, priorApplied ? 'applied' : 'none');
+        Object.assign(j, settled);
+        held.release(j, priorApplied ? 'applied' : 'none');
+        if (rejected.result.code === 'MQ_RATE_LIMIT') {
+          if (!priorApplied) api.throwRateLimit('graphql');
+          throw new Failure('MQ_RATE_LIMIT', `Rate limited after ${rejected.index} verified write(s); lease released. Refresh once after reset.`,
+            { op, effects: 'applied', outcomes: preOutcomes, detail: rejected.result.reason, retries: 0 });
+        }
+        if (rejected.result.code === 'MQ_GH_AUTH') {
+          throw new Failure('MQ_GH_AUTH', 'Check gh auth status for github.com.',
+            { op, effects: priorApplied ? 'applied' : 'none', ...(priorApplied ? { outcomes: preOutcomes } : {}), detail: rejected.result.reason });
+        }
+        throw new Failure('MQ_INCOMPLETE', `Provider rejected mutation: ${rejected.result.reason}`,
+          { op, effects: priorApplied ? 'applied' : 'none', ...(priorApplied ? { outcomes: preOutcomes } : {}), detail: rejected.result.reason });
+      }
+      if (preOutcomes.length && !preOutcomes.includes('unknown')) {
+        const settled = { ...j, done: true, pending: false };
+        held.set(settled);
+        Object.assign(j, settled);
+        held.release(j, 'applied');
+        return { op, outcomes: preOutcomes, result: 'Verified and released. Queued entries can land later.' };
+      }
+      uncertain(op, { detail: rejected.result.reason, expires: j.expires });
+    }
     const outcomes = observed(api, api.target(t.base), j);
-    if (outcomes.includes('unknown')) uncertain(op);
+    if (outcomes.includes('unknown')) uncertain(op, { detail: unknownReason, expires: j.expires });
     const settled = { ...j, done: true, pending: false };
     held.set(settled);
     Object.assign(j, settled);
     held.release(j, 'applied');
     return { op, outcomes, result: 'Verified and released. Queued entries can land later.' };
   } catch (error) {
-    if (j.pending || (sent && !j.done)) uncertain(op);
+    if (j.pending || (sent && !j.done)) uncertain(op, { detail: error instanceof Failure ? (error.details.detail as string | undefined) : undefined, expires: j.expires });
     if (error instanceof Failure && error.code === 'MQ_WRITE_UNKNOWN') throw error;
     if (!saved && leased && !j.done && !held.moved()) {
       let releasedLease = '';
