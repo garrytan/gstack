@@ -33,6 +33,7 @@ import { resultLine } from '../lib/result-codes';
 import { parsePlanLine, publicPlanLine, resolvePlan } from '../lib/plan-record';
 import { TEST_LANE_EXCEPTION_SCOPE, testLaneExceptionRow } from '../lib/test-lane-exception';
 import { GATE_DISPOSITION_SCOPE, GATE_SOURCE, gateDispositionRow, gateDispositions, gateDispositionText, ONE_LINE, recordGateDisposition, validGateId } from '../lib/gate-dispositions';
+import { checkOutcomeRetry, effectiveLatestOutcome, effectiveParentState, listRepoOutcomesStrict, locateOutcome, readOutcomeRowsStrict, recordOutcome, summarizeRepoOutcomes, type OutcomeError } from '../lib/outcome-lifecycle';
 
 const HELP = `gstack-approvals — the per-thread approval record (capy/skill/gstack/captain.md)
 
@@ -81,6 +82,22 @@ const HELP = `gstack-approvals — the per-thread approval record (capy/skill/gs
           resolve a Plan line against every branch's approval record; PLAN: … and exit 0, or the refusal code and exit 3
   list    [--json]
   sync                            re-mirror the record (GSTACK_APPROVALS_DIR, the Captain's drive approvals/, or the project-user Drive)
+  outcome record|close|check-retry|show|list
+          record or verify two-level parent outcomes on a cap stop (docs/shelved-attempt.md):
+          record:      --parent <id> --status implementation_rejected|temporarily_blocked
+                       --path path_a_ruled_finish|path_b_reproducer_retry --owner <who>
+                       --checkpoint <future ISO-8601 <= 90d> --evidence <ref>
+                       [--branch <stopped-branch>] [--mechanism <text>] [--next-step <text>]
+                       [--target-head <sha> (required for path_a_ruled_finish; commit narrow ruled edits first)]
+                       [--stop-kind code|plan] [--stop-run <id>] [--pr <n>] [--base <ref>] [--json]
+          close:       --parent <id> --owner <who> --evidence <ref> --rationale <one line>
+                       --authority <non-gstack> --words <exact words>
+                       --dead-end empirical_falsification|two_failed_mechanisms|owner_cancelled|superseded_by:<id>
+                       [--branch <name>] [--owner-ref <thread>:<msg>] [--writeup <ref>] [--stop-kind code|plan] [--base <ref>] [--json]
+          check-retry: --parent <id> --mechanism <distinct hypothesis> --reproducer <ref>
+                       [--branch <name>] [--stop-kind code|plan] [--base <ref>] [--json]
+          show:        --parent <id> [--json]
+          list:        [--json]
   path                            print the record and mirror paths, and which rule chose the mirror
   Every command takes [--branch <name>] (default: the checked-out branch).
 
@@ -90,7 +107,7 @@ Example:
 
 ${exitTableHelp()}`;
 
-const VALUE_FLAGS = new Set(['--ask', '--words', '--by', '--scope', '--pending', '--outcome', '--date', '--source', '--branch', '--autoplan', '--stack', '--finding', '--reason', '--head', '--files', '--plan', '--gate-id', '--pr', '--kind', '--stop-run', '--findings', '--owner-ref']);
+const VALUE_FLAGS = new Set(['--ask', '--words', '--by', '--scope', '--pending', '--outcome', '--date', '--source', '--branch', '--autoplan', '--stack', '--finding', '--reason', '--head', '--files', '--plan', '--gate-id', '--pr', '--kind', '--stop-run', '--findings', '--owner-ref', '--parent', '--status', '--path', '--owner', '--checkpoint', '--evidence', '--mechanism', '--next-step', '--target-head', '--rationale', '--authority', '--dead-end', '--writeup', '--stop-kind', '--reproducer', '--base', '--rounds', '--cap']);
 
 function parse(args: string[]): { flags: Record<string, string>; bools: Set<string>; error?: string } {
   const flags: Record<string, string> = {};
@@ -112,6 +129,117 @@ function fail(cmd: string, e: RecordError): number {
   if (e.code === 'APPROVAL_RECORD_INVALID' || e.code === 'APPROVAL_RULING_RUN_OPEN') return EXIT.usage;
   if (e.code === 'APPROVAL_RECORD_WRITE_FAILED' || e.code === 'APPROVAL_RECORD_UNAVAILABLE' || e.code === 'ARTIFACT_MALFORMED_JSONL') return EXIT.fail;
   return EXIT.refused;
+}
+
+function failOutcome(cmd: string, e: OutcomeError): number {
+  const detail = e.reason ? `${e.reason}: ${e.message}` : e.message;
+  process.stderr.write(resultLine(`gstack-approvals ${cmd}`, e.code, detail) + '\n');
+  if (e.code === 'APPROVAL_RECORD_WRITE_FAILED' || e.code === 'APPROVAL_RECORD_UNAVAILABLE' || e.code === 'ARTIFACT_MALFORMED_JSONL') return EXIT.fail;
+  if (e.code === 'APPROVAL_RECORD_SECRET' || (e.reason && e.reason !== 'outcome_record_invalid')) return EXIT.refused;
+  if (e.code === 'APPROVAL_RECORD_INVALID' || e.code === 'APPROVAL_RULING_RUN_OPEN') return EXIT.usage;
+  return EXIT.refused;
+}
+
+function runOutcome(argv: string[]): number {
+  const [sub, ...rest] = argv;
+  if (!sub || sub === '--help' || sub === '-h') { process.stdout.write(HELP + '\n'); return sub ? EXIT.ok : EXIT.usage; }
+  const { flags, bools, error } = parse(rest);
+  if (error) { process.stderr.write(`gstack-approvals outcome ${sub}: ${error}\n`); return EXIT.usage; }
+  const json = bools.has('--json');
+  const cwd = process.cwd();
+  const env = process.env;
+  const intFlag = (k: string): number | undefined => {
+    if (flags[k] === undefined) return undefined;
+    const raw = flags[k].trim();
+    if (!/^\d+$/.test(raw)) return -1;
+    const n = Number(raw);
+    return Number.isSafeInteger(n) ? n : -1;
+  };
+  if (sub === 'record' || sub === 'close') {
+    const pr = intFlag('--pr');
+    const rounds = intFlag('--rounds');
+    const cap = intFlag('--cap');
+    if (pr === -1 || rounds === -1 || cap === -1) {
+      return failOutcome(`outcome ${sub}`, { code: 'APPROVAL_RECORD_INVALID', reason: 'outcome_record_invalid', message: '--pr, --rounds, and --cap must be non-negative integers' });
+    }
+    const stopKind = flags['--stop-kind'] as 'code' | 'plan' | undefined;
+    if (stopKind !== undefined && stopKind !== 'code' && stopKind !== 'plan') {
+      return failOutcome(`outcome ${sub}`, { code: 'APPROVAL_RECORD_INVALID', reason: 'outcome_record_invalid', message: '--stop-kind must be code or plan' });
+    }
+    if (sub === 'close') {
+      if (flags['--status'] !== undefined && flags['--status'].trim() !== 'objective_invalidated') {
+        return failOutcome('outcome close', { code: 'APPROVAL_RECORD_INVALID', reason: 'outcome_abandon_unapproved', message: 'outcome close only accepts --status objective_invalidated' });
+      }
+      if (flags['--path'] !== undefined && flags['--path'].trim() !== 'path_c_abandon_supersede') {
+        return failOutcome('outcome close', { code: 'APPROVAL_RECORD_INVALID', reason: 'outcome_abandon_unapproved', message: 'outcome close only accepts --path path_c_abandon_supersede' });
+      }
+    } else if (flags['--status']?.trim() === 'objective_invalidated' || flags['--path']?.trim() === 'path_c_abandon_supersede') {
+      return failOutcome('outcome record', { code: 'APPROVAL_RECORD_INVALID', reason: 'outcome_abandon_unapproved', message: 'use gstack-approvals outcome close to record Path C / objective_invalidated closures' });
+    }
+    const res = recordOutcome(cwd, env, {
+      parentId: flags['--parent'] ?? '',
+      status: sub === 'close' ? 'objective_invalidated' : (flags['--status'] ?? ''),
+      path: sub === 'close' ? 'path_c_abandon_supersede' : (flags['--path'] ?? ''),
+      owner: flags['--owner'] ?? '',
+      checkpoint: flags['--checkpoint'],
+      evidence: flags['--evidence'] ?? '',
+      mechanism: flags['--mechanism'],
+      nextStep: flags['--next-step'],
+      targetHead: flags['--target-head'],
+      rationale: flags['--rationale'],
+      authority: flags['--authority'],
+      words: flags['--words'],
+      ownerRef: flags['--owner-ref'],
+      deadEnd: flags['--dead-end'],
+      writeup: flags['--writeup'],
+      stopKind, stopRun: flags['--stop-run'], prNumber: pr, rounds, cap, base: flags['--base'], branch: flags['--branch'],
+    });
+    if ('code' in res) return failOutcome(`outcome ${sub}`, res);
+    const r = res.record;
+    if (json) process.stdout.write(JSON.stringify({ record: r, skipped: res.skipped, file: res.loc.file, mirror: res.loc.mirror ?? null }) + '\n');
+    else process.stdout.write(`OUTCOME_RECORDED: id=${r.id} parent=${r.parent_outcome_id} status=${r.outcome_status} parent_state=${r.parent_state} path=${r.path} owner=${JSON.stringify(r.named_owner)}${r.target_head ? ` target_head=${r.target_head.slice(0, 12)}` : ''}${r.next_checkpoint_utc ? ` checkpoint=${r.next_checkpoint_utc}` : ''}${res.skipped ? ' (already present)' : ''}\n`);
+    return res.mirrorError ? failOutcome(`outcome ${sub}`, res.mirrorError) : EXIT.ok;
+  }
+  if (sub === 'check-retry') {
+    const stopKind = flags['--stop-kind'] as 'code' | 'plan' | undefined;
+    if (stopKind !== undefined && stopKind !== 'code' && stopKind !== 'plan') {
+      return failOutcome('outcome check-retry', { code: 'APPROVAL_RECORD_INVALID', reason: 'outcome_record_invalid', message: '--stop-kind must be code or plan' });
+    }
+    const res = checkOutcomeRetry(cwd, env, { parentId: flags['--parent'] ?? '', mechanism: flags['--mechanism'] ?? '', reproducer: flags['--reproducer'] ?? '', base: flags['--base'], branch: flags['--branch'], stopKind });
+    if ('code' in res) return failOutcome('outcome check-retry', res);
+    if (json) process.stdout.write(JSON.stringify(res) + '\n');
+    else process.stdout.write(`OUTCOME_RETRY_ALLOWED: parent=${res.parentId} attempt=${res.attempt} prior_rejected=${res.priorRejected} mechanism=${JSON.stringify(res.mechanism)} reproducer=${JSON.stringify(res.reproducer)}\n`);
+    return EXIT.ok;
+  }
+  if (sub === 'show') {
+    const parentId = (flags['--parent'] ?? '').trim();
+    if (!parentId) return failOutcome('outcome show', { code: 'APPROVAL_RECORD_INVALID', reason: 'outcome_record_invalid', message: 'show needs --parent <id>' });
+    const loc = locateOutcome(cwd, env, parentId);
+    if ('code' in loc) return failOutcome('outcome show', loc);
+    const read = readOutcomeRowsStrict(cwd, env, parentId);
+    if (read.error) return failOutcome('outcome show', { code: 'APPROVAL_RECORD_UNAVAILABLE', message: `cannot read outcome ledger: ${read.error}` });
+    const rows = read.rows;
+    const state = effectiveParentState(rows);
+    const latest = effectiveLatestOutcome(rows);
+    if (json) process.stdout.write(JSON.stringify({ parent_outcome_id: parentId, parent_state: state, latest, rows }) + '\n');
+    else if (!latest) process.stdout.write(`OUTCOME: parent=${parentId} parent_state=none rows=0\n`);
+    else process.stdout.write(`OUTCOME: parent=${latest.parent_outcome_id} parent_state=${state} status=${latest.outcome_status} path=${latest.path} owner=${JSON.stringify(latest.named_owner)}${latest.target_head ? ` target_head=${latest.target_head.slice(0, 12)}` : ''}${latest.next_checkpoint_utc ? ` checkpoint=${latest.next_checkpoint_utc}` : ''} evidence=${JSON.stringify(latest.preserved_evidence_ref)} rows=${rows.length}\n`);
+    return EXIT.ok;
+  }
+  if (sub === 'list') {
+    const read = listRepoOutcomesStrict(cwd, env);
+    if (read.error) return failOutcome('outcome list', { code: 'APPROVAL_RECORD_UNAVAILABLE', message: `cannot read repo outcomes: ${read.error}` });
+    const parents = summarizeRepoOutcomes(read.rows);
+    if (json) process.stdout.write(JSON.stringify({ parents, rows: read.rows }) + '\n');
+    else if (!parents.length) process.stdout.write('OUTCOMES: none\n');
+    else for (const p of parents) {
+      const l = p.latest;
+      process.stdout.write(`OUTCOME: parent=${p.parent_outcome_id} parent_state=${p.parent_state} status=${l.outcome_status} path=${l.path} owner=${JSON.stringify(l.named_owner)}${l.target_head ? ` target_head=${l.target_head.slice(0, 12)}` : ''}${l.next_checkpoint_utc ? ` checkpoint=${l.next_checkpoint_utc}` : ''} rows=${p.rows}\n`);
+    }
+    return EXIT.ok;
+  }
+  process.stderr.write(`gstack-approvals outcome: unknown subcommand ${sub} (expected record|close|check-retry|show|list)\n`);
+  return EXIT.usage;
 }
 
 /** `import --stack`: every branch checked first, then the same rows (ids are branch-independent) written to each branch's record. */
@@ -152,6 +280,7 @@ const planText = (line: string) => (/^\s*Plan:/i.test(line) ? line.trim().replac
 function main(argv: string[]): number {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === '--help' || cmd === '-h') { process.stdout.write(HELP + '\n'); return cmd ? EXIT.ok : EXIT.usage; }
+  if (cmd === 'outcome') return runOutcome(rest);
   const { flags, bools, error } = parse(rest);
   if (error) { process.stderr.write(`gstack-approvals: ${error}\n${HELP}\n`); return EXIT.usage; }
   if (flags['--stack'] !== undefined) return importStack(cmd, flags, bools.has('--json'));

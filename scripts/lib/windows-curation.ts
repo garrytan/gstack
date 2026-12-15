@@ -560,6 +560,10 @@ export const KNOWN_WINDOWS_INCOMPATIBLE: Array<{ file: string; reason: string }>
     reason: 'split from test/branch-review-rounds.test.ts: runs bin/gstack-review-dispatch, gstack-review-plan, gstack-ship-preflight, gstack-ship-receipt, and gstack-review-log (shebangs) with POSIX gh shims, like the other review-pass files',
   },
   {
+    file: 'test/outcome-lifecycle-cli.test.ts',
+    reason: 'runs bin/gstack-approvals (POSIX shebang) under describe.skipIf(win32) for outcome CLI end-to-end coverage; store and trust-boundary POSIX mode/symlink suites run on Linux and macOS CI',
+  },
+  {
     file: 'test/branch-review-ruled-edits-cap.test.ts',
     reason: 'runs bin/gstack-review-dispatch, gstack-review-plan, gstack-approvals, gstack-review-log, and gstack-ship-receipt (shebangs) under describe.skipIf(win32), like the other branch-review CLI regression files',
   },
