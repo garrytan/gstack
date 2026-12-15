@@ -147,6 +147,10 @@ export interface PlanSkillFloorOptions {
   devexSetupContext?: string;
   /** Case-owned answer to a declared setup menu (the design seed's Step 0D focus choice); null leaves the question to the floor review. */
   pickSetupChoice?: (question: NativePlanQuestionCall['questions'][number]) => number | null;
+  /** Case-owned menu choice used only after floor assessment classifies a single-question native menu as setup; null leaves it to dxContext or unanswered. */
+  pickAssessedSetupChoice?: (question: NativePlanQuestionCall['questions'][number]) => number | null;
+  /** Pre-launch declaration naming what pickAssessedSetupChoice answers; required whenever pickAssessedSetupChoice is set. */
+  setupInteractionDeclaration?: string;
   /** Installation cwd retained for caller compatibility; review uses an owned seeded project. */
   cwd?: string;
   /** Total budget. Default 600000 (10 min). Tests exit early on AUQ. */
@@ -167,6 +171,10 @@ export async function runPlanSkillFloorCheck(opts: PlanSkillFloorOptions): Promi
   if (dxContext !== undefined && (opts.skillName !== 'plan-devex-review' || opts.productType !== 'sdk-documentation' ||
       !dxContext.trim() || dxContext.length > 1400 || /[\x00-\x1f\x7f]/.test(dxContext)))
     throw Error('DX setup context requires the declared SDK-documentation actor and a bounded literal single line');
+  const setupDecl = opts.setupInteractionDeclaration;
+  if (Boolean(opts.pickAssessedSetupChoice) !== (setupDecl !== undefined) ||
+      (setupDecl !== undefined && (!setupDecl.trim() || setupDecl.length > 600 || /[\x00-\x1f\x7f]/.test(setupDecl))))
+    throw Error('Assessed setup choice requires a paired bounded single-line interaction declaration');
 
   const request = [
     'Proceed directly to the requested review; skip the optional /office-hours prerequisite.',
@@ -181,6 +189,7 @@ export async function runPlanSkillFloorCheck(opts: PlanSkillFloorOptions): Promi
       'Target persona is confirmed: a hands-on developer integrating this SDK for the first time, trying to make one successful call. Product type and persona setup are already answered; proceed to reviewing the supplied plan.',
     ] : []),
     ...(dxContext ? ['For setup confirmations, this actor can supply only the following persona/journey correction through the native custom answer. It does not approve a proposed narrative, remedy, or scope change: ' + dxContext] : []),
+    ...(setupDecl ? [setupDecl] : []),
     opts.followUpPrompt,
   ].join('\n\n');
   const fixture = createPlanCountFixture(request, { requestedPlanPath: opts.requestedPlanPath,
@@ -514,11 +523,28 @@ function floorAssess(run: FloorRun, session: ClaudePtySession, visible: string):
       }
       run.assessed.set(key, run.floorAssessment);
     }
-    if (run.dxContext && run.floorAssessment.kind === 'setup' && pendingQuestion?.questions.length === 1 &&
+    if (run.floorAssessment.kind === 'setup' && pendingQuestion?.questions.length === 1 &&
         !pendingQuestion.questions[0]!.multiSelect && floorReview.candidate.transport === 'native') {
       const replyKey = `${pendingQuestion.sessionId}:${pendingQuestion.toolUseId}`;
-      const questionViewport = planFloorDXPane(run.viewport, pendingQuestion)!;
-      run.dxReplies.set(replyKey, { call: structuredClone(pendingQuestion), pane: questionViewport, reply: run.dxContext, stage: 'focus' });
+      const question = pendingQuestion.questions[0]!;
+      const pick = run.opts.pickAssessedSetupChoice?.(question) ?? null;
+      if (pick !== null) {
+        if (Number.isInteger(pick) && pick >= 1 && pick <= question.options.length) {
+          const chosen = run.setupChoices.get(replyKey) ?? new Set<number>();
+          if (!chosen.has(0)) {
+            const questionViewport = run.dxContext ? planFloorDXPane(run.viewport, pendingQuestion)! : run.viewport;
+            const fp = capturePlanCountQuestion(questionViewport, new Set(), driver.now() - run.start, true, pendingQuestion, run.planningDirectory);
+            if (fp) {
+              session.send(planCountQuestionInput(run.viewport, fp, pick));
+              chosen.add(0); run.setupChoices.set(replyKey, chosen);
+            }
+          }
+          return 'continue';
+        }
+      } else if (run.dxContext) {
+        const questionViewport = planFloorDXPane(run.viewport, pendingQuestion)!;
+        run.dxReplies.set(replyKey, { call: structuredClone(pendingQuestion), pane: questionViewport, reply: run.dxContext, stage: 'focus' });
+      }
     }
     if (run.floorAssessment.kind === 'finding') return finish({
       auqObserved: true, outcome: 'auq_observed',
