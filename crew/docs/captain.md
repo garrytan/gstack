@@ -185,21 +185,27 @@ option: what it is, why it matters, what each answer does, and what it costs. A 
 or a tool's result line alone is not an ask.
 
 **Before going idle.** When stopping on an unfinished task, answer one question warm in
-the current turn (zero extra model call): *What useful work can still be done safely while
-you wait? If none, who will resume this task, and what event will trigger it?* Ground the
-answer in available current evidence and write `unknown` for anything unobservable instead
-of guessing. An explicit stop (such as review round caps, `PR_ROUND_CAP`, a recorded stop
-or `STOP_RECORD`, or an owner pause), a foreign owner, or an `unknown` live state always
-overrides suggesting side work — never propose side work over a stop, foreign owner, or
-`unknown` state. Always retain the original existing resumer and trigger event even when a
-safe side task is identified, naming only who already owns resuming the task (never
-appoint or assign a new owner; write `unknown` if unclear). An honest `none` is valid —
-never invent busywork — with no repeats unless relevant state changed. Allow valid waits
-(active CI, merge queue or train waits, open owner gates) and respect active successors. A
-blocked merge need not block safe local tests only with explicit authority, clear
-ownership, and no frozen branch touched. Proposing safe work is strictly read-only and
-advisory: it grants no implicit permission, no new authority, and triggers no automatic
-wakes, and stays host-agnostic with no platform-specific APIs or private traces.
+the current turn (zero extra model calls): *What useful work can still be done safely
+while you wait? If none, who will resume this task, and what event will trigger it?*
+
+- **Current evidence or `unknown`:** Ground the answer in available current evidence;
+  write `unknown` for anything unobservable instead of guessing or inventing facts.
+- **Hard overrides:** An explicit stop (such as review round caps, `PR_ROUND_CAP`, a
+  recorded stop or `STOP_RECORD`, or an owner pause), a foreign owner, or an `unknown`
+  live state always overrides suggesting side work — never propose side work over them.
+- **Keep the existing resumer and trigger:** Always retain the original existing resumer
+  and trigger event even when a safe side task is identified. Name only who already owns
+  resuming the task (never appoint a new owner; write `unknown` if unclear).
+- **Honest `none`, no busywork, no repeats:** An honest `none` is valid — never invent
+  busywork or require a fixed quota of alternatives — with no repeats unless relevant
+  state changed.
+- **Valid waits and safe local tests:** Allow valid waits (active CI, merge queue or train
+  waits, open owner gates) and respect active successors. Run safe local tests while a
+  merge is blocked only with explicit authority, clear ownership, and no frozen branch
+  touched.
+- **Read-only and portable:** Proposing safe work is strictly advisory: it grants no
+  implicit permission, no new authority, triggers no automatic wakes, and stays
+  host-agnostic with no platform-specific APIs or private traces.
 
 When a mid-build finding invalidates an approved plan's premise (for example, a setting
 the plan turns on was deliberately disabled to prevent another failure, or the goal is

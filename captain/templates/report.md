@@ -19,7 +19,10 @@ READY block sent: <yes, date> · SHIP_RECEIPT: pr=<n> head=<sha12 of the pin, as
 Open work: <none | each open PR and issue this thread still owns, with the live thread that takes it
 or the issue that carries its trigger (crew/docs/captain.md, No orphaned work)>
 
-Before going idle (unfinished work): <safe remaining work from current evidence or `unknown`, or honest `none` (no invented busywork; explicit stops, foreign owners, or `unknown` state always override suggesting side work; no repeats unless relevant state changed; no implicit permission, new authority, or auto-wakes); always retain the original existing resumer (never appoint a new owner; write `unknown` if unclear) and trigger event even when a safe side task is identified — "What useful work can still be done safely while you wait? If none, who will resume this task, and what event will trigger it?">
+Before going idle (unfinished work; omit or write `none` if done):
+Safe work remaining: <task | none | unknown>
+Existing resumer: <name | unknown>
+Resume when: <event | unknown>
 
 ## Needs
 

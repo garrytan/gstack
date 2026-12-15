@@ -295,7 +295,8 @@ turn, three sections in this order, each row with its thread, one line, and an a
 Ages make stalls visible: a lane in progress with no report for hours, or a READY waiting
 longer than `FILL_HOURS`, is the controller's next action.
 
-Before going idle on unfinished work, answer warm in-turn from current evidence or `unknown`: *What useful work can still be done safely while you wait? If none, who will resume this task, and what event will trigger it?* (`none` valid, no invented busywork, no repeats unless relevant state changed; stops, foreign owners, or `unknown` override side work; always retain original existing resumer—never appoint one—and trigger event; no implicit permission, auto-wakes, or new authority; `crew/docs/captain.md` § Lane discipline).
+Before going idle on unfinished work, answer in-turn (no extra model calls or auto-wakes):
+*What useful work can still be done safely while you wait? If none, who will resume this task, and what event will trigger it?* (`none` and `unknown` are valid; full rules: `crew/docs/captain.md` § Lane discipline).
 
 ## Approvals: three shapes
 
