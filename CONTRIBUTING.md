@@ -686,7 +686,8 @@ cards, og-images, PDFs) calls `bin/gstack-render.ts` from its template
 (`--screenshot`, `--pdf`, `--eval JS --out FILE`) or imports `render` from
 `lib/aside-render.ts` in TypeScript (`renderWithAside` / `renderWithBrowse` are
 the engine-specific halves; `render` picks between them and retries once on the
-browse engine if Aside's CLI cannot start or loses its CDP bridge mid-run). The
+browse engine if Aside's CLI cannot start or its private CDP bridge is missing
+or blocked ("Browser protocol methods are private") mid-run). The
 wrapper prints through Aside when it is open and through the `browse` daemon
 when it is not (`newtab --json`, `goto` the loopback URL, `js` readiness
 polling, `pdf --from-file`, `viewport` + `screenshot`, `js --out`, `closetab`)

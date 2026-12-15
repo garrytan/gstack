@@ -154,15 +154,16 @@ never listed. One `aside repl` script does the whole job
 (open, wait, run the steps in order, close the tab) because nothing persists
 between CLI calls. Artifacts come back over stdout as base64 `ARTIFACT` lines,
 because the per-run session directory (the only writable place) is deleted
-when the script ends. PDFs
-go through raw CDP `Page.printToPDF` so header/footer templates, tagged PDF,
-and the document outline keep working; sized screenshots use CDP
-`Emulation.setDeviceMetricsOverride`. The CLI exit code is 0 even when the
+when the script ends. On Aside versions that expose raw CDP, PDFs
+go through `Page.printToPDF` so header/footer templates, tagged PDF,
+and the document outline keep working, and sized screenshots use
+`Emulation.setDeviceMetricsOverride` (on Aside 1.26.1107.24+ / 2.x, where raw
+CDP is private, those calls trigger the automatic fallback below). The CLI exit code is 0 even when the
 script throws, so the wrappers trust only the `GSTACK_RENDER_OK` sentinel on
 stdout.
 
 When `probeAside()` says `NEEDS_ASIDE` or `ASIDE_NOT_RUNNING`, the same
-wrappers render through the fallback engine: the same loopback server, then one daemon call per action — `newtab --json`, `goto <loopback URL>`, `js` polling for readiness, `pdf --from-file`, `viewport` + `screenshot [--selector]`, `js --out`, and `closetab` in a finally. Same CLI flags, same `OK <path>` lines; `ENGINE=aside|browse` names the engine that actually rendered (when Aside was chosen but its CLI could not start, or its private CDP bridge is gone mid-run, `render()` retries the same spec once on this path; a page failure, or a timeout of a script that was already running, is never retried). Not mirrored on the fallback: sized screenshots come out at 1x (Aside defaults to 2x), JPEG `--quality` and `pageRanges`/`scale` are Aside-only, `--landscape` is emulated by swapping the paper dimensions, and `--wait-pagedjs` maps to the daemon's `toc` wait.
+wrappers render through the fallback engine: the same loopback server, then one daemon call per action — `newtab --json`, `goto <loopback URL>`, `js` polling for readiness, `pdf --from-file`, `viewport` + `screenshot [--selector]`, `js --out`, and `closetab` in a finally. Same CLI flags, same `OK <path>` lines; `ENGINE=aside|browse` names the engine that actually rendered (when Aside was chosen but its CLI could not start, or its private CDP bridge is gone or blocked ("Browser protocol methods are private") mid-run, `render()` retries the same spec once on this path; a page failure, or a timeout of a script that was already running, is never retried). Not mirrored on the fallback: sized screenshots come out at 1x (Aside defaults to 2x), JPEG `--quality` and `pageRanges`/`scale` are Aside-only, `--landscape` is emulated by swapping the paper dimensions, and `--wait-pagedjs` maps to the daemon's `toc` wait.
 
 Never point the renderer at a website: it serves a local directory and nothing
 else. Site work is the driver contract above.
