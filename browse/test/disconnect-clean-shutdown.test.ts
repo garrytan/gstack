@@ -20,6 +20,7 @@ import { pathToFileURL } from 'url';
 import { bunIsolationArgs } from '../../lib/bun-isolation';
 import { handleMetaCommand } from '../src/meta-commands';
 import {
+  DISCONNECT_SHUTDOWN_TIMEOUT_MS,
   hasChromiumProfileLocks,
   isSameDaemonState,
   waitForDisconnectShutdown,
@@ -201,6 +202,8 @@ function spawnNonExitingHttpStub(
 describe('disconnect acknowledgement ordering (meta-commands)', () => {
   test('headed disconnect acknowledges before invoking shutdown', async () => {
     let shutdownCalls = 0;
+    let resolveShutdown!: () => void;
+    const shutdownFired = new Promise<void>((resolve) => { resolveShutdown = resolve; });
     const manager = {
       getConnectionMode: () => 'headed',
       getActiveSession: () => ({}),
@@ -208,11 +211,15 @@ describe('disconnect acknowledgement ordering (meta-commands)', () => {
 
     const result = await handleMetaCommand('disconnect', [], manager, async () => {
       shutdownCalls += 1;
+      resolveShutdown();
     });
 
     expect(result).toBe('Disconnected. Server will restart in headless mode on next command.');
     expect(shutdownCalls).toBe(0);
-    await Bun.sleep(60);
+    await Promise.race([
+      shutdownFired,
+      Bun.sleep(1_000).then(() => { throw new Error('Timed out waiting for deferred disconnect shutdown'); }),
+    ]);
     expect(shutdownCalls).toBe(1);
   });
 
@@ -277,16 +284,18 @@ describe('browse disconnect end-to-end clean shutdown and fallback', () => {
   test('falls back to force cleanup when headed server is unreachable', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'browse-disconnect-unresponsive-'));
     const stateFile = path.join(tmpDir, 'browse.json');
+    const readyFile = path.join(tmpDir, 'wedged.ready');
     const profileDir = path.join(tmpDir, 'chromium-profile');
     seedProfileLocks(profileDir);
 
     const wedged = spawn(process.execPath, [
       ...bunIsolationArgs(),
       '-e',
-      "process.on('SIGTERM', () => {}); process.stdin.resume(); const bye = () => process.exit(0); process.stdin.on('end', bye); process.stdin.on('error', bye); process.stdin.on('close', bye);",
+      `import * as fs from 'fs'; process.on('SIGTERM', () => {}); fs.writeFileSync(${JSON.stringify(readyFile)}, 'ready'); process.stdin.resume(); const bye = () => process.exit(0); process.stdin.on('end', bye); process.stdin.on('error', bye); process.stdin.on('close', bye);`,
     ], { stdio: ['pipe', 'ignore', 'ignore'] });
 
     try {
+      await waitForFile(readyFile);
       fs.writeFileSync(stateFile, JSON.stringify({
         pid: wedged.pid,
         instanceId: 'wedged-instance',
@@ -364,17 +373,51 @@ describe('browse disconnect end-to-end clean shutdown and fallback', () => {
       expect(result.stdout.trim()).toBe('Disconnected (server was unresponsive — force cleaned).');
       expect(isProcessAlive(drifted.pid!)).toBe(false);
       expect(fs.existsSync(stateFile)).toBe(false);
-      // Should not burn the full 5s graceful-exit timeout when the server declined shutdown.
-      expect(elapsedMs).toBeLessThan(4_500);
+      // Should not burn the full graceful-exit timeout when the server declined shutdown.
+      expect(elapsedMs).toBeLessThan(DISCONNECT_SHUTDOWN_TIMEOUT_MS - 1_500);
     } finally {
       try { drifted.stdin?.end(); } catch {}
       try { drifted.kill('SIGKILL'); } catch {}
       fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   }, 30_000);
+
+  test('ignores non-positive PIDs (0 and -1) during force cleanup instead of signaling process group or UID', async () => {
+    for (const badPid of [0, -1]) {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'browse-disconnect-bad-pid-'));
+      const stateFile = path.join(tmpDir, 'browse.json');
+      const profileDir = path.join(tmpDir, 'chromium-profile');
+      seedProfileLocks(profileDir);
+      try {
+        fs.writeFileSync(stateFile, JSON.stringify({
+          pid: badPid,
+          instanceId: 'corrupt-instance',
+          port: UNREACHABLE_LOOPBACK_PORT,
+          token: 'corrupt-token',
+          startedAt: new Date().toISOString(),
+          serverPath: '',
+          mode: 'headed',
+        }, null, 2));
+
+        const result = await runCli(['disconnect'], baseEnv(stateFile, { CHROMIUM_PROFILE: profileDir }));
+
+        expect(result.code).toBe(0);
+        expect(result.stdout.trim()).toBe('Disconnected (server was unresponsive — force cleaned).');
+        expect(fs.existsSync(stateFile)).toBe(false);
+        expect(lockExists(path.join(profileDir, 'SingletonCookie'))).toBe(false);
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      }
+    }
+  }, 30_000);
 });
 
 describe('waitForDisconnectShutdown and state/lock helpers', () => {
+  test('DISCONNECT_SHUTDOWN_TIMEOUT_MS exceeds server.ts bounded headed teardown budget', () => {
+    // 25ms defer + 2s stopAgentByRecord + 2s persistSessionState + 5s closeRaceMs + 1s cleanupXvfb ≈ 10.025s
+    expect(DISCONNECT_SHUTDOWN_TIMEOUT_MS).toBeGreaterThanOrEqual(10_500);
+  });
+
   test('isSameDaemonState distinguishes pid and instanceId', () => {
     expect(isSameDaemonState(null, { pid: 10, instanceId: 'a' })).toBe(false);
     expect(isSameDaemonState({ pid: 11, instanceId: 'a' }, { pid: 10, instanceId: 'a' })).toBe(false);

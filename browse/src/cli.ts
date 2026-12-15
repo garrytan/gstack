@@ -271,6 +271,7 @@ async function fetchBusyActiveTab(port: number): Promise<number | null> {
 
 // ─── Process Management ─────────────────────────────────────────
 async function killServer(pid: number): Promise<void> {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return;
   if (!isProcessAlive(pid)) return;
 
   if (IS_WINDOWS) {
@@ -382,7 +383,9 @@ export function hasChromiumProfileLocks(profileDir: string = chromiumProfileDir(
   return false;
 }
 
-export const DISCONNECT_SHUTDOWN_TIMEOUT_MS = 5_000;
+// Exceeds server.ts's bounded headed shutdown budget (25ms defer + 2s agent
+// stop + 2s session persist + 5s closeRaceMs + 1s Xvfb cleanup ≈ 10.025s).
+export const DISCONNECT_SHUTDOWN_TIMEOUT_MS = 11_000;
 const DISCONNECT_POLL_INTERVAL_MS = 50;
 
 export function isSameDaemonState(
