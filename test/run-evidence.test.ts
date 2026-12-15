@@ -634,15 +634,37 @@ describe('runsForHeadWithFallback (late-indexed head_sha fallback)', () => {
     expect(read).toBe(3);
   });
 
-  test('pagination is strictly bounded to RUNS_FALLBACK_PAGES and stops immediately on an empty page', () => {
+  test('pagination is strictly bounded to RUNS_FALLBACK_PAGES, reports truncation at the cap, and stops immediately on an empty page', () => {
     const seenPages: number[] = [];
+    const truncatedEvents: Array<{ pages: number; pageSize: number }> = [];
     const fullPage = (p: number) => Array.from({ length: 2 }, (_, i) => at(p * 10 + i, OTHER));
-    expect(runsForHeadWithFallback(() => [], p => { seenPages.push(p); return fullPage(p); }, HEAD, { maxPages: 99, pageSize: 2 })).toEqual([]);
+    expect(runsForHeadWithFallback(() => [], p => { seenPages.push(p); return fullPage(p); }, HEAD, { maxPages: 99, pageSize: 2, onTruncated: info => truncatedEvents.push(info) })).toEqual([]);
     expect(seenPages).toEqual(Array.from({ length: RUNS_FALLBACK_PAGES }, (_, i) => i + 1));
+    expect(truncatedEvents).toEqual([{ pages: RUNS_FALLBACK_PAGES, pageSize: 2 }]);
 
     let emptyReads = 0;
-    expect(runsForHeadWithFallback(() => [], () => { emptyReads++; return []; }, HEAD, { pageSize: RUNS_FALLBACK_PER_PAGE })).toEqual([]);
+    const partialTruncated: Array<{ pages: number; pageSize: number }> = [];
+    expect(runsForHeadWithFallback(() => [], () => { emptyReads++; return []; }, HEAD, { pageSize: RUNS_FALLBACK_PER_PAGE, onTruncated: info => partialTruncated.push(info) })).toEqual([]);
     expect(emptyReads).toBe(1);
+    expect(partialTruncated).toEqual([]);
+  });
+
+  test('deduplication preserves a newer failed or in-progress rerun over an earlier green snapshot across offset drift', () => {
+    const greenA1 = at(10, HEAD, { run_attempt: 1, status: 'completed', conclusion: 'success' });
+    const redA2 = at(10, HEAD, { run_attempt: 2, status: 'completed', conclusion: 'failure' });
+    const liveA2 = at(11, HEAD, { run_attempt: 2, status: 'in_progress', conclusion: null });
+    const greenA1b = at(11, HEAD, { run_attempt: 1, status: 'completed', conclusion: 'success' });
+    const pages = [
+      [greenA1, greenA1b],
+      [redA2, liveA2],
+    ];
+    const got = runsForHeadWithFallback(() => [], p => pages[p - 1] ?? [], HEAD, { pageSize: 2 });
+    expect(got).toHaveLength(2);
+    expect(got.find(r => r.id === 10)).toMatchObject({ run_attempt: 2, conclusion: 'failure' });
+    expect(got.find(r => r.id === 11)).toMatchObject({ run_attempt: 2, status: 'in_progress' });
+    // An older green snapshot on a later page never overwrites a newer red snapshot already collected
+    const reverse = runsForHeadWithFallback(() => [], p => [pages[1], pages[0]][p - 1] ?? [], HEAD, { pageSize: 2 });
+    expect(reverse.find(r => r.id === 10)).toMatchObject({ run_attempt: 2, conclusion: 'failure' });
   });
 
   test('negative controls: invalid sha makes zero reads; wrong sha, workflow, or repo never match; API errors fail closed', () => {

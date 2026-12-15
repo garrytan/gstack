@@ -523,7 +523,7 @@ export function runsForHeadWithFallback(
   filtered: () => ApiRun[],
   recentPage: (page: number) => ApiRun[],
   sha: string,
-  opts?: { repo?: string; workflow?: string; maxPages?: number; pageSize?: number },
+  opts?: { repo?: string; workflow?: string; maxPages?: number; pageSize?: number; onTruncated?: (info: { pages: number; pageSize: number }) => void },
 ): ApiRun[] {
   if (!SHA.test(sha)) return [];
   const wantPath = opts?.workflow && WORKFLOW_FILE.test(opts.workflow) ? `.github/workflows/${opts.workflow}` : null;
@@ -533,12 +533,20 @@ export function runsForHeadWithFallback(
     && r.head_sha === sha
     && (!wantPath || r.path === undefined || r.path === wantPath)
     && (!wantRepo || r.repository === undefined || (r.repository?.full_name ?? '').toLowerCase() === wantRepo);
-  const collect = (items: ApiRun[], seen: Set<number>, out: ApiRun[]): void => {
+  const isQuiet = (r: ApiRun): boolean => r.status === 'completed' && QUIET.includes(r.conclusion ?? '');
+  const collect = (items: ApiRun[], seen: Map<number, number>, out: ApiRun[]): void => {
     for (const r of items) {
       if (!matches(r)) continue;
       if (Number.isSafeInteger(r.id)) {
-        if (seen.has(r.id)) continue;
-        seen.add(r.id);
+        const prevIdx = seen.get(r.id);
+        if (prevIdx !== undefined) {
+          const prev = out[prevIdx]!;
+          const newerAttempt = (r.run_attempt ?? 0) > (prev.run_attempt ?? 0);
+          const sameAttemptEscalated = (r.run_attempt ?? 0) === (prev.run_attempt ?? 0) && isQuiet(prev) && !isQuiet(r);
+          if (newerAttempt || sameAttemptEscalated) out[prevIdx] = r;
+          continue;
+        }
+        seen.set(r.id, out.length);
       }
       out.push(r);
     }
@@ -546,21 +554,24 @@ export function runsForHeadWithFallback(
   const filteredRuns = filtered();
   if (!Array.isArray(filteredRuns)) throw new Error('filtered workflow runs is not a list');
   const direct: ApiRun[] = [];
-  collect(filteredRuns, new Set<number>(), direct);
+  collect(filteredRuns, new Map<number, number>(), direct);
   if (direct.length) return direct;
 
   const rawMax = opts?.maxPages ?? RUNS_FALLBACK_PAGES;
   const maxPages = Number.isInteger(rawMax) ? Math.max(0, Math.min(rawMax, RUNS_FALLBACK_PAGES)) : RUNS_FALLBACK_PAGES;
   const rawSize = opts?.pageSize ?? RUNS_FALLBACK_PER_PAGE;
   const pageSize = Number.isInteger(rawSize) && rawSize > 0 ? rawSize : RUNS_FALLBACK_PER_PAGE;
-  const seen = new Set<number>();
+  const seen = new Map<number, number>();
   const hits: ApiRun[] = [];
+  let truncated = false;
   for (let page = 1; page <= maxPages; page++) {
     const batch = recentPage(page);
     if (!Array.isArray(batch)) throw new Error(`workflow runs page ${page} is not a list`);
     collect(batch, seen, hits);
     if (batch.length < pageSize) break;
+    if (page === maxPages) truncated = true;
   }
+  if (truncated) opts?.onTruncated?.({ pages: maxPages, pageSize });
   return hits;
 }
 
