@@ -663,7 +663,8 @@ _host_runtime_root_is_gstack_only() {
   fi
   for _sp in "$_dir/.source-path" "$_dir/.gstack-owned"; do
     if [ -f "$_sp" ] && [ ! -L "$_sp" ]; then
-      IFS= read -r _cand < "$_sp" 2>/dev/null || _cand=""
+      _cand=""
+      IFS= read -r _cand < "$_sp" 2>/dev/null || [ -n "$_cand" ] || _cand=""
       if [ -n "$_cand" ] && [ -d "$_cand" ] && [ -f "$_cand/VERSION" ] && [ -f "$_cand/setup" ] && [ -f "$_cand/bin/gstack-relink" ]; then
         _src_root="$_cand"
         break
@@ -1636,21 +1637,53 @@ _pick_move_dest() {
 }
 
 # Build non-deadlocking recovery advice for surviving registered installs.
+_dep_root_is_mixed() {
+  local _host="$1" _scope="$2" _root="$3" _rpid="$4"
+  if _in_list "$_rpid" ${_PLAN_SKIPPED_SEEN[@]+"${_PLAN_SKIPPED_SEEN[@]}"}; then
+    return 0
+  fi
+  if [ -L "$_root" ]; then
+    _symlink_points_to_gstack "$_root" 1 && return 1
+    return 0
+  fi
+  [ -e "$_root" ] || return 1
+  [ -d "$_root" ] || return 0
+  if [ "$_host" = "claude" ]; then
+    _claude_root_is_gstack "$_root" "$_scope" && return 1
+    return 0
+  fi
+  _host_runtime_root_is_gstack_only "$_root" && return 1
+  return 0
+}
+
 _shared_dep_fix_line() {
   local _i=0 _only_state_dir=1 _has_state_dir=0 _checkout_target="" _checkout_real="" _checkout_is_link=0 _checkout_kind="" _multi_targets=0
   local -a _unique_keys=() _u_hosts=() _u_scopes=() _u_dests=() _u_roots=()
   local -a _c_keys=() _c_clean_hosts=() _c_clean_scopes=() _c_clean_dests=() _u_skipped_roots=()
-  local _c_clean_all_rereg=1 _key _clean_dest _clean_c_dest _codex_home="" _rerun _move_dest _move_cmd _setup_cmd _all_setup_cmds=""
+  local -a _dep_mixed_keys=() _dep_clean_keys=()
+  local _c_clean_all_rereg=1 _key _mkey _is_mixed _clean_dest _clean_c_dest _codex_home="" _rerun _move_dest _move_cmd _setup_cmd _all_setup_cmds=""
   local _other_codex_dep=0 _j _rhost _rscope _rdest _rroot _rrender _keep_flag="" _ui _t_is_link _t_key _rpid _sr _skipped_list="" _skipped_warn=""
   while [ "$_i" -lt "${#_DEP_REF_TARGET[@]}" ]; do
     _key="${_DEP_REF_HOST[$_i]}	${_DEP_REF_SCOPE[$_i]}	${_DEP_REF_DEST[$_i]}	${_DEP_REF_ROOT[$_i]}"
     _rpid="$(_path_id "${_DEP_REF_ROOT[$_i]}")"
+    _mkey="${_DEP_REF_HOST[$_i]}	${_DEP_REF_SCOPE[$_i]}	$_rpid"
     if ! _in_list "$_key" ${_unique_keys[@]+"${_unique_keys[@]}"}; then
       _unique_keys+=("$_key")
       _u_hosts+=("${_DEP_REF_HOST[$_i]}"); _u_scopes+=("${_DEP_REF_SCOPE[$_i]}")
       _u_dests+=("${_DEP_REF_DEST[$_i]}"); _u_roots+=("${_DEP_REF_ROOT[$_i]}")
     fi
-    if _in_list "$_rpid" ${_PLAN_SKIPPED_SEEN[@]+"${_PLAN_SKIPPED_SEEN[@]}"}; then
+    if _in_list "$_mkey" ${_dep_mixed_keys[@]+"${_dep_mixed_keys[@]}"}; then
+      _is_mixed=1
+    elif _in_list "$_mkey" ${_dep_clean_keys[@]+"${_dep_clean_keys[@]}"}; then
+      _is_mixed=0
+    elif _dep_root_is_mixed "${_DEP_REF_HOST[$_i]}" "${_DEP_REF_SCOPE[$_i]}" "${_DEP_REF_ROOT[$_i]}" "$_rpid"; then
+      _is_mixed=1
+      _dep_mixed_keys+=("$_mkey")
+    else
+      _is_mixed=0
+      _dep_clean_keys+=("$_mkey")
+    fi
+    if [ "$_is_mixed" -eq 1 ]; then
       _in_list "${_DEP_REF_ROOT[$_i]}" ${_u_skipped_roots[@]+"${_u_skipped_roots[@]}"} || _u_skipped_roots+=("${_DEP_REF_ROOT[$_i]}")
     fi
     if [ "${_DEP_REF_KIND[$_i]}" = "state_dir" ]; then
@@ -1667,7 +1700,7 @@ _shared_dep_fix_line() {
       fi
       if ! _in_list "$_key" ${_c_keys[@]+"${_c_keys[@]}"}; then
         _c_keys+=("$_key")
-        if ! _in_list "$_rpid" ${_PLAN_SKIPPED_SEEN[@]+"${_PLAN_SKIPPED_SEEN[@]}"}; then
+        if [ "$_is_mixed" -eq 0 ]; then
           _c_clean_hosts+=("${_DEP_REF_HOST[$_i]}"); _c_clean_scopes+=("${_DEP_REF_SCOPE[$_i]}")
           _c_clean_dests+=("${_DEP_REF_DEST[$_i]}")
           [ "${_DEP_REF_SCOPE[$_i]}" = "global" ] || _c_clean_all_rereg=0

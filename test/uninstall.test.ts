@@ -3303,6 +3303,39 @@ exec "${realSleep}" "$@"
     expect(rMulti.stderr).toContain(`CODEX_HOME=${cleanCodex}`);
   });
 
+  test('unselected surviving custom Codex profile with personal files in skills/gstack warns instead of advising destructive ./setup', () => {
+    // 1. Single unselected custom Codex profile with personal notes.md inside skills/gstack.
+    const mixedCustom = path.join(tmp, 'mixed-custom-codex');
+    const m = makeCodexProfile(mixedCustom, sharedCheckout);
+    fs.writeFileSync(path.join(m.root, 'notes.md'), 'personal notes in unselected profile\n');
+    writeRegistry([
+      ['claude', 'global', '-', path.join(home, '.claude/skills'), sharedCheckout, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+      ['codex', 'global', '-', m.skills, m.root, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+    ]);
+    const rMixedOnly = runUninst(path.join(sharedCheckout, 'bin/gstack-uninstall'), ['--force', '--keep-state']);
+    expect(rMixedOnly.status, rMixedOnly.stderr).toBe(2);
+    expect(rMixedOnly.stderr).toContain('non-gstack files');
+    expect(rMixedOnly.stderr).toContain(m.root);
+    expect(rMixedOnly.stderr).not.toContain('./setup --host codex');
+    expect(fs.readFileSync(path.join(m.root, 'notes.md'), 'utf8')).toBe('personal notes in unselected profile\n');
+
+    // 2. Mixed unselected custom Codex profile alongside a clean unselected custom Codex profile:
+    //    warns about the mixed profile and ONLY emits ./setup for the clean profile.
+    const cleanCustom = path.join(tmp, 'clean-custom-codex');
+    const c = makeCodexProfile(cleanCustom, sharedCheckout);
+    writeRegistry([
+      ['claude', 'global', '-', path.join(home, '.claude/skills'), sharedCheckout, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+      ['codex', 'global', '-', m.skills, m.root, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+      ['codex', 'global', '-', c.skills, c.root, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+    ]);
+    const rMixedAndClean = runUninst(path.join(sharedCheckout, 'bin/gstack-uninstall'), ['--force', '--keep-state']);
+    expect(rMixedAndClean.status, rMixedAndClean.stderr).toBe(2);
+    expect(rMixedAndClean.stderr).toContain('non-gstack files');
+    expect(rMixedAndClean.stderr).toContain(m.root);
+    expect(rMixedAndClean.stderr).not.toContain(`CODEX_HOME=${mixedCustom}`);
+    expect(rMixedAndClean.stderr).toContain(`CODEX_HOME=${cleanCustom}`);
+  });
+
   test('.source-path without a trailing newline still triggers refusal and protects shared checkout', () => {
     const custom = path.join(tmp, 'no-newline-codex');
     const { skills, root } = makeCodexProfile(custom, sharedCheckout, { copied: true });
