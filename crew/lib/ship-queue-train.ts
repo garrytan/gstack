@@ -15,7 +15,7 @@
  * scripts/eval-bg.ts's nonce.
  */
 import { randomBytes } from 'node:crypto';
-import { DISPATCH_INPUTS, awaitNonceRun, dispatchWorkflow, listDispatchRuns, makeNonce, runForNonce, type WorkflowDispatch } from '../../scripts/eval-bg';
+import { DISPATCH_INPUTS, awaitNonceRun, dispatchWorkflow, makeNonce, type WorkflowDispatch } from '../../scripts/eval-bg';
 import { carryReleasedParent, changelogDamage, mergeChangelogs, parseChangelog, type ChangelogSection } from '../../lib/changelog-check';
 import type { ResultStatus } from '../../lib/headless-artifacts';
 import { pollDelayMs } from '../../lib/gh-poll';
@@ -29,7 +29,7 @@ import { recordVerdict, screenVerdict, verdictLines } from './ship-queue-screen'
 import { stackTestLine, stackTests } from './ship-queue-stack-tests';
 import { stampChain } from './ship-queue-train-stamp';
 import { WAVE_TRIGGER, checkWavePin } from './ship-queue-wave';
-import { advanceGeneric, baseRedAdmission, bindTrainReceipt, gatedChain, genericNext } from './ship-queue-train-gate';
+import { DISPATCH_RUN_LIMIT, advanceGeneric, baseRedAdmission, bindTrainReceipt, gatedChain, genericNext, isCurrentAttempt, listWorkflowDispatchRuns, matchAttemptRun, type VerifiedDispatchRun } from './ship-queue-train-gate';
 import { asRun, execFor, newestBranchRun, prInfo, remoteBranchSha, repoSlug, runView, checkRun } from './ship-queue-train-github';
 import {
   TERMINAL_STATES, activeFreeze, attemptsOf, listTrains, loadBisect, loadReady, loadTrain, nowIso, persist, rebuildFromNotes, repoIdentity, trainFile,
@@ -533,10 +533,29 @@ async function advance(env: TrainEnv, t: TrainRecord, o: BuildOptions, lines: st
   const free = await freePhase(env, slug, t, o);
   if (free) return { ...free, lines: [...lines, ...free.lines] };
   if (t.state === 'dispatch-unknown') return outPending({ code: 'QUEUE_TRAIN_DISPATCH_UNKNOWN', message: `the gate dispatch for ${t.nonce} is unconfirmed` }, [...lines, ...describe(t)], `${Q} train status --train ${t.nonce}`, run);
+  if (t.state === 'dispatch-absent') {
+    const all = attemptsOf(t);
+    const latest = all.filter(a => a.purpose !== 'bisect').at(-1);
+    if (latest && latest.workflow !== 'command' && latest.state === 'absent') {
+      const runs = listWorkflowDispatchRuns(env.ctx, slug, latest.workflow, DISPATCH_RUN_LIMIT);
+      if (!runs) return outPending({ code: 'QUEUE_TRAIN_DISPATCH_UNKNOWN', message: `cannot list ${latest.workflow} runs to check whether absent dispatch ${latest.id} (nonce ${latest.nonce}) appeared late` }, [...lines, ...describe(t)], `${Q} train status --train ${t.nonce}`, run);
+      const claimed = new Set(all.filter(x => x.id !== latest.id && x.run).map(x => x.run!.id));
+      const hit = matchAttemptRun(runs, t, latest, slug, claimed);
+      if (hit) {
+        latest.state = 'dispatched';
+        latest.run = asRun(hit);
+        t.state = 'gate-pending';
+        effect(t, `reconciled ${latest.id} (nonce ${latest.nonce}): run ${hit.databaseId}`);
+        save(env, t, latest);
+      }
+    }
+  }
   if (t.state === 'free-green' || t.state === 'dispatch-absent') {
-    const prior = attemptsOf(t).filter(a => a.purpose === 'gate');
-    const nonce = prior.at(-1)?.state === 'absent' ? prior.at(-1)!.nonce : t.nonce;
-    const a = await dispatchAttempt(env, slug, t, 'gate', gateDispatch(env, t, nonce));
+    const prior = attemptsOf(t).filter(a => a.purpose !== 'bisect');
+    const last = prior.at(-1);
+    const nonce = last?.state === 'absent' ? last.nonce : t.nonce;
+    const purpose = last?.state === 'absent' ? last.purpose : 'gate';
+    const a = await dispatchAttempt(env, slug, t, purpose, gateDispatch(env, t, nonce));
     t.state = a.state === 'dispatched' ? 'gate-pending' : 'dispatch-unknown';
     save(env, t);
     if (a.state !== 'dispatched') return outPending({ code: 'QUEUE_TRAIN_DISPATCH_UNKNOWN', message: `no ${a.workflow} run named ${a.nonce} appeared after the dispatch` }, [...lines, ...describe(t)], `${Q} train status --train ${t.nonce}`, run);
@@ -614,21 +633,34 @@ export function trainStatus(ctx: QueueContext, o: { train?: string }): TrainOut 
   const trains = o.train ? [loadTrain(o.train)].filter((t): t is TrainRecord => !!t) : listTrains(env.repo.keys).filter(t => !TERMINAL_STATES.includes(t.state));
   if (o.train && !trains.length) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: `no train record ${o.train} here or in refs/notes/gstack-trains` }, lines, `${Q} train status`, 'none');
   const slug = trains.length ? repoSlug(ctx) : null;
-  const exec = execFor(ctx);
+  const runCache = new Map<string, VerifiedDispatchRun[] | null>();
   for (const t of trains) {
-    lines.push(...describe(t));
-    for (const a of attemptsOf(t)) {
-      if (slug && a.workflow !== 'command' && (a.state === 'dispatching' || a.state === 'unknown')) {
-        const runs = listDispatchRuns(a.workflow, exec, slug, 100);
-        const hit = runs ? runForNonce(runs, a.nonce) : null;
+    const all = attemptsOf(t);
+    const claimed = new Set(all.filter(x => x.run).map(x => x.run!.id));
+    const canAdoptAbsent = !TERMINAL_STATES.includes(t.state) && !t.verdict;
+    for (const a of all) {
+      const wasAbsent = a.state === 'absent';
+      const eligibleAbsent = wasAbsent && canAdoptAbsent && isCurrentAttempt(t, all, a)
+        && (!!t.gated || a.purpose !== 'bisect' || t.state === 'red' || t.state === 'dispatch-unknown' || t.state === 'dispatch-absent');
+      if (slug && a.workflow !== 'command' && (a.state === 'dispatching' || a.state === 'unknown' || eligibleAbsent)) {
+        if (!runCache.has(a.workflow)) runCache.set(a.workflow, listWorkflowDispatchRuns(ctx, slug, a.workflow, DISPATCH_RUN_LIMIT));
+        const runs = runCache.get(a.workflow) ?? null;
         if (runs) {
-          a.state = hit ? 'dispatched' : 'absent';
-          a.run = hit ? asRun(hit) : null;
-          if (t.state === 'dispatch-unknown') t.state = hit ? (a.purpose === 'bisect' ? 'red' : 'gate-pending') : 'dispatch-absent';
-          effect(t, `status reconciled ${a.id} (nonce ${a.nonce}): ${hit ? `run ${hit.databaseId}` : 'absent'}`);
-          save(env, t, a);
+          const hit = matchAttemptRun(runs, t, a, slug, claimed);
+          if (hit || !wasAbsent) {
+            a.state = hit ? 'dispatched' : 'absent';
+            a.run = hit ? asRun(hit) : null;
+            if (hit) claimed.add(hit.databaseId);
+            if (t.state === 'dispatch-unknown') t.state = hit ? (a.purpose === 'bisect' ? 'red' : 'gate-pending') : 'dispatch-absent';
+            else if (t.state === 'dispatch-absent' && hit) t.state = a.purpose === 'bisect' ? 'red' : 'gate-pending';
+            effect(t, `status reconciled ${a.id} (nonce ${a.nonce}): ${hit ? `run ${hit.databaseId}` : 'absent'}`);
+            save(env, t, a);
+          }
         }
       }
+    }
+    lines.push(...describe(t));
+    for (const a of all) {
       const view = slug && a.run && !a.outcome ? runView(ctx, slug, a.run.id) : null;
       lines.push(`ATTEMPT: ${a.id} ${a.purpose} state=${a.state} nonce=${a.nonce} run=${a.run?.id ?? '-'}${view ? ` ${view.status}/${view.conclusion ?? '-'}` : ''} outcome=${a.outcome ?? '-'}`);
     }

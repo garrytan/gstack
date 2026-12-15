@@ -15,12 +15,12 @@ import { EXIT } from '../../lib/headless-artifacts';
 import { CHECK_IDS } from '../../lib/pregate/index';
 import { TRAIN_GATES_KEY_VERSION, validatePolicy, type TrainGate } from '../../lib/ship-policy';
 import { invalidBaseRedKeys } from '../lib/ship-queue-train-ready';
-import { baseRedAdmission, classifyPrefixes, classifyWorkflowRun, commandReservation, concurrencyKeyed, gatedChain, parseTestRecord } from '../lib/ship-queue-train-gate';
+import { baseRedAdmission, classifyPrefixes, classifyWorkflowRun, commandReservation, concurrencyKeyed, gatedChain, isCurrentAttempt, matchAttemptRun, parseTestRecord, type VerifiedDispatchRun } from '../lib/ship-queue-train-gate';
 import { pushMatchesPrefix, workflowFacts } from '../lib/ship-queue-train-init';
 import { fixesBaseRedCases } from '../lib/ship-queue-train-cli';
-import type { TrainSlot } from '../lib/ship-queue-train-record';
+import type { AttemptRecord, TrainRecord, TrainSlot } from '../lib/ship-queue-train-record';
 import { BASE_POLICY, cleanup } from '../../test/helpers/restamp-fixture';
-import { line, nonceOf, openPr, queue, readyReceipt, repoKey, shippedBody, trainFixture, trainJson, TRAIN_POLICY, type TrainFixture } from '../../test/helpers/ship-queue-train-fixture';
+import { dispatches, GREEN_GATE, line, nonceOf, openPr, queue, readyReceipt, repoKey, shippedBody, trainFixture, trainJson, TRAIN_POLICY, type TrainFixture } from '../../test/helpers/ship-queue-train-fixture';
 import { runBin } from '../../test/helpers/restamp-fixture';
 
 const WORKFLOWS_GATE = { kind: 'workflows', workflows: ['ci.yml'], required_jobs: ['ci.yml/test', 'ci.yml/lint'] };
@@ -756,5 +756,291 @@ describe('a pin whose own checks are red (round-2 High 2)', () => {
     expect(t.landing['1']).toMatchObject({ mode: 'update' });
     const mergeArgs = fx.read().log.find(l => l.cmd === 'pr merge')!.args as string[];
     expect(mergeArgs[mergeArgs.indexOf('--match-head-commit') + 1]).toBe(t.landing['1'].update);
+  }, 300_000);
+});
+
+// Value: protects=strict binding when reconciling or re-adopting late-indexed dispatch runs (#5011);
+//   fails_when=a wrong headSha, wrong branch, wrong event, mismatched nonce, wrong repo URL, or already-claimed run id is adopted, a cancelled duplicate hides a green run, a newer failure is masked, or a superseded absent attempt is re-adopted
+describe('matchAttemptRun & isCurrentAttempt (late-indexed dispatch adoption guards)', () => {
+  const SLUG = 'garrytan/gstack';
+  const HEAD0 = 'a'.repeat(40);
+  const HEAD1 = 'b'.repeat(40);
+  const OTHER = 'c'.repeat(40);
+  const NONCE = 'gate.train-aaaaaaaaaaaa-bbbbbbbbbbbb-112233';
+  const REF = 'train-prefix/t-1/t0';
+  const train: Pick<TrainRecord, 'head' | 'gated'> = {
+    head: HEAD1,
+    gated: [
+      { index: 0, ref: REF, commit: HEAD0, tree: '1'.repeat(40), outcome: null, red: [], detail: null },
+      { index: 1, ref: 'train-prefix/t-1/t1', commit: HEAD1, tree: '2'.repeat(40), outcome: null, red: [], detail: null },
+    ],
+  };
+  const attempt = (over: Partial<AttemptRecord> = {}): AttemptRecord => ({
+    schema: 1, kind: 'train-attempt', train: 't-1', id: 'a2', purpose: 'gate', nonce: NONCE, workflow: 'ci.yml', ref: REF,
+    inputs: { nonce: NONCE }, state: 'absent', run: null, outcome: null, detail: null, red_cases: [], panels: [],
+    infra_eligible: false, cost_usd: null, prefixes: [0], gate: 0, created_at: '2026-12-02T16:30:00Z', updated_at: '2026-12-02T16:30:00Z',
+    ...over,
+  });
+  const run = (over: Partial<VerifiedDispatchRun> = {}): VerifiedDispatchRun => ({
+    databaseId: 500, displayTitle: 'CI [eval-bg ' + NONCE + ']', status: 'completed', conclusion: 'success',
+    url: 'https://github.com/' + SLUG + '/actions/runs/500', event: 'workflow_dispatch', headSha: HEAD0, headBranch: REF,
+    ...over,
+  });
+
+  test('adopts only a run matching exact headSha, headBranch, workflow_dispatch event, bracketed nonce, valid repo URL, and unclaimed id', () => {
+    const a = attempt();
+    expect(matchAttemptRun([run()], train, a, SLUG)?.databaseId).toBe(500);
+    expect(matchAttemptRun([run({ headSha: OTHER })], train, a, SLUG)).toBeNull();
+    expect(matchAttemptRun([run({ headSha: '' })], train, a, SLUG)).toBeNull();
+    expect(matchAttemptRun([run({ headBranch: 'main' })], train, a, SLUG)).toBeNull();
+    expect(matchAttemptRun([run({ headBranch: 'train-prefix/t-1/t1' })], train, a, SLUG)).toBeNull();
+    expect(matchAttemptRun([run({ event: 'push' })], train, a, SLUG)).toBeNull();
+    expect(matchAttemptRun([run({ event: 'pull_request' })], train, a, SLUG)).toBeNull();
+    expect(matchAttemptRun([run({ displayTitle: 'CI [eval-bg ' + NONCE + '-extra]' })], train, a, SLUG)).toBeNull();
+    expect(matchAttemptRun([run({ displayTitle: 'CI eval-bg ' + NONCE + ']' })], train, a, SLUG)).toBeNull();
+    expect(matchAttemptRun([run({ url: 'https://github.com/other/repo/actions/runs/500' })], train, a, SLUG)).toBeNull();
+    expect(matchAttemptRun([run({ url: 'https://github.com/' + SLUG + '/actions/runs/999' })], train, a, SLUG)).toBeNull();
+    expect(matchAttemptRun([run({ url: 'https://github.com./other/repo/actions/runs/500' })], train, a, SLUG)).toBeNull();
+    expect(matchAttemptRun([run({ url: 'https://user@github.com/' + SLUG + '/actions/runs/500' })], train, a, SLUG)).toBeNull();
+    expect(matchAttemptRun([run({ url: 'https://example.invalid/runs/999' })], train, a, SLUG)).toBeNull();
+    expect(matchAttemptRun([run({ url: 'http://github.com/garrytan/gstack/actions/runs/500' })], train, a, SLUG)).toBeNull();
+    expect(matchAttemptRun([run({ databaseId: 0 })], train, a, SLUG)).toBeNull();
+    expect(matchAttemptRun([run()], train, a, SLUG, new Set([500]))).toBeNull();
+    const plainTrain = { head: HEAD1, gated: undefined };
+    const plainAttempt = attempt({ ref: 'train/t-1', prefixes: [], gate: undefined });
+    expect(matchAttemptRun([run({ headSha: HEAD1, headBranch: 'train/t-1' })], plainTrain, plainAttempt, SLUG)?.databaseId).toBe(500);
+    expect(matchAttemptRun([run({ headSha: HEAD0, headBranch: 'train/t-1' })], plainTrain, plainAttempt, SLUG)).toBeNull();
+  });
+
+  test('duplicate-send tie-breaker prefers a non-cancelled run over a cancelled duplicate, and never hides a newer failure or in-progress run', () => {
+    const a = attempt();
+    const okOld = run({ databaseId: 501, url: 'https://github.com/' + SLUG + '/actions/runs/501', conclusion: 'success' });
+    const cancelNew = run({ databaseId: 502, url: 'https://github.com/' + SLUG + '/actions/runs/502', conclusion: 'cancelled' });
+    const failNew = run({ databaseId: 503, url: 'https://github.com/' + SLUG + '/actions/runs/503', conclusion: 'failure' });
+    const liveNew = run({ databaseId: 504, url: 'https://github.com/' + SLUG + '/actions/runs/504', status: 'in_progress', conclusion: null });
+    expect(matchAttemptRun([cancelNew, okOld], train, a, SLUG)?.databaseId).toBe(501);
+    expect(matchAttemptRun([okOld, failNew], train, a, SLUG)?.databaseId).toBe(503);
+    expect(matchAttemptRun([okOld, liveNew], train, a, SLUG)?.databaseId).toBe(504);
+    expect(matchAttemptRun([cancelNew], train, a, SLUG)?.databaseId).toBe(502);
+  });
+
+  test('isCurrentAttempt admits only the newest attempt per dispatch unit so superseded absent attempts are never mutated', () => {
+    const a1 = attempt({ id: 'a1', state: 'absent', prefixes: [0], gate: 0 });
+    const a2 = attempt({ id: 'a2', state: 'absent', prefixes: [0], gate: 0 });
+    const b1 = attempt({ id: 'a3', state: 'absent', prefixes: [1], gate: 0, ref: 'train-prefix/t-1/t1' });
+    expect(isCurrentAttempt(train, [a1, a2, b1], a1)).toBe(false);
+    expect(isCurrentAttempt(train, [a1, a2, b1], a2)).toBe(true);
+    expect(isCurrentAttempt(train, [a1, a2, b1], b1)).toBe(true);
+    const plain = { gated: undefined };
+    const g1 = attempt({ id: 'a1', purpose: 'gate', state: 'absent', prefixes: [], gate: undefined });
+    const g2 = attempt({ id: 'a2', purpose: 'gate', state: 'dispatched', prefixes: [], gate: undefined });
+    const r1 = attempt({ id: 'a3', purpose: 'rebuild', state: 'absent', prefixes: [], gate: undefined });
+    expect(isCurrentAttempt(plain, [g1, g2], g1)).toBe(false);
+    expect(isCurrentAttempt(plain, [g1, g2], g2)).toBe(true);
+    expect(isCurrentAttempt(plain, [g1, g2, r1], r1)).toBe(true);
+  });
+});
+
+// Value: protects=end-to-end recovery of generic and non-generic merge trains when GitHub Actions indexes dispatches late (#5011);
+//   fails_when=absent attempts are not re-adopted once runs appear, superseded attempts duplicate adopted runs, a third dispatch is sent, wrong-SHA/wrong-branch/wrong-event runs are adopted, or a gh run list API error fails open
+describe('late-indexed dispatch re-adoption (#5011)', () => {
+  function failRunList(fx: TrainFixture): { env: Record<string, string> } {
+    const dir = path.join(fx.repo.root, 'gh-fail-list');
+    fs.mkdirSync(dir, { recursive: true });
+    const innerGh = path.join(fx.repo.root, 'gh-generic-wrap', 'gh');
+    const fallbackGh = path.join(fx.repo.root, 'gh-train-shim', 'gh');
+    const target = fs.existsSync(innerGh) ? innerGh : fallbackGh;
+    fs.writeFileSync(path.join(dir, 'gh'), [
+      '#!/usr/bin/env bash',
+      'if [ "$1" = "run" ] && [ "$2" = "list" ]; then echo "HTTP 502: Bad Gateway" >&2; exit 1; fi',
+      'exec ' + JSON.stringify(target) + ' "$@"',
+    ].join('\n'), { mode: 0o755 });
+    return { env: { PATH: dir + ':' + fx.env.PATH } };
+  }
+
+  test('generic train: late-indexed runs (including a cancelled duplicate) are re-adopted once per prefix by status and verdict GREEN with no third send', () => {
+    const { fx, pins } = genericTrain();
+    fx.write(d => { d.rules['ci.yml'] = { silent: true } as never; });
+    const nonce = nonceOf(queue(fx, ['train', 'build', '--prs', pins]).out);
+    const watched = queue(fx, ['train', 'watch', '--train', nonce, '--timeout', '120']);
+    expect(watched.err, watched.out).toContain('(QUEUE_TRAIN_DISPATCH_UNKNOWN)');
+
+    const sent = dispatches(fx, 'ci.yml');
+    expect(sent.length).toBe(6);
+    const unique = new Map<string, { ref: string; nonce: string }>();
+    for (const l of sent) unique.set(String((l as any).ref), { ref: String((l as any).ref), nonce: String((l as any).inputs.nonce) });
+    expect(unique.size).toBe(3);
+
+    fx.write(d => {
+      let id = 9000;
+      for (const { ref, nonce: n } of unique.values()) {
+        const sha = fx.repo.git('--git-dir', fx.repo.origin, 'rev-parse', 'refs/heads/' + ref);
+        d.runs.push({
+          databaseId: id, workflow: 'ci.yml', headBranch: ref, headSha: sha,
+          status: 'completed', conclusion: 'success', url: 'https://example.invalid/runs/' + id,
+          event: 'workflow_dispatch', displayTitle: 'CI [eval-bg ' + n + ']',
+        });
+        if (ref.endsWith('/t0')) {
+          d.runs.push({
+            databaseId: id + 100, workflow: 'ci.yml', headBranch: ref, headSha: sha,
+            status: 'completed', conclusion: 'cancelled', url: 'https://example.invalid/runs/' + (id + 100),
+            event: 'workflow_dispatch', displayTitle: 'CI [eval-bg ' + n + ']',
+          });
+        }
+        id++;
+      }
+    });
+
+    const status = queue(fx, ['train', 'status', '--train', nonce]);
+    expect(status.status, status.err + status.out).toBe(EXIT.ok);
+    expect(status.out.match(/state=dispatched/g)?.length).toBe(3);
+    expect(status.out.match(/state=absent/g)?.length).toBe(3);
+    const before = dispatches(fx, 'ci.yml').length;
+    const verdict = queue(fx, ['train', 'verdict', '--train', nonce]);
+    expect(verdict.status, verdict.err + verdict.out).toBe(EXIT.ok);
+    expect(line(verdict.out, 'VERDICT:')).toBe('VERDICT: GREEN train ' + nonce + ' landable=2/2');
+    expect(dispatches(fx, 'ci.yml')).toHaveLength(before);
+    // Re-running train status after verdict stays idempotent: superseded a1..a3 stay absent and settled attempts stay completed.
+    const afterStatus = queue(fx, ['train', 'status', '--train', nonce]);
+    expect(afterStatus.out.match(/state=absent/g)?.length).toBe(3);
+    expect(afterStatus.out.match(/state=completed/g)?.length).toBe(3);
+  }, 300_000);
+
+  test('generic train: train build --train directly re-adopts late-indexed runs before the 2-send refusal fires, with zero third sends', () => {
+    const { fx, pins } = genericTrain();
+    fx.write(d => { d.rules['ci.yml'] = { silent: true } as never; });
+    const nonce = nonceOf(queue(fx, ['train', 'build', '--prs', pins]).out);
+    expect(queue(fx, ['train', 'watch', '--train', nonce, '--timeout', '120']).err).toContain('(QUEUE_TRAIN_DISPATCH_UNKNOWN)');
+
+    const sent = dispatches(fx, 'ci.yml');
+    const unique = new Map<string, { ref: string; nonce: string }>();
+    for (const l of sent) unique.set(String((l as any).ref), { ref: String((l as any).ref), nonce: String((l as any).inputs.nonce) });
+    fx.write(d => {
+      let id = 9100;
+      for (const { ref, nonce: n } of unique.values()) {
+        const sha = fx.repo.git('--git-dir', fx.repo.origin, 'rev-parse', 'refs/heads/' + ref);
+        d.runs.push({
+          databaseId: id, workflow: 'ci.yml', headBranch: ref, headSha: sha,
+          status: 'completed', conclusion: 'success', url: 'https://example.invalid/runs/' + id,
+          event: 'workflow_dispatch', displayTitle: 'CI [eval-bg ' + n + ']',
+        });
+        id++;
+      }
+    });
+
+    const before = dispatches(fx, 'ci.yml').length;
+    const rebuilt = queue(fx, ['train', 'build', '--train', nonce]);
+    expect(rebuilt.status, rebuilt.err + rebuilt.out).toBe(EXIT.ok);
+    expect(dispatches(fx, 'ci.yml')).toHaveLength(before);
+    const verdict = queue(fx, ['train', 'verdict', '--train', nonce]);
+    expect(verdict.status, verdict.err + verdict.out).toBe(EXIT.ok);
+    expect(line(verdict.out, 'VERDICT:')).toBe('VERDICT: GREEN train ' + nonce + ' landable=2/2');
+  }, 300_000);
+
+  test('generic train negative controls: wrong headSha, wrong branch, wrong event, and gh run list API errors never adopt or re-dispatch', () => {
+    const { fx, pins } = genericTrain();
+    fx.write(d => { d.rules['ci.yml'] = { silent: true } as never; });
+    const nonce = nonceOf(queue(fx, ['train', 'build', '--prs', pins]).out);
+    expect(queue(fx, ['train', 'watch', '--train', nonce, '--timeout', '120']).err).toContain('(QUEUE_TRAIN_DISPATCH_UNKNOWN)');
+
+    const unique = [...new Map(dispatches(fx, 'ci.yml').map(l => [String((l as any).ref), { ref: String((l as any).ref), nonce: String((l as any).inputs.nonce) }])).values()];
+    const t0 = unique[0]!;
+    const t1 = unique[1]!;
+    const t2 = unique[2]!;
+    const sha0 = fx.repo.git('--git-dir', fx.repo.origin, 'rev-parse', 'refs/heads/' + t0.ref);
+    const sha2 = fx.repo.git('--git-dir', fx.repo.origin, 'rev-parse', 'refs/heads/' + t2.ref);
+
+    fx.write(d => {
+      d.runs.push(
+        { databaseId: 9200, workflow: 'ci.yml', headBranch: 'main', headSha: sha0, status: 'completed', conclusion: 'success', url: 'https://example.invalid/runs/9200', event: 'workflow_dispatch', displayTitle: 'CI [eval-bg ' + t0.nonce + ']' },
+        { databaseId: 9201, workflow: 'ci.yml', headBranch: t1.ref, headSha: 'f'.repeat(40), status: 'completed', conclusion: 'success', url: 'https://example.invalid/runs/9201', event: 'workflow_dispatch', displayTitle: 'CI [eval-bg ' + t1.nonce + ']' },
+        { databaseId: 9202, workflow: 'ci.yml', headBranch: t2.ref, headSha: sha2, status: 'completed', conclusion: 'success', url: 'https://example.invalid/runs/9202', event: 'push', displayTitle: 'CI [eval-bg ' + t2.nonce + ']' },
+      );
+    });
+
+    const effectsBefore = trainJson(fx, nonce).effects.length;
+    const status = queue(fx, ['train', 'status', '--train', nonce]);
+    expect(status.status, status.err + status.out).toBe(EXIT.ok);
+    expect(status.out).not.toContain('state=dispatched');
+    expect(trainJson(fx, nonce).effects.length).toBe(effectsBefore);
+    expect(queue(fx, ['train', 'build', '--train', nonce]).err).toContain('(QUEUE_TRAIN_DISPATCH_UNKNOWN)');
+
+    const beforeApiErr = dispatches(fx, 'ci.yml').length;
+    const failedBuild = queue(fx, ['train', 'build', '--train', nonce], failRunList(fx).env);
+    expect(failedBuild.status).toBe(EXIT.refused);
+    expect(failedBuild.err).toContain('(QUEUE_TRAIN_DISPATCH_UNKNOWN)');
+    expect(failedBuild.err).toContain('cannot list ci.yml runs');
+    expect(dispatches(fx, 'ci.yml')).toHaveLength(beforeApiErr);
+  }, 300_000);
+
+  test('non-generic train: dispatch-absent rejects wrong headSha and re-adopts late-indexed valid run in both train status and train build without a duplicate dispatch', () => {
+    const fxA = trainFixture(TRAIN_POLICY, 'gstack-train-late-a-');
+    fixtures.push(fxA);
+    const h1 = openPr(fxA, '1');
+    const h2 = openPr(fxA, '2');
+    readyReceipt(fxA, '1', h1);
+    readyReceipt(fxA, '2', h2);
+    fxA.write(d => { d.rules['evals.yml'] = { silent: true }; });
+    const builtA = queue(fxA, ['train', 'build', '--prs', '1@' + h1 + ',2@' + h2]);
+    const nonceA = nonceOf(builtA.out);
+    expect(builtA.err).toContain('(QUEUE_TRAIN_DISPATCH_UNKNOWN)');
+    expect(queue(fxA, ['train', 'status', '--train', nonceA]).out).toContain('ATTEMPT: a1 gate state=absent');
+    expect(trainJson(fxA, nonceA).state).toBe('dispatch-absent');
+
+    const tA = trainJson(fxA, nonceA);
+    fxA.write(d => {
+      d.runs.push({
+        databaseId: 9300, workflow: 'evals.yml', headBranch: tA.branch, headSha: 'e'.repeat(40),
+        status: 'completed', conclusion: 'success', url: 'https://example.invalid/runs/9300',
+        event: 'workflow_dispatch', displayTitle: 'E2E Evals [eval-bg ' + nonceA + ']',
+      });
+    });
+    const effectsBeforeA = tA.effects.length;
+    const rejected = queue(fxA, ['train', 'status', '--train', nonceA]);
+    expect(rejected.out).toContain('ATTEMPT: a1 gate state=absent');
+    expect(trainJson(fxA, nonceA).state).toBe('dispatch-absent');
+    expect(trainJson(fxA, nonceA).effects.length).toBe(effectsBeforeA);
+
+    fxA.write(d => {
+      d.runs.push({
+        databaseId: 9301, workflow: 'evals.yml', headBranch: tA.branch, headSha: tA.head,
+        status: 'completed', conclusion: 'success', url: 'https://example.invalid/runs/9301',
+        event: 'workflow_dispatch', displayTitle: 'E2E Evals [eval-bg ' + nonceA + ']',
+      });
+    });
+    const adopted = queue(fxA, ['train', 'status', '--train', nonceA]);
+    expect(adopted.status, adopted.err + adopted.out).toBe(EXIT.ok);
+    expect(adopted.out).toContain('TRAIN: ' + nonceA + ' state=gate-pending');
+    expect(adopted.out).toContain('ATTEMPT: a1 gate state=dispatched nonce=' + nonceA + ' run=9301');
+    expect(trainJson(fxA, nonceA).state).toBe('gate-pending');
+    expect(line(adopted.out, 'NEXT:')).toBe('NEXT: gstack-ship-queue train verdict --train ' + nonceA);
+
+    const fxB = trainFixture(TRAIN_POLICY, 'gstack-train-late-b-');
+    fixtures.push(fxB);
+    const b1 = openPr(fxB, '1');
+    const b2 = openPr(fxB, '2');
+    readyReceipt(fxB, '1', b1);
+    readyReceipt(fxB, '2', b2);
+    fxB.write(d => { d.rules['evals.yml'] = { silent: true }; });
+    const nonceB = nonceOf(queue(fxB, ['train', 'build', '--prs', '1@' + b1 + ',2@' + b2]).out);
+    expect(queue(fxB, ['train', 'status', '--train', nonceB]).out).toContain('ATTEMPT: a1 gate state=absent');
+    const tB = trainJson(fxB, nonceB);
+    const beforeErrB = dispatches(fxB, 'evals.yml').length;
+    const apiErrB = queue(fxB, ['train', 'build', '--train', nonceB], failRunList(fxB).env);
+    expect(apiErrB.err).toContain('(QUEUE_TRAIN_DISPATCH_UNKNOWN)');
+    expect(dispatches(fxB, 'evals.yml')).toHaveLength(beforeErrB);
+    fxB.write(d => {
+      d.rules['evals.yml'] = GREEN_GATE;
+      d.runs.push({
+        databaseId: 9401, workflow: 'evals.yml', headBranch: tB.branch, headSha: tB.head,
+        status: 'completed', conclusion: 'success', url: 'https://example.invalid/runs/9401',
+        event: 'workflow_dispatch', displayTitle: 'E2E Evals [eval-bg ' + nonceB + ']',
+      });
+    });
+    const buildAdopt = queue(fxB, ['train', 'build', '--train', nonceB]);
+    expect(buildAdopt.status, buildAdopt.err + buildAdopt.out).toBe(EXIT.ok);
+    expect(trainJson(fxB, nonceB).state).toBe('gate-pending');
+    expect(dispatches(fxB, 'evals.yml')).toHaveLength(beforeErrB);
+    expect(buildAdopt.out).toContain('run 9401');
   }, 300_000);
 });
