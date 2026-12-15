@@ -12,6 +12,7 @@ import { spawnSync } from '../spawn-sync';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { laneOf, type Lane as Platform } from '../runtime-pins';
+import { isEmberTestFile } from './import-graph';
 
 export type LaneTier = 'unit' | 'serial' | 'e2e' | 'platform';
 
@@ -38,8 +39,9 @@ export interface Lane {
   source: string;
 }
 
-const TEST_COMMAND = /\b(?:bun test|bun run test\b|bun run test:|npm test|npm run test\b|pnpm test|yarn test|pytest|go test|cargo test|flutter test|dart test|dart run test|melos (?:run )?test|very_good test|rspec|bin\/test-lane|node --test|vitest|jest|test-(?:free|paid)-shards\.ts(?![^\n]*--(?:ci-verify|ci-plan|list)\b))\b/;
+const TEST_COMMAND = /\b(?:bun test|bun run test\b|bun run test:|npm test|npm run test\b|pnpm test|yarn test|pytest|go test|cargo test|flutter test|dart test|dart run test|melos (?:run )?test|very_good test|rspec|ember[ \t]+(?:test|exam)(?=$|[\s;&|)])|bin\/test-lane|node --test|vitest|jest|test-(?:free|paid)-shards\.ts(?![^\n]*--(?:ci-verify|ci-plan|list)\b))\b/;
 const TEST_FILE = /(?<![\w/])((?:[\w.-]+\/)*(?:test|tests|spec|__tests__)\/[\w./-]*\.(?:test|spec)\.[a-z]+|(?:[\w.-]+\/)*[\w.-]+\.(?:test|spec)\.[cm]?[jt]sx?|(?:[\w.-]+\/)*test\/(?:[\w.-]+\/)*[\w.-]+_test\.dart)(?![\w/])/g;
+const EMBER_TEST_TOKEN = /(?<![\w./-])([\w.-][\w./-]*-test\.(?:[cm]?[jt]s|[jt]sx))(?![\w/.-])/g;
 
 function indentOf(line: string): number { return line.length - line.trimStart().length; }
 
@@ -118,6 +120,12 @@ function commandTestFiles(command: string, start: string | null, scripts: Record
       const joined = cur === null ? null : path.posix.normalize(path.posix.join(cur, m[1]!)).replace(/^\.\//, '');
       if (joined === null || joined.startsWith('../')) return null;
       out.push(joined);
+    }
+    for (const m of seg.matchAll(EMBER_TEST_TOKEN)) {
+      if (cur === null) return null;
+      const joined = path.posix.normalize(path.posix.join(cur, m[1]!)).replace(/^\.\//, '');
+      if (joined.startsWith('../')) return null;
+      if (isEmberTestFile(joined)) out.push(joined);
     }
     if (scripts) {
       for (const m of seg.matchAll(/\b(?:bun|npm|pnpm|yarn)\s+(?:run\s+)?([A-Za-z0-9:_.-]+)/g)) {

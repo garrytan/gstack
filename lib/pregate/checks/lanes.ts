@@ -52,19 +52,23 @@ import type { CheckDef, CheckResult, PregateContext, RemoteObligation } from '..
 /** The runner a `.py`-only selection gets; it needs the pytest module importable by python3 (`pytestMissing`). */
 const PYTEST = 'python3 -m pytest {files}';
 
-/** The test command with `{files}`; detected from the repo when the config does not name one. The repo's bun, vitest or jest claims JS/TS files only; JS files that all load `node:test` get `node --test` ahead of vitest and jest, which find no suite in them, while bun runs them itself. */
+/** The test command with `{files}`; detected from the repo when the config does not name one. The repo's bun, vitest or jest claims JS/TS files only; JS files that all load `node:test` get `node --test` ahead of vitest and jest, which find no suite in them, while bun runs them itself. Classic Ember packages (`ember-qunit` / `ember-cli` / `ember-mocha` without vitest/jest) return null so Ember tests are never misrouted to `node --test` or `bun test`. */
 export function detectRunner(ctx: Pick<PregateContext, 'config' | 'repoRoot'>, files: readonly string[]): string | null {
   if (ctx.config.runner) return ctx.config.runner;
   const has = (f: string) => fs.existsSync(path.join(ctx.repoRoot, f));
-  let pkg: { devDependencies?: Record<string, string>; dependencies?: Record<string, string>; scripts?: Record<string, string> } = {};
-  try { pkg = JSON.parse(fs.readFileSync(path.join(ctx.repoRoot, 'package.json'), 'utf8')); } catch { /* no package.json */ }
+  const pkg = readPackageJson(ctx.repoRoot, '') ?? {};
   const deps = { ...pkg.dependencies, ...pkg.devDependencies };
   const jsts = files.every(f => /\.[cm]?[jt]sx?$/.test(f));
-  if (jsts && (has('bunfig.toml') || has('bun.lock') || has('bun.lockb'))) return 'bun test {files}';
+  const seenEmber = new Map<string, boolean>();
+  const classicEmber = jsts && (files.length
+    ? files.some(f => isClassicEmberScope(ctx.repoRoot, path.posix.dirname(f), seenEmber))
+    : isClassicEmberScope(ctx.repoRoot, '', seenEmber));
+  if (jsts && !classicEmber && (has('bunfig.toml') || has('bun.lock') || has('bun.lockb'))) return 'bun test {files}';
   if (files.length && files.every(f => /\.[cm]?js$/.test(f) && importsNodeTest(readRepoFile(ctx.repoRoot, f) ?? ''))) return 'node --test {files}';
-  if (jsts && deps.vitest) return 'npx vitest run {files}';
-  if (jsts && deps.jest) return 'npx jest {files}';
+  if (jsts && !classicEmber && deps.vitest) return 'npx vitest run {files}';
+  if (jsts && !classicEmber && deps.jest) return 'npx jest {files}';
   if (files.every(f => /\.py$/.test(f)) && files.length) return PYTEST;
+  if (classicEmber) return null;
   if (files.every(f => /\.[cm]?js$/.test(f)) && files.length) return 'node --test {files}';
   if (files.every(f => /\.[cm]?[jt]sx?$/.test(f)) && files.length && Bun.which('bun')) return 'bun test {files}';
   return null;
@@ -148,7 +152,42 @@ function cargoRunner(name: string, env: NodeJS.ProcessEnv): { runner: string } |
 
 type PackageJson = { packageManager?: string; devDependencies?: Record<string, string>; dependencies?: Record<string, string>; scripts?: Record<string, string> };
 function readPackageJson(repoRoot: string, dir: string): PackageJson | null {
-  try { return JSON.parse(readRepoFile(repoRoot, path.posix.join(dir, 'package.json')) ?? 'null'); } catch { return null; }
+  try {
+    const parsed = JSON.parse(readRepoFile(repoRoot, path.posix.join(dir, 'package.json')) ?? 'null');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as PackageJson : null;
+  } catch { return null; }
+}
+
+function hasVitestOrJest(pkg: PackageJson): boolean {
+  const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+  return Boolean(deps.vitest || deps.jest);
+}
+
+function hasClassicEmberDeps(pkg: PackageJson): boolean {
+  const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+  const script = typeof pkg.scripts?.test === 'string' ? pkg.scripts.test : '';
+  return Boolean(deps['ember-qunit'] || deps['ember-cli'] || deps['ember-mocha'] || /\bember[ \t]+(?:test|exam)(?=$|[\s;&|)])/.test(script));
+}
+
+/** Whether `dir` or an ancestor up to the repo root belongs to a classic Ember package without a nearer or co-located vitest/jest runner. */
+function isClassicEmberScope(repoRoot: string, dir: string, seen: Map<string, boolean>): boolean {
+  const walked: string[] = [];
+  let result = false;
+  for (let d = dir.replace(/\\/g, '/').replace(/^\.\//, ''); ; d = path.posix.dirname(d)) {
+    const rel = d === '.' || d === '/' ? '' : d;
+    if (rel === '..' || rel.startsWith('../')) break;
+    const cached = seen.get(rel);
+    if (cached !== undefined) { result = cached; break; }
+    walked.push(rel);
+    const pkg = readPackageJson(repoRoot, rel);
+    if (pkg) {
+      if (hasVitestOrJest(pkg)) { result = false; break; }
+      if (hasClassicEmberDeps(pkg)) { result = true; break; }
+    }
+    if (rel === '') break;
+  }
+  for (const w of walked) seen.set(w, result);
+  return result;
 }
 
 const LOCKFILES: Array<[string, string]> = [['pnpm-lock.yaml', 'pnpm'], ['yarn.lock', 'yarn'], ['bun.lock', 'bun'], ['bun.lockb', 'bun'], ['package-lock.json', 'npm'], ['npm-shrinkwrap.json', 'npm']];
@@ -233,6 +272,7 @@ export function planRuns(ctx: PregateContext, files: readonly string[]): RunPlan
   const playwright = new Map<string, string[]>();
   const seen = new Map<string, string | null>();
   const seenPackage = new Map<string, string | null>();
+  const seenEmber = new Map<string, boolean>();
   let model: CargoModel | null = null;
   const pkgRunners = new Map<string, ReturnType<typeof packageRunner>>();
   const rest: string[] = [];
@@ -261,6 +301,7 @@ export function planRuns(ctx: PregateContext, files: readonly string[]): RunPlan
       const r = pkgRunners.get(pkg);
       if (r && 'missing' in r) { missing.add(r.missing); unclaimed.push(f); continue; }
       if (r) { add(packages, pkg, under(pkg, f)); continue; }
+      if (isClassicEmberScope(ctx.repoRoot, pkg, seenEmber)) { unclaimed.push(f); continue; }
     }
     if (!f.endsWith('.dart')) { rest.push(f); continue; }
     const root = dartRoot(ctx.repoRoot, f, seen);

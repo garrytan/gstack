@@ -37,7 +37,8 @@ import { djangoEdges } from './django';
 import { rustEdges } from './rust';
 
 export const SOURCE_EXT = /\.(?:[cm]?[jt]sx?|py|rb|sh|bash|go|rs|dart)$/;
-export const TEST_FILE_RE = /(?:^|\/)(?:test|tests|spec|__tests__)\/.*\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)[^/]*\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]*\.py$|_test\.(?:py|go|rb)$|_spec\.rb$|(?:^|\/)[^/]*\.bats$|(?:^|\/)test\/(?:.*\/)?[^/]*_test\.dart$/;
+/** Filename-only test patterns; callers should use `isTestFile()` for directory-scoped Dart and Ember `*-test.*` rules and exclusions. */
+export const TEST_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]*\.py$|_test\.(?:py|go|rb)$|_spec\.rb$|\.bats$/;
 
 export interface Edge { from: string; via: 'import' | 'literal' | 'convention' | 'declared' | 'generated' | 'framework' }
 export interface Graph {
@@ -72,10 +73,28 @@ const RESOLVE_EXT = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '
 const PY_IMPORT = /(?:^|[;:])[ \t\f]*(?:from[ \t]+(\.+(?:\w[\w.]*)?|\w[\w.]*)[ \t]+import[ \t]+(\([^)]*\)|[^\n;]+)|import[ \t]+([^\n;]+))/gm;
 const PY_DOTTED = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$/;
 
+const DART_TEST_DIR = /(?:^|\/)test\//;
 /** Flutter's device-only directories: their Dart files need a device, so they are never tests here (a touched one has no lane until declared `[]`). */
 const DEVICE_TEST_DIR = /(?:^|\/)(?:integration_test|test_driver)\//;
 export function isDeviceDart(rel: string): boolean { return rel.endsWith('.dart') && DEVICE_TEST_DIR.test(rel); }
-export function isTestFile(rel: string): boolean { return TEST_FILE_RE.test(rel) && !isDeviceDart(rel); }
+/** Ember-style `*-test.{js,ts,jsx,tsx,mjs,cjs,mts,cts}` under `test/` or `tests/`, excluding fixture, snapshot, and addon dummy-app trees. */
+const EMBER_TEST_DIR = /(?:^|\/)tests?\//;
+const EMBER_TEST_EXCLUDED = /(?:^|\/)(?:fixtures|__fixtures__|__snapshots__|dummy\/app)\//;
+const EMBER_TEST_BASE = /^[^/]+-test\.(?:[cm]?[jt]s|[jt]sx)$/;
+export function isEmberTestFile(rel: string): boolean {
+  const slash = rel.lastIndexOf('/');
+  if (slash < 0 || !EMBER_TEST_BASE.test(rel.slice(slash + 1))) return false;
+  const dir = rel.slice(0, slash + 1);
+  return EMBER_TEST_DIR.test(dir) && !EMBER_TEST_EXCLUDED.test(dir);
+}
+export function isTestFile(rel: string): boolean {
+  const slash = rel.lastIndexOf('/');
+  const base = slash < 0 ? rel : rel.slice(slash + 1);
+  if (TEST_FILE_RE.test(base)) return true;
+  if (slash < 0) return false;
+  if (base.endsWith('_test.dart')) return DART_TEST_DIR.test(rel.slice(0, slash + 1)) && !isDeviceDart(rel);
+  return isEmberTestFile(rel);
+}
 
 /**
  * A repo file's text, or null when it is not a regular file, is a symlink

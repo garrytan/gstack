@@ -57,14 +57,14 @@ const MAX_BLOB_BYTES = 1024 * 1024;
 const REGEX_AFTER_PUNCT = '(,=:[!&|?{};+-*%<>~^';
 const REGEX_AFTER_WORD = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw', 'yield', 'await']);
 
-const JS_SKIP_RE = /(?<![.\w$])(?:(?:it|test|describe|context|suite)\s*\.(?:skip\.each\s*\(|skip\s*\(\s*(?:\)|0\b|true\b|[^)]*,\s*(?:(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>|(?:async\s+)?function\b))|skipIf\s*\(\s*true\s*\)|if\s*\(\s*false\s*\)|todo\s*\(\s*(?:0|[A-Za-z_$][\w$.]*)\s*,)|(?:xit|xtest|xdescribe)\s*\()/;
-const JS_ONLY_RE = /(?<![.\w$])(?:(?:it|test|describe|context|suite)\s*\.only(?:\.each)?|(?:fit|fdescribe))\s*\(/;
+const JS_SKIP_RE = /(?<![.\w$])(?:(?:it|test|describe|context|suite)\s*\.(?:skip\.each\s*\(|skip\s*\(\s*(?:\)|0\b|true\b|[^)]*,\s*(?:(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>|(?:async\s+)?function\b))|skipIf\s*\(\s*true\s*\)|if\s*\(\s*false\s*\)|todo\s*\(\s*(?:0|[A-Za-z_$][\w$.]*)\s*,)|(?:(?:QUnit\s*\.\s*)?module|QUnit)\s*\.\s*skip\s*\(|(?:xit|xtest|xdescribe)\s*\()/;
+const JS_ONLY_RE = /(?<![.\w$])(?:(?:it|test|describe|context|suite|(?:QUnit\s*\.\s*)?module|QUnit)\s*\.\s*only(?:\.each)?|(?:fit|fdescribe))\s*\(/;
 const PY_SKIP_RE = /@\s*pytest\.mark\.skip(?!if\b)(?:\s*\(|\s*$)|(?<![.\w])unittest\.skip(?!If\b|Unless\b)\s*\(/;
 const RUST_IGNORE_RE = /#\[\s*ignore(?:\s*=|\s*\])/;
 const RUST_ALLOW_RE = /#!?\[\s*allow\s*\([^)]*\b(warnings|dead_code)\b[^)]*\)\s*\]/;
 const INLINE_WAIVER_RE = /\bdiff-guard-ok:([^\n]*)$/;
 const TRIVIAL_TS_REASON = /^(?:todo|fixme|fix|hack|temp|wip|ignore|skip|broken|ts|type|error|lint)[\s.!?:;-]*$/i;
-const JS_TEST_HEAD_RE = /(?<![.\w$])(?:it|test)\s*\(\s*(?:0|[A-Za-z_$][\w$.]*)\s*,\s*(?:(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>|(?:async\s+)?function\s*\([^)]*\))\s*\{/;
+const JS_TEST_HEAD_RE = /(?<![.\w$])(?:QUnit\s*\.\s*test|it|test)\s*\(\s*(?:0|[A-Za-z_$][\w$.]*)\s*,\s*(?:(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>|(?:async\s+)?function\s*\([^)]*\))\s*\{/;
 const EMPTY_JS_TEST_RE = new RegExp(JS_TEST_HEAD_RE.source + /\s*\}\s*(?:,\s*[^)]*)?\)/.source);
 const OPEN_EMPTY_JS_TEST_RE = new RegExp(JS_TEST_HEAD_RE.source + /\s*$/.source);
 
@@ -401,7 +401,7 @@ function countTestCases(codeLines: string[], file: string): number {
     : /\.(?:java|kt|swift|php|cs)$/.test(file) ? /@Test\b|^\s*(?:public\s+)?(?:func|void|fun|function)\s+test\w+\s*\(/i
     : file.endsWith('.bats') ? /^\s*@test\b/ : null;
   if (re) { for (const l of codeLines) if (re.test(l)) count++; return count; }
-  for (const l of codeLines) for (const _ of l.matchAll(/(?<![.\w$])(?:it|test)(?:\.(?:each|concurrent|serial|skipIf|if|todo|only|skip))?\s*\(|(?<![.\w$])(?:xit|xtest|fit)\s*\(/g)) count++;
+  for (const l of codeLines) for (const _ of l.matchAll(/(?<![.\w$])(?:QUnit\s*\.\s*(?:test|skip|only)|(?:it|test)(?:\.(?:each|concurrent|serial|skipIf|if|todo|only|skip))?|xit|xtest|fit)\s*\(/g)) count++;
   return count;
 }
 
@@ -414,8 +414,8 @@ function extractTestNames(rawLines: string[], codeLines: string[], file: string)
     else if (RUST_EXT.test(file) && /#\[(?:\w+::)*test\b/.test(code)) {
       const m = /\bfn\s+(\w+)\s*\(/.exec((codeLines[i + 1] ?? '') + ' ' + (codeLines[i + 2] ?? ''));
       if (m) names.push(m[1]!);
-    } else if (/(?<![.\w$])(?:it|test)(?:\.(?:each|concurrent|serial|skipIf|if))?\s*\(/.test(code)) {
-      const m = /(?<![.\w$])(?:it|test)(?:\.(?:each|concurrent|serial|skipIf|if))?\s*\(\s*(['"`])([^'"`\n]+)\1/.exec(raw);
+    } else if (/(?<![.\w$])(?:QUnit\s*\.\s*test|(?:it|test)(?:\.(?:each|concurrent|serial|skipIf|if))?)\s*\(/.test(code)) {
+      const m = /(?<![.\w$])(?:QUnit\s*\.\s*test|(?:it|test)(?:\.(?:each|concurrent|serial|skipIf|if))?)\s*\(\s*(['"`])([^'"`\n]+)\1/.exec(raw);
       if (m) names.push(m[2]!.trim());
     }
   }
@@ -425,7 +425,7 @@ function extractTestNames(rawLines: string[], codeLines: string[], file: string)
 function testStem(file: string): { dir: string; stem: string } {
   const p = normPath(file), slash = p.lastIndexOf('/');
   const dir = slash < 0 ? '' : p.slice(0, slash), base = slash < 0 ? p : p.slice(slash + 1);
-  return { dir, stem: base.replace(/\.(?:test|spec)\.[cm]?[jt]sx?$/, '').replace(/_(?:test|spec)\.(?:py|go|rb|dart)$/, '').replace(/^test_/, '').replace(/\.[^.]+$/, '') };
+  return { dir, stem: base.replace(/\.(?:test|spec)\.[cm]?[jt]sx?$/, '').replace(/-test\.(?:[cm]?[jt]s|[jt]sx)$/, '').replace(/_(?:test|spec)\.(?:py|go|rb|dart)$/, '').replace(/^test_/, '').replace(/\.[^.]+$/, '') };
 }
 
 function isBareTsExpectError(commentLine: string): boolean {
@@ -465,10 +465,36 @@ function detectLintDisable(commentLine: string, codeLine: string, file: string):
   return null;
 }
 
-function detectSkipOrOnly(codeLine: string, file: string): { rule: 'test-skip' | 'test-only'; token: string } | null {
+interface QUnitBindings { skip: RegExp | null; only: RegExp | null }
+
+function collectQUnitBindings(split: { raw: string[]; code: string[]; comments: string[] } | null, file: string): QUnitBindings {
+  if (!split || !JS_EXT.test(file)) return { skip: null, only: null };
+  const stripped = split.raw.map((r, i) => stripLineComments(r, split.comments[i] ?? '')).join('\n');
+  const codeText = split.code.join('\n');
+  const skipNames: string[] = [], onlyNames: string[] = [];
+  for (const m of stripped.matchAll(/^\s*import(?:\s+[A-Za-z_$][\w$]*\s*,)?\s*\{([^}{]+)\}\s*from\s*['"](?:qunit|ember-qunit)['"]/gm)) {
+    const impAt = (m.index ?? 0) + m[0].indexOf('import');
+    if (codeText.slice(impAt, impAt + 6) !== 'import') continue;
+    for (const part of m[1]!.split(',')) {
+      const cleaned = part.trim();
+      if (!cleaned || /^type\s+/.test(cleaned)) continue;
+      const [orig, alias] = cleaned.split(/\s+as\s+/).map(s => s.trim());
+      const local = alias || orig;
+      if (!local || !/^[A-Za-z_$][\w$]*$/.test(local)) continue;
+      if (orig === 'skip') skipNames.push(local.replace(/\$/g, '\\$'));
+      else if (orig === 'only') onlyNames.push(local.replace(/\$/g, '\\$'));
+    }
+  }
+  const toCallRe = (names: string[]) => (names.length ? new RegExp(`(?<![.\\w$])(?:${names.join('|')})\\s*\\(`) : null);
+  return { skip: toCallRe(skipNames), only: toCallRe(onlyNames) };
+}
+
+function detectSkipOrOnly(codeLine: string, file: string, qunit?: QUnitBindings): { rule: 'test-skip' | 'test-only'; token: string } | null {
   if (JS_EXT.test(file)) {
     const onlyM = JS_ONLY_RE.exec(codeLine); if (onlyM) return { rule: 'test-only', token: onlyM[0].trim() };
     const skipM = JS_SKIP_RE.exec(codeLine); if (skipM) return { rule: 'test-skip', token: skipM[0].trim() };
+    const qOnly = qunit?.only?.exec(codeLine); if (qOnly) return { rule: 'test-only', token: qOnly[0].trim() };
+    const qSkip = qunit?.skip?.exec(codeLine); if (qSkip) return { rule: 'test-skip', token: qSkip[0].trim() };
   }
   if (PY_EXT.test(file)) { const skipM = PY_SKIP_RE.exec(codeLine); if (skipM) return { rule: 'test-skip', token: skipM[0].trim() }; }
   if (RUST_EXT.test(file) && RUST_IGNORE_RE.test(codeLine)) return { rule: 'test-skip', token: '#[ignore]' };
@@ -658,6 +684,7 @@ function checkAddedCodeLines(t: TouchedFile, input: DiffGuardInput, idx: DiffWid
   const addedEntries: Array<[number, string]> = (enteredScope && split) ? split.raw.map((r, i): [number, string] => [i + 1, r])
     : diff ? [...diff.addedLines.entries()] : (t.status === 'A' && split ? split.raw.map((r, i): [number, string] => [i + 1, r]) : []);
   if (!addedEntries.length) return;
+  const qunit = isTest ? collectQUnitBindings(split, file) : undefined;
   for (const [n, diffRaw] of addedEntries) {
     const fallback = split ? null : splitCodeAndComments(diffRaw, file);
     const codeLine = split ? (split.code[n - 1] ?? '') : (fallback!.code[0] ?? '');
@@ -667,10 +694,10 @@ function checkAddedCodeLines(t: TouchedFile, input: DiffGuardInput, idx: DiffWid
       let probe = codeLine;
       if (split && JS_EXT.test(file)) {
         const nextAdded = diff ? diff.addedLines.has(n + 1) : true;
-        if (/^\s*(?:\.(?:skip|only|todo|skipIf|if)\b|\()/.test(codeLine)) probe = `${split.code[n - 2] ?? ''} ${codeLine}`;
-        else if (!nextAdded && /(?:\b(?:it|test|describe|context|suite)|\.(?:skip|only|todo|skipIf|if))\s*$/.test(codeLine)) probe = `${codeLine} ${split.code[n] ?? ''}`;
+        if (/^\s*(?:\.(?:module\s*\.\s*)?(?:skip|only|todo|skipIf|if)\b|\()/.test(codeLine)) probe = `${split.code[n - 2] ?? ''} ${codeLine}`;
+        else if (!nextAdded && /(?:\b(?:it|test|describe|context|suite|module|QUnit)|\.(?:skip|only|todo|skipIf|if))\s*$/.test(codeLine)) probe = `${codeLine} ${split.code[n] ?? ''}`;
       }
-      const skipHit = detectSkipOrOnly(probe, file);
+      const skipHit = detectSkipOrOnly(probe, file, qunit);
       if (skipHit && (isTest || skipHit.token === '#[ignore]')) findings.push({ category: 'test-hollowing', rule: skipHit.rule, severity: 'fail', file, line: n, detail: `added unconditional ${skipHit.token}` });
     }
     if (isTest && isTautologyLine(codeLine, commentLine, rawLine, file)) findings.push({ category: 'test-hollowing', rule: 'tautology-assertion', severity: 'fail', file, line: n, detail: 'added trivial tautology assertion' });

@@ -66,7 +66,7 @@ function parsePlaywright(output: string): RunnerSummary | null {
   return { executed: count('passed') + count('flaky') + failed, skipped: count('skipped'), failed };
 }
 
-/** node --test: sum every contiguous `#|ℹ` summary block starting at `tests N`; bare `# tests 0` stays executed=0, skipped=0. */
+/** node --test and Testem (ember test) TAP: sum every contiguous `#|ℹ` summary block starting at `tests N`; bare `# tests 0` stays executed=0, skipped=0. */
 function parseNode(output: string): RunnerSummary | null {
   const lines = output.split('\n');
   let executed = 0;
@@ -81,9 +81,10 @@ function parseNode(output: string): RunnerSummary | null {
     const counts: Record<string, number> = {};
     let j = i + 1;
     for (; j < lines.length; j++) {
-      const m = /^\s*(?:#|ℹ)\s*(suites|pass|fail|cancelled|skipped|todo|duration_ms)\s+([\d.]+)/.exec(lines[j]!);
+      const m = /^\s*(?:#|ℹ)\s*(suites|pass|fail|cancelled|skipped|skip|todo|duration_ms)\s+([\d.]+)/.exec(lines[j]!);
       if (!m) break;
-      counts[m[1]!] = Number(m[2]);
+      const key = m[1] === 'skip' ? 'skipped' : m[1]!;
+      counts[key] = Number(m[2]);
     }
     i = j - 1;
     if (!['pass', 'fail', 'cancelled', 'skipped', 'todo'].some(k => k in counts)) {
