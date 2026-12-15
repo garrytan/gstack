@@ -41,7 +41,9 @@ import {
   type ShadowConvergenceTelemetry,
   type ShadowTimingTelemetry,
 } from "./review-convergence";
+import { deriveReviewStatus } from "./headless-artifacts";
 import { buildShadowFindings, type ShadowReviewLogMeta } from "./review-convergence-types";
+import { stampGateFindings } from "./review-evidence";
 import { receiptRuns } from "./ship-receipt";
 import { spawnSync } from "./spawn-sync";
 import { withFileLock } from "./spend-ledger";
@@ -392,6 +394,65 @@ function readPriorShadowSummary(shadowFile: string, stateRoot: string): ShadowCl
   return { earliestStartMs, maxWallMs, maxActiveMs };
 }
 
+const CLOSED_ACTIONS = new Set(["fixed", "auto-fixed", "resolved", "dismissed", "restored", "closed", "wontfix"]);
+const DERIVED_CHECK_KEYS = ["status", "unresolved", "issues_found", "critical_gaps", "findings_total", "findings_open"] as const;
+
+function isClosedReviewFinding(f: Record<string, unknown>): boolean {
+  const action = typeof f.action === "string" ? f.action.trim().toLowerCase() : "";
+  if (action === "open") return false;
+  if (CLOSED_ACTIONS.has(action)) return true;
+  const disp = typeof f.disposition === "string" ? f.disposition.trim().toLowerCase() : "";
+  if (CLOSED_ACTIONS.has(disp)) return true;
+  const st = typeof f.status === "string" ? f.status.trim().toLowerCase() : "";
+  return st === "resolved" || st === "fixed" || st === "closed";
+}
+
+function resolveReviewRowFindings(
+  lastRow: Record<string, unknown>,
+): { ok: true; findings: Array<Record<string, unknown>> } | { ok: false; status: "malformed" | "unreadable" } {
+  const inline = Array.isArray(lastRow.findings) ? (lastRow.findings as Array<Record<string, unknown>>) : null;
+  if (inline && inline.length > 0) return { ok: true, findings: inline };
+  if (typeof lastRow.findings_file === "string" && lastRow.findings_file.trim().length > 0) {
+    const filePath = lastRow.findings_file.trim();
+    let st: fs.Stats;
+    try { st = fs.lstatSync(filePath); } catch { return { ok: false, status: "unreadable" }; }
+    if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_SHADOW_READ_BYTES) return { ok: false, status: "unreadable" };
+    let text = "";
+    try { text = fs.readFileSync(filePath, "utf8"); } catch { return { ok: false, status: "unreadable" }; }
+    const rows: Array<Record<string, unknown>> = [];
+    for (const line of text.split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        const parsed = JSON.parse(line) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { ok: false, status: "malformed" };
+        rows.push(parsed as Record<string, unknown>);
+      } catch {
+        return { ok: false, status: "malformed" };
+      }
+    }
+    if (lastRow.status_source === "derived") {
+      const cloned = rows.map((r) => ({ ...r }));
+      stampGateFindings(cloned, "unattended");
+      const derived = deriveReviewStatus(cloned) as unknown as Record<string, unknown>;
+      for (const k of DERIVED_CHECK_KEYS) {
+        if (lastRow[k] !== undefined && lastRow[k] !== derived[k]) return { ok: false, status: "unreadable" };
+      }
+    }
+    return { ok: true, findings: rows };
+  }
+  const claimedNonZero =
+    Number(lastRow.issues_found ?? 0) > 0 ||
+    Number(lastRow.findings_open ?? 0) > 0 ||
+    Number(lastRow.unresolved ?? 0) > 0 ||
+    Number(lastRow.critical ?? 0) > 0 ||
+    Number(lastRow.critical_gaps ?? 0) > 0 ||
+    Number(lastRow.informational ?? 0) > 0 ||
+    Number(lastRow.findings_total ?? 0) > 0;
+  const claimedNotClean = typeof lastRow.status === "string" && lastRow.status !== "clean";
+  if (claimedNonZero || claimedNotClean) return { ok: false, status: "unreadable" };
+  return { ok: true, findings: [] };
+}
+
 function parseReviewLogMeta(reviewLogPath: string): ShadowReviewLogMeta {
   const counts = { critical: 0, high: 0, medium: 0, low: 0, cosmetic: 0, unknown: 0 };
   if (!reviewLogPath) return { status: "missing", earliestTsMs: null, counts, malformedLines: 0 };
@@ -422,10 +483,11 @@ function parseReviewLogMeta(reviewLogPath: string): ShadowReviewLogMeta {
   if (shipRows.length === 0) return { status: malformedLines > 0 ? "malformed" : "no_ship_rows", earliestTsMs, counts, malformedLines };
   const lastRow = shipRows.at(-1)!;
   if (lastRow.findings !== undefined && !Array.isArray(lastRow.findings)) return { status: "malformed", earliestTsMs, counts, malformedLines: malformedLines + 1 };
-  for (const f of (lastRow.findings ?? []) as Array<Record<string, unknown>>) {
+  const resolved = resolveReviewRowFindings(lastRow);
+  if (!resolved.ok) return { status: resolved.status, earliestTsMs, counts, malformedLines: malformedLines + (resolved.status === "malformed" ? 1 : 0) };
+  for (const f of resolved.findings) {
     if (!f || typeof f !== "object") continue;
-    const action = typeof f.action === "string" ? f.action.trim().toLowerCase() : "";
-    if (action === "fixed" || action === "auto-fixed" || action === "resolved" || action === "dismissed" || action === "restored") continue;
+    if (isClosedReviewFinding(f)) continue;
     const sev = typeof f.severity === "string" ? f.severity.trim().replace(/^\[|\]$/g, "").toLowerCase() : "";
     if (sev === "critical" || sev === "p0") counts.critical += 1;
     else if (sev === "high" || sev === "p1") counts.high += 1;

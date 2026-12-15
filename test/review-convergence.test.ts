@@ -921,6 +921,26 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
     expect(resOverCap2.decision).toBe("hard_stop_after_r4");
     expect(resOverCap2.can_ship).toBe(false);
 
+    // max_rounds: 1 refuses R2 continuation when R1 still has open blockers, while preserving R1 clean convergence
+    const r1Cap1Open = mkBaseInput({
+      current_head_sha: mh1,
+      current_tree_sha: mt1,
+      pilot_config: buildPilotPolicyConfig({ pilot_enabled: true, max_rounds: 1 }),
+      rounds: [r4Clean.rounds[0]!],
+    });
+    const resR1Cap1Open = evaluateConvergence(r1Cap1Open);
+    expect(resR1Cap1Open.decision).toBe("hard_stop_after_r4");
+    expect(resR1Cap1Open.allow_continue).toBe(false);
+    expect(resR1Cap1Open.next_allowed_round).toBeNull();
+    const r1Cap1Clean = mkBaseInput({
+      current_head_sha: mh1,
+      current_tree_sha: mt1,
+      pilot_config: buildPilotPolicyConfig({ pilot_enabled: true, max_rounds: 1 }),
+      rounds: [{ round_number: 1, pr_ref: "demo/repo#5", evaluated_head_sha: mh1, evaluated_tree_sha: mt1, evaluated_at_utc: "2026-12-10T10:00:00Z", scope_drift_detected: false, findings: [] }],
+    });
+    expect(evaluateConvergence(r1Cap1Clean).decision).toBe("converged_zero_blockers");
+    expect(evaluateConvergence(r1Cap1Clean).can_ship).toBe(true);
+
     // 11. NaN/fractional/negative claimed_cumulative_rounds and non-integer predecessor rounds_used fail closed in checkLineageViolations
     for (const badClaimed of [Number.NaN, Number.POSITIVE_INFINITY, 3.5, -1]) {
       const badLin = mkBaseInput();
@@ -1245,6 +1265,70 @@ describe("review-convergence-shadow: unconditional read-only telemetry, complete
     expect(cleanLogEntry!.findings.closures_since_prev).toBeNull();
     expect(cleanLogEntry!.findings.scope_drift_detected).toBeNull();
     expect(cleanLogEntry!.observation_status).toBe("incomplete");
+
+    // 3b. File-backed review findings (--findings FILE, status_source="derived") are resolved & verified, while missing/drifted/symlinked findings_file or inline-less non-clean rows fail unavailable (never fake zeros)
+    const findingsFile = path.join(fx.root, "derived-findings.jsonl");
+    fs.writeFileSync(
+      findingsFile,
+      [
+        JSON.stringify({ severity: "CRITICAL", action: "open" }),
+        JSON.stringify({ severity: "HIGH", action: "open" }),
+        JSON.stringify({ severity: "MEDIUM", action: "fixed" }),
+      ].join("\n") + "\n",
+    );
+    fs.writeFileSync(
+      emptySummary.review_log,
+      JSON.stringify({
+        skill: "review",
+        via: "ship",
+        status: "issues_open",
+        status_source: "derived",
+        findings_file: findingsFile,
+        unresolved: 2,
+        issues_found: 3,
+        critical_gaps: 1,
+        findings_total: 3,
+        findings_open: 2,
+        findings_resolved: 1,
+        timestamp: "2026-12-10T10:00:00.000Z",
+      }) + "\n",
+    );
+    const derivedEntry = recordShadowConvergenceTelemetry(fx.repoDir, fx.env, {
+      summary: emptySummary, ledger: emptyLedger, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", nowMs,
+    });
+    expect(derivedEntry!.findings.observed).toBe(true);
+    expect(derivedEntry!.findings.source).toBe("review_log");
+    expect(derivedEntry!.findings.open_critical).toBe(1);
+    expect(derivedEntry!.findings.open_high).toBe(1);
+    expect(derivedEntry!.findings.open_medium).toBe(0);
+
+    // Drifted/missing findings_file -> unavailable (null counts, never observed zeros!)
+    fs.writeFileSync(findingsFile, JSON.stringify({ severity: "LOW", action: "fixed" }) + "\n");
+    const driftedEntry = recordShadowConvergenceTelemetry(fx.repoDir, fx.env, {
+      summary: emptySummary, ledger: emptyLedger, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", nowMs,
+    });
+    expect(driftedEntry!.findings.observed).toBe(false);
+    expect(driftedEntry!.findings.source).toBe("unavailable");
+    expect(driftedEntry!.findings.open_critical).toBeNull();
+    expect(driftedEntry!.missing_fields).toContain("findings.review_log_unreadable");
+
+    // Non-clean review row with no inline findings and no findings_file -> unavailable (never fake zeros!)
+    fs.writeFileSync(
+      emptySummary.review_log,
+      JSON.stringify({ skill: "review", via: "ship", status: "issues_found", issues_found: 2, critical: 1, timestamp: "2026-12-10T10:00:00.000Z" }) + "\n",
+    );
+    const missingInlineEntry = recordShadowConvergenceTelemetry(fx.repoDir, fx.env, {
+      summary: emptySummary, ledger: emptyLedger, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", nowMs,
+    });
+    expect(missingInlineEntry!.findings.observed).toBe(false);
+    expect(missingInlineEntry!.findings.open_critical).toBeNull();
+    expect(missingInlineEntry!.missing_fields).toContain("findings.review_log_unreadable");
+
+    // Restore clean log for step 4
+    fs.writeFileSync(
+      emptySummary.review_log,
+      JSON.stringify({ skill: "review", via: "ship", status: "clean", timestamp: "2026-12-10T10:00:00.000Z", findings: [] }) + "\n",
+    );
 
     // 4. Complete observation with all required inputs -> observation_status === "complete", missing_fields === []
     writeBranchRoundsFixture(fx.env, fx.branch, fx.slug, mkTwoRounds(fx.head, fx.tree, true));

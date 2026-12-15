@@ -693,6 +693,11 @@ export function evaluateConvergence(input: DecisionPointInput): ConvergenceDecis
   }
 
   if (currentRound.round_number === 1) {
+    if (currentRound.round_number >= maxRounds) {
+      const capReasons = ["hard_stop_after_r4_no_r5_loop"];
+      if (input.captain_authorization && input.captain_authorization.authorized_for_round >= maxRounds + 1) capReasons.push("r5_loop_prohibited");
+      return make("hard_stop_after_r4", "architecturally_blocked", capReasons, { gates, dedup: dedupSummary });
+    }
     if (pilotActive && !withinCost) {
       return make("stop_objective_cost_ceiling", "architecturally_blocked", ["objective_cost_ceiling_reached"], { gates, dedup: dedupSummary });
     }
