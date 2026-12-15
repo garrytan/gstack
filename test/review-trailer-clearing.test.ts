@@ -6,8 +6,11 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { branchRoundsPath, recordBranchStop } from '../lib/branch-review-rounds';
+import { checkReviewSummary } from '../lib/review-eligibility';
 import { clearByReview, clearByTrailer } from '../lib/review-trailer-clearing';
 import { readRuledNotes, shiftedFinding, traceFinding } from '../lib/ruled-notes';
+import { securityFingerprints } from '../lib/security-findings';
 import { ruledOn } from '../lib/gate-dispositions';
 import { extractReceipt } from '../lib/ship-receipt';
 import { RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
@@ -193,6 +196,392 @@ describe('GSKI-1 #4: a fix with no Review-Finding trailer closes once a later cl
     g.f.git('rm', '-q', 'src/x.ts'); g.f.git('commit', '-qm', 'delete the file');
     expect(traceFinding(g.f.work, FP, before, headOf(g.f))).toBe('changed');
     expect(traceFinding(g.f.work, FP, before, 'not-a-commit')).toBeNull();
+  });
+
+  // Value: protects=prior-head ledger-identified security blockers fixed on a descendant commit and verified blocking=0 by a
+  //   completed whole-PR review clear via clearByReview without leaking raw path:line:security into public PR bodies, while
+  //   clearByTrailer still rejects security blockers, strict opaque reader IDs reject file paths, derived --findings rows
+  //   verify real files fail-closed (rejecting unread, missing, tampered, and unfixed deferred/rejected CRITICAL items),
+  //   and short-commit / descendant / post-review stop controls stay fail-closed;
+  //   fails_when=gstack-ship-receipt write or checkReviewSummary refuses a cleanly verified fixed security finding, OR
+  //   clearByTrailer / non-clean status / path-shaped ledger_id / unverified clean derived --findings / findings_unread /
+  //   unruled deferred CRITICAL / short-commit numeric voice / descendant open review / post-review source:stop bypasses enforcement;
+  //   seam=clearByTrailer, clearByReview, checkReviewSummary, and gstack-ship-receipt write
+  test('security blockers: clearByReview clears ledger-identified security findings after line fix + clean whole-PR review while clearByTrailer and fail-closed controls reject', () => {
+    const secId = 'p2/red-team#1';
+    const secFp = 'src/x.ts:1:security';
+    const secBlocker = {
+      fingerprint: secFp,
+      category: 'security',
+      specialist: 'red-team',
+      severity: 'CRITICAL',
+      action: 'open',
+      blocking: true,
+      ledger_id: secId,
+      raised_by: 'red-team',
+    };
+    const g = raised({ 'src/x.ts': 'export const x = 2;\n' }, secBlocker);
+    const raiseHead = headOf(g.f);
+    g.f.write({ 'src/x.ts': 'export const x = 3;\n' });
+    g.f.git('add', '-A');
+    g.f.git('commit', '-qm', 'fix security blocker', '--trailer', 'Review-Finding: ' + secId + ' reader=red-team');
+    const fixHead = headOf(g.f);
+    // Before whole-PR clean review, write still refuses.
+    expect(summaryThenWrite(g).w.status).toBe(3);
+
+    // Completed whole-PR review (range_base: null) + clean voice row at descendant HEAD.
+    logRow(g, 'review', { pass: 2, range_base: null, ...CLEAN });
+    logRow(g, 'adversarial-review', { status: 'clean', source: 'outside-voice', phase: 'adversarial', gate: 'informational', completed: true, findings: [] });
+    const rows = rowsOf(g);
+    const open = [{ id: secId, fingerprint: secFp }];
+
+    // clearByTrailer MUST keep excluding security findings even with a matching Review-Finding trailer + clean review.
+    expect(clearByTrailer(g.f.work, { head: fixHead, baseRef: 'origin/main', rows, open })).toEqual([]);
+    // clearByReview clears the ledger-identified security finding after line change + clean whole-PR review.
+    expect(clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows, open })).toEqual([
+      { id: secId, commit: fixHead, review: fixHead },
+    ]);
+
+    // End-to-end gstack-ship-receipt write succeeds with zero raw path:line:security leaks in the public body.
+    const { loop, w } = summaryThenWrite(g);
+    expect(loop.open).toEqual(open);
+    expect(w.status, w.stderr).toBe(0);
+    expect(w.stderr).toContain('REVIEW_CLEAR: ' + secId);
+    const bodyText = fs.readFileSync(g.body, 'utf8');
+    expect(securityFingerprints(bodyText)).toEqual([]);
+    expect(extractReceipt(bodyText).receipt?.cleared_by_review).toEqual([
+      { id: secId, commit: fixHead, review: fixHead },
+    ]);
+    expect(extractReceipt(bodyText).receipt?.cleared_by_trailer).toBeUndefined();
+
+    const pass2 = rows.filter(r => r.skill === 'review').at(-1)!;
+    const baseRows = rows.filter(r => r !== pass2 && !(r.skill === 'adversarial-review' && r.commit_full === fixHead));
+    const checkWith = (extraRows: Record<string, unknown>[], checkOpen: any[] = open, targetHead = fixHead) =>
+      clearByReview(g.f.work, { head: targetHead, baseRef: 'origin/main', rows: [...baseRows, ...extraRows], open: checkOpen });
+
+    // Positive controls: allowlisted case-insensitive 'PASSED' status, legitimate Step-11 adversarial-review
+    // with status='issues_found' containing only below-floor noted/fixed findings, and inline rows
+    // with disposition:'fixed' or status:'resolved' (no action field) MUST NOT falsely block clearing.
+    expect(checkWith([{ ...pass2, status: 'PASSED' }])).toHaveLength(1);
+    expect(checkWith([
+      pass2,
+      {
+        skill: 'adversarial-review', via: 'ship', status: 'issues_found', commit_full: fixHead, tree: pass2.tree,
+        completed: true, timestamp: new Date(Date.now() + 500).toISOString(),
+        findings: [
+          { fingerprint: 'src/x.ts:1:style', severity: 'INFORMATIONAL', blocking: false, action: 'noted' },
+          { fingerprint: 'src/x.ts:1:minor', severity: 'CRITICAL', blocking: true, action: 'fixed' },
+        ],
+      },
+    ])).toHaveLength(1);
+    expect(checkWith([
+      pass2,
+      {
+        skill: 'adversarial-review', via: 'ship', status: 'clean', commit_full: fixHead, tree: pass2.tree,
+        completed: true, findings_open: 0, timestamp: new Date(Date.now() + 500).toISOString(),
+        findings: [
+          { fingerprint: 'src/x.ts:1:derived-fixed', severity: 'CRITICAL', blocking: true, disposition: 'fixed' },
+          { fingerprint: 'src/x.ts:1:derived-resolved', severity: 'CRITICAL', blocking: true, status: 'resolved' },
+        ],
+      },
+    ])).toHaveLength(1);
+
+    // Negative controls on cleanReviewOf allowlist & finding semantics:
+    // (a) Non-allowlisted statuses ('stopped', 'ISSUES_FOUND', 'unavailable') and non-zero issues_found/critical/unread reject.
+    expect(checkWith([{ ...pass2, status: 'stopped' }])).toEqual([]);
+    expect(checkWith([{ ...pass2, status: 'ISSUES_FOUND' }])).toEqual([]);
+    expect(checkWith([{ ...pass2, status: 'unavailable' }])).toEqual([]);
+    expect(checkWith([{ ...pass2, issues_found: 1 }])).toEqual([]);
+    expect(checkWith([{ ...pass2, critical: 1 }])).toEqual([]);
+    expect(checkWith([{ ...pass2, findings_unread: 'findings file unreadable' }])).toEqual([]);
+    expect(checkWith([
+      pass2,
+      {
+        skill: 'adversarial-review', via: 'ship', status: 'clean', commit_full: fixHead, tree: pass2.tree,
+        completed: true, findings_unread: 'sibling findings file unreadable', timestamp: new Date(Date.now() + 500).toISOString(),
+      },
+    ])).toEqual([]);
+    // (b) Unruled CRITICAL / blocking:true finding with action:'deferred' or action:'noted' (even blocking:false on CRITICAL) stays open.
+    expect(checkWith([
+      pass2,
+      {
+        skill: 'adversarial-review', via: 'ship', status: 'issues_found', commit_full: fixHead, tree: pass2.tree,
+        completed: true, timestamp: new Date(Date.now() + 500).toISOString(),
+        findings: [{ fingerprint: 'src/x.ts:1:unruled-def', severity: 'CRITICAL', blocking: true, action: 'deferred' }],
+      },
+    ])).toEqual([]);
+    expect(checkWith([
+      pass2,
+      {
+        skill: 'adversarial-review', via: 'ship', status: 'issues_found', commit_full: fixHead, tree: pass2.tree,
+        completed: true, timestamp: new Date(Date.now() + 500).toISOString(),
+        findings: [{ fingerprint: 'src/x.ts:1:unruled-note', severity: 'CRITICAL', action: 'noted' }],
+      },
+    ])).toEqual([]);
+    expect(checkWith([
+      pass2,
+      {
+        skill: 'adversarial-review', via: 'ship', status: 'issues_found', commit_full: fixHead, tree: pass2.tree,
+        completed: true, timestamp: new Date(Date.now() + 500).toISOString(),
+        findings: [{ fingerprint: 'src/x.ts:1:crit-no-block', severity: 'CRITICAL', blocking: false, action: 'deferred' }],
+      },
+    ])).toEqual([]);
+    // (c) Range-only / scoped review NEVER clears a security blocker.
+    expect(checkWith([{ ...pass2, range_base: raiseHead }])).toEqual([]);
+    expect(checkWith([{ ...pass2, scope: 'scoped' }])).toEqual([]);
+    // (d) Sibling voice rows: open blocker, empty-findings issues_found, unanchored later open voice, short-commit legacy numeric codex-review, and later open review all block.
+    expect(checkWith([
+      pass2,
+      {
+        skill: 'adversarial-review', via: 'ship', timestamp: new Date(Date.now() + 500).toISOString(),
+        commit_full: fixHead, tree: pass2.tree, status: 'issues_found', completed: true,
+        findings: [{ fingerprint: 'src/x.ts:1:other', severity: 'CRITICAL', action: 'open', blocking: true }],
+      },
+    ])).toEqual([]);
+    expect(checkWith([
+      pass2,
+      {
+        skill: 'codex-review', via: 'ship', timestamp: new Date(Date.now() + 500).toISOString(),
+        commit_full: fixHead, tree: pass2.tree, status: 'issues_found', findings_open: 1, completed: true, findings: [],
+      },
+    ])).toEqual([]);
+    expect(checkWith([
+      pass2,
+      {
+        skill: 'adversarial-review', via: 'ship', status: 'issues_found', commit_full: fixHead,
+        tree: '', review_binding: { end_wtree: pass2.tree }, findings: [], timestamp: new Date(Date.now() + 1000).toISOString(),
+      },
+    ])).toEqual([]);
+    expect(checkWith([
+      pass2,
+      {
+        skill: 'adversarial-review', via: 'ship', status: 'clean', commit_full: fixHead,
+        tree: pass2.tree, findings: [{ fingerprint: 'src/x.ts:2:edge', action: 'open' }], timestamp: new Date(Date.now() + 1000).toISOString(),
+      },
+    ])).toEqual([]);
+    expect(checkWith([
+      pass2,
+      {
+        skill: 'codex-review', via: 'ship', status: 'completed', commit: fixHead.slice(0, 7),
+        findings: 2, findings_fixed: 1, timestamp: new Date(Date.now() + 1000).toISOString(),
+      },
+    ])).toEqual([]);
+    expect(checkWith([
+      pass2,
+      {
+        skill: 'codex-review', via: 'ship', status: 'issues_found', findings_open: 1,
+        timestamp: new Date(Date.now() + 1500).toISOString(),
+      },
+    ])).toEqual([]);
+    expect(checkWith([
+      pass2,
+      {
+        ...pass2, status: 'issues_found', converged: false, findings_open: 1,
+        findings: [{ fingerprint: 'src/x.ts:2:bug', severity: 'CRITICAL', action: 'open' }],
+        timestamp: new Date(Date.now() + 2000).toISOString(),
+      },
+    ])).toEqual([]);
+    // (e) Gate security finding NEVER clears via clearByReview.
+    const gateRows = baseRows.map(r => r.skill === 'adversarial-review'
+      ? { ...r, findings: [{ ...secBlocker, gate: 'RH-1' }] }
+      : r);
+    expect(clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...gateRows, pass2], open })).toEqual([]);
+    // (f) Strict opaque security ID enforcement: bare security fingerprints, synthetic IDs over id-less rows,
+    // and file-path-shaped ledger_ids (matched identically on both the raising row and open list) MUST all fail closed,
+    // while legitimate opaque reader/hash IDs clear.
+    const bareRows = baseRows.map(r => r.skill === 'adversarial-review'
+      ? { ...r, findings: [{ ...secBlocker, ledger_id: undefined }] }
+      : r);
+    expect(clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...bareRows, pass2], open: [secFp] })).toEqual([]);
+    expect(clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...bareRows, pass2], open: [{ id: 'p2/red-team#1', fingerprint: secFp }] })).toEqual([]);
+    for (const badId of [
+      'src/auth/token.ts',
+      'p2/src/auth/token.ts',
+      'auth.ts',
+      'auth.ts/red-team#1',
+      'p2/red-team/token.ts#1',
+      'p2/red-team#0',
+      'p0/red-team#1',
+      'src/x.ts:1:leak',
+    ]) {
+      const badIdRows = baseRows.map(r => r.skill === 'adversarial-review'
+        ? { ...r, findings: [{ ...secBlocker, ledger_id: badId }] }
+        : r);
+      expect(
+        clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...badIdRows, pass2], open: [{ id: badId, fingerprint: secFp }] }),
+        'rejected non-opaque id: ' + badId,
+      ).toEqual([]);
+    }
+    for (const goodId of [
+      'p1/specialist/security#1',
+      'p1-voices/outside-voice/astra-read-only#1',
+      'p1/specialist-batched#1/2#1',
+      'fc2/fix-check#1',
+      'sf-0123456789ab',
+    ]) {
+      const goodIdRows = baseRows.map(r => r.skill === 'adversarial-review'
+        ? { ...r, findings: [{ ...secBlocker, ledger_id: goodId }] }
+        : r);
+      expect(
+        clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...goodIdRows, pass2], open: [{ id: goodId, fingerprint: secFp }] }),
+        'accepted opaque id: ' + goodId,
+      ).toEqual([{ id: goodId, commit: fixHead, review: fixHead }]);
+    }
+    const sqliFp = 'src/x.ts:1:sqli';
+    const sqliRows = baseRows.map(r => r.skill === 'adversarial-review'
+      ? { ...r, findings: [{ ...secBlocker, fingerprint: sqliFp, category: 'security', ledger_id: undefined }] }
+      : r);
+    expect(clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...sqliRows, pass2], open: [sqliFp] })).toEqual([]);
+
+    // (f2) Clean --findings derived review and sibling voice rows: real JSONL files containing only genuinely closed/non-blocking
+    // items succeed in BOTH clearByReview and clearByTrailer, while derived clean rows pointing to deferred/rejected/accepted CRITICALs,
+    // missing files, malformed JSONL, or mismatched derived counts ALL fail closed.
+    const cleanDerivedFile = path.join(g.f.root, 'clean-derived.jsonl');
+    const cleanVoiceFile = path.join(g.f.root, 'clean-voice.jsonl');
+    fs.writeFileSync(cleanDerivedFile, [
+      JSON.stringify({ fingerprint: 'src/x.ts:1:style', severity: 'INFORMATIONAL', blocking: false, action: 'noted' }),
+      JSON.stringify({ fingerprint: 'src/x.ts:1:fixed-crit', severity: 'CRITICAL', blocking: true, disposition: 'fixed' }),
+    ].join('\n') + '\n');
+    fs.writeFileSync(cleanVoiceFile, [
+      JSON.stringify({ fingerprint: 'src/x.ts:1:voice-fixed', severity: 'CRITICAL', blocking: true, disposition: 'fixed' }),
+      JSON.stringify({ fingerprint: 'src/x.ts:1:voice-info', severity: 'INFORMATIONAL', blocking: false, disposition: 'deferred' }),
+    ].join('\n') + '\n');
+    const derivedCleanPass2 = {
+      ...pass2, status: 'clean', status_source: 'derived', findings_file: cleanDerivedFile,
+      unresolved: 0, issues_found: 2, critical_gaps: 0, findings_total: 2, findings_open: 0, findings_resolved: 2, findings: undefined,
+    };
+    const derivedCleanVoice = {
+      skill: 'adversarial-review', via: 'ship', status: 'clean', status_source: 'derived', findings_file: cleanVoiceFile,
+      unresolved: 0, issues_found: 2, critical_gaps: 0, findings_total: 2, findings_open: 0, findings_resolved: 2,
+      commit_full: fixHead, tree: pass2.tree, completed: true, timestamp: new Date(Date.now() + 1000).toISOString(),
+    };
+    expect(checkWith([derivedCleanPass2, derivedCleanVoice])).toHaveLength(1);
+
+    // Separate non-security trailer fixture proving clearByTrailer accepts verified clean derived rows and rejects unverified/deferred ones.
+    const nonSecId = 'p1/specialist-batched#1';
+    const nonSecFp = 'src/x.ts:1:bug';
+    const gTrailer = raised({ 'src/x.ts': 'export const x = 2;\n' }, {
+      fingerprint: nonSecFp, severity: 'CRITICAL', action: 'open', blocking: true, ledger_id: nonSecId, raised_by: 'specialist-batched',
+    });
+    gTrailer.f.write({ 'src/x.ts': 'export const x = 3;\n' });
+    gTrailer.f.git('add', '-A');
+    gTrailer.f.git('commit', '-qm', 'fix bug with trailer', '--trailer', 'Review-Finding: ' + nonSecId + ' reader=specialist');
+    const trailerHead = headOf(gTrailer.f);
+    logRow(gTrailer, 'review', { pass: 2, range_base: null, ...CLEAN });
+    const trailerRows = rowsOf(gTrailer);
+    const trailerPass2 = trailerRows.filter(r => r.skill === 'review').at(-1)!;
+    const trailerBase = trailerRows.filter(r => r !== trailerPass2);
+    const trailerDerivedPass2 = {
+      ...trailerPass2, status: 'clean', status_source: 'derived', findings_file: cleanDerivedFile,
+      unresolved: 0, issues_found: 2, critical_gaps: 0, findings_total: 2, findings_open: 0, findings_resolved: 2, findings: undefined,
+    };
+    const trailerDerivedVoice = { ...derivedCleanVoice, commit_full: trailerHead, tree: trailerPass2.tree };
+    expect(clearByTrailer(gTrailer.f.work, {
+      head: trailerHead, baseRef: 'origin/main',
+      rows: [...trailerBase, trailerDerivedPass2, trailerDerivedVoice],
+      open: [{ id: nonSecId, fingerprint: nonSecFp }],
+    })).toEqual([{ id: nonSecId, commit: trailerHead, review: trailerHead }]);
+
+    // Derived clean bypass negative controls: autoplan dispositions (deferred/rejected/accepted/partially_accepted) on CRITICAL,
+    // missing file, malformed JSONL, and count mismatch MUST fail closed in both clearByReview and clearByTrailer.
+    for (const badDisp of ['deferred', 'rejected', 'accepted', 'partially_accepted']) {
+      const badFile = path.join(g.f.root, 'derived-' + badDisp + '.jsonl');
+      fs.writeFileSync(badFile, JSON.stringify({
+        fingerprint: 'src/x.ts:1:unfixed', severity: 'CRITICAL', blocking: true, disposition: badDisp,
+      }) + '\n');
+      const forgedPass2 = {
+        ...pass2, status: 'clean', status_source: 'derived', findings_file: badFile,
+        unresolved: 0, issues_found: 1, critical_gaps: 0, findings_total: 1, findings_open: 0, findings_resolved: 1, findings: undefined,
+      };
+      const forgedVoice = {
+        skill: 'adversarial-review', via: 'ship', status: 'clean', status_source: 'derived', findings_file: badFile,
+        unresolved: 0, issues_found: 1, critical_gaps: 0, findings_total: 1, findings_open: 0, findings_resolved: 1,
+        commit_full: fixHead, tree: pass2.tree, completed: true, timestamp: new Date(Date.now() + 1000).toISOString(),
+      };
+      expect(checkWith([forgedPass2]), 'review derived ' + badDisp).toEqual([]);
+      expect(checkWith([pass2, forgedVoice]), 'voice derived ' + badDisp).toEqual([]);
+      expect(clearByTrailer(gTrailer.f.work, {
+        head: trailerHead, baseRef: 'origin/main',
+        rows: [...trailerBase, { ...trailerPass2, status: 'clean', status_source: 'derived', findings_file: badFile, unresolved: 0, issues_found: 1, critical_gaps: 0, findings_total: 1, findings_open: 0, findings_resolved: 1, findings: undefined }],
+        open: [{ id: nonSecId, fingerprint: nonSecFp }],
+      }), 'trailer derived ' + badDisp).toEqual([]);
+    }
+    const missingFile = path.join(g.f.root, 'does-not-exist.jsonl');
+    expect(checkWith([{ ...derivedCleanPass2, findings_file: missingFile }])).toEqual([]);
+    expect(checkWith([pass2, { ...derivedCleanVoice, findings_file: missingFile }])).toEqual([]);
+    const malformedFile = path.join(g.f.root, 'malformed.jsonl');
+    fs.writeFileSync(malformedFile, '{not json\n');
+    expect(checkWith([{ ...derivedCleanPass2, findings_file: malformedFile }])).toEqual([]);
+    // Count mismatch (file has 2 items, row claims 1) fails closed.
+    expect(checkWith([{ ...derivedCleanPass2, issues_found: 1, findings_total: 1, findings_resolved: 1 }])).toEqual([]);
+
+    // (g) checkReviewSummary (Steps 16-17 finish/push gate): clears fixed security blocker after clean whole-PR review,
+    // AND refuses when a post-review source:'stop' blocker is recorded at HEAD after that clean review!
+    const withStateEnv = <T>(state: string, fn: () => T): T => {
+      const saved = { GSTACK_STATE_ROOT: process.env.GSTACK_STATE_ROOT, GSTACK_HOME: process.env.GSTACK_HOME };
+      try {
+        process.env.GSTACK_STATE_ROOT = state;
+        process.env.GSTACK_HOME = state;
+        return fn();
+      } finally {
+        if (saved.GSTACK_STATE_ROOT === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = saved.GSTACK_STATE_ROOT;
+        if (saved.GSTACK_HOME === undefined) delete process.env.GSTACK_HOME; else process.env.GSTACK_HOME = saved.GSTACK_HOME;
+      }
+    };
+    expect(withStateEnv(g.f.state, () => checkReviewSummary(g.f.work, ['--base', 'main', '--since', g.since, '--no-ledger']))).toBeUndefined();
+
+    // Record a post-review source:'stop' blocker at HEAD after the clean review -> checkReviewSummary MUST refuse!
+    const envWithState = { ...process.env, GSTACK_STATE_ROOT: g.f.state, GSTACK_HOME: g.f.state, GSTACK_APPROVALS_MIRROR: '0' };
+    const stopRes = recordBranchStop(g.f.work, envWithState, {
+      run: 'post-clean-stop', head: fixHead, tree: pass2.tree, passes: 2,
+      unresolvedBlockers: [secFp], reason: 'PR_ROUND_CAP',
+    });
+    expect(stopRes.ok).toBe(true);
+    expect(withStateEnv(g.f.state, () => checkReviewSummary(g.f.work, ['--base', 'main', '--since', g.since, '--no-ledger']))).toContain('REVIEW_UNRECORDED_BLOCKERS');
+    const roundsLoc = branchRoundsPath(g.f.work, envWithState);
+    if (fs.existsSync(roundsLoc.file)) fs.rmSync(roundsLoc.file, { force: true });
+
+    // (h) Descendant commits on review.commit_full..head with open review / review-fix-check / voice rows block clearing!
+    g.f.write({ 'src/y.ts': 'export const y = 2;\n' });
+    g.f.git('add', '-A');
+    g.f.git('commit', '-qm', 'descendant commit after clean review');
+    const descHead = headOf(g.f);
+    const descTree = g.f.git('rev-parse', 'HEAD^{tree}').stdout.trim();
+    expect(checkWith([pass2], open, descHead)).toHaveLength(1);
+    expect(checkWith([
+      pass2,
+      {
+        skill: 'review', via: 'ship', pass: 3, status: 'issues_found', commit_full: descHead, tree: descTree,
+        completed: true, converged: false, timestamp: new Date(Date.now() + 2000).toISOString(),
+        findings: [{ fingerprint: 'src/y.ts:1:later-bug', severity: 'CRITICAL', blocking: true, action: 'open' }],
+      },
+    ], open, descHead)).toEqual([]);
+    expect(checkWith([
+      pass2,
+      {
+        skill: 'review-fix-check', via: 'ship', status: 'issues_open', commit_full: descHead, tree: descTree,
+        completed: true, findings_open: 1, timestamp: new Date(Date.now() + 2000).toISOString(), findings: [],
+      },
+    ], open, descHead)).toEqual([]);
+    expect(checkWith([
+      pass2,
+      {
+        skill: 'codex-review', via: 'ship', status: 'completed', commit: descHead.slice(0, 7),
+        findings: 1, findings_fixed: 0, timestamp: new Date(Date.now() + 2000).toISOString(),
+      },
+    ], open, descHead)).toEqual([]);
+
+    // (i) Editing a different line in the same file + clean whole-PR review still fails closed for security blockers & checkReviewSummary.
+    const gOther = raised({ 'src/x.ts': lines(30) }, { ...secBlocker, fingerprint: 'src/x.ts:5:security' });
+    gOther.f.write({ 'src/x.ts': lines(30).replace('export const v20 = 20;', 'export const v20 = 2000;') });
+    gOther.f.git('add', '-A');
+    gOther.f.git('commit', '-qm', 'edit unrelated line');
+    logRow(gOther, 'review', { pass: 2, range_base: null, ...CLEAN });
+    expect(clearByReview(gOther.f.work, {
+      head: headOf(gOther.f), baseRef: 'origin/main', rows: rowsOf(gOther),
+      open: [{ id: secId, fingerprint: 'src/x.ts:5:security' }],
+    })).toEqual([]);
+    expect(withStateEnv(gOther.f.state, () => checkReviewSummary(gOther.f.work, ['--base', 'main', '--since', gOther.since, '--no-ledger']))).toContain('REVIEW_UNRECORDED_BLOCKERS');
   });
 });
 

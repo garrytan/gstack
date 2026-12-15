@@ -1,0 +1,2 @@
+### Fixed
+- **Whole-PR security blocker clearing and release eligibility:** Security findings with strict opaque reader or hash ledger IDs that are fixed on a descendant commit and verified clean by a completed whole-PR review now clear in shipping receipts and release eligibility checks without exposing raw file paths, while trailer-only clearing, bare or path-shaped IDs, unreadable or unfixed derived findings files, and unresolved cap-stop or voice blockers continue to fail closed.

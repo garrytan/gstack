@@ -8,7 +8,8 @@ import { promptHash } from './review-brief-check';
 import { rank, readLedger, verify } from './review-ledger';
 import { REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
 import { isWorkdirClean } from './review-stages-validate';
-import { fingerprintAliases, ruledNotes } from './ruled-notes';
+import { clearByReview, clearByTrailer, type OpenBlocker } from './review-trailer-clearing';
+import { fingerprintAliases, ruledNotes, shiftedRulings } from './ruled-notes';
 import { runScriptSync } from './script-invocation';
 import { readRunRecord } from './ship-run-record';
 
@@ -419,18 +420,54 @@ export function receiptReviewProblem(receipt: Row, root?: string, base?: string,
   }
 }
 
-function unruledOpenCount(root: string, openList: unknown[]): number {
-  const open = openList.flatMap((o: unknown) => typeof o === 'string' ? [{ names: [o] }]
+const TARGETED_DESC = '(?:[a-z0-9_-]+(?:,[a-z0-9_-]+)*|docs-claim\\([a-z0-9_-]+(?:,[a-z0-9_-]+)*\\))';
+const TARGETED_ONLY_CAP_HINT = new RegExp(`^branch \\S+ (?:ruled edits since [0-9a-f]+ touch targeted class\\(es\\) \\(${TARGETED_DESC}\\), requiring a passing non-round targeted review|carries targeted class\\(es\\) \\(${TARGETED_DESC}\\) requiring a passing review_targeted record) on [0-9a-f]+ before shipping$`);
+
+function readReviewRows(root: string, base?: string): Row[] {
+  const read = runScriptSync(path.join(import.meta.dir, '../bin/gstack-review-read'), base ? ['--base', base] : [], {
+    cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024,
+  });
+  if (read.status !== 0) return [];
+  return (read.stdout ?? '').split(/\r?\n---CONFIG---/)[0]!.split('\n').flatMap(line => {
+    if (!line.trim() || line === 'NO_REVIEWS') return [];
+    try { const parsed = JSON.parse(line); return parsed && typeof parsed === 'object' ? [parsed as Row] : []; } catch { return []; }
+  });
+}
+
+function extractBaseArg(args: readonly string[]): string {
+  for (let i = args.length - 1; i >= 0; i--) {
+    const a = args[i]!;
+    if (a === '--base' && i + 1 < args.length) return args[i + 1]!;
+    if (a.startsWith('--base=')) return a.slice('--base='.length);
+  }
+  return 'main';
+}
+
+function unruledOpenCount(root: string, openList: unknown[], base = 'main'): number {
+  const open = openList.flatMap((o: unknown) => typeof o === 'string' ? [{ raw: o as OpenBlocker, id: o, names: [o] }]
     : o && typeof o === 'object' && typeof (o as any).id === 'string'
-      ? [{ names: [(o as any).id, (o as any).fingerprint].filter((n): n is string => typeof n === 'string') }] : []);
+      ? [{ raw: o as OpenBlocker, id: String((o as any).id), names: [(o as any).id, (o as any).fingerprint].filter((n): n is string => typeof n === 'string') }] : []);
   if (!open.length) return 0;
   let ruled: ReturnType<typeof ruledNotes> = [];
   try {
     const loc = locate({ cwd: root, env: process.env });
     if ('file' in loc) ruled = ruledNotes(readRecord(loc).rows);
   } catch { /* fail closed: treat rulings as empty */ }
-  const live = ruled.filter(n => n.head && spawnSync('git', ['merge-base', '--is-ancestor', n.head, 'HEAD'], { cwd: root, timeout: 30_000 }).status === 0);
-  return open.filter(o => !live.some(n => fingerprintAliases(n.finding).some(alias => o.names.includes(alias)))).length;
+  const head = git(root, ['rev-parse', 'HEAD']);
+  const onHead = (ruledHead: string) => !!ruledHead && spawnSync('git', ['merge-base', '--is-ancestor', ruledHead, head || 'HEAD'], { cwd: root, timeout: 30_000 }).status === 0;
+  const rows = readReviewRows(root, base);
+  const shifted = rows.length && ruled.length ? shiftedRulings(root, openList, rows, ruled, onHead) : [];
+  const live = [...ruled, ...shifted].filter(n => onHead(n.head));
+  const remaining = open.filter(o => !live.some(n => fingerprintAliases(n.finding).some(alias => o.names.includes(alias))));
+  if (!remaining.length || !rows.length || !/^[0-9a-f]{40}$/i.test(head)) return remaining.length;
+  const baseName = base.replace(/^origin\//, '');
+  const baseRef = git(root, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${baseName}^{commit}`]) ? `origin/${baseName}` : baseName;
+  const blockers = remaining.map(o => o.raw).filter((b): b is OpenBlocker => typeof b === 'string' || (typeof b.id === 'string' && typeof b.fingerprint === 'string'));
+  const byTrailer = clearByTrailer(root, { head, baseRef, rows, open: blockers });
+  const trailerIds = new Set(byTrailer.map(t => t.id));
+  const byReview = clearByReview(root, { head, baseRef, rows, open: blockers.filter(b => !trailerIds.has(typeof b === 'string' ? b : b.id)) });
+  const clearedIds = new Set([...trailerIds, ...byReview.map(t => t.id)]);
+  return remaining.filter(o => !clearedIds.has(o.id)).length;
 }
 
 export function checkReviewSummary(root: string, args: string[], expected?: Row): string | undefined {
@@ -440,8 +477,15 @@ export function checkReviewSummary(root: string, args: string[], expected?: Row)
   if (result.status !== 0) return result.stderr?.trim() || missing;
   const actual = JSON.parse(result.stdout);
   if (expected && JSON.stringify(actual) !== JSON.stringify(expected)) return `${ambiguous}: summary does not match the original run`;
+  if (!expected) {
+    const capStopLine = (result.stderr ?? '').split('\n').find(l => l.startsWith('REVIEW_CAP_STOP:'));
+    const capStopReason = capStopLine ? capStopLine.slice('REVIEW_CAP_STOP:'.length).trim() : '';
+    if (capStopLine !== undefined && !TARGETED_ONLY_CAP_HINT.test(capStopReason)) {
+      return `${omitted}: ${capStopReason || 'unresolved cap stop'}`;
+    }
+  }
   if (!expected && actual.open?.length) {
-    const open = unruledOpenCount(root, actual.open);
+    const open = unruledOpenCount(root, actual.open, extractBaseArg(args));
     if (open) return `${omitted}: ${open} open blockers`;
   }
 }
