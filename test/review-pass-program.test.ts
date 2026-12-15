@@ -375,7 +375,7 @@ describe('Capy pass program (fake host, real bins)', () => {
     };
     const firstPoll = await runPass(hP2, p2Input);
     expect(firstPoll).toContain('NEXT: poll');
-    expect(firstPoll).toMatch(/REVIEW_LOG_START: review --fix-range token=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\s+FIX_BASE=[0-9a-f]{40})?/i);
+    expect(firstPoll).toMatch(new RegExp(`REVIEW_LOG_START: review --fix-range token=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\s+FIX_BASE=${h1}`, 'i'));
     const mAfterFirst = JSON.parse(fs.readFileSync(path.join(p2Out, 'pass-manifest.json'), 'utf8')) as Manifest & { log_starts?: Record<string, string> };
     const storedToken = mAfterFirst.log_starts?.['pass:review --fix-range'] ?? '';
     expect(storedToken).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);

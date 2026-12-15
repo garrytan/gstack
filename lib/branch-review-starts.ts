@@ -493,7 +493,7 @@ export interface ManifestStartMeta {
   voices_only?: boolean; log_starts?: Record<string, unknown>;
   plan_lines?: string[];
   readers?: ManifestReaderMeta[];
-  sweeps?: Record<string, { start?: unknown; end?: unknown; history?: unknown[] }>;
+  sweeps?: Record<string, { attempt?: number; start?: unknown; end?: unknown; history?: unknown[] }>;
 }
 
 /** Normalize non-canonical pass IDs like "1", "pass-1", "pass_2", "pass1", or "run-pass-1" to canonical "p<N>". */
@@ -752,8 +752,7 @@ interface LedgerStopStub {
 
 function isFinalizedInReviewLog(
   reviewLogPath: string,
-  round: { head: string; tree: string; wtree?: string; pass_id?: string; started_at?: string },
-  extPrior: number,
+  round: { head: string; tree: string; wtree?: string; started_at?: string },
 ): boolean {
   const startMs = Date.parse(round.started_at ?? '');
   const rHead = round.head.toLowerCase();
@@ -764,18 +763,27 @@ function isFinalizedInReviewLog(
     const commit = rowCommitKey(row);
     if (!commit) continue;
     const rowTree = rowTreeKey(row);
-    const rowStartWtree = typeof row.review_binding?.start_wtree === 'string' && SHA40_RE.test(row.review_binding.start_wtree)
-      ? row.review_binding.start_wtree.toLowerCase()
-      : '';
+    const rawStartWtree = typeof row.review_binding?.start_wtree === 'string'
+      ? row.review_binding.start_wtree
+      : (typeof row.review_binding?.range_start_wtree === 'string' ? row.review_binding.range_start_wtree : '');
+    const rowStartWtree = SHA40_RE.test(rawStartWtree) ? rawStartWtree.toLowerCase() : '';
     const sameCommitAndTree = (commit === rHead || rHead.startsWith(commit))
       && (!rowTree || rowTree === rTree || rowStartWtree === rTree || (Boolean(rWtree) && rowStartWtree === rWtree));
     const sameStartTree = Boolean(rowStartWtree) && (rowStartWtree === rTree || (Boolean(rWtree) && rowStartWtree === rWtree));
     if (!sameCommitAndTree && !sameStartTree) continue;
-    const rowPass = typeof row.pass === 'number' && Number.isInteger(row.pass) && row.pass > 0 ? row.pass : undefined;
-    if (!passIdMatchesRowPass(round.pass_id, rowPass, extPrior)) continue;
-    const rowAtMs = Date.parse(typeof row.timestamp === 'string' ? row.timestamp : '');
-    const startFloorMs = Number.isFinite(startMs) ? Math.floor(startMs / 1000) * 1000 : NaN;
-    if (Number.isFinite(startFloorMs) && Number.isFinite(rowAtMs) && rowAtMs < startFloorMs) continue;
+    if (Number.isFinite(startMs)) {
+      const bindingStartMs = Date.parse(typeof row.review_binding?.started_at === 'string' ? row.review_binding.started_at : '');
+      if (Number.isFinite(bindingStartMs)) {
+        if (bindingStartMs < startMs) continue;
+      } else {
+        const rowTsRaw = typeof row.timestamp === 'string' ? row.timestamp.trim() : '';
+        const rowAtMs = Date.parse(rowTsRaw);
+        if (Number.isFinite(rowAtMs)) {
+          const thresholdMs = /\.\d+/.test(rowTsRaw) ? startMs : Math.floor(startMs / 1000) * 1000;
+          if (rowAtMs < thresholdMs) continue;
+        }
+      }
+    }
     return true;
   }
   return false;
@@ -788,6 +796,7 @@ function isAdmittedInProgressRoundManifest(
   unconsumedStarts: readonly UnconsumedReviewStart[],
   events: readonly Record<string, unknown>[],
 ): boolean {
+  if (path.basename(manifestPath) !== 'pass-manifest.json') return false;
   if (meta.voices_only || meta.retired_zero_readers || meta.read_only) return false;
   if (!unconsumedStarts.every(s => STEP9_START_SKILLS.has(s.skill))) return false;
   const firstStart = unconsumedStarts[0];
@@ -863,8 +872,7 @@ function isAdmittedInProgressRoundManifest(
   const reviewLogPath = path.join(projectDir, `${sanitizeSlug(branch.replace(/\//g, '-')) || 'unknown'}-reviews.jsonl`);
   if (isFinalizedInReviewLog(
     reviewLogPath,
-    { head: matched.head, tree: matched.tree, wtree: matched.wtree, pass_id: matched.pass_id, started_at: matched.started_at },
-    Math.max(0, ledger.external_prior_rounds ?? 0),
+    { head: matched.head, tree: matched.tree, wtree: matched.wtree, started_at: matched.started_at },
   )) return false;
 
   if (Array.isArray(meta.readers)) {
@@ -1017,6 +1025,39 @@ export function formatAmbiguousStartLines(params: {
   ];
 }
 
+const SAFE_RUN_SEGMENT_RE = /^[a-zA-Z0-9._:-]{1,120}$/;
+
+function isLocalBudgetRunForCheckout(
+  cwd: string,
+  branch: string,
+  rawStubRun: string,
+  localRun: string,
+  activeRun: string,
+  env: Env,
+): boolean {
+  const seg = rawStubRun.trim();
+  if (!seg || seg === '.' || seg === '..' || !SAFE_RUN_SEGMENT_RE.test(seg)) return false;
+  const budgetFile = path.join(resolveStateRoot(env), 'ship-runs', seg, 'budget.json');
+  if (!fs.existsSync(budgetFile)) return false;
+  let parsed: Record<string, unknown>;
+  try {
+    const raw = JSON.parse(fs.readFileSync(budgetFile, 'utf8'));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+    parsed = raw as Record<string, unknown>;
+  } catch { return false; }
+  if (parsed.kind !== 'gstack-ship-budget') return false;
+  if (typeof parsed.run !== 'string' || !sameRun(parsed.run, seg)) return false;
+  if (typeof parsed.checkout !== 'string' || !parsed.checkout.trim()) return false;
+  if (canonicalPath(parsed.checkout) !== canonicalPath(cwd)) return false;
+  if (typeof parsed.review_log !== 'string' || !parsed.review_log.trim()) return false;
+  const expectedLog = `${sanitizeSlug(branch.replace(/\//g, '-')) || 'unknown'}-reviews.jsonl`;
+  if (path.basename(parsed.review_log.trim()) !== expectedLog) return false;
+  const budgetShipRun = typeof parsed.ship_run === 'string' && parsed.ship_run.trim() ? runId(parsed.ship_run) : '';
+  if (localRun) return Boolean(budgetShipRun && sameRun(budgetShipRun, localRun));
+  if (activeRun) return !budgetShipRun || sameRun(budgetShipRun, activeRun);
+  return !budgetShipRun;
+}
+
 export function discoverOpenPrHistory(
   cwd: string,
   base: string,
@@ -1048,11 +1089,48 @@ export function discoverOpenPrHistory(
     return spawnSync('git', ['merge-base', '--is-ancestor', al, dl], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv }).status === 0;
   };
   const ext = prExternalPriorRounds(body, { ...opts, isAncestor: isAnc });
-  const hasPrHistory = receiptRuns(body).length > 0 || Boolean(extractReceipt(body).receipt);
-  const priorRounds = ext.selfStubDeducted ? ext.unmatchedRounds : ext.rounds;
-  const priorFull = ext.selfStubDeducted ? ext.unmatchedFull : ext.full;
+  const runs = receiptRuns(body);
+  const hasPrHistory = runs.length > 0 || Boolean(extractReceipt(body).receipt);
+  let selfStubOwned = false;
+  if (ext.selfStubDeducted) {
+    const startedByRun = new Map<string, (typeof runs)[number]>();
+    for (const r of runs) {
+      if (!r.mark && r.status === 'started' && typeof r.run === 'string' && r.run.trim()) {
+        startedByRun.set(runId(r.run), r);
+      }
+    }
+    const soleStub = startedByRun.size === 1 ? [...startedByRun.values()][0] : undefined;
+    const soleLocal = opts.localRecords?.length === 1 ? opts.localRecords[0] : undefined;
+    const rawStubRun = typeof soleStub?.run === 'string' ? soleStub.run.trim() : '';
+    const stubRun = rawStubRun ? runId(rawStubRun) : '';
+    const localRun = typeof soleLocal?.run === 'string' && soleLocal.run.trim() ? runId(soleLocal.run) : '';
+    const activeRun = typeof opts.activeRun === 'string' && opts.activeRun.trim() ? runId(opts.activeRun) : '';
+    const isStrictDescendantStub = Boolean(
+      soleStub?.head && soleLocal?.head
+      && soleStub.head.toLowerCase() !== soleLocal.head.toLowerCase()
+      && isAnc(soleLocal.head, soleStub.head),
+    );
+    const isBudgetRunFormat = /^ship-\d{8}T\d{6}-[0-9a-f]{6,}$/i.test(stubRun);
+    selfStubOwned = Boolean(
+      soleStub
+      && soleLocal
+      && (
+        (stubRun !== '' && ((localRun !== '' && sameRun(stubRun, localRun)) || (localRun === '' && activeRun !== '' && sameRun(stubRun, activeRun))))
+        || isLocalBudgetRunForCheckout(cwd, branch, rawStubRun, localRun, activeRun, env)
+        || (isBudgetRunFormat && isStrictDescendantStub && activeRun !== '' && localRun !== '' && sameRun(activeRun, localRun) && (opts.passedInRun ?? 0) > 0)
+      ),
+    );
+  }
+  if (ext.selfStubDeducted && !selfStubOwned) {
+    const rawExt = prExternalPriorRounds(body, { isAncestor: isAnc });
+    return hasPrHistory || rawExt.rounds > 0 || rawExt.full > 0
+      ? { priorRounds: rawExt.rounds, priorFull: rawExt.full, unmatchedRounds: rawExt.rounds, unmatchedFull: rawExt.full, authoritative: hasPrHistory, selfStubDeducted: false }
+      : null;
+  }
+  const priorRounds = selfStubOwned ? ext.unmatchedRounds : ext.rounds;
+  const priorFull = selfStubOwned ? ext.unmatchedFull : ext.full;
   return hasPrHistory || priorRounds > 0 || priorFull > 0 || ext.unmatchedRounds > 0 || ext.unmatchedFull > 0
-    ? { priorRounds, priorFull, unmatchedRounds: ext.unmatchedRounds, unmatchedFull: ext.unmatchedFull, authoritative: hasPrHistory, selfStubDeducted: ext.selfStubDeducted }
+    ? { priorRounds, priorFull, unmatchedRounds: ext.unmatchedRounds, unmatchedFull: ext.unmatchedFull, authoritative: hasPrHistory, selfStubDeducted: selfStubOwned ? true : ext.selfStubDeducted }
     : null;
 }
 

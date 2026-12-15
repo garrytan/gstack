@@ -21,7 +21,7 @@ import { spawnSync } from '../lib/spawn-sync';
 import { EXIT } from '../lib/headless-artifacts';
 import { checkoutTree } from '../lib/review-brief';
 import { readManifest } from '../lib/review-pass';
-import { readBranchRoundSummary } from '../lib/branch-review-rounds';
+import { evaluateDispatchGate, readBranchRoundSummary } from '../lib/branch-review-rounds';
 import { matchesOriginalInterruptedManifest, readUnconsumedStarts, type ManifestStartMeta, type UnconsumedReviewStart } from '../lib/branch-review-starts';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -1034,17 +1034,107 @@ exit 1
     };
     expect(matchesOriginalInterruptedManifest(dir, p2Mf, allCollectedMeta, 2, 2, unconsumedNow)).toBe(false);
 
-    // (d5) finished review-log row for Round 2 (status: 'unavailable', completed: false -> reconciled 'stopped')
-    const stopStart = runBin(dir, env, 'gstack-review-log', ['--start', 'review']);
-    expect(stopStart.status).toBe(EXIT.ok);
+    // (d4b) alternate manifest filename in r.out (e.g. alt.json) with fresh unconsumed start token MUST be rejected even with matching fields (specialist-batched#1)
+    const altStart = runBin(dir, env, 'gstack-review-log', ['--start', 'review']);
+    expect(altStart.status).toBe(EXIT.ok);
+    const altTok = altStart.stdout.trim();
+    const altMeta: ManifestStartMeta = { ...p2MetaClean, log_starts: { 'pass:review': altTok } };
+    const altMf = path.join(p2Out, 'alt.json');
+    fs.writeFileSync(altMf, JSON.stringify(altMeta, null, 2) + '\n');
+    const altUnconsumed = readUnconsumedStarts(dir, env, sumBeforeStart.revision, [p2Out]);
+    expect(altUnconsumed.map(s => s.token)).toEqual([altTok]);
+    expect(matchesOriginalInterruptedManifest(dir, altMf, altMeta, 2, 2, altUnconsumed)).toBe(false);
+    expect(evaluateDispatchGate(dir, env, { kind: 'stage', manifestPath: altMf, stage: 'red-team', base: 'main' })?.allowed).toBe(false);
+    fs.rmSync(altMf, { force: true });
+    fs.rmSync(altUnconsumed[0]!.file, { force: true });
+
+    // (d4c) additional negative-path guards in isAdmittedInProgressRoundManifest (specialist-batched#3):
+    // - non-AMBIGUOUS zero-blocker cap-refusal stop at stopMs >= matchedStartMs
+    const nonAmbigCapLedger = JSON.parse(savedLedger);
+    nonAmbigCapLedger.stops = [{ at: new Date(Date.now() + 5_000).toISOString(), head: h2, tree: t2, rounds: 2, cap: 2, reason: 'PR_ROUND_CAP: cap reached', unresolved_blockers: [], evidence_paths: [], source: 'cap-refusal' }];
+    fs.writeFileSync(sumBeforeStart.file, JSON.stringify(nonAmbigCapLedger, null, 2) + '\n');
+    expect(matchesOriginalInterruptedManifest(dir, p2Mf, p2MetaClean, 2, 2, unconsumedNow)).toBe(false);
+    fs.writeFileSync(sumBeforeStart.file, savedLedger);
+    // - active non-voice reader state === 'failed'
+    const failedReaderMeta: ManifestStartMeta = {
+      ...p2MetaClean,
+      readers: (p2MetaClean.readers ?? []).map((r, i) => (r.stage !== 'voices' && i === 0 ? { ...r, state: 'failed' } : r)),
+    };
+    expect(matchesOriginalInterruptedManifest(dir, p2Mf, failedReaderMeta, 2, 2, unconsumedNow)).toBe(false);
+    // - sweep attempt > 1 violation
+    const sweepViolMeta: ManifestStartMeta = {
+      ...p2MetaClean,
+      sweeps: { specialists: { attempt: 2, start: 's', end: { verdict: 'violation' } } },
+    };
+    expect(matchesOriginalInterruptedManifest(dir, p2Mf, sweepViolMeta, 2, 2, unconsumedNow)).toBe(false);
+    // - all rendered readers cancelled in ledger events
+    const savedEvents = fs.readFileSync(p2MetaClean.ledger!, 'utf8');
+    const renderedNames = [...new Set(savedEvents.trim().split('\n').map(l => JSON.parse(l)).filter(e => e.event === 'rendered' && e.reader).map(e => e.reader as string))];
+    expect(renderedNames.length).toBeGreaterThan(0);
+    fs.writeFileSync(p2MetaClean.ledger!, savedEvents + renderedNames.map(reader => JSON.stringify({ event: 'cancelled', reader })).join('\n') + '\n');
+    expect(matchesOriginalInterruptedManifest(dir, p2Mf, p2MetaClean, 2, 2, unconsumedNow)).toBe(false);
+    fs.writeFileSync(p2MetaClean.ledger!, savedEvents);
+    // - non-Step-9 skill in unconsumedStarts on non-voice manifest
+    expect(matchesOriginalInterruptedManifest(dir, p2Mf, p2MetaClean, 2, 2, [{ ...unconsumedNow[0]!, skill: 'adversarial-review' }])).toBe(false);
+
+    // (d5) review-log finalization checks (isolated: restore review_log after each subcase so (d6) tests moved HEAD independently)
+    const savedReviewLog = fs.existsSync(sumBeforeStart.review_log) ? fs.readFileSync(sumBeforeStart.review_log, 'utf8') : null;
+    const restoreReviewLog = () => {
+      if (savedReviewLog === null) fs.rmSync(sumBeforeStart.review_log, { force: true });
+      else fs.writeFileSync(sumBeforeStart.review_log, savedReviewLog);
+    };
     const shortH2 = sh(dir, env, 'git rev-parse --short HEAD');
+    const r2StartedMs = Date.parse(JSON.parse(savedLedger).rounds[1].started_at);
+
+    // (d5a) same-second earlier Round-1 row on same (head, tree) with review_binding.started_at < round.started_at MUST NOT falsely finalize active Round 2 (red-team#2)
+    const earlierSameSec = new Date(r2StartedMs - 50).toISOString();
+    fs.appendFileSync(sumBeforeStart.review_log, JSON.stringify({
+      skill: 'review', via: 'ship', pass: 1, status: 'issues_found', completed: true, converged: false,
+      commit: shortH2, commit_full: h2, tree: t2, timestamp: new Date(Math.floor(r2StartedMs / 1000) * 1000).toISOString().replace('.000Z', 'Z'),
+      review_binding: { state: 'verified', start_wtree: t2, end_wtree: t2, started_at: earlierSameSec },
+      findings: [],
+    }) + '\n');
+    expect(matchesOriginalInterruptedManifest(dir, p2Mf, p2MetaClean, 2, 2, unconsumedNow)).toBe(true);
+    restoreReviewLog();
+
+    // (d5b) finalized Round-2 row whose pass (2) disagrees with round.pass_id ('p1') MUST reject (specialist-batched#1)
+    const mismatchedPassLedger = JSON.parse(savedLedger);
+    mismatchedPassLedger.rounds[1].pass_id = 'p1';
+    fs.writeFileSync(sumBeforeStart.file, JSON.stringify(mismatchedPassLedger, null, 2) + '\n');
+    const p2MetaPass1: ManifestStartMeta = { ...p2MetaClean, pass: 'p1' };
+    const stopStartMismatch = runBin(dir, env, 'gstack-review-log', ['--start', 'review']);
+    expect(stopStartMismatch.status).toBe(EXIT.ok);
     expect(runBin(dir, env, 'gstack-review-log', [
-      '--finish', stopStart.stdout.trim(),
+      '--finish', stopStartMismatch.stdout.trim(),
       JSON.stringify({ skill: 'review', via: 'ship', pass: 2, status: 'unavailable', completed: false, converged: false, commit: shortH2, timestamp: new Date().toISOString(), findings: [] }),
     ]).status).toBe(EXIT.ok);
-    expect(matchesOriginalInterruptedManifest(dir, p2Mf, p2MetaClean, 2, 2, unconsumedNow)).toBe(false);
+    expect(matchesOriginalInterruptedManifest(dir, p2Mf, p2MetaPass1, 2, 2, unconsumedNow)).toBe(false);
+    fs.writeFileSync(sumBeforeStart.file, savedLedger);
+    restoreReviewLog();
 
-    // (d6) moved HEAD after Round 2 started
+    // (d5c) finalized Round-2 row with stale/backdated caller row.timestamp predating round.started_at, while logger-stamped review_binding.started_at >= round.started_at MUST reject (red-team#2)
+    const staleTsStart = runBin(dir, env, 'gstack-review-log', ['--start', 'review']);
+    expect(staleTsStart.status).toBe(EXIT.ok);
+    const staleTs = new Date(r2StartedMs - 60_000).toISOString();
+    expect(runBin(dir, env, 'gstack-review-log', [
+      '--finish', staleTsStart.stdout.trim(),
+      JSON.stringify({ skill: 'review', via: 'ship', pass: 2, status: 'unavailable', completed: false, converged: false, commit: shortH2, timestamp: staleTs, findings: [] }),
+    ]).status).toBe(EXIT.ok);
+    expect(matchesOriginalInterruptedManifest(dir, p2Mf, p2MetaClean, 2, 2, unconsumedNow)).toBe(false);
+    restoreReviewLog();
+
+    // (d5d) finalized --fix-range Round-2 row (review_binding.range_start_wtree + started_at) MUST reject even with stale caller timestamp
+    fs.appendFileSync(sumBeforeStart.review_log, JSON.stringify({
+      skill: 'review', via: 'ship', pass: 2, status: 'unavailable', completed: false, converged: false,
+      commit: shortH2, commit_full: h2, tree: t2, timestamp: staleTs, scope: 'fix-range', fix_base: h1,
+      review_binding: { state: 'fix-range', fix_base: h1, range_start_wtree: t2, range_end_wtree: t2, started_at: new Date(r2StartedMs + 100).toISOString() },
+      findings: [],
+    }) + '\n');
+    expect(matchesOriginalInterruptedManifest(dir, p2Mf, p2MetaClean, 2, 2, unconsumedNow)).toBe(false);
+    restoreReviewLog();
+
+    // (d6) moved HEAD after Round 2 started (with clean unfinalized review_log so HEAD/tree checks are tested independently)
+    expect(matchesOriginalInterruptedManifest(dir, p2Mf, p2MetaClean, 2, 2, unconsumedNow)).toBe(true);
     fs.appendFileSync(path.join(dir, 'src/server.ts'), 'export const moved_after_r2 = 12;\n');
     sh(dir, env, 'git add -A && git commit -qm moved-after-r2');
     expect(matchesOriginalInterruptedManifest(dir, p2Mf, p2MetaClean, 2, 2, unconsumedNow)).toBe(false);

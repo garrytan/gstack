@@ -1037,15 +1037,19 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     expect(t5).toBeTruthy();
   }, 120_000);
 
-  test('7. discoverOpenPrHistory does not double-count self-deducted Pass 1 PR stub without open ship-run while preserving genuine external prior rounds', () => {
+  test('7. discoverOpenPrHistory does not double-count owned self-stub without open ship-run while blocking cross-machine stub erasure', () => {
     const f = makeFixture({ branch: 'feat/self-stub-no-open-run', kind: 'light' });
     const h1 = f.head();
     const pr = f.wireOpenPr('72', '## Summary\n\nOpen PR.\n');
 
-    // Local Pass 1 completes with NO open gstack-ship-run record (no gstack-ship-preflight --run)
+    // Local Pass 1 runs under ship-stub-only-1 (or records run on ledger), then the open ship-run marker is absent
     expect(runBin(f, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', path.join(f.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0',
     ], pr.ghEnv).status).toBe(EXIT.ok);
+    const loc = branchRoundsPath(f.dir, f.env);
+    const l1 = JSON.parse(fs.readFileSync(loc.file, 'utf8'));
+    l1.rounds[0].run = 'ship-stub-only-1';
+    fs.writeFileSync(loc.file, JSON.stringify(l1, null, 2) + '\n');
     logReviewRow(f, 'review', {
       pass: 1,
       status: 'issues_found',
@@ -1053,7 +1057,7 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     }, pr.ghEnv);
     const rev2 = f.commitFile('src/app.ts', 'export const fixedNoRun = 2;\n', 'fix: after pass 1');
 
-    // Open PR body holds only the lane's own in-flight started Pass-1 stub (rounds=1, full=1) on post-fix head rev2
+    // Open PR body holds only the lane's own in-flight started Pass-1 stub (rounds=1, full=1) matching local run ID
     const selfStubBody = [
       '## Summary',
       '',
@@ -1068,9 +1072,9 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     ].join('\n') + '\n';
     pr.setBody(selfStubBody);
 
-    // Direct discoverOpenPrHistory without activeRun / passedInRun must return priorRounds=0, priorFull=0 when selfStubDeducted=true
+    // Direct discoverOpenPrHistory without activeRun / passedInRun returns priorRounds=0, priorFull=0 when run ID proves ownership
     const discoveredSelf = discoverOpenPrHistory(f.dir, 'main', pr.ghEnv, {
-      localRecords: [{ head: h1, round_kind: 'full' }],
+      localRecords: [{ run: 'ship-stub-only-1', head: h1, round_kind: 'full' }],
     });
     expect(discoveredSelf).toEqual({
       priorRounds: 0,
@@ -1081,14 +1085,13 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
       selfStubDeducted: true,
     });
 
-    // End-to-end Pass 2 dispatch without open ship-run must NOT double-count (1 local + 1 self stub -> 2/2 cap)
+    // End-to-end Pass 2 dispatch without open ship-run must NOT double-count (1 local + 1 owned self stub -> 2/2 cap)
     const p2Out = path.join(f.workDir, 'p2');
     const p2 = runBin(f, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', p2Out, '--pass', 'p2', '--',
       '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', h1,
     ], pr.ghEnv);
     expect(p2.status, p2.out + p2.err).toBe(EXIT.ok);
-    const loc = branchRoundsPath(f.dir, f.env);
     const ledgerAfterP2 = JSON.parse(fs.readFileSync(loc.file, 'utf8'));
     expect(ledgerAfterP2.external_prior_rounds ?? 0).toBe(0);
     expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(2);
@@ -1100,10 +1103,20 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     expect(p3.status).toBe(EXIT.refused);
     expect(p3.out + p3.err).toContain('PR_ROUND_CAP');
 
-    // Poisoned ledger self-heals from external_prior_rounds=1 -> 0 even without an open gstack-ship-run
+    // Poisoned ledger self-heals from external_prior_rounds=1 -> 0 via verified local budget.json even without an open ship-run
     const fHeal = makeFixture({ branch: 'feat/self-stub-heal-no-run', kind: 'light' });
     const healH1 = fHeal.head();
     const healPr = fHeal.wireOpenPr('73', '## Summary\n\nPoisoned PR.\n');
+    const budgetRunId = 'ship-20261215T010203-abcdef';
+    const budgetDir = path.join(fHeal.stateDir, 'ship-runs', budgetRunId);
+    fs.mkdirSync(budgetDir, { recursive: true });
+    fs.writeFileSync(path.join(budgetDir, 'budget.json'), JSON.stringify({
+      schema_version: 1,
+      kind: 'gstack-ship-budget',
+      run: budgetRunId,
+      checkout: fHeal.dir,
+      review_log: path.join(fHeal.stateDir, 'projects', 'example-guards-repo', 'feat-self-stub-heal-no-run-reviews.jsonl'),
+    }, null, 2) + '\n');
     expect(runBin(fHeal, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', path.join(fHeal.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0',
     ], healPr.ghEnv).status).toBe(EXIT.ok);
@@ -1117,7 +1130,7 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
       '## Summary',
       '<!-- gstack:agent-notes -->',
       '```gstack-receipt-runs',
-      JSON.stringify({ run: 'ship-poison-stub', head: healRev2.head, status: 'started', at: new Date().toISOString(), review_loop: { passes: 1, blocking_found: 0, deferred: 0, rounds: 1 } }),
+      JSON.stringify({ run: budgetRunId, head: healRev2.head, status: 'started', at: new Date().toISOString(), review_loop: { passes: 1, blocking_found: 0, deferred: 0, rounds: 1 } }),
       '```',
     ].join('\n') + '\n');
     const healLoc = branchRoundsPath(fHeal.dir, fHeal.env);
@@ -1131,6 +1144,98 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     ], healPr.ghEnv);
     expect(healP2.status, healP2.out + healP2.err).toBe(EXIT.ok);
     expect(JSON.parse(fs.readFileSync(healLoc.file, 'utf8')).external_prior_rounds ?? 0).toBe(0);
+
+    // Cross-machine takeover regression (red-team#1): Machine A (run-A) crashed with a sole started PR stub at H1;
+    // Machine B (run-B, fresh ledger with external_prior_rounds=1) dispatches Round 2 on H1 -> MUST NOT deduct or erase external_prior_rounds
+    const fCross = makeFixture({ branch: 'feat/cross-machine-takeover', kind: 'light' });
+    const crossH1 = fCross.head();
+    const crossPr = fCross.wireOpenPr('75', [
+      '## Summary',
+      '<!-- gstack:agent-notes -->',
+      '```gstack-receipt-runs',
+      JSON.stringify({ run: 'run-A', head: crossH1, status: 'started', at: new Date().toISOString(), review_loop: { passes: 1, blocking_found: 0, deferred: 0, rounds: 1 } }),
+      '```',
+    ].join('\n') + '\n');
+    // Machine B dispatches Round 2 on H1 under run-B (1 external prior + 1 local round = 2/2)
+    expect(runBin(fCross, 'gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', path.join(fCross.workDir, 'p2-b'), '--pass', 'p2', '--', '--gate-tagged', '0',
+    ], crossPr.ghEnv).status).toBe(EXIT.ok);
+    const crossLoc = branchRoundsPath(fCross.dir, fCross.env);
+    const crossLedger = JSON.parse(fs.readFileSync(crossLoc.file, 'utf8'));
+    crossLedger.rounds[0].run = 'run-B';
+    crossLedger.external_prior_rounds = 1;
+    crossLedger.external_prior_full = 1;
+    fs.writeFileSync(crossLoc.file, JSON.stringify(crossLedger, null, 2) + '\n');
+    // discoverOpenPrHistory MUST NOT deduct run-A's stub for run-B (neither with passedInRun=0 nor with activeRun=run-B, passedInRun=1, nor with bare local record)
+    const crossDisc0 = discoverOpenPrHistory(fCross.dir, 'main', crossPr.ghEnv, {
+      localRecords: [{ run: 'run-B', head: crossH1, round_kind: 'full' }],
+    });
+    expect(crossDisc0).toEqual({
+      priorRounds: 1,
+      priorFull: 1,
+      unmatchedRounds: 1,
+      unmatchedFull: 1,
+      authoritative: true,
+      selfStubDeducted: false,
+    });
+    const crossDiscActive = discoverOpenPrHistory(fCross.dir, 'main', crossPr.ghEnv, {
+      activeRun: 'run-B',
+      passedInRun: 1,
+      localRecords: [{ run: 'run-B', head: crossH1, round_kind: 'full' }],
+    });
+    expect(crossDiscActive).toEqual({
+      priorRounds: 1,
+      priorFull: 1,
+      unmatchedRounds: 1,
+      unmatchedFull: 1,
+      authoritative: true,
+      selfStubDeducted: false,
+    });
+    const crossDiscBare = discoverOpenPrHistory(fCross.dir, 'main', crossPr.ghEnv, {
+      localRecords: [{ head: crossH1, round_kind: 'full' }],
+    });
+    expect(crossDiscBare?.selfStubDeducted).toBe(false);
+    expect(crossDiscBare?.priorRounds).toBe(1);
+    // Staging red-team mid-Round-2 (which calls hydrateExternalPrHistory with passedInRun=0) MUST NOT erase external_prior_rounds
+    const crossMf = path.join(fCross.workDir, 'p2-b', 'pass-manifest.json');
+    completeReadersInStage(fCross, crossMf, new Set(['specialists']), `${fCross.tree()} ${fCross.dir}`, crossPr.ghEnv);
+    const crossStage = runBin(fCross, 'gstack-review-dispatch', ['stage', '--manifest', crossMf, '--stage', 'red-team'], crossPr.ghEnv);
+    expect(crossStage.status, crossStage.out + crossStage.err).toBe(EXIT.ok);
+    const crossAfterStage = JSON.parse(fs.readFileSync(crossLoc.file, 'utf8'));
+    expect(crossAfterStage.external_prior_rounds).toBe(1);
+    expect(readBranchRoundSummary(fCross.dir, fCross.env)!.rounds).toBe(2);
+    // After committing H2, Machine B attempting Round 3 MUST be blocked at PR_ROUND_CAP
+    fCross.commitFile('src/app.ts', 'export const crossFix = 3;\n', 'fix: after round 2');
+    const crossP3 = runBin(fCross, 'gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', path.join(fCross.workDir, 'p3-b'), '--pass', 'p3', '--', '--gate-tagged', '0',
+    ], crossPr.ghEnv);
+    expect(crossP3.status).toBe(EXIT.refused);
+    expect(crossP3.out + crossP3.err).toContain('PR_ROUND_CAP');
+
+    // Same-machine different ship_run budget.json negative control: budget.json belonging to run-A MUST NOT self-deduct for run-B
+    const crossBudgetId = 'ship-20261215T090909-123456';
+    const crossBudgetDir = path.join(fCross.stateDir, 'ship-runs', crossBudgetId);
+    fs.mkdirSync(crossBudgetDir, { recursive: true });
+    fs.writeFileSync(path.join(crossBudgetDir, 'budget.json'), JSON.stringify({
+      schema_version: 1,
+      kind: 'gstack-ship-budget',
+      run: crossBudgetId,
+      ship_run: 'run-A',
+      checkout: fCross.dir,
+      review_log: path.join(fCross.stateDir, 'projects', 'example-guards-repo', 'feat-cross-machine-takeover-reviews.jsonl'),
+    }, null, 2) + '\n');
+    crossPr.setBody([
+      '## Summary',
+      '<!-- gstack:agent-notes -->',
+      '```gstack-receipt-runs',
+      JSON.stringify({ run: crossBudgetId, head: crossH1, status: 'started', at: new Date().toISOString(), review_loop: { passes: 1, blocking_found: 0, deferred: 0, rounds: 1 } }),
+      '```',
+    ].join('\n') + '\n');
+    const crossDiffShipRun = discoverOpenPrHistory(fCross.dir, 'main', crossPr.ghEnv, {
+      localRecords: [{ run: 'run-B', head: crossH1, round_kind: 'full' }],
+    });
+    expect(crossDiffShipRun?.selfStubDeducted).toBe(false);
+    expect(crossDiffShipRun?.priorRounds).toBe(1);
 
     // Strict negative controls: real external prior rounds are NEVER deducted
     const fExt = makeFixture({ branch: 'feat/real-external-prior-kept', kind: 'light' });
