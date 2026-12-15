@@ -287,14 +287,82 @@ describe('structural active checklist emission in gstack-review-precision select
     expect(nonAppTests.activeChecklist.map((i) => i.id)).toContain('tests');
     expect(nonAppTests.activeChecklist.map((i) => i.id)).not.toContain('money-gate-concurrency');
 
-    const nonAppFrontendNegative = buildActiveReviewChecklist({
+    // Non-app PRs with explicit SCOPE_FRONTEND emit frontend-view and clear View/Frontend from NOT_APPLICABLE; without hasFrontend they keep it NOT_APPLICABLE
+    const nonAppFrontendScoped = buildActiveReviewChecklist({
       changedPaths: ['.github/workflows/ci.yml'],
       hasFrontend: true,
+      reviewMode: 'single-pass-inline',
+    });
+    expect(nonAppFrontendScoped.prType).toBe('CI/infra');
+    expect(nonAppFrontendScoped.items.map((i) => i.id)).toContain('frontend-view');
+    expect(nonAppFrontendScoped.notApplicable).not.toContain('View/Frontend');
+
+    const nonAppFrontendNegative = buildActiveReviewChecklist({
+      changedPaths: ['.github/workflows/ci.yml'],
+      hasFrontend: false,
       reviewMode: 'single-pass-inline',
     });
     expect(nonAppFrontendNegative.prType).toBe('CI/infra');
     expect(nonAppFrontendNegative.items.map((i) => i.id)).not.toContain('frontend-view');
     expect(nonAppFrontendNegative.notApplicable).toContain('View/Frontend');
+
+    // Executable source/frontend/script files under .github/ or matching Dockerfile* must NOT be swallowed as CI/infra
+    for (const p of [
+      '.github/actions/deploy-state-machine/index.ts',
+      'src/dockerfile_state_machine.ts',
+      'pkg/dockerfile-workflow.go',
+    ]) {
+      const codeSm = selectDiffTriggeredSpecialists({ changedPaths: [p], diffLines: 40 });
+      expect(codeSm.prType, p).toBe('application');
+      expect(codeSm.highRiskTriggers, p).toContain('state-machine');
+      expect(codeSm.activeChecklist.map((i) => i.id), p).toContain('state-machines');
+      expect(codeSm.activeChecklist.map((i) => i.id), p).toContain('state-data-preservation');
+      expect(codeSm.checklistNotApplicable, p).toEqual([]);
+      expect(codeSm.smallLowRisk, p).toBe(false);
+    }
+
+    for (const p of ['.github/scripts/gate-secret-scan.mjs', 'src/dockerfile.ts', 'lib/dockerfile_parser.py']) {
+      const appCode = selectDiffTriggeredSpecialists({ changedPaths: [p], diffLines: 40 });
+      expect(appCode.prType, p).toBe('application');
+      expect(appCode.activeChecklist.map((i) => i.id), p).toContain('state-data-preservation');
+      expect(appCode.checklistNotApplicable, p).toEqual([]);
+    }
+
+    const ghHtml = selectDiffTriggeredSpecialists({ changedPaths: ['.github/pages/index.html'], diffLines: 30 });
+    expect(ghHtml.prType).toBe('application');
+    expect(ghHtml.activeChecklist.map((i) => i.id)).toContain('frontend-view');
+    expect(ghHtml.checklistNotApplicable).toEqual([]);
+
+    const ghShell = selectDiffTriggeredSpecialists({ changedPaths: ['.github/scripts/deploy.sh'], diffLines: 30 });
+    expect(ghShell.prType).toBe('scripts/tooling');
+    expect(ghShell.activeChecklist.map((i) => i.id)).toContain('shell-injection');
+
+    for (const p of ['Dockerfile', 'Dockerfile.prod', 'docker/Dockerfile.alpine']) {
+      const df = selectDiffTriggeredSpecialists({ changedPaths: [p], diffLines: 25 });
+      expect(df.prType, p).toBe('CI/infra');
+    }
+
+    // GATE_INTEGRITY_ITEM preserves untrusted-data / anti-spoofing rule from review/checklist.md
+    const gateItem = tsSel.activeChecklist.find((i) => i.id === 'gate-integrity');
+    expect(gateItem?.text).toContain('untrusted author data');
+    expect(gateItem?.text).toContain('gstack-shortcut(dec-*)');
+    expect(gateItem?.text).toContain('gstack-decision-search');
+
+    // NON_APP_CHECKLIST carries Forced-CRITICAL (data loss, trust-boundary skip, uncapped spend) and sideways parity-twin checks
+    for (const p of ['bin/gstack-state-root.sh', 'scripts/ubi-runner.sh', '.github/workflows/evals.yml']) {
+      const nonApp = selectDiffTriggeredSpecialists({ changedPaths: [p], diffLines: 35 });
+      const fc = nonApp.activeChecklist.find((i) => i.id === 'forced-critical-sideways');
+      expect(fc, p).toBeDefined();
+      expect(fc?.pass, p).toBe('CRITICAL');
+      expect(fc?.text, p).toContain('data loss');
+      expect(fc?.text, p).toContain('uncapped spend');
+      expect(fc?.text, p).toContain('parity twins');
+    }
+
+    // Performance trigger emits a dedicated performance surface checklist rule
+    const perfSel = selectDiffTriggeredSpecialists({ changedPaths: ['src/query/loader.ts'], diffLines: 45 });
+    expect(perfSel.highRiskTriggers).toContain('performance');
+    expect(perfSel.activeChecklist.map((i) => i.id)).toContain('performance');
 
     const docsGuard = buildActiveReviewChecklist({
       changedPaths: ['docs/guide.md'],
@@ -308,6 +376,7 @@ describe('structural active checklist emission in gstack-review-precision select
       'gate-integrity',
       'approval-classes-repairs',
       'shell-injection',
+      'forced-critical-sideways',
       'completeness-gaps',
       'distribution-ci',
       'repo-conventions',
@@ -461,6 +530,27 @@ describe('structural active checklist emission in gstack-review-precision select
     expect(winCliCi.stdout).toContain('CHANGED_PATHS: .github/workflows/ci.yml');
     expect(winCliCi.stdout).toContain('PR_TYPE: CI/infra');
     expect(winCliCi.stdout).not.toContain('CHECKLIST [state-machines]');
+    expect(winCliCi.stdout).toContain('CHECKLIST [forced-critical-sideways] (CRITICAL):');
+    expect(winCliCi.stdout).toContain('NOT_APPLICABLE:');
+
+    // CLI select --paths with executable TS file under .github/ preserves application + state-machines
+    const ghTsCli = spawnSync(
+      process.execPath,
+      [...bunIsolationArgs(), PRECISION_BIN, 'select', '--diff-lines', '30', '--paths', '.github/actions/deploy-state-machine/index.ts', '--markers'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 20_000 },
+    );
+    expect(ghTsCli.status, ghTsCli.stderr).toBe(0);
+    expect(ghTsCli.stdout).toContain('PR_TYPE: application');
+    expect(ghTsCli.stdout).toContain('CHECKLIST [state-machines] (CRITICAL):');
+    expect(ghTsCli.stdout).not.toContain('NOT_APPLICABLE:');
+
+    // CLI select with invalid --diff-base fails closed with non-zero exit
+    const badBaseCli = spawnSync(
+      process.execPath,
+      [...bunIsolationArgs(), PRECISION_BIN, 'select', '--diff-base', 'nonexistent-ref-deadbeef', '--repo', repo, '--markers'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 20_000 },
+    );
+    expect(badBaseCli.status).not.toBe(0);
 
     // Without --markers, stdout stays pure JSON
     const plainJson = spawnSync(
@@ -578,6 +668,7 @@ describe('single-pass-inline prompt calibration and Gemini shell hint without bu
     ];
 
     for (const [label, doc] of docs) {
+      expect(doc, label).toContain('0 subagents unless 4/"full review"/"structured review"/"P1 gate"');
       expect(doc, label).toContain('inline:Step 1 `ACTIVE_CHECKLIST`(if present);else Read');
       expect(doc, label).not.toContain('`NO FINDINGS` > false blockers');
       expect(doc, label).not.toContain('<=4 drop');
