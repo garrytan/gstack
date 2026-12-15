@@ -7,7 +7,7 @@ Lazy reference for `/review`. Load only when calibrating borderline blocking cal
 Classify every finding symmetrically across Pass 1 and Pass 2 of the checklist:
 
 - **Verified concrete behavioral defects MUST be `CRITICAL` (`blocking: yes`):** whenever a finding names a specific on-disk `path:line`, a concrete reachable trigger, and a concrete failure mechanism — wrong output or return value, crash or unhandled error, race condition or TOCTOU, data or state corruption or loss, skipped auth/guard/validation/safety check, resource or process leak, broken API/CLI contract, or silent regression under reachable inputs — classify it `CRITICAL`. **Do NOT downgrade a verified concrete behavioral bug to `INFORMATIONAL` out of caution or because its category appears under Pass 2.**
-- **`INFORMATIONAL` (`blocking: no`) is strictly for non-defect observations:** style, naming, refactoring preferences, docs/comment polish, nice-to-have tests when production code works, or speculative hardening for unreachable states.
+- **`INFORMATIONAL` (`blocking: no`) is for lower-impact real defects, 5–6 medium-confidence code-traced caveats, docs/comment polish, and advisory simplification:** never promote style/naming nits or speculative guesses to `CRITICAL`, and drop unanchored guesses.
 - **Ban speculative and unanchored `CRITICAL`s:** never label "consider adding", style/naming/doc nits, or hypothetical "what if" scenarios without a concrete reachable code path as `CRITICAL`.
 
 ## Strict Evidence-Backed Blocker Gate

@@ -224,7 +224,7 @@ QA's `sections/...` and `templates/...` paths resolve from installed QA SKILL.md
 
 Apply both checklist passes in order and classify symmetrically across Pass 1 and Pass 2. Respect suppressions.
 Any verified concrete behavioral defect with an on-disk `path:line`, concrete reachable trigger, and concrete failure mechanism (wrong output/return value, crash/unhandled error, race/TOCTOU, data/state corruption or loss, skipped auth/guard/validation/safety check, resource/process leak, broken API/CLI contract, or silent regression) MUST be `CRITICAL` — never downgrade a verified behavioral bug to `INFORMATIONAL` out of caution.
-`INFORMATIONAL` is strictly for non-defect observations (style, naming, refactoring preferences, docs/comment polish, nice-to-have tests when production code works, or speculative hardening for unreachable states) and never earns another pass. Never mark speculative "consider adding", style nits, or unanchored claims `CRITICAL`, and run `gstack-review-precision gate` whenever `CRITICAL >= 1` (JSONL fields: `path`, `line`, `severity`, `summary`, `quote`, `trigger`, `executionTrace`, `caller_guard_checked: true`, `confidence`). `NO FINDINGS` is a complete result from any reviewer.
+`INFORMATIONAL` covers lower-impact real defects, 5–6 medium-confidence code-traced caveats, docs/comment polish, and advisory simplification (never earns another pass); drop pure style/naming nits and unanchored guesses. Never mark speculative "consider adding", style nits, or unanchored claims `CRITICAL`, and run `gstack-review-precision gate` whenever `CRITICAL >= 1` (JSONL fields: `path`, `line`, `severity`, `summary`, `quote`, `trigger`, `executionTrace`, `caller_guard_checked: true`, `confidence`). `NO FINDINGS` is a complete result from any reviewer.
 
 **Non-blocking Simplification Lens (`INFORMATIONAL`, `advisory:true` — never `CRITICAL`, ASK-only in Fix-First):**
 1. **Scope creep:** Did the diff touch files or add helpers/fallbacks/knobs outside the task's actual requirement?
@@ -431,7 +431,7 @@ Suppress only when all conditions hold: the user skipped the same unchanged find
 Matching explicitly skipped shared-code advice requires the complete procedure below.
 Failed/unknown eligibility requires fresh source review, never ordinary suppression.
 
-> **STOP.** Before 5.0 skip reuse, Read `~/.claude/skills/gstack/review/sections/shared-code-reuse.md` and execute it
+> **STOP.** Before 5.0, Read `~/.claude/skills/gstack/review/sections/shared-code-reuse.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 If N > 0, print once: "Suppressed N findings from prior reviews (previously skipped by user)"; do not repeat the items. Otherwise skip the summary.

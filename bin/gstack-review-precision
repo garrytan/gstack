@@ -16,6 +16,7 @@ import {
 import {
   detectStateMachineInDiff,
   FOCUSED_SPECIALISTS,
+  formatActiveChecklistMarkers,
   formatCanonicalFinding,
   GATE_JSONL_SCHEMA_HINT,
   isDocOnlyPath,
@@ -23,6 +24,7 @@ import {
   loadDiffHunksFromGit,
   measureDiffLineSplit,
   normalizeForcedSpecialist,
+  normalizeReviewPath,
   parsePreflightHost,
   refreshBaseBranch,
   resolveBaseBranchMergeBase,
@@ -520,7 +522,7 @@ function runSelect(args: string[]): void {
   } else {
     if (repoRoot !== null || diffLines === null) usage();
   }
-  const normalizedPaths = changedPaths.map((p) => p.replace(/^\.\//, '').replace(/\\/g, '/'));
+  const normalizedPaths = changedPaths.map((p) => normalizeReviewPath(p)).filter(Boolean);
   const pureDocs = isPureDocsDiff(normalizedPaths);
   if (normalizedPaths.length > 0 && !pureDocs) {
     const nonDocPaths = normalizedPaths.filter((p) => !isDocOnlyPath(p));
@@ -562,6 +564,13 @@ function runSelect(args: string[]): void {
     process.stdout.write(`TEST_DIFF_LINES: ${res.testDiffLines}\n`);
     process.stdout.write(`CHANGED_PATHS: ${normalizedPaths.join(',')}\n`);
     process.stdout.write(`SCOPE_STATE_MACHINE=${smVal}\n`);
+    process.stdout.write(
+      formatActiveChecklistMarkers({
+        prType: res.prType,
+        items: res.activeChecklist,
+        notApplicable: res.checklistNotApplicable,
+      }),
+    );
   }
   process.stdout.write(JSON.stringify(res) + '\n');
 }
