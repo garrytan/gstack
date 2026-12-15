@@ -838,6 +838,15 @@ describe('matchAttemptRun & isCurrentAttempt (late-indexed dispatch adoption gua
     expect(isCurrentAttempt(plain, [g1, g2], g1)).toBe(false);
     expect(isCurrentAttempt(plain, [g1, g2], g2)).toBe(true);
     expect(isCurrentAttempt(plain, [g1, g2, r1], r1)).toBe(true);
+    const bs1 = attempt({ id: 'b1', purpose: 'bisect', state: 'absent', nonce: 'n1', prefixes: [0, 1], gate: undefined });
+    const bs2 = attempt({ id: 'b2', purpose: 'bisect', state: 'dispatched', nonce: 'n2', prefixes: [0, 1], gate: undefined });
+    const bs3 = attempt({ id: 'b3', purpose: 'bisect', state: 'absent', nonce: 'n3', prefixes: [0], gate: undefined });
+    const bs4 = attempt({ id: 'b4', purpose: 'bisect', state: 'dispatched', nonce: 'n4', prefixes: [1], gate: undefined });
+    expect(isCurrentAttempt(plain, [bs1, bs2], bs1)).toBe(false);
+    expect(isCurrentAttempt(plain, [bs1, bs2], bs2)).toBe(true);
+    expect(isCurrentAttempt(plain, [bs1, bs3], bs1)).toBe(false);
+    expect(isCurrentAttempt(plain, [bs3, bs4], bs3)).toBe(true);
+    expect(isCurrentAttempt(plain, [bs3, bs4], bs4)).toBe(true);
   });
 });
 
@@ -1042,5 +1051,118 @@ describe('late-indexed dispatch re-adoption (#5011)', () => {
     expect(trainJson(fxB, nonceB).state).toBe('gate-pending');
     expect(dispatches(fxB, 'evals.yml')).toHaveLength(beforeErrB);
     expect(buildAdopt.out).toContain('run 9401');
+  }, 300_000);
+
+  test('non-generic train: train status never re-adopts superseded bisect attempts and never lets absent bisect clobber rebuild dispatch-absent', () => {
+    const fx = trainFixture(TRAIN_POLICY, 'gstack-train-bisect-late-');
+    fixtures.push(fx);
+    const h1 = openPr(fx, '1');
+    const h2 = openPr(fx, '2');
+    readyReceipt(fx, '1', h1);
+    readyReceipt(fx, '2', h2);
+    fx.write(d => { d.rules['evals.yml'] = { silent: true }; });
+    const nonce = nonceOf(queue(fx, ['train', 'build', '--prs', '1@' + h1 + ',2@' + h2]).out);
+    const dir = path.join(fx.state, 'ship-queue', 'trains', nonce);
+    const tPath = path.join(dir, 'train.json');
+    const aPath = (id: string) => path.join(dir, 'attempts', id + '.json');
+    const readA = (id: string) => JSON.parse(fs.readFileSync(aPath(id), 'utf8'));
+    const rec = JSON.parse(fs.readFileSync(tPath, 'utf8'));
+    const a1 = readA('a1');
+    const now = new Date(Date.now() + 60_000).toISOString();
+    rec.state = 'red';
+    rec.updated_at = now;
+    rec.attempts = ['a1', 'b1', 'b2'];
+    fs.writeFileSync(aPath('a1'), JSON.stringify({ ...a1, state: 'completed', outcome: 'RED', run: { id: 9500, url: 'https://example.invalid/runs/9500' }, updated_at: now }, null, 2));
+    fs.writeFileSync(aPath('b1'), JSON.stringify({ ...a1, id: 'b1', purpose: 'bisect', nonce: 'bisect-n1', state: 'absent', run: null, outcome: null, prefixes: [0, 1], updated_at: now }, null, 2));
+    fs.writeFileSync(aPath('b2'), JSON.stringify({ ...a1, id: 'b2', purpose: 'bisect', nonce: 'bisect-n2', state: 'dispatched', run: { id: 9502, url: 'https://example.invalid/runs/9502' }, outcome: null, prefixes: [0, 1], updated_at: now }, null, 2));
+    fs.writeFileSync(tPath, JSON.stringify(rec, null, 2));
+    fx.write(d => {
+      d.runs.push({
+        databaseId: 9501, workflow: 'evals.yml', headBranch: rec.branch, headSha: rec.head,
+        status: 'completed', conclusion: 'success', url: 'https://example.invalid/runs/9501',
+        event: 'workflow_dispatch', displayTitle: 'E2E Evals [eval-bg bisect-n1]',
+      });
+    });
+    const inRed = queue(fx, ['train', 'status', '--train', nonce]);
+    expect(inRed.status, inRed.err + inRed.out).toBe(EXIT.ok);
+    expect(readA('b1').state).toBe('absent');
+    expect(readA('b1').run).toBeNull();
+
+    // Now test rebuild in dispatch-absent with a single older absent bisect b1: b1 must NOT be adopted or clobber state to red
+    const now2 = new Date(Date.now() + 120_000).toISOString();
+    const rec2 = trainJson(fx, nonce);
+    rec2.state = 'dispatch-absent';
+    rec2.updated_at = now2;
+    rec2.attempts = ['a1', 'b1', 'r1'];
+    fs.writeFileSync(aPath('r1'), JSON.stringify({ ...a1, id: 'r1', purpose: 'rebuild', nonce: 'rebuild-n1', state: 'absent', run: null, outcome: null, prefixes: [0, 1], updated_at: now2 }, null, 2));
+    fs.writeFileSync(tPath, JSON.stringify(rec2, null, 2));
+    const rebuildWait = queue(fx, ['train', 'status', '--train', nonce]);
+    expect(rebuildWait.status, rebuildWait.err + rebuildWait.out).toBe(EXIT.ok);
+    expect(trainJson(fx, nonce).state).toBe('dispatch-absent');
+    expect(readA('b1').state).toBe('absent');
+    expect(readA('r1').state).toBe('absent');
+
+    // Once rebuild run appears late, r1 IS adopted and state moves cleanly to gate-pending while b1 stays absent
+    fx.write(d => {
+      d.runs.push({
+        databaseId: 9509, workflow: 'evals.yml', headBranch: rec.branch, headSha: rec.head,
+        status: 'completed', conclusion: 'success', url: 'https://example.invalid/runs/9509',
+        event: 'workflow_dispatch', displayTitle: 'E2E Evals [eval-bg rebuild-n1]',
+      });
+    });
+    const rebuildAdopted = queue(fx, ['train', 'status', '--train', nonce]);
+    expect(rebuildAdopted.status, rebuildAdopted.err + rebuildAdopted.out).toBe(EXIT.ok);
+    expect(trainJson(fx, nonce).state).toBe('gate-pending');
+    expect(readA('b1').state).toBe('absent');
+    expect(readA('r1').run?.id).toBe(9509);
+  }, 300_000);
+
+  test('generic train: train status respects held gate.lock (skips mutations without clobbering dispatching/absent attempts) and adopts once lock is released', () => {
+    const { fx, pins } = genericTrain();
+    fx.write(d => { d.rules['ci.yml'] = { silent: true } as never; });
+    const nonce = nonceOf(queue(fx, ['train', 'build', '--prs', pins]).out);
+    const dir = path.join(fx.state, 'ship-queue', 'trains', nonce);
+    const tPath = path.join(dir, 'train.json');
+    const aPath = (id: string) => path.join(dir, 'attempts', id + '.json');
+    const readA = (id: string) => JSON.parse(fs.readFileSync(aPath(id), 'utf8'));
+    const lockPath = path.join(dir, 'gate.lock');
+    const rec = JSON.parse(fs.readFileSync(tPath, 'utf8'));
+    const a0Id = rec.attempts[0] as string;
+    const a1Id = rec.attempts[1] as string;
+    const now = new Date(Date.now() + 60_000).toISOString();
+    rec.updated_at = now;
+    const a0 = { ...readA(a0Id), state: 'absent', run: null, updated_at: now };
+    const a1 = { ...readA(a1Id), state: 'dispatching', run: null, updated_at: now };
+    fs.writeFileSync(aPath(a0Id), JSON.stringify(a0, null, 2));
+    fs.writeFileSync(aPath(a1Id), JSON.stringify(a1, null, 2));
+    fs.writeFileSync(tPath, JSON.stringify(rec, null, 2));
+    const p0 = rec.gated.find((p: any) => p.index === a0.prefixes[0]);
+    fx.write(d => {
+      d.runs.push({
+        databaseId: 9601, workflow: 'ci.yml', headBranch: a0.ref, headSha: p0.commit,
+        status: 'completed', conclusion: 'success', url: 'https://example.invalid/runs/9601',
+        event: 'workflow_dispatch', displayTitle: 'CI [eval-bg ' + a0.nonce + ']',
+      });
+    });
+
+    // Hold gate.lock as a live process on this host
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, host: os.hostname() }));
+    const mtimeBefore = fs.statSync(tPath).mtimeMs;
+    const whileLocked = queue(fx, ['train', 'status', '--train', nonce]);
+    expect(whileLocked.status, whileLocked.err + whileLocked.out).toBe(EXIT.ok);
+    expect(whileLocked.out).toContain('STATUS: skipped reconciliation for ' + nonce);
+    expect(fs.existsSync(lockPath)).toBe(true);
+    expect(readA(a0Id).state).toBe('absent');
+    expect(readA(a0Id).run).toBeNull();
+    expect(readA(a1Id).state).toBe('dispatching');
+    expect(fs.statSync(tPath).mtimeMs).toBe(mtimeBefore);
+
+    // Release gate.lock: train status now acquires/releases the lease and adopts the late run
+    fs.rmSync(lockPath, { force: true });
+    const afterUnlock = queue(fx, ['train', 'status', '--train', nonce]);
+    expect(afterUnlock.status, afterUnlock.err + afterUnlock.out).toBe(EXIT.ok);
+    expect(fs.existsSync(lockPath)).toBe(false);
+    expect(readA(a0Id).state).toBe('dispatched');
+    expect(readA(a0Id).run?.id).toBe(9601);
   }, 300_000);
 });

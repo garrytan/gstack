@@ -302,8 +302,8 @@ function commandLive(a: AttemptRecord, g: TrainGate | undefined): boolean {
   return pidAlive(a.owner.pid);
 }
 
-/** One build or verdict at a time writes a generic train's attempts: a lock file naming its owner, taken over once that owner is gone (another host's after six hours). */
-function trainLease(t: TrainRecord): { release: () => void } | QueueFailure {
+/** One build, verdict, or status reconciliation at a time writes a generic train's attempts: a lock file naming its owner, taken over once that owner is gone (another host's after six hours). */
+export function trainLease(t: TrainRecord): { release: () => void } | QueueFailure {
   const file = path.join(trainDir(t.nonce), 'gate.lock');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   for (let i = 0; i < 2; i++) {
@@ -472,7 +472,11 @@ export function isCurrentAttempt(t: Pick<TrainRecord, 'gated'>, all: readonly At
     return all.filter(x => x.gate === a.gate && x.workflow === a.workflow && x.prefixes[0] === a.prefixes[0]).at(-1)?.id === a.id;
   }
   if (a.purpose === 'bisect') {
-    return all.filter(x => x.purpose === 'bisect' && x.nonce === a.nonce).at(-1)?.id === a.id;
+    const bisects = all.filter(x => x.purpose === 'bisect');
+    const pos = bisects.findIndex(x => x.id === a.id);
+    if (pos < 0) return false;
+    if (!a.prefixes.length) return pos === bisects.length - 1;
+    return !bisects.slice(pos + 1).some(x => x.prefixes.some(p => a.prefixes.includes(p)));
   }
   return all.filter(x => x.purpose !== 'bisect').at(-1)?.id === a.id;
 }

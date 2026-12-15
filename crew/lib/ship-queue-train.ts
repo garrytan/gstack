@@ -29,7 +29,7 @@ import { recordVerdict, screenVerdict, verdictLines } from './ship-queue-screen'
 import { stackTestLine, stackTests } from './ship-queue-stack-tests';
 import { stampChain } from './ship-queue-train-stamp';
 import { WAVE_TRIGGER, checkWavePin } from './ship-queue-wave';
-import { DISPATCH_RUN_LIMIT, advanceGeneric, baseRedAdmission, bindTrainReceipt, gatedChain, genericNext, isCurrentAttempt, listWorkflowDispatchRuns, matchAttemptRun, type VerifiedDispatchRun } from './ship-queue-train-gate';
+import { DISPATCH_RUN_LIMIT, advanceGeneric, baseRedAdmission, bindTrainReceipt, gatedChain, genericNext, isCurrentAttempt, listWorkflowDispatchRuns, matchAttemptRun, trainLease, type VerifiedDispatchRun } from './ship-queue-train-gate';
 import { asRun, execFor, newestBranchRun, prInfo, remoteBranchSha, repoSlug, runView, checkRun } from './ship-queue-train-github';
 import {
   TERMINAL_STATES, activeFreeze, attemptsOf, listTrains, loadBisect, loadReady, loadTrain, nowIso, persist, rebuildFromNotes, repoIdentity, trainFile,
@@ -620,6 +620,49 @@ export async function buildTrain(ctx: QueueContext, o: BuildOptions): Promise<Tr
   return advance(env, t, o, lines);
 }
 
+function statusNeedsReconcile(t: TrainRecord, all: readonly AttemptRecord[], a: AttemptRecord): boolean {
+  if (a.workflow === 'command') return false;
+  if (a.state === 'dispatching' || a.state === 'unknown') return true;
+  return a.state === 'absent' && !TERMINAL_STATES.includes(t.state) && !t.verdict
+    && isCurrentAttempt(t, all, a) && (!!t.gated || a.purpose !== 'bisect' || t.state === 'red');
+}
+
+function reconcileStatusTrain(env: TrainEnv, slug: string, t: TrainRecord, lines: string[]): void {
+  const preAll = attemptsOf(t);
+  if (!preAll.some(a => statusNeedsReconcile(t, preAll, a))) return;
+  const lease = t.gated ? trainLease(t) : null;
+  if (lease && 'code' in lease) {
+    Object.assign(t, loadTrain(t.nonce) ?? {});
+    lines.push(`STATUS: skipped reconciliation for ${t.nonce} (${lease.message})`);
+    return;
+  }
+  try {
+    if (lease) Object.assign(t, loadTrain(t.nonce) ?? {});
+    const all = attemptsOf(t);
+    const claimed = new Set(all.filter(x => x.run).map(x => x.run!.id));
+    const runCache = new Map<string, VerifiedDispatchRun[] | null>();
+    for (const a of all) {
+      if (!statusNeedsReconcile(t, all, a)) continue;
+      const wasAbsent = a.state === 'absent';
+      if (!runCache.has(a.workflow)) runCache.set(a.workflow, listWorkflowDispatchRuns(env.ctx, slug, a.workflow, DISPATCH_RUN_LIMIT));
+      const runs = runCache.get(a.workflow) ?? null;
+      if (!runs) continue;
+      const hit = matchAttemptRun(runs, t, a, slug, claimed);
+      if (!hit && wasAbsent) continue;
+      a.state = hit ? 'dispatched' : 'absent';
+      a.run = hit ? asRun(hit) : null;
+      if (hit) claimed.add(hit.databaseId);
+      if (t.state === 'dispatch-unknown' && (a.purpose !== 'bisect' || !all.some(x => x.purpose !== 'bisect' && (x.state === 'dispatching' || x.state === 'unknown')))) {
+        t.state = hit ? (a.purpose === 'bisect' ? 'red' : 'gate-pending') : 'dispatch-absent';
+      } else if (t.state === 'dispatch-absent' && hit && a.purpose !== 'bisect') {
+        t.state = 'gate-pending';
+      }
+      effect(t, `status reconciled ${a.id} (nonce ${a.nonce}): ${hit ? `run ${hit.databaseId}` : 'absent'}`);
+      save(env, t, a);
+    }
+  } finally { lease?.release(); }
+}
+
 /**
  * `train status`: never spends. Rebuilds local records from the notes ref,
  * reconciles each unconfirmed dispatch by its nonce (found, or absent when a
@@ -633,34 +676,10 @@ export function trainStatus(ctx: QueueContext, o: { train?: string }): TrainOut 
   const trains = o.train ? [loadTrain(o.train)].filter((t): t is TrainRecord => !!t) : listTrains(env.repo.keys).filter(t => !TERMINAL_STATES.includes(t.state));
   if (o.train && !trains.length) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: `no train record ${o.train} here or in refs/notes/gstack-trains` }, lines, `${Q} train status`, 'none');
   const slug = trains.length ? repoSlug(ctx) : null;
-  const runCache = new Map<string, VerifiedDispatchRun[] | null>();
   for (const t of trains) {
-    const all = attemptsOf(t);
-    const claimed = new Set(all.filter(x => x.run).map(x => x.run!.id));
-    const canAdoptAbsent = !TERMINAL_STATES.includes(t.state) && !t.verdict;
-    for (const a of all) {
-      const wasAbsent = a.state === 'absent';
-      const eligibleAbsent = wasAbsent && canAdoptAbsent && isCurrentAttempt(t, all, a)
-        && (!!t.gated || a.purpose !== 'bisect' || t.state === 'red' || t.state === 'dispatch-unknown' || t.state === 'dispatch-absent');
-      if (slug && a.workflow !== 'command' && (a.state === 'dispatching' || a.state === 'unknown' || eligibleAbsent)) {
-        if (!runCache.has(a.workflow)) runCache.set(a.workflow, listWorkflowDispatchRuns(ctx, slug, a.workflow, DISPATCH_RUN_LIMIT));
-        const runs = runCache.get(a.workflow) ?? null;
-        if (runs) {
-          const hit = matchAttemptRun(runs, t, a, slug, claimed);
-          if (hit || !wasAbsent) {
-            a.state = hit ? 'dispatched' : 'absent';
-            a.run = hit ? asRun(hit) : null;
-            if (hit) claimed.add(hit.databaseId);
-            if (t.state === 'dispatch-unknown') t.state = hit ? (a.purpose === 'bisect' ? 'red' : 'gate-pending') : 'dispatch-absent';
-            else if (t.state === 'dispatch-absent' && hit) t.state = a.purpose === 'bisect' ? 'red' : 'gate-pending';
-            effect(t, `status reconciled ${a.id} (nonce ${a.nonce}): ${hit ? `run ${hit.databaseId}` : 'absent'}`);
-            save(env, t, a);
-          }
-        }
-      }
-    }
+    if (slug) reconcileStatusTrain(env, slug, t, lines);
     lines.push(...describe(t));
-    for (const a of all) {
+    for (const a of attemptsOf(t)) {
       const view = slug && a.run && !a.outcome ? runView(ctx, slug, a.run.id) : null;
       lines.push(`ATTEMPT: ${a.id} ${a.purpose} state=${a.state} nonce=${a.nonce} run=${a.run?.id ?? '-'}${view ? ` ${view.status}/${view.conclusion ?? '-'}` : ''} outcome=${a.outcome ?? '-'}`);
     }
