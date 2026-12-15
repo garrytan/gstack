@@ -60,10 +60,15 @@ gstack_install_registry_file() {
 # 26.04's uutils mkdir). A lock whose owner pid is gone is stale and is broken.
 # Gives up after ~10 s.
 _gstack_registry_lock() {
-  local file lock tries owner
+  local file dir lock tries owner
   file="$(gstack_install_registry_file)" || return 1
+  dir="$(dirname "$file")"
   lock="$file.lock"
-  mkdir -p "$(dirname "$file")" || return 1
+  mkdir -p "$dir" || return 1
+  if [ ! -w "$dir" ]; then
+    echo "gstack-install-registry: cannot write $dir" >&2
+    return 1
+  fi
   tries=0
   while ! gstack_lock_take "$lock" pid "$$"; do
     owner="$(cat "$lock/pid" 2>/dev/null || true)"

@@ -3005,6 +3005,7 @@ describe.skipIf(process.platform === 'win32')('gstack-uninstall — surviving re
     expect(readRegistry(state)).toEqual([]);
 
     // 2. Split state-root (GSTACK_HOME != ~/.gstack) also unregisters harnesses under ~/.gstack before deleting checkout.
+    makeMockCheckout(sharedCheckout);
     const altState = path.join(tmp, 'alt-state');
     fs.mkdirSync(altState, { recursive: true });
     const oc2 = makeOpenclaw(state, sharedCheckout, 'openclaw-split');
