@@ -120,9 +120,16 @@ _gstack_registry_publish() {
 }
 
 _gstack_registry_dir_accessible() {
-  local dir cur next
-  dir="$(dirname -- "$1")"
+  local path="$1" dir cur next
+  if command -v gstack_path_shell >/dev/null 2>&1; then
+    path="$(gstack_path_shell "$path")"
+  fi
+  case "$path" in
+    [A-Za-z]:\\*|\\\\*) path="$(printf '%s' "$path" | tr '\\' '/')" ;;
+  esac
+  dir="$(dirname -- "$path")"
   while [ "$dir" != "/" ] && [ "${dir%/}" != "$dir" ]; do
+    case "$dir" in [A-Za-z]:/) break ;; esac
     dir="${dir%/}"
   done
   case "$dir" in
@@ -136,6 +143,7 @@ _gstack_registry_dir_accessible() {
       ;;
   esac
   while [ "$dir" != "/" ] && [ "${dir%/}" != "$dir" ]; do
+    case "$dir" in [A-Za-z]:/) break ;; esac
     dir="${dir%/}"
   done
   if [ -d "$dir" ]; then
@@ -175,6 +183,12 @@ _gstack_registry_dir_accessible() {
 # dangling-symlink, or type error.
 _gstack_registry_file_status() {
   local file="$1"
+  if command -v gstack_path_shell >/dev/null 2>&1; then
+    file="$(gstack_path_shell "$file")"
+  fi
+  case "$file" in
+    [A-Za-z]:\\*|\\\\*) file="$(printf '%s' "$file" | tr '\\' '/')" ;;
+  esac
   _gstack_registry_dir_accessible "$file" || return 2
   if [ -f "$file" ]; then
     if [ ! -r "$file" ]; then

@@ -746,7 +746,7 @@ gstack_install_registry_rows | wc -l`;
     expect(afterRemove).toEqual([rowA]);
   });
 
-  test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('_gstack_registry_lock fails fast on an unwritable state directory', () => {
+  test.skipIf(!canRevokeWrites())('_gstack_registry_lock fails fast on an unwritable state directory', () => {
     const f = makeFixture();
     const state = join(f.dir, 'state');
     mkdirSync(state, { recursive: true });
@@ -761,6 +761,73 @@ gstack_install_registry_rows | wc -l`;
     } finally {
       chmodSync(state, 0o700);
     }
+  });
+
+  test.skipIf(process.platform === 'win32')('Windows backslash state roots fail closed when non-directory or dangling instead of falling back to pwd', () => {
+    const f = makeFixture();
+    const badFile = join(f.dir, 'not-a-dir');
+    writeFileSync(badFile, 'blocking file\n');
+    const danglingDir = join(f.dir, 'dangling-dir');
+    symlinkSync(join(f.dir, 'missing-target'), danglingDir);
+    const uninstallScript = join(ROOT, 'bin', 'gstack-uninstall');
+
+    // Simulate MSYS gstack_path_shell translating C:\fake\... -> ${f.dir}/...
+    const shim = [
+      'gstack_path_shell() {',
+      '  local p; p="$(printf %s "$1" | tr "\\\\" "/")" || p="$1"',
+      '  case "$p" in',
+      `    C:/fake|C:/fake/*) printf '%s\\n' "${f.dir}\${p#C:/fake}" ;;`,
+      '    *) printf "%s\\n" "$p" ;;',
+      '  esac',
+      '}',
+    ].join('\n');
+
+    const rFile = bash(
+      `. "${helper}"; ${shim}; rc=0; _gstack_registry_file_status 'C:\\fake\\not-a-dir/installs.tsv' || rc=$?; exit "$rc"`,
+    );
+    expect(rFile.status, rFile.stderr).toBe(2);
+
+    const rDang = bash(
+      `. "${helper}"; ${shim}; rc=0; _gstack_registry_file_status 'C:\\fake\\dangling-dir/installs.tsv' || rc=$?; exit "$rc"`,
+    );
+    expect(rDang.status, rDang.stderr).toBe(2);
+
+    const rAbsent = bash(
+      `. "${helper}"; ${shim}; rc=0; _gstack_registry_file_status 'C:\\fake\\absent-state/installs.tsv' || rc=$?; exit "$rc"`,
+    );
+    expect(rAbsent.status, rAbsent.stderr).toBe(1);
+
+    // Also verify bin/gstack-uninstall's _state_dir_accessible fallback honors gstack_path_shell and backslash drive paths.
+    const stateDirFn = readFileSync(uninstallScript, 'utf8').match(/_state_dir_accessible\(\) \{[\s\S]*?\n\}/)?.[0];
+    expect(stateDirFn).toBeTruthy();
+    const rUninstFile = bash(`${stateDirFn}; ${shim}; _state_dir_accessible 'C:\\fake\\not-a-dir'`);
+    expect(rUninstFile.status).not.toBe(0);
+    const rUninstDang = bash(`${stateDirFn}; ${shim}; _state_dir_accessible 'C:\\fake\\dangling-dir'`);
+    expect(rUninstDang.status).not.toBe(0);
+    const rUninstAbsent = bash(`${stateDirFn}; ${shim}; _state_dir_accessible 'C:\\fake\\absent-state'`);
+    expect(rUninstAbsent.status, rUninstAbsent.stderr).toBe(0);
+
+    // Without gstack_path_shell, backslash drive paths still normalize as Windows-absolute (never falling back to pwd),
+    // while POSIX paths containing literal backslashes remain untouched.
+    const cwdDir = join(f.dir, 'cwd');
+    mkdirSync(cwdDir, { recursive: true });
+    writeFileSync(join(cwdDir, 'C:\\probe'), 'local-file\n');
+    const rFallbackUninst = bash(
+      `cd "${cwdDir}" && unset -f gstack_path_shell 2>/dev/null || true; ${stateDirFn}; _state_dir_accessible 'C:\\probe'`,
+    );
+    expect(rFallbackUninst.status, rFallbackUninst.stderr).toBe(0);
+    const rFallbackReg = bash(
+      `cd "${cwdDir}" && . "${helper}"; unset -f gstack_path_shell 2>/dev/null || true; rc=0; _gstack_registry_file_status 'C:\\probe/installs.tsv' || rc=$?; exit "$rc"`,
+    );
+    expect(rFallbackReg.status, rFallbackReg.stderr).toBe(1);
+
+    const posixBsDir = join(f.dir, 'posix\\dir');
+    mkdirSync(posixBsDir, { recursive: true });
+    writeFileSync(join(posixBsDir, 'installs.tsv'), '', { mode: 0o600 });
+    const rPosixBs = bash(
+      `. "${helper}"; rc=0; _gstack_registry_file_status '${posixBsDir}/installs.tsv' || rc=$?; exit "$rc"`,
+    );
+    expect(rPosixBs.status, rPosixBs.stderr).toBe(0);
   });
 });
 

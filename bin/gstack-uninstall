@@ -1512,13 +1512,25 @@ _REG_READ_ERRORS=""
 
 _state_dir_accessible() {
   local _d="$1" _c _n
-  while [ "$_d" != "/" ] && [ "${_d%/}" != "$_d" ]; do _d="${_d%/}"; done
+  if command -v gstack_path_shell >/dev/null 2>&1; then
+    _d="$(gstack_path_shell "$_d")"
+  fi
+  case "$_d" in
+    [A-Za-z]:\\*|\\\\*) _d="$(printf '%s' "$_d" | tr '\\' '/')" ;;
+  esac
+  while [ "$_d" != "/" ] && [ "${_d%/}" != "$_d" ]; do
+    case "$_d" in [A-Za-z]:/) break ;; esac
+    _d="${_d%/}"
+  done
   case "$_d" in
     /*|[A-Za-z]:|[A-Za-z]:/*) ;;
     .) _d="$(pwd -L 2>/dev/null)" || return 1 ;;
     *) _n="$(pwd -L 2>/dev/null)" || return 1; _d="${_n%/}/$_d" ;;
   esac
-  while [ "$_d" != "/" ] && [ "${_d%/}" != "$_d" ]; do _d="${_d%/}"; done
+  while [ "$_d" != "/" ] && [ "${_d%/}" != "$_d" ]; do
+    case "$_d" in [A-Za-z]:/) break ;; esac
+    _d="${_d%/}"
+  done
   if [ -d "$_d" ]; then [ -r "$_d" ] && [ -x "$_d" ]; return; fi
   if [ -L "$_d" ] || [ -e "$_d" ]; then return 1; fi
   _c="$_d"
