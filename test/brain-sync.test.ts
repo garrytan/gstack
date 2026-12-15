@@ -1634,6 +1634,346 @@ describe('gstack-brain-sync per-file hold', () => {
     expect(drops.dropped.invalid).toEqual(['projects//timeline.jsonl']);
   });
 
+  // #5474: a queued file inside an embedded git repository (dir, worktree/submodule
+  // .git file, or .git symlink) is ignored by git add with exit 0; verify() then
+  // refused the entire cross-project batch without naming the offending path.
+  describe('embedded git repository isolation and mismatch path diagnostics (#5474)', () => {
+    function makeCommittedRepo(dir: string) {
+      fs.mkdirSync(dir, { recursive: true });
+      expect(git(['init', '-q', '-b', 'main'], dir).status).toBe(0);
+      fs.writeFileSync(path.join(dir, 'README.md'), '# embedded\n');
+      expect(git(['add', 'README.md'], dir).status).toBe(0);
+      expect(git(['-c', 'user.email=a@b.c', '-c', 'user.name=x', 'commit', '-qm', 'init'], dir).status).toBe(0);
+    }
+
+    test('enqueue refuses files inside embedded .git dir, .git worktree file, .git symlink, or .git component (#5474)', () => {
+      init();
+      const extBase = fs.mkdtempSync(path.join(os.tmpdir(), 'brain-sync-ext-'));
+      try {
+        // Committed embedded repo (.git dir) + nested subdir
+        const packDir = path.join(tmpHome, 'projects', 'pack');
+        makeCommittedRepo(packDir);
+        fs.writeFileSync(path.join(packDir, 'timeline.jsonl'), '{"skill":"y"}\n');
+        fs.mkdirSync(path.join(packDir, 'sub', 'deep'), { recursive: true });
+        fs.writeFileSync(path.join(packDir, 'sub', 'deep', 'learnings.jsonl'), '{"insight":"nested"}\n');
+
+        // Unborn embedded repo (.git dir, no commits)
+        const unbornDir = path.join(tmpHome, 'projects', 'unborn');
+        fs.mkdirSync(unbornDir, { recursive: true });
+        expect(git(['init', '-q', '-b', 'main'], unbornDir).status).toBe(0);
+        fs.writeFileSync(path.join(unbornDir, 'timeline.jsonl'), '{"skill":"u"}\n');
+
+        // Embedded git worktree (.git regular file)
+        const extRepo = path.join(extBase, 'ext-repo');
+        makeCommittedRepo(extRepo);
+        const wtDir = path.join(tmpHome, 'projects', 'wt');
+        expect(git(['worktree', 'add', '-q', '-b', 'wt-branch', wtDir], extRepo).status).toBe(0);
+        expect(fs.statSync(path.join(wtDir, '.git')).isFile()).toBe(true);
+        fs.writeFileSync(path.join(wtDir, 'timeline.jsonl'), '{"skill":"w"}\n');
+
+        // Embedded .git dangling symlink (must detect via lstat without following)
+        const symGitDir = path.join(tmpHome, 'projects', 'symgit');
+        fs.mkdirSync(symGitDir, { recursive: true });
+        fs.symlinkSync(path.join(extBase, 'nonexistent-git'), path.join(symGitDir, '.git'));
+        fs.writeFileSync(path.join(symGitDir, 'timeline.jsonl'), '{"skill":"s"}\n');
+
+        for (const bad of [
+          'projects/pack/timeline.jsonl',
+          'projects/pack/sub/deep/learnings.jsonl',
+          'projects/unborn/timeline.jsonl',
+          'projects/wt/timeline.jsonl',
+          'projects/symgit/timeline.jsonl',
+          'projects/pack/.git/timeline.jsonl',
+        ]) {
+          const r = run(['gstack-brain-enqueue', bad]);
+          expect(r.status).not.toBe(0);
+          expect(r.stderr).toContain('embedded git repository');
+        }
+        expect(spoolFiles()).toEqual([]);
+
+        // Leaf symlink pointing into an external git repo must NOT follow outside root
+        fs.writeFileSync(path.join(extRepo, 'plan.md'), '# external plan\n');
+        const leafRel = 'projects/p/ceo-plans/leaf-link.md';
+        fs.mkdirSync(path.join(tmpHome, 'projects/p/ceo-plans'), { recursive: true });
+        fs.symlinkSync(path.join(extRepo, 'plan.md'), path.join(tmpHome, leafRel));
+        expect(run(['gstack-brain-enqueue', leafRel]).status).toBe(0);
+        expect(spoolFiles()).toHaveLength(1);
+
+        // Symlinked ancestor directory pointing to an external git repo must NOT be followed
+        fs.symlinkSync(extRepo, path.join(tmpHome, 'projects', 'ext-dir-link'));
+        const symDirEnqueue = run(['gstack-brain-enqueue', 'projects/ext-dir-link/timeline.jsonl']);
+        expect(symDirEnqueue.status).toBe(0);
+        expect(symDirEnqueue.stderr).not.toContain('embedded git repository');
+      } finally {
+        fs.rmSync(extBase, { recursive: true, force: true });
+      }
+    });
+
+    test('queued files inside embedded .git dir and .git worktree file are dropped cleanly while healthy projects still drain (#5474)', () => {
+      init();
+      const extBase = fs.mkdtempSync(path.join(os.tmpdir(), 'brain-sync-ext-'));
+      try {
+        const healthyRel = 'projects/foo-bar/timeline.jsonl';
+        write(healthyRel, '{"skill":"x"}\n');
+
+        // Direct embedded repo (.git dir)
+        const packDir = path.join(tmpHome, 'projects', 'pack');
+        makeCommittedRepo(packDir);
+        const packRel = 'projects/pack/timeline.jsonl';
+        fs.writeFileSync(path.join(tmpHome, packRel), '{"skill":"y"}\n');
+
+        // Deeply nested third-party clone inside a project dir (exact #5474 layout)
+        const nestedRepo = path.join(tmpHome, 'projects', 'slug', 'trials', 'packs', 'repo');
+        makeCommittedRepo(nestedRepo);
+        const nestedRel = 'projects/slug/trials/packs/repo/learnings.jsonl';
+        fs.writeFileSync(path.join(tmpHome, nestedRel), '{"insight":"nested"}\n');
+
+        // Embedded git worktree (.git regular file)
+        const extRepo = path.join(extBase, 'ext-repo');
+        makeCommittedRepo(extRepo);
+        const wtDir = path.join(tmpHome, 'projects', 'wt');
+        expect(git(['worktree', 'add', '-q', '-b', 'wt-branch', wtDir], extRepo).status).toBe(0);
+        const wtRel = 'projects/wt/timeline.jsonl';
+        fs.writeFileSync(path.join(tmpHome, wtRel), '{"skill":"w"}\n');
+
+        // Embedded .git dangling symlink
+        const symGitDir = path.join(tmpHome, 'projects', 'symgit');
+        fs.mkdirSync(symGitDir, { recursive: true });
+        fs.symlinkSync(path.join(extBase, 'missing-target'), path.join(symGitDir, '.git'));
+        const symRel = 'projects/symgit/timeline.jsonl';
+        fs.writeFileSync(path.join(tmpHome, symRel), '{"skill":"s"}\n');
+
+        // Seed spool directly (simulating pre-existing queued records before upgrade)
+        for (const rel of [packRel, nestedRel, wtRel, symRel]) {
+          seedSpool(JSON.stringify({ file: rel, ts: '2026-12-15T00:00:00Z' }));
+        }
+
+        const r = drain();
+        expect(r.status).toBe(0);
+        expect(r.stderr).toContain('dropped 4 queued record(s) inside embedded git repo(s)');
+        expect(r.stderr).toContain(packRel);
+        expect(r.stderr).toContain(wtRel);
+
+        const s = statusJson();
+        expect(s.status).toBe('ok');
+        expect(s.message).toContain('pushed 1 file(s)');
+        expect(s.message).toContain('embedded git repo(s)');
+        expect(s.message).toContain(packRel);
+        expect(s.message).toContain(wtRel);
+        expect(s.message).toContain('.brain-sync-drops.json');
+
+        // Healthy record synced; embedded-repo records never entered index or remote; queue cleared
+        expect(remoteFiles()).toContain(healthyRel);
+        for (const rel of [packRel, nestedRel, wtRel, symRel]) {
+          expect(remoteFiles()).not.toContain(rel);
+        }
+        expect(staged()).toBe('');
+        expect(spoolFiles()).toEqual([]);
+
+        const dropsPath = path.join(tmpHome, '.brain-sync-drops.json');
+        expect(fs.existsSync(dropsPath)).toBe(true);
+        if (process.platform !== 'win32') {
+          expect(fs.statSync(dropsPath).mode & 0o777).toBe(0o600);
+        }
+        const drops = JSON.parse(fs.readFileSync(dropsPath, 'utf-8'));
+        expect(drops.dropped.embedded_git.sort()).toEqual([packRel, nestedRel, symRel, wtRel].sort());
+
+        // Subsequent drain is idle, not stuck in error
+        expect(drain().status).toBe(0);
+        expect(statusJson().status).toBe('idle');
+
+        // Queue with ONLY an embedded-repo entry drops cleanly and settles idle
+        seedSpool(JSON.stringify({ file: packRel, ts: '2026-12-15T00:01:00Z' }));
+        const onlyEmbedded = drain();
+        expect(onlyEmbedded.status).toBe(0);
+        expect(onlyEmbedded.stderr).toContain(packRel);
+        expect(statusJson().status).toBe('idle');
+        expect(statusJson().message).toContain('1 embedded-git dropped');
+        expect(statusJson().message).toContain(packRel);
+        expect(spoolFiles()).toEqual([]);
+
+        // Upgrade self-heal: a healthy file already left staged from a pre-fix
+        // refused drain commits and pushes cleanly once the embedded-repo entry drops
+        const healRel = 'projects/foo-bar/learnings.jsonl';
+        write(healRel, '{"insight":"recovered"}\n');
+        expect(git(['add', '-f', '--', healRel]).status).toBe(0);
+        seedSpool(JSON.stringify({ file: packRel, ts: '2026-12-15T00:02:00Z' }));
+        const healed = drain();
+        expect(healed.status).toBe(0);
+        expect(statusJson().status).toBe('ok');
+        expect(remoteFiles()).toContain(healRel);
+        expect(staged()).toBe('');
+        expect(spoolFiles()).toEqual([]);
+      } finally {
+        fs.rmSync(extBase, { recursive: true, force: true });
+      }
+    });
+
+    test('stranded staged entries for newly embedded-git queued artifacts are unstaged before verification while unrelated staging still refuses (#5474)', () => {
+      init();
+      // Case 1: interrupted drain staged projects/was-clean/learnings.jsonl and its
+      // .repo-identity companion before projects/was-clean/.git was created; next
+      // drain has a healthy sibling queued and must recover without deadlocking.
+      const wasCleanRel = 'projects/was-clean/learnings.jsonl';
+      const wasCleanIdRel = 'projects/was-clean/.repo-identity';
+      write(wasCleanRel, '{"insight":"before-git-init"}\n');
+      write(wasCleanIdRel, 'remote:example.invalid/acme/was-clean\n', false);
+      expect(git(['add', '-f', '--', wasCleanRel, wasCleanIdRel]).status).toBe(0);
+      makeCommittedRepo(path.join(tmpHome, 'projects/was-clean'));
+
+      const healthyRel = 'projects/healthy-after/learnings.jsonl';
+      write(healthyRel, '{"insight":"healthy-sibling"}\n');
+
+      const r1 = drain();
+      expect(r1.status).toBe(0);
+      expect(statusJson().status).toBe('ok');
+      expect(remoteFiles()).toContain(healthyRel);
+      expect(remoteFiles()).not.toContain(wasCleanRel);
+      expect(remoteFiles()).not.toContain(wasCleanIdRel);
+      expect(staged()).toBe('');
+      expect(spoolFiles()).toEqual([]);
+
+      // Case 2: ONLY the newly embedded-git artifact is queued while stranded in
+      // the index (empty stageable set); it must be unstaged so a later healthy
+      // drain does not trip on unrelated staged.
+      const onlyRel = 'projects/only-staged/learnings.jsonl';
+      write(onlyRel, '{"insight":"only-staged"}\n');
+      expect(git(['add', '-f', '--', onlyRel]).status).toBe(0);
+      makeCommittedRepo(path.join(tmpHome, 'projects/only-staged'));
+
+      const r2 = drain();
+      expect(r2.status).toBe(0);
+      expect(statusJson().status).toBe('idle');
+      expect(staged()).toBe('');
+      expect(spoolFiles()).toEqual([]);
+
+      const laterHealthy = 'projects/later-healthy/learnings.jsonl';
+      write(laterHealthy, '{"insight":"after-empty-drop"}\n');
+      const r2Next = drain();
+      expect(r2Next.status).toBe(0);
+      expect(statusJson().status).toBe('ok');
+      expect(remoteFiles()).toContain(laterHealthy);
+      expect(staged()).toBe('');
+
+      // Case 3 (negative control): genuinely unrelated manually staged file must
+      // STILL be preserved and refused by verification even while an excluded
+      // embedded-git artifact is reconciled.
+      const ctrlEmbRel = 'projects/was-clean-ctrl/learnings.jsonl';
+      write(ctrlEmbRel, '{"insight":"ctrl-emb"}\n');
+      expect(git(['add', '-f', '--', ctrlEmbRel]).status).toBe(0);
+      makeCommittedRepo(path.join(tmpHome, 'projects/was-clean-ctrl'));
+
+      const manualExtra = 'projects/stray-manual/ceo-plans/extra.md';
+      write(manualExtra, '# manually staged\n', false);
+      expect(git(['add', '-f', '--', manualExtra]).status).toBe(0);
+
+      const ctrlHealthy = 'projects/healthy-ctrl/learnings.jsonl';
+      write(ctrlHealthy, '{"insight":"ctrl-healthy"}\n');
+
+      const r3 = drain();
+      expect(r3.status).toBe(0);
+      expect(r3.stderr).toContain('unrelated staged');
+      expect(r3.stderr).toContain(manualExtra);
+      expect(statusJson().status).toBe('error');
+      expect(staged()).toContain(manualExtra);
+      expect(staged()).not.toContain(ctrlEmbRel);
+      expect(remoteFiles()).not.toContain(manualExtra);
+      expect(remoteFiles()).not.toContain(ctrlHealthy);
+    });
+
+    test('leaf symlink pointing into an external git repo drains cleanly without following outside root (#5474)', () => {
+      init();
+      const extBase = fs.mkdtempSync(path.join(os.tmpdir(), 'brain-sync-ext-'));
+      try {
+        const extRepo = path.join(extBase, 'ext-repo');
+        makeCommittedRepo(extRepo);
+        fs.writeFileSync(path.join(extRepo, 'plan.md'), '# external plan\n');
+        const leafRel = 'projects/p/ceo-plans/leaf-link.md';
+        fs.mkdirSync(path.join(tmpHome, 'projects/p/ceo-plans'), { recursive: true });
+        fs.symlinkSync(path.join(extRepo, 'plan.md'), path.join(tmpHome, leafRel));
+        expect(run(['gstack-brain-enqueue', leafRel]).status).toBe(0);
+        expect(drain().status).toBe(0);
+        expect(statusJson().status).toBe('ok');
+        expect(remoteFiles()).toContain(leafRel);
+        expect(spoolFiles()).toEqual([]);
+      } finally {
+        fs.rmSync(extBase, { recursive: true, force: true });
+      }
+    });
+
+    test('genuine staged/index mismatches still fail closed and name offending paths in stderr and --status (#5474)', () => {
+      init();
+      // Case A: silent git add no-op (missing from index)
+      write(CLEAN, '# queued plan\n');
+      const before = git(['rev-parse', 'HEAD']).stdout;
+      const shim = gitShim('case " $* " in *" add "*) exit 0;; esac');
+      const missingRes = drain(shim.env);
+      expect(missingRes.status).toBe(0);
+      expect(missingRes.stderr).toContain('staged artifact validation refused');
+      expect(missingRes.stderr).toContain('missing from index');
+      expect(missingRes.stderr).toContain(CLEAN);
+      const sMissing = statusJson();
+      expect(sMissing.status).toBe('error');
+      expect(sMissing.message).toContain('staged artifact validation refused');
+      expect(sMissing.message).toContain('missing from index');
+      expect(sMissing.message).toContain(CLEAN);
+      expect(run(['gstack-brain-sync', '--status']).stdout).toContain(CLEAN);
+      expect(spoolText()).toContain(CLEAN);
+      expect(git(['rev-parse', 'HEAD']).stdout).toBe(before);
+      expect(remoteFiles()).not.toContain(CLEAN);
+
+      // Case B: unrelated manually staged entry
+      const extra = 'projects/p/ceo-plans/manual.md';
+      write(extra, '# manually staged\n', false);
+      expect(git(['add', '-f', '--', extra]).status).toBe(0);
+      const extraRes = drain();
+      expect(extraRes.status).toBe(0);
+      expect(extraRes.stderr).toContain('unrelated staged');
+      expect(extraRes.stderr).toContain(extra);
+      const sExtra = statusJson();
+      expect(sExtra.status).toBe('error');
+      expect(sExtra.message).toContain('unrelated staged');
+      expect(sExtra.message).toContain(extra);
+      expect(staged()).toContain(extra);
+      expect(remoteFiles()).not.toContain(extra);
+      expect(remoteFiles()).not.toContain(CLEAN);
+    });
+
+    test('index mismatch diagnostics bound path count, sanitize control chars, and redact token-shaped names (#5474)', () => {
+      init();
+      const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'brain-sync-diag-'));
+      try {
+        const reqFile = path.join(scratch, 'requested.txt');
+        const namesFile = path.join(scratch, 'names.z');
+        const tokenName = 'projects/p/ceo-plans/' + 'AKIA' + 'ABCDEFGHIJKLMNOP' + '.md';
+        const ctrlName = 'projects/p/ceo-plans/esc\x1b[31m-plan.md';
+        const many = [
+          tokenName,
+          ctrlName,
+          'projects/p/ceo-plans/m1.md',
+          'projects/p/ceo-plans/m2.md',
+          'projects/p/ceo-plans/m3.md',
+          'projects/p/ceo-plans/m4.md',
+          'projects/p/ceo-plans/m5.md',
+        ];
+        fs.writeFileSync(reqFile, many.join('\n') + '\n');
+        fs.writeFileSync(namesFile, '');
+        const res = spawnSync('python3', [path.join(BIN, 'gstack-brain-sync-index.py'), tmpHome, reqFile, namesFile], {
+          encoding: 'utf-8',
+          timeout: 30_000,
+        });
+        expect(res.status).toBe(1);
+        expect(res.stderr).toContain('missing from index:');
+        expect(res.stderr).toContain('(+2 more)');
+        expect(res.stderr).toContain('[REDACTED]');
+        expect(res.stderr).not.toContain('AKIA' + 'ABCDEFGHIJKLMNOP');
+        expect(res.stderr).not.toContain('\x1b');
+      } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+      }
+    });
+  });
+
   describe('coupled groups (decision log and its active snapshot)', () => {
     test('a clean update publishes the group in one commit', () => {
       init();
@@ -2154,6 +2494,55 @@ describe('gstack-brain-sync --discover-new', () => {
     for (const f of spoolFiles()) fs.unlinkSync(path.join(spoolDir(), f));
     run(['gstack-brain-sync', '--discover-new']);
     expect(spoolFiles().length).toBe(0);
+  });
+
+  test('skips files inside embedded .git dir, .git worktree file, and symlinked external git dir (#5474)', () => {
+    run(['gstack-artifacts-init', '--remote', bareRemote]);
+    run(['gstack-config', 'set', 'artifacts_sync_mode', 'full']);
+    const extBase = fs.mkdtempSync(path.join(os.tmpdir(), 'brain-sync-disc-ext-'));
+    try {
+      // Healthy project artifact
+      fs.mkdirSync(path.join(tmpHome, 'projects', 'healthy'), { recursive: true });
+      fs.writeFileSync(path.join(tmpHome, 'projects/healthy/timeline.jsonl'), '{"skill":"ok"}\n');
+
+      // Embedded repo (.git dir) with nested subdir
+      const packDir = path.join(tmpHome, 'projects', 'pack');
+      fs.mkdirSync(packDir, { recursive: true });
+      expect(git(['init', '-q', '-b', 'main'], packDir).status).toBe(0);
+      fs.writeFileSync(path.join(packDir, 'timeline.jsonl'), '{"skill":"embedded"}\n');
+      fs.mkdirSync(path.join(packDir, 'sub'), { recursive: true });
+      fs.writeFileSync(path.join(packDir, 'sub', 'learnings.jsonl'), '{"insight":"nested"}\n');
+
+      // Embedded worktree (.git regular file)
+      const extRepo = path.join(extBase, 'ext-repo');
+      fs.mkdirSync(extRepo, { recursive: true });
+      expect(git(['init', '-q', '-b', 'main'], extRepo).status).toBe(0);
+      fs.writeFileSync(path.join(extRepo, 'README.md'), 'ext\n');
+      expect(git(['add', 'README.md'], extRepo).status).toBe(0);
+      expect(git(['-c', 'user.email=a@b.c', '-c', 'user.name=x', 'commit', '-qm', 'init'], extRepo).status).toBe(0);
+      fs.writeFileSync(path.join(extRepo, 'timeline.jsonl'), '{"skill":"ext"}\n');
+
+      const wtDir = path.join(tmpHome, 'projects', 'wt');
+      expect(git(['worktree', 'add', '-q', '-b', 'wt-branch', wtDir], extRepo).status).toBe(0);
+      fs.writeFileSync(path.join(wtDir, 'timeline.jsonl'), '{"skill":"wt"}\n');
+
+      // Symlinked directory pointing to external git repo (must not be followed)
+      fs.symlinkSync(extRepo, path.join(tmpHome, 'projects', 'ext-link'));
+
+      expect(run(['gstack-brain-sync', '--discover-new']).status).toBe(0);
+      const queued = spoolText();
+      expect(queued).toContain('projects/healthy/timeline.jsonl');
+      expect(queued).not.toContain('projects/pack/');
+      expect(queued).not.toContain('projects/wt/');
+      expect(queued).not.toContain('projects/ext-link/');
+
+      // Cursor must not record skipped embedded-repo paths
+      const cursor = JSON.parse(fs.readFileSync(path.join(tmpHome, '.brain-discover-cursor'), 'utf-8'));
+      expect(Object.keys(cursor)).toContain('projects/healthy/timeline.jsonl');
+      expect(Object.keys(cursor).some((k) => k.startsWith('projects/pack/') || k.startsWith('projects/wt/') || k.startsWith('projects/ext-link/'))).toBe(false);
+    } finally {
+      fs.rmSync(extBase, { recursive: true, force: true });
+    }
   });
 });
 
