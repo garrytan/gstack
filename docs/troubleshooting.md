@@ -118,6 +118,8 @@ types into that element; bare `browse type <text>` types into whatever has focus
 
 **Don't use some skills?** `gstack-config set disabled_skills make-pdf,pair-agent` stops registering them on every host, so their descriptions stop loading into each session. Claude Code updates right away; other hosts on their next `./setup --host <name>` or `/gstack-upgrade`. Their files stay installed, so a skill that calls a disabled one still works (you get a warning). Typos are rejected with the closest skill name, `gstack-upgrade` can't be disabled, and `gstack-config set disabled_skills ""` re-enables everything.
 
+**Updating Codex skills across multiple `CODEX_HOME` profiles?** `gstack-config set` for `disabled_skills`, `skill_packs`, or `skill_includes` prints a shell-quoted apply command for each registered non-Claude install. Global custom Codex profiles (and default `~/.codex` installs when ambient `CODEX_HOME` points elsewhere) include `CODEX_HOME=<profile>` and `--global`, while project-local installs point at the project's `.claude/skills/gstack` or `.agents/skills/gstack` entry without `--global` so each printed command updates only that install.
+
 **Never use plan mode?** `gstack-config set plan_mode_preamble off` leaves the "Plan Mode Safe Operations" and "Skill Invocation During Plan Mode" sections (about 1.6 KB per skill) out of every installed skill on the next `./setup` run; the command prints the exact `./setup --refresh-registered` line that applies it. Claude Code then serves a render under `~/.gstack/render/claude` instead of the committed files. Commands marked "PLAN MODE EXCEPTION — ALWAYS RUN" keep their marker. `gstack-config set plan_mode_preamble on` (the default) and another `./setup` bring the sections back. It matters for Claude Code, Copilot and OpenCode: hosts without plan mode (Codex and others) never carry these sections.
 
 **Don't want gstack writing learnings to `~/.gstack`?** `gstack-config set operational_learnings off` stops operational and automatic learning writes right away (explicit user-stated non-operational `/learn` entries still work) and leaves the "Operational Self-Improvement" and "Capture Learnings" sections out of rendered skills on the next `./setup` run (persisting across `/gstack-upgrade`). `gstack-config set operational_learnings on` (the default) and another `./setup` turn them back on.
@@ -4466,6 +4468,40 @@ These codes come from `bin/gstack-ci-audit` (`lib/ci-audit/*`). See [docs/ci-aud
 **Meaning.** Gstack-port encountered an unexpected internal error and wrote a redacted trace log under the state root. (Side effects: `state_root_only`, recovery: `inspect_trace`, max retries: 0.)
 
 **Fix.** Inspect the redacted error trace locator printed to stderr and file a bug report if reproducible.
+
+## Merge queue
+
+The [optional read-only release skill](merge-queue.md) reports these codes on
+stderr and in `--json`. No automatic retries and no writes.
+
+### MQ-GH-MISSING
+
+`MQ_GH_MISSING` (2): install GitHub CLI and check `gh --version`.
+
+### MQ-GH-VERSION
+
+`MQ_GH_VERSION` (2): upgrade `gh` to at least 2.50.0.
+
+### MQ-GH-AUTH
+
+`MQ_GH_AUTH` (2): check `gh auth status --hostname github.com` and the
+actor's repository read access.
+
+### MQ-HOST-UNSUPPORTED
+
+`MQ_HOST_UNSUPPORTED` (2): use the host's own policy, checks, and queue for
+advice. `bin/gstack-merge-queue` supports GitHub.com targets only.
+
+### MQ-RATE-LIMIT
+
+`MQ_RATE_LIMIT` (3): wait until the reported reset or check `gh api rate_limit`
+if unknown, then refresh once.
+
+### MQ-INCOMPLETE
+
+`MQ_INCOMPLETE` (3): partial pages, missing evidence, unstable pins, or invalid
+options. Verify the target, permissions, and supplied facts, then refresh.
+Observed rows alone are not a complete list.
 
 ## Uninstall
 
